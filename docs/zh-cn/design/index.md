@@ -2675,7 +2675,7 @@ worktree 绑定是运行期经 `agentxx_git_worktree` 工具切换的临时状�
 - 提示词文本统一放在 `agent/lib/src/agent/prompt.cpp` (构造函数里初始化):
   `prompt.h` 只声明成员与取值方式, 改提示词文本不会牵连所有包含该头文件的编译单元
   - **归属**: `systemPrompt` 只放人设 (身份 / 代码任务的工作方式 `Working on Code` / `Response Style`);
-    主程序契约与通用准则直接放在附加段表里 —— `core-runtime` (`Agent Runtime` + `Context Limit` + `Context Markers`)、
+    主程序契约与通用准则直接放在附加段表里 —— `core-runtime` (`Agent Runtime` + `Context Markers`)、
     `core-workdir` (会话工作目录 / 临时目录)、`core-behavior` (通用作业准则);
     它们不单独设 order, 与插件段一起按键名排序
   - 自定义人设 (FFI 的 `system` 键 / 插件 `prompt.systemPrompt` / `makeSubAgentConfig`)

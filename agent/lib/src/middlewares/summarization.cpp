@@ -761,7 +761,7 @@ std::vector<neograph::ChatMessage> SummarizationMiddlewareHandle::hardTruncate(
     // 截断说明 (user 角色, 置于 recent 之前, 保证角色顺序合法)
     neograph::ChatMessage note;
     note.role    = "user";
-    note.content = "[Earlier conversation was truncated due to context limit. Ask the user for "
+    note.content = "[Earlier conversation was truncated. Ask the user for "
                    "details if needed.]";
     note.flags   = neograph::MessageFlag::AutoInserted | neograph::MessageFlag::Summarized;
     out.push_back(std::move(note));
