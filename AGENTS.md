@@ -1303,6 +1303,12 @@ agent/script/build_plugins.sh --config Release --jobs 8 --list
   SSE 在应用层结束（`[DONE]`/`message_stop`/`response.completed`）后, HTTP 层用后台协程读到
   chunked 终止块再把连接还回池（`RequestConfig::sseFinishGrace`, 默认 1 秒）, provider 不需要
   也不应该再调任何"延迟关闭"接口。诊断包 `## http pool` 可看 `reused` 与 DNS 缓存命中。
+  **收尾的两个硬约束**（否则会互相踩踏）: ① 那段读的计时器回调在操作结束后**不得再关连接** ——
+  收尾一结束连接就可能已回池并被下一条请求借走, 晚到的 `close` 让别人拿到本地已关闭的 socket,
+  下一条请求立刻报 `bad_descriptor`（Windows 文本 `提供的文件句柄无效` / `[system:10009]`, 8~50 ms
+  就失败、0 字节）; ② 收尾没干净读完（超时/读错）的连接一律不还池。这两条由
+  `resource/history/llm-sse-pool-race/` 的用例守着（`http` 模块的
+  `test_http_client_sse_tail_timer_after_release`）。
   详见 `resource/history/llm-network-stability/`
 - **重试会重新跑一遍压缩判定**: `modelcall` 的重试循环每次都调
   `handle->onModelcallRunFunc` (中断恢复后也从头重新执行), 所以"改写上下文"的代码必须让

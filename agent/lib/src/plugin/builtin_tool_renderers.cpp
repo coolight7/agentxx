@@ -36,23 +36,23 @@ namespace {
 
 /// 工具名 (与 lib 内置工具实现一致: agentxx::tools::SessionShareStoreTool /
 /// agentxx::tools::SubAgentManagerTool 以及 async_tools / async_emit 的工具族)
-constexpr std::string_view kToolShareStore  = "agentxx_share_store";
-constexpr std::string_view kToolSubagent    = "agentxx_subagent";
-constexpr std::string_view kToolAsyncRun    = "agentxx_async_run";
-constexpr std::string_view kToolAsyncQuery  = "agentxx_async_query";
-constexpr std::string_view kToolAsyncAwait  = "agentxx_async_await";
-constexpr std::string_view kToolAsyncMgr    = "agentxx_async_manager";
-constexpr std::string_view kToolAsyncEmit   = "agentxx_async_emit";
+constexpr std::string_view kToolShareStore = "agentxx_share_store";
+constexpr std::string_view kToolSubagent   = "agentxx_subagent";
+constexpr std::string_view kToolAsyncRun   = "agentxx_async_run";
+constexpr std::string_view kToolAsyncQuery = "agentxx_async_query";
+constexpr std::string_view kToolAsyncAwait = "agentxx_async_await";
+constexpr std::string_view kToolAsyncMgr   = "agentxx_async_manager";
+constexpr std::string_view kToolAsyncEmit  = "agentxx_async_emit";
 
 /// 显示名 (与插件渲染器规则一致: 简短英文名, 如 Read/Edit/Bash)
 /// - 后台任务族统一带 `Async` 前缀: 头行一眼能看出这是后台任务而不是前台调用
 constexpr std::string_view kNameShareStore = "Store";
 constexpr std::string_view kNameSubagent   = "Subagent";
-constexpr std::string_view kNameAsyncRun   = "AsyncRun";
-constexpr std::string_view kNameAsyncQuery = "AsyncQuery";
-constexpr std::string_view kNameAsyncAwait = "AsyncAwait";
-constexpr std::string_view kNameAsyncMgr   = "AsyncManager";
-constexpr std::string_view kNameAsyncEmit  = "AsyncEmit";
+constexpr std::string_view kNameAsyncRun   = "Async/Run";
+constexpr std::string_view kNameAsyncQuery = "Async/Query";
+constexpr std::string_view kNameAsyncAwait = "Async/Await";
+constexpr std::string_view kNameAsyncMgr   = "Async/Manager";
+constexpr std::string_view kNameAsyncEmit  = "Async/Emit";
 
 /// 折叠内容预览的可见字符数上限 (宽度预算不足时取 80)
 size_t summaryPreviewCols(int maxWidth) {
@@ -324,7 +324,7 @@ std::string asyncRunTarget(const utilxx_base::Json& args) {
     if (tool != kToolSubagent) {
         return tool;
     }
-    const auto& inner = args.contains("args") ? args["args"] : utilxx_base::Json{};
+    const auto&       inner = args.contains("args") ? args["args"] : utilxx_base::Json{};
     const std::string name
         = inner.is_object() ? inner.value("subagent", std::string{}) : std::string{};
     return name.empty() ? tool : fmt::format("subagent {}", name);
@@ -353,7 +353,7 @@ std::string renderAsyncRunCollapsed(const ClientToolRenderInput& in) {
     if (!args) {
         return {};
     }
-    std::string text = asyncRunTarget(*args);
+    std::string text  = asyncRunTarget(*args);
     const auto  delay = shortDuration(args->value<int64_t>("delayMs", 0));
     if (!delay.empty()) {
         if (text.empty()) {
@@ -415,11 +415,11 @@ std::string renderAsyncManagerCollapsed(const ClientToolRenderInput& in) {
     if (opt.empty()) {
         return {};
     }
-    const std::string ids = idListText(*args);
+    const std::string ids  = idListText(*args);
     std::string       text = ids.empty() ? opt : fmt::format("{} {}", opt, ids);
     if (opt == "delay") {
-        const auto delay = shortDuration(args->value<int64_t>("delayMs", 0));
-        text += delay.empty() ? " +0s" : " +" + delay;
+        const auto delay  = shortDuration(args->value<int64_t>("delayMs", 0));
+        text             += delay.empty() ? " +0s" : " +" + delay;
     }
     return text;
 }

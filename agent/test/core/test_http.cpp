@@ -2301,6 +2301,95 @@ asio::awaitable<void> test_http_client_sse_deferred_tail() {
     }
 }
 
+/// SSE 收尾的计时器回调不能碰已经还回池的连接
+///
+/// 背景: 收尾 (`drainSseTail`) 在后台协程里读终止块, 读完就把连接还回连接池; 它的读操作
+/// 带超时, 到点会关闭底层连接。如果“读完成”先被处理, 连接已经回池(甚至已被下一条请求
+/// 借走), 那个晚到的计时器回调再去 close 就把别人正在用的连接关掉了: 下一条请求立刻以
+/// `bad_descriptor` 失败 (Windows 上文本是“提供的文件句柄无效” 10009), 而请求根本没发出
+/// 去。
+///
+/// 复现手法: 请求在 [DONE] 处返回后把 io 线程堵住 1.2 秒 (超过收尾宽限)。松开时
+/// “读完成” (100ms 到达) 先于“计时器到期” (1000ms) 被处理, 于是收尾正常结束并把连接
+/// 还回池, 之后到期回调才执行。
+asio::awaitable<void> test_http_client_sse_tail_timer_after_release() {
+    auto executor = co_await asio::this_coro::executor;
+
+    auto waitFor = [&](auto&& predicate, int maxMs) -> asio::awaitable<bool> {
+        asio::steady_timer poll(executor);
+        for (int waited = 0; waited < maxMs; waited += 20) {
+            if (predicate()) {
+                co_return true;
+            }
+            poll.expires_after(std::chrono::milliseconds{20});
+            co_await poll.async_wait(asio::use_awaitable);
+        }
+        co_return predicate();
+    };
+
+    HttpClient::clearConnectionPool();
+    SseTestServer srv;
+    srv.mode      = SseTestServer::Mode::DelayedTail;
+    srv.tailDelay = std::chrono::milliseconds{100};
+    srv.events    = {"data: [DONE]\n\n"};
+    srv.start();
+    const std::string url = "http://127.0.0.1:" + std::to_string(srv.boundPort) + "/sse";
+
+    HttpClient::RequestConfig cfg;
+    cfg.keepAlive                = true;
+    cfg.maxConcurrentConnections = 5;
+    cfg.connectTimeout           = std::chrono::seconds{5};
+    cfg.readChunkTimeout         = std::chrono::seconds{5};
+    // 收尾宽限保持默认值 (1 秒), 小于下边堵住 io 线程的时长
+
+    auto sendOne = [&]() -> asio::awaitable<bool> {
+        bool ok = true;
+        try {
+            co_await HttpClient::requestSseAsync(
+                "POST",
+                url,
+                "{}",
+                "application/json",
+                {},
+                cfg,
+                [](std::string_view chunk) -> bool {
+                    return chunk.find("[DONE]") != std::string_view::npos;
+                }
+            );
+        } catch (const std::exception& e) {
+            ok = false;
+            TEST_FAIL << "sse tail timer case threw: " << e.what() << std::endl;
+        }
+        co_return ok;
+    };
+
+    XX_TEST_EXPECT_TRUE(co_await sendOne());
+
+    // 堵住 io 线程: 收尾的读在 100ms 就已经就绪, 但完成处理要等到松开之后;
+    // 计时器到 1000ms 也已到期, 两者各自在队列里等, 顺序 = 完成顺序
+    std::this_thread::sleep_for(std::chrono::milliseconds{1200});
+
+    // 让排队的事件跑一遍: 收尾先归还连接, 之后到期的回调才执行
+    {
+        asio::steady_timer settle(executor, std::chrono::milliseconds{200});
+        co_await settle.async_wait(asio::use_awaitable);
+    }
+
+    auto stats = HttpClient::poolStats(url);
+    XX_TEST_EXPECT_EQ(stats.idle, size_t{1}); // 终止块读到了, 连接回到空闲桶
+
+    // 第二次请求必须还在这条连接上跑: 没有新建 (created 不增长) 且不报错
+    XX_TEST_EXPECT_TRUE(co_await sendOne());
+    stats = HttpClient::poolStats(url);
+    XX_TEST_EXPECT_EQ(stats.created, size_t{1});
+    XX_TEST_EXPECT_TRUE(stats.reused >= 1);
+
+    // 等第二次请求的后台收尾也结束后再清池
+    co_await waitFor([&]() { return HttpClient::poolStats(url).idle == 1; }, 3000);
+    HttpClient::clearConnectionPool();
+    srv.stop();
+}
+
 /// DNS 缓存: 同一 host:port 第二次解析命中缓存; 关闭缓存后重新解析
 asio::awaitable<void> test_http_client_dns_cache() {
     // 从干净状态开始 (统计也归零)
@@ -2514,6 +2603,7 @@ asio::awaitable<TestResult> run_http_client_tests() {
     co_await test_http_client_sse_per_read_timeout();
     co_await test_http_client_connection_pool();
     co_await test_http_client_sse_deferred_tail();
+    co_await test_http_client_sse_tail_timer_after_release();
     co_await test_http_client_dns_cache();
     co_await test_http_client_dns_timeout();
 #if AGENTXX_BUILD_CLIENT
