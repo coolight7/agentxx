@@ -578,7 +578,8 @@ int32_t PluginManager::runtimeStartChannel(
 
     // 会话标题: 写入会话库 meta (界面/会话列表用; 无持久化时是空操作)
     if (!channel.title.empty()) {
-        if (auto host = runtimeHost(); host != nullptr) {
+        // host 在上面已取到并校验过 (非空), 直接复用
+        if (host != nullptr) {
             if (auto ctx = root.agent->getContext(); ctx && ctx->sessions
                 && ctx->sessions->sessionStore) {
                 ctx->sessions->sessionStore->setSessionTitle(channel.sessionId, channel.title);

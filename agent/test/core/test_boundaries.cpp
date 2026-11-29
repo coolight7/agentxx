@@ -1104,10 +1104,10 @@ void checkTerminology(const fs::path& root, Violations& v) {
                             at += kernel.size();
                             continue;
                         }
-                        const auto rest = std::string_view{line}.substr(at + kernel.size());
+                        const auto tail = std::string_view{line}.substr(at + kernel.size());
                         bool ok = false;
                         for (auto suffix : kKernelSuffixes) {
-                            if (rest.starts_with(suffix)) {
+                            if (tail.starts_with(suffix)) {
                                 ok = true;
                                 break;
                             }

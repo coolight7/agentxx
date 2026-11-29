@@ -320,7 +320,11 @@ json AcpProtocolHandler::handleSessionNew(const json& params, const json& id) {
     return jsonRpcResult(id, std::move(result));
 }
 
-void AcpProtocolHandler::handleSessionPrompt(const json& env, const json& params, const json& id) {
+void AcpProtocolHandler::handleSessionPrompt(
+    const json& /*env*/,
+    const json& params,
+    const json& id
+) {
     std::string sessionId = params.value("sessionId", std::string{});
 
     if (inflightCount_.load(std::memory_order_acquire) >= config_.maxInflightPrompts) {

@@ -533,14 +533,13 @@ void AgentResourceApplier::spawnMcpConnect(
         // 完成处理器的保护措施: catchErrorAsync 已捕获普通异常, 此处防御异常逃逸 detached 协程
         [](std::exception_ptr ep) {
             if (ep) {
-                agentxx::util::catchError<bool>(
+                // void 形态的 catchError: 函数体只会重抛, 不给返回值
+                agentxx::util::catchError(
                     [&]() {
                         std::rethrow_exception(ep);
-                        return true;
                     },
                     [](std::string msg) {
                         XX_LOGE("[Resources] mcp connect coroutine fatal: {}", msg);
-                        return false;
                     }
                 );
             }

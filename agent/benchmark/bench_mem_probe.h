@@ -15,12 +15,14 @@
 #include "bench_util.h"
 
 #include "utilxx_base/log.h"
+#include "utilxx_base/string_util.h"
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -108,9 +110,9 @@ inline std::string currentExecutablePath() {
         }
         buf.resize(buf.size() * 2);
     }
-    std::string out(buf.begin(), buf.end());
-    std::replace(out.begin(), out.end(), '\\', '/');
-    return out;
+    // 宽字符路径必须经 UTF-8 转换: 直接按字节窄化会丢掉非 ASCII 字符
+    // (pathToUtf8Generic 同时把分隔符统一成 '/')
+    return utilxx_base::pathToUtf8Generic(std::filesystem::path{buf});
 #elif XX_IS_MACOS_D || XX_IS_IOS_D
     // macOS/iOS 无 /proc, 用 dyld 提供的自身可执行路径 (_NSGetExecutablePath)
     uint32_t size = 0;

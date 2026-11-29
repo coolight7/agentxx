@@ -124,7 +124,7 @@ static asio::awaitable<void> test_ws_echo() {
                 XX_TEST_EXPECT_TRUE(recvRes.value().type == WsMessage::Type::Text);
             }
 
-            co_await client->sendClose(1000, "done");
+            (void)co_await client->sendClose(1000, "done");
         }
     }
 
@@ -189,7 +189,7 @@ static asio::awaitable<void> test_ws_multiple_messages() {
                 }
             }
 
-            co_await client->sendClose();
+            (void)co_await client->sendClose();
         }
     }
 
@@ -259,7 +259,7 @@ static asio::awaitable<void> test_ws_binary() {
                 XX_TEST_EXPECT_TRUE(rr.value().payload == binaryData);
             }
 
-            co_await client->sendClose();
+            (void)co_await client->sendClose();
         }
     }
 
@@ -324,7 +324,7 @@ static asio::awaitable<void> test_ws_large_message() {
                 XX_TEST_EXPECT_EQ(rr.value().payload.size(), (size_t)(1024 * 1024));
             }
 
-            co_await client->sendClose();
+            (void)co_await client->sendClose();
         }
     }
 
@@ -389,7 +389,7 @@ static asio::awaitable<void> test_ws_ping_pong() {
                 XX_TEST_EXPECT_EQ(rr.value().payload, "after-ping");
             }
 
-            co_await client->sendClose();
+            (void)co_await client->sendClose();
         }
     }
 
@@ -439,7 +439,7 @@ static asio::awaitable<void> test_ws_server_close() {
         if (result.has_value()) {
             auto& client = result.value();
 
-            co_await client->sendText("trigger-close");
+            (void)co_await client->sendText("trigger-close");
 
             auto rr = co_await client->recv();
             XX_TEST_EXPECT_TRUE(rr.has_value());
@@ -599,14 +599,14 @@ static asio::awaitable<void> test_ws_concurrent_clients() {
         if (result.has_value()) {
             auto&       client = result.value();
             std::string msg    = "client_" + std::to_string(c);
-            co_await client->sendText(msg);
+            (void)co_await client->sendText(msg);
             auto rr = co_await client->recv();
             if (rr.has_value() && rr.value().payload == msg) {
                 successCount++;
             } else {
                 TEST_FAIL << "ws concurrent client " << c << ": echo mismatch" << std::endl;
             }
-            co_await client->sendClose();
+            (void)co_await client->sendClose();
         } else {
             TEST_FAIL << "ws concurrent client " << c << ": connect failed: " << result.error()
                       << std::endl;
@@ -670,8 +670,8 @@ static asio::awaitable<void> test_ws_client_disconnect() {
         XX_TEST_EXPECT_TRUE(result.has_value());
         if (result.has_value()) {
             auto& client = result.value();
-            co_await client->sendText("before-disconnect");
-            co_await client->sendClose(1000, "bye");
+            (void)co_await client->sendText("before-disconnect");
+            (void)co_await client->sendClose(1000, "bye");
         }
     }
 
@@ -757,13 +757,13 @@ static asio::awaitable<void> test_ws_start_async_mode() {
         XX_TEST_EXPECT_TRUE(result.has_value());
         if (result.has_value()) {
             auto& client = result.value();
-            co_await client->sendText("async-mode-test");
+            (void)co_await client->sendText("async-mode-test");
             auto rr = co_await client->recv();
             XX_TEST_EXPECT_TRUE(rr.has_value());
             if (rr.has_value()) {
                 XX_TEST_EXPECT_EQ(rr.value().payload, "async-mode-test");
             }
-            co_await client->sendClose();
+            (void)co_await client->sendClose();
         }
     }
 
@@ -815,7 +815,7 @@ static asio::awaitable<void> test_ws_recv_timeout() {
             if (!rr.has_value()) {
                 XX_TEST_EXPECT_TRUE(rr.error().find("timeout") != std::string::npos);
             }
-            co_await client->sendClose();
+            (void)co_await client->sendClose();
         }
     }
 
@@ -877,7 +877,7 @@ static asio::awaitable<void> test_ws_empty_message() {
                 XX_TEST_EXPECT_EQ(rr.value().payload, "");
             }
 
-            co_await client->sendClose();
+            (void)co_await client->sendClose();
         }
     }
 
@@ -940,7 +940,7 @@ static asio::awaitable<void> test_ws_unicode() {
                 XX_TEST_EXPECT_EQ(rr.value().payload, unicodeMsg);
             }
 
-            co_await client->sendClose();
+            (void)co_await client->sendClose();
         }
     }
 
@@ -1022,13 +1022,13 @@ static asio::awaitable<void> test_ws_http_and_ws_coexist() {
         XX_TEST_EXPECT_TRUE(result.has_value());
         if (result.has_value()) {
             auto& client = result.value();
-            co_await client->sendText("test");
+            (void)co_await client->sendText("test");
             auto rr = co_await client->recv();
             XX_TEST_EXPECT_TRUE(rr.has_value());
             if (rr.has_value()) {
                 XX_TEST_EXPECT_EQ(rr.value().payload, "ws:test");
             }
-            co_await client->sendClose();
+            (void)co_await client->sendClose();
         }
     }
 
@@ -1078,7 +1078,7 @@ static asio::awaitable<void> test_ws_send_after_close() {
         XX_TEST_EXPECT_TRUE(result.has_value());
         if (result.has_value()) {
             auto& client = result.value();
-            co_await client->sendClose(1000, "done");
+            (void)co_await client->sendClose(1000, "done");
             XX_TEST_EXPECT_FALSE(client->isOpen());
 
             auto sr = co_await client->sendText("after-close");
@@ -1132,7 +1132,7 @@ static asio::awaitable<void> test_ws_close_code_reason() {
         XX_TEST_EXPECT_TRUE(result.has_value());
         if (result.has_value()) {
             auto& client = result.value();
-            co_await client->sendText("trigger-close");
+            (void)co_await client->sendText("trigger-close");
 
             auto rr = co_await client->recv();
             XX_TEST_EXPECT_TRUE(rr.has_value());
@@ -1193,7 +1193,7 @@ static asio::awaitable<void> test_ws_ping_too_large() {
             auto badPing = co_await client->sendPing(std::string(126, 'x'));
             XX_TEST_EXPECT_FALSE(badPing.has_value());
 
-            co_await client->sendClose();
+            (void)co_await client->sendClose();
         }
     }
 
@@ -1306,7 +1306,7 @@ static asio::awaitable<void> test_ws_ipv6_url() {
             if (rr.has_value()) {
                 XX_TEST_EXPECT_EQ(rr.value().payload, "ipv6 echo");
             }
-            co_await client->sendClose();
+            (void)co_await client->sendClose();
         }
     }
 
@@ -1371,7 +1371,7 @@ static asio::awaitable<void> test_ws_custom_headers() {
             if (rr.has_value()) {
                 XX_TEST_EXPECT_EQ(rr.value().payload, "with headers");
             }
-            co_await client->sendClose();
+            (void)co_await client->sendClose();
         }
     }
 

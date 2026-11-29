@@ -355,7 +355,6 @@ extern "C" PLUGINXX_EXPORT int32_t agentxx_agent_plugin_get_info(PluginxxInfo* o
 /// - 每条登记都是“提交 + `co_await`”: 提交就已经生效, 等结果只为了拿到失败原因
 static asio::awaitable<void>
     planningSetup(PluginCtx* ctx, agentxx::plugin::AgentRef ref) {
-    const PluginxxHost* host = ctx->host;
     // 数据目录先读一次并缓存: 后面的工具回调与事件回调里不能再同步等表调用
     co_await resolveDataDirAsync(*ctx);
     // 注入 planning 附加提示词至主程序 (经通用 appendSystemPrompts 与 toolPrompt)

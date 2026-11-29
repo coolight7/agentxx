@@ -110,7 +110,7 @@ std::string renderEventText(
     return out;
 }
 
-std::string renderAwaitTimeout(const EventWaitSpec& spec, int64_t waitedMs) {
+std::string renderAwaitTimeout(int64_t waitedMs) {
     const auto seconds = waitedMs / 1000;
     return fmt::format(
         "[Event] await timeout."

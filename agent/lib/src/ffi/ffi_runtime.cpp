@@ -611,7 +611,7 @@ void FfiAgentRuntime::finishStop() {
     }
 }
 
-int FfiAgentRuntime::stop(std::string& err) {
+int FfiAgentRuntime::stop(std::string& /*err*/) {
     // 幂等: 只有第一次受理负责发 EVT_STOPPED
     if (stopRequested_.exchange(true, std::memory_order_acq_rel)) {
         return AGENTXX_FFI_OK;

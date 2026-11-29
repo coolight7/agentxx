@@ -502,7 +502,7 @@ private:
     /// 检测新流/流结束/动画降级, 增量 feed 新 token, harvest 稳定块
     void syncStream(const TUIRenderState& st);
     /// 构建 thinking 头部项 (缓存, key 稳定)
-    LazyBuiltItem buildStreamingHeader(const TUIRenderState& st);
+    LazyBuiltItem buildStreamingHeader();
     /// 构建第 bi 个稳定块项 (可缓存; 构建一次后由 LazyScrollable 缓存)
     LazyBuiltItem buildStreamingStable(const TUIRenderState& st, size_t bi);
     /// 构建尾部 (仍增长) 块项 (每帧重建)

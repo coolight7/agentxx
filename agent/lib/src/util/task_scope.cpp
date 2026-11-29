@@ -32,14 +32,13 @@ void TaskScope::spawn(std::string name, std::function<asio::awaitable<void>()> t
                 if (ep) {
                     // 后台任务异常不能逃逸到 detached 处理器 (会终止进程):
                     // 在这里统一分类记录, 取消按取消语义处理
-                    agentxx::util::catchError<bool>(
-                        [&]() -> bool {
+                    // (void 形态: 函数体只会重抛, 不给返回值)
+                    agentxx::util::catchError(
+                        [&]() {
                             std::rethrow_exception(ep);
-                            return true;
                         },
-                        [](std::string errmsg) -> bool {
+                        [](std::string errmsg) {
                             XX_LOGD("background task failed: {}", errmsg);
-                            return false;
                         }
                     );
                 }

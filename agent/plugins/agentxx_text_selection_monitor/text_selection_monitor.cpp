@@ -489,7 +489,7 @@ private:
         IAccessible* acc = nullptr;
         HRESULT      hr  = AccessibleObjectFromWindow(
             hwnd,
-            OBJID_CLIENT,
+            static_cast<DWORD>(OBJID_CLIENT),
             IID_IAccessible,
             reinterpret_cast<void**>(&acc)
         );

@@ -113,7 +113,7 @@ extern "C" PLUGINXX_EXPORT void agentxx_agent_plugin_create(
         notify,
         err,
         "example_resources",
-        [](ResCtx& ctx) -> std::string {
+        [](ResCtx& /*ctx*/) -> std::string {
             return {};
         },
         [](ResCtx& c, const PluginxxOperatorNotify* n, PluginxxString* e) {

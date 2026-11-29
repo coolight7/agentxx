@@ -900,7 +900,7 @@ inline void checkWholeFileSizeBeforeRead(const std::filesystem::path& fsPath) {
 inline ToolResult fileReadExecuteImpl(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn& isCanceled = nullptr // 单文件短操作不轮询; 形参保持与其他执行体一致
+    const IsCanceledFn& /*isCanceled*/ = nullptr // 单文件短操作不轮询; 形参保持与其他执行体一致
 ) {
     detail::rejectLegacyLineArgs(arguments);
     auto filepath = detail::wsAbs(workDir, arguments.value("path", std::string{}));
@@ -1067,7 +1067,7 @@ inline ToolResult fileReadMediaExecuteImpl(
 inline ToolResult fileWriteExecuteImpl(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn& isCanceled = nullptr // 单文件短操作不轮询; 形参保持与其他执行体一致
+    const IsCanceledFn& /*isCanceled*/ = nullptr // 单文件短操作不轮询; 形参保持与其他执行体一致
 ) {
     auto filepath = detail::wsAbs(workDir, arguments.value("path", std::string{}));
     if (filepath.empty()) {
@@ -1320,7 +1320,7 @@ inline void applyEditSegments(std::string& content, const std::vector<EditSegmen
 inline ToolResult fileEditExecuteImpl(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn& isCanceled = nullptr // 单文件短操作不轮询; 形参保持与其他执行体一致
+    const IsCanceledFn& /*isCanceled*/ = nullptr // 单文件短操作不轮询; 形参保持与其他执行体一致
 ) {
     auto filepath = detail::wsAbs(workDir, arguments.value("path", std::string{}));
     if (filepath.empty()) {

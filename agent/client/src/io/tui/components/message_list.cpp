@@ -1430,7 +1430,7 @@ LazyBuiltItem MessageListComponent::buildItem(size_t index) {
     }
     const size_t si = index - st.messages().size();
     if (si < streamHeaderCount_) {
-        return buildStreamingHeader(st);
+        return buildStreamingHeader();
     }
     const size_t bi = si - streamHeaderCount_;
     if (streamRenderer_ && bi < streamRenderer_->stableBlockCount()) {
@@ -1717,7 +1717,7 @@ std::string MessageListComponent::genPlaceholderToolDisplayName(const TUIRenderS
     return toolDisplayNameOf(st, st.genToolName);
 }
 
-LazyBuiltItem MessageListComponent::buildStreamingHeader(const TUIRenderState& st) {
+LazyBuiltItem MessageListComponent::buildStreamingHeader() {
     // thinking 头部项: "[Think] <时长>" 单行 (角色标签随界面语言切换)
     const auto& theme = *ctx_.theme;
     Elements    header;
@@ -2538,10 +2538,11 @@ void MessageListComponent::appendDecorItems(
 
 ftxui::Box MessageListComponent::retryButtonBox() const {
     // 测试辅助: banner 命中表仅登记 [重试] 按钮一项
-    for (const auto& entry : bannerHits_.entries()) {
-        return *entry.box;
+    const auto& entries = bannerHits_.entries();
+    if (entries.empty()) {
+        return agentxx::client::kNoBox;
     }
-    return agentxx::client::kNoBox;
+    return *entries.front().box;
 }
 
 bool MessageListComponent::handleRetryClick(const Mouse& mouse) {

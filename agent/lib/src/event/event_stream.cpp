@@ -395,8 +395,8 @@ void EventBridge::flushOpenStream() {
 
     if (row.hasVisibleContent()) {
         // 定稿成正式行 (取消/出错的半截内容走同一路径: 用户看到过就进历史)
-        const auto id = commitStreamRow(std::move(row), true);
-        stepRows_.push_back(StepRow{role, id});
+        const auto rowId = commitStreamRow(std::move(row), true);
+        stepRows_.push_back(StepRow{role, rowId});
         return;
     }
     // 整段视觉为空 (模型只吐了零宽占位符之类): 不进历史, 让客户端丢掉流式项

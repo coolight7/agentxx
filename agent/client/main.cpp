@@ -656,9 +656,9 @@ int main(int argn, char** argv) {
     // - 例: `modelcall=debug,toolcall=trace,plugin.=warn`
     // - 未命中任何条目的模块照常输出 (由 sink 侧按全局级别过滤)
     // - 非法段跳过并告警, 不影响其它段
-    if (const auto* spec = std::getenv("AGENTXX_LOG_MODULES"); spec != nullptr) {
+    if (const auto spec = utilxx_base::getEnv("AGENTXX_LOG_MODULES"); spec.has_value()) {
         std::vector<std::string> invalid;
-        const auto               applied = utilxx_base::applyLogModuleLevelSpec(spec, &invalid);
+        const auto applied = utilxx_base::applyLogModuleLevelSpec(*spec, &invalid);
         if (applied > 0) {
             XX_OUT("[Log] module levels applied: {} (from AGENTXX_LOG_MODULES)\n", applied);
         }

@@ -326,12 +326,12 @@ void SummarizationMiddlewareHandle::foldExploratoryToolcalls(
                        && nullptr == it->second.truncateRequest;
             }();
             if (foldable) {
-                const auto& name = m.tool_calls[0].name;
+                const auto& toolName = m.tool_calls[0].name;
                 if (runTool.empty()) {
-                    runTool = name;
-                } else if (name != runTool) {
+                    runTool = toolName;
+                } else if (toolName != runTool) {
                     finalizeRun();
-                    runTool = name;
+                    runTool = toolName;
                 }
                 runAssistantIdx.push_back(static_cast<size_t>(i));
                 continue;
@@ -825,7 +825,7 @@ asio::awaitable<void>
     }
     // 上下文以会话为唯一权威: 常规路径只读它算 token, 真进入压缩分支才拷一份
     // (压缩需要就地改写; 长会话下每次 modelcall 都拷 MB 级内容没有意义)
-    const auto& messages = session->messages();
+    const auto& sessionMessages = session->messages();
 
     const auto& sessionId = in.ctx.thread_id;
 
@@ -858,7 +858,7 @@ asio::awaitable<void>
     // 预算计算经功能埋点取 token 数: 插件提供的 tokenizer 在这里可见
     // (TPS 显示的同步快路径不参与, 见 plan §8.1)
     const auto countTokenUsage
-        = co_await countTokensViaPoint(in.ctx.thread_id, messages, enableCountThinking);
+        = co_await countTokensViaPoint(in.ctx.thread_id, sessionMessages, enableCountThinking);
     const auto tokenUsage = (apiTokenUsage > 0) ? apiTokenUsage : countTokenUsage;
     // 发布上下文统计到对应会话, 供 UI 显示上下文占用百分比
     if (session->contextStats) {

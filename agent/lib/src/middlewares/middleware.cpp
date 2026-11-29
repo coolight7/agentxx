@@ -423,7 +423,7 @@ asio::awaitable<utilxx_base::Json> MiddlewareContext::requestInterrupt(
 }
 
 neograph::json MiddlewareContext::getGraphDataToState(
-    neograph::graph::GraphState& state,
+    neograph::graph::GraphState& /*state*/,
     std::string_view             sessionId
 ) {
     neograph::json saved = neograph::json::object();

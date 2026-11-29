@@ -168,14 +168,13 @@ std::shared_ptr<SessionServerAgentIO> AgentServer::getOrCreateController(std::st
         ctrl->run(),
         [ctrl, sessionId = std::string{sessionId}](std::exception_ptr ep) {
             if (ep) {
-                agentxx::util::catchError<bool>(
+                // void 形态的 catchError: 函数体只会重抛, 不给返回值
+                agentxx::util::catchError(
                     [&]() {
                         std::rethrow_exception(ep);
-                        return true;
                     },
                     [&](std::string errmsg) {
                         XX_LOGE("[agent_server] controller '{}' error: {}", sessionId, errmsg);
-                        return false;
                     }
                 );
             }

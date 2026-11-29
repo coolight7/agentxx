@@ -94,7 +94,7 @@ void test_catch_error_success() {
         []() -> int {
             return 42;
         },
-        [](std::string errmsg) -> int {
+        [](std::string /*errmsg*/) -> int {
             XX_TEST_EXPECT_TRUE(false); // 不应调用
             return -1;
         }

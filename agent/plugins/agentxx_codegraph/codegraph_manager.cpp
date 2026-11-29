@@ -8,6 +8,13 @@
 
 #include "utilxx_base/path_sanitize.h"
 
+// 按插件实例的日志宏 (经主程序 vtable 记日志); utilxx_base/log.h 已有同名宏 (写全局
+// sink), 这里先撤销它的定义, 再按本文件的实现重新定义。
+#undef XX_LOGT
+#undef XX_LOGD
+#undef XX_LOGI
+#undef XX_LOGW
+#undef XX_LOGE
 #define XX_LOGT(...)                            \
     do {                                        \
         this->log(0, fmt::format(__VA_ARGS__)); \

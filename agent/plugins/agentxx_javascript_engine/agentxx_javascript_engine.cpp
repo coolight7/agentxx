@@ -10692,7 +10692,7 @@ std::string scriptPathOf(const std::string& dir) {
 static void* PLUGINXX_CALL jsKindStart(
     void*                         ctx,
     const PluginxxHost*           caller_host,
-    const PluginxxStringView*     method,
+    const PluginxxStringView*     /*method*/,
     const PluginxxStringView*     args_json,
     const PluginxxOperatorNotify* notify,
     PluginxxString*               error_out

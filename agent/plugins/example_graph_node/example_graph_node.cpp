@@ -34,14 +34,6 @@
 
 struct AgentCtx : public agentxx::plugin::PluginBase {};
 
-static auto agentGuardLogger(AgentCtx* ctx) noexcept {
-    return [ctx](const char* msg) noexcept {
-        if (ctx && ctx->host && ctx->iface.log && ctx->iface.log->log) {
-            agentxx::plugin::logTo(ctx->host, ctx->iface.log, 4, "example_graph_node", msg);
-        }
-    };
-}
-
 /// ---------------- get_info ----------------
 
 extern "C" PLUGINXX_EXPORT int32_t agentxx_agent_plugin_get_info(PluginxxInfo* out) {
@@ -379,7 +371,7 @@ extern "C" PLUGINXX_EXPORT void agentxx_agent_plugin_create(
         notify,
         err,
         "example_graph_node",
-        [](AgentCtx& ctx) -> std::string {
+        [](AgentCtx& /*ctx*/) -> std::string {
             return {};
         },
         [](AgentCtx& c, const PluginxxOperatorNotify* n, PluginxxString* e) {

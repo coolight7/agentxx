@@ -266,7 +266,7 @@ static asio::awaitable<void> test_ws_ping_uses_config_timeout() {
     XX_TEST_EXPECT_TRUE(pingRes.has_value());
     XX_TEST_EXPECT_TRUE(client->isOpen());
 
-    co_await client->sendClose();
+    (void)co_await client->sendClose();
     server.stop();
     serverThread.join();
 }

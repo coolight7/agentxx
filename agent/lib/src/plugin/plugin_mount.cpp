@@ -311,11 +311,10 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
         // 能力声明是进程级的 (不按挂载分开记): 首次挂载就失败时整体撤销。
         // 实例还挂在别的 agent 上时保留 —— 那份挂载仍在用这个能力。
         if (!mountedElsewhere(inst.get())) {
-            if (auto host = host_.lock(); host != nullptr) {
-                const auto caps = inst->capabilityRegistrations; // 拷贝: 撤销会改表
-                for (const auto& cap : caps) {
-                    host->unregisterCapability(inst.get(), cap.name, {});
-                }
+            // host 在本函数前面已取到并校验过 (非空), 直接复用
+            const auto caps = inst->capabilityRegistrations; // 拷贝: 撤销会改表
+            for (const auto& cap : caps) {
+                host->unregisterCapability(inst.get(), cap.name, {});
             }
         }
         entry->mountInFlight = false;

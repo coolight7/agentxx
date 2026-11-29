@@ -225,7 +225,8 @@ asio::awaitable<int> runScenario(
 
     const std::string sessionId = "memgrowth_" + label;
 
-#ifdef _MSC_VER
+// CRT 堆快照只在 Debug CRT 下可用 (Release 下 _CrtMemCheckpoint 是空宏, 变量会变未引用)
+#if defined(_MSC_VER) && defined(_DEBUG)
     // CRT 调试堆快照: lSizes 为"当前存活"分配字节, 区分真泄漏与堆碎片化
     // 注意: 进程存活分配字节较多时 _CrtMemCheckpoint 遍历整个堆极慢,
     // 可设置环境变量 MEM_NO_CRT=1 跳过该指标以加速长时间跑测
@@ -348,7 +349,7 @@ asio::awaitable<int> runScenario(
             snap.llmMsgBytes / (1024.0 * 1024.0),
             snap.shareStoreItems
         );
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && defined(_DEBUG)
         if (useCrt) {
             _CrtMemState diff;
             _CrtMemCheckpoint(&crtB);
@@ -385,7 +386,7 @@ asio::awaitable<int> runScenario(
         snap.llmMsgBytes / (1024.0 * 1024.0),
         snap.shareStoreItems
     );
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && defined(_DEBUG)
     if (useCrt) {
         _CrtMemCheckpoint(&crtB);
         _CrtMemState diff;

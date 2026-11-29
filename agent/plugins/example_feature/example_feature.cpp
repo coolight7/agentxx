@@ -34,14 +34,6 @@ struct FeatureCtx : public agentxx::plugin::PluginBase {
     int counter = 0;
 };
 
-static auto featureGuardLogger(FeatureCtx* ctx) noexcept {
-    return [ctx](const char* msg) noexcept {
-        if (ctx && ctx->host && ctx->iface.log && ctx->iface.log->log) {
-            agentxx::plugin::logTo(ctx->host, ctx->iface.log, 4, "example_feature", msg);
-        }
-    };
-}
-
 extern "C" PLUGINXX_EXPORT int32_t agentxx_agent_plugin_get_info(PluginxxInfo* out) {
     return agentxx::plugin::detail::fillAgentPluginInfo(
         out,
@@ -67,7 +59,7 @@ extern "C" PLUGINXX_EXPORT void agentxx_agent_plugin_create(
         notify,
         err,
         "example_feature",
-        [](FeatureCtx& ctx) -> std::string {
+        [](FeatureCtx& /*ctx*/) -> std::string {
             return {};
         },
         [](FeatureCtx& c, const PluginxxOperatorNotify* n, PluginxxString* e) {

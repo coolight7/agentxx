@@ -326,8 +326,7 @@ void insertAbortedToolResults(
     std::string_view                                     phasePrefix,
     std::string_view                                     exceptionStr,
     neograph::graph::NodeInput&                          in,
-    const std::shared_ptr<agentxx::agent::AgentContext>& agentCtxPtr,
-    neograph::graph::NodeOutput&                         result
+    const std::shared_ptr<agentxx::agent::AgentContext>& agentCtxPtr
 ) noexcept {
     // 追加到会话上下文 (图状态不再持有 messages 通道): 通过节点事件通道
     // 通知 UI 与节流持久化, 与旧实现向 result.writes 挂 messages 通道写等价
@@ -381,13 +380,13 @@ void ToolcallWrapNode::onHandleStartError(
     bool                                                errorRethrow,
     bool                                                isCurrentError,
     std::string_view                                    exceptionStr,
-    agentxx::middleware::BaseMiddlewareHandleInterface& item,
+    agentxx::middleware::BaseMiddlewareHandleInterface& /*item*/,
     neograph::graph::NodeInput&                         in,
-    neograph::graph::NodeOutput&                        result
+    neograph::graph::NodeOutput&                        /*result*/
 ) noexcept {
     // START 出错，不运行 execTool，直接替换插入消息，保证消息顺序正确
     if (false == errorRethrow && isCurrentError) {
-        insertAbortedToolResults("Start", exceptionStr, in, agentContext.lock(), result);
+        insertAbortedToolResults("Start", exceptionStr, in, agentContext.lock());
     }
 }
 
@@ -396,11 +395,11 @@ void ToolcallWrapNode::onHandleBaseRunError(
     bool                         isCurrentError,
     std::string_view             exceptionStr,
     neograph::graph::NodeInput&  in,
-    neograph::graph::NodeOutput& result
+    neograph::graph::NodeOutput& /*result*/
 ) noexcept {
     // 插入消息，保证消息顺序正确
     if (false == errorRethrow && isCurrentError) {
-        insertAbortedToolResults("BaseRun", exceptionStr, in, agentContext.lock(), result);
+        insertAbortedToolResults("BaseRun", exceptionStr, in, agentContext.lock());
     }
 }
 
@@ -1606,9 +1605,8 @@ void ToolcallWrapNode::defStdoutLogOnToolcallStart(
 }
 
 void ToolcallWrapNode::defStdoutLogOnToolcallEnd(
-    const neograph::graph::NodeInput& in,
-    neograph::graph::NodeOutput&      result,
-    size_t                            limitOutput
+    neograph::graph::NodeOutput& result,
+    size_t                       limitOutput
 ) {
     std::ostringstream out{};
     if (false == result.writes.empty()) {

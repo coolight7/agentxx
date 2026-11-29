@@ -353,7 +353,7 @@ TestResult testTuiUiItems() {
     {
         // 树: 主程序管理折叠 (提供折叠状态查询时, 有子节点的行可点击展开/收起)
         auto ctx             = ctxFor(40);
-        ctx.collapseExpanded = [](const std::string& id, bool defaultValue) {
+        ctx.collapseExpanded = [](const std::string& id, bool /*defaultValue*/) {
             // 路径键: 从根到该节点的路径 (如 "src/io/")
             XX_TEST_EXPECT_TRUE(id == "src/" || id == "src/io/");
             return id != "src/"; // 收起 src, 展开其余

@@ -396,7 +396,7 @@ extern "C" PLUGINXX_EXPORT void agentxx_agent_plugin_create(
     const PluginxxHost*           host,
     void**                        plugin_ctx,
     const PluginxxOperatorNotify* notify,
-    PluginxxString*               error_out
+    PluginxxString* /*error_out*/
 ) {
     if (!host || !host->vtable || !plugin_ctx) {
         if (notify && notify->done) {

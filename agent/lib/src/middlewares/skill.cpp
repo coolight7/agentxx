@@ -263,24 +263,24 @@ asio::awaitable<bool> SkillMiddlewareHandle::scanSkillsAsync() {
             if (itData == loadedData.end()) {
                 continue;
             }
-            const auto& name = itData->second.name;
-            if (name.empty()) {
+            const auto& skillName = itData->second.name;
+            if (skillName.empty()) {
                 continue;
             }
-            if (auto itWin = winnerOf.find(name); itWin != winnerOf.end()) {
+            if (auto itWin = winnerOf.find(skillName); itWin != winnerOf.end()) {
                 shadowedSkills_.push_back(
-                    std::array<std::string, 3>{name, loaded.dirpath, itWin->second}
+                    std::array<std::string, 3>{skillName, loaded.dirpath, itWin->second}
                 );
                 XX_LOGW(
                     "[skill] skill '{}' from '{}' shadowed by '{}' (existing source: {})",
-                    name,
+                    skillName,
                     loaded.dirpath,
                     itWin->second,
                     itData->second.source
                 );
                 loadedData.erase(itData);
             } else {
-                winnerOf[name] = loaded.dirpath;
+                winnerOf[skillName] = loaded.dirpath;
             }
         }
     }

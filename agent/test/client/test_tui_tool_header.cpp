@@ -45,16 +45,6 @@ using namespace agentxx::client;
 
 namespace {
 
-static PluginxxString makeTestString(std::string_view s) {
-    if (s.empty()) {
-        return PluginxxString{nullptr, 0};
-    }
-    char* buf = static_cast<char*>(std::malloc(s.size() + 1));
-    std::memcpy(buf, s.data(), s.size());
-    buf[s.size()] = '\0';
-    return PluginxxString{buf, static_cast<uint64_t>(s.size())};
-}
-
 /// 折叠内容回调: 正文就是那一行文本 (空正文 = 不绐自定义内容)
 static int32_t testCollapsedText(const PluginxxOperatorNotify* notify, const std::string& text) {
     if (!notify || !notify->done || text.empty()) {

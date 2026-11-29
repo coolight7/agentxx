@@ -1178,11 +1178,10 @@ asio::awaitable<std::expected<McpPromptResult, std::string>>
     co_return pr;
 }
 
+/// 一次性创建全部工具 (当前由调用方逐个 [createTool]; 保留空实现给"整批建"留接口)
 std::vector<std::unique_ptr<agentxx::tools::XXToolBase>>
-    McpClient::createTools(std::weak_ptr<agentxx::agent::AgentContext> ctx) {
-    std::vector<std::unique_ptr<agentxx::tools::XXToolBase>> tools;
-    auto                                                     self = shared_from_this();
-    return tools;
+    McpClient::createTools(std::weak_ptr<agentxx::agent::AgentContext> /*ctx*/) {
+    return {};
 }
 
 std::unique_ptr<McpClientTool>

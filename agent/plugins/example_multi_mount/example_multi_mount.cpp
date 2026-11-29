@@ -32,14 +32,6 @@ struct MountState {
     int                       count      = 1;
 };
 
-static auto guardLogger(MultiMountCtx* ctx) noexcept {
-    return [ctx](const char* msg) noexcept {
-        if (ctx && ctx->host && ctx->iface.log && ctx->iface.log->log) {
-            agentxx::plugin::logTo(ctx->host, ctx->iface.log, 4, "example_multi_mount", msg);
-        }
-    };
-}
-
 extern "C" PLUGINXX_EXPORT int32_t agentxx_agent_plugin_get_info(PluginxxInfo* out) {
     return agentxx::plugin::detail::fillAgentPluginInfo(
         out,
@@ -63,7 +55,7 @@ extern "C" PLUGINXX_EXPORT void agentxx_agent_plugin_create(
         notify,
         err,
         "example_multi_mount",
-        [](MultiMountCtx& ctx) -> std::string {
+        [](MultiMountCtx& /*ctx*/) -> std::string {
             return {};
         },
         [](MultiMountCtx& c, const PluginxxOperatorNotify* n, PluginxxString* e) {

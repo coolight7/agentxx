@@ -2642,13 +2642,16 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_runtime_submit_async_work(
 
     // 事件回调: 跨边界函数指针与 user_data 按值带进 C++ 闭包
     if (spec->on_event != nullptr) {
-        auto fn = spec->on_event;
-        auto ud = spec->user_data;
+        auto fn            = spec->on_event;
+        auto eventUserData = spec->user_data;
         work.onEvent
-            = [fn, ud](agent::AsyncWorkEventPhase phase, const utilxx_base::Json& payload) {
+            = [fn, eventUserData](
+                  agent::AsyncWorkEventPhase phase,
+                  const utilxx_base::Json& payload
+              ) {
                   const std::string        text = payload.dump();
                   const PluginxxStringView view{text.data(), text.size()};
-                  fn(ud, static_cast<int32_t>(phase), &view);
+                  fn(eventUserData, static_cast<int32_t>(phase), &view);
               };
     }
 

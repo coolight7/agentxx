@@ -355,7 +355,7 @@ bool unsubscribeOf(PluginInstance* inst, PluginxxSubscription* sub) {
 ///
 /// **回调跑在插件执行线程上**, 与断言所在的线程不同: 计数与载荷都要加锁读写。
 /// 另外表调用返回**不代表回调已经跑过** —— 发布/订阅类回调是排队到插件执行线程
-/// 执行的, 断言前一律先 `co_await waitSubValues/waitSubEnds` 等它落地。
+/// 执行的, 断言前一律先 `co_await waitSubValues/waitSubEnds` 等它跑完。
 struct SubCounter {
     /// 收到一次发布载荷
     void onValue(const PluginxxStringView* payload) {

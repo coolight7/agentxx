@@ -136,7 +136,7 @@ extern "C" PLUGINXX_EXPORT void PLUGINXX_CALL agentxx_agent_plugin_create(
     const PluginxxOperatorNotify* notify,
     PluginxxString*               err
 ) {
-    // 本插件的构造只有接口查询, 注册事务交给 uncensoredAgentStart
+    // 本插件的构造只有接口查询, 注册事务交给 createCtxEntry 的启动回调
     agentxx::plugin::detail::createCtxEntry<UncensoredCtx>(
         host,
         plugin_ctx,
@@ -148,16 +148,6 @@ extern "C" PLUGINXX_EXPORT void PLUGINXX_CALL agentxx_agent_plugin_create(
             n->done(n->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
         }
     );
-}
-static void uncensoredAgentStart( 
-    UncensoredCtx&                ctx,
-    const PluginxxOperatorNotify* notify,
-    PluginxxString*
-) {
-    // 本插件没有进程级工作: 提示词注入是 agent 级, 放到 mount
-    notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
-    (void)ctx;
-    return;
 }
 
 static void* uncensoredAgentMount(

@@ -1637,7 +1637,6 @@ asio::awaitable<void> runBody(
         const auto victimReply
             = callRuntime<&AgentxxPluginRuntimeIface::open_channel>(hostView, runtime, &chSpec);
         XX_TEST_EXPECT_TRUE(victimReply.ok);
-        const int64_t victimId = victimReply.id();
         XX_TEST_EXPECT_TRUE(co_await waitUntil(
             ex,
             30s,

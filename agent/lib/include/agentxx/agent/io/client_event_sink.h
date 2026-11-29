@@ -35,27 +35,27 @@ public:
     /// 连接状态变化 (state: "connecting" / "connected" / "failed";
     ///  progress: 启动步骤文本, 可为空)
     /// - payload: {"connState": "...", "startupProgress": "..."}
-    virtual void onConnStateChanged(std::string_view state, std::string_view progress) {}
+    virtual void onConnStateChanged(std::string_view /*state*/, std::string_view /*progress*/) {}
 
     /// 用户输入已发送 (text 为发送原文)
     /// - payload: {"sessionId": "...", "text": "..."}
-    virtual void onUserInput(std::string_view sessionId, std::string_view text) {}
+    virtual void onUserInput(std::string_view /*sessionId*/, std::string_view /*text*/) {}
 
     /// 增量事件 (流式 token / tool 生命周期 / 轮次边界等)
     /// - payload: delta JSON (与 wire delta 字段一致)
-    virtual void onDelta(const WireDelta& delta) {}
+    virtual void onDelta(const WireDelta& /*delta*/) {}
 
     /// 轮次结束
     /// - payload: turn result JSON
-    virtual void onTurnResult(const WireTurnResult& result) {}
+    virtual void onTurnResult(const WireTurnResult& /*result*/) {}
 
     /// 当前会话切换 (sessionId 为切换后的会话)
     /// - payload: {"sessionId": "..."}
-    virtual void onSessionSwitched(std::string_view sessionId) {}
+    virtual void onSessionSwitched(std::string_view /*sessionId*/) {}
 
     /// 插件事件转发 (Server -> Client, WirePluginData)
     /// - payload: {"topic": "...", "data": "..."} (topic 与总线主题同名)
-    virtual void onPluginData(const WirePluginData& data) {}
+    virtual void onPluginData(const WirePluginData& /*data*/) {}
 };
 
 } // namespace agent

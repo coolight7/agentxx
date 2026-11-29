@@ -1143,10 +1143,10 @@ throw new Error("top-level rollback probe");
             } st;
 
             PluginxxString loadErr{nullptr, 0};
-            auto*          jsInst = ctx->pluginManager->find("example_js").get();
-            XX_TEST_EXPECT_TRUE(jsInst != nullptr);
+            auto*          jsFound = ctx->pluginManager->find("example_js").get();
+            XX_TEST_EXPECT_TRUE(jsFound != nullptr);
             auto* op = ctx->pluginManager->invokeCapabilityAsync(
-                jsInst,
+                jsFound,
                 nullptr, ///< 主程序外部发起 (不归属于某个 agent)
                 /// 能力的全名: 引擎以短名 `interpreter.js` 声明, 主程序补成 plugin.<插件 id>.<名字>
                 "plugin.agentxx_javascript_engine.interpreter.js",
@@ -1166,7 +1166,7 @@ throw new Error("top-level rollback probe");
             );
             XX_TEST_EXPECT_TRUE(op != nullptr);
             if (loadErr.data) {
-                agentxx::plugin::PluginString::free(jsInst->hostView(), &loadErr);
+                agentxx::plugin::PluginString::free(jsFound->hostView(), &loadErr);
             }
             for (int i = 0; i < 500 && !st.done; ++i) {
                 co_await sleepMs(2);
@@ -2594,18 +2594,18 @@ throw new Error("top-level rollback probe");
                     try {
                         auto sess         = gctx->getSession("graph-test-normal");
                         bool hasUser      = false;
-                        bool hasAssistant = false;
+                        bool sawAssistant = false;
                         for (const auto& m : sess->messages()) {
                             if (m.role == "user") {
                                 hasUser = true;
                             }
                             if (m.role == "assistant") {
-                                hasAssistant = true;
+                                sawAssistant = true;
                             }
                         }
                         // 应包含用户消息与 llm 最终回答
                         XX_TEST_EXPECT_TRUE(hasUser);
-                        XX_TEST_EXPECT_TRUE(hasAssistant);
+                        XX_TEST_EXPECT_TRUE(sawAssistant);
                     } catch (...) {
                         XX_TEST_EXPECT_TRUE(false);
                     }
@@ -3852,11 +3852,11 @@ throw new Error("top-level rollback probe");
                 // 建立挂载: 之后加载的插件挂到本 agent (运行期新加载的自动挂上)
                 c->pluginMount = co_await c->pluginManager->mountAgentAsync(c);
 
-                auto inst = co_await c->pluginManager->loadPluginAsync(sysMonPath);
-                XX_TEST_EXPECT_TRUE(inst != nullptr);
+                auto sysMonInst = co_await c->pluginManager->loadPluginAsync(sysMonPath);
+                XX_TEST_EXPECT_TRUE(sysMonInst != nullptr);
                 XX_TEST_EXPECT_TRUE(c->toolRegistry->contains("agentxx_get_system_core_info"));
                 contexts.push_back(c);
-                instances.push_back(inst);
+                instances.push_back(sysMonInst);
             }
 
             // 每个实例独立调用其工具

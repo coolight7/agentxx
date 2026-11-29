@@ -14,6 +14,7 @@
 #include "ftxui/dom/elements.hpp"
 #include "ftxui/screen/screen.hpp"
 #include "pluginxx/ui.h"
+#include "utilxx_base/env.h"
 #include "utilxx_base/json.h"
 #include <algorithm>
 #include <cstdlib>
@@ -96,8 +97,8 @@ namespace {
 
 /// 环境变量开关: 是否重写基线
 bool snapshotUpdateModeFromEnv() {
-    const char* v = std::getenv("AGENTXX_UPDATE_UI_SNAPSHOTS");
-    return v != nullptr && (std::string_view{v} == "1" || std::string_view{v} == "true");
+    const auto v = utilxx_base::getEnv("AGENTXX_UPDATE_UI_SNAPSHOTS");
+    return v.has_value() && (*v == "1" || *v == "true");
 }
 
 std::string fileOf(std::string_view name) {

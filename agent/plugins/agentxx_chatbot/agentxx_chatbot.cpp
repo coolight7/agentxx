@@ -376,11 +376,11 @@ struct ChatbotCtx : public PluginBase {
     }
 
     /// 在插件 io 线程上起一段协程 (不等结果; 异常只记日志)
-    void spawnIo(asio::awaitable<void> work) {
+    void spawnIo(asio::awaitable<void> task) {
         if (!io || ioStopped.load(std::memory_order_acquire)) {
             return;
         }
-        asio::co_spawn(*io, std::move(work), asio::detached);
+        asio::co_spawn(*io, std::move(task), asio::detached);
     }
 
     /// 在插件 io 线程上执行**并等待结果** (工具用; 带超时, 不无限等)

@@ -1984,7 +1984,7 @@ static void PLUGINXX_CALL xx_cfree(void* ptr) {
 
 // ---- COM 风格接口表查询 ----
 const void* PLUGINXX_CALL
-    xx_cquery_interface(const PluginxxHost* host, const PluginxxStringView* iid) {
+    xx_cquery_interface(const PluginxxHost* /*host*/, const PluginxxStringView* iid) {
     if (!iid || !iid->data) {
         return nullptr;
     }

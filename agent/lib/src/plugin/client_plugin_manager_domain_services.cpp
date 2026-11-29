@@ -228,12 +228,12 @@ void ClientPluginManager::ensureClientChannelDeclared(std::string_view id) {
         decl.owner   = std::string{owner};
         decl.cache   = pluginxx::BroadcastCache_e::None;
         decl.publish = pluginxx::BroadcastPublisher_e::Anyone;
-    } else if (const auto owner = agentxx::events::naming::pluginNameOfTopic(id);
-               !owner.empty()) {
+    } else if (const auto pluginOwner = agentxx::events::naming::pluginNameOfTopic(id);
+               !pluginOwner.empty()) {
         // 插件自建频道 / 网络事件 (`plugin.<插件名>.<名字>`): 属主按名字推断,
         // 发布权与 agent 侧 [PluginManager::ensureTopicBroadcast] 同一份约定
         // (框架对插件声明这类频道的默认值 = 任何人可发)
-        decl.owner   = std::string{owner};
+        decl.owner   = std::string{pluginOwner};
         decl.cache   = pluginxx::BroadcastCache_e::Latest;
         decl.publish = pluginxx::BroadcastPublisher_e::Anyone;
     } else {
@@ -289,10 +289,10 @@ void ClientPluginManager::publishClientChannel(
     if (const auto owner = agentxx::events::naming::clientPluginNameOfTopic(channel);
         !owner.empty()) {
         publisher = std::string{owner};
-    } else if (const auto owner = agentxx::events::naming::pluginNameOfTopic(channel);
-               !owner.empty()) {
+    } else if (const auto pluginOwner = agentxx::events::naming::pluginNameOfTopic(channel);
+               !pluginOwner.empty()) {
         // 插件自建频道 (网络事件等): 主程序以该插件身份代发
-        publisher = std::string{owner};
+        publisher = std::string{pluginOwner};
     }
 
     std::string err;

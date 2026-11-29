@@ -101,32 +101,32 @@ public:
     /// - 如果是消息节点，应当在此添加错误消息; 之后不再执行该 handle 的
     ///   baseRun (错误替代后续正常流程)
     virtual void onHandleStartError(
-        bool                                                errorRethrow,
-        bool                                                isCurrentError,
-        std::string_view                                    exceptionStr,
-        agentxx::middleware::BaseMiddlewareHandleInterface& item,
-        neograph::graph::NodeInput&                         in,
-        neograph::graph::NodeOutput&                        result
+        bool /*errorRethrow*/,
+        bool /*isCurrentError*/,
+        std::string_view /*exceptionStr*/,
+        agentxx::middleware::BaseMiddlewareHandleInterface& /*item*/,
+        neograph::graph::NodeInput& /*in*/,
+        neograph::graph::NodeOutput& /*result*/
     ) noexcept {}
 
     /// 节点自身 baseRun 抛错时的错误回调
     virtual void onHandleBaseRunError(
-        bool                         errorRethrow,
-        bool                         isCurrentError,
-        std::string_view             exceptionStr,
-        neograph::graph::NodeInput&  in,
-        neograph::graph::NodeOutput& result
+        bool /*errorRethrow*/,
+        bool /*isCurrentError*/,
+        std::string_view /*exceptionStr*/,
+        neograph::graph::NodeInput& /*in*/,
+        neograph::graph::NodeOutput& /*result*/
     ) noexcept {}
 
     /// end 阶段抛错时的错误回调
     /// - 一般不修改 [result]，错误消息已由前面的 start/baseRun 添加
     virtual void onHandleEndError(
-        bool                                                errorRethrow,
-        bool                                                isCurrentError,
-        std::string_view                                    exceptionStr,
-        agentxx::middleware::BaseMiddlewareHandleInterface& item,
-        const neograph::graph::NodeInput&                   in,
-        neograph::graph::NodeOutput&                        result
+        bool /*errorRethrow*/,
+        bool /*isCurrentError*/,
+        std::string_view /*exceptionStr*/,
+        agentxx::middleware::BaseMiddlewareHandleInterface& /*item*/,
+        const neograph::graph::NodeInput& /*in*/,
+        neograph::graph::NodeOutput& /*result*/
     ) noexcept {}
 
     virtual asio::awaitable<void> baseRun(

@@ -160,7 +160,7 @@ void PLUGINXX_CALL echoDocGenerate(
         return;
     }
     const char* doc = user_data != nullptr ? static_cast<const char*>(user_data) : "{}";
-    std::string payload{"{\json\:"};
+    std::string payload{"{\"json\":"};
     payload += doc;
     payload += "}";
     const PluginxxStringView view{
@@ -365,7 +365,16 @@ extern "C" PLUGINXX_EXPORT void agentxx_client_plugin_create(
     }
 
     auto* ctx = static_cast<ProbeCtx*>(*plugin_ctx);
+#if defined(_MSC_VER)
+    // 本插件只用纯 C ABI 头 (不链工具库), 读一个测试开关用 std::getenv 就够;
+    // MSVC 把它标成不安全 (要求 _dupenv_s), 这里局部关掉该提示
+#  pragma warning(push)
+#  pragma warning(disable : 4996)
+#endif
     const char* okFlag = std::getenv("AGENTXX_TEST_CLIENT_START_OK");
+#if defined(_MSC_VER)
+#  pragma warning(pop)
+#endif
     if (!registerAll(host, ctx, error_out)) {
         if (notify && notify->done) {
             auto msg = error_out && error_out->data

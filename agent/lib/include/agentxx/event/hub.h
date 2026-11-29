@@ -753,7 +753,7 @@ std::string renderEventText(
 );
 
 /// `await` 超时文本
-std::string renderAwaitTimeout(const EventWaitSpec& spec, int64_t waitedMs);
+std::string renderAwaitTimeout(int64_t waitedMs);
 
 } // namespace events
 } // namespace agentxx

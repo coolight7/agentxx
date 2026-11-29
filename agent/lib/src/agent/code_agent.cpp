@@ -171,7 +171,7 @@ asio::awaitable<void> CodeAgent::initMiddleware() {
                                      neograph::graph::NodeOutput&      result
                                  ) -> asio::awaitable<void> {
                     if (config->logPrintToolcall) {
-                        agentxx::nodes::ToolcallWrapNode::defStdoutLogOnToolcallEnd(in, result);
+                        agentxx::nodes::ToolcallWrapNode::defStdoutLogOnToolcallEnd(result);
                     }
                     if (auto ctxPtr = ctx.lock()) {
                         auto session = ctxPtr->sessions->get(in.ctx.thread_id);
@@ -336,14 +336,13 @@ asio::awaitable<std::vector<std::unique_ptr<agentxx::tools::XXToolBase>>> CodeAg
                 // 都发送一次完成信号, 避免主协程收不满 n 个信号死锁
                 [doneCh](std::exception_ptr ep) {
                     if (ep) {
-                        agentxx::util::catchError<bool>(
+                        // void 形态的 catchError: 函数体只会重抛, 不给返回值
+                        agentxx::util::catchError(
                             [&]() {
                                 std::rethrow_exception(ep);
-                                return true;
                             },
                             [](std::string errmsg) {
                                 XX_LOGE("[agentxx] MCP load coroutine error: {}", errmsg);
-                                return false;
                             }
                         );
                     }

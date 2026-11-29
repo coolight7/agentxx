@@ -303,9 +303,9 @@ asio::awaitable<agentxx::util::ToolResult>
         auto baseRef  = argString(arguments, "base_ref");
 
         // 名称清洗/生成 (纯函数, io 线程可做); 冲突检查在 offload 内以最终状态为准
-        std::string name
+        std::string worktreeName
             = userName.empty() ? std::string{} : worktree::sanitizeWorktreeName(userName);
-        if (!userName.empty() && name.empty()) {
+        if (!userName.empty() && worktreeName.empty()) {
             throw std::invalid_argument{fmt::format(
                 "invalid worktree name '{}' (allowed chars: letters, digits, '.', '_', '-')",
                 userName
@@ -327,7 +327,7 @@ asio::awaitable<agentxx::util::ToolResult>
             *ctxPtr->threadPool,
             // 图引擎取消令牌 -> utilxx::CancelToken (统一取消抽象)
             agentxx::util::adaptCancelToken(cancelToken),
-            [effectiveDir, name, baseRef](std::atomic<bool>& cancelFlag
+            [effectiveDir, worktreeName, baseRef](std::atomic<bool>& cancelFlag
             ) -> asio::awaitable<CreateOutcome> {
                 namespace fw = agentxx::tools::worktree;
                 CreateOutcome out;
@@ -341,9 +341,9 @@ asio::awaitable<agentxx::util::ToolResult>
                     co_return out;
                 }
                 const std::string repoRootDir = *rootOpt;
-                out.name                      = name.empty()
+                out.name                      = worktreeName.empty()
                                                     ? fw::sanitizeWorktreeName(generateWorktreeName(repoRootDir))
-                                                    : name;
+                                                    : worktreeName;
                 if (out.name.empty()) {
                     out.error = "failed to generate a valid worktree name";
                     co_return out;
@@ -508,12 +508,13 @@ asio::awaitable<agentxx::util::ToolResult>
                 "no active worktree for this session; pass `name` or bind one first"
             };
         }
-        std::string name = targetName.empty() ? binding->name
-                                              : worktree::sanitizeWorktreeName(targetName);
-        if (name.empty()) {
+        std::string targetWorktreeName = targetName.empty()
+                                             ? binding->name
+                                             : worktree::sanitizeWorktreeName(targetName);
+        if (targetWorktreeName.empty()) {
             throw std::invalid_argument{fmt::format("invalid worktree name '{}'", targetName)};
         }
-        bool removesCurrent = (binding != nullptr && binding->name == name);
+        bool removesCurrent = (binding != nullptr && binding->name == targetWorktreeName);
 
         struct RemoveOutcome {
             std::string error;
@@ -528,7 +529,7 @@ asio::awaitable<agentxx::util::ToolResult>
             *ctxPtr->threadPool,
             // 图引擎取消令牌 -> utilxx::CancelToken (统一取消抽象)
             agentxx::util::adaptCancelToken(cancelToken),
-            [&, name, force](std::atomic<bool>& cancelFlag) -> asio::awaitable<RemoveOutcome> {
+            [&, targetWorktreeName, force](std::atomic<bool>& cancelFlag) -> asio::awaitable<RemoveOutcome> {
                 namespace fw = agentxx::tools::worktree;
                 RemoveOutcome out;
                 std::string   root;
@@ -549,7 +550,8 @@ asio::awaitable<agentxx::util::ToolResult>
                 }
                 // 目标必须是本约定目录下的已注册 worktree (防误删任意路径)
                 auto expected
-                    = (std::filesystem::path{fw::worktreesRoot(root)} / name).generic_string();
+                    = (std::filesystem::path{fw::worktreesRoot(root)} / targetWorktreeName)
+                          .generic_string();
                 bool found = false;
                 for (const auto& e : fw::listWorktrees(root)) {
                     if (cancelFlag.load(std::memory_order_acquire)) {
@@ -563,7 +565,10 @@ asio::awaitable<agentxx::util::ToolResult>
                     }
                 }
                 if (!found) {
-                    out.error = fmt::format("'{}' is not a registered agentxx worktree", name);
+                    out.error = fmt::format(
+                        "'{}' is not a registered agentxx worktree",
+                        targetWorktreeName
+                    );
                     co_return out;
                 }
                 // 脏检查: 有未提交工作或未合并提交且未显式 force 时拒绝 (提醒先提交)
@@ -579,7 +584,7 @@ asio::awaitable<agentxx::util::ToolResult>
                     out.unmerged  = st->unmerged;
                     out.error     = fmt::format(
                         "worktree '{}' has pending work (modified:{} added:{} deleted:{} renamed:{} untracked:{} unmerged-commits:{}); commit them first or pass force=true",
-                        name,
+                        targetWorktreeName,
                         st->modified,
                         st->added,
                         st->deleted,
@@ -589,9 +594,12 @@ asio::awaitable<agentxx::util::ToolResult>
                     );
                     co_return out;
                 }
-                auto r = fw::removeWorktreeByName(root, name, force);
+                auto r = fw::removeWorktreeByName(root, targetWorktreeName, force);
                 if (!r.ok()) {
-                    out.error = r.errorText(fmt::format("git worktree remove '{}'", name));
+                    out.error = r.errorText(fmt::format(
+                        "git worktree remove '{}'",
+                        targetWorktreeName
+                    ));
                     co_return out;
                 }
                 out.removed = true;

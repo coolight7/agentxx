@@ -2054,14 +2054,14 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
         const bool        border  = (variant == "card");
         // inset: 左右各缩进 1 列 (终端没有背景块时用缩进表达"内容区")
         const int insetCols = (variant == "inset") ? 1 : 0;
-        Insets    pad       = insetsOf(item.padding);
-        if (pad.empty()) {
-            pad.left  = border ? 1 : 0;
-            pad.right = border ? 1 : 0;
-            pad.top   = border ? 0 : 0;
+        Insets    blockPad  = insetsOf(item.padding);
+        if (blockPad.empty()) {
+            blockPad.left  = border ? 1 : 0;
+            blockPad.right = border ? 1 : 0;
+            blockPad.top   = border ? 0 : 0;
         }
         const Insets margin = insetsOf(item.margin);
-        const int    frame  = (border ? 2 : 0) + pad.left + pad.right + insetCols * 2;
+        const int    frame  = (border ? 2 : 0) + blockPad.left + blockPad.right + insetCols * 2;
         const int    innerW = std::max(1, contentWidth(ctx) - frame);
 
         for (int i = 0; i < margin.top; ++i) {
@@ -2072,18 +2072,18 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
         if (insetCols > 0) {
             innerEl = hbox({text(spaces(insetCols)), std::move(innerEl)});
         }
-        if (pad.left > 0 || pad.right > 0) {
+        if (blockPad.left > 0 || blockPad.right > 0) {
             innerEl = hbox({
-                text(spaces(pad.left)),
+                text(spaces(blockPad.left)),
                 std::move(innerEl),
-                text(spaces(std::max(0, pad.right))),
+                text(spaces(std::max(0, blockPad.right))),
             });
         }
         Element boxEl = std::move(innerEl);
-        for (int i = 0; i < pad.top; ++i) {
+        for (int i = 0; i < blockPad.top; ++i) {
             boxEl = vbox({text(" "), std::move(boxEl)});
         }
-        for (int i = 0; i < pad.bottom; ++i) {
+        for (int i = 0; i < blockPad.bottom; ++i) {
             boxEl = vbox({std::move(boxEl), text(" ")});
         }
         if (border) {
@@ -2100,10 +2100,11 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
                         | color(theme.hintColor);
             }
         }
-        const int    dx = (border ? 1 : 0) + pad.left + insetCols;
-        const int    dy = (border ? 1 : 0) + pad.top;
+        const int    dx = (border ? 1 : 0) + blockPad.left + insetCols;
+        const int    dy = (border ? 1 : 0) + blockPad.top;
         const size_t lines
-            = inner.lines + static_cast<size_t>(pad.top + pad.bottom) + (border ? 2u : 0u);
+            = inner.lines + static_cast<size_t>(blockPad.top + blockPad.bottom)
+              + (border ? 2u : 0u);
         std::vector<UiHitRegion> regions;
         for (const auto& region : inner.regions) {
             regions.push_back(region.offsetBy(dx, dy));

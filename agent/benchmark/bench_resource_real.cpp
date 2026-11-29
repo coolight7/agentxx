@@ -96,7 +96,11 @@ public:
             fileFd_ = fd;
         }
         if (fileFd_ < 0) {
-            fileFd_ = ::_open("NUL", _O_WRONLY);
+            // 丢弃输出: 打到 NUL 设备 (_sopen_s 代替被 MSVC 标为不安全的 _open)
+            int nullFd = -1;
+            if (::_sopen_s(&nullFd, "NUL", _O_WRONLY, _SH_DENYNO, _S_IREAD | _S_IWRITE) == 0) {
+                fileFd_ = nullFd;
+            }
             path_.clear();
         }
         if (fileFd_ >= 0) {
@@ -283,7 +287,7 @@ struct HeadlessWsDriver {
 inline std::shared_ptr<HeadlessWsDriver> startHeadlessWsClient(
     std::string_view                        wsUrl,
     std::string_view                        token,
-    const std::vector<agent::PluginConfig>& plugins = {}
+    const std::vector<agent::PluginConfig>& /*plugins*/ = {}
 ) {
     auto drv       = std::make_shared<HeadlessWsDriver>();
     drv->sessionId = generateBenchSessionId();

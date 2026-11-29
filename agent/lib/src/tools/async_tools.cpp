@@ -27,9 +27,6 @@ namespace {
 
 using utilxx_base::Json;
 
-/// 后台任务的结果事件名 (单一事件名, 靠值里的 `asyncId` 区分; `await` 超时文本用它)
-constexpr std::string_view kAsyncDoneEvent = agentxx::events::naming::kAgentAsyncDoneEvent;
-
 /// `await` 默认与硬上限 (毫秒): 它会让本轮停在这里, 必须有界
 constexpr int64_t kAwaitDefaultMs = 30 * 1000;
 constexpr int64_t kAwaitMaxMs     = 5 * 60 * 1000;
@@ -783,12 +780,7 @@ asio::awaitable<agentxx::util::ToolResult> AsyncAwaitTool::execute_async(const J
         throw neograph::graph::CancelledException{"async await canceled"};
     }
 
-    agentxx::events::EventWaitSpec spec;
-    spec.event   = std::string{kAsyncDoneEvent};
-    spec.ref     = asyncId;
-    spec.mode    = "first";
-    spec.timeout = std::chrono::milliseconds{timeoutMs};
-    co_return agentxx::util::ToolResult::ok(agentxx::events::renderAwaitTimeout(spec, timeoutMs));
+    co_return agentxx::util::ToolResult::ok(agentxx::events::renderAwaitTimeout(timeoutMs));
 }
 
 // ===========================================================================

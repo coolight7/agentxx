@@ -1230,6 +1230,12 @@ agent/script/build_plugins.sh --config Release --jobs 8 --list
     `File Type: ANONYMOUS OBJECT`), 二者互斥。
     实测导出数: base 3144→208, utilxx 46163→119, pluginxx 1273→27 (无公开 API 缺失);
     静态使用方由目标接口定义 `CXX_*_STATIC` → 宏为空 (非 dllimport)
+  - **导出类带标准库成员的声明要包一层警告开关**: MSVC `/W4` 会对导出类里的
+    `std::string`/`std::mutex` 一类成员报 C4251/C4275 (使用方编译该头时也报)。
+    这类头文件在声明前后成对写 `UTILXX_BASE_DLL_IFACE_WARN_PUSH` / `..._POP`
+    (utilxx / pluginxx 同名宏前缀不同, 定义在各库 `export.h`, 非 MSVC 为空),
+    并注明理由 (库与使用方始终同一编译器 + 同一 CRT, 成员布局一致)。
+    新增这类导出类时照此办理, 不要用全局 `/wd4251` 关掉整份警告
   - hyperscan: fat runtime (运行期多微架构分发, 仅 Linux) **固定禁用** (与 LTO 互斥),
     改用编译期基线 ISA (按目标架构自动选择: x86_64 → `x86-64-v2`, x86 → `core2`),
     从而 hyperscan 也参与 LTO

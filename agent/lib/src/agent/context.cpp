@@ -985,10 +985,10 @@ std::shared_ptr<Session> SessionsManager::getOrCreate(std::string_view sessionId
     }
     auto session = std::make_shared<Session>();
     // 拷贝到局部: 供 lambda 按值捕获 (成员无法直接捕获)
-    auto sessionStore = this->sessionStore;
-    if (sessionStore) {
+    auto localStore = this->sessionStore;
+    if (localStore) {
         // 从 SQLite 恢复该 session 的展示历史尾窗/LLM 上下文, 并绑定持久化回调
-        auto loaded = sessionStore->loadSession(sessionId, viewTailCount());
+        auto loaded = localStore->loadSession(sessionId, viewTailCount());
         // 恢复的工具行参数按当前工具 schema 修正 (库里存的是模型原文)
         normalizeToolViewArgs(loaded.viewMessages);
         session->setViewWindowCap(viewWindowMessages);
@@ -1000,7 +1000,7 @@ std::shared_ptr<Session> SessionsManager::getOrCreate(std::string_view sessionId
         );
         session->replaceMessagesFromJson(loaded.llmMessages);
         session->setStoreHooks(
-            makeSessionStoreHooks(sessionStore, std::string{sessionId}, session, toolArgsNormalizer)
+            makeSessionStoreHooks(localStore, std::string{sessionId}, session, toolArgsNormalizer)
         );
         // 累计用量同样从用量记录恢复 (之后每次模型调用累加, 见 nodes/modelcall.cpp):
         // 界面显示"本会话已消耗多少 token"跨进程重启连续
@@ -1022,20 +1022,20 @@ asio::awaitable<std::shared_ptr<Session>>
         co_return it->second;
     }
 
-    auto                        sessionStore = this->sessionStore;
-    const size_t                tailCount    = viewTailCount();
+    auto                        localStore = this->sessionStore;
+    const size_t                tailCount  = viewTailCount();
     SessionStore::LoadedSession loaded;
-    if (sessionStore) {
+    if (localStore) {
         if (pool) {
             loaded = co_await utilxx::offloadAsync<SessionStore::LoadedSession>(
                 *pool,
-                [sessionStore, tailCount, sid = std::string(sessionId)]()
+                [localStore, tailCount, sid = std::string(sessionId)]()
                     -> asio::awaitable<SessionStore::LoadedSession> {
-                    co_return sessionStore->loadSession(sid, tailCount);
+                    co_return localStore->loadSession(sid, tailCount);
                 }
             );
         } else {
-            loaded = sessionStore->loadSession(sessionId, tailCount);
+            loaded = localStore->loadSession(sessionId, tailCount);
         }
     }
 
@@ -1045,7 +1045,7 @@ asio::awaitable<std::shared_ptr<Session>>
     }
 
     auto session = std::make_shared<Session>();
-    if (sessionStore) {
+    if (localStore) {
         session->setViewWindowCap(viewWindowMessages);
         // 恢复的工具行参数按当前工具 schema 修正 (与 getOrCreate 同一处理)
         normalizeToolViewArgs(loaded.viewMessages);
@@ -1057,7 +1057,7 @@ asio::awaitable<std::shared_ptr<Session>>
         );
         session->replaceMessagesFromJson(loaded.llmMessages);
         session->setStoreHooks(
-            makeSessionStoreHooks(sessionStore, std::string{sessionId}, session, toolArgsNormalizer)
+            makeSessionStoreHooks(localStore, std::string{sessionId}, session, toolArgsNormalizer)
         );
         // 累计用量从用量记录恢复 (与 getOrCreate 同一处理)
         if (session->contextStats) {

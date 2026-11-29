@@ -18,8 +18,10 @@ int g_mermaid_state_failed = 0;
 #define XX_TEST_PASSED g_mermaid_state_passed
 #define XX_TEST_FAILED g_mermaid_state_failed
 #if XX_IS_WIN_D
-#define NOMINMAX
-#include <windows.h>
+#  ifndef NOMINMAX
+#    define NOMINMAX // 测试框架头可能已定义, 避免 C4005 重定义告警
+#  endif
+#  include <windows.h>
 #else
 #include <fcntl.h>
 #include <unistd.h>

@@ -3621,6 +3621,13 @@ namespace detail {
 /// 按可调用性选择图节点业务签名：fn(ctx, request, ctl) / fn(ctx, request)。
 /// 返回类型原样转发：快同步节点返回 `std::string`（节点输出 JSON），
 /// 锚定协程节点返回 `asio::awaitable<T>`（同上，result 为节点输出 JSON）。
+///
+/// - 节点实现可以只写出 `throw`（失败节点就这么写）: 此时下面的 `return` 被判为不可达,
+///   MSVC 报 C4702; 这里局部关掉 (不是我们代码的问题, 不在别处放宽该警告)
+#if defined(_MSC_VER)
+#  pragma warning(push)
+#  pragma warning(disable : 4702)
+#endif
 template<typename NodeFn, typename Ctx>
 inline decltype(auto) invokeGraphNode(NodeFn& fn, Ctx& ctx, const RootRequest& req, OpCtl ctl) {
     if constexpr (std::is_invocable_v<NodeFn, Ctx&, const RootRequest&, OpCtl>) {
@@ -3629,6 +3636,9 @@ inline decltype(auto) invokeGraphNode(NodeFn& fn, Ctx& ctx, const RootRequest& r
         return fn(ctx, req);
     }
 }
+#if defined(_MSC_VER)
+#  pragma warning(pop)
+#endif
 
 } // namespace detail
 

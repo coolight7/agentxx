@@ -357,7 +357,7 @@ extern "C" PLUGINXX_EXPORT void agentxx_agent_plugin_create(
         notify,
         err,
         "example_runtime",
-        [](RuntimeCtx& ctx) -> std::string {
+        [](RuntimeCtx& /*ctx*/) -> std::string {
             return {};
         },
         [](RuntimeCtx& c, const PluginxxOperatorNotify* n, PluginxxString* e) {

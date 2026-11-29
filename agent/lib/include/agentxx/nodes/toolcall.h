@@ -230,9 +230,8 @@ public:
     );
 
     static void defStdoutLogOnToolcallEnd(
-        const neograph::graph::NodeInput& in,
-        neograph::graph::NodeOutput&      result,
-        size_t                            limitOutput = 0
+        neograph::graph::NodeOutput& result,
+        size_t                       limitOutput = 0
     );
 };
 } // namespace nodes

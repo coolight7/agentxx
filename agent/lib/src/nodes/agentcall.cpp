@@ -96,15 +96,13 @@ asio::awaitable<void> AgentEndCallWrapNode::onHandleEnd(
 }
 
 void AgentEndCallWrapNode::onHandleEndError(
-    bool                                                errorRethrow,
-    bool                                                isCurrentError,
-    std::string_view                                    exceptionStr,
-    agentxx::middleware::BaseMiddlewareHandleInterface& item,
-    const neograph::graph::NodeInput&                   in,
-    neograph::graph::NodeOutput&                        result
-) noexcept {
-    return;
-}
+    bool /*errorRethrow*/,
+    bool /*isCurrentError*/,
+    std::string_view /*exceptionStr*/,
+    agentxx::middleware::BaseMiddlewareHandleInterface& /*item*/,
+    const neograph::graph::NodeInput& /*in*/,
+    neograph::graph::NodeOutput& /*result*/
+) noexcept {}
 
 } // namespace nodes
 } // namespace agentxx

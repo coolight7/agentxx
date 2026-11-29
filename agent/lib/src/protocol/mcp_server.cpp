@@ -965,7 +965,7 @@ json McpServer::buildCapabilities() const {
     return capabilities;
 }
 
-json McpServer::handleDiscover(const json& id, const json& params) {
+json McpServer::handleDiscover(const json& id, const json& /*params*/) {
     json result;
     json versions = json::array();
     for (const auto& sv : kMcpSupportedProtocols) {
@@ -1243,7 +1243,7 @@ json McpServer::handlePromptsGet(const json& id, const json& params) {
     return jsonRpcResponse(id, std::move(rj));
 }
 
-json McpServer::handleLoggingSetLevel(const json& id, const json& params) {
+json McpServer::handleLoggingSetLevel(const json& id, const json& /*params*/) {
     return jsonRpcResponse(id, json::object());
 }
 

@@ -207,7 +207,7 @@ asio::awaitable<TestResult> run_plugin_multi_instance_tests() {
             };
 
             auto                   st = std::make_shared<TaskState>();
-            auto                   ex = co_await asio::this_coro::executor;
+            auto                   taskEx = co_await asio::this_coro::executor;
             PluginxxOperatorNotify ntf{nullptr, nullptr};
             PluginxxString         err{nullptr, 0};
             auto*                  h = ctxA->pluginManager->registerTask(
@@ -251,7 +251,7 @@ asio::awaitable<TestResult> run_plugin_multi_instance_tests() {
                 if (!stillTracked) {
                     break;
                 }
-                asio::steady_timer t(ex);
+                asio::steady_timer t(taskEx);
                 t.expires_after(std::chrono::milliseconds(5));
                 co_await t.async_wait(asio::use_awaitable);
             }
@@ -295,7 +295,7 @@ asio::awaitable<TestResult> run_plugin_multi_instance_tests() {
                 for (int i = 0;
                      i < 100 && st->cancelCount.load(std::memory_order_relaxed) == 0;
                      ++i) {
-                    asio::steady_timer waitTimer(ex);
+                    asio::steady_timer waitTimer(taskEx);
                     waitTimer.expires_after(std::chrono::milliseconds(2));
                     co_await waitTimer.async_wait(asio::use_awaitable);
                 }
@@ -315,7 +315,7 @@ asio::awaitable<TestResult> run_plugin_multi_instance_tests() {
                     if (!stillTracked) {
                         break;
                     }
-                    asio::steady_timer t(ex);
+                    asio::steady_timer t(taskEx);
                     t.expires_after(std::chrono::milliseconds(5));
                     co_await t.async_wait(asio::use_awaitable);
                 }

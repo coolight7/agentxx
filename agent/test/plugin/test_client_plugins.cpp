@@ -3556,11 +3556,11 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         asio::io_context io;
         auto mgr2 = std::make_shared<agentxx::plugin::ClientPluginManager>(io.get_executor());
         ClientLifecycleProbe probe;
-        auto                 inst = createFake(mgr2, io, "fake_lifecycle", uint64_t{7});
-        inst->lifecycleCreate    = &probeClientCreateHook;
-        inst->lifecycleStop      = &probeClientStopHook;
-        inst->pluginCtx          = &probe;
-        inst->lifecycleStarted   = true;
+        auto                 fakeInst = createFake(mgr2, io, "fake_lifecycle", uint64_t{7});
+        fakeInst->lifecycleCreate = &probeClientCreateHook;
+        fakeInst->lifecycleStop   = &probeClientStopHook;
+        fakeInst->pluginCtx       = &probe;
+        fakeInst->lifecycleStarted = true;
         // disable/enable 是协程: 完成包落在管理器自己的 io 上, 外层测试协程直接
         // co_await 会互相等 (没有别人推进这个局部 io), 所以投到它上面再推动它
         auto runLocal = [&]<typename Fn>(Fn fn) {
@@ -3586,12 +3586,12 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         runLocal([&]() -> asio::awaitable<void> {
             co_await mgr2->disable("fake_lifecycle");
         });
-        XX_TEST_EXPECT_FALSE(inst->enabled);
-        XX_TEST_EXPECT_TRUE(inst->userDisabled);
+        XX_TEST_EXPECT_FALSE(fakeInst->enabled);
+        XX_TEST_EXPECT_TRUE(fakeInst->userDisabled);
         XX_TEST_EXPECT_EQ(probe.stops, 1);
-        XX_TEST_EXPECT_TRUE(inst->lifecycleStopped);
+        XX_TEST_EXPECT_TRUE(fakeInst->lifecycleStopped);
         XX_TEST_EXPECT_EQ(
-            static_cast<int>(inst->lifetime->state()),
+            static_cast<int>(fakeInst->lifetime->state()),
             static_cast<int>(pluginxx::PluginInstanceState::Disabled)
         );
 
@@ -3599,21 +3599,21 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         runLocal([&]() -> asio::awaitable<void> {
             co_await mgr2->enable("fake_lifecycle");
         });
-        XX_TEST_EXPECT_TRUE(inst->enabled);
-        XX_TEST_EXPECT_FALSE(inst->userDisabled);
+        XX_TEST_EXPECT_TRUE(fakeInst->enabled);
+        XX_TEST_EXPECT_FALSE(fakeInst->userDisabled);
         XX_TEST_EXPECT_EQ(probe.starts, 1);
-        XX_TEST_EXPECT_FALSE(inst->lifecycleStopped);
+        XX_TEST_EXPECT_FALSE(fakeInst->lifecycleStopped);
         XX_TEST_EXPECT_EQ(
-            static_cast<int>(inst->lifetime->state()),
+            static_cast<int>(fakeInst->lifetime->state()),
             static_cast<int>(pluginxx::PluginInstanceState::Ready)
         );
 
         // 关闭流程中拒绝启用状态变化
-        inst->lifetime->requestClose();
+        fakeInst->lifetime->requestClose();
         runLocal([&]() -> asio::awaitable<void> {
             co_await mgr2->disable("fake_lifecycle");
         });
-        XX_TEST_EXPECT_TRUE(inst->enabled);
+        XX_TEST_EXPECT_TRUE(fakeInst->enabled);
 
         // 收尾: 卸载路径补齐欠着的 stop, 之后才能 destroy/dlclose
         bool closed = false;
@@ -4762,16 +4762,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
 
     // ---- 32. UI 描述体积上限 (1 MiB: 入口拒绝 + 注册表不变) ----
     {
-        auto mgr = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
-        mgr->setUiAdapter(std::make_shared<MockPluginUiAdapter>());
-        auto inst = co_await mgr->loadNativeAsync(findExamplePluginPath());
-        XX_TEST_EXPECT_TRUE(inst != nullptr);
+        auto mgrCap = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
+        mgrCap->setUiAdapter(std::make_shared<MockPluginUiAdapter>());
+        auto instCap = co_await mgrCap->loadNativeAsync(findExamplePluginPath());
+        XX_TEST_EXPECT_TRUE(instCap != nullptr);
         auto* ifaceUi = agentxx::plugin::queryInterface<AgentxxClientUiIface>(
-            inst->hostView(),
+            instCap->hostView(),
             AGENTXX_IFACE_CLIENT_UI
         );
         XX_TEST_EXPECT_TRUE(ifaceUi != nullptr);
-        if (inst && ifaceUi) {
+        if (instCap && ifaceUi) {
             // 超大内容: 单条 JSON 超过 1 MiB (主程序在入口处直接拒绝, 不解析不落快照)
             const std::string huge = std::string{"{\"items\":[{\"kind\":\"text\",\"text\":\""}
                                      + std::string(1024 * 1024 + 64, 'x') + "\"}]}";
@@ -4780,16 +4780,16 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             // 用 example_plugin 自己注册的面板内容 (它 start 时已注册并推过一份)
             const std::string panelId{"example_plugin.panel"};
             XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
-                auto snap = mgr->uiContentSnapshot();
+                auto snap = mgrCap->uiContentSnapshot();
                 return snap != nullptr
                     && snap->contentOf(agentxx::plugin::kClientUiSlotPanel, panelId) != nullptr;
             }));
 
             // 正常大小先推一次: 后续"拒绝"要与这次的内容对比
             const std::string small{R"({"blocks":[{"kind":"text","text":"ok"}]})"};
-            XX_TEST_EXPECT_EQ(uiPushContent(inst->hostView(), ifaceUi, panelId, small), 0);
+            XX_TEST_EXPECT_EQ(uiPushContent(instCap->hostView(), ifaceUi, panelId, small), 0);
             XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
-                auto snap = mgr->uiContentSnapshot();
+                auto snap = mgrCap->uiContentSnapshot();
                 if (!snap) {
                     return false;
                 }
@@ -4797,11 +4797,11 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 return c != nullptr && c->json == small;
             }));
 
-            XX_TEST_EXPECT_TRUE(uiPushContent(inst->hostView(), ifaceUi, panelId, huge) != 0);
+            XX_TEST_EXPECT_TRUE(uiPushContent(instCap->hostView(), ifaceUi, panelId, huge) != 0);
 
             // 内容保持为上一次成功推送 (拒绝不留半截状态)
             {
-                auto snap = mgr->uiContentSnapshot();
+                auto snap = mgrCap->uiContentSnapshot();
                 XX_TEST_EXPECT_TRUE(snap != nullptr);
                 if (snap) {
                     const auto* found = snap->contentOf(
@@ -4816,7 +4816,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             }
         }
         // 收尾: 卸载实例 (管理器析构时不留待关闭的实例)
-        XX_TEST_EXPECT_TRUE(co_await mgr->unloadAsync("example_plugin"));
+        XX_TEST_EXPECT_TRUE(co_await mgrCap->unloadAsync("example_plugin"));
     }
 
     // ---- 33. 定时器同周期合并: 回调未返回时到期的那几次不排队追补 ----
@@ -4910,21 +4910,21 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(probe.ticks.load() >= 4);
 
         // 收尾: 卸载实例 (等待尚未返回的回调结束), 之后不再有待处理事件
-        std::atomic<bool> unloaded{false};
+        std::atomic<bool> unloadedTimer{false};
         asio::co_spawn(
             ioT,
             keepAliveRun([&]() -> asio::awaitable<void> {
-                unloaded.store(co_await mgrC->unloadAsync("example_plugin"));
+                unloadedTimer.store(co_await mgrC->unloadAsync("example_plugin"));
             }),
             asio::detached
         );
         {
             const auto deadline = clk::now() + std::chrono::milliseconds{2000};
-            while (clk::now() < deadline && !unloaded.load()) {
+            while (clk::now() < deadline && !unloadedTimer.load()) {
                 ioT.run_for(std::chrono::milliseconds{20});
             }
         }
-        XX_TEST_EXPECT_TRUE(unloaded.load());
+        XX_TEST_EXPECT_TRUE(unloadedTimer.load());
         work.reset();
         ioT.run(); // 释放剩余事件 (无待处理事件时立即返回)
         mgrC.reset();
@@ -5410,9 +5410,9 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         auto mgrUi     = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
         auto adapterUi = std::make_shared<MockPluginUiAdapter>();
         mgrUi->setUiAdapter(adapterUi);
-        auto inst = co_await mgrUi->loadNativeAsync(path);
-        XX_TEST_EXPECT_TRUE(inst != nullptr);
-        if (inst) {
+        auto instGen = co_await mgrUi->loadNativeAsync(path);
+        XX_TEST_EXPECT_TRUE(instGen != nullptr);
+        if (instGen) {
             auto probe = std::make_unique<UiGenProbe>();
 
             // 声明项: 状态栏上的一个位置 (数据里带 align / order)
@@ -5428,7 +5428,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 entry.data_json = PluginxxStringView{data.data(), data.size()};
                 entry.order     = 7;
                 XX_TEST_EXPECT_EQ(
-                    mgrUi->registerUiEntry(inst.get(), &entry),
+                    mgrUi->registerUiEntry(instGen.get(), &entry),
                     PLUGINXX_RESULT_OK
                 );
                 auto snap = mgrUi->uiContentSnapshot();
@@ -5443,7 +5443,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 const std::string   badType = "no_such_slot";
                 bad.type = PluginxxStringView{badType.data(), badType.size()};
                 XX_TEST_EXPECT_EQ(
-                    mgrUi->registerUiEntry(inst.get(), &bad),
+                    mgrUi->registerUiEntry(instGen.get(), &bad),
                     PLUGINXX_RESULT_ERR_NOT_DECLARED
                 );
             }
@@ -5462,7 +5462,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 spec.generate  = &testUiGenerate;
                 spec.user_data = probe.get();
                 XX_TEST_EXPECT_EQ(
-                    mgrUi->registerUiContent(inst.get(), &spec),
+                    mgrUi->registerUiContent(instGen.get(), &spec),
                     PLUGINXX_RESULT_OK
                 );
                 const bool generated = co_await waitUntil([&]() {
@@ -5486,7 +5486,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
 
                 // 主动推送: 不等生成函数, 版本号 +1 且内容换成推来的那份
                 const int32_t pushed = mgrUi->pushUiContent(
-                    inst.get(),
+                    instGen.get(),
                     "sys",
                     R"({"json":{"blocks":[{"kind":"Text","text":"pushed"}]}})"
                 );
@@ -5504,7 +5504,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 }
 
                 // 按当前变量重新生成: 生成函数再跑一次, 内容回到它给的那份
-                XX_TEST_EXPECT_EQ(mgrUi->updateUiSlot(inst.get(), "status", "[]"), PLUGINXX_RESULT_OK);
+                XX_TEST_EXPECT_EQ(mgrUi->updateUiSlot(instGen.get(), "status", "[]"), PLUGINXX_RESULT_OK);
                 const bool regenerated = co_await waitUntil([&]() {
                     auto s = mgrUi->uiContentSnapshot();
                     const auto* item = s ? s->contentOf("agentxx.client.status", "sys") : nullptr;
@@ -5527,7 +5527,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 spec.generate  = &testUiGenerate;
                 spec.user_data = badProbe.get();
                 XX_TEST_EXPECT_EQ(
-                    mgrUi->registerUiContent(inst.get(), &spec),
+                    mgrUi->registerUiContent(instGen.get(), &spec),
                     PLUGINXX_RESULT_OK
                 );
                 const bool tried = co_await waitUntil([&]() {
@@ -5558,7 +5558,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 spec.user_data = slowProbe.get();
                 const auto begin = std::chrono::steady_clock::now();
                 XX_TEST_EXPECT_EQ(
-                    mgrUi->registerUiContent(inst.get(), &spec),
+                    mgrUi->registerUiContent(instGen.get(), &spec),
                     PLUGINXX_RESULT_OK
                 );
                 const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -5591,7 +5591,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 slotSpec.id   = PluginxxStringView{slotId.data(), slotId.size()};
                 slotSpec.kind = PluginxxStringView{kind.data(), kind.size()};
                 XX_TEST_EXPECT_EQ(
-                    mgrUi->defineUiSlot(inst.get(), &slotSpec),
+                    mgrUi->defineUiSlot(instGen.get(), &slotSpec),
                     PLUGINXX_RESULT_OK
                 );
                 {
@@ -5611,7 +5611,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 PluginxxUiSlotSpec other = slotSpec;
                 other.id = PluginxxStringView{otherId.data(), otherId.size()};
                 XX_TEST_EXPECT_EQ(
-                    mgrUi->defineUiSlot(inst.get(), &other),
+                    mgrUi->defineUiSlot(instGen.get(), &other),
                     PLUGINXX_RESULT_ERR_PERMISSION
                 );
 

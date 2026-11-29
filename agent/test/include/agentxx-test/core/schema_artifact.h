@@ -25,6 +25,8 @@
 #include <string_view>
 #include <vector>
 
+#include "utilxx_base/env.h"
+
 namespace agentxx {
 namespace test {
 
@@ -143,12 +145,11 @@ inline ArtifactCheck checkGeneratedArtifact(
 
 /// 读取环境变量开关 (`1` / `true` 视为打开)
 inline bool artifactUpdateMode(std::string_view envName) {
-    const char* value = std::getenv(std::string{envName}.c_str());
-    if (value == nullptr) {
+    const auto value = utilxx_base::getEnv(envName);
+    if (!value.has_value()) {
         return false;
     }
-    const std::string_view sv{value};
-    return sv == "1" || sv == "true";
+    return *value == "1" || *value == "true";
 }
 
 } // namespace test
