@@ -415,6 +415,8 @@ const void* PLUGINXX_CALL fakeIfaceQuery(const PluginxxHost* host, const Pluginx
 }
 
 const PluginxxHostVtable g_fakeIfaceVtable = {
+    /* struct_size */ sizeof(PluginxxHostVtable),
+    /* version */ PLUGINXX_HOST_VTABLE_VERSION,
     /* alloc */ nullptr,
     /* free */ nullptr,
     /* query_interface */ fakeIfaceQuery,

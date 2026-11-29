@@ -1735,7 +1735,7 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 > Release 配置不含 sanitizer 编译/链接参数，探针一并跳过（否则插桩 TU 会因缺少
 > `__ubsan_handle_*` 运行库符号而链接失败）。
 
-- **平台矩阵**：各插件在自身 `CMakeLists.txt` 开头经 `plugin_platform_support.cmake` 的 `gate` 函数判定，复用顶层 `XX_IS_*_D` 变量；不支持的平台跳过编译 (screen_capture/computer_use/text_selection_monitor 仅 Windows, audio_stream 全平台未实现等)
+- **平台矩阵**：各插件在自身 `CMakeLists.txt` 开头经 `plugin_platform_support.cmake` 的 `gate` 函数判定；`XX_IS_*_D` 由全项目唯一一份 `cxx_utilxx_base/cmake/xx_platform_macros.cmake` 推导 (插件目录也 include 同一份)，不支持的平台跳过编译 (screen_capture/computer_use/text_selection_monitor 仅 Windows, audio_stream 全平台未实现等)
 - **内置合并编译**：按 `AGENTXX_PLUGIN_BUILTIN_LIST` 合并进 `libagentxx`；此时 `test_ffi_c_api` 与 `client_plugins` 测试按条件跳过动态库路径
 - **产物布局**：独立动态库模式产物统一输出到 `{build}/exec/plugins/<插件名>/` (含 `plugin.yaml` 清单时按目录分派)
 

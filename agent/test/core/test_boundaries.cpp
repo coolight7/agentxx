@@ -583,6 +583,8 @@ void checkInterfaceTableQuadruple(const fs::path& root, Violations& v) {
 
     size_t                tableTotal = 0;
     std::vector<fs::path> metaFiles{genericMeta, agentMeta};
+    /// 本清单里的全部表结构体名 (传给特化检查, 只数这些表)
+    std::vector<std::string> allTables;
     for (const auto& group : groups) {
         const auto text  = readTextFile(*group.file);
         const auto where = toGeneric(group.file->lexically_relative(root));
@@ -718,6 +720,7 @@ void checkInterfaceTableQuadruple(const fs::path& root, Violations& v) {
                 + std::to_string(baselines.size()) + ", 表数量为 " + std::to_string(tables.size())
             );
         }
+        allTables.insert(allTables.end(), tables.begin(), tables.end());
         // 基线的 sizeof 必须指回本组的某张表 (写错表名 = 判定用错尺寸)
         for (const auto& target : baselines) {
             if (std::find(tables.begin(), tables.end(), target) == tables.end()) {
@@ -741,26 +744,35 @@ void checkInterfaceTableQuadruple(const fs::path& root, Violations& v) {
         tableTotal += tables.size();
     }
 
-    // 特化数量必须等于表数量 (漏加特化不会编译失败, 只会让该表退化为"必须完整")
-    size_t metaCount = 0;
+    // 每张表恰一条 IfaceMeta 特化 (漏加特化不会编译失败, 只会让该表退化为"必须完整")
+    // - 只数本清单里的表: cxx_pluginxx 的 iface_meta.h 里还带着 kind / net / ui 与
+    //   核心 vtable 的特化, 那几张表不在本清单 (通用表只算 tables.h 里的 9 张),
+    //   它们的布局由该库自己的测试负责
+    std::map<std::string, size_t> metaCounts;
     for (const auto& file : metaFiles) {
         const auto text = readTextFile(file);
         if (text.empty()) {
             v.push_back(toGeneric(file.lexically_relative(root)) + ": 无法读取 IfaceMeta 特化头");
             continue;
         }
-        static const std::regex kSpecialize{R"re(struct[ \t]+IfaceMeta[ \t]*<[ \t]*\w+[ \t]*>)re"};
+        static const std::regex kSpecialize{
+            R"re(struct[ \t]+IfaceMeta[ \t]*<[ \t]*(\w+)[ \t]*>)re"
+        };
         for (auto it = std::sregex_iterator(text.begin(), text.end(), kSpecialize);
              it != std::sregex_iterator();
              ++it) {
-            ++metaCount;
+            ++metaCounts[(*it)[1].str()];
         }
     }
-    if (metaCount != tableTotal) {
-        v.push_back(
-            "IfaceMeta 特化数量为 " + std::to_string(metaCount) + ", 接口表数量为 "
-            + std::to_string(tableTotal) + " (每张表恰一条特化)"
-        );
+    for (const auto& name : allTables) {
+        const auto it    = metaCounts.find(name);
+        const auto count = it == metaCounts.end() ? size_t{0} : it->second;
+        if (count != 1) {
+            v.push_back(
+                "接口表 `" + name + "` 的 IfaceMeta 特化有 " + std::to_string(count)
+                + " 条 (必须恰 1 条, 否则这张表退化为必须完整)"
+            );
+        }
     }
     if (tableTotal != 24) {
         v.push_back(
@@ -1495,6 +1507,109 @@ void checkPluginTableCallShape(const fs::path& root, Violations& v) {
     }
 }
 
+/// 规则 17: 平台宏
+///
+/// 平台/编译器/架构判定只有一份 (`cxx_utilxx_base/cmake/xx_platform_macros.cmake`),
+/// 代码里统一用 `XX_IS_*_D`。直接写编译器内置宏会让判定散成多份: 交叉编译、
+/// 模拟环境、换工具链时各处行为不一致, 也没有一处可以统一改。这里只查 `#if`
+/// 系条件编译指令 (注释里提到这些名字不算违规)。
+///
+/// - **例外 (必须"只给头文件就能用", 不能要求使用方加 `-D`)**: 导出的 C ABI 头
+///   `lib/include/agentxx/ffi_api.h`、`lib/include/agentxx/plugin/api/**`、
+///   `third_party/cxx_pluginxx/include/pluginxx/api/**`, 以及刻意只用纯 C ABI 头
+///   写的测试插件 `test/plugin/dso_plugins/**`;
+/// - 库自身的特性宏 (`__GLIBC__` / `__GLIBC_PREREQ` / `_LIBCPP_VERSION` 等) 不是
+///   平台判定, 不在拦截范围;
+/// - 本文件自身不参与扫描 (规则要把被拦的名字写成字面量)。
+void checkPlatformMacros(const fs::path& root, Violations& v, size_t& scanned) {
+    /// 拦截名单: 平台 / 工具链 / 架构的编译器内置宏
+    static const std::string kTokens[] = {
+        "_WIN32",   "_WIN64",       "_MSC_VER",    "__linux__",      "__APPLE__",
+        "__ANDROID__", "__GNUC__",   "__clang__",   "__MINGW32__",    "_M_X64",
+        "_M_ARM64", "_M_ARM",      "_M_IX86",     "__x86_64__",     "__aarch64__",
+        "__i386__", "__arm__",     "__riscv",     "__loongarch64",
+    };
+    /// 例外路径 (相对 agent 根目录, 前缀匹配)
+    static const std::string_view kAllowed[] = {
+        "lib/include/agentxx/ffi_api.h",
+        "lib/include/agentxx/plugin/api/",
+        "third_party/cxx_pluginxx/include/pluginxx/api/",
+        "test/plugin/dso_plugins/",
+        "test/core/test_boundaries.cpp",
+    };
+
+    std::vector<fs::path> files;
+    collectSources(root / "lib", files);
+    collectSources(root / "client", files);
+    collectSources(root / "test", files);
+    collectSources(root / "benchmark", files);
+    collectSources(root / "plugins", files);
+    collectSources(root / "third_party" / "cxx_utilxx_base", files);
+    collectSources(root / "third_party" / "cxx_utilxx", files);
+    collectSources(root / "third_party" / "cxx_pluginxx", files);
+    collectSources(root / "third_party" / "cxx_pluginxx_ui", files);
+
+    /// 标识符边界判定: 前后不能是 [A-Za-z0-9_] (避免 `_WIN32_WINNT` 一类误报)
+    const auto hasToken = [](const std::string& line, const std::string& token) {
+        const auto isIdent = [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                   || c == '_';
+        };
+        size_t pos = 0;
+        while ((pos = line.find(token, pos)) != std::string::npos) {
+            const auto end     = pos + token.size();
+            const bool leftOk  = pos == 0 || !isIdent(line[pos - 1]);
+            const bool rightOk = end >= line.size() || !isIdent(line[end]);
+            if (leftOk && rightOk) {
+                return true;
+            }
+            pos = end;
+        }
+        return false;
+    };
+
+    for (const auto& f : files) {
+        const auto rel = toGeneric(f.lexically_relative(root));
+        bool       allowed = false;
+        for (const auto& prefix : kAllowed) {
+            if (rel.starts_with(prefix)) {
+                allowed = true;
+                break;
+            }
+        }
+        if (allowed) {
+            continue;
+        }
+        std::ifstream ifs(f, std::ios::binary);
+        if (!ifs) {
+            continue;
+        }
+        ++scanned;
+        std::string line;
+        int         lineNo = 0;
+        while (std::getline(ifs, line)) {
+            ++lineNo;
+            const auto first = line.find_first_not_of(" \t");
+            if (first == std::string::npos || line[first] != '#') {
+                continue;
+            }
+            const std::string directive = line.substr(first);
+            if (!(directive.starts_with("#if") || directive.starts_with("#elif"))) {
+                continue;
+            }
+            for (const auto& token : kTokens) {
+                if (hasToken(directive, token)) {
+                    v.push_back(
+                        rel + ":" + std::to_string(lineNo) + ": 直接用编译器内置宏 `" + token
+                        + "` (平台/工具链/架构判定统一用 `XX_IS_*_D`)"
+                    );
+                    break;
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 规则清单
 // ---------------------------------------------------------------------------
@@ -1526,6 +1641,7 @@ constexpr BoundaryRule kRuleTable[] = {
     {"JSONL 模式 stdout 纪律"}, // 14
     {"称呼与用词"          }, // 15
     {"插件表调用形态"      }, // 16
+    {"平台宏"            }, // 17
 };
 
 /// 规则的报告标签 (形如 `规则 9: 接口表四件套`)
@@ -1595,6 +1711,10 @@ TestResult testBoundaries() {
     Violations shapeViolations;
     checkPluginTableCallShape(root, shapeViolations);
 
+    Violations platformViolations;
+    size_t     scannedPlatform = 0;
+    checkPlatformMacros(root, platformViolations, scannedPlatform);
+
     // 扫描量下限: 防止目录改名/收集逻辑失效导致"零文件全通过"的假通过
     // (数值留出余量, 目录增删几十个文件不应触发失败)
     XX_TEST_EXPECT_GE(scannedClient, size_t{40});
@@ -1602,7 +1722,9 @@ TestResult testBoundaries() {
     XX_TEST_EXPECT_GE(scannedLib, size_t{100});
 
     // 规则表与调用顺序必须一一对应: 数量不符或编号重复时本模块失败
-    XX_TEST_EXPECT_EQ(std::size(kRuleTable), size_t{16});
+    XX_TEST_EXPECT_EQ(std::size(kRuleTable), size_t{17});
+    // 规则 17 的扫描量下限同上: 收集目录都打不开时会变成"零文件全通过"
+    XX_TEST_EXPECT_GE(scannedPlatform, size_t{300});
 
     // 报告标签带规则编号 (编号来自 kRuleTable 顺序, 不再手写)
     reportViolations(ruleLabel(1), clientViolations);
@@ -1621,6 +1743,7 @@ TestResult testBoundaries() {
     reportViolations(ruleLabel(14), jsonlViolations);
     reportViolations(ruleLabel(15), termViolations);
     reportViolations(ruleLabel(16), shapeViolations);
+    reportViolations(ruleLabel(17), platformViolations);
 
     TEST_INFO << "boundaries: scanned client=" << scannedClient << " plugin=" << scannedPlugin
               << " lib=" << scannedLib << " files" << std::endl;

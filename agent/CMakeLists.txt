@@ -160,61 +160,38 @@ else()
   set(XX_IS_RELEASE_D  0)
 endif()
 
-# target system
-set(XX_IS_LINUX_D    0)
-set(XX_IS_WIN_D      0)
-set(XX_IS_MACOS_D    0)
-set(XX_IS_ANDROID_D  0)
-set(XX_IS_IOS_D      0)
+# 平台/编译器/架构判定 (XX_IS_*_D): 全项目只有一份, 在 cxx_utilxx_base 里
+# - 其他自研库 (cxx_utilxx / cxx_pluginxx / cxx_pluginxx_ui) 与插件目录 include 的
+#   是同一个文件; 本进程已在上面归一化过 debug/release, 脚本只补未定义的变量
+# - 这里只留 agentxx 自己的判定 (IOCP / io_uring / 不支持的编译器)
+set(CXX_UTILXX_BASE_PLATFORM_MACROS
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/cxx_utilxx_base/cmake/xx_platform_macros.cmake")
+if (NOT EXISTS "${CXX_UTILXX_BASE_PLATFORM_MACROS}")
+  message(FATAL_ERROR
+    "[agentxx] 缺少平台/编译器宏脚本 (第三方源码未就绪?): ${CXX_UTILXX_BASE_PLATFORM_MACROS}"
+    " —— 传 -DCXX_UTILXX_BASE_PLATFORM_MACROS=<path> 指定")
+endif ()
+include("${CXX_UTILXX_BASE_PLATFORM_MACROS}")
 
-if (CMAKE_SYSTEM_NAME STREQUAL "Windows")
-  set(XX_IS_WIN_D 1)
-
+if (XX_IS_WIN_D)
   set(AGENTXX_WINDOWS_IOCP_SUPPORTED ON)
-elseif (CMAKE_SYSTEM_NAME STREQUAL "Android")
-  set(XX_IS_ANDROID_D 1)
-elseif (APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-  set(XX_IS_MACOS_D 1)
-elseif (APPLE AND CMAKE_SYSTEM_NAME STREQUAL "iOS")
-  set(XX_IS_IOS_D 1)
-elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  set(XX_IS_LINUX_D 1)
+endif ()
 
-  if (EXISTS "/usr/include/linux/version.h")
-    # 检查是否支持 [AGENTXX_LINUX_IO_URING_SUPPORTED]
-    file(READ "/usr/include/linux/version.h" _linux_version_h)
-    string(REGEX MATCH "#define LINUX_VERSION_CODE ([0-9]+)" _match "${_linux_version_h}")
-    if(_match AND (CMAKE_MATCH_1 GREATER_EQUAL 330240))  # >= 5.10.0
-        set(AGENTXX_LINUX_IO_URING_SUPPORTED ON)
-    else()
-        set(AGENTXX_LINUX_IO_URING_SUPPORTED OFF)
-    endif()
+# Linux: io_uring 需要看内核版本 (>= 5.10 才有 asio 用到的接口)
+if (XX_IS_LINUX_D AND EXISTS "/usr/include/linux/version.h")
+  # 检查是否支持 [AGENTXX_LINUX_IO_URING_SUPPORTED]
+  file(READ "/usr/include/linux/version.h" _linux_version_h)
+  string(REGEX MATCH "#define LINUX_VERSION_CODE ([0-9]+)" _match "${_linux_version_h}")
+  if(_match AND (CMAKE_MATCH_1 GREATER_EQUAL 330240))  # >= 5.10.0
+    set(AGENTXX_LINUX_IO_URING_SUPPORTED ON)
+  else()
+    set(AGENTXX_LINUX_IO_URING_SUPPORTED OFF)
   endif()
 endif ()
 
-# compiler ID
-set(XX_IS_MSVC_D 0)
-set(XX_IS_GCC_D 0)
-set(XX_IS_CLANG_D 0)
-# MinGW 工具链 (Windows + GNU/Clang 前端, 非 MSVC): 供代码内条件编译使用,
-# 取代编译器内置的 __MINGW32__ 宏 (内置宏无法由 CMake 统一控制, 交叉编译/
-# 模拟环境/未来工具链变化时判定规则分散)
-set(XX_IS_MINGW_D 0)
-
-if (MSVC)
-  set(XX_IS_MSVC_D 1)
-elseif (CMAKE_C_COMPILER_ID MATCHES "GNU")
-  set(XX_IS_GCC_D 1)
-elseif (CMAKE_C_COMPILER_ID MATCHES "Clang")
-  set(XX_IS_CLANG_D 1)
-else ()
+# 不支持的编译器直接报错 (MSVC / GCC / Clang 之外无可用工具链抽象)
+if (NOT XX_IS_MSVC_D AND NOT XX_IS_GCC_D AND NOT XX_IS_CLANG_D)
   message(FATAL_ERROR "[agentxx] 不支持的编译器: ${CMAKE_C_COMPILER_ID}")
-endif ()
-
-# MinGW 判定: Windows 目标平台 + 非 MSVC 编译器 (GNU/Clang 均为 MinGW 工具链,
-# 交叉编译与原生 MSYS2/MinGW 环境一致)
-if (XX_IS_WIN_D AND NOT XX_IS_MSVC_D)
-  set(XX_IS_MINGW_D 1)
 endif ()
 
 # Sanitizer 可用性提示 (需先确定编译器):
@@ -835,6 +812,10 @@ set(_AGENTXX_COMMON_CMAKE_CACHE_ARGS
 )
 set(_AGENTXX_COMMON_CMAKE_ARGS
     "-DAGENTXX_VERSION=${AGENTXX_VERSION}"
+    # 平台/编译器/架构宏脚本 (全项目唯一一份) 的路径: 嵌套构建拿到绝对路径,
+    # 不再依赖"几个仓库并列 clone"的目录布局 (各库 CMakeLists 里仍保留同仓并列
+    # 目录与已安装包作为备选查找)
+    "-DCXX_UTILXX_BASE_PLATFORM_MACROS=${CXX_UTILXX_BASE_PLATFORM_MACROS}"
     # "-DCMAKE_SYSTEM_NAME=${CMAKE_SYSTEM_NAME}" # 传递后会导致 sqlite 编译检查出错
     "-DCMAKE_CROSSCOMPILING=${CMAKE_CROSSCOMPILING}"
     "-DCMAKE_SYSTEM_PROCESSOR=${CMAKE_SYSTEM_PROCESSOR}"

@@ -13,7 +13,7 @@
 #include <shellapi.h>
 // ShellExecuteW 位于 shell32; MSVC/MinGW 的默认链接列表一般已含它, 这里再显式
 // 声明一次, 避免精简链接配置下找不到符号
-#if defined(_MSC_VER) || defined(__MINGW32__)
+#if XX_IS_MSVC_D || XX_IS_MINGW_D
 #pragma comment(lib, "shell32.lib")
 #endif
 #endif

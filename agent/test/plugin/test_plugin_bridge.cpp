@@ -388,6 +388,8 @@ void PLUGINXX_CALL fakeFree(void* ptr) {
 }
 
 const PluginxxHostVtable g_fakeVtable = {
+    /* struct_size */ sizeof(PluginxxHostVtable),
+    /* version */ PLUGINXX_HOST_VTABLE_VERSION,
     /* alloc */ fakeAlloc,
     /* free */ fakeFree,
     /* query_interface */ fakeQueryInterface,

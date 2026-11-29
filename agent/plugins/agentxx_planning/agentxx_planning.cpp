@@ -28,7 +28,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
+#if XX_IS_WIN_D
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -230,7 +230,7 @@ bool savePlanningFile(const PluginCtx& ctx, const std::string& tid, const std::s
             }
         }
         // B5: 原子替换（POSIX rename 原子覆盖；Windows 用 MoveFileExW 原子替换）
-#ifdef _WIN32
+#if XX_IS_WIN_D
         {
             std::wstring wTmp  = tmp.wstring();
             std::wstring wPath = path.wstring();

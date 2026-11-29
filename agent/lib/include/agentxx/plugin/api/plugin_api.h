@@ -12,6 +12,9 @@
 ///   见 `pluginxx/api/tables.h` 的文件头说明与 docs/zh-cn/design/plugins.md §9
 /// - 跨边界结构体 (spec): 填充方填 `struct_size`, 读取方按它 gate (见
 ///   `agentxx/plugin/api/plugin_spec.h`); 新增可选字段只能加在结构体尾部
+/// - 平台判定: 本目录与 `pluginxx/api/**` 是"只给头文件就能用"的 C ABI 接口,
+///   因此这些头里的条件编译继续用编译器内置宏 (`_WIN32` / `_MSC_VER` / `__GNUC__`),
+///   **不**用主工程构建体系给的 `XX_IS_*_D` (第三方插件不经过我们的 CMake)
 ///
 /// ════════════════════════════════════════════════════════════════════
 /// 归属分层 (插件框架已拆分为 cxx_pluginxx 独立工程)

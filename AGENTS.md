@@ -1147,12 +1147,23 @@ path/to/agentxx_test --log-level warn string_util regex
   (init 前, 握手即发 `WireGetModel`) 与 init 之后拿到的模型名一致
 
 ## 编译
-- 平台/编译器宏: 顶层 `agent/CMakeLists.txt` 统一判定并经 `_AGENTXX_COMMON_CMAKE_ARGS`
-  传入嵌套构建, 代码中一律使用 `XX_IS_*_D` (勿使用编译器内置平台宏):
+- 平台/编译器/架构宏: **全项目只有一份判定**, 在
+  `agent/third_party/cxx_utilxx_base/cmake/xx_platform_macros.cmake` —— 主工程、
+  `agent/lib`、插件目录、`cxx_utilxx` / `cxx_pluginxx` 都 include 它 (按
+  调用方传入的 `CXX_UTILXX_BASE_PLATFORM_MACROS` → 同仓并列源码目录 → 已安装到包目录
+  的包变量 顺序查找); 取值经 `_AGENTXX_COMMON_CMAKE_ARGS` 传给嵌套构建, 脚本只补
+  未定义的变量, 因此嵌套/独立构建的判定一致。变量打包在
+  `XX_PLATFORM_COMPILE_DEFINITIONS` 里, 各工程直接引用, 不再手抄宏列表。
+  代码中一律使用 `XX_IS_*_D` (勿使用编译器内置平台宏):
   - 平台: `XX_IS_LINUX_D` / `XX_IS_WIN_D` / `XX_IS_MACOS_D` / `XX_IS_ANDROID_D` / `XX_IS_IOS_D`
   - 工具链: `XX_IS_MSVC_D` / `XX_IS_GCC_D` / `XX_IS_CLANG_D` /
-    `XX_IS_MINGW_D` (Windows 目标 + 非 MSVC, 取代 `__MINGW32__`; 独立构建
-    plugins 目录时由 `plugins/cmake/plugin_platform_support.cmake` 本地推导)
+    `XX_IS_MINGW_D` (Windows 目标 + 非 MSVC, 取代 `__MINGW32__`)
+  - 架构: `XX_IS_X86_64_D` / `XX_IS_X86_32_D` / `XX_IS_ARM64_D` / `XX_IS_ARM32_D` /
+    `XX_IS_RISCV64_D` / `XX_IS_LOONGARCH64_D` (取代 `_M_X64` / `__x86_64__` 一类);
+    `boundaries` 规则 17 ("平台宏") 扫 `#if` 指令里的内置宏, 回退会被拦
+  - **例外: 导出的 C ABI 接口头** (`agentxx/ffi_api.h`、`agentxx/plugin/api/**`、
+    `pluginxx/api/**` 及它们引用的头) 继续用编译器内置宏 —— 这些头要"只给头文件
+    就能用" (第三方插件/外部语言不经过我们的 CMake), 不能依赖 `-DXX_IS_*`
 - 工具库 (cxx_utilxx_base/cxx_utilxx/cxx_pluginxx) 的条件依赖 (io_uring/hyperscan)
   不在导出接口里写死路径, 只声明库名 (`PkgConfig::uring` /
   `PkgConfig::hyperscan` + 裸库名 `hs_runtime`); 各构建目录在自己的 CMakeLists
@@ -1167,7 +1178,12 @@ path/to/agentxx_test --log-level warn string_util regex
   一律留在主程序), 构建变量统一 `XX_*` 前缀 (`XX_INSTALL_DIR` /
   `XX_EXEC_INSTALL_PREFIX` / `XX_LINUX_IO_URING_SUPPORTED` + `XX_IS_*_D` 平台宏),
   未传入时各自回退默认值; superbuild 在公共参数里下发 XX_* 取值
-  (见 agent/CMakeLists.txt 的 _AGENTXX_COMMON_CMAKE_ARGS)
+  (见 agent/CMakeLists.txt 的 _AGENTXX_COMMON_CMAKE_ARGS)。
+  **平台/编译器/架构判定不在各库里各留一份**: 只有
+  `cxx_utilxx_base/cmake/xx_platform_macros.cmake` 一份, 各库与主程序按
+  "`CXX_UTILXX_BASE_PLATFORM_MACROS` (调用方传入或 find_package 给) → 同仓并列的
+  `../cxx_utilxx_base/cmake/...`" 查找后 include; 安装时该脚本随包存放,
+  `cxx_utilxx_baseConfig.cmake` 会把它导出给使用方
 - 对外标识 (HTTP `Server` 头 / `User-Agent`) 的产品名: 工具库默认取库名, 主程序经
   `utilxx_base::setProductName("Agentxx")` 覆盖。工具库以静态方式各自嵌入 libagentxx
   与客户端, 产品名要**在用到它的那个模块里**各设一次: `BaseAgent` 构造 (agent 侧

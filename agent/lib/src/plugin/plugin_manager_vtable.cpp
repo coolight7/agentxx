@@ -2883,6 +2883,8 @@ static const PluginxxNetIface g_ifaceNet = {
 };
 
 static const PluginxxHostVtable g_hostVtable = {
+    /* struct_size */ sizeof(PluginxxHostVtable),
+    /* version */ PLUGINXX_HOST_VTABLE_VERSION,
     /* alloc */ xx_alloc,
     /* free */ xx_free,
     /* query_interface */ xx_query_interface,

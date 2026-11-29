@@ -35,7 +35,7 @@
 // 获取当前进程 PID: 标准库与 asio 均无公开接口 (asio 内部实现也直接调用
 // ::getpid()/::GetCurrentProcessId(), 如 connect_pipe.ipp), 无更通用的替代;
 // 此为跨平台标准做法, 与 boost.process 内部实现一致。
-#ifdef _WIN32
+#if XX_IS_WIN_D
 #include <windows.h> // GetCurrentProcessId
 #else
 #include <unistd.h> // getpid
@@ -70,7 +70,7 @@ static uint32_t randomSeed() {
 /// - 自增序号:     同进程内极端同纳秒多次调用亦唯一
 std::string generateUniqueSessionId() {
     const auto ts = std::chrono::high_resolution_clock::now().time_since_epoch().count();
-#ifdef _WIN32
+#if XX_IS_WIN_D
     const long pid = static_cast<long>(::GetCurrentProcessId());
 #else
     const long pid = static_cast<long>(::getpid());

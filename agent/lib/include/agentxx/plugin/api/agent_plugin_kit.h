@@ -3624,6 +3624,8 @@ namespace detail {
 ///
 /// - 节点实现可以只写出 `throw`（失败节点就这么写）: 此时下面的 `return` 被判为不可达,
 ///   MSVC 报 C4702; 这里局部关掉 (不是我们代码的问题, 不在别处放宽该警告)
+/// - 本目录 (`agentxx/plugin/api/**`) 是插件接口头: 第三方插件只带这些头直接编译,
+///   不经过我们的 CMake, 拿不到 `XX_IS_*_D`, 所以继续用编译器内置宏
 #if defined(_MSC_VER)
 #  pragma warning(push)
 #  pragma warning(disable : 4702)

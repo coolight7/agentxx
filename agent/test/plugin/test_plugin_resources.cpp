@@ -116,7 +116,7 @@ static bool copyExampleLib(const std::filesystem::path& target) {
     if (dst.ends_with(".so")) {
         dst.replace(dst.size() - 3, 3, ".dll");
     }
-#elif defined(__APPLE__)
+#elif XX_IS_MACOS_D
     if (dst.ends_with(".so")) {
         dst.replace(dst.size() - 3, 3, ".dylib");
     }

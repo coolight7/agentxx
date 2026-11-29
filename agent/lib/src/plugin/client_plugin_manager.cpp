@@ -3224,6 +3224,8 @@ const PluginxxNetIface g_clientIfaceNet = {
 
 /// 核心 vtable (契约冻结: 仅内存操作 + query_interface)
 const PluginxxHostVtable g_clientHostVtable = {
+    /* struct_size */ sizeof(PluginxxHostVtable),
+    /* version */ PLUGINXX_HOST_VTABLE_VERSION,
     /* alloc */ xx_calloc,
     /* free */ xx_cfree,
     /* query_interface */ xx_cquery_interface,

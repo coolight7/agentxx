@@ -10,6 +10,21 @@ cmake_policy(SET CMP0167 OLD)
 
 project(agentxx_plugins VERSION ${AGENTXX_VERSION} LANGUAGES C CXX)
 
+# 平台/编译器/架构宏 (XX_IS_*_D): 全项目同一份脚本 (cxx_utilxx_base 里)
+# - 经 libagentxx 加入 (add_subdirectory) 时变量已就绪, 脚本只补未定义的;
+#   独立构建本目录时由脚本自己推导 (以前独立构建会得到空值, 插件全被平台
+#   gate 跳过)
+if (NOT DEFINED CXX_UTILXX_BASE_PLATFORM_MACROS)
+  set(CXX_UTILXX_BASE_PLATFORM_MACROS
+      "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cxx_utilxx_base/cmake/xx_platform_macros.cmake")
+endif ()
+if (NOT CXX_UTILXX_BASE_PLATFORM_MACROS OR NOT EXISTS "${CXX_UTILXX_BASE_PLATFORM_MACROS}")
+  message(FATAL_ERROR
+    "[agentxx_plugins] 找不到平台/编译器宏脚本: ${CXX_UTILXX_BASE_PLATFORM_MACROS}"
+    " —— 传 -DCXX_UTILXX_BASE_PLATFORM_MACROS=<path> 指定")
+endif ()
+include("${CXX_UTILXX_BASE_PLATFORM_MACROS}")
+
 # 由顶层 superbuild 传入 (见 agent/CMakeLists.txt)，独立构建本目录时取默认值
 option(AGENTXX_ENABLE_PLUGIN_EXAMPLE "Build example plugin." ON)
 option(AGENTXX_ENABLE_PLUGIN_JS "Build QuickJS JS plugin engine (agentxx_javascript_engine)." ON)
@@ -184,19 +199,10 @@ endif()
 
 add_compile_definitions(
   __STDC_CONSTANT_MACROS
-  XX_IS_DEBUG_D=${XX_IS_DEBUG_D}
-  XX_IS_RELEASE_D=${XX_IS_RELEASE_D}
-  XX_IS_LINUX_D=${XX_IS_LINUX_D}
-  XX_IS_WIN_D=${XX_IS_WIN_D}
-  XX_IS_MACOS_D=${XX_IS_MACOS_D}
-  XX_IS_ANDROID_D=${XX_IS_ANDROID_D}
-  XX_IS_IOS_D=${XX_IS_IOS_D}
+  # 平台/工具链/架构/调试宏由 cxx_utilxx_base 的 cmake/xx_platform_macros.cmake
+  # 打包给出 (含新增的架构宏), 这里不再手抄列表
+  ${XX_PLATFORM_COMPILE_DEFINITIONS}
 
-  XX_IS_MINGW_D=${XX_IS_MINGW_D}
-  XX_IS_MSVC_D=${XX_IS_MSVC_D}
-  XX_IS_GCC_D=${XX_IS_GCC_D}
-  XX_IS_CLANG_D=${XX_IS_CLANG_D}
-  
   NEOGRAPH_STATIC_BUILD
   NEOGRAPH_USE_BOOST_ASIO
   CPPHTTPLIB_OPENSSL_SUPPORT

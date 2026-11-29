@@ -16,7 +16,7 @@ int g_thread_id_failed = 0;
 // 断言计数宏覆盖: 将 test_framework.h 的 XX_TEST_EXPECT_* 映射到本模块计数器
 #define XX_TEST_PASSED g_thread_id_passed
 #define XX_TEST_FAILED g_thread_id_failed
-#ifdef _WIN32
+#if XX_IS_WIN_D
 #include <windows.h> // GetCurrentProcessId
 #else
 #include <unistd.h> // getpid
@@ -111,7 +111,7 @@ void test_uniqueness_concurrent() {
 void test_uniqueness_across_processes() {
     // 跨进程唯一性: id 中嵌入的 PID 段与当前进程 PID 一致 ⇒ 不同进程的 id 必不同
     // (不同进程 PID 不同; 单测内无法真跨进程, 校验 PID 段即可)
-#ifdef _WIN32
+#if XX_IS_WIN_D
     const long pid = static_cast<long>(::GetCurrentProcessId());
 #else
     const long pid = static_cast<long>(::getpid());

@@ -7,7 +7,7 @@
 #include <string>
 #include <string_view>
 
-#ifdef _WIN32
+#if XX_IS_WIN_D
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -142,7 +142,7 @@ std::string detectSystemLocale() {
         }
     }
 
-#ifdef _WIN32
+#if XX_IS_WIN_D
     // 2. Windows 平台特化探测 (当环境变量未设置时)
     // Vista / Win7 / Win10+ 均支持 GetUserDefaultLocaleName
     wchar_t wname[LOCALE_NAME_MAX_LENGTH] = {0};

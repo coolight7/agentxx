@@ -16,7 +16,7 @@
 /// 的边界上打这个标记, 可以让它的帧只装自己那点状态, 不再被复制进每个调用者。
 /// 定位过程与实测效果见 docs/zh-cn/design/benchmark.md 第 13 节
 #ifndef AGENTXX_NOINLINE
-#if defined(_MSC_VER)
+#if XX_IS_MSVC_D
 #define AGENTXX_NOINLINE __declspec(noinline)
 #else
 #define AGENTXX_NOINLINE __attribute__((noinline))

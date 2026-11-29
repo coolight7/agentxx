@@ -355,6 +355,8 @@ const void* PLUGINXX_CALL testHostQuery(const PluginxxHost*, const PluginxxStrin
 }
 
 const PluginxxHostVtable kTestHostVtable = {
+    /* struct_size */ sizeof(PluginxxHostVtable),
+    /* version */ PLUGINXX_HOST_VTABLE_VERSION,
     /* alloc */ &testHostAlloc,
     /* free */ &testHostFree,
     /* query_interface */ &testHostQuery,

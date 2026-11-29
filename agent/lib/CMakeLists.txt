@@ -10,6 +10,21 @@ cmake_policy(SET CMP0167 OLD)
 project(agentxx VERSION ${AGENTXX_VERSION} LANGUAGES C CXX)
 include(GNUInstallDirs) # CMAKE_INSTALL_*DIR
 
+# 平台/编译器/架构宏 (XX_IS_*_D): 与主工程、其他自研库 include 同一份脚本
+# - 嵌套构建时顶层已把 XX_IS_* 传进来 (见 agent/CMakeLists.txt 的公共参数),
+#   脚本只补未定义的变量, 因此取值与顶层一致
+# - 独立构建本目录时由脚本按 CMAKE_SYSTEM_* / 编译器 ID 本地推导
+# - 脚本同时给出 XX_PLATFORM_COMPILE_DEFINITIONS (下面的 target_compile_definitions 用)
+if (NOT DEFINED CXX_UTILXX_BASE_PLATFORM_MACROS)
+  set(CXX_UTILXX_BASE_PLATFORM_MACROS
+      "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cxx_utilxx_base/cmake/xx_platform_macros.cmake")
+endif ()
+if (NOT CXX_UTILXX_BASE_PLATFORM_MACROS OR NOT EXISTS "${CXX_UTILXX_BASE_PLATFORM_MACROS}")
+  message(FATAL_ERROR
+    "[agentxx lib] 找不到平台/编译器宏脚本: ${CXX_UTILXX_BASE_PLATFORM_MACROS}"
+    " —— 传 -DCXX_UTILXX_BASE_PLATFORM_MACROS=<path> 指定")
+endif ()
+include("${CXX_UTILXX_BASE_PLATFORM_MACROS}")
 # 全局版本宏注入
 add_compile_definitions(
   AGENTXX_VERSION_STRING="${AGENTXX_VERSION}"
@@ -166,21 +181,11 @@ if (XX_IS_MSVC_D)
   )
 endif()
 foreach(_agentxx_target ${_AGENTXX_USAGE_TARGETS})
+  # XX_IS_*_D 由 cxx_utilxx_base 的 cmake/xx_platform_macros.cmake 打包给出
+  # (平台/工具链/架构/调试), 这里不再手抄列表; 新增宏只需改那一处
   target_compile_definitions(${_agentxx_target} PUBLIC
     __STDC_CONSTANT_MACROS
-    XX_IS_DEBUG_D=${XX_IS_DEBUG_D}
-    XX_IS_RELEASE_D=${XX_IS_RELEASE_D}
-
-    XX_IS_LINUX_D=${XX_IS_LINUX_D}
-    XX_IS_WIN_D=${XX_IS_WIN_D}
-    XX_IS_MACOS_D=${XX_IS_MACOS_D}
-    XX_IS_ANDROID_D=${XX_IS_ANDROID_D}
-    XX_IS_IOS_D=${XX_IS_IOS_D}
-
-    XX_IS_MINGW_D=${XX_IS_MINGW_D}
-    XX_IS_MSVC_D=${XX_IS_MSVC_D}
-    XX_IS_GCC_D=${XX_IS_GCC_D}
-    XX_IS_CLANG_D=${XX_IS_CLANG_D}
+    ${XX_PLATFORM_COMPILE_DEFINITIONS}
 
     NEOGRAPH_STATIC_BUILD
     NEOGRAPH_USE_BOOST_ASIO

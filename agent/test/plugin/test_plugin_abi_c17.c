@@ -81,10 +81,16 @@ _Static_assert(offsetof(PluginxxString, size) == 8, "String.size 必须紧随 da
 /* ==================== 主程序 vtable / 视图 ==================== */
 
 _Static_assert(offsetof(PluginxxHost, vtable) == 0, "PluginHost.vtable 必须是首字段");
-_Static_assert(offsetof(PluginxxHostVtable, alloc) == 0, "HostVtable.alloc 必须是首字段");
-_Static_assert(offsetof(PluginxxHostVtable, free) == 8, "HostVtable.free 紧随 alloc");
+/* 核心表与其他接口表同一套规矩: 表头 (struct_size / version) 在最前, 成员从 8 开始 */
+_Static_assert(offsetof(PluginxxHostVtable, struct_size) == 0, "HostVtable.struct_size 首字段");
 _Static_assert(
-    offsetof(PluginxxHostVtable, query_interface) == 16,
+    offsetof(PluginxxHostVtable, version) == sizeof(uint32_t),
+    "HostVtable.version 紧随 struct_size"
+);
+_Static_assert(offsetof(PluginxxHostVtable, alloc) == 8, "HostVtable.alloc 必须在表头之后");
+_Static_assert(offsetof(PluginxxHostVtable, free) == 16, "HostVtable.free 紧随 alloc");
+_Static_assert(
+    offsetof(PluginxxHostVtable, query_interface) == 24,
     "HostVtable.query_interface 是第三项"
 );
 

@@ -427,6 +427,8 @@ bool pumpUntil(Pred pred, int timeoutMs = 5000) {
 const void* PLUGINXX_CALL fakeQueryInterface(const PluginxxHost*, const PluginxxStringView* iid);
 
 const PluginxxHostVtable g_fakeVtable = {
+    /* struct_size */ sizeof(PluginxxHostVtable),
+    /* version */ PLUGINXX_HOST_VTABLE_VERSION,
     /* alloc */ fakeAlloc,
     /* free */ fakeFree,
     /* query_interface */ fakeQueryInterface,
@@ -475,6 +477,8 @@ const void* PLUGINXX_CALL
 }
 
 const PluginxxHostVtable g_legacyVtable = {
+    /* struct_size */ sizeof(PluginxxHostVtable),
+    /* version */ PLUGINXX_HOST_VTABLE_VERSION,
     /* alloc */ fakeAlloc,
     /* free */ fakeFree,
     /* query_interface */ fakeQueryInterfaceLegacy,
@@ -695,6 +699,8 @@ const void* PLUGINXX_CALL
 }
 
 const PluginxxHostVtable g_runtimeVtable = {
+    /* struct_size */ sizeof(PluginxxHostVtable),
+    /* version */ PLUGINXX_HOST_VTABLE_VERSION,
     /* alloc */ fakeAlloc,
     /* free */ fakeFree,
     /* query_interface */ fakeQueryInterfaceWithRuntime,

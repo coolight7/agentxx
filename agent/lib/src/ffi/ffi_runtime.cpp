@@ -24,7 +24,7 @@
 #include <memory>
 #include <random>
 
-#ifdef _WIN32
+#if XX_IS_WIN_D
 #include <windows.h> // GetCurrentProcessId
 #else
 #include <unistd.h> // getpid
@@ -129,7 +129,7 @@ FfiAgentRuntime::FfiAgentRuntime() :
 
 std::string FfiAgentRuntime::generateSessionId() {
     const auto ts = std::chrono::high_resolution_clock::now().time_since_epoch().count();
-#ifdef _WIN32
+#if XX_IS_WIN_D
     const long pid = static_cast<long>(::GetCurrentProcessId());
 #else
     const long pid = static_cast<long>(::getpid());

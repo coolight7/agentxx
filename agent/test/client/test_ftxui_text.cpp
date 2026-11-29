@@ -121,7 +121,7 @@ std::optional<size_t> heapInUseBytes() {
     struct mallinfo mi = ::mallinfo();
     return static_cast<size_t>(mi.uordblks);
 #endif
-#elif defined(__ANDROID__) || defined(__BIONIC__)
+#elif XX_IS_ANDROID_D
     struct mallinfo mi = ::mallinfo();
     return static_cast<size_t>(mi.uordblks);
 #else

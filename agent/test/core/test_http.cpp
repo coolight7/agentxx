@@ -42,7 +42,7 @@ int g_http_failed = 0;
 #define XX_TEST_PASSED g_http_passed
 #define XX_TEST_FAILED g_http_failed
 
-#if defined(__linux__)
+#if XX_IS_LINUX_D
 #include <unistd.h>
 #endif
 
@@ -1715,7 +1715,7 @@ asio::awaitable<void> test_http_client_sse_per_read_timeout() {
 ///
 /// 需要 root 权限临时替换 /etc/resolv.conf 指向黑洞 DNS, 否则跳过 (不影响其它测试)
 asio::awaitable<void> test_http_client_dns_timeout() {
-#if defined(__linux__)
+#if XX_IS_LINUX_D
     if (geteuid() != 0) {
         std::cout << "[dns_timeout] skip: need root to swap /etc/resolv.conf" << std::endl;
         co_return;
