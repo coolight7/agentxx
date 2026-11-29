@@ -966,6 +966,25 @@ asio::awaitable<void> test_host_store_root_conflict() {
     co_return;
 }
 
+/// 多根委派用的子代理批量请求
+///
+/// 写成具名函数而不是在 `co_await` 处直接写带指定初始化器的临时量: GCC 16 在
+/// 协程帧里为这种临时量建变量时会报内部错误 (gimple_add_tmp_var)。
+agentxx::events::ReqSubagentBatch makeQqBatchRequest(std::string_view rootId) {
+    agentxx::events::SubagentBatchItem item;
+    item.subagentName = "qq_worker";
+    item.systemPrompt = "You are a QQ worker.";
+    item.message      = "do it";
+    item.resultId     = "c1";
+
+    agentxx::events::ReqSubagentBatch req;
+    req.parentAgentName = std::string{rootId};
+    req.parentSessionId = "qq_group_1";
+    req.cancelToken     = nullptr;
+    req.tasks.push_back(item);
+    return req;
+}
+
 /// 验证: 多根并存 (内置根 + 两个挂载根)
 ///
 /// 每根一份独立 `AgentConfig` (提示词/工具/模型), 互不影响; 节点均为 depth=0
@@ -1078,17 +1097,7 @@ asio::awaitable<void> test_host_multi_root() {
                                     agentxx::events::ReqSubagentBatch,
                                     agentxx::events::RespSubagentBatch>(
                                     agentxx::events::Topic::Subagent,
-                                    agentxx::events::ReqSubagentBatch{
-                                        .parentAgentName = qqRootId,
-                                        .parentSessionId = "qq_group_1",
-                                        .cancelToken     = nullptr,
-                                        .tasks           = {agentxx::events::SubagentBatchItem{
-                                            .subagentName = "qq_worker",
-                                            .systemPrompt = "You are a QQ worker.",
-                                            .message      = "do it",
-                                            .resultId     = "c1",
-                                        }},
-                                    },
+                                    makeQqBatchRequest(qqRootId),
                                     std::chrono::seconds(30)
                                 );
                 finished = true;

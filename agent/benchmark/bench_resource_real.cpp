@@ -553,8 +553,15 @@ void benchResourceRealTui() {
 
     std::atomic<bool> serverReady{false};
     if (auto ctx = agent->agentContext) {
-        ctx->initNotifier = [tui](std::string_view step) {
-            tui->onServerProgress(step);
+        // 弱引用: 进度回调由 agent io 线程调用, 而 agent 比 client 端点 (及其
+        // clientCtx) 活得久。强持有会让 TUI 与它的 channel transport 活到
+        // io_context 销毁之后 —— channel 析构要访问所属 io_context 的 service,
+        // 晚于销毁即访问已释放内存 (Linux 上表现为收尾偶发卡死或 glibc mutex 断言 abort)
+        std::weak_ptr<agentxx::client::TUIClientAgentIO> tuiWeak = tui;
+        ctx->initNotifier = [tuiWeak](std::string_view step) {
+            if (auto client = tuiWeak.lock()) {
+                client->onServerProgress(step);
+            }
         };
     }
     asio::co_spawn(
@@ -942,6 +949,15 @@ void benchResourceRealTui() {
     if (agentThread.joinable()) {
         agentThread.join();
     }
+    // 收尾顺序: TUI 与两端传输都绑定在 clientCtx / agent->ioCtx 上, 必须在两个
+    // io_context 析构之前释放 —— asio 的 concurrent_channel 析构要访问所属
+    // io_context 的 service, 晚于 io_context 销毁即访问已释放内存 (现象同上:
+    // 收尾偶发卡死或 glibc mutex 断言 abort)。两个 io 线程此时都已 join。
+    tui.reset();
+    pluginMgr.reset();
+    countingClient.reset();
+    countingServer.reset();
+    serverIO.reset();
     std::error_code ec;
     std::filesystem::remove_all(tmpDir, ec);
 #endif
@@ -2238,8 +2254,13 @@ void benchResourceTuiLongCtx() {
 
     std::atomic<bool> serverReady{false};
     if (auto ctx = agent->agentContext) {
-        ctx->initNotifier = [tui](std::string_view step) {
-            tui->onServerProgress(step);
+        // 弱引用: 同 benchResourceRealTui —— 端点不能由 agent 上下文强持有,
+        // 否则 channel 会在 clientCtx 销毁后才析构 (访问已释放的 asio service)
+        std::weak_ptr<agentxx::client::TUIClientAgentIO> tuiWeak = tui;
+        ctx->initNotifier = [tuiWeak](std::string_view step) {
+            if (auto client = tuiWeak.lock()) {
+                client->onServerProgress(step);
+            }
         };
     }
     asio::co_spawn(
@@ -2934,6 +2955,15 @@ void benchResourceTuiLongCtx() {
     if (agentThread.joinable()) {
         agentThread.join();
     }
+    // 收尾顺序: TUI 与两端传输都绑定在 clientCtx / agent->ioCtx 上, 必须在两个
+    // io_context 析构之前释放 —— asio 的 concurrent_channel 析构要访问所属
+    // io_context 的 service, 晚于 io_context 销毁即访问已释放内存 (Linux 上表现
+    // 为收尾偶发卡死或 glibc mutex 断言 abort)。两个 io 线程此时都已 join。
+    tui.reset();
+    pluginMgr.reset();
+    countingClient.reset();
+    countingServer.reset();
+    serverIO.reset();
     host.reset();
     agent.reset();
     sim.stop();

@@ -808,10 +808,26 @@ set(_AGENTXX_COMMON_CMAKE_CACHE_ARGS
     "-DBoost_ROOT:PATH=${BOOST_ROOT}"
     "-DOPENSSL_ROOT_DIR:PATH=${OPENSSL_ROOT_DIR}"
     "-DAGENTXX_VERSION:STRING=${AGENTXX_VERSION}"
+    # curl 自带的 FindZstd.cmake 默认只找 "zstd"; 而 MSVC 下静态库文件名是
+    # zstd_static.lib, 项目安装前缀里也只有这一份 → curl 自己以及每个经
+    # CURLConfig 的 find_dependency(Zstd MODULE) 都会报 missing: ZSTD_LIBRARY。
+    # 置 ON 后它先找 zstd_static (Linux 上直接命中 libzstd.a), 三平台一致
+    "-DZSTD_USE_STATIC_LIBS:BOOL=ON"
+    # FindZstd 的查找顺序同样要钉住: 优先 pkg-config 会把依赖当裸库名传
+    # (-lzstd → MSVC 找 zstd.lib), 且会命中构建机上的同名库。
+    # 置成只用 CMake config 包 (就是 zstd_repo 装进安装前缀的那份)
+    "-DCURL_USE_PKGCONFIG:BOOL=OFF"
+    "-DCURL_USE_CMAKECONFIG:BOOL=ON"
     "-DLDFLAGS:STRING=${_AGENTXX_LDFLAGS}"
 )
 set(_AGENTXX_COMMON_CMAKE_ARGS
     "-DAGENTXX_VERSION=${AGENTXX_VERSION}"
+    # zstd 的 config 包钉死到本项目安装前缀 (zstd_repo 装的那份)。不钉住时
+    # find_package(zstd CONFIG) 会先命中构建机上的同名包 —— 实测 Linux + conda
+    # 环境拉到 /root/miniconda3/lib/cmake/zstd (1.5.6), 于是嵌套构建记录的库路径
+    # 指向宿主机, 版本不受控且换机器就编不过。写进 CMAKE_ARGS (而不是只放
+    # CMAKE_CACHE_ARGS) 是为了让已有的构建缓存也被覆盖
+    "-Dzstd_DIR:PATH=${AGENTXX_INSTALL_DIR}lib/cmake/zstd"
     # 平台/编译器/架构宏脚本 (全项目唯一一份) 的路径: 嵌套构建拿到绝对路径,
     # 不再依赖"几个仓库并列 clone"的目录布局 (各库 CMakeLists 里仍保留同仓并列
     # 目录与已安装包作为备选查找)
@@ -1172,6 +1188,37 @@ ExternalProject_Add(
   TEST_COMMAND ""
 )
 
+# zstd
+# - 谁需要: curl 解 `Content-Encoding: zstd` 用 (deflate/gzip 由 zlib 承担, 两者不相干)
+# - 为什么自带: curl 的 `CURL_ZSTD` 默认 `AUTO`, 会探测构建机上的 zstd (系统包 /
+#   Homebrew / conda) 并把裸库名 "zstd" 写进导出的 `CURL::libcurl` 接口 —— 于是每个用
+#   curl 的子工程配置时都要求 Zstd, 同一份源码在不同机器上编出的结果不一致, 缺库的
+#   机器直接配置失败。这里固定用本仓 submodule 的版本, 三平台一致
+# - 只出静态库 (`libzstd.a` / `zstd_static.lib`) 装进项目安装前缀, 最终静态链入产物,
+#   不新增运行时依赖
+ExternalProject_Add(
+  zstd_repo
+  SOURCE_DIR "${AGENTXX_THIRD_PARTY_DIR}/zstd/"
+  # zstd 的 CMake 入口在 build/cmake (库里带 programs/tests, 只用静态库)
+  SOURCE_SUBDIR build/cmake
+  INSTALL_DIR "${AGENTXX_INSTALL_DIR}"
+  CMAKE_ARGS
+    ${_AGENTXX_COMMON_CMAKE_ARGS}
+    -DZSTD_BUILD_PROGRAMS=OFF
+    -DZSTD_BUILD_CONTRIB=OFF
+    -DZSTD_BUILD_TESTS=OFF
+    -DZSTD_BUILD_SHARED=OFF
+    -DZSTD_BUILD_STATIC=ON
+    -DZSTD_LEGACY_SUPPORT=OFF
+    -DZSTD_MULTITHREAD_SUPPORT=OFF
+    -DBUILD_SHARED_LIBS=OFF
+    # 与项目安装前缀的其它依赖一致放在 lib/ (find_library 只搜 lib 与 lib/<arch>)
+    -DCMAKE_INSTALL_LIBDIR=lib
+  CMAKE_CACHE_ARGS
+    ${_AGENTXX_COMMON_CMAKE_CACHE_ARGS}
+  TEST_COMMAND ""
+)
+
 # curl
 # macOS/iOS: <string.h> 仅在定义 __STDC_WANT_LIB_EXT1__ 时声明 memset_s,
 # 而 curl 以 -std=c17 编译 (隐式声明即报错); 其 CMake 探测因符号可链接而误判为存在。
@@ -1181,24 +1228,15 @@ if (XX_IS_MACOS_D OR XX_IS_IOS_D)
   set(_AGENTXX_CURL_MEMZERO_ARGS
     "-DHAVE_MEMSET_S:BOOL=OFF"
     "-DHAVE_MEMSET_EXPLICIT:BOOL=OFF")
-  # macOS: 系统/Homebrew 若提供 zstd, curl 的 AUTO 探测会启用并把裸库名
-  # "zstd" 写进导出的 CURL::libcurl 链接接口; 而 macOS SDK 不含 libzstd
-  # (Homebrew 路径不在本项目链接搜索范围内), 链接 libagentxx 时报
-  # "ld: library 'zstd' not found"。为保持依赖自包含, macOS/iOS 显式关闭
-  # zstd (deflate 仍由 zlib 承担, 不依赖任何外部 zstd)
-  set(_AGENTXX_CURL_EXTRA_ARGS
-    "-DCURL_ZSTD=OFF"
-    "-DCURL_BROTLI=OFF")
 else()
   set(_AGENTXX_CURL_MEMZERO_ARGS)
-  set(_AGENTXX_CURL_EXTRA_ARGS)
 endif()
 ExternalProject_Add(
   curl_repo
-  # 先构建 zlib: curl configure 时 find_package(ZLIB) 才能命中本项目
-  # 安装的 zlib (AGENTXX_INSTALL_DIR), 避免 fallback 系统 zlib;
-  # openssl 为预构建目录 (third_party/OpenSSL-windows-build), 无构建顺序问题
-  DEPENDS zlib_repo
+  # 先构建 zlib / zstd: curl configure 时 find_package(ZLIB) / find_package(Zstd)
+  # 才能命中本项目安装的那份 (AGENTXX_INSTALL_DIR, 经 CMAKE_PREFIX_PATH), 避免
+  # fallback 系统库; openssl 为预构建目录 (third_party/OpenSSL-windows-build), 无构建顺序问题
+  DEPENDS zlib_repo zstd_repo
   SOURCE_DIR "${AGENTXX_THIRD_PARTY_DIR}/curl/"
   INSTALL_DIR "${AGENTXX_INSTALL_DIR}"
   CMAKE_ARGS
@@ -1211,7 +1249,10 @@ ExternalProject_Add(
     -DENABLE_DEBUG=OFF
     -DCURL_DROP_UNUSED=ON
     -DCURL_USE_CMAKECONFIG=ON
-    -DCURL_USE_PKGCONFIG=ON
+    # 不用 pkg-config: 一是它把依赖当裸库名传 (-lzstd), 而 MSVC 下静态库叫
+    # zstd_static.lib, 链接时报 LNK1181 找不到 zstd.lib; 二是 pkg-config 会命中
+    # 构建机上的同名库 (conda/系统包), 版本不受控
+    -DCURL_USE_PKGCONFIG=OFF
     -DCURL_ENABLE_EXPORT_TARGET=ON
     -DUSE_LIBIDN2=OFF
     -DCURL_USE_LIBPSL=OFF
@@ -1226,12 +1267,17 @@ ExternalProject_Add(
     -DENABLE_IPV6=ON
     -DCURL_ENABLE_SSL=ON
     -DCURL_USE_OPENSSL=ON
+    # zstd 只用本仓自带的那份 (zstd_repo), 三平台统一显式 ON;
+    # 不用 AUTO: 它会探测构建机上的 zstd 并把裸库名写进 CURL::libcurl 的接口
+    -DCURL_ZSTD=ON
+    # brotli 没有自带, 显式关闭 (AUTO 同样会去探测系统 brotli)
+    -DCURL_BROTLI=OFF
+    # HTTP/2 不启用: AUTO 下构建机装了 libnghttp2 就会被拉进来
+    -DCURL_USE_NGHTTP2=OFF
     -DBUILD_TESTING=OFF
     -DBUILD_EXAMPLES=OFF
     -DBUILD_SHARED_LIBS=OFF
     -DBUILD_STATIC_LIBS=ON
-    # macOS/iOS: 关闭系统 zstd/brotli 探测 (避免导出裸库名, 保持依赖自包含)
-    ${_AGENTXX_CURL_EXTRA_ARGS}
   CMAKE_CACHE_ARGS
     ${_AGENTXX_COMMON_CMAKE_CACHE_ARGS}
     ${_AGENTXX_CURL_MEMZERO_ARGS}

@@ -212,8 +212,15 @@ void benchResourceCli() {
 
     std::atomic<bool> serverReady{false};
     if (auto ctx = agent->agentContext) {
-        ctx->initNotifier = [io](std::string_view step) {
-            io->onServerProgress(step);
+        // 弱引用: 进度回调由 agent io 线程调用, 而 agent 比 client 端点 (及其
+        // clientCtx) 活得久。强持有会让端点和它的 channel transport 活到
+        // io_context 销毁之后 —— channel 析构要访问所属 io_context 的 service,
+        // 晚于销毁即访问已释放内存 (Linux 上表现为收尾偶发卡死或 glibc mutex 断言 abort)
+        std::weak_ptr<agentxx::client::StdIOClientAgentIO> ioWeak = io;
+        ctx->initNotifier = [ioWeak](std::string_view step) {
+            if (auto client = ioWeak.lock()) {
+                client->onServerProgress(step);
+            }
         };
     }
 

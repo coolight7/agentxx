@@ -109,6 +109,8 @@ asio::awaitable<void> test_real_host_js_engine_start() {
     bool              hasCapability = false;
     bool              engineRunning = false;
 
+    // 传可调用对象而不是就地调用它: lambda 协程帧只存闭包指针, 临时闭包在本句
+    // 结束就析构, 之后恢复协程就是 use-after-free (实测崩溃)
     asio::co_spawn(
         *io,
         [&]() -> asio::awaitable<void> {
@@ -137,7 +139,7 @@ asio::awaitable<void> test_real_host_js_engine_start() {
             host.reset();
             loaded.store(true);
             co_return;
-        }(),
+        },
         asio::detached
     );
 

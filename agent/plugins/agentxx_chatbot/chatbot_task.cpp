@@ -125,6 +125,10 @@ std::string formatTaskElapsed(int64_t ms) {
     return out;
 }
 
+ChatbotTaskManager::Options ChatbotTaskManager::defaultOptions() {
+    return Options{};
+}
+
 void ChatbotTaskManager::init(TaskRuntime runtime, Options options) {
     runtime_ = std::move(runtime);
     options_ = std::move(options);

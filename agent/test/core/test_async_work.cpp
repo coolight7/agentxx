@@ -27,6 +27,12 @@
 #include <mutex>
 #include <string>
 
+#if XX_IS_WIN_D
+#include <windows.h> // GetCurrentProcessId
+#else
+#include <unistd.h> // getpid
+#endif
+
 namespace {
 // 本模块测试计数器 (仅本编译单元可见)
 int g_aw_passed = 0;
@@ -914,8 +920,13 @@ asio::awaitable<void> test_session_store_claim() {
     }
 
     // 指定临时存储根: 提交即占用 (键为 存储根|会话Id), 任务结束后释放
+#if XX_IS_WIN_D
+    const long pid = static_cast<long>(::GetCurrentProcessId());
+#else
+    const long pid = static_cast<long>(::getpid());
+#endif
     const auto baseDir = std::filesystem::temp_directory_path()
-                         / fmt::format("agentxx_aw_store_{}", static_cast<uint64_t>(::GetCurrentProcessId()));
+                         / fmt::format("agentxx_aw_store_{}", static_cast<uint64_t>(pid));
     std::error_code ec;
     std::filesystem::remove_all(baseDir, ec);
     const std::string root = (baseDir / "agent").string();

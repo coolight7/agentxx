@@ -210,7 +210,7 @@ static asio::awaitable<void> setupExecPluginAsync(ExecPluginCtx& ctx, ScopeRef r
     const auto bashPrompt = bashToolPrompt(ctx.env);
     // 先注入提示词再注册: 描述文本取自主程序提示词表 (协程里 co_await, 插件执行线程
     // 上不等主程序), 注册时用同一份字面量, 注册后无法再改
-    co_await publishToolPrompt(ctx, kNameBash, bashPrompt);
+    co_await publishToolPrompt(ctx, ref, kNameBash, bashPrompt);
 
     auto bashSchema
         = (co_await schemaOfAsync(ctx, kNameBash))

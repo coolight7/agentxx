@@ -1426,6 +1426,17 @@ public:
     /// - 析构只把上下文登记到 `retiredCtxs_`, 真正释放交给 [releaseRetiredInstances]
     std::vector<std::shared_ptr<JsPluginCtx>> retiredInstances_;
 
+    /// 登记一个待延迟释放的 JSContext (实例侧析构时调用)
+    /// - 引擎已停止 (runtime 已释放) 时不登记: 上下文内存随 runtime 一起回收了,
+    ///   再 JS_FreeContext 会碰到已释放的 runtime
+    /// - 登记后由 JS 线程在安全点释放 (见 [freeRetiredContexts])
+    void retireContext(JSContext* c) {
+        if (rt_ == nullptr || c == nullptr) {
+            return;
+        }
+        retiredCtxs_.push_back(c);
+    }
+
     /// 真正释放延后的 JSContext (**JS 线程**)
     void freeRetiredContexts() noexcept {
         for (auto* c : retiredCtxs_) {
@@ -2024,7 +2035,9 @@ public:
 
 private:
 
-    friend struct JsPluginCtx;
+    // 实例侧 (`JsPluginCtx`) 不在此授权: 它定义在匿名命名空间里, 与这里可见的同名类型不是
+    // 同一个类型, `friend struct JsPluginCtx` 对它不生效 (GCC 报私有访问错误, MSVC 会宽容)。
+    // 需要访问引擎内部状态时走上面对外的方法 (例: [retireContext])。
 
     // ==================== 生命周期收尾 ====================
 
@@ -4956,8 +4969,8 @@ void JsPluginCtx::releaseJs() {
     // 统一交给 JS 线程在安全点放 (见 JsEngine::freeRetiredContexts)
     // - 引擎已停止 (runtime 已释放) 时不处理: 上下文内存随 runtime 一起回收了,
     //   再 JS_FreeContext 会碰到已释放的 runtime
-    if (engine != nullptr && engine->rt_ != nullptr) {
-        engine->retiredCtxs_.push_back(ctx);
+    if (engine != nullptr) {
+        engine->retireContext(ctx);
     }
     ctx = nullptr;
 }

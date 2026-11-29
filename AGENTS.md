@@ -269,6 +269,8 @@ path/to/agentxx_test --log-level warn string_util regex
     - [uchardet](agent/third_party/uchardet/)
     - [yaml-cpp](agent/third_party/yaml-cpp/)
     - [zlib] | [zlib-ng](agent/third_party/zlib-ng/)
+    - [zstd](agent/third_party/zstd/) (curl 的 zstd 内容编码: 固定版本 v1.5.7, 三平台显式
+      `CURL_ZSTD=ON` 并关掉 `CURL_BROTLI`/`CURL_USE_NGHTTP2`, 只依赖自建静态库)
 
 ## 客户端界面层（描述层 / 适配 / kit）
 - 插件不写界面代码: 只交一份 JSON 组件声明, 由**独立库 `cxx_pluginxx_ui`**（`agent/third_party/`,
@@ -1464,3 +1466,15 @@ sudo echo 3 > /proc/sys/vm/drop_caches
   前要先在模型条目里把对应项打开 (TUI 附件按钮也看同一组开关)。chatbot 侧另补了一条:
   带附件的输入被主程序按参数错误拒绝时 (单文件超 10/25/50MB 上限), `flush` 会去掉 `attachments`
   重投一次, 正文不会再跟着一起丢 (见 `resource/history/media-capability-gating/index.md`)
+- asio 对象 (特别是 `asio::experimental::concurrent_channel`, 即 `ChannelAgentIOTransport`
+  的两端) **必须在它所属的 io_context 之前析构** (2026-11-30): channel 析构要走
+  `service_->destroy(impl_)`, 而 `service_` 指向 io_context 的 service 对象 ——
+  io_context 先死就是访问已释放内存。Linux 上的现象是收尾偶发卡死 (线程停在 channel 的
+  mutex 上, 栈为 `_Sp_counted_ptr_inplace<basic_concurrent_channel<...>>::_M_dispose`) 或 glibc
+  断言 abort (`pthread_mutex_lock.c:94: Assertion 'mutex->__data.__owner == 0' failed`),
+  Windows 上往往只是静默地读到“看似未加锁”的旧内存。所以:
+  ① client 端点 (TUI/CLI 等) 不要被比它 io_context 更长寿的对象强持有 ——
+  `AgentContext::initNotifier` 这类回调里用 `weak_ptr`;
+  ② 收尾按“两端传输 → 端点 → io_context”顺序显式释放, 不要依赖局部变量析构顺序;
+  ③ 产品侧已有先例: `mode_runners.cpp` 先 `runtime->stop()` 并等驱动循环退出再返回
+  (见该处注释)。基准里的对应修复在 `bench_resource_real.cpp` / `bench_resource.cpp`

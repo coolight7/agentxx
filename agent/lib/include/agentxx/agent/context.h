@@ -1141,6 +1141,10 @@ public:
     /// - 语义: 报告当前正在执行的启动操作 (如 "加载 MCP server: xxx"),
     ///   供 TUI 在"启动中"banner 中逐步展示
     /// - 线程安全: 包装为 ThreadSafeInitNotifier, 跨线程读写安全
+    /// - 捕获的只能是 client 端点的 **弱引用**: 端点绑定在 client io_context 上, 而
+    ///   agent 往往比那个 io_context 活得久; 强持有会让端点在 io_context 销毁后才析构,
+    ///   使 channel 析构访问已释放的 asio service (Linux 上表现为收尾卡死/断言 abort)。
+    ///   已失效时直接跳过通知即可
     ThreadSafeInitNotifier initNotifier;
 
     /// 阻塞操作执行线程池 (文件系统遍历、glob、DNS 解析等同步阻塞操作)

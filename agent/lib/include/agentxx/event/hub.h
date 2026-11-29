@@ -286,10 +286,17 @@ public:
     using TurnRunner =
         std::function<void(std::string sessionId, std::string text, std::string source)>;
 
+    /// 默认配置 (构造函数默认实参)
+    ///
+    /// 不能在类体里直接写 `Config cfg = {}`: `Config` 带默认成员初始化器, 在自身类
+    /// 完成之前就用它不合标准, GCC 直接报错 (MSVC 只是接受)。改由 `.cpp` 里定义的
+    /// 工厂给出, 默认实参只调用一个已声明的函数。
+    static Config defaultConfig();
+
     EventHub(
         asio::any_io_executor                   ex,
         std::weak_ptr<agentxx::agent::AgentContext> ctx,
-        Config                                  cfg = {}
+        Config                                  cfg = defaultConfig()
     );
     ~EventHub();
 

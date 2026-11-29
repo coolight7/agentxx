@@ -168,7 +168,7 @@ Windows 平台取可获取的部分: 工作集 (RSS) / 私有 (commit) / 峰值 
   `PAGE_GUARD` 保护页"启发式单独成 `stack` 行 (只是尽力而为: 栈页多数换出时只能
   看到保护页, RSS ≈ 0, 真正的栈内存在 `anon` 里 —— 不影响总额对账)。
   Windows 侧 `privateDirtyMB` 即**专用工作集** (私有且驻留的页), 与任务管理器
-  "内存"列同口径; 各行相加就是整个进程的专用工作集 (README 的内存数据用它)。
+  "内存"列同一规则; 各行相加就是整个进程的专用工作集 (README 的内存数据用它)。
 - **堆明细 (仅 Windows, 只能查自身进程)**: `GetProcessHeaps` + 动态解析的
   `HeapSummary` 汇总出 `HeapStat` (堆个数 / 活对象 `cbAllocated` / 已提交 `cbCommitted` /
   预留 `cbReserved`); 与区域扫描配合可以区分"活对象 / 已释放但未归还的空闲块"。
@@ -2044,7 +2044,7 @@ set AGENTXX_TUI_CTX_MODEL_MAX=30000
   5 个插件关 → 43.66 MB (−5.0, 其中 init 阶段 17.86 → 13.66 MB)。
 
 启动 / 100K / 200K 三个点用 `resource_real_tui` (真实 TUI + 5 插件, 会话库关) 跑 5 次 /
-3 次 (插件关), 取中位。README 的 Windows 行统一用**任务管理器"内存"列口径: 专用工作集**
+3 次 (插件关), 取中位。README 的 Windows 行统一用**任务管理器"内存"列的定义: 专用工作集**
 (`QueryWorkingSetEx` 里 `Shared=0` 的驻留页), 报告里的 RSS 保留作参考:
 
 | 采样点 | 专用工作集中位 (插件开 / 插件关) | RSS 中位 (插件开 / 插件关) |
@@ -2055,10 +2055,10 @@ set AGENTXX_TUI_CTX_MODEL_MAX=30000
 
 - 新增采样点 `startup_ready` (在 Hello/首次同步之后、首轮预热之前): 原有的 `startup` 采样点
   在预热轮之后 (27.3 / 6.0), 不能代表"启动时";
-- 长会话 20M~2G 同口径 (两次运行): 25.60/25.70、30.19/26.57、30.34/26.37、25.50/27.38、
+- 长会话 20M~2G 同一规则 (两次运行): 25.60/25.70、30.19/26.57、30.34/26.37、25.50/27.38、
   26.35/35.64; README 取两次运行平均值 25.7 / 28.4 / 28.4 / 26.4 / 31.0;
-- 插件关用 `AGENTXX_REAL_TUI_PLUGINS=0` (两侧都不加载); 专用工作集口径的插件边际为
-  启动 −1.31、100K −0.87、200K −0.78 MB (RSS 口径的 −4.4 MB 主要是插件 DLL 的共享代码页);
+- 插件关用 `AGENTXX_REAL_TUI_PLUGINS=0` (两侧都不加载); 按专用工作集统计的插件边际为
+  启动 −1.31、100K −0.87、200K −0.78 MB (按 RSS 统计的 −4.4 MB 主要是插件 DLL 的共享代码页);
 - 启动阶段 (RSS): process_base 9.3 → TUI 首帧 12.0 → agent init + 插件 18~22 (差在插件 DLL
   共享代码页是否已在系统缓存里) → 首次同步后 22.6。
 - 同批测量的可执行文件/动态库/插件体积见 README 的"实测性能"节。
@@ -2068,7 +2068,7 @@ set AGENTXX_TUI_CTX_MODEL_MAX=30000
 同一场景按默认参数在 WSL2 上跑两次, 用于刷新 README 里 Linux 行的内存与体积数据。
 构建为 Linux Release + LTO (`AGENTXX_ENABLE_MIMALLOC=OFF`, `AGENTXX_ENABLE_HYPERSCAN=ON`),
 GCC 16.1.0, 12 核 / 35.2 GB / Ubuntu 22.04; 运行期间 `load average` 0.01~0.02
-(没有其它构建或基准在跑)。口径是 README 的 RES-SHR (报告里 `rssMB - fileMB - shmemMB`,
+(没有其它构建或基准在跑)。统计规则是 README 的 RES-SHR (报告里 `rssMB - fileMB - shmemMB`,
 与 `privateMB` 相等 —— 该进程 `RssShmem` 恒为 0)。原始报告与两次控制台输出见
 [resource/benchmark/2026-11-29_e169525e_linux-tui-real](/resource/benchmark/2026-11-29_e169525e_linux-tui-real/README.md)。
 
@@ -2088,8 +2088,17 @@ GCC 16.1.0, 12 核 / 35.2 GB / Ubuntu 22.04; 运行期间 `load average` 0.01~0.
 - 启动 / 100K / 200K 三个点用 `resource_real_tui` 跑 3 次 (插件开) 与 3 次 (插件关) 取中位:
   RES-SHR 4.26 / 9.48 / 13.35 (私脏 4.64 / 9.85 / 13.67), 插件关 3.63 / 7.88 / 12.22;
 - 可执行文件/动态库/插件的 Linux 体积数据同批测得, 见 README 的"实测性能"节;
-- 已知问题: 收尾偶发死锁 (本轮 13 次运行中 2 次), 所有线程停在 futex 等待、报告文件
-  不写出; 采样点数据不受影响 (控制台已打印), 重跑即可。
+- 收尾偶发死锁已定位并修复 (本轮 13 次运行中 2 次, 表现为所有线程停在 futex 等待、报告文件
+  不写出; 采样点数据不受影响, 控制台已打印): 基准自身收尾时 client 端点 (TUI) 比 `clientCtx`
+  活得久 —— `AgentContext::initNotifier` 的回调捕获了 TUI 的 `shared_ptr`, 而 `clientCtx` 是
+  函数局部变量 (在 `agent` 之前析构), 于是 agent 最后析构时 TUI 才释放。结果
+  `asio::experimental::concurrent_channel` 在其所属 io_context 的 service 已销毁之后才析构,
+  访问已释放内存: Linux 上表现为偶发卡死 (停在 channel 的 mutex 上) 或 glibc 的
+  `pthread_mutex_lock: Assertion 'mutex->__data.__owner == 0' failed` abort。
+  修复 = 基准里改用弱引用 + 收尾按“两端传输 → 端点 → io_context”显式释放
+  (`bench_resource_real.cpp` / `bench_resource.cpp`)。修复后 `resource_real_tui` 连跑 40 次
+  (带 `MALLOC_PERTURB_=85` 让残留的 use-after-free 立即可见) 无卡死/abort,
+  `resource_tui_longctx` 连跑 2 次正常收尾
 
 
 

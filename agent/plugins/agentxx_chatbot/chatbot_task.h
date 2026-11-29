@@ -123,7 +123,13 @@ public:
         std::function<int64_t()> clock;
     };
 
-    void init(TaskRuntime runtime, Options options = {});
+    /// 默认选项 (init 的默认实参)
+    ///
+    /// 不在类体里直接写 `Options options = {}`: `Options` 带默认成员初始化器,
+    /// 在类自身完成之前使用它不合标准 (GCC 报错, MSVC 宽容)。
+    static Options defaultOptions();
+
+    void init(TaskRuntime runtime, Options options = defaultOptions());
 
     /// 提交一条任务
     ///

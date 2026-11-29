@@ -129,6 +129,10 @@ bool asyncValuesAreToolKind(const std::vector<Json>& values) {
 // 构造 / 生命周期
 // ---------------------------------------------------------------------------
 
+EventHub::Config EventHub::defaultConfig() {
+    return Config{};
+}
+
 EventHub::EventHub(asio::any_io_executor ex, std::weak_ptr<agentxx::agent::AgentContext> ctx, Config cfg) :
     executor_(std::move(ex)),
     hubThreadId_(std::this_thread::get_id()),
