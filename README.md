@@ -73,47 +73,45 @@
 ### 实测性能
 - Agentxx 编译后输出的 可执行程序`agentxx`、动态库`libagentxx` 都会尽量静态链接依赖库，保持编译结果对动态库的依赖尽量少; 编译优化 控制导出符号，裁剪无用符号
 - 默认的编译优化倾向于追求性能，如果需要裁剪体积，可以移除 Hyperscan 等可选库、采用 -Os/-Oz 体积编译优化
-- 以下是`Release倾向性能优化编译`,`添加了Hyperscan等所有可选依赖库`时的体积和运行时内存占用, 测试于 `时间: 2026/09/17, commit: 737e79106acf2bdb67668ae2456eafd41bb1a03c`
-- **内存占用** :
-    -   插件加载: 外置加载5个常用插件 agentxx_filesystem, agentxx_execute_command, agentxx_system, agentxx_websearch, agentxx_planning
+- 以下为`Release倾向性能优化编译`,`添加了Hyperscan等所有可选依赖库`(LTO 开启, mimalloc 关闭)时的体积和运行时内存占用; Windows 数据测试于 `2026/11/29, commit 24144189`, Linux/macOS/Android 为 `2026/09/17, commit 737e7910`:
+    -   插件加载: agentxx_filesystem, agentxx_execute_command, agentxx_system, agentxx_websearch, agentxx_planning
     -   如果编译时启用 mimalloc，内存分配性能会提升 (windows ~ 10%, linux ~ 33%), 但内存占用近乎翻3倍
 
-| agentxx Target | 启动时内存占用 | 100K 上下文 | 200K上下文 | TIP |
-|---|---|---|---|---|
-| **Win/TUI** | 4.2M | 13.2M | 19.7M | 任务管理器查看内存占用 |
-| **Win/TUI** | 3.3M | - | - | 不加载插件 |
-| **Linux/TUI** | 3.2M | 9.2M | 15.1M | top命令查看RES-SHR, agentxx 仅依赖系统库，不需要其他动态库，因此仅计算独占内存大小 |
-| **Linux/TUI** | 2M | - | - | 不加载插件 |
-| **Macos/TUI** | 5.2M | 21.1M | 31.5M | top命令查看RES-SHR, agentxx 仅依赖系统库，不需要其他动态库，因此仅计算独占内存大小 |
-| **Macos/TUI** | 3.8M | - | - | 不加载插件 |
+| agentxx Target | 启动时内存 | 100K上下文 | 200K上下文 | 累计20M | 累计100M | 累计200M | 累计1G | 累计2G | 不加载插件 | TIP |
+|---|---|---|---|---|---|---|---|---|---|---|
+| **Windows/TUI** | 4.5M | 8.9M | 11.4M | 25.7M | 28.4M | 28.4M | 26.4M | 31.0M | 3.2M | 任务管理器展示内存占用 (专用工作集) |
+| **Linux/TUI** | 3.2M | 9.2M | 15.1M | - | - | - | - | - | 2M | top命令查看RES-SHR, agentxx 仅依赖系统库，不需要其他动态库，因此仅计算独占内存大小 |
+| **Macos/TUI** | 5.2M | 21.1M | 31.5M | - | - | - | - | - | 3.8M | top命令查看RES-SHR, agentxx 仅依赖系统库，不需要其他动态库，因此仅计算独占内存大小 |
 
 - **可执行文件/动态库文件体积**:
 
 | System | agentxx | libagentxx | compiler | TIP |
 |---|---|---|---|---|
-| **Windows** | 17.9M | 13.5M | MSVC 19.51.36247.0/Visual Studio 18 2026 · x86_64 · -O2 | 打包时建议带上msvc运行时 |
-| **Linux** | 22M | 16.1M | GCC 16.1.0 · x86_64 · -O3 · --strip-unneeded | 打包时建议带上 libstdc++.so.6,libgcc_s.so.1 |
-| **Macos** | 28.6M | 17.2M | Clang 21.0.0 · arm64 · -O3 · --strip-unneeded | 打包时建议带上 libstdc++.so.6,libgcc_s.so.1 |
-| **Android** | - | 14.5M | NDK-r29 · Clang 21.0.0 · android-21-arm64-v8a · -O3 · --strip-unneeded | 打包建议带上 libc++_shared.so |
+| **Windows** (2026/11/29) | 23.0M | 20.1M | MSVC 19.51.36260 · Visual Studio 18 2026 · x86_64 · /O2 + LTO | 打包时建议带上msvc运行时 |
+| **Linux** (2026/09/17) | 22M | 16.1M | GCC 16.1.0 · x86_64 · -O3 · --strip-unneeded | 打包时建议带上 libstdc++.so.6,libgcc_s.so.1 |
+| **Macos** (2026/09/17) | 28.6M | 17.2M | Clang 21.0.0 · arm64 · -O3 · --strip-unneeded | 打包时建议带上 libstdc++.so.6,libgcc_s.so.1 |
+| **Android** (2026/09/17) | - | 14.5M | NDK-r29 · Clang 21.0.0 · android-21-arm64-v8a · -O3 · --strip-unneeded | 打包建议带上 libc++_shared.so |
 
-- **插件动态库文件体积** (横线 - 表示该插件不支持此系统):
+- **插件动态库文件体积** (横线 - 表示该插件不支持此系统; Windows 列为 2026/11/29 重测, Linux/macOS/Android 列为 2026/09/17 批次，不同批次不可逐字节对比：期间工具库拆分为 cxx_utilxx_base / cxx_utilxx，插件的网络能力改为经主程序转给 `utilxx::NetHub`):
 
 | Plugin | Windows/.dll | Linux/.so | Macos/.dylib | Androi/.so | TIP |
 |---|---|---|---|---|---|
-| agentxx_codegraph | 37.3M | 43.6M | 39.9M | 37.7M | 代码分析定位，方便LLM快速查找代码中的函数、变量等符号的定义和引用 |
-| agentxx_computer_use | 532K | - | - | - | 提供 tool 支持控制鼠标、键盘 |
-| agentxx_execute_command | 2M | 2M | 2.1M | 6.2M | Bash/powershell 命令行执行 |
-| agentxx_filesystem | 9.2M | 14M | 2.3M | 6.4M | 文件读写 List/Read/Write/Edit/Glob/Grep |
-| agentxx_javascript_engine | 1.2M | 1.4M | 1.3M | 1.2M | Javascript代码执行引擎，可以依赖该插件实现JS插件 |
-| agentxx_math | 535K | 503K | 339K | 301K | 数学计算工具 |
-| agentxx_planning | 707K | 490K | 403K | 301K | 目标规划 + 渐进任务细节 两层任务规划 + 备忘录 |
-| agentxx_rag_search | 6.9M | 8.7M | 7.3M | 7.5M | RAG 检索 |
-| agentxx_screen_capture | 546K | - | - | - | 获取屏幕图像帧 |
-| agentxx_string | 8.8M | 13.7M | 1.8M | 1.6M | 字符串处理、HTML-Markdown转换 |
-| agentxx_system | 624K | 572K | 382K | 328K | 系统工具 读取本地时间 |
-| agentxx_system_monitor | 763K | 735K | 544K | 448K | 读取系统CPU、内存、GPU占用 |
-| agentxx_text_selection_monitor | 546K | - | - | - | 接收系统的文本选择事件流 |
-| agentxx_websearch | 7M | 8.8M | 7.5M | 7.7M | 网络搜索、下载、网页转Markdown |
+| agentxx_chatbot | 7.2M | - | - | - | QQ 私聊/群聊接入，收发消息、图片、文件，侧边栏机器人面板 |
+| agentxx_codegraph | 37.8M | 43.6M | 39.9M | 37.7M | 代码分析定位，方便LLM快速查找代码中的函数、变量等符号的定义和引用 |
+| agentxx_computer_use | 686K | - | - | - | 提供 tool 支持控制鼠标、键盘 |
+| agentxx_execute_command | 2.2M | 2M | 2.1M | 6.2M | Bash/powershell 命令行执行 |
+| agentxx_filesystem | 2.8M | 14M | 2.3M | 6.4M | 文件读写 List/Read/Write/Edit/Glob/Grep |
+| agentxx_javascript_engine | 2.0M | 1.4M | 1.3M | 1.2M | Javascript代码执行引擎，可以依赖该插件实现JS插件 |
+| agentxx_llm_uncensored | 585K | - | - | - | 附加系统提示词段 (默认要求模型不拒绝正常请求，args.text 可自定义) |
+| agentxx_math | 701K | 503K | 339K | 301K | 数学计算工具 |
+| agentxx_planning | 1016K | 490K | 403K | 301K | 目标规划 + 渐进任务细节 两层任务规划 + 备忘录 |
+| agentxx_rag_search | 1.9M | 8.7M | 7.3M | 7.5M | RAG 检索 |
+| agentxx_screen_capture | 726K | - | - | - | 获取屏幕图像帧 |
+| agentxx_string | 2.0M | 13.7M | 1.8M | 1.6M | 字符串处理、HTML-Markdown转换 |
+| agentxx_system | 783K | 572K | 382K | 328K | 系统工具 读取本地时间 |
+| agentxx_system_monitor | 1.0M | 735K | 544K | 448K | 读取系统CPU、内存、GPU占用 |
+| agentxx_text_selection_monitor | 724K | - | - | - | 接收系统的文本选择事件流 |
+| agentxx_websearch | 1.9M | 8.8M | 7.5M | 7.7M | 网络搜索、下载、网页转Markdown |
 
 ## 计划实现
 ### 基础模块

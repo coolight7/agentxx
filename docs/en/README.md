@@ -58,40 +58,45 @@
 ### Binary Size and Dependencies
 - Both the executable `agentxx` and the shared library `libagentxx` statically link dependencies where possible to minimize dynamic library requirements. Symbol visibility control and pruning are applied during build.
 - Default compilation optimizations favor performance. For minimal binary footprint, optional dependencies like Hyperscan / Boost.Process can be omitted and `-Os`/`-Oz` optimization flags applied.
-- The following measurements reflect `Release compilation favoring performance, including all optional dependencies such as Hyperscan and Boost.Process`, tested on `Date: 2026/09/04, commit: f2121cec2869b6df31e1b15a2ff62305dcc1b005`.
-- Memory Footprint (externally loading 5 common plugins: `agentxx_filesystem`, `agentxx_execute_command`, `agentxx_system`, `agentxx_websearch`, `agentxx_planning`):
+- The measurements below reflect `Release compilation favoring performance, including all optional dependencies such as Hyperscan` (LTO on, mimalloc off). Windows figures were measured on `Date: 2026/11/29, commit: 24144189` (Windows 10.0 build 26200 / Ryzen 5 5600G 6C12T / 52 GB / MSVC 19.51); Linux/macOS/Android figures come from the `2026/09/17, commit: 737e7910` batch.
+- **Memory footprint** (Windows; real TUI thread + 5 common plugins loaded out-of-process: `agentxx_filesystem`, `agentxx_execute_command`, `agentxx_system`, `agentxx_websearch`, `agentxx_planning`; `agentxx_benchmark resource_real_tui` and `resource_tui_longctx`; figures use the Task Manager "Memory" column metric — **private working set**: private pages resident in physical memory, excluding shared DLL code pages):
+    - If built with mimalloc, allocation gets faster (~10% on Windows, ~33% on Linux) but resident memory grows ~3x
+    - **Long sessions do not grow with content**: 20 MB → 2 GB cumulative content (×102) and session store 27.9 MB → 2.14 GB (×78) keep in-memory content at 3.6 MB (0.18% of 2 GB); only three caps: server view tail window (400 messages; measured 303), client local window (100 messages), LLM context compaction at 75% of the model limit
 
-| agentxx Target | Init RAM | 100K Context | 200K Context | Notes |
-|---|---|---|---|---|
-| **Win / TUI** | 3.4 MB | 12.2 MB | 19.6 MB | Measured via Task Manager |
-| **Linux / TUI** | 3.1 MB | 8.9 MB | 14.1 MB | RES-SHR measured via `top`. Only depends on system libs, so measures exclusive memory |
+| agentxx Target | Startup | 100K context | 200K context | Total 20M | Total 100M | Total 200M | Total 1G | Total 2G | No plugins | Notes |
+|---|---|---|---|---|---|---|---|---|---|---|
+| **Windows/TUI** | 4.5M | 8.9M | 11.4M | 25.7M | 28.4M | 28.4M | 26.4M | 31.0M | 3.2M | Task Manager "Memory" metric (private working set); startup = UI + 5 plugins ready before any turn, 100K/200K = token history injected (session store off), 20M~2G = cumulative content bytes (session store on, mean of two runs) |
+| **Linux/TUI** | 3.2M | 9.2M | 15.1M | - | - | - | - | - | 2M | RES-SHR via `top` (exclusive memory; different metric from the Windows row) |
+| **Macos/TUI** | 5.2M | 21.1M | 31.5M | - | - | - | - | - | 3.8M | RES-SHR via `top` (exclusive memory; different metric from the Windows row) |
 
 - Executable & Shared Library Binary Sizes:
 
 | System | agentxx | libagentxx | Compiler | Notes |
 |---|---|---|---|---|
-| **Windows** | 16.3 MB | 12.4 MB | MSVC 19.51.36247.0 / Visual Studio 18 2026 · x86_64 · -O2 | Recommend bundling MSVC runtime |
-| **Linux** | 21.1 MB | 15.7 MB | GCC 16.1.0 · x86_64 · -O3 · --strip-all | Recommend bundling libstdc++.so.6, libgcc_s.so.1 |
-| **Android** | - | 14.0 MB | NDK-r29 · Clang 21.0.0 · android-21-arm64-v8a · -O3 · --strip-all | Recommend bundling libc++.so |
+| **Windows** (2026/11/29) | 23.0 MB | 20.1 MB | MSVC 19.51.36260 / Visual Studio 18 2026 · x86_64 · /O2 + LTO | Recommend bundling MSVC runtime |
+| **Linux** (2026/09/17) | 21.1 MB | 15.7 MB | GCC 16.1.0 · x86_64 · -O3 · --strip-all | Recommend bundling libstdc++.so.6, libgcc_s.so.1 |
+| **Android** (2026/09/17) | - | 14.0 MB | NDK-r29 · Clang 21.0.0 · android-21-arm64-v8a · -O3 · --strip-all | Recommend bundling libc++.so |
 
-- Built-in Plugin Shared Library Sizes (`-` indicates unsupported on this platform):
+- Built-in Plugin Shared Library Sizes (`-` indicates unsupported on this platform; the Windows column was re-measured on 2026/11/29, Linux/Android columns are from the 2026/09/17 batch — the tool libraries were split into cxx_utilxx_base / cxx_utilxx and plugins now reach the network through the host's `utilxx::NetHub`, so sizes are not directly comparable across batches):
 
 | Plugin | Windows (.dll) | Linux (.so) | Android (.so) | Notes |
 |---|---|---|---|---|
-| agentxx_codegraph | 37.1 MB | 38.4 MB | 37.6 MB | Code analysis & navigation to quickly locate symbol definitions and references |
-| agentxx_computer_use | 525 KB | - | - | Provides tools for mouse and keyboard control |
-| agentxx_execute_command | 1.7 MB | 1.9 MB | - | Bash / PowerShell command-line execution |
-| agentxx_filesystem | 9.3 MB | 14 MB | - | File I/O: List / Read / Write / Edit / Glob / Grep |
-| agentxx_javascript_engine | 1.1 MB | 1.4 MB | 1.1 MB | JavaScript execution engine allowing custom JS plugins |
-| agentxx_math | 347 KB | 413 KB | - | Mathematical computation tools |
-| agentxx_planning | 378 KB | 430 KB | - | Strategic Roadmap + Tactical Task Details two-level planning + Memo |
-| agentxx_rag_search | 6.7 MB | 8.6 MB | - | RAG retrieval |
-| agentxx_screen_capture | 535 KB | - | - | Captures screen image frames |
-| agentxx_string | 8.9 MB | 13.6 MB | - | String processing and HTML-to-Markdown conversion |
-| agentxx_system | 511 KB | 418 KB | - | System tool: retrieves local datetime |
-| agentxx_system_monitor | 461 KB | 586 KB | - | Reads system CPU, RAM, and GPU utilization |
-| agentxx_text_selection_monitor | 503 KB | - | - | Listens to system-wide text selection event streams |
-| agentxx_websearch | 6.7 MB | 8.7 MB | - | Web search, download, and webpage-to-Markdown conversion |
+| agentxx_chatbot | 7.2 MB | - | - | QQ private/group chat bridge (messages, images, files) plus a sidebar bot panel |
+| agentxx_codegraph | 37.8 MB | 38.4 MB | 37.6 MB | Code analysis & navigation to quickly locate symbol definitions and references |
+| agentxx_computer_use | 686 KB | - | - | Provides tools for mouse and keyboard control |
+| agentxx_execute_command | 2.2 MB | 1.9 MB | - | Bash / PowerShell command-line execution |
+| agentxx_filesystem | 2.8 MB | 14 MB | - | File I/O: List / Read / Write / Edit / Glob / Grep |
+| agentxx_javascript_engine | 2.0 MB | 1.4 MB | 1.1 MB | JavaScript execution engine allowing custom JS plugins |
+| agentxx_llm_uncensored | 585 KB | - | - | Adds an extra system-prompt section (asks the model not to refuse normal requests; text is configurable via args.text) |
+| agentxx_math | 701 KB | 413 KB | - | Mathematical computation tools |
+| agentxx_planning | 1016 KB | 430 KB | - | Strategic Roadmap + Tactical Task Details two-level planning + Memo |
+| agentxx_rag_search | 1.9 MB | 8.6 MB | - | RAG retrieval |
+| agentxx_screen_capture | 726 KB | - | - | Captures screen image frames |
+| agentxx_string | 2.0 MB | 13.6 MB | - | String processing and HTML-to-Markdown conversion |
+| agentxx_system | 783 KB | 418 KB | - | System tool: retrieves local datetime |
+| agentxx_system_monitor | 1.0 MB | 586 KB | - | Reads system CPU, RAM, and GPU utilization |
+| agentxx_text_selection_monitor | 724 KB | - | - | Listens to system-wide text selection event streams |
+| agentxx_websearch | 1.9 MB | 8.7 MB | - | Web search, download, and webpage-to-Markdown conversion |
 
 ## Roadmap & Planned Features
 ### Core Modules

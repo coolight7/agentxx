@@ -448,6 +448,14 @@ void benchResourceRealTui() {
     MemPhaseTracker phaseTracker(0, "self");
     phaseTracker.mark("process_base", "仅 mock LLM 服务; agent/TUI 未构建");
 
+    // 插件开关: 0 = 不加载 5 个基准插件 (量插件边际内存与"不加载插件"启动占用), 默认 1
+    const bool useBenchPlugins = [] {
+        if (auto v = utilxx_base::ApplicationEnv::instance().get("AGENTXX_REAL_TUI_PLUGINS")) {
+            return std::strtoull(v->c_str(), nullptr, 10) != 0;
+        }
+        return true;
+    }();
+
     auto agentConfig                = std::make_shared<agent::AgentConfig>();
     agentConfig->dataDir            = (tmpDir / "data").string();
     agentConfig->workDir            = tmpDir.string();
@@ -466,7 +474,8 @@ void benchResourceRealTui() {
     agentConfig->model                    = mc;
     agentConfig->availableModels[mc.name] = mc;
     agentConfig->currentModelName         = mc.name;
-    agentConfig->plugins                  = bench5PluginConfigs();
+    agentConfig->plugins                  = useBenchPlugins ? bench5PluginConfigs()
+                                                           : std::vector<agent::PluginConfig>{};
 
     auto        agent     = std::make_shared<agent::CodeAgent>(agentConfig);
     auto        agentWork = asio::make_work_guard(*agent->ioCtx);
@@ -581,28 +590,10 @@ void benchResourceRealTui() {
     while (!serverReady.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    phaseTracker.mark("agent_init_done", "agent init + 5 插件加载完成");
-
-    tui->sendToPeer(agent::WireHello{sessionId, "", 0, "", "en"});
-    tui->sendToPeer(agent::WireGetModel{sessionId});
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-    // 首轮预热 (真实走 LLM + 工具 + 流式渲染)
-    tui->sendToPeer(agent::WireUserInput{sessionId, "hello"});
-    for (int i = 0; i < 50; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        bool idle = false;
-        asio::post(*agent->ioCtx, [&]() {
-            if (auto sess = agent->agentContext->getSession(sessionId)) {
-                idle = (sess->activity == agent::SessionActivity::Idle);
-            }
-        });
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        if (idle && i >= 2) {
-            break;
-        }
-    }
-    phaseTracker.mark("warmup_turn_done", "首轮真实对话完成 (流式渲染)");
+    phaseTracker.mark(
+        "agent_init_done",
+        fmt::format("agent init + {} 插件加载完成", agentConfig->plugins.size())
+    );
 
     // 逻辑内存采集 (agent 侧须在 agent io 线程取会话)
     auto collectLogical = [&](ResourceResult& target) {
@@ -620,6 +611,45 @@ void benchResourceRealTui() {
             target.logical.insert(target.logical.end(), tuiRows.begin(), tuiRows.end());
         }
     };
+
+    tui->sendToPeer(agent::WireHello{sessionId, "", 0, "", "en"});
+    tui->sendToPeer(agent::WireGetModel{sessionId});
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    // ---------------- P0a: 启动完成 (未开始对话) ----------------
+    // 任务管理器"内存"列的取数点: 专用工作集 (私有且在物理内存中的页面),
+    // 见 fillResourceMemDetail 的模块分解 (私有匿名 + 各模块私有页)
+    {
+        ResourceResult ready;
+        ready.mode          = "real_tui";
+        ready.side          = "self";
+        ready.point         = "startup_ready";
+        ready.pluginsAgent  = agent->agentContext->pluginManager->list().size();
+        ready.pluginsClient = pluginMgr->list().size();
+        ready.frames        = tui->frameStats().frames;
+        ready.note          = "启动完成: TUI 首帧 + agent init + 插件加载完成, 未开始对话";
+        collectLogical(ready);
+        fillResourceMemDetail(ready, 0, true, false);
+        reporter.addResource(ready);
+        printResourceResult(ready, console);
+    }
+
+    // 首轮预热 (真实走 LLM + 工具 + 流式渲染)
+    tui->sendToPeer(agent::WireUserInput{sessionId, "hello"});
+    for (int i = 0; i < 50; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        bool idle = false;
+        asio::post(*agent->ioCtx, [&]() {
+            if (auto sess = agent->agentContext->getSession(sessionId)) {
+                idle = (sess->activity == agent::SessionActivity::Idle);
+            }
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        if (idle && i >= 2) {
+            break;
+        }
+    }
+    phaseTracker.mark("warmup_turn_done", "首轮真实对话完成 (流式渲染)");
 
     // 渲染性能: 连续 40 帧的耗时与 CPU 增量 (真实 TUI 的主要运行开销)
     auto frameMeasure = measureTuiFrames(tui, 40);
