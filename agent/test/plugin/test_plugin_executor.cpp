@@ -726,12 +726,45 @@ asio::awaitable<void> test_js_engine_on_plugin_thread() {
     co_return;
 }
 
+/// 操作登记表: 只放弱引用, 操作结束后不留对象, 迟到调用安全忽略
+///
+/// 回归点: 早先的实现把句柄与完成端点永久挂在实例上保活, 每做一次操作就永久
+/// 留下约 400 B, 长跑进程按操作次数线性增长。
+void test_operation_registry_bounded() {
+    using pluginxx::detail::completionEndpointRegistry;
+    using pluginxx::detail::operatorHandleRegistry;
+
+    // 1. 登记后查得到; 对象释放后查不到 (不访问已释放内存)
+    const PluginxxOperatorHandle* stale = nullptr;
+    {
+        auto handle = std::make_shared<PluginxxOperatorHandle>();
+        stale       = handle.get();
+        operatorHandleRegistry().add(stale, handle);
+        XX_TEST_EXPECT_TRUE(operatorHandleRegistry().find(stale) != nullptr);
+    }
+    XX_TEST_EXPECT_TRUE(operatorHandleRegistry().find(stale) == nullptr);
+
+    // 2. 大量“登记后释放”不会让登记表无限增长 (超过阈值时清理已过期项)
+    for (int i = 0; i < 5000; ++i) {
+        auto handle = std::make_shared<PluginxxOperatorHandle>();
+        operatorHandleRegistry().add(handle.get(), handle);
+    }
+    XX_TEST_EXPECT_TRUE(operatorHandleRegistry().size() <= 1100);
+
+    // 3. 未知指针的取消 / 完成通知: 查表未命中, 安全忽略
+    pluginxx::cancelPluginOperation(reinterpret_cast<PluginxxOperatorHandle*>(uintptr_t{0x10}));
+    auto* unknownEndpoint
+        = reinterpret_cast<PluginxxOperationCompletionEndpoint*>(uintptr_t{0x20});
+    pluginxx::OpCore::onEndpointDone(unknownEndpoint, PLUGINXX_OPERATOR_OK, nullptr);
+    XX_TEST_EXPECT_TRUE(completionEndpointRegistry().find(unknownEndpoint) == nullptr);
+}
 
 } // namespace
 
 asio::awaitable<TestResult> run_plugin_executor_tests() {
     TestResult result;
 
+    test_operation_registry_bounded();
     co_await test_dispatch_thread_and_order();
     co_await test_lease_and_drop_after_close();
     co_await test_callback_budget();

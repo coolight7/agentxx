@@ -254,6 +254,19 @@ model:
       extra_api_config:
         reasoning:
           effort: max
+    - name: opencode-hungerg-free
+      type: "openai-responses"
+      base_url: "https://opencode.ai/zen/go/v1"
+      api_key: "${OPENCODE_API_KEY}"
+      model_name: "hungerg-free"
+      send_thinking: true
+      image_input: true
+      audio_input: false
+      video_input: false
+      model_context_max_token: 500000
+      extra_api_config:
+        reasoning:
+          effort: max
     - name: gemini-3.8-flash-high-responses
       type: "openai-responses"
       base_url: "http://172.29.48.1:8317/v1"
@@ -422,7 +435,7 @@ plugin:
     #     use_gitignore:  是否默认忽略 .gitignore 规则与 .gitmodules 子模块目录 (默认 true)
     # - 索引数据库: {data_dir}/sqlite/codegraph/<折叠路径>/index.db
     - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_codegraph/
-      enabled: true
+      enabled: false
       args:
         # paths:
         #   - "/path/to/project_a"
@@ -435,7 +448,7 @@ plugin:
 
     # # === 系统资源监控
     - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_system_monitor/
-      enabled: true
+      enabled: false
 
     # === 群聊机器人 (QQ 群聊 / 私聊 <-> agent 会话)
     # 该插件的配置比较多比较复杂，可以用主程序 agentxx 启动后让 AI 分析和自动修改实现你的需求
