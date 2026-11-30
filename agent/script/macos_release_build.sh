@@ -179,10 +179,12 @@ fi
 #   strip 会使签名失效, 因此裁剪后必须重新 ad-hoc 签名, 否则内核拒绝加载
 #   (表现为 "zsh: killed")
 # - 跳过: AGENTXX_SKIP_STRIP=1 ./macos_release_build.sh
+# - strip -S 只去调试信息 (符号表还在); 再加 -x 去掉本地符号, 体积约为 -S 的 2/3
+#   (arm64 agentxx 39.2MB → 24.9MB), 本地符号对排查栈回溯没用, 发布产物按发布裁剪
 _strip_resign() {
     local _f="$1"
     [[ -f "$_f" ]] || return 0
-    strip -S "$_f" 2>/dev/null || true
+    strip -S -x "$_f" 2>/dev/null || true
     if command -v codesign >/dev/null 2>&1; then
         codesign --force --sign - "$_f" >/dev/null 2>&1 || true
     fi

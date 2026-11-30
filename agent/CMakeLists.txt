@@ -409,6 +409,13 @@ else ()
   endif()
 endif()
 
+# iOS: httplib 在 Apple 平台默认去 macOS 钥匙串读根证书
+# (SecTrustCopyAnchorCertificates), 该接口 iOS 上没有 → 关掉这条默认路径,
+# 证书走 OpenSSL 自己的来源
+if (XX_IS_IOS_D)
+  set(_AGENTXX_COMMON_C_CXX_FLAGS "${_AGENTXX_COMMON_C_CXX_FLAGS} -DCPPHTTPLIB_DISABLE_MACOSX_AUTOMATIC_ROOT_CERTIFICATES=1")
+endif()
+
 message("[agentxx] CMAKE_CXX_COMPILER_ID: ${CMAKE_CXX_COMPILER_ID}")
 if (XX_IS_MSVC_D)
   # 使用 /Z7 (Embedded) 替代 /Zi: 调试信息直接嵌入各 .obj 文件,

@@ -50,7 +50,7 @@
 - **异步事件通知/后台任务**; 模型注册接收事件后，每当事件触发时自动插入上下文通知模型，以便插件自定义实现外部事件响应; 模型可以异步启动工具/subagent的执行，让工具在后台运行，模型继续实施其他任务，需要时再决定阻塞等待、查询、取消后台任务，可选工具执行完成时自动插入上下文通知模型
 - **多Agent支持**; 模型可启动多个子agent会话，与异步工具类似，支持异步接收子agent结果，主会话继续自己的任务
 - **FFI支持**; 通过 FFI 可以在你的项目加载 libagentxx 动态库后高性能扩展 Agent 功能，同时仍然支持加载现有的插件
-- **跨系统支持**; 计划支持 Windows/Macos/Linux/Android/IOS, 已实现支持4个系统，仅ios待测试兼容; 针对 windows 优化兼容，对字符编码转换、pwsh、cmd 等做了许多处理适配，且可在 WSL 中直接执行 windows 命令、打开 windows 程序、自动转换文件路径
+- **跨系统支持**; 支持 Windows/Macos/Linux/Android/IOS, 其中 IOS 已能编译出 arm64 库与插件 (运行时待真机验证); 针对 windows 优化兼容，对字符编码转换、pwsh、cmd 等做了许多处理适配，且可在 WSL 中直接执行 windows 命令、打开 windows 程序、自动转换文件路径
 - **丰富的 tool**; 内置 文件读写、命令行执行、任务规划、codegraph 代码语法解析 等，编译、运行时可选自由组合，支持自动纠正 LLM 的参数类型、字符编码
 - **UI与Agent可分离**; 内置支持 TUI、cli、接入GUI、Websocket API、FFI调用、动态库/静态库嵌入App; 支持单进程、多进程分别启动 UI 和 Agent Websocket Server服务
 - **多模态支持**; TUI支持选择图片、音视频文件附件，且 TUI 跟 Agent 在不同设备时，支持选择两个设备上的文件
@@ -67,13 +67,13 @@
 | ✅ | Windows 10+ | Win MSVC编译/Linux 交叉编译 |
 | ✅ | Linux | 在WSL运行时额外支持直接执行 windows 程序和命令 |
 | ✅ | Android 5.0+ | Linux 交叉编译 |
-| ✅ | Macos | 已支持 arm64/x64 macos clang 编译 |
-| ⬜ | IOS | 待测试兼容 |
+| ✅ | Macos | 已支持 arm64/x64 macos clang 编译、交叉编译 |
+| ✅ | IOS 16.4+ | arm64 支持 |
 
 ### 实测性能
 - Agentxx 编译后输出的 可执行程序`agentxx`、动态库`libagentxx` 都会尽量静态链接依赖库，保持编译结果对动态库的依赖尽量少; 编译优化 控制导出符号，裁剪无用符号
 - 默认的编译优化倾向于追求性能，如果需要裁剪体积，可以移除 Hyperscan 等可选库、采用 -Os/-Oz 体积编译优化
-- 以下为程序体积和运行时内存占用; 数据测试于 `2026/11/30, commit 71231f3d`:
+- 以下为程序体积和运行时内存占用; 数据测试于 `2026/11/30, commit edb4b440`:
     -   插件加载: agentxx_filesystem, agentxx_execute_command, agentxx_system, agentxx_websearch, agentxx_planning
     -   如果编译时启用 mimalloc，内存分配性能会提升 (windows ~ 10%, linux ~ 33%), 但内存占用近乎翻3倍
 
@@ -81,7 +81,8 @@
 |---|---|---|---|---|---|---|---|---|---|---|
 | **Windows/TUI** | 4.5M | 8.9M | 11.4M | 25.7M | 28.4M | 28.4M | 26.4M | 31.0M | 3.2M | 任务管理器展示内存占用 (专用工作集) |
 | **Linux/TUI** | 4.3M | 9.5M | 13.4M | 27.1M | 27.6M | 27.6M | 27.7M | 27.7M | 3.6M | top命令查看RES-SHR (进程独占的常驻内存) |
-| **Macos/TUI** | 5.2M | 21.1M | 31.5M | - | - | - | - | - | 3.8M | top命令查看RES-SHR (进程独占的常驻内存) |
+| **Macos arm64/TUI** | 7.8M | 12.8M | 16.7M | 59.1M | 59.1M | 59.1M | 59.1M | 59.1M | 6.3M | top命令查看RES-SHR (进程独占的常驻内存) |
+| **Macos x86_64/TUI** | 8.1M | 14.7M | 20.5M | 79.9M | 85.3M | 85.3M | 103.9M | 103.9M | 7.5M | 在 Apple Silicon 上经 Rosetta 2 运行, 含翻译代码占用, 原生 Intel 会更低 |
 
 - **可执行文件/动态库文件体积**:
 
@@ -89,29 +90,32 @@
 |---|---|---|---|---|
 | **Windows** | 23.0M | 20.1M | MSVC 19.51.36260 · Visual Studio 18 2026 · x86_64 · /O2 + LTO | 打包时建议带上msvc运行时 |
 | **Linux** | 28.6M | 24.9M | GCC 16.1.0 · x86_64 · -O3 + LTO · --strip-all/--strip-unneeded | 打包时建议带上 libstdc++.so.6,libgcc_s.so.1 |
-| **Macos** | 28.6M | 17.2M | Clang 21.0.0 · arm64 · -O3 · --strip-unneeded | 打包时建议带上 libstdc++.so.6,libgcc_s.so.1 |
+| **Macos arm64** | 24.9M | 19.9M | Clang 21.0.0 · arm64 · -O3 + LTO(thin) · strip -S -x | - |
+| **Macos x86_64** | 27.7M | 22.0M | Clang 21.0.0 · x86_64 · -O3 + LTO(thin) · strip -S -x | Apple Silicon 上的交叉编译 |
+| **IOS arm64** | - | 19.8M | Clang 21.0.0 · ios-arm64 (minos 16.4, SDK 26.5) · -O3 + LTO(thin) · strip -S -x | - |
 | **Android** | 28.0M | 23.3M | NDK-r29 · Clang 21.0.0 · android-21-arm64-v8a · -O3 + LTO · --strip-all/--strip-unneeded | 打包建议带上 libc++_shared.so |
 
-- **插件动态库文件体积** (横线 - 表示该插件不支持此系统):
+- **插件动态库文件体积** (横线 - 表示该插件不支持此系统; macos/iOS 为 2026/11/30 批次, 其余列为 2026/11/29~30 批次):
 
-| Plugin | Windows/.dll | Linux/.so | Macos/.dylib | Android/.so | TIP |
-|---|---|---|---|---|---|
-| agentxx_chatbot | 7.2M | 7.9M | - | 6.6M | QQ 私聊/群聊接入，收发消息、图片、文件，侧边栏机器人面板 |
-| agentxx_codegraph | 37.8M | 39.3M | 39.9M | 38.3M | 代码分析定位，方便LLM快速查找代码中的函数、变量等符号的定义和引用 |
-| agentxx_computer_use | 686K | - | - | - | 提供 tool 支持控制鼠标、键盘 |
-| agentxx_execute_command | 2.2M | 2.3M | 2.1M | 2.0M | Bash/powershell 命令行执行 |
-| agentxx_filesystem | 2.8M | 3.1M | 2.3M | 2.7M | 文件读写 List/Read/Write/Edit/Glob/Grep |
-| agentxx_javascript_engine | 2.0M | 2.2M | 1.3M | 1.9M | Javascript代码执行引擎，可以依赖该插件实现JS插件 |
-| agentxx_llm_uncensored | 585K | 580K | - | 381K | 附加系统提示词段 (默认要求模型不拒绝正常请求，args.text 可自定义) |
-| agentxx_math | 701K | 723K | 339K | 482K | 数学计算工具 |
-| agentxx_planning | 1016K | 1.2M | 403K | 769K | 目标规划 + 渐进任务细节 两层任务规划 + 备忘录 |
-| agentxx_rag_search | 1.9M | 2.0M | 7.3M | 1.7M | RAG 检索 |
-| agentxx_screen_capture | 726K | - | - | - | 获取屏幕图像帧 |
-| agentxx_string | 2.0M | 2.1M | 1.8M | 1.9M | 字符串处理、HTML-Markdown转换 |
-| agentxx_system | 783K | 785K | 382K | 507K | 系统工具 读取本地时间 |
-| agentxx_system_monitor | 1.0M | 1.4M | 544K | 875K | 读取系统CPU、内存、GPU占用 |
-| agentxx_text_selection_monitor | 724K | - | - | - | 接收系统的文本选择事件流 |
-| agentxx_websearch | 1.9M | 2.0M | 7.5M | 1.8M | 网络搜索、下载、网页转Markdown |
+| Plugin | Windows/.dll | Linux/.so | Macos arm64/.dylib | Macos x86_64/.dylib | IOS arm64/.dylib | Android/.so | TIP |
+|---|---|---|---|---|---|---|---|
+| agentxx_chatbot | 7.2M | 7.9M | 7.3M | 8.1M | 7.3M | 6.6M | QQ 私聊/群聊接入，收发消息、图片、文件，侧边栏机器人面板 |
+| agentxx_codegraph | 37.8M | 39.3M | 38.1M | 38.4M | - | 38.3M | 代码分析定位，方便LLM快速查找代码中的函数、变量等符号的定义和引用 |
+| agentxx_computer_use | 686K | - | - | - | - | - | 提供 tool 支持控制鼠标、键盘 |
+| agentxx_execute_command | 2.2M | 2.3M | 2.0M | 2.2M | - | 2.0M | Bash/powershell 命令行执行 |
+| agentxx_filesystem | 2.8M | 3.1M | 2.6M | 2.8M | - | 2.7M | 文件读写 List/Read/Write/Edit/Glob/Grep |
+| agentxx_javascript_engine | 2.0M | 2.2M | 1.7M | 1.9M | 1.7M | 1.9M | Javascript代码执行引擎，可以依赖该插件实现JS插件 |
+| agentxx_llm_uncensored | 585K | 580K | 410K | 532K | 389K | 381K | 附加系统提示词段 (默认要求模型不拒绝正常请求，args.text 可自定义) |
+| agentxx_math | 701K | 723K | 512K | 635K | 492K | 482K | 数学计算工具 |
+| agentxx_planning | 1016K | 1.2M | 799K | 963K | 799K | 769K | 目标规划 + 渐进任务细节 两层任务规划 + 备忘录 |
+| agentxx_rag_search | 1.9M | 2.0M | 1.7M | 1.9M | 1.7M | 1.7M | RAG 检索 |
+| agentxx_screen_capture | 726K | - | - | - | - | - | 获取屏幕图像帧 |
+| agentxx_string | 2.0M | 2.1M | 1.8M | 2.0M | 1.8M | 1.9M | 字符串处理、HTML-Markdown转换 |
+| agentxx_system | 783K | 785K | 521K | 666K | 522K | 507K | 系统工具 读取本地时间 |
+| agentxx_system_monitor | 1.0M | 1.4M | 891K | 1.1M | - | 875K | 读取系统CPU、内存、GPU占用 |
+| agentxx_text_selection_monitor | 724K | - | - | - | - | - | 接收系统的文本选择事件流 |
+| agentxx_websearch | 1.9M | 2.0M | 1.8M | 1.9M | 1.8M | 1.8M | 网络搜索、下载、网页转Markdown |
+
 
 ## 计划实现
 ### 基础模块
