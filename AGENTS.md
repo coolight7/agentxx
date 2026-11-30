@@ -1270,7 +1270,10 @@ agent/script/build_plugins.sh --config Release --jobs 8 --list
     默认关闭的原因: 长上下文运行 (每轮都把整段上下文序列化/渲染) 下它保留已释放的
     大块内存、常驻是系统分配器的 2~4 倍 (提交量 5~6 倍), 而 CPU 收益有限
     (2026-09-28 重测: 200K 组总 CPU −18%, 100K 组与系统分配器接近;
-    Windows release 实测见 docs/zh-cn/design/benchmark.md 第 10、12 节)
+    Windows release 实测见 docs/zh-cn/design/benchmark.md 第 10、12 节);
+    TUI 5 档长会话复测 (2026-11-30, 同文件 §20.9): 默认参数 RSS +22~31 MB、提交
+    ×4.4~6.2、峰值 +31~33 MB; 调参 (`MIMALLOC_PURGE_DELAY=0` +
+    `MIMALLOC_PAGE_COMMIT_ON_DEMAND=1`) 后 2 GB 档只高 1.5 MB, 但峰值仍高 11~13 MB
     源码是 `agent/third_party/mimalloc` 子模块, 经 ExternalProject 构建安装
     (`MI_INSTALL_TOPLEVEL` / `MI_OPT_ARCH=OFF` 通用 CPU 基线 / `MI_ALLOW_THP=OFF`)
   - 只作用于**最终程序** (`agentxx`/`agentxx_test`/`agentxx_benchmark`), 接入逻辑

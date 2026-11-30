@@ -2100,6 +2100,104 @@ GCC 16.1.0, 12 核 / 35.2 GB / Ubuntu 22.04; 运行期间 `load average` 0.01~0.
   (带 `MALLOC_PERTURB_=85` 让残留的 use-after-free 立即可见) 无卡死/abort,
   `resource_tui_longctx` 连跑 2 次正常收尾
 
+### 20.9 分配器对照: mimalloc 开/关 (Windows release, 2026-11-30 / edb4b440)
+
+§20.7 那一批是系统分配器 (`AGENTXX_ENABLE_MIMALLOC=OFF`)。本节在**同一构建目录只切换分配器**,
+同参数重跑 5 档, 回答两件事: 打开 mimalloc 后常驻/峰值/提交高多少; §10.4 记录的
+"调参能压住提交量"在当前代码与 5 档场景里还成立吗、代价是什么。完整报告与原始采样见
+[resource/benchmark/2026-11-30_edb4b440_windows-tui-longctx-mimalloc](/resource/benchmark/2026-11-30_edb4b440_windows-tui-longctx-mimalloc/README.md)。
+
+- 构建: Release + LTO (`AGENTXX_ENABLE_HYPERSCAN=ON`, `AGENTXX_ENABLE_ICF=ON`); mimalloc 列用
+  `AGENTXX_ENABLE_MIMALLOC=ON` + `AGENTXX_MIMALLOC_LINK=SHARED` (mimalloc 3.5.3,
+  `mimalloc.dll` + `mimalloc-redirect.dll` 装到 exec 同目录; `dumpbin /dependents` 里有
+  `mimalloc.dll`, `agentxx --dump-config` 打印 `[Allocator] mimalloc 3.5.3`)
+- 系统分配器列用的是切换开关前的产物 (构建于 11-30 01:40, 构建时 HEAD 为 `cd670a3b`,
+  与 mimalloc 列差 3 个提交): exe 24,157,696 → 24,161,792 字节, 影响在代码页 0.04 MB 量级
+- 机器与负载同 §20.7 (Ryzen 5 5600G / 51.9 GB / Windows 10 build 26200), 每次运行前
+  整机 CPU 0~9%、空闲内存 36~42 GB, 无构建任务; 单次 8.4~8.9 min
+- 运行次数: 系统分配器 1 次、mimalloc 默认 2 次 (A / B)、mimalloc 调参 1 次, 另加 4 次单点运行
+  (两个单选项各跑 20 MB 档, 两项都开再跑 20 MB / 2 GB)
+
+**5 档结果** (RSS / 私有提交 / 峰值 RSS, MB; mimalloc 默认两列是运行 A / B, 同参数两遍)
+
+| 采样点 | 系统分配器 | mimalloc 默认 A | mimalloc 默认 B | mimalloc 调参 |
+|---|---|---|---|---|
+| ctx20mb | 47.84 / 29.07 / 57.28 | 79.42 / 181.41 / 92.88 | 79.02 / 181.35 / 87.64 | 57.75 / 42.36 / 70.13 |
+| ctx100mb | 56.39 / 38.32 / 57.55 | 81.62 / 186.48 / 92.88 | 79.09 / 182.61 / 87.64 | 59.40 / 44.03 / 70.13 |
+| ctx200mb | 51.57 / 35.77 / 58.84 | 77.79 / 180.91 / 92.88 | 78.88 / 182.04 / 87.64 | 59.20 / 43.85 / 70.13 |
+| ctx1gb | 49.97 / 31.12 / 59.22 | 81.83 / 183.54 / 92.88 | 78.95 / 182.39 / 87.64 | 58.83 / 43.37 / 70.13 |
+| ctx2gb | 57.93 / 40.64 / 59.22 | 81.59 / 182.10 / 92.88 | 78.27 / 178.16 / 87.64 | 59.47 / 44.05 / 70.13 |
+
+- 与 §20.7 / 今天的系统分配器同区间: 48~58 MB; 今天这次 100 MB 档 56.39 略高, 属注入期间
+  堆高水位 (昨天 A/B 是 53.25 / 49.60); 其余档落在昨天 A/B 之间
+- mimalloc 默认: RSS **+22.0~31.4 MB**、私有提交 **+139.5~152.3 MB (×4.4~6.2)**、峰值
+  **+31.0~33.0 MB** (A/B 均值 90.26); 两次运行的峰值 92.88 / 87.64 相差 5.2 MB, 与分配器无关
+- mimalloc 调参 (`MIMALLOC_PURGE_DELAY=0` + `MIMALLOC_PAGE_COMMIT_ON_DEMAND=1`): RSS
+  57.75~59.47 (比系统分配器 +1.5~9.9)、提交 42.4~44.1 (+3.4~13.3)、峰值 70.13 (+10.9~12.9)
+
+**20 MB 档常驻分解**
+
+| 归属 | 系统分配器 | mimalloc 默认 | mimalloc 调参 |
+|---|---|---|---|
+| 私有匿名 (分配器页) | 23.89 | **55.11** | **33.26** |
+| `agentxx_benchmark.exe` 代码页 | 10.22 | 10.26 | 10.25 |
+| 系统 DLL | 10.98 | 11.04 | 11.04 |
+| 5 个插件 DLL | 2.41 | 2.41 | 2.41 |
+| `mimalloc*.dll` | – | 0.26 | 0.26 |
+
+差额全部落在分配器自己的匿名页; 报告里的 `堆在用` 从 13.59 MB 掉到 0.74 MB 不是省了内存 ——
+它读 Windows `HeapSummary` (CRT 进程堆), 分配改由 mimalloc 接管后 CRT 堆几乎空了。
+
+**调参拆解 (20 MB 档)**
+
+| 变体 | RSS | 私有提交 | 峰值 |
+|---|---|---|---|
+| 系统分配器 | 47.84 | 29.07 | 57.28 |
+| mimalloc 默认 | 79.42 | 181.41 | 92.88 |
+| 只开 `PAGE_COMMIT_ON_DEMAND=1` | 80.95 | 72.25 | 92.83 |
+| 只开 `PURGE_DELAY=0` | 58.07 | 159.86 | 70.42 |
+| 两个都开 | 57.75 | 42.36 | 70.13 |
+
+两个选项作用在不同环节 —— `PURGE_DELAY` 决定释放的页何时还给系统 (影响 RSS 与峰值),
+`PAGE_COMMIT_ON_DEMAND` 决定提交粒度 (影响私有提交); 单开任一项只解决其中一半。
+
+**CPU 与耗时**: 按采样区间累计的进程 CPU (user+sys) 在噪声内 —— 2 GB 档系统分配器 156.9 s、
+mimalloc 150.5 / 149.3 s (−4~5%), 20 MB~1 GB 档两边差 ±5%; 本场景 90% 以上是会话库写入的
+`sys` 时间, 不是分配器 (与 §10.3 那个"每轮整段序列化"的 cli 负载不同, 那里总 CPU −19%)。
+2 GB 档注入耗时 162.9 s vs 165.5 s (0.16 s/MB), 调参没有拖慢写入; 帧耗时两边都是
+0.170~0.206 ms。
+
+结论:
+
+1. **mimalloc 默认参数在这条负载上不划算**: RSS +22~31 MB、提交 ×4.4~6.2、峰值 +31~33,
+   换来的 CPU 收益在噪声内 (本场景写会话库占主导)。
+2. **代价是分配器的固定开销, 不随会话变长**: 两种分配器下 RSS 都不随累计内容增长
+   (系统分配器 2 GB 档 +10 MB 的波动来自未归还的 CRT 堆页, mimalloc 默认反而更平),
+   内存里的内容两边都是 3.6 MB。
+3. **调参把差距压到接近持平**: 5 档 RSS 57.8~59.5 (系统 47.8~57.9), 2 GB 档只高 1.5 MB;
+   20 MB 档仍高 9.9 MB。提交 42~44 MB (系统 29~41)。
+4. **峰值差距压不掉**: 5 档共用 70.13 (系统 57.3~59.2) —— 压缩轮要一次性拼出完整上下文
+   请求, mimalloc 会先把这一轮的页留在队列里, 即使 `PURGE_DELAY=0` 也要经过本轮峰值。
+5. **默认值保持 `AGENTXX_ENABLE_MIMALLOC=OFF`** (§10.4 结论不变); 需要 mimalloc 的 CPU/抗碎片
+   收益时, 至少同时设 `MIMALLOC_PURGE_DELAY=0` 与 `MIMALLOC_PAGE_COMMIT_ON_DEMAND=1`, 并考虑在
+   轮末调用 `mi_collect(true)` (当前代码没有调用点, 是 §10.4 第 3 条留下的待办)。
+
+复现 (exec 目录, 依赖同目录 DLL):
+
+```bat
+:: 系统分配器 (构建时 AGENTXX_ENABLE_MIMALLOC=OFF, 默认)
+agentxx_benchmark.exe resource_tui_longctx
+
+:: mimalloc: 构建时 set AGENTXX_ENABLE_MIMALLOC=ON & set AGENTXX_MIMALLOC_LINK=SHARED
+:: 调参 (运行期, 无需重编译)
+set MIMALLOC_PURGE_DELAY=0
+set MIMALLOC_PAGE_COMMIT_ON_DEMAND=1
+agentxx_benchmark.exe resource_tui_longctx
+
+:: 单点验证 (约 3.5 min)
+set AGENTXX_TUI_CTX_POINTS=20M
+```
+
 
 
 

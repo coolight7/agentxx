@@ -1991,7 +1991,10 @@ Client                              Server
   - 默认关闭的原因: 它把释放的内存留在自己的页队列里 (惰性归还), 在"每轮都要
     序列化/渲染整段上下文"的长上下文形态下, 常驻内存是系统分配器的 2~4 倍
     (提交量 5~6 倍; Windows release 实测见 [benchmark.md](benchmark.md)
-    第 10、12 节)
+    第 10、12 节)。TUI 长会话 5 档 (20M~2G 累计内容) 复测同向: 默认参数 RSS
+    +22~31 MB、提交 ×4.4~6.2、峰值 +31~33 MB; 运行期调参
+    (`MIMALLOC_PURGE_DELAY=0` + `MIMALLOC_PAGE_COMMIT_ON_DEMAND=1`) 后 2 GB 档只高
+    1.5 MB, 但峰值仍高 11~13 MB (见同文件 §20.9)
   - 作用范围只有**最终程序** (`agentxx` / `agentxx_test` / `agentxx_benchmark`),
     接入逻辑集中在 `agent/cmake/agentxx_mimalloc.cmake` (分配器为第三方依赖
     [mimalloc](https://github.com/microsoft/mimalloc), 源码在 `agent/third_party/mimalloc`):
