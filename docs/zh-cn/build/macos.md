@@ -46,6 +46,24 @@
     `std::regex` (功能一致, 仅性能略低)。
   - Intel (x86_64) mac 可保持默认 `ON`，此时需要 `ragel` (脚本会自动准备)。
 
+- **x86_64 交叉编译** (在 Apple Silicon 上产出 Intel 产物): `agent/script/macos_x64_release_build.sh`
+  - 目标架构经 `CMAKE_TOOLCHAIN_FILE` 传入, 顶层会把该变量转给嵌套 ExternalProject,
+    fmt/zstd/curl/sqlite/quickjs 等依赖同样是 x86_64
+  - 依赖独立存放: `third_party/boost-macos-build-release-x86_64` (只编 6 个用到的库)
+    与 `third_party/OpenSSL-macos-build-x86_64` (`darwin64-x86_64-cc`), 与 arm64 产物互不影响
+  - 本机就是 Intel 时脚本会直接转交 `macos_release_build.sh`
+  - 产物在 `agent/build/macos-release-x86_64/exec`, 在本机经 Rosetta 2 可直接运行
+
+- **iOS arm64 编译**: `agent/script/ios_release_build.sh`
+  - 只出库与插件 (`AGENTXX_BUILD_CLIENT/TEST/BENCHMARK=OFF`), 产物在
+    `agent/build/ios-release/exec`; 设备侧签名由宿主 App 完成
+  - 依赖: iOS 版 OpenSSL 自建到 `third_party/OpenSSL-macos-build-ios` (`ios64-xcrun`),
+    Boost 只用头文件 (复用 `boost-macos-build-release`)
+  - 最低系统版本默认 16.4 (`IOS_DEPLOYMENT_TARGET` 可改): neograph 的 canonical JSON
+    用到 `std::to_chars` 浮点重载, iOS 16.3 起才有
+  - 关闭 codegraph 插件 (它的文件监视用 macOS 专有 FSEvents);
+    filesystem / execute_command / system_monitor 未声明 ios, 构建时自动跳过
+
 ## 手动编译
 
 - 准备编译环境:

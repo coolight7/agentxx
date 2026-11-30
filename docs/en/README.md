@@ -52,13 +52,13 @@
 | ✅ | Windows 10+ | Windows MSVC native build / Linux cross-compilation |
 | ✅ | Linux | Under WSL, additionally supports executing Windows programs and commands directly |
 | ✅ | Android 5.0+ | Linux cross-compilation |
-| ⬜ | macOS | Compatibility testing pending |
-| ⬜ | iOS | Compatibility testing pending |
+| ✅ | macOS | arm64 / x86_64 via clang (release artifacts verified on macOS 26) |
+| ✅ | iOS 16.4+ | arm64 library and plugins build (no TUI/tests); runtime not yet verified on device |
 
 ### Binary Size and Dependencies
 - Both the executable `agentxx` and the shared library `libagentxx` statically link dependencies where possible to minimize dynamic library requirements. Symbol visibility control and pruning are applied during build.
 - Default compilation optimizations favor performance. For minimal binary footprint, optional dependencies like Hyperscan / Boost.Process can be omitted and `-Os`/`-Oz` optimization flags applied.
-- The measurements below reflect `Release compilation favoring performance, including all optional dependencies such as Hyperscan` (LTO on, mimalloc off). Windows figures were measured on `Date: 2026/11/29, commit: 24144189` (Windows 10.0 build 26200 / Ryzen 5 5600G 6C12T / 52 GB / MSVC 19.51); Linux figures (memory and binary sizes) on `Date: 2026/11/29, commit: e169525e` (WSL2 Ubuntu 22.04 / 12 cores / 35.2 GB / GCC 16.1.0); Android binary sizes (arm64-v8a cross build, bundled zstd) on `Date: 2026/11/30, commit: cccd7308`; macOS figures come from the `2026/09/17, commit: 737e7910` batch.
+- The measurements below reflect `Release compilation favoring performance, including all optional dependencies such as Hyperscan` (LTO on, mimalloc off). Windows figures were measured on `Date: 2026/11/29, commit: 24144189` (Windows 10.0 build 26200 / Ryzen 5 5600G 6C12T / 52 GB / MSVC 19.51); Linux figures (memory and binary sizes) on `Date: 2026/11/29, commit: e169525e` (WSL2 Ubuntu 22.04 / 12 cores / 35.2 GB / GCC 16.1.0); Android binary sizes (arm64-v8a cross build, bundled zstd) on `Date: 2026/11/30, commit: cccd7308`; macOS arm64, macOS x86_64 and iOS arm64 figures on `Date: 2026/11/30, commit: edb4b440` (the benchmark gained a Mach based macOS sampler, see `resource/history/release-3arch-bench/`).
 - **Memory footprint** (Windows; real TUI thread + 5 common plugins loaded out-of-process: `agentxx_filesystem`, `agentxx_execute_command`, `agentxx_system`, `agentxx_websearch`, `agentxx_planning`; `agentxx_benchmark resource_real_tui` and `resource_tui_longctx`; figures use the Task Manager "Memory" column metric — **private working set**: private pages resident in physical memory, excluding shared DLL code pages):
     - If built with mimalloc, allocation gets faster (~10% on Windows, ~33% on Linux) but resident memory grows ~3x
     - **Long sessions do not grow with content**: 20 MB → 2 GB cumulative content (×102) and session store 27.9 MB → 2.14 GB (×78) keep in-memory content at 3.6 MB (0.18% of 2 GB); only three caps: server view tail window (400 messages; measured 303), client local window (100 messages), LLM context compaction at 75% of the model limit
@@ -67,7 +67,11 @@
 |---|---|---|---|---|---|---|---|---|---|---|
 | **Windows/TUI** | 4.5M | 8.9M | 11.4M | 25.7M | 28.4M | 28.4M | 26.4M | 31.0M | 3.2M | Task Manager "Memory" metric (private working set); startup = UI + 5 plugins ready before any turn, 100K/200K = token history injected (session store off), 20M~2G = cumulative content bytes (session store on, mean of two runs) |
 | **Linux/TUI** | 4.3M | 9.5M | 13.4M | 27.1M | 27.6M | 27.6M | 27.7M | 27.7M | 3.6M | RES-SHR via `top` (memory the process holds exclusively; different metric from the Windows row); startup = UI + 5 plugins ready before any turn, 100K/200K = token history injected, 20M~2G = cumulative content bytes (session store on); from `agentxx_benchmark resource_real_tui` / `resource_tui_longctx` on a Release build (median of 3 runs / mean of 2 runs) |
-| **Macos/TUI** | 5.2M | 21.1M | 31.5M | - | - | - | - | - | 3.8M | RES-SHR via `top` (exclusive memory; different metric from the Windows row) |
+| **macOS arm64/TUI** | 7.8M | 12.8M | 16.7M | 59.1M | 59.1M | 59.1M | 59.1M | 59.1M | 6.3M | Private pages: same metric as `top` RES-SHR, equal to `footprint`'s Physical footprint; Apple M1 |
+| **macOS x86_64/TUI** | 8.1M | 14.7M | 20.5M | 79.9M | 85.3M | 85.3M | 103.9M | 103.9M | 7.5M | Same metric; run through Rosetta 2 on Apple Silicon, so translated code is included (native Intel would be lower) |
+| **iOS arm64** | - | - | - | - | - | - | - | - | - | Library and plugins only (no TUI/tests/benchmark); no runtime measurements |
+
+> Memory figures come from `agentxx_benchmark` sampling points: startup and 100K/200K from `resource_real_tui`, 20M~2G from `resource_tui_longctx` (turn by turn streaming plus injected view history, session store on, cumulative content includes the injected part). The macOS rows are sampled through Mach `task_info` (private pages = `TASK_VM_INFO.internal`); the older Windows/Linux rows keep their original metric, so absolute numbers are not directly comparable across systems.
 
 - Executable & Shared Library Binary Sizes:
 
@@ -75,28 +79,31 @@
 |---|---|---|---|---|
 | **Windows** (2026/11/29) | 23.0 MB | 20.1 MB | MSVC 19.51.36260 / Visual Studio 18 2026 · x86_64 · /O2 + LTO | Recommend bundling MSVC runtime |
 | **Linux** (2026/11/29) | 28.6 MB | 24.9 MB | GCC 16.1.0 · x86_64 · -O3 + LTO · --strip-all/--strip-unneeded | Recommend bundling libstdc++.so.6, libgcc_s.so.1 |
+| **macOS arm64** (2026/11/30) | 24.9 MB | 19.9 MB | Clang 21.0.0 · arm64 · -O3 + LTO(thin) · strip -S -x | System libc++ is used; no extra runtime to bundle |
+| **macOS x86_64** (2026/11/30) | 27.7 MB | 22.0 MB | Clang 21.0.0 · x86_64 · -O3 + LTO(thin) · strip -S -x | Cross build on Apple Silicon |
+| **iOS arm64** (2026/11/30) | - | 19.8 MB | Clang 21.0.0 · ios-arm64 (minos 16.4, SDK 26.5) · -O3 + LTO(thin) · strip -S -x | Library and plugins only, linked into an app; the app's own signature applies on device |
 | **Android** (2026/11/30) | 28.0 MB | 23.3 MB | NDK-r29 · Clang 21.0.0 · android-21-arm64-v8a · -O3 + LTO · --strip-all/--strip-unneeded | Recommend bundling libc++_shared.so (1.3 MB) |
 
-- Built-in Plugin Shared Library Sizes (`-` indicates unsupported on this platform; the Windows and Linux columns were re-measured on 2026/11/29 and the Android column on 2026/11/30, while macOS comes from the 2026/09/17 batch — the tool libraries were split into cxx_utilxx_base / cxx_utilxx and plugins now reach the network through the host's `utilxx::NetHub`, so sizes are not directly comparable across batches):
+- Built-in Plugin Shared Library Sizes (`-` indicates unsupported on this platform; the macOS/iOS columns were measured on 2026/11/30, the other columns on 2026/11/29~30):
 
-| Plugin | Windows (.dll) | Linux (.so) | Android (.so) | Notes |
-|---|---|---|---|---|
-| agentxx_chatbot | 7.2 MB | 7.9 MB | 6.6 MB | QQ private/group chat bridge (messages, images, files) plus a sidebar bot panel |
-| agentxx_codegraph | 37.8 MB | 39.3 MB | 38.3 MB | Code analysis & navigation to quickly locate symbol definitions and references |
-| agentxx_computer_use | 686 KB | - | - | Provides tools for mouse and keyboard control |
-| agentxx_execute_command | 2.2 MB | 2.3 MB | 2.0 MB | Bash / PowerShell command-line execution |
-| agentxx_filesystem | 2.8 MB | 3.1 MB | 2.7 MB | File I/O: List / Read / Write / Edit / Glob / Grep |
-| agentxx_javascript_engine | 2.0 MB | 2.2 MB | 1.9 MB | JavaScript execution engine allowing custom JS plugins |
-| agentxx_llm_uncensored | 585 KB | 580 KB | 381 KB | Adds an extra system-prompt section (asks the model not to refuse normal requests; text is configurable via args.text) |
-| agentxx_math | 701 KB | 723 KB | 482 KB | Mathematical computation tools |
-| agentxx_planning | 1016 KB | 1.2 MB | 769 KB | Strategic Roadmap + Tactical Task Details two-level planning + Memo |
-| agentxx_rag_search | 1.9 MB | 2.0 MB | 1.7 MB | RAG retrieval |
-| agentxx_screen_capture | 726 KB | - | - | Captures screen image frames |
-| agentxx_string | 2.0 MB | 2.1 MB | 1.9 MB | String processing and HTML-to-Markdown conversion |
-| agentxx_system | 783 KB | 785 KB | 507 KB | System tool: retrieves local datetime |
-| agentxx_system_monitor | 1.0 MB | 1.4 MB | 875 KB | Reads system CPU, RAM, and GPU utilization |
-| agentxx_text_selection_monitor | 724 KB | - | - | Listens to system-wide text selection event streams |
-| agentxx_websearch | 1.9 MB | 2.0 MB | 1.8 MB | Web search, download, and webpage-to-Markdown conversion |
+| Plugin | Windows (.dll) | Linux (.so) | macOS arm64 (.dylib) | macOS x86_64 (.dylib) | iOS arm64 (.dylib) | Android (.so) | Notes |
+|---|---|---|---|---|---|---|---|
+| agentxx_chatbot | 7.2 MB | 7.9 MB | 7.3 MB | 8.1 MB | 7.3 MB | 6.6 MB | QQ private/group chat bridge (messages, images, files) plus a sidebar bot panel |
+| agentxx_codegraph | 37.8 MB | 39.3 MB | 38.1 MB | 38.4 MB | - | 38.3 MB | Code analysis & navigation to quickly locate symbol definitions and references |
+| agentxx_computer_use | 686 KB | - | - | - | - | - | Provides tools for mouse and keyboard control |
+| agentxx_execute_command | 2.2 MB | 2.3 MB | 2.0 MB | 2.2 MB | - | 2.0 MB | Bash / PowerShell command-line execution |
+| agentxx_filesystem | 2.8 MB | 3.1 MB | 2.6 MB | 2.8 MB | - | 2.7 MB | File I/O: List / Read / Write / Edit / Glob / Grep |
+| agentxx_javascript_engine | 2.0 MB | 2.2 MB | 1.7 MB | 1.9 MB | 1.7 MB | 1.9 MB | JavaScript execution engine allowing custom JS plugins |
+| agentxx_llm_uncensored | 585 KB | 580 KB | 410 KB | 532 KB | 389 KB | 381 KB | Adds an extra system-prompt section (asks the model not to refuse normal requests; text is configurable via args.text) |
+| agentxx_math | 701 KB | 723 KB | 512 KB | 635 KB | 492 KB | 482 KB | Mathematical computation tools |
+| agentxx_planning | 1016 KB | 1.2 MB | 799 KB | 963 KB | 799 KB | 769 KB | Strategic Roadmap + Tactical Task Details two-level planning + Memo |
+| agentxx_rag_search | 1.9 MB | 2.0 MB | 1.7 MB | 1.9 MB | 1.7 MB | 1.7 MB | RAG retrieval |
+| agentxx_screen_capture | 726 KB | - | - | - | - | - | Captures screen image frames |
+| agentxx_string | 2.0 MB | 2.1 MB | 1.8 MB | 2.0 MB | 1.8 MB | 1.9 MB | String processing and HTML-to-Markdown conversion |
+| agentxx_system | 783 KB | 785 KB | 521 KB | 666 KB | 522 KB | 507 KB | System tool: retrieves local datetime |
+| agentxx_system_monitor | 1.0 MB | 1.4 MB | 891 KB | 1.1 MB | - | 875 KB | Reads system CPU, RAM, and GPU utilization |
+| agentxx_text_selection_monitor | 724 KB | - | - | - | - | - | Listens to system-wide text selection event streams |
+| agentxx_websearch | 1.9 MB | 2.0 MB | 1.8 MB | 1.9 MB | 1.8 MB | 1.8 MB | Web search, download, and webpage-to-Markdown conversion |
 
 ## Roadmap & Planned Features
 ### Core Modules

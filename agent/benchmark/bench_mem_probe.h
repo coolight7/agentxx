@@ -8,8 +8,11 @@
 // - 分阶段采样追踪 (每个阶段相对上一阶段的增量, 用于定位内存归属)
 //
 // 说明:
-// - Linux 上读取 /proc 获取全部细项; Windows 取可获取的部分 (工作集/私有/峰值/句柄/模块分解)
-// - 堆统计 (Linux mallinfo2 / Windows HeapSummary) 只能查询**自身进程**, 采样子进程时不可用
+// - Linux 上读取 /proc 获取全部细项; Windows 取可获取的部分 (工作集/私有/峰值/句柄/模块分解);
+//   macOS 经 Mach 接口取常驻/峰值/私有(internal_page_count, ≈ top 的 RES-SHR)/线程/句柄
+//   (PSS 与私有脏页是平台专有定义, macOS 上为 0)
+// - 堆统计 (Linux mallinfo2 / macOS malloc_zone_statistics / Windows HeapSummary)
+//   只能查询**自身进程**, 采样子进程时不可用
 // - smaps/地址空间扫描开销 ~ 数毫秒 (与映射/区域数量相关), 仅在阶段性采样点调用
 
 #include "bench_util.h"
@@ -54,6 +57,14 @@
 #endif
 #if XX_IS_MACOS_D || XX_IS_IOS_D
 #include <mach-o/dyld.h> // _NSGetExecutablePath: macOS 无 /proc/self/exe
+// 内存/CPU 时间: 本平台没有 /proc, 改用 Mach 内核接口 (task_info / proc_pidinfo)
+#include <mach/mach.h>
+#include <mach/task_info.h>
+#include <mach/thread_act.h>
+#include <malloc/malloc.h> // malloc_zone_statistics: 代替 glibc 的 mallinfo2
+#if XX_IS_MACOS_D
+#include <libproc.h> // proc_pidinfo: 采样子进程 (iOS 沙盒不允许, 只有自身进程)
+#endif
 #endif
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -225,6 +236,98 @@ inline ProcMemDetail sampleProcMemDetail(uint32_t pid = 0) {
     return out;
 }
 
+#elif XX_IS_MACOS_D || XX_IS_IOS_D // ----------------------- macOS / iOS -----------------------
+
+/// macOS/iOS: 本平台没有 /proc, 内存经 Mach 内核接口读取
+///
+/// - 自身进程: `task_info(MACH_TASK_BASIC_INFO)` 给常驻/峰值常驻/虚拟大小;
+///   `task_info(TASK_VM_INFO)` 的 `internal` 是"不与其它进程共享的字节",
+///   口径接近 `top` 显示的 RES-SHR (README 内存表用的就是这个); `phys_footprint`
+///   是活动监视器"内存"列的值, 这里不单独记录
+/// - 其它进程: `proc_pidinfo(PROC_PIDTASKINFO)` 只给常驻/虚拟大小, 私有量按常驻计
+/// - PSS / 私有脏页 / 换出量没有对应接口, 保持 0; 堆统计用 `malloc_zone_statistics`
+inline ProcMemDetail sampleProcMemDetail(uint32_t pid = 0) {
+    ProcMemDetail out;
+    uint32_t      actualPid = normalizePid(pid);
+    constexpr double kMB    = 1024.0 * 1024.0;
+
+    if (isSelfPid(actualPid)) {
+        mach_task_basic_info_data_t basic{};
+        mach_msg_type_number_t      count = MACH_TASK_BASIC_INFO_COUNT;
+        if (::task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
+                        reinterpret_cast<task_info_t>(&basic), &count)
+            != KERN_SUCCESS) {
+            return out;
+        }
+        out.rssMB     = static_cast<double>(basic.resident_size) / kMB;
+        out.peakRssMB = static_cast<double>(basic.resident_size_max) / kMB;
+        out.vmsizeMB  = static_cast<double>(basic.virtual_size) / kMB;
+
+        task_vm_info_data_t    vm{};
+        mach_msg_type_number_t vmCount = TASK_VM_INFO_COUNT;
+        if (::task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&vm),
+                        &vmCount)
+            == KERN_SUCCESS) {
+            // internal = 不与其它进程共享的字节 (口径接近 top 的 RES-SHR),
+            // external = 文件/共享映射字节; 与 resident_size 对不齐时以常驻为上限
+            out.privateMB = static_cast<double>(vm.internal) / kMB;
+            if (out.privateMB > out.rssMB) {
+                out.privateMB = out.rssMB;
+            }
+            if (out.privateMB <= 0.0) {
+                out.privateMB = out.rssMB;
+            }
+            out.privateDirtyMB = out.privateMB;
+            out.anonMB         = out.privateMB;
+            out.fileMB         = static_cast<double>(vm.external) / kMB;
+        } else {
+            out.privateMB = out.rssMB;
+        }
+
+        // 线程数: task_threads 需要随后释放内核返回的数组
+        thread_act_array_t     threadList  = nullptr;
+        mach_msg_type_number_t threadCount = 0;
+        if (::task_threads(mach_task_self(), &threadList, &threadCount) == KERN_SUCCESS) {
+            out.threads = threadCount;
+            ::vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(threadList),
+                            sizeof(thread_act_t) * threadCount);
+        }
+
+        // 堆统计: size_in_use = 已分配在用, size_allocated = 向系统拿到的总量
+        malloc_statistics_t st{};
+        ::malloc_zone_statistics(::malloc_default_zone(), &st);
+        out.heapInUseMB = static_cast<double>(st.size_in_use) / kMB;
+        out.heapArenaMB = static_cast<double>(st.size_allocated) / kMB;
+        out.heapFreeMB  = std::max(0.0, out.heapArenaMB - out.heapInUseMB);
+        out.heapValid   = true;
+
+        out.valid = true;
+    }
+#if XX_IS_MACOS_D
+    else {
+        struct proc_taskinfo pti{};
+        if (::proc_pidinfo(static_cast<int>(actualPid), PROC_PIDTASKINFO, 0, &pti, sizeof(pti))
+            <= 0) {
+            return out;
+        }
+        out.rssMB     = static_cast<double>(pti.pti_resident_size) / kMB;
+        out.vmsizeMB  = static_cast<double>(pti.pti_virtual_size) / kMB;
+        out.privateMB = out.rssMB;
+        out.threads   = static_cast<uint64_t>(pti.pti_threadnum);
+        out.valid     = true;
+    }
+#endif
+
+#if XX_IS_MACOS_D
+    // 打开的文件描述符数: 先问长度再按元素大小换算条数
+    int fdBytes = ::proc_pidinfo(static_cast<int>(actualPid), PROC_PIDLISTFDS, 0, nullptr, 0);
+    if (fdBytes > 0) {
+        out.fds = static_cast<uint64_t>(fdBytes / static_cast<int>(sizeof(struct proc_fdinfo)));
+    }
+#endif
+    return out;
+}
+
 #else // ------------------------------ Linux / Android ------------------------------
 
 /// 解析 /proc/<pid>/status (键值对, 值形如 "1234 kB")
@@ -354,11 +457,18 @@ inline double heapFragmentPercent(const ProcMemDetail& m) {
     return m.heapFreeMB * 100.0 / total;
 }
 
-/// malloc_trim(0) 后 RSS 下降量 (可回收内存 MB; 仅 Linux glibc 自身进程可用)
+/// malloc_trim(0) 后 RSS 下降量 (可回收内存 MB; 仅自身进程可用)
 /// - 表示"已 free 但仍保留在堆/arena 中, 未归还系统"的字节
 /// - 注意: 会改变进程内存状态 (归还后无法通过再次 trim 观察), 仅在采样点调用
+/// - Linux 走 glibc 的 malloc_trim, macOS 走 malloc_zone_pressure_relief
 inline double trimReclaimableMB() {
-#if XX_IS_WIN_D || !defined(__GLIBC__)
+#if XX_IS_MACOS_D
+    auto before = sampleProcMemDetailMedian(0, 3, 10).rssMB;
+    ::malloc_zone_pressure_relief(::malloc_default_zone(), 0);
+    auto   after = sampleProcMemDetailMedian(0, 3, 10).rssMB;
+    double delta = before - after;
+    return (delta > 0.0) ? delta : 0.0;
+#elif XX_IS_WIN_D || !defined(__GLIBC__)
     return -1.0;
 #else
     auto before = sampleProcMemDetailMedian(0, 3, 10).rssMB;
@@ -1170,6 +1280,67 @@ private:
 
 #if !XX_IS_WIN_D
 
+#if XX_IS_MACOS_D || XX_IS_IOS_D
+
+/// 读取进程累计 CPU 时间 (毫秒) 与线程数
+///
+/// - 自身进程: `task_info(MACH_TASK_BASIC_INFO)` 的 user_time / system_time (time_value_t)
+/// - macOS 上的其它进程: `proc_pidinfo(PROC_PIDTASKINFO)` 的总用户/系统时间 (纳秒)
+/// - iOS 只能读自身进程 (沙盒不允许查别的进程)
+inline bool
+    procCpuTimeMs(uint32_t pid, double& userMs, double& sysMs, uint64_t* threads = nullptr) {
+    uint32_t actualPid = normalizePid(pid);
+    uint64_t userNs    = 0;
+    uint64_t sysNs     = 0;
+
+    if (isSelfPid(actualPid)) {
+        mach_task_basic_info_data_t basic{};
+        mach_msg_type_number_t      count = MACH_TASK_BASIC_INFO_COUNT;
+        if (::task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
+                        reinterpret_cast<task_info_t>(&basic), &count)
+            != KERN_SUCCESS) {
+            return false;
+        }
+        userNs = static_cast<uint64_t>(basic.user_time.seconds) * 1000000000ull
+                 + static_cast<uint64_t>(basic.user_time.microseconds) * 1000ull;
+        sysNs = static_cast<uint64_t>(basic.system_time.seconds) * 1000000000ull
+                + static_cast<uint64_t>(basic.system_time.microseconds) * 1000ull;
+        if (threads != nullptr) {
+            thread_act_array_t     threadList  = nullptr;
+            mach_msg_type_number_t threadCount = 0;
+            if (::task_threads(mach_task_self(), &threadList, &threadCount) == KERN_SUCCESS) {
+                *threads = threadCount;
+                ::vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(threadList),
+                                sizeof(thread_act_t) * threadCount);
+            }
+        }
+    }
+#if XX_IS_MACOS_D
+    else {
+        struct proc_taskinfo pti{};
+        if (::proc_pidinfo(static_cast<int>(actualPid), PROC_PIDTASKINFO, 0, &pti, sizeof(pti))
+            <= 0) {
+            return false;
+        }
+        userNs = static_cast<uint64_t>(pti.pti_total_user);
+        sysNs  = static_cast<uint64_t>(pti.pti_total_system);
+        if (threads != nullptr) {
+            *threads = static_cast<uint64_t>(pti.pti_threadnum);
+        }
+    }
+#else
+    else {
+        return false;
+    }
+#endif
+
+    userMs = static_cast<double>(userNs) / 1000000.0;
+    sysMs  = static_cast<double>(sysNs) / 1000000.0;
+    return true;
+}
+
+#else
+
 /// 读取 /proc/<pid>/stat 的 utime/stime (毫秒) 与线程数
 inline bool
     procCpuTimeMs(uint32_t pid, double& userMs, double& sysMs, uint64_t* threads = nullptr) {
@@ -1204,7 +1375,9 @@ inline bool
     return true;
 }
 
-#endif
+#endif // XX_IS_MACOS_D || XX_IS_IOS_D
+
+#endif // !XX_IS_WIN_D
 
 /// 采样窗口内的 CPU 细项 (需先调用 [cpuBegin] 获取窗口)
 inline CpuDelta cpuEndDetail(
