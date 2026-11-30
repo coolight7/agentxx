@@ -73,7 +73,7 @@
 ### 实测性能
 - Agentxx 编译后输出的 可执行程序`agentxx`、动态库`libagentxx` 都会尽量静态链接依赖库，保持编译结果对动态库的依赖尽量少; 编译优化 控制导出符号，裁剪无用符号
 - 默认的编译优化倾向于追求性能，如果需要裁剪体积，可以移除 Hyperscan 等可选库、采用 -Os/-Oz 体积编译优化
-- 以下为`Release倾向性能优化编译`,`添加了Hyperscan等所有可选依赖库`(LTO 开启, mimalloc 关闭)时的体积和运行时内存占用; Windows 数据测试于 `2026/11/29, commit 24144189`, Linux 数据 (TUI 内存与体积) 测试于 `2026/11/29, commit e169525e`, Android 体积 (arm64-v8a 交叉编译, 含自带 zstd) 测试于 `2026/11/30, commit cccd7308`, macOS 为 `2026/09/17, commit 737e7910`:
+- 以下为程序体积和运行时内存占用; 数据测试于 `2026/11/30, commit 71231f3d`:
     -   插件加载: agentxx_filesystem, agentxx_execute_command, agentxx_system, agentxx_websearch, agentxx_planning
     -   如果编译时启用 mimalloc，内存分配性能会提升 (windows ~ 10%, linux ~ 33%), 但内存占用近乎翻3倍
 
@@ -87,12 +87,12 @@
 
 | System | agentxx | libagentxx | compiler | TIP |
 |---|---|---|---|---|
-| **Windows** (2026/11/29) | 23.0M | 20.1M | MSVC 19.51.36260 · Visual Studio 18 2026 · x86_64 · /O2 + LTO | 打包时建议带上msvc运行时 |
-| **Linux** (2026/11/29) | 28.6M | 24.9M | GCC 16.1.0 · x86_64 · -O3 + LTO · --strip-all/--strip-unneeded | 打包时建议带上 libstdc++.so.6,libgcc_s.so.1 |
-| **Macos** (2026/09/17) | 28.6M | 17.2M | Clang 21.0.0 · arm64 · -O3 · --strip-unneeded | 打包时建议带上 libstdc++.so.6,libgcc_s.so.1 |
-| **Android** (2026/11/30) | 28.0M | 23.3M | NDK-r29 · Clang 21.0.0 · android-21-arm64-v8a · -O3 + LTO · --strip-all/--strip-unneeded | 打包建议带上 libc++_shared.so (1.3M) |
+| **Windows** | 23.0M | 20.1M | MSVC 19.51.36260 · Visual Studio 18 2026 · x86_64 · /O2 + LTO | 打包时建议带上msvc运行时 |
+| **Linux** | 28.6M | 24.9M | GCC 16.1.0 · x86_64 · -O3 + LTO · --strip-all/--strip-unneeded | 打包时建议带上 libstdc++.so.6,libgcc_s.so.1 |
+| **Macos** | 28.6M | 17.2M | Clang 21.0.0 · arm64 · -O3 · --strip-unneeded | 打包时建议带上 libstdc++.so.6,libgcc_s.so.1 |
+| **Android** | 28.0M | 23.3M | NDK-r29 · Clang 21.0.0 · android-21-arm64-v8a · -O3 + LTO · --strip-all/--strip-unneeded | 打包建议带上 libc++_shared.so |
 
-- **插件动态库文件体积** (横线 - 表示该插件不支持此系统; Windows 与 Linux 列为 2026/11/29 重测, Android 为 2026/11/30 重测, Macos 为 2026/09/17 批次，不同批次不可逐字节对比：期间工具库拆分为 cxx_utilxx_base / cxx_utilxx，插件的网络能力改为经主程序转给 `utilxx::NetHub`):
+- **插件动态库文件体积** (横线 - 表示该插件不支持此系统):
 
 | Plugin | Windows/.dll | Linux/.so | Macos/.dylib | Android/.so | TIP |
 |---|---|---|---|---|---|
