@@ -50,7 +50,7 @@
 - **异步事件通知/后台任务**; 模型注册接收事件后，每当事件触发时自动插入上下文通知模型，以便插件自定义实现外部事件响应; 模型可以异步启动工具/subagent的执行，让工具在后台运行，模型继续实施其他任务，需要时再决定阻塞等待、查询、取消后台任务，可选工具执行完成时自动插入上下文通知模型
 - **多Agent支持**; 模型可启动多个子agent会话，与异步工具类似，支持异步接收子agent结果，主会话继续自己的任务
 - **FFI支持**; 通过 FFI 可以在你的项目加载 libagentxx 动态库后高性能扩展 Agent 功能，同时仍然支持加载现有的插件
-- **跨系统支持**; 支持 Windows/Macos/Linux/Android/IOS, 其中 IOS 已能编译出 arm64 库与插件 (运行时待真机验证); 针对 windows 优化兼容，对字符编码转换、pwsh、cmd 等做了许多处理适配，且可在 WSL 中直接执行 windows 命令、打开 windows 程序、自动转换文件路径
+- **跨系统支持**; 支持 Windows/Macos/Linux/Android/IOS, 针对 windows 优化兼容，对字符编码转换、pwsh、cmd 等做了许多处理适配，且可在 WSL 中直接执行 windows 命令、打开 windows 程序、自动转换文件路径
 - **丰富的 tool**; 内置 文件读写、命令行执行、任务规划、codegraph 代码语法解析 等，编译、运行时可选自由组合，支持自动纠正 LLM 的参数类型、字符编码
 - **UI与Agent可分离**; 内置支持 TUI、cli、接入GUI、Websocket API、FFI调用、动态库/静态库嵌入App; 支持单进程、多进程分别启动 UI 和 Agent Websocket Server服务
 - **多模态支持**; TUI支持选择图片、音视频文件附件，且 TUI 跟 Agent 在不同设备时，支持选择两个设备上的文件
