@@ -569,10 +569,20 @@ std::string InterruptView::firstContentLine(const middleware::InterruptUi& ui) c
         const auto        nl   = body.find('\n');
         std::string_view  line = (nl == std::string::npos) ? std::string_view{body}
                                                           : std::string_view{body}.substr(0, nl);
-        while (!line.empty()
-               && (line.front() == ' ' || line.front() == '\t' || line.front() == '-'
-                   || line.front() == '*' || line.front() == '#' || line.front() == '•')) {
-            line.remove_prefix(1);
+        // 行首符号: 空白/制表符、`-`、`*`、`#`, 以及列表圆点 "•"
+        // - "•" 是 UTF-8 三字节, 不能写成 char 字面量 (clang 直接报
+        //   "character too large for enclosing character literal type")
+        constexpr std::string_view kBullet = "•";
+        while (!line.empty()) {
+            if (line.front() == ' ' || line.front() == '\t' || line.front() == '\r') {
+                line.remove_prefix(1);
+            } else if (line.front() == '-' || line.front() == '*' || line.front() == '#') {
+                line.remove_prefix(1);
+            } else if (line.starts_with(kBullet)) {
+                line.remove_prefix(kBullet.size());
+            } else {
+                break;
+            }
         }
         while (!line.empty() && (line.back() == ' ' || line.back() == '\t' || line.back() == '\r')) {
             line.remove_suffix(1);

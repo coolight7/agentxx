@@ -1196,6 +1196,21 @@ ExternalProject_Add(
 #   机器直接配置失败。这里固定用本仓 submodule 的版本, 三平台一致
 # - 只出静态库 (`libzstd.a` / `zstd_static.lib`) 装进项目安装前缀, 最终静态链入产物,
 #   不新增运行时依赖
+# - Android 的 C 参数要单独调整: zstd 的 lib/dictBuilder/cover.c 用 `_GNU_SOURCE`
+#   判断"有没有 qsort_r" (它在 `__ANDROID__` 下刻意不定义该宏, 注释写明
+#   "NDK doesn't ship qsort_r()"), 而项目公共 C 参数统一带 -D_GNU_SOURCE ——
+#   交叉编译到 Android 时 qsort_r 变成隐式声明, C99 起是硬错误。这里只对 zstd
+#   去掉这一个定义, 让它走 cover.c 自带的 qsort 回退 (本项目不用字典训练)
+set(_AGENTXX_ZSTD_CMAKE_C_FLAG_ARGS)
+if (XX_IS_ANDROID_D)
+  foreach (_agentxx_cfg IN ITEMS RELEASE MINSIZEREL RELWITHDEBINFO DEBUG)
+    string(REPLACE "-D_GNU_SOURCE" "" _agentxx_zstd_cfg_flags "${CMAKE_C_FLAGS_${_agentxx_cfg}}")
+    list(APPEND _AGENTXX_ZSTD_CMAKE_C_FLAG_ARGS
+      "-DCMAKE_C_FLAGS_${_agentxx_cfg}:STRING=${_agentxx_zstd_cfg_flags}")
+  endforeach ()
+  unset(_agentxx_cfg)
+  unset(_agentxx_zstd_cfg_flags)
+endif ()
 ExternalProject_Add(
   zstd_repo
   SOURCE_DIR "${AGENTXX_THIRD_PARTY_DIR}/zstd/"
@@ -1204,6 +1219,7 @@ ExternalProject_Add(
   INSTALL_DIR "${AGENTXX_INSTALL_DIR}"
   CMAKE_ARGS
     ${_AGENTXX_COMMON_CMAKE_ARGS}
+    ${_AGENTXX_ZSTD_CMAKE_C_FLAG_ARGS}
     -DZSTD_BUILD_PROGRAMS=OFF
     -DZSTD_BUILD_CONTRIB=OFF
     -DZSTD_BUILD_TESTS=OFF
