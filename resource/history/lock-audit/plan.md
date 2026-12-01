@@ -73,7 +73,8 @@ sqlite、quickjs 等自有锁，不属于本项目代码）。测试代码里的
 
 ## 6. 逐项清单
 
-统计口径：**约 130 处互斥量 + 14 个条件变量**（同一处的 mutex/cv 成对只算一行）。
+统计口径：**约 130 处互斥量 + 14 个条件变量**（同一处的 mutex/cv 成对只算一行；这是审计时的快照。
+之后随"产品名/版本号改编译期宏"与两处 RNG 改 `thread_local`，共删除 4 处，见 §7.1 与 §7.3）。
 
 ### 6.1 cxx_utilxx_base（14）
 
@@ -100,7 +101,8 @@ sqlite、quickjs 等自有锁，不属于本项目代码）。测试代码里的
 | `src/http_client.cpp:346` `g_dnsCacheMtx` | 进程级 DNS 缓存 | 多个 io_context 线程 | 必要 |
 | `src/http_client.cpp:799` `mtx_` | 连接池桶/等待者/统计 | 多个 io_context 线程 | 必要（可分段降低争用） |
 | `src/http_client.cpp:1270` | 默认请求头缓存（`static`） | 多线程首次调用 | **已删除**（产品名不可变后，默认头改为一次性构造的 magic static） |
-| `src/net_hub.cpp:282` `rngMutex` | `mt19937_64` 全局引擎 | 多个 hub 的网络线程 | **可删**（改 `thread_local` 引擎；`random_device` 只在初始化用一次） |
+|---|---|---|
+| `src/net_hub.cpp:282` `rngMutex` | `mt19937_64` 全局引擎 | 多个 hub 的网络线程 | **已删除**（2026-12 改为 `thread_local` 引擎） |
 | `src/net_hub.cpp:698` `SyncSlot` | 调用线程等网络线程跑完 | 调用线程（含主 io 线程）等网络线程 | 必要(握手)；`shutdownOwner` 默认最多等 5 s，长期应改成纯异步 |
 | `src/net_hub_tls.cpp:154` | TLS 上下文缓存（`static`，跨 hub 共享） | 多个 hub 的网络线程 | 必要（注释写"网络线程单线程"，但 static 是跨 hub 的） |
 | `src/tcp.cpp:267` `connMutex` | `TcpServer` 连接表 | accept 协程 + `stop()`/`forget()` | 必要 |
@@ -188,7 +190,7 @@ Agent 核心与会话：
 | `src/ffi/ffi_call.h:130` `stopMutex_` | "受理 / 收尾"互斥 | 嵌入方线程 vs io | 必要 |
 | `src/ffi/ffi_runtime.h:286/306/311` | 会话 id / 日志环 / 语言 | 嵌入方线程 vs io | 必要 |
 | `src/plugin/net_service.cpp:53` | 在飞网络请求集合 | 调用线程 + 网络线程 | 必要 |
-| `src/protocol/a2a_server.cpp:808` | RNG（`static`） | 多 worker | **可删**（改 `thread_local`） |
+| `src/protocol/a2a_server.cpp:808` | RNG（`static`） | 多 worker | **已删除**（2026-12 改为 `thread_local` 引擎） |
 | `src/util/diagnostics.cpp:107` | 日志捕获环形缓冲 | 任意线程写 / UI 读 | 必要 |
 | `src/util/diagnostics.cpp:113` | 捕获 sink 安装 | 任意线程 | 必要 |
 
@@ -242,20 +244,20 @@ Agent 核心与会话：
 
 ## 7. 结论汇总
 
-### 7.1 确定可删（2）
+### 7.1 确定可删（2，已删除）
 
-1. `cxx_utilxx/src/net_hub.cpp:282` `rngMutex` → `thread_local std::mt19937_64`。
-2. `agent/lib/src/protocol/a2a_server.cpp:808` `rngMutex` → `thread_local`。
+1. `cxx_utilxx/src/net_hub.cpp:282` `rngMutex` → `thread_local std::mt19937_64`（2026-12 完成）。
+2. `agent/lib/src/protocol/a2a_server.cpp:808` `rngMutex` → `thread_local`（2026-12 完成）。
 
-### 7.2 疑似可删（5，需先确认线程归属）
+### 7.2 疑似可删（5）——复查后全部保留（2026-12）
 
-| 位置 | 需要确认的事 |
+| 位置 | 复查结果 |
 | --- | --- |
-| `checkpoint_store.h:115` | NeoGraph 是否只在 io 线程调 `save`/`evict`（含子代理、后台任务是否共用同一个 store） |
-| `io/jsonl_io_transport.h:152` | 是否有除 io 之外的 `sendToPeer` 调用路径 |
-| `plugin/plugin_graph_node.h:138` | 节点类型是否只在 io 登记/失效 |
-| `plugin/plugin_manager.h:979` | `mirrorBusValue` 是否只由 io 上的总线发布触发 |
-| `client_plugin_kit.h:747` | `publish` 与 `generate` 是否保证同一线程 |
+| `checkpoint_store.h:115` | **保留**：neograph 的 `CheckpointStore` 契约按可并发使用设计（上游 `InMemoryCheckpointStore` 同样加锁, 官方 bench 就多线程压它）, 不能按"当前只在 io 线程调"删 |
+| `io/jsonl_io_transport.h:152` | **保留**：写只发生在 io 线程, 但 `send()` 是端点对外接口（属主可能在别的线程调）; 每条 wire 消息一把无竞争锁, 删了收益为零 |
+| `plugin/plugin_graph_node.h:138` | **必要**：`register_node_type` 是插件表调用, 在**插件执行线程**写; 建节点在 io 线程读 |
+| `plugin/plugin_manager.h:979` | **保留**：`busBridges_` 是多挂载共享表（每个 agent 一条总线）, attach/detach 与镜像回调分属生命周期与总线执行器; 删掉等于把"所有 agent 同线程"当永久契约 |
+| `client_plugin_kit.h:747` | **保留**：`publish()` 由插件回调/协程调用, 与 `generate` 的线程归属随注册方式变化; 保护的是短字符串拷贝, 删了没有收益 |
 
 确认方式：在 `lock_guard` 处加一条 `XX_ASSERT(isOwnerThread())`（或临时打印
 `std::this_thread::get_id()`），跑一遍 `agentxx_test` + TUI 冒烟，观察是否只在一条线程出现。
@@ -268,7 +270,7 @@ Agent 核心与会话：
 已在 2026-12 的改动里直接删除：产品名改成编译期宏 `XX_PRODUCT_NAME` 后，
 `productToken()` 不再需要互斥量，默认请求头也只需构造一次。
 
-### 7.4 必须保留（约 115）
+### 7.4 必须保留（其余全部）
 
 其余全部归此类。理由只有两类，记住这两条就不必逐条记：
 

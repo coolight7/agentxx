@@ -65,14 +65,42 @@ Linux/Windows 分支各一份的实现分别计数（因此 `system.cpp` 出现 
 
 ## 后续变更（审计之后动的锁）
 
-2026-12 的"产品名改编译期宏"改动顺带删了审计里列为"可换"的两把锁:
+2026-12 共删了 4 处锁，分两批:
+
+### 第一批: 随"产品名改编译期宏"顺带删掉的两把（原列在 §7.3 可换）
 
 1. `cxx_utilxx_base/src/version.cpp` 的产品名读写锁 —— 产品名改为编译期宏
-   `XX_PRODUCT_NAME` (构建时由使用方声明), `productName()` / `productToken()`
-   直接返回常量, 不再有运行期存储与互斥量。
+   `XX_PRODUCT_NAME` (后来连同 `XX_VERSION_STRING` 一起), `productName()` /
+   `productToken()` 直接返回常量, 不再有运行期存储与互斥量。
 2. `cxx_utilxx/src/http_client.cpp` 的默认请求头缓存锁 —— 产品名不可变后,
    默认头用函数内 `static` 一次性构造 (magic static), 原本"标识变了就换快照"
    的堆上快照也不再需要 (顺带少了一处从不释放的内存)。
+
+### 第二批: 两处 `static` RNG（§7.1）
+
+3. `cxx_utilxx/src/net_hub.cpp` 的 `randomBytes`：多个 NetHub 的网络线程会同时进来,
+   改成 `thread_local std::mt19937_64`（每线程自己 seed）, 删掉 `rngMutex`。
+4. `agent/lib/src/protocol/a2a_server.cpp` 的 `generateId`：多 worker/请求线程并发调用,
+   同样改 `thread_local` 引擎; 原子序号不变。
+
+### §7.2 的 5 处"疑似可删"：复查后全部保留
+
+- `CheckpointStore::mutex_`：neograph 的 `CheckpointStore` 契约本身面向并发使用
+  （上游 `InMemoryCheckpointStore` 同样加锁, 官方 bench 用多线程压它）, 不能按
+  "当前调用点都在 io 线程"删。
+- `JsonlIoTransport::writeMu_`：写确实只发生在 io 线程, 但 `send()` 是端点对外接口;
+  每条 wire 消息一把无竞争锁, 删了收益为零。
+- `PluginGraphNode` 类型登记锁：**实为必要** —— `register_node_type` 是插件表调用,
+  在插件执行线程写, 建节点在 io 线程读。审计时列为"待确认", 复查后归入必留。
+- `PluginManager::busBridgeMutex_`：多挂载下 `busBridges_` 是每个 agent 一条总线的共享表,
+  attach/detach 与镜像回调分属生命周期与总线执行器。
+- `client_plugin_kit` 的 `ContentSpec::mtx_`：`publish()` 与 `generate` 的线程归属随
+  注册方式变化, 且保护的是短字符串拷贝。
+
+### §7.3 的 6 处"可换"（原子/COW/`once_flag`）：本次不动
+
+都是无竞争短临界区, 换原语收益接近 0, 而每改一处都要重新推一遍线程归属;
+需要时按 §7.3 逐个改, 不必成批做。
 
 其余结论不变。
 

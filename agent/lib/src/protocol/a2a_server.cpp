@@ -802,16 +802,15 @@ std::string A2aServer::generateId() {
     static std::atomic<uint64_t> counter{0};
 
     auto ts = std::chrono::steady_clock::now().time_since_epoch().count();
-    // mt19937 非线程安全, 多 worker/请求线程并发调用会数据竞争, 故加锁保护
-    uint64_t rnd;
-    {
-        static std::mutex                              rngMutex;
-        static std::random_device                      rd;
-        static std::mt19937_64                         gen(rd());
-        static std::uniform_int_distribution<uint64_t> dist;
-        std::lock_guard<std::mutex>                    lk(rngMutex);
-        rnd = dist(gen);
-    }
+    // mt19937 不是线程安全的: 本函数会被多个 worker/请求线程并发调用, 因此每个
+    // 线程一份引擎 (thread_local), 不再需要互斥量
+    static thread_local std::mt19937_64 gen{[] {
+        std::random_device rd;
+        std::seed_seq      seq{rd(), rd(), rd(), rd(), rd(), rd(), rd(), rd()};
+        return std::mt19937_64{seq};
+    }()};
+    std::uniform_int_distribution<uint64_t> dist;
+    const uint64_t                          rnd = dist(gen);
     auto cnt = counter.fetch_add(1, std::memory_order_relaxed);
 
     std::ostringstream oss;

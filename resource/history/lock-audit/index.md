@@ -33,9 +33,13 @@ stdin 读线程、插件自有线程（chatbot/JS/codegraph/audio/screen/tsm）�
 
 ## 关键结论
 
-- **可删（2）**：`net_hub.cpp:282`、`a2a_server.cpp:808` 的 `static` RNG → `thread_local`。
-- **疑似可删（5，需先加断言确认）**：`CheckpointStore`、`JsonlIoTransport::writeMu_`、
-  `PluginGraphNode` 类型登记、`PluginManager::busBridgeMutex_`、`client_plugin_kit` 内容快照锁。
+- **已删（4）**：
+  - `net_hub.cpp:282`、`a2a_server.cpp:808` 的 `static` RNG → `thread_local`；
+  - 产品名改编译期宏时顺带删掉的 `version.cpp` 产品名锁与 `http_client` 默认头锁。
+- **疑似可删（5）——复查后全部保留**：`CheckpointStore`（上游契约本就面向并发使用）、
+  `JsonlIoTransport::writeMu_`（端点对外接口，删了收益为零）、
+  `PluginGraphNode` 类型登记（**实为必要**：插件线程写 / io 线程读）、
+  `PluginManager::busBridgeMutex_`（多挂载共享表）、`client_plugin_kit` 内容快照锁。
 - **可换（6）**：`system.cpp` 探测缓存（持锁做 `popen`）、`env.h`、日志 sink 注册表、
   限流/防抖、默认请求头… 其中 `version.cpp` 的产品名锁与 `http_client` 的默认头锁
   已在产品名改编译期宏时**删除**（见 work.md）。
