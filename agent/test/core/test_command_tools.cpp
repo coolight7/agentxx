@@ -1078,6 +1078,59 @@ asio::awaitable<void>
     co_return;
 }
 
+/// 输出编码: 命令语法错误时的报错文本
+/// - PowerShell 的语法错误在包装脚本 (`[Console]::OutputEncoding=UTF8` 那句) 执行前就写出,
+///   用的是子进程控制台的代码页 -> stderr 里是 GBK 之类的原始字节
+/// - 工具交出的正文必须是合法 UTF-8 (否则模型请求里会出现非法编码), 且尽量还原中文
+asio::awaitable<void>
+    test_exec_parse_error_encoding(std::weak_ptr<agentxx::agent::AgentContext> agentContext) {
+    // 1) 纯函数: 混进 GBK 字节的文本要校正成合法 UTF-8, 不整段丢弃
+    {
+        std::string text = "ParserError:\n   1 |  echo '";
+        text += std::string("\xD6\xD0\xCE\xC4", 4); // 中文 (GBK)
+        text += "' )\n";
+        agentxx_execmd_plugin::detail::ensureUtf8Output(text);
+        XX_TEST_EXPECT_TRUE(utilxx_base::utf8GetLengthCheckAvail(text) > 0u);
+        XX_TEST_EXPECT_TRUE(text.find("ParserError") != std::string::npos);
+#if XX_IS_WIN_D
+        if (936 == agentxx_execmd_plugin::systemCodePages().oem) {
+            XX_TEST_EXPECT_TRUE(text.find("中文") != std::string::npos);
+        }
+#endif
+    }
+    // 2) 已经合法的 UTF-8 原样保留
+    {
+        std::string text = "ok 中文";
+        agentxx_execmd_plugin::detail::ensureUtf8Output(text);
+        XX_TEST_EXPECT_EQ(text, std::string{"ok 中文"});
+    }
+#if XX_IS_WIN_D
+    // 3) 真跑一条语法错误的命令: 报错文本来自 PowerShell 自己 (控制台代码页)
+    if (false == utilxx_base::detectPowerShell().available) {
+        TEST_INFO << "skip parse error encoding test: PowerShell not found" << std::endl;
+        co_return;
+    }
+    auto tool   = agentxx::tools::ExecuteWindowsCommandTool{agentContext};
+    auto result = co_await tool.execute_async(utilxx_base::Json{
+        {"command", "echo '中文测试' )"}
+    });
+    XX_TEST_EXPECT_TRUE(utilxx_base::utf8GetLengthCheckAvail(result) > 0u);
+    XX_TEST_EXPECT_TRUE(result.find("ParserError") != std::string::npos);
+    // 没有落到"非法字节换 U+FFFD": 中文按 GB18030 转回来了
+    XX_TEST_EXPECT_TRUE(result.find("\xEF\xBF\xBD") == std::string::npos);
+    if (936 == agentxx_execmd_plugin::systemCodePages().oem) {
+        // PowerShell 会把出错的源码行按控制台宽度截断 (后面接 " …"),
+        // 这里只能断言首个字符被转换成正确的汉字
+        XX_TEST_EXPECT_TRUE(result.find("中") != std::string::npos);
+    }
+    TEST_INFO << "parse error encoding: " << utilxx_base::removeBetweenSpace(result) << std::endl;
+#else
+    (void)agentContext;
+    TEST_INFO << "skip parse error command test: Windows only" << std::endl;
+#endif
+    co_return;
+}
+
 /// 提示词文本: 系统信息 + 探测到的解释器信息必须写入 `command` 参数描述,
 /// 未探测到的解释器写"未找到" (引导模型改用其他方式)
 asio::awaitable<void> test_exec_env_prompt(std::weak_ptr<agentxx::agent::AgentContext> agentContext
@@ -1759,6 +1812,7 @@ asio::awaitable<TestResult>
     co_await run(test_exec_env_detection);
     co_await run(test_exec_env_utf8_preset);
     co_await run(test_exec_output_encoding_recipe);
+    co_await run(test_exec_parse_error_encoding);
     co_await run(test_exec_env_prompt);
     co_await run(test_windows_execute_ps);
 

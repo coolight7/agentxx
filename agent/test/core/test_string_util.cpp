@@ -461,6 +461,47 @@ void test_convertCharset() {
         XX_TEST_EXPECT_TRUE(ok);
         XX_TEST_EXPECT_EQ(gbkBytes, "中文");
     }
+    // 混合输出: 大量 ASCII + 少量 GBK 中文 (PowerShell 的 ParserError 长这样:
+    // 语法错误在包装脚本执行前就写出, 用的是子进程控制台的代码页)
+    // - 库层不能靠猜: 判定不出就报失败, 不能把非法字节当成转换成功返回
+    // - 工具层用 ensureUtf8Output 再按系统代码页试一次 (见 test_command_tools)
+    {
+        std::string mixed = "ParserError:\nLine |\n   1 |  echo '";
+        mixed += std::string("\xD6\xD0\xCE\xC4\xB2\xE2\xCA\xD4", 8); // 中文测试 (GBK)
+        mixed += "' )\n     |  Unexpected token ')' in expression or statement.\n";
+        std::string before = mixed;
+        bool        ok     = utilxx_base::autoConvertToUtf8(mixed);
+        if (!ok) {
+            // 判定不出时报告失败, 文本保持原样, 由调用方决定怎么处理
+            XX_TEST_EXPECT_EQ(mixed, before);
+        } else {
+            // 报成功就必须真的转成了合法 UTF-8 (不能把非法字节原样放行)
+            XX_TEST_EXPECT_TRUE(utilxx_base::utf8GetLengthCheckAvail(mixed) > 0u);
+        }
+        // repair 之后必须是合法 UTF-8 (工具层与插件适配层的保底)
+        (void)utilxx_base::utf8Repair(mixed);
+        XX_TEST_EXPECT_TRUE(utilxx_base::utf8GetLengthCheckAvail(mixed) > 0u);
+        XX_TEST_EXPECT_TRUE(mixed.find("ParserError") != std::string::npos);
+    }
+    // 已经是合法 UTF-8 的长文本: 不做猜测, 原样返回 (否则会被当成 GBK 改坏)
+    {
+        std::string utf8Text = "ParserError:\n   1 |  echo '中文测试' )\n";
+        std::string before   = utf8Text;
+        bool        ok       = utilxx_base::autoConvertToUtf8(utf8Text);
+        XX_TEST_EXPECT_TRUE(ok);
+        XX_TEST_EXPECT_EQ(utf8Text, before);
+    }
+    // 长文本 (>= 30 字节) 整段是 GBK: 要能转对 (短串分支的阈值不能影响长串)
+    {
+        std::string gbkLong;
+        for (int i = 0; i < 10; ++i) {
+            gbkLong += std::string("\xD6\xD0\xCE\xC4", 4); // 中文
+            gbkLong += " ";
+        }
+        bool ok = utilxx_base::autoConvertToUtf8(gbkLong);
+        XX_TEST_EXPECT_TRUE(ok);
+        XX_TEST_EXPECT_TRUE(gbkLong.find("中文") != std::string::npos);
+    }
 }
 
 void test_utf8Check() {

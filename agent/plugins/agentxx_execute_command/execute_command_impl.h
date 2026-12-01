@@ -514,17 +514,87 @@ inline std::string execEnvCommandPrefix(const ExecEnvPolicy& policy) {
 }
 
 // ---------------------------------------------------------------------
-// 命令输出编码: 工具侧不做猜测
+// 命令输出编码: 工具侧不做猜测, 但保证交出去的是合法 UTF-8
 //
 // 一次命令的输出可能是混合编码: 主程序侧文本 (PowerShell 自身输出) 是 UTF-8, 而原生
 // Windows 工具 (net / tasklist / ipconfig ...) 的中文按系统代码页写出原始字节 ——
 // PowerShell 在输出重定向时原样转发这些字节, 两者混在同一段缓冲区里。这种混合无法
 // 可靠判定: 按行/按段切分时样本太短, 字符集判定 (uchardet) 经常认错, 误转会把本来
-// 正常的 UTF-8 部分也弄坏, 因此工具侧只保留原有的整段 [autoConvertToUtf8] 回退
-// (整段都是本地编码时有效), 混合输出交给提示词引导模型自行处理:
-// - 需要读到正确中文时, 在命令内切换控制台解码 (见 execute_command_env.h 的
+// 正常的 UTF-8 部分也弄坏, 因此不按段猜; 但整段文本必须变成合法 UTF-8, 否则模型请求
+// 里会出现非法编码 (modelcall 只得逐条 repair 并报警)。处理顺序见 [ensureUtf8Output]。
+// - 想读到正确中文时, 仍建议在命令内切换控制台解码 (见 execute_command_env.h 的
 //   [consoleEncodingSection]), 或把输出重定向到文件后用显式编码读回。
 // ---------------------------------------------------------------------
+
+/// 输出是否带 UTF BOM (UTF-8 / UTF-16LE / UTF-16BE)
+/// - 带 BOM 的输出只能靠 BOM 判断编码, 不能按代码页或字符集判定去猜
+inline bool hasUtfBom(std::string_view text) {
+    if (text.size() >= 3 && 0 == text.compare(0, 3, "\xEF\xBB\xBF")) {
+        return true;
+    }
+    if (text.size() >= 2
+        && (0 == text.compare(0, 2, "\xFF\xFE") || 0 == text.compare(0, 2, "\xFE\xFF"))) {
+        return true;
+    }
+    return false;
+}
+
+/// 代码页是否是多字节的 CJK 代码页 (936 简体 / 950 繁体 / 932 日文 / 949 韩文)
+inline bool isCjkCodePage(unsigned int codePage) {
+    return 936 == codePage || 950 == codePage || 932 == codePage || 949 == codePage;
+}
+
+/// 把一路输出 (stdout / stderr) 校正成合法 UTF-8
+///
+/// 顺序:
+/// 1. 已经是合法 UTF-8: 不动 (包装脚本设了 UTF8 输出编码时是常态);
+/// 2. 带 BOM 的输出: 按 BOM 转 (UTF-16 之类按代码页转只会变成乱码);
+/// 3. CJK 代码页系统: 先按系统代码页转 —— 语法错误在包装脚本执行前就由 PowerShell
+///    自己写出, 原生工具的中文也按控制台代码页写原始字节 (见 execute_command_env.h
+///    的 [systemCodePages]);
+/// 4. 其它情况: 让 autoConvertToUtf8 猜一次 (Big5 / Shift-JIS 等);
+/// 5. 仍然不行: 把非法字节换成 U+FFFD, 保留能读懂的部分 (不整段丢弃,
+///    否则模型看不到命令到底报了什么错)。
+///
+/// 第 3 步必须在第 4 步之前: 命令输出多是"大量 ASCII + 少量本地编码", uchardet
+/// 在这种样本上经常认错 (实测把 GBK 的"中文测试"判成 KOI8-R, 转出一串西里尔字母),
+/// 而按代码页转这种样本是对的。反过来, 单字节代码页 (1252 等) 要先让字符集判定猜:
+/// 单字节转换几乎从不失败, 抢先转会把其它编码的文本改成乱码。
+inline void ensureUtf8Output(std::string& text) {
+    if (text.empty() || utilxx_base::utf8GetLengthCheckAvail(text) > 0) {
+        return;
+    }
+    if (hasUtfBom(text) && utilxx_base::autoConvertToUtf8(text)) {
+        return;
+    }
+    auto tryCodePage = [&text](unsigned int codePage) {
+        if (codePage == 0 || codePage == 65001) {
+            return false;
+        }
+        // GB18030 覆盖 936; 其它代码页用 iconv 的 CPxxxx 名
+        const std::string enc = (936 == codePage) ? std::string{"GB18030"}
+                                                  : fmt::format("CP{}", codePage);
+        auto [ok, converted] = utilxx_base::convertCharset(text, enc, "UTF-8");
+        if (false == ok || false == converted.has_value()
+            || utilxx_base::utf8GetLengthCheckAvail(*converted) == 0) {
+            return false;
+        }
+        text = std::move(*converted);
+        return true;
+    };
+    const auto pages               = systemCodePages();
+    const bool preferCodePageFirst = isCjkCodePage(pages.oem) || isCjkCodePage(pages.ansi);
+    if (preferCodePageFirst && (tryCodePage(pages.oem) || tryCodePage(pages.ansi))) {
+        return;
+    }
+    if (utilxx_base::autoConvertToUtf8(text)) {
+        return;
+    }
+    if (false == preferCodePageFirst && (tryCodePage(pages.oem) || tryCodePage(pages.ansi))) {
+        return;
+    }
+    (void)utilxx_base::utf8Repair(text);
+}
 
 #if defined(BOOST_PROCESS_V2_PROCESS_HPP)
 
@@ -782,9 +852,8 @@ inline asio::awaitable<std::string> makeTimeoutResult(
     std::string    strerr,
     const StoreFn& storeFn = nullptr
 ) {
-    if (false == (strout.empty() || utilxx_base::autoConvertToUtf8(strout))) {
-        strout = "[StdOut conversion to utf8 failed, discard]";
-    } else if (!strout.empty()) {
+    detail::ensureUtf8Output(strout);
+    if (!strout.empty()) {
         long long id = -1;
         // 仅超限时才 offload 到 share_store
         if (storeFn && utilxx_base::utf8GetLength(strout) > kMaxStdOutUtf8Length) {
@@ -792,9 +861,8 @@ inline asio::awaitable<std::string> makeTimeoutResult(
         }
         strout = truncateStdOut(strout, id);
     }
-    if (false == (strerr.empty() || utilxx_base::autoConvertToUtf8(strerr))) {
-        strerr = "[StdErr conversion to utf8 failed, discard]";
-    } else if (!strerr.empty()) {
+    detail::ensureUtf8Output(strerr);
+    if (!strerr.empty()) {
         long long id = -1;
         if (storeFn && utilxx_base::utf8GetLength(strerr) > kMaxStdErrUtf8Length) {
             id = co_await storeFn(strerr);
@@ -904,33 +972,27 @@ inline asio::awaitable<ToolResult> runProcPipeline(
                 // 手动裁剪: 每路 stdout/stderr 独立按 UTF-8 长度限制, 格式与
                 // ToolcallNode::execTool 的 [Content offloaded...] 保持一致，通过 storeFn
                 // 将完整内容 offload 到 share_store（超限时）并带 ID
-                if (strout.empty() || utilxx_base::autoConvertToUtf8(strout)) {
-                    if (!strout.empty()) {
-                        long long id = -1;
-                        if (storeFn
-                            && utilxx_base::utf8GetLength(strout) > detail::kMaxStdOutUtf8Length) {
-                            id = co_await storeFn(strout);
-                        }
-                        strout = detail::truncateStdOut(strout, id);
+                detail::ensureUtf8Output(strout);
+                if (!strout.empty()) {
+                    long long id = -1;
+                    if (storeFn
+                        && utilxx_base::utf8GetLength(strout) > detail::kMaxStdOutUtf8Length) {
+                        id = co_await storeFn(strout);
                     }
-                    // 这一段没有输出时写 [StdOut: empty], 有内容才接正文
-                    detail::appendOutputSection(result, "StdOut", strout);
-                } else {
-                    result += "[StdOut conversion to utf8 failed, discard]\n";
+                    strout = detail::truncateStdOut(strout, id);
                 }
-                if (strerr.empty() || utilxx_base::autoConvertToUtf8(strerr)) {
-                    if (!strerr.empty()) {
-                        long long id = -1;
-                        if (storeFn
-                            && utilxx_base::utf8GetLength(strerr) > detail::kMaxStdErrUtf8Length) {
-                            id = co_await storeFn(strerr);
-                        }
-                        strerr = detail::truncateStdErr(strerr, id);
+                // 这一段没有输出时写 [StdOut: empty], 有内容才接正文
+                detail::appendOutputSection(result, "StdOut", strout);
+                detail::ensureUtf8Output(strerr);
+                if (!strerr.empty()) {
+                    long long id = -1;
+                    if (storeFn
+                        && utilxx_base::utf8GetLength(strerr) > detail::kMaxStdErrUtf8Length) {
+                        id = co_await storeFn(strerr);
                     }
-                    detail::appendOutputSection(result, "StdErr", strerr);
-                } else {
-                    result += "[StdErr conversion to utf8 failed, discard]\n";
+                    strerr = detail::truncateStdErr(strerr, id);
                 }
+                detail::appendOutputSection(result, "StdErr", strerr);
             }
         }
         resultStr = std::move(result);
@@ -1284,7 +1346,7 @@ inline ToolResult bashExecute(
         result << buffer.data();
     }
     std::string out = result.str();
-    utilxx_base::autoConvertToUtf8(out);
+    detail::ensureUtf8Output(out);
     // 手动裁剪: popen 回退同样按 stdout 限制截断 (不依赖 ToolcallNode)
     if (!out.empty()) {
         out = detail::truncateStdOut(out, /*storeId=*/-1);

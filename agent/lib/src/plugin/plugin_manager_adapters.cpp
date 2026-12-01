@@ -71,7 +71,11 @@ agentxx::util::ToolResult mapPluginOpResult(pluginxx::PluginOpResult result) {
             break;
     }
     if (needsUtf8Conversion(toolResult.text)) {
-        utilxx_base::autoConvertToUtf8(toolResult.text);
+        // 猜不出原编码时把非法字节换成 U+FFFD: 模型请求里不能出现非法 UTF-8,
+        // 这里保留能读懂的部分, 不整段丢掉
+        if (false == utilxx_base::autoConvertToUtf8(toolResult.text)) {
+            (void)utilxx_base::utf8Repair(toolResult.text);
+        }
     }
     return toolResult;
 }
