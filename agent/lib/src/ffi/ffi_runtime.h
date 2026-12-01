@@ -25,6 +25,10 @@
 namespace asio = ::boost::asio;
 
 namespace agentxx {
+namespace control {
+class ControlPlane;
+} // namespace control
+
 namespace agent {
 class CodeAgent;
 class AgentHost;
@@ -173,6 +177,12 @@ public:
         return agent_;
     }
 
+    /// 控制面 (FFI 形态只开命令表: 不监听、不广播)
+    /// - 会话运行壳启动后才有 `started()`, 在此之前 `cli.exec` 回状态错误
+    std::shared_ptr<control::ControlPlane> controlPlane() const {
+        return controlPlane_;
+    }
+
     /// 当前绑定的会话 id (快照)
     std::string currentSessionId() const;
 
@@ -281,6 +291,8 @@ private:
 
     // ---- 2. 依赖 io_context 的实体对象 (后声明，先析构) ----
     std::shared_ptr<agent::CodeAgent>           agent_;
+    /// 控制面 (命令表与端点; 不监听 HTTP)
+    std::shared_ptr<control::ControlPlane>      controlPlane_;
     /// 统一启动壳 (两端点创建 / init 与驱动顺序 / 关闭顺序)
     std::shared_ptr<agent::AgentSessionRuntime> runtime_;
     /// client 端点 (仅作为便捷引用; 所有权在 [runtime_])

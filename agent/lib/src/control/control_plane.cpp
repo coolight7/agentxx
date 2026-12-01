@@ -121,6 +121,7 @@ ControlPlane::ControlPlane(std::shared_ptr<agent::BaseAgent> agent, Config confi
     auth_.setTokenStore(tokenStore_);
     // MCP 桥无状态, 构造时建好即可
     mcp_ = std::make_shared<McpBridge>();
+    fallbackRuntimeId_ = generateRuntimeId();
 }
 
 ControlPlane::~ControlPlane() = default;
@@ -158,9 +159,12 @@ RuntimeIdentity ControlPlane::identity() const {
 
 std::string ControlPlane::runtimeId() const {
     if (auto ctx = agentContext(); ctx && ctx->runtimeRegistry) {
-        return ctx->runtimeRegistry->runtimeId();
+        if (auto id = ctx->runtimeRegistry->runtimeId(); !id.empty()) {
+            return id;
+        }
     }
-    return {};
+    // 没有注册文件的形态 (FFI) 用构造时生成的 ID: 应答里能区分不同的运行时
+    return fallbackRuntimeId_;
 }
 
 std::string ControlPlane::defaultSessionId() const {
@@ -260,6 +264,15 @@ void ControlPlane::stop() {
     if (!started_.load(std::memory_order_acquire)
         || stopping_.exchange(true, std::memory_order_acq_rel)) {
         return;
+    }
+    // 断开"上下文 持有 控制面、控制面 持有 agent"的环:
+    // 两边都是 shared_ptr 时 agent 与控制面互相保活, 先释放控制面才能让 agent 正常销毁
+    // (FFI 反复创建/销毁句柄时最明显)
+    // - 本函数执行期间自己至少被 keepAlive 持有, 不会提前析构
+    auto keepAlive = weak_from_this().lock();
+    (void)keepAlive;
+    if (auto ctx = agentContext(); ctx && ctx->controlPlane.get() == this) {
+        ctx->controlPlane.reset();
     }
     if (discovery_) {
         discovery_->stop();

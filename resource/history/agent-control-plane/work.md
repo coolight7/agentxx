@@ -16,7 +16,13 @@
   - [x] `remote_agent` 602 项、`wire_roundtrip`/`wire_schema`/`session_schema`/`view_replica`/
     `events`/`task_scope`/`settings_db`/`storage_consistency` 共 2264 项通过
   - [ ] 未做: 真实进程的端到端冒烟 (要一份带可用模型的 config, 本机没有)
-- [ ] P2 MCP、FFI 入口与会话命令补全
+- [~] P2 MCP、FFI 入口与会话命令补全
+  - [x] MCP 命令桥 `POST /mcp` 与 `agentxx mcp`; `control_mcp` 23 项通过
+  - [x] FFI `cli.exec` op (与命令行同一信封); 在 `test_ffi_c_api` 的本 op 用例里验证
+  - [ ] FFI 导出函数 `agentxx_ffi_cli_exec` 未做: 仓库约定"新增能力只加 op 名, 不再加符号"
+    (见 `agent/lib/ffi_symbols.map` 文件头), 加符号要同步改 map / 版本号 / dart 绑定, 留给用户确认
+  - [ ] `model.add` / `model.remove` / `tool.call` / `app.plugins` / `input.queue.list` 仍回 `unsupported`
+  - [ ] 界面上的确认卡片 (TUI) 未做
 - [ ] P3 深链接
 - [ ] P4 局域网发现与跨设备
 - [ ] P5 与 musicxx / lumenxx 互通
@@ -189,6 +195,29 @@
 | 局域网命令的请求头拼不出来 | `utilxx::HeaderMap` 不能从 `vector<pair>` 构造 | 改用 `headers.set(...)` |
 
 ## 验证命令
+
+### 第十二步：P2 MCP 与 FFI
+
+| 文件 | 改动 |
+|---|---|
+| `control/mcp_bridge.h` + `.cpp` | `POST /mcp` 的四个方法; 工具名 = `agentxx_` + 命令名, 反查按命令表比对 |
+| `control/control_routes.cpp` | `/mcp` 进允许路径; 鉴权与限流与 `/cli` 同一套 (MCP 每分钟 240 次); 支持批量数组 |
+| `client/control/mcp_stdio.*`、`main.cpp` | `agentxx mcp`: 逐行 JSON-RPC, `tools/call` 转 `POST /cli`, 目标解析规则与 `cli` 相同 |
+| `control/control_plane.*` | 兜底 runtime ID (没有注册文件的形态); `stop()` 断开"上下文 ↔ 控制面"互持 |
+| `ffi/ffi_runtime.*`、`ffi/ffi_ops.cpp` | 建一个不开监听的 `ControlPlane`; 新增本地 op `cli.exec` |
+| `test_control_mcp*`、`test_ffi_c_api.cpp` | MCP 映射/过滤/反查用例; `cli.exec` 的 `app.ping`、未知命令、缺 `cmd` 三个用例 |
+
+两处需要说明的决定：
+
+1. **没有加导出函数 `agentxx_ffi_cli_exec`**。`lib/ffi_symbols.map` 文件头写明“新增能力只加
+   op 名，不再加符号”，加符号要同步改白名单、API 版本、dart 绑定与文档。本轮只加 op
+   `cli.exec`（能力清单里能看到），导出函数留给用户确认后再加。
+2. **`ControlPlane::stop()` 现在会清掉 `ctx->controlPlane`**。上下文与控制面互持
+   `shared_ptr` 会成环，FFI 反复创建/销毁句柄时 agent 与整个会话都不会释放；先用
+   `weak_from_this()` 保活再断开反向引用，两边都能正常销毁。
+
+顺带修掉：`test_ffi_c_api.cpp` 里把 FFI 版本号写死成 `4` 的断言（实际是 5），改为
+`AGENTXX_FFI_API_VERSION`，否则该模块在 HEAD 上本来就是红的。
 
 结果 (Windows debug, 2026-12-02):
 

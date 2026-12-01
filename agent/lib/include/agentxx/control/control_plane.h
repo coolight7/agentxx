@@ -366,6 +366,8 @@ private:
     size_t                             nextStreamId_ = 1;
 
     std::string       defaultSessionId_;
+    /// 没有注册文件时的 runtime ID (FFI 形态): 应答里也要能标识自己
+    std::string       fallbackRuntimeId_;
     std::atomic<bool> started_{false};
     std::atomic<bool> stopping_{false};
 };

@@ -16,7 +16,7 @@
 //  9. 事件回调内调 call / call_cancel (旧实现里等满 10s 的死锁场景)
 // 10. 生命周期: stop 受理即返回、EVT_STOPPED 是最后一个事件、运行中 destroy → ERR_STATE、
 //     重复 stop 只发一次 EVT_STOPPED、收尾时未完成的调用以 canceled 收尾
-// 11. 本地 op: language.get/set、delta.set_batch (不进 wire, 立即应答)
+// 11. 本地 op: language.get/set、delta.set_batch、cli.exec (不进 wire, 立即应答)
 // 12. hosttool.register/unregister/respond 的应答数据
 // 13. 模型管理: model.add → 写入磁盘 → model.remove
 // 14. 能力清单: ops / features
@@ -613,7 +613,7 @@ struct FfiMockLLM {
 /// 1) 版本 / 内存 / 错误串
 void testVersionAndMemory() {
     XX_TEST_EXPECT_GE(agentxx_ffi_api_version(), AGENTXX_FFI_API_VERSION);
-    XX_TEST_EXPECT_EQ(agentxx_ffi_api_version(), 4);
+    XX_TEST_EXPECT_EQ(agentxx_ffi_api_version(), AGENTXX_FFI_API_VERSION);
 
     AgentxxStringView libVer{};
     XX_TEST_EXPECT_EQ(agentxx_ffi_library_version(&libVer), AGENTXX_FFI_OK);
@@ -1458,6 +1458,34 @@ void testLocalOps() {
         );
         XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
     }
+    // cli.exec: 执行一条控制命令, 结果与命令行同一份信封
+    {
+        auto reply = client.call("cli.exec", utilxx_base::Json{{"cmd", "app.ping"}});
+        XX_TEST_EXPECT_TRUE(reply.ok);
+        XX_TEST_EXPECT_TRUE(reply.result.value("ok", false));
+        XX_TEST_EXPECT_EQ(reply.result.value("cmd", std::string{}), std::string{"app.ping"});
+        XX_TEST_EXPECT_FALSE(reply.result.value("runtimeId", std::string{}).empty());
+        XX_TEST_EXPECT_TRUE(reply.result.contains("data"));
+    }
+    // 不存在的命令: op 本身成功, 信封里 ok=false + unknown_cmd
+    {
+        auto reply = client.call("cli.exec", utilxx_base::Json{{"cmd", "nope.missing"}});
+        XX_TEST_EXPECT_TRUE(reply.ok);
+        XX_TEST_EXPECT_FALSE(reply.result.value("ok", true));
+        XX_TEST_EXPECT_EQ(
+            reply.result["error"].value("code", std::string{}),
+            std::string{"unknown_cmd"}
+        );
+    }
+    // 缺 cmd: 同步拒绝, 不产生 reqId
+    {
+        uint64_t reqId = 0;
+        XX_TEST_EXPECT_EQ(
+            client.submit(R"({"op":"cli.exec","args":{}})", reqId),
+            AGENTXX_FFI_ERR_INVALID
+        );
+        XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+    }
 
     XX_TEST_EXPECT_EQ(client.stop(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.waitStopped(30000));
@@ -1547,7 +1575,7 @@ void testCapabilities() {
         );
         XX_TEST_EXPECT_TRUE(out.data != nullptr);
         auto j = utilxx_base::Json::parse(std::string_view(out.data, out.size));
-        XX_TEST_EXPECT_EQ(j.value("apiVersion", 0), 4);
+        XX_TEST_EXPECT_EQ(j.value("apiVersion", 0), AGENTXX_FFI_API_VERSION);
         auto ops = j.value("ops", utilxx_base::Json::array());
         XX_TEST_EXPECT_TRUE(ops.size() > 20);
         auto features = j.value("features", utilxx_base::Json::array());

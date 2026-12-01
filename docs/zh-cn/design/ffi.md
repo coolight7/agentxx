@@ -245,6 +245,7 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* 任意线程, 幂等 */
 | `delta.set_batch` | `maxDelayMs` | 本地 | – | `{maxDelayMs}`; `0` 关闭合批 |
 | `language.get` | – | 本地 | – | `{language}` |
 | `language.set` | `language` | 本地 | – | `{language}` (规范化后); 投递到 server io 设会话语言 |
+| `cli.exec` | `cmd` / `args?` / `sessionId?` | 本地 | – | 控制面命令结果, 与命令行同一信封（`{ok,cmd,runtimeId,elapsedMs,data\|error}`）；命令本身失败也是 `ok:true` 的应答 |
 
 `resp:*` / `ack` 类 op 的应答**只发一条 `EVT_RESULT`**, 不再另外发 `EVT_MODEL_INFO`
 之类的广播事件; 只有 `reqId == 0` 的下行应答 (TUI 等其它客户端的请求、服务端主动

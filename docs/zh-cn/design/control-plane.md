@@ -104,6 +104,9 @@ HTTP、MCP（`content` 里的文本）、FFI 三处返回同一个结构，便�
 `turn_busy`、`permission_denied`、`timeout`、`canceled`、`rate_limited`、`internal`、`unsupported`。
 调用方按码判断，不要解析说明文字。
 
+FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，结果也是这个信封；
+它是本地 op，不进 wire，也不新增导出符号。
+
 ## 4. HTTP 命令面
 
 ### 4.1 路由

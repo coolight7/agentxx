@@ -1,15 +1,22 @@
 #include "ffi_ops.h"
 
 #include "agentxx/ffi_api.h"
+#include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/io/user_input_json.h"
 #include "agentxx/agent/io/wire_protocol.h"
+#include "agentxx/control/command.h"
+#include "agentxx/control/control_plane.h"
+#include "agentxx/util/exception.h"
+#include "asio/co_spawn.hpp"
+#include "asio/detached.hpp"
 #include "asio/post.hpp"
 #include "fmt/format.h"
 #include "ffi_client_io.h"
 #include "ffi_runtime.h"
 #include "utilxx_base/log.h"
 #include <algorithm>
+#include <chrono>
 #include <utility>
 
 namespace agentxx {
@@ -688,6 +695,81 @@ int32_t opLanguageSet(
     return 0;
 }
 
+/// 执行一条控制面命令 (`cli.exec`)
+/// - 与命令行同一个信封 (`{ok,cmd,runtimeId,elapsedMs,data|error}`)
+/// - 命令在 agent io 线程上跑, 结果经 `completeLocal` 交回 (调用线程不阻塞)
+int32_t opCliExec(
+    FfiAgentRuntime&         rt,
+    const utilxx_base::Json& args,
+    const CallContext&       ctx,
+    std::string&             err
+) {
+    std::string cmd;
+    if (!requiredString(args, "cmd", cmd, err)) {
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    auto plane = rt.controlPlane();
+    if (!plane) {
+        err = "控制面不可用: 本运行时没有建控制面";
+        return AGENTXX_FFI_ERR_STATE;
+    }
+    if (!plane->started()) {
+        err = "状态错误: 控制面还没启动 (等 EVT_READY 之后再调)";
+        return AGENTXX_FFI_ERR_STATE;
+    }
+    auto agent = rt.agent();
+    if (!agent || !agent->ioCtx) {
+        err = "控制面不可用: agent 还没有 io 线程";
+        return AGENTXX_FFI_ERR_STATE;
+    }
+
+    // 会话: 显式给的优先, 否则用本端绑定的会话
+    std::string sessionId = ctx.sessionId;
+    if (auto it = args.find("sessionId"); it != args.end() && it->is_string()) {
+        sessionId = it->get<std::string>();
+    }
+    utilxx_base::Json commandArgs = utilxx_base::Json::object();
+    if (auto it = args.find("args"); it != args.end() && it->is_object()) {
+        commandArgs = *it;
+    }
+
+    auto runtimeId = plane->runtimeId();
+    asio::co_spawn(
+        *agent->ioCtx,
+        [plane, runtimeId = std::move(runtimeId), cmd = std::move(cmd), sessionId = std::move(sessionId),
+         commandArgs = std::move(commandArgs), complete = ctx.completeLocal]() -> asio::awaitable<void> {
+            control::CommandCall call;
+            call.face      = control::CommandFace::Ffi;
+            call.fromLocal = true;
+            call.source    = "ffi";
+            call.sessionId = sessionId;
+            call.args      = commandArgs;
+            const auto startMs = std::chrono::steady_clock::now();
+            auto outcome = co_await agentxx::util::catchErrorAsync<control::CommandOutcome>(
+                [&]() -> asio::awaitable<control::CommandOutcome> {
+                    co_return co_await plane->runCommand(cmd, call);
+                },
+                [](std::string errmsg) -> asio::awaitable<control::CommandOutcome> {
+                    co_return control::CommandOutcome::failure(
+                        control::CommandError::Internal,
+                        std::move(errmsg)
+                    );
+                }
+            );
+            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       std::chrono::steady_clock::now() - startMs
+            )
+                                       .count();
+            if (complete) {
+                complete(control::makeCliEnvelope(cmd, runtimeId, elapsedMs, outcome));
+            }
+            co_return;
+        },
+        asio::detached
+    );
+    return 0;
+}
+
 } // namespace
 
 const std::vector<FfiOpDef>& opsDefinition() {
@@ -806,6 +888,8 @@ const std::vector<FfiOpDef>& opsDefinition() {
         {"delta.set_batch", FfiCompletion::Local, 0, AGENTXX_FFI_ERR_INVALID, &opDeltaSetBatch},
         {"language.get", FfiCompletion::Local, 0, AGENTXX_FFI_ERR_INVALID, &opLanguageGet},
         {"language.set", FfiCompletion::Local, 0, AGENTXX_FFI_ERR_INVALID, &opLanguageSet},
+        // 执行一条控制面命令 (与 agentxx cli 同一个信封)
+        {"cli.exec", FfiCompletion::Local, 0, AGENTXX_FFI_ERR_INVALID, &opCliExec},
     };
     return s_ops;
 }

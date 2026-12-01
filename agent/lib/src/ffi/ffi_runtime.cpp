@@ -8,6 +8,7 @@
 #include "agentxx/agent/io/session_server_agent_io.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/session_runtime.h"
+#include "agentxx/control/control_plane.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/version.h"
 #include "asio/co_spawn.hpp"
@@ -351,6 +352,18 @@ bool FfiAgentRuntime::buildConfigs(
     }
     // 复用 CodeAgent 自带的 io_context 作为 Server-IO 线程执行器
     serverIoCtx_ = agent_->ioCtx;
+    // 控制面: 只建命令表与端点 (不监听 HTTP、不广播、不注册链接), 供 `cli.exec` 使用
+    // - 必须建在会话运行壳启动之前: 壳里的 runMain 会把它跟会话控制器接起来并 start
+    if (agent_->agentContext) {
+        agentxx::control::ControlPlane::Config planeCfg;
+        planeCfg.mode           = "ffi";
+        planeCfg.enableHttp     = false;
+        planeCfg.enableDiscovery = false;
+        planeCfg.enableScheme   = false;
+        planeCfg.dataDir        = config->dataDir;
+        controlPlane_           = agentxx::control::ControlPlane::create(agent_, std::move(planeCfg));
+        agent_->agentContext->controlPlane = controlPlane_;
+    }
     return true;
 }
 
