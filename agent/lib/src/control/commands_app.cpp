@@ -20,6 +20,7 @@
 #include "asio/post.hpp"
 #include "fmt/format.h"
 #include "utilxx/http_client.h"
+#include <algorithm>
 #include <chrono>
 #include <csignal>
 
@@ -42,6 +43,14 @@ int64_t argInt(const utilxx_base::Json& args, std::string_view key, int64_t fall
         return fallback;
     }
     return it->get<int64_t>();
+}
+
+bool argBool(const utilxx_base::Json& args, std::string_view key, bool fallback = false) {
+    auto it = args.is_object() ? args.find(std::string{key}) : args.end();
+    if (it == args.end() || !it->is_boolean()) {
+        return fallback;
+    }
+    return it->get<bool>();
 }
 
 /// 身份信息 (不含令牌) —— `/cli/ping`、`app.info`、`/active` 共用同一份字段
@@ -221,19 +230,100 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdModelSelect(CommandCall& call) 
 }
 
 asio::awaitable<CommandOutcome> ControlPlane::cmdModelAdd(CommandCall& call) {
-    (void)call;
-    co_return CommandOutcome::failure(
-        CommandError::Unsupported,
-        "运行时新增模型尚未接入命令行 (界面里仍可用)"
-    );
+    const auto name = argString(call.args, "name");
+    if (name.empty()) {
+        co_return CommandOutcome::failure(CommandError::InvalidArgs, "缺少模型名", "name");
+    }
+    auto target = co_await resolveSession(call);
+    if (!target) {
+        co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
+    }
+    const uint64_t    reqId = target->io->nextRequestId();
+    agent::WireAddModel request;
+    request.sessionId                  = target->sessionId;
+    request.name                       = name;
+    request.modelType                  = argString(call.args, "modelType");
+    request.baseUrl                    = argString(call.args, "baseUrl");
+    request.apiPath                    = argString(call.args, "apiPath");
+    request.apiKey                     = argString(call.args, "apiKey");
+    request.modelName                  = argString(call.args, "modelName");
+    request.modelContextMaxToken       = static_cast<uint64_t>(std::max<int64_t>(0, argInt(call.args, "modelContextMaxToken", 0)));
+    request.maxConcurrentConnections   = static_cast<uint64_t>(std::max<int64_t>(0, argInt(call.args, "maxConcurrentConnections", 5)));
+    request.connectTimeoutSeconds      = static_cast<int32_t>(argInt(call.args, "connectTimeoutSeconds", 16));
+    request.readChunkTimeoutSeconds    = static_cast<int32_t>(argInt(call.args, "readChunkTimeoutSeconds", 60));
+    request.sendThinking               = argBool(call.args, "sendThinking", false);
+    request.requestReasoningSummary    = argBool(call.args, "requestReasoningSummary", true);
+    request.imageInput                 = argBool(call.args, "imageInput", false);
+    request.audioInput                 = argBool(call.args, "audioInput", false);
+    request.videoInput                 = argBool(call.args, "videoInput", false);
+    // sslVerify 是三态: 没给就留 -1 让服务端按模型类型取默认值; 显式给 false
+    // 表示不校验证书 (自签证书的自建服务常用)
+    if (call.args.is_object()) {
+        if (auto it = call.args.find(std::string{"sslVerify"});
+            it != call.args.end() && it->is_boolean()) {
+            request.sslVerify = it->get<bool>() ? 1 : 0;
+        }
+    }
+    if (auto it = call.args.find("extraApiConfig");
+        call.args.is_object() && it != call.args.end() && it->is_object()) {
+        request.extraApiConfig = *it;
+    }
+    if (auto it = call.args.find("extraHeaders");
+        call.args.is_object() && it != call.args.end() && it->is_object()) {
+        request.extraHeaders = *it;
+    }
+    request.reqId = reqId;
+
+    auto reply = co_await target->io->request(agent::WireMessage{request}, reqId, 20000);
+    if (!reply.has_value()) {
+        co_return CommandOutcome::failure(CommandError::Timeout, "新增模型超时");
+    }
+    auto* result = std::get_if<agent::WireAddModelResult>(&*reply);
+    if (result == nullptr) {
+        co_return CommandOutcome::failure(CommandError::Internal, "新增模型应答类型不符");
+    }
+    if (!result->ok) {
+        co_return CommandOutcome::failure(
+            CommandError::Internal,
+            result->error.empty() ? std::string{"新增模型失败"} : result->error
+        );
+    }
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["name"]           = result->name.empty() ? name : result->name;
+    co_return CommandOutcome::success(std::move(data));
 }
 
 asio::awaitable<CommandOutcome> ControlPlane::cmdModelRemove(CommandCall& call) {
-    (void)call;
-    co_return CommandOutcome::failure(
-        CommandError::Unsupported,
-        "运行时删除模型尚未接入命令行 (界面里仍可用)"
-    );
+    const auto name = argString(call.args, "name");
+    if (name.empty()) {
+        co_return CommandOutcome::failure(CommandError::InvalidArgs, "缺少模型名", "name");
+    }
+    auto target = co_await resolveSession(call);
+    if (!target) {
+        co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
+    }
+    const uint64_t        reqId = target->io->nextRequestId();
+    agent::WireRemoveModel request;
+    request.sessionId = target->sessionId;
+    request.name      = name;
+    request.reqId     = reqId;
+    auto reply        = co_await target->io->request(agent::WireMessage{request}, reqId, 20000);
+    if (!reply.has_value()) {
+        co_return CommandOutcome::failure(CommandError::Timeout, "删除模型超时");
+    }
+    auto* result = std::get_if<agent::WireRemoveModelResult>(&*reply);
+    if (result == nullptr) {
+        co_return CommandOutcome::failure(CommandError::Internal, "删除模型应答类型不符");
+    }
+    if (!result->ok) {
+        co_return CommandOutcome::failure(
+            CommandError::Internal,
+            result->error.empty() ? std::string{"删除模型失败"} : result->error
+        );
+    }
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["name"]           = name;
+    co_return CommandOutcome::success(std::move(data));
 }
 
 // ---------------------------------------------------------------------------
@@ -615,7 +705,27 @@ void ControlPlane::registerBuiltinCommands() {
     add("model.select", "切换会话模型", CommandSafety::RemoteSafe,
         params({{"name", "string", true, "模型名"}, {"sessionId", "string", false, "会话 id"}}),
         &ControlPlane::cmdModelSelect, kAll);
-    add("model.add", "运行时新增模型", CommandSafety::Local, {}, &ControlPlane::cmdModelAdd, kAll);
+    add("model.add", "运行时新增模型", CommandSafety::Local,
+        params({{"name", "string", true, "模型名"},
+                {"sessionId", "string", false, "会话 id"},
+                {"modelType", "string", false, "openai / openai-responses / anthropic"},
+                {"baseUrl", "string", false, "API 地址"},
+                {"apiPath", "string", false, "自定义 API 路径"},
+                {"apiKey", "string", false, "API Key"},
+                {"modelName", "string", false, "请求体里的 model 字段"},
+                {"modelContextMaxToken", "integer", false, "上下文 token 上限"},
+                {"maxConcurrentConnections", "integer", false, "最大并发连接 (默认 5)"},
+                {"connectTimeoutSeconds", "integer", false, "连接超时秒数"},
+                {"readChunkTimeoutSeconds", "integer", false, "读块超时秒数"},
+                {"sslVerify", "boolean", false, "是否校验 TLS 证书"},
+                {"sendThinking", "boolean", false, "是否发送 thinking"},
+                {"requestReasoningSummary", "boolean", false, "是否请求推理摘要"},
+                {"imageInput", "boolean", false, "支持图片输入"},
+                {"audioInput", "boolean", false, "支持音频输入"},
+                {"videoInput", "boolean", false, "支持视频输入"},
+                {"extraApiConfig", "object", false, "额外请求体参数"},
+                {"extraHeaders", "object", false, "额外请求头"}}),
+        &ControlPlane::cmdModelAdd, kAll);
     add("model.remove", "运行时删除模型", CommandSafety::Local,
         params({{"name", "string", true, "模型名"}}), &ControlPlane::cmdModelRemove, kAll);
 

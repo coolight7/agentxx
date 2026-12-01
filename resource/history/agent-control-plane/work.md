@@ -21,7 +21,8 @@
   - [x] FFI `cli.exec` op (与命令行同一信封); 在 `test_ffi_c_api` 的本 op 用例里验证
   - [ ] FFI 导出函数 `agentxx_ffi_cli_exec` 未做: 仓库约定"新增能力只加 op 名, 不再加符号"
     (见 `agent/lib/ffi_symbols.map` 文件头), 加符号要同步改 map / 版本号 / dart 绑定, 留给用户确认
-  - [ ] `model.add` / `model.remove` / `tool.call` / `app.plugins` / `input.queue.list` 仍回 `unsupported`
+  - [x] `model.add` / `model.remove` 已接真实实现（复用界面添加/删除模型那条 wire 消息）
+  - [ ] `tool.call` / `app.plugins` / `input.queue.list` 仍回 `unsupported`
   - [ ] 界面上的确认卡片 (TUI) 未做
 - [ ] P3 深链接
 - [ ] P4 局域网发现与跨设备
@@ -194,9 +195,7 @@
 | `discovery.cpp` 析构时发 goodbye | 析构里已经没有 `shared_ptr`，`shared_from_this()` 会抛 `bad_weak_ptr` | 析构只关 socket；`stop()` 把 socket 交给一个协程，发完 goodbye 再关 |
 | 局域网命令的请求头拼不出来 | `utilxx::HeaderMap` 不能从 `vector<pair>` 构造 | 改用 `headers.set(...)` |
 
-## 验证命令
-
-### 第十二步：P2 MCP 与 FFI
+## 第十二步：P2 MCP 与 FFI
 
 | 文件 | 改动 |
 |---|---|
@@ -230,9 +229,33 @@
 | 其余回退检查 | `wire_roundtrip` / `wire_schema` / `session_schema` / `view_replica` / `events` / `task_scope` / `settings_db` / `storage_consistency` 共 2264 项全通过 |
 | `agentxx_test boundaries` | 失败: 5 处 `宿主` 命中来自 `ffi_api.h`、`client_plugin_manager.h`、`ffi_client_plugin.cpp`。这些文件本次未改, 是仓库原有内容；本任务新增文件已无停用词 |
 
+## 第十三步：P2 剩余命令（model.add / model.remove）
+
+| 文件 | 改动 |
+|---|---|
+| `control/commands_app.cpp` | `cmdModelAdd` / `cmdModelRemove` 从回 `unsupported` 改为真实实现: 转成 `WireAddModel` / `WireRemoveModel` 发给会话控制器, 读回 `WireAddModelResult` / `WireRemoveModelResult` |
+| 同上 | 补上 `argBool` 参数辅助 (命令参数里的布尔值); `sslVerify` 按三态处理 (没给就不写, 留给服务端按模型类型取默认值) |
+| 同上 | `registerBuiltinCommands()` 给 `model.add` 补上 19 项参数声明 (`model.remove` 只要求 `name`) |
+
+两处需要说明的决定:
+
+1. **复用界面那条 wire 消息**。服务端已有 `handleAddModel` / `handleRemoveModel` (TUI 添加、
+   删除模型弹窗用的同一条消息): 校验规则、写盘时机 (先写盘再注册, 失败不注册)、
+   当前模型不可删除这些规则都在服务端。控制面只做参数搬运, 不另写一套。
+2. **两条命令的安全级别是 `Local`**。它们改本机配置文件, 因此远程来源与深链接一律
+   `permission_denied`; 需要时在终端里用 `agentxx cli call model.add ...` 发。
+
+结果 (Windows debug, 2026-12-02):
+
+| 项 | 结果 |
+|---|---|
+| `agent/script/windows_debug_build.bat` | 通过 (exit 0) |
+| `agentxx_test control_identity control_mcp config_keys wire_roundtrip` | passed=597 failed=0 |
+| `agentxx_test ffi_c_api remote_agent` | passed=1099 failed=0 |
+
+## 验证命令
+
 ```bash
-# 构建
-agent/script/windows_debug_build.bat
 
 # 测试
 agent/build/windows-debug/exec/agentxx_test --log-level warn control_identity config_keys
@@ -250,8 +273,7 @@ agentxx cli watch --for 60      # 跟随事件流
 
 未完成（计划内、按阶段靠后）：
 
-- P2：MCP（`/mcp` 与 `agentxx mcp` stdio 形态）、FFI 的 `cli.exec` 与 `agentxx_ffi_cli_exec`、
-  界面上的确认卡片；`model.add` / `model.remove` / `tool.call` / `app.plugins` /
+- P2：未做 `agentxx_ffi_cli_exec` 导出符号与界面上的确认卡片; `tool.call` / `app.plugins` /
   `input.queue.list` 目前明确回 `unsupported`（不是静默失败）
 - P3：深链接（`agentxx://` 解析、`cli open`、`cli scheme`、系统注册）
 - P4：跨设备命令行（`--target` 远程设备、`cli devices` 的局域网段已在命令表里，命令行的跨设备浏览未接）
