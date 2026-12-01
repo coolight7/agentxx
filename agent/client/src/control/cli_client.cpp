@@ -217,6 +217,93 @@ std::optional<CliTarget> resolveCliTarget(
     return std::nullopt;
 }
 
+std::optional<utilxx_base::Json>
+    queryLanDevices(std::string_view registryDir, std::string& error) {
+    // 发现表在 agent 端, 所以先找一个本机 runtime 帮我们查一次
+    auto                                    entries = control::listRuntimeFiles(registryDir);
+    const int64_t                           now     = control::nowUnixMs();
+    const auto                              cwd     = currentWorkDir();
+    std::optional<control::RuntimeIdentity> pick;
+    for (auto& [path, identity] : entries) {
+        if (control::isRuntimeFileStale(identity, now)) {
+            std::error_code ec;
+            fs::remove(path, ec);
+            continue;
+        }
+        if (identity.httpPort == 0) {
+            continue;
+        }
+        if (!cwd.empty() && identity.workDir == cwd) {
+            pick = identity;
+            break;
+        }
+        if (!pick.has_value()) {
+            pick = identity;
+        }
+    }
+    if (!pick.has_value()) {
+        error = "没有运行中的 agentxx, 无法查局域网设备 (先启动 `agentxx tui` 或 `agentxx server`)";
+        return std::nullopt;
+    }
+    CliTarget local;
+    local.runtimeId  = pick->runtimeId;
+    local.identity   = *pick;
+    local.local      = true;
+    local.credential = pick->token;
+    local.baseUrl    = fmt::format(
+        "http://{}:{}",
+        connectHost(pick->httpAddress),
+        pick->httpPort
+    );
+    utilxx_base::Json args  = utilxx_base::Json::object();
+    args["refresh"]         = true;
+    auto reply              = callCliCommand(local, "lan.devices", std::move(args), {}, 10);
+    if (!reply.ok()) {
+        error = reply.errorMessage().empty() ? std::string{"查不到局域网设备"} : reply.errorMessage();
+        return std::nullopt;
+    }
+    return reply.body.value("data", utilxx_base::Json::object());
+}
+
+std::optional<CliTarget> resolveLanTarget(
+    std::string_view registryDir,
+    std::string_view deviceId,
+    std::string_view credential,
+    std::string&     error
+) {
+    auto data = queryLanDevices(registryDir, error);
+    if (!data.has_value()) {
+        return std::nullopt;
+    }
+    std::string list;
+    for (const auto& device : data->value("devices", utilxx_base::Json::array())) {
+        const auto cid     = device.value("cid", std::string{});
+        const auto name    = device.value("name", std::string{});
+        const auto address = device.value("address", std::string{});
+        const auto port    = device.value("port", 0);
+        if (address.empty() || port <= 0) {
+            continue;
+        }
+        if (cid == deviceId || (!name.empty() && name == deviceId)) {
+            return makeRemoteTarget(fmt::format("{}:{}", address, port), credential);
+        }
+        list += fmt::format(
+            "  {:<12} {:<10} {}:{} {}\n",
+            cid,
+            device.value("app", std::string{}),
+            address,
+            port,
+            name
+        );
+    }
+    if (list.empty()) {
+        error = fmt::format("局域网里还没看到设备 {} (对方要开着, 且在同一网段)", std::string{deviceId});
+    } else {
+        error = fmt::format("局域网里没有设备 {}，当前看到:\n{}", std::string{deviceId}, list);
+    }
+    return std::nullopt;
+}
+
 CliReply callCliCommand(
     const CliTarget&  target,
     std::string_view  cmd,

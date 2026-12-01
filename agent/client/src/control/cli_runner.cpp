@@ -86,7 +86,7 @@ void printUsage(std::ostream& os) {
     os << R"(Usage: agentxx cli <command> [options]
 
 本机命令 (不需要连进程)
-  list [--json]                    列出本机运行中的 runtime
+  list [--json] [--lan]            列出本机运行中的 runtime (--lan 连局域网设备一起列)
   doctor                           诊断注册目录、连接、版本
   version                          版本 (本进程 + 控制面协议版本)
   help                             用法
@@ -111,7 +111,8 @@ void printUsage(std::ostream& os) {
   ui switch-session <id>           让本机界面切到这个会话
   devices [--refresh]              局域网设备 (lan.devices)
   devices add <ip:port> / remove <ip:port>
-  token <list|issue <名> [--scope read|chat|full]|revoke <id>>
+  token <list|issue <名> [--scope read|chat|full]|fetch|revoke <id>>
+                                   本机令牌清单 / 签发 / 向目标要一枚 / 撤销
   call <命令> [--args JSON] [--session ID]
                                    通用转发: 任何命令名都能调
   open "<链接>" [--wait]          执行一条 agentxx:// 链接 (系统打开链接时调用)
@@ -119,7 +120,7 @@ void printUsage(std::ostream& os) {
                                    查看、注册或移除 agentxx:// 链接处理器
 
 选项
-  --target <值>       目标 runtime ID / 显示名 / ip:port
+  --target <值>       目标 runtime ID / 显示名 / 局域网设备 id / ip:port
   --password <凭据>   远程密码或令牌 (--token 为旧别名); 本机目标不需要
   --json              原样打印响应 JSON (脚本用)
   --timeout <秒>      单次请求超时, 默认 30
@@ -283,6 +284,11 @@ void printFailure(const CliReply& reply, bool json) {
 bool prepareTarget(const Invocation& inv, CliTarget& target, std::string& error) {
     std::vector<control::RuntimeIdentity> candidates;
     auto resolved = resolveCliTarget(inv.registryDir, inv.target, inv.password, error, candidates);
+    if (!resolved.has_value() && !inv.target.empty()
+        && inv.target.find(':') == std::string::npos && !inv.target.starts_with("ax-")) {
+        // 既不是本机 runtime ID 也不是 `ip:port`: 当成局域网设备 id, 用发现表换地址
+        resolved = resolveLanTarget(inv.registryDir, inv.target, inv.password, error);
+    }
     if (!resolved.has_value()) {
         return false;
     }
@@ -321,7 +327,21 @@ int commandList(const Invocation& inv) {
             item["isCurrentWorkDir"] = (!cwd.empty() && identity.workDir == cwd);
             out.push_back(std::move(item));
         }
-        std::cout << out.dump() << "\n";
+        if (!inv.flags.contains("--lan")) {
+            std::cout << out.dump() << "\n";
+            return static_cast<int>(CliExitCode::Ok);
+        }
+        // 两个部分一起输出: 一份 JSON 文档比两段拼接好处理
+        utilxx_base::Json combined = utilxx_base::Json::object();
+        combined["runtimes"]       = std::move(out);
+        std::string error;
+        auto        data = queryLanDevices(inv.registryDir, error);
+        if (data.has_value()) {
+            combined["lan"] = std::move(*data);
+        } else {
+            combined["lanError"] = error;
+        }
+        std::cout << combined.dump() << "\n";
         return static_cast<int>(CliExitCode::Ok);
     }
     std::cout << fmt::format(
@@ -350,6 +370,35 @@ int commandList(const Invocation& inv) {
     }
     if (!inv.quiet) {
         std::cerr << "[cli] 注册目录: " << control::runtimeDirPath(inv.registryDir) << "\n";
+    }
+    // `--lan`: 再列一遍局域网里看到的设备 (需要本机有一个 runtime 帮我们查)
+    if (inv.flags.contains("--lan")) {
+        std::string error;
+        auto        data = queryLanDevices(inv.registryDir, error);
+        if (!data.has_value()) {
+            std::cerr << "[cli] " << error << "\n";
+            return static_cast<int>(CliExitCode::NoTarget);
+        }
+        const auto devices = data->value("devices", utilxx_base::Json::array());
+        if (devices.empty()) {
+            if (!inv.quiet) {
+                std::cerr << "[cli] 局域网里还没看到设备"
+                          << (data->value("advertising", false) ? "" : " (本机未广播: 绑定了回环地址)")
+                          << "\n";
+            }
+            return static_cast<int>(CliExitCode::Ok);
+        }
+        std::cout << fmt::format("\n   {:<12} {:<10} {:<24} {}\n", "CID", "APP", "ADDRESS", "NAME");
+        for (const auto& device : devices) {
+            std::cout << fmt::format(
+                "   {:<12} {:<10} {}:{:<18} {}\n",
+                device.value("cid", std::string{}),
+                device.value("app", std::string{}),
+                device.value("address", std::string{}),
+                device.value("port", 0),
+                device.value("name", std::string{})
+            );
+        }
     }
     return static_cast<int>(CliExitCode::Ok);
 }
@@ -856,8 +905,42 @@ int commandToken(const Invocation& inv) {
             return static_cast<int>(CliExitCode::Usage);
         }
         args["id"] = inv.positionals[1];
+    } else if (action == "fetch") {
+        cmd = "";
     } else {
         cmd = "lan.token.list";
+    }
+    if (action == "fetch") {
+        // 向目标要一枚远程令牌 (`GET /auth/token`): 本机目标直接给; 远程目标
+        // 要对方界面同意, 没有确认卡片时对方回 askUnavailable
+        CliTarget   target;
+        std::string error;
+        if (!prepareTarget(inv, target, error)) {
+            std::cerr << "[cli] " << error << "\n";
+            return static_cast<int>(CliExitCode::NoTarget);
+        }
+        auto reply = callCliGet(target, control::kRouteAuthToken, inv.timeoutSeconds);
+        if (inv.json) {
+            std::cout << (reply.body.is_null() ? utilxx_base::Json::object() : reply.body).dump()
+                      << "\n";
+            return exitCodeForReply(reply);
+        }
+        if (!reply.ok()) {
+            printFailure(reply, false);
+            if (reply.errorCode() == "askUnavailable") {
+                std::cerr << "[cli] 对方没有界面可以确认: 在对方机器的终端里运行 "
+                             "`agentxx cli token issue --name 本机名`, 再用那枚令牌作 --password\n";
+            }
+            return exitCodeForReply(reply);
+        }
+        const auto data = reply.body.value("data", utilxx_base::Json::object());
+        std::cout << fmt::format(
+            "令牌    : {}\n用途    : {}\n",
+            data.value("token", std::string{}),
+            data.value("peer", std::string{})
+        );
+        std::cout << "用法    : agentxx cli --target <地址> ping --password <上面的令牌>\n";
+        return static_cast<int>(CliExitCode::Ok);
     }
     return runSimple(inv, cmd, std::move(args));
 }

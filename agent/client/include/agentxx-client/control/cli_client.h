@@ -80,6 +80,20 @@ std::optional<CliTarget> resolveCliTarget(
 /// 按 `ip:port` 构造目标 (远程设备; `credential` 必填)
 CliTarget makeRemoteTarget(std::string_view address, std::string_view credential);
 
+/// 用本机 runtime 的发现表把设备 id (`cid`) 或显示名解成 `ip:port`
+/// - 本机没有 runtime 时无法查设备, `error` 说明要先启动
+/// - 设备不在列表里时 `error` 列出当前看到的设备
+std::optional<CliTarget> resolveLanTarget(
+    std::string_view registryDir,
+    std::string_view deviceId,
+    std::string_view credential,
+    std::string&     error
+);
+
+/// 用一个本机 runtime 查一次局域网发现表 (`lan.devices`)
+/// - 返回的 data 含 `devices` / `advertising` / `browseAvailable`
+std::optional<utilxx_base::Json> queryLanDevices(std::string_view registryDir, std::string& error);
+
 /// 执行一条命令 (`POST /cli`)
 CliReply callCliCommand(
     const CliTarget&         target,

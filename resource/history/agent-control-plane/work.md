@@ -29,7 +29,9 @@
   - [x] `cli open` / `cli scheme`、`/cli {"uri":…}` 转命令、`input.send` 附件
   - [x] `control_uri` 80 项通过; `scheme install/status/uninstall` 在 Windows 注册表实测通过
   - [ ] 未做: 真实 runtime 上的端到端链接 (本机没有可用模型配置)
-- [ ] P4 局域网发现与跨设备
+- [x] P4 局域网发现与跨设备（命令行部分）
+  - [x] `cli list --lan`、`cli token fetch`、`--target <设备 id>` 经发现表换地址
+  - [ ] 未做: 第一次远程调用的确认卡片 (P2 同一项), 没有它时 `/auth/token` 对远程回 `askUnavailable`
 - [ ] P5 与 musicxx / lumenxx 互通
 - [ ] P6 插件接口
 
@@ -298,6 +300,34 @@
 | `agentxx cli open "https://x/send"` | 退出码 1, stderr 提示必须以 `agentxx://` 开头 |
 
 未做: 真实 runtime 上的端到端点链接 (本机没有可用模型的配置, 跑不起 `agentxx tui`)。
+
+## 第十五步：P4 跨设备命令行
+
+| 文件 | 改动 |
+|---|---|
+| `client/control/cli_client.*` | 新增 `queryLanDevices` (用一个本机 runtime 查 `lan.devices`) 与 `resolveLanTarget` (设备 id / 显示名 → `ip:port`) |
+| `client/control/cli_runner.cpp` | `cli list --lan` 列出局域网设备; `cli token fetch` 向目标要一枚远程令牌; `--target <设备 id>` 走发现表换地址; 用法提示同步 |
+
+说明:
+
+1. **发现表在 agent 端**, 所以命令行先找一个本机 runtime (优先工作目录匹配, 否则第一个)
+   代查一次。没有本机 runtime 时直接说明“先启动一个”。
+2. **远程鉴权仍靠令牌**。`/auth/token` 对非本机来源需要界面确认, 而确认卡片还没做,
+   所以对方回 `askUnavailable`; 命令行把可用的替代路径打在 stderr: 在对方终端里
+   `agentxx cli token issue --name 本机名`, 再用这枚令牌作 `--password`。
+
+结果 (Windows debug, 2026-12-02):
+
+| 项 | 结果 |
+|---|---|
+| `agent/script/windows_debug_build.bat` | 通过 (exit 0) |
+| `agentxx_test control_uri control_mcp wire_roundtrip` | passed=389 failed=0 |
+| `agentxx cli list --lan` (无 runtime) | 退出码 2 与注册目录提示 |
+| `agentxx cli token fetch` (无 runtime) | 退出码 2 与“先启动”提示 |
+| `agentxx cli ping --target abc123` (无 runtime) | 退出码 2, 提示无法查局域网设备 |
+
+未做: 两台机器的真实对接 (需要另一台跑着 agentxx 的机器); 确认卡片未做, 所以“第一次调用
+弹窗同意”这条路在当前代码里走不通, 只能手工签发令牌。
 
 ## 验证命令
 
