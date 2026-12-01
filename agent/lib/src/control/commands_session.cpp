@@ -4,6 +4,7 @@
 /// 业务判断: 参数封装、等结果、整理结构, 仅此而已。
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/wire_protocol.h"
+#include "agentxx/agent/media_attachment.h"
 #include "agentxx/control/control_plane.h"
 #include "agentxx/control/identity.h"
 #include "agentxx/util/exception.h"
@@ -288,7 +289,25 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdSessionStats(CommandCall& call)
 
 asio::awaitable<CommandOutcome> ControlPlane::cmdInputSend(CommandCall& call) {
     const auto text = argString(call.args, "text");
-    if (text.empty()) {
+
+    // 附件: 深链接 `agentxx://open/?path=…` 只带附件不带正文, 所以这里先收附件再判空
+    std::vector<agent::MediaAttachment> attachments;
+    if (auto it = call.args.is_object() ? call.args.find(std::string{"attachments"}) : call.args.end();
+        it != call.args.end() && it->is_array()) {
+        for (const auto& item : *it) {
+            if (item.is_string()) {
+                // 简写: 字符串当文件路径
+                agent::MediaAttachment attachment;
+                attachment.pathOrUrl = item.get<std::string>();
+                attachments.push_back(std::move(attachment));
+                continue;
+            }
+            if (item.is_object()) {
+                attachments.push_back(agent::MediaAttachment::fromJson(item));
+            }
+        }
+    }
+    if (text.empty() && attachments.empty()) {
         co_return CommandOutcome::failure(CommandError::InvalidArgs, "缺少要发送的内容", "text");
     }
     auto target = co_await resolveSession(call);
@@ -300,10 +319,11 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdInputSend(CommandCall& call) {
     const auto     turnStartMs = nowUnixMs();
     const uint64_t reqId       = target->io->nextRequestId();
     agent::WireUserInput input;
-    input.sessionId = target->sessionId;
-    input.text      = text;
-    input.model     = argString(call.args, "model");
-    input.delivery  = argString(call.args, "delivery");
+    input.sessionId   = target->sessionId;
+    input.text        = text;
+    input.model       = argString(call.args, "model");
+    input.delivery    = argString(call.args, "delivery");
+    input.attachments = std::move(attachments);
     input.requestId = reqId;
 
     auto reply = co_await target->io->request(agent::WireMessage{input}, reqId, 15000);

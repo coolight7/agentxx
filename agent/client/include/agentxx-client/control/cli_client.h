@@ -93,6 +93,16 @@ CliReply callCliCommand(
 /// GET 一个 JSON 端点 (`/cli/ping`、`/cli/list`)
 CliReply callCliGet(const CliTarget& target, std::string_view path, int timeoutSeconds);
 
+/// 转发一条深链接 (`POST /cli {"uri": …}`)
+/// - 链接原样给目标 runtime, 由它的命令表解析与鉴权; 接收进程只负责选目标
+/// - `wait` 为 false 时只取受理结果, 不陪一次长回答
+CliReply forwardDeepLink(
+    const CliTarget& target,
+    std::string_view uri,
+    bool             wait,
+    int              timeoutSeconds
+);
+
 /// 跟随事件流 (`GET /cli/stream`); `onEvent` 返回 false 时结束
 /// - `maxSeconds` <= 0 表示不限 (由 Ctrl-C 结束)
 bool streamEvents(

@@ -683,6 +683,7 @@ void ControlPlane::registerBuiltinCommands() {
                 {"sessionId", "string", false, "会话 id"},
                 {"model", "string", false, "本轮使用的模型"},
                 {"delivery", "string", false, "投递模式: next-turn / next-step / inject / collect"},
+                {"attachments", "array", false, "附件 (路径字符串, 或 {path, mime, name} 对象)"},
                 {"wait", "boolean", false, "是否等本轮结束 (默认 true)"}}),
         &ControlPlane::cmdInputSend, kAll);
     add("input.cancel", "取消当前轮次", CommandSafety::RemoteSafe,

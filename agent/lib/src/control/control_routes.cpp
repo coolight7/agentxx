@@ -6,6 +6,7 @@
 #include "agentxx/control/control_plane.h"
 
 #include "agentxx/agent/context.h"
+#include "agentxx/control/deeplink.h"
 #include "agentxx/control/discovery.h"
 #include "agentxx/control/net_peer.h"
 #include "agentxx/control/peer_store.h"
@@ -475,19 +476,38 @@ asio::awaitable<void> ControlPlane::handleFallback(
                 }
             }
         } else if (wrapper.find("uri") != wrapper.end() && wrapper["uri"].is_string()) {
-            cmdName = "uri.dispatch";
-        }
-
-        if (cmdName == "uri.dispatch") {
-            // 深链接解析在当前层完成后转发到目标 runtime; 这里按 sends 的最简形式处理
-            const auto uri = wrapper.value("uri", std::string{});
-            utilxx_base::Json body = utilxx_base::Json::object();
-            body["ok"]             = false;
-            body["error"]          = utilxx_base::Json::object();
-            body["error"]["code"]  = "unsupported";
-            body["error"]["message"] = "链接在接收进程侧解析: " + uri;
-            writeJsonResponse(resp, 200, body);
-            co_return;
+            // 链接原样转发到目标 runtime, 在这里解析成一次命令调用: 接收进程
+            // 不需要加载配置与命令表, 只负责选目标 (见 control-plane.md 深链接)
+            const auto  uri = wrapper.value("uri", std::string{});
+            std::string linkError;
+            auto        link = deeplink::parse(uri, linkError);
+            if (!link.has_value()) {
+                utilxx_base::Json body = utilxx_base::Json::object();
+                body["ok"]             = false;
+                body["error"]          = utilxx_base::Json::object();
+                body["error"]["code"]    = "invalid_args";
+                body["error"]["message"] = linkError;
+                writeJsonResponse(resp, 200, body);
+                co_return;
+            }
+            cmdName   = link->cmd;
+            call.args = link->args;
+            if (!link->sessionId.empty()) {
+                call.sessionId = link->sessionId;
+            }
+            // 链接触发的调用一律按深链接处理: 只放行 remote_safe 命令
+            call.deeplink = true;
+            call.source   = "deeplink";
+            // 链接默认不等结果 (系统打开链接时没有窗口); 接收进程可用 wrapper
+            // 的 wait 覆盖, 链接自己写 wait=true 也认
+            bool wait = link->wait;
+            if (auto it = wrapper.find("wait");
+                it != wrapper.end() && it->is_boolean()) {
+                wait = it->get<bool>();
+            }
+            if (cmdName == "input.send") {
+                call.args["wait"] = wait;
+            }
         }
         if (cmdName.empty()) {
             writeJsonResponse(resp, 400, utilxx_base::Json{{"error", "missing_cmd"}});

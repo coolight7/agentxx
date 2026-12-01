@@ -176,7 +176,7 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 
 子命令：`list`、`doctor`、`version`、`ping`、`info`、`commands`、`status`、`send`、`watch`、
 `cancel`、`sessions`、`context`、`models`、`tools`、`queue`、`interrupt`、`ui`、`devices`、
-`token`、`call`、`help`。
+`token`、`call`、`open`、`scheme`、`help`。
 
 目标解析顺序：
 
@@ -198,6 +198,41 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 （`--target` / `--password` / `--registry` / `--timeout`）。
 
 它不加载配置，也不需要模型：只是一个协议转换层。
+
+### 6.3 深链接 (`agentxx://`)
+
+系统打开链接时会新起一个进程，参数里带链接；这个进程叫**接收进程**，只做三件事：解析链接、
+选目标、转发一次。它不加载配置、不建模型、不起监听，命令由目标 runtime 的控制面执行
+（分支在 `control_routes.cpp`，解析在 `agentxx/control/deeplink.h`）。
+
+| 链接 | 等价命令 |
+|---|---|
+| `agentxx://send/?text=…&session=…&model=…` | `input.send` |
+| `agentxx://call/?cmd=…&args=<JSON>` | 任意 `remote_safe` 命令 |
+| `agentxx://open/?path=<文件>` | `input.send`，文件作为附件 |
+| `agentxx://session/?id=…` | `session.select` |
+| `agentxx://devices/` | `lan.devices` |
+| `agentxx://target/ax-7f3c9a12/send/?text=…` | 带目标的简写 |
+
+解析规则：`scheme` 与 `host` 按小写比较；参数值做百分号解码（`+` 不当空格）；整条链接上限
+8 KB；不认识的 host 报错并列出支持的几种。
+
+选目标（按顺序，命中就停）：
+
+1. 链接带 `target=` 或用 `--target` 指定 → 只认它，找不到就报错，不改选别的；
+2. 本机 `hasUi` 且 `uiActiveMs` 在 5 分钟内的 runtime → 取最近收到输入的那个
+   （`uiActiveMs` 由界面端点收到输入时刷新，控制面端点不算）；
+3. 本机只有一个 runtime → 用它（可能是没有界面的 server）；
+4. 其余情况列出候选并退出码 2，不猜两次。
+
+安全约束：链接只承载 `remote_safe` 命令，`local` 与 `remote_confirm` 一律 `permission_denied`
+（网页也能触发自定义链接，不能让一条链接改本机配置）。链接默认不等执行结果，`--wait` 才等。
+
+系统注册：`tui` / `stdio` / `server` 启动时自动注册（幂等，已指向同一个可执行文件就跳过），
+`agentxx cli scheme status|install|uninstall` 用来查看、修复、移除。Windows 写
+`HKCU\Software\Classes\agentxx`（只占当前用户）；Linux 写
+`~/.local/share/applications/agentxx-handler.desktop` 并让 `xdg-mime` 记住；macOS 的终端
+程序没有 `.app` 包，系统不会把链接投给它，所以只报告不支持。
 
 ## 7. 命令怎么落到会话
 
@@ -280,6 +315,6 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 
 - `remote_confirm` 从非本机来源调用一律拒绝：界面上的确认卡片还没做；
 - MCP 只有 POST `/mcp`，没有 SSE 通知通道；
-- `agentxx://` 深链接、跨设备命令行（`--target <远程 runtime>`）、与 musicxx / lumenxx 的
-  `/control` 互通尚未实现；
+- 深链接只认 `remote_safe` 命令，且要求本机已有 runtime（不会为了链接自己启动一个）；
+- 跨设备命令行（`--target <远程 runtime>`）、与 musicxx / lumenxx 的 `/control` 互通尚未实现；
 - 插件命令的注册入口（接口表 `agentxx.agent.control`）尚未实现。

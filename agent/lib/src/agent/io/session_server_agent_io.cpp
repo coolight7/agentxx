@@ -7,6 +7,7 @@
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/context_stats_wire.h"
 #include "agentxx/agent/session_store.h"
+#include "agentxx/control/identity.h"
 #include "agentxx/event/event_stream.h"
 #include "agentxx/event/events.h"
 #include "agentxx/middlewares/permission.h"
@@ -745,6 +746,15 @@ void SessionServerAgentIO::handleUserInput(
     const std::shared_ptr<AgentIOTransportBase>& sender
 ) {
     const std::string_view delivery = InputDelivery::normalize(input.delivery);
+
+    // 界面送来输入 = 这个进程有人在用: 刷新 uiActiveMs, 深链接据此挑“最近活跃的终端”。
+    // 控制面端点不算进来: 脚本发的命令不代表有人坐在界面前。
+    if (!isControlClient(sender)) {
+        if (auto agent = agent_.lock();
+            agent && agent->agentContext && agent->agentContext->runtimeRegistry) {
+            agent->agentContext->runtimeRegistry->touchUiActive();
+        }
+    }
 
     // 会话范围校验: 不匹配时除了既有 WireError, 再回一条结构化拒绝 (客户端据此展示)
     if (!acceptSessionScope(input.sessionId, sender, "user_input")) {

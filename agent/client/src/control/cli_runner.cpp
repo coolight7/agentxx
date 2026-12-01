@@ -2,8 +2,10 @@
 
 #include "agentxx-client/control/cli_client.h"
 #include "agentxx/control/constants.h"
+#include "agentxx/control/deeplink.h"
 #include "agentxx/control/identity.h"
 #include "agentxx/control/json_util.h"
+#include "agentxx/control/uri_scheme.h"
 #include "agentxx/version.h"
 #include "fmt/format.h"
 #include <algorithm>
@@ -67,7 +69,7 @@ const std::set<std::string>& valueOptions() {
         "--model",   "--types",    "--for",     "--count",   "--limit",    "--args",
         "--attach",  "--id",       "--name",    "--scope",   "--cmd",      "--text",
         "--level",   "--keyword",  "--address", "--title",   "--path",     "--host",
-        "--port",
+        "--port",    "--uri",
     };
     return names;
 }
@@ -112,6 +114,9 @@ void printUsage(std::ostream& os) {
   token <list|issue <名> [--scope read|chat|full]|revoke <id>>
   call <命令> [--args JSON] [--session ID]
                                    通用转发: 任何命令名都能调
+  open "<链接>" [--wait]          执行一条 agentxx:// 链接 (系统打开链接时调用)
+  scheme [status|install|uninstall]
+                                   查看、注册或移除 agentxx:// 链接处理器
 
 选项
   --target <值>       目标 runtime ID / 显示名 / ip:port
@@ -920,6 +925,146 @@ int commandCall(const Invocation& inv) {
     return runSimple(inv, inv.positionals[0], std::move(args));
 }
 
+/// `cli open "<url>"`: 系统打开链接时启动的接收进程
+/// - 只解析、选目标、转发一次: 不加载配置、不建模型、不起监听
+/// - 链接默认不等执行结果 (系统打开时没有窗口); `--wait` 时才等
+int commandOpen(const Invocation& inv) {
+    std::string uri = inv.positionals.empty() ? std::string{} : inv.positionals.front();
+    if (uri.empty()) {
+        uri = inv.option("uri");
+    }
+    if (uri.empty()) {
+        std::cerr << "[cli] 用法: agentxx cli open \"agentxx://send/?text=hi\"\n";
+        return static_cast<int>(CliExitCode::Usage);
+    }
+
+    std::string error;
+    auto        link = control::deeplink::parse(uri, error);
+    if (!link.has_value()) {
+        std::cerr << "[cli] " << error << "\n";
+        return static_cast<int>(CliExitCode::Usage);
+    }
+
+    // 命令行 --target 优先于链接里自带的 target
+    const std::string wanted = inv.target.empty() ? link->target : inv.target;
+    std::vector<control::RuntimeIdentity> candidates;
+    for (const auto& [path, identity] : loadRuntimes(inv.registryDir)) {
+        (void)path;
+        candidates.push_back(identity);
+    }
+    auto choice = control::deeplink::chooseTarget(
+        std::move(candidates),
+        wanted,
+        control::nowUnixMs()
+    );
+    if (!choice.runtime.has_value()) {
+        std::cerr << "[cli] " << choice.error << "\n";
+        return static_cast<int>(CliExitCode::NoTarget);
+    }
+
+    // 目标在本机: 凭据用注册文件里的本机令牌, 链接不需要带密码
+    std::string                           resolveError;
+    std::vector<control::RuntimeIdentity> ignored;
+    auto                                  target = resolveCliTarget(
+        inv.registryDir,
+        choice.runtime->runtimeId,
+        inv.password,
+        resolveError,
+        ignored
+    );
+    if (!target.has_value()) {
+        std::cerr << "[cli] " << resolveError << "\n";
+        return static_cast<int>(CliExitCode::NoTarget);
+    }
+
+    bool wait = link->wait;
+    if (inv.has("--wait")) {
+        wait = true;
+    }
+    if (inv.flags.contains("--no-wait")) {
+        wait = false;
+    }
+    const int timeout = inv.timeoutExplicit ? inv.timeoutSeconds : (wait ? 0 : 10);
+
+    auto reply = forwardDeepLink(*target, uri, wait, timeout);
+    if (inv.json) {
+        std::cout << (reply.body.is_null() ? utilxx_base::Json::object() : reply.body).dump()
+                  << "\n";
+        return reply.ok() ? 0 : exitCodeForReply(reply);
+    }
+    if (!reply.ok()) {
+        printFailure(reply, false);
+        return exitCodeForReply(reply);
+    }
+    const auto data = reply.body.value("data", utilxx_base::Json::object());
+    if (!wait) {
+        std::cout << fmt::format("已交给 {}: {}", choice.runtime->runtimeId, link->cmd);
+        if (data.is_object()) {
+            if (auto session = data.value("session", std::string{}); !session.empty()) {
+                std::cout << fmt::format(
+                    " (会话 {}, 受理 {})",
+                    session,
+                    data.value("ack", std::string{})
+                );
+            }
+        }
+        std::cout << "\n";
+        return static_cast<int>(CliExitCode::Ok);
+    }
+    if (auto message = data.value("message", std::string{}); !message.empty()) {
+        std::cout << message << "\n";
+    } else {
+        std::cout << fmt::format("{} 已执行\n", link->cmd);
+    }
+    return static_cast<int>(CliExitCode::Ok);
+}
+
+/// `cli scheme status|install|uninstall`: 查看、修复、移除系统链接处理器
+int commandScheme(const Invocation& inv) {
+    const auto action = inv.positionals.empty() ? std::string{"status"} : inv.positionals[0];
+    if (action == "status") {
+        const auto status = control::schemeStatus();
+        if (inv.json) {
+            utilxx_base::Json out    = utilxx_base::Json::object();
+            out["supported"]         = status.supported;
+            out["installed"]         = status.installed;
+            out["registeredCommand"] = status.registeredCommand;
+            out["expectedCommand"]   = status.expectedCommand;
+            out["detail"]            = status.detail;
+            std::cout << out.dump() << "\n";
+            return static_cast<int>(CliExitCode::Ok);
+        }
+        std::cout << "平台支持      : " << (status.supported ? "是" : "否") << "\n";
+        std::cout << "已注册        : " << (status.installed ? "是" : "否") << "\n";
+        std::cout << "期望命令行    : " << status.expectedCommand << "\n";
+        if (!status.registeredCommand.empty()) {
+            std::cout << "当前注册      : " << status.registeredCommand << "\n";
+        }
+        std::cout << "说明          : " << status.detail << "\n";
+        return static_cast<int>(CliExitCode::Ok);
+    }
+    if (action == "install") {
+        std::string error;
+        if (!control::installScheme(error)) {
+            std::cerr << "[cli] 注册失败: " << error << "\n";
+            return static_cast<int>(CliExitCode::Unsupported);
+        }
+        std::cout << "已注册 agentxx:// 链接处理器\n";
+        return static_cast<int>(CliExitCode::Ok);
+    }
+    if (action == "uninstall") {
+        std::string error;
+        if (!control::uninstallScheme(error)) {
+            std::cerr << "[cli] 取消注册失败: " << error << "\n";
+            return static_cast<int>(CliExitCode::Unsupported);
+        }
+        std::cout << "已取消 agentxx:// 链接处理器注册\n";
+        return static_cast<int>(CliExitCode::Ok);
+    }
+    std::cerr << "[cli] 用法: agentxx cli scheme status|install|uninstall\n";
+    return static_cast<int>(CliExitCode::Usage);
+}
+
 } // namespace
 
 int runControlCli(int argc, char** argv) {
@@ -1007,6 +1152,12 @@ int runControlCli(int argc, char** argv) {
     }
     if (inv.command == "call") {
         return commandCall(inv);
+    }
+    if (inv.command == "open") {
+        return commandOpen(inv);
+    }
+    if (inv.command == "scheme") {
+        return commandScheme(inv);
     }
 
     std::cerr << fmt::format("[cli] 不认识的子命令: `{}`\n", inv.command);

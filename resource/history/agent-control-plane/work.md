@@ -24,7 +24,11 @@
   - [x] `model.add` / `model.remove` 已接真实实现（复用界面添加/删除模型那条 wire 消息）
   - [ ] `tool.call` / `app.plugins` / `input.queue.list` 仍回 `unsupported`
   - [ ] 界面上的确认卡片 (TUI) 未做
-- [ ] P3 深链接
+- [x] P3 深链接
+  - [x] 链接解析与选目标 (`deeplink.h`)、系统注册 (`uri_scheme.h`)
+  - [x] `cli open` / `cli scheme`、`/cli {"uri":…}` 转命令、`input.send` 附件
+  - [x] `control_uri` 80 项通过; `scheme install/status/uninstall` 在 Windows 注册表实测通过
+  - [ ] 未做: 真实 runtime 上的端到端链接 (本机没有可用模型配置)
 - [ ] P4 局域网发现与跨设备
 - [ ] P5 与 musicxx / lumenxx 互通
 - [ ] P6 插件接口
@@ -253,12 +257,56 @@
 | `agentxx_test control_identity control_mcp config_keys wire_roundtrip` | passed=597 failed=0 |
 | `agentxx_test ffi_c_api remote_agent` | passed=1099 failed=0 |
 
+## 第十四步：P3 深链接
+
+| 文件 | 改动 |
+|---|---|
+| `control/deeplink.h` + `.cpp` | 链接解析 (五种 host 与 `target/…` 简写)、百分号解码、目标选择四条规则 |
+| `control/uri_scheme.h` + `.cpp` | 注册状态、安装、卸载: Windows 写 HKCU 并广播 `WM_SETTINGCHANGE`, Linux 写 desktop 文件与 `xdg-mime`, macOS / Android 报不支持 |
+| `control/control_routes.cpp` | `/cli` 的 `{"uri": …}` 分支由占位改为真正的解析与命令转换, 标记 `call.deeplink`, `wait` 默认 false |
+| `control/commands_session.cpp` | `input.send` 支持 `attachments` (路径字符串或对象), 只有附件没有正文也能发 (`agentxx://open/`) |
+| `agent/io/session_server_agent_io.cpp` | 界面端点收到输入时刷新 `uiActiveMs` (控制面端点不算) |
+| `client/control/cli_client.*` | 新增 `forwardDeepLink` (`POST /cli {"uri":…}`, 带 `X-Agentxx-Client: deeplink`) |
+| `client/control/cli_runner.cpp` | 新增 `open`、`scheme` 子命令与用法提示 |
+| `client/main.cpp` | `tui` / `stdio` / `server` 建身份时顺手注册链接处理器 (幂等, 失败只记日志) |
+| `lib/CMakeLists.txt` | Windows 链接 `advapi32` (注册表接口) |
+| `test/core/test_control_uri.cpp` | 80 项: 链接形式、百分号解码、报错分支、四条选目标规则 |
+| `docs/zh-cn/design/control-plane.md` | 新增 6.3 深链接一节, 更新“当前限制” |
+
+三处需要说明的决定:
+
+1. **接收进程不加载配置、不查命令表**。它只解析、选目标、转发一次; 命令的安全级别由
+   目标 runtime 判定 (`remote_safe` 之外一律 `permission_denied`)。这样“控制全部由 agent
+   端执行”不被链接破例, 接收进程也不需要模型。
+2. **链接默认不等结果** (`wait=false`)。系统打开链接时启动的进程没有窗口, 不该为一次长
+   回答挂几分钟; 要等结果用 `cli open --wait`。
+3. **`uiActiveMs` 的刷新点放在会话端点收到 `WireUserInput` 时**, 不是 TUI 键盘处理处:
+   `stdio` 形态同样有输入, 而控制面端点又必须排除, 在端点侧用一个 `isControlClient`
+   判断就够了。
+
+结果 (Windows debug, 2026-12-02):
+
+| 项 | 结果 |
+|---|---|
+| `agent/script/windows_debug_build.bat` | 通过 (exit 0) |
+| `agentxx_test control_uri` | passed=80 failed=0 |
+| `agentxx_test control_identity control_mcp config_keys` | passed=311 failed=0 |
+| `agentxx_test remote_agent ffi_c_api` 与九个回退模块 | passed=3363 failed=0 |
+| `agentxx cli scheme status` | 平台支持=是、已注册=否 |
+| `agentxx cli scheme install` → `status` → `uninstall` | 注册表四项写入后 status 变“已注册”; `uninstall` 后项消失 |
+| `agentxx cli open "agentxx://send/?text=hi"` (无 runtime) | 退出码 2, stderr 提示先启动 runtime |
+| `agentxx cli open "https://x/send"` | 退出码 1, stderr 提示必须以 `agentxx://` 开头 |
+
+未做: 真实 runtime 上的端到端点链接 (本机没有可用模型的配置, 跑不起 `agentxx tui`)。
+
 ## 验证命令
 
 ```bash
+# 构建
+agent/script/windows_debug_build.bat
 
 # 测试
-agent/build/windows-debug/exec/agentxx_test --log-level warn control_identity config_keys
+agent/build/windows-debug/exec/agentxx_test --log-level warn control_identity control_uri config_keys
 
 # 手工: 同机多开
 agentxx tui                     # 窗口 1

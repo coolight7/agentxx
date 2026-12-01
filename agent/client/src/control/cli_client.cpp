@@ -250,6 +250,24 @@ CliReply callCliGet(const CliTarget& target, std::string_view path, int timeoutS
     );
 }
 
+CliReply forwardDeepLink(
+    const CliTarget& target,
+    std::string_view uri,
+    bool             wait,
+    int              timeoutSeconds
+) {
+    utilxx_base::Json body = utilxx_base::Json::object();
+    body["uri"]            = std::string{uri};
+    body["wait"]           = wait;
+    return doRequest(
+        "POST",
+        target.baseUrl + std::string{control::kRouteCli},
+        body.dump(),
+        buildHeaders(target.credential, "deeplink"),
+        timeoutSeconds
+    );
+}
+
 bool streamEvents(
     const CliTarget&                                                          target,
     std::string_view                                                          sessionId,
