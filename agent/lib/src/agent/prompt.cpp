@@ -134,7 +134,7 @@ When in doubt, check if a skill exists for the task.
 
 /// 提示词注册表构造
 /// - `systemPrompt` 只放人设: 身份 + 代码任务的工作方式 + 回答风格
-/// - 主程序契约与通用准则作为内置附加段登记 (见 [setAppendSection]),
+/// - 主程序约定与通用准则作为内置附加段登记 (见 [setAppendSection]),
 ///   自定义人设时不必再补一遍
 AgentPrompt::AgentPrompt() :
     systemPrompt(R"_(
@@ -148,7 +148,7 @@ Your (LLM/Agent) name is Agentxx.
 - For large operations or changes, make a plan first and update it after each completed step. After tests pass, review the modified code for issues, then give the final overall summary
 - **Writing code comments**:
     - When writing code, clear comments should be added in places that need attention and for design descriptions. Do not arbitrarily remove comments from the original code.
-    - Write comments, names and labels in plain words and short sentences that any developer can follow. Do not use jargon, newly invented terms, or metaphors and analogies. For example, do not use terms such as `在途, 收口, 铁律, 水位, 触达, 沉淀, 冒烟, 透传, 底座, 兜住, 回填, 中枢, 赋能, 抓手, 组合拳, 弹药, 倒逼, 脱节, 旗标, 旁路, 闭环, 感知度, 方法论, 点线面, 体验度量, 信息屏障, 鲁棒性`. Say what the code actually does in ordinary words instead of borrowing such terms.
+    - Write comments, names and labels in plain words and short sentences that any developer can follow. Do not use jargon, newly invented terms, or metaphors and analogies. For example, do not use terms such as `在途, 收口, 铁律, 水位, 触达, 沉淀, 冒烟, 透传, 底座, 兜住, 回填, 中枢, 落盘, 落库, 骨架, 拉起, 收束, 装配, 拼装, 闸门, 重活, 槽位, 摘除, 回执, 契约, 赋能, 抓手, 组合拳, 弹药, 倒逼, 脱节, 旗标, 旁路, 闭环, 感知度, 方法论, 点线面, 体验度量, 信息屏障, 鲁棒性`. Say what the code actually does in ordinary words instead of borrowing such terms.
     - When a comment is written or translated into the language the reader expects, read the surrounding code first and use the wording that this language normally uses. Do not translate word by word: a literal translation reads like machine output and hides the real meaning.
     - Code comments should not add task-planning section labels such as `A1, C2, B1, M1-1`, or priority markers such as `P0, P1`.
     - When documenting functions, use clear labels and depict.
@@ -161,7 +161,7 @@ Your (LLM/Agent) name is Agentxx.
 - When modifying code, show only the relevant changed sections unless full context is needed
 )_"),
     appendSystemPrompts{
-        // 出厂房段 (键名 `core-` 前缀): 主程序契约与通用作业准则
+        // 出厂房段 (键名 `core-` 前缀): 主程序约定与通用作业准则
         // - 不用 setAppendSection 定顺序: 与插件段同 order, 按键名字典序排列
         // - 自定义 systemPrompt (人设) 时照样拼进 system 消息, 不必再补一遍
         {std::string{kSectionCoreRuntime}, std::string{kCoreRuntimePrompt}},

@@ -44,12 +44,24 @@ struct IncludeRef {
 using Violations = std::vector<std::string>;
 
 /// 目录遍历时跳过的目录名
-/// - build: 构建产物 (大量第三方源码副本)
+/// - build: 只跳过构建产物目录 (仓库根与 `agent/` 下的 build);
+///   `docs/zh-cn/build` 一类放的是构建文档, 照常检查
 /// - .git / .vscode: 版本库与编辑器配置
 /// - third_party: 第三方依赖源码 (不属于本项目的边界约定对象)
-bool isSkippedDir(std::string_view name) {
-    return name == "build" || name == ".git" || name == ".vscode" || name == "third_party"
-           || (!name.empty() && name.front() == '.');
+bool isSkippedDir(const fs::path& p) {
+    const auto name = p.filename().string();
+    if (name == ".git" || name == ".vscode" || name == "third_party") {
+        return true;
+    }
+    if (!name.empty() && name.front() == '.') {
+        return true;
+    }
+    if (name != "build") {
+        return false;
+    }
+    // build: 只有构建产物目录才跳过, 文档目录下的 build 不跳过
+    const auto parent = p.parent_path().filename().string();
+    return parent.empty() || parent == "agent";
 }
 
 /// 是否是需要检查的源文件后缀
@@ -69,9 +81,8 @@ void collectSources(const fs::path& dir, std::vector<fs::path>& out) {
         if (ec) {
             return;
         }
-        const auto name = entry.path().filename().string();
         if (entry.is_directory(ec)) {
-            if (!isSkippedDir(name)) {
+            if (!isSkippedDir(entry.path())) {
                 collectSources(entry.path(), out);
             }
         } else if (entry.is_regular_file(ec) && isSourceFile(entry.path())) {
@@ -296,7 +307,7 @@ void checkPluginRawExport(const fs::path& root, Violations& v, size_t& scanned) 
 
 /// 规则 6: 渲染层依赖边界 —— 组件渲染层只依赖"描述 + 渲染上下文"
 /// - 渲染层 ([UiRenderCtx] / [renderItems] / 命中) 不得直接依赖连接、会话、
-///   端点或插件管理器实现: 数据来源与连接状态由调用方组装后传入
+///   端点或插件管理器实现: 数据来源与连接状态由调用方准备后传入
 /// - 只检查**直接** `#include` (间接引用由各自模块的规则约束: 插件管理器类型
 ///   经共享的 UI 注册表快照头引入, 属于允许的只读快照依赖)
 /// - 文件缺失即失败: 改名/搬移后必须同步更新本规则, 不允许静默跳过
@@ -949,6 +960,11 @@ void checkInterfaceTableLayout(const fs::path& root, Violations& v) {
 ///   '传递到' / '保留' / '快速验证' / '原样传递' / '基础·入口' / '捕获·拦截·保证' /
 ///   '写回·补齐' / '事件中心' / '连接起来·推进'; 完整的对照表见
 ///   [写作规范](../docs/zh-cn/design/writing-style.md);
+/// - 工程口语与直译动词: `落盘` / `落库` / `骨架` / `拉起` / `收束` / `装配` /
+///   `拼装` / `闸门` / `重活` / `开箱即用` / `槽位` / `摘除` / `回执` / `契约`:
+///   按句意写'写入磁盘' / '写入数据库' / '结构·框架' / '启动' / '结束·收尾' /
+///   '创建·初始化' / '拼接·生成' / '检查' / '耗时操作' / '直接可用' /
+///   '插槽·位置' / '移除' / '应答' / '约定';
 /// - `内核`: 只允许操作系统内核含义 (后面紧跟技术名词: `内核级` / `内核态` /
 ///   `内核时间` / `内核对象` / `内核接口` / `内核线程` / `内核模块` / `内核栈` /
 ///   `内核日志` / `内核版本` 等; 指插件框架时写'插件框架');
@@ -1004,6 +1020,20 @@ void checkTerminology(const fs::path& root, Violations& v) {
         {"回填",    "用'写回/补齐'"                                        }, // term-table
         {"中枢",    "用'中心' (事件中心)"                                  }, // term-table
         {"串起来", "用'连接起来/推进'"                                    }, // term-table
+        {"落盘",    "用'写入磁盘/保存到磁盘'"                              }, // term-table
+        {"落库",    "用'写入数据库'"                                        }, // term-table
+        {"骨架",    "按句意写'结构/框架/模板'"                              }, // term-table
+        {"拉起",    "用'启动' (从队列取出执行写'取出执行')"        }, // term-table
+        {"收束",    "用'结束/收尾'"                                        }, // term-table
+        {"装配",    "用'创建/初始化'"                                      }, // term-table
+        {"拼装",    "用'拼接/生成'"                                        }, // term-table
+        {"闸门",    "用'检查/拦截'"                                        }, // term-table
+        {"重活",    "用'耗时操作'"                                        }, // term-table
+        {"开箱即用", "用'直接可用'"                                        }, // term-table
+        {"槽位",    "界面 slot 写'插槽', 数组下标写'位置'"      }, // term-table
+        {"摘除",    "用'移除'"                                              }, // term-table
+        {"回执",    "用'应答'"                                              }, // term-table
+        {"契约",    "用'约定'"                                              }, // term-table
     };
 
     const auto            repoRoot = root.parent_path();
@@ -1034,8 +1064,7 @@ void checkTerminology(const fs::path& root, Violations& v) {
             }
             const auto& p = it->path();
             if (it->is_directory(ec)) {
-                const auto name = p.filename().string();
-                if (isSkippedDir(name)) {
+                if (isSkippedDir(p)) {
                     it.disable_recursion_pending();
                 }
                 continue;
@@ -1247,7 +1276,7 @@ void checkDocumentedPaths(const fs::path& root, Violations& v) {
 ///
 /// 背景: 历史分页窗口与消息队列镜像被抽成独立模型 (client/.../tui/model/),
 /// 目的之一是**脱离终端可单测**。若模型里混进 FTXUI / 端点 / 传输 / 插件管理器
-/// 头, 单测就得拉起终端与连接, 抽取的意义随之消失。这里按目录检查:
+/// 头, 单测就得启动终端与连接, 抽取的意义随之消失。这里按目录检查:
 ///   - `client/include/.../tui/model/*.h` 与 `client/src/io/tui/model/*.cpp`
 ///     不得包含 ftxui/*、agentxx-client/io/tui/agent_tui.h、components/、
 ///     agentxx/agent/io/(端点与 wire 之外的实现)、插件管理器实现等;
@@ -1432,7 +1461,7 @@ void checkInterfaceTableCount(const fs::path& root, Violations& v) {
 
 /// 规则 16: 插件表调用形态
 ///
-/// 主程序接口表成员全是异步契约, 插件侧只有两种消费形态:
+/// 主程序接口表成员全是异步约定, 插件侧只有两种消费形态:
 /// - **asio 异步操作**: `xxxAsync(...)` 返回 asio 异步操作, 在 `asio::awaitable` 里
 ///   `co_await` (工具体 / 挂载事务 / 插件自有 io 线程都用它);
 /// - **回调形态**: `tableOpCallback(ctx, start, done)` (必须在同步函数里发起时用)。
