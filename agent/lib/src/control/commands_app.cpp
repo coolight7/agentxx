@@ -12,6 +12,7 @@
 #include "agentxx/control/net_peer.h"
 #include "agentxx/control/peer_store.h"
 #include "agentxx/event/hub.h"
+#include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/util/diagnostics.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/version.h"
@@ -159,11 +160,16 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdAppLog(CommandCall& call) {
 
 asio::awaitable<CommandOutcome> ControlPlane::cmdAppPlugins(CommandCall& call) {
     (void)call;
-    // 插件清单的读取接口还没有对外统一, 先明确回"不支持"而不是回空表
-    co_return CommandOutcome::failure(
-        CommandError::Unsupported,
-        "插件清单读取尚未接入 (见 resource/history/agent-control-plane/work.md)"
-    );
+    auto ctx = agentContext();
+    if (!ctx || !ctx->pluginManager) {
+        co_return CommandOutcome::failure(CommandError::Unsupported, "本进程没有插件管理器");
+    }
+    // 插件清单直接取管理器现成的那份 JSON: 字段与界面上的插件页一致, 不在这里另拼一套
+    auto plugins = parseJsonSafe(ctx->pluginManager->listPluginsJson());
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["count"]   = plugins.is_array() ? static_cast<int>(plugins.size()) : 0;
+    data["plugins"] = plugins.is_array() ? std::move(plugins) : utilxx_base::Json::array();
+    co_return CommandOutcome::success(std::move(data));
 }
 
 // ---------------------------------------------------------------------------

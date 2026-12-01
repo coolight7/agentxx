@@ -22,7 +22,8 @@
   - [ ] FFI 导出函数 `agentxx_ffi_cli_exec` 未做: 仓库约定"新增能力只加 op 名, 不再加符号"
     (见 `agent/lib/ffi_symbols.map` 文件头), 加符号要同步改 map / 版本号 / dart 绑定, 留给用户确认
   - [x] `model.add` / `model.remove` 已接真实实现（复用界面添加/删除模型那条 wire 消息）
-  - [ ] `tool.call` / `app.plugins` / `input.queue.list` 仍回 `unsupported`
+  - [x] `app.plugins` 已接插件管理器现成的清单 JSON
+  - [ ] `tool.call` / `input.queue.list` 仍回 `unsupported`
   - [ ] 界面上的确认卡片 (TUI) 未做
 - [x] P3 深链接
   - [x] 链接解析与选目标 (`deeplink.h`)、系统注册 (`uri_scheme.h`)
@@ -329,6 +330,18 @@
 未做: 两台机器的真实对接 (需要另一台跑着 agentxx 的机器); 确认卡片未做, 所以“第一次调用
 弹窗同意”这条路在当前代码里走不通, 只能手工签发令牌。
 
+## 第十六步：app.plugins 接入插件清单
+
+| 文件 | 改动 |
+|---|---|
+| `control/commands_app.cpp` | `cmdAppPlugins` 从回 `unsupported` 改为取 `PluginManager::listPluginsJson()` (与界面插件页同一份字段), 返回 `{count, plugins}` |
+
+说明: 命令条数暂时不会出现插件贡献— 插件命令接口表 (`agentxx.agent.control`) 还没实现,
+所以这里只报“加载了哪些插件、各自贡献了多少工具与能力”。
+
+结果: `agent/script/windows_debug_build.bat` 通过; `control_uri control_mcp control_identity
+config_keys` 共 391 项通过。
+
 ## 验证命令
 
 ```bash
@@ -351,8 +364,8 @@ agentxx cli watch --for 60      # 跟随事件流
 
 未完成（计划内、按阶段靠后）：
 
-- P2：未做 `agentxx_ffi_cli_exec` 导出符号与界面上的确认卡片; `tool.call` / `app.plugins` /
-  `input.queue.list` 目前明确回 `unsupported`（不是静默失败）
+- P2：未做 `agentxx_ffi_cli_exec` 导出符号与界面上的确认卡片; `tool.call` / `input.queue.list`
+  目前明确回 `unsupported`（不是静默失败）
 - P3：深链接（`agentxx://` 解析、`cli open`、`cli scheme`、系统注册）
 - P4：跨设备命令行（`--target` 远程设备、`cli devices` 的局域网段已在命令表里，命令行的跨设备浏览未接）
 - P5：与 musicxx / lumenxx 的 `/control` 兼容层与 `cli token fetch`
