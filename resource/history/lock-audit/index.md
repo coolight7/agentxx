@@ -36,8 +36,9 @@ stdin 读线程、插件自有线程（chatbot/JS/codegraph/audio/screen/tsm）�
 - **可删（2）**：`net_hub.cpp:282`、`a2a_server.cpp:808` 的 `static` RNG → `thread_local`。
 - **疑似可删（5，需先加断言确认）**：`CheckpointStore`、`JsonlIoTransport::writeMu_`、
   `PluginGraphNode` 类型登记、`PluginManager::busBridgeMutex_`、`client_plugin_kit` 内容快照锁。
-- **可换（8）**：`productName()`（每请求持锁拷贝）、`system.cpp` 探测缓存（持锁做 `popen`）、
-  `env.h`、日志 sink 注册表、限流/防抖、默认请求头、`observability` 错误串。
+- **可换（6）**：`system.cpp` 探测缓存（持锁做 `popen`）、`env.h`、日志 sink 注册表、
+  限流/防抖、默认请求头… 其中 `version.cpp` 的产品名锁与 `http_client` 的默认头锁
+  已在产品名改编译期宏时**删除**（见 work.md）。
 - **必留（~115）**：只有两类理由 —— 跨线程注册表（创建/查询/删除分处不同线程）、
   异步操作契约的提交点（"恰好一条结果"的判定需要临界区）。
 - **风险（非"锁太多"，而是"锁里等太久"）**：

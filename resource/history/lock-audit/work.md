@@ -63,6 +63,19 @@ Linux/Windows 分支各一份的实现分别计数（因此 `system.cpp` 出现 
    插件执行线程上执行（`plugin_manager_vtable.cpp:3634` 调 `viewMessageExists`），
    与会话 io 线程并发，共用同一个 sqlite 连接。这是"必须留"里最容易被误判的一条。
 
+## 后续变更（审计之后动的锁）
+
+2026-12 的"产品名改编译期宏"改动顺带删了审计里列为"可换"的两把锁:
+
+1. `cxx_utilxx_base/src/version.cpp` 的产品名读写锁 —— 产品名改为编译期宏
+   `XX_PRODUCT_NAME` (构建时由使用方声明), `productName()` / `productToken()`
+   直接返回常量, 不再有运行期存储与互斥量。
+2. `cxx_utilxx/src/http_client.cpp` 的默认请求头缓存锁 —— 产品名不可变后,
+   默认头用函数内 `static` 一次性构造 (magic static), 原本"标识变了就换快照"
+   的堆上快照也不再需要 (顺带少了一处从不释放的内存)。
+
+其余结论不变。
+
 ## 与计划不一致的地方
 
 - 原计划想给每把锁标"删了之后谁会崩"，实际只能对**可删候选**给出确定结论；

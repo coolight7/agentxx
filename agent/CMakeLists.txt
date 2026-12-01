@@ -35,6 +35,16 @@ unset(_AGENTXX_CMAKE_VERSION)
 
 message("[agentxx] Release Version: ${AGENTXX_VERSION}")
 
+# ===== 对外标识的产品名 (编译期常量) =====
+# HTTP 服务端 Server 头 / 客户端 User-Agent 的产品标识。名字在编译 cxx_utilxx_base
+# 时定死 (该库构建时必须声明 XX_PRODUCT_NAME, 未声明直接配置失败), 这里给出顶层
+# 取值并经 cxx_utilxx_base_repo 的 CMAKE_ARGS 传下去。
+# 只允许 RFC 9110 token 字符 (字母数字与 !#$%&'*+.^_`|~-)。
+if (NOT DEFINED AGENTXX_PRODUCT_NAME)
+  set(AGENTXX_PRODUCT_NAME "Agentxx")
+endif ()
+message("[agentxx] Product Name: ${AGENTXX_PRODUCT_NAME}")
+
 project(agentxx_project 
   VERSION ${AGENTXX_VERSION} 
   LANGUAGES C CXX
@@ -1620,6 +1630,7 @@ ExternalProject_Add(
   INSTALL_ALWAYS TRUE
   CMAKE_ARGS
     ${_AGENTXX_COMMON_CMAKE_ARGS}
+    -DXX_PRODUCT_NAME=${AGENTXX_PRODUCT_NAME}
     -DCXX_UTILXX_BASE_ENABLE_CHARSET=ON
     -DCXX_UTILXX_BASE_USE_BOOST_ASIO=ON
     -DCXX_UTILXX_BASE_LINUX_IO_URING_SUPPORTED=${AGENTXX_LINUX_IO_URING_SUPPORTED}

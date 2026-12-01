@@ -465,39 +465,37 @@ void test_md5_and_device_id() {
 }
 
 /// 对外标识 (HTTP Server 头 / User-Agent) 的产品名与标识串
-/// - 工具库默认取库名, 主程序在启动时改成自己的名字
-/// - 改动后此用例也能捉住"默认值被写死成某个主程序名字"的回归
+/// - 产品名是**编译期常量**: 构建 cxx_utilxx_base 时经 `-DXX_PRODUCT_NAME` 声明,
+///   没有运行期 setter, 因此这里只校验"名字合法 + 标识串 = 名字/版本号 +
+///   默认头跟随且只构造一次"
+/// - 不写死具体名字: 同一份代码被不同主程序构建时就是不同的名字
 void test_product_identity() {
-    const std::string kDefaultProduct{utilxx_base::kDefaultProductName};
+    const std::string name = utilxx_base::productName();
 
-    // 1) 未设置时: 默认产品名 + 版本号
-    utilxx_base::setProductName("");
-    XX_TEST_EXPECT_EQ(utilxx_base::productName(), kDefaultProduct);
+    // 1) 产品名非空, 且只含 RFC 9110 token 字符 (名字会原样进 HTTP 头)
+    XX_TEST_EXPECT_TRUE(!name.empty());
+    const std::string kTokenPunct = "!#$%&'*+-.^_`|~";
+    for (char c : name) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                        || (c >= '0' && c <= '9')
+                        || kTokenPunct.find(c) != std::string::npos;
+        XX_TEST_EXPECT_TRUE(ok);
+    }
+
+    // 2) 标识串 = 产品名 + "/" + 版本号
     XX_TEST_EXPECT_EQ(
         utilxx_base::productToken(),
-        kDefaultProduct + "/" + std::string{utilxx_base::kVersion}
+        name + "/" + std::string{utilxx_base::kVersion}
     );
 
-    // 2) 纯空白同样回退默认值 (避免出现 "/1.0.0" 这种空产品名)
-    utilxx_base::setProductName(" \t ");
-    XX_TEST_EXPECT_EQ(utilxx_base::productName(), kDefaultProduct);
-
-    // 3) 设置后标识串以产品名开头
-    utilxx_base::setProductName("Agentxx");
-    XX_TEST_EXPECT_EQ(utilxx_base::productName(), std::string("Agentxx"));
-    XX_TEST_EXPECT_EQ(
-        utilxx_base::productToken(),
-        std::string("Agentxx/") + std::string{utilxx_base::kVersion}
-    );
-
-    // 4) 默认请求头跟着产品名走 (缓存随产品名刷新)
+    // 3) 默认请求头跟随标识串; 产品名不可变, 因此多次取到的是同一份对象
     XX_TEST_EXPECT_EQ(
         std::string(utilxx::HttpClient::defaultHeaders().getSingle("User-Agent")),
         utilxx_base::productToken()
     );
-
-    // 收尾: 恢复本程序的产品名 (后续用例可能发 HTTP 请求)
-    utilxx_base::setProductName("Agentxx");
+    XX_TEST_EXPECT_TRUE(
+        &utilxx::HttpClient::defaultHeaders() == &utilxx::HttpClient::defaultHeaders()
+    );
 }
 
 void test_wire_list_dir_protocol() {

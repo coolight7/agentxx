@@ -90,7 +90,7 @@ sqlite、quickjs 等自有锁，不属于本项目代码）。测试代码里的
 | `src/log.cpp:811` `g_symMutex` | dbghelp 符号查询 | 崩溃/诊断路径多线程 | 必要（dbghelp 非线程安全） |
 | `src/system.cpp:72/73/74`（Linux） | 系统名 / WSL / PowerShell 探测缓存 | offload 线程并发首次调用 | 可换（`std::call_once`，语义等价，且不会让慢的 `popen` 挡住别人） |
 | `src/system.cpp:305/339`（Windows） | 同上 | 同上 | 可换（同上） |
-| `src/version.cpp:18` | 产品名 | 启动期 `setProductName` + 每个 HTTP 请求 `productName()` | 可换（COW/`atomic<shared_ptr>`；现在每个请求都要持锁拷一次字符串） |
+| `src/version.cpp:18` | 产品名 | 启动期 `setProductName` + 每个 HTTP 请求 `productName()` | **已删除**（2026-12 改动：产品名改为编译期宏 `XX_PRODUCT_NAME`，无运行期状态） |
 
 ### 6.2 cxx_utilxx（8）
 
@@ -99,7 +99,7 @@ sqlite、quickjs 等自有锁，不属于本项目代码）。测试代码里的
 | `include/utilxx/http_server.h:1029` `connMutex_` | 活跃连接 weak 表 | 多 worker 线程 + `stop()` 调用线程 | 必要（可按 worker 分区去掉，属结构改动） |
 | `src/http_client.cpp:346` `g_dnsCacheMtx` | 进程级 DNS 缓存 | 多个 io_context 线程 | 必要 |
 | `src/http_client.cpp:799` `mtx_` | 连接池桶/等待者/统计 | 多个 io_context 线程 | 必要（可分段降低争用） |
-| `src/http_client.cpp:1270` | 默认请求头缓存（`static`） | 多线程首次调用 | 可换（`call_once`；产品名一般启动期就定） |
+| `src/http_client.cpp:1270` | 默认请求头缓存（`static`） | 多线程首次调用 | **已删除**（产品名不可变后，默认头改为一次性构造的 magic static） |
 | `src/net_hub.cpp:282` `rngMutex` | `mt19937_64` 全局引擎 | 多个 hub 的网络线程 | **可删**（改 `thread_local` 引擎；`random_device` 只在初始化用一次） |
 | `src/net_hub.cpp:698` `SyncSlot` | 调用线程等网络线程跑完 | 调用线程（含主 io 线程）等网络线程 | 必要(握手)；`shutdownOwner` 默认最多等 5 s，长期应改成纯异步 |
 | `src/net_hub_tls.cpp:154` | TLS 上下文缓存（`static`，跨 hub 共享） | 多个 hub 的网络线程 | 必要（注释写"网络线程单线程"，但 static 是跨 hub 的） |
@@ -260,11 +260,13 @@ Agent 核心与会话：
 确认方式：在 `lock_guard` 处加一条 `XX_ASSERT(isOwnerThread())`（或临时打印
 `std::this_thread::get_id()`），跑一遍 `agentxx_test` + TUI 冒烟，观察是否只在一条线程出现。
 
-### 7.3 可换（8）
+### 7.3 可换（6，另有 2 处已随产品名改编译期宏删除）
 
 `env.h:94`、`log.h:242`、`stream.h:96`、`stream.h:167`、`system.cpp` 两处探测缓存、
-`version.cpp:18`、`http_client.cpp:1270`、`observability.h:351`。收益从高到低：
-`productName()`（每个请求一次持锁拷贝）> `system.cpp`（持锁做 `popen`）> 其余。
+`observability.h:351`。收益从高到低：`system.cpp`（持锁做 `popen`）> 其余。
+原本列在这里的 `version.cpp:18`（产品名）与 `http_client.cpp:1270`（默认请求头）
+已在 2026-12 的改动里直接删除：产品名改成编译期宏 `XX_PRODUCT_NAME` 后，
+`productToken()` 不再需要互斥量，默认请求头也只需构造一次。
 
 ### 7.4 必须保留（约 115）
 
