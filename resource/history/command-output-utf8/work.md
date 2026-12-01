@@ -58,6 +58,25 @@
 - 构建：`cmake --build agent/build/windows-debug --config Debug --parallel 16` 成功；
   内置插件 `agentxx_execute_command` 随之重编到 `exec/plugins/agentxx_execute_command/`
 
+## 第六步：开销核查
+
+临时在测试模块里加了计时（测完删掉），debug 构建、8 MB 文本：
+
+| 处理 | 耗时 |
+|------|------|
+| 合法 UTF-8：一次合法性检查（现在的快路径） | 123 ms |
+| 合法 UTF-8：改动前的 uchardet + 转换 | 228 ms |
+| GBK：按代码页转 + 校验结果（现在） | 307 ms |
+| GBK：改动前的 uchardet + 转换 | 30.5 s |
+| GBK：只做 convertCharset | 160 ms |
+
+结论：
+
+- 合法输出（常态）比改动前快：原来每段输出都要跑一遍 uchardet，现在只是一次线性扫描
+- 本地编码输出快两个数量级：uchardet 在高字节多的样本上很慢（8 MB 要 30 s）
+- 顺带把 `plugin_manager_adapters.cpp` 的 `needsUtf8Conversion` 去掉：`autoConvertToUtf8`
+  自己会先判合法性，多一次"有没有非 ASCII"的扫描没有必要（改名 `normalizeToolResultEncoding`）
+
 ## 过程中的两个插曲
 
 - 一次全量构建在链接 `libagentxxd` 时报 `mcp_server.obj : fatal error LNK1103 (调试信息损坏)`：
@@ -70,5 +89,6 @@
 - `PowerShell` 会把出错的源码行按控制台宽度截断（后面接 ` …`），所以真跑命令的用例只断言
   首个汉字被转对；完整词组的转换由纯函数用例覆盖
 - 混合编码（UTF-8 正文里夹代码页字节）仍无法完全还原，读不准的部分是乱码
+- 30k 字符的截断发生在转换之后：一次输出上百 MB 的命令会把整段处理一遍（既有行为，未改）
 - 工作区里 `agent/third_party/cxx_utilxx` 的指针变化（`d009ea4` TLS 根证书）不是本次改动，
   没有一起提交

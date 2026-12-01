@@ -227,3 +227,19 @@ Contract of `autoConvertToUtf8`: **success means the text is valid UTF-8**. It u
 success without checking any byte when the source and target encoding were both detected as UTF-8,
 so invalid sequences passed through as "converted". It now validates the result and reports failure
 without touching the text, leaving the caller to discard, retry with a code page, or repair.
+
+Cost: the common case is a single linear scan. Measured on a debug build with 8 MB of text:
+
+| Work | Time |
+|------|------|
+| valid UTF-8: one validity check (the fast path now) | 123 ms |
+| valid UTF-8: uchardet + conversion before this change | 228 ms |
+| GBK: code-page conversion + result check (now) | 307 ms |
+| GBK: uchardet + conversion before this change | 30.5 s |
+
+Valid output is faster than before (the uchardet pass on every output is gone) and local-encoding
+output is two orders of magnitude faster, because uchardet is very slow on samples full of high
+bytes. The plugin result adapter also calls `autoConvertToUtf8` once (it checks validity itself)
+instead of scanning for non-ASCII first. What still scales with output size is the iconv conversion
+itself; the 30k-character truncation happens after conversion, so a command that prints hundreds of
+MB is processed in full (existing behaviour).
