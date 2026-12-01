@@ -214,8 +214,8 @@ path/to/agentxx_test --log-level warn string_util regex
       散列), 命名空间 `utilxx`, 依赖 cxx_utilxx_base; 产物 `libcxx_utilxx(.so|_static.a)`
       (不含数据库依赖: sqlite 封装与设置库属于主程序, 见 `agentxx/util/`; git worktree
       封装与项目专用标识 (数据目录/UA/Server 头/设备默认串) 也不再属于该库,
-      git worktree 见 `agentxx/tools/worktree.h`, 对外标识产品名由主程序经
-      `utilxx_base::setProductName` 设置)
+      git worktree 见 `agentxx/tools/worktree.h`; 对外标识的产品名是**编译期常量**,
+      构建 cxx_utilxx_base 时由使用方声明 `-DXX_PRODUCT_NAME=Agentxx`, 没有运行期 setter)
     - [cxx_pluginxx](agent/third_party/cxx_pluginxx/) 插件框架 (纯 C ABI 契约 pluginxx/api/、
       插件 SDK kit/{kit.h,guard.h}、运行时 runtime/、主程序实现 host/), 依赖 cxx_utilxx_base +
       fmt + yaml-cpp (仅 Boost 头); 产物 `libcxx_pluginxx(.so|_static.a)`
@@ -1186,11 +1186,12 @@ path/to/agentxx_test --log-level warn string_util regex
   "`CXX_UTILXX_BASE_PLATFORM_MACROS` (调用方传入或 find_package 给) → 同仓并列的
   `../cxx_utilxx_base/cmake/...`" 查找后 include; 安装时该脚本随包存放,
   `cxx_utilxx_baseConfig.cmake` 会把它导出给使用方
-- 对外标识 (HTTP `Server` 头 / `User-Agent`) 的产品名: 工具库默认取库名, 主程序经
-  `utilxx_base::setProductName("Agentxx")` 覆盖。工具库以静态方式各自嵌入 libagentxx
-  与客户端, 产品名要**在用到它的那个模块里**各设一次: `BaseAgent` 构造 (agent 侧
-  的 HTTP/WS 服务与模型请求) 与 `client/main.cpp` (客户端自身的 WS/更新检查,
-  远端模式不建 agent); 两处调用幂等
+- 对外标识 (HTTP `Server` 头 / `User-Agent`) 的产品名: **编译期常量**, 不再有
+  运行期 setter。构建 `cxx_utilxx_base` 时必须声明 `-DXX_PRODUCT_NAME=<名字>`
+  (顶层 `AGENTXX_PRODUCT_NAME`, 默认 `Agentxx`, 经 `cxx_utilxx_base_repo` 的
+  `CMAKE_ARGS` 传入; 名字只允许 RFC 9110 token 字符, 空值在配置期直接失败)。
+  工具库以静态方式各自嵌入 libagentxx 与客户端, 但产品名在编译库时就定死了,
+  两边天然一致, 不需要在 `BaseAgent` / `client/main.cpp` 里各设一次
 - Linux:
     - 使用 shell 脚本编译: [linux_debug_build.sh](agent/script/linux_debug_build.sh) 或 [linux_release_build.sh](agent/script/linux_release_build.sh)
 - Windows:
