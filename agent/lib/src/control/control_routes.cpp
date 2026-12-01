@@ -10,6 +10,7 @@
 #include "agentxx/control/net_peer.h"
 #include "agentxx/control/peer_store.h"
 #include "agentxx/control/json_util.h"
+#include "agentxx/control/mcp_bridge.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/version.h"
 #include "asio/co_spawn.hpp"
@@ -255,7 +256,7 @@ asio::awaitable<void> ControlPlane::handleFallback(
     }
 
     if (path != kRouteCli && path != kRouteCliPing && path != kRouteCliList
-        && path != kRouteAuthToken) {
+        && path != kRouteAuthToken && path != kRouteMcp) {
         writeJsonResponse(resp, 404, utilxx_base::Json{{"error", "not_found"}});
         co_return;
     }
@@ -285,8 +286,11 @@ asio::awaitable<void> ControlPlane::handleFallback(
     }
 
     // 频率限制: 每个来源地址每分钟
+    // - MCP 的工具调用比命令行密 (一个代理一次会话可能几十次), 上限放宽
     const std::string rateKey = peerAuth.local ? "local" : peerAuth.peer;
-    if (!auth_.allowRateLimited(rateKey, kCliRateLimitPerMinute)) {
+    const int         rateLimit
+        = path == kRouteMcp ? kCliRateLimitPerMinute * 4 : kCliRateLimitPerMinute;
+    if (!auth_.allowRateLimited(rateKey, rateLimit)) {
         resp.set("Retry-After", "1");
         writeJsonResponse(resp, 429, utilxx_base::Json{{"error", "rate_limited"}});
         co_return;
@@ -358,6 +362,53 @@ asio::awaitable<void> ControlPlane::handleFallback(
         body["ok"]             = true;
         body["data"]           = std::move(data);
         writeJsonResponse(resp, 200, body);
+        co_return;
+    }
+
+    // ---- /mcp (MCP 客户端; 工具即命令) ----
+    if (path == kRouteMcp) {
+        if (!isPost) {
+            // 本桥不推送通知, 所以没有 GET 的 SSE 通道
+            writeJsonResponse(resp, 405, utilxx_base::Json{{"error", "method_not_allowed"}});
+            co_return;
+        }
+        auto payload = parseJsonSafe(req.body());
+        if (payload.is_null()) {
+            writeJsonResponse(
+                resp,
+                200,
+                McpBridge::errorResponse(utilxx_base::Json{}, -32700, "请求体不是合法 JSON")
+            );
+            co_return;
+        }
+
+        CommandCall call;
+        call.face       = CommandFace::Mcp;
+        call.fromLocal  = peerAuth.local;
+        call.peer       = peerAuth.peer;
+        call.source     = "mcp";
+        call.tokenId    = authResult.tokenId;
+        call.tokenScope = authResult.scope;
+
+        if (payload.is_array()) {
+            utilxx_base::Json replies = utilxx_base::Json::array();
+            for (const auto& one : payload) {
+                auto reply = co_await mcp_->handle(*this, one, call);
+                if (!reply.is_null()) {
+                    replies.push_back(std::move(reply));
+                }
+            }
+            writeJsonResponse(resp, 200, replies);
+            co_return;
+        }
+        auto reply = co_await mcp_->handle(*this, payload, call);
+        if (reply.is_null()) {
+            // 通知不需要应答: 回 202 表示已受理
+            resp.result(http::status::accepted);
+            resp.prepare_payload();
+            co_return;
+        }
+        writeJsonResponse(resp, 200, reply);
         co_return;
     }
 

@@ -7,6 +7,7 @@
 #include "agentxx/agent/io/session_server_agent_io.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/control/discovery.h"
+#include "agentxx/control/mcp_bridge.h"
 #include "agentxx/control/mdns.h"
 #include "agentxx/control/net_peer.h"
 #include "agentxx/control/peer_store.h"
@@ -118,6 +119,8 @@ ControlPlane::ControlPlane(std::shared_ptr<agent::BaseAgent> agent, Config confi
         tokenStore_->attach(std::make_shared<agentxx::util::SettingsDb>(dbPath));
     }
     auth_.setTokenStore(tokenStore_);
+    // MCP 桥无状态, 构造时建好即可
+    mcp_ = std::make_shared<McpBridge>();
 }
 
 ControlPlane::~ControlPlane() = default;

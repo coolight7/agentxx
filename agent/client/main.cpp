@@ -1,5 +1,6 @@
 #include "agentxx-client/config_loader.h"
 #include "agentxx-client/control/cli_runner.h"
+#include "agentxx-client/control/mcp_stdio.h"
 #include "agentxx-client/io/jsonl/jsonl_mode.h"
 #include "agentxx-client/io/stdio/agent_stdio.h"
 #include "agentxx-client/io/tui/agent_tui.h"
@@ -817,6 +818,8 @@ int main(int argn, char** argv) {
     bool        srvPortExplicit = false;
     /// 控制命令行的原始参数 (子命令与选项由 cli_runner 自己解析)
     int cliArgIndex = -1;
+    /// stdio 版 MCP 服务的原始参数 (同上, 由 mcp_stdio 自己解析)
+    int mcpArgIndex = -1;
     for (int i = 1; i < argn; ++i) {
         auto arg = std::string_view{argv[i]};
         if (arg == "--version" || arg == "-v") {
@@ -896,12 +899,17 @@ Options:
             srvPortExplicit = true;
         } else if (
             arg == "tui" || arg == "stdio" || arg == "cli" || arg == "server" || arg == "acp"
-            || arg == "train" || arg == "jsonl"
+            || arg == "train" || arg == "jsonl" || arg == "mcp"
         ) {
             mode = arg;
             if (arg == "cli") {
                 // 控制命令行自己解析后面的参数: 它不加载配置, 也不认识 --config 之类
                 cliArgIndex = i;
+                break;
+            }
+            if (arg == "mcp") {
+                // stdio 版 MCP 服务: 同样不加载配置, 直接转给 mcp_stdio
+                mcpArgIndex = i;
                 break;
             }
         } else {
@@ -914,6 +922,9 @@ Options:
     // - 参数从 `cli` 那一项开始整体交给 cli_runner (`argv[i]` 仍是 "cli")
     if (cliArgIndex >= 0) {
         return agentxx::client::runControlCli(argn - cliArgIndex, argv + cliArgIndex);
+    }
+    if (mcpArgIndex >= 0) {
+        return agentxx::client::runControlMcpStdio(argn - mcpArgIndex, argv + mcpArgIndex);
     }
 
     if (legacyTokenArg) {
