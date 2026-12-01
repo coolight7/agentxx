@@ -190,3 +190,40 @@ When the cooldown branch triggers, only skip; do not reset `summarizationLastMsg
   Otherwise unattended test runs block on a modal dialog, and the MessageBox loads IME DLLs (with
   Sogou installed it has a heap-use-after-free in its window procedure, which makes ASan abort and
   hides the real assertion text).
+
+## 11. Non-UTF-8 Text in Command Output
+
+The raw bytes of command output are not always UTF-8. Two sources:
+
+- The wrapper script of `agentxx_execute_command` starts by setting `[Console]::OutputEncoding` to
+  UTF8, but when the command has a syntax error PowerShell fails during parsing and runs none of
+  the script. `ParserError` is then written by PowerShell itself using the code page of the child
+  console, which is GBK on a Chinese Windows.
+- Native tools (`net` / `ipconfig` / `tasklist` / compiler diagnostics) write bytes in the code
+  page and PowerShell forwards them unchanged.
+
+Three layers handle it; dropping any one of them lets invalid bytes reach the model request:
+
+| Layer | Where | What it does |
+|-------|-------|--------------|
+| Tool | `ensureUtf8Output` in `execute_command_impl.h` | valid UTF-8 untouched -> BOM-based conversion -> on CJK code pages convert by the system code page first -> one charset-detection guess -> invalid bytes become U+FFFD |
+| Plugin adapter | `mapPluginOpResult` in `plugin_manager_adapters.cpp` | a plugin `result` may hold non-UTF-8 bytes; conversion happens here, and `utf8Repair` is the fallback |
+| Before the request | `modelcall.cpp` | `utf8Repair` per message plus the `Message.content is not utf8 available` log (the last check) |
+
+Two things to keep in mind:
+
+- Do not move the charset guess in front of the code-page step. Command output is mostly "a lot of
+  ASCII plus a bit of local encoding", and uchardet often guesses wrong on such samples (in a real
+  case it read GBK "中文测试" as KOI8-R and produced Cyrillic letters), while the code-page
+  conversion is right there. Single-byte code pages (1252 and friends) are the exception: that
+  conversion almost never fails, so trying it first would turn text in another encoding into
+  garbage; the guess runs first there.
+- Mixed encodings (code-page bytes inside UTF-8 text) cannot be fully restored: converting the
+  whole block only guarantees a valid UTF-8 result, and the misread part stays garbled. To read
+  correct Chinese, still switch the console decoding inside the command or write a file and read it
+  back with an explicit encoding.
+
+Contract of `autoConvertToUtf8`: **success means the text is valid UTF-8**. It used to return
+success without checking any byte when the source and target encoding were both detected as UTF-8,
+so invalid sequences passed through as "converted". It now validates the result and reports failure
+without touching the text, leaving the caller to discard, retry with a code page, or repair.

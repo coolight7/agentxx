@@ -160,3 +160,34 @@ LLM 请求失败**一律重试**，一轮请求的停止条件只有两个：取
   的 report mode 改成 `_CRTDBG_MODE_FILE` + `_CRTDBG_FILE_STDERR`。否则自动跑测试会卡在
   模态对话框上，且 MessageBox 会加载输入法 DLL（装了搜狗时它在窗口过程里有
   heap-use-after-free，ASan 抓住直接 abort，真正的断言文本被盖掉）。
+
+## 11. 命令输出里的非 UTF-8 文本
+
+命令输出的原始字节可能不是 UTF-8, 来源有两类:
+
+- `agentxx_execute_command` 的包装脚本开头会设 `[Console]::OutputEncoding` 为 UTF8, 但命令
+  有语法错误时 PowerShell 在解析阶段就失败, 一行脚本都不执行 —— `ParserError` 由 PowerShell
+  自己按**子进程控制台的代码页**写出, 中文 Windows 上是 GBK。
+- 原生工具 (`net` / `ipconfig` / `tasklist` / 编译器诊断) 按代码页写原始字节, PowerShell 只是
+  原样转发。
+
+处理分三层, 少一层就会有非法字节进到模型请求里:
+
+| 层 | 位置 | 做什么 |
+|----|------|--------|
+| 工具 | `execute_command_impl.h` 的 `ensureUtf8Output` | 合法 UTF-8 不动 → 带 BOM 的按 BOM 转 → CJK 代码页系统先按系统代码页转 → 字符集判定猜一次 → 非法字节换 U+FFFD |
+| 插件适配 | `plugin_manager_adapters.cpp` 的 `mapPluginOpResult` | 插件的 `result` 允许非 UTF-8 字节, 在这里转换; 转换失败用 `utf8Repair` |
+| 请求前 | `modelcall.cpp` | 逐条 `utf8Repair` 并打 `Message.content is not utf8 available` 日志 (最后一道检查) |
+
+两点注意:
+
+- 顺序不能改成"先让字符集判定猜": 命令输出多是"大量 ASCII + 少量本地编码", uchardet 在这种
+  样本上经常认错 (实测把 GBK 的"中文测试"判成 KOI8-R, 转出一串西里尔字母), 按代码页转这种
+  样本才是对的。单字节代码页 (1252 等) 例外 —— 那种转换几乎从不失败, 抢先转会把其它编码的
+  文本改成乱码, 所以先让判定猜。
+- 混合编码 (UTF-8 正文里夹着代码页字节) 无法完全还原: 整段转只能保证结果是合法 UTF-8, 读不准
+  的那部分仍是乱码。要读到正确中文, 仍需在命令内切控制台解码, 或写入文件后用显式编码读回。
+
+`autoConvertToUtf8` 的约定: **报成功就是合法 UTF-8**。以前源编码与目标编码都判成 UTF-8 时直接
+返回成功、不校验字节, 非法序列会被当成转换成功放行; 现在返回前会再验一遍结果, 判定不出就报失败
+并保持文本不变, 由调用方决定丢弃、按代码页重试还是 repair。

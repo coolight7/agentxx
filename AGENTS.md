@@ -251,6 +251,9 @@ agent/script/build_plugins.sh --list
 - **TUI 乱码/画面下移**：Windows 控制台代码页被子进程改掉，见 implementation-notes.md §6。
 - **消息列表出现空白**：模型输出零宽字符独占一条消息。判据在
   `agentxx/util/invisible_text.h` 的 `isVisuallyBlank`，写入与读取两侧都过滤。
+- **命令输出里出现 `��`，或 modelcall 报 `Message.content is not utf8 available`**：
+  PowerShell 的语法错误等早于包装脚本设置 UTF-8 输出编码，stderr 是控制台代码页的字节。
+  工具侧 `ensureUtf8Output` 负责转成合法 UTF-8，见 implementation-notes.md §11。
 - **启动日志 `Plugin ... subscribe rejected: no event source`**：事件总线建得比插件加载晚。
   `BaseAgent` 构造时就要 `initEventBus()`（幂等），`init()` 只确认存在。
 - **Android release 链接报 OpenSSL relocation**：OpenSSL 4.0.1 aarch64 汇编的上游缺陷，

@@ -834,7 +834,9 @@ tool_call 中的前后调用形成顺序屏障。并发只发生在同一条 ass
 为什么不用一个 `{text, attachments}` 信封: 正文进 JSON 就必须是合法 UTF-8 —— 本地代码页
 的字节会被换成 U+FFFD, 主程序再也做不了编码探测与无损转码; 而且几百 KB 的正文每次转义/反转义
 都是整份内存与 CPU。现在主程序收到 `result` 后按需做一次 `autoConvertToUtf8`
-(只在"含非 ASCII 且不是合法 UTF-8"时执行)。
+(只在"含非 ASCII 且不是合法 UTF-8"时执行); 转换失败时把非法字节换成 U+FFFD (`utf8Repair`),
+保证进模型请求的文本合法。各层的分工见
+[implementation-notes.md](implementation-notes.md) §11。
 
 完成通知器有三个入口 (三选一, 恰好调一次; 后两个是给 SDK 在"只有一段可用"的位置用的,
 普通插件只用 `done`):
