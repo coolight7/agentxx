@@ -137,7 +137,7 @@ schema 与生成物都一样。原因与写法见 [writing-style.md](docs/zh-cn/
 - 接口表只允许在表尾追加成员：基线不动、`VERSION` +1、读取用 `ifaceHas`；重排、改签名、
   删成员要换 IID。每张表四件套（IID / `struct_size` / `VERSION`+`MIN_VERSION` / `BASELINE_SIZE`）
   与成员顺序由 `boundaries` 校验。
-- 工具权限由插件声明（`agentxx.agent.permission` 表），主程序不硬编码工具名；带模式/前缀
+- 工具权限由插件声明（`agentxx_agent_permission` 表，域内名 `agentxx.agent.permission`），主程序不硬编码工具名；带模式/前缀
   参数的工具还要用 `check_paths` 逐路径复核。
 - 插件数据目录统一经 `ctx.dataDirAsync()`，不要自己拼 `data_dir`。
 
@@ -271,4 +271,4 @@ agent/script/build_plugins.sh --list
 - 写文档、注释、提交信息前先读 [writing-style.md](docs/zh-cn/design/writing-style.md)。
 - 任务记录格式见 [docs/README.md](docs/README.md) §3。
 - 用词检查由 `agentxx_test boundaries` 的规则 15 执行（扫描代码注释、`docs/`、`AGENTS.md`
-  与两个自研库）。新增停用词时先清理全仓库命中点，再加规则。
+  与自研的 `cxx_*` 库）。新增停用词时先清理全仓库命中点，再加规则。

@@ -1630,7 +1630,7 @@ agent/
 │       │   ├── test_plugin_sdk.h              # Plugin SDK tests (kit tools / forms / components / timers & keybinds + legacy-host degradation)
 │       │   ├── test_plugin_bridge.h           # Plugin bridge tests (coroutine driver bridge / controlled polling / cross-plugin calls)
 │       │   ├── test_plugin_resources.h        # Plugin session resource extension tests (Skills / Memory / MCP declarative + runtime)
-│       │   ├── test_plugin_multi_instance.h   # Plugin multi-instance isolation tests (The Three Iron Rules)
+│       │   ├── test_plugin_multi_instance.h   # Plugin multi-instance isolation tests (Three Hard Rules)
 │       │   ├── test_client_plugins.h          # Client-side plugin tests (skipped during monolithic built-in compilation)
 │       │   ├── test_codegraph_tools.h         # CodeGraph plugin integration tests (5 tools: search/context/callers/callees/path)
 │       │   ├── test_cpu_gpu_use.h             # system_monitor plugin integration tests (system resource monitoring)
@@ -1842,7 +1842,7 @@ EventBus (Event Bus)
   - `ArgReader` typed parameter reader (whole-string numeric parsing with range checks, floating-point to integer rounding toward the nearest integer, case-insensitive booleans: `true`/`yes`/`y`/`on`/`enable`/`enabled`/`1` and `false`/`no`/`n`/`off`/`disable`/`disabled`/`0`).
   - `CancelRegistry` centralized event-driven cancellation manager with `ScopedRegistration` RAII protection.
   - `PluginBase` state base + `Task<T>` coroutines + awaiters (`sleep`/`yield`/`offload`/`call_tool`/`invoke_cap`) + registration family (`tool`/`hook`/`capability`/`spawn`).
-- Three Iron Rules of Multi-Instance Safety: No mutable global statics / State recovered via `user_data` closures / Cache interface tables in instance contexts.
+- Three Hard Rules for Multi-Instance Safety: No mutable global statics / State recovered via `user_data` closures / Cache interface tables in instance contexts.
 - Export control: `-fvisibility=hidden` + version script whitelist (`PLUGINXX_EXPORT`).
 - Platform matrix: Evaluated at the start of each plugin's `CMakeLists.txt` via `plugin_platform_support.cmake`.
 - Utility reuse: Built-in plugins link statically against `cxx_utilxx_base` / `cxx_utilxx` (symbols hidden without conflict); the host-only `sqlite` / `settings_db` helpers stayed in `agentxx/util/`.

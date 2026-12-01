@@ -105,3 +105,16 @@
 - `events.md` / `tui.md` / `benchmark.md` / `roadmap.md` / `build/macos.md` 与三份生成物文档没有英文版。
 - `resource/history/` 内的历史记录保持原用词（按项目约定不批量替换）。
 - 翻译子代理因 API 额度不足失败，本轮英文文档由主会话手工翻译。
+
+## 提交记录
+
+| 提交 | 内容 |
+|---|---|
+| `5951afca` | 建立任务记录 |
+| `1ce8fc8d` | 中文文档与 README 改用通俗用词 |
+| `d71928d2` | 代码注释改用通俗用词 + 写作规范/文档索引 |
+| `4e874cfb` | 精简 AGENTS.md，细节迁入设计文档 |
+| `f7b50fcc` | 英文文档补译与同步，修正中文文档过时内容 |
+| 最后一次提交 | 英文版 "Three Iron Rules" 改为 "Three Hard Rules"，AGENTS.md 接口表 IID 说明修正 |
+
+子模块：`cxx_utilxx` 2fd7405、`cxx_pluginxx` 704e35b、`cxx_pluginxx_ui` f0d0d06。
