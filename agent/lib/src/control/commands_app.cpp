@@ -1,0 +1,721 @@
+/// 进程、模型、工具、后台任务、事件、局域网命令
+///
+/// 进程级命令不经会话控制器: 它们读的是 `AgentContext` / `AgentHost` / 事件中心 /
+/// 发现表, 与具体会话无关。
+#include "agentxx/agent/agent_host.h"
+#include "agentxx/agent/context.h"
+#include "agentxx/agent/io/wire_protocol.h"
+#include "agentxx/control/control_plane.h"
+#include "agentxx/control/discovery.h"
+#include "agentxx/control/identity.h"
+#include "agentxx/control/json_util.h"
+#include "agentxx/control/net_peer.h"
+#include "agentxx/control/peer_store.h"
+#include "agentxx/event/hub.h"
+#include "agentxx/util/diagnostics.h"
+#include "agentxx/util/exception.h"
+#include "agentxx/version.h"
+#include "asio/co_spawn.hpp"
+#include "asio/detached.hpp"
+#include "asio/post.hpp"
+#include "fmt/format.h"
+#include "utilxx/http_client.h"
+#include <chrono>
+#include <csignal>
+
+namespace agentxx {
+namespace control {
+
+namespace {
+
+std::string argString(const utilxx_base::Json& args, std::string_view key) {
+    auto it = args.is_object() ? args.find(std::string{key}) : args.end();
+    if (it == args.end() || !it->is_string()) {
+        return {};
+    }
+    return it->get<std::string>();
+}
+
+int64_t argInt(const utilxx_base::Json& args, std::string_view key, int64_t fallback = 0) {
+    auto it = args.is_object() ? args.find(std::string{key}) : args.end();
+    if (it == args.end() || !it->is_number()) {
+        return fallback;
+    }
+    return it->get<int64_t>();
+}
+
+/// 身份信息 (不含令牌) —— `/cli/ping`、`app.info`、`/active` 共用同一份字段
+utilxx_base::Json identityJson(const RuntimeIdentity& identity, uint16_t port) {
+    utilxx_base::Json out = utilxx_base::Json::object();
+    out["runtimeId"]       = identity.runtimeId;
+    out["deviceId"]        = identity.deviceId;
+    out["displayName"]     = identity.displayName;
+    out["workDir"]         = identity.workDir;
+    out["mode"]            = identity.mode;
+    out["platform"]        = identity.platform;
+    out["appVersion"]      = identity.appVersion;
+    out["appType"]         = identity.appTypeId;
+    out["controlProtocol"] = identity.controlProtocol;
+    out["pid"]             = identity.pid;
+    out["startedAtMs"]     = identity.startedAtMs;
+    out["uiActiveMs"]      = identity.uiActiveMs;
+    out["hasUi"]           = identity.hasUi;
+    out["httpAddress"]     = identity.httpAddress;
+    out["httpPort"]        = static_cast<int>(port != 0 ? port : identity.httpPort);
+    out["capabilities"]    = utilxx_base::Json::array();
+    for (const auto& cap : identity.capabilities) {
+        out["capabilities"].push_back(cap);
+    }
+    return out;
+}
+
+/// 命令行参数声明 (命令表自描述用)
+std::vector<CommandParam> params(std::initializer_list<CommandParam> list) {
+    return std::vector<CommandParam>{list};
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// app.*
+// ---------------------------------------------------------------------------
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdAppPing(CommandCall& call) {
+    (void)call;
+    const auto identity = this->identity();
+    utilxx_base::Json data = identityJson(identity, port());
+    data["ready"]          = started_.load(std::memory_order_acquire);
+    data["defaultSession"] = defaultSessionId_;
+    data["sessionCount"]   = static_cast<int>(sessions_.size());
+    utilxx_base::Json lan  = utilxx_base::Json::object();
+    lan["advertising"]     = discovery_ != nullptr && discovery_->advertising();
+    lan["browseAvailable"] = discovery_ != nullptr && discovery_->browseAvailable();
+    lan["httpPort"]        = static_cast<int>(port());
+    data["lan"]            = std::move(lan);
+    co_return CommandOutcome::success(std::move(data));
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdAppInfo(CommandCall& call) {
+    (void)call;
+    const auto identity = this->identity();
+    co_return CommandOutcome::success(identityJson(identity, port()));
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdAppCommands(CommandCall& call) {
+    (void)call;
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["controlProtocol"] = kControlProtocolVersion;
+    data["commands"]        = commands_.describeAll();
+    co_return CommandOutcome::success(std::move(data));
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdAppStop(CommandCall& call) {
+    (void)call;
+    // 先回话再退出: 调用方要知道这次调用已经被受理
+    asio::post(executor(), []() {
+        XX_LOGI("[control] app.stop requested, shutting down");
+#if XX_IS_WIN_D
+        std::raise(SIGTERM);
+#else
+        std::raise(SIGTERM);
+#endif
+    });
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["stopping"]       = true;
+    co_return CommandOutcome::success(std::move(data));
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdAppLog(CommandCall& call) {
+    const auto limit   = static_cast<size_t>(std::max<int64_t>(1, argInt(call.args, "limit", 100)));
+    const auto keyword = argString(call.args, "keyword");
+    auto       lines   = agentxx::util::recentLogLines(0);
+    utilxx_base::Json out = utilxx_base::Json::array();
+    size_t            taken = 0;
+    for (auto it = lines.rbegin(); it != lines.rend() && taken < limit; ++it) {
+        if (!keyword.empty() && it->find(keyword) == std::string::npos) {
+            continue;
+        }
+        out.push_back(agentxx::util::redactSecrets(*it));
+        ++taken;
+    }
+    // 取的是尾部, 反转回来按时间顺序展示
+    utilxx_base::Json ordered = utilxx_base::Json::array();
+    for (auto i = out.size(); i > 0; --i) {
+        ordered.push_back(out[i - 1]);
+    }
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["lines"]          = std::move(ordered);
+    co_return CommandOutcome::success(std::move(data));
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdAppPlugins(CommandCall& call) {
+    (void)call;
+    // 插件清单的读取接口还没有对外统一, 先明确回"不支持"而不是回空表
+    co_return CommandOutcome::failure(
+        CommandError::Unsupported,
+        "插件清单读取尚未接入 (见 resource/history/agent-control-plane/work.md)"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// model.*
+// ---------------------------------------------------------------------------
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdModelList(CommandCall& call) {
+    auto target = co_await resolveSession(call);
+    if (!target) {
+        co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
+    }
+    const uint64_t reqId = target->io->nextRequestId();
+    agent::WireGetModel request;
+    request.sessionId = target->sessionId;
+    request.reqId     = reqId;
+    auto reply        = co_await target->io->request(agent::WireMessage{request}, reqId, 15000);
+    if (!reply.has_value()) {
+        co_return CommandOutcome::failure(CommandError::Timeout, "查询模型超时");
+    }
+    auto* info = std::get_if<agent::WireModelInfo>(&*reply);
+    if (info == nullptr) {
+        co_return CommandOutcome::failure(CommandError::Internal, "模型信息应答类型不符");
+    }
+    utilxx_base::Json models = utilxx_base::Json::array();
+    for (const auto& name : info->models) {
+        utilxx_base::Json item = utilxx_base::Json::object();
+        item["name"]           = name;
+        item["current"]        = name == info->currentModel;
+        models.push_back(std::move(item));
+    }
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["current"]        = info->currentModel;
+    data["models"]         = std::move(models);
+    co_return CommandOutcome::success(std::move(data));
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdModelSelect(CommandCall& call) {
+    const auto name = argString(call.args, "name");
+    if (name.empty()) {
+        co_return CommandOutcome::failure(CommandError::InvalidArgs, "缺少模型名", "name");
+    }
+    auto target = co_await resolveSession(call);
+    if (!target) {
+        co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
+    }
+    const uint64_t reqId = target->io->nextRequestId();
+    agent::WireSelectModel request;
+    request.sessionId = target->sessionId;
+    request.model     = name;
+    request.reqId     = reqId;
+    auto reply        = co_await target->io->request(agent::WireMessage{request}, reqId, 15000);
+    if (!reply.has_value()) {
+        co_return CommandOutcome::failure(CommandError::Timeout, "切换模型超时");
+    }
+    if (auto* ack = std::get_if<agent::WireAck>(&*reply); ack != nullptr && !ack->ok) {
+        co_return CommandOutcome::failure(
+            ack->reason.empty() ? std::string{CommandError::Internal} : ack->reason,
+            ack->error
+        );
+    }
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["name"]           = name;
+    co_return CommandOutcome::success(std::move(data));
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdModelAdd(CommandCall& call) {
+    (void)call;
+    co_return CommandOutcome::failure(
+        CommandError::Unsupported,
+        "运行时新增模型尚未接入命令行 (界面里仍可用)"
+    );
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdModelRemove(CommandCall& call) {
+    (void)call;
+    co_return CommandOutcome::failure(
+        CommandError::Unsupported,
+        "运行时删除模型尚未接入命令行 (界面里仍可用)"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// tool.* / async.* / event.*
+// ---------------------------------------------------------------------------
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdToolList(CommandCall& call) {
+    (void)call;
+    utilxx_base::Json tools = utilxx_base::Json::array();
+    if (auto ctx = agentContext()) {
+        for (const auto& name : ctx->toolNames) {
+            utilxx_base::Json item = utilxx_base::Json::object();
+            item["name"]           = name;
+            if (auto hint = ctx->toolSourceHints.find(name); hint != ctx->toolSourceHints.end()) {
+                item["source"] = hint->second;
+            }
+            tools.push_back(std::move(item));
+        }
+    }
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["tools"]          = std::move(tools);
+    co_return CommandOutcome::success(std::move(data));
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdToolCall(CommandCall& call) {
+    (void)call;
+    co_return CommandOutcome::failure(
+        CommandError::Unsupported,
+        "直接调用工具尚未接入 (它与会话的权限与取消流程绑定, 见 work.md)"
+    );
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdAsyncList(CommandCall& call) {
+    auto target = co_await resolveSession(call);
+    if (!target) {
+        co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
+    }
+    auto stats = co_await target->io->waitContextStats(3000);
+    utilxx_base::Json works = utilxx_base::Json::array();
+    if (stats.has_value()) {
+        for (const auto& work : stats->asyncWorks) {
+            utilxx_base::Json item = utilxx_base::Json::object();
+            item["id"]             = work.id;
+            item["kind"]           = work.kind;
+            item["name"]           = work.name;
+            item["state"]          = work.state;
+            item["elapsedMs"]      = work.elapsedMs;
+            works.push_back(std::move(item));
+        }
+    }
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["tasks"]          = std::move(works);
+    co_return CommandOutcome::success(std::move(data));
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdAsyncCancel(CommandCall& call) {
+    const auto id = argString(call.args, "id");
+    if (id.empty()) {
+        co_return CommandOutcome::failure(CommandError::InvalidArgs, "缺少任务 id", "id");
+    }
+    auto ctx  = agentContext();
+    auto host = ctx ? ctx->host.lock() : nullptr;
+    if (!host) {
+        co_return CommandOutcome::failure(CommandError::Unsupported, "本进程没有后台任务管理器");
+    }
+    if (!host->cancelAsyncWork(id)) {
+        co_return CommandOutcome::failure(CommandError::InvalidArgs, "任务不存在或已结束", "id");
+    }
+    co_return CommandOutcome::success(utilxx_base::Json::object());
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdEventRead(CommandCall& call) {
+    auto ctx = agentContext();
+    if (!ctx || !ctx->eventHub) {
+        co_return CommandOutcome::failure(CommandError::Unsupported, "本进程没有事件中心");
+    }
+    const auto prefix = argString(call.args, "name");
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["events"]         = ctx->eventHub->listEventsJson(prefix);
+    co_return CommandOutcome::success(std::move(data));
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdEventPublish(CommandCall& call) {
+    const auto name = argString(call.args, "name");
+    if (name.empty()) {
+        co_return CommandOutcome::failure(CommandError::InvalidArgs, "缺少事件名", "name");
+    }
+    auto ctx = agentContext();
+    if (!ctx || !ctx->eventHub) {
+        co_return CommandOutcome::failure(CommandError::Unsupported, "本进程没有事件中心");
+    }
+    utilxx_base::Json value = utilxx_base::Json::object();
+    if (call.args.is_object()) {
+        auto it = call.args.find("value");
+        if (it != call.args.end()) {
+            value = *it;
+        }
+    }
+    std::string error;
+    if (!ctx->eventHub->publishValue(name, std::move(value), &error)) {
+        co_return CommandOutcome::failure(CommandError::Internal, std::move(error));
+    }
+    co_return CommandOutcome::success(utilxx_base::Json::object());
+}
+
+// ---------------------------------------------------------------------------
+// lan.*
+// ---------------------------------------------------------------------------
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdLanDevices(CommandCall& call) {
+    if (!discovery_) {
+        utilxx_base::Json data = utilxx_base::Json::object();
+        data["devices"]        = utilxx_base::Json::array();
+        data["advertising"]    = false;
+        data["note"]           = "局域网发现未启动 (绑定回环地址或 5353 被占用)";
+        co_return CommandOutcome::success(std::move(data));
+    }
+    if (argInt(call.args, "refresh", 0) != 0) {
+        discovery_->refresh();
+    }
+    utilxx_base::Json devices = utilxx_base::Json::array();
+    for (const auto& device : discovery_->devices()) {
+        if (device.offline && !device.manual) {
+            continue;
+        }
+        devices.push_back(device.toJson());
+    }
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["devices"]        = std::move(devices);
+    data["advertising"]    = discovery_->advertising();
+    data["browseAvailable"] = discovery_->browseAvailable();
+    co_return CommandOutcome::success(std::move(data));
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdLanStatus(CommandCall& call) {
+    (void)call;
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["advertising"]     = discovery_ != nullptr && discovery_->advertising();
+    data["browseAvailable"] = discovery_ != nullptr && discovery_->browseAvailable();
+    data["port"]            = static_cast<int>(port());
+    data["peers"]           = discovery_ == nullptr ? 0 : static_cast<int>(discovery_->devices().size());
+    co_return CommandOutcome::success(std::move(data));
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdLanSend(CommandCall& call) {
+    const auto target = argString(call.args, "target");
+    const auto cmd    = argString(call.args, "cmd");
+    if (target.empty() || cmd.empty()) {
+        co_return CommandOutcome::failure(
+            CommandError::InvalidArgs,
+            "需要 target 与 cmd",
+            target.empty() ? "target" : "cmd"
+        );
+    }
+    // 目标可以是 `ip:port`, 也可以是发现表里的设备 id
+    std::string address = target;
+    if (address.find(':') == std::string::npos) {
+        if (!discovery_) {
+            co_return CommandOutcome::failure(CommandError::InvalidArgs, "目标设备不可达", "target");
+        }
+        std::string found;
+        for (const auto& device : discovery_->devices()) {
+            if (device.cid == target) {
+                found = fmt::format("{}:{}", device.address, device.port);
+                break;
+            }
+        }
+        if (found.empty()) {
+            co_return CommandOutcome::failure(CommandError::InvalidArgs, "目标设备不在列表里", "target");
+        }
+        address = found;
+    }
+
+    utilxx_base::Json request = utilxx_base::Json::object();
+    request["cmd"]            = cmd;
+    request["args"]           = call.args.is_object() ? call.args.value("args", utilxx_base::Json::object())
+                                                      : utilxx_base::Json::object();
+    utilxx::HeaderMap headers;
+    if (auto credential = argString(call.args, "password"); !credential.empty()) {
+        headers.set("Authorization", "Bearer " + credential);
+    }
+    utilxx::RequestConfig httpConfig;
+    httpConfig.connectTimeout   = std::chrono::seconds{5};
+    httpConfig.readChunkTimeout = std::chrono::seconds{30};
+    auto response = co_await agentxx::util::catchErrorToUnexpectedAsync<utilxx::HttpResponse>(
+        [&]() -> asio::awaitable<std::expected<utilxx::HttpResponse, std::string>> {
+            co_return co_await utilxx::HttpClient::requestAsync(
+                "POST",
+                "http://" + address + "/cli",
+                request.dump(),
+                "application/json",
+                headers,
+                httpConfig
+            );
+        }
+    );
+    if (!response.has_value()) {
+        co_return CommandOutcome::failure(CommandError::Timeout, response.error());
+    }
+    auto body = parseJsonSafe(response->body);
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["status"]         = response->status;
+    data["reply"]          = body;
+    if (response->status != 200) {
+        co_return CommandOutcome::failure(
+            CommandError::Internal,
+            fmt::format("目标返回 HTTP {}", response->status)
+        );
+    }
+    co_return CommandOutcome::success(std::move(data));
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdLanTokenList(CommandCall& call) {
+    (void)call;
+    utilxx_base::Json tokens = utilxx_base::Json::array();
+    if (tokenStore_) {
+        for (const auto& token : tokenStore_->list()) {
+            utilxx_base::Json item = utilxx_base::Json::object();
+            item["id"]             = token.id;
+            item["name"]           = token.name;
+            item["scope"]          = token.scope;
+            item["issuedAtMs"]     = token.issuedAtMs;
+            tokens.push_back(std::move(item));
+        }
+    }
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["tokens"]         = std::move(tokens);
+    co_return CommandOutcome::success(std::move(data));
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdLanTokenIssue(CommandCall& call) {
+    const auto name  = argString(call.args, "name");
+    const auto scope = argString(call.args, "scope");
+    if (!tokenStore_) {
+        co_return CommandOutcome::failure(CommandError::Unsupported, "没有令牌存储");
+    }
+    const auto token = tokenStore_->issue(name, scope.empty() ? std::string{"chat"} : scope);
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["id"]             = token.id;
+    data["name"]           = token.name;
+    data["scope"]          = token.scope;
+    data["token"]          = token.token;
+    co_return CommandOutcome::success(std::move(data));
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdLanTokenRevoke(CommandCall& call) {
+    const auto id = argString(call.args, "id");
+    if (!id.empty() && tokenStore_ && tokenStore_->revoke(id)) {
+        co_return CommandOutcome::success(utilxx_base::Json::object());
+    }
+    co_return CommandOutcome::failure(CommandError::InvalidArgs, "令牌不存在", "id");
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdLanPeersAdd(CommandCall& call) {
+    const auto address = argString(call.args, "address");
+    if (address.empty() || !peerStore_) {
+        co_return CommandOutcome::failure(CommandError::InvalidArgs, "缺少地址", "address");
+    }
+    peerStore_->addManualPeer(address, argString(call.args, "name"));
+    if (discovery_) {
+        discovery_->setManualPeers(peerStore_->manualPeers());
+    }
+    co_return CommandOutcome::success(utilxx_base::Json::object());
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::cmdLanPeersRemove(CommandCall& call) {
+    const auto address = argString(call.args, "address");
+    if (address.empty() || !peerStore_) {
+        co_return CommandOutcome::failure(CommandError::InvalidArgs, "缺少地址", "address");
+    }
+    peerStore_->removeManualPeer(address);
+    if (discovery_) {
+        discovery_->setManualPeers(peerStore_->manualPeers());
+    }
+    co_return CommandOutcome::success(utilxx_base::Json::object());
+}
+
+// ---------------------------------------------------------------------------
+// 命令注册
+// ---------------------------------------------------------------------------
+
+void ControlPlane::registerBuiltinCommands() {
+    auto self = weak_from_this();
+    auto bind = [self](asio::awaitable<CommandOutcome> (ControlPlane::*handler)(CommandCall&)) {
+        return [self, handler](CommandCall& call) -> asio::awaitable<CommandOutcome> {
+            auto plane = self.lock();
+            if (!plane) {
+                co_return CommandOutcome::failure(CommandError::Internal, "控制面已关闭");
+            }
+            co_return co_await ((*plane).*handler)(call);
+        };
+    };
+    auto add = [this, &bind](
+                   std::string                name,
+                   std::string                summary,
+                   CommandSafety              safety,
+                   std::vector<CommandParam>  params,
+                   asio::awaitable<CommandOutcome> (ControlPlane::*handler)(CommandCall&),
+                   uint32_t                   faces = CommandFace::BuiltinDefault
+               ) {
+        CommandSpec spec;
+        spec.name    = std::move(name);
+        spec.summary = std::move(summary);
+        spec.safety  = safety;
+        spec.params  = std::move(params);
+        spec.faces   = faces;
+        spec.handler = bind(handler);
+        std::string error;
+        if (!commands_.add(std::move(spec), &error)) {
+            XX_LOGE("[control] register builtin command failed: {}", error);
+        }
+    };
+
+    const uint32_t kAll = CommandFace::BuiltinDefault | CommandFace::Ffi | CommandFace::Plugin;
+
+    // ---- app.* ----
+    add("app.ping", "存活与就绪", CommandSafety::RemoteSafe, {}, &ControlPlane::cmdAppPing, kAll);
+    add("app.info", "runtime 完整信息 (不含令牌)", CommandSafety::RemoteSafe, {}, &ControlPlane::cmdAppInfo, kAll);
+    add("app.commands", "命令表 (自描述)", CommandSafety::RemoteSafe, {}, &ControlPlane::cmdAppCommands, kAll);
+    add("app.stop", "停止本进程的 agent 侧", CommandSafety::Local,
+        params({{"force", "boolean", false, "立即退出"}}), &ControlPlane::cmdAppStop,
+        CommandFace::Http | CommandFace::Plugin);
+    add("app.log", "日志尾部", CommandSafety::Local,
+        params({{"limit", "integer", false, "最多多少行 (默认 100)"},
+                {"keyword", "string", false, "只保留包含该关键词的行"}}),
+        &ControlPlane::cmdAppLog, kAll);
+    add("app.plugins", "已加载插件与各自命令条数", CommandSafety::Local, {},
+        &ControlPlane::cmdAppPlugins, kAll);
+
+    // ---- session.* ----
+    add("session.list", "会话列表", CommandSafety::RemoteSafe,
+        params({{"limit", "integer", false, "最多返回多少条"},
+                {"beforeMs", "integer", false, "分页游标 (毫秒时间戳)"}}),
+        &ControlPlane::cmdSessionList, kAll);
+    add("session.current", "当前默认会话", CommandSafety::RemoteSafe, {},
+        &ControlPlane::cmdSessionCurrent, kAll);
+    add("session.new", "新建会话 (只生成 id, 首次输入才写入会话库)", CommandSafety::RemoteSafe,
+        params({{"title", "string", false, "会话标题"}}), &ControlPlane::cmdSessionNew, kAll);
+    add("session.select", "改控制面的默认会话 (不动界面)", CommandSafety::RemoteSafe,
+        params({{"id", "string", true, "会话 id"}}), &ControlPlane::cmdSessionSelect, kAll);
+    add("session.rename", "重命名会话", CommandSafety::RemoteSafe,
+        params({{"id", "string", false, "会话 id (空 = 当前会话)"},
+                {"title", "string", true, "新标题"}}),
+        &ControlPlane::cmdSessionRename, kAll);
+    add("session.compact", "压缩会话上下文", CommandSafety::RemoteSafe,
+        params({{"id", "string", false, "会话 id"}}), &ControlPlane::cmdSessionCompact, kAll);
+    add("session.context", "会话的 LLM 上下文消息", CommandSafety::RemoteSafe,
+        params({{"id", "string", false, "会话 id"},
+                {"limit", "integer", false, "只回最近这么多条"}}),
+        &ControlPlane::cmdSessionContext, kAll);
+    add("session.stats", "上下文统计 (token / 用量 / 后台任务)", CommandSafety::RemoteSafe,
+        params({{"id", "string", false, "会话 id"}}), &ControlPlane::cmdSessionStats, kAll);
+
+    // ---- input.* ----
+    add("input.send", "发一条输入并等待本轮结束", CommandSafety::RemoteSafe,
+        params({{"text", "string", true, "要发送的内容"},
+                {"sessionId", "string", false, "会话 id"},
+                {"model", "string", false, "本轮使用的模型"},
+                {"delivery", "string", false, "投递模式: next-turn / next-step / inject / collect"},
+                {"wait", "boolean", false, "是否等本轮结束 (默认 true)"}}),
+        &ControlPlane::cmdInputSend, kAll);
+    add("input.cancel", "取消当前轮次", CommandSafety::RemoteSafe,
+        params({{"sessionId", "string", false, "会话 id"}}), &ControlPlane::cmdInputCancel, kAll);
+    add("input.queue.list", "排队中的输入", CommandSafety::RemoteSafe,
+        params({{"sessionId", "string", false, "会话 id"}}), &ControlPlane::cmdInputQueueList, kAll);
+    add("input.queue.clear", "清空排队输入", CommandSafety::RemoteSafe,
+        params({{"sessionId", "string", false, "会话 id"}}), &ControlPlane::cmdInputQueueClear, kAll);
+    add("input.queue.remove", "删除一条排队输入", CommandSafety::RemoteSafe,
+        params({{"sessionId", "string", false, "会话 id"},
+                {"itemId", "string", true, "排队条目 id"}}),
+        &ControlPlane::cmdInputQueueRemove, kAll);
+    add("input.queue.run_next", "打断当前轮次并立即执行队首", CommandSafety::RemoteSafe,
+        params({{"sessionId", "string", false, "会话 id"}}),
+        &ControlPlane::cmdInputQueueRunNext, kAll);
+
+    // ---- model.* ----
+    add("model.list", "模型清单", CommandSafety::RemoteSafe,
+        params({{"id", "string", false, "会话 id"}}), &ControlPlane::cmdModelList, kAll);
+    add("model.select", "切换会话模型", CommandSafety::RemoteSafe,
+        params({{"name", "string", true, "模型名"}, {"sessionId", "string", false, "会话 id"}}),
+        &ControlPlane::cmdModelSelect, kAll);
+    add("model.add", "运行时新增模型", CommandSafety::Local, {}, &ControlPlane::cmdModelAdd, kAll);
+    add("model.remove", "运行时删除模型", CommandSafety::Local,
+        params({{"name", "string", true, "模型名"}}), &ControlPlane::cmdModelRemove, kAll);
+
+    // ---- permission.* / interrupt.* ----
+    add("permission.get_state", "权限状态 (是否完全授权)", CommandSafety::RemoteSafe, {},
+        &ControlPlane::cmdPermissionGetState, kAll);
+    add("permission.set_full_auth", "切换完全授权", CommandSafety::Local,
+        params({{"enable", "boolean", true, "true = 完全授权"}}),
+        &ControlPlane::cmdPermissionSetFullAuth, kAll);
+    add("interrupt.list", "等待中的询问", CommandSafety::RemoteSafe, {},
+        &ControlPlane::cmdInterruptList, kAll);
+    add("interrupt.respond", "回答一条等待中的询问", CommandSafety::RemoteConfirm,
+        params({{"id", "integer", true, "询问 id"}, {"result", "object", false, "回答内容"}}),
+        &ControlPlane::cmdInterruptRespond, kAll);
+
+    // ---- tool.* / async.* / event.* ----
+    add("tool.list", "本进程加载的工具", CommandSafety::RemoteSafe, {}, &ControlPlane::cmdToolList, kAll);
+    add("tool.call", "直接执行一个工具", CommandSafety::Local,
+        params({{"name", "string", true, "工具名"}, {"args", "object", false, "工具参数"}}),
+        &ControlPlane::cmdToolCall, kAll);
+    add("async.list", "后台任务列表", CommandSafety::RemoteSafe,
+        params({{"id", "string", false, "会话 id"}}), &ControlPlane::cmdAsyncList, kAll);
+    add("async.cancel", "取消一个后台任务", CommandSafety::RemoteSafe,
+        params({{"id", "string", true, "任务 id"}}), &ControlPlane::cmdAsyncCancel, kAll);
+    add("event.read", "事件中心的记录", CommandSafety::RemoteSafe,
+        params({{"name", "string", false, "事件名前缀"}, {"limit", "integer", false, "最多条数"}}),
+        &ControlPlane::cmdEventRead, kAll);
+    add("event.publish", "发布一个事件值", CommandSafety::Local,
+        params({{"name", "string", true, "事件名"}, {"value", "object", false, "值"}}),
+        &ControlPlane::cmdEventPublish, kAll);
+
+    // ---- lan.* ----
+    add("lan.devices", "局域网设备列表", CommandSafety::RemoteSafe,
+        params({{"refresh", "boolean", false, "先发一轮查询"}}), &ControlPlane::cmdLanDevices, kAll);
+    add("lan.status", "广播与浏览状态", CommandSafety::RemoteSafe, {}, &ControlPlane::cmdLanStatus, kAll);
+    add("lan.send", "向别的设备发一条命令", CommandSafety::RemoteConfirm,
+        params({{"target", "string", true, "设备 id 或 ip:port"},
+                {"cmd", "string", true, "命令名"},
+                {"args", "object", false, "命令参数"},
+                {"password", "string", false, "对方的凭据"}}),
+        &ControlPlane::cmdLanSend, kAll);
+    add("lan.token.list", "已签发的远程令牌", CommandSafety::Local, {},
+        &ControlPlane::cmdLanTokenList, kAll);
+    add("lan.token.issue", "签发一枚远程令牌", CommandSafety::Local,
+        params({{"name", "string", false, "给谁用"}, {"scope", "string", false, "read / chat / full"}}),
+        &ControlPlane::cmdLanTokenIssue, kAll);
+    add("lan.token.revoke", "撤销一枚远程令牌", CommandSafety::Local,
+        params({{"id", "string", true, "令牌 id"}}), &ControlPlane::cmdLanTokenRevoke, kAll);
+    add("lan.peers.add", "手工添加一台设备", CommandSafety::Local,
+        params({{"address", "string", true, "ip:port"}, {"name", "string", false, "显示名"}}),
+        &ControlPlane::cmdLanPeersAdd, kAll);
+    add("lan.peers.remove", "移除手工添加的设备", CommandSafety::Local,
+        params({{"address", "string", true, "ip:port"}}), &ControlPlane::cmdLanPeersRemove, kAll);
+
+    // ---- ui.* ----
+    add("ui.switch_session", "让本机界面切到指定会话", CommandSafety::Local,
+        params({{"id", "string", true, "会话 id"}}), &ControlPlane::cmdUiSwitchSession,
+        CommandFace::Http | CommandFace::Plugin);
+
+    XX_LOGI("[control] {} builtin command(s) registered", commands_.size());
+}
+
+std::string ControlPlane::registerPluginCommand(CommandSpec spec) {
+    std::string error;
+    if (!commands_.add(std::move(spec), &error)) {
+        return error;
+    }
+    return {};
+}
+
+bool ControlPlane::unregisterPluginCommand(std::string_view name) {
+    const auto* spec = commands_.find(name);
+    if (spec == nullptr || spec->source == "builtin") {
+        return false;
+    }
+    return commands_.remove(name);
+}
+
+asio::awaitable<CommandOutcome> ControlPlane::runPluginCommand(
+    std::string name,
+    std::string argsJson,
+    std::string sessionId,
+    std::string pluginId,
+    int         nested
+) {
+    if (nested > kCommandNestingLimit) {
+        co_return CommandOutcome::failure(
+            CommandError::PermissionDenied,
+            "命令嵌套调用超过上限"
+        );
+    }
+    CommandCall call;
+    call.face      = CommandFace::Plugin;
+    call.fromLocal = true; // 插件调用等同本机来源 (审计里记 source)
+    call.source    = "plugin." + pluginId;
+    call.sessionId = std::move(sessionId);
+    call.nested    = nested;
+    call.args      = parseJsonObject(argsJson);
+    co_return co_await runCommand(std::move(name), std::move(call));
+}
+
+} // namespace control
+} // namespace agentxx

@@ -235,7 +235,7 @@ static void runLocalUnifiedMain(std::shared_ptr<agent::CodeAgent> agent, Coro co
 }
 
 static asio::awaitable<void>
-    runLocalCliUnifiedAsync(std::shared_ptr<agent::CodeAgent> agent, ClientPluginConfigs plugins) {
+    runLocalStdioUnifiedAsync(std::shared_ptr<agent::CodeAgent> agent, ClientPluginConfigs plugins) {
     auto clientEx = co_await asio::this_coro::executor;
     auto io       = std::make_shared<StdIOClientAgentIO>();
     // 每次启动生成唯一会话 id, 避免多实例/多次启动共用 "session" 导致会话串扰
@@ -252,7 +252,7 @@ static asio::awaitable<void>
     );
     co_await pluginMgr->loadConfiguredClientPlugins(plugins);
 
-    XX_LOGI("======= Agentxx Client (CLI, in-process unified) =======");
+    XX_LOGI("======= Agentxx Client (stdio, in-process unified) =======");
     auto runtime = setupLocalUnifiedDirect(clientEx, agent, io, sessionId);
     // CLI 输入循环: 从 stdin 读取并发送 (插件命令先拦截)
     std::cout << "\n>>> " << std::flush;
@@ -283,8 +283,8 @@ static asio::awaitable<void>
     co_await pluginMgr->shutdownAsync();
 }
 
-void runLocalCliUnified(std::shared_ptr<agent::CodeAgent> agent, ClientPluginConfigs plugins) {
-    runLocalUnifiedMain(agent, runLocalCliUnifiedAsync(agent, std::move(plugins)));
+void runLocalStdioUnified(std::shared_ptr<agent::CodeAgent> agent, ClientPluginConfigs plugins) {
+    runLocalUnifiedMain(agent, runLocalStdioUnifiedAsync(agent, std::move(plugins)));
 }
 
 static asio::awaitable<void>
@@ -351,7 +351,7 @@ void runLocalTuiUnified(std::shared_ptr<agent::CodeAgent> agent, ClientPluginCon
 // Remote client (WS connection to agent server, WsAgentIOTransport 直连)
 // ---------------------------------------------------------------------------
 
-static asio::awaitable<void> runRemoteCliAsync(
+static asio::awaitable<void> runRemoteStdioAsync(
     std::string         url,
     std::string         token,
     std::string         model,
@@ -386,7 +386,7 @@ static asio::awaitable<void> runRemoteCliAsync(
         = std::make_shared<agent::WsAgentIOTransport>(ex, url, token, transportCfg, wsCfg);
     io->setTransport(transport);
 
-    XX_LOGI("======= Agentxx Remote Client (CLI, auto-reconnect) =======");
+    XX_LOGI("======= Agentxx Remote Client (stdio, auto-reconnect) =======");
 
     // 连接并握手
     agent::WireHello hello{
@@ -442,7 +442,7 @@ static asio::awaitable<void> runRemoteCliAsync(
     co_await pluginMgr->shutdownAsync();
 }
 
-void runRemoteCli(
+void runRemoteStdio(
     std::string_view    url,
     std::string_view    token,
     std::string_view    model,
@@ -453,7 +453,7 @@ void runRemoteCli(
     asio::io_context ctx;
     asio::co_spawn(
         ctx,
-        runRemoteCliAsync(
+        runRemoteStdioAsync(
             std::string{url},
             std::string{token},
             std::string{model},

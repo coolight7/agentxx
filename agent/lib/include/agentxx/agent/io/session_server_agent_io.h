@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -87,11 +88,34 @@ public:
 
     // ----- 多客户端 Transport 管理 (一对多 1:N) -----
 
+    /// 客户端端点角色
+    /// - `Ui`: 界面/交互端点 (终端界面、远程客户端)。参与"还有没有存活的客户端"
+    ///   判断, 因而影响断线宽限期、断线取消轮次、中断过期通知与后台任务统计推送
+    /// - `Control`: 控制面端点 (HTTP 命令面接入的那一个)。不参与上述判断:
+    ///   它的接入与离开不应当改变界面的行为
+    struct ClientOptions {
+        enum class Role : uint8_t {
+            Ui = 0,
+            Control = 1,
+        };
+
+        Role role = Role::Ui;
+    };
+
     /// 设置默认传输层 (覆写 AgentIOBase: 添加到客户端列表并设为当前 transport)
     void setTransport(std::shared_ptr<AgentIOTransportBase> transport) override;
 
     /// 接入一个新的客户端传输层
-    void attachClient(std::shared_ptr<AgentIOTransportBase> transport);
+    void attachClient(
+        std::shared_ptr<AgentIOTransportBase> transport,
+        ClientOptions                         options = {}
+    );
+
+    /// 接入一个控制面端点 (等同 `attachClient(transport, {Role::Control})`)
+    void attachControlClient(std::shared_ptr<AgentIOTransportBase> transport);
+
+    /// 本端点是否已接入该控制面传输
+    bool isControlClient(const std::shared_ptr<AgentIOTransportBase>& transport) const;
 
     /// 移除一个已断开的客户端传输层
     void detachClient(const std::shared_ptr<AgentIOTransportBase>& transport);
@@ -556,6 +580,10 @@ private:
 
     // 多客户端列表 (1:N 支持, 仅 ex_ 线程访问: attach/detach/broadcast)
     std::vector<std::shared_ptr<AgentIOTransportBase>> clients_;
+
+    // 控制面端点 (角色为 Control 的那些; 仅 ex_ 线程访问)
+    // - 广播照常发给它们 (事件流要看到增量), 但 [hasAliveClient] 不计它们
+    std::set<std::shared_ptr<AgentIOTransportBase>, std::owner_less<>> controlClients_;
 
     // delta 环形缓冲 (仅 ex_ 线程访问: sendToPeer 写, handleHello 读)
     std::deque<WireDelta> deltaBuffer_;

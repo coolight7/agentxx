@@ -4,6 +4,7 @@
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/channel_io_transport.h"
+#include "agentxx/control/control_plane.h"
 #include "agentxx/util/exception.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -191,6 +192,25 @@ asio::awaitable<void> AgentSessionRuntime::runMain() {
     if (cfg_.onServerReady) {
         cfg_.onServerReady();
     }
+    // 控制面: agent 端在 init 之后、对外就绪之前启动
+    // - 只建了 identity 与控制面对象的形态才会有 (tui / stdio / server)
+    // - 一般已有控制器解析: 本运行壳的会话控制器应当被控制面直接复用,
+    //   否则同一个会话会出现两个驱动者
+    if (auto ctx = agent->getContext(); ctx && ctx->controlPlane) {
+        std::weak_ptr<SessionServerAgentIO> weakServer = serverIO_;
+        const std::string                   sessionId  = cfg_.sessionId;
+        ctx->controlPlane->setControllerResolver(
+            [weakServer, sessionId](std::string_view requested)
+                -> std::shared_ptr<SessionServerAgentIO> {
+                if (requested != sessionId) {
+                    return nullptr;
+                }
+                return weakServer.lock();
+            }
+        );
+        ctx->controlPlane->setDefaultSessionId(sessionId);
+        ctx->controlPlane->start();
+    }
     // 拉取启动信息须在 init 之后: init 前组件尚未加载, 拉到的清单是空的
     if (cfg_.autoRequestComponents) {
         clientIO_->requestAppendComponentInfo(cfg_.sessionId);
@@ -199,6 +219,10 @@ asio::awaitable<void> AgentSessionRuntime::runMain() {
 
     // ---- 会话驱动循环 (取输入 → 跑一轮 → 推事件) ----
     co_await serverIO_->run();
+    // 驱动循环结束: 先关控制面 (停止监听/广播), 再收尾插件
+    if (auto ctx = agent->getContext(); ctx && ctx->controlPlane) {
+        ctx->controlPlane->stop();
+    }
     // 插件实例的 stop 事务派发在插件执行线程上: 自建的容器要等完再让它释放
     if (ownsHost_ && host_) {
         if (auto pluginHost = host_->pluginHost()) {

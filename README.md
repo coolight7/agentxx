@@ -254,7 +254,7 @@
     - 支持选择流式渲染思考内容方式（单行裁剪显示末尾内容/自动展开显示完整内容，完成时自动折叠）
     - 支持显示 LLM Api token速度、耗时、轮次完成时间点
     - 可选动画等级
-- ✅Cli: `agentxx cli`
+- ✅Cli: `agentxx stdio` (原 `agentxx cli`, 本轮改名; `agentxx cli` 现在是控制命令行)
     - 多用于辅助调试测试，非着重开发方向, 建议使用 TUI
 
 ### Server
@@ -424,7 +424,7 @@ cd {项目根目录}
 
 # client + server-io 在同一个进程内启动, agentxx 内的 client 包含两种UI:
 agentxx tui # 一个进程启动 TUI 界面 + server-io
-agentxx cli # 一个进程启动 cli + server-io
+agentxx stdio # 一个进程启动 cli + server-io
 
 # - client 和 server-io 分离为两个进程，两者使用 websocket 网络连接
 # - 自己开发 GUI 连接 server 可使用该方式连接

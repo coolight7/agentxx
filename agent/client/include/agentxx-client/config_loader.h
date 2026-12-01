@@ -149,6 +149,22 @@ struct YamlAppConfig {
     /// - 启动时读取后冻结 (镜像到 AgentConfigStatic::devMode), 只控制记录收集,
     ///   不改变任何行为
     bool devMode = false;
+
+    /// 服务监听地址 (yaml `server.host`, 默认 `0.0.0.0`)
+    /// - 整个服务共用一个地址: HTTP 控制面 (`/cli`、`/mcp`、`/active`) 与 `/agent`
+    /// - 命令行 `--host` 优先
+    std::string serverHost = "0.0.0.0";
+
+    /// `/agent` 的长期凭据 (yaml `server.agentServer.password`)
+    /// - 也是控制面的长期凭据 (本机来源不需要)
+    /// - 空 = 启动时随机生成一枚并只在日志里出现一次
+    /// - 命令行 `--password` 优先
+    std::string serverAgentPassword;
+
+    /// `/agent` 是否允许非本机连接 (yaml `server.agentServer.public`, 默认 false)
+    /// - `false`: 非本机连接直接拒绝 (与密码对不对无关)
+    /// - 控制面 (`/cli`、`/mcp`、`/active`) 不受它影响
+    bool serverAgentPublic = false;
 };
 
 /// 程序内置环境变量: 程序启动后的工作目录

@@ -712,7 +712,7 @@ agentxx [mode] [options]
 agentxx tui --config agentxx-config.yaml
 
 # Local CLI mode
-agentxx cli --config agentxx-config.yaml
+agentxx stdio --config agentxx-config.yaml
 
 # Launch WebSocket Server
 agentxx server --host 0.0.0.0 --port 17000 --config agentxx-config.yaml
@@ -721,7 +721,7 @@ agentxx server --host 0.0.0.0 --port 17000 --config agentxx-config.yaml
 agentxx tui --agent ws://192.168.1.100:17000/agent --token xxx
 
 # Connect to remote agent (CLI)
-agentxx cli --agent ws://192.168.1.100:17000/agent?token=xxx
+agentxx stdio --agent ws://192.168.1.100:17000/agent?token=xxx
 
 # ACP stdio service
 agentxx acp --config agentxx-config.yaml

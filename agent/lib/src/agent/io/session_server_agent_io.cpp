@@ -214,7 +214,10 @@ void SessionServerAgentIO::setTransport(std::shared_ptr<AgentIOTransportBase> tr
     }
 }
 
-void SessionServerAgentIO::attachClient(std::shared_ptr<AgentIOTransportBase> transport) {
+void SessionServerAgentIO::attachClient(
+    std::shared_ptr<AgentIOTransportBase> transport,
+    ClientOptions                         options
+) {
     if (!transport) {
         return;
     }
@@ -223,15 +226,31 @@ void SessionServerAgentIO::attachClient(std::shared_ptr<AgentIOTransportBase> tr
     if (it == clients_.end()) {
         clients_.push_back(transport);
     }
+    if (options.role == ClientOptions::Role::Control) {
+        controlClients_.insert(transport);
+    } else {
+        controlClients_.erase(transport);
+    }
     if (!transport_) {
         transport_ = transport;
     }
+}
+
+void SessionServerAgentIO::attachControlClient(std::shared_ptr<AgentIOTransportBase> transport) {
+    attachClient(std::move(transport), ClientOptions{.role = ClientOptions::Role::Control});
+}
+
+bool SessionServerAgentIO::isControlClient(
+    const std::shared_ptr<AgentIOTransportBase>& transport
+) const {
+    return transport && controlClients_.contains(transport);
 }
 
 void SessionServerAgentIO::detachClient(const std::shared_ptr<AgentIOTransportBase>& transport) {
     if (!transport) {
         return;
     }
+    controlClients_.erase(transport);
     auto it = std::find(clients_.begin(), clients_.end(), transport);
     if (it != clients_.end()) {
         clients_.erase(it);
@@ -246,8 +265,12 @@ size_t SessionServerAgentIO::clientCount() const noexcept {
 }
 
 bool SessionServerAgentIO::hasAliveClient() const noexcept {
+    // 控制面端点不算: 它在命令执行完后才接入, 界面不在时不能因此阻止宽限期启动
     for (const auto& t : clients_) {
-        if (t && t->alive()) {
+        if (!t || controlClients_.contains(t)) {
+            continue;
+        }
+        if (t->alive()) {
             return true;
         }
     }

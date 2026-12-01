@@ -18,7 +18,7 @@
 
 > 相关文档: [index.md](index.md) · [配置与设置边界](configuration.md)
 
-键数: 70
+键数: 73
 
 | 键路径 | 归属 | 类型 | 默认值 |
 |---|---|---|---|
@@ -41,6 +41,9 @@
 | `async_work.result_max_bytes` | 服务端 | int (字节) | 8192 |
 | `session.view_window_messages` | 服务端 | int (0 = 不淘汰) | 400 |
 | `dev_mode` | 服务端 | bool | false |
+| `server.host` | 服务端 | string | 0.0.0.0 |
+| `server.agentServer.public` | 服务端 | bool | false |
+| `server.agentServer.password` | 服务端 | string (空 = 启动时随机生成并写日志) | 空 |
 | `permission.mode` | 服务端 | enum (ask | all_ask | pass | deny) | ask |
 | `permission.whitelist.list` | 服务端 | list<string> | 空 |
 | `permission.blacklist.list` | 服务端 | list<string> | 空 |
@@ -224,6 +227,29 @@ session:
 
 ```yaml
 dev_mode: true
+```
+
+### `server.host`
+
+```yaml
+server:
+  host: 127.0.0.1
+```
+
+### `server.agentServer.public`
+
+```yaml
+server:
+  agentServer:
+    public: true
+```
+
+### `server.agentServer.password`
+
+```yaml
+server:
+  agentServer:
+    password: s3cret
 ```
 
 ### `permission.mode`

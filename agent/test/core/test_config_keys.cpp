@@ -470,6 +470,47 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
              return boolText(cfg.devMode);
          }}
     );
+    // ---- 服务段 (yaml `server` 块) ----
+    // 监听地址与两个凭据开关: 只有跑 agent 的进程读
+    out.push_back(
+        {"server.host",
+         "string",
+         "0.0.0.0",
+         "server:\n  host: 127.0.0.1\n",
+         "",
+         false,
+         "0.0.0.0",
+         "127.0.0.1",
+         [](const YamlAppConfig& cfg) {
+             return cfg.serverHost;
+         }}
+    );
+    out.push_back(
+        {"server.agentServer.public",
+         "bool",
+         "false",
+         "server:\n  agentServer:\n    public: true\n",
+         "",
+         false,
+         "false",
+         "true",
+         [](const YamlAppConfig& cfg) {
+             return boolText(cfg.serverAgentPublic);
+         }}
+    );
+    out.push_back(
+        {"server.agentServer.password",
+         "string (空 = 启动时随机生成并写日志)",
+         "空",
+         "server:\n  agentServer:\n    password: s3cret\n",
+         "",
+         false,
+         "",
+         "s3cret",
+         [](const YamlAppConfig& cfg) {
+             return cfg.serverAgentPassword;
+         }}
+    );
     out.push_back(
         {"permission.mode",
          "enum (ask | all_ask | pass | deny)",

@@ -57,7 +57,7 @@
 |---|---|---|
 | `resource_cli` | 同进程 CLI + Channel | 进程内 stdio 客户端 + agent, 真实轮次 + 100K/200K 上下文注入 + **真实逐轮往返** (每轮走完整流程, 无注入历史) |
 | `resource_tui` | 同进程(无界面) TUI + Channel | TUI 端点仅作协议端点 (不启动 FTXUI), 测同步/分页/消息窗口 |
-| `resource_split_cli` | 真实两进程 | `agentxx server` + `agentxx cli --agent ws://...`, 分别采样 |
+| `resource_split_cli` | 真实两进程 | `agentxx server` + `agentxx stdio --agent ws://...`, 分别采样 |
 | `resource_split_tui` | 真实 server + 连接客户端 | server 子进程 + bench 进程内 headless TUI 端点 (WS) |
 | `resource_ffi` | 动态库调用 | `dlopen(libagentxx.so)` + C ABI (`agentxx_ffi_call` 提交 + `EVT_RESULT` 应答) 驱动轮次 (对照组); 除 `startup`/`ctx100k`/`ctx200k` 外另有调用吞吐/合批/首屏尾窗子场景, 见下 |
 | `resource_real_tui` | 同进程 + **真实 TUI** | `TUIClientAgentIO::start()` 启动 FTXUI 界面线程, 采集帧耗时/帧数/渲染字节 |
@@ -510,7 +510,7 @@ wall 6288 → 4737 ms)。
 
 - 专用工作集 = 任务管理器"内存"列 (`Working Set - Private`); WS = 工作集;
   提交 = 私有字节; 单位 MB
-- 负载: `agentxx cli` + 本地 mock LLM (SSE 立即返回, 无 toolcall); 50 条 8KB
+- 负载: `agentxx stdio` + 本地 mock LLM (SSE 立即返回, 无 toolcall); 50 条 8KB
   用户消息 ≈ 100K token 上下文, 100 条 ≈ 200K token; 另加"5 条 × 80KB"作为
   "同样上下文、更少轮次"的对照
 - 每轮都要把整段上下文 (含历史) 重新序列化并发给 LLM, 是该负载 CPU 与临时缓冲的主要
@@ -608,7 +608,7 @@ cmake --build agent/build/windows-release --config Release --parallel 6
 
 - 负载侧: 起一个本地 OpenAI 兼容 mock 服务 (只回 SSE), 配置里写
   `base_url: http://127.0.0.1:<port>/v1` 且 `plugin.list: []`, 然后用
-  `agentxx cli --config <cfg>` 逐条送入固定大小的用户消息 (每条一轮),
+  `agentxx stdio --config <cfg>` 逐条送入固定大小的用户消息 (每条一轮),
   其间按固定间隔采样专用工作集/工作集/提交
 - Windows 专用工作集定义: `Win32_PerfFormattedData_PerfProc_Process.WorkingSetPrivate`
   (任务管理器"内存"列); WS / 提交取 `WorkingSet64` / `PrivateMemorySize64`
@@ -639,7 +639,7 @@ cmake --build agent/build/windows-release --config Release --parallel 6
 即依赖重写前), 只作量级对照。原始数据存于 `resource/benchmark/` 下两个目录
 (`2026-09-26_88fee6e0_windows-longctx/`、`2026-09-26_88fee6e0_linux-resource/`)。
 
-负载与方法 (与 §10 同一套记录项): Windows release, `agentxx cli` + 本地 mock LLM
+负载与方法 (与 §10 同一套记录项): Windows release, `agentxx stdio` + 本地 mock LLM
 (只回 SSE 且立即返回), 无插件, data_dir 指向临时目录, 经 stdin 逐条送入固定大小消息
 (每条一轮), 全部轮次被 mock 服务收到后空转 4 秒取稳态。分配次数取自
 `MIMALLOC_SHOW_STATS=1` 的退出统计 (只有 mimalloc 变体能取到)。
@@ -990,7 +990,7 @@ AgentRunner::run 帧            2,506,528 B
 | 生产路径 (agent 轮次) 最大帧 | 2.5 MB (`AgentRunner::run` 链) | **< 384 KiB** |
 
 运行时统计方式 (Windows release, `AGENTXX_ENABLE_MIMALLOC=ON` + `MIMALLOC_LINK=SHARED`,
-`agentxx cli` + mock LLM, 8 KB/轮):
+`agentxx stdio` + mock LLM, 8 KB/轮):
 
 | 指标 (50×8KB / 100×8KB) | 处置前 | 处置后 |
 |---|---|---|
@@ -1448,7 +1448,7 @@ token 估算与压缩改走功能埋点; `104d5c79`: 启用重复调用检查), 
 
 > 标注: 见第 16 节的标注段 (同日、同机器、同依赖、同构建开关); 本节运行时代码改动
 > 为工作区内的未提交改动 (7 个文件 +293/-26), 依赖与第 16 节完全相同。载荷仍是
-> `agentxx cli` + 本地 mock LLM (5 插件或无插件), 每条消息 8KB = 一轮,
+> `agentxx stdio` + 本地 mock LLM (5 插件或无插件), 每条消息 8KB = 一轮,
 > 稳态取"跑满轮次后空转 4 秒"的专用工作集 (与任务管理器"内存"列同一套定义)。原始数据:
 > [`resource/benchmark/2026-10-12_fc66f870_windows-resource/rounds_opt/`](../../../resource/benchmark/2026-10-12_fc66f870_windows-resource/rounds_opt/README.md)。
 

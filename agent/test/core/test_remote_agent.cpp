@@ -3192,7 +3192,7 @@ static asio::awaitable<void> test_agent_server_multi_client() {
     auto ex = co_await asio::this_coro::executor;
 
     agentxx::agent::io::AgentServer::Config srvCfg;
-    srvCfg.token             = "secret-123";
+    srvCfg.password          = "secret-123";
     srvCfg.autoGenerateToken = false;
     auto server              = std::make_shared<agentxx::agent::io::AgentServer>(
         std::shared_ptr<agentxx::agent::BaseAgent>{},

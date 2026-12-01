@@ -19,6 +19,7 @@
 #include "agentxx-test/core/test_concurrency.h"
 #include "agentxx-test/core/test_config_keys.h"
 #include "agentxx-test/core/test_config_validation.h"
+#include "agentxx-test/core/test_control_identity.h"
 #include "agentxx-test/core/test_datetime_tool.h"
 #include "agentxx-test/core/test_diff_util.h"
 #include "agentxx-test/core/test_event_bridge.h"
@@ -354,6 +355,7 @@ int main(int argn, char** argv) {
         runSync("boundaries", agentxx::test::testBoundaries);
         runSync("assembly_snapshot", agentxx::test::testAssemblySnapshotConfig);
         runSync("config_validation", agentxx::test::testConfigValidation);
+        runSync("control_identity", agentxx::test::testControlIdentity);
         runSync("config_keys", agentxx::test::testConfigKeys);
         runSync("log_modules", agentxx::test::testLogModuleLevels);
         runSync("task_scope", agentxx::test::testTaskScopeSemantics);

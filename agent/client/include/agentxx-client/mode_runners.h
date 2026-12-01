@@ -19,11 +19,11 @@ std::string generateUniqueSessionId();
 /// 内完成; 传入空列表 = 不加载 client 插件)
 using ClientPluginConfigs = std::vector<agent::PluginConfig>;
 
-void runLocalCliUnified(std::shared_ptr<agent::CodeAgent> agent, ClientPluginConfigs plugins = {});
+void runLocalStdioUnified(std::shared_ptr<agent::CodeAgent> agent, ClientPluginConfigs plugins = {});
 
 void runLocalTuiUnified(std::shared_ptr<agent::CodeAgent> agent, ClientPluginConfigs plugins = {});
 
-void runRemoteCli(
+void runRemoteStdio(
     std::string_view    url,
     std::string_view    token,
     std::string_view    model,

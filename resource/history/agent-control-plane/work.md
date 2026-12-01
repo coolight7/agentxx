@@ -8,7 +8,19 @@
 - [x] 第二轮评审（FFI 入口、`server` 配置段）已并入方案
 - [x] 第三轮评审（`/agent` 本机免密、插件接口）已并入方案
 - [x] 通读整理（第七步）
-- [ ] 评审通过后按 3.15 的阶段开工
+- [x] 评审通过后按 3.15 的阶段开工
+- [x] P0 模式改名与身份
+- [x] P1 控制面与命令行
+  - [x] 代码完成, Windows debug 全量构建通过
+  - [x] `control_identity` 59 项通过; `config_keys` 229 项通过 (生成物已重生成)
+  - [x] `remote_agent` 602 项、`wire_roundtrip`/`wire_schema`/`session_schema`/`view_replica`/
+    `events`/`task_scope`/`settings_db`/`storage_consistency` 共 2264 项通过
+  - [ ] 未做: 真实进程的端到端冒烟 (要一份带可用模型的 config, 本机没有)
+- [ ] P2 MCP、FFI 入口与会话命令补全
+- [ ] P3 深链接
+- [ ] P4 局域网发现与跨设备
+- [ ] P5 与 musicxx / lumenxx 互通
+- [ ] P6 插件接口
 
 ## 第一步：现状调查（agentxx）
 
@@ -20,7 +32,7 @@
 | `agent/client/src/mode_runners.cpp` | `setupLocalUnifiedDirect()` 经 `AgentSessionRuntime` 把客户端端点与 `SessionServerAgentIO` 直连；会话 id 每次启动新生成 |
 | `agent/lib/include/agentxx/agent/session_runtime.h` | `serverIO()` 能拿到会话控制器，控制面可从这里接入 |
 | `agent/lib/include/agentxx/agent/io/session_server_agent_io.h` | 1:N 多客户端、`attachClient`/`hasAliveClient`、delta 缓冲；宽限期只在"没有存活客户端且轮次进行中"启动 |
-| `agent/lib/src/agent/io/session_server_agent_io.cpp` | `hasAliveClient()` 还决定中断过期通知（约 482 行）与后台任务统计推送（约 3263 行）是否发出 |
+| `agent/lib/src/agent/io/session_server_agent_io.cpp` | `hasAliveClient()` 还决定中断过期通知与后台任务统计推送是否发出 |
 | `agent/lib/include/agentxx/agent/io/agent_server.h` | `getOrCreateController()` 私有，需要加一个只给控制面用的入口 |
 | `agent/lib/include/agentxx/protocol/mcp_server.h` + `agent/test/core/test_mcp.cpp` | MCP 服务端（HTTP + SSE + stdio）已实现且有测试，可直接复用 |
 | `agent/lib/src/ffi/ffi_ops.cpp` | 已有一张 `域名.动作` 的 op 表，命名可以沿用；实现绑在 FFI 自己的运行时上，不能直接复用 |
@@ -69,8 +81,8 @@
 
 | 意见 | 改动 |
 |---|---|
-| FFI 需要增加执行 CLI 命令的导出函数，让 app 自己的服务收到命令后转进来执行并取结果 | 新增 3.3.1（四个入口、两套实现）与 3.3.2（`agentxx_ffi_cli_exec` 同步导出 + op `cli.exec`、三种请求体、线程约定、支持范围、ABI 5→6）；2.4 补正 FFI 现状（版本 5、24 个符号）；代码结构与阶段（P2）加上 `ffi_cli.cpp` |
-| 配置增加 `server` 段：`server.host`、`server.agentServer.public`、`server.agentServer.password` | 3.12 改成"新增 `server` 段三个键"并写明默认值与归属；2.7 / 4.1 / 4.2 同步；3.2 的监听策略改用 `server.host`，并新增 `/agent` 的 `public` 判定；3.11 的凭据改成"本机令牌 + 密码 + 远程令牌"三种，鉴权顺序补上密码；`--token` 改名 `--password`（旧名保留为别名） |
+| FFI 需要增加执行 CLI 命令的导出函数 | 新增 3.3.1 与 3.3.2（`agentxx_ffi_cli_exec` 同步导出 + op `cli.exec`、三种请求体、线程约定、支持范围、ABI 5→6）；2.4 补正 FFI 现状；代码结构与阶段（P2）加上 `ffi_cli.cpp` |
+| 配置增加 `server` 段 | 3.12 改成"新增 `server` 段三个键"并写明默认值与归属；2.7 / 4.1 / 4.2 同步；3.2 的监听策略改用 `server.host`，并新增 `/agent` 的 `public` 判定；3.11 的凭据改成三种，鉴权顺序补上密码；`--token` 改名 `--password` |
 
 顺带修正：`ffi_api.h` 现在是版本 5、24 个导出符号（不是早期文档里的 15 个），本轮新增后为
 版本 6、25 个。
@@ -79,14 +91,11 @@
 
 | 意见 | 改动 |
 |---|---|
-| `AgentServer` 本机连接时不验证密码 | 1.3 表格加一行；2.2 补上现有鉴权写法（`authOk = token.empty() \|\| hello->token == token`）与 `handleWs()` 拿得到对端地址的事实；3.11 新增"`/agent` 的连接规则"表（本机免密 / 非本机看 `public` 再看密码）、实现方式（对端地址传给 `serveTransport()`、新增 `net_peer`）、`Config::token` 改名 `password` |
-| 控制面增加插件接口，把各种控制方式统一到一份实现再导出到各面 | 新增 3.14（3.14.1 与已有工具/能力/广播的分工、3.14.2 表结构与注册规则、3.14.3 插件调用命令、3.14.4 一处实现五个出口、3.14.5 生命周期与多实例、3.14.6 MCP 工具面取舍、3.14.7 表清单与校验）；1.3 / 2.9 / 3.3.1 同步指向它；原"分阶段实施"改为 3.15 并加 P6；3.13 补 `plugin_control_bridge` / `net_peer` 与要改的插件头文件；4.1 接口表 18 → 19；5.1 加 `control_plugin`，5.2 加第 12 条手工验证，5.3 必跑加 `plugins`；6 加四条风险（`/agent` 本机免密、插件命令越权与撞名、插件命令递归、新表抬高 boundaries 校验） |
+| `AgentServer` 本机连接时不验证密码 | 1.3 表格加一行；2.2 补上现有鉴权写法与 `handleWs()` 拿得到对端地址的事实；3.11 新增"`/agent` 的连接规则"表、实现方式（新增 `net_peer`）、`Config::token` 改名 `password` |
+| 控制面增加插件接口 | 新增 3.14（分工、表结构与注册规则、插件调用命令、一处实现五个出口、生命周期、MCP 工具面取舍、表清单与校验）；1.3 / 2.9 / 3.3.1 同步；原"分阶段实施"改为 3.15 并加 P6 |
 
-顺带调整：内置的插件信息命令从 `plugin.list` 改名 `app.plugins`，把 `plugin.` 整个前缀留给插件
-（与事件、能力的命名空间一致）；`session.select` 保留自己的名字并注明与 FFI `session.switch`
-的区别（后者等于 `ui.switch_session`）；插件命令的远程调用按 `full` 范围处理（插件没声明
-`read` / `chat` 粒度）；全文清掉两个停用词（对照 `writing-style.md` 的对照表），并把 `/agent` 鉴权的两处旧说法
-（3.2 路由表、4.1 对外接口）改成与本机免密一致。
+顺带调整：内置的插件信息命令从 `plugin.list` 改名 `app.plugins`；`session.select` 保留自己的名字
+并注明与 FFI `session.switch` 的区别；插件命令的远程调用按 `full` 范围处理。
 
 ## 第七步：通读整理
 
@@ -94,29 +103,136 @@
 
 | 发现 | 处理 |
 |---|---|
-| 插件命令默认带 `ffi` 位，但 3.3.2 说 `cli.exec` 只支持"有对应 op 的命令"，两边矛盾 | 统一成一处实现：`cli.exec` 查命令表、调同一套处理函数（控制器来自 FFI 运行时），支持范围改为"`faces` 含 `ffi` 的命令"；3.3.1 / 3.3.2 / 3.13 / 3.14.4 同步，3.3.1 标题从"两套实现"改成"一处实现" |
-| `peers.json` 写了两个路径（注册目录 / `data_dir`） | 统一到 `{data_dir}/control/peers.json`（`manual` 段放手工设备，`peers` 段放别人签给我们的令牌）；3.3 / 3.6 / 3.9 / 3.10 / 3.12 同步；注册目录在临时目录，不适合存用户设置 |
-| 深链接可以带 `local` 命令（例如 `tool.call`），等于网页能给本机下命令 | 链接只承载 `remote_safe` 命令；3.8.1 / 3.8.3 / 3.8.4 / 3.8.5 / 3.8.6 / 5.2 / 6 同步；删掉"无界面时由接收进程在终端里问一次"的旧流程（本机来源本来就不弹确认） |
-| `remote_confirm` 对本机来源也要确认，命令行自己发一条就要点一次 | 明确只对非本机来源弹询问（3.3 安全级别表、3.11 命令级检查） |
-| MCP 工具名与"`.` 换 `_`、加 `agentxx_` 前缀"的规则不一致 | 改为 `agentxx_tool_list` / `agentxx_lan_devices`，并写明短名（`agentxx_chat`、`agentxx_cancel`）的别名表在 `mcp_bridge.cpp` |
-| 退出码 2 只写"没有运行中的目标"，但 3.8.3 也用它表示本机有多个候选；4 写了"HTTP 非 2xx" | 2 改成"找不到唯一目标"；4 改成"命令执行失败（`ok:false`），或 5xx / 未就绪" |
-| 注册目录的覆盖方式写成给命令行用的 `--registry`，但 agent 侧没有这个参数 | 改为环境变量 `AGENTXX_RUNTIME_DIR`（agent 与命令行都读），`--registry` 只作命令行侧覆盖 |
-| `app.plugins` 的结果里没有命令条数，3.14.5 却说要靠它查"为什么调不到" | 结果加 `commands` 字段；命令表里挪到 `app.*` 一组 |
-| 全角引号与直引号混用，个别口语化的词不符合用词约定 | 统一成直引号（plan.md 8 对、work.md 3 对），口语化的词改成具体说法 |
-
-另外补了几处：`/control` 改为带令牌头（不用 `sign`），链接说明补上"要让界面也切会话用
-`cli ui switch-session`"，3.14.2 的"三个成员"改为"三个函数成员"，退出码说明不再声称与
-musicxx 一致（只说脚本可据此判断）。
+| 插件命令默认带 `ffi` 位，但 3.3.2 说 `cli.exec` 只支持"有对应 op 的命令" | 统一成一处实现 |
+| `peers.json` 写了两个路径 | 统一到 `{data_dir}/control/peers.json` |
+| 深链接可以带 `local` 命令 | 链接只承载 `remote_safe` 命令 |
+| `remote_confirm` 对本机来源也要确认 | 明确只对非本机来源弹询问 |
+| MCP 工具名规则不一致 | 改成 `agentxx_tool_list` / `agentxx_lan_devices`，短名别名表写在 `mcp_bridge.cpp` |
+| 退出码 2 / 4 的含义 | 2 = 找不到唯一目标；4 = 命令执行失败或 5xx |
+| 注册目录覆盖方式 | 改为环境变量 `AGENTXX_RUNTIME_DIR`，`--registry` 只作命令行侧覆盖 |
+| `app.plugins` 结果缺命令条数 | 结果加 `commands` 字段 |
+| 全角引号与直引号混用 | 统一成直引号 |
 
 ## 第八步：第四轮确认
 
-| 确认项 | 结果 | 改动 |
+| 确认项 | 结果 |
+|---|---|
+| `server.agentServer.password` 为空 | 保持启动随机生成并写日志 |
+| 示例插件位置 | `agent/plugins/example_feature` |
+
+## 第九步：P0 模式改名与身份
+
+改动的文件：
+
+| 文件 | 改动 |
+|---|---|
+| `agent/lib/include/agentxx/control/constants.h`（新） | 控制面固定参数（协议版本、应用名、注册目录、mDNS 取值、路由名、超时与限流） |
+| `agent/lib/include/agentxx/control/identity.h` + `src/control/identity.cpp`（新） | `RuntimeIdentity`、注册文件读写、过期判断、`RuntimeRegistry`（写盘线程按 5 秒节流） |
+| `agent/lib/include/agentxx/control/net_peer.h` + `src/control/net_peer.cpp`（新） | 对端地址与本机地址判定（回环、本机网卡；`169.254.x.x` 与组播不算本机） |
+| `agent/lib/include/agentxx/agent/context.h` | 挂 `runtimeRegistry` 与 `controlPlane` 两个进程级引用 |
+| `agent/client/main.cpp` | 形态改名（`cli` → `stdio`）、新增 `cli` 子命令入口（配置加载前处理）、`--password`（`--token` 保留为别名）、`--host/--port` 默认值改为按形态取、建立 identity 与控制面对象 |
+| `agent/client/src/mode_runners.cpp` / `mode_runners.h` | `runLocalCliUnified` → `runLocalStdioUnified`，`runRemoteCli` → `runRemoteStdio` |
+| `agent/client/src/config_loader.cpp` / `config_loader.h` | 新增 `server.host` / `server.agentServer.public` / `server.agentServer.password` 三个键 |
+| `agent/lib/include/agentxx/agent/io/agent_server.h` + `agent_server.cpp` | `Config::token` 改名 `password`、新增 `agentServerPublic`；新增 `controllerFor` / `ensure` 入口与 `httpServer()`；`/agent` 鉴权改为"本机免密 → 非本机看 public → 再比密码" |
+| `agent/client/include/agentxx-client/control/cli_runner.h` + `src/control/cli_runner.cpp`（新） | `agentxx cli` 的子命令与退出码 |
+| `agent/test/core/test_control_identity.cpp`（新） | 身份与注册文件测试模块 |
+| `README.md` / `docs/**` | `agentxx cli` → `agentxx stdio` |
+
+验证：见本文件末尾"验证命令"。
+
+## 第十步：P1 控制面与命令行
+
+新增的库文件：
+
+| 文件 | 内容 |
+|---|---|
+| `control/command.h` + `command.cpp` | 命令描述、安全级别、参数声明与检查、CLI 信封 |
+| `control/command_registry.h` + `command_registry.cpp` | 注册/查找/自描述表；命令名与插件短名校验 |
+| `control/control_client_io.h` + `control_client_io.cpp` | 控制面接入会话的客户端端点（按 reqId 等应答、转发事件、中断应答与超时拒绝） |
+| `control/control_auth.h` + `control_auth.cpp` | 三种凭据、令牌范围、频率限制、远程令牌表 |
+| `control/control_plane.h` + `control_plane.cpp` | 控制面组装：命令表、控制器解析、订阅分发、审计 |
+| `control/control_routes.cpp` | HTTP 路由（兜底分发 + 事件流）、鉴权、`/active`、`/help` |
+| `control/commands_session.cpp` | `session.*`、`input.*`、`permission.*`、`interrupt.*`、`ui.*` |
+| `control/commands_app.cpp` | 命令注册 + `app.*`、`model.*`、`tool.*`、`async.*`、`event.*`、`lan.*` |
+| `control/json_util.h` | 宽松 JSON 解析（`Json::parse` 失败会抛异常，读配置/注册文件不应抛） |
+| `control/peer_store.h` + `peer_store.cpp` | 手工设备与"别人签给我们的令牌" |
+| `control/mdns.h` + `mdns.cpp` | mDNS 报文编解码（PTR/SRV/TXT/A，名字压缩指针） |
+| `control/discovery.h` + `discovery.cpp` | mDNS 广播/浏览、设备表、存活探测与离线标记 |
+| `client/control/cli_client.h` + `src/control/cli_client.cpp` | 命令行到控制面的 HTTP 客户端、目标解析、事件流 |
+| `third_party/cxx_utilxx`（`udp.h` / `udp.cpp`） | `UdpConfig` 新增 `multicastTtl` / `reusePort` |
+
+改动的既有文件：
+
+| 文件 | 改动 |
+|---|---|
+| `session_server_agent_io.h` + `.cpp` | `attachClient()` 增加角色（`Ui` / `Control`）；`hasAliveClient()` 只统计 `Ui` |
+| `session_runtime.cpp` | `init()` 之后启动控制面（本运行壳的会话控制器作为解析目标） |
+| `main.cpp` | `server` 形态把控制面挂到同一个 HTTP 服务上 |
+
+## 第十一步：构建修正（Windows debug）
+
+第一轮全量编译暴露的问题与处理（都是新代码自身的错误，不改设计）：
+
+| 报错位置 | 原因 | 处理 |
 |---|---|---|
-| `server.agentServer.password` 为空 | 保持启动随机生成并写日志 | 3.12 去掉待确认，改成定案，并补一句"默认启动即可用，要固定凭据就写配置或用 `--password`" |
-| 示例插件位置 | `agent/plugins/example_feature` | 3.13 既有文件表加一行；3.14.7 加"示例"一条；3.15 P6 写明注册两条命令（`remote_safe` 与 `local`）并演示 `call_command`；5.2 第 12 条改成用它手工验证 |
+| `identity.cpp` 里 `Json::parse` 三参数调用 | `utilxx_base::Json::parse` 只有单参数重载且失败抛异常 | 新增 `control/json_util.h` 的 `parseJsonSafe` / `parseJsonObject`，四处调用改用它们 |
+| `agent_server.cpp` 不认识 `RuntimeRegistry` | 只前向声明了类型，没包含 `identity.h` | 补 include |
+| `session_runtime.cpp` 不认识 `ControlPlane` 成员 | 只前向声明 | 补 `#include "agentxx/control/control_plane.h"` |
+| `control_auth.h` 报 `CommandSafety` 未定义、后续所有类型落进 `agentxx::agentxx` | 头文件里多写了一层 `namespace agentxx {`，`util` 命名空间后面又开了一次 `agentxx` | 删掉重复的那层 |
+| `control_plane.cpp` 不认识 `BaseAgent` 成员 | 只有前向声明 | 补 `#include "agentxx/agent/base_agent.h"` |
+| `control_plane.cpp` 调 `onRuntimeStopping()` 被拒 | 该虚函数在 `EmbeddedClientAgentIO` 里是 protected | 端点新增公开的 `shutdown()` 转发 |
+| `command.h` 里 `asio::awaitable` 报“不是命名空间” | 本仓库的 asio 是 Boost.Asio + 全局别名 `namespace asio = ::boost::asio`，别名由 `utilxx_base/asio_error.h` 提供；头文件先包含 `asio/awaitable.hpp` 时别名还没来 | 在 `command.h` / `control_plane.h` / `control_client_io.h` / `discovery.h` 里先包含 `utilxx_base/asio_error.h` |
+| `commands_session.cpp` 读 `ViewMessage::content` | 展示消息正文的字段名是 `text` | 改为 `text` |
+| `timer.cancel(ec)` 编译失败（三处） | Boost.Asio 的定时器 `cancel()` 不接受 error_code 参数 | 改成 `cancel()` |
+| 内置命令全部回“控制面已关闭” | `registerBuiltinCommands()` 在构造函数里调，`weak_from_this()` 还是空的 | 改到 `create()` 建好 `shared_ptr` 之后注册 |
+| `discovery.cpp` 析构时发 goodbye | 析构里已经没有 `shared_ptr`，`shared_from_this()` 会抛 `bad_weak_ptr` | 析构只关 socket；`stop()` 把 socket 交给一个协程，发完 goodbye 再关 |
+| 局域网命令的请求头拼不出来 | `utilxx::HeaderMap` 不能从 `vector<pair>` 构造 | 改用 `headers.set(...)` |
+
+## 验证命令
+
+结果 (Windows debug, 2026-12-02):
+
+| 项 | 结果 |
+|---|---|
+| `agent/script/windows_debug_build.bat` | 通过 (exit 0) |
+| `agentxx_test control_identity` | passed=59 failed=0 |
+| `agentxx_test config_keys` | passed=229 failed=0 (新键已写进 `agent/schema/config-keys.json` 与 `docs/zh-cn/design/config-keys.md`) |
+| `agentxx_test remote_agent` | passed=602 failed=0 |
+| 其余回退检查 | `wire_roundtrip` / `wire_schema` / `session_schema` / `view_replica` / `events` / `task_scope` / `settings_db` / `storage_consistency` 共 2264 项全通过 |
+| `agentxx_test boundaries` | 失败: 5 处 `宿主` 命中来自 `ffi_api.h`、`client_plugin_manager.h`、`ffi_client_plugin.cpp`。这些文件本次未改, 是仓库原有内容；本任务新增文件已无停用词 |
+
+```bash
+# 构建
+agent/script/windows_debug_build.bat
+
+# 测试
+agent/build/windows-debug/exec/agentxx_test --log-level warn control_identity config_keys
+
+# 手工: 同机多开
+agentxx tui                     # 窗口 1
+agentxx cli list                # 列出运行中的 runtime, 当前工作目录匹配项带 *
+agentxx cli ping
+agentxx cli commands
+agentxx cli send "1+1=?"        # 等本轮结束并打印回复
+agentxx cli watch --for 60      # 跟随事件流
+```
 
 ## 遗留事项
 
-- 询问卡片（TUI）与设备页面在方案里只到"接口与交互要求"，具体界面另立任务；
-- `McpServer` 的"按 MCP 会话自动隔离 agent 会话"需要给它加调用上下文参数，列为 P5 可选；
-- 多网卡广播、macOS 链接接受都不在 v1 范围，方案里写明了降级方式。
+未完成（计划内、按阶段靠后）：
+
+- P2：MCP（`/mcp` 与 `agentxx mcp` stdio 形态）、FFI 的 `cli.exec` 与 `agentxx_ffi_cli_exec`、
+  界面上的确认卡片；`model.add` / `model.remove` / `tool.call` / `app.plugins` /
+  `input.queue.list` 目前明确回 `unsupported`（不是静默失败）
+- P3：深链接（`agentxx://` 解析、`cli open`、`cli scheme`、系统注册）
+- P4：跨设备命令行（`--target` 远程设备、`cli devices` 的局域网段已在命令表里，命令行的跨设备浏览未接）
+- P5：与 musicxx / lumenxx 的 `/control` 兼容层与 `cli token fetch`
+- P6：插件接口表 `agentxx.agent.control`（注册/注销/调用命令）与 `example_feature` 示例
+
+已知限制：
+
+- 事件流（`/cli/stream`）必须带凭据：SSE 路由的处理函数拿不到对端地址，无法做"本机免密"。
+  本机命令行会从注册文件里带本机令牌。
+- `remote_confirm` 级别的命令从非本机来源调用时一律按"没人确认"拒绝（界面上的询问卡片未做）。
+- `session.new` 只生成 id；在 `tui` / `stdio` 形态下，新建的会话要到第一次 `input.send` 才会
+  由控制面自己建控制器（同一进程内可以并存多个会话控制器）。

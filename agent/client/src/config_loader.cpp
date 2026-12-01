@@ -795,6 +795,53 @@ static YamlAppConfig parseYamlConfigNode(
     // CodeGraph 参数已迁移到插件配置 (yaml `plugin.list` 段 agentxx_codegraph
     // 条目的 args): 主程序不解析其字段语义, 整体原样传递给插件
 
+    // 服务段 (yaml `server`): 监听地址与服务凭据
+    // - host: 整个服务的监听地址 (控制面与 `/agent` 共用), 命令行 `--host` 优先
+    // - agentServer.public: `/agent` 是否允许非本机连接 (默认 false)
+    // - agentServer.password: `/agent` 握手密码, 也是控制面的长期凭据
+    //   (空 = 启动时随机生成一枚, 只在日志里出现一次)
+    const auto serverNode = mapChild(root, "server");
+    if (isNodePresent(serverNode)) {
+        const auto hostNode = mapChild(serverNode, "host");
+        if (isNodePresent(hostNode)) {
+            const auto raw
+                = resolveEnvVars(nodeScalarText(hostNode), dotEnvVars, overrideEnvVars);
+            if (!raw.empty()) {
+                cfg.serverHost = raw;
+            }
+        }
+        const auto agentServerNode = mapChild(serverNode, "agentServer");
+        if (isNodePresent(agentServerNode)) {
+            const auto publicNode = mapChild(agentServerNode, "public");
+            if (isNodePresent(publicNode)) {
+                auto        val = resolveEnvVars(nodeScalarText(publicNode), dotEnvVars, overrideEnvVars);
+                std::string low = val;
+                std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) {
+                    return std::tolower(c);
+                });
+                if (low == "true" || low == "1" || low == "yes" || low == "on") {
+                    cfg.serverAgentPublic = true;
+                } else if (low == "false" || low == "0" || low == "no" || low == "off") {
+                    cfg.serverAgentPublic = false;
+                } else {
+                    XX_LOGW(
+                        "[Config] Warning: unknown server.agentServer.public '{}', fallback to "
+                        "false",
+                        val
+                    );
+                }
+            }
+            const auto passwordNode = mapChild(agentServerNode, "password");
+            if (isNodePresent(passwordNode)) {
+                cfg.serverAgentPassword = resolveEnvVars(
+                    nodeScalarText(passwordNode),
+                    dotEnvVars,
+                    overrideEnvVars
+                );
+            }
+        }
+    }
+
     // 事件中心 (yaml `event` 块)
     // - 事件中心常驻, 没有 enable 开关
     // - value_max_bytes:     内容 (即 [Content] 段) 的字节上限 (超出整段转 share store;

@@ -1203,7 +1203,7 @@ agentxx [mode] [options]
 agentxx tui --config agentxx-config.yaml
 
 # 本地 CLI 模式
-agentxx cli --config agentxx-config.yaml
+agentxx stdio --config agentxx-config.yaml
 
 # 启动 WebSocket 服务
 agentxx server --host 0.0.0.0 --port 17000 --config agentxx-config.yaml
@@ -1212,7 +1212,7 @@ agentxx server --host 0.0.0.0 --port 17000 --config agentxx-config.yaml
 agentxx tui --agent ws://192.168.1.100:17000/agent --token xxx
 
 # 连接远程 agent (CLI)
-agentxx cli --agent ws://192.168.1.100:17000/agent?token=xxx
+agentxx stdio --agent ws://192.168.1.100:17000/agent?token=xxx
 
 # JSONL 一次性运行 (脚本/其它语言驱动; 见 "JSONL 模式" 一节)
 agentxx jsonl --config agentxx-config.yaml < request.jsonl > response.jsonl

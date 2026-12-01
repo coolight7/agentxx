@@ -1,6 +1,8 @@
 #include "agentxx/agent/io/agent_server.h"
 
 #include "agentxx/agent/io/ws_io_transport.h"
+#include "agentxx/control/identity.h"
+#include "agentxx/control/net_peer.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/this_coro.hpp"
@@ -12,6 +14,9 @@
 namespace agentxx {
 namespace agent {
 namespace io {
+
+/// 进程内通道没有对端地址, 按本机处理 (否则会把本地调用当成远程)
+constexpr std::string_view kInProcessPeer = "";
 
 /// 将服务端日志经 transport 转发给远程客户端的 LogSink
 /// 继承 ThreadedLogSink: 后台线程串行处理, send 无需额外加锁
@@ -41,8 +46,8 @@ AgentServer::AgentServer(std::shared_ptr<BaseAgent> agent, Config config) :
     if (config_.http.address.empty()) {
         config_.http.address = "0.0.0.0";
     }
-    if (config_.token.empty() && config_.autoGenerateToken) {
-        config_.token = generateToken();
+    if (config_.password.empty() && config_.autoGenerateToken) {
+        config_.password = generateToken();
     }
 }
 
@@ -119,12 +124,25 @@ void AgentServer::start(asio::any_io_executor ex) {
     });
     http_->startAsync(ex);
     XX_OUT(
-        "[agent_server] BaseAgent WS service on {}:{}{} (token={})",
+        "[agent_server] BaseAgent WS service on {}:{}{} (password={}, public={})",
         config_.http.address,
         port(),
         config_.defaultBasePath,
-        config_.token
+        config_.password,
+        config_.agentServerPublic
     );
+    syncRuntimeEndpoint();
+}
+
+void AgentServer::syncRuntimeEndpoint() {
+    if (!agent_ || !agent_->agentContext) {
+        return;
+    }
+    auto registry = agent_->agentContext->runtimeRegistry;
+    if (!registry) {
+        return;
+    }
+    registry->setHttpEndpoint(config_.http.address, port());
 }
 
 void AgentServer::stop() {
@@ -141,6 +159,12 @@ void AgentServer::stop() {
 
 uint16_t AgentServer::port() const {
     return http_ ? http_->port() : 0;
+}
+
+std::shared_ptr<SessionServerAgentIO> AgentServer::controllerFor(std::string_view sessionId) {
+    assertIoThread();
+    auto it = controllers_.find(sessionId);
+    return it == controllers_.end() ? nullptr : it->second;
 }
 
 std::shared_ptr<SessionServerAgentIO> AgentServer::getOrCreateController(std::string_view sessionId
@@ -186,13 +210,27 @@ std::shared_ptr<SessionServerAgentIO> AgentServer::getOrCreateController(std::st
 asio::awaitable<void> AgentServer::handleWs(utilxx::HttpServer::WsStream& ws) {
     bindIoThreadIfUnset();
     auto ex     = co_await asio::this_coro::executor;
+    // 对本端地址先取出来: 之后 socket 交给 websocket 流, 再读就晚了
+    std::string peer;
+    {
+        utilxx_base::AsioErrorCode ec;
+        auto endpoint = ws.next_layer().socket().remote_endpoint(ec);
+        if (!ec) {
+            peer = endpoint.address().to_string();
+            peer += ":";
+            peer += std::to_string(endpoint.port());
+        }
+    }
     auto client = utilxx::wrapAcceptedWs(ex, std::move(ws));
     auto transport
         = std::make_shared<WsAgentIOTransport>(ex, std::move(client), WsAgentIOTransport::Config{});
-    co_await serveTransport(std::move(transport));
+    co_await serveTransport(std::move(transport), std::move(peer));
 }
 
-asio::awaitable<void> AgentServer::serveTransport(std::shared_ptr<AgentIOTransportBase> transport) {
+asio::awaitable<void> AgentServer::serveTransport(
+    std::shared_ptr<AgentIOTransportBase> transport,
+    std::string                           peer
+) {
     bindIoThreadIfUnset();
     assertIoThread();
     if (!ex_) {
@@ -216,11 +254,29 @@ asio::awaitable<void> AgentServer::serveTransport(std::shared_ptr<AgentIOTranspo
         co_return;
     }
 
-    // 鉴权
-    bool authOk = config_.token.empty() || hello->token == config_.token;
-    if (!authOk) {
-        transport->send(WireHelloAck{.ok = false, .sessionId = hello->sessionId});
-        co_return;
+    // 鉴权 (顺序: 本机免密 → 非本机看 public → 再比密码)
+    // - 进程内通道没有对端地址, 按本机处理
+    // - 非本机且未开放时直接拒绝: 与密码对不对无关
+    if (!peer.empty() && !control::isLocalPeer(peer)) {
+        if (!config_.agentServerPublic) {
+            XX_LOGW("[agent_server] reject non-local connection from {} (not public)", peer);
+            transport->send(WireHelloAck{
+                .ok        = false,
+                .sessionId = hello->sessionId,
+                .error     = "not_public: /agent only accepts local connections "
+                             "(set server.agentServer.public: true to allow remote)",
+            });
+            co_return;
+        }
+        if (!config_.password.empty() && hello->token != config_.password) {
+            XX_LOGW("[agent_server] reject non-local connection from {} (bad password)", peer);
+            transport->send(WireHelloAck{
+                .ok        = false,
+                .sessionId = hello->sessionId,
+                .error     = "not_authorized: wrong password",
+            });
+            co_return;
+        }
     }
 
     // 异步预热/加载 session 历史与上下文 (若尚未加载, 将 SQLite 读卸载到 threadPool)

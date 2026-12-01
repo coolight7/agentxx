@@ -1,4 +1,5 @@
 #include "agentxx-client/config_loader.h"
+#include "agentxx-client/control/cli_runner.h"
 #include "agentxx-client/io/jsonl/jsonl_mode.h"
 #include "agentxx-client/io/stdio/agent_stdio.h"
 #include "agentxx-client/io/tui/agent_tui.h"
@@ -12,6 +13,9 @@
 #include "agentxx/agent/config_static.h"
 #include "agentxx/agent/config_validation.h"
 #include "agentxx/agent/io/agent_server.h"
+#include "agentxx/control/constants.h"
+#include "agentxx/control/control_plane.h"
+#include "agentxx/control/identity.h"
 #include "agentxx/protocol/acp_server.h"
 #include "agentxx/util/diagnostics.h"
 #include "agentxx/util/exception.h"
@@ -20,6 +24,7 @@
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/signal_set.hpp"
+#include "utilxx/crypto.h"
 #include "utilxx/http_client.h"
 #include "utilxx_base/env.h"
 #include "utilxx_base/string_util.h"
@@ -39,9 +44,13 @@
 
 #if XX_IS_WIN_D
 #include <crtdbg.h>
+#include <io.h>
 #include <windows.h> // GetModuleFileNameW / MAX_PATH
 #elif XX_IS_MACOS_D || XX_IS_IOS_D
 #include <mach-o/dyld.h> // _NSGetExecutablePath
+#include <unistd.h>
+#else
+#include <unistd.h>
 #endif
 
 using namespace agentxx::client;
@@ -122,8 +131,114 @@ static std::string getExecutableDir() noexcept {
 #endif
 }
 
-/// 检查配置中是否存在可用 LLM 模型; 无可用模型时输出启动引导并返回 false
-/// - 用于无 agentxx-config.yaml / 配置中未配置有效模型的启动场景:
+/// 当前进程号 (注册文件里的 pid 用于判断进程是否还在跑)
+static int32_t currentProcessId() noexcept {
+#if XX_IS_WIN_D
+    return static_cast<int32_t>(::GetCurrentProcessId());
+#else
+    return static_cast<int32_t>(::getpid());
+#endif
+}
+
+/// 本进程是否接在终端上 (没终端时不能向用户弹询问)
+static bool hasTerminal() noexcept {
+#if XX_IS_WIN_D
+    return ::_isatty(::_fileno(stdin)) != 0;
+#else
+    return ::isatty(STDIN_FILENO) != 0;
+#endif
+}
+
+/// 建立本进程的 runtime 身份并写注册文件
+///
+/// 只有对外提供控制入口的形态才建 (`tui` / `stdio` / `server`); `jsonl` / `acp` /
+/// `train` 自己就是 stdio 协议的一端, 不再开监听。
+///
+/// - 身份在配置加载完、agent 构造后创建, 整个进程只有一份
+/// - HTTP 端口在控制面听好之后由控制面回写 (`setHttpEndpoint`)
+static std::shared_ptr<agentxx::control::RuntimeRegistry> startRuntimeIdentity(
+    const std::shared_ptr<agentxx::agent::AgentConfig>& config,
+    std::string_view                                     mode
+) {
+    using namespace agentxx::control;
+    auto registry = std::make_shared<RuntimeRegistry>();
+
+    const auto      dir = runtimeDirPath();
+    RuntimeIdentity identity;
+    identity.runtimeId       = generateRuntimeId(dir);
+    identity.deviceId        = utilxx::getDeviceId();
+    identity.displayName     = currentHostName();
+    identity.workDir         = config ? config->resolvedWorkDir() : std::string{};
+    identity.mode            = std::string{mode};
+    identity.platform        = currentPlatformName();
+    identity.appVersion      = std::string{agentxx::kVersion};
+    identity.pid             = currentProcessId();
+    identity.appTypeId       = kAppTypeAgentxx;
+    identity.controlProtocol = kControlProtocolVersion;
+    identity.startedAtMs     = nowUnixMs();
+    identity.hasUi           = (mode == "tui" && hasTerminal());
+    identity.token           = generateHexToken(kLocalTokenBytes);
+    identity.capabilities    = {"agent", "sessions", "models", "mcp", "events"};
+    if (identity.displayName.empty()) {
+        identity.displayName = identity.runtimeId;
+    }
+
+    XX_LOGI(
+        "[control] runtime {} (mode={}, pid={}, workDir={})",
+        identity.runtimeId,
+        identity.mode,
+        identity.pid,
+        identity.workDir
+    );
+    registry->start(std::move(identity));
+    return registry;
+}
+
+/// 解析服务凭据: 命令行优先, 其次配置, 都没有时随机生成一枚 (只写日志一次)
+static std::string resolveServerPassword(
+    const std::string&    cliPassword,
+    const YamlAppConfig&  yamlCfg
+) {
+    if (!cliPassword.empty()) {
+        return cliPassword;
+    }
+    if (!yamlCfg.serverAgentPassword.empty()) {
+        return yamlCfg.serverAgentPassword;
+    }
+    auto password = agentxx::control::generateHexToken(agentxx::control::kLocalTokenBytes);
+    XX_LOGI(
+        "[control] no server password configured; generated one for this run: {} "
+        "(set server.agentServer.password or pass --password to keep it fixed)",
+        password
+    );
+    return password;
+}
+
+/// 建立控制面对象 (不启动: 启动在会话运行壳 / server 启动之后)
+static std::shared_ptr<agentxx::control::ControlPlane> setupControlPlane(
+    const std::shared_ptr<agentxx::agent::CodeAgent>& agent,
+    std::string_view                                  mode,
+    std::string_view                                  listenHost,
+    uint16_t                                          listenPort,
+    std::string                                       password
+) {
+    if (!agent || !agent->getContext()) {
+        return nullptr;
+    }
+    agentxx::control::ControlPlane::Config cfg;
+    cfg.host     = std::string{listenHost};
+    cfg.port     = listenPort;
+    cfg.mode     = std::string{mode};
+    cfg.password = std::move(password);
+    if (agent->getContext()->agentConfig) {
+        cfg.dataDir = agent->getContext()->agentConfig->dataDir;
+    }
+    auto plane = agentxx::control::ControlPlane::create(agent, std::move(cfg));
+    agent->getContext()->controlPlane = plane;
+    return plane;
+}
+
+/// 检查配置中是否存在可用 LLM 模型; 无可用模型时输出启动引导并返回 false- 用于无 agentxx-config.yaml / 配置中未配置有效模型的启动场景:
 ///   在构造 CodeAgent 之前拦截, 输出配置引导后退出,
 ///   避免携带无效模型进入 BaseAgent 构造触发断言 abort 崩溃
 ///   (base_agent.cpp: assert(in_config->model.isValid()))
@@ -184,6 +299,7 @@ model:
     return false;
 }
 
+/// 从 ws url 的查询串里取凭据 (`?password=` 与旧写法 `?token=` 都接受)
 static std::string extractTokenFromUrl(std::string& url) {
     auto q = url.find('?');
     if (q == std::string::npos) {
@@ -191,22 +307,26 @@ static std::string extractTokenFromUrl(std::string& url) {
     }
     std::string query = url.substr(q + 1);
     url               = url.substr(0, q);
-    std::string token;
+    std::string password;
+    std::string legacyToken;
     size_t      pos = 0;
     while (pos < query.size()) {
         auto        amp = query.find('&', pos);
         std::string kv
             = query.substr(pos, amp == std::string::npos ? std::string::npos : amp - pos);
-        auto eq = kv.find('=');
-        if (eq != std::string::npos && kv.substr(0, eq) == "token") {
-            token = utilxx::HttpClient::urlDecode(kv.substr(eq + 1));
+        auto eq   = kv.find('=');
+        auto name = kv.substr(0, eq);
+        if (eq != std::string::npos && name == "password") {
+            password = utilxx::HttpClient::urlDecode(kv.substr(eq + 1));
+        } else if (eq != std::string::npos && name == "token") {
+            legacyToken = utilxx::HttpClient::urlDecode(kv.substr(eq + 1));
         }
         if (amp == std::string::npos) {
             break;
         }
         pos = amp + 1;
     }
-    return token;
+    return password.empty() ? legacyToken : password;
 }
 
 /// 应用运行侧共享的插件列表 (yaml `plugin.list`)
@@ -687,11 +807,16 @@ int main(int argn, char** argv) {
     std::string overrideEnvPath;
     std::string mode = "tui";
     std::string agentUrl;
-    std::string agentToken;
+    std::string agentPassword;
+    bool        legacyTokenArg = false; ///< 是否用了旧参数名 `--token`
     std::string remoteModel;
     std::string jsonlSessionId; ///< jsonl 模式使用的会话 id (空 = 自动生成)
-    std::string srvHost = "127.0.0.1";
-    uint16_t    srvPort = 7007;
+    std::string srvHost;        ///< 空 = 用配置 `server.host` (默认 0.0.0.0)
+    bool        srvHostExplicit = false;
+    uint16_t    srvPort  = 0;   ///< 0 = 未指定: 按形态取默认值 (server 7007, 其余随机)
+    bool        srvPortExplicit = false;
+    /// 控制命令行的原始参数 (子命令与选项由 cli_runner 自己解析)
+    int cliArgIndex = -1;
     for (int i = 1; i < argn; ++i) {
         auto arg = std::string_view{argv[i]};
         if (arg == "--version" || arg == "-v") {
@@ -703,8 +828,10 @@ Usage: agentxx [mode] [options]
 
 Modes:
     tui                  TUI 交互模式 (默认)
-    cli                  命令行 stdio 交互模式
-    server               启动 WebSocket agent 服务
+    stdio                命令行 stdio 交互模式 (原 `cli`)
+    server               启动 WebSocket agent 服务 (内置 HTTP 控制面)
+    cli                  控制命令行: 连到一个运行中的 runtime 执行命令
+    mcp                  MCP stdio 服务 (给 Claude Desktop / IDE 用)
     jsonl                stdin/stdout 逐行 JSON (Wire 协议) 一次性运行模式
     acp                  ACP stdio 服务模式
     train                训练模式
@@ -715,13 +842,16 @@ Options:
     --config <path>      配置文件路径 (默认: agentxx-config.yaml)
     --env <path>         覆盖式环境变量文件路径
     --agent <url>        远程 agent server 地址 (ws://host:port/agent)
-    --token <token>      认证 token (也可通过 url 查询串携带)
+    --password <凭据>    访问密码 (也可经 url 查询串 `?password=` 携带)
+    --token <token>      `--password` 的旧名字 (仍然接受, 启动时告警一次)
     --model <model>      远程模型名称
-    --host <host>        服务监听地址 (默认: 127.0.0.1)
-    --port <port>        服务监听端口 (默认: 7007)
+    --host <host>        服务监听地址 (默认: 配置 `server.host`, 即 0.0.0.0)
+    --port <port>        服务监听端口 (默认: server 7007, tui/stdio 随机)
     --session-id <id>    jsonl 模式使用的会话 id (默认自动生成, 见 hello_ack)
     --dump-config        打印生效加载快照 (配置 + 模型/中间件/工具/插件/图/持久化) 后退出
     --dump-diagnostics   打印诊断包 (环境/关键指标/加载/会话摘要/日志尾部, 已脱敏) 后退出
+
+注: 原来的 `agentxx cli` (stdio 交互) 已改名为 `agentxx stdio`; `agentxx cli` 现在是控制命令行。
 )_");
             return 0;
         } else if (arg == "--config" && i + 1 < argn) {
@@ -734,9 +864,12 @@ Options:
         } else if (arg == "--agent" && i + 1 < argn) {
             ++i;
             agentUrl = argv[i];
-        } else if (arg == "--token" && i + 1 < argn) {
+        } else if ((arg == "--password" || arg == "--token") && i + 1 < argn) {
+            if (arg == "--token") {
+                legacyTokenArg = true;
+            }
             ++i;
-            agentToken = argv[i];
+            agentPassword = argv[i];
         } else if (arg == "--model" && i + 1 < argn) {
             ++i;
             remoteModel = argv[i];
@@ -745,7 +878,8 @@ Options:
             jsonlSessionId = argv[i];
         } else if (arg == "--host" && i + 1 < argn) {
             ++i;
-            srvHost = argv[i];
+            srvHost         = argv[i];
+            srvHostExplicit = true;
         } else if (arg == "--dump-diagnostics") {
             dumpDiagnostics = true;
         } else if (arg == "--dump-config") {
@@ -759,16 +893,36 @@ Options:
                 XX_LOGE("Invalid --port value: `{}`", portArg);
                 return 1;
             }
-        } else if (arg == "tui" || arg == "cli" || arg == "server" || arg == "acp" || arg == "train" || arg == "jsonl") {
+            srvPortExplicit = true;
+        } else if (
+            arg == "tui" || arg == "stdio" || arg == "cli" || arg == "server" || arg == "acp"
+            || arg == "train" || arg == "jsonl"
+        ) {
             mode = arg;
+            if (arg == "cli") {
+                // 控制命令行自己解析后面的参数: 它不加载配置, 也不认识 --config 之类
+                cliArgIndex = i;
+                break;
+            }
         } else {
             XX_LOGE("Unknown arg: `{}`", arg);
         }
     }
 
-    // token 可经 url 查询串携带: ws://host:port/path?token=xxx
-    if (!agentUrl.empty() && agentToken.empty()) {
-        agentToken = extractTokenFromUrl(agentUrl);
+    // 控制命令行: 在配置加载之前直接执行
+    // - 不加载 yaml、不建模型、不加载插件: 配置写坏了也能用
+    // - 参数从 `cli` 那一项开始整体交给 cli_runner (`argv[i]` 仍是 "cli")
+    if (cliArgIndex >= 0) {
+        return agentxx::client::runControlCli(argn - cliArgIndex, argv + cliArgIndex);
+    }
+
+    if (legacyTokenArg) {
+        XX_LOGW("[Config] `--token` is deprecated, use `--password` (same meaning)");
+    }
+
+    // 凭据可经 url 查询串携带: ws://host:port/path?password=xxx (`?token=` 仍接受)
+    if (!agentUrl.empty() && agentPassword.empty()) {
+        agentPassword = extractTokenFromUrl(agentUrl);
     }
 
     // ======================== 分层配置加载 ========================
@@ -1146,11 +1300,25 @@ Options:
 
         auto agent = std::make_shared<agentxx::agent::CodeAgent>(config);
 
+        // 监听地址: 命令行 `--host` 优先, 否则用配置 `server.host` (默认 0.0.0.0)
+        const std::string listenHost = srvHostExplicit ? srvHost : yamlCfg.serverHost;
+        // server 形态的默认端口是固定的 (其余形态随机)
+        const uint16_t listenPort
+            = srvPortExplicit ? srvPort : agentxx::control::kServerDefaultPort;
+
         agentxx::agent::io::AgentServer::Config srvCfg;
-        srvCfg.http.address = srvHost;
-        srvCfg.http.port    = srvPort;
-        srvCfg.token        = agentToken;
-        auto server         = std::make_shared<agentxx::agent::io::AgentServer>(agent, srvCfg);
+        srvCfg.http.address = listenHost;
+        srvCfg.http.port    = listenPort;
+        // 空密码时由 AgentServer 自己生成一枚并写日志 (与旧行为一致)
+        srvCfg.password         = agentPassword;
+        srvCfg.agentServerPublic = yamlCfg.serverAgentPublic;
+        auto server              = std::make_shared<agentxx::agent::io::AgentServer>(agent, srvCfg);
+
+        // 本进程 identity: 端口在 `server->start()` 后才确定, 那里再回写
+        auto registry     = startRuntimeIdentity(config, "server");
+        agent->getContext()->runtimeRegistry = registry;
+        auto controlPlane
+            = setupControlPlane(agent, "server", listenHost, listenPort, resolveServerPassword(agentPassword, yamlCfg));
 
         // 主程序 (agent 节点容器) 句柄: 在 init 之后加载, 由信号协程持有到进程退出
         // - 服务端必须有它: 上下文压缩与 subagent 委派都经 `service.subagent`
@@ -1159,7 +1327,7 @@ Options:
 
         asio::co_spawn(
             *agent->ioCtx,
-            [agent, server, hostHolder]() -> asio::awaitable<void> {
+            [agent, server, hostHolder, controlPlane, listenHost]() -> asio::awaitable<void> {
                 // 插件管理器 (进程一份): 先加载插件再 init (init 内各 agent 自己挂载)
                 auto host = agentxx::agent::AgentHost::create(
                     {.ioCtx = agent->ioCtx,
@@ -1177,11 +1345,21 @@ Options:
                 *hostHolder = host;
                 host->attachRoot(agent);
                 server->start(co_await asio::this_coro::executor);
+                // 控制面与 `/agent` 共用一个 HTTP 服务 (不额外监听)
+                if (controlPlane && server->httpServer() != nullptr) {
+                    controlPlane->attachHttpServer(*server->httpServer(), listenHost, server->port());
+                    controlPlane->setControllerResolver(
+                        [server](std::string_view sessionId)
+                            -> std::shared_ptr<agentxx::agent::SessionServerAgentIO> {
+                            return server->controllerFor(sessionId);
+                        }
+                    );
+                    controlPlane->start();
+                }
                 co_return;
             },
             asio::detached
-        );
-        asio::co_spawn(
+        );        asio::co_spawn(
             *agent->ioCtx,
             [agent, server, hostHolder]() -> asio::awaitable<void> {
                 asio::signal_set           signals(*agent->ioCtx, SIGINT, SIGTERM);
@@ -1205,6 +1383,8 @@ Options:
             asio::detached
         );
         agent->ioCtx->run();
+        // 退出时注销注册文件: 下次启动的 `agentxx cli list` 不用再按 pid 判断过期
+        registry->stop();
         return 0;
     }
 
@@ -1221,7 +1401,7 @@ Options:
             // 过滤, 见 ClientPluginManager::loadConfiguredClientPlugins)
             runRemoteTui(
                 agentUrl,
-                agentToken,
+                agentPassword,
                 remoteModel,
                 config->plugins,
                 config->pluginThreadPoolWorkers,
@@ -1232,9 +1412,9 @@ Options:
             config->logPrintMessagesBeforeLLM              = false;
             config->logPrintMessagesBeforeLLMWithSystemMsg = false;
             config->logPrintSummarizationResultTokenCount  = false;
-            runRemoteCli(
+            runRemoteStdio(
                 agentUrl,
-                agentToken,
+                agentPassword,
                 remoteModel,
                 config->plugins,
                 config->pluginThreadPoolWorkers,
@@ -1265,9 +1445,20 @@ Options:
         config->logPrintMessagesBeforeLLMWithSystemMsg = false;
         config->logPrintSummarizationResultTokenCount  = true;
         auto agent = std::make_shared<agentxx::agent::CodeAgent>(config);
+        // 本进程 identity: 控制面在会话运行壳里启动时回写监听端口
+        auto registry                        = startRuntimeIdentity(config, "tui");
+        agent->getContext()->runtimeRegistry = registry;
+        setupControlPlane(
+            agent,
+            "tui",
+            srvHostExplicit ? srvHost : yamlCfg.serverHost,
+            srvPortExplicit ? srvPort : 0,
+            resolveServerPassword(agentPassword, yamlCfg)
+        );
         // 双端插件: agent 侧经 BaseAgent::init 加载 (同 config->plugins),
         // client 侧经 runLocalTuiUnified 加载 (sides 过滤)
         runLocalTuiUnified(agent, config->plugins);
+        registry->stop();
     } else {
         utilxx_base::LogDispatcher::instance().removeSink(defaultLogSink);
         config->logPrintToolcall                       = false;
@@ -1275,7 +1466,17 @@ Options:
         config->logPrintMessagesBeforeLLMWithSystemMsg = false;
         config->logPrintSummarizationResultTokenCount  = false;
         auto agent = std::make_shared<agentxx::agent::CodeAgent>(config);
-        runLocalCliUnified(agent, config->plugins);
+        auto registry                        = startRuntimeIdentity(config, "stdio");
+        agent->getContext()->runtimeRegistry = registry;
+        setupControlPlane(
+            agent,
+            "stdio",
+            srvHostExplicit ? srvHost : yamlCfg.serverHost,
+            srvPortExplicit ? srvPort : 0,
+            resolveServerPassword(agentPassword, yamlCfg)
+        );
+        runLocalStdioUnified(agent, config->plugins);
+        registry->stop();
     }
     return 0;
 }

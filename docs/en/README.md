@@ -264,7 +264,7 @@
     - Configurable streaming render modes for thinking blocks (single-line tail clipping vs. auto-expanded full view, folding upon completion).
     - Displays LLM token speeds, latency, and turn finish timestamps.
     - Configurable animation levels.
-- ✅ CLI: `agentxx cli`
+- ✅ CLI: `agentxx stdio`
     - Primarily intended for auxiliary debugging and testing.
 
 ### Server
@@ -420,7 +420,7 @@ cd {PROJECT_ROOT}
 
 # Single-process mode (Client + Server-IO in one process):
 agentxx tui # Launches TUI interface + server-io
-agentxx cli # Launches CLI + server-io
+agentxx stdio # Launches CLI + server-io
 
 # Separated processes via WebSocket:
 # Useful for custom GUI clients connecting to the server.

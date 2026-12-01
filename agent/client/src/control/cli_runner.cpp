@@ -1,0 +1,1018 @@
+#include "agentxx-client/control/cli_runner.h"
+
+#include "agentxx-client/control/cli_client.h"
+#include "agentxx/control/constants.h"
+#include "agentxx/control/identity.h"
+#include "agentxx/control/json_util.h"
+#include "agentxx/version.h"
+#include "fmt/format.h"
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace agentxx {
+namespace client {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+/// 一次调用的参数解析结果
+struct Invocation {
+    std::string                        command;
+    std::vector<std::string>           positionals;
+    std::map<std::string, std::string> options;
+    std::set<std::string>              flags;
+
+    std::string target;
+    std::string password;
+    std::string registryDir;
+    int         timeoutSeconds  = 30;
+    bool        timeoutExplicit = false;
+    bool        json            = false;
+    bool        quiet           = false;
+
+    bool has(std::string_view name) const {
+        return flags.contains(std::string{name}) || options.contains(std::string{name});
+    }
+
+    std::string option(std::string_view name, std::string fallback = {}) const {
+        auto it = options.find(std::string{name});
+        return it == options.end() ? std::move(fallback) : it->second;
+    }
+
+    int optionInt(std::string_view name, int fallback) const {
+        auto it = options.find(std::string{name});
+        if (it == options.end() || it->second.empty()) {
+            return fallback;
+        }
+        try {
+            return std::stoi(it->second);
+        } catch (...) {
+            return fallback;
+        }
+    }
+};
+
+const std::set<std::string>& valueOptions() {
+    static const std::set<std::string> names = {
+        "--target",  "--password", "--token",   "--timeout", "--registry", "--session",
+        "--model",   "--types",    "--for",     "--count",   "--limit",    "--args",
+        "--attach",  "--id",       "--name",    "--scope",   "--cmd",      "--text",
+        "--level",   "--keyword",  "--address", "--title",   "--path",     "--host",
+        "--port",
+    };
+    return names;
+}
+
+const std::set<std::string>& booleanFlags() {
+    static const std::set<std::string> names = {
+        "--json",    "--quiet",  "--local", "--lan",  "--all",  "--stream",
+        "--no-wait", "--refresh", "--wait", "--force", "--help", "-h",
+    };
+    return names;
+}
+
+void printUsage(std::ostream& os) {
+    os << R"(Usage: agentxx cli <command> [options]
+
+本机命令 (不需要连进程)
+  list [--json]                    列出本机运行中的 runtime
+  doctor                           诊断注册目录、连接、版本
+  version                          版本 (本进程 + 控制面协议版本)
+  help                             用法
+
+控制命令 (连到指定 runtime)
+  ping                             存活与就绪
+  info                             设备信息 (app.info)
+  commands                         命令表 (/cli/list)
+  status                           当前会话与上下文摘要
+  send <文本> [--session ID] [--model 名] [--no-wait]
+                                   发一条输入; 默认等本轮结束并打印回复
+  watch [--session ID] [--types a,b] [--for 秒]
+                                   跟随事件流
+  cancel [--session ID]            取消当前轮次
+  sessions [list|new|select <id>|rename <标题>|compact] [...]
+  context [--session ID] [--limit N]
+                                   会话的 LLM 上下文消息
+  models [list|use <名>]           模型清单与切换
+  tools                            工具清单
+  queue <clear|remove <id>|run-next> [...]
+  interrupt <list|respond <id> [--args JSON]>
+  ui switch-session <id>           让本机界面切到这个会话
+  devices [--refresh]              局域网设备 (lan.devices)
+  devices add <ip:port> / remove <ip:port>
+  token <list|issue <名> [--scope read|chat|full]|revoke <id>>
+  call <命令> [--args JSON] [--session ID]
+                                   通用转发: 任何命令名都能调
+
+选项
+  --target <值>       目标 runtime ID / 显示名 / ip:port
+  --password <凭据>   远程密码或令牌 (--token 为旧别名); 本机目标不需要
+  --json              原样打印响应 JSON (脚本用)
+  --timeout <秒>      单次请求超时, 默认 30
+  --registry <目录>   覆盖注册目录 (等同 AGENTXX_RUNTIME_DIR)
+  --quiet             只输出结果
+
+退出码
+  0 成功   1 参数错误   2 找不到唯一目标   3 等待超时
+  4 命令执行失败   5 协议版本不匹配   6 鉴权失败   7 目标不支持该命令
+
+原来的 stdio 交互模式已改名为 `agentxx stdio`。
+)";
+}
+
+bool parseInvocation(const std::vector<std::string>& args, Invocation& out, std::string& error) {
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string& arg = args[i];
+        if (arg.empty()) {
+            continue;
+        }
+        if (arg[0] != '-') {
+            if (out.command.empty()) {
+                out.command = arg;
+            } else {
+                out.positionals.push_back(arg);
+            }
+            continue;
+        }
+        std::string name  = arg;
+        std::string value;
+        bool        hasEq = false;
+        if (auto eq = arg.find('='); eq != std::string::npos) {
+            name  = arg.substr(0, eq);
+            value = arg.substr(eq + 1);
+            hasEq = true;
+        }
+        if (!hasEq && booleanFlags().contains(name)) {
+            out.flags.insert(name);
+            continue;
+        }
+        if (!hasEq && valueOptions().contains(name)) {
+            if (i + 1 >= args.size()) {
+                error = fmt::format("选项 `{}` 缺少取值", name);
+                return false;
+            }
+            value = args[++i];
+        } else if (!hasEq) {
+            out.flags.insert(name);
+            continue;
+        }
+        if (name == "--target") {
+            out.target = value;
+        } else if (name == "--password" || name == "--token") {
+            out.password = value;
+        } else if (name == "--registry") {
+            out.registryDir = value;
+        } else if (name == "--timeout") {
+            try {
+                out.timeoutSeconds  = std::stoi(value);
+                out.timeoutExplicit = true;
+            } catch (...) {
+                error = fmt::format("`--timeout` 取值不是数字: `{}`", value);
+                return false;
+            }
+        }
+        std::string key = name;
+        if (key.starts_with("--")) {
+            key = key.substr(2);
+        }
+        out.options[key] = value;
+    }
+    if (out.flags.contains("--json")) {
+        out.json = true;
+    }
+    if (out.flags.contains("--quiet")) {
+        out.quiet = true;
+    }
+    return true;
+}
+
+std::string formatAge(int64_t ageMs) {
+    if (ageMs <= 0) {
+        return "刚刚";
+    }
+    if (ageMs < 60 * 1000) {
+        return fmt::format("{} 秒前", ageMs / 1000);
+    }
+    if (ageMs < 60 * 60 * 1000) {
+        return fmt::format("{} 分钟前", ageMs / (60 * 1000));
+    }
+    if (ageMs < 24LL * 60 * 60 * 1000) {
+        return fmt::format("{} 小时前", ageMs / (60LL * 60 * 1000));
+    }
+    return fmt::format("{} 天前", ageMs / (24LL * 60 * 60 * 1000));
+}
+
+std::string currentWorkDir() {
+    std::error_code ec;
+    auto            path = fs::current_path(ec);
+    if (ec) {
+        return {};
+    }
+    return path.lexically_normal().generic_string();
+}
+
+std::vector<std::pair<std::string, control::RuntimeIdentity>>
+    loadRuntimes(const std::string& registryDir) {
+    auto            entries = control::listRuntimeFiles(registryDir);
+    const int64_t   now     = control::nowUnixMs();
+    std::vector<std::pair<std::string, control::RuntimeIdentity>> alive;
+    for (auto& [path, identity] : entries) {
+        if (control::isRuntimeFileStale(identity, now)) {
+            std::error_code ec;
+            fs::remove(path, ec);
+            continue;
+        }
+        alive.emplace_back(std::move(path), std::move(identity));
+    }
+    return alive;
+}
+
+int exitCodeForReply(const CliReply& reply) {
+    if (reply.transportOk && reply.status == 200 && reply.ok()) {
+        return static_cast<int>(CliExitCode::Ok);
+    }
+    if (!reply.transportOk) {
+        return static_cast<int>(CliExitCode::Timeout);
+    }
+    if (reply.status == 401 || reply.status == 403) {
+        return static_cast<int>(CliExitCode::Auth);
+    }
+    const auto code = reply.errorCode();
+    if (code == "unsupported") {
+        return static_cast<int>(CliExitCode::Unsupported);
+    }
+    if (code == "timeout") {
+        return static_cast<int>(CliExitCode::Timeout);
+    }
+    return static_cast<int>(CliExitCode::CommandError);
+}
+
+void printFailure(const CliReply& reply, bool json) {
+    if (json) {
+        std::cout << (reply.body.is_null() ? utilxx_base::Json::object() : reply.body).dump()
+                  << "\n";
+        return;
+    }
+    if (!reply.transportOk) {
+        std::cerr << "[cli] 连接失败: " << reply.error << "\n";
+        return;
+    }
+    std::cerr << fmt::format(
+        "[cli] {} (HTTP {}){}\n",
+        reply.errorMessage().empty() ? std::string{"命令执行失败"} : reply.errorMessage(),
+        reply.status,
+        reply.errorCode().empty() ? std::string{} : fmt::format(" [{}]", reply.errorCode())
+    );
+}
+
+/// 解析目标; 失败时填 `error`
+bool prepareTarget(const Invocation& inv, CliTarget& target, std::string& error) {
+    std::vector<control::RuntimeIdentity> candidates;
+    auto resolved = resolveCliTarget(inv.registryDir, inv.target, inv.password, error, candidates);
+    if (!resolved.has_value()) {
+        return false;
+    }
+    target = std::move(*resolved);
+    if (!target.local && target.credential.empty()) {
+        error = "目标是远程设备, 需要 --password <凭据>";
+        return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 本机命令
+// ---------------------------------------------------------------------------
+
+int commandList(const Invocation& inv) {
+    const auto cwd     = currentWorkDir();
+    const auto entries = loadRuntimes(inv.registryDir);
+    if (entries.empty()) {
+        if (!inv.quiet) {
+            std::cerr << "[cli] 没有运行中的 agentxx (注册目录: "
+                      << control::runtimeDirPath(inv.registryDir) << ")\n";
+        }
+        return static_cast<int>(CliExitCode::NoTarget);
+    }
+    if (inv.json) {
+        utilxx_base::Json out = utilxx_base::Json::array();
+        for (const auto& [path, identity] : entries) {
+            (void)path;
+            utilxx_base::Json item  = utilxx_base::Json::object();
+            item["runtimeId"]       = identity.runtimeId;
+            item["mode"]            = identity.mode;
+            item["pid"]             = identity.pid;
+            item["workDir"]         = identity.workDir;
+            item["httpPort"]        = static_cast<int>(identity.httpPort);
+            item["isCurrentWorkDir"] = (!cwd.empty() && identity.workDir == cwd);
+            out.push_back(std::move(item));
+        }
+        std::cout << out.dump() << "\n";
+        return static_cast<int>(CliExitCode::Ok);
+    }
+    std::cout << fmt::format(
+        "   {:<12} {:<7} {:<7} {:<40} {}\n",
+        "ID",
+        "MODE",
+        "PID",
+        "WORKDIR",
+        "状态"
+    );
+    for (const auto& [path, identity] : entries) {
+        (void)path;
+        const bool    sameDir = !cwd.empty() && !identity.workDir.empty() && identity.workDir == cwd;
+        const int64_t last    = identity.uiActiveMs > 0 ? identity.uiActiveMs : identity.startedAtMs;
+        const int64_t ageMs   = control::nowUnixMs() - last;
+        std::cout << fmt::format(
+            "{} {:<12} {:<7} {:<7} {:<40} {}{}\n",
+            sameDir ? '*' : ' ',
+            identity.runtimeId,
+            identity.mode.empty() ? std::string{"?"} : identity.mode,
+            identity.pid,
+            identity.workDir.empty() ? std::string{"?"} : identity.workDir,
+            identity.httpPort == 0 ? std::string{"(未监听) "} : std::string{},
+            formatAge(ageMs)
+        );
+    }
+    if (!inv.quiet) {
+        std::cerr << "[cli] 注册目录: " << control::runtimeDirPath(inv.registryDir) << "\n";
+    }
+    return static_cast<int>(CliExitCode::Ok);
+}
+
+int commandDoctor(const Invocation& inv) {
+    const auto dir = control::runtimeDirPath(inv.registryDir);
+    std::cout << "agentxx 版本      : " << kVersion << "\n";
+    std::cout << "控制面协议版本    : " << control::kControlProtocolVersion << "\n";
+    std::cout << "注册目录          : " << dir << "\n";
+    std::error_code ec;
+    const bool      dirExists = fs::is_directory(dir, ec);
+    std::cout << "注册目录可用      : " << (dirExists ? "是" : "否 (还没启动过带控制面的进程)")
+              << "\n";
+    std::cout << "工作目录          : " << currentWorkDir() << "\n";
+
+    const auto entries = loadRuntimes(inv.registryDir);
+    std::cout << "运行中的 runtime  : " << entries.size() << "\n";
+    for (const auto& [path, identity] : entries) {
+        (void)path;
+        std::string                          error;
+        std::vector<control::RuntimeIdentity> candidates;
+        auto resolved = resolveCliTarget(inv.registryDir, identity.runtimeId, {}, error, candidates);
+        std::string reach = "不可达";
+        if (resolved.has_value()) {
+            auto ping = callCliGet(*resolved, control::kRouteCliPing, 5);
+            reach     = ping.ok() ? std::string{"可连"} : fmt::format("连接失败 ({})", ping.status);
+        }
+        std::cout << fmt::format(
+            "  {} {} mode={} pid={} 端口={} 启动={} {} workDir={}\n",
+            identity.runtimeId,
+            identity.displayName,
+            identity.mode,
+            identity.pid,
+            identity.httpPort,
+            formatAge(control::nowUnixMs() - identity.startedAtMs),
+            reach,
+            identity.workDir
+        );
+    }
+    if (entries.empty()) {
+        std::cout << "  提示: 先启动 `agentxx tui` 或 `agentxx server`\n";
+    }
+    return static_cast<int>(CliExitCode::Ok);
+}
+
+int commandVersion(const Invocation& inv) {
+    (void)inv;
+    std::cout << "agentxx " << kVersion << " (控制面协议 " << control::kControlProtocolVersion
+              << ")\n";
+    return static_cast<int>(CliExitCode::Ok);
+}
+
+// ---------------------------------------------------------------------------
+// 控制命令
+// ---------------------------------------------------------------------------
+
+int runSimple(const Invocation& inv, std::string_view cmd, utilxx_base::Json args = {}) {
+    CliTarget   target;
+    std::string error;
+    if (!prepareTarget(inv, target, error)) {
+        std::cerr << "[cli] " << error << "\n";
+        return static_cast<int>(CliExitCode::NoTarget);
+    }
+    auto reply = callCliCommand(
+        target,
+        cmd,
+        std::move(args),
+        inv.option("session"),
+        inv.timeoutSeconds
+    );
+    if (inv.json) {
+        std::cout << (reply.body.is_null() ? utilxx_base::Json::object() : reply.body).dump()
+                  << "\n";
+        return exitCodeForReply(reply);
+    }
+    if (!reply.ok()) {
+        printFailure(reply, false);
+        return exitCodeForReply(reply);
+    }
+    auto data = reply.body.is_object() ? reply.body.value("data", utilxx_base::Json::object())
+                                       : utilxx_base::Json::object();
+    std::cout << data.dump() << "\n";
+    return static_cast<int>(CliExitCode::Ok);
+}
+
+int commandPing(const Invocation& inv) {
+    CliTarget   target;
+    std::string error;
+    if (!prepareTarget(inv, target, error)) {
+        std::cerr << "[cli] " << error << "\n";
+        return static_cast<int>(CliExitCode::NoTarget);
+    }
+    auto reply = callCliGet(target, control::kRouteCliPing, inv.timeoutSeconds);
+    if (inv.json) {
+        std::cout << (reply.body.is_null() ? utilxx_base::Json::object() : reply.body).dump()
+                  << "\n";
+        return reply.ok() ? 0 : exitCodeForReply(reply);
+    }
+    if (!reply.ok()) {
+        printFailure(reply, false);
+        return exitCodeForReply(reply);
+    }
+    const auto lan = reply.body.value("lan", utilxx_base::Json::object());
+    std::cout << fmt::format(
+        "{} ({}) {} pid={} 端口={} 就绪={}\n",
+        reply.body.value("runtimeId", std::string{}),
+        reply.body.value("displayName", std::string{}),
+        reply.body.value("appVersion", std::string{}),
+        reply.body.value("pid", 0),
+        lan.value("httpPort", 0),
+        reply.body.value("ready", false) ? "是" : "否"
+    );
+    return 0;
+}
+
+int commandCommands(const Invocation& inv) {
+    CliTarget   target;
+    std::string error;
+    if (!prepareTarget(inv, target, error)) {
+        std::cerr << "[cli] " << error << "\n";
+        return static_cast<int>(CliExitCode::NoTarget);
+    }
+    auto reply = callCliGet(target, control::kRouteCliList, inv.timeoutSeconds);
+    if (inv.json) {
+        std::cout << (reply.body.is_null() ? utilxx_base::Json::object() : reply.body).dump()
+                  << "\n";
+        return reply.ok() ? 0 : exitCodeForReply(reply);
+    }
+    if (!reply.ok()) {
+        printFailure(reply, false);
+        return exitCodeForReply(reply);
+    }
+    for (const auto& item : reply.body.value("commands", utilxx_base::Json::array())) {
+        std::cout << fmt::format(
+            "{:<26} {:<14} {}\n",
+            item.value("name", std::string{}),
+            item.value("safety", std::string{}),
+            item.value("summary", std::string{})
+        );
+    }
+    return 0;
+}
+
+int commandSend(const Invocation& inv) {
+    if (inv.positionals.empty()) {
+        std::cerr << "[cli] send 需要一段文本\n";
+        return static_cast<int>(CliExitCode::Usage);
+    }
+    std::string text;
+    for (const auto& part : inv.positionals) {
+        if (!text.empty()) {
+            text += " ";
+        }
+        text += part;
+    }
+    CliTarget   target;
+    std::string error;
+    if (!prepareTarget(inv, target, error)) {
+        std::cerr << "[cli] " << error << "\n";
+        return static_cast<int>(CliExitCode::NoTarget);
+    }
+    utilxx_base::Json args = utilxx_base::Json::object();
+    args["text"]           = text;
+    if (auto model = inv.option("model"); !model.empty()) {
+        args["model"] = model;
+    }
+    if (inv.flags.contains("--no-wait")) {
+        args["wait"] = false;
+    }
+    // `send` 默认等本轮结束; 这一侧不设超时, 由服务端行为决定
+    const int timeout = inv.flags.contains("--no-wait") ? inv.timeoutSeconds : 0;
+    auto      reply   = callCliCommand(
+        target,
+        "input.send",
+        std::move(args),
+        inv.option("session"),
+        timeout
+    );
+    if (inv.json) {
+        std::cout << (reply.body.is_null() ? utilxx_base::Json::object() : reply.body).dump()
+                  << "\n";
+        return exitCodeForReply(reply);
+    }
+    if (!reply.ok()) {
+        printFailure(reply, false);
+        return exitCodeForReply(reply);
+    }
+    const auto data = reply.body.value("data", utilxx_base::Json::object());
+    if (data.value("ack", std::string{}) == "queued" && !inv.quiet) {
+        std::cerr << "[cli] 已排队, 等前面的轮次结束\n";
+    }
+    const auto message = data.value("message", std::string{});
+    if (!message.empty()) {
+        std::cout << message << "\n";
+    } else if (!inv.quiet) {
+        std::cout << "(本轮没有文本回复)\n";
+    }
+    return 0;
+}
+
+int commandSessions(const Invocation& inv) {
+    const auto action = inv.positionals.empty() ? std::string{"list"} : inv.positionals[0];
+    if (action == "list") {
+        utilxx_base::Json args = utilxx_base::Json::object();
+        args["limit"]          = inv.optionInt("limit", 50);
+        CliTarget   target;
+        std::string error;
+        if (!prepareTarget(inv, target, error)) {
+            std::cerr << "[cli] " << error << "\n";
+            return static_cast<int>(CliExitCode::NoTarget);
+        }
+        auto reply =
+            callCliCommand(target, "session.list", std::move(args), {}, inv.timeoutSeconds);
+        if (inv.json) {
+            std::cout << (reply.body.is_null() ? utilxx_base::Json::object() : reply.body).dump()
+                      << "\n";
+            return exitCodeForReply(reply);
+        }
+        if (!reply.ok()) {
+            printFailure(reply, false);
+            return exitCodeForReply(reply);
+        }
+        const auto data     = reply.body.value("data", utilxx_base::Json::object());
+        const auto sessions = data.value("sessions", utilxx_base::Json::array());
+        for (const auto& item : sessions) {
+            std::cout << fmt::format(
+                "{} {:<32} {}\n",
+                item.value("current", false) ? '*' : ' ',
+                item.value("id", std::string{}),
+                item.value("title", std::string{})
+            );
+        }
+        return 0;
+    }
+    if (action == "new") {
+        utilxx_base::Json args = utilxx_base::Json::object();
+        if (inv.positionals.size() > 1) {
+            args["title"] = inv.positionals[1];
+        }
+        return runSimple(inv, "session.new", std::move(args));
+    }
+    if (action == "select") {
+        if (inv.positionals.size() < 2) {
+            std::cerr << "[cli] sessions select 需要会话 id\n";
+            return static_cast<int>(CliExitCode::Usage);
+        }
+        utilxx_base::Json args = utilxx_base::Json::object();
+        args["id"]             = inv.positionals[1];
+        return runSimple(inv, "session.select", std::move(args));
+    }
+    if (action == "rename") {
+        if (inv.positionals.size() < 2) {
+            std::cerr << "[cli] sessions rename 需要标题\n";
+            return static_cast<int>(CliExitCode::Usage);
+        }
+        utilxx_base::Json args = utilxx_base::Json::object();
+        args["title"]          = inv.positionals[1];
+        if (auto session = inv.option("session"); !session.empty()) {
+            args["id"] = session;
+        }
+        return runSimple(inv, "session.rename", std::move(args));
+    }
+    if (action == "compact") {
+        return runSimple(inv, "session.compact", utilxx_base::Json::object());
+    }
+    std::cerr << "[cli] 不认识的 sessions 子命令: " << action << "\n";
+    return static_cast<int>(CliExitCode::Usage);
+}
+
+int commandModels(const Invocation& inv) {
+    const auto action = inv.positionals.empty() ? std::string{"list"} : inv.positionals[0];
+    if (action == "use") {
+        if (inv.positionals.size() < 2) {
+            std::cerr << "[cli] models use 需要模型名\n";
+            return static_cast<int>(CliExitCode::Usage);
+        }
+        utilxx_base::Json args = utilxx_base::Json::object();
+        args["name"]           = inv.positionals[1];
+        return runSimple(inv, "model.select", std::move(args));
+    }
+    CliTarget   target;
+    std::string error;
+    if (!prepareTarget(inv, target, error)) {
+        std::cerr << "[cli] " << error << "\n";
+        return static_cast<int>(CliExitCode::NoTarget);
+    }
+    auto reply = callCliCommand(
+        target,
+        "model.list",
+        utilxx_base::Json::object(),
+        inv.option("session"),
+        inv.timeoutSeconds
+    );
+    if (inv.json) {
+        std::cout << (reply.body.is_null() ? utilxx_base::Json::object() : reply.body).dump()
+                  << "\n";
+        return exitCodeForReply(reply);
+    }
+    if (!reply.ok()) {
+        printFailure(reply, false);
+        return exitCodeForReply(reply);
+    }
+    const auto data = reply.body.value("data", utilxx_base::Json::object());
+    for (const auto& item : data.value("models", utilxx_base::Json::array())) {
+        std::cout << fmt::format(
+            "{} {}\n",
+            item.value("current", false) ? '*' : ' ',
+            item.value("name", std::string{})
+        );
+    }
+    return 0;
+}
+
+int commandStatus(const Invocation& inv) {
+    CliTarget   target;
+    std::string error;
+    if (!prepareTarget(inv, target, error)) {
+        std::cerr << "[cli] " << error << "\n";
+        return static_cast<int>(CliExitCode::NoTarget);
+    }
+    auto current = callCliCommand(
+        target,
+        "session.current",
+        utilxx_base::Json::object(),
+        inv.option("session"),
+        inv.timeoutSeconds
+    );
+    auto stats = callCliCommand(
+        target,
+        "session.stats",
+        utilxx_base::Json::object(),
+        inv.option("session"),
+        inv.timeoutSeconds
+    );
+    if (inv.json) {
+        utilxx_base::Json out = utilxx_base::Json::object();
+        out["current"]        = current.body;
+        out["stats"]          = stats.body;
+        std::cout << out.dump() << "\n";
+        return exitCodeForReply(current);
+    }
+    if (!current.ok()) {
+        printFailure(current, false);
+        return exitCodeForReply(current);
+    }
+    const auto currentData = current.body.value("data", utilxx_base::Json::object());
+    std::cout << fmt::format("会话      : {}\n", currentData.value("id", std::string{}));
+    if (stats.ok()) {
+        const auto data = stats.body.value("data", utilxx_base::Json::object());
+        std::cout << fmt::format("标题      : {}\n", data.value("title", std::string{}));
+        std::cout << fmt::format(
+            "上下文    : {}/{} token\n",
+            data.value("contextTokens", int64_t{0}),
+            data.value("maxContextTokens", int64_t{0})
+        );
+        std::cout << fmt::format("累计用量  : {} token\n", data.value("totalTokens", int64_t{0}));
+        const auto works = data.value("asyncWorks", utilxx_base::Json::array());
+        std::cout << fmt::format("后台任务  : {}\n", works.size());
+        for (const auto& work : works) {
+            std::cout << fmt::format(
+                "  {} {} {} {}\n",
+                work.value("id", std::string{}),
+                work.value("kind", std::string{}),
+                work.value("state", std::string{}),
+                work.value("name", std::string{})
+            );
+        }
+    }
+    return 0;
+}
+
+int commandContext(const Invocation& inv) {
+    utilxx_base::Json args = utilxx_base::Json::object();
+    if (inv.has("limit")) {
+        args["limit"] = inv.optionInt("limit", 0);
+    }
+    CliTarget   target;
+    std::string error;
+    if (!prepareTarget(inv, target, error)) {
+        std::cerr << "[cli] " << error << "\n";
+        return static_cast<int>(CliExitCode::NoTarget);
+    }
+    auto reply = callCliCommand(
+        target,
+        "session.context",
+        std::move(args),
+        inv.option("session"),
+        inv.timeoutSeconds
+    );
+    if (inv.json) {
+        std::cout << (reply.body.is_null() ? utilxx_base::Json::object() : reply.body).dump()
+                  << "\n";
+        return exitCodeForReply(reply);
+    }
+    if (!reply.ok()) {
+        printFailure(reply, false);
+        return exitCodeForReply(reply);
+    }
+    const auto data = reply.body.value("data", utilxx_base::Json::object());
+    for (const auto& message : data.value("messages", utilxx_base::Json::array())) {
+        std::cout << fmt::format(
+            "[{}] {}\n",
+            message.value("role", std::string{}),
+            message.value("content", std::string{})
+        );
+    }
+    return 0;
+}
+
+int commandWatch(const Invocation& inv) {
+    CliTarget   target;
+    std::string error;
+    if (!prepareTarget(inv, target, error)) {
+        std::cerr << "[cli] " << error << "\n";
+        return static_cast<int>(CliExitCode::NoTarget);
+    }
+    const int64_t maxSeconds = inv.has("for") ? std::max<int64_t>(1, inv.optionInt("for", 0)) : 0;
+    streamEvents(
+        target,
+        inv.option("session"),
+        inv.option("types"),
+        maxSeconds,
+        [&](std::string_view event, std::string_view data) -> bool {
+            if (event == "heartbeat") {
+                return true;
+            }
+            std::cout << fmt::format("{:<16} {}\n", event, data) << std::flush;
+            return true;
+        }
+    );
+    return 0;
+}
+
+int commandDevices(const Invocation& inv) {
+    const auto action = inv.positionals.empty() ? std::string{"list"} : inv.positionals[0];
+    if (action == "add" || action == "remove") {
+        if (inv.positionals.size() < 2) {
+            std::cerr << "[cli] devices " << action << " 需要 ip:port\n";
+            return static_cast<int>(CliExitCode::Usage);
+        }
+        utilxx_base::Json args = utilxx_base::Json::object();
+        args["address"]        = inv.positionals[1];
+        return runSimple(
+            inv,
+            action == "add" ? "lan.peers.add" : "lan.peers.remove",
+            std::move(args)
+        );
+    }
+    utilxx_base::Json args = utilxx_base::Json::object();
+    if (inv.flags.contains("--refresh")) {
+        args["refresh"] = true;
+    }
+    CliTarget   target;
+    std::string error;
+    if (!prepareTarget(inv, target, error)) {
+        std::cerr << "[cli] " << error << "\n";
+        return static_cast<int>(CliExitCode::NoTarget);
+    }
+    auto reply = callCliCommand(target, "lan.devices", std::move(args), {}, inv.timeoutSeconds);
+    if (inv.json) {
+        std::cout << (reply.body.is_null() ? utilxx_base::Json::object() : reply.body).dump()
+                  << "\n";
+        return exitCodeForReply(reply);
+    }
+    if (!reply.ok()) {
+        printFailure(reply, false);
+        return exitCodeForReply(reply);
+    }
+    const auto data = reply.body.value("data", utilxx_base::Json::object());
+    std::cout << fmt::format(
+        "广播={} 浏览={}\n",
+        data.value("advertising", false) ? "开" : "关",
+        data.value("browseAvailable", false) ? "可用" : "不可用"
+    );
+    for (const auto& device : data.value("devices", utilxx_base::Json::array())) {
+        std::cout << fmt::format(
+            "  {:<12} {:<10} {}:{} {}\n",
+            device.value("cid", std::string{}),
+            device.value("app", std::string{}),
+            device.value("address", std::string{}),
+            device.value("port", 0),
+            device.value("name", std::string{})
+        );
+    }
+    return 0;
+}
+
+int commandToken(const Invocation& inv) {
+    const auto      action = inv.positionals.empty() ? std::string{"list"} : inv.positionals[0];
+    utilxx_base::Json args = utilxx_base::Json::object();
+    std::string      cmd;
+    if (action == "issue") {
+        cmd = "lan.token.issue";
+        if (inv.positionals.size() > 1) {
+            args["name"] = inv.positionals[1];
+        }
+        if (auto scope = inv.option("scope"); !scope.empty()) {
+            args["scope"] = scope;
+        }
+    } else if (action == "revoke") {
+        cmd = "lan.token.revoke";
+        if (inv.positionals.size() < 2) {
+            std::cerr << "[cli] token revoke 需要令牌 id\n";
+            return static_cast<int>(CliExitCode::Usage);
+        }
+        args["id"] = inv.positionals[1];
+    } else {
+        cmd = "lan.token.list";
+    }
+    return runSimple(inv, cmd, std::move(args));
+}
+
+int commandQueue(const Invocation& inv) {
+    const auto      action = inv.positionals.empty() ? std::string{"list"} : inv.positionals[0];
+    utilxx_base::Json args = utilxx_base::Json::object();
+    std::string      cmd;
+    if (action == "clear") {
+        cmd = "input.queue.clear";
+    } else if (action == "run-next") {
+        cmd = "input.queue.run_next";
+    } else if (action == "remove") {
+        cmd = "input.queue.remove";
+        if (inv.positionals.size() < 2) {
+            std::cerr << "[cli] queue remove 需要条目 id\n";
+            return static_cast<int>(CliExitCode::Usage);
+        }
+        args["itemId"] = inv.positionals[1];
+    } else {
+        cmd = "input.queue.list";
+    }
+    return runSimple(inv, cmd, std::move(args));
+}
+
+int commandInterrupt(const Invocation& inv) {
+    const auto action = inv.positionals.empty() ? std::string{"list"} : inv.positionals[0];
+    if (action == "respond") {
+        if (inv.positionals.size() < 2) {
+            std::cerr << "[cli] interrupt respond 需要询问 id\n";
+            return static_cast<int>(CliExitCode::Usage);
+        }
+        utilxx_base::Json args = utilxx_base::Json::object();
+        try {
+            args["id"] = std::stoll(inv.positionals[1]);
+        } catch (...) {
+            std::cerr << "[cli] 询问 id 不是数字\n";
+            return static_cast<int>(CliExitCode::Usage);
+        }
+        if (auto raw = inv.option("args"); !raw.empty()) {
+            args["result"] = control::parseJsonObject(raw);
+        }
+        return runSimple(inv, "interrupt.respond", std::move(args));
+    }
+    return runSimple(inv, "interrupt.list", utilxx_base::Json::object());
+}
+
+int commandUi(const Invocation& inv) {
+    const auto action = inv.positionals.empty() ? std::string{} : inv.positionals[0];
+    if (action != "switch-session" || inv.positionals.size() < 2) {
+        std::cerr << "[cli] 用法: agentxx cli ui switch-session <id>\n";
+        return static_cast<int>(CliExitCode::Usage);
+    }
+    utilxx_base::Json args = utilxx_base::Json::object();
+    args["id"]             = inv.positionals[1];
+    return runSimple(inv, "ui.switch_session", std::move(args));
+}
+
+int commandCall(const Invocation& inv) {
+    if (inv.positionals.empty()) {
+        std::cerr << "[cli] call 需要命令名\n";
+        return static_cast<int>(CliExitCode::Usage);
+    }
+    utilxx_base::Json args = control::parseJsonObject(inv.option("args"));
+    return runSimple(inv, inv.positionals[0], std::move(args));
+}
+
+} // namespace
+
+int runControlCli(int argc, char** argv) {
+    std::vector<std::string> args;
+    args.reserve(static_cast<size_t>(argc > 1 ? argc - 1 : 0));
+    for (int i = 1; i < argc; ++i) {
+        args.emplace_back(argv[i]);
+    }
+
+    Invocation  inv;
+    std::string parseError;
+    if (!parseInvocation(args, inv, parseError)) {
+        std::cerr << "[cli] " << parseError << "\n";
+        printUsage(std::cerr);
+        return static_cast<int>(CliExitCode::Usage);
+    }
+
+    if (inv.flags.contains("--help") || inv.flags.contains("-h") || inv.command == "help") {
+        printUsage(std::cout);
+        return static_cast<int>(CliExitCode::Ok);
+    }
+    if (inv.command.empty()) {
+        // 没有子命令: 说明改名, 不退化成"连本机的 stdio 交互"
+        std::cerr << "原来的 stdio 交互模式已改名为 `agentxx stdio`。\n\n";
+        printUsage(std::cerr);
+        return static_cast<int>(CliExitCode::Usage);
+    }
+
+    if (inv.command == "list") {
+        return commandList(inv);
+    }
+    if (inv.command == "doctor") {
+        return commandDoctor(inv);
+    }
+    if (inv.command == "version") {
+        return commandVersion(inv);
+    }
+    if (inv.command == "ping") {
+        return commandPing(inv);
+    }
+    if (inv.command == "info") {
+        return runSimple(inv, "app.info");
+    }
+    if (inv.command == "commands") {
+        return commandCommands(inv);
+    }
+    if (inv.command == "status") {
+        return commandStatus(inv);
+    }
+    if (inv.command == "send") {
+        return commandSend(inv);
+    }
+    if (inv.command == "watch") {
+        return commandWatch(inv);
+    }
+    if (inv.command == "cancel") {
+        return runSimple(inv, "input.cancel", utilxx_base::Json::object());
+    }
+    if (inv.command == "sessions") {
+        return commandSessions(inv);
+    }
+    if (inv.command == "context") {
+        return commandContext(inv);
+    }
+    if (inv.command == "models") {
+        return commandModels(inv);
+    }
+    if (inv.command == "tools") {
+        return runSimple(inv, "tool.list");
+    }
+    if (inv.command == "queue") {
+        return commandQueue(inv);
+    }
+    if (inv.command == "interrupt") {
+        return commandInterrupt(inv);
+    }
+    if (inv.command == "ui") {
+        return commandUi(inv);
+    }
+    if (inv.command == "devices") {
+        return commandDevices(inv);
+    }
+    if (inv.command == "token") {
+        return commandToken(inv);
+    }
+    if (inv.command == "call") {
+        return commandCall(inv);
+    }
+
+    std::cerr << fmt::format("[cli] 不认识的子命令: `{}`\n", inv.command);
+    printUsage(std::cerr);
+    return static_cast<int>(CliExitCode::Usage);
+}
+
+} // namespace client
+} // namespace agentxx

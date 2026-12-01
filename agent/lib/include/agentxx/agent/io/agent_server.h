@@ -33,9 +33,16 @@ public:
         inline static const std::string defaultBasePath = "/agent";
 
         utilxx::HttpServer::Config http;  // address
-        std::string                token; // 空且 autoGenerateToken 时自动生成
-        /// 进程内可信连接可关闭鉴权 (token 留空即不校验)
+        ///  `/agent` 的长期凭据 (配置 `server.agentServer.password` / `--password`)
+        /// - 本机来源 (回环或本机网卡地址) 不校验
+        /// - 空且 `autoGenerateToken` 时自动生成一枚并写日志
+        std::string password;
+        /// 进程内可信连接可关闭鉴权 (password 留空即不校验)
         bool autoGenerateToken = true;
+        ///  `/agent` 是否允许非本机连接 (配置 `server.agentServer.public`)
+        /// - `false` (默认): 非本机连接直接拒绝, 与密码对不对无关
+        /// - 控制面 (`/cli` / `/mcp` / `/active`) 不受它影响
+        bool agentServerPublic = false;
         /// 中断/权限等待客户端响应的超时; <=0 表示不限制 (无限等待用户响应)
         std::chrono::milliseconds interruptTimeout{0};
         std::chrono::seconds      gracePeriod{30}; // 断线重挂等待期
@@ -61,13 +68,26 @@ public:
 
     uint16_t port() const;
 
-    const std::string& token() const noexcept {
-        return config_.token;
+    /// HTTP 服务实例 (控制面把自己的路由挂到同一个服务上, 不额外监听)
+    utilxx::HttpServer* httpServer() const noexcept {
+        return http_.get();
     }
 
+    const std::string& password() const noexcept {
+        return config_.password;
+    }
+
+    /// 取/建指定会话的会话控制器 (控制面接入同一批控制器时用)
+    /// - 须在 agent io 线程调用
+    std::shared_ptr<SessionServerAgentIO> controllerFor(std::string_view sessionId);
+
     /// 在给定传输上服务一个连接 (WS handler 与进程内 ChannelAgentIOTransport 共用)
+    /// - `peer` 为对端地址文本 (`1.2.3.4:5678`); 进程内通道为空 = 按本机处理
     /// - 须在 agent 的 executor 线程上 co_await (assertIoThread 强制校验)
-    asio::awaitable<void> serveTransport(std::shared_ptr<AgentIOTransportBase> transport);
+    asio::awaitable<void> serveTransport(
+        std::shared_ptr<AgentIOTransportBase> transport,
+        std::string                           peer = {}
+    );
 
     /// 生成随机 hex token
     static std::string generateToken(size_t bytes = 24);
@@ -81,6 +101,9 @@ public:
 private:
 
     asio::awaitable<void> handleWs(utilxx::HttpServer::WsStream& ws);
+
+    /// 把实际监听地址与端口写进本进程注册文件 (启动成功后调一次)
+    void syncRuntimeEndpoint();
 
     /// 取/建指定 sessionId 的 SessionServerAgentIO (并启动其驱动循环)
     std::shared_ptr<SessionServerAgentIO> getOrCreateController(std::string_view sessionId);

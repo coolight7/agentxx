@@ -66,6 +66,11 @@ namespace tools {
 class SubAgentManagerTool;
 }
 
+namespace control {
+class RuntimeRegistry;
+class ControlPlane;
+} // namespace control
+
 namespace agent {
 
 class AgentIOBase;
@@ -1089,6 +1094,15 @@ public:
     /// agent 节点容器引用 (由 AgentHost attachRoot/派生时注入; 无容器时为空)
     /// - 节点/工具可经此访问主程序 (如查询子代理模板、发起跨 agent 消息)
     std::weak_ptr<AgentHost> host;
+
+    /// 本进程的 runtime 身份 (agent 端进程一份, 由主程序启动时注入)
+    /// - 界面 (TUI 状态栏)、`/cli/ping`、`/active`、MCP 的 `serverInfo` 都读同一份
+    /// - 未注入时为空 (jsonl / acp / train 这类不对外提供控制入口的形态不建)
+    std::shared_ptr<control::RuntimeRegistry> runtimeRegistry = nullptr;
+
+    /// 本进程的控制面 (HTTP / MCP / 局域网发现; 由 agent 端启动时注入)
+    /// - 未注入时为空: 命令表、事件流等按"没有控制面"处理
+    std::shared_ptr<control::ControlPlane> controlPlane = nullptr;
 
     /// 线程安全的启动进度通知器包装:
     /// 允许跨线程安全赋值 (client 线程注册) 与调用 (agent 线程上报),
