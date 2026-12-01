@@ -15,8 +15,9 @@ public:
 
     inline static const auto defNodeType = std::string{"xx_ModelCallWrap"};
 
-    /// NodeContext.extra_config 中标记是否启用运行时动态模型切换的 key
-    /// - 仅主 agent 的 llm 节点启用; subagent 使用自身固定的 provider
+    /// NodeContext.extra_config 中标记是否按会话选择解析 provider 的 key
+    /// - 主 agent 与子代理都启用: 主会话的模型随客户端切换, 子代理的模型在创建
+    ///   时就固定到它的会话上 (见 `AgentHost::spawnOneTask`), 两边都走同一张表
     inline static const auto defUseModelRegistryKey = std::string{"xx_useModelRegistry"};
 
     /// NodeContext.extra_config 中标记是否由本节点自动给出循环路由的 key (默认 true)

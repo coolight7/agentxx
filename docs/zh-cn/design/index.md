@@ -392,7 +392,8 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
         中间件栈), 与主 agent 完全平等 (AgentNode); 配置由
         `makeSubagentConfig(parentConfig, SubagentInherit)` 派生:
         - **缺省 (inherit 全关)** = 轻量子代理: 不建 MCP 连接 / 不加载插件 /
-          RAG / CodeGraph, 不注入父级 Skill/Memory, 不持久化, 默认 subagent 模型
+          RAG / CodeGraph, 不注入父级 Skill/Memory, 不持久化; 模型在创建时按
+          `model.use.subagent` 固定到子代理会话 (未配置时用主模型)
         - **inherit 全开** (`agentxx_subagent` 工具与 `agentxx_async_run` 的
           子代理任务写的值) = 与主会话同一套插件 / 工具 / MCP / Skill / Memory:
           继承 `pluginMountPolicy` / 名单 / 排除 / 挂载参数, 于是插件工具在子代理里
@@ -918,7 +919,7 @@ model:
   # 各模式/用途使用的模型名 (对应上面 list 中的 name; 原顶层 `use_model` 段)
   use:
     default: "my-model"           # 主模型
-    subagent: "my-model"          # 子代理模型 (未指定时用主模型)
+    subagent: "my-model"          # 子代理模型 (创建时固定到子代理会话; 未指定用主模型)
     web_search: ""                # 模型搜索 (空则用传统搜索)
     acp: "my-model"               # ACP 服务模式模型
     train: "my-model"             # 训练模型

@@ -202,8 +202,8 @@ asio::awaitable<void> test_host_spawn_e2e() {
 /// 验证: 同上下文模式派生子代理 (messages 结构化原样转发 + sessionId 指定)
 /// - messages 原样转发为子代理初始上下文 (含 system, 不做文本转录,
 ///   不插入子代理默认提示)
-/// - 子代理运行在指定 thread, 强制使用父会话当前模型 (忽略子代理 config 默认)
-/// - 对照: 默认模式使用独立 subagent 线程 + config 默认模型 (不受父会话
+/// - 子代理运行在指定 thread, 强制使用父会话当前模型 (忽略子代理 config 模型)
+/// - 对照: 默认模式使用独立 subagent 线程 + 配置的 subagent 模型 (不受父会话
 ///   运行时选择影响), 消息回退为 systemPrompt + message 文本
 /// - 三者共同保证"相同上下文前缀 + 相同 threadid + 相同模型"命中 KV cache
 asio::awaitable<void> test_host_spawn_same_context() {
@@ -214,6 +214,7 @@ asio::awaitable<void> test_host_spawn_same_context() {
     // 多模型: config 默认与父会话运行时选择区分开, 验证模型强制路径
     auto makeModel = [&](std::string name) {
         agentxx::agent::ModelConfig mc;
+        mc.name      = name;
         mc.baseUrl   = baseUrl;
         mc.apiKey    = "EMPTY";
         mc.modelName = name;
@@ -221,6 +222,7 @@ asio::awaitable<void> test_host_spawn_same_context() {
     };
     cfg->availableModels["config-default-model"] = makeModel("config-default-model");
     cfg->availableModels["parent-model"]         = makeModel("parent-model");
+    cfg->availableModels["sub-model"]            = makeModel("sub-model");
     cfg->currentModelName                        = "config-default-model";
     cfg->subagentModel                           = makeModel("sub-model");
 
@@ -366,8 +368,9 @@ asio::awaitable<void> test_host_spawn_same_context() {
         );
     }
 
-    // ④ 对照: 默认模式独立运行 — config 默认模型 + systemPrompt/message 文本
-    //    (system 同样被引擎替换为 config systemPrompt)
+    // ④ 对照: 默认模式独立运行 — 配置的 subagent 模型 + systemPrompt/message 文本
+    //    (子代理模型在创建时固定, 不再回落到进程共享表的默认模型;
+    //     system 同样被引擎替换为 config systemPrompt)
     XX_TEST_EXPECT_TRUE(normalResp.has_value());
     if (normalResp.has_value()) {
         XX_TEST_EXPECT_EQ(normalResp->results.size(), size_t{1});
@@ -375,7 +378,7 @@ asio::awaitable<void> test_host_spawn_same_context() {
     }
     XX_TEST_EXPECT_EQ(
         normalReqBody.value("model", std::string{}),
-        std::string{"config-default-model"}
+        std::string{"sub-model"}
     );
     {
         const auto& reqMsgs = normalReqBody["messages"];
@@ -682,6 +685,7 @@ asio::awaitable<void> test_host_spawn_batch() {
     g_da_sim_response_content = "batch result";
     g_da_sim_tool_calls       = utilxx_base::Json::array();
     g_da_sim_delay_ms         = 0;
+    g_da_sim_requests.clear();
 
     auto                              io = std::make_shared<asio::io_context>();
     agentxx::agent::AgentHost::Config hostCfg;
@@ -743,6 +747,12 @@ asio::awaitable<void> test_host_spawn_batch() {
             XX_TEST_EXPECT_EQ(resp->results[1].resultId, std::string{"r2"});
             XX_TEST_EXPECT_EQ(resp->results[1].content, std::string{"batch result"});
         }
+    }
+    // 未配置 `model.use.subagent` 时沿用主模型 (回落到进程共享表的默认条目)
+    const auto subagentRequests = g_da_sim_requests.get();
+    XX_TEST_EXPECT_FALSE(subagentRequests.empty());
+    for (const auto& body : subagentRequests) {
+        XX_TEST_EXPECT_EQ(body.value("model", std::string{}), std::string{"test-sim"});
     }
     XX_TEST_EXPECT_EQ(host->runningSubagents(), 0u);
     XX_TEST_EXPECT_EQ(host->registry().size(), 1u);

@@ -45,8 +45,13 @@ void applyAsyncWorkOverrides(
     using namespace agentxx::agent;
 
     // 模型: 空 = 创建者的 subagent 模型 (makeSubagentConfig 已处理)
+    // - 指定了就用它, 并把 agent 的固定模型一并换成这一条 (上下文上限等按它算)
     if (!spec.model.empty()) {
         subCfg.currentModelName = spec.model;
+        const auto it = subCfg.availableModels.find(spec.model);
+        if (it != subCfg.availableModels.end()) {
+            subCfg.model = it->second;
+        }
     }
     if (!spec.workDir.empty()) {
         subCfg.workDir = spec.workDir;
@@ -159,6 +164,44 @@ void applyAsyncWorkOverrides(
         subCfg.enableSessionStore     = true;
         subCfg.sessionStoreDirectory  = spec.sessionStoreRoot;
     }
+}
+
+/// 把子代理的模型固定到它的会话上
+///
+/// llm 节点按会话的模型选择取 provider, 会话没选过模型就回落到进程共享表的默认模型;
+/// 于是配置里的 `model.use.subagent` 不生效, 子代理会跑到默认模型上。子代理是一次性
+/// 运行, 模型在创建时就定下来, 不再交给节点按默认值解析。
+///
+/// - `args`:
+///     - [ctx]          子代理上下文 (用它的模型表判断名字是否已注册)
+///     - [session]      子代理会话
+///     - [subagentName] 子代理名 (日志用)
+///     - [modelName]    要固定的模型名 (空 = 没有配置, 保持默认模型)
+void pinSubagentModelName(
+    const std::shared_ptr<agentxx::agent::AgentContext>& ctx,
+    const std::shared_ptr<agentxx::agent::Session>&      session,
+    std::string_view                                     subagentName,
+    std::string_view                                     modelName
+) {
+    if (modelName.empty() || !session) {
+        return;
+    }
+    const bool  registered
+        = (ctx && ctx->modelRegistry && ctx->modelRegistry->hasModel(modelName))
+          || (ctx && ctx->agentConfig
+              && ctx->agentConfig->availableModels.find(std::string{modelName})
+                     != ctx->agentConfig->availableModels.end());
+    if (!registered) {
+        // 表里没有这个名字: 交给默认模型 (与固定之前一致), 只提示不中断
+        XX_LOGW(
+            "spawnOneTask `{}`: subagent model `{}` is not registered, using the default model",
+            subagentName,
+            modelName
+        );
+        return;
+    }
+    session->setModelName(modelName);
+    XX_LOGD("spawnOneTask `{}`: model pinned to `{}`", subagentName, modelName);
 }
 
 } // namespace
@@ -966,8 +1009,13 @@ std::shared_ptr<AgentConfig> AgentHost::makeSubagentConfig(
     cfg->enableSessionStore = false;
     cfg->sessionStoreDirectory.clear();
     // 模型: 与旧 subgraph 语义一致, 默认使用配置的 subagent 模型
+    // - `currentModelName` 一起改: 它就是本 agent 的"配置选定模型", 嵌入式/FFI
+    //   这种没有进程共享表的场景建表时按它定默认, 与固定的会话选择保持一致
     if (cfg->subagentModel.has_value()) {
         cfg->model = *cfg->subagentModel;
+        if (!cfg->model.name.empty()) {
+            cfg->currentModelName = cfg->model.name;
+        }
     }
     return cfg;
 }
@@ -1141,6 +1189,11 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     if (spec != nullptr) {
         applyAsyncWorkOverrides(*spec, *subCfg);
     }
+
+    // 子代理固定使用的模型名: 异步任务显式指定的优先, 否则用配置的 subagent 模型
+    // (makeSubagentConfig 已把它写进 `cfg->model`; 空 = 没配置, 用默认模型)
+    const std::string subagentModelName
+        = (spec != nullptr && !spec->model.empty()) ? spec->model : subCfg->model.name;
 
     // ---- 同上下文运行: 前缀复用与工具执行策略 ----
     // - keepProvidedSystemMessage: 保留调用方给的 system 消息 (子代理按自己的配置
@@ -1316,6 +1369,11 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
             //   嵌套委派时父上下文是上一级子代理 (而非根), 保证任意深度
             //   的 HIL 都能找到正确的父会话链
             auto subSession = subCtx->getSession(subagentSessionId);
+            // 模型在创建时固定: 不交给 llm 节点按"会话没选模型 → 共享表默认值"解析
+            // - 同上下文模式例外, 下面按父会话模型覆盖 (前缀缓存要求)
+            if (!sameContext) {
+                pinSubagentModelName(subCtx, subSession, subagentName, subagentModelName);
+            }
             // ---- HIL / 权限策略 (async work §3.7) ----
             // - `bubble` (默认): 子会话继承父会话的 io 与总线, 询问冒泡到创建者会话
             //   (父 IO 已在该总线上注册 interrupt/permission 处理器)

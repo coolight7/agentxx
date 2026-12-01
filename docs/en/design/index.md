@@ -224,7 +224,8 @@ Parent Agent LLM calls agentxx_subagent (single task = tasks array with 1 item, 
       → Spawns an "independent agent" per task (isolated AgentContext / engine / SessionStore /
         middleware stack), registered as equal peer (AgentNode). Configured as lightweight subagent:
         no MCP connections / no plugins / no RAG / no CodeGraph, no parent Skill/Memory injected,
-        no persistence, defaulting to configured subagent model
+        no persistence; the model is pinned to the subagent session at creation from
+        `model.use.subagent` (primary model when unset)
       → Host enforces nesting depth (maxDepth) and concurrency limits (maxConcurrentSubagents)
       → After subagent construction, host serves service.subagent on its global bus:
         subagent-scoped "subagent" interrupts (nested delegations) route via this bus,
@@ -511,7 +512,8 @@ model:
 
   use:
     default: "my-model"           # Primary model
-    subagent: "my-model"          # Subagent model (falls back to primary if unspecified)
+    subagent: "my-model"          # Subagent model (pinned to the subagent session at creation;
+                                  # primary model when unspecified)
     web_search: ""                # Model-driven search (empty uses traditional search)
     acp: "my-model"               # ACP service mode model
     train: "my-model"             # Training agent model
