@@ -33,7 +33,7 @@ path/to/agentxx_test test_modules` 重新生成）。client 侧模块需要 `AGE
 - 堆用量断言（如 `ftxui_text` 的渲染树上界）在 ASan 构建下要用
   `__sanitizer_get_current_allocated_bytes`：ASan 接管分配器后 `mallinfo2` / malloc zone / CRT
   存活分配都读不到它的内存（读数恒 0）。
-- debug 下断言不弹框（`_CRTDBG_MODE_FILE` 指向 stderr），否则无人值守跑测试会卡在模态对话框上。
+- debug 下断言不弹框（`_CRTDBG_MODE_FILE` 指向 stderr），否则自动跑测试会卡在模态对话框上。
 
 ### 新增测试模块约定
 

@@ -8,7 +8,7 @@
 - `include/agentxx/**`：公开头（其他目录、嵌入方、插件 SDK 都能引用）。
 - `src/**`：私有实现，`agent/client` 与 `agent/plugins` 一律不得引用
   （边界检查见测试模块 `boundaries`）。
-- 子目录分工：`agent/`（会话生命周期、BaseAgent/CodeAgent、持久化骨架）、
+- 子目录分工：`agent/`（会话生命周期、BaseAgent/CodeAgent、持久化框架）、
   `io/`（端点与 wire 协议）、`nodes/`（图节点）、`middlewares/`、`protocol/`
   （provider 与对外协议）、`tools/`、`plugins/`（插件主程序实现）、`util/`（主程序
   专用工具：异常、sqlite、settings_db）。
@@ -17,7 +17,7 @@
 
 ## 新增能力的位置
 
-- 核心骨架只做会话生命周期、上下文、持久化骨架与加载；新能力优先落到
+- 核心框架只做会话生命周期、上下文、持久化框架与加载；新能力优先落到
   `nodes/`、`middlewares/`、`tools/`、插件或独立工具库。
 - 不要继续把功能堆进 `agent/base_agent.cpp` 的 `init()`：加载步骤按名字登记，
   由统一的加载清单执行。

@@ -67,7 +67,7 @@ pkg-config --version
 默认使用系统分配器 (CRT), 可选 [mimalloc](https://github.com/microsoft/mimalloc) 接管最终程序的
 `malloc/free/new/delete` (源码为 `agent/third_party/mimalloc` 子模块, 只作用于
 `agentxx_cli` / `agentxx_test` / `agentxx_benchmark`; `libagentxx.dll` 与插件动态库
-跟随宿主分配器):
+跟随主程序分配器):
 
 | cmake 参数 | 默认 | 说明 |
 | --- | --- | --- |
@@ -83,7 +83,7 @@ pkg-config --version
 ## 手动编译
 
 ### 编译 Boost
-- 安装或编译 Boost 1.92，推荐和我们的开发版本一致 `1.92`
+- 安装或编译 Boost 1.92，推荐和本项目的开发版本一致 `1.92`
 - 自行编译, 如果使用 windows CMD:
 ```sh
 # https://github.com/boostorg/boost/releases/

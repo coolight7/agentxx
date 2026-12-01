@@ -38,13 +38,13 @@
 - HTTP 录制/回放（`include/agentxx-test/core/http_recorder.h`，模块 `http_recorder`）：
   provider **之下**的夹具 —— 录制器把请求转发给上游并保存「请求摘要 + 响应」，
   回放器按顺序回放固定装置；覆盖真实 HTTP/SSE 编解码。
-  固定装置落盘前会脱敏（请求头白名单、凭据只记 `*_present`、正文过
+  固定装置写入磁盘前会脱敏（请求头白名单、凭据只记 `*_present`、正文过
   `redactSecrets` + 调用方 `secrets`），因此可以提交进仓库；
   需要真实上游时只在本地录制，不要把线上响应直接入库。
 
 ## 检查与快照
 
-- 一键检查：`agent/script/gate.sh`（Linux/macOS）或 `agent/script/gate.ps1`
+- 一次命令检查：`agent/script/gate.sh`（Linux/macOS）或 `agent/script/gate.ps1`
   （Windows）。改动渲染、协议、配置、持久化后至少跑一次
   `agentxx_test -f`（fail-fast，含 `boundaries` 边界检查）。
 - UI 快照基线在 `agent/test/snapshots/ui/`（固定尺寸纯文本画面 + 命中区清单），

@@ -20,7 +20,7 @@ agentxx 的 JS 插件（`agentxx_javascript_engine` 的 `interpreter.js` 能力�
 | `registerUiItem(spec)` / `unregisterUiItem(id)` | 声明项：`{id, slot, data, order}`，`slot` 形如 `agentxx.client.status` / `agentxx.client.panel` / `agentxx.client.info` / `agentxx.client.tool`；标题在内容上 |
 | `registerUiContent(spec)` / `unregisterUiContent(id)` | 内容：`{slot, id, title, depict, order, deps, routes, generate}`，`generate(values)` 返回一棵块树 |
 | `pushUiContent(id, doc)` | 推一份现成的文档（状态由回调或网络更新时用） |
-| `updateUiSlot(slot)` | 让主程序按当前变量重新生成该槽位的内容 |
+| `updateUiSlot(slot)` | 让主程序按当前变量重新生成该插槽的内容 |
 | `openOverlay(spec)` / `closeOverlay()` / `showToast(text, level)` | 浮层与提示 |
 
 这份 kit 生成的组件描述与 C++ 侧同一份定义（同一个生成器、同一套组件表），不会分叉；

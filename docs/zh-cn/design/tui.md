@@ -53,7 +53,7 @@
   弹窗内容同样能拖选复制: 弹窗组件对鼠标事件多数一律返回 `true`, 所以
   [ModalContainer](/agent/client/include/agentxx-client/io/tui/framework/modal_container.h)
   对左键按下/移动固定对外报 `false` (事件本身仍先交给弹窗处理, 交互不变),
-  松开才回报弹窗的处理结果; 拖选松开由外层 `CatchEvent` 先行复制并吃掉事件。
+  松开才回报弹窗的处理结果; 拖选松开由外层 `CatchEvent` 先行复制并拦截事件。
 
 ### 1.3 坐标与命中检测
 
@@ -164,7 +164,7 @@
 - `tree` 的折叠态: 上下文提供 `collapseExpanded` (TUI 侧就是主程序维护的展开表) 时,
   有子节点的行可点击展开/收起, 状态键为"从根到该节点的路径"(如 `src/io/`);
   未提供时按全展开渲染 (行式前端行为不变)。
-- 工具消息头部骨架固定 (见 `message_list.cpp`): 折叠 `+ [工具] <显示名> · <内容>`、
+- 工具消息头部格式固定 (见 `message_list.cpp`): 折叠 `+ [工具] <显示名> · <内容>`、
   展开 `- [工具] <显示名> <耗时>`。显示名与两部分内容都来自插件注册的工具行内容
   (显示名在声明项注册时确定, 折叠头取内容纯文本首行、展开体取 `blocks`, 见
   [plugins.md](plugins.md) 的"工具特化渲染架构"); ` · ` 由本组件统一加, 内容只给正文。
@@ -382,7 +382,7 @@ Info tab 内容区 (`renderInfoSidebar()`, 见
   (`sessionTitlePreview` 是两处共用的截断规则)。
 - 下发通道与 Context 段相同 (`WireContextStats.sessionTitle`, 空串时不发):
   会话加载时从库里恢复进 `ContextStats::title` (`LoadedSession::title`), 自动标题在
-  首条用户消息落盘时同步 (`onAppendViewMessage` 回调), 用户改名在
+  首条用户消息写入磁盘时同步 (`onAppendViewMessage` 回调), 用户改名在
   `handleRenameSession` 里写入并补发一次统计。
 - 客户端 `onContextStats` **只接受非空标题** —— 流式期间每秒一次的 tps 推送、
   老服务端都不带这个字段, 不能把已显示的标题抹掉; 切换会话时先清空, 避免
@@ -428,7 +428,7 @@ Context
 - agent 侧的累计值由 `Session::contextStats->usage` (`SessionUsageTotals`) 持有,
   与用量记录 (`SessionStore` 的 `usage` 表) 在**同一处结算** (见
   [modelcall.cpp](/agent/lib/src/nodes/modelcall.cpp) 的 `recordUsage`), 因此界面数字与
-  落盘记录按同一套规则统计; 会话第一次加载时该累计值由用量记录聚合恢复
+  数据库里的记录按同一套规则统计; 会话第一次加载时该累计值由用量记录聚合恢复
   (`SessionsManager::getOrCreate*` 里的 `loaded.usage`), 进程重启后继续累计。
 - 文案键: `info.context` / `info.usedTokens` / `info.cacheTokens` / `info.inputTokens` /
   `info.outputTokens` / `info.cacheHitRate` / `info.contextEmpty`。
@@ -453,7 +453,7 @@ Context
 
 - 数据通道 `WireContextStats.asyncWorks` (追加字段, 不改消息类型; 老服务端不带时为空数组,
   界面显示 `( 无 )`): 最多 10 条, 服务端所有统计推送点都经
-  `io::makeWireContextStats` 组装 (置 `asyncWorks`, 取 `AgentHost` 任务表里"本会话创建的"
+  `io::makeWireContextStats` 生成 (置 `asyncWorks`, 取 `AgentHost` 任务表里"本会话创建的"
   条目); 挑选顺序为 **运行 → 排队 → 完成** (完成按结束时间倒序), 已完成的 linger 条目
   不会把运行中的挤掉;
 - 条目字段 `{id, kind, name, state, elapsedMs, queueAhead}`: `state` 为
@@ -569,7 +569,7 @@ Info tab 底部三行: 工作目录行、`Agentxx <版本> · 连接方式` 行,
   互不干扰。
 - 路径字符串在界面、wire 与文件系统访问之间一律 UTF-8 (`utilxx_base::pathToUtf8Generic` /
   `utilxx_base::utf8ToPath`), Windows 下中文目录不会显示为乱码。
-- 模态行为与其它弹窗一致: 未命中的鼠标事件同样吞掉 (滚轮不会滚动被遮挡的消息列表)。
+- 模态行为与其它弹窗一致: 未命中的鼠标事件同样忽略 (滚轮不会滚动被遮挡的消息列表)。
 
 ### 2.11 空状态艺术字动画 (`AGENT++`)
 
@@ -596,10 +596,10 @@ Info tab 底部三行: 工作目录行、`Agentxx <版本> · 连接方式` 行,
   `cacheable = false`): 缓存命中的旧 Element 会停在动画中的某一帧, 不再随帧推进。
 - 测试: `agentxx_test banner_art` (帧结构/前缀不变/末帧一致/逐帧稳定 + 播放与空列表接入)。
 
-### 2.12 添加模型配置 (选择模型弹窗 → 表单 → 线消息 → 服务端落盘)
+### 2.12 添加模型配置 (选择模型弹窗 → 表单 → 线消息 → 服务端写入磁盘)
 
 模型列表来自服务端 (`WireModelInfo`), 模型本身是服务端配置 (`model.list`), 因此
-"添加模型" 由 **界面收集输入 + 服务端落盘并注册** 两段组成, 界面侧不写任何配置文件。
+"添加模型" 由 **界面收集输入 + 服务端写入磁盘并注册** 两段组成, 界面侧不写任何配置文件。
 
 - 入口: **选择模型弹窗 (F2 / 状态栏模型名) 顶部固定条目「+ 添加模型配置」**
   (`ModelSelectorOverlay::kAddModelId`)。条目表 = 该固定条目 + 服务端模型列表
@@ -629,18 +629,18 @@ Info tab 底部三行: 工作目录行、`Agentxx <版本> · 连接方式` 行,
      地址/数值范围);
   2. 写入 `{data_dir}/agentxx-config.yaml` 的 `model.list`
      (`agentxx::agent::appendModelConfigToYamlFile`, 文件不存在则创建;
-     按行文本插入, **保留原文件注释与写法**; 写入前先在内存里回读校验, 失败不落盘);
+     按行文本插入, **保留原文件注释与写法**; 写入前先在内存里回读校验, 失败不写入磁盘);
   3. 注册到 `ModelProviderRegistry` 与 `AgentConfig::availableModels`
      (立即出现在模型列表里, 可切换; 无需重启);
-  4. 先把配置落盘再注册: 写盘失败则不注册, 避免"本次能用、重启后消失"的半生效状态;
-  5. 回执 `WireAddModelResult` (失败带原因文本) + 回推 `WireModelInfo` 刷新列表。
-- 保存成功即生效: 回执成功时客户端 `setPendingModel`(状态栏显示新模型, 下一条消息携带);
-  重新打开的列表会选中它 (回执先到时按 `cachedModelName`, 后到时按
+  4. 先把配置写入磁盘再注册: 写盘失败则不注册, 避免"本次能用、重启后消失"的半生效状态;
+  5. 应答 `WireAddModelResult` (失败带原因文本) + 回推 `WireModelInfo` 刷新列表。
+- 保存成功即生效: 应答成功时客户端 `setPendingModel`(状态栏显示新模型, 下一条消息携带);
+  重新打开的列表会选中它 (应答先到时按 `cachedModelName`, 后到时按
   `ModelSelectorOverlay::selectModelAfterLoad`)。失败时 toast 显示服务端原因,
   列表与当前模型不变。
 - 测试: `agentxx_test config_loader` (写回/校验规则/CRLF/重名与不支持结构)、
   `tui_settings` (顶部条目与表单取值映射)、`util_misc` (线消息往返)、
-  `remote_agent` (全流程: 校验 → 落盘 → 注册 → 立即切换 + 非法/重名分支)。
+  `remote_agent` (全流程: 校验 → 写入磁盘 → 注册 → 立即切换 + 非法/重名分支)。
 
 ### 2.13 客户端模型层 (历史窗口 / 本地上限 / 队列镜像) 与输入栏光标
 
@@ -652,7 +652,7 @@ Info tab 底部三行: 工作目录行、`Agentxx <版本> · 连接方式` 行,
 |------|------|------|
 | `HistoryWindow` | [model/history_window.h](/agent/client/include/agentxx-client/io/tui/model/history_window.h) | 展示历史的已加载区间 `[windowStart, +loadedCount)`, "上方是否还有更早历史", 分页请求的去重与进行中标记; 页响应判定 (接受 / 空页 / 迟到会话 / 不连续页); 断线增量补拉的尾部**序号连续性** (首个/连续/断号/重复); 本地清理头部消息后的窗口记账 (`noteTrimmedHead`) |
 | 本地上限判定 | [model/message_window.h](/agent/client/include/agentxx-client/io/tui/model/message_window.h) | `kLocalMessageLimit` (视口在末尾时保留的展示消息条数, 默认 100)、`kLocalMessageViewportMargin` (视口上方额外保留的条数, 3) 与纯函数 `planLocalMessageTrim` (保留窗口 = max(末尾上限, 视口及其上方几条), 返回可清理的头部条数) |
-| `MessageQueueMirror` | [model/queue_mirror.h](/agent/client/include/agentxx-client/io/tui/model/queue_mirror.h) | 服务端排队输入的镜像 (整体快照 = 唯一权威), 按 id 删除/查找, 队列状态 (idle/running/paused/draining, 未知文本按 idle), **投递回执记账** (同一 requestId 只记一次, 容量上限按最旧淘汰) |
+| `MessageQueueMirror` | [model/queue_mirror.h](/agent/client/include/agentxx-client/io/tui/model/queue_mirror.h) | 服务端排队输入的镜像 (整体快照 = 唯一权威), 按 id 删除/查找, 队列状态 (idle/running/paused/draining, 未知文本按 idle), **投递应答记账** (同一 requestId 只记一次, 容量上限按最旧淘汰) |
 
 它们都是**可拷贝的值类型**, 随渲染快照 (`TUIRenderState`) 一起复制, 因此 UI 线程读到的
 是本帧一致的一份状态; 端点只负责"发请求 / 渲染 / 提示"。
@@ -663,14 +663,14 @@ Info tab 底部三行: 工作目录行、`Agentxx <版本> · 连接方式` 行,
 - 本地条数上限: 见 §3.5 (只限条数不限字节; 末尾追加消息与增量补拉后判定, 头部插入
   (历史分页) 不触发清理)。
 - 队列镜像: 快照应用时保留**界面展开态** (按条目 id/文本为键), 队列整体刷新不会把用户
-  正展开的条目折回; 投递回执的重复/迟到不会重复提示用户。
+  正展开的条目折回; 投递应答的重复/迟到不会重复提示用户。
 - 边界纪律: 模型层不得包含 FTXUI/组件/端点头 (`boundaries` 测试模块有专门规则, 目录为空
   也判失败), 需要镜像的协议结构直接依赖 `agentxx/agent/io/*` 的数据定义。
 
 **输入栏光标**: 输入元素聚焦时使用**可见光标形状** (竖条/方块), 终端据此把
 系统光标画在光标格上 —— 中文/日文输入法的候选框因此跟随真实光标位置, 而不是跑到屏幕角落。
 终端对光标处理有已知问题 (FTXUI 的终端特性检测 `Quirks::CursorHiding()` 为假, 例如部分老
-终端会把光标下的字符吃掉) 时, 本端**不请求**硬件光标, 由输入栏自绘的光标格 (反色空格)
+终端会把光标下的字符擦掉) 时, 本端**不请求**硬件光标, 由输入栏自绘的光标格 (反色空格)
 承担指示作用: 功能不受影响, 只是看不到系统光标。该判定是能力段
 `terminal.hardware_cursor` 的唯一来源 (`tuiHardwareCursorSupported()`), 插件读到的值与
 本端实际行为不会出现差异。
@@ -895,7 +895,7 @@ agent 线程插入会话历史的展示条目: 轮次统计、错误/取消提�
   一眼能看出这一块可以点开/收起
 - 右侧跳转按钮列 (`-` / `+`, 见 §2.15) 仍只认 `Role::User`: 事件投递的输入不算
   "用户消息", 跳转不会停在它们上面
-- 拖选复制不受影响: 全局拖选在松开时先吃掉事件 (`agent_tui.cpp` 的拖选跟踪分支),
+- 拖选复制不受影响: 全局拖选在松开时先拦截事件 (`agent_tui.cpp` 的拖选跟踪分支),
   不会误触发折叠
 - 正文视觉为空且无附件的消息仍按空消息过滤 (`isBlankMessage`, 判据见 §2.14)
 - 相关测试: `agentxx_test tui_scroll` 的用户消息折叠场景 (标记切换、折叠态只留首行)、
@@ -915,7 +915,7 @@ gpt-oss / harmony 形态的模型以及部分网关转发的 `reasoning_content`
   一条行只有一个正文槽, 所以"思考 + 正文"仍是两条行 (思考在前、正文在后), 与
   "一个 assistant 消息 = reasoning_content + content"的 LLM 上下文对得上。
 - 正在输出的那一段存在会话的**直播槽** (`Session::streamingView`): 不进 viewMessages、
-  不占持久化序号、不落盘、不参与分页; 定稿 (`flushOpenStream`) 时用预留
+  不占持久化序号、不写入磁盘、不参与分页; 定稿 (`flushOpenStream`) 时用预留
   的 id 走正常 `appendViewMessage`, 并发一条 `insert_message` 让客户端把流式项收敛成行。
 - 客户端副本 (`ViewReplica`) 的 token 追加按 id 定位: 直播槽 id 优先, 否则找已落定的同 id
   行 (换成新对象再追加, 渲染缓存以指针失效), 不新开流式项。
@@ -928,7 +928,7 @@ gpt-oss / harmony 形态的模型以及部分网关转发的 `reasoning_content`
 - 折叠默认值也在 agent 端定义 (思考/工具/提示/事件默认折叠), 客户端只维护用户的点击;
   唯一的例外是用户自己的消息: TUI 收到时按正文长短定初始折叠状态 (§2.18),
   也只影响展示, 不写回会话数据。
-- 取消/出错时已产出的半截内容照常定稿成行并落盘 (用户看到过就进历史)。
+- 取消/出错时已产出的半截内容照常定稿成行并写入磁盘 (用户看到过就进历史)。
 
 客户端 (`agent/client/src/io/tui/agent_tui.cpp` 的 `onDelta`) 只做两件事: 6 个消息级 op
 交给 `ViewReplica` (按 id 追加文本 / 整条 upsert / 丢弃流式项), 界面状态类增量
@@ -985,8 +985,8 @@ gpt-oss / harmony 形态的模型以及部分网关转发的 `reasoning_content`
 ### 3.2 事件处理
 
 - 组件只在**真正处理**了事件时返回 `true`; 鼠标事件未命中任何登记项时应返回 `false`,
-  让其它组件或全局处理继续 (否则会吞掉别人/全局的点击)。
-- 弹窗组件例外: 作为遮挡层, 未处理的事件也应 `return true` 吞掉 (见 2.5)。
+  让其它组件或全局处理继续 (否则会忽略别人/全局的点击)。
+- 弹窗组件例外: 作为遮挡层, 未处理的事件也应 `return true` 忽略 (见 2.5)。
 - **拖选复制与高亮**: 左键拖动由 FTXUI 的 `Selection` 处理 (`App` 只在没有任何组件
   处理事件时把它转入选择); 每个文本节点在 `Select(selection)` 里既取走选中文本, 也
   记录"哪些单元格被选中"用于绘制高亮 —— 自绘节点 (`FlowText`/`FlowCodeBlock`) 必须
@@ -1145,7 +1145,7 @@ UTF-8 字节按旧代码页解码 —— 中文整屏乱码, 且一个中文字�
 ### 3.4 文案与样式
 
 - 界面文案一律经 `tr()/trf()` 取; 技术字段 (color/args 等) 不翻译。
-- 弹窗一律用 `tuiSurfacePopup/tuiSurfaceFrame/tuiSurfaceToast` 组装; 不要自行拼边框。
+- 弹窗一律用 `tuiSurfacePopup/tuiSurfaceFrame/tuiSurfaceToast` 创建; 不要自行拼边框。
 - `bgcolor(ftxui::Color::Default)` 会把单元格背景重置为终端默认色 (抹掉父级背景),
   需要"不着色"时用 `UiActionStyle` 的默认值语义 (框架内部已跳过 Default)。
 - **工具终态只看 `ViewMessage::ToolData::status`**: 折叠头在失败 (`failed`) 时显示
@@ -1204,7 +1204,7 @@ UTF-8 字节按旧代码页解码 —— 中文整屏乱码, 且一个中文字�
 | `Box{}` 被当成"无命中区域" | 输入栏"待发队列"、banner 重试按钮等 | 空区域统一用 `kNoBox`/`IsEmpty()`, 并加回归测试 |
 | 每个按钮一个成员变量 + `OnEvent` 里逐项 `Contain` | 设置/日志菜单/模型/会话/待发队列/文件选择弹窗 | 统一到 `UiActionList` (条目表) 与 `UiHitMap` |
 | 条目索引魔法数字 (`selectedIndex_ == 2` 之类) 与 4 处同步修改 | 设置弹窗等 | 条目即数据 (`id/label/value/onActivate`), 新增条目只改一处 |
-| 模态打开时事件漏到被遮挡的主界面 (字符落进输入框、滚轮滚动消息列表) | `ModalContainer` + `FilePickerOverlay` | 模态阻塞事件; 弹窗自身也吞掉未处理事件 |
+| 模态打开时事件漏到被遮挡的主界面 (字符落进输入框、滚轮滚动消息列表) | `ModalContainer` + `FilePickerOverlay` | 模态阻塞事件; 弹窗自身也忽略未处理事件 |
 | 模态打开时仍每帧渲染主界面整棵树 | `ModalContainer` | 弹窗打开时不渲染主界面 |
 | 每帧多次 `Terminal::Size()` (ioctl), 帧中途 resize 可能造成组件间尺寸不一致 | 各组件 | `TUICtx::refreshFrameSize()` 帧首刷新 + `terminalSize()` |
 | 侧边栏 tab 列表维护"可见下标 -> tab 下标"映射表 | `SidebarComponent` | 命中载荷直接携带条目归属 |

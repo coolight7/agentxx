@@ -48,7 +48,7 @@ sudo apt-get install -y cmake ninja-build ccache zip ragel \
 
 ### 编译 Boost 1.92
 
-- 安装可以通过系统包管理器直接安装，但需要注意版本，推荐和我们的开发版本一致 `1.92`
+- 安装可以通过系统包管理器直接安装，但需要注意版本，推荐和本项目的开发版本一致 `1.92`
 - 自行编译:
 ```sh
 # https://github.com/boostorg/boost/releases/
@@ -138,7 +138,7 @@ cd {项目根目录}
 | `-DAGENTXX_MIMALLOC_LINK=SHARED` | | 链接 `libmimalloc.so.3`, 由 `install` 一并装到 `exec/` (与产物同目录, 随产物分发) |
 
 - 生效范围只有最终程序; `libagentxx.so` (FFI/嵌入) 与 `exec/plugins/*.so` 插件动态库
-  自身不链接分配器, 跟随宿主进程 (静态链接时插件 `.so` 经符号覆盖同样走 mimalloc)
+  自身不链接分配器, 跟随主程序进程 (静态链接时插件 `.so` 经符号覆盖同样走 mimalloc)
 - 非 Release 构建默认开启 sanitizer (ASan 需独占 `malloc`), 此时顶层会**自动关闭**
   mimalloc; 需要在 Debug 下验证 mimalloc 时用 `-DAGENTXX_ENABLE_SANITIZER=OFF`
 - 关闭透明大页 (`-DMI_ALLOW_THP=OFF`, 上游默认 FULL): THP 下 mimalloc 按 2 MB 大页

@@ -56,7 +56,7 @@
 
 - **iOS arm64 编译**: `agent/script/ios_release_build.sh`
   - 只出库与插件 (`AGENTXX_BUILD_CLIENT/TEST/BENCHMARK=OFF`), 产物在
-    `agent/build/ios-release/exec`; 设备侧签名由宿主 App 完成
+    `agent/build/ios-release/exec`; 设备侧签名由外层 App 完成
   - 依赖: iOS 版 OpenSSL 自建到 `third_party/OpenSSL-macos-build-ios` (`ios64-xcrun`),
     Boost 只用头文件 (复用 `boost-macos-build-release`)
   - 最低系统版本默认 16.4 (`IOS_DEPLOYMENT_TARGET` 可改): neograph 的 canonical JSON
@@ -78,7 +78,7 @@ brew install cmake ccache
 
 ### 编译 Boost 1.92
 
-- 可以通过 Homebrew 安装，但需要注意版本，推荐和我们的开发版本一致 `1.92`
+- 可以通过 Homebrew 安装，但需要注意版本，推荐和本项目的开发版本一致 `1.92`
 - 自行编译:
 ```sh
 # https://github.com/boostorg/boost/releases/

@@ -22,9 +22,9 @@ void main() {
 `on_event` 的 `AGENTXX_FFI_EVT_RESULT` (`{reqId, op, ok, result?|error?}`) 回来。
 事件 payload 归回调所有: 结构体与正文是库分配的**一块**堆内存, 取完正文后用
 `agentxx_ffi_free(payload)` 释放整块 (`agentxx_ffi_string_free` 只用于出参式接口的字符串内容)。
-因为结构体也在那块内存上, 用 `NativeCallable.listener` 把回调延后到宿主 isolate 处理也不会悬垂。
+因为结构体也在那块内存上, 用 `NativeCallable.listener` 把回调延后到调用方 isolate 处理也不会悬垂。
 
-高层封装见 `agent/example/ffi/dart`（提交 + `Future` 回执、取消令牌、事件流）。
+高层封装见 `agent/example/ffi/dart`（提交 + `Future` 应答、取消令牌、事件流）。
 
 ## Regenerating Bindings
 

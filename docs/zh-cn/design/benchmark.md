@@ -59,7 +59,7 @@
 | `resource_tui` | 同进程(无界面) TUI + Channel | TUI 端点仅作协议端点 (不启动 FTXUI), 测同步/分页/消息窗口 |
 | `resource_split_cli` | 真实两进程 | `agentxx server` + `agentxx cli --agent ws://...`, 分别采样 |
 | `resource_split_tui` | 真实 server + 连接客户端 | server 子进程 + bench 进程内 headless TUI 端点 (WS) |
-| `resource_ffi` | 动态库调用 | `dlopen(libagentxx.so)` + C ABI (`agentxx_ffi_call` 提交 + `EVT_RESULT` 回执) 驱动轮次 (对照组); 除 `startup`/`ctx100k`/`ctx200k` 外另有调用吞吐/合批/首屏尾窗子场景, 见下 |
+| `resource_ffi` | 动态库调用 | `dlopen(libagentxx.so)` + C ABI (`agentxx_ffi_call` 提交 + `EVT_RESULT` 应答) 驱动轮次 (对照组); 除 `startup`/`ctx100k`/`ctx200k` 外另有调用吞吐/合批/首屏尾窗子场景, 见下 |
 | `resource_real_tui` | 同进程 + **真实 TUI** | `TUIClientAgentIO::start()` 启动 FTXUI 界面线程, 采集帧耗时/帧数/渲染字节 |
 | `resource_server_only` | 真实 server 单独运行 | 无客户端常驻; 空载波动、真实 WS 轮次负载、客户端断开后回收 |
 | `resource_real_tui_child` | 真实 TUI 子进程 + 真实 server | 客户端经**伪终端 (PTY)** 启动, 用"打字"驱动轮次 (仅 POSIX) |
@@ -80,7 +80,7 @@
 未对话) / `startup` (首轮预热后) / `ctx100k` / `ctx200k`。
 
 `resource_cli` 末段是**真实逐轮往返** (采样点 `rounds<N>x<bytes>`): 每轮都走完整流程
-(用户输入 → LLM 请求/SSE → 工具调用与结果回写 → 消息落库 → 事件回传), 与真实对话
+(用户输入 → LLM 请求/SSE → 工具调用与结果回写 → 消息写入数据库 → 事件回传), 与真实对话
 一致, 用于观察长上下文下的每轮固定开销与稳态波动 (此前的 P1/P2 是直接注入历史,
 序列化/事件次数少于真实逐轮)。相关环境变量:
 
@@ -95,7 +95,7 @@
 
 | 采样点 | 量的是 | 做法 |
 |---|---|---|
-| `call_throughput` | C 边界 + 回执 + 事件回调的固定开销 | 预热 20 次后 1000 次 `model.list` (submit + 等 `EVT_RESULT`), 报总耗时 / us·op / op·s |
+| `call_throughput` | C 边界 + 应答 + 事件回调的固定开销 | 预热 20 次后 1000 次 `model.list` (submit + 等 `EVT_RESULT`), 报总耗时 / us·op / op·s |
 | `delta_batch_off` / `delta_batch_24ms` | 合批对事件吞吐的影响 | 切到分段流式的第二个 mock, `delta.set_batch` 关 / 24ms 各跑一轮, 报事件数 / 字节 / 轮次耗时 |
 | `sync_tail_200` / `sync_tail_full` | 首屏尾窗对同步体积与接入延迟的影响 | 种子句柄 (`enableSessionStore` 开、无插件) 跑 60 轮造长会话 (约 240 条展示消息, 必须多于尾窗默认的 200 才能量出差别); 关掉种子句柄后另开两个只剩 `syncTailCount` 不同的句柄, 各自 `session.switch` 到该会话, 量 `EVT_SYNC` 字节/条数/耗时 |
 
@@ -109,7 +109,7 @@
 
 | 采样点 | 数据 | 说明 |
 |---|---|---|
-| `call_throughput` | 1000 次 `model.list` 55.5~62.7 ms (55.5~62.7 us/op, 15.9k~18.0k op/s), 均 1000/1000 回执齐全 | C 边界 + 提交 + 回执 + 事件回调的固定开销 |
+| `call_throughput` | 1000 次 `model.list` 55.5~62.7 ms (55.5~62.7 us/op, 15.9k~18.0k op/s), 均 1000/1000 应答齐全 | C 边界 + 提交 + 应答 + 事件回调的固定开销 |
 | `delta_batch_off` | 66 事件 / 6354~6356 B / 125~143 ms | 64 段 SSE, 每个 delta 一条事件 |
 | `delta_batch_24ms` | 24 事件 / 3028~3043 B / 15.5~25.1 ms | 合批把 66 条压到 24 条, 轮次耗时降到 1/5 左右 |
 | `sync_tail_200` | 200 条 / 40651 B / 4.4~5.7 ms | 尾窗接入 |
@@ -195,7 +195,7 @@ Windows 平台取可获取的部分: 工作集 (RSS) / 私有 (commit) / 峰值 
 ### 2.4 分阶段增量 (`MemPhaseTracker`)
 
 每个场景在关键节点采样并记录相对上一步的 RSS/PSS/堆/匿名增量与耗时, 用于回答
-"哪一步吃掉多少内存"。例如真实 TUI 场景:
+"哪一步占用多少内存"。例如真实 TUI 场景:
 
 ```
 process_base → agent_constructed → tui_started → agent_init_done
@@ -1147,7 +1147,7 @@ python resource/benchmark/harness/frame_owner.py <agentxx.exe> <link.map>
 ## 15. 功能埋点/通知/接口表改动后的重测: 常驻内存与长上下文持平, 真实轮次点回到 09-28 水平 (Windows release, 2026-10-11 / 5062151e)
 
 第 14 节之后主仓又合入 35 个提交, 与内存/性能相关的是功能埋点子系统
-(`09400339` 骨架 / `2e544522` 插件面 / `fcd1821f` 核心点迁移 / `8ba2f9e9` 对外开放调用)、
+(`09400339` 框架 / `2e544522` 插件面 / `fcd1821f` 核心点迁移 / `8ba2f9e9` 对外开放调用)、
 旧通知表尾三成员与优先级 (`5afc88f5` / `7744ad29`)、接口表四件套与自检
 (`c054066d` / `6df3a3ee` / `b40ae068`)、FFI 接口完善 (`1979d449` / `89836379`)、
 上下文压缩与系统提示词构建 (`e5e59564` / `cf2014ed` / `22301e5f`)、插件工具调整
@@ -1488,8 +1488,8 @@ token 估算与压缩改走功能埋点; `104d5c79`: 启用重复调用检查), 
 
 | # | 位置 | 优化前每轮发生的事 |
 |---|---|---|
-| ① | `agent/lib/src/protocol/openai_provider.cpp` 的请求体组装 | 流式请求先 `buildBody()` 把**整段** `messages` / `tools` 装成 `utilxx_base::Json` DOM, 再 `body.dump()` 出整段文本 —— 同一时刻"整段 DOM + 整段文本"两份 O(上下文) 临时内存 (DOM 的每节点开销使前者比文本还大几倍); 且 `dump()` 只按元素个数预留容量 (`size()*8+16`), 长消息数组会反复扩容并搬移 |
-| ② | `agent/lib/src/agent/context.cpp` 的轮末落盘 | `Session::saveLlmMessages()` 走 `llmMessagesJson()`: 生成**整段**上下文 DOM 并**长期缓存** (`llmMessagesJsonCache_`), 再 `.dump()` 交给 `SessionStore::saveLlmMessages` 走 `dumpJsonUtf8` —— 每轮重建一次整段 DOM + 一次整段 dump, 且 DOM 常驻 |
+| ① | `agent/lib/src/protocol/openai_provider.cpp` 的请求体拼接 | 流式请求先 `buildBody()` 把**整段** `messages` / `tools` 装成 `utilxx_base::Json` DOM, 再 `body.dump()` 出整段文本 —— 同一时刻"整段 DOM + 整段文本"两份 O(上下文) 临时内存 (DOM 的每节点开销使前者比文本还大几倍); 且 `dump()` 只按元素个数预留容量 (`size()*8+16`), 长消息数组会反复扩容并搬移 |
+| ② | `agent/lib/src/agent/context.cpp` 的轮末写入磁盘 | `Session::saveLlmMessages()` 走 `llmMessagesJson()`: 生成**整段**上下文 DOM 并**长期缓存** (`llmMessagesJsonCache_`), 再 `.dump()` 交给 `SessionStore::saveLlmMessages` 走 `dumpJsonUtf8` —— 每轮重建一次整段 DOM + 一次整段 dump, 且 DOM 常驻 |
 
 两处的共同点: 每轮结束都会释放, 但**下一轮又要按当前上下文重新分配一整份**。轮数越多、
 上下文越大, 分配/释放的规模越大, 堆的峰值与碎片就越高 —— 这正是 17.1 里"每轮成本
@@ -1506,14 +1506,14 @@ token 估算与压缩改走功能埋点; `104d5c79`: 启用重复调用检查), 
   `const utilxx_base::Json&` 改为 `std::string`; 只有 `extra_fields` 与已写键重名、
   或已有 `stream` / `stream_options` 键这类"原地覆盖"无法用追加表达的情形才返回
   false, 由调用方回退原 DOM 路径 (行为不变)。
-- **② 落盘**: 新增 `Session::llmMessagesJsonText()` (逐条 `to_json` → `fromNeographJson`
+- **② 写入磁盘**: 新增 `Session::llmMessagesJsonText()` (逐条 `to_json` → `fromNeographJson`
   → `dump` 后拼接, 同样与整段 dump 逐字节一致, 不构造整段数组 DOM);
   `SessionStoreHooks::onSaveLlmMessages` 与 `SessionStore::saveLlmMessages` 的形参由
-  `const utilxx_base::Json&` 改为 `std::string_view`, 落盘直接 `bindText`
+  `const utilxx_base::Json&` 改为 `std::string_view`, 写入磁盘直接 `bindText`
   (仍保留非法 UTF-8 的修复, 与旧 `dumpJsonUtf8` 语义等价)。
   `llmMessagesJson()` 保留给 `WireGetContext` / 子代理播种 / 插件查询等边界形态。
 
-效果上每轮的临时内存从 O(上下文) 降到 O(单条消息); 请求体与落库内容不变,
+效果上每轮的临时内存从 O(上下文) 降到 O(单条消息); 请求体与写入数据库的内容不变,
 因此下游 (HTTP 层、sqlite、客户端) 完全不受影响。
 
 ### 17.4 同二进制 A/B (旧 DOM 路径 vs 文本路径)
@@ -1533,10 +1533,10 @@ token 估算与压缩改走功能埋点; `104d5c79`: 启用重复调用检查), 
 |---|---|---|---|
 | 都走文本 (新) | 17.66 ~ 31.99, **19.11** | 60.68 | 76.99 |
 | 只请求体走 DOM (旧) | 18.65 ~ 35.73, **23.21** | 57.50 | 79.35 |
-| 只落盘走 DOM (旧) | 22.57 ~ 43.17, **40.44** | 56.08 | 78.20 |
+| 只有写入磁盘走 DOM (旧) | 22.57 ~ 43.17, **40.44** | 56.08 | 78.20 |
 | 两条都走 DOM (旧) | 21.96 ~ 51.74, **46.00** | 56.49 | 77.64 |
 
-- 分层单调 (19.11 < 23.21 < 40.44 < 46.00): **落盘那条是主要贡献, 请求体那条次之**;
+- 分层单调 (19.11 < 23.21 < 40.44 < 46.00): **写入磁盘那条是主要贡献, 请求体那条次之**;
 - 峰值提交 / 峰值工作集四组几乎一样 (77~79 / 56~61 MB): 这两条路径抬高的是
   **每轮分配与释放的规模**, 不是瞬时峰值 —— 与 17.1 的峰值/碎片结论互证;
 - 组内分散仍大 (同配置 5~6 次的最大差可达 15~30 MB, 双峰), 判定只用中位与区间;
@@ -1568,17 +1568,17 @@ token 估算与压缩改走功能埋点; `104d5c79`: 启用重复调用检查), 
   缓存刷新;
 - `agentxx_test.exe` 全部用例: **passed=37617 failed=0** (Release, 含
   `openai_provider` / `session_persistence` / `persist_semantics` / `session_schema`);
-- 落库内容不变: `onSaveLlmMessages` 传的是与旧路径逐字节相同的 JSON 文本,
+- 写入数据库的内容不变: `onSaveLlmMessages` 传的是与旧路径逐字节相同的 JSON 文本,
   非法 UTF-8 仍按原规则修复。
 
 ### 17.7 结论与遗留
 
 1. **成因**: 一轮首尾各有一条 O(上下文) 的临时内存路径 (请求体整段 DOM+文本、轮末
-   整段上下文 DOM+文本落盘)。每轮分配/释放规模随上下文增长, 轮数越多, 堆的峰值与
+   整段上下文 DOM+文本写入磁盘)。每轮分配/释放规模随上下文增长, 轮数越多, 堆的峰值与
    碎片越高 —— 这是"200K 档增幅远高于 100K 档"的直接原因 (每轮临时量翻倍 **且**
    轮数翻倍), 而**不是泄漏** (每轮成本随轮数递减: 137.9 → 59.8 KB);
 2. **优化**: 两条路径改成逐条追加文本, 输出逐字节不变; 同二进制 100 轮 -52%
-   (32.44 → 15.60), 150 轮 -30% (46.66 → 32.56), 按影响从大到小为落盘 > 请求体;
+   (32.44 → 15.60), 150 轮 -30% (46.66 → 32.56), 按影响从大到小为写入磁盘 > 请求体;
 3. **不影响的**: 瞬时峰值提交/峰值工作集不变 (77~79 MB), CPU 无可见变化
    (每轮耗时仍 59~67 ms, 见第 16 节);
 4. **遗留**: ①长上下文档仍存在"少数运行偏高 8~30 MB"的双峰 (分配器归还时机),
@@ -1775,7 +1775,7 @@ set BASE={临时目录}
 
 | 项 | 值 |
 |---|---|
-| 装配 | `AgentHost` + 5 插件 + `Channel` + `SessionServerAgentIO(tail=100)` + 真实 FTXUI TUI + 会话库开 (与 `resource_real_tui` 同一套) |
+| 创建 | `AgentHost` + 5 插件 + `Channel` + `SessionServerAgentIO(tail=100)` + 真实 FTXUI TUI + 会话库开 (与 `resource_real_tui` 同一套) |
 | 每轮输入 | 8192 字节用户消息 (估算 2052 token) |
 | 每轮回复 | 600 字节 (估算 155 token), 切 48 个 SSE 帧, 帧间 1 ms |
 | 模型上限 | 300000 token → 达 75% (225000) 触发自动压缩 |
@@ -1852,7 +1852,7 @@ set BASE={临时目录}
   + 非会话库 +4.0 MB; 而**数据本体只 +0.85 MB** (展示窗口 465 → 918 KB、LLM 上下文
   427 → 831 KB、客户端固定 ~330 KB)。
 - 非会话库的那 +4.0 MB 来自"每轮把整段上下文序列化"的临时块: 请求体 (~900 KB) 与
-  落盘 JSON (~830 KB) 在轮内同时存在, 轮末释放后**进程堆不还给系统** (私有提交
+  写入磁盘的 JSON (~830 KB) 在轮内同时存在, 轮末释放后**进程堆不还给系统** (私有提交
   15.12 → 19.16 MB, 与 RSS 同幅), 因为项目里没有 `_heapmin` / `malloc_trim` 这类
   定期归还动作 (稳态 RSS 只比本运行峰值低 0.6~2.5 MB, 就是这批临时量的峰值)。
 - 会话库那部分随数据量上涨 (page cache / WAL / 索引跟着变大的库), 到 400K~600K 后
@@ -1862,7 +1862,7 @@ set BASE={临时目录}
 
 1. **100K/200K (无压缩) 就看活上下文大小**: RSS 37.0~37.8 → 44.4~47.1 MB (区间 +7.4~+9.3 MB)。
    这个增量**不是消息本体** (数据本体只 +0.85 MB): 一半是会话库随数据量长 (+3.4 MB,
-   4.0 → 7.4 MB, 之后饱和), 另一半是每轮整段序列化 (请求体 / 落盘 JSON) 的临时块把
+   4.0 → 7.4 MB, 之后饱和), 另一半是每轮整段序列化 (请求体 / 写入磁盘的 JSON) 的临时块把
    进程堆撑大且不归还 (+4.0 MB, 会话库关掉时同样存在)。
 2. **压缩生效后进入平台期, 不再跟会话变长**: 400K → 600K 再跑 90 轮的 RSS 变化是 −1.39 MB
    (会话库开) / +1.28 MB (关), 均在噪声范围内; 抬升只发生在"从无压缩进入压缩"那一步
@@ -1874,10 +1874,10 @@ set BASE={临时目录}
 3. **1M/2M 的数值要带相位看**: 两次运行给出 48.1~55.6 MB 的一条锯齿 —— 采样落在刚压完
    (活上下文 19K) 还是周期顶部 (222K) 相差 ~7.5 MB。比较时看同一相位, 否则会以为内存在涨。
 4. **峰值来自压缩轮**: 稳态 44~55 MB, 峰值却到 56~63.6 MB (高 8~13 MB) —— 压缩要一次
-   性拼出完整上下文的请求 (≈900 KB 正文, 加 JSON/拷贝/子代理上下文), 并在轮末整表落盘。
+   性拼出完整上下文的请求 (≈900 KB 正文, 加 JSON/拷贝/子代理上下文), 并在轮末整表写入磁盘。
 5. **会话库的常驻代价 ~5 MB**: 开时 50.68/49.29, 关时 42.89/44.17 (同样轮数);
    关掉会话库后展示窗口不淘汰 (600K 时 821 条全在内存), 这 ~5 MB 不是消息本身。
-6. **每轮成本与上下文大小无关**: 939~975 ms/轮 (8 KB 输入 + 48 帧流式回复 + 落盘),
+6. **每轮成本与上下文大小无关**: 939~975 ms/轮 (8 KB 输入 + 48 帧流式回复 + 写入磁盘),
    帧耗时 0.201~0.223 ms (消息列表只渲染视口内的行); 907 轮无一超时。
 7. 「服务端回报用量」是 mock 按请求体字节/4 估的计费规则 (每次请求都带完整系统提示词与工具
    定义 ≈50 KB), 907 轮累计 1.14 亿 token, 与"上下文有多大"是两件事。
@@ -1915,7 +1915,7 @@ set AGENTXX_TUI_CTX_MODEL_MAX=30000
 - 采样点单位从 token 改成**累计内容字节** (`AGENTXX_TUI_CTX_POINTS=20M,100M,200M,1G,2G`,
   支持 K/M/G); 采样点名字带 `b` 后缀 (`ctx20mb` / `ctx2gb`), 与旧批次 `ctx2m` (2M token) 区分。
 - 累计方式默认 `history`: 真实轮次先累积 `AGENTXX_TUI_CTX_REAL_BYTES` (默认 2 MB),
-  其余按差额**注入展示历史** (调 `Session::appendViewMessage`, 与真实轮次同一条内存/落库
+  其余按差额**注入展示历史** (调 `Session::appendViewMessage`, 与真实轮次同一条内存/写入数据库
   路径, 每 1024 条 flush 一次), 注入后让客户端重新尾窗同步 (`historyTail=100`)。
   - 原因: 真实轮次地板约 140 ms/轮、本次实测 8.6 KB/980 ms 一轮 —— 单条 8 KB 跑到 2 GB
     要 24 万轮 (≈ 65 小时); 而把单条消息放大到 256 KB 会让 400 条窗口直接 100 MB
@@ -1939,7 +1939,7 @@ set AGENTXX_TUI_CTX_MODEL_MAX=30000
   展示历史共 262,620 条, 内存里只有最后 303 条。
 - RSS 两次运行都在 **47 ~ 55 MB**; 20 MB → 2 GB 只涨 **+7.8 MB (A) / +4.9 MB (B)**,
   且不是单调 (同档位两次运行最多差 3.5 MB)。
-- 峰值 55~58 MB 都出现在**真实轮次阶段的压缩轮** (拼完整上下文请求 + 轮末整表落盘),
+- 峰值 55~58 MB 都出现在**真实轮次阶段的压缩轮** (拼完整上下文请求 + 轮末整表写入磁盘),
   5 档共用同一个峰值。
 
 ### 20.3 对照实验 (20 MB 采样点)

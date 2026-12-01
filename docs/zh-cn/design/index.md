@@ -57,7 +57,7 @@ Agentxx 是一个使用 C++23 实现的 AI Agent 框架，编译器启用 C++26/
 
 ### 核心对话能力
 
-- **多轮对话**: 支持完整的多轮对话管理，维护展示历史 (落库为 append-only 完整历史, 会话内存只常驻尾部窗口) 和会话 LLM 上下文 (可压缩的调用上下文) 双消息集
+- **多轮对话**: 支持完整的多轮对话管理，维护展示历史 (库里的历史按 append-only 追加, 会话内存只常驻尾部窗口) 和会话 LLM 上下文 (可压缩的调用上下文) 双消息集
   - **会话是 LLM 上下文的唯一权威**: 上下文以 typed 形式 (`std::vector<neograph::ChatMessage>`) 存在会话里, 带单调递增版本号 `messagesVersion`; Json 形态 (`Session::llmMessagesJson()`) 只在持久化 / `WireGetContext` / 插件查询等边界按需惰性生成
   - **图状态不再持有上下文**: neograph 执行图里没有 `messages` 通道, `state.serialize()` (每 super-step checkpoint、VALUES 事件、插件 stateJson) 的载荷与上下文大小无关; 需要上下文内容或要改写上下文的插件经会话接口表 `agentxx_agent_session` 的 `get_llm_messages` / `append_llm_messages` 一类成员读写, 图状态里的只读通道 `xx_messagesMeta` 只给条数/版本/末尾消息摘要
   - 上下文变更只经 `Session::appendMessages` / `replaceMessages` / `truncateMessages` 单一入口 (节点与中间件经 `agentxx/nodes/session_context.h` 的入口调用), 不再有"图状态写通道 + 轮末整体覆盖对账"的双份拷贝
@@ -65,7 +65,7 @@ Agentxx 是一个使用 C++23 实现的 AI Agent 框架，编译器启用 C++26/
 - **流式输出**: LLM 响应以增量 Delta 事件推送 (stream_begin / text_token / thinking_token / insert_message / update_message / stream_end + 界面状态类 turn_start / turn_end / node_start / node_end / message_tip / gen_status)，每个 Delta 携带单调递增 seq 用于重放与同步; **展示历史的唯一写者是 agent**: 消息边界/正文归组/耗时/折叠默认值/id 全在 agent 端决定, 客户端只按 op 维护副本 (按 id 追加文本 / 整条 upsert / 丢弃流式项), 不再有归组与事后补齐的猜测逻辑 (见下文 "展示历史 (viewMessages) 与客户端副本")
 - **多模型支持**: 运行时按会话 (sessionId) 动态切换模型，支持 OpenAI Chat Completions、Anthropic Messages、OpenAI Responses (Codex) 三种 Provider 协议
 - **弱网下的请求稳定性**: LLM 请求走 `utilxx::HttpClient` 的 keep-alive 连接池; `connect_timeout` (yaml `model.list[].connect_timeout`, 默认 30 秒) 是 DNS + TCP + TLS 的**总预算**, 必须覆盖系统自己的 SYN 超时 (Windows 为 21 秒), 否则丢一个 SYN 就会被提前取消、解析出的其余地址一次也试不到; 建连失败的错误文本带 `stage=connect|tls` / `host` / 耗时 (不再只有一句本地化的 `已中止 I/O 操作`)。SSE 在应用层结束 (`[DONE]` / `message_stop` / `response.completed`) 后, HTTP 层在**后台**继续读到 chunked 终止块 (`RequestConfig::sseFinishGrace`, 默认 1 秒) 再把连接还回池, 请求本身立即返回; 收尾的两条硬规则: ① 读超时的计时器回调在**操作结束之后不再关连接** (否则会关掉已经还回池、甚至已被下一条请求借走的连接, 下一条请求立刻以 `bad_descriptor` 失败); ② 收尾没干净读完 (超时 / 读到一半出错) 的连接一律不还池。`bad_descriptor` 与 eof / connection reset 同属"连接已在本地失效、请求未发出", 复用它的请求会换新连接自动重试一次。池的空闲窗口 60 秒 (小于常见网关 keep-alive 的空闲超时)。域名解析结果进程内缓存 60 秒, 解析失败或超时时回退到上一次成功的地址。`--dump-diagnostics` 的 `## http pool` 段给出每个端点 active/idle/created/reused 与 DNS 缓存命中统计, 用来确认连接是否真的在复用。
-- **上下文压缩**: SummarizationMiddleware 在上下文接近模型 token 上限时自动压缩历史消息，支持 toolcall 输出去重与截断; 压缩请求带上**当前完整上下文** (system + 全部消息) 与末尾压缩指令, 由压缩子代理决定哪些信息必须保留 (模板要求写清末尾要点: 进行中的动作、最近一次工具调用与其结果、下一步; 同时告知模型摘要提取完成后上下文重新充足, 摘要里不得保留旧会话的上下文状态 —— 占比、"上下文将满/不足" 一类旧结论), 压缩结果覆盖回 `[system] | [user 压缩指令] | [assistant 摘要]` —— **不再原样保留最近消息** (否则刚压完的上下文立刻被最近消息重新填满); 压缩请求中的 thinking 只保留最新一条 (旧轮 thinking 对续写没有价值, 加密 thinking 也无法按字符估算 token); 压缩完成后**立即**把压缩结果写回会话上下文并请求节流落盘 (崩溃/被杀时不丢压缩结果, 重启后不会因上下文重新超限而反复压缩), 同一会话压缩互斥 (手动 Summy Context 与轮内自动压缩不并发), 压缩提示消息按挂起 id 复用 (中断续跑不产生重复提示), 提示带 `tip->running` 标记: 开始时置位 (界面在折叠标记处显示加载动画), 结果写回时清除; 结果写回时提示正文为 `Summarized LLM Context {旧}->{新}/{上限} · {耗时}`, 后面用空行分隔一段 `[Result]` —— 段内是本次压缩写回上下文的摘要正文 (只有真正做了 LLM 压缩才有, 硬截断兜底不追加); 空行分隔是为了 TUI 展开态按 markdown 渲染时 `[Result]` 单独成行 (相邻单换行会合并成空格); 失败与冷却处理: 压缩失败按轮内计数累积 (`graphDataKey_summarizationFailCount`), 连续失败 >= 2 次或 token 占用 >= 95% 上限时降级**硬截断** (按 token 预算丢弃最旧消息) 回退; "上次压缩后消息增长不足 2 条" 视为冷却期 (`graphDataKey_summarizationLastMsgCount`), 命中时本次不做任何改写 (不追加提示消息、不重写会话、不复位该计数 —— 复位会让再下一次触发升级成又一次真实压缩); 触发依据 `graphDataKey_LLMTokenUsage` 记的是"上一次**成功**调用回报的用量", 失败重试与中断恢复都不会刷新它, 而压缩换掉了整份请求载荷, 所以自动与手动压缩写完会话都把它改写为压缩后的 token 数 —— 不改写就会让同一轮的后续尝试继续按压缩前的旧值判断, 反复触发压缩; 手动压缩等待上限 5 分钟 (子代理卡住时不无限占用 io 线程, 超时走硬截断); 队列输入 (用户消息) 与 next-step/inject 注入输入单条达到 `userInputSummaryLimitLength` (默认 8K 字符, 0=关闭) 时原文经 share store 卸载, 上下文/请求里只留开头片段与取回提示 (模型用 `agentxx_share_store` 按行取回), 展示历史与轮次回显仍是完整原文 —— 与 toolcall 输出压缩共用同一套判定与提示格式 (见 `agentxx::util::offloadShareStoreIfOversized`)
+- **上下文压缩**: SummarizationMiddleware 在上下文接近模型 token 上限时自动压缩历史消息，支持 toolcall 输出去重与截断; 压缩请求带上**当前完整上下文** (system + 全部消息) 与末尾压缩指令, 由压缩子代理决定哪些信息必须保留 (模板要求写清末尾要点: 进行中的动作、最近一次工具调用与其结果、下一步; 同时告知模型摘要提取完成后上下文重新充足, 摘要里不得保留旧会话的上下文状态 —— 占比、"上下文将满/不足" 一类旧结论), 压缩结果覆盖回 `[system] | [user 压缩指令] | [assistant 摘要]` —— **不再原样保留最近消息** (否则刚压完的上下文立刻被最近消息重新填满); 压缩请求中的 thinking 只保留最新一条 (旧轮 thinking 对续写没有价值, 加密 thinking 也无法按字符估算 token); 压缩完成后**立即**把压缩结果写回会话上下文并请求节流写入磁盘 (崩溃/被杀时不丢压缩结果, 重启后不会因上下文重新超限而反复压缩), 同一会话压缩互斥 (手动 Summy Context 与轮内自动压缩不并发), 压缩提示消息按挂起 id 复用 (中断续跑不产生重复提示), 提示带 `tip->running` 标记: 开始时置位 (界面在折叠标记处显示加载动画), 结果写回时清除; 结果写回时提示正文为 `Summarized LLM Context {旧}->{新}/{上限} · {耗时}`, 后面用空行分隔一段 `[Result]` —— 段内是本次压缩写回上下文的摘要正文 (只有真正做了 LLM 压缩才有, 硬截断兜底不追加); 空行分隔是为了 TUI 展开态按 markdown 渲染时 `[Result]` 单独成行 (相邻单换行会合并成空格); 失败与冷却处理: 压缩失败按轮内计数累积 (`graphDataKey_summarizationFailCount`), 连续失败 >= 2 次或 token 占用 >= 95% 上限时降级**硬截断** (按 token 预算丢弃最旧消息) 回退; "上次压缩后消息增长不足 2 条" 视为冷却期 (`graphDataKey_summarizationLastMsgCount`), 命中时本次不做任何改写 (不追加提示消息、不重写会话、不复位该计数 —— 复位会让再下一次触发升级成又一次真实压缩); 触发依据 `graphDataKey_LLMTokenUsage` 记的是"上一次**成功**调用回报的用量", 失败重试与中断恢复都不会刷新它, 而压缩换掉了整份请求载荷, 所以自动与手动压缩写完会话都把它改写为压缩后的 token 数 —— 不改写就会让同一轮的后续尝试继续按压缩前的旧值判断, 反复触发压缩; 手动压缩等待上限 5 分钟 (子代理卡住时不无限占用 io 线程, 超时走硬截断); 队列输入 (用户消息) 与 next-step/inject 注入输入单条达到 `userInputSummaryLimitLength` (默认 8K 字符, 0=关闭) 时原文经 share store 卸载, 上下文/请求里只留开头片段与取回提示 (模型用 `agentxx_share_store` 按行取回), 展示历史与轮次回显仍是完整原文 —— 与 toolcall 输出压缩共用同一套判定与提示格式 (见 `agentxx::util::offloadShareStoreIfOversized`)
 - **思维链展示**: 支持 LLM 的 thinking/reasoning_content 流式输出与展示
 - **节点级事件**: NodeStart/NodeEnd 事件标记 Graph 节点执行生命周期，便于 UI 展示进度
 
@@ -265,7 +265,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
   开启后由 BaseAgent 创建 `SessionStore` 并注入 AgentContext
   (`AgentContext::sessions->sessionStore`; 要求 dataDir 非空或显式指定了
   `sessionStoreDirectory`, 否则自动禁用仅存内存):
-  - 会话消息状态恢复/落库 (经 `SessionsManager` 在创建 Session 时挂接)
+  - 会话消息状态恢复/写入数据库 (经 `SessionsManager` 在创建 Session 时挂接)
   - `MiddlewareContext` 构造参数 (share store 写穿)
   - 内存窗口上限 `session.view_window_messages` (yaml, 默认 400, 0 = 不淘汰):
     只对开了会话库的会话生效 —— 没库就没有可回读的副本
@@ -283,19 +283,19 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
     与消息历史同一生命周期 (随 session 创建/删除),
     同一 io 线程写入, 互斥锁串行保护
 - **展示历史窗口化** (内存只留尾部, 更早的回库读):
-  - 写: `appendViewMessage` 追加到窗口尾并入待落盘队列; `viewWindowBase()` / `viewMessageCount()`
+  - 写: `appendViewMessage` 追加到窗口尾并入待写入磁盘队列; `viewWindowBase()` / `viewMessageCount()`
     给出窗口起点与历史总条数, 窗口内第 i 条的绝对下标恒为 `base + i`
   - 淘汰: 窗口超过 `viewWindowCap()` 时**成批**删掉头部 (每次至少 cap/4 —— 逐条
     `erase(begin())` 在长会话里是 O(n) 搬移, 分批后摊还成本可忽略), 只释放内存;
     淘汰后写回 (`updateViewMessage`) 命中不到行时只写库、不改内存
   - 读: 取段统一走 `collectViewRange(start, end, out)`, 窗口覆盖不到时经
     `SessionStoreHooks::onLoadViewPage` 回库读那一页 (`WHERE seq > start AND seq <= end`, 走主键);
-    库里的行也不全 (还在节流窗口内没落盘) 时**整页失败**, 端点回空页让客户端停止上拉
+    库里的行也不全 (还在节流窗口内没写入磁盘) 时**整页失败**, 端点回空页让客户端停止上拉
   - 无会话库 (或 `session.view_window_messages = 0`) 时不淘汰: 内存是唯一副本,
     淘汰等于永久丢掉更早的历史
   - 老库里视觉为空的行 (只有空白/零宽占位符) 读取期**不再过滤**: 它们照样占绝对下标、
     照常参与分页传输, TUI 不显示 (CLI 可能打印一行空行); 过滤只发生在 agent 定稿处
-  - 附件 `dataUrl` 落库时已剔除, 淘汰后读回的只有文件名/大小 —— 与"重启后同样拿不到原图"一致
+  - 附件 `dataUrl` 写入数据库时已剔除, 淘汰后读回的只有文件名/大小 —— 与"重启后同样拿不到原图"一致
 - 接入点:
   - `SessionsManager::getOrCreate`: 创建 Session 时从 SQLite 恢复展示历史**尾部窗口**
     (`loadSession(id, tailCount)` 走 `ORDER BY seq DESC LIMIT ?`, 只解析这一批) 与 LLM 上下文
@@ -303,30 +303,30 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
     恢复 msgIdCounter 保证新消息 id 不冲突 —— 只读尾窗时行数不等于总条数,
     msgIdCounter / 总条数都由 `SELECT COUNT(*), MAX(seq)` 取;
     并绑定 `SessionStoreHooks` (std::function 回调, context.h 不依赖 sqlite 头)
-  - `Session::appendViewMessage` / `updateViewMessage`: 追加/写回经节流器落库
+  - `Session::appendViewMessage` / `updateViewMessage`: 追加/写回经节流器写入数据库
     (消息 + 计数事务提交; update 按 msg.id 更新对应行, 如 tool 结果写回
     toolFinished/toolResult/collapsed, 保证重启恢复的历史与内存状态一致)
-  - **持久化节流** (`Session::kPersistThrottleMs` = 3s): 首次触发立即落盘,
-    窗口内的后续触发合并 (view 压入待落盘操作队列保持 append/update 顺序回放;
+  - **持久化节流** (`Session::kPersistThrottleMs` = 3s): 首次触发立即写入磁盘,
+    窗口内的后续触发合并 (view 压入待写入磁盘的操作队列保持 append/update 顺序回放;
     llm 仅更新内存), 待下次触发或轮末强制补存收敛。目的: 进程在轮次中途
     被杀/崩溃/自杀 (如 agent 执行 taskkill 清理自身) 时, 已结算的消息最多丢失
-    一个节流窗口 (<3s), 而非整轮 —— 如果 viewMessages 逐条即时落库、
+    一个节流窗口 (<3s), 而非整轮 —— 如果 viewMessages 逐条即时写入数据库、
     llmContext 仅轮末保存, 反复中途被杀的会话会出现"view 完整而 llm 上下文
     滞后/为空"
     - 队列元素只记录**绝对下标** (`PendingViewOp.absIndex`), 不持有消息副本: 展示历史
       append-only (下标稳定), 回放时按 `absIndex - viewWindowBase()` 取行。逐条深拷贝会让
       窗口内每条消息在内存中存在两份 (实测注入 200K token 历史时多占约 1 MB)
-    - 窗口淘汰**只在待落盘队列为空时**进行 (队列非空就置 `viewEvictPending_`, flush 之后再试):
+    - 窗口淘汰**只在待写入磁盘队列为空时**进行 (队列非空就置 `viewEvictPending_`, flush 之后再试):
       队列里的绝对下标因此总能取到行, 也不会出现"窗口里删了、库里还没写"
     - `Session::restoreWindow` 整体替换窗口前先清空队列 (旧下标失效)
   - `EventBridge::handleChannelWrite`: LLM 上下文增量的结算挂点 —— 节点把
     assistant 回复 / tool 结果写入会话上下文后, 发出与旧 messages 通道写入同形的
     事件 (`{"channel":"messages","value":[...]}`), EventBridge 据此展开 view 消息
-    (UI 增量) 并请求一次节流落盘 (`Session::requestSaveLlmMessages`)。事件本身
+    (UI 增量) 并请求一次节流写入磁盘 (`Session::requestSaveLlmMessages`)。事件本身
     不再携带"追加"语义 (消息已由写入方写进会话), 因此不会重复追加;
     system 注入 / 压缩回写等不产生该事件
   - `BaseAgent::runTurnAsync`: 轮末调用 `Session::saveLlmMessages` (整表替换,
-    权威终态) + flushViewMessages (补存节流窗口内未落盘的 view 操作)
+    权威终态) + flushViewMessages (补存节流窗口内未写入磁盘的 view 操作)
   - `MiddlewareContext` share store 三方法 (get/set/add):
     内容以会话库 `store` 表为唯一数据源, 内存仅保留每个会话最近使用的
     `SessionShareStore::kCacheCapacity` (3) 条 LRU 缓存 —— 首次访问某 session
@@ -335,7 +335,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
     传入 id 大于自增 id (从未分配过) 时按参数错误抛异常 (不再支持删除条目);
     未注入持久化 (`persistence_` 为空) 时没有可回读的库, 内存就是唯一副本,
     此时条目全部保留 (不淘汰), 与旧行为一致
-- 容错: 所有落库失败仅记录错误日志, 不影响内存状态与对话主流程 (尽力而为持久化);
+- 容错: 所有写入数据库失败仅记录错误日志, 不影响内存状态与对话主流程 (尽力而为持久化);
   读取路径在目录不存在时直接返回空, 不创建目录/空文件 (避免 subagent 等
   只读访问产生垃圾目录)
 - 连接缓存 (LRU): 写路径按 sessionId 缓存已打开的 `session.db` 连接
@@ -456,7 +456,7 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
   - GetPermissionState / SetFullAuth / PermissionState: 查询与切换"完全授权所有权限"
     (状态源在服务端权限中间件, 客户端只持镜像; 切换后服务端向全部接入端点广播新状态)
   - GetModel / ModelInfo、RemoveModel / RemoveModelResult、AddModel / AddModelResult:
-    查询当前模型、删除与新增模型配置 (新增走 `{data_dir}/agentxx-config.yaml` 落盘)
+    查询当前模型、删除与新增模型配置 (新增走 `{data_dir}/agentxx-config.yaml` 写入磁盘)
   - RenameSession / RenameSessionResult: 会话改名 (会话弹窗 `Ctrl+R`)
 - **客户端注册工具 (反向调用)**: 客户端经 HostToolRegister / HostToolUnregister
   在服务端注册/注销本机工具 (名称/描述/JSON Schema/超时), 模型调用该工具时服务端发
@@ -528,7 +528,7 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
   - 尺寸只有一个单位 u（GUI 1u = 1 逻辑像素；终端按能力段的 `cell` 换算成列/行），
     另有 `{"percent": n}` 与 `"auto"`；文本可带 i18n（`TextValue{key,fallback,args}`）
   - 降级: 未知 kind 渲染 `fallback`；行式前端 (CLI/日志) 用描述层的 `plainText` 输出纯文本
-  - 插件侧用描述层构建器与 kit 组装（`agentxx::ui::build` / `agentxx::ui::kit::…`，
+  - 插件侧用描述层构建器与 kit 配合生成（`agentxx::ui::build` / `agentxx::ui::kit::…`，
     扩展 kit 在产品 [agentxx_ui_kit.g.h](/agent/lib/include/agentxx/plugin/api/agentxx_ui_kit.g.h) 里），
     经 `Content::publish` (内容) 与 `showItemsOverlay`/`setToolDecor` 提交;
     能力协商用客户端状态快照的 `ui` 段（`uiCapabilities()` / `supportsBlock()`）
@@ -541,7 +541,7 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
     用户消息开头是 `-` (展开) / `+` (折叠, 单行预览), 事件输入默认折叠并以
     `+ [事件] <名字>` 折叠头展示 (仿工具配色), 详见 [tui.md](tui.md) §2.17 / §2.18
   - Thinking/Tool 消息自动折叠/展开 (执行中展开，完成后折叠; 用户在流式思考上
-    手动点击展开的除外 —— 提交落盘时保持展开)
+    手动点击展开的除外 —— 提交写入磁盘时保持展开)
   - 消息与流式末尾 Thinking 支持点击折叠/展开: 已提交消息点击切换
     msg.collapsed; 流式输出中的末尾 Think 子项点击切换共享状态覆盖态
     (TUIRenderState::streamThinkOverride, 三态: 未点击跟随 TailThinkingMode
@@ -572,10 +572,10 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
     - **同一设备**: 选中后客户端读取并 Base64 编码为 RFC 2397 Data URL, 经大小预检
       (图像 ≤10MB / 音频 ≤25MB / 视频 ≤50MB / 单次 ≤5, 超限 toast 拒绝)
       挂载到输入框上方附件托盘 (✕ 可移除, Enter 随文本打包经
-      WireUserInput.attachments 发送); 服务端排队保留附件并组装为
+      WireUserInput.attachments 发送); 服务端排队保留附件并拼接为
       ChatMessage image/audio/video_urls 送入 Provider; 消息列表以卡片展示
-      附件元信息 (点击调系统查看器打开, 远端 dataUrl 先落盘临时目录);
-      SQLite 落库剥离 dataUrl 仅留元数据; 上下文压缩时旧附件降级为
+      附件元信息 (点击调系统查看器打开, 远端 dataUrl 先写入磁盘临时目录);
+      SQLite 写入数据库剥离 dataUrl 仅留元数据; 上下文压缩时旧附件降级为
       [用户附带了图片/音频/视频] 纯文本标签
     - **跨设备 (远程模式且 client 与 server 设备不同)**: 弹窗顶部多出
       「本地 / 服务端」两个标签页 (Tab 键或点击切换; 同设备时不渲染标签页,
@@ -591,7 +591,7 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
     ——含权限询问——的特化分支): agent 侧在 `InterruptHandleArg.ui`
     (schema 见 [interrupt_ui.h](/agent/lib/include/agentxx/middlewares/interrupt_ui.h))
     声明头行分段与**有序块列表**, 客户端 `InterruptView` 统一负责渲染/高度估算/
-    命中区域/交互/结果组装:
+    命中区域/交互/结果生成:
     - **一条中断请求 = 一条消息 = 一份表单**: 描述可含多个控件块, 用户一次提交
       全部值; 描述**自包含** (客户端不读取消息上的其他字段)
     - **内容块可自由组合** (自定义渲染): `text` (样式/缩进/硬折行) / `markdown`
@@ -609,9 +609,9 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
       数值/按钮与列表=候选项原始值/文本=字符串); 空对象 = 未应答/取消。权限询问的
       "记住此选择" 即勾选控件 (id `remember`), **规则注册在 agent 侧完成**
       (权限处理器按 `values.remember` 经总线注册路径规则), 客户端不参与权限语义
-    - 描述**必填**: 走客户端 HIL 的中断必须携带描述 (生产者用预设模板/组装器构造);
+    - 描述**必填**: 走客户端 HIL 的中断必须携带描述 (生产者用预设模板/构建器构造);
       经总线由主程序处理、不进入客户端渲染路径的中断 (如 subagent 委派) 可为空。
-      描述缺失/非法按契约错误处理 (诊断行且不可交互); 未知块类型忽略/降级
+      描述缺失/非法按约定错误处理 (诊断行且不可交互); 未知块类型忽略/降级
       (向前兼容); **不保留历史版本兼容**
     - 命中区域按**描述块下标** + 控件 id + 子序号定位; 渲染与估算同源: 单一布局
       过程 (行模型) 同时产出渲染元素与行数, 避免布局与估算两处不一致
@@ -704,7 +704,7 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
     插件 Info 段落排在它之后; 数据随 `WireContextStats` 下发 (服务端每次推送携带当前
     累计值, 客户端覆盖显示, 与状态栏的"上下文占用"不是同一个量 —— 后者随压缩回落),
     服务端尚未推送过用量时显示"( 无数据 )"; 详见 [tui.md](tui.md) §2.7
-  - 插件 Info 栏段落扩展: client 插件可在 `info` 槽位注册内容向侧边栏
+  - 插件 Info 栏段落扩展: client 插件可在 `info` 插槽注册内容向侧边栏
     Info tab 注入段落 (标题 + 组件项, 与面板同一套描述层), 渲染在
     Append 组件列表之后; TUI 每帧从 client 插件注册表快照读取, 无需缓存
 - **TUI 渲染模块化**: 将消息列表、侧边栏、弹窗、编辑工具渲染拆分到独立文件
@@ -770,7 +770,7 @@ AGENTXX_LOG_MODULES="plugin.=warn,plugin.agentxx_codegraph=debug" agentxx tui
 | **AudioStream** | 系统音频/麦克风/程序音频流捕获 (插件 `agentxx_audio_stream`, 全平台跳过构建: 实现未启用) |
 | **TextSelectionMonitor** | 系统级文本选择事件监听 (插件 `agentxx_text_selection_monitor`, 仅 Windows UI Automation) |
 | **CpuGpuMonitor** | CPU/内存/GPU 使用率查询 (插件 `agentxx_system_monitor`, Windows 经 PDH/DXGI、Linux/Android 解析 `/proc`+sysfs、macOS 经 mach `host_statistics` + IOKit `IOAccelerator`; 工具 + 周期采集 + client 侧渲染; 能力 `agentxx.system_usage` 给出当前系统负担快照 —— CPU/GPU 占用、内存与显存的占用率与**可用量/总量**) |
-| **CodeGraphManager** | 代码索引与符号分析 (基于 codegraph-cpp; 已拆分为插件 `agentxx_codegraph`): 索引范围由插件参数配置 (yaml `plugin.list` 段该插件条目的 `args`，字段语义由插件定义)：`paths` 加载路径列表 (可多个目录，未配置时按 `load_cwd` 默认索引当前工作目录)、`ignore_paths` 忽略路径 (支持 `*` 通配符)、`use_gitignore` 默认忽略 `.gitignore` 规则与 `.gitmodules` 子模块目录；遍历按目录剪枝 (忽略目录整棵子树不进入)，文件监听增量索引应用同一套过滤；sqlite 数据库存于 `<插件数据目录>/sqlite/codegraph/<折叠路径>/index.db`（即 `{data_dir}/plugins/data/agentxx_codegraph/sqlite/codegraph/...`，深层折叠 + 单段截断控制长度，路径前缀匹配复用；插件数据目录由主程序加载实例时建好，未配置 `data_dir` 时插件自动跳过、索引不落盘） |
+| **CodeGraphManager** | 代码索引与符号分析 (基于 codegraph-cpp; 已拆分为插件 `agentxx_codegraph`): 索引范围由插件参数配置 (yaml `plugin.list` 段该插件条目的 `args`，字段语义由插件定义)：`paths` 加载路径列表 (可多个目录，未配置时按 `load_cwd` 默认索引当前工作目录)、`ignore_paths` 忽略路径 (支持 `*` 通配符)、`use_gitignore` 默认忽略 `.gitignore` 规则与 `.gitmodules` 子模块目录；遍历按目录剪枝 (忽略目录整棵子树不进入)，文件监听增量索引应用同一套过滤；sqlite 数据库存于 `<插件数据目录>/sqlite/codegraph/<折叠路径>/index.db`（即 `{data_dir}/plugins/data/agentxx_codegraph/sqlite/codegraph/...`，深层折叠 + 单段截断控制长度，路径前缀匹配复用；插件数据目录由主程序加载实例时建好，未配置 `data_dir` 时插件自动跳过、索引不写入磁盘） |
 
 ### 依赖注入
 
@@ -893,7 +893,7 @@ model:
                                       # 跨设备 (远程且 client/server 设备不同) 时弹窗多出
                                       # 「本地/服务端」标签页, 选服务端文件只传路径, 由服务端
                                       # 自行读取编码 (见"客户端 UI / 多模态文件输入");
-                                      # SQLite 落库剥离 dataUrl 仅留元数据; 上下文压缩时旧附件
+                                      # SQLite 写入数据库剥离 dataUrl 仅留元数据; 上下文压缩时旧附件
                                       # 降级为 [用户附带了图片/音频/视频] 纯文本标签
                                       #
                                       # video_input 另外在**服务端**生效 (三者同理): 未声明的类型
@@ -1002,7 +1002,7 @@ plugin:
         load_cwd: true                     # 未配置 paths 时默认加载当前工作目录
         use_gitignore: true                # 默认忽略 .gitignore 规则/.gitmodules 子模块/.git
                                            # 索引库: {data_dir}/plugins/data/agentxx_codegraph/sqlite/codegraph/<折叠路径>/index.db
-                                           # (插件数据目录由主程序提供; data_dir 未配置时不落盘、插件自动跳过)
+                                           # (插件数据目录由主程序提供; data_dir 未配置时不写入磁盘、插件自动跳过)
 
 # 权限询问处理模式 (默认 ask, 见 PermissionMode)
 # - ask:     当前工作目录内允许读写, 其他路径询问用户 (默认)
@@ -1026,7 +1026,7 @@ permission:
 >       base_url: "https://api.openai.com"  # 或 ChatGPT Codex 兼容网关
 >       api_key: "${CODEX_API_KEY}"
 >       model_name: "gpt-5-codex"
->       extra_api_config:                 # 可选覆盖: 推理强度 / 是否落盘等
+>       extra_api_config:                 # 可选覆盖: 推理强度 / 是否写入磁盘等
 >         reasoning:
 >           effort: "high"
 > ```
@@ -1518,7 +1518,7 @@ end1  ←   end2  ←   end3
   `catchError/catchErrorAsync` 传入 cancelToken 参数启用该转换
 - `operation_aborted` + 令牌未取消/无令牌 ⇒ 按超时错误处理 ("timeout: ...")
 - 所有 catch-all / `catch(std::exception&)` 站点必须先重抛
-  `neograph::graph::CancelledException` / `NodeInterrupt`，禁止吞掉取消信号 (EventStream::publish、
+  `neograph::graph::CancelledException` / `NodeInterrupt`，禁止忽略取消信号 (EventStream::publish、
   WrapHandleBaseNode、catchError 等均遵循)
 - tool 经 `ContextualAsyncTool` 接收 `ToolExecutionContext{cancel_token}`，
   可轮询取消或传播到其传输层；toolcall 被取消时已完成的 tool 结果暂存
@@ -1544,7 +1544,7 @@ Client 和 Server 都继承 `AgentIOBase`，通过 `AgentIOTransportBase` 传输
 接口按角色标注: [双向] / [client] / [server]：
 
 ```
-AgentIOBase (公共契约)
+AgentIOBase (公共约定)
     ├── sendToPeer() [双向]        → 发送 WireMessage 到对端 (virtual, 唯一出站口;
     │                                 须已设置 transport, 否则记错误日志并丢弃)
     ├── requestCancel() [client]   → 请求取消
@@ -1577,7 +1577,7 @@ AgentIOBase (服务端端点: SessionServerAgentIO)
     │                          缓冲按条数上限裁剪 (deltaBufferCap=4096), 超限
     │                          丢最旧 → 客户端按 seq 缺口回退完整 sync
     │                          (deltasSince 返回空)
-    ├── onDelta/onSync     → protected 空实现 (server 不会从 client 收到, 满足纯虚契约)
+    ├── onDelta/onSync     → protected 空实现 (server 不会从 client 收到, 满足纯虚约定)
     ├── getInput()         → 从 inputChannel_ 等待客户端输入
     ├── handleInterrupt()  → 发送 InterruptRequest，等待客户端响应 (超时/过期通知)
     ├── onPeerMessage()    → 覆写: 处理 Hello/UserInput/Cancel/SelectModel/InterruptResponse/
@@ -1756,7 +1756,7 @@ AgentContext
 
 #### 6. 系统提示词加载: 来源注册与按需刷新
 
-系统提示词的文本拼装只有一处实现 (`AgentContext::buildSystemPromptStable` /
+系统提示词的文本拼接只有一处实现 (`AgentContext::buildSystemPromptStable` /
 `buildSystemPrompt`), 段落来源统一登记在 `PromptSourceRegistry`
 (`agent/lib/include/agentxx/agent/prompt_sources.h`, 挂在 `AgentContext::promptSources`):
 
@@ -2087,7 +2087,7 @@ agent/
 ├── lib/                          # libagentxx 核心库
 │   ├── include/agentxx/
 │   │   ├── agentxx.h             # 库总入口头文件
-│   │   ├── ffi_api.h             # FFI 纯 C ABI 导出契约 (唯一跨语言稳定接口, 见 ffi.md)
+│   │   ├── ffi_api.h             # FFI 纯 C ABI 导出约定 (唯一跨语言稳定接口, 见 ffi.md)
 │   │   ├── version.h             # 版本常量 (agentxx::kVersion; `--version` 与 TUI 更新检查使用)
 │   │   ├── agent/                # Agent 核心
 │   │   │   ├── base_agent.h      # BaseAgent 基类 (核心基础设施 + ReAct 循环 + 会话执行)
@@ -2118,7 +2118,7 @@ agent/
 │   │   │       ├── session_server_agent_io.h # SessionServerAgentIO (会话驱动, delta 缓冲/重放, grace,
 │   │   │       │                          #   服务端消息队列, 插件事件转发 WirePluginData)
 │   │   │       ├── wire_protocol.h   # Wire Protocol 消息类型与序列化
-│   │   │       ├── agent_io.h        # AgentIOBase 端点基类 (client/server 操作契约)
+│   │   │       ├── agent_io.h        # AgentIOBase 端点基类 (client/server 操作约定)
 │   │   │       ├── client_event_sink.h # 客户端事件接收器 (向 client 插件系统转发端点事件)
 │   │   │       ├── agent_io_transport.h # 传输层抽象基类 (connect/recv/send/close/alive)
 │   │   │       ├── channel_io_transport.h # 进程内 Channel 传输 (零序列化)
@@ -2135,9 +2135,9 @@ agent/
 │   │   │   ├── toolcall.h        # ToolcallWrapNode (工具分发, 自动压缩)
 │   │   │   └── agentcall.h       # AgentStart/EndCallWrapNode (会话生命周期)
 │   │   ├── plugin/               # 插件系统 (热插拔原生 C++ 插件, 纯 C ABI, API v1 —— 冻结核心 vtable + 18 张 agent 接口表 + 16 张 client 接口表)
-│   │   │   │                     #   插件框架 (C ABI 契约 / SDK 核心 / 主程序运行时 / 加载 / 清单解析) 已拆为
+│   │   │   │                     #   插件框架 (C ABI 约定 / SDK 核心 / 主程序运行时 / 加载 / 清单解析) 已拆为
 │   │   │   │                     #   agent/third_party/cxx_pluginxx (命名空间 pluginxx); 本目录只保留主程序业务实现
-│   │   │   ├── api/              # 插件 API 头 (插件/主程序共用 C ABI 契约 + 插件 SDK; 主程序侧引用也走 api/ 前缀)
+│   │   │   ├── api/              # 插件 API 头 (插件/主程序共用 C ABI 约定 + 插件 SDK; 主程序侧引用也走 api/ 前缀)
 │   │   │   │   ├── plugin_api.h      # umbrella: 包含 pluginxx/api/{abi,tables}.h + agent 业务表
 │   │   │   │   │                     #   (tools/permission/session/model/prompt/resources/graph)
 │   │   │   │   ├── client_plugin_api.h # 仅含 pluginxx/api/{abi,tables}.h + client 业务表 (UI 无关语义层)
@@ -2220,7 +2220,7 @@ agent/
 │   │                             #   host/(loader,manifest,abi_util,capability_registry,capability_chain,
 │   │                             #         broadcast_registry,domain_services,host_core,tables_impl,lifecycle)
 │   │                             #   —— 十张通用表的定义与实现 (PluginHostCore/入口) 以及
-│   │                             #      加载/启停/卸载/级联骨架 (PluginHostLifecycle) 都在此
+│   │                             #      加载/启停/卸载/级联框架 (PluginHostLifecycle) 都在此
 │   └── (其余: boost/fmt/simdjson/sqlite3/OpenSSL/neograph/yaml-cpp/...)
 │
 ├── client/                       # agentxx 可执行程序
@@ -2245,7 +2245,7 @@ agent/
 │   │   │       ├── ui_components.h   # 组件描述 agentxx.ui.item 的**唯一渲染实现** (渲染 + 测量 + 行内命中区域)
 │   │   │       ├── tui_keybind.h  # 键位规范化与 FTXUI 事件 → 键位串 (插件快捷键匹配)
 │   │   │       ├── tui_theme.h   # TUI 主题配色 (含弹窗 surface* 面性风格配色)
-│   │   │       ├── surface.h     # 弹窗面性风格外框 (+ 角标 + 内外留白 + 三区域组装)
+│   │   │       ├── surface.h     # 弹窗面性风格外框 (+ 角标 + 内外留白 + 三区域拼接)
 │   │   │       ├── framework/    # TUI 框架层
 │   │   │       │   ├── tui_state.h       # TUI 状态聚合 (消息/侧边栏/排队输入等)
 │   │   │       │   ├── tui_context.h     # TUI 渲染上下文 (theme/state/尺寸/服务端信息)
@@ -2300,7 +2300,7 @@ agent/
 │   └── include/agentxx-test/     # 测试头文件统一入口 (源码一律以 "agentxx-test/<组>/<模块>.h" 前缀引用, 与源码目录分离避免重名歧义)
 │       ├── test_framework.h                   # 测试框架 (断言宏 / TestResult)
 │       ├── test_toolcall_args.h               # 工具参数类型自动修正测试
-│       ├── test_ffi_c_api.h                   # FFI C API 测试 (生命周期/提交+回执/取消/超时/并发/HIL/headless)
+│       ├── test_ffi_c_api.h                   # FFI C API 测试 (生命周期/提交+应答/取消/超时/并发/HIL/headless)
 │       ├── core/                              # lib (agentxx 核心) 测试头 (与 core/*.cpp 同名模块)
 │       │   ├── test_agent.h                   # CodeAgent 集成测试 (模拟 LLM Server: 工具调用/多轮/权限模式/重试耗尽/异常拦截)
 │       │   │                                  #   test_agent.h 同时提供共享 LLM 模拟器 (DaSimServer),
@@ -2312,7 +2312,7 @@ agent/
 │       │   ├── test_json.h                    # 自主 Json 解析/序列化测试
 │       │   ├── test_json_view.h               # JsonView 只读视图测试
 │       │   ├── test_json_reflection.h         # JSON 反射 (结构体 <-> Json) 测试
-│       │   ├── test_interrupt_ui.h            # 中断描述 schema (块/控件/结果契约) 测试
+│       │   ├── test_interrupt_ui.h            # 中断描述 schema (块/控件/结果约定) 测试
 │       │   ├── test_ui_items.h                # 组件描述解析/校验/纯文本降级测试
 │       │   ├── test_event_bridge.h            # EventBridge 事件翻译测试
 │       │   ├── test_interrupt_bus.h           # 中断总线 HIL 测试
@@ -2324,7 +2324,7 @@ agent/
 │       │   ├── test_checkpoint_store.h        # 单检查点存储测试 (InMemorySingleCheckpointStore)
 │       │   ├── test_graph_data.h              # graphData <-> Json/state 通道序列化测试 (中断 checkpoint 丢值回归)
 │       │   ├── test_memgrowth.h               # 多轮内存增长测试 (泄漏检测)
-│       │   ├── test_session_persistence.h     # 会话 SQLite 持久化测试 (消息/上下文/share store 落库与重启恢复)
+│       │   ├── test_session_persistence.h     # 会话 SQLite 持久化测试 (消息/上下文/share store 写入数据库与重启恢复)
 │       │   ├── test_remote_agent.h            # 远程 Agent (WS 传输 / SessionServerAgentIO) 测试
 │       │   ├── test_mcp.h                     # MCP 协议测试 (多版本/HTTP/stdio)
 │       │   ├── test_a2a.h                     # A2A 协议测试
@@ -2478,7 +2478,7 @@ agent/
   - 中文按 UTF-8 直接存, 不做转义也不用 GBK; 文件不写 BOM (`\xEF\xBB\xBF` 会进
     字符串字面量, 破坏 `starts_with` 一类判断)
 - `agent/third_party/` 是上游仓库 (含子模块), 保留上游的行尾与编码, **不强制改写**;
-  我们只保证自己新增/修改的文件是 LF
+  本项目只保证自己新增/修改的文件是 LF
 - Windows 侧注意: `Out-File`/`Set-Content`/`Add-Content` 与记事本默认写 CRLF, 部分 IDE
   新建文件也默认 CRLF —— 写文件时显式选 LF
 - 自检: `git ls-files --eol` 看工作区与索引的行尾 (`w/lf` 为目标状态)
@@ -2551,7 +2551,7 @@ EventBus (事件总线)
   - Think: ThinkData {reasoningTokens, isEncrypted}
   - Tip: TipData {tipLevel: Info/Warning/Error} — 系统提示与 Turn 统计经 InsertMessage 原子插入
   - Interrupt: InterruptData {interruptId, ui (声明式表单描述), interruptStatus (Waiting/Confirmed/Cancelled/Expired), interruptResult (提交值展示文本)}
-- 序列化: toJson/fromJson 供 Wire Sync 与落库共用; 对应 role 下保证子结构非空
+- 序列化: toJson/fromJson 供 Wire Sync 与写入数据库共用; 对应 role 下保证子结构非空
 
 ### Delta (流式增量事件, 统一 seq)
 - Type: 消息级 6 个 stream_begin / text_token / thinking_token / insert_message / update_message / stream_end;
@@ -2581,7 +2581,7 @@ EventBus (事件总线)
     "一个 assistant 消息 = reasoning_content + content"的 LLM 上下文一一对应
   - 先正文后思考的罕见顺序按到达顺序落行 (思考行会排在正文行之后), 文字与历史一致, 只是块顺序不同
 - **直播槽**: `Session::streamingView` 单独存正在输出的那一段 (不进 viewMessages,
-  不占持久化序号、不落盘、不参与分页); 定稿时用预留 id 走正常 `appendViewMessage`, 所以重连补拉/
+  不占持久化序号、不写入磁盘、不参与分页); 定稿时用预留 id 走正常 `appendViewMessage`, 所以重连补拉/
   分页语义零改动; `WireSyncPayload.streaming` 把直播槽一并下发, 中途接入的客户端不会丢半截内容
   - 交错返回时直播槽可能是正文行, 而思考的后一段直接追加到已定稿的思考行 (客户端按 id 追加)
 - **定稿对账**: `messages` 通道写入时, 若该角色在本步骤只有一条行, 就把定稿文本/耗时
@@ -2589,7 +2589,7 @@ EventBus (事件总线)
   其它不一致保留行文本 (流式中断后重试时定稿文本只含最后一次尝试的内容, 覆盖等于把用户
   已看到的内容抹掉, 无论 LLM 上下文丢掉还是保留那次半截输出); 文本一致就不发增量。
   行数超过一条 (异常的多次切段) 时只把思考元数据合并到第一条
-- **取消/出错**: 已产出的半截内容照常定稿成行并落盘 (用户看到过就进历史), 代价是展示历史比 LLM 上下文
+- **取消/出错**: 已产出的半截内容照常定稿成行并写入磁盘 (用户看到过就进历史), 代价是展示历史比 LLM 上下文
   多一条未说完的 assistant 消息
 - **不可见的行** (只有空白/零宽占位符) 在 agent 定稿处与客户端副本两处都过滤
 - **内存只常驻尾部窗口**: 会话库里的展示历史是完整的 append-only 表, 会话对象只留最近
@@ -2601,7 +2601,7 @@ EventBus (事件总线)
     淘汰后写回 (`updateViewMessage`) 命中不到行时只写库
   - 没有会话库时不淘汰 (内存是唯一副本, 淘汰等于永久丢历史)
 - 旧版本兼容: 不做 —— wire 协议 `kVersion`/`kMinVersion` 同抬到 5 (Hello 的 `historyTail`
-  取代链式哈希做尾窗声明), FFI API 抬到 4 (提交 + 回执; 导出面 15 个符号, 业务能力全在
+  取代链式哈希做尾窗声明), FFI API 抬到 4 (提交 + 应答; 导出面 15 个符号, 业务能力全在
   `agentxx_ffi_call` 的 op 里, 见 [ffi.md](ffi.md))
 
 ### SyncPayload / MessageQueueItem
@@ -2626,7 +2626,7 @@ EventBus (事件总线)
 
 ## 附录 B: 插件系统 v1 要点 (详见 plugins.md)
 
-- COM 风格接口表查询: 核心 vtable 冻结 (alloc/free + query_interface; 原 strdup 槽位已移出 vtable, 改为基于 alloc 的头文件内联 `pluginxx_strdup`), 能力按 IID 字符串查询独立接口表 (每张表四件套: IID + `struct_size` + `version`/`_VERSION` + `_MIN_VERSION` + `_BASELINE_SIZE`; 判定 = `version >= MIN_VERSION` 且 `struct_size >= BASELINE_SIZE`); 插件级要求 `api_version >= PLUGINXX_MIN_API_VERSION`
+- COM 风格接口表查询: 核心 vtable 冻结 (alloc/free + query_interface; 原先放 strdup 的位置已移出 vtable, 改为基于 alloc 的头文件内联 `pluginxx_strdup`), 能力按 IID 字符串查询独立接口表 (每张表四件套: IID + `struct_size` + `version`/`_VERSION` + `_MIN_VERSION` + `_BASELINE_SIZE`; 判定 = `version >= MIN_VERSION` 且 `struct_size >= BASELINE_SIZE`); 插件级要求 `api_version >= PLUGINXX_MIN_API_VERSION`
 - Agent 侧 18 张接口表: 9 张通用表 (`agentxx.*`: log / json / config / plugins / broadcasts / capabilities / scheduler / tasks / cancel, 另有不计入的 `agentxx_plugin_net`) + 9 张业务表 (`agentxx.agent.*`: tools / permission / session / model / prompt / resources / graph / mount / runtime); 会话消息 (展示历史与 LLM 上下文各五个成员) 在 `session` 表里, 原来的 `context` 表已并入并删除
 - Client 侧 16 张接口表: 10 张通用表 (与 agent 侧同一套: log / json / config / plugins / broadcasts / capabilities / scheduler / tasks / cancel / net) + 6 张自有表 (`agentxx.client.*`: ui / session / wire / self / timer / keybind; 详见 client_plugin_api.h)。客户端事件走广播频道, 不再有 `events` / `json` / `log` 三张表
 - 附加成员与结构体规则: 表成员只能追加在表尾 (基线不变 + `ifaceHas` 判定), 重排/改签名/删成员要换 IID; 跨边界结构体 (spec/input) 统一带 `struct_size` (填充方填长度, 读取方 `specSizeOk`/`specHas` 判定) —— 见 plugins.md §17
@@ -2664,7 +2664,7 @@ worktree 绑定是运行期经 `agentxx_git_worktree` 工具切换的临时状�
 - 会话临时目录: `AgentContext::sessionTempDir(sessionId)` = `{系统临时目录}/agentxx/{会话 ID}/`
   (`std::filesystem::temp_directory_path` + 目录段经 `SessionStore::sanitizeSessionId` 清洗,
   与会话数据目录同一套规则: 非法字符替换/超长截断加哈希/空 ID 记为 `default`)
-  - 只做路径拼装, 不创建目录 (写文件时由工具创建父目录); 取不到系统临时目录时返回空串
+  - 只做路径拼接, 不创建目录 (写文件时由工具创建父目录); 取不到系统临时目录时返回空串
 - 系统提示词占位符 (写在提示词文本里, 由 `AgentPrompt::renderVars` 替换, 见
   `AgentContext::buildSystemPrompt` 的末尾统一替换):
   | token | 取值 |
@@ -2674,11 +2674,11 @@ worktree 绑定是运行期经 `agentxx_git_worktree` 工具切换的临时状�
   | `${session_id}` | 会话 ID (空会话 ID 记为 `default`) |
   - 只做固定 token 的纯文本替换, 不按 fmt 模板解析: 自定义提示词里的 `{` `}` (JSON 片段/路径)
     不会触发解析异常; 取值取不到时替换为 `unknown`
-  - 替换在拼装完成后统一执行, 自定义 `systemPrompt` 与各附加段 (`appendSystemPrompts`) 都生效
+  - 替换在拼接完成后统一执行, 自定义 `systemPrompt` 与各附加段 (`appendSystemPrompts`) 都生效
 - 提示词文本统一放在 `agent/lib/src/agent/prompt.cpp` (构造函数里初始化):
   `prompt.h` 只声明成员与取值方式, 改提示词文本不会牵连所有包含该头文件的编译单元
   - **归属**: `systemPrompt` 只放人设 (身份 / 代码任务的工作方式 `Working on Code` / `Response Style`);
-    主程序契约与通用准则直接放在附加段表里 —— `core-runtime` (`Agent Runtime` + `Context Markers`)、
+    主程序约定与通用准则直接放在附加段表里 —— `core-runtime` (`Agent Runtime` + `Context Markers`)、
     `core-workdir` (会话工作目录 / 临时目录)、`core-behavior` (通用作业准则);
     它们不单独设 order, 与插件段一起按键名排序
   - 自定义人设 (FFI 的 `system` 键 / 插件 `prompt.systemPrompt` / `makeSubAgentConfig`)

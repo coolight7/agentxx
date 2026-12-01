@@ -19,7 +19,7 @@
 | ARC-3 | 加载清单和启动断言 | 已实施 | `agent/lib/src/agent/base_agent.cpp`（`InitStep` 清单 + `verifyStartupAssembly`） |
 | ARC-5 | 分阶段关闭与后台任务结束 | 已实施（不等待轮次） | `util/task_scope.{h,cpp}` + `BaseAgent::shutdownAsync`（停止输入 → 后台任务取消收敛 → 关插件 → 刷盘）+ `AgentContext::markShuttingDown`；模块 `task_scope`、`shutdown_stages` |
 | ARC-6 | 生效加载快照（启动日志 + `--dump-config`） | 已实施（限定范围） | `agent/lib/{include/agentxx/agent,src/agent}/assembly_snapshot.*`（配置侧 + 运行侧快照、渲染、启动日志）+ `agent/client/main.cpp` 的 `--dump-config`；模块 `assembly_snapshot`、`assembly_snapshot_io` |
-| ARC-7 | 新能力不进入核心骨架 | 已实施（纪律） | `agent/lib/AGENTS.md` |
+| ARC-7 | 新能力不进入核心框架 | 已实施（纪律） | `agent/lib/AGENTS.md` |
 | ARC-8 | 处理方使用窄接口（试点） | 部分实施（试点结论：不新增一层） | 现有等价窄接口：上下文 `nodes/session_context.h`（读/写入口 + 影子通道刷新）、权限走总线服务 `service.permission.check/reverify`、工具注册 `agentxx_agent_tools` 表 + `ToolAssemblyRecord`、子代理 `service.subagent`（`AgentHost::spawnBatch`）；四处都有测试替身用例（`prompt_stability_io` / `permission` / `assembly_snapshot_io` / `subagent_bus`），再包一层 C++ 窄视图属重复抽象，故不新增 |
 | ARC-4 / ARC-7b / ARC-9 | 子系统配置视图 / 千行文件拆分 / 业务与策略分离 | 不做 | 提高内聚、无功能收益 |
 
@@ -29,7 +29,7 @@
 |---|---|---|---|
 | LOOP-1 | 持久化收件箱（两段状态） | 已实施 | 会话库 `session_input` 表（schema v2）+ `SessionServerAgentIO::recoverPendingInputs`；模块 `input_delivery` |
 | LOOP-2 | `next-step` / `next-turn` / `inject` | 已实施 | `wire_protocol.h`（`delivery`）、`context.h`（待注入输入）、`nodes/session_context.cpp`（`drainPendingSessionInputs`）、`nodes/modelcall.cpp`；模块 `input_delivery` |
-| LOOP-3 | 投递结果显式化 | 已实施 | `WireInputAck` + `InputStatus` / `InputRejectReason`；TUI 回执提示；模块 `input_delivery`、`wire_roundtrip` |
+| LOOP-3 | 投递结果显式化 | 已实施 | `WireInputAck` + `InputStatus` / `InputRejectReason`；TUI 应答提示；模块 `input_delivery`、`wire_roundtrip` |
 | LOOP-4 | QueueState 状态机 | 已实施 | `SessionQueueState`（`idle/running/paused/draining`）+ 队列同步携带状态；模块 `input_delivery` |
 | LOOP-11 | `collect` 合并投递 | 已实施 | `SessionServerAgentIO::Config::collectWindow` + `flushCollectWindow`；模块 `input_delivery` |
 | LOOP-5 / LOOP-6 / LOOP-7 / LOOP-8 / LOOP-9 / LOOP-10 | 幂等键 / 轮次表 / 请求抢占 / 步骤快照 / 优雅取消 / 失败结构化留痕 | 不做 | 现有中断+插入+重跑、view 消息记录与错误提示已覆盖需求 |
@@ -57,7 +57,7 @@
 | STO-12 | 会话标题与检索（存储层） | 已实施 | `session_store`（`sessionTitle` / `setSessionTitle` / `searchSessions`）；模块 `session_schema` |
 | STO-12b | 标题/检索的协议与 TUI 入口（RET-1a） | 已实施（TUI 检索入口已移除） | `WireListSessions.keyword` + `WireRenameSession`/`WireRenameSessionResult` + `SessionInfo.snippet`；端点 `handleRenameSession` / `listSessionsFor`；TUI 会话弹窗保留 `Ctrl+R` 改名（弹窗检索行已删除，关键词检索能力仍在协议与存储层）；模块 `session_admin`、`wire_roundtrip`、`tui_surface` |
 | STO-4 | `view_message.seq` + `hello.afterSeq` 增量补拉 | 已实施（限定范围） | `session_store.cpp`（显式序号 + `loadViewMessagesAfter`）、`session_server_agent_io.cpp`（增量补拉策略）；模块 `session_sync` |
-| STO-5 | 持久化语义分级（`persistNow` / `persistThrottled`） | 已实施 | `Session::persistNow` / `persistThrottled`（用户输入/工具结算/压缩完成/轮次终态立即落盘）；模块 `persist_semantics` |
+| STO-5 | 持久化语义分级（`persistNow` / `persistThrottled`） | 已实施 | `Session::persistNow` / `persistThrottled`（用户输入/工具结算/压缩完成/轮次终态立即写入磁盘）；模块 `persist_semantics` |
 | STO-9 | 持久化降级可见（首次写失败推 `MessageTip`） | 已实施（限定范围） | `SessionStore::lastWriteError` + 会话持久化回调；模块 `persist_semantics` |
 | STO-13 | 会话导出与取证包 | 已实施（并入 OBS-4） | `util/diagnostics.*` 的 session 段（可选含消息正文，默认只有计数与用量）+ CLI `--dump-diagnostics`；模块 `observability` |
 | STO-3 / STO-6 / STO-7 / STO-10 | 事件序列表 / turn-attempt 表 / 启动清账 / 大写入不阻塞 io 线程 | 不做 | 读模型已足够；`viewMessages` 可直接返回记录 |
@@ -85,7 +85,7 @@
 | LLM-7 | 处理方退出取消 | 已实施 | `agentxx/nodes/provider_call_scope.h`（`ProviderCallScope`：`fork` 出单次调用取消域，RAII 在处理方放弃时只中止本次调用）+ `nodes/modelcall.cpp` 接线；模块 `provider_call_scope` |
 | LLM-8 | 缓存断点与缓存用量 | 已实施 | Anthropic 请求加载（`ModelConfig::cacheControl` + `AnthropicProvider::applyCacheBreakpoints`：系统提示/工具定义/最后一条正文消息加 `cache_control` 断点，跳过末尾动态段）+ 用量换算（`input_tokens + cache_read + cache_creation` → `prompt_tokens`，缓存写入量经 `provider_common.h` 额外字段进用量记录 `usage.cache_write_prompt_tokens`，schema v3）；模块 `anthropic_provider`、`fake_provider`、`session_schema`、`config_loader` |
 | LLM-13 | HTTP 录制回放 | 已实施 | `agent/test/include/agentxx-test/core/http_recorder.h`（`HttpRecorder` 录制器 / `HttpPlayer` 回放器 / `HttpFixture` 固定装置 + 脱敏）；模块 `http_recorder` |
-| LLM-4 / LLM-6 | 静默看门狗 / 流式组装唯一实现 | 已实施 | provider 内组装 + 看门狗（`index.md` 协议支持一节有说明） |
+| LLM-4 / LLM-6 | 静默看门狗 / 流式拼接唯一实现 | 已实施 | provider 内拼接 + 看门狗（`index.md` 协议支持一节有说明） |
 | LLM-1 / LLM-9 / LLM-10 / LLM-11 / LLM-12 | 模型能力元数据 / 轮次局部回退 / 凭据分层 / 连接状态 / 结构化输出入口 | 不做（9、12 后续计划） | 不补价格与能力元数据；provider 全走 HTTP |
 
 ## 7. 上下文压缩与预算
@@ -110,7 +110,7 @@
 | 编号 | 内容 | 状态 | 代码位置 / 验收 |
 |---|---|---|---|
 | UI-1 | 客户端模型层（分页窗口 / 队列镜像 / 重连 seq） | 已实施 | `client/.../io/tui/model/{history_window,queue_mirror}.{h,cpp}`（值类型，随渲染快照复制）+ TUI 接线；模块 `tui_model`、`tui_scroll`、`tui_stream`；边界见 `boundaries` 的模型层规则 |
-| UI-2 | UI 快照夹具（固定尺寸文本 + 命中区基线） | 已实施（含 TST-5） | `agent/test/{client/test_ui_snapshot.cpp,include/agentxx-test/client/ui_snapshot.h}` + 基线 `agent/test/snapshots/ui/`；模块 `ui_snapshot`（一键更新 `AGENTXX_UPDATE_UI_SNAPSHOTS=1`） |
+| UI-2 | UI 快照夹具（固定尺寸文本 + 命中区基线） | 已实施（含 TST-5） | `agent/test/{client/test_ui_snapshot.cpp,include/agentxx-test/client/ui_snapshot.h}` + 基线 `agent/test/snapshots/ui/`；模块 `ui_snapshot`（一条命令更新 `AGENTXX_UPDATE_UI_SNAPSHOTS=1`） |
 | UI-3 | 未知组件宽容降级（补两个测试） | 已实施 | `test_tui_ui_items.cpp`（未知字段 / 高版本组件 / 未知枚举值）；模块 `tui_ui_items` |
 | UI-4 | 渲染层边界测试 | 已实施 | 模块 `tui_ui_items`（空注册表渲染）+ `boundaries`（渲染层 include 规则） |
 | UI-5 | 输入栏硬件光标（终端不支持时降级） | 已实施 | `tuiHardwareCursorSupported()`（`ui_components.*`）+ 能力段 `terminal.hardware_cursor`（唯一来源）；模块 `ui_capabilities`、`tui_input` |
@@ -124,11 +124,11 @@
 |---|---|---|---|
 | PRO-1 | 消息往返测试 | 已实施 | 模块 `wire_roundtrip`（全消息类型往返 + 幂等 + 未知字段/类型兼容）；`remote_agent` 亦有协议往返段 |
 | PRO-3 | 协议版本与能力握手 | 已实施 | `WireProtocol` 常量 + `WireHello/WireHelloAck` 的版本与能力字段；服务端版本检查（不静默降级）、客户端重连声明与拒绝处理；模块 `wire_roundtrip` / `remote_agent` |
-| PRO-4 | 生成 `wire-schema.json` 与字段文档 | 已实施 | 模块 `wire_schema`（每条消息一个示例 → 生成 `agent/schema/wire-schema.json` + [wire-protocol-fields.md](wire-protocol-fields.md)，逐字节比对做新鲜度校验，`AGENTXX_UPDATE_WIRE_SCHEMA=1` 一键更新） |
+| PRO-4 | 生成 `wire-schema.json` 与字段文档 | 已实施 | 模块 `wire_schema`（每条消息一个示例 → 生成 `agent/schema/wire-schema.json` + [wire-protocol-fields.md](wire-protocol-fields.md)，逐字节比对做新鲜度校验，`AGENTXX_UPDATE_WIRE_SCHEMA=1` 一条命令更新） |
 | PRO-5 | 连接阶段与错误分类 | 已实施 | `WireConnectionStage`（unhandshaken/unbound/ready/reconnecting/draining）+ 传输 `stage()/setStage()` + WS 流转 + 端点未握手拒绝业务消息（`InvalidState`）+ `WireErrorCode::MessageNotFound`；模块 `input_delivery`、`remote_agent` |
 | PRO-7 | 会话 ID 校验统一化 | 已实施 | `SessionServerAgentIO::acceptSessionScope`（入口统一校验，不匹配回 `WireError`）；`remote_agent` 的 `session scope validation` 用例 |
 | PRO-8 | stdio JSONL 一次性运行 | 已实施 | `agent/lib/{include/agentxx/agent/io,src/agent/io}/jsonl_io_transport.*`（`JsonlAgentIOTransport` + `jsonlEncodeMessage`/`jsonlDecodeLine`）+ `agent/client/src/io/jsonl/jsonl_mode.cpp`（`agentxx jsonl`）；模块 `jsonl_mode`、`jsonl_runner`；见 [index.md](index.md) §命令行使用 "JSONL 模式" |
-| PRO-11 | 统一错误对象与 wire 错误码 | 部分实施 | `WireErrorCode`（`agent_io_transport.h`，未知码按 `Internal`）+ 会话校验/错误回执已用；工具与节点边界的统一错误对象待补 |
+| PRO-11 | 统一错误对象与 wire 错误码 | 部分实施 | `WireErrorCode`（`agent_io_transport.h`，未知码按 `Internal`）+ 会话校验/错误应答已用；工具与节点边界的统一错误对象待补 |
 | PRO-2 / PRO-6 / PRO-9 / PRO-10 / PRO-12 | 幂等键 / durable after 游标 / daemon / 开放 SDK / 结果状态元数据 | 不做（6 并入 STO-4） | 已支持常驻 server、同进程合并启动、FFI |
 
 ## 11. 插件与扩展机制
@@ -151,7 +151,7 @@
 |---|---|---|---|
 | CFG-1 | 配置补齐与统一校验（键路径 + 来源 + 致命/警告） | 已实施（限定范围） | `agent/lib/{include/agentxx/agent,src/agent}/config_validation.*` + `agent/client/main.cpp` 的 `validateStartupConfig`；模块 `config_validation` |
 | CFG-8 | 设置与配置边界（YAML / settings_db / 安全状态） | 已实施 | `docs/zh-cn/design/configuration.md` + `AgentConfig::languageExplicit` 接线 |
-| CFG-9 | 生成式配置键目录 | 已实施 | `agent/test/core/test_config_keys.cpp`（键目录表 + 真实加载校验 + `config_loader.cpp` 源码扫描）、生成物 `agent/schema/config-keys.json` 与 [config-keys.md](config-keys.md)（`AGENTXX_UPDATE_CONFIG_KEYS=1` 一键更新）；共用生成器骨架 `agent/test/include/agentxx-test/core/schema_artifact.h`；模块 `config_keys` |
+| CFG-9 | 生成式配置键目录 | 已实施 | `agent/test/core/test_config_keys.cpp`（键目录表 + 真实加载校验 + `config_loader.cpp` 源码扫描）、生成物 `agent/schema/config-keys.json` 与 [config-keys.md](config-keys.md)（`AGENTXX_UPDATE_CONFIG_KEYS=1` 一条命令更新）；共用生成器框架 `agent/test/include/agentxx-test/core/schema_artifact.h`；模块 `config_keys` |
 | CFG-10 | 配置运行侧归属（服务端 / 客户端 / 两侧） | 已实施 | [configuration.md](configuration.md) 第 5 节（运行形态表 / 键归属表 / 客户端显示项来源 / 新增键该放哪）+ `agent/client/main.cpp` 的 `clientOnlyMode`（`applyPluginListConfig` 两侧共用、`applyServerRuntimeConfig` 只给跑 agent 的进程）；[config-keys.md](config-keys.md) 新增「归属」列（`config_keys` 的 `keyOwnerOf`，未归类会让模块失败） |
 | CFG-2 / CFG-3 / CFG-4 / CFG-5 / CFG-6 / CFG-7 | 配置版本迁移 / 来源清单 / 模型元数据 / 世代快照 / 凭据分层 / 项目信任 | 不做（3 并入 ARC-6） | 结构变化用告警 + 内存态适配；不写版本、不改源文件 |
 
@@ -173,9 +173,9 @@
 | TST-2 | Wire 往返与 schema 一致性 | 已实施 | 模块 `wire_roundtrip`（往返 + 兼容）+ `wire_schema`（生成物与实现一致性、覆盖度） |
 | TST-3 | 持久化迁移/恢复测试 | 已实施 | 模块 `session_schema`（老库迁移、幂等、高版本拒绝、**迁移中断**：失败不推进版本/数据不丢/修复后续做）；"崩溃未闭合轮次"随 STO-7 不做 |
 | TST-4 | 并发与竞态清单 | 已实施 | 模块 `race_guards`（取消 vs 结算 / 中断应答进行中 / 并行乱序提交 / 执行中注销 / 节流 vs 轮末）+ `toolcall_parallel`；插件卸载与 inflight 由 `plugin_runtime`·`plugin_multi_instance` 覆盖 |
-| TST-6 | 一致性测试骨架 | 已实施 | 模块 `storage_consistency`（同一份键值语义跑 4 个后端：settings_db / SessionStore.store / share store 内存 / share store 回库） |
+| TST-6 | 一致性测试框架 | 已实施 | 模块 `storage_consistency`（同一份键值语义跑 4 个后端：settings_db / SessionStore.store / share store 内存 / share store 回库） |
 | TST-7 | 边界/导出/清理检查 | 已实施 | 模块 `boundaries` 15 条规则（`kRuleTable` 单一编号：依赖方向 / 渲染层 include / 导出白名单配置 / 接口表数量与名称集合与四件套与成员顺序 / UI 组件名 / 文档路径 / 客户端模型层 / JSONL 模式 stdout 纪律 / 称呼与用词）+ `agent/script/check_plugin_exports.sh`（二进制导出白名单）；插件注册清理基线见 PLG-1 |
-| TST-8 | CI 一键检查 | 已实施 | `agent/script/gate.sh`（Linux/macOS: 构建 + 全模块 fail-fast + 导出白名单 + SDK 反例编译 + 可选基准）、`agent/script/gate.ps1`（Windows 等价物） |
+| TST-8 | CI 一次命令检查 | 已实施 | `agent/script/gate.sh`（Linux/macOS: 构建 + 全模块 fail-fast + 导出白名单 + SDK 反例编译 + 可选基准）、`agent/script/gate.ps1`（Windows 等价物） |
 | TST-9 | 测试隔离、耗时和脱敏 | 已实施 | 独立临时目录 + 每模块耗时/用例数（`test.cpp` 打印 `(N ms)`）+ 启动清凭据环境变量（`clearCredentialEnv`）+ `redactSecret` 脱敏助手（`agentxx-test/test_framework.h`） |
 | TST-10 | 安全负面测试 | 部分实施 | 见 §8 |
 | TST-5 | UI 快照夹具 | 已实施（并入 UI-2） | 见 §9 UI-2 |
@@ -206,7 +206,7 @@
   `resource/history/compare-agent/work.md`）。
 - 2026-10-06：ARC-6（启动加载快照 + `--dump-config`，含 CFG-3 / PLG-6 / PLG-10 / TOOL-12 诊断）
   与 CFG-1（结构化配置校验）标记为已实施；UI-2 与 TST-5 合并为"UI 快照夹具"并已实施；
-  TST-8 一键检查脚本（`gate.sh` / `gate.ps1`）已实施。
+  TST-8 一次命令检查脚本（`gate.sh` / `gate.ps1`）已实施。
 
 - 2026-10-06：ARC-5（分阶段关闭 + `TaskScope`，不等待当前轮次）与 TOOL-16（按规范化路径排队）
   标记为已实施；新增测试模块 `task_scope` / `shutdown_stages`。
@@ -238,12 +238,12 @@
 - 2026-10-08：PRO-8 之外的批次收尾（阶段 AD~AH）：
     - LLM-13（HTTP 录制回放夹具）已实施：`test/include/agentxx-test/core/http_recorder.h`
       的 `HttpRecorder`（转发上游并录制请求摘要+响应）/ `HttpPlayer`（按顺序回放、不符即 400
-      并给可读原因）/ `HttpFixture`（JSON 落盘，头白名单 + 凭据只记存在标记 + 正文脱敏）；
+      并给可读原因）/ `HttpFixture`（JSON 写入磁盘，头白名单 + 凭据只记存在标记 + 正文脱敏）；
       模块 `http_recorder`（81 项）。
     - CFG-9（配置键目录）已实施：`config_keys` 模块（49 个键 × 默认/样例两次真实加载 +
       `config_loader.cpp` 源码扫描检查）+ 生成物 `agent/schema/config-keys.json` 与
-      [config-keys.md](config-keys.md)（`AGENTXX_UPDATE_CONFIG_KEYS=1` 一键更新），
-      生成器骨架与 PRO-4 共用（`test/include/agentxx-test/core/schema_artifact.h`）；
+      [config-keys.md](config-keys.md)（`AGENTXX_UPDATE_CONFIG_KEYS=1` 一条命令更新），
+      生成器框架与 PRO-4 共用（`test/include/agentxx-test/core/schema_artifact.h`）；
       期间修掉 `config_loader` 的小数截断缺陷（`extra_api_config` 的 `0.7` 被写成 `0`）。
     - OBS-5（按模块日志级别）已实施：`LogEntry::module` + `logModuleOf(__FILE__)` +
       `LogDispatcher::setModuleLevel/clearModuleLevels` + `applyLogModuleLevelSpec`

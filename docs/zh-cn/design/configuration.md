@@ -12,7 +12,7 @@ agentxx 有两处持久化配置，职责必须分开，避免同一件事两处
 |---|---|---|---|
 | **可分发配置** | YAML（`agentxx-config.yaml`，base + overlay 两层） | 团队/项目共享、需要进版本库、需要随部署走的配置 | 模型列表与参数、插件列表、权限模式与白/黑名单、技能与记忆文件列表、会话语言（`language`）、`data_dir` / `work_dir` |
 | **本机偏好** | 设置库（`{data_dir}/sqlite/global.db` 的 `setting` 表） | 只对当前这台机器/这个用户有意义的界面与体验项 | `tui.theme`（主题）、`tui.animationLevel`（动画等级）、`tui.logLevel`（日志等级）、`tui.tailThinking`（末尾思考显示）、`tui.lang`（界面语言）、`tui.checkUpdateOnStartup`（启动检查更新） |
-| **运行期安全状态** | 内存（不落盘） | 生命周期只到进程结束的状态 | 完全授权（用户在询问卡片勾选或客户端切换）、"记住本次选择"的权限规则、队列暂停状态 |
+| **运行期安全状态** | 内存（不写入磁盘） | 生命周期只到进程结束的状态 | 完全授权（用户在询问卡片勾选或客户端切换）、"记住本次选择"的权限规则、队列暂停状态 |
 
 判定规则：
 
@@ -86,9 +86,9 @@ agentxx 有两处持久化配置，职责必须分开，避免同一件事两处
 | 服务端 | `mcp.list` | MCP 连接由 agent 建立 |
 | 服务端 | `skill.list`、`memory.list` | 提示词资源，相对路径按服务端工作目录解析 |
 | 服务端 | `permission.mode`、`permission.whitelist`、`permission.blacklist` | 权限判定在 agent 侧；客户端只展示询问并镜像"完全授权" |
-| 服务端 | `subagent.enable`、`worktree.enable` | 工具装配 |
+| 服务端 | `subagent.enable`、`worktree.enable` | 工具创建 |
 | 服务端 | `dev_mode` | 统计与诊断采集，启动期冻结 |
-| 服务端 | `event.*`、`async_work.*` | 事件中心与后台任务的开关/预算/落盘/中断策略；客户端不参与，也不知道有后台任务 |
+| 服务端 | `event.*`、`async_work.*` | 事件中心与后台任务的开关/预算/写入磁盘/中断策略；客户端不参与，也不知道有后台任务 |
 | 服务端 | `plugin.mount.policy` / `.list` / `.args` | 本会话挂哪些插件 |
 | 服务端 | `work_dir` | 工具相对路径、子进程工作目录、权限名单的基准；远程客户端显示与选文件用服务端回报的 `hello_ack.workDir` |
 | 服务端 | `language` | 会话与提示词语言；远程客户端的界面语言是设置库的 `tui.lang` |
@@ -116,12 +116,12 @@ agentxx 有两处持久化配置，职责必须分开，避免同一件事两处
 
 切换模型只能由用户显式动作触发：选择弹窗经 `select_model`，或 `--model` 记到
 `setPendingModel` 后随下一条 `user_input.model` 携带；接不接受由服务端决定。添加模型配置
-（弹窗）也是请求服务端写入**服务端**的 yaml（`add_model`），客户端不落盘。
+（弹窗）也是请求服务端写入**服务端**的 yaml（`add_model`），客户端不写入磁盘。
 
 ### 5.3 新增配置项该放哪
 
 1. 影响 agent 行为（模型、工具、提示词、权限、资源路径）→ 只归服务端：写进 yaml，由
-   `agent/client/main.cpp` 的 `applyServerRuntimeConfig` 装配，客户端代码不许读；
+   `agent/client/main.cpp` 的 `applyServerRuntimeConfig` 创建，客户端代码不许读；
 2. 只影响界面观感（主题、动画、日志等级、界面语言、检查更新）→ 只归客户端：写进设置库
    `{data_dir}/sqlite/global.db`，键名 `tui.*`（见第 1 节）；
 3. 两侧都要 → 要么按显式分流字段处理（`plugin.list[].sides`），要么拆成两个键（会话语言
@@ -129,6 +129,6 @@ agentxx 有两处持久化配置，职责必须分开，避免同一件事两处
 
 远程客户端的实现约束（`agent/client/main.cpp` 的 `clientOnlyMode`）：
 
-- 不装配模型 / MCP / 技能 / 记忆 / 权限 / 子代理 / worktree，也不设置 `work_dir`；
+- 不创建模型 / MCP / 技能 / 记忆 / 权限 / 子代理 / worktree，也不设置 `work_dir`；
 - 不调 `validateStartupConfig` —— 没有服务端配置可校验，因此远程客户端不需要本地模型配置；
 - `--dump-config` / `--dump-diagnostics` 也只导出本进程真正读的那部分，并说明"其余在服务端看"。

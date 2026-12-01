@@ -19,7 +19,7 @@
   stop,destroy}`：使用 SDK 宏（`AGENTXX_AGENT_PLUGIN_EXPORT` /
   `AGENTXX_PLUGIN_{AGENT,CLIENT}_LIFECYCLE_EXPORT` / `PLUGINXX_EXPORT`），
   不要手写 `__declspec(dllexport)` 或 `visibility("default")`。
-- 生命周期契约：`create` 只构造上下文（不注册、不起线程），`start` 是注册事务
+- 生命周期约定：`create` 只构造上下文（不注册、不起线程），`start` 是注册事务
   （失败返回 NULL + error，由主程序回滚），`stop` 撤销自管资源（可重复），
   `destroy` 只释放本地对象。缺少 start/stop 的插件主程序会拒绝加载。
 - 多实例三条硬性规则：禁止可变全局/函数级 static 缓存；实例状态只放 `*plugin_ctx`

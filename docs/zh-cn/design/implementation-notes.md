@@ -157,6 +157,6 @@ LLM 请求失败**一律重试**，一轮请求的停止条件只有两个：取
   计数（`__sanitizer_get_current_allocated_bytes`）：ASan 接管分配器后
   `mallinfo2` / malloc zone / CRT 存活分配都读不到它的内存（读数恒 0）。
 - debug 下断言不弹框：`agent/test/test.cpp` 的 `main` 已把 `_CRT_WARN/_CRT_ERROR/_CRT_ASSERT`
-  的 report mode 改成 `_CRTDBG_MODE_FILE` + `_CRTDBG_FILE_STDERR`。否则无人值守跑测试会卡在
+  的 report mode 改成 `_CRTDBG_MODE_FILE` + `_CRTDBG_FILE_STDERR`。否则自动跑测试会卡在
   模态对话框上，且 MessageBox 会加载输入法 DLL（装了搜狗时它在窗口过程里有
   heap-use-after-free，ASan 抓住直接 abort，真正的断言文本被盖掉）。

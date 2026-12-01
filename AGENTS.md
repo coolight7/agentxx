@@ -47,7 +47,7 @@ C++23 实现的 AI Agent，编译器启用 C++26/C17。可编译为独立可执�
   不要用 `std::cout` / `std::cerr`，否则会打乱 TUI 显示。
 - 需要时优先用 `std::string_view` 替代 `const std::string&`。
 - 异常优先用 `agentxx::util::catchError` / `catchErrorAsync`（`agentxx/util/exception.h`），
-  协程里不要用 `catch (...)` 吞掉取消与中断。
+  协程里不要用 `catch (...)` 忽略取消与中断。
 - 修改代码后不自动执行 `clang-format`。
 
 ### 1.4 文件编码与换行
@@ -176,7 +176,7 @@ schema 与生成物都一样。原因与写法见 [writing-style.md](docs/zh-cn/
 ### 3.7 FFI
 
 对外导出 15 个符号，业务能力进 `agentxx_ffi_call({op,args,timeoutMs})`；每个受理的 `reqId`
-恰好一条回执，事件 payload 归回调所有（`agentxx_ffi_free` 释放）。
+恰好一条应答，事件 payload 归回调所有（`agentxx_ffi_free` 释放）。
 改 FFI 接口时同步改 [ffi.md](docs/zh-cn/design/ffi.md)、`agent/ffi/dart/ffigen.yaml` 与示例。
 
 ## 4. 构建与测试
@@ -259,7 +259,7 @@ agent/script/build_plugins.sh --list
 - **多模态附件没传给模型**：只有模型条目声明了 `image_input` / `audio_input` / `video_input`
   才投递；正文末尾会补一行说明。默认全 false（纯文本模型）。
 - **`utf8IsAvail` 判空**：默认参数筛"有内容且合法且不含 U+FFFD"；只判合法性用
-  `utf8GetLengthCheckAvail`，落库等场景传 `allowBackstop = true`。
+  `utf8GetLengthCheckAvail`，写入数据库等场景传 `allowBackstop = true`。
 - **chatbot 消息时间偏一个时区**：时间戳要解析 `Z` / `±HH:MM` 等后缀，时区由
   `behavior.timezone` 决定，见 `agent/plugins/agentxx_chatbot/chatbot_time.{h,cpp}`。
 

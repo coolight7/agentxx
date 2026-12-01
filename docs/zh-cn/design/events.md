@@ -12,7 +12,7 @@
 
 事件中心把这件事拆开：
 
-- **等待**：模型登记"我要 `X` 的值"后立刻拿到回执，本轮继续做别的事或直接结束；
+- **等待**：模型登记"我要 `X` 的值"后立刻拿到应答，本轮继续做别的事或直接结束；
 - **投递**：值到达时由主程序把它变成一条会话输入（空闲就开新一轮，在跑就插到下一次
   模型调用之前）；
 - **发布**：任何来源（模型、插件、轮次/工具生命周期、子代理、定时器）都能往里放值。
@@ -192,7 +192,7 @@ label: ...
   给同一段输出套第二层取回提示（工具层的 id + 事件层的 id），模型要多取一次才能看到内容。
   子代理回答（`kind=agent`）与插件/模型发布的自定义值不受这条影响，照常按长度卸载。
 
-后台任务完成时的回执文本（`agentxx_async_run` 返回的是受理信息，结果由它自己投递）:
+后台任务完成时的应答文本（`agentxx_async_run` 返回的是受理信息，结果由它自己投递）:
 
 ```text
 [Event] agentxx.agent.async.done
@@ -402,11 +402,11 @@ content:
   权限询问与 HIL 冒泡到创建者会话；创建者会话已销毁时按拒绝。`deny` / `allow` 不冒泡，
   改为在任务自己的会话总线上注册固定应答器 —— 权限询问一律拒绝/允许（不记住选择、
   不切完全授权），其他 HIL 中断 `allow` 用空结果恢复、`deny` 按取消收尾；
-- **会话落盘**（可选，`async_work.session_store`）：目录
+- **会话写入磁盘**（可选，`async_work.session_store`）：目录
   `{创建者会话目录}/agent/{asyncId}`，提交时按（存储根, asyncId）独占登记、任务结束释放；
   只服务事后回看，不做重启续跑；创建者没有 `dataDir` / `sessionStoreDirectory` 时
-  明确拒绝，不默默不落盘；`async_work.session_store_keep_days`（默认 0 = 不清理）开启后，
-  提交带落盘的任务时顺手清掉超过该天数的旧任务会话目录；
+  明确拒绝，不默默跳过保存；`async_work.session_store_keep_days`（默认 0 = 不清理）开启后，
+  提交保存会话的任务时顺手清掉超过该天数的旧任务会话目录；
 - 任务表（entry）是纯内存记录：运行中一直在，结束后保留 `async_work.linger_ms`
   （默认 5 分钟）供查询，到期自动清除。
 - **界面可见**：TUI Info 侧边栏的「后台任务」段经 `WireContextStats.asyncWorks`
@@ -546,7 +546,7 @@ content:
 
 | 需求 | 用法 |
 |---|---|
-| 只把一条消息塞进会话（不需要值/状态） | `agentxx_agent_runtime` 的 `register_trigger` / `register_timer` |
+| 只把一条消息插入会话（不需要值/状态） | `agentxx_agent_runtime` 的 `register_trigger` / `register_timer` |
 | 通知别人"某频道的值变了" / 拿别人的当前值 | 广播表 `agentxx.broadcasts`（声明 / 发布 / 订阅 / 读 / 结束） |
 
 ### 12.1 插件发值：广播
@@ -584,7 +584,7 @@ content:
 ## 13. 已知取舍与未做的事项
 
 - **触发器/定时器还没有收敛到事件中心**：`agentxx_agent_runtime` 的 `register_trigger` /
-  `register_timer` 仍然自带一份合并、忙时丢弃与输入拼装，与事件中心的投递规则并存；
+  `register_timer` 仍然自带一份合并、忙时丢弃与输入拼接，与事件中心的投递规则并存；
   原计划把它们改成"spec → `EventWaitSpec`"的参数转换，本轮没做（C ABI 与插件写法不变，
   纯内部收敛，需要单独一轮改动 + 回归）；
 - **后台任务的人工介入只在任务上**：`kind=agent` 的 `InterruptPolicy`
