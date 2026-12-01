@@ -1,5 +1,9 @@
 # libagentxx FFI C API Export Layer
 
+> Translation base: docs/zh-cn/design/ffi.md (2026-12-01).
+> The Chinese page is authoritative.
+
+
 > Implemented and verified by tests (`agentxx_test ffi_c_api`, 451 assertions)
 > Related docs: [design](index.md) (Core Architecture) · [plugins.md](plugins.md) (Pure C ABI Plugin Paradigm)
 - When modifying FFI source code or design, this document must be updated. If the FFI interface changes, synchronously update the [exported bindings for other programming languages](/agent/ffi/) and [examples](/agent/example/ffi/).

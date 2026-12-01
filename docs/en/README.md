@@ -4,6 +4,10 @@
 
 - **README.md**: [中文 zh-cn](/README.md) | [English en](/docs/en/README.md)
 
+> Translation status: partially synchronized with README.md (2026-12-01). The Chinese README is the
+> source of truth; the feature list, introduction and measurement tables below follow it, while some
+> detailed roadmap items may lag behind.
+
 ```text
  █████╗  ██████╗ ███████╗███╗   ██╗████████╗      ╔══╗     ╔══╗
 ██╔══██╗██╔════╝ ██╔════╝████╗  ██║╚══██╔══╝   ╔══╬══╬═════╬══╬══╗
@@ -12,12 +16,12 @@
 ██║  ██║╚██████╔╝███████╗██║ ╚████║   ██║      ╚═══════   ═══════╝
 ╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═╝  ╚═══╝   ╚═╝         ╚══╝     ╚══╝   
 ```
-- An AI Agent implemented asynchronously using C++ coroutines, compilable as a `single executable` or `dynamic shared library` for direct execution. Designed to minimize memory footprint, reduce binary size, and eliminate heavy runtime dependencies such as dynamic shared libraries, Python, and JavaScript, making it suitable for resource-constrained devices like standard PCs and mobile phones.
-- Designed to be embedded into applications to provide high-performance Agent capabilities, alongside an out-of-the-box CLI / TUI Code Agent. GUI clients are planned to be supported by [Lumenxx](https://github.com/coolight7/lumenxx-docx), with upcoming support for audio/video processing, automation control, and other specialized Agents.
-- Tested and verified running single-turn autonomous tasks continuously for over 5 hours. Agentxx itself has actively participated in its own codebase development.
+- An AI Agent implemented asynchronously with C++ coroutines; it compiles to a `single executable` or a `dynamic library` and runs directly. The memory footprint and binary size are small, it does not need heavy dynamic libraries, Python or JavaScript, and it runs well on ordinary phones and computers.
+- Designed to be embedded into applications to provide high-performance agent capabilities, alongside an out-of-the-box CLI / TUI Code Agent. GUI clients are planned to be supported by [Lumenxx](https://github.com/coolight7/lumenxx-docx), together with audio/video processing, automation control and other specialized agents.
+- Measured: a single turn ran autonomously for `24+ hours and consumed more than 1 billion tokens` and completed reliably. Agentxx takes part in developing its own codebase and has been used on C/C++, Flutter, Python and Web projects.
 
-> The agent core, server services, TUI, plugin interface, and FFI interfaces are preliminarily implemented, but may still undergo significant refactoring and API adjustments.
-
+- [Download](#download)
+- [Screenshots](#screenshots)
 - [Features](#features)
 - [Compatibility](#compatibility)
     - [Cross-Platform Support](#cross-platform-support)
@@ -33,14 +37,34 @@
 - [Compilation](#compilation)
 - [Configuration & Running](#configuration--running)
 
+## Download
+
+- Download the latest archive from [Releases](https://github.com/coolight7/agentxx/releases), extract it and start using it. See [Configuration & Running](#configuration--running) for startup options.
+
+## Screenshots
+
+| | |
+|---|---|
+|![Home](/resource/doc-src/image-1-zh-cn.jpg)|![Message list](/resource/doc-src/image-2-zh-cn.jpg)|
+|![Plan state diagram](/resource/doc-src/image-3-zh-cn.jpg)|![Tool-specific rendering](/resource/doc-src/image-4-zh-cn.jpg)|
+|![Attachment picker](/resource/doc-src/image-5-zh-cn.jpg)|![Settings](/resource/doc-src/image-6-zh-cn.jpg)|
+
+> The screenshots show the Chinese UI.
+
 ## Features
-- **Asynchronous C++ Coroutine Architecture**: Compact binary size and low memory consumption with high performance. Non-blocking coroutine network and file I/O, with optional hardware acceleration libraries such as Hyperscan.
-- **Data Privacy & Security**: Agentxx does not upload your data. When connected to a local area network LLM API server, it can run completely offline. Note: Agentxx cannot guarantee the safety of third-party LLM APIs, MCP servers, or Skills; please audit them before importing.
-- **Cross-Platform Compatibility**: Enhanced Windows compatibility. Under WSL, you can execute Windows commands directly, launch Windows programs, and automatically translate file paths.
-- **Rich Built-in Tools**: Built-in file I/O, command-line execution, task planning, and more. Highly composable at compile time, with automatic correction of LLM argument types and character encodings.
-- **C++ Plugins / JS Plugins / FFI Support**: Includes codegraph code analysis, system CPU/GPU/RAM monitoring, screen capture, mouse text selection event streaming, and more. JavaScript plugins can be loaded via the C++ QuickJS plugin.
-- **Decoupled UI & Agent Architecture**: Native support for TUI, CLI, GUI integration, WebSocket API, FFI invocations, and dynamic/static embedding into applications. Supports single-process mode or separate processes for the UI client and the Agent WebSocket server.
-- **Automatic Interruption and Error Recovery**: Robust long-running stability, network retry mechanisms, dynamic timeouts, role order validation and correction in message contexts, automatic character encoding repair, automatic retry on empty responses, and detection of repetitive tool call loops.
+- **Small size, low memory, high performance**: C++ coroutine implementation with a small binary and low memory use; coroutine network and file I/O do not block; optional hardware acceleration libraries such as Hyperscan can be added.
+- **Plugin support**: an async C ABI plugin interface with broad compatibility; native plugins can be written in C, C++ or Rust. JavaScript plugins are loaded through the C++ QuickJS plugin. Built-in C++ plugins:
+    - file I/O, command execution, codegraph, CPU/GPU/RAM information, screen capture, mouse text-selection event streams;
+    - `chatbot`: connects to QQ private and group chats, replies automatically and has the full agent toolset (file I/O, command execution, ...).
+- **Async event notification and background work**: the model registers event waits; when an event fires it is inserted into the context to notify the model, so plugins can implement responses to external events. The model can start tools or subagents in the background, keep working, and later wait, query or cancel, optionally having the result inserted into the context automatically.
+- **Multiple agents**: the model can start several subagent sessions and receive their results asynchronously while the main session continues.
+- **FFI support**: load the libagentxx dynamic library into your project to extend agent capabilities with high performance; existing plugins still load.
+- **Cross-platform**: Windows / macOS / Linux / Android / iOS, with extra Windows compatibility work for encoding conversion, pwsh and cmd. Under WSL you can run Windows commands, launch Windows programs and convert file paths automatically.
+- **Rich tools**: file I/O, command-line execution, task planning, codegraph parsing and more, composable at build time and run time; automatic correction of LLM argument types and character encodings.
+- **UI and agent can be separated**: built-in TUI, CLI, GUI integration, WebSocket API, FFI calls, and dynamic/static embedding. Supports a single process or separate processes for the UI and the agent WebSocket server.
+- **Multimodal**: the TUI can attach images, audio and video files; when the TUI and the agent run on different devices, files from both devices can be selected.
+- **Automatic interruption and error handling**: long-running stability, network retries, dynamic timeouts, role-order checks and fixes in the message context, automatic encoding repair, retry on empty responses, and repeated tool-call detection.
+- **Data safety**: Agentxx is fully open source and does not upload your data, add watermarks or scan your disks. Built-in prompts ask the model to use plain wording and normal developer terms (see the [writing style](design/writing-style.md)). With a local LLM it can run fully offline. Agentxx cannot vouch for the behavior and data safety of external LLM APIs, proxies, plugins or MCP servers; review them before use.
 
 ## Compatibility
 ### Cross-Platform Support
@@ -49,10 +73,10 @@
 
 | Status | System | Notes |
 |---|---|---|
-| ✅ | Windows 10+ | Windows MSVC native build / Linux cross-compilation |
-| ✅ | Linux | Under WSL, additionally supports executing Windows programs and commands directly |
-| ✅ | Android 5.0+ | Linux cross-compilation |
-| ✅ | macOS | arm64 / x86_64 via clang (release artifacts verified on macOS 26) |
+| ✅ | Windows 10+ | MSVC native build / cross-compiled on Linux |
+| ✅ | Linux | Under WSL, additionally supports running Windows programs and commands directly |
+| ✅ | Android 5.0+ | Cross-compiled on Linux |
+| ✅ | macOS | arm64 / x86_64 with clang, including cross compilation |
 | ✅ | iOS 16.4+ | arm64 library and plugins build (no TUI/tests); runtime not yet verified on device |
 
 ### Binary Size and Dependencies

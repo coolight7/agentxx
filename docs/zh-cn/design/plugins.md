@@ -2891,7 +2891,7 @@ v4 起这 7 个成员都是**异步操作契约**（见 §8.0）：返回 `Plugi
 | `cancel` | 同步 | 撤一条进行中的请求 (投递即返回, 不看结果) |
 
 没有同步版本: v2 把 `call_async` 合进了 `call`。要“提交完就不管”的调用方传 `cb = NULL`
-(动作照常执行, 只是不回收结果) —— 插件 SDK 里的 [netSubmit](plugin_kit.h)。
+(动作照常执行, 只是不回收结果) —— 插件 SDK 里的 `netSubmit`（`agentxx/plugin/api/plugin_kit.h`）。
 
 入口码取 `pluginxx/api/result.h` 的**通用段**（`PLUGINXX_RESULT_OK` / `ERR_ARG` / `ERR_STATE` /
 `ERR_JSON` / `ERR_NOT_FOUND` / `ERR_TIMEOUT` / `ERR_PERMISSION` / `ERR_BUSY` / `ERR_NO_MEMORY` /

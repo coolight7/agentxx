@@ -1,5 +1,9 @@
 # Plugin System Development Guide
 
+> Translation base: docs/zh-cn/design/plugins.md (2026-12-01).
+> The Chinese page is authoritative; sections 16-23 were added later and are being synchronized.
+
+
 > Related: [design](index.md) (Core Architecture) · [ffi.md](ffi.md) (FFI) · Source: [agent/plugins/](/agent/plugins/) · C ABI Contracts: [plugin_api.h](/agent/lib/include/agentxx/plugin/api/plugin_api.h) / [client_plugin_api.h](/agent/lib/include/agentxx/plugin/api/client_plugin_api.h) / SDK: [plugin_kit.h](/agent/lib/include/agentxx/plugin/api/plugin_kit.h)
 >
 > Translation status: the Chinese guide (`docs/zh-cn/design/plugins.md`) is the reference;
@@ -50,7 +54,7 @@ Plugin Shared Library (Any compiler) ── PLUGINXX_EXPORT ── PluginBase co
 
 ---
 
-## 3. The Three Iron Rules of Multi-Instance Safety
+## 3. Three Hard Rules for Multi-Instance Safety
 
 A single plugin shared library may be loaded simultaneously by multiple independent Agent hosts within a single process, creating multiple concurrent instances (e.g. multiple FFI handles, AgentHost subagents):
 
@@ -327,7 +331,7 @@ provided on both sides), is not counted in those 18.
 | IID | Version | Capability |
 |---|---|---|
 | `agentxx_agent_tools` | 3 | `register_tool/unregister_tool`, `call_tool_async` (cross-plugin invocation; completion guaranteed posted to the IO thread; cancel goes through `agentxx.cancel.op_cancel`). v3: success is expressed by the final result status, the text carries no `[Error]` prefix. |
-| `agentxx_agent_permission` | 2 | `register_tool_permission/unregister_tool_permission` (the tool provider declares its own limits) + `check_paths` (batched three-state path check, never asks/interrupts). |
+| `agentxx_agent_permission` | 3 | `register_tool_permission/unregister_tool_permission` (the tool provider declares its own limits) + `check_paths` (batched three-state path check, never asks/interrupts). |
 | `agentxx_agent_session` | 5 | `get_share_store/add_share_store` (async since v4) + `get_session_work_dir(agent, session_id)` (effective session workdir: worktree binding wins, empty session id returns the default) + `is_canceled(agent, thread_id)` (advisory; the authoritative notification is still the cancel callback; the last two moved here from the framework tables in v3). v5 added session message access: `emit_message_tip` was removed (write a `tip` view message instead) and ten members were appended — `get/count/set/append/update` for view messages and for the LLM context (the old `agentxx_agent_context` table was merged in and deleted). See the Chinese doc §8.1.1. |
 | `agentxx_agent_model` | 2 | `get_config(agent)` (the agent's main model and related config JSON). |
 | `agentxx_agent_prompt` | 3 | `get_prompt/set_prompt` (host prompt read/write) + `get_tool_prompt(tool_name)` (per-tool prompt config JSON `{depict, args}`, host-level; moved here from the framework table in v3). |
@@ -876,3 +880,22 @@ Costs and rules that must be respected together with the implementation:
 | End-to-end | `plugins`: `example_bridge` and `example_polled_timer` through the real host asserting `driverAvailable/onHostIoThread/pumpOnStart`, that host work keeps progressing while the plugin is suspended (same IO sequence) and that the native asio timer really expires; plus the 1000-concurrent tool-call stress case |
 | End-to-end (migrated plugins) | `plugins`: `agentxx_filesystem` read/write/edit (polled) alongside list (offload) in one instance; `agentxx_websearch` fetching through a local loopback HTTP server including 6 concurrent requests (non-blocking); `agentxx_execute_command` unloaded while `sleep 5` is in flight — cancel drain, pump stop, inflight reaching zero well before the command's own timeout |
 | Memory | `plugin_bridge` alone reports 0 leaks; plugin-focused ASan+LSan matches the pre-refactor baseline item by item (4480 bytes / 64 allocations) and is unchanged after adding the controlled-polling cases (in-flight unload / abandoned path) |
+
+## 16-23. Sections Only in the Chinese Version
+
+The following chapters exist in the Chinese page and are not translated yet. They cover the coroutine
+driver protocol, interface table versions, multi-agent mounts, the session runtime, the broadcast
+surface, the naming contract and the network capability:
+
+| Section | Topic |
+|---|---|
+| §16 | Coroutine driver (generic pump/wake protocol + `PollOneBridge`) |
+| §17 | Interface table versions and baselines |
+| §18 | Application and multi-agent mounts |
+| §19 | Session runtime (`agentxx_agent_runtime`) |
+| §20 | Broadcast surface (`agentxx.broadcasts`) |
+| §21 | Naming contract (bus topics / event names / feature point ids) |
+| §22 | Network capability (`agentxx.net`) |
+| §23 | Rules shared with `musicxx_extern_plugin` |
+
+Read [docs/zh-cn/design/plugins.md](../../zh-cn/design/plugins.md) for the full text.

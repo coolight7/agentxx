@@ -1,80 +1,160 @@
 # Development Guide
 
-> Related: [design](/docs/en/design/index.md) (Architecture) · [plugins.md](/docs/en/design/plugins.md) (Plugins) · [ffi.md](/docs/en/design/ffi.md) (FFI)
+> Related: [design](design/index.md) (architecture) · [plugins.md](design/plugins.md) (plugins) ·
+> [ffi.md](design/ffi.md) (FFI) · [tui.md](../zh-cn/design/tui.md) (TUI, Chinese only)
+
+> Translation base: docs/zh-cn/develop.md (2026-12-01).
 
 ## 1. Testing
 
 ### Running Tests
 
 ```bash
-# Run all tests (synchronous + asynchronous, including client side)
+# Run everything (sync + async, including client side)
 ./agent/build/linux-debug/exec/agentxx_test
 
-# Stop immediately upon failure (fail-fast)
+# Stop at the first failure
 ./agent/build/linux-debug/exec/agentxx_test -f
 
-# Run specified test modules only
+# Run selected modules only
 ./agent/build/linux-debug/exec/agentxx_test string_util regex agent plugins
 ```
 
-Test module names are listed in the registry table at the top of `agent/test/test.cpp`. Under `AGENTXX_BUILD_CLIENT`, 17 additional client-side modules are also compiled: `config_loader` `tui_settings` `update_check` `tui_input` `tui_interrupt` `tui_scroll` `tui_sidebar` `tui_context_overlay` `tui_form` `tui_stream` `tui_surface` `tui_theme` `tui_tool_header` `tui_ui_items` `tui_widget` `sessionId` `mermaid_state`.
-The synchronous group also contains `json` `json_view` `json_reflection` `interrupt_ui` `ui_items` `plugin_runtime` `plugin_sdk` `plugin_bridge` (see the synchronous section of `test.cpp`).
+Module names come from the registry in `agent/test/test.cpp`. The full list (grouped by sync/async
+and build condition) is in [test-modules.md](../zh-cn/design/test-modules.md) (generated with
+`AGENTXX_UPDATE_TEST_MODULES=1 path/to/agentxx_test test_modules`). Client-side modules require
+`AGENTXX_BUILD_CLIENT`.
 
-### Conventions for Adding New Test Modules
+For automated runs add `--log-level warn`: `[PASS]` / `[INFO]` / `[SKIP]` are info, so only warnings
+and errors are printed; `[FAIL]` is independent of the log level.
 
-- Header location: `agent/test/include/agentxx-test/<core|plugin|client>/test_xxx.h` (same module name as `agent/test/<core|plugin|client>/test_xxx.cpp`); the shared `test_framework.h` lives directly under `agent/test/include/agentxx-test/`.
-- Includes always carry the `agentxx-test/` prefix (the only include root is `agent/test/include/`): `#include "agentxx-test/core/test_xxx.h"` / `#include "agentxx-test/test_framework.h"`. Source directories are no longer include roots, so test headers can never clash with same-named headers from other libraries.
-- Headers must only contain function declarations. Assertion counters should be defined in anonymous namespaces within `*.cpp`, with `#define XX_TEST_PASSED g_xxx_passed` / `XX_TEST_FAILED` mapping to `test_framework.h` macros in the `cpp` file; end with `return TestResult{g_xxx_passed, g_xxx_failed};`.
-- Macro overrides or `extern` exporting of counters in header files are strictly forbidden (macro leakage across translation units has previously caused counter mix-ups across modules).
-- Signature for async test modules: `asio::awaitable<TestResult> run_xxx_tests()`; for sync test modules: `TestResult testXxx()`.
+Test conventions that are easy to get wrong:
 
-### Mock LLM Server (DaSimServer)
+- A few modules read source files to check themselves (`config_keys` scans
+  `client/src/config_loader.cpp`, `boundaries` checks layering rules). The source root is provided
+  through the build-time macro `AGENTXX_TEST_SOURCE_ROOT` (resolved by `sourceRootDir` /
+  `sourceFilePath` in `test_framework.h`). Do **not** derive it from `__FILE__`: ccache
+  normalization rewrites the compiler's path into a relative one, which makes `boundaries` skip
+  silently and `config_keys` find 0 keys.
+- Heap usage assertions (for example the render tree limit in `ftxui_text`) must use
+  `__sanitizer_get_current_allocated_bytes` in ASan builds: once ASan owns the allocator,
+  `mallinfo2` / malloc zone / CRT live allocations read 0.
+- Assertions must not open dialogs in debug builds (`_CRTDBG_MODE_FILE` writes to stderr); otherwise
+  unattended runs block on a modal dialog.
 
-`DaSimServer` provided by `test_agent.h` serves as a shared mock LLM Server reused by other modules (`agent_host/session_persistence/remote_agent/cancel/memgrowth`, etc.). It supports returning `content/thinking/tool_calls` as SSE streams based on request bodies.
+### Adding a Test Module
+
+- Header location: `agent/test/include/agentxx-test/<core|plugin|client>/test_xxx.h`, matching
+  `agent/test/<core|plugin|client>/test_xxx.cpp`; the shared `test_framework.h` lives directly under
+  `agent/test/include/agentxx-test/`.
+- Includes always carry the `agentxx-test/` prefix (the only include root is `agent/test/include/`):
+  `#include "agentxx-test/core/test_xxx.h"` / `#include "agentxx-test/test_framework.h"`. Source
+  directories are not include roots, so test headers cannot clash with same-named headers from other
+  libraries.
+- Headers contain declarations only. Assertion counters are defined in an anonymous namespace in the
+  `*.cpp`, with `#define XX_TEST_PASSED g_xxx_passed` / `XX_TEST_FAILED` mapping to the macros in
+  `test_framework.h`, and the file ends with `return TestResult{g_xxx_passed, g_xxx_failed};`.
+- Never override macros or `extern`-export counters in a header (macro leakage across translation
+  units has caused counters to be mixed up between modules).
+- Async module signature: `asio::awaitable<TestResult> run_xxx_tests()`; sync module:
+  `TestResult testXxx()`.
+
+### Mock LLM (DaSimServer)
+
+`DaSimServer` in `test_agent.h` is a shared mock LLM server reused by other modules
+(`agent_host` / `session_persistence` / `remote_agent` / `cancel` / `memgrowth`, ...). It returns
+`content` / `thinking` / `tool_calls` as an SSE stream based on the request body.
 
 ## 2. Adding Tools and Middlewares
 
-- **Built-in Tools**: All have been migrated to plugins (`agent/plugins/agentxx_*`). New tools should preferably be implemented as plugins (registered via `tool` in `plugin_kit.h`, dispatching on the body kind: kit coroutine / sync / asio coroutine), keeping identical names and behavior; unit tests directly test the same `*_impl.h` implementation.
-- **Middlewares**: Inherit from `MiddlewareWrapHandle<TState>` and select the hooks to mount via `MiddlewareHooks` (`onAgentcallStart/End`, `onModelcallStart/Run/End`, `onToolcallStart/End`; unmounted stages never run). Register them in stack order in `BaseAgent::initMiddleware` / `CodeAgent::initMiddleware`; middlewares' own toolcalls are collected automatically by `initMiddlewareTools`.
-- **Permissions**: Filesystem permissions use longest-prefix matching (`utilxx::XXRouter`) + wildcards `*` in `PermissionMiddlewareHandle`. The default rule comes from `permission.mode`. Plugins declare the permission restrictions of their own tools through the `agentxx_agent_permission` interface table after registering them; tools without a declaration are not checked at all.
-- **Tool errors**: Throw `std::invalid_argument` for argument-check failures and `std::runtime_error` for runtime errors — `ToolcallWrapNode` formats them uniformly into `[Error: ...]` result text. Do not return `{"error": ...}` payloads (see [plugins.md](/docs/en/design/plugins.md) §8).
+- **Built-in tools**: all have been moved to plugins (`agent/plugins/agentxx_*`). New tools should be
+  implemented as plugins (registered through `tool` in `plugin_kit.h`; the body can be a kit
+  coroutine, a synchronous body or an asio coroutine), keeping the same name and behavior. Tests
+  exercise the same `*_impl.h` implementation.
+- **Middlewares**: inherit from `MiddlewareWrapHandle<TState>` and select the stages to mount with
+  `MiddlewareHooks` (`onAgentcallStart/End`, `onModelcallStart/Run/End`, `onToolcallStart/End`;
+  stages you do not select never run). Register them in stack order in
+  `BaseAgent::initMiddleware` / `CodeAgent::initMiddleware`; middlewares' tool calls are collected
+  automatically by `initMiddlewareTools`.
+- **Permissions**: filesystem permissions use longest-prefix matching (`utilxx::XXRouter`) plus `*`
+  wildcards in `PermissionMiddlewareHandle`; the default rule comes from `permission.mode`. A new
+  controlled resource needs an ask category and must go through the `service.permission` topic.
+  Plugins declare the permission limits of their own tools after registering them
+  (`agentxx.agent.permission` interface table, with scope and target arguments); tools without a
+  declaration do not take part in permission decisions.
+- **Tool results**: tools return `agentxx::util::ToolResult{text, status}`; success is decided by
+  `status` alone. Throw `std::invalid_argument` for argument errors and `std::runtime_error` for
+  runtime errors, or return `ToolResult::fail(...)` directly. The execution layer
+  (`nodes/toolcall.cpp`) formats failures as `[Error: ...]`. Do not write an `[Error: ...]` prefix in
+  `text`, and do not return `{"error": ...}` (see [plugins.md](design/plugins.md) §8).
 
 ## 3. Plugin Development
 
-- **Declarative Export**: Prefer `AGENTXX_AGENT_PLUGIN_EXPORT` (client side `AGENTXX_CLIENT_PLUGIN_EXPORT`), which automatically generates C entry points with ABI exception guards and manages context lifecycle.
-- **Fluent Schema & Typed Reader**: Declare tool argument schemas via `ctx.schema(toolName)` (auto-merged with host `toolPrompt`); read arguments with `ArgReader` by the type you ask for (a value it cannot convert is an argument error — no guessing, no partial values).
-- **Event-Driven Cancellation**: Register cancellation actions for subprocesses and long-running tasks via `ctx.cancelRegistry.registerCallback(sessionKey, cb)` (yielding an RAII `ScopedRegistration` guard) for millisecond-level instant termination.
-- **Follow the Three Iron Rules**: No mutable global statics / State recovered via `user_data` closures / Interface tables cached into instance context.
-- **Record Failed Components**: External resource failures (MCP, Skills, Memory) should be recorded in `appendComponentInfo.failedComponents` for client UI reporting.
-- **Reusing `cxx_utilxx_base` / `cxx_utilxx`**: Built-in plugins use `find_package(cxx_utilxx_base|cxx_utilxx)` + `target_link_libraries(PRIVATE cxx_utilxx_base_static|cxx_utilxx_static)` (third-party plugins need only the pure C ABI header).
-- **Platform Matrix**: Evaluated at the start of each plugin's `CMakeLists.txt` via `plugin_platform_support.cmake`.
+- **Declarative macros**: prefer `AGENTXX_AGENT_PLUGIN_EXPORT` (client side
+  `AGENTXX_CLIENT_PLUGIN_EXPORT`); they generate the entry symbols and wrap the C ABI exception guard
+  and instance lifetime.
+- **Declarative schema and argument reader**: declare argument types and descriptions with
+  `ctx.schema(toolName)`; it merges with the application's `toolPrompt` overrides. Inside the
+  execution body use `ArgReader` to read arguments as the target type (a value that cannot be
+  converted is an argument error; do not guess and do not take part of it).
+- **Event-driven cancellation**: long-running external processes and blocking IO register a
+  cancellation action through `ctx.cancelRegistry.registerCallback(sessionKey, cb)` (with
+  `ScopedRegistration` RAII auto-unregister and protection against dangling callbacks), which stops
+  them immediately.
+- **Follow the three hard rules**: no mutable global/static state; keep instance state behind
+  `user_data`; cache interface table lookups in the instance context.
+- **Component failure reporting**: failures while initializing external resources (MCP, skills,
+  memory) are recorded in `appendComponentInfo.failedComponents` so the client can show details.
+- **Reuse `cxx_utilxx_base` / `cxx_utilxx`**: built-in plugins use
+  `find_package(cxx_utilxx_base|cxx_utilxx)` plus
+  `target_link_libraries(PRIVATE cxx_utilxx_base_static|cxx_utilxx_static)` (third-party plugins only
+  need the pure C ABI headers).
+- **Platform matrix**: each plugin's `CMakeLists.txt` gates its supported platforms through the
+  `gate` function in `plugin_platform_support.cmake`.
 
-For details, see [plugins.md](/docs/en/design/plugins.md).
+See [plugins.md](design/plugins.md).
 
 ## 4. Debugging and Logging
 
-- Uniformly use `XX_LOG*` (see `agent/third_party/cxx_utilxx_base/include/utilxx_base/log.h`) rather than `std::cout/cerr`, avoiding interference with TUI rendering.
-- `TUILogSink` connects to the right-hand log panel; `TestWarnErrorLogSink` exposes Warn/Error to stderr during tests.
-- For catching exceptions, prefer `agentxx::util::catchError/catchErrorAsync` (which lets `neograph::graph::CancelledException/NodeInterrupt` pass through). Never swallow cancellations with `catch(...)` in coroutines.
+- Use `XX_LOG*` (see `agent/third_party/cxx_utilxx_base/include/utilxx_base/log.h`) instead of
+  `std::cout` / `std::cerr` so TUI output is not disturbed.
+- `TUILogSink` feeds the log panel on the right; `TestWarnErrorLogSink` writes Warn/Error to stderr in
+  tests.
+- Prefer `agentxx::util::catchError` / `catchErrorAsync` (they let
+  `neograph::graph::CancelledException` / `NodeInterrupt` through); do not use `catch (...)` in
+  coroutines, which would swallow cancellation.
 
-## 5. Network and Reconnection Testing
+## 5. Network and Reconnect Testing
 
-You can use proxies like `clash` to manually sever network connections at runtime to test automatic reconnection and incremental replay:
+You can cut the network at runtime with a proxy such as `clash` to test automatic reconnect and
+incremental replay:
 
 ```sh
 export http_proxy=http://127.0.0.1:7980
 export https_proxy=http://127.0.0.1:7980
 agentxx tui
-# Close the agent connection in Clash's "Connections" tab, and observe reconnection, Hello (lastSeq/tailHash), and Delta deduplication.
+# Close the agent connection on the clash "Connections" page and watch reconnect,
+# Hello(lastSeq/tailHash) and Delta de-duplication.
 ```
 
-## 6. Encoding and Paths
+## 6. Strings and Paths
 
 - Prefer `std::string_view` over `const std::string&`.
-- Paths must uniformly use `toCurrentSystemAbsolutePath` / `normalizePermissionPath` from `string_util` for `~/ ${VAR}` expansion and `unix/windows/auto` normalization. The session working directory should always be retrieved via `AgentContext::getSessionWorkDir(sessionId)`.
+- Resolve paths through `toCurrentSystemAbsolutePath` / `normalizePermissionPath` in `string_util`
+  (`~/` and `${VAR}` expansion, `unix/windows/auto` normalization). Always get the session working
+  directory from `AgentContext::getSessionWorkDir(sessionId)`.
 
-## 7. Build Acceleration and Troubleshooting
+## 7. Build Speed and Troubleshooting
 
-- Debug builds enable `ccache` + `mold/gold` + `PCH` + single-pass 62-source-file compilation by default. These can be overridden via environment variables / CMake options (see `build/linux.md`).
-- On compiler ICE, retry first or clear page cache (`echo 3 > /proc/sys/vm/drop_caches`). Only investigate code if repeated failures occur.
-- Windows forbids `/FS` and `/MP` flags (see AGENTS.md). Do not manually edit files in `build` directories (they may be overwritten).
+- Debug builds enable `ccache`, `mold`/`gold`, PCH and multiple sources per compiler invocation by
+  default; see [build/linux.md](build/linux.md) for the switches.
+- On a compiler ICE, retry or clear caches (`echo 3 > /proc/sys/vm/drop_caches`) first; only then
+  investigate the code.
+- Windows incremental builds are easily broken by three things: vcpkg user-wide integration,
+  `/FS` `/MP`, and the lack of parallel compilation inside one project. See the "incremental builds"
+  section of [build/FAQ.md](build/FAQ.md).
+- Plugin dynamic libraries are not produced by the top-level build; build the plugin targets
+  separately (see [build/FAQ.md](build/FAQ.md) and `agent/script/build_plugins.{ps1,sh}`).
+- After changing a header under `agent/lib/include/`, building only the inner test/client build
+  directories uses the previously installed headers; either build the top-level directory or run
+  `cmake --install` first (see [build/FAQ.md](build/FAQ.md)).

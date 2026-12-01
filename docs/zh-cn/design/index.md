@@ -1839,7 +1839,7 @@ LLM 请求路径上没有总时长上限, 只有三个期限 (都在 `utilxx::Re
 计时, SSE 注释心跳 (`: ping`)、`event: ping`、`tool_calls.function.arguments` 增量都算数据,
 所以“上游在生成较长工具参数期间一个字节不发”是唯一能把长工具调用判成超时的形态
 (实测会上报 `SSE read-body timeout after 60000 ms`, 见
-[llm-stream-timeout-grace](../../resource/history/llm-stream-timeout-grace/index.md))。
+[llm-stream-timeout-grace](../../../resource/history/llm-stream-timeout-grace/index.md))。
 
 处理策略 (两个 provider 共用 `agentxx/protocol/provider_common.h` 的纯函数):
 

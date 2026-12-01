@@ -1,0 +1,192 @@
+# Implementation Notes
+
+> Translation base: docs/zh-cn/design/implementation-notes.md (2026-12-01).
+
+This page collects implementation details that are easy to get wrong and do not fit into the
+design documents. Read the matching section before changing related code.
+
+## 1. Coroutine Frame Size
+
+With MSVC and whole-program LTO, an outer coroutine frame adds the size of every `co_await`ed inner
+coroutine frame again (the inner frames are still allocated separately), so an MB-sized frame
+doubles along the call chain. Measured: the 2.5 MB frame of `AgentRunner::run` is roughly the two
+inner engine frames (825 KB + 1.66 MB) plus its own, while only the first 64 KB of the frame is used
+densely (the scanning script is in [benchmark.md](../../zh-cn/design/benchmark.md) section 13).
+
+Break inlining where needed when writing "heavy" coroutines:
+
+- If you own the source: add `AGENTXX_NOINLINE` (`__declspec(noinline)`, defined in
+  `agent_runner.h`).
+- If you cannot change the callee (third-party library): wrap the call in a **non-coroutine
+  noinline forwarding function** (the wrapper itself has no frame, see `engineRunStreamAsync` and
+  friends in `agent_runner.cpp`).
+
+## 2. Structured Bindings and a GCC Warning
+
+GCC 16 with `-O3` wrongly reports structured bindings inside coroutines as
+`-Wmaybe-uninitialized` (`auto [a, b] = co_await ...`, and also non-await forms such as
+`auto [a, b] = makePair(...)`). The warning points at the end of the function, at the anonymous
+object behind the binding. `-O0` does not report it; it only appears in optimized builds.
+
+Replace such bindings with a named variable and take the members one by one:
+
+```c++
+auto v = co_await ...;      // or auto v = makePair(...);
+std::get<0>(v);             // same for v.first / v.second
+```
+
+## 3. Coroutine Closure Lifetime
+
+Always pass a **callable object** to `asio::co_spawn` / `TaskScope::spawn`:
+
+```c++
+asio::co_spawn(ex, [ctx]() -> asio::awaitable<void> { ... }, asio::detached);  // correct
+// asio::co_spawn(ex, [ctx]() -> asio::awaitable<void> { ... }(), ...);        // wrong
+```
+
+Do not pass the awaitable produced by a named lambda either. A lambda coroutine frame stores only a
+pointer to the closure, not a copy. A temporary closure is destroyed at the end of the statement,
+while the coroutine may resume later (detached background work is the obvious case: the caller
+returns while the task keeps running), so touching captured variables is a use-after-free.
+
+ASan reports heap-use-after-free. The background tool body path is covered by
+`test_tool_closure_lifetime` in the `async_tools` module; the rule matches the spawn note in
+`task_scope.h`.
+
+## 4. Two Forms of Plugin Table Calls
+
+Plugin code uses only two forms:
+
+- **asio async operation**: `xxxAsync(...)` (the kit wrappers `tableOpAsync` / `sendInputAsync` /
+  `openChannelAsync` / `submitAsyncWorkAsync` are all of this kind);
+- **callback**: `tableOpCallback(ctx, start, done)`, used from synchronous functions that need a
+  result.
+
+All synchronous waiting primitives and blocking wrappers have been removed (`tableOpSyncWait` /
+`tableOpBlocking` / `invoke_capability_blocking` / `call_tool_blocking` and the runtime `*Sync`
+convenience forms). Nothing may wait on the plugin thread: kit entry points call
+`refuseOnPluginThread` and return a failure with the reason.
+
+`tableOpCallback`'s `user_data` must point to at least 8 bytes of real memory (the application reads
+8 bytes through the pointer), so the implementation wraps the functor in a `Holder` with a `magic`
+field. Passing `new Done(...)` directly with an empty functor allocates 1 byte and ASan reports
+heap-buffer-overflow.
+
+Plugin code is asynchronous or submits and returns: `finishLater(notify)` + `ctx.spawn(...)` +
+`return later.provider()`, and every table call is `co_await`ed. When a mount keeps per-mount state,
+return that state object (unmount receives it).
+
+## 5. asio Objects and io_context Destruction Order
+
+asio objects (especially `asio::experimental::concurrent_channel`, the two ends of
+`ChannelAgentIOTransport`) must be destroyed before the io_context they belong to. Destroying a
+channel calls `service_->destroy(impl_)`, and `service_` points into the io_context; when the
+io_context dies first, that is a use-after-free.
+
+On Linux the symptom is an occasional hang during shutdown (a thread stuck on the channel mutex) or
+a glibc assertion abort (`pthread_mutex_lock.c:94: Assertion 'mutex->__data.__owner == 0' failed`).
+On Windows it usually just reads stale memory that looks unlocked. Rules:
+
+- Do not let a client endpoint be owned strongly by an object that outlives its io_context; use
+  `weak_ptr` in callbacks such as `AgentContext::initNotifier`.
+- Tear down explicitly in the order "both transport ends → endpoints → io_context"; do not rely on
+  local variable destruction order.
+- Existing precedent: `mode_runners.cpp` calls `runtime->stop()`, waits for the driver loop to exit,
+  and only then returns.
+
+## 6. Windows Console State
+
+Windows console state is **shared**, not per process. Any child process that calls
+`SetConsoleOutputCP` (`chcp`, batch files, some native tools) changes the code page of the console
+the parent runs on, and does not restore it. Once the code page changes, UTF-8 TUI output turns into
+garbage and the width assumptions break (3 bytes of Chinese decoded as code page 936 take about 3
+columns while FTXUI lays out 2), so lines overflow and wrap; the relative cursor positioning then
+lands on the wrong row and the screen drifts down every frame.
+
+Keep both layers of protection:
+
+1. Do not let child processes share the console: `agentxx_execute_command` and the MCP client use
+   `CREATE_NO_WINDOW` on Windows (`process_creation_flags<CREATE_NO_WINDOW>` from `boost::process v2`).
+2. Check the output side: `ConsoleStateGuard::check()` in
+   `agentxx-client/util/console_state.h` (at the start of every TUI frame and before every CLI
+   output) restores the code page and required mode bits; the TUI additionally writes
+   `consoleRealignSequence()` to clear the screen and realign from the origin.
+
+Only check the bits that are definitely broken when missing (output VT processing; input VT input
+plus window events). Do not check `ENABLE_LINE_INPUT` / `ENABLE_ECHO_INPUT` / WRAP: conhost keeps
+the first two set after enabling VT input, so using them as the condition reports a problem every
+frame and clears the screen constantly (the startup animation flickers).
+
+## 7. SSE Connection Teardown
+
+Existing constraints for LLM connections and SSE keep-alive:
+
+- `connect_timeout` is the **total budget for DNS + TCP + TLS**, 30 seconds by default. It must be
+  larger than the system SYN timeout (21 seconds on Windows). When it is shorter, a single lost SYN
+  cancels the attempt and the second resolved address is never tried (it used to be 16 seconds, and
+  on weak networks each attempt died at exactly 16.0 s).
+- After the application-level end of an SSE stream (`[DONE]` / `message_stop` /
+  `response.completed`), the HTTP layer keeps reading the chunked terminator in a background
+  coroutine and only then returns the connection to the pool (`RequestConfig::sseFinishGrace`,
+  1 second by default). Providers must not call any "delayed close" API.
+
+Two hard constraints for teardown (otherwise they trip over each other):
+
+1. The timer callback of that read must **not close the connection after the operation finished**.
+   Once teardown ends, the connection may already be back in the pool and borrowed by the next
+   request; a late `close` hands another request a locally closed socket and that request fails
+   immediately with `bad_descriptor` (Windows text `提供的文件句柄无效` / `[system:10009]`, failing in
+   8-50 ms with 0 bytes).
+2. A connection whose teardown did not finish cleanly (timeout or read error) is never returned to
+   the pool.
+
+Covered by `test_http_client_sse_tail_timer_after_release` in the `http` module; see
+`resource/history/llm-sse-pool-race/` and `resource/history/llm-network-stability/`.
+
+## 8. "Stuck on the llm Node for a Long Time"
+
+The inter-chunk timeout `read_chunk_timeout` resets whenever a read receives bytes, so keep-alive
+heartbeats from upstream or a gateway (SSE comments `: ping`, Anthropic `{"type":"ping"}`, empty
+delta events) can keep it from expiring forever.
+
+The added criterion is **semantic idleness**: `StreamOutputWatchdog` in `provider_common.h` counts
+only parsed content, thinking and tool-argument fragments as progress. The limit comes from
+`model.list[].output_idle_timeout` (seconds, 600 by default, 0 = disabled). When it expires, the
+existing read-timeout path closes the connection and modelcall retries as a transport failure (error
+text `LLM stream idle timeout: ...`). While waiting, one WARN is logged every 60 s (at most 8 per
+request).
+
+When adding streaming parsing to a provider, call `StreamProgress::noteOutput()` at every content,
+thinking and tool-argument fragment; otherwise that provider only has heartbeats and is considered
+"still waiting".
+
+## 9. Retries and Summarization
+
+LLM requests are **always retried**. A turn stops for two reasons only: cancellation, or reaching
+`llm.max_retry`. Error classification (`agentxx/nodes/llm_error.h`) only decides the backoff delay;
+it does not decide whether a request is worth retrying. Do not infer "context too long → summarize
+then retry" from status 400/413 or a `context length` string.
+
+Every retry re-runs the summarization decision: the retry loop in `modelcall` calls
+`handle->onModelcallRunFunc` each time, so code that rewrites the context must invalidate the
+trigger. After automatic or manual summarization writes the session, rewrite
+`graphDataKey_LLMTokenUsage` to the token count of the summarized context. Otherwise the next
+attempt still sees the old value, decides "still above 75%", and summarizes repeatedly in one turn.
+When the cooldown branch triggers, only skip; do not reset `summarizationLastMsgCount`.
+
+## 10. Test Helpers
+
+- A few modules read source files to check themselves (`config_keys` scans keys in
+  `client/src/config_loader.cpp`, `boundaries` checks layering rules). The source root is provided
+  through the build-time macro `AGENTXX_TEST_SOURCE_ROOT` (resolved by `sourceRootDir` /
+  `sourceFilePath` in `test_framework.h`). Do **not** derive it from `__FILE__`: ccache
+  normalization (`CCACHE_BASEDIR`) rewrites the path the compiler sees into a relative one, which
+  makes `boundaries` skip silently and `config_keys` find 0 keys.
+- Heap usage assertions (for example the render tree limit in `ftxui_text`) must use ASan's own
+  allocation counter (`__sanitizer_get_current_allocated_bytes`) in ASan builds. Once ASan owns the
+  allocator, `mallinfo2` / malloc zone / CRT live allocations cannot see its memory (they read 0).
+- Assertions must not open dialogs in debug builds: `main` in `agent/test/test.cpp` sets the report
+  mode of `_CRT_WARN/_CRT_ERROR/_CRT_ASSERT` to `_CRTDBG_MODE_FILE` + `_CRTDBG_FILE_STDERR`.
+  Otherwise unattended test runs block on a modal dialog, and the MessageBox loads IME DLLs (with
+  Sogou installed it has a heap-use-after-free in its window procedure, which makes ASan abort and
+  hides the real assertion text).

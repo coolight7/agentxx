@@ -1,5 +1,9 @@
 # Agentxx Comprehensive Architecture Design Document
 
+> Translation base: docs/zh-cn/design/index.md (2026-12-01).
+> The Chinese page is authoritative; sections that changed after the base date are being synchronized.
+
+
 > Related docs: [design](index.md) (Architecture) · [plugins.md](plugins.md) (Pure C ABI Plugin Paradigm) · [ffi.md](ffi.md) (FFI Interface Design)
 > (TUI and benchmark design docs are currently maintained in Chinese only: `docs/zh-cn/design/tui.md`, `docs/zh-cn/design/benchmark.md`.)
 > Translation status: the Chinese pages under `docs/zh-cn/design/` are the reference; this page
@@ -251,7 +255,7 @@ Parent Agent LLM calls agentxx_subagent (single task = tasks array with 1 item, 
   - Queued message management: Active turn queues are maintained per session by the server and synchronized via `MessageQueueUpdate`. Clients can remove individual items (`RemoveQueueItem`), clear the queue (`ClearMessageQueue`), or interrupt the active turn to immediately run the front queue item (`InterruptAndRunNext`).
   - Plugin events are forwarded transparently via `PluginData` (agent→client downlink) and `PluginDataUp` (client→agent uplink).
   - Two server-state query groups: `ListDir` / `ListDirResult` list a server-side directory (data source for cross-device attachment selection; the scan runs on the server thread pool and paths are UTF-8 on both sides) and `GetPermissionState` / `SetFullAuth` / `PermissionState` query and toggle "fully authorize all permissions" (the permission middleware on the server owns the state, clients only mirror it; after a toggle the server broadcasts the new state to every attached endpoint).
-- **Uplink Multimodal Attachments**: `UserInput.attachments` carries the attachment list (fields in [wire-protocol-fields.md](wire-protocol-fields.md)); the server validates size (image 10MB / audio 25MB / video 50MB) and count (<=5 per message) before accepting, and rejects oversize input with `InputAck{status:"rejected", reason:"attachment_too_large"|"too_many_attachments"}` plus an `Error{code:4}`. An attachment's `dataUrl` is used as-is; when only `pathOrUrl` is given (a server-side file picked on another device) the server reads and encodes it itself.
+- **Uplink Multimodal Attachments**: `UserInput.attachments` carries the attachment list (fields in [wire-protocol-fields.md](../../zh-cn/design/wire-protocol-fields.md)); the server validates size (image 10MB / audio 25MB / video 50MB) and count (<=5 per message) before accepting, and rejects oversize input with `InputAck{status:"rejected", reason:"attachment_too_large"|"too_many_attachments"}` plus an `Error{code:4}`. An attachment's `dataUrl` is used as-is; when only `pathOrUrl` is given (a server-side file picked on another device) the server reads and encodes it itself.
 - **Automatic Reconnection**: Clients reconnect automatically with `lastSeq` for incremental Delta replay; reverts to full `Sync` if `seq` continuity is broken.
 - **History Pagination (viewMessages Tail-Window Sync)**: On long session recovery, the server initially syncs only a trailing window (`SessionServerAgentIO::Config::initialSyncTailCount`, local TUI mode = 100, remote configured via `AgentServer::Config`, 0 = full). `SyncPayload.fromIndex` specifies the window's starting absolute index, and `totalMessages` reports total session message count. When the client (TUI) scrolls near the top of the loaded window, it sends `GetViewMessages(beforeIndex, count)` to paginate older history, which the server returns via `ViewMessagesPage(startIndex, totalCount, messages)`. Since `viewMessages` is append-only, absolute indices are immutable and race-free. On the TUI side, prepended items invoke `LazyScrollable::notifyPrepended` for scroll anchoring (existing item layout caches/heights shift seamlessly, compensating view offsets by the prepended height so the visible viewport remains completely stable).
 - **Grace Period**: Keeps sessions executing during disconnections, preventing accidental cancellations of active turns.
@@ -723,6 +727,58 @@ agentxx acp --config agentxx-config.yaml
 # Prompt training mode
 agentxx train --config agentxx-config.yaml
 ```
+
+### JSONL Mode (Script-Driven)
+
+`jsonl` mode shares the Wire protocol and the session driver implementation with `server` mode and only
+replaces the transport with line-delimited JSON on stdin/stdout. External scripts or processes written
+in other languages can drive a session directly, without WebSocket and without a C++ client:
+
+```
+stdin  : one client -> server message per line (hello / user_input / cancel / select_model ...)
+stdout : one server -> client message per line (hello_ack / input_ack / delta / turn_result ...)
+stderr : logs and diagnostics (never mixed into stdout, so stdout stays line-parseable)
+```
+
+Messages have exactly the same format as the WebSocket transport (the same `WireMessage` definition,
+see [wire-protocol-fields.md](../../zh-cn/design/wire-protocol-fields.md)); only the framing differs.
+
+Conventions:
+
+- **The session id may be omitted**: an empty `sessionId` means "the currently bound session". If it is
+  set, it must equal `hello_ack.sessionId` (the endpoint binds an auto-generated session at startup);
+  otherwise the request is rejected with `session_mismatch`.
+- **A response is not turn completion**: `input_ack` only says the input was accepted (`started` /
+  `queued` / `steered`); completion is reported by `turn_result` (`hasError` / `interrupted` /
+  `errorMessage`). The process exit code only says whether the process ran normally, not how the turn
+  ended.
+- **One-shot runs**: after stdin reaches EOF no new input is accepted, but running turns and queued
+  input finish first (300 seconds by default) before the process exits. `SIGINT` / `SIGTERM` also
+  shut down, with a short deadline (5 seconds; a long turn is not waited for).
+- Invalid lines do not end the session: the endpoint replies with
+  `{"type":"error","code":4,...}` and keeps reading. Empty lines are ignored.
+- **Multimodal attachments are supported**: `user_input` may carry an attachment list (each item has
+  `kind`/`type`: image|audio|video, `name`/`display_name`, `mimeType`/`mime_type`, `size`/`size_bytes`,
+  and `dataUrl`/`data_url` or `path`/`path_or_url`). The server validates before accepting: oversized
+  files (images 10MB, audio 25MB, video 50MB) are rejected with `attachment_too_large`, more than 5
+  attachments in one message with `too_many_attachments` (plus an `error` message, code = 4).
+- The connection phase matches WebSocket: before the handshake only `hello` is accepted, other
+  requests are rejected with `invalid_state`.
+
+Minimal example:
+
+```bash
+printf '%s\n' '{"type":"hello"}' \
+              '{"type":"user_input","text":"hi","requestId":1}' \
+  | agentxx jsonl --config agentxx-config.yaml \
+  | jq -c 'select(.type=="input_ack" or .type=="turn_result")'
+```
+
+Implementation: transport in
+`agent/lib/{include/agentxx/agent/io,src/agent/io}/jsonl_io_transport.*` (`JsonlAgentIOTransport` plus
+the single-line codec `jsonlEncodeMessage` / `jsonlDecodeLine`), run mode in
+`agent/client/src/io/jsonl/jsonl_mode.cpp`. Test modules: `jsonl_mode` (framing and transport) and
+`jsonl_runner` (one-shot shutdown and stdout discipline).
 
 ### Using as a Library
 
@@ -1245,6 +1301,81 @@ Client                              Server
   │                                   │ marks prompt as expired and ends waiting state
 ```
 
+### Memory Usage and Allocator Tuning
+
+- **Optional mimalloc allocator** (`AGENTXX_ENABLE_MIMALLOC` in `agent/CMakeLists.txt`, **OFF by
+default**; `AGENTXX_MIMALLOC_LINK=STATIC|SHARED`, STATIC by default):
+  - Why it is off by default: it keeps freed memory in its own page queue (lazy return). With long
+    contexts that serialize and render the whole context every turn, resident memory is 2-4 times that
+    of the system allocator (commit 5-6 times; measured on Windows release, see
+    [benchmark.md](../../zh-cn/design/benchmark.md) sections 10 and 12). Five TUI long-session sizes
+    (20M-2G accumulated content) show the same direction: default settings cost +22-31 MB RSS,
+    x4.4-6.2 commit and +31-33 MB peak; runtime tuning (`MIMALLOC_PURGE_DELAY=0` plus
+    `MIMALLOC_PAGE_COMMIT_ON_DEMAND=1`) brings the 2 GB case down to +1.5 MB, but the peak is still
+    +11-13 MB (section 20.9 of the same page).
+  - It only applies to **final programs** (`agentxx` / `agentxx_test` / `agentxx_benchmark`). The
+    wiring lives in `agent/cmake/agentxx_mimalloc.cmake` (the allocator is the third-party
+    [mimalloc](https://github.com/microsoft/mimalloc), sources in `agent/third_party/mimalloc`).
+    Static linking merges the allocator into the program (its `malloc/free` definitions end up in the
+    dynamic symbol table, so `libstdc++` and dlopen'ed plugins in the same process use mimalloc too,
+    with one allocator and no cross-module free mismatch). Dynamic linking loads
+    `libmimalloc.so` / `mimalloc.dll` before libc.
+  - Not affected: `libagentxx.so` (FFI/embedding) and plugin dynamic libraries under
+    `exec/plugins/*.so` do not link the allocator themselves and follow the host process. Plugins
+    compiled into libagentxx use mimalloc with the final program.
+  - Key trade-off: **transparent huge pages are disabled** (`-DMI_ALLOW_THP=OFF`; upstream defaults to
+    FULL on Linux). With THP, mimalloc reserves memory in 2 MB units and pages are not split after
+    small objects are freed; the same scenario measured ~19.6 MB RSS versus ~37.4 MB. When THP is
+    worth the TLB gain, enable it at runtime with `MIMALLOC_ALLOW_THP=1`.
+  - Mutually exclusive with sanitizers: ASan needs to own `malloc`. When
+    `AGENTXX_ENABLE_SANITIZER` is on (default in non-Release builds), the top level turns mimalloc
+    off automatically (enabling both crashes at startup). Use `-DAGENTXX_ENABLE_SANITIZER=OFF` to
+    verify mimalloc in Debug.
+  - With the dynamic CRT (`/MD`) on Windows/MSVC the **static override does not take effect** (upstream
+    checks `_DLL` to avoid mixing with the CRT allocator). Use
+    `-DAGENTXX_MIMALLOC_LINK=SHARED` to really take over (deploy `mimalloc.dll` and
+    `mimalloc-redirect.dll` with the program).
+  - **Not available on macOS/iOS; the top level turns it off automatically** (`XX_IS_MACOS_D` /
+    `XX_IS_IOS_D` force `AGENTXX_ENABLE_MIMALLOC=OFF`). Mach-O uses two-level namespaces: `libc++` and
+    system frameworks bind `malloc/free` references to libSystem at link time, so a static override in
+    the main executable only affects itself (and `_malloc` is not exported); freeing across modules
+    crashes in `mi_free` (measured: Release `agentxx` crashes at startup). ELF is different: GNU ld
+    puts the `malloc` referenced by shared libraries into `.dynsym`, so symbol interposition makes the
+    whole process use mimalloc. Forcing it on macOS requires `DYLD_INSERT_LIBRARIES` and a non
+    self-contained distribution.
+  - Measured (Release, same machine and scenario, against a tuned glibc): slightly higher resident
+    memory (200K context server +5.5-6.6 MB, startup +0.4 MB) and clearly lower CPU (real server,
+    705 turns: user 2280→1670 ms, sys 1120→370 ms, wall 3611→2700 ms). See "mimalloc measurements" in
+    [benchmark.md](../../zh-cn/design/benchmark.md) (section 9 Linux, section 10 Windows long context,
+    the latter being the reason for turning it off by default).
+  - To confirm it really took over, the startup log prints `[Allocator] mimalloc <major.minor.patch>`
+    (only when enabled, see `agent/client/main.cpp`); at runtime `MIMALLOC_SHOW_STATS=1` shows the
+    allocator's own page/arena statistics. No test module covers "linked but not active" yet.
+- **Process-wide allocator parameters** (`agentxx/util/allocator_tuning.h`, called from the `BaseAgent`
+  constructor):
+  - glibc: `M_ARENA_MAX=1`, one arena only. By default glibc creates one arena per contending thread
+    and reserves 64 MB of address space each, which pushed process VmSize to 400 MB - 1.3 GB in
+    measurements; with a single arena it drops to ~135 MB, and private dirty pages stay in the main
+    heap where they are easier to return.
+  - Windows: the CRT heap (NT heap / segment heap) has no arena parameter, so the call is a **no-op**;
+    free pages are returned with `_heapmin`.
+  - A user-provided `MALLOC_ARENA_MAX` is never overridden.
+  - At the end of a turn (`BaseAgent::runTurnAsync`) `releaseFreeHeapPages()` is called (glibc
+    `malloc_trim(0)` / Windows `_heapmin`), returning pages left in the heap after large temporary
+    buffers (LLM request/response bodies, tool output) were freed.
+  - Neither has any effect when mimalloc is the allocator (it does not use the glibc heap and returns
+    free pages on its own purge delay, 1 s by default, adjustable with `MIMALLOC_PURGE_DELAY`). They
+    stay so that glibc/CRT still has the same tuning when mimalloc is off.
+  - `M_MMAP_THRESHOLD` / `M_TRIM_THRESHOLD` are not pinned: benchmarks showed that fixing them
+    increases mmap/munmap system calls noticeably (server sys time +60%, scenario duration +15%),
+    while the memory gain mostly overlaps with returning pages at the end of a turn.
+- **The session persistence queue holds no message copies**: see "persistence throttling"
+  (`PendingViewOp.index`) above.
+- **Replay buffer limit on the server**: trimmed by count only (`deltaBufferCap` = 4096), dropping the
+  oldest on overflow (a byte limit is not implemented, see [roadmap.md](../../zh-cn/design/roadmap.md)).
+- Before/after benchmark data (RSS/VmSize/size) is in
+  [benchmark.md](../../zh-cn/design/benchmark.md) section 8.
+
 ### Dependency Injection Container
 
 ```
@@ -1589,6 +1720,21 @@ agent/
     ├── cross_windows_release_build.sh
     └── cross_android_release_build.sh
 ```
+
+### File Encoding and Line Endings
+
+- **Every file we write is UTF-8 (no BOM) with LF line endings**: code (`.h`/`.cpp`), scripts
+  (`.sh`/`.bat`/`.ps1`/`.py`), documents (`.md`), configuration (`.yaml`/`.json`/`.env`), schemas and
+  generated files.
+  - Why: the same file is used on Linux, Windows and macOS. CRLF breaks the shebang of shell scripts,
+    turns a one-line change into a whole-file diff, and adds a `\r` to string and hash comparisons.
+  - Chinese is stored as UTF-8 directly, without escaping and without GBK. Files carry no BOM (a BOM
+    ends up inside string literals and breaks checks such as `starts_with`).
+- `agent/third_party/` contains upstream repositories (including submodules) and keeps their line
+  endings and encoding; only files we add or modify must be LF.
+- On Windows, `Out-File` / `Set-Content` / `Add-Content` and Notepad write CRLF by default, and some
+  IDEs do the same for new files; select LF explicitly.
+- Check: `git ls-files --eol`; the target state is `w/lf`.
 
 ### Key Dependencies
 
