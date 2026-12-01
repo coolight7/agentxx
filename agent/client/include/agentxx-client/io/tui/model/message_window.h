@@ -50,7 +50,7 @@ inline size_t planLocalMessageTrim(
         return 0;
     }
     const size_t trim = messageCount - keep;
-    // 后备: 视口内的消息一条都不删 (keepForViewport 已保证, 防止上面规则改动后越界)
+    // 兜底: 视口内的消息一条都不删 (keepForViewport 已保证, 防止上面规则改动后越界)
     const size_t safe
         = (visible > kLocalMessageViewportMargin) ? (visible - kLocalMessageViewportMargin) : 0;
     return std::min(trim, safe);

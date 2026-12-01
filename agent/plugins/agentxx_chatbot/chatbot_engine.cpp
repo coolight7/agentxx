@@ -793,7 +793,7 @@ std::string ChatbotEngine::assembleInput(
     turn.wakeReason  = std::string{reason};
     turn.chatKey     = chatKeyText;
     turn.personaName = route.personaName;
-    // 后备策略 `mention` 也要看本轮模式: 私聊的 `mention` 已按 `always` 算
+    // 兜底策略 `mention` 也要看本轮模式: 私聊的 `mention` 已按 `always` 算
     turn.mode = (key.type == ChatType::Private && route.mode == ChatMode::Mention)
                     ? ChatMode::Always
                     : route.mode;
@@ -1247,11 +1247,11 @@ void ChatbotEngine::onChannelTurnEnd(
         state.turn.active = false;
     }
 
-    // 本轮正文先落到记账里: 后备发送要用它 (`text` 是本轮最后一段正文)
+    // 本轮正文先落到记账里: 兜底发送要用它 (`text` 是本轮最后一段正文)
     if (!text.empty()) {
         state.turn.lastAssistantText.assign(text);
     }
-    // 后备发送: 模型一次都没调工具时按 fallbackReply 发最后一段正文
+    // 兜底发送: 模型一次都没调工具时按 fallbackReply 发最后一段正文
     if (state.turn.active && !state.turn.modelSent && !interrupted && !hasError) {
         fallbackSend(chatKey, state.turn);
     }
@@ -1332,18 +1332,18 @@ void ChatbotEngine::onChannelDeltaText(int64_t channelId, std::string_view text)
         return;
     }
     auto& state = stateOf(chatKey);
-    // 只留最后一段 (后备发送用它), 不做累积 —— 累积会把整轮思考都发到群里
+    // 只留最后一段 (兜底发送用它), 不做累积 —— 累积会把整轮思考都发到群里
     state.turn.lastAssistantText.assign(text);
 }
 
-/* ==================== 后备发送 ==================== */
+/* ==================== 兜底发送 ==================== */
 
 void ChatbotEngine::fallbackSend(const std::string& chatKey, TurnContext& turn) {
     const std::string policy = config_.behavior.fallbackReply;
     if (policy == "never") {
         return;
     }
-    // `mention`: 本轮被 @ 时后备。`always` 会话本来就不需要 @, 所以模式也要算进来
+    // `mention`: 本轮被 @ 时兜底。`always` 会话本来就不需要 @, 所以模式也要算进来
     // —— 只看 `hadMention` 会把 always 会话里“没被 @ 的那一轮”整段丢掉:
     // 模型把回答写在正文里而没调工具时, 群里一个字都发不出去 (表现为“@ 了才回”)。
     if (policy == "mention" && !turn.hadMention && turn.mode != ChatMode::Always) {
@@ -1353,9 +1353,9 @@ void ChatbotEngine::fallbackSend(const std::string& chatKey, TurnContext& turn) 
     if (text.empty()) {
         return;
     }
-    // 模型这轮明确表示不说话 (正文只有「保持安静」这类标记): 后备也不能把它发出去
+    // 模型这轮明确表示不说话 (正文只有「保持安静」这类标记): 兜底也不能把它发出去
     if (isSilenceReply(text)) {
-        XX_LOGI("[{}] 本轮正文是静默标记, 不后备发送 (会话 '{}'): {}", kLogTag, chatKey, text);
+        XX_LOGI("[{}] 本轮正文是静默标记, 不兜底发送 (会话 '{}'): {}", kLogTag, chatKey, text);
         return;
     }
     const ChatKey key = parseChatKey(chatKey);
@@ -1383,9 +1383,9 @@ void ChatbotEngine::fallbackSend(const std::string& chatKey, TurnContext& turn) 
         ++globalCounters_.sent;
         outbound_->noteFallback(chatKey);
         notifyChanged();
-        XX_LOGI("[{}] 模型未调用发送工具, 已作为后备发出最后一段正文 (会话 '{}')", kLogTag, chatKey);
+        XX_LOGI("[{}] 模型未调用发送工具, 已作为兜底发出最后一段正文 (会话 '{}')", kLogTag, chatKey);
     } else if (!outcome.reason.empty()) {
-        XX_LOGW("[{}] 后备发送失败: {}", kLogTag, outcome.reason);
+        XX_LOGW("[{}] 兜底发送失败: {}", kLogTag, outcome.reason);
     }
 }
 

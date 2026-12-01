@@ -1567,11 +1567,11 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
   `chatbot_<人设>_<账号>_<群|私聊>_<chatId 的 16 位散列>`，跨重启稳定，同一个群永远是同一个
   上下文；
 - **回复只有一个出口**：模型想让对方看到的话必须显式调 `chatbot_send_message`（不调 = 不说话）；
-  `behavior.fallbackReply` 会在模型漏调工具时把**本轮最后一段正文**作为后备发出去（`mention` =
-  被 @ 或 `always` 会话、`always` = 都发、`never` = 正文一律不发）。这个后备出口让正文也变成发送途径，
+  `behavior.fallbackReply` 会在模型漏调工具时把**本轮最后一段正文**作为兜底发出去（`mention` =
+  被 @ 或 `always` 会话、`always` = 都发、`never` = 正文一律不发）。这个兜底出口让正文也变成发送途径，
   所以插件另给了「这轮不发言」的约定：**正文只写 `[静默]` 这一个标记**（`isSilenceReply`
   还认一句不超过 100 字的括号备注，如 `（这条不回复）`，因为模型想沉默时最常这么写），命中后
-  后备发送与工具调用都不发生；这句话由插件作为提示词段 `chatbot-silence` 自动追加进人设根
+  兜底发送与工具调用都不发生；这句话由插件作为提示词段 `chatbot-silence` 自动追加进人设根
   （用户在同名键写入内容即覆盖；`fallbackReply: never` 时不追加）；
 - **撤回也走工具**：`chatbot_recall_message` 按"倒数第几条"（`target: "-2"`）、
   `skip` + `count` 或 `messageId` 撤回自己刚发的消息，插件自己记着最近 8 条发出去的平台
@@ -1586,7 +1586,7 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
   平台结果（上限 `behavior.sendResultWaitMs`，默认 4000 ms，0 = 不等），返回里给出 `sent` /
   `messageId`；等不到就保持「已排队」的说法（不拖住工具），最终失败按工具失败上报。
   其中**被动回复窗口过期**（群 5 分钟 / 单聊 60 分钟，模型跑久一点就会超）单独处理：
-  平台判出过期（`SendResult::passiveExpired`，出站层另有按失败文本判定的后备判断）时按
+  平台判出过期（`SendResult::passiveExpired`，出站层另有按失败文本判定的兜底判断）时按
   `overflowPolicy` 走 —— `active`（默认）把同一条消息**插回队首**、清掉 `msg_id` 改发主动消息，
   群里带 `<qqbot-at-user id="member_openid" />` 把原说话人 @ 回来（加不到 openid 时退化成
   正文前缀 `@昵称 `，单聊不 @），工具返回里带 `warning`，计数 `outbound.passiveFallback`；

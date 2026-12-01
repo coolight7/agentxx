@@ -270,7 +270,7 @@ void collectMentions(
                     break;
                 }
             }
-            // 2) 认不出来再比昵称 (自身 openid 还没学到时的后备);
+            // 2) 认不出来再比昵称 (自身 openid 还没学到时的兜底);
             //    只对 `bot: true` 的那项学 openid, 免得同名成员把自己的 id 印进身份表
             if (selfSource == MentionSelfSource::None && self->matchesName(name)) {
                 selfSource = MentionSelfSource::Nickname;
@@ -429,7 +429,7 @@ std::string qqFileNameOfUrl(std::string_view url) {
         return path.empty() ? std::string{"attachment"} : std::string{path};
     }
     const auto tail = path.substr(slash + 1);
-    // 以 `/` 结尾 (或整条地址就是目录) 时取不到文件名, 给个后备名
+    // 以 `/` 结尾 (或整条地址就是目录) 时取不到文件名, 给个兜底名
     return tail.empty() ? std::string{"attachment"} : std::string{tail};
 }
 
@@ -635,7 +635,7 @@ bool normalizeQqEvent(
 
     // 时间戳按平台自带的时区后缀解析成真正的时间点 (以前把 `+08:00` 当 UTC,
     // 消息显示钟点会整体偏一个时区, 模型据此谈时间就对不上了)。
-    // 平台没给时间戳时退回本机时钟 (此时时区未知, 显示按配置的时区后备)。
+    // 平台没给时间戳时退回本机时钟 (此时时区未知, 显示按配置的时区兜底)。
     if (data.contains("timestamp")) {
         const auto parsed = parseRfc3339Time(data.value("timestamp", std::string{}));
         out.timestampMs            = parsed.ms;

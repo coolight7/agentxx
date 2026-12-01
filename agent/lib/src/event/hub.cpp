@@ -67,7 +67,7 @@ constexpr int64_t kTerminalWaitLingerMs = 60 * 1000;
 /// 超时/回收检查周期
 constexpr int64_t kSweepPeriodMs = 500;
 
-/// `await` 轮询周期: 值到达没有回调唤醒时的后备检查 (同时检查取消令牌)
+/// `await` 轮询周期: 值到达没有回调唤醒时的兜底检查 (同时检查取消令牌)
 constexpr int64_t kAwaitPollMs = 25;
 
 /// 定时源事件名前缀 (`agentxx.agent.event.timer.`)

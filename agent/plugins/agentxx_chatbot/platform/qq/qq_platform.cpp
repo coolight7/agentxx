@@ -597,7 +597,7 @@ std::string QqPlatform::statusJson() const {
         );
     }
     out["selfOpenidByGroup"] = std::move(selfByGroup);
-    // @ 判定的依据分布: 只有 `event` / `openid` 才是硬证据, `nickname` 是后备
+    // @ 判定的依据分布: 只有 `event` / `openid` 才是硬证据, `nickname` 是兜底
     out["mention"] = utilxx_base::Json{
         {"byEventType", static_cast<int64_t>(mentionByEventType_)},
         {"byOpenid", static_cast<int64_t>(mentionByOpenid_)},

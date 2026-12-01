@@ -418,7 +418,7 @@ using pluginxx::detail::RootRequest;
 /// 手写 create 入口的公共实现: 构造上下文 (**可重入**) → 业务初始化 → 注册事务
 ///
 /// 少数插件需要自己控制上下文构造 (按平台建运行时、装日志 sink、查必需接口),
-/// 于是手写 `create` 入口。本函数把"可重入 / 异常后备 / 失败通知"这三件重复事收在一处:
+/// 于是手写 `create` 入口。本函数把"可重入 / 异常兜底 / 失败通知"这三件重复事收在一处:
 ///
 /// ```cpp
 /// extern "C" PLUGINXX_EXPORT void agentxx_agent_plugin_create(

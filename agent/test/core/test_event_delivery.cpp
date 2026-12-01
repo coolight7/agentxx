@@ -416,7 +416,7 @@ asio::awaitable<void> test_delivery_rollover() {
     auto session = fx->agent->agentContext->sessions->get(fx->sessionId);
 
     // 待注入输入只在 modelcall 开头被取用: 要造出"轮末残留", 必须在本次请求
-    // 已经发出之后再塞进去, 否则它会在本轮开头就被取走, 测不到后备逻辑。
+    // 已经发出之后再塞进去, 否则它会在本轮开头就被取走, 测不到兜底逻辑。
     // 让模型响应慢一点 (400 ms), 等请求到达模型侧后再入队 —— 此时本轮不会再
     // 有 modelcall, 输入只能靠轮末提升才能被执行。
     g_da_sim_delay_ms      = 400;

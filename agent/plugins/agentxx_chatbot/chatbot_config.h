@@ -133,7 +133,7 @@ struct BehaviorConfig {
     bool exposeToolsOnHost = false;
     /// 被动回复次数用尽后: `active`(转主动) / `truncate`(放弃) / `fail`(报错给模型)
     std::string overflowPolicy = "active";
-    /// 模型没调工具时是否后备发正文: `mention` / `always` / `never`
+    /// 模型没调工具时是否兜底发正文: `mention` / `always` / `never`
     std::string fallbackReply = "mention";
     /// 每轮输入头部是否带「你在哪个群」的元信息段
     bool injectContextHint = true;
@@ -236,7 +236,7 @@ struct RouteResult {
 
 /// `ChatKey` → 人设 + 触发模式
 ///
-/// - 精确项优先, 通配项后备; 表在 `start` 时一次性建好, 运行期只读
+/// - 精确项优先, 通配项兜底; 表在 `start` 时一次性建好, 运行期只读
 class RouterTable {
 public:
 

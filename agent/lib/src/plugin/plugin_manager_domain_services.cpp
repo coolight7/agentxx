@@ -285,7 +285,7 @@ bool PluginManager::postToWorkerThread(std::function<void()> fn) {
             return true;
         }
     }
-    // 3. 后备: 重建自己的池
+    // 3. 兜底: 重建自己的池
     //    agent 上下文可能已释放、从未挂载, 或其池已停止; 插件阻塞工作仍应能执行
     //    (否则阻塞工具全部报 offload 失败)
     ensureWorkerPool();

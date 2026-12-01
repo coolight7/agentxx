@@ -83,15 +83,15 @@ struct TurnContext {
     /// 模型是否调过 `chatbot_send_message`
     bool                     modelSent = false;
     std::vector<TurnMessage> messages;
-    /// 本轮输入里的最后一条 (后备与默认被动回复 id 都用它)
+    /// 本轮输入里的最后一条 (兜底与默认被动回复 id 都用它)
     std::string              lastPassiveMsgId;
-    /// 本轮是否被 @ (后备策略 `mention` 用)
+    /// 本轮是否被 @ (兜底策略 `mention` 用)
     bool                     hadMention = false;
     /// 本轮的唤醒原因码 (`mentioned` / `window_expired` / `buffer_full` ...)
     std::string              wakeReason;
     /// 本轮按什么模式跑 (`mention` / `always`)
     ///
-    /// 后备策略 `mention` 不只看 `hadMention`: `always` 会话本来就不需要 @,
+    /// 兜底策略 `mention` 不只看 `hadMention`: `always` 会话本来就不需要 @,
     /// 只看 @ 会把那一轮的正文直接丢掉 (群里表现为“@ 了才回”)。
     ChatMode                 mode = ChatMode::Mention;
     /// 工具栏是否已经产出正文 (`fallbackReply` 用)
@@ -206,7 +206,7 @@ public:
     /// 工具侧入口: 把触发模式改成 mention/always/off (运行期生效, 不写回 yaml)
     bool setMode(std::string_view chatKey, ChatMode mode, std::string& err);
 
-    /// 工具侧入口: 记录一次工具发送 (用于「一轮几条」额度与后备判断)
+    /// 工具侧入口: 记录一次工具发送 (用于「一轮几条」额度与兜底判断)
     void noteToolSend(std::string_view chatKey);
 
     /// 工具侧入口: 该会话当前的默认被动回复 id (本轮最后一条 / 被 @ 的那条)
@@ -227,7 +227,7 @@ public:
         std::string&     name
     ) const;
 
-    /// 工具侧入口: 打一次「工具产出了正文」标记 (后备发送的依据)
+    /// 工具侧入口: 打一次「工具产出了正文」标记 (兜底发送的依据)
     void noteAssistantText(std::string_view chatKey, std::string_view text);
 
     /// 后台任务的结果回到会话 (插件在任务终态调用)
@@ -362,7 +362,7 @@ private:
         const InboundEvent& event
     ) const;
 
-    /// 后备发送 (模型没调工具时)
+    /// 兜底发送 (模型没调工具时)
     void fallbackSend(const std::string& chatKey, TurnContext& turn);
 
     /// 附件接收 (按 behavior.attachments.fetch 决定 URL 直给还是先落盘)

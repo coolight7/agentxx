@@ -325,7 +325,7 @@ void testEventStateMachine() {
     XX_TEST_EXPECT_TRUE(failed->hasError);
     XX_TEST_EXPECT_EQ(failed->errorText, std::string{"模型没有返回内容"});
 
-    // 取消 (排队中): 没有起跑时间时用提交时间后备
+    // 取消 (排队中): 没有起跑时间时用提交时间兜底
     TaskSubmit queuedCancel;
     queuedCancel.chatKey = "qq_main|group|G1";
     queuedCancel.prompt  = "排队就被撤";

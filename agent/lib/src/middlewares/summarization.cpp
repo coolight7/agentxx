@@ -973,7 +973,7 @@ asio::awaitable<void>
 
         std::vector<neograph::ChatMessage> compressedMessages;
         bool                               compacted = false;
-        // 本次 LLM 压缩得到的摘要正文 (提示消息里一并展示); 未压缩或硬截断后备时为空
+        // 本次 LLM 压缩得到的摘要正文 (提示消息里一并展示); 未压缩或硬截断兜底时为空
         std::string compactionSummary;
         if (messages.size() > systemCount) {
             // 同上下文压缩请求: 当前完整上下文 (system + 全部消息) + 末尾压缩指令。
@@ -1030,7 +1030,7 @@ asio::awaitable<void>
                 XX_LOGD(
                     "SummarizationMiddlewareHandle: llm 压缩失败 (计数 {}), {}",
                     failCount,
-                    (action == ReplaceAction::HardTruncate) ? "触发硬截断后备" : "保留原消息重试"
+                    (action == ReplaceAction::HardTruncate) ? "触发硬截断兜底" : "保留原消息重试"
                 );
             }
 
@@ -1075,7 +1075,7 @@ asio::awaitable<void>
             = co_await countTokensViaPoint(sessionId, compressedMessages, enableCountThinking);
         if (compressedTokens >= modelContextMaxToken * 0.95) {
             XX_LOGW(
-                "SummarizationMiddlewareHandle: 压缩后仍超限 ({}/{}), 降级硬截断后备",
+                "SummarizationMiddlewareHandle: 压缩后仍超限 ({}/{}), 降级硬截断兜底",
                 compressedTokens,
                 modelContextMaxToken
             );
@@ -1153,7 +1153,7 @@ asio::awaitable<void>
         );
         if (!compactionSummary.empty()) {
             // 摘要正文也留在提示消息里: 展开这条提示就能看到本次压缩写回的上下文内容
-            // (只有真正做了 LLM 压缩才有; 硬截断后备不追加)
+            // (只有真正做了 LLM 压缩才有; 硬截断兜底不追加)
             // - "[Result]" 前后各一个空行: 展开态按 markdown 渲染时它是独立一段
             //   (相邻单换行会被合并成空格, 标记会跑到结果行末尾)
             vm.text += fmt::format("\n\n[Result]\n\n{}", compactionSummary);
@@ -1281,7 +1281,7 @@ asio::awaitable<bool>
     const size_t systemCount = (!messages.empty() && messages[0].role == "system") ? 1 : 0;
 
     std::vector<neograph::ChatMessage> compressedMessages;
-    // 本次 LLM 压缩得到的摘要正文 (提示消息里一并展示); 硬截断后备时为空
+    // 本次 LLM 压缩得到的摘要正文 (提示消息里一并展示); 硬截断兜底时为空
     std::string compactionSummary;
     if (messages.size() > systemCount) {
         // 同上下文压缩请求: 当前完整上下文 (system + 全部消息) + 末尾压缩指令;
@@ -1323,7 +1323,7 @@ asio::awaitable<bool>
     // (与 onModelcallRunFunc 相同语义; 手动压缩也保证结果不超限)
     if (countTokens({}, compressedMessages, enableCountThinking) >= modelContextMaxToken * 0.95) {
         XX_LOGW(
-            "SummarizationMiddlewareHandle: 手动压缩后仍超限 ({}/{}), 降级硬截断后备",
+            "SummarizationMiddlewareHandle: 手动压缩后仍超限 ({}/{}), 降级硬截断兜底",
             countTokens({}, compressedMessages, enableCountThinking),
             modelContextMaxToken
         );

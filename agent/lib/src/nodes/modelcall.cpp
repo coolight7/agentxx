@@ -485,7 +485,7 @@ neograph::CompletionParams ModelCallWrapNode::build_params(std::string_view sess
     neograph::CompletionParams params;
     params.model    = resolveCurrentModelName(sessionId);
     params.messages = std::move(messages);
-    // 多模态 URL 后备过滤: 上游只接受 `data:` 或 http(s), 本地路径会被整轮拒绝
+    // 多模态 URL 兜底过滤: 上游只接受 `data:` 或 http(s), 本地路径会被整轮拒绝
     // (HTTP 400 "media[0].url must use the http or https scheme")。
     // 写入侧已不再产生这类值, 但历史会话里可能残留 (某轮附件加载失败时写入过),
     // 那种脏数据会让该会话此后每一轮都失败 —— 在这里剔掉, 保证老会话能继续用。
@@ -512,7 +512,7 @@ neograph::CompletionParams ModelCallWrapNode::build_params(std::string_view sess
         }
     }
 
-    // 附件后备: 当前模型未声明输入能力的媒体类型, 上下文里对应的 URL 全部剔掉
+    // 附件兜底: 当前模型未声明输入能力的媒体类型, 上下文里对应的 URL 全部剔掉
     // - 这类值通常是旧版本或插件无条件投递时写入的 base64 (图片几 MB / 视频可达数十 MB),
     //   它们永久留在会话上下文里, 每轮请求都重发一次且上游整轮报错 -> 该会话再也跑不通
     // - 剔掉后文字与其它附件照常发送, 老会话自行恢复

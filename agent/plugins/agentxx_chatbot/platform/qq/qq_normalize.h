@@ -49,7 +49,7 @@ struct QqSelfIdentity {
 
     /// 昵称是不是机器人自己 (去首尾空白后逐字相等; `username` 为空时永远 false)
     ///
-    /// 这是自身 openid 还没学到时的后备: 群里 @ 机器人时 `mentions[]` 里的 `username`
+    /// 这是自身 openid 还没学到时的兜底: 群里 @ 机器人时 `mentions[]` 里的 `username`
     /// 就是机器人昵称。与 openid 判定相比它弱一档 (同名成员会误判), 所以
     /// `MentionSelfSource::Nickname` 排在 `Openid` 之前。
     bool matchesName(std::string_view name) const;
@@ -80,7 +80,7 @@ struct QqSelfIdentity {
 /// - 解析不出会话 id、机器人自己发的、内容与附件都空的也返回 false (不叫醒模型)
 /// - `self` 不是空指针时, 全量消息里还会按它判断「这条 @ 的是不是自己」:
 ///   先比 `mentions[]` / 正文标记里的 openid; 比不到再比昵称 (自身 openid 还没学到的
-///   后备), 命中昵称时会把那个 openid 学进 `self->groupOpenids` (调用方写回身份表)
+///   兜底), 命中昵称时会把那个 openid 学进 `self->groupOpenids` (调用方写回身份表)
 /// - `mentions[]` 里出现 `bot: true` **不**等于「@ 的是自己」: 群里还可能有别的机器人
 /// - 成功时 `out` 被整体重写
 bool normalizeQqEvent(

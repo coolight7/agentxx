@@ -120,7 +120,7 @@ void testUtf8Basics() {
 
 /* ==================== 静默标记 ==================== */
 
-/// 「本轮不发言」的标记: 后备发送据此决定不发 (模型写了「（保持安静）」这类说明时也认)
+/// 「本轮不发言」的标记: 兜底发送据此决定不发 (模型写了「（保持安静）」这类说明时也认)
 void testSilenceReply() {
     // 1. 整段只有一个标记词 (中英文 / 大小写 / 括号 / 空白标点都不敏感)
     XX_TEST_EXPECT_TRUE(isSilenceReply("[静默]"));
@@ -1254,7 +1254,7 @@ void testRouterTable() {
     auto updated = table.route(groupKey);
     XX_TEST_EXPECT_TRUE(updated.mode == ChatMode::Always);
 
-    // 通配后备
+    // 通配兜底
     ChatbotConfig wildcardConfig;
     parseConfig(
         R"({"accounts": [{"id": "a", "type": "qq", "appId": "1", "appSecret": "s"}],

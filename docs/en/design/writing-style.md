@@ -43,7 +43,6 @@ to use instead.
 | 台账 | 任务表, 记录 | Product words such as "平台账号" are fine |
 | 钩子 | 回调, 通知, 接入点 | |
 | 交付 | 交给, 投递, 发送 | |
-| 兜底 | 后备, 默认值, 最后处理 | Write "后备" for fallback; "后备发送" for `fallbackReply` |
 | 在途 | 进行中, 未完成 | in flight |
 | 收口 | 统一处理, 收尾 | |
 | 铁律 | 硬性规则 | |
@@ -65,6 +64,7 @@ to use instead.
 
 ### 1.2 Wording We Keep
 
+- "兜底" (fallback): a common Chinese word; use it as is, including "兜底发送" for `fallbackReply`.
 - "埋点" (feature point): `agentxx.agent.point.*` is a defined concept; keep using it.
 - "挂载", "句柄", "回调", "投递", "序列化", "幂等", "复用": ordinary developer words.
 - "事件中心", "后台任务", "展示历史", "功能埋点", "界面描述层": project concepts. Write the full

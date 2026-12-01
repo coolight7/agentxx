@@ -1207,7 +1207,7 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
         out = neograph::graph::NodeOutput{};
         co_return;
     }
-    // 声明内容先拷出: 后备插入 (取消/异常) 会追加会话上下文, 使原引用失效
+    // 声明内容先拷出: 兜底插入 (取消/异常) 会追加会话上下文, 使原引用失效
     const std::vector<neograph::ToolCall> declaredToolCalls = assistantMsg->tool_calls;
 
 // debug 检查警告: 若该 assistant 声明的 tool_calls 在其之后已全部有 tool 结果消息,

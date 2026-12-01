@@ -24,7 +24,7 @@ constexpr size_t kMaxRecentIds = 8;
 
 /// 失败原因看起来是「被动回复窗口过期 / `msg_id` 无效」吗
 ///
-/// 平台能自己判定的会置 `SendResult::passiveExpired`; 这里只是后备 (其它平台/不同
+/// 平台能自己判定的会置 `SendResult::passiveExpired`; 这里只是兜底 (其它平台/不同
 /// 措辞)。判错不会造成重复发送: 被动回复失败本身就说明那条没发出去。
 bool looksLikeExpiredPassive(std::string_view reason) {
     if (reason.empty()) {

@@ -559,7 +559,7 @@ void ChatbotCtx::panelChanged() {
         return;
     }
     if (!onIoThread()) {
-        // 调度层的状态只在本线程变; 这里只是后备 (不持有 this 以外的东西)
+        // 调度层的状态只在本线程变; 这里只是兜底 (不持有 this 以外的东西)
         runOnIo([this]() {
             panelChanged();
         });
@@ -850,7 +850,7 @@ asio::awaitable<void> registerToolsOn(ChatbotCtx& ctx, AgentRef ref) {
         "chatbot_send_message",
         "往当前聊天会话 (或指定会话) 发一条消息。这是你说话的唯一出口: 想让对方看到的话"
         "必须调用它。不想说话就不要调用, 并且让正文只写 [静默] 这一个标记 (不要写别的)——"
-        "没被调用的正文可能被插件当作后备回复发出去。"
+        "没被调用的正文可能被插件当作兜底回复发出去。"
         "一次可以调用多次 (不同话题分别回), 也可以用 replyTo 引用某条消息。",
         kSendMessageSchema,
         agentxx::plugin::onWorkerAsync(sendMessage)
@@ -999,7 +999,7 @@ std::string defaultPersonaPrompt(
         "\n"
         "规则:\n"
         "1. 想说话就调用 chatbot_send_message；不想说话就不调用, 并且让正文只写 [静默] 这一个"
-        "标记 (不要写别的)。没被调用的正文可能被插件作为后备发出去, 所以「保持安静」这类备注"
+        "标记 (不要写别的)。没被调用的正文可能被插件作为兜底发出去, 所以「保持安静」这类备注"
         "不能写在正文里。\n"
         "2. 一次可能收到多条消息：不同话题分别回复（多次调用工具，各自用 replyTo 引用对应消息），\n"
         "   同一话题合并成一条回复。\n"
@@ -1017,13 +1017,13 @@ std::string defaultPersonaPrompt(
 /// 静默约定 (作为独立的提示词段追加)
 ///
 /// 为什么不写死进 [defaultPersonaPrompt]: 用户换了自己的 `systemPrompt` 后仍然需要知道
-/// 「这轮不发言」怎么写 —— 后备发送(见 `behavior.fallbackReply`)会把没调用工具的正文
+/// 「这轮不发言」怎么写 —— 兜底发送(见 `behavior.fallbackReply`)会把没调用工具的正文
 /// 发出去, 没有这个标记模型只能写「（保持安静）」, 那句话就会被当成回复发到群里。
 /// 用户想改文案时, 在 `prompt.append` 里用同名键 `chatbot-silence` 覆盖即可。
 constexpr std::string_view kSilencePromptSection
     = "你发言只有 chatbot_send_message 一个出口。这轮你决定不发言时, 不要调用它, "
       "并且让正文只有一个 [静默] 标记 (不要写「保持安静」「收到, 不回复」这类说明, "
-      "没被调用的正文可能被插件当作后备回复发出去)。";
+      "没被调用的正文可能被插件当作兜底回复发出去)。";
 
 /// 输入格式说明 (作为独立的提示词段追加)
 ///
@@ -1051,7 +1051,7 @@ constexpr std::string_view kInputGuideSection
 ///
 /// - `args`:
 ///     - [persona] 人设配置
-///     - [fallbackReply] 行为配置里的后备策略; 不是 `never` 时才追加静默约定段
+///     - [fallbackReply] 行为配置里的兜底策略; 不是 `never` 时才追加静默约定段
 Json personaRootConfig(const ac::PersonaConfig& persona, std::string_view fallbackReply) {
     Json prompt = Json::object();
     if (!persona.prompt.systemPrompt.empty()) {
@@ -1063,7 +1063,7 @@ Json personaRootConfig(const ac::PersonaConfig& persona, std::string_view fallba
     {
         Json append = Json::object();
         // 先放插件自己的约定, 再放用户段: 同名键被用户覆盖
-        // (输入格式说明与后备策略无关, 任何配置下都要给: 模型靠它判断“是不是叫我”)
+        // (输入格式说明与兜底策略无关, 任何配置下都要给: 模型靠它判断“是不是叫我”)
         append["chatbot-input-guide"] = kInputGuideSection;
         if (fallbackReply != "never") {
             append["chatbot-silence"] = kSilencePromptSection;
@@ -1242,7 +1242,7 @@ std::string taskPluginsJsonOf(const ac::PersonaConfig& persona) {
     return mount.dump();
 }
 
-/// 后台任务结果投递失败时的后备: 直接发一条到会话 (没有通道可注入时)
+/// 后台任务结果投递失败时的兜底: 直接发一条到会话 (没有通道可注入时)
 void sendTaskResultDirectly(ChatbotCtx& ctx, const ac::TaskRecord& record) {
     const ac::ChatKey key = ac::parseChatKey(record.chatKey);
     if (!key.valid()) {

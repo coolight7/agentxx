@@ -51,8 +51,8 @@ std::string normalizeOutboundText(std::string_view text);
 /// 判断一段正文是不是「本轮不发言」的标记
 ///
 /// 模型的正文默认有两个去处: 调 `chatbot_send_message` 才真正发出; 没调用时由
-/// `behavior.fallbackReply` 把最后一段正文后备发出去(见 [ChatbotEngine::fallbackSend])。
-/// 后备是为了救「忘了调工具」的轮次, 但它同时让「正文」变成了隐式出口 —— 模型想表达
+/// `behavior.fallbackReply` 把最后一段正文兜底发出去(见 [ChatbotEngine::fallbackSend])。
+/// 兜底是为了救「忘了调工具」的轮次, 但它同时让「正文」变成了隐式出口 —— 模型想表达
 /// 「这轮不说话」时写在正文里的备注(`（保持安静）`) 就会被当成回复发出去。
 /// 这里给出一个明确的约定: 正文只是一个标记时, 一律不发。
 ///

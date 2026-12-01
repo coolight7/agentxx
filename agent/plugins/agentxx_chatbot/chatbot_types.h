@@ -41,7 +41,7 @@ enum class ChatMode : uint8_t {
 enum class MentionSelfSource : uint8_t {
     /// 没 @ 机器人
     None = 0,
-    /// `mentions[]` 里的昵称等于机器人昵称 (自身 openid 还没学到时的后备)
+    /// `mentions[]` 里的昵称等于机器人昵称 (自身 openid 还没学到时的兜底)
     Nickname = 1,
     /// `mentions[]` / 正文 `<@openid>` 里的 id 命中已知的自身 openid
     Openid = 2,
@@ -189,7 +189,7 @@ struct SendResult {
     /// 平台判定「被动回复窗口已过期 / `msg_id` 无效」
     ///
     /// 这类失败重发主动消息能成功 (窗口过期与序号用尽不同: 后者出站层自己就能算出来)。
-    /// 平台认得出来就置位; 出站层另有一份按失败文本判定的后备, 别的平台也能降级。
+    /// 平台认得出来就置位; 出站层另有一份按失败文本判定的兜底, 别的平台也能降级。
     bool passiveExpired = false;
 };
 

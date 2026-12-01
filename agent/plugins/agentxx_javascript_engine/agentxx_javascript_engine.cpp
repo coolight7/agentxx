@@ -424,7 +424,7 @@ struct JsHookBinding {
     std::string topic;
     /// 本订阅在实例订阅表 (`JsPluginCtx::agents`) 里的下标
     /// - `>= 0` 时只调这一条: 同一频道多个订阅各收一次, 不会互相重复调用
-    /// - `-1` = 按 topic 匹配全部 (旧行为/后备)
+    /// - `-1` = 按 topic 匹配全部 (旧行为/兜底)
     int64_t token = -1;
 };
 
@@ -3276,7 +3276,7 @@ private:
     }
 
     /// 网络结果 JSON → JS 值
-    /// - 结果 JSON 一律是对象 (`{ok:...}`); 解析不出来时按失败后备
+    /// - 结果 JSON 一律是对象 (`{ok:...}`); 解析不出来时按失败兜底
     static JSValue netResultValue(JSContext* ctx, const std::string& json) {
         if (json.empty()) {
             JSValue obj = JS_NewObject(ctx);
@@ -3917,7 +3917,7 @@ private:
 
     /// JS 插件实例表 (JS 线程访问; 键 = 实例键 `脚本名@作用域键`)
     std::map<std::string, std::shared_ptr<JsPluginCtx>, std::less<>> plugins_;
-    /// 建过的实例 (弱引用), 收尾时后备释放它们的 JS 侧
+    /// 建过的实例 (弱引用), 收尾时兜底释放它们的 JS 侧
     /// - 正常情况下实例随 retire 链表析构; 万一还有外部强引用把它留住,
     ///   上下文会把 gc 对象留在 runtime 里 (JS_FreeRuntime 断言), 所以收尾时逐一个释放
     /// - 过期项在 [releaseRetiredInstances] 里清掉
