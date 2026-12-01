@@ -1563,7 +1563,7 @@ void test_collapsed_ignores_keyboard() {
 
 /// 工具显示名三态: 就绪 → 显示名 / 未就绪 → 该段留空 / 无渲染器 → 原名
 ///
-/// 铁律: 未就绪时**绝不先显示原名再跳变** (原名下一帧变成显示名也是可见的跳变)。
+/// 硬性规则: 未就绪时**绝不先显示原名再跳变** (原名下一帧变成显示名也是可见的跳变)。
 void test_tool_display_name_three_states() {
     InterruptFixture f;
     agentxx::client::InterruptView view(f.ctx);

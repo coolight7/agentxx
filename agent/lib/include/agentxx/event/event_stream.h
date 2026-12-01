@@ -771,7 +771,7 @@ private:
     /// "该角色在这一步里有几段"
     std::vector<StepRow> stepRows_;
 
-    /// toolCallId → 工具行的 msgId 映射 (加速 tool 结果回填定位)
+    /// toolCallId → 工具行的 msgId 映射 (加速 tool 结果写回定位)
     /// - assistant(tool_calls) 消息登记, tool 结果按 id 找行, 避免每结果
     ///   从历史末尾线性回扫 O(n²); 未命中时回扫补充 (如历史来自更早轮次)
     /// - 记 id 而不是下标: 展示历史窗口会淘汰旧行, 下标会整体前移

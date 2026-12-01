@@ -113,9 +113,9 @@ void PluginManager::ensureTopicBroadcast(std::string_view id) {
 }
 
 void PluginManager::declareBuiltinBroadcasts() {
-    // 插件在加载阶段 (start) 就可能订阅这些频道, 而事件中枢要晚到 `init()` 才建出来,
-    // 中枢的"按需声明"来不及 —— 未声明的频道订阅会被拒, 于是这里先声明好 (幂等)。
-    // 缓存策略与中枢按需声明保持一致 (`cache: latest`), 免得两边对同一频道给出不同属性。
+    // 插件在加载阶段 (start) 就可能订阅这些频道, 而事件中心要晚到 `init()` 才建出来,
+    // 事件中心的"按需声明"来不及 —— 未声明的频道订阅会被拒, 于是这里先声明好 (幂等)。
+    // 缓存策略与事件中心按需声明保持一致 (`cache: latest`), 免得两边对同一频道给出不同属性。
     for (const auto id : {
              broadcasts::AgentRoundStart,
              broadcasts::AgentAsyncDone,
@@ -187,7 +187,7 @@ int PluginManager::publishBroadcastFrom(
         // 客户端只能经 wire 拿到插件数据: 端点按总线 `plugin.` 前缀转发, 因此插件
         // 发布成功后把同一主题发一份到各 agent 总线 (重构前事件表就是这个路径)
         forwardBroadcastToBuses(broadcastId, payloadJson);
-        // 中枢仍保留"记录 + 等待 + 投递"的职责: 没人等也没声明过的名字它自己会滤掉
+        // 事件中心仍保留"记录 + 等待 + 投递"的职责: 没人等也没声明过的名字它自己会滤掉
         for (const auto& mount : mounts()) {
             auto ctx = mount != nullptr ? mount->agentContext() : nullptr;
             if (ctx && ctx->eventHub) {
@@ -285,7 +285,7 @@ bool PluginManager::postToWorkerThread(std::function<void()> fn) {
             return true;
         }
     }
-    // 3. 兜底: 重建自己的池
+    // 3. 后备: 重建自己的池
     //    agent 上下文可能已释放、从未挂载, 或其池已停止; 插件阻塞工作仍应能执行
     //    (否则阻塞工具全部报 offload 失败)
     ensureWorkerPool();

@@ -75,7 +75,7 @@ public:
     }
 };
 
-/// 测试夹具: AgentContext + 一个会话 + 假驱动端 + 事件中枢
+/// 测试夹具: AgentContext + 一个会话 + 假驱动端 + 事件中心
 struct HubFixture {
     std::shared_ptr<agentxx::agent::AgentContext> ctx;
     std::shared_ptr<agentxx::agent::Session>      session;
@@ -118,7 +118,7 @@ bool contains(std::string_view hay, std::string_view needle) {
     return hay.find(needle) != std::string_view::npos;
 }
 
-/// 内置值事件全名前缀: 中枢事件名就是总线主题, 内置源统一在 `agentxx.agent.event.` 段
+/// 内置值事件全名前缀: 事件中心事件名就是总线主题, 内置源统一在 `agentxx.agent.event.` 段
 inline constexpr std::string_view kEvtPrefix = agentxx::events::naming::kAgentEventPrefix;
 
 /// 拼一个内置值事件全名 (`agentxx.agent.event.<rest>`)
@@ -914,7 +914,7 @@ asio::awaitable<void> test_hub_queries() {
 }
 
 /// 16. 命名规则: 三族命名空间 / 写侧与读侧校验 / 保留子段
-/// - 总线主题、中枢事件名、功能埋点 id 共用这一套 (`agentxx/event/naming.h`)
+/// - 总线主题、事件中心事件名、功能埋点 id 共用这一套 (`agentxx/event/naming.h`)
 asio::awaitable<void> test_hub_naming() {
     namespace naming = agentxx::events::naming;
 
@@ -993,9 +993,9 @@ asio::awaitable<void> test_hub_naming() {
     co_return;
 }
 
-/// 17. 广播桥接: 插件往 `plugin.<插件名>.<事件>` 发值, 中枢记成同名的值事件
+/// 17. 广播桥接: 插件往 `plugin.<插件名>.<事件>` 发值, 事件中心记成同名的值事件
 /// - 插件发布经广播表 (`publishBroadcastFrom` → `publishPluginValue`), 总线上只剩
-///   中枢自己发的强类型主题
+///   事件中心自己发的强类型主题
 /// - 内置源直接调 publishValue (`agentxx.*` 不走广播桥)
 asio::awaitable<void> test_hub_bus_bridge() {
     auto  fx  = co_await makeFixture();

@@ -791,7 +791,7 @@ static void testRoleLabelLocalization() {
 }
 
 // ---------------------------------------------------------------------------
-// 事件中枢投递的输入: 专属展示角色 Role::Event (折叠头 `+ [事件] <事件名>`)
+// 事件中心投递的输入: 专属展示角色 Role::Event (折叠头 `+ [事件] <事件名>`)
 //
 // 来源是**结构化字段** (`ViewMessage::source`, 取值 `event:<事件名>`), 不是从正文
 // 里扒出来的: 正文已经是渲染好的 `[Event]` / `[Info]` / `[Content]` 文本, 再解析一遍会把
@@ -805,7 +805,7 @@ void testEventSourceBadge() {
 
     ScrollFixture f;
     f.sharedState.mutate([](TUIRenderState& st) {
-        // 正文是中枢渲染好的三段文本 (内容段是值本身 + 后台任务的产物正文)
+        // 正文是事件中心渲染好的三段文本 (内容段是值本身 + 后台任务的产物正文)
         auto eventMsg = std::make_shared<TUIMessage>(TUIMessage::makeText(
             TUIMessage::Role::Event,
             "[Event] chat.message\n[Info]\nmode: first\nwait: w-3\nstatus: value\n"
@@ -1878,7 +1878,7 @@ TestResult testTuiScroll() {
 
     testRoleLabelLocalization();
 
-    // 事件中枢投递的输入: 折叠头 `+ [事件] <事件名>`
+    // 事件中心投递的输入: 折叠头 `+ [事件] <事件名>`
     testEventSourceBadge();
 
     // 内容被转存 share store 时预览跳过提示行

@@ -795,8 +795,8 @@ static YamlAppConfig parseYamlConfigNode(
     // CodeGraph 参数已迁移到插件配置 (yaml `plugin.list` 段 agentxx_codegraph
     // 条目的 args): 主程序不解析其字段语义, 整体原样传递给插件
 
-    // 事件中枢 (yaml `event` 块)
-    // - 中枢常驻, 没有 enable 开关
+    // 事件中心 (yaml `event` 块)
+    // - 事件中心常驻, 没有 enable 开关
     // - value_max_bytes:     内容 (即 [Content] 段) 的字节上限 (超出整段转 share store;
     //                        默认 32768, 与工具输出压缩阈值取小生效)
     // - wait_timeout_ms:     watch 的默认超时 (毫秒, 0 = 不限; 默认 0)

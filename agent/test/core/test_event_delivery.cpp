@@ -326,7 +326,7 @@ asio::awaitable<void> test_delivery_idle_starts_turn() {
         auto session = fx->agent->agentContext->sessions->get(fx->sessionId);
         XX_TEST_EXPECT_TRUE(session->pendingInputCount() == 0);
     }
-    // 关键指标: 投递计数随中枢投递增长
+    // 关键指标: 投递计数随事件中心投递增长
     if (fx->agent->agentContext->metrics) {
         XX_TEST_EXPECT_TRUE(fx->agent->agentContext->metrics->eventDelivered() >= 1);
     }
@@ -410,13 +410,13 @@ asio::awaitable<void> test_delivery_no_driver() {
     co_return;
 }
 
-/// 5. 轮末兜底: 落在最后一次 modelcall 之后的 next-step 输入提升为下一轮
+/// 5. 轮末补入下一轮: 落在最后一次 modelcall 之后的 next-step 输入提升为下一轮
 asio::awaitable<void> test_delivery_rollover() {
     auto fx      = co_await makeDeliveryFixture("ev-rollover");
     auto session = fx->agent->agentContext->sessions->get(fx->sessionId);
 
     // 待注入输入只在 modelcall 开头被取用: 要造出"轮末残留", 必须在本次请求
-    // 已经发出之后再塞进去, 否则它会在本轮开头就被取走, 测不到兜底逻辑。
+    // 已经发出之后再塞进去, 否则它会在本轮开头就被取走, 测不到后备逻辑。
     // 让模型响应慢一点 (400 ms), 等请求到达模型侧后再入队 —— 此时本轮不会再
     // 有 modelcall, 输入只能靠轮末提升才能被执行。
     g_da_sim_delay_ms      = 400;
@@ -557,8 +557,8 @@ asio::awaitable<void> test_delivery_async_result_resumes_paused_queue() {
     co_return;
 }
 
-/// 9. 轮末兜底 + 暂停态: 后台任务结果的残留 next-step 输入照样被执行
-/// - 轮末兜底发生在"按结果置暂停"附近 (提交那一刻队列可能还没暂停, 也可能已经
+/// 9. 轮末补入下一轮 + 暂停态: 后台任务结果的残留 next-step 输入照样被执行
+/// - 轮末补入下一轮发生在"按结果置暂停"附近 (提交那一刻队列可能还没暂停, 也可能已经
 ///   暂停), 所以"结果必须进上下文"的意向要记在条目上, 由轮末收尾统一判断
 /// - 这里用"取消本轮"制造暂停态: WireCancel 会当场把队列置为暂停, 随后本轮以
 ///   失败收尾 —— 残留输入若只按"不解除暂停"处理, 就要等用户下次发消息才被执行
@@ -579,7 +579,7 @@ asio::awaitable<void> test_delivery_rollover_async_result_resumes() {
         return g_da_sim_request_count.load() > reqBeforeTurn;
     }));
 
-    // 请求已发出后再塞残留输入: 本轮不会再有 modelcall, 只能靠轮末兜底提升
+    // 请求已发出后再塞残留输入: 本轮不会再有 modelcall, 只能靠轮末补入下一轮提升
     const std::string asyncDone{agentxx::events::naming::kAgentAsyncDoneEvent};
     agentxx::agent::SessionPendingInput leftover;
     leftover.text = "[Event] " + asyncDone

@@ -800,7 +800,7 @@ inline asio::awaitable<std::shared_ptr<Content>> clientRegisterContentAsync(
 /* ==================== Client 侧通用交互: ActionController (header-only) ====================
  *
 /// 插件侧 Lambda 风格的动作绑定设施 (实例内存 map<动作 id, handler>):
-/// - 描述里只传动作名 (函数指针不可序列化, 见三铁律), 映射留在插件侧内存
+/// - 描述里只传动作名 (函数指针不可序列化, 见三条硬性规则), 映射留在插件侧内存
 /// - 只在 IO 线程 on/dispatch (与事件 handler 同约定), 无需锁
 /// - dispatch 为 C 回调 (填入 bind_action_handler), 空指针守卫 + 参数解析失败给 {}
 ///   + handler 异常吞掉记日志, 不外泄 C 边界

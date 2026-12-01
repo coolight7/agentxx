@@ -3127,7 +3127,7 @@ asio::awaitable<void> test_sync_fallback_without_async_file_io(
     std::weak_ptr<agentxx::agent::AgentContext> agentContext
 ) {
     namespace fs = std::filesystem;
-    auto dirPath = testDir + "/同步兜底测试目录";
+    auto dirPath = testDir + "/同步后备测试目录";
     fs::create_directories(utilxx_base::utf8ToPath(dirPath));
     auto filePath = dirPath + "/sync_fallback.txt";
 
@@ -3137,7 +3137,7 @@ asio::awaitable<void> test_sync_fallback_without_async_file_io(
 
     auto writeArgs = utilxx_base::Json{
         {"path",      filePath                                     },
-        {"content",   "同步兜底第一行\n目标旧字符串\n"},
+        {"content",   "同步后备第一行\n目标旧字符串\n"},
         {"overwrite", true                                         }
     };
     auto readArgs = utilxx_base::Json{
@@ -3199,7 +3199,7 @@ asio::awaitable<void> test_sync_fallback_without_async_file_io(
 
     // 同步回退路径本身必须可用且行为正确
     bool syncOk = syncRun.writeRes.find("success") != std::string::npos
-                  && syncRun.readRes.find("同步兜底第一行") != std::string::npos
+                  && syncRun.readRes.find("同步后备第一行") != std::string::npos
                   && syncRun.readPartRes.find("目标旧字符串") != std::string::npos
                   && syncRun.editRes == "success"
                   && syncRun.finalContent.find("已替换新字符串") != std::string::npos

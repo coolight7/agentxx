@@ -132,7 +132,7 @@ inline uint64_t maxBytesForMediaType(MediaType t) noexcept {
 /// - 服务端据它过滤附件: 没声明的类型上游通常整轮拒绝 (HTTP 400 一类),
 ///   而 base64 附件会永久留在会话上下文里、每轮重发
 ///
-/// - 相关: 使用方见 [base_agent.cpp] 的轮次组装与 [modelcall.cpp] 的请求前兜底
+/// - 相关: 使用方见 [base_agent.cpp] 的轮次组装与 [modelcall.cpp] 的请求前后备
 inline bool
     mediaInputEnabled(MediaType type, bool imageInput, bool audioInput, bool videoInput) noexcept {
     switch (type) {

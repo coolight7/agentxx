@@ -779,7 +779,7 @@ asio::awaitable<neograph::ChatCompletion> AnthropicProvider::doStream(
 
     completion.message.content           = fullContent;
     completion.message.reasoning_content = fullThinking;
-    // 回填缺失的 tool_call id: 时间戳+随机数生成, 天然唯一, 无需与已有 id 比较
+    // 补齐缺失的 tool_call id: 时间戳+随机数生成, 天然唯一, 无需与已有 id 比较
     size_t index = 0;
     for (auto& [idx, tc] : tcMap) {
         if (tc.id.empty()) {

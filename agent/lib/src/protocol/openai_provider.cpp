@@ -635,7 +635,7 @@ utilxx_base::Json reasoningTextContent(const std::string& text) {
 } // namespace
 
 void OpenAIProvider::fillMissingToolCallIds(neograph::ChatCompletion& completion) {
-    // 缺失 id 用时间戳+随机数回填, 天然唯一, 无需与已有 id 比较
+    // 缺失 id 用时间戳+随机数写回, 天然唯一, 无需与已有 id 比较
     size_t index = 0;
     for (auto& tc : completion.message.tool_calls) {
         if (tc.id.empty()) {
@@ -1131,7 +1131,7 @@ asio::awaitable<neograph::ChatCompletion>
         parseUsage(respJson["usage"], completion);
     }
 
-    // 非流式 tool_calls 缺失 id 时同样回填 call_N (与流式路径一致)
+    // 非流式 tool_calls 缺失 id 时同样补齐 call_N (与流式路径一致)
     fillMissingToolCallIds(completion);
 
     // 空响应视为生成失败, 抛异常交由 modelcall 重试流程处理 (与流式路径行为一致)
@@ -1530,7 +1530,7 @@ asio::awaitable<neograph::ChatCompletion> OpenAIProvider::doStream(
     }
     completion.message.content           = fullContent;
     completion.message.reasoning_content = fullThinking;
-    // 回填缺失的 tool_call id: 时间戳+随机数生成, 天然唯一, 无需与已有 id 比较
+    // 补齐缺失的 tool_call id: 时间戳+随机数生成, 天然唯一, 无需与已有 id 比较
     size_t index = 0;
     for (auto& [idx, tc] : tcMap) {
         if (tc.id.empty()) {
@@ -1720,7 +1720,7 @@ asio::awaitable<neograph::ChatCompletion> OpenAIProvider::doStreamResponses(
     }
     completion.message.content           = fullContent;
     completion.message.reasoning_content = fullThinking;
-    // 回填缺失的 tool_call id: 时间戳+随机数生成, 天然唯一, 无需与已有 id 比较
+    // 补齐缺失的 tool_call id: 时间戳+随机数生成, 天然唯一, 无需与已有 id 比较
     size_t index = 0;
     for (auto& [idx, tc] : tcMap) {
         if (tc.id.empty()) {

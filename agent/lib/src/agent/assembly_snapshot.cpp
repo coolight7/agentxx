@@ -527,7 +527,7 @@ utilxx_base::Json buildRuntimeSnapshot(const AgentContext& ctx) {
         root["metrics"] = ctx.metrics->toJson();
     }
 
-    // ---- 事件中枢: 事件/等待/投递的现状 (不含值正文) ----
+    // ---- 事件中心: 事件/等待/投递的现状 (不含值正文) ----
     if (ctx.eventHub) {
         root["event_hub"] = ctx.eventHub->statsJson();
     }

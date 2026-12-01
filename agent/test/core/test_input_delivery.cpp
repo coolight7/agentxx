@@ -605,7 +605,7 @@ asio::awaitable<void> test_inject_only_in_request() {
 asio::awaitable<void> test_event_inject_has_no_source_prefix() {
     auto fx = co_await makeFixture("event-inject-prefix-session", {}, "event inject response");
 
-    // 直接登记一条事件来源的 inject 待注入输入 (只测来源前缀, 不经过事件中枢)
+    // 直接登记一条事件来源的 inject 待注入输入 (只测来源前缀, 不经过事件中心)
     auto session = fx->agent->agentContext->sessions->get(fx->sessionId);
     XX_TEST_EXPECT_TRUE(session != nullptr);
     if (!session) {

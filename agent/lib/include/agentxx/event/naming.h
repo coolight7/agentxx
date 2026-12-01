@@ -9,11 +9,11 @@ namespace agentxx {
 namespace events {
 namespace naming {
 
-/// 命名契约: 总线主题 / 事件中枢事件名 / 功能埋点 id 共用一套前缀规则
+/// 命名契约: 总线主题 / 事件中心事件名 / 功能埋点 id 共用一套前缀规则
 ///
 /// 三族命名空间, **写** (注册/发布) 只能落在自己那一族的根下, **读** (订阅/等待)
 /// 可以跨族:
-/// - 内置 agent 端: `agentxx.agent.<域>...`  (轮次/模型/工具/服务/中枢...)
+/// - 内置 agent 端: `agentxx.agent.<域>...`  (轮次/模型/工具/服务/事件中心...)
 /// - 内置 client 端: `agentxx.client.<域>...` (客户端主程序上报/下发)
 /// - 插件:          `plugin.<名字>.<自由部分>`
 ///
@@ -24,7 +24,7 @@ namespace naming {
 ///
 /// 框架**只校验不补前缀**: 名字不在所属族里就报错, 由插件自己写全名。
 ///
-/// 事件中枢的事件名与总线主题是**同一个字符串**: 中枢直接按主题收值
+/// 事件中心的事件名与总线主题是**同一个字符串**: 事件中心直接按主题收值
 /// (`plugin.` 前缀), 内置值事件统一放在 `agentxx.agent.event.` 段,
 /// 与 `agentxx.agent.turn.start` 这类强类型主题分开, 避免同一个主题被
 /// 两种载荷类型共用。
@@ -32,7 +32,7 @@ namespace naming {
 /// 内置命名根 (agent 端与 client 端共用)
 inline constexpr std::string_view kBuiltinRoot = "agentxx.";
 
-/// 内置 agent 端前缀 (轮次/模型/工具/服务/中枢等全部内置主题)
+/// 内置 agent 端前缀 (轮次/模型/工具/服务/事件中心等全部内置主题)
 inline constexpr std::string_view kAgentRoot = "agentxx.agent.";
 
 /// 内置 client 端前缀 (客户端主程序的主题)
@@ -41,7 +41,7 @@ inline constexpr std::string_view kClientRoot = "agentxx.client.";
 /// 插件命名根
 inline constexpr std::string_view kPluginRoot = "plugin.";
 
-/// 事件中枢的值事件段 (内置源与模型自建事件)
+/// 事件中心的值事件段 (内置源与模型自建事件)
 inline constexpr std::string_view kAgentEventPrefix = "agentxx.agent.event.";
 
 /// 内置异步任务的结果事件段 (框架保留: 后台任务完成值都发在这一段)
@@ -194,7 +194,7 @@ inline bool validateClientPluginWriteTopic(std::string_view topic, std::string* 
     return false;
 }
 
-/// 中枢值事件名: 内置段 (`agentxx.agent.event.*`) / 异步任务段
+/// 事件中心值事件名: 内置段 (`agentxx.agent.event.*`) / 异步任务段
 /// (`agentxx.agent.async.*`) 或插件族 (`plugin.<名>.*`)
 /// - 内置 agent 主题里只有这两段是值事件, 其余是强类型主题
 inline bool isEventName(std::string_view name) {
@@ -222,7 +222,7 @@ inline bool isReservedEventSegment(std::string_view name) {
     return false;
 }
 
-/// 事件中枢的事件名校验 (定义/发布/等待三处共用)
+/// 事件中心的事件名校验 (定义/发布/等待三处共用)
 /// - 名字必须是 `agentxx.agent.event.*` / `agentxx.agent.async.*` 或 `plugin.<插件名>.*`
 inline bool validateEventName(std::string_view name, std::string* err = nullptr) {
     if (!validateNameSyntax(name, err)) {

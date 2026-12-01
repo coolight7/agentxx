@@ -392,7 +392,7 @@ void QqPlatform::downloadAttachment(const std::string& accountId, MediaRef& ref)
     const fs::path    target     = dir / (std::to_string(unixNowMs()) + "-" + fileName);
     const std::string targetUtf8 = utilxx_base::pathToUtf8Generic(target);
 
-    // 下载必须**同步**完成后再回填 `localPath`:
+    // 下载必须**同步**完成后再写回 `localPath`:
     // - 调用方 (prepareAttachments) 紧接着就会把这条消息投给模型, 附件路径必须是
     //   已经落盘的文件; 之前提前填路径, 主程序读文件时报
     //   `cannot get file size ... The system cannot find the file specified`,
@@ -597,7 +597,7 @@ std::string QqPlatform::statusJson() const {
         );
     }
     out["selfOpenidByGroup"] = std::move(selfByGroup);
-    // @ 判定的依据分布: 只有 `event` / `openid` 才是硬证据, `nickname` 是兜底
+    // @ 判定的依据分布: 只有 `event` / `openid` 才是硬证据, `nickname` 是后备
     out["mention"] = utilxx_base::Json{
         {"byEventType", static_cast<int64_t>(mentionByEventType_)},
         {"byOpenid", static_cast<int64_t>(mentionByOpenid_)},

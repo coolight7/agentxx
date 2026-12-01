@@ -151,7 +151,7 @@ public:
     /// - 实现: 两阶段扫描 —— 阶段 1 仅 stat 各目录 session.db/-wal 的修改时间
     ///   (不打开数据库) 获得近似活动顺序与总数; 阶段 2 按该顺序逐个打开 DB 读
     ///   精确 meta 收集。mtime 与 lastActiveMs 强相关 (提交时刻恒 ≥ 消息开始
-    ///   时间戳) 但不完全一致 (tool 结果回填等只更新文件不改 meta), 故 mtime 仅
+    ///   时间戳) 但不完全一致 (tool 结果写回等只更新文件不改 meta), 故 mtime 仅
     ///   作读取顺序启发、绝不据此跳过目录; 已收满一页且剩余目录的有效 mtime
     ///   严格早于页边界时可安全早停 (更早 mtime 的会话必然排在边界之后)
     struct SessionListPage {
@@ -175,7 +175,7 @@ public:
     );
 
     /// 更新一条已持久化的展示历史消息 (按 msg.id 定位行)
-    /// - 用于追加后内容再变化的消息 (如 tool 结果回填: toolFinished/toolResult/collapsed),
+    /// - 用于追加后内容再变化的消息 (如 tool 结果写回: toolFinished/toolResult/collapsed),
     ///   保证重启恢复的历史与内存状态一致
     /// - msg.id 必须非空 (appendViewMessage 分配); 找不到匹配行仅记录日志, 不影响内存状态
     void updateViewMessage(std::string_view sessionId, const ViewMessage& msg);
@@ -412,7 +412,7 @@ private:
         int                      fromVersion
     );
 
-    /// 迁移 view_message 的 msg_id 列与索引 (幂等; 老库 ALTER + 回填)
+    /// 迁移 view_message 的 msg_id 列与索引 (幂等; 老库 ALTER + 写回)
     static void ensureViewMessageMsgIdColumn(agentxx::util::SqliteDb& sessionDb);
 
     /// 迁移 usage 的 cache_write_prompt_tokens 列 (幂等; 老库 ALTER 补列)

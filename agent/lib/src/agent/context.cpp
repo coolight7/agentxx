@@ -522,7 +522,7 @@ bool Session::collectViewRange(uint64_t start, uint64_t end, std::vector<ViewMes
         // 整段命中内存 (尾窗/追加快照的常规路径)
         m->noteViewPageRead(false);
     }
-    // 内存覆盖的部分 (窗口比库新: tool 结果回填只在内存里)
+    // 内存覆盖的部分 (窗口比库新: tool 结果写回只在内存里)
     const uint64_t from = std::max(start, memBase);
     if (from < end && from < memEnd) {
         const uint64_t to = std::min(end, memEnd);

@@ -314,7 +314,7 @@ TestResult testSessionSchema() {
     XX_TEST_EXPECT_TRUE(tableHasColumn(dbLegacy, "view_message", "msg_id"));
     XX_TEST_EXPECT_TRUE(tableExists(dbLegacy, "usage"));
     XX_TEST_EXPECT_EQ(countRows(dbLegacy, "view_message"), int64_t{2});
-    // 老行的 msg_id 由 json 回填
+    // 老行的 msg_id 由 json 写回
     XX_TEST_EXPECT_TRUE(!jsonOfMsgId(dbLegacy, "legacy-1").empty());
     XX_TEST_EXPECT_TRUE(fs::exists(utilxx_base::utf8ToPath(dbLegacy + ".bak.v0")));
 
@@ -392,7 +392,7 @@ TestResult testSessionSchema() {
     XX_TEST_EXPECT_EQ(countRows(dbBroken, "view_message"), int64_t{1});
     XX_TEST_EXPECT_FALSE(tableExists(dbBroken, "usage"));
     XX_TEST_EXPECT_FALSE(tableHasColumn(dbBroken, "view_message", "msg_id"));
-    // 迁移失败前的老行仍在, 只是还没有回填 msg_id
+    // 迁移失败前的老行仍在, 只是还没有补齐 msg_id
     XX_TEST_EXPECT_TRUE(jsonOfMsgId(dbBroken, "legacy-1").empty());
 
     {

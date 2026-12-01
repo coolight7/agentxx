@@ -52,7 +52,7 @@ PluginMount::~PluginMount() {
         XX_LOGW("插件挂载 '{}' 析构时仍有 {} 个实例未拆挂载", agentId_, entries_.size());
     }
     // 派发器属于本挂载: 挂载销毁时从中间件链上摘掉
-    // (正常路径已由拆挂载摘过一次, 这里只是兜底)
+    // (正常路径已由拆挂载摘过一次, 这里只是后备)
     detachHookDispatch();
 }
 

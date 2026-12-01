@@ -100,7 +100,7 @@ std::string findPluginDir(const char* pluginName) {
     return std::string{"plugins/"} + pluginName;
 }
 
-/// 测试夹具: 一个 agent 的上下文 (含事件中枢) + 插件管理器
+/// 测试夹具: 一个 agent 的上下文 (含事件中心) + 插件管理器
 struct BroadcastFixture {
     /// 生产同款线程模型: 声明在最前面 —— 成员逆序析构, 管理器先拆、线程池后停
     std::shared_ptr<agentxx::test::PluginThreadFixture> threads;

@@ -470,7 +470,7 @@ int FfiAgentRuntime::start(std::string& err) {
         rtCfg.language = language_;
     }
     rtCfg.onTransportStarted = [self = shared_from_this()]() {
-        // 握手后立即拉一次模型信息 (EVT_MODEL_INFO 回填嵌入方程序的模型选择 UI)
+        // 握手后立即拉一次模型信息 (EVT_MODEL_INFO 写回嵌入方程序的模型选择 UI)
         self->clientIO_->sendToPeer(agent::WireGetModel{self->currentSessionId()});
     };
     rtCfg.onInitError = [self = shared_from_this()](std::string_view errmsg) {

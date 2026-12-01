@@ -1710,7 +1710,7 @@ asio::awaitable<TestResult> run_summarization_tests() {
         XX_TEST_EXPECT_EQ(reqMsgs[0].value("role", std::string{}), std::string{"system"});
         XX_TEST_EXPECT_EQ(reqMsgs.back().value("role", std::string{}), std::string{"user"});
 
-        // ② resume: 按 key 规则回填结果 ("1" = 无 resultId 时按序号回退),
+        // ② resume: 按 key 规则写回结果 ("1" = 无 resultId 时按序号回退),
         //    再次调用返回摘要文本, 不再抛中断
         ctx->middlewareHandleContext->setGraphDataItemValue<utilxx_base::Json>(
             sid,

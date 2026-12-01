@@ -24,7 +24,7 @@
 
 namespace agentxx::events {
 class EventBus;
-/// 事件中枢 (值 / 状态 / 等待; 见
+/// 事件中心 (值 / 状态 / 等待; 见
 /// [hub.h](/agent/lib/include/agentxx/event/hub.h))
 class EventHub;
 } // namespace agentxx::events
@@ -102,7 +102,7 @@ struct SessionStoreHooks {
     std::function<void(const ViewMessage&, uint64_t msgIdCounter, uint64_t seq)>
         onAppendViewMessage;
 
-    /// 更新一条已持久化历史消息后调用 (msg 已含分配 id; 如 tool 结果回填)
+    /// 更新一条已持久化历史消息后调用 (msg 已含分配 id; 如 tool 结果写回)
     std::function<void(const ViewMessage&)> onUpdateViewMessage;
 
     /// 读取展示历史页 `[start, start + count)` (绝对下标区间)
@@ -701,7 +701,7 @@ private:
     WorktreeBinding worktreeBinding_;
 
     /// 窗口内消息 id → 绝对下标索引 (仅 ioContext 线程读写)
-    /// - 供 updateViewMessage 的 O(1) 定位: tool 结果回填按 msgId 更新消息,
+    /// - 供 updateViewMessage 的 O(1) 定位: tool 结果写回按 msgId 更新消息,
     ///   长会话 (数千条) + 大量工具调用时, 每条结果都线性重扫一遍历史开销明显
     /// - 只含窗口内的 id (淘汰时同步移除, 内存随之下降); 索引未命中或与窗口
     ///   不一致时回退线性扫描并修复索引 (防御其他直接改动)
@@ -946,7 +946,7 @@ public:
     /// - 完整定义在使用点 ([base_agent.h](/agent/lib/include/agentxx/agent/base_agent.h)) 引入
     std::shared_ptr<agentxx::events::EventBus> bus = nullptr;
 
-    /// 事件中枢 (值 / 状态 / 等待句柄 / 投递)
+    /// 事件中心 (值 / 状态 / 等待句柄 / 投递)
     /// - 由 BaseAgent::init 的 `event_hub` 步骤创建 (晚于 event_bus 与
     ///   middleware_context: 投递超长值时要经中间件上下文取会话 share store)
     /// - 订阅 agent 总线的 `plugin.` 前缀; 关闭时随 agent 一并清空

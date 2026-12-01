@@ -304,7 +304,7 @@ void appendAttachmentCount(Elements& header, const TUIMessage& msg, const TUIThe
 
 /// 事件折叠头的单行预览
 ///
-/// 事件正文是中枢渲染好的三段文本 (`[Event] <名字>` / `[Info]` 元信息 /
+/// 事件正文是事件中心渲染好的三段文本 (`[Event] <名字>` / `[Info]` 元信息 /
 /// `[Content]` 内容): 头部已经显示了事件名, 元信息也不是内容, 所以预览取
 /// `[Content]` 段里第一行实际内容 (跳过空行与 share store 转存提示行)。
 /// - 本次投递没有值时正文以 `[Content: empty]` 结尾: 本来就没内容, 不画预览
@@ -1218,7 +1218,7 @@ size_t MessageListComponent::quickHeight(size_t index, int width) {
             } break;
             case TUIMessage::Role::Event: {
                 // 折叠: 仅 header 行; 展开: header + 正文
-                // (事件正文是中枢渲染的纯文本, 与 User 同一套估算)
+                // (事件正文是事件中心渲染的纯文本, 与 User 同一套估算)
                 const bool hasBody = !agentxx::util::isVisuallyBlank(msg.text);
                 contentLines = (msg.collapsed || !hasBody) ? 1 : 1 + estimateLines(msg.text, width);
             } break;
@@ -1960,7 +1960,7 @@ Element MessageListComponent::buildMessageBlock(
             return vbox(std::move(userElements));
         }
         case TUIMessage::Role::Event: {
-            // 事件中枢投递的输入 (正文是中枢渲染好的 `[Event]` / `[Info]` / `[Content]`
+            // 事件中心投递的输入 (正文是事件中心渲染好的 `[Event]` / `[Info]` / `[Content]`
             // 三段文本, 通常很长): 头部与工具消息同一套折叠头 (标记 + 角色前缀 + 事件名),
             // 默认折叠; 折叠态其后接 " · " 与内容预览, 展开态下一行显示全文。
             // 事件名取结构化来源字段, 不解析正文 (预览取正文的 `[Content]` 段,

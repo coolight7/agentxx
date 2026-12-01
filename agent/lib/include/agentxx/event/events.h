@@ -115,10 +115,10 @@ struct Topic {
         "agentxx.agent.service.summarization.compact.done"
     };
 
-    /// ===== 单向事件: 事件中枢生命周期 =====
+    /// ===== 单向事件: 事件中心生命周期 =====
     /// 值到达 / 流结束: EventHubValue / EventHubEnded
-    /// - 在 `agentxx.agent.hub.` 段, 不在中枢收值的 `agentxx.agent.event.` 段里,
-    ///   因此不会被中枢自己的前缀订阅再吃回去
+    /// - 在 `agentxx.agent.hub.` 段, 不在事件中心收值的 `agentxx.agent.event.` 段里,
+    ///   因此不会被事件中心自己的前缀订阅再吃回去
     inline static constexpr std::string_view HubValue{"agentxx.agent.hub.value"};
     inline static constexpr std::string_view HubEnded{"agentxx.agent.hub.ended"};
 
@@ -239,7 +239,7 @@ struct EventError {
 
 /// ===== 请求-响应: 中断 HIL =====
 /// - 中断请求由 Session 在捕获 NodeInterrupt 后发出
-/// - 处理者 (InterruptHandler / UI 模块) 回填用户输入
+/// - 处理者 (InterruptHandler / UI 模块) 写回用户输入
 
 struct ReqInterrupt {
     std::string agentName;
@@ -252,14 +252,14 @@ struct ReqInterrupt {
     std::string handleName;
     /// 中断参数原始 json (单个 InterruptHandleArg 的序列化)
     std::string interruptArgsJson;
-    /// 中断结果回填的 resultId (对应 InterruptHandleArg.resultId)
+    /// 中断结果写回的 resultId (对应 InterruptHandleArg.resultId)
     std::string resultId;
 };
 
 struct RespInterrupt {
     /// 是否已处理 (false=放弃/取消, true=有结果)
     bool handled = false;
-    /// 回填到 interruptResult channel 的值 (json 字符串)
+    /// 写回到 interruptResult channel 的值 (json 字符串)
     std::string resultJson;
 };
 
@@ -345,7 +345,7 @@ struct SubagentBatchItem {
     /// - `agentxx_subagent` 工具派发的任务写 full(): 与主会话同一套工具;
     ///   内部路径 (上下文压缩等) 不写, 保持轻量
     agentxx::agent::SubagentInherit inherit{};
-    /// 任务结果标识: 回填到父 toolcall 的 tool_call_id 或自定义 id;
+    /// 任务结果标识: 写回到父 toolcall 的 tool_call_id 或自定义 id;
     /// 为空时按任务序号 (1-based) 默认编号
     std::string resultId;
     /// 后台任务标记 (内部传输字段, 模型侧没有这个参数):
@@ -496,9 +496,9 @@ struct EventCompactContextDone {
     bool        ok = false;
 };
 
-/// ===== 事件中枢 (EventHub) 生命周期 =====
-/// - 主题 `agentxx.agent.hub.value` / `agentxx.agent.hub.ended`, 不在中枢收值的
-///   `agentxx.agent.event.` 段里, 因此不会被中枢自己的前缀订阅再吃回去 (不自激)
+/// ===== 事件中心 (EventHub) 生命周期 =====
+/// - 主题 `agentxx.agent.hub.value` / `agentxx.agent.hub.ended`, 不在事件中心收值的
+///   `agentxx.agent.event.` 段里, 因此不会被事件中心自己的前缀订阅再吃回去 (不自激)
 /// - 想观测"谁发布了什么值"的插件/UI 订阅这两个主题即可
 struct EventHubValue {
     /// 事件名 (= 总线主题)

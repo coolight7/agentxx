@@ -96,7 +96,7 @@ BaseAgent::BaseAgent(std::shared_ptr<agentxx::agent::AgentConfig> in_config) {
 
 namespace {
 
-/// 事件中枢: 只在"有人等"时发布内建事件
+/// 事件中心: 只在"有人等"时发布内建事件
 ///
 /// `agentxx.agent.event.turn.*` / `.tool.end.*` 每轮、每次工具调用都会产生;
 /// 没人等它们时建记录只会白占内存, 因此先问 hub 要不要 (已有记录或有挂起的等待才算要)。
@@ -119,7 +119,7 @@ void publishHubValueIfWanted(
     }
 }
 
-/// 轮末兜底: 把残留的 next-step 待注入输入提升为下一轮输入
+/// 轮末补入下一轮: 把残留的 next-step 待注入输入提升为下一轮输入
 ///
 /// next-step 只在 modelcall 开头被取用: 输入若落在"最后一次 modelcall 之后、轮次
 /// 结束之前", 它会一直躺在待注入队列里, 直到下一次有人开一轮 —— 而事件触发的场景
@@ -479,7 +479,7 @@ asio::awaitable<void> BaseAgent::init() {
         .name  = "event_hub",
         .after = "middleware_context",
         .run   = [&]() -> asio::awaitable<void> {
-            // 事件中枢: 建在事件总线之上 (值从 `plugin.` 前缀订阅进来), 晚于
+            // 事件中心: 建在事件总线之上 (值从 `plugin.` 前缀订阅进来), 晚于
             // middleware_context 创建 —— 投递超长值时要经中间件上下文取会话 share store
             // - 常驻: 没有开关, `agentxx_async_emit` / 后台任务查询依赖它
             initEventHub(co_await asio::this_coro::executor);
@@ -1110,7 +1110,7 @@ void BaseAgent::initEventHub(asio::any_io_executor executor) {
         }
     }
     auto hub = std::make_shared<agentxx::events::EventHub>(executor, agentContext, hubConfig);
-    // 无驱动端 (嵌入方自己调 runTurnAsync) 时按配置决定是否由中枢自己开一轮。
+    // 无驱动端 (嵌入方自己调 runTurnAsync) 时按配置决定是否由事件中心自己开一轮。
     // 这里只登记回调, 是否真的调用由 hub 的 allowHeadlessTurn 与"有无 sink"决定。
     std::weak_ptr<BaseAgent> weakSelf = weak_from_this();
     hub->setTurnRunner([weakSelf](std::string sessionId, std::string text, std::string source) {
@@ -1137,7 +1137,7 @@ void BaseAgent::initEventHub(asio::any_io_executor executor) {
         );
     });
     hub->attachBus(agentContext->bus);
-    // 值事件的通知面: 同名广播频道 (插件订阅它, 中枢只管记录与投递)
+    // 值事件的通知面: 同名广播频道 (插件订阅它, 事件中心只管记录与投递)
     if (agentContext->pluginManager) {
         hub->attachBroadcasts(agentContext->pluginManager->broadcasts());
     }
@@ -1421,7 +1421,7 @@ asio::awaitable<void> BaseAgent::initMiddleware() {
 asio::awaitable<std::vector<std::unique_ptr<agentxx::tools::XXToolBase>>> BaseAgent::initTools() {
     std::vector<std::unique_ptr<agentxx::tools::XXToolBase>> tools{};
     tools.push_back(std::make_unique<agentxx::tools::SessionShareStoreTool>(agentContext));
-    // 事件发布工具: 发布值 / 结束事件流 (中枢常驻, 工具也常驻注册)
+    // 事件发布工具: 发布值 / 结束事件流 (事件中心常驻, 工具也常驻注册)
     tools.push_back(std::make_unique<agentxx::tools::AsyncEmitTool>(agentContext));
     // 后台任务工具族: 运行 / 查询 / 阻塞等待 / 管理
     // - 只看 `async_work.enable`: 容器 (AgentHost) 可能是 init 之后才挂上来的
@@ -1850,7 +1850,7 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
         startTimeMs
     );
     userViewMsg.attachments = attachments;
-    // 来源标记 (事件中枢投递的事件输入): 角色随之变成 Role::Event (折叠展示),
+    // 来源标记 (事件中心投递的事件输入): 角色随之变成 Role::Event (折叠展示),
     // 在 LLM 上下文里它仍是 user 消息 (下方 appendMessages 不变)
     userViewMsg.source   = std::string{inputSource};
     const auto userMsgId = session->appendViewMessage(userViewMsg);
@@ -2058,9 +2058,9 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
         durationMs
     );
 
-    // 内建事件源: turn.end + 轮末兜底
+    // 内建事件源: turn.end + 轮末补入下一轮
     // - turn.end: 等"某一轮结束"的场景 (串起多轮 / 主↔子协作)
-    // - 轮末兜底: 落在最后一次 modelcall 之后的 next-step 输入提升为下一轮输入,
+    // - 轮末补入下一轮: 落在最后一次 modelcall 之后的 next-step 输入提升为下一轮输入,
     //   否则它会一直躺在待注入队列里等人开轮 (见 rolloverLeftoverNextStepInputs)
     {
         std::string closeReason
@@ -2165,8 +2165,8 @@ asio::awaitable<bool> BaseAgent::shutdownAsync(std::chrono::milliseconds timeout
 
     // ---- ① 停止受理新输入 (不等待当前轮次) ----
     agentContext->markShuttingDown();
-    // 事件中枢: 先取消本 agent 上的异步子代理作业 (它们收尾时还要发结果事件),
-    // 再关闭中枢 (关闭后投递一律丢弃并计数)
+    // 事件中心: 先取消本 agent 上的异步子代理作业 (它们收尾时还要发结果事件),
+    // 再关闭事件中心 (关闭后投递一律丢弃并计数)
     // - 事件记录不持久化, 生产者都绑在进程上
     if (auto host = agentContext->host.lock(); host) {
         const auto Canceled = host->cancelAsyncWorks(agentContext);

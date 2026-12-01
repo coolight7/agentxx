@@ -36,7 +36,7 @@ int32_t operatorStatusOf(utilxx::NetDoneStatus status) {
 ///
 /// 插件面 (`<应用名>.net`) 的入口码就取 `pluginxx/api/result.h` 的通用段; `utilxx::net::*` 的取值
 /// 与通用段一一对应 (`Ok` 0 / `ErrArg` -1 / … / `ErrNoMemory` -8), 只把实现内部错误
-/// (-99) 换成结果码表的 `PLUGINXX_RESULT_ERR_INTERNAL`, 其余原样透传。
+/// (-99) 换成结果码表的 `PLUGINXX_RESULT_ERR_INTERNAL`, 其余原样传递。
 int32_t pluginNetCode(int32_t netCode) {
     if (netCode == utilxx::net::ErrInternal) {
         return PLUGINXX_RESULT_ERR_INTERNAL;

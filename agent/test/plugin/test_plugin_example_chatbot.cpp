@@ -1518,7 +1518,7 @@ asio::awaitable<void> runBody(
         );
     }
 
-    // ===================== 12. 兜底发送: 模型只输出正文不调工具 =====================
+    // ===================== 12. 后备发送: 模型只输出正文不调工具 =====================
     {
         XX_TEST_EXPECT_TRUE(co_await drain());
         daSimSetToolCalls(Json::array(), 0);
@@ -1529,11 +1529,11 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(co_await waitUntil(ex, 60s, [&]() {
             return g_da_sim_request_count.load() > requestsBefore;
         }));
-        // `fallbackReply` 默认 mention: 被 @ 时把最后一段正文兜底发出 (不必调工具)
+        // `fallbackReply` 默认 mention: 被 @ 时把最后一段正文后备发出 (不必调工具)
         XX_TEST_EXPECT_TRUE(co_await waitOutbox(ex, 30s, rootCtx, [](const Json& outbox) {
             return concatSentText(outbox).find("这句是正文") != std::string::npos;
         }));
-        // 兜底发送被计数 (outbound.fallback 或者 chat_info 的 sent 增长)
+        // 后备发送被计数 (outbound.fallback 或者 chat_info 的 sent 增长)
         const auto info = Json::parse(
             co_await callTool(rootCtx, "chatbot_chat_info", R"({"chat":"fake_main|group|G1"})")
         );
@@ -1542,9 +1542,9 @@ asio::awaitable<void> runBody(
         );
     }
 
-    // ===================== 12b. 兜底发送: always 会话没被 @ 也要发 =====================
+    // ===================== 12b. 后备发送: always 会话没被 @ 也要发 =====================
     //
-    // 只按“本轮是否被 @”决定要不要兜底, 会把 always 会话里没 @ 的那一轮整段丢掉:
+    // 只按“本轮是否被 @”决定要不要后备, 会把 always 会话里没 @ 的那一轮整段丢掉:
     // 模型把回答写在正文里、没调工具时, 群里一个字都发不出去 (表现为“@ 了才回”)。
     {
         XX_TEST_EXPECT_TRUE(co_await drain());
@@ -1574,8 +1574,8 @@ asio::awaitable<void> runBody(
 
     // ===================== 12c. 静默标记: 正文只是「（保持安静）」时什么都不发 =====================
     //
-    // 被要求「这轮别说话」时, 模型常常不调工具、只在正文写一句括号备注。兜底发送会把
-    // 这句当回复发到群里 (群里看到「（保持安静）」)。插件认静默标记, 命中就跳过兜底。
+    // 被要求「这轮别说话」时, 模型常常不调工具、只在正文写一句括号备注。后备发送会把
+    // 这句当回复发到群里 (群里看到「（保持安静）」)。插件认静默标记, 命中就跳过后备。
     {
         XX_TEST_EXPECT_TRUE(co_await drain());
         auto sentOf = [](const std::string& info) {
@@ -2004,7 +2004,7 @@ asio::awaitable<void> runBody(
                                          "chatbot_debug_platform"}) {
                     XX_TEST_EXPECT_TRUE(restoredCtx->toolRegistry->contains(name));
                 }
-                // 恢复后确实还能跑一轮: 注入一条 → 模型请求 → 兜底发送
+                // 恢复后确实还能跑一轮: 注入一条 → 模型请求 → 后备发送
                 daSimSetToolCalls(Json::array(), 0);
                 daSimSetResponseContent("重启之后的回复");
                 const int requestsBefore = g_da_sim_request_count.load();

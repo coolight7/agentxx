@@ -2121,7 +2121,7 @@ namespace detail {
 
 /// 异常 → 失败结果 (取消类异常不在本层出现: impl 内部仅以
 /// 返回值表达取消, 见各执行体的 checkStop 分支)
-/// - 被包装的执行体两种都有: 已经返回带状态结果的直接透传, 只返回文本的包成成功
+/// - 被包装的执行体两种都有: 已经返回带状态结果的直接原样传递, 只返回文本的包成成功
 template<typename Fn>
 inline ToolResult asErrorText(Fn&& fn) {
     try {

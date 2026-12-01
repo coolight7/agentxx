@@ -55,7 +55,7 @@ namespace {
 
 constexpr std::string_view kFakeModelName = "test-fake";
 
-/// 测试用回显工具: 工具循环用例据此断言"执行体真的跑了并回填了结果"
+/// 测试用回显工具: 工具循环用例据此断言"执行体真的跑了并写回了结果"
 class EchoTool : public agentxx::tools::XXToolBase {
 public:
 

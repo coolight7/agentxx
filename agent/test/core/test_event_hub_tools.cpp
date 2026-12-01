@@ -95,7 +95,7 @@ bool contains(std::string_view hay, std::string_view needle) {
     return hay.find(needle) != std::string_view::npos;
 }
 
-/// 登记一个只留在中枢里的等待 (delivery=none: 不往会话投递)
+/// 登记一个只留在事件中心里的等待 (delivery=none: 不往会话投递)
 std::string watchInHub(const std::shared_ptr<agentxx::events::EventHub>& hub,
                        std::string_view                                eventName,
                        std::string_view                                mode = "first") {
@@ -400,7 +400,7 @@ asio::awaitable<TestResult> run_event_tools_tests() {
     co_await test_publish_permissions();
     co_await test_tool_errors();
 
-    // 中枢常驻, 这里顺带守住"建出来就能用"
+    // 事件中心常驻, 这里顺带守住"建出来就能用"
     {
         auto fx = co_await makeToolFixture();
         XX_TEST_EXPECT_TRUE(fx->hub != nullptr);

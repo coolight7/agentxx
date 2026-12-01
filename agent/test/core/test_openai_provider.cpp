@@ -104,10 +104,10 @@ void test_factory_and_name() {
     }
 }
 
-/// tool_calls 缺失 id 时用时间戳+随机数回填, 保证非空且不与 LLM 已返回的 id 重复
-/// (旧逻辑按下标回填 call_N, LLM 返回的 id 恰好为 call_N 形式时会生成重复 id)
+/// tool_calls 缺失 id 时用时间戳+随机数写回, 保证非空且不与 LLM 已返回的 id 重复
+/// (旧逻辑按下标补齐 call_N, LLM 返回的 id 恰好为 call_N 形式时会生成重复 id)
 void test_fill_missing_tool_call_ids_unique() {
-    // 场景 1: 已有 id "call_1", 下标 1 缺失 -> 回填的 id 不能与已有 id 重复
+    // 场景 1: 已有 id "call_1", 下标 1 缺失 -> 补齐的 id 不能与已有 id 重复
     {
         neograph::ChatCompletion completion;
         completion.message.role = "assistant";
@@ -135,7 +135,7 @@ void test_fill_missing_tool_call_ids_unique() {
         XX_TEST_EXPECT_TRUE(completion.message.tool_calls[1].id.find('_', 5) != std::string::npos);
     }
 
-    // 场景 2: 已有 id 为 call_N / call_N_1 形式, 回填的 id 依然不冲突
+    // 场景 2: 已有 id 为 call_N / call_N_1 形式, 补齐的 id 依然不冲突
     {
         neograph::ChatCompletion completion;
         completion.message.role = "assistant";
@@ -1752,7 +1752,7 @@ asio::awaitable<void>
             XX_TEST_EXPECT_TRUE(
                 result.message.tool_calls[0].arguments.find("Beijing") != std::string::npos
             );
-            // 兼容性增强: 非流式路径缺失 id 时同样回填 (时间戳+随机数, 与流式路径一致)
+            // 兼容性增强: 非流式路径缺失 id 时同样写回 (时间戳+随机数, 与流式路径一致)
             XX_TEST_EXPECT_TRUE(!result.message.tool_calls[0].id.empty());
             XX_TEST_EXPECT_TRUE(result.message.tool_calls[0].id.rfind("call_", 0) == 0);
         }
@@ -1816,7 +1816,7 @@ asio::awaitable<void> test_streaming_tool_call_missing_id(MockOpenAIServer& mock
             XX_TEST_EXPECT_TRUE(
                 result.message.tool_calls[0].arguments.find("Shanghai") != std::string::npos
             );
-            // 流式路径: doStream 结束后 fallback 回填缺失 id (时间戳+随机数)
+            // 流式路径: doStream 结束后 fallback 补齐缺失 id (时间戳+随机数)
             XX_TEST_EXPECT_TRUE(!result.message.tool_calls[0].id.empty());
             XX_TEST_EXPECT_TRUE(result.message.tool_calls[0].id.rfind("call_", 0) == 0);
         }

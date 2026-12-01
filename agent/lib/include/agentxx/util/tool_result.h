@@ -5,7 +5,7 @@
 /// - 工具实现只返回 [ToolResult]: `status` 说结果类型, `text` 是正文;
 /// - 状态到展示文本的格式化只在执行层做一份 (见
 ///   [toolcall.cpp](/agent/lib/src/nodes/toolcall.cpp) 的 `formatToolResultText`):
-///   只有 `Failed` 会被套上 `[Error: ...]`, 其余状态原样透传;
+///   只有 `Failed` 会被套上 `[Error: ...]`, 其余状态原样传递;
 /// - 插件 / JS 插件 / 客户端跨语言看到的都是状态位 (Wire 与插件 C ABI 的 `status`),
 ///   任何一方都**不允许**为了判断成败去看文本。
 ///
@@ -191,7 +191,7 @@ struct ToolResult {
 
 /// 状态 -> 给模型读的文本 (全项目唯一实现)
 ///
-/// 只有 `Failed` 会改变文本, 其余状态一律原样透传:
+/// 只有 `Failed` 会改变文本, 其余状态一律原样传递:
 /// - `Ok`: 原样, 不做任何包裹
 /// - `Failed`: 单行 `[Error: <text>]`; 含换行时首行单独 `[Error]`, 其后原样接 `<text>`;
 ///   `text` 为空时只有 `[Error]`

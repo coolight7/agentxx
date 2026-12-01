@@ -378,7 +378,7 @@ TestResult testChatbotQq() {
             out
         ));
         XX_TEST_EXPECT_TRUE(out.timestampMs > 0);
-        // 时区未知 = 显示时按配置的时区兜底
+        // 时区未知 = 显示时按配置的时区后备
         XX_TEST_EXPECT_EQ(out.timestampOffsetMinutes, int32_t{kUnknownTzOffset});
     }
 
@@ -402,7 +402,7 @@ TestResult testChatbotQq() {
         XX_TEST_EXPECT_TRUE(contains(out.text, "后端讨论组"));
     }
 
-    // ===================== 11. 文件名兜底: 平台没给 filename 时从 URL 取 =====================
+    // ===================== 11. 文件名后备: 平台没给 filename 时从 URL 取 =====================
     {
         XX_TEST_EXPECT_EQ(qqFileNameOfUrl("https://x/a/b/c.txt?fname=c.txt"), std::string{"c.txt"});
         XX_TEST_EXPECT_EQ(qqFileNameOfUrl("https://x/a/b/"), std::string{"attachment"});

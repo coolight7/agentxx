@@ -103,7 +103,7 @@ void testKeyMetrics() {
     XX_TEST_EXPECT_EQ(m.compactionTokensBefore(), int64_t{1000});
     XX_TEST_EXPECT_EQ(m.compactionTokensAfter(), int64_t{300});
 
-    // ---- 事件中枢: 投递/丢弃/等待超时 ----
+    // ---- 事件中心: 投递/丢弃/等待超时 ----
     m.noteEventDelivered();
     m.noteEventDelivered();
     m.noteEventDropped();

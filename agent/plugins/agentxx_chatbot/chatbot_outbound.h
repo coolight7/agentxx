@@ -31,7 +31,7 @@ namespace asio = ::boost::asio;
 namespace agentxx {
 namespace chatbot {
 
-/// 一次提交的参数 (由工具/命令/兜底构造)
+/// 一次提交的参数 (由工具/命令/后备构造)
 struct OutboundRequest {
     std::string text;
     std::vector<MediaRef> attachments;
@@ -206,7 +206,7 @@ public:
     /// 平台返回「主动消息被用户关闭」时登记一次 (留给 `chatbot_status`)
     void noteActiveBlocked(std::string_view chatKey);
 
-    /// 登记一次兜底发送 (模型没调工具, 插件代发正文)
+    /// 登记一次后备发送 (模型没调工具, 插件代发正文)
     void noteFallback(std::string_view chatKey);
 
 private:

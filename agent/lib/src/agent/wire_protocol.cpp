@@ -767,7 +767,7 @@ std::optional<WireMessage> deserialize(std::string_view jsonText) {
     if (it != map.end()) {
         auto msg = it->second(j);
         if (msg.has_value()) {
-            // 请求/应答相关性字段在入口统一回填: 各消息的 *FromJson 不必各自处理
+            // 请求/应答相关性字段在入口统一写回: 各消息的 *FromJson 不必各自处理
             assignReqId(*msg, readReqId(j));
         }
         return msg;

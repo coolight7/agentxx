@@ -257,7 +257,7 @@ asio::awaitable<QqUploadResult> QqMediaUploader::upload(
     }
     out.fileType = fileType;
 
-    const int64_t mtimeMs = 0; // 缓存键只用路径 + 类型 (文件改动由 file_info ttl 兜住)
+    const int64_t mtimeMs = 0; // 缓存键只用路径 + 类型 (文件改动由 file_info ttl 保证)
     const auto    key     = cacheKeyOf(
         chatType,
         chatId,

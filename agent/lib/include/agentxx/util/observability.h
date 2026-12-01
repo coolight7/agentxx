@@ -82,7 +82,7 @@ public:
 
     // ---- 导出 ----
 
-    // ---- 事件中枢 ----
+    // ---- 事件中心 ----
 
     /// 一次事件投递已交给会话 (入队/写入待注入输入)
     void noteEventDelivered();
@@ -233,7 +233,7 @@ public:
         return promptSectionChars_.load(std::memory_order_relaxed);
     }
 
-    /// 事件投递与超时计数 (与中枢自己的统计互补: 这里看总体趋势)
+    /// 事件投递与超时计数 (与事件中心自己的统计互补: 这里看总体趋势)
     uint64_t eventDelivered() const noexcept {
         return eventDelivered_.load(std::memory_order_relaxed);
     }

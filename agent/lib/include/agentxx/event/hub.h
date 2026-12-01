@@ -234,7 +234,7 @@ struct EndOutcome {
     size_t closedWaits = 0;
 };
 
-/// 事件中枢的运行统计 (进诊断与加载快照)
+/// 事件中心的运行统计 (进诊断与加载快照)
 struct EventHubStats {
     uint64_t delivered  = 0;
     uint64_t deferred   = 0;
@@ -245,15 +245,15 @@ struct EventHubStats {
     std::map<std::string, uint64_t, std::less<>> droppedByReason;
 };
 
-/// 事件中枢: 有状态、有值、能结束、能回放的事件表 + 等待句柄 + 投递
+/// 事件中心: 有状态、有值、能结束、能回放的事件表 + 等待句柄 + 投递
 ///
 /// 与 `EventBus` 的分工 (`bus` 负责"通知", 本类负责"值、状态与领取"):
 /// - 事件名就是总线主题 (命名规则见 `agentxx/event/naming.h`):
 ///   内置源用 `agentxx.agent.event.*` 直接调 [publishValue] (不经总线),
-///   插件往总线发 `plugin.<插件名>.*` 字符串即等于往中枢发值 (`attachBus` 前缀订阅)
+///   插件往总线发 `plugin.<插件名>.*` 字符串即等于往事件中心发值 (`attachBus` 前缀订阅)
 /// - 等待满足后按投递决策表把值渲染成一条输入, 经 `SessionInputSink` 交回会话
 /// - 生命周期事件发布回总线 (`agentxx.agent.hub.value` / `agentxx.agent.hub.ended`),
-///   不在中枢收值的段里, 因此不会被自己的前缀订阅再吃回去
+///   不在事件中心收值的段里, 因此不会被自己的前缀订阅再吃回去
 ///
 /// 线程模型: 所有状态只在构造时给的 executor 线程 (agent io 线程) 读写, 不加锁;
 /// 跨线程入口只有 [postValue] / [postEnd]。
@@ -315,22 +315,22 @@ public:
     /// 注入"跑一轮"回调 (BaseAgent::init)
     void setTurnRunner(TurnRunner runner);
 
-    /// 挂到 agent 总线上 (只用它发中枢自己的强类型主题)
+    /// 挂到 agent 总线上 (只用它发事件中心自己的强类型主题)
     ///
     /// 插件发到广播的值**不经这里**: 它们由 `PluginManager` 在发布时转给
     /// [publishPluginValue](见插件面 `<应用名>.broadcasts` 表)。
     void attachBus(const std::shared_ptr<agentxx::events::EventBus>& bus);
 
-    /// 挂上广播注册表: 中枢发的值会同时广播到同名频道 (`plugin.*` / `agentxx.agent.*`)
+    /// 挂上广播注册表: 事件中心发的值会同时广播到同名频道 (`plugin.*` / `agentxx.agent.*`)
     ///
-    /// - 订阅方靠广播拿到通知, 中枢只保留自己的记录与等待;
+    /// - 订阅方靠广播拿到通知, 事件中心只保留自己的记录与等待;
     /// - 频道未声明时跳过 (不报错): 没有订阅者的名字不值得每次发布都声明一次。
     void attachBroadcasts(const std::shared_ptr<pluginxx::BroadcastRegistry>& broadcasts);
 
-    /// 插件发到广播的值转进中枢 (由 `PluginManager::publishBroadcastFrom` 调用)
+    /// 插件发到广播的值转进事件中心 (由 `PluginManager::publishBroadcastFrom` 调用)
     ///
     /// - `name` 为广播 id, `valueJson` 为载荷原文, `owner` 为插件名;
-    /// - 不是合法事件名 / 载荷不是 JSON 时静默忽略 (广播是通用通道, 中枢只接它认识的);
+    /// - 不是合法事件名 / 载荷不是 JSON 时静默忽略 (广播是通用通道, 事件中心只接它认识的);
     /// - 返回是否真的写进了记录。
     bool publishPluginValue(
         std::string_view name,
@@ -436,14 +436,14 @@ public:
     /// - 插件面的表调用据此决定"直接执行"还是"投递到 hub 线程再等"
     bool isHubThread() const noexcept;
 
-    /// 在中枢线程执行一次调用并取回结果 (**任意线程**)
-    /// - 已在中枢线程: 直接执行 (中枢不加锁, 只有它的线程能读写状态);
-    /// - 其它线程: 投递并等待结果, 最多等 10 秒 —— 中枢线程正忙在别的长任务上时
+    /// 在事件中心线程执行一次调用并取回结果 (**任意线程**)
+    /// - 已在事件中心线程: 直接执行 (事件中心不加锁, 只有它的线程能读写状态);
+    /// - 其它线程: 投递并等待结果, 最多等 10 秒 —— 事件中心线程正忙在别的长任务上时
     ///   宁可返回默认值并记一条警告, 也不让调用方永久阻塞
-    /// - 中枢对象在等待期间被释放时不执行, 同样返回默认值
-    /// - `completed` 非空时写入"这次调用真的执行了": false = 超时或中枢已释放,
+    /// - 事件中心对象在等待期间被释放时不执行, 同样返回默认值
+    /// - `completed` 非空时写入"这次调用真的执行了": false = 超时或事件中心已释放,
     ///   调用方据此把它当成失败, 不要把默认值当成功果
-    /// - 定义放在类外 (那里中枢类型已完整, 闭包的调用结果才能求值)
+    /// - 定义放在类外 (那里事件中心类型已完整, 闭包的调用结果才能求值)
     template<typename Fn>
     auto callSync(Fn&& fn, bool* completed = nullptr);
 
@@ -467,12 +467,12 @@ public:
     /// `return` 取消条数
     size_t cancelWaitsOfOwner(std::string_view owner, std::string_view reason);
 
-    /// 该 owner 名下的事件记录数 / 等待数 (须在中枢线程调用)
+    /// 该 owner 名下的事件记录数 / 等待数 (须在事件中心线程调用)
     size_t eventCountOfOwner(std::string_view owner) const;
     size_t waitCountOfOwner(std::string_view owner) const;
 
     /// 按归属整批回收 (插件禁用/卸载): 先取消等待, 再删事件记录
-    /// - **任意线程** (内部经 [callSync] 投到中枢线程)
+    /// - **任意线程** (内部经 [callSync] 投到事件中心线程)
     /// `return` 处理的条目数 (等待 + 记录)
     size_t removeOwned(std::string_view owner, std::string_view reason = "owner-removed");
 
@@ -484,7 +484,7 @@ public:
     // 生命周期
     // -------------------------------------------------------------------
 
-    /// 关闭中枢: 取消全部等待与定时器, 之后所有投递一律丢弃
+    /// 关闭事件中心: 取消全部等待与定时器, 之后所有投递一律丢弃
     void closeAll(std::string_view reason = "closed");
 
     bool closed() const noexcept {
@@ -573,7 +573,7 @@ private:
     std::map<std::string, TimerSource, std::less<>> timers_;
 
     std::shared_ptr<agentxx::events::EventBus> bus_;
-    /// 广播注册表 (中枢发的值镜像到同名频道; 空 = 不广播)
+    /// 广播注册表 (事件中心发的值镜像到同名频道; 空 = 不广播)
     std::shared_ptr<pluginxx::BroadcastRegistry> broadcasts_;
 
     std::shared_ptr<asio::steady_timer> sweepTimer_;
@@ -626,13 +626,13 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// 跨线程调用 (模板定义放类外: 中枢类型在这里已完整)
+// 跨线程调用 (模板定义放类外: 事件中心类型在这里已完整)
 // ---------------------------------------------------------------------------
 
 template<typename Fn>
 auto EventHub::callSync(Fn&& fn, bool* completed) {
     using Result = decltype(fn(std::declval<EventHub&>()));
-    // 等超时/中枢已释放时返回默认值, 因此结果类型必须能默认构造
+    // 等超时/事件中心已释放时返回默认值, 因此结果类型必须能默认构造
     static_assert(
         std::is_void_v<Result> || std::is_default_constructible_v<Result>,
         "callSync 的结果类型必须可默认构造 (超时时返回 Result{})"

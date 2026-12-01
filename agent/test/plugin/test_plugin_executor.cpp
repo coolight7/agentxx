@@ -6,11 +6,11 @@
 ///
 /// 覆盖:
 /// 1. 派发落到插件线程, 同实例严格 FIFO, `isPluginThread` 判定正确
-/// 2. lease 在派发时取 (排队中也算在途); 实例进入关闭后新派发被丢弃并计数
+/// 2. lease 在派发时取 (排队中也算进行中); 实例进入关闭后新派发被丢弃并计数
 /// 3. 回调耗时统计与超预算计数
 /// 4. `OpCore` 的 start / 完成回调 / 取消三处都在插件线程执行
-/// 5. 生命周期入口 (`awaitPluginLifecycle`, start/stop/mount/unmount 的公共底座)
-/// 6. 协程驱动票在插件线程推进
+/// 5. 生命周期入口 (`awaitPluginLifecycle`, start/stop/mount/unmount 的公共入口)
+/// 6. 协程驱动请求在插件线程推进
 /// 7. 广播订阅处理器在插件线程执行
 /// 8. 插件执行器停止后派发记为 unschedulable, 不会悬挂
 /// 9. 同步桥: 插件执行线程同步等 io 时, 完成回调在完成线程就地调用 (不自等)
@@ -362,7 +362,7 @@ asio::awaitable<void> test_lease_and_drop_after_close() {
         release.wait(5000);
         done.store(true);
     }));
-    // 排队中就算在途: 关闭要等它跑完
+    // 排队中就算进行中: 关闭要等它跑完
     XX_TEST_EXPECT_TRUE(entered.wait(5000));
     XX_TEST_EXPECT_EQ(f.inst->lifetime->leaseCount(), size_t{1});
 
@@ -522,7 +522,7 @@ asio::awaitable<void> test_operation_on_plugin_thread() {
 }
 
 // =====================================================================
-// 5. 生命周期入口 (start/stop/mount/unmount 的公共底座)
+// 5. 生命周期入口 (start/stop/mount/unmount 的公共入口)
 // =====================================================================
 asio::awaitable<void> test_lifecycle_on_plugin_thread() {
     Fixture f;
@@ -552,7 +552,7 @@ asio::awaitable<void> test_lifecycle_on_plugin_thread() {
 }
 
 // =====================================================================
-// 6. 协程驱动票在插件线程推进
+// 6. 协程驱动请求在插件线程推进
 // =====================================================================
 asio::awaitable<void> test_driver_ticket_on_plugin_thread() {
     Fixture f;
@@ -654,7 +654,7 @@ asio::awaitable<void> test_executor_stopped() {
     const auto before = f.mgr->pluginCallbackStats().unschedulable.load();
     XX_TEST_EXPECT_FALSE(pluginxx::dispatchToPlugin(f.inst, "after stop", [] {}));
     XX_TEST_EXPECT_EQ(f.mgr->pluginCallbackStats().unschedulable.load(), before + 1);
-    // 拿不到执行器时不能留下在途记录
+    // 拿不到执行器时不能留下进行中记录
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return f.inst->lifetime->leaseCount() == 0;
     }));

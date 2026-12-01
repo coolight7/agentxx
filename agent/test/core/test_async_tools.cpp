@@ -457,7 +457,7 @@ asio::awaitable<void> test_start_notify_off() {
     }));
     XX_TEST_EXPECT_TRUE(text.starts_with("Async started, id="));
     XX_TEST_EXPECT_TRUE(contains(text, "No automatic notification"));
-    // 给中枢一点时间: 若误登记了等待, 会在这里投递
+    // 给事件中心一点时间: 若误登记了等待, 会在这里投递
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_await sleepMs(60);
         co_return true;

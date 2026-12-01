@@ -1981,7 +1981,7 @@ void testHeadless() {
     mock.stop();
 }
 
-/// 18) 会话落盘: session.list / session.rename (列表走线程池卸载后回填)
+/// 18) 会话落盘: session.list / session.rename (列表走线程池卸载后写回)
 void testSessionStoreOps() {
     namespace fs = std::filesystem;
 
@@ -2000,7 +2000,7 @@ void testSessionStoreOps() {
     std::error_code ec;
     fs::create_directories(tmpDir / "data", ec);
 
-    // 会话落盘打开: 会话列表要扫目录 + 读 SQLite, 服务端会卸载到线程池后回填
+    // 会话落盘打开: 会话列表要扫目录 + 读 SQLite, 服务端会卸载到线程池后写回
     const std::string configJson
         = utilxx_base::Json{
               {"dataDir",            (tmpDir / "data").generic_string()},

@@ -1461,7 +1461,7 @@ void SessionServerAgentIO::onPeerMessage(
                     sendAck(sender, m.reqId, false, "invalid_state", "agent is not available");
                     return;
                 }
-                // 客户端拉取加载的组件信息: 收集已加载的 MCP/Skill/Memory 并回填
+                // 客户端拉取加载的组件信息: 收集已加载的 MCP/Skill/Memory 并写回
                 std::vector<AppendComponentNotification> notifications;
                 agent->collectAppendComponentInfo(notifications);
                 sendToClient(
@@ -1598,7 +1598,7 @@ void SessionServerAgentIO::onPeerMessage(
             } else if constexpr (std::is_same_v<T, WireListSessions>) {
                 // 客户端请求持久化会话列表 (会话选择弹窗数据源):
                 // 目录扫描 + SQLite 读取属阻塞 I/O, 卸载到 threadPool 执行,
-                // 避免阻塞 agent io 线程; 完成后经 shared_from_this 回填响应。
+                // 避免阻塞 agent io 线程; 完成后经 shared_from_this 写回响应。
                 // 分页: limit > 0 时走 keyset 游标分页查询 (仅返回一页),
                 // limit == 0 为全部列举
                 auto agent = agent_.lock();
@@ -2641,7 +2641,7 @@ asio::awaitable<void> SessionServerAgentIO::run() {
     // 持久化收件箱恢复: 未投递的输入作为"待确认"回到队列并暂停,
     // 不自动执行 —— 进程重启后重放副作用的代价高于"少跑一轮"
     recoverPendingInputs();
-    // 事件投递入口: 登记本端点作为该会话的驱动者 (事件中枢据此选路:
+    // 事件投递入口: 登记本端点作为该会话的驱动者 (事件中心据此选路:
     // 轮次在跑 → 待注入输入, 空闲 → 开新轮)
     if (auto sess = session()) {
         sess->inputSink = weak_from_this();

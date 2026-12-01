@@ -221,7 +221,7 @@ asio::awaitable<TestResult> run_plugin_multi_instance_tests() {
                 &err
             );
             XX_TEST_EXPECT_TRUE(h != nullptr);
-            XX_TEST_EXPECT_TRUE(ntf.done != nullptr); ///< notify 为出参 (主程序回填)
+            XX_TEST_EXPECT_TRUE(ntf.done != nullptr); ///< notify 为出参 (主程序写回)
             // 句柄已登记 (detachAll 可取消; 未完成前存在)
             bool tracked = std::any_of(
                 instC->outstandingOps.begin(),

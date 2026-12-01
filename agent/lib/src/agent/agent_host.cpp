@@ -584,7 +584,7 @@ size_t AgentHost::registerSubagentService(std::shared_ptr<BaseAgent> rootAgent) 
     // 根的全局总线上 registerServer 子代理委派 (中断路径, 统一批量语义):
     // - SubAgentManagerTool 抛 NodeInterrupt → BaseAgent 中断循环 →
     //   agentContext->bus->request(service.subagent, ReqSubagentBatch) → 到达本容器
-    // - 容器派生独立 agent 运行 (单任务 = 1 个 task), 结果经 interruptResult 回填
+    // - 容器派生独立 agent 运行 (单任务 = 1 个 task), 结果经 interruptResult 写回
     // - 闭包把该根的上下文带进 spawnBatch: 派生配置/工具继承/用量记账
     //   都落到那一个根 (多根场景下不能串到内置根)
     std::weak_ptr<AgentHost>    self = weak_from_this();
@@ -1212,8 +1212,8 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
         subCtx->pluginManagerOwned = false; // 进程共享管理器: 不随子代理析构卸载
     }
 
-    // 事件中枢: 子代理与父代理看同一张事件表 (主↔子协作靠事件名约定)
-    // - 只在父上下文有中枢且子代理还没有时注入: 嵌套委派沿用最外层那一份
+    // 事件中心: 子代理与父代理看同一张事件表 (主↔子协作靠事件名约定)
+    // - 只在父上下文有事件中心且子代理还没有时注入: 嵌套委派沿用最外层那一份
     //   (逐层覆盖会把内层子代理的 emit 关在外层看不到的地方)
     if (parentAgentCtx && parentAgentCtx->eventHub && !subCtx->eventHub) {
         subCtx->eventHub = parentAgentCtx->eventHub;

@@ -67,7 +67,7 @@ constexpr int64_t kTerminalWaitLingerMs = 60 * 1000;
 /// 超时/回收检查周期
 constexpr int64_t kSweepPeriodMs = 500;
 
-/// `await` 轮询周期: 值到达没有回调唤醒时的兜底检查 (同时检查取消令牌)
+/// `await` 轮询周期: 值到达没有回调唤醒时的后备检查 (同时检查取消令牌)
 constexpr int64_t kAwaitPollMs = 25;
 
 /// 定时源事件名前缀 (`agentxx.agent.event.timer.`)
@@ -121,7 +121,7 @@ bool asyncValuesAreToolKind(const std::vector<Json>& values) {
 }
 
 /// 后台任务结果正文的投递由 `AsyncWorkManager` 直接交给会话 (见 `finishEntry`),
-/// 中枢这里只把它们当普通事件广播 / 普通等待处理。
+/// 事件中心这里只把它们当普通事件广播 / 普通等待处理。
 
 } // namespace
 
@@ -163,7 +163,7 @@ void EventHub::attachBus(const std::shared_ptr<agentxx::events::EventBus>& bus) 
     if (!bus) {
         return;
     }
-    // 总线只用于中枢自己发强类型主题 (`Topic::HubValue` / `HubEnded`);
+    // 总线只用于事件中心自己发强类型主题 (`Topic::HubValue` / `HubEnded`);
     // 插件发来的值现在走广播, 由 [publishPluginValue] 转入
     bus_ = bus;
 }
@@ -296,7 +296,7 @@ std::string EventHub::ownerOfName(std::string_view name, std::string_view owner)
 }
 
 PublishRole publishRoleOf(std::string_view publisherOwner) {
-    // 插件的归属记作 `plugin:<插件名>` (中枢里所有插件记录都用这个前缀)
+    // 插件的归属记作 `plugin:<插件名>` (事件中心里所有插件记录都用这个前缀)
     if (publisherOwner.starts_with("plugin:") || publisherOwner.starts_with(naming::kPluginRoot)) {
         return PublishRole::Plugin;
     }
@@ -489,7 +489,7 @@ std::expected<PublishOutcome, std::string>
         };
     }
     // 发布者身份: 显式给了就按它判定 (模型工具 / 插件 / 内置源);
-    // 没给说明是中枢内部代码直接调用, 视为记录自己的归属 (与旧行为一致, 不做拦截)
+    // 没给说明是事件中心内部代码直接调用, 视为记录自己的归属 (与旧行为一致, 不做拦截)
     auto*      existing  = findRecord(name);
     const auto publisher = (owner.empty() && nullptr != existing) ? existing->rec.owner
                                                                   : ownerOfName(name, owner);

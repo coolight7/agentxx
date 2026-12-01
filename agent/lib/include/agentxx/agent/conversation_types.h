@@ -17,13 +17,13 @@
 namespace agentxx {
 namespace agent {
 
-/// 会话输入来源标记: 事件中枢投递的输入前缀 (`event:<事件名>`)
+/// 会话输入来源标记: 事件中心投递的输入前缀 (`event:<事件名>`)
 ///
-/// 投递方 (事件中枢) 拼来源、展示端 (TUI 等) 判断来源都用这一个常量, 避免两边
+/// 投递方 (事件中心) 拼来源、展示端 (TUI 等) 判断来源都用这一个常量, 避免两边
 /// 各记一套字符串。仅供**展示与诊断**使用: 消息角色仍是 User, 处理路径不变。
 inline constexpr std::string_view kInputSourceEventPrefix = "event:";
 
-/// 来源标记是否来自事件中枢
+/// 来源标记是否来自事件中心
 /// - `args`:
 ///     - [source] 来源标记 (如 `event:chat.message`)
 /// - `return` 是事件投递时返回事件名 (空串 = 不是事件输入)
@@ -43,7 +43,7 @@ inline std::string_view eventNameOfInputSource(std::string_view source) noexcept
 /// - Role::Interrupt: interrupt (中断 UI 描述 + 表单状态/结果)
 /// - Role::Tip:       tip (tipLevel/running)
 ///
-/// 角色只决定**展示**形态, 与 LLM 上下文里的角色无关: 事件中枢投递的输入在上下文里
+/// 角色只决定**展示**形态, 与 LLM 上下文里的角色无关: 事件中心投递的输入在上下文里
 /// 仍是 user 消息, 展示历史里是 Role::Event (见 [roleOfInputSource])。
 ///
 /// 注意: 纯 UI 交互状态 (输入框编辑文本/选中项/校验提示/结果回传通道等) 不属于
@@ -62,8 +62,8 @@ struct ViewMessage {
         Interrupt,
         /// 消息提示
         Tip,
-        /// 事件中枢投递的输入 (展示专用; 上下文里仍是 user 消息)
-        /// - 正文是中枢渲染好的 `[Event] ...` 文本, 事件名取结构化来源字段 `source`
+        /// 事件中心投递的输入 (展示专用; 上下文里仍是 user 消息)
+        /// - 正文是事件中心渲染好的 `[Event] ...` 文本, 事件名取结构化来源字段 `source`
         /// - 正文通常很长, 默认折叠展示 (见 [makeText])
         Event
     };
@@ -147,7 +147,7 @@ struct ViewMessage {
     std::string text;
 
     /// 来源标记 (空 = 用户自己输入的)
-    /// - `event:<事件名>`: 事件中枢投递的事件输入 (见 [events.md](/docs/zh-cn/design/events.md)),
+    /// - `event:<事件名>`: 事件中心投递的事件输入 (见 [events.md](/docs/zh-cn/design/events.md)),
     ///   此时角色为 Role::Event (见 [roleOfInputSource]); 处理路径与用户输入相同
     /// - 正文已经是渲染好的 `[Event] ...` 文本, 带结构化来源是为了让渲染端
     ///   不必解析正文
@@ -166,7 +166,7 @@ struct ViewMessage {
     /// 便捷构造: 纯文本消息 (User/Assistant/Think/System/Tip/Event)
     /// - Tip 消息自动创建 tip 子结构 (tipLevel 默认 Info), 且默认折叠展示
     ///   (提示类消息内容通常较长, 折叠避免占据消息列表空间, 点击可展开)
-    /// - Event 消息同样默认折叠: 事件正文是中枢渲染好的多行文本, 展开了一屏放不下
+    /// - Event 消息同样默认折叠: 事件正文是事件中心渲染好的多行文本, 展开了一屏放不下
     static ViewMessage
         makeText(Role role, std::string text, int64_t startTimeMs = 0, int64_t durationMs = 0) {
         ViewMessage m;
@@ -184,7 +184,7 @@ struct ViewMessage {
     }
 
     /// 按输入来源得到展示角色
-    /// - 事件中枢投递的输入 (`event:<事件名>`) 用 Role::Event, 其余 (用户自己输入、
+    /// - 事件中心投递的输入 (`event:<事件名>`) 用 Role::Event, 其余 (用户自己输入、
     ///   内部注入) 用 Role::User
     /// - 服务端写入展示历史与客户端 TurnStart 回显共用这一份判定
     ///
@@ -314,7 +314,7 @@ struct WireDelta {
         ThinkToken,
         /// 历史里出现一行 (分段定稿 / 用户输入 / 工具行 / 提示 / 中断头); 按 id upsert
         InsertMessage,
-        /// 按 id 整条覆盖 (工具结果回填 / 定稿对账 / 提示运行标记)
+        /// 按 id 整条覆盖 (工具结果写回 / 定稿对账 / 提示运行标记)
         UpdateMessage,
         /// 该流到此为止且没有历史行 (整段视觉为空): 客户端丢弃该流式项
         StreamEnd,

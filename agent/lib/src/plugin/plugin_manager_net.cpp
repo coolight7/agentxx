@@ -89,7 +89,7 @@ void PluginManager::publishNetEvent(std::string_view owner, std::string_view pay
             XX_LOGD("Plugin `{}` net event not published: {}", ownerCopy, error);
             return;
         }
-        // 等这个事件的人走中枢 (与其它插件事件同一条路径)
+        // 等这个事件的人走事件中心 (与其它插件事件同一条路径)
         if (auto ctx = primaryAgent_.lock(); ctx && ctx->eventHub) {
             ctx->eventHub->publishPluginValue(topic, payload, ownerCopy);
         }

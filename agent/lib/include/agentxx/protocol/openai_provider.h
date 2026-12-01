@@ -33,7 +33,7 @@ namespace protocol {
 ///   - apiPath 可自定义端点路径 (适配 DeepSeek/Moonshot/Ollama/Azure 等兼容服务)
 ///   - 发送 params.max_tokens (支持 max_completion_tokens 字段切换)
 ///   - finish_reason → stop_reason 归一化
-///   - tool_calls 缺失 id 时自动回填 call_N (流式/非流式一致)
+///   - tool_calls 缺失 id 时自动补齐 call_N (流式/非流式一致)
 ///   - 非 2xx 响应自动解析 error.message / error.code 提升报错可读性
 ///   - extraHeaders 支持自定义 HTTP 请求头
 ///   - 接受任意 2xx 状态码 (部分网关返回 201/202)
@@ -135,7 +135,7 @@ public:
         StreamProgress*                    progress = nullptr
     );
 
-    /// tool_calls 缺失 id 时回填 call_N (与流式路径行为一致)
+    /// tool_calls 缺失 id 时补齐 call_N (与流式路径行为一致)
     static void fillMissingToolCallIds(neograph::ChatCompletion& completion);
 
     /// 从 content 中提取 <think>...</think> 标签到 thinking (public 以便单测)

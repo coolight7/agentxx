@@ -486,7 +486,7 @@ public:
     // 插件面的发布 / 订阅 / 读当前值 / 结束都走框架的 `<应用名>.broadcasts` 表
     // (由 PluginHostCore 实现); 这里是主程序自用的几个入口。
 
-    /// 发布一条广播 (主程序代发; 同时转给中枢, 让等这个事件的人能收到)
+    /// 发布一条广播 (主程序代发; 同时转给事件中心, 让等这个事件的人能收到)
     ///
     /// - 频道未声明时自动补一条 (`cache: latest` + `publish: owner`);
     /// - 失败只记日志 (广播是通知面, 不能让业务流程因它失败)。
@@ -515,7 +515,7 @@ public:
 
     /// 声明内置广播频道 (构造时调一次)
     ///
-    /// 插件在加载阶段 (start) 就会订阅这些频道, 那时事件中枢还没建 (中枢的按需声明
+    /// 插件在加载阶段 (start) 就会订阅这些频道, 那时事件中心还没建 (事件中心的按需声明
     /// 来不及), 因此由管理器先声明好。幂等。
     void declareBuiltinBroadcasts();
 
@@ -622,7 +622,7 @@ public:
     /// 结束一条广播 (属主/应用可结束; 失败只记日志)
     void endBroadcastValue(std::string_view id, std::string_view reasonJson);
 
-    /// 插件发布广播的入口 (表入口的落点;**遮蔽基类同名方法**以多一步转给中枢)
+    /// 插件发布广播的入口 (表入口的落点;**遮蔽基类同名方法**以多一步转给事件中心)
     int publishBroadcastFrom(
         PluginInstance*  inst,
         std::string_view broadcastId,

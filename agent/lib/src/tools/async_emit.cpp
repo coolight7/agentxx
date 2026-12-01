@@ -145,7 +145,7 @@ asio::awaitable<agentxx::util::ToolResult>
     }
     auto hub = agentContextPtr->eventHub;
     if (!hub) {
-        // 中枢常驻, 走到这里说明 init 没跑完 (属于程序错误, 不该被模型看到)
+        // 事件中心常驻, 走到这里说明 init 没跑完 (属于程序错误, 不该被模型看到)
         throw std::runtime_error{"event hub is not initialised"};
     }
     const auto sessionId = requireSessionId(arguments);

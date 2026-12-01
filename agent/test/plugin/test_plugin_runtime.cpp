@@ -125,7 +125,7 @@ struct RuntimeFixture {
 
     /// 把已排队的插件回调跑完 (等到插件线程空下来)
     ///
-    /// 管理器现在**构造即起**插件执行线程, 插件代码 (accept/完成回调/驱动票) 都在那条
+    /// 管理器现在**构造即起**插件执行线程, 插件代码 (accept/完成回调/驱动请求) 都在那条
     /// 线上跑; 只 poll io 会把“已经投进插件队列但还没执行”的步骤当成已完成。
     /// 这里往插件执行器 post 一个哨兵并等它执行 —— 队列 FIFO, 哨兵跑完就说明前面的活
     /// 都跑完了。未配独立插件线程时它等于 io 执行器, 直接返回。
@@ -475,7 +475,7 @@ void PLUGINXX_CALL lifecycleCreateHook(
     auto& probe = *static_cast<LifecycleProbe*>(*plugin_ctx);
     ++probe.starts;
 
-    // 注册一律“提交 + 完成回调里收口”: 这个入口跑在插件执行线程上, 在那里同步等表结果
+    // 注册一律“提交 + 完成回调里统一处理”: 这个入口跑在插件执行线程上, 在那里同步等表结果
     // 就是自己等自己 (完成回调要投回这条线程)。与真实插件的 `finishLater` 同一个意思 ——
     // notify 可以从任意线程、在所有表调用结束后回答。
     struct StartPending {
@@ -511,7 +511,7 @@ void PLUGINXX_CALL lifecycleCreateHook(
     };
 
     if (pending->remaining == 0) {
-        // 没有要登记的东西: 直接收口
+        // 没有要登记的东西: 直接收尾
         notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
         return;
     }
@@ -2786,7 +2786,7 @@ TestResult testPluginRuntime() {
             XX_TEST_EXPECT_FALSE(probe.onCaller.load());
             // 还没轮到执行时必然持有实例 lease (卸载等待必然覆盖它);
             // 插件线程已经跑完时这两项归零也是正常结果 (上一条注释已说明"可能更早").
-            // 只有"驱动票还没被执行"时 lease 必然还在: 两次读数之间票可能已经完结,
+            // 只有"驱动请求还没被执行"时 lease 必然还在: 两次读数之间请求可能已经完成,
             // 所以 activeDriverCount 只读一次, 不能拿它两次比对。
             const auto activeTickets = f.provider->activeDriverCount();
             if (probe.calls.load() == 0 && activeTickets > 0) {

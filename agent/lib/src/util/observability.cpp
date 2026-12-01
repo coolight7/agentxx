@@ -281,7 +281,7 @@ utilxx_base::Json KeyMetrics::toJson() const {    utilxx_base::Json j = utilxx_b
     prompt["section_chars"] = promptSectionChars_.load(std::memory_order_relaxed);
     j["prompt_sources"]     = std::move(prompt);
 
-    // 事件中枢: 投递是否真的到了会话 (丢失=没人接/背压/关停)
+    // 事件中心: 投递是否真的到了会话 (丢失=没人接/背压/关停)
     utilxx_base::Json events = utilxx_base::Json::object();
     events["delivered"]     = eventDelivered_.load(std::memory_order_relaxed);
     events["dropped"]       = eventDropped_.load(std::memory_order_relaxed);

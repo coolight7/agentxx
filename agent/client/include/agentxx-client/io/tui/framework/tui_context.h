@@ -44,7 +44,7 @@ struct TUICtx {
 
     /// 重命名会话 (UI 线程调用)
     /// - 实现方 (AgentIOBase::requestRenameSession) 发送 WireRenameSession;
-    ///   结果经 onPeerMessage 的 WireRenameSessionResult 分支回填列表与提示
+    ///   结果经 onPeerMessage 的 WireRenameSessionResult 分支写回列表与提示
     std::function<void(std::string sessionId, std::string title)> renameSession;
 
     /// 请求服务端列举目录 (跨设备附件选择; 线程安全, 回调由 UI 线程执行)

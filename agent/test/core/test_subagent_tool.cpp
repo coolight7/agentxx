@@ -527,7 +527,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 (void)co_await env->tool->execute_async(args);
             } catch (const neograph::graph::NodeInterrupt&) {
             }
-            // 写入侧按 key 规则回填结果
+            // 写入侧按 key 规则写回结果
             env->ctx->middlewareHandleContext->setGraphDataItemValue<utilxx_base::Json>(
                 env->sessionId,
                 agentxx::middleware::MiddlewareContext::graphDataKey_interruptResult,

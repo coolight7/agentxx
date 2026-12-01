@@ -424,7 +424,7 @@ struct JsHookBinding {
     std::string topic;
     /// 本订阅在实例订阅表 (`JsPluginCtx::agents`) 里的下标
     /// - `>= 0` 时只调这一条: 同一频道多个订阅各收一次, 不会互相重复调用
-    /// - `-1` = 按 topic 匹配全部 (旧行为/兜底)
+    /// - `-1` = 按 topic 匹配全部 (旧行为/后备)
     int64_t token = -1;
 };
 
@@ -530,7 +530,7 @@ struct JsTableResult {
 
 /// 一次表调用的回调上下文 (交给主程序的 `user_data`)
 ///
-/// 主程序不读 `user_data` 的内容 (只按原样透传),
+/// 主程序不读 `user_data` 的内容 (只按原样传递),
 /// 所以**不能**把序号直接当指针传 ———— 这里的每个令牌都是一块真实内存,
 /// 由完成回调释放 (主程序丢掉回调时它会泄漏一块 24 字节的内存, 与 kit 的
 /// `tableOpCallback` 同一约定)。
@@ -3276,7 +3276,7 @@ private:
     }
 
     /// 网络结果 JSON → JS 值
-    /// - 结果 JSON 一律是对象 (`{ok:...}`); 解析不出来时按失败兜底
+    /// - 结果 JSON 一律是对象 (`{ok:...}`); 解析不出来时按失败后备
     static JSValue netResultValue(JSContext* ctx, const std::string& json) {
         if (json.empty()) {
             JSValue obj = JS_NewObject(ctx);
@@ -3917,7 +3917,7 @@ private:
 
     /// JS 插件实例表 (JS 线程访问; 键 = 实例键 `脚本名@作用域键`)
     std::map<std::string, std::shared_ptr<JsPluginCtx>, std::less<>> plugins_;
-    /// 建过的实例 (弱引用), 收尾时兜底释放它们的 JS 侧
+    /// 建过的实例 (弱引用), 收尾时后备释放它们的 JS 侧
     /// - 正常情况下实例随 retire 链表析构; 万一还有外部强引用把它留住,
     ///   上下文会把 gc 对象留在 runtime 里 (JS_FreeRuntime 断言), 所以收尾时逐一个释放
     /// - 过期项在 [releaseRetiredInstances] 里清掉
@@ -10866,7 +10866,7 @@ extern "C" PLUGINXX_EXPORT void agentxx_agent_plugin_create(
 
 /// start 事务的步骤状态 (堆对象; 最后一步回调里释放)
 ///
-/// start 按步骤串起来: 登记 4 条能力 (`interpreter.js` / `kind_validate` /
+/// start 按步骤连接起来: 登记 4 条能力 (`interpreter.js` / `kind_validate` /
 /// `kind_load` / `kind_unload`) → 登记形态 `js` → 完成。每步都是异步登记,
 /// 上一步的完成回调发起下一步。
 ///
@@ -11085,7 +11085,7 @@ static void PLUGINXX_CALL jsEngineStart(
         }
         {
             // 登记事务: `interpreter.js` (C++ 壳的旧路径) + 形态 `js` 的三条能力,
-            // 最后登记形态本身。全部是异步登记, 由 jsStartAdvance 逐步串起来;
+            // 最后登记形态本身。全部是异步登记, 由 jsStartAdvance 逐步推进;
             // 失败时停掉本次刚起的引擎并交 FAILED (主程序回滚本次加载)。
             auto* state = new (std::nothrow) JsStartState{engine, *notify, 0};
             if (state == nullptr) {

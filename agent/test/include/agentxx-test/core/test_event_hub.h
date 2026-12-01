@@ -8,7 +8,7 @@
 namespace agentxx {
 namespace test {
 
-/// 事件中枢 (EventHub) 自身的状态机 / 等待 / 投递决策 / 预算 / 定时源
+/// 事件中心 (EventHub) 自身的状态机 / 等待 / 投递决策 / 预算 / 定时源
 asio::awaitable<TestResult> run_event_hub_tests();
 
 /// 事件工具 (agentxx_async_emit) 的发布值与结束流

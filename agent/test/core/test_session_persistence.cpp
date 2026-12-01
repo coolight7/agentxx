@@ -535,7 +535,7 @@ static TestResult testShareStoreRoundtrip() {
 }
 
 // ---------------------------------------------------------------------------
-// Session::updateViewMessage + 持久化: tool 结果回填后重启恢复仍为已完成
+// Session::updateViewMessage + 持久化: tool 结果写回后重启恢复仍为已完成
 // ---------------------------------------------------------------------------
 
 static TestResult testUpdateHistoryPersistence() {
@@ -564,7 +564,7 @@ static TestResult testUpdateHistoryPersistence() {
         toolMsg.tool   = std::move(t);
         auto toolId    = s1->appendViewMessage(std::move(toolMsg));
 
-        // 模拟 tool 结果回填: 走 Session::updateViewMessage (触发 onUpdateViewMessage 落库)
+        // 模拟 tool 结果写回: 走 Session::updateViewMessage (触发 onUpdateViewMessage 落库)
         V stored                  = s1->viewWindow().back();
         stored.tool->toolResult   = "file content";
         stored.tool->toolFinished = true;
@@ -590,7 +590,7 @@ static TestResult testUpdateHistoryPersistence() {
             XX_TEST_EXPECT_EQ(toolMsg2.tool->toolResult, std::string{"file content"});
         }
 
-        // 回填后内存里就已是完整行, 重启不需要再靠哈希对账
+        // 写回后内存里就已是完整行, 重启不需要再靠哈希对账
         XX_TEST_EXPECT_EQ(s2->viewMessageCount(), size_t{2});
 
         // 不存在的 id: 仅记日志, 不崩溃
@@ -1505,7 +1505,7 @@ static TestResult testStoreConnectionLruEviction() {
 // ---------------------------------------------------------------------------
 // view_message.msg_id 列迁移:
 // - 老库 (只有 seq/json 两列) 首次经 SessionStore 打开时: ALTER 增加 msg_id
-//   列 → 从 json 回填 → 建索引, 原有数据与 update 语义不受影响
+//   列 → 从 json 补齐 → 建索引, 原有数据与 update 语义不受影响
 // - 幂等: 再次打开不再 ALTER
 // ---------------------------------------------------------------------------
 static TestResult testViewMessageMsgIdMigration() {
@@ -1555,14 +1555,14 @@ static TestResult testViewMessageMsgIdMigration() {
             XX_TEST_EXPECT_EQ(loaded.viewMessages[0].id, std::string{"msg_000001"});
             XX_TEST_EXPECT_EQ(loaded.viewMessages[1].id, std::string{"msg_000002"});
 
-            // 3) 更新历史行: 走 msg_id 索引路径 (迁移已回填 msg_id)
+            // 3) 更新历史行: 走 msg_id 索引路径 (迁移已补齐 msg_id)
             auto updated = loaded.viewMessages[0];
             updated.text = "legacy updated";
             p->updateViewMessage(sid, updated);
         }
     }
 
-    // 4) 校验迁移结果: msg_id 已回填 + 内容已更新 + 索引存在
+    // 4) 校验迁移结果: msg_id 已写回 + 内容已更新 + 索引存在
     {
         SqliteDb db;
         db.open((dir / "session.db").string());
@@ -1668,7 +1668,7 @@ static TestResult testViewMessagesPageRead() {
 // 展示历史窗口化: 只常驻尾部窗口 + 更早的页回库读
 // - 绝对下标 absIndex = seq - 1 (view_message 不删行、seq 单调)
 // - 淘汰只在待落盘队列为空时发生 (队列按下标引用内存)
-// - 取段内存优先, 缺口回库; 内存里的行比库里新 (tool 回填)
+// - 取段内存优先, 缺口回库; 内存里的行比库里新 (tool 写回)
 // ---------------------------------------------------------------------------
 static void testViewWindowPaging();
 

@@ -225,7 +225,7 @@ agentxx::events::SubagentBatchItem asyncTask(std::string resultId, std::string e
 
 } // namespace
 
-/// 1. 异步派发立即返回受理结果, 子代理稍后把结果发到事件中枢
+/// 1. 异步派发立即返回受理结果, 子代理稍后把结果发到事件中心
 asio::awaitable<void> test_async_dispatch_returns_immediately() {
     auto fx = std::make_shared<SubagentFixture>();
     XX_TEST_EXPECT_TRUE(buildFixture(fx));
@@ -428,7 +428,7 @@ asio::awaitable<void> test_async_tool_result_text() {
     XX_TEST_EXPECT_TRUE(sawStarted);
     XX_TEST_EXPECT_TRUE(contains(g_da_sim_last_request.get().dump(), "agentxx_subagent"));
 
-    // 结果事件随后到达中枢, 会话被叫醒
+    // 结果事件随后到达事件中心, 会话被叫醒
     runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_return co_await waitUntil([&] {
             auto rec = hub->queryEvent(kAsyncDone);

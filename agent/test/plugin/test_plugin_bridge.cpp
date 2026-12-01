@@ -558,7 +558,7 @@ TestResult testPluginBridge() {
 
     /// 11. 受控轮询 (`tool` 的 asio 协程体): 插件本地 reactor 上的等待由 pump 推进。
     ///     - 首步不内联 (start 返回时业务体未运行, 只有桥的一次请求);
-    ///     - 有进展 (本轮 poll_one 执行到 handler) 立即续票, 不等退避;
+    ///     - 有进展 (本轮 poll_one 执行到 handler) 立即续请求, 不等退避;
     ///     - 无进展时恰好安排一次 10ms 退避 (期间不新增请求);
     ///     - 根结束 -> 停止轮询 (取消尚未触发的退避), 之后请求数不再增长。
     {
@@ -605,7 +605,7 @@ TestResult testPluginBridge() {
         XX_TEST_EXPECT_TRUE(bridge->isPumping());
         XX_TEST_EXPECT_EQ(harness.queuedTicketCount(), size_t{1});
 
-        // 第一次请求: 业务体起步并挂到本地 timer 上 (有进展 -> 立即续票)
+        // 第一次请求: 业务体起步并挂到本地 timer 上 (有进展 -> 立即续请求)
         XX_TEST_EXPECT_TRUE(harness.runOne());
         XX_TEST_EXPECT_EQ(bodyRuns, 1);
         XX_TEST_EXPECT_TRUE(sawPumping);
@@ -719,7 +719,7 @@ TestResult testPluginBridge() {
         XX_TEST_EXPECT_FALSE(bridge->isPumpWaitScheduled()); // 插件侧状态已复位
         XX_TEST_EXPECT_EQ(probe.calls, 0);                   // 取消请求本身不完成操作
 
-        // 退避回调以 Canceled 到达: 仍按"退避结束"处理 -> 立刻续票 (无需等 10ms)
+        // 退避回调以 Canceled 到达: 仍按"退避结束"处理 -> 立刻续请求 (无需等 10ms)
         auto entry = harness.sleeps.front();
         harness.sleeps.erase(harness.sleeps.begin());
         entry.cb(entry.ud, PLUGINXX_OPERATOR_CANCELED, nullptr);

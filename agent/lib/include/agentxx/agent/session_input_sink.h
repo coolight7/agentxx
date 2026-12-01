@@ -12,7 +12,7 @@ namespace agent {
 /// "往会话里塞一轮输入"统一经这个接口交回给当前驱动者排队。
 ///
 /// 实现方: `SessionServerAgentIO` (服务端会话端点)。端点把弱引用登记在
-/// `Session::inputSink` 上, 投递方 (事件中枢) 经 `Session` 取一次。
+/// `Session::inputSink` 上, 投递方 (事件中心) 经 `Session` 取一次。
 class SessionInputSink {
 public:
 

@@ -41,7 +41,7 @@ namespace agentxx {
 namespace nodes {
 namespace {
 
-/// 工具执行事件 (总线 typed 事件 + 事件中枢的 `agentxx.agent.event.tool.end.<工具名>` 值)
+/// 工具执行事件 (总线 typed 事件 + 事件中心的 `agentxx.agent.event.tool.end.<工具名>` 值)
 ///
 /// - 两条路都是"先问有没有人关心再发": 没有订阅者/没人等时零开销 —— 工具调用是
 ///   热路径 (一轮可能几十次), 不能每次都构造事件
@@ -49,7 +49,7 @@ namespace {
 ///   输出可能很大, 需要正文的工具自己 `emit` 到指定事件
 ///
 /// - `args`:
-///     - [ctx]          agent 上下文 (取总线与中枢)
+///     - [ctx]          agent 上下文 (取总线与事件中心)
 ///     - [sessionId]    会话 id (空 = 未知, 只发不带会话信息的版本)
 ///     - [isStart]      true = 开始, false = 结束
 ///     - [status]       结束时的终态 (开始无意义, 传 `ToolStatus::Ok`)
@@ -67,7 +67,7 @@ asio::awaitable<void> publishToolEvent(
         co_return;
     }
     // 事件发布只是元信息: 订阅方抛错、或发布过程正好撞上取消, 都不能打断工具
-    // 执行与结果写入 (取消有各自的检查点), 因此这里统一兜住, 只记一条调试日志
+    // 执行与结果写入 (取消有各自的检查点), 因此这里统一捕获, 只记一条调试日志
     co_await agentxx::util::catchErrorAsync<bool>(
         [&]() -> asio::awaitable<bool> {
             const auto agentName
@@ -207,7 +207,7 @@ agentxx::util::ToolResult toolResultFromCachedMessage(const std::string& cachedM
             result.text = cachedMessageJson;
         }
     } catch (const std::exception& e) {
-        // 缓存内容异常时按成功正文透传, 不影响后续调用
+        // 缓存内容异常时按成功正文原样传递, 不影响后续调用
         XX_LOGW("Toolcall interrupt cache is not valid JSON: {}", e.what());
         result.text = cachedMessageJson;
     }

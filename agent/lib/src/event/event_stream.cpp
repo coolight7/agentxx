@@ -656,7 +656,7 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
                     m.startTimeMs      = startMs;
                     const auto msgId   = session_->appendViewMessage(m);
                     m.id               = msgId;
-                    // 登记 toolCallId → 工具行的 msgId, 供 tool 结果回填定位
+                    // 登记 toolCallId → 工具行的 msgId, 供 tool 结果写回定位
                     // (按 id 而非下标: 展示历史窗口会淘汰, 下标会变)
                     if (!toolCallId.empty()) {
                         toolCallMsgIds_[toolCallId] = msgId;
@@ -698,7 +698,7 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
             if (toolDurationMs == 0) {
                 toolDurationMs = jm.value("durationMs", int64_t{0});
             }
-            // 回填对应的 Tool 消息 (assistant tool_calls 展开时已登记 msgId):
+            // 写回对应的 Tool 消息 (assistant tool_calls 展开时已登记 msgId):
             // - 优先按 msgId 定位 (本轮已登记)
             // - 未命中时在内存窗口里回扫补充 (如历史来自更早轮次/恢复中断场景)
             const ViewMessage* source = nullptr;
@@ -742,7 +742,7 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
                 if (toolStartTimeMs > 0) {
                     row.startTimeMs = toolStartTimeMs;
                 }
-                // 回填后同步持久化: 库内该行仍是未完成的 Tool 消息 (tool_finished
+                // 写回后同步持久化: 库内该行仍是未完成的 Tool 消息 (tool_finished
                 // 缺失), 若不更新, 重启恢复/会话切换后再展示的 tool 结果会一直
                 // 显示未完成状态。经 Session::updateViewMessage 触发 onUpdateViewMessage
                 // 回调覆盖库内对应行 (按 msg.id 定位)。

@@ -479,7 +479,7 @@ void TUIClientAgentIO::start() {
             requestNextSessionListPage();
         };
         // 会话改名回调: 弹窗内确认改名后发送 WireRenameSession, 结果经
-        // onSessionRenameResult 回填列表标题/提示
+        // onSessionRenameResult 写回列表标题/提示
         ctx_.renameSession = [this](std::string sessionId, std::string title) {
             requestRenameSession(std::move(sessionId), std::move(title));
         };
@@ -1725,7 +1725,7 @@ void TUIClientAgentIO::openSessionSelector() {
         postRedraw();
         return;
     }
-    // 请求服务端持久化会话列表首页 (WireSessionList 异步回填 sharedState);
+    // 请求服务端持久化会话列表首页 (WireSessionList 异步写回 sharedState);
     // 重置分页状态使弹窗先显示 loading; keyset 游标 beforeMs=0 表示从最新开始,
     // 仅取 kSessionListPageSize 条, 浏览到末尾时经 ctx.requestMoreSessions 续取
     sharedState_.mutate([](TUIRenderState& st) {
@@ -1750,7 +1750,7 @@ void TUIClientAgentIO::openSessionSelector() {
         XX_LOGI("[tui] new session: {}", newThreadId);
         switchToSession(newThreadId);
     });
-    // 会话改名: 发 WireRenameSession, 结果经 onSessionRenameResult 回填
+    // 会话改名: 发 WireRenameSession, 结果经 onSessionRenameResult 写回
     overlay->onRename([this](std::string sessionId, std::string title) {
         requestRenameSession(std::move(sessionId), std::move(title));
     });
@@ -2005,7 +2005,7 @@ void TUIClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
             } else if constexpr (std::is_same_v<T, agentxx::agent::WireHelloAck>) {
                 onHelloAck(m);
             } else if constexpr (std::is_same_v<T, agentxx::agent::WireSessionList>) {
-                // 会话选择弹窗数据源: 分页响应回填/追加到已加载会话列表
+                // 会话选择弹窗数据源: 分页响应写回/追加到已加载会话列表
                 onSessionListPage(m);
             } else if constexpr (std::is_same_v<T, agentxx::agent::WireRenameSessionResult>) {
                 // 会话改名结果: 成功则就地更新本地列表标题, 失败提示原因
@@ -2795,7 +2795,7 @@ void TUIClientAgentIO::onDelta(const agentxx::agent::WireDelta& delta) {
                 if (st.currentNodeName == delta.nodeName) {
                     st.currentNodeName.clear();
                 }
-                // 消息时长由 agent 端在定稿行上给出, 客户端不再回填
+                // 消息时长由 agent 端在定稿行上给出, 客户端不再写回
             } break;
             case Type::MessageUITip: {
                 // 通用瞬态提示: 不进历史, 造一条本地行 (id 带 local_ 前缀,

@@ -286,7 +286,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
              return boolText(cfg.worktreeEnable);
          }}
     );
-    // ---- 事件中枢 (yaml `event` 块) ----
+    // ---- 事件中心 (yaml `event` 块) ----
     out.push_back(
         {"event.value_max_bytes",
          "int (字节)",

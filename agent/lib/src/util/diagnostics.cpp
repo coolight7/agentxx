@@ -332,7 +332,7 @@ std::string buildDiagnosticsText(
         lines.push_back(fmt::format("- json: {}", ctx.metrics->toJson().dump()));
     }
 
-    // ---- 事件中枢 (事件/等待/投递统计; 不含值正文) ----
+    // ---- 事件中心 (事件/等待/投递统计; 不含值正文) ----
     if (ctx.eventHub) {
         lines.push_back("");
         lines.push_back("## event hub");

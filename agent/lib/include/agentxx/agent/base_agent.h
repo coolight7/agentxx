@@ -81,7 +81,7 @@ public:
     ///   上下文是唯一权威, 图状态不持有消息)
     /// - 增量事件经 io->sendToPeer(WireDelta) 推送 (io 端点须已设置 transport);
     ///   io 传 nullptr 时为 headless 模式, 不产出事件
-    /// - `inputSource`: 输入来源标记 (空 = 用户自己输入; `event:<事件名>` = 事件中枢投递),
+    /// - `inputSource`: 输入来源标记 (空 = 用户自己输入; `event:<事件名>` = 事件中心投递),
     ///   写进展示消息与 TurnStart 增量, 客户端只用于展示样式
     asio::awaitable<TurnResult> runTurnAsync(
         std::string_view             sessionId,
@@ -209,10 +209,10 @@ protected:
     /// - 幂等: 总线已存在时保留原对象, 插件早先挂上的订阅不失效
     void initEventBus();
 
-    /// 创建事件中枢 (值 / 状态 / 等待 / 投递) 并挂到 agent 总线上
+    /// 创建事件中心 (值 / 状态 / 等待 / 投递) 并挂到 agent 总线上
     /// - 按 AgentConfig 的 `event.*` 填预算与默认值
     /// - 注入"跑一轮"回调: 无驱动端 (headless) 且 `event.allow_headless_turn` 时
-    ///   由中枢自己开一轮 (否则只做延迟投递, 不烧额度)
+    ///   由事件中心自己开一轮 (否则只做延迟投递, 不烧额度)
     /// - 注入后重启时经 shutdownAsync 的 closeAll 清空等待与定时器
     void initEventHub(asio::any_io_executor executor);
 

@@ -193,7 +193,7 @@ struct AsyncWorkSpec {
     std::string       toolName;
     utilxx_base::Json toolArgs = utilxx_base::Json::object();
 
-    /// 任务结果标识 (回填到父 toolcall 的 tool_call_id; 仅日志与任务表用)
+    /// 任务结果标识 (写回到父 toolcall 的 tool_call_id; 仅日志与任务表用)
     std::string resultId;
 
     /// 以下三项由提交入口按 `AgentConfig` 填入 (调用方可不管)
@@ -267,7 +267,7 @@ struct AsyncWorkEntry {
     std::string    error;
     bool           hasError  = false;
     bool           canceled  = false;
-    bool           delivered = false; ///< 结果事件是否已发布到中枢
+    bool           delivered = false; ///< 结果事件是否已发布到事件中心
     /// 正在等这条任务终态的调用 (等待只在内存里, 终态时就清空)
     std::vector<std::weak_ptr<AsyncResultTicket>> waiters;
 

@@ -980,9 +980,9 @@ asio::awaitable<void> test_session_store_claim() {
     co_return;
 }
 
-/// 11. 创建者已销毁: 只靠提交快照继续跑完, 结果只落任务表 (无中枢可投递)
+/// 11. 创建者已销毁: 只靠提交快照继续跑完, 结果只落任务表 (无事件中心可投递)
 /// - `creator` 传空 + 快照里带配置: 仍能派生并跑完
-/// - 没有创建者上下文就没有中枢: `delivered=false`, 正文仍可在任务表查到
+/// - 没有创建者上下文就没有事件中心: `delivered=false`, 正文仍可在任务表查到
 asio::awaitable<void> test_creator_gone_still_runs() {
     auto fx = std::make_shared<AwFixture>();
     XX_TEST_EXPECT_TRUE(buildFixture(fx));

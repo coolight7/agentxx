@@ -50,7 +50,7 @@ static std::string defaultRootDir() {
 /// 表结构 (幂等)
 /// - view_message: seq 自增主键 + json; msg_id 为消息 id 的独立列 (带索引),
 ///   供 updateViewMessage 走索引定位 (如果用 json_extract(json,'$.id') 全表
-///   扫描 + 逐行 JSON 解析, 长会话 (数千条) 下每次 tool 结果回填都要重扫一遍)
+///   扫描 + 逐行 JSON 解析, 长会话 (数千条) 下每次 tool 结果写回都要重扫一遍)
 /// - 老库 (无 msg_id 列) 由 [ensureViewMessageMsgIdColumn] 迁移补齐
 /// - usage: 每次模型调用的用量记录 (成功/失败各一行), 供界面与诊断聚合
 static constexpr const char* kSessionSchema = R"sql(
@@ -247,7 +247,7 @@ void SessionStore::updateViewMessage(std::string_view sessionId, const ViewMessa
             }
             if (affected == 0) {
                 // 回退: 历史行 msg_id 为空 (老库迁移前写入且 json 中无 id) ——
-                // 用 json_extract 定位并顺带回填 msg_id (下次即走索引)
+                // 用 json_extract 定位并顺带补齐 msg_id (下次即走索引)
                 auto update = db.prepare("UPDATE view_message SET json = ?, msg_id = ? "
                                          "WHERE msg_id IS NULL AND json_extract(json, '$.id') = ?");
                 update.bindText(1, payload);
@@ -631,7 +631,7 @@ void SessionStore::applyMigrationStep(agentxx::util::SqliteDb& sessionDb, int st
         case 2:
             // v2: 输入收件箱 (session_input 表)
             // - 老库补表; 新库建表时已含 (IF NOT EXISTS 幂等)
-            // - 无需数据回填: 老库中的输入要么已经执行完 (不在库内), 要么随进程
+            // - 无需数据写回: 老库中的输入要么已经执行完 (不在库内), 要么随进程
             //   退出丢失 (老版本不持久化输入)
             sessionDb.exec("CREATE TABLE IF NOT EXISTS session_input ("
                            "    id           TEXT PRIMARY KEY,"
@@ -663,8 +663,8 @@ void SessionStore::applyMigrationStep(agentxx::util::SqliteDb& sessionDb, int st
 
 /// 迁移: 保证 view_message 有 msg_id 列与索引 (幂等)
 /// - 新库: CREATE TABLE 已含该列, 此处只补索引
-/// - 老库 (无该列): ALTER 增加列 → 从 json 回填 → 建索引; 已有数据不受影响
-///   (回填只补 msg_id, 不触碰 json 内容)
+/// - 老库 (无该列): ALTER 增加列 → 从 json 补齐 → 建索引; 已有数据不受影响
+///   (补齐只补 msg_id, 不触碰 json 内容)
 void SessionStore::ensureViewMessageMsgIdColumn(agentxx::util::SqliteDb& sessionDb) {
     bool hasMsgId = false;
     {
@@ -689,7 +689,7 @@ void SessionStore::ensureViewMessageMsgIdColumn(agentxx::util::SqliteDb& session
 
 /// 迁移: 保证 usage 有 cache_write_prompt_tokens 列 (幂等)
 /// - 新库: CREATE TABLE 已含该列, 此处什么都不用做
-/// - 老库 (无该列): ALTER 增加列并默认 0 (历史记录没有缓存写入量, 不猜测回填)
+/// - 老库 (无该列): ALTER 增加列并默认 0 (历史记录没有缓存写入量, 不猜测写回)
 void SessionStore::ensureUsageCacheWriteColumn(agentxx::util::SqliteDb& sessionDb) {
     bool hasColumn = false;
     {
@@ -1055,7 +1055,7 @@ SessionStore::SessionListPage
 
             // ---- 阶段 1: 仅 stat 各目录的有效修改时间 (不打开数据库) ----
             // 得到近似活动顺序与总会话数; mtime 与 lastActiveMs 强相关但不完全
-            // 一致 (tool 结果回填等只更新文件不改 meta), 故仅作读取顺序启发,
+            // 一致 (tool 结果写回等只更新文件不改 meta), 故仅作读取顺序启发,
             // 绝不据此跳过目录 (保证结果精确)
             struct DirHint {
                 fs::path dir;

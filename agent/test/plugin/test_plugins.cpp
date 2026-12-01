@@ -2063,7 +2063,7 @@ throw new Error("top-level rollback probe");
             XX_TEST_EXPECT_TRUE(tool != nullptr);
             if (tool) {
                 const auto result = co_await tool->execute_async(utilxx_base::Json{});
-                // 状态是成功: 文本原样透传 (不会被再包一层 `[Error: ...]`)
+                // 状态是成功: 文本原样传递 (不会被再包一层 `[Error: ...]`)
                 XX_TEST_EXPECT_TRUE(result.status == agentxx::util::ToolStatus::Ok);
                 XX_TEST_EXPECT_EQ(
                     result.text,
@@ -4169,7 +4169,7 @@ throw new Error("top-level rollback probe");
         XX_TEST_EXPECT_TRUE(probe.cancelRegistry.isCanceled(sid));
 
         auto payload = utilxx_base::Json{{"sessionId", sid}}.dump();
-        // 轮次开始的通知面就是这个广播频道 (事件中枢的值会镜像到这里)
+        // 轮次开始的通知面就是这个广播频道 (事件中心的值会镜像到这里)
         roundCtx->pluginManager->publishBroadcastValue("agentxx.agent.round.start", payload);
         XX_TEST_EXPECT_EQ(hits.load(), 1);
         XX_TEST_EXPECT_FALSE(probe.cancelRegistry.isCanceled(sid));

@@ -281,7 +281,7 @@ void ClientPluginManager::publishClientChannel(
         return;
     }
 
-    // 兜底声明 (内置频道已在构造时声明, 这里不改它们)
+    // 后备声明 (内置频道已在构造时声明, 这里不改它们)
     ensureClientChannelDeclared(channel);
 
     /// 发布者身份: 空 = 应用 (客户端主程序自己); 非空 = 代哪个插件发

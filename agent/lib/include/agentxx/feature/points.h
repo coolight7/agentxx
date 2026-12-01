@@ -9,7 +9,7 @@
 /// - `agentxx.agent.context.summarize`:   上下文压缩 (本轮不可调);
 /// - `agentxx.agent.tool.summarizeOutput`: 工具输出摘要 (第二批, 见设计文档 §8.3)。
 ///
-/// 命名约定与总线主题 / 中枢事件名同一套: 核心点落在 `agentxx.agent.*`,
+/// 命名约定与总线主题 / 事件中心事件名同一套: 核心点落在 `agentxx.agent.*`,
 /// 插件的点在 `plugin.<插件名>.*` (由插件自己写全名, 框架不补前缀)。
 #pragma once
 

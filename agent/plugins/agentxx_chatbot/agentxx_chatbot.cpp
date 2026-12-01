@@ -244,26 +244,26 @@ struct ChatbotCtx : public PluginBase {
     /// 为什么要绕一道: 插件接口表的 `publish` 是"投到主程序 IO 线程并等它执行"的同步
     /// 调用。工具工作体期间主程序 IO 线程正等着插件 io 线程交结果 —— 直接在那条线程上
     /// 发布就是两边互等 (实测死锁 25 秒后工具超时, 随后用已释放的栈崩溃)。
-    /// 因此: 快照 JSON 由插件 io 线程生成放这里, 再向主程序要一张驱动票
+    /// 因此: 快照 JSON 由插件 io 线程生成放这里, 再向主程序要一张驱动请求
     /// (`request_driver`, 任意线程可调且**不阻塞**), 由主程序在它自己的 IO 线程上回调
     /// 时直接发布 (IO 线程上 publish 是就地执行, 不等任何线程)。
     struct PanelOutbox {
         std::mutex  mutex;
         std::string json;
         bool        hasData = false;
-        /// 已有一张驱动票在路上 (不重复要票)
+        /// 已有一张驱动请求在路上 (不重复申请驱动)
         std::atomic<bool> driverPending{false};
-        /// 在途的票 (stop 时取消, 保证回调不会再落到已销毁的实例上)
+        /// 进行中的请求 (stop 时取消, 保证回调不会再落到已销毁的实例上)
         std::atomic<PluginxxDriver*> driver{nullptr};
     };
 
     PanelOutbox panelOutbox;
 
-    /// 发布一份当前状态的快照 (插件 io 线程生成 + 要票)
+    /// 发布一份当前状态的快照 (插件 io 线程生成 + 申请驱动)
     void publishPanel();
-    /// 向主程序要一张驱动票 (非阻塞; 已有票时不重复要)
+    /// 向主程序要一张驱动请求 (非阻塞; 已有请求时不重复要)
     void requestPanelDrive();
-    /// 驱动票回调 (主程序 IO 线程): 发布待发快照
+    /// 驱动请求回调 (主程序 IO 线程): 发布待发快照
     void onPanelDrive();
     /// 安排下一拍
     void schedulePanelTick();
@@ -448,7 +448,7 @@ struct ChatbotCtx : public PluginBase {
 /// 面板「后台任务」段的数据 (定义在下面; 这里先声明, 快照发布要用)
 std::vector<ac::PanelTaskView> panelTaskViewsOf(const ac::ChatbotTaskManager& tasks);
 
-/// 驱动票回调 (主程序 IO 线程; 不抛异常出边界)
+/// 驱动请求回调 (主程序 IO 线程; 不抛异常出边界)
 void PLUGINXX_CALL onPanelDriveTicket(void* ud) {
     auto* ctx = static_cast<ChatbotCtx*>(ud);
     if (ctx == nullptr) {
@@ -503,7 +503,7 @@ void ChatbotCtx::onPanelDrive() {
         agentxx::plugin::publishPluginBroadcastNoWait(host, iface.broadcasts, topicSv, jsonSv);
     }
 
-    // 发布期间插件 io 线程可能又攒了一份: 再要一张票
+    // 发布期间插件 io 线程可能又攒了一份: 再要一个请求
     bool again = false;
     {
         std::lock_guard lock(panelOutbox.mutex);
@@ -559,7 +559,7 @@ void ChatbotCtx::panelChanged() {
         return;
     }
     if (!onIoThread()) {
-        // 调度层的状态只在本线程变; 这里只是兜底 (不持有 this 以外的东西)
+        // 调度层的状态只在本线程变; 这里只是后备 (不持有 this 以外的东西)
         runOnIo([this]() {
             panelChanged();
         });
@@ -580,7 +580,7 @@ auto guardLogger(ChatbotCtx* ctx) noexcept {
     };
 }
 
-/* ==================== 平台状态回填 ==================== */
+/* ==================== 平台状态写回 ==================== */
 
 void updateAccountStatusJson(ChatbotCtx& ctx) {
     // 账号连接状态写进调度层 (供 `chatbot_status`)
@@ -850,7 +850,7 @@ asio::awaitable<void> registerToolsOn(ChatbotCtx& ctx, AgentRef ref) {
         "chatbot_send_message",
         "往当前聊天会话 (或指定会话) 发一条消息。这是你说话的唯一出口: 想让对方看到的话"
         "必须调用它。不想说话就不要调用, 并且让正文只写 [静默] 这一个标记 (不要写别的)——"
-        "没被调用的正文可能被插件兜底当成回复发出去。"
+        "没被调用的正文可能被插件当作后备回复发出去。"
         "一次可以调用多次 (不同话题分别回), 也可以用 replyTo 引用某条消息。",
         kSendMessageSchema,
         agentxx::plugin::onWorkerAsync(sendMessage)
@@ -999,7 +999,7 @@ std::string defaultPersonaPrompt(
         "\n"
         "规则:\n"
         "1. 想说话就调用 chatbot_send_message；不想说话就不调用, 并且让正文只写 [静默] 这一个"
-        "标记 (不要写别的)。没被调用的正文可能被插件兜底发出去, 所以「保持安静」这类备注"
+        "标记 (不要写别的)。没被调用的正文可能被插件作为后备发出去, 所以「保持安静」这类备注"
         "不能写在正文里。\n"
         "2. 一次可能收到多条消息：不同话题分别回复（多次调用工具，各自用 replyTo 引用对应消息），\n"
         "   同一话题合并成一条回复。\n"
@@ -1017,13 +1017,13 @@ std::string defaultPersonaPrompt(
 /// 静默约定 (作为独立的提示词段追加)
 ///
 /// 为什么不写死进 [defaultPersonaPrompt]: 用户换了自己的 `systemPrompt` 后仍然需要知道
-/// 「这轮不发言」怎么写 —— 兜底发送(见 `behavior.fallbackReply`)会把没调用工具的正文
+/// 「这轮不发言」怎么写 —— 后备发送(见 `behavior.fallbackReply`)会把没调用工具的正文
 /// 发出去, 没有这个标记模型只能写「（保持安静）」, 那句话就会被当成回复发到群里。
 /// 用户想改文案时, 在 `prompt.append` 里用同名键 `chatbot-silence` 覆盖即可。
 constexpr std::string_view kSilencePromptSection
     = "你发言只有 chatbot_send_message 一个出口。这轮你决定不发言时, 不要调用它, "
       "并且让正文只有一个 [静默] 标记 (不要写「保持安静」「收到, 不回复」这类说明, "
-      "没被调用的正文可能被插件兜底当成回复发出去)。";
+      "没被调用的正文可能被插件当作后备回复发出去)。";
 
 /// 输入格式说明 (作为独立的提示词段追加)
 ///
@@ -1051,7 +1051,7 @@ constexpr std::string_view kInputGuideSection
 ///
 /// - `args`:
 ///     - [persona] 人设配置
-///     - [fallbackReply] 行为配置里的兜底策略; 不是 `never` 时才追加静默约定段
+///     - [fallbackReply] 行为配置里的后备策略; 不是 `never` 时才追加静默约定段
 Json personaRootConfig(const ac::PersonaConfig& persona, std::string_view fallbackReply) {
     Json prompt = Json::object();
     if (!persona.prompt.systemPrompt.empty()) {
@@ -1063,7 +1063,7 @@ Json personaRootConfig(const ac::PersonaConfig& persona, std::string_view fallba
     {
         Json append = Json::object();
         // 先放插件自己的约定, 再放用户段: 同名键被用户覆盖
-        // (输入格式说明与兜底策略无关, 任何配置下都要给: 模型靠它判断“是不是叫我”)
+        // (输入格式说明与后备策略无关, 任何配置下都要给: 模型靠它判断“是不是叫我”)
         append["chatbot-input-guide"] = kInputGuideSection;
         if (fallbackReply != "never") {
             append["chatbot-silence"] = kSilencePromptSection;
@@ -1170,7 +1170,7 @@ asio::awaitable<void> subscribePanelEvents(ChatbotCtx& ctx) {
  * - 执行、并发额度与排队都在主程序 (`submit_async_work`);
  * - 插件只管业务任务记录 (`ChatbotTaskManager`) 与"结果怎么回到会话":
  *   通道还在就投成一条会话输入, 由人设组织语言回复; 通道已回收就直接发一条
- *   (被动→主动降级)。**没用** `notify_delivery`: 插件提交的任务挂在内置根的中枢上,
+ *   (被动→主动降级)。**没用** `notify_delivery`: 插件提交的任务挂在内置根的事件中心上,
  *   而聊天会话属于人设根, 那边投递会因"会话不存在"被丢掉。
  */
 
@@ -1242,7 +1242,7 @@ std::string taskPluginsJsonOf(const ac::PersonaConfig& persona) {
     return mount.dump();
 }
 
-/// 后台任务结果投递失败时的兜底: 直接发一条到会话 (没有通道可注入时)
+/// 后台任务结果投递失败时的后备: 直接发一条到会话 (没有通道可注入时)
 void sendTaskResultDirectly(ChatbotCtx& ctx, const ac::TaskRecord& record) {
     const ac::ChatKey key = ac::parseChatKey(record.chatKey);
     if (!key.valid()) {
@@ -1838,7 +1838,7 @@ void chatbotStart(ChatbotCtx& ctx, const PluginxxOperatorNotify* notify, Pluginx
     later.provider();
 }
 
-/// 停平台 / 关通道 / 卸根 / 停线程 / 收驱动票: 真实的清理主体 (协程)
+/// 停平台 / 关通道 / 卸根 / 停线程 / 结束驱动请求: 真实的清理主体 (协程)
 ///
 /// 阻塞点与以前一致 (`runOnIoBlocking` 驱动自有 io 线程), 只是卸根那条表调用
 /// 改成 `co_await` —— 同步形态已经删除。
@@ -1895,7 +1895,7 @@ asio::awaitable<void> chatbotStopBody(
     }
     // 幂等: 上面已停过 (未启动时也走到这里, io 为空则直接返回)
     c.stopIo();
-    // 面板驱动票收尾: 取消还没跑的票 (之后回调不会再落到本实例上)
+    // 面板驱动请求收尾: 取消还没执行的请求 (之后回调不会再落到本实例上)
     if (auto* driver = c.panelOutbox.driver.exchange(nullptr); driver != nullptr) {
         if (c.iface.scheduler && c.iface.scheduler->cancel_driver) {
             c.iface.scheduler->cancel_driver(driver);

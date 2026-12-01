@@ -3,7 +3,7 @@
 /// chatbot 纯逻辑: 切分 / 命令解析 / 输入块渲染 / 去重环 / 引用编号
 ///
 /// 这一层**不碰网络、不碰主程序**, 全部是可直接单测的纯函数 (测试模块 `chatbot_core`
-/// 直接 include 本头)。调度层负责把它们串起来。
+/// 直接 include 本头)。调度层负责把它们连接起来。
 ///
 /// 设计见 `resource/history/chatbot/plan.md` §10.2 / §9 / §7.4 / §7.5。
 #include "chatbot_types.h"
@@ -51,8 +51,8 @@ std::string normalizeOutboundText(std::string_view text);
 /// 判断一段正文是不是「本轮不发言」的标记
 ///
 /// 模型的正文默认有两个去处: 调 `chatbot_send_message` 才真正发出; 没调用时由
-/// `behavior.fallbackReply` 把最后一段正文兜底发出去(见 [ChatbotEngine::fallbackSend])。
-/// 兜底是为了救「忘了调工具」的轮次, 但它同时让「正文」变成了隐式出口 —— 模型想表达
+/// `behavior.fallbackReply` 把最后一段正文后备发出去(见 [ChatbotEngine::fallbackSend])。
+/// 后备是为了救「忘了调工具」的轮次, 但它同时让「正文」变成了隐式出口 —— 模型想表达
 /// 「这轮不说话」时写在正文里的备注(`（保持安静）`) 就会被当成回复发出去。
 /// 这里给出一个明确的约定: 正文只是一个标记时, 一律不发。
 ///

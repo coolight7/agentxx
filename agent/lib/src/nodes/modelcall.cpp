@@ -33,7 +33,7 @@ inline static constexpr std::string_view defaultContinueTip{"[Please continue]"}
 
 // 生成唯一的 tool_call id: 毫秒时间戳 + 32 位随机数
 // - 无需与已有 id 比较, 碰撞概率 ~2^-32 (同一毫秒内), 跨毫秒必然不同
-// - 相比按下标回填 call_{i}, 不会与 LLM 返回的 call_N 形式 id 冲突
+// - 相比按下标补齐 call_{i}, 不会与 LLM 返回的 call_N 形式 id 冲突
 // - 实现与各 Provider 共用 (见 provider_common.h), 避免多处拷贝不一致
 using agentxx::protocol::makeUniqueToolCallId;
 
@@ -485,7 +485,7 @@ neograph::CompletionParams ModelCallWrapNode::build_params(std::string_view sess
     neograph::CompletionParams params;
     params.model    = resolveCurrentModelName(sessionId);
     params.messages = std::move(messages);
-    // 多模态 URL 兜底过滤: 上游只接受 `data:` 或 http(s), 本地路径会被整轮拒绝
+    // 多模态 URL 后备过滤: 上游只接受 `data:` 或 http(s), 本地路径会被整轮拒绝
     // (HTTP 400 "media[0].url must use the http or https scheme")。
     // 写入侧已不再产生这类值, 但历史会话里可能残留 (某轮附件加载失败时写入过),
     // 那种脏数据会让该会话此后每一轮都失败 —— 在这里剔掉, 保证老会话能继续用。
@@ -512,7 +512,7 @@ neograph::CompletionParams ModelCallWrapNode::build_params(std::string_view sess
         }
     }
 
-    // 附件兜底: 当前模型未声明输入能力的媒体类型, 上下文里对应的 URL 全部剔掉
+    // 附件后备: 当前模型未声明输入能力的媒体类型, 上下文里对应的 URL 全部剔掉
     // - 这类值通常是旧版本或插件无条件投递时写入的 base64 (图片几 MB / 视频可达数十 MB),
     //   它们永久留在会话上下文里, 每轮请求都重发一次且上游整轮报错 -> 该会话再也跑不通
     // - 剔掉后文字与其它附件照常发送, 老会话自行恢复
@@ -897,7 +897,7 @@ void ModelCallWrapNode::repairMessages(neograph::graph::NodeInput& in) {
         }
 
         // 检查并修复 tool_call_id 重复:
-        // - LLM 可能返回重复的 tool_call id (重试/多轮时复用), provider 自动回填的
+        // - LLM 可能返回重复的 tool_call id (重试/多轮时复用), provider 自动补齐的
         //   call_{i} 也可能与 LLM 返回的 id 冲突, 重复 id 会让 tool 结果消息无法
         //   精确匹配对应的 assistant tool_call
         // - 重命名重复出现的 assistant tool_call id, 并按出现顺序同步更新对应
@@ -952,8 +952,8 @@ void ModelCallWrapNode::repairMessages(neograph::graph::NodeInput& in) {
                         toolResultIdxs[msgs[mi].tool_call_id].push_back(mi);
                     }
                 }
-                // 第三遍: 按 assistant 声明顺序一一回填 tool 结果 (k+1 偏移: 第1个结果对应原始调用)
-                // - 若 tool 结果缺失/乱序, 仅对存在的 k+1 位置回填, 不会错配到其他 id
+                // 第三遍: 按 assistant 声明顺序一一写回 tool 结果 (k+1 偏移: 第1个结果对应原始调用)
+                // - 若 tool 结果缺失/乱序, 仅对存在的 k+1 位置写回, 不会错配到其他 id
                 for (auto& [oldId, infos] : dupMap) {
                     auto                       it = toolResultIdxs.find(oldId);
                     const std::vector<size_t>* resultIdxs
@@ -965,7 +965,7 @@ void ModelCallWrapNode::repairMessages(neograph::graph::NodeInput& in) {
                             msgs[(*resultIdxs)[k + 1]].tool_call_id = info.newId;
                         } else if (resultIdxs && resultIdxs->size() == 1 && k == 0) {
                             // 边界: 仅1个 tool 结果但出现重复 assistant(重试场景),
-                            // 不回填保持原结果对应首次调用
+                            // 不写回保持原结果对应首次调用
                         }
                         XX_LOGW(
                             "RepairMessages: duplicate tool_call_id '{}' -> '{}' (msg {} tc {})",

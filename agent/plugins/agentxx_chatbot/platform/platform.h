@@ -60,7 +60,7 @@ public:
     /// - `done` 可能同步调用, 也可能稍后在该 io 线程上调用
     virtual void send(OutboundMessage msg, SendResultFn done) = 0;
 
-    /// 下载一个入站附件并回填 `localPath` (失败时保留 `url`, 由模型自己拉)
+    /// 下载一个入站附件并写回 `localPath` (失败时保留 `url`, 由模型自己拉)
     ///
     /// - 默认空实现 = 一律直给 URL (平台能力表里没有下载实现时)
     virtual void downloadAttachment(const std::string& accountId, MediaRef& ref) {

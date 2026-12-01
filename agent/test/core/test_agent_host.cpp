@@ -579,7 +579,7 @@ asio::awaitable<void> test_subagent_summarization_switch() {
 /// - A 执行 agentxx_subagent tool → 中断 → A 自身总线 (service.subagent 由
 ///   agent 节点容器 registerServer) 委派 → agent 节点容器派生 B (与根委派完全同路径, 无 agent
 ///   节点容器函数直调)
-/// - B 纯文本回复 → 结果沿 B → A → 根逐级 resume 回填
+/// - B 纯文本回复 → 结果沿 B → A → 根逐级 resume 写回
 /// - 嵌套深度仅作展示; 级联取消经 req.parentSessionId / req.cancelToken 生效
 /// - 全部节点回收 (registry 仅剩 root, runningSubagents == 0)
 /// - 本用例关掉后台任务 (`async_work.enable=false`): 要测的是“委派同步等结果”
@@ -655,7 +655,7 @@ asio::awaitable<void> test_host_spawn_nested_delegation() {
     );
     pumpIoUntil(io, finished);
 
-    // ① 嵌套委派结果: 孙 B 的纯文本回复沿两级回填
+    // ① 嵌套委派结果: 孙 B 的纯文本回复沿两级写回
     XX_TEST_EXPECT_TRUE(resp.has_value());
     if (resp.has_value()) {
         XX_TEST_EXPECT_EQ(resp->results.size(), size_t{1});
