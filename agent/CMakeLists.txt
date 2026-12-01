@@ -35,11 +35,13 @@ unset(_AGENTXX_CMAKE_VERSION)
 
 message("[agentxx] Release Version: ${AGENTXX_VERSION}")
 
-# ===== 对外标识的产品名 (编译期常量) =====
-# HTTP 服务端 Server 头 / 客户端 User-Agent 的产品标识。名字在编译 cxx_utilxx_base
-# 时定死 (该库构建时必须声明 XX_PRODUCT_NAME, 未声明直接配置失败), 这里给出顶层
-# 取值并经 cxx_utilxx_base_repo 的 CMAKE_ARGS 传下去。
-# 只允许 RFC 9110 token 字符 (字母数字与 !#$%&'*+.^_`|~-)。
+# ===== 对外标识 (编译期常量) =====
+# HTTP 服务端 Server 头 / 客户端 User-Agent 的产品标识与版本号。两者在编译
+# cxx_utilxx_base 时定死 (该库构建时必须声明 XX_PRODUCT_NAME / XX_VERSION_STRING,
+# 未声明直接配置失败), 这里给出顶层取值并传给两个自研库的嵌套构建
+# (cxx_utilxx 也声明同名变量并与 cxx_utilxx_base 核对, 不一致直接失败)。
+# 名字只允许 RFC 9110 token 字符 (字母数字与 !#$%&'*+.^_`|~-),
+# 版本号只允许字母数字与 . + -。
 if (NOT DEFINED AGENTXX_PRODUCT_NAME)
   set(AGENTXX_PRODUCT_NAME "Agentxx")
 endif ()
@@ -1631,6 +1633,7 @@ ExternalProject_Add(
   CMAKE_ARGS
     ${_AGENTXX_COMMON_CMAKE_ARGS}
     -DXX_PRODUCT_NAME=${AGENTXX_PRODUCT_NAME}
+    -DXX_VERSION_STRING=${AGENTXX_VERSION}
     -DCXX_UTILXX_BASE_ENABLE_CHARSET=ON
     -DCXX_UTILXX_BASE_USE_BOOST_ASIO=ON
     -DCXX_UTILXX_BASE_LINUX_IO_URING_SUPPORTED=${AGENTXX_LINUX_IO_URING_SUPPORTED}
@@ -1671,6 +1674,8 @@ ExternalProject_Add(
   INSTALL_ALWAYS TRUE
   CMAKE_ARGS
     ${_AGENTXX_COMMON_CMAKE_ARGS}
+    -DXX_PRODUCT_NAME=${AGENTXX_PRODUCT_NAME}
+    -DXX_VERSION_STRING=${AGENTXX_VERSION}
     -DCXX_UTILXX_ENABLE_HYPERSCAN=${AGENTXX_ENABLE_HYPERSCAN}
   CMAKE_CACHE_ARGS
     ${_AGENTXX_COMMON_CMAKE_CACHE_ARGS}
