@@ -33,7 +33,9 @@
 - [x] P4 局域网发现与跨设备（命令行部分）
   - [x] `cli list --lan`、`cli token fetch`、`--target <设备 id>` 经发现表换地址
   - [ ] 未做: 第一次远程调用的确认卡片 (P2 同一项), 没有它时 `/auth/token` 对远程回 `askUnavailable`
-- [ ] P5 与 musicxx / lumenxx 互通
+- [x] P5 与 musicxx / lumenxx 互通（只做兼容层）
+  - [x] `/control` 私有指令号映射 (5 条) 与 `/connectEvent` 回 4024; `control_peer` 30 项通过
+  - [ ] 未做: 对端的完整客户端（`/cli` 适配、跨 APP 令牌流程）与媒体相关接口 (计划内不做)
 - [ ] P6 插件接口
 
 ## 第一步：现状调查（agentxx）
@@ -341,6 +343,29 @@
 
 结果: `agent/script/windows_debug_build.bat` 通过; `control_uri control_mcp control_identity
 config_keys` 共 391 项通过。
+
+## 第十七步：P5 音乐系 `/control` 兼容层
+
+| 文件 | 改动 |
+|---|---|
+| `control/peer_compat.h` + `.cpp` | 指令号 → 命令映射 (100001 / 100002 / 100003 / 100004 / 100010)、参数转换、`{code, tip, data}` 应答 |
+| `control/constants.h` | 新增 `kRouteConnectEvent` |
+| `control/control_routes.cpp` | `/control` 加入允许路径并接进命令分发; `/connectEvent` 回 `4024` |
+| `test/core/test_control_peer.cpp` | 30 项: 映射、参数转换 (含 `wait=false`)、会话 id 两种写法、应答结构 |
+| `docs/zh-cn/design/control-plane.md` | 路由表补两行; 新增 4.4 兼容层一节; 当前限制同步 |
+
+说明: 对方指令号表只映射对得上的五条, 其余回 `4004` 让对面直接显示“不支持”; 音频共享、
+同步播放、`sign` 同账号判定不做 (计划内非目标)。
+
+结果 (Windows debug, 2026-12-02):
+
+| 项 | 结果 |
+|---|---|
+| `agent/script/windows_debug_build.bat` | 通过 (exit 0) |
+| `agentxx_test control_peer` | passed=30 failed=0 |
+| `control_uri control_mcp control_peer config_keys wire_roundtrip` | passed=648 failed=0 |
+
+未做: 与真实 musicxx / lumenxx 的对接 (需要同网段的对方 APP)。
 
 ## 验证命令
 

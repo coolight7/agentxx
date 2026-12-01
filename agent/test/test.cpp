@@ -20,6 +20,7 @@
 #include "agentxx-test/core/test_config_keys.h"
 #include "agentxx-test/core/test_config_validation.h"
 #include "agentxx-test/core/test_control_mcp.h"
+#include "agentxx-test/core/test_control_peer.h"
 #include "agentxx-test/core/test_control_identity.h"
 #include "agentxx-test/core/test_control_uri.h"
 #include "agentxx-test/core/test_datetime_tool.h"
@@ -360,6 +361,7 @@ int main(int argn, char** argv) {
         runSync("control_identity", agentxx::test::testControlIdentity);
         runSync("control_uri", agentxx::test::testControlUri);
         runSync("control_mcp", agentxx::test::testControlMcp);
+        runSync("control_peer", agentxx::test::testControlPeer);
         runSync("config_keys", agentxx::test::testConfigKeys);
         runSync("log_modules", agentxx::test::testLogModuleLevels);
         runSync("task_scope", agentxx::test::testTaskScopeSemantics);

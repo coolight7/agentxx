@@ -122,6 +122,8 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 | POST | `/mcp` | MCP JSON-RPC（`initialize` / `ping` / `tools/list` / `tools/call`） | 同上 |
 | GET | `/cli/stream` | SSE 事件流 | **必须带凭据** |
 | GET | `/auth/token` | 取本机令牌（只对回环放行） | 本机 |
+| POST | `/control` | musicxx / lumenxx 的私有指令号（兼容层） | 本机 / 令牌 |
+| ANY | `/connectEvent` | 播放状态推送，不实现，回 `4024` | 不要 |
 
 `/cli` 的请求体有三种写法，按顺序认：`{"cmd": "...", "args": {...}, "sessionId": "..."}`、
 `{"argv": ["--cmd", "...", "--args", "{...}"]}`、`{"uri": "agentxx://..."}`。
@@ -145,7 +147,25 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 
 频率限制按来源地址计数，`/cli` 每分钟 60 次，`/mcp` 每分钟 240 次（工具调用更密）。
 
-### 4.4 事件流
+### 4.4 音乐系兼容层 (`/control`)
+
+musicxx / lumenxx 用私有指令号（`POST /control {"id":N,…}`）控制同一层里别的 APP。
+agentxx 没有播放功能，所以只映射能对上的几条，其余一律回 `4004`（未知指令），
+让对方界面直接显示"不支持"，而不是等超时：
+
+| id | 命令 |
+|---|---|
+| 100001 | `input.send`（带 `wait=false`，不等回答） |
+| 100002 | `input.cancel` |
+| 100003 | `session.list` |
+| 100004 | `session.select` |
+| 100010 | `app.info` |
+
+应答用它们的结构 `{code, tip, data}`：成功 `2000`、鉴权 `4001`、参数 `4010`、未知指令 `4004`。
+`/connectEvent`（播放状态推送）不实现，回 `4024`。映射表在
+`agentxx/control/peer_compat.h`，路由在 `control_routes.cpp`。
+
+### 4.5 事件流
 
 `GET /cli/stream` 推送 SSE：`ready`（含 runtimeId 与会话）、`delta`、`turn_result`、`interrupt`、
 `interrupt_expired`、`context_stats`、`heartbeat`（15 秒无事件时发一条，防止中间设备断链）。
@@ -316,5 +336,6 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 - `remote_confirm` 从非本机来源调用一律拒绝：界面上的确认卡片还没做；
 - MCP 只有 POST `/mcp`，没有 SSE 通知通道；
 - 深链接只认 `remote_safe` 命令，且要求本机已有 runtime（不会为了链接自己启动一个）；
-- 跨设备命令行（`--target <远程 runtime>`）、与 musicxx / lumenxx 的 `/control` 互通尚未实现；
+- 跨设备命令行只支持“本机已有 runtime 帮查设备”的方式；与 musicxx / lumenxx 的 `/control`
+  兼容层只映射了五条指令，其余回 `4004`，没有实现媒体共享与同步播放；
 - 插件命令的注册入口（接口表 `agentxx.agent.control`）尚未实现。

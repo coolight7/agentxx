@@ -12,6 +12,7 @@
 #include "agentxx/control/peer_store.h"
 #include "agentxx/control/json_util.h"
 #include "agentxx/control/mcp_bridge.h"
+#include "agentxx/control/peer_compat.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/version.h"
 #include "asio/co_spawn.hpp"
@@ -257,7 +258,20 @@ asio::awaitable<void> ControlPlane::handleFallback(
     }
 
     if (path != kRouteCli && path != kRouteCliPing && path != kRouteCliList
-        && path != kRouteAuthToken && path != kRouteMcp) {
+        && path != kRouteAuthToken && path != kRouteMcp && path != kRouteControl) {
+        // `WS /connectEvent` 是音乐系的播放状态推送: 没有对应功能, 按它的错误码回 4024
+        if (path == kRouteConnectEvent) {
+            writeJsonResponse(
+                resp,
+                200,
+                peer_compat::reply(
+                    peer_compat::kCodeUnsupported,
+                    {},
+                    "agentxx 不提供播放状态事件"
+                )
+            );
+            co_return;
+        }
         writeJsonResponse(resp, 404, utilxx_base::Json{{"error", "not_found"}});
         co_return;
     }
@@ -363,6 +377,82 @@ asio::awaitable<void> ControlPlane::handleFallback(
         body["ok"]             = true;
         body["data"]           = std::move(data);
         writeJsonResponse(resp, 200, body);
+        co_return;
+    }
+
+    // ---- /control (musicxx / lumenxx 的私有指令号; 应答用它们的 {code, tip, data}) ----
+    if (path == kRouteControl) {
+        if (!isPost) {
+            writeJsonResponse(
+                resp,
+                200,
+                peer_compat::reply(peer_compat::kCodeBadArgs, {}, "只接受 POST")
+            );
+            co_return;
+        }
+        auto body = parseJsonSafe(req.body());
+        if (!body.is_object()) {
+            writeJsonResponse(
+                resp,
+                200,
+                peer_compat::reply(
+                    peer_compat::kCodeBadArgs,
+                    {},
+                    "请求体必须是 JSON 对象"
+                )
+            );
+            co_return;
+        }
+        const int64_t id    = body.value("id", int64_t{0});
+        auto          entry = peer_compat::lookup(id);
+        if (!entry.has_value()) {
+            writeJsonResponse(
+                resp,
+                200,
+                peer_compat::reply(
+                    peer_compat::kCodeUnknownCommand,
+                    {},
+                    fmt::format("agentxx 不支持指令 {}", id)
+                )
+            );
+            co_return;
+        }
+
+        CommandCall call;
+        call.face       = CommandFace::Http;
+        call.fromLocal  = peerAuth.local;
+        call.peer       = peerAuth.peer;
+        call.source     = peerAuth.local ? std::string{"local"} : std::string{"remote"};
+        call.tokenId    = authResult.tokenId;
+        call.tokenScope = authResult.scope;
+        call.sessionId  = peer_compat::sessionIdOf(body);
+        call.args       = peer_compat::argsFor(*entry, body);
+
+        uint64_t httpStatus = 200;
+        auto     envelope   = co_await runCommandEnvelope(
+            std::string{entry->cmd},
+            std::move(call),
+            &httpStatus
+        );
+        const bool ok = envelope.value("ok", false);
+        if (ok) {
+            writeJsonResponse(
+                resp,
+                200,
+                peer_compat::reply(
+                    peer_compat::kCodeOk,
+                    envelope.value("data", utilxx_base::Json::object())
+                )
+            );
+            co_return;
+        }
+        const auto error    = envelope.value("error", utilxx_base::Json::object());
+        const auto codeText = error.value("code", std::string{});
+        const auto message  = error.value("message", std::string{});
+        const int  code     = (codeText == "permission_denied" || codeText == "need_token")
+                                  ? peer_compat::kCodeAuth
+                                  : peer_compat::kCodeBadArgs;
+        writeJsonResponse(resp, 200, peer_compat::reply(code, {}, message));
         co_return;
     }
 

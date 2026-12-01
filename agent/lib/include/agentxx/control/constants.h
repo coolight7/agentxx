@@ -120,6 +120,8 @@ inline constexpr std::string_view kRouteCliStream  = "/cli/stream";
 inline constexpr std::string_view kRouteAuthToken  = "/auth/token";
 inline constexpr std::string_view kRouteMcp        = "/mcp";
 inline constexpr std::string_view kRouteControl    = "/control";
+/// 音乐系的播放状态推送 (不实现, 回 4024)
+inline constexpr std::string_view kRouteConnectEvent = "/connectEvent";
 inline constexpr std::string_view kRouteAgent      = "/agent";
 
 /// 客户端标记请求头 (只用于日志, 不参与鉴权)
