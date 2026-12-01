@@ -22,7 +22,7 @@ compiler-opts:
 llvm-path:
   - 'D:/0Acoolight/App/LLVM'
 functions:
-  include: # 精确放行 ffi_api.h 的 15 个导出符号 (v4 导出面)
+  include: # 精确放行 ffi_api.h 的 24 个导出符号 (v5 导出面)
     # ---- 内存 / 版本 / 错误信息 ----
     - 'agentxx_ffi_malloc'
     - 'agentxx_ffi_free'
@@ -42,14 +42,29 @@ functions:
     - 'agentxx_ffi_call_cancel'
     # ---- 本地同步 ----
     - 'agentxx_ffi_drain_logs'
+    # ---- 客户端插件界面 (v5: 嵌入方专用, 入参结构化/出参 JSON) ----
+    - 'agentxx_ffi_client_ui_snapshot'
+    - 'agentxx_ffi_client_ui_content'
+    - 'agentxx_ffi_client_ui_request'
+    - 'agentxx_ffi_client_ui_action'
+    - 'agentxx_ffi_client_ui_command'
+    - 'agentxx_ffi_client_ui_keybind'
+    - 'agentxx_ffi_client_ui_tool_row'
+    - 'agentxx_ffi_client_ui_region'
+    - 'agentxx_ffi_client_ui_client_state'
 structs:
   include:
     - 'AgentxxFFICallbacks'
     - 'AgentxxString'
     - 'AgentxxStringView'
+    # 客户端插件界面: 入参结构体 (漏了就只剩裸指针)
+    - 'AgentxxClientUiAction'
+    - 'AgentxxClientUiToolRowRequest'
 enums:
   include:
     - 'AgentxxFFIEventType'
+    - 'AgentxxClientUiActionKind'
+    - 'AgentxxClientUiToolPart'
 unnamed-enums:
   include:
     - 'AGENTXX_(OK|ERR_.*).*' # 错误码宏常量

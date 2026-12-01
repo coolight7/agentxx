@@ -10,8 +10,10 @@
 /// - 调用 (call / call_cancel): 所有业务操作都在 call 的 op 里, 新增能力不加符号
 #include "agentxx/ffi_api.h"
 #include "agentxx/version.h"
+#include "ffi_client_plugin.h"
 #include "ffi_ops.h"
 #include "ffi_runtime.h"
+#include "utilxx_base/json.h"
 #include "utilxx_base/log.h"
 
 #include <cstring>
@@ -104,6 +106,20 @@ bool callbacksValid(const AgentxxFFICallbacks* cb, std::string& err) {
     return true;
 }
 
+/// 校验带 struct_size 的入参结构体 (允许更大: 后续版本追加字段)
+template<typename T>
+bool inputStructValid(const T* value, std::string& err) {
+    if (value == nullptr) {
+        err = "null struct pointer";
+        return false;
+    }
+    if (value->struct_size < sizeof(T)) {
+        err = "struct_size 太小: 必须 >= sizeof(结构体)";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 // C 句柄实体: 持有运行时 (shared_ptr; 协程/回调经 shared_from_this 保活)。
@@ -112,6 +128,27 @@ bool callbacksValid(const AgentxxFFICallbacks* cb, std::string& err) {
 struct AgentxxFFIAgent {
     std::shared_ptr<FfiAgentRuntime> impl;
 };
+
+namespace {
+
+/// 客户端插件界面门面 (空 = 未启用客户端插件 / 还没建出来; 调用方按"空结果"处理)
+std::shared_ptr<agentxx::ffi::FfiClientPluginService> clientUiService(AgentxxFFIAgent* a) {
+    if (a == nullptr || !a->impl) {
+        return nullptr;
+    }
+    return a->impl->clientPlugins();
+}
+
+/// 句柄是否还能服务客户端界面调用 (停止后一律 ERR_STATE)
+bool clientUiUsable(AgentxxFFIAgent* a, AgentxxString* log) {
+    if (a->impl->state() == FfiAgentRuntime::State::Stopped) {
+        ffiFail(AGENTXX_FFI_ERR_STATE, "句柄已停止, 不再接受客户端界面调用", log);
+        return false;
+    }
+    return true;
+}
+
+} // namespace
 
 extern "C" {
 
@@ -411,6 +448,277 @@ int32_t AGENTXX_FFI_CALL
     }
     fillString(out, res);
     return ffiOk(log);
+}
+
+// ---------------------------------------------------------------------------
+// 客户端插件界面 (说明见 ffi_api.h 末尾那一组)
+// ---------------------------------------------------------------------------
+
+int32_t AGENTXX_FFI_CALL
+    agentxx_ffi_client_ui_snapshot(AgentxxFFIAgent* a, AgentxxString* out, AgentxxString* log) {
+    if (out == nullptr) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null out pointer", log);
+    }
+    out->data = nullptr;
+    out->size = 0;
+    if (a == nullptr || !a->impl) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null handle", log);
+    }
+    if (!clientUiUsable(a, log)) {
+        return AGENTXX_FFI_ERR_STATE;
+    }
+    try {
+        auto service = clientUiService(a);
+        fillString(
+            out,
+            service ? service->snapshotJson() : std::string{"{\"enabled\":false,\"loaded\":false}"}
+        );
+        return ffiOk(log);
+    } catch (...) {
+        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+    }
+}
+
+int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_content(
+    AgentxxFFIAgent*         a,
+    const AgentxxStringView* id,
+    AgentxxString*           out,
+    AgentxxString*           log
+) {
+    if (out == nullptr) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null out pointer", log);
+    }
+    out->data = nullptr;
+    out->size = 0;
+    if (a == nullptr || !a->impl) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null handle", log);
+    }
+    if (!clientUiUsable(a, log)) {
+        return AGENTXX_FFI_ERR_STATE;
+    }
+    try {
+        auto service = clientUiService(a);
+        fillString(
+            out,
+            service ? service->contentJson(toSv(id)) : std::string{"{\"found\":false}"}
+        );
+        return ffiOk(log);
+    } catch (...) {
+        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+    }
+}
+
+int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_request(
+    AgentxxFFIAgent*         a,
+    const AgentxxStringView* id,
+    uint8_t                  force,
+    AgentxxString*           out,
+    AgentxxString*           log
+) {
+    // force 预留: 库内按内容去重, 正在生成时再催不会重复执行
+    (void)force;
+    if (out == nullptr) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null out pointer", log);
+    }
+    out->data = nullptr;
+    out->size = 0;
+    if (a == nullptr || !a->impl) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null handle", log);
+    }
+    if (!clientUiUsable(a, log)) {
+        return AGENTXX_FFI_ERR_STATE;
+    }
+    try {
+        auto       service  = clientUiService(a);
+        const bool accepted = service && service->requestContent(toSv(id));
+        fillString(
+            out,
+            accepted ? std::string{"{\"accepted\":true}"} : std::string{"{\"accepted\":false}"}
+        );
+        return ffiOk(log);
+    } catch (...) {
+        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+    }
+}
+
+int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_action(
+    AgentxxFFIAgent*             a,
+    const AgentxxClientUiAction* action,
+    AgentxxString*               out,
+    AgentxxString*               log
+) {
+    if (out == nullptr) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null out pointer", log);
+    }
+    out->data = nullptr;
+    out->size = 0;
+    if (a == nullptr || !a->impl) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null handle", log);
+    }
+    std::string err;
+    if (!inputStructValid(action, err)) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, err, log);
+    }
+    if (!clientUiUsable(a, log)) {
+        return AGENTXX_FFI_ERR_STATE;
+    }
+    try {
+        auto        service = clientUiService(a);
+        std::string plugin;
+        const bool  handled = service && service->dispatchAction(*action, plugin);
+        utilxx_base::Json j = {{"handled", handled}};
+        if (!plugin.empty()) {
+            j["plugin"] = plugin;
+        }
+        fillString(out, j.dump());
+        return ffiOk(log);
+    } catch (...) {
+        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+    }
+}
+
+int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_command(
+    AgentxxFFIAgent*         a,
+    const AgentxxStringView* name,
+    const AgentxxStringView* args_json,
+    AgentxxString*           out,
+    AgentxxString*           log
+) {
+    if (out == nullptr) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null out pointer", log);
+    }
+    out->data = nullptr;
+    out->size = 0;
+    if (a == nullptr || !a->impl) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null handle", log);
+    }
+    if (!clientUiUsable(a, log)) {
+        return AGENTXX_FFI_ERR_STATE;
+    }
+    try {
+        auto       service = clientUiService(a);
+        const bool handled = service && service->invokeCommand(toSv(name), toSv(args_json));
+        fillString(
+            out,
+            handled ? std::string{"{\"handled\":true}"} : std::string{"{\"handled\":false}"}
+        );
+        return ffiOk(log);
+    } catch (...) {
+        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+    }
+}
+
+int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_keybind(
+    AgentxxFFIAgent*         a,
+    const AgentxxStringView* keys,
+    AgentxxString*           out,
+    AgentxxString*           log
+) {
+    if (out == nullptr) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null out pointer", log);
+    }
+    out->data = nullptr;
+    out->size = 0;
+    if (a == nullptr || !a->impl) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null handle", log);
+    }
+    if (!clientUiUsable(a, log)) {
+        return AGENTXX_FFI_ERR_STATE;
+    }
+    try {
+        auto       service = clientUiService(a);
+        const bool handled = service && service->dispatchKeybind(toSv(keys));
+        fillString(
+            out,
+            handled ? std::string{"{\"handled\":true}"} : std::string{"{\"handled\":false}"}
+        );
+        return ffiOk(log);
+    } catch (...) {
+        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+    }
+}
+
+int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_tool_row(
+    AgentxxFFIAgent*                     a,
+    const AgentxxClientUiToolRowRequest* request,
+    AgentxxString*                       out,
+    AgentxxString*                       log
+) {
+    if (out == nullptr) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null out pointer", log);
+    }
+    out->data = nullptr;
+    out->size = 0;
+    if (a == nullptr || !a->impl) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null handle", log);
+    }
+    std::string err;
+    if (!inputStructValid(request, err)) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, err, log);
+    }
+    if (!clientUiUsable(a, log)) {
+        return AGENTXX_FFI_ERR_STATE;
+    }
+    try {
+        auto service = clientUiService(a);
+        fillString(
+            out,
+            service ? service->toolRowJson(*request)
+                    : std::string{"{\"matched\":false,\"pending\":false}"}
+        );
+        return ffiOk(log);
+    } catch (...) {
+        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+    }
+}
+
+int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_region(
+    AgentxxFFIAgent*         a,
+    const AgentxxStringView* id,
+    int32_t                  width,
+    int32_t                  height,
+    uint8_t                  visible,
+    AgentxxString*           log
+) {
+    if (a == nullptr || !a->impl) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null handle", log);
+    }
+    if (id == nullptr) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null id", log);
+    }
+    if (!clientUiUsable(a, log)) {
+        return AGENTXX_FFI_ERR_STATE;
+    }
+    try {
+        if (auto service = clientUiService(a)) {
+            service->reportRegion(toSv(id), width, height, visible != 0);
+        }
+        return ffiOk(log);
+    } catch (...) {
+        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+    }
+}
+
+int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_client_state(
+    AgentxxFFIAgent*         a,
+    const AgentxxStringView* conn_state,
+    const AgentxxStringView* startup_progress,
+    AgentxxString*           log
+) {
+    if (a == nullptr || !a->impl) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null handle", log);
+    }
+    if (!clientUiUsable(a, log)) {
+        return AGENTXX_FFI_ERR_STATE;
+    }
+    try {
+        if (auto service = clientUiService(a)) {
+            service->reportClientState(toSv(conn_state), toSv(startup_progress));
+        }
+        return ffiOk(log);
+    } catch (...) {
+        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+    }
 }
 
 } // extern "C"

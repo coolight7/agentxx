@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agentxx/ffi_api.h"
+#include "agentxx/agent/config.h"
 #include "ffi_call.h"
 #include "ffi_client_io.h"
 #include "ffi_ops.h"
@@ -19,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 namespace asio = ::boost::asio;
 
@@ -31,6 +33,9 @@ class AgentSessionRuntime;
 } // namespace agent
 
 namespace ffi {
+
+/// 客户端插件界面门面 (实现见 ffi_client_plugin.h; 只在这里持有一份引用)
+class FfiClientPluginService;
 
 /// 把 C ABI 字符串视图转为 std::string_view (零拷贝; NULL/空视图返回空)
 ///
@@ -153,6 +158,11 @@ public:
 
     std::shared_ptr<FfiClientAgentIO> clientIO() const {
         return clientIO_;
+    }
+
+    /// 客户端插件界面门面 (`config_json` 的 `clientPlugins` 启用后才有)
+    std::shared_ptr<FfiClientPluginService> clientPlugins() const {
+        return clientPlugins_;
     }
 
     asio::io_context* clientIoCtx() const {
@@ -310,6 +320,21 @@ private:
     // ---- 语言设置 (langMutex_ 保护) ----
     mutable std::mutex langMutex_;
     std::string        language_ = "en";
+
+    // ---- 客户端插件 (config_json 的 clientPlugins / clientUi / plugins / dataDir) ----
+    /// 是否启用客户端插件加载 (缺少该项时旧行为: 不加载)
+    bool clientPluginsEnabled_ = false;
+    /// 插件数据目录的根 (`{dataDir}/plugins/data/{插件 id}/`)
+    std::string clientDataDir_;
+    /// 界面形态与动画等级 (`clientUi.kind` / `clientUi.animationLevel`)
+    std::string clientUiKind_           = "gui";
+    std::string clientUiAnimationLevel_ = "normal";
+    /// 界面能力段原文 (`clientUi.capabilities`; 空 = 不发布)
+    std::string clientUiCapabilitiesJson_;
+    /// 全部插件配置 (客户端加载时按 sides 过滤)
+    std::vector<agentxx::agent::PluginConfig> clientPluginConfigs_;
+    /// 客户端插件界面门面 (start 时创建; 收尾时释放)
+    std::shared_ptr<FfiClientPluginService> clientPlugins_;
 };
 
 } // namespace ffi

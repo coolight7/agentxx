@@ -1,5 +1,7 @@
 #include "ffi_runtime.h"
 
+#include "ffi_client_plugin.h"
+
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/config.h"
@@ -253,6 +255,26 @@ bool FfiAgentRuntime::buildConfigs(
             }
         }
 
+        // 客户端插件 (由本库加载并驱动界面; 缺省关闭 = 与旧版本行为一致)
+        // - `clientPlugins`: 是否启用
+        // - `clientUi`: 界面形态 / 动画等级 / 能力段 (加载后不可变, 见 ffi_api.h)
+        clientPluginsEnabled_ = cfgJ.value("clientPlugins", false);
+        clientDataDir_        = config->dataDir;
+        clientPluginConfigs_  = config->plugins;
+        if (cfgJ.contains("clientUi") && cfgJ["clientUi"].is_object()) {
+            // 字段类型不对时按默认值处理: 界面配置不应阻断启动
+            const auto& ui = cfgJ["clientUi"];
+            if (ui.contains("kind") && ui["kind"].is_string()) {
+                clientUiKind_ = ui["kind"].get<std::string>();
+            }
+            if (ui.contains("animationLevel") && ui["animationLevel"].is_string()) {
+                clientUiAnimationLevel_ = ui["animationLevel"].get<std::string>();
+            }
+            if (ui.contains("capabilities") && ui["capabilities"].is_object()) {
+                clientUiCapabilitiesJson_ = ui["capabilities"].dump();
+            }
+        }
+
         // HIL 中断等待嵌入方程序应答超时 (秒; 0=不限)
         interruptTimeout_
             = std::chrono::milliseconds(cfgJ.value("interruptTimeoutSec", int64_t{0}) * 1000);
@@ -452,6 +474,29 @@ int FfiAgentRuntime::start(std::string& err) {
     clientIO_->setAgentThreadId(serverThread_.get_id());
     clientIO_->setClientThreadId(clientThread_.get_id());
 
+    // 客户端插件: 管理器挂在 client io 线程上, 插件加载投成协程
+    // - 不等加载完成就发 EVT_READY: 插件加载可能拖很久, 宿主可以先画自己的界面;
+    //   加载完成后有 plugins_loaded 事件, 宿主那时候重取快照
+    {
+        FfiClientPluginOptions pluginOptions;
+        pluginOptions.enabled          = clientPluginsEnabled_;
+        pluginOptions.capabilitiesJson = clientUiCapabilitiesJson_;
+        pluginOptions.kind             = clientUiKind_;
+        pluginOptions.animationLevel   = clientUiAnimationLevel_;
+        pluginOptions.dataDir          = clientDataDir_;
+        pluginOptions.sessionId        = sessionId_;
+        pluginOptions.language         = language();
+        pluginOptions.plugins          = clientPluginConfigs_;
+        clientPlugins_                 = FfiClientPluginService::create(
+            clientIoCtx_->get_executor(),
+            clientIO_,
+            std::move(pluginOptions)
+        );
+        if (clientPlugins_) {
+            clientPlugins_->start();
+        }
+    }
+
     // 统一启动壳: 两端接起来 + init/驱动/关闭的顺序全部交给它
     // - loadPluginsInHost=false: FFI 不让主程序代劳加载插件 (加载要 co_await 插件的
     //   start/挂载事务, 这里交给 agent 自己在 init 里加载, 与单 agent 模式同一路径)
@@ -542,6 +587,11 @@ void FfiAgentRuntime::stopInternal() {
         onRuntimeStopping();
     }
 
+    // 2.5) 客户端插件收尾: 卸载回调要跑在 client io 线程上, 因此必须在停 io 之前
+    if (clientPlugins_) {
+        clientPlugins_->stop();
+    }
+
     // 3) 等待服务端点驱动循环退出 (最长 20s)
     if (auto server = serverIO()) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{20};
@@ -601,6 +651,7 @@ void FfiAgentRuntime::stopInternal() {
     agent_.reset();
     calls_.reset();
     logPumpTimer_.reset();
+    clientPlugins_.reset();
 }
 
 void FfiAgentRuntime::finishStop() {
@@ -628,6 +679,7 @@ int FfiAgentRuntime::stop(std::string& /*err*/) {
         clientIO_.reset();
         runtime_.reset();
         agent_.reset();
+        clientPlugins_.reset();
         finishStop();
         return AGENTXX_FFI_OK;
     }
@@ -919,6 +971,9 @@ void FfiAgentRuntime::setSessionBinding(std::string newSessionId) {
         std::lock_guard<std::mutex> lock(sessionMutex_);
         sessionId_ = newSessionId;
     }
+    if (clientPlugins_) {
+        clientPlugins_->setSessionId(newSessionId);
+    }
     if (clientIO_ && clientIoCtx_) {
         auto client = clientIO_;
         asio::post(*clientIoCtx_, [client, newSessionId = std::move(newSessionId)]() mutable {
@@ -936,6 +991,9 @@ void FfiAgentRuntime::applyLanguage(std::string normalized) {
     {
         std::lock_guard<std::mutex> lock(langMutex_);
         language_ = normalized;
+    }
+    if (clientPlugins_) {
+        clientPlugins_->setLanguage(normalized);
     }
     if (agent_ && serverIoCtx_) {
         auto ag  = agent_;

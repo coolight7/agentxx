@@ -54,7 +54,7 @@ class AgentxxFfiBindings {
   /// - [out_req_id]   成功时写入本次调用的序号 (非 NULL); 同步失败时不写 (保持 0)
   /// - [log]          同步失败的原因
   /// - `return` AGENTXX_FFI_OK = 已受理 (结果经 `EVT_RESULT`); 其余为同步参数/状态错误
-  /// (这种失败不会产生回执)
+  /// (这种失败不会产生应答)
   int agentxx_ffi_call(
     ffi.Pointer<AgentxxFFIAgent> a,
     ffi.Pointer<AgentxxStringView> request_json,
@@ -83,7 +83,7 @@ class AgentxxFfiBindings {
   /// 取消一次仍在等待的调用
   ///
   /// - 只停止"这次等待", 不撤回已经提交给服务端的操作 (要撤回输入请用 `input.cancel`)
-  /// - 该调用立刻以 `code=-9 canceled` 收尾; 迟到的服务端应答被丢弃 (不会产生第二条回执)
+  /// - 该调用立刻以 `code=-9 canceled` 收尾; 迟到的服务端应答被丢弃 (不会产生第二条应答)
   /// - `req_id` 不存在 (已完成/从未发出) 返回 AGENTXX_FFI_OK, 并在 log 里说明
   /// "already completed" —— 让竞态里的调用方不必把幂等取消当成错误
   /// - 可以取消本地 op (它们本就立即完成, 实际上取消不到)
@@ -106,6 +106,333 @@ class AgentxxFfiBindings {
   late final _agentxx_ffi_call_cancel = _agentxx_ffi_call_cancelPtr.asFunction<
       int Function(
           ffi.Pointer<AgentxxFFIAgent>, int, ffi.Pointer<AgentxxString>)>();
+
+  /// 派发一次动作 (按钮 / 控件 / 提交行)
+  ///
+  /// 出参 JSON: `{"handled":true,"plugin":"<插件名>"}`
+  /// - `handled` 表示"已交给插件" (投递到插件的执行线程), 不是"插件已经处理完";
+  /// 插件处理完的动作 (发消息 / toast / 重新生成内容) 照常走事件
+  /// - `kind` 为 ROUTE / NONE 时本函数返回 `handled:false` (那两类由宿主自己处理)
+  int agentxx_ffi_client_ui_action(
+    ffi.Pointer<AgentxxFFIAgent> a,
+    ffi.Pointer<AgentxxClientUiAction> action,
+    ffi.Pointer<AgentxxString> out,
+    ffi.Pointer<AgentxxString> log,
+  ) {
+    return _agentxx_ffi_client_ui_action(
+      a,
+      action,
+      out,
+      log,
+    );
+  }
+
+  late final _agentxx_ffi_client_ui_actionPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Int32 Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxClientUiAction>,
+              ffi.Pointer<AgentxxString>,
+              ffi.Pointer<AgentxxString>)>>('agentxx_ffi_client_ui_action');
+  late final _agentxx_ffi_client_ui_action =
+      _agentxx_ffi_client_ui_actionPtr.asFunction<
+          int Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxClientUiAction>,
+              ffi.Pointer<AgentxxString>,
+              ffi.Pointer<AgentxxString>)>();
+
+  /// 上报宿主自己的连接状态 (喂 `agentxx.client.state` 与 `get_client_state()`)
+  ///
+  /// - [conn_state] 连接状态: `connecting` / `ready` / `reconnecting` / `stopped`
+  /// - [startup_progress] 启动进度 (可空)
+  int agentxx_ffi_client_ui_client_state(
+    ffi.Pointer<AgentxxFFIAgent> a,
+    ffi.Pointer<AgentxxStringView> conn_state,
+    ffi.Pointer<AgentxxStringView> startup_progress,
+    ffi.Pointer<AgentxxString> log,
+  ) {
+    return _agentxx_ffi_client_ui_client_state(
+      a,
+      conn_state,
+      startup_progress,
+      log,
+    );
+  }
+
+  late final _agentxx_ffi_client_ui_client_statePtr = _lookup<
+          ffi.NativeFunction<
+              ffi.Int32 Function(
+                  ffi.Pointer<AgentxxFFIAgent>,
+                  ffi.Pointer<AgentxxStringView>,
+                  ffi.Pointer<AgentxxStringView>,
+                  ffi.Pointer<AgentxxString>)>>(
+      'agentxx_ffi_client_ui_client_state');
+  late final _agentxx_ffi_client_ui_client_state =
+      _agentxx_ffi_client_ui_client_statePtr.asFunction<
+          int Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Pointer<AgentxxString>)>();
+
+  /// 执行一个 `/` 命令 (命中插件注册的命令就交给它, 不发给模型)
+  ///
+  /// 出参 JSON: `{"handled":true}`
+  /// - [args_json] 命令参数 (JSON 对象文本; 空 = `{}`); 命令行习惯传 `{"text":"..."}`
+  int agentxx_ffi_client_ui_command(
+    ffi.Pointer<AgentxxFFIAgent> a,
+    ffi.Pointer<AgentxxStringView> name,
+    ffi.Pointer<AgentxxStringView> args_json,
+    ffi.Pointer<AgentxxString> out,
+    ffi.Pointer<AgentxxString> log,
+  ) {
+    return _agentxx_ffi_client_ui_command(
+      a,
+      name,
+      args_json,
+      out,
+      log,
+    );
+  }
+
+  late final _agentxx_ffi_client_ui_commandPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Int32 Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Pointer<AgentxxString>,
+              ffi.Pointer<AgentxxString>)>>('agentxx_ffi_client_ui_command');
+  late final _agentxx_ffi_client_ui_command =
+      _agentxx_ffi_client_ui_commandPtr.asFunction<
+          int Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Pointer<AgentxxString>,
+              ffi.Pointer<AgentxxString>)>();
+
+  /// 一份内容的最新结果
+  ///
+  /// 出参 JSON: `{"found":true,"id","slot","title","rev","hasResult","json","data"}`
+  /// - [id] 内容全名 (`plugin.<插件 id>.<短名>`); 给短名时按"唯一命中"解析
+  /// - `json` 是界面描述层的原文 (宿主自己解析); `data` 是同一次的附带数据
+  /// - `hasResult` 为 false 表示还没生成出结果, 此时 `json` 为空串 (界面不占位)
+  int agentxx_ffi_client_ui_content(
+    ffi.Pointer<AgentxxFFIAgent> a,
+    ffi.Pointer<AgentxxStringView> id,
+    ffi.Pointer<AgentxxString> out,
+    ffi.Pointer<AgentxxString> log,
+  ) {
+    return _agentxx_ffi_client_ui_content(
+      a,
+      id,
+      out,
+      log,
+    );
+  }
+
+  late final _agentxx_ffi_client_ui_contentPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Int32 Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Pointer<AgentxxString>,
+              ffi.Pointer<AgentxxString>)>>('agentxx_ffi_client_ui_content');
+  late final _agentxx_ffi_client_ui_content =
+      _agentxx_ffi_client_ui_contentPtr.asFunction<
+          int Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Pointer<AgentxxString>,
+              ffi.Pointer<AgentxxString>)>();
+
+  /// 派发一个快捷键 (交给插件注册的处理函数)
+  ///
+  /// 出参 JSON: `{"handled":true}`
+  /// - [keys] 必须是规范化后的组合键描述 (小写、修饰键顺序 ctrl/alt/shift/super,
+  /// `control`→`ctrl`、`cmd`/`win`/`meta`→`super`、`return`→`enter`), 例如 `ctrl+shift+p`;
+  /// 与注册表快照里的 `keybinds[].keys` 同一格式
+  int agentxx_ffi_client_ui_keybind(
+    ffi.Pointer<AgentxxFFIAgent> a,
+    ffi.Pointer<AgentxxStringView> keys,
+    ffi.Pointer<AgentxxString> out,
+    ffi.Pointer<AgentxxString> log,
+  ) {
+    return _agentxx_ffi_client_ui_keybind(
+      a,
+      keys,
+      out,
+      log,
+    );
+  }
+
+  late final _agentxx_ffi_client_ui_keybindPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Int32 Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Pointer<AgentxxString>,
+              ffi.Pointer<AgentxxString>)>>('agentxx_ffi_client_ui_keybind');
+  late final _agentxx_ffi_client_ui_keybind =
+      _agentxx_ffi_client_ui_keybindPtr.asFunction<
+          int Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Pointer<AgentxxString>,
+              ffi.Pointer<AgentxxString>)>();
+
+  /// 上报一个展示区域的尺寸与可见性 (喂 `agentxx.client.regions` 与定时器的可见性门控)
+  ///
+  /// - [id] 区域归属 id (面板 / Info 段落 / 工具行的 id)
+  /// - [width]/[height] 可用宽高 (列/行; 0 = 未知)
+  /// - [visible] 该区域当前是否可见: 不可见时声明了 `pause_when_hidden` 的定时器暂停
+  int agentxx_ffi_client_ui_region(
+    ffi.Pointer<AgentxxFFIAgent> a,
+    ffi.Pointer<AgentxxStringView> id,
+    int width,
+    int height,
+    int visible,
+    ffi.Pointer<AgentxxString> log,
+  ) {
+    return _agentxx_ffi_client_ui_region(
+      a,
+      id,
+      width,
+      height,
+      visible,
+      log,
+    );
+  }
+
+  late final _agentxx_ffi_client_ui_regionPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Int32 Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Int32,
+              ffi.Int32,
+              ffi.Uint8,
+              ffi.Pointer<AgentxxString>)>>('agentxx_ffi_client_ui_region');
+  late final _agentxx_ffi_client_ui_region =
+      _agentxx_ffi_client_ui_regionPtr.asFunction<
+          int Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxStringView>,
+              int,
+              int,
+              int,
+              ffi.Pointer<AgentxxString>)>();
+
+  /// 催一次内容生成 (结果一定走事件, 返回值只表示受理)
+  ///
+  /// 出参 JSON: `{"accepted":true}`
+  /// - 库内按内容去重: 同一份内容同时只跑一次生成, 正在生成时再催不会重复执行
+  /// ([force] 预留给以后的强制刷新, 当前不改变去重行为)
+  /// - 只在"面板首次可见 / 变量变化 / 用户点刷新"时调, 不要每帧调
+  int agentxx_ffi_client_ui_request(
+    ffi.Pointer<AgentxxFFIAgent> a,
+    ffi.Pointer<AgentxxStringView> id,
+    int force,
+    ffi.Pointer<AgentxxString> out,
+    ffi.Pointer<AgentxxString> log,
+  ) {
+    return _agentxx_ffi_client_ui_request(
+      a,
+      id,
+      force,
+      out,
+      log,
+    );
+  }
+
+  late final _agentxx_ffi_client_ui_requestPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Int32 Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Uint8,
+              ffi.Pointer<AgentxxString>,
+              ffi.Pointer<AgentxxString>)>>('agentxx_ffi_client_ui_request');
+  late final _agentxx_ffi_client_ui_request =
+      _agentxx_ffi_client_ui_requestPtr.asFunction<
+          int Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxStringView>,
+              int,
+              ffi.Pointer<AgentxxString>,
+              ffi.Pointer<AgentxxString>)>();
+
+  /// 全量注册表快照: 插件 / 声明项 / 内容 / 插件自建插槽 / 命令 / 快捷键
+  ///
+  /// 出参 JSON: `{"enabled","loaded","kind","animationLevel","capabilities",
+  /// "plugins":[{name,version,description,enabled,path,commands[],interfaces{require,optional}}],
+  /// "skipped":[{name,reason}],"entries":[{plugin,id,shortId,slot,data,order}],
+  /// "contents":[{plugin,fullId,id,slot,title,depict,deps,order,rev,hasResult}],
+  /// "slots":[{plugin,id,kind}],"commands":[{plugin,name,description}],
+  /// "keybinds":[{plugin,keys,description}]}`
+  /// - 内容本体不在这里 (可能接近 1 MiB), 用 agentxx_ffi_client_ui_content 单取
+  /// - 首屏、重连、换会话、收到 `*_changed` / `plugins_loaded` 事件后各取一次
+  int agentxx_ffi_client_ui_snapshot(
+    ffi.Pointer<AgentxxFFIAgent> a,
+    ffi.Pointer<AgentxxString> out,
+    ffi.Pointer<AgentxxString> log,
+  ) {
+    return _agentxx_ffi_client_ui_snapshot(
+      a,
+      out,
+      log,
+    );
+  }
+
+  late final _agentxx_ffi_client_ui_snapshotPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Int32 Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxString>,
+              ffi.Pointer<AgentxxString>)>>('agentxx_ffi_client_ui_snapshot');
+  late final _agentxx_ffi_client_ui_snapshot =
+      _agentxx_ffi_client_ui_snapshotPtr.asFunction<
+          int Function(ffi.Pointer<AgentxxFFIAgent>, ffi.Pointer<AgentxxString>,
+              ffi.Pointer<AgentxxString>)>();
+
+  /// 工具行 (折叠头 / 展开体) 的插件内容
+  ///
+  /// 出参 JSON (折叠头): `{"matched","pending","isDecor","text"}`
+  /// 出参 JSON (展开体): `{"matched","pending","isDecor","items":[...]}`
+  /// - `matched` 为 false 表示插件没给内容 → 宿主用自己的默认渲染
+  /// - `pending` 为 true 表示这次还没算出来 (本次用 `text` / `items` 里的上一份内容);
+  /// 结果到达时会有 `tool_render_updated` 事件, 届时重新问一次
+  /// - 结果按 (调用 id, 折叠/展开) 由库缓存, 宿主不必自己拼缓存键
+  int agentxx_ffi_client_ui_tool_row(
+    ffi.Pointer<AgentxxFFIAgent> a,
+    ffi.Pointer<AgentxxClientUiToolRowRequest> request,
+    ffi.Pointer<AgentxxString> out,
+    ffi.Pointer<AgentxxString> log,
+  ) {
+    return _agentxx_ffi_client_ui_tool_row(
+      a,
+      request,
+      out,
+      log,
+    );
+  }
+
+  late final _agentxx_ffi_client_ui_tool_rowPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Int32 Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxClientUiToolRowRequest>,
+              ffi.Pointer<AgentxxString>,
+              ffi.Pointer<AgentxxString>)>>('agentxx_ffi_client_ui_tool_row');
+  late final _agentxx_ffi_client_ui_tool_row =
+      _agentxx_ffi_client_ui_tool_rowPtr.asFunction<
+          int Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxClientUiToolRowRequest>,
+              ffi.Pointer<AgentxxString>,
+              ffi.Pointer<AgentxxString>)>();
 
   /// 创建 agent 运行时句柄 (未启动; 同步构造对象与配置, 不启动线程)
   /// - `args`:
@@ -356,7 +683,7 @@ class AgentxxFfiBindings {
       .asFunction<void Function(ffi.Pointer<AgentxxString>)>();
 }
 
-const int AGENTXX_FFI_API_VERSION = 4;
+const int AGENTXX_FFI_API_VERSION = 5;
 
 const int AGENTXX_FFI_ERR_CANCELED = -9;
 
@@ -381,6 +708,117 @@ const int AGENTXX_FFI_ERR_STATE = -2;
 const int AGENTXX_FFI_ERR_TIMEOUT = -7;
 
 const int AGENTXX_FFI_OK = 0;
+
+/// 一次动作派发 (按钮点击、控件值提交、`__submit` / `__cancel`)
+///
+/// 字段来源 (宿主怎么填):
+/// - [plugin]    内容归属的插件名; 空串时从 [owner_id] 的全名 `plugin.<插件 id>.<短名>` 推导
+/// - [target_id] 归属键: 面板 / Info 段落 / 工具行的 id (空串 = 该插件的实例级默认绑定)
+/// - [owner_id]  触发这个动作的内容全名 (宿主从内容快照里拿)
+/// - [name]      CALL 的能力名 / 提交行动作 id (`__submit` / `__cancel`) / ROUTE 的地址
+/// - [args_json] 动作参数 (JSON 对象文本; 可空)
+/// - [value_json] 控件当前值 (JSON; 对象时与 [args_json] 浅合并, 后者的同名键被覆盖;
+/// 非对象时放进 `value` 字段). 表单提交约定传 `{"values": {控件 id: 值}}`
+final class AgentxxClientUiAction extends ffi.Struct {
+  /// < = sizeof(AgentxxClientUiAction)
+  @ffi.Uint32()
+  external int struct_size;
+
+  @ffi.UnsignedInt()
+  external int kindAsInt;
+
+  AgentxxClientUiActionKind get kind =>
+      AgentxxClientUiActionKind.fromValue(kindAsInt);
+
+  external AgentxxStringView plugin;
+
+  external AgentxxStringView target_id;
+
+  external AgentxxStringView owner_id;
+
+  external AgentxxStringView name;
+
+  external AgentxxStringView args_json;
+
+  external AgentxxStringView value_json;
+}
+
+/// 动作类型 (FFI 面自己的取值; 与描述层的动作种类一一对应)
+enum AgentxxClientUiActionKind {
+  /// < 调用能力 (按钮 / 控件 / 提交行)
+  AGENTXX_CLIENT_UI_ACTION_CALL(0),
+
+  /// < 路由 (如 ext://<插件>/<内容 id>), 由宿主自己打开
+  AGENTXX_CLIENT_UI_ACTION_ROUTE(1),
+
+  /// < 无动作
+  AGENTXX_CLIENT_UI_ACTION_NONE(2);
+
+  final int value;
+  const AgentxxClientUiActionKind(this.value);
+
+  static AgentxxClientUiActionKind fromValue(int value) => switch (value) {
+        0 => AGENTXX_CLIENT_UI_ACTION_CALL,
+        1 => AGENTXX_CLIENT_UI_ACTION_ROUTE,
+        2 => AGENTXX_CLIENT_UI_ACTION_NONE,
+        _ => throw ArgumentError(
+            'Unknown value for AgentxxClientUiActionKind: $value'),
+      };
+}
+
+/// 工具行请求的是哪一部分
+enum AgentxxClientUiToolPart {
+  /// < 折叠头一行 (出参是纯文本)
+  AGENTXX_CLIENT_UI_TOOL_SUMMARY(0),
+
+  /// < 展开体 (出参是块树 JSON)
+  AGENTXX_CLIENT_UI_TOOL_BODY(1);
+
+  final int value;
+  const AgentxxClientUiToolPart(this.value);
+
+  static AgentxxClientUiToolPart fromValue(int value) => switch (value) {
+        0 => AGENTXX_CLIENT_UI_TOOL_SUMMARY,
+        1 => AGENTXX_CLIENT_UI_TOOL_BODY,
+        _ => throw ArgumentError(
+            'Unknown value for AgentxxClientUiToolPart: $value'),
+      };
+}
+
+/// 一次工具行渲染请求 (字符串只在调用期间借用)
+final class AgentxxClientUiToolRowRequest extends ffi.Struct {
+  /// < = sizeof(AgentxxClientUiToolRowRequest)
+  @ffi.Uint32()
+  external int struct_size;
+
+  external AgentxxStringView tool_call_id;
+
+  external AgentxxStringView tool_name;
+
+  /// < 这次调用的参数 (原始文本)
+  external AgentxxStringView args_json;
+
+  /// < 结果文本 (未完成时为空)
+  external AgentxxStringView result_text;
+
+  /// < 0/1
+  @ffi.Uint8()
+  external int finished;
+
+  /// < 0/1
+  @ffi.Uint8()
+  external int error;
+
+  /// < 可用宽度 (列; 0 = 未知)
+  @ffi.Int32()
+  external int max_width;
+
+  @ffi.UnsignedInt()
+  external int part$AsInt;
+
+  AgentxxClientUiToolPart get part$ =>
+      AgentxxClientUiToolPart.fromValue(part$AsInt);
+}
 
 final class AgentxxFFIAgent extends ffi.Opaque {}
 
@@ -417,7 +855,7 @@ enum AgentxxFFIEventType {
   /// < 收尾完成 (最后一个事件): {}
   AGENTXX_FFI_EVT_STOPPED(1),
 
-  /// < 调用回执: {reqId, op, ok, result?|error?}
+  /// < 调用应答: {reqId, op, ok, result?|error?}
   AGENTXX_FFI_EVT_RESULT(2),
 
   /// < 与具体调用无关的内部错误: {code, name, message}
@@ -438,7 +876,7 @@ enum AgentxxFFIEventType {
   /// < 上下文统计: wire context_stats JSON
   AGENTXX_FFI_EVT_CONTEXT_STATS(8),
 
-  /// < 模型状态广播 (非回执): wire model_info JSON
+  /// < 模型状态广播 (非应答): wire model_info JSON
   AGENTXX_FFI_EVT_MODEL_INFO(9),
 
   /// < 启动组件 (MCP/Skill/Memory/插件): wire JSON
@@ -447,7 +885,7 @@ enum AgentxxFFIEventType {
   /// < 消息队列变化: {sessionId, items[], state}
   AGENTXX_FFI_EVT_MESSAGE_QUEUE(11),
 
-  /// < 权限状态广播 (非回执): {fullAuth}
+  /// < 权限状态广播 (非应答): {fullAuth}
   AGENTXX_FFI_EVT_PERMISSION_STATE(12),
 
   /// < HIL 中断询问: {interruptId, sessionId, node, value, argJson}
@@ -463,7 +901,10 @@ enum AgentxxFFIEventType {
   AGENTXX_FFI_EVT_HOST_TOOL_CANCELED(16),
 
   /// < 插件事件转发: {topic, data}
-  AGENTXX_FFI_EVT_PLUGIN_DATA(17);
+  AGENTXX_FFI_EVT_PLUGIN_DATA(17),
+
+  /// 客户端插件界面事件: {kind, ...} (字段随 kind 变化, 见 ffi_api.h 末尾该组注释)
+  AGENTXX_FFI_EVT_CLIENT_PLUGIN(18);
 
   final int value;
   const AgentxxFFIEventType(this.value);
@@ -487,6 +928,7 @@ enum AgentxxFFIEventType {
         15 => AGENTXX_FFI_EVT_HOST_TOOL_CALL,
         16 => AGENTXX_FFI_EVT_HOST_TOOL_CANCELED,
         17 => AGENTXX_FFI_EVT_PLUGIN_DATA,
+        18 => AGENTXX_FFI_EVT_CLIENT_PLUGIN,
         _ =>
           throw ArgumentError('Unknown value for AgentxxFFIEventType: $value'),
       };

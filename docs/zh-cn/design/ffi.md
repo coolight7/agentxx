@@ -183,7 +183,7 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* 任意线程, 幂等 */
 - 该调用立刻以 `code=-9 canceled` 收尾; 迟到的服务端应答被丢弃 (不会产生第二条应答)
 - `reqId` 不存在 (已完成/从未发出) 返回 `OK` 并在 `log` 里说明 "already completed"
 
-### 4.3 导出符号清单 (15 个, 白名单见 `agent/lib/ffi_symbols.map`)
+### 4.3 导出符号清单 (24 个, 白名单见 `agent/lib/ffi_symbols.map`)
 
 | 分组 | 符号 | 说明 |
 |------|------|------|
@@ -194,14 +194,19 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* 任意线程, 幂等 */
 | 生命周期 | `agentxx_ffi_create` / `agentxx_ffi_start` / `agentxx_ffi_stop` / `agentxx_ffi_destroy` | 创建 (不启动线程) / 异步启动 (EVT_READY) / 异步停止 (EVT_STOPPED) / 销毁 (纯释放) |
 | 调用 | `agentxx_ffi_call` / `agentxx_ffi_call_cancel` | 唯一的业务入口与取消入口 |
 | 日志 | `agentxx_ffi_drain_logs` | 取走积压日志 `[{"level","message"},...]` |
+| 客户端插件界面 | `agentxx_ffi_client_ui_snapshot` / `_content` / `_request` / `_action` / `_command` / `_keybind` / `_tool_row` / `_region` / `_client_state` | 嵌入方程序画插件界面用 (见 4.13); 入参结构化, 出参 JSON |
 
-版本策略: 当前 `AGENTXX_FFI_API_VERSION` 为 **4**
+版本策略: 当前 `AGENTXX_FFI_API_VERSION` 为 **5**
 
 - 1 → 2: `agentxx_ffi_send_input` 的文本参数改为输入 JSON (支持附件)
 - 2 → 3: 展示历史单写者 (wire 协议 v4), delta 改为按消息 id 寻址的操作集合
 - 3 → 4: **导出面收敛为"提交 + 应答"**: 35 个符号 → 15 个; 删除全部同步阻塞查询、
   `send_wire` 与 `event_queue_*`; 新增 `call` / `call_cancel` 与 `EVT_RESULT` /
   `EVT_STOPPED`; `on_event` 的 payload 改为归回调所有; `stop` 改异步、`destroy` 变纯释放
+- 4 → 5: 新增客户端插件界面这一组 (9 个带类型导出函数 + 2 结构体 + 2 枚举) 与
+  `EVT_CLIENT_PLUGIN`; 原有 15 个符号的语义与结构体不变 (导出面 15 → 24)。
+  这一组为嵌入式界面专用、入参结构固定, 是"业务能力只加 op 名"的唯一例外
+  (理由见 4.13)
 
 绑定加载时应当校验 `agentxx_ffi_api_version() >= AGENTXX_FFI_API_VERSION`。
 
@@ -270,6 +275,7 @@ payload 均为 `AgentxxString*` JSON, **归回调所有**: 结构体与正文是
 | `EVT_HOST_TOOL_CALL` | `{"callId","name","argsJson","sessionId","timeoutSec"}` | 服务端请求嵌入方程序执行已注册的嵌入方工具 (见 4.8) |
 | `EVT_HOST_TOOL_CANCELED` | `{"callId","reason"}` | 嵌入方工具调用被取消 (停止/销毁时未应答的调用统一上报) |
 | `EVT_PLUGIN_DATA` | wire plugin_data JSON | agent 侧插件事件转发 (`{topic,data}`) |
+| `EVT_CLIENT_PLUGIN` | `{kind, ...}` | 客户端插件界面事件 (见 4.13): `plugins_loaded` / `content_registered` / `content_updated` / `content_removed` / `toast` / `overlay_open` / `overlay_close` / `tool_render_updated` / `send_message` / `request_cancel` / `plugin_data` |
 
 ### 4.6 配置与模型 JSON (`agentxx_ffi_create` 参数)
 
@@ -294,6 +300,12 @@ payload 均为 `AgentxxString*` JSON, **归回调所有**: 结构体与正文是
   "memoryFiles": ["..."],             // 上下文文件列表
   "mcpServers": {"ns": {"url": "...", "timeoutSec": 120}},
   "plugins": [{"path":"...", "enabled":true, "sides":"agent|client|auto", "args":{}}],
+  "clientPlugins": false,            // 是否让本库加载客户端插件并驱动界面 (缺省 false)
+  "clientUi": {                       // 客户端界面能力 (加载后不可变)
+    "kind": "gui",                   // tui / gui
+    "capabilities": { "apiVersion": 1, "blocks": ["Text"], "controls": ["buttons"] },
+    "animationLevel": "normal"       // normal / low / disabled (disabled 时插件定时器注册失败)
+  },
   "llmMaxRetry": 5,
   "agentName": "Agentxx",
   "language": "zh-cn",                // 界面/会话语言 (缺省 en)
@@ -539,6 +551,83 @@ delta.set_batch {maxDelayMs: 0}       → 关闭, 逐条事件 (默认关闭)
   嵌入方程序应当用这种形态
 - 每个实例的常驻线程: client io + server io (收尾期间多一条); 日志经 client io
   每秒 `pump()` 一次搬运, 不再单独起线程
+
+### 4.13 客户端插件界面 (`agentxx_ffi_client_ui_*`, 嵌入方专用)
+
+客户端插件由本库加载 (`clientPlugins: true`), 插件声明的界面由嵌入方程序自己画。
+TUI 在进程内直接调 `ClientPluginManager`, 不走这一组; 需要画界面的第三方嵌入方走这里。
+
+**为什么这一组加符号而不是加 op** (与 4.3 的"业务能力只加 op 名"不同):
+
+- 入参结构固定 (动作、工具行请求、区域上报)。导出结构体与枚举后, 各语言的绑定生成器
+  能给出带类型的签名: 字段名写错、枚举值传错、漏填 `struct_size` 会在编译期或首次
+  调用就暴露; 走 JSON op 只能到运行期才发现;
+- 这一组只有嵌在进程里的宿主会用, 而 op 表是"发往对端会话的操作", 两者不是一类。
+
+**出参仍然是 JSON**: 注册表条目数量与字段随上游演进, 结构体数组反而更容易和库版本对不上,
+而内容本体本身就是 JSON。界线是**入参结构化, 数据走 JSON**。
+
+| 函数 | 入参 | 出参 | 说明 |
+|------|------|------|------|
+| `agentxx_ffi_client_ui_snapshot` | – | `{enabled,loaded,kind,animationLevel,capabilities,plugins[],skipped[],entries[],contents[],slots[],commands[],keybinds[]}` | 全量注册表; 内容本体不在这里 |
+| `agentxx_ffi_client_ui_content` | `id` | `{found,id,shortId,slot,title,rev,hasResult,json,data}` | 一份内容的最新结果 (`id` 可给全名或唯一短名) |
+| `agentxx_ffi_client_ui_request` | `id` / `force` | `{accepted}` | 催一次生成; 库内按内容去重, 结果走事件 (`force` 预留) |
+| `agentxx_ffi_client_ui_action` | `AgentxxClientUiAction*` | `{handled,plugin}` | 按钮 / 控件 / 提交行; `ROUTE`/`NONE` 由宿主自己处理 |
+| `agentxx_ffi_client_ui_command` | `name` / `args_json` | `{handled}` | `/` 命令, 命中就不发给模型 |
+| `agentxx_ffi_client_ui_keybind` | `keys` | `{handled}` | 快捷键 (规范化描述, 与 `keybinds[].keys` 同格式) |
+| `agentxx_ffi_client_ui_tool_row` | `AgentxxClientUiToolRowRequest*` | `{matched,pending,isDecor,text}` 或 `{...,items[]}` | 工具行折叠头 / 展开体; 结果按 (调用, 部分) 由库缓存 |
+| `agentxx_ffi_client_ui_region` | `id` / `width` / `height` / `visible` | – | 上报展示区域, 喂 `agentxx.client.regions` 与定时器可见性门控 |
+| `agentxx_ffi_client_ui_client_state` | `conn_state` / `startup_progress` | – | 上报宿主连接状态, 喂 `agentxx.client.state` |
+
+两个入参结构体 (其余入参是字符串视图, 与其它导出函数一致):
+
+```c
+/* 一次动作派发 */
+typedef struct AgentxxClientUiAction {
+    uint32_t                  struct_size;   /* = sizeof */
+    AgentxxClientUiActionKind kind;          /* CALL=0 / ROUTE=1 / NONE=2 */
+    AgentxxStringView         plugin;        /* 空 = 从 owner_id 的全名推导 */
+    AgentxxStringView         target_id;     /* 面板/段落/工具行 id; 空 = 实例级默认绑定 */
+    AgentxxStringView         owner_id;      /* 触发它的内容全名 */
+    AgentxxStringView         name;          /* 能力名 / __submit / __cancel */
+    AgentxxStringView         args_json;
+    AgentxxStringView         value_json;    /* 控件值: 对象与 args_json 浅合并 */
+} AgentxxClientUiAction;
+
+/* 一次工具行请求 */
+typedef struct AgentxxClientUiToolRowRequest {
+    uint32_t                struct_size;
+    AgentxxStringView       tool_call_id, tool_name, args_json, result_text;
+    uint8_t                 finished, error;
+    int32_t                 max_width;       /* 0 = 未知 */
+    AgentxxClientUiToolPart part;            /* SUMMARY=0 / BODY=1 */
+} AgentxxClientUiToolRowRequest;
+```
+
+`EVT_CLIENT_PLUGIN` 的 `kind`:
+
+| kind | payload | 宿主做什么 |
+|------|---------|----------|
+| `plugins_loaded` | `{count, plugins[], skipped[]}` | 重取 `snapshot` (插件在 start 事务里注册的内容此时才齐全) |
+| `content_registered` | `{slot,id,title}` | 建面板 tab / 记候选名 |
+| `content_updated` | `{slot,id}` | 调 `_content` 重取这一份内容并重绘 |
+| `content_removed` | `{slot,id}` | 摘 tab / 清缓存 |
+| `toast` | `{text,level}` | 弹提示 (0 info / 1 warning / 2 error) |
+| `overlay_open` | `{plugin,type,title,payload,extraJson}` | 打开浮层 (0 mermaid / 1 text / 2 diff / 3 custom) |
+| `overlay_close` | `{plugin}` | 关闭浮层 |
+| `tool_render_updated` | `{toolCallId,toolName}` | 重新问 `_tool_row` |
+| `send_message` | `{text}` | 代发一条用户消息 (与用户输入同排队语义) |
+| `request_cancel` | `{sessionId}` | 取消当前轮次 (等价于用户按 Esc) |
+| `plugin_data` | `{topic,json}` | client → agent 的跨端插件数据 |
+
+其它约定:
+
+- **异步**: `_request` 只表示受理, 结果一定走事件; 宿主不要每帧催 (库内按内容去重)
+- **未启用**: `clientPlugins: false` 或管理器还没建出来时, 函数返回 `AGENTXX_FFI_OK`
+  并给空结果 (`enabled:false` / `found:false` / `matched:false`), 不必先探测能力
+- **会话切换**: `session.switch` 后宿主应清本地内容缓存并重新 `snapshot`
+- **区域与可见性**: 面板切走时 `visible:0`, 让声明了 `pause_when_hidden` 的定时器暂停
+- **错误可见性**: 内容生成失败保留上一份内容 (不推快照), 原因看 `agentxx_ffi_drain_logs`
 
 ## 5. 语言绑定与示例
 

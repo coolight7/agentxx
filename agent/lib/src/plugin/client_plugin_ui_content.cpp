@@ -711,6 +711,31 @@ std::string ClientPluginManager::listUiSlots(ClientPluginInstance* inst) const {
     return uiContent_.slotsJson(uiSlotCatalog_, inst ? uiInstancePluginId(inst->name) : std::string_view{});
 }
 
+bool ClientPluginManager::requestUiContentRefresh(std::string_view fullId) {
+    if (fullId.empty()) {
+        return false;
+    }
+    // 先按快照确认内容存在 (任意线程读快照), 免得每次都往 io 线程投一条无用任务
+    bool exists = false;
+    if (auto snapshot = uiContentSnapshot()) {
+        for (const auto& content : snapshot->contents) {
+            if (content.fullId == fullId) {
+                exists = true;
+                break;
+            }
+        }
+    }
+    if (!exists) {
+        return false;
+    }
+    auto              self = shared_from_this();
+    const std::string id{fullId};
+    asio::post(ioExecutor(), [self, id]() {
+        self->requestUiContent(id);
+    });
+    return true;
+}
+
 // =====================================================================
 // 生成 (投递到插件执行线程; 界面永远不等)
 // =====================================================================

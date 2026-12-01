@@ -2,9 +2,11 @@
 #
 # 目标: 将 libagentxx.so 导出面从"全部 C++ 符号 (约 17 万)"收敛为仅 FFI C API,
 # 供其他语言 FFI 干净调用 (dlopen/dlsym 只按名查找白名单符号):
-#   - 共 15 个符号 (agentxx/ffi_api.h): 内存/版本/生命周期 + call / call_cancel +
-#     两个本地同步查询 (get_capabilities / drain_logs)
-#   - 领域操作全部走 agentxx_ffi_call 的 op, 新增能力只加 op 名, 不再加符号
+#   - 共 24 个符号 (agentxx/ffi_api.h): 内存/版本/生命周期 + call / call_cancel +
+#     两个本地同步查询 (get_capabilities / drain_logs) + 客户端插件界面一组
+#     (agentxx_ffi_client_ui_*, 9 个)
+#   - 其余业务能力全走 agentxx_ffi_call 的 op, 新增能力只加 op 名, 不再加符号
+#   - 例外: 只有嵌入方专用、入参结构固定的组才加带类型导出函数 (目前仅客户端插件界面)
 # local: * 隐藏其余全部符号 (libagentxx 内部 C++ 符号、静态链接的第三方库
 #         符号: fmt/asio/sqlite/hyperscan/neograph 等), 避免污染 FFI 命名空间
 #
@@ -31,5 +33,15 @@
     agentxx_ffi_call;
     agentxx_ffi_call_cancel;
     agentxx_ffi_drain_logs;
+    # ---- 客户端插件界面 (嵌入方专用; 见 ffi_api.h 末尾) ----
+    agentxx_ffi_client_ui_snapshot;
+    agentxx_ffi_client_ui_content;
+    agentxx_ffi_client_ui_request;
+    agentxx_ffi_client_ui_action;
+    agentxx_ffi_client_ui_command;
+    agentxx_ffi_client_ui_keybind;
+    agentxx_ffi_client_ui_tool_row;
+    agentxx_ffi_client_ui_region;
+    agentxx_ffi_client_ui_client_state;
   local: *;
 };

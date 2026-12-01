@@ -204,7 +204,7 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* any thread, idempotent */
 - An unknown `reqId` (already done / never issued) returns `OK` with "already completed" in
   `log`, so races do not have to treat an idempotent cancel as an error.
 
-### 4.3 Exported Symbol Inventory (15 symbols, see `agent/lib/ffi_symbols.map`)
+### 4.3 Exported Symbol Inventory (24 symbols, see `agent/lib/ffi_symbols.map`)
 
 | Group | Symbols | Notes |
 |-------|---------|-------|
@@ -215,8 +215,9 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* any thread, idempotent */
 | Lifecycle | `agentxx_ffi_create` / `agentxx_ffi_start` / `agentxx_ffi_stop` / `agentxx_ffi_destroy` | Create (no threads) / async start (EVT_READY) / async stop (EVT_STOPPED) / destroy (pure release) |
 | Calls | `agentxx_ffi_call` / `agentxx_ffi_call_cancel` | The only business entry point and the cancel entry point |
 | Logs | `agentxx_ffi_drain_logs` | Drain buffered logs `[{"level","message"},...]` |
+| Client plugin UI | `agentxx_ffi_client_ui_snapshot` / `_content` / `_request` / `_action` / `_command` / `_keybind` / `_tool_row` / `_region` / `_client_state` | Host-side plugin UI (see 4.13); structured inputs, JSON outputs |
 
-Version policy: `AGENTXX_FFI_API_VERSION` is **4**
+Version policy: `AGENTXX_FFI_API_VERSION` is **5**
 
 - 1 → 2: the text parameter of `agentxx_ffi_send_input` became input JSON (attachments)
 - 2 → 3: single-writer view history (wire v4), deltas addressed by message id
@@ -224,6 +225,10 @@ Version policy: `AGENTXX_FFI_API_VERSION` is **4**
   queries, `send_wire` and `event_queue_*` removed; `call` / `call_cancel` and `EVT_RESULT` /
   `EVT_STOPPED` added; `on_event` payloads became callback-owned; `stop` became async and
   `destroy` became a pure release
+- 4 → 5: the client plugin UI group was added (9 typed exports + 2 structs + 2 enums) along
+  with `EVT_CLIENT_PLUGIN`; the existing 15 symbols keep their semantics and structs
+  (surface 15 → 24). It is the single exception to "business capabilities only add op names"
+  (rationale in 4.13)
 
 Bindings should verify `agentxx_ffi_api_version() >= AGENTXX_FFI_API_VERSION` when loading.
 
@@ -294,6 +299,7 @@ heap block, released with `agentxx_ffi_free(payload)` after reading the body
 | `EVT_HOST_TOOL_CALL` | `{"callId","name","argsJson","sessionId","timeoutSec"}` | The server asks the host to run a registered host tool (see 4.8) |
 | `EVT_HOST_TOOL_CANCELED` | `{"callId","reason"}` | Host-tool call canceled (unanswered calls are reported on stop/destroy) |
 | `EVT_PLUGIN_DATA` | wire plugin_data JSON | Agent-side plugin event forwarding (`{topic,data}`) |
+| `EVT_CLIENT_PLUGIN` | `{kind, ...}` | Client plugin UI events (see 4.13): `plugins_loaded` / `content_registered` / `content_updated` / `content_removed` / `toast` / `overlay_open` / `overlay_close` / `tool_render_updated` / `send_message` / `request_cancel` / `plugin_data` |
 
 ### 4.6 Configuration and Model JSON (`agentxx_ffi_create` parameters)
 
@@ -319,6 +325,12 @@ heap block, released with `agentxx_ffi_free(payload)` after reading the body
   "memoryFiles": ["..."],             // context files
   "mcpServers": {"ns": {"url": "...", "timeoutSec": 120}},
   "plugins": [{"path":"...", "enabled":true, "sides":"agent|client|auto", "args":{}}],
+  "clientPlugins": false,            // let this library load client plugins and drive the UI
+  "clientUi": {                       // client UI capabilities (immutable after load)
+    "kind": "gui",                   // tui / gui
+    "capabilities": { "apiVersion": 1, "blocks": ["Text"], "controls": ["buttons"] },
+    "animationLevel": "normal"       // normal / low / disabled (disabled rejects plugin timers)
+  },
   "llmMaxRetry": 5,
   "agentName": "Agentxx",
   "language": "zh-cn",                // UI/session language (default en)
@@ -585,6 +597,92 @@ failure `AGENTXX_FFI_ERR_INVALID` and `log` names the offending item):
   results and no UI should use that form
 - Resident threads per runtime: client io + server io (plus the finish thread while stopping);
   logs are pumped once per second on the client io instead of a dedicated thread
+
+### 4.13 Client Plugin UI (`agentxx_ffi_client_ui_*`, host-only)
+
+Client plugins are loaded by this library (`clientPlugins: true`) and the host draws the UI
+they declare. The TUI calls `ClientPluginManager` in-process and never uses this group;
+third-party hosts that draw their own UI do.
+
+**Why symbols instead of ops** (unlike "business capabilities only add op names" in 4.3):
+
+- The inputs are fixed shapes (action, tool-row request, region report). Exporting structs
+  and enums lets binding generators emit typed signatures, so a misspelled field, a wrong
+  enum value or a missing `struct_size` shows up at compile time or on the first call,
+  whereas JSON ops only fail at runtime;
+- Only hosts embedded in the process use this group, while the op table carries operations
+  sent to the peer session — they are not the same kind of thing.
+
+**Outputs stay JSON**: registry entry counts and fields evolve with upstream, so struct
+arrays would drift from the library version, and content bodies are JSON anyway. The line is
+**structured inputs, JSON data**.
+
+| Function | Inputs | Output | Notes |
+|----------|--------|--------|-------|
+| `agentxx_ffi_client_ui_snapshot` | – | `{enabled,loaded,kind,animationLevel,capabilities,plugins[],skipped[],entries[],contents[],slots[],commands[],keybinds[]}` | whole registry; content bodies are not included |
+| `agentxx_ffi_client_ui_content` | `id` | `{found,id,shortId,slot,title,rev,hasResult,json,data}` | latest result of one content (full id or a unique short id) |
+| `agentxx_ffi_client_ui_request` | `id` / `force` | `{accepted}` | ask for one generation; the library dedupes per content, the result arrives as an event (`force` reserved) |
+| `agentxx_ffi_client_ui_action` | `AgentxxClientUiAction*` | `{handled,plugin}` | buttons / controls / submit rows; `ROUTE`/`NONE` belong to the host |
+| `agentxx_ffi_client_ui_command` | `name` / `args_json` | `{handled}` | `/` commands; a hit is not sent to the model |
+| `agentxx_ffi_client_ui_keybind` | `keys` | `{handled}` | normalized key spec, same format as `keybinds[].keys` |
+| `agentxx_ffi_client_ui_tool_row` | `AgentxxClientUiToolRowRequest*` | `{matched,pending,isDecor,text}` or `{...,items[]}` | tool row header / body; cached by the library per (call, part) |
+| `agentxx_ffi_client_ui_region` | `id` / `width` / `height` / `visible` | – | feeds `agentxx.client.regions` and the timer visibility gate |
+| `agentxx_ffi_client_ui_client_state` | `conn_state` / `startup_progress` | – | feeds `agentxx.client.state` |
+
+The two input structs (the other inputs are string views, as elsewhere):
+
+```c
+/* one action dispatch */
+typedef struct AgentxxClientUiAction {
+    uint32_t                  struct_size;   /* = sizeof */
+    AgentxxClientUiActionKind kind;          /* CALL=0 / ROUTE=1 / NONE=2 */
+    AgentxxStringView         plugin;        /* empty = derive from owner_id */
+    AgentxxStringView         target_id;     /* panel/section/tool-row id; empty = instance default */
+    AgentxxStringView         owner_id;      /* full id of the content that triggered it */
+    AgentxxStringView         name;          /* capability / __submit / __cancel */
+    AgentxxStringView         args_json;
+    AgentxxStringView         value_json;    /* control value: objects merge into args_json */
+} AgentxxClientUiAction;
+
+/* one tool-row request */
+typedef struct AgentxxClientUiToolRowRequest {
+    uint32_t                struct_size;
+    AgentxxStringView       tool_call_id, tool_name, args_json, result_text;
+    uint8_t                 finished, error;
+    int32_t                 max_width;       /* 0 = unknown */
+    AgentxxClientUiToolPart part;            /* SUMMARY=0 / BODY=1 */
+} AgentxxClientUiToolRowRequest;
+```
+
+`EVT_CLIENT_PLUGIN` `kind` values:
+
+| kind | payload | what the host does |
+|------|---------|--------------------|
+| `plugins_loaded` | `{count, plugins[], skipped[]}` | re-fetch `snapshot` (content registered in the start transaction is complete now) |
+| `content_registered` | `{slot,id,title}` | create a panel tab / remember the title |
+| `content_updated` | `{slot,id}` | re-fetch that content with `_content` and redraw |
+| `content_removed` | `{slot,id}` | drop the tab / the cached entry |
+| `toast` | `{text,level}` | show a hint (0 info / 1 warning / 2 error) |
+| `overlay_open` | `{plugin,type,title,payload,extraJson}` | open an overlay (0 mermaid / 1 text / 2 diff / 3 custom) |
+| `overlay_close` | `{plugin}` | close the overlay |
+| `tool_render_updated` | `{toolCallId,toolName}` | ask `_tool_row` again |
+| `send_message` | `{text}` | deliver a user message on behalf of the plugin |
+| `request_cancel` | `{sessionId}` | cancel the current turn (same as Esc) |
+| `plugin_data` | `{topic,json}` | client → agent plugin data |
+
+Other rules:
+
+- **Async**: `_request` only means accepted, the result always arrives as an event; do not
+  call it every frame (the library dedupes per content)
+- **Disabled**: with `clientPlugins: false`, or before the manager exists, these functions
+  return `AGENTXX_FFI_OK` with empty results (`enabled:false` / `found:false` /
+  `matched:false`), so no capability probing is needed
+- **Session switch**: after `session.switch` the host clears its content cache and takes a new
+  `snapshot`
+- **Regions and visibility**: report `visible:0` when a panel is hidden so timers declared
+  with `pause_when_hidden` pause
+- **Error visibility**: a failed generation keeps the previous content (no snapshot push);
+  the reason is in `agentxx_ffi_drain_logs`
 
 ## 5. Language Bindings & Examples
 

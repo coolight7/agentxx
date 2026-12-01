@@ -766,6 +766,15 @@ public:
     int32_t undefineUiSlot(ClientPluginInstance* inst, std::string_view slot);
     std::string listUiSlots(ClientPluginInstance* inst) const;
 
+    /// 让一份内容按当前变量重新生成一次 (任意线程; 受理即返回)
+    ///
+    /// - `fullId`: 内容全名 `plugin.<插件 id>.<短名>`; 不存在返回 false
+    /// - 与注册时的自动生成同一条路径, 结果经 `uiAdapter()->onContentUpdated` 通知
+    /// - 同一份内容同时只跑一次生成: 正在生成时再催不会再排一次 (返回 true 表示
+    ///   内容存在且已请求; 不等于又来了一遍)
+    /// - 嵌入方 (FFI 宿主) 用它实现"面板首次可见 / 用户点刷新"; 不要每帧调
+    bool requestUiContentRefresh(std::string_view fullId);
+
     /// 取工具语义渲染结果 (UI 线程):
     /// - 命中缓存 (同输入特征) → 返回主程序拥有的结果, 不进入插件代码
     /// - 未命中 → 拷贝输入并派发到插件执行线程执行自定义 renderer, 本次返回
