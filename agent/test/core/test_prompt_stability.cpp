@@ -450,7 +450,7 @@ asio::awaitable<void> test_skill_name_adjudication() {
         XX_TEST_EXPECT_TRUE(shadowed[0][2].find("project-skills") != std::string::npos);
     }
 
-    // 摘除高优先级目录后, 同名技能由插件级目录接管 (重扫后生效)
+    // 移除高优先级目录后, 同名技能由插件级目录接管 (重扫后生效)
     skillMiddleware->removeSkillDirs({projectDir.string()});
     co_await runOneTurn(fx, "second turn");
     const auto request2 = g_da_sim_last_request.dump();

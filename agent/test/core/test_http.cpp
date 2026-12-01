@@ -1832,7 +1832,7 @@ asio::awaitable<void> test_http_client_dns_timeout() {
                         }
                     );
                 } catch (...) {
-                    // 取消产生的 operation_aborted 在此吞掉, 由 finished 标志验证结束
+                    // 取消产生的 operation_aborted 在此忽略, 由 finished 标志验证结束
                 }
                 finished.store(true);
             }),

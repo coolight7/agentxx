@@ -713,7 +713,7 @@ static asio::awaitable<void> fakeAgentHandler(HttpServer::WsStream& ws) {
         co_return;
     }
     // 与真实服务端同语义: 版本不在 [kMinVersion, kVersion] 内明确拒绝 (判定与原因文案
-    // 和服务端共用一份 `WireProtocol::checkVersion`), 并在回执里声明本端版本与能力
+    // 和服务端共用一份 `WireProtocol::checkVersion`), 并在应答里声明本端版本与能力
     // —— 客户端据此判断可用功能
     const auto clientVersion = static_cast<int>(hello->value("protocolVersion", int64_t{0}));
     const auto versionCheck  = agentxx::agent::WireProtocol::checkVersion(clientVersion);
@@ -801,7 +801,7 @@ static asio::awaitable<void> fakeOldServerHandler(HttpServer::WsStream& ws) {
 static asio::awaitable<void> test_remote_client_handshake() {
     HttpServer server({.address = "127.0.0.1", .port = 0, .ioThreads = 1});
     server.enableWebSocket("/agent", fakeAgentHandler);
-    // 老服务端: 接受握手, 但回执里声明一个低于 `kMinVersion` 的版本 ——
+    // 老服务端: 接受握手, 但应答里声明一个低于 `kMinVersion` 的版本 ——
     // 客户端必须自己拒绝 (老服务端会按旧规则理解请求/数据)
     server.enableWebSocket("/agent-old", fakeOldServerHandler);
 
@@ -3237,7 +3237,7 @@ static asio::awaitable<void> test_agent_server_multi_client() {
         auto* a = std::get_if<agentxx::agent::WireHelloAck>(&*ack1);
         XX_TEST_EXPECT_TRUE(a != nullptr && a->ok);
         if (a != nullptr) {
-            // 服务端回执声明协议版本与能力
+            // 服务端应答声明协议版本与能力
             XX_TEST_EXPECT_EQ(a->protocolVersion, agentxx::agent::WireProtocol::kVersion);
             XX_TEST_EXPECT_GE(a->capabilities.size(), size_t{1});
             XX_TEST_EXPECT_TRUE(a->error.empty());
@@ -3489,7 +3489,7 @@ static asio::awaitable<void> test_view_messages_pagination() {
 // - 客户端在 hello 里声明首屏要多少条: -1 用服务端默认, 0 完整同步, >0 尾窗
 // ---------------------------------------------------------------------------
 
-/// 收下一条 sync (跳过握手回执/统计等其它消息; 最多等 limit 条)
+/// 收下一条 sync (跳过握手应答/统计等其它消息; 最多等 limit 条)
 asio::awaitable<std::optional<agentxx::agent::WireSyncPayload>> recvSyncMessage(
     agentxx::agent::ChannelAgentIOTransport& transport, int limit = 32
 ) {
@@ -3628,7 +3628,7 @@ static asio::awaitable<void> test_view_paging_with_store() {
         }
 
         // ---- 增量补拉前先刷展示历史: 刚定稿 (还在节流窗口) 的行不能丢 ----
-        // append 后不 flush: 上一行落库距今 <3s, 这一行只进了待落盘队列
+        // append 后不 flush: 上一行写入数据库距今 <3s, 这一行只进了待写入磁盘队列
         const auto lateId = sess->appendViewMessage(
             agentxx::agent::ViewMessage::makeText(
                 agentxx::agent::ViewMessage::Role::Assistant,
@@ -4317,7 +4317,7 @@ static asio::awaitable<void> test_add_model_config_via_wire() {
         asio::detached
     );
 
-    // ---- 1. 正常新增: 回执成功 + 模型信息带回新模型 + 当前会话切到新模型 ----
+    // ---- 1. 正常新增: 应答成功 + 模型信息带回新模型 + 当前会话切到新模型 ----
     {
         agentxx::agent::WireAddModel req;
         req.sessionId      = "add-model-session";
@@ -4378,7 +4378,7 @@ static asio::awaitable<void> test_add_model_config_via_wire() {
         XX_TEST_EXPECT_TRUE(text.find("reasoning_effort") != std::string::npos);
     }
 
-    // ---- 2. 非法配置 (地址与 Key 都缺省): 回执失败, 不注册也不落盘 ----
+    // ---- 2. 非法配置 (地址与 Key 都缺省): 应答失败, 不注册也不写入磁盘 ----
     {
         agentxx::agent::WireAddModel bad;
         bad.sessionId = "add-model-session";
@@ -4404,7 +4404,7 @@ static asio::awaitable<void> test_add_model_config_via_wire() {
         );
     }
 
-    // ---- 3. 重名: 回执失败, 配置文件保持原样 ----
+    // ---- 3. 重名: 应答失败, 配置文件保持原样 ----
     {
         const std::string            before = readWholeFile(cfgPath);
         agentxx::agent::WireAddModel dup;
@@ -4613,7 +4613,7 @@ static asio::awaitable<void> test_remote_user_input_attachment_oversize() {
     });
     clientT->send(input);
 
-    // 服务端应回执 rejected 且原因 = attachment_too_large
+    // 服务端应应答 rejected 且原因 = attachment_too_large
     auto ackMsg = co_await clientT->recv();
     XX_TEST_EXPECT_TRUE(ackMsg.has_value());
     if (ackMsg) {
@@ -4712,7 +4712,7 @@ static asio::awaitable<void> test_remote_user_input_attachment_count_limit() {
     co_return;
 }
 
-// 带附件的一轮对话: 附件必须组装进 LLM 请求体 (mock LLM 断言请求内容)
+// 带附件的一轮对话: 附件必须拼接进 LLM 请求体 (mock LLM 断言请求内容)
 static asio::awaitable<void> test_remote_user_input_attachment_to_llm() {
     auto ex = co_await asio::this_coro::executor;
 
@@ -4725,7 +4725,7 @@ static asio::awaitable<void> test_remote_user_input_attachment_to_llm() {
     cfg->model.baseUrl   = baseUrl;
     cfg->model.apiKey    = "EMPTY";
     cfg->model.modelName = "att-model";
-    // 图片输入能力: 客户端据此展示附件入口; 服务端组装请求体不依赖本开关
+    // 图片输入能力: 客户端据此展示附件入口; 服务端拼接请求体不依赖本开关
     cfg->model.imageInput = true;
     auto agent            = std::make_shared<agentxx::agent::BaseAgent>(cfg);
     co_await agent->init();
@@ -4784,7 +4784,7 @@ static asio::awaitable<void> test_remote_user_input_attachment_to_llm() {
     clientT->send(input);
 
     // 握手后会先收到 HelloAck/统计/权限状态等下行消息, 这里只等 LLM 请求到达
-    // (轮次真的开跑即证明输入被受理); 受理回执本身由附件用例单独覆盖
+    // (轮次真的开跑即证明输入被受理); 受理应答本身由附件用例单独覆盖
     bool sawRequest = false;
     for (int i = 0; i < 200; ++i) {
         if (g_da_sim_request_count > req0) {

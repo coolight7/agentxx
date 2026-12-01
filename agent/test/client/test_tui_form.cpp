@@ -1,4 +1,4 @@
-// 表单交互专项测试 (控件状态机 + 各接入点的结果回传契约)
+// 表单交互专项测试 (控件状态机 + 各接入点的结果回传约定)
 //
 // 背景: 控件 (checkbox/select/buttons/number/text) 与提交行的渲染、点击、键盘、
 // 校验、取值只有一份实现 (`ui_components.cpp` 的表单函数), 中断 / 插件面板 / 通用
@@ -271,7 +271,7 @@ void test_form_keyboard() {
     XX_TEST_EXPECT_TRUE(form.focusedId.empty());
 }
 
-/// 校验与取值: 越界写提示且拒绝提交; 通过后按控件形态组装值
+/// 校验与取值: 越界写提示且拒绝提交; 通过后按控件形态拼接值
 void test_form_validate_and_values() {
     auto                         items = formItems(R"([
         {"kind":"Control","control":"checkbox","id":"opt","label":"Opt","value":true},

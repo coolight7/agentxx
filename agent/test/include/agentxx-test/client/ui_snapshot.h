@@ -7,7 +7,7 @@
 /// 行/列, 让人一眼看出改了什么。
 ///
 /// - 基线目录: `agent/test/snapshots/ui/` (构建时经 `AGENTXX_UI_SNAPSHOT_DIR` 传入)
-/// - 一键更新: 设 `AGENTXX_UPDATE_UI_SNAPSHOTS=1` 运行测试, 基线被重写 (之后人工 review diff)
+/// - 一条命令更新: 设 `AGENTXX_UPDATE_UI_SNAPSHOTS=1` 运行测试, 基线被重写 (之后人工 review diff)
 /// - 覆盖范围: 表格 / 树 / 差异 / Markdown / 表单 / 窄终端 / CJK /
 ///   超长内容 / 未知组件降级
 #include <string>

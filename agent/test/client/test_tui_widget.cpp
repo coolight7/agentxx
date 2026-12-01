@@ -502,7 +502,7 @@ struct TestStatusContent {
 
 /// 造一份只含状态栏内容的声明式界面快照 (与管理器推快照的形状一致)
 ///
-/// 状态栏项就是 `status` 槽位上的一份内容: 有富片段时内容是一行横排块,
+/// 状态栏项就是 `status` 插槽上的一份内容: 有富片段时内容是一行横排块,
 /// 否则是一行 Text 块。这里按这两种形状造数据, 驱动渲染路径。
 std::shared_ptr<agentxx::plugin::ClientUiSnapshot> makeStatusSnapshot(
     const std::vector<TestStatusContent>& items
@@ -1157,7 +1157,7 @@ void test_info_sidebar_async_works() {
     TUISettings::instance().setLanguage(savedLang);
 }
 
-/// 记录收到的鼠标事件、固定返回指定"是否处理"的模态组件 (测试模态层的事件契约)
+/// 记录收到的鼠标事件、固定返回指定"是否处理"的模态组件 (测试模态层的事件约定)
 class ProbeModal : public ftxui::ComponentBase {
 public:
 
@@ -1201,7 +1201,7 @@ ftxui::Event wheelDownAt(int x, int y) {
     return ftxui::Event::Mouse("", m);
 }
 
-/// 模态层事件契约 (弹窗内容拖选复制的前提):
+/// 模态层事件约定 (弹窗内容拖选复制的前提):
 /// - 弹窗打开时事件只给弹窗, 主界面收不到 (阻塞层)
 /// - 左键按下/移动对外报"未处理": FTXUI 只在未处理时记录拖选 (见 App::HandleSelection),
 ///   如原样返回 true, 弹窗内永远无法选中文本

@@ -439,7 +439,7 @@ private:
 /// 链接行是 GitHub Release 发布页 (可直接拖选复制)。
 ///
 /// 交互: 点击 [ 前往下载 ] / Enter 触发 [onDownload] (由外部用系统默认程序
-/// 打开浏览器, 并决定是否关闭弹窗); Esc 关闭; 其余鼠标事件被吞掉 (模态)。
+/// 打开浏览器, 并决定是否关闭弹窗); Esc 关闭; 其余鼠标事件被忽略 (模态)。
 class UpdateNoticeOverlay : public ftxui::ComponentBase {
 public:
 
@@ -974,7 +974,7 @@ private:
     agentxx::client::UiFormState    form_;
     std::vector<pluginxx::ui::Item> formItems_;
 
-    /// 提交表单 (校验 → 组装 `{"values":{...}}` → 动作通道回传 __submit)
+    /// 提交表单 (校验 → 拼接 `{"values":{...}}` → 动作通道回传 __submit)
     void submitForm();
 
     /// markdown 渲染器生命周期 (Element 内部指向它; 随内容重建)

@@ -352,7 +352,7 @@ ClientPluginManager::ClientPluginManager(asio::any_io_executor ex, size_t worker
     setKindRegistry(
         pluginxx::PluginxxKindRegistry(buildClientKindSpecs(), AGENTXX_CLIENT_PLUGIN_API_VERSION)
     );
-    // 声明式界面: 槽位目录与初始快照 (界面线程随时可以读)
+    // 声明式界面: 插槽目录与初始快照 (界面线程随时可以读)
     uiSlotCatalog_ = buildClientUiSlotCatalog();
     publishUiContentSnapshot();
     // 客户端频道: 插件在 start 里就会订阅, 因此管理器构造时就声明好 (幂等)
@@ -404,7 +404,7 @@ std::string ClientPluginManager::dataDirOfPlugin(ClientPluginInstance& inst) {
     }
     inst.dataDirResolved = true;
     if (dataDir_.empty()) {
-        return inst.dataDir; // 没有数据目录: 插件不落盘
+        return inst.dataDir; // 没有数据目录: 插件不写入磁盘
     }
     std::string error;
     inst.dataDir = agentxx::plugin::ensurePluginDataDir(dataDir_, inst.name, &error);
@@ -426,13 +426,13 @@ void ClientPluginManager::onInstanceLoaded(ClientPluginInstance& inst) {
     setRegistryGeneration(inst.name, inst.lifetime ? inst.lifetime->generation() : 0, true);
 }
 
-/// 实例从插件表摘除: 清除实例代次登记
+/// 实例从插件表移除: 清除实例代次登记
 void ClientPluginManager::onInstanceUnloaded(ClientPluginInstance& inst) {
     setRegistryGeneration(inst.name, 0, false);
 }
 
 /// 停用收尾: 解释执行的形态先把脚本停掉
-/// - 注册已由骨架摘除; 脚本自己的计时器 / 回调要随卸载一起回收,
+/// - 注册已由框架移除; 脚本自己的计时器 / 回调要随卸载一起回收,
 ///   否则插件已停用而脚本还在后台跑;
 /// - 等待期间用户又启用它: 本次停用作废 (与 agent 侧同一处理), 交给启用事务
 ///   重新加载 (重复加载在运行器侧是幂等的)。
@@ -623,7 +623,7 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
             co_return nullptr;
         }
         if (infoReady) {
-            // 插件级闸门: 插件要求的最低主程序版本高于本端支持的版本时拒绝加载
+            // 插件级检查: 插件要求的最低主程序版本高于本端支持的版本时拒绝加载
             if (info.min_api_version > AGENTXX_CLIENT_PLUGIN_API_VERSION) {
                 XX_LOGE(
                     "[client_plugin] `{}` requires API version {} but this host supports {}",
@@ -703,7 +703,7 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
     auto        lifecycleDestroy = reinterpret_cast<PluginxxDestroyFn>(
         NativeLoader::sym(handle, AGENTXX_CLIENT_PLUGIN_SYMBOL_DESTROY, destroyErr)
     );
-    // create / stop / destroy 都必需: 缺任一说明插件未按当前契约导出, 拒绝加载。
+    // create / stop / destroy 都必需: 缺任一说明插件未按当前约定导出, 拒绝加载。
     if (entryFn && (!lifecycleStop || !lifecycleDestroy)) {
         XX_LOGE(
             "[client_plugin] `{}` missing lifecycle entry ({}: {}; {}: {}); plugins must export "
@@ -813,7 +813,7 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
 
 // ==================== 生命周期 (继承自 pluginxx::PluginHostLifecycle) ====================
 //
-// 卸载 / 关闭等待 / 禁用启用 / 级联依赖 / destroy 与 dlclose 的骨架在 cxx_pluginxx
+// 卸载 / 关闭等待 / 禁用启用 / 级联依赖 / destroy 与 dlclose 的框架在 cxx_pluginxx
 // (见 pluginxx/host/lifecycle.h): 这些逻辑与主程序业务无关, client 与 agent 两侧
 // 共用同一份实现 (含失败回滚、关闭超时、停止后重试、级联依赖)。
 // 本类只保留两处 client 特有差异:
@@ -1127,7 +1127,7 @@ namespace {
 
 /// 回答型回调 (工具折叠/展开内容、命令 execute) 的一次性完成通知
 ///
-/// 这些回调不是表成员, 但同样走 `PluginxxOperatorNotify*` 契约: 插件返回 0 表示已受理,
+/// 这些回调不是表成员, 但同样走 `PluginxxOperatorNotify*` 约定: 插件返回 0 表示已受理,
 /// 内容经 `done(status, payload)` 恰好一次交回。本对象负责
 /// - **恰好一次**: 重复 `done` 只生效第一次;
 /// - **快路径**: 插件在回调里立即 `done` 时 (常态) 就在本次调用栈上收尾,
@@ -1248,8 +1248,8 @@ std::shared_ptr<const ClientToolRenderEntry>
 
 /// 在 client io 线程执行自定义渲染器并把结果拷成主程序语义快照。
 /// - 按请求的 `part` 只调对应部分的回调 (折叠内容不触发展开体渲染)
-/// - 渲染器已摘除/失效/实例禁用 → 写入未命中条目 (UI 回退默认渲染)
-/// - 插件回调没给内容 / 已摘除 / 实例禁用 → 写入未命中条目并清掉“进行中”标记,
+/// - 渲染器已移除/失效/实例禁用 → 写入未命中条目 (UI 回退默认渲染)
+/// - 插件回调没给内容 / 已移除 / 实例禁用 → 写入未命中条目并清掉“进行中”标记,
 ///   避免每帧重复请求
 /// - 插件回调可能当场完成 (常形), 也可能稍后才 `done`: 两种路径最终都走同一个
 ///   收尾函数 (写缓存 + 通知 UI 重绘)
@@ -1401,7 +1401,7 @@ void ClientPluginManager::performToolRender(
         return;
     }
 
-    // 插件内容: 生成函数投到插件执行器 (异步契约, 结果经 notify 交回)
+    // 插件内容: 生成函数投到插件执行器 (异步约定, 结果经 notify 交回)
     //
     // `hit` 指向当前注册表快照, 不能跨投递持有 (快照可能被替换释放):
     // 只捕内容绑定 (shared_ptr 保证存活) 与回调入参。
@@ -1793,7 +1793,7 @@ void ClientPluginManager::onPluginData(const agentxx::agent::WirePluginData& dat
 
 // ==================== 内部 ====================
 
-/// 摘除插件在主程序侧的 UI 注册与订阅 (禁用与卸载共用; pluginxx 生命周期骨架的
+/// 移除插件在主程序侧的 UI 注册与订阅 (禁用与卸载共用; pluginxx 生命周期框架的
 /// 业务扩展点 [detachDomainRegistrations]):
 /// - 旧 COW 快照中的自定义 renderer 先失效, UI 线程只能回退通用渲染;
 /// - UI 注册表一次性重建 (COW), adapter 按注册记录逐项通知移除;
@@ -1805,7 +1805,7 @@ void ClientPluginManager::detachDomainRegistrations(ClientPluginInstance* inst) 
     if (!inst) {
         return;
     }
-    // 声明式界面: 声明项 / 内容 / 自建槽位跟着实例走 (重新启用时由 start 事务重新声明)
+    // 声明式界面: 声明项 / 内容 / 自建插槽跟着实例走 (重新启用时由 start 事务重新声明)
     detachUiContent(inst->name);
     // 网络资源跟着实例: 服务、连接与未完成请求一起收掉 (未完成按"已取消"结算)
     netShutdownPlugin(inst->name);
@@ -1833,7 +1833,7 @@ void ClientPluginManager::detachDomainRegistrations(ClientPluginInstance* inst) 
         drop(reg->actionBindings);
         drop(reg->commands);
         drop(reg->keybinds);
-        // 快捷键冲突记录: 占用方被摘除 (键位空出) 或请求方被摘除 (记录作废) 都清掉
+        // 快捷键冲突记录: 占用方被移除 (键位空出) 或请求方被移除 (记录作废) 都清掉
         std::erase_if(reg->keybindConflicts, [inst](const ClientKeybindConflict& c) {
             return c.plugin == inst->name || c.owner == inst->name;
         });
@@ -1874,7 +1874,7 @@ static ClientHostCall enterClientHost(const PluginxxHost* host, bool allowClosin
     return enterPluginHost<ClientPluginInstance, ClientPluginManager>(host, allowClosing);
 }
 
-/// 异步表调用的公共骨架 (契约见 pluginxx/host/table_op.h 与 client_plugin_api.h 文件头)
+/// 异步表调用的公共封装 (约定见 pluginxx/host/table_op.h 与 client_plugin_api.h 文件头)
 ///
 /// - 入口只做“解析上下文 + 交给 [startTableOp]”: 业务校验在 `work` 里做
 ///   (失败抛 [TableOpError], 经完成回调按 FAILED 交回);
@@ -1909,7 +1909,7 @@ static PluginxxOperatorHandle* asyncClientTableCall(
     );
 }
 
-/// 只读查询类入口的公共骨架 (允许关闭中查询): `work` 返回结果正文
+/// 只读查询类入口的公共封装 (允许关闭中查询): `work` 返回结果正文
 /// - 空结果照旧交回 (调用方按“没有值”处理), 不当作失败
 template<typename Fn>
 static PluginxxOperatorHandle* asyncClientQuery(
@@ -2483,10 +2483,10 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_cclose_overlay(
     );
 }
 
-// ---- 声明式界面 (声明项 / 内容 / 自建槽位) ----
+// ---- 声明式界面 (声明项 / 内容 / 自建插槽) ----
 //
 // 与 agent 侧的 `musicxx.ui` 同一形状: 声明项只带数据, 内容是一个生成函数 (或直接 push)。
-// 客户端的槽位只有 status / panel / info 三个分类, 具体是谁由内容 id 表达。
+// 客户端的插槽只有 status / panel / info 三个分类, 具体是谁由内容 id 表达。
 
 namespace {
 
@@ -3041,7 +3041,7 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_clist_keybinds(
 
 /// "agentxx.client.ui" 展示接口表访问器: 表内成员恒非空 (函数实现存在), 子能力是否
 /// 可用由各 register 入口的 hostSupportedInterfaces 限制决定 (拒绝时返回
-/// NULL/非 0) —— 与接口表 "NULL = 不支持" 契约的分工: 表级 NULL 用于主程序
+/// NULL/非 0) —— 与接口表 "NULL = 不支持" 约定的分工: 表级 NULL 用于主程序
 /// 整体缺失某子能力入口的场景 (当前主程序全部加载, 保留判空语义供第三方精简
 /// 主程序使用)。以函数内静态表实现 (前向引用无需 extern 声明)
 static const AgentxxClientUiIface* clientUiIface() {
@@ -3115,7 +3115,7 @@ const AgentxxClientKeybindIface g_clientIfaceKeybind = {
 
 /// 网络接口表 (`<应用名>.net`; 与 agent 侧同一个 `PluginNetService`)
 ///
-/// 入口与 agent 侧同形: 一次网络操作 = 异步操作契约, 网络服务自有线程 (提交即返回),
+/// 入口与 agent 侧同形: 一次网络操作 = 异步操作约定, 网络服务自有线程 (提交即返回),
 /// 结果经 `OpCore` 的完成通道交回, 界面线程不会被一条请求拖住。
 static PluginxxOperatorHandle* PLUGINXX_CALL xx_cnet_call(
     const PluginxxHost*       host,
@@ -3222,7 +3222,7 @@ const PluginxxNetIface g_clientIfaceNet = {
     /* cancel */ xx_cnet_cancel,
 };
 
-/// 核心 vtable (契约冻结: 仅内存操作 + query_interface)
+/// 核心 vtable (约定冻结: 仅内存操作 + query_interface)
 const PluginxxHostVtable g_clientHostVtable = {
     /* struct_size */ sizeof(PluginxxHostVtable),
     /* version */ PLUGINXX_HOST_VTABLE_VERSION,

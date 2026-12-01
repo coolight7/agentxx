@@ -125,7 +125,7 @@ public:
     }
 };
 
-/// 计数用的假持久化回调 (只统计调用次数, 不落盘)
+/// 计数用的假持久化回调 (只统计调用次数, 不写入磁盘)
 struct HookCounters {
     int append = 0;
     int update = 0;
@@ -150,7 +150,7 @@ agentxx::agent::SessionStoreHooks countingHooks(HookCounters* c) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. 落盘分级: persistNow 立即写, persistThrottled 走节流窗口
+// 1. 写入磁盘分级: persistNow 立即写, persistThrottled 走节流窗口
 // ---------------------------------------------------------------------------
 
 void test_persist_levels() {
@@ -159,15 +159,15 @@ void test_persist_levels() {
     Session session;
     session.setStoreHooks(countingHooks(&counters));
 
-    // 首条展示消息: 首次触发节流窗口 → 立即落盘
+    // 首条展示消息: 首次触发节流窗口 → 立即写入磁盘
     session.appendViewMessage(makeMsg("m1", "hello"));
     XX_TEST_EXPECT_EQ(counters.append, 1);
 
-    // 窗口内追加: 只入待落盘队列, 不立即写
+    // 窗口内追加: 只入待写入磁盘队列, 不立即写
     session.appendViewMessage(makeMsg("m2", "world"));
     XX_TEST_EXPECT_EQ(counters.append, 1);
 
-    // 上下文变更 (不落盘) + persistNow: 上下文与展示历史一起立即落盘
+    // 上下文变更 (不写入磁盘) + persistNow: 上下文与展示历史一起立即写入磁盘
     neograph::ChatMessage userMsg;
     {
         utilxx_base::Json j{
@@ -180,7 +180,7 @@ void test_persist_levels() {
     XX_TEST_EXPECT_EQ(counters.llm, 0);
     session.persistNow("user-input");
     XX_TEST_EXPECT_EQ(counters.llm, 1);    // 用户输入立即写上下文
-    XX_TEST_EXPECT_EQ(counters.append, 2); // 待落盘展示消息一并刷出
+    XX_TEST_EXPECT_EQ(counters.append, 2); // 待写入磁盘展示消息一并刷出
 
     // 紧接着 persistThrottled: 上下文仍在节流窗口内 → 不重复写
     session.appendMessages({userMsg}, false);
@@ -284,7 +284,7 @@ void test_persist_degradation_tip() {
     session->persistNow("turn-end");
     XX_TEST_EXPECT_EQ(io->tipCount(), size_t{1});
 
-    // 库内确实落盘了锁释放后的消息 (前两条因写失败丢失, 不静默假装成功)
+    // 库内确实写入磁盘了锁释放后的消息 (前两条因写失败丢失, 不静默假装成功)
     auto loaded = mgr.sessionStore->loadSession(sid);
     XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{1});
     if (!loaded.viewMessages.empty()) {
@@ -295,7 +295,7 @@ void test_persist_degradation_tip() {
 }
 
 // ---------------------------------------------------------------------------
-// 4. 会话标题: 首条用户消息落盘时生成自动标题并同步到会话统计, 重新加载时恢复
+// 4. 会话标题: 首条用户消息写入磁盘时生成自动标题并同步到会话统计, 重新加载时恢复
 // ---------------------------------------------------------------------------
 
 void test_session_title_sync() {
@@ -309,7 +309,7 @@ void test_session_title_sync() {
         auto session     = mgr.getOrCreate(sid);
         XX_TEST_EXPECT_TRUE(session->contextStats->title.empty());
 
-        // 首条用户消息: 落盘时写自动标题 (单行预览), 并同步到会话统计
+        // 首条用户消息: 写入磁盘时写自动标题 (单行预览), 并同步到会话统计
         // (界面 Info 侧边栏顶部显示当前会话标题)
         session->appendViewMessage(makeMsg("t1", "first line of the request\nsecond line"));
         session->persistNow("test");

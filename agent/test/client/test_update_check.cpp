@@ -140,7 +140,7 @@ void test_settings_check_update_toggle() {
     XX_TEST_EXPECT_FALSE(settings.checkUpdateOnStartup());
     settings.setCheckUpdateOnStartup(true);
     XX_TEST_EXPECT_TRUE(settings.checkUpdateOnStartup());
-    // 复位 (本模块与 tui_settings 模块共用单例; 落库说明见该模块 test_persist_to_db)
+    // 复位 (本模块与 tui_settings 模块共用单例; 写入数据库说明见该模块 test_persist_to_db)
     settings.setCheckUpdateOnStartup(original);
 }
 

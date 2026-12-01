@@ -36,7 +36,7 @@ struct AccountConfig {
     std::string appSecret;
     /// 沙箱环境 (平台侧权限不同, 接口域名相同)
     bool sandbox = false;
-    /// 覆盖接口地址 (灰度/抓包调试用; 空 = 平台默认)
+    /// 覆盖接口地址 (联调/抓包调试用; 空 = 平台默认)
     std::string apiBase;
     /// 网关分片 (QQ 的 Identify 报文里带, 默认 [0,1])
     std::vector<int32_t> shard{0, 1};
@@ -88,7 +88,7 @@ struct PersonaConfig {
     PersonaMount mount;
     std::vector<BindRule> binds;
 
-    /// 该人设的会话是否落盘 (LRU 回收通道后靠会话库恢复上下文, 默认开)
+    /// 该人设的会话是否写入磁盘 (LRU 回收通道后靠会话库恢复上下文, 默认开)
     bool enableSessionStore = true;
     /// 是否启用上下文压缩 (长群聊会触发, 默认继承主程序)
     std::optional<bool> enableSummarization;
@@ -127,7 +127,7 @@ struct BehaviorConfig {
     ///
     /// - 文本文件 (UTF-8, 不含 NUL) 超限或不是文本时只在输入里给路径,
     ///   由模型用文件系统工具自己读 —— 而人设根没挂文件系统插件时就读不到,
-    ///   所以小文件默认内联, 让"看看这个文件是什么"这种问法开箱即用
+    ///   所以小文件默认内联, 让"看看这个文件是什么"这种问法直接可用
     int32_t attachmentsInlineTextMaxBytes = 64 * 1024;
     /// 是否把 `chatbot_*` 工具也注册到内置 root (调试用)
     bool exposeToolsOnHost = false;

@@ -133,7 +133,7 @@ asio::awaitable<agentxx::test::TestResult>
     ctx->pluginManager->setIoExecutor(co_await asio::this_coro::executor);
 
     // dataDir: 插件 entry 经 get_config 读取, 创建 {dataDir}/captures 作为
-    // 截图 PNG 落盘目录 (save_images=true 时 image_path 指向此目录)。
+    // 截图 PNG 写入磁盘目录 (save_images=true 时 image_path 指向此目录)。
     // 唯一化目录名避免多进程/多次运行互相干扰。
     const auto tmpDataDir
         = std::filesystem::temp_directory_path()
@@ -190,7 +190,7 @@ asio::awaitable<agentxx::test::TestResult>
         }
     }
 
-    // ---- 4. capture_all (元信息, 不落盘图片) ----
+    // ---- 4. capture_all (元信息, 不写入磁盘图片) ----
     {
         const auto r = co_await callCapture(utilxx_base::Json{
             {"command",     "capture_all"},
@@ -206,13 +206,13 @@ asio::awaitable<agentxx::test::TestResult>
             const auto& f0 = j["frames"][0];
             XX_TEST_EXPECT_TRUE(f0["width"].get<int>() > 0);
             XX_TEST_EXPECT_TRUE(f0["height"].get<int>() > 0);
-            // save_images=false: 不落盘, 无 image_path; 像素也永不进消息
+            // save_images=false: 不写入磁盘, 无 image_path; 像素也永不进消息
             XX_TEST_EXPECT_FALSE(f0.contains("image_path"));
             XX_TEST_EXPECT_FALSE(f0.contains("pixels_base64"));
         }
     }
 
-    // ---- 5. 默认不传 command (默认 capture_all) + save_images 落盘 PNG ----
+    // ---- 5. 默认不传 command (默认 capture_all) + save_images 写入磁盘 PNG ----
     {
         const auto r = co_await callCapture(utilxx_base::Json{{"save_images", true}});
         if (r.status != agentxx::util::ToolStatus::Ok) {
@@ -225,7 +225,7 @@ asio::awaitable<agentxx::test::TestResult>
                 const auto& f = j["frames"][i];
                 XX_TEST_EXPECT_TRUE(f["width"].get<int>() > 0);
                 XX_TEST_EXPECT_TRUE(f["height"].get<int>() > 0);
-                // 新契约: 捕获像素经 WIC 编码 PNG 落盘到 {dataDir}/captures/,
+                // 新约定: 捕获像素经 WIC 编码 PNG 写入到 {dataDir}/captures/,
                 // 结果仅含元信息 + 文件路径 (pixel_bytes 为原始像素字节数),
                 // 像素数据永不进入会话消息
                 XX_TEST_EXPECT_TRUE(f["pixel_bytes"].get<int64_t>() > 0);

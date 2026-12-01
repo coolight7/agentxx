@@ -826,7 +826,7 @@ std::expected<void, std::string>
         }
     }
 
-    // ---- 组装新内容 ----
+    // ---- 生成新内容 ----
     std::vector<std::string> out;
     if (!appendAtEnd) {
         out.assign(lines.begin(), lines.begin() + static_cast<std::ptrdiff_t>(insertAfter) + 1);

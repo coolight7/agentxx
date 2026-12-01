@@ -3,7 +3,7 @@
 // 覆盖:
 // - `parseUserInputJson` 的 8 类边界 (它把 FFI 里的输入解析提出来, CLI/FFI/插件
 //   共用同一套规则, 改动会同时影响三方, 因此单独覆盖)
-// - `AgentSessionRuntime` 的装配: 缺参数拒绝、start 幂等、init 后驱动循环起得来、
+// - `AgentSessionRuntime` 的创建: 缺参数拒绝、start 幂等、init 后驱动循环起得来、
 //   stop 后 running 归零、init 失败时上报并退出
 // - 已初始化 (skipInit) 的 agent: 投递一条输入 → 收到增量与轮次结束 → 会话末尾是
 //   模型最终回答 (插件通道就按这条路走)
@@ -102,7 +102,7 @@ private:
     std::string        text_;
 };
 
-/// 组装一份能过启动校验的配置 (假 provider 不打网络, 地址只为通过校验)
+/// 生成一份能过启动校验的配置 (假 provider 不打网络, 地址只为通过校验)
 std::shared_ptr<AgentConfig> makeRtConfig() {
     auto cfg                 = std::make_shared<AgentConfig>();
     cfg->model.baseUrl       = "http://127.0.0.1:1";
@@ -110,7 +110,7 @@ std::shared_ptr<AgentConfig> makeRtConfig() {
     cfg->model.modelName     = std::string{kRtModelName};
     cfg->prompt.systemPrompt = "You are a helpful assistant.";
     cfg->llmMaxRetry         = 0;
-    // 不落盘: 用例不碰用户数据目录
+    // 不写入磁盘: 用例不碰用户数据目录
     cfg->enableSessionStore = false;
     return cfg;
 }
@@ -300,12 +300,12 @@ void testParseUserInputJson() {
 }
 
 // ---------------------------------------------------------------------------
-// 装配: 缺参数拒绝 + start 幂等 + init 后能跑起来 + stop 后退出 + 失败上报
+// 创建: 缺参数拒绝 + start 幂等 + init 后能跑起来 + stop 后退出 + 失败上报
 // ---------------------------------------------------------------------------
 asio::awaitable<void> testRuntimeLifecycle() {
     auto ex = co_await asio::this_coro::executor;
 
-    // 1) 缺参数: 没有 agent / 没有客户端端点 / 没有执行器 / 没有会话 id 都装配失败
+    // 1) 缺参数: 没有 agent / 没有客户端端点 / 没有执行器 / 没有会话 id 都创建失败
     {
         auto                               agent = std::make_shared<agentxx::agent::CodeAgent>(makeRtConfig());
         auto                               io    = std::make_shared<RecordingClientIO>(ex);
@@ -322,7 +322,7 @@ asio::awaitable<void> testRuntimeLifecycle() {
         XX_TEST_EXPECT_TRUE(AgentSessionRuntime::create(agent, io, noSid) == nullptr);
     }
 
-    // 2) 正常装配: start 幂等, init 完成后驱动循环起来, stop 后 running 归零
+    // 2) 正常创建: start 幂等, init 完成后驱动循环起来, stop 后 running 归零
     {
         auto           agent   = std::make_shared<agentxx::agent::CodeAgent>(makeRtConfig());
         RuntimeHarness harness{agent};

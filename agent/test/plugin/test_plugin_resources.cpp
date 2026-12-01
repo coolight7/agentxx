@@ -420,7 +420,7 @@ mcp:
         XX_TEST_EXPECT_TRUE(res3 != nullptr && res3->register_skill_dir != nullptr);
 
         // ---- 运行时注册 skill 目录 (冻结后应拒绝: 仅 yaml 与初始化时追加生效) ----
-        // 表成员是异步契约: 每个调用都用阻塞形态在同一个栈上等结果
+        // 表成员是异步约定: 每个调用都用阻塞形态在同一个栈上等结果
         auto resOk = [&](auto&& start) {
             return agentxx::test::tableOpWait(
                        inst->hostView(),
@@ -638,11 +638,11 @@ mcp:
         XX_TEST_EXPECT_TRUE(contains(ctx->appendComponentInfo.skills, absSkill));
         XX_TEST_EXPECT_TRUE(contains(ctx->appendComponentInfo.memoryFiles, absMem));
 
-        // ---- disable: 拆挂载 → 资源与所有权记录一并摘除 ----
+        // ---- disable: 拆挂载 → 资源与所有权记录一并移除 ----
         // (v2: 资源是挂载级实体; 重新启用时由插件 mount 过程按清单/回调重新声明)
         co_await ctx->pluginManager->disable(ownerName);
         for (int i = 0; i < 200 && !applier->ownedBy(ownerName).skillDirs.empty(); ++i) {
-            co_await sleepMs(5); ///< 拆挂载投递到 IO 线程执行 (记录随之摘除)
+            co_await sleepMs(5); ///< 拆挂载投递到 IO 线程执行 (记录随之移除)
         }
         XX_TEST_EXPECT_FALSE(contains(skillMw->skillDirPathList(), absSkill));
         XX_TEST_EXPECT_FALSE(contains(memMw->memoryFilePathList(), absMem));

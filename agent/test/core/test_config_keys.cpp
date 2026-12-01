@@ -13,7 +13,7 @@
 ///    时不能"零命中全通过");
 /// 3. **生成物**: `agent/schema/config-keys.json` (机器可读) 与
 ///    `docs/zh-cn/design/config-keys.md` (人工阅读), 逐字节比对做检查,
-///    `AGENTXX_UPDATE_CONFIG_KEYS=1` 一键更新 (更新后人工 review diff)。
+///    `AGENTXX_UPDATE_CONFIG_KEYS=1` 一条命令更新 (更新后人工 review diff)。
 #include "agentxx-test/core/test_config_keys.h"
 
 #include "agentxx-client/config_loader.h"

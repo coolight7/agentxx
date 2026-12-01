@@ -19,7 +19,7 @@ namespace io {
 
 /// Agent 服务
 /// - 单 io_context/单线程多协程: 复用 BaseAgent.ioCtx
-/// - 单线程契约: 本类所有成员与方法从根源上限定仅在 agent io 线程上使用 (通过 assertIoThread 校验);
+/// - 单线程约定: 本类所有成员与方法从根源上限定仅在 agent io 线程上使用 (通过 assertIoThread 校验);
 ///   如何被调用由调用方负责 (外部线程调用须自行 co_spawn/post 到 agent 的 executor), 内部无需线程锁
 /// - 每个 sessionId 一个 SessionServerAgentIO (与连接解耦, 支持断线 grace 重挂 + 增量重放)
 /// - 两种接入方式:
@@ -72,7 +72,7 @@ public:
     /// 生成随机 hex token
     static std::string generateToken(size_t bytes = 24);
 
-    /// 断言当前线程为已绑定的 agent io 线程 (单线程无锁契约强制校验)
+    /// 断言当前线程为已绑定的 agent io 线程 (单线程无锁约定强制校验)
     void assertIoThread() const;
     bool isIoThread() const noexcept;
     void bindIoThread() const noexcept;

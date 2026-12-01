@@ -452,7 +452,7 @@ struct LifecycleProbe {
     const PluginxxHost*            host                = nullptr;
     const AgentxxPluginToolsIface* tools               = nullptr;
     const AgentxxPluginGraphIface* graph               = nullptr;
-    /// 表调用阻塞形态需要 (表成员是异步契约, 生命周期入口要用阻塞形态等完成)
+    /// 表调用阻塞形态需要 (表成员是异步约定, 生命周期入口要用阻塞形态等完成)
     const PluginxxCancelIface*    cancel    = nullptr;
     const PluginxxSchedulerIface* scheduler = nullptr;
     /// start 失败前是否真的登记过图节点类型（证明图注册同样回滚）。
@@ -582,7 +582,7 @@ TestResult testPluginRuntime() {
     {
         namespace fs = std::filesystem;
         namespace p  = agentxx::plugin;
-        // 没配 data_dir = 不落盘: 一律空串 (不回退 ~/.agentxx)
+        // 没配 data_dir = 不写入磁盘: 一律空串 (不回退 ~/.agentxx)
         XX_TEST_EXPECT_TRUE(p::pluginDataRoot("").empty());
         XX_TEST_EXPECT_TRUE(p::pluginInstallRoot("").empty());
         XX_TEST_EXPECT_TRUE(p::pluginDataDirOf("", "agentxx_planning").empty());
@@ -1857,7 +1857,7 @@ TestResult testPluginRuntime() {
         const auto ifaces = AgentIfaces::query(host);
         XX_TEST_EXPECT_TRUE(ifaces.config != nullptr);
 
-        // config.get_plugin_args 是异步操作契约: 受理 + 完成回调, 这里阻塞等结果
+        // config.get_plugin_args 是异步操作约定: 受理 + 完成回调, 这里阻塞等结果
         auto argsOf = [&](const PluginxxHost* target) {
             return agentxx::test::tableOpWait(
                 target,
@@ -1955,7 +1955,7 @@ TestResult testPluginRuntime() {
         XX_TEST_EXPECT_TRUE(prompt.toolPrompt.find("demo_tool") == prompt.toolPrompt.end());
     }
 
-    /// 禁用/启用事务（导出 start/stop 的插件）—— 主程序侧立即摘除注册，
+    /// 禁用/启用事务（导出 start/stop 的插件）—— 主程序侧立即移除注册，
     /// stop 在 IO 线程撤销插件自管注册，start 重新声明；stop 成功后清空旧记录，
     /// 因此重复 enable/disable 不会累积重复项。
     {
@@ -1992,7 +1992,7 @@ TestResult testPluginRuntime() {
         XX_TEST_EXPECT_EQ(f.mount->registerTool(inst.get(), &probe->spec), 0);
         XX_TEST_EXPECT_TRUE(f.manager->registry()->contains("runtime_tool"));
 
-        // ---- disable: 主程序侧摘除 + stop 事务已走完 (disable 返回即已落定) ----
+        // ---- disable: 主程序侧移除 + stop 事务已走完 (disable 返回即已落定) ----
         const bool disabledOk = agentxx::test::runPluginCoroutine(
             f.manager->ioExecutor(),
             f.manager->disable("lifecycle_plugin")
@@ -2094,7 +2094,7 @@ TestResult testPluginRuntime() {
         XX_TEST_EXPECT_FALSE(f.manager->registry()->contains("runtime_tool")); // 已回滚
         XX_TEST_EXPECT_TRUE(inst->allToolNames().empty());
         XX_TEST_EXPECT_TRUE(inst->allGraphSlots().empty()); // 图注册记录同样回滚
-        XX_TEST_EXPECT_TRUE(graphSlot && !graphSlot->snapshot().active); // 槽位失效
+        XX_TEST_EXPECT_TRUE(graphSlot && !graphSlot->snapshot().active); // 插槽失效
 
         probe->failStart = false;
         agentxx::test::runPluginCoroutine(
@@ -2232,7 +2232,7 @@ TestResult testPluginRuntime() {
         const agentxx::plugin::ScopeRef ref{"root", 0};
         std::thread                     pluginThread([host, ifaces, spec, entered, rcPromise, ref] {
             entered->set_value();
-            // 表成员是异步契约: 工作线程上用阻塞形态等结果 (入口拒绝或受理后失败)
+            // 表成员是异步约定: 工作线程上用阻塞形态等结果 (入口拒绝或受理后失败)
             auto res = agentxx::test::tableOpWait(
                 host,
                 ifaces.cancel,
@@ -2629,7 +2629,7 @@ TestResult testPluginRuntime() {
             }
             f.io.restart();
         };
-        // 表成员是异步操作契约: 用例在主程序 IO 线程上, 主程序内联完成, 不产生等待
+        // 表成员是异步操作约定: 用例在主程序 IO 线程上, 主程序内联完成, 不产生等待
         auto broadcastOp = [&](auto&& start) {
             return agentxx::test::tableOpWait(
                 host,
@@ -2749,7 +2749,7 @@ TestResult testPluginRuntime() {
                 std::atomic<int> calls{0};
                 /// 回调实际跑在申请线程上 (只在"内联执行"时才是 true)
                 std::atomic<bool> onCaller{false};
-                /// 闸门驱动用: 进入点 / 放行
+                /// 检查驱动用: 进入点 / 放行
                 std::atomic<bool> entered{false};
                 std::atomic<bool> release{false};
                 std::thread::id   caller{};
@@ -2765,7 +2765,7 @@ TestResult testPluginRuntime() {
                 }
                 p->calls.fetch_add(1, std::memory_order_acq_rel);
             };
-            // 闸门驱动: 占住插件线程直到测试放行 (用来拿到"尚未开始"的确定时序)
+            // 检查驱动: 占住插件线程直到测试放行 (用来拿到"尚未开始"的确定时序)
             auto gatedDriveFn = [](void* ud) {
                 auto* p = static_cast<DriveProbe*>(ud);
                 if (std::this_thread::get_id() == p->caller) {
@@ -2804,7 +2804,7 @@ TestResult testPluginRuntime() {
             XX_TEST_EXPECT_EQ(probe.calls.load(), 1);
 
             // 4) 取消尚未开始的请求: 不再执行, lease 立刻释放
-            //    时序要确定: 先让插件线程卡在一张闸门驱动上, 取消的这张就必定还没
+            //    时序要确定: 先让插件线程卡在一张检查驱动上, 取消的这张就必定还没
             //    轮到 (有插件线程时"申请完立刻取消"是竞态, 不能当作未开始)
             DriveProbe blocker;
             blocker.caller       = std::this_thread::get_id();
@@ -2857,13 +2857,13 @@ TestResult testPluginRuntime() {
             if (err3.data) {
                 hostMemoryFree(err3.data);
             }
-            // 本用例已把实例手动推到 Closed: 从管理器实例表摘除, 避免夹具析构时
+            // 本用例已把实例手动推到 Closed: 从管理器实例表移除, 避免夹具析构时
             // 再由 shutdownAll 走一次关闭状态迁移 (Closed 不允许回到 Closing)。
             f.manager->plugins_.erase(f.provider->name);
         }
     }
 
-    /// 表调用的顺序契约 ([startTableOp]):
+    /// 表调用的顺序约定 ([startTableOp]):
     /// - 调用方就是 IO 线程 (夹具里 `setIoExecutor` 把当前线程登记为 IO 线程):
     ///   内联执行, 函数返回时工作体已经跑完, 顺序就是提交顺序;
     /// - 其它线程: 按受理顺序排队, 由 IO 线程依次执行 (FIFO)。

@@ -215,7 +215,7 @@ void PLUGINXX_CALL onCdpSubscribed(void* ud, int32_t status, const PluginxxStrin
     keep->wait->cv.notify_all();
 }
 
-/// 组装给文本选择器用的 CDP 动作 (定义在插件上下文之后, 因为它要用到 ctx 的接口表)
+/// 拼接给文本选择器用的 CDP 动作 (定义在插件上下文之后, 因为它要用到 ctx 的接口表)
 CdpNetFns makeCdpNetFns(TextSelectionPluginCtx& ctx);
 
 struct TextSelectionHolder {
@@ -389,7 +389,7 @@ std::string cdpWsRoundTrip(
     return out;
 }
 
-/// 组装给文本选择器用的 CDP 动作 (两个函数都在工作线程上调用)
+/// 拼接给文本选择器用的 CDP 动作 (两个函数都在工作线程上调用)
 CdpNetFns makeCdpNetFns(TextSelectionPluginCtx& ctx) {
     CdpNetFns fns;
     fns.httpGet = [&ctx](std::string_view url, int timeoutMs) {
@@ -566,7 +566,7 @@ static void textSelectionAgentUnmount(
     return;
 }
 
-/// stop: 停止监听并摘除监听器 (可重复调用), 之后主程序才会调用 destroy
+/// stop: 停止监听并移除监听器 (可重复调用), 之后主程序才会调用 destroy
 static void    textSelectionAgentStop(TextSelectionPluginCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString*) {
     try {
         ctx.holder.stop();

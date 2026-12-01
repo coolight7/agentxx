@@ -76,7 +76,7 @@ std::expected<void, std::string>
 /// - `return`:
 ///     - `true`:  文件里原本有该条目, 已删除
 ///     - `false`: 文件里没有该条目 (文件不存在/内容为空/条目缺失), 无需改动 ——
-///       不算错误: 模型可能来自 overlay 层配置或运行时注入, 调用方只摘除运行时即可
+///       不算错误: 模型可能来自 overlay 层配置或运行时注入, 调用方只移除运行时即可
 ///     - `unexpected`: 读不了文件 / 配置结构不支持 / 写盘失败 (文件保持原样)
 std::expected<bool, std::string>
     removeModelConfigFromYamlFile(std::string_view yamlPath, std::string_view modelName);

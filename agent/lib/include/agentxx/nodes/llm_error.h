@@ -43,7 +43,7 @@ enum class LlmErrorKind {
     /// 退避基数 1 秒 —— 这类失败多为瞬时, 尽快重来)
     ///
     /// 判定排在**所有**状态码类之前: 这类文本常夹带地址与端口数字
-    /// (如 `https://host:10403 connect failed`)、我们自己的诊断后缀 (`recv=403684B`)、
+    /// (如 `https://host:10403 connect failed`)、本项目自己的诊断后缀 (`recv=403684B`)、
     /// 上游回的半个响应, 先判网络才能给出最短的退避。
     Network,
     /// 服务端错误 (5xx, overloaded, 服务不可用 等; 退避基数 3 秒)
@@ -55,7 +55,7 @@ enum class LlmErrorKind {
 ///   - 网络最前: 见 [LlmErrorKind::Network](网络失败文本里的状态码/鉴权字样只当噪声)
 /// - 状态码 (`401` / `403` / `429` ...) 只在**独立成词**时才算: 前后不能是 ASCII
 ///   字母/数字, 否则 `recv=403684B` 一类字节数会被当成鉴权失败 (退避随之变长)
-/// - 我们自己拼在末尾的流式诊断后缀 (` | stream: ...`) 本身是网络层失败的硬指标,
+/// - 本项目自己拼在末尾的流式诊断后缀 (` | stream: ...`) 本身是网络层失败的硬指标,
 ///   但后缀里的字节数与上游原文不参与其余规则的判定
 LlmErrorKind classifyLlmError(std::string_view errInfo) noexcept;
 

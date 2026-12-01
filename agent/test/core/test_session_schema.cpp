@@ -516,7 +516,7 @@ TestResult testSessionSchema() {
         }
         XX_TEST_EXPECT_EQ(store.recentUsage("s-usage", 0).size(), size_t{0});
     }
-    // 用量记录落库: 重新打开仍能聚合 (用量记录是持久事实, 不依赖内存)
+    // 用量记录写入数据库: 重新打开仍能聚合 (用量记录是持久事实, 不依赖内存)
     {
         SessionStore store{root};
         auto         sum = store.usageSummary("s-usage");

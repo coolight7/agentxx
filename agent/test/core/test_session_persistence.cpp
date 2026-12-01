@@ -153,7 +153,7 @@ static TestResult testViewMessagesRoundtrip() {
         for (size_t i = 0; i < msgs.size(); ++i) {
             p->appendViewMessage("t1", msgs[i], i + 1);
         }
-        // running 标记随消息序列化往返 (wire 与落库共用 toJson/fromJson)
+        // running 标记随消息序列化往返 (wire 与写入数据库共用 toJson/fromJson)
         {
             auto back = V::fromJson(msgs[3].toJson());
             XX_TEST_EXPECT_TRUE(back.tip.has_value());
@@ -293,7 +293,7 @@ static TestResult testViewMessagesRoundtrip() {
         removeTempRoot(root3);
     }
 
-    // ---- 多模态附件: 落库剥离 dataUrl, 元数据保留 ----
+    // ---- 多模态附件: 写入数据库剥离 dataUrl, 元数据保留 ----
     {
         auto            root2 = makeTempRoot();
         auto            p     = std::make_shared<SessionStore>(root2);
@@ -391,8 +391,8 @@ static TestResult testLlmMessagesRoundtrip() {
 
 /// `Session::llmMessagesJsonText()` 与 `llmMessagesJson().dump()` 逐字节一致的卡口
 ///
-/// - 落盘走文本路径 (不构造整段数组 DOM), 请求体组装 / WireGetContext / 插件查询
-///   仍走 DOM 路径; 两条路径必须给出**同一个 JSON**, 否则"省内存"会把落库内容改掉
+/// - 写入磁盘走文本路径 (不构造整段数组 DOM), 请求体拼接 / WireGetContext / 插件查询
+///   仍走 DOM 路径; 两条路径必须给出**同一个 JSON**, 否则"省内存"会把写入数据库的内容改掉
 /// - 覆盖: 空上下文 / 各类消息形态 (system 含转义字符 / user 带图片 / assistant 带
 ///   tool_calls + 思考 + history + flags + extra / tool) / 追加与截断后的缓存刷新
 static TestResult testLlmMessagesTextMirror() {
@@ -564,7 +564,7 @@ static TestResult testUpdateHistoryPersistence() {
         toolMsg.tool   = std::move(t);
         auto toolId    = s1->appendViewMessage(std::move(toolMsg));
 
-        // 模拟 tool 结果写回: 走 Session::updateViewMessage (触发 onUpdateViewMessage 落库)
+        // 模拟 tool 结果写回: 走 Session::updateViewMessage (触发 onUpdateViewMessage 写入数据库)
         V stored                  = s1->viewWindow().back();
         stored.tool->toolResult   = "file content";
         stored.tool->toolFinished = true;
@@ -573,7 +573,7 @@ static TestResult testUpdateHistoryPersistence() {
 
         // 内存中已完成
         XX_TEST_EXPECT_TRUE(s1->viewWindow().back().tool->toolFinished);
-        // 模拟轮末统一补存 (节流窗口内的 append/update 落库)
+        // 模拟轮末统一补存 (节流窗口内的 append/update 写入数据库)
         s1->flushViewMessages();
 
         // ---- 模拟重启: 新实例恢复, tool 消息应保持已完成 ----
@@ -627,7 +627,7 @@ static TestResult testSessionStoreIntegration() {
             utilxx_base::Json{{"role", "user"},   {"content", "u1"} },
         }));
         s1->saveLlmMessages();
-        // 模拟轮末统一补存 (节流窗口内的 append 落库)
+        // 模拟轮末统一补存 (节流窗口内的 append 写入数据库)
         s1->flushViewMessages();
         XX_TEST_EXPECT_EQ(s1->viewMessageCount(), size_t{3});
         XX_TEST_EXPECT_EQ(s1->lastViewSeq(), uint64_t{3});
@@ -675,7 +675,7 @@ static TestResult testSessionStoreIntegration() {
 }
 
 // ---------------------------------------------------------------------------
-// 持久化节流: 首次触发立即落盘, 窗口内合并, 轮末强制补存收尾
+// 持久化节流: 首次触发立即写入磁盘, 窗口内合并, 轮末强制补存收尾
 // ---------------------------------------------------------------------------
 
 static TestResult testPersistThrottle() {
@@ -690,23 +690,23 @@ static TestResult testPersistThrottle() {
         store->sessionStore = sessionStore;
         auto s1             = store->getOrCreate("throttle");
 
-        // ---- view 节流: 第 1 条窗口未开启 → 立即落盘 ----
+        // ---- view 节流: 第 1 条窗口未开启 → 立即写入磁盘 ----
         s1->appendViewMessage(V::makeText(V::Role::User, "u1"));
         {
             SessionStore probe(root);
             XX_TEST_EXPECT_EQ(probe.loadSession("throttle").viewMessages.size(), size_t{1});
         }
-        // ---- 第 2/3 条: 节流窗口内 (连续触发) → 合并未落盘 ----
+        // ---- 第 2/3 条: 节流窗口内 (连续触发) → 合并未写入磁盘 ----
         s1->appendViewMessage(V::makeText(V::Role::Assistant, "a1"));
         s1->appendViewMessage(V::makeText(V::Role::User, "u2"));
         {
             SessionStore probe(root);
             auto         loaded = probe.loadSession("throttle");
             XX_TEST_EXPECT_EQ(loaded.viewMessages.size(), size_t{1});
-            // msgIdCounter 与已落库条数一致 (回退恢复语义)
+            // msgIdCounter 与已写入数据库条数一致 (回退恢复语义)
             XX_TEST_EXPECT_EQ(loaded.msgIdCounter, uint64_t{1});
         }
-        // ---- llm 节流: 首次结算立即落盘 ----
+        // ---- llm 节流: 首次结算立即写入磁盘 ----
         utilxx_base::Json ctx = utilxx_base::Json::array();
         ctx.push_back(utilxx_base::Json{
             {"role",    "user"},
@@ -718,7 +718,7 @@ static TestResult testPersistThrottle() {
             SessionStore probe(root);
             XX_TEST_EXPECT_EQ(probe.loadSession("throttle").llmMessages.size(), size_t{1});
         }
-        // ---- 第二次结算 (窗口内): 内存增长, 未落盘 ----
+        // ---- 第二次结算 (窗口内): 内存增长, 未写入磁盘 ----
         s1->appendSettledLlmMessages(utilxx_base::Json::array({
             utilxx_base::Json{
                               {"role", "assistant"},
@@ -760,7 +760,7 @@ static TestResult testMiddlewareShareStorePersistence() {
     {
         auto sessionStore = std::make_shared<SessionStore>(root);
 
-        // ---- 第一次运行: 写穿落库 ----
+        // ---- 第一次运行: 写穿写入数据库 ----
         auto ctx = std::make_shared<MiddlewareContext>(sessionStore);
         auto id1 = ctx->addShareStoreItemValue("m1", "v1");
         auto id2 = ctx->addShareStoreItemValue("m1", "v2");
@@ -1089,7 +1089,7 @@ static asio::awaitable<void> testSessionPersistenceE2E() {
         };
 
         // 收尾请求返回真实文本 (provider 层已把完全空响应当作生成失败,
-        // 模拟器/用例遵循同一契约: 回合以带内容的 assistant 消息结束)
+        // 模拟器/用例遵循同一约定: 回合以带内容的 assistant 消息结束)
         g_da_sim_response_content = "E2E final answer";
         g_da_sim_tool_calls       = utilxx_base::Json::array({
             utilxx_base::Json{
@@ -1136,7 +1136,7 @@ static asio::awaitable<void> testSessionPersistenceE2E() {
             );
             XX_TEST_EXPECT_EQ(id, size_t{1});
 
-            // 落盘检查: 目录布局 {root}/{sessionId}/session.db (单库)
+            // 写入磁盘检查: 目录布局 {root}/{sessionId}/session.db (单库)
             auto dir
                 = fs::path(root) / agentxx::agent::SessionStore::sanitizeSessionId("e2e-thread");
             XX_TEST_EXPECT_TRUE(fs::exists(dir / "session.db"));
@@ -1230,7 +1230,7 @@ static asio::awaitable<void> testTurnEndTipPersistenceRoundtrip() {
         g_da_sim_tool_calls        = utilxx_base::Json::array();
         g_da_sim_reasoning_content = "";
 
-        // 第一次运行: 传入 server-io 驱动会话, 验证轮次结束时插入 Tip 消息并落盘
+        // 第一次运行: 传入 server-io 驱动会话, 验证轮次结束时插入 Tip 消息并写入磁盘
         {
             auto agent = std::make_shared<CodeAgent>(makeCfg());
             co_await agent->init();
@@ -1266,7 +1266,7 @@ static asio::awaitable<void> testTurnEndTipPersistenceRoundtrip() {
             }
         }
 
-        // 模拟重启: 新 Agent 实例从 SQLite 恢复会话, 验证轮次完成提示消息成功落盘且完整恢复
+        // 模拟重启: 新 Agent 实例从 SQLite 恢复会话, 验证轮次完成提示消息成功写入磁盘且完整恢复
         {
             CodeAgent agent(makeCfg());
             co_await agent.init();
@@ -1316,7 +1316,7 @@ static void testPersistenceResilience() {
     {
         auto p = std::make_shared<SessionStore>(root);
 
-        // ① 非法 UTF-8 正文: 落库前按 U+FFFD 修复 (Json::dump 原样转发非法字节,
+        // ① 非法 UTF-8 正文: 写入数据库前按 U+FFFD 修复 (Json::dump 原样转发非法字节,
         //    读取端 simdjson 解析会抛异常 -> 原实现表现为会话整体丢失)
         std::string dirty = "GBK: ";
         dirty.push_back(static_cast<char>(0xB2));
@@ -1393,7 +1393,7 @@ static void testSessionDestructorThreadSafety() {
                     },
             });
 
-            // 首次立即落库, 将 viewLastPersistMs 置为当前时间
+            // 首次立即写入数据库, 将 viewLastPersistMs 置为当前时间
             sess->appendViewMessage(makeMsg(agentxx::agent::ViewMessage::Role::User, "msg1"));
             hookCalled = false;
 
@@ -1403,7 +1403,7 @@ static void testSessionDestructorThreadSafety() {
 
             // sess 随作用域在当前 (io) 线程析构
         }
-        // 绑定的 io 线程析构应触发 flushPendingViewOps, 回放未落盘操作
+        // 绑定的 io 线程析构应触发 flushPendingViewOps, 回放未写入磁盘操作
         XX_TEST_EXPECT_TRUE(hookCalled);
     }
 
@@ -1420,7 +1420,7 @@ static void testSessionDestructorThreadSafety() {
                 },
         });
 
-        // 首次立即落库
+        // 首次立即写入数据库
         sess->appendViewMessage(makeMsg(agentxx::agent::ViewMessage::Role::User, "msg1"));
         hookCalledOffThread = false;
         // 节流窗口内第二条: 进入 pendingViewOps_
@@ -1599,9 +1599,9 @@ static TestResult testViewMessageMsgIdMigration() {
     return TestResult{};
 }
 
-/// 待落盘队列按下标回放 (不持有消息副本):
+/// 待写入磁盘队列按下标回放 (不持有消息副本):
 /// - 节流窗口内对同一消息的多次更新, 回放时写入"当下内容" (与逐条深拷贝的
-///   最终落库结果一致), 且 append 先于其 update 入队
+///   最终写入数据库结果一致), 且 append 先于其 update 入队
 /// - Session::restore 整体替换 viewMessages 时丢弃队列 (旧下标失效), 之后
 ///   不会再回放陈旧操作
 // ---------------------------------------------------------------------------
@@ -1667,7 +1667,7 @@ static TestResult testViewMessagesPageRead() {
 // ---------------------------------------------------------------------------
 // 展示历史窗口化: 只常驻尾部窗口 + 更早的页回库读
 // - 绝对下标 absIndex = seq - 1 (view_message 不删行、seq 单调)
-// - 淘汰只在待落盘队列为空时发生 (队列按下标引用内存)
+// - 淘汰只在待写入磁盘队列为空时发生 (队列按下标引用内存)
 // - 取段内存优先, 缺口回库; 内存里的行比库里新 (tool 写回)
 // ---------------------------------------------------------------------------
 static void testViewWindowPaging();
@@ -1692,13 +1692,13 @@ static TestResult testPendingViewOpsIndexReplay() {
                 },
         });
 
-        // 首次触发立即落库
+        // 首次触发立即写入数据库
         auto id1 = sess->appendViewMessage(makeMsg(V::Role::User, "first"));
         XX_TEST_EXPECT_EQ(replayed.size(), size_t{1});
         XX_TEST_EXPECT_TRUE(replayed[0].first);
         XX_TEST_EXPECT_EQ(replayed[0].second, std::string{"first"});
 
-        // 节流窗口内: 追加第二条 + 两次更新 (均进入队列, 不立即落库)
+        // 节流窗口内: 追加第二条 + 两次更新 (均进入队列, 不立即写入数据库)
         auto        id2 = sess->appendViewMessage(makeMsg(V::Role::Tool, "tool-running"));
         const auto* m2  = [&]() -> const V* {
             for (const auto& m : sess->viewWindow()) {
@@ -1717,7 +1717,7 @@ static TestResult testPendingViewOpsIndexReplay() {
         XX_TEST_EXPECT_EQ(replayed.size(), size_t{1}); // 仍只有首次那一条
 
         // 轮末补存: 回放队列 (append + 一次 update)。同一行的连续覆盖只留一条
-        // (回放时读的是行的当下内容, 中间状态没有落库价值; 流式文本反复追加到
+        // (回放时读的是行的当下内容, 中间状态没有写入数据库价值; 流式文本反复追加到
         //  同一行时不会把队列撞大)
         sess->flushViewMessages();
         XX_TEST_EXPECT_EQ(replayed.size(), size_t{3});
@@ -1755,7 +1755,7 @@ static TestResult testPendingViewOpsIndexReplay() {
         XX_TEST_EXPECT_EQ(updateCalls, 2); // 每条行各回放一次
     }
 
-    // Case 2: restore 丢弃队列 → 不落库陈旧操作
+    // Case 2: restore 丢弃队列 → 不写入数据库陈旧操作
     {
         auto sess = std::make_shared<agentxx::agent::Session>();
         sess->bindIoThread();
@@ -1773,7 +1773,7 @@ static TestResult testPendingViewOpsIndexReplay() {
                 },
         });
 
-        sess->appendViewMessage(makeMsg(V::Role::User, "first")); // 立即落库
+        sess->appendViewMessage(makeMsg(V::Role::User, "first")); // 立即写入数据库
         sess->appendViewMessage(makeMsg(V::Role::User, "queued"));
         XX_TEST_EXPECT_EQ(appendCalls, 1);
 
@@ -1790,7 +1790,7 @@ static TestResult testPendingViewOpsIndexReplay() {
 
 /// 展示历史窗口化 (会话 + 存储层)
 /// - 超过上限后只常驻尾部: 总数不变、旧下标不可取、msgId 索引只留窗口内
-/// - 待落盘队列非空时不淘汰 (否则队列里的行就没了), flush 之后才删
+/// - 待写入磁盘队列非空时不淘汰 (否则队列里的行就没了), flush 之后才删
 /// - 跨窗口边界取段能拼出完整序列, 且内存里的行覆盖库内旧版本
 /// - 已淘汰的行被更新时只写库, 不改内存
 /// - 重启后 base/总数/msgIdCounter 与重启前一致, 继续分页仍正确
@@ -1812,7 +1812,7 @@ static void testViewWindowPaging() {
             sess->appendViewMessage(V::makeText(V::Role::User, fmt::format("m{}", i)));
         }
         XX_TEST_EXPECT_EQ(sess->viewMessageCount(), size_t{40});
-        // 待落盘队列非空 → 淘汰被推迟 (节流窗口内只首批落库)
+        // 待写入磁盘队列非空 → 淘汰被推迟 (节流窗口内只首批写入数据库)
         XX_TEST_EXPECT_TRUE(sess->viewWindow().size() > size_t{10});
         sess->flushViewMessages();
 
@@ -1889,7 +1889,7 @@ static void testViewWindowPaging() {
         removeTempRoot(root);
     }
 
-    // ---- Case 2: 连续追加 3×cap 不返回控制权: 全部落库, 一条不丢 ----
+    // ---- Case 2: 连续追加 3×cap 不返回控制权: 全部写入数据库, 一条不丢 ----
     {
         auto root           = makeTempRoot();
         auto store          = std::make_shared<SessionStore>(root);

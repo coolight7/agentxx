@@ -153,7 +153,7 @@ void applyAsyncWorkOverrides(
         }
     }
 
-    // 会话落盘 (§3.8): 目录 = {创建者会话目录}/agent, 会话 id = asyncId
+    // 会话写入磁盘 (§3.8): 目录 = {创建者会话目录}/agent, 会话 id = asyncId
     // - 只改本任务自己的会话; 存储根已在提交时独占登记
     if (spec.sessionStore.value_or(false) && !spec.sessionStoreRoot.empty()) {
         subCfg.enableSessionStore     = true;
@@ -751,7 +751,7 @@ bool AgentHost::unmountRoot(std::string_view agentId) {
     }
     auto pending = detachNodeForClose(id);
     releaseSessionStoreRoot(id);
-    // 真正的销毁要等该 agent 的插件 stop 与 session 落盘 (agent->shutdownAsync), 只能是
+    // 真正的销毁要等该 agent 的插件 stop 与 session 写入磁盘 (agent->shutdownAsync), 只能是
     // 协程: 投递到容器 io 线程保活执行, 不在当前调用栈同步做 —— 插件在自己的 stop 里
     // 卸根时, 实例还挂在该根的挂载上 (实例未进入 Closed, 插件 unmount 回调还能跑),
     // 同步打掉 agent 会留下"实例已关但挂载记录还在"的残局。

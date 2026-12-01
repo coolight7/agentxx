@@ -76,7 +76,7 @@ static std::string normalizeSessionTitle(std::string_view raw) {
     static constexpr size_t kMaxTitleChars = 120;
     std::string             out;
     out.reserve(std::min(raw.size(), kMaxTitleChars * 4));
-    bool   lastWasSpace = true; // 前导空白一并吃掉
+    bool   lastWasSpace = true; // 前导空白一并去掉
     size_t chars        = 0;
     for (size_t i = 0; i < raw.size();) {
         const unsigned char c = static_cast<unsigned char>(raw[i]);
@@ -371,11 +371,11 @@ void SessionServerAgentIO::sendToPeer(WireMessage msg) {
 // ---------------------------------------------------------------------------
 
 void SessionServerAgentIO::onDelta(const WireDelta& /*delta*/) {
-    // 空实现仅满足纯虚契约; client→server 协议不包含 WireDelta
+    // 空实现仅满足纯虚约定; client→server 协议不包含 WireDelta
 }
 
 void SessionServerAgentIO::onSync(const WireSyncPayload& /*payload*/) {
-    // 空实现仅满足纯虚契约; client→server 协议不包含 WireSyncPayload
+    // 空实现仅满足纯虚约定; client→server 协议不包含 WireSyncPayload
 }
 
 asio::awaitable<std::optional<std::string>> SessionServerAgentIO::getInput() {
@@ -628,7 +628,7 @@ void SessionServerAgentIO::clearMessageQueue() {
     for (const auto& item : messageQueue_) {
         persistInputStatus(item.id, SessionStore::SessionInputStatus::Dropped);
     }
-    // 待合并的 collect 输入一并丢弃: 必须回执, 否则对应客户端会一直等受理结果
+    // 待合并的 collect 输入一并丢弃: 必须应答, 否则对应客户端会一直等受理结果
     for (auto& entry : collectPending_) {
         sendInputAck(
             entry.sender,
@@ -681,7 +681,7 @@ void SessionServerAgentIO::sendInputAck(
     std::string                                  detail,
     std::string_view                             itemId
 ) {
-    // 旧客户端没有 requestId (也不认识 InputAck 消息类型): 不回执, 保持旧行为
+    // 旧客户端没有 requestId (也不认识 InputAck 消息类型): 不应答, 保持旧行为
     if (requestId == 0) {
         return;
     }
@@ -950,7 +950,7 @@ void SessionServerAgentIO::handleUserInput(
         };
         const auto pendingId = pending.id;
         sess->enqueuePendingInput(std::move(pending));
-        // 收件箱: 受理即落库 (真正进入上下文/请求时标记 promoted)
+        // 收件箱: 受理即写入数据库 (真正进入上下文/请求时标记 promoted)
         persistInputAdmitted(inboxItem, input.requestId);
         XX_LOGI(
             "[session_ctrl] input steered as {} (turn_active={}, session={})",
@@ -973,7 +973,7 @@ void SessionServerAgentIO::handleUserInput(
 
     // `next-turn` (以及空闲时的 next-step): 进入消息队列
     const bool startsNow = !turnActive && messageQueue_.empty();
-    // 队列落库需要文本/模型副本 (pushMessageQueueItem 会 move 走)
+    // 队列写入数据库需要文本/模型副本 (pushMessageQueueItem 会 move 走)
     const std::string textCopy  = input.text;
     const std::string modelCopy = input.model;
     const auto        itemId    = pushMessageQueueItem(
@@ -1030,7 +1030,7 @@ void SessionServerAgentIO::flushCollectWindow() {
     }
     const bool turnActive = turnActive_.load(std::memory_order_acquire);
     const bool startsNow  = !turnActive && messageQueue_.empty();
-    // 收件箱落库需要文本副本 (pushMessageQueueItem 会 move 走)
+    // 收件箱写入数据库需要文本副本 (pushMessageQueueItem 会 move 走)
     const std::string mergedTextCopy = mergedText;
 
     const auto itemId = pushMessageQueueItem(
@@ -1052,7 +1052,7 @@ void SessionServerAgentIO::flushCollectWindow() {
         pending.empty() ? 0 : pending.front().requestId
     );
 
-    // 合并结果按条目逐条回执: 每个请求都能得到"已开始/已排队 + 合并条目 id"
+    // 合并结果按条目逐条应答: 每个请求都能得到"已开始/已排队 + 合并条目 id"
     for (auto& entry : pending) {
         sendInputAck(
             entry.sender,
@@ -1291,7 +1291,7 @@ void SessionServerAgentIO::onPeerMessage(
             "[session_ctrl] reject business message before handshake (session={})",
             config_.sessionId
         );
-        // 带 reqId 的调用方还要一条确定失败的回执, 否则只能等到超时
+        // 带 reqId 的调用方还要一条确定失败的应答, 否则只能等到超时
         sendAck(
             sender,
             wireReqIdOf(msg),
@@ -1321,7 +1321,7 @@ void SessionServerAgentIO::onPeerMessage(
             if constexpr (std::is_same_v<T, WireHello>) {
                 handleHello(m, {}, sender);
             } else if constexpr (std::is_same_v<T, WireUserInput>) {
-                // 输入受理 (投递模式分发 + 回执 + 收件箱落库)
+                // 输入受理 (投递模式分发 + 应答 + 收件箱写入数据库)
                 handleUserInput(std::move(m), sender);
             } else if constexpr (std::is_same_v<T, WireCancel>) {
                 if (!acceptSessionScope(m.sessionId, sender, "cancel", m.reqId)) {
@@ -1333,7 +1333,7 @@ void SessionServerAgentIO::onPeerMessage(
                     setQueueState(SessionQueueState::Paused, "cancel");
                 }
                 onCancel("wire_cancel");
-                // 回执表示"取消请求已处理" (置取消标记); 不保证轮次已停下
+                // 应答表示"取消请求已处理" (置取消标记); 不保证轮次已停下
                 sendAck(sender, m.reqId, true);
             } else if constexpr (std::is_same_v<T, WireInterruptAndRunNext>) {
                 if (!acceptSessionScope(m.sessionId, sender, "interrupt_and_run_next", m.reqId)) {
@@ -1480,7 +1480,7 @@ void SessionServerAgentIO::onPeerMessage(
                     msgs = sess->llmMessagesJson();
                 }
                 // 确保包含 systemPrompt:
-                // 若上下文首条不是 system 消息, 补充当前会话拼装的 systemPrompt
+                // 若上下文首条不是 system 消息, 补充当前会话拼接的 systemPrompt
                 bool hasSystem = false;
                 if (!msgs.empty() && msgs.front().is_object()
                     && msgs.front().value("role", std::string{}) == "system") {
@@ -1524,8 +1524,8 @@ void SessionServerAgentIO::onPeerMessage(
                     );
                     return;
                 }
-                // 回执只能等压缩真的结束 (订阅 SummarizationCompactDone): 先登记,
-                // 同一会话排队多个压缩时按 FIFO 逐个回执
+                // 应答只能等压缩真的结束 (订阅 SummarizationCompactDone): 先登记,
+                // 同一会话排队多个压缩时按 FIFO 逐个应答
                 if (m.reqId != 0) {
                     pendingCompactAcks_[m.sessionId].push_back(PendingCompactAck{m.reqId, sender});
                 }
@@ -1557,7 +1557,7 @@ void SessionServerAgentIO::onPeerMessage(
                                     co_return;
                                 }
                                 // 回到 io 线程操作 pendingCompactAcks_: 先摘掉自己那一项,
-                                // 已经被告知完成事件回执过就不补第二条 (恰好一条回执)
+                                // 已经被告知完成事件应答过就不补第二条 (恰好一条应答)
                                 asio::post(
                                     self->ex_,
                                     [self, sid, errmsg, sender, compactReq] {
@@ -1574,7 +1574,7 @@ void SessionServerAgentIO::onPeerMessage(
                                             }
                                         );
                                         if (pos == queue.end()) {
-                                            return; // 已被完成事件回执
+                                            return; // 已被完成事件应答
                                         }
                                         queue.erase(pos);
                                         if (queue.empty()) {
@@ -1621,7 +1621,7 @@ void SessionServerAgentIO::onPeerMessage(
                     ex_,
                     [self, sessionStore, agent, req = std::move(m), sender](
                     ) -> asio::awaitable<void> {
-                        // 取数结果本身不带 reqId: 回执 id 在取数之后补上 (先设再赋值会被覆盖)
+                        // 取数结果本身不带 reqId: 应答 id 在取数之后补上 (先设再赋值会被覆盖)
                         // 取数抛异常也要回一帧空列表: 不回包时调用方只能一直等到超时,
                         // 也看不出是库打不开还是目录读不了
                         WireSessionList resp = co_await agentxx::util::catchErrorAsync<WireSessionList>(
@@ -1655,7 +1655,7 @@ void SessionServerAgentIO::onPeerMessage(
                 );
             } else if constexpr (std::is_same_v<T, WireRenameSession>) {
                 // 会话重命名: 标题写入会话库 meta.title 并把来源标为
-                // 用户命名 (此后不再被自动标题覆盖); 结果回执让客户端区分成功与原因
+                // 用户命名 (此后不再被自动标题覆盖); 结果应答让客户端区分成功与原因
                 handleRenameSession(m, sender);
             } else if constexpr (std::is_same_v<T, WireListDir>) {
                 // 目录列举不带 sessionId (只读服务端文件系统, 与会话无关)
@@ -1819,7 +1819,7 @@ void SessionServerAgentIO::onPeerMessage(
                 sendToClient(sender, std::move(state));
             } else if constexpr (std::is_same_v<T, WireSetFullAuth>) {
                 // 客户端切换"完全授权所有权限":
-                // - 发起方拿带 reqId 的回执 (生效后的状态), 不必靠广播去猜
+                // - 发起方拿带 reqId 的应答 (生效后的状态), 不必靠广播去猜
                 // - 其余客户端收广播, 多端界面保持一致; 权限中间件同时发布状态变更
                 //   事件 (见 subscribePermissionEvents), 供其他会话端点同步
                 if (!setFullAuthorized(m.fullAuth)) {
@@ -1892,14 +1892,14 @@ void SessionServerAgentIO::onPeerMessage(
                             co_return;
                         }
                         self->switchTargetId_.clear();
-                        // 提交切换与回执整体纳入异常保护: 这条回包协程是 detached 的,
+                        // 提交切换与应答整体纳入异常保护: 这条回包协程是 detached 的,
                         // 异常逃出去就等于"这一帧永远不回" (session.switch 的默认超时是 60s),
                         // 暂存请求也会一起丢掉
                         const bool committed = co_await agentxx::util::catchErrorAsync<bool>(
                             [self, newId = std::string{newId}, switchReqId, sender](
                             ) mutable -> asio::awaitable<bool> {
                                 self->switchSession(std::move(newId));
-                                // 回执在切换提交后、历史/模型/统计回推之后发出 (同一连接按序投递)
+                                // 应答在切换提交后、历史/模型/统计回推之后发出 (同一连接按序投递)
                                 utilxx_base::Json data = utilxx_base::Json::object();
                                 data["sessionId"]      = self->config_.sessionId;
                                 self->sendAck(sender, switchReqId, true, {}, {}, std::move(data));
@@ -1994,7 +1994,7 @@ void SessionServerAgentIO::onPeerMessage(
                 auto topic = std::move(m.topic);
                 auto data  = std::move(m.data);
                 // EventBus::publish 为协程; 投递到总线 executor 执行
-                // 带 reqId 时在 publish 之后回执: "已发布到总线"才是这一步真的完成
+                // 带 reqId 时在 publish 之后应答: "已发布到总线"才是这一步真的完成
                 const uint64_t pubReqId = m.reqId;
                 asio::co_spawn(
                     bus->executor(),
@@ -2166,8 +2166,8 @@ void SessionServerAgentIO::handleHello(
                          ? agent->agentContext->sessions->sessionStore
                          : nullptr;
         if (store) {
-            // 读库前先把节流窗口里未落盘的展示历史刷出去:
-            // 刚定稿的行 (≤3s) 只在内存里, 若它们既不在 delta 缓冲、又没落库,
+            // 读库前先把节流窗口里未写入磁盘的展示历史刷出去:
+            // 刚定稿的行 (≤3s) 只在内存里, 若它们既不在 delta 缓冲、又没写入数据库,
             // 增量补拉会静默少一两条 (客户端却据此认为已收全)
             sess->flushViewMessages();
             auto rows = store->loadViewMessagesAfter(
@@ -2507,7 +2507,7 @@ void SessionServerAgentIO::subscribePluginEvents() {
     pluginSubscribed_ = true;
     // 权限状态变更订阅 (完全授权切换广播)
     subscribePermissionEvents(bus);
-    // 上下文压缩完成订阅 (命令回执只在压缩真的结束后发出)
+    // 上下文压缩完成订阅 (命令应答只在压缩真的结束后发出)
     subscribeSummarizationDone(bus);
     // 发布主程序约定事件 client_attached: 双端插件据此重发当前状态快照,
     // 修复"status 等一次性事件先于本订阅发布而丢失 → 客户端滞留初始占位"
@@ -2567,7 +2567,7 @@ void SessionServerAgentIO::subscribeSummarizationDone(
                           if (it == sp->pendingCompactAcks_.end() || it->second.empty()) {
                               return;
                           }
-                          // 同一会话可能先后提交多次压缩: 完成事件按次发布, 逐个 FIFO 回执
+                          // 同一会话可能先后提交多次压缩: 完成事件按次发布, 逐个 FIFO 应答
                           auto pending = it->second.front();
                           it->second.pop_front();
                           if (it->second.empty()) {
@@ -2820,7 +2820,7 @@ void SessionServerAgentIO::stopImpl() {
     cancelGraceTimer();
     failAllPending();
     wakeChannel_->close();
-    // 待合并输入丢弃 (客户端已断开, 无需回执)
+    // 待合并输入丢弃 (客户端已断开, 无需应答)
     collectPending_.clear();
     collectTimer_->cancel();
     // 后台任务段刷新定时器同样停掉 (回调会把快照推给已断开的客户端)
@@ -2851,7 +2851,7 @@ void SessionServerAgentIO::stopImpl() {
         }
         fullAuthSubId_ = 0;
     }
-    // 退订上下文压缩完成事件 (未完成的回执随端点一起丢弃: 对端已断开)
+    // 退订上下文压缩完成事件 (未完成的应答随端点一起丢弃: 对端已断开)
     if (compactDoneSubId_ != 0) {
         if (auto agent = agent_.lock(); agent && agent->agentContext && agent->agentContext->bus) {
             agent->agentContext->bus
@@ -3208,7 +3208,7 @@ void SessionServerAgentIO::sendContextStats(const std::shared_ptr<AgentIOTranspo
         return;
     }
     // 会话标题缓存尚未取得时向会话库要一次: 自动标题 (首条用户消息预览) 是
-    // 会话落盘时写的, 本端的缓存无法提前知道; 拿到即缓存, 之后不再读库
+    // 会话写入磁盘时写的, 本端的缓存无法提前知道; 拿到即缓存, 之后不再读库
     // (改名路径由 handleRenameSession 直接写入缓存)
     if (sess->contextStats->title.empty()) {
         auto agent = agent_.lock();
@@ -3218,7 +3218,7 @@ void SessionServerAgentIO::sendContextStats(const std::shared_ptr<AgentIOTranspo
             }
         }
     }
-    // 上下文占用 + 会话累计用量 + 后台任务段统一组装 (界面显示已消耗/输入/输出/缓存
+    // 上下文占用 + 会话累计用量 + 后台任务段统一拼接 (界面显示已消耗/输入/输出/缓存
     // token 与信息侧边栏「后台任务」段); 任何一处统计推送都不能只带一部分字段 ——
     // 客户端按整份覆盖, 少填的字段等于把它清空
     auto agent = agent_.lock();
@@ -3359,7 +3359,7 @@ void SessionServerAgentIO::handleAddModel(
         return;
     }
 
-    // 先落盘再注册: 写盘失败时不注册, 避免"本次可用、重启后消失"的半生效状态
+    // 先写入磁盘再注册: 写盘失败时不注册, 避免"本次可用、重启后消失"的半生效状态
     // (配置文件为几 KB 级同步写, 直接在本线程完成, 不卸载到线程池)
     const std::string configPath = modelConfigYamlPath(cfg->dataDir);
     if (auto written = appendModelConfigToYamlFile(configPath, mc); !written.has_value()) {
@@ -3420,10 +3420,10 @@ void SessionServerAgentIO::handleRemoveModel(
         return;
     }
 
-    // 先落盘再摘除运行时: 与 handleAddModel 对称。落盘失败时不摘除, 避免
+    // 先写入磁盘再移除运行时: 与 handleAddModel 对称。写入磁盘失败时不移除, 避免
     // "本次列表里消失、重启后又回来"的半生效状态。
     // - 文件里没有该条目 (模型来自 overlay 层配置或运行时注入) 返回 false,
-    //   不算失败: 此时只需摘除运行时注册
+    //   不算失败: 此时只需移除运行时注册
     const std::string configPath = modelConfigYamlPath(cfg->dataDir);
     auto              removed    = removeModelConfigFromYamlFile(configPath, req.name);
     if (!removed.has_value()) {
@@ -3535,7 +3535,7 @@ void SessionServerAgentIO::handleHostToolRegister(
     const uint64_t    reqId      = req.reqId;
     auto              reply      = [this, reqId, &registered, &failed, sender]() {
         // 注册结果以前只落日志: 同名冲突/非法 schema 时嵌入方毫不知情, 模型也永远
-        // 看不到这些工具。带 reqId 的请求拿一条确定回执 (成功/失败名单)
+        // 看不到这些工具。带 reqId 的请求拿一条确定应答 (成功/失败名单)
         if (reqId == 0) {
             return;
         }

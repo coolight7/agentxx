@@ -1280,7 +1280,7 @@ bool SettingsOverlay::OnEvent(Event event) {
         ctx_.postRedraw();
         return true;
     }
-    // 弹窗吞掉其余事件 (模态: 不得落到被遮挡的主界面)
+    // 弹窗忽略其余事件 (模态: 不得落到被遮挡的主界面)
     return true;
 }
 
@@ -1351,7 +1351,7 @@ bool LogMenuOverlay::OnEvent(Event event) {
         ctx_.postRedraw();
         return true;
     }
-    // 弹窗吞掉其余事件
+    // 弹窗忽略其余事件
     return true;
 }
 
@@ -1482,7 +1482,7 @@ bool UpdateNoticeOverlay::OnEvent(Event event) {
             activateDownload();
             return true;
         }
-        // 模态: 其余鼠标事件被吞掉 (不下发给被遮挡的主界面)
+        // 模态: 其余鼠标事件被忽略 (不下发给被遮挡的主界面)
         return true;
     }
     return true;
@@ -1694,7 +1694,7 @@ bool KeybindListOverlay::OnEvent(Event event) {
         ctx_.postRedraw();
         return true;
     }
-    // 只读弹窗: 其余按键吞掉 (模态, 不得落到被遮挡的主界面)
+    // 只读弹窗: 其余按键忽略 (模态, 不得落到被遮挡的主界面)
     return true;
 }
 

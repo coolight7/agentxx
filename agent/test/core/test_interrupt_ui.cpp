@@ -273,7 +273,7 @@ void test_preset_input_form() {
     XX_TEST_EXPECT_TRUE(buttons != nullptr);
     if (buttons) {
         XX_TEST_EXPECT_EQ(buttons->id, std::string("value4"));
-        // bool 控件: 是/否一键按钮, 默认 "no" 选中"否"
+        // bool 控件: 是/否提交按钮, 默认 "no" 选中"否"
         XX_TEST_EXPECT_TRUE(buttons->commitOnPick);
         XX_TEST_EXPECT_EQ(buttons->options.size(), size_t{2});
         XX_TEST_EXPECT_EQ(buttons->defaultValue.get<std::string>(), std::string("false"));
@@ -461,7 +461,7 @@ void test_preset_permission_and_confirm_card() {
 }
 
 // ---------------------------------------------------------------------------
-// 结果契约与取值 helper
+// 结果约定与取值 helper
 // ---------------------------------------------------------------------------
 
 void test_result_contract_helpers() {

@@ -94,7 +94,7 @@ inline utilxx::CancelTokenPtr adaptCancelToken(std::shared_ptr<neograph::graph::
 ///
 /// 背景: 插件框架 (`cxx_pluginxx`) 的等待被取消时抛 `utilxx::CanceledException`,
 /// 而 agentxx 的 tool / 图节点 / 中间件层全部按 `neograph::graph::CancelledException`
-/// 判定取消 (例如 toolcall 节点显式 catch 该类型以避免取消被当成普通工具错误吞掉)。
+/// 判定取消 (例如 toolcall 节点显式 catch 该类型以避免取消被当成普通工具错误忽略)。
 /// 因此在主程序边界统一换算, 使拆分前后的取消判定规则完全一致。
 ///
 /// - 业务终态 (OK / FAILED / CANCELED) **原样返回**, 不转成异常;

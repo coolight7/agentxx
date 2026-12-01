@@ -77,7 +77,7 @@ PluginxxOperatorHandle* PLUGINXX_CALL fakeRegisterTool(
 
 /// 能力登记 (spec 里带开始/取消处理器与上下文)
 ///
-/// 表成员是异步操作契约: 记下 spec 后立刻用完成回调交回成功 (假主程序)。
+/// 表成员是异步操作约定: 记下 spec 后立刻用完成回调交回成功 (假主程序)。
 PluginxxOperatorHandle* PLUGINXX_CALL fakeRegisterCapability(
     const PluginxxHost*,
     const PluginxxScopeRef*,
@@ -398,7 +398,7 @@ T runAwaitable(asio::awaitable<T> awaitable) {
     return out;
 }
 
-/// 挂起一小会儿 (asio steady_timer): 老用例里的手动闸门 [Gate] 的替代品
+/// 挂起一小会儿 (asio steady_timer): 老用例里的手动放行开关 [Gate] 的替代品
 ///
 /// 桥的本地执行器由主程序驱动轮次 `poll_one`, timer 到期后下一次驱动就会恢复。
 inline asio::awaitable<void>

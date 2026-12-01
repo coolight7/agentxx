@@ -4,7 +4,7 @@
 ///     - `agent/lib/src/nodes/*` (节点读写图状态/会话上下文)
 ///     - BaseAgent 图边界 (StateGraph channel 写入 / ChatMessage::extra /
 ///       ChatTool::parameters)
-///     - provider 请求体组装 (`agent/lib/include/agentxx/protocol/provider_common.h`,
+///     - provider 请求体拼接 (`agent/lib/include/agentxx/protocol/provider_common.h`,
 ///       typed 上下文 -> 请求体数组; 见 `chatMessagesToOpenAIJson`)
 ///     - `lib/src/protocol/*` (解析响应里的 neograph 扩展字段)
 /// - 严禁泄漏到业务层、工具层、插件层: 业务代码一律使用 utilxx_base::Json

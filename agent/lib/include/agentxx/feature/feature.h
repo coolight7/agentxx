@@ -11,7 +11,7 @@
 ///   实现 (没有"只允许核心实现"这类开关), `core` 实现只是"没人给值时的默认值";
 /// - **调用 (Call)**: 应用自己用 [ProvidePoint::ask] (读值缓存、记置空), 外部
 ///   (插件 / FFI 主程序 / 命令行) 用 [ProvidePoint::call] (只读值缓存、不记置空、
-///   不写调用方会话、不发界面提示、不落盘)。
+///   不写调用方会话、不发界面提示、不写入磁盘)。
 ///
 /// 关键约定 (实现时不要绕开):
 /// - **顺序必须声明**: 同层内按 `priority` 升序, 同优先级才退回登记顺序;
@@ -71,7 +71,7 @@ enum class ImplLayer : int32_t {
     Core   = 1, ///< libagentxx 自身实现 (没人给值时的默认值)
 };
 
-/// 调用结果错误码 (对外字符串见 [callErrorKey], 改动即改契约)
+/// 调用结果错误码 (对外字符串见 [callErrorKey], 改动即改约定)
 enum class CallError : int32_t {
     None        = 0, ///< 成功
     NotCallable = 1, ///< 点没有对外开放调用
@@ -125,7 +125,7 @@ struct ImplContext {
     std::string point; ///< 功能埋点 id
     std::string owner; ///< 本实现的归属 (`plugin:<名>` / `host:<名>` / `core:<域>:<实现>`)
     std::string caller;          ///< 调用方 (空串 = 应用自己)
-    bool        viaCall = false; ///< true = 外部主动调用 (零副作用契约)
+    bool        viaCall = false; ///< true = 外部主动调用 (零副作用约定)
     std::string identity;        ///< 本次身份
     std::string sessionId;       ///< 规范请求里带的会话 (可为空)
 };
@@ -370,7 +370,7 @@ public:
 
     /// 最近一次 `ask` 被谁置空 (空 = 没有置空; `call` 不写这个标记)
     const std::string& disabledBy() const noexcept;
-    /// 清掉置空标记 (点被重新声明 / 产出方被摘除时)
+    /// 清掉置空标记 (点被重新声明 / 产出方被移除时)
     void clearDisabled();
 
     /// 清空全部实现与状态 (卸载全部插件时用)
@@ -381,7 +381,7 @@ public:
     size_t   cacheBytes() const noexcept;
     uint64_t cacheHits() const noexcept;
 
-    /// 按来源失效值缓存 (实现被摘除 / 插件禁用卸载)
+    /// 按来源失效值缓存 (实现被移除 / 插件禁用卸载)
     ///
     /// `return`: 清除的条目数
     size_t invalidateCacheOf(std::string_view owner);
@@ -449,7 +449,7 @@ protected:
     asio::awaitable<std::optional<std::string>>
         invokeImpl(const ImplEntry& entry, std::string callJson);
 
-    /// 组装实现收到的调用上下文 JSON
+    /// 拼出实现收到的调用上下文 JSON
     std::string buildCallJson(const ImplEntry& entry, const ChainEnv& env) const;
 
     /// 把实现链结果落到 [ResolvedValue] (含写缓存 / 记置空)

@@ -18,7 +18,7 @@
 
 /* ==================== 全局版本 ==================== */
 
-/* v7: 表成员统一成异步操作契约 (结果经 PluginxxOperatorCallback 交回,
+/* v7: 表成员统一成异步操作约定 (结果经 PluginxxOperatorCallback 交回,
    返回 NULL 表示未受理); v8 = 入口协议与命名换代: `get_info` 改成填表,
    `create` 与 `start` 合并成一个异步 `create` (返回 void, 上下文走出参, 可重入),
    `destroy` 也改成异步; 入口符号与表 IID 改下划线 (`agentxx_agent_plugin_*` /

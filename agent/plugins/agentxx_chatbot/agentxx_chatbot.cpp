@@ -71,7 +71,7 @@ std::string lowerText(std::string text) {
     return text;
 }
 
-/// 侧边栏面板事件的刷新节拍 (毫秒)
+/// 侧边栏面板事件的刷新周期 (毫秒)
 ///
 /// 有会话正在执行时按这个间隔推快照: 客户端每收到一份就取下一帧点阵, 看起来就是
 /// 消息列表里那种"加载中"; 同时排队条数也跟着实时刷新。没有会话在跑时只推一次
@@ -232,9 +232,9 @@ struct ChatbotCtx : public PluginBase {
 
     /* ---------- 侧边栏「机器人」栏的快照发布 ---------- */
 
-    /// 刷新节拍定时器 (只在插件 io 线程访问)
+    /// 刷新周期定时器 (只在插件 io 线程访问)
     std::shared_ptr<asio::steady_timer> panelTimer;
-    /// 节拍循环是否在跑 (只在插件 io 线程访问)
+    /// 定时循环是否在跑 (只在插件 io 线程访问)
     bool panelLoopActive = false;
     /// 快照刷新计数 (客户端用它取加载动画的当前帧)
     uint32_t panelTick = 0;
@@ -566,7 +566,7 @@ void ChatbotCtx::panelChanged() {
         return;
     }
     if (panelLoopActive) {
-        return; // 节拍在跑: 下一拍就带上这次变化, 不必立刻再推一份
+        return; // 定时器在跑: 下一拍就带上这次变化, 不必立刻再推一份
     }
     panelLoopActive = true;
     schedulePanelTick();
@@ -1079,7 +1079,7 @@ Json personaRootConfig(const ac::PersonaConfig& persona, std::string_view fallba
     cfg["prompt"]    = std::move(prompt);
     // 对外应答的根不需要子代理
     cfg["enableSubagent"] = false;
-    // 会话必须落盘: LRU 回收通道后要靠会话库恢复上下文
+    // 会话必须写入磁盘: LRU 回收通道后要靠会话库恢复上下文
     cfg["enableSessionStore"] = persona.enableSessionStore;
     if (persona.enableSummarization.has_value()) {
         cfg["enableSummarization"] = *persona.enableSummarization;
@@ -1528,7 +1528,7 @@ asio::awaitable<bool> chatbotStartBody(
         errorOut = message;
         co_return false;
     }
-    // 插件数据目录 (主程序加载实例时就建好; 空串 = 本进程不落盘)
+    // 插件数据目录 (主程序加载实例时就建好; 空串 = 本进程不写入磁盘)
     // 必须在填本实例的 `config` 成员**之前**取: 成员名 `config` 会遮蔽基类的
     // `config()` 一类方法, 取数据目录走 `dataDirAsync()` 不受影响, 但顺序上先取更稳。
     const std::string dataDir = co_await ctx.dataDirAsync();
@@ -1849,7 +1849,7 @@ asio::awaitable<void> chatbotStopBody(
     if (c.started.exchange(false, std::memory_order_acq_rel)) {
         // 1. 停平台连接 (不再收新消息)
         c.runOnIoBlocking([&c]() {
-            // 面板刷新节拍先停: 停止后不再推快照
+            // 面板刷新周期先停: 停止后不再推快照
             if (c.panelTimer) {
                 c.panelTimer->cancel();
             }
@@ -1954,7 +1954,7 @@ void* chatbotForAgent(
     // 不靠 agent_id: 同一个插件会被多个 agent 挂载, 主程序侧的挂载表在根 init
     // 期间可能还没按最终 id 建好 (回调里拿到的 id 不一定等于 mountRoot 返回值),
     // 而挂载时会带的展示名始终来自本根自己的 `AgentConfig::agentName`。
-    // 识别人设根靠 `agent_name`: 它就是本根的 `AgentConfig::agentName`, 而我们在
+    // 识别人设根靠 `agent_name`: 它就是本根的 `AgentConfig::agentName`, 而本项目在
     // `personaRootConfig` 里把它设成了 "chatbot-<人设名>"。不用 `config_json`
     // (那里是插件自己的 args) 也不用 `agent_id` (根 init 期间可能还没最终化)。
     constexpr std::string_view kPersonaNamePrefix = "chatbot-";

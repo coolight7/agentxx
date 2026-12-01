@@ -287,7 +287,7 @@ inline pluginxx::ui::Item progressRow(
     return pluginxx::ui::detail::expandKit("progressRow", params, env, &kitTemplate);
 }
 
-/// 在这里渲染一个槽位的内容（应用预留的或插件声明的）；没写 fallback 时不占位
+/// 在这里渲染一个插槽的内容（应用预留的或插件声明的）；没写 fallback 时不占位
 /// 参数：slot(string, 必填)、args(json)、fallback(item)
 inline pluginxx::ui::Item slot(
     const pluginxx::ui::Json& params = pluginxx::ui::Json::object(),

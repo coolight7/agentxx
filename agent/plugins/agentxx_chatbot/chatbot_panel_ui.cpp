@@ -125,7 +125,7 @@ std::vector<pluginxx::ui::Item> panelItemsOf(const PanelSnapshot& snapshot) {
         queueText.wrap  = false;
 
         // 固定宽度的三列 (前缀 / 状态 / 条数) 让每行标题落在同一列;
-        // 中间的 Expanded 吃掉剩余宽度, 条数才会贴在最右边
+        // 中间的 Expanded 占满剩余宽度, 条数才会贴在最右边
         Item block = build::node("Column");
         block.children = std::move(lines);
 

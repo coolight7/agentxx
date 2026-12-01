@@ -141,7 +141,7 @@ struct ToolContentDoneState {
 } // namespace
 
 // =====================================================================
-// 槽位目录与快照 (界面线程只读)
+// 插槽目录与快照 (界面线程只读)
 // =====================================================================
 
 std::string clientUiFullName(std::string_view instanceName, std::string_view raw) {
@@ -451,7 +451,7 @@ int32_t ClientPluginManager::registerUiContent(
     if (fullId.empty()) {
         return PLUGINXX_RESULT_ERR_PERMISSION;
     }
-    // 槽位: 目录里的, 或插件自己声明过的
+    // 插槽: 目录里的, 或插件自己声明过的
     std::string slot = uiSlotCatalog_.fullName(viewToStr(spec->slot));
     if (uiSlotCatalog_.kindOf(slot) == pluginxx::host::UiSlotKind::Unknown
         && uiContent_.pluginSlots().find(slot) == uiContent_.pluginSlots().end()) {
@@ -637,7 +637,7 @@ int32_t ClientPluginManager::updateUiSlot(
 }
 
 // =====================================================================
-// 插件自建槽位
+// 插件自建插槽
 // =====================================================================
 
 int32_t ClientPluginManager::defineUiSlot(
@@ -692,7 +692,7 @@ int32_t ClientPluginManager::undefineUiSlot(
     }
     const std::string id = it->second.id;
     uiContent_.pluginSlots().erase(it);
-    // 挂在这个槽位上的内容一起失效
+    // 挂在这个插槽上的内容一起失效
     for (auto contentIt = uiContent_.contents().begin();
          contentIt != uiContent_.contents().end();) {
         if (contentIt->second.slot == id) {
@@ -860,9 +860,9 @@ void ClientPluginManager::finishUiGeneration(
     }
 }
 
-/// 停用 / 卸载: 声明项、内容与自建槽位一起撤销
+/// 停用 / 卸载: 声明项、内容与自建插槽一起撤销
 void ClientPluginManager::detachUiContent(std::string_view instanceName) {
-    std::vector<std::pair<std::string, std::string>> removed; // (槽位, 短名)
+    std::vector<std::pair<std::string, std::string>> removed; // (插槽, 短名)
     for (auto it = uiContent_.contents().begin(); it != uiContent_.contents().end();) {
         if (it->second.plugin == instanceName) {
             removed.emplace_back(it->second.slot, it->second.id);
@@ -1176,7 +1176,7 @@ void PLUGINXX_CALL ClientPluginManager::toolContentDone(
     if (status == PLUGINXX_OPERATOR_OK && payload != nullptr && payload->data != nullptr) {
         const std::string_view raw{payload->data, static_cast<size_t>(payload->size)};
         const Json             parsed = parseSafe(raw);
-        // 生成函数按内容契约交回 `{"json": <文档>}`; 裸文档也接受
+        // 生成函数按内容约定交回 `{"json": <文档>}`; 裸文档也接受
         const Json doc = (parsed.is_object() && parsed.contains("json")) ? parsed["json"] : parsed;
         if (state->summary) {
             // 折叠头只要一行: 取内容的纯文本

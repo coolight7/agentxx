@@ -1084,13 +1084,13 @@ asio::awaitable<void>
 
         // ---- 压缩结果写回会话上下文 (唯一权威) ----
         // 压缩结果直接替换会话上下文: 图状态不再持有上下文, 无需再写通道;
-        // 同时请求一次节流落盘 —— 进程在压缩后到轮末之间退出 (崩溃/被强制结束) 时,
-        // 落库的已是压缩后的上下文, 重启后不会因上下文重新超限而反复压缩
+        // 同时请求一次节流写入磁盘 —— 进程在压缩后到轮末之间退出 (崩溃/被强制结束) 时,
+        // 写入数据库的已是压缩后的上下文, 重启后不会因上下文重新超限而反复压缩
         const size_t compressedCount = compressedMessages.size();
         const auto   newTokens       = countTokens({}, compressedMessages, enableCountThinking);
         session->replaceMessages(std::move(compressedMessages));
         agentxx::nodes::updateMessagesMeta(agentCtxPtr, in.state, in.ctx.thread_id);
-        // 压缩完成属"事实"变更: 立即落盘, 不等轮末节流窗口
+        // 压缩完成属"事实"变更: 立即写入磁盘, 不等轮末节流窗口
         session->persistNow("compaction");
         // 压缩换掉了整份请求载荷: 上一次成功调用回报的 token 用量已经不再描述当前上下文。
         // 不更新的话, 本轮的后续尝试 (失败重试 / 中断恢复后重新执行本函数) 仍读到压缩前的
@@ -1205,7 +1205,7 @@ asio::awaitable<bool>
     SummarizationMiddlewareHandle::compactSessionContext(std::string_view sessionId) {
     // 压缩完成通知: **每条**退出路径都发一次
     // - 发起事件只代表"已受理"; 需要知道"何时结束"的调用方 (会话服务端点的
-    //   `compact_context` 命令回执) 订阅本事件后才不会无限等待
+    //   `compact_context` 命令应答) 订阅本事件后才不会无限等待
     // - 没有总线时跳过: 那时也没有订阅方, 也就不存在等待方
     auto notifyDone = [this, sessionId](bool ok) -> asio::awaitable<void> {
         auto bus = registeredBus_.lock();
@@ -1333,7 +1333,7 @@ asio::awaitable<bool>
     const auto newTokens
         = co_await countTokensViaPoint(sessionId, compressedMessages, enableCountThinking);
     session->replaceMessages(std::move(compressedMessages));
-    // 手动压缩在轮次外执行: 立即落盘 (无轮末权威保存作为保证)
+    // 手动压缩在轮次外执行: 立即写入磁盘 (无轮末权威保存作为保证)
     session->persistNow("manual-compaction");
     // 同自动压缩: 改写 token 用量, 否则压缩后的第一轮请求仍按压缩前的旧值判断, 会立刻再压一次
     agentCtxPtr->middlewareHandleContext->setGraphDataItemValue<size_t>(

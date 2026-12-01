@@ -102,7 +102,7 @@ struct SvArg {
 
 /// 一次 runtime 表调用的结论
 ///
-/// 表成员是**异步操作契约**: 受理即返回, 结论经完成回调交回。两个失败阶段要分开看:
+/// 表成员是**异步操作约定**: 受理即返回, 结论经完成回调交回。两个失败阶段要分开看:
 /// - `!accepted`: 主程序没受理 (参数形状错 / 实例不可用), `error` 是受理阶段给的原因;
 /// - `accepted && !ok`: 受理了但执行期失败, `error` 是业务原因 (形如 `<成员名>: invalid_argument`).
 struct RuntimeReply {
@@ -126,7 +126,7 @@ struct RuntimeReply {
 
 /// 调一次 runtime 表成员并等到完成
 ///
-/// 表成员是异步操作契约: 这里用测试专用的 [agentxx::test::tableOpWait]
+/// 表成员是异步操作约定: 这里用测试专用的 [agentxx::test::tableOpWait]
 /// (提交 + 完成回调 + 条件变量) 换取同步形状。
 ///
 /// - `Member` 是表成员指针 (如 `&AgentxxPluginRuntimeIface::mount_root`);
@@ -326,7 +326,7 @@ std::shared_ptr<agentxx::plugin::PluginInstance> makeInstance(
     return inst;
 }
 
-/// 造一份会话配置: 模型走本进程的模拟服务, 不落盘
+/// 造一份会话配置: 模型走本进程的模拟服务, 不写入磁盘
 std::shared_ptr<agentxx::agent::AgentConfig>
     makeConfig(std::string_view baseUrl, std::string_view prompt) {
     auto cfg = std::make_shared<agentxx::agent::AgentConfig>();
@@ -975,7 +975,7 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(
             turnEnd.value("fullText", std::string{}).find("runtime answer") != std::string::npos
         );
-        // 输入受理回执
+        // 输入受理应答
         XX_TEST_EXPECT_GE(sinkA.count(AGENTXX_PLUGIN_CHANNEL_EVT_INPUT_ACK), size_t{1});
 
         // 参数校验: 空文本 / 非法 JSON / 非法 delivery / 不存在的通道
@@ -1074,7 +1074,7 @@ asio::awaitable<void> runBody(
         XX_TEST_EXPECT_TRUE(msgs.is_array());
         XX_TEST_EXPECT_GE(msgs.size(), size_t{3});
         if (msgs.is_array() && !msgs.empty()) {
-            // 系统提示词就是我们给的那一份
+            // 系统提示词就是本项目给的那一份
             XX_TEST_EXPECT_TRUE(
                 msgs[0].value("content", std::string{}).find(promptA) != std::string::npos
             );
@@ -1706,7 +1706,7 @@ asio::awaitable<void> runBody(
             [&]() { return sinkC.count(AGENTXX_PLUGIN_CHANNEL_EVT_READY) > 0; }
         ));
 
-        // 禁用: 主程序侧注册整批摘除 → 运行时对象按归属回收
+        // 禁用: 主程序侧注册整批移除 → 运行时对象按归属回收
         co_await mgr->disable(inst->name);
         XX_TEST_EXPECT_TRUE(co_await waitUntil(
             ex,

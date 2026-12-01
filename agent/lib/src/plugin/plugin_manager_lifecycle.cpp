@@ -1,13 +1,13 @@
 /// agent 侧插件主程序 —— 业务部分 (工具/权限/图/提示词/资源) 与生命周期扩展点
 ///
-/// 加载/启停/禁用启用/卸载/级联依赖的骨架在 cxx_pluginxx
+/// 加载/启停/禁用启用/卸载/级联依赖的框架在 cxx_pluginxx
 /// (见
 /// [pluginxx/host/lifecycle.h](/agent/third_party/cxx_pluginxx/include/pluginxx/host/lifecycle.h)),
 /// 本文件只保留:
 /// 1. 实例的析构 (stop 欠账时拒绝 destroy/dlclose 的守卫);
 /// 2. 管理器构造/析构与业务注册表初始化;
-/// 3. 骨架的主程序扩展点覆写 —— "把主程序配置类型转成插件框架加载参数"以及
-///    "把业务注册(工具/权限/图/提示词/资源)摘除或清空";
+/// 3. 框架的主程序扩展点覆写 —— "把主程序配置类型转成插件框架加载参数"以及
+///    "把业务注册(工具/权限/图/提示词/资源)移除或清空";
 /// 4. agentxx 自己的查询与配置驱动加载 (list / JSON / loadConfiguredPlugins)。
 #include "agentxx/plugin/plugin_graph_node.h"
 #include "agentxx/plugin/plugin_manager.h"
@@ -509,7 +509,7 @@ std::string PluginManager::mountInfoJson(std::string_view agentId) {
 }
 
 // =====================================================================
-// 禁用/启用与挂载的关联 (骨架完成 stop/start 后由本类补齐挂载动作)
+// 禁用/启用与挂载的关联 (框架完成 stop/start 后由本类补齐挂载动作)
 // =====================================================================
 
 asio::awaitable<void> PluginManager::detachInstanceFromMountsAsync(
@@ -532,8 +532,8 @@ asio::awaitable<void> PluginManager::onInstanceDisabledAsync(
     const std::shared_ptr<PluginInstance>& inst
 ) {
     // 禁用 = 所有 agent 都不再挂这个插件: 逐个挂载拆掉 (调插件 unmount 释放
-    // per-agent 状态), 实例本身不销毁、不卸载; 注册已由骨架的
-    // detachInstanceRegistrations 摘除。
+    // per-agent 状态), 实例本身不销毁、不卸载; 注册已由框架的
+    // detachInstanceRegistrations 移除。
     //
     // 等待期间用户又启用了它 (disable/enable 紧邻): 本次拆挂载作废 —— 启用事务
     // 会先把欠着的 unmount 补齐再重新挂载 (见 [PluginMount::mountOneAsync]),
@@ -593,7 +593,7 @@ asio::awaitable<void> PluginManager::onInstanceEnabledAsync(
 PluginManager::~PluginManager() {
     // 撤掉总线镜像订阅: 总线可能比管理器活得久 (上下文先清管理器时)
     detachEventBuses();
-    // 同步卸载全部实例 (骨架实现: 仍有 lease / 欠 stop 的实例保留上下文与 DSO)
+    // 同步卸载全部实例 (框架实现: 仍有 lease / 欠 stop 的实例保留上下文与 DSO)
     shutdownAll();
     // 网络服务自带线程: 先停掉 (它的回调不会再回到已开始拆的管理器)
     netShutdownAll();
@@ -607,7 +607,7 @@ PluginManager::~PluginManager() {
 /// 生成 agent 侧实例对象
 /// - 只做业务自引用 (self) 与所属管理器 (manager) 的设置;
 /// - 基类自引用 (ownerSelf)、元信息/描述/路径、生命周期入口、生命周期控制块与
-///   交给自己插件的 host 控制块由骨架的 makeInstance 统一加载。
+///   交给自己插件的 host 控制块由框架的 makeInstance 统一加载。
 std::shared_ptr<PluginInstance> PluginManager::createInstance(std::string name) {
     auto inst     = std::make_shared<PluginInstance>(std::move(name));
     inst->self    = inst;
@@ -618,11 +618,11 @@ std::shared_ptr<PluginInstance> PluginManager::createInstance(std::string name) 
     return inst;
 }
 
-/// 摘除实例的业务注册: 让本实例从**全部挂载**上摘掉
+/// 移除实例的业务注册: 让本实例从**全部挂载**上摘掉
 ///
-/// 禁用 / 卸载路径进入这里: 只摘除主程序侧生效的注册, 保留每个挂载上的记录
+/// 禁用 / 卸载路径进入这里: 只移除主程序侧生效的注册, 保留每个挂载上的记录
 /// (启用时插件会在自己的 mount 回调里重新登记);
-/// 事件订阅与能力声明的撤销属通用部分, 由骨架的 detachAll 处理。
+/// 事件订阅与能力声明的撤销属通用部分, 由框架的 detachAll 处理。
 void PluginManager::detachDomainRegistrations(PluginInstance* inst) {
     if (!inst) {
         return;
@@ -645,8 +645,8 @@ void PluginManager::detachDomainRegistrations(PluginInstance* inst) {
     }
 }
 
-/// 摘除实例专属资源的所有权: 各挂载资源应用器上的启用标记与广播订阅 (派发器属于具体
-/// 挂载且与插件无关, 由 [PluginMount::detachHookDispatch] 在拆挂载时摘除)
+/// 移除实例专属资源的所有权: 各挂载资源应用器上的启用标记与广播订阅 (派发器属于具体
+/// 挂载且与插件无关, 由 [PluginMount::detachHookDispatch] 在拆挂载时移除)
 void PluginManager::detachDomainOwnedResources(PluginInstance* inst) {
     if (!inst) {
         return;
@@ -662,7 +662,7 @@ void PluginManager::detachDomainOwnedResources(PluginInstance* inst) {
 }
 
 /// 清空"由插件 start 事务重新声明"的业务记录 (各挂载上的注册记录)
-/// - 通用记录 (事件订阅/能力声明) 由骨架的 clearPluginOwnedRegistrations 清空;
+/// - 通用记录 (事件订阅/能力声明) 由框架的 clearPluginOwnedRegistrations 清空;
 /// - stop 成功后调用, 避免下次 start 在旧记录上重复累积。
 void PluginManager::clearDomainRegistrations(PluginInstance* inst) {
     if (!inst) {
@@ -750,7 +750,7 @@ void PluginManager::onInstanceLoaded(PluginInstance& inst) {
 
 namespace {
 
-/// 主程序插件配置 → 插件框架加载参数 (骨架只认 args 与 configPath 两个字段)
+/// 主程序插件配置 → 插件框架加载参数 (框架只认 args 与 configPath 两个字段)
 void toLoadOptions(
     const agentxx::agent::PluginConfig* cfg,
     pluginxx::PluginLoadOptions&        options,

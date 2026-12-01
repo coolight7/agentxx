@@ -39,7 +39,7 @@ public:
         tokens_[std::string{sessionId}] = std::move(token);
     }
 
-    /// 摘除一个会话 (IO 线程; 会话关闭/删除时)
+    /// 移除一个会话 (IO 线程; 会话关闭/删除时)
     void unbind(std::string_view sessionId) {
         std::lock_guard lock(mutex_);
         tokens_.erase(std::string{sessionId});

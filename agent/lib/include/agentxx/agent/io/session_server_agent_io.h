@@ -109,7 +109,7 @@ public:
     void broadcastToClients(const WireMessage& msg);
 
     /// 广播消息给除指定客户端以外的其余活跃客户端
-    /// - 用于"先向发起方定向回执, 再向其他人广播状态变化"的场景 (如权限状态切换),
+    /// - 用于"先向发起方定向应答, 再向其他人广播状态变化"的场景 (如权限状态切换),
     ///   避免发起方收两条 (收到是幂等的, 但会多出一条界面事件)
     /// - [except] 为空时等同 [broadcastToClients]
     void broadcastToClientsExcept(
@@ -243,7 +243,7 @@ public:
 protected:
 
     // ----- AgentIOBase: 被动接收回调 (server 端点不会从 client 收到这些消息,
-    //       空实现仅用于满足纯虚契约) -----
+    //       空实现仅用于满足纯虚约定) -----
     void onDelta(const WireDelta& delta) override;
     void onSync(const WireSyncPayload& payload) override;
 
@@ -295,15 +295,15 @@ private:
     /// 顺序: 校验 (与客户端表单同一套规则, 见
     /// agentxx::agent::validateNewModelConfig) → 写入 {dataDir}/agentxx-config.yaml
     /// (文件不存在则创建) → 注册到 ModelProviderRegistry 与
-    /// AgentConfig::availableModels → 当前会话切换为新模型 → 回执
+    /// AgentConfig::availableModels → 当前会话切换为新模型 → 应答
     /// (WireAddModelResult) + 回推模型信息 (WireModelInfo)。
     ///
-    /// 先落盘再注册: 写盘失败时不注册, 避免出现"本次能用、重启后模型消失"的
-    /// 半生效状态; 任何失败都经回执的 error 文本告知客户端。
+    /// 先写入磁盘再注册: 写盘失败时不注册, 避免出现"本次能用、重启后模型消失"的
+    /// 半生效状态; 任何失败都经应答的 error 文本告知客户端。
     ///
     /// - `args`:
     ///     - [req] 客户端提交的模型配置
-    ///     - [sender] 发起请求的客户端 transport (回执与模型信息只发回给它)
+    ///     - [sender] 发起请求的客户端 transport (应答与模型信息只发回给它)
     void handleAddModel(
         const WireAddModel&                          req,
         const std::shared_ptr<AgentIOTransportBase>& sender
@@ -328,7 +328,7 @@ private:
     );
 
     /// 处理客户端返回的外部工具执行结果 (WireHostToolResult)
-    /// - [sender] 来源 transport (带 reqId 时回通用回执; 未知 callId → `call_not_found`)
+    /// - [sender] 来源 transport (带 reqId 时回通用应答; 未知 callId → `call_not_found`)
     void handleHostToolResult(
         const WireHostToolResult&                    resp,
         const std::shared_ptr<AgentIOTransportBase>& sender
@@ -373,7 +373,7 @@ private:
 
     // ----- 输入投递 (仅 ex_ 线程) -----
 
-    /// 受理一条客户端输入 (投递模式分发 + 回执 + 收件箱落库)
+    /// 受理一条客户端输入 (投递模式分发 + 应答 + 收件箱写入数据库)
     ///
     /// 顺序: 会话校验 → 参数校验 (空内容/投递模式) → 按投递模式分发:
     /// - `next-turn`: 进入消息队列 (空闲时立即执行)
@@ -387,10 +387,10 @@ private:
     ///
     /// - `args`:
     ///     - [input]  客户端输入 (携带 sessionId/delivery/requestId)
-    ///     - [sender] 来源 transport (回执只发给它; 为空时广播)
+    ///     - [sender] 来源 transport (应答只发给它; 为空时广播)
     void handleUserInput(WireUserInput input, const std::shared_ptr<AgentIOTransportBase>& sender);
 
-    /// 发送输入受理回执 (requestId == 0 时跳过: 旧客户端不认识该消息类型)
+    /// 发送输入受理应答 (requestId == 0 时跳过: 旧客户端不认识该消息类型)
     void sendInputAck(
         const std::shared_ptr<AgentIOTransportBase>& sender,
         uint64_t                                     requestId,
@@ -401,7 +401,7 @@ private:
         std::string_view                             itemId = {}
     );
 
-    /// 回通用回执 ([WireAck])
+    /// 回通用应答 ([WireAck])
     /// - `reqId == 0` 直接跳过: 旧客户端/未投递 reqId 的请求保持原行为
     /// - 未与 `reqId != 0` 配对的应答不会被调用方收到, 发出去也只会被丢弃
     void sendAck(
@@ -421,7 +421,7 @@ private:
         return queueState_ == SessionQueueState::Paused;
     }
 
-    /// 收件箱落库 (status=admitted): 进程重启后可按"待确认"恢复
+    /// 收件箱写入数据库 (status=admitted): 进程重启后可按"待确认"恢复
     /// - 无持久化 / 条目无 id / payload 为空时 no-op
     void persistInputAdmitted(const MessageQueueItem& item, uint64_t requestId);
 
@@ -471,9 +471,9 @@ private:
     ///
     /// - `args`:
     ///     - [sessionId] 请求携带的会话 ID
-    ///     - [sender]    请求来源 transport (错误回执只发回给它)
+    ///     - [sender]    请求来源 transport (错误应答只发回给它)
     ///     - [what]      请求名称 (日志与错误文本用, 如 "user_input")
-    ///     - [reqId]     请求的关联序号 (0 = 不回通用回执)
+    ///     - [reqId]     请求的关联序号 (0 = 不回通用应答)
     /// - `return` 是否接受该请求
     bool acceptSessionScope(
         std::string_view                             sessionId,
@@ -491,7 +491,7 @@ private:
     ///
     /// - `args`:
     ///     - [msg]    收到的消息
-    ///     - [sender] 消息来源 transport (重放时原样回传, 保证错误回执仍只发给来源)
+    ///     - [sender] 消息来源 transport (重放时原样回传, 保证错误应答仍只发给来源)
     /// - `return` true = 已暂存, 调用方应直接返回; false = 照常分发
     bool stashWhileSwitching(
         const WireMessage&                           msg,
@@ -505,7 +505,7 @@ private:
     void stopImpl();
 
     /// 结束一个挂起的中断 (把结果交给等待方并广播"已过期")
-    /// - `return` 是否命中一个尚未应答的中断 (供命令回执判断 `interrupt_not_found`)
+    /// - `return` 是否命中一个尚未应答的中断 (供命令应答判断 `interrupt_not_found`)
     bool resolveInterrupt(int64_t id, utilxx_base::Json result);
     /// 取消会话当前轮次 (取消令牌级联到正在跑的 LLM 请求 / 工具 / HIL 等待)
     /// - `reason` 只用于日志: 排查"没有用户操作但轮次被取消"时能直接看出是谁发起的
@@ -534,9 +534,9 @@ private:
     void subscribePermissionEvents(const std::shared_ptr<agentxx::events::EventBus>& bus);
 
     /// 订阅上下文压缩完成事件 (`Topic::SummarizationCompactDone`)
-    /// - 压缩是异步长任务 (`session.compact` 请求受理后压缩还在跑), 命令回执必须
+    /// - 压缩是异步长任务 (`session.compact` 请求受理后压缩还在跑), 命令应答必须
     ///   等它真的结束 —— 否则调用方以为压缩已完成就去取上下文, 拿到的还是旧的
-    /// - 事件载荷带 sessionId, 与排队中的回执按会话 FIFO 配对
+    /// - 事件载荷带 sessionId, 与排队中的应答按会话 FIFO 配对
     void subscribeSummarizationDone(const std::shared_ptr<agentxx::events::EventBus>& bus);
 
     /// 查询 agent 侧权限中间件 (未加载时返回 nullptr)
@@ -633,8 +633,8 @@ private:
     /// 压缩完成事件订阅 id (0 = 未订阅)
     size_t compactDoneSubId_ = 0;
 
-    /// 等压缩完成的回执请求 (按会话 FIFO)
-    /// - 同一会话可能连续提交多次压缩, 完成事件按次发布, 因此按顺序逐个回执
+    /// 等压缩完成的应答请求 (按会话 FIFO)
+    /// - 同一会话可能连续提交多次压缩, 完成事件按次发布, 因此按顺序逐个应答
     struct PendingCompactAck {
         uint64_t                              reqId = 0;
         std::shared_ptr<AgentIOTransportBase> sender;

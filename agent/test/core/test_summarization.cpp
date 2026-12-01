@@ -147,7 +147,7 @@ struct SummarizationTestEnv {
 
         // 默认模型名 = 首个注册的 "fallback"
         ctx->agentConfig->model.modelName = "fallback";
-        // 测试环境清空出厂附加段 (planning/skill/codegraph 与内置的 core-* 契约段),
+        // 测试环境清空出厂附加段 (planning/skill/codegraph 与内置的 core-* 约定段),
         // 只留 summarization 模板; 否则 system 消息会被通用拼接拉长,
         // 导致断言 `content=="sys"` 失败
         ctx->agentConfig->prompt.appendSystemPrompts.clear();

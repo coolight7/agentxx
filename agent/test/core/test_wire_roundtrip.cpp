@@ -467,7 +467,7 @@ TestResult testWireRoundtrip() {
         XX_TEST_EXPECT_EQ(ok.title, std::string{"新标题"});
         XX_TEST_EXPECT_TRUE(ok.error.empty());
 
-        // 失败回执: 只有原因, 无标题
+        // 失败应答: 只有原因, 无标题
         auto fail = roundTrip(WireRenameSessionResult{
             .sessionId = "s11",
             .error     = "session title must not be empty",
@@ -503,7 +503,7 @@ TestResult testWireRoundtrip() {
             XX_TEST_EXPECT_TRUE(back.items[0].recovered);
         }
     }
-    // 输入投递与受理回执
+    // 输入投递与受理应答
     {
         WireUserInput input;
         input.sessionId = "s5";
@@ -549,7 +549,7 @@ TestResult testWireRoundtrip() {
         XX_TEST_EXPECT_EQ(back.detail, std::string{"输入为空: 请填写内容"});
         XX_TEST_EXPECT_EQ(back.itemId, std::string{"i-9"});
 
-        // 拒绝回执 (最小字段集) 与队列状态文本往返
+        // 拒绝应答 (最小字段集) 与队列状态文本往返
         auto rejected = roundTrip(WireInputAck{
             .requestId = 1,
             .status    = std::string{InputStatus::Rejected},
@@ -789,7 +789,7 @@ TestResult testWireRoundtrip() {
         XX_TEST_EXPECT_EQ(back.message, std::string{"警告: 磁盘写入失败"});
     }
 
-    // ---------------- 请求/应答相关性 (reqId) 与通用回执 ----------------
+    // ---------------- 请求/应答相关性 (reqId) 与通用应答 ----------------
 
     {
         // 请求与应答都带同一个序号: 并发调用靠它把应答配给发起方
@@ -823,7 +823,7 @@ TestResult testWireRoundtrip() {
         XX_TEST_EXPECT_EQ(ctx.reqId, uint64_t{44});
     }
     {
-        // 通用回执: 失败时带机器可读的 reason, 成功时可带 data
+        // 通用应答: 失败时带机器可读的 reason, 成功时可带 data
         WireAck failAck;
         failAck.reqId  = 51;
         failAck.ok     = false;
@@ -843,7 +843,7 @@ TestResult testWireRoundtrip() {
         XX_TEST_EXPECT_TRUE(okBack.ok);
         XX_TEST_EXPECT_EQ(okBack.data.value("model", std::string{}), std::string{"m2"});
 
-        // 缺 reason 的失败回执仍给出可读原因 (不会序列化成空串)
+        // 缺 reason 的失败应答仍给出可读原因 (不会序列化成空串)
         const auto bare = io::makeAck(WireAck{.reqId = 53, .ok = false});
         XX_TEST_EXPECT_EQ(bare.value("reason", std::string{}), std::string{"rejected"});
     }

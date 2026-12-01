@@ -330,7 +330,7 @@ bool AgentResourceApplier::addMcpServer(
         mcpHeaders.set(k, v);
     }
 
-    // stdio 传输入口: command + args 逐项组装成子进程命令行
+    // stdio 传输入口: command + args 逐项拼接成子进程命令行
     std::vector<std::string> serverCommand;
     if (cfg.isStdio()) {
         serverCommand.push_back(cfg.command);
@@ -372,7 +372,7 @@ bool AgentResourceApplier::removeMcpServer(const std::string& owner, std::string
         );
         return false;
     }
-    // 摘除 live 条目 (可能不存在: 连接已失败/插件被禁用场景)
+    // 移除 live 条目 (可能不存在: 连接已失败/插件被禁用场景)
     deactivateMcp(ns);
     // 清理本 owner 的所有权记录; 无 live 条目且无记录 → 未持有
     bool hadRecord = false;
@@ -392,7 +392,7 @@ bool AgentResourceApplier::deactivateMcp(std::string_view nameSpace) {
     if (it == mcpEntries_.end()) {
         return false;
     }
-    // Ready: 摘除其全部动态工具 (执行中调用靠 ToolRegistry 返回的 shared_ptr 保活跑完);
+    // Ready: 移除其全部动态工具 (执行中调用靠 ToolRegistry 返回的 shared_ptr 保活跑完);
     // Connecting: 直接摘条目 —— 协程各阶段检查 stale 后自行退出。
     // 两种情况均不主动并发 close (见 addMcpServer 注释), 连接由引用计数回收。
     if (it->second.status == McpEntry::Status::Ready) {
@@ -552,7 +552,7 @@ void AgentResourceApplier::removeAllOwned(const std::string& owner) {
     if (it == owned_.end()) {
         return;
     }
-    // 先拷贝待摘除清单再逐项处理 (摘除过程会修改 owned_)
+    // 先拷贝待移除清单再逐项处理 (移除过程会修改 owned_)
     auto skillDirs  = it->second.applied.skillDirs;
     auto memoryList = it->second.applied.memoryFiles;
     auto nses       = it->second.applied.mcpServers;

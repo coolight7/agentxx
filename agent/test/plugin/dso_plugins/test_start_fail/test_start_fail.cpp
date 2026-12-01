@@ -17,7 +17,7 @@
 ///
 /// 仅使用纯 C ABI 头；不依赖 libagentxx。
 ///
-/// 线程与协议要点: 表成员是异步契约 —— 插件代码跑在自己的执行线程上 (主程序没起
+/// 线程与协议要点: 表成员是异步约定 —— 插件代码跑在自己的执行线程上 (主程序没起
 /// 插件线程时是 io 线程), 注册结果经回调交回同一条线程, 因此这里**不能**同步等,
 /// 只能用一个小状态机逐步推进, 终态经 mount 的 `notify.done` 上报。
 #include "agentxx/plugin/api/plugin_api.h"
@@ -78,7 +78,7 @@ void report(const PluginxxHost* host, const char* step, bool ok) {
     const auto decl = sv(R"({"id":"plugin.test_start_fail_plugin.probe","cache":"latest"})");
     if (broadcasts->declare_broadcast) {
         PluginxxString declErr{nullptr, 0};
-        // 表成员是异步契约: 不关心结果, 只受理
+        // 表成员是异步约定: 不关心结果, 只受理
         broadcasts->declare_broadcast(host, &decl, nullptr, nullptr, &declErr);
         if (declErr.data) {
             host->vtable->free(declErr.data);
@@ -143,7 +143,7 @@ constexpr int         kMountStepCount = 7;
 constexpr const char* kMountStepNames[kMountStepCount]
     = {"tool", "graph", "subscribe", "prompt", "point_subscribe", "capability", "resource"};
 
-/// 挂载事务的状态机 (表成员是异步契约, 只能一步接一步推进)
+/// 挂载事务的状态机 (表成员是异步约定, 只能一步接一步推进)
 ///
 /// - `syncDepth` 记"当前是否仍在 mount 入口的调用栈里": 没有独立插件线程时表调用
 ///   会内联完成, 终态回调可能在 `probeMount` 返回之前就跑到 —— 那时不能 delete,
@@ -353,7 +353,7 @@ void runMountStep(MountJob* job) {
         );
         break;
     }
-    default: { // 资源注册 (skill 扫描目录; 所有权归本插件, 卸载/回滚时摘除)
+    default: { // 资源注册 (skill 扫描目录; 所有权归本插件, 卸载/回滚时移除)
         const auto* resources = static_cast<const AgentxxPluginResourcesIface*>(
             queryIface(host, AGENTXX_PLUGIN_IFACE_AGENT_RESOURCES)
         );

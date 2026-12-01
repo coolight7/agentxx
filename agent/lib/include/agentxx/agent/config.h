@@ -99,7 +99,7 @@ public:
     /// 建立Http连接的超时时间 (秒)
     /// - 该时限是 DNS 解析 + TCP 连接 + TLS 握手的**总预算** (各阶段共用)
     /// - 默认 30: 需要覆盖系统自己的 SYN 超时 (Windows 为 21 秒), 否则丢一个 SYN
-    ///   就会被我们提前取消, 且解析出的其余地址一次也试不到
+    ///   就会被本项目提前取消, 且解析出的其余地址一次也试不到
     /// - yaml 键 `model.list[].connect_timeout`
     int connectTimeoutSeconds = 30;
 
@@ -315,7 +315,7 @@ public:
 
     /// 会话持久化根目录 (enableSessionStore 开启时生效)
     /// - 为空时使用 {dataDir}/sqlite/sessions/ (要求 dataDir 非空;
-    ///   dataDir 为空且 root 未指定时, 会话持久化自动禁用, 不落盘)
+    ///   dataDir 为空且 root 未指定时, 会话持久化自动禁用, 不写入磁盘)
     /// - 数据目录结构: {root}/{sessionId}/session.db (单库, 含 store 表)
     std::string sessionStoreDirectory;
 
@@ -445,7 +445,7 @@ public:
 
     // -------------------------------------------------------------------
     // 子代理专用的瞬时字段 (不参与配置序列化, 由 AgentHost::spawnOneTask 按
-    // 任务的"同上下文"要求填写; 进程内一次性运行, 不落盘也不对外暴露)
+    // 任务的"同上下文"要求填写; 进程内一次性运行, 不写入磁盘也不对外暴露)
     // -------------------------------------------------------------------
 
     /// 保留调用方给的首条 system 消息 (不按本 agent 的提示词重建)
@@ -542,11 +542,11 @@ public:
     /// - `deny`: 一律拒绝; `allow`: 一律允许
     std::string asyncWorkInterruptPolicy = "bubble";
 
-    /// 后台任务的会话是否落盘 (yaml `async_work.session_store`, 默认 false)
+    /// 后台任务的会话是否写入磁盘 (yaml `async_work.session_store`, 默认 false)
     /// - 目录: `{创建者会话目录}/agent/{async_id}`
     bool asyncWorkSessionStore = false;
 
-    /// 落盘目录的保留天数 (yaml `async_work.session_store_keep_days`, 默认 0 = 不自动清理)
+    /// 写入磁盘目录的保留天数 (yaml `async_work.session_store_keep_days`, 默认 0 = 不自动清理)
     size_t asyncWorkSessionStoreKeepDays = 0;
 
     /// 结束后任务表条目里保留的时长, 单位毫秒 (yaml `async_work.linger_ms`, 默认 300000)

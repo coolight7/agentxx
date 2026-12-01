@@ -11,7 +11,7 @@
 /// - 四角圆角: 角格绘制圆角字符, 字符前景取 [TuiSurfaceStyle::body], 背景取弹窗外部色
 ///   [TuiSurfaceStyle::outside] (弹窗打开时的蒙版色), 使填充块四角呈圆角
 ///
-/// **组装顺序**:
+/// **创建顺序**:
 /// - 纵向: 上内边距 (圆角行) → 标题栏 → 间距 → 内容区 → 间距 → 底部提示栏 → 下内边距 (圆角行)
 /// - 横向: 1 格内边距 + 区域内容 (区域整行宽度由 vbox 交叉轴拉伸铺满)
 ///
@@ -161,7 +161,7 @@ inline ftxui::Element tuiSurfacePopup(
 ///     - [style] 弹窗面性配色 (来自 TuiSurfaceStyle::fromTheme)
 ///     - [content] 提示内容元素
 ///
-/// - `return` 组装完成的 Toast 提示元素
+/// - `return` 构造完成的 Toast 提示元素
 inline ftxui::Element tuiSurfaceToast(const TuiSurfaceStyle& style, ftxui::Element content) {
     ftxui::Element middle = ftxui::hbox({
                                 ftxui::text("  ") | ftxui::bgcolor(style.body),

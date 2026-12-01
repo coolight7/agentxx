@@ -3,7 +3,7 @@
 /// 入站流水线 + 调度 (平台消息 → 会话输入)
 ///
 /// 一条消息的完整路径 (见 `resource/history/chatbot/plan.md` §7.1):
-/// 归一化 → 去重 → 路由 → 关键词命令 → 聚合缓冲 → 组装输入 → `send_input`
+/// 归一化 → 去重 → 路由 → 关键词命令 → 聚合缓冲 → 生成输入 → `send_input`
 ///
 /// 聚合是这里最核心的一条行为 (§7.3): 一轮耗时期间积累的多条新消息, 在下一轮
 /// **全部带上**。实现是「每会话一个缓冲 + 一个静默窗口」:
@@ -148,7 +148,7 @@ public:
             openChannel;
         /// 关闭一个通道 (投递后即返回)
         std::function<void(int64_t channelId)> closeChannel;
-        /// 下载一个入站附件 (平台层实现; 落盘后写回 `localPath`)
+        /// 下载一个入站附件 (平台层实现; 写入磁盘后写回 `localPath`)
         std::function<void(const std::string& accountId, MediaRef& attachment)>
             downloadAttachment;
         /// `/agentxx-cmd task ...` 的后台任务操作 (插件入口实现: 提交/查询/取消/列表)
@@ -247,7 +247,7 @@ public:
     /// - 人设/账号取自配置与当前状态, 与 `chatbot_status` 同源。
     PanelSnapshot panelSnapshot() const;
 
-    /// 是否有会话正在执行一轮 (面板刷新节拍据此决定要不要继续转动加载动画)
+    /// 是否有会话正在执行一轮 (面板刷新周期据此决定要不要继续转动加载动画)
     bool hasRunningSession() const;
 
     /// 状态变化回调 (入口文件据此安排一次面板快照发布)
@@ -319,14 +319,14 @@ private:
 
     SessionState& stateOf(const std::string& chatKey);
 
-    /// 投递缓冲 (通道空闲时组装并 send_input)
+    /// 投递缓冲 (通道空闲时拼接并 send_input)
     ///
     /// 协程形态: 开通道与投输入都是表调用, 在插件 io 线程上只能 `co_await`。
     /// `chatKey` **按值**: 调用方多是 `spawn(flush(...))`, 发起方 (普通函数或
     /// 定时器回调) 在协程挂起后就返回了, 传引用会读到已释放的栈/闭包。
     asio::awaitable<void> flush(std::string chatKey, std::string_view reason);
 
-    /// 组装一次输入 JSON
+    /// 生成一次输入 JSON
     ///
     /// - `args`:
     ///     - [reason] 唤醒原因码 (写进输入块, 见 [wakeReasonNote])
@@ -365,7 +365,7 @@ private:
     /// 兜底发送 (模型没调工具时)
     void fallbackSend(const std::string& chatKey, TurnContext& turn);
 
-    /// 附件接收 (按 behavior.attachments.fetch 决定 URL 直给还是先落盘)
+    /// 附件接收 (按 behavior.attachments.fetch 决定 URL 直给还是先写入磁盘)
     void prepareAttachments(const std::string& chatKey, InboundEvent& event);
 
     /// 配置里是否有群聊绑定成 `always` (只有这类会话才需要群全量消息)

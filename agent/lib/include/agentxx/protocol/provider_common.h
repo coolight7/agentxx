@@ -3,7 +3,7 @@
 ///
 /// - 这些函数原先在 openai_provider.cpp / anthropic_provider.cpp /
 ///   modelcall.cpp 各存一份拷贝, 统一到这里避免实现细节不一致
-/// - 只放与具体协议无关的通用逻辑; 协议特化 (请求体组装/SSE 解析/错误提取等)
+/// - 只放与具体协议无关的通用逻辑; 协议特化 (请求体拼接/SSE 解析/错误提取等)
 ///   仍留在各自 provider 内
 #pragma once
 
@@ -103,7 +103,7 @@ inline std::string extractSessionId(const neograph::CompletionParams& params) {
 /// - `args`:
 ///     - [key] 待检查的键名
 ///
-/// - `return` true 表示为内部保留控制键, 应在组装 request body 时跳过
+/// - `return` true 表示为内部保留控制键, 应在拼接 request body 时跳过
 inline bool isInternalExtraField(std::string_view key) {
     return key == "session_id" || key == "sessionId" || key == kHeaderSessionId
            || key == kHeaderOpencodeSession;
@@ -155,7 +155,7 @@ inline std::string makeUniqueToolCallId(size_t index = 0) {
     return fmt::format("call_{}_{}_{:08x}", ts, index, static_cast<uint32_t>(rng()));
 }
 
-/// 把 typed 上下文直接组装为 OpenAI Chat Completions 请求体的 `messages` 数组
+/// 把 typed 上下文直接拼接为 OpenAI Chat Completions 请求体的 `messages` 数组
 ///
 /// - 与 [neograph::messages_to_json] 的输出逐字段一致: 角色 / 正文 / tool_calls /
 ///   tool 应答 / 多模态分片顺序均相同, 只是直接产出 `utilxx_base::Json`,
@@ -261,7 +261,7 @@ inline utilxx_base::Json chatMessagesToOpenAIJson(
 
 /// 与 `chatMessagesToOpenAIJson(messages, sendThinking).dump()` **逐字节一致**的流式版本
 ///
-/// - 用途: 请求体组装时把消息数组直接写成 JSON 文本, 不先构造整段消息数组的 DOM。
+/// - 用途: 请求体拼接时把消息数组直接写成 JSON 文本, 不先构造整段消息数组的 DOM。
 ///   长上下文下每轮都要发一次完整消息, 构造整段 DOM 会同时留下"DOM 一份 + dump 一份"
 ///   两块 O(上下文) 的临时内存, 逐条追加把临时内存压到单条消息量级
 ///   (最终请求体字符串本身仍是 O(上下文), 无法避免)
@@ -297,7 +297,7 @@ inline void appendOpenAIMessagesJson(
     out.push_back(']');
 }
 
-/// 把 typed 工具定义直接组装为 OpenAI Chat Completions 请求体的 `tools` 数组
+/// 把 typed 工具定义直接拼接为 OpenAI Chat Completions 请求体的 `tools` 数组
 ///
 /// - 与 [neograph::tools_to_json] 的输出逐字段一致, 同样省掉一次整段 DOM 拷贝
 /// - 无参数 schema 的工具回退为空对象 schema (严格校验的网关会拒绝
@@ -352,7 +352,7 @@ inline void appendOpenAIToolsJson(std::string& out, const std::vector<neograph::
     out.push_back(']');
 }
 
-/// 补充用量明细 (缓存 token) 的单独传递
+/// 补充用量详情 (缓存 token) 的单独传递
 ///
 /// 背景: `neograph::ChatCompletion::Usage` 只有 prompt / completion / total /
 /// cached_prompt / reasoning 五项; Anthropic 另外回报"缓存写入量"
@@ -370,7 +370,7 @@ inline constexpr std::string_view kUsageCacheReadTokensKey = "cache_read_tokens"
 /// 补充用量字段名: 写入缓存的 prompt token 数 (仅 Anthropic 回报)
 inline constexpr std::string_view kUsageCacheWriteTokensKey = "cache_write_tokens";
 
-/// 补充用量明细 (缓存读/写)
+/// 补充用量详情 (缓存读/写)
 struct UsageDetail {
     int64_t cacheReadTokens  = 0;
     int64_t cacheWriteTokens = 0;
@@ -594,7 +594,7 @@ inline std::chrono::milliseconds llmSendTimeout(const size_t bodyBytes) noexcept
     return std::max(std::chrono::milliseconds{std::chrono::seconds{60}}, bySizeMs);
 }
 
-/// 组装流式失败的诊断后缀 (单行, 直接拼在错误文本末尾)
+/// 拼接流式失败的诊断后缀 (单行, 直接拼在错误文本末尾)
 /// 例: ` | stream: recv=20480B events=133 idle=60003ms finish=tool_calls
 ///        tools=1 args=2048B name=agentxx_filesystem_write`
 /// - 这个后缀本身就是"响应流没走完"的硬指标: [classifyLlmError] 据此判 `Network`

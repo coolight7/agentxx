@@ -209,7 +209,7 @@ std::vector<WireSample> wireSamples() {
         });
         out.push_back({"user_input", WireMessage{std::move(m)}});
     }
-    // 4) 输入受理回执
+    // 4) 输入受理应答
     {
         WireInputAck m;
         m.requestId = 77;
@@ -628,7 +628,7 @@ std::vector<WireSample> wireSamples() {
         m.reqId        = 9;
         out.push_back({"host_tool_result", WireMessage{std::move(m)}});
     }
-    // 49) 命令类请求的通用回执 (追加在变体末尾)
+    // 49) 命令类请求的通用应答 (追加在变体末尾)
     {
         WireAck m;
         m.reqId  = 7;

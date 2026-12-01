@@ -499,7 +499,7 @@ json McpServer::processJsonRpc(const json& requestJson, const RequestContext& ct
                 }
             } else if (method == "ping") {
                 // 2026-07-28 已从规范移除 ping, 但保留实现以兼容 legacy 客户端
-                // (现代客户端 ping 我们的服务端仍可用)
+                // (现代客户端 ping 本项目的服务端仍可用)
                 response = handlePing(id);
             } else if (method == "tools/list") {
                 response = handleToolsList(id, params);
@@ -1644,7 +1644,7 @@ asio::awaitable<void> McpServer::handleSseStream(
         co_return;
     }
 
-    // keepalive 写失败/中断时静默退出循环 (onRethrow 也吞掉取消类异常),
+    // keepalive 写失败/中断时静默退出循环 (onRethrow 也忽略取消类异常),
     // 确保下方 sseClients_ 清理逻辑必定执行, 客户端不会被残留
     co_await agentxx::util::catchErrorAsync<bool>(
         [&]() -> asio::awaitable<bool> {

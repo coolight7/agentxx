@@ -63,7 +63,7 @@ public:
     /// 将 neograph 工具定义转换为 Anthropic 格式
     static utilxx_base::Json convertTools(const std::vector<neograph::ChatTool>& tools);
 
-    /// 组装 Anthropic 用量 (非流式与流式两条路径共用的唯一入口)
+    /// 生成 Anthropic 用量 (非流式与流式两条路径共用的唯一入口)
     ///
     /// 上游语义与 OpenAI 不同: `input_tokens` **只统计未命中缓存的输入**,
     /// 命中缓存的读取量与写入量分别是 `cache_read_input_tokens` /
@@ -124,7 +124,7 @@ public:
     /// 解析 Anthropic SSE 响应缓冲
     /// - 事件分隔符同时支持 "\n\n" 与 "\r\n\r\n" (SSE 规范允许 \r\n 行结尾)
     /// - thinkingTexts/blockSignatures: 按 block index 累积 thinking 文本与 signature,
-    ///   content_block_stop 时组装为带 signature 的 thinking 块存入 completion.message.extra
+    ///   content_block_stop 时拼接为带 signature 的 thinking 块存入 completion.message.extra
     /// - finalFlush: 连接关闭时对末尾未以 "\n\n" 结尾的最后一个事件块也解析
     /// - progress: 非空时累加解析进度 (事件数 / stop_reason), 供超时诊断与收尾判定
     /// - 返回本次调用是否处理到了 "message_stop" 结束事件 (用于检测流截断)
@@ -247,7 +247,7 @@ public:
 
         // 高频路径: JsonView 零拷贝路由 (§4.3) + 命中后按需物化
         // - View 仅做只读导航 (event/usage/delta 标量提取无 DOM 堆分配)
-        // - 仅 thinking/redacted 块组装需要 Json DOM (appendThinkingBlock 物化)
+        // - 仅 thinking/redacted 块拼接需要 Json DOM (appendThinkingBlock 物化)
         utilxx_base::JsonView jv;
         bool                  parsed = agentxx::util::catchError<bool>(
             [&]() -> bool {

@@ -232,7 +232,7 @@ inline GitResult
                         }
                     }
                     // 动作完成后挂起直至被并行组取消 (语义同 execute_command_impl):
-                    // 若守护先返回会把主工作在结果组装前整体取消
+                    // 若守护先返回会把主工作在结果生成前整体取消
                     asio::steady_timer idle(co_await asio::this_coro::executor);
                     idle.expires_after(std::chrono::hours(24));
                     co_await idle.async_wait(asio::as_tuple(asio::use_awaitable));

@@ -17,7 +17,7 @@ const SIDE =
 if (SIDE === "client") {
 
   // ---- client 侧: 工具行内容 (声明项 + 内容) ----
-  // 工具行 = `tool` 槽位上的一份声明项 + 一份内容:
+  // 工具行 = `tool` 插槽上的一份声明项 + 一份内容:
   // - 声明项的 data 带工具名与显示名: {tool, displayName}
   // - 内容生成函数拿到 `agentxx.client.tool.*` 变量 (deps 里声明的那些);
   //   part === "summary" 时只要一行文字 (主程序取文档里的纯文本),
@@ -69,7 +69,7 @@ if (SIDE === "client") {
   );
 
   // ---- client 侧: 展示面 (状态栏 / Info 栏 / 侧边栏面板) ----
-  // 三处都是"槽位上的内容": 一份声明项给位置与标题, 一份内容给生成函数。
+  // 三处都是"插槽上的内容": 一份声明项给位置与标题, 一份内容给生成函数。
   // 生成函数回最近一次算好的文档 (文档放在闭包变量里), 主程序来问就交这一份;
   // 自己算好新的一份时用 pushUiContent 推过去。
   let statusDoc = { blocks: [{ kind: "Text", text: "js: ready", dim: true }] };
@@ -185,8 +185,8 @@ if (SIDE === "client") {
 
   // ---- client 侧: 主动推内容 / 按变量重新生成 ----
   // - pushUiContent 直接给一份已算好的内容 (不等主程序来问; 内容要已注册)
-  // - updateUiSlot 让主程序按当前变量把槽位上的内容重新生成一遍
-  //   (第二个参数不给 = 该槽位上本插件的全部内容)
+  // - updateUiSlot 让主程序按当前变量把插槽上的内容重新生成一遍
+  //   (第二个参数不给 = 该插槽上本插件的全部内容)
   const pushOk = await agentxx.pushUiContent("js.demo.info", {
     blocks: [{ kind: "Text", text: "pushed from JS", color: "hint" }],
   });
@@ -664,7 +664,7 @@ if (SIDE === "client") {
   // - 必须在实例初始化 (脚本顶层) 登记: 主程序只在建图之前认新类型
   // - run 收到 {nodeName, type, config, state, threadId}, 返回节点输出:
   //   {writes: [{channel, value, mode}], command: {goto_node, updates}, sends: [...]}
-  // - 节点执行是异步操作契约, run 也可以返回 Promise
+  // - 节点执行是异步操作约定, run 也可以返回 Promise
   try {
     await agentxx.registerNodeType({
       type: "js_echo_node",

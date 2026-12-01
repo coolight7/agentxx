@@ -426,7 +426,7 @@ void PluginMount::revokeEntry(Entry& entry) {
         pluginxx::unsubscribePluginBroadcast(sub);
     }
 
-    // ② 声明式资源 (MCP / memory / skill): 按所有权整体摘除 (MCP 连接随挂载断开)
+    // ② 声明式资源 (MCP / memory / skill): 按所有权整体移除 (MCP 连接随挂载断开)
     if (ctx && ctx->resourceApplier) {
         ctx->resourceApplier->removeAllOwned(inst->name);
     }
@@ -437,7 +437,7 @@ void PluginMount::revokeEntry(Entry& entry) {
         entry.ownsGraphDefinition = false;
     }
 
-    // ④ 图节点类型: 槽位失活 (类型名保留在注册表里, 不会再创建实例)
+    // ④ 图节点类型: 登记项失活 (类型名保留在注册表里, 不会再创建实例)
     for (const auto& graph : entry.graphNodes) {
         if (graph.slot) {
             graph.slot->invalidate(inst.get());
@@ -457,7 +457,7 @@ void PluginMount::revokeEntry(Entry& entry) {
     }
     entry.permissionTools.clear();
 
-    // ⑧ 工具: 从注册表摘除; 工具对象移入回收站, 保活仍在执行中的调用
+    // ⑧ 工具: 从注册表移除; 工具对象移入回收站, 保活仍在执行中的调用
     for (const auto& name : entry.tools) {
         toolRegistry()->unregisterTool(name);
     }

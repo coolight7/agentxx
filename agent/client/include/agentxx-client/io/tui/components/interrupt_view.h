@@ -18,7 +18,7 @@
 namespace agentxx {
 namespace client {
 
-/// 中断表单的通用视图 (渲染 / 高度估算 / 交互 / 结果组装; UI 线程独占)
+/// 中断表单的通用视图 (渲染 / 高度估算 / 交互 / 结果生成; UI 线程独占)
 ///
 /// 设计目标: 中断询问的形态完全由**声明的 UI 描述**决定
 /// (TUIMessage::InterruptData::ui, schema 见

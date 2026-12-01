@@ -259,7 +259,7 @@ int32_t PluginNetService::cancel(
             std::lock_guard lock(state_->mutex);
             state_->liveRequests.erase(requestId);
         }
-        // 网络侧把"没有这个请求"写在结果 JSON 里; 插件面契约是参数层错误码
+        // 网络侧把"没有这个请求"写在结果 JSON 里; 插件面约定是参数层错误码
         try {
             auto parsed = utilxx_base::Json::parse(result);
             if (parsed.is_object() && parsed.contains("ok") && !parsed["ok"].get<bool>()

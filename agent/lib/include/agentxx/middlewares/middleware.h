@@ -71,7 +71,7 @@ public:
     std::weak_ptr<agentxx::agent::AgentContext> agentContext;
     /// 是否已禁用 (禁用后 WrapHandleBaseNode 遍历跳过, 不执行任何回调)
     /// - 供插件热卸载/禁用使用: 运行中置位安全 (len 已缓存), 轮末由
-    ///   PluginManager::flushPendingCleanup 从 handles 摘除
+    ///   PluginManager::flushPendingCleanup 从 handles 移除
     /// - 普通中间件不使用, 保持 false
     bool disabled = false;
     /// 会被添加移动到 agent 中，完成后此处留空数组
@@ -200,7 +200,7 @@ public:
     /// 延迟加载 state
     /// - 设计上预留给"线程很多时按需从磁盘加载"的场景
     /// - **当前实现不做跳进程持久化**: 恒为新建空 state, 中间件状态只存内存
-    ///   (`Session` 的上下文与展示历史才有落盘, 见 index.md 的持久化小节)
+    ///   (`Session` 的上下文与展示历史才有写入磁盘, 见 index.md 的持久化小节)
     virtual asio::awaitable<std::shared_ptr<T>> loadStateItem(std::string_view sessionId) {
         auto ptr = std::make_shared<T>();
         utilxx_base::insertOrAssignHeterogeneous(states, sessionId, ptr);
@@ -398,11 +398,11 @@ public:
     ///
     /// - 走客户端 HIL 的中断**必填**: 生产者用 `preset::*` 预设模板生成
     ///   ([interrupt_presets.h], 如 `preset::inputForm` / `preset::permissionCard`)
-    ///   或自行组装 [InterruptUi::blocks] (内容块 + 控件块)
+    ///   或自行构造 [InterruptUi::blocks] (内容块 + 控件块)
     /// - 经总线由主程序处理、不进入客户端渲染路径的中断 (如 subagent 委派) 可为空
     /// - 一条中断请求 = 一份表单 (客户端渲染为一条消息, 可含多个控件),
     ///   用户一次提交全部值
-    /// - 结果契约 (客户端 → agent): `{"values": {"<控件 id>": 值}}`
+    /// - 结果约定 (客户端 → agent): `{"values": {"<控件 id>": 值}}`
     ///   (见 [makeInterruptResult]; 空对象 = 未应答/取消)
     InterruptUi ui;
 
@@ -522,7 +522,7 @@ public:
     MiddlewareContext() = default;
 
     /// - [sessionStore] 会话 SQLite 持久化 (由 BaseAgent::init 注入;
-    ///   为空时 share store 仅内存存储, 不落库)
+    ///   为空时 share store 仅内存存储, 不写入数据库)
     explicit MiddlewareContext(std::shared_ptr<agentxx::agent::SessionStore> sessionStore) :
         persistence_(sessionStore) {}
 
@@ -642,12 +642,12 @@ public:
     std::optional<std::string> getShareStoreItemValue(std::string_view sessionId, const size_t id);
 
     /// 覆盖已有 id 的内容 (id 必须已被分配, 否则抛 std::invalid_argument)
-    /// - 写操作同步落库 (注入持久化时), 并更新内存副本
+    /// - 写操作同步写入数据库 (注入持久化时), 并更新内存副本
     void
         setShareStoreItemValue(std::string_view sessionId, const size_t id, std::string_view value);
 
     /// 追加新条目, 返回分配的新 id (从 1 开始递增)
-    /// - 同步落库 (注入持久化时) 并写入内存副本; 落库失败或无持久化时按内存计数递增
+    /// - 同步写入数据库 (注入持久化时) 并写入内存副本; 写入数据库失败或无持久化时按内存计数递增
     size_t addShareStoreItemValue(std::string_view sessionId, std::string_view value);
 
     void removeGraphDataItem(std::string_view sessionId, std::string_view key);

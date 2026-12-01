@@ -558,7 +558,7 @@ asio::awaitable<void> runBody(
             }
             if (!busy) {
                 // 每次取**当前**人设根的上下文: 禁用→启用后人设根是新建的, 旧上下文
-                // 里的 chatbot_* 工具已摘除 (拿旧上下文取工具只会得到"工具不存在")
+                // 里的 chatbot_* 工具已移除 (拿旧上下文取工具只会得到"工具不存在")
                 std::shared_ptr<agent::AgentContext> ctx;
                 if (auto root = rootOf(host, kOwner)) {
                     ctx = root->getContext();
@@ -986,7 +986,7 @@ asio::awaitable<void> runBody(
 
     // ===================== 6. 命令: local 直回 / model 进模型 =====================
     {
-        // 上一轮的第二次模型请求会吞掉本段设置的 tool_calls, 先等干净
+        // 上一轮的第二次模型请求会忽略本段设置的 tool_calls, 先等干净
         XX_TEST_EXPECT_TRUE(co_await drain());
         // local: 直接出站, 不产生模型调用
         daSimSetToolCalls(Json::array(), 0);
@@ -1137,7 +1137,7 @@ asio::awaitable<void> runBody(
         std::filesystem::create_directories(dir, ec);
         const auto binPath = dir / "blob.bin";
         {
-            // 含 NUL 字节 → 判定为二进制, 不能当文本塞进输入
+            // 含 NUL 字节 → 判定为二进制, 不能当文本插入输入
             std::ofstream out(binPath, std::ios::binary);
             const char    raw[] = {'B', 'I', 'N', '\0', 'D', 'A', 'T', 'A'};
             out.write(raw, sizeof(raw));
@@ -1164,7 +1164,7 @@ asio::awaitable<void> runBody(
             return g_da_sim_request_count.load() > requestsBefore;
         }));
         const auto request = lastRequestText();
-        // 正文没被塞进输入, 但路径给了 (模型可以自己用工具读)
+        // 正文没被插入输入, 但路径给了 (模型可以自己用工具读)
         XX_TEST_EXPECT_TRUE(request.find("附件内容开始") == std::string::npos);
         XX_TEST_EXPECT_TRUE(request.find("blob.bin") != std::string::npos);
     }
@@ -1619,7 +1619,7 @@ asio::awaitable<void> runBody(
     // ===================== 13b. 后台任务: 工具提交/查询/取消 + 命令入口 =====================
     //
     // 走真实流程: 工具 → 插件 SDK 的 submit_async_work → 主程序任务表 → 任务事件
-    // → 插件 io 线程记账。这里只断言**业务层看得到的东西** (受理回执、清单、取消),
+    // → 插件 io 线程记账。这里只断言**业务层看得到的东西** (受理应答、清单、取消),
     // 任务本身能不能跑完取决于有没有可用模型, 不在本用例的验收范围。
     {
         XX_TEST_EXPECT_TRUE(co_await drain());
@@ -1640,7 +1640,7 @@ asio::awaitable<void> runBody(
                 );
                 XX_TEST_EXPECT_TRUE(emptyList.find("还没有后台任务") != std::string::npos);
 
-                // 提交: 回执里带任务 id
+                // 提交: 应答里带任务 id
                 Json submitArgs   = Json::object();
                 submitArgs["op"]     = "submit";
                 submitArgs["chat"]   = "fake_main|group|G1";
@@ -1650,7 +1650,7 @@ asio::awaitable<void> runBody(
                     = co_await callTool(taskCtx, "chatbot_task", submitArgs.dump());
                 XX_TEST_EXPECT_TRUE(submitted.find("已受理后台任务") != std::string::npos);
 
-                // 从回执里取出 `async-N`
+                // 从应答里取出 `async-N`
                 std::string asyncId;
                 if (const auto pos = submitted.find("async-"); pos != std::string::npos) {
                     auto end = pos;
@@ -1681,7 +1681,7 @@ asio::awaitable<void> runBody(
                         = co_await callTool(taskCtx, "chatbot_task", statusArgs.dump());
                     XX_TEST_EXPECT_TRUE(status.find(asyncId) != std::string::npos);
 
-                    // 取消: 任务可能已经被撤下或已经跑完, 两种回执都算正常
+                    // 取消: 任务可能已经被撤下或已经跑完, 两种应答都算正常
                     Json cancelArgs = Json::object();
                     cancelArgs["op"]   = "cancel";
                     cancelArgs["chat"] = "fake_main|group|G1";
@@ -1963,7 +1963,7 @@ asio::awaitable<void> runBody(
 
     // ===================== 13. 禁用 → 启用: 工具与人设根恢复 =====================
     //
-    // 禁用 = 骨架摘除注册 + 拆挂载 + 投递 stop (插件在自己 stop 里卸人设根);
+    // 禁用 = 框架移除注册 + 拆挂载 + 投递 stop (插件在自己 stop 里卸人设根);
     // 启用 = 先补齐 stop 再投递 start (插件重新声明注册) + 重新挂载
     // (agent 级注册都在插件的 mount 回调里)。
     {
@@ -2040,7 +2040,7 @@ asio::awaitable<void> runBody(
     // ===================== 14. 快速往返: 禁用后不等完成就启用 =====================
     //
     // 面板/命令行上是"点了禁用又点启用": 两个入口都是同步的, stop 事务还在队列里
-    // 就被 enable 追上了。骨架会让这次 stop 作废 (实例已重新启用), 启用事务负责
+    // 就被 enable 追上了。框架会让这次 stop 作废 (实例已重新启用), 启用事务负责
     // 先把欠着的 stop 补齐再 start, 这里确认工具与人设根都能回来。
     {
         XX_TEST_EXPECT_TRUE(co_await drain());

@@ -246,7 +246,7 @@ void AgentSessionRuntime::sendInput(WireUserInput input) {
         input.sessionId = cfg_.sessionId;
     }
     if (input.requestId == 0) {
-        // 服务端只在 requestId > 0 时回受理回执; 自动分配让调用方拿得到结果
+        // 服务端只在 requestId > 0 时回受理应答; 自动分配让调用方拿得到结果
         input.requestId = inputRequestId_.fetch_add(1, std::memory_order_relaxed) + 1;
     }
     auto clientIO = clientIO_;

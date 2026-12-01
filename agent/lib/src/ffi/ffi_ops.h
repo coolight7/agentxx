@@ -37,11 +37,11 @@ struct CallContext {
     void send(agent::WireMessage msg) const;
 };
 
-/// op 的完成方式 (决定回执从哪来)
+/// op 的完成方式 (决定应答从哪来)
 enum class FfiCompletion : uint8_t {
     /// 等对应的 wire 应答 (typed 应答), 应答里的 reqId 与本调用的 reqId 相同
     TypedResponse = 0,
-    /// 等通用回执 `WireAck`
+    /// 等通用应答 `WireAck`
     Ack,
     /// 不进 wire: 处理函数当场给出结果
     Local,
@@ -55,9 +55,9 @@ struct FfiOpDef {
     FfiCompletion completion = FfiCompletion::Ack;
     /// 未给 `timeoutMs` 时的默认超时 (毫秒; 0 = 不限)
     int32_t defaultTimeoutMs = 10000;
-    /// 失败回执的默认错误码 (`AGENTXX_FFI_ERR_*`)
+    /// 失败应答的默认错误码 (`AGENTXX_FFI_ERR_*`)
     int32_t failureCode = -10;
-    /// 处理函数: 0 = 已发起 (结果经回执); 非 0 = 同步失败 (err 给原因, 无回执)
+    /// 处理函数: 0 = 已发起 (结果经应答); 非 0 = 同步失败 (err 给原因, 无应答)
     int32_t (*run)(FfiAgentRuntime&, const utilxx_base::Json&, const CallContext&, std::string&)
         = nullptr;
 };

@@ -260,7 +260,7 @@ static asio::awaitable<bool> modifyGraphToIntentFlow(
         co_return false;
     }
 
-    // ---- 组装新图 ----
+    // ---- 生成新图 ----
     utilxx_base::Json graph = utilxx_base::Json::object();
     graph["name"]           = "example_graph_node.intent";
 
@@ -352,7 +352,7 @@ static asio::awaitable<bool> modifyGraphToIntentFlow(
 /// 入口语义 (见 docs/zh-cn/design/plugins.md 第 15 节):
 /// - `create`: 只构造上下文与查询接口, 不注册节点类型、不修改执行图。
 /// - `start`: 注册事务 (节点类型 + 执行图修改); 注册失败返回 NULL + error,
-///   主程序回滚已生效的节点类型与图类型槽位。
+///   主程序回滚已生效的节点类型与图类型登记项。
 /// - `stop`: 只给出完成信号; 节点类型注册记录由主程序在 stop 后统一撤销
 ///   (GraphTypeSlot 失效使旧编译节点安全失败), 执行图保持当前定义。
 /// - `destroy`: 只释放本地内存。

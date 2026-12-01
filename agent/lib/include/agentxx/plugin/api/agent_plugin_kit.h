@@ -872,7 +872,7 @@ public:
     /// - 主程序加载实例时就建好了目录: 插件自己的持久化 (缓存 / 索引 / 下载 /
     ///   媒体 / 状态文件) 一律放这里, **不要**自己拼 `data_dir`
     /// - 空串 = 本进程没有数据目录 (主程序没配 `data_dir`) 或建目录失败:
-    ///   插件据此降级为不落盘
+    ///   插件据此降级为不写入磁盘
     /// - 目录规范与命名安全化见
     ///   [plugin_paths.h](/agent/lib/include/agentxx/plugin/plugin_paths.h)
     /// - 高频值建议在 `start` / `mount` 里取一次缓存 (查询经表调用)
@@ -931,7 +931,7 @@ public:
         );
     }
 
-    /// 会话消息成员 (get / count 这类只读成员) 的公共调用骨架
+    /// 会话消息成员 (get / count 这类只读成员) 的公共调用封装
     /// - 主程序未实现该成员时返回未受理 (表调用按失败交回), 插件不必逐个判空
     template<typename Ctx, typename Member>
     asio::awaitable<pluginxx::TableOpResult> sessionMessageOp(
@@ -959,7 +959,7 @@ public:
         );
     }
 
-    /// 会话消息成员 (set / append / update 这类带消息数组的成员) 的公共调用骨架
+    /// 会话消息成员 (set / append / update 这类带消息数组的成员) 的公共调用封装
     /// - 入参 JSON 按值捕进闭包: 插件侧视图只在本次调用期间有效
     template<typename Ctx, typename Member>
     asio::awaitable<pluginxx::TableOpResult> sessionMessageWriteOp(
@@ -1351,7 +1351,7 @@ private:
  * - **通道 (channel)**: 一个 `sessionId` 的驱动壳 (输入 / 事件 / 中断 / 查询);
  * - **触发器 (trigger) / 定时器 (timer)**: 把事件或时间转成通道输入。
  *
- * 全部入口是**异步操作契约**的表成员, 这里的便捷层包成"调用即得结果": 调用方本来就在
+ * 全部入口是**异步操作约定**的表成员, 这里的便捷层包成"调用即得结果": 调用方本来就在
  * 主程序 IO 线程时主程序内联完成, 不产生等待。建根/开通道/关通道都只是"发起",
  * 结果经通道事件体现 (`READY` / `ERROR` / `CLOSED`); 句柄 id 直接作为返回值。
  * 主程序没有这张表时 (老版本) 全部返回失败值, 不抛异常。
@@ -1749,7 +1749,7 @@ struct AsyncWorkOptions {
     utilxx_base::Json permissionDeny;
     /// 中断策略: -1 = 跟随配置, 0 = bubble, 1 = deny, 2 = allow
     int32_t interruptPolicy = -1;
-    /// 会话落盘: -1 = 跟随配置, 0 = 否, 1 = 是
+    /// 会话写入磁盘: -1 = 跟随配置, 0 = 否, 1 = 是
     int32_t sessionStore     = -1;
     int64_t interruptTimeoutMs = 0;
     /// 运行时限 (毫秒; 0 = 不限制): 计时从起跑开始, 排队与延时不算
@@ -2021,7 +2021,7 @@ inline asio::awaitable<OffloadAsyncResult<WorkFn>>
 /// 打开一个会话通道 (asio 形态; 结果是通道 id, 失败 0)
 ///
 /// 事件回调的转接对象由本协程帧保活到受理成功, 受理后登记到 `ctx.runtimeChannelShims`
-/// (关闭通道时摘除)。
+/// (关闭通道时移除)。
 template<typename Ctx, typename Fn>
 inline asio::awaitable<int64_t> openChannelAsync(Ctx& ctx, ChannelOptions opt, Fn onEvent) {
     if (!hasRuntime(ctx) || !ctx.iface.runtime->open_channel || opt.rootId.empty()) {
@@ -2534,7 +2534,7 @@ inline asio::awaitable<pluginxx::TableOpResult>
     );
 }
 
-/// 写回执行图 JSON 定义 (asio 形态)
+/// 写应答行图 JSON 定义 (asio 形态)
 template<typename Ctx>
 inline asio::awaitable<pluginxx::TableOpResult> setGraphJsonAsync(
     Ctx&                    ctx,
@@ -3623,9 +3623,9 @@ namespace detail {
 /// 锚定协程节点返回 `asio::awaitable<T>`（同上，result 为节点输出 JSON）。
 ///
 /// - 节点实现可以只写出 `throw`（失败节点就这么写）: 此时下面的 `return` 被判为不可达,
-///   MSVC 报 C4702; 这里局部关掉 (不是我们代码的问题, 不在别处放宽该警告)
+///   MSVC 报 C4702; 这里局部关掉 (不是本项目代码的问题, 不在别处放宽该警告)
 /// - 本目录 (`agentxx/plugin/api/**`) 是插件接口头: 第三方插件只带这些头直接编译,
-///   不经过我们的 CMake, 拿不到 `XX_IS_*_D`, 所以继续用编译器内置宏
+///   不经过本项目的 CMake, 拿不到 `XX_IS_*_D`, 所以继续用编译器内置宏
 #if defined(_MSC_VER)
 #  pragma warning(push)
 #  pragma warning(disable : 4702)

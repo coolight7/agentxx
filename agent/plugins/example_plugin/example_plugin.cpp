@@ -421,7 +421,7 @@ static asio::awaitable<void>
         spec.phase       = PLUGINXX_CAPABILITY_PHASE_IMPL;
         spec.run_start   = &on_demo_capability;
         // 作用域: 挂载引用 = 这一行只对该作用域生效 (空 = 进程级)
-        // 表成员是异步契约: 登记结论只有结果里有 (失败不影响挂载, 只记日志)
+        // 表成员是异步约定: 登记结论只有结果里有 (失败不影响挂载, 只记日志)
         auto capResult = co_await tableOpAsync(
             ctx,
             [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
@@ -693,7 +693,7 @@ static void PLUGINXX_CALL on_client_turn_end(const PluginxxStringView* payload_j
             ctx->statusContent->publish(doc.dump());
         }
         if (ctx->infoContent) {
-            // 组件项用描述层与 kit 组装 (不必手写 JSON 字符串与转义)
+            // 组件项用描述层与 kit 拼接 (不必手写 JSON 字符串与转义)
             std::vector<pluginxx::ui::Item> items;
             utilxx_base::Json               turnsText;
             turnsText["text"] = fmt::format("Turns: {}", ctx->turn_count);
@@ -723,7 +723,7 @@ static void PLUGINXX_CALL on_client_plugin_data(const PluginxxStringView* payloa
                 std::string_view{payload_json->data, static_cast<size_t>(payload_json->size)}
             );
         }
-        // 组件项用描述层与 kit 组装 (不必手写 JSON 字符串与转义)
+        // 组件项用描述层与 kit 拼接 (不必手写 JSON 字符串与转义)
         std::vector<pluginxx::ui::Item> items;
         utilxx_base::Json               lineText;
         lineText["text"] = line;
@@ -818,7 +818,7 @@ static asio::awaitable<void> exampleClientSetupAsync(ClientCtx& ctx) {
         ctx.infoContent->publish(doc.dump());
     }
 
-    // 命令回调是异步操作契约: 动作 JSON 经回调自己的 notify 交回 (本插件同步给).
+    // 命令回调是异步操作约定: 动作 JSON 经回调自己的 notify 交回 (本插件同步给).
     // 主程序无命令能力 (精简客户端) 时注册失败, 不影响其余展示能力.
     {
         const auto nameSv = agentxx::plugin::PluginStringView::fromCstr("example");

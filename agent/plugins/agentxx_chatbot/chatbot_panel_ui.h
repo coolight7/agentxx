@@ -2,7 +2,7 @@
 
 /// 侧边栏「机器人」栏的渲染 (快照 → 界面描述层组件)
 ///
-/// 只做组件拼装, 不碰主程序接口: client 插件入口 (chatbot_client.cpp) 解析出
+/// 只做组件生成, 不碰主程序接口: client 插件入口 (chatbot_client.cpp) 解析出
 /// [PanelSnapshot] 后调 [panelItemsOf], 再把结果当成面板内容推给主程序。
 /// 因此本文件可以编进测试直接断言组件树 (见 `chatbot_core` 模块)。
 #include "chatbot_panel.h"
@@ -24,7 +24,7 @@ namespace chatbot {
 /// 加载态和消息里的加载态看起来是同一个东西。
 const std::array<std::string_view, 10>& panelSpinnerFrames();
 
-/// 按计数取当前帧 (`tick` 由 agent 侧的刷新节拍递增)
+/// 按计数取当前帧 (`tick` 由 agent 侧的刷新周期递增)
 std::string_view panelSpinnerFrame(uint32_t tick);
 
 /// 面板组件树

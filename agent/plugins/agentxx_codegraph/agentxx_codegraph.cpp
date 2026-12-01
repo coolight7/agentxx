@@ -22,7 +22,7 @@ namespace agentxx_codegraph_plugin {
 using CodeGraphManager = agentxx_codegraph_plugin::CodeGraphManager;
 
 struct HostConfig {
-    /// 本插件数据目录 (`{data_dir}/plugins/data/agentxx_codegraph/`; 空 = 不落盘)
+    /// 本插件数据目录 (`{data_dir}/plugins/data/agentxx_codegraph/`; 空 = 不写入磁盘)
     std::string              dataDir;
     std::string              projectRoot;
     std::vector<std::string> loadPaths;
@@ -42,9 +42,9 @@ static asio::awaitable<HostConfig> readHostConfigAsync(PluginCtx& ctx) {
     if (!host || !ctx.iface.config) {
         co_return cfg;
     }
-    // 索引库放在插件自己的数据目录下 (主程序加载时建好; 空 = 不落盘)
+    // 索引库放在插件自己的数据目录下 (主程序加载时建好; 空 = 不写入磁盘)
     cfg.dataDir = co_await ctx.dataDirAsync();
-    // 表成员是异步操作契约: 提交 + co_await (create 跑在插件执行线程, 不能同步等)
+    // 表成员是异步操作约定: 提交 + co_await (create 跑在插件执行线程, 不能同步等)
     if (ctx.iface.config->get_config) {
         auto r = co_await tableOpAsync(
             ctx,
@@ -1095,7 +1095,7 @@ extern "C" PLUGINXX_EXPORT void agentxx_agent_plugin_destroy(
 /// ==================== client 侧入口 —— CodeGraph 索引状态渲染 (Append 段风格, 恢复 1e524e62)
 /// ====================
 
-/// client 侧每实例上下文 (多实例契约: 原进程级 static 状态全部移入)
+/// client 侧每实例上下文 (多实例约定: 原进程级 static 状态全部移入)
 struct ClientCtx : agentxx::plugin::ClientPluginBase {
     const AgentxxClientUiIface*   ui           = nullptr;
     /// Info 段落内容 (声明项 + 内容; 卸载时由主程序撤销)
@@ -1112,7 +1112,7 @@ struct ClientCtx : agentxx::plugin::ClientPluginBase {
 };
 
 static std::string buildInfoDocJson(ClientCtx& c) {
-    // 组件项经描述层与扩展 kit 组装 (文本行用 kit::text, 进度用构建器)
+    // 组件项经描述层与扩展 kit 拼接 (文本行用 kit::text, 进度用构建器)
     std::vector<pluginxx::ui::Item> items;
     auto                            pushText = [&](const std::string& text, std::string color = {}) {
         utilxx_base::Json params;

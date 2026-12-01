@@ -112,7 +112,7 @@ std::shared_ptr<agentxx::agent::AgentConfig> makeRichConfig() {
 /// 加载一个最小可用的 CodeAgent 并完成 init (不发起任何网络请求)
 asio::awaitable<std::shared_ptr<agentxx::agent::CodeAgent>>
     makeInitializedAgent(std::shared_ptr<agentxx::agent::AgentConfig> cfg) {
-    // 无 dataDir / 无持久化: init 不落盘 (内存模式)
+    // 无 dataDir / 无持久化: init 不写入磁盘 (内存模式)
     auto agent = std::make_shared<agentxx::agent::CodeAgent>(cfg);
     co_await agent->init();
     co_return agent;

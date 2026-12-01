@@ -10,9 +10,9 @@ namespace agentxx {
 namespace agent {
 namespace io {
 
-/// 会话上下文统计 → 线消息 `context_stats` (唯一组装点)
+/// 会话上下文统计 → 线消息 `context_stats` (唯一生成点)
 ///
-/// 服务端把会话的上下文占用与累计用量下发给客户端时都经这里组装, 避免多处各写
+/// 服务端把会话的上下文占用与累计用量下发给客户端时都经这里生成, 避免多处各写
 /// 一份字段拷贝 (新增统计字段时只改这一处)。各推送点的差别只有 `tps`:
 ///
 /// - `handleNodeEnd` / `sendContextStats` 只报占用与用量, `tps` 取 0

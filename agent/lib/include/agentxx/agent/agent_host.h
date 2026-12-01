@@ -190,7 +190,7 @@ public:
     /// 按 agentId 卸载一个根
     /// - 调用方看到的结果**立即**生效: 注销子代理服务、从根表摘掉、释放会话存储根
     ///   占用 (之后 `rootCount()` / `findRoot()` / 挂根预算都不再算它);
-    /// - 真正的销毁 (等插件 `stop`/会话落盘) 是协程, 投递到容器 io 线程执行 ——
+    /// - 真正的销毁 (等插件 `stop`/会话写入磁盘) 是协程, 投递到容器 io 线程执行 ——
     ///   插件在自己的 `stop` 里卸根时, 实例还挂在该根的挂载上 (实例没进入 Closed,
     ///   插件 `unmount` 回调还能正常跑), 同步销毁会留下"实例已关但挂载记录还在";
     /// - 内置根 (`primary=true`) 与不存在的 id 都返回 false (内置根不随插件卸载);
@@ -333,7 +333,7 @@ public:
 
     /// 等待 agent 所属 IO executor 完成插件关闭后再移除节点。
     /// - 先递归子节点再自身, 子节点关闭完成后父节点才释放 (回调看不到已销毁的父上下文);
-    /// - 插件 `unmount` 回调、中间件摘除、会话落盘都在 `agent->shutdownAsync` 里完成;
+    /// - 插件 `unmount` 回调、中间件移除、会话写入磁盘都在 `agent->shutdownAsync` 里完成;
     /// - `return`: false = 插件 stop 事务未在 `timeout` 内完成 (节点保留, 可重试)。
     asio::awaitable<bool> destroyAgentAsync(
         std::string_view          agentId,
@@ -447,7 +447,7 @@ private:
 
     /// 把"异步关闭待关闭列表"投递到容器 io 线程执行
     /// - 用于不能等协程的入口 (插件在自己的 `stop` 里卸根);
-    /// - 任务自己持容器强引用: 插件 stop / 会话落盘走完才释放节点。
+    /// - 任务自己持容器强引用: 插件 stop / 会话写入磁盘走完才释放节点。
     void scheduleShutdownAsync(std::vector<PendingClose> pending);
 
     /// 派生单个子代理并等待其完成 (spawnBatch 内部按任务逐个调用)

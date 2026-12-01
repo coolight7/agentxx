@@ -3435,7 +3435,7 @@ asio::awaitable<void> test_mcp_client_2026_modern_http() {
         XX_TEST_EXPECT_EQ(disc->serverName, "agentxx-mcp");
     }
 
-    // ping (我们的双时代服务端保留 ping)
+    // ping (本项目的双时代服务端保留 ping)
     auto ping = co_await client->ping();
     XX_TEST_EXPECT_TRUE(ping.has_value());
 

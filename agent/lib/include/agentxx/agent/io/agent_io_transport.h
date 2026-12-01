@@ -116,7 +116,7 @@ struct WireProtocol {
     ///   `WireHello.historyTail` (客户端声明首次接入要多少条历史)
     inline static constexpr int kVersion = 5;
     /// 兼容的最低版本
-    /// - v4 起不再接受旧对端: 旧版客户端自行拼装消息 (无 id、靠 ToolEnd 回扫),
+    /// - v4 起不再接受旧对端: 旧版客户端自行拼接消息 (无 id、靠 ToolEnd 回扫),
     ///   新版不再下发那些增量, 连上也无法正确显示
     /// - v5 起同样不兼容 v4: 展示历史的下标空间与快照字段变了
     inline static constexpr int kMinVersion = 5;
@@ -172,7 +172,7 @@ struct WireProtocol {
 
     /// 能力: 输入投递模式 `next-step` / `inject`
     inline static constexpr std::string_view kCapInputDelivery = "input.delivery";
-    /// 能力: 输入受理回执 (`WireInputAck`)
+    /// 能力: 输入受理应答 (`WireInputAck`)
     inline static constexpr std::string_view kCapInputAck = "input.ack";
     /// 能力: 队列状态 (排队/暂停/消化)
     inline static constexpr std::string_view kCapQueueState = "queue.state";
@@ -262,14 +262,14 @@ struct WireUserInput {
     /// 投递模式 (取值见 [InputDelivery]; 空 = next-turn, 兼容旧客户端)
     std::string delivery;
     /// 客户端请求序号: >0 时服务端回 [WireInputAck] 明确受理结果;
-    /// 0 = 不需要回执 (旧客户端; 服务端不回, 避免对端不认识新消息类型)
+    /// 0 = 不需要应答 (旧客户端; 服务端不回, 避免对端不认识新消息类型)
     uint64_t requestId = 0;
 };
 
-/// 输入受理回执 (Server -> Client)
+/// 输入受理应答 (Server -> Client)
 ///
 /// 仅在 `WireUserInput.requestId > 0` 时发送: 老客户端不认识本消息类型,
-/// WS 解码遇到未知类型会断开连接, 因此不能用"总是回执"的方式。
+/// WS 解码遇到未知类型会断开连接, 因此不能用"总是应答"的方式。
 struct WireInputAck {
     uint64_t    requestId = 0; ///< 回显请求序号 (客户端据此关联本地输入)
     std::string sessionId;
@@ -833,7 +833,7 @@ struct WireHostToolResult {
     uint64_t reqId = 0;
 };
 
-/// 命令类请求的通用回执 (Server -> Client)
+/// 命令类请求的通用应答 (Server -> Client)
 ///
 /// 请求方在请求里带 `reqId != 0` 时, 服务端在处理完成后回一条本消息: 没有
 /// 专属应答类型的命令 (`cancel` / `select_model` / `switch_session` /
@@ -905,7 +905,7 @@ using WireMessage = std::variant<
     WireHostToolUnregister,
     WireHostToolCall,
     WireHostToolResult,
-    /// 命令类请求的通用回执 (追加在末尾保持既有变体下标稳定)
+    /// 命令类请求的通用应答 (追加在末尾保持既有变体下标稳定)
     WireAck>;
 
 // ---------------------------------------------------------------------------

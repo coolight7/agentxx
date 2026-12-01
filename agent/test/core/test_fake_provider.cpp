@@ -7,7 +7,7 @@
 /// 不占端口的前提下断言。
 ///
 /// 覆盖:
-/// - 固定流: 分片正文与思考片段的拼接结果、请求体结构 (system 首条 / 工具 schema)
+/// - 固定流: 分片正文与思考片段的生成结果、请求体结构 (system 首条 / 工具 schema)
 /// - 工具循环: 模型给出 tool_call → 工具真实执行 → 第二次请求带回 tool 结果
 /// - 错误注入: 不可重试 (401) 立即结束; 可重试 (500 + retry_after) 退避后成功
 /// - 溢出压缩: 400 + context_length_exceeded 触发一次压缩后重试成功
@@ -110,7 +110,7 @@ std::shared_ptr<agentxx::agent::AgentConfig> makeCfg(std::string dataDir = {}) {
     cfg->prompt.systemPrompt = "You are a helpful assistant.";
     cfg->llmMaxRetry         = 5;
     cfg->dataDir             = std::move(dataDir);
-    // 记账用例需要会话库落盘 (默认关闭)
+    // 记账用例需要会话库写入磁盘 (默认关闭)
     cfg->enableSessionStore = !cfg->dataDir.empty();
     return cfg;
 }

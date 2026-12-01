@@ -1504,7 +1504,7 @@ asio::awaitable<void>
 
 asio::awaitable<void>
     test_edit_text_file_crlf_file(std::weak_ptr<agentxx::agent::AgentContext> agentContext) {
-    // CRLF 文件 + LF 形式的 old_str/new_str: 归一化后匹配成功, 落盘统一为 LF
+    // CRLF 文件 + LF 形式的 old_str/new_str: 归一化后匹配成功, 写入磁盘统一为 LF
     auto filePath = testDir + "/crlf_edit_test.txt";
     {
         std::ofstream f(filePath, std::ios::binary);
@@ -1570,7 +1570,7 @@ asio::awaitable<void>
     co_return;
 }
 
-/// CRLF 文件 + LF 形式 old_str: 能匹配, 只替换第一处, 落盘为 LF
+/// CRLF 文件 + LF 形式 old_str: 能匹配, 只替换第一处, 写入磁盘为 LF
 asio::awaitable<void>
     test_edit_text_file_crlf_first_match(std::weak_ptr<agentxx::agent::AgentContext> agentContext) {
     auto filePath = testDir + "/crlf_edit_first_test.txt";
@@ -1634,7 +1634,7 @@ asio::awaitable<void>
         TEST_FAIL << "edit_text_file multi segments result text wrong: '" << result << "'"
                   << std::endl;
     }
-    // CRLF 文件 + 第二段带 CRLF 的 LF 形式 old_str: 归一化后匹配, 落盘为 LF
+    // CRLF 文件 + 第二段带 CRLF 的 LF 形式 old_str: 归一化后匹配, 写入磁盘为 LF
     const auto content = readAllBytes(filePath);
     if (content == "ALPHA\nBETA\ngamma\n") {
         g_fs_passed++;
@@ -3418,7 +3418,7 @@ asio::awaitable<void> test_plugin_real_link() {
         );
     }
 
-    // edit (polled): 替换并落盘
+    // edit (polled): 替换并写入磁盘
     {
         auto out = co_await callTool(
             "agentxx_filesystem_edit",
@@ -4647,7 +4647,7 @@ asio::awaitable<void>
     co_return;
 }
 
-/// ToolResult 两段 (正文 + 元数据) 的拆分与组装, 以及帧编解码往返测试
+/// ToolResult 两段 (正文 + 元数据) 的拆分与拼接, 以及帧编解码往返测试
 asio::awaitable<void>
     test_tool_result_metadata_payload(std::weak_ptr<agentxx::agent::AgentContext> agentContext) {
     (void)agentContext;
@@ -4684,7 +4684,7 @@ asio::awaitable<void>
     XX_TEST_EXPECT_EQ(restored.attachments[0].pathOrUrl, "/tmp/photo.png");
     XX_TEST_EXPECT_EQ(restored.attachments[0].sizeBytes, 12345);
 
-    // 2) 普通纯文本工具: 元数据为空串 (零开销), 组装后仍无附件
+    // 2) 普通纯文本工具: 元数据为空串 (零开销), 拼接后仍无附件
     auto plain = agentxx::util::ToolResult::ok("Plain text result");
     XX_TEST_EXPECT_FALSE(plain.hasAttachments());
     XX_TEST_EXPECT_TRUE(plain.metadataPayloadJson().empty());

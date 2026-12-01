@@ -234,7 +234,7 @@ utilxx_base::Json normalizePromptPatch(const utilxx_base::Json& parsed) {
     if (parsed.contains("appendSystemPrompts") && parsed["appendSystemPrompts"].is_object()) {
         utilxx_base::Json append = utilxx_base::Json::object();
         for (const auto& item : parsed["appendSystemPrompts"].items()) {
-            // 内置段 (core-*) 是主程序契约与通用准则, 补丁不覆盖 (见 prompt.h)
+            // 内置段 (core-*) 是主程序约定与通用准则, 补丁不覆盖 (见 prompt.h)
             if (AgentPrompt::isBuiltinSectionKey(item.first)) {
                 continue;
             }
@@ -979,7 +979,7 @@ void EvolutionTrainingAgent::removeTrainSession(std::string_view sessionId) cons
         [&]() -> bool {
             // 与 runInternalAsync(cleanupAfter=true) 相同的清理路径:
             // 移除内存 Session + 中间件句柄缓存, 防止长期训练中
-            // 会话消息与 SQLite 落盘数据无限累积
+            // 会话消息与 SQLite 写入磁盘数据无限累积
             ctx->sessions->remove(sessionId);
             if (ctx->middlewareHandleContext) {
                 ctx->middlewareHandleContext->cleanupSession(std::string{sessionId});

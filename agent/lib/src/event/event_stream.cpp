@@ -399,7 +399,7 @@ void EventBridge::flushOpenStream() {
         stepRows_.push_back(StepRow{role, rowId});
         return;
     }
-    // 整段视觉为空 (模型只吐了零宽占位符之类): 不进历史, 让客户端丢掉流式项
+    // 整段视觉为空 (模型只输出了零宽占位符之类): 不进历史, 让客户端丢掉流式项
     session_->clearStreamingView();
     emitDelta(agentxx::agent::WireDelta{
         .msgId = id,
@@ -473,7 +473,7 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
         return;
     }
     bool hasLLMOutput = false;
-    // 本批是否含已结算的工具结果 (工具结算属"事实", 立即落盘)
+    // 本批是否含已结算的工具结果 (工具结算属"事实", 立即写入磁盘)
     bool hasToolResult = false;
     for (const auto& jm : value) {
         auto role = jm.value("role", std::string{});
@@ -591,7 +591,7 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
                     } else {
                         // 其它不一致一律保留行文本, 只追加不覆盖:
                         // 流式输出中途中断后重试会从头再生成一遍, 定稿文本只含
-                        // 最后一次尝试的内容, 而先前那次已经吐出的文字用户看到过、
+                        // 最后一次尝试的内容, 而先前那次已经输出的文字用户看到过、
                         // 也已经追加在这一行里 (LLM 上下文丢弃还是保留那次尝试,
                         // 展示历史都一样)。改成定稿文本等于把用户看到的内容抹掉,
                         // 这一行会"缩回去"
@@ -767,13 +767,13 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
             }
         }
     }
-    // ---- 请求落盘已结算的上下文 (增量持久化的核心挂点) ----
+    // ---- 请求写入磁盘已结算的上下文 (增量持久化的核心挂点) ----
     // 节点对该批消息 (assistant 回复 / tool 结果) 定稿时发出本事件, 此时消息
-    // 已写入会话上下文 (会话为唯一权威)。这里只需按节流窗口请求一次落盘,
+    // 已写入会话上下文 (会话为唯一权威)。这里只需按节流窗口请求一次写入磁盘,
     // 使进程在轮次中途被杀/崩溃时已结算的上下文最多丢一个节流窗口
     // (Session::kPersistThrottleMs), 而非整轮。
-    // - 上下文写入 (含系统提示词更新 / 压缩回写) 不产生本事件, 因此不会重复落盘
-    // - 分级: 工具结算立即落盘 (结果体积大且是后续推理的输入),
+    // - 上下文写入 (含系统提示词更新 / 压缩回写) 不产生本事件, 因此不会重复写入磁盘
+    // - 分级: 工具结算立即写入磁盘 (结果体积大且是后续推理的输入),
     //   纯模型输出保持节流 (窗口内合并, 轮末权威保存作为保证)
     if (hasToolResult) {
         session_->persistNow("tool-settle");
@@ -897,7 +897,7 @@ void EventBridge::handleError(const neograph::graph::GraphEvent& event) {
     // 错误不产出会话增量 WireDelta (由 WireTurnResult 统一报告), 仅发布总线事件
     // 结算当前 LLM 流 (错误/取消可能跳过节点结束, 轮级统计需及时结算)
     settleCurrentStream();
-    // 定稿未收尾的流式段: 取消/出错时已产出的半截内容照常成行并落盘
+    // 定稿未收尾的流式段: 取消/出错时已产出的半截内容照常成行并写入磁盘
     // (用户看到过就进历史; 与 LLM 上下文相比这里会多一条未说完的 assistant 消息)
     flushOpenStream();
     // 生成阶段提示收尾: 出错/取消时清除 client 侧占位提示 (不再有后续输出)
@@ -930,7 +930,7 @@ double EventBridge::countTokens(std::string_view text) {
     // 规则与 SummarizationMiddlewareHandle::countTokensForUtf8Str / utilxx_base::estimateTokenCount
     // 完全一致:
     // - 0xF8-0xFF (无效 UTF-8 前导, 5/6 字节编码已被 RFC 3629 废弃) 按 ascii
-    //   单字节处理, 避免吞掉后续字节少计
+    //   单字节处理, 避免忽略后续字节少计
     // - ascii ≈ 4 字符/token, 非 ascii ≈ 1.1 字符/token (分别折算后相加)
     return utilxx_base::estimateTokenCount(text, 1.1, 4.0);
 }

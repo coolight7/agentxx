@@ -51,7 +51,7 @@ struct ClientToolRendererLease {
 /// 工具消息装饰注册记录 (UI 注册表快照条目; update_tool_decor 写入)
 /// - 插件对某次工具调用 (toolCallId) 的语义层渲染声明: 折叠头显示名/一行摘要
 ///   + 展开体 items (text/diagram kind); TUI 按通用渲染器展示, 无任何工具特化
-/// - 生命周期: 插件卸载/禁用时自动摘除 (enable 时恢复), 会话切换由插件自行清理
+/// - 生命周期: 插件卸载/禁用时自动移除 (enable 时恢复), 会话切换由插件自行清理
 struct ClientToolDecor {
     std::string       plugin;      ///< 所属插件名
     std::string       toolCallId;  ///< 目标工具调用 id
@@ -68,7 +68,7 @@ struct ClientCommand {
     std::string plugin; ///< 所属插件名
     std::string name;   ///< 命令名 (用户输入 "/{name}" 触发)
     std::string description;
-    /// 执行回调 (异步操作契约: 动作 JSON 经它自己的 notify 交回, 可能稍后才回)
+    /// 执行回调 (异步操作约定: 动作 JSON 经它自己的 notify 交回, 可能稍后才回)
     AgentxxClientCommandExecuteFn execute = nullptr;
     void*                         ud      = nullptr;
 };
@@ -90,9 +90,9 @@ struct ClientToolRenderInput {
 
 /// 主程序内置工具行的内容 (在 client io 线程同步执行; 不走插件 ABI)
 ///
-/// 与插件内容的区别只在"谁来算": 插件内容走生成函数 (插件执行线程, 异步契约),
+/// 与插件内容的区别只在"谁来算": 插件内容走生成函数 (插件执行线程, 异步约定),
 /// 内置工具行由主程序自己的函数当场算完 —— 两者都登记在 `agentxx.client.tool`
-/// 槽位上, 命中与缓存走同一条路径。
+/// 插槽上, 命中与缓存走同一条路径。
 struct ClientToolRowContent {
     /// 折叠头一行 (空串 = 本次没有内容, 走默认渲染)
     std::function<std::string(const ClientToolRenderInput&)> summary;
@@ -112,7 +112,7 @@ struct ClientToolContentBinding {
     std::string              toolName;    ///< 声明项 data 里的工具名
     std::string              displayName; ///< 折叠头显示名 (空 = 工具名)
     std::vector<std::string> deps;        ///< 内容声明的变量 (生成时只给这些)
-    /// 插件内容的生成函数 (与 `PluginxxUiContentSpec::generate` 同一契约)
+    /// 插件内容的生成函数 (与 `PluginxxUiContentSpec::generate` 同一约定)
     void (PLUGINXX_CALL* generate)(
         const PluginxxHost*           host,
         const PluginxxStringView*     ctx_json,
@@ -515,7 +515,7 @@ public:
     bool kindLoaded = false;
 
     /// 本插件的数据目录 `{data_dir}/plugins/data/{插件 id}/` (首次解析时创建)
-    /// - 空串 = 客户端没有数据目录 (不落盘) 或建目录失败: 插件据此降级
+    /// - 空串 = 客户端没有数据目录 (不写入磁盘) 或建目录失败: 插件据此降级
     /// - 插件经 `get_own_info` 的 `dataDir` 字段拿到它, 不自己拼 data_dir
     std::string dataDir;
 
@@ -526,7 +526,7 @@ public:
     /// - disable 时【完整注册信息】(commandRegs) 保留, enable 可恢复;
     ///   仅 unload/进程销毁时随实例释放
     std::vector<ClientCommand> commandRegs; ///< 命令注册信息 (disable 保留)
-    /// 全局快捷键注册信息 (同命令: disable 时随 UI 注册表摘除, enable 由 start 重声明)
+    /// 全局快捷键注册信息 (同命令: disable 时随 UI 注册表移除, enable 由 start 重声明)
     std::vector<ClientKeybind> keybindRegs;
     /// 工具消息装饰 (disable 保留, enable 恢复; 无句柄 —— 以 plugin+toolCallId 键控)
     std::vector<ClientToolDecor> toolDecorRegs;
@@ -537,7 +537,7 @@ public:
     ///   (见 [ClientPluginManager::detachDomainRegistrations]), enable 后由插件
     ///   start 事务重新注册
     std::vector<std::shared_ptr<ClientTimerImpl>> timers;
-    /// 全局快捷键句柄 (disable 期随注册表摘除, 句柄保活到实例析构)
+    /// 全局快捷键句柄 (disable 期随注册表移除, 句柄保活到实例析构)
     std::vector<std::shared_ptr<AgentxxKeybind>> keybindHandles;
 
     /// 管理器弱引用 (host vtable 回调取用)
@@ -564,7 +564,7 @@ public:
 /// 生命周期: load → (status/panel/command 生效) → disable/enable → unload
 /// - 所有写操作须在 client io 线程 (与 agent 侧 PluginManager 同一无锁模型);
 ///   非 io 线程调用请自行 post (见 postToIo)
-/// - 卸载顺序: 摘除全部注册 (adapter 通知) → 等 inflight==0 → 调 unload 回调
+/// - 卸载顺序: 移除全部注册 (adapter 通知) → 等 inflight==0 → 调 unload 回调
 ///   → dlclose
 /// - UI 注册表: io 线程写, UI 线程经 uiRegistrySnapshot() 读 (COW, 短锁)
 /// - 命令执行: 任意线程可 hasCommand/postCommandInvocation; execute 回调在
@@ -629,7 +629,7 @@ public:
 
     /// 主程序数据根目录 (`data_dir`; 插件数据目录由它派生)
     ///
-    /// - 空串 = 客户端没有可用数据目录: 插件拿到的 `dataDir` 为空, 不落盘
+    /// - 空串 = 客户端没有可用数据目录: 插件拿到的 `dataDir` 为空, 不写入磁盘
     /// - 只在加载插件之前调用 (实例创建时就用它算目录)
     void setDataDir(std::string dataDir);
 
@@ -698,7 +698,7 @@ public:
         );
     }
 
-    /// 禁用插件 (UI 项摘除/命令停用; 立即生效)
+    /// 禁用插件 (UI 项移除/命令停用; 立即生效)
     /// - 级联: 必选依赖本插件的插件一同禁用 (依赖者先禁用)
     /// - 被级联禁用的插件不置 userDisabled (用户显式 enable 依赖方时可级联恢复)
     /// - 具体行为由 pluginxx::PluginHostLifecycle 提供 (disable → disableImpl)
@@ -742,7 +742,7 @@ public:
     //
     // 与 agent 侧共用共享库的声明式界面规则 (`pluginxx/api/ui.h` + `host/ui_content.h`):
     // 插件先登记声明项 (只带数据), 再给同一 id 登记一份内容 (generate 函数按变量现算)
-    // 或直接 push 一份。客户端的槽位只有 status / panel / info 三个分类, 具体是谁
+    // 或直接 push 一份。客户端的插槽只有 status / panel / info 三个分类, 具体是谁
     // 由内容 id 表达 (见 `client_ui_content.h`)。
     //
     // 界面线程只读 [uiContentSnapshot]: 渲染不跑插件代码, 也没有任何同步等待;
@@ -751,7 +751,7 @@ public:
     /// 声明式界面快照 (任意线程)
     std::shared_ptr<const ClientUiSnapshot> uiContentSnapshot() const;
 
-    /// 声明项 / 内容 / 槽位的注册入口 (io 线程; 返回 `PLUGINXX_RESULT_*`)
+    /// 声明项 / 内容 / 插槽的注册入口 (io 线程; 返回 `PLUGINXX_RESULT_*`)
     int32_t registerUiEntry(ClientPluginInstance* inst, const PluginxxUiEntrySpec* spec);
     int32_t unregisterUiEntry(ClientPluginInstance* inst, std::string_view itemId);
     std::string listUiEntries(ClientPluginInstance* inst) const;
@@ -840,7 +840,7 @@ public:
     /// 工具行内容 (Tool Renderer)
     ///
     /// 注册主程序内置工具行内容 (非插件; lib 内置工具无对应插件, 由主程序自身声明)
-    /// - 与插件内容同一份存储: `agentxx.client.tool` 槽位上的一条声明项 + 内容,
+    /// - 与插件内容同一份存储: `agentxx.client.tool` 插槽上的一条声明项 + 内容,
     ///   归属名固定为 [kBuiltinRendererOwner]; 匹配优先级低于插件内容 (插件可覆盖)
     /// - 生成函数 (summary / body) 在 client io 线程同步执行, 不走插件 ABI;
     ///   无插件实例/租约语义: 不受插件禁用/卸载影响
@@ -1068,7 +1068,7 @@ public:
         return sendPluginDataToPeer(inst, strToSv(topic), strToSv(json));
     }
 
-    /// 主程序 vtable (静态函数表 `g_clientHostVtable`; 覆写 lifecycle 骨架的同名扩展点)
+    /// 主程序 vtable (静态函数表 `g_clientHostVtable`; 覆写 lifecycle 框架的同名扩展点)
     const PluginxxHostVtable* hostVtable() override;
 
 protected:
@@ -1077,16 +1077,16 @@ protected:
     // pluginxx::PluginHostLifecycle 的扩展点 (由本类覆写)
     // =====================================================================
     //
-    // 加载以外的生命周期骨架 (启停/禁用启用/卸载/级联依赖/关闭等待/destroy)
+    // 加载以外的生命周期框架 (启停/禁用启用/卸载/级联依赖/关闭等待/destroy)
     // 与主程序业务无关, 已下沉到 cxx_pluginxx
     // (见 pluginxx/host/lifecycle.h); 插件框架不认识 client 侧的 UI 注册表,
     // 因此这些业务动作经下列覆写注入。
     //
-    // 注意: 本类**不**复用加载骨架 —— client 侧的加载有独立语义 (dlopen 卸载到
+    // 注意: 本类**不**复用加载流程框架 —— client 侧的加载有独立语义 (dlopen 卸载到
     // 内部线程池执行、接口协商限制、agent/client 双入口探测), 见
     // [loadNativeAsync]。
 
-    /// 管理器自引用 (骨架的异步事务与空闲收尾需要在此期间保活管理器)
+    /// 管理器自引用 (框架的异步事务与空闲收尾需要在此期间保活管理器)
     std::shared_ptr<pluginxx::PluginHostLifecycle<ClientPluginInstance>> selfRef() override {
         return shared_from_this();
     }
@@ -1118,14 +1118,14 @@ protected:
         return "[client_plugin] ";
     }
 
-    /// 摘除实例的业务注册: UI 注册表 (状态栏项/面板/Info 段/命令/装饰/渲染器/
+    /// 移除实例的业务注册: UI 注册表 (状态栏项/面板/Info 段/命令/装饰/渲染器/
     /// 动作绑定) + 广播订阅 (由框架按归属回收) + adapter 通知 + 语义渲染缓存失效
     void detachDomainRegistrations(ClientPluginInstance* inst) override;
 
     /// 实例加载完成: 登记实例代次 (UI 点击据此复查, 防旧点击转交同名新实例)
     void onInstanceLoaded(ClientPluginInstance& inst) override;
 
-    /// 实例从插件表摘除: 清除实例代次登记
+    /// 实例从插件表移除: 清除实例代次登记
     void onInstanceUnloaded(ClientPluginInstance& inst) override;
 
     /// 停用收尾: 解释执行的形态要先把脚本停掉 (脚本自己的计时器 / 回调一并回收),
@@ -1217,7 +1217,7 @@ private:
     /// 一次生成结束 (io 线程): 写注册表 + 推快照 + 通知适配器
     void finishUiGeneration(std::string fullId, std::string json, std::string error);
 
-    /// 停用 / 卸载: 声明项、内容、自建槽位一起撤销 (io 线程)
+    /// 停用 / 卸载: 声明项、内容、自建插槽一起撤销 (io 线程)
     void detachUiContent(std::string_view instanceName);
 
     /// 工具行内容 → 按调用渲染的适配数据
@@ -1228,7 +1228,7 @@ private:
     /// 只把 `active` 置假; 同一个全名再注册时复用同一份。
     /// - `inst` 为空 = 主程序内置工具行 (归属 `agentxx.core`, 无实例与租约)
 
-    /// 内容注册 / 变更后同步工具行渲染器 (io 线程; 非 `agentxx.client.tool` 槽位直接返回)
+    /// 内容注册 / 变更后同步工具行渲染器 (io 线程; 非 `agentxx.client.tool` 插槽直接返回)
     void syncToolContentRenderer(ClientPluginInstance* inst, std::string_view fullId);
 
     /// 内容撤销时摘下工具行渲染器 (保留适配数据; io 线程)
@@ -1289,7 +1289,7 @@ private:
     std::string startupProgress_;
 
     /// 主程序数据根目录 (`data_dir`): 插件数据目录由它派生
-    /// - 空串 = 没有数据目录, 插件拿到的 `dataDir` 为空 (不落盘)
+    /// - 空串 = 没有数据目录, 插件拿到的 `dataDir` 为空 (不写入磁盘)
     std::string dataDir_;
 
     /// 服务端已加载的 agent 侧插件结构化信息 (io 线程写读): 来自主程序约定
@@ -1320,7 +1320,7 @@ private:
     mutable std::mutex                                   regionMutex_;
     std::map<std::string, ClientRegionSize, std::less<>> regionSizes_;
 
-    /// 声明式界面注册表 (client io 线程写; 共享库提供存储 / 快照 / 版本号 / 摘除)
+    /// 声明式界面注册表 (client io 线程写; 共享库提供存储 / 快照 / 版本号 / 移除)
     pluginxx::host::UiRegistry     uiContent_;
     pluginxx::host::UiSlotCatalog  uiSlotCatalog_;
     /// 界面线程读的快照 (io 线程重建, 短锁拷贝 shared_ptr)
@@ -1470,7 +1470,7 @@ public:
 
     /// 界面内容注册 (slot 短名 + 短 id + 展示名)
     ///
-    /// 客户端要"按内容建控件"的地方用它, 例如侧边栏按 `panel` 槽位上的内容建 tab;
+    /// 客户端要"按内容建控件"的地方用它, 例如侧边栏按 `panel` 插槽上的内容建 tab;
     /// 只要重绘的地方用 [onContentUpdated] 就够。同一份内容重复注册会再来一次,
     /// 调用方要按 id 去重。
     virtual void onContentRegistered(

@@ -19,7 +19,7 @@ class AgentHost;
 
 /// 一个会话的启动壳: 把"进程内两个端点接起来 → 初始化 → 驱动会话 → 关闭"收在一处
 ///
-/// 以前这套装配顺序在本地直连 (TUI/CLI 的模式启动)、FFI 运行时、以及插件将要
+/// 以前这套创建顺序在本地直连 (TUI/CLI 的模式启动)、FFI 运行时、以及插件将要
 /// 做的通道驱动里各写一遍, 七步完全相同:
 ///
 /// ```
@@ -35,7 +35,7 @@ class AgentHost;
 ///
 /// 三处差异只有"客户端端点是谁"、"历史同步尾窗多大"、"init 进度往哪报"、"agent
 /// 是否已经初始化"四点, 全部做成 [Config] 的字段。客户端端点仍按使用方各自实现
-/// (终端界面 / FFI 回调 / 插件通道回调), 本类只负责组织装配与关闭顺序。
+/// (终端界面 / FFI 回调 / 插件通道回调), 本类只负责组织创建与关闭顺序。
 ///
 /// 线程: [start] / [stop] 与各控制命令可在任意线程调用, 内部一律投递到对应
 /// io 线程, 不等待收尾; 要确认"确实关完了"就轮询 [running] 或订阅自己的
@@ -118,12 +118,12 @@ public:
         std::function<void()> onStopped;
     };
 
-    /// 装配两个端点 (建传输对、设 transport、建服务端点); 不启动任何协程
+    /// 创建两个端点 (建传输对、设 transport、建服务端点); 不启动任何协程
     ///
     /// - `agent` 须已构造 (可以尚未 init, 见 [Config::skipInit])
     /// - `clientIO` 是使用方自己的客户端端点, 本类只负责把它接到服务端点
     ///
-    /// `return` 装配失败 (参数不全) 返回空
+    /// `return` 创建失败 (参数不全) 返回空
     static std::shared_ptr<AgentSessionRuntime> create(
         std::shared_ptr<BaseAgent>   agent,
         std::shared_ptr<AgentIOBase> clientIO,
@@ -135,7 +135,7 @@ public:
     AgentSessionRuntime(const AgentSessionRuntime&)            = delete;
     AgentSessionRuntime& operator=(const AgentSessionRuntime&) = delete;
 
-    /// 启动 (幂等): 拉起两个接收循环与 init/驱动主协程; 结果经端点事件体现
+    /// 启动 (幂等): 启动两个接收循环与 init/驱动主协程; 结果经端点事件体现
     void start();
 
     /// 发起关闭 (不等待): 通知客户端端点 → 关 client 传输 → 停服务端点
@@ -166,7 +166,7 @@ public:
 
     /// 投递一条用户输入
     /// - 未指定 sessionId 时补成本通道的会话; requestId 为 0 时自动分配
-    ///   (服务端只在 requestId > 0 时回受理回执, 调用方才能确认"已开始/已排队/被拒")
+    ///   (服务端只在 requestId > 0 时回受理应答, 调用方才能确认"已开始/已排队/被拒")
     void sendInput(WireUserInput input);
 
     /// 请求取消当前轮次
@@ -209,7 +209,7 @@ private:
 
     AgentSessionRuntime(std::shared_ptr<BaseAgent> agent, std::shared_ptr<AgentIOBase> clientIO, Config cfg);
 
-    /// agent io 线程: 装配容器 → init → 登记根 → 就绪通知 → 驱动循环
+    /// agent io 线程: 创建容器 → init → 登记根 → 就绪通知 → 驱动循环
     asio::awaitable<void> runMain();
 
     /// 驱动循环结束后的收尾 (置状态 + 回调)
@@ -225,7 +225,7 @@ private:
     /// 容器是本次运行自建的 (调用方没传 `cfg.host`) —— 收尾时由本对象等插件停完
     bool ownsHost_ = false;
 
-    /// 输入请求序号 (自动分配; 服务端只在 requestId > 0 时回受理回执)
+    /// 输入请求序号 (自动分配; 服务端只在 requestId > 0 时回受理应答)
     std::atomic<uint64_t> inputRequestId_{0};
 
     std::atomic<bool> started_{false};

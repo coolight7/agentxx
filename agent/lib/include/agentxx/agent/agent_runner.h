@@ -53,7 +53,7 @@ public:
         std::function<void(std::string_view node, std::string_view value, std::string_view handle)>
             onInterruptTip;
 
-        /// 中断处理完成、resume 前的回调 (根: 请求一次上下文节流落盘;
+        /// 中断处理完成、resume 前的回调 (根: 请求一次上下文节流写入磁盘;
         /// 子代理: 空)
         std::function<asio::awaitable<void>(std::string_view sessionId)> onBeforeResume;
 

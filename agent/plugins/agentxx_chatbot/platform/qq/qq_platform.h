@@ -40,7 +40,7 @@ public:
 
     std::string statusJson() const override;
 
-    /// 下载一个入站附件 (落盘; 失败时保留 URL 由模型自己拉)
+    /// 下载一个入站附件 (写入磁盘; 失败时保留 URL 由模型自己拉)
     void downloadAttachment(const std::string& accountId, MediaRef& ref) override;
 
     /// 撤回自己发出的一条消息 (平台限制发送后 2 分钟内)
@@ -78,7 +78,7 @@ private:
     asio::awaitable<void> doSend(OutboundMessage msg, SendResultFn done);
 
     asio::any_io_executor  ex_;
-    /// 插件数据目录 (`{data_dir}/plugins/data/agentxx_chatbot/`; 空 = 不落盘)
+    /// 插件数据目录 (`{data_dir}/plugins/data/agentxx_chatbot/`; 空 = 不写入磁盘)
     std::string            dataDir_;
     std::string            mediaRoot_;
     /// 插件网络入口 (插件实例持有; 本对象不比它活得久)

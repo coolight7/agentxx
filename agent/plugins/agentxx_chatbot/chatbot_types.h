@@ -81,7 +81,7 @@ bool chatModeFromString(std::string_view text, ChatMode& out) noexcept;
 struct MediaRef {
     /// 平台给的下载地址 (入站) 或调用方给的 http(s) 地址 (出站)
     std::string url;
-    /// 本地落盘路径 (入站下载完成后 / 出站模型给的本地文件)
+    /// 本地写入磁盘路径 (入站下载完成后 / 出站模型给的本地文件)
     std::string localPath;
     std::string fileName;
     std::string mimeType;

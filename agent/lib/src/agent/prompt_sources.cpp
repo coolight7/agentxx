@@ -162,7 +162,7 @@ bool PromptSourceRegistry::removeSource(std::string_view key, std::string_view o
     }
     XX_LOGD("[prompt] source removed: key=`{}` owner=`{}`", key, it->second.src.owner);
     sources_.erase(it);
-    // 段落被摘除同样是一次资源变更 (system 前缀会变短一次)
+    // 段落被移除同样是一次资源变更 (system 前缀会变短一次)
     markAllSessions(reasonBit(PromptRefreshReason::ResourcesChanged));
     sharedDirty_ = true;
     return true;

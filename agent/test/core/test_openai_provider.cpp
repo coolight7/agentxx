@@ -3696,7 +3696,7 @@ asio::awaitable<void> test_session_id_headers_sent(MockOpenAIServer& mock, uint1
     }
 }
 
-/// Chat Completions API: 用户消息携带图片/音频/视频附件时, 请求体应组装为多模态 content parts
+/// Chat Completions API: 用户消息携带图片/音频/视频附件时, 请求体应拼接为多模态 content parts
 asio::awaitable<void> test_multimodal_body_chat_completions(MockOpenAIServer& mock, uint16_t port) {
     std::string baseUrl = "http://127.0.0.1:" + std::to_string(port);
     mock.mode           = MockMode::Normal;
@@ -3743,7 +3743,7 @@ asio::awaitable<void> test_multimodal_body_chat_completions(MockOpenAIServer& mo
 }
 
 /// Responses API (Codex): 用户消息携带图片/音频/视频附件时,
-/// 请求体应组装为 input_image / input_audio / input_video
+/// 请求体应拼接为 input_image / input_audio / input_video
 asio::awaitable<void> test_multimodal_body_responses(MockOpenAIServer& mock, uint16_t port) {
     std::string baseUrl = "http://127.0.0.1:" + std::to_string(port);
     mock.mode           = MockMode::ResponsesNormal;

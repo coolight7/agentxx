@@ -141,7 +141,7 @@ bool LazyScrollable::OnEvent(ftxui::Event event) {
     // 该帧的按钮/控件命中区就会丢失 (点击失效)。布局阶段构建则天然安全。
     if (mouse.button == ftxui::Mouse::WheelUp) {
         if (scrollSuspended_) {
-            // 历史分页请求在飞: 吞掉滚轮但不累积行数 (原因见 [setScrollSuspended])
+            // 历史分页请求在飞: 忽略滚轮但不累积行数 (原因见 [setScrollSuspended])
             return true;
         }
         stickToBottom_ = false; // 上滚即解除吸附 (与既有语义一致)

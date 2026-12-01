@@ -84,7 +84,7 @@ KindAnswer parseKindAnswer(const std::string& text) {
     return answer;
 }
 
-/// 主程序插件配置 → 插件框架加载参数 (与生命周期骨架的适配层同一套字段)
+/// 主程序插件配置 → 插件框架加载参数 (与生命周期框架的适配层同一套字段)
 void kindToLoadOptions(
     const agentxx::agent::PluginConfig* cfg,
     pluginxx::PluginLoadOptions&        options,

@@ -149,7 +149,7 @@ std::optional<InterruptHandleArg> InterruptHandleArg::fromJson(const utilxx_base
 
 utilxx_base::Json InterruptHandleArg::toJson() const {
     // 描述原样下发 (生产者负责构造; 缺失 = 该中断不进入客户端渲染路径,
-    // 客户端按契约错误处理并输出诊断行)
+    // 客户端按约定错误处理并输出诊断行)
     auto j = utilxx_base::Json{
         {"name",     name       },
         {"arg",      arg        },
@@ -189,7 +189,7 @@ utilxx_base::Json MiddlewareContext::anyToJson(const std::any& val) {
         return std::any_cast<utilxx_base::Json>(val);
     }
     // 兼容: 历史路径可能仍存入 neograph::json (如未迁移的调用点),
-    // 经桥接转为业务 Json, 避免 checkpoint 落盘丢值
+    // 经桥接转为业务 Json, 避免 checkpoint 写入磁盘丢值
     if (t == typeid(neograph::json)) {
         return agentxx::util::fromNeographJson(std::any_cast<neograph::json>(val));
     }
@@ -350,7 +350,7 @@ size_t
     auto& state = shareStoreState(sessionId);
 
     // 分配 id:
-    // - 注入持久化时由数据库分配 (取现有最大 id + 1, 重启后延续); 落库失败
+    // - 注入持久化时由数据库分配 (取现有最大 id + 1, 重启后延续); 写入数据库失败
     //   退回内存计数递增, 保证本次会话内功能可用
     // - 无持久化时按内存计数递增: 新 session 首条为 1
     size_t id = persistence_ ? persistence_->addShareStoreItem(sessionId, value) : size_t{0};

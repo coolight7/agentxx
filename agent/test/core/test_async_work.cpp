@@ -902,14 +902,14 @@ asio::awaitable<void> test_interrupt_responders() {
     co_return;
 }
 
-/// 10. 会话落盘 (`session_store`): 提交时独占登记存储根+会话, 任务结束后释放
+/// 10. 会话写入磁盘 (`session_store`): 提交时独占登记存储根+会话, 任务结束后释放
 /// - 未给目录且创建者没有 dataDir/sessionStoreDirectory 时明确拒绝
 /// - 目录 = 调用方指定的存储根; 会话 id = asyncId (同一根下多个任务互不冲突)
 asio::awaitable<void> test_session_store_claim() {
     auto fx = std::make_shared<AwFixture>();
     XX_TEST_EXPECT_TRUE(buildFixture(fx));
 
-    // 未给目录、创建者也没有数据目录: 拒绝 (不能默默不落盘)
+    // 未给目录、创建者也没有数据目录: 拒绝 (不能默默不写入磁盘)
     {
         auto spec            = makeSpec(fx, "store-no-dir");
         spec.sessionStore    = true;
@@ -1017,7 +1017,7 @@ asio::awaitable<void> test_creator_gone_still_runs() {
 ///
 /// - 提交 (入队) / 起跑 / 终态 / 排队中被取消都经
 ///   `SessionInputSink::onAsyncWorksChanged` 通知创建者会话的端点
-/// - 组装下发条目时运行中的排在已完成的之前 (界面按状态分组, 上限 10 条也不会
+/// - 拼接下发条目时运行中的排在已完成的之前 (界面按状态分组, 上限 10 条也不会
 ///   被已完成的条目挤掉)
 /// - 端点已解绑 (会话切走 / 端点停止) 后不再通知
 asio::awaitable<void> test_works_changed_notification() {

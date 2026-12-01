@@ -1,11 +1,11 @@
-/// 功能埋点子系统测试 (阶段 1: 点 / 实现 / 调用三层骨架)
+/// 功能埋点子系统测试 (阶段 1: 点 / 实现 / 调用三层结构)
 ///
 /// 覆盖点:
 /// - 顺序与默认优先级带 (插件 0 / FFI 主程序 1000 / core 层), 同优先级按登记顺序;
 ///   `priority` 越界被裁剪到上下限 (用清单读回生效值断言);
 /// - 不设注册数量上限 (一个点多个实现、一个实现登记多个点);
 /// - 异常隔离 (实现抛异常 / 返回不合法 JSON 都只等于"没意见");
-/// - 显式置空 (`ask` 记标记、`call` 不记、实现摘除后自动还原);
+/// - 显式置空 (`ask` 记标记、`call` 不记、实现移除后自动还原);
 /// - 值缓存 (ByIdentity 命中 / 换身份不命中 / refresh 跳过 / 字节上限 / None 不产生条目 /
 ///   `call` 前后条目与产出方不变 / 同一身份并发只跑一次实现 / 按来源失效);
 /// - 调用保护 (载荷带 caller 与 viaCall / 调用方自己的实现不问 / 重入 → busy);
@@ -225,7 +225,7 @@ asio::awaitable<void> test_order_and_priority_band() {
     auto r2 = co_await point.ask(PingRequest{"k2"});
     XX_TEST_EXPECT_EQ(r2.by, std::string{"plugin:a"}); // 插件仍在前
 
-    // 插件 a 摘除 -> 插件 b 生效
+    // 插件 a 移除 -> 插件 b 生效
     XX_TEST_EXPECT_EQ(registry.removeImpl("test.order", "plugin:a"), size_t{1});
     auto r3 = co_await point.ask(PingRequest{"k3"});
     XX_TEST_EXPECT_EQ(r3.by, std::string{"plugin:b"});
@@ -259,7 +259,7 @@ asio::awaitable<void> test_order_and_priority_band() {
     }
     XX_TEST_EXPECT_TRUE(found);
 
-    // 全部实现摘除 -> 回到 core 的默认值
+    // 全部实现移除 -> 回到 core 的默认值
     registry.removeImplsByOwner("plugin:b");
     registry.removeImplsByOwner("plugin:c");
     registry.removeImplsByOwner("host:h1");
@@ -409,7 +409,7 @@ asio::awaitable<void> test_disable_marker() {
     XX_TEST_EXPECT_EQ(static_cast<int>(rc.error), static_cast<int>(CallError::Disabled));
     XX_TEST_EXPECT_EQ(point.disabledBy(), std::string{""});
 
-    // 实现摘除后标记自动还原
+    // 实现移除后标记自动还原
     auto rd = co_await point.ask(PingRequest{"k"});
     XX_TEST_EXPECT_EQ(static_cast<int>(rd.error), static_cast<int>(CallError::Disabled));
     XX_TEST_EXPECT_EQ(point.disabledBy(), std::string{"plugin:off"});
@@ -503,7 +503,7 @@ asio::awaitable<void> test_value_cache() {
     (void)co_await nonePoint.ask(PingRequest{"A"});
     XX_TEST_EXPECT_EQ(nonePoint.cacheSize(), size_t{0});
 
-    // 按来源失效: 产出方摘除后它的条目被删除
+    // 按来源失效: 产出方移除后它的条目被删除
     auto r5 = co_await point.ask(PingRequest{"E"});
     XX_TEST_EXPECT_TRUE(r5.ok());
     XX_TEST_EXPECT_GE(point.cacheSize(), size_t{1});
@@ -886,7 +886,7 @@ asio::awaitable<void> test_context_count_tokens_point() {
     XX_TEST_EXPECT_EQ((r3.ok() ? r3.value->tokens : -1), int64_t{123456});
     XX_TEST_EXPECT_EQ(r3.by, std::string{"plugin:tok"});
 
-    // 摘除后回到核心实现
+    // 移除后回到核心实现
     registry.removeImpl("agentxx.agent.context.countTokens", "plugin:tok");
     auto r4 = co_await points.countTokens->ask(req, agentxx::feature::AskOptions{.refresh = true});
     XX_TEST_EXPECT_EQ((r4.ok() ? r4.value->tokens : -1), int64_t{2});

@@ -226,7 +226,7 @@ struct TUIRenderState {
     /// 当前会话标题 (WireContextStats.sessionTitle 下发; 空 = 未命名/老服务端)
     /// - 信息侧边栏顶部显示当前会话标题; 标题来自会话库 meta.title
     ///   (首条用户消息预览或用户改名), 会话加载/自动命名/改名后会随统计推送更新
-    /// - 服务端未提供标题 (老服务端/新会话首条消息未落盘) 时保持原值不清空;
+    /// - 服务端未提供标题 (老服务端/新会话首条消息未写入磁盘) 时保持原值不清空;
     ///   会话切换时清空, 避免短暂显示上一个会话的标题
     std::string sessionTitle;
 
@@ -261,7 +261,7 @@ struct TUIRenderState {
     int streamThinkOverride = -1;
     /// 本地瞬态提示行的 id 序号 (`local_tip_<n>`): 提示不进历史, 每次一条新行
     uint64_t localRowSeq = 0;
-    /// 消息队列镜像 (队列快照/状态/投递回执记账见 [MessageQueueMirror])
+    /// 消息队列镜像 (队列快照/状态/投递应答记账见 [MessageQueueMirror])
     MessageQueueMirror queue;
 
     /// 当前是否已"完全授权所有权限" (服务端 WirePermissionState 下发/广播):

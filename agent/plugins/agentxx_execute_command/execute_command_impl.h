@@ -103,7 +103,7 @@ using IsCanceledFn = std::function<bool()>;
 /// 写入 share_store 回调 (返回 ID，失败返回 -1); 插件侧注入，测试可传 nullptr
 ///
 /// **协程形态**: 写 share_store 是一次表调用，插件执行线程上只能 `co_await`，
-/// 所以回调本身也写成协程 (调用点都在组装结果的协程里)。
+/// 所以回调本身也写成协程 (调用点都在生成结果的协程里)。
 using StoreFn = std::function<asio::awaitable<long long>(std::string_view)>;
 
 /// 事件驱动的命令取消注册表 (已提升至插件框架通用基础设施 agentxx::plugin::CancelRegistry)
@@ -379,7 +379,7 @@ inline std::string currentEnvValue(std::string_view name) {
     return utilxx_base::getSystemEnv(name).value_or(std::string{});
 }
 
-/// 预设项的最终取值: 追加项把用户已有取值接在后面 (没有则只用我们自己的取值)
+/// 预设项的最终取值: 追加项把用户已有取值接在后面 (没有则只用本项目自己的取值)
 /// - 两条路径都用算好的取值 (boost.process 写子进程环境表; popen 由
 ///   [execEnvCommandPrefix] 在命令前加赋值语句), 取值来源与子进程继承到的一致
 inline std::string presetEnvValue(const EnvPreset& preset) {
@@ -395,7 +395,7 @@ inline std::string presetEnvValue(const EnvPreset& preset) {
     return value;
 }
 
-/// 组装本次执行下发的预设清单: 固定表 (含追加规则) + 随机器变化的系统代码页
+/// 生成本次执行下发的预设清单: 固定表 (含追加规则) + 随机器变化的系统代码页
 /// - 系统代码页变量供命令内自行切换控制台编码用 (见 [kEnvOemCodePage]);
 ///   输出侧的逐行还原直接读系统代码页, 不依赖这两个变量
 inline std::vector<EnvPresetValue> resolveEnvPresets() {
@@ -590,7 +590,7 @@ inline void applyExecEnvPolicy(
 ///   唤醒 cancelTimer 挂起，彻底代替 20ms 轮询与跨线程同步 post 到 io 线程造成的严重抖动
 /// - 【关键生命周期语义】动作完成后不立即结束, 而是挂起直至被并行组取消:
 ///   || 组合下"任一先完成即整体完成并取消其余", 若本协程在 kill 后立刻返回,
-///   会在主工作组装结果前把它整体取消 (丢失输出); 挂起让主工作自然收尾,
+///   会在主工作生成结果前把它整体取消 (丢失输出); 挂起让主工作自然收尾,
 ///   由主工作完成驱动整体终结 —— 同时保证本地 reactor 不会被无限轮询的 watcher
 ///   吊住 (历史 bug: detached watcher + RAII guard 互相死等)
 /// - Linux: 子进程经 setsid 启动 (pgid == pid), `kill(-pid)` 可整组清理
@@ -666,7 +666,7 @@ inline asio::awaitable<void> procCancelWatchLoop(
     // 先关闭本端管道读句柄 (在本协程帧内调用, 引用有效): 进程树若未杀净
     // (Windows 下 Job 不可用 / assign 失败回退单进程 terminate, 漏网孙进程仍持有
     // 写端) 尚未完成的 async_read 也能立即以错误结束, 主工作不会永久等待 EOF。
-    // 之后挂起直至被并行组取消 (主工作自然读取 EOF 并组装退出结果)
+    // 之后挂起直至被并行组取消 (主工作自然读取 EOF 并生成退出结果)
     detail::closePipesAfterKill(outpip, errpip);
     cancelTimer->expires_after(std::chrono::hours(24));
     co_await cancelTimer->async_wait(asio::as_tuple(asio::use_awaitable));
@@ -847,10 +847,10 @@ inline WinProcLaunch buildWinProcLaunch(std::string_view command) {
     };
 }
 
-/// 三路并行等待 stdout/stderr/退出并组装结果 (bash/windows 两执行体共用):
+/// 三路并行等待 stdout/stderr/退出并生成结果 (bash/windows 两执行体共用):
 /// - mainWork / timeoutGuard / procCancelWatchLoop 三路并行, 只有主工作完成能
 ///   终结整体 (后两者动作后挂起, 见 procCancelWatchLoop 注释)
-/// - 返回组装后的结果文本; 组合协程异常原样传播 (调用方 C ABI 边界保护)
+/// - 返回拼接后的结果文本; 组合协程异常原样传播 (调用方 C ABI 边界保护)
 /// - winJob: Windows 下子进程挂入的 Job Object (HANDLE); 超时/取消时经
 ///   TerminateJobObject 整树终止。Linux 恒为 nullptr (进程组已覆盖)
 /// - `return` 执行结果: 超时为失败 (内容是多行纯文本块), 其余为成功
@@ -884,7 +884,7 @@ inline asio::awaitable<ToolResult> runProcPipeline(
 
     std::atomic<bool> timedOut{false};
     std::string       resultStr;
-    // 主工作: stdout/stderr/退出 三方并发等待后组装结果
+    // 主工作: stdout/stderr/退出 三方并发等待后生成结果
     // (并发等待避免子进程写满 stderr 管道与读 stdout 互等死锁)
     // 【组合约束】三路并行分支必须同为 awaitable<void> (|| 组合要求分支类型
     // 一致), 结果经捕获引用写入 resultStr —— 与原实现同款结构
@@ -936,7 +936,7 @@ inline asio::awaitable<ToolResult> runProcPipeline(
         resultStr = std::move(result);
     };
     // 超时守护: 到点整组终止 (Linux 连子孙进程一起清理) 并置标记;
-    // 之后挂起直至被并行组取消 —— 由主工作基于 timedOut 组装超时结果。
+    // 之后挂起直至被并行组取消 —— 由主工作基于 timedOut 生成超时结果。
     // 【禁止】对已被并行组取消的 async_wait 再补二次等待: bp::v2 的
     // 退出状态仅投递一次 (SIGCHLD 已被首个 wait 处理), 二次 wait 会
     // 永久挂起并把整个工具调用吊死 (历史卡死 bug 根因)
@@ -962,7 +962,7 @@ inline asio::awaitable<ToolResult> runProcPipeline(
 
     // 三路并行: 主工作 / 超时守护 / 会话取消监听。
     // 后两者动作完成后挂起而非返回 —— || 组合下"任一先完成即整体完成并取消
-    // 其余", 若守护/监听抢先返回会把主工作在结果组装前整体取消; 只有主工作
+    // 其余", 若守护/监听抢先返回会把主工作在结果生成前整体取消; 只有主工作
     // 完成能终结整体
     {
         using namespace asio::experimental::awaitable_operators;

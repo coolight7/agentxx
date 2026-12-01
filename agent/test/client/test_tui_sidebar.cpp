@@ -336,7 +336,7 @@ TestResult testTuiSidebar() {
     // ---- 场景 6: footer 按内容区可用宽度布局 (不越过右侧 padding / 分隔线) ----
     // 回归: footer 行曾用 | xframe 包裹 —— FTXUI 的 Frame 会把子元素放到
     // "虚拟区域" 布局 (宽度 = max(min_x, 盒宽-1) + 1), 文本按比可见区域更宽
-    // 的宽度排版, 右端被裁掉 1~2 个字并吞掉右侧 padding 与分隔线
+    // 的宽度排版, 右端被裁掉 1~2 个字并忽略右侧 padding 与分隔线
     {
         SidebarFixture fx;
         fx.comp->addTab(

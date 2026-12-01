@@ -99,7 +99,7 @@ public:
 
     /// 本插件的数据目录 `{data_dir}/plugins/data/{插件 id}/`
     /// - 加载时由 [PluginManager::createInstance] 解析并建好目录
-    /// - 空串 = 主程序没配 `data_dir` (不落盘) 或建目录失败: 插件据此降级
+    /// - 空串 = 主程序没配 `data_dir` (不写入磁盘) 或建目录失败: 插件据此降级
     /// - 插件经 `get_own_info` 的 `dataDir` 字段拿到它 (不自己拼 data_dir)
     std::string dataDir;
 
@@ -118,7 +118,7 @@ public:
     std::vector<std::string> allToolNames() const;
     /// 全部挂载上的工具对象
     std::vector<std::shared_ptr<PluginTool>> allToolObjects() const;
-    /// 全部挂载上登记的图节点类型槽位
+    /// 全部挂载上登记的图节点类型登记项
     std::vector<std::shared_ptr<GraphTypeSlot>> allGraphSlots() const;
 
     std::weak_ptr<PluginInstance> self{};
@@ -179,7 +179,7 @@ private:
 /// - 通用部分 (broadcasts/capabilities/scheduler/tasks/cancel/
 ///   plugins/config/json/log 十张通用表的状态与实现) 继承自
 ///   [pluginxx::PluginHostCore], 主程序数据经 [pluginxx::DomainServices] 提供;
-/// - 加载/启停/禁用启用/卸载/级联依赖骨架继承自
+/// - 加载/启停/禁用启用/卸载/级联依赖框架继承自
 ///   [pluginxx::PluginHostLifecycle] (与主程序业务无关, 见 pluginxx/host/lifecycle.h);
 /// - 本类只保留**与 agent 无关**的部分: 实例表、挂载表、插件侧接口表的 vtable 分发、
 ///   以及上面两层需要主程序数据的扩展点。落在某个 agent 上的注册与撤销全部在
@@ -370,11 +370,11 @@ public:
     std::string mountInfoJson(std::string_view agentId);
 
     // =====================================================================
-    // 加载 (旧签名; 内部转成插件框架的 PluginLoadOptions 后交给主程序生命周期骨架)
+    // 加载 (旧签名; 内部转成插件框架的 PluginLoadOptions 后交给主程序生命周期框架)
     // =====================================================================
     //
-    // 注意: 这里声明的是"主程序配置类型 → 插件框架加载参数"的适配层, 因此与骨架里
-    // 同名但形参类型不同的加载入口是重载关系 (未加 using 引入, 骨架版本只在
+    // 注意: 这里声明的是"主程序配置类型 → 插件框架加载参数"的适配层, 因此与框架里
+    // 同名但形参类型不同的加载入口是重载关系 (未加 using 引入, 框架版本只在
     // 本类内部经限定名调用)。
 
     asio::awaitable<std::shared_ptr<PluginInstance>> loadNativeAsync(
@@ -659,7 +659,7 @@ public:
     ///
     /// - 插件加载与 `create` 里的读盘/建索引不再占用主程序 IO 线程;
     /// - 没有可用线程池时退回调用线程执行 (行为与框架默认一致);
-    /// - 在这条路径上插件**不得**调用主程序接口表 (`create` 契约本来就不允许注册)。
+    /// - 在这条路径上插件**不得**调用主程序接口表 (`create` 约定本来就不允许注册)。
     asio::awaitable<std::string> runLoaderTask(std::function<std::string()> fn) override;
 
     std::string configJson() override;
@@ -688,7 +688,7 @@ public:
     /// 本插件的数据目录 `{data_dir}/plugins/data/{插件 id}/` (首次调用时创建)
     ///
     /// - 实例已解析过就直接返回缓存值 (见 [PluginInstance::dataDir])
-    /// - `data_dir` 没配 (不落盘) 或建目录失败时返回空串, 插件据此降级
+    /// - `data_dir` 没配 (不写入磁盘) 或建目录失败时返回空串, 插件据此降级
     /// - 目录规范见
     /// [agentxx/plugin/plugin_paths.h](/agent/lib/include/agentxx/plugin/plugin_paths.h)
     std::string dataDirOfPlugin(PluginInstance& inst);
@@ -699,7 +699,7 @@ protected:
     // pluginxx::PluginHostLifecycle 的扩展点 (由本类覆写)
     // =====================================================================
     //
-    // 加载/启停/禁用启用/卸载/级联依赖骨架在 cxx_pluginxx (见
+    // 加载/启停/禁用启用/卸载/级联依赖框架在 cxx_pluginxx (见
     // pluginxx/host/lifecycle.h); 插件框架不认识"工具/权限/图/提示词/资源",
     // 因此这些业务动作经下列覆写注入。
 
@@ -708,7 +708,7 @@ protected:
         return shared_from_this();
     }
 
-    /// 生成 agent 侧实例对象 (骨架随后补齐元信息/生命周期入口/主程序控制块)
+    /// 生成 agent 侧实例对象 (框架随后补齐元信息/生命周期入口/主程序控制块)
     std::shared_ptr<PluginInstance> createInstance(std::string name) override;
 
     /// 交给插件的主程序 vtable (进程内稳定静态表; 定义在 plugin_manager_vtable.cpp)
@@ -726,10 +726,10 @@ protected:
         };
     }
 
-    /// 摘除业务注册: 让本实例从**全部挂载**上摘掉 (禁用 / 卸载路径)
+    /// 移除业务注册: 让本实例从**全部挂载**上摘掉 (禁用 / 卸载路径)
     void detachDomainRegistrations(PluginInstance* inst) override;
 
-    /// 摘除实例专属资源所有权: 各挂载资源应用器上的启用标记
+    /// 移除实例专属资源所有权: 各挂载资源应用器上的启用标记
     void detachDomainOwnedResources(PluginInstance* inst) override;
 
     /// 清空由插件 start 事务重新声明的业务记录 (各挂载上的注册记录)
@@ -1028,7 +1028,7 @@ private:
     mutable std::mutex                                   cancelSnapshotsMutex_;
     std::unordered_map<std::string, CancelSnapshotEntry> cancelSnapshots_;
 
-    /// 登记/摘除挂载对应的快照 (io 线程)
+    /// 登记/移除挂载对应的快照 (io 线程)
     void retainCancelSnapshot(
         std::string_view                                               agentId,
         uint64_t                                                       mountSeq,

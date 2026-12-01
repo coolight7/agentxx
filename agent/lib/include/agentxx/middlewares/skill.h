@@ -148,7 +148,7 @@ User: "Can you analyse the latest developments in quantum computing?"
 Remember: Skills make you more capable and consistent. When in doubt, check if a skill exists for the task!
 )_"};
 
-    /// skill 扫描目录列表 (可变: 支持插件运行期追加/摘除 —— 见 addSkillDirs/
+    /// skill 扫描目录列表 (可变: 支持插件运行期追加/移除 —— 见 addSkillDirs/
     /// removeSkillDirs; 仅 io 线程读写, 与轮次执行同线程无锁)
     /// - 顺序即优先级顺序 (先注册的优先); 同名技能取最先注册的目录
     std::vector<SkillDirEntry> skillDirs;
@@ -207,7 +207,7 @@ public:
     /// 追加扫描目录并指定优先级/来源 (数字小的优先)
     void addSkillDirs(std::vector<std::string> paths, int priority, std::string_view source);
 
-    /// 摘除扫描目录并标记资源变更 (io 线程; 清单随下次请求重建)
+    /// 移除扫描目录并标记资源变更 (io 线程; 清单随下次请求重建)
     void removeSkillDirs(const std::vector<std::string>& paths);
 
     /// 当前扫描目录列表 (测试/调试用)

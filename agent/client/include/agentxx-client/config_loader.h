@@ -131,9 +131,9 @@ struct YamlAppConfig {
     int64_t asyncWorkMaxConcurrent = 3;
     /// 后台任务的权限询问/中断策略 (yaml `async_work.interrupt_policy`, 默认 bubble)
     std::string asyncWorkInterruptPolicy = "bubble";
-    /// 后台任务会话是否落盘 (yaml `async_work.session_store`, 默认 false)
+    /// 后台任务会话是否写入磁盘 (yaml `async_work.session_store`, 默认 false)
     bool asyncWorkSessionStore = false;
-    /// 落盘目录保留天数 (yaml `async_work.session_store_keep_days`, 默认 0 = 不清理)
+    /// 写入磁盘目录保留天数 (yaml `async_work.session_store_keep_days`, 默认 0 = 不清理)
     int64_t asyncWorkSessionStoreKeepDays = 0;
     /// 结束后任务表里保留的时长 (毫秒; yaml `async_work.linger_ms`, 默认 300000)
     int64_t asyncWorkLingerMs = 300000;

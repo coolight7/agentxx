@@ -153,7 +153,7 @@ public:
         server_->router().add("/app/getAppAccessToken", 2, handler);
         // 附件下载 (GET 的索引是 0)
         server_->router().add("/download/blob", 0, handler);
-        // 预签名地址也是本服务 (PUT 槽位 = 3)
+        // 预签名地址也是本服务 (PUT 位置 = 3)
         for (int i = 0; i < 8; ++i) {
             server_->router().add("/cos/p" + std::to_string(i), 3, handler);
         }
@@ -395,7 +395,7 @@ public:
         iface_.struct_size = sizeof(PluginxxNetIface);
         iface_.call        = &TestNet::callThunk;
         iface_.cancel      = &TestNet::cancelThunk;
-        // 附件下载落盘在 "<dataDir>/<属主>/data/downloads/"; 不设就没法下载
+        // 附件下载写入磁盘在 "<dataDir>/<属主>/data/downloads/"; 不设就没法下载
         hub_->setDataDir(std::move(dataDir));
         hub_->start();
 
@@ -463,7 +463,7 @@ private:
         void*                     cbUd  = nullptr;
     };
 
-    /// 一次网络操作 (v2: 异步操作契约; `cb` 为空 = 提交完不管)
+    /// 一次网络操作 (v2: 异步操作约定; `cb` 为空 = 提交完不管)
     static PluginxxOperatorHandle* PLUGINXX_CALL callThunk(
         const PluginxxHost*       host,
         const PluginxxStringView* op,
@@ -689,7 +689,7 @@ asio::awaitable<TestResult> testChatbotMediaIo() {
         XX_TEST_EXPECT_EQ(mock.sincePath(mark, "/files").size(), size_t{0});
     }
 
-    // ===================== 6. 附件下载: 走主程序的 http.download 落盘 =====================
+    // ===================== 6. 附件下载: 走主程序的 http.download 写入磁盘 =====================
     {
         const std::string target = (fs::path{dir} / "downloaded.bin").string();
         const auto        error

@@ -24,7 +24,7 @@ namespace fs = std::filesystem;
 
 constexpr const char* kLogTag = "chatbot";
 
-/// 附件落盘上限 (超过不下载; 只是不给模型, 文本里仍写路径与大小)
+/// 附件写入磁盘上限 (超过不下载; 只是不给模型, 文本里仍写路径与大小)
 constexpr uint64_t kMaxDownloadBytes = 200ULL * 1024 * 1024;
 
 int64_t unixNowMs() {
@@ -381,7 +381,7 @@ void QqPlatform::downloadAttachment(const std::string& accountId, MediaRef& ref)
     }
     const std::string fileName
         = ref.fileName.empty() ? qqFileNameOfUrl(ref.url) : ref.fileName;
-    // 落盘目录: `<插件数据目录>/media/{accountId}/` (按附件大类分子目录, 便于排查)
+    // 写入磁盘目录: `<插件数据目录>/media/{accountId}/` (按附件大类分子目录, 便于排查)
     const fs::path dir = utilxx_base::utf8ToPath(mediaRoot_) / mediaKindName(ref.kind);
     std::error_code ec;
     fs::create_directories(dir, ec);
@@ -394,11 +394,11 @@ void QqPlatform::downloadAttachment(const std::string& accountId, MediaRef& ref)
 
     // 下载必须**同步**完成后再写回 `localPath`:
     // - 调用方 (prepareAttachments) 紧接着就会把这条消息投给模型, 附件路径必须是
-    //   已经落盘的文件; 之前提前填路径, 主程序读文件时报
+    //   已经写入磁盘的文件; 之前提前填路径, 主程序读文件时报
     //   `cannot get file size ... The system cannot find the file specified`,
     //   模型请求直接 400 (media url 不是 http/https), 用户看到"加载一下就没了"
     // - 正文由主程序直接写到磁盘 (`http.download`), 大文件也不经过这边内存
-    // - 本函数本来就在插件 io 线程上同步返回 (调用方需要落盘之后的路径)
+    // - 本函数本来就在插件 io 线程上同步返回 (调用方需要写入磁盘之后的路径)
     if (net_ == nullptr) {
         XX_LOGW("[{}] 附件 '{}' 没有网络入口, 保留平台地址", kLogTag, fileName);
         return;

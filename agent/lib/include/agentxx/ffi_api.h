@@ -17,16 +17,16 @@
 ///       所有结构体入参均通过指针传递 (const Struct*)
 ///       结构体返回值均改为指针出参 (Struct* out), 函数返回 int32_t 状态码 (0 成功)
 ///
-/// 调用模型 (异步: 提交 + 事件回执):
+/// 调用模型 (异步: 提交 + 事件应答):
 ///   - **唯一的调用入口是 agentxx_ffi_call**: 传一份
 ///     `{"op":"model.list","args":{...},"timeoutMs":10000}` 的请求 JSON, 立即返回
 ///     一个 `reqId`; 执行结果晚些经 `AGENTXX_FFI_EVT_RESULT` 事件送达
 ///     (`{reqId, op, ok, result?|error?}`)
-///   - 同一句柄上可以同时有任意多个未完成调用, 每个 reqId 各自匹配自己的回执
-///   - **每个受理成功的 reqId 恰好收到一条回执**: 成功、失败、超时、被取消、收尾中断
-///     都算; 只有"同步参数校验失败"不会有回执 (那种情况不写 out_req_id, 返回错误码)
+///   - 同一句柄上可以同时有任意多个未完成调用, 每个 reqId 各自匹配自己的应答
+///   - **每个受理成功的 reqId 恰好收到一条应答**: 成功、失败、超时、被取消、收尾中断
+///     都算; 只有"同步参数校验失败"不会有应答 (那种情况不写 out_req_id, 返回错误码)
 ///   - 调用线程上**不会出现跨线程等待** —— 事件回调线程里也可以放心调 call/call_cancel
-///   - 需要"前一步真的生效再发下一步"时, 先 await 前一步的回执再提交下一步; 同时提交
+///   - 需要"前一步真的生效再发下一步"时, 先 await 前一步的应答再提交下一步; 同时提交
 ///     多个调用不保证完成顺序 (见 docs/zh-cn/design/ffi.md 的"顺序与取消")
 ///
 /// 事件模型 (异步, 运行期在内部 client io 线程回调):
@@ -67,7 +67,7 @@ extern "C" {
 /// FFI API 版本
 /// - 1 → 2: `agentxx_ffi_send_input` 的文本参数改为输入 JSON (支持附件)
 /// - 2 → 3: 展示历史单写者 (wire 协议 v4), delta 改为按消息 id 寻址的操作集合
-/// - 3 → 4: 导出面收敛为"提交 + 回执" (本文件)
+/// - 3 → 4: 导出面收敛为"提交 + 应答" (本文件)
 ///   - 35 个符号 → 15 个: 所有查询/命令都变成 `agentxx_ffi_call` 的 op, 新增能力只加
 ///     op 名, 不再加符号
 ///   - 删除全部同步阻塞查询 (`get_model_info` / `get_context_messages` /
@@ -213,17 +213,17 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
 typedef enum AgentxxFFIEventType {
     AGENTXX_FFI_EVT_READY = 0,          ///< 服务端就绪, 可开始发送输入: {"sessionId"}
     AGENTXX_FFI_EVT_STOPPED,            ///< 收尾完成 (最后一个事件): {}
-    AGENTXX_FFI_EVT_RESULT,             ///< 调用回执: {reqId, op, ok, result?|error?}
+    AGENTXX_FFI_EVT_RESULT,             ///< 调用应答: {reqId, op, ok, result?|error?}
     AGENTXX_FFI_EVT_ERROR,              ///< 与具体调用无关的内部错误: {code, name, message}
     AGENTXX_FFI_EVT_SYNC,               ///< 完整/部分历史同步: wire sync JSON
     AGENTXX_FFI_EVT_DELTA,              ///< 流式增量: wire delta JSON (kind=text_token/...)
     AGENTXX_FFI_EVT_DELTA_TEXT_BATCH,   ///< 文本/思考增量合批: {msgId, kind, text}
     AGENTXX_FFI_EVT_TURN_END,           ///< 轮次结束: wire turn_result JSON
     AGENTXX_FFI_EVT_CONTEXT_STATS,      ///< 上下文统计: wire context_stats JSON
-    AGENTXX_FFI_EVT_MODEL_INFO,         ///< 模型状态广播 (非回执): wire model_info JSON
+    AGENTXX_FFI_EVT_MODEL_INFO,         ///< 模型状态广播 (非应答): wire model_info JSON
     AGENTXX_FFI_EVT_COMPONENTS,         ///< 启动组件 (MCP/Skill/Memory/插件): wire JSON
     AGENTXX_FFI_EVT_MESSAGE_QUEUE,      ///< 消息队列变化: {sessionId, items[], state}
-    AGENTXX_FFI_EVT_PERMISSION_STATE,   ///< 权限状态广播 (非回执): {fullAuth}
+    AGENTXX_FFI_EVT_PERMISSION_STATE,   ///< 权限状态广播 (非应答): {fullAuth}
     AGENTXX_FFI_EVT_INTERRUPT_REQ,      ///< HIL 中断询问: {interruptId, sessionId, node, value, argJson}
     AGENTXX_FFI_EVT_INTERRUPT_EXPIRED,  ///< 中断已过期/已取消: {interruptId}
     AGENTXX_FFI_EVT_HOST_TOOL_CALL,     ///< 嵌入方程序工具调用请求
@@ -297,7 +297,7 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
 ///   - [out_req_id]   成功时写入本次调用的序号 (非 NULL); 同步失败时不写 (保持 0)
 ///   - [log]          同步失败的原因
 /// - `return` AGENTXX_FFI_OK = 已受理 (结果经 `EVT_RESULT`); 其余为同步参数/状态错误
-///   (这种失败不会产生回执)
+///   (这种失败不会产生应答)
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_call(
     AgentxxFFIAgent*         a,
     const AgentxxStringView* request_json,
@@ -308,7 +308,7 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_call(
 /// 取消一次仍在等待的调用
 ///
 /// - 只停止"这次等待", 不撤回已经提交给服务端的操作 (要撤回输入请用 `input.cancel`)
-/// - 该调用立刻以 `code=-9 canceled` 收尾; 迟到的服务端应答被丢弃 (不会产生第二条回执)
+/// - 该调用立刻以 `code=-9 canceled` 收尾; 迟到的服务端应答被丢弃 (不会产生第二条应答)
 /// - `req_id` 不存在 (已完成/从未发出) 返回 AGENTXX_FFI_OK, 并在 log 里说明
 ///   "already completed" —— 让竞态里的调用方不必把幂等取消当成错误
 /// - 可以取消本地 op (它们本就立即完成, 实际上取消不到)

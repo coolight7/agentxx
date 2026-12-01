@@ -51,7 +51,7 @@ inline std::string_view toSv(const AgentxxStringView* sv) {
 ///   LLM 流式请求、SessionStore (单线程读写保证安全)。
 /// - Client-IO 线程 (clientThread_ 运行 clientIoCtx_):
 ///   运行 FfiClientAgentIO (客户端端点), 处理 Wire 协议编解码、事件分发与嵌入方
-///   C 回调、挂起的中断等待与合批、调用回执的组装, 以及超时检查与日志搬运。
+///   C 回调、挂起的中断等待与合批、调用应答的生成, 以及超时检查与日志搬运。
 /// - 收尾线程 (finishThread_, 只在 stop 时起): 等会话停下 → 插件 shutdown → 停两条
 ///   io 线程 → join → 置 Stopped → 发 `EVT_STOPPED`。它只做收尾, 不接受调用。
 /// - 两端点通过进程内 ChannelAgentIOTransport::makePair(clientEx, agentEx) 直连。
@@ -127,12 +127,12 @@ public:
     int destroy(std::string& err);
 
     // -------------------------------------------------------------------
-    // 调用 (提交 + 回执)
+    // 调用 (提交 + 应答)
     // -------------------------------------------------------------------
 
     /// 提交一次调用
     /// - [outReqId] 受理成功时写入 reqId; 同步失败时不写
-    /// - `return` 0 = 已受理 (结果经 EVT_RESULT); 其余为同步错误 (不会有回执)
+    /// - `return` 0 = 已受理 (结果经 EVT_RESULT); 其余为同步错误 (不会有应答)
     int call(std::string_view requestJson, uint64_t* outReqId, std::string& err);
 
     /// 取消一次仍在等待的调用 (只停等待, 不撤回服务端操作)
@@ -187,7 +187,7 @@ public:
     // client io 侧回调
     // -------------------------------------------------------------------
 
-    /// 一次调用的回执到达 (client io 线程)
+    /// 一次调用的应答到达 (client io 线程)
     void onCallReply(
         uint64_t          reqId,
         utilxx_base::Json result,
@@ -249,7 +249,7 @@ private:
     /// 服务端点 (未启动时为空; 所有权在启动壳)
     std::shared_ptr<agent::SessionServerAgentIO> serverIO() const;
 
-    /// 回执投递 (client io 线程同步发, 其余线程 post 过去)
+    /// 应答投递 (client io 线程同步发, 其余线程 post 过去)
     void deliverResult(uint64_t reqId, std::string_view op, const CallOutcome& outcome);
 
     /// 排定日志搬运 (client io; 1s 一次)
@@ -271,7 +271,7 @@ private:
 
     // ---- 2. 依赖 io_context 的实体对象 (后声明，先析构) ----
     std::shared_ptr<agent::CodeAgent>           agent_;
-    /// 统一启动壳 (两端点装配 / init 与驱动顺序 / 关闭顺序)
+    /// 统一启动壳 (两端点创建 / init 与驱动顺序 / 关闭顺序)
     std::shared_ptr<agent::AgentSessionRuntime> runtime_;
     /// client 端点 (仅作为便捷引用; 所有权在 [runtime_])
     std::shared_ptr<FfiClientAgentIO> clientIO_;
@@ -292,7 +292,7 @@ private:
 
     /// 首屏同步的尾窗条数 (config_json 的 `syncTailCount`, 默认 200; 0 = 完整同步)
     size_t initialSyncTailCount_ = 200;
-    /// 模型增删等 op 的默认超时 (毫秒): 要写 yaml 落盘, 给得比查询宽
+    /// 模型增删等 op 的默认超时 (毫秒): 要写 yaml 写入磁盘, 给得比查询宽
     // (op 表里各自声明, 这里不重复)
 
     /// HIL 中断等待嵌入方程序应答超时 (SessionServerAgentIO 配置)

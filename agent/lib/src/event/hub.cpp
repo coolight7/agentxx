@@ -854,7 +854,7 @@ Json EventHub::dispatchValue(RecordEntry& rec, const Json& value) {
         if (wait.state != WaitState::Armed || wait.spec.event != rec.rec.name) {
             continue;
         }
-        // 值过滤: 不匹配的值不消耗等待 (别人的任务完成不能把"我等的那一条"吃掉)
+        // 值过滤: 不匹配的值不消耗等待 (别人的任务完成不能把"我等的那一条"取走)
         if (!waitMatchesSpec(wait.spec, value)) {
             continue;
         }

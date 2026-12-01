@@ -149,7 +149,7 @@ private:
 
     explicit OpenAIProvider(agentxx::agent::ModelConfig config);
 
-    /// 组装请求 URL: baseUrl (去尾 '/') + apiPath (默认按 API 形态选择)
+    /// 拼接请求 URL: baseUrl (去尾 '/') + apiPath (默认按 API 形态选择)
     std::string apiUrl() const;
 
     /// 填充通用请求头: Authorization + extraHeaders

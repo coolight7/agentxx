@@ -84,7 +84,7 @@ public:
 
     using FormatDataStreamCallback = neograph::FormatDataStreamCallback;
 
-    /// 拼接一个工具调用声明
+    /// 生成一个工具调用声明
     static neograph::ToolCall toolCall(std::string id, std::string name, std::string arguments) {
         return neograph::ToolCall{std::move(id), std::move(name), std::move(arguments)};
     }

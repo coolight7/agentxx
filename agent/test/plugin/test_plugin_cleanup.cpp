@@ -9,7 +9,7 @@
 /// - 加载失败时主程序给出"照什么改"的建议 (路径/清单/导出符号)。
 ///
 /// 覆盖:
-/// 1. 注册清单基线: 加载 → 各计数与注册效果; 禁用 → 全部摘除且实例记录保留;
+/// 1. 注册清单基线: 加载 → 各计数与注册效果; 禁用 → 全部移除且实例记录保留;
 ///    启用 → start 事务重新声明; 卸载 → 实例消失、注册与提示词贡献无残留
 /// 2. 提示词贡献多 owner: 后写者生效, 卸载只删自己的贡献 (不会把旧值写回),
 ///    外部直写会 rebase 基础值
@@ -235,7 +235,7 @@ asio::awaitable<void> test_registration_inventory_baseline() {
     const size_t handlesBefore = f.ctx->middlewareHandleContext->handles.size();
     XX_TEST_EXPECT_GE(handlesBefore, size_t{1});
 
-    // ---- 禁用: 主程序侧生效注册全部摘除, 实例内记录保留 (启用时 start 重新声明) ----
+    // ---- 禁用: 主程序侧生效注册全部移除, 实例内记录保留 (启用时 start 重新声明) ----
     co_await f.mgr->disable("example_plugin");
     XX_TEST_EXPECT_FALSE(inst->enabled);
     XX_TEST_EXPECT_FALSE(f.ctx->toolRegistry->contains("example_echo"));

@@ -299,7 +299,7 @@ InterruptView::FormState InterruptView::formState(size_t msgIndex) {
 
 middleware::InterruptUi InterruptView::resolveUi(const TUIMessage& msg) const {
     // 描述必填 (服务端构造 HIL 中断时总是下发, 见 InterruptHandleArg::ui);
-    // 缺失属于契约错误 (生产者未填描述), 由 build/estimate 输出诊断行,
+    // 缺失属于约定错误 (生产者未填描述), 由 build/estimate 输出诊断行,
     // 不做任何默认回退 (避免用户在"看起来正常但语义已变"的控件上误操作)
     if (!msg.interrupt || !msg.interrupt->ui.is_object()) {
         return {};
@@ -641,7 +641,7 @@ Element InterruptView::buildSummaryLine(
     // 3) 处理结果: 折叠行就是要能直接看出结论, 与展开态同一份文案
     const std::string result = statusTextOf(msg);
 
-    // 4) 单行拼装: 列宽预算按优先级分配
+    // 4) 单行拼接: 列宽预算按优先级分配
     //    - 摘要分段不裁 (它们说明"这是什么询问")
     //    - 结果保留: 先保证状态词 (已确认/已取消/已过期), 正文按剩余空间截断
     //    - detail 最后压缩, 没空间就整段省略
@@ -761,7 +761,7 @@ Element InterruptView::build(
 
     const auto ui = resolveUi(msg);
     if (ui.empty()) {
-        // 描述缺失/非法 (契约错误): 仅输出诊断行, 不渲染任何控件 (无命中区域),
+        // 描述缺失/非法 (约定错误): 仅输出诊断行, 不渲染任何控件 (无命中区域),
         // 也不给它折叠能力 (诊断行不是可处理的询问)
         if (isWaiting(msg)) {
             XX_LOGE(

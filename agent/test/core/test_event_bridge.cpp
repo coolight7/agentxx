@@ -1377,7 +1377,7 @@ asio::awaitable<void> test_eventbridge_gen_status_error() {
 }
 
 /// 验证流式输出中途中断后重试/续写时, 展示历史只追加、不回退
-/// - 中断时已吐出的半截输出先定稿成行, 重试的 token 继续追加到同一行
+/// - 中断时已输出的半截输出先定稿成行, 重试的 token 继续追加到同一行
 /// - 定稿对账不得把行文本换成"最后一次尝试"的文本: 否则用户已看到的文字被抹掉
 ///   (LLM 上下文丢掉还是保留上次半截输出都不影响展示历史的追加语义)
 /// - 只有"定稿文本完整包含行文本"(上游补发尾部)时才整条替换
@@ -1409,7 +1409,7 @@ asio::awaitable<void> test_eventbridge_reconcile_keep_streamed_text() {
         f.bridge           = makeTestBridge(f.ctx, f.session, f.io);
         return f;
     };
-    // 轮次主题: 先吐第一段, 中途失败 (重试提示定稿已吐出的内容), 再吐第二段
+    // 轮次主题: 先输出第一段, 中途失败 (重试提示定稿已输出的内容), 再吐第二段
     auto startInterrupted = [&](Flow& f, std::string first, std::string second) {
         auto cb = f.bridge->makeCallback();
         cb(neograph::graph::GraphEvent{ET::NODE_START, "llm", neograph::json::object()});
@@ -1418,7 +1418,7 @@ asio::awaitable<void> test_eventbridge_reconcile_keep_streamed_text() {
             "llm",
             makeChunk(neograph::ChatStreamChunk::TYPE_CONTENT, std::move(first))
         });
-        // 失败提示 (llm 节点重试前写入的 message_tip): 先把已吐出的内容定稿成行
+        // 失败提示 (llm 节点重试前写入的 message_tip): 先把已输出的内容定稿成行
         cb(neograph::graph::GraphEvent{
             ET::CHANNEL_WRITE,
             "llm",

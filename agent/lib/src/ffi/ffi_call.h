@@ -32,37 +32,37 @@ struct CallOutcome {
     utilxx_base::Json result;
 };
 
-/// 待完成调用表 (提交 + 回执模型的核心记账)
+/// 待完成调用表 (提交 + 应答模型的核心记账)
 ///
 /// 记账本身在 [pluginxx::ffi::RequestRegistry] 里 (与插件框架共用同一份实现, 见
 /// `pluginxx/host/ffi_bridge.h`); 本类只补主程序自己的三件事:
 ///
 /// - **定时器**: 共享实现不建定时器, 只给 `nextDeadlineMs` / `popExpired`; 这里用注入的
 ///   io_context 驱动一个共享定时器;
-/// - **失败码与回执**: 记账只记 op 名, 失败码要按 op 定义的 `failureCode` 补齐, 再由
-///   [EmitFn] 投递回执 (谁从记账里拿到这条请求, 谁负责发唯一的那条回执);
+/// - **失败码与应答**: 记账只记 op 名, 失败码要按 op 定义的 `failureCode` 补齐, 再由
+///   [EmitFn] 投递应答 (谁从记账里拿到这条请求, 谁负责发唯一的那条应答);
 /// - **收尾**: `stop` 之后不再受理, `begin` 返回 0。
 ///
 /// 线程模型:
 /// - `begin` / `abort` / `settle` / `cancel` / `failAll` 可从任意线程调用
 /// - 超时靠**一个共享定时器**, 定时器跑在注入的 io_context 上
-/// - 回执由注入的 [EmitFn] 投递, 调用方自己决定在哪个线程真正回调 (本类不假设线程)
+/// - 应答由注入的 [EmitFn] 投递, 调用方自己决定在哪个线程真正回调 (本类不假设线程)
 ///
 /// 保证:
-/// - 每个受理成功的 reqId **恰好一条回执**: 服务端应答、取消、超时、收尾都走
+/// - 每个受理成功的 reqId **恰好一条应答**: 服务端应答、取消、超时、收尾都走
 ///   [settle]; 谁先到谁赢, 后到的返回 false 并丢弃
-/// - "同步参数校验失败" 不进表 (见 [abort]), 因此也不会有回执
+/// - "同步参数校验失败" 不进表 (见 [abort]), 因此也不会有应答
 /// - "停止受理" 与 "整表结算" 在同一把锁里做: 两者之间进来的 `begin` 不会漏网
 ///   (它要么被拒, 要么已经被 `failAll` 结算)
 class CallRegistry : public std::enable_shared_from_this<CallRegistry> {
 public:
 
-    /// 回执投递: `(reqId, op 名, 结局)`; op 名在表里查不到时为空串
+    /// 应答投递: `(reqId, op 名, 结局)`; op 名在表里查不到时为空串
     using EmitFn = std::function<void(uint64_t reqId, std::string_view op, const CallOutcome&)>;
 
     /// - `args`:
     ///     - [ioCtx] 超时定时器与 [EmitFn] 的执行器 (运行期的 client io)
-    ///     - [emit]  回执投递 (由运行期提供)
+    ///     - [emit]  应答投递 (由运行期提供)
     CallRegistry(asio::io_context& ioCtx, EmitFn emit);
 
     ~CallRegistry();
@@ -73,18 +73,18 @@ public:
     /// 登记一次调用, 返回 reqId
     /// - `timeoutMs > 0` 才登记超时 (`0` = 不限; 本地 op 传 0)
     /// - 返回 `0` = 收尾已经开始 ([stop] 之后), 本次**未登记**; 调用方按状态错误
-    ///   返回且不发回执 (登记与收尾判定在同一把锁里做, 避免"收尾清完表之后才登记"
+    ///   返回且不发应答 (登记与收尾判定在同一把锁里做, 避免"收尾清完表之后才登记"
     ///   的调用既不会被取消也不会超时)
     uint64_t begin(const FfiOpDef& def, int32_t timeoutMs);
 
     /// 收尾是否已经开始 (登记不再受理)
     bool isStopping() const;
 
-    /// 撤销登记 (同步失败: 不发回执)
+    /// 撤销登记 (同步失败: 不发应答)
     void abort(uint64_t reqId);
 
     /// 结算一次调用
-    /// - 返回 true = 由本次负责回执 (failureCode 已按 op 定义补齐); false = 早已结算
+    /// - 返回 true = 由本次负责应答 (failureCode 已按 op 定义补齐); false = 早已结算
     bool settle(uint64_t reqId, CallOutcome outcome);
 
     /// 按"调用方取消"结算; 返回 false 表示 reqId 不在表里 (已完成/从未发出)

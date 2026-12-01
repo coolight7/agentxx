@@ -313,7 +313,7 @@ asio::awaitable<int> runScenario(
                 .content = input,
             });
             auto text = co_await agent->runOverMsgsTurnAsync(sessionId, msgs);
-            // runOverMsgsTurnAsync 走 runInternalAsync(headless 无会话落盘):
+            // runOverMsgsTurnAsync 走 runInternalAsync(headless 无会话写入磁盘):
             // 会话容器为空属预期, 仅以非空回复判定本轮成功
             if (text.empty()) {
                 ok = false;

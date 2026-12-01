@@ -72,7 +72,7 @@ BaseAgent::BaseAgent(std::shared_ptr<agentxx::agent::AgentConfig> in_config) {
     initEventBus();
 
     // 会话 SQLite 持久化 (开启时): 消息上下文/展示历史/share store
-    // 落库到 {root}/{sessionId}/, 供重启恢复; root 可经配置重定向
+    // 写入数据库到 {root}/{sessionId}/, 供重启恢复; root 可经配置重定向
     // - 要求 dataDir 非空 (root 由 {dataDir}/sqlite/sessions/ 派生)
     //   或显式指定了 sessionStoreDirectory; 否则不创建持久化实例,
     //   会话仅存内存 (SessionStore/MiddlewareContext 均已判空, 安全)
@@ -371,7 +371,7 @@ asio::awaitable<void> BaseAgent::init() {
     steps.push_back(InitStep{
         .name = "config_precheck",
         .run  = [&]() -> asio::awaitable<void> {
-            // dataDir 未配置 (为空) 时: 设置/会话/codegraph 等数据均不落盘, 仅存内存
+            // dataDir 未配置 (为空) 时: 设置/会话/codegraph 等数据均不写入磁盘, 仅存内存
             // - 警告提示用户: 重启后设置与历史会话无法恢复
             // - 会话持久化/CodeGraph 索引在无 dataDir 时自动禁用 (见构造函数/CodeAgent)
             // - 放在 init() 而非构造函数: 构造函数可能早于日志 sink 注册, 警告会丢失
@@ -1576,7 +1576,7 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
     session->bindIoThread();
     session->assertIoThread();
 
-    // 插件轮次边界: 每轮开始先清理上一轮遗留的待摘除中间件 (异常路径残留自愈),
+    // 插件轮次边界: 每轮开始先清理上一轮遗留的待移除中间件 (异常路径残留自愈),
     // 再登记本轮进行中 (供 disable 立即/延迟生效判定)
     if (agentContext->pluginMount) {
         agentContext->pluginMount->flushPendingCleanup();
@@ -1798,7 +1798,7 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
                 continue;
             }
             // 只接受能直接给上游的形式: Base64 Data URL 或 http(s) 地址。
-            // 本地路径原样塞进 image_urls 会被上游直接拒 (HTTP 400
+            // 本地路径原样放进 image_urls 会被上游直接拒 (HTTP 400
             // "media[0].url must use the http or https scheme"), 整轮失败;
             // 而这条路正是"本地文件读取失败"的落点 (文件不存在/太大/无权限),
             // 此时应当跳过这个附件, 让文字说明继续可用。
@@ -1864,7 +1864,7 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
         session->appendMessages({std::move(userMsg)}, false);
     }
 
-    // 用户输入已进入上下文: 立即落盘 (用户输入属"事实", 不能让
+    // 用户输入已进入上下文: 立即写入磁盘 (用户输入属"事实", 不能让
     // "用户已看到自己的消息、磁盘上却没有" 的窗口存在)
     session->persistNow("user-input");
 
@@ -2005,7 +2005,7 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
     if (turnResult.hasError) {
         // 出现异常/取消时: 上下文以会话为唯一权威, 不随图状态回滚 —— 节点在抛出前
         // 已写入会话的消息 (部分完成的 tool 结果 / 回退提示) 依然保留, 这里只需
-        // 把当前上下文落盘 (轮末权威保存), 不再需要从快照写回的恢复逻辑
+        // 把当前上下文写入磁盘 (轮末权威保存), 不再需要从快照写回的恢复逻辑
         XX_LOGD(
             "Turn ended with error; keep session LLM context ({}) as authoritative",
             session->messagesCount()
@@ -2028,14 +2028,14 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
     // 轮次统计系统提示
     const double turnTps = eventBridge->takeTurnTps();
 
-    // 轮末收尾: 定稿当前流式段 (取消/出错的半截内容也走这条: 可见则进历史并落盘)
+    // 轮末收尾: 定稿当前流式段 (取消/出错的半截内容也走这条: 可见则进历史并写入磁盘)
     // - 必须在 persistNow("turn-end") 之前, 保证直播槽不残留到下一轮、
-    //   定稿行与上下文一起落盘
+    //   定稿行与上下文一起写入磁盘
     eventBridge->finishTurn();
 
     // 轮次统计系统提示: 由 agent 线程插入会话历史并发送 WireDelta (原由 UI 端
     // 在 TurnEnd 时自行构造), 模型名之后显示本轮 LLM API 平均生成速度;
-    // 必须在 flushViewMessages 之前插入, 确保提示消息落盘持久化到 SQLite
+    // 必须在 flushViewMessages 之前插入, 确保提示消息写入磁盘持久化到 SQLite
     insertMessageTip(
         [&]() {
             std::string modelName = agentContext->getSessionCurrentModelName(sessionId);
@@ -2101,9 +2101,9 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
 
     // 持久化 LLM 上下文消息 (每轮结束时整表替换, 供重启恢复会话)
     // - 持久化回调内部捕获异常, 失败仅记日志, 不影响本轮结果
-    // - 轮内已由 EventBridge 按消息结算节流落盘 (requestSaveLlmMessages),
+    // - 轮内已由 EventBridge 按消息结算节流写入磁盘 (requestSaveLlmMessages),
     //   此处为权威终态同步; 进程中途被杀最多丢一个节流窗口 (<3s) 的增量
-    // 轮次终态: 上下文 + 展示历史立即落盘 (轮次终态属"事实")
+    // 轮次终态: 上下文 + 展示历史立即写入磁盘 (轮次终态属"事实")
     session->persistNow("turn-end");
 
     eventBridge->emitDelta(WireDelta{
@@ -2148,8 +2148,8 @@ BaseAgent::~BaseAgent() {
 /// - **不等待当前轮次结束**: 轮次是调用方 await 的受控工作, 等待会把退出时间拖到
 ///   工具执行结束 (人工核定的结论);
 /// - ② 只等"短后台任务"(事件发布/进度通知一类), 它们通常已经结束, 实际等待接近 0;
-/// - ③ 沿用既有的插件关闭契约 (stop → lease 归零 → destroy/dlclose);
-/// - ④ 对每个会话立即落盘 (上下文 + 展示历史), 避免"退出丢最后一批消息"。
+/// - ③ 沿用既有的插件关闭约定 (stop → lease 归零 → destroy/dlclose);
+/// - ④ 对每个会话立即写入磁盘 (上下文 + 展示历史), 避免"退出丢最后一批消息"。
 /// 总时长受 `timeout` 约束; 任一步失败记日志并继续后续步骤 (关闭要尽量做完)。
 asio::awaitable<bool> BaseAgent::shutdownAsync(std::chrono::milliseconds timeout) {
     if (!agentContext) {
@@ -2219,9 +2219,9 @@ asio::awaitable<bool> BaseAgent::shutdownAsync(std::chrono::milliseconds timeout
         );
     }
 
-    // ---- ④ 刷盘: 每个会话立即落盘 (上下文 + 展示历史) ----
+    // ---- ④ 刷盘: 每个会话立即写入磁盘 (上下文 + 展示历史) ----
     // 会话状态只在 agent io 线程访问: 借插件管理器在 init 时记录的 io executor
-    // 执行 (与关闭契约同一线程); 未绑定时用当前 executor (子代理场景由调用方驱动)
+    // 执行 (与关闭约定同一线程); 未绑定时用当前 executor (子代理场景由调用方驱动)
     size_t flushed = 0;
     if (agentContext->sessions) {
         auto flushAll = [this]() -> asio::awaitable<size_t> {

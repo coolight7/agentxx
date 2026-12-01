@@ -1,4 +1,4 @@
-/// client 侧插件系统纯 C ABI 契约 (client 业务表)
+/// client 侧插件系统纯 C ABI 约定 (client 业务表)
 ///
 /// ════════════════════════════════════════════════════════════════════
 /// 架构: COM 风格接口表查询
@@ -26,11 +26,11 @@
 ///   自身元信息 (agentxx.client.self)、定时器 (agentxx.client.timer)、
 ///   全局快捷键 (agentxx.client.keybind); client 侧事件走广播频道
 ///   (见 `agentxx/plugin/api/agentxx_broadcast_ids.h`)
-/// - agent 侧业务表见 `agentxx/plugin/api/plugin_api.h` (本头不再包含它 —— 两份契约
+/// - agent 侧业务表见 `agentxx/plugin/api/plugin_api.h` (本头不再包含它 —— 两份约定
 ///   互相独立, 只有同时编写 agent 侧与 client 侧入口的插件才需要都包含)
 ///
 /// ══════════════════════════════════════════════════════════════════
-/// 调用模型: 表成员一律是**异步操作契约** (与 agent 侧同一套)
+/// 调用模型: 表成员一律是**异步操作约定** (与 agent 侧同一套)
 /// ══════════════════════════════════════════════════════════════════
 /// 成员形如
 /// ```c
@@ -84,13 +84,13 @@ extern "C" {
 
 /// 全局 API 版本 (client 侧)
 ///
-/// 历史: v1 = 初版; v2 = 跟随 agent 侧契约换代 (agent 一次加载/多 agent 挂载),
+/// 历史: v1 = 初版; v2 = 跟随 agent 侧约定换代 (agent 一次加载/多 agent 挂载),
 /// client 侧表布局未变, 但两端需用同一代头文件重编; v3 = 跟随 agent 侧通用表
 /// 去业务成员 (client 侧表布局同样未变, 两端重编即可); v4 = 跟随 agent 侧工具
 /// 结果状态位换代 (client 侧表布局未变, 两端重编即可); v5 = 跟随 agent 侧
 /// 功能埋点统一成功能埋点; v6 = 跟随 agent 侧工具结果两段上报 (正文 + 元数据);
-/// v7 = agent 侧表成员统一成异步操作契约 (client 侧表布局未变); v8 = client 侧六张
-/// 业务表也改成异步操作契约, 三个回答型回调 (工具折叠内容/展开内容、命令 `execute`)
+/// v7 = agent 侧表成员统一成异步操作约定 (client 侧表布局未变); v8 = client 侧六张
+/// 业务表也改成异步操作约定, 三个回答型回调 (工具折叠内容/展开内容、命令 `execute`)
 /// 改成 notify 形态 —— 本代的 client 侧表布局全部变化, **旧插件必须重编**;
 /// v9 = 入口协议与命名换代: `get_info` 改成"框架给结构体、插件填写", `create` 与
 /// `start` 合并成一个异步 `create` (返回 `void`, 上下文走出参, 可重入), `destroy`
@@ -151,7 +151,7 @@ typedef void(PLUGINXX_CALL* AgentxxUiActionFn)(const AgentxxUiActionContext* ctx
 
 /// 斜杠命令执行回调 (插件执行线程调用; 不得抛异常出边界, 主程序统一保护)
 ///
-/// 异步操作契约: 回调返回 0 = 已受理, 动作 JSON 经 [notify] 恰好一次交回
+/// 异步操作约定: 回调返回 0 = 已受理, 动作 JSON 经 [notify] 恰好一次交回
 /// (`status = PLUGINXX_OPERATOR_OK` 且 `payload` 非空 = 动作 JSON, 语义见文件头;
 /// 其它 status / 空 payload = 本次没有动作); 返回非 0 = 没受理 (原因写 `error_out`)。
 /// **回调内部立刻 `notify->done(...)` 就是同步完成** —— 与改造前「同步返回动作 JSON」
@@ -203,8 +203,8 @@ typedef struct AgentxxOverlaySpec {
 /* ==================== 接口表: 展示/命令/toast (agentxx.client.ui) ==================== */
 
 #define AGENTXX_IFACE_CLIENT_UI             AGENTXX_TABLE_ID("client_ui")
-/* v2: 全部成员改成异步操作契约 (句柄经完成回调 payload 交回), 见文件头 */
-/* v3: 追加声明式界面 (声明项 / 内容 / 插件自建槽位), 与共享 UI 表同一形状 */
+/* v2: 全部成员改成异步操作约定 (句柄经完成回调 payload 交回), 见文件头 */
+/* v3: 追加声明式界面 (声明项 / 内容 / 插件自建插槽), 与共享 UI 表同一形状 */
 /* v4: 删掉工具行回调 (register_tool_renderer / unregister_tool_renderer): 工具行只走
  *     `agentxx.client.tool` 上的声明项 + 内容, 不保留回调注册
  * v5: 删掉状态栏项 / 侧边栏面板 / Info 栏段落的九个成员 (register/update/unregister):
@@ -221,7 +221,7 @@ typedef struct AgentxxClientUiIface {
     /* ---- 斜杠命令 ---- */
     /// 注册斜杠命令: 用户输入 "/{name}" 触发 (name 不含 '/' 与空格)
     /// - name: 全局唯一; description: 帮助/自动补全用
-    /// - execute: 插件执行线程调用, 异步操作契约 (见 [AgentxxClientCommandExecuteFn]);
+    /// - execute: 插件执行线程调用, 异步操作约定 (见 [AgentxxClientCommandExecuteFn]);
     ///   动作 JSON 经它的 `notify` 交回 (空 = 没有动作)
     /// - `command_ud`: `execute` 的上下文 (与完成回调的 `ud` 无关)
     /// - 名字冲突 / 参数非法按失败交回
@@ -272,7 +272,7 @@ typedef struct AgentxxClientUiIface {
     /// - tool_call_id: 目标工具调用 id (取自 DELTA/tool_start 的 tool_call_id);
     ///   空视图 = 操作本插件的全部装饰
     /// - decor_json: 空串 = 删除 (tool_call_id 为空时删除本插件全部);
-    ///   主程序在插件卸载/禁用时自动摘除其全部装饰, 启用时恢复
+    ///   主程序在插件卸载/禁用时自动移除其全部装饰, 启用时恢复
     /// - 典型数据源: 订阅 EVT_DELTA (tool_start 携带完整 arguments) 推送;
     ///   参考实现: agentxx_planning (Plan 渲染完全由插件驱动, TUI 无特化代码)
     PluginxxOperatorHandle*(PLUGINXX_CALL* update_tool_decor)(
@@ -337,7 +337,7 @@ typedef struct AgentxxClientUiIface {
 
     /* ---- 声明式界面: 声明项 (只带数据, 外观由主程序决定) ---- */
     ///
-    /// 客户端的槽位是固定几个, 插件用短名写:
+    /// 客户端的插槽是固定几个, 插件用短名写:
     /// - `status` (`agentxx.client.status`): 状态栏项; `data_json` = {"align":0|1,"order":n}
     /// - `panel` (`agentxx.client.panel`): 侧边栏面板; `data_json` = {"title":"..."}
     /// - `info` (`agentxx.client.info`): Info 栏段落; `data_json` = {"title":"..."}
@@ -372,10 +372,10 @@ typedef struct AgentxxClientUiIface {
     ///
     /// - `slot` 同上 (`status` / `panel` / `info`), 也可以是插件自己声明的
     ///   `plugin.<自己>.ui.<名字>`;
-    /// - `id` 是这份内容的短名, 同一 (槽位, 短名) 重复注册即替换;
+    /// - `id` 是这份内容的短名, 同一 (插槽, 短名) 重复注册即替换;
     /// - `deps_json` 列出要订阅的变量 (`["agentxx.client.state", ...]`), 生成函数拿到的
     ///   上下文只含这些变量的当前值;
-    /// - `generate` 是异步操作契约: 可以当场 `notify`, 也可以稍后再交回; 主程序**不等**
+    /// - `generate` 是异步操作约定: 可以当场 `notify`, 也可以稍后再交回; 主程序**不等**
     ///   它 —— 界面先用上一份内容, 结果到了再重画;
     /// - 内容 JSON 是界面描述层的文档 (`{title, blocks}` 或一棵块), 主程序按自身能力
     ///   降级渲染, 未支持的块走 fallback。
@@ -410,8 +410,8 @@ typedef struct AgentxxClientUiIface {
         void*                    ud,
         PluginxxString*          error_out
     );
-    /// 按当前变量重新生成 (`slot` 可短名; `ids_json` 空 = 该槽位上本插件的全部内容)
-    /// - 槽位没挂界面时也能用 (先备好内容, 打开时直接有东西画)
+    /// 按当前变量重新生成 (`slot` 可短名; `ids_json` 空 = 该插槽上本插件的全部内容)
+    /// - 插槽没挂界面时也能用 (先备好内容, 打开时直接有东西画)
     PluginxxOperatorHandle*(PLUGINXX_CALL* update_ui_slot)(
         const PluginxxHost*       host,
         const PluginxxStringView* slot,
@@ -421,9 +421,9 @@ typedef struct AgentxxClientUiIface {
         PluginxxString*           error_out
     );
 
-    /* ---- 声明式界面: 插件自建槽位 ---- */
-    /// 声明一个槽位 (`id` 必须是 `plugin.<自己>.ui.<名字>`, kind 只能是 insert / replace)
-    /// - 别的插件可以往这个槽位里放内容, 自己也可以放
+    /* ---- 声明式界面: 插件自建插槽 ---- */
+    /// 声明一个插槽 (`id` 必须是 `plugin.<自己>.ui.<名字>`, kind 只能是 insert / replace)
+    /// - 别的插件可以往这个插槽里放内容, 自己也可以放
     PluginxxOperatorHandle*(PLUGINXX_CALL* define_ui_slot)(
         const PluginxxHost*       host,
         const PluginxxUiSlotSpec* spec,
@@ -431,7 +431,7 @@ typedef struct AgentxxClientUiIface {
         void*                     ud,
         PluginxxString*           error_out
     );
-    /// 撤销自己声明的槽位 (挂在该槽位上的内容一起失效)
+    /// 撤销自己声明的插槽 (挂在该插槽上的内容一起失效)
     PluginxxOperatorHandle*(PLUGINXX_CALL* undefine_ui_slot)(
         const PluginxxHost*       host,
         const PluginxxStringView* slot,
@@ -439,7 +439,7 @@ typedef struct AgentxxClientUiIface {
         void*                     ud,
         PluginxxString*           error_out
     );
-    /// 列出槽位表 (主程序保留的 + 插件声明的)
+    /// 列出插槽表 (主程序保留的 + 插件声明的)
     PluginxxOperatorHandle*(PLUGINXX_CALL* list_ui_slots)(
         const PluginxxHost*      host,
         PluginxxOperatorCallback cb,
@@ -451,7 +451,7 @@ typedef struct AgentxxClientUiIface {
 /* ==================== 接口表: 会话上下文与操作 (agentxx.client.session) ==================== */
 
 #define AGENTXX_IFACE_CLIENT_SESSION             AGENTXX_TABLE_ID("client_session")
-/* v2: 全部成员改成异步操作契约 (查询结果经完成回调 payload 交回) */
+/* v2: 全部成员改成异步操作约定 (查询结果经完成回调 payload 交回) */
 #define AGENTXX_IFACE_CLIENT_SESSION_VERSION     2
 #define AGENTXX_IFACE_CLIENT_SESSION_MIN_VERSION 2
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
@@ -504,7 +504,7 @@ typedef struct AgentxxClientSessionIface {
 /* ==================== 接口表: 跨端数据通道 (agentxx.client.wire) ==================== */
 
 #define AGENTXX_IFACE_CLIENT_WIRE             AGENTXX_TABLE_ID("client_wire")
-/* v2: 全部成员改成异步操作契约 */
+/* v2: 全部成员改成异步操作约定 */
 #define AGENTXX_IFACE_CLIENT_WIRE_VERSION     2
 #define AGENTXX_IFACE_CLIENT_WIRE_MIN_VERSION 2
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
@@ -533,7 +533,7 @@ typedef struct AgentxxClientWireIface {
 /* ==================== 接口表: 自描述/配置 (agentxx.client.self) ==================== */
 
 #define AGENTXX_IFACE_CLIENT_SELF             AGENTXX_TABLE_ID("client_self")
-/* v2: 全部成员改成异步操作契约 (查询结果经完成回调 payload 交回) */
+/* v2: 全部成员改成异步操作约定 (查询结果经完成回调 payload 交回) */
 #define AGENTXX_IFACE_CLIENT_SELF_VERSION     2
 #define AGENTXX_IFACE_CLIENT_SELF_MIN_VERSION 2
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
@@ -589,7 +589,7 @@ typedef struct AgentxxClientSelfIface {
 /* ==================== 接口表: 定时器 (agentxx.client.timer) ==================== */
 
 #define AGENTXX_IFACE_CLIENT_TIMER             AGENTXX_TABLE_ID("client_timer")
-/* v2: 全部成员改成异步操作契约 (句柄经完成回调 payload 交回) */
+/* v2: 全部成员改成异步操作约定 (句柄经完成回调 payload 交回) */
 #define AGENTXX_IFACE_CLIENT_TIMER_VERSION     2
 #define AGENTXX_IFACE_CLIENT_TIMER_MIN_VERSION 2
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
@@ -662,7 +662,7 @@ typedef struct AgentxxClientTimerIface {
 /* ==================== 接口表: 全局快捷键 (agentxx.client.keybind) ==================== */
 
 #define AGENTXX_IFACE_CLIENT_KEYBIND             AGENTXX_TABLE_ID("client_keybind")
-/* v2: 全部成员改成异步操作契约 (句柄经完成回调 payload 交回) */
+/* v2: 全部成员改成异步操作约定 (句柄经完成回调 payload 交回) */
 #define AGENTXX_IFACE_CLIENT_KEYBIND_VERSION     2
 #define AGENTXX_IFACE_CLIENT_KEYBIND_MIN_VERSION 2
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */

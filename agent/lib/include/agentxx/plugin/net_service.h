@@ -38,7 +38,7 @@ public:
     };
 
     /// 建服务并起网络线程
-    /// - `dataDir`: 属主私有数据根 (`http.download` 落盘到 `<dataDir>/<owner>/data/downloads/`)
+    /// - `dataDir`: 属主私有数据根 (`http.download` 写入到 `<dataDir>/<owner>/data/downloads/`)
     static std::shared_ptr<PluginNetService>
         create(Hooks hooks, const std::string& dataDir = {});
 

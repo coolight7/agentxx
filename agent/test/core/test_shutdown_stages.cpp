@@ -91,7 +91,7 @@ asio::awaitable<bool> waitFor(std::function<bool()> cond, int timeoutMs = 8000, 
     co_return cond();
 }
 
-/// 客户端侧记录器 (只关心回执与轮次结果)
+/// 客户端侧记录器 (只关心应答与轮次结果)
 class AckRecorder {
 public:
 
@@ -248,7 +248,7 @@ TestResult testTaskScopeSemantics() {
     asio::io_context io;
     auto             scope = std::make_shared<agentxx::util::TaskScope>(io.get_executor());
 
-    // 立即完成的任务: 完成后登记项被摘除
+    // 立即完成的任务: 完成后登记项被移除
     bool ran = false;
     scope->spawn("instant", [&ran]() -> asio::awaitable<void> {
         ran = true;
@@ -260,7 +260,7 @@ TestResult testTaskScopeSemantics() {
     XX_TEST_EXPECT_TRUE(ran);
     XX_TEST_EXPECT_EQ(scope->pending(), size_t{0});
 
-    // 取消: 挂起在长定时器上的任务收到取消信号后结束等待 (协程退出, 登记项摘除)
+    // 取消: 挂起在长定时器上的任务收到取消信号后结束等待 (协程退出, 登记项移除)
     bool CanceledObserved = false;
     scope->spawn("wait-cancel", [&CanceledObserved]() -> asio::awaitable<void> {
         auto               ex = co_await asio::this_coro::executor;

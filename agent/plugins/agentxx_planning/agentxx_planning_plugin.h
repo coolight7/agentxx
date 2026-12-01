@@ -20,7 +20,7 @@ using agentxx::plugin::pluginStrdup;
 struct PluginCtx : public agentxx::plugin::PluginBase {
     /// 本插件的数据目录 (`{data_dir}/plugins/data/agentxx_planning/`)
     /// - 挂载事务里经 `dataDirAsync()` 读一次缓存; 之后工具/事件回调直接用它派生目录
-    /// - 空串 = 主程序没配 data_dir (不落盘)
+    /// - 空串 = 主程序没配 data_dir (不写入磁盘)
     std::string dataDir;
 };
 

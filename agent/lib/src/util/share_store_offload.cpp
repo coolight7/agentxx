@@ -49,7 +49,7 @@ ShareStoreOffload offloadShareStoreIfOversized(
     }
 
     // 达到阈值: 原文存入 share store (id 按会话自增分配), 上下文里只保留片段
-    // - 存储失败 (落库异常等) 按未卸载处理: 分页只是省 token 的优化, 不能让一条
+    // - 存储失败 (写入数据库异常等) 按未卸载处理: 分页只是省 token 的优化, 不能让一条
     //   过长输入把整个轮次打断 (调用方拿到原文继续用)
     try {
         out.storeId   = shareStore->addShareStoreItemValue(sessionId, text);

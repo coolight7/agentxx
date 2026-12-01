@@ -163,7 +163,7 @@ const PluginxxBroadcastsIface* broadcastTableOf(PluginInstance* inst) {
 
 /// 一次广播表调用 (等结果)
 ///
-/// 表成员是异步操作契约: 用例跑在主程序 IO 线程上, 这里用测试专用的
+/// 表成员是异步操作约定: 用例跑在主程序 IO 线程上, 这里用测试专用的
 /// [agentxx::test::tableOpWait] 换取同步形状 (提交 + 完成回调 + 条件变量)。
 /// 失败细节在结果正文里 (例如 `read_broadcast: no_value`), 因此下面的便捷入口把它
 /// 记进 [gLastBroadcastReason], 供断言检查具体原因。

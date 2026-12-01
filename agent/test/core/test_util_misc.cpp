@@ -729,7 +729,7 @@ void test_wire_add_model_protocol() {
         );
     }
 
-    // 4. 结果回执: 成功/失败往返
+    // 4. 结果应答: 成功/失败往返
     {
         WireAddModelResult ok;
         ok.ok       = true;

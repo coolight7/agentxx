@@ -90,7 +90,7 @@ std::string renderToText(const UiRenderResult& res, int w = 60, int h = 20) {
 /// 与 renderToText 相同的渲染, 但**每个屏幕格都占一个字符** (未写入的格补空格)
 ///
 /// 用途: 需要断言"内容出现在第几列"时用本函数。renderToText 直接拼接各格字符,
-/// 而未写入的格子在 FTXUI 里是空串 (会被拼接吞掉), 导致列位置失真 (看似相邻)。
+/// 而未写入的格子在 FTXUI 里是空串 (会被拼接忽略), 导致列位置失真 (看似相邻)。
 std::string renderToGrid(const UiRenderResult& res, int w = 60, int h = 20) {
     ftxui::Elements els;
     for (const auto& row : res.rows) {
@@ -496,7 +496,7 @@ TestResult testTuiUiItems() {
         XX_TEST_EXPECT_GE(layoutLines(res, 6), 1);
     }
     {
-        // 极宽宽度: 自适应列吃掉剩余宽度 (内容仍在)
+        // 极宽宽度: 自适应列占满剩余宽度 (内容仍在)
         auto res = renderJson(
             R"([{"kind":"Row","children":[
             {"kind":"Text","text":"left"},{"kind":"Sparkline","data":[1,2,3]}
@@ -657,7 +657,7 @@ TestResult testTuiUiItems() {
         XX_TEST_EXPECT_TRUE(findRegion(res2, "inner") == nullptr);
     }
     {
-        // 自动列宽: 按内容比例分剩余空间 (内容长的列分得多), 末列吃掉剩余宽度
+        // 自动列宽: 按内容比例分剩余空间 (内容长的列分得多), 末列占满剩余宽度
         auto res = renderJson(
             R"([{"kind":"Table","header":false,
                  "columns":[{},{}],
@@ -676,7 +676,7 @@ TestResult testTuiUiItems() {
         }
     }
     {
-        // 固定宽度列 + 自动列: 固定列按声明宽度 (48u → 6 列), 自动列吃掉剩余宽度
+        // 固定宽度列 + 自动列: 固定列按声明宽度 (48u → 6 列), 自动列占满剩余宽度
         auto res = renderJson(
             R"([{"kind":"Table","header":false,
                  "columns":[{"title":"A","width":48},{"title":"B"}],

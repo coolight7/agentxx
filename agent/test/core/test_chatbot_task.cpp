@@ -1,6 +1,6 @@
 ///
 /// 覆盖 (对应 `resource/history/async-work/plan.md` §11 的 chatbot 接入):
-/// - 提交: 成功回执 / 空正文拒绝 / 没有运行时入口拒绝 / 每会话上限
+/// - 提交: 成功应答 / 空正文拒绝 / 没有运行时入口拒绝 / 每会话上限
 /// - 事件状态机: queued (`queueAhead`) → started → done (结果摘要) / failed / canceled,
 ///   以及"不是本实例提交的 id"不认
 /// - 取消: 单条 / 本会话全部 / 已结束不再取消

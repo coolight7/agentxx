@@ -155,7 +155,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
     );
 
     // ---- 2.5 接口表: agentxx.agent.config get_language / set_language ----
-    // 两个成员都是异步操作契约 (受理即返回, 结果经完成回调): 测试里用阻塞形态,
+    // 两个成员都是异步操作约定 (受理即返回, 结果经完成回调): 测试里用阻塞形态,
     // 用例本来就在主程序 IO 线程上, 主程序内联完成, 不产生等待。
     {
         auto ifaceConfig = agentxx::plugin::queryInterface<PluginxxConfigIface>(
@@ -227,7 +227,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
             // 会话工作目录: 空 session_id = 默认会话工作目录 (经 AgentContext 解析)
             auto scopeRaw   = ref.raw();
             auto emptyKeySv = makeSv("");
-            // 表成员是异步契约: 这里在测试线程上等结果 (测试线程不是主程序 IO 线程)
+            // 表成员是异步约定: 这里在测试线程上等结果 (测试线程不是主程序 IO 线程)
             auto workDirRes = agentxx::test::tableOpWait(
                 inst->hostView(),
                 agentxx::plugin::queryInterface<PluginxxCancelIface>(
@@ -279,7 +279,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
         if (ifacePrompt) {
             XX_TEST_EXPECT_EQ(ifacePrompt->version, AGENTXX_PLUGIN_IFACE_AGENT_PROMPT_VERSION);
             XX_TEST_EXPECT_TRUE(ifacePrompt->get_tool_prompt != nullptr);
-            // 未配置的工具 → 完成回调给失败 (表成员是异步契约, 这里阻塞等结果)
+            // 未配置的工具 → 完成回调给失败 (表成员是异步约定, 这里阻塞等结果)
             auto unknownSv = makeSv("no_such_tool");
             auto promptOp  = agentxx::test::tableOpWait(
                 inst->hostView(),
@@ -574,7 +574,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
         ctx->pluginManager->broadcasts()->unsubscribe("plugin.example_plugin.demo", token);
     }
 
-    // ---- 7. 禁用 → 工具摘除 / 广播订阅撤掉; 启用 → 恢复 ----
+    // ---- 7. 禁用 → 工具移除 / 广播订阅撤掉; 启用 → 恢复 ----
     {
         co_await ctx->pluginManager->disable("example_plugin");
         XX_TEST_EXPECT_FALSE(ctx->toolRegistry->contains("example_echo"));
@@ -1187,7 +1187,7 @@ throw new Error("top-level rollback probe");
             fs::remove(scriptPath, ec);
         }
 
-        // ---- 17. 卸载 JS 插件: 工具摘除 + 引擎侧清理 ----
+        // ---- 17. 卸载 JS 插件: 工具移除 + 引擎侧清理 ----
         {
             auto ok = co_await ctx->pluginManager->unloadAsync("example_js");
             XX_TEST_EXPECT_TRUE(ok);
@@ -1383,7 +1383,7 @@ throw new Error("top-level rollback probe");
 
     // ---- 24. 回归: 轮次中禁用 → 功能埋点派发器常驻, 不随插件走 ----
     // 派发器挂在挂载上, 挂上后不再摘下: 禁用/启用只撤掉或重新建立插件自己的
-    // 广播订阅, 派发器没有"待摘除"状态, 所以轮次执行中禁用也不需要延后到轮末。
+    // 广播订阅, 派发器没有"待移除"状态, 所以轮次执行中禁用也不需要延后到轮末。
     {
         auto inst24 = co_await ctx->pluginManager->loadPluginAsync(path);
         XX_TEST_EXPECT_TRUE(inst24 != nullptr);
@@ -1548,7 +1548,7 @@ throw new Error("top-level rollback probe");
         XX_TEST_EXPECT_TRUE(
             engine26->lifetime->state() == pluginxx::PluginInstanceState::CloseFailed
         );
-        // 对外注册已摘除 (工具/能力不可见), 但插件上下文与 DSO 仍保留
+        // 对外注册已移除 (工具/能力不可见), 但插件上下文与 DSO 仍保留
         XX_TEST_EXPECT_FALSE(ctx->toolRegistry->contains("js_hello"));
         XX_TEST_EXPECT_FALSE(ctx->pluginManager->capabilities()->has("plugin.agentxx_javascript_engine.interpreter.js"));
 
@@ -1708,7 +1708,7 @@ throw new Error("top-level rollback probe");
             // 启用状态: publish 正常 (`pluginxx.broadcasts` 通用表)
             const auto bc30 = agentxx::plugin::AgentIfaces::query(inst30->hostView()).broadcasts;
             XX_TEST_EXPECT_TRUE(bc30 != nullptr && bc30->publish_broadcast != nullptr);
-            // 表成员是异步契约: 测试在主程序 IO 线程上, 用提交即返回的形态 (不需要等结果)
+            // 表成员是异步约定: 测试在主程序 IO 线程上, 用提交即返回的形态 (不需要等结果)
             agentxx::plugin::declarePluginBroadcastNoWait(
                 inst30->hostView(),
                 bc30,
@@ -2104,7 +2104,7 @@ throw new Error("top-level rollback probe");
             XX_TEST_EXPECT_TRUE(subBad != nullptr);
             XX_TEST_EXPECT_TRUE(subGood != nullptr);
             ctx->pluginManager->publishBroadcastValue("plugin.example_plugin.guard_throw", "{}");
-            // 广播同步派发: 违约异常被逐个订阅者的保护代码吞掉, 不影响其他订阅者
+            // 广播同步派发: 违约异常被逐个订阅者的保护代码忽略, 不影响其他订阅者
             // (处理器可能经插件执行线程派发, 这里等一小段再断言)
             for (int i = 0; i < 200 && !goodHandlerRan.load(std::memory_order_acquire); ++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds{5});
@@ -2723,7 +2723,7 @@ throw new Error("top-level rollback probe");
                 std::this_thread::yield();
             }
 
-            // 此时回调正在执行中，我们在主线程调用 unregisterCallback
+            // 此时回调正在执行中，本项目在主线程调用 unregisterCallback
             // 由于内部 entry->mu 保护，unregisterCallback 必须等待回调执行完毕
             reg.unregisterCallback(regId);
             unregisterDone.store(true, std::memory_order_release);
@@ -3275,7 +3275,7 @@ throw new Error("top-level rollback probe");
                 co_await permission->checkToolPermission("plugin_undeclared_tool", globArgs)
             );
 
-            // 4. 禁用: 工具与权限声明一并摘除 (未声明 => 直接放行)
+            // 4. 禁用: 工具与权限声明一并移除 (未声明 => 直接放行)
             co_await ctx->pluginManager->disable("agentxx_filesystem");
             XX_TEST_EXPECT_TRUE(permission->toolPermission("agentxx_filesystem_write") == nullptr);
             XX_TEST_EXPECT_TRUE(
@@ -3314,7 +3314,7 @@ throw new Error("top-level rollback probe");
 
                 // 非本插件工具 (内置工具名)
                 spec.tool_name = agentxx::plugin::PluginStringView::fromCstr("agentxx_share_store");
-                // 表成员是异步契约: 用阻塞形态在同一栈上等结果
+                // 表成员是异步约定: 用阻塞形态在同一栈上等结果
                 auto permOp = [&]() {
                     return agentxx::test::tableOpWait(
                         fsInst->hostView(),
@@ -3353,7 +3353,7 @@ throw new Error("top-level rollback probe");
             XX_TEST_EXPECT_TRUE(permission->toolPermission("agentxx_filesystem_write") == nullptr);
             XX_TEST_EXPECT_TRUE(permission->toolPermission("agentxx_filesystem_read") == nullptr);
         }
-        // 摘除本用例加载的权限中间件 (避免影响后续用例)
+        // 移除本用例加载的权限中间件 (避免影响后续用例)
         ctx->middlewareHandleContext->handles.pop_back();
     }
 
@@ -3509,7 +3509,7 @@ throw new Error("top-level rollback probe");
                     query.paths       = views.data();
                     std::vector<int32_t> decisions;
                     const auto           pathRef = scopeRefOf(*ctx->pluginManager);
-                    // 表成员是异步契约: 用阻塞形态在同一栈上等结果
+                    // 表成员是异步约定: 用阻塞形态在同一栈上等结果
                     auto pathOp = agentxx::test::tableOpWait(
                         fsInst->hostView(),
                         nullptr,
@@ -3608,7 +3608,7 @@ throw new Error("top-level rollback probe");
                     query.path_count  = 1;
                     query.paths       = views.data();
                     const auto pathRef = scopeRefOf(*ctx->pluginManager);
-                    // 表成员是异步契约: 权限中间件未加载时完成回调给失败
+                    // 表成员是异步约定: 权限中间件未加载时完成回调给失败
                     auto pathOp = agentxx::test::tableOpWait(
                         fsInst->hostView(),
                         nullptr,
@@ -3981,7 +3981,7 @@ throw new Error("top-level rollback probe");
             });
             XX_TEST_EXPECT_TRUE(found);
         }
-        // 资源已摘除: 失败实例不得留下 skill 目录所有权记录
+        // 资源已移除: 失败实例不得留下 skill 目录所有权记录
         XX_TEST_EXPECT_TRUE(applier->ownedBy("test_start_fail_plugin").skillDirs.empty());
         co_await sleepMs(5);
         XX_TEST_EXPECT_EQ(reports.size(), size_t{1});
@@ -4140,7 +4140,7 @@ throw new Error("top-level rollback probe");
 
         // 2) round_start 值能经广播频道送达订阅者 (验证发布/订阅流程本身)
         std::atomic<int> hits{0};
-        // 表成员是异步契约: 用例用 test_table_op.h 的同步等待包一眼 (句柄经完成回调交回)
+        // 表成员是异步约定: 用例用 test_table_op.h 的同步等待包一眼 (句柄经完成回调交回)
         auto* sub = agentxx::test::subscribeBroadcastWait(
             probeInst->hostView(),
             bcIface,

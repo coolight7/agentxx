@@ -15,8 +15,8 @@
 ///    MCP 运行时注册格式 (默认注释, 避免真实网络请求):
 ///      spec_json = {"namespace":"...","url":"https://...","timeout":60}
 ///
-/// 所有权语义: 经本插件注册/声明的资源在卸载时由主程序自动摘除,
-/// 禁用时摘除、启用时恢复 (与工具行为一致), 插件无需手动清理;
+/// 所有权语义: 经本插件注册/声明的资源在卸载时由主程序自动移除,
+/// 禁用时移除、启用时恢复 (与工具行为一致), 插件无需手动清理;
 /// unload 回调中的显式反注册仅为 SDK 惯例示范。
 #include "agentxx/plugin/api/plugin_api.h"
 #include "agentxx/plugin/api/plugin_guard.h"
@@ -130,9 +130,9 @@ extern "C" PLUGINXX_EXPORT void agentxx_agent_plugin_create(
 /// - `start`: 进程级启动, 本插件没有自管线程/定时器, 只给出完成信号。
 /// - `mount`: 挂载事务 (运行时 skill 目录等 agent 级注册); 失败返回 NULL + error,
 ///   主程序按拒绝处理并回滚本次已生效的注册与声明式资源。
-/// - `unmount`: 本插件的运行时资源由主程序按 owner 记录统一摘除, 这里只给完成信号。
+/// - `unmount`: 本插件的运行时资源由主程序按 owner 记录统一移除, 这里只给完成信号。
 /// - `stop`: 本插件没有自管线程/定时器, 只给出完成信号; 资源由主程序在 stop 后
-///   统一摘除 (skills/memory/mcp 的 owner 记录), 这里不重复反注册。
+///   统一移除 (skills/memory/mcp 的 owner 记录), 这里不重复反注册。
 /// - `destroy`: 只释放本地内存, 不创建异步工作、不调用主程序注册接口。
 
 static void    resAgentStart(ResCtx&, const PluginxxOperatorNotify* notify, PluginxxString*) {

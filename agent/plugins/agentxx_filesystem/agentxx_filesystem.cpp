@@ -1007,7 +1007,7 @@ static std::string fsPathSummary(const ToolRowInput& in) {
 ///
 /// 每个工具注册一份 `agentxx.client.tool` 声明项 + 一份内容:
 /// - 显示名注册时定下, 首帧即可显示 (不再等生成函数)
-/// - 折叠头是一行纯文本, **不带**分隔符 " · " (头行格式由界面统一拼装)
+/// - 折叠头是一行纯文本, **不带**分隔符 " · " (头行格式由界面统一拼接)
 /// - 展开体只在用户展开该工具行时算 (如 Edit 的逐段差异)
 static asio::awaitable<void> fsClientSetupAsync(FsClientCtx& ctx) {
     // 1. List

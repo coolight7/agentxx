@@ -77,7 +77,7 @@ public:
         );
     }
 
-    // 被动接收回调: 测试中不会被调用 (无对端消息), 空实现满足纯虚契约
+    // 被动接收回调: 测试中不会被调用 (无对端消息), 空实现满足纯虚约定
     void onDelta(const agentxx::agent::WireDelta& /*delta*/) override {}
 
     void onSync(const agentxx::agent::WireSyncPayload& /*payload*/) override {}
@@ -95,7 +95,7 @@ public:
         std::string_view /*interruptValue*/,
         std::string_view /*interruptArgJson*/
     ) override {
-        // 中断结果恒为对象形态 {"values": {控件 id: 值}} (客户端契约)
+        // 中断结果恒为对象形态 {"values": {控件 id: 值}} (客户端约定)
         co_return agentxx::middleware::makeInterruptResult(utilxx_base::Json::object());
     }
 };
@@ -489,7 +489,7 @@ DaSimServer startDaSimServer() {
                 const bool hasToolCalls = snap.hasToolCalls;
 
                 // provider 层现在把"完全无输出"的成功响应当作生成失败 (抛异常交由
-                // modelcall 重试流程处理), 模拟器遵循同一契约: 未设置内容时使用占位
+                // modelcall 重试流程处理), 模拟器遵循同一约定: 未设置内容时使用占位
                 // 文本, 不再产生真正的空响应 (历史用例将 content 设为 "" 仅表示最小
                 // 回复, 并非在测试空响应语义)
                 const std::string respContent = snap.content.empty()
@@ -1497,7 +1497,7 @@ asio::awaitable<void> test_agent_nonstream() {
     co_return;
 }
 
-/// dataDir 未配置时: 会话持久化自动禁用 (仅存内存), 不落盘;
+/// dataDir 未配置时: 会话持久化自动禁用 (仅存内存), 不写入磁盘;
 /// - dataDir 为空 + root 为空 → 不创建 SessionStore
 /// - dataDir 非空 → 创建到 {dataDir}/sqlite/sessions/
 /// - dataDir 为空但显式指定 sessionStoreDirectory → 仍持久化 (显式路径)
@@ -1777,7 +1777,7 @@ asio::awaitable<void> test_agent_reuse_session_bus() {
 }
 
 /// LLM API 持续失败时, ModelCall 重试耗尽后应重抛异常停止本轮执行,
-/// 而不是: 吞掉异常 -> 节点假装成功返回空输出 -> [xx_has_tool_calls] 误路由 ->
+/// 而不是: 忽略异常 -> 节点假装成功返回空输出 -> [xx_has_tool_calls] 误路由 ->
 /// 重复执行最后一次 toolcall 并插入重复结果 -> llm<->tools 无限循环 (消息无限堆积)
 asio::awaitable<void> test_agent_llm_retry_exhaust() {
     auto sim     = startDaSimServer();
@@ -1988,7 +1988,7 @@ asio::awaitable<void> test_agent_build_system_prompt_and_wire_get_context() {
 //  1) AgentPrompt::renderVars 替换 `${work_dir}` / `${temp_dir}` / `${session_id}`;
 //     取不到时写成 unknown, 其余 `{}` 内容原样保留 (不按 fmt 模板解析)
 //  2) AgentContext::sessionTempDir 为 {系统临时目录}/agentxx/{会话 ID}
-//  3) 默认系统提示词拼装后含工作目录与临时目录, 且不留 token
+//  3) 默认系统提示词拼接后含工作目录与临时目录, 且不留 token
 //  4) 工作目录取会话真实所在目录 (不含 worktree 绑定): worktree 绑定只影响
 //     工具/权限的相对路径基准, 提示词里的工作目录保持不变
 // ---------------------------------------------------------------------------
@@ -2038,7 +2038,7 @@ asio::awaitable<void> test_agent_system_prompt_session_dirs() {
         );
     }
 
-    // 3) 默认系统提示词 (未覆写 cfg->prompt) 的拼装结果
+    // 3) 默认系统提示词 (未覆写 cfg->prompt) 的生成结果
     {
         auto cfg             = std::make_shared<agentxx::agent::AgentConfig>();
         cfg->model.baseUrl   = "http://127.0.0.1:1234";
@@ -2089,9 +2089,9 @@ asio::awaitable<void> test_agent_system_prompt_session_dirs() {
 
 // ---------------------------------------------------------------------------
 // 系统提示词的归属拆分:
-//  1) `systemPrompt` 只放人设 (身份 / 代码任务工作方式 / 回答风格), 不放主程序契约
-//  2) 主程序契约与通用准则在附加段内置段里 (core-runtime / core-workdir / core-behavior)
-//  3) 自定义 systemPrompt 后拼装结果仍包含这些内置段, 占位符照常替换
+//  1) `systemPrompt` 只放人设 (身份 / 代码任务工作方式 / 回答风格), 不放主程序约定
+//  2) 主程序约定与通用准则在附加段内置段里 (core-runtime / core-workdir / core-behavior)
+//  3) 自定义 systemPrompt 后生成结果仍包含这些内置段, 占位符照常替换
 //  4) 内置段与插件段同为 order 0, 按键名字典序排列
 // ---------------------------------------------------------------------------
 asio::awaitable<void> test_agent_system_prompt_builtin_sections() {
@@ -2115,7 +2115,7 @@ asio::awaitable<void> test_agent_system_prompt_builtin_sections() {
     }
     XX_TEST_EXPECT_FALSE(AgentPrompt::isBuiltinSectionKey("planning"));
 
-    // 2) 人设里不再有主程序契约; 代码任务的工作方式与回答风格留着
+    // 2) 人设里不再有主程序约定; 代码任务的工作方式与回答风格留着
     XX_TEST_EXPECT_TRUE(cfg->prompt.systemPrompt.find("## Context Markers") == std::string::npos);
     XX_TEST_EXPECT_TRUE(
         cfg->prompt.systemPrompt.find("## Working Directory") == std::string::npos
@@ -2127,7 +2127,7 @@ asio::awaitable<void> test_agent_system_prompt_builtin_sections() {
     );
     XX_TEST_EXPECT_TRUE(cfg->prompt.systemPrompt.find("## Response Style") != std::string::npos);
 
-    // 3) 自定义人设 (只写自己的身份与风格) 后, 契约段仍然拼进去
+    // 3) 自定义人设 (只写自己的身份与风格) 后, 约定段仍然拼进去
     cfg->prompt.systemPrompt = "You are Bob, a terse assistant.";
     auto agent               = std::make_shared<agentxx::agent::CodeAgent>(cfg);
     co_await agent->init();

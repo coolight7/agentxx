@@ -92,7 +92,7 @@ public:
             // 左键按下/移动对外报"未处理", 使 FTXUI 能为弹窗内的文本记录拖选
             // (返回值只影响 FTXUI 的选择跟踪, 事件已经交给弹窗处理过一遍)。
             // 松开仍回报弹窗的处理结果: 单击未拖动时选择状态被清掉, 不留残影;
-            // 拖选松开时外层 CatchEvent 已先行完成复制并吃掉事件。
+            // 拖选松开时外层 CatchEvent 已先行完成复制并拦截事件。
             const auto& mouse = event.mouse();
             if (mouse.button == ftxui::Mouse::Left && mouse.motion != ftxui::Mouse::Released) {
                 return false;

@@ -30,7 +30,7 @@ public:
 class MemoryFileMiddlewareHandle : public BaseMiddlewareHandle<MemoryFileMiddlewareState> {
 protected:
 
-    /// 上下文文件绝对路径列表 (可变: 支持插件运行期追加/摘除 —— 见
+    /// 上下文文件绝对路径列表 (可变: 支持插件运行期追加/移除 —— 见
     /// addMemoryFiles/removeMemoryFiles; 仅 io 线程读写)
     std::vector<std::string> memoryFilePaths;
 
@@ -112,7 +112,7 @@ public:
     /// - 只改文件列表并标记"资源变更"; 实际读盘在下一个请求加载前发生
     void addMemoryFiles(std::vector<std::string> paths);
 
-    /// 摘除上下文文件 (io 线程; 同上, 只改列表 + 标记)
+    /// 移除上下文文件 (io 线程; 同上, 只改列表 + 标记)
     void removeMemoryFiles(const std::vector<std::string>& paths);
 
     /// 当前上下文文件列表 (测试/调试用)

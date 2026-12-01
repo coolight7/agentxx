@@ -46,7 +46,7 @@ bool MessageQueueMirror::noteInputAck(const AckRecord& ack) {
         return false;
     }
     if (ackIndex_.count(ack.requestId) != 0) {
-        return false; // 同一请求已经记过 (重复/迟到回执)
+        return false; // 同一请求已经记过 (重复/迟到应答)
     }
     acks_.push_back(ack);
     while (acks_.size() > kAckHistoryLimit) {

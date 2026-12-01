@@ -74,7 +74,7 @@ namespace {
 /// 清掉过期 (超过 `keepDays` 天未改动) 的任务会话目录
 ///
 /// 目录结构是 `{存储根}/{asyncId}/session.db`, 一个子目录 = 一个后台任务的会话。
-/// 清理只在“提交一个带落盘的任务”时做一次 (不另起定时器), 失败只记日志 —— 运维事实
+/// 清理只在“提交一个要保存会话的任务”时做一次 (不另起定时器), 失败只记日志 —— 运维事实
 /// 上的保留期, 不影响任务本身。
 ///
 /// - `args`:
@@ -630,7 +630,7 @@ AsyncWorkSubmitResult
         if (root.empty() && spec.baseConfig && !spec.creatorSessionId.empty()) {
             std::string creatorRoot = spec.baseConfig->sessionStoreDirectory;
             if (creatorRoot.empty() && !spec.baseConfig->dataDir.empty()) {
-                // 未配 dataDir = 不落盘 (与 agent 自身的会话存储开关同规则)
+                // 未配 dataDir = 不写入磁盘 (与 agent 自身的会话存储开关同规则)
                 creatorRoot = AgentConfigStatic::getSessionsDir(spec.baseConfig->dataDir);
             }
             if (!creatorRoot.empty()) {
@@ -645,7 +645,7 @@ AsyncWorkSubmitResult
         }
         spec.sessionStoreRoot = std::move(root);
         // 保留天数 (`session_store_keep_days`, 0 = 不自动清理): 顺手清掉过期的
-        // 任务会话目录 (只在提交带落盘的任务时做一次, 不另起定时器)
+        // 任务会话目录 (只在提交要保存会话的任务时做一次, 不另起定时器)
         if (spec.baseConfig && spec.baseConfig->asyncWorkSessionStoreKeepDays > 0) {
             purgeExpiredSessionDirs(
                 spec.sessionStoreRoot,
@@ -690,7 +690,7 @@ AsyncWorkSubmitResult
         spec.asyncId           = entry.asyncId;
         entry.spec             = spec;
 
-        // 会话落盘: 同一存储根 + 会话 id 只能有一个驱动者 (撞上就拒绝, 早失败)
+        // 会话写入磁盘: 同一存储根 + 会话 id 只能有一个驱动者 (撞上就拒绝, 早失败)
         if (!spec.sessionStoreRoot.empty()
             && !host->claimSession(
                 spec.sessionStoreRoot,
@@ -1175,7 +1175,7 @@ void AsyncWorkManager::finishEntry(
         // 正在等终态的调用: 取走等待登记 (锁外叫醒它们), 本次不再自动投递
         waiters.swap(entry.waiters);
         if (entry.state == AsyncWorkState::Queued) {
-            // 排队中终止: 从队列摘除 (取消 / 排队超时都走这里)
+            // 排队中终止: 从队列移除 (取消 / 排队超时都走这里)
             if (auto qit = queues_.find(queueKey); qit != queues_.end()) {
                 auto& queued = qit->second;
                 queued.erase(

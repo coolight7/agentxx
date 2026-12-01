@@ -104,7 +104,7 @@ static std::shared_ptr<agentxx::plugin::ClientPluginManager> setupClientPlugins(
     mgr->setUiAdapter(std::make_shared<AdapterT>(io));
     mgr->setSessionId(sessionId);
     // 插件数据目录 `{data_dir}/plugins/data/{插件 id}/` (见 plugin_paths.h);
-    // 空 dataDir = 本进程没有持久化目录, 插件拿到的 dataDir 为空 (不落盘)
+    // 空 dataDir = 本进程没有持久化目录, 插件拿到的 dataDir 为空 (不写入磁盘)
     mgr->setDataDir(dataDir);
     agentxx::plugin::registerBuiltinToolRows(*mgr);
     // TUI 端点: 组件上下文 (ctx_.pluginManager) 在 start() 的 UI 线程构建时
@@ -176,7 +176,7 @@ static asio::awaitable<void> shutdownAgentPlugins(std::shared_ptr<agent::CodeAge
 static constexpr size_t kTuiInitialSyncTailCount = 100;
 
 /// 把客户端端点与 agent 接起来并启动会话 (两端经 Channel 直连, 无中间包装层)
-/// - 装配顺序 (建传输对 / 建服务端点 / init / 挂根 / 就绪 / 驱动循环 / hello) 全部
+/// - 创建顺序 (建传输对 / 建服务端点 / init / 挂根 / 就绪 / 驱动循环 / hello) 全部
 ///   在 [agent::AgentSessionRuntime] 里, 这里只给出本模式的差异参数
 static std::shared_ptr<agent::AgentSessionRuntime> setupLocalUnifiedDirect(
     asio::any_io_executor               clientEx,
@@ -397,7 +397,7 @@ static asio::awaitable<void> runRemoteCliAsync(
         .language  = "en",
         // 远程 CLI 没有滚动翻页界面: 声明 0 = 完整同步
         .historyTail     = 0,
- // 协议版本与能力声明: 服务端据此决定是否下发补拉/回执等能力
+ // 协议版本与能力声明: 服务端据此决定是否下发补拉/应答等能力
         .protocolVersion = agent::WireProtocol::kVersion,
         .capabilities
         = {std::string{agent::WireProtocol::kCapInputDelivery},

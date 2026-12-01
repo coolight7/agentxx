@@ -84,7 +84,7 @@ void normalizeToolViewArgsIn(
     }
 }
 
-/// 组装会话持久化回调 (每次写入后检查写失败并提示一次)
+/// 创建会话持久化回调 (每次写入后检查写失败并提示一次)
 /// - 捕获 sessionId 副本, 回调生命周期随 session, 无悬垂风险;
 ///   session 用 weak_ptr 避免回调与 session 互相持有
 SessionStoreHooks makeSessionStoreHooks(
@@ -235,8 +235,8 @@ Session::~Session() {
     // 析构线程安全守卫:
     // - pendingViewOps_ 与 hooks_ 严格约定仅在 bound io 线程访问
     // - 若 Session 在非 io 线程析构 (如 SessionsManager::remove 或 AgentHost::destroyAgent
-    //   在其他线程释放最后引用), 禁止跨线程触发 SQLite 落库或并发读写 pendingViewOps_;
-    //   此时主程序/进程正在拆卸, 直接丢弃待落盘操作并记录警告
+    //   在其他线程释放最后引用), 禁止跨线程触发 SQLite 写入数据库或并发读写 pendingViewOps_;
+    //   此时主程序/进程正在拆卸, 直接丢弃待写入磁盘的操作并记录警告
     if (isIoThread()) {
         flushPendingViewOps();
     } else {
@@ -268,7 +268,7 @@ std::string Session::appendViewMessage(ViewMessage msg, std::string_view reuseId
     viewWindow_.push_back(std::move(msg));
     // 维护 msgId → 绝对下标索引 (updateViewMessage 的 O(1) 定位用)
     msgIndex_.insert_or_assign(id, viewSeq - 1);
-    // 持久化 (节流, 尽力而为): 压入待落盘队列 — 首次立即落库, 节流窗口内合并,
+    // 持久化 (节流, 尽力而为): 压入待写入磁盘队列 — 首次立即写入数据库, 节流窗口内合并,
     // 待下次触发或轮末 flushViewMessages() 补存 (消息 + 追加后计数同事务)
     if (hooks_.onAppendViewMessage) {
         enqueueViewPersist(PendingViewOp{
@@ -278,7 +278,7 @@ std::string Session::appendViewMessage(ViewMessage msg, std::string_view reuseId
             .seq      = viewSeq,
         });
     }
-    // 窗口淘汰 (只在待落盘队列为空时真正删除, 见 maybeEvictViewWindow)
+    // 窗口淘汰 (只在待写入磁盘队列为空时真正删除, 见 maybeEvictViewWindow)
     maybeEvictViewWindow();
     return id;
 }
@@ -365,7 +365,7 @@ std::vector<std::string> Session::replaceViewMessages(std::vector<ViewMessage> m
         XX_LOGW("Session::replaceViewMessages ignored: a streaming segment is still open");
         return ids;
     }
-    // 待落盘操作按绝对下标引用旧窗口, 替换后下标全变: 直接丢弃 (与 restoreWindow 同)
+    // 待写入磁盘的操作按绝对下标引用旧窗口, 替换后下标全变: 直接丢弃 (与 restoreWindow 同)
     pendingViewOps_.clear();
     viewEvictPending_ = false;
 
@@ -415,8 +415,8 @@ void Session::restoreWindow(
 ) {
     assertIoThread();
 
-    // 整体替换窗口前丢弃待落盘队列: 队列按绝对下标引用消息, 替换后
-    // 旧下标不再有效; 恢复发生在会话加载阶段, 此时不应有未落盘增量
+    // 整体替换窗口前丢弃待写入磁盘队列: 队列按绝对下标引用消息, 替换后
+    // 旧下标不再有效; 恢复发生在会话加载阶段, 此时不应有未写入磁盘增量
     pendingViewOps_.clear();
     viewEvictPending_ = false;
 
@@ -541,7 +541,7 @@ void Session::maybeEvictViewWindow() {
         viewEvictPending_ = false;
         return;
     }
-    // 待落盘队列按下标引用内存: 队列非空时不删, 等 flush 后再试
+    // 待写入磁盘队列按下标引用内存: 队列非空时不删, 等 flush 后再试
     // (既不在 io 线程强做批量写库, 也不会出现"窗口里删了、库里还没写")
     if (!pendingViewOps_.empty()) {
         viewEvictPending_ = true;
@@ -583,7 +583,7 @@ void Session::saveLlmMessages() {
     assertIoThread();
     if (hooks_.onSaveLlmMessages) {
         hooks_.onSaveLlmMessages(llmMessagesJsonText());
-        // 记录落盘时刻供节流判定 (轮末权威保存同样刷新窗口)
+        // 记录写入磁盘时刻供节流判定 (轮末权威保存同样刷新窗口)
         llmLastSaveMs_ = steadyNowMs();
     }
 }
@@ -656,7 +656,7 @@ void Session::setSystemMessage(neograph::ChatMessage msg, bool persistThrottled)
     assertIoThread();
     if (!messages_.empty() && messages_.front().role == "system") {
         // 内容相同 (每轮重建的系统提示词大多数时候不变) 就不动版本号,
-        // 避免无谓的缓存失效与落盘
+        // 避免无谓的缓存失效与写入磁盘
         if (messages_.front().content == msg.content) {
             return;
         }
@@ -755,7 +755,7 @@ const utilxx_base::Json& Session::llmMessagesJson() const {
     assertIoThread();
     if (llmMessagesJsonDirty_) {
         // 逐条转图边界 JSON 再转业务 JSON: 复用 neograph 的 ChatMessage 序列化,
-        // 保证与落库/传输的历史形态完全一致
+        // 保证与写入数据库/传输的历史形态完全一致
         neograph::json arr = neograph::json::array();
         for (const auto& m : messages_) {
             neograph::json one;
@@ -827,11 +827,11 @@ void Session::requestSaveLlmMessages() {
     }
     const auto nowMs = steadyNowMs();
     if (llmLastSaveMs_ == 0 || nowMs - llmLastSaveMs_ >= kPersistThrottleMs) {
-        // 首次触发 / 距上次落盘已超窗口: 立即保存
+        // 首次触发 / 距上次写入磁盘已超窗口: 立即保存
         saveLlmMessages();
     }
     // 窗口内: 仅更新内存 (llm 内容本身在 llmMessages 中, 无需单独排队),
-    // 待下次结算触发或轮末 saveLlmMessages() 统一落盘
+    // 待下次结算触发或轮末 saveLlmMessages() 统一写入磁盘
 }
 
 void Session::flushViewMessages() {
@@ -842,10 +842,10 @@ void Session::flushViewMessages() {
 void Session::persistNow(std::string_view reason) {
     assertIoThread();
     if (!hooks_.onSaveLlmMessages && !hooks_.onAppendViewMessage && !hooks_.onUpdateViewMessage) {
-        // 内存模式 (未启用持久化): 无落盘内容, 也不产生日志噪音
+        // 内存模式 (未启用持久化): 无写入磁盘内容, 也不产生日志噪音
         return;
     }
-    // 空会话不落盘: 只连接/切换过、还没产生任何消息的会话落盘会建出空的会话库,
+    // 空会话不写入磁盘: 只连接/切换过、还没产生任何消息的会话写入磁盘会建出空的会话库,
     // 会话列表里随后多出一条无内容条目; 第一条消息写入时 (appendViewMessage /
     // saveLlmMessages) 才建立会话库。进程退出时的整体刷盘也走本入口
     if (viewWindow_.empty() && messages_.empty() && pendingViewOps_.empty()) {
@@ -864,7 +864,7 @@ void Session::persistThrottled(std::string_view reason) {
     XX_LOGT("Session: persist throttled ({})", reason);
     // 上下文按既有节流窗口 (首次/超窗口立即写)
     requestSaveLlmMessages();
-    // 展示历史: 追加时已入待落盘队列, 这里只在窗口外补一次刷出
+    // 展示历史: 追加时已入待写入磁盘队列, 这里只在窗口外补一次刷出
     if (!pendingViewOps_.empty() && viewLastPersistMs_ != 0
         && steadyNowMs() - viewLastPersistMs_ >= kPersistThrottleMs) {
         flushPendingViewOps();
@@ -873,7 +873,7 @@ void Session::persistThrottled(std::string_view reason) {
 
 void Session::enqueueViewPersist(PendingViewOp op) {
     // 同一条行的连续覆盖只留一条: PendingViewOp 只记绝对下标, 回放时读的是行
-    // 当前内容, 中间状态没有落库价值 (流式文本反复追加到同一条行时会调用很多次)
+    // 当前内容, 中间状态没有写入数据库价值 (流式文本反复追加到同一条行时会调用很多次)
     if (false == op.isAppend) {
         for (const auto& pending : pendingViewOps_) {
             if (false == pending.isAppend && pending.absIndex == op.absIndex) {
@@ -884,7 +884,7 @@ void Session::enqueueViewPersist(PendingViewOp op) {
     pendingViewOps_.push_back(std::move(op));
     const auto nowMs = steadyNowMs();
     if (viewLastPersistMs_ == 0 || nowMs - viewLastPersistMs_ >= kPersistThrottleMs) {
-        // 首次触发 / 距上次落盘已超窗口: 立即回放全部待落盘操作 (含本条)
+        // 首次触发 / 距上次写入磁盘已超窗口: 立即回放全部待写入磁盘的操作 (含本条)
         flushPendingViewOps();
     }
 }
@@ -919,7 +919,7 @@ void Session::flushPendingViewOps() {
     }
     pendingViewOps_.clear();
     viewLastPersistMs_ = steadyNowMs();
-    // 队列表清空了: 之前因"待落盘不为空"而推迟的淘汰现在可以做
+    // 队列表清空了: 之前因"待写入磁盘不为空"而推迟的淘汰现在可以做
     if (viewEvictPending_) {
         maybeEvictViewWindow();
     }
@@ -1262,7 +1262,7 @@ std::vector<PromptSectionView> AgentContext::promptSectionViews(std::string_view
 }
 
 std::string AgentContext::renderPromptVars(std::string text, std::string_view sessionId) const {
-    // - 拼装完成后统一替换, 自定义 systemPrompt 与各附加段都生效
+    // - 拼接完成后统一替换, 自定义 systemPrompt 与各附加段都生效
     // - 工作目录取基准值 (不含 worktree 绑定): 进出 worktree 由工具在会话内切换,
     //   模型从工具结果得知, 系统提示词不跟着变化
     // - 会话 ID 为空时按 "default" 参与替换, 与 sessionTempDir 的目录名一致

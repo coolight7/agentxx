@@ -19,7 +19,7 @@ namespace {
 
 /// 去掉应答里的信封字段 (`type`) 与相关性字段 (`reqId`)
 ///
-/// 回执里的 `result` 是"应答本体": 调用方已经在 `EVT_RESULT` 的信封上看到了
+/// 应答里的 `result` 是"应答本体": 调用方已经在 `EVT_RESULT` 的信封上看到了
 /// op 与 reqId, 结果里再带一份没有意义。
 utilxx_base::Json stripEnvelope(const utilxx_base::Json& j) {
     utilxx_base::Json out = utilxx_base::Json::object();
@@ -233,7 +233,7 @@ void FfiClientAgentIO::onServerReady() {
 void FfiClientAgentIO::onRuntimeStopping() {
     // 基类: 失败挂起的中断 + 冲刷合批缓冲
     agent::EmbeddedClientAgentIO::onRuntimeStopping();
-    // 运行期: 把仍在等待的调用按取消收尾 (这些回执必须排在 EVT_STOPPED 之前)
+    // 运行期: 把仍在等待的调用按取消收尾 (这些应答必须排在 EVT_STOPPED 之前)
     if (onStopping) {
         onStopping();
     }
@@ -247,7 +247,7 @@ void FfiClientAgentIO::dispatchReply(
     std::string       message
 ) {
     if (reqId == 0) {
-        // reqId == 0: 不是回执 (别的客户端的请求结果 / 服务端主动广播)
+        // reqId == 0: 不是应答 (别的客户端的请求结果 / 服务端主动广播)
         XX_LOGD("[ffi] reply without reqId ignored (type=`{}`)", json.value("type", std::string{}));
         return;
     }
@@ -288,7 +288,7 @@ void FfiClientAgentIO::onPeerMessage(agent::WireMessage msg) {
                 j["interruptId"]    = m.id;
                 emitEvent(AGENTXX_FFI_EVT_INTERRUPT_EXPIRED, dump(j));
             } else if constexpr (std::is_same_v<T, agent::WireAck>) {
-                // 通用回执: result 取回执里的 data (与 op 表的"成功结果 = data"一致)
+                // 通用应答: result 取应答里的 data (与 op 表的"成功结果 = data"一致)
                 utilxx_base::Json data = utilxx_base::Json::object();
                 if (!m.data.is_null()) {
                     data = m.data;
@@ -372,7 +372,7 @@ void FfiClientAgentIO::onPeerMessage(agent::WireMessage msg) {
                     XX_LOGD("[ffi] list_dir_result without reqId ignored");
                 }
             } else if constexpr (std::is_same_v<T, agent::WireInputAck>) {
-                // input.send 用自己的 reqId 当 requestId, 所以这里直接按 reqId 回执
+                // input.send 用自己的 reqId 当 requestId, 所以这里直接按 reqId 应答
                 auto j = agent::io::toJson(m);
                 if (m.requestId == 0) {
                     XX_LOGD("[ffi] input_ack without requestId ignored");

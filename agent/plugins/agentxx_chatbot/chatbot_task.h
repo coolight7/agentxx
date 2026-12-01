@@ -166,10 +166,10 @@ public:
     /// 该会话进行中的条数 (排队 + 运行)
     size_t pendingCount(std::string_view chatKey) const;
 
-    /// 该会话是否还有进行中的任务 (面板刷新节拍据此决定要不要继续转)
+    /// 该会话是否还有进行中的任务 (面板刷新周期据此决定要不要继续转)
     bool hasPending(std::string_view chatKey) const;
 
-    /// 全部进行中的条数 (排队 + 运行; 面板刷新节拍用)
+    /// 全部进行中的条数 (排队 + 运行; 面板刷新周期用)
     size_t pendingTotal() const;
 
     /// 文本: 单个会话的任务清单 (给模型看)
@@ -178,7 +178,7 @@ public:
     /// 文本: 单条任务详情 (id 为空 = 该会话最近一条)
     std::string statusText(std::string_view chatKey, std::string_view asyncId) const;
 
-    /// 文本: 提交成功的回执 (模型据此知道"已受理, 结果会回来")
+    /// 文本: 提交成功的应答 (模型据此知道"已受理, 结果会回来")
     static std::string submittedText(const TaskRecord& record);
 
     /// 文本: 任务完成/失败/取消的通知正文 (无通道时直接发到群里用)

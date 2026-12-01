@@ -2,7 +2,7 @@
 ///
 /// 覆盖运行器级别的语义 (与传输级用例互补, 见 core 模块 `jsonl_mode`):
 /// - 输入结束 (stdin EOF) 后仍把轮次结果写出去, 轮次跑完自动收尾返回
-/// - 输出里只有协议行 (逐行可解析), 受理回执排在轮次结果之前
+/// - 输出里只有协议行 (逐行可解析), 受理应答排在轮次结果之前
 /// - 完全没有输入时直接收尾返回, 不空转
 #include "agentxx-test/client/test_jsonl_runner.h"
 
@@ -213,13 +213,13 @@ void testJsonlRunnerOneShot() {
     // stdout 只有协议行 (每一行都能解析回 Wire 消息)
     XX_TEST_EXPECT_EQ(c.unparsed.size(), size_t{0});
 
-    // 握手回执 / 受理回执 / 轮次结束各一条; 正文经 delta 流式送出
+    // 握手应答 / 受理应答 / 轮次结束各一条; 正文经 delta 流式送出
     XX_TEST_EXPECT_EQ(countOfType<agentxx::agent::WireHelloAck>(c), size_t{1});
     XX_TEST_EXPECT_EQ(countOfType<agentxx::agent::WireInputAck>(c), size_t{1});
     XX_TEST_EXPECT_EQ(countOfType<agentxx::agent::WireTurnResult>(c), size_t{1});
     XX_TEST_EXPECT_GE(countOfType<agentxx::agent::WireDelta>(c), size_t{1});
 
-    // 顺序: 握手 → 受理回执 → 轮次结果 (响应不等于轮次完成)
+    // 顺序: 握手 → 受理应答 → 轮次结果 (响应不等于轮次完成)
     const int ackIndex  = indexOf<agentxx::agent::WireInputAck>(c);
     const int turnIndex = indexOf<agentxx::agent::WireTurnResult>(c);
     XX_TEST_EXPECT_EQ(indexOf<agentxx::agent::WireHelloAck>(c), 0);

@@ -195,7 +195,7 @@ TestResult testHttpFixtureRedaction() {
     XX_TEST_EXPECT_TRUE(headers.value("authorization_present", false));
     XX_TEST_EXPECT_TRUE(headers.value("x-api-key_present", false));
     XX_TEST_EXPECT_TRUE(headers.value("cookie_present", false));
-    // 取值一律不落盘
+    // 取值一律不写入磁盘
     XX_TEST_EXPECT_TRUE(text.find("sk-ant-super-secret") == std::string::npos);
     XX_TEST_EXPECT_TRUE(text.find("session=abc") == std::string::npos);
 
@@ -267,7 +267,7 @@ asio::awaitable<void> testRecordThenReplay() {
         XX_TEST_EXPECT_TRUE(fixture.toJson().dump().find(apiKey) == std::string::npos);
     }
 
-    // 固定装置落盘 (入库形态)
+    // 固定装置写入磁盘 (入库形态)
     const auto dir  = makeTempDir();
     const auto file = (fs::path{dir} / "recorded.json").string();
     XX_TEST_EXPECT_TRUE(recorder->fixture().saveToFile(file));

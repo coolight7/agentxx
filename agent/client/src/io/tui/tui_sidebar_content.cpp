@@ -173,7 +173,7 @@ std::vector<ScrollItem> TUIClientAgentIO::renderInfoSidebar() {
         avail = sidebar_ ? sidebar_->width() - 4 : 40;
     }
 
-    // Plan 段落已拆分至 agentxx_planning 插件 client 侧 (经 info 槽位上的内容
+    // Plan 段落已拆分至 agentxx_planning 插件 client 侧 (经 info 插槽上的内容
     // 注入, 见 agent/plugins/agentxx_planning), TUI 不再硬编码渲染
 
     // 当前会话标题 (信息侧边栏第一段): 标题来自会话库 meta.title
@@ -196,7 +196,7 @@ std::vector<ScrollItem> TUIClientAgentIO::renderInfoSidebar() {
         pushPlain(text(""));
     }
 
-    // 插件扩展的 Info 段落 (插件经 Info 槽位上的内容注入; UI 线程渲染,
+    // 插件扩展的 Info 段落 (插件经 Info 插槽上的内容注入; UI 线程渲染,
     // 每帧从 client 插件的声明式界面快照读取, 无需缓存):
     // - 段落在 Append 之后按注册顺序展示 (标题 + 内容块)
     // - 内容为空时跳过, 避免仅显示孤立标题
@@ -379,7 +379,7 @@ std::vector<ScrollItem> TUIClientAgentIO::renderInfoSidebar() {
     }
 
     // 已加载组件 (Plugin/Memory/Skill/MCP) 展示:
-    // - CodeGraph 索引状态与系统资源占用由对应插件经 info 槽位上的内容
+    // - CodeGraph 索引状态与系统资源占用由对应插件经 info 插槽上的内容
     //   注入本 Info 栏 (见下方 "插件扩展 Info 段落"), TUI 不再单独渲染
     // - Failed 组 [view] 按钮命中经 shellHits_ 登记 (帧首由主渲染器清空):
     //   无失败项时该按钮不渲染, 因此不会占用任何点击区域

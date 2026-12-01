@@ -1,6 +1,6 @@
 #pragma once
 
-/// 生成物与新鲜度校验的共用骨架
+/// 生成物与新鲜度校验的共用框架
 ///
 /// "生成物 + 逐字节比对" 这套做法在项目里有两处: Wire 协议字段清单 (`wire_schema`)
 /// 与配置键目录 (`config_keys`)。两者只差"生成什么内容", 读写/比对/差异输出应当
@@ -9,7 +9,7 @@
 /// 用法:
 /// ```cpp
 /// const auto text = buildArtifact();                       // 生成内容
-/// const bool update = artifactUpdateMode("AGENTXX_UPDATE_..."); // 一键更新开关
+/// const bool update = artifactUpdateMode("AGENTXX_UPDATE_..."); // 一条命令更新开关
 /// const auto result = checkGeneratedArtifact(path, text, update, "config-keys.json");
 /// XX_TEST_EXPECT_TRUE(result.ok);
 /// if (!result.ok) { TEST_FAIL << result.message << std::endl; }

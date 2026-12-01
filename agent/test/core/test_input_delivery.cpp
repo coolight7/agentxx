@@ -225,7 +225,7 @@ asio::awaitable<std::shared_ptr<Fixture>> makeFixture(
     fx->cfg->llmMaxRetry     = 1;
     if (!dataDir.empty()) {
         fx->cfg->dataDir = dataDir;
-        // 会话持久化默认关闭 (库使用方按需开启): 收件箱用例要求落盘
+        // 会话持久化默认关闭 (库使用方按需开启): 收件箱用例要求写入磁盘
         fx->cfg->enableSessionStore = true;
     }
 
@@ -447,7 +447,7 @@ asio::awaitable<void> test_input_ack_statuses() {
         XX_TEST_EXPECT_EQ(ack->status, std::string{agentxx::agent::InputStatus::Queued});
     }
 
-    // ⑥ 旧客户端 (requestId == 0): 不回执, 行为保持旧语义
+    // ⑥ 旧客户端 (requestId == 0): 不应答, 行为保持旧语义
     const size_t before = fx->recorder->ackCount();
     fx->send("legacy input", std::string{agentxx::agent::InputDelivery::NextTurn}, 0);
     co_await spin(std::chrono::milliseconds{120});
@@ -945,7 +945,7 @@ asio::awaitable<void> test_connection_stage_guard() {
     XX_TEST_EXPECT_TRUE(t->stage() == agentxx::agent::WireConnectionStage::Ready);
     XX_TEST_EXPECT_GE(t->setStageCalls, 1);
 
-    // 3) 握手后同一传输的业务消息被受理 (带 requestId: 应收到受理回执)
+    // 3) 握手后同一传输的业务消息被受理 (带 requestId: 应收到受理应答)
     t->sent.clear();
     fx->endpoint->onPeerMessage(
         agentxx::agent::WireMessage{
@@ -1021,7 +1021,7 @@ asio::awaitable<void> test_connection_stage_guard() {
 }
 
 // ---------------------------------------------------------------------------
-// 8. 会话文件延迟创建: 只连接不落盘, 首条输入才建立会话库
+// 8. 会话文件延迟创建: 只连接不写入磁盘, 首条输入才建立会话库
 // ---------------------------------------------------------------------------
 
 asio::awaitable<void> test_session_file_created_on_first_input() {
@@ -1043,7 +1043,7 @@ asio::awaitable<void> test_session_file_created_on_first_input() {
             XX_TEST_EXPECT_FALSE(store->sessionDataDirExists(sessionId));
         }
 
-        // 首条用户输入受理即落库 (收件箱 + 展示历史) → 会话目录/库建立
+        // 首条用户输入受理即写入数据库 (收件箱 + 展示历史) → 会话目录/库建立
         fx->send("first message", std::string{agentxx::agent::InputDelivery::NextTurn}, 1);
         XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
             return store && store->sessionDataDirExists(sessionId);

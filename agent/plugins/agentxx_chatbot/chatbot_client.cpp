@@ -14,7 +14,7 @@
 /// - 人设: 名字、模型、会话用量/上限、配置的对接规则数、提示词第一行;
 /// - 账号: 一个账号一行 (含连接状态), 末尾一行收发计数。
 ///
-/// 「实时」只由 agent 侧的节拍驱动 (有会话在跑时 ~120ms 一份), 本端不轮询; 启动、
+/// 「实时」只由 agent 侧的定时驱动 (有会话在跑时 ~120ms 一份), 本端不轮询; 启动、
 /// 连接就绪/重连时各发一次 refresh 请求补一份快照, 晚接入的客户端不会停在占位提示上。
 #include "agentxx/plugin/api/agentxx_broadcast_ids.h"
 #include "agentxx/plugin/api/client_plugin_api.h"

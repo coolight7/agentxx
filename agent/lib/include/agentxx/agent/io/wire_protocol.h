@@ -87,13 +87,13 @@ struct MsgType { // ===== Client -> Server =====
     inline static constexpr std::string_view ListDirResult = "list_dir_result";
     /// 服务端权限状态 (查询响应 / 切换后广播)
     inline static constexpr std::string_view PermissionState = "permission_state";
-    /// 服务端新增模型配置的结果 (AddModel 回执; 失败时 error 为给用户看的原因)
+    /// 服务端新增模型配置的结果 (AddModel 应答; 失败时 error 为给用户看的原因)
     inline static constexpr std::string_view AddModelResult = "add_model_result";
-    /// 服务端输入受理回执 (仅当 user_input 携带 requestId > 0 时回复)
+    /// 服务端输入受理应答 (仅当 user_input 携带 requestId > 0 时回复)
     inline static constexpr std::string_view InputAck = "input_ack";
-    /// 服务端会话重命名结果 (RenameSession 回执)
+    /// 服务端会话重命名结果 (RenameSession 应答)
     inline static constexpr std::string_view RenameSessionResult = "rename_session_result";
-    /// 服务端删除模型配置的结果 (RemoveModel 回执)
+    /// 服务端删除模型配置的结果 (RemoveModel 应答)
     inline static constexpr std::string_view RemoveModelResult = "remove_model_result";
     /// 客户端注册 host tool
     inline static constexpr std::string_view HostToolRegister = "host_tool_register";
@@ -103,7 +103,7 @@ struct MsgType { // ===== Client -> Server =====
     inline static constexpr std::string_view HostToolCall = "host_tool_call";
     /// 客户端返回 host tool 执行结果
     inline static constexpr std::string_view HostToolResult = "host_tool_result";
-    /// 服务端命令类请求的通用回执 ([WireAck])
+    /// 服务端命令类请求的通用应答 ([WireAck])
     inline static constexpr std::string_view Ack = "ack";
 };
 
@@ -131,7 +131,7 @@ inline uint64_t readReqId(const utilxx_base::Json& j) {
     return j.value("reqId", uint64_t{0});
 }
 
-/// 给已组装好的 JSON 补上请求/应答相关性字段
+/// 给已拼接好的 JSON 补上请求/应答相关性字段
 /// - 只对带 `reqId` 成员的消息生效, 其余类型原样返回 (模板内 `if constexpr` 判断)
 /// - 送入时按值接受 JSON, 调用处写成 `return withReqId(makeXxx(...), msg);` 即可
 ///   (move 进参数, 不额外拷贝)
@@ -160,7 +160,7 @@ inline void assignReqId(WireMessage& msg, uint64_t reqId) {
     );
 }
 
-/// 命令类请求的通用回执 (Server -> Client)
+/// 命令类请求的通用应答 (Server -> Client)
 ///
 /// `ok == false` 时 `reason` 必填 (机器可读), `error` 可选 (给人看); `data` 无数据时不写。
 inline utilxx_base::Json makeAck(const WireAck& ack) {
@@ -601,7 +601,7 @@ inline utilxx_base::Json makeUserInput(
     return j;
 }
 
-/// 输入受理回执 (Server -> Client): 状态与拒绝原因均为字符串常量 (见
+/// 输入受理应答 (Server -> Client): 状态与拒绝原因均为字符串常量 (见
 /// [InputStatus] / [InputRejectReason]); 空字段不写入, 保证往返一致
 inline utilxx_base::Json makeInputAck(const WireInputAck& ack) {
     utilxx_base::Json j = {

@@ -448,7 +448,7 @@ std::shared_ptr<agentxx::agent::AgentConfig> PluginManager::deriveRootConfig(
             // 没有数据目录就没有可共享的会话根: 根退化为内存会话
             cfg->enableSessionStore = false;
             XX_LOGW(
-                "[runtime] root '{}': dataDir 未配置, 会话不落盘 (内存会话)",
+                "[runtime] root '{}': dataDir 未配置, 会话不保存 (内存会话)",
                 rootId
             );
         }

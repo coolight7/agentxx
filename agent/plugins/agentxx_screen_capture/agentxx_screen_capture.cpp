@@ -301,8 +301,8 @@ static void screenCaptureAgentStart(
         return;
     }
     ctx.spawn([later](ScreenCapturePluginCtx& c, pluginxx::OpCtl&) -> asio::awaitable<void> {
-        // 截图落盘目录: 插件自己的数据目录下的 captures/ (主程序加载时就建好目录)
-        // 空 = 没有数据目录 (不落盘), 截图结果只给元数据
+        // 截图写入磁盘目录: 插件自己的数据目录下的 captures/ (主程序加载时就建好目录)
+        // 空 = 没有数据目录 (不写入磁盘), 截图结果只给元数据
         const std::string dataDir = co_await c.dataDirAsync();
         if (!dataDir.empty()) {
             namespace fs              = std::filesystem;

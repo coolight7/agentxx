@@ -1,6 +1,6 @@
 // 自绘折行文本节点测试 (markdown::FlowText)
 //
-// 背景: markdown 正文原先按"每个词一个 ftxui::text 元素 + flexbox"组装, 一条
+// 背景: markdown 正文原先按"每个词一个 ftxui::text 元素 + flexbox"拼接, 一条
 // 消息几百个节点, 折行结果每帧重算。FlowText 用单个节点放整段文本, 折行结果
 // 按宽度缓存 (宽度不变时重排几乎无成本)。
 //

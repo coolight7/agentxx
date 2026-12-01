@@ -63,7 +63,7 @@ Element fullRender(
     return el;
 }
 
-/// 将增量渲染器的稳定块 + 尾部块组装为完整元素 (与整篇解析的块间空行一致)
+/// 将增量渲染器的稳定块 + 尾部块拼接为完整元素 (与整篇解析的块间空行一致)
 Element incrementalRenderAll(
     markdown::IncrementalRenderer&                      inc,
     Color                                               color,
@@ -800,7 +800,7 @@ void testTuiStreamScenario10(asio::io_context& ioCtx) {
         XX_TEST_EXPECT_EQ(snap->messages()[0]->attachments.size(), size_t{1});
     }
 
-    // 空白 assistant 行: 忽略 (模型只吐出零宽占位符)
+    // 空白 assistant 行: 忽略 (模型只输出零宽占位符)
     client.testOnDelta(
         insertRow(streamRow("msg_3", ViewMessage::Role::Assistant, " \xE2\x80\x8B\n"))
     );

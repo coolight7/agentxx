@@ -393,11 +393,11 @@ asio::awaitable<void> testJsonlTransportWithAgent() {
 
     auto fx = co_await makeJsonlFixture("jsonl-transport", lines);
 
-    // 模型延迟: 让"回执先到、轮次结果后到"这一点可被稳定观察;
+    // 模型延迟: 让"应答先到、轮次结果后到"这一点可被稳定观察;
     // 第二条输入在第一条轮次进行中到达, 因此会走排队路径 (queued)
     g_da_sim_delay_ms = 400;
 
-    // 握手回执: 先到, 且带会话 id 与服务端能力声明
+    // 握手应答: 先到, 且带会话 id 与服务端能力声明
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return countOfType<agentxx::agent::WireHelloAck>(collect(fx->lines)) > 0;
     }));
@@ -410,13 +410,13 @@ asio::awaitable<void> testJsonlTransportWithAgent() {
             XX_TEST_EXPECT_EQ(acks[0].sessionId, std::string{"jsonl-transport"});
             XX_TEST_EXPECT_FALSE(acks[0].capabilities.empty());
         }
-        // 第一条输出行就是握手回执 (对端按序解析)
+        // 第一条输出行就是握手应答 (对端按序解析)
         XX_TEST_EXPECT_TRUE(!c.messages.empty());
         XX_TEST_EXPECT_TRUE(std::holds_alternative<agentxx::agent::WireHelloAck>(c.messages.front())
         );
     }
 
-    // 输入受理回执: 空闲时状态为 started; 此时轮次尚未结束 (回执 ≠ 轮次完成)
+    // 输入受理应答: 空闲时状态为 started; 此时轮次尚未结束 (应答 ≠ 轮次完成)
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return countOfType<agentxx::agent::WireInputAck>(collect(fx->lines)) > 0;
     }));
@@ -428,7 +428,7 @@ asio::awaitable<void> testJsonlTransportWithAgent() {
             XX_TEST_EXPECT_EQ(acks[0].requestId, uint64_t{7});
             XX_TEST_EXPECT_EQ(acks[0].status, std::string{agentxx::agent::InputStatus::Started});
         }
-        // 回执已经收到时轮次结果还没有出现 (证明"响应不等于轮次完成")
+        // 应答已经收到时轮次结果还没有出现 (证明"响应不等于轮次完成")
         XX_TEST_EXPECT_EQ(countOfType<agentxx::agent::WireTurnResult>(c), size_t{0});
     }
 
@@ -469,7 +469,7 @@ asio::awaitable<void> testJsonlTransportWithAgent() {
             // 第二条输入在第一条轮次进行中到达 → 排队等待
             XX_TEST_EXPECT_EQ(acks[1].status, std::string{agentxx::agent::InputStatus::Queued});
         }
-        // 轮次结果排在两条受理回执之后 (响应 ≠ 轮次完成)
+        // 轮次结果排在两条受理应答之后 (响应 ≠ 轮次完成)
         const int ackIndex  = indexOf<agentxx::agent::WireInputAck>(c);
         const int turnIndex = indexOf<agentxx::agent::WireTurnResult>(c);
         XX_TEST_EXPECT_TRUE(turnIndex > ackIndex);
@@ -515,7 +515,7 @@ asio::awaitable<void> testJsonlRequiresHello() {
 
     auto fx = co_await makeJsonlFixture("jsonl-hello", lines);
 
-    // 握手前的业务消息被拒 (回 InvalidState), 且拒绝排在受理回执之前
+    // 握手前的业务消息被拒 (回 InvalidState), 且拒绝排在受理应答之前
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return countOfType<agentxx::agent::WireError>(collect(fx->lines)) > 0;
     }));

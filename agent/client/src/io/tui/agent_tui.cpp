@@ -795,7 +795,7 @@ void TUIClientAgentIO::start() {
                             if (sidebar_) {
                                 sidebar_->clearSelectionHighlight();
                             }
-                            // 拖选释放一律吃掉事件: 不应触发下方按钮/折叠点击;
+                            // 拖选释放一律拦截事件: 不应触发下方按钮/折叠点击;
                             // 返回 true 后 FTXUI 会清空选择状态 (弹窗内容同样走这里),
                             // 因此补一次重绘让高亮随本帧消失
                             postRedraw();
@@ -1129,7 +1129,7 @@ void TUIClientAgentIO::openModelSelector() {
     }
     // 弹窗自身会把选中项对齐到当前使用中的模型 (首次渲染时按 cachedModelName)
     auto overlay = std::make_shared<ModelSelectorOverlay>(ctx_);
-    // 刚提交过新增模型时: 该模型已出现在列表里就选中它 (回执先到时
+    // 刚提交过新增模型时: 该模型已出现在列表里就选中它 (应答先到时
     // cachedModelName 已更新, 由弹窗自身的对齐逻辑选中)
     overlay->selectModelAfterLoad(pendingNewModel_);
     // 顶部条目「添加模型配置」: 打开表单模态 (替换本弹窗; 取消后重新打开列表)
@@ -1161,7 +1161,7 @@ void TUIClientAgentIO::openModelConfigForm() {
     }
     auto overlay = std::make_shared<ModelConfigOverlay>(ctx_);
     // 提交: 与 agent 侧同一套校验规则 (重名/类型/地址/数值范围) 先在本端拦一遍,
-    // 通过后发 WireAddModel —— 由 agent 侧落盘到 {data_dir}/agentxx-config.yaml、
+    // 通过后发 WireAddModel —— 由 agent 侧写入到 {data_dir}/agentxx-config.yaml、
     // 注册到模型列表并让当前会话立即切换使用; 结果经 WireAddModelResult 回来
     overlay->onSubmit([this](const agentxx::agent::ModelConfig& mc) -> std::string {
         if (!transport_) {
@@ -2040,10 +2040,10 @@ void TUIClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
                     postRedraw();
                 }
             } else if constexpr (std::is_same_v<T, agentxx::agent::WireInputAck>) {
-                // 输入受理回执: 被拒绝时明确提示, 不再从 delta 猜测
+                // 输入受理应答: 被拒绝时明确提示, 不再从 delta 猜测
                 onInputAck(m);
             } else if constexpr (std::is_same_v<T, agentxx::agent::WireAddModelResult>) {
-                // 新增模型配置的回执: 成功时立即使用该模型 (状态栏 + 下一条消息携带;
+                // 新增模型配置的应答: 成功时立即使用该模型 (状态栏 + 下一条消息携带;
                 // 与 WireSelectModel 同一机制), 失败时把 agent 侧的原因提示给用户
                 if (m.ok) {
                     setPendingModel(m.name);
@@ -3015,7 +3015,7 @@ void TUIClientAgentIO::onIncrementalSync(const agentxx::agent::WireSyncPayload& 
 }
 
 void TUIClientAgentIO::onTurnResult(const agentxx::agent::WireTurnResult& /*result*/) {
-    // 轮次终态只影响界面状态: 消息内容已由 agent 逐 op 下发 (无本地拼装可收)
+    // 轮次终态只影响界面状态: 消息内容已由 agent 逐 op 下发 (无本地拼接可收)
     {
         std::lock_guard<std::mutex> lock(sharedState_.mutex());
         auto&                       st = sharedState_.mutableState();
@@ -3025,7 +3025,7 @@ void TUIClientAgentIO::onTurnResult(const agentxx::agent::WireTurnResult& /*resu
 }
 
 void TUIClientAgentIO::onInputAck(const agentxx::agent::WireInputAck& ack) {
-    // 输入受理回执: 界面不再从 delta 猜测投递结果
+    // 输入受理应答: 界面不再从 delta 猜测投递结果
     // - rejected: 明确提示用户 (文本/原因由服务端给出)
     // - started/queued/steered: 正常路径 (排队状态由 MessageQueueUpdate 展示)
     if (ack.status != agentxx::agent::InputStatus::Rejected) {

@@ -2390,7 +2390,7 @@ void test_parse_response_thinking_signature() {
     XX_TEST_EXPECT_EQ(blocks[1]["data"].get<std::string>(), "EQo==");
 }
 
-/// 流式 SSE: signature_delta 累积, content_block_stop 时组装带 signature 的 thinking 块
+/// 流式 SSE: signature_delta 累积, content_block_stop 时拼接带 signature 的 thinking 块
 void test_anthropic_sse_signature_capture() {
     using server::AnthropicProvider;
     std::string buf

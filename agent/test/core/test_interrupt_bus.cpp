@@ -67,7 +67,7 @@ public:
     int  interruptCalls     = 0;
     /// 最近一次中断请求参数 (InterruptHandleArg JSON; 供断言 UI 描述下发)
     std::string lastInterruptArgJson;
-    /// true = 故意回传契约外的非对象结果 (验证服务端按未应答/拒绝处理)
+    /// true = 故意回传约定外的非对象结果 (验证服务端按未应答/拒绝处理)
     bool malformedResult = false;
 
     void onDelta(const agentxx::agent::WireDelta&) override {}
@@ -87,9 +87,9 @@ public:
         ++interruptCalls;
         lastInterruptArgJson = std::string{interruptArgJson};
         if (malformedResult) {
-            co_return utilxx_base::Json::array({interruptTag}); // 契约外形态
+            co_return utilxx_base::Json::array({interruptTag}); // 约定外形态
         }
-        // 结果恒为对象形态 {"values": {控件 id: 值}} (客户端契约:
+        // 结果恒为对象形态 {"values": {控件 id: 值}} (客户端约定:
         // agentxx::middleware::makeInterruptResult)
         if (interruptNode == "permission") {
             // 权限卡片控件: decision (允许/拒绝) + remember (勾选项) + fullAuth (完全授权)
@@ -1046,7 +1046,7 @@ asio::awaitable<void> test_permission_worktree_isolation_subtree() {
     co_return;
 }
 
-/// 中断结果组装 (客户端 → agent 的 JSON 形态): 恒为对象 {"values": {控件 id: 值}}
+/// 中断结果生成 (客户端 → agent 的 JSON 形态): 恒为对象 {"values": {控件 id: 值}}
 void test_make_interrupt_result_forms() {
     using agentxx::middleware::makeInterruptResult;
     using utilxx_base::Json;
@@ -1100,7 +1100,7 @@ void test_make_interrupt_result_forms() {
 }
 
 /// 权限询问的 UI 描述下发: 中断参数须携带声明式描述 (`ui` 字段),
-/// 客户端据此通用渲染 (分段头/勾选项/一键按钮), 不再识别 permission 语义
+/// 客户端据此通用渲染 (分段头/勾选项/提交按钮), 不再识别 permission 语义
 asio::awaitable<void> test_permission_prompt_carries_ui_descriptor() {
     auto sessionBus
         = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
@@ -1237,13 +1237,13 @@ asio::awaitable<void> test_permission_prompt_carries_ui_descriptor() {
     co_return;
 }
 
-/// 中断参数序列化: ui 原样下发 (HIL 中断必填, 由生产者用预设模板/组装器构造)
+/// 中断参数序列化: ui 原样下发 (HIL 中断必填, 由生产者用预设模板/构建器构造)
 void test_interrupt_arg_ui_roundtrip() {
     using agentxx::middleware::InterruptHandleArg;
     using agentxx::middleware::InterruptUi;
 
     // 未声明描述: 序列化为空 ui (该中断不进入客户端渲染路径 —— 如 subagent 委派;
-    // 客户端收到空 ui 时按契约错误渲染诊断行, 不静默回退默认表单)
+    // 客户端收到空 ui 时按约定错误渲染诊断行, 不静默回退默认表单)
     InterruptHandleArg arg;
     arg.name     = "default";
     const auto j = arg.toJson();
@@ -1292,7 +1292,7 @@ void test_interrupt_arg_ui_roundtrip() {
     XX_TEST_EXPECT_EQ(roundtrip.toJson().dump(), uiPerm.toJson().dump());
 }
 
-/// 契约外的中断结果 (非对象形态) 不被接受: HIL 按未应答处理, 权限询问按拒绝处理
+/// 约定外的中断结果 (非对象形态) 不被接受: HIL 按未应答处理, 权限询问按拒绝处理
 asio::awaitable<void> test_malformed_result_rejected() {
     auto sessionBus
         = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);

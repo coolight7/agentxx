@@ -146,7 +146,7 @@ asio::awaitable<std::optional<std::string>>
     MemoryFileMiddlewareHandle::buildSectionAsync(const agentxx::agent::PromptRefreshContext& ctx) {
     if (memoryFilePaths.empty()) {
         // 没有配置任何记忆文件: 返回空串表示"该段落没有内容"
-        // (与 nullopt 的区别: 空串会清空段落, 用于文件被全部摘除的场景)
+        // (与 nullopt 的区别: 空串会清空段落, 用于文件被全部移除的场景)
         co_return std::string{};
     }
 

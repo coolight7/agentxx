@@ -17,7 +17,7 @@ namespace middleware {
 /// 设计意图: 中断描述本身**不含** "参数类型" 概念 (控件形态即语义), 但很多
 /// 询问只需要 "若干类型化输入 + 确认" 这种常见形态 —— 该形态由本命名空间内的
 /// 预设模板生成, 类型 → 控件的映射只存在于此处; 自定义版式的生产者可直接用
-/// 下面的块构造 helper 拼装 [InterruptUi::blocks], 或直接构造 [InterruptUiBlock]。
+/// 下面的块构造 helper 构造 [InterruptUi::blocks], 或直接构造 [InterruptUiBlock]。
 ///
 /// 文案约定: 内置预设模板与固定文案只声明 **i18n 键** (labelKey/helpKey/textKey),
 /// 字面文本留空 —— 文案由客户端词表提供, 避免同一文案在服务端与客户端两处
@@ -49,7 +49,7 @@ InterruptUiOption
 /// 组件树 → 中断块数组 (每个组件一项, 顺序保持)
 ///
 /// 用途: 直接用描述层构建器 (`pluginxx::ui::build` / kit, 或程序化构造组件项)
-/// 拼装中断描述 —— 表格/树/横排/分组/键值/趋势图/进度等组件因此同样能用在中断里
+/// 构造中断描述 —— 表格/树/横排/分组/键值/趋势图/进度等组件因此同样能用在中断里
 /// (无需手写 JSON), 且与插件 UI 共享同一套渲染与测试。
 ///
 /// - 结果块的 `raw` 为组件原始 JSON, 渲染/纯文本降级按描述层解释
@@ -259,7 +259,7 @@ InterruptUi confirmCard(const ConfirmCardOptions& opts);
 ///   同时授权子目录与文件
 ///   + 空行 + "记住此选择" 勾选 (id = "remember", i18n `interrupt.remember`)
 ///   + "完全授权所有权限" 勾选 (id = "fullAuth", i18n `interrupt.fullAuth`)
-///   + 空行 + 允许/拒绝一键按钮
+///   + 空行 + 允许/拒绝提交按钮
 ///   (控件 id = "decision", 点击即提交, i18n `interrupt.allow`/`interrupt.deny`)
 /// - 文案只给 i18n 键, 不携带字面文本 (见命名空间说明)
 /// - 结果形态: `{"values": {"decision": "true", "remember": false, "fullAuth": false}}`

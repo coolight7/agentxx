@@ -4,7 +4,7 @@
 /// 1. 默认注入: 加载后在 `appendSystemPrompts["llm_uncensored"]` 出现内置文本,
 ///    并且拼好的系统提示词里确实包含这句 (注入真的进了模型看到的文本)
 /// 2. 参数覆盖: `text` / `key` 各自覆盖注入文本与段键名; 空串按未配置处理
-/// 3. 状态可逆: 禁用摘除贡献 (回到基线) / 启用由 start 事务重新注入 / 卸载无残留
+/// 3. 状态可逆: 禁用移除贡献 (回到基线) / 启用由 start 事务重新注入 / 卸载无残留
 /// 4. 互不影响: 用户直写的附加段在插件禁用、卸载后原样保留
 #include "agentxx-test/plugin/test_llm_uncensored.h"
 
@@ -151,7 +151,7 @@ asio::awaitable<std::shared_ptr<agentxx::plugin::PluginInstance>>
 } // namespace
 
 // ===========================================================================
-// 1. 默认注入 + 系统提示词拼装结果
+// 1. 默认注入 + 系统提示词生成结果
 // ===========================================================================
 namespace {
 
@@ -226,7 +226,7 @@ asio::awaitable<void> test_arg_override() {
 }
 
 // ===========================================================================
-// 3. 禁用摘除 / 启用恢复 / 卸载回到基线
+// 3. 禁用移除 / 启用恢复 / 卸载回到基线
 // ===========================================================================
 asio::awaitable<void> test_state_reversible() {
     auto f = co_await makeFixture();
@@ -241,7 +241,7 @@ asio::awaitable<void> test_state_reversible() {
         std::string{kDefaultText}
     );
 
-    // ---- 禁用: 贡献摘除 (回到"没有这一段") ----
+    // ---- 禁用: 贡献移除 (回到"没有这一段") ----
     co_await f.mgr->disable(kPluginName);
     XX_TEST_EXPECT_FALSE(inst->enabled);
     XX_TEST_EXPECT_EQ(sectionText(f.ctx->agentConfig->prompt, kDefaultKey), std::string{});

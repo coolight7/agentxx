@@ -261,7 +261,7 @@ static ToolVisual toolVisualOf(const agentxx::agent::ViewMessage& msg) {
 }
 
 /// 多模态附件大小文本 (文件顶部匿名命名空间内，供 buildMessageBlock 的附件列表使用)
-/// - 提前声明：定义在文件尾部匿名命名空间（与落盘/打开辅助同处）
+/// - 提前声明：定义在文件尾部匿名命名空间（与写入磁盘/打开辅助同处）
 std::string attachmentSizeText(uint64_t bytes);
 
 /// 附件数量文本 ("3个附件" / "3 attachments"; 单数单独一条文案)
@@ -370,7 +370,7 @@ size_t attachmentListLinesOf(const TUIMessage& msg) {
 } // namespace
 
 MessageListComponent::MessageListComponent(TUICtx& ctx) :
-    // 成员初始化顺序与声明顺序一致: 中断通用视图 (渲染/估算/交互/结果组装;
+    // 成员初始化顺序与声明顺序一致: 中断通用视图 (渲染/估算/交互/结果生成;
     // 形态由中断 UI 描述数据决定) 先于 ctx_ (两者都只持有外部对象的引用)
     interruptView_(ctx),
     ctx_(ctx) {
@@ -481,7 +481,7 @@ Element MessageListComponent::OnRender() {
         streamUseIncremental_ = false;
         streamHeaderCount_    = 0;
         // 流结束: 清除流式折叠的用户点击覆盖态 (已提交的 Think 消息由
-        // msg.collapsed 管理 —— 用户手动展开过的流已在提交时落盘为展开),
+        // msg.collapsed 管理 —— 用户手动展开过的流已在提交时写入磁盘为展开),
         // 下一次思考回到设置模式的默认展示。
         // 必须在此处重置: 无 token 时 itemCount 不调用 syncStream,
         // OnRender 是每帧必经路径
@@ -612,7 +612,7 @@ bool MessageListComponent::OnEvent(Event event) {
     if (event.is_mouse()) {
         const auto& mouse = event.mouse();
         // 右侧跳转按钮列最先判定: 折叠消息的命中判定只按行比较 (见
-        // handleCollapsibleClick), 放到它后面会被"同行点击 = 折叠该消息"吃掉
+        // handleCollapsibleClick), 放到它后面会被"同行点击 = 折叠该消息"拦截
         if (handleNavButtonClick(mouse)) {
             return true;
         }
@@ -669,7 +669,7 @@ bool MessageListComponent::handleCollapsibleClick(const Mouse& mouse) {
         // 流式末尾 Think 子项: 切换流式折叠覆盖态。
         // 命中区域为上一帧数据, 若期间流已提交为正式消息 (索引落入当前
         // messages 范围), 回落按普通消息处理 (切换 msg.collapsed), 避免
-        // 提交瞬间的点击被吞掉
+        // 提交瞬间的点击被忽略
         if (collapsibleIsStream_[k] != 0) {
             const size_t si = collapsibleIndices_[k];
             const bool   committedToMessage
@@ -905,7 +905,7 @@ void MessageListComponent::toggleStreamThinkCollapsed() {
         return;
     }
     // 当前生效状态取自本帧快照 (与屏幕上看到的形态一致: 点击命中区域同样
-    // 来自上一帧), 切换结果写入共享状态供渲染与 client 线程提交落盘读取
+    // 来自上一帧), 切换结果写入共享状态供渲染与 client 线程提交写入磁盘读取
     const bool collapsed = streamThinkCollapsed(*ctx_.frameState);
     ctx_.state->mutate([&](TUIRenderState& st) {
         st.streamThinkOverride = collapsed ? 1 : 0;
@@ -1665,7 +1665,7 @@ LazyBuiltItem MessageListComponent::buildGenPlaceholderItem(const TUIRenderState
     // 附带已解析出的工具名)。首个正文/思考 token 或工具消息到达后由 client 线程
     // 清除占位 (见 TUIRenderState::genPhase 注释), 位置由真实内容接替
     //
-    // 工具调用阶段的格式与工具行同一套骨架: `{符号} [工具] <名字> · 正在调用工具...`
+    // 工具调用阶段的格式与工具行同一套写法: `{符号} [工具] <名字> · 正在调用工具...`
     // (工具名还没解析出来时不画 " · "); 它是单行提示, 没有折叠/展开状态与命中区
     Elements   header;
     const bool animMark = runSpinner_->animationEnabled();
@@ -1802,7 +1802,7 @@ void MessageListComponent::syncStream(const TUIRenderState& st) {
         // 下一流强制全部重建 (防御: 即使 id 比较失手, 此处也能保证渲染器不与新流串用)
         streamId_.clear();
         // 流结束: 清除流式折叠的用户点击覆盖态 (已提交的 Think 消息由
-        // msg.collapsed 管理 —— 手动展开过的流已在提交时落盘为展开),
+        // msg.collapsed 管理 —— 手动展开过的流已在提交时写入磁盘为展开),
         // 下一次思考回到设置模式的默认展示
         clearStreamThinkOverride();
         return;
@@ -2279,7 +2279,7 @@ Element MessageListComponent::buildMessageBlock(
                 = displayNameSv.empty() ? msg.tool->toolName : std::string{displayNameSv};
 
             if (!expanded) {
-                // 折叠态骨架固定: `+ [工具] <名字> · <内容>`
+                // 折叠态格式固定: `+ [工具] <名字> · <内容>`
                 // 内容顺序: 失败结果首行 > 自定义折叠内容 > (未就绪则留空) > 默认渲染
                 const int nameCols = static_cast<int>(markdown::utf8_display_width(displayName));
                 // 头部前缀列数 (折叠标记 1 列 + 角色标签; 标签随语言切换, 不按英文宽度写死)
@@ -2350,7 +2350,7 @@ Element MessageListComponent::buildMessageBlock(
                 // 带附件时的数量贴在本行最右侧 (列表只在展开态画)
                 appendAttachmentCount(header, msg, theme);
             } else {
-                // 展开头骨架固定: `- [工具] <名字> <耗时>`
+                // 展开头格式固定: `- [工具] <名字> <耗时>`
                 if (!finished) {
                     header.push_back(text(displayName) | color(theme.accentColor) | bold);
                 } else {
@@ -2590,14 +2590,14 @@ bool MessageListComponent::handleDecorButtonClick(const Mouse& mouse) {
     return false;
 }
 
-/// 多模态附件落盘/文件管理器定位辅助 (与 MessageListComponent 解耦, 便于测试)
+/// 多模态附件写入磁盘/文件管理器定位辅助 (与 MessageListComponent 解耦, 便于测试)
 namespace {
 
 std::string attachmentSizeText(uint64_t bytes);
 
 /// 将附件解析为本地可打开路径:
 /// - 本地已存在文件直接返回
-/// - 远端 dataUrl 则解码落盘到临时目录后返回 (失败返回空)
+/// - 远端 dataUrl 则解码写入到临时目录后返回 (失败返回空)
 
 std::string resolveAttachmentLocalPath(const agentxx::agent::MediaAttachment& att) {
     std::error_code ec;
@@ -2666,7 +2666,7 @@ void revealPathInFileManager(std::string path) {
 #else
         // Linux 各桌面文件管理器选中文件的参数不统一 (nautilus/dolphin 等),
         // 统一用文件所在目录调起文件管理器保证可显示对应位置;
-        // 目录不存在 (如临时落盘失败的远端残留路径) 时回退直接打开原路径
+        // 目录不存在 (如临时写入磁盘失败的远端残留路径) 时回退直接打开原路径
         std::error_code       ec;
         std::filesystem::path fp   = utilxx_base::utf8ToPath(p);
         std::filesystem::path dir  = fp.parent_path();

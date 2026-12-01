@@ -77,7 +77,7 @@ inline bool classifyNeographControlFlow(ExceptionClassification& out) noexcept {
 
 /// 把 neograph 控制流识别注册为 utilxx_base 的追加分类器
 /// - 注册后, 通用库 (http/ws 等) 内部经 utilxx_base::catchError 捕获异常时,
-///   图引擎的取消/中断异常同样按控制流向上传播, 而不会被当作普通错误吞掉
+///   图引擎的取消/中断异常同样按控制流向上传播, 而不会被当作普通错误忽略
 /// - 进程级生效, 幂等; 见 utilxx_base/exception.h 的 setExtraExceptionClassifier
 inline void installExceptionClassifier() noexcept {
     utilxx_base::setExtraExceptionClassifier(&classifyNeographControlFlow);

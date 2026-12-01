@@ -230,7 +230,7 @@ asio::awaitable<std::vector<std::unique_ptr<agentxx::tools::XXToolBase>>> CodeAg
                     for (const auto& [k, v] : mcpCfg.headers) {
                         mcpHeaders.set(k, v);
                     }
-                    // stdio 传输入口: command + args 逐项组装成子进程命令行
+                    // stdio 传输入口: command + args 逐项拼接成子进程命令行
                     std::vector<std::string> serverCommand;
                     if (stdio) {
                         serverCommand.push_back(mcpCfg.command);

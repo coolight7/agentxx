@@ -77,7 +77,7 @@ struct ClientIfaces {
 
 /* ==================== client 表便捷调用 (插件侧) ====================
  *
- * client 侧六张表也是异步契约。插件侧按“要不要结果”选两种写法:
+ * client 侧六张表也是异步约定。插件侧按“要不要结果”选两种写法:
  * - **不要结果** (toast / 更新面板 / 打开 overlay …): 传 `cb = nullptr` 提交,
  *   调用即返回, 任何线程都不等 (`*NoWait` 系列与 [clientTableCall]);
  * - **要结果**: `co_await clientTableOpAsync(ctx, ...)` 或下面的 `*Async` 便捷入口;
@@ -102,7 +102,7 @@ namespace detail {
 
 /// 取当前协程执行器后提交一次 client 表调用 (asio 形态的公共部分)
 ///
-/// client 表全部是异步操作契约: 提交即开始, 结果经 `asio::post` 回到本协程的执行器。
+/// client 表全部是异步操作约定: 提交即开始, 结果经 `asio::post` 回到本协程的执行器。
 template<typename Ctx, typename StartFn>
 inline asio::awaitable<pluginxx::TableOpResult>
     clientTableAwaitAsync(const Ctx& ctx, StartFn start) {
@@ -305,7 +305,7 @@ inline bool clientSendPluginData(
 }
 
 /// 注册斜杠命令 (**协程形态**); 返回是否已受理
-/// - `execute` 是异步操作契约: 动作 JSON 经它自己的 `notify` 交回 (见
+/// - `execute` 是异步操作约定: 动作 JSON 经它自己的 `notify` 交回 (见
 ///   [AgentxxClientCommandExecuteFn]), 回调内部立刻 `notifyText` 就是同步完成;
 /// - `commandData` 只给 `execute` 用 (与本次调用的完成回调无关)
 template<typename Ctx>
@@ -430,7 +430,7 @@ struct ToolRowSpec {
 class ToolRow {
 public:
 
-    /// `agentxx.client.tool` 槽位的短名
+    /// `agentxx.client.tool` 插槽的短名
     static constexpr std::string_view kSlot = "tool";
 
     /// 生成函数要的变量 (这次调用的名字 / 参数 / 结果 / 宽度 / 折叠还是展开 / 状态)
@@ -460,7 +460,7 @@ public:
         return data.dump();
     }
 
-    /// 内容生成函数 (主程序调; 内容契约 `{"json": <界面文档>}`)
+    /// 内容生成函数 (主程序调; 内容约定 `{"json": <界面文档>}`)
     ///
     /// - 拿不到内容时交空文档: 界面走自己的默认渲染, 不算失败
     /// - 在插件执行线程上跑 (与工具 execute 同一个线程)
@@ -603,7 +603,7 @@ inline int32_t clientPushContent(
     return AGENTXX_RESULT_OK;
 }
 
-/// 让主程序按当前变量重新生成 ([ids] 为空 = 该槽位上本插件的全部内容)
+/// 让主程序按当前变量重新生成 ([ids] 为空 = 该插槽上本插件的全部内容)
 inline int32_t clientRefreshContent(
     const PluginxxHost*             host,
     const AgentxxClientUiIface*     ui,
@@ -626,14 +626,14 @@ inline int32_t clientRefreshContent(
 /// 一份界面内容的注册参数
 ///
 /// 位置由 `slot` 短名给出 (`status` / `panel` / `info` / `tool` …), 具体是哪一处由
-/// `id` 给出: 同一个槽位上可以有多份内容, 界面按 `order` 与注册顺序摆。
+/// `id` 给出: 同一个插槽上可以有多份内容, 界面按 `order` 与注册顺序摆。
 struct ContentSpec {
-    std::string              slot;    ///< 槽位短名
-    std::string              id;      ///< 短名 (同一槽位上唯一)
+    std::string              slot;    ///< 插槽短名
+    std::string              id;      ///< 短名 (同一插槽上唯一)
     std::string              title;   ///< 展示名 (可空)
     utilxx_base::Json        data = utilxx_base::Json::object(); ///< 声明项的 data
     std::vector<std::string> deps;    ///< 生成时要的变量
-    int32_t                  order = 0; ///< 同一槽位上的排序
+    int32_t                  order = 0; ///< 同一插槽上的排序
     /// 生成函数: 拿到的 `ctx` 只含 [deps] 的变量, 往 `out` 里写界面文档
     ///
     /// 不写就是"只推不算": 生成函数回最近一次 [Content::publish] 的文档
@@ -692,7 +692,7 @@ public:
 
     /// 生成函数 (主程序调): 交给 [ContentSpec::generate], 没有就回最近一次推的文档
     ///
-    /// - 结果包成内容契约的 `{"json": <界面文档>}`
+    /// - 结果包成内容约定的 `{"json": <界面文档>}`
     /// - 跑在插件执行线程上; 拿不到内容时交空文档 (界面先用上一份)
     static void PLUGINXX_CALL generate(
         const PluginxxHost*           host,
@@ -803,7 +803,7 @@ inline asio::awaitable<std::shared_ptr<Content>> clientRegisterContentAsync(
 /// - 描述里只传动作名 (函数指针不可序列化, 见三条硬性规则), 映射留在插件侧内存
 /// - 只在 IO 线程 on/dispatch (与事件 handler 同约定), 无需锁
 /// - dispatch 为 C 回调 (填入 bind_action_handler), 空指针守卫 + 参数解析失败给 {}
-///   + handler 异常吞掉记日志, 不外泄 C 边界
+///   + handler 异常也被忽略并记日志, 不外泄 C 边界
 ///
 /// 按钮是**界面描述层**的组件项 (`pluginxx::ui::Item`, 见 [makeButton]): 动作以
 /// dispatch 形式写进 `item.action`, 客户端按动作通道派发回本控制器的 handler。
@@ -851,7 +851,7 @@ public:
         if (args.is_object() && !args.empty()) {
             action.argsJson = args.dump();
         }
-        // 经 agentxx 扩展 kit 组装 (kit 只加载, 语义与手写一致; 生成物见
+        // 经 agentxx 扩展 kit 生成 (kit 只加载, 语义与手写一致; 生成物见
         // agentxx/plugin/api/agentxx_ui_kit.g.h)
         pluginxx::ui::Json params;
         params["label"]        = std::move(label);
@@ -895,7 +895,7 @@ public:
             }
             it->second(args);
         } catch (...) {
-            // handler 异常不外泄 C 边界 (主程序另有保护, 此处静默吞掉)
+            // handler 异常不外泄 C 边界 (主程序另有保护, 此处静默忽略)
         }
     }
 
@@ -1008,7 +1008,7 @@ public:
     /// - 主程序加载时就建好了目录, 插件自己的持久化 (缓存 / 配置 / 下载 / 媒体)
     ///   一律放这里, **不要**自己拼 `data_dir`
     /// - 空串 = 本进程没有数据目录 (主程序没配 `data_dir`) 或建目录失败:
-    ///   插件据此降级为不落盘
+    ///   插件据此降级为不写入磁盘
     /// - 目录规范与命名安全化见
     ///   [plugin_paths.h](/agent/lib/include/agentxx/plugin/plugin_paths.h)
     /// - 高频值建议在 `start` 里取一次缓存 (查询要经表调用, 不是本地读写)
@@ -1092,7 +1092,7 @@ public:
     //
     // 这些方法是展示接口的薄封装: 用界面描述层 (cxx_pluginxx_ui, `pluginxx::ui`)
     // 的构建器 (`pluginxx::ui::build` / kit) 或直接构造组件项后提交给 overlay,
-    // 避免各处手写 JSON 拼装。
+    // 避免各处手写 JSON 拼接。
     //
     // 打开 overlay 的方法**提交即返回**, 因此可以从任何线程调用,
     // 包括插件执行线程与事件回调 —— 不会等 io 线程。
@@ -1279,7 +1279,7 @@ public:
     /// 没刷新过快照 (或老主程序没这一段) 时按"描述层全支持"处理 —— 内容仍由客户端
     /// 按自身能力降级 (见描述层的 `adapt`), 不会画错。
     ///
-    /// 解析结果按实例缓存 (客户端能力在生命周期内不变), 因此在渲染/拼装路径里反复
+    /// 解析结果按实例缓存 (客户端能力在生命周期内不变), 因此在渲染/生成路径里反复
     /// 调用不会有 JSON 解析开销。
     const pluginxx::ui::Capabilities& uiCapabilities() const {
         if (!uiCapsCached_) {

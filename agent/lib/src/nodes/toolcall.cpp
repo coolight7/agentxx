@@ -522,7 +522,7 @@ asio::awaitable<std::optional<agentxx::util::ToolResult>> prepareToolInvocation(
                                     {"tool_name", tool->get_name()},
                                     {"key",       repeatCallKey   },
                         };
-                        // 确认卡片 (预设模板生成): 标题 + 说明 + 是/否一键按钮
+                        // 确认卡片 (预设模板生成): 标题 + 说明 + 是/否提交按钮
                         // (结果控件 id = "allow", 取值 "true"/"false")
                         agentxx::middleware::preset::ConfirmCardOptions card;
                         card.title = fmt::format("[{}] Repeated identical call", tool->get_name());
@@ -860,7 +860,7 @@ asio::awaitable<std::optional<neograph::ChatMessage>> ToolcallWrapNode::runPrepa
             return std::optional<bool>{true};
         },
         // 传入取消令牌: tool 被取消信号中断产生的 operation_aborted 转换为
-        // CanceledException, 避免取消被当作普通 tool 错误吞掉
+        // CanceledException, 避免取消被当作普通 tool 错误忽略
         prepared.cancelToken
     );
 
@@ -997,7 +997,7 @@ asio::awaitable<void> ToolcallWrapNode::runToolBatch(
     }
 
     // 多条: 派生为独立协程并发推进 (单 io 线程上交错执行, 不引入线程锁)
-    // - 结果按 batch 内槽位写回: 完成顺序与提交顺序无关
+    // - 结果按 batch 内位置写回: 完成顺序与提交顺序无关
     // - batch 复制进共享状态: 派生的协程不引用本协程栈上的数据
     auto ex = co_await asio::this_coro::executor;
 
@@ -1067,7 +1067,7 @@ asio::awaitable<void> ToolcallWrapNode::runToolBatch(
     // 等待全部完成 (接收 n 次)
     // - 会话取消会让节点协程上挂起的等待以 operation_aborted 结束 (as_tuple 把
     //   错误作为结果返回, 不抛异常): 此时停止等待, 保留已完成结果, 让调用方按
-    //   取消路径补齐 [Canceled] 占位 (未完成的槽位保持空)
+    //   取消路径补齐 [Canceled] 占位 (未完成的位置保持空)
     bool waitCanceled = false;
     for (size_t i = 0; i < state->batch.size(); ++i) {
         auto [ec, idx] = co_await doneChannel->async_receive(asio::as_tuple(asio::use_awaitable));
@@ -1213,7 +1213,7 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
 // debug 检查警告: 若该 assistant 声明的 tool_calls 在其之后已全部有 tool 结果消息,
 // 说明这些工具已执行过, 本节点被重复调度
 // - 正常流程不会发生 (工具执行后 llm 重新调用, 末尾变为新的 assistant 消息)
-// - 出现时说明存在异常路径 (如异常被吞掉后 [xx_has_tool_calls] 误路由), 记录
+// - 出现时说明存在异常路径 (如异常被忽略后 [xx_has_tool_calls] 误路由), 记录
 //   警告日志供排查; 不跳过执行, 避免掩盖真正的问题
 #if XX_IS_DEBUG_D
     {

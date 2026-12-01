@@ -171,7 +171,7 @@ std::string ChatbotNet::download(
         return "下载参数不完整";
     }
 
-    // 落盘文件名用目标路径的文件名: 主程序按它写到自己的下载目录, 之后我们再搬走
+    // 写入磁盘文件名用目标路径的文件名: 主程序按它写到自己的下载目录, 之后本项目再搬走
     std::string fileName;
     {
         const fs::path target = utilxx_base::utf8ToPath(targetPath);
@@ -216,7 +216,7 @@ std::string ChatbotNet::download(
     }
     const std::string downloaded = result.str("path");
     if (downloaded.empty()) {
-        return "下载结果里没有落盘路径 (主程序可能没有数据目录)";
+        return "下载结果里没有保存路径 (主程序可能没有数据目录)";
     }
 
     // 从主程序给的下载目录搬到插件自己的媒体目录: 同盘就是改名, 跨盘才复制

@@ -1,4 +1,4 @@
-/// agentxx 插件系统纯 C ABI 契约 (agent 侧业务表 + 插件框架通用部分)
+/// agentxx 插件系统纯 C ABI 约定 (agent 侧业务表 + 插件框架通用部分)
 ///
 /// ════════════════════════════════════════════════════════════════════
 /// 架构: COM 风格接口表查询
@@ -14,7 +14,7 @@
 ///   `agentxx/plugin/api/plugin_spec.h`); 新增可选字段只能加在结构体尾部
 /// - 平台判定: 本目录与 `pluginxx/api/**` 是"只给头文件就能用"的 C ABI 接口,
 ///   因此这些头里的条件编译继续用编译器内置宏 (`_WIN32` / `_MSC_VER` / `__GNUC__`),
-///   **不**用主工程构建体系给的 `XX_IS_*_D` (第三方插件不经过我们的 CMake)
+///   **不**用主工程构建体系给的 `XX_IS_*_D` (第三方插件不经过本项目的 CMake)
 ///
 /// ════════════════════════════════════════════════════════════════════
 /// 归属分层 (插件框架已拆分为 cxx_pluginxx 独立工程)
@@ -30,7 +30,7 @@
 /// - client 侧业务表见 `agentxx/plugin/api/client_plugin_api.h`
 ///
 /// ════════════════════════════════════════════════════════════════════
-/// 调用模型: 表成员一律是**异步操作契约**
+/// 调用模型: 表成员一律是**异步操作约定**
 /// ════════════════════════════════════════════════════════════════════
 /// 绝大多数成员形如
 /// ```c
@@ -144,7 +144,7 @@ typedef struct AgentxxPluginAgentMountSpec {
 /* 基线: 重置时 = 完整布局; 以后追加字段保持不变 (改为 offsetof(第一个追加字段)) */
 #define AGENTXX_PLUGIN_AGENT_MOUNT_SPEC_BASELINE_SIZE sizeof(AgentxxPluginAgentMountSpec)
 
-/// 挂载入口 (与 create/stop 同一套操作契约): 同步完成时先 `notify->done(OK)`
+/// 挂载入口 (与 create/stop 同一套操作约定): 同步完成时先 `notify->done(OK)`
 /// 再返回 per-agent 状态 (即 mount_ud, 可为 NULL); 失败返回 NULL 并写 `out_error`。
 typedef void*(PLUGINXX_CALL* AgentxxPluginAgentMountFn)(
     void*                              plugin_ctx,
@@ -153,7 +153,7 @@ typedef void*(PLUGINXX_CALL* AgentxxPluginAgentMountFn)(
     PluginxxString*                    out_error
 );
 
-/// 卸载入口 (与 create/stop 同一套契约, **不再用返回值表示成败**):
+/// 卸载入口 (与 create/stop 同一套约定, **不再用返回值表示成败**):
 /// `mount_ud` 就是 mount 的返回值; 只释放该 agent 的状态,
 /// 主程序会自动撤销注册 (工具/权限/提示词/能力行/图/资源/事件)。
 typedef void(PLUGINXX_CALL* AgentxxPluginAgentUnmountFn)(
@@ -273,7 +273,7 @@ typedef struct AgentxxPluginToolSpec {
     PluginxxStringView description;
     PluginxxStringView parameters_json; ///< JSON Schema 字符串 (json object)
 
-    /// 启动执行 (【主程序 io 线程调用】, 非阻塞; 操作契约):
+    /// 启动执行 (【主程序 io 线程调用】, 非阻塞; 操作约定):
     /// - 入参均为指针传递 (只读借用, 仅本次调用有效)
     /// - 结果分两段上报 (正文 + 元数据), 见 [AgentxxPluginToolNotify]:
     ///   快同步工具算完 → `notify->done(PLUGINXX_OPERATOR_OK, &result_sv, &payload_sv)`
@@ -320,7 +320,7 @@ typedef struct AgentxxPluginToolSpec {
 ///     `PluginxxOperatorNotify` 换成 [AgentxxPluginToolNotify], 插件互调回调换成
 ///     [AgentxxPluginToolCallback]; 成员顺序不变, 但两处签名变了 = 破坏性改动
 ///     (旧插件重建后才能加载; 全局 API 代次同步 +1)
-/// v5: `register_tool` / `unregister_tool` 改成异步操作契约 (见 plugin_api.h 文件头);
+/// v5: `register_tool` / `unregister_tool` 改成异步操作约定 (见 plugin_api.h 文件头);
 ///     `call_tool_async` 更名为 `call_tool` (异步已是默认, 名字不再带后缀);
 ///     基线与最低版本重置
 #define AGENTXX_PLUGIN_IFACE_AGENT_TOOLS_VERSION     5
@@ -377,7 +377,7 @@ typedef struct AgentxxPluginToolsIface {
 
 #define AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION             AGENTXX_TABLE_ID("agent_permission")
 /// v2: 全部成员增加 `agent` 参数 (权限中间件与工作区都是 per-agent)
-/// v3: 全部成员改成异步操作契约 (`check_paths` 的判定数组经 `payload` 以 JSON 数组交回);
+/// v3: 全部成员改成异步操作约定 (`check_paths` 的判定数组经 `payload` 以 JSON 数组交回);
 ///     基线与最低版本重置
 #define AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION_VERSION     3
 #define AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION_MIN_VERSION 3
@@ -491,7 +491,7 @@ typedef struct AgentxxPluginPermissionIface {
 /// v2: 全部成员增加 `agent` 参数 (会话属于某个 agent)
 /// v3: 表尾追加会话工作目录与"是否已取消"查询 (原在插件框架通用表里的业务成员);
 ///     基线随本代重置为完整布局
-/// v4: 改成异步操作契约 (`get_share_store` / `emit_message_tip` /
+/// v4: 改成异步操作约定 (`get_share_store` / `emit_message_tip` /
 ///     `add_share_store` / `get_session_work_dir`); `is_canceled` 保持同步
 ///     (本地原子标记, 任意线程直接读); 基线与最低版本重置
 /// v5: 补齐会话消息读写 —— 删除 `emit_message_tip` (提示消息改用
@@ -637,7 +637,7 @@ typedef struct AgentxxPluginSessionIface {
      * `image_urls` / `audio_urls` / `video_urls` / `reasoning_content` / `extra` 等。
      *
      * 读时每条多一个 `id` (`llm_000001` 递增), 写时忽略; id 只在进程内稳定
-     * (不落库, 重启后按加载顺序重新分配)。
+     * (不写入数据库, 重启后按加载顺序重新分配)。
      *
      * 写入相当于直接改会话上下文: 主程序不做结构校验 (tool_calls 与 tool 结果是否
      * 配对、是否有 system 开头等由插件自己负责)。写入后下一轮模型调用就能看到。
@@ -701,7 +701,7 @@ typedef struct AgentxxPluginSessionIface {
 
 #define AGENTXX_PLUGIN_IFACE_AGENT_MODEL             AGENTXX_TABLE_ID("agent_model")
 /// v2: `get_config` 增加 `agent` 参数
-/// v3: `get_config` 改成异步操作契约
+/// v3: `get_config` 改成异步操作约定
 #define AGENTXX_PLUGIN_IFACE_AGENT_MODEL_VERSION     3
 #define AGENTXX_PLUGIN_IFACE_AGENT_MODEL_MIN_VERSION 3
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
@@ -726,7 +726,7 @@ typedef struct AgentxxPluginModelIface {
 /// v2: 全部成员增加 `agent` 参数 (提示词按 agent 贡献/合成)
 /// v3: 表尾追加工具提示词查询 (原在插件框架通用表里的业务成员);
 ///     基线随本代重置为完整布局
-/// v4: 全部成员改成异步操作契约
+/// v4: 全部成员改成异步操作约定
 #define AGENTXX_PLUGIN_IFACE_AGENT_PROMPT_VERSION     4
 #define AGENTXX_PLUGIN_IFACE_AGENT_PROMPT_MIN_VERSION 4
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
@@ -769,7 +769,7 @@ typedef struct AgentxxPluginPromptIface {
 
 #define AGENTXX_PLUGIN_IFACE_AGENT_RESOURCES             AGENTXX_TABLE_ID("agent_resources")
 /// v2: 全部成员增加 `agent` 参数 (资源按挂载应用, 每个 agent 各一份)
-/// v3: 全部成员改成异步操作契约 (登记类完成时已生效, `get_own_resources` 的清单经
+/// v3: 全部成员改成异步操作约定 (登记类完成时已生效, `get_own_resources` 的清单经
 ///     `payload` 交回)
 #define AGENTXX_PLUGIN_IFACE_AGENT_RESOURCES_VERSION     3
 #define AGENTXX_PLUGIN_IFACE_AGENT_RESOURCES_MIN_VERSION 3
@@ -873,7 +873,7 @@ typedef struct AgentxxPluginGraphNodeTypeSpec {
     uint32_t                          struct_size;
     uint32_t                          _reserved;  ///< 8 字节补齐
     PluginxxStringView                type;       ///< 节点类型名 (须全局唯一)
-    AgentxxPluginGraphNodeRunStartFn  run_start;  ///< 节点执行 (操作契约)
+    AgentxxPluginGraphNodeRunStartFn  run_start;  ///< 节点执行 (操作约定)
     AgentxxPluginGraphNodeRunCancelFn run_cancel; ///< 可空
     void*                             user_data;  ///< 原样转给 run_start/run_cancel
     /// 可选节点 config JSON Schema (Draft 2020-12 片段; 仅供导出/文档, 引擎不校验)
@@ -891,7 +891,7 @@ typedef struct AgentxxPluginGraphNodeTypeSpec {
 ///   回退默认图并记日志)
 #define AGENTXX_PLUGIN_IFACE_AGENT_GRAPH             AGENTXX_TABLE_ID("agent_graph")
 /// v2: 全部成员增加 `agent` 参数 (图注册表与图定义都是 per-agent)
-/// v3: 全部成员改成异步操作契约 (注册类完成时已生效, 读取类结果经 `payload` 交回)
+/// v3: 全部成员改成异步操作约定 (注册类完成时已生效, 读取类结果经 `payload` 交回)
 #define AGENTXX_PLUGIN_IFACE_AGENT_GRAPH_VERSION     3
 #define AGENTXX_PLUGIN_IFACE_AGENT_GRAPH_MIN_VERSION 3
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
@@ -956,7 +956,7 @@ typedef struct AgentxxPluginGraphIface {
 /// 插件自己就拿着 agent 引用 (挂载时下发), 不需要问主程序"我在谁身上";
 /// 本表的用途是诊断与自查 (例如启动日志、测试断言)。
 #define AGENTXX_PLUGIN_IFACE_AGENT_MOUNT             AGENTXX_TABLE_ID("agent_mount")
-/// v2: 两个成员改成异步操作契约 (摘要在完成回调的 `payload` 里)
+/// v2: 两个成员改成异步操作约定 (摘要在完成回调的 `payload` 里)
 #define AGENTXX_PLUGIN_IFACE_AGENT_MOUNT_VERSION     2
 #define AGENTXX_PLUGIN_IFACE_AGENT_MOUNT_MIN_VERSION 2
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
@@ -1002,7 +1002,7 @@ typedef struct AgentxxPluginMountIface {
 /// 需要 agent 级操作 (查挂了哪些插件等) 时直接当 agentId 用。
 #define AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME             AGENTXX_TABLE_ID("agent_runtime")
 /// v2: 表尾追加 4 个后台任务入口 (submit/cancel/get/list_async_work)
-/// v3: 21 个成员全部改成异步操作契约 (受理即返回, 结果经 cb 交回; 基线重置为整表长度)
+/// v3: 21 个成员全部改成异步操作约定 (受理即返回, 结果经 cb 交回; 基线重置为整表长度)
 #define AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_VERSION     3
 #define AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_MIN_VERSION 3
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
@@ -1034,7 +1034,7 @@ typedef enum AgentxxPluginChannelEventKind {
     AGENTXX_PLUGIN_CHANNEL_EVT_GEN_STATUS,     ///< 生成阶段 (waiting/tool_call/done)
     AGENTXX_PLUGIN_CHANNEL_EVT_TURN_END,       ///< 一轮结束 (text = 最终回答)
     AGENTXX_PLUGIN_CHANNEL_EVT_CONTEXT_STATS,  ///< 上下文统计与累计用量
-    AGENTXX_PLUGIN_CHANNEL_EVT_INPUT_ACK,      ///< 输入受理回执
+    AGENTXX_PLUGIN_CHANNEL_EVT_INPUT_ACK,      ///< 输入受理应答
     AGENTXX_PLUGIN_CHANNEL_EVT_QUEUE_STATE,    ///< 队列状态
     AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT,      ///< 需要人工答复 (interrupt_id + payload)
     AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT_EXPIRED, ///< 询问已过期
@@ -1195,7 +1195,7 @@ typedef struct AgentxxPluginAsyncWorkSpec {
     int32_t kind;
     /// 中断策略: 0 = bubble 1 = deny 2 = allow; -1 = 跟随创建者配置
     int32_t interrupt_policy;
-    /// 任务会话是否落盘: 0 = 否, 1 = 是, -1 = 跟随创建者配置
+    /// 任务会话是否写入磁盘: 0 = 否, 1 = 是, -1 = 跟随创建者配置
     int32_t session_store;
     int32_t _reserved;
     int64_t interrupt_timeout_ms; ///< 0 = 不限
@@ -1425,7 +1425,7 @@ typedef struct AgentxxPluginRuntimeIface {
         PluginxxString*          error_out
     );
 
-    /* ---- 后台任务 (v2 尾部追加, v3 起改为异步操作契约) ---- */
+    /* ---- 后台任务 (v2 尾部追加, v3 起改为异步操作约定) ---- */
 
     /// 提交一个后台任务 (入队即返回; 结果发到 `agentxx.agent.async.done`)
     /// - 只校验参数, 不因额度/排队被拒 (额度只影响何时起跑)

@@ -363,7 +363,7 @@ void testBuiltinCommands() {
     }
     XX_TEST_EXPECT_TRUE(helpUsesList);
 
-    // 内置表能直接喂给匹配器: 只发根命令 / 跟子命令 + 参数
+    // 内置表能直接传给匹配器: 只发根命令 / 跟子命令 + 参数
     const auto rootHit = parseCommand("/agentxx-cmd", defs);
     XX_TEST_EXPECT_TRUE(rootHit.matched);
     XX_TEST_EXPECT_EQ(rootHit.name, root);
@@ -407,7 +407,7 @@ void testCommand() {
         XX_TEST_EXPECT_TRUE(result.matched);
         XX_TEST_EXPECT_EQ(result.name, root + " info");
     }
-    // 长名优先 (`information` 不应被 `info` 吃掉)
+    // 长名优先 (`information` 不应被 `info` 截走)
     {
         auto result = parseCommand("/agentxx-cmd information", defs);
         XX_TEST_EXPECT_TRUE(result.matched);

@@ -215,7 +215,7 @@
   // 参数：label(text)、value(float, 必填)、total(float, 默认 100)、unit(string, 默认 %)
   kit.progressRow = function (params, env) { return expand("progressRow", params || {}, env); };
 
-  // 在这里渲染一个槽位的内容（应用预留的或插件声明的）；没写 fallback 时不占位
+  // 在这里渲染一个插槽的内容（应用预留的或插件声明的）；没写 fallback 时不占位
   // 参数：slot(string, 必填)、args(json)、fallback(item)
   kit.slot = function (params, env) { return expand("slot", params || {}, env); };
 

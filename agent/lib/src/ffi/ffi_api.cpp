@@ -343,7 +343,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_destroy(AgentxxFFIAgent* a, AgentxxString* 
 }
 
 // ---------------------------------------------------------------------------
-// 调用 (提交 + 回执)
+// 调用 (提交 + 应答)
 // ---------------------------------------------------------------------------
 
 int32_t AGENTXX_FFI_CALL agentxx_ffi_call(

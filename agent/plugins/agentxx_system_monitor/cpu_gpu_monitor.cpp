@@ -53,7 +53,7 @@ struct CachedGpuAdapter {
 /// 两者都是 **CpuGpuMonitor::Impl 的实例成员** (不再是函数级 static):
 /// 枚举/PDH 采样都带 lazy 构建与可变的查询句柄, 同进程多实例并发查询会读写同一
 /// 份 static (数据竞争); 且 PDH 句柄的创建/释放必须与实例生命周期配对,
-/// 见多实例契约"禁止可变全局/函数级 static 保存实例状态"。
+/// 见多实例约定"禁止可变全局/函数级 static 保存实例状态"。
 struct GpuAdapterCache {
     std::vector<CachedGpuAdapter> adapters;
     bool                          built = false;
@@ -571,8 +571,8 @@ struct LinuxGpuCacheEntry {
 ///
 /// 属于 **CpuGpuMonitor::Impl 实例成员**: 枚举本身读写 sysfs 且带 lazy 构建,
 /// 若放在函数级 static 中, 同进程多个插件实例 (各自线程/io_context) 并发查询
-/// 会同时读写同一份缓存 (数据竞争, TSan 可复现); 同时违反多实例契约
-/// 契约"禁止可变全局/函数级 static 保存实例状态"。
+/// 会同时读写同一份缓存 (数据竞争, TSan 可复现); 同时违反多实例约定
+/// 约定"禁止可变全局/函数级 static 保存实例状态"。
 struct LinuxGpuCache {
     std::vector<LinuxGpuCacheEntry> entries;
     bool                            built = false;
@@ -994,7 +994,7 @@ struct MacGpuEntry {
 ///
 /// 属于 **CpuGpuMonitor::Impl 实例成员**: 缓存持 IOKit 服务句柄且 lazy 构建,
 /// 若放在函数级 static 中, 同进程多个插件实例 (各自线程/io_context) 并发查询会
-/// 同时读写同一份缓存 (数据竞争), 句柄释放时机也不再跟随实例 (违反多实例契约
+/// 同时读写同一份缓存 (数据竞争), 句柄释放时机也不再跟随实例 (违反多实例约定
 /// "禁止可变全局/函数级 static 保存实例状态")。
 struct MacGpuCache {
     std::vector<MacGpuEntry> entries;

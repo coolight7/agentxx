@@ -39,7 +39,7 @@
 ///         postRedraw();
 ///         return true;
 ///     }
-///     return true;   // 弹窗吞掉其余事件
+///     return true;   // 弹窗忽略其余事件
 /// }
 /// ```
 #include "agentxx-client/io/tui/framework/ui_hit.h"

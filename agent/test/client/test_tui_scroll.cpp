@@ -603,11 +603,11 @@ static void testHistoryPrependAnchoring() {
 //
 // 分页请求在飞期间用户继续上滑, 攒下的行数都是按"新增区高度尚未补齐"的列表
 // 算的; 页面前插后一落实就跨过刚加载出来的那一段 (看起来就是直接跳到新加载
-// 消息的开头)。屏遮期间滚轮被吞掉且不累积行数, 恢复后从当前视口继续。
+// 消息的开头)。屏遮期间滚轮被忽略且不累积行数, 恢复后从当前视口继续。
 // ---------------------------------------------------------------------------
 
 static void testScrollSuspensionDuringHistoryLoad() {
-    // ---- 屏遮: 滚轮被吞掉, 视口与待落实行数都不变 ----
+    // ---- 屏遮: 滚轮被忽略, 视口与待落实行数都不变 ----
     {
         ScrollFixture f;
         f.addHistory(8);
@@ -626,7 +626,7 @@ static void testScrollSuspensionDuringHistoryLoad() {
 
         f.comp->setScrollSuspended(true);
         XX_TEST_EXPECT_TRUE(f.comp->isScrollSuspended());
-        // 屏遮期间的滚轮: 事件仍由列表吃掉 (不冒到别的组件), 但不移动视口
+        // 屏遮期间的滚轮: 事件仍由列表拦截 (不冒到别的组件), 但不移动视口
         for (int i = 0; i < 20; ++i) {
             XX_TEST_EXPECT_TRUE(f.wheel(ftxui::Mouse::WheelUp));
         }
@@ -1760,11 +1760,11 @@ static void testNavStripButtons() {
         XX_TEST_EXPECT_TRUE(f.comp->isStickToBottom());
     }
 
-    // ---- 按钮点击不得被"折叠消息"吃掉 (命中判定顺序) ----
+    // ---- 按钮点击不得被"折叠消息"拦截 (命中判定顺序) ----
     {
         ScrollFixture f;
         // 首条为**展开的长 Tip** (可折叠): 它占满整个视口, 因此按钮组所在的行
-        // 同时也是该消息的命中行 —— 点按钮必须只跳转, 不被折叠判定吃掉
+        // 同时也是该消息的命中行 —— 点按钮必须只跳转, 不被折叠判定拦截
         f.sharedState.mutate([&](TUIRenderState& st) {
             std::string body;
             for (int i = 0; i < 40; ++i) {
@@ -3488,7 +3488,7 @@ TestResult testTuiScroll() {
         });
         g.render(); // 思考流走增量渲染 (子项数 = 头部 1 + 尾部块 1)
         g.sharedState.mutate([&](TUIRenderState& st) {
-            clearStream(st); // 流结束 (提交落盘 + 复位流式状态)
+            clearStream(st); // 流结束 (提交写入磁盘 + 复位流式状态)
         });
         g.render(); // 无 token 帧
 
@@ -3658,7 +3658,7 @@ TestResult testTuiScroll() {
 
         // 已知工具 (注册了类型级渲染器): 显示名 "List", 不出现原始工具名
         // (显示名与阶段说明是相邻的两个文本节点, 样式不同 -> 屏幕文本中夹 ANSI
-        //  转义序列, 故先剥离再按纯文本断言; 两者之间是骨架里的 " · ")
+        //  转义序列, 故先剥离再按纯文本断言; 两者之间是格式里的 " · ")
         f.sharedState.mutate([&](TUIRenderState& st) {
             st.genToolName = "agentxx_filesystem_list";
         });

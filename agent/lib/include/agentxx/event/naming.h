@@ -9,7 +9,7 @@ namespace agentxx {
 namespace events {
 namespace naming {
 
-/// 命名契约: 总线主题 / 事件中心事件名 / 功能埋点 id 共用一套前缀规则
+/// 命名约定: 总线主题 / 事件中心事件名 / 功能埋点 id 共用一套前缀规则
 ///
 /// 三族命名空间, **写** (注册/发布) 只能落在自己那一族的根下, **读** (订阅/等待)
 /// 可以跨族:
@@ -57,7 +57,7 @@ inline constexpr std::string_view kAgentAsyncDoneEvent = "agentxx.agent.async.do
 inline constexpr std::string_view kAgentAsyncNotifyOwner = "async_work";
 
 /// client 端插件数据的主题段 (客户端插件上行到 agent 总线)
-/// - 组装结果: `agentxx.client.plugin.<插件名>.<事件名>`
+/// - 生成结果: `agentxx.client.plugin.<插件名>.<事件名>`
 inline constexpr std::string_view kClientPluginDataPrefix = "agentxx.client.plugin.";
 
 /// 名字最大长度 (字符数, 按字节计; 主题与事件名同一上限)

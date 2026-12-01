@@ -191,7 +191,7 @@ Element StatusBarComponent::OnRender() {
         std::string{kSettingsHitId}
     );
 
-    // 组装: 左段 = 模型信息 + 插件左项; 右段 = 插件右项 + Sessions + Settings
+    // 拼接: 左段 = 模型信息 + 插件左项; 右段 = 插件右项 + Sessions + Settings
     std::vector<Element> leftChildren = {
         text(" "),
         std::move(modelInfo),

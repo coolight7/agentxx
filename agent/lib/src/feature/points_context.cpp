@@ -23,7 +23,7 @@ size_t TokenEstimator::estimateText(std::string_view text) const {
         const unsigned char byte = static_cast<unsigned char>(text[i]);
         if (byte >= 0xF8) {
             // 0xF8-0xFF: 无效 UTF-8 前导 (5/6 字节编码已被 RFC 3629 废弃),
-            // 按 ascii 单字节处理, 避免吞掉后续字节少计
+            // 按 ascii 单字节处理, 避免忽略后续字节少计
             step = 1;
             ++asciiCount;
             continue;

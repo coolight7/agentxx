@@ -139,10 +139,10 @@ public:
     ) const;
 
     /// 并发执行一批已准备好的工具调用 (batch 内全部为并行安全调用)
-    /// - 结果按 batch 内顺序写入 `outMsgs` 对应槽位 (并发完成顺序 ≠ 提交顺序)
+    /// - 结果按 batch 内顺序写入 `outMsgs` 对应位置 (并发完成顺序 ≠ 提交顺序)
     /// - 工具触发的中断 (NodeInterrupt) 记为 `[Interrupt]` 结果并置 `outInterrupted`
     /// - 取消 (CanceledException) 与其他异常记入 `outError` 并按批次停止新调用:
-    ///   未启动/未完成的槽位保持空, 由调用方补取消占位
+    ///   未启动/未完成的位置保持空, 由调用方补取消占位
     asio::awaitable<void> runToolBatch(
         const std::vector<PreparedToolCall>&               batch,
         std::vector<std::optional<neograph::ChatMessage>>& outMsgs,
@@ -150,7 +150,7 @@ public:
         bool&                                              outInterrupted
     ) const;
 
-    /// 执行单个已准备的调用并组装结果消息 (run + finalize + 结果消息封装)
+    /// 执行单个已准备的调用并生成结果消息 (run + finalize + 结果消息封装)
     /// - 无需执行 (shortCircuit) 时直接给出结果消息
     /// - 取消: `*outError` 记录异常并返回 nullopt (调用方补占位)
     /// - 中断: `*outInterrupted` 置位并返回 `[Interrupt]` 结果消息
@@ -162,9 +162,9 @@ public:
         bool*                   outInterrupted
     ) const;
 
-    /// 执行单条已准备的调用并把结果写入槽位, 所有异常在此统一处理 (不向外抛)
-    /// - 取消 (含 asio 取消导致的 operation_aborted): 记为 `outError`, 槽位保持空
-    /// - 中断 (NodeInterrupt): 置 `outInterrupted`, 槽位写 `[Interrupt]` 结果
+    /// 执行单条已准备的调用并把结果写入位置, 所有异常在此统一处理 (不向外抛)
+    /// - 取消 (含 asio 取消导致的 operation_aborted): 记为 `outError`, 位置保持空
+    /// - 中断 (NodeInterrupt): 置 `outInterrupted`, 插槽写 `[Interrupt]` 结果
     /// - 其余异常: 默认按取消处理 (普通工具错误已在 [runPreparedToolCall] 内转为结果文本)
     /// - 派生协程调用它时不得让异常逃逸 (detached 处理器的未捕获异常会终止进程)
     asio::awaitable<void> runPreparedToolCallGuarded(

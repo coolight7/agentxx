@@ -218,7 +218,7 @@ int main(int argn, char** argv) {
     SetConsoleOutputCP(CP_UTF8);
 #endif
 #if XX_IS_WIN_D && defined(_DEBUG)
-    // 调试 CRT 的断言默认弹模态对话框: 无人值守跑测试时会卡住, 而且对话框会创建
+    // 调试 CRT 的断言默认弹模态对话框: 自动跑测试时会卡住, 而且对话框会创建
     // 输入法窗口 —— 装了搜狗输入法的机器上, 该窗口过程在 ASan 下会报自己的
     // heap-use-after-free, 把真正的断言信息盖掉。改成写 stderr:
     // 断言文本进日志, 终止语义不变 (STL 的 _STL_REPORT_ERROR 报完仍会 abort)。

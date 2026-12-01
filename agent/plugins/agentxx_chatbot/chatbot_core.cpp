@@ -161,7 +161,7 @@ std::vector<std::string> hardSplit(std::string_view text, size_t limit) {
         }
         out.push_back(chunk);
         rest = rest.substr(chunk.size());
-        // 吃掉断开处的空白, 下一段不以空白开头
+        // 去掉断开处的空白, 下一段不以空白开头
         size_t skip = 0;
         while (skip < rest.size() && rest[skip] == ' ') {
             ++skip;

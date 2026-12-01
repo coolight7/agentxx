@@ -6,7 +6,7 @@
 /// 3. 频道分发: `agentxx.client.ready` / `turn_end` / `user_input` → 插件回调
 /// 4. 命令执行: /example (send 动作) / example_toast (toast 动作)
 /// 5. 跨端数据: send_plugin_data → adapter sendPluginData (WirePluginDataUp 路径)
-/// 6. disable/enable 恢复与 unload 清理 (含 Info 栏段落注册/摘除信号)
+/// 6. disable/enable 恢复与 unload 清理 (含 Info 栏段落注册/移除信号)
 /// 13b. agentxx_chatbot client 插件: 侧边栏「机器人」栏 (面板注册 / 快照渲染 /
 ///      刷新请求 / 坏载荷容错 / 卸载清理)
 /// 18. 通用交互: bind/unbind 覆盖 + 精确优先 vs fallback + 上下文原样转发
@@ -120,7 +120,7 @@ asio::awaitable<void> drainPlugin(
 
 /// client 表调用的结果 (测试夹具)
 ///
-/// client 六张表都是异步操作契约。测试协程与 `ClientPluginManager` 的 io 线程是**同一个
+/// client 六张表都是异步操作约定。测试协程与 `ClientPluginManager` 的 io 线程是**同一个
 /// 线程**, 因此表操作在提交点内联完成: 提交返回时 `done` 已经是 true。
 struct ClientCall {
     bool        accepted = false; ///< 入口是否受理 (false = 立即被拒, 原因在 payload)
@@ -1006,7 +1006,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         if (ifaceNet) {
             XX_TEST_EXPECT_EQ(ifaceNet->version, PLUGINXX_IFACE_NET_VERSION);
 
-            // 表入口是异步操作契约: 提交后结果经完成回调交回 (client io 线程)
+            // 表入口是异步操作约定: 提交后结果经完成回调交回 (client io 线程)
             struct WaitDone {
                 std::mutex              mutex;
                 bool                    done   = false;
@@ -1283,7 +1283,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     any = true;
                 }
             }
-            XX_TEST_EXPECT_FALSE(any); // 全部摘除
+            XX_TEST_EXPECT_FALSE(any); // 全部移除
         }
     }
     // 内容跟着实例撤销 (声明项与内容一起摘)
@@ -1920,7 +1920,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             auto toastBefore = adapter->toastCount();
             mgr->invokeCommand("sysinfo", R"({})");
             co_await drainPlugin(mgr, "agentxx_system_monitor");
-            // 命令回调是异步操作契约: 插件回传内容前可能还要等一次表调用
+            // 命令回调是异步操作约定: 插件回传内容前可能还要等一次表调用
             // (查询服务端插件清单), 因此这里等到 toast 出现, 不假设它已就绪
             XX_TEST_EXPECT_TRUE(
                 co_await waitUntil([&] { return adapter->toastCount() > toastBefore; }, 5000)
@@ -2066,7 +2066,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
 
             auto reg            = mgr->uiRegistrySnapshot();
             bool hasPlanSection = false;
-            // 段落是 `info` 槽位上的一份内容 (插件推 `{"blocks":[…]}`)
+            // 段落是 `info` 插槽上的一份内容 (插件推 `{"blocks":[…]}`)
             auto planSnap = mgr->uiContentSnapshot();
             const auto* planContent
                 = planSnap
@@ -2082,7 +2082,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 XX_TEST_EXPECT_TRUE(dump.find("[~] do step 1") != std::string::npos);
                 XX_TEST_EXPECT_TRUE(dump.find("[#] done step 0") != std::string::npos);
                 XX_TEST_EXPECT_TRUE(dump.find("test note 123") != std::string::npos);
-                // 验证 "|- " 前缀 + Graph 按钮的布局契约: 前缀文本与按钮是**相邻两项**
+                // 验证 "|- " 前缀 + Graph 按钮的布局约定: 前缀文本与按钮是**相邻两项**
                 // (客户端把相邻的 Text + Button 渲染在同一行, 按钮紧跟文本之后),
                 // 动作是 dispatch (描述层规范写法)
                 XX_TEST_EXPECT_TRUE(secItems.is_array());
@@ -2183,7 +2183,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             }
 
             // 14.4 历史恢复路径 (重启/重连/切换会话后由 Sync 回放的 Tool 消息):
-            // 没有任何 EVT_DELTA / update_tool_decor 推送, 渲染内容由 `tool` 槽位上的
+            // 没有任何 EVT_DELTA / update_tool_decor 推送, 渲染内容由 `tool` 插槽上的
             // 声明项 + 内容从消息自带的参数/结果推导 —— 改动前此类消息走通用渲染
             // (折叠头显示原始 toolName "agentxx_planning" + 参数/结果原文)
             {
@@ -3490,7 +3490,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(syncMgr->hasPendingClose());
 
         // 直接构造的伪实例 (无 stop 入口, 只有测试会这样构造) 仍走同步关闭:
-        // 契约要求真实插件必须导出 start/stop, 但关闭守卫不能因此变成无条件泄漏。
+        // 约定要求真实插件必须导出 start/stop, 但关闭守卫不能因此变成无条件泄漏。
         auto legacy      = std::make_shared<agentxx::plugin::ClientPluginInstance>("fake_legacy");
         legacy->manager  = syncMgr;
         legacy->self     = legacy;
@@ -3582,7 +3582,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             io.poll();
         };
 
-        // 禁用: 主程序侧摘除 + stop 事务已走完 (disable 返回即已落定)
+        // 禁用: 主程序侧移除 + stop 事务已走完 (disable 返回即已落定)
         runLocal([&]() -> asio::awaitable<void> {
             co_await mgr2->disable("fake_lifecycle");
         });
@@ -3785,7 +3785,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         mgr2->setSessionId("sess-rollback");
 
         const std::string dsoPath = AGENTXX_TEST_CLIENT_START_FAIL_PLUGIN_PATH;
-        // 这三份内容是否还在快照里 (槽位 + 短名)
+        // 这三份内容是否还在快照里 (插槽 + 短名)
         auto hasContent = [](const std::shared_ptr<const agentxx::plugin::ClientUiSnapshot>& snap,
                              std::string_view                                              slot,
                              const char*                                                   id) {
@@ -3907,7 +3907,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(cache.lookup("k4", 1) != nullptr);
         XX_TEST_EXPECT_EQ(cache.version("k1"), uint64_t{0});
 
-        // 插件失效: 剩余条目的版本号递增 (即使条目被摘除)
+        // 插件失效: 剩余条目的版本号递增 (即使条目被移除)
         const uint64_t versionK2 = cache.version("k2");
         cache.invalidatePlugin("p");
         XX_TEST_EXPECT_TRUE(cache.lookup("k2", 1) == nullptr);
@@ -4663,7 +4663,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 );
             }
 
-            // 31.4 卸载: 注册表摘除 (按键不再派发)
+            // 31.4 卸载: 注册表移除 (按键不再派发)
             {
                 auto  spec = makeSpec("ctrl+shift+p", "unload case");
                 auto* bind = keybindRegister(instK->hostView(), ifaceKey, &spec);
@@ -4744,18 +4744,18 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(mgrC->registerKeybind(owner.get(), &specOwnerLose) == nullptr);
         XX_TEST_EXPECT_EQ(mgrC->uiRegistrySnapshot()->keybindConflicts.size(), size_t{1});
 
-        // 占用方被摘除 (插件禁用/卸载): 键位空出 + 冲突记录清空
+        // 占用方被移除 (插件禁用/卸载): 键位空出 + 冲突记录清空
         mgrC->detachDomainRegistrations(other.get());
         XX_TEST_EXPECT_TRUE(mgrC->uiRegistrySnapshot()->keybindConflicts.empty());
         XX_TEST_EXPECT_EQ(mgrC->uiRegistrySnapshot()->keybinds.size(), size_t{0});
 
-        // 请求方被摘除: 记录作废 (重新启用后由插件 start 事务重新尝试)
+        // 请求方被移除: 记录作废 (重新启用后由插件 start 事务重新尝试)
         auto specOtherBack = makeBind("ctrl+alt+k", "other back");
         XX_TEST_EXPECT_TRUE(mgrC->registerKeybind(other.get(), &specOtherBack) != nullptr);
         auto specOwnerAgain = makeBind("ctrl+alt+k", "owner again");
         XX_TEST_EXPECT_TRUE(mgrC->registerKeybind(owner.get(), &specOwnerAgain) == nullptr);
         XX_TEST_EXPECT_EQ(mgrC->uiRegistrySnapshot()->keybindConflicts.size(), size_t{1});
-        mgrC->detachDomainRegistrations(owner.get()); // 只摘除请求方
+        mgrC->detachDomainRegistrations(owner.get()); // 只移除请求方
         XX_TEST_EXPECT_TRUE(mgrC->uiRegistrySnapshot()->keybindConflicts.empty());
         XX_TEST_EXPECT_EQ(mgrC->uiRegistrySnapshot()->keybinds.size(), size_t{1}); // 占用方键位仍在
     }
@@ -5021,7 +5021,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 XX_TEST_EXPECT_EQ(otherJs.displayName, std::string{"js_async_wait"});
                 XX_TEST_EXPECT_TRUE(!otherJs.matched);
 
-                // 展示面: 状态栏 / Info 栏 / 面板 / 命令 (脚本注册槽位上的内容)
+                // 展示面: 状态栏 / Info 栏 / 面板 / 命令 (脚本注册插槽上的内容)
                 {
                     // 内容先由主程序问一次 (脚本的 generate 回它算好的那一份)
                     XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
@@ -5163,7 +5163,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 }
 
                 // 网络: 要结果的动作给 Promise (`net.info` / `netCall`), 结果经 toast 补上
-                // - 表入口是异步操作契约: 命令回调只同步返回一句"探测中"
+                // - 表入口是异步操作约定: 命令回调只同步返回一句"探测中"
                 // - 命令动作由脚本异步交回 (JS 线程 → io 线程), 先等第一条 toast
                 {
                     const int before = adapterJs->toastCount();
@@ -5247,7 +5247,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     );
                 }
 
-                // 禁用 → 注册项与缓存一齐摘除; 启用 → start 重跑脚本重新注册
+                // 禁用 → 注册项与缓存一齐移除; 启用 → start 重跑脚本重新注册
                 co_await mgrJs->disable("example_js");
                 {
                     auto reg    = mgrJs->uiRegistrySnapshot();
@@ -5438,7 +5438,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     XX_TEST_EXPECT_EQ(view->order, 7);
                     XX_TEST_EXPECT_TRUE(view->dataJson.find("\"align\"") != std::string::npos);
                 }
-                // 未知槽位拒绝
+                // 未知插槽拒绝
                 PluginxxUiEntrySpec bad = entry;
                 const std::string   badType = "no_such_slot";
                 bad.type = PluginxxStringView{badType.data(), badType.size()};
@@ -5448,7 +5448,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 );
             }
 
-            // 内容: 同一 id 放在 status 槽位上 (依赖 state 变量)
+            // 内容: 同一 id 放在 status 插槽上 (依赖 state 变量)
             {
                 PluginxxUiContentSpec spec{};
                 spec.version     = 1;
@@ -5581,7 +5581,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 XX_TEST_EXPECT_TRUE(arrived);
             }
 
-            // 停用: 声明项 / 内容 / 自建槽位一起撤销
+            // 停用: 声明项 / 内容 / 自建插槽一起撤销
             {
                 PluginxxUiSlotSpec slotSpec{};
                 slotSpec.version     = 1;

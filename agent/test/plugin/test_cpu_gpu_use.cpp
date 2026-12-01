@@ -205,7 +205,7 @@ asio::awaitable<TestResult>
                 /// "物理内存 - 可回收页" 计算, 防止页统计方式写反)
                 uint64_t used = j.value("mem_used_mb", uint64_t{0});
                 XX_TEST_EXPECT_TRUE(used <= total);
-                /// 可用内存: 能力契约要求内存给出"可用量 + 总量" (其他插件/主程序据此
+                /// 可用内存: 能力约定要求内存给出"可用量 + 总量" (其他插件/主程序据此
                 /// 判断压力); 各平台的已用量都由可用量反推, 两者必须互补 (MB 取整允许 1 的差)
                 uint64_t memAvailable = j.value("mem_available_mb", uint64_t{0});
                 XX_TEST_EXPECT_TRUE(memAvailable > 0);

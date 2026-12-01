@@ -295,7 +295,7 @@ asio::awaitable<neograph::ChatCompletion> ModelCallWrapNode::onReceiveToken(
             accountSessions->sessionStore->addUsage(accountSessionId, rec);
         }
         // 会话累计用量 (界面显示"本会话已消耗多少 token"): 与用量记录在同一处记账,
-        // 保证界面数字与落盘记录使用同一套规则 (不持久化时界面照样有数字);
+        // 保证界面数字与写入磁盘记录使用同一套规则 (不持久化时界面照样有数字);
         // 失败记录的用量为 0, 累加不影响结果
         if (accountSessions) {
             if (auto session = accountSessions->get(accountSessionId);
@@ -800,7 +800,7 @@ void ModelCallWrapNode::repairMessages(neograph::graph::NodeInput& in) {
                 .flags   = neograph::MessageFlag::AutoInserted,
             };
             // 与旧实现一致: 直接写入上下文但不产生通道事件 (不在 UI 层插入该消息),
-            // 因此这里只追加 (不请求节流落盘; 紧随其后的轮末权威保存会落盘)
+            // 因此这里只追加 (不请求节流写入磁盘; 紧随其后的轮末权威保存会写入磁盘)
             session->appendMessages({std::move(userMsg)}, false);
         }
     }
@@ -1212,7 +1212,7 @@ asio::awaitable<void> ModelCallWrapNode::baseRun(
             // 独立消息附加, 不写进 system 消息
             newSystemMsg.content = agentCtxPtr->buildSystemPromptStable(in.ctx.thread_id);
         }
-        // 不请求节流落盘: 系统提示词属每轮重建的派生内容, 由轮末权威保存落库
+        // 不请求节流写入磁盘: 系统提示词属每轮重建的派生内容, 由轮末权威保存写入数据库
         session->setSystemMessage(std::move(newSystemMsg), false);
         agentxx::nodes::updateMessagesMeta(agentCtxPtr, in.state, in.ctx.thread_id);
     }
@@ -1312,7 +1312,7 @@ asio::awaitable<void> ModelCallWrapNode::baseRun(
         // 不要在这里加"这类错误不重试"的判断, 也不要根据错误文本/网络响应推断
         // "上下文超限 → 先压缩再重试": 前者会把本来重试一次就能过去的失败直接结束
         // 本轮 (上游的 401/400 也可能来自代理、网关或半个响应), 后者经常误判
-        // (400/413 与 "context length" 一类字样并不等于我们真的超限), 误判就是白压缩
+        // (400/413 与 "context length" 一类字样并不等于本项目真的超限), 误判就是白压缩
         // 一次历史。上下文长度统一由自动压缩处理 (默认超过上限 75% 时触发, 见
         // SummarizationMiddlewareHandle)。
         const auto errKind = classifyLlmError(errInfo);

@@ -29,7 +29,7 @@ constexpr const char* kTruncatedNotice = "…（本条内容过长已截断）";
 /// 账号上线后多久仍没收到群全量消息就提示“去开平台权限”
 constexpr int64_t kFullModeHintDelayMs = 180000;
 
-/// 包一层: 协程体的异常在这里记日志, 不让它被 `asio::detached` 默默吞掉
+/// 包一层: 协程体的异常在这里记日志, 不让它被 `asio::detached` 默默忽略
 ///
 /// 写成普通函数 (不是 lambda) 才能让帧自己持有入参 —— 项目约定: 不要用内联调用的
 /// lambda 协程作为 enqueue 参数, 帧里只有闭包指针, 闭包可能比协程先死。
@@ -46,9 +46,9 @@ asio::awaitable<void> runLogged(const char* tag, asio::awaitable<void> body) {
 
 /// 小文本文件读取: 成功把内容写进 `out` 并返回 true
 ///
-/// - 只读**已经落盘**的本地路径 (远端 URL 不读)
+/// - 只读**已经写入磁盘**的本地路径 (远端 URL 不读)
 /// - 上限由 `behavior.attachments.inlineTextMaxBytes` 给 (0 = 关)
-/// - 判文本: 不含 NUL 字节且是合法 UTF-8 (二进制文件塞进输入会把后面的内容搅乱)
+/// - 判文本: 不含 NUL 字节且是合法 UTF-8 (二进制文件混进输入会把后面的内容搅乱)
 /// - 读失败 (权限/文件没了) 一律当"不能内联", 调用方退回只给路径
 bool inlineTextFile(const MediaRef& attachment, std::string& out) {
     if (attachment.localPath.empty() || attachment.sizeBytes == 0) {
@@ -352,14 +352,14 @@ void ChatbotEngine::prepareAttachments(const std::string& chatKey, InboundEvent&
     const std::string policy = config_.behavior.attachmentsFetch;
     for (auto& attachment : event.attachments) {
         if (attachment.localPath.empty() && !attachment.url.empty() && policy == "url") {
-            // 直给平台 URL: 不落盘, 由模型自己拉远端
+            // 直给平台 URL: 不写入磁盘, 由模型自己拉远端
             continue;
         }
         if (!attachment.localPath.empty()) {
             continue;
         }
         // download / auto: 交给入口文件注入的下载实现 (它在插件 io 线程上经主程序的
-        // 网络表落盘, 完成后再写回 `localPath`; 失败时保留 URL 由模型自己拉)
+        // 网络表写入磁盘, 完成后再写回 `localPath`; 失败时保留 URL 由模型自己拉)
         if (runtime_.downloadAttachment) {
             runtime_.downloadAttachment(event.accountId, attachment);
         }
@@ -591,7 +591,7 @@ asio::awaitable<void> ChatbotEngine::onInbound(InboundEvent event) {
     // `mention` 模式下的普通消息: 只进缓冲, 跟下一次被 @ 一起带上去
 }
 
-/* ==================== 组装与投递 ==================== */
+/* ==================== 拼接与投递 ==================== */
 
 std::string ChatbotEngine::assembleInput(
     const std::string&               chatKeyText,

@@ -97,7 +97,7 @@ public:
 
     /// 数据根目录: dataDir 为空时使用默认 ~/.agentxx/
     /// - 注意: 该函数仅做路径解析 (供显式构造场景/默认值展示使用);
-    ///   agent 是否落盘由调用方判断 dataDir 是否为空
+    ///   agent 是否写入磁盘由调用方判断 dataDir 是否为空
     ///   (dataDir 为空 = 不持久化设置/会话/codegraph, 见 AgentConfig::dataDir)
     /// - 输入为相对路径时按当前工作目录解析为绝对路径, 并词法规范化
     inline static std::string getDataDir(std::string_view dataDir) noexcept {

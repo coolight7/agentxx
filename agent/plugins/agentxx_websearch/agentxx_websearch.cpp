@@ -360,7 +360,7 @@ struct WebsearchClientCtx : public ClientPluginBase {
 
 /// 一次工具行的折叠内容 = 参数里的某个字段 (`query` / `url`)
 ///
-/// 折叠头只放一行纯文本, **不带**分隔符 " · " (头行格式由界面统一拼装)。
+/// 折叠头只放一行纯文本, **不带**分隔符 " · " (头行格式由界面统一拼接)。
 static ToolRowSpec websearchRowSpec(std::string field) {
     return {
         .summary = [field = std::move(field)](const ToolRowInput& in) -> std::string {

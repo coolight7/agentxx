@@ -62,7 +62,7 @@ bool fileExists(const std::string& p) {
     return std::filesystem::exists(p, ec);
 }
 
-/// 拼装 JSON 转义后的字符串字段 (经主程序 json 接口表, 避免路径/名称转义错误)
+/// 拼接 JSON 转义后的字符串字段 (经主程序 json 接口表, 避免路径/名称转义错误)
 /// - 转义逻辑统一在 SDK (见 agentxx::plugin::jsonEscape), 此处仅固定本插件的调用形态
 std::string jsonEscapedString(const ShellCtx& ctx, const std::string& value) {
     return agentxx::plugin::jsonEscape(ctx.host, ctx.iface.json, value);

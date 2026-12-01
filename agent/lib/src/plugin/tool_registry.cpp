@@ -28,7 +28,7 @@ bool ToolRegistry::registerTool(
         XX_LOGW("ToolRegistry: tool `{}` conflicts with built-in tool", name);
         return false;
     }
-    // 同名旧缓存 (仅在先摘除后重注册时有值) 必须清掉: 定义可能已变
+    // 同名旧缓存 (仅在先移除后重注册时有值) 必须清掉: 定义可能已变
     dynamicSchemaCache_.erase(name);
     utilxx_base::insertHeterogeneous(tools_, std::move(name), std::move(tool));
     return true;

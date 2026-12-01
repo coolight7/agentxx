@@ -8,9 +8,9 @@
 namespace agentxx {
 namespace test {
 
-/// 事件名拼装 helper (测试用)
+/// 事件名拼接 helper (测试用)
 ///
-/// 命名契约见 `agentxx/event/naming.h`: 事件中心事件名**就是**总线主题, 且必须写全名
+/// 命名约定见 `agentxx/event/naming.h`: 事件中心事件名**就是**总线主题, 且必须写全名
 /// (框架只校验不补前缀)。测试里统一经这里拼, 免得每个字面量都重复前缀。
 
 /// 内置值事件全名: `agentxx.agent.event.<rest>`

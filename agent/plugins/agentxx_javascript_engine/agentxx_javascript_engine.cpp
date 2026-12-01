@@ -349,7 +349,7 @@ enum BridgeMagic {
     B_CLIENT_SEND_PLUGIN_DATA,
     B_CLIENT_SHOW_TOAST,
     B_CLIENT_UPDATE_TOOL_DECOR,
-    // client 侧声明式界面 (声明项 / 内容 / 插件自建槽位)
+    // client 侧声明式界面 (声明项 / 内容 / 插件自建插槽)
     B_CLIENT_REGISTER_UI_ITEM,
     B_CLIENT_UNREGISTER_UI_ITEM,
     B_CLIENT_REGISTER_UI_CONTENT,
@@ -431,7 +431,7 @@ struct JsHookBinding {
 /// 一条由脚本实现的接口表能力行 (功能埋点实现行也是它)
 ///
 /// - 由引擎分配并保留到引擎析构: 主程序把本对象地址作为处理器的 `user_data`,
-///   可能在任意线程读 `fnToken` / `dead` (故为原子); 摘除时只标失效不释放,
+///   可能在任意线程读 `fnToken` / `dead` (故为原子); 移除时只标失效不释放,
 ///   避免还在飞的调用碰到已释放内存
 /// - 脚本函数本体按 `fnToken` 存在实例的 `capCallbacks` 里 (JSValue 只在 JS 线程释放)
 struct JsCapImpl {
@@ -465,7 +465,7 @@ struct JsCapCall {
 /// 一条由脚本实现的执行图节点类型
 ///
 /// - 主程序把本对象地址当 `user_data` (节点执行时回传), 因此必须活到引擎析构
-/// - 节点执行也是异步操作契约 (`notify->done`), 与能力行同一套跨线程记账
+/// - 节点执行也是异步操作约定 (`notify->done`), 与能力行同一套跨线程记账
 struct JsGraphNodeType {
     JsEngine*            engine = nullptr;
     std::string          instanceKey;
@@ -603,12 +603,12 @@ struct JsReply {
 /// - 注册/注销在 JS 线程, 生成调用由主程序在插件执行线程发起
 /// - **不含 JSValue**: 脚本函数按 token 存在 `JsPluginCtx::clientCallbacks` 里,
 ///   因此本对象可被任意线程释放 (满足"JSValue 只在 JS 线程释放")
-/// - 生命周期覆盖引擎: 它作为 `user_data` 被主程序持有, 摘除时移进
+/// - 生命周期覆盖引擎: 它作为 `user_data` 被主程序持有, 移除时移进
 ///   `retiredContents_` 而不就地释放
 struct JsContentReg {
     JsEngine*   engine = nullptr;
     std::string instanceKey;
-    std::string slot; ///< 槽位全名
+    std::string slot; ///< 插槽全名
     std::string id;   ///< 内容短名
     /// 生成函数 token (0 = 已释放)
     /// - 原子: 生成调用会读它, JS 线程会抹零
@@ -828,7 +828,7 @@ public:
         MountScope scope;
     };
 
-    /// 从挂载参数组装作用域; 无效参数返回空 key
+    /// 从挂载参数生成作用域; 无效参数返回空 key
     static MountScope mountScopeOf(const AgentxxPluginAgentMountSpec* spec) {
         MountScope sc;
         if (!spec || !spec->agent_id.data || spec->agent_id.size == 0) {
@@ -1051,7 +1051,7 @@ public:
         }
     }
 
-    /// 守卫异常日志 (noexcept; 经本实例主程序接口表输出 —— 多实例契约:
+    /// 守卫异常日志 (noexcept; 经本实例主程序接口表输出 —— 多实例约定:
     /// 不读任何全局, 日志归属精确到本引擎实例)
     void guardLog(const char* msg) const noexcept {
         agentxx::plugin::logTo(
@@ -2735,7 +2735,7 @@ private:
 
     // ==================== 能力行 (脚本实现的接口表能力) ====================
 
-    /// 收尾一次脚本能力调用 (恰好一次): 先从在飞表摘除, 再回调主程序的完成通知
+    /// 收尾一次脚本能力调用 (恰好一次): 先从在飞表移除, 再回调主程序的完成通知
     /// - 正常完成 / 取消 / 引擎停止三条路径都走这里, `settled` 只是兵底
     void finishCapCall(JsCapCall* call, int32_t status, const std::string& payload);
 
@@ -2990,7 +2990,7 @@ private:
     /// 界面内容载荷: `{"json": <界面文档>}` (脚本给 `{json, data}` 形态时原样用)
     ///
     /// - 对象 / 数组: 当成界面文档, 外面补一层 `json`
-    /// - 字符串: 是 JSON 就当文档, 否则当成一段文字 (内容契约允许脚本只给一行字)
+    /// - 字符串: 是 JSON 就当文档, 否则当成一段文字 (内容约定允许脚本只给一行字)
     /// - 其它形态: 空串 (= 本次没有内容)
     static std::string contentPayloadText(JSContext* ctx, JSValueConst value) {
         auto wrap = [](const std::string& docText) {
@@ -3469,7 +3469,7 @@ private:
             def("sendPluginData", B_CLIENT_SEND_PLUGIN_DATA, 2);
             def("showToast", B_CLIENT_SHOW_TOAST, 2);
             def("updateToolDecor", B_CLIENT_UPDATE_TOOL_DECOR, 2);
-            // 声明式界面: 声明项 / 内容 / 自建槽位 (与 C++ 插件同一套表)
+            // 声明式界面: 声明项 / 内容 / 自建插槽 (与 C++ 插件同一套表)
             def("registerUiItem", B_CLIENT_REGISTER_UI_ITEM, 1);
             def("unregisterUiItem", B_CLIENT_UNREGISTER_UI_ITEM, 1);
             def("registerUiContent", B_CLIENT_REGISTER_UI_CONTENT, 1);
@@ -3679,7 +3679,7 @@ private:
     );
 
     /// 网络桥 (agent / client 两侧共用; `net` 取各自的 `<应用名>.net` 表)
-    /// - 表入口一律异步操作契约 (提交即返回), JS 侧没有阻塞等待的形态
+    /// - 表入口一律异步操作约定 (提交即返回), JS 侧没有阻塞等待的形态
     /// - 要结果的动作 (`netCall` / `netFetch` / `netDownload` / `netHttpServe` /
     ///   `netInfo`) 返回 Promise (总是 resolve 成 `{ok:...}`)
     /// - 无结果动作 (`netWsConnect` / `netWsSend` / `netWsClose` / `netHttpRespond`)
@@ -3695,7 +3695,7 @@ private:
 
     // ==================== client 侧内容生成 (io 线程 → JS 线程) ====================
 
-    /// 内容生成函数 (主程序在需要内容时调用; 异步操作契约)
+    /// 内容生成函数 (主程序在需要内容时调用; 异步操作约定)
     ///
     /// - `host` / `ctx_json` 由主程序给; `user_data` 是注册时的 [JsContentReg]
     /// - 与 `PluginxxUiContentSpec::generate` 同签名 (成功 / 失败都经 `notify` 交回)
@@ -3710,7 +3710,7 @@ private:
     /// 把一次生成调用投递到 JS 线程 (不等结果)
     ///
     /// - 返回 false = 没投递 (引擎停止); 调用方按"本次没有内容"收尾
-    /// - `reg` 的生命周期覆盖引擎 (摘除时移进 `retiredContents_`, 不就地释放)
+    /// - `reg` 的生命周期覆盖引擎 (移除时移进 `retiredContents_`, 不就地释放)
     /// - 结果经 `JsReply` 交回: 脚本直接返回时就在本次任务里 `done`,
     ///   返回 Promise 时在 resolve 后的微任务里 `done`
     bool postContentCall(JsContentReg* reg, std::unique_ptr<JsContentCall> call, JsReply* reply);
@@ -3718,9 +3718,9 @@ private:
     /// 在 JS 线程执行一次生成调用 (查实例 → 取脚本函数 → 调用 → 交回内容)
     void runContentCallOnJsThread(JsContentReg* reg, JsContentCall* call, JsReply* reply) noexcept;
 
-    /// 摘除内容注册 (JS 线程调用): 标记失效并从索引里删除
-    /// - `slot` 为空 = 该实例下这个 id 的全部槽位;
-    ///   `id` 为空 = 该实例该槽位上的全部内容
+    /// 移除内容注册 (JS 线程调用): 标记失效并从索引里删除
+    /// - `slot` 为空 = 该实例下这个 id 的全部插槽;
+    ///   `id` 为空 = 该实例该插槽上的全部内容
     /// - `instanceKey` 为空 = 任意实例 (只在确实不知道实例时用)
     void retireContentOnJsThread(
         const std::string& instanceKey,
@@ -3805,11 +3805,11 @@ private:
     /// (io 线程等 JS 线程, JS 线程等 io 线程处理它的表调用)。
     std::atomic<int> jsHostCallDepth_{0};
 
-    /// client 侧内容注册索引 (实例键 + '\x1f' + 槽位 + '\x1f' + 短名 → 注册项)
+    /// client 侧内容注册索引 (实例键 + '\x1f' + 插槽 + '\x1f' + 短名 → 注册项)
     ///
     /// - 注册/注销在 JS 线程, 生成调用在插件执行线程, 因此用互斥保护
     /// - 键里带实例键: 同一个脚本挂在多个 agent 上时各有一份, 互不覆盖
-    /// - 摘除的注册项移进 `retiredContents_` 而不就地释放: 它作为 `user_data`
+    /// - 移除的注册项移进 `retiredContents_` 而不就地释放: 它作为 `user_data`
     ///   被主程序持有, 可能还有调用在路上
     std::mutex contentMtx_;
     std::map<std::string, std::shared_ptr<JsContentReg>, std::less<>> contents_;
@@ -3967,7 +3967,7 @@ void* JsEngine::toolExecuteStart(
             tool_call_id ? static_cast<size_t>(tool_call_id->size) : 0
         };
 
-        // 取消状态: 进在飞表 (op 句柄 = id 编码的指针, 只作查找键), 执行结束从表里摘除
+        // 取消状态: 进在飞表 (op 句柄 = id 编码的指针, 只作查找键), 执行结束从表里移除
         // - 主程序的取消可能落在"JS 已 done、完成包还没提交"的窗口里, 因此取消路径
         //   只查表、不解引用句柄 (查不到 = 这次执行已结束)
         auto opState = std::make_shared<JsToolOp>();
@@ -3983,7 +3983,7 @@ void* JsEngine::toolExecuteStart(
 
         AgentxxPluginToolNotify ntfCopy = *notify;
         if (!engine->post([engine, binding, req, ntfCopy, opId]() {
-                // ---- JS 线程: 执行并上报 (离开作用域时从在飞表摘除) ----
+                // ---- JS 线程: 执行并上报 (离开作用域时从在飞表移除) ----
                 struct OpReleaser {
                     JsEngine* engine;
                     int64_t   id;
@@ -4527,7 +4527,7 @@ JSValue JsEngine::registerGraphNodeRow(
     AgentxxPluginGraphNodeTypeSpec spec{};
     spec.struct_size = sizeof(AgentxxPluginGraphNodeTypeSpec);
     spec.type        = agentxx::plugin::PluginStringView::from(typeName.data(), typeName.size());
-    // 节点执行也是异步操作契约 (run_start 返回 op 句柄, 结果经 notify->done 回来),
+    // 节点执行也是异步操作约定 (run_start 返回 op 句柄, 结果经 notify->done 回来),
     // 所以脚本回调走与能力行同一套跨线程记账
     spec.run_start  = &JsEngine::graphNodeStart;
     spec.run_cancel = &JsEngine::graphNodeCancel;
@@ -4962,7 +4962,7 @@ void JsPluginCtx::releaseJs() {
         JS_FreeValue(ctx, fn);
     }
     clientCallbacks.clear();
-    clientHandles.clear(); ///< 句柄由主程序回收 (实例卸载时统一摘除), 这里只丢记录
+    clientHandles.clear(); ///< 句柄由主程序回收 (实例卸载时统一移除), 这里只丢记录
     clientSubs.clear();    ///< 同上
     // 延迟释放: 队列里可能还有指向本上下文的 promise 续体
     // (直接 JS_FreeContext 后它们在 JS 线程恢复就是 use-after-free),
@@ -6333,7 +6333,7 @@ JSValue JsEngine::bridgeCall(
                 }
                 JS_FreeValue(ctx, tv);
             }
-            // spec JSON 拼装经主程序 json_escape (防注入/转义错误)
+            // spec JSON 拼接经主程序 json_escape (防注入/转义错误)
             if (!iface.json) {
                 return JS_ThrowInternalError(ctx, "addMcpServer: json interface unavailable");
             }
@@ -6564,7 +6564,7 @@ JSValue JsEngine::bridgeCall(
                 = agentxx::plugin::PluginStringView::from(targetArg.data(), targetArg.size());
             spec.category
                 = agentxx::plugin::PluginStringView::from(category.data(), category.size());
-            // 表成员是异步契约: 登记结论经完成回调交回
+            // 表成员是异步约定: 登记结论经完成回调交回
             return tableOpPromise(
                 ctx,
                 host,
@@ -7140,7 +7140,7 @@ JSValue JsEngine::bridgeCall(
         }
 
         // ---- 执行图节点类型: 脚本自定义节点 ----
-        // 节点执行是异步操作契约 (run_start 返回 op 句柄, 结果经 notify->done 回来),
+        // 节点执行是异步操作约定 (run_start 返回 op 句柄, 结果经 notify->done 回来),
         // 所以脚本回调跑在 JS 线程, 不需要 io 线程同步等待; 图必须在登记之后才编译,
         // 因此脚本应在实例初始化 (脚本顶层) 阶段登记。
         case B_REGISTER_NODE_TYPE: {
@@ -8154,7 +8154,7 @@ JSValue JsEngine::netBridgeCall(
         return JS_ThrowInternalError(ctx, "agentxx net bridge: plugin context invalid");
     }
 
-    /// 提交一次网络调用 (异步操作契约的唯一入口)
+    /// 提交一次网络调用 (异步操作约定的唯一入口)
     /// - 网络服务自有线程 (提交即返回), 入口不占主程序 io 线程
     /// - 返回 true = 已受理 (`cb` 非空时结果经 [onNetCallDone] 回到 JS 线程);
     ///   false = 未受理, 原因写进 `error`
@@ -8796,7 +8796,7 @@ JSValue JsEngine::clientBridgeCall(
             return JS_UNDEFINED;
         }
 
-        // ---- 声明式界面: 声明项 / 内容 / 插件自建槽位 ----
+        // ---- 声明式界面: 声明项 / 内容 / 插件自建插槽 ----
         // 与 C++ 插件用同一批表: 声明项只说"有这个位置", 画什么由内容给出。
         // 内容生成函数按 token 存在实例的 clientCallbacks 里, 由 contentGenerate 调用。
         case B_CLIENT_REGISTER_UI_ITEM: {
@@ -8931,7 +8931,7 @@ JSValue JsEngine::clientBridgeCall(
                 [engine, iface, host, pctx, reg, slot, id](JSContext*, const JsTableResult& r)
                     -> JSValue {
                     if (!r.ok()) {
-                        // 主程序拒绝 (参数非法 / 槽位不存在): 不留下无人用的脚本函数
+                        // 主程序拒绝 (参数非法 / 插槽不存在): 不留下无人用的脚本函数
                         dropContentCallbackOnJsThread(pctx, reg.get());
                         return JS_FALSE;
                     }
@@ -8947,7 +8947,7 @@ JSValue JsEngine::clientBridgeCall(
                         }
                         engine->contents_[key] = reg;
                     }
-                    // 脚本先卸载时也要撤销 (主程序在插件实例卸载时同样会摘除)
+                    // 脚本先卸载时也要撤销 (主程序在插件实例卸载时同样会移除)
                     pctx->rollbackActions.push_back(
                         [engine, ui = iface.ui, host, instanceKey = pctx->instanceKey, slot, id]() {
                             engine->retireContentOnJsThread(instanceKey, slot, id);
@@ -9516,7 +9516,7 @@ JSValue JsEngine::clientBridgeCall(
         }
 
         // ---- 网络 (`agentxx.net`: client 插件与 agent 插件同一张表) ----
-        // 要结果的动作返回 Promise, 无结果动作提交即返回 (表入口本身是异步操作契约)。
+        // 要结果的动作返回 Promise, 无结果动作提交即返回 (表入口本身是异步操作约定)。
         // 网络服务自有线程, 不经 client io 线程 —— 同步回调里调也不会与界面互等。
         case B_NET_CALL:
         case B_NET_CANCEL:
@@ -10028,7 +10028,7 @@ std::string JsEngine::replyText(JSContext* ctx, const JsReply& reply, JSValueCon
         return {};
     }
     if (reply.content) {
-        // 内容契约: `{"json": <界面文档>}` (字符串 / 对象 / 数组都接受)
+        // 内容约定: `{"json": <界面文档>}` (字符串 / 对象 / 数组都接受)
         return contentPayloadText(ctx, value);
     }
     if (JS_IsString(value)) {
@@ -10151,7 +10151,7 @@ void JsEngine::retireContentOnJsThread(
         std::lock_guard<std::mutex> lk(contentMtx_);
         for (auto it = contents_.begin(); it != contents_.end();) {
             const auto& reg = it->second;
-            // 空 instanceKey = 任意实例 (脚本卸载回滚时只按槽位与 id 找)
+            // 空 instanceKey = 任意实例 (脚本卸载回滚时只按插槽与 id 找)
             if ((!instanceKey.empty() && reg->instanceKey != instanceKey)
                 || (!slot.empty() && reg->slot != slot) || (!id.empty() && reg->id != id)) {
                 ++it;

@@ -77,7 +77,7 @@ public:
     asio::awaitable<std::optional<std::string>> getInput() override;
 
     /// 本端点不注册会话总线 (HIL 走 onPeerMessage → awaitInterruptResponse),
-    /// 此实现只满足纯虚契约
+    /// 此实现只满足纯虚约定
     asio::awaitable<utilxx_base::Json> handleInterrupt(
         std::string_view sessionId,
         std::string_view interruptNode,
@@ -144,7 +144,7 @@ protected:
     /// 记录"当前挂起的中断 id" (0 = 无; 供任意线程无锁查询)
     void setCurrentPendingInterrupt(int64_t id);
 
-    /// 对端通知中断过期 (超时/取消): 关闭通道并摘除记录
+    /// 对端通知中断过期 (超时/取消): 关闭通道并移除记录
     void expireInterrupt(int64_t id);
 
     /// 在 client io 线程执行一段动作 (已在则直接执行)

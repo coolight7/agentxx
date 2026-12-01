@@ -277,7 +277,7 @@ size_t PointBase::removeImpls(std::string_view owner) {
     if (removed == 0) {
         return 0;
     }
-    // 产出方被摘除: 它产出的缓存条目与留下的置空标记一起清掉 (自动还原)
+    // 产出方被移除: 它产出的缓存条目与留下的置空标记一起清掉 (自动还原)
     invalidateCacheOf(owner);
     if (disabledBy_ == owner) {
         clearDisabled();
@@ -566,7 +566,7 @@ asio::awaitable<ChainOutcome> PointBase::runLocalImpls(const ChainEnv& env) {
         if (entry->layer != ImplLayer::Plugin || !entry->fn) {
             continue;
         }
-        // 保护 ②: 调用方自己的实现不再问回自己 (无用往返; 重活尤其值钱)
+        // 保护 ②: 调用方自己的实现不再问回自己 (无用往返; 耗时操作尤其值钱)
         if (env.viaCall && !env.caller.empty() && entry->owner == env.caller) {
             continue;
         }

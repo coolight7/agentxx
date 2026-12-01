@@ -144,7 +144,7 @@ static SessionStore::UsageSummary readUsageSummary(agentxx::util::SqliteDb& db) 
 
 /// 会话名称预览: 取首行并截断到 max 个 UTF-8 字符 (避免弹窗展示过宽)
 ///
-/// - 自动标题 (会话落盘时取首条用户消息的预览) 与界面显示当前会话标题共用同一规则
+/// - 自动标题 (会话写入磁盘时取首条用户消息的预览) 与界面显示当前会话标题共用同一规则
 ///   (对内实现; 对外声明见 session_store.h)
 /// - 只取首行并去掉行尾回车/空格; 超过 max 个字符时截断并追加 "..."
 ///
@@ -200,11 +200,11 @@ ViewMessage stripAttachmentDataUrl(const ViewMessage& msg) {
 
 /// 序列化 JSON 文本并保证其 UTF-8 合法 (入库前统一入口):
 /// - Json::dump 对 >= 0x80 的字节原样转发 (仅转义控制字符/引号/反斜杠), 若字符串
-///   内容含非法 UTF-8 (如工具输出的 GBK/二进制文本), 落库文本即为非法 UTF-8 JSON;
+///   内容含非法 UTF-8 (如工具输出的 GBK/二进制文本), 写入数据库文本即为非法 UTF-8 JSON;
 ///   读取端 (simdjson) 要求 UTF-8, 解析该行会抛异常 —— 表现为会话历史/上下文
 ///   部分乃至整体无法恢复 (数据丢失)
 /// - 此处对非法序列按 U+FFFD 修复 (仅替换本就非法的字节, 合法文本原样保留),
-///   保证落库内容始终可被解析
+///   保证写入数据库的内容始终可被解析
 std::string dumpJsonUtf8(const utilxx_base::Json& j) {
     std::string text = j.dump();
     // allowBackstop = true: 这里只看"是不是合法 UTF-8", 文本里本来就有 U+FFFD 也算合法
@@ -1235,7 +1235,7 @@ void SessionStore::appendViewMessage(
         },
         [&](std::string errmsg) -> bool {
             XX_LOGE("SessionStore: appendViewMessage({}) failed: {}", sessionId, errmsg);
-            // 记录写失败原因 (会话侧据此提示"消息未落盘")
+            // 记录写失败原因 (会话侧据此提示"消息未写入磁盘")
             // - 只记根因 (不含操作名): 同一次故障下"追加消息"与"保存上下文"两条
             //   写路径的失败原因一致, 会话侧的提示去重才能合并成一条
             lastWriteError_ = errmsg;

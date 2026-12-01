@@ -2,7 +2,7 @@
 ///
 /// 背景: client 主程序形态多样 (cli/tui/gui/第三方 app), 各自支持的插件接口
 /// 不同; server (server-io) 仅有 libagentxx 一个实现, agent 侧接口集 ≡ 核心
-/// 契约 + 全部标准接口表 (版本匹配即全集)。协商机制因此是不对称的:
+/// 约定 + 全部标准接口表 (版本匹配即全集)。协商机制因此是不对称的:
 /// 机制通用, 实际起作用的限制集中在 client 侧。
 ///
 /// 三层设计 (详见 [plugins.md](/docs/zh-cn/design/plugins.md) 4.7):
@@ -49,7 +49,7 @@ namespace plugin {
 ///
 /// 背景: client 主程序形态多样 (cli/tui/gui/第三方 app), 各自支持的插件接口
 /// 不同; server (server-io) 仅有 libagentxx 一个实现, agent 侧接口集 ≡ 核心
-/// 契约 + 全部标准接口表 (版本匹配即全集)。协商机制因此是不对称的:
+/// 约定 + 全部标准接口表 (版本匹配即全集)。协商机制因此是不对称的:
 /// 机制通用, 实际起作用的限制集中在 client 侧。
 ///
 /// 三层设计 (详见 [plugins.md](/docs/zh-cn/design/plugins.md) 4.7):
@@ -74,10 +74,10 @@ namespace plugin {
 /// COM 风格接口表机制使未来新增能力不再动全局版本号: 每个接口表自带
 /// version 字段独立演进。
 
-/// 已知接口名常量 (稳定契约; 第三方私有接口用 "<vendor>.<name>" 自定义,
+/// 已知接口名常量 (稳定约定; 第三方私有接口用 "<vendor>.<name>" 自定义,
 /// 主程序不认识的名称一律视为不支持 —— 安全失败)
 namespace plugin_interfaces {
-/// 元接口: 主程序实现完整核心契约
+/// 元接口: 主程序实现完整核心约定
 /// ([plugin_api.h](/agent/lib/include/agentxx/plugin/api/plugin_api.h) v1
 /// 核心 vtable) + 标准接口表全集 (libagentxx 即此类主程序); 精简第三方主程序
 /// 可仅声明实际实现的下述子集

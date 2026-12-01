@@ -625,7 +625,7 @@ bool reasoningItemHasText(const utilxx_base::Json& item) {
     return false;
 }
 
-/// 组装 reasoning item 的明文思考内容: `[{"type":"reasoning_text","text":...}]`
+/// 拼接 reasoning item 的明文思考内容: `[{"type":"reasoning_text","text":...}]`
 utilxx_base::Json reasoningTextContent(const std::string& text) {
     return utilxx_base::Json::array({
         {{"type", "reasoning_text"}, {"text", text}}
@@ -821,7 +821,7 @@ utilxx_base::Json OpenAIProvider::buildResponsesBody(const neograph::CompletionP
     utilxx_base::Json body;
     body["model"] = params.model.empty() ? config_.modelName : params.model;
 
-    // Codex/Responses API 默认行为: 不落盘
+    // Codex/Responses API 默认行为: 不写入磁盘
     // (reasoning 思考配置不再硬编码, 通过 extraConfig / params.extra_fields 的
     //  "reasoning" 字段控制: {"effort": "none|minimal|low|medium|high|xhigh",
     //   "summary": "detailed|auto|concise"})
@@ -1564,7 +1564,7 @@ asio::awaitable<neograph::ChatCompletion> OpenAIProvider::doStreamResponses(
     using namespace utilxx_base;
     using namespace utilxx;
 
-    // 请求体组装完成后直接移动进 HTTP 层 (用完即弃, 省一份整段拷贝)
+    // 请求体拼接完成后直接移动进 HTTP 层 (用完即弃, 省一份整段拷贝)
     auto bodyStr = body.dump();
 
     HeaderMap headers;

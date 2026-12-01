@@ -170,12 +170,12 @@ struct ToolResult {
         }
     }
 
-    /// 由 \(正文, 终态, 元数据 JSON\) 三段组装完整结果 (跨 C ABI 收端的唯一入口)
+    /// 由 \(正文, 终态, 元数据 JSON\) 三段拼接完整结果 (跨 C ABI 收端的唯一入口)
     /// - `args`:
     ///     - [resultText] 工具正文 (原样字节, 不做编码假设)
     ///     - [st] 终态
     ///     - [payloadJson] 元数据 JSON (可空)
-    /// - `return` 组装好的结果
+    /// - `return` 生成好的结果
     static ToolResult fromParts(
         std::string      resultText,
         ToolStatus       st          = ToolStatus::Ok,

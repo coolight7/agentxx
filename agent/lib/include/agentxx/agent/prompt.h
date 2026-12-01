@@ -63,17 +63,17 @@ public:
 
     /// 系统提示词主体 —— **只放人设** (文本见 prompt.cpp)
     /// - 出厂内容 = 身份两行 + `## Working on Code` (代码任务的工作方式) + `## Response Style`
-    /// - 主程序契约 (上下文状态标记说明 / 会话路径) 与通用作业准则不在这里: 它们是
+    /// - 主程序约定 (上下文状态标记说明 / 会话路径) 与通用作业准则不在这里: 它们是
     ///   [appendSystemPrompts] 的内置段, 自定义人设时不必再补一遍
     /// - 其中可写会话级占位符 (`${work_dir}` / `${temp_dir}` / `${session_id}`),
-    ///   拼装系统消息时按会话替换 (见 [renderVars] 与 AgentContext::buildSystemPrompt)
+    ///   拼接系统消息时按会话替换 (见 [renderVars] 与 AgentContext::buildSystemPrompt)
     /// - `${work_dir}` 取会话工作目录 (不含 worktree 绑定), `${temp_dir}` 取会话临时目录
     std::string systemPrompt;
 
     /// 附加系统提示词表 (通用扩展点)
     /// - 键为插件或功能标识 (如 "planning"、"skill"、"codegraph")，值为主 prompt 之外的补充段
     /// - 出厂内置段 (键名 `core-` 前缀, 见 [isBuiltinSectionKey]):
-    ///   `core-runtime` / `core-workdir` / `core-behavior` —— 主程序契约与通用准则,
+    ///   `core-runtime` / `core-workdir` / `core-behavior` —— 主程序约定与通用准则,
     ///   自定义 `systemPrompt` 时照样拼接 (未设 order: 与插件段一起按键名排序)
     /// - 插件通过 prompt iface 的 `appendSystemPrompts` 对象以键值形式注入/更新，卸载时按备份恢复
     /// - 最终 system 消息由 `systemPrompt` + 按键字典序拼接的附加段 + `appendSystemMessage`
@@ -100,7 +100,7 @@ public:
 
     /// 该附加段键是否为内置段 (键名以 `core-` 开头)
     /// - 只判断键名约定: 配置与插件仍可覆盖或删除内置段 (允许的定制)
-    /// - 训练补丁与字符级变异按它跳过内置段: 契约文本被改写就没有意义了
+    /// - 训练补丁与字符级变异按它跳过内置段: 约定文本被改写就没有意义了
     ///
     /// - `args`:
     ///     - [key] 附加段键

@@ -198,7 +198,7 @@ void AgentIOBase::registerOnBus(std::shared_ptr<agentxx::events::EventBus> sessi
             // 结果恒为对象形态 {"values": {控件 id: 值}} (见 makeInterruptResult):
             // 图状态 resume 只接收值对象, 故取 values 写回 (处理方按控件 id 取值)
             if (!result.is_object() || !result.contains("values")) {
-                // 契约违规 (非对象形态): 按中断未应答处理并告警
+                // 违反约定 (非对象形态): 按中断未应答处理并告警
                 XX_LOGW(
                     "[io] interrupt `{}` result is not an object with values, dropped: {}",
                     req.interruptNode,

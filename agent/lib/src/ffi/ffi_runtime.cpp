@@ -403,7 +403,7 @@ int FfiAgentRuntime::start(std::string& err) {
         pushLogItem(LogItem{2, fmt::format("[startup] {}", step)});
     };
 
-    // 待完成调用表: 回执统一经 deliverResult (已在 client io 线程时同步发出)
+    // 待完成调用表: 应答统一经 deliverResult (已在 client io 线程时同步发出)
     auto weakSelf = std::weak_ptr<FfiAgentRuntime>{shared_from_this()};
     calls_        = std::make_shared<CallRegistry>(
         *clientIoCtx_,
@@ -486,7 +486,7 @@ int FfiAgentRuntime::start(std::string& err) {
         // 先置 Ready 再通知: 就绪回调里嵌入方程序可能立刻操作, 不能遇到 ERR_STATE
         // - 只允许 Starting -> Ready: stop() 已经把状态推进到 Stopping 后, 迟到的
         //   就绪回调不能把句柄"复活"成可受理状态 (那样新调用会登记进已停止的表,
-        //   既拿不到回执也不会超时)
+        //   既拿不到应答也不会超时)
         State expected = State::Starting;
         self->state_.compare_exchange_strong(
             expected,
@@ -498,7 +498,7 @@ int FfiAgentRuntime::start(std::string& err) {
 
     runtime_ = agent::AgentSessionRuntime::create(agent_, clientIO_, std::move(rtCfg));
     if (!runtime_) {
-        err = "启动壳装配失败 (参数不完整)";
+        err = "启动壳创建失败 (参数不完整)";
         state_.store(State::Failed, std::memory_order_release);
         return AGENTXX_FFI_ERR_INTERNAL;
     }
@@ -522,7 +522,7 @@ void FfiAgentRuntime::stopInternal() {
         runtime_->stop();
     }
 
-    // 2) 等端点把"未完成调用按取消收尾"跑完: 那些回执必须排在 EVT_STOPPED 之前,
+    // 2) 等端点把"未完成调用按取消收尾"跑完: 那些应答必须排在 EVT_STOPPED 之前,
     //    而它们可能是在收尾线程上投递进 client io 的, 因此在停 client io 之前
     //    投一个屏障并等它执行 (超时只记日志, 不让收尾卡死)
     if (clientIoCtx_ && !clientIoCtx_->stopped()) {
@@ -553,7 +553,7 @@ void FfiAgentRuntime::stopInternal() {
         }
     }
 
-    // 4) 摘除日志 sink
+    // 4) 移除日志 sink
     utilxx_base::LogDispatcher::instance().removeSink(logSink_);
 
     // 5) 插件关闭 (必须先于 server io 停止): shutdownAsync 在 agent IO 线程上 stop →
@@ -667,7 +667,7 @@ int FfiAgentRuntime::destroy(std::string& err) {
 }
 
 // ---------------------------------------------------------------------------
-// 调用 (提交 + 回执)
+// 调用 (提交 + 应答)
 // ---------------------------------------------------------------------------
 
 void FfiAgentRuntime::deliverResult(
@@ -675,7 +675,7 @@ void FfiAgentRuntime::deliverResult(
     std::string_view  op,
     const CallOutcome& outcome
 ) {
-    // EVT_STOPPED 之后不再有事件 (收尾已走完, 迟到的回执直接丢弃)
+    // EVT_STOPPED 之后不再有事件 (收尾已走完, 迟到的应答直接丢弃)
     if (state() == State::Stopped) {
         XX_LOGD("[ffi] result for call #{} dropped (handle stopped)", reqId);
         return;
@@ -695,7 +695,7 @@ void FfiAgentRuntime::deliverResult(
         );
     };
     // 已在 client io 线程 (服务端应答 / 超时 / 收尾) 就同步发, 保证"每个 reqId 恰好
-    // 一条回执且排在 EVT_STOPPED 之前"; 其余线程 (call_cancel / 本地 op) 投递过去
+    // 一条应答且排在 EVT_STOPPED 之前"; 其余线程 (call_cancel / 本地 op) 投递过去
     if (isOnClientThread() || !clientIoCtx_ || clientIoCtx_->stopped()) {
         emit();
         return;
@@ -719,7 +719,7 @@ void FfiAgentRuntime::onCallReply(
     outcome.errorName = std::move(reason);
     outcome.message   = std::move(message);
     if (!calls_->settle(reqId, std::move(outcome))) {
-        // 迟到应答 (已超时/已取消/已收尾): 丢弃, 不产生第二条回执
+        // 迟到应答 (已超时/已取消/已收尾): 丢弃, 不产生第二条应答
         XX_LOGD("[ffi] late reply for call #{} dropped", reqId);
     }
 }
@@ -730,7 +730,7 @@ void FfiAgentRuntime::onRuntimeStopping() {
     }
     // 先停止受理再清表: 顺序反过来时, 两次之间的 begin() 会漏网 —— 它既不在 failAll
     // 的快照里, 之后也不会排超时 (onTimeout 看到 stopping_ 直接返回), 调用方就永远
-    // 等不到回执。stop() 之后 begin() 一律返回 0, 调用方按状态错误返回。
+    // 等不到应答。stop() 之后 begin() 一律返回 0, 调用方按状态错误返回。
     calls_->stop();
     const size_t canceled
         = calls_->failAll(AGENTXX_FFI_ERR_CANCELED, "canceled", "runtime is stopping");
@@ -820,7 +820,7 @@ int FfiAgentRuntime::call(std::string_view requestJson, uint64_t* outReqId, std:
     const uint64_t reqId = calls_->begin(*def, timeoutMs);
     if (reqId == 0) {
         // 收尾已经开始 (stop 已把未完成的调用按取消结算过): 这条调用没有入表,
-        // 既不会收到服务端应答也不会超时, 按状态错误当场返回 (不发回执)
+        // 既不会收到服务端应答也不会超时, 按状态错误当场返回 (不发应答)
         err = "状态错误: 句柄正在停止, 不再受理新调用";
         return AGENTXX_FFI_ERR_STATE;
     }
@@ -857,7 +857,7 @@ int FfiAgentRuntime::call(std::string_view requestJson, uint64_t* outReqId, std:
         opErr = fmt::format("op '{}' threw an unknown exception", op);
     }
     if (rc != 0) {
-        // 同步失败: 撤销登记, 不写 out_req_id, 也就没有回执
+        // 同步失败: 撤销登记, 不写 out_req_id, 也就没有应答
         calls_->abort(reqId);
         err = opErr.empty() ? fmt::format("op '{}' failed synchronously", op) : opErr;
         return rc;

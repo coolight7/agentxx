@@ -151,7 +151,7 @@ int32_t opInputSend(
     }
     auto input      = std::move(*parsed);
     input.sessionId = ctx.sessionId;
-    // 受理回执按 requestId 回到本次调用 (reqId 直接当 wire requestId 用)
+    // 受理应答按 requestId 回到本次调用 (reqId 直接当 wire requestId 用)
     input.requestId = ctx.reqId;
     ctx.send(std::move(input));
     return 0;
@@ -319,7 +319,7 @@ int32_t opSessionSwitch(
         return AGENTXX_FFI_ERR_INVALID;
     }
     // 本地绑定随提交一起切到新会话 (与旧实现一致): 切换之后提交的调用按新会话
-    // 作用域处理。要确认切换真的生效, 就等这条回执再发下一条。
+    // 作用域处理。要确认切换真的生效, 就等这条应答再发下一条。
     rt.setSessionBinding(sessionId);
     agent::WireSwitchSession msg;
     msg.sessionId = std::move(sessionId);
@@ -354,7 +354,7 @@ int32_t opSessionCompact(
 ) {
     agent::WireCompactContext msg;
     msg.sessionId = ctx.sessionId;
-    msg.reqId     = ctx.reqId; // 回执在压缩真的结束后发出
+    msg.reqId     = ctx.reqId; // 应答在压缩真的结束后发出
     ctx.send(std::move(msg));
     return 0;
 }
@@ -476,7 +476,7 @@ int32_t opInterruptRespond(
         return AGENTXX_FFI_ERR_INVALID;
     }
     // 应答载荷恒为对象形态 {"values": {...}} (见 middleware::makeInterruptResult);
-    // 非对象形态直接拒绝, 避免契约外的载荷被服务端当成"空应答"而误判为拒绝
+    // 非对象形态直接拒绝, 避免约定外的载荷被服务端当成"空应答"而误判为拒绝
     if (!args.contains("values") || !args["values"].is_object()) {
         err = "参数 'values' 必须是对象 {\"<控件 id>\": 值}";
         return AGENTXX_FFI_ERR_INVALID;

@@ -108,7 +108,7 @@ static auto mountCall(const PluginManager* mgr, const PluginxxScopeRef* agent, F
     return fn(*mount);
 }
 
-/// 异步表调用的公共骨架 (契约见 pluginxx/host/table_op.h 与 plugin_api.h 文件头)
+/// 异步表调用的公共封装 (约定见 pluginxx/host/table_op.h 与 plugin_api.h 文件头)
 ///
 /// - 入口只做"解析上下文 + 交给 [startTableOp]": 参数与作用域校验由 `work` 自己做
 ///   (失败抛 [TableOpError], 经回调按 FAILED 交回);
@@ -996,7 +996,7 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_session_count_view_messages(
     });
 }
 
-/// set/append/update 三组的公共骨架 (都带 messages_json)
+/// set/append/update 三组的公共封装 (都带 messages_json)
 template<typename Fn>
 static PluginxxOperatorHandle* sessionMessageWriteCall(
     const PluginxxHost*       host,
@@ -1885,7 +1885,7 @@ static const AgentxxPluginGraphIface g_ifaceGraph = {
 
 // ==================== 运行时表 (agentxx.agent.runtime) ====================
 //
-// 21 个入口全部走异步操作契约 (pluginxx/host/table_op.h): 受理即返回句柄, 结果经
+// 21 个入口全部走异步操作约定 (pluginxx/host/table_op.h): 受理即返回句柄, 结果经
 // 完成回调交回; 未受理 (参数形状错 / 实例不可用) 返回 NULL 并写 `error_out`。
 // 工作体落在主程序 IO 线程 (经 `postToIo` 投递): 根/通道/触发器记录只在那一线程
 // 读写, 因此不需要锁。
@@ -2779,7 +2779,7 @@ const void* PLUGINXX_CALL xx_query_interface(const PluginxxHost*, const Pluginxx
 
 // ==================== 网络表 (`<应用名>.net`) ====================
 
-/// 一次网络操作 (异步操作契约)
+/// 一次网络操作 (异步操作约定)
 ///
 /// 网络服务自有线程 (提交即返回), 所以入口不占管理器的 io 线程; 结果经 `OpCore` 的
 /// 完成通道交回 (`cb` 为空时只执行不回程)。返回 NULL = 未受理 (参数错 / 实例不可用)。
@@ -3174,7 +3174,7 @@ void PluginManager::applyDeclaredResources(
     const plugin::PluginManifestResources& resources
 ) {
     // 加载阶段只记下来: 资源是 agent 级实体, 由 [mountOneAsync] 在每个挂载上应用一次
-    // (MCP 每个挂载各一条连接), 拆挂载时由同一路径摘除
+    // (MCP 每个挂载各一条连接), 拆挂载时由同一路径移除
     inst.manifestResources = resources;
 }
 
@@ -3659,7 +3659,7 @@ PluginxxString PluginMount::getLlmMessages(PluginxxStringView session_id) {
     if (!session) {
         throw TableOpError(fmt::format("get_llm_messages: session '{}' not found", sid));
     }
-    // 每条消息附带 id (插件按 id 更新), 与落盘形态一致, 只是多一个字段
+    // 每条消息附带 id (插件按 id 更新), 与写入磁盘形态一致, 只是多一个字段
     return agentxx::plugin::hostMemoryCreateString(session->llmMessagesJsonWithIds());
 }
 

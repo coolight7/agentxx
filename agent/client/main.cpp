@@ -57,7 +57,7 @@ using namespace agentxx::client;
 // - abort_on_error=1: ASan 改用 abort() 结束 -> 触发 SIGABRT -> ftxui 的信号处理
 //   恢复终端 (退出备用屏/恢复 termios/显示光标), 终端不再卡住。
 // - log_path=agentxx_asan: ASan 报告写入工作目录下 agentxx_asan.<pid> 文件
-//   (恢复终端会退出备用屏, 屏上报告随之消失, 故必须落盘才能看完整报告)。
+//   (恢复终端会退出备用屏, 屏上报告随之消失, 故必须写入磁盘才能看完整报告)。
 //   崩溃后用 `less agentxx_asan.*` 查看。
 // 注: 环境变量 ASAN_OPTIONS 会整体覆盖此默认值。
 //
@@ -288,7 +288,7 @@ static void applyServerRuntimeConfig(
     config->eventMaxWaitsSession    = static_cast<size_t>(std::max<int64_t>(0, yamlCfg.eventMaxWaitsSession));
     config->eventAllowHeadlessTurn  = yamlCfg.eventAllowHeadlessTurn;
     config->eventDelivery           = yamlCfg.eventDelivery;
-    // 异步任务 (yaml `async_work.*`): 开关 / 每队列额度 / 中断策略 / 会话落盘 /
+    // 异步任务 (yaml `async_work.*`): 开关 / 每队列额度 / 中断策略 / 会话写入磁盘 /
     // 任务表里保留的时长与结果上限
     config->enableAsyncWork = yamlCfg.enableAsyncWork;
     config->asyncWorkMaxConcurrent
@@ -339,7 +339,7 @@ static void applyServerRuntimeConfig(
 /// 加载快照 (配置含"是否已设置 Key"、不含 Key 取值)、会话摘要、日志尾部 (脱敏)。
 /// - 不做任何网络请求、不进入交互模式, 打印完退出
 /// - 加载失败时仍会打印已生成的部分并附上失败原因, 依然有排查价值
-/// - `clientOnly` (远程 `--agent`): 本进程只有界面职责, 不装配/不校验服务端那部分
+/// - `clientOnly` (远程 `--agent`): 本进程只有界面职责, 不创建/不校验服务端那部分
 ///   配置, 也不构造 agent (没有模型); 只导出配置侧快照并说明分工
 static int dumpDiagnosticsAndExit(
     const std::string&                                       mode,
@@ -476,7 +476,7 @@ static int dumpConfigAndExit(
     XX_OUT("\n");
 
     if (clientOnly) {
-        // 远程 client: 模型/MCP/技能/记忆/权限以服务端那份为准, 本进程不装配也不校验;
+        // 远程 client: 模型/MCP/技能/记忆/权限以服务端那份为准, 本进程不创建也不校验;
         // 快照里的模型行只是 AgentConfig 的占位默认值, 不能当成"要用这个模型"
         XX_OUT(
             "[client mode] remote client (--agent): model/mcp/skill/memory/permission/"
@@ -1044,14 +1044,14 @@ Options:
         return 0;
     }
 
-    // ======================== 配置装配: 按运行侧分流 ========================
-    // 两侧读同一份 yaml, 各自只装配自己负责的那部分 (归属清单见
+    // ======================== 配置划分: 按运行侧分流 ========================
+    // 两侧读同一份 yaml, 各自只创建自己负责的那部分 (归属清单见
     // docs/zh-cn/design/configuration.md 的"配置归属"一节):
-    // - agent 运行侧 (本地 tui/cli, jsonl, server, acp, train): 装配全部 —— 模型、
+    // - agent 运行侧 (本地 tui/cli, jsonl, server, acp, train): 创建全部 —— 模型、
     //   MCP、Skill、Memory、权限、子代理、worktree、会话语言、插件挂载策略
     // - 界面运行侧 (远程 `--agent`): 只用 data_dir (界面设置库 global.db) 与
     //   plugin.list 中能落到 client 侧的插件; 模型、工作目录、资源路径、权限都以
-    //   服务端为准, 本进程不装配也不校验 —— 否则远程客户端会被要求先配好模型
+    //   服务端为准, 本进程不创建也不校验 —— 否则远程客户端会被要求先配好模型
     const bool clientOnlyMode = !agentUrl.empty();
 
     auto config     = buildDefaultConfig();
@@ -1085,7 +1085,7 @@ Options:
     // ======================== JSONL stdio 一次性运行模式 ========================
     // 与 server 模式同一套 Wire 协议与同一份会话驱动实现, 传输换成 stdin/stdout 逐行 JSON:
     // - stdout 只写协议行 (可被外部脚本逐行解析), 日志与诊断走 stderr
-    // - 对端从 hello_ack 的 sessionId 读回会话 id; 输入受理回执不等于轮次完成,
+    // - 对端从 hello_ack 的 sessionId 读回会话 id; 输入受理应答不等于轮次完成,
     //   轮次结束以 turn_result 为准 (见 agentxx-client/io/jsonl/jsonl_mode.h)
     if (mode == "jsonl") {
         if (!ensureModelConfigured(
@@ -1110,7 +1110,7 @@ Options:
 
     // ======================== TUI 全局设置持久化 ========================
     // 全局设置 (主题/动画等级/日志等级/末尾思考/界面语言等) 存于 {dataDir}/sqlite/global.db,
-    // 绑定到 TUISettings 单例, 设置变更时同步落库, 重启后恢复
+    // 绑定到 TUISettings 单例, 设置变更时同步写入数据库, 重启后恢复
     // - dataDir 未配置 (为空) 时: 回退使用系统默认数据目录 (Platform Default),
     // 确保设置可靠持久化到数据库
     // - 注意: 系统资源显示开关已迁移到 agentxx_system_monitor 插件 (命令 /sysinfo)
@@ -1196,7 +1196,7 @@ Options:
                         co_await pluginHost->shutdownAsync();
                     }
                     // 释放主程序 (节点容器总线的 handler 只持 weak_ptr,
-                    // 委派请求此后直接失败, 不会在关机阶段再拉起子代理)
+                    // 委派请求此后直接失败, 不会在关机阶段再启动子代理)
                     hostHolder->reset();
                 }
                 agent->ioCtx->stop();

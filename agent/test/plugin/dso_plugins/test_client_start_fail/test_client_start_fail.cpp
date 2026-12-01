@@ -115,7 +115,7 @@ int32_t PLUGINXX_CALL probeCommandExecute(
 
 /// 一次表调用的完成结果
 ///
-/// 表成员是异步操作契约: 工作体在主程序的 client io 线程执行。本插件的 start 事务
+/// 表成员是异步操作约定: 工作体在主程序的 client io 线程执行。本插件的 start 事务
 /// 可能在别的线程 (加载线程) 里跑, 所以这里等完成通知而不是假设同步完成。
 struct CallResult {
     std::mutex              mutex;
@@ -314,7 +314,7 @@ bool registerAll(const PluginxxHost* host, ProbeCtx* ctx, PluginxxString* error)
         return fail("client start: broadcasts table missing subscribe_broadcast");
     }
     const auto readyId = sv("agentxx.client.ready");
-    // 表成员是异步契约: 不关心结果, 只受理 (未受理时返回 NULL)
+    // 表成员是异步约定: 不关心结果, 只受理 (未受理时返回 NULL)
     if (!broadcasts->subscribe_broadcast(
             host,
             nullptr,

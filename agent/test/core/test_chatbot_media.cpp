@@ -161,7 +161,7 @@ TestResult testChatbotMedia() {
 
     // ===================== 6. 序号从 1 开始 / 乱序: 原样回传序号, 偏移按升序累加 =====================
     {
-        // 有的灰度环境 `parts[].index` 从 1 开始; 回给 `upload_part_finish` 的必须是平台给的值
+        // 有的环境 `parts[].index` 从 1 开始; 回给 `upload_part_finish` 的必须是平台给的值
         const auto fromOne = qqPlanUploadParts(
             Json::parse(R"JSON({
               "upload_id": "u1",

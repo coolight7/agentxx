@@ -583,7 +583,7 @@ void test_utf8Repair() {
         XX_TEST_EXPECT_EQ(s2, replacement + replacement);
     }
 
-    // 混合: 合法部分保留, 非法被替换且不吞掉后续合法字符
+    // 混合: 合法部分保留, 非法被替换且不忽略后续合法字符
     {
         std::string s  = "a";
         s             += "\xFF";
@@ -592,7 +592,7 @@ void test_utf8Repair() {
         XX_TEST_EXPECT_EQ(s, "a" + replacement + " b中");
     }
 
-    // 截断序列后紧跟合法字符: 合法字符不被吞掉
+    // 截断序列后紧跟合法字符: 合法字符不被忽略
     {
         std::string s("\xE4\xB8", 2);
         s += "A中";

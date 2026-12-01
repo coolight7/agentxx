@@ -17,7 +17,7 @@
 ///        b. 运行时装饰 (update_tool_decor, 订阅 `agentxx.client.delta` 频道): 仅覆盖本进程实时
 ///           调用, 用于展开头显示语义名 ("Plan")
 ///        TUI 按通用渲染器展示, 无任何 plan 特化代码;
-///     ② Info 栏段落 (槽位 `info` 上的内容) 渲染最近一次规划概览
+///     ② Info 栏段落 (插槽 `info` 上的内容) 渲染最近一次规划概览
 #include "agentxx/plugin/api/agentxx_broadcast_ids.h"
 #include "agentxx_planning_plugin.h"
 #include "utilxx_base/json.h"
@@ -660,13 +660,13 @@ extern "C" PLUGINXX_EXPORT void agentxx_agent_plugin_destroy(
 ///      没有 update_tool_decor 推送, 依赖这份内容才能特化渲染
 ///   ② 运行时装饰 (update_tool_decor): 订阅 EVT_DELTA, 工具行插入/更新时
 ///      推送装饰 (显示名 + 折叠内容 + 展开体 items)
-/// - Info 栏段落 "Plan" (槽位 `info` 上的内容, 在 client start 事务里注册):
+/// - Info 栏段落 "Plan" (插槽 `info` 上的内容, 在 client start 事务里注册):
 ///   EVT_PLUGIN_DATA planning 事件驱动, 展示最近一次规划概览;
 ///   client_attached 重发快照自愈
 /// - EVT_SESSION_SWITCH → 清理装饰与段落
 /// =====================================================================
 
-/// client 侧每实例上下文 (多实例契约: 状态挂本实例, 回调经 ud 恢复)
+/// client 侧每实例上下文 (多实例约定: 状态挂本实例, 回调经 ud 恢复)
 ///
 /// 继承 [agentxx::plugin::ClientPluginBase]: 表调用一律经它的异步入口/提交即返回入口,
 /// 插件执行线程上不等 client io 线程。
@@ -675,10 +675,10 @@ struct ClientCtx : agentxx::plugin::ClientPluginBase {
     /// CLI 等不支持时成员 NULL 降级: planning 仍推送内容, 只是按钮不可点)
     const AgentxxClientUiIface* ui = nullptr;
     std::string                 last_plan_json;    ///< 最近一次规划内容缓存 (Info 段落)
-    /// Info 栏段落 "Plan" (槽位 `info` 上的内容; 主程序不支持时保持 NULL)
+    /// Info 栏段落 "Plan" (插槽 `info` 上的内容; 主程序不支持时保持 NULL)
     std::shared_ptr<agentxx::plugin::Content> section;
     /// 进行中 planning 工具调用的参数缓存 (tool_call_id → arguments JSON;
-    /// 工具行插入时缓存, 完成后摘除)
+    /// 工具行插入时缓存, 完成后移除)
     std::map<std::string, std::string> pending_args;
     /// 通用交互动作控制器 (action_id → handler; dispatch 经 ud 恢复本实例)
     agentxx::plugin::kit::ActionController actions;
@@ -764,7 +764,7 @@ static std::string buildTodosSummary(const utilxx_base::Json& plan) {
 
 /// 追加 Todo 列表与 Note 备忘 items (消息装饰/类型级渲染器/Info 段落共用,
 /// 避免多处渲染不一致; 调用方见 [buildPlanItems])
-/// - 组件项用描述层与 kit 组装: 文本行是 Text (color 空 = 普通文本色)
+/// - 组件项用描述层与 kit 拼接: 文本行是 Text (color 空 = 普通文本色)
 static void
     appendTodoAndNoteItems(const utilxx_base::Json& plan, std::vector<pluginxx::ui::Item>& items) {
     auto pushText = [&](const std::string& text, std::string color = {}) {
@@ -809,11 +809,11 @@ static void
 
 /// 规划 JSON → 展开体 items 数组 (Graph / Todo / Note 三段式, 参考剥离前的
 /// TUI appendPlanToolBody + Info 侧边栏 Plan 渲染)
-/// - 组件项经描述层与 kit 组装 (构建器 + kit, 不手写 JSON 字符串)
+/// - 组件项经描述层与 kit 拼接 (构建器 + kit, 不手写 JSON 字符串)
 /// - `graphAsButton` false: 内联状态图 (Diagram 组件;
 ///   工具消息展开体, 状态图随消息一起渲染)
 /// - `graphAsButton` true: "|- " 前缀 + 可点 Graph 按钮 (Info 段落, 点击经
-///   dispatch 动作 planning.open_graph 弹窗; owner_id 由主程序组装)。
+///   dispatch 动作 planning.open_graph 弹窗; owner_id 由主程序生成)。
 ///   前缀与按钮是**相邻两项**: 客户端把相邻的 Text + Button 渲染成同一行
 ///   (按钮紧跟文本之后, 见 [renderItems] 的合并说明)
 /// - plan 显式带 items 数组时直接原样转发 (read 模式占位提示等自定义内容)
@@ -1124,7 +1124,7 @@ extern "C" PLUGINXX_EXPORT int32_t PLUGINXX_CALL agentxx_client_plugin_get_info(
 /// - 工具行内容 (按 tool_name 注册): 由工具参数/结果直接推导折叠内容与展开体,
 ///   **重启恢复/重连/切换会话后由 Sync 回放的历史工具消息同样特化渲染**
 ///   (这些消息没有 EVT_DELTA 装饰推送)
-/// - Info 段落内容 (槽位 `info`): 之后由 [refreshPlanSection] 推文档
+/// - Info 段落内容 (插槽 `info`): 之后由 [refreshPlanSection] 推文档
 ///
 /// 主程序无消息渲染面 (cli) 或未加载 ui 表时拿到空句柄 → 仅记日志,
 /// 这两处保持主程序的默认展示, 不影响其他功能。
@@ -1196,7 +1196,7 @@ static int planningClientSetup(ClientCtx* ctx) {
 
     // 通用交互绑定 (方案 A fallback: target_id="" 本实例默认绑定, 一次永久生效):
     // - Info 段 / decor 按钮均以 action_id="planning.open_graph" 声明,
-    //   owner_id 由主程序组装 (section_id / tool_call_id), 此处无需逐个 bind
+    //   owner_id 由主程序生成 (section_id / tool_call_id), 此处无需逐个 bind
     // - ui 缺失或 bind 为 NULL (CLI/老主程序) 时静默降级: 内容仍推送, 按钮不可点
     if (ctx->ui && ctx->ui->bind_action_handler) {
         ctx->actions.on(kActionOpenGraph, [ctxPtr = ctx](const utilxx_base::Json&) {
@@ -1350,7 +1350,7 @@ extern "C" PLUGINXX_EXPORT void PLUGINXX_CALL agentxx_client_plugin_destroy(
             delete ctx;
             return;
         }
-        // 主动反注册段落 (装饰由主程序卸载路径自动摘除; 成员判空遵循扩展表契约)
+        // 主动反注册段落 (装饰由主程序卸载路径自动移除; 成员判空遵循扩展表约定)
         clearSection(*ctx);
         if (ctx->iface.log && ctx->iface.log->log) {
             auto unloadedSv = agentxx::plugin::PluginStringView::fromCstr(

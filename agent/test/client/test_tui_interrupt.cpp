@@ -47,9 +47,9 @@ using namespace agentxx::client;
 // agentxx/middlewares/interrupt_ui.h) 决定: 描述 = 有序块列表, 内容块
 // (text/markdown/diff/separator/gap) 与控件块 (control: buttons/select/text/
 // number/checkbox) 混排 + 提交行 (submit)。本文件按描述数据构造消息, 断言
-// 通用渲染/交互/结果组装 (客户端不含任何 permission 特化分支)。
+// 通用渲染/交互/结果生成 (客户端不含任何 permission 特化分支)。
 //
-// **无历史版本兼容**: 描述缺失/非法按契约错误处理 (诊断行 + 不可交互)。
+// **无历史版本兼容**: 描述缺失/非法按约定错误处理 (诊断行 + 不可交互)。
 //
 // 命中区域: (消息下标, 块下标, 控件 id, 子序号); 结果: {"values": {控件 id: 值}}
 // ---------------------------------------------------------------------------
@@ -139,7 +139,7 @@ struct InterruptFixture {
         return addInterruptJson(ch, ui.toJson(), interruptId);
     }
 
-    /// 追加一条中断表单消息 (原始描述 JSON; 传空 JSON = 无描述, 契约错误用例)
+    /// 追加一条中断表单消息 (原始描述 JSON; 传空 JSON = 无描述, 约定错误用例)
     size_t addInterruptJson(
         std::shared_ptr<InterruptResultChannel> ch,
         const utilxx_base::Json&                uiJson,
@@ -451,7 +451,7 @@ void test_extended_component_blocks() {
     InterruptFixture f;
     auto             ch = f.makeChannel();
 
-    // 表格 / 树 / 横排 + 趋势图 (描述层的组件项, 用构建器拼装)
+    // 表格 / 树 / 横排 + 趋势图 (描述层的组件项, 用构建器拼接)
     pluginxx::ui::Item table = pluginxx::ui::build::node("Table");
     table.header             = true;
     table.columns.push_back(pluginxx::ui::TableColumn{
@@ -927,7 +927,7 @@ void test_escape_blurs_active_message() {
 }
 
 // ---------------------------------------------------------------------------
-// 多控件表单与结果契约
+// 多控件表单与结果约定
 // ---------------------------------------------------------------------------
 
 /// 双控件 (text + number) + 勾选 + 提交行
@@ -1165,13 +1165,13 @@ void test_input_form_preset_types() {
 }
 
 // ---------------------------------------------------------------------------
-// 契约错误 / 扩展性 / 取消与过期
+// 约定错误 / 扩展性 / 取消与过期
 // ---------------------------------------------------------------------------
 
 void test_missing_descriptor_diagnostic() {
     InterruptFixture f;
     auto             ch = f.makeChannel();
-    // 直接构造无描述的消息 (契约错误: HIL 中断必须携带描述)
+    // 直接构造无描述的消息 (约定错误: HIL 中断必须携带描述)
     auto mi = f.addInterruptJson(ch, utilxx_base::Json{});
 
     const std::string text = f.render();
@@ -1627,7 +1627,7 @@ TestResult testTuiInterrupt() {
     test_number_range_validation();
     test_text_control_edit_and_submit();
     test_escape_blurs_active_message();
-    // 多控件表单与结果契约
+    // 多控件表单与结果约定
     test_form_submits_all_control_values();
     test_form_without_controls_submits_empty_values();
     test_keyboard_acts_on_focused_control();
@@ -1635,7 +1635,7 @@ TestResult testTuiInterrupt() {
     test_permission_card_render_and_result();
     test_permission_wrapped_long_path();
     test_input_form_preset_types();
-    // 契约错误 / 扩展性 / 取消与过期
+    // 约定错误 / 扩展性 / 取消与过期
     test_missing_descriptor_diagnostic();
     test_unknown_control_diagnostic_and_others_usable();
     test_cancel_marks_all_and_notifies();

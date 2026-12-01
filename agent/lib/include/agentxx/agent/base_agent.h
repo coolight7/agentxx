@@ -109,7 +109,7 @@ public:
     /// 获取 agent 上下文 (ioCtx / middleware / 会话存储等)
     std::shared_ptr<AgentContext> getContext();
 
-    /// 拼装指定会话的完整系统提示词 (systemPrompt + appendSystemPrompts + 动态 appendSystemMessage)
+    /// 拼接指定会话的完整系统提示词 (systemPrompt + appendSystemPrompts + 动态 appendSystemMessage)
     /// - 供 modelcall 节点及上下文查看 (WireGetContext / TUI LLMContext) 使用
     std::string buildSystemPrompt(std::string_view sessionId = "") const;
 

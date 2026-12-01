@@ -58,8 +58,8 @@ struct AgentResourceSnapshot {
 /// 冲突规则: 主程序 yaml 配置优先 —— 声明的 skill 目录 / memory 文件路径
 /// 或 MCP 命名空间与主配置已有项重复时跳过并 WARN; 插件之间先到先得。
 ///
-/// 所有权: 每条生效资源记录归属插件名; 卸载时全部摘除 (removeAllOwned),
-/// 禁用时摘除但保留记录、启用时恢复 (setOwnerEnabled), 与工具行为一致。
+/// 所有权: 每条生效资源记录归属插件名; 卸载时全部移除 (removeAllOwned),
+/// 禁用时移除但保留记录、启用时恢复 (setOwnerEnabled), 与工具行为一致。
 ///
 /// 线程模型: 全部方法仅可在 agent io 线程调用 (PluginManager vtable 内部
 /// 已保证投递); MCP 连接为异步网络 IO —— addMcpServer 仅做查重与登记后立即返回,
@@ -86,13 +86,13 @@ public:
     /// 追加 skill 扫描目录 (绝对路径; 相对路径按程序工作目录解析)
     bool addSkillDir(const std::string& owner, const std::string& absPath, std::string& errOut);
 
-    /// 摘除 skill 扫描目录 (仅可移除本 owner 注册的目录)
+    /// 移除 skill 扫描目录 (仅可移除本 owner 注册的目录)
     bool removeSkillDir(const std::string& owner, const std::string& absPath);
 
     /// 追加 memory 上下文文件 (绝对路径)
     bool addMemoryFile(const std::string& owner, const std::string& absPath, std::string& errOut);
 
-    /// 摘除 memory 上下文文件 (仅可移除本 owner 注册的文件)
+    /// 移除 memory 上下文文件 (仅可移除本 owner 注册的文件)
     bool removeMemoryFile(const std::string& owner, const std::string& absPath);
 
     /// 注册 MCP server (异步连接; 命名空间查重通过即返回 true)
@@ -103,14 +103,14 @@ public:
         std::string&           errOut
     );
 
-    /// 注销 MCP server (断开连接 + 摘除其全部动态工具;
+    /// 注销 MCP server (断开连接 + 移除其全部动态工具;
     /// 连接失败后的幂等注销同样成功; 仅限本 owner 注册的命名空间)
     bool removeMcpServer(const std::string& owner, std::string_view nameSpace);
 
-    /// 摘除该 owner 的全部生效资源并清除所有权记录 (卸载 / entry 失败清理)
+    /// 移除该 owner 的全部生效资源并清除所有权记录 (卸载 / entry 失败清理)
     void removeAllOwned(const std::string& owner);
 
-    /// 禁用: 摘除全部生效资源但保留记录 (enable 可恢复);
+    /// 禁用: 移除全部生效资源但保留记录 (enable 可恢复);
     /// 启用: 按记录重新应用 (重新连接 MCP 等; 与主配置的新冲突项跳过)
     void setOwnerEnabled(const std::string& owner, bool enabled);
 
@@ -145,13 +145,13 @@ private:
     bool addSkillDirImpl(const std::string& owner, std::string normPath, std::string& errOut);
     bool addMemoryFileImpl(const std::string& owner, std::string normPath, std::string& errOut);
 
-    /// 摘除 skill 目录的"生效"部分; keepOwned=true 时保留 owned_ 记录 (disable 用)
+    /// 移除 skill 目录的"生效"部分; keepOwned=true 时保留 owned_ 记录 (disable 用)
     void deactivateSkill(const std::string& owner, const std::string& normPath, bool keepOwned);
 
-    /// 摘除 memory 文件的"生效"部分; keepOwned=true 时保留 owned_ 记录 (disable 用)
+    /// 移除 memory 文件的"生效"部分; keepOwned=true 时保留 owned_ 记录 (disable 用)
     void deactivateMemory(const std::string& owner, const std::string& normPath, bool keepOwned);
 
-    /// 注销动态 MCP: 断连 + 摘除其全部动态工具 (仅 live 条目;
+    /// 注销动态 MCP: 断连 + 移除其全部动态工具 (仅 live 条目;
     /// 所有权记录由调用方管理); 返回 false = 命名空间无 live 条目
     bool deactivateMcp(std::string_view nameSpace);
 

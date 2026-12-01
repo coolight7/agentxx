@@ -214,7 +214,7 @@ int32_t PluginManager::runtimeMountRoot(
     // 根 id 就是容器的 agentId (插件拿它 open_channel, 也当 agentId 用)。
     // 但容器只能在 agent init 之后登记, 而派生配置又需要 id (拼会话目录), 因此这里
     // 先按同一公式算一个**不重复**的 id, 再把它显式传给 MountSpec.agentId —— 容器
-    // 用的就是我们算出的那个 —— 于是落取录与容器登记永远一致。
+    // 用的就是本项目算出的那个 —— 于是落取录与容器登记永远一致。
     const std::string owner = inst->name.empty() ? std::string{"plugin"} : inst->name;
     std::string       rootId;
     for (int attempt = 0; attempt < 1024 && rootId.empty(); ++attempt) {
@@ -356,7 +356,7 @@ int32_t PluginManager::runtimeMountRoot(
             co_return;
         }
 
-        // 登记到容器 (节点 + 子代理服务); id 用我们算好的那一个
+        // 登记到容器 (节点 + 子代理服务); id 用本项目算好的那一个
         const std::string mountedId = host->mountRoot(
             agent,
             {.agentId = rootId, .owner = owner, .registerSubagentService = true}
@@ -672,7 +672,7 @@ int32_t PluginManager::runtimeStartChannel(
 
     auto runtime = agent::AgentSessionRuntime::create(root.agent, clientIO, std::move(cfg));
     if (!runtime) {
-        err = "open_channel: 驱动壳装配失败 (参数不完整)";
+        err = "open_channel: 驱动壳创建失败 (参数不完整)";
         return AGENTXX_RESULT_ERR_FAILED;
     }
     channel.runtime = runtime;

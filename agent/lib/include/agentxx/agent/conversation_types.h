@@ -125,7 +125,7 @@ struct ViewMessage {
         /// 中断 UI 描述 (声明式; 由 agent 侧生成, 客户端通用渲染)
         /// - 一条中断请求 = 一份表单 (一条消息, ui.items 内可含多个输入控件),
         ///   见 [interrupt_ui.h](/agent/lib/include/agentxx/middlewares/interrupt_ui.h)
-        /// - **必填** (服务端 InterruptHandleArg::toJson 恒下发; 缺失 = 契约违规,
+        /// - **必填** (服务端 InterruptHandleArg::toJson 恒下发; 缺失 = 违反约定,
         ///   客户端输出诊断行且不可交互)
         utilxx_base::Json ui;
         /// 表单状态

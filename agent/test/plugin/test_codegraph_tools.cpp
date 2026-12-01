@@ -355,7 +355,7 @@ asio::awaitable<TestResult>
             XX_TEST_EXPECT_TRUE(out.find("Symbols (") != std::string::npos);
             // 插件后台 warmup 索引延迟 2s 启动, 且索引在独立线程执行:
             // 加载完成立即查询只会得到空结果 ("Symbols (0):")。
-            // 轮询等待索引落库后再断言命中符号 (搜索缓存 30s TTL, 但索引
+            // 轮询等待索引写入数据库后再断言命中符号 (搜索缓存 30s TTL, 但索引
             // 完成后 CodeGraphManager 会 invalidate 使缓存失效, 下次查询
             // 即按新数据重算; 临时项目仅 5 个小文件, 索引 <1s, 轮询间隔
             // 500ms, 20s 超时保护)。
@@ -482,7 +482,7 @@ asio::awaitable<TestResult>
         }
     }
 
-    // ---- 8. 卸载: 工具全部摘除 ----
+    // ---- 8. 卸载: 工具全部移除 ----
     {
         auto ok = co_await ctx->pluginManager->unloadAsync("agentxx_codegraph");
         XX_TEST_EXPECT_TRUE(ok);

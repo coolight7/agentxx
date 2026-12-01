@@ -314,7 +314,7 @@ public:
     /// - 已存在同名 tab 时跳过 (幂等)
     void addPluginPanelTab(const std::string& id, const std::string& title);
 
-    /// 插件面板摘除: 移除侧边栏 tab (UI 线程调用; 不存在时忽略)
+    /// 插件面板移除: 移除侧边栏 tab (UI 线程调用; 不存在时忽略)
     void removePluginPanelTab(const std::string& id);
 
     /// 渲染插件侧边栏面板内容 (UI 线程; 从 pluginManager UI 注册表快照读取)
@@ -479,7 +479,7 @@ public:
     /// 侧边栏表单键盘输入 (UI 线程; 有焦点且已处理返回 true)
     bool handleSidebarFormKey(const ftxui::Event& event);
 
-    /// 提交表单 (校验 → 组装 `{"values":{...}}` → 动作通道回传 __submit)
+    /// 提交表单 (校验 → 拼接 `{"values":{...}}` → 动作通道回传 __submit)
     /// - 校验失败时写各控件提示并重绘 (不提交)
     bool submitSidebarForm(const std::string& ownerId, const std::string& plugin);
 
@@ -579,7 +579,7 @@ protected:
     void onSync(const agentxx::agent::WireSyncPayload& payload) override;
     void onTurnResult(const agentxx::agent::WireTurnResult& result) override;
     void onContextStats(const agentxx::agent::WireContextStats& stats) override;
-    /// 输入受理回执: 被拒绝时提示用户; 其余状态由队列展示承担
+    /// 输入受理应答: 被拒绝时提示用户; 其余状态由队列展示承担
     void onInputAck(const agentxx::agent::WireInputAck& ack);
     /// 增量补拉: 追加服务端回补的展示消息 (按 msg.id 去重)
     void onIncrementalSync(const agentxx::agent::WireSyncPayload& payload);
@@ -683,7 +683,7 @@ private:
     void openModelSelector();
     /// 打开"添加模型配置"表单模态 (由模型选择弹窗顶部条目触发)
     ///
-    /// 提交: 校验后经 WireAddModel 交给 agent 侧 (落盘 + 注册 + 立即切换);
+    /// 提交: 校验后经 WireAddModel 交给 agent 侧 (写入磁盘 + 注册 + 立即切换);
     /// 关闭后重新打开模型选择弹窗 (取消回到列表, 成功后列表里选中新模型)
     void openModelConfigForm();
     /// 打开设置模态
@@ -711,7 +711,7 @@ private:
     /// 任意线程, 内部按需 post 到 client io 线程)
     void notifyUserInputSent(const std::string& sessionId, const std::string& text);
 
-    /// 输入请求序号: 每次发送用户输入自增, 用于关联受理回执
+    /// 输入请求序号: 每次发送用户输入自增, 用于关联受理应答
     uint64_t nextInputRequestId_ = 0;
 
     /// client 插件管理器 (加载后不可变; uiRegistrySnapshot/hasCommand 线程安全)
@@ -815,7 +815,7 @@ private:
     std::string toastText_;
 
     // ---- 新增模型 (选择模型弹窗的"添加模型配置") ----
-    /// 已提交待服务端回执的模型名 (UI 线程独占)
+    /// 已提交待服务端应答的模型名 (UI 线程独占)
     /// - 提交后设置: 模型列表弹窗重新打开时若该模型已出现在列表里就选中它
     /// - 收到 WireAddModelResult (成功或失败) 时清空
     std::string pendingNewModel_;

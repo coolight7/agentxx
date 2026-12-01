@@ -22,7 +22,7 @@ const std::vector<neograph::ChatMessage>& emptyMessages() {
     return kEmpty;
 }
 
-/// 组装上下文影子信息 (载荷与上下文大小无关: 条数/版本/角色分布/末尾消息摘要)
+/// 生成上下文影子信息 (载荷与上下文大小无关: 条数/版本/角色分布/末尾消息摘要)
 neograph::json buildMessagesMeta(const std::shared_ptr<agentxx::agent::Session>& session) {
     neograph::json meta = neograph::json::object();
     if (!session) {

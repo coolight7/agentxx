@@ -234,13 +234,13 @@ struct InterruptUiBlock {
 /// 一条中断请求对应**一份表单** (客户端渲染为一条消息): blocks 内可含多个
 /// 控件块, 用户一次提交全部值。
 ///
-/// 结果契约 (`{"values": {控件 id: 值}}`, 见 [makeInterruptResult]):
+/// 结果约定 (`{"values": {控件 id: 值}}`, 见 [makeInterruptResult]):
 /// - 键 = 描述中 `control` 块的 id; 值 = 控件当前值
 ///   (checkbox = 布尔 / number = 数值 / buttons|select = 候选项 value / text = 字符串)
 /// - 空对象 = 用户未提交 (取消/中断过期): 处理方按未应答处理
 ///
 /// **无历史版本兼容**: 本结构即 schema 首版 (`version = 1`), 客户端不检测版本;
-/// 描述缺失/非法按契约错误处理 (渲染诊断行, 不可交互)。
+/// 描述缺失/非法按约定错误处理 (渲染诊断行, 不可交互)。
 struct InterruptUi {
     /// schema 版本 (当前 1; 仅作后续破坏性变更的标记位, 客户端不做版本分支)
     int version = 1;
@@ -259,7 +259,7 @@ struct InterruptUi {
     utilxx_base::Json  toJson() const;
 };
 
-/// 中断结果组装 (客户端提交后回传的 JSON 形态; 与 agent 侧解析规则一致)
+/// 中断结果生成 (客户端提交后回传的 JSON 形态; 与 agent 侧解析规则一致)
 ///
 /// 结果**恒为对象形态**: `{"values": {控件 id: 值}}`
 /// - 非对象 values 归一化为空对象 (取消/未提交时为空对象)
@@ -307,7 +307,7 @@ std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block);
 
 /// 组件项 → 中断块 (反向映射)
 ///
-/// 用途: 用 `pluginxx::ui::Items` 构建器拼装中断描述 (`blocksOf` 的单项版本)。
+/// 用途: 用 `pluginxx::ui::Items` 构建器构造中断描述 (`blocksOf` 的单项版本)。
 /// 转换后的块以**组件原始 JSON** 作 `raw`, 因此表格/树/趋势图等扩展组件往返不丢
 /// 内容; 需要控件/文案键等中断层字段时请直接构造 [InterruptUiBlock]。
 InterruptUiBlock blockOf(const pluginxx::ui::Item& item);

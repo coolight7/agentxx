@@ -152,7 +152,7 @@ TestResult testGraphData() {
         XX_TEST_EXPECT_EQ(savedSections.size(), (size_t)2);
         XX_TEST_EXPECT_EQ(stringAt(savedSections, "memory"), std::string("M"));
 
-        // 同形的第二个 map 通道同样完整落盘
+        // 同形的第二个 map 通道同样完整写入磁盘
         const auto& savedStable = savedSnapshot[probeMapKeyB];
         XX_TEST_EXPECT_TRUE(savedStable.is_object());
         XX_TEST_EXPECT_EQ(stringAt(savedStable, "memory"), std::string("SM"));

@@ -1,4 +1,4 @@
-/// 存储一致性契约测试骨架
+/// 存储一致性接口测试框架
 ///
 /// 目的: SessionStore(会话库 store 表)、share_store(会话共享存储: 内存替身与
 /// "缓存 + 回库"两条路径)、settings_db(全局设置库) 在"存一条、读回来、覆盖、
@@ -6,7 +6,7 @@
 /// "有的存储能返回失败、有的只能等日志"这类隐性差异。这里把语义写成一份共享
 /// 用例 ([KvBackend] + [runKvContract]), 由各后端的薄适配层跑同一组断言。
 ///
-/// 契约条目:
+/// 约定条目:
 ///   ① 未写入的键: 读回"无值", 不抛异常
 ///   ② 基本往返 + 覆盖写读到最新值 (ASCII / CJK / 多行 / 空串)
 ///   ③ 多条互不影响 (顺序读 + 逆序读, 覆盖缓存淘汰场景)
@@ -98,10 +98,10 @@ struct KvBackend {
 
     /// 写入失败时读回能否立刻看出失败
     /// - true: 失败后读回看不到本次写入的值 (或 put 直接返回 false)
-    /// - false: 读回可能仍命中内存副本 (值不一定落盘), 此时必须靠 [lastError] 诊断
+    /// - false: 读回可能仍命中内存副本 (值不一定写入磁盘), 此时必须靠 [lastError] 诊断
     bool failureVisibleOnReadBack = true;
 
-    /// 人为制造写失败 (空 = 该后端无法制造, 契约跳过该步骤)
+    /// 人为制造写失败 (空 = 该后端无法制造, 约定跳过该步骤)
     std::function<void()> makeWritesFail;
 
     /// 恢复可写 (与 [makeWritesFail] 配对)
@@ -230,10 +230,10 @@ void runKvContract(const KvBackend& bk) {
     const auto after   = bk.get("k-fail");
     const bool visible = after.has_value() && *after == "fail-value";
     if (bk.failureVisibleOnReadBack) {
-        // 不能"报告成功且读回还是新值"却其实没落盘
+        // 不能"报告成功且读回还是新值"却其实没写入磁盘
         XX_TEST_EXPECT_TRUE(!ok || !visible);
     } else {
-        // 先写内存副本再落库: 缓存里能看到刚写的值 (既定语义, 不是漏写)
+        // 先写内存副本再写入数据库: 缓存里能看到刚写的值 (既定语义, 不是漏写)
         XX_TEST_EXPECT_TRUE(visible);
     }
     if (bk.lastError) {
@@ -242,7 +242,7 @@ void runKvContract(const KvBackend& bk) {
     if (bk.restoreWrites) {
         bk.restoreWrites();
         if (!bk.failureVisibleOnReadBack && bk.durable) {
-            // 恢复可写后重新打开: 写失败那一次的内容确实没有落盘
+            // 恢复可写后重新打开: 写失败那一次的内容确实没有写入磁盘
             bk.reopen();
             auto persisted = bk.get("k-fail");
             XX_TEST_EXPECT_TRUE(!persisted.has_value() || *persisted != "fail-value");
@@ -415,8 +415,8 @@ KvBackend makeShareStoreBackend(const std::string& root, bool withPersistence) {
         try {
             return st->ctx->getShareStoreItemValue(st->sessionId, it->second);
         } catch (const std::exception&) {
-            // 落盘失败时按内存计数分配的 id 在库里并不存在, 新上下文按"id 未分配"
-            // 拒绝读取 (抛参数错误); 本契约按"读不到"处理, 与"没落盘"的结论一致
+            // 写入磁盘失败时按内存计数分配的 id 在库里并不存在, 新上下文按"id 未分配"
+            // 拒绝读取 (抛参数错误); 本约定按"读不到"处理, 与"没写入磁盘"的结论一致
             return std::nullopt;
         }
     };
@@ -432,7 +432,7 @@ KvBackend makeShareStoreBackend(const std::string& root, bool withPersistence) {
     bk.reopen = [st] {
         st->ctx = std::make_shared<agentxx::middleware::MiddlewareContext>(st->store);
     };
-    // 写入先落内存副本再落库: 落库失败时读回仍能命中内存副本, 必须靠失败原因诊断
+    // 写入先落内存副本再写入数据库: 写入数据库失败时读回仍能命中内存副本, 必须靠失败原因诊断
     bk.failureVisibleOnReadBack = false;
     bk.makeWritesFail           = [st] {
         const auto dir = (fs::path{st->root} / st->sessionId).string();
@@ -446,7 +446,7 @@ KvBackend makeShareStoreBackend(const std::string& root, bool withPersistence) {
         if (!st->foreign->held()) {
             throw std::runtime_error{"storage_consistency: 无法取得外部写锁 (测试夹具失效)"};
         }
-        // 新库实例: 写连接拿不到租约 -> 分配 id/落库都失败并记录原因
+        // 新库实例: 写连接拿不到租约 -> 分配 id/写入数据库都失败并记录原因
         st->store = std::make_shared<agentxx::agent::SessionStore>(st->root);
         st->ctx   = std::make_shared<agentxx::middleware::MiddlewareContext>(st->store);
     };

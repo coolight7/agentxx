@@ -2,31 +2,31 @@
 // 测试方式: 直接链接 libagentxx (静态副本也含 ffi_api 实现, 符号一致) 并以
 // 纯 C 方式调用 agentxx_* 导出接口; mock OpenAI 兼容 HTTP 服务器模拟 LLM。
 //
-// 覆盖 (v4 提交 + 回执模型):
+// 覆盖 (v4 提交 + 应答模型):
 //  1. 版本/内存/错误串 (含新增的 canceled / rejected)
 //  2. create 错误路径 (非法 JSON/缺模型/回调结构体字段) → NULL + AgentxxString log
-//  3. 生命周期 + 会话对话: create→start→EVT_READY→input.send 回执→流式 DELTA→TURN_END
+//  3. 生命周期 + 会话对话: create→start→EVT_READY→input.send 应答→流式 DELTA→TURN_END
 //  4. 查询类 op: model.list / context.get / context.view_page / session.list /
 //     components.get / permission.get_state
-//  5. call 的同步校验: 未知 op / 缺 op / args 非对象 / timeoutMs 非法 → 错误码, 无回执
-//  6. 并发: 同一句柄 20 个调用同时在飞, 各自拿到自己的回执
-//  7. 取消: 延迟应答的调用被 call_cancel 取消 → 恰好一条 canceled 回执; 迟到应答被丢弃;
+//  5. call 的同步校验: 未知 op / 缺 op / args 非对象 / timeoutMs 非法 → 错误码, 无应答
+//  6. 并发: 同一句柄 20 个调用同时在飞, 各自拿到自己的应答
+//  7. 取消: 延迟应答的调用被 call_cancel 取消 → 恰好一条 canceled 应答; 迟到应答被丢弃;
 //     再次取消已完成 reqId → OK (幂等)
-//  8. 顺序: 先等 model.add / model.select 的回执, 再查 model.list 能看到新状态
+//  8. 顺序: 先等 model.add / model.select 的应答, 再查 model.list 能看到新状态
 //  9. 事件回调内调 call / call_cancel (旧实现里等满 10s 的死锁场景)
 // 10. 生命周期: stop 受理即返回、EVT_STOPPED 是最后一个事件、运行中 destroy → ERR_STATE、
 //     重复 stop 只发一次 EVT_STOPPED、收尾时未完成的调用以 canceled 收尾
-// 11. 本地 op: language.get/set、delta.set_batch (不进 wire, 立即回执)
-// 12. hosttool.register/unregister/respond 的回执数据
-// 13. 模型管理: model.add → 落盘 → model.remove
+// 11. 本地 op: language.get/set、delta.set_batch (不进 wire, 立即应答)
+// 12. hosttool.register/unregister/respond 的应答数据
+// 13. 模型管理: model.add → 写入磁盘 → model.remove
 // 14. 能力清单: ops / features
 // 15. fs.list_dir / plugin.data_up (含 topic 校验失败)
 // 16. HIL 中断: interrupt.respond op
-// 17. 轮次取消: input.cancel 与队列类 op 的回执
+// 17. 轮次取消: input.cancel 与队列类 op 的应答
 // 18. 同进程多运行时并发 (事件各自归属, 互不干扰)
 // 19. headless: on_event 传 NULL 也能受理与结算
-// 20. 会话落盘: session.list / session.rename (列表走线程池卸载)
-// 21. 会话库损坏时 session.list 仍要回执 (取数失败不能变成"没有响应")
+// 20. 会话写入磁盘: session.list / session.rename (列表走线程池卸载)
+// 21. 会话库损坏时 session.list 仍要应答 (取数失败不能变成"没有响应")
 #include "agentxx-test/test_ffi_c_api.h"
 
 #include "agentxx/ffi_api.h"
@@ -113,7 +113,7 @@ struct FfiEventRecorder {
     std::vector<std::pair<AgentxxFFIEventType, std::string>> events;
     /// reqId → EVT_RESULT 的 payload (每个 reqId 只应有一条)
     std::map<uint64_t, std::string> results;
-    /// 同一 reqId 收到回执的次数 (校验"恰好一条")
+    /// 同一 reqId 收到应答的次数 (校验"恰好一条")
     std::map<uint64_t, int> resultCount;
     /// 每个事件到达时回调 (锁外调用, 用于"回调内调 API"的用例)
     std::function<void(AgentxxFFIEventType, std::string_view)> onAnyEvent;
@@ -223,7 +223,7 @@ struct FfiEventRecorder {
         return false;
     }
 
-    /// 等某个 reqId 的回执; 返回 payload (超时给空串)
+    /// 等某个 reqId 的应答; 返回 payload (超时给空串)
     std::string waitResult(uint64_t reqId, int timeoutMs) {
         const auto deadline
             = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
@@ -250,11 +250,11 @@ struct FfiEventRecorder {
 };
 
 // ---------------------------------------------------------------------------
-// 调用封装 (提交 + 等回执)
+// 调用封装 (提交 + 等应答)
 // ---------------------------------------------------------------------------
 
 struct CallReply {
-    /// 是否受理成功 (false = 同步被拒, 不会有回执)
+    /// 是否受理成功 (false = 同步被拒, 不会有应答)
     bool              submitted = false;
     uint64_t          reqId     = 0;
     bool              ok        = false;
@@ -283,7 +283,7 @@ struct FfiTestClient {
         return rc;
     }
 
-    /// 提交并等回执 (op 名 + args; timeoutMs < 0 表示不传)
+    /// 提交并等应答 (op 名 + args; timeoutMs < 0 表示不传)
     CallReply call(
         const char*              op,
         const utilxx_base::Json& args        = {},
@@ -448,7 +448,7 @@ struct FfiMockLLM {
     /// >0 时响应前延迟 (取消测试用)
     int slowMs = 0;
 
-    /// 最近一次 /chat/completions 的请求体 (供测试断言上下文与附件组装)
+    /// 最近一次 /chat/completions 的请求体 (供测试断言上下文与附件拼接)
     std::mutex  bodyMutex;
     std::string lastRequestBody;
 
@@ -537,7 +537,7 @@ struct FfiMockLLM {
                 std::string_view
             ) -> asio::awaitable<void> {
                 {
-                    // 记录请求体: 附件/上下文组装断言的数据来源
+                    // 记录请求体: 附件/上下文拼接断言的数据来源
                     std::lock_guard<std::mutex> lock(bodyMutex);
                     lastRequestBody = std::string{req.body()};
                 }
@@ -755,7 +755,7 @@ void testLifecycleAndConversation() {
         XX_TEST_EXPECT_TRUE(ready.find("\"sessionId\"") != std::string::npos);
     }
 
-    // 查询模型: 回执里带 currentModel / models / capabilities
+    // 查询模型: 应答里带 currentModel / models / capabilities
     {
         auto reply = client.call("model.list");
         XX_TEST_EXPECT_TRUE(reply.submitted && reply.ok);
@@ -778,7 +778,7 @@ void testLifecycleAndConversation() {
         XX_TEST_EXPECT_TRUE(hasCap);
     }
 
-    // 发送输入: 回执给出受理状态, 然后流式 delta → TURN_END
+    // 发送输入: 应答给出受理状态, 然后流式 delta → TURN_END
     {
         auto reply = client.call("input.send", utilxx_base::Json{{"text", "hello"}});
         XX_TEST_EXPECT_TRUE(reply.submitted && reply.ok);
@@ -799,7 +799,7 @@ void testLifecycleAndConversation() {
             TEST_FAIL << "TURN_END payload not JSON: " << turn << std::endl;
         }
     }
-    // 启动时自动拉过一次模型信息: 非回执 (reqId == 0) 的应答走广播事件
+    // 启动时自动拉过一次模型信息: 非应答 (reqId == 0) 的应答走广播事件
     XX_TEST_EXPECT_TRUE(client.rec.has(AGENTXX_FFI_EVT_MODEL_INFO));
 
     // 上下文: 整份 + 只取尾部
@@ -875,7 +875,7 @@ void testLifecycleAndConversation() {
     mock.stop();
 }
 
-/// 4) call 的同步校验: 一律不给回执
+/// 4) call 的同步校验: 一律不给应答
 void testCallValidation() {
     FfiMockLLM mock;
     uint16_t   port = 0;
@@ -947,7 +947,7 @@ void testCallValidation() {
     );
     XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
 
-    // 句柄状态: 停止后调用直接 ERR_STATE (也没有回执)
+    // 句柄状态: 停止后调用直接 ERR_STATE (也没有应答)
     XX_TEST_EXPECT_EQ(client.stop(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.waitStopped(30000));
     XX_TEST_EXPECT_EQ(
@@ -960,7 +960,7 @@ void testCallValidation() {
     mock.stop();
 }
 
-/// 5) 并发: 20 个调用同时在飞, 各自拿到自己的回执
+/// 5) 并发: 20 个调用同时在飞, 各自拿到自己的应答
 void testConcurrentCalls() {
     FfiMockLLM mock;
     uint16_t   port = 0;
@@ -993,7 +993,7 @@ void testConcurrentCalls() {
         t.join();
     }
 
-    // 每个 reqId 各不相同, 且都收到自己的回执
+    // 每个 reqId 各不相同, 且都收到自己的应答
     std::vector<uint64_t> sorted = reqIds;
     std::sort(sorted.begin(), sorted.end());
     XX_TEST_EXPECT_TRUE(std::unique(sorted.begin(), sorted.end()) == sorted.end());
@@ -1018,10 +1018,10 @@ void testConcurrentCalls() {
     mock.stop();
 }
 
-/// 6) 取消: 延迟应答的调用被取消 → 恰好一条 canceled 回执, 迟到应答被丢弃
+/// 6) 取消: 延迟应答的调用被取消 → 恰好一条 canceled 应答, 迟到应答被丢弃
 ///
-/// `input.send` 的 `collect` 投递模式会进 400ms 静默合并窗口, 受理回执在窗口
-/// 结束后才发 —— 这给了"回执尚未到达时取消"的确定窗口。
+/// `input.send` 的 `collect` 投递模式会进 400ms 静默合并窗口, 受理应答在窗口
+/// 结束后才发 —— 这给了"应答尚未到达时取消"的确定窗口。
 void testCancelSemantics() {
     FfiMockLLM mock;
     uint16_t   port = 0;
@@ -1045,7 +1045,7 @@ void testCancelSemantics() {
         AGENTXX_FFI_OK
     );
     XX_TEST_EXPECT_TRUE(reqId != 0);
-    // 立刻取消 (回执还在合并窗口里)
+    // 立刻取消 (应答还在合并窗口里)
     XX_TEST_EXPECT_EQ(client.cancel(reqId), AGENTXX_FFI_OK);
 
     auto payload = client.rec.waitResult(reqId, 10000);
@@ -1062,7 +1062,7 @@ void testCancelSemantics() {
         TEST_FAIL << "canceled payload not JSON: " << payload << std::endl;
     }
 
-    // 合并窗口结束后服务端仍会回 input_ack (迟到应答): 不得产生第二条回执
+    // 合并窗口结束后服务端仍会回 input_ack (迟到应答): 不得产生第二条应答
     std::this_thread::sleep_for(std::chrono::milliseconds(900));
     XX_TEST_EXPECT_EQ(client.rec.resultCountOf(reqId), 1);
 
@@ -1073,7 +1073,7 @@ void testCancelSemantics() {
     // req_id == 0 非法
     XX_TEST_EXPECT_EQ(client.cancel(0), AGENTXX_FFI_ERR_INVALID);
 
-    // 超时: 给 1ms 的 timeoutMs, 回执应是 timeout (合并窗口 400ms 远大于它)
+    // 超时: 给 1ms 的 timeoutMs, 应答应是 timeout (合并窗口 400ms 远大于它)
     uint64_t timedReq = 0;
     XX_TEST_EXPECT_EQ(
         client.submit(
@@ -1099,7 +1099,7 @@ void testCancelSemantics() {
     mock.stop();
 }
 
-/// 7) 顺序: 先等前一步回执, 再提交下一步 (前一步一定已生效)
+/// 7) 顺序: 先等前一步应答, 再提交下一步 (前一步一定已生效)
 void testOrdering() {
     namespace fs = std::filesystem;
     FfiMockLLM mock;
@@ -1126,7 +1126,7 @@ void testOrdering() {
     XX_TEST_EXPECT_EQ(client.start(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.ready());
 
-    // 1. 添加模型 → 回执 ok
+    // 1. 添加模型 → 应答 ok
     const std::string newModel = fmt::format(
         R"({{"name":"ordered-model","type":"openai","baseUrl":"http://127.0.0.1:{}/v1","apiKey":"EMPTY"}})",
         port
@@ -1136,7 +1136,7 @@ void testOrdering() {
         auto reply = client.call("model.add", args);
         XX_TEST_EXPECT_TRUE(reply.ok);
     }
-    // 2. 切到新模型 → 回执 data 给出生效后的模型名
+    // 2. 切到新模型 → 应答 data 给出生效后的模型名
     {
         auto reply = client.call("model.select", utilxx_base::Json{{"name", "ordered-model"}});
         XX_TEST_EXPECT_TRUE(reply.ok);
@@ -1145,7 +1145,7 @@ void testOrdering() {
             std::string{"ordered-model"}
         );
     }
-    // 3. 现在查一定看到新模型是当前模型 (前两步都等到了回执)
+    // 3. 现在查一定看到新模型是当前模型 (前两步都等到了应答)
     {
         auto reply = client.call("model.list");
         XX_TEST_EXPECT_TRUE(reply.ok);
@@ -1332,9 +1332,9 @@ void testLifecycleAsync() {
     mock.stop();
 }
 
-/// 9b) stop() 与 call() 并发: 每条**受理**的调用恰好一条回执 (服务端应答或取消),
+/// 9b) stop() 与 call() 并发: 每条**受理**的调用恰好一条应答 (服务端应答或取消),
 ///     未受理的是同步错误 —— 老实现里"收尾清完表之后才登记"的调用既不会被取消也不会
-///     超时, 调用方永远等不到回执
+///     超时, 调用方永远等不到应答
 void testStopCallRace() {
     FfiMockLLM mock;
     uint16_t   port = 0;
@@ -1397,7 +1397,7 @@ void testStopCallRace() {
     mock.stop();
 }
 
-/// 10) 本地 op: language.get/set、delta.set_batch (不进 wire, 立即回执)
+/// 10) 本地 op: language.get/set、delta.set_batch (不进 wire, 立即应答)
 void testLocalOps() {
     FfiMockLLM mock;
     uint16_t   port = 0;
@@ -1465,7 +1465,7 @@ void testLocalOps() {
     mock.stop();
 }
 
-/// 11) hosttool.* 的回执数据
+/// 11) hosttool.* 的应答数据
 void testHostToolOps() {
     FfiMockLLM mock;
     uint16_t   port = 0;
@@ -1480,7 +1480,7 @@ void testHostToolOps() {
     XX_TEST_EXPECT_EQ(client.start(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.ready());
 
-    // 注册: 回执里给出成功名单
+    // 注册: 应答里给出成功名单
     {
         auto args  = utilxx_base::Json::parse(R"({
             "tools": [{
@@ -1508,7 +1508,7 @@ void testHostToolOps() {
         XX_TEST_EXPECT_FALSE(reply.ok);
         XX_TEST_EXPECT_EQ(reply.name, std::string{"call_not_found"});
     }
-    // 注销: 回执给出移除名单
+    // 注销: 应答给出移除名单
     {
         auto reply = client.call(
             "hosttool.unregister",
@@ -1649,11 +1649,11 @@ void testFsAndPluginData() {
     fs::remove_all(tmpDir, cleanupEc);
 }
 
-/// 19) 会话库损坏时 `session.list` 仍要回执
+/// 19) 会话库损坏时 `session.list` 仍要应答
 ///
 /// 服务端取数是协程 + 线程池卸载: 一旦抛异常而没人接, 请求就永远没有响应,
 /// 调用方只能等到超时 (也看不出原因)。这里往会话库目录里放一个坏掉的库,
-/// 断言分页与全量两种取数都能在限定时间内拿到回执。
+/// 断言分页与全量两种取数都能在限定时间内拿到应答。
 void testSessionListBrokenStore() {
     namespace fs = std::filesystem;
 
@@ -1815,7 +1815,7 @@ void testHilInterrupt() {
         }
     }
 
-    // 已应答后再次应答同一 id: 本地就拦下 (ERR_INTERRUPT, 无回执)
+    // 已应答后再次应答同一 id: 本地就拦下 (ERR_INTERRUPT, 无应答)
     {
         uint64_t reqId = 0;
         auto     req   = utilxx_base::Json{
@@ -1825,7 +1825,7 @@ void testHilInterrupt() {
         XX_TEST_EXPECT_EQ(client.submit(req.dump(), reqId), AGENTXX_FFI_ERR_INTERRUPT);
         XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
     }
-    // 契约外载荷 (values 非对象) 被拒绝
+    // 约定外载荷 (values 非对象) 被拒绝
     {
         uint64_t reqId = 0;
         utilxx_base::Json values = utilxx_base::Json::array({"true"});
@@ -1844,7 +1844,7 @@ void testHilInterrupt() {
     mock.stop();
 }
 
-/// 15) 取消轮次: input.cancel 的回执表示"取消请求已处理", 轮次以中断收尾
+/// 15) 取消轮次: input.cancel 的应答表示"取消请求已处理", 轮次以中断收尾
 void testTurnCancel() {
     FfiMockLLM mock;
     mock.slowMs   = 1500;
@@ -1960,7 +1960,7 @@ void testHeadless() {
         agentxx_ffi_string_free(&log);
         if (rc == AGENTXX_FFI_OK && reqId != 0) {
             sawOk = true;
-            // headless 也照常结算 (看不到回执, 但不会卡住调用表)
+            // headless 也照常结算 (看不到应答, 但不会卡住调用表)
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
             XX_TEST_EXPECT_EQ(client.rec.resultCountOf(reqId), 0);
         }
@@ -1981,7 +1981,7 @@ void testHeadless() {
     mock.stop();
 }
 
-/// 18) 会话落盘: session.list / session.rename (列表走线程池卸载后写回)
+/// 18) 会话写入磁盘: session.list / session.rename (列表走线程池卸载后写回)
 void testSessionStoreOps() {
     namespace fs = std::filesystem;
 
@@ -2000,7 +2000,7 @@ void testSessionStoreOps() {
     std::error_code ec;
     fs::create_directories(tmpDir / "data", ec);
 
-    // 会话落盘打开: 会话列表要扫目录 + 读 SQLite, 服务端会卸载到线程池后写回
+    // 会话写入磁盘打开: 会话列表要扫目录 + 读 SQLite, 服务端会卸载到线程池后写回
     const std::string configJson
         = utilxx_base::Json{
               {"dataDir",            (tmpDir / "data").generic_string()},
@@ -2015,11 +2015,11 @@ void testSessionStoreOps() {
     XX_TEST_EXPECT_EQ(client.start(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.ready());
 
-    // 一轮对话: 会话随轮次落盘
+    // 一轮对话: 会话随轮次写入磁盘
     XX_TEST_EXPECT_TRUE(client.call("input.send", utilxx_base::Json{{"text", "hello store"}}).ok);
     XX_TEST_EXPECT_TRUE(client.rec.wait(AGENTXX_FFI_EVT_TURN_END, 30000));
 
-    // 会话列表: 落盘打开后至少一条, 且带 sessionId
+    // 会话列表: 写入磁盘打开后至少一条, 且带 sessionId
     std::string sessionId;
     {
         auto reply = client.call("session.list", utilxx_base::Json::object(), -1, 30000);

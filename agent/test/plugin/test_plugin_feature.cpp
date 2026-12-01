@@ -251,7 +251,7 @@ asio::awaitable<void> test_impl_row_lifecycle() {
     // 插件登记的 3 行实现 (自己的两个点 + 主程序点) 都已生效: 上面已经看到插件给值
     // (注册本数看 `list_capabilities`, 不在统一注册清单里计)
 
-    // 禁用: 实现行被摘除 → 回落核心实现
+    // 禁用: 实现行被移除 → 回落核心实现
     co_await f.mgr->disable("example_feature");
     auto afterDisable = co_await askTokens(f, "probe text after disable");
     XX_TEST_EXPECT_TRUE(afterDisable.ok);

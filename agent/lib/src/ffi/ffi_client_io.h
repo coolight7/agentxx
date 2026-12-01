@@ -28,7 +28,7 @@ void emitOwnedEvent(const AgentxxFFICallbacks& cb, int32_t type, std::string jso
 /// StdIOClientAgentIO 同级), 把服务端产出的事件转成 C 回调 (JSON payload),
 /// 并把 FFI 侧的调用请求转成 Wire 消息。
 ///
-/// 应答分流 (提交 + 回执模型):
+/// 应答分流 (提交 + 应答模型):
 /// - 应答里 `reqId > 0`: 交给运行期按 reqId 结算对应调用 (不另发广播事件)
 /// - 应答里 `reqId == 0`: 属于广播 (别的客户端的请求结果、服务端主动推送),
 ///   按类型发成 EVT_MODEL_INFO / EVT_PERMISSION_STATE / EVT_COMPONENTS 等
@@ -53,8 +53,8 @@ public:
     /// 上报内部错误事件 (EVT_ERROR); 任意线程可调用 (自动投递到 client io 线程)
     void notifyError(int code, std::string name, std::string message);
 
-    /// 发一条调用回执事件 (EVT_RESULT); **必须在 client io 线程调用**
-    /// - [op] op 名; [ok]/[code]/[errorName]/[message]/[result] 为回执内容
+    /// 发一条调用应答事件 (EVT_RESULT); **必须在 client io 线程调用**
+    /// - [op] op 名; [ok]/[code]/[errorName]/[message]/[result] 为应答内容
     void emitCallResult(
         uint64_t          reqId,
         std::string_view  op,
@@ -76,10 +76,10 @@ public:
     bool submitHostToolResponse(int64_t callId, int32_t isError, std::string resultJson);
 
     // -----------------------------------------------------------------------
-    // 回执分流 (由运行层注入; 均在 client io 线程调用)
+    // 应答分流 (由运行层注入; 均在 client io 线程调用)
     // -----------------------------------------------------------------------
 
-    /// 一次调用的回执
+    /// 一次调用的应答
     /// - [result] 成功时给结果 (`resp:*` 类 op 为去掉 type/reqId 的应答 JSON)
     /// - [ok] false 时 [reason] 是机器可读原因, [message] 是给人看的说明
     std::function<void(
@@ -107,7 +107,7 @@ protected:
     /// 服务端就绪 (触发 EVT_READY)
     void onServerReady() override;
 
-    /// 处理对端消息: 回执分流 + 事件转换, 其余委托基类
+    /// 处理对端消息: 应答分流 + 事件转换, 其余委托基类
     void onPeerMessage(agent::WireMessage msg) override;
 
     /// 关闭流程开始: 失败挂起中断 + 冲刷合批 (基类), 再把未完成的调用交给运行期
@@ -125,7 +125,7 @@ private:
     /// 非合批的增量发出 (EVT_DELTA)
     void emitDeltaEvent(const agent::WireDelta& delta) override;
 
-    /// 回执分流: reqId > 0 交给运行期结算, 0 按广播处理
+    /// 应答分流: reqId > 0 交给运行期结算, 0 按广播处理
     void dispatchReply(uint64_t reqId, utilxx_base::Json json, bool ok, std::string reason, std::string message);
 
     static std::string dump(const utilxx_base::Json& j);

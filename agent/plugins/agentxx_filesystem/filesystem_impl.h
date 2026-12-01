@@ -601,7 +601,7 @@ inline ToolResult fileListExecuteImpl(
         return limit > 0 && static_cast<int64_t>(lines.size()) >= limit;
     };
 
-    /// 组装最终结果: 提前终止时首行说明原因与"列表不完整", 终态分别是
+    /// 生成最终结果: 提前终止时首行说明原因与"列表不完整", 终态分别是
     /// canceled / failed; 正常结束时正文就是条目列表
     auto finishResult = [&]() -> ToolResult {
         const std::string body = detail::joinLines(lines);
@@ -1281,7 +1281,7 @@ inline std::string editUnchangedWarning(const std::vector<size_t>& unchangedSegm
     );
 }
 
-/// 组装 edit 结果文本: `success` 首行 + (可选) 未改动段警告行
+/// 生成 edit 结果文本: `success` 首行 + (可选) 未改动段警告行
 /// - `appliedCount == 0` 时仍为 `success` (调用本身合法), 由警告行说明没有实际修改
 inline std::string editResultText(size_t appliedCount, const std::vector<size_t>& unchangedSegments) {
     std::string text = appliedCount > 0 ? std::string{"success"} : std::string{"success (no change)"};
@@ -1296,7 +1296,7 @@ inline std::string editResultText(size_t appliedCount, const std::vector<size_t>
 /// - 每段只替换**第一处**匹配 (要改多处就写多段)
 /// - 未改动段 ([EditSegment::unchanged]) 直接跳过: 它本来就不改文本, 也不要求
 ///   在文件里能匹配到
-/// - 某段匹配不到时抛 std::runtime_error (调用方据此整体放弃, 不落盘)
+/// - 某段匹配不到时抛 std::runtime_error (调用方据此整体放弃, 不写入磁盘)
 inline void applyEditSegments(std::string& content, const std::vector<EditSegment>& segments) {
     for (size_t i = 0; i < segments.size(); ++i) {
         const auto& seg = segments[i];

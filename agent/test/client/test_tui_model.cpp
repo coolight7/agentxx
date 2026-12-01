@@ -2,7 +2,7 @@
 ///
 /// 背景: 历史分页窗口与消息队列镜像原先写在 TUI 端点内 (混着渲染/线程代码),
 /// 只能靠真实终端交互验证。抽成无 FTXUI 依赖的模型之后, 边界条件 (迟到页、
-/// 不连续页、空页、重复请求、序号断号、回执重复) 可以在这里穷举。
+/// 不连续页、空页、重复请求、序号断号、应答重复) 可以在这里穷举。
 ///
 /// 覆盖:
 /// 1. 历史分页窗口:
@@ -20,7 +20,7 @@
 /// 3. 消息队列镜像:
 ///    - 快照应用 (条目 + 队列状态), 未知状态文本与空状态的处理
 ///    - 按 id 删除 / 查找 / 清空
-///    - 投递回执记账: 重复 requestId 不重复记账, 容量上限按最旧淘汰
+///    - 投递应答记账: 重复 requestId 不重复记账, 容量上限按最旧淘汰
 #include "agentxx-test/client/test_tui_model.h"
 
 #include "agentxx-client/io/tui/model/history_window.h"
@@ -215,7 +215,7 @@ void testLocalMessageTrimPlan() {
     XX_TEST_EXPECT_EQ(planLocalMessageTrim(limit + 30, margin + 1), size_t{1});
 }
 
-/// 3. 消息队列镜像: 快照/删除/状态/回执记账
+/// 3. 消息队列镜像: 快照/删除/状态/应答记账
 void testQueueMirror() {
     MessageQueueMirror q;
     XX_TEST_EXPECT_TRUE(q.empty());
@@ -273,7 +273,7 @@ void testQueueMirror() {
     XX_TEST_EXPECT_EQ(q.state(), std::string{"idle"});
     XX_TEST_EXPECT_TRUE(q.idle());
 
-    // 投递回执记账: 同一 requestId 只记账一次 (界面据此只提示一次)
+    // 投递应答记账: 同一 requestId 只记账一次 (界面据此只提示一次)
     MessageQueueMirror            qa;
     MessageQueueMirror::AckRecord ack;
     ack.requestId = 7;
@@ -281,7 +281,7 @@ void testQueueMirror() {
     ack.reason    = "empty_content";
     ack.detail    = "内容为空";
     XX_TEST_EXPECT_TRUE(qa.noteInputAck(ack));
-    XX_TEST_EXPECT_FALSE(qa.noteInputAck(ack)); ///< 重复回执不再记账
+    XX_TEST_EXPECT_FALSE(qa.noteInputAck(ack)); ///< 重复应答不再记账
     XX_TEST_EXPECT_EQ(qa.ackCount(), size_t{1});
     XX_TEST_EXPECT_TRUE(qa.lastAck(7) != nullptr);
     if (const auto* rec = qa.lastAck(7); rec != nullptr) {
@@ -289,7 +289,7 @@ void testQueueMirror() {
         XX_TEST_EXPECT_EQ(rec->reason, std::string{"empty_content"});
     }
     XX_TEST_EXPECT_TRUE(qa.lastAck(8) == nullptr);
-    // requestId == 0 (老客户端不回执) 不记账
+    // requestId == 0 (老客户端不应答) 不记账
     MessageQueueMirror::AckRecord zeroAck;
     zeroAck.requestId = 0;
     zeroAck.status    = "started";

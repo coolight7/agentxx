@@ -156,7 +156,7 @@ struct HttpFixture {
 
 namespace detail {
 
-/// 固定装置里需要保留取值的请求头 (其余头一律不落盘)
+/// 固定装置里需要保留取值的请求头 (其余头一律不写入磁盘)
 inline const std::vector<std::string>& fixtureKeptHeaders() {
     static const std::vector<std::string> kKept = {
         "content-type",
@@ -249,7 +249,7 @@ inline const std::vector<std::string>& llmPaths() {
     return kPaths;
 }
 
-/// 把处理器注册到全部常见路径的全部方法槽位
+/// 把处理器注册到全部常见路径的全部方法插槽
 inline void registerOnLlmPaths(
     const std::shared_ptr<utilxx::HttpServer>&          server,
     const std::shared_ptr<utilxx::HttpServer::Handler>& handler

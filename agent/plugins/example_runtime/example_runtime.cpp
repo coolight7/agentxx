@@ -1,6 +1,6 @@
 /// example_runtime —— 插件内驱动 agent 会话的最小示例 (`agentxx.agent.runtime`)
 ///
-/// 演示一条完整调用路径, 也是写"聊天平台机器人插件"的骨架:
+/// 演示一条完整调用路径, 也是写"聊天平台机器人插件"的模板:
 /// 1. `start` 里挂一个**自己的根 agent** (`mountRoot`):
 ///    一份独立 `AgentConfig` (自定义系统提示词 / 工具白名单 / 模型), 与内置会话互不影响;
 /// 2. 在根上开一个**会话通道** (`openChannel`): 一个 `sessionId` 的驱动壳,
@@ -128,7 +128,7 @@ utilxx_base::Json rootConfigOf(const utilxx_base::Json& args) {
     utilxx_base::Json cfg = utilxx_base::Json::object();
     cfg["agentName"]      = "example_runtime";
     cfg["prompt"]         = std::move(prompt);
-    // 会话不落盘: 示例插件不产生磁盘副作用 (真实插件建议开启)
+    // 会话不写入磁盘: 示例插件不产生磁盘副作用 (真实插件建议开启)
     cfg["enableSessionStore"] = false;
     // 对外应答的根不需要子代理
     cfg["enableSubagent"] = false;

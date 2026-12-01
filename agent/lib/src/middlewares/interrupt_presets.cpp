@@ -435,7 +435,7 @@ InterruptUi inputForm(const std::vector<InputSpec>& inputs) {
                                             : fmt::format("{}{}", kSingleInputId, k + 1);
 
         if (spec.type == "bool") {
-            // 是/否一键按钮 (点击即提交: 一问一答形态)
+            // 是/否提交按钮 (点击即提交: 一问一答形态)
             // - 候选标签只声明 i18n 键, 字面文本留空 (文案由客户端词表提供,
             //   避免同一文案在服务端与客户端两处重复维护)
             ui.blocks.push_back(buttonControl(
@@ -497,7 +497,7 @@ InterruptUi confirmCard(const ConfirmCardOptions& opts) {
         ui.blocks.push_back(gapBlock(1));
     }
 
-    // 是/否一键按钮 (点击即选中并提交整份表单)
+    // 是/否提交按钮 (点击即选中并提交整份表单)
     // - 标签: 有键只给键, 无键才用调用方给的字面文本, 都没有时用默认键
     //   (键优先, 字面文本由客户端词表提供; 调用方给文本时不补默认键,
     //    否则客户端按词表渲染会忽略调用方的文本)
@@ -576,7 +576,7 @@ InterruptUi
     ui.blocks.push_back(checkboxControl("fullAuth", {}, "interrupt.fullAuth", false));
     ui.blocks.push_back(gapBlock(1));
 
-    // 一键取值按钮: 允许 / 拒绝 (点击即提交; 默认选中"拒绝" = 安全语义)
+    // 取值按钮: 允许 / 拒绝 (点击即提交; 默认选中"拒绝" = 安全语义)
     ui.blocks.push_back(buttonControl(
         "decision",
         {option("true", {}, "interrupt.allow"), option("false", {}, "interrupt.deny", "error")},

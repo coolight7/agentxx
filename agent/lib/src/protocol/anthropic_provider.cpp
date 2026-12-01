@@ -282,7 +282,7 @@ utilxx_base::Json AnthropicProvider::convertTools(const std::vector<neograph::Ch
 }
 
 /// 是否为请求末尾的动态段内容块 (`<dynamic_context ...>`)
-/// - 动态段由 modelcall 每轮按当前来源拼装 (记忆/技能等), 内容可能变化,
+/// - 动态段由 modelcall 每轮按当前来源拼接 (记忆/技能等), 内容可能变化,
 ///   因此它不属于稳定前缀: 缓存断点必须落在它之前的消息上
 bool AnthropicProvider::isDynamicContextBlock(const utilxx_base::Json& block) {
     if (!block.is_object() || block.value("type", std::string{}) != "text") {

@@ -89,7 +89,7 @@ bool ClientPluginManager::postToWorkerThread(std::function<void()> fn) {
 std::string ClientPluginManager::configJson() {
     // 客户端进程自己的配置: 界面语言 + 平台 (路径类配置属于 agent 侧, 界面进程
     // 不参与 agent 决策, 见 docs/zh-cn/design/configuration.md 第 5 节)
-    // 例外: 插件数据目录是客户端插件自己的落盘位置 (与 agent 侧同一套规范)
+    // 例外: 插件数据目录是客户端插件自己的保存位置 (与 agent 侧同一套规范)
     utilxx_base::Json out;
     out["language"]          = getLanguage();
     out["dataDir"]           = dataDir_;

@@ -25,7 +25,7 @@ class EventBus;
 namespace agentxx {
 namespace agent {
 
-/// Agent 端点基类: 定义 client/server 之间的操作契约
+/// Agent 端点基类: 定义 client/server 之间的操作约定
 ///
 /// 连接方式 (强制 transport: 两端点之间必须经 transport 连接, 进程内用 Channel):
 ///
@@ -207,7 +207,7 @@ protected:
 
     // -----------------------------------------------------------------------
     // 被动接收回调 [client] (仅由 onPeerMessage 分发调用, 外部不应直接调用)
-    // - server 端点不会从 client 收到这些消息, 以空实现满足纯虚契约即可
+    // - server 端点不会从 client 收到这些消息, 以空实现满足纯虚约定即可
     // -----------------------------------------------------------------------
 
     /// 增量事件推送 (流式 token、tool 生命周期、轮次边界)

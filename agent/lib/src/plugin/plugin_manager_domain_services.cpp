@@ -370,7 +370,7 @@ std::string PluginManager::dataDirOfPlugin(PluginInstance& inst) {
     const std::string dataDir
         = (c && c->agentConfig) ? c->agentConfig->dataDir : std::string{};
     if (dataDir.empty()) {
-        return inst.dataDir; // 没配持久化: 保持空 (插件不落盘)
+        return inst.dataDir; // 没配持久化: 保持空 (插件不写入磁盘)
     }
     std::string error;
     inst.dataDir = agentxx::plugin::ensurePluginDataDir(dataDir, inst.name, &error);

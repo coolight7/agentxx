@@ -783,7 +783,7 @@ asio::awaitable<void> test_unregister_during_tool_execution() {
     XX_TEST_EXPECT_TRUE(turnExc == nullptr);
     XX_TEST_EXPECT_TRUE(watcherExc == nullptr);
     XX_TEST_EXPECT_FALSE(turnResult.hasError);
-    // 注册表已摘除, 但执行中的调用保活并正常返回真实结果
+    // 注册表已移除, 但执行中的调用保活并正常返回真实结果
     XX_TEST_EXPECT_FALSE(agent.agentContext->toolRegistry->contains("race_dyn"));
     auto session = agent.agentContext->sessions->get(sessionId);
     XX_TEST_EXPECT_TRUE(co_await waitToolResults(session, 1));
@@ -823,7 +823,7 @@ void test_persist_throttle_vs_turn_end() {
             return msg;
         };
 
-        // 节流窗口内连续追加: 只有第一条立即落盘, 其余进待落盘队列
+        // 节流窗口内连续追加: 只有第一条立即写入磁盘, 其余进待写入磁盘队列
         for (int i = 1; i <= 6; ++i) {
             session->appendViewMessage(makeMsg(i));
         }

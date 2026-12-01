@@ -109,7 +109,7 @@ struct Topic {
 
     /// 上下文压缩完成 (单向事件): EventCompactContextDone
     /// - 压缩是异步长任务 (发起事件只表示"已受理"), 需要知道完成时刻的调用方
-    ///   (如会话服务端点的 `session.compact` 命令回执) 订阅本主题
+    ///   (如会话服务端点的 `session.compact` 命令应答) 订阅本主题
     /// - 每条提前退出路径也会发布 `ok=false`, 订阅方不会一直等下去
     inline static constexpr std::string_view SummarizationCompactDone{
         "agentxx.agent.service.summarization.compact.done"

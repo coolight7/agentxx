@@ -104,7 +104,7 @@ int jitterOf(std::string_view errInfo) noexcept {
     return static_cast<int>(h % 3);
 }
 
-/// 我们自己拼在错误文本末尾的流式诊断后缀的标记 (见 provider_common.h)
+/// 本项目自己拼在错误文本末尾的流式诊断后缀的标记 (见 provider_common.h)
 ///
 /// 它只会在"响应流没走完"时出现, 因此这个标记本身就是网络层失败的硬指标。
 constexpr std::string_view kStreamSuffixMarker = " | stream: ";
@@ -112,14 +112,14 @@ constexpr std::string_view kStreamSuffixMarker = " | stream: ";
 /// 文本是否表示网络层面的失败 (**入参已小写**)
 ///
 /// 判定规则: 只要失败发生在网络这一层就算 —— 连接/读写、域名解析、TLS 握手与证书、
-/// 代理与隧道、HTTP/2 流控制、平台 socket 错误码, 以及响应流没走完 (我们的
+/// 代理与隧道、HTTP/2 流控制、平台 socket 错误码, 以及响应流没走完 (本项目的
 /// ` | stream: ...` 诊断后缀)。
 ///
 /// 判这一类的意义: 这些失败与"请求本身对不对"无关, 退避应当最短 (1 秒) 以便尽快
 /// 重来; 因此 [classifyLlmError] 把它排在**所有状态码/鉴权/额度规则之前**, 文本里同时
 /// 出现的 `401` / `403` / `400` 等状态码与鉴权字样只当噪声。
 bool networkFailureIn(std::string_view text) noexcept {
-    // 响应流没走完 (我们自己拼的后缀): 请求已经发出、上游可能已经回了一半
+    // 响应流没走完 (本项目自己拼的后缀): 请求已经发出、上游可能已经回了一半
     if (text.find(kStreamSuffixMarker) != std::string_view::npos) {
         return true;
     }
@@ -267,7 +267,7 @@ LlmErrorKind classifyLlmError(std::string_view errInfo) noexcept {
         return LlmErrorKind::Network;
     }
 
-    // 我们自己拼在末尾的流式诊断后缀 (` | stream: recv=...B events=... idle=...ms
+    // 本项目自己拼在末尾的流式诊断后缀 (` | stream: recv=...B events=... idle=...ms
     // finish=... tools=... args=...B name=...`, 见 provider_common.h) 只用于展示与排查,
     // 剩下的规则不该看它: 里面的字节数与上游原文都会带数字
     if (const auto cut = text.find(kStreamSuffixMarker); cut != std::string::npos) {

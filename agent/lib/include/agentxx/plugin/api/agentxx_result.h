@@ -55,10 +55,10 @@
 ///< 超过上限：根数 / 通道数 / 触发器 / 定时器 / 键位 / UI 描述大小
 
 #define AGENTXX_RESULT_ERR_UNSUPPORTED (-5008)
-///< 主程序没提供这项能力：权限中间件未装配 / 运行时容器未 attach / 客户端没接该子能力
+///< 主程序没提供这项能力：权限中间件未安装 / 运行时容器未 attach / 客户端没接该子能力
 
 #define AGENTXX_RESULT_ERR_FAILED (-5009)
-///< 执行失败：落盘 / 投递 / 目标侧拒绝 / init 失败（具体原因看日志）
+///< 执行失败：写入磁盘 / 投递 / 目标侧拒绝 / init 失败（具体原因看日志）
 
 #define AGENTXX_RESULT_ERR_INTERNAL (-5010)
 ///< 实现内部错误（不该发生：异常逃逸 / 不变量被破坏）

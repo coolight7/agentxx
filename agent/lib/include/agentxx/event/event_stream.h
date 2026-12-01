@@ -721,7 +721,7 @@ private:
 
     /// 把一个已定稿的段写成历史行并广播 InsertMessage
     /// - `row` 的 id 必须是直播槽预留的 id (定稿路径复用)
-    /// - `return` 落库后的消息 id
+    /// - `return` 写入数据库后的消息 id
     std::string commitStreamRow(agentxx::agent::ViewMessage row, bool usedStreamingSlot);
 
     /// 估算 UTF-8 字符串对应的 token 数

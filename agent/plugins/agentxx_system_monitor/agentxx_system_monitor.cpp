@@ -95,7 +95,7 @@ uint64_t availableMemoryMB(const MemoryInfo& memory) {
 /// - `mem_total_mb` / `mem_used_mb` / `mem_available_mb` / `mem_percent`: 物理内存
 /// - `gpu_count` / `gpu_peak_percent`: GPU 数量与各卡占用的最大值
 /// - `vram_total_mb` / `vram_used_mb` / `vram_available_mb`: 各卡显存合计 (取值规则同单卡)
-/// - `gpus[]`: 逐卡明细
+/// - `gpus[]`: 逐卡详情
 ///   - `name` / `usage_percent`: 名称与 GPU 占用
 ///   - `vram_source`: `dedicated` / `shared` / `none`, 说明下面的 vram_* 取自哪份数据
 ///   - `vram_total_mb` / `vram_used_mb` / `vram_available_mb`: 本卡显存 (可用量与总量)
@@ -203,7 +203,7 @@ struct SysMonCtx : public PluginBase {
     /// 工具执行与能力调用可能同时发起查询，而 `CpuGpuMonitor` 的 CPU 采样基线
     /// 与 GPU 枚举缓存是实例内可变状态：并发访问会读写同一份数据（TSan 定向
     /// 回归可复现）。
-    /// - 锁是**实例成员**，不跨实例共享（多实例契约）；
+    /// - 锁是**实例成员**，不跨实例共享（多实例约定）；
     /// - 查询只使用调用线程自己创建的 io_context 与文件 IO，不回调主程序 IO 线程，
     ///   因此"阻塞池线程持锁 + 另一线程等待"不会与主程序 IO 线程形成锁反转；
     /// - 阻塞池本就被查询同步占用（`querySync` 内 `io.run()`），串行化不改变
@@ -494,7 +494,7 @@ static UsageStat parseUsage(const std::string& raw) {
 }
 
 static std::string buildUsageInfoDocJson(const SysMonClientCtx&, const UsageStat& st) {
-    // 组件项经描述层与扩展 kit 组装 (同一份描述, 终端与将来的 GUI 客户端共用;
+    // 组件项经描述层与扩展 kit 拼接 (同一份描述, 终端与将来的 GUI 客户端共用;
     // 每行是一个 Text, 语义色用 color)
     std::vector<pluginxx::ui::Item> items;
     auto                            pushText = [&](const std::string& text, std::string color = {}) {
@@ -613,7 +613,7 @@ static asio::awaitable<void> sysMonClientSetupAsync(SysMonClientCtx& ctx) {
     }
 
     if (ui->register_command) {
-        // 命令回调是异步操作契约: 动作 JSON 经回调自己的 notify 交回 (本插件同步给)
+        // 命令回调是异步操作约定: 动作 JSON 经回调自己的 notify 交回 (本插件同步给)
         const auto nameSv = agentxx::plugin::PluginStringView::fromCstr("sysinfo");
         const auto descSv = agentxx::plugin::PluginStringView::fromCstr(
             "Toggle system resource usage display in sidebar Info section"

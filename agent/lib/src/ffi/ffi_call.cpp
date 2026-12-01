@@ -36,8 +36,8 @@ uint64_t CallRegistry::begin(const FfiOpDef& def, int32_t timeoutMs) {
     int64_t reqId = 0;
     {
         // 收尾已开始: 表已被 failAll 清过一次, 此后登记的条目既不会被它命中, 也不会
-        // 排超时定时器 (onTimeout 看到 stopping_ 直接返回) —— 调用方会永远等不到回执。
-        // 未受理由调用方按状态错误返回 (不发回执), 与参数校验失败同一条路。
+        // 排超时定时器 (onTimeout 看到 stopping_ 直接返回) —— 调用方会永远等不到应答。
+        // 未受理由调用方按状态错误返回 (不发应答), 与参数校验失败同一条路。
         // 判定与登记在同一把锁里, 才能保证 stop()/failAll() 之间不留缝。
         std::lock_guard<std::mutex> lock(stopMutex_);
         if (stopping_.load(std::memory_order_acquire)) {
@@ -56,7 +56,7 @@ bool CallRegistry::isStopping() const {
 }
 
 void CallRegistry::abort(uint64_t reqId) {
-    // 同步失败: 出表但不发回执
+    // 同步失败: 出表但不发应答
     registry_.settle(static_cast<int64_t>(reqId));
 }
 
@@ -81,7 +81,7 @@ bool CallRegistry::settle(uint64_t reqId, CallOutcome outcome) {
     if (!registry_.settle(static_cast<int64_t>(reqId), &entry)) {
         return false;
     }
-    // 记账里只有一个线程能取出这条请求, 因此这里发出去的就是唯一的那条回执
+    // 记账里只有一个线程能取出这条请求, 因此这里发出去的就是唯一的那条应答
     emitOutcome(entry, std::move(outcome));
     return true;
 }

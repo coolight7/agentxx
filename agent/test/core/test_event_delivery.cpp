@@ -304,7 +304,7 @@ asio::awaitable<void> test_delivery_idle_starts_turn() {
         return contextHasText(fx->agent, fx->sessionId, "[Event] " + evName("chat.message"));
     }));
     XX_TEST_EXPECT_TRUE(contextHasText(fx->agent, fx->sessionId, "hi there"));
-    // 展示历史也有一条 (用户看得见事件把什么塞进了会话)
+    // 展示历史也有一条 (用户看得见事件把什么插入了会话)
     XX_TEST_EXPECT_TRUE(viewHasText(fx->agent, fx->sessionId, "[Event] " + evName("chat.message")));
     // 展示消息带结构化来源标记 (界面据此折叠成 `+ [事件] <名字>` 头部)
     XX_TEST_EXPECT_EQ(
@@ -416,7 +416,7 @@ asio::awaitable<void> test_delivery_rollover() {
     auto session = fx->agent->agentContext->sessions->get(fx->sessionId);
 
     // 待注入输入只在 modelcall 开头被取用: 要造出"轮末残留", 必须在本次请求
-    // 已经发出之后再塞进去, 否则它会在本轮开头就被取走, 测不到兜底逻辑。
+    // 已经发出之后再放进去, 否则它会在本轮开头就被取走, 测不到兜底逻辑。
     // 让模型响应慢一点 (400 ms), 等请求到达模型侧后再入队 —— 此时本轮不会再
     // 有 modelcall, 输入只能靠轮末提升才能被执行。
     g_da_sim_delay_ms      = 400;

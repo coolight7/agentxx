@@ -137,7 +137,7 @@ struct AsyncWorkSpec {
 
     /// 会话持久化: 目录 = {创建者会话目录}/agent/{asyncId}, sessionId = asyncId
     /// - 空 = 跟随创建者配置 `async_work.session_store`
-    /// - 开启时任务自己的会话落盘 (事后可回看; 不做重启后继续跑)
+    /// - 开启时任务自己的会话写入磁盘 (事后可回看; 不做重启后继续跑)
     std::optional<bool> sessionStore;
     std::string         sessionStoreDir; ///< 空 = {创建者会话目录}/agent
     /// 由提交入口算出的存储根 (内部使用; 也是会话独占的键)
@@ -163,7 +163,7 @@ struct AsyncWorkSpec {
     std::chrono::milliseconds runTimeout{0};
 
     /// 起跑延时 (毫秒; <= 0 = 不延时)
-    /// - 到点之前任务**一直算排队中** (`queued`), 只是不会被 `pump` 拉起;
+    /// - 到点之前任务**一直算排队中** (`queued`), 只是不会被 `pump` 取出执行;
     ///   它也不挡后面排队的任务 —— 延时项留在队列里被跳过, 名额让给能跑的
     /// - 剩余延时可被 `AgentHost::startAsyncWorkNow` 提前抹掉 (模型侧用
     ///   `agentxx_async_manager {opt:"delay", delayMs:0}`)
@@ -231,7 +231,7 @@ void installAsyncInterruptResponders(
     AsyncInterruptPolicy                              policy
 );
 
-/// 提交回执 (队列不限条数, 因此只有"受理/拒绝"两种)
+/// 提交应答 (队列不限条数, 因此只有"受理/拒绝"两种)
 struct AsyncWorkSubmitResult {
     bool           accepted = false;
     std::string    asyncId; ///< `async-<n>`; 同时是该任务 agent 的 sessionId
@@ -283,7 +283,7 @@ struct AsyncWorkEntry {
     size_t                                        resultMaxBytes  = 8192;
     /// 任务表清扫时刻 (steady 毫秒; 0 = 不必清扫)
     int64_t                                       lingerDeadlineSteadyMs = 0;
-    /// 起跑到期时刻 (steady 毫秒; 0 = 不延时; 到期后 `pump` 才会拉起它)
+    /// 起跑到期时刻 (steady 毫秒; 0 = 不延时; 到期后 `pump` 才会取出执行它)
     int64_t                                       delayUntilSteadyMs = 0;
     /// 排队超时到期时刻 (steady 毫秒; 0 = 不限制; 到点仍未起跑按失败收尾)
     int64_t                                       queueDeadlineSteadyMs = 0;
@@ -374,7 +374,7 @@ public:
 private:
 
     /// 调度一条队列 (在容器 io 线程上执行)
-    /// - 一次把名额允许的条目都拉起; **跳过延时未到的条目** (它们留在队列里)
+    /// - 一次把名额允许的条目都取出执行; **跳过延时未到的条目** (它们留在队列里)
     void pump(std::string_view queueKey);
 
     /// 所有队列各推一次 (延时唤醒定时器到点时用)

@@ -72,7 +72,7 @@ namespace plugin {
 /// 从 `get_own_info` / `get_plugin` 的摘要 JSON 里取插件数据目录 (`dataDir` 字段)
 ///
 /// - 主程序在加载实例时就算好并建好了目录: `{data_dir}/plugins/data/{插件 id}/`
-/// - 空串 = 本进程没有数据目录 (主程序没配 `data_dir`) 或建目录失败: 插件不落盘
+/// - 空串 = 本进程没有数据目录 (主程序没配 `data_dir`) 或建目录失败: 插件不写入磁盘
 /// - 解析失败/字段缺失/字段非字符串均返回空串 (不抛异常)
 ///
 /// - `args`:
@@ -236,7 +236,7 @@ inline bool publishPluginBroadcastNoWait(
 
 /// 订阅一条广播 (**提交即返回**; 只报"主程序受理了这次订阅", 拿不到句柄)
 ///
-/// 订阅句柄只能经完成回调的 `payload` 交回 (v4 异步契约), 所以需要主动退订时
+/// 订阅句柄只能经完成回调的 `payload` 交回 (v4 异步约定), 所以需要主动退订时
 /// 请用协程形态 [subscribePluginBroadcastAsync] + [subscriptionOf]。
 template<typename IdView>
 inline bool subscribePluginBroadcastNoWait(
@@ -358,7 +358,7 @@ inline bool publishPluginBroadcastNoWait(
  * 拼参数 JSON、调表、把结果包成 [NetResult]。
  *
  * - **一次操作一个入口**: [netCall] 提交后返回 awaiter, `co_await` 拿结果
- *   (表入口本身是异步操作契约, 没有同步版本);
+ *   (表入口本身是异步操作约定, 没有同步版本);
  * - **提交完不用等** (关连接 / 心跳 / 应答这类动作): [netSubmit] —— 只提交, 不回收结果,
  *   所以非协程位置 (析构、回调) 也能用;
  * - 包装: [netFetch] / [netDownload] / [netWsConnect] / [netWsSend] / [netHttpServe] /

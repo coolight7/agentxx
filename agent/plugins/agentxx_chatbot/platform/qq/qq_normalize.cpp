@@ -441,7 +441,7 @@ bool normalizeQqEvent(
 ) {
     if (eventName != "GROUP_AT_MESSAGE_CREATE" && eventName != "GROUP_MESSAGE_CREATE"
         && eventName != "C2C_MESSAGE_CREATE") {
-        // 其它事件 (成员增删/消息接收回执等) 只记 debug
+        // 其它事件 (成员增删/消息接收应答等) 只记 debug
         XX_LOGD("[{}] 忽略事件 {}", kLogTag, std::string{eventName});
         return false;
     }

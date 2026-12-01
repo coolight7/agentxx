@@ -92,7 +92,7 @@ public:
 
     /// 多模态附件行命中检测 (UI 线程独占; 与 decorHits_ 同生命期):
     /// - OnRender 开头清空, 构建可见 User 消息的附件行 (展开态的附件列表) 时填充
-    /// - 点击命中后在文件管理器中定位显示对应文件 远端 dataUrl 先落盘到临时目录
+    /// - 点击命中后在文件管理器中定位显示对应文件 远端 dataUrl 先写入到临时目录
     /// - 折叠态不画附件行 (只在行最右侧给出附件数量), 因此也没有命中区
     struct AttachmentHitBox {
         size_t                      msgIndex = static_cast<size_t>(-1);
@@ -124,7 +124,7 @@ public:
     }
 
     /// 暂停 / 恢复滚轮滚动 (历史分页请求在飞期间由端点屏蔽滚动)
-    /// - 转发给 LazyScrollable: 暂停期间滚轮被吞掉, 已累积未落实的行数丢弃
+    /// - 转发给 LazyScrollable: 暂停期间滚轮被忽略, 已累积未落实的行数丢弃
     /// - 暂停期间不再发起新的分页请求 (见 [maybeRequestMoreHistory])
     /// - 跳转按钮与吸附底部不受影响
     void setScrollSuspended(bool v) {
@@ -181,7 +181,7 @@ public:
     /// 处理可折叠消息的鼠标点击 (供外部 CatchEvent 调用); 返回是否处理了事件
     /// - 普通消息 (Think/Tool/System/Tip): 切换该消息的 collapsed
     /// - 流式末尾正在输出的 Think 子项: 切换流式折叠覆盖态
-    ///   (TUIRenderState::streamThinkOverride, 流提交落盘时据此保持用户选择)
+    ///   (TUIRenderState::streamThinkOverride, 流提交写入磁盘时据此保持用户选择)
     bool handleCollapsibleClick(const ftxui::Mouse& mouse);
 
     /// 处理右侧跳转按钮列点击 (`▲ - + ▼`; 供 OnEvent 与外部调用)
@@ -325,7 +325,7 @@ private:
     /// [重试] 按钮点击回调 (连接失败后重新发起连接; 由 TUIClientAgentIO 加载)
     std::function<void()> onRetryClick_;
 
-    /// 中断输入项通用视图 (渲染/估算/交互/结果组装; 形态由中断 UI 描述数据决定,
+    /// 中断输入项通用视图 (渲染/估算/交互/结果生成; 形态由中断 UI 描述数据决定,
     /// 本组件不再含任何具体询问 (含权限) 的特化分支)
     agentxx::client::InterruptView interruptView_;
 
@@ -350,7 +350,7 @@ private:
     bool streamThinkCollapsed(const TUIRenderState& st) const;
     /// 切换流式末尾 Think 折叠状态 (点击命中流式区时调用): 把切换结果写入
     /// 共享状态 (TUIRenderState::streamThinkOverride), 供 client 线程在流提交
-    /// 落盘时读取 —— 用户手动展开过的思考流结束后保持展开
+    /// 写入磁盘时读取 —— 用户手动展开过的思考流结束后保持展开
     void toggleStreamThinkCollapsed();
     /// 清除流式末尾 Think 的用户点击覆盖态 (流结束/无流式内容时调用;
     /// 无覆盖态时不写状态)

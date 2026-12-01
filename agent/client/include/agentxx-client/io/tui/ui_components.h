@@ -72,7 +72,7 @@ const pluginxx::ui::Capabilities& tuiUiCapabilities();
 /// - 输入元素在聚焦时使用**可见光标形状** (竖条/方块), 终端据此把系统光标画在
 ///   光标格上; 中文/日文输入法的候选框因此出现在正确位置 (否则会跑到屏幕角落);
 /// - 终端对光标处理有已知问题时 (FTXUI 的终端特性检测 CursorHiding 为假, 例如
-///   部分老终端会把光标下的字符吃掉), 本端不请求硬件光标: 输入栏自己绘制的
+///   部分老终端会把光标下的字符擦掉), 本端不请求硬件光标: 输入栏自己绘制的
 ///   光标格 (反色空格) 承担指示作用, 功能不受影响, 只是看不到系统光标;
 /// - 结果同时是能力段 `terminal.hardware_cursor` 的取值来源 (单一来源, 插件读到
 ///   的值与本端实际行为不会出现差异)。
@@ -216,7 +216,7 @@ std::string resolveText(const pluginxx::ui::TextValue& text, const UiRenderCtx& 
 enum class UiFormAction : uint8_t {
     None    = 0, ///< 未产生变化
     Changed = 1, ///< 状态已变化 (调用方应重绘)
-    Submit  = 2, ///< 请求提交 (调用方组装值并经动作通道回传)
+    Submit  = 2, ///< 请求提交 (调用方生成值并经动作通道回传)
     Cancel  = 3, ///< 请求取消
 };
 
@@ -252,7 +252,7 @@ bool handleFormKeyInput(
 /// `tip` 并返回 false)
 bool validateForm(const std::vector<pluginxx::ui::Item>& items, UiFormState& form);
 
-/// 组装提交值: `{"values": {控件 id: 值}}`
+/// 生成提交值: `{"values": {控件 id: 值}}`
 /// - checkbox/switch → 布尔; buttons/select → 候选项原值; number → 数值; text → 字符串
 /// - 未初始化的控件按描述缺省值取值
 utilxx_base::Json formValues(const std::vector<pluginxx::ui::Item>& items, UiFormState& form);

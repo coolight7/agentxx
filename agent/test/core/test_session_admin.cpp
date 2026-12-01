@@ -83,7 +83,7 @@ struct SaRecorder {
         return lists.empty() ? agentxx::agent::WireSessionList{} : lists.back();
     }
 
-    /// 最近一次改名回执 (无则返回 nullopt)
+    /// 最近一次改名应答 (无则返回 nullopt)
     std::optional<agentxx::agent::WireRenameSessionResult> lastRename() {
         std::lock_guard<std::mutex> lock(mu);
         if (renames.empty()) {
@@ -157,7 +157,7 @@ asio::awaitable<std::shared_ptr<Fixture>> makeFixture(std::string sessionId, boo
     fx->cfg->model.apiKey       = "EMPTY";
     fx->cfg->model.modelName    = "default-model";
     fx->cfg->dataDir            = fx->root;
-    fx->cfg->enableSessionStore = persist; // 列表/改名用例要求落盘
+    fx->cfg->enableSessionStore = persist; // 列表/改名用例要求写入磁盘
 
     fx->agent = std::make_shared<agentxx::agent::BaseAgent>(fx->cfg);
     co_await fx->agent->init();
@@ -200,7 +200,7 @@ asio::awaitable<std::shared_ptr<Fixture>> makeFixture(std::string sessionId, boo
     co_return fx;
 }
 
-/// 端口事件循环让出若干毫秒 (等异步回执/落盘完成)
+/// 端口事件循环让出若干毫秒 (等异步应答/写入磁盘完成)
 asio::awaitable<void> spin(std::chrono::milliseconds total) {
     auto timer = asio::steady_timer{co_await asio::this_coro::executor};
     timer.expires_after(total);
@@ -242,7 +242,7 @@ asio::awaitable<void> test_rename_and_search() {
     auto fx = co_await makeFixture("sess-admin");
     XX_TEST_EXPECT_TRUE(fx->store() != nullptr);
 
-    // 先跑两轮对话: 两个会话各自落盘 (正文不同, 便于验证正文检索与命中片段)
+    // 先跑两轮对话: 两个会话各自写入磁盘 (正文不同, 便于验证正文检索与命中片段)
     // 注: 回复正文用 ASCII — 本地模拟器按字节切片推送 SSE 片段, 多字节字符会被
     // 切在中间产生非法 UTF-8 片段 (真实 provider 不会这样切), 与本次验证无关
     g_da_sim_response_content = "first session reply";
@@ -251,7 +251,7 @@ asio::awaitable<void> test_rename_and_search() {
     (void)co_await fx->agent->runTurnAsync("beta", "记录清单", nullptr);
     // 第二轮的正文里才出现检索词: 标题 (首条用户消息预览) 不含它, 因此命中来自正文
     (void)co_await fx->agent->runTurnAsync("beta", "部署 步骤 的细节补充", nullptr);
-    // 落盘是轮末权威写 + 节流刷新的组合: 稍等一会儿再断言 (超时即失败)
+    // 写入磁盘是轮末权威写 + 节流刷新的组合: 稍等一会儿再断言 (超时即失败)
     const bool persisted = co_await waitFor(
         [&] {
             return sessionExists(fx, "alpha") && sessionExists(fx, "beta");
@@ -265,7 +265,7 @@ asio::awaitable<void> test_rename_and_search() {
     XX_TEST_EXPECT_TRUE(sessionExists(fx, "alpha"));
     XX_TEST_EXPECT_TRUE(sessionExists(fx, "beta"));
 
-    // ---- 1) 改名成功: 标题与来源都落库 ----
+    // ---- 1) 改名成功: 标题与来源都写入数据库 ----
     fx->clientT->send(agentxx::agent::WireMessage{
         agentxx::agent::WireRenameSession{.sessionId = "alpha", .title = "编译优化会话"}
     });

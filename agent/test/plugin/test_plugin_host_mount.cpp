@@ -346,7 +346,7 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
             spec.user_data   = nullptr;
 
             // 只挂在 A 上
-            // 表成员是异步契约: 用例跑在主程序 IO 线程上, 主程序内联完成
+            // 表成员是异步约定: 用例跑在主程序 IO 线程上, 主程序内联完成
             auto refA = scopeRefOf("agent_a", seqA);
             const auto regOp = agentxx::test::tableOpWait(
                 hostView,
@@ -482,7 +482,7 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
             spec.parameters_json = agentxx::plugin::PluginStringView::fromCstr("{}");
             spec.execute_start   = &probeToolStart;
 
-            // 表成员是异步契约: 测试要在同一个栈上断言结果, 用阻塞形态等完成
+            // 表成员是异步约定: 测试要在同一个栈上断言结果, 用阻塞形态等完成
             // (调用线程就是主程序 IO 线程时是内联完成, 不会真等)
             const auto* cancelTbl = static_cast<const PluginxxCancelIface*>(
                 queryTable(hostView, PLUGINXX_IFACE_CANCEL)
@@ -557,7 +557,7 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
 
     // ================= 13. 版本门槛 =================
     {
-        XX_TEST_EXPECT_TRUE(PLUGINXX_API_VERSION >= 2); ///< 全局契约: 旧插件在加载期被拒
+        XX_TEST_EXPECT_TRUE(PLUGINXX_API_VERSION >= 2); ///< 全局约定: 旧插件在加载期被拒
         XX_TEST_EXPECT_TRUE(PLUGINXX_MIN_API_VERSION >= 2);
 
         AgentxxPluginToolsIface probe{};

@@ -883,8 +883,8 @@ static YamlAppConfig parseYamlConfigNode(
     // - enable:               是否启用后台任务 (默认 true; 关 = 委派同步执行)
     // - max_concurrent:       每队列并发额度 (默认 3; 唯一的并发约束)
     // - interrupt_policy:     权限询问/中断处理策略 bubble|deny|allow (默认 bubble)
-    // - session_store:        后台任务会话是否落盘 (默认 false)
-    // - session_store_keep_days: 落盘目录保留天数 (默认 0 = 不自动清理)
+    // - session_store:        后台任务会话是否写入磁盘 (默认 false)
+    // - session_store_keep_days: 写入磁盘目录保留天数 (默认 0 = 不自动清理)
     // - linger_ms:            结束后任务表里保留的时长 (默认 300000)
     // - result_max_bytes:     任务表里保留的结果正文上限 (默认 8192)
     const auto asyncWorkNode = mapChild(root, "async_work");

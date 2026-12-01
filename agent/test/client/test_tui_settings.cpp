@@ -613,7 +613,7 @@ void test_concurrent_access() {
 }
 
 void test_persist_to_db() {
-    // 绑定全局设置数据库后, 验证从数据库恢复已存设置, 以及设置变更同步落库 (写入 global.db 文件)
+    // 绑定全局设置数据库后, 验证从数据库恢复已存设置, 以及设置变更同步写入数据库 (写入 global.db 文件)
     auto& settings = TUISettings::instance();
 
     auto root = fs::temp_directory_path()
@@ -2177,7 +2177,7 @@ void test_model_config_values_mapping() {
     }
 }
 
-/// 新增模型回执: 成功时立即切换为当前模型 (状态栏显示 + 下一条消息携带)
+/// 新增模型应答: 成功时立即切换为当前模型 (状态栏显示 + 下一条消息携带)
 void test_tui_add_model_result_switches_model() {
     asio::io_context ioc;
     auto             ex = ioc.get_executor();
@@ -2186,7 +2186,7 @@ void test_tui_add_model_result_switches_model() {
     auto transport = std::make_shared<MockTestTransport>();
     tui->setTransport(transport);
 
-    // 成功回执: cachedModelName (状态栏) 与 pendingModel (下一条消息) 都切到新模型
+    // 成功应答: cachedModelName (状态栏) 与 pendingModel (下一条消息) 都切到新模型
     tui->onPeerMessage(agentxx::agent::WireMessage{
         agentxx::agent::WireAddModelResult{
                                            .ok    = true,
@@ -2200,7 +2200,7 @@ void test_tui_add_model_result_switches_model() {
         XX_TEST_EXPECT_EQ(snap->pendingModel, std::string("new-model"));
     }
 
-    // 失败回执: 不改动当前模型, 也不丢已记录的模型名
+    // 失败应答: 不改动当前模型, 也不丢已记录的模型名
     tui->onPeerMessage(agentxx::agent::WireMessage{
         agentxx::agent::WireAddModelResult{
                                            .ok    = false,
