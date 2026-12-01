@@ -9,6 +9,7 @@ C++23 实现的 AI Agent，编译器启用 C++26/C17。可编译为独立可执�
 - [docs/zh-cn/design/index.md](docs/zh-cn/design/index.md)：主程序架构设计
 - [docs/zh-cn/design/plugins.md](docs/zh-cn/design/plugins.md)：插件设计与接口表
 - [docs/zh-cn/design/events.md](docs/zh-cn/design/events.md)：事件中心与后台任务
+- [docs/zh-cn/design/control-plane.md](docs/zh-cn/design/control-plane.md)：控制面（`agentxx cli` / HTTP `/cli` / MCP / 进程身份）
 - [docs/zh-cn/design/tui.md](docs/zh-cn/design/tui.md)：TUI 实现
 - [docs/zh-cn/design/ui-layer.md](docs/zh-cn/design/ui-layer.md)：界面描述层、适配与 kit
 - [docs/zh-cn/design/ffi.md](docs/zh-cn/design/ffi.md)：FFI 接口

@@ -6,6 +6,7 @@
 
 > Related docs: [design](index.md) (Architecture) · [plugins.md](plugins.md) (Pure C ABI Plugin Paradigm) · [ffi.md](ffi.md) (FFI Interface Design)
 > (TUI and benchmark design docs are currently maintained in Chinese only: `docs/zh-cn/design/tui.md`, `docs/zh-cn/design/benchmark.md`.)
+> (The control plane doc is currently maintained in Chinese only: `docs/zh-cn/design/control-plane.md`.)
 > Translation status: the Chinese pages under `docs/zh-cn/design/` are the reference; this page
 > may lag behind them (for example the memory / allocator section in `docs/zh-cn/design/index.md`).
 

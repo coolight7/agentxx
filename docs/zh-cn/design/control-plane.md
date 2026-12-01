@@ -1,0 +1,282 @@
+# 控制面
+
+> 控制面 = 每个 agent 进程对外提供的"被人和程序调用"的入口：
+> `agentxx cli` 命令行、HTTP `/cli`、MCP `/mcp`、事件流 `/cli/stream`、局域网广播与设备信息。
+> 它与界面（TUI）平行，不经过 TUI，也不依赖终端。
+
+相关：[index.md](index.md)（主程序结构）、[configuration.md](configuration.md)（配置归属）、
+[events.md](events.md)（事件中心）、[plugins.md](plugins.md)（插件接口）。
+
+## 1. 范围和取舍
+
+做：
+
+- 一个进程一个 runtime ID，可以在同机多开时被逐个找到；
+- 一张命令表，五个出口（HTTP、MCP、FFI、插件、深链接）共用同一份实现；
+- 命令落到已有的会话控制器上，不复制会话逻辑；
+- 本机来源免密，远程来源要密码或令牌；
+- 局域网里能被 musicxx / lumenxx 的设备列表看到（只声明身份，不提供控制入口）。
+
+不做：
+
+- 不做远程桌面式的界面转发：控制面只回答"命令结果"，不推界面组件；
+- 不新增独立的守护进程：控制面随 agent 端启动，进程退出即消失；
+- 不把工具调用直接开放给远程：`tool.call` 这类命令只对本机开放。
+
+## 2. 进程身份与注册文件
+
+### 2.1 身份字段
+
+`RuntimeIdentity`（`agent/lib/include/agentxx/control/identity.h`）一个进程一份，创建后
+在存活期内不变：
+
+| 字段 | 说明 |
+|---|---|
+| `runtimeId` | `ax-` + 8 位十六进制，随机生成；同目录重名时重试 |
+| `deviceId` | 机器标识（同机多个进程相同） |
+| `displayName` | 主机名；取不到时用 runtime ID |
+| `workDir` | 会话工作目录；命令行据此猜"这个项目的那个进程" |
+| `mode` | `tui` / `stdio` / `server` |
+| `token` | 本机令牌，只写注册文件，不出现在任何 HTTP 应答里 |
+| `httpPort` / `httpAddress` | 控制面监听地址；监听成功后才回写 |
+| `pid` / `startedAtMs` | 存活判断用 |
+| `hasUi` / `uiActiveMs` | 这个进程有没有可交互界面、最后一次收到输入的时间 |
+
+### 2.2 注册文件
+
+位置：`{系统临时目录}/agentxx/runtime/<runtimeId>.json`，可用环境变量
+`AGENTXX_RUNTIME_DIR` 覆盖。
+
+- 不放 `data_dir`：同机不同进程可以有不同的 `data_dir`，临时目录是它们共同且按用户隔离的位置；
+- 写盘由 `RuntimeRegistry` 的一条小写线程完成：身份变化只改内存并唤醒写线程，5 秒内的多次变化合并；
+- 写入用"临时文件 + 改名"，POSIX 下文件 0600、目录 0700；
+- 进程正常退出时删除文件；异常退出留下的文件按"pid 不存在"或"启动超过 7 天"判过期，
+  命令行在读取时顺手删掉。
+
+### 2.3 为什么不用端口文件
+
+端口由系统分配（`tui` / `stdio` 形态），写端口列表会出现"哪个是我的"的二义。注册文件一份一个
+进程，天然按进程区分，并且能带上工作目录与模式，命令行据此选默认目标。
+
+## 3. 命令表
+
+### 3.1 一条命令的定义
+
+`CommandSpec`（`agent/lib/include/agentxx/control/command.h`）：
+
+| 字段 | 说明 |
+|---|---|
+| `name` | `域名.动作`，只允许小写字母、数字、下划线、点，首字符必须是字母 |
+| `summary` | 一句话说明（命令行 `commands` 与 MCP 的 `tools/list` 都显示它） |
+| `safety` | `local` / `remote_safe` / `remote_confirm` |
+| `faces` | 允许哪些出口：`http` / `mcp` / `ffi` / `plugin` |
+| `params` | 参数声明；缺必填项或类型不符时统一回 `invalid_args` 并指出字段名 |
+| `defaultTimeoutMs` | 默认超时 |
+| `source` | `builtin` 或 `plugin.<插件 id>` |
+| `handler` | 处理函数（协程） |
+
+### 3.2 安全级别
+
+- `local`：只接受本机来源。例：`app.stop`、`app.log`、`permission.set_full_auth`、`lan.token.issue`；
+- `remote_safe`：本机令牌或范围够的远程令牌可以执行。例：`input.send`、`session.*`、`model.select`；
+- `remote_confirm`：非本机来源每次都要本机确认；本轮没有做确认卡片，因此非本机来源一律拒绝
+  （回 `permission_denied`）。例：`interrupt.respond`、`lan.send`。
+
+令牌范围（`read` / `chat` / `full`）在安全级别之外再收一层：
+
+| 范围 | 能做什么 |
+|---|---|
+| `read` | 只读命令（`session.list`、`app.info`、`event.read` 等） |
+| `chat` | 加上输入与模型切换（`input.send`、`model.select`） |
+| `full` | 加上 `remote_confirm` 级别的命令 |
+
+### 3.3 应答信封
+
+HTTP、MCP（`content` 里的文本）、FFI 三处返回同一个结构，便于调用方共用解析：
+
+```json
+{"ok": true, "cmd": "session.list", "runtimeId": "ax-7f3c9a12", "elapsedMs": 9, "data": {}}
+{"ok": false, "cmd": "input.send", "runtimeId": "ax-7f3c9a12", "elapsedMs": 3,
+ "error": {"code": "session_not_found", "message": "会话不存在", "field": "sessionId"}}
+```
+
+错误码（`CommandError`）：`unknown_cmd`、`invalid_args`、`not_ready`、`session_not_found`、
+`turn_busy`、`permission_denied`、`timeout`、`canceled`、`rate_limited`、`internal`、`unsupported`。
+调用方按码判断，不要解析说明文字。
+
+## 4. HTTP 命令面
+
+### 4.1 路由
+
+| 方法 | 路径 | 用途 | 鉴权 |
+|---|---|---|---|
+| GET | `/active` | 身份与存活（局域网协议格式） | 不要 |
+| GET | `/help` | 怎么调用（纯文本） | 不要 |
+| GET | `/cli/ping` | 存活与就绪 | 本机免密，远程要凭据 |
+| GET | `/cli/list` | 命令表（自描述） | 同上 |
+| POST | `/cli` | 执行一条命令 | 同上 |
+| GET | `/cli?uri=…` / `?argv=…` | 浏览器/脚本直接触发 | 同上 |
+| POST | `/mcp` | MCP JSON-RPC（`initialize` / `ping` / `tools/list` / `tools/call`） | 同上 |
+| GET | `/cli/stream` | SSE 事件流 | **必须带凭据** |
+| GET | `/auth/token` | 取本机令牌（只对回环放行） | 本机 |
+
+`/cli` 的请求体有三种写法，按顺序认：`{"cmd": "...", "args": {...}, "sessionId": "..."}`、
+`{"argv": ["--cmd", "...", "--args", "{...}"]}`、`{"uri": "agentxx://..."}`。
+
+### 4.2 为什么用兜底处理器
+
+处理一条命令要拿到**对端地址**（判断本机免密、记录审计日志），而普通路由处理函数的签名里只有
+请求与响应。因此除事件流（SSE 需要 `SseWriter`）以外，所有控制面路径都由 `setFallbackHandler`
+统一分发：路由不命中时按路径与方法自己判断。
+
+### 4.3 鉴权顺序
+
+1. 对端地址是本机（回环或本机网卡地址）→ 放行，记 `local`；
+2. 请求带的凭据等于本机令牌 → 放行，记 `localToken`；
+3. 等于配置的密码（`server.agentServer.password` / `--password`；都没配时启动随机生成并写日志）→ 放行；
+4. 等于某枚远程令牌且范围够 → 放行，记 `token`；
+5. 否则 `401`（`need_token`）或 `403`（`badToken`）。
+
+凭据位置：`Authorization: Bearer <凭据>`、`X-Agentxx-Password`、`X-Agentxx-Token`、`Token`，
+以及查询串 `?password=` / `?token=`（浏览器直接点链接时用）。
+
+频率限制按来源地址计数，`/cli` 每分钟 60 次，`/mcp` 每分钟 240 次（工具调用更密）。
+
+### 4.4 事件流
+
+`GET /cli/stream` 推送 SSE：`ready`（含 runtimeId 与会话）、`delta`、`turn_result`、`interrupt`、
+`interrupt_expired`、`context_stats`、`heartbeat`（15 秒无事件时发一条，防止中间设备断链）。
+
+- 参数：`session=`（只看某个会话）、`types=delta,turn_result`（只看这几类）、`until=turn_end`
+  （本轮结束即关闭）、`timeoutMs=`（总时长上限）；
+- 必须带凭据：SSE 路由拿不到对端地址，无法做"本机免密"；本机命令行会从注册文件里带本机令牌。
+
+## 5. MCP 桥
+
+`POST /mcp` 实现 MCP 的四个方法：`initialize`、`ping`、`tools/list`、`tools/call`。
+工具由命令表生成：
+
+- 名字：`agentxx_` + 命令名（点换成下划线），例如 `session.list` → `agentxx_session_list`；
+- 说明：命令的 `summary`；
+- 参数结构：命令的 `params` 转成的 JSON Schema；
+- 只有 `faces` 里带 `mcp` 的命令才会出现。
+
+`tools/call` 的 `arguments` 直接当命令参数；结果放在 `content[0].text`（同一份信封 JSON），
+`isError` 表示命令失败。未知工具回 JSON-RPC `-32602`。
+
+只支持 POST：本桥不主动推送通知，因此没有 GET 的 SSE 通道。MCP 客户端只能用 HTTP 时，
+`agentxx mcp` 提供 stdio 版本（见 6.2）。
+
+## 6. 命令行
+
+### 6.1 `agentxx cli`
+
+子命令：`list`、`doctor`、`version`、`ping`、`info`、`commands`、`status`、`send`、`watch`、
+`cancel`、`sessions`、`context`、`models`、`tools`、`queue`、`interrupt`、`ui`、`devices`、
+`token`、`call`、`help`。
+
+目标解析顺序：
+
+1. `--target` 显式指定：runtime ID / 显示名 / `ip:port`；
+2. 注册文件里 `workDir` 等于当前工作目录的那一个；
+3. 本机只有一个 runtime 时直接用它；
+4. 还有多个就报错并列出候选（不做"随便挑一个"）。
+
+选项：`--json`（原样打印应答）、`--quiet`、`--timeout <秒>`、`--password <凭据>`、
+`--registry <目录>`。stdout 只放结果，诊断信息走 stderr。
+
+退出码：0 成功、1 参数错误、2 找不到唯一目标、3 等待超时、4 命令执行失败、
+5 协议版本不匹配、6 鉴权失败、7 目标不支持该命令。
+
+### 6.2 `agentxx mcp`
+
+以 stdio 提供 MCP 服务：stdin 一行一条 JSON-RPC，stdout 一行一条应答，诊断信息走 stderr。
+每条 `tools/call` 变成一条 `POST /cli`，目标解析规则与 `agentxx cli` 相同
+（`--target` / `--password` / `--registry` / `--timeout`）。
+
+它不加载配置，也不需要模型：只是一个协议转换层。
+
+## 7. 命令怎么落到会话
+
+控制面不自己驱动会话：一个会话同一时刻只能有一个驱动循环（见 [events.md](events.md)），
+控制面重复驱动会和界面端点互相覆盖。
+
+做法是把控制面当成一个**客户端端点**接进已有的会话控制器：
+
+```
+命令 ──▶ ControlPlane ──▶ ControlClientAgentIO (角色 Control)
+                                  │  ChannelAgentIOTransport
+                                  ▼
+                        SessionServerAgentIO (已有控制器)
+```
+
+- `ControlClientAgentIO` 继承 `EmbeddedClientAgentIO`，自己维护"请求序号 → 应答"的等待表；
+- 角色 `Control` 不参与"还有没有存活的客户端"判断，因此控制面的接入与离开不会改变断线宽限期、
+  中断过期通知与后台任务统计推送；
+- 共用消息：输入 `WireUserInput`（带 `requestId`，服务端回 `WireInputAck`）、模型信息、上下文、
+  会话列表、重命名、压缩、权限状态、中断应答；
+- 事件（增量、轮次结果、中断）经事件回调转给 `/cli/stream` 的订阅者。
+
+控制器从哪来：
+
+- `tui` / `stdio`：运行壳把自己的 `SessionServerAgentIO` 交给控制面（解析函数按会话 id 返回）；
+- `server`：`AgentServer::controllerFor()`，与 `/agent` 的远程客户端共用同一批控制器；
+- 本进程没有那个会话：控制面按会话 id 自己建一个控制器（`session.new` 之后第一次输入走这条路）。
+
+## 8. 三种形态
+
+| 形态 | HTTP 监听 | 身份 | 控制面来源 |
+|---|---|---|---|
+| `tui` | 自建，端口 0 = 随机 | 有 | 运行壳启动，复用界面会话控制器 |
+| `stdio` | 自建，端口随机 | 有 | 同上 |
+| `server` | 与 `/agent` 共用端口（默认 7007） | 有 | `server` 启动后挂到同一个 HTTP 服务上 |
+| `jsonl` / `acp` / `train` | 不开 | 无 | 不开：这些形态本身就是别人驱动的协议端 |
+| `cli` / `mcp` | 不开 | 无 | 客户端，连别人的控制面 |
+
+监听地址取配置 `server.host`（默认 `0.0.0.0`）或 `--host`；绑定回环地址时不广播 mDNS
+（广播出去也没人连得上）。
+
+## 9. 与 `/agent` 的关系
+
+`/agent` 是原来就有的远程客户端入口（WebSocket，给 TUI 与 FFI 用），控制面是新增的命令入口。
+两者共用：
+
+- 同一个 HTTP 服务（`server` 形态）；
+- 同一套本机地址判定（`control/net_peer.h`）；
+- 同一批会话控制器。
+
+区别：
+
+- `/agent` 走 Wire 协议、给界面用，连接期间是一个客户端端点；
+- 控制面走命令，一次请求一个结果，不持有长连接（事件流除外）。
+
+`/agent` 的凭据规则：本机来源不校验；非本机来源先看 `server.agentServer.public`，再比密码。
+控制面不受 `agentServer.public` 影响：远程调用控制命令只看凭据。
+
+## 10. 线程与生命周期
+
+- 控制面在 agent 的 io 线程上运行：HTTP 处理器、命令执行、事件分发都在那条线程，因此可以直接
+  读写会话状态，不加锁；处理器里不能有阻塞调用（文件、DNS、外部 HTTP 一律异步）。
+- 启动顺序：`agent->init()` → 注册控制器解析 → `ControlPlane::start()`（监听 / 写端口 / 广播）
+  → 通知界面就绪。启动早于 `init()` 会因为组件还没加载而拿不到模型与会话。
+- 关闭顺序：会话驱动循环结束 → `ControlPlane::stop()`（停广播、停监听、关端点）→ 注销注册文件。
+- 控制面端点协程持有自己的 `shared_ptr`，`stop()` 后不会访问已释放对象。
+
+## 11. 配置
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `server.host` | `0.0.0.0` | 监听地址；绑定回环时自动关闭 mDNS 广播 |
+| `server.agentServer.public` | `false` | `/agent` 是否允许非本机连接（控制面不受它影响） |
+| `server.agentServer.password` | 空 | 长期凭据；空时启动随机生成一枚并写日志 |
+
+固定参数写在 `agentxx/control/constants.h`（协议版本、mDNS 服务类型、路由、限流、超时）。
+它们不做成配置：可调空间很小，配错时表现像"功能坏了"。
+
+## 12. 当前限制
+
+- `remote_confirm` 从非本机来源调用一律拒绝：界面上的确认卡片还没做；
+- MCP 只有 POST `/mcp`，没有 SSE 通知通道；
+- `agentxx://` 深链接、跨设备命令行（`--target <远程 runtime>`）、与 musicxx / lumenxx 的
+  `/control` 互通尚未实现；
+- 插件命令的注册入口（接口表 `agentxx.agent.control`）尚未实现。

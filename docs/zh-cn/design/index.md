@@ -1,6 +1,6 @@
 # Agentxx 整体设计文档
 
-> 相关文档: [plugins.md](plugins.md) (纯 C ABI 写法) · [ffi.md](ffi.md) (FFI 接口设计) · [tui.md](tui.md) (TUI 实现与架构) · [ui-layer.md](ui-layer.md) (界面描述层/适配/kit) · [agentxx-ui-kit.md](agentxx-ui-kit.md) (扩展 kit 生成物) · [benchmark.md](benchmark.md) (资源与性能基准) · [security.md](security.md) (安全责任与边界) · [configuration.md](configuration.md) (配置与设置边界) · [config-keys.md](config-keys.md) (配置键目录, 生成物) · [wire-protocol-fields.md](wire-protocol-fields.md) (Wire 协议字段清单, 生成物) · [events.md](events.md) (事件中心与后台任务) · [implementation-notes.md](implementation-notes.md) (实现注意事项) · [writing-style.md](writing-style.md) (注释与文档写作规范) · [test-modules.md](test-modules.md) (测试模块清单, 生成物) · [roadmap.md](roadmap.md) (实施状态清单)
+> 相关文档: [plugins.md](plugins.md) (纯 C ABI 写法) · [ffi.md](ffi.md) (FFI 接口设计) · [tui.md](tui.md) (TUI 实现与架构) · [ui-layer.md](ui-layer.md) (界面描述层/适配/kit) · [agentxx-ui-kit.md](agentxx-ui-kit.md) (扩展 kit 生成物) · [benchmark.md](benchmark.md) (资源与性能基准) · [security.md](security.md) (安全责任与边界) · [control-plane.md](control-plane.md) (控制面: 命令行/HTTP/MCP) · [configuration.md](configuration.md) (配置与设置边界) · [config-keys.md](config-keys.md) (配置键目录, 生成物) · [wire-protocol-fields.md](wire-protocol-fields.md) (Wire 协议字段清单, 生成物) · [events.md](events.md) (事件中心与后台任务) · [implementation-notes.md](implementation-notes.md) (实现注意事项) · [writing-style.md](writing-style.md) (注释与文档写作规范) · [test-modules.md](test-modules.md) (测试模块清单, 生成物) · [roadmap.md](roadmap.md) (实施状态清单)
 
 ## 目录
 
