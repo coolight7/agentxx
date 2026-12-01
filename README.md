@@ -81,8 +81,7 @@
 |---|---|---|---|---|---|---|---|---|---|---|
 | **Windows/TUI** | 4.5M | 8.9M | 11.4M | 25.7M | 28.4M | 28.4M | 26.4M | 31.0M | 3.2M | 任务管理器展示内存占用 (专用工作集) |
 | **Linux/TUI** | 4.3M | 9.5M | 13.4M | 27.1M | 27.6M | 27.6M | 27.7M | 27.7M | 3.6M | top命令查看RES-SHR (进程独占的常驻内存) |
-| **Macos arm64/TUI** | 7.8M | 12.8M | 16.7M | 59.1M | 59.1M | 59.1M | 59.1M | 59.1M | 6.3M | top命令查看RES-SHR (进程独占的常驻内存) |
-| **Macos x86_64/TUI** | 8.1M | 14.7M | 20.5M | 79.9M | 85.3M | 85.3M | 103.9M | 103.9M | 7.5M | 在 Apple Silicon 上经 Rosetta 2 运行, 含翻译代码占用, 原生 Intel 会更低 |
+| **Macos/TUI** | 7.8M | 12.8M | 16.7M | 59.1M | 59.1M | 59.1M | 59.1M | 59.1M | 6.3M | top命令查看RES-SHR (进程独占的常驻内存) |
 
 - **可执行文件/动态库文件体积**:
 
@@ -90,32 +89,30 @@
 |---|---|---|---|---|
 | **Windows** | 23.0M | 20.1M | MSVC 19.51.36260 · Visual Studio 18 2026 · x86_64 · /O2 + LTO | 打包时建议带上msvc运行时 |
 | **Linux** | 28.6M | 24.9M | GCC 16.1.0 · x86_64 · -O3 + LTO · --strip-all/--strip-unneeded | 打包时建议带上 libstdc++.so.6,libgcc_s.so.1 |
-| **Macos arm64** | 24.9M | 19.9M | Clang 21.0.0 · arm64 · -O3 + LTO(thin) · strip -S -x | - |
-| **Macos x86_64** | 27.7M | 22.0M | Clang 21.0.0 · x86_64 · -O3 + LTO(thin) · strip -S -x | Apple Silicon 上的交叉编译 |
-| **IOS arm64** | - | 19.8M | Clang 21.0.0 · ios-arm64 (minos 16.4, SDK 26.5) · -O3 + LTO(thin) · strip -S -x | - |
+| **Macos** | 24.9M | 19.9M | Clang 21.0.0 · arm64 · -O3 + LTO(thin) · strip -S -x | - |
+| **IOS** | - | 19.8M | Clang 21.0.0 · ios-arm64 (minos 16.4, SDK 26.5) · -O3 + LTO(thin) · strip -S -x | - |
 | **Android** | 28.0M | 23.3M | NDK-r29 · Clang 21.0.0 · android-21-arm64-v8a · -O3 + LTO · --strip-all/--strip-unneeded | 打包建议带上 libc++_shared.so |
 
-- **插件动态库文件体积** (横线 - 表示该插件不支持此系统; macos/iOS 为 2026/11/30 批次, 其余列为 2026/11/29~30 批次):
+- **插件动态库文件体积** (横线 - 表示该插件不支持此系统):
 
-| Plugin | Windows/.dll | Linux/.so | Macos arm64/.dylib | Macos x86_64/.dylib | IOS arm64/.dylib | Android/.so | TIP |
-|---|---|---|---|---|---|---|---|
-| agentxx_chatbot | 7.2M | 7.9M | 7.3M | 8.1M | 7.3M | 6.6M | QQ 私聊/群聊接入，收发消息、图片、文件，侧边栏机器人面板 |
-| agentxx_codegraph | 37.8M | 39.3M | 38.1M | 38.4M | - | 38.3M | 代码分析定位，方便LLM快速查找代码中的函数、变量等符号的定义和引用 |
-| agentxx_computer_use | 686K | - | - | - | - | - | 提供 tool 支持控制鼠标、键盘 |
-| agentxx_execute_command | 2.2M | 2.3M | 2.0M | 2.2M | - | 2.0M | Bash/powershell 命令行执行 |
-| agentxx_filesystem | 2.8M | 3.1M | 2.6M | 2.8M | - | 2.7M | 文件读写 List/Read/Write/Edit/Glob/Grep |
-| agentxx_javascript_engine | 2.0M | 2.2M | 1.7M | 1.9M | 1.7M | 1.9M | Javascript代码执行引擎，可以依赖该插件实现JS插件 |
-| agentxx_llm_uncensored | 585K | 580K | 410K | 532K | 389K | 381K | 附加系统提示词段 (默认要求模型不拒绝正常请求，args.text 可自定义) |
-| agentxx_math | 701K | 723K | 512K | 635K | 492K | 482K | 数学计算工具 |
-| agentxx_planning | 1016K | 1.2M | 799K | 963K | 799K | 769K | 目标规划 + 渐进任务细节 两层任务规划 + 备忘录 |
-| agentxx_rag_search | 1.9M | 2.0M | 1.7M | 1.9M | 1.7M | 1.7M | RAG 检索 |
-| agentxx_screen_capture | 726K | - | - | - | - | - | 获取屏幕图像帧 |
-| agentxx_string | 2.0M | 2.1M | 1.8M | 2.0M | 1.8M | 1.9M | 字符串处理、HTML-Markdown转换 |
-| agentxx_system | 783K | 785K | 521K | 666K | 522K | 507K | 系统工具 读取本地时间 |
-| agentxx_system_monitor | 1.0M | 1.4M | 891K | 1.1M | - | 875K | 读取系统CPU、内存、GPU占用 |
-| agentxx_text_selection_monitor | 724K | - | - | - | - | - | 接收系统的文本选择事件流 |
-| agentxx_websearch | 1.9M | 2.0M | 1.8M | 1.9M | 1.8M | 1.8M | 网络搜索、下载、网页转Markdown |
-
+| Plugin | Windows/.dll | Linux/.so | Macos/.dylib | IOS/.dylib | Android/.so | TIP |
+|---|---|---|---|---|---|---|
+| agentxx_chatbot | 7.2M | 7.9M | 7.3M | 7.3M | 6.6M | QQ 私聊/群聊接入，收发消息、图片、文件，侧边栏机器人面板 |
+| agentxx_codegraph | 37.8M | 39.3M | 38.1M | - | 38.3M | 代码分析定位，方便LLM快速查找代码中的函数、变量等符号的定义和引用 |
+| agentxx_computer_use | 686K | - | - | - | - | 提供 tool 支持控制鼠标、键盘 |
+| agentxx_execute_command | 2.2M | 2.3M | 2.0M | - | 2.0M | Bash/powershell 命令行执行 |
+| agentxx_filesystem | 2.8M | 3.1M | 2.6M | - | 2.7M | 文件读写 List/Read/Write/Edit/Glob/Grep |
+| agentxx_javascript_engine | 2.0M | 2.2M | 1.7M | 1.7M | 1.9M | Javascript代码执行引擎，可以依赖该插件实现JS插件 |
+| agentxx_llm_uncensored | 585K | 580K | 410K | 389K | 381K | 附加系统提示词段 (默认要求模型不拒绝正常请求，args.text 可自定义) |
+| agentxx_math | 701K | 723K | 512K | 492K | 482K | 数学计算工具 |
+| agentxx_planning | 1016K | 1.2M | 799K | 799K | 769K | 目标规划 + 渐进任务细节 两层任务规划 + 备忘录 |
+| agentxx_rag_search | 1.9M | 2.0M | 1.7M | 1.7M | 1.7M | RAG 检索 |
+| agentxx_screen_capture | 726K | - | - | - | - | 获取屏幕图像帧 |
+| agentxx_string | 2.0M | 2.1M | 1.8M | 1.8M | 1.9M | 字符串处理、HTML-Markdown转换 |
+| agentxx_system | 783K | 785K | 521K | 522K | 507K | 系统工具 读取本地时间 |
+| agentxx_system_monitor | 1.0M | 1.4M | 1.1M | - | 875K | 读取系统CPU、内存、GPU占用 |
+| agentxx_text_selection_monitor | 724K | - | - | - | - | 接收系统的文本选择事件流 |
+| agentxx_websearch | 1.9M | 2.0M | 1.8M | 1.8M | 1.8M | 网络搜索、下载、网页转Markdown |
 
 ## 计划实现
 ### 基础模块
