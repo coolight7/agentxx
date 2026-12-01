@@ -56,6 +56,20 @@ to use instead.
 | 回填 | 写回, 补齐 | "写回" for writing a result back, "补齐" for filling missing fields |
 | 中枢 | 中心 | `EventHub` is always "事件中心" |
 | 串起来 | 连接起来, 推进 | |
+| 落盘 | 写入磁盘, 保存到磁盘 | |
+| 落库 | 写入数据库 | |
+| 骨架 | 结构, 框架, 模板 | "框架" for the shared implementation inside a library |
+| 拉起 | 启动 | "取出执行" for taking an item out of a queue |
+| 收束 | 结束, 收尾 | |
+| 装配 | 创建, 初始化 | |
+| 拼装 | 拼接, 生成 | "拼接" for joining strings, "生成" for building an object |
+| 闸门 | 检查, 拦截 | |
+| 重活 | 耗时操作 | |
+| 开箱即用 | 直接可用 | |
+| 槽位 | 插槽, 位置 | "插槽" for a UI `slot`, "位置" for an array index |
+| 摘除 | 移除 | |
+| 回执 | 应答 | |
+| 契约 | 约定 | |
 | 赋能 / 抓手 / 组合拳 / 弹药 | Describe the concrete action | They carry no specific meaning; do not use them |
 | 倒逼 / 脱节 | 迫使, 不一致 | |
 | 旗标 / 旁路 / 闭环 | 标记, 绕过, 完整流程 | |
