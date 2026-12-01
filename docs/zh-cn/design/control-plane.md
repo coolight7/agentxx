@@ -225,7 +225,7 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 3. 本机只有一个 runtime → 用它（可能是没有界面的 server）；
 4. 其余情况列出候选并退出码 2，不猜两次。
 
-安全约束：链接只承载 `remote_safe` 命令，`local` 与 `remote_confirm` 一律 `permission_denied`
+安全约束：链接只放行 `remote_safe` 命令，`local` 与 `remote_confirm` 一律 `permission_denied`
 （网页也能触发自定义链接，不能让一条链接改本机配置）。链接默认不等执行结果，`--wait` 才等。
 
 系统注册：`tui` / `stdio` / `server` 启动时自动注册（幂等，已指向同一个可执行文件就跳过），

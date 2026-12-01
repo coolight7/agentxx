@@ -366,10 +366,13 @@ agentxx cli watch --for 60      # 跟随事件流
 
 - P2：未做 `agentxx_ffi_cli_exec` 导出符号与界面上的确认卡片; `tool.call` / `input.queue.list`
   目前明确回 `unsupported`（不是静默失败）
-- P3：深链接（`agentxx://` 解析、`cli open`、`cli scheme`、系统注册）
-- P4：跨设备命令行（`--target` 远程设备、`cli devices` 的局域网段已在命令表里，命令行的跨设备浏览未接）
-- P5：与 musicxx / lumenxx 的 `/control` 兼容层与 `cli token fetch`
-- P6：插件接口表 `agentxx.agent.control`（注册/注销/调用命令）与 `example_feature` 示例
+- P5 与 musicxx / lumenxx 互通: 未做。待做的三块是 `peer_client`（`/active` 解析、`/auth/token`
+  流程）、`/control` 兼容层（对方指令号一律回 4004）与 `cli call --target <musicxx cid>` 的适配。
+  验证要同一网段里跑着 musicxx / lumenxx, 本机没有。
+- P6 插件接口表 `agentxx.agent.control`: 未做。三个成员都是异步操作, 其中 `call_command` 要等
+  命令协程结束后才回结果, 而 `pluginxx` 的表操作 (`startTableOp`) 只在工作体返回时完成一次;
+  要支持“稍后完成”得先给 `cxx_pluginxx` 的 `table_op` 加一个延后完成入口。那是第三方库改动,
+  牵动全部 18 张表的约定, 应当单独做, 并配套 `boundaries` 的成员顺序与基线校验。
 
 已知限制：
 
@@ -378,3 +381,6 @@ agentxx cli watch --for 60      # 跟随事件流
 - `remote_confirm` 级别的命令从非本机来源调用时一律按"没人确认"拒绝（界面上的询问卡片未做）。
 - `session.new` 只生成 id；在 `tui` / `stdio` 形态下，新建的会话要到第一次 `input.send` 才会
   由控制面自己建控制器（同一进程内可以并存多个会话控制器）。
+- 用词检查：本任务新增与改动过的文件已无停用词（修掉 `deeplink.h` 与 `control-plane.md` 里的
+  `承载`）；`boundaries` 仍报告的 32 处均来自 `ffi_api.h`、`ffi_client_plugin.cpp`、
+  `client_plugin_manager.h` 等本次未改的文件。
