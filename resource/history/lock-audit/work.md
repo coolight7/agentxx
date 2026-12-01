@@ -65,7 +65,7 @@ Linux/Windows 分支各一份的实现分别计数（因此 `system.cpp` 出现 
 
 ## 后续变更（审计之后动的锁）
 
-2026-12 共删了 4 处锁，分两批:
+2026-12 共删了 6 处锁（按审计的平台分支计数为 7 行），分三批:
 
 ### 第一批: 随"产品名改编译期宏"顺带删掉的两把（原列在 §7.3 可换）
 
@@ -83,6 +83,15 @@ Linux/Windows 分支各一份的实现分别计数（因此 `system.cpp` 出现 
 4. `agent/lib/src/protocol/a2a_server.cpp` 的 `generateId`：多 worker/请求线程并发调用,
    同样改 `thread_local` 引擎; 原子序号不变。
 
+### 第三批: 两处一次性探测缓存（§7.3 的 call_once 项）
+
+5. `cxx_utilxx_base/src/system.cpp`：`getSystemName()`（Linux/Windows 两分支）与
+   `isRunningInWSL()`（Linux）改为 `std::call_once` + 函数内静态值，
+   删掉 `systemNameMutex` / `wslMutex` 与对应的 `optional` 缓存。
+   初始化之后读路径完全不碰锁。
+   **PowerShell 探测缓存保留互斥**：它支持 `forceRefresh` 重新探测，不是一次性
+   初始化，`call_once` 表达不了；要删得先去掉该参数或改成原子快照。
+
 ### §7.2 的 5 处"疑似可删"：复查后全部保留
 
 - `CheckpointStore::mutex_`：neograph 的 `CheckpointStore` 契约本身面向并发使用
@@ -97,9 +106,10 @@ Linux/Windows 分支各一份的实现分别计数（因此 `system.cpp` 出现 
 - `client_plugin_kit` 的 `ContentSpec::mtx_`：`publish()` 与 `generate` 的线程归属随
   注册方式变化, 且保护的是短字符串拷贝。
 
-### §7.3 的 6 处"可换"（原子/COW/`once_flag`）：本次不动
+### §7.3 剩下的可换项（原子/COW）：本次不动
 
-都是无竞争短临界区, 换原语收益接近 0, 而每改一处都要重新推一遍线程归属;
+`env.h` 预设环境变量表、日志 sink 注册表、`stream.h` 限流/防抖两处、
+`observability` 的错误串。都是无竞争短临界区, 换原语收益接近 0;
 需要时按 §7.3 逐个改, 不必成批做。
 
 其余结论不变。
@@ -107,7 +117,7 @@ Linux/Windows 分支各一份的实现分别计数（因此 `system.cpp` 出现 
 ## 与计划不一致的地方
 
 - 原计划想给每把锁标"删了之后谁会崩"，实际只能对**可删候选**给出确定结论；
-  对 115 处必留项改成按"两类理由"归纳（跨线程注册表 / 异步契约提交点），
+  对其余必留项改成按"两类理由"归纳（跨线程注册表 / 异步契约提交点），
   逐条写反例意义不大。这在 `plan.md` §7.4 里写明了。
 - 计划里没有列"阻塞握手"这一类，实际审计发现它是风险最高的一组，单独加成 §8.2 的第 4 条。
 

@@ -40,9 +40,10 @@ stdin 读线程、插件自有线程（chatbot/JS/codegraph/audio/screen/tsm）�
   `JsonlIoTransport::writeMu_`（端点对外接口，删了收益为零）、
   `PluginGraphNode` 类型登记（**实为必要**：插件线程写 / io 线程读）、
   `PluginManager::busBridgeMutex_`（多挂载共享表）、`client_plugin_kit` 内容快照锁。
-- **可换（6）**：`system.cpp` 探测缓存（持锁做 `popen`）、`env.h`、日志 sink 注册表、
-  限流/防抖、默认请求头… 其中 `version.cpp` 的产品名锁与 `http_client` 的默认头锁
-  已在产品名改编译期宏时**删除**（见 work.md）。
+- **可换（剩 5 处）**：`env.h`、日志 sink 注册表、限流/防抖
+  （`stream.h` 两处）、`observability` 错误串。已处理：`version.cpp` 产品名锁、
+  `http_client` 默认头锁（随编译期标识）、`system.cpp` 的系统名 / WSL 判定
+  （改 `std::call_once`）。PowerShell 探测缓存**故意保留互斥**（支持 `forceRefresh`）。
 - **必留（~115）**：只有两类理由 —— 跨线程注册表（创建/查询/删除分处不同线程）、
   异步操作契约的提交点（"恰好一条结果"的判定需要临界区）。
 - **风险（非"锁太多"，而是"锁里等太久"）**：

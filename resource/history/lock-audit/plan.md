@@ -89,8 +89,9 @@ sqlite、quickjs 等自有锁，不属于本项目代码）。测试代码里的
 | `include/utilxx_base/stream.h:96` | 限流器"上次放行时刻" | 任意线程 | 可换（原子 duration + CAS，收益很小） |
 | `include/utilxx_base/stream.h:167` | 防抖器"最近触发时刻" | 任意线程 | 可换（同上） |
 | `src/log.cpp:811` `g_symMutex` | dbghelp 符号查询 | 崩溃/诊断路径多线程 | 必要（dbghelp 非线程安全） |
-| `src/system.cpp:72/73/74`（Linux） | 系统名 / WSL / PowerShell 探测缓存 | offload 线程并发首次调用 | 可换（`std::call_once`，语义等价，且不会让慢的 `popen` 挡住别人） |
-| `src/system.cpp:305/339`（Windows） | 同上 | 同上 | 可换（同上） |
+| `src/system.cpp:72/73/74`（Linux） | 系统名 / WSL 判定 | offload 线程并发首次调用 | **已换**（2026-12：两者改 `std::call_once`，锁已删） |
+| `src/system.cpp:305/339`（Windows） | 系统名 | offload 线程并发首次调用 | **已换**（`std::call_once`，锁已删） |
+| `src/system.cpp`（两平台） | PowerShell 探测缓存 | 同上 | 保留（支持 `forceRefresh` 重新探测，不是一次性初始化，`call_once` 表达不了） |
 | `src/version.cpp:18` | 产品名 | 启动期 `setProductName` + 每个 HTTP 请求 `productName()` | **已删除**（2026-12 改动：产品名改为编译期宏 `XX_PRODUCT_NAME`，无运行期状态） |
 
 ### 6.2 cxx_utilxx（8）
@@ -262,13 +263,19 @@ Agent 核心与会话：
 确认方式：在 `lock_guard` 处加一条 `XX_ASSERT(isOwnerThread())`（或临时打印
 `std::this_thread::get_id()`），跑一遍 `agentxx_test` + TUI 冒烟，观察是否只在一条线程出现。
 
-### 7.3 可换（6，另有 2 处已随产品名改编译期宏删除）
+### 7.3 可换（审计时 8 处；已处理 3 处，剩余 5 处 + 1 处保留）
 
-`env.h:94`、`log.h:242`、`stream.h:96`、`stream.h:167`、`system.cpp` 两处探测缓存、
-`observability.h:351`。收益从高到低：`system.cpp`（持锁做 `popen`）> 其余。
-原本列在这里的 `version.cpp:18`（产品名）与 `http_client.cpp:1270`（默认请求头）
-已在 2026-12 的改动里直接删除：产品名改成编译期宏 `XX_PRODUCT_NAME` 后，
-`productToken()` 不再需要互斥量，默认请求头也只需构造一次。
+已处理（2026-12）：
+
+- `version.cpp:18`（产品名）：改为编译期宏 `XX_PRODUCT_NAME`，锁已删；
+- `http_client.cpp:1270`（默认请求头）：改为函数内 `static` 一次性构造，锁已删；
+- `system.cpp` 的系统名 / WSL 判定：改为 `std::call_once`，锁已删。
+
+剩余 5 处，都是无竞争短临界区，收益接近 0，需要时再改：
+`env.h:94`、`log.h:242`、`stream.h:96`、`stream.h:167`、`observability.h:351`。
+
+另：`system.cpp` 的 PowerShell 探测缓存**故意保留互斥** —— 它支持
+`forceRefresh` 重新探测，不是一次性初始化；要删得先去掉该参数或改成原子快照。
 
 ### 7.4 必须保留（其余全部）
 
