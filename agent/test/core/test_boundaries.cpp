@@ -943,6 +943,12 @@ void checkInterfaceTableLayout(const fs::path& root, Violations& v) {
 ///   注: `平台账号` / `平台账户` 里的"台账"是产品词, 不算违规 (见下方例外串);
 ///   注: `埋点` **不**是禁用词 —— 核心留出的这类位置统一叫**功能埋点**
 ///   (`agentxx.agent.point.*`: 一个 id 既是能力（实现行可被覆盖替换）又是同名广播频道);
+/// - 产品用语与生硬比喻: `兜底` / `在途` / `收口` / `铁律` / `水位` / `触达` /
+///   `沉淀` / `冒烟` / `透传` / `底座` / `兜住` / `回填` / `中枢` / `串起来`:
+///   按句意写'后备' / '进行中' / '统一处理' / '硬性规则' / '峰值·占用水平' /
+///   '传递到' / '保留' / '快速验证' / '原样传递' / '基础·入口' / '捕获·拦截·保证' /
+///   '写回·补齐' / '事件中心' / '连接起来·推进'; 完整的对照表见
+///   [写作规范](../docs/zh-cn/design/writing-style.md);
 /// - `内核`: 只允许操作系统内核含义 (后面紧跟技术名词: `内核级` / `内核态` /
 ///   `内核时间` / `内核对象` / `内核接口` / `内核线程` / `内核模块` / `内核栈` /
 ///   `内核日志` / `内核版本` 等; 指插件框架时写'插件框架');
@@ -985,6 +991,20 @@ void checkTerminology(const fs::path& root, Violations& v) {
         {"台账",    "用'任务表/记录'"                              , "平台账"}, // term-table
         {"钩子",    "用'回调/通知/接入点'"                                }, // term-table
         {"交付",    "用'交给/投递/发送'"                                  }, // term-table
+        {"兜底",    "用'后备' (fallback)"                                  }, // term-table
+        {"在途",    "用'进行中'"                                              }, // term-table
+        {"收口",    "用'统一处理/收尾'"                                    }, // term-table
+        {"铁律",    "用'硬性规则'"                                          }, // term-table
+        {"水位",    "用'峰值/占用水平'"                                    }, // term-table
+        {"触达",    "用'传递到/送达'"                                      }, // term-table
+        {"沉淀",    "用'保留/积累'"                                        }, // term-table
+        {"冒烟",    "用'快速验证'"                                          }, // term-table
+        {"透传",    "用'原样传递'"                                          }, // term-table
+        {"底座",    "用'基础/入口'"                                        }, // term-table
+        {"兜住",    "按句意写'捕获/拦截/保证'"                            }, // term-table
+        {"回填",    "用'写回/补齐'"                                        }, // term-table
+        {"中枢",    "用'中心' (事件中心)"                                  }, // term-table
+        {"串起来", "用'连接起来/推进'"                                    }, // term-table
     };
 
     const auto            repoRoot = root.parent_path();
@@ -1043,6 +1063,12 @@ void checkTerminology(const fs::path& root, Violations& v) {
         "agent/lib/src/agent/prompt.cpp",
     };
 
+    // 整篇豁免: 写作规范本身要用禁用词举例说明该换成什么
+    static constexpr std::string_view kTermDocFiles[] = {
+        "docs/zh-cn/design/writing-style.md",
+        "docs/en/design/writing-style.md",
+    };
+
     size_t scanned = 0;
     for (const auto& file : files) {
         // 历史记录与构建产物不检查
@@ -1052,6 +1078,17 @@ void checkTerminology(const fs::path& root, Violations& v) {
         }
         // 本规则自身 (停用词清单与逐条说明) 不参与检查
         if (genericPath == "agent/test/core/test_boundaries.cpp") {
+            continue;
+        }
+        // 写作规范整篇豁免 (它要列出术语与替代说法)
+        bool termDocFile = false;
+        for (auto name : kTermDocFiles) {
+            if (genericPath == name) {
+                termDocFile = true;
+                break;
+            }
+        }
+        if (termDocFile) {
             continue;
         }
         const auto text = readTextFile(file);

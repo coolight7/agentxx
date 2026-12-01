@@ -112,7 +112,24 @@ int charToLower(int c);
 - 一次提交只做一件事；文档替换与代码修改分开提交，方便回滚。
 - 提交信息用中文，与代码注释一致。
 
-## 5. 自动检查
+## 5. 文件编码与换行
+
+本项目自己编写的**所有**文件统一 **UTF-8（无 BOM）+ LF**：代码（`agent/lib` `agent/client`
+`agent/test` `agent/benchmark` `agent/plugins` `agent/tools`）、脚本（`agent/script`、`tool`）、
+文档（`docs`、`resource`）、配置（`*.yaml` / `*.json` / `.env`）、schema 与生成物
+（`agent/schema`、`agent/client/schema`）都一样。
+
+原因：同一份文件要跨 Linux / Windows / macOS 使用 —— CRLF 会让 shell 脚本的 shebang 失效、
+`git diff` 出现整文件噪声、字符串与哈希比对多出一个 `\r`。
+
+- 例外：`agent/third_party/` 是上游仓库（含子模块），保留上游行尾与编码，不强制改写；
+  只保证自己新增/修改的文件是 LF。
+- 自检：`git ls-files --eol` 看工作区与索引的行尾，自己改过的文件应为 `w/lf`。
+- Windows 侧 `Out-File` / `Set-Content` / `Add-Content` 与记事本默认写 CRLF，部分 IDE 新建
+  文件也默认 CRLF；写文件时显式选 LF，中文按 UTF-8 直接存，不加 BOM（BOM 会进字符串字面量，
+  破坏 `starts_with` 一类判断）。
+
+## 6. 自动检查
 
 - `boundaries` 模块的规则 15 扫描代码注释、`docs/**`、`AGENTS.md` 与两个自研库（`cxx_*`），
   命中停用词即失败。规则表在 `agent/test/core/test_boundaries.cpp`，本文件整篇豁免。

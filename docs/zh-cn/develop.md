@@ -17,8 +17,23 @@
 ./agent/build/linux-debug/exec/agentxx_test string_util regex agent plugins
 ```
 
-测试模块名见 `agent/test/test.cpp` 注册表；`AGENTXX_BUILD_CLIENT` 条件下额外编译 17 个 client 侧模块: `config_loader` `tui_settings` `update_check` `tui_input` `tui_interrupt` `tui_scroll` `tui_sidebar` `tui_context_overlay` `tui_form` `tui_stream` `tui_surface` `tui_theme` `tui_tool_header` `tui_ui_items` `tui_widget` `sessionId` `mermaid_state`。
-同步模块另有 `json` `json_view` `json_reflection` `interrupt_ui` `ui_items` `plugin_runtime` `plugin_sdk` `plugin_bridge` (见 `test.cpp` 同步段)。
+测试模块名以 `agent/test/test.cpp` 的注册表为准，完整清单（按同步/异步、构建条件分类）见
+[design/test-modules.md](design/test-modules.md)（生成物，由 `AGENTXX_UPDATE_TEST_MODULES=1
+path/to/agentxx_test test_modules` 重新生成）。client 侧模块需要 `AGENTXX_BUILD_CLIENT`。
+
+自动运行时建议加 `--log-level warn`：`[PASS]` / `[INFO]` / `[SKIP]` 属于 info，只要警告与错误
+时输出量小很多；`[FAIL]` 不受日志级别影响。
+
+几个容易踩的测试约定：
+
+- 少数模块读源码自检（`config_keys` 扫 `client/src/config_loader.cpp`、`boundaries` 查分层规则）：
+  源码根目录经构建期宏 `AGENTXX_TEST_SOURCE_ROOT` 传入（解析见 `test_framework.h` 的
+  `sourceRootDir` / `sourceFilePath`），**不能**用 `__FILE__` 推导 —— ccache 归一化会把编译器
+  收到的路径改成相对路径，导致 `boundaries` 静默跳过、`config_keys` 扫到 0 个键。
+- 堆用量断言（如 `ftxui_text` 的渲染树上界）在 ASan 构建下要用
+  `__sanitizer_get_current_allocated_bytes`：ASan 接管分配器后 `mallinfo2` / malloc zone / CRT
+  存活分配都读不到它的内存（读数恒 0）。
+- debug 下断言不弹框（`_CRTDBG_MODE_FILE` 指向 stderr），否则无人值守跑测试会卡在模态对话框上。
 
 ### 新增测试模块约定
 
@@ -39,8 +54,12 @@
   (`onAgentcallStart/End`、`onModelcallStart/Run/End`、`onToolcallStart/End`; 未指定的阶段天然不执行),
   在 `BaseAgent::initMiddleware` / `CodeAgent::initMiddleware` 中按栈顺序注册; 中间件的 toolcalls 由
   `initMiddlewareTools` 自动收集进工具列表
-- **权限**：文件系统权限经 `PermissionMiddlewareHandle` 的最长前缀匹配 (`utilxx::XXRouter`) + 通配符 `*`，默认规则由 `permission.mode` 决定；新增受控资源需定义询问分类并走 `service.permission` 主题。插件工具的工具权限限制由插件自己在注册工具后声明（`agentxx_agent_permission` 接口表，含作用域与目标参数）；未声明的工具不参与权限判定
-- **工具错误**: 参数检查失败抛 `std::invalid_argument`、运行期错误抛 `std::runtime_error`, 由 `ToolcallWrapNode` 统一格式化为 `[Error: ...]` 结果文本; 不要返回 `{"error": ...}` 形态 (详见 [plugins.md](design/plugins.md) §8)
+- **权限**：文件系统权限经 `PermissionMiddlewareHandle` 的最长前缀匹配 (`utilxx::XXRouter`) + 通配符 `*`，默认规则由 `permission.mode` 决定；新增受控资源需定义询问分类并走 `service.permission` 主题。插件工具的工具权限限制由插件自己在注册工具后声明（`agentxx.agent.permission` 接口表，含作用域与目标参数）；未声明的工具不参与权限判定
+- **工具结果**：工具返回 `agentxx::util::ToolResult{text, status}`，成败只看 `status`。
+  参数检查失败抛 `std::invalid_argument`、运行期错误抛 `std::runtime_error`，或直接返回
+  `ToolResult::fail(...)`；执行层（`nodes/toolcall.cpp`）会把失败结果排版成 `[Error: ...]`。
+  `text` 里不要写 `[Error: ...]` 前缀，也不要返回 `{"error": ...}` 形态
+  （详见 [plugins.md](design/plugins.md) §8）。
 
 ## 3. 插件开发
 
@@ -78,6 +97,12 @@ agentxx tui
 
 ## 7. 编译加速与排障
 
-- Debug 默认启用 `ccache` + `mold/gold` + `PCH` + 单次编译 62 源文件复用；可用环境变量/选项覆盖 (见 `build/linux.md`)
-- 编译器 ICE 时先重试或清理缓存 (`echo 3 > /proc/sys/vm/drop_caches`)，仍失败再排查代码
-- Windows 禁止 `/FS` `/MP` (见 AGENTS.md)，`build` 目录勿手动改文件 (可能被覆盖)
+- Debug 默认启用 `ccache` + `mold/gold` + `PCH` + 单次编译复用多个源文件；可用环境变量/
+  选项覆盖（见 [build/linux.md](build/linux.md)）。
+- 编译器 ICE 时先重试或清理缓存（`echo 3 > /proc/sys/vm/drop_caches`），仍失败再排查代码。
+- Windows 增量编译容易被三件事破坏：vcpkg 用户级集成、`/FS` `/MP`、同工程不并行。
+  处理方式与验证数据见 [build/FAQ.md](build/FAQ.md) 的「增量编译」一节。
+- 插件动态库不随顶层构建产出，要单独编插件目标（见 [build/FAQ.md](build/FAQ.md) 与
+  `agent/script/build_plugins.{ps1,sh}`）。
+- 改了 `agent/lib/include/` 的头之后，只编内层 test/client 构建目录会用到旧安装头；
+  要么编顶层目录，要么先 `cmake --install`（见 [build/FAQ.md](build/FAQ.md)）。
