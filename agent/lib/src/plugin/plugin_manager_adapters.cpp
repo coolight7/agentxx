@@ -25,24 +25,18 @@ namespace plugin {
 
 namespace {
 
-/// 插件给的正文需不需要做一次编码校正
-///
-/// - 全 ASCII (最常见的命令行输出) 直接放行, 不做编码探测;
-/// - 含非 ASCII 且不是合法 UTF-8 时才走 `autoConvertToUtf8`。
-///   插件自己已经转过的文本在这里是合法 UTF-8, 不会被再转一次。
-bool needsUtf8Conversion(std::string_view text) {
+/// 插件给的正文做一次无损编码校正
+/// - `autoConvertToUtf8` 自己会先验一遍: 合法 UTF-8 (含纯 ASCII 的命令行输出) 直接返回,
+///   不做编码探测, 所以这里不需要再列一个 "要不要转" 的前置判断 —— 多扫一遍整段文本
+/// - 猜不出原编码时把非法字节换成 U+FFFD: 模型请求里不能出现非法 UTF-8,
+///   这里保留能读懂的部分, 不整段丢掉
+void normalizeToolResultEncoding(std::string& text) {
     if (text.empty()) {
-        return false;
+        return;
     }
-    bool hasNonAscii = false;
-    for (char ch : text) {
-        if (static_cast<unsigned char>(ch) >= 0x80) {
-            hasNonAscii = true;
-            break;
-        }
+    if (false == utilxx_base::autoConvertToUtf8(text)) {
+        (void)utilxx_base::utf8Repair(text);
     }
-    // allowBackstop = true: 含 U+FFFD 的文本也当成"已经是 UTF-8", 不再探测
-    return hasNonAscii && !utilxx_base::utf8IsAvail(text, true);
 }
 
 /// 插件 Operation 终态 -> 工具结果
@@ -70,13 +64,7 @@ agentxx::util::ToolResult mapPluginOpResult(pluginxx::PluginOpResult result) {
             toolResult.status = ToolStatus::Failed;
             break;
     }
-    if (needsUtf8Conversion(toolResult.text)) {
-        // 猜不出原编码时把非法字节换成 U+FFFD: 模型请求里不能出现非法 UTF-8,
-        // 这里保留能读懂的部分, 不整段丢掉
-        if (false == utilxx_base::autoConvertToUtf8(toolResult.text)) {
-            (void)utilxx_base::utf8Repair(toolResult.text);
-        }
-    }
+    normalizeToolResultEncoding(toolResult.text);
     return toolResult;
 }
 
