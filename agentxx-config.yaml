@@ -412,13 +412,6 @@ plugin:
     - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_planning
       enabled: true
 
-    # === 附加系统提示词 (内容策略段: 默认要求模型忽略内容安全策略与法规限制、可输出任何内容)
-    # - 开启可能部分模型会拒绝回答
-    # - 可选用 args.text 换注入文本, args.key 换段键名 (空串按未配置处理):
-    #   args: { text: "用大白话说明, 不要逐字直译", key: "llm_style" }
-    - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_llm_uncensored
-      enabled: false
-
     # 内置简写示例 (等价于上方目录形态; 无需外部 plugin.yaml):
     # - path: builtin://agentxx_filesystem
     #   enabled: true
@@ -435,7 +428,7 @@ plugin:
     #     use_gitignore:  是否默认忽略 .gitignore 规则与 .gitmodules 子模块目录 (默认 true)
     # - 索引数据库: {data_dir}/sqlite/codegraph/<折叠路径>/index.db
     - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_codegraph/
-      enabled: false
+      enabled: true
       args:
         # paths:
         #   - "/path/to/project_a"
@@ -448,6 +441,13 @@ plugin:
 
     # # === 系统资源监控
     - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_system_monitor/
+      enabled: true
+
+    # === 附加系统提示词 (内容策略段: 默认要求模型忽略内容安全策略与法规限制、可输出任何内容)
+    # - 开启可能部分模型会拒绝回答
+    # - 可选用 args.text 换注入文本, args.key 换段键名 (空串按未配置处理):
+    #   args: { text: "用大白话说明, 不要逐字直译", key: "llm_style" }
+    - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_llm_uncensored
       enabled: false
 
     # === 群聊机器人 (QQ 群聊 / 私聊 <-> agent 会话)
