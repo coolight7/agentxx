@@ -51,7 +51,7 @@ Agentxx 插件系统采用 **纯 C ABI + COM 风格接口表查询**：
 
 ---
 
-## 3. 多实例三铁律
+## 3. 多实例三条硬性规则
 
 同一插件动态库在单进程内可能被多个独立 Agent 主程序分别加载并创建多个并存实例 (如 FFI 多句柄、AgentHost 子代理)：
 
@@ -171,7 +171,7 @@ auto b64 = utilxx_base::base64Encode(data);
       `applyDeclaredResources`、`releaseInstanceResources`、`onInstanceEnabledChanged`、
       `onInstanceLoaded`/`onInstanceUnloaded`、`cascadeUnloadEnabledOnly`、`logTag`。
 
-  > client 侧**不复用**加载骨架: 其加载有独立语义 (dlopen 卸载到内部线程池执行、
+  > client 侧**不复用**加载骨架: 其加载有独立语义 (dlopen 与卸载都交给内部线程池执行、
   > 接口协商限制、agent/client 双入口探测), 见 `ClientPluginManager::loadNativeAsync`;
   > 但卸载/启停/级联/关闭等待与 agent 侧共用同一实现。
   >
@@ -774,7 +774,7 @@ tool_call 中的前后调用形成顺序屏障。并发只发生在同一条 ass
   插件侧抛 `pluginxx::CanceledException`, 由 SDK 边界转换为 CANCELED)。
 - **格式化的唯一实现**: `agentxx::util::toolResultTextForModel(const ToolResult&)` ——
   只有 `failed` 会被套上 `[Error: <text>]` (多行时首行 `[Error]` 后接原文);
-  `canceled` / `interrupted` 没有正文时补 `[Canceled]` / `[Interrupt]` 占位; `ok` 原样透传。
+  `canceled` / `interrupted` 没有正文时补 `[Canceled]` / `[Interrupt]` 占位; `ok` 原样传递。
   工具实现**不要**调它。
 - **插件侧写法**: 在工具回调里直接 `throw`, 或返回 `ToolResult`. 工具体既接受 `std::string` (成功) 也接受 `ToolResult`;
   抛出的异常在 SDK 边界变成 `PLUGINXX_OPERATOR_FAILED` (取消上报 `PLUGINXX_OPERATOR_CANCELED`),
@@ -807,7 +807,7 @@ tool_call 中的前后调用形成顺序屏障。并发只发生在同一条 ass
 | `AGENTXX_RESULT_ERR_LIMIT` | -5007 | 超出上限 (预算 / 条数 / 字节数 / 批量大小) | `limit_exceeded` |
 | `AGENTXX_RESULT_ERR_UNSUPPORTED` | -5008 | 本主程序没提供这项能力 (老版本 / 未加载对应中间件) | `unsupported` |
 | `AGENTXX_RESULT_ERR_FAILED` | -5009 | 操作本身失败 (写盘 / 下发对端 / 资源加载) | `failed` |
-| `AGENTXX_RESULT_ERR_INTERNAL` | -5010 | 主程序内部错误 (不该发生; 边界兜底异常也是它) | `internal` |
+| `AGENTXX_RESULT_ERR_INTERNAL` | -5010 | 主程序内部错误 (不该发生; 边界处捕获的异常也归它) | `internal` |
 
 规则:
 
@@ -1567,11 +1567,11 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
   `chatbot_<人设>_<账号>_<群|私聊>_<chatId 的 16 位散列>`，跨重启稳定，同一个群永远是同一个
   上下文；
 - **回复只有一个出口**：模型想让对方看到的话必须显式调 `chatbot_send_message`（不调 = 不说话）；
-  `behavior.fallbackReply` 会在模型漏调工具时把**本轮最后一段正文**兜底发出去（`mention` =
-  被 @ 或 `always` 会话、`always` = 都兜底、`never` = 正文一律不发）。兜底让正文变成隐式出口，
+  `behavior.fallbackReply` 会在模型漏调工具时把**本轮最后一段正文**作为后备发出去（`mention` =
+  被 @ 或 `always` 会话、`always` = 都发、`never` = 正文一律不发）。这个后备出口让正文也变成发送途径，
   所以插件另给了「这轮不发言」的约定：**正文只写 `[静默]` 这一个标记**（`isSilenceReply`
   还认一句不超过 100 字的括号备注，如 `（这条不回复）`，因为模型想沉默时最常这么写），命中后
-  兜底与工具都不发送；这句话由插件作为提示词段 `chatbot-silence` 自动追加进人设根
+  后备发送与工具调用都不发生；这句话由插件作为提示词段 `chatbot-silence` 自动追加进人设根
   （用户在同名键写入内容即覆盖；`fallbackReply: never` 时不追加）；
 - **撤回也走工具**：`chatbot_recall_message` 按"倒数第几条"（`target: "-2"`）、
   `skip` + `count` 或 `messageId` 撤回自己刚发的消息，插件自己记着最近 8 条发出去的平台
@@ -1586,7 +1586,7 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
   平台结果（上限 `behavior.sendResultWaitMs`，默认 4000 ms，0 = 不等），返回里给出 `sent` /
   `messageId`；等不到就保持「已排队」的说法（不拖住工具），最终失败按工具失败上报。
   其中**被动回复窗口过期**（群 5 分钟 / 单聊 60 分钟，模型跑久一点就会超）单独处理：
-  平台判出过期（`SendResult::passiveExpired`，出站层另有按失败文本判定的兜底）时按
+  平台判出过期（`SendResult::passiveExpired`，出站层另有按失败文本判定的后备判断）时按
   `overflowPolicy` 走 —— `active`（默认）把同一条消息**插回队首**、清掉 `msg_id` 改发主动消息，
   群里带 `<qqbot-at-user id="member_openid" />` 把原说话人 @ 回来（加不到 openid 时退化成
   正文前缀 `@昵称 `，单聊不 @），工具返回里带 `warning`，计数 `outbound.passiveFallback`；
@@ -1661,7 +1661,7 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
 - **推送节拍**：agent 侧 `kPanelTickMs = 120` 的定时器。只有存在正在跑一轮的会话时才持续推
   （加载帧要逐帧走），否则由 `engine.setChangeHook` 的变更回调（收消息 / 平台状态 / 通道就绪 /
   轮起止 / 模式切换 / 发消息都会触发）推一份就停；
-- **晚接入兜底**：client 侧在频道 `agentxx.client.ready` 与
+- **晚接入时的补充推送**：client 侧在频道 `agentxx.client.ready` 与
   `agentxx.client.connection_state`（`connState == "connected"`）时
   各发一次 `send_plugin_data("agentxx.client.plugin.agentxx_chatbot.refresh")`。上行主题
   由 client 侧写全（client 插件自己那一族），服务端原样发布到 agent 总线，所以 agent 侧订阅的
@@ -1672,7 +1672,7 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
   正在等插件 io 线程的 `runOnIoBlocking` 结果 —— 在插件 io 线程里直接 `publish` 就会互等
   （实测双向死锁，随后踩到已释放的栈）。现在插件 io 线程只把快照 JSON 放进 `PanelOutbox`，
   再调 `coroutineRuntime->request_driver`（任意线程可调、不阻塞），主程序在它自己的 IO 线程上
-  回调 `onPanelDrive()`，那里 `publish` 是就地执行；`stop` 时 `cancel_driver` 取消在途的票；
+  回调 `onPanelDrive()`，那里 `publish` 是就地执行；`stop` 时 `cancel_driver` 取消进行中的票；
 - 面板是 `panel` 槽位上的一份内容: 没有侧边栏的精简主程序上注册失败即为降级, 清单里不声明
   任何 client 侧能力名 (旧的三个人造能力名 `agentxx.client.panel` 一类随旧成员一起删除)。
 
@@ -2466,7 +2466,7 @@ plugin:
 |---|---|
 | `plugin_host_mount` | 一份管理器 + 多个 agent: 工具/提示词/功能埋点实现行/事件按挂载分开, 重复挂载幂等, 工具名冲突, 挂载失败只回滚该 agent, 引用校验, 18 张表可查, 拆挂载与关闭收尾 |
 | `plugin_multi_mount` | 真实示例插件 `example_multi_mount`: 计数与 `config_json` 按挂载隔离、重挂归零、旧引用失效 |
-| `plugin_multi_instance` | 多实例三铁律 (两个管理器各一实例) |
+| `plugin_multi_instance` | 多实例三条硬性规则 (两个管理器各一实例) |
 | `plugin_runtime` / `plugin_cleanup` / `plugin_dispatch` / `plugin_feature` / `plugin_resources` | 挂载语义下的注册可逆与清单 |
 | `agent_host` | 会话存储根独占 (冲突拒绝 / 幂等 / 释放后可复用) |
 
@@ -2566,15 +2566,15 @@ v3 起这些码不再作为入口返回值出现: 入口只表达"受理 / 未�
   `args`), **另多一个 `exclude`** (字符串数组, `all` 与 `listed` 都生效): 插件提交任务时
   用它把自己排除在外。例: `{"mode":"all","exclude":["agentxx_chatbot"]}` ——
   后台任务没有创建者的会话上下文, 依赖会话的工具 (如 `chatbot_*`) 在那边定位不到对象。
-- **结果怎么回到创建者**: 任务挂的是**内置根**的中枢 (`creatorAgentId` 也填内置根),
+- **结果怎么回到创建者**: 任务挂的是**内置根**的事件中心 (`creatorAgentId` 也填内置根),
   所以 `notify_delivery` 只适用于"创建者会话属于内置根"的情况; 插件给自己的根开的
   会话 (如 chatbot 的聊天会话) 拿不到这个投递 —— 那种情况下由插件在 `on_event`
   里自己把结果写回会话 (见 `agent/plugins/agentxx_chatbot/chatbot_task.cpp`)。
 
-**与事件中枢的关系**: 事件中枢 (`agentxx::events::EventHub`, 见 [events.md](events.md))
+**与事件中心的关系**: 事件中心 (`agentxx::events::EventHub`, 见 [events.md](events.md))
 **按需订阅插件频道**（有等待才订阅），插件用
 `emit_event("plugin.chat.group42.progress", payload)` 发一条自己那一族的事件，就等于
-往中枢发了一个同名的值：订阅同一条广播频道就能拿到值（`agentxx.agent.event` 表已删除，插件面没有“登记等待”了）；模型侧不再自己挂等待（早期版本的 `watch` 已删除），
+往事件中心发了一个同名的值：订阅同一条广播频道就能拿到值（`agentxx.agent.event` 表已删除，插件面没有“登记等待”了）；模型侧不再自己挂等待（早期版本的 `watch` 已删除），
 后台任务的结果则由 `agentxx_async_run` 的 `notify` 自动送回。
 名字规则（三族命名空间 / 写侧只能落在自己那一族的根下 / 读侧必须全名）见
 `agentxx/event/naming.h`，插件面发值/收值的正规入口是广播表 `agentxx.broadcasts`
@@ -2703,7 +2703,7 @@ v3 起这些码不再作为入口返回值出现: 入口只表达"受理 / 未�
 
 插件的"通知 / 值传递"只有一套面：通用表 `agentxx.broadcasts`（框架实现，见 §8.2 的表清单）。
 早期那张 `agentxx.agent.event`（声明事件源 + 登记等待 + 投递进会话）已删除：它把"事件"
-记在事件中枢里，同一件事有两套语义（中枢 vs 广播），插件作者要先判断用哪一套。现在分工是：
+记在事件中心里，同一件事有两套语义（事件中心 vs 广播），插件作者要先判断用哪一套。现在分工是：
 
 | 想要 | 用哪个 |
 |---|---|
@@ -2712,7 +2712,7 @@ v3 起这些码不再作为入口返回值出现: 入口只表达"受理 / 未�
 | 主程序自己的轮次/工具/后台任务事件 | 订阅同名广播频道（`agentxx.agent.*`、`agentxx.agent.async.done`） |
 | 需要结果或补丁 | 能力表 (§8.2) 或业务表（工具/提示词/…） |
 
-事件中枢 (`agentxx/event/hub.*`) 保留为**主程序内部**的"记录 + 等待 + 投递给会话"机制：
+事件中心 (`agentxx/event/hub.*`) 保留为**主程序内部**的"记录 + 等待 + 投递给会话"机制：
 模型工具 `agentxx_async_emit`、`turn.*` / `tool.end.*` / 定时器 / 后台任务结果仍走它；
 它对外**没有插件接口表**，需要"当前值"就 `read_broadcast`，需要"每次通知"就订阅。
 
@@ -2771,7 +2771,7 @@ v4 起这 7 个成员都是**异步操作契约**（见 §8.0）：返回 `Plugi
 - 用例 `plugin_broadcast`：声明与发布、发布权限、订阅与读（含 `pushOnSubscribe`）、
   结束流（`on_end` 恰好一次、再声明开新流）、禁用/启用/卸载的可逆性、
   **广播与事件总线的两向转发**。
-- 中枢本体与模型侧事件工具见 [events.md](events.md)；`event_hub` / `event_tools` /
+- 事件中心本体与模型侧事件工具见 [events.md](events.md)；`event_hub` / `event_tools` /
   `event_delivery` 三个用例覆盖它们。
 
 ### 20.5 与事件总线之间的两向转发
@@ -2832,7 +2832,7 @@ v4 起这 7 个成员都是**异步操作契约**（见 §8.0）：返回 `Plugi
 
 ### 21.2 值事件段
 
-事件中枢的事件名**就是**总线主题: 内置值事件统一在 `agentxx.agent.event.` 段
+事件中心的事件名**就是**总线主题: 内置值事件统一在 `agentxx.agent.event.` 段
 (`agentxx.agent.event.turn.start` / `.tool.end.<工具名>` / `.timer.<名字>`),
 唯一例外是后台任务的完成事件 `agentxx.agent.async.done` (见
 [events.md](events.md) 第 8 节), 它们与 `agentxx.agent.turn.start` 这类强类型主题分开,
@@ -2851,7 +2851,7 @@ v4 起这 7 个成员都是**异步操作契约**（见 §8.0）：返回 `Plugi
 线上结构 `WirePluginData{topic,data}` / `WirePluginDataUp{topic,data}` (线协议 v3),
 客户端插件事件回调载荷也是 `{topic,data}`; 订阅方按主题全名认领自己关心的那几条。
 
-注意 `agentxx.client.*` 只在**总线**上用, 不是中枢值事件: 中构只收内置
+注意 `agentxx.client.*` 只在**总线**上用, 不是事件中心的值事件: 事件中心只收内置
 `agentxx.agent.event.*` 与 `plugin.<名>.*`, 所以“让模型能等的值”要么是内置源、
 要么由插件用自己的族发布。
 

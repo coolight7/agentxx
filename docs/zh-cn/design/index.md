@@ -1,6 +1,6 @@
 # Agentxx 整体设计文档
 
-> 相关文档: [plugins.md](plugins.md) (纯 C ABI 写法) · [ffi.md](ffi.md) (FFI 接口设计) · [tui.md](tui.md) (TUI 实现与架构) · [ui-layer.md](ui-layer.md) (界面描述层/适配/kit) · [agentxx-ui-kit.md](agentxx-ui-kit.md) (扩展 kit 生成物) · [benchmark.md](benchmark.md) (资源与性能基准) · [security.md](security.md) (安全责任与边界) · [configuration.md](configuration.md) (配置与设置边界) · [config-keys.md](config-keys.md) (配置键目录, 生成物) · [wire-protocol-fields.md](wire-protocol-fields.md) (Wire 协议字段清单, 生成物) · [events.md](events.md) (事件中枢与后台任务) · [roadmap.md](roadmap.md) (实施状态清单)
+> 相关文档: [plugins.md](plugins.md) (纯 C ABI 写法) · [ffi.md](ffi.md) (FFI 接口设计) · [tui.md](tui.md) (TUI 实现与架构) · [ui-layer.md](ui-layer.md) (界面描述层/适配/kit) · [agentxx-ui-kit.md](agentxx-ui-kit.md) (扩展 kit 生成物) · [benchmark.md](benchmark.md) (资源与性能基准) · [security.md](security.md) (安全责任与边界) · [configuration.md](configuration.md) (配置与设置边界) · [config-keys.md](config-keys.md) (配置键目录, 生成物) · [wire-protocol-fields.md](wire-protocol-fields.md) (Wire 协议字段清单, 生成物) · [events.md](events.md) (事件中心与后台任务) · [roadmap.md](roadmap.md) (实施状态清单)
 
 ## 目录
 
@@ -62,10 +62,10 @@ Agentxx 是一个使用 C++23 实现的 AI Agent 框架，编译器启用 C++26/
   - **图状态不再持有上下文**: neograph 执行图里没有 `messages` 通道, `state.serialize()` (每 super-step checkpoint、VALUES 事件、插件 stateJson) 的载荷与上下文大小无关; 需要上下文内容或要改写上下文的插件经会话接口表 `agentxx_agent_session` 的 `get_llm_messages` / `append_llm_messages` 一类成员读写, 图状态里的只读通道 `xx_messagesMeta` 只给条数/版本/末尾消息摘要
   - 上下文变更只经 `Session::appendMessages` / `replaceMessages` / `truncateMessages` 单一入口 (节点与中间件经 `agentxx/nodes/session_context.h` 的入口调用), 不再有"图状态写通道 + 轮末整体覆盖对账"的双份拷贝
   - ReAct 循环路由由 `llm` 节点按"本轮是否有 tool_calls"返回 `Command.goto_node` (tools / agent_end) 给出, 不再依赖读上下文的条件边; 节点级 `xx_autoRoute=false` 可关闭, 交由图定义/自定义路由节点接管
-- **流式输出**: LLM 响应以增量 Delta 事件推送 (stream_begin / text_token / thinking_token / insert_message / update_message / stream_end + 界面状态类 turn_start / turn_end / node_start / node_end / message_tip / gen_status)，每个 Delta 携带单调递增 seq 用于重放与同步; **展示历史的唯一写者是 agent**: 消息边界/正文归组/耗时/折叠默认值/id 全在 agent 端决定, 客户端只按 op 维护副本 (按 id 追加文本 / 整条 upsert / 丢弃流式项), 不再有归组与回填启发式 (见下文 "展示历史 (viewMessages) 与客户端副本")
+- **流式输出**: LLM 响应以增量 Delta 事件推送 (stream_begin / text_token / thinking_token / insert_message / update_message / stream_end + 界面状态类 turn_start / turn_end / node_start / node_end / message_tip / gen_status)，每个 Delta 携带单调递增 seq 用于重放与同步; **展示历史的唯一写者是 agent**: 消息边界/正文归组/耗时/折叠默认值/id 全在 agent 端决定, 客户端只按 op 维护副本 (按 id 追加文本 / 整条 upsert / 丢弃流式项), 不再有归组与事后补齐的猜测逻辑 (见下文 "展示历史 (viewMessages) 与客户端副本")
 - **多模型支持**: 运行时按会话 (sessionId) 动态切换模型，支持 OpenAI Chat Completions、Anthropic Messages、OpenAI Responses (Codex) 三种 Provider 协议
 - **弱网下的请求稳定性**: LLM 请求走 `utilxx::HttpClient` 的 keep-alive 连接池; `connect_timeout` (yaml `model.list[].connect_timeout`, 默认 30 秒) 是 DNS + TCP + TLS 的**总预算**, 必须覆盖系统自己的 SYN 超时 (Windows 为 21 秒), 否则丢一个 SYN 就会被提前取消、解析出的其余地址一次也试不到; 建连失败的错误文本带 `stage=connect|tls` / `host` / 耗时 (不再只有一句本地化的 `已中止 I/O 操作`)。SSE 在应用层结束 (`[DONE]` / `message_stop` / `response.completed`) 后, HTTP 层在**后台**继续读到 chunked 终止块 (`RequestConfig::sseFinishGrace`, 默认 1 秒) 再把连接还回池, 请求本身立即返回; 收尾的两条硬规则: ① 读超时的计时器回调在**操作结束之后不再关连接** (否则会关掉已经还回池、甚至已被下一条请求借走的连接, 下一条请求立刻以 `bad_descriptor` 失败); ② 收尾没干净读完 (超时 / 读到一半出错) 的连接一律不还池。`bad_descriptor` 与 eof / connection reset 同属"连接已在本地失效、请求未发出", 复用它的请求会换新连接自动重试一次。池的空闲窗口 60 秒 (小于常见网关 keep-alive 的空闲超时)。域名解析结果进程内缓存 60 秒, 解析失败或超时时回退到上一次成功的地址。`--dump-diagnostics` 的 `## http pool` 段给出每个端点 active/idle/created/reused 与 DNS 缓存命中统计, 用来确认连接是否真的在复用。
-- **上下文压缩**: SummarizationMiddleware 在上下文接近模型 token 上限时自动压缩历史消息，支持 toolcall 输出去重与截断; 压缩请求带上**当前完整上下文** (system + 全部消息) 与末尾压缩指令, 由压缩子代理决定哪些信息必须保留 (模板要求写清末尾要点: 进行中的动作、最近一次工具调用与其结果、下一步; 同时告知模型摘要提取完成后上下文重新充足, 摘要里不得保留旧会话的上下文状态 —— 占比、"上下文将满/不足" 一类旧结论), 压缩结果覆盖回 `[system] | [user 压缩指令] | [assistant 摘要]` —— **不再原样保留最近消息** (否则刚压完的上下文立刻被最近消息重新填满); 压缩请求中的 thinking 只保留最新一条 (旧轮 thinking 对续写没有价值, 加密 thinking 也无法按字符估算 token); 压缩完成后**立即**把压缩结果写回会话上下文并请求节流落盘 (崩溃/被杀时不丢压缩结果, 重启后不会因上下文重新超限而反复压缩), 同一会话压缩互斥 (手动 Summy Context 与轮内自动压缩不并发), 压缩提示消息按挂起 id 复用 (中断续跑不产生重复提示), 提示带 `tip->running` 标记: 开始时置位 (界面在折叠标记处显示加载动画), 结果回填时清除; 结果回填时提示正文为 `Summarized LLM Context {旧}->{新}/{上限} · {耗时}`, 后面用空行分隔一段 `[Result]` —— 段内是本次压缩写回上下文的摘要正文 (只有真正做了 LLM 压缩才有, 硬截断兜底不追加); 空行分隔是为了 TUI 展开态按 markdown 渲染时 `[Result]` 单独成行 (相邻单换行会合并成空格); 失败与冷却处理: 压缩失败按轮内计数累积 (`graphDataKey_summarizationFailCount`), 连续失败 >= 2 次或 token 占用 >= 95% 上限时降级**硬截断** (按 token 预算丢弃最旧消息) 回退; "上次压缩后消息增长不足 2 条" 视为冷却期 (`graphDataKey_summarizationLastMsgCount`), 命中时本次不做任何改写 (不追加提示消息、不重写会话、不复位该计数 —— 复位会让再下一次触发升级成又一次真实压缩); 触发依据 `graphDataKey_LLMTokenUsage` 记的是"上一次**成功**调用回报的用量", 失败重试与中断恢复都不会刷新它, 而压缩换掉了整份请求载荷, 所以自动与手动压缩写完会话都把它改写为压缩后的 token 数 —— 不改写就会让同一轮的后续尝试继续按压缩前的旧值判断, 反复触发压缩; 手动压缩等待上限 5 分钟 (子代理卡住时不无限占用 io 线程, 超时走硬截断); 队列输入 (用户消息) 与 next-step/inject 注入输入单条达到 `userInputSummaryLimitLength` (默认 8K 字符, 0=关闭) 时原文经 share store 卸载, 上下文/请求里只留开头片段与取回提示 (模型用 `agentxx_share_store` 按行取回), 展示历史与轮次回显仍是完整原文 —— 与 toolcall 输出压缩共用同一套判定与提示格式 (见 `agentxx::util::offloadShareStoreIfOversized`)
+- **上下文压缩**: SummarizationMiddleware 在上下文接近模型 token 上限时自动压缩历史消息，支持 toolcall 输出去重与截断; 压缩请求带上**当前完整上下文** (system + 全部消息) 与末尾压缩指令, 由压缩子代理决定哪些信息必须保留 (模板要求写清末尾要点: 进行中的动作、最近一次工具调用与其结果、下一步; 同时告知模型摘要提取完成后上下文重新充足, 摘要里不得保留旧会话的上下文状态 —— 占比、"上下文将满/不足" 一类旧结论), 压缩结果覆盖回 `[system] | [user 压缩指令] | [assistant 摘要]` —— **不再原样保留最近消息** (否则刚压完的上下文立刻被最近消息重新填满); 压缩请求中的 thinking 只保留最新一条 (旧轮 thinking 对续写没有价值, 加密 thinking 也无法按字符估算 token); 压缩完成后**立即**把压缩结果写回会话上下文并请求节流落盘 (崩溃/被杀时不丢压缩结果, 重启后不会因上下文重新超限而反复压缩), 同一会话压缩互斥 (手动 Summy Context 与轮内自动压缩不并发), 压缩提示消息按挂起 id 复用 (中断续跑不产生重复提示), 提示带 `tip->running` 标记: 开始时置位 (界面在折叠标记处显示加载动画), 结果写回时清除; 结果写回时提示正文为 `Summarized LLM Context {旧}->{新}/{上限} · {耗时}`, 后面用空行分隔一段 `[Result]` —— 段内是本次压缩写回上下文的摘要正文 (只有真正做了 LLM 压缩才有, 硬截断后备不追加); 空行分隔是为了 TUI 展开态按 markdown 渲染时 `[Result]` 单独成行 (相邻单换行会合并成空格); 失败与冷却处理: 压缩失败按轮内计数累积 (`graphDataKey_summarizationFailCount`), 连续失败 >= 2 次或 token 占用 >= 95% 上限时降级**硬截断** (按 token 预算丢弃最旧消息) 回退; "上次压缩后消息增长不足 2 条" 视为冷却期 (`graphDataKey_summarizationLastMsgCount`), 命中时本次不做任何改写 (不追加提示消息、不重写会话、不复位该计数 —— 复位会让再下一次触发升级成又一次真实压缩); 触发依据 `graphDataKey_LLMTokenUsage` 记的是"上一次**成功**调用回报的用量", 失败重试与中断恢复都不会刷新它, 而压缩换掉了整份请求载荷, 所以自动与手动压缩写完会话都把它改写为压缩后的 token 数 —— 不改写就会让同一轮的后续尝试继续按压缩前的旧值判断, 反复触发压缩; 手动压缩等待上限 5 分钟 (子代理卡住时不无限占用 io 线程, 超时走硬截断); 队列输入 (用户消息) 与 next-step/inject 注入输入单条达到 `userInputSummaryLimitLength` (默认 8K 字符, 0=关闭) 时原文经 share store 卸载, 上下文/请求里只留开头片段与取回提示 (模型用 `agentxx_share_store` 按行取回), 展示历史与轮次回显仍是完整原文 —— 与 toolcall 输出压缩共用同一套判定与提示格式 (见 `agentxx::util::offloadShareStoreIfOversized`)
 - **思维链展示**: 支持 LLM 的 thinking/reasoning_content 流式输出与展示
 - **节点级事件**: NodeStart/NodeEnd 事件标记 Graph 节点执行生命周期，便于 UI 展示进度
 
@@ -194,14 +194,14 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 - **HIL (Human-in-the-Loop)**: 中断/权限请求经 RequestResponseStream 派发到客户端 UI，支持超时
 - **定时器**: EventBus 内置定时器事件流，支持 once/repeat 模式
 
-#### 事件中枢 (EventHub) 与后台任务 (async work)
+#### 事件中心 (EventHub) 与后台任务 (async work)
 
 总线只传递“通知”，不保存“值”：一次工具调用必须同步返回，所以“现在没有结果、有了再继续”只能靠反复查询。
 `agentxx::events::EventHub` 在总线之上补一层**有状态的记录 + 等待句柄 + 投递**：
 
-- 每个根一份中枢（`AgentContext::eventHub`，`BaseAgent::init` 的 `event_hub` 步骤建），
+- 每个根一份事件中心（`AgentContext::eventHub`，`BaseAgent::init` 的 `event_hub` 步骤建），
   跑在该 agent 的 io 线程；只订阅总线 `plugin.` 前缀（插件往总线发自己那一族的值就等于
-  往中枢发值；内置源不走总线，直接 `publishValue`）—— 命名规则见
+  往事件中心发值；内置源不走总线，直接 `publishValue`）—— 命名规则见
   [events.md](events.md) 第 1 节与 [plugins.md](plugins.md) §21；
 - 模型侧的工具族：`agentxx_async_run`（开始一条后台任务，`tool` + `args` + `notify` +
   `delayMs` / `queueTimeoutMs` / `runTimeoutMs`）、`agentxx_async_query` / `_await` /
@@ -237,7 +237,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 等待登记（`AsyncResultTicket`，与任务表同一把锁），收尾时正文交给等待方、本次不再投递；
 任务早已结束时 await 直接读任务表（再给一份是工具语义）。事件本身只做广播，
 不再负责会话投递。
-事件中枢**常驻**（早期 `event.enable` 开关已删）。
+事件中心**常驻**（早期 `event.enable` 开关已删）。
 
 细节（状态机、投递决策表、文本格式、预算、诊断、配置项）见 [events.md](events.md) 第 8 节；
 配置键 `event.*` / `async_work.*` 见 [config-keys.md](config-keys.md)。
@@ -287,7 +287,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
     给出窗口起点与历史总条数, 窗口内第 i 条的绝对下标恒为 `base + i`
   - 淘汰: 窗口超过 `viewWindowCap()` 时**成批**删掉头部 (每次至少 cap/4 —— 逐条
     `erase(begin())` 在长会话里是 O(n) 搬移, 分批后摊还成本可忽略), 只释放内存;
-    淘汰后回填 (`updateViewMessage`) 命中不到行时只写库、不改内存
+    淘汰后写回 (`updateViewMessage`) 命中不到行时只写库、不改内存
   - 读: 取段统一走 `collectViewRange(start, end, out)`, 窗口覆盖不到时经
     `SessionStoreHooks::onLoadViewPage` 回库读那一页 (`WHERE seq > start AND seq <= end`, 走主键);
     库里的行也不全 (还在节流窗口内没落盘) 时**整页失败**, 端点回空页让客户端停止上拉
@@ -303,8 +303,8 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
     恢复 msgIdCounter 保证新消息 id 不冲突 —— 只读尾窗时行数不等于总条数,
     msgIdCounter / 总条数都由 `SELECT COUNT(*), MAX(seq)` 取;
     并绑定 `SessionStoreHooks` (std::function 回调, context.h 不依赖 sqlite 头)
-  - `Session::appendViewMessage` / `updateViewMessage`: 追加/回填经节流器落库
-    (消息 + 计数事务提交; update 按 msg.id 更新对应行, 如 tool 结果回填
+  - `Session::appendViewMessage` / `updateViewMessage`: 追加/写回经节流器落库
+    (消息 + 计数事务提交; update 按 msg.id 更新对应行, 如 tool 结果写回
     toolFinished/toolResult/collapsed, 保证重启恢复的历史与内存状态一致)
   - **持久化节流** (`Session::kPersistThrottleMs` = 3s): 首次触发立即落盘,
     窗口内的后续触发合并 (view 压入待落盘操作队列保持 append/update 顺序回放;
@@ -349,7 +349,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 #### 会话切换 (TUI 会话选择弹窗)
 
 ```
-TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端阻塞 I/O 卸载到 blockingPool)
+TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O 交给 blockingPool)
   → 服务端回 WireSessionList (持久化会话列表, 按最近活动时间降序)
   → 用户确认 → WireSwitchSession(newSessionId)
   → SessionServerAgentIO::switchSession:
@@ -452,7 +452,7 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端阻塞 I/O 卸�
   PluginData (agent→client 下行) / PluginDataUp (client→agent 上行) 原样转发;
   服务端状态查询与切换类消息:
   - ListDir / ListDirResult: 列举服务端目录 (跨设备附件选择的数据源;
-    目录扫描卸载到线程池, 路径一律以 UTF-8 在两端传递)
+    目录扫描交给线程池, 路径一律以 UTF-8 在两端传递)
   - GetPermissionState / SetFullAuth / PermissionState: 查询与切换"完全授权所有权限"
     (状态源在服务端权限中间件, 客户端只持镜像; 切换后服务端向全部接入端点广播新状态)
   - GetModel / ModelInfo、RemoveModel / RemoveModelResult、AddModel / AddModelResult:
@@ -1639,7 +1639,7 @@ neograph GraphEngine (run_stream_async)
                 │     │                       增量), 多段只合并元数据; 然后
                 │     │                       tool_calls 逐条 insert_message
                 │     │                       (工具行就是普通历史行)
-                │     │                     tool → 按 tool_call_id 回填该行 + 整条
+                │     │                     tool → 按 tool_call_id 写回该行 + 整条
                 │     │                       update_message (成败/耗时都在行上)
                 │     │                   - 含 LLM 输出时推送 WireContextStats
                 │     ├── NODE_START/END → 节点计时 + Delta::NodeStart/NodeEnd
@@ -1922,7 +1922,7 @@ Client                              Server
   │←── Delta (text_token, seq=3) ─────│
   │←── Delta (insert_message, seq=4) ─│ 段定稿成行 (同一 id)
   │←── Delta (insert_message, seq=5) ─│ 工具行 (未完成)
-  │←── Delta (update_message, seq=6) ─│ 工具结果回填 (整条)
+  │←── Delta (update_message, seq=6) ─│ 工具结果写回 (整条)
   │←── TurnResult ───────────────────│
   │                                    │
   │  [连接断开]                         │ 启动 grace 定时器
@@ -1957,7 +1957,7 @@ Client                              Server
   │ 规则由服务端权限处理器注册              │
   │                                    │
   │ (可选) 会话选择弹窗 (TUI F3)
-  │──── ListSessions ─────────────────│ 列举持久化会话 (阻塞 I/O 卸载到线程池)
+  │──── ListSessions ─────────────────│ 列举持久化会话 (阻塞 I/O 交给线程池)
   │←── SessionList ───────────────────│
   │──── SwitchSession (sessionId) ───│ 切换会话绑定: 清空 delta 缓冲,
   │                                   │ 回推新会话 Sync (尾窗分页) + 模型信息 + 上下文统计
@@ -2357,7 +2357,7 @@ agent/
 │       │   ├── test_plugin_sdk.h              # 插件 SDK 测试 (kit 工具/表单/组件/键位定时器 + 老主程序降级)
 │       │   ├── test_plugin_bridge.h           # 插件桥接测试 (协程驱动桥/受控轮询/跨插件互调)
 │       │   ├── test_plugin_resources.h        # 插件会话资源扩展测试 (Skill/Memory/MCP 声明式+运行时)
-│       │   ├── test_plugin_multi_instance.h   # 插件多实例隔离测试 (三铁律)
+│       │   ├── test_plugin_multi_instance.h   # 插件多实例隔离测试 (三条硬性规则)
 │       │   ├── test_client_plugins.h          # client 侧插件测试 (内置合并编译时跳过)
 │       │   ├── test_codegraph_tools.h         # CodeGraph 插件集成测试 (search/context/callers/callees/path 共 5 工具)
 │       │   ├── test_cpu_gpu_use.h             # system_monitor 插件集成测试 (系统资源监控)
@@ -2593,12 +2593,12 @@ EventBus (事件总线)
   多一条未说完的 assistant 消息
 - **不可见的行** (只有空白/零宽占位符) 在 agent 定稿处与客户端副本两处都过滤
 - **内存只常驻尾部窗口**: 会话库里的展示历史是完整的 append-only 表, 会话对象只留最近
-  `session.view_window_messages` 条 (默认 400, 0 = 全部常驻) 供写入/回填/增量补拉使用;
+  `session.view_window_messages` 条 (默认 400, 0 = 全部常驻) 供写入/写回/增量补拉使用;
   这个窗口与"同步给客户端的尾窗"是两个独立的量 (后者由 Hello 的 `historyTail` 决定)
   - 绝对下标 = `seq - 1`, 与库主键一一对应; 窗口记 `viewWindowBase()` 与总条数
     `viewMessageCount()`, "窗口内第 i 条"的绝对下标恒为 `base + i`
   - 超过上限时成批删掉头部 (每次至少 cap/4), **只释放内存, 库里一行不删**;
-    淘汰后回填 (`updateViewMessage`) 命中不到行时只写库
+    淘汰后写回 (`updateViewMessage`) 命中不到行时只写库
   - 没有会话库时不淘汰 (内存是唯一副本, 淘汰等于永久丢历史)
 - 旧版本兼容: 不做 —— wire 协议 `kVersion`/`kMinVersion` 同抬到 5 (Hello 的 `historyTail`
   取代链式哈希做尾窗声明), FFI API 抬到 4 (提交 + 回执; 导出面 15 个符号, 业务能力全在
@@ -2637,7 +2637,7 @@ EventBus (事件总线)
   - `CancelRegistry` 框架级事件驱动取消注册表，提供会话取消即时回调与 `ScopedRegistration` 防悬挂互斥保护
   - `PluginBase` 状态基类 + `Task<T>` 锚定协程 + `sleep/yield/offload/call_tool/invoke_cap` awaiter
   - `tool/capability/providePoint/spawn` 便捷注册族
-- 多实例三铁律: 禁止可变全局 static / 状态经 user_data 闭包恢复 / 接口表缓存入实例上下文
+- 多实例三条硬性规则: 禁止可变全局 static / 状态经 user_data 闭包恢复 / 接口表缓存入实例上下文
 - 导出控制: -fvisibility=hidden + version script 白名单 (PLUGINXX_EXPORT), 单端插件兼容 Android lld
 - 平台矩阵: 各插件 CMakeLists 开头经 plugin_platform_support.cmake 判定 (screen_capture/computer_use/text_selection_monitor 仅 Windows, system_monitor 覆盖 Windows/Linux/Android/macOS 等)
 - 工具复用: 内置插件经 `cxx_utilxx_base` / `cxx_utilxx` 静态库复用全部基础工具

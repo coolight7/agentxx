@@ -510,7 +510,7 @@ delta.set_batch {maxDelayMs: 0}       → 关闭, 逐条事件 (默认关闭)
   `session_mismatch` / `server_stopped` / `bad_delivery` / `queue_cleared`)
 - 带附件的输入按 **next-turn 排队**(附件需要服务端加载编码, 只在轮次起始处理)
 - 模型能力: 先从 `model.list` / `EVT_MODEL_INFO` 的 `capabilities` 读到当前模型是否
-  支持图片/音频/视频输入, 再决定是否给出附件入口; **服务端还有一道兜底**: 模型未声明
+  支持图片/音频/视频输入, 再决定是否给出附件入口; **服务端还会再检查一次**: 模型未声明
   的类型不会投给模型 (正文里补一行「[附件未传给模型] …」并保留文件名/路径)
 
 ### 4.11 顺序、超时与取消语义

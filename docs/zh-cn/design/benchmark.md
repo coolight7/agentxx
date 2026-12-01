@@ -138,7 +138,7 @@
 | CPU 利用率 / 用户态 / 内核态时间 | `/proc/<pid>/stat` | 优化 CPU 用 |
 
 Windows 平台取可获取的部分: 工作集 (RSS) / 私有 (commit) / 峰值 / 句柄数 / 线程数,
-以及 2026-11-28 起补齐的**逐区域常驻分解**与**堆明细** (见 2.2); PSS 是 Linux 专有
+以及 2026-11-28 起补齐的**逐区域常驻分解**与**堆分配统计** (见 2.2); PSS 是 Linux 专有
 定义 (Windows 没有"按进程分摊共享页"的公开接口), 列为 0。
 
 ### 2.2 模块级内存分解 (Linux `smaps` / Windows 逐区域扫描)
@@ -169,7 +169,7 @@ Windows 平台取可获取的部分: 工作集 (RSS) / 私有 (commit) / 峰值 
   看到保护页, RSS ≈ 0, 真正的栈内存在 `anon` 里 —— 不影响总额对账)。
   Windows 侧 `privateDirtyMB` 即**专用工作集** (私有且驻留的页), 与任务管理器
   "内存"列同一规则; 各行相加就是整个进程的专用工作集 (README 的内存数据用它)。
-- **堆明细 (仅 Windows, 只能查自身进程)**: `GetProcessHeaps` + 动态解析的
+- **堆分配统计 (仅 Windows, 只能查自身进程)**: `GetProcessHeaps` + 动态解析的
   `HeapSummary` 汇总出 `HeapStat` (堆个数 / 活对象 `cbAllocated` / 已提交 `cbCommitted` /
   预留 `cbReserved`); 与区域扫描配合可以区分"活对象 / 已释放但未归还的空闲块"。
   注意 Windows 的 CRT 堆**不向系统归还**空闲页 (实测分配 12.8 MB 再释放 90%,
@@ -340,7 +340,7 @@ process_base → agent_constructed → tui_started → agent_init_done
 | `bench_resource.cpp` | M1~M5 场景 + 聚合运行 (子进程隔离/合并) |
 | `bench_resource_real.cpp` | 真实运行场景 (真实 TUI / server 单独 / PTY TUI 子进程 / 插件边际) |
 | `bench_resource_util.h` | 内存/CPU 采集入口、子进程与 PTY、mock LLM 服务、固定负载模板、token 校准、yaml 配置生成 |
-| `bench_mem_probe.h` | 进程内存细项、模块分解 (Linux smaps / Windows 区域扫描 + 堆明细)、阶段追踪、CPU 细项 |
+| `bench_mem_probe.h` | 进程内存细项、模块分解 (Linux smaps / Windows 区域扫描 + 堆分配统计)、阶段追踪、CPU 细项 |
 | `bench_mem_logical.h` | 逻辑内存统计 (agent/TUI/持久化文件) |
 | `bench_util.h` | 结果结构、报告 (JSON/Markdown)、基线对比、微基准计时与上报 |
 
@@ -869,7 +869,7 @@ server 空闲三者一致 (专用 1.6 MB / 提交 2.9 MB)。
 
 同一构建目录切换开关各跑一次聚合 (`AGENTXX_BENCH_OUTPUT_DIR` 指向本批目录);
 Windows 上只有 RSS (工作集) / 峰值 / 线程 / 句柄可用, PSS/私脏/堆列不可用 (本批数据);
-2026-11-28 起模块分解与堆明细已补齐 (§2.2), 只是本节表格未重测:
+2026-11-28 起模块分解与堆分配统计已补齐 (§2.2), 只是本节表格未重测:
 
 | 场景 | 侧 | 采样点 | 系统分配器 | mimalloc | ΔRSS |
 |---|---|---|---|---|---|
@@ -1854,7 +1854,7 @@ set BASE={临时目录}
 - 非会话库的那 +4.0 MB 来自"每轮把整段上下文序列化"的临时块: 请求体 (~900 KB) 与
   落盘 JSON (~830 KB) 在轮内同时存在, 轮末释放后**进程堆不还给系统** (私有提交
   15.12 → 19.16 MB, 与 RSS 同幅), 因为项目里没有 `_heapmin` / `malloc_trim` 这类
-  定期归还动作 (稳态 RSS 只比本运行峰值低 0.6~2.5 MB, 就是这批临时量的高水位)。
+  定期归还动作 (稳态 RSS 只比本运行峰值低 0.6~2.5 MB, 就是这批临时量的峰值)。
 - 会话库那部分随数据量上涨 (page cache / WAL / 索引跟着变大的库), 到 400K~600K 后
   维持在 5~8 MB 不再长。
 
@@ -1893,7 +1893,7 @@ agentxx_benchmark.exe resource_tui_longctx
 :: 可选: 环境变量 AGENTXX_TUI_CTX_POINTS / _MSG_BYTES / _REPLY_BYTES / _MODEL_MAX
 ::       / _STREAM_CHUNKS / _CHUNK_DELAY_MS / _PLUGINS / _SESSION_STORE
 ::       / _MAX_ROUNDS / _ROUND_TIMEOUT_MS (清单见函数上方的注释)
-:: 小幅冒烟验证压缩路径: 20000,40000 + 30000 上限
+:: 小幅快速验证压缩路径: 20000,40000 + 30000 上限
 set AGENTXX_TUI_CTX_POINTS=20000,40000
 set AGENTXX_TUI_CTX_MODEL_MAX=30000
 ```
@@ -1948,7 +1948,7 @@ set AGENTXX_TUI_CTX_MODEL_MAX=30000
 |---|---|---|---|---|
 | 基线 (库开 + 5 插件) | 303 条 / 2.47 MB | 3.61 MB | 47.09 MB | |
 | 会话库**关** | 3,028 条 / 21.2 MB | 21.90 MB | 65.27 MB | 无库不淘汰, 20 MB 内容全留内存 → **+19.0 MB**, 且随累计内容 1:1 放大 |
-| 5 插件**关** | 303 条 / 2.47 MB | 3.61 MB | 41.27 MB | 插件底座 ≈ **5.0 MB** |
+| 5 插件**关** | 303 条 / 2.47 MB | 3.61 MB | 41.27 MB | 插件基础占用 ≈ **5.0 MB** |
 
 ### 20.4 结论
 
@@ -2129,7 +2129,7 @@ GCC 16.1.0, 12 核 / 35.2 GB / Ubuntu 22.04; 运行期间 `load average` 0.01~0.
 | ctx2gb | 57.93 / 40.64 / 59.22 | 81.59 / 182.10 / 92.88 | 78.27 / 178.16 / 87.64 | 59.47 / 44.05 / 70.13 |
 
 - 与 §20.7 / 今天的系统分配器同区间: 48~58 MB; 今天这次 100 MB 档 56.39 略高, 属注入期间
-  堆高水位 (昨天 A/B 是 53.25 / 49.60); 其余档落在昨天 A/B 之间
+  堆峰值 (昨天 A/B 是 53.25 / 49.60); 其余档落在昨天 A/B 之间
 - mimalloc 默认: RSS **+22.0~31.4 MB**、私有提交 **+139.5~152.3 MB (×4.4~6.2)**、峰值
   **+31.0~33.0 MB** (A/B 均值 90.26); 两次运行的峰值 92.88 / 87.64 相差 5.2 MB, 与分配器无关
 - mimalloc 调参 (`MIMALLOC_PURGE_DELAY=0` + `MIMALLOC_PAGE_COMMIT_ON_DEMAND=1`): RSS

@@ -51,7 +51,7 @@
 | 编号 | 内容 | 状态 | 代码位置 / 验收 |
 |---|---|---|---|
 | STO-1 | 会话目录内核级写租约 | 已实施 | `agent/lib/{include/agentxx/agent,src/agent}/writer_lease.*`；模块 `writer_lease` |
-| STO-2 | schema 版本和相邻迁移链 | 已实施 | `session_store.cpp`（`kSchemaVersion` / `applyMigrationStep` / 备份）；模块 `session_schema`（v0/v2 → v3：msg_id 回填、session_input 建表、usage 缓存写入量列） |
+| STO-2 | schema 版本和相邻迁移链 | 已实施 | `session_store.cpp`（`kSchemaVersion` / `applyMigrationStep` / 备份）；模块 `session_schema`（v0/v2 → v3：msg_id 补齐、session_input 建表、usage 缓存写入量列） |
 | STO-8 | 用量记录 | 已实施 | `session_store`（`usage` 表）+ `nodes/modelcall.cpp`；模块 `usage_ledger` |
 | STO-11 | settings_db 乐观版本 | 已实施 | `util/settings_db.*`；模块 `settings_db` |
 | STO-12 | 会话标题与检索（存储层） | 已实施 | `session_store`（`sessionTitle` / `setSessionTitle` / `searchSessions`）；模块 `session_schema` |
@@ -149,7 +149,7 @@
 
 | 编号 | 内容 | 状态 | 代码位置 / 验收 |
 |---|---|---|---|
-| CFG-1 | 配置回填与统一校验（键路径 + 来源 + 致命/警告） | 已实施（限定范围） | `agent/lib/{include/agentxx/agent,src/agent}/config_validation.*` + `agent/client/main.cpp` 的 `validateStartupConfig`；模块 `config_validation` |
+| CFG-1 | 配置补齐与统一校验（键路径 + 来源 + 致命/警告） | 已实施（限定范围） | `agent/lib/{include/agentxx/agent,src/agent}/config_validation.*` + `agent/client/main.cpp` 的 `validateStartupConfig`；模块 `config_validation` |
 | CFG-8 | 设置与配置边界（YAML / settings_db / 安全状态） | 已实施 | `docs/zh-cn/design/configuration.md` + `AgentConfig::languageExplicit` 接线 |
 | CFG-9 | 生成式配置键目录 | 已实施 | `agent/test/core/test_config_keys.cpp`（键目录表 + 真实加载校验 + `config_loader.cpp` 源码扫描）、生成物 `agent/schema/config-keys.json` 与 [config-keys.md](config-keys.md)（`AGENTXX_UPDATE_CONFIG_KEYS=1` 一键更新）；共用生成器骨架 `agent/test/include/agentxx-test/core/schema_artifact.h`；模块 `config_keys` |
 | CFG-10 | 配置运行侧归属（服务端 / 客户端 / 两侧） | 已实施 | [configuration.md](configuration.md) 第 5 节（运行形态表 / 键归属表 / 客户端显示项来源 / 新增键该放哪）+ `agent/client/main.cpp` 的 `clientOnlyMode`（`applyPluginListConfig` 两侧共用、`applyServerRuntimeConfig` 只给跑 agent 的进程）；[config-keys.md](config-keys.md) 新增「归属」列（`config_keys` 的 `keyOwnerOf`，未归类会让模块失败） |
@@ -275,7 +275,7 @@
   `_cancel`，事件工具只留 `emit`/`end`（`watch` 与定时器参数删除）；
   `agentxx_async_start` 的 `notify` 默认 `true`（结果经 `next-step` 主动插回会话）；
   `agentxx_subagent` 回到同步语义，后台跑走 `async_start {tool:"agentxx_subagent"}`；
-  事件中枢常驻（删 `event.enable`）。详见 `resource/history/async-tool-family/`。
+  事件中心常驻（删 `event.enable`）。详见 `resource/history/async-tool-family/`。
 - 2026-11-06 (事件发布工具与权限): 事件工具更名为 `agentxx_async_emit`（参数：`event`、`value`、
   `end`、`public_publish`、`label`）；事件名不再由工具做白名单，
   能不能发由事件**创建时**声明的 `PublishMask` 决定（模型建事件用 `public_publish` 公开，

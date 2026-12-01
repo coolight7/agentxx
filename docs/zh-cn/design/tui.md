@@ -810,7 +810,7 @@ agent 线程插入会话历史的展示条目: 轮次统计、错误/取消提�
   加载点阵 (`runningHeaderMark`, 门槛动画等级 >= High; 等级不足退回静态 `+`/`-`),
   该消息块不跨帧缓存 (缓存命中的旧元素是静止帧快照), 帧循环由 `hasRunningMessage()` 维持
 - 运行标记由发起方在**同一条消息** (同一 id) 的两次写入上置位/清除: 压缩开始插入时
-  `running = true`, 结果文本回填时 `running = false` 并写 `durationMs`; 中断续跑复用同一 id,
+  `running = true`, 结果文本写回时 `running = false` 并写 `durationMs`; 中断续跑复用同一 id,
   不会多出第二条提示
 - 从会话库读回的展示历史一律清掉该标记 (`SessionStore` 的 `clearRunningTipFlag`):
   进程在工作结束前退出时库里留下的是带标记的副本, 重启后没有对应工作在跑, 不该一直转
@@ -819,8 +819,8 @@ agent 线程插入会话历史的展示条目: 轮次统计、错误/取消提�
 
 ### 2.17 事件输入的展示角色 (`Role::Event`)
 
-事件中枢投递进会话的输入, 在 LLM 上下文里必须是 `user` 消息 (模型只认 user/assistant/tool),
-但展示历史里它有专属角色 `ViewMessage::Role::Event`: 正文是中枢渲染好的三段文本
+事件中心投递进会话的输入, 在 LLM 上下文里必须是 `user` 消息 (模型只认 user/assistant/tool),
+但展示历史里它有专属角色 `ViewMessage::Role::Event`: 正文是事件中心渲染好的三段文本
 (`[Event]` 事件名 / `[Info]` 元信息 / `[Content]` 内容), 一次投递常常十几行,
 借用户消息展示会把屏幕占满, 而且用户消息当时不可折叠。
 
@@ -932,7 +932,7 @@ gpt-oss / harmony 形态的模型以及部分网关转发的 `reasoning_content`
 
 客户端 (`agent/client/src/io/tui/agent_tui.cpp` 的 `onDelta`) 只做两件事: 6 个消息级 op
 交给 `ViewReplica` (按 id 追加文本 / 整条 upsert / 丢弃流式项), 界面状态类增量
-(生成占位/吸附底部/折叠覆盖/中断表单) 自己处理 —— 没有归组与回填启发式。
+(生成占位/吸附底部/折叠覆盖/中断表单) 自己处理 —— 没有归组与写回启发式。
 
 - 实时观感: 思考行与正文行各一条, 中间段到达时文字长在各自的行上 (思考行在上)。
 - 已知差异: 若某一步骤的思考段出现在正文段**之后**才开始 (先正文后思考), 落行顺序是

@@ -1,4 +1,4 @@
-# 事件中枢与异步挂起
+# 事件中心与异步挂起
 
 > 相关文档: [index.md](index.md)（整体架构）· [plugins.md](plugins.md)（插件面与总线）·
 > [config-keys.md](config-keys.md)（`event.*` 配置键，生成物）·
@@ -10,7 +10,7 @@
 一次工具调用在架构上必须**同步**：工具的返回值就是 `tool` 消息的内容，模型下一步要读它。
 于是"现在还没有结果，等有了再继续"这件事在没有额外机制时只能靠模型反复查询，或者靠人盯着。
 
-事件中枢把这件事拆开：
+事件中心把这件事拆开：
 
 - **等待**：模型登记"我要 `X` 的值"后立刻拿到回执，本轮继续做别的事或直接结束；
 - **投递**：值到达时由主程序把它变成一条会话输入（空闲就开新一轮，在跑就插到下一次
@@ -28,7 +28,7 @@
 | 生命周期 | 无 | 记录可结束、可过期、可移除；等待可超时 |
 
 hub 通过组合使用总线：它**只订阅 `plugin.` 前缀**，因此**插件往总线发一个
-`plugin.<插件名>.<名字>` 就等于往中枢发值**，不需要新接口表也能用（见第 12 节）；
+`plugin.<插件名>.<名字>` 就等于往事件中心发值**，不需要新接口表也能用（见第 12 节）；
 内置源不走总线，直接调 `publishValue`（避免被强类型主题的高频发布拖慢）。
 
 命名规则只有一份实现（`agentxx/event/naming.h`），事件名与总线主题、功能埋点 id 共用：
@@ -120,10 +120,10 @@ stateDiagram-v2
 
 | 会话状态 | `next-step` | `inject` | `next-turn` | `none` |
 |---|---|---|---|---|
-| 空闲（有驱动端） | 直接开新一轮 | 直接开新一轮 | 直接开新一轮 | 只留在中枢 |
-| 轮次在跑 | 写入待注入输入，下一次模型调用前插入上下文 | 写入待注入输入，只进下一次请求（不改写上下文） | 入会话队列，本轮结束后再跑一轮 | 只留在中枢 |
-| 空闲（无驱动端） | 写入待注入输入，记 `deferred`，不开轮 | 同左 | 同左 | 只留在中枢 |
-| 关停中 / 中枢已关闭 | 丢弃 + 计数 | 同左 | 同左 | 只留在中枢 |
+| 空闲（有驱动端） | 直接开新一轮 | 直接开新一轮 | 直接开新一轮 | 只留在事件中心 |
+| 轮次在跑 | 写入待注入输入，下一次模型调用前插入上下文 | 写入待注入输入，只进下一次请求（不改写上下文） | 入会话队列，本轮结束后再跑一轮 | 只留在事件中心 |
+| 空闲（无驱动端） | 写入待注入输入，记 `deferred`，不开轮 | 同左 | 同左 | 只留在事件中心 |
+| 关停中 / 事件中心已关闭 | 丢弃 + 计数 | 同左 | 同左 | 只留在事件中心 |
 
 补充规则：
 
@@ -135,7 +135,7 @@ stateDiagram-v2
   因此不置暂停。否则这类结果只能等用户下次发消息才被顺带执行（表现为"异步结果总是要等
   会话在跑或者发消息才进上下文"）；
 - **`dropIfBusy`**（插件触发器的 `DROP_IF_BUSY` 语义）在轮次在跑时直接丢弃并计数；
-- **轮末兜底**：待注入输入只在模型调用开头被取用，落在最后一次模型调用之后的输入会在
+- **轮末补入下一轮**：待注入输入只在模型调用开头被取用，落在最后一次模型调用之后的输入会在
   轮次结束时提升为下一轮输入（`BaseAgent::runTurnAsync` 的 `rolloverLeftoverNextStepInputs`），
   只在有驱动端时提升 —— 否则没人接，留在原处；
 - **无驱动端 + `event.allow_headless_turn=true`**：由 agent 自己起一轮（嵌入方自己调
@@ -224,7 +224,7 @@ content:
 - **成败只看 `status`** (`ok` / `failed` / `interrupted` / `canceled`), 由工具自己给 (或由
   执行层把异常 / 工具不存在 / 参数非法 / 权限拒绝 / 插件失败终态换算成 `failed`);
 - **`text` 只给模型读**: 执行层 `util::toolResultTextForModel` 是唯一的排版处 —— 只有 `failed`
-  会被套上 `[Error: ...]`, `canceled` / `interrupted` 无正文时补占位, `ok` 原样透传;
+  会被套上 `[Error: ...]`, `canceled` / `interrupted` 无正文时补占位, `ok` 原样传递;
 - 所以工具正文里出现 `[Error` 这类字样**不代表失败** (`event_tools` 专门断言过: 正文含
   `[Error: ...]` 但状态是 `ok` 时, 执行层不会再加一层包裹, 也不当成失败)。
 
@@ -268,7 +268,7 @@ content:
 `id` 是后台任务的 `asyncId`（`async-7`）。
 
 **结果怎么回到会话**：只有一条路径 —— 任务收尾时由 `AsyncWorkManager::finishEntry`
-直接交给会话（复用中枢的投递决策段 `EventHub::deliver`）；事件 `agentxx.agent.async.done`
+直接交给会话（复用事件中心的投递决策段 `EventHub::deliver`）；事件 `agentxx.agent.async.done`
 仍然发布，但只是广播（给插件与外部订阅者），不再负责投递。
 
 - `notify`（默认 `true`）：收尾时直接投递一条 `[Event] ... / [Content] ...` 输入，
@@ -283,7 +283,7 @@ content:
   正文仍在任务表，`agentxx_async_query` / `agentxx_async_await` 都能取回；
 - 正文只有任务表一份：等待登记不带正文，事件值里的 `content` 只用于广播与旧文本渲染。
 
-工具开关：事件中枢**常驻**（删了早期版本的 `event.enable`），`agentxx_async_emit` 总是注册；
+工具开关：事件中心**常驻**（删了早期版本的 `event.enable`），`agentxx_async_emit` 总是注册；
 `agentxx_async_*` 需要 `async_work.enable`（容器在 init 之后才挂上也可以，工具内部取不到时
 给明确错误）。`repeatCallCheck` 全为 false，`agentxx_async_query` 声明 `supportsParallel=true`
 （只读），其余独占（`supportsParallel=false`）。
@@ -397,7 +397,7 @@ content:
   **插件提交的任务不能用这条路**：投递用的是创建者会话的驱动端点，插件自己开的会话
   不属于创建者时报 `session not found` —— 那种场景由插件在 `on_event` 里自己投
   （参考 `agent/plugins/agentxx_chatbot/chatbot_task.cpp`）。
-- 子代理上下文**继承父事件中枢**（嵌套沿用最外层），所以子代理 emit 的事件父会话能等；
+- 子代理上下文**继承父事件中心**（嵌套沿用最外层），所以子代理 emit 的事件父会话能等；
 - **中断策略**（`async_work.interrupt_policy`，单次提交可覆盖）：`bubble`（默认）把
   权限询问与 HIL 冒泡到创建者会话；创建者会话已销毁时按拒绝。`deny` / `allow` 不冒泡，
   改为在任务自己的会话总线上注册固定应答器 —— 权限询问一律拒绝/允许（不记住选择、
@@ -520,7 +520,7 @@ content:
 
 - 每个**根**一份 hub（内置根与每个外部挂载根各一份），事件名在根内唯一；
 - hub 状态只在它自己的 executor 线程上改；其他线程用 `postValue` / `postEnd`；
-- 投递时会话不在 io 线程时 post 回中枢线程再投（防御路径）；
+- 投递时会话不在 io 线程时 post 回事件中心线程再投（防御路径）；
 - `BaseAgent` 关停：先取消本 agent 上的后台任务（`AgentHost::cancelAsyncWorks`），再 `hub.closeAll("shutdown")`
   （取消全部等待与定时源，之后的投递一律丢弃并计数）；
 - 事件与等待**不持久化**（生产者都绑在进程上）；排队输入按"待确认"恢复的规则不变。
@@ -532,7 +532,7 @@ content:
 ## 11. 诊断
 
 - `KeyMetrics`：`events.delivered` / `events.dropped` / `events.wait_timeouts`
-  （只看总体趋势；按原因分桶在中枢自己的统计里）；
+  （只看总体趋势；按原因分桶在事件中心自己的统计里）；
 - 加载快照（`agentxx_test assembly_snapshot` / `--dump-diagnostics`）：新增 `event_hub` 段
   （事件数/等待数/投递/丢弃/按原因分桶，不含值正文）；
 - `--dump-diagnostics` 另有 `## event hub` 段直接给整份 JSON；
@@ -541,7 +541,7 @@ content:
 
 ## 12. 插件侧
 
-插件面**没有**事件中枢的接口表（`agentxx.agent.event` 已删除）。中枢是主程序内部机制，
+插件面**没有**事件中心的接口表（`agentxx.agent.event` 已删除）。事件中心是主程序内部机制，
 插件与它打交道的只有两处：
 
 | 需求 | 用法 |
@@ -555,7 +555,7 @@ content:
 插件 publish_broadcast("plugin.chat.group42.progress", payload)   // 或 SDK publishPluginBroadcast
   -> 插件管理器按实例名补全属主 (短名 `progress` -> `plugin.<本实例>.<名字>`)
   -> BroadcastRegistry 写缓存并通知全部订阅者
-  -> 事件中枢若正为某个名字登记等待, 它的按名订阅同时收到这份值 (内部机制, 插件不参与)
+  -> 事件中心若正为某个名字登记等待, 它的按名订阅同时收到这份值 (内部机制, 插件不参与)
 ```
 
 写侧只能落在 `plugin.*` 里（`plugin.<名>.*`；框架**不补前缀**），读侧（订阅 / 读当前值 /
@@ -566,9 +566,9 @@ content:
 （`plugin.<本实例插件名>.xxx`），这样频道属主记录（按属主回收）与禁用/卸载时的整批回收
 都清楚，但框架不强制。
 
-### 12.2 事件中枢的值事件与模型侧
+### 12.2 事件中心的值事件与模型侧
 
-- 中枢自己发布的内置值事件仍在 `agentxx.agent.event.*`（轮次 / 工具结束 / 定时器）与
+- 事件中心自己发布的内置值事件仍在 `agentxx.agent.event.*`（轮次 / 工具结束 / 定时器）与
   `agentxx.agent.async.done`（后台任务结果）两段，插件可以订阅同名的广播频道观察它们；
 - 模型侧发布（`agentxx_async_emit`）：可以指向任意合法事件名（`agentxx.agent.event.*`、
   `agentxx.agent.async.*`、`plugin.<名>.*`），能不能发由该事件的 `publishMask` 决定（见 6.1）；
@@ -583,8 +583,8 @@ content:
 
 ## 13. 已知取舍与未做的事项
 
-- **触发器/定时器还没有收敛到中枢**：`agentxx_agent_runtime` 的 `register_trigger` /
-  `register_timer` 仍然自带一份合并、忙时丢弃与输入拼装，与中枢的投递规则并存；
+- **触发器/定时器还没有收敛到事件中心**：`agentxx_agent_runtime` 的 `register_trigger` /
+  `register_timer` 仍然自带一份合并、忙时丢弃与输入拼装，与事件中心的投递规则并存；
   原计划把它们改成"spec → `EventWaitSpec`"的参数转换，本轮没做（C ABI 与插件写法不变，
   纯内部收敛，需要单独一轮改动 + 回归）；
 - **后台任务的人工介入只在任务上**：`kind=agent` 的 `InterruptPolicy`
@@ -601,7 +601,7 @@ content:
 |---|---|
 | `event_hub` | 记录状态机、回放、三种 `mode`、预算、名字校验、取消、`awaitOnce` 三种退出、定时源、ttl/linger |
 | `event_tools` | `agentxx_async_emit`：定义字段（`event`/`value`/`end`/`public_publish`/`label`）、创建与计数、投递统计、收尾与幂等、发布权限（默认只有创建者、`public_publish` 后公开、插件族拒绝内置源）、失败形态 |
-| `event_delivery` | 空闲/在跑/无驱动端/暂停态四种投递路径、轮末兜底、端点停止后解绑、关停丢弃、展示消息的来源标记 |
+| `event_delivery` | 空闲/在跑/无驱动端/暂停态四种投递路径、轮末补入下一轮、端点停止后解绑、关停丢弃、展示消息的来源标记 |
 | `event_subagent` | 后台任务立即受理、单一事件名与值里的 `asyncId`、经 `agentxx_async_run` 的受理文本、结果自动投递（驱动端或待注入）、非法事件名拒绝、取消后仍发终态 |
 | `async_work` | 任务表与状态机、每队列 FIFO 与额度、排队/运行的取消、linger 清扫、指标计数、`listJson` 的 `queueAhead`、`kind=tool` 的执行/失败/取消 |
 | `async_tools` | `agentxx_async_run`（工具/子代理两种目标、notify 默认与关闭、权限与参数）、`_query`（六档 group、单条 id、归属隔离）、`_await`（已完成/运行中/超时、运行中等待时自动通知不再插一份、结束后再 await 再给一份、`notify:false` 仍给正文）、`_manager`（cancel / delay、id 数组、排队与运行超时、`*` 延时标记、终态与归属） |

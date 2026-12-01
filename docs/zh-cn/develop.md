@@ -47,7 +47,7 @@
 - **声明式宏**: 推荐直接使用 `AGENTXX_AGENT_PLUGIN_EXPORT` (client 侧 `AGENTXX_CLIENT_PLUGIN_EXPORT`)，自动生成入口符号并包装 C ABI 异常守卫与实例生命周期
 - **声明式 Schema & 提取**: 通过 `ctx.schema(toolName)` 链式声明参数类型与说明，自动与主程序 `toolPrompt` 覆盖融合；在执行函数内用 `ArgReader` 按目标类型读取参数 (转不了就是参数错误, 不猜也不取一部分)
 - **事件驱动取消**: 长耗时外部进程或阻塞 IO 统一通过 `ctx.cancelRegistry.registerCallback(sessionKey, cb)` 注册取消动作（支持 `ScopedRegistration` RAII 自动反注册与防悬挂互斥保护），实现毫秒级即时终止
-- **遵守三铁律**：无可变全局 static / 状态经 `user_data` 闭包恢复 / 接口表缓存入实例上下文
+- **遵守三条硬性规则**：无可变全局 static / 状态经 `user_data` 闭包恢复 / 接口表缓存入实例上下文
 - **组件异常记录**：MCP、Skill、Memory 等外部资源初始化失败时统一记录于 `appendComponentInfo.failedComponents`，供客户端查看详细错误信息
 - **复用 `cxx_utilxx_base` / `cxx_utilxx`**：内置插件 `find_package(cxx_utilxx_base|cxx_utilxx)` + `target_link_libraries(PRIVATE cxx_utilxx_base_static|cxx_utilxx_static)` (第三方插件仅需包含纯 C ABI 头即可)
 - **平台矩阵**：在各插件 `CMakeLists.txt` 开头经 `plugin_platform_support.cmake` 的 `gate` 函数按需控制编译平台
