@@ -53,7 +53,8 @@ These pages have no English version yet. They are the authoritative source for t
 ## Translation status
 
 - Fully translated: `develop.md`, `build/FAQ.md`, `design/writing-style.md`,
-  `design/implementation-notes.md`, `design/configuration.md`, `design/security.md`.
+  `design/implementation-notes.md`, `design/configuration.md`, `design/security.md`,
+  `design/ui-layer.md`.
 - `design/index.md`, `design/plugins.md` and `design/ffi.md` are translations of an earlier revision.
   Their headers state the base date; missing sections are listed there.
 - Generated documents are not translated (they are regenerated from source definitions); follow the
