@@ -107,12 +107,40 @@ class AgentxxFfiBindings {
       int Function(
           ffi.Pointer<AgentxxFFIAgent>, int, ffi.Pointer<AgentxxString>)>();
 
+  int agentxx_ffi_cli_exec(
+    ffi.Pointer<AgentxxFFIAgent> a,
+    ffi.Pointer<AgentxxFFICliRequest> request,
+    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<AgentxxString> log,
+  ) {
+    return _agentxx_ffi_cli_exec(
+      a,
+      request,
+      out_req_id,
+      log,
+    );
+  }
+
+  late final _agentxx_ffi_cli_execPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Int32 Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxFFICliRequest>,
+              ffi.Pointer<ffi.Uint64>,
+              ffi.Pointer<AgentxxString>)>>('agentxx_ffi_cli_exec');
+  late final _agentxx_ffi_cli_exec = _agentxx_ffi_cli_execPtr.asFunction<
+      int Function(
+          ffi.Pointer<AgentxxFFIAgent>,
+          ffi.Pointer<AgentxxFFICliRequest>,
+          ffi.Pointer<ffi.Uint64>,
+          ffi.Pointer<AgentxxString>)>();
+
   /// 派发一次动作 (按钮 / 控件 / 提交行)
   ///
   /// 出参 JSON: `{"handled":true,"plugin":"<插件名>"}`
   /// - `handled` 表示"已交给插件" (投递到插件的执行线程), 不是"插件已经处理完";
   /// 插件处理完的动作 (发消息 / toast / 重新生成内容) 照常走事件
-  /// - `kind` 为 ROUTE / NONE 时本函数返回 `handled:false` (那两类由宿主自己处理)
+  /// - `kind` 为 ROUTE / NONE 时本函数返回 `handled:false` (那两类由嵌入方程序自己处理)
   int agentxx_ffi_client_ui_action(
     ffi.Pointer<AgentxxFFIAgent> a,
     ffi.Pointer<AgentxxClientUiAction> action,
@@ -142,7 +170,7 @@ class AgentxxFfiBindings {
               ffi.Pointer<AgentxxString>,
               ffi.Pointer<AgentxxString>)>();
 
-  /// 上报宿主自己的连接状态 (喂 `agentxx.client.state` 与 `get_client_state()`)
+  /// 上报嵌入方程序自己的连接状态 (喂 `agentxx.client.state` 与 `get_client_state()`)
   ///
   /// - [conn_state] 连接状态: `connecting` / `ready` / `reconnecting` / `stopped`
   /// - [startup_progress] 启动进度 (可空)
@@ -217,7 +245,7 @@ class AgentxxFfiBindings {
   ///
   /// 出参 JSON: `{"found":true,"id","slot","title","rev","hasResult","json","data"}`
   /// - [id] 内容全名 (`plugin.<插件 id>.<短名>`); 给短名时按"唯一命中"解析
-  /// - `json` 是界面描述层的原文 (宿主自己解析); `data` 是同一次的附带数据
+  /// - `json` 是界面描述层的原文 (嵌入方程序自己解析); `data` 是同一次的附带数据
   /// - `hasResult` 为 false 表示还没生成出结果, 此时 `json` 为空串 (界面不占位)
   int agentxx_ffi_client_ui_content(
     ffi.Pointer<AgentxxFFIAgent> a,
@@ -401,10 +429,10 @@ class AgentxxFfiBindings {
   ///
   /// 出参 JSON (折叠头): `{"matched","pending","isDecor","text"}`
   /// 出参 JSON (展开体): `{"matched","pending","isDecor","items":[...]}`
-  /// - `matched` 为 false 表示插件没给内容 → 宿主用自己的默认渲染
+  /// - `matched` 为 false 表示插件没给内容 → 嵌入方程序用自己的默认渲染
   /// - `pending` 为 true 表示这次还没算出来 (本次用 `text` / `items` 里的上一份内容);
   /// 结果到达时会有 `tool_render_updated` 事件, 届时重新问一次
-  /// - 结果按 (调用 id, 折叠/展开) 由库缓存, 宿主不必自己拼缓存键
+  /// - 结果按 (调用 id, 折叠/展开) 由库缓存, 嵌入方程序不必自己拼缓存键
   int agentxx_ffi_client_ui_tool_row(
     ffi.Pointer<AgentxxFFIAgent> a,
     ffi.Pointer<AgentxxClientUiToolRowRequest> request,
@@ -558,6 +586,63 @@ class AgentxxFfiBindings {
           int Function(ffi.Pointer<AgentxxFFIAgent>, ffi.Pointer<AgentxxString>,
               ffi.Pointer<AgentxxString>)>();
 
+  int agentxx_ffi_host_tool_respond(
+    ffi.Pointer<AgentxxFFIAgent> a,
+    ffi.Pointer<AgentxxFFIHostToolResult> request,
+    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<AgentxxString> log,
+  ) {
+    return _agentxx_ffi_host_tool_respond(
+      a,
+      request,
+      out_req_id,
+      log,
+    );
+  }
+
+  late final _agentxx_ffi_host_tool_respondPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Int32 Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxFFIHostToolResult>,
+              ffi.Pointer<ffi.Uint64>,
+              ffi.Pointer<AgentxxString>)>>('agentxx_ffi_host_tool_respond');
+  late final _agentxx_ffi_host_tool_respond =
+      _agentxx_ffi_host_tool_respondPtr.asFunction<
+          int Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxFFIHostToolResult>,
+              ffi.Pointer<ffi.Uint64>,
+              ffi.Pointer<AgentxxString>)>();
+
+  int agentxx_ffi_input_send(
+    ffi.Pointer<AgentxxFFIAgent> a,
+    ffi.Pointer<AgentxxFFIInputSend> request,
+    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<AgentxxString> log,
+  ) {
+    return _agentxx_ffi_input_send(
+      a,
+      request,
+      out_req_id,
+      log,
+    );
+  }
+
+  late final _agentxx_ffi_input_sendPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Int32 Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxFFIInputSend>,
+              ffi.Pointer<ffi.Uint64>,
+              ffi.Pointer<AgentxxString>)>>('agentxx_ffi_input_send');
+  late final _agentxx_ffi_input_send = _agentxx_ffi_input_sendPtr.asFunction<
+      int Function(
+          ffi.Pointer<AgentxxFFIAgent>,
+          ffi.Pointer<AgentxxFFIInputSend>,
+          ffi.Pointer<ffi.Uint64>,
+          ffi.Pointer<AgentxxString>)>();
+
   /// 库版本字符串视图 (静态存储, 勿释放)
   int agentxx_ffi_library_version(
     ffi.Pointer<AgentxxStringView> out,
@@ -683,7 +768,7 @@ class AgentxxFfiBindings {
       .asFunction<void Function(ffi.Pointer<AgentxxString>)>();
 }
 
-const int AGENTXX_FFI_API_VERSION = 5;
+const int AGENTXX_FFI_API_VERSION = 6;
 
 const int AGENTXX_FFI_ERR_CANCELED = -9;
 
@@ -711,10 +796,10 @@ const int AGENTXX_FFI_OK = 0;
 
 /// 一次动作派发 (按钮点击、控件值提交、`__submit` / `__cancel`)
 ///
-/// 字段来源 (宿主怎么填):
+/// 字段来源 (嵌入方程序怎么填):
 /// - [plugin]    内容归属的插件名; 空串时从 [owner_id] 的全名 `plugin.<插件 id>.<短名>` 推导
 /// - [target_id] 归属键: 面板 / Info 段落 / 工具行的 id (空串 = 该插件的实例级默认绑定)
-/// - [owner_id]  触发这个动作的内容全名 (宿主从内容快照里拿)
+/// - [owner_id]  触发这个动作的内容全名 (嵌入方程序从内容快照里拿)
 /// - [name]      CALL 的能力名 / 提交行动作 id (`__submit` / `__cancel`) / ROUTE 的地址
 /// - [args_json] 动作参数 (JSON 对象文本; 可空)
 /// - [value_json] 控件当前值 (JSON; 对象时与 [args_json] 浅合并, 后者的同名键被覆盖;
@@ -748,7 +833,7 @@ enum AgentxxClientUiActionKind {
   /// < 调用能力 (按钮 / 控件 / 提交行)
   AGENTXX_CLIENT_UI_ACTION_CALL(0),
 
-  /// < 路由 (如 ext://<插件>/<内容 id>), 由宿主自己打开
+  /// < 路由 (如 ext://<插件>/<内容 id>), 由嵌入方程序自己打开
   AGENTXX_CLIENT_UI_ACTION_ROUTE(1),
 
   /// < 无动作
@@ -847,6 +932,29 @@ final class AgentxxFFICallbacks extends ffi.Struct {
   external ffi.Pointer<ffi.Void> user_data;
 }
 
+/// 执行一条控制面命令 (`cli.exec`)
+///
+/// 命令表与参数见 `app.commands` (与 `agentxx cli commands` 同一份), 结果就是命令的
+/// CLI 信封 `{ok,cmd,runtimeId,elapsedMs,data|error}`。
+final class AgentxxFFICliRequest extends ffi.Struct {
+  /// < = sizeof(AgentxxFFICliRequest)
+  @ffi.Uint32()
+  external int struct_size;
+
+  /// < 命令全名, 例如 `session.list` (必填)
+  external AgentxxStringView cmd;
+
+  /// < 命令参数 (JSON 对象文本; 可空)
+  external AgentxxStringView args_json;
+
+  /// < 会话 id (空 = 本端绑定的会话)
+  external AgentxxStringView session_id;
+
+  /// < `< 0` 按命令默认; `0` 不限; `> 0` 毫秒数
+  @ffi.Int64()
+  external int timeout_ms;
+}
+
 /// agent 事件种类
 enum AgentxxFFIEventType {
   /// < 服务端就绪, 可开始发送输入: {"sessionId"}
@@ -932,6 +1040,60 @@ enum AgentxxFFIEventType {
         _ =>
           throw ArgumentError('Unknown value for AgentxxFFIEventType: $value'),
       };
+}
+
+/// 回答一次嵌入方工具调用 (`hosttool.respond`)
+///
+/// [call_id] 取自 `EVT_HOST_TOOL_CALL`; 成功时填 [result_json] (模型看到的就是这段文本,
+/// 对象/数组按紧凑 JSON 给), 失败时填 [error]。答复只返回受理, 工具结果会被写进会话。
+final class AgentxxFFIHostToolResult extends ffi.Struct {
+  /// < = sizeof(AgentxxFFIHostToolResult)
+  @ffi.Uint32()
+  external int struct_size;
+
+  /// < 必填 (`EVT_HOST_TOOL_CALL` 的 callId)
+  @ffi.Int64()
+  external int call_id;
+
+  /// < 0/1: 1 成功 (填 result_json), 0 失败 (填 error)
+  @ffi.Uint8()
+  external int ok;
+
+  /// < 工具结果 (JSON 文本或纯文本)
+  external AgentxxStringView result_json;
+
+  /// < 失败说明
+  external AgentxxStringView error;
+
+  /// < `< 0` 按 op 默认; `0` 不限; `> 0` 毫秒数
+  @ffi.Int64()
+  external int timeout_ms;
+}
+
+/// 发一条用户输入 (`input.send`)
+///
+/// 应答 `result` 是服务端的受理应答 `{ack, delivery, itemId}`; 之后的模型输出走
+/// `EVT_DELTA` / `EVT_TURN_END`, 与通用入口完全一致。
+final class AgentxxFFIInputSend extends ffi.Struct {
+  /// < = sizeof(AgentxxFFIInputSend)
+  @ffi.Uint32()
+  external int struct_size;
+
+  /// < 输入文本 (附件单独给时可为空)
+  external AgentxxStringView text;
+
+  /// < 指定模型 (空 = 当前模型)
+  external AgentxxStringView model;
+
+  /// < 投递方式: `next-step` / `inject` (空 = 默认)
+  external AgentxxStringView delivery;
+
+  /// < 附件数组 JSON 文本 (可空, 见 ffi.md §4.10)
+  external AgentxxStringView attachments_json;
+
+  /// < `< 0` 按 op 默认; `0` 不限; `> 0` 毫秒数
+  @ffi.Int64()
+  external int timeout_ms;
 }
 
 /// 跨 CRT 堆分配字符串 (具有显式所有权: 由嵌入方程序库分配, 调用方接管并负责释放)

@@ -3,7 +3,7 @@
 #
 # 运行方式 (在本目录执行):
 #   dart pub get
-#   dart run ffigen
+#   dart run ffigen --config ffigen.yaml
 #
 # 输出: lib/agentxx_ffi_bindings.dart —— 供嵌入方 dart 项目 (../../dart/) 以
 # DynamicLibrary.open('libagentxx.dll') 加载后按名查找导出符号使用。
@@ -22,7 +22,7 @@ compiler-opts:
 llvm-path:
   - 'D:/0Acoolight/App/LLVM'
 functions:
-  include: # 精确放行 ffi_api.h 的 24 个导出符号 (v5 导出面)
+  include: # 精确放行 ffi_api.h 的 27 个导出符号 (v6 导出面)
     # ---- 内存 / 版本 / 错误信息 ----
     - 'agentxx_ffi_malloc'
     - 'agentxx_ffi_free'
@@ -42,6 +42,10 @@ functions:
     - 'agentxx_ffi_call_cancel'
     # ---- 本地同步 ----
     - 'agentxx_ffi_drain_logs'
+    # ---- 具名入口 (v6: 每个能力一个符号, 结构体入参) ----
+    - 'agentxx_ffi_cli_exec'
+    - 'agentxx_ffi_input_send'
+    - 'agentxx_ffi_host_tool_respond'
     # ---- 客户端插件界面 (v5: 嵌入方专用, 入参结构化/出参 JSON) ----
     - 'agentxx_ffi_client_ui_snapshot'
     - 'agentxx_ffi_client_ui_content'
@@ -57,6 +61,10 @@ structs:
     - 'AgentxxFFICallbacks'
     - 'AgentxxString'
     - 'AgentxxStringView'
+    # 具名入口: 入参结构体 (漏了就只剩裸指针)
+    - 'AgentxxFFICliRequest'
+    - 'AgentxxFFIInputSend'
+    - 'AgentxxFFIHostToolResult'
     # 客户端插件界面: 入参结构体 (漏了就只剩裸指针)
     - 'AgentxxClientUiAction'
     - 'AgentxxClientUiToolRowRequest'
