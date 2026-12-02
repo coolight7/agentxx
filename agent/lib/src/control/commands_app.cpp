@@ -13,8 +13,12 @@
 #include "agentxx/control/peer_store.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/plugin/plugin_manager.h"
+#include "agentxx/tools/tool.h"
 #include "agentxx/util/diagnostics.h"
 #include "agentxx/util/exception.h"
+#include "agentxx/util/neograph_json_bridge.h"
+#include "agentxx/util/tool_args_fix.h"
+#include "agentxx/util/tool_result.h"
 #include "agentxx/version.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -24,6 +28,7 @@
 #include "asio/this_coro.hpp"
 #include "asio/use_awaitable.hpp"
 #include "fmt/format.h"
+#include <map>
 #include "utilxx/http_client.h"
 #include <algorithm>
 #include <chrono>
@@ -173,6 +178,32 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdAppPlugins(CommandCall& call) {
     utilxx_base::Json data = utilxx_base::Json::object();
     data["count"]   = plugins.is_array() ? static_cast<int>(plugins.size()) : 0;
     data["plugins"] = plugins.is_array() ? std::move(plugins) : utilxx_base::Json::array();
+    // 每条插件命令的来源是 `plugin.<插件名>`: 按它归到各自插件下, 这样能直接从
+    // `app.plugins` 看到插件命令有没有注册成功 (命令表本身由 `app.commands` 给出)
+    if (data["plugins"].is_array()) {
+        std::map<std::string, std::vector<std::string>, std::less<>> bySource;
+        for (const auto& name : commands().names()) {
+            const auto* spec = commands().find(name);
+            if (spec == nullptr || !spec->source.starts_with("plugin.")) {
+                continue;
+            }
+            bySource[spec->source].push_back(name);
+        }
+        for (auto& item : data["plugins"]) {
+            if (!item.is_object()) {
+                continue;
+            }
+            utilxx_base::Json names = utilxx_base::Json::array();
+            auto              found = bySource.find("plugin." + item.value("name", std::string{}));
+            if (found != bySource.end()) {
+                for (const auto& name : found->second) {
+                    names.push_back(name);
+                }
+            }
+            item["command_count"] = static_cast<int>(names.size());
+            item["commands"]      = std::move(names);
+        }
+    }
     co_return CommandOutcome::success(std::move(data));
 }
 
@@ -359,11 +390,81 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdToolList(CommandCall& call) {
 }
 
 asio::awaitable<CommandOutcome> ControlPlane::cmdToolCall(CommandCall& call) {
-    (void)call;
-    co_return CommandOutcome::failure(
-        CommandError::Unsupported,
-        "直接调用工具尚未接入 (它与会话的权限与取消流程绑定, 见 work.md)"
+    const auto name = argString(call.args, "name");
+    if (name.empty()) {
+        co_return CommandOutcome::failure(CommandError::InvalidArgs, "缺少工具名", "name");
+    }
+    auto ctx = agentContext();
+    if (!ctx) {
+        co_return CommandOutcome::failure(CommandError::Internal, "agent 未就绪");
+    }
+    // 找执行体 (与 ToolcallWrapNode 同一顺序): 内置工具归执行图引擎持有,
+    // 插件与动态注册的工具在 toolRegistry, 用 shared_ptr 保活
+    neograph::Tool*                              tool = nullptr;
+    std::shared_ptr<tools::XXToolBase>           keepAlive;
+    std::shared_ptr<neograph::graph::GraphEngine> engine;
+    if ((engine = ctx->engine.lock())) {
+        if (auto it = ctx->builtinToolIndex.find(name); it != ctx->builtinToolIndex.end()) {
+            tool = it->second;
+        }
+    }
+    if (tool == nullptr && ctx->toolRegistry) {
+        if (auto registered = ctx->toolRegistry->find(name)) {
+            tool      = registered.get();
+            keepAlive = std::move(registered);
+        }
+    }
+    if (tool == nullptr) {
+        co_return CommandOutcome::failure(
+            CommandError::UnknownCmd,
+            fmt::format("工具不存在: {}", name)
+        );
+    }
+
+    utilxx_base::Json args = utilxx_base::Json::object();
+    if (auto it = call.args.find(std::string{"args"}); it != call.args.end() && it->is_object()) {
+        args = *it;
+    }
+    // 会话与调用 id 由执行层补齐 (与前台 ToolcallWrapNode 一致), 下游工具会读它们
+    const auto sessionId = effectiveSessionId(call);
+    if (!sessionId.empty()) {
+        args["sessionId"] = sessionId;
+        args["tool_call_id"] = fmt::format("control-{}", sessionId);
+    }
+    // 参数类型按工具自己的 schema 修正 (命令行里手写的数字/布尔容易写成字符串)
+    try {
+        const auto parameters = util::fromNeographJson(tool->get_definition().parameters);
+        util::autoFixToolArgsTypes(parameters, args, name);
+    } catch (const std::exception& e) {
+        XX_LOGW("[control] tool.call auto-fix args failed: {}", e.what());
+    }
+
+    auto text = co_await util::catchErrorAsync<util::ToolResult>(
+        [&]() -> asio::awaitable<util::ToolResult> {
+            if (auto* xxTool = dynamic_cast<tools::XXToolBase*>(tool)) {
+                co_return co_await xxTool->execute_async(args);
+            }
+            // 原生 neograph::Tool (如原样转发的 MCP 工具): 经桥接调用, 没有状态通道
+            co_return util::ToolResult::ok(co_await tool->execute_async(util::toNeographJson(args)));
+        },
+        [](std::string errmsg) -> asio::awaitable<util::ToolResult> {
+            co_return util::ToolResult::fail(std::move(errmsg));
+        }
     );
+
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["name"]          = name;
+    data["status"]        = util::toolStatusName(text.status);
+    data["text"]          = text.text;
+    if (text.status != util::ToolStatus::Ok) {
+        auto outcome = CommandOutcome::failure(
+            CommandError::Internal,
+            text.text.empty() ? std::string{"工具执行失败"} : text.text
+        );
+        outcome.data = std::move(data);
+        co_return outcome;
+    }
+    co_return CommandOutcome::success(std::move(data));
 }
 
 asio::awaitable<CommandOutcome> ControlPlane::cmdAsyncList(CommandCall& call) {

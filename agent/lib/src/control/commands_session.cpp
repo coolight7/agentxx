@@ -392,11 +392,28 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdInputQueueList(CommandCall& cal
     if (!target) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }
-    // 队列状态由服务端主动推送 (WireMessageQueueUpdate), 这里没有对应的请求消息
-    co_return CommandOutcome::failure(
-        CommandError::Unsupported,
-        "队列内容由服务端推送, 暂不支持按请求读取"
-    );
+    // 服务端在队列变化时主动推 `WireMessageQueueUpdate`, 端点里存了最近一份快照;
+    // 还没收到过就回空队列 (刚接入控制面时常见, 结果与界面初始状态一致)
+    const auto snapshot = target->io->lastQueueUpdate();
+    utilxx_base::Json items = utilxx_base::Json::array();
+    if (snapshot.has_value()) {
+        for (const auto& item : snapshot->items) {
+            utilxx_base::Json row = utilxx_base::Json::object();
+            row["id"]          = item.id;
+            row["text"]        = item.text;
+            row["model"]       = item.model;
+            row["delivery"]    = item.delivery;
+            row["createdAtMs"] = item.createdAtMs;
+            row["attachments"] = item.attachments.size();
+            items.push_back(std::move(row));
+        }
+    }
+    utilxx_base::Json data = utilxx_base::Json::object();
+    data["session"]        = target->sessionId;
+    data["state"]          = snapshot.has_value() ? snapshot->state : std::string{};
+    data["items"]          = std::move(items);
+    data["available"]      = snapshot.has_value();
+    co_return CommandOutcome::success(std::move(data));
 }
 
 asio::awaitable<CommandOutcome> ControlPlane::cmdInputQueueClear(CommandCall& call) {

@@ -2315,6 +2315,14 @@ void SessionServerAgentIO::handleHello(
         sendContextStats();
     }
 
+    // 排队状态随握手下发: 接入方立即有队列快照 (界面侧边栏与控制面的 `input.queue.list`
+    // 读的是同一份结构), 否则要等到第一次排队变化才知道当前状态
+    doSend(WireMessageQueueUpdate{
+        .sessionId = config_.sessionId,
+        .items     = std::vector<MessageQueueItem>(messageQueue_.begin(), messageQueue_.end()),
+        .state     = std::string{sessionQueueStateText(queueState_)},
+    });
+
     // 权限状态随握手下发: 客户端接入即知道当前是否已完全授权 (Info 侧边栏
     // 授权按钮的初值; 后续变更由权限状态事件广播保持同步)
     // - 仅在 agent 加载了权限中间件时下发: 该状态本就由权限中间件持有, 未加载

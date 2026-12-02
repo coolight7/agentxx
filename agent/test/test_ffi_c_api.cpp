@@ -1486,6 +1486,19 @@ void testLocalOps() {
         );
         XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
     }
+    // input.send: 与命令行同一份信封 (等本轮结束, 模型是本地互操作桩)
+    {
+        auto reply = client.call(
+            "cli.exec",
+            utilxx_base::Json{{"cmd", "input.send"}, {"args", {{"text", "hello from ffi"}}}},
+            -1,
+            60000
+        );
+        XX_TEST_EXPECT_TRUE(reply.ok);
+        XX_TEST_EXPECT_TRUE(reply.result.value("ok", false));
+        const auto data = reply.result.value("data", utilxx_base::Json::object());
+        XX_TEST_EXPECT_EQ(data.value("session", std::string{}).rfind("sess-", 0), size_t{0});
+    }
 
     XX_TEST_EXPECT_EQ(client.stop(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.waitStopped(30000));

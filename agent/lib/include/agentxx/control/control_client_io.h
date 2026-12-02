@@ -25,6 +25,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -63,6 +64,9 @@ public:
 
     /// 最近一次上下文统计 (没有收到过时为 nullopt)
     std::optional<agent::WireContextStats> lastContextStats() const;
+
+    /// 最近一次收到的排队同步 (`input.queue.list` 靠它回快照; 没收到过为空)
+    std::optional<agent::WireMessageQueueUpdate> lastQueueUpdate() const;
 
     /// 等一次上下文统计 (超时返回 nullopt)
     asio::awaitable<std::optional<agent::WireContextStats>> waitContextStats(int64_t timeoutMs);
@@ -106,6 +110,10 @@ private:
 
     /// 交给事件订阅者 (只由子类的消息分发回调调用: 每条消息只能发一次)
     void dispatchEvent(const agent::WireMessage& msg);
+
+    /// 最近一次收到的排队同步 (受 queueMutex_ 保护)
+    std::optional<agent::WireMessageQueueUpdate> lastQueueUpdate_;
+    mutable std::mutex                          queueMutex_;
 
     EventHandler                                                    eventHandler_;
     std::map<uint64_t, std::shared_ptr<RespChannel>>                pending_;

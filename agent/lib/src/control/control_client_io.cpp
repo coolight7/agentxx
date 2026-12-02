@@ -253,6 +253,11 @@ void ControlClientAgentIO::onRuntimeStopping() {
     pending_.clear();
 }
 
+std::optional<agent::WireMessageQueueUpdate> ControlClientAgentIO::lastQueueUpdate() const {
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    return lastQueueUpdate_;
+}
+
 void ControlClientAgentIO::onPeerMessage(agent::WireMessage msg) {
     const uint64_t reqId = wireMessageReqId(msg);
     if (reqId != 0 && pending_.contains(reqId)) {
@@ -302,6 +307,15 @@ void ControlClientAgentIO::onPeerMessage(agent::WireMessage msg) {
 
     if (std::holds_alternative<agent::WireSyncPayload>(msg)) {
         agent::EmbeddedClientAgentIO::onPeerMessage(std::move(msg));
+        return;
+    }
+    if (std::holds_alternative<agent::WireMessageQueueUpdate>(msg)) {
+        // 排队内容由服务端主动推送, 没有对应的请求消息: 留一份最近快照,
+        // `input.queue.list` 直接回它 (界面与命令行看到的是同一份)
+        {
+            std::lock_guard<std::mutex> lock(queueMutex_);
+            lastQueueUpdate_ = std::get<agent::WireMessageQueueUpdate>(msg);
+        }
         return;
     }
     if (std::holds_alternative<agent::WireInterruptExpired>(msg)) {
