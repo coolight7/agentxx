@@ -33,7 +33,7 @@ Host (libagentxx / agentxx)
   Core vtable (Frozen) ── alloc / free / query_interface (IID → interface table)
                           │
          ┌────────────────┼────────────────┬─────────────────┐
-         │ tools          │ hooks          │ events          │ scheduler   ...18 agent + 9 client tables
+         │ tools          │ hooks          │ events          │ scheduler   ...19 agent + 9 client tables
          │ register/      │ 7 hook points  │ publish/        │ sleep/      capabilities/
          │ call_tool      │                │ subscribe       │ offload     session/plugins/
          └────────────────┘                └─────────────────┘             config/model/cancel/...
@@ -320,13 +320,13 @@ AGENTXX_AGENT_PLUGIN_EXPORT(
 
 ## 8. Agent-Side Interface Tables
 
-There are 20 agent-side tables: 10 **business tables** (`agentxx.agent.*`, implemented by the
-host) plus 10 **generic tables** (declared and implemented by the plugin framework, `<app>.*` —
+There are 19 agent-side tables: 10 **business tables** (`agentxx.agent.*`, implemented by the
+host) plus 9 **generic tables** (declared and implemented by the plugin framework, `<app>.*` —
 with the `agentxx` app name that is `agentxx.log`, `agentxx.broadcasts`, ...; querying
 `pluginxx.log` or `agentxx.agent.log` does not hit). One more table, `agentxx_plugin_net` (network,
-provided on both sides), is not counted in those 18.
+provided on both sides), is not counted in those 19.
 
-### 8.1 Business tables (`agentxx.agent.*`, 9)
+### 8.1 Business tables (`agentxx.agent.*`, 10)
 
 | IID | Version | Capability |
 |---|---|---|
@@ -339,8 +339,9 @@ provided on both sides), is not counted in those 18.
 | `agentxx_agent_graph` | 2 | Execution graph extensibility: `register_node_type/unregister_node_type` (custom node types injected into the per-agent `GraphRegistry`) + `get_graph_json/get_graph_name/set_graph_json` (inspect/modify the host execution graph, default name `agentxx.default`; applied during plugin load, consumed before the host builds the engine). **The graph state carries no conversation context**: `state_json` has no `messages` channel, only control channels and the read-only shadow channel `xx_messagesMeta`; use `agentxx_agent_session`'s `get_llm_messages` for content (or `append_llm_messages` to write), and note that a `messages` write is rejected as a write to an unknown channel (change the session through `agentxx_agent_runtime`'s `send_input` instead). Conditional edges use `xx_has_tool_calls`. |
 | `agentxx_agent_mount` | 1 | Mount queries (diagnostics): `list` (all mount summaries as a JSON array, each with agentId/agentName/workDir/language/mountSeq/plugins) + `get` (one summary by agent id, -1 when absent). |
 | `agentxx_agent_runtime` | 2 | Session runtime (a plugin mounts its own root and drives sessions): `mount_root/unmount_root` + `open_channel/close_channel` (one channel per session id) + `send_input/cancel/select_model/respond_interrupt` + `get_channel_state/get_context_messages/list_runtime` + `register_trigger/unregister_trigger/emit_event/register_timer/unregister_timer`. v2 appended four background-task members (`submit/cancel/get/list_async_work`, baseline kept, gate with `ifaceHas`). See §19 of the Chinese doc. |
+| `agentxx_agent_control` | 1 | Command table: `register_command` (registers a command under `plugin.<plugin id>.<short name>`; the body runs either in the plugin thread via `execute` or through a capability/broadcast via `target_json`) + `unregister_command` (own commands only) + `call_command` (any command, builtin or from another plugin; source is recorded as `plugin.<plugin id>`, nesting limit 8, re-entering itself returns `permission_denied`). Plugins declare `remote_safe` / `local`, the http/mcp/ffi/plugin outlets and `mcp_tool` (a separate MCP tool only when it is set and the command is `remote_safe`). See §8.1.2 of the Chinese doc. |
 
-### 8.2 Generic tables (`agentxx.*`, 10)
+### 8.2 Generic tables (`agentxx.*`, 9)
 
 Declared and implemented by the plugin framework (C ABI entry in `pluginxx/host/tables_impl.h`
 → `PluginHostCore`); the agent side and the client side each provide one copy, so plugins use
