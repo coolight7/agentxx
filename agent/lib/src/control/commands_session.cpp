@@ -57,7 +57,9 @@ asio::awaitable<std::optional<agent::WireTurnResult>>
     auto ex = co_await asio::this_coro::executor;
     for (;;) {
         if (auto last = io.lastTurnResult(); last.has_value()) {
-            if (last->startTimeMs >= afterStartMs) {
+            // startTimeMs 为 0 = 对端没填开始时间 (旧版本或别的发送方): 只能认这条结果,
+            // 否则会一直等下去
+            if (last->startTimeMs == 0 || last->startTimeMs >= afterStartMs) {
                 co_return last;
             }
         }
@@ -310,7 +312,8 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdInputSend(CommandCall& call) {
     if (text.empty() && attachments.empty()) {
         co_return CommandOutcome::failure(CommandError::InvalidArgs, "缺少要发送的内容", "text");
     }
-    auto target = co_await resolveSession(call);
+    // 还没有选会话时 (刚启动的 `server`) 建一个: 命令行里 `cli send` 不该先要求 session.new
+    auto target = co_await resolveSession(call, true);
     if (!target) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }

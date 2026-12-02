@@ -19,6 +19,10 @@
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/post.hpp"
+#include "asio/redirect_error.hpp"
+#include "asio/steady_timer.hpp"
+#include "asio/this_coro.hpp"
+#include "asio/use_awaitable.hpp"
 #include "fmt/format.h"
 #include "utilxx/http_client.h"
 #include <algorithm>
@@ -447,8 +451,16 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdLanDevices(CommandCall& call) {
         data["note"]           = "局域网发现未启动 (绑定回环地址或 5353 被占用)";
         co_return CommandOutcome::success(std::move(data));
     }
-    if (argInt(call.args, "refresh", 0) != 0) {
+    // `refresh` 是布尔参数 (命令表里声明的类型), 传数字会在参数检查处就被回 invalid_args
+    const bool refresh = argBool(call.args, "refresh", false);
+    if (refresh) {
+        // 主动查一轮之后等一小会儿: mDNS 应答是异步的, 不等就返回拿到的是上一轮的快照,
+        // 刚启动或刚换网时命令行会看到空表
         discovery_->refresh();
+        auto timer = std::make_unique<asio::steady_timer>(co_await asio::this_coro::executor);
+        timer->expires_after(std::chrono::milliseconds{1200});
+        utilxx_base::AsioErrorCode ec;
+        co_await timer->async_wait(asio::redirect_error(asio::use_awaitable, ec));
     }
     utilxx_base::Json devices = utilxx_base::Json::array();
     for (const auto& device : discovery_->devices()) {

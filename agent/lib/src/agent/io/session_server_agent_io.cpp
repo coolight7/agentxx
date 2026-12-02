@@ -2748,6 +2748,33 @@ asio::awaitable<void> SessionServerAgentIO::run() {
         };
 
         BaseAgent::TurnResult turnResult;
+        // 本轮开始时间: 控制面靠它分辨“这条 turn_result 是不是我等到的那一轮”;
+        // 不填时字段为 0, `cli send` 会一直等到超时
+        const auto turnStartMs = static_cast<int64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()
+            )
+                .count()
+        );
+
+        // 本轮结果统一在这里组: startTimeMs 用同一份基准, durationMs 当场算好,
+        // 三条结束路径 (正常/异常/重抛) 的字段规则才能一致
+        auto sendTurnResult = [&](bool hasError, std::string errorMessage, bool interrupted) {
+            const auto nowMs = static_cast<int64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()
+                )
+                    .count()
+            );
+            sendToPeer(WireTurnResult{
+                .sessionId    = config_.sessionId,
+                .errorMessage = std::move(errorMessage),
+                .startTimeMs  = turnStartMs,
+                .durationMs   = nowMs > turnStartMs ? nowMs - turnStartMs : 0,
+                .hasError     = hasError,
+                .interrupted  = interrupted,
+            });
+        };
 
         co_await agentxx::util::catchErrorAsync<bool>(
             [&]() -> asio::awaitable<bool> {
@@ -2760,12 +2787,7 @@ asio::awaitable<void> SessionServerAgentIO::run() {
                     // 来源标记 (事件投递/用户输入): 传给展示消息与 TurnStart 增量
                     currentItem.source
                 );
-                sendToPeer(WireTurnResult{
-                    .sessionId    = config_.sessionId,
-                    .errorMessage = turnResult.errorMessage,
-                    .hasError     = turnResult.hasError,
-                    .interrupted  = turnResult.interrupted,
-                });
+                sendTurnResult(turnResult.hasError, turnResult.errorMessage, turnResult.interrupted);
                 sendContextStats();
                 co_return true;
             },
@@ -2775,12 +2797,7 @@ asio::awaitable<void> SessionServerAgentIO::run() {
                 turnResult.hasError     = true;
                 turnResult.errorMessage = errmsg;
                 turnResult.interrupted  = false;
-                sendToPeer(WireTurnResult{
-                    .sessionId    = config_.sessionId,
-                    .errorMessage = std::move(errmsg),
-                    .hasError     = true,
-                    .interrupted  = false,
-                });
+                sendTurnResult(true, std::move(errmsg), false);
                 co_return false;
             },
             [&](std::string& errmsg) -> std::optional<bool> {
@@ -2789,12 +2806,7 @@ asio::awaitable<void> SessionServerAgentIO::run() {
                 turnResult.hasError     = true;
                 turnResult.errorMessage = errmsg;
                 turnResult.interrupted  = false;
-                sendToPeer(WireTurnResult{
-                    .sessionId    = config_.sessionId,
-                    .errorMessage = std::move(errmsg),
-                    .hasError     = true,
-                    .interrupted  = false,
-                });
+                sendTurnResult(true, std::move(errmsg), false);
                 return false;
             }
         );
