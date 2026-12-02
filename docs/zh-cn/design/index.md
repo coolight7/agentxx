@@ -489,7 +489,8 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
   TUI 侧前插后经
   LazyScrollable::notifyPrepended 做滚动锚定 (既有条目缓存/实测高度随索引
   平移保留, 偏移按新增区高度在 prepareLayout 内按新快照全额补偿并随
-  实测增量收敛), 视口内容保持稳定
+  实测增量收敛), 视口内容保持稳定 —— 平移条数取 `ViewReplica::prependRows`
+  返回的实际前插条数, 少算会让视口跳到刚加载出来的那一段开头
 - **客户端本地消息条数上限**: 客户端 (TUI) 的保留窗口 = max(末尾 100 条展示消息
   (kLocalMessageLimit), 视口顶行及其后的全部 + 视口上方 3 条
   (kLocalMessageViewportMargin)); 末尾追加消息或增量补拉后按这个窗口清理头部消息
