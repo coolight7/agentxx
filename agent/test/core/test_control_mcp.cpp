@@ -3,7 +3,8 @@
 /// 覆盖点:
 /// - 命令名 → 工具名: 点变下划线, 统一前缀
 /// - 工具名 → 命令名: 按命令表反查 (命令名自身带下划线时不误配)
-/// - `tools/list` 只列出声明了 `mcp` 出口的命令, 且带上参数结构
+/// - `tools/list` 只列出声明了 `mcp` 出口、且能经 MCP 调用的命令, 并带上参数结构
+/// - 通用入口 `agentxx_command` 的目标检查: 未知命令、无 mcp 出口、要本机确认都拒绝
 #include "agentxx-test/core/test_control_mcp.h"
 
 #include "agentxx/control/command.h"
@@ -77,16 +78,52 @@ TestResult testControlMcp() {
             "打断当前轮次并立即执行队首",
             control::CommandFace::BuiltinDefault
         )));
+        // 要本机确认的命令: 有 mcp 出口也不出工具 (MCP 里没有确认交互)
+        auto confirmSpec = makeSpec("interrupt.respond", "回答询问", control::CommandFace::BuiltinDefault);
+        confirmSpec.safety = control::CommandSafety::RemoteConfirm;
+        XX_TEST_EXPECT_TRUE(registry.add(std::move(confirmSpec)));
+        // 只允许本机来源的命令: 同样不暴露
+        auto localSpec = makeSpec("app.log", "日志尾部", control::CommandFace::BuiltinDefault);
+        localSpec.safety = control::CommandSafety::Local;
+        XX_TEST_EXPECT_TRUE(registry.add(std::move(localSpec)));
+        // 插件命令默认只能经通用入口调
+        auto pluginSpec = makeSpec(
+            "plugin.demo.echo",
+            "插件命令",
+            control::CommandFace::BuiltinDefault | control::CommandFace::Plugin
+        );
+        pluginSpec.source  = "plugin.demo";
+        pluginSpec.mcpTool = false;
+        XX_TEST_EXPECT_TRUE(registry.add(std::move(pluginSpec)));
+        // 插件声明了 mcp_tool 之后才单独出工具
+        auto pluginToolSpec = makeSpec(
+            "plugin.demo.ping",
+            "插件命令 (出工具)",
+            control::CommandFace::BuiltinDefault | control::CommandFace::Plugin
+        );
+        pluginToolSpec.source  = "plugin.demo";
+        pluginToolSpec.mcpTool = true;
+        XX_TEST_EXPECT_TRUE(registry.add(std::move(pluginToolSpec)));
 
         const auto tools = control::McpBridge::listTools(registry);
         XX_TEST_EXPECT_TRUE(tools.is_object());
         const auto list = tools.value("tools", utilxx_base::Json::array());
-        XX_TEST_EXPECT_EQ(list.size(), size_t{2});
+        // 通用入口 + session.list + input.queue.run_next + plugin.demo.ping
+        XX_TEST_EXPECT_EQ(list.size(), size_t{4});
 
         bool hasSessionList = false;
         bool hasRunNext     = false;
+        bool hasGeneric     = false;
+        bool hasPluginTool  = false;
         for (const auto& tool : list) {
             const auto name = tool.value("name", std::string{});
+            if (name == control::kGenericToolName) {
+                hasGeneric            = true;
+                const auto schema     = tool.value("inputSchema", utilxx_base::Json::object());
+                const auto properties = schema.value("properties", utilxx_base::Json::object());
+                XX_TEST_EXPECT_TRUE(properties.contains("command"));
+                XX_TEST_EXPECT_TRUE(properties.contains("args"));
+            }
             if (name == "agentxx_session_list") {
                 hasSessionList = true;
                 // 标题保留命令名, 描述取命令说明, 参数结构原样给出
@@ -100,10 +137,32 @@ TestResult testControlMcp() {
             if (name == "agentxx_input_queue_run_next") {
                 hasRunNext = true;
             }
+            if (name == "agentxx_plugin_demo_ping") {
+                hasPluginTool = true;
+            }
             XX_TEST_EXPECT_TRUE(name != "agentxx_ui_switch_session");
+            XX_TEST_EXPECT_TRUE(name != "agentxx_interrupt_respond");
+            XX_TEST_EXPECT_TRUE(name != "agentxx_app_log");
+            XX_TEST_EXPECT_TRUE(name != "agentxx_plugin_demo_echo");
         }
         XX_TEST_EXPECT_TRUE(hasSessionList);
         XX_TEST_EXPECT_TRUE(hasRunNext);
+        XX_TEST_EXPECT_TRUE(hasGeneric);
+        XX_TEST_EXPECT_TRUE(hasPluginTool);
+
+        // 通用入口的目标检查
+        XX_TEST_EXPECT_TRUE(control::McpBridge::checkGenericTarget(registry, "session.list").empty());
+        XX_TEST_EXPECT_TRUE(
+            control::McpBridge::checkGenericTarget(registry, "plugin.demo.echo").empty()
+        );
+        XX_TEST_EXPECT_TRUE(
+            control::McpBridge::checkGenericTarget(registry, "plugin.demo.ping").empty()
+        );
+        XX_TEST_EXPECT_TRUE(!control::McpBridge::checkGenericTarget(registry, "app.log").empty());
+        XX_TEST_EXPECT_TRUE(
+            !control::McpBridge::checkGenericTarget(registry, "interrupt.respond").empty()
+        );
+        XX_TEST_EXPECT_TRUE(!control::McpBridge::checkGenericTarget(registry, "nope.nope").empty());
 
         // 反查
         XX_TEST_EXPECT_EQ(

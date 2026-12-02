@@ -56,9 +56,31 @@ std::string McpBridge::commandOf(const CommandRegistry& registry, std::string_vi
 
 utilxx_base::Json McpBridge::listTools(const CommandRegistry& registry) {
     utilxx_base::Json tools = utilxx_base::Json::array();
+    // 通用入口放第一条: 新命令不必新增工具, 客户端可以只认这一个入口
+    utilxx_base::Json generic = utilxx_base::Json::object();
+    generic["name"]          = std::string{kGenericToolName};
+    generic["title"]         = "控制命令通用入口";
+    generic["description"]   = "调用一条控制命令; 只有 remote_safe 的命令能这样调"
+                               " (命令名与参数见 app.commands)";
+    utilxx_base::Json genericSchema = utilxx_base::Json::object();
+    genericSchema["type"]           = "object";
+    utilxx_base::Json genericProps  = utilxx_base::Json::object();
+    utilxx_base::Json commandProp   = utilxx_base::Json::object();
+    commandProp["type"]             = "string";
+    commandProp["description"]      = "命令全名, 例如 session.list";
+    utilxx_base::Json argsProp      = utilxx_base::Json::object();
+    argsProp["type"]                = "object";
+    argsProp["description"]         = "命令参数 (没有参数时省略)";
+    genericProps["command"]         = std::move(commandProp);
+    genericProps["args"]            = std::move(argsProp);
+    genericSchema["properties"]     = std::move(genericProps);
+    genericSchema["required"]       = utilxx_base::Json::array({"command"});
+    generic["inputSchema"]          = std::move(genericSchema);
+    tools.push_back(std::move(generic));
+
     for (const auto& name : registry.names()) {
         const auto* spec = registry.find(name);
-        if (spec == nullptr || !spec->hasFace(CommandFace::Mcp)) {
+        if (spec == nullptr || !mcpExposed(*spec)) {
             continue;
         }
         utilxx_base::Json item = utilxx_base::Json::object();
@@ -71,6 +93,35 @@ utilxx_base::Json McpBridge::listTools(const CommandRegistry& registry) {
     utilxx_base::Json result = utilxx_base::Json::object();
     result["tools"]          = std::move(tools);
     return result;
+}
+
+bool McpBridge::mcpExposed(const CommandSpec& spec) {
+    if (!spec.hasFace(CommandFace::Mcp)) {
+        return false;
+    }
+    // MCP 里没有确认交互: `local` 与 `remote_confirm` 一律不暴露
+    if (spec.safety != CommandSafety::RemoteSafe) {
+        return false;
+    }
+    return spec.mcpTool;
+}
+
+std::string
+    McpBridge::checkGenericTarget(const CommandRegistry& registry, std::string_view command) {
+    const auto* spec = registry.find(command);
+    if (spec == nullptr) {
+        return fmt::format("未知命令: {} (先调 app.commands 看命令表)", std::string{command});
+    }
+    if (!spec->hasFace(CommandFace::Mcp)) {
+        return fmt::format("命令 {} 没有 mcp 出口", std::string{command});
+    }
+    if (spec->safety == CommandSafety::Local) {
+        return fmt::format("命令 {} 只接受本机来源, 不能经 MCP 调用", std::string{command});
+    }
+    if (spec->safety == CommandSafety::RemoteConfirm) {
+        return fmt::format("命令 {} 需要本机逐次确认, 不能经 MCP 调用", std::string{command});
+    }
+    return {};
 }
 
 utilxx_base::Json McpBridge::errorResponse(
@@ -152,18 +203,49 @@ asio::awaitable<utilxx_base::Json> McpBridge::handle(
             co_return errorResponse(id, kInvalidParams, "缺少工具名 name");
         }
         const auto toolName = nameIt->get<std::string>();
-        const auto command  = commandOf(plane.commands(), toolName);
-        if (command.empty()) {
-            co_return errorResponse(
-                id,
-                kInvalidParams,
-                fmt::format("未知工具: {} (先调 tools/list)", toolName)
-            );
-        }
         utilxx_base::Json arguments = utilxx_base::Json::object();
         if (auto argsIt = params.find("arguments");
             argsIt != params.end() && argsIt->is_object()) {
             arguments = *argsIt;
+        }
+        // 通用入口: `{command, args}` 指定要调的命令; 单独工具: 工具名就是命令
+        std::string command;
+        if (toolName == kGenericToolName) {
+            auto cmdIt = arguments.find("command");
+            if (cmdIt == arguments.end() || !cmdIt->is_string()) {
+                co_return errorResponse(id, kInvalidParams, "缺少 command");
+            }
+            command = cmdIt->get<std::string>();
+            if (auto rejection = checkGenericTarget(plane.commands(), command); !rejection.empty()) {
+                co_return errorResponse(id, kInvalidParams, rejection);
+            }
+            utilxx_base::Json inner = utilxx_base::Json::object();
+            if (auto argsIt = arguments.find("args");
+                argsIt != arguments.end() && argsIt->is_object()) {
+                inner = *argsIt;
+            }
+            arguments = std::move(inner);
+        } else {
+            command = commandOf(plane.commands(), toolName);
+            if (command.empty()) {
+                co_return errorResponse(
+                    id,
+                    kInvalidParams,
+                    fmt::format("未知工具: {} (先调 tools/list)", toolName)
+                );
+            }
+            const auto* spec = plane.commands().find(command);
+            if (spec == nullptr || !mcpExposed(*spec)) {
+                co_return errorResponse(
+                    id,
+                    kInvalidParams,
+                    fmt::format(
+                        "工具 {} 不能用: 命令可能只接受本机来源或需要逐次确认, "
+                        "插件命令还要声明 mcp_tool",
+                        toolName
+                    )
+                );
+            }
         }
         // 工具名里已经指定了命令: 参数整体作为命令参数
         call.face   = CommandFace::Mcp;

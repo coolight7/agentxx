@@ -145,6 +145,10 @@ struct CommandSpec {
     int64_t defaultTimeoutMs = 0;
     /// 来源标记: `builtin` 或 `plugin.<插件 id>`
     std::string source = "builtin";
+    /// 在 MCP 里单独成一个工具
+    /// - 内置命令默认是 (再用安全级别筛: 只有 `remote_safe` 才真的出工具)
+    /// - 插件命令默认不是, 由插件注册时用 `mcp_tool` 打开, 否则只能经通用入口调用
+    bool mcpTool = true;
     CommandHandler handler;
 
     /// 出口是否包含指定位

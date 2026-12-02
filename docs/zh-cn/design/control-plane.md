@@ -177,15 +177,23 @@ agentxx 没有播放功能，所以只映射能对上的几条，其余一律回
 ## 5. MCP 桥
 
 `POST /mcp` 实现 MCP 的四个方法：`initialize`、`ping`、`tools/list`、`tools/call`。
-工具由命令表生成：
+工具来自命令表，分两层：
 
-- 名字：`agentxx_` + 命令名（点换成下划线），例如 `session.list` → `agentxx_session_list`；
-- 说明：命令的 `summary`；
-- 参数结构：命令的 `params` 转成的 JSON Schema；
-- 只有 `faces` 里带 `mcp` 的命令才会出现。
+- 通用入口 `agentxx_command` 固定存在，参数 `{command, args}`，新命令不必新增工具；
+- 每条命令自己的工具：名字是 `agentxx_` + 命令名（点换成下划线，例如 `session.list` →
+  `agentxx_session_list`），说明取 `summary`，参数结构取 `params` 转成的 JSON Schema。
 
-`tools/call` 的 `arguments` 直接当命令参数；结果放在 `content[0].text`（同一份信封 JSON），
-`isError` 表示命令失败。未知工具回 JSON-RPC `-32602`。
+哪些命令有自己的工具：
+
+| 条件 | 说明 |
+|---|---|
+| `faces` 带 `mcp` | 不带的不出工具，也不能经通用入口调 |
+| 安全级别是 `remote_safe` | `local` 与 `remote_confirm` 都不暴露：MCP 里没地方点确认 |
+| 插件命令要有 `mcp_tool` | 没声明的插件命令只经 `agentxx_command` 调用 |
+
+`tools/call` 的 `arguments` 直接当命令参数（通用入口取 `arguments.args`）；结果放在
+`content[0].text`（同一份信封 JSON），`isError` 表示命令失败。未知工具、通用入口指向不
+能经 MCP 调用的命令，都回 JSON-RPC `-32602`。
 
 只支持 POST：本桥不主动推送通知，因此没有 GET 的 SSE 通道。MCP 客户端只能用 HTTP 时，
 `agentxx mcp` 提供 stdio 版本（见 6.2）。

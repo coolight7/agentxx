@@ -8,6 +8,11 @@
 ///
 /// 传输: 只支持 POST `/mcp` 的一次一请求 (带上限内的批量数组)。GET 的 SSE 通道没有
 /// 实现: 本桥不主动推送通知, 客户端也不需要长连接。
+///
+/// 工具来源有两层:
+/// - 通用入口 `agentxx_command` 固定存在, 参数 `{command, args}`, 新命令不必新增工具;
+/// - 每条命令另有一个自己的工具 (`agentxx_` + 命令名), 但只给 `remote_safe` 且
+///   声明了 `mcp` 出口的命令; 插件命令还要插件打开 `mcp_tool` 才出工具。
 #pragma once
 
 #include "agentxx/control/command.h"
@@ -25,6 +30,10 @@ class ControlPlane;
 /// MCP 协议版本 (应答 initialize 时回显客户端请求的版本, 缺省用这个)
 inline constexpr std::string_view kMcpBridgeProtocolVersion = "2025-06-18";
 
+/// 通用调用入口的工具名 (`{command, args}`)
+/// - 新命令不必新增工具; 只有能经 MCP 调的命令接受
+inline constexpr std::string_view kGenericToolName = "agentxx_command";
+
 class McpBridge {
 public:
 
@@ -35,6 +44,16 @@ public:
     /// 工具名 → 命令名 (按当前命令表反查; 找不到返回空串)
     /// - 不反向解析字符串: 命令名里本来就有下划线, 解析会撞名
     static std::string commandOf(const CommandRegistry& registry, std::string_view toolName);
+
+    /// 这条命令能不能经 MCP 调用 (出工具与通用入口共用同一个判断)
+    /// - 必须有 `mcp` 出口
+    /// - 只接受 `remote_safe`: `local` 与 `remote_confirm` 在 MCP 里没有办法确认来源
+    /// - 插件命令还要插件用 `mcp_tool` 打开单独出工具的开关 (通用入口不受这个限制)
+    static bool mcpExposed(const CommandSpec& spec);
+
+    /// 通用入口的目标检查
+    /// - `return` 空串 = 可以调; 否则是可以直接回给客户端的拒绝说明
+    static std::string checkGenericTarget(const CommandRegistry& registry, std::string_view command);
 
     /// `tools/list` 的结果 (`{tools:[...]}`)
     static utilxx_base::Json listTools(const CommandRegistry& registry);
