@@ -14,10 +14,13 @@
 
 核心规范与目标:
 
-1. **导出符号收敛**: 共享库导出面只有 **15 个** C 符号 (`agent/lib/ffi_symbols.map`
-   白名单), 其余 C++ 符号全部隐藏。**业务能力不加符号** —— 新增能力只加 op 名。
-2. **提交 + 应答的调用模型**: 唯一的业务入口是 `agentxx_ffi_call(op, args)` ——
-   立即返回 `reqId`, 结果经 `EVT_RESULT` 事件送达; 每个受理的 reqId **恰好一条应答**。
+1. **导出符号收敛**: 共享库导出面只有 **27 个** C 符号 (`agent/lib/ffi_symbols.map`
+   白名单), 其余 C++ 符号全部隐藏。**每个能力 = 具名导出函数 + 同名 op**:
+   具名函数入参是结构体 (绑定生成器能据此生成严格参数校验的 SDK), op 保留给脚本与
+   动态调用, 两者走同一份实现 (见 4.3、4.4)。
+2. **提交 + 应答的调用模型**: 业务入口有两个——通用 `agentxx_ffi_call(op, args)` 与
+   具名函数 (`agentxx_ffi_input_send` / `agentxx_ffi_cli_exec` / ...); 两者都立即返回
+   `reqId`, 结果经 `EVT_RESULT` 事件送达; 每个受理的 reqId **恰好一条应答**。
 3. **严格 C ABI 规约**:
    - 8 字节结构体对齐: 全局 `#pragma pack(push, 8)`
    - 定长基础数据类型: 统一使用 `int32_t` / `int64_t` / `uint32_t` / `uint64_t`
@@ -183,7 +186,7 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* 任意线程, 幂等 */
 - 该调用立刻以 `code=-9 canceled` 收尾; 迟到的服务端应答被丢弃 (不会产生第二条应答)
 - `reqId` 不存在 (已完成/从未发出) 返回 `OK` 并在 `log` 里说明 "already completed"
 
-### 4.3 导出符号清单 (24 个, 白名单见 `agent/lib/ffi_symbols.map`)
+### 4.3 导出符号清单 (27 个, 白名单见 `agent/lib/ffi_symbols.map`)
 
 | 分组 | 符号 | 说明 |
 |------|------|------|
@@ -192,11 +195,12 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* 任意线程, 幂等 */
 | 错误 | `agentxx_ffi_strerror` | 错误码 → 静态字符串视图出参 |
 | 能力清单 | `agentxx_ffi_get_capabilities` | `{"apiVersion","libraryVersion","ops":[...],"features":[...]}`; 传 NULL 句柄也可查询 |
 | 生命周期 | `agentxx_ffi_create` / `agentxx_ffi_start` / `agentxx_ffi_stop` / `agentxx_ffi_destroy` | 创建 (不启动线程) / 异步启动 (EVT_READY) / 异步停止 (EVT_STOPPED) / 销毁 (纯释放) |
-| 调用 | `agentxx_ffi_call` / `agentxx_ffi_call_cancel` | 唯一的业务入口与取消入口 |
+| 调用 | `agentxx_ffi_call` / `agentxx_ffi_call_cancel` | 通用入口与取消入口 |
+| 具名入口 | `agentxx_ffi_cli_exec` / `agentxx_ffi_input_send` / `agentxx_ffi_host_tool_respond` | 每个能力一个符号, 结构体入参, 内部拼成同名 op (见 4.4) |
 | 日志 | `agentxx_ffi_drain_logs` | 取走积压日志 `[{"level","message"},...]` |
 | 客户端插件界面 | `agentxx_ffi_client_ui_snapshot` / `_content` / `_request` / `_action` / `_command` / `_keybind` / `_tool_row` / `_region` / `_client_state` | 嵌入方程序画插件界面用 (见 4.13); 入参结构化, 出参 JSON |
 
-版本策略: 当前 `AGENTXX_FFI_API_VERSION` 为 **5**
+版本策略: 当前 `AGENTXX_FFI_API_VERSION` 为 **6**
 
 - 1 → 2: `agentxx_ffi_send_input` 的文本参数改为输入 JSON (支持附件)
 - 2 → 3: 展示历史单写者 (wire 协议 v4), delta 改为按消息 id 寻址的操作集合
@@ -204,13 +208,27 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* 任意线程, 幂等 */
   `send_wire` 与 `event_queue_*`; 新增 `call` / `call_cancel` 与 `EVT_RESULT` /
   `EVT_STOPPED`; `on_event` 的 payload 改为归回调所有; `stop` 改异步、`destroy` 变纯释放
 - 4 → 5: 新增客户端插件界面这一组 (9 个带类型导出函数 + 2 结构体 + 2 枚举) 与
-  `EVT_CLIENT_PLUGIN`; 原有 15 个符号的语义与结构体不变 (导出面 15 → 24)。
-  这一组为嵌入式界面专用、入参结构固定, 是"业务能力只加 op 名"的唯一例外
-  (理由见 4.13)
+  `EVT_CLIENT_PLUGIN`; 原有 15 个符号的语义与结构体不变 (导出面 15 → 24)
+- 5 → 6: 取消“业务能力只加 op 名, 不加符号”的约定。每个能力都给具名导出函数
+  (结构体入参) 并保留同名 op, 两者走同一份实现; 本次新增 `agentxx_ffi_cli_exec` /
+  `agentxx_ffi_input_send` / `agentxx_ffi_host_tool_respond` (导出面 24 → 27),
+  `get_capabilities` 的 `features` 增加 `typed_symbols`; 原有 24 个符号语义不变
 
 绑定加载时应当校验 `agentxx_ffi_api_version() >= AGENTXX_FFI_API_VERSION`。
 
-### 4.4 op 表 (全部经 `agentxx_ffi_call`)
+### 4.4 op 表 (通用入口 `agentxx_ffi_call` 与具名函数共用)
+
+下表是全部 op。“已有具名入口”列标出哪些 op 还额外有一个结构体入参的导出函数
+(`agentxx_ffi_*`); 两者参数一一对应, 行为完全一致:
+
+| 具名入口 | 对应 op | 结构体 |
+|---|---|---|
+| `agentxx_ffi_cli_exec` | `cli.exec` | `AgentxxFFICliRequest{cmd, args_json, session_id, timeout_ms}` |
+| `agentxx_ffi_input_send` | `input.send` | `AgentxxFFIInputSend{text, model, delivery, attachments_json, timeout_ms}` |
+| `agentxx_ffi_host_tool_respond` | `hosttool.respond` | `AgentxxFFIHostToolResult{call_id, ok, result_json, error, timeout_ms}` |
+
+约定: `timeout_ms < 0` 用 op 默认值, `0` 不限, `> 0` 该毫秒数; 其余 op 暂时只有通用入口,
+新增能力时两件一起做 (具名函数 + 同名 op)。
 
 "完成"列: `ack` = 服务端通用确认; `resp:<类型>` = 对应 wire 应答; `本地` = 不进 wire。
 "默认超时"是该 op 未给 `timeoutMs` 时的取值 (`0` = 不限)。会话作用域由 FFI 自动填
@@ -558,12 +576,10 @@ delta.set_batch {maxDelayMs: 0}       → 关闭, 逐条事件 (默认关闭)
 客户端插件由本库加载 (`clientPlugins: true`), 插件声明的界面由嵌入方程序自己画。
 TUI 在进程内直接调 `ClientPluginManager`, 不走这一组; 需要画界面的第三方嵌入方走这里。
 
-**为什么这一组加符号而不是加 op** (与 4.3 的"业务能力只加 op 名"不同):
-
-- 入参结构固定 (动作、工具行请求、区域上报)。导出结构体与枚举后, 各语言的绑定生成器
-  能给出带类型的签名: 字段名写错、枚举值传错、漏填 `struct_size` 会在编译期或首次
-  调用就暴露; 走 JSON op 只能到运行期才发现;
-- 这一组只有嵌在进程里的嵌入方程序会用, 而 op 表是"发往对端会话的操作", 两者不是一类。
+**为什么这一组用结构体入参**: 入参字段固定 (动作、工具行请求、区域上报)。导出结构体与
+枚举后, 各语言的绑定生成器能给出带类型的签名: 字段名写错、枚举值传错、漏填
+`struct_size` 会在编译期或首次调用就暴露; 走 JSON op 只能到运行期才发现。
+与 4.4 的具名入口方向一致 (入参结构化, 数据走 JSON)。
 
 **出参仍然是 JSON**: 注册表条目数量与字段随上游演进, 结构体数组反而更容易和库版本对不上,
 而内容本体本身就是 JSON。界线是**入参结构化, 数据走 JSON**。

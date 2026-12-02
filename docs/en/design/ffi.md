@@ -18,12 +18,15 @@ persistence, HITL permissions / interruptions).
 
 Core specifications and goals:
 
-1. **Converged export surface**: only **15** C symbols (`agent/lib/ffi_symbols.map`
-   whitelist); every other C++ symbol is hidden. **Business capabilities add no symbols** —
-   a new capability is a new op name.
-2. **Submit + reply call model**: the single business entry point is
-   `agentxx_ffi_call(op, args)`; it returns a `reqId` immediately and the outcome arrives as
-   an `EVT_RESULT` event. Every accepted reqId gets **exactly one** reply.
+1. **Converged export surface**: only **27** C symbols (`agent/lib/ffi_symbols.map`
+   whitelist); every other C++ symbol is hidden. **Every capability is a named export plus
+   an op of the same name**: the named function takes a struct (so binding generators can
+   emit a strictly validated SDK), the op stays for scripts and dynamic calls, and both go
+   through one implementation (see 4.3, 4.4).
+2. **Submit + reply call model**: there are two business entry points — the generic
+   `agentxx_ffi_call(op, args)` and the named functions (`agentxx_ffi_input_send` /
+   `agentxx_ffi_cli_exec` / ...). Both return a `reqId` immediately and the outcome arrives
+   as an `EVT_RESULT` event. Every accepted reqId gets **exactly one** reply.
 3. **Strict C ABI conventions**:
    - 8-byte struct alignment: global `#pragma pack(push, 8)`
    - Fixed-width primitive types: `int32_t` / `int64_t` / `uint32_t` / `uint64_t`
@@ -204,7 +207,7 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* any thread, idempotent */
 - An unknown `reqId` (already done / never issued) returns `OK` with "already completed" in
   `log`, so races do not have to treat an idempotent cancel as an error.
 
-### 4.3 Exported Symbol Inventory (24 symbols, see `agent/lib/ffi_symbols.map`)
+### 4.3 Exported Symbol Inventory (27 symbols, see `agent/lib/ffi_symbols.map`)
 
 | Group | Symbols | Notes |
 |-------|---------|-------|
@@ -213,11 +216,12 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* any thread, idempotent */
 | Errors | `agentxx_ffi_strerror` | Error code → static string view |
 | Capabilities | `agentxx_ffi_get_capabilities` | `{"apiVersion","libraryVersion","ops":[...],"features":[...]}`; works with a NULL handle too |
 | Lifecycle | `agentxx_ffi_create` / `agentxx_ffi_start` / `agentxx_ffi_stop` / `agentxx_ffi_destroy` | Create (no threads) / async start (EVT_READY) / async stop (EVT_STOPPED) / destroy (pure release) |
-| Calls | `agentxx_ffi_call` / `agentxx_ffi_call_cancel` | The only business entry point and the cancel entry point |
+| Calls | `agentxx_ffi_call` / `agentxx_ffi_call_cancel` | Generic entry point and cancel |
+| Named entries | `agentxx_ffi_cli_exec` / `agentxx_ffi_input_send` / `agentxx_ffi_host_tool_respond` | One symbol per capability, struct input, internally builds the same-named op (see 4.4) |
 | Logs | `agentxx_ffi_drain_logs` | Drain buffered logs `[{"level","message"},...]` |
 | Client plugin UI | `agentxx_ffi_client_ui_snapshot` / `_content` / `_request` / `_action` / `_command` / `_keybind` / `_tool_row` / `_region` / `_client_state` | Host-side plugin UI (see 4.13); structured inputs, JSON outputs |
 
-Version policy: `AGENTXX_FFI_API_VERSION` is **5**
+Version policy: `AGENTXX_FFI_API_VERSION` is **6**
 
 - 1 → 2: the text parameter of `agentxx_ffi_send_input` became input JSON (attachments)
 - 2 → 3: single-writer view history (wire v4), deltas addressed by message id
@@ -227,12 +231,29 @@ Version policy: `AGENTXX_FFI_API_VERSION` is **5**
   `destroy` became a pure release
 - 4 → 5: the client plugin UI group was added (9 typed exports + 2 structs + 2 enums) along
   with `EVT_CLIENT_PLUGIN`; the existing 15 symbols keep their semantics and structs
-  (surface 15 → 24). It is the single exception to "business capabilities only add op names"
-  (rationale in 4.13)
+  (surface 15 → 24)
+- 5 → 6: the "business capabilities only add op names" rule is gone. Every capability gets a
+  named export with struct input while keeping the same-named op, both on one implementation;
+  this release adds `agentxx_ffi_cli_exec` / `agentxx_ffi_input_send` /
+  `agentxx_ffi_host_tool_respond` (surface 24 → 27) and a `typed_symbols` entry in
+  `get_capabilities`'s `features`; the existing 24 symbols keep their semantics
 
 Bindings should verify `agentxx_ffi_api_version() >= AGENTXX_FFI_API_VERSION` when loading.
 
-### 4.4 Op Table (everything goes through `agentxx_ffi_call`)
+### 4.4 Op Table (shared by `agentxx_ffi_call` and the named functions)
+
+The table below lists every op. The last table maps the ops that also have a struct-input
+named export; parameters correspond one to one and behaviour is identical.
+
+| Named entry | Op | Struct |
+|---|---|---|
+| `agentxx_ffi_cli_exec` | `cli.exec` | `AgentxxFFICliRequest{cmd, args_json, session_id, timeout_ms}` |
+| `agentxx_ffi_input_send` | `input.send` | `AgentxxFFIInputSend{text, model, delivery, attachments_json, timeout_ms}` |
+| `agentxx_ffi_host_tool_respond` | `hosttool.respond` | `AgentxxFFIHostToolResult{call_id, ok, result_json, error, timeout_ms}` |
+
+Rule: `timeout_ms < 0` uses the op default, `0` means no limit, `> 0` is that many
+milliseconds. Other ops only have the generic entry for now; a new capability adds both
+(named function + op of the same name).
 
 "Completion" column: `ack` = server-side generic acknowledgment; `resp:<type>` = the matching
 wire response; `local` = never touches the wire. "Default timeout" applies when the request
@@ -604,14 +625,11 @@ Client plugins are loaded by this library (`clientPlugins: true`) and the host d
 they declare. The TUI calls `ClientPluginManager` in-process and never uses this group;
 third-party hosts that draw their own UI do.
 
-**Why symbols instead of ops** (unlike "business capabilities only add op names" in 4.3):
-
-- The inputs are fixed shapes (action, tool-row request, region report). Exporting structs
-  and enums lets binding generators emit typed signatures, so a misspelled field, a wrong
-  enum value or a missing `struct_size` shows up at compile time or on the first call,
-  whereas JSON ops only fail at runtime;
-- Only hosts embedded in the process use this group, while the op table carries operations
-  sent to the peer session — they are not the same kind of thing.
+**Why this group uses struct inputs**: the fields are fixed (action, tool-row request,
+region report). Exporting the structs and enums lets binding generators produce typed
+signatures: a wrong field name, a wrong enum value or a missing `struct_size` shows up at
+compile time or on the first call, while a JSON op only fails at runtime. Same direction as
+the named entries in 4.4 (structured inputs, JSON data).
 
 **Outputs stay JSON**: registry entry counts and fields evolve with upstream, so struct
 arrays would drift from the library version, and content bodies are JSON anyway. The line is

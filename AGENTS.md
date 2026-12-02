@@ -176,9 +176,12 @@ schema 与生成物都一样。原因与写法见 [writing-style.md](docs/zh-cn/
 
 ### 3.7 FFI
 
-对外导出 15 个符号，业务能力进 `agentxx_ffi_call({op,args,timeoutMs})`；每个受理的 `reqId`
-恰好一条应答，事件 payload 归回调所有（`agentxx_ffi_free` 释放）。
-改 FFI 接口时同步改 [ffi.md](docs/zh-cn/design/ffi.md)、`agent/ffi/dart/ffigen.yaml` 与示例。
+对外导出 27 个符号。每个能力 = 具名导出函数（结构体入参）+ 同名 op，两者走同一份
+实现：具名函数便于生成带参数校验的 SDK，`agentxx_ffi_call({op,args,timeoutMs})` 给
+脚本与动态调用用。每个受理的 `reqId` 恰好一条应答，事件 payload 归回调所有
+（`agentxx_ffi_free` 释放）。新增能力两件一起做（头文件声明 + `ffi_symbols.map` +
+同名 op）；改 FFI 接口时同步改 [ffi.md](docs/zh-cn/design/ffi.md)、
+`agent/ffi/dart/ffigen.yaml` 与示例。
 
 ## 4. 构建与测试
 
