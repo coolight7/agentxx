@@ -241,7 +241,7 @@ bool ViewReplica::appendIncremental(const WireSyncPayload& payload) {
     return changed;
 }
 
-bool ViewReplica::prependRows(const std::vector<ViewMessage>& rows) {
+size_t ViewReplica::prependRows(const std::vector<ViewMessage>& rows) {
     if (index_.empty() && !rows_.empty()) {
         rebuildIndex();
     }
@@ -255,11 +255,13 @@ bool ViewReplica::prependRows(const std::vector<ViewMessage>& rows) {
         index_.insert_or_assign(vm.id, 0); // 占位: 插完统一重建
     }
     if (prepend.empty()) {
-        return false;
+        return 0;
     }
+    // 返回实际插入条数: 调用方据此在头部平移滚动锚点的下标
+    const size_t inserted = prepend.size();
     rows_.insert(rows_.begin(), prepend.begin(), prepend.end());
     rebuildIndex();
-    return true;
+    return inserted;
 }
 
 size_t ViewReplica::trimHead(size_t count) {

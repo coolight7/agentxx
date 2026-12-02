@@ -2277,8 +2277,9 @@ void TUIClientAgentIO::onViewMessagesPage(const agentxx::agent::WireViewMessages
         } else {
             applied        = true;
             anchored       = !st.replica.rows().empty();
-            // 本页消息按页内顺序整体前插到窗口上方 (副本内部按 id 去重并过滤空行,
-            // 前插条数取实际插入项, 滚动锚定依赖该条数估算新增行数)
+            // 本页消息按页内顺序整体前插到窗口上方 (副本内部按 id 去重并过滤空行)
+            // 返回值是实际前插条数 (不是"有没有改动"): 滚动锚定靠它在头部平移
+            // 视口条目的下标, 一页算成 1 条时视口会跳到刚加载出来的那一段开头
             prependedCount = st.replica.prependRows(page.messages);
             // 用户消息按正文长短定初始折叠状态 (刚前插的行)
             foldLongUserMessages(st.replica.rows(), 0, prependedCount);

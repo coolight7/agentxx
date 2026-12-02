@@ -74,8 +74,12 @@ public:
     /// 增量补拉: 按 id 去重后追加到尾部 (不整体替换, 不动尾部流式项)
     bool appendIncremental(const WireSyncPayload& payload);
 
-    /// 历史分页: 把更早的一页前插到窗口上方 (按 id 去重)
-    bool prependRows(const std::vector<ViewMessage>& rows);
+    /// 历史分页: 把更早的一页前插到窗口上方 (按 id 去重, 过滤不可见行)
+    /// - `return` 实际前插条数 (0 = 页内没有可插入的新行)
+    /// - 返回值是滚动锚定的输入: 调用方要按它在头部平移视口条目的下标。
+    ///   这里只返回"有没有改动"的话, 调用方会把一页只算作 1 条, 视口就
+    ///   跳到刚加载出来的那一段开头
+    size_t prependRows(const std::vector<ViewMessage>& rows);
 
     /// 本地条数上限清理: 丢弃头部 count 条; 返回实际丢弃条数
     size_t trimHead(size_t count);

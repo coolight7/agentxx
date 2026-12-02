@@ -298,15 +298,19 @@ TestResult testViewReplica() {
     {
         ViewReplica r;
         r.applyDelta(rowDelta(WireDelta::Type::InsertMessage, textRow("m3", Role::User, "c")));
-        XX_TEST_EXPECT_TRUE(r.prependRows({
-            textRow("m1", Role::User, "a"),
-            textRow("m2", Role::Assistant, "b"),
-        }));
+        // 返回值是实际前插条数 (调用方按它做滚动锦定, 不能只报"有没有改动")
+        XX_TEST_EXPECT_EQ(
+            r.prependRows({
+                textRow("m1", Role::User, "a"),
+                textRow("m2", Role::Assistant, "b"),
+            }),
+            size_t{2}
+        );
         XX_TEST_EXPECT_EQ(idsOf(r), std::string{"m1,m2,m3"});
         // 页内有重复 / 已存在的 id: 只加新的
-        XX_TEST_EXPECT_TRUE(r.prependRows({textRow("m0", Role::User, "z")}));
+        XX_TEST_EXPECT_EQ(r.prependRows({textRow("m0", Role::User, "z")}), size_t{1});
         XX_TEST_EXPECT_EQ(idsOf(r), std::string{"m0,m1,m2,m3"});
-        XX_TEST_EXPECT_FALSE(r.prependRows({textRow("m1", Role::User, "a")}));
+        XX_TEST_EXPECT_EQ(r.prependRows({textRow("m1", Role::User, "a")}), size_t{0});
         XX_TEST_EXPECT_EQ(idsOf(r), std::string{"m0,m1,m2,m3"});
         // 前插后 id → 下标索引仍可用
         XX_TEST_EXPECT_TRUE(r.rowById("m1") != nullptr);

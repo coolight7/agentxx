@@ -82,14 +82,15 @@ void pushRow(TUIRenderState& st, TUIMessage row) {
     st.replica.applyDelta(d);
 }
 
-/// 夹具: 前插一行 (历史分页场景)
-void prependRow(TUIRenderState& st, TUIMessage row) {
+/// 夹具: 前插一行 (历史分页场景); 返回实际前插条数
+/// (0 = 该行已存在或没有可见内容; 前插条数是滚动位置保持的输入)
+size_t prependRow(TUIRenderState& st, TUIMessage row) {
     static uint64_t seq = 0;
     if (row.id.empty()) {
         row.id = fmt::format("t_prepend_{}", ++seq);
     }
     std::vector<TUIMessage> rows{std::move(row)};
-    st.replica.prependRows(rows);
+    return st.replica.prependRows(rows);
 }
 
 /// 夹具: 把尾部流式项设成 (角色 + 文本) 的形态
@@ -441,6 +442,7 @@ static void testHistoryPrependAnchoring() {
         XX_TEST_EXPECT_TRUE(offset > 0);
 
         // 模拟分页响应: 窗口上方整体前插 4 条更早消息 + 锚定通知
+        size_t inserted = 0;
         f.sharedState.mutate([&](TUIRenderState& st) {
             for (int i = 0; i < 4; ++i) {
                 auto m  = std::make_shared<TUIMessage>();
@@ -448,11 +450,13 @@ static void testHistoryPrependAnchoring() {
                 for (int j = 0; j < 40; ++j) {
                     m->text += "older history " + std::to_string(j) + " words to wrap ";
                 }
-                prependRow(st, std::move(*m));
+                inserted += prependRow(st, std::move(*m));
             }
             st.history.reset(96, 108, st.messages().size());
         });
-        f.comp->onHistoryPrepended(4);
+        // 前插条数取副本返回的真实条数 (不是 "有没有改动")
+        XX_TEST_EXPECT_EQ(inserted, size_t{4});
+        f.comp->onHistoryPrepended(inserted);
         std::string after = f.render();
 
         // 视口内容逐行一致 (新增区在视口上方, 不影响可见内容)
@@ -476,14 +480,16 @@ static void testHistoryPrependAnchoring() {
         f.render();
         f.render();
 
+        size_t inserted = 0;
         f.sharedState.mutate([&](TUIRenderState& st) {
             auto m  = std::make_shared<TUIMessage>();
             m->role = TUIMessage::Role::Assistant;
             m->text = "PAGED_OLDER_MESSAGE";
-            prependRow(st, std::move(*m));
+            inserted = prependRow(st, std::move(*m));
             st.history.reset(99, 108, st.messages().size());
         });
-        f.comp->onHistoryPrepended(1);
+        XX_TEST_EXPECT_EQ(inserted, size_t{1});
+        f.comp->onHistoryPrepended(inserted);
         f.render();
         f.render();
 
@@ -597,6 +603,53 @@ static void testHistoryPrependAnchoring() {
             XX_TEST_EXPECT_EQ(scrolled, size_t{0});
             XX_TEST_EXPECT_EQ(planLocalMessageTrim(kLocalMessageLimit + 30, scrolled), size_t{0});
         }
+    }
+
+    // ---- 场景 E: 前插一页多条历史, 按副本返回的真实条数保持视口 ----
+    //
+    // agent 侧 onViewMessagesPage 的条数取自 ViewReplica::prependRows: 它只报
+    // "有没有改动" (bool) 时, 一页 5 条只算 1 条, 锚点少平移 4 条, 视口就跳到
+    // 刚加载出来的那一段开头。这里按真实调用路径 (前插 → 取条数 → 通知组件) 走一遍。
+    {
+        ScrollFixture f;
+        f.addHistory(8);
+        f.sharedState.mutate([&](TUIRenderState& st) {
+            st.history.reset(100, 108, st.messages().size());
+        });
+        f.render();
+        f.render();
+        for (int i = 0; i < 6; ++i) {
+            (void)f.wheel(ftxui::Mouse::WheelUp);
+        }
+        const std::string scrolled     = f.render();
+        const size_t      anchorBefore = f.comp->anchorIndex();
+
+        size_t inserted = 0;
+        f.sharedState.mutate([&](TUIRenderState& st) {
+            std::vector<TUIMessage> page;
+            for (int i = 0; i < 5; ++i) {
+                TUIMessage m;
+                m.id   = fmt::format("t_page_{}", i);
+                m.role = TUIMessage::Role::Assistant;
+                for (int j = 0; j < 40; ++j) {
+                    m.text += "paged page row " + std::to_string(j) + " words to wrap ";
+                }
+                page.push_back(std::move(m));
+            }
+            inserted = st.replica.prependRows(page);
+            st.history.notePrepended(95, inserted);
+        });
+        XX_TEST_EXPECT_EQ(inserted, size_t{5});
+        f.comp->onHistoryPrepended(inserted);
+        const std::string after = f.render();
+
+        // 视口顶行仍指向前插前的那一条: 下标按实际前插条数平移
+        XX_TEST_EXPECT_EQ(f.comp->anchorIndex(), anchorBefore + inserted);
+        // 画面逐行一致 (新增区全部在锚点上方)
+        XX_TEST_EXPECT_EQ(
+            normalizeScreenForCompare(scrolled, ScrollFixture::kWidth),
+            normalizeScreenForCompare(after, ScrollFixture::kWidth)
+        );
     }
 }
 
