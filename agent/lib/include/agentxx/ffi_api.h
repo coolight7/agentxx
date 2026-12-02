@@ -18,10 +18,14 @@
 ///       结构体返回值均改为指针出参 (Struct* out), 函数返回 int32_t 状态码 (0 成功)
 ///
 /// 调用模型 (异步: 提交 + 事件应答):
-///   - **唯一的调用入口是 agentxx_ffi_call**: 传一份
-///     `{"op":"model.list","args":{...},"timeoutMs":10000}` 的请求 JSON, 立即返回
-///     一个 `reqId`; 执行结果晚些经 `AGENTXX_FFI_EVT_RESULT` 事件送达
-///     (`{reqId, op, ok, result?|error?}`)
+///   - 两种等价入口, 走同一份实现:
+///     - **通用入口 `agentxx_ffi_call`**: 传一份
+///       `{"op":"model.list","args":{...},"timeoutMs":10000}` 的请求 JSON;
+///     - **具名导出函数**: 每个能力一个符号 (`agentxx_ffi_input_send` /
+///       `agentxx_ffi_cli_exec` / ...), 入参是结构体。绑定生成器 (ffigen/cbindgen 等)
+///       能据此生成带类型的签名, 字段写错/漏填在编译期就暴露;
+///   - 两者都立即返回 `reqId`, 执行结果晚些经 `AGENTXX_FFI_EVT_RESULT` 事件送达
+///     (`{reqId, op, ok, result?|error?}`); 具名函数就相当于用它的 op 名调通用入口
 ///   - 同一句柄上可以同时有任意多个未完成调用, 每个 reqId 各自匹配自己的应答
 ///   - **每个受理成功的 reqId 恰好收到一条应答**: 成功、失败、超时、被取消、收尾中断
 ///     都算; 只有"同步参数校验失败"不会有应答 (那种情况不写 out_req_id, 返回错误码)
@@ -78,8 +82,12 @@ extern "C" {
 ///   - `stop` 改为受理即返回 + `EVT_STOPPED`; `destroy` 变成纯释放
 /// - 4 → 5: 新增客户端插件界面这一组带类型导出函数 (`agentxx_ffi_client_ui_*`, 9 个符号)
 ///   与事件 `AGENTXX_FFI_EVT_CLIENT_PLUGIN`; 原有 15 个符号的语义与结构体不变
-///   (导出面 15 → 24)。这一组为什么用导出函数而不是 op, 见文件末尾该组的注释
-#define AGENTXX_FFI_API_VERSION 5
+///   (导出面 15 → 24)。
+/// - 5 → 6: 取消“业务能力只加 op 名, 不加符号”的约定。每个能力都给具名导出函数
+///   (结构体入参) 并保留同名 op, 两者走同一份实现。本次新增 3 个符号
+///   (导出面 24 → 27): `agentxx_ffi_cli_exec` / `agentxx_ffi_input_send` /
+///   `agentxx_ffi_host_tool_respond`; 原有 24 个符号的语义与结构体不变
+#define AGENTXX_FFI_API_VERSION 6
 
 #if defined(_WIN32)
 #define AGENTXX_FFI_EXPORT __declspec(dllexport)
@@ -284,7 +292,7 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
     agentxx_ffi_destroy(AgentxxFFIAgent* a, AgentxxString* log);
 
-/* ==================== 调用 (唯一的异步入口) ==================== */
+/* ==================== 调用 (通用入口) ==================== */
 
 /// 提交一次调用
 ///
@@ -320,6 +328,79 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_call(
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
     agentxx_ffi_call_cancel(AgentxxFFIAgent* a, uint64_t req_id, AgentxxString* log);
 
+/* ==================== 具名入口 (每个能力一个符号) ====================
+ *
+ * 与 `agentxx_ffi_call` 走同一份实现: 函数把结构体拼成 op 参数后提交, 同样返回
+ * `reqId` 并靠 `EVT_RESULT` 回结果。区别只是“入参是类型化的结构体”而不是一段 JSON,
+ * 绑定生成器能生成严格参数校验的 SDK。
+ *
+ * 共同约定:
+ * - 结构体首字段都是 `struct_size`, 必须不小于 `sizeof(结构体)`;
+ * - 字符串成员是 `AgentxxStringView` (借用, 只在调用期间有效);
+ * - [timeout_ms] `< 0` 用 op 自带默认值, `0` 不限, `> 0` 该毫秒数;
+ * - 同步参数错误返回 AGENTXX_FFI_ERR_INVALID/JSON 且不写 out_req_id、不发应答;
+ *   受理后本次调用恰好一条应答 (与 `agentxx_ffi_call` 相同)。
+ */
+
+/// 执行一条控制面命令 (`cli.exec`)
+///
+/// 命令表与参数见 `app.commands` (与 `agentxx cli commands` 同一份), 结果就是命令的
+/// CLI 信封 `{ok,cmd,runtimeId,elapsedMs,data|error}`。
+typedef struct AgentxxFFICliRequest {
+    uint32_t             struct_size; ///< = sizeof(AgentxxFFICliRequest)
+    AgentxxStringView    cmd;         ///< 命令全名, 例如 `session.list` (必填)
+    AgentxxStringView    args_json;   ///< 命令参数 (JSON 对象文本; 可空)
+    AgentxxStringView    session_id;  ///< 会话 id (空 = 本端绑定的会话)
+    int64_t              timeout_ms;  ///< `< 0` 按命令默认; `0` 不限; `> 0` 毫秒数
+} AgentxxFFICliRequest;
+
+AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_cli_exec(
+    AgentxxFFIAgent*           a,
+    const AgentxxFFICliRequest* request,
+    uint64_t*                  out_req_id,
+    AgentxxString*             log
+);
+
+/// 发一条用户输入 (`input.send`)
+///
+/// 应答 `result` 是服务端的受理应答 `{ack, delivery, itemId}`; 之后的模型输出走
+/// `EVT_DELTA` / `EVT_TURN_END`, 与通用入口完全一致。
+typedef struct AgentxxFFIInputSend {
+    uint32_t          struct_size;        ///< = sizeof(AgentxxFFIInputSend)
+    AgentxxStringView text;              ///< 输入文本 (附件单独给时可为空)
+    AgentxxStringView model;             ///< 指定模型 (空 = 当前模型)
+    AgentxxStringView delivery;          ///< 投递方式: `next-step` / `inject` (空 = 默认)
+    AgentxxStringView attachments_json;  ///< 附件数组 JSON 文本 (可空, 见 ffi.md §4.10)
+    int64_t           timeout_ms;        ///< `< 0` 按 op 默认; `0` 不限; `> 0` 毫秒数
+} AgentxxFFIInputSend;
+
+AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_input_send(
+    AgentxxFFIAgent*           a,
+    const AgentxxFFIInputSend* request,
+    uint64_t*                  out_req_id,
+    AgentxxString*             log
+);
+
+/// 回答一次嵌入方工具调用 (`hosttool.respond`)
+///
+/// [call_id] 取自 `EVT_HOST_TOOL_CALL`; 成功时填 [result_json] (模型看到的就是这段文本,
+/// 对象/数组按紧凑 JSON 给), 失败时填 [error]。答复只返回受理, 工具结果会被写进会话。
+typedef struct AgentxxFFIHostToolResult {
+    uint32_t          struct_size; ///< = sizeof(AgentxxFFIHostToolResult)
+    int64_t           call_id;    ///< 必填 (`EVT_HOST_TOOL_CALL` 的 callId)
+    uint8_t           ok;         ///< 0/1: 1 成功 (填 result_json), 0 失败 (填 error)
+    AgentxxStringView result_json; ///< 工具结果 (JSON 文本或纯文本)
+    AgentxxStringView error;      ///< 失败说明
+    int64_t           timeout_ms; ///< `< 0` 按 op 默认; `0` 不限; `> 0` 毫秒数
+} AgentxxFFIHostToolResult;
+
+AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_host_tool_respond(
+    AgentxxFFIAgent*                a,
+    const AgentxxFFIHostToolResult* request,
+    uint64_t*                       out_req_id,
+    AgentxxString*                  log
+);
+
 /* ==================== 本地同步 (不跨线程等待) ==================== */
 
 /// 取走运行期间积压的日志条目 (JSON 数组 [{"level","message"},...]; 取走后清空;
@@ -334,12 +415,8 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
  * 插件由本库加载 (config_json 的 `clientPlugins` / `plugins[].sides`), 嵌入方程序不自己打开
  * 插件动态库; 终端客户端 (TUI) 在进程内直接调管理器, 不走这里。
  *
- * 为什么这一组加符号而不是往 agentxx_ffi_call 的 op 表里加 op:
- * - 入参结构固定 (动作、工具行请求、区域上报)。导出结构体与枚举后, 各语言的绑定
- *   生成器能给出带类型的签名: 字段名写错、枚举值传错、漏填 struct_size 会在编译期
- *   或首次调用就暴露, 走 JSON op 只能到运行期才发现;
- * - 这一组只有嵌入方会用; op 表是"发往对端会话的操作", 两者不是一类。
- *   除此之外的业务能力仍然只加 op 名, 不加符号。
+ * 为什么这一组用结构体入参: 动作、工具行请求、区域上报的字段固定。导出结构体与枚举后,
+ * 各语言的绑定生成器能给出带类型的签名 (与 §具名入口 的方向一致)。
  *
  * 出参为什么还是 JSON: 注册表条目数量与字段随上游演进, 结构体数组反而更容易和库
  * 版本对不上, 而内容本体本身就是 JSON。界线是**入参结构化, 数据走 JSON**。

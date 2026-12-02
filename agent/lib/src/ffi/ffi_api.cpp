@@ -4,10 +4,14 @@
 /// (嵌入方程序用后必须 agentxx_ffi_string_free 释放)。符号导出白名单见
 /// lib/ffi_symbols.map。
 ///
-/// 导出面只有三类:
+/// 导出面只有四类:
 /// - 内存 / 版本 / 错误码 (含两个本地同步查询: get_capabilities / drain_logs)
 /// - 生命周期 (create / start / stop / destroy)
-/// - 调用 (call / call_cancel): 所有业务操作都在 call 的 op 里, 新增能力不加符号
+/// - 调用: 通用入口 (call / call_cancel) + 每个能力的具名函数 (结构体入参)
+/// - 客户端插件界面 (agentxx_ffi_client_ui_*)
+///
+/// 约定: 新增能力 = 具名导出函数 + 同名 op。具名函数是 op 的薄封装 (结构体 → op 参数
+/// JSON → `FfiAgentRuntime::call`), 与通用入口走同一份实现, 两边的语义不会分叉。
 #include "agentxx/ffi_api.h"
 #include "agentxx/version.h"
 #include "ffi_client_plugin.h"
@@ -128,6 +132,50 @@ bool inputStructValid(const T* value, std::string& err) {
 struct AgentxxFFIAgent {
     std::shared_ptr<FfiAgentRuntime> impl;
 };
+
+namespace {
+extern "C++" {
+
+/// 提交一个 op 请求 (具名入口用; 与 agentxx_ffi_call 同一条提交路径)
+/// - `args` 会被放进 `{"op":<op>,"args":<args>,"timeoutMs":<ms>}`
+/// - `timeoutMs < 0` 不写该字段 (= 用 op 自带默认值)
+/// - 用 C++ 链接: 返回 std::string / 带参数的对象不适合走 C 链接
+int32_t submitOp(
+    AgentxxFFIAgent*  a,
+    std::string_view  op,
+    utilxx_base::Json args,
+    int64_t           timeoutMs,
+    uint64_t*         outReqId,
+    AgentxxString*    log
+) {
+    if (a == nullptr || !a->impl) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null handle", log);
+    }
+    utilxx_base::Json request = utilxx_base::Json::object();
+    request["op"]             = std::string{op};
+    request["args"]           = std::move(args);
+    if (timeoutMs >= 0) {
+        request["timeoutMs"] = timeoutMs;
+    }
+    std::string err;
+    try {
+        const int rc = a->impl->call(request.dump(), outReqId, err);
+        return ffiFinish(rc, err, log);
+    } catch (...) {
+        return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
+    }
+}
+
+/// 把借用的字符串视图拷成 std::string (空视图 = 空串)
+std::string svText(const AgentxxStringView& sv) {
+    if (sv.data == nullptr || sv.size == 0) {
+        return {};
+    }
+    return std::string{sv.data, static_cast<size_t>(sv.size)};
+}
+
+} // extern "C++"
+} // namespace
 
 namespace {
 
@@ -284,7 +332,12 @@ int32_t AGENTXX_FFI_CALL
                 {"ops",            std::move(ops)                       },
                 {"features",
                  utilxx_base::Json::array(
-                     {"call_api", "call_cancel", "event_owned_payload", "async_stop", "op_ack"}
+                     {"call_api",
+                      "call_cancel",
+                      "event_owned_payload",
+                      "async_stop",
+                      "op_ack",
+                      "typed_symbols"}
                  )                                                   },
             };
             capsJson = j.dump();
@@ -424,6 +477,147 @@ int32_t AGENTXX_FFI_CALL
     } catch (...) {
         return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
     }
+}
+
+// ---------------------------------------------------------------------------
+// 具名入口 (每个能力一个符号; 内部拼成 op 请求后走与 agentxx_ffi_call 同一条路径)
+// ---------------------------------------------------------------------------
+
+int32_t AGENTXX_FFI_CALL agentxx_ffi_cli_exec(
+    AgentxxFFIAgent*           a,
+    const AgentxxFFICliRequest* request,
+    uint64_t*                  out_req_id,
+    AgentxxString*             log
+) {
+    if (out_req_id == nullptr) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null out_req_id", log);
+    }
+    *out_req_id = 0;
+    std::string err;
+    if (!inputStructValid(request, err)) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, err, log);
+    }
+    const auto cmd = svText(request->cmd);
+    if (cmd.empty()) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "cli.cmd 不能为空", log);
+    }
+    utilxx_base::Json args = utilxx_base::Json::object();
+    const auto        argsText = svText(request->args_json);
+    if (!argsText.empty()) {
+        try {
+            args = utilxx_base::Json::parse(argsText);
+        } catch (...) {
+            return ffiFail(AGENTXX_FFI_ERR_JSON, "cli.args_json 不是合法 JSON", log);
+        }
+        if (!args.is_object()) {
+            return ffiFail(AGENTXX_FFI_ERR_INVALID, "cli.args_json 必须是 JSON 对象", log);
+        }
+    }
+    auto sessionId = svText(request->session_id);
+    // 命令参数本身就是外层 `args` 里的一个对象 (见 opCliExec); 会话 id 在同一层
+    utilxx_base::Json opArgs = utilxx_base::Json::object();
+    opArgs["cmd"]             = cmd;
+    opArgs["args"]            = std::move(args);
+    if (!sessionId.empty()) {
+        opArgs["sessionId"] = std::move(sessionId);
+    }
+    return submitOp(a, "cli.exec", std::move(opArgs), request->timeout_ms, out_req_id, log);
+}
+
+int32_t AGENTXX_FFI_CALL agentxx_ffi_input_send(
+    AgentxxFFIAgent*           a,
+    const AgentxxFFIInputSend* request,
+    uint64_t*                  out_req_id,
+    AgentxxString*             log
+) {
+    if (out_req_id == nullptr) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null out_req_id", log);
+    }
+    *out_req_id = 0;
+    std::string err;
+    if (!inputStructValid(request, err)) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, err, log);
+    }
+    utilxx_base::Json args = utilxx_base::Json::object();
+    const auto        text = svText(request->text);
+    if (!text.empty()) {
+        args["text"] = text;
+    }
+    auto model = svText(request->model);
+    if (!model.empty()) {
+        args["model"] = std::move(model);
+    }
+    auto delivery = svText(request->delivery);
+    if (!delivery.empty()) {
+        args["delivery"] = std::move(delivery);
+    }
+    const auto attachmentsText = svText(request->attachments_json);
+    if (!attachmentsText.empty()) {
+        utilxx_base::Json attachments{};
+        try {
+            attachments = utilxx_base::Json::parse(attachmentsText);
+        } catch (...) {
+            return ffiFail(AGENTXX_FFI_ERR_JSON, "input.attachments_json 不是合法 JSON", log);
+        }
+        if (!attachments.is_array()) {
+            return ffiFail(
+                AGENTXX_FFI_ERR_INVALID,
+                "input.attachments_json 必须是 JSON 数组",
+                log
+            );
+        }
+        args["attachments"] = std::move(attachments);
+    }
+    return submitOp(a, "input.send", std::move(args), request->timeout_ms, out_req_id, log);
+}
+
+int32_t AGENTXX_FFI_CALL agentxx_ffi_host_tool_respond(
+    AgentxxFFIAgent*                a,
+    const AgentxxFFIHostToolResult* request,
+    uint64_t*                       out_req_id,
+    AgentxxString*                  log
+) {
+    if (out_req_id == nullptr) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null out_req_id", log);
+    }
+    *out_req_id = 0;
+    std::string err;
+    if (!inputStructValid(request, err)) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, err, log);
+    }
+    if (request->call_id == 0) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "hosttool.call_id 不能为 0", log);
+    }
+    utilxx_base::Json args = utilxx_base::Json::object();
+    args["callId"]         = request->call_id;
+    const bool ok          = request->ok != 0;
+    args["ok"]             = ok;
+    if (ok) {
+        const auto resultText = svText(request->result_json);
+        if (!resultText.empty()) {
+            // 能当 JSON 解析的按值给 (字符串取原文, 对象/数组按紧凑 JSON 给), 否则当纯文本
+            utilxx_base::Json parsed{};
+            try {
+                parsed = utilxx_base::Json::parse(resultText);
+                args["result"] = std::move(parsed);
+            } catch (...) {
+                args["result"] = resultText;
+            }
+        }
+    } else {
+        const auto errorText = svText(request->error);
+        if (!errorText.empty()) {
+            args["error"] = errorText;
+        }
+    }
+    return submitOp(
+        a,
+        "hosttool.respond",
+        std::move(args),
+        request->timeout_ms,
+        out_req_id,
+        log
+    );
 }
 
 // ---------------------------------------------------------------------------

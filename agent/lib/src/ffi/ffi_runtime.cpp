@@ -959,7 +959,12 @@ std::string FfiAgentRuntime::getCapabilities() const {
         ops.push_back(std::string{def.name});
     }
     utilxx_base::Json features = utilxx_base::Json::array(
-        {"call_api", "call_cancel", "event_owned_payload", "async_stop", "op_ack"}
+        {"call_api",
+         "call_cancel",
+         "event_owned_payload",
+         "async_stop",
+         "op_ack",
+         "typed_symbols"}
     );
     utilxx_base::Json j = {
         {"apiVersion",     AGENTXX_FFI_API_VERSION      },
