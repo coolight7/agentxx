@@ -30,6 +30,17 @@ static_assert(AGENTXX_PLUGIN_IFACE_AGENT_TOOLS_BASELINE_SIZE >= 8u);
 static_assert(AGENTXX_PLUGIN_IFACE_AGENT_TOOLS_BASELINE_SIZE <= sizeof(AgentxxPluginToolsIface));
 
 template<>
+struct IfaceMeta<AgentxxPluginControlIface> {
+    static constexpr int32_t  min_version   = AGENTXX_PLUGIN_IFACE_AGENT_CONTROL_MIN_VERSION;
+    static constexpr uint32_t baseline_size = AGENTXX_PLUGIN_IFACE_AGENT_CONTROL_BASELINE_SIZE;
+};
+
+static_assert(AGENTXX_PLUGIN_IFACE_AGENT_CONTROL_BASELINE_SIZE >= 8u);
+static_assert(
+    AGENTXX_PLUGIN_IFACE_AGENT_CONTROL_BASELINE_SIZE <= sizeof(AgentxxPluginControlIface)
+);
+
+template<>
 struct IfaceMeta<AgentxxPluginPermissionIface> {
     static constexpr int32_t  min_version   = AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION_MIN_VERSION;
     static constexpr uint32_t baseline_size = AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION_BASELINE_SIZE;

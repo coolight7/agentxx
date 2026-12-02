@@ -529,17 +529,18 @@ C++ 侧有两种消费形态在插件 SDK (`agent_plugin_kit.h` / `client_plugin
 > 引用指向的挂载不存在或序号已过期要读挂载表, 只能在 IO 线程上判, 因此按
 > **受理后失败**交回 (`status` 非 OK, `payload` 给原因)。
 
-> 共 18 张 agent 侧接口表: 9 张**业务表** (`agentxx.agent.*`, 主程序实现) + 9 张**通用表**
+> 共 19 张 agent 侧接口表: 10 张**业务表** (`agentxx.agent.*`, 主程序实现) + 9 张**通用表**
 > (由插件框架声明与实现, agent 侧与 client 侧各一份)。通用表的 IID 是 `<应用名>.<表名>`,
 > 本项目应用名 `agentxx`, 也就是 `agentxx.log` / `agentxx.broadcasts` 这一组 (源码里写作
 > `PLUGINXX_APP_ID("log")`, 表名部分冻结) —— **按 `pluginxx.log` 或 `agentxx.agent.log` 查询都不会命中**。
-> 另有一张 `agentxx_plugin_net` (网络, 两侧都提供, 不计入上面的 18 张), 见 §22。
+> 另有一张 `agentxx_plugin_net` (网络, 两侧都提供, 不计入上面的 19 张), 见 §22。
 
-### 8.1 业务表 (`agentxx.agent.*`, 9 张)
+### 8.1 业务表 (`agentxx.agent.*`, 10 张)
 
 | IID | 版本 | 能力 |
 |-----|------|------|
 | `agentxx_agent_tools` | 5 | `register_tool/unregister_tool`, `call_tool` (插件互调, cb 保证 IO 线程 post; 取消统一用 `agentxx.cancel.op_cancel`); v3 = 工具成败只由最终通知的状态位表达，结果文本不带 `[Error]` 前缀; v4 = 工具结果改成**两段上报** (正文原样字节 + 元数据 JSON), 完成通知器换成 `AgentxxPluginToolNotify`, 互调回调换成 `AgentxxPluginToolCallback` (见 §8.4); v5 = `register_tool`/`unregister_tool` 改成异步操作约定，`call_tool_async` 更名为 `call_tool` (见 §8.0) |
+| `agentxx_agent_control` | 1 | 命令表 (给脚本/命令行/MCP/别的插件调): `register_command` (在挂载的 agent 上注册一条命令, 对外全名 `plugin.<插件 id>.<短名>`) + `unregister_command` (只能注销自己注册的) + `call_command` (调任何命令, 含内置与别的插件注册的; 来源记 `plugin.<插件 id>`, 嵌套上限 8, 重入自身回 `permission_denied`)。安全级别 `remote_safe` / `local`, 出口位 http/mcp/ffi/plugin, `mcp_tool` 非 0 且 `remote_safe` 时在 MCP 里单独成一个工具。详见 §8.1.2 |
 | `agentxx_agent_permission` | 3 | `register_tool_permission/unregister_tool_permission` (工具权限限制由工具来源方声明) + `check_paths` (批量路径权限三态查询, 不发起询问/中断; 完成时判定数组按 JSON 数组文本交回; 见下方说明)。v3 = 全部成员改成异步操作约定 (见 §8.0) |
 | `agentxx_agent_session` | 5 | `get_share_store/add_share_store` (v4 起异步, 见 §8.0) + `get_session_work_dir(agent, session_id)` (会话生效工作目录: worktree 绑定优先, session_id 为空返回默认工作目录) + `is_canceled(agent, thread_id)` (advisory 查询, 权威通知仍是取消回调)。v5 = 补齐会话消息读写: 删除 `emit_message_tip` (提示消息改用写一条 `tip` 角色的展示消息), 表尾追加展示历史与 LLM 上下文的 `get/count/set/append/update` 十项 (原 `agentxx_agent_context` 表的两个成员并入这里, 该表已删除), 详见 §8.1.1 |
 | `agentxx_agent_model` | 3 | `get_config(agent)` (该 agent 的主模型及关联配置 JSON, 经 `payload` 交回)。v3 = 改成异步操作约定 (见 §8.0) |
@@ -548,6 +549,52 @@ C++ 侧有两种消费形态在插件 SDK (`agent_plugin_kit.h` / `client_plugin
 | `agentxx_agent_graph` | 3 | 执行图扩展 (v3 起全部异步, 见 §8.0): `register_node_type/unregister_node_type` (插件自定义节点类型, 注入 per-agent GraphRegistry) + `get_graph_json/get_graph_name/set_graph_json` (查看/修改主程序执行图, 默认名 `agentxx.default`; 插件加载阶段生效, 主程序构建 engine 前处理)。**图状态不含对话上下文**: `state_json` 里没有 `messages` 通道 (LLM 上下文由会话持有), 只有控制类通道与只读影子通道 `xx_messagesMeta` (条数/版本/角色分布/末尾消息摘要, 载荷与上下文大小无关); 需要上下文内容用 `agentxx_agent_session` 的 `get_llm_messages` 查询; **写 `messages` 通道没有兼容路径** —— 插件返回的 `{"channel":"messages", ...}` write 按“写入未知通道”失败, 要变更会话内容用会话运行时 (`agentxx_agent_runtime`) 的 `send_input` 或会话表的 `append_llm_messages`。**条件边用 `xx_has_tool_calls`** (agentxx 注册, 语义 = 最后一条 assistant 是否带 tool_calls; 读 `xx_messagesMeta.last_assistant_tool_calls`, 缺该通道时回退扫描 `messages` 通道), 内置 `has_tool_calls` 在新架构下恒为 false, 不要使用 |
 | `agentxx_agent_mount` | 2 | 挂载查询 (诊断用): `list` (全部挂载摘要 JSON 数组, 每项含 agentId/agentName/workDir/language/mountSeq/plugins) + `get` (按 agentId 查单个挂载摘要, 没有该挂载时完成回调给失败)。v2 = 两个成员改成异步操作约定 (见 §8.0) |
 | `agentxx_agent_runtime` | 3 | 会话运行时 (插件挂自己的根并驱动会话): `mount_root/unmount_root` (带自己的 `AgentConfig` 覆盖与插件挂载策略) + `open_channel/close_channel` (一个 sessionId 一条通道, 事件经回调投递) + `send_input/cancel/select_model/respond_interrupt` + `get_channel_state/get_context_messages/list_runtime` (只读查询) + `register_trigger/unregister_trigger/emit_event/register_timer/unregister_timer` (事件驱动)。入口用 `root_id` / `channel_id` 句柄寻址, 不带 agent 引用 —— 它看的是整个容器。v2 表尾追加后台任务四成员 (`submit/cancel/get/list_async_work`); v3 = 21 个成员全部改成异步操作约定 (见 §8.0): 句柄 id 与查询结果经 `payload` 交回 (id 是十进制文本), 不再有 `out_*` 出参, 基线重置为整表长度。`get_async_work` 对不存在或非本实例提交的任务按 `not_found` 交回。详见 §19 |
+
+### 8.1.2 命令表 (`agentxx_agent_control` v1)
+
+控制面的命令表也能由插件扩展。命令与工具、能力不是一回事:
+
+| 已有机制 | 解决什么 | 与命令的差别 |
+|---|---|---|
+| `agentxx_agent_tools` | 模型调用的工具 | 参数由模型生成, 成败写在工具结果里, 没有安全级别, 也不对 HTTP / MCP 暴露 |
+| capability | 主程序声明、插件实现或读取的值 | 是取值点: 没有参数结构、没有错误码、没有安全级别 |
+| broadcast | 单向通知 | 没有参数、没有结果 |
+
+命令有名字、参数结构 (JSON Schema)、安全级别与统一信封, 五个出口 (HTTP `/cli`、
+MCP、FFI `cli.exec`、深链接、插件 `call_command`) 共用一份定义。
+
+| 成员 | 入参 | 完成时 `payload` |
+|------|------|------------------|
+| `register_command` | `AgentxxPluginCommandSpec` | 空 |
+| `unregister_command` | `name` (全名或短名) | 空 |
+| `call_command` | `AgentxxPluginCommandRequest` | CLI 信封 JSON |
+
+注册规则:
+
+- 只允许根 agent 在 `mount` 回调里注册; 在 `start` 里注册回 `ERR_NO_AGENT` 且不产生副作用;
+- 短名只允许小写字母、数字、`_` 与 `.`, 不能带 `plugin.` 前缀;
+- 不能覆盖内置命令; 同一 agent 里短名重复回 `ERR_CONFLICT`;
+- 只能注销自己注册的命令, 注销别家的回 `ERR_NOT_OWNER`;
+- 插件卸载、`stop`、agent 销毁时自动撤销。
+
+执行体两种写法:
+
+- `execute`: 插件自己的回调 (在插件执行线程上被调用, 回调恰好一次);
+- `target_json`: 把已存在的能力 (`{"kind":"capability","id":"agentxx.xxx"}`) 或广播
+  (`{"kind":"broadcast","id":"plugin.<插件 id>.<频道>"}`) 直接暴露成命令, 不必写代码。
+
+`call_command` 的来源与检查:
+
+- 来源记为 `plugin.<插件 id>` (`source` 同时带在信封与审计里), 等同本机来源;
+- 嵌套深度上限 8 (`kCommandNestingLimit`), 插件命令重入自身回 `permission_denied`;
+- 取消走 `pluginxx.cancel` 的 `op_cancel`;
+- 远程来源调插件命令时按**真实对端地址**判定安全级别, 声明 `local` 的命令一律 `permission_denied`。
+
+MCP 面的取舍 (工具越多模型越容易选错):
+
+- 插件命令默认只经通用入口 `agentxx_command` 调用;
+- `mcp_tool` 非 0 **且** 安全级别是 `remote_safe` 时, 才在 MCP 里单独出一个工具
+  (`agentxx_plugin_<插件 id>_<短名下划线>`)。
 
 ### 8.1.1 会话消息读写 (`agentxx_agent_session` v5)
 

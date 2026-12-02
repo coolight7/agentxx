@@ -50,6 +50,8 @@ struct AgentIfaces {
     const AgentxxPluginMountIface* mount = nullptr;
     /// "agentxx.agent.runtime": 会话运行时 (挂自己的根 / 开会话通道 / 事件驱动)
     const AgentxxPluginRuntimeIface* runtime = nullptr;
+    /// "agentxx.agent.control": 命令表 (注册 / 注销 / 调用命令)
+    const AgentxxPluginControlIface* control = nullptr;
     /// "<应用名>.broadcasts": 广播 (频道声明 / 发布 / 订阅 / 读当前值 / 结束)
     /// - 插件的通知面走它 (通知型功能埋点、事件、跨端数据都可用)
     const PluginxxBroadcastsIface* broadcasts = nullptr;
@@ -93,6 +95,8 @@ struct AgentIfaces {
         f.mount = queryInterface<AgentxxPluginMountIface>(host, AGENTXX_PLUGIN_IFACE_AGENT_MOUNT);
         f.runtime
             = queryInterface<AgentxxPluginRuntimeIface>(host, AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME);
+        f.control
+            = queryInterface<AgentxxPluginControlIface>(host, AGENTXX_PLUGIN_IFACE_AGENT_CONTROL);
         return f;
     }
 };
@@ -888,6 +892,47 @@ public:
             }
         );
         co_return r.ok() ? dataDirOfOwnInfo(r.text()) : std::string{};
+    }
+
+    /// 注册一条命令 (**协程形态**)
+    ///
+    /// - `spec` 里的视图要叫到本调用结束前保持有效 (函数内部会先拷贝);
+    /// - 失败时 `.ok()` 为 false, `.text()` 是原因
+    template<typename Ctx>
+    asio::awaitable<pluginxx::TableOpResult> registerControlCommand(
+        Ctx&                     ctx,
+        const ScopeRef&          agent,
+        const AgentxxPluginCommandSpec& spec
+    ) const {
+        auto ref  = agent;
+        auto copy = spec;
+        co_return co_await asyncTableOp(
+            ctx,
+            co_await asio::this_coro::executor,
+            [this, ref, copy](auto cb, auto ud, auto err) {
+                auto r = ref.raw();
+                return iface.control->register_command(host, &r, &copy, cb, ud, err);
+            }
+        );
+    }
+
+    /// 调用一条命令 (**协程形态**; 完成后 `.text()` 是 CLI 信封)
+    template<typename Ctx>
+    asio::awaitable<pluginxx::TableOpResult> callControlCommand(
+        Ctx&                            ctx,
+        const ScopeRef&                 agent,
+        const AgentxxPluginCommandRequest& request
+    ) const {
+        auto ref  = agent;
+        auto copy = request;
+        co_return co_await asyncTableOp(
+            ctx,
+            co_await asio::this_coro::executor,
+            [this, ref, copy](auto cb, auto ud, auto err) {
+                auto r = ref.raw();
+                return iface.control->call_command(host, &r, &copy, cb, ud, err);
+            }
+        );
     }
 
     /// 写入会话共享存储 (**协程形态**; `co_await` 后取 `.text()` 读 id)

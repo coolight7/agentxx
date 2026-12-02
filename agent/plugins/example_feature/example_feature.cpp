@@ -69,12 +69,116 @@ extern "C" PLUGINXX_EXPORT void agentxx_agent_plugin_create(
 }
 
 
+/// 命令执行体 (`echo`): 在插件执行线程上被调用, 当场回答
+///
+/// - 同步答完就调用 `cb`, 再返回“已受理”哨兵句柄 (没有可取消的操作);
+/// - 返回值是 NULL 会被当成"未受理", 所以不能用 NULL 表示"已经答完"。
+static PluginxxOperatorHandle* PLUGINXX_CALL exampleCommandEcho(
+    void*                      user_data,
+    const PluginxxStringView*  args_json,
+    const PluginxxStringView*  /*context_json*/,
+    AgentxxPluginCommandCallback cb,
+    void*                      cb_ud
+) {
+    auto* ctx = static_cast<FeatureCtx*>(user_data);
+    std::string argsText{"{}"};
+    if (args_json && args_json->data != nullptr) {
+        argsText.assign(args_json->data, static_cast<size_t>(args_json->size));
+    }
+    std::string out;
+    try {
+        const auto parsed = utilxx_base::Json::parse(argsText);
+        const auto text   = parsed.value<std::string>("text", "");
+        utilxx_base::Json data = utilxx_base::Json::object();
+        data["echo"]           = text;
+        data["beats"]          = ++ctx->counter;
+        out = utilxx_base::Json{{"ok", true}, {"data", std::move(data)}}.dump();
+    } catch (const std::exception& e) {
+        out = utilxx_base::Json{
+            {"ok", false},
+            {"error",
+             utilxx_base::Json{{"code", "invalid_args"}, {"message", e.what()}}}
+        }
+                  .dump();
+    }
+    if (cb != nullptr) {
+        const PluginxxStringView view{out.data(), static_cast<uint64_t>(out.size())};
+        cb(cb_ud, PLUGINXX_OPERATOR_OK, &view);
+    }
+    return AGENTXX_PLUGIN_COMMAND_SYNC_HANDLE;
+}
+
 /// 挂载事务 (mount): 登记实现行与通知订阅 (**协程形态**)
 /// - `ref` 为本次挂载的 agent 引用, 全部登记都记在该 agent 名下
 /// - 每条登记都是“提交 + `co_await`”: 提交就已经生效, 等结果只为了拿到拒绝原因
 static asio::awaitable<void>
     featureAgentSetup(FeatureCtx& ctx, agentxx::plugin::AgentRef ref) {
     using namespace agentxx::plugin;
+
+    // 0. 命令表 (agentxx.agent.control): 把两条命令开放给脚本 / MCP / 别的插件
+    //    - 表缺失时降级 (主程序较旧), 不影响插件加载
+    //    - 注册完成后命令立即生效; 卸载时由主程序按挂载记录撤销
+    if (ctx.iface.control && ctx.iface.control->register_command) {
+        struct CommandSeed {
+            const char* name;
+            const char* summary;
+            const char* params;
+            int32_t     safety;
+        };
+        const CommandSeed seeds[] = {
+            {"echo",
+             "回显 text 参数 (插件 example_feature 提供)",
+             R"({"type":"object","properties":{"text":{"type":"string","description":"要回显的内容"}},"required":["text"]})",
+             AGENTXX_PLUGIN_COMMAND_SAFETY_REMOTE_SAFE},
+            {"secret",
+             "只允许本机调用的示例命令",
+             R"({"type":"object","properties":{}})",
+             AGENTXX_PLUGIN_COMMAND_SAFETY_LOCAL},
+        };
+        for (const auto& seed : seeds) {
+            AgentxxPluginCommandSpec spec{};
+            spec.struct_size = sizeof(AgentxxPluginCommandSpec);
+            spec.name        = PluginStringView::from(std::string_view{seed.name});
+            spec.summary     = PluginStringView::from(std::string_view{seed.summary});
+            spec.params_json = PluginStringView::from(std::string_view{seed.params});
+            spec.safety      = seed.safety;
+            spec.faces       = AGENTXX_PLUGIN_COMMAND_FACE_ALL;
+            spec.mcp_tool    = seed.safety == AGENTXX_PLUGIN_COMMAND_SAFETY_REMOTE_SAFE ? 1 : 0;
+            spec.target_json = PluginStringView::from(std::string_view{});
+            spec.execute     = &exampleCommandEcho;
+            spec.execute_ud  = &ctx;
+            auto r           = co_await tableOpAsync(ctx, [&ctx, ref, spec](
+                                        auto cb, auto ud, auto err) {
+                auto raw = ref.raw();
+                return ctx.iface.control->register_command(ctx.host, &raw, &spec, cb, ud, err);
+            });
+            if (!r.ok()) {
+                throw std::runtime_error{
+                    fmt::format("example_feature: register_command({}) rejected: {}",
+                                seed.name,
+                                r.accepted() ? std::string(r.text()) : r.startError)
+                };
+            }
+        }
+        // 顺手调一下内置命令, 验证“插件 → 命令”这条路是通的
+        {
+            AgentxxPluginCommandRequest req{};
+            req.struct_size = sizeof(AgentxxPluginCommandRequest);
+            req.cmd         = PluginStringView::from(std::string_view{"app.ping"});
+            req.args_json   = PluginStringView::from(std::string_view{"{}"});
+            auto r          = co_await tableOpAsync(ctx, [&ctx, ref, req](
+                                            auto cb, auto ud, auto err) {
+                auto raw = ref.raw();
+                return ctx.iface.control->call_command(ctx.host, &raw, &req, cb, ud, err);
+            });
+            ctx.log.info(
+                r.ok() ? fmt::format("example_feature: app.ping -> {}", r.text())
+                       : fmt::format("example_feature: app.ping failed: {}", r.text())
+            );
+        }
+    } else {
+        ctx.log.info("example_feature: control iface unavailable, commands not registered");
+    }
 
     // 能力表缺失 (主程序太旧 / 清单未声明): 按"功能不可用"降级, 不影响加载
     if (!ctx.iface.capabilities || !ctx.iface.capabilities->register_capability) {

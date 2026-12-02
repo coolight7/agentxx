@@ -446,10 +446,10 @@ void checkTuiBlockNames(const fs::path& root, Violations& v) {
 ///   - 通用表 (`pluginxx.*`, 由插件框架声明): 数量 + 唯一 + 前缀;
 ///   - agent 业务表 (`agentxx.agent.*`): 数量 + 唯一 + 前缀;
 ///   - client 侧表 (`agentxx.client.*`): 数量 + 唯一 + 前缀;
-/// 同时要求 16 张 agent/client 业务表名都写进 `docs/zh-cn/design/plugins.md`
+/// 同时要求 17 张 agent/client 业务表名都写进 `docs/zh-cn/design/plugins.md`
 /// (文档漏写新表等于插件作者查不到 IID)。
 ///
-/// 数量约定: 9 张通用表 + 9 张 agent 业务表 = 18 (与 `PluginManager::kInterfaceTableCount`
+/// 数量约定: 9 张通用表 + 10 张 agent 业务表 = 19 (与 `PluginManager::kInterfaceTableCount`
 /// 一致); 6 张 client 自有表 (ui / session / wire / self / timer / keybind)。
 void checkInterfaceTableNames(const fs::path& root, Violations& v) {
     const auto genericHeader
@@ -472,7 +472,7 @@ void checkInterfaceTableNames(const fs::path& root, Violations& v) {
     // 表名分两族 —— 通用表 `plugin_*`, 业务表 `agent_*` / `client_*`
     const Group groups[] = {
         {&genericHeader, "PLUGINXX_IFACE_",             9,  "agentxx_plugin_", false},
-        {&agentHeader,   "AGENTXX_PLUGIN_IFACE_AGENT_", 9,  "agentxx_agent_",  true,
+        {&agentHeader,   "AGENTXX_PLUGIN_IFACE_AGENT_", 10, "agentxx_agent_",  true,
          "AGENTXX_TABLE_ID"},
         {&clientHeader,  "AGENTXX_IFACE_CLIENT_",       6,  "agentxx_client_", true,
          "AGENTXX_TABLE_ID"},
@@ -566,7 +566,7 @@ void checkInterfaceTableNames(const fs::path& root, Violations& v) {
 /// - 每张表在 `plugin_iface_meta.h` / `pluginxx/api/iface_meta.h` 里恰有一条
 ///   `IfaceMeta` 特化 (漏加特化不会编译失败, 只会让该表退化为"必须完整", 因此必须查)。
 ///
-/// 数量: 通用 9 + agent 业务 9 + client 业务 6 = 24 张。
+/// 数量: 通用 9 + agent 业务 10 + client 业务 6 = 25 张。
 void checkInterfaceTableQuadruple(const fs::path& root, Violations& v) {
     struct Group {
         const fs::path* file;
@@ -588,7 +588,7 @@ void checkInterfaceTableQuadruple(const fs::path& root, Violations& v) {
 
     const Group groups[] = {
         {&genericHeader, "PLUGINXX_IFACE_",             "通用",        9},
-        {&agentHeader,   "AGENTXX_PLUGIN_IFACE_AGENT_", "agent 业务",  9},
+        {&agentHeader,   "AGENTXX_PLUGIN_IFACE_AGENT_", "agent 业务",  10},
         {&clientHeader,  "AGENTXX_IFACE_CLIENT_",       "client 业务", 6 },
     };
 
@@ -785,10 +785,10 @@ void checkInterfaceTableQuadruple(const fs::path& root, Violations& v) {
             );
         }
     }
-    if (tableTotal != 24) {
+    if (tableTotal != 25) {
         v.push_back(
             "接口表合计为 " + std::to_string(tableTotal)
-            + ", 期望 24 (通用 9 + agent 9 + client 6)"
+            + ", 期望 25 (通用 9 + agent 10 + client 6)"
         );
     }
 }
@@ -819,6 +819,7 @@ void checkInterfaceTableLayout(const fs::path& root, Violations& v) {
          "register_command|unregister_command|show_toast|update_tool_decor|bind_action_handler|unbind_action_handler|open_overlay|close_overlay|register_ui_item|unregister_ui_item|list_ui_items|register_ui_content|unregister_ui_content|push_ui_content|list_ui_contents|update_ui_slot|define_ui_slot|undefine_ui_slot|list_ui_slots"
         },
         {"AgentxxClientWireIface",        "send_plugin_data"                                                                                                                                                                                                                                                                                                                  },
+        {"AgentxxPluginControlIface",     "register_command|unregister_command|call_command"                                                                                                                                                                                                                                                                    },
         {"AgentxxPluginGraphIface",
          "register_node_type|unregister_node_type|get_graph_json|get_graph_name|set_graph_json"                                                                                                                                                                                                                                                                               },
         {"AgentxxPluginModelIface",       "get_config"                                                                                                                                                                                                                                                                                                                        },
@@ -1384,10 +1385,10 @@ void checkInterfaceTableCount(const fs::path& root, Violations& v) {
     const size_t agentCount  = agentxx::plugin::PluginManager::kInterfaceTableCount;
     const size_t clientCount = agentxx::plugin::ClientPluginManager::kInterfaceTableCount;
 
-    // 数量本身: 9 张通用表 + 9 张 agent 业务表 / 10 张通用表 + 6 张 client 自有表
-    if (agentCount != 18) {
+    // 数量本身: 9 张通用表 + 10 张 agent 业务表 / 10 张通用表 + 6 张 client 自有表
+    if (agentCount != 19) {
         v.push_back(
-            "PluginManager::kInterfaceTableCount 应为 18 (9 通用 + 9 业务), 实际 "
+            "PluginManager::kInterfaceTableCount 应为 19 (9 通用 + 10 业务), 实际 "
             + std::to_string(agentCount)
         );
     }

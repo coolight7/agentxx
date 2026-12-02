@@ -144,7 +144,7 @@ schema 与生成物都一样。原因与写法见 [writing-style.md](docs/zh-cn/
 
 完整规则见 [plugins.md](docs/zh-cn/design/plugins.md)。
 
-接口表数量：agent 侧 **18 张**（9 张通用表 + 9 张业务表），client 侧 **16 张**（9 张通用表 +
+接口表数量：agent 侧 **19 张**（9 张通用表 + 10 张业务表），client 侧 **16 张**（9 张通用表 +
 `agentxx.net` + 6 张自有表 ui / session / wire / self / timer / keybind）。增删接口表要同时改
 `kInterfaceTableCount` 与文档，`boundaries` 会校验。
 

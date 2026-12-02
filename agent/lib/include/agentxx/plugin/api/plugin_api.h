@@ -373,6 +373,158 @@ typedef struct AgentxxPluginToolsIface {
     );
 } AgentxxPluginToolsIface;
 
+/* ==================== 接口表: 命令 (agentxx.agent.control) ==================== */
+
+/// 为什么要这张表: 命令有名字、参数结构、安全级别与统一信封, 与工具 (给模型调) 和
+/// capability (取值) 都不是一类。插件既需要把自己的功能开放给脚本 / MCP / 命令行,
+/// 也需要触发一条动作 (包括别的插件注册的命令)。
+///
+/// 注册进去的命令与内置命令同表、同参数检查、同安全级别、同答复信封;
+/// 只允许根 agent 在 `mount` 回调里注册 (与工具、权限、提示词一致)。
+#define AGENTXX_PLUGIN_IFACE_AGENT_CONTROL             AGENTXX_TABLE_ID("agent_control")
+#define AGENTXX_PLUGIN_IFACE_AGENT_CONTROL_VERSION     1
+#define AGENTXX_PLUGIN_IFACE_AGENT_CONTROL_MIN_VERSION 1
+/* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
+#define AGENTXX_PLUGIN_IFACE_AGENT_CONTROL_BASELINE_SIZE sizeof(AgentxxPluginControlIface)
+
+/// 安全级别: 默认本机与远程都能调 (远程要令牌范围够)
+#define AGENTXX_PLUGIN_COMMAND_SAFETY_REMOTE_SAFE 0
+/// 安全级别: 只接受本机来源 (远程一律 `permission_denied`)
+#define AGENTXX_PLUGIN_COMMAND_SAFETY_LOCAL 1
+
+/// 出口位 (按位或): 命令能从哪些地方调到
+#define AGENTXX_PLUGIN_COMMAND_FACE_HTTP   (1u << 0)
+#define AGENTXX_PLUGIN_COMMAND_FACE_MCP    (1u << 1)
+#define AGENTXX_PLUGIN_COMMAND_FACE_FFI    (1u << 2)
+/// 插件互调位: 不能去掉, 否则插件之间没法互相配合
+#define AGENTXX_PLUGIN_COMMAND_FACE_PLUGIN (1u << 3)
+#define AGENTXX_PLUGIN_COMMAND_FACE_ALL                                              \
+    (AGENTXX_PLUGIN_COMMAND_FACE_HTTP | AGENTXX_PLUGIN_COMMAND_FACE_MCP              \
+     | AGENTXX_PLUGIN_COMMAND_FACE_FFI | AGENTXX_PLUGIN_COMMAND_FACE_PLUGIN)
+
+/// 命令完成回调 (`call_command` 用)
+///
+/// - `status` = `PLUGINXX_OPERATOR_OK` 表示命令执行完毕, 业务结果看信封里的 `ok`;
+/// - `PLUGINXX_OPERATOR_FAILED` 表示命令没执行 (名字不存在 / 参数不合法 / 来源不允许),
+///   原因在信封的 `error` 里;
+/// - `PLUGINXX_OPERATOR_CANCELED` 表示被取消, 或命令所在的 agent 正在收尾;
+/// - `result_json` 是 CLI 信封 (`{"ok":true,"cmd":"…","runtimeId":"…","data":{…}}`)。
+/// 同步回答命令时返回的句柄
+///
+/// `AgentxxPluginCommandExecute` 用"是否为 NULL"区分受理与否; 已经当场回答完 (还没有
+/// 返回就调了 `cb`) 时没有可取消的操作, 返回这个哨兵值即可。主程序只判空, 不解引用。
+#define AGENTXX_PLUGIN_COMMAND_SYNC_HANDLE \
+    ((PluginxxOperatorHandle*) (uintptr_t) 1)
+
+typedef void (PLUGINXX_CALL* AgentxxPluginCommandCallback)(
+    void*                     ud,
+    int32_t                   status,
+    const PluginxxStringView* result_json
+);
+
+/// 命令的执行体 (`execute` 成员; 插件自己决定在哪个线程 / 怎么异步)
+/// - 返回 NULL = 没受理: 命令按 `internal` 失败, `error_out` 的内容带进信封的
+///   `error.message`;
+/// - 受理后 `cb` **恰好一次** (在插件自己的线程上);
+typedef PluginxxOperatorHandle*(PLUGINXX_CALL* AgentxxPluginCommandExecute)(
+    void*                     user_data,
+    const PluginxxStringView* args_json,
+    const PluginxxStringView* context_json,
+    AgentxxPluginCommandCallback cb,
+    void*                     cb_ud
+);
+
+/// 一条命令的注册内容
+/// - 字符串视图只在本次调用期间有效, 主程序先拷贝再执行;
+/// - `target_json` 为空时必须给 `execute`
+typedef struct AgentxxPluginCommandSpec {
+    /// `sizeof(AgentxxPluginCommandSpec)`; 0 = 基线布局
+    uint32_t struct_size;
+    uint32_t _reserved;
+
+    /// 短名 (如 `messages.list`); 对外全名是 `plugin.<插件 id>.<短名>`
+    PluginxxStringView name;
+    /// 一行说明 (出现在命令表与 MCP 工具描述里)
+    PluginxxStringView summary;
+    /// 参数结构 (JSON Schema 片段; 空视图 = 不带参数)
+    PluginxxStringView params_json;
+    /// 安全级别 (`AGENTXX_PLUGIN_COMMAND_SAFETY_*`)
+    int32_t safety;
+    /// 出口位 (`AGENTXX_PLUGIN_COMMAND_FACE_*` 的按位或; 0 = 全部出口)
+    uint32_t faces;
+    /// 非 0: 在 MCP 里单独成一个工具 (否则只经通用入口调)
+    int32_t mcp_tool;
+    /// 谁执行: 把已有的能力或广播直接暴露成命令 (二选一, 空 = 用 `execute`)
+    /// - `{"kind":"capability","id":"agentxx.xxx"}`
+    /// - `{"kind":"broadcast","id":"plugin.<插件 id>.<频道>"}`
+    PluginxxStringView target_json;
+
+    AgentxxPluginCommandExecute execute;
+    void*                       execute_ud;
+} AgentxxPluginCommandSpec;
+
+/// 一次命令调用 (与 HTTP `/cli` 的三种请求体一致)
+typedef struct AgentxxPluginCommandRequest {
+    uint32_t struct_size;
+    uint32_t _reserved;
+
+    /// 命令名 (与下面三者选一)
+    PluginxxStringView cmd;
+    /// 参数 JSON 对象
+    PluginxxStringView args_json;
+    /// 深链接写法 (`agentxx://send/?text=…`)
+    PluginxxStringView uri;
+    /// 命令行写法 (`["send","hello"]`)
+    PluginxxStringView argv_json;
+    /// 要落在哪个会话 (空 = 控制面的默认会话)
+    PluginxxStringView session_id;
+    /// 超时毫秒 (0 = 用命令自己的默认: `input.send` 一类没有上限)
+    int64_t timeout_ms;
+} AgentxxPluginCommandRequest;
+
+/// 命令表 (agentxx.agent.control)
+typedef struct AgentxxPluginControlIface {
+    int32_t  version;     ///< 主程序填 AGENTXX_PLUGIN_IFACE_AGENT_CONTROL_VERSION
+    uint32_t struct_size; ///< 主程序填 sizeof(AgentxxPluginControlIface)
+
+    /// 注册一条命令 (**异步**)
+    /// - 完成时命令已生效, 随后 `call_command` 能查到它;
+    /// - 短名只允许小写字母、数字、`_` 与 `.`, 不能带 `plugin.` 前缀;
+    /// - 不能覆盖内置命令; 同一 agent 里短名重复回 `ERR_CONFLICT`;
+    PluginxxOperatorHandle*(PLUGINXX_CALL* register_command)(
+        const PluginxxHost*             host,
+        const PluginxxScopeRef*         agent,
+        const AgentxxPluginCommandSpec* spec,
+        PluginxxOperatorCallback        cb,
+        void*                           ud,
+        PluginxxString*                 error_out
+    );
+
+    /// 注销本挂载注册的命令 (**异步**; 按全名或短名)
+    /// - 只能注销自己注册的: 别家的命令回 `ERR_NOT_OWNER`
+    PluginxxOperatorHandle*(PLUGINXX_CALL* unregister_command)(
+        const PluginxxHost*       host,
+        const PluginxxScopeRef*   agent,
+        const PluginxxStringView* name,
+        PluginxxOperatorCallback  cb,
+        void*                     ud,
+        PluginxxString*           error_out
+    );
+
+    /// 调用一条命令 (**异步**; 内置命令与插件命令同一个入口)
+    /// - 来源记为 `plugin.<插件 id>`, 等同本机来源 (审计里查得到是谁发的);
+    /// - 嵌套深度上限 8; 插件命令重入自身回 `permission_denied`;
+    /// - 取消用 `pluginxx.cancel` 的 `op_cancel`
+    PluginxxOperatorHandle*(PLUGINXX_CALL* call_command)(
+        const PluginxxHost*                host,
+        const PluginxxScopeRef*            agent,
+        const AgentxxPluginCommandRequest* request,
+        AgentxxPluginCommandCallback       cb,
+        void*                              ud,
+        PluginxxString*                    error_out
+    );
+} AgentxxPluginControlIface;
+
 /* ==================== 接口表: 工具权限声明 (agentxx.agent.permission) ==================== */
 
 #define AGENTXX_PLUGIN_IFACE_AGENT_PERMISSION             AGENTXX_TABLE_ID("agent_permission")

@@ -2,10 +2,14 @@
 #include "pluginxx/runtime/op_driver.h"
 
 #include "agentxx/agent/config_static.h"
+#include "agentxx/agent/context.h"
 #include "agentxx/agent/io/agent_io.h"
 #include "agentxx/agent/io/agent_io_transport.h"
 #include "agentxx/agent/resource_applier.h"
 #include "agentxx/agent/session_store.h"
+#include "agentxx/control/command.h"
+#include "agentxx/control/control_plane.h"
+#include "agentxx/control/deeplink.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/event/naming.h"
 #include "agentxx/plugin/plugin_framework.h"
@@ -300,7 +304,7 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_register_tool(
     PluginxxString*              error_out
 ) {
     return agentxx::plugin::guardVtableCall<PluginxxOperatorHandle*>(nullptr, [&]() {
-        if (spec == nullptr || agentxx::plugin::PluginStringView::empty(&spec->name)) {
+        if (spec == nullptr || agentxx::plugin::PluginStringView::empty(spec->name)) {
             setTableOpError(error_out, "register_tool: spec and tool name are required");
             return static_cast<PluginxxOperatorHandle*>(nullptr);
         }
@@ -343,7 +347,7 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_unregister_tool(
     PluginxxString*           error_out
 ) {
     return agentxx::plugin::guardVtableCall<PluginxxOperatorHandle*>(nullptr, [&]() {
-        if (agentxx::plugin::PluginStringView::empty(name)) {
+        if (agentxx::plugin::PluginStringView::empty(*name)) {
             setTableOpError(error_out, "unregister_tool: tool name is required");
             return static_cast<PluginxxOperatorHandle*>(nullptr);
         }
@@ -2882,6 +2886,572 @@ static const PluginxxNetIface g_ifaceNet = {
     /* cancel */ xx_net_cancel,
 };
 
+// ==================== 命令表 (agentxx.agent.control) ====================
+//
+// 三个成员: 注册 / 注销 / 调用。注册与注销走 `asyncScopedTableCall` (工作体在主程序
+// IO 线程执行, 命令表只在那条线程读写); 调用要等命令跑完才回结果, 所以不用
+// `startTableOp` (它只在工作体返回时完成一次), 而是自己建一个 `OpCore` 并在命令
+// 协程结束时完成它。
+
+/// 注册内容的自持拷贝 (字符串视图只在调用期间有效)
+struct CommandSpecKeep {
+    AgentxxPluginCommandSpec spec{};
+    std::string              name;
+    std::string              summary;
+    std::string              paramsJson;
+    std::string              targetJson;
+
+    explicit CommandSpecKeep(const AgentxxPluginCommandSpec& src) :
+        spec(src),
+        name(svToStr(src.name)),
+        summary(svToStr(src.summary)),
+        paramsJson(svToStr(src.params_json)),
+        targetJson(svToStr(src.target_json)) {
+        spec.name        = agentxx::plugin::PluginStringView::from(name);
+        spec.summary     = agentxx::plugin::PluginStringView::from(summary);
+        spec.params_json = agentxx::plugin::PluginStringView::from(paramsJson);
+        spec.target_json = agentxx::plugin::PluginStringView::from(targetJson);
+    }
+};
+
+/// 参数结构 (JSON Schema 片段) → 命令参数声明
+///
+/// 插件写的是标准 Schema (`properties` + `required`), 命令表要的是平坦参数列表;
+/// 不认识的类型按 `string` 处理 (参数检查只做"存在且类型可接受"的粗略判断)。
+static utilxx_base::Json parseJsonLoose(std::string_view text, utilxx_base::Json fallback) {
+    if (text.empty()) {
+        return fallback;
+    }
+    try {
+        auto parsed = utilxx_base::Json::parse(text);
+        if (!parsed.is_null()) {
+            return parsed;
+        }
+    } catch (const std::exception& e) {
+        XX_LOGW("plugin control: JSON parse failed: {}", e.what());
+    }
+    return fallback;
+}
+
+/// 结果文本 → JSON (合法 JSON 用解析结果, 否则当普通字符串)
+static utilxx_base::Json jsonOrString(std::string_view text) {
+    if (text.empty()) {
+        return utilxx_base::Json{};
+    }
+    try {
+        return utilxx_base::Json::parse(text);
+    } catch (const std::exception&) {
+        return utilxx_base::Json{std::string{text}};
+    }
+}
+
+static std::vector<control::CommandParam> parseCommandParams(std::string_view paramsJson) {
+    std::vector<control::CommandParam> out;
+    if (paramsJson.empty()) {
+        return out;
+    }
+    auto root = parseJsonLoose(paramsJson, utilxx_base::Json{});
+    if (!root.is_object()) {
+        return out;
+    }
+    std::set<std::string> required;
+    if (auto it = root.find("required"); it != root.end() && it->is_array()) {
+        for (const auto& item : *it) {
+            if (item.is_string()) {
+                required.insert(item.get<std::string>());
+            }
+        }
+    }
+    if (auto it = root.find("properties"); it != root.end() && it->is_object()) {
+        for (auto prop = it->begin(); prop != it->end(); ++prop) {
+            control::CommandParam param;
+            param.name     = prop.key();
+            param.type     = prop->is_object() ? prop->value("type", std::string{"string"})
+                                               : std::string{"object"};
+            param.required = required.contains(param.name);
+            param.summary  = prop->is_object() ? prop->value("description", std::string{})
+                                               : std::string{};
+            out.push_back(std::move(param));
+        }
+    }
+    return out;
+}
+
+/// 命令执行上下文的等待点 (插件侧的回调经它叫醒命令协程)
+class CommandReply {
+public:
+
+    using Chan = asio::experimental::concurrent_channel<
+        void(utilxx_base::AsioErrorCode, std::pair<int32_t, std::string>)>;
+
+    explicit CommandReply(asio::any_io_executor ex) :
+        chan_(std::make_shared<Chan>(std::move(ex), 1)) {}
+
+    std::shared_ptr<Chan> chan() const {
+        return chan_;
+    }
+
+private:
+
+    std::shared_ptr<Chan> chan_;
+};
+
+/// 插件执行体 (或能力) 的回调: 只负责把结果扔回等待点, 自己释放
+static void PLUGINXX_CALL commandReplyDone(
+    void*                     ud,
+    int32_t                   status,
+    const PluginxxStringView* result_json
+) {
+    std::unique_ptr<CommandReply> reply{static_cast<CommandReply*>(ud)};
+    if (!reply || !reply->chan()) {
+        return;
+    }
+    std::string payload;
+    if (result_json && result_json->data != nullptr) {
+        payload.assign(result_json->data, static_cast<size_t>(result_json->size));
+    }
+    reply->chan()->try_send(utilxx_base::AsioErrorCode{}, std::make_pair(status, std::move(payload)));
+}
+
+/// 把一条命令的注册内容变成命令表条目
+///
+/// 处理函数分两种执行体:
+/// - 插件给了 `execute`: 在插件自己的执行线程上调它 (主程序 io 线程不执行插件代码);
+/// - 只给了 `target_json`: 能力走 `PluginManager::emitPoint`, 广播走广播服务。
+static control::CommandSpec buildPluginCommandSpec(
+    PluginInstance*                inst,
+    std::shared_ptr<PluginManager> mgr,
+    std::string                    agentId,
+    const AgentxxPluginCommandSpec& raw
+) {
+    control::CommandSpec spec;
+    const std::string    shortName = svToStr(raw.name);
+    const std::string    source    = fmt::format("plugin.{}", inst->name);
+    spec.name    = fmt::format("{}.{}", source, shortName);
+    spec.summary = svToStr(raw.summary);
+    spec.source  = source;
+    spec.safety  = raw.safety == AGENTXX_PLUGIN_COMMAND_SAFETY_LOCAL
+                       ? control::CommandSafety::Local
+                       : control::CommandSafety::RemoteSafe;
+    const uint32_t faces = raw.faces == 0 ? AGENTXX_PLUGIN_COMMAND_FACE_ALL : raw.faces;
+    // 插件互调位不能去掉: 插件之间需要能互相调
+    const uint32_t allFaces = faces | AGENTXX_PLUGIN_COMMAND_FACE_PLUGIN;
+    uint32_t       mask     = 0;
+    if ((allFaces & AGENTXX_PLUGIN_COMMAND_FACE_HTTP) != 0) {
+        mask |= control::CommandFace::Http;
+    }
+    if ((allFaces & AGENTXX_PLUGIN_COMMAND_FACE_MCP) != 0) {
+        mask |= control::CommandFace::Mcp;
+    }
+    if ((allFaces & AGENTXX_PLUGIN_COMMAND_FACE_FFI) != 0) {
+        mask |= control::CommandFace::Ffi;
+    }
+    if ((allFaces & AGENTXX_PLUGIN_COMMAND_FACE_PLUGIN) != 0) {
+        mask |= control::CommandFace::Plugin;
+    }
+    spec.faces  = mask;
+    spec.params = parseCommandParams(svToStr(raw.params_json));
+    // MCP 里单独出工具要插件明说: 默认只经通用入口 `agentxx_command` 调用
+    spec.mcpTool = raw.mcp_tool != 0;
+
+    auto               execute    = raw.execute;
+    void*              executeUd  = raw.execute_ud;
+    const std::string  targetJson = svToStr(raw.target_json);
+    spec.handler = [inst, mgr, agentId, execute, executeUd, targetJson](
+                       control::CommandCall& call
+                   ) -> asio::awaitable<control::CommandOutcome> {
+        const auto ex = co_await asio::this_coro::executor;
+        // 命令协调器已经把参数拼成 JSON 对象: 插件拿到的是同一份文本
+        const std::string argsText = call.args.dump();
+        utilxx_base::Json context   = utilxx_base::Json::object();
+        context["cmd"]       = call.source;
+        context["source"]    = call.source;
+        context["sessionId"] = call.sessionId;
+        if (!targetJson.empty()) {
+            // 只声明了能力或频道: 这里直接调它, 不需要回到插件线程
+            auto target = parseJsonLoose(targetJson, utilxx_base::Json{});
+            const auto kind = target.value("kind", std::string{});
+            const auto id   = target.value("id", std::string{});
+            if (kind == "capability" && !id.empty()) {
+                auto result = co_await mgr->emitPoint(agentId, id, argsText);
+                if (!result.has_value()) {
+                    co_return control::CommandOutcome::failure(
+                        control::CommandError::Internal,
+                        fmt::format("能力没有给出结果: {}", id)
+                    );
+                }
+                utilxx_base::Json data = utilxx_base::Json::object();
+                data["result"]         = jsonOrString(*result);
+                co_return control::CommandOutcome::success(std::move(data));
+            }
+            if (kind == "broadcast" && !id.empty()) {
+                std::string error;
+                if (auto b = mgr->broadcasts(); !b || !b->publish(id, argsText, inst->name, &error)) {
+                    co_return control::CommandOutcome::failure(
+                        control::CommandError::Internal,
+                        error.empty() ? std::string{"广播发布失败"} : error
+                    );
+                }
+                utilxx_base::Json data = utilxx_base::Json::object();
+                data["published"]      = true;
+                co_return control::CommandOutcome::success(std::move(data));
+            }
+            co_return control::CommandOutcome::failure(
+                control::CommandError::InvalidArgs,
+                "target_json 只支持 capability / broadcast"
+            );
+        }
+        if (execute == nullptr) {
+            co_return control::CommandOutcome::failure(
+                control::CommandError::Internal,
+                "命令没有执行体 (execute 与 target_json 都为空)"
+            );
+        }
+
+        // 有执行体: 把执行交给插件线程, 结果经等待点回来
+        // - 等待点用裸指针交给回调 (回调负责释放), 所以闭包可拷贝 (postToPluginIo 要 std::function)
+        auto*       reply       = new CommandReply(ex);
+        auto        chan        = reply->chan();
+        std::string contextText = context.dump();
+        mgr->postToPluginIo([reply, execute, executeUd, argsText, contextText]() mutable {
+            const PluginxxStringView argsView{argsText.data(),
+                                               static_cast<uint64_t>(argsText.size())};
+            const PluginxxStringView ctxView{contextText.data(),
+                                             static_cast<uint64_t>(contextText.size())};
+            auto* handle = execute(executeUd,
+                                   &argsView,
+                                   &ctxView,
+                                   &commandReplyDone,
+                                   reply);
+            // 受理时回调所有权归插件; 未受理由这里交回失败
+            if (handle == nullptr) {
+                commandReplyDone(reply, PLUGINXX_OPERATOR_FAILED, nullptr);
+            }
+        });
+        auto received = co_await agentxx::util::catchErrorAsync<
+            std::optional<std::pair<int32_t, std::string>>>(
+            [&]() -> asio::awaitable<std::optional<std::pair<int32_t, std::string>>> {
+                auto value = co_await chan->async_receive(asio::use_awaitable);
+                co_return value;
+            },
+            [&](std::string) -> asio::awaitable<std::optional<std::pair<int32_t, std::string>>> {
+                co_return std::nullopt;
+            }
+        );
+        if (!received.has_value()) {
+            co_return control::CommandOutcome::failure(
+                control::CommandError::Canceled,
+                "命令执行被取消"
+            );
+        }
+        const auto& [status, payload] = *received;
+        if (status != PLUGINXX_OPERATOR_OK) {
+            co_return control::CommandOutcome::failure(
+                control::CommandError::Internal,
+                payload.empty() ? std::string{"命令执行失败"} : payload
+            );
+        }
+        utilxx_base::Json data = utilxx_base::Json::object();
+        data["result"]         = jsonOrString(payload);
+        co_return control::CommandOutcome::success(std::move(data));
+    };
+    return spec;
+}
+
+static PluginxxOperatorHandle* PLUGINXX_CALL xx_control_register_command(
+    const PluginxxHost*             host,
+    const PluginxxScopeRef*         agent,
+    const AgentxxPluginCommandSpec* spec,
+    PluginxxOperatorCallback        cb,
+    void*                           ud,
+    PluginxxString*                 error_out
+) {
+    return agentxx::plugin::guardVtableCall<PluginxxOperatorHandle*>(nullptr, [&]() {
+        if (spec == nullptr || agentxx::plugin::PluginStringView::empty(&spec->name)) {
+            setTableOpError(error_out, "register_command: spec and name are required");
+            return static_cast<PluginxxOperatorHandle*>(nullptr);
+        }
+        if (!specSizeOk<AgentxxPluginCommandSpec>(spec->struct_size)) {
+            setTableOpError(error_out, "register_command: spec.struct_size is invalid");
+            return static_cast<PluginxxOperatorHandle*>(nullptr);
+        }
+        auto keep = std::make_shared<CommandSpecKeep>(*spec);
+        return asyncScopedTableCall(
+            host,
+            agent,
+            cb,
+            ud,
+            error_out,
+            "control.register_command",
+            [keep](
+                PluginInstance*         inst,
+                PluginManager*          mgr,
+                const PluginxxScopeRef& ref
+            ) -> std::string {
+                if (!control::CommandRegistry::isValidPluginShortName(keep->name)) {
+                    throw TableOpError(
+                        "短名只能用大写字母以外的字符: 小写字母/数字/_/. 且不能带 plugin. 前缀"
+                    );
+                }
+                auto& mount = mountOfOrThrow(mgr, ref, "control.register_command");
+                auto ctx   = mount.agentContext();
+                if (!ctx || !ctx->controlPlane) {
+                    throw TableOpError("本 agent 没有控制面: 无法注册命令");
+                }
+                auto plane = ctx->controlPlane;
+                auto built = buildPluginCommandSpec(inst, mount.host(), mount.agentId(), keep->spec);
+                auto error = plane->registerPluginCommand(std::move(built));
+                if (!error.empty()) {
+                    throw TableOpError(error);
+                }
+                return std::string{};
+            }
+        );
+    });
+}
+
+static PluginxxOperatorHandle* PLUGINXX_CALL xx_control_unregister_command(
+    const PluginxxHost*       host,
+    const PluginxxScopeRef*   agent,
+    const PluginxxStringView* name,
+    PluginxxOperatorCallback  cb,
+    void*                     ud,
+    PluginxxString*           error_out
+) {
+    return agentxx::plugin::guardVtableCall<PluginxxOperatorHandle*>(nullptr, [&]() {
+        if (agentxx::plugin::PluginStringView::empty(name)) {
+            setTableOpError(error_out, "unregister_command: name is required");
+            return static_cast<PluginxxOperatorHandle*>(nullptr);
+        }
+        auto wanted = svToStr(name);
+        return asyncScopedTableCall(
+            host,
+            agent,
+            cb,
+            ud,
+            error_out,
+            "control.unregister_command",
+            [wanted](
+                PluginInstance*         inst,
+                PluginManager*          mgr,
+                const PluginxxScopeRef& ref
+            ) -> std::string {
+                auto& mount = mountOfOrThrow(mgr, ref, "control.unregister_command");
+                auto ctx   = mount.agentContext();
+                if (!ctx || !ctx->controlPlane) {
+                    throw TableOpError("本 agent 没有控制面: 无法注销命令");
+                }
+                // 短名补上自己的前缀; 带别的插件前缀直接拒绝
+                const std::string ownPrefix = fmt::format("plugin.{}.{}", inst->name, "");
+                std::string       full      = wanted;
+                if (full.rfind("plugin.", 0) != 0) {
+                    full = fmt::format("plugin.{}.{}", inst->name, wanted);
+                } else if (full.rfind(ownPrefix, 0) != 0) {
+                    throw TableOpError("ERR_NOT_OWNER: 只能注销本插件注册的命令");
+                }
+                if (!ctx->controlPlane->unregisterPluginCommand(full)) {
+                    throw TableOpError(fmt::format("命令不存在: {}", full));
+                }
+                return std::string{};
+            }
+        );
+    });
+}
+
+/// 调用一条命令: 自己建 `OpCore` 并在命令协程结束时完成它
+///
+/// 为什么不用 `startTableOp`: 那个入口只在工作体**返回**时完成一次, 而命令要等
+/// 协程跑完 (可能很久, `input.send` 还要等一整轮)。这里用同一套 `OpCore` 完成通道:
+/// 受理时先登记回调, 命令协程结束时 `onDoneCore` 把结果交回插件线程。
+static PluginxxOperatorHandle* PLUGINXX_CALL xx_control_call_command(
+    const PluginxxHost*                host,
+    const PluginxxScopeRef*            agent,
+    const AgentxxPluginCommandRequest* request,
+    AgentxxPluginCommandCallback       cb,
+    void*                              ud,
+    PluginxxString*                    error_out
+) {
+    return agentxx::plugin::guardVtableCall<PluginxxOperatorHandle*>(nullptr, [&]() {
+        if (request == nullptr) {
+            setTableOpError(error_out, "call_command: request is required");
+            return static_cast<PluginxxOperatorHandle*>(nullptr);
+        }
+        ScopeRefKeep scope{agent};
+        if (!scope.valid) {
+            setTableOpError(error_out, "call_command: agent reference is invalid");
+            return static_cast<PluginxxOperatorHandle*>(nullptr);
+        }
+        auto call = enterHost(host);
+        if (!call.ok()) {
+            setTableOpError(error_out, "plugin runtime is unavailable");
+            return static_cast<PluginxxOperatorHandle*>(nullptr);
+        }
+        const auto cmdText      = svToStr(request->cmd);
+        const auto argsText     = svToStr(request->args_json);
+        const auto uriText      = svToStr(request->uri);
+        const auto argvText     = svToStr(request->argv_json);
+        const auto sessionText  = svToStr(request->session_id);
+        if (cmdText.empty() && uriText.empty() && argvText.empty()) {
+            setTableOpError(error_out, "call_command: cmd / uri / argv_json 需要一个");
+            return static_cast<PluginxxOperatorHandle*>(nullptr);
+        }
+        auto& runtime = call.manager()->runtime();
+        std::shared_ptr<OpCore> core;
+        try {
+            core = OpCore::createDetached(runtime, "control.call_command");
+            core->accept();
+        } catch (const std::exception& e) {
+            setTableOpError(error_out, e.what());
+            return static_cast<PluginxxOperatorHandle*>(nullptr);
+        }
+        // 完成回调: 命令协程结束时由 `onDoneCore` 经这条处理器交回插件线程
+        auto mgr  = call.manager();
+        auto inst = call.instance();
+        core->setCompletionHandler([cb, ud](int32_t status, std::string_view payload) {
+            if (cb == nullptr) {
+                return;
+            }
+            const PluginxxStringView view{payload.data(), static_cast<uint64_t>(payload.size())};
+            cb(ud, status, &view);
+        });
+
+        auto handle = core->handle();
+        auto ex     = mgr->ioExecutor();
+        if (!ex) {
+            setTableOpError(error_out, "call_command: plugin runtime has no IO executor");
+            return static_cast<PluginxxOperatorHandle*>(nullptr);
+        }
+        asio::post(
+            ex,
+            [core,
+             mgr,
+             inst,
+             scope,
+             ex,
+             cmdText,
+             argsText,
+             uriText,
+             argvText,
+             sessionText]() mutable {
+                auto ref = scope.ref();
+                if (!scopeOk(mgr, &ref)) {
+                    core->pluginFailure("call_command: agent reference is invalid");
+                    return;
+                }
+                auto mount = static_cast<PluginMount*>(nullptr);
+                try {
+                    mount = &mountOfOrThrow(mgr, ref, "control.call_command");
+                } catch (const std::exception& e) {
+                    core->pluginFailure(e.what());
+                    return;
+                }
+                auto ctx = mount->agentContext();
+                if (!ctx || !ctx->controlPlane) {
+                    core->pluginFailure("本 agent 没有控制面: 无法调用命令");
+                    return;
+                }
+                auto plane = ctx->controlPlane;
+
+                // 三种请求写法归一到一次命令调用 (与 HTTP /cli 一致)
+                std::string        cmd  = cmdText;
+                utilxx_base::Json  args = utilxx_base::Json::object();
+                std::string        session = sessionText;
+                if (!argsText.empty()) {
+                    auto parsed = parseJsonLoose(argsText, utilxx_base::Json{});
+                    if (parsed.is_object()) {
+                        args = std::move(parsed);
+                    }
+                }
+                if (cmd.empty() && !argvText.empty()) {
+                    auto list = parseJsonLoose(argvText, utilxx_base::Json{});
+                    if (list.is_array()) {
+                        std::vector<std::string> items;
+                        for (const auto& item : list) {
+                            if (item.is_string()) {
+                                items.push_back(item.get<std::string>());
+                            }
+                        }
+                        for (size_t i = 0; i + 1 < items.size(); ++i) {
+                            if (items[i] == "--cmd") {
+                                cmd = items[i + 1];
+                            } else if (items[i] == "--args") {
+                                auto parsed = parseJsonLoose(items[i + 1], utilxx_base::Json{});
+                                if (parsed.is_object()) {
+                                    args = std::move(parsed);
+                                }
+                            } else if (items[i] == "--session") {
+                                session = items[i + 1];
+                            }
+                        }
+                    }
+                }
+                if (cmd.empty() && !uriText.empty()) {
+                    std::string linkError;
+                    auto        link = control::deeplink::parse(uriText, linkError);
+                    if (!link.has_value()) {
+                        auto envelopeText = utilxx_base::Json{
+                            {"ok", false},
+                            {"error",
+                             utilxx_base::Json{{"code", "invalid_args"}, {"message", linkError}}}
+                        }
+                                                .dump();
+                        PluginxxStringView view{envelopeText.data(),
+                                                static_cast<uint64_t>(envelopeText.size())};
+                        core->onDoneCore(core.get(), PLUGINXX_OPERATOR_FAILED, &view);
+                        return;
+                    }
+                    cmd  = link->cmd;
+                    args = link->args;
+                    if (!link->sessionId.empty()) {
+                        session = link->sessionId;
+                    }
+                }
+
+                auto done = [core](std::string text) mutable {
+                    if (text.empty()) {
+                        core->onDoneCore(core.get(), PLUGINXX_OPERATOR_OK, nullptr);
+                        return;
+                    }
+                    PluginxxStringView view{text.data(), static_cast<uint64_t>(text.size())};
+                    core->onDoneCore(core.get(), PLUGINXX_OPERATOR_OK, &view);
+                };
+
+                asio::co_spawn(
+                    ex,
+                    [plane, cmd, args, session, inst, done]() mutable -> asio::awaitable<void> {
+                        control::CommandCall call;
+                        call.face      = control::CommandFace::Plugin;
+                        call.fromLocal = true;
+                        call.source
+                            = fmt::format("plugin.{}", inst ? inst->name : std::string{"?"});
+                        call.sessionId = session;
+                        call.nested    = 1;
+                        call.args      = args;
+                        auto outcome   = co_await plane->runCommand(cmd, std::move(call));
+                        auto envelope = control::makeCliEnvelope(
+                            cmd,
+                            plane->runtimeId(),
+                            0,
+                            outcome
+                        );
+                        done(envelope.dump());
+                    },
+                    asio::detached
+                );
+            }
+        );
+        return handle;
+    });
+}
+
+static const AgentxxPluginControlIface g_ifaceControl = {
+    /* version */ AGENTXX_PLUGIN_IFACE_AGENT_CONTROL_VERSION,
+    /* struct_size */ sizeof(AgentxxPluginControlIface),
+    /* register_command */ xx_control_register_command,
+    /* unregister_command */ xx_control_unregister_command,
+    /* call_command */ xx_control_call_command,
+};
+
 static const PluginxxHostVtable g_hostVtable = {
     /* struct_size */ sizeof(PluginxxHostVtable),
     /* version */ PLUGINXX_HOST_VTABLE_VERSION,
@@ -2893,7 +3463,6 @@ static const PluginxxHostVtable g_hostVtable = {
 const PluginxxHostVtable* PluginManager::hostVtable() {
     return &g_hostVtable;
 }
-
 const void* PLUGINXX_CALL xx_query_interface(const PluginxxHost*, const PluginxxStringView* iid) {
     if (!iid || !iid->data) {
         return nullptr;
@@ -2937,6 +3506,9 @@ const void* PLUGINXX_CALL xx_query_interface(const PluginxxHost*, const Pluginxx
     }
     if (n == AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME) {
         return &g_ifaceRuntime;
+    }
+    if (n == AGENTXX_PLUGIN_IFACE_AGENT_CONTROL) {
+        return &g_ifaceControl;
     }
     return nullptr;
 }
