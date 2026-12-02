@@ -31,6 +31,11 @@ struct CliTarget {
     bool local = true;
     /// 注册文件里的身份 (远程目标为空)
     control::RuntimeIdentity identity;
+    /// 对端应用类型 (0 未知 / 1 musicxx / 2 lumenxx / 3 agentxx)
+    /// - 音乐系只认 `/control` 私有指令号, 所以发命令前要先看这个值
+    int appType = 0;
+    /// 对端显示名 (来自发现表; 本机目标为空)
+    std::string deviceName;
 };
 
 /// 一次 HTTP 调用的结果
@@ -106,6 +111,9 @@ CliReply callCliCommand(
 
 /// GET 一个 JSON 端点 (`/cli/ping`、`/cli/list`)
 CliReply callCliGet(const CliTarget& target, std::string_view path, int timeoutSeconds);
+
+/// 向 musicxx / lumenxx 要一份 `/active` (它们的身份与端口; 音乐系没有 `/cli/ping`)
+CliReply peerActive(const CliTarget& target, int timeoutSeconds);
 
 /// 转发一条深链接 (`POST /cli {"uri": …}`)
 /// - 链接原样给目标 runtime, 由它的命令表解析与鉴权; 接收进程只负责选目标

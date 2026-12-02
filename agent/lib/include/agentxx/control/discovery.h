@@ -51,6 +51,7 @@ public:
     struct Device {
         std::string              cid;
         std::string              name;
+        /// TXT 里的 `app` 字段 (音乐系不写这个字段, 所以常为空)
         std::string              app;
         std::string              platform;
         std::string              mode;
@@ -65,6 +66,10 @@ public:
         bool                     self       = false;
 
         utilxx_base::Json toJson() const;
+
+        /// 按 `appType` 给出应用名 (`musicxx` / `lumenxx` / `agentxx`; 0 = `unknown`)
+        /// - 音乐系不在 TXT 里写 `app`, 列表与目标选择靠这个值分辨对方是谁
+        static const char* appTypeName(int appType) noexcept;
     };
 
     static std::shared_ptr<Discovery>

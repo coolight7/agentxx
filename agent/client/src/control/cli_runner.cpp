@@ -8,6 +8,7 @@
 #include "agentxx/control/uri_scheme.h"
 #include "agentxx/version.h"
 #include "fmt/format.h"
+#include "utilxx_base/string_util.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -69,7 +70,7 @@ const std::set<std::string>& valueOptions() {
         "--model",   "--types",    "--for",     "--count",   "--limit",    "--args",
         "--attach",  "--id",       "--name",    "--scope",   "--cmd",      "--text",
         "--level",   "--keyword",  "--address", "--title",   "--path",     "--host",
-        "--port",    "--uri",
+        "--port",    "--uri",     "--app",
     };
     return names;
 }
@@ -121,6 +122,7 @@ void printUsage(std::ostream& os) {
 
 选项
   --target <值>       目标 runtime ID / 显示名 / 局域网设备 id / ip:port
+  --app <类型>        指定对端类型: agentxx / musicxx / lumenxx (默认按发现表判断)
   --password <凭据>   远程密码或令牌 (--token 为旧别名); 本机目标不需要
   --json              原样打印响应 JSON (脚本用)
   --timeout <秒>      单次请求超时, 默认 30
@@ -217,6 +219,15 @@ std::string formatAge(int64_t ageMs) {
     return fmt::format("{} 天前", ageMs / (24LL * 60 * 60 * 1000));
 }
 
+/// 设备的应用名: TXT 里的 `app` 优先, 没有时按 `appType` 说 (音乐系不写 `app`)
+std::string deviceApp(const utilxx_base::Json& device) {
+    auto app = device.value("app", std::string{});
+    if (!app.empty()) {
+        return app;
+    }
+    return device.value("appName", std::string{});
+}
+
 std::string currentWorkDir() {
     std::error_code ec;
     auto            path = fs::current_path(ec);
@@ -293,7 +304,22 @@ bool prepareTarget(const Invocation& inv, CliTarget& target, std::string& error)
         return false;
     }
     target = std::move(*resolved);
-    if (!target.local && target.credential.empty()) {
+    // `--app` 显式指定对端类型: 对端不广播 appType 或发现表猜不出来时用
+    if (auto app = inv.option("app"); !app.empty() && app != "auto") {
+        if (app == "agentxx") {
+            target.appType = 3;
+        } else if (app == "musicxx") {
+            target.appType = 1;
+        } else if (app == "lumenxx") {
+            target.appType = 2;
+        } else {
+            error = fmt::format("--app 只支持 agentxx / musicxx / lumenxx / auto, 收到 `{}`", app);
+            return false;
+        }
+    }
+    // 只有确定对端是 agentxx 时才强制要凭据; 音乐系的 `/active`、`/control` 可能不需要令牌,
+    // 何况 `ip:port` 写法不知道对方是谁 —— 让对端自己回 4001 比在这里猜更准
+    if (!target.local && target.credential.empty() && target.appType == 3) {
         error = "目标是远程设备, 需要 --password <凭据>";
         return false;
     }
@@ -393,7 +419,7 @@ int commandList(const Invocation& inv) {
             std::cout << fmt::format(
                 "   {:<12} {:<10} {}:{:<18} {}\n",
                 device.value("cid", std::string{}),
-                device.value("app", std::string{}),
+                deviceApp(device),
                 device.value("address", std::string{}),
                 device.value("port", 0),
                 device.value("name", std::string{})
@@ -491,7 +517,10 @@ int commandPing(const Invocation& inv) {
         std::cerr << "[cli] " << error << "\n";
         return static_cast<int>(CliExitCode::NoTarget);
     }
-    auto reply = callCliGet(target, control::kRouteCliPing, inv.timeoutSeconds);
+    // 音乐系没有 `/cli/ping`, 用它们的 `/active` 代替
+    const bool music = !target.local && (target.appType == 1 || target.appType == 2);
+    auto       reply = music ? peerActive(target, inv.timeoutSeconds)
+                             : callCliGet(target, control::kRouteCliPing, inv.timeoutSeconds);
     if (inv.json) {
         std::cout << (reply.body.is_null() ? utilxx_base::Json::object() : reply.body).dump()
                   << "\n";
@@ -500,6 +529,18 @@ int commandPing(const Invocation& inv) {
     if (!reply.ok()) {
         printFailure(reply, false);
         return exitCodeForReply(reply);
+    }
+    if (music) {
+        const auto data = reply.body.value("data", utilxx_base::Json::object());
+        std::cout << fmt::format(
+            "{} ({}) {}:{} 版本={}\n",
+            data.value("clientId", std::string{}),
+            data.value("viewName", std::string{}),
+            data.value("platform", std::string{}),
+            data.value("httpPort", 0),
+            data.value("version", 0)
+        );
+        return 0;
     }
     const auto lan = reply.body.value("lan", utilxx_base::Json::object());
     std::cout << fmt::format(
@@ -589,6 +630,17 @@ int commandSend(const Invocation& inv) {
     const auto data = reply.body.value("data", utilxx_base::Json::object());
     if (data.value("ack", std::string{}) == "queued" && !inv.quiet) {
         std::cerr << "[cli] 已排队, 等前面的轮次结束\n";
+    }
+    if (inv.flags.contains("--no-wait")) {
+        // 不等本轮: 没有回答可打印, 只报告受理结果 (会话与队列条目 id)
+        if (!inv.quiet) {
+            std::cout << fmt::format(
+                "已提交 session={} item={}\n",
+                data.value("session", std::string{"-"}),
+                data.value("itemId", std::string{"-"})
+            );
+        }
+        return 0;
     }
     const auto message = data.value("message", std::string{});
     if (!message.empty()) {
@@ -877,7 +929,7 @@ int commandDevices(const Invocation& inv) {
         std::cout << fmt::format(
             "  {:<12} {:<10} {}:{} {}\n",
             device.value("cid", std::string{}),
-            device.value("app", std::string{}),
+            deviceApp(device),
             device.value("address", std::string{}),
             device.value("port", 0),
             device.value("name", std::string{})
@@ -1154,7 +1206,14 @@ int runControlCli(int argc, char** argv) {
     std::vector<std::string> args;
     args.reserve(static_cast<size_t>(argc > 1 ? argc - 1 : 0));
     for (int i = 1; i < argc; ++i) {
+#if XX_IS_WIN_D
+        // Windows 的 `char** argv` 用的是控制台代码页 (简体中文系统上是 GBK)。
+        // 非 UTF-8 的正文直接当 JSON 发出去会让服务端回 `invalid_json`, 所以先转一次;
+        // 已经是合法 UTF-8 的内容原样保留。
+        args.push_back(utilxx_base::autoTryConvertToUtf8(argv[i]));
+#else
         args.emplace_back(argv[i]);
+#endif
     }
 
     Invocation  inv;

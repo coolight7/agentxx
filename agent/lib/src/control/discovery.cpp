@@ -26,12 +26,27 @@ constexpr size_t kTxtEntryLimit = 255;
 
 } // namespace
 
+const char* Discovery::Device::appTypeName(int appType) noexcept {
+    switch (appType) {
+        case 1:
+            return "musicxx";
+        case 2:
+            return "lumenxx";
+        case 3:
+            return "agentxx";
+        default:
+            return "unknown";
+    }
+}
+
 utilxx_base::Json Discovery::Device::toJson() const {
     utilxx_base::Json out = utilxx_base::Json::object();
     out["cid"]             = cid;
     out["name"]            = name;
     out["app"]             = app;
     out["appType"]         = appType;
+    // 音乐系不在 TXT 里写 app, 列表靠 appType 分辨对方是谁
+    out["appName"]         = appTypeName(appType);
     out["platform"]        = platform;
     out["mode"]            = mode;
     out["address"]         = address;

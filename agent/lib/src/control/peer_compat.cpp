@@ -37,6 +37,15 @@ std::optional<Entry> lookup(int64_t id) {
     return std::nullopt;
 }
 
+std::optional<int64_t> idOf(std::string_view cmd) {
+    for (const auto& entry : kEntries) {
+        if (entry.cmd == cmd) {
+            return entry.id;
+        }
+    }
+    return std::nullopt;
+}
+
 std::string sessionIdOf(const utilxx_base::Json& body) {
     if (auto session = stringField(body, "sessionId"); !session.empty()) {
         return session;

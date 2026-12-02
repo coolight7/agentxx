@@ -37,6 +37,9 @@ struct Entry {
 /// 指令号 → 命令; 不在表里返回空
 std::optional<Entry> lookup(int64_t id);
 
+/// 命令 → 指令号 (发指令给 musicxx / lumenxx 时用); 没有对应的命令返回空
+std::optional<int64_t> idOf(std::string_view cmd);
+
 /// 把 `/control` 请求体转成命令参数
 /// - 只取认识的字面字段, 其余忽略: 对方会带上自己需要的额外字段
 utilxx_base::Json argsFor(const Entry& entry, const utilxx_base::Json& body);

@@ -3,6 +3,7 @@
 #include "agentxx/control/constants.h"
 #include "agentxx/control/identity.h"
 #include "agentxx/control/json_util.h"
+#include "agentxx/control/peer_compat.h"
 #include "agentxx/util/exception.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -71,8 +72,10 @@ CliReply doRequest(
         ioCtx,
         [&]() -> asio::awaitable<void> {
             utilxx::RequestConfig config;
-            const auto            timeout
-                = std::chrono::seconds{timeoutSeconds > 0 ? timeoutSeconds : 30};
+            // 小于等于 0 表示“这次调用不设上限” (`cli send` 等一整轮回答就是这种):
+            // 连接仍按 10 秒失败, 读数据间隔给一小时兑底, 不能按 30 秒默认值断掉长回答
+            const auto timeout = timeoutSeconds > 0 ? std::chrono::seconds{timeoutSeconds}
+                                                    : std::chrono::seconds{3600};
             config.connectTimeout   = std::min(timeout, std::chrono::seconds{10});
             config.readChunkTimeout = timeout;
             auto result             = co_await agentxx::util::catchErrorAsync<
@@ -111,6 +114,73 @@ CliReply doRequest(
         reply.error = "请求未完成";
     }
     return reply;
+}
+
+/// 对端是不是音乐系应用 (musicxx / lumenxx): 它们只认自己的 `/control` 指令号
+bool isMusicApp(int appType) noexcept {
+    return appType == 1 || appType == 2;
+}
+
+/// 把它们 `{code, data, tip}` 的应答转成其它子命令都认的信封
+CliReply musicReply(const CliReply& raw, std::string_view cmd, utilxx_base::Json parsed) {
+    CliReply reply;
+    reply.transportOk = raw.transportOk;
+    reply.status      = raw.status;
+    reply.error       = raw.error;
+    if (!reply.transportOk || !parsed.is_object()) {
+        return reply;
+    }
+    const int         code = parsed.value("code", 0);
+    utilxx_base::Json out  = utilxx_base::Json::object();
+    out["cmd"]             = std::string{cmd};
+    out["ok"]              = code == control::peer_compat::kCodeOk;
+    if (code == control::peer_compat::kCodeOk) {
+        out["data"] = parsed.value("data", utilxx_base::Json::object());
+    } else {
+        out["error"]           = utilxx_base::Json::object();
+        out["error"]["code"]    = code == control::peer_compat::kCodeAuth ? "permission_denied"
+                                                                         : "unsupported";
+        out["error"]["message"] = parsed.value("tip", std::string{});
+    }
+    reply.body = std::move(out);
+    return reply;
+}
+
+/// 给 musicxx / lumenxx 发一条 `/control` 指令
+/// - 命令没有对应指令号时直接回 `unsupported`, 不白发一次请求
+CliReply callMusicControl(
+    const CliTarget&  target,
+    std::string_view  cmd,
+    utilxx_base::Json args,
+    int               timeoutSeconds
+) {
+    CliReply reply;
+    auto     id = control::peer_compat::idOf(cmd);
+    if (!id.has_value()) {
+        reply.transportOk              = true;
+        reply.status                   = 200;
+        reply.body                     = utilxx_base::Json::object();
+        reply.body["cmd"]              = std::string{cmd};
+        reply.body["ok"]               = false;
+        reply.body["error"]            = utilxx_base::Json::object();
+        reply.body["error"]["code"]    = "unsupported";
+        reply.body["error"]["message"] = fmt::format(
+            "{} 只认自己的 /control 指令号, 没有命令 {}",
+            target.deviceName.empty() ? std::string{"对端"} : target.deviceName,
+            std::string{cmd}
+        );
+        return reply;
+    }
+    utilxx_base::Json body = args.is_object() ? std::move(args) : utilxx_base::Json::object();
+    body["id"]             = *id;
+    auto raw               = doRequest(
+        "POST",
+        target.baseUrl + "/control",
+        body.dump(),
+        buildHeaders(target.credential, {}),
+        timeoutSeconds
+    );
+    return musicReply(raw, cmd, raw.body);
 }
 
 } // namespace
@@ -279,18 +349,31 @@ std::optional<CliTarget> resolveLanTarget(
     for (const auto& device : data->value("devices", utilxx_base::Json::array())) {
         const auto cid     = device.value("cid", std::string{});
         const auto name    = device.value("name", std::string{});
-        const auto address = device.value("address", std::string{});
-        const auto port    = device.value("port", 0);
+        std::string address = device.value("address", std::string{});
+        int         port    = device.value("port", 0);
+        if (port <= 0) {
+            // 手工添加的设备把 `ip:port` 整串放进 address, 这里拆开
+            if (auto colon = address.rfind(':'); colon != std::string::npos) {
+                port = std::atoi(address.c_str() + colon + 1);
+                address.resize(colon);
+            }
+        }
         if (address.empty() || port <= 0) {
             continue;
         }
         if (cid == deviceId || (!name.empty() && name == deviceId)) {
-            return makeRemoteTarget(fmt::format("{}:{}", address, port), credential);
+            auto target       = makeRemoteTarget(fmt::format("{}:{}", address, port), credential);
+            target.runtimeId  = cid;
+            target.appType    = device.value("appType", 0);
+            target.deviceName = name;
+            return target;
         }
         list += fmt::format(
             "  {:<12} {:<10} {}:{} {}\n",
             cid,
-            device.value("app", std::string{}),
+            device.value("app", std::string{}).empty()
+                ? device.value("appName", std::string{})
+                : device.value("app", std::string{}),
             address,
             port,
             name
@@ -312,6 +395,10 @@ CliReply callCliCommand(
     int               timeoutSeconds,
     std::string_view  clientKind
 ) {
+    // 音乐系只认自己的 `/control` 私有指令号, 不认 `/cli`
+    if (!target.local && isMusicApp(target.appType)) {
+        return callMusicControl(target, cmd, std::move(args), timeoutSeconds);
+    }
     utilxx_base::Json body = utilxx_base::Json::object();
     body["cmd"]            = std::string{cmd};
     body["args"]           = args.is_object() ? std::move(args) : utilxx_base::Json::object();
@@ -335,6 +422,17 @@ CliReply callCliGet(const CliTarget& target, std::string_view path, int timeoutS
         buildHeaders(target.credential, {}),
         timeoutSeconds
     );
+}
+
+CliReply peerActive(const CliTarget& target, int timeoutSeconds) {
+    auto raw = doRequest(
+        "GET",
+        target.baseUrl + "/active",
+        "",
+        buildHeaders(target.credential, {}),
+        timeoutSeconds
+    );
+    return musicReply(raw, "app.info", raw.body);
 }
 
 CliReply forwardDeepLink(
@@ -389,6 +487,10 @@ bool streamEvents(
                 maxSeconds > 0 ? maxSeconds : 120
             };
             auto headers = buildHeaders(target.credential, {});
+            // 半个帧要留到下一段再拼: buffer 存未处理的字节, 两个字段存跨段累积的值
+            std::string buffer;
+            std::string frameEvent;
+            std::string frameData;
             co_await agentxx::util::catchErrorAsync<bool>(
                 [&]() -> asio::awaitable<bool> {
                     co_await utilxx::HttpClient::requestSseAsync(
@@ -399,31 +501,52 @@ bool streamEvents(
                         headers,
                         config,
                         [&](std::string_view chunk) -> bool {
-                            // SSE 帧: `event: x\ndata: y\n\n`
-                            std::string_view event;
-                            std::string_view data;
-                            size_t           pos = 0;
-                            while (pos < chunk.size()) {
-                                auto lineEnd = chunk.find('\n', pos);
-                                auto line    = chunk.substr(
-                                    pos,
-                                    lineEnd == std::string_view::npos ? std::string_view::npos
-                                                                      : lineEnd - pos
-                                );
-                                if (line.starts_with("event: ")) {
-                                    event = line.substr(7);
-                                } else if (line.starts_with("data: ")) {
-                                    data = line.substr(6);
-                                }
-                                if (lineEnd == std::string_view::npos) {
+                            // SSE 帧可能被 TCP 拆成多段到达: 半帧必须留在 buffer 里,
+                            // 只有读到空行 (帧结束) 才派发。按段解析会把半帧当成空事件,
+                            // 首帧之后就再没有事件送达。
+                            buffer.append(chunk);
+                            bool   stop = false;
+                            size_t pos  = 0;
+                            while (true) {
+                                const auto lineEnd = buffer.find('\n', pos);
+                                if (lineEnd == std::string::npos) {
                                     break;
                                 }
-                                pos = lineEnd + 1;
+                                auto line = std::string_view{buffer}.substr(pos, lineEnd - pos);
+                                pos       = lineEnd + 1;
+                                if (!line.empty() && line.back() == '\r') {
+                                    line.remove_suffix(1);
+                                }
+                                if (line.empty()) {
+                                    // 空行分隔帧: 派发上一帧 (没有字段的空帧直接跳过)
+                                    if (!frameEvent.empty() || !frameData.empty()) {
+                                        stop = !onEvent(frameEvent, frameData);
+                                    }
+                                    frameEvent.clear();
+                                    frameData.clear();
+                                    if (stop) {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                if (line.starts_with("event:")) {
+                                    line.remove_prefix(6);
+                                    if (!line.empty() && line.front() == ' ') {
+                                        line.remove_prefix(1);
+                                    }
+                                    frameEvent.assign(line);
+                                } else if (line.starts_with("data:")) {
+                                    line.remove_prefix(5);
+                                    if (!line.empty() && line.front() == ' ') {
+                                        line.remove_prefix(1);
+                                    }
+                                    frameData.assign(line);
+                                }
                             }
-                            if (event.empty() && data.empty()) {
-                                return false;
-                            }
-                            return onEvent(event, data);
+                            // 没凑满一行的尾巴留到下一段接着拼
+                            buffer.erase(0, pos);
+                            // 回调返回 true 表示“流已结束”: 这里只在调用方要求停时返回 true
+                            return stop;
                         }
                     );
                     co_return true;
