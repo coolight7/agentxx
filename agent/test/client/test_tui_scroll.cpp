@@ -27,10 +27,12 @@
 #include "ftxui/dom/elements.hpp"
 #include "ftxui/screen/screen.hpp"
 #include "utilxx_base/string_util.h"
+#include <chrono>
 #include <memory>
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -599,17 +601,33 @@ static void testHistoryPrependAnchoring() {
 }
 
 // ---------------------------------------------------------------------------
-// 历史分页加载中屏遮滚轮 (LazyScrollable::setScrollSuspended)
+// 历史分页期间的滚轮处理 (LazyScrollable::setScrollSuspended /
+// setWheelIgnoreAfterResume, MessageListComponent::maybeRequestMoreHistory)
 //
-// 分页请求在飞期间用户继续上滑, 攒下的行数都是按"新增区高度尚未补齐"的列表
-// 算的; 页面前插后一落实就跨过刚加载出来的那一段 (看起来就是直接跳到新加载
-// 消息的开头)。屏遮期间滚轮被忽略且不累积行数, 恢复后从当前视口继续。
+// 分页请求在飞期间与恢复后的一小段时间内, 用户继续上滑攒下的行数都是按
+// "新增区高度尚未补齐"的列表算的; 页面前插后一落实就跨过刚加载出来的那一段
+// (看起来就是直接跳到新加载消息的开头)。这两段窗口里的滚轮一律丢弃, 也不
+// 发起新的分页请求; 另外只有上滚才拉更早历史 —— 停在列表开头时下滚不拉页。
 // ---------------------------------------------------------------------------
+
+/// 把"恢复滚动后忽略滚轮"的窗口调短 (测试不必等默认的 300ms)
+static void useShortWheelIgnoreWindow(ScrollFixture& f) {
+    f.comp->setWheelIgnoreAfterResume(std::chrono::milliseconds{20});
+}
+
+/// 等到恢复后的忽略窗口过去 (窗口内滚轮被丢弃, 见 LazyScrollable::wheelIgnored)
+static void waitWheelIgnoreWindowGone(ScrollFixture& f) {
+    // 上限 1s: 忽略时间没结束 (或被别的原因挡住) 时让后面的断言失败, 不卡死测试
+    for (int i = 0; i < 200 && f.comp->wheelIgnored(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+}
 
 static void testScrollSuspensionDuringHistoryLoad() {
     // ---- 屏遮: 滚轮被忽略, 视口与待落实行数都不变 ----
     {
         ScrollFixture f;
+        useShortWheelIgnoreWindow(f);
         f.addHistory(8);
         f.sharedState.mutate([&](TUIRenderState& st) {
             st.history.reset(100, 108, st.messages().size());
@@ -637,16 +655,24 @@ static void testScrollSuspensionDuringHistoryLoad() {
             normalizeScreenForCompare(after, ScrollFixture::kWidth)
         );
 
-        // 恢复后又能滚动: 上滑一样就是一行的位移
+        // 恢复后先是一段忽略时间: 立即上滑被丢弃, 视口不动
         f.comp->setScrollSuspended(false);
+        XX_TEST_EXPECT_TRUE(f.comp->wheelIgnored());
+        XX_TEST_EXPECT_TRUE(f.wheel(ftxui::Mouse::WheelUp));
+        f.render();
+        XX_TEST_EXPECT_EQ(f.comp->scrollOffset(), offset);
+
+        // 忽略时间过去后又能滚动: 上滑一样就是一行的位移
+        waitWheelIgnoreWindowGone(f);
         XX_TEST_EXPECT_TRUE(f.wheel(ftxui::Mouse::WheelUp));
         f.render();
         XX_TEST_EXPECT_TRUE(f.comp->scrollOffset() < offset);
     }
 
-    // ---- 屏遮期间不发起新的分页请求 ----
+    // ---- 屏遮与恢复后的忽略时间内不发起新的分页请求 ----
     {
         ScrollFixture f;
+        useShortWheelIgnoreWindow(f);
         f.addHistory(8);
         f.sharedState.mutate([&](TUIRenderState& st) {
             st.history.reset(100, 108, st.messages().size());
@@ -668,13 +694,44 @@ static void testScrollSuspensionDuringHistoryLoad() {
         XX_TEST_EXPECT_EQ(requested, 0); // 屏遮中: 不重复发起
         f.comp->setScrollSuspended(false);
         (void)f.wheel(ftxui::Mouse::WheelUp);
-        XX_TEST_EXPECT_EQ(requested, 1); // 恢复后回到正常预取
+        XX_TEST_EXPECT_EQ(requested, 0); // 恢复后的忽略时间内: 同样不发起
+        waitWheelIgnoreWindowGone(f);
+        (void)f.wheel(ftxui::Mouse::WheelUp);
+        XX_TEST_EXPECT_EQ(requested, 1); // 忽略时间过后回到正常预取
+        f.ctx.requestMoreHistory = nullptr;
+    }
+
+    // ---- 停在列表开头时下滚不触发分页 (只有上滚才拉更早历史) ----
+    {
+        ScrollFixture f;
+        f.addHistory(8);
+        f.sharedState.mutate([&](TUIRenderState& st) {
+            st.history.reset(100, 108, st.messages().size());
+        });
+        f.render();
+        f.render();
+        // 上滚到顶 (偏移 0 = 预取条件成立); 此时还没设回调, 不会拉页
+        for (int i = 0; i < 5000 && f.comp->scrollOffset() > 0; ++i) {
+            (void)f.wheel(ftxui::Mouse::WheelUp);
+            f.render();
+        }
+        XX_TEST_EXPECT_EQ(f.comp->scrollOffset(), 0);
+        int requested            = 0;
+        f.ctx.requestMoreHistory = [&requested] { ++requested; };
+        // 停在开头继续下滚: 视口正在离开顶部, 不该把更早的一页插回上方
+        XX_TEST_EXPECT_TRUE(f.wheel(ftxui::Mouse::WheelDown));
+        XX_TEST_EXPECT_EQ(requested, 0);
+        f.render();
+        // 上滚才触发 (视口仍在距顶阈值内)
+        XX_TEST_EXPECT_TRUE(f.wheel(ftxui::Mouse::WheelUp));
+        XX_TEST_EXPECT_EQ(requested, 1);
         f.ctx.requestMoreHistory = nullptr;
     }
 
     // ---- 屏遮期间进来一页 (前插 + 锚点平移), 恢复后从同一位置继续上滑 ----
     {
         ScrollFixture f;
+        useShortWheelIgnoreWindow(f);
         f.addHistory(8);
         f.sharedState.mutate([&](TUIRenderState& st) {
             st.history.reset(100, 108, st.messages().size());
@@ -712,9 +769,16 @@ static void testScrollSuspensionDuringHistoryLoad() {
             normalizeScreenForCompare(scrolled, ScrollFixture::kWidth),
             normalizeScreenForCompare(after, ScrollFixture::kWidth)
         );
-        XX_TEST_EXPECT_TRUE(f.comp->scrollOffset() > offset);
+        const int resumedOffset = f.comp->scrollOffset();
+        XX_TEST_EXPECT_TRUE(resumedOffset > offset);
 
-        // 恢复后上滑一行就是一行的位移 (不会一次跨过整页)
+        // 恢复后的忽略时间内: 滚轮被丢弃, 不会一恢复就把视口推进刚插入的那一段
+        XX_TEST_EXPECT_TRUE(f.wheel(ftxui::Mouse::WheelUp));
+        f.render();
+        XX_TEST_EXPECT_EQ(f.comp->scrollOffset(), resumedOffset);
+
+        // 忽略时间过后上滑一行就是一行的位移 (不会一次跨过整页)
+        waitWheelIgnoreWindowGone(f);
         const int beforeRow = f.comp->scrollOffset();
         XX_TEST_EXPECT_TRUE(f.wheel(ftxui::Mouse::WheelUp));
         f.render();

@@ -11,6 +11,7 @@
 #include "ftxui/screen/box.hpp"
 #include "utilxx_base/json.h"
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -125,7 +126,9 @@ public:
 
     /// 暂停 / 恢复滚轮滚动 (历史分页请求在飞期间由端点屏蔽滚动)
     /// - 转发给 LazyScrollable: 暂停期间滚轮被忽略, 已累积未落实的行数丢弃
-    /// - 暂停期间不再发起新的分页请求 (见 [maybeRequestMoreHistory])
+    /// - 恢复后还有一小段时间忽略滚轮 (用户上滚触发分页后手指往往还在连续
+    ///   上滑, 见 LazyScrollable::setWheelIgnoreAfterResume)
+    /// - 暂停/忽略期间不再发起新的分页请求 (见 [maybeRequestMoreHistory])
     /// - 跳转按钮与吸附底部不受影响
     void setScrollSuspended(bool v) {
         scrollable_->setScrollSuspended(v);
@@ -133,6 +136,16 @@ public:
 
     bool isScrollSuspended() const {
         return scrollable_->scrollSuspended();
+    }
+
+    /// 测试/调参辅助: 恢复滚轮后忽略滚轮事件的时长 (0 = 关闭该行为)
+    void setWheelIgnoreAfterResume(std::chrono::milliseconds d) {
+        scrollable_->setWheelIgnoreAfterResume(d);
+    }
+
+    /// 测试辅助: 当前是否忽略滚轮事件 (分页屏遮中, 或恢复后的忽略时间内)
+    bool wheelIgnored() const {
+        return scrollable_->wheelIgnored();
     }
 
     /// 本地消息条数上限清理: 头部被移除 count 条消息后的状态同步
@@ -422,9 +435,15 @@ private:
 
     /// 历史分页预取判定 (滚轮事件处理后调用): 滚动接近已加载窗口顶部且
     /// 还有更早历史时经 ctx_.requestMoreHistory 发起分页请求。
+    /// - 只有上滚才触发: 下滚是在离开窗口顶部, 此时拉更早历史只会把用户刚
+    ///   甩开的那一段又插回视口上方 (顶行停在列表开头时尤其明显)
+    /// - 滚轮被忽略期间 (分页请求在飞 / 恢复后的忽略时间) 不触发: 这次滚轮
+    ///   本身已被丢弃, 视口没动, 不应该因为停留在顶部而继续拉页
     /// - 请求去重由实现方 (TUIClientAgentIO::requestOlderHistory) 保证,
     ///   此处仅做廉价条件过滤
-    void maybeRequestMoreHistory();
+    /// - `args`:
+    ///     - [scrollUp] 本次滚轮事件是否为上滚
+    void maybeRequestMoreHistory(bool scrollUp);
     /// 触发预取的距顶阈值 (行): 距窗口顶部不足该行数即提前拉取下一页,
     /// 用户连续上滑时页面在到达顶部前已就位 (标准聊天应用体验)
     static constexpr int kHistoryPrefetchRows = 8;

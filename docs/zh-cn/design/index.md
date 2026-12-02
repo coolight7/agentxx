@@ -479,7 +479,10 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
   远程经 AgentServer::Config 原样转发); SyncPayload.fromIndex 携带窗口
   起始绝对下标、totalMessages 携带会话总消息数。客户端 (TUI) 向上滚动接近
   窗口顶部时发送 GetViewMessages(beforeIndex, count) 分页拉取更早历史, 服务端
-  以 ViewMessagesPage(startIndex, totalCount, messages) 回应; 展示历史为
+  以 ViewMessagesPage(startIndex, totalCount, messages) 回应; 分页只由上滚
+  触发 (下滚是在离开顶部), 且请求在飞与请求结束后的短时间 (300ms) 内滚轮一律
+  丢弃: 这两段时间里攒的行数按"新增区高度尚未补齐"的列表算, 落实下来会一路
+  穿过刚加载出来的那一段。展示历史为
   append-only, 绝对下标 (= `seq - 1`) 恒定, 前插不影响既有下标 (无竞态)。
   服务端自己的内存窗口 (默认 400 条) 与这里的同步窗口是两个量: 取段一律经
   `Session::collectViewRange` —— 内存没有就回库读那一页, 读不到整页时回空页。

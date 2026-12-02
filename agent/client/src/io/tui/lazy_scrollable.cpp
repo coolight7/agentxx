@@ -5,6 +5,7 @@
 #include "ftxui/screen/screen.hpp"
 #include "ftxui/util/autoreset.hpp"
 #include <algorithm>
+#include <chrono>
 #include <limits>
 
 namespace agentxx::client {
@@ -140,8 +141,9 @@ bool LazyScrollable::OnEvent(ftxui::Event event) {
     // OnEvent 期构建, 元素进入缓存后下一帧 OnRender 清空了登记表却不会再构建,
     // 该帧的按钮/控件命中区就会丢失 (点击失效)。布局阶段构建则天然安全。
     if (mouse.button == ftxui::Mouse::WheelUp) {
-        if (scrollSuspended_) {
-            // 历史分页请求在飞: 忽略滚轮但不累积行数 (原因见 [setScrollSuspended])
+        if (wheelIgnored()) {
+            // 分页屏遮中或恢复后的忽略时间内: 忽略滚轮但不累积行数
+            // (原因见 [setScrollSuspended] / [setWheelIgnoreAfterResume])
             return true;
         }
         stickToBottom_ = false; // 上滚即解除吸附 (与既有语义一致)
@@ -149,7 +151,7 @@ bool LazyScrollable::OnEvent(ftxui::Event event) {
         return true;
     }
     if (mouse.button == ftxui::Mouse::WheelDown) {
-        if (scrollSuspended_) {
+        if (wheelIgnored()) {
             return true;
         }
         ++pendingScrollRows_;
@@ -390,6 +392,18 @@ void LazyScrollable::setScrollSuspended(bool suspend) {
     // 待落实的滚轮行数直接丢弃: 暂停前攒的行数按旧内容算, 恢复后内容已经变了
     // (前插了一页), 落实下来等于把视口额外推走一段
     pendingScrollRows_ = 0;
+    if (!suspend) {
+        // 请求结束后接着忽略一小段时间: 用户上滑到顶部触发分页时往往还在
+        // 连续滚动, 这几行会立刻把视口推进刚加载出来的那一段
+        wheelIgnoreUntil_ = std::chrono::steady_clock::now() + wheelIgnoreAfterResume_;
+    }
+}
+
+bool LazyScrollable::wheelIgnored() const {
+    if (scrollSuspended_) {
+        return true; // 分页请求在飞
+    }
+    return std::chrono::steady_clock::now() < wheelIgnoreUntil_;
 }
 
 void LazyScrollable::notifyPrepended(size_t count) {
@@ -538,6 +552,8 @@ void LazyScrollable::resetAnchorState() {
     rowsAboveAnchor_   = 0;
     pendingScrollRows_ = 0;
     pendingJumpIndex_  = kNoItem;
+    // 旧的恢复忽略窗口随之作废 (内容已整体替换, 不再有"刚插入的一页")
+    wheelIgnoreUntil_ = std::chrono::steady_clock::time_point{};
 }
 
 void LazyScrollable::scrollToIndex(size_t index) {

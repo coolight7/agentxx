@@ -634,10 +634,11 @@ bool MessageListComponent::OnEvent(Event event) {
             return true;
         }
         const bool handled = scrollable_->OnEvent(event);
-        // 历史分页: 滚动接近窗口顶部时预取更早历史 (滚轮驱动滚动后才可能
-        // 接近顶部; 点击等其余鼠标事件无需检查)
-        if (mouse.button == Mouse::WheelUp || mouse.button == Mouse::WheelDown) {
-            maybeRequestMoreHistory();
+        // 历史分页: 上滚接近窗口顶部时预取更早历史 (只有上滚才拉, 判定见实现)。
+        // 只在列表实际接下滚轮时检查: 指针不在消息区时事件会冒给别的组件,
+        // 视口没动, 不应该因为"停留在顶部"就拉页
+        if (handled && (mouse.button == Mouse::WheelUp || mouse.button == Mouse::WheelDown)) {
+            maybeRequestMoreHistory(mouse.button == Mouse::WheelUp);
         }
         return handled;
     }
@@ -1326,15 +1327,21 @@ bool MessageListComponent::fillViewport(size_t index) {
     return index == 0 && showEmptyBanner(st);
 }
 
-void MessageListComponent::maybeRequestMoreHistory() {
+void MessageListComponent::maybeRequestMoreHistory(bool scrollUp) {
+    if (!scrollUp) {
+        // 下滚: 正在离开窗口顶部 (顶行停在列表开头时尤其如此), 不该因为
+        // "当前偏移很小" 就拉更早历史 —— 前插会把视口上方凭空填回一页
+        return;
+    }
     if (!ctx_.requestMoreHistory) {
         return; // 未设置历史分页回调 (如测试环境)
     }
     if (!ctx_.frameState || !ctx_.frameState->hasMoreHistory()) {
         return; // 无更早历史 (完整同步 / 已加载到会话开头)
     }
-    if (scrollable_->scrollSuspended()) {
-        return; // 上一页还在加载中 (滚动也被屏遮): 不重复发起
+    if (scrollable_->wheelIgnored()) {
+        // 分页请求在飞, 或刚恢复滚动还在忽略时间内: 本次滚轮没有生效, 不拉页
+        return;
     }
     // 首帧布局前视口未测量 (高度/偏移未就绪), 不触发
     if (scrollable_->viewportHeight() <= 0) {

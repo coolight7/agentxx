@@ -4,6 +4,7 @@
 #include "ftxui/component/event.hpp"
 #include "ftxui/dom/elements.hpp"
 #include "ftxui/screen/box.hpp"
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -76,6 +77,13 @@ struct LazyBuiltItem {
 /// 滚轮事件只累积行数 (pendingScrollRows_), 在下一帧布局时落实 —— 布局前
 /// 不构建子项 Element, 避免 OnEvent 期构建的元素其命中登记被下一帧
 /// OnRender 的清理动作丢掉 (详见 prepareLayout 注释)。
+///
+/// ### 忽略滚轮的两段窗口
+///
+/// 历史分页请求在飞期间 ([setScrollSuspended]) 与恢复后的一小段时间内
+/// ([setWheelIgnoreAfterResume]) 滚轮事件一律丢弃: 这两段窗口里的行数都是按
+/// "新增区高度尚未补齐"的列表算的, 落实下来会一路穿过刚加载出来的那一段。
+/// 两段窗口都只影响滚轮, 跳转与吸附底部不受影响。
 ///
 /// ### 跳转 (顶部 / 底部 / 指定子项)
 ///
@@ -197,12 +205,29 @@ public:
     /// 暂停期间滚轮事件被忽略 (`OnEvent` 返回 true 但不累积行数), 进入暂停时
     /// 已累积未落实的行数一并丢弃 —— 它们都是在"新增区高度尚未补齐"的状态下
     /// 攒的, 落实下来会一路穿过刚加载的那一段。
+    /// 恢复时另起一段忽略时间 (见 [setWheelIgnoreAfterResume]): 页面前插完成
+    /// 时用户的手指往往还在连续上滑。
     /// 只影响滚轮: 跳转 ([scrollToIndex] / [scrollToBottom]) 与吸附底部不受影响。
     void setScrollSuspended(bool suspend);
 
     bool scrollSuspended() const noexcept {
         return scrollSuspended_;
     }
+
+    /// 恢复滚轮滚动后, 接下来这段时间内的滚轮事件全部忽略
+    ///
+    /// 为什么需要单独一段: [setScrollSuspended] 只覆盖"请求在飞"的窗口, 而
+    /// 用户上滑到窗口顶部触发分页后, 手指/滚轮通常还会继续送进几行 —— 这几行
+    /// 会立刻把视口推进刚加载出来的那一段, 或者马上又满足预取条件再发一次
+    /// 请求。忽略期间 `OnEvent` 返回 true (事件不再传给别的组件) 但不累积行数,
+    /// 也不触发新的分页请求 (见 MessageListComponent::maybeRequestMoreHistory)。
+    /// - `d` 为 0 表示恢复后立刻接受滚轮 (关闭该行为)
+    void setWheelIgnoreAfterResume(std::chrono::milliseconds d) {
+        wheelIgnoreAfterResume_ = d;
+    }
+
+    /// 当前是否忽略滚轮事件 (分页屏遮中, 或恢复后的忽略时间内)
+    bool wheelIgnored() const;
 
     /// 头部插入子项后的滚动锚定 (历史分页前插场景; UI 线程, 帧间调用)
     ///
@@ -270,6 +295,10 @@ private:
 
     /// "无目标" 标记 (与有效子项下标区分; 见 [scrollToIndex])
     static constexpr size_t kNoItem = static_cast<size_t>(-1);
+
+    /// 恢复滚轮后默认的忽略时长: 覆盖一次连续滚轮剩下的几行 (通常几十毫秒
+    /// 内到齐), 又不至于让用户觉得"滚不动"
+    static constexpr std::chrono::milliseconds kDefaultWheelIgnoreAfterResume{300};
 
     class ListViewNode; // 视口布局节点 (嵌套类可访问私有成员; 定义见 .cpp)
 
@@ -388,6 +417,11 @@ private:
     size_t   unknownPrefix_     = 0;
     uint64_t frameSeq_          = 0;     // OnRender 递增 (帧边界)
     uint64_t lastPreparedFrame_ = ~0ULL; // transientItems_ 所属帧
+    /// 恢复滚轮后忽略滚轮事件的时长 (见 [setWheelIgnoreAfterResume])
+    std::chrono::milliseconds wheelIgnoreAfterResume_{kDefaultWheelIgnoreAfterResume};
+    /// 滚轮忽略的截止时刻 (恢复滚动时置为"当前时刻 + 忽略时长");
+    /// steady_clock 单调, 不受系统时间调整影响
+    std::chrono::steady_clock::time_point wheelIgnoreUntil_{};
 
     // ---- 滚动状态 (锚点即主状态) ----
     /// 视口顶行所在子项索引
