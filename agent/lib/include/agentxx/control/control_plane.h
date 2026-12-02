@@ -33,6 +33,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -263,7 +264,8 @@ private:
         std::string                           sessionId;
         std::shared_ptr<ControlClientAgentIO> io;
     };
-    asio::awaitable<std::optional<SessionTarget>> resolveSession(const CommandCall& call);
+    asio::awaitable<std::optional<SessionTarget>>
+        resolveSession(const CommandCall& call, bool createIfEmpty = false);
 
     /// 生效的会话 id: 命令里指定的, 否则控制面的默认会话
     std::string effectiveSessionId(const CommandCall& call) const;
@@ -355,6 +357,8 @@ private:
         ownControllers_;
 
     /// 事件流订阅
+    /// - 订阅表会被 HTTP 工作线程 (订阅/退订) 与 agent io 线程 (发布) 同时访问,
+    ///   因此读写都要经 [streamsMutex_]
     struct StreamSubscriber {
         std::string session;
         std::set<std::string> types;
@@ -363,6 +367,7 @@ private:
             queue;
     };
     std::map<size_t, StreamSubscriber> streams_;
+    mutable std::mutex                 streamsMutex_;
     size_t                             nextStreamId_ = 1;
 
     std::string       defaultSessionId_;

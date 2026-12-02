@@ -104,7 +104,7 @@ private:
     /// 完成一条等待中的请求
     void completeRequest(uint64_t reqId, std::optional<agent::WireMessage> reply);
 
-    /// 交给事件订阅者
+    /// 交给事件订阅者 (只由子类的消息分发回调调用: 每条消息只能发一次)
     void dispatchEvent(const agent::WireMessage& msg);
 
     EventHandler                                                    eventHandler_;

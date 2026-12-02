@@ -187,7 +187,12 @@ uint16_t ControlPlane::port() const {
     if (http_) {
         return http_->port();
     }
-    return 0;
+    // 挂在外部服务上 (`server` 形态) 时没有自己的 HttpServer, 端口要向它要;
+    // 配置里的 port 只是“请听这个端口”, 不一定是真正生效的那个 (传 0 时随机)
+    if (externalHttp_ != nullptr) {
+        return externalHttp_->port();
+    }
+    return config_.port;
 }
 
 void ControlPlane::attachHttpServer(utilxx::HttpServer& server, std::string address, uint16_t port) {
@@ -313,20 +318,26 @@ size_t ControlPlane::subscribeStream(
     if (!queue) {
         return 0;
     }
-    const size_t id = nextStreamId_++;
     StreamSubscriber subscriber;
     subscriber.session = std::move(sessionId);
     subscriber.types   = std::move(types);
     subscriber.queue   = std::move(queue);
-    streams_.emplace(id, std::move(subscriber));
+    size_t id          = 0;
+    {
+        std::lock_guard<std::mutex> lock(streamsMutex_);
+        id = nextStreamId_++;
+        streams_.emplace(id, std::move(subscriber));
+    }
     return id;
 }
 
 void ControlPlane::unsubscribeStream(size_t id) {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
     streams_.erase(id);
 }
 
 bool ControlPlane::hasStreamSubscriber() const {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
     return !streams_.empty();
 }
 
@@ -335,20 +346,31 @@ void ControlPlane::publishStreamEvent(
     std::string      data,
     std::string_view session
 ) {
-    for (auto& [id, subscriber] : streams_) {
-        (void)id;
-        if (!subscriber.session.empty() && !session.empty() && subscriber.session != session) {
-            continue;
+    // 先在锁内筛出要收的队列, 发送放到锁外: try_send 线程安全, 也不会卡住订阅/退订
+    std::vector<std::shared_ptr<asio::experimental::concurrent_channel<
+        void(utilxx_base::AsioErrorCode, std::pair<std::string, std::string>)>>>
+        targets;
+    {
+        std::lock_guard<std::mutex> lock(streamsMutex_);
+        for (const auto& [id, subscriber] : streams_) {
+            (void)id;
+            if (!subscriber.session.empty() && !session.empty()
+                && subscriber.session != session) {
+                continue;
+            }
+            if (!subscriber.types.empty() && !subscriber.types.contains(std::string{event})) {
+                continue;
+            }
+            if (subscriber.queue) {
+                targets.push_back(subscriber.queue);
+            }
         }
-        if (!subscriber.types.empty() && !subscriber.types.contains(std::string{event})) {
-            continue;
-        }
-        if (subscriber.queue) {
-            subscriber.queue->try_send(
-                utilxx_base::AsioErrorCode{},
-                std::pair<std::string, std::string>{std::string{event}, data}
-            );
-        }
+    }
+    for (auto& queue : targets) {
+        queue->try_send(
+            utilxx_base::AsioErrorCode{},
+            std::pair<std::string, std::string>{std::string{event}, data}
+        );
     }
 }
 
@@ -444,6 +466,7 @@ asio::awaitable<std::shared_ptr<ControlClientAgentIO>>
                     j["session"]       = m.sessionId;
                     j["hasError"]      = m.hasError;
                     j["interrupted"]   = m.interrupted;
+                    j["startTimeMs"]   = m.startTimeMs;
                     j["durationMs"]    = m.durationMs;
                     j["errorMessage"]  = m.errorMessage;
                     data               = j.dump();
@@ -512,10 +535,17 @@ asio::awaitable<std::shared_ptr<ControlClientAgentIO>>
 }
 
 asio::awaitable<std::optional<ControlPlane::SessionTarget>>
-    ControlPlane::resolveSession(const CommandCall& call) {
+    ControlPlane::resolveSession(const CommandCall& call, bool createIfEmpty) {
     auto sid = effectiveSessionId(call);
     if (sid.empty()) {
-        co_return std::nullopt;
+        if (!createIfEmpty) {
+            co_return std::nullopt;
+        }
+        // 没有任何选中的会话 (刚启动的 `server` 就是这种): 第一次发输入时建一个,
+        // 与 `session.new` 同一套规则 —— 只生成 id, 第一次输入才写会话库
+        sid = "sess-" + generateHexToken(8);
+        setDefaultSessionId(sid);
+        XX_LOGI("[control] no session selected yet; using new session {}", sid);
     }
     auto io = co_await controlIoFor(sid);
     if (!io) {

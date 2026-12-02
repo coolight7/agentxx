@@ -266,6 +266,8 @@ void ControlClientAgentIO::onPeerMessage(agent::WireMessage msg) {
         const int64_t id     = request.id;
         pendingInterruptId_.store(id, std::memory_order_release);
         auto          ch = beginInterrupt(id);
+        // 中断询问没有基类的分发回调, 这里直接交给事件订阅者; 其余消息由基类分发到
+        // onDelta / onTurnResult / onContextStats, 那些回调里发事件 (不能在这里重复发)
         dispatchEvent(msg);
         // 有订阅者就等它回话; 没有订阅者按超时拒绝, 避免一次远程命令把会话永久卡在询问上
         const int64_t waitMs = hasEventHandler() ? 0 : kInterruptWaitMs;
@@ -299,17 +301,18 @@ void ControlClientAgentIO::onPeerMessage(agent::WireMessage msg) {
     }
 
     if (std::holds_alternative<agent::WireSyncPayload>(msg)) {
-        dispatchEvent(msg);
+        agent::EmbeddedClientAgentIO::onPeerMessage(std::move(msg));
         return;
     }
     if (std::holds_alternative<agent::WireInterruptExpired>(msg)) {
         auto& expired = std::get<agent::WireInterruptExpired>(msg);
         expireInterrupt(expired.id);
+        // 过期通知同样没有基类的分发回调
         dispatchEvent(msg);
         return;
     }
 
-    dispatchEvent(msg);
+    agent::EmbeddedClientAgentIO::onPeerMessage(std::move(msg));
 }
 
 } // namespace control
