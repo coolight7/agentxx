@@ -1615,7 +1615,7 @@ void benchResourceSplitTui() {
 
 namespace {
 
-/// dlsym / GetProcAddress 解析到的 FFI 导出函数 (与 ffi_symbols.map 的 15 个符号一一对应)
+/// dlsym / GetProcAddress 解析到的 FFI 导出函数 (与 ffi_symbols.map 的白名单一一对应)
 ///
 /// - 类型全部取自 `agentxx/ffi_api.h` 的声明 (`decltype(&::...)`), 不手写签名 ——
 ///   手写容易与头文件不一致 (曾把 stop/destroy 的 log 出参漏掉: 声明成一参后调用
@@ -1645,6 +1645,9 @@ struct FfiBenchLib {
     decltype(&::agentxx_ffi_call)             fnCall         = nullptr;
     decltype(&::agentxx_ffi_call_cancel)      fnCallCancel   = nullptr;
     decltype(&::agentxx_ffi_drain_logs)       fnDrainLogs    = nullptr;
+    decltype(&::agentxx_ffi_cli_exec)         fnCliExec      = nullptr;
+    decltype(&::agentxx_ffi_input_send)       fnInputSend    = nullptr;
+    decltype(&::agentxx_ffi_host_tool_respond) fnHostToolRespond = nullptr;
 
     FfiBenchLib() = default;
 
@@ -1655,7 +1658,7 @@ struct FfiBenchLib {
     FfiBenchLib(const FfiBenchLib&)            = delete;
     FfiBenchLib& operator=(const FfiBenchLib&) = delete;
 
-    /// 载入动态库并解析全部 15 个导出符号
+    /// 载入动态库并解析全部导出符号
     bool load(const std::string& path);
     void close();
 
@@ -1701,6 +1704,9 @@ bool FfiBenchLib::load(const std::string& path) {
     FFI_BENCH_RESOLVE(fnCall, "agentxx_ffi_call");
     FFI_BENCH_RESOLVE(fnCallCancel, "agentxx_ffi_call_cancel");
     FFI_BENCH_RESOLVE(fnDrainLogs, "agentxx_ffi_drain_logs");
+    FFI_BENCH_RESOLVE(fnCliExec, "agentxx_ffi_cli_exec");
+    FFI_BENCH_RESOLVE(fnInputSend, "agentxx_ffi_input_send");
+    FFI_BENCH_RESOLVE(fnHostToolRespond, "agentxx_ffi_host_tool_respond");
 #undef FFI_BENCH_RESOLVE
 
     std::vector<std::string> missing;
@@ -1724,6 +1730,9 @@ bool FfiBenchLib::load(const std::string& path) {
     need(reinterpret_cast<const void*>(fnCall), "agentxx_ffi_call");
     need(reinterpret_cast<const void*>(fnCallCancel), "agentxx_ffi_call_cancel");
     need(reinterpret_cast<const void*>(fnDrainLogs), "agentxx_ffi_drain_logs");
+    need(reinterpret_cast<const void*>(fnCliExec), "agentxx_ffi_cli_exec");
+    need(reinterpret_cast<const void*>(fnInputSend), "agentxx_ffi_input_send");
+    need(reinterpret_cast<const void*>(fnHostToolRespond), "agentxx_ffi_host_tool_respond");
     if (!missing.empty()) {
         std::cout << "  [resource][ffi] missing exported symbol(s):";
         for (const auto& name : missing) {
@@ -2148,7 +2157,7 @@ void benchResourceFfi() {
         return;
     }
 
-    // 导出面自检: 15 个符号全部解析 + 版本号与头文件一致
+    // 导出面自检: 白名单里的符号全部解析 + 版本号与头文件一致
     const int32_t     apiVer = lib.fnApiVersion();
     AgentxxStringView verSv{};
     std::string       libVer;
