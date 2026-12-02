@@ -2315,13 +2315,20 @@ void SessionServerAgentIO::handleHello(
         sendContextStats();
     }
 
-    // 排队状态随握手下发: 接入方立即有队列快照 (界面侧边栏与控制面的 `input.queue.list`
-    // 读的是同一份结构), 否则要等到第一次排队变化才知道当前状态
-    doSend(WireMessageQueueUpdate{
-        .sessionId = config_.sessionId,
-        .items     = std::vector<MessageQueueItem>(messageQueue_.begin(), messageQueue_.end()),
-        .state     = std::string{sessionQueueStateText(queueState_)},
-    });
+    // 队列快照: 只在接入方声明了能力时下发 (控制面要它; 界面没有声明, 之后的推送足够),
+    // 否则“握手后按序读消息”的对端会多收一条
+    if (std::find(
+            hello.capabilities.begin(),
+            hello.capabilities.end(),
+            agentxx::agent::WireProtocol::kCapQueueSnapshot
+        )
+        != hello.capabilities.end()) {
+        doSend(WireMessageQueueUpdate{
+            .sessionId = config_.sessionId,
+            .items     = std::vector<MessageQueueItem>(messageQueue_.begin(), messageQueue_.end()),
+            .state     = std::string{sessionQueueStateText(queueState_)},
+        });
+    }
 
     // 权限状态随握手下发: 客户端接入即知道当前是否已完全授权 (Info 侧边栏
     // 授权按钮的初值; 后续变更由权限状态事件广播保持同步)

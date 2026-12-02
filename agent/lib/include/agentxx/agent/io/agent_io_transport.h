@@ -176,6 +176,10 @@ struct WireProtocol {
     inline static constexpr std::string_view kCapInputAck = "input.ack";
     /// 能力: 队列状态 (排队/暂停/消化)
     inline static constexpr std::string_view kCapQueueState = "queue.state";
+    /// 能力: 握手时下发一次队列快照
+    /// - 控制面要它: `input.queue.list` 靠这份快照回答, 不能等到第一次排队变化
+    /// - 界面侧不需要: 之后的推送已经能保持同步, 多一帧打乱“握手后按序读消息”的假定
+    inline static constexpr std::string_view kCapQueueSnapshot = "queue.snapshot";
     /// 能力: 展示历史增量补拉 (`afterViewSeq`)
     inline static constexpr std::string_view kCapViewAfterSeq = "view.after_seq";
     /// 能力: 会话重命名与搜索 (服务端提供时客户端显示入口)

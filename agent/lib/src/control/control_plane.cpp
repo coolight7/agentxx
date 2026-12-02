@@ -523,6 +523,8 @@ asio::awaitable<std::shared_ptr<ControlClientAgentIO>>
     hello.sessionId       = sid;
     hello.historyTail     = 0; // 控制面不需要历史窗口
     hello.protocolVersion = agent::WireProtocol::kVersion;
+    // 额外要一份队列快照: 没有它 `input.queue.list` 要等到第一次排队变化才有数据
+    hello.capabilities = {std::string{agent::WireProtocol::kCapQueueSnapshot}};
     std::vector<std::string> models;
     if (auto ctx = agentContext(); ctx && ctx->agentConfig) {
         for (const auto& [name, model] : ctx->agentConfig->availableModels) {
