@@ -1497,7 +1497,8 @@ void testLocalOps() {
         XX_TEST_EXPECT_TRUE(reply.ok);
         XX_TEST_EXPECT_TRUE(reply.result.value("ok", false));
         const auto data = reply.result.value("data", utilxx_base::Json::object());
-        XX_TEST_EXPECT_EQ(data.value("session", std::string{}).rfind("sess-", 0), size_t{0});
+        // FFI 运行时给会话自己生成的 id 是 `ffi-` 开头 (不是控制面新建的 `sess-`)
+        XX_TEST_EXPECT_EQ(data.value("session", std::string{}).rfind("ffi-", 0), size_t{0});
     }
 
     XX_TEST_EXPECT_EQ(client.stop(), AGENTXX_FFI_OK);
