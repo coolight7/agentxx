@@ -6,7 +6,7 @@
 
 #if XX_IS_WIN_D
 #include <windows.h>
-#elif defined(__linux__)
+#elif XX_IS_LINUX_D
 #include <cstdio>
 #include <cstdlib>
 #include <unistd.h>
@@ -154,7 +154,7 @@ std::wstring queryValue(std::wstring_view subKey, std::wstring_view name) {
 }
 #endif
 
-#if defined(__linux__)
+#if XX_IS_LINUX_D
 /// desktop 文件路径 (`XDG_DATA_HOME` 缺省时用 `~/.local/share`)
 std::string desktopFilePath() {
     if (const char* dataHome = std::getenv("XDG_DATA_HOME"); dataHome != nullptr && *dataHome) {
@@ -188,7 +188,7 @@ std::string expectedCommandFor(std::string_view exePath) {
     }
 #if XX_IS_WIN_D
     return fmt::format("\"{}\" cli open \"%1\"", exePath);
-#elif defined(__linux__)
+#elif XX_IS_LINUX_D
     return fmt::format("{} cli open %u", exePath);
 #else
     return {};
@@ -213,10 +213,10 @@ std::string currentExecutablePath() {
         buf.resize(buf.size() * 2);
     }
     return fs::path(buf).generic_string();
-#elif defined(__APPLE__)
+#elif XX_IS_MACOS_D
     // 终端程序没有 .app 包, 这里不需要链接处理器的可执行文件路径
     return {};
-#elif defined(__linux__)
+#elif XX_IS_LINUX_D
     std::error_code ec;
     auto            exe = fs::read_symlink("/proc/self/exe", ec);
     if (ec) {
@@ -245,7 +245,7 @@ SchemeStatus schemeStatus(std::string_view exePath) {
     } else {
         status.detail = "注册项指向别的可执行文件";
     }
-#elif defined(__linux__)
+#elif XX_IS_LINUX_D
     status.supported = true;
     const auto path  = desktopFilePath();
     if (path.empty()) {
@@ -308,7 +308,7 @@ bool installScheme(std::string& error, std::string_view exePath) {
         nullptr
     );
     return true;
-#elif defined(__linux__)
+#elif XX_IS_LINUX_D
     const auto path = desktopFilePath();
     if (path.empty()) {
         error = "取不到 XDG_DATA_HOME / HOME";
@@ -363,7 +363,7 @@ bool uninstallScheme(std::string& error) {
         nullptr
     );
     return true;
-#elif defined(__linux__)
+#elif XX_IS_LINUX_D
     const auto path = desktopFilePath();
     if (path.empty()) {
         error = "取不到 XDG_DATA_HOME / HOME";

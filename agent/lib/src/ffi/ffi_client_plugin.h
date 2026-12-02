@@ -116,7 +116,7 @@ public:
     /// 上报区域尺寸与可见性
     void reportRegion(std::string_view id, int width, int height, bool visible);
 
-    /// 上报宿主连接状态
+    /// 上报嵌入方程序连接状态
     void reportClientState(std::string_view connState, std::string_view progress);
 
     /// 启动参数 (诊断用)

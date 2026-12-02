@@ -563,7 +563,7 @@ TUI 在进程内直接调 `ClientPluginManager`, 不走这一组; 需要画界�
 - 入参结构固定 (动作、工具行请求、区域上报)。导出结构体与枚举后, 各语言的绑定生成器
   能给出带类型的签名: 字段名写错、枚举值传错、漏填 `struct_size` 会在编译期或首次
   调用就暴露; 走 JSON op 只能到运行期才发现;
-- 这一组只有嵌在进程里的宿主会用, 而 op 表是"发往对端会话的操作", 两者不是一类。
+- 这一组只有嵌在进程里的嵌入方程序会用, 而 op 表是"发往对端会话的操作", 两者不是一类。
 
 **出参仍然是 JSON**: 注册表条目数量与字段随上游演进, 结构体数组反而更容易和库版本对不上,
 而内容本体本身就是 JSON。界线是**入参结构化, 数据走 JSON**。
@@ -573,12 +573,12 @@ TUI 在进程内直接调 `ClientPluginManager`, 不走这一组; 需要画界�
 | `agentxx_ffi_client_ui_snapshot` | – | `{enabled,loaded,kind,animationLevel,capabilities,plugins[],skipped[],entries[],contents[],slots[],commands[],keybinds[]}` | 全量注册表; 内容本体不在这里 |
 | `agentxx_ffi_client_ui_content` | `id` | `{found,id,shortId,slot,title,rev,hasResult,json,data}` | 一份内容的最新结果 (`id` 可给全名或唯一短名) |
 | `agentxx_ffi_client_ui_request` | `id` / `force` | `{accepted}` | 催一次生成; 库内按内容去重, 结果走事件 (`force` 预留) |
-| `agentxx_ffi_client_ui_action` | `AgentxxClientUiAction*` | `{handled,plugin}` | 按钮 / 控件 / 提交行; `ROUTE`/`NONE` 由宿主自己处理 |
+| `agentxx_ffi_client_ui_action` | `AgentxxClientUiAction*` | `{handled,plugin}` | 按钮 / 控件 / 提交行; `ROUTE`/`NONE` 由嵌入方程序自己处理 |
 | `agentxx_ffi_client_ui_command` | `name` / `args_json` | `{handled}` | `/` 命令, 命中就不发给模型 |
 | `agentxx_ffi_client_ui_keybind` | `keys` | `{handled}` | 快捷键 (规范化描述, 与 `keybinds[].keys` 同格式) |
 | `agentxx_ffi_client_ui_tool_row` | `AgentxxClientUiToolRowRequest*` | `{matched,pending,isDecor,text}` 或 `{...,items[]}` | 工具行折叠头 / 展开体; 结果按 (调用, 部分) 由库缓存 |
 | `agentxx_ffi_client_ui_region` | `id` / `width` / `height` / `visible` | – | 上报展示区域, 喂 `agentxx.client.regions` 与定时器可见性门控 |
-| `agentxx_ffi_client_ui_client_state` | `conn_state` / `startup_progress` | – | 上报宿主连接状态, 喂 `agentxx.client.state` |
+| `agentxx_ffi_client_ui_client_state` | `conn_state` / `startup_progress` | – | 上报嵌入方程序连接状态, 喂 `agentxx.client.state` |
 
 两个入参结构体 (其余入参是字符串视图, 与其它导出函数一致):
 
@@ -607,7 +607,7 @@ typedef struct AgentxxClientUiToolRowRequest {
 
 `EVT_CLIENT_PLUGIN` 的 `kind`:
 
-| kind | payload | 宿主做什么 |
+| kind | payload | 嵌入方程序做什么 |
 |------|---------|----------|
 | `plugins_loaded` | `{count, plugins[], skipped[]}` | 重取 `snapshot` (插件在 start 事务里注册的内容此时才齐全) |
 | `content_registered` | `{slot,id,title}` | 建面板 tab / 记候选名 |
@@ -623,10 +623,10 @@ typedef struct AgentxxClientUiToolRowRequest {
 
 其它约定:
 
-- **异步**: `_request` 只表示受理, 结果一定走事件; 宿主不要每帧催 (库内按内容去重)
+- **异步**: `_request` 只表示受理, 结果一定走事件; 嵌入方程序不要每帧催 (库内按内容去重)
 - **未启用**: `clientPlugins: false` 或管理器还没建出来时, 函数返回 `AGENTXX_FFI_OK`
   并给空结果 (`enabled:false` / `found:false` / `matched:false`), 不必先探测能力
-- **会话切换**: `session.switch` 后宿主应清本地内容缓存并重新 `snapshot`
+- **会话切换**: `session.switch` 后嵌入方程序应清本地内容缓存并重新 `snapshot`
 - **区域与可见性**: 面板切走时 `visible:0`, 让声明了 `pause_when_hidden` 的定时器暂停
 - **错误可见性**: 内容生成失败保留上一份内容 (不推快照), 原因看 `agentxx_ffi_drain_logs`
 

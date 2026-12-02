@@ -64,7 +64,7 @@ void emitClientUiEvent(
 /// 客户端插件 UI 适配器: 管理器信号 → FFI 事件
 ///
 /// 回调都在 client io 线程 (客户端插件的执行线程默认就是这条线), 因此直接发事件,
-/// 不做跨线程投递。宿主 (Flutter) 收到事件后自己决定重绘 / 取内容 / 弹浮层。
+/// 不做跨线程投递。嵌入方程序 (Flutter) 收到事件后自己决定重绘 / 取内容 / 弹浮层。
 class FfiPluginUiAdapter final : public plugin::PluginUiAdapter {
 public:
 
@@ -75,7 +75,7 @@ public:
     // ---- 声明层: 支持哪些接口 + 能画什么 ----
 
     /// 支持的客户端接口表与子能力 (与 TUI 同一套; 定时器/快捷键由本库实现,
-    /// 区域尺寸由宿主经 agentxx_ffi_client_ui_region 上报)
+    /// 区域尺寸由嵌入方程序经 agentxx_ffi_client_ui_region 上报)
     plugin::InterfaceSet supportedInterfaces() const override {
         namespace pi = agentxx::plugin::plugin_interfaces;
         return {
@@ -93,7 +93,7 @@ public:
         };
     }
 
-    /// 能力段: 由宿主在 config_json 的 `clientUi.capabilities` 里如实给出
+    /// 能力段: 由嵌入方程序在 config_json 的 `clientUi.capabilities` 里如实给出
     /// (空串 = 不发布, 插件按"描述层全支持"处理)
     std::string uiCapabilitiesJson() const override {
         return capabilitiesJson_;
@@ -122,7 +122,7 @@ public:
     }
 
     /// 插件要求代发一条用户消息 (与用户自己输入同排队语义);
-    /// 由宿主用 input.send 一类操作真正发出, 本层只转发
+    /// 由嵌入方程序用 input.send 一类操作真正发出, 本层只转发
     void sendPluginMessage(const std::string& text) override {
         emit("send_message", Json{{"text", text}});
     }
@@ -132,8 +132,8 @@ public:
         emit("request_cancel", Json{{"sessionId", sessionId}});
     }
 
-    /// client → agent 的跨端插件数据; 宿主收到后发给对端
-    /// 返回 true = 已交给宿主 (本层不等结果)
+    /// client → agent 的跨端插件数据; 嵌入方程序收到后发给对端
+    /// 返回 true = 已交给嵌入方程序 (本层不等结果)
     bool sendPluginData(const std::string& topic, const std::string& json) override {
         emit("plugin_data", Json{{"topic", topic}, {"json", json}});
         return true;
@@ -268,7 +268,7 @@ asio::awaitable<void> FfiClientPluginService::loadAsync() {
 
     loaded_.store(true, std::memory_order_release);
 
-    // 加载完成: 让宿主重取一次快照 (插件在 start 事务里注册的声明项/内容此时才齐全)
+    // 加载完成: 让嵌入方程序重取一次快照 (插件在 start 事务里注册的声明项/内容此时才齐全)
     Json names   = Json::array();
     Json skipped = Json::array();
     for (const auto& item : mgr->list()) {
@@ -504,7 +504,7 @@ std::string FfiClientPluginService::contentJson(std::string_view id) const {
         out["title"]     = content.title;
         out["rev"]       = content.rev;
         out["hasResult"] = content.hasResult;
-        // 内容本体保持原文: 宿主用描述层自己解析, 库不重复解析一遍
+        // 内容本体保持原文: 嵌入方程序用描述层自己解析, 库不重复解析一遍
         out["json"] = content.json;
         out["data"] = content.data;
         return out.dump();
@@ -531,7 +531,7 @@ bool FfiClientPluginService::dispatchAction(
 ) {
     pluginOut = {};
     if (action.kind != AGENTXX_CLIENT_UI_ACTION_CALL) {
-        return false; // ROUTE / NONE 由宿主自己处理
+        return false; // ROUTE / NONE 由嵌入方程序自己处理
     }
     auto mgr = manager_;
     if (!mgr) {

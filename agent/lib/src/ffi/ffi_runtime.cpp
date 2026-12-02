@@ -488,8 +488,8 @@ int FfiAgentRuntime::start(std::string& err) {
     clientIO_->setClientThreadId(clientThread_.get_id());
 
     // 客户端插件: 管理器挂在 client io 线程上, 插件加载投成协程
-    // - 不等加载完成就发 EVT_READY: 插件加载可能拖很久, 宿主可以先画自己的界面;
-    //   加载完成后有 plugins_loaded 事件, 宿主那时候重取快照
+    // - 不等加载完成就发 EVT_READY: 插件加载可能拖很久, 嵌入方程序可以先画自己的界面;
+    //   加载完成后有 plugins_loaded 事件, 嵌入方程序那时候重取快照
     {
         FfiClientPluginOptions pluginOptions;
         pluginOptions.enabled          = clientPluginsEnabled_;

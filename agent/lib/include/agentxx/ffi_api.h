@@ -329,9 +329,9 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
 
 /* ==================== 客户端插件界面 (嵌入方专用) ====================
  *
- * 这一组让宿主程序画出客户端插件声明的界面 (状态行 / 侧栏面板 / Info 段落 / 工具行 /
+ * 这一组让嵌入方程序画出客户端插件声明的界面 (状态行 / 侧栏面板 / Info 段落 / 工具行 /
  * 浮层 / toast), 接收插件给的 `/` 命令与快捷键, 并把用户的点击、控件值回传给插件。
- * 插件由本库加载 (config_json 的 `clientPlugins` / `plugins[].sides`), 宿主不自己打开
+ * 插件由本库加载 (config_json 的 `clientPlugins` / `plugins[].sides`), 嵌入方程序不自己打开
  * 插件动态库; 终端客户端 (TUI) 在进程内直接调管理器, 不走这里。
  *
  * 为什么这一组加符号而不是往 agentxx_ffi_call 的 op 表里加 op:
@@ -355,16 +355,16 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
 /// 动作类型 (FFI 面自己的取值; 与描述层的动作种类一一对应)
 typedef enum AgentxxClientUiActionKind {
     AGENTXX_CLIENT_UI_ACTION_CALL  = 0, ///< 调用能力 (按钮 / 控件 / 提交行)
-    AGENTXX_CLIENT_UI_ACTION_ROUTE = 1, ///< 路由 (如 ext://<插件>/<内容 id>), 由宿主自己打开
+    AGENTXX_CLIENT_UI_ACTION_ROUTE = 1, ///< 路由 (如 ext://<插件>/<内容 id>), 由嵌入方程序自己打开
     AGENTXX_CLIENT_UI_ACTION_NONE  = 2, ///< 无动作
 } AgentxxClientUiActionKind;
 
 /// 一次动作派发 (按钮点击、控件值提交、`__submit` / `__cancel`)
 ///
-/// 字段来源 (宿主怎么填):
+/// 字段来源 (嵌入方程序怎么填):
 /// - [plugin]    内容归属的插件名; 空串时从 [owner_id] 的全名 `plugin.<插件 id>.<短名>` 推导
 /// - [target_id] 归属键: 面板 / Info 段落 / 工具行的 id (空串 = 该插件的实例级默认绑定)
-/// - [owner_id]  触发这个动作的内容全名 (宿主从内容快照里拿)
+/// - [owner_id]  触发这个动作的内容全名 (嵌入方程序从内容快照里拿)
 /// - [name]      CALL 的能力名 / 提交行动作 id (`__submit` / `__cancel`) / ROUTE 的地址
 /// - [args_json] 动作参数 (JSON 对象文本; 可空)
 /// - [value_json] 控件当前值 (JSON; 对象时与 [args_json] 浅合并, 后者的同名键被覆盖;
@@ -419,7 +419,7 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_snapshot(
 ///
 /// 出参 JSON: `{"found":true,"id","slot","title","rev","hasResult","json","data"}`
 /// - [id] 内容全名 (`plugin.<插件 id>.<短名>`); 给短名时按"唯一命中"解析
-/// - `json` 是界面描述层的原文 (宿主自己解析); `data` 是同一次的附带数据
+/// - `json` 是界面描述层的原文 (嵌入方程序自己解析); `data` 是同一次的附带数据
 /// - `hasResult` 为 false 表示还没生成出结果, 此时 `json` 为空串 (界面不占位)
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_content(
     AgentxxFFIAgent*         a,
@@ -447,7 +447,7 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_request(
 /// 出参 JSON: `{"handled":true,"plugin":"<插件名>"}`
 /// - `handled` 表示"已交给插件" (投递到插件的执行线程), 不是"插件已经处理完";
 ///   插件处理完的动作 (发消息 / toast / 重新生成内容) 照常走事件
-/// - `kind` 为 ROUTE / NONE 时本函数返回 `handled:false` (那两类由宿主自己处理)
+/// - `kind` 为 ROUTE / NONE 时本函数返回 `handled:false` (那两类由嵌入方程序自己处理)
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_action(
     AgentxxFFIAgent*              a,
     const AgentxxClientUiAction*  action,
@@ -484,10 +484,10 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_keybind(
 ///
 /// 出参 JSON (折叠头): `{"matched","pending","isDecor","text"}`
 /// 出参 JSON (展开体): `{"matched","pending","isDecor","items":[...]}`
-/// - `matched` 为 false 表示插件没给内容 → 宿主用自己的默认渲染
+/// - `matched` 为 false 表示插件没给内容 → 嵌入方程序用自己的默认渲染
 /// - `pending` 为 true 表示这次还没算出来 (本次用 `text` / `items` 里的上一份内容);
 ///   结果到达时会有 `tool_render_updated` 事件, 届时重新问一次
-/// - 结果按 (调用 id, 折叠/展开) 由库缓存, 宿主不必自己拼缓存键
+/// - 结果按 (调用 id, 折叠/展开) 由库缓存, 嵌入方程序不必自己拼缓存键
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_tool_row(
     AgentxxFFIAgent*                        a,
     const AgentxxClientUiToolRowRequest*    request,
@@ -509,7 +509,7 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_region(
     AgentxxString*           log
 );
 
-/// 上报宿主自己的连接状态 (喂 `agentxx.client.state` 与 `get_client_state()`)
+/// 上报嵌入方程序自己的连接状态 (喂 `agentxx.client.state` 与 `get_client_state()`)
 ///
 /// - [conn_state] 连接状态: `connecting` / `ready` / `reconnecting` / `stopped`
 /// - [startup_progress] 启动进度 (可空)

@@ -212,15 +212,17 @@ TestResult testControlIdentity() {
         registry->setCapabilities({"agent"});
         XX_TEST_EXPECT_EQ(registry->snapshot().capabilities.size(), size_t{1});
 
-        // 给写线程一点时间落盘 (写盘不在调用线程上)
+        // 给写线程一点时间写入磁盘 (写盘不在调用线程上)。等的是“自己的那个文件”:
+        // 默认注册目录里可能同时有别的进程的文件, 只看“目录里有没有文件”会立即通过
         for (int i = 0; i < 50; ++i) {
-            if (auto files = control::listRuntimeFiles(); !files.empty()) {
+            if (control::readRuntimeFile(control::runtimeFilePath(identity.runtimeId))
+                    .has_value()) {
                 break;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds{20});
         }
-        // 注册目录由环境变量或系统临时目录决定: 这里只断言"文件出现在其中一个",
-        // 不假设具体位置 (默认目录可能同时有别的进程的文件)
+        // 注册目录由环境变量或系统临时目录决定: 这里只断言“自己的文件写得出来”,
+        // 不假设具体位置
         const auto written = control::readRuntimeFile(
             control::runtimeFilePath(identity.runtimeId)
         );

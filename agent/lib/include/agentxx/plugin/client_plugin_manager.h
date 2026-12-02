@@ -772,7 +772,7 @@ public:
     /// - 与注册时的自动生成同一条路径, 结果经 `uiAdapter()->onContentUpdated` 通知
     /// - 同一份内容同时只跑一次生成: 正在生成时再催不会再排一次 (返回 true 表示
     ///   内容存在且已请求; 不等于又来了一遍)
-    /// - 嵌入方 (FFI 宿主) 用它实现"面板首次可见 / 用户点刷新"; 不要每帧调
+    /// - 嵌入方 (FFI 调用方) 用它实现"面板首次可见 / 用户点刷新"; 不要每帧调
     bool requestUiContentRefresh(std::string_view fullId);
 
     /// 取工具语义渲染结果 (UI 线程):
