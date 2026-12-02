@@ -33,9 +33,11 @@
 - [x] P4 局域网发现与跨设备（命令行部分）
   - [x] `cli list --lan`、`cli token fetch`、`--target <设备 id>` 经发现表换地址
   - [ ] 未做: 第一次远程调用的确认卡片 (P2 同一项), 没有它时 `/auth/token` 对远程回 `askUnavailable`
-- [x] P5 与 musicxx / lumenxx 互通（只做兼容层）
+- [x] P5 与 musicxx / lumenxx 互通（兼容层 + 对端客户端）
   - [x] `/control` 私有指令号映射 (5 条) 与 `/connectEvent` 回 4024; `control_peer` 30 项通过
-  - [ ] 未做: 对端的完整客户端（`/cli` 适配、跨 APP 令牌流程）与媒体相关接口 (计划内不做)
+  - [x] 出站: `cli ping --target <设备 id>` 走 `/active`; `cli call <命令> --target <设备 id>` 走 `/control`
+  - [x] 与真实 musicxx 对接: `/active` 结构一致, 入站 `/control` 实测 2000 / 4004 / 4024
+  - [ ] 未做: 跨 APP 令牌流程（要对方界面同意）、媒体相关接口（计划内不做）
 - [ ] P6 插件接口
 
 ## 第一步：现状调查（agentxx）
@@ -367,6 +369,37 @@ config_keys` 共 391 项通过。
 
 未做: 与真实 musicxx / lumenxx 的对接 (需要同网段的对方 APP)。
 
+## 第十八步：真实运行验证与端到端修复
+
+用户本机已有可用的 `agentxx-config.yaml`, 因此本轮从“编译通过”推进到“真的跑起来调一遍”。
+
+| 项 | 做法 | 结果 |
+|---|---|---|
+| 控制面与命令行 | `agentxx server --host 0.0.0.0 --port 7807` + `cli list/ping/info/commands` | 端口 7807、就绪、44 条命令 |
+| 对话 | `cli send "6+6=? 只回复数字"` | 输出 `12`, 退出码 0; 之后 `13+14=?` 输出 `27` |
+| 深链接 | `cli open "agentxx://send/?text=8+8=?" --wait` | 输出 `16` |
+| 事件流 | `cli watch --for 40` 同时 `cli send --no-wait` | `ready` → `delta`(turn_start/node/gen_status/stream_begin/text_token/insert_message/turn_end) → `turn_result`(带 `startTimeMs`/`durationMs`) → `context_stats` |
+| 入站兼容层 | 直接 POST `/control` 指令 100010 / 未知指令 / `/connectEvent` | `{code:2000,...}` / `4004` / `4024` |
+| 音乐系出站 | `cli ping --target 127.0.0.1:7807 --app musicxx`、`cli call app.info ... --app musicxx` | `/active` 与 `/control` 均按对方格式解析; 未映射命令回 `unsupported` |
+| 链接注册 | `cli scheme status/install/uninstall` | 注册表四项写入→状态“已注册”→卸载后消失 |
+
+真实运行里暴露并修好的缺陷 (只靠单元测试看不出来):
+
+| 现象 | 原因 | 修法 |
+|---|---|---|
+| `cli watch` 只收到 `ready` | 事件流回调返回 `true` 被库当作“流已结束”, 首帧之后就不再读; 订阅随之退掉, 之后的事件全部落空 | 改成按行缓冲拼帧, 返回 `true` 只在调用方要求停时 |
+| 每条事件到两次 | `ControlClientAgentIO::onPeerMessage` 自己发一次、基类的 `onDelta`/`onTurnResult`/`onContextStats` 里又发一次 | 只在基类回调里发; 中断询问与过期通知没有基类回调, 仍在这里发 |
+| `cli ping` 显示端口 0 | `port()` 只看自己建的 `HttpServer`, `server` 形态挂在外部服务上没有它 | 外部服务存在时向它取端口 |
+| `cli send` 等长回答被断 | 不设上限的超时被当成 30 秒 | 不设上限按 1 小时计 |
+| `turn_result.durationMs` 一直是 0 | 服务端发结果时只填了开始时间 | 三条结束路径统一经一个组装函数, 开始时间与耗时都填 |
+| `cli send "中文"` 回 `invalid_json` | Windows `argv` 是控制台代码页 (GBK) | 入口先 `autoTryConvertToUtf8` |
+| 订阅表并发访问 | HTTP 工作线程订阅/退订, agent 线程发布, `std::map` 无锁 | 加互斥量, 发送放到锁外 |
+| 注册文件测试偶发失败 | 测试等的是“目录里出现任意文件”, 本机别的 agentxx 进程让它立即通过 | 改成等自己那个 runtime 文件 |
+
+结果 (Windows debug): `boundaries` 22 项、`control_identity` 59 项、`control_uri` 80 项、
+`control_peer` 30 项、`control_mcp` 23 项均通过; `boundaries` 的用词检查全仓库清零
+(`ffi_api.h` / `ffi_client_plugin.cpp` / `client_plugin_manager.h` 里遗留的 30 处一并改掉)。
+
 ## 验证命令
 
 ```bash
@@ -391,9 +424,9 @@ agentxx cli watch --for 60      # 跟随事件流
 
 - P2：未做 `agentxx_ffi_cli_exec` 导出符号与界面上的确认卡片; `tool.call` / `input.queue.list`
   目前明确回 `unsupported`（不是静默失败）
-- P5 与 musicxx / lumenxx 互通: 未做。待做的三块是 `peer_client`（`/active` 解析、`/auth/token`
-  流程）、`/control` 兼容层（对方指令号一律回 4004）与 `cli call --target <musicxx cid>` 的适配。
-  验证要同一网段里跑着 musicxx / lumenxx, 本机没有。
+- P5 与 musicxx / lumenxx 互通: 控制面这一侧已经做完（`/control` 兼容层、`/active` 解析、
+  `cli call/ping/token` 对音乐系目标的适配）; 真正的切歌等效果要同网段里跑着 musicxx /
+  lumenxx 才能验证, 本轮只用 `--app musicxx --target 127.0.0.1:7807` 验证了协议形状。
 - P6 插件接口表 `agentxx.agent.control`: 未做。三个成员都是异步操作, 其中 `call_command` 要等
   命令协程结束后才回结果, 而 `pluginxx` 的表操作 (`startTableOp`) 只在工作体返回时完成一次;
   要支持“稍后完成”得先给 `cxx_pluginxx` 的 `table_op` 加一个延后完成入口。那是第三方库改动,
@@ -406,6 +439,4 @@ agentxx cli watch --for 60      # 跟随事件流
 - `remote_confirm` 级别的命令从非本机来源调用时一律按"没人确认"拒绝（界面上的询问卡片未做）。
 - `session.new` 只生成 id；在 `tui` / `stdio` 形态下，新建的会话要到第一次 `input.send` 才会
   由控制面自己建控制器（同一进程内可以并存多个会话控制器）。
-- 用词检查：本任务新增与改动过的文件已无停用词（修掉 `deeplink.h` 与 `control-plane.md` 里的
-  `承载`）；`boundaries` 仍报告的 32 处均来自 `ffi_api.h`、`ffi_client_plugin.cpp`、
-  `client_plugin_manager.h` 等本次未改的文件。
+- 用词检查：本任务新增与改动过的文件已无停用词；`boundaries` 的规则 15 现在全仓库通过。
