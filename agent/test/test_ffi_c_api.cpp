@@ -269,6 +269,74 @@ struct FfiTestClient {
     FfiEventRecorder  rec;
     std::string       lastLog;
 
+    /// 把 EVT_RESULT 的 payload 解析成一条应答
+    static CallReply parseReply(const std::string& payload) {
+        CallReply reply;
+        reply.submitted = true;
+        if (payload.empty()) {
+            return reply;
+        }
+        try {
+            auto j   = utilxx_base::Json::parse(payload);
+            reply.ok = j.value("ok", false);
+            if (reply.ok) {
+                reply.result = j.value("result", utilxx_base::Json::object());
+            } else if (j.contains("error") && j["error"].is_object()) {
+                reply.code    = j["error"].value("code", 0);
+                reply.name    = j["error"].value("name", std::string{});
+                reply.message = j["error"].value("message", std::string{});
+            }
+        } catch (...) {
+        }
+        return reply;
+    }
+
+    /// 等某次提交的应答 (已受理的 reqId)
+    CallReply waitFor(uint64_t reqId, int waitTimeout = 15000) {
+        auto reply  = parseReply(rec.waitResult(reqId, waitTimeout));
+        reply.reqId = reqId;
+        return reply;
+    }
+
+    /// 具名入口: 控制面命令 (`agentxx_ffi_cli_exec`)
+    int32_t cliExec(const AgentxxFFICliRequest& req, uint64_t& reqId) {
+        reqId = 0;
+        lastLog.clear();
+        AgentxxString log{};
+        const int32_t rc = agentxx_ffi_cli_exec(a, &req, &reqId, &log);
+        if (log.data != nullptr) {
+            lastLog.assign(log.data, static_cast<size_t>(log.size));
+        }
+        agentxx_ffi_string_free(&log);
+        return rc;
+    }
+
+    /// 具名入口: 发输入 (`agentxx_ffi_input_send`)
+    int32_t inputSend(const AgentxxFFIInputSend& req, uint64_t& reqId) {
+        reqId = 0;
+        lastLog.clear();
+        AgentxxString log{};
+        const int32_t rc = agentxx_ffi_input_send(a, &req, &reqId, &log);
+        if (log.data != nullptr) {
+            lastLog.assign(log.data, static_cast<size_t>(log.size));
+        }
+        agentxx_ffi_string_free(&log);
+        return rc;
+    }
+
+    /// 具名入口: 嵌入方工具应答 (`agentxx_ffi_host_tool_respond`)
+    int32_t hostToolRespond(const AgentxxFFIHostToolResult& req, uint64_t& reqId) {
+        reqId = 0;
+        lastLog.clear();
+        AgentxxString log{};
+        const int32_t rc = agentxx_ffi_host_tool_respond(a, &req, &reqId, &log);
+        if (log.data != nullptr) {
+            lastLog.assign(log.data, static_cast<size_t>(log.size));
+        }
+        agentxx_ffi_string_free(&log);
+        return rc;
+    }
+
     /// 提交一次调用; 返回 C API 的返回码, 并把 log 收进 lastLog
     int32_t submit(const std::string& requestJson, uint64_t& reqId) {
         reqId = 0;
@@ -302,24 +370,7 @@ struct FfiTestClient {
         if (rc != AGENTXX_FFI_OK) {
             return reply;
         }
-        reply.submitted = true;
-        reply.reqId     = reqId;
-        auto payload    = rec.waitResult(reqId, waitTimeout);
-        if (payload.empty()) {
-            return reply;
-        }
-        try {
-            auto j       = utilxx_base::Json::parse(payload);
-            reply.ok     = j.value("ok", false);
-            if (reply.ok) {
-                reply.result = j.value("result", utilxx_base::Json::object());
-            } else if (j.contains("error") && j["error"].is_object()) {
-                reply.code    = j["error"].value("code", 0);
-                reply.name    = j["error"].value("name", std::string{});
-                reply.message = j["error"].value("message", std::string{});
-            }
-        } catch (...) {
-        }
+        reply = waitFor(reqId, waitTimeout);
         return reply;
     }
 
@@ -863,6 +914,82 @@ void testLifecycleAndConversation() {
     }
 
     // 停止: 受理即返回, 收尾完成后 EVT_STOPPED 是最后一个事件
+    // 具名入口: 与同名 op 走同一份实现 (结构体入参)
+    {
+        XX_TEST_EXPECT_EQ(agentxx_ffi_api_version(), int32_t{6});
+
+        // ---- cli.exec ----
+        AgentxxFFICliRequest cli{};
+        cli.struct_size = sizeof(AgentxxFFICliRequest);
+        cli.timeout_ms  = -1;
+        uint64_t reqId  = 0;
+
+        auto badSize      = cli;
+        badSize.struct_size = 1;
+        XX_TEST_EXPECT_EQ(client.cliExec(badSize, reqId), AGENTXX_FFI_ERR_INVALID);
+        XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+        // 空命令
+        XX_TEST_EXPECT_EQ(client.cliExec(cli, reqId), AGENTXX_FFI_ERR_INVALID);
+
+        cli.cmd = agentxx_string_view_cstr("app.ping");
+        // 坏 JSON / 不是对象
+        const std::string badJson = "{not json";
+        cli.args_json = agentxx_string_view(badJson.data(), badJson.size());
+        XX_TEST_EXPECT_EQ(client.cliExec(cli, reqId), AGENTXX_FFI_ERR_JSON);
+        const std::string arrayJson = "[]";
+        cli.args_json = agentxx_string_view(arrayJson.data(), arrayJson.size());
+        XX_TEST_EXPECT_EQ(client.cliExec(cli, reqId), AGENTXX_FFI_ERR_INVALID);
+
+        const std::string emptyObj = "{}";
+        cli.args_json = agentxx_string_view(emptyObj.data(), emptyObj.size());
+        XX_TEST_EXPECT_EQ(client.cliExec(cli, reqId), AGENTXX_FFI_OK);
+        auto typedCli = client.waitFor(reqId);
+        XX_TEST_EXPECT_TRUE(typedCli.ok);
+        XX_TEST_EXPECT_EQ(
+            typedCli.result.value("cmd", std::string{}),
+            std::string{"app.ping"}
+        );
+        XX_TEST_EXPECT_TRUE(typedCli.result.value("ok", false));
+        // 同一个命令走 op: 信封形状一致
+        auto opCli = client.call("cli.exec", utilxx_base::Json{{"cmd", "app.ping"}});
+        XX_TEST_EXPECT_TRUE(opCli.ok);
+        XX_TEST_EXPECT_EQ(opCli.result.value("cmd", std::string{}), std::string{"app.ping"});
+
+        // ---- input.send ----
+        AgentxxFFIInputSend send{};
+        send.struct_size = sizeof(AgentxxFFIInputSend);
+        send.timeout_ms  = -1;
+        // 没文本也没附件: 与 op 相同的同步参数检查
+        XX_TEST_EXPECT_EQ(client.inputSend(send, reqId), AGENTXX_FFI_ERR_INVALID);
+        XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+        // 附件不是数组
+        send.text            = agentxx_string_view_cstr("hi from typed symbol");
+        const std::string badAttach = "{}";
+        send.attachments_json = agentxx_string_view(badAttach.data(), badAttach.size());
+        XX_TEST_EXPECT_EQ(client.inputSend(send, reqId), AGENTXX_FFI_ERR_INVALID);
+        send.attachments_json = AgentxxStringView{};
+        XX_TEST_EXPECT_EQ(client.inputSend(send, reqId), AGENTXX_FFI_OK);
+        auto typedSend = client.waitFor(reqId, 30000);
+        XX_TEST_EXPECT_TRUE(typedSend.ok);
+
+        // ---- hosttool.respond ----
+        AgentxxFFIHostToolResult tool{};
+        tool.struct_size = sizeof(AgentxxFFIHostToolResult);
+        // call_id 必填
+        XX_TEST_EXPECT_EQ(client.hostToolRespond(tool, reqId), AGENTXX_FFI_ERR_INVALID);
+        XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+        const std::string toolResult = "{\"value\":1}";
+        tool.call_id     = 987654321;
+        tool.ok          = 1;
+        tool.timeout_ms  = 5000;
+        tool.result_json = agentxx_string_view(toolResult.data(), toolResult.size());
+        tool.error       = AgentxxStringView{};
+        // 没有对应的挂起工具调用: 同步受理成功, 结果由服务端判定
+        XX_TEST_EXPECT_EQ(client.hostToolRespond(tool, reqId), AGENTXX_FFI_OK);
+        XX_TEST_EXPECT_TRUE(reqId != 0);
+        (void)client.waitFor(reqId, 5000);
+    }
+
     XX_TEST_EXPECT_EQ(client.stop(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_FALSE(client.rec.has(AGENTXX_FFI_EVT_STOPPED));
     XX_TEST_EXPECT_TRUE(client.waitStopped(30000));
