@@ -400,6 +400,96 @@ config_keys` 共 391 项通过。
 `control_peer` 30 项、`control_mcp` 23 项均通过; `boundaries` 的用词检查全仓库清零
 (`ffi_api.h` / `ffi_client_plugin.cpp` / `client_plugin_manager.h` 里遗留的 30 处一并改掉)。
 
+## 第十九步：P6 插件命令表、MCP 通用入口与剩余命令
+
+### 19.1 插件接口表 `agentxx.agent.control` (v1)
+
+三张表之外的一张业务表, 让插件把自己的命令放进同一张命令表 (与内置命令同参数检查、同安全
+级别、同答复信封):
+
+| 成员 | 入 | 出 | 说明 |
+|---|---|---|---|
+| `register_command` | `AgentxxPluginCommandSpec` | 空 | 名字带 `plugin.<插件名>.` 前缀; 执行体可选 `execute` (插件线程) 或 `target_json` (能力/广播) |
+| `unregister_command` | 全名或短名 | 空 | 只能注销自己注册的 |
+| `call_command` | `AgentxxPluginCommandRequest` | 信封 JSON | 调任何命令; 来源 `plugin.<插件名>`, 嵌套上限 8, 重入自身回 `permission_denied` |
+
+- 表定义在 `agent/lib/include/agentxx/plugin/api/plugin_api.h`, 四件套 (IID / `struct_size` /
+  `VERSION`+`MIN_VERSION` / `BASELINE_SIZE`) 按既有约定; `IfaceMeta` 特化在 `plugin_iface_meta.h`;
+- 实现在 `agent/lib/src/plugin/plugin_manager_vtable.cpp`: 注册走 `asyncScopedTableCall` +
+  `mountOfOrThrow`, 执行体经 `OpCore::createDetached` 建立应答, 插件线程的回调结果经
+  `concurrent_channel` 回到 io 线程;
+- kit 侧 `AgentIfaces::control` 与 `registerControlCommand()` / `callControlCommand()`;
+- 接口表从 18 张变 19 张 (通用 9 + agent 10), `boundaries` 的规则 8/9、`plugins.md`、`index.md`、
+  `AGENTS.md` 同步改掉;
+- `example_feature` 在 `mount` 时注册两条命令: `echo` (`remote_safe`, `mcp_tool=1`) 与
+  `secret` (`local`), 并顺手调一次 `app.ping` 验证“插件 → 命令”这条路。
+
+### 19.2 MCP 通用入口
+
+`tools/list` 第一项固定是 `agentxx_command` (`{command, args}`), 新命令不必新增工具。
+单独出工具的条件收紧了 (与 `plugins.md` §8.1.2、`control-plane.md` §5 一致):
+
+| 条件 | 结果 |
+|---|---|
+| `faces` 没有 `mcp` | 不出工具, 通用入口也拒绝 |
+| 安全级别不是 `remote_safe` | 不出工具 (`local` / `remote_confirm` 在 MCP 里没地方点确认) |
+| 插件命令没声明 `mcp_tool` | 只经通用入口调用 |
+
+### 19.3 两条原先回 `unsupported` 的命令
+
+| 命令 | 现在 | 实测 |
+|---|---|---|
+| `tool.call` | 按 `builtinToolIndex` / `toolRegistry` 找工具, 补 `sessionId` / `tool_call_id`, 再走 `XXToolBase::execute_async` | `cli call tool.call --args '{"name":"agentxx_get_current_datetime","args":{}}'` 回时间文本 |
+| `input.queue.list` | 取 `ControlClientAgentIO::lastQueueUpdate()` 快照 (hello 之后服务端补发一次) | `{"session":"sess-…","state":"idle","items":[],"available":true}` |
+
+### 19.4 `app.plugins` 带上命令清单
+
+每条插件加 `command_count` 与 `commands`, 按命令表里的 `source == plugin.<插件名>` 归组;
+这样“插件命令有没有注册成功”可以直接从 `app.plugins` 看到, 不必再对着 `app.commands` 逐条看。
+
+### 19.5 真实运行验证 (Windows debug, 带 `example_feature` 的 overlay 配置)
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 注册 | `cli commands` | `plugin.example_feature.echo remote_safe`、`plugin.example_feature.secret local` |
+| 本机调用 | `cli call plugin.example_feature.echo --args '{"text":"hi"}'` | `{"ok":true,"data":{"echo":"hi","beats":1}}` |
+| 同机网卡地址 | `cli --target 10.142.97.71:7807 --password <本机令牌> call … secret` | 允许: 本机网卡地址算本机来源 (按设计; 真正的远程设备无法在本机模拟) |
+| 插件清单 | `cli call app.plugins` | `example_feature` 挂载 1 个 agent, 带 `command_count=2` |
+| 日志 | `cli call app.log --args '{"limit":8}'` | 有 `POST /cli -> 200` 等行 |
+| 参数检查 | `cli call … echo --args '{"nope":1}'` | `invalid_args` + `field: text` (信封与 HTTP 200 同形状) |
+| MCP 工具清单 | `POST /mcp` `tools/list` | 29 个工具, 第一条是 `agentxx_command`; 有 `agentxx_plugin_example_feature_echo`, 没有 `…_secret`、`agentxx_app_log`、`agentxx_interrupt_respond` |
+| MCP 通用入口 | `tools/call` `agentxx_command` + `{"command":"session.list"}` | `ok:true`, 带会话列表 |
+| MCP 插件命令 | `agentxx_command` + `plugin.example_feature.echo` | `{"echo":"mcp"}`; 直接调自己的工具回 `{"echo":"direct"}` |
+| MCP 拒绝 | `agentxx_command` + `app.log`; 直接调 `…_secret` | `-32602` “只接受本机来源” / “只接受本机来源或未声明 mcp_tool” |
+
+### 19.6 一个回归与它的修法
+
+第一版把“握手后补发一份队列快照”写成无条件发送, `remote_agent` 立即挂了 32 项: 测试里的
+假对端是“握手后按序读消息”的, 多出来的一帧把之后每条期望都错开一位。修法是把这一帧改成
+**按能力声明下发**:
+
+- 新增客户端能力 `queue.snapshot`;
+- 控制面发 hello 时声明该能力 (它要这份快照给 `input.queue.list` 用);
+- 服务端只在对方声明了能力时发, 界面侧与测试里的假对端都不声明, 因此不受影响。
+
+改完 `remote_agent` 回到 602 项全过, `input.queue.list` 仍能立即回答
+(`{"state":"idle","items":[],"available":true}`)。
+
+### 19.7 与计划的差异
+
+- `agentxx_ffi_cli_exec` 导出符号**没有加**: `agent/lib/ffi_symbols.map` 文件头约定“新增能力
+  只加 op 名, 不加符号”, 而 `cli.exec` op 已经能覆盖同等能力; 因此 FFI 侧用 op, 不加符号。
+- 界面上的确认卡片仍未做: `remote_confirm` 从非本机来源调用时一律按“没人确认”拒绝
+  (`askLocalUser` 写 Warn 日志后回 false)。做它需要客户端渲染一张卡片并把结果送回来, 单独列任务。
+
+### 19.8 结果
+
+- 构建: `windows_debug_build.bat` 通过; `build_plugins.ps1 example_feature` 产出 `libexample_feature.dll`;
+- `boundaries` 22 项全过 (19 张表、成员顺序、四件套、用词清零);
+- `control_mcp` 增了通用入口与暴露规则的用例 (23 → 51 项);
+- 其余: `control_identity` 59、`control_uri` 80、`control_peer` 30、`config_keys` 229、
+  `wire_roundtrip` 286、`ffi_c_api` 500 (含 `cli.exec` + `input.send` 建会话用例), 均通过。
+
 ## 验证命令
 
 ```bash
@@ -422,21 +512,19 @@ agentxx cli watch --for 60      # 跟随事件流
 
 未完成（计划内、按阶段靠后）：
 
-- P2：未做 `agentxx_ffi_cli_exec` 导出符号与界面上的确认卡片; `tool.call` / `input.queue.list`
-  目前明确回 `unsupported`（不是静默失败）
+- P2：未做 `agentxx_ffi_cli_exec` 导出符号与界面上的确认卡片。前者按 `ffi_symbols.map` 的
+  约定不加符号, 用已实现的 `cli.exec` op 盖同样的能力; 后者需要客户端渲染卡片并把结果送回, 单独做。
 - P5 与 musicxx / lumenxx 互通: 控制面这一侧已经做完（`/control` 兼容层、`/active` 解析、
   `cli call/ping/token` 对音乐系目标的适配）; 真正的切歌等效果要同网段里跑着 musicxx /
   lumenxx 才能验证, 本轮只用 `--app musicxx --target 127.0.0.1:7807` 验证了协议形状。
-- P6 插件接口表 `agentxx.agent.control`: 未做。三个成员都是异步操作, 其中 `call_command` 要等
-  命令协程结束后才回结果, 而 `pluginxx` 的表操作 (`startTableOp`) 只在工作体返回时完成一次;
-  要支持“稍后完成”得先给 `cxx_pluginxx` 的 `table_op` 加一个延后完成入口。那是第三方库改动,
-  牵动全部 18 张表的约定, 应当单独做, 并配套 `boundaries` 的成员顺序与基线校验。
 
 已知限制：
 
 - 事件流（`/cli/stream`）必须带凭据：SSE 路由的处理函数拿不到对端地址，无法做"本机免密"。
   本机命令行会从注册文件里带本机令牌。
 - `remote_confirm` 级别的命令从非本机来源调用时一律按"没人确认"拒绝（界面上的询问卡片未做）。
+- MCP 侧 `local` / `remote_confirm` 命令与没有 `mcp_tool` 的插件命令都不单独出工具;
+  通用入口 `agentxx_command` 也拒绝前两类 (`local` 在远程本来就不允许)。
 - `session.new` 只生成 id；在 `tui` / `stdio` 形态下，新建的会话要到第一次 `input.send` 才会
   由控制面自己建控制器（同一进程内可以并存多个会话控制器）。
 - 用词检查：本任务新增与改动过的文件已无停用词；`boundaries` 的规则 15 现在全仓库通过。
