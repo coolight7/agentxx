@@ -554,7 +554,6 @@ utilxx_base::Json buildRuntimeSnapshot(const AgentContext& ctx) {
             {"max_concurrent",   cfg.asyncWorkMaxConcurrent   },
             {"interrupt_policy", cfg.asyncWorkInterruptPolicy },
             {"session_store",    cfg.asyncWorkSessionStore    },
-            {"linger_ms",        cfg.asyncWorkLingerMs        },
             {"running",          running                     },
             {"queued",           queued                      },
             {"entries",          entries                     },
