@@ -470,8 +470,11 @@ Context
   无存活客户端时不推也不轮询;
 - **只展示, 不提供取消入口**: 取消走模型工具 `agentxx_async_manager {opt:"cancel", id}`
   (或 chatbot 自己的面板), 界面不做动作按钮, 避免两个入口两套状态;
-- 每次推送都是当前快照, 客户端**直接覆盖**本地列表; 任务结束后服务端按
-  `async_work.linger_ms` (默认 5 分钟) 继续带出完成态, 到期后在下一次推送里消失;
+- 每次推送都是当前快照, 客户端**直接覆盖**本地列表; 去掉时间限制后完成态一直留在表里
+  (进程退出才清), 直到任务被取消或进程结束;
+- Info 侧只读状态与名称, 结果正文不进线消息 (要正文用 `agentxx_async_query` /
+  `agentxx_async_await`, 结果正文在共享存储的 `event` 命名空间, 条目只带
+  `resultRef` / `resultPreview` / `resultBytes`);
 - 文案键: `info.asyncWorks` / `info.asyncWorksEmpty` / `info.asyncWorkRunning` /
   `info.asyncWorkQueued` / `info.asyncWorkDone`;
 - 回归测试: `agentxx_test tui_widget` 的 `test_info_sidebar_async_works`

@@ -2,7 +2,7 @@
   "version": 1,
   "note": "生成物, 请勿手工编辑; 重新生成: AGENTXX_UPDATE_CONFIG_KEYS=1 agentxx_test config_keys",
   "source": "agent/client/src/config_loader.cpp",
-  "count": 73,
+  "count": 71,
   "keys": [
     {
       "path": "data_dir",
@@ -108,20 +108,6 @@
       "type": "int (0 = 不自动清理)",
       "default": "0",
       "sample": "async_work:\n  session_store_keep_days: 7"
-    },
-    {
-      "path": "async_work.linger_ms",
-      "owner": "server",
-      "type": "int (毫秒)",
-      "default": "300000",
-      "sample": "async_work:\n  linger_ms: 60000"
-    },
-    {
-      "path": "async_work.result_max_bytes",
-      "owner": "server",
-      "type": "int (字节)",
-      "default": "8192",
-      "sample": "async_work:\n  result_max_bytes: 1024"
     },
     {
       "path": "session.view_window_messages",

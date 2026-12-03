@@ -83,9 +83,7 @@ stateDiagram-v2
     Open --> Open: publishValue（追加值，超出 historyLimit 丢最旧）
     Open --> Ended: endEvent(summary)
     Open --> Ended: kind=single 且首个值到达（自动结束）
-    Open --> Expired: ttl 到期且从未结束
-    Ended --> Removed: linger 到期 / removeEvent()
-    Expired --> Removed
+    Ended --> Removed: removeEvent() / maxEvents 预算淘汰（先丢最旧的已结束记录）
     Removed --> [*]
 ```
 
@@ -111,7 +109,10 @@ stateDiagram-v2
 - `single` 事件收到第二个值会覆盖并计 `overwritten`（单值语义明确，不静默丢）；
 - 同名事件被定义成不同 `kind` 时保留先定义者，后到的 `define` 返回错误；
 - 已 `end` 的事件再收到值会重新打开（流式事件允许"续上"）；
-- 终态等待保留一段时间供诊断查询，之后回收。
+- **记录不再按时间回收**（`ttl` / `linger` 已移除）: 记录活到进程结束或被
+  `event.max_events` 预算淘汰; 预算满时先丢 `endedAtMs` 最早的已结束记录，一条已结束的
+  都没有时拒绝新建（统计见 `EventHubStats::eventsEvicted`）；
+- 终态等待保留一段时间供诊断查询，之后回收（这一条仍是时间规则，只针对等待句柄）。
 
 ## 4. 投递决策
 
@@ -180,17 +181,24 @@ label: ...
     也不会把正文里的 JSON 重新排版（见 [eventTextPayloadField]）；
     其他事件一律不解释字段
 - 末尾换行去掉（投递文本作为一条 `user` 消息）;
-- 内容过长时**整段**转会话 share store（不再逐值转存, 否则默认阈值下会卸载两次）:
-  判定与提示与工具输出压缩共用 `agentxx::util::offloadShareStoreIfOversized`,
-  阈值 = `toolcallSummaryLimitOutputLength`（utf8 字符数, 默认 2 K）与
-  `event.value_max_bytes`（字节, 默认 32 K）取较小者（`AgentConfig::eventContentLimitLength`）;
-  文本里留 `[Content offloaded. ...]` 与开头片段, 模型用 `agentxx_share_store` 按行取回;
-  超过 1 MB 硬上限直接拒绝发布。
-- **唯一不卸载的一段**：后台**工具**任务的结果（`kind=tool`）—— 它的正文在工具执行层就按
-  工具自己的声明裁剪过（`autoSummaryOutput` + 同一阈值，前台 `ToolcallWrapNode` 与后台
-  `runToolWork` 共用 `agentxx::util::offloadToolResultIfOversized`）；事件侧再整段卸载等于
-  给同一段输出套第二层取回提示（工具层的 id + 事件层的 id），模型要多取一次才能看到内容。
-  子代理回答（`kind=agent`）与插件/模型发布的自定义值不受这条影响，照常按长度卸载。
+- 超大值的存放: 发布时单值正文达到 `AgentConfig::eventContentLimitLength()`
+  （默认 2 K 字符）就把正文写进共享存储的 `event` 命名空间（默认主程序作用域,
+  `EventHub::Config::storeScope`）, 记录里只留 `EventValue{stored, ref, preview, bytes}`——
+  进程内一直占着的内存与值大小无关; 没达到阈值的值仍内联在记录里;
+- 投递时仍然超阈值:
+  - 后台工具任务 (`kind=tool`) 的结果正文由工具执行层决定: 工具层已按自己的声明裁剪过
+    (没声明的就原样给), 事件中心不再整段转存, 否则同一段输出会套上第二层提示;
+  - 只有一个值且它已经存过（带地址）: 直接用它自己的地址生成取回提示，**不再二次写一份**;
+  - 多值合成或未存过: 整段文本写入同一个 `event` 命名空间，提示里给新地址;
+  - 提示由 `agentxx::util::offloadShareStoreIfOversized` 生成，与工具输出压缩同一套判定与格式;
+    文本里留 `[Content offloaded. ...]` 与开头片段, 模型用 `agentxx_share_store` 按地址按行取回;
+  - 超过 1 MB 硬上限（`event.value_max_bytes`）直接拒绝发布。
+- 后台任务结果（`kind=tool` / `kind=agent`）同样进共享存储:
+  - 工具结果: 事件值里带工具层给出的全文（工具层说了算），投递时原样给出;
+  - 子代理回答: 小结果（<= 2 KB）事件值与任务表里直接内联 `content`, 大结果只给
+    `resultRef` / `resultPreview` / `resultBytes`, 模型按 `event:<id>` 取回全文;
+  - 没有存储后端（创建者上下文已释放 / 未开库）时, 任务表保留小结果的内存副本，
+    大结果只给预览。
 
 后台任务完成时的应答文本（`agentxx_async_run` 返回的是受理信息，结果由它自己投递）:
 
@@ -202,13 +210,18 @@ wait: -
 ref: async-7
 status: value
 [Content]
-{"asyncId":"async-7","kind":"tool","name":"agentxx_filesystem_grep","hasError":false,...}
-content:
-<工具输出原样, 多行就是多行; 本身是 JSON 就还是那段 JSON>
+{"asyncId":"async-7","kind":"tool","name":"agentxx_filesystem_grep","resultRef":"event:12","resultPreview":"...","resultBytes":24576,"hasError":false,"canceled":false,...}
 ```
 
 这条文本由 `AsyncWorkManager::finishEntry` 直接交给会话（不再是事件等待的投递），
 所以 `[Info]` 的 `wait` 行是 `-`；`[Event]` 首行与分段标记保持旧形态，界面与 wire 不变。
+
+- 正文小到 `kInlineResultBytes`（2 KB）时值里还有 `"content": "<正文>"`，渲染成 `content:`
+  一行加原文（与旧形态一致）；工具结果不看这个阈值: 工具层的输出总是整段给出；
+- 大结果（子代理回答超过 2 KB）只有 `resultRef` / `resultPreview` / `resultBytes`：正文在共享存储的
+  `event` 命名空间里，模型用 `agentxx_share_store`（`opt=get`, `id=event:12`）取回；
+- 没有存储后端时退回：`content` 截断到 8 KB（至少让读者拿到一部分），任务表另外保留
+  不超过 2 KB 的内存副本。
 
 `agentxx_async_await` 的返回值是任务表的条目文本（`renderEntryDetail`），不再复用事件渲染：
 正文、错误、取消状态都只有任务表一份来源，任务没结束时它登记一次等待，而不是订阅事件。
@@ -407,8 +420,11 @@ content:
   只服务事后回看，不做重启续跑；创建者没有 `dataDir` / `sessionStoreDirectory` 时
   明确拒绝，不默默跳过保存；`async_work.session_store_keep_days`（默认 0 = 不清理）开启后，
   提交保存会话的任务时顺手清掉超过该天数的旧任务会话目录；
-- 任务表（entry）是纯内存记录：运行中一直在，结束后保留 `async_work.linger_ms`
-  （默认 5 分钟）供查询，到期自动清除。
+- 任务表（entry）是纯内存记录，**不按时间清扫**（`async_work.linger_ms` 已移除）:
+  运行中一直在，结束后也一直保留供查询;
+- 结果正文写在共享存储里（默认主程序作用域的 `event` 命名空间）, 条目只留
+  `resultRef` / `resultPreview` / `resultBytes`: 内存与结果大小无关; 小结果（<= 2 KB）
+  查询时再从存储读回正文填 `result`, 大结果只给地址。
 - **界面可见**：TUI Info 侧边栏的「后台任务」段经 `WireContextStats.asyncWorks`
   （追加字段，最多 10 条，为空不带）展示本会话创建的运行/排队/最近完成项；
   任务表状态变化（提交 / 起跑 / 终态 / 排队中被取消）经
@@ -506,7 +522,7 @@ content:
 | 等待数 | 256 | — |
 | 单会话等待数 | 32 | `event.max_waits_session` |
 | 单会话"待运行的事件输入" | 64 | — |
-| 内容段转 share store 阈值 | 2 K 字符（与工具输出同阈值） | `toolcallSummaryLimitOutputLength` |
+| 事件值写共享存储的阈值 | 2 K 字符（与工具输出同阈值） | `toolcallSummaryLimitOutputLength` |
 | 内容段字节上限 | 32 KB | `event.value_max_bytes` |
 | 单值硬上限 | 1 MB | — |
 | `await` 默认超时 | 30 s（硬上限 5 min） | — |
@@ -524,6 +540,8 @@ content:
 - `BaseAgent` 关停：先取消本 agent 上的后台任务（`AgentHost::cancelAsyncWorks`），再 `hub.closeAll("shutdown")`
   （取消全部等待与定时源，之后的投递一律丢弃并计数）；
 - 事件与等待**不持久化**（生产者都绑在进程上）；排队输入按"待确认"恢复的规则不变。
+- **值**的正文不一样：达到阈值的值已写入共享存储（默认 `{dataDir}/sqlite/store/host.db`），
+  不过记录本身只在内存——记录被预算淘汰后，回放与查询都到不了那些值（库里的行不会被删）。
 
 相关代码：`agent/lib/include/agentxx/event/{naming,hub}.h`、
 `agent/lib/src/event/{hub,hub_text}.cpp`、`agent/lib/include/agentxx/tools/event.h`、
@@ -599,11 +617,11 @@ content:
 
 | 模块 | 覆盖 |
 |---|---|
-| `event_hub` | 记录状态机、回放、三种 `mode`、预算、名字校验、取消、`awaitOnce` 三种退出、定时源、ttl/linger |
+| `event_hub` | 记录状态机、回放、三种 `mode`、预算、名字校验、取消、`awaitOnce` 三种退出、定时源、记录不按时间回收、预算淘汰最旧的已结束记录 |
 | `event_tools` | `agentxx_async_emit`：定义字段（`event`/`value`/`end`/`public_publish`/`label`）、创建与计数、投递统计、收尾与幂等、发布权限（默认只有创建者、`public_publish` 后公开、插件族拒绝内置源）、失败形态 |
 | `event_delivery` | 空闲/在跑/无驱动端/暂停态四种投递路径、轮末补入下一轮、端点停止后解绑、关停丢弃、展示消息的来源标记 |
 | `event_subagent` | 后台任务立即受理、单一事件名与值里的 `asyncId`、经 `agentxx_async_run` 的受理文本、结果自动投递（驱动端或待注入）、非法事件名拒绝、取消后仍发终态 |
-| `async_work` | 任务表与状态机、每队列 FIFO 与额度、排队/运行的取消、linger 清扫、指标计数、`listJson` 的 `queueAhead`、`kind=tool` 的执行/失败/取消 |
+| `async_work` | 任务表与状态机、每队列 FIFO 与额度、排队/运行的取消、任务表不按时间清扫、结果写共享存储与 `resultRef` 取回、指标计数、`listJson` 的 `queueAhead` 与提交序号倒序、`kind=tool` 的执行/失败/取消 |
 | `async_tools` | `agentxx_async_run`（工具/子代理两种目标、notify 默认与关闭、权限与参数）、`_query`（六档 group、单条 id、归属隔离）、`_await`（已完成/运行中/超时、运行中等待时自动通知不再插一份、结束后再 await 再给一份、`notify:false` 仍给正文）、`_manager`（cancel / delay、id 数组、排队与运行超时、`*` 延时标记、终态与归属） |
 | `plugin_broadcast` | 插件通知面（广播表 + 示例插件 `example_event`）：声明与发布、发布权限、订阅与读当前值、结束流、禁用/启用/卸载的可逆性 |
 

@@ -18,7 +18,7 @@
 
 > 相关文档: [index.md](index.md) · [配置与设置边界](configuration.md)
 
-键数: 73
+键数: 71
 
 | 键路径 | 归属 | 类型 | 默认值 |
 |---|---|---|---|
@@ -37,8 +37,6 @@
 | `async_work.interrupt_policy` | 服务端 | enum (bubble | deny | allow) | bubble |
 | `async_work.session_store` | 服务端 | bool | false |
 | `async_work.session_store_keep_days` | 服务端 | int (0 = 不自动清理) | 0 |
-| `async_work.linger_ms` | 服务端 | int (毫秒) | 300000 |
-| `async_work.result_max_bytes` | 服务端 | int (字节) | 8192 |
 | `session.view_window_messages` | 服务端 | int (0 = 不淘汰) | 400 |
 | `dev_mode` | 服务端 | bool | false |
 | `server.host` | 服务端 | string | 0.0.0.0 |
@@ -200,20 +198,6 @@ async_work:
 ```yaml
 async_work:
   session_store_keep_days: 7
-```
-
-### `async_work.linger_ms`
-
-```yaml
-async_work:
-  linger_ms: 60000
-```
-
-### `async_work.result_max_bytes`
-
-```yaml
-async_work:
-  result_max_bytes: 1024
 ```
 
 ### `session.view_window_messages`

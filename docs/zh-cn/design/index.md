@@ -59,13 +59,13 @@ Agentxx 是一个使用 C++23 实现的 AI Agent 框架，编译器启用 C++26/
 
 - **多轮对话**: 支持完整的多轮对话管理，维护展示历史 (库里的历史按 append-only 追加, 会话内存只常驻尾部窗口) 和会话 LLM 上下文 (可压缩的调用上下文) 双消息集
   - **会话是 LLM 上下文的唯一权威**: 上下文以 typed 形式 (`std::vector<neograph::ChatMessage>`) 存在会话里, 带单调递增版本号 `messagesVersion`; Json 形态 (`Session::llmMessagesJson()`) 只在持久化 / `WireGetContext` / 插件查询等边界按需惰性生成
-  - **图状态不再持有上下文**: neograph 执行图里没有 `messages` 通道, `state.serialize()` (每 super-step checkpoint、VALUES 事件、插件 stateJson) 的载荷与上下文大小无关; 需要上下文内容或要改写上下文的插件经会话接口表 `agentxx_agent_session` 的 `get_llm_messages` / `append_llm_messages` 一类成员读写, 图状态里的只读通道 `xx_messagesMeta` 只给条数/版本/末尾消息摘要
+  - **图状态不再持有上下文**: neograph 执行图里没有 `messages` 通道, `state.serialize()` (每 super-step checkpoint、VALUES 事件、插件 stateJson) 的载荷与上下文大小无关; 需要上下文内容或要改写上下文的插件经会话接口表 `agentxx_agent_session` (IID `agent_session2`) 的 `get_llm_messages` / `append_llm_messages` 一类成员读写, 图状态里的只读通道 `xx_messagesMeta` 只给条数/版本/末尾消息摘要
   - 上下文变更只经 `Session::appendMessages` / `replaceMessages` / `truncateMessages` 单一入口 (节点与中间件经 `agentxx/nodes/session_context.h` 的入口调用), 不再有"图状态写通道 + 轮末整体覆盖对账"的双份拷贝
   - ReAct 循环路由由 `llm` 节点按"本轮是否有 tool_calls"返回 `Command.goto_node` (tools / agent_end) 给出, 不再依赖读上下文的条件边; 节点级 `xx_autoRoute=false` 可关闭, 交由图定义/自定义路由节点接管
 - **流式输出**: LLM 响应以增量 Delta 事件推送 (stream_begin / text_token / thinking_token / insert_message / update_message / stream_end + 界面状态类 turn_start / turn_end / node_start / node_end / message_tip / gen_status)，每个 Delta 携带单调递增 seq 用于重放与同步; **展示历史的唯一写者是 agent**: 消息边界/正文归组/耗时/折叠默认值/id 全在 agent 端决定, 客户端只按 op 维护副本 (按 id 追加文本 / 整条 upsert / 丢弃流式项), 不再有归组与事后补齐的猜测逻辑 (见下文 "展示历史 (viewMessages) 与客户端副本")
 - **多模型支持**: 运行时按会话 (sessionId) 动态切换模型，支持 OpenAI Chat Completions、Anthropic Messages、OpenAI Responses (Codex) 三种 Provider 协议
 - **弱网下的请求稳定性**: LLM 请求走 `utilxx::HttpClient` 的 keep-alive 连接池; `connect_timeout` (yaml `model.list[].connect_timeout`, 默认 30 秒) 是 DNS + TCP + TLS 的**总预算**, 必须覆盖系统自己的 SYN 超时 (Windows 为 21 秒), 否则丢一个 SYN 就会被提前取消、解析出的其余地址一次也试不到; 建连失败的错误文本带 `stage=connect|tls` / `host` / 耗时 (不再只有一句本地化的 `已中止 I/O 操作`)。SSE 在应用层结束 (`[DONE]` / `message_stop` / `response.completed`) 后, HTTP 层在**后台**继续读到 chunked 终止块 (`RequestConfig::sseFinishGrace`, 默认 1 秒) 再把连接还回池, 请求本身立即返回; 收尾的两条硬规则: ① 读超时的计时器回调在**操作结束之后不再关连接** (否则会关掉已经还回池、甚至已被下一条请求借走的连接, 下一条请求立刻以 `bad_descriptor` 失败); ② 收尾没干净读完 (超时 / 读到一半出错) 的连接一律不还池。`bad_descriptor` 与 eof / connection reset 同属"连接已在本地失效、请求未发出", 复用它的请求会换新连接自动重试一次。池的空闲窗口 60 秒 (小于常见网关 keep-alive 的空闲超时)。域名解析结果进程内缓存 60 秒, 解析失败或超时时回退到上一次成功的地址。`--dump-diagnostics` 的 `## http pool` 段给出每个端点 active/idle/created/reused 与 DNS 缓存命中统计, 用来确认连接是否真的在复用。
-- **上下文压缩**: SummarizationMiddleware 在上下文接近模型 token 上限时自动压缩历史消息，支持 toolcall 输出去重与截断; 压缩请求带上**当前完整上下文** (system + 全部消息) 与末尾压缩指令, 由压缩子代理决定哪些信息必须保留 (模板要求写清末尾要点: 进行中的动作、最近一次工具调用与其结果、下一步; 同时告知模型摘要提取完成后上下文重新充足, 摘要里不得保留旧会话的上下文状态 —— 占比、"上下文将满/不足" 一类旧结论), 压缩结果覆盖回 `[system] | [user 压缩指令] | [assistant 摘要]` —— **不再原样保留最近消息** (否则刚压完的上下文立刻被最近消息重新填满); 压缩请求中的 thinking 只保留最新一条 (旧轮 thinking 对续写没有价值, 加密 thinking 也无法按字符估算 token); 压缩完成后**立即**把压缩结果写回会话上下文并请求节流写入磁盘 (崩溃/被杀时不丢压缩结果, 重启后不会因上下文重新超限而反复压缩), 同一会话压缩互斥 (手动 Summy Context 与轮内自动压缩不并发), 压缩提示消息按挂起 id 复用 (中断续跑不产生重复提示), 提示带 `tip->running` 标记: 开始时置位 (界面在折叠标记处显示加载动画), 结果写回时清除; 结果写回时提示正文为 `Summarized LLM Context {旧}->{新}/{上限} · {耗时}`, 后面用空行分隔一段 `[Result]` —— 段内是本次压缩写回上下文的摘要正文 (只有真正做了 LLM 压缩才有, 硬截断兜底不追加); 空行分隔是为了 TUI 展开态按 markdown 渲染时 `[Result]` 单独成行 (相邻单换行会合并成空格); 失败与冷却处理: 压缩失败按轮内计数累积 (`graphDataKey_summarizationFailCount`), 连续失败 >= 2 次或 token 占用 >= 95% 上限时降级**硬截断** (按 token 预算丢弃最旧消息) 回退; "上次压缩后消息增长不足 2 条" 视为冷却期 (`graphDataKey_summarizationLastMsgCount`), 命中时本次不做任何改写 (不追加提示消息、不重写会话、不复位该计数 —— 复位会让再下一次触发升级成又一次真实压缩); 触发依据 `graphDataKey_LLMTokenUsage` 记的是"上一次**成功**调用回报的用量", 失败重试与中断恢复都不会刷新它, 而压缩换掉了整份请求载荷, 所以自动与手动压缩写完会话都把它改写为压缩后的 token 数 —— 不改写就会让同一轮的后续尝试继续按压缩前的旧值判断, 反复触发压缩; 手动压缩等待上限 5 分钟 (子代理卡住时不无限占用 io 线程, 超时走硬截断); 队列输入 (用户消息) 与 next-step/inject 注入输入单条达到 `userInputSummaryLimitLength` (默认 8K 字符, 0=关闭) 时原文经 share store 卸载, 上下文/请求里只留开头片段与取回提示 (模型用 `agentxx_share_store` 按行取回), 展示历史与轮次回显仍是完整原文 —— 与 toolcall 输出压缩共用同一套判定与提示格式 (见 `agentxx::util::offloadShareStoreIfOversized`)
+- **上下文压缩**: SummarizationMiddleware 在上下文接近模型 token 上限时自动压缩历史消息，支持 toolcall 输出去重与截断; 压缩请求带上**当前完整上下文** (system + 全部消息) 与末尾压缩指令, 由压缩子代理决定哪些信息必须保留 (模板要求写清末尾要点: 进行中的动作、最近一次工具调用与其结果、下一步; 同时告知模型摘要提取完成后上下文重新充足, 摘要里不得保留旧会话的上下文状态 —— 占比、"上下文将满/不足" 一类旧结论), 压缩结果覆盖回 `[system] | [user 压缩指令] | [assistant 摘要]` —— **不再原样保留最近消息** (否则刚压完的上下文立刻被最近消息重新填满); 压缩请求中的 thinking 只保留最新一条 (旧轮 thinking 对续写没有价值, 加密 thinking 也无法按字符估算 token); 压缩完成后**立即**把压缩结果写回会话上下文并请求节流写入磁盘 (崩溃/被杀时不丢压缩结果, 重启后不会因上下文重新超限而反复压缩), 同一会话压缩互斥 (手动 Summy Context 与轮内自动压缩不并发), 压缩提示消息按挂起 id 复用 (中断续跑不产生重复提示), 提示带 `tip->running` 标记: 开始时置位 (界面在折叠标记处显示加载动画), 结果写回时清除; 结果写回时提示正文为 `Summarized LLM Context {旧}->{新}/{上限} · {耗时}`, 后面用空行分隔一段 `[Result]` —— 段内是本次压缩写回上下文的摘要正文 (只有真正做了 LLM 压缩才有, 硬截断兜底不追加); 空行分隔是为了 TUI 展开态按 markdown 渲染时 `[Result]` 单独成行 (相邻单换行会合并成空格); 失败与冷却处理: 压缩失败按轮内计数累积 (`graphDataKey_summarizationFailCount`), 连续失败 >= 2 次或 token 占用 >= 95% 上限时降级**硬截断** (按 token 预算丢弃最旧消息) 回退; "上次压缩后消息增长不足 2 条" 视为冷却期 (`graphDataKey_summarizationLastMsgCount`), 命中时本次不做任何改写 (不追加提示消息、不重写会话、不复位该计数 —— 复位会让再下一次触发升级成又一次真实压缩); 触发依据 `graphDataKey_LLMTokenUsage` 记的是"上一次**成功**调用回报的用量", 失败重试与中断恢复都不会刷新它, 而压缩换掉了整份请求载荷, 所以自动与手动压缩写完会话都把它改写为压缩后的 token 数 —— 不改写就会让同一轮的后续尝试继续按压缩前的旧值判断, 反复触发压缩; 手动压缩等待上限 5 分钟 (子代理卡住时不无限占用 io 线程, 超时走硬截断); 队列输入 (用户消息) 与 next-step/inject 注入输入单条达到 `userInputSummaryLimitLength` (默认 8K 字符, 0=关闭) 时原文经 share store 卸载, 上下文/请求里只留开头片段与取回提示 (提示里给的是句柄, 如 `input:3`, 模型用 `agentxx_share_store` 按句柄取回), 展示历史与轮次回显仍是完整原文 —— 与 toolcall 输出压缩共用同一套判定与提示格式 (见 `agentxx::util::offloadShareStoreIfOversized`)
 - **思维链展示**: 支持 LLM 的 thinking/reasoning_content 流式输出与展示
 - **节点级事件**: NodeStart/NodeEnd 事件标记 Graph 节点执行生命周期，便于 UI 展示进度
 
@@ -104,7 +104,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 | **规划** | `agentxx_planning` | 两层任务规划 (Mermaid 状态图 + Todo List + 备忘录; 双端插件: 规划持久化到 `<插件数据目录>/plans/{thread}.json` (即 `{data_dir}/plugins/data/agentxx_planning/plans/`), 发布 `plugin.agentxx_planning.planning` 事件, client 侧经类型级工具渲染器 (实时+历史回溯) 与实时装饰+Info 段落渲染, 订阅 `agentxx.agent.host.client_attached` 做接入重发自愈) |
 | **子代理** | `agentxx_subagent` | 创建和管理子代理执行委派任务 (单任务字段 subagent/message, 或批量 tasks 数组并行; 由 SubagentManager 中间件持有单实例注入, 默认注册 `subagent_task`) |
 | | `tool_skill_search` 逻辑 | 延迟加载工具/技能的搜索: `ToolSkillSearchSubAgentTask` 仅为 system prompt 模板 (当前未独立注册为 tool, 由 subagent 按需内联检索逻辑) |
-| **数据** | `agentxx_share_store` | 会话级文本寄存，节省上下文 |
+| **数据** | `agentxx_share_store` | 文本寄存，节省上下文。条目标识是句柄 `[作用域/]命名空间:id` (`tool:` 手动存储 / `call:` 工具输出 / `input:` 用户与注入输入在会话作用域, `event:` 事件值与后台任务结果在主程序作用域), 各命名空间的 id 独立编号 |
 | **事件/后台** | `agentxx_async_emit` | 发布值 / 结束事件流 (`value` + `end`)；能不能发由事件创建时声明的发布者决定 |
 | | `agentxx_async_run` | 把**一次工具调用或子代理任务**放后台跑, `notify`（默认 true）开启时结果自动插回上下文; `delayMs` 起跑延时、`queueTimeoutMs`/`runTimeoutMs` 排队与运行时限; 只在 `async_work.enable` 时注册 |
 | | `agentxx_async_query` | 查本会话的后台任务 (`group` 六档 / `id` 单条, 含结果正文; 延时中的项开头 `*`) |
@@ -267,22 +267,25 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
   (`AgentContext::sessions->sessionStore`; 要求 dataDir 非空或显式指定了
   `sessionStoreDirectory`, 否则自动禁用仅存内存):
   - 会话消息状态恢复/写入数据库 (经 `SessionsManager` 在创建 Session 时挂接)
-  - `MiddlewareContext` 构造参数 (share store 写穿)
+  - 会话作用域的共享存储条目 (`store` 表, 见下)
   - 内存窗口上限 `session.view_window_messages` (yaml, 默认 400, 0 = 不淘汰):
     只对开了会话库的会话生效 —— 没库就没有可回读的副本
 - 数据目录: `{dataDir}/sqlite/sessions/{sessionId}/` (sessionId 经 `sanitizeSessionId` 清洗为安全目录名:
   非法字符替换/超长截断/Windows 保留名规避, 发生改写时附加 FNV hash 尾缀防碰撞;
   dataDir 由 yaml `data_dir` 指定, **未配置 dataDir 且未指定 sessionStoreDirectory 时不持久化**:
   设置/会话/codegraph 数据仅存内存, BaseAgent 初始化时输出警告)
-- 分库设计 (单库 `session.db`, 四表, 启用 WAL + busy_timeout):
+- 分库设计 (单库 `session.db`, 四表, 启用 WAL + busy_timeout), schema 版本 `kSchemaVersion=4`:
   - `view_message` 表: 展示历史 (append-only, 每消息一行 JSON, `seq` 主键即绝对下标 + 1):
     加载时只解析尾部窗口, 更早的行按 `seq` 区间查询; 窗口淘汰只删内存, 这张表一行不删
   - `llm_context` 表: 会话 LLM 上下文 (单行整体替换; Json 形态由 typed 上下文按需生成)
   - `meta` 表: viewSeqCounter (历史总条数)/msgIdCounter/title/lastActiveMs
-  - `store` 表: agentxx_share_store KV 条目 (id 自增 = 现有最大 id + 1,
-    重启后延续; 内存只缓存最近使用的少数条目, 其余按 id 读取) ——
-    与消息历史同一生命周期 (随 session 创建/删除),
-    同一 io 线程写入, 互斥锁串行保护
+  - `store` 表: 会话作用域的共享存储条目, 主键 `(ns, id)`, `ns` 取 `tool` / `call` / `input` / `event`;
+    每个命名空间的 id 自增 = 该命名空间现有最大 id + 1, 重启后延续;
+    内存只缓存各命名空间最近使用的 3 条 (单值不超过 8 KB), 其余按 id 回库读取 ——
+    与消息历史同一生命周期 (随 session 创建/删除), 写入经 `ValueStore` 内部互斥串行保护
+  - v3 → v4 迁移: 旧 `store` 表 (`id` 单键) 的行全部落到 `tool` 命名空间 —— 旧提示里
+    只有数字 id, 而当年写这张表的只有 `agentxx_share_store` 手动存储; 迁移在事务内完成,
+    迁移前备份 `session.db.bak.v3`; 迁移后旧版本程序 (schema 版本更高) 拒绝打开该库
 - **展示历史窗口化** (内存只留尾部, 更早的回库读):
   - 写: `appendViewMessage` 追加到窗口尾并入待写入磁盘队列; `viewWindowBase()` / `viewMessageCount()`
     给出窗口起点与历史总条数, 窗口内第 i 条的绝对下标恒为 `base + i`
@@ -328,14 +331,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
     system 注入 / 压缩回写等不产生该事件
   - `BaseAgent::runTurnAsync`: 轮末调用 `Session::saveLlmMessages` (整表替换,
     权威终态) + flushViewMessages (补存节流窗口内未写入磁盘的 view 操作)
-  - `MiddlewareContext` share store 三方法 (get/set/add):
-    内容以会话库 `store` 表为唯一数据源, 内存仅保留每个会话最近使用的
-    `SessionShareStore::kCacheCapacity` (3) 条 LRU 缓存 —— 首次访问某 session
-    时只取回自增 id 计数 `max(id)`, 不加载全部内容 (内存占用与会话条目数量无关);
-    取值未命中缓存时按 id 回库读取并填入缓存, 写操作同步写穿 DB 并更新缓存;
-    传入 id 大于自增 id (从未分配过) 时按参数错误抛异常 (不再支持删除条目);
-    未注入持久化 (`persistence_` 为空) 时没有可回读的库, 内存就是唯一副本,
-    此时条目全部保留 (不淘汰), 与旧行为一致
+  - `AgentContext::store` (`ValueStore`): 共享存储的唯一读写入口, 见下方“共享存储与句柄”
 - 容错: 所有写入数据库失败仅记录错误日志, 不影响内存状态与对话主流程 (尽力而为持久化);
   读取路径在目录不存在时直接返回空, 不创建目录/空文件 (避免 subagent 等
   只读访问产生垃圾目录)
@@ -346,6 +342,36 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
   直至无法打开新库; 淘汰只关连接不丢数据 (WAL 自动 checkpoint, 下次写入重开)
 - 线程安全: `SessionStore` 内部互斥锁保护; 常规使用下调用发生在 agent io
   线程 (Session 绑定线程/工具执行), 锁仅在多线程并发访问时生效
+
+#### 共享存储 (share store) 与句柄
+
+放不进上下文的大段文本 (工具输出、用户输入、事件值、后台任务结果) 统一经
+`AgentContext::store` (`agentxx::store::ValueStore`) 寄存, 上下文里只留开头片段与一个句柄。
+
+- **作用域** (`StoreScope`, 与命名空间相互独立):
+  - `Session` (带会话 id): 写该会话的会话库 `store` 表, 随会话创建/删除
+  - `Agent` (带 agent id): 写 `{dataDir}/sqlite/store/agent/{agentId}.db`
+  - `Host` (无 id): 写 `{dataDir}/sqlite/store/host.db`, 整个进程共用
+- **命名空间** (`StoreNamespace`): 每个命名空间自己一套 id 数列, 各自从 1 开始
+  - `tool`: `agentxx_share_store` 工具手动存储
+  - `call`: 工具输出原文
+  - `input`: 用户输入与 next-step/inject 注入输入
+  - `event`: 事件值与后台任务结果 (默认主程序作用域)
+  - `broadcast`: 预留, 目前没有写入方
+- **句柄** (`StoreRef`): `[作用域/]命名空间:id`; 作用域与命名空间的默认作用域一致时省略前缀 ——
+  `call:7` / `tool:3` / `input:2` 在会话作用域, `event:12` 在主程序作用域; 其它作用域显式写
+  `host/call:7` / `agent/event:3`。纯数字 (`7`) 按会话 / `tool` 解析, 兼容历史提示里的旧写法
+- **存储位置**: 会话作用域走会话库; agent / 主程序作用域由 `StoreRegistry` 管理库文件
+  (同一路径只建一个实例, 可跳线程调用); `dataDir` 为空或会话库关闭时退回内存, 只保证
+  进程内可见
+- **缓存**: 每个 (作用域, 命名空间) 保留最近 3 条, 单值超过 8 KB 不入缓存 (每次回库读);
+  读取的 id 必须是已分配的, 超过已分配最大值按参数错误拒绝, 条目不存在返空
+- **生命周期**: 不再有时间限制, 条目只增不删 (没有清理入口); 会话删除只清内存缓存,
+  库里的内容不动 —— 需要限制时按命名空间加数量或大小上限
+- **写入方**: `agentxx::util::offloadShareStoreIfOversized` / `offloadToolResultIfOversized`
+  (`agent/lib/include/agentxx/util/share_store_offload.h`), 提示文本里带句柄
+- **事件与后台任务**: 超过阈值的事件值、后台任务结果正文写在主程序作用域的 `event` 命名空间,
+  事件记录与任务条目只留引用、预览与字节数 (见 [events.md](events.md))
 
 #### 会话切换 (TUI 会话选择弹窗)
 
@@ -945,7 +971,9 @@ mcp:
 #   - Windows: %APPDATA%/agentxx/
 # 配置后数据子路径:
 #   - {data_dir}/sqlite/global.db                     全局设置 (TUI 设置等)
-#   - {data_dir}/sqlite/sessions/{sessionId}/          会话数据 (session.db, 含 store 表)
+#   - {data_dir}/sqlite/sessions/{sessionId}/          会话数据 (session.db, 含会话作用域的 store 表)
+#   - {data_dir}/sqlite/store/host.db                  主程序作用域的共享存储 (事件值/后台任务结果)
+#   - {data_dir}/sqlite/store/agent/{agentId}.db       agent 作用域的共享存储
 #   - {data_dir}/plugins/data/{插件 id}/               插件自己的数据 (规划/索引/截图/媒体/下载)
 #   - {data_dir}/plugins/installed/                    安装式插件落点 (预留)
 # data_dir: ~/.agentxx
