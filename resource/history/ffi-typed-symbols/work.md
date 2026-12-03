@@ -61,3 +61,28 @@ agent/build/windows-debug/exec/agentxx_test.exe --log-level warn ffi_c_api bound
   现在放在 `AgentxxFFIAgent` 定义之后的 `extern "C++"` 块中;
 - `dart run ffigen` 必须带 `--config ffigen.yaml`, 不带会报
   "Couldn't find an entry for 'ffigen' in pubspec.yaml"。
+
+## 第二轮: 去掉具名入口的 JSON 往返
+
+用户指出: 三个具名函数最后都调 `FfiAgentRuntime::call(requestJson, ...)`, 那里会把参数拼成
+信封 dump 成文本再 parse, 等于多一层 JSON 转换。改法:
+
+| 改动 | 说明 |
+|---|---|
+| `FfiAgentRuntime::call` | 只负责解析信封, 然后走 `submitPrepared` |
+| `FfiAgentRuntime::submitArgs` | 参数已解析: 不 dump 不 parse (`cli.exec` 用) |
+| `FfiAgentRuntime::submitBody` | 自带执行体: 完全不走 JSON (`input.send` / `hosttool.respond` 用) |
+| `agent::buildUserInput` | 从已分开的字段组装 `WireUserInput`; `parseUserInputJsonValue` 也改成先取字段再调它 —— 校验只有一份 |
+| `ffi::emitUserInput` / `emitHostToolResult` | op 与具名入口共用的投递函数 |
+
+结果: `input.send` 与 `hosttool.respond` 一个 JSON 对象都不构 (附件数组文本仍需解析,
+因为它本身是可变形状); `cli.exec` 只构一次命令参数对象。
+
+回归陷阱 (已经踩过):
+
+- `parseAttachments` 一开始把所有错误都报成 `AGENTXX_FFI_ERR_JSON`, 而附件"不是数组"
+  应当报 `AGENTXX_FFI_ERR_INVALID` (与 op 一致); 测试第 969 行因此失败, 已改;
+- 投递函数定义在 `ffi_ops.cpp` 的匿名命名空间里会与头文件声明构成二义 (C2668),
+  已移到名字空间外、`opsDefinition` 之前。
+
+验证: `windows_debug_build.bat` exit 0; `ffi_c_api` 521 项、`boundaries` 22 项全过。

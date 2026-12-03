@@ -255,6 +255,18 @@ Rule: `timeout_ms < 0` uses the op default, `0` means no limit, `> 0` is that ma
 milliseconds. Other ops only have the generic entry for now; a new capability adds both
 (named function + op of the same name).
 
+**Named entries skip the request envelope**: `agentxx_ffi_call` has to parse the
+`{op,args,timeoutMs}` JSON; the named functions hand their struct to the same submit path
+(`FfiAgentRuntime::submitArgs` / `submitBody`) without dumping or re-parsing it:
+
+| Named entry | Argument handling |
+|---|---|
+| `input.send` / `hosttool.respond` | no JSON at all: fields become a wire message directly (validated by `buildUserInput`); only `attachments_json` / `result_json` are still parsed, because they are variable-shaped |
+| `cli.exec` | command arguments are a JSON object whose shape the command defines, so one object is built (but there is no "build envelope → dump → parse" round trip) |
+
+Validation and delivery functions are shared by both entries (`buildUserInput` /
+`emitUserInput` / `emitHostToolResult`), so the two paths cannot diverge.
+
 "Completion" column: `ack` = server-side generic acknowledgment; `resp:<type>` = the matching
 wire response; `local` = never touches the wire. "Default timeout" applies when the request
 omits `timeoutMs` (`0` = no limit). The session scope is filled in by the FFI layer (do not

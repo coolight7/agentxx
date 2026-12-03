@@ -230,6 +230,18 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* 任意线程, 幂等 */
 约定: `timeout_ms < 0` 用 op 默认值, `0` 不限, `> 0` 该毫秒数; 其余 op 暂时只有通用入口,
 新增能力时两件一起做 (具名函数 + 同名 op)。
 
+**具名入口不经过请求信封**: `agentxx_ffi_call` 要解析 `{op,args,timeoutMs}` 这段 JSON;
+具名函数把结构体直接交给同一个提交路径 (`FfiAgentRuntime::submitArgs` /
+`submitBody`), 不 dump 也不重新 parse:
+
+| 具名入口 | 参数处理 |
+|---|---|
+| `input.send` / `hosttool.respond` | 完全不走 JSON: 字段直接组装成 wire 消息 (`buildUserInput` 校验后投递); 只有 `attachments_json` / `result_json` 还要解析, 因为它们本身是可变形状 |
+| `cli.exec` | 命令参数是一段形状由命令自己定的 JSON, 因此仍构一次对象 (但没有“拼信封→dump→parse”的往返) |
+
+两个入口共用的校验与投递函数只有一份 (`buildUserInput` / `emitUserInput` /
+emitHostToolResult`), 不会出现两边行为不一致。
+
 "完成"列: `ack` = 服务端通用确认; `resp:<类型>` = 对应 wire 应答; `本地` = 不进 wire。
 "默认超时"是该 op 未给 `timeoutMs` 时的取值 (`0` = 不限)。会话作用域由 FFI 自动填
 (args 里不写 `sessionId`, 一律用当前会话; `session.switch` 例外)。
