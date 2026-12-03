@@ -125,13 +125,19 @@
 
 ## 验证汇总
 
-- 构建：`agent/script/windows_debug_build.bat`，`EXIT=0`。
-- 测试模块：`session_schema` 121、`storage_consistency` 260、`share_store` 71、
-  `session_persistence` 748、`input_delivery` 140、`summarization` 485、`event_hub` 294、
-  `event_tools` 97、`event_delivery` 62、`event_subagent` 52、`async_work` 138、
-  `async_tools` 178、`config_keys` 223、`tui_tool_header` 179、`client_plugins` 945、
-  `assembly_snapshot` 38、`memgrowth` 15、`boundaries` 22 全部通过。
-- 插件：`agent/script/build_plugins.ps1`；插件相关模块见下方补充记录。
+- 构建：`agent/script/windows_debug_build.bat`，`EXIT=0`（最终一次编译基于已提交的源码）。
+- 重点模块（最终二进制）：`boundaries` 22、`config_keys` 223、`session_schema` 121、
+  `storage_consistency` 260、`tui_tool_header` 179、`event_hub` 294、`async_work` 138、
+  `async_tools` 178、`share_store` 71、`session_persistence` 748、`input_delivery` 140、
+  `summarization` 485，合计 2859 项全部通过。
+- 全量跑（`-f`）：前 40702 项通过，在 `plugin_feature` 停下；后面 19 个模块单独跑（3470 项）
+  只有 `plugin_host_mount` 失败。两个失败都与本次改动无关：
+  - `plugin_feature`：`example_feature` 在 `mount` 里注册命令，测试夹具没有注入控制面，
+    `register_command` 按“本 agent 没有控制面”拒绝，整个挂载失败（控制面已经在 HEAD 里）；
+  - `plugin_host_mount`：测试硬编码 18 张接口表，而 `kInterfaceTableCount` 已是 19
+    （控制面新增 `agentxx_agent_control`），清单里也少了这张表。
+- 插件：`agent/script/build_plugins.ps1` 全部 ok（77.3s）；`plugins` 723 项、`plugin_*`
+  各模块（除上面两个现有失败）通过。
 - 配置键：`AGENTXX_UPDATE_CONFIG_KEYS=1 agentxx_test config_keys` 重新生成
   `agent/schema/config-keys.json` 与 `docs/zh-cn/design/config-keys.md`（键数 73 → 71）。
 
