@@ -17,7 +17,6 @@
 - agentxx 自重启控制、仿照 musicxx 的 cli + http + mcp + deeplink 命令控制，由于 agentxx 支持多进程，应当 agentxx 列出 id，然后指定 id 连接调用
 - 通过 mdns 互相发现，以便了解各自正在运行的会话内容
 - share_store 支持 grep、输出到文件等 
-- 更新 en 文档
 - 插件自定义 tool 特化渲染逻辑顺序重构，提前注册声明特化名
 - 事件消息特化渲染
 - 中断特化渲染展开，把内容显示到下方

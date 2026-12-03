@@ -105,7 +105,8 @@ HTTP、MCP（`content` 里的文本）、FFI 三处返回同一个结构，便�
 调用方按码判断，不要解析说明文字。
 
 FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，结果也是这个信封；
-它是本地 op，不进 wire，也不新增导出符号。
+它只在本进程执行，不进 wire。同一能力另有具名导出函数 `agentxx_ffi_cli_exec`
+（入参 `AgentxxFFICliRequest`，见 [ffi.md](ffi.md) §4.4），两者走同一份实现。
 
 ## 4. HTTP 命令面
 
@@ -346,4 +347,5 @@ agentxx 没有播放功能，所以只映射能对上的几条，其余一律回
 - 深链接只认 `remote_safe` 命令，且要求本机已有 runtime（不会为了链接自己启动一个）；
 - 跨设备命令行只支持“本机已有 runtime 帮查设备”的方式；与 musicxx / lumenxx 的 `/control`
   兼容层只映射了五条指令，其余回 `4004`，没有实现媒体共享与同步播放；
-- 插件命令的注册入口（接口表 `agentxx.agent.control`）尚未实现。
+- 插件命令走 `agentxx.agent.control` 注册；没开 `mcp_tool` 的插件命令不单独出 MCP 工具，
+  只能经通用入口 `agentxx_command` 调用（仍受安全级别限制）。

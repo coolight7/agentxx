@@ -316,7 +316,7 @@ model:
     # default: gemini-3.8-flash-high-responses
     # default: command-code-muse-spark-1.3-contributor
     default: opencode-ds-flash
-    subagent: default
+    subagent: opencode-ds-flash
     acp: local
     train: local
     train_scorer: local
