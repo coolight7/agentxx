@@ -657,7 +657,7 @@ arrays would drift from the library version, and content bodies are JSON anyway.
 | `agentxx_ffi_client_ui_keybind` | `keys` | `{handled}` | normalized key spec, same format as `keybinds[].keys` |
 | `agentxx_ffi_client_ui_tool_row` | `AgentxxClientUiToolRowRequest*` | `{matched,pending,isDecor,text}` or `{...,items[]}` | tool row header / body; cached by the library per (call, part) |
 | `agentxx_ffi_client_ui_region` | `id` / `width` / `height` / `visible` | – | feeds `agentxx.client.regions` and the timer visibility gate |
-| `agentxx_ffi_client_ui_client_state` | `conn_state` / `startup_progress` | – | feeds `agentxx.client.state` |
+| `agentxx_ffi_client_ui_client_state` | `conn_state` / `startup_progress` | – | feeds `agentxx.client.state` (`conn_state` accepts only `connecting` / `ready` / `reconnecting` / `stopped`; empty = `connecting`) |
 
 The two input structs (the other inputs are string views, as elsewhere):
 
@@ -707,6 +707,13 @@ Other rules:
 - **Disabled**: with `clientPlugins: false`, or before the manager exists, these functions
   return `AGENTXX_FFI_OK` with empty results (`enabled:false` / `found:false` /
   `matched:false`), so no capability probing is needed
+- **Argument checks** (once plugins are enabled): an empty required `id` / `name` / `keys` /
+  `tool_call_id`, an out-of-range enum value or a negative size returns
+  `AGENTXX_FFI_ERR_INVALID` (`action.name` is required only for CALL / ROUTE); a syntax
+  error in `args_json` / `value_json` returns `AGENTXX_FFI_ERR_JSON`, and `args_json` that
+  is not a JSON object returns `AGENTXX_FFI_ERR_INVALID`; a stopped handle returns
+  `AGENTXX_FFI_ERR_STATE`. Host-side mistakes are not silently reported as "the plugin had
+  no content"
 - **Session switch**: after `session.switch` the host clears its content cache and takes a new
   `snapshot`
 - **Regions and visibility**: report `visible:0` when a panel is hidden so timers declared
@@ -782,4 +789,5 @@ result is not possible** — all waiting happens in the host's own event loop.
   `agent/middlewares/interrupt_ui.h`), rendering guide in 4.7
 - **Cross-CRT heap**: every `AgentxxString` out-parameter and every event payload comes from
   `agentxx_ffi_malloc` and is released with `agentxx_ffi_string_free`;
-  `agentxx_ffi_strdup_n` is the single copy helper
+  `agentxx_ffi_strdup_n` is the single copy helper (an empty view, `NULL` or `size == 0`,
+  yields an empty output without allocating)

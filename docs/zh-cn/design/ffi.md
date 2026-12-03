@@ -606,7 +606,7 @@ TUI 在进程内直接调 `ClientPluginManager`, 不走这一组; 需要画界�
 | `agentxx_ffi_client_ui_keybind` | `keys` | `{handled}` | 快捷键 (规范化描述, 与 `keybinds[].keys` 同格式) |
 | `agentxx_ffi_client_ui_tool_row` | `AgentxxClientUiToolRowRequest*` | `{matched,pending,isDecor,text}` 或 `{...,items[]}` | 工具行折叠头 / 展开体; 结果按 (调用, 部分) 由库缓存 |
 | `agentxx_ffi_client_ui_region` | `id` / `width` / `height` / `visible` | – | 上报展示区域, 喂 `agentxx.client.regions` 与定时器可见性门控 |
-| `agentxx_ffi_client_ui_client_state` | `conn_state` / `startup_progress` | – | 上报嵌入方程序连接状态, 喂 `agentxx.client.state` |
+| `agentxx_ffi_client_ui_client_state` | `conn_state` / `startup_progress` | – | 上报嵌入方程序连接状态, 喂 `agentxx.client.state` (`conn_state` 只认 `connecting` / `ready` / `reconnecting` / `stopped`, 空 = `connecting`) |
 
 两个入参结构体 (其余入参是字符串视图, 与其它导出函数一致):
 
@@ -654,6 +654,11 @@ typedef struct AgentxxClientUiToolRowRequest {
 - **异步**: `_request` 只表示受理, 结果一定走事件; 嵌入方程序不要每帧催 (库内按内容去重)
 - **未启用**: `clientPlugins: false` 或管理器还没建出来时, 函数返回 `AGENTXX_FFI_OK`
   并给空结果 (`enabled:false` / `found:false` / `matched:false`), 不必先探测能力
+- **入参校验** (启用插件后): 必填的 `id` / `name` / `keys` / `tool_call_id` 为空、枚举
+  越界、尺寸为负回 `AGENTXX_FFI_ERR_INVALID` (`action.name` 只在 CALL / ROUTE 时必填);
+  `args_json` / `value_json` 语法错回 `AGENTXX_FFI_ERR_JSON`, `args_json` 不是 JSON 对象回
+  `AGENTXX_FFI_ERR_INVALID`; 句柄已停止回 `AGENTXX_FFI_ERR_STATE`。嵌入方程序的拼接错误
+  不会被当成"插件没内容"静默吞掉
 - **会话切换**: `session.switch` 后嵌入方程序应清本地内容缓存并重新 `snapshot`
 - **区域与可见性**: 面板切走时 `visible:0`, 让声明了 `pause_when_hidden` 的定时器暂停
 - **错误可见性**: 内容生成失败保留上一份内容 (不推快照), 原因看 `agentxx_ffi_drain_logs`
@@ -723,6 +728,7 @@ await client.dispose();                                // destroy + 释放回调
   (schema 见 `agent/middlewares/interrupt_ui.h`), 渲染指引见 4.7
 - **跨 CRT 堆**: 所有 `AgentxxString` 出参与事件 payload 均经 `agentxx_ffi_malloc`
   分配, 用后 `agentxx_ffi_string_free`; `agentxx_ffi_strdup_n` 为统一拷贝入口
+  (空视图 `NULL` / `size == 0` 归一为空输出, 不分配内存)
 
 ---
 
