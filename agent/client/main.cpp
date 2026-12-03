@@ -413,8 +413,7 @@ static void applyServerRuntimeConfig(
     config->eventMaxWaitsSession    = static_cast<size_t>(std::max<int64_t>(0, yamlCfg.eventMaxWaitsSession));
     config->eventAllowHeadlessTurn  = yamlCfg.eventAllowHeadlessTurn;
     config->eventDelivery           = yamlCfg.eventDelivery;
-    // 异步任务 (yaml `async_work.*`): 开关 / 每队列额度 / 中断策略 / 会话写入磁盘 /
-    // 任务表里保留的时长与结果上限
+    // 异步任务 (yaml `async_work.*`): 开关 / 并发额度 / 中断策略 / 会话写入磁盘
     config->enableAsyncWork = yamlCfg.enableAsyncWork;
     config->asyncWorkMaxConcurrent
         = static_cast<size_t>(std::max<int64_t>(1, yamlCfg.asyncWorkMaxConcurrent));
@@ -422,9 +421,7 @@ static void applyServerRuntimeConfig(
     config->asyncWorkSessionStore    = yamlCfg.asyncWorkSessionStore;
     config->asyncWorkSessionStoreKeepDays
         = static_cast<size_t>(std::max<int64_t>(0, yamlCfg.asyncWorkSessionStoreKeepDays));
-    config->asyncWorkLingerMs = std::max<int64_t>(0, yamlCfg.asyncWorkLingerMs);
-    config->asyncWorkResultMaxBytes
-        = static_cast<size_t>(std::max<int64_t>(1, yamlCfg.asyncWorkResultMaxBytes));
+    // 任务条目与结果正文不再按时间丢弃: 结果正文写在共享存储里, 条目只带引用与预览
     // 展示历史常驻窗口 (yaml `session.view_window_messages`, 0 = 不淘汰)
     config->sessionViewWindowMessages
         = static_cast<size_t>(std::max<int64_t>(0, yamlCfg.sessionViewWindowMessages));

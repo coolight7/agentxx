@@ -387,14 +387,6 @@ std::shared_ptr<agentxx::agent::AgentConfig> PluginManager::deriveRootConfig(
         if (aw.contains("sessionStore")) {
             cfg->asyncWorkSessionStore = aw.value("sessionStore", false);
         }
-        if (aw.contains("lingerMs") && aw["lingerMs"].is_number()) {
-            cfg->asyncWorkLingerMs = std::max<int64_t>(0, aw.value("lingerMs", int64_t{300000}));
-        }
-        if (aw.contains("resultMaxBytes") && aw["resultMaxBytes"].is_number()) {
-            cfg->asyncWorkResultMaxBytes = static_cast<size_t>(
-                std::max<int64_t>(1, aw.value("resultMaxBytes", int64_t{8192}))
-            );
-        }
         if (aw.contains("sessionStoreKeepDays") && aw["sessionStoreKeepDays"].is_number()) {
             cfg->asyncWorkSessionStoreKeepDays = static_cast<size_t>(
                 std::max<int64_t>(0, aw.value("sessionStoreKeepDays", int64_t{0}))

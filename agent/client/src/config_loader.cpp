@@ -932,8 +932,8 @@ static YamlAppConfig parseYamlConfigNode(
     // - interrupt_policy:     权限询问/中断处理策略 bubble|deny|allow (默认 bubble)
     // - session_store:        后台任务会话是否写入磁盘 (默认 false)
     // - session_store_keep_days: 写入磁盘目录保留天数 (默认 0 = 不自动清理)
-    // - linger_ms:            结束后任务表里保留的时长 (默认 300000)
-    // - result_max_bytes:     任务表里保留的结果正文上限 (默认 8192)
+    // 结果正文与任务条目不再按时间丢弃 (`linger_ms` / `result_max_bytes` 已移除):
+    // 正文写入共享存储, 条目只保留引用, 旧配置里的这两个键按未知键忽略
     const auto asyncWorkNode = mapChild(root, "async_work");
     if (isNodePresent(asyncWorkNode)) {
         auto readBool = [&](std::string_view key, bool& out) {
@@ -986,10 +986,6 @@ static YamlAppConfig parseYamlConfigNode(
         int64_t keepDays = static_cast<int64_t>(cfg.asyncWorkSessionStoreKeepDays);
         readNumber("session_store_keep_days", keepDays, 0);
         cfg.asyncWorkSessionStoreKeepDays = static_cast<size_t>(keepDays);
-        readNumber("linger_ms", cfg.asyncWorkLingerMs, 0);
-        int64_t resultMaxBytes = static_cast<int64_t>(cfg.asyncWorkResultMaxBytes);
-        readNumber("result_max_bytes", resultMaxBytes, 1);
-        cfg.asyncWorkResultMaxBytes = static_cast<size_t>(resultMaxBytes);
         if (const auto node = mapChild(asyncWorkNode, "interrupt_policy"); isNodePresent(node)) {
             const auto val = utilxx_base::toLower(
                 resolveEnvVars(nodeScalarText(node), dotEnvVars, overrideEnvVars)

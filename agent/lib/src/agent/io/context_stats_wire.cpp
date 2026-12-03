@@ -20,7 +20,7 @@ namespace {
 constexpr size_t kAsyncWorksInStats = 10;
 
 /// 挑选之前先从任务表取的条数
-/// - 任务表按 `asyncId` 字典序 (async-10 排在 async-2 之前) 且含已结束的 linger 条目,
+/// - 任务表按 `asyncId` 字典序 (async-10 排在 async-2 之前) 且含已结束的条目,
 ///   直接按上限取会把正在运行的挤掉; 先多取一批再按状态挑
 constexpr size_t kAsyncWorksFetch = 100;
 

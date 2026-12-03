@@ -182,8 +182,21 @@ std::string renderEntryDetail(const Json& entry, bool withResult = true) {
         out += fmt::format("\nerror: {}", error);
     }
     const auto result = entry.value("result", std::string{});
-    if (withResult && !result.empty() && state != "queued" && state != "running") {
-        out += fmt::format("\nresult:\n{}", result);
+    if (withResult && state != "queued" && state != "running") {
+        if (!result.empty()) {
+            out += fmt::format("\nresult:\n{}", result);
+        } else {
+            // 大结果: 正文在共享存储里, 这里只给地址/字节数与开头片段
+            const auto resultRef = entry.value("resultRef", std::string{});
+            if (!resultRef.empty()) {
+                out += fmt::format(
+                    "\nresult: {} ({} bytes, preview: {})",
+                    resultRef,
+                    entry.value("resultBytes", size_t{0}),
+                    entry.value("resultPreview", std::string{})
+                );
+            }
+        }
     }
     return out;
 }
@@ -290,8 +303,8 @@ Json requireOwnedEntry(
     auto entry = host->asyncWorkJson(asyncId);
     if (!entry.is_object() || entry.empty()) {
         throw std::invalid_argument{fmt::format(
-            "Background task not found: {} (finished tasks are kept for a while, see config "
-            "`async_work.linger_ms`)",
+            "Background task not found: {} (the task table keeps entries for the life of the "
+            "process)",
             asyncId
         )};
     }
@@ -735,7 +748,7 @@ asio::awaitable<agentxx::util::ToolResult> AsyncAwaitTool::execute_async(const J
         throw std::invalid_argument{"Arg `id` is required"};
     }
 
-    // 已结束 (或已被 linger 清掉) 的任务: 直接读任务表返回
+    // 已结束的任务: 直接读任务表返回
     // - 模型主动再要一次时拿到第二份是预期行为 (工具语义), 不做"只给一次"的限制
     auto entry = requireOwnedEntry(state.host, asyncId, state.sessionId);
     if (isTerminalState(entry.value("state", std::string{}))) {

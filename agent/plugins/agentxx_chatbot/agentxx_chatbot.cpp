@@ -1286,7 +1286,12 @@ asio::awaitable<void> fillTaskResultHead(ChatbotCtx& ctx, std::string asyncId) {
     }
     try {
         const auto entry = Json::parse(std::string{r.text()});
-        ctx.tasks.setResultHead(asyncId, entry.value("result", std::string{}));
+        // 小结果带 `result` 正文; 大结果只有 `resultPreview` (正文在共享存储里)
+        auto head = entry.value("result", std::string{});
+        if (head.empty()) {
+            head = entry.value("resultPreview", std::string{});
+        }
+        ctx.tasks.setResultHead(asyncId, head);
     } catch (const std::exception&) {
         // 任务记录读不到就当没有正文 (会话里仍然有完整结果)
     }

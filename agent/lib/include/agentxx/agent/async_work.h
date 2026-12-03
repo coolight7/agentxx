@@ -3,6 +3,7 @@
 #include "agentxx/agent/async_wake.h"
 #include "agentxx/event/events.h"
 #include "agentxx/event/event_stream.h"
+#include "agentxx/store/store_types.h"
 #include "asio/awaitable.hpp"
 #include "asio/steady_timer.hpp"
 #include "utilxx_base/json.h"
@@ -197,9 +198,7 @@ struct AsyncWorkSpec {
     std::string resultId;
 
     /// 以下三项由提交入口按 `AgentConfig` 填入 (调用方可不管)
-    size_t  maxConcurrent  = 3;     ///< 本队列的并发额度
-    int64_t lingerMs       = 300000; ///< 结束后任务表里保留的时长 (毫秒)
-    size_t  resultMaxBytes = 8192;  ///< 任务表里保留的结果正文上限 (字节)
+    size_t maxConcurrent = 3; ///< 本队列的并发额度
 
     /// 结果事件名
     /// - 空 = 固定名 `agentxx.agent.async.done` (单一事件名, 靠值里的 `asyncId` 区分)
@@ -263,11 +262,21 @@ struct AsyncWorkEntry {
     /// 排队超时与运行超时 (毫秒; 0 = 不限制; 任务表展示用)
     int64_t        queueTimeoutMs = 0;
     int64_t        runTimeoutMs   = 0;
-    std::string    resultText; ///< 截断后的结果正文
     std::string    error;
     bool           hasError  = false;
     bool           canceled  = false;
     bool           delivered = false; ///< 结果事件是否已发布到事件中心
+    /// 结果正文在共享存储里的地址 (id 为 0 = 没有存储后端, 正文不在存储里)
+    agentxx::store::StoreRef resultRef;
+    /// 没有存储后端时的小结果副本 (不超过 2 KB)
+    /// - 创建者上下文已释放时也能读到小结果, 大结果只给预览
+    std::string    resultInline;
+    /// 结果正文的开头片段 (列表与插件展示用; 固定 200 个字符以内)
+    std::string    resultPreview;
+    /// 结果正文字节数
+    size_t         resultBytes = 0;
+    /// 提交序号 (单调递增; 列表按它倒序, 最近提交的排在前面)
+    uint64_t       seq = 0;
     /// 正在等这条任务终态的调用 (等待只在内存里, 终态时就清空)
     std::vector<std::weak_ptr<AsyncResultTicket>> waiters;
 
@@ -279,10 +288,6 @@ struct AsyncWorkEntry {
     /// 创建者的关键指标 (提交时取得; 任务收尾时记账)
     std::shared_ptr<agentxx::util::KeyMetrics> metrics;
     size_t                                        maxConcurrent   = 3;
-    int64_t                                       lingerMs        = 300000;
-    size_t                                        resultMaxBytes  = 8192;
-    /// 任务表清扫时刻 (steady 毫秒; 0 = 不必清扫)
-    int64_t                                       lingerDeadlineSteadyMs = 0;
     /// 起跑到期时刻 (steady 毫秒; 0 = 不延时; 到期后 `pump` 才会取出执行它)
     int64_t                                       delayUntilSteadyMs = 0;
     /// 排队超时到期时刻 (steady 毫秒; 0 = 不限制; 到点仍未起跑按失败收尾)
@@ -389,9 +394,6 @@ private:
 
     /// 当前有排队条目的队列键快照
     std::vector<std::string> queueKeysSnapshot() const;
-
-    /// 任务表清扫 (结束超过 linger 的条目); 调用方必须已持锁
-    void sweepLingerLocked();
 
     /// 摘掉一次等待登记 (等待结束/超时/取消时调; 已终态被取走时不必摘)
     void removeWaiter(std::string_view asyncId, const std::shared_ptr<AsyncResultTicket>& ticket);
