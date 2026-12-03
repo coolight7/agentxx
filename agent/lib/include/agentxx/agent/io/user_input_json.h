@@ -57,5 +57,22 @@ std::expected<WireUserInput, UserInputError> parseUserInputJson(std::string_view
 std::expected<WireUserInput, UserInputError>
     parseUserInputJsonValue(const utilxx_base::Json& inputJson);
 
+/// 由已分开的字段组装 wire 输入 (具名 FFI 入口用, 完全不经过 JSON)
+///
+/// 校验与 [parseUserInputJson] 同一份实现: 第 3~5 步 (内容非空 / 附件条数 / 单附件
+/// 大小) 一样不少; 只是 JSON 那两步由调用方负责 (typed 入口的字段来自结构体,
+/// 附件仍是 JSON 数组文本, 因为它本身是可变形状)。
+///
+/// - `args`:
+///     - [text] / [model] / [delivery] 直接写给 wire 输入 (空 = 不填)
+///     - [attachments] 已解析好的附件列表
+/// - `return` 成功给 wire 输入的正文; 失败给可读原因
+std::expected<WireUserInput, UserInputError> buildUserInput(
+    std::string_view              text,
+    std::string_view              model,
+    std::string_view              delivery,
+    std::vector<MediaAttachment>  attachments
+);
+
 } // namespace agent
 } // namespace agentxx

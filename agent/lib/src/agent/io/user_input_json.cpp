@@ -68,6 +68,21 @@ std::expected<WireUserInput, UserInputError>
         );
     }
 
+    return buildUserInput(input.text, input.model, input.delivery, std::move(input.attachments));
+}
+
+std::expected<WireUserInput, UserInputError> buildUserInput(
+    std::string_view             text,
+    std::string_view             model,
+    std::string_view             delivery,
+    std::vector<MediaAttachment> attachments
+) {
+    WireUserInput input;
+    input.text       = std::string{text};
+    input.model      = std::string{model};
+    input.delivery   = std::string{delivery};
+    input.attachments = std::move(attachments);
+
     if (input.text.empty() && input.attachments.empty()) {
         return std::unexpected(
             UserInputError{false, std::string{"输入为空: text 与 attachments 至少需要一个非空"}}

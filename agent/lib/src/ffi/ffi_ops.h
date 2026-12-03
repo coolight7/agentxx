@@ -62,6 +62,22 @@ struct FfiOpDef {
         = nullptr;
 };
 
+/// 投递一条用户输入 (FFI 的 `input.send` op 与具名入口共用)
+/// - 会话 id 与请求序号从 [ctx] 补齐; 其余字段由调用方填
+/// - 返回 0 = 已投递
+int32_t emitUserInput(const CallContext& ctx, agent::WireUserInput input);
+
+/// 投递一次嵌入方工具应答 (op 与具名入口共用)
+/// - `ok` 时模型看到的是 [resultText]; 否则 [errorText] 作为失败说明
+/// - resultText 能当 JSON 解析时: 字符串取原文, 对象/数组取紧凑 JSON; 解析不了当纯文本
+int32_t emitHostToolResult(
+    const CallContext& ctx,
+    int64_t            callId,
+    bool               ok,
+    std::string        resultText,
+    std::string        errorText
+);
+
 /// op 全集 (顺序即能力清单里的顺序)
 const std::vector<FfiOpDef>& opsDefinition();
 

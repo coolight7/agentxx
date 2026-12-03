@@ -330,9 +330,12 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
 
 /* ==================== 具名入口 (每个能力一个符号) ====================
  *
- * 与 `agentxx_ffi_call` 走同一份实现: 函数把结构体拼成 op 参数后提交, 同样返回
- * `reqId` 并靠 `EVT_RESULT` 回结果。区别只是“入参是类型化的结构体”而不是一段 JSON,
- * 绑定生成器能生成严格参数校验的 SDK。
+ * 具名入口直接构造参数/消息, 不经过 `agentxx_ffi_call` 的请求信封 (不 dump 也不重新
+ * parse):
+ * - `input.send` / `hosttool.respond` 完全不走 JSON, 与 op 共用同一份校验与投递函数;
+ * - `cli.exec` 的命令参数本身就是一段形状由命令自己决定的 JSON, 因此只构一次对象。
+ *
+ * 两者返回同样的 `reqId` 并靠 `EVT_RESULT` 回结果, 语义完全一致。
  *
  * 共同约定:
  * - 结构体首字段都是 `struct_size`, 必须不小于 `sizeof(结构体)`;

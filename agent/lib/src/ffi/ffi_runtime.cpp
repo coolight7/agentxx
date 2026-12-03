@@ -882,7 +882,97 @@ int FfiAgentRuntime::call(std::string_view requestJson, uint64_t* outReqId, std:
         timeoutMs = 0;
     }
 
-    const uint64_t reqId = calls_->begin(*def, timeoutMs);
+    return submitPrepared(
+        *def,
+        timeoutMs,
+        outReqId,
+        err,
+        [this, def, a = std::move(args)](CallContext& ctx, std::string& opErr) mutable {
+            return def->run(*this, a, ctx, opErr);
+        }
+    );
+}
+
+int FfiAgentRuntime::submitArgs(
+    std::string_view op,
+    utilxx_base::Json args,
+    int64_t          timeoutMs,
+    uint64_t*        outReqId,
+    std::string&     err
+) {
+    if (outReqId == nullptr) {
+        err = "out_req_id 不能为空";
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    *outReqId = 0;
+    const FfiOpDef* def = findOp(op);
+    if (def == nullptr) {
+        err = fmt::format("未知 op '{}' (用 get_capabilities 取可用 op 清单)", op);
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    if (!args.is_object()) {
+        err = "op 参数必须是对象";
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    return submitPrepared(
+        *def,
+        timeoutMs,
+        outReqId,
+        err,
+        [this, def, a = std::move(args)](CallContext& ctx, std::string& opErr) mutable {
+            return def->run(*this, a, ctx, opErr);
+        }
+    );
+}
+
+int FfiAgentRuntime::submitBody(
+    std::string_view op,
+    int64_t          timeoutMs,
+    uint64_t*        outReqId,
+    std::string&     err,
+    std::function<int32_t(CallContext&, std::string&)> body
+) {
+    if (outReqId == nullptr) {
+        err = "out_req_id 不能为空";
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    *outReqId = 0;
+    const FfiOpDef* def = findOp(op);
+    if (def == nullptr) {
+        err = fmt::format("未知 op '{}' (用 get_capabilities 取可用 op 清单)", op);
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    return submitPrepared(*def, timeoutMs, outReqId, err, body);
+}
+
+int FfiAgentRuntime::submitPrepared(
+    const FfiOpDef&                                           def,
+    int64_t                                                   timeoutMs,
+    uint64_t*                                                 outReqId,
+    std::string&                                              err,
+    const std::function<int32_t(CallContext&, std::string&)>& body
+) {
+    if (outReqId == nullptr) {
+        err = "out_req_id 不能为空";
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    *outReqId = 0;
+    if (!acceptsCalls()) {
+        err = "状态错误: 句柄未启动或已停止";
+        return AGENTXX_FFI_ERR_STATE;
+    }
+    if (!calls_ || !clientIO_ || !clientIoCtx_) {
+        err = "状态错误: 调用通道尚未就绪";
+        return AGENTXX_FFI_ERR_STATE;
+    }
+
+    int32_t effectiveTimeoutMs = timeoutMs < 0 ? def.defaultTimeoutMs : static_cast<int32_t>(timeoutMs);
+    // 本地 op 不进 wire: 不登记超时
+    if (def.completion == FfiCompletion::Local) {
+        effectiveTimeoutMs = 0;
+    }
+
+    const uint64_t reqId = calls_->begin(def, effectiveTimeoutMs);
     if (reqId == 0) {
         // 收尾已经开始 (stop 已把未完成的调用按取消结算过): 这条调用没有入表,
         // 既不会收到服务端应答也不会超时, 按状态错误当场返回 (不发应答)
@@ -892,7 +982,7 @@ int FfiAgentRuntime::call(std::string_view requestJson, uint64_t* outReqId, std:
 
     CallContext ctx;
     ctx.reqId       = reqId;
-    ctx.def         = def;
+    ctx.def         = &def;
     ctx.sessionId   = currentSessionId();
     ctx.clientIO    = clientIO_;
     ctx.clientIoCtx = clientIoCtx_.get();
@@ -913,18 +1003,18 @@ int FfiAgentRuntime::call(std::string_view requestJson, uint64_t* outReqId, std:
     std::string opErr;
     int32_t     rc = 0;
     try {
-        rc = def->run(*this, args, ctx, opErr);
+        rc = body(ctx, opErr);
     } catch (const std::exception& e) {
         rc    = AGENTXX_FFI_ERR_INTERNAL;
-        opErr = fmt::format("op '{}' threw: {}", op, e.what());
+        opErr = fmt::format("op '{}' threw: {}", def.name, e.what());
     } catch (...) {
         rc    = AGENTXX_FFI_ERR_INTERNAL;
-        opErr = fmt::format("op '{}' threw an unknown exception", op);
+        opErr = fmt::format("op '{}' threw an unknown exception", def.name);
     }
     if (rc != 0) {
         // 同步失败: 撤销登记, 不写 out_req_id, 也就没有应答
         calls_->abort(reqId);
-        err = opErr.empty() ? fmt::format("op '{}' failed synchronously", op) : opErr;
+        err = opErr.empty() ? fmt::format("op '{}' failed synchronously", def.name) : opErr;
         return rc;
     }
 

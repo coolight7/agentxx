@@ -139,10 +139,33 @@ public:
     // 调用 (提交 + 应答)
     // -------------------------------------------------------------------
 
-    /// 提交一次调用
+    /// 提交一次调用 (通用入口: 解析 `{op,args,timeoutMs}` 信封)
     /// - [outReqId] 受理成功时写入 reqId; 同步失败时不写
     /// - `return` 0 = 已受理 (结果经 EVT_RESULT); 其余为同步错误 (不会有应答)
     int call(std::string_view requestJson, uint64_t* outReqId, std::string& err);
+
+    /// 提交一次调用 (参数已解析好; 具名入口用)
+    /// - 不经过请求信封: 不 dump 也不重新 parse
+    /// - [timeoutMs] < 0 = 用 op 默认值; 0 = 不限; > 0 = 该毫秒数
+    int submitArgs(
+        std::string_view op,
+        utilxx_base::Json args,
+        int64_t          timeoutMs,
+        uint64_t*        outReqId,
+        std::string&     err
+    );
+
+    /// 提交一次调用 (自带执行体; 具名入口用)
+    /// - 完全不碰 JSON: 执行体拿到已登记好的 [CallContext], 自己发 wire 消息
+    /// - 执行体返回非 0 = 同步失败 (撤销登记, 不发应答)
+    /// - [timeoutMs] 含义同 [submitArgs]
+    int submitBody(
+        std::string_view op,
+        int64_t          timeoutMs,
+        uint64_t*        outReqId,
+        std::string&     err,
+        std::function<int32_t(CallContext&, std::string&)> body
+    );
 
     /// 取消一次仍在等待的调用 (只停等待, 不撤回服务端操作)
     int callCancel(uint64_t reqId, std::string& err);
@@ -223,6 +246,16 @@ public:
     void notifyError(int code, std::string name, std::string message);
 
 private:
+
+    /// 三个入口共用: 登记 reqId、建 CallContext、跑执行体
+    /// - [timeoutMs] 已换定为实际值 (< 0 表示用 op 默认值)
+    int submitPrepared(
+        const FfiOpDef&                                   def,
+        int64_t                                           timeoutMs,
+        uint64_t*                                         outReqId,
+        std::string&                                      err,
+        const std::function<int32_t(CallContext&, std::string&)>& body
+    );
 
     /// 日志条目 (环形缓冲)
     struct LogItem {

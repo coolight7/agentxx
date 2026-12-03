@@ -156,12 +156,7 @@ int32_t opInputSend(
         err = parsed.error().message;
         return parsed.error().badJson ? AGENTXX_FFI_ERR_JSON : AGENTXX_FFI_ERR_INVALID;
     }
-    auto input      = std::move(*parsed);
-    input.sessionId = ctx.sessionId;
-    // 受理应答按 requestId 回到本次调用 (reqId 直接当 wire requestId 用)
-    input.requestId = ctx.reqId;
-    ctx.send(std::move(input));
-    return 0;
+    return emitUserInput(ctx, std::move(*parsed));
 }
 
 int32_t opInputCancel(
@@ -599,22 +594,19 @@ int32_t opHostToolRespond(
     if (!optionalBool(args, "ok", ok, err)) {
         return AGENTXX_FFI_ERR_INVALID;
     }
-    agent::WireHostToolResult msg;
-    msg.callId = callId;
-    msg.ok     = ok;
-    msg.reqId  = ctx.reqId;
+    // 结果按字符串给: 模型看到的就是这段文本; 对象/数组按紧凑 JSON 给
+    std::string resultText;
+    std::string errorText;
     if (ok) {
         if (args.contains("result") && !args["result"].is_null()) {
             const auto& result = args["result"];
-            // 结果按字符串给: 模型看到的就是这段文本; 对象/数组按紧凑 JSON 给
-            msg.resultJson = result.is_string() ? result.get<std::string>() : result.dump();
+            resultText = result.is_string() ? result.get<std::string>() : result.dump();
         }
     } else if (args.contains("error") && !args["error"].is_null()) {
         const auto& error = args["error"];
-        msg.errorMessage  = error.is_string() ? error.get<std::string>() : error.dump();
+        errorText         = error.is_string() ? error.get<std::string>() : error.dump();
     }
-    ctx.send(std::move(msg));
-    return 0;
+    return emitHostToolResult(ctx, callId, ok, std::move(resultText), std::move(errorText));
 }
 
 int32_t opPluginDataUp(
@@ -771,6 +763,38 @@ int32_t opCliExec(
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// op 与具名入口共用的投递函数 (两个入口拿到的是同一份 CallContext)
+// ---------------------------------------------------------------------------
+
+int32_t emitUserInput(const CallContext& ctx, agent::WireUserInput input) {
+    input.sessionId = ctx.sessionId;
+    // 受理应答按 requestId 回到本次调用 (reqId 直接当 wire requestId 用)
+    input.requestId = ctx.reqId;
+    ctx.send(std::move(input));
+    return 0;
+}
+
+int32_t emitHostToolResult(
+    const CallContext& ctx,
+    const int64_t      callId,
+    const bool         ok,
+    std::string        resultText,
+    std::string        errorText
+) {
+    agent::WireHostToolResult msg;
+    msg.callId = callId;
+    msg.ok     = ok;
+    msg.reqId  = ctx.reqId;
+    if (ok) {
+        msg.resultJson = std::move(resultText);
+    } else {
+        msg.errorMessage = std::move(errorText);
+    }
+    ctx.send(std::move(msg));
+    return 0;
+}
 
 const std::vector<FfiOpDef>& opsDefinition() {
     static const std::vector<FfiOpDef> s_ops = {
