@@ -24,7 +24,7 @@
 #include "agentxx-test/core/test_writer_lease.h" // ForeignWriterLock
 
 #include "agentxx/agent/session_store.h"
-#include "agentxx/middlewares/middleware.h"
+#include "agentxx/store/value_store.h"
 #include "agentxx/util/settings_db.h"
 #include "utilxx_base/string_util.h"
 #include <algorithm>
@@ -328,14 +328,14 @@ KvBackend makeSessionStoreBackend(const std::string& root) {
         auto       it  = st->ids.find(key);
         if (it == st->ids.end()) {
             // 新条目: 由库分配 id (与生产代码同一条路径)
-            const auto id = st->store->addShareStoreItem(st->sessionId, v);
+            const auto id = st->store->addShareStoreItem(st->sessionId, "tool", v);
             if (id == 0) {
                 return false; // 分配失败 (目录被占/库拒绝打开) = 后端明确拒绝写入
             }
             st->ids.emplace(key, id);
             return true;
         }
-        st->store->setShareStoreItem(st->sessionId, it->second, v);
+        st->store->setShareStoreItem(st->sessionId, "tool", it->second, v);
         return true;
     };
     bk.get = [st](std::string_view k) -> std::optional<std::string> {
@@ -343,7 +343,7 @@ KvBackend makeSessionStoreBackend(const std::string& root) {
         if (it == st->ids.end()) {
             return std::nullopt;
         }
-        return st->store->getShareStoreItem(st->sessionId, it->second);
+        return st->store->getShareStoreItem(st->sessionId, "tool", it->second);
     };
     bk.reopen = [st] {
         // 重开 = 换一个 SessionStore 实例 (旧连接与写租约随之释放)
@@ -377,18 +377,20 @@ KvBackend makeSessionStoreBackend(const std::string& root) {
 struct ShareStoreState {
     std::string                                             sessionId;
     std::map<std::string, size_t>                           ids;
-    std::shared_ptr<agentxx::middleware::MiddlewareContext> ctx;
+    std::shared_ptr<agentxx::store::ValueStore>             ctx;
     std::shared_ptr<agentxx::agent::SessionStore>           store; ///< 空 = 纯内存替身
+    std::shared_ptr<agentxx::store::StoreRegistry>          registry;
     std::unique_ptr<ForeignWriterLock>                      foreign;
     std::string                                             root;
 };
 
+/// 按当前会话库建一个存储入口 (registry 为空 = 只有会话作用域)
 KvBackend makeShareStoreBackend(const std::string& root, bool withPersistence) {
     auto st       = std::make_shared<ShareStoreState>();
     st->root      = root;
     st->sessionId = withPersistence ? "share-cached" : "share-memory";
     st->store = withPersistence ? std::make_shared<agentxx::agent::SessionStore>(root) : nullptr;
-    st->ctx   = std::make_shared<agentxx::middleware::MiddlewareContext>(st->store);
+    st->ctx   = std::make_shared<agentxx::store::ValueStore>(nullptr, st->store, "root");
 
     KvBackend bk;
     bk.name    = withPersistence ? "share_store.cached" : "share_store.memory";
@@ -397,15 +399,23 @@ KvBackend makeShareStoreBackend(const std::string& root, bool withPersistence) {
         const auto key = std::string{k};
         auto       it  = st->ids.find(key);
         if (it == st->ids.end()) {
-            const auto id = st->ctx->addShareStoreItemValue(st->sessionId, v);
+            const auto id = st->ctx->put(
+                agentxx::store::sessionScope(st->sessionId),
+                agentxx::store::StoreNamespace::Tool,
+                v
+            );
             if (id == 0) {
                 return false;
             }
             st->ids.emplace(key, id);
             return true;
         }
-        st->ctx->setShareStoreItemValue(st->sessionId, it->second, v);
-        return true;
+        return st->ctx->replace(
+            agentxx::store::sessionScope(st->sessionId),
+            agentxx::store::StoreNamespace::Tool,
+            it->second,
+            v
+        );
     };
     bk.get = [st](std::string_view k) -> std::optional<std::string> {
         auto it = st->ids.find(std::string{k});
@@ -413,7 +423,11 @@ KvBackend makeShareStoreBackend(const std::string& root, bool withPersistence) {
             return std::nullopt;
         }
         try {
-            return st->ctx->getShareStoreItemValue(st->sessionId, it->second);
+            return st->ctx->get(
+                agentxx::store::sessionScope(st->sessionId),
+                agentxx::store::StoreNamespace::Tool,
+                it->second
+            );
         } catch (const std::exception&) {
             // 写入磁盘失败时按内存计数分配的 id 在库里并不存在, 新上下文按"id 未分配"
             // 拒绝读取 (抛参数错误); 本约定按"读不到"处理, 与"没写入磁盘"的结论一致
@@ -424,13 +438,13 @@ KvBackend makeShareStoreBackend(const std::string& root, bool withPersistence) {
         // 纯内存替身: 重开 = 新上下文, 值没了, id 映射也没有意义
         bk.reopen = [st] {
             st->ids.clear();
-            st->ctx = std::make_shared<agentxx::middleware::MiddlewareContext>(st->store);
+            st->ctx = std::make_shared<agentxx::store::ValueStore>(nullptr, st->store, "root");
         };
         return bk;
     }
     // 注入持久化: 重开只清内存缓存 (键 -> id 的映射是主程序的知识, 重启后仍在)
     bk.reopen = [st] {
-        st->ctx = std::make_shared<agentxx::middleware::MiddlewareContext>(st->store);
+        st->ctx = std::make_shared<agentxx::store::ValueStore>(nullptr, st->store, "root");
     };
     // 写入先落内存副本再写入数据库: 写入数据库失败时读回仍能命中内存副本, 必须靠失败原因诊断
     bk.failureVisibleOnReadBack = false;
@@ -438,8 +452,10 @@ KvBackend makeShareStoreBackend(const std::string& root, bool withPersistence) {
         const auto dir = (fs::path{st->root} / st->sessionId).string();
         fs::create_directories(utilxx_base::utf8ToPath(dir));
         // 先丢掉持有旧库的上下文, 再丢库本身: 否则旧库的写租约不释放, 外部锁拿不到
-        st->ctx = std::make_shared<agentxx::middleware::MiddlewareContext>(
-            std::shared_ptr<agentxx::agent::SessionStore>{}
+        st->ctx = std::make_shared<agentxx::store::ValueStore>(
+            nullptr,
+            std::shared_ptr<agentxx::agent::SessionStore>{},
+            "root"
         );
         st->store.reset();
         st->foreign = std::make_unique<ForeignWriterLock>(dir);
@@ -448,12 +464,12 @@ KvBackend makeShareStoreBackend(const std::string& root, bool withPersistence) {
         }
         // 新库实例: 写连接拿不到租约 -> 分配 id/写入数据库都失败并记录原因
         st->store = std::make_shared<agentxx::agent::SessionStore>(st->root);
-        st->ctx   = std::make_shared<agentxx::middleware::MiddlewareContext>(st->store);
+        st->ctx   = std::make_shared<agentxx::store::ValueStore>(nullptr, st->store, "root");
     };
     bk.restoreWrites = [st] {
         st->foreign.reset();
         st->store = std::make_shared<agentxx::agent::SessionStore>(st->root);
-        st->ctx   = std::make_shared<agentxx::middleware::MiddlewareContext>(st->store);
+        st->ctx   = std::make_shared<agentxx::store::ValueStore>(nullptr, st->store, "root");
     };
     bk.lastError = [st]() {
         return st->store ? st->store->lastWriteError() : std::string{};

@@ -2,6 +2,7 @@
 #include "agentxx/agent/context.h"
 #include "agentxx/event/event_stream.h"
 #include "agentxx/event/events.h"
+#include "agentxx/store/value_store.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/io_context.hpp"
@@ -191,7 +192,12 @@ asio::awaitable<void> test_middleware_cleanup_thread() {
     // 写入三类 per-thread 状态
     agentContext->middlewareHandleContext
         ->setGraphDataItemValue<std::string>(tid, "xx_key", "value");
-    agentContext->middlewareHandleContext->addShareStoreItemValue(tid, "big content");
+    agentContext->store = std::make_shared<agentxx::store::ValueStore>(nullptr, nullptr, "root");
+    agentContext->store->put(
+        agentxx::store::sessionScope(tid),
+        agentxx::store::StoreNamespace::Call,
+        "big content"
+    );
     auto handle = std::make_shared<
         agentxx::middleware::MiddlewareWrapHandle<agentxx::middleware::BaseMiddlewareState>>(
         "TestHandle",
@@ -201,13 +207,14 @@ asio::awaitable<void> test_middleware_cleanup_thread() {
     agentContext->middlewareHandleContext->handles.push_back(handle);
 
     XX_TEST_EXPECT_TRUE(agentContext->middlewareHandleContext->graphData.contains(tid));
-    XX_TEST_EXPECT_TRUE(agentContext->middlewareHandleContext->shareStore.contains(tid));
+    XX_TEST_EXPECT_TRUE(agentContext->store->recentSnapshot().entries > 0);
     XX_TEST_EXPECT_TRUE(handle->states.contains(tid));
 
-    // 清理后全部移除
+    // 清理后全部移除 (共享存储的缓存也要单独清, 库里的内容不动)
     agentContext->middlewareHandleContext->cleanupSession(tid);
+    agentContext->store->forgetSession(tid);
     XX_TEST_EXPECT_FALSE(agentContext->middlewareHandleContext->graphData.contains(tid));
-    XX_TEST_EXPECT_FALSE(agentContext->middlewareHandleContext->shareStore.contains(tid));
+    XX_TEST_EXPECT_EQ(agentContext->store->recentSnapshot().entries, size_t{0});
     XX_TEST_EXPECT_FALSE(handle->states.contains(tid));
 
     co_return;

@@ -440,13 +440,12 @@ asio::awaitable<void> test_unbounded_queue() {
     co_return;
 }
 
-/// 4. 任务表 linger 清扫: linger=0 时收尾的条目在下一次提交时被清掉
-asio::awaitable<void> test_linger_sweep() {
+/// 4. 任务表不再按时间清扫: 已收尾的条目一直留在表里
+asio::awaitable<void> test_no_linger_sweep() {
     auto fx = std::make_shared<AwFixture>();
     XX_TEST_EXPECT_TRUE(buildFixture(fx, /*maxConcurrent=*/2));
 
     auto cfg = std::make_shared<agentxx::agent::AgentConfig>(*fx->cfg);
-    cfg->asyncWorkLingerMs = 0;
 
     bool firstDone = false;
     runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
@@ -464,7 +463,7 @@ asio::awaitable<void> test_linger_sweep() {
     XX_TEST_EXPECT_TRUE(firstDone);
     XX_TEST_EXPECT_EQ(fx->host->asyncWorksJson().size(), size_t{1});
 
-    // linger=0 → 下一次提交触发清扫, 已收尾的旧条目消失
+    // 再提交一条: 已收尾的旧条目不会被清掉
     bool secondSubmitted = false;
     runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         auto ctx = fx->ctx();
@@ -473,7 +472,7 @@ asio::awaitable<void> test_linger_sweep() {
         co_return true;
     });
     XX_TEST_EXPECT_TRUE(secondSubmitted);
-    XX_TEST_EXPECT_EQ(fx->host->asyncWorksJson().size(), size_t{1});
+    XX_TEST_EXPECT_EQ(fx->host->asyncWorksJson().size(), size_t{2});
     co_return;
 }
 
@@ -1125,7 +1124,7 @@ asio::awaitable<TestResult> run_async_work_tests() {
     co_await test_delay_and_start_now();
     co_await test_queues_independent();
     co_await test_unbounded_queue();
-    co_await test_linger_sweep();
+    co_await test_no_linger_sweep();
     co_await test_session_id_is_async_id();
     co_await test_cancel_queued_and_running();
     co_await test_tool_kind_runs();

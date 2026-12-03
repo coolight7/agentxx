@@ -28,6 +28,7 @@
 #include "agentxx/event/event_stream.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/middlewares/summarization.h"
+#include "agentxx/store/value_store.h"
 #include "agentxx/tools/subagent.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "fmt/format.h"
@@ -1127,10 +1128,9 @@ asio::awaitable<TestResult> run_summarization_tests() {
         // 长内容原样保留: 不 offload, 不标记
         XX_TEST_EXPECT_EQ(res[5].content, longContent);
         XX_TEST_EXPECT_FALSE(msgHasFlag(res[5], neograph::MessageFlag::ContentOffloaded));
-        // share store 未被写入
+        // share store 未被写入 (最近条目缓存为空)
         XX_TEST_EXPECT_TRUE(
-            env->ctx->middlewareHandleContext->shareStore.find(env->sessionId)
-            == env->ctx->middlewareHandleContext->shareStore.end()
+            !env->ctx->store || env->ctx->store->recentSnapshot().entries == 0
         );
         // 没有出现总结消息
         bool hasSummary = false;
@@ -1913,8 +1913,7 @@ asio::awaitable<TestResult> run_summarization_tests() {
         XX_TEST_EXPECT_TRUE(promptContent.find("agentxx_share_store") == std::string::npos);
         // 压缩后不产生 share_store 条目
         XX_TEST_EXPECT_TRUE(
-            env->ctx->middlewareHandleContext->shareStore.find(env->sessionId)
-            == env->ctx->middlewareHandleContext->shareStore.end()
+            !env->ctx->store || env->ctx->store->recentSnapshot().entries == 0
         );
     }
 

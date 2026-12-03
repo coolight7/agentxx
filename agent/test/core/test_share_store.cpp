@@ -2,6 +2,7 @@
 
 #include "agentxx/agent/context.h"
 #include "agentxx/middlewares/middleware.h"
+#include "agentxx/store/value_store.h"
 #include "agentxx/tools/share_store.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "agentxx/util/share_store_offload.h"
@@ -31,6 +32,8 @@ static std::shared_ptr<agentxx::agent::AgentContext> makeShareStoreCtx() {
     auto ctx                     = std::make_shared<agentxx::agent::AgentContext>();
     ctx->agentConfig             = std::make_shared<agentxx::agent::AgentConfig>();
     ctx->middlewareHandleContext = std::make_shared<agentxx::middleware::MiddlewareContext>();
+    // 共享存储: 没有会话库也没有数据目录 -> 全部条目留在内存 (id 空间与生产实现一致)
+    ctx->store = std::make_shared<agentxx::store::ValueStore>(nullptr, nullptr, "root");
     return ctx;
 }
 
@@ -378,16 +381,28 @@ asio::awaitable<TestResult> run_share_store_tests() {
 
         // 阈值 0 = 不检查
         {
-            auto r = agentxx::util::offloadShareStoreIfOversized(ctx, sid, "hello", 0);
+            auto r = agentxx::util::offloadShareStoreIfOversized(
+                ctx,
+                agentxx::store::sessionScope(sid),
+                agentxx::store::StoreNamespace::Call,
+                "hello",
+                0
+            );
             XX_TEST_EXPECT_TRUE(!r.offloaded);
-            XX_TEST_EXPECT_EQ(r.storeId, size_t{0});
+            XX_TEST_EXPECT_EQ(r.ref.id, size_t{0});
             XX_TEST_EXPECT_EQ(r.text, std::string{"hello"});
         }
 
         // 未达阈值 (字符数): 原样返回
         {
             const std::string text(128, 'a');
-            auto              r = agentxx::util::offloadShareStoreIfOversized(ctx, sid, text, 129);
+            auto              r = agentxx::util::offloadShareStoreIfOversized(
+                ctx,
+                agentxx::store::sessionScope(sid),
+                agentxx::store::StoreNamespace::Call,
+                text,
+                129
+            );
             XX_TEST_EXPECT_TRUE(!r.offloaded);
             XX_TEST_EXPECT_EQ(r.text, text);
         }
@@ -395,13 +410,20 @@ asio::awaitable<TestResult> run_share_store_tests() {
         // 会话 id 为空 / agent 上下文为空: 不做卸载, 原样返回
         {
             const std::string text(512, 'a');
-            auto              r1 = agentxx::util::offloadShareStoreIfOversized(ctx, "", text, 64);
+            auto              r1 = agentxx::util::offloadShareStoreIfOversized(
+                ctx,
+                agentxx::store::sessionScope(""),
+                agentxx::store::StoreNamespace::Call,
+                text,
+                64
+            );
             XX_TEST_EXPECT_TRUE(!r1.offloaded);
             XX_TEST_EXPECT_EQ(r1.text, text);
 
             auto r2 = agentxx::util::offloadShareStoreIfOversized(
                 std::shared_ptr<agentxx::agent::AgentContext>{},
-                sid,
+                agentxx::store::sessionScope(sid),
+                agentxx::store::StoreNamespace::Call,
                 text,
                 64
             );
@@ -417,16 +439,22 @@ asio::awaitable<TestResult> run_share_store_tests() {
             for (int i = 0; i < 20; ++i) {
                 longText += "ab\n";
             }
-            auto r
-                = agentxx::util::offloadShareStoreIfOversized(ctx, "offload-lines", longText, 10);
+            auto r = agentxx::util::offloadShareStoreIfOversized(
+                ctx,
+                agentxx::store::sessionScope("offload-lines"),
+                agentxx::store::StoreNamespace::Call,
+                longText,
+                10
+            );
             XX_TEST_EXPECT_TRUE(r.offloaded);
-            XX_TEST_EXPECT_EQ(r.storeId, size_t{1});
+            XX_TEST_EXPECT_EQ(r.ref.id, size_t{1});
+            XX_TEST_EXPECT_EQ(r.ref.text(), std::string{"call:1"});
             XX_TEST_EXPECT_EQ(
                 r.text,
                 fmt::format(
                     "[Content offloaded. Use the `agentxx_share_store` tool to fetch the content by "
                     "ID {}. Total {} lines, show [1, {}], hide [{}, {}].]\n{}\n...",
-                    1,
+                    "call:1",
                     20,
                     3,
                     4,
@@ -435,8 +463,11 @@ asio::awaitable<TestResult> run_share_store_tests() {
                 )
             );
             // 原文可在 store 中完整取回
-            auto stored
-                = ctx->middlewareHandleContext->getShareStoreItemValue("offload-lines", r.storeId);
+            auto stored = ctx->store->get(
+                agentxx::store::sessionScope("offload-lines"),
+                agentxx::store::StoreNamespace::Call,
+                r.ref.id
+            );
             XX_TEST_EXPECT_TRUE(stored.has_value());
             XX_TEST_EXPECT_EQ(stored.value_or(std::string{}), longText);
         }
@@ -444,21 +475,30 @@ asio::awaitable<TestResult> run_share_store_tests() {
         // 单行超长: 按行截断几乎不剩内容, 改为按字符截断并提示按 id 取全文
         {
             const std::string longText(1024, 'z');
-            auto              r
-                = agentxx::util::offloadShareStoreIfOversized(ctx, "offload-single", longText, 128);
+            auto              r = agentxx::util::offloadShareStoreIfOversized(
+                ctx,
+                agentxx::store::sessionScope("offload-single"),
+                agentxx::store::StoreNamespace::Call,
+                longText,
+                128
+            );
             XX_TEST_EXPECT_TRUE(r.offloaded);
+            XX_TEST_EXPECT_EQ(r.ref.text(), std::string{"call:1"});
             XX_TEST_EXPECT_EQ(
                 r.text,
                 fmt::format(
                     "[Content offloaded. Use the `agentxx_share_store` tool to fetch the full "
                     "content by ID {}. Total {} lines.]\n{}...",
-                    1,
+                    "call:1",
                     1,
                     std::string(128, 'z')
                 )
             );
-            auto stored
-                = ctx->middlewareHandleContext->getShareStoreItemValue("offload-single", r.storeId);
+            auto stored = ctx->store->get(
+                agentxx::store::sessionScope("offload-single"),
+                agentxx::store::StoreNamespace::Call,
+                r.ref.id
+            );
             XX_TEST_EXPECT_TRUE(stored.has_value());
             XX_TEST_EXPECT_EQ(stored.value_or(std::string{}), longText);
         }
@@ -490,6 +530,73 @@ asio::awaitable<TestResult> run_share_store_tests() {
             threw = std::string_view{e.what()}.find("`id`") != std::string_view::npos;
         }
         XX_TEST_EXPECT_TRUE(threw);
+    }
+
+    // 句柄形态: `[作用域/]命名空间:id`
+    {
+        auto ins = co_await run(utilxx_base::Json{
+            {"sessionId", "t1"                 },
+            {"opt",       "new"                },
+            {"text",      "namespace content\n"},
+        });
+        const auto j       = utilxx_base::Json::parse(ins);
+        const auto id      = j.value<size_t>("id", 0);
+        const auto refText = j.value("ref", std::string{});
+        // `new` 只写当前会话的 tool 命名空间, ref 与 id 指向同一条
+        XX_TEST_EXPECT_EQ(refText, fmt::format("tool:{}", id));
+        XX_TEST_EXPECT_EQ(
+            co_await run(utilxx_base::Json{
+                {"sessionId", "t1"   },
+                {"opt",       "get"  },
+                {"id",        refText},
+            }),
+            "namespace content\n"
+        );
+
+        // 另一个命名空间的同号 id 是另一条内容
+        const auto callId = ctx->store->put(
+            agentxx::store::sessionScope("t1"),
+            agentxx::store::StoreNamespace::Call,
+            "call body"
+        );
+        XX_TEST_EXPECT_EQ(
+            co_await run(utilxx_base::Json{
+                {"sessionId", "t1"                             },
+                {"opt",       "get"                            },
+                {"id",        fmt::format("call:{}", callId)},
+            }),
+            "call body"
+        );
+
+        // 不认识的命名空间 / 作用域: 参数错误
+        for (const auto& bad : {"nope:1", "bad/call:1"}) {
+            bool threwBad = false;
+            try {
+                (void)co_await run(utilxx_base::Json{
+                    {"sessionId", "t1"},
+                    {"opt",       "get"},
+                    {"id",        bad},
+                });
+            } catch (const std::invalid_argument& e) {
+                threwBad = std::string_view{e.what()}.find("not a valid") != std::string_view::npos;
+            }
+            XX_TEST_EXPECT_TRUE(threwBad);
+        }
+
+        // 条目不存在 (id 已分配范围内但库里没有): 明确按参数错误报出
+        bool threwMissing = false;
+        try {
+            (void)co_await run(utilxx_base::Json{
+                {"sessionId", "t1"                     },
+                {"opt",       "get"                    },
+                {"id",        fmt::format("event:1")},
+            });
+        } catch (const std::invalid_argument& e) {
+            // event 命名空间从未写过 -> id 1 未分配, 也是参数错误
+            threwMissing = std::string_view{e.what()}.find("out of range") != std::string_view::npos
+                           || std::string_view{e.what()}.find("not found") != std::string_view::npos;
+        }
+        XX_TEST_EXPECT_TRUE(threwMissing);
     }
 
     co_return TestResult{g_ss_passed, g_ss_failed};

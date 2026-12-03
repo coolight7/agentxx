@@ -8,6 +8,8 @@
 #include "agentxx/agent/io/session_server_agent_io.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/session_store.h"
+#include "agentxx/store/value_store.h"
+#include "agentxx/util/exception.h"
 #include <asio/co_spawn.hpp>
 #include <asio/detached.hpp>
 #include <asio/io_context.hpp>
@@ -16,6 +18,7 @@
 #include <asio/this_coro.hpp>
 #include <asio/use_awaitable.hpp>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <filesystem>
 #include <fmt/format.h>
@@ -342,20 +345,49 @@ std::string lastUserMessage(
 }
 
 /// 从文本里收集所有分页提示中的 share store id (`... by ID 12. ...`); 无提示时为空
-std::vector<size_t> shareStoreIdsInText(std::string_view text) {
-    std::vector<size_t> ids;
-    size_t              pos = 0;
+/// 从提示文本里收集"取回地址" (`... by ID <ref>. ...`)
+/// - 返回句柄文本 (`input:3` / `tool:7`), 由调用方按 SessionStore/ValueStore 取回
+std::vector<std::string> shareStoreIdsInText(std::string_view text) {
+    std::vector<std::string> refs;
+    size_t                   pos = 0;
     while ((pos = text.find("by ID ", pos)) != std::string_view::npos) {
-        size_t id = 0;
-        for (size_t i = pos + 6; i < text.size() && text[i] >= '0' && text[i] <= '9'; ++i) {
-            id = id * 10 + static_cast<size_t>(text[i] - '0');
+        const auto begin = pos + 6;
+        auto       end   = begin;
+        while (end < text.size() && (std::isalnum(static_cast<unsigned char>(text[end]))
+                                     || text[end] == ':' || text[end] == '/' || text[end] == '_')) {
+            ++end;
         }
-        if (id > 0) {
-            ids.push_back(id);
+        if (end > begin) {
+            refs.emplace_back(text.substr(begin, end - begin));
         }
-        pos += 6;
+        pos = begin;
     }
-    return ids;
+    return refs;
+}
+
+/// 按句柄文本从共享存储取出原文 (纯数字按旧格式的 session / tool 解析)
+std::optional<std::string> shareStoreValueOfRef(
+    const std::shared_ptr<agentxx::agent::BaseAgent>& agent,
+    std::string_view                                  sessionId,
+    std::string_view                                  refText
+) {
+    if (!agent || !agent->agentContext || !agent->agentContext->store) {
+        return std::nullopt;
+    }
+    const auto ref = agentxx::store::StoreRef::parse(
+        refText,
+        sessionId,
+        agent->agentContext->agentId
+    );
+    if (!ref.has_value() || ref->id == 0) {
+        return std::nullopt;
+    }
+    return agentxx::util::catchError<std::optional<std::string>>(
+        [&]() -> std::optional<std::string> {
+            return agent->agentContext->store->get(ref->scope, ref->ns, ref->id);
+        },
+        [](std::string) -> std::optional<std::string> { return std::nullopt; }
+    );
 }
 
 /// 展示历史 (viewMessages) 里是否存在包含指定文本的消息
@@ -1100,10 +1132,8 @@ asio::awaitable<void> test_oversized_input_offload() {
     const auto storeIds = shareStoreIdsInText(userText);
     XX_TEST_EXPECT_EQ(storeIds.size(), size_t{1});
     if (!storeIds.empty()) {
-        auto stored = fx->agent->agentContext->middlewareHandleContext->getShareStoreItemValue(
-            fx->sessionId,
-            storeIds.front()
-        );
+        auto stored
+            = shareStoreValueOfRef(fx->agent, fx->sessionId, storeIds.front());
         XX_TEST_EXPECT_TRUE(stored.has_value());
         XX_TEST_EXPECT_EQ(stored.value_or(std::string{}), longInput);
     }
@@ -1193,11 +1223,8 @@ asio::awaitable<void> test_oversized_injected_input_offload() {
     // 两条输入的原文都能按提示里的 id 从 share store 取回
     bool stepStored   = false;
     bool injectStored = false;
-    for (const auto id : shareStoreIdsInText(dumped)) {
-        auto value = fx->agent->agentContext->middlewareHandleContext->getShareStoreItemValue(
-            fx->sessionId,
-            id
-        );
+    for (const auto& refText : shareStoreIdsInText(dumped)) {
+        auto value = shareStoreValueOfRef(fx->agent, fx->sessionId, refText);
         if (!value.has_value()) {
             continue;
         }

@@ -8,6 +8,7 @@
 #include "agentxx/agent/session_store.h"
 #include "agentxx/middlewares/interrupt_presets.h"
 #include "agentxx/middlewares/middleware.h"
+#include "agentxx/store/value_store.h"
 #include "agentxx/util/sqlite.h"
 #include "agentxx/util/tool_args_fix.h"
 #include "utilxx_base/json.h"
@@ -480,55 +481,75 @@ static TestResult testShareStoreRoundtrip() {
     {
         auto p = std::make_shared<SessionStore>(root);
 
-        // 空存储: 自增 id 为 0, 无条目
-        XX_TEST_EXPECT_EQ(p->shareStoreLastId("s1"), size_t{0});
-        XX_TEST_EXPECT_NULLOPT(p->getShareStoreItem("s1", 1));
+        // 空存储: 各命名空间的自增 id 都是 0, 无条目
+        XX_TEST_EXPECT_EQ(p->shareStoreLastId("s1", "tool"), size_t{0});
+        XX_TEST_EXPECT_EQ(p->shareStoreLastId("s1", "call"), size_t{0});
+        XX_TEST_EXPECT_NULLOPT(p->getShareStoreItem("s1", "tool", 1));
 
         // add: id 从 1 递增
-        auto id1 = p->addShareStoreItem("s1", "first");
-        auto id2 = p->addShareStoreItem("s1", "second");
+        auto id1 = p->addShareStoreItem("s1", "tool", "first");
+        auto id2 = p->addShareStoreItem("s1", "tool", "second");
         XX_TEST_EXPECT_EQ(id1, size_t{1});
         XX_TEST_EXPECT_EQ(id2, size_t{2});
-        XX_TEST_EXPECT_EQ(p->shareStoreLastId("s1"), size_t{2});
-        auto v1 = p->getShareStoreItem("s1", id1);
+        XX_TEST_EXPECT_EQ(p->shareStoreLastId("s1", "tool"), size_t{2});
+        auto v1 = p->getShareStoreItem("s1", "tool", id1);
         XX_TEST_EXPECT_HAS_VALUE(v1);
         if (v1) {
             XX_TEST_EXPECT_EQ(*v1, std::string{"first"});
         }
 
+        // 命名空间隔离: 同一会话里 call 的 id 从 1 重新开始, 与 tool 的同号条目互不干扰
+        auto callId = p->addShareStoreItem("s1", "call", "call-body");
+        XX_TEST_EXPECT_EQ(callId, size_t{1});
+        XX_TEST_EXPECT_EQ(p->shareStoreLastId("s1", "call"), size_t{1});
+        XX_TEST_EXPECT_EQ(
+            p->getShareStoreItem("s1", "call", 1).value_or(""),
+            std::string{"call-body"}
+        );
+        XX_TEST_EXPECT_EQ(p->getShareStoreItem("s1", "tool", 1).value_or(""), std::string{"first"});
+
         // set 覆盖已有 id
-        p->setShareStoreItem("s1", id1, "first-updated");
-        auto v1b = p->getShareStoreItem("s1", id1);
+        p->setShareStoreItem("s1", "tool", id1, "first-updated");
+        auto v1b = p->getShareStoreItem("s1", "tool", id1);
         XX_TEST_EXPECT_HAS_VALUE(v1b);
         if (v1b) {
             XX_TEST_EXPECT_EQ(*v1b, std::string{"first-updated"});
         }
 
-        // 库层不禁止显式写高位 id (工具/中间件层已按自增 id 拦截, 见
-        // testMiddlewareShareStorePersistence); 此处保证自增 id 分配不会与该高位
-        // id 冲突: 下一个 id 取现有最大 id + 1
-        p->setShareStoreItem("s1", 100, "far-id");
-        XX_TEST_EXPECT_EQ(p->shareStoreLastId("s1"), size_t{100});
-        XX_TEST_EXPECT_EQ(p->getShareStoreItem("s1", 100).value_or(""), std::string{"far-id"});
-        auto id3 = p->addShareStoreItem("s1", "third");
+        // 库层不禁止显式写高位 id (工具/存储层已按自增 id 拦截, 见
+        // testValueStorePersistence); 此处保证自增 id 分配不会与该高位
+        // id 冲突: 下一个 id 取该命名空间现有最大 id + 1
+        p->setShareStoreItem("s1", "tool", 100, "far-id");
+        XX_TEST_EXPECT_EQ(p->shareStoreLastId("s1", "tool"), size_t{100});
+        XX_TEST_EXPECT_EQ(
+            p->getShareStoreItem("s1", "tool", 100).value_or(""),
+            std::string{"far-id"}
+        );
+        auto id3 = p->addShareStoreItem("s1", "tool", "third");
         XX_TEST_EXPECT_EQ(id3, size_t{101});
-        XX_TEST_EXPECT_EQ(p->shareStoreLastId("s1"), size_t{101});
+        XX_TEST_EXPECT_EQ(p->shareStoreLastId("s1", "tool"), size_t{101});
 
         // 合法范围内但库中没有的 id (空洞): 返回空, 不报错
-        XX_TEST_EXPECT_NULLOPT(p->getShareStoreItem("s1", 50));
+        XX_TEST_EXPECT_NULLOPT(p->getShareStoreItem("s1", "tool", 50));
 
         // 模拟重启: 条目与自增 id 延续
         auto p2 = std::make_shared<SessionStore>(root);
-        XX_TEST_EXPECT_EQ(p2->shareStoreLastId("s1"), size_t{101});
-        XX_TEST_EXPECT_EQ(p2->getShareStoreItem("s1", 100).value_or(""), std::string{"far-id"});
-        auto id4 = p2->addShareStoreItem("s1", "fourth");
+        XX_TEST_EXPECT_EQ(p2->shareStoreLastId("s1", "tool"), size_t{101});
+        XX_TEST_EXPECT_EQ(
+            p2->getShareStoreItem("s1", "tool", 100).value_or(""),
+            std::string{"far-id"}
+        );
+        auto id4 = p2->addShareStoreItem("s1", "tool", "fourth");
         XX_TEST_EXPECT_EQ(id4, size_t{102});
 
         // 多 thread 隔离 (各自独立的自增 id)
-        p->addShareStoreItem("s2", "other");
-        XX_TEST_EXPECT_EQ(p2->shareStoreLastId("s1"), size_t{102});
-        XX_TEST_EXPECT_EQ(p2->shareStoreLastId("s2"), size_t{1});
-        XX_TEST_EXPECT_EQ(p2->getShareStoreItem("s2", 1).value_or(""), std::string{"other"});
+        p->addShareStoreItem("s2", "tool", "other");
+        XX_TEST_EXPECT_EQ(p2->shareStoreLastId("s1", "tool"), size_t{102});
+        XX_TEST_EXPECT_EQ(p2->shareStoreLastId("s2", "tool"), size_t{1});
+        XX_TEST_EXPECT_EQ(
+            p2->getShareStoreItem("s2", "tool", 1).value_or(""),
+            std::string{"other"}
+        );
     }
     removeTempRoot(root);
     return TestResult{};
@@ -749,42 +770,58 @@ static TestResult testPersistThrottle() {
 }
 
 // ---------------------------------------------------------------------------
-// MiddlewareContext + share store 写穿持久化
+// ValueStore: 作用域 / 命名空间 / 写穿持久化
 // ---------------------------------------------------------------------------
 
-static TestResult testMiddlewareShareStorePersistence() {
+static TestResult testValueStorePersistence() {
     using agentxx::agent::SessionStore;
-    using agentxx::middleware::MiddlewareContext;
+    using agentxx::store::StoreNamespace;
+    using agentxx::store::ValueStore;
 
-    auto root = makeTempRoot();
+    auto root      = makeTempRoot();
+    auto storeRoot = std::filesystem::path{root} / "store";
     {
         auto sessionStore = std::make_shared<SessionStore>(root);
+        auto registry = std::make_shared<agentxx::store::StoreRegistry>(storeRoot.string());
+        auto store    = std::make_shared<ValueStore>(registry, sessionStore, "agent-1");
 
-        // ---- 第一次运行: 写穿写入数据库 ----
-        auto ctx = std::make_shared<MiddlewareContext>(sessionStore);
-        auto id1 = ctx->addShareStoreItemValue("m1", "v1");
-        auto id2 = ctx->addShareStoreItemValue("m1", "v2");
+        // ---- 第一次运行: 写穿写入会话库 ----
+        const auto session = agentxx::store::sessionScope("m1");
+        auto       id1     = store->put(session, StoreNamespace::Tool, "v1");
+        auto       id2     = store->put(session, StoreNamespace::Tool, "v2");
         XX_TEST_EXPECT_EQ(id1, size_t{1});
         XX_TEST_EXPECT_EQ(id2, size_t{2});
-        XX_TEST_EXPECT_EQ(ctx->getShareStoreItemValue("m1", id1).value_or(""), std::string{"v1"});
-        ctx->setShareStoreItemValue("m1", id1, "v1-updated");
+        XX_TEST_EXPECT_EQ(store->get(session, StoreNamespace::Tool, id1).value_or(""), "v1");
+        XX_TEST_EXPECT_TRUE(store->replace(session, StoreNamespace::Tool, id1, "v1-updated"));
         XX_TEST_EXPECT_EQ(
-            ctx->getShareStoreItemValue("m1", id1).value_or(""),
-            std::string{"v1-updated"}
+            store->get(session, StoreNamespace::Tool, id1).value_or(""),
+            "v1-updated"
         );
 
-        // ---- 模拟重启: 新 MiddlewareContext 从 DB 恢复 ----
-        auto ctx2 = std::make_shared<MiddlewareContext>(sessionStore);
+        // 命名空间隔离: 同一会话的 call 命名空间从 1 重新开始
+        auto callId = store->put(session, StoreNamespace::Call, "call-body");
+        XX_TEST_EXPECT_EQ(callId, size_t{1});
         XX_TEST_EXPECT_EQ(
-            ctx2->getShareStoreItemValue("m1", id1).value_or(""),
-            std::string{"v1-updated"}
+            store->get(session, StoreNamespace::Call, 1).value_or(""),
+            "call-body"
         );
-        XX_TEST_EXPECT_EQ(ctx2->getShareStoreItemValue("m1", id2).value_or(""), std::string{"v2"});
+        XX_TEST_EXPECT_EQ(
+            store->get(session, StoreNamespace::Tool, 1).value_or(""),
+            "v1-updated"
+        );
+
+        // ---- 模拟重启: 新 ValueStore 从库恢复 (内容与自增 id 都延续) ----
+        auto store2 = std::make_shared<ValueStore>(registry, sessionStore, "agent-1");
+        XX_TEST_EXPECT_EQ(
+            store2->get(session, StoreNamespace::Tool, id1).value_or(""),
+            "v1-updated"
+        );
+        XX_TEST_EXPECT_EQ(store2->lastId(session, StoreNamespace::Tool), size_t{2});
 
         // 未分配的 id (大于自增 id) → 抛异常
         bool threwUnused = false;
         try {
-            (void)ctx2->getShareStoreItemValue("m1", 999);
+            (void)store2->get(session, StoreNamespace::Tool, 999);
         } catch (const std::invalid_argument& e) {
             threwUnused = true;
             XX_TEST_EXPECT_TRUE(
@@ -793,68 +830,115 @@ static TestResult testMiddlewareShareStorePersistence() {
         }
         XX_TEST_EXPECT_TRUE(threwUnused);
 
-        // 未用过的 thread: 自增 id 为 0, 任何 id 都未分配 → 抛异常
-        bool threwEmptyThread = false;
+        // 未用过的会话: 自增 id 为 0, 任何 id 都未分配 → 抛异常
+        bool threwEmptySession = false;
         try {
-            (void)ctx2->getShareStoreItemValue("m-new", 1);
+            (void)store2->get(agentxx::store::sessionScope("m-new"), StoreNamespace::Tool, 1);
         } catch (const std::invalid_argument&) {
-            threwEmptyThread = true;
+            threwEmptySession = true;
         }
-        XX_TEST_EXPECT_TRUE(threwEmptyThread);
+        XX_TEST_EXPECT_TRUE(threwEmptySession);
 
-        // set 同样要求 id 已分配 (不能凭空写入新 id)
-        bool threwSetUnused = false;
+        // replace 同样要求 id 已分配 (不能凭空写入新 id)
+        bool threwReplaceUnused = false;
         try {
-            ctx2->setShareStoreItemValue("m1", 999, "x");
+            (void)store2->replace(session, StoreNamespace::Tool, 999, "x");
         } catch (const std::invalid_argument&) {
-            threwSetUnused = true;
+            threwReplaceUnused = true;
         }
-        XX_TEST_EXPECT_TRUE(threwSetUnused);
+        XX_TEST_EXPECT_TRUE(threwReplaceUnused);
 
         // 合法范围内但库中无此行的 id (旧数据空洞) → nullopt, 不抛异常
-        sessionStore->setShareStoreItem("m-sparse", 5, "only5");
-        XX_TEST_EXPECT_NULLOPT(ctx2->getShareStoreItemValue("m-sparse", 2));
+        sessionStore->setShareStoreItem("m-sparse", "tool", 5, "only5");
+        XX_TEST_EXPECT_NULLOPT(
+            store2->get(agentxx::store::sessionScope("m-sparse"), StoreNamespace::Tool, 2)
+        );
         XX_TEST_EXPECT_EQ(
-            ctx2->getShareStoreItemValue("m-sparse", 5).value_or(""),
-            std::string{"only5"}
+            store2
+                ->get(agentxx::store::sessionScope("m-sparse"), StoreNamespace::Tool, 5)
+                .value_or(""),
+            "only5"
         );
 
         // id 延续 (以库中最大 id 为准)
-        auto id3 = ctx2->addShareStoreItemValue("m1", "v3");
+        auto id3 = store2->put(session, StoreNamespace::Tool, "v3");
         XX_TEST_EXPECT_EQ(id3, size_t{3});
 
-        // 重启后仍可读取 (内容以库为准, 与内存缓存无关)
-        auto ctx3 = std::make_shared<MiddlewareContext>(sessionStore);
-        XX_TEST_EXPECT_EQ(ctx3->getShareStoreItemValue("m1", id3).value_or(""), std::string{"v3"});
-        XX_TEST_EXPECT_EQ(
-            ctx3->getShareStoreItemValue("m1", id1).value_or(""),
-            std::string{"v1-updated"}
+        // ---- agent / host 作用域: 写 `{dataDir}/sqlite/store/` 下各自的库 ----
+        const auto agentId = store2->put(
+            agentxx::store::agentScope("node-a"),
+            StoreNamespace::Event,
+            "agent-body"
         );
-        XX_TEST_EXPECT_EQ(ctx3->getShareStoreItemValue("m1", id2).value_or(""), std::string{"v2"});
+        XX_TEST_EXPECT_EQ(agentId, size_t{1});
+        const auto hostId
+            = store2->put(agentxx::store::hostScope(), StoreNamespace::Event, "host-body");
+        XX_TEST_EXPECT_EQ(hostId, size_t{1});
+        // 库文件路径: `{dataDir}/sqlite/store/host.db` 与 `{dataDir}/sqlite/store/agent/{id}.db`
+        XX_TEST_EXPECT_TRUE(
+            std::filesystem::exists(storeRoot / "sqlite" / "store" / "host.db")
+        );
+        XX_TEST_EXPECT_TRUE(
+            std::filesystem::exists(storeRoot / "sqlite" / "store" / "agent" / "node-a.db")
+        );
+        // 另一个 agent 看到的主程序作用域是同一份数据
+        auto store3 = std::make_shared<ValueStore>(registry, nullptr, "agent-2");
+        XX_TEST_EXPECT_EQ(
+            store3->get(agentxx::store::hostScope(), StoreNamespace::Event, hostId).value_or(""),
+            "host-body"
+        );
+        XX_TEST_EXPECT_EQ(
+            store3
+                ->get(agentxx::store::agentScope("node-a"), StoreNamespace::Event, agentId)
+                .value_or(""),
+            "agent-body"
+        );
 
-        // ---- 内存缓存容量: 只保留最近使用的 3 条, 其余条目回库读取 ----
-        // 连续写入 6 条, 缓存始终不超过容量 (内存占用与条目数量无关)
-        auto   ctx4   = std::make_shared<MiddlewareContext>(sessionStore);
-        size_t lastId = 0;
+        // ---- 内存缓存容量: 每个 (作用域, 命名空间) 只留最近 3 条 ----
+        auto        cacheStore = std::make_shared<ValueStore>(nullptr, sessionStore, "agent-1");
+        const auto  cacheScope = agentxx::store::sessionScope("m2");
         for (int i = 0; i < 6; ++i) {
-            lastId = ctx4->addShareStoreItemValue("m2", fmt::format("item{}", i + 1));
+            cacheStore->put(cacheScope, StoreNamespace::Tool, fmt::format("item{}", i + 1));
         }
-        XX_TEST_EXPECT_EQ(lastId, size_t{6});
-        auto cacheIt = ctx4->shareStore.find("m2");
-        XX_TEST_EXPECT_TRUE(ctx4->shareStore.end() != cacheIt);
-        if (ctx4->shareStore.end() != cacheIt) {
-            XX_TEST_EXPECT_EQ(cacheIt->second.cache.capacity(), size_t{3});
-            XX_TEST_EXPECT_TRUE(cacheIt->second.cache.size() <= size_t{3});
-            XX_TEST_EXPECT_EQ(cacheIt->second.lastId, size_t{6});
-        }
+        XX_TEST_EXPECT_TRUE(cacheStore->recentSnapshot().entries <= size_t{3});
         // 早已被淘汰的第 1 条: 缓存未命中, 回库读取仍能取到原值
-        XX_TEST_EXPECT_EQ(ctx4->getShareStoreItemValue("m2", 1).value_or(""), std::string{"item1"});
-        XX_TEST_EXPECT_EQ(ctx4->getShareStoreItemValue("m2", 3).value_or(""), std::string{"item3"});
-        XX_TEST_EXPECT_EQ(ctx4->getShareStoreItemValue("m2", 6).value_or(""), std::string{"item6"});
-        // 回读后仍不超过容量
-        if (ctx4->shareStore.end() != cacheIt) {
-            XX_TEST_EXPECT_TRUE(cacheIt->second.cache.size() <= size_t{3});
-        }
+        XX_TEST_EXPECT_EQ(
+            cacheStore->get(cacheScope, StoreNamespace::Tool, 1).value_or(""),
+            "item1"
+        );
+        XX_TEST_EXPECT_EQ(
+            cacheStore->get(cacheScope, StoreNamespace::Tool, 6).value_or(""),
+            "item6"
+        );
+        XX_TEST_EXPECT_TRUE(cacheStore->recentSnapshot().entries <= size_t{3});
+
+        // 超过 8 KB 的值不进缓存, 但内容仍可读回
+        std::string big(agentxx::store::kRecentMaxValueBytes + 1, 'x');
+        auto        bigId = cacheStore->put(cacheScope, StoreNamespace::Call, big);
+        XX_TEST_EXPECT_EQ(
+            cacheStore->get(cacheScope, StoreNamespace::Call, bigId).value_or("").size(),
+            big.size()
+        );
+        XX_TEST_EXPECT_TRUE(cacheStore->recentSnapshot().entries <= size_t{3});
+
+        // 会话删除: 缓存被清掉, 库里内容不动
+        cacheStore->forgetSession("m2");
+        XX_TEST_EXPECT_EQ(cacheStore->recentSnapshot().entries, size_t{0});
+        XX_TEST_EXPECT_EQ(
+            cacheStore->get(cacheScope, StoreNamespace::Tool, 6).value_or(""),
+            "item6"
+        );
+
+        // 没有会话库也没有数据目录: 退回内存, id 从 1 开始
+        auto memoryStore = std::make_shared<ValueStore>(nullptr, nullptr, "agent-1");
+        const auto memoryId
+            = memoryStore->put(agentxx::store::sessionScope("mem"), StoreNamespace::Input, "x");
+        XX_TEST_EXPECT_EQ(memoryId, size_t{1});
+        XX_TEST_EXPECT_EQ(
+            memoryStore->get(agentxx::store::sessionScope("mem"), StoreNamespace::Input, memoryId)
+                .value_or(""),
+            "x"
+        );
     }
     removeTempRoot(root);
     return TestResult{};
@@ -1129,9 +1213,10 @@ static asio::awaitable<void> testSessionPersistenceE2E() {
             }
             XX_TEST_EXPECT_TRUE(thinkingInMemory);
 
-            // share store 写穿
-            auto id = agent.agentContext->middlewareHandleContext->addShareStoreItemValue(
-                "e2e-thread",
+            // share store 写穿 (会话作用域 / tool 命名空间)
+            auto id = agent.agentContext->store->put(
+                agentxx::store::sessionScope("e2e-thread"),
+                agentxx::store::StoreNamespace::Tool,
                 "stored-value"
             );
             XX_TEST_EXPECT_EQ(id, size_t{1});
@@ -1183,9 +1268,10 @@ static asio::awaitable<void> testSessionPersistenceE2E() {
             ));
             XX_TEST_EXPECT_EQ(newId, std::string{"msg_000005"});
 
-            // share store 恢复 (懒加载自 DB)
-            auto v = agent.agentContext->middlewareHandleContext->getShareStoreItemValue(
-                "e2e-thread",
+            // share store 恢复 (未命中缓存时回库读)
+            auto v = agent.agentContext->store->get(
+                agentxx::store::sessionScope("e2e-thread"),
+                agentxx::store::StoreNamespace::Tool,
                 1
             );
             XX_TEST_EXPECT_HAS_VALUE(v);
@@ -1193,8 +1279,9 @@ static asio::awaitable<void> testSessionPersistenceE2E() {
                 XX_TEST_EXPECT_EQ(*v, std::string{"stored-value"});
             }
             // 新条目 id 延续
-            auto id2 = agent.agentContext->middlewareHandleContext->addShareStoreItemValue(
-                "e2e-thread",
+            auto id2 = agent.agentContext->store->put(
+                agentxx::store::sessionScope("e2e-thread"),
+                agentxx::store::StoreNamespace::Tool,
                 "second"
             );
             XX_TEST_EXPECT_EQ(id2, size_t{2});
@@ -2071,7 +2158,7 @@ asio::awaitable<TestResult> run_session_persistence_tests() {
     testUpdateHistoryPersistence();
     testSessionStoreIntegration();
     testPersistThrottle();
-    testMiddlewareShareStorePersistence();
+    testValueStorePersistence();
     testSanitizeThreadId();
     testSessionListPagination();
     testSessionDestructorThreadSafety();

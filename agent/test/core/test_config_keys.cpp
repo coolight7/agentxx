@@ -419,32 +419,6 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          }}
     );
     out.push_back(
-        {"async_work.linger_ms",
-         "int (毫秒)",
-         "300000",
-         "async_work:\n  linger_ms: 60000\n",
-         "",
-         false,
-         "300000",
-         "60000",
-         [](const YamlAppConfig& cfg) {
-             return std::to_string(cfg.asyncWorkLingerMs);
-         }}
-    );
-    out.push_back(
-        {"async_work.result_max_bytes",
-         "int (字节)",
-         "8192",
-         "async_work:\n  result_max_bytes: 1024\n",
-         "",
-         false,
-         "8192",
-         "1024",
-         [](const YamlAppConfig& cfg) {
-             return std::to_string(cfg.asyncWorkResultMaxBytes);
-         }}
-    );
-    out.push_back(
         {"session.view_window_messages",
          "int (0 = 不淘汰)",
          "400",

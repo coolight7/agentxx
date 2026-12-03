@@ -6,6 +6,7 @@
 #include "agentxx/event/hub.h"
 #include "agentxx/event/naming.h"
 #include "agentxx/middlewares/middleware.h"
+#include "agentxx/store/value_store.h"
 #include "agentxx/util/share_store_offload.h"
 #include "neograph/graph/cancel.h"
 #include "asio/co_spawn.hpp"
@@ -220,7 +221,7 @@ asio::awaitable<void> test_hub_single_event() {
         auto rec = hub.queryEvent(ev("job.result"));
         XX_TEST_EXPECT_TRUE(rec->overwritten == 1);
         XX_TEST_EXPECT_TRUE(rec->history.size() == 1);
-        XX_TEST_EXPECT_TRUE(rec->history.back()["n"].get<int>() == 2);
+        XX_TEST_EXPECT_TRUE(rec->history.back().inlineValue["n"].get<int>() == 2);
     }
 
     // 同名不同 kind: 拒绝, 且不影响已有记录
@@ -384,9 +385,10 @@ asio::awaitable<void> test_hub_content_offload() {
     cfg.contentLimitLength = 64;
     auto  fx  = co_await makeFixture(cfg);
     auto& hub = *fx->hub;
-    // share store 挂在中间件上下文上 (无持久化时按内存计数分配 id)
+    // share store 挂在本 agent 上下文上 (无持久化时按内存计数分配 id)
     fx->ctx->middlewareHandleContext
         = std::make_shared<agentxx::middleware::MiddlewareContext>();
+    fx->ctx->store = std::make_shared<agentxx::store::ValueStore>(nullptr, nullptr, "root");
     fx->sink->busy = true;
     std::string err;
 
@@ -409,14 +411,18 @@ asio::awaitable<void> test_hub_content_offload() {
     XX_TEST_EXPECT_TRUE(inputs.size() == 1);
     if (!inputs.empty()) {
         const auto& text = inputs.front();
-        // 提示与工具输出压缩完全一致: 给出 id / 总行数 / 可见行区间
+        // 提示与工具输出压缩完全一致: 给出地址 / 总行数 / 可见行区间
         XX_TEST_EXPECT_TRUE(contains(text, "[Content]\n[Content offloaded."));
         XX_TEST_EXPECT_TRUE(contains(text, "`agentxx_share_store`"));
-        XX_TEST_EXPECT_TRUE(contains(text, "ID 1"));
+        XX_TEST_EXPECT_TRUE(contains(text, "event:1"));
         XX_TEST_EXPECT_TRUE(text.ends_with("..."));
     }
-    // 原文完整写入 share store (模型用 id 取回全文); 值本身仍是 JSON
-    auto stored = fx->ctx->middlewareHandleContext->getShareStoreItemValue(fx->sessionId, 1);
+    // 原文完整写入共享存储 (模型用地址取回全文); 值本身仍是 JSON
+    auto stored = fx->ctx->store->get(
+        agentxx::store::hostScope(),
+        agentxx::store::StoreNamespace::Event,
+        1
+    );
     XX_TEST_EXPECT_TRUE(stored.has_value());
     if (stored.has_value()) {
         XX_TEST_EXPECT_TRUE(contains(*stored, "\"log\":\"line1"));
@@ -830,39 +836,30 @@ asio::awaitable<void> test_hub_timer_source() {
     co_return;
 }
 
-/// 14. ttl 到期收尾: 未结束的事件按 Expired 把挂着的等待收掉
-asio::awaitable<void> test_hub_ttl_and_linger() {
-    auto  fx  = co_await makeFixture();
+/// 14. 记录不再按时间回收: 未结束的事件一直留着; 记录数到预算时按最旧的已结束记录淘汰
+asio::awaitable<void> test_hub_no_time_expiry() {
+    EventHub::Config cfg;
+    cfg.maxEvents = 2;
+    auto  fx  = co_await makeFixture(cfg);
     auto& hub = *fx->hub;
-    fx->sink->busy   = true;
     std::string err;
 
-    EventDefineSpec spec;
-    spec.name = ev("ttl.event");
-    spec.ttl  = std::chrono::milliseconds{30};
-    spec.linger = std::chrono::milliseconds{20};
-    XX_TEST_EXPECT_TRUE(hub.define(spec, &err));
-
-    EventWaitSpec waitSpec;
-    waitSpec.event         = ev("ttl.event");
-    waitSpec.mode          = "first";
-    waitSpec.originSession = fx->sessionId;
-    waitSpec.replay        = false;
-    auto wait              = hub.watch(waitSpec);
-    XX_TEST_EXPECT_TRUE(wait->state == WaitState::Armed);
-
-    co_await sleepMs(80);
+    XX_TEST_EXPECT_TRUE(hub.define(EventDefineSpec{.name = ev("keep.a")}, &err));
+    XX_TEST_EXPECT_TRUE(hub.define(EventDefineSpec{.name = ev("keep.b")}, &err));
+    // a 已经结束, b 还在开
+    XX_TEST_EXPECT_TRUE(hub.endEvent(ev("keep.a"), Json::object(), &err));
+    co_await sleepMs(30);
     hub.sweepExpired();
-    {
-        auto stored = hub.queryWait(wait->waitId);
-        // ttl 到期 → 事件按"结束且无值"投递并收尾
-        XX_TEST_EXPECT_TRUE(stored->state == WaitState::Satisfied);
-        XX_TEST_EXPECT_TRUE(stored->closeReason == "event-ended");
-    }
-    co_await sleepMs(60);
-    hub.sweepExpired();
-    // linger 到期后记录被回收
-    XX_TEST_EXPECT_FALSE(hub.queryEvent(ev("ttl.event")).has_value());
+    // 时间过去不会删记录 (ttl / linger 已移除)
+    XX_TEST_EXPECT_TRUE(hub.queryEvent(ev("keep.a")).has_value());
+    XX_TEST_EXPECT_TRUE(hub.queryEvent(ev("keep.b")).has_value());
+
+    // 预算已满: 建新记录时淘汰最旧的已结束记录 (a)
+    XX_TEST_EXPECT_TRUE(hub.define(EventDefineSpec{.name = ev("keep.c")}, &err));
+    XX_TEST_EXPECT_FALSE(hub.queryEvent(ev("keep.a")).has_value());
+    XX_TEST_EXPECT_TRUE(hub.queryEvent(ev("keep.b")).has_value());
+    XX_TEST_EXPECT_TRUE(hub.queryEvent(ev("keep.c")).has_value());
+    XX_TEST_EXPECT_EQ(hub.stats().eventsEvicted, uint64_t{1});
     co_return;
 }
 
@@ -1013,7 +1010,11 @@ asio::awaitable<void> test_hub_bus_bridge() {
     XX_TEST_EXPECT_TRUE(rec.has_value());
     if (rec.has_value()) {
         XX_TEST_EXPECT_TRUE(rec->history.size() == 1);
-        XX_TEST_EXPECT_EQ(rec->history.front()["text"].get<std::string>(), std::string{"hi"});
+        XX_TEST_EXPECT_TRUE(rec->history.front().stored == false);
+        XX_TEST_EXPECT_EQ(
+            rec->history.front().inlineValue["text"].get<std::string>(),
+            std::string{"hi"}
+        );
     }
 
     // 非 JSON 按纯文本值
@@ -1022,7 +1023,10 @@ asio::awaitable<void> test_hub_bus_bridge() {
     auto pong = hub.queryEvent("plugin.demo.chat.pong");
     XX_TEST_EXPECT_TRUE(pong.has_value());
     if (pong.has_value() && !pong->history.empty()) {
-        XX_TEST_EXPECT_EQ(pong->history.front().get<std::string>(), std::string{"plain text"});
+        XX_TEST_EXPECT_EQ(
+            pong->history.front().inlineValue.get<std::string>(),
+            std::string{"plain text"}
+        );
     }
 
     // 强类型主题与内置段都不经这条桥 (内置源直接 publishValue)
@@ -1062,6 +1066,8 @@ asio::awaitable<void> test_hub_async_tool_result_not_offloaded() {
     auto& hub = *fx->hub;
     fx->ctx->middlewareHandleContext
         = std::make_shared<agentxx::middleware::MiddlewareContext>();
+    // 大值转存需要共享存储 (无持久化时按内存计数分配 id)
+    fx->ctx->store = std::make_shared<agentxx::store::ValueStore>(nullptr, nullptr, "root");
     fx->sink->busy = true; // 轮次在跑: 投递写进待注入输入, 便于直接断言文本
     std::string err;
 
@@ -1187,7 +1193,7 @@ asio::awaitable<TestResult> run_event_hub_tests() {
     co_await test_hub_backlog_limit();
     co_await test_hub_await_once();
     co_await test_hub_timer_source();
-    co_await test_hub_ttl_and_linger();
+    co_await test_hub_no_time_expiry();
     co_await test_hub_queries();
     co_await test_hub_naming();
     co_await test_hub_bus_bridge();

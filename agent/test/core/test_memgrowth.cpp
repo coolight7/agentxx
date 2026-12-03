@@ -12,6 +12,7 @@
 #include "agentxx-test/test_coro_util.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/plugin/plugin_manager.h"
+#include "agentxx/store/value_store.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/experimental/channel.hpp"
@@ -124,11 +125,10 @@ ContainerSnapshot snapshotContainers(
         out.llmMsgCount      = session->llmMessagesJson().size();
         out.llmMsgBytes      = estimateJsonBytes(session->llmMessagesJson());
     }
-    auto it = ctx->middlewareHandleContext->shareStore.find(std::string{sessionId});
-    if (it != ctx->middlewareHandleContext->shareStore.end()) {
-        // 内存中的条目数: 注入持久化时内容落在会话 SQLite, 内存只有最近使用的
-        // 少量缓存 (cache); 未注入持久化时内存里是全部条目 (items)
-        out.shareStoreItems = it->second.cache.size() + it->second.items.size();
+    if (ctx->store) {
+        // 内存中的条目数: 内容落在会话库/主程序库里, 内存只有每个 (作用域, 命名空间)
+        // 最近使用的少量条目
+        out.shareStoreItems = ctx->store->recentSnapshot().entries;
     }
     return out;
 }
