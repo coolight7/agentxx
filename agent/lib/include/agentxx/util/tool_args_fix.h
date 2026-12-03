@@ -7,7 +7,14 @@
 namespace agentxx {
 namespace util {
 
-/// 根据工具的参数 JSON Schema 自动修正参数类型兼容性, 尽量让参数类型匹配声明:
+/// 根据工具的参数 JSON Schema 自动修正参数兼容性, 尽量让参数名与类型匹配声明:
+/// - 参数名改正 (忽略大小写与下划线): 声明 `delayMs` 而传入 `delayms` / `delay_ms` 时
+///   改名为 `delayMs`; 声明 `target_ARGS` 而传入 `targetArgs` 时改名为 `target_ARGS`
+///   - 只在声明名没有精确传入、且比较写法 (去掉下划线并转小写) 唯一命中一个传入键时改名:
+///     多个候选 (`delay_ms` 与 `delayMs` 同时传入) 或声明本身有歧义时不动
+///   - 执行层注入的 `sessionId` / `tool_call_id` 不参与改名
+///   - 只处理 schema 顶层的 `properties`, 不递归进对象与数组元素
+///   - 改名在下面的类型改正之前做, 否则键名对不上的参数一律当作未传
 /// - string -> 字符串数组: 参数声明为数组 (字符串数组) 而传入单个字符串时, 包装为 `[str]`
 /// - object -> 对象数组: 参数声明为数组 (元素为对象) 而传入单个对象时, 包装为 `[obj]`
 ///   (LLM 少写一层数组的常见形态, 如 `edits`/`actions` 这类参数)
@@ -39,7 +46,7 @@ namespace util {
 ///     - [args] 待修正的参数 (原地修改); 不是 JSON 对象时不做任何转换
 ///     - [toolName] 仅用于日志
 ///
-/// - `return` 是否发生了参数转换
+/// - `return` 是否发生了参数改正 (改名或类型转换)
 bool autoFixToolArgsTypes(
     const utilxx_base::Json& parameters,
     utilxx_base::Json&       args,
@@ -48,7 +55,7 @@ bool autoFixToolArgsTypes(
 
 /// [autoFixToolArgsTypes] 的文本级入口: 输入输出都是参数 JSON 文本
 /// - 供展示历史统一参数形态 (工具行写入 / 历史加载 / 分页读取), 让特化渲染器
-///   直接按 schema 声明的类型读参数
+///   直接按 schema 声明的类型与名字读参数
 /// - 未发生转换、参数为空、解析失败、不是 JSON 对象: 原样返回输入文本
 /// - 发生转换时返回重新 dump 的文本 (紧凑格式)
 ///

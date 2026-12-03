@@ -1,6 +1,7 @@
 #include "agentxx/nodes/toolcall.h"
 #include "agentxx/agent/media_attachment_loader.h"
 #include "agentxx/util/exception.h"
+#include "agentxx/util/name_match.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "agentxx/util/observability.h"
 #include "agentxx/util/share_store_offload.h"
@@ -565,6 +566,33 @@ asio::awaitable<std::optional<agentxx::util::ToolResult>> prepareToolInvocation(
     co_return std::nullopt;
 }
 
+/// 在静态工具列表里按名字找工具: 先精确匹配, 未命中时忽略大小写找唯一一个
+/// - 只有唯一命中才算找到: 两个工具名只差大小写时不猜, 当作没找到
+///   (随便挑一个会把调用跑到另一个工具上)
+///
+/// - `return` 找到的工具; 未找到返回 nullptr
+neograph::Tool* findStaticTool(const std::vector<neograph::Tool*>& tools, std::string_view name) {
+    if (name.empty()) {
+        return nullptr;
+    }
+    for (auto* tool : tools) {
+        if (tool != nullptr && tool->get_name() == name) {
+            return tool;
+        }
+    }
+    neograph::Tool* hit = nullptr;
+    for (auto* tool : tools) {
+        if (tool == nullptr || !agentxx::util::isSameNameIgnoreCase(tool->get_name(), name)) {
+            continue;
+        }
+        if (hit != nullptr) {
+            return nullptr; // 多个名字只有大小写不同: 不猜
+        }
+        hit = tool;
+    }
+    return hit;
+}
+
 } // namespace
 
 asio::awaitable<bool> ToolcallWrapNode::prepareToolCall(
@@ -598,12 +626,10 @@ asio::awaitable<bool> ToolcallWrapNode::prepareToolCall(
     // 执行体查找: 静态工具列表优先, 未命中再查动态插件工具注册表
     // - 插件工具以 shared_ptr 持有 (与插件 inflight 计数配合: 卸载等待归零后
     //   才 dlclose, 执行期间代码段保持有效)
-    auto it = std::find_if(tools_.begin(), tools_.end(), [&](neograph::Tool* t) {
-        return t->get_name() == tc.name;
-    });
-    if (it != tools_.end()) {
-        out.tool = *it;
-    } else {
+    // - 名字先精确匹配, 未命中时忽略大小写找唯一一个 (模型把工具名写成
+    //   `Read_File` 也能找到 `read_file`)
+    out.tool = findStaticTool(tools_, tc.name);
+    if (nullptr == out.tool) {
         auto pluginTool = (agentCtxPtr && agentCtxPtr->toolRegistry)
                               ? agentCtxPtr->toolRegistry->find(tc.name)
                               : nullptr;
@@ -616,6 +642,8 @@ asio::awaitable<bool> ToolcallWrapNode::prepareToolCall(
         out.tool      = pluginTool.get();
         out.keepAlive = std::move(pluginTool);
     }
+    // 工具名统一用工具自己的写法: 结果消息、工具事件与展示侧按它找特化渲染器
+    out.name = out.tool->get_name();
 
     // 参数: 解析模型给出的 JSON 后注入会话标识 (与旧实现一致)
     // - 解析失败按"本次调用失败"处理 (结果消息回给模型), 不影响同批其他调用

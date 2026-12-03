@@ -1,5 +1,6 @@
 #include "agentxx/plugin/tool_registry.h"
 
+#include "agentxx/util/name_match.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "utilxx_base/container_util.h"
 #include "utilxx_base/log.h"
@@ -28,6 +29,26 @@ bool ToolRegistry::registerTool(
         XX_LOGW("ToolRegistry: tool `{}` conflicts with built-in tool", name);
         return false;
     }
+    // 只差大小写的名字同样拒绝: 查找忽略大小写, 两个只差大小写的名字会让查词变成歧义
+    // (见 [findByNameIgnoreCase])
+    if (auto existing = findEntry(name); existing != tools_.end()) {
+        XX_LOGW(
+            "ToolRegistry: tool `{}` differs only in case from registered tool `{}`",
+            name,
+            existing->first
+        );
+        return false;
+    }
+    for (const auto& staticName : staticToolNames_) {
+        if (agentxx::util::isSameNameIgnoreCase(staticName, name)) {
+            XX_LOGW(
+                "ToolRegistry: tool `{}` differs only in case from built-in tool `{}`",
+                name,
+                staticName
+            );
+            return false;
+        }
+    }
     // 同名旧缓存 (仅在先移除后重注册时有值) 必须清掉: 定义可能已变
     dynamicSchemaCache_.erase(name);
     utilxx_base::insertHeterogeneous(tools_, std::move(name), std::move(tool));
@@ -35,32 +56,37 @@ bool ToolRegistry::registerTool(
 }
 
 std::shared_ptr<agentxx::tools::XXToolBase> ToolRegistry::unregisterTool(std::string_view name) {
-    auto it = tools_.find(name);
+    auto it = findEntry(name);
     if (it == tools_.end()) {
         return nullptr;
     }
     auto tool = std::move(it->second);
+    // 缓存键是登记时的名字, 先按它清掉再移除登记项
+    dynamicSchemaCache_.erase(it->first);
     tools_.erase(it);
-    dynamicSchemaCache_.erase(std::string{name});
     return tool;
 }
 
 std::shared_ptr<agentxx::tools::XXToolBase> ToolRegistry::find(std::string_view name) const {
-    if (!nameAllowed(name)) {
-        return nullptr;
-    }
-    auto it = tools_.find(name);
-    if (it == tools_.end()) {
+    auto it = findEntry(name);
+    if (it == tools_.end() || !nameAllowed(it->first)) {
         return nullptr;
     }
     return it->second;
 }
 
 bool ToolRegistry::contains(std::string_view name) const {
-    if (!nameAllowed(name)) {
-        return false;
-    }
-    return tools_.contains(name);
+    auto it = findEntry(name);
+    return it != tools_.end() && nameAllowed(it->first);
+}
+
+ToolRegistry::ToolMap::const_iterator ToolRegistry::findEntry(std::string_view name) const {
+    return agentxx::util::findByNameIgnoreCase(tools_, name);
+}
+
+ToolRegistry::SchemaMap::const_iterator
+    ToolRegistry::findSchemaEntry(std::string_view name) const {
+    return agentxx::util::findByNameIgnoreCase(staticToolSchemas_, name);
 }
 
 void ToolRegistry::appendDefinitions(std::vector<neograph::ChatTool>& defs) const {
@@ -126,7 +152,7 @@ bool ToolRegistry::parametersOf(std::string_view name, utilxx_base::Json& out) c
     if (name.empty()) {
         return false;
     }
-    if (auto it = staticToolSchemas_.find(name); it != staticToolSchemas_.end()) {
+    if (auto it = findSchemaEntry(name); it != staticToolSchemas_.end()) {
         out = it->second;
         return true;
     }
@@ -134,7 +160,9 @@ bool ToolRegistry::parametersOf(std::string_view name, utilxx_base::Json& out) c
     if (!tool) {
         return false;
     }
-    if (auto it = dynamicSchemaCache_.find(name); it != dynamicSchemaCache_.end()) {
+    // 缓存键用工具自己的名字: 查询名的大小写可能与登记时不同
+    const auto canonical = tool->get_name();
+    if (auto it = dynamicSchemaCache_.find(canonical); it != dynamicSchemaCache_.end()) {
         out = it->second;
         return true;
     }
@@ -144,7 +172,7 @@ bool ToolRegistry::parametersOf(std::string_view name, utilxx_base::Json& out) c
         params = utilxx_base::Json::object();
     }
     out = params;
-    utilxx_base::insertHeterogeneous(dynamicSchemaCache_, std::string{name}, std::move(params));
+    utilxx_base::insertHeterogeneous(dynamicSchemaCache_, canonical, std::move(params));
     return true;
 }
 

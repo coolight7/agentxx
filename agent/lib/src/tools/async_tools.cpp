@@ -8,6 +8,7 @@
 #include "agentxx/event/events.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/plugin/tool_registry.h"
+#include "agentxx/util/name_match.h"
 #include "agentxx/util/tool_result.h"
 #include "fmt/format.h"
 #include "neograph/graph/cancel.h"
@@ -119,7 +120,9 @@ bool creatorHasTool(
         return false;
     }
     if (ctx->engine.lock()) {
-        if (auto it = ctx->builtinToolIndex.find(toolName); it != ctx->builtinToolIndex.end()) {
+        // 名字先精确匹配, 未命中时忽略大小写找唯一一个 (与 ToolcallWrapNode 一致)
+        if (auto it = agentxx::util::findByNameIgnoreCase(ctx->builtinToolIndex, toolName);
+            it != ctx->builtinToolIndex.end()) {
             return it->second != nullptr;
         }
     }

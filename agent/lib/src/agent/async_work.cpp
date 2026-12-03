@@ -10,6 +10,7 @@
 #include "agentxx/plugin/tool_registry.h"
 #include "agentxx/tools/tool.h"
 #include "agentxx/util/exception.h"
+#include "agentxx/util/name_match.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "agentxx/util/observability.h"
 #include "agentxx/util/share_store_offload.h"
@@ -294,7 +295,8 @@ bool resolveCreatorTool(
         return false;
     }
     if (auto engine = creator->engine.lock()) {
-        if (auto it = creator->builtinToolIndex.find(toolName);
+        // 名字先精确匹配, 未命中时忽略大小写找唯一一个 (与前台 ToolcallWrapNode 一致)
+        if (auto it = agentxx::util::findByNameIgnoreCase(creator->builtinToolIndex, toolName);
             it != creator->builtinToolIndex.end() && it->second != nullptr) {
             out.tool   = it->second;
             out.engine = std::move(engine);

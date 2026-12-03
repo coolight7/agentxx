@@ -7,9 +7,11 @@
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
+#include <map>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 namespace agentxx {
 namespace util {
@@ -345,6 +347,107 @@ bool autoFixEnumStringCase(
     return false;
 }
 
+/// 执行层注入的参数名: 工具与中间件按这两个名字读会话与调用 id, 不能改名
+constexpr std::string_view kReservedArgKeys[] = {"sessionId", "tool_call_id"};
+
+bool isReservedArgKey(std::string_view key) {
+    for (const auto one : kReservedArgKeys) {
+        if (one == key) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// 参数名比较用的写法: 去掉下划线并转小写
+/// - `delayMs` / `delay_ms` / `DELAYMS` 得到同一个 `delayms`, 因此驼峰与下划线写法都能对上
+/// - 只对 ASCII 字母转小写, 其余字节原样保留
+std::string argKeyForCompare(std::string_view key) {
+    std::string out;
+    out.reserve(key.size());
+    for (const char c : key) {
+        if (c == '_') {
+            continue;
+        }
+        out.push_back(utilxx_base::charToLower(c));
+    }
+    return out;
+}
+
+/// 按工具声明的参数名改正传入的键名 (忽略大小写与下划线)
+/// - 声明 `delayMs`、传入 `delayms` / `delay_ms` 时改成 `delayMs`;
+///   声明 `target_ARGS`、传入 `targetArgs` 时改成 `target_ARGS`
+/// - 只在声明名没有精确传入、且比较写法唯一命中一个传入键时改名:
+///   两个候选 (`delay_ms` 与 `delayMs` 同时传入) 说明模型自己就写重了, 不猜
+/// - 声明本身有歧义 (两个声明只差大小写或下划线) 时双方都不改: 传入的精确写法
+///   属于那个参数, 改名会把它抢走
+/// - 保留键 (`sessionId` / `tool_call_id`) 不参与改名
+/// - 只处理 schema 顶层的 `properties`, 不递归进对象与数组元素
+///
+/// - `args`:
+///     - [props] 工具参数 schema 的 `properties` (必须是对象)
+///     - [args] 待改正的参数 (原地改名)
+///     - [toolName] 仅用于日志
+///
+/// - `return` 改名的数量
+size_t autoFixArgKeyNames(
+    const utilxx_base::Json& props,
+    utilxx_base::Json&       args,
+    std::string_view         toolName
+) {
+    // 声明名按比较写法分组: 一组多于一个说明声明本身有歧义, 不猜
+    std::map<std::string, std::vector<std::string>, std::less<>> declaredGroups;
+    for (const auto& [name, schema] : props.items()) {
+        (void)schema;
+        declaredGroups[argKeyForCompare(name)].push_back(name);
+    }
+
+    // 传入键: 比较写法分组 (保留键不参与)
+    std::map<std::string, std::vector<std::string>, std::less<>> argGroups;
+    for (const auto& [key, value] : args.items()) {
+        (void)value;
+        if (isReservedArgKey(key)) {
+            continue;
+        }
+        auto cmpKey = argKeyForCompare(key);
+        if (cmpKey.empty()) {
+            continue;
+        }
+        argGroups[cmpKey].push_back(std::string{key});
+    }
+    if (argGroups.empty()) {
+        return 0;
+    }
+
+    size_t renamed = 0;
+    for (const auto& [name, schema] : props.items()) {
+        (void)schema;
+        if (args.contains(name)) {
+            continue; // 声明名已经精确传入, 不用改
+        }
+        const auto declaredIt = declaredGroups.find(argKeyForCompare(name));
+        if (declaredIt == declaredGroups.end() || declaredIt->second.size() != 1) {
+            continue; // 声明本身有歧义 (两个声明只差大小写或下划线): 不猜
+        }
+        const auto argIt = argGroups.find(declaredIt->first);
+        if (argIt == argGroups.end() || argIt->second.size() != 1) {
+            continue; // 没有候选, 或多个候选: 不猜
+        }
+        const auto& srcKey = argIt->second.front();
+        if (!args.contains(srcKey)) {
+            continue; // 已被前面的声明名用掉 (防御: 正常流程不会发生)
+        }
+        // 先拷出来再删旧键: 这个 Json 的对象是保序数组存储, 插入新键会让旧键的引用失效
+        // (改名后的键落在对象末尾, 展示文本里它会排到最后)
+        utilxx_base::Json value = args[srcKey];
+        args.erase(srcKey);
+        args[name] = std::move(value);
+        ++renamed;
+        XX_LOGD("Tool args auto-fix key `{}` -> `{}` (tool: {})", srcKey, name, toolName);
+    }
+    return renamed;
+}
+
 } // namespace
 
 bool autoFixToolArgsTypes(
@@ -363,7 +466,9 @@ bool autoFixToolArgsTypes(
         return false;
     }
 
-    bool changed = false;
+    // 参数名先改正: 后面的类型改正按声明名取值, 键名对不上就什么都改不到
+    bool changed = autoFixArgKeyNames(props, args, toolName) > 0;
+
     for (const auto& [name, schema] : props.items()) {
         // 跳过未传值的参数
         if (!args.contains(name)) {

@@ -1,11 +1,15 @@
 #include "agentxx-test/test_toolcall_args.h"
 
 #include "agentxx/nodes/toolcall.h"
+#include "agentxx/plugin/tool_registry.h"
+#include "agentxx/tools/tool.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "agentxx/util/tool_args_fix.h"
 #include "fmt/format.h"
 #include "utilxx_base/json.h"
 #include <cstddef>
+#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -72,6 +76,34 @@ neograph::ChatMessage makeTextMsg(std::string_view role) {
     msg.content = "hello";
     return msg;
 }
+
+/// 构造参数 schema (可写多个参数): { "type": "object", "properties": props }
+neograph::json makeParamsOf(const utilxx_base::Json& props) {
+    return agentxx::util::toNeographJson(utilxx_base::Json{
+        {"type",       "object"},
+        {"properties", props   },
+    });
+}
+
+/// 测试用工具: 只提供名字与参数 schema, 不执行任何东西 (工具注册表用例用)
+class MockRegistryTool : public agentxx::tools::XXToolBase {
+public:
+
+    MockRegistryTool(std::string_view name, utilxx_base::Json parameters) :
+        XXToolBase(name, {}), parameters_(std::move(parameters)) {
+    }
+
+    neograph::ChatTool get_definition() const override {
+        neograph::ChatTool def;
+        def.name       = get_name();
+        def.parameters = agentxx::util::toNeographJson(parameters_);
+        return def;
+    }
+
+private:
+
+    utilxx_base::Json parameters_;
+};
 
 } // namespace
 
@@ -1547,6 +1579,222 @@ TestResult testToolcallArgs() {
             agentxx::util::autoFixedToolArgsJson(utilxx_base::Json{}, R"({"limit":"10"})"),
             std::string{R"({"limit":"10"})"}
         );
+    }
+
+    // ===================== 参数名改正 (忽略大小写与下划线) =====================
+    // #78 声明 delayMs, 传入 delayms: 改名为声明写法
+    {
+        neograph::ChatTool def;
+        def.name       = "tool_key_a";
+        def.parameters = makeParams({"delayMs", {{"type", "integer"}}});
+        auto args      = utilxx_base::Json{
+                 {"delayms", 100}
+        };
+        XX_TEST_EXPECT_TRUE(agentxx::nodes::ToolcallWrapNode::autoFixArgsType(def, args));
+        XX_TEST_EXPECT_TRUE(args.contains("delayMs"));
+        XX_TEST_EXPECT_FALSE(args.contains("delayms"));
+        XX_TEST_EXPECT_EQ(args["delayMs"].get<long long>(), 100);
+    }
+
+    // #79 声明 TIMEOUT, 传入 timeout: 改名后接着按声明类型转换 (字符串 -> 整数)
+    {
+        neograph::ChatTool def;
+        def.name       = "tool_key_b";
+        def.parameters = makeParams({"TIMEOUT", {{"type", "integer"}}});
+        auto args      = utilxx_base::Json{
+                 {"timeout", "30"}
+        };
+        XX_TEST_EXPECT_TRUE(agentxx::nodes::ToolcallWrapNode::autoFixArgsType(def, args));
+        XX_TEST_EXPECT_TRUE(args.contains("TIMEOUT"));
+        XX_TEST_EXPECT_FALSE(args.contains("timeout"));
+        XX_TEST_EXPECT_TRUE(args["TIMEOUT"].is_number_integer());
+        XX_TEST_EXPECT_EQ(args["TIMEOUT"].get<long long>(), 30);
+    }
+
+    // #80 声明 target_ARGS, 传入 targetArgs (驼峰 -> 下划线写法)
+    {
+        neograph::ChatTool def;
+        def.name       = "tool_key_c";
+        def.parameters = makeParams({"target_ARGS", {{"type", "string"}}});
+        auto args      = utilxx_base::Json{
+                 {"targetArgs", "x"}
+        };
+        XX_TEST_EXPECT_TRUE(agentxx::nodes::ToolcallWrapNode::autoFixArgsType(def, args));
+        XX_TEST_EXPECT_TRUE(args.contains("target_ARGS"));
+        XX_TEST_EXPECT_FALSE(args.contains("targetArgs"));
+        XX_TEST_EXPECT_EQ(args["target_ARGS"].get<std::string>(), std::string{"x"});
+    }
+
+    // #81 已经是声明写法: 不改名, 也不重新写值
+    {
+        neograph::ChatTool def;
+        def.name       = "tool_key_d";
+        def.parameters = makeParams({"delayMs", {{"type", "integer"}}});
+        auto args      = utilxx_base::Json{
+                 {"delayMs", 5}
+        };
+        XX_TEST_EXPECT_FALSE(agentxx::nodes::ToolcallWrapNode::autoFixArgsType(def, args));
+        XX_TEST_EXPECT_EQ(args["delayMs"].get<long long>(), 5);
+    }
+
+    // #82 多个候选 (delayms 与 delay_ms 同时传入): 无法判断用哪个, 不改名
+    {
+        neograph::ChatTool def;
+        def.name       = "tool_key_e";
+        def.parameters = makeParams({"delayMs", {{"type", "integer"}}});
+        auto args      = utilxx_base::Json{
+                 {"delayms", 1},
+                 {"delay_ms", 2}
+        };
+        XX_TEST_EXPECT_FALSE(agentxx::nodes::ToolcallWrapNode::autoFixArgsType(def, args));
+        XX_TEST_EXPECT_FALSE(args.contains("delayMs"));
+        XX_TEST_EXPECT_EQ(args["delayms"].get<long long>(), 1);
+        XX_TEST_EXPECT_EQ(args["delay_ms"].get<long long>(), 2);
+    }
+
+    // #83 声明本身有歧义 (delay_ms 与 delayMs 同时声明): 传入的精确写法不能被抢走
+    {
+        neograph::ChatTool def;
+        def.name       = "tool_key_f";
+        def.parameters = makeParamsOf(utilxx_base::Json{
+            {"delay_ms", utilxx_base::Json{{"type", "integer"}}},
+            {"delayMs", utilxx_base::Json{{"type", "integer"}}},
+        });
+        auto args      = utilxx_base::Json{
+                 {"delay_ms", 7}
+        };
+        XX_TEST_EXPECT_FALSE(agentxx::nodes::ToolcallWrapNode::autoFixArgsType(def, args));
+        XX_TEST_EXPECT_TRUE(args.contains("delay_ms"));
+        XX_TEST_EXPECT_FALSE(args.contains("delayMs"));
+        XX_TEST_EXPECT_EQ(args["delay_ms"].get<long long>(), 7);
+    }
+
+    // #84 执行层注入的 sessionId 不参与改名 (声明 session_id 也拿不走它)
+    {
+        neograph::ChatTool def;
+        def.name       = "tool_key_g";
+        def.parameters = makeParams({"session_id", {{"type", "string"}}});
+        auto args      = utilxx_base::Json{
+                 {"sessionId", "s1"}
+        };
+        XX_TEST_EXPECT_FALSE(agentxx::nodes::ToolcallWrapNode::autoFixArgsType(def, args));
+        XX_TEST_EXPECT_TRUE(args.contains("sessionId"));
+        XX_TEST_EXPECT_FALSE(args.contains("session_id"));
+        XX_TEST_EXPECT_EQ(args["sessionId"].get<std::string>(), std::string{"s1"});
+    }
+
+    // #85 只改正顶层参数名: 对象参数内部的键不动
+    {
+        neograph::ChatTool def;
+        def.name               = "tool_key_h";
+        const auto configProps = utilxx_base::Json{
+            {"oldStr", utilxx_base::Json{{"type", "string"}}},
+        };
+        const auto configSchema = utilxx_base::Json{
+            {"type",       "object"    },
+            {"properties", configProps},
+        };
+        def.parameters = makeParams({"config", configSchema});
+        auto args      = utilxx_base::Json{
+                 {"config", {{"oldstr", "x"}}}
+        };
+        XX_TEST_EXPECT_FALSE(agentxx::nodes::ToolcallWrapNode::autoFixArgsType(def, args));
+        XX_TEST_EXPECT_TRUE(args["config"].contains("oldstr"));
+        XX_TEST_EXPECT_FALSE(args["config"].contains("oldStr"));
+    }
+
+    // #86 文本级入口: 改名后重新 dump 文本, 特化渲染器按声明名读参数
+    {
+        const auto params = utilxx_base::Json{
+            {"type",       "object"                                        },
+            {"properties", utilxx_base::Json{{"delayMs", utilxx_base::Json{{"type", "integer"}}}}},
+        };
+        XX_TEST_EXPECT_EQ(
+            agentxx::util::autoFixedToolArgsJson(params, R"({"delayms":100})"),
+            std::string{R"({"delayMs":100})"}
+        );
+    }
+
+    // ===================== 工具注册表按名字查找 (忽略大小写) =====================
+    // #87 精确与忽略大小写都能找到; 工具名不忽略下划线
+    {
+        auto registry = agentxx::plugin::ToolRegistry{};
+        auto tool     = std::make_shared<MockRegistryTool>(
+            "read_file",
+            utilxx_base::Json{
+                {"type",       "object"                                               },
+                {"properties", utilxx_base::Json{{"limit", utilxx_base::Json{{"type", "integer"}}}}},
+            }
+        );
+        XX_TEST_EXPECT_TRUE(registry.registerTool("read_file", tool));
+        XX_TEST_EXPECT_TRUE(registry.find("read_file") == tool);
+        XX_TEST_EXPECT_TRUE(registry.find("READ_FILE") == tool);
+        XX_TEST_EXPECT_TRUE(registry.find("Read_File") == tool);
+        // 工具名只忽略大小写, 不忽略下划线
+        XX_TEST_EXPECT_TRUE(registry.find("readfile") == nullptr);
+        XX_TEST_EXPECT_FALSE(registry.contains("readfile"));
+        XX_TEST_EXPECT_TRUE(registry.contains("Read_File"));
+    }
+
+    // #88 只差大小写的名字拒绝注册 (否则查找会变成歧义)
+    {
+        auto registry = agentxx::plugin::ToolRegistry{};
+        auto tool     = std::make_shared<MockRegistryTool>("read_file", utilxx_base::Json::object());
+        XX_TEST_EXPECT_TRUE(registry.registerTool("read_file", tool));
+        XX_TEST_EXPECT_FALSE(registry.registerTool(
+            "READ_FILE",
+            std::make_shared<MockRegistryTool>("READ_FILE", utilxx_base::Json::object())
+        ));
+        // 静态工具名同样按忽略大小写判冲突
+        registry.setStaticToolNames({"agentxx_planning"});
+        XX_TEST_EXPECT_FALSE(registry.registerTool(
+            "Agentxx_Planning",
+            std::make_shared<MockRegistryTool>("Agentxx_Planning", utilxx_base::Json::object())
+        ));
+    }
+
+    // #89 parametersOf 忽略大小写 (插件工具定义与静态登记表)
+    {
+        auto registry = agentxx::plugin::ToolRegistry{};
+        auto tool     = std::make_shared<MockRegistryTool>(
+            "read_file",
+            utilxx_base::Json{
+                {"type",       "object"                                               },
+                {"properties", utilxx_base::Json{{"limit", utilxx_base::Json{{"type", "integer"}}}}},
+            }
+        );
+        registry.registerTool("read_file", tool);
+
+        utilxx_base::Json params;
+        XX_TEST_EXPECT_TRUE(registry.parametersOf("READ_FILE", params));
+        XX_TEST_EXPECT_TRUE(params.contains("properties"));
+
+        registry.setStaticToolSchemas(
+            {{"agentxx_static_tool", utilxx_base::Json{{"type", "object"}}}}
+        );
+        utilxx_base::Json staticParams;
+        XX_TEST_EXPECT_TRUE(registry.parametersOf("Agentxx_Static_Tool", staticParams));
+        XX_TEST_EXPECT_EQ(staticParams.value("type", std::string{}), std::string{"object"});
+
+        utilxx_base::Json missing;
+        XX_TEST_EXPECT_FALSE(registry.parametersOf("nope_tool", missing));
+    }
+
+    // #90 白名单按登记名判断; 按不同大小写移除同样生效
+    {
+        auto registry = agentxx::plugin::ToolRegistry{};
+        auto tool     = std::make_shared<MockRegistryTool>("read_file", utilxx_base::Json::object());
+        registry.registerTool("read_file", tool);
+
+        registry.setNameFilter(std::vector<std::string>{"read_file"});
+        XX_TEST_EXPECT_TRUE(registry.find("READ_FILE") == tool);
+
+        registry.setNameFilter(std::vector<std::string>{"other_tool"});
+        XX_TEST_EXPECT_TRUE(registry.find("READ_FILE") == nullptr);
+
+        registry.setNameFilter(std::nullopt);
+        XX_TEST_EXPECT_TRUE(registry.unregisterTool("READ_FILE") == tool);
+        XX_TEST_EXPECT_FALSE(registry.contains("read_file"));
     }
 
     return TestResult{g_tca_passed, g_tca_failed};

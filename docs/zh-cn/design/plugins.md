@@ -353,8 +353,9 @@ co_await toolAsync(
      `false`/`no`/`n`/`off`/`disable`/`disabled`/`0` 为假（其它文本读不到，不会静默成 false）
    - 提供 `args.require<T>("key")`（缺参数或转换失败时置错误标记）、`args.get<T>("key")`（返回 `std::optional<T>`）
    - `args.ok()` 与 `args.errorMessage()` 方便快速校验和返回参数错误；读取不会抛异常出 SDK 边界
-   - 参数形态的修正不归它管：工具被调用前，主程序已按工具 JSON Schema 把参数改正过
-     (`agentxx::util::autoFixToolArgsTypes`)，插件读到的就是工具实际要用的类型
+   - 参数名与形态的修正不归它管：工具被调用前，主程序已按工具 JSON Schema 把参数名改正过
+     (忽略大小写与下划线: 声明 `delayMs` 而传入 `delayms`/`delay_ms` 时改成 `delayMs`) 并按声明类型修正过
+     (`agentxx::util::autoFixToolArgsTypes`)，插件读到的就是工具实际要用的名字与类型
 4. **事件驱动取消注册中心 (`CancelRegistry`)**:
    - 已提升至插件开发框架通用基础设施（`agentxx::plugin::CancelRegistry`），各实例独立持有 `ctx.cancelRegistry`
    - `ctx.init()` 自动订阅 `plugin.agentxx.round_start` 事件，新轮次开始时自动清除对应会话的历史已取消标记

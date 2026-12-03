@@ -16,6 +16,7 @@
 #include "agentxx/tools/tool.h"
 #include "agentxx/util/diagnostics.h"
 #include "agentxx/util/exception.h"
+#include "agentxx/util/name_match.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "agentxx/util/tool_args_fix.h"
 #include "agentxx/util/tool_result.h"
@@ -404,7 +405,9 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdToolCall(CommandCall& call) {
     std::shared_ptr<tools::XXToolBase>           keepAlive;
     std::shared_ptr<neograph::graph::GraphEngine> engine;
     if ((engine = ctx->engine.lock())) {
-        if (auto it = ctx->builtinToolIndex.find(name); it != ctx->builtinToolIndex.end()) {
+        // 名字先精确匹配, 未命中时忽略大小写找唯一一个 (与 ToolcallWrapNode 一致)
+        if (auto it = util::findByNameIgnoreCase(ctx->builtinToolIndex, name);
+            it != ctx->builtinToolIndex.end()) {
             tool = it->second;
         }
     }
