@@ -172,27 +172,19 @@ inline std::vector<LogicalMemRow> collectAgentLogicalMem(
         );
     }
 
-    // ---- 中间件状态 (share store / graph data) ----
+    // ---- 中间件状态 (graph data) / 共享存储缓存 ----
     if (ctx->middlewareHandleContext) {
-        size_t shareBytes = 0, shareCount = 0;
-        for (const auto& kv : ctx->middlewareHandleContext->shareStore) {
-            if (!opt.sessionIds.empty()
-                && std::find(opt.sessionIds.begin(), opt.sessionIds.end(), kv.first)
-                       == opt.sessionIds.end()) {
-                continue;
-            }
-            shareBytes += kv.first.size() + 64; // 会话键 + map 节点开销
-            // 内容本体在会话 SQLite 的 store 表中, 内存只有 LRU 缓存 (有条数上限)
-            // 或未注入持久化时的完整 map; 两者都按条目节点开销估算
-            shareCount += kv.second.cache.size() + kv.second.items.size();
-            shareBytes += (kv.second.cache.size() + kv.second.items.size()) * 48;
+        // 共享存储: 内容在会话库/主程序库里, 内存只有每个 (作用域, 命名空间)
+        // 最近几条 (大值不进缓存)
+        if (ctx->store) {
+            const auto recent = ctx->store->recentSnapshot();
+            rows.push_back(
+                {"agent.middleware.share_store",
+                 recent.bytes,
+                 recent.entries,
+                 "share_store 按命名空间保留的最近条目 (内容存库) + 节点开销"}
+            );
         }
-        rows.push_back(
-            {"agent.middleware.share_store",
-             shareBytes,
-             shareCount,
-             "share_store 内存条目 (内容存会话库, 内存仅 LRU 缓存) + 键/节点开销"}
-        );
         size_t graphSessionCount = ctx->middlewareHandleContext->graphData.size();
         rows.push_back(
             {"agent.middleware.graph_data",

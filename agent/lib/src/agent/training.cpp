@@ -1,6 +1,7 @@
 #include "agentxx/agent/training.h"
 
 #include "agentxx/util/exception.h"
+#include "agentxx/store/value_store.h"
 #include "utilxx_base/log.h"
 #include <algorithm>
 #include <chrono>
@@ -983,6 +984,9 @@ void EvolutionTrainingAgent::removeTrainSession(std::string_view sessionId) cons
             ctx->sessions->remove(sessionId);
             if (ctx->middlewareHandleContext) {
                 ctx->middlewareHandleContext->cleanupSession(std::string{sessionId});
+            }
+            if (ctx->store) {
+                ctx->store->forgetSession(sessionId);
             }
             // 提示词段落的会话文本一并释放 (见 PromptSourceRegistry::dropSession)
             if (ctx->promptSources) {

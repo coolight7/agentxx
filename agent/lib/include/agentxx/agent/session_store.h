@@ -34,7 +34,7 @@ std::string sessionTitlePreview(std::string_view text, size_t max = 60);
 ///                   view_message 表  展示历史 (append-only, 每消息一行 JSON)
 ///                   llm_context 表  LLM 上下文消息 (单行整体替换, 每轮结束保存)
 ///                   meta 表          msgIdCounter / schema_version / session 元数据
-///                   store 表         agentxx_share_store KV 存储 id(自增) -> value
+///                   store 表         共享存储条目: 命名空间 + id(各自自增) -> value
 ///                                   (内存只保留少量最近使用的条目, 其余按需读取)
 ///                   usage 表         每次模型调用的用量记录 (成功与失败各一行)
 ///   - .writer.lock  写租约锁文件 (见 [SessionWriterLease]):
@@ -58,7 +58,8 @@ class SessionStore {
 public:
 
     /// 当前支持的最新 schema 版本 (新增结构变更时递增并追加迁移步骤)
-    static constexpr int kSchemaVersion = 3;
+    /// - v4: `store` 表增加命名空间列 (`ns`, `id`), 旧行全部落在 `tool` 命名空间
+    static constexpr int kSchemaVersion = 4;
 
     /// - [rootDir] 数据根目录; 为空使用默认 {dataDir}/sqlite/sessions/
     ///   (dataDir 为空时 ~/.agentxx/, 取不到用户主目录时回退系统临时目录)
@@ -320,19 +321,27 @@ public:
     // ---- share store (session.db store 表) ----
 
     /// 读取条目; 不存在/打开失败返回 nullopt
-    std::optional<std::string> getShareStoreItem(std::string_view sessionId, size_t id);
+    /// - [ns] 为命名空间文本 (`tool` / `call` / `input` / `event` / `broadcast`);
+    ///   各命名空间的 id 各自从 1 开始编号
+    std::optional<std::string>
+        getShareStoreItem(std::string_view sessionId, std::string_view ns, size_t id);
 
     /// 覆盖/新增指定 id 条目
-    void setShareStoreItem(std::string_view sessionId, size_t id, std::string_view value);
+    void setShareStoreItem(
+        std::string_view sessionId,
+        std::string_view ns,
+        size_t           id,
+        std::string_view value
+    );
 
-    /// 插入新条目并返回分配的 id (现有最大 id + 1, 单调递增且重启后延续,
+    /// 插入新条目并返回分配的 id (该命名空间现有最大 id + 1, 单调递增且重启后延续,
     /// 与显式 set 的高位 id 不冲突); 失败返回 0
-    size_t addShareStoreItem(std::string_view sessionId, std::string_view value);
+    size_t addShareStoreItem(std::string_view sessionId, std::string_view ns, std::string_view value);
 
     /// 已分配 id 的最大值 (空存储/目录不存在/读取失败返回 0)
     /// - 只查 max(id) 不读内容: 供 share store 恢复内存中的自增 id 计数,
     ///   避免把全部条目内容读进内存 (内容在取值时按 id 单独读取)
-    size_t shareStoreLastId(std::string_view sessionId);
+    size_t shareStoreLastId(std::string_view sessionId, std::string_view ns);
 
     /// 当前根目录 (测试可校验路径)
     const std::string& rootDir() const noexcept {
@@ -417,6 +426,9 @@ private:
 
     /// 迁移 usage 的 cache_write_prompt_tokens 列 (幂等; 老库 ALTER 补列)
     static void ensureUsageCacheWriteColumn(agentxx::util::SqliteDb& sessionDb);
+
+    /// 迁移 share store 表的命名空间列 (幂等; 老表整份搬进 `tool` 命名空间)
+    static void ensureShareStoreNamespace(agentxx::util::SqliteDb& sessionDb);
 
     /// 读取会话 meta 中单个键 (只读临时连接, 不取写租约; 无数据返回空串)
     std::string readMetaValue(std::string_view sessionId, std::string_view key) const;

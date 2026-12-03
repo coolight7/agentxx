@@ -71,6 +71,10 @@ class RuntimeRegistry;
 class ControlPlane;
 } // namespace control
 
+namespace store {
+class ValueStore;
+} // namespace store
+
 namespace agent {
 
 class AgentIOBase;
@@ -956,6 +960,13 @@ public:
     ///   middleware_context: 投递超长值时要经中间件上下文取会话 share store)
     /// - 订阅 agent 总线的 `plugin.` 前缀; 关闭时随 agent 一并清空
     std::shared_ptr<agentxx::events::EventHub> eventHub = nullptr;
+
+    /// 共享存储入口 (作用域 + 命名空间 + id)
+    /// - 由 BaseAgent::init 创建: 会话作用域写会话库, agent / 主程序作用域写
+    ///   `{dataDir}/sqlite/store/` 下的库文件
+    /// - 子代理 (同上下文派生) 由 `AgentHost::spawnOneTask` 直接继承父级的指针:
+    ///   写入的 id 与父会话在同一份 id 空间里
+    std::shared_ptr<agentxx::store::ValueStore> store = nullptr;
 
     /// 模型 Provider 注册表 (共享)
     /// - 容器 (`AgentHost`) 注入的是**进程唯一那一份**: 所有根/子代理/后台任务共用

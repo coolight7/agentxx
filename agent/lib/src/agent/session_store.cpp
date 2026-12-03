@@ -68,8 +68,10 @@ CREATE TABLE IF NOT EXISTS meta (
     value TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS store (
-    id    INTEGER PRIMARY KEY,
-    value TEXT NOT NULL
+    ns    TEXT    NOT NULL,
+    id    INTEGER NOT NULL,
+    value TEXT    NOT NULL,
+    PRIMARY KEY (ns, id)
 );
 CREATE TABLE IF NOT EXISTS usage (
     id                   INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -654,6 +656,13 @@ void SessionStore::applyMigrationStep(agentxx::util::SqliteDb& sessionDb, int st
             // - 老库补列 (默认 0); 新库建表时已含该列 (幂等)
             ensureUsageCacheWriteColumn(sessionDb);
             break;
+        case 4:
+            // v4: share store 表增加命名空间列 (ns, id) 主键
+            // - 各命名空间各自从 1 开始编号, 同一会话里工具输出/用户输入/事件值互不干扰
+            // - 老表 (id INTEGER PRIMARY KEY) 的全部行落到 `tool` 命名空间:
+            //   历史消息里的纯数字提示指向的就是这些行, 迁移后仍可读
+            ensureShareStoreNamespace(sessionDb);
+            break;
         default:
             throw std::runtime_error{
                 fmt::format("SessionStore: unknown schema migration step {}", step)
@@ -708,6 +717,40 @@ void SessionStore::ensureUsageCacheWriteColumn(agentxx::util::SqliteDb& sessionD
         );
         XX_LOGI("SessionStore: usage table migrated (added cache_write_prompt_tokens column)");
     }
+}
+
+/// 迁移: 保证 share store 表带命名空间列 (幂等)
+/// - 新库: CREATE TABLE 已含该列, 此处什么都不用做
+/// - 老库 (id INTEGER PRIMARY KEY): 新建带 (ns, id) 主键的表, 把旧行整份搬进
+///   `tool` 命名空间, 再换名回 store
+/// - 迁移在 [applyMigrationStep] 的外层事务里执行: 中途失败回滚到迁移前状态
+void SessionStore::ensureShareStoreNamespace(agentxx::util::SqliteDb& sessionDb) {
+    bool hasNs = false;
+    {
+        auto stmt = sessionDb.prepare("PRAGMA table_info(store)");
+        while (stmt.step()) {
+            // 列信息: cid, name, type, notnull, dflt_value, pk
+            if (stmt.columnText(1) == "ns") {
+                hasNs = true;
+                break;
+            }
+        }
+    }
+    if (hasNs) {
+        return;
+    }
+    sessionDb.exec("DROP TABLE IF EXISTS store_migrate_v4");
+    sessionDb.exec("CREATE TABLE store_migrate_v4 ("
+                   "    ns    TEXT    NOT NULL,"
+                   "    id    INTEGER NOT NULL,"
+                   "    value TEXT    NOT NULL,"
+                   "    PRIMARY KEY (ns, id)"
+                   ")");
+    sessionDb.exec("INSERT INTO store_migrate_v4(ns, id, value) "
+                   "SELECT 'tool', id, value FROM store");
+    sessionDb.exec("DROP TABLE store");
+    sessionDb.exec("ALTER TABLE store_migrate_v4 RENAME TO store");
+    XX_LOGI("SessionStore: share store table migrated (added namespace column)");
 }
 
 bool SessionStore::sessionDataDirExists(std::string_view sessionId) const {
@@ -1928,7 +1971,7 @@ std::vector<SessionStore::SessionSearchHit>
 // share store (session.db store 表)
 // ---------------------------------------------------------------------------
 
-size_t SessionStore::shareStoreLastId(std::string_view sessionId) {
+size_t SessionStore::shareStoreLastId(std::string_view sessionId, std::string_view ns) {
     std::lock_guard<std::mutex> lock(mutex_);
     size_t                      out = 0;
     // 目录不存在 = 从未写入过, 直接返回 0
@@ -1939,7 +1982,8 @@ size_t SessionStore::shareStoreLastId(std::string_view sessionId) {
         [&]() -> bool {
             auto& db = dbs(sessionId).sessionDb;
             // 只取 id 的最大值, 不读取内容 (内容在取值时按 id 单独读取)
-            auto stmt = db.prepare("SELECT COALESCE(MAX(id), 0) FROM store");
+            auto stmt = db.prepare("SELECT COALESCE(MAX(id), 0) FROM store WHERE ns = ?");
+            stmt.bindText(1, ns);
             if (stmt.step()) {
                 const auto maxId = stmt.columnInt64(0);
                 out              = (maxId > 0) ? static_cast<size_t>(maxId) : size_t{0};
@@ -1947,14 +1991,20 @@ size_t SessionStore::shareStoreLastId(std::string_view sessionId) {
             return true;
         },
         [&](std::string errmsg) -> bool {
-            XX_LOGE("SessionStore: shareStoreLastId({}) failed: {}", sessionId, errmsg);
+            XX_LOGE(
+                "SessionStore: shareStoreLastId({}, {}) failed: {}",
+                sessionId,
+                ns,
+                errmsg
+            );
             return false;
         }
     );
     return out;
 }
 
-std::optional<std::string> SessionStore::getShareStoreItem(std::string_view sessionId, size_t id) {
+std::optional<std::string>
+    SessionStore::getShareStoreItem(std::string_view sessionId, std::string_view ns, size_t id) {
     std::lock_guard<std::mutex> lock(mutex_);
     std::optional<std::string>  out;
     // 目录不存在 = 从未写入过, 直接返回 nullopt
@@ -1964,15 +2014,22 @@ std::optional<std::string> SessionStore::getShareStoreItem(std::string_view sess
     agentxx::util::catchError<bool>(
         [&]() -> bool {
             auto& db   = dbs(sessionId).sessionDb;
-            auto  stmt = db.prepare("SELECT value FROM store WHERE id = ?");
-            stmt.bindInt64(1, static_cast<int64_t>(id));
+            auto  stmt = db.prepare("SELECT value FROM store WHERE ns = ? AND id = ?");
+            stmt.bindText(1, ns);
+            stmt.bindInt64(2, static_cast<int64_t>(id));
             if (stmt.step()) {
                 out = stmt.columnText(0);
             }
             return true;
         },
         [&](std::string errmsg) -> bool {
-            XX_LOGE("SessionStore: getShareStoreItem({}, {}) failed: {}", sessionId, id, errmsg);
+            XX_LOGE(
+                "SessionStore: getShareStoreItem({}, {}, {}) failed: {}",
+                sessionId,
+                ns,
+                id,
+                errmsg
+            );
             return false;
         }
     );
@@ -1981,6 +2038,7 @@ std::optional<std::string> SessionStore::getShareStoreItem(std::string_view sess
 
 void SessionStore::setShareStoreItem(
     std::string_view sessionId,
+    std::string_view ns,
     size_t           id,
     std::string_view value
 ) {
@@ -1988,37 +2046,60 @@ void SessionStore::setShareStoreItem(
     agentxx::util::catchError<bool>(
         [&]() -> bool {
             auto& db   = dbs(sessionId).sessionDb;
-            auto  stmt = db.prepare("INSERT INTO store(id, value) VALUES (?, ?) "
-                                    "ON CONFLICT(id) DO UPDATE SET value = excluded.value");
-            stmt.bindInt64(1, static_cast<int64_t>(id));
-            stmt.bindText(2, value);
+            auto  stmt = db.prepare("INSERT INTO store(ns, id, value) VALUES (?, ?, ?) "
+                                    "ON CONFLICT(ns, id) DO UPDATE SET value = excluded.value");
+            stmt.bindText(1, ns);
+            stmt.bindInt64(2, static_cast<int64_t>(id));
+            stmt.bindText(3, value);
             stmt.step();
             return true;
         },
         [&](std::string errmsg) -> bool {
-            XX_LOGE("SessionStore: setShareStoreItem({}, {}) failed: {}", sessionId, id, errmsg);
+            XX_LOGE(
+                "SessionStore: setShareStoreItem({}, {}, {}) failed: {}",
+                sessionId,
+                ns,
+                id,
+                errmsg
+            );
             return false;
         }
     );
 }
 
-size_t SessionStore::addShareStoreItem(std::string_view sessionId, std::string_view value) {
+size_t SessionStore::addShareStoreItem(
+    std::string_view sessionId,
+    std::string_view ns,
+    std::string_view value
+) {
     std::lock_guard<std::mutex> lock(mutex_);
     size_t                      out = 0;
     agentxx::util::catchError<bool>(
         [&]() -> bool {
             auto& db = dbs(sessionId).sessionDb;
-            // 自增 id: 取现有最大 id + 1, 重启后延续 (与内存中记录的最大 id
-            // 一致, 见 MiddlewareContext::SessionShareStore::lastId)
-            auto stmt = db.prepare("INSERT INTO store(id, value) "
-                                   "VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM store), ?)");
-            stmt.bindText(1, value);
-            stmt.step();
-            out = static_cast<size_t>(db.lastInsertRowid());
+            // 自增 id: 取该命名空间现有最大 id + 1, 重启后延续 (与内存中记录的
+            // 最大 id 一致, 见 `agentxx::store::ValueStore`)
+            // - store 表的主键是 (ns, id), 所以不能拿 last_insert_rowid 当 id 用,
+            //   先插入再按 rowid 取回刚分配的 id
+            {
+                auto stmt = db.prepare(
+                    "INSERT INTO store(ns, id, value) "
+                    "VALUES (?, (SELECT COALESCE(MAX(id), 0) + 1 FROM store WHERE ns = ?), ?)"
+                );
+                stmt.bindText(1, ns);
+                stmt.bindText(2, ns);
+                stmt.bindText(3, value);
+                stmt.step();
+            }
+            auto stmt = db.prepare("SELECT id FROM store WHERE rowid = ?");
+            stmt.bindInt64(1, db.lastInsertRowid());
+            if (stmt.step()) {
+                out = static_cast<size_t>(stmt.columnInt64(0));
+            }
             return true;
         },
         [&](std::string errmsg) -> bool {
-            XX_LOGE("SessionStore: addShareStoreItem({}) failed: {}", sessionId, errmsg);
+            XX_LOGE("SessionStore: addShareStoreItem({}, {}) failed: {}", sessionId, ns, errmsg);
             return false;
         }
     );

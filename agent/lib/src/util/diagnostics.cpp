@@ -260,9 +260,10 @@ std::vector<std::string> sessionSection(
         "- persisted llm messages: {}",
         loaded.llmMessages.is_array() ? loaded.llmMessages.size() : 0
     ));
-    lines.push_back(
-        fmt::format("- share store last id: {}", store->shareStoreLastId(std::string{sessionId}))
-    );
+    lines.push_back(fmt::format(
+        "- share store last ids: {}",
+        store->shareStoreLastId(std::string{sessionId}, "tool")
+    ));
     // 内存里的展示历史窗口 (窗口化后: 只常驻尾部, 更早的页回库读)
     if (ctx.sessions) {
         if (auto sess = ctx.sessions->get(sessionId); sess) {

@@ -2,9 +2,10 @@
 #include "agentxx/util/neograph_json_bridge.h"
 
 #include "agentxx/agent/context.h"
+#include "agentxx/store/value_store.h"
 #include "fmt/format.h"
 #include "utilxx_base/json.h"
-#include <charconv>
+#include "utilxx_base/log.h"
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -16,27 +17,18 @@ namespace tools {
 
 namespace {
 
-/// 解析 `id` 参数 (声明为字符串: 模型传数字时主程序已按模式改成字符串;
-/// 这里同时接受数字与纯数字字符串, 便于直接调用实现体的场合)
-/// - 缺失/空值返回 0 (调用方按"未给 id"处理); 非数字字符串报参数错误
-inline size_t parseShareStoreId(const utilxx_base::Json& arguments) {
+/// 读取 `id` 参数原文 (声明为字符串: 模型传数字时主程序已按模式改成字符串;
+/// 这里同时接受数字与字符串, 便于直接调用实现体的场合)
+/// - 缺失或空值返回空串 (调用方按"未给 id"处理)
+std::string shareStoreIdText(const utilxx_base::Json& arguments) {
     const auto& id = arguments["id"];
     if (id.is_string()) {
-        const auto s     = id.get<std::string>();
-        size_t     value = 0;
-        auto [ptr, ec]   = std::from_chars(s.data(), s.data() + s.size(), value);
-        if (ec != std::errc{} || ptr != s.data() + s.size()) {
-            if (s.empty()) {
-                return 0;
-            }
-            throw std::invalid_argument{fmt::format("Arg `id` is not a valid ID: {}", s)};
-        }
-        return value;
+        return id.get<std::string>();
     }
     if (id.is_number()) {
-        return static_cast<size_t>(id.get<double>());
+        return std::to_string(static_cast<size_t>(id.get<double>()));
     }
-    return 0;
+    return {};
 }
 
 } // namespace
@@ -54,6 +46,8 @@ std::optional<agentxx::middleware::SummarizationToolHandle>
             if (args.is_object() && args["id"].is_string()) {
                 auto offset = args.value<int64_t>("offset", -1);
                 auto limit  = args.value<int64_t>("limit", -1);
+                // 键里带作用域与命名空间 (句柄原文): 不同命名空间的同号 id
+                // 不能被当成同一个调用
                 return fmt::format(
                     "share_store:{}:offset:{}:limit:{}",
                     args["id"].get<std::string>(),
@@ -148,7 +142,6 @@ asio::awaitable<agentxx::util::ToolResult>
             "Args `line_offset`/`line_limit` are renamed to `offset`/`limit`"
         };
     }
-    size_t text_id          = parseShareStoreId(arguments);
     auto   text_line_offset = arguments.value<int64_t>("offset", -1);
     auto   text_line_limit  = arguments.value<int64_t>("limit", -1);
     auto   text             = arguments.value("text", std::string{});
@@ -205,43 +198,66 @@ asio::awaitable<agentxx::util::ToolResult>
     };
 
     auto agentContextPtr = agentContext.lock();
-    if (!agentContextPtr || !agentContextPtr->middlewareHandleContext) {
+    if (!agentContextPtr || !agentContextPtr->store) {
         throw std::runtime_error{"AgentContext not available"};
     }
-    // share store 桥接: 配置了 sharedShareStoreContext (同上下文子代理) 时,
-    // 读写父会话的 store, 保证 id 空间一致 (如压缩子代理写入的长内容,
-    // 父会话按摘要中的 id 可直接读取)
-    auto mctx = agentContextPtr->agentConfig ? agentContextPtr->agentConfig->sharedShareStoreContext
-                                             : nullptr;
-    if (nullptr == mctx) {
-        mctx = agentContextPtr->middlewareHandleContext;
-    }
+    auto* storePtr = agentContextPtr->store.get();
     if (text_opt == std::string_view{"new"}) {
-        auto reId = mctx->addShareStoreItemValue(session_id, std::move(text));
+        // 手动存储只写当前会话的 `tool` 命名空间: 别的命名空间由写入方自己分配
+        const auto scope = agentxx::store::sessionScope(session_id);
+        const auto id
+            = storePtr->put(scope, agentxx::store::StoreNamespace::Tool, std::move(text));
+        const agentxx::store::StoreRef ref{
+            .scope = scope,
+            .ns    = agentxx::store::StoreNamespace::Tool,
+            .id    = id,
+        };
         co_return agentxx::util::ToolResult::ok(utilxx_base::Json{
-            {"id", reId},
+            {"id", id},
+            {"ref", ref.text()},
         }
                                                    .dump());
-    } else if (text_opt == std::string_view{"get"}) {
-        if (text_id <= 0) {
-            throw std::invalid_argument{"Arg `id` is empty"};
-        }
-        auto result = mctx->getShareStoreItemValue(session_id, text_id);
+    }
+    // get / update 按 `[作用域/]命名空间:id` 解析; 纯数字按旧的 Session/tool 理解
+    const auto idText = shareStoreIdText(arguments);
+    if (idText.empty()) {
+        throw std::invalid_argument{"Arg `id` is empty"};
+    }
+    const auto ref = agentxx::store::StoreRef::parse(
+        idText,
+        session_id,
+        agentContextPtr->agentId
+    );
+    if (!ref.has_value()) {
+        throw std::invalid_argument{
+            fmt::format("Arg `id` is not a valid share store reference: {}", idText)
+        };
+    }
+    if (0 == ref->id) {
+        throw std::invalid_argument{"Arg `id` is empty"};
+    }
+    if (text_opt == std::string_view{"get"}) {
+        auto result = storePtr->get(ref->scope, ref->ns, ref->id);
         if (false == result.has_value()) {
-            // id 不存在 (参数指向的内容缺失): 与参数检查同样按错误抛出
-            throw std::invalid_argument{fmt::format("Share store item not found: id={}", text_id)};
+            // id 存在但条目缺失 (例如只有高位 id 的旧数据): 与参数检查同样按错误抛出
+            throw std::invalid_argument{
+                fmt::format("Share store item not found: id={}", ref->text())
+            };
         }
         // 分页: 对存储的完整内容按行切片返回
         co_return agentxx::util::ToolResult::ok(sliceByLine(std::move(result.value())));
-    } else if (text_opt == std::string_view{"update"}) {
-        if (text_id <= 0) {
-            throw std::invalid_argument{"Arg `id` is empty"};
-        }
-        mctx->setShareStoreItemValue(session_id, text_id, std::move(text));
-        co_return agentxx::util::ToolResult::ok("success");
-    } else {
-        throw std::invalid_argument{fmt::format("Arg `opt` is invalid: {}", text_opt)};
     }
+    if (text_opt == std::string_view{"update"}) {
+        if (!storePtr->replace(ref->scope, ref->ns, ref->id, text)) {
+            XX_LOGW(
+                "Share store update kept in memory only: id={} bytes={}",
+                ref->text(),
+                text.size()
+            );
+        }
+        co_return agentxx::util::ToolResult::ok("success");
+    }
+    throw std::invalid_argument{fmt::format("Arg `opt` is invalid: {}", text_opt)};
 }
 
 } // namespace tools

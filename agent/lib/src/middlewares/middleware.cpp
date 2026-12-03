@@ -259,116 +259,6 @@ utilxx_base::Json MiddlewareContext::anyToJson(const std::any& val) {
     return nullptr;
 }
 
-MiddlewareContext::SessionShareStore& MiddlewareContext::shareStoreState(std::string_view sessionId
-) {
-    auto it = shareStore.find(sessionId);
-    if (shareStore.end() != it) {
-        return it->second;
-    }
-    // 首次访问该会话: 只取回自增 id 计数 (max(id)), 不读条目内容 ——
-    // 内容按 id 在取值时单独读取, 内存占用与条目总数无关
-    SessionShareStore state;
-    if (persistence_) {
-        state.lastId = persistence_->shareStoreLastId(sessionId);
-    }
-    auto [insertIt, _]
-        = utilxx_base::insertHeterogeneous(shareStore, std::string{sessionId}, std::move(state));
-    return insertIt->second;
-}
-
-void MiddlewareContext::checkShareStoreId(
-    const SessionShareStore& state,
-    std::string_view         sessionId,
-    const size_t             id
-) {
-    // id 从 1 开始分配: 0 与大于自增 id 的值都表示"从未分配过的条目"
-    if (0 == id || id > state.lastId) {
-        XX_LOGD(
-            "MiddlewareContext: share_store id out of range (session={}, id={}, max={})",
-            sessionId,
-            id,
-            state.lastId
-        );
-        throw std::invalid_argument{fmt::format(
-            "Share store id({}) is out of range, max allocated id is {}",
-            id,
-            state.lastId
-        )};
-    }
-}
-
-void MiddlewareContext::ensureShareStoreItemCached(
-    SessionShareStore& state,
-    std::string_view   sessionId,
-    const size_t       id
-) {
-    if (!persistence_ || state.cache.exists(id)) {
-        return;
-    }
-    auto value = persistence_->getShareStoreItem(sessionId, id);
-    if (value.has_value()) {
-        state.cache.put(id, std::move(value.value()));
-    }
-}
-
-std::optional<std::string>
-    MiddlewareContext::getShareStoreItemValue(std::string_view sessionId, const size_t id) {
-    auto& state = shareStoreState(sessionId);
-    checkShareStoreId(state, sessionId, id);
-    if (persistence_) {
-        // 命中缓存直接返回; 未命中则回库读取并填入缓存 (下次访问即命中)
-        ensureShareStoreItemCached(state, sessionId, id);
-        return state.cache.get(id);
-    }
-    // 无持久化: 内存是唯一副本, 全部条目都在 map 中
-    auto it = state.items.find(id);
-    if (state.items.end() != it) {
-        return it->second;
-    }
-    return std::nullopt;
-}
-
-void MiddlewareContext::setShareStoreItemValue(
-    std::string_view sessionId,
-    const size_t     id,
-    std::string_view value
-) {
-    auto& state = shareStoreState(sessionId);
-    checkShareStoreId(state, sessionId, id);
-    if (persistence_) {
-        // 缓存未命中时先按 id 回库读取填入 (与其他读取路径一致), 再覆盖新值
-        ensureShareStoreItemCached(state, sessionId, id);
-        persistence_->setShareStoreItem(sessionId, id, value);
-        state.cache.put(id, std::string{value});
-        return;
-    }
-    state.items[id] = std::string{value};
-}
-
-size_t
-    MiddlewareContext::addShareStoreItemValue(std::string_view sessionId, std::string_view value) {
-    auto& state = shareStoreState(sessionId);
-
-    // 分配 id:
-    // - 注入持久化时由数据库分配 (取现有最大 id + 1, 重启后延续); 写入数据库失败
-    //   退回内存计数递增, 保证本次会话内功能可用
-    // - 无持久化时按内存计数递增: 新 session 首条为 1
-    size_t id = persistence_ ? persistence_->addShareStoreItem(sessionId, value) : size_t{0};
-    if (0 == id) {
-        id = state.lastId + 1;
-    }
-    if (id > state.lastId) {
-        state.lastId = id;
-    }
-    // 新条目写入内存副本 (最近使用, 后续读取直接命中)
-    if (persistence_) {
-        state.cache.put(id, std::string{value});
-    } else {
-        state.items[id] = std::string{value};
-    }
-    return id;
-}
-
 void MiddlewareContext::removeGraphDataItem(std::string_view sessionId, std::string_view key) {
     auto it = graphData.find(sessionId);
     if (graphData.end() != it) {
@@ -382,7 +272,6 @@ void MiddlewareContext::removeGraphDataItem(std::string_view sessionId, std::str
 void MiddlewareContext::cleanupSession(std::string_view sessionId) {
     // 异构查找删除, 免除 string_view→string 拷贝 (libc++ 无 C++23 异构 erase)
     utilxx_base::eraseHeterogeneous(graphData, sessionId);
-    utilxx_base::eraseHeterogeneous(shareStore, sessionId);
     // 各中间件按 session 的 state
     for (auto& handle : handles) {
         if (handle) {

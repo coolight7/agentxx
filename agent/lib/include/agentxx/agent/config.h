@@ -384,12 +384,9 @@ public:
     ///   的 agent 上 (例如 chatbot 的后台任务不该拿到 `chatbot_*` 工具)
     std::vector<std::string> pluginMountExclude{};
 
-    /// share store 桥接 (运行时注入, 非配置项):
-    /// - 非空时, 本 agent 的 `agentxx_share_store` 工具读写该 MiddlewareContext
-    ///   的 share store (而非本 agent 自己的), 保证 id 空间一致
-    /// - 用途: 同上下文模式子代理 (如上下文压缩) 把长内容写入父会话的
-    ///   share store, 摘要中的 id 父会话可直接读取
-    std::shared_ptr<agentxx::middleware::MiddlewareContext> sharedShareStoreContext;
+    /// 同上下文子代理的共享存储: 不再经配置桥接 —— 子代理直接继承父级的
+    /// `AgentContext::store` (见 `AgentHost::spawnOneTask`), 读写同一份 id 空间
+    /// (旧字段 `sharedShareStoreContext` 已删除)
 
     /// 可用模型列表 (供运行时切换)
     /// - key: 模型显示名称, value: 模型配置
@@ -548,13 +545,6 @@ public:
 
     /// 写入磁盘目录的保留天数 (yaml `async_work.session_store_keep_days`, 默认 0 = 不自动清理)
     size_t asyncWorkSessionStoreKeepDays = 0;
-
-    /// 结束后任务表条目里保留的时长, 单位毫秒 (yaml `async_work.linger_ms`, 默认 300000)
-    /// - 纯内存回收 (不是限制); 0 = 结束时立即清掉
-    int64_t asyncWorkLingerMs = 300000;
-
-    /// 任务表里保留的结果正文上限, 单位字节 (yaml `async_work.result_max_bytes`, 默认 8192)
-    size_t asyncWorkResultMaxBytes = 8192;
 
     /// 是否启用 git worktree 模式 (yaml `worktree.enable`, 默认关闭)
     /// - 开启后注册 `agentxx_git_worktree` 工具 + 程序初始化时一次性追加

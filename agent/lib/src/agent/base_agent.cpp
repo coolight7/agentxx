@@ -22,6 +22,7 @@
 #include "agentxx/nodes/graph_conditions.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/protocol/provider_common.h"
+#include "agentxx/store/value_store.h"
 #include "agentxx/tools/async_emit.h"
 #include "agentxx/tools/async_tools.h"
 #include "agentxx/util/exception.h"
@@ -464,14 +465,42 @@ asio::awaitable<void> BaseAgent::init() {
         .after = "feature_registry",
         .run   = [&]() -> asio::awaitable<void> {
             agentContext->middlewareHandleContext
-                = std::make_shared<agentxx::middleware::MiddlewareContext>(
-                    agentContext->sessions->sessionStore
-                );
+                = std::make_shared<agentxx::middleware::MiddlewareContext>();
             co_return;
         },
         .rollback =
             [this]() {
                 agentContext->middlewareHandleContext.reset();
+            },
+    });
+
+    steps.push_back(InitStep{
+        .name  = "value_store",
+        .after = "middleware_context",
+        .run   = [&]() -> asio::awaitable<void> {
+            // 共享存储 (作用域 + 命名空间 + id): 会话作用域写会话库, agent / 主程序
+            // 作用域写 `{dataDir}/sqlite/store/`。子代理已继承父级的指针时不动它,
+            // 保证两边写的是同一份 id 空间。
+            if (!agentContext->store) {
+                notifyInitProgress("初始化共享存储 ...");
+                std::shared_ptr<agentxx::store::StoreRegistry> registry;
+                if (auto hostPtr = agentContext->host.lock(); hostPtr) {
+                    registry = hostPtr->storeRegistry(config->dataDir);
+                } else if (!config->dataDir.empty()) {
+                    registry
+                        = std::make_shared<agentxx::store::StoreRegistry>(config->dataDir);
+                }
+                agentContext->store = std::make_shared<agentxx::store::ValueStore>(
+                    std::move(registry),
+                    agentContext->sessions ? agentContext->sessions->sessionStore : nullptr,
+                    agentContext->agentId.empty() ? std::string{"root"} : agentContext->agentId
+                );
+            }
+            co_return;
+        },
+        .rollback =
+            [this]() {
+                agentContext->store.reset();
             },
     });
 
@@ -1699,16 +1728,17 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
     if (agentContext->agentConfig && agentContext->agentConfig->userInputSummaryLimitLength > 0) {
         auto offload = agentxx::util::offloadShareStoreIfOversized(
             agentContext,
-            sessionId,
+            agentxx::store::sessionScope(sessionId),
+            agentxx::store::StoreNamespace::Input,
             processedInput,
             agentContext->agentConfig->userInputSummaryLimitLength
         );
         if (offload.offloaded) {
             XX_LOGI(
-                "User input offloaded to share store: session={} bytes={} storeId={}",
+                "User input offloaded to share store: session={} bytes={} storeRef={}",
                 sessionId,
                 processedInput.size(),
-                offload.storeId
+                offload.ref.text()
             );
             llmInput = std::move(offload.text);
         }
@@ -2324,6 +2354,10 @@ asio::awaitable<BaseAgent::SimpleRunResult> BaseAgent::runInternalAsync(
     if (cleanupAfter) {
         if (agentContext->middlewareHandleContext) {
             agentContext->middlewareHandleContext->cleanupSession(std::string{sessionId});
+        }
+        // 共享存储的最近条目缓存 (库里的内容不动)
+        if (agentContext->store) {
+            agentContext->store->forgetSession(sessionId);
         }
         // 提示词段落的会话文本一并释放 (按会话持有的来源文本会随会话累积)
         if (agentContext->promptSources) {

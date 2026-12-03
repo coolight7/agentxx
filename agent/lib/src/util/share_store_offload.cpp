@@ -2,7 +2,7 @@
 
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
-#include "agentxx/middlewares/middleware.h"
+#include "agentxx/store/value_store.h"
 #include "fmt/format.h"
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"
@@ -11,14 +11,27 @@
 namespace agentxx {
 namespace util {
 
+namespace {
+
+/// 该作用域能否存入: 会话作用域必须有会话 id, 其它作用域不需要
+bool scopeUsable(const agentxx::store::StoreScope& scope) {
+    if (scope.kind == agentxx::store::StoreScope::Kind::Session) {
+        return !scope.id.empty();
+    }
+    return true;
+}
+
+} // namespace
+
 ShareStoreOffload offloadShareStoreIfOversized(
     const std::shared_ptr<agentxx::agent::AgentContext>& agentContext,
-    std::string_view                                     sessionId,
+    const agentxx::store::StoreScope&                    scope,
+    agentxx::store::StoreNamespace                       ns,
     std::string_view                                     text,
     size_t                                               limitLength
 ) {
     auto out = ShareStoreOffload{.text = std::string{text}};
-    if (0 == limitLength || sessionId.empty() || !agentContext) {
+    if (0 == limitLength || !agentContext || !agentContext->store || !scopeUsable(scope)) {
         return out;
     }
     // 字节数不足阈值时不可能达到阈值字符数 (utf8 每字符至少 1 字节), 提前返回
@@ -36,23 +49,17 @@ ShareStoreOffload offloadShareStoreIfOversized(
         return out;
     }
 
-    // share store 目标: 与 `agentxx_share_store` 工具同一套解析 —— 配置了
-    // sharedShareStoreContext (同上下文子代理) 时读写父会话的 store, 保证这里写入的
-    // id 与模型取回时读的是同一份内容
-    auto shareStore
-        = agentContext->agentConfig ? agentContext->agentConfig->sharedShareStoreContext : nullptr;
-    if (!shareStore) {
-        shareStore = agentContext->middlewareHandleContext;
-    }
-    if (!shareStore) {
-        return out;
-    }
-
-    // 达到阈值: 原文存入 share store (id 按会话自增分配), 上下文里只保留片段
-    // - 存储失败 (写入数据库异常等) 按未卸载处理: 分页只是省 token 的优化, 不能让一条
+    // 达到阈值: 原文存入共享存储, 上下文里只保留片段
+    // - 写入失败时 [ValueStore::put] 仍会分配 id 并留在内存副本里, 保证本次会话内可读
+    // - 存储不可用 (没有 id 可给) 按未卸载处理: 分页只是省 token 的优化, 不能让一条
     //   过长输入把整个轮次打断 (调用方拿到原文继续用)
     try {
-        out.storeId   = shareStore->addShareStoreItemValue(sessionId, text);
+        out.ref.id  = agentContext->store->put(scope, ns, text);
+        out.ref.scope = scope;
+        out.ref.ns    = ns;
+        if (0 == out.ref.id) {
+            return ShareStoreOffload{.text = std::string{text}};
+        }
         out.offloaded = true;
 
         const auto totalLineCount = utilxx_base::countLines(text);
@@ -63,7 +70,7 @@ ShareStoreOffload offloadShareStoreIfOversized(
 {}
 ...)_",
                 kOffloadHintPrefix,
-                out.storeId,
+                out.ref.text(),
                 totalLineCount,
                 lineCount,
                 lineCount + 1,
@@ -72,12 +79,12 @@ ShareStoreOffload offloadShareStoreIfOversized(
             );
         } else {
             // 内容集中在少数行 (例如只有一行但特别长): 按行截断几乎不剩内容,
-            // 按字符截断并让模型用 id 取全文
+            // 按字符截断并让模型用地址取全文
             out.text = fmt::format(
                 R"_({} Use the `agentxx_share_store` tool to fetch the full content by ID {}. Total {} lines.]
 {}...)_",
                 kOffloadHintPrefix,
-                out.storeId,
+                out.ref.text(),
                 totalLineCount,
                 text.substr(0, targetIndex)
             );
@@ -92,10 +99,11 @@ ShareStoreOffload offloadShareStoreIfOversized(
 bool offloadToolResultIfOversized(
     const std::shared_ptr<agentxx::agent::AgentContext>& agentContext,
     const std::map<std::string, std::string>&            toolExtra,
-    std::string_view                                     sessionId,
+    const agentxx::store::StoreScope&                    scope,
+    agentxx::store::StoreNamespace                       ns,
     ToolResult&                                          result
 ) {
-    if (!agentContext || sessionId.empty() || result.text.empty()) {
+    if (!agentContext || !scopeUsable(scope) || result.text.empty()) {
         return false;
     }
     // 用 find 读取 (operator[] 会在共享的 extra 表上插入缺失键); 缺失 = 未启用压缩
@@ -109,8 +117,7 @@ bool offloadToolResultIfOversized(
     if (0 == limitLength || result.text.size() < limitLength) {
         return false;
     }
-    auto offload
-        = offloadShareStoreIfOversized(agentContext, sessionId, result.text, limitLength);
+    auto offload = offloadShareStoreIfOversized(agentContext, scope, ns, result.text, limitLength);
     if (!offload.offloaded) {
         return false;
     }

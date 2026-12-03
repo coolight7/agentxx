@@ -172,7 +172,8 @@ std::string contextTextForInjectedInput(
     }
     auto offload = agentxx::util::offloadShareStoreIfOversized(
         ctx,
-        sessionId,
+        agentxx::store::sessionScope(sessionId),
+        agentxx::store::StoreNamespace::Input,
         input.text,
         ctx->agentConfig->userInputSummaryLimitLength
     );
@@ -181,11 +182,11 @@ std::string contextTextForInjectedInput(
     }
     XX_LOGI(
         "[session_context] injected input offloaded to share store: session={} delivery={} "
-        "bytes={} storeId={}",
+        "bytes={} storeRef={}",
         sessionId,
         input.delivery,
         input.text.size(),
-        offload.storeId
+        offload.ref.text()
     );
     return std::move(offload.text);
 }
