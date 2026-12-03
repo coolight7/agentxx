@@ -935,26 +935,43 @@ public:
         );
     }
 
-    /// 写入会话共享存储 (**协程形态**; `co_await` 后取 `.text()` 读 id)
+    /// 写入共享存储 (**协程形态**; `co_await` 后取 `.text()` 读 id)
     ///
     /// 第一个参数是插件实例上下文 (带驱动桥), 返回 asio 协程操作。
+    /// `scope` 空 = `session`, `ns` 空 = `tool`。
     template<typename Ctx>
     asio::awaitable<pluginxx::TableOpResult> addShareStore(
         Ctx&               ctx,
         const ScopeRef&    agent,
         PluginxxStringView tid,
-        std::string_view   content
+        std::string_view   content,
+        std::string_view   scope = {},
+        std::string_view   ns    = {}
     ) const {
-        auto ref  = agent;
-        auto key  = PluginStringView::from(tid.data, tid.size);
-        auto text = std::string{content};
+        auto ref        = agent;
+        auto key        = PluginStringView::from(tid.data, tid.size);
+        auto text       = std::string{content};
+        auto scopeText  = std::string{scope};
+        auto nsText     = std::string{ns};
         co_return co_await asyncTableOp(
             ctx,
             co_await asio::this_coro::executor,
-            [this, ref, key, text](auto cb, auto ud, auto err) {
-                auto r  = ref.raw();
-                auto sv = PluginStringView::from(text.data(), text.size());
-                return iface.session->add_share_store(host, &r, &key, &sv, cb, ud, err);
+            [this, ref, key, text, scopeText, nsText](auto cb, auto ud, auto err) {
+                auto r        = ref.raw();
+                auto sv       = PluginStringView::from(text.data(), text.size());
+                auto scopeSv  = PluginStringView::from(scopeText.data(), scopeText.size());
+                auto nsSv     = PluginStringView::from(nsText.data(), nsText.size());
+                return iface.session->add_share_store(
+                    host,
+                    &r,
+                    &key,
+                    &scopeSv,
+                    &nsSv,
+                    &sv,
+                    cb,
+                    ud,
+                    err
+                );
             }
         );
     }
@@ -1963,13 +1980,21 @@ inline asio::awaitable<pluginxx::TableOpResult> tableOpAsync(Ctx& ctx, StartFn s
     co_return co_await pluginxx::detail::tableOpAwaitAsyncSlot(ctx, std::move(start));
 }
 
-/// 写入会话共享存储 (asio 形态; 结果是新条目 id, 失败 -1)
+/// 写入共享存储 (asio 形态; 结果是新条目 id, 失败 -1)
 ///
 /// - 主程序没有这张表时 `co_return -1`;
-/// - `tid` / `content` 按值: 本协程帧自己持有一份, 调用方可以直接传临时量。
+/// - `scope` 空 = `session`, `ns` 空 = `tool`;
+/// - `tid` / `content` / `scope` / `ns` 按值: 本协程帧自己持有一份, 调用方可以
+///   直接传临时量。
 template<typename Ctx>
-inline asio::awaitable<int64_t>
-    addShareStoreAsync(Ctx& ctx, const ScopeRef& agent, std::string tid, std::string content) {
+inline asio::awaitable<int64_t> addShareStoreAsync(
+    Ctx&               ctx,
+    const ScopeRef&    agent,
+    std::string        tid,
+    std::string        content,
+    std::string        scope = {},
+    std::string        ns    = {}
+) {
     if (!ctx.host || !ctx.iface.session || !ctx.iface.session->add_share_store) {
         co_return int64_t{-1};
     }
@@ -1977,15 +2002,29 @@ inline asio::awaitable<int64_t>
     auto r = co_await pluginxx::asyncTableOp(
         ctx,
         ex,
-        [&ctx, agent, tid = std::move(tid), content = std::move(content)](
-            PluginxxOperatorCallback cb,
-            void*                    ud,
-            PluginxxString*          err
-        ) -> PluginxxOperatorHandle* {
-            auto ref  = agent.raw();
-            auto key  = PluginStringView::from(tid);
-            auto text = PluginStringView::from(content);
-            return ctx.iface.session->add_share_store(ctx.host, &ref, &key, &text, cb, ud, err);
+        [&ctx,
+         agent,
+         tid     = std::move(tid),
+         content = std::move(content),
+         scope   = std::move(scope),
+         ns      = std::move(ns)](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+            -> PluginxxOperatorHandle* {
+            auto ref       = agent.raw();
+            auto key       = PluginStringView::from(tid);
+            auto text      = PluginStringView::from(content);
+            auto scopeView = PluginStringView::from(scope);
+            auto nsView    = PluginStringView::from(ns);
+            return ctx.iface.session->add_share_store(
+                ctx.host,
+                &ref,
+                &key,
+                &scopeView,
+                &nsView,
+                &text,
+                cb,
+                ud,
+                err
+            );
         }
     );
     co_return r.ok() ? r.integer(-1) : int64_t{-1};

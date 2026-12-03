@@ -14,6 +14,7 @@
 #include "agentxx/event/naming.h"
 #include "agentxx/plugin/plugin_framework.h"
 #include "agentxx/plugin/plugin_interfaces.h"
+#include "agentxx/store/value_store.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "fmt/format.h"
@@ -679,6 +680,8 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_get_share_store(
     const PluginxxHost*       host,
     const PluginxxScopeRef*   agent,
     const PluginxxStringView* session_id,
+    const PluginxxStringView* scope,
+    const PluginxxStringView* ns,
     int64_t                   id,
     PluginxxOperatorCallback  cb,
     void*                     ud,
@@ -690,7 +693,9 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_get_share_store(
             return static_cast<PluginxxOperatorHandle*>(nullptr);
         }
         // 入参视图只在本次调用有效: 投递到 IO 线程前先拷成自己的字符串
-        auto sid = svToStr(session_id);
+        auto sid       = svToStr(session_id);
+        auto scopeText = svToStr(scope);
+        auto nsText    = svToStr(ns);
         return asyncScopedTableCall(
             host,
             agent,
@@ -698,7 +703,7 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_get_share_store(
             ud,
             error_out,
             "session.get_share_store",
-            [sid, id](
+            [sid, scopeText, nsText, id](
                 PluginInstance*         inst,
                 PluginManager*          mgr,
                 const PluginxxScopeRef& ref
@@ -707,19 +712,24 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_get_share_store(
                     mgr,
                     &ref,
                     [] { return PluginxxString{}; },
-                    [inst, &sid, id](PluginMount& mount) {
+                    [inst, &sid, &scopeText, &nsText, id](PluginMount& mount) {
                         return mount.getShareStore(
                             inst,
                             PluginxxStringView{sid.data(), sid.size()},
+                            scopeText,
+                            nsText,
                             id
                         );
                     }
                 );
                 auto out = takePluginString(text);
                 if (out.empty()) {
-                    throw TableOpError(
-                        fmt::format("share_store entry {} not found", id)
-                    );
+                    throw TableOpError(fmt::format(
+                        "share_store entry {}/{}:{} not found",
+                        scopeText.empty() ? "session" : scopeText,
+                        nsText.empty() ? "tool" : nsText,
+                        id
+                    ));
                 }
                 return out;
             }
@@ -731,6 +741,8 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_add_share_store(
     const PluginxxHost*       host,
     const PluginxxScopeRef*   agent,
     const PluginxxStringView* session_id,
+    const PluginxxStringView* scope,
+    const PluginxxStringView* ns,
     const PluginxxStringView* content,
     PluginxxOperatorCallback  cb,
     void*                     ud,
@@ -741,8 +753,10 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_add_share_store(
             setTableOpError(error_out, "add_share_store: content is required");
             return static_cast<PluginxxOperatorHandle*>(nullptr);
         }
-        auto sid     = svToStr(session_id);
-        auto payload = svToStr(content);
+        auto sid       = svToStr(session_id);
+        auto scopeText = svToStr(scope);
+        auto nsText    = svToStr(ns);
+        auto payload   = svToStr(content);
         return asyncScopedTableCall(
             host,
             agent,
@@ -750,7 +764,7 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_add_share_store(
             ud,
             error_out,
             "session.add_share_store",
-            [sid, payload](
+            [sid, scopeText, nsText, payload](
                 PluginInstance*         inst,
                 PluginManager*          mgr,
                 const PluginxxScopeRef& ref
@@ -759,10 +773,12 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_add_share_store(
                     mgr,
                     &ref,
                     [] { return int64_t{-1}; },
-                    [inst, &sid, &payload](PluginMount& mount) {
+                    [inst, &sid, &scopeText, &nsText, &payload](PluginMount& mount) {
                         return mount.addShareStore(
                             inst,
                             PluginxxStringView{sid.data(), sid.size()},
+                            scopeText,
+                            nsText,
                             PluginxxStringView{payload.data(), payload.size()}
                         );
                     }
@@ -4026,24 +4042,42 @@ std::string PluginManager::getPluginConfigPath(PluginInstance* inst) {
     return inst->configPath;
 }
 
-PluginxxString
-    PluginMount::getShareStore(PluginInstance* inst, PluginxxStringView session_id, int64_t id) {
-    if (!inst || agentxx::plugin::PluginStringView::empty(&session_id) || id < 0) {
+PluginxxString PluginMount::getShareStore(
+    PluginInstance*    inst,
+    PluginxxStringView session_id,
+    std::string_view   scope,
+    std::string_view   ns,
+    int64_t            id
+) {
+    if (!inst || id < 0) {
         return PluginxxString{nullptr, 0};
     }
     auto ctx = agent_.lock();
-    if (!ctx || !ctx->middlewareHandleContext) {
+    if (!ctx || !ctx->store) {
         return PluginxxString{nullptr, 0};
     }
     std::string sid = svToStr(session_id);
-    // id 未分配 (大于自增 id) 时中间件按参数错误抛异常: 插件跨边界不抛异常,
+    // 空的 scope / ns 按会话作用域 / tool 命名空间处理 (与旧接口兼容)
+    const auto nsValue = ns.empty() ? agentxx::store::StoreNamespace::Tool
+                                    : agentxx::store::parseNamespace(ns).value_or(
+                                          agentxx::store::StoreNamespace::Tool
+                                      );
+    auto       ref     = agentxx::store::StoreRef{.scope = {}, .ns = nsValue, .id = 0};
+    if (scope.empty() || scope == "session") {
+        ref.scope = agentxx::store::sessionScope(sid);
+    } else if (scope == "agent") {
+        ref.scope = agentxx::store::agentScope(ctx->agentId);
+    } else if (scope == "host") {
+        ref.scope = agentxx::store::hostScope();
+    } else {
+        XX_LOGD("PluginMount::getShareStore: unknown scope `{}`", scope);
+        return PluginxxString{nullptr, 0};
+    }
+    // id 未分配 (大于自增 id) 时存储入口按参数错误抛异常: 插件跨边界不抛异常,
     // 统一按"无此条目"返回空 (与条目不存在同一处理)
     auto val = agentxx::util::catchError<std::optional<std::string>>(
         [&]() -> std::optional<std::string> {
-            return ctx->middlewareHandleContext->getShareStoreItemValue(
-                sid,
-                static_cast<size_t>(id)
-            );
+            return ctx->store->get(ref.scope, ref.ns, static_cast<size_t>(id));
         },
         [&](std::string errmsg) -> std::optional<std::string> {
             XX_LOGD("PluginMount::getShareStore({}, {}) failed: {}", sid, id, errmsg);
@@ -4059,18 +4093,35 @@ PluginxxString
 int64_t PluginMount::addShareStore(
     PluginInstance*    inst,
     PluginxxStringView session_id,
+    std::string_view   scope,
+    std::string_view   ns,
     PluginxxStringView content
 ) {
     if (!inst || agentxx::plugin::PluginStringView::empty(&session_id)) {
         return -1;
     }
     auto ctx = agent_.lock();
-    if (!ctx || !ctx->middlewareHandleContext) {
+    if (!ctx || !ctx->store) {
         return -1;
     }
     std::string sid  = svToStr(session_id);
     std::string text = svToStr(content);
-    return static_cast<int64_t>(ctx->middlewareHandleContext->addShareStoreItemValue(sid, text));
+    auto        nsValue = ns.empty() ? agentxx::store::StoreNamespace::Tool
+                                     : agentxx::store::parseNamespace(ns).value_or(
+                                           agentxx::store::StoreNamespace::Tool
+                                       );
+    agentxx::store::StoreScope scopeValue;
+    if (scope.empty() || scope == "session") {
+        scopeValue = agentxx::store::sessionScope(sid);
+    } else if (scope == "agent") {
+        scopeValue = agentxx::store::agentScope(ctx->agentId);
+    } else if (scope == "host") {
+        scopeValue = agentxx::store::hostScope();
+    } else {
+        XX_LOGD("PluginMount::addShareStore: unknown scope `{}`", scope);
+        return -1;
+    }
+    return static_cast<int64_t>(ctx->store->put(scopeValue, nsValue, text));
 }
 
 std::shared_ptr<agentxx::agent::Session> PluginMount::findSession(std::string_view session_id) {

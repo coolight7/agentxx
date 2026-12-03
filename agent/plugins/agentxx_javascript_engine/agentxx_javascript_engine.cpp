@@ -5947,13 +5947,18 @@ JSValue JsEngine::bridgeCall(
             if (argc >= 2) {
                 JS_ToInt64(ctx, &id, argv[1]);
             }
-            auto sidSv
+            // 作用域/命名空间缺省 = session / tool
+            std::string scope = argc >= 3 ? jsToCppString(ctx, argv[2]) : "";
+            std::string ns    = argc >= 4 ? jsToCppString(ctx, argv[3]) : "";
+            auto        sidSv
                 = agentxx::plugin::PluginStringView::from(sessionId.data(), sessionId.size());
+            auto scopeSv = agentxx::plugin::PluginStringView::from(scope.data(), scope.size());
+            auto nsSv    = agentxx::plugin::PluginStringView::from(ns.data(), ns.size());
             return tableOpPromise(
                 ctx,
                 host,
                 engine,
-                [host, iface, pctx, sidSv, id](
+                [host, iface, pctx, sidSv, scopeSv, nsSv, id](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
@@ -5962,6 +5967,8 @@ JSValue JsEngine::bridgeCall(
                         host,
                         pctx->scope(),
                         &sidSv,
+                        &scopeSv,
+                        &nsSv,
                         id,
                         cb,
                         ud,
@@ -7814,13 +7821,18 @@ JSValue JsEngine::bridgeCall(
             const std::string sessionId = jsToCppString(ctx, argv[0]);
             const std::string content   = JS_IsString(argv[1]) ? jsToCppString(ctx, argv[1])
                                                              : valueToJsonString(ctx, argv[1]);
+            // 作用域/命名空间缺省 = session / tool
+            std::string scope = argc >= 3 ? jsToCppString(ctx, argv[2]) : "";
+            std::string ns    = argc >= 4 ? jsToCppString(ctx, argv[3]) : "";
             auto sidSv = agentxx::plugin::PluginStringView::from(sessionId.data(), sessionId.size());
             auto conSv = agentxx::plugin::PluginStringView::from(content.data(), content.size());
+            auto scopeSv = agentxx::plugin::PluginStringView::from(scope.data(), scope.size());
+            auto nsSv    = agentxx::plugin::PluginStringView::from(ns.data(), ns.size());
             return tableOpPromise(
                 ctx,
                 host,
                 engine,
-                [iface, host, pctx, sidSv, conSv](
+                [iface, host, pctx, sidSv, scopeSv, nsSv, conSv](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
@@ -7829,6 +7841,8 @@ JSValue JsEngine::bridgeCall(
                         host,
                         pctx->scope(),
                         &sidSv,
+                        &scopeSv,
+                        &nsSv,
                         &conSv,
                         cb,
                         ud,

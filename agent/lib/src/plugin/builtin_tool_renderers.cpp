@@ -126,9 +126,10 @@ std::string idTextOf(const utilxx_base::Json& value) {
     return {};
 }
 
-/// 解析 `agentxx_share_store` new 结果中的新内容 id (结果形如 {"id":3})
+/// 解析 `agentxx_share_store` new 结果里的新条目地址 (结果形如 {"id":3,"ref":"tool:3"})
+/// - 优先取 `ref` (带命名空间的句柄), 结果里没有时退回 `id`
 /// - 非该形态/解析失败返回空串
-std::string shareStoreResultId(std::string_view result) {
+std::string shareStoreResultRef(std::string_view result) {
     if (result.empty() || result.front() != '{') {
         return {};
     }
@@ -136,6 +137,12 @@ std::string shareStoreResultId(std::string_view result) {
         const auto j = utilxx_base::Json::parse(result);
         if (!j.is_object()) {
             return {};
+        }
+        if (j.contains("ref") && j["ref"].is_string()) {
+            const std::string ref = j["ref"].get<std::string>();
+            if (!ref.empty()) {
+                return ref;
+            }
         }
         return idTextOf(j["id"]);
     } catch (...) {
@@ -160,7 +167,7 @@ std::string subagentTaskText(const utilxx_base::Json& args) {
     return messages[messages.size() - 1].value("content", std::string{});
 }
 
-/// `agentxx_share_store` 折叠内容, 形态 "[start, end] opt #id"
+/// `agentxx_share_store` 折叠内容, 形态 "[start, end] opt #id" / "opt 命名空间:id"
 /// - get:    "[0, 100] get #12" (仅给 offset 时 "[40, ~] get #12";
 ///           未给分页参数时 "get #12")
 /// - new:    "new" (运行中); 完成后补结果里的新 id → "new #7"
@@ -196,14 +203,17 @@ std::string renderShareStoreCollapsed(const ClientToolRenderInput& in) {
         }
         addPart(opt);
 
-        // id: get/update 来自参数; new 的新增 id 只在结果里 (参数无 id), 完成后才有
+        // id: get/update 来自参数; new 的新增地址只在结果里 (参数无 id), 完成后才有
         auto shownId = argId;
         if (opt == "new" && in.finished) {
-            shownId = shareStoreResultId(in.resultText);
+            shownId = shareStoreResultRef(in.resultText);
         }
         // 判空看实际要显示的那个 (new 运行中没有 id, 完成后才由结果补上)
-        if (shownId.empty() == false) {
-            addPart(fmt::format("#{}", shownId));
+        if (!shownId.empty()) {
+            // 句柄形态 (`call:7` / `host/event:3`) 原样显示, 纯数字 id 补 `#`
+            addPart(
+                shownId.find(':') == std::string::npos ? fmt::format("#{}", shownId) : shownId
+            );
         }
     } else if (!opt.empty()) {
         addPart(opt);

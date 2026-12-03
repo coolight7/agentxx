@@ -639,7 +639,11 @@ typedef struct AgentxxPluginPermissionIface {
 
 /* ==================== 接口表: 会话访问 (agentxx.agent.session) ==================== */
 
-#define AGENTXX_PLUGIN_IFACE_AGENT_SESSION             AGENTXX_TABLE_ID("agent_session")
+/* ==================== 接口表: 会话访问 (agentxx.agent.session2) ==================== */
+
+/// v5 (`agent_session`) 的布局已被本次重建取代: 共享存储两个成员增加作用域与
+/// 命名空间参数 (改签名按规则必须换 IID)。
+#define AGENTXX_PLUGIN_IFACE_AGENT_SESSION             AGENTXX_TABLE_ID("agent_session2")
 /// v2: 全部成员增加 `agent` 参数 (会话属于某个 agent)
 /// v3: 表尾追加会话工作目录与"是否已取消"查询 (原在插件框架通用表里的业务成员);
 ///     基线随本代重置为完整布局
@@ -651,8 +655,8 @@ typedef struct AgentxxPluginPermissionIface {
 ///     `get` / `count` / `set` / `append` / `update` 十项; 原 `agentxx.agent.context`
 ///     表的 `get_messages` / `messages_count` 并入这里 (该表已删除);
 ///     基线与最低版本重置 (删成员属于破坏性改动)
-#define AGENTXX_PLUGIN_IFACE_AGENT_SESSION_VERSION     5
-#define AGENTXX_PLUGIN_IFACE_AGENT_SESSION_MIN_VERSION 5
+#define AGENTXX_PLUGIN_IFACE_AGENT_SESSION_VERSION     1
+#define AGENTXX_PLUGIN_IFACE_AGENT_SESSION_MIN_VERSION 1
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
 #define AGENTXX_PLUGIN_IFACE_AGENT_SESSION_BASELINE_SIZE sizeof(AgentxxPluginSessionIface)
 
@@ -660,27 +664,34 @@ typedef struct AgentxxPluginSessionIface {
     int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_IFACE_AGENT_SESSION_VERSION
     uint32_t struct_size;
 
-    /// 读取会话级 share_store 条目 (**异步**)
+    /// 读取共享存储条目 (**异步**)
+    /// - `scope` 取值 `session` / `agent` / `host` (空 = `session`)
+    /// - `ns` 取值 `tool` / `call` / `input` / `event` / `broadcast` (空 = `tool`)
     /// - 成功时 `payload` 是条目正文;
-    /// - 条目不存在或 id 未分配 (大于自增 id, 见 [add_share_store]) 时
-    ///   `status = PLUGINXX_OPERATOR_FAILED` 并给出原因文本 (旧版是 `ERR_NOT_FOUND`)
+    ///   条目不存在或 id 未分配 (大于自增 id, 见 [add_share_store]) 时
+    ///   `status = PLUGINXX_OPERATOR_FAILED` 并给出原因文本
     PluginxxOperatorHandle*(PLUGINXX_CALL* get_share_store)(
         const PluginxxHost*       host,
         const PluginxxScopeRef*   agent,
         const PluginxxStringView* session_id,
+        const PluginxxStringView* scope,
+        const PluginxxStringView* ns,
         int64_t                   id,
         PluginxxOperatorCallback  cb,
         void*                     ud,
         PluginxxString*           error_out
     );
-    /// 写一条会话级 share_store 条目 (**异步**; 成功时 `payload` 是十进制 id)
+    /// 写一条共享存储条目 (**异步**; 成功时 `payload` 是十进制 id)
     ///
+    /// `scope` / `ns` 同上 (空值按 `session` / `tool`)。
     /// 旧版直接返回 `int64_t` id (失败 `-1`); 现在经回调正文交回, 用
     /// `TableOpResult::integer(-1)` 读。
     PluginxxOperatorHandle*(PLUGINXX_CALL* add_share_store)(
         const PluginxxHost*       host,
         const PluginxxScopeRef*   agent,
         const PluginxxStringView* session_id,
+        const PluginxxStringView* scope,
+        const PluginxxStringView* ns,
         const PluginxxStringView* content,
         PluginxxOperatorCallback  cb,
         void*                     ud,
