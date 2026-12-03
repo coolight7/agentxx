@@ -10,7 +10,6 @@
 #include "agentxx/agent/session_runtime.h"
 #include "agentxx/control/control_plane.h"
 #include "agentxx/util/exception.h"
-#include "agentxx/version.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/post.hpp"
@@ -1042,28 +1041,6 @@ int FfiAgentRuntime::callCancel(uint64_t reqId, std::string& err) {
 // ---------------------------------------------------------------------------
 // 本地同步信息
 // ---------------------------------------------------------------------------
-
-std::string FfiAgentRuntime::getCapabilities() const {
-    utilxx_base::Json ops = utilxx_base::Json::array();
-    for (const auto& def : opsDefinition()) {
-        ops.push_back(std::string{def.name});
-    }
-    utilxx_base::Json features = utilxx_base::Json::array(
-        {"call_api",
-         "call_cancel",
-         "event_owned_payload",
-         "async_stop",
-         "op_ack",
-         "typed_symbols"}
-    );
-    utilxx_base::Json j = {
-        {"apiVersion",     AGENTXX_FFI_API_VERSION      },
-        {"libraryVersion", std::string{agentxx::kVersion}},
-        {"ops",            std::move(ops)               },
-        {"features",       std::move(features)          },
-    };
-    return j.dump();
-}
 
 // ---------------------------------------------------------------------------
 // 语言与合批

@@ -525,61 +525,38 @@ bool FfiClientPluginService::requestContent(std::string_view id) {
     return mgr->requestUiContentRefresh(fullId);
 }
 
-bool FfiClientPluginService::dispatchAction(
+int32_t FfiClientPluginService::dispatchAction(
     const AgentxxClientUiAction& action,
+    bool&                        handledOut,
     std::string&                 pluginOut
 ) {
-    pluginOut = {};
+    handledOut = false;
+    pluginOut  = {};
     if (action.kind != AGENTXX_CLIENT_UI_ACTION_CALL) {
-        return false; // ROUTE / NONE 由嵌入方程序自己处理
+        return AGENTXX_FFI_OK; // ROUTE / NONE 由嵌入方程序自己处理
     }
+    // 未启用客户端插件: 回空结果 (与 ffi_api.h 的约定一致, 不做参数校验)
     auto mgr = manager_;
     if (!mgr) {
-        return false;
+        return AGENTXX_FFI_OK;
     }
-
-    const std::string ownerId  = strOf(action.owner_id);
-    const std::string targetId = strOf(action.target_id);
-    const std::string actionId = strOf(action.name);
-    if (actionId.empty()) {
-        XX_LOGD("[ffi] client ui action: empty name");
-        return false;
-    }
-
-    // 插件名: 显式给的优先; 否则从内容全名 plugin.<插件 id>.<短名> 推导
-    std::string plugin = strOf(action.plugin);
-    if (plugin.empty()) {
-        const std::string& source = !ownerId.empty() ? ownerId : targetId;
-        constexpr std::string_view kPrefix = "plugin.";
-        if (source.size() > kPrefix.size() && source.compare(0, kPrefix.size(), kPrefix) == 0) {
-            const auto dot = source.find('.', kPrefix.size());
-            if (dot != std::string::npos) {
-                plugin = source.substr(kPrefix.size(), dot - kPrefix.size());
-            }
-        }
-    }
-    if (plugin.empty()) {
-        XX_LOGD("[ffi] client ui action: cannot resolve plugin (owner `{}`)", ownerId);
-        return false;
-    }
-
-    // 归属键: 面板 / 段落 / 工具行的 id; 空串 = 实例级默认绑定
-    const std::string owner = !targetId.empty() ? targetId : ownerId;
 
     // 动作参数: args_json 与 value_json 浅合并 (控件值覆盖同名键)
-    Json args = Json::object();
+    // - 入参是文本, 只在这里解析一次; 语法错与形状不对都回错, 不再静默当空对象
+    Json              args      = Json::object();
     const std::string argsJson  = strOf(action.args_json);
     const std::string valueJson = strOf(action.value_json);
     if (!argsJson.empty()) {
         try {
             auto parsed = Json::parse(argsJson);
-            if (parsed.is_object()) {
-                args = std::move(parsed);
-            } else {
-                XX_LOGD("[ffi] client ui action: args_json is not an object; ignored");
+            if (!parsed.is_object()) {
+                XX_LOGD("[ffi] client ui action: args_json must be a JSON object");
+                return AGENTXX_FFI_ERR_INVALID;
             }
+            args = std::move(parsed);
         } catch (const std::exception& e) {
-            XX_LOGD("[ffi] client ui action: invalid args_json ({}); ignored", e.what());
+            XX_LOGD("[ffi] client ui action: invalid args_json ({})", e.what());
+            return AGENTXX_FFI_ERR_JSON;
         }
     }
     if (!valueJson.empty()) {
@@ -593,9 +570,40 @@ bool FfiClientPluginService::dispatchAction(
                 args["value"] = std::move(parsed);
             }
         } catch (const std::exception& e) {
-            XX_LOGD("[ffi] client ui action: invalid value_json ({}); ignored", e.what());
+            XX_LOGD("[ffi] client ui action: invalid value_json ({})", e.what());
+            return AGENTXX_FFI_ERR_JSON;
         }
     }
+
+    const std::string ownerId  = strOf(action.owner_id);
+    const std::string targetId = strOf(action.target_id);
+    const std::string actionId = strOf(action.name);
+    if (actionId.empty()) {
+        XX_LOGD("[ffi] client ui action: empty name");
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+
+    // 插件名: 显式给的优先; 否则从内容全名 plugin.<插件 id>.<短名> 推导
+    std::string plugin = strOf(action.plugin);
+    if (plugin.empty()) {
+        const std::string&         source   = !ownerId.empty() ? ownerId : targetId;
+        constexpr std::string_view kPrefix  = "plugin.";
+        if (source.size() > kPrefix.size() && source.compare(0, kPrefix.size(), kPrefix) == 0) {
+            const auto dot = source.find('.', kPrefix.size());
+            if (dot != std::string::npos) {
+                plugin = source.substr(kPrefix.size(), dot - kPrefix.size());
+            }
+        }
+    }
+    if (plugin.empty()) {
+        // 推导不出插件是嵌入方程序自己的问题, 但旧行为是“没人处理”:
+        // 保留 handled:false, 让过期的点击自然落空
+        XX_LOGD("[ffi] client ui action: cannot resolve plugin (owner `{}`)", ownerId);
+        return AGENTXX_FFI_OK;
+    }
+
+    // 归属键: 面板 / 段落 / 工具行的 id; 空串 = 实例级默认绑定
+    const std::string owner = !targetId.empty() ? targetId : ownerId;
 
     // 实例代次: 插件重载后旧点击被丢弃 (管理器按代次复查)
     uint64_t generation = 0;
@@ -603,33 +611,38 @@ bool FfiClientPluginService::dispatchAction(
         generation = registry->generationOf(plugin);
     }
     mgr->dispatchAction(plugin, owner, actionId, args.dump(), generation);
-    pluginOut = plugin;
-    return true;
+    pluginOut  = plugin;
+    handledOut = true;
+    return AGENTXX_FFI_OK;
 }
 
-bool FfiClientPluginService::invokeCommand(std::string_view name, std::string_view argsJson) {
-    auto mgr = manager_;
+int32_t
+    FfiClientPluginService::invokeCommand(std::string_view name, std::string_view argsJson, bool& handledOut) {
+    handledOut = false;
+    auto mgr   = manager_;
     if (!mgr || name.empty()) {
-        return false;
+        return AGENTXX_FFI_OK;
     }
     if (!mgr->hasCommand(name)) {
-        return false;
+        return AGENTXX_FFI_OK;
     }
     std::string args = "{}";
     if (!argsJson.empty()) {
         try {
             auto parsed = Json::parse(argsJson);
-            if (parsed.is_object()) {
-                args = parsed.dump();
-            } else {
-                XX_LOGD("[ffi] client ui command `{}`: args_json is not an object; using {{}}", name);
+            if (!parsed.is_object()) {
+                XX_LOGD("[ffi] client ui command `{}`: args_json must be a JSON object", name);
+                return AGENTXX_FFI_ERR_INVALID;
             }
+            args = parsed.dump();
         } catch (const std::exception& e) {
-            XX_LOGD("[ffi] client ui command `{}`: invalid args_json ({}); using {{}}", name, e.what());
+            XX_LOGD("[ffi] client ui command `{}`: invalid args_json ({})", name, e.what());
+            return AGENTXX_FFI_ERR_JSON;
         }
     }
     mgr->postCommandInvocation(std::string{name}, std::move(args));
-    return true;
+    handledOut = true;
+    return AGENTXX_FFI_OK;
 }
 
 bool FfiClientPluginService::dispatchKeybind(std::string_view keys) {

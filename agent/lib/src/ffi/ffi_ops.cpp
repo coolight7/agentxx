@@ -8,6 +8,7 @@
 #include "agentxx/control/command.h"
 #include "agentxx/control/control_plane.h"
 #include "agentxx/util/exception.h"
+#include "agentxx/version.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/post.hpp"
@@ -925,6 +926,40 @@ const FfiOpDef* findOp(std::string_view name) {
         }
     }
     return nullptr;
+}
+
+std::string capabilitiesJson() {
+    // 能力标记: 供嵌入方程序判断接口形态 (只增不改名, 改名等于破坏兼容)
+    // - call_api: 通用入口 `agentxx_ffi_call` 收 `{op,args,timeoutMs}` 信封
+    // - call_cancel: 等待中的调用可取消
+    // - event_owned_payload: 事件载荷归回调所有, 用 agentxx_ffi_free 释放
+    // - async_stop: stop 只受理, 收尾完成时发 EVT_STOPPED
+    // - op_ack: 没有专属应答的 op 经通用 WireAck 结算
+    // - typed_symbols: 每个能力都有具名导出函数 (结构体入参), 不只是 op
+    static constexpr std::string_view kFeatures[] = {
+        "call_api",
+        "call_cancel",
+        "event_owned_payload",
+        "async_stop",
+        "op_ack",
+        "typed_symbols",
+    };
+
+    utilxx_base::Json ops = utilxx_base::Json::array();
+    for (const auto& def : opsDefinition()) {
+        ops.push_back(std::string{def.name});
+    }
+    utilxx_base::Json features = utilxx_base::Json::array();
+    for (const auto feature : kFeatures) {
+        features.push_back(std::string{feature});
+    }
+    utilxx_base::Json j = {
+        {"apiVersion",     AGENTXX_FFI_API_VERSION       },
+        {"libraryVersion", std::string{agentxx::kVersion}},
+        {"ops",            std::move(ops)                },
+        {"features",       std::move(features)           },
+    };
+    return j.dump();
 }
 
 } // namespace ffi

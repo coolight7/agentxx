@@ -193,6 +193,21 @@ bool clientUiUsable(AgentxxFFIAgent* a, AgentxxString* log) {
     return true;
 }
 
+/// 连接状态取值 (空 = 未上报, 按 connecting 处理)
+bool connStateValid(std::string_view state) {
+    return state.empty() || state == "connecting" || state == "ready" || state == "reconnecting"
+           || state == "stopped";
+}
+
+/// 客户端界面入参错误码 → 给调用方看的说明
+/// - action / command 两个入口的 JSON 入参校验只有这两种结果
+const char* uiActionArgError(int32_t code) {
+    if (code == AGENTXX_FFI_ERR_JSON) {
+        return "args_json / value_json 不是合法 JSON";
+    }
+    return "args_json 必须是 JSON 对象";
+}
+
 } // namespace
 
 extern "C" {
@@ -225,7 +240,9 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_strdup_n(const AgentxxStringView* s, Agentx
     }
     out->data = nullptr;
     out->size = 0;
-    if (s == nullptr || s->data == nullptr) {
+    // 空视图 (NULL / 长度为 0) 归一为空输出: 不分配单字节空串, 免得调用方
+    // 把“有指针但 size=0”当成错误写法
+    if (s == nullptr || s->data == nullptr || s->size == 0) {
         return AGENTXX_FFI_OK;
     }
     const uint64_t size = s->size;
@@ -233,9 +250,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_strdup_n(const AgentxxStringView* s, Agentx
     if (p == nullptr) {
         return AGENTXX_FFI_ERR_OOM;
     }
-    if (size > 0) {
-        std::memcpy(p, s->data, static_cast<size_t>(size));
-    }
+    std::memcpy(p, s->data, static_cast<size_t>(size));
     p[size]   = '\0';
     out->data = p;
     out->size = size;
@@ -314,32 +329,10 @@ int32_t AGENTXX_FFI_CALL
     out->data = nullptr;
     out->size = 0;
     try {
-        std::string capsJson;
-        if (a != nullptr && a->impl) {
-            capsJson = a->impl->getCapabilities();
-        } else {
-            // 句柄为空时给同一份清单 (本库编译进来的那一套)
-            utilxx_base::Json ops = utilxx_base::Json::array();
-            for (const auto& def : agentxx::ffi::opsDefinition()) {
-                ops.push_back(std::string{def.name});
-            }
-            utilxx_base::Json j = {
-                {"apiVersion",     AGENTXX_FFI_API_VERSION               },
-                {"libraryVersion", std::string{agentxx::kVersion}        },
-                {"ops",            std::move(ops)                       },
-                {"features",
-                 utilxx_base::Json::array(
-                     {"call_api",
-                      "call_cancel",
-                      "event_owned_payload",
-                      "async_stop",
-                      "op_ack",
-                      "typed_symbols"}
-                 )                                                   },
-            };
-            capsJson = j.dump();
-        }
-        fillString(out, capsJson);
+        // 句柄为空与有句柄都给同一份清单 (都来自本库, 内容一致);
+        // 单一来源在 ffi_ops.cpp 的 capabilitiesJson(), 新增 op / 能力标记只改那里
+        (void)a;
+        fillString(out, agentxx::ffi::capabilitiesJson());
         return AGENTXX_FFI_OK;
     } catch (...) {
         return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
@@ -362,6 +355,7 @@ AgentxxFFIAgent* AGENTXX_FFI_CALL agentxx_ffi_create(
             ffiFail(AGENTXX_FFI_ERR_INVALID, err, log);
             return nullptr;
         }
+        // 失败只回 NULL: C 面没有错误码出口, 原因写在 log 里 (错误码只用于有返回值的调用)
         auto rt = FfiAgentRuntime::create(config_json, model_json, cb, err);
         if (!rt) {
             ffiFail(AGENTXX_FFI_ERR_CONFIG, err, log);
@@ -726,6 +720,10 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_content(
     if (!clientUiUsable(a, log)) {
         return AGENTXX_FFI_ERR_STATE;
     }
+    // 空 id 是调用方拼错了: 不能当“找不到内容”回, 否则错误的 id 会被当成正常空结果
+    if (toSv(id).empty()) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "id 不能为空", log);
+    }
     try {
         auto service = clientUiService(a);
         fillString(
@@ -758,6 +756,9 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_request(
     if (!clientUiUsable(a, log)) {
         return AGENTXX_FFI_ERR_STATE;
     }
+    if (toSv(id).empty()) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "id 不能为空", log);
+    }
     try {
         auto       service  = clientUiService(a);
         const bool accepted = service && service->requestContent(toSv(id));
@@ -789,13 +790,28 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_action(
     if (!inputStructValid(action, err)) {
         return ffiFail(AGENTXX_FFI_ERR_INVALID, err, log);
     }
+    if (action->kind != AGENTXX_CLIENT_UI_ACTION_CALL
+        && action->kind != AGENTXX_CLIENT_UI_ACTION_ROUTE
+        && action->kind != AGENTXX_CLIENT_UI_ACTION_NONE) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "action.kind 取值非法", log);
+    }
+    // NONE 本来就没有动作名; CALL / ROUTE 必须给
+    if (action->kind != AGENTXX_CLIENT_UI_ACTION_NONE && toSv(&action->name).empty()) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "action.name 不能为空", log);
+    }
     if (!clientUiUsable(a, log)) {
         return AGENTXX_FFI_ERR_STATE;
     }
     try {
         auto        service = clientUiService(a);
         std::string plugin;
-        const bool  handled = service && service->dispatchAction(*action, plugin);
+        bool        handled = false;
+        if (service) {
+            const int32_t rc = service->dispatchAction(*action, handled, plugin);
+            if (rc != AGENTXX_FFI_OK) {
+                return ffiFail(rc, uiActionArgError(rc), log);
+            }
+        }
         utilxx_base::Json j = {{"handled", handled}};
         if (!plugin.empty()) {
             j["plugin"] = plugin;
@@ -825,9 +841,18 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_command(
     if (!clientUiUsable(a, log)) {
         return AGENTXX_FFI_ERR_STATE;
     }
+    if (toSv(name).empty()) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "name 不能为空", log);
+    }
     try {
         auto       service = clientUiService(a);
-        const bool handled = service && service->invokeCommand(toSv(name), toSv(args_json));
+        bool        handled = false;
+        if (service) {
+            const int32_t rc = service->invokeCommand(toSv(name), toSv(args_json), handled);
+            if (rc != AGENTXX_FFI_OK) {
+                return ffiFail(rc, uiActionArgError(rc), log);
+            }
+        }
         fillString(
             out,
             handled ? std::string{"{\"handled\":true}"} : std::string{"{\"handled\":false}"}
@@ -854,6 +879,9 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_keybind(
     }
     if (!clientUiUsable(a, log)) {
         return AGENTXX_FFI_ERR_STATE;
+    }
+    if (toSv(keys).empty()) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "keys 不能为空", log);
     }
     try {
         auto       service = clientUiService(a);
@@ -886,6 +914,13 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_tool_row(
     if (!inputStructValid(request, err)) {
         return ffiFail(AGENTXX_FFI_ERR_INVALID, err, log);
     }
+    if (toSv(&request->tool_call_id).empty()) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "request.tool_call_id 不能为空", log);
+    }
+    if (request->part != AGENTXX_CLIENT_UI_TOOL_SUMMARY
+        && request->part != AGENTXX_CLIENT_UI_TOOL_BODY) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "request.part 取值非法", log);
+    }
     if (!clientUiUsable(a, log)) {
         return AGENTXX_FFI_ERR_STATE;
     }
@@ -913,8 +948,11 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_region(
     if (a == nullptr || !a->impl) {
         return ffiFail(AGENTXX_FFI_ERR_INVALID, "null handle", log);
     }
-    if (id == nullptr) {
-        return ffiFail(AGENTXX_FFI_ERR_INVALID, "null id", log);
+    if (toSv(id).empty()) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "id 不能为空", log);
+    }
+    if (width < 0 || height < 0) {
+        return ffiFail(AGENTXX_FFI_ERR_INVALID, "width / height 不能为负", log);
     }
     if (!clientUiUsable(a, log)) {
         return AGENTXX_FFI_ERR_STATE;
@@ -940,6 +978,13 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_client_state(
     }
     if (!clientUiUsable(a, log)) {
         return AGENTXX_FFI_ERR_STATE;
+    }
+    if (!connStateValid(toSv(conn_state))) {
+        return ffiFail(
+            AGENTXX_FFI_ERR_INVALID,
+            "conn_state 只能是 connecting / ready / reconnecting / stopped (可空)",
+            log
+        );
     }
     try {
         if (auto service = clientUiService(a)) {

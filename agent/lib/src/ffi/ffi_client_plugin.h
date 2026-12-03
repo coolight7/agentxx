@@ -101,11 +101,18 @@ public:
     /// 催一次生成; 内容不存在返回 false
     bool requestContent(std::string_view id);
 
-    /// 派发动作; `pluginOut` 写命中的插件名
-    bool dispatchAction(const AgentxxClientUiAction& action, std::string& pluginOut);
+    /// 派发动作; 返回 0 = 已受理 (是否命中插件看 [handledOut], 命中的插件名写 [pluginOut])
+    /// - `AGENTXX_FFI_ERR_JSON`: args_json / value_json 不是合法 JSON
+    /// - `AGENTXX_FFI_ERR_INVALID`: args_json 不是 JSON 对象
+    int32_t dispatchAction(
+        const AgentxxClientUiAction& action,
+        bool&                        handledOut,
+        std::string&                 pluginOut
+    );
 
-    /// `/` 命令 (命中命令表才执行)
-    bool invokeCommand(std::string_view name, std::string_view argsJson);
+    /// `/` 命令 (命中命令表才执行); 返回 0 = 已受理, 是否命中看 [handledOut]
+    /// - 入参错误码含义同 [dispatchAction]
+    int32_t invokeCommand(std::string_view name, std::string_view argsJson, bool& handledOut);
 
     /// 快捷键 (命中注册表才派发)
     bool dispatchKeybind(std::string_view keys);

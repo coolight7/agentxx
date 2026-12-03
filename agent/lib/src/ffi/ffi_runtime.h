@@ -80,7 +80,8 @@ public:
     };
 
     /// 创建运行时 (构造 agent 对象与配置; 不启动线程)
-    /// - [err] 非 NULL 时失败填入详情
+    /// - [err] 失败填入详情
+    /// - `return` 空 = 失败 (错误码经不了 C 面: agentxx_ffi_create 回 NULL + log)
     static std::shared_ptr<FfiAgentRuntime> create(
         const AgentxxStringView*   config_json,
         const AgentxxStringView*   model_json,
@@ -173,8 +174,6 @@ public:
     // -------------------------------------------------------------------
     // 本地同步信息
     // -------------------------------------------------------------------
-
-    std::string getCapabilities() const;
 
     /// 取走积压日志 JSON 数组并清空
     std::string drainLogs();
@@ -284,6 +283,7 @@ private:
 
     // 单例构造 (经 create 工厂; 保证 enable_shared_from_this 可用)
     explicit FfiAgentRuntime();
+    /// 读 config_json / model_json 并建好 agent 对象
     bool buildConfigs(
         const AgentxxStringView* config_json,
         const AgentxxStringView* model_json,

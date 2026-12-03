@@ -194,6 +194,8 @@ AGENTXX_FFI_EXPORT void AGENTXX_FFI_CALL agentxx_ffi_free(const void* ptr);
 AGENTXX_FFI_EXPORT void AGENTXX_FFI_CALL agentxx_ffi_string_free(AgentxxString* str);
 
 /// 分配并拷贝字符串视图为 AgentxxString
+/// - 空视图 (`s == NULL` 或 `s->size == 0`) 归一为空输出 (`data == NULL`, `size == 0`)
+/// - 输出需 agentxx_ffi_string_free 释放
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
     agentxx_ffi_strdup_n(const AgentxxStringView* s, AgentxxString* out);
 
@@ -210,11 +212,12 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
     agentxx_ffi_strerror(int32_t code, AgentxxStringView* out);
 
 /// 查询当前 FFI 运行时能力清单 (JSON):
-/// `{"apiVersion":4,"libraryVersion":"<版本>","ops":[...],"features":[...]}`
+/// `{"apiVersion":<AGENTXX_FFI_API_VERSION>,"libraryVersion":"<版本>","ops":[...],"features":[...]}`
 /// - out 需经 agentxx_ffi_string_free 释放
 /// - `ops` 是可用的 op 名全集, `features` 是本文档约定的能力标记
-///   (`call_api` / `call_cancel` / `event_owned_payload` / `async_stop` / `op_ack`)
-/// - 句柄可以为 NULL (此时给本库编译进来的能力清单)
+///   (`call_api` / `call_cancel` / `event_owned_payload` / `async_stop` / `op_ack` /
+///   `typed_symbols`)
+/// - 句柄可以为 NULL (此时给本库编译进来的能力清单; 同一份库本清单恒定)
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
     agentxx_ffi_get_capabilities(AgentxxFFIAgent* a, AgentxxString* out, AgentxxString* log);
 
@@ -430,6 +433,13 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
  * - 没启用客户端插件 (config_json 的 `clientPlugins` 为 false) 或管理器还没建出来时,
  *   函数返回 AGENTXX_FFI_OK 并给出"空结果" (`enabled:false` / `found:false` /
  *   `handled:false` / `matched:false`), 调用方不必按错误处理, 也不必先探测能力。
+ *
+ * 入参校验 (启用插件时):
+ * - 必填 id / name / keys / tool_call_id 为空、枚举越界、尺寸为负 → AGENTXX_FFI_ERR_INVALID
+ *   (嵌入方程序的拼接错误不会被当成"插件没内容"静默吞掉)
+ * - args_json / value_json 语法错 → AGENTXX_FFI_ERR_JSON; args_json 不是 JSON 对象 →
+ *   AGENTXX_FFI_ERR_INVALID
+ * - 句柄已停止 → AGENTXX_FFI_ERR_STATE
  */
 
 /// 动作类型 (FFI 面自己的取值; 与描述层的动作种类一一对应)
@@ -446,6 +456,7 @@ typedef enum AgentxxClientUiActionKind {
 /// - [target_id] 归属键: 面板 / Info 段落 / 工具行的 id (空串 = 该插件的实例级默认绑定)
 /// - [owner_id]  触发这个动作的内容全名 (嵌入方程序从内容快照里拿)
 /// - [name]      CALL 的能力名 / 提交行动作 id (`__submit` / `__cancel`) / ROUTE 的地址
+///   (CALL / ROUTE 必填; NONE 可空)
 /// - [args_json] 动作参数 (JSON 对象文本; 可空)
 /// - [value_json] 控件当前值 (JSON; 对象时与 [args_json] 浅合并, 后者的同名键被覆盖;
 ///   非对象时放进 `value` 字段). 表单提交约定传 `{"values": {控件 id: 值}}`
@@ -592,6 +603,7 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_region(
 /// 上报嵌入方程序自己的连接状态 (喂 `agentxx.client.state` 与 `get_client_state()`)
 ///
 /// - [conn_state] 连接状态: `connecting` / `ready` / `reconnecting` / `stopped`
+///   (空 = 未上报, 按 `connecting` 处理; 其它取值回 `AGENTXX_FFI_ERR_INVALID`)
 /// - [startup_progress] 启动进度 (可空)
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_client_state(
     AgentxxFFIAgent*         a,

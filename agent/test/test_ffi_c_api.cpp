@@ -715,6 +715,13 @@ void testVersionAndMemory() {
     XX_TEST_EXPECT_TRUE(std::memcmp(p.data, bytes, sizeof(bytes)) == 0);
     agentxx_ffi_string_free(&p);
 
+    // 空视图归一: data 非空但 size == 0 时给空输出 (不分配单字节空串)
+    AgentxxString emptyView{};
+    auto          zeroSv = agentxx_string_view(text, 0);
+    XX_TEST_EXPECT_EQ(agentxx_ffi_strdup_n(&zeroSv, &emptyView), AGENTXX_FFI_OK);
+    XX_TEST_EXPECT_TRUE(emptyView.data == nullptr && emptyView.size == 0);
+    agentxx_ffi_string_free(&emptyView);
+
     // free(NULL) 与 free 空串都安全
     agentxx_ffi_free(nullptr);
     AgentxxString empty{};
@@ -2225,6 +2232,199 @@ void testSessionStoreOps() {
     fs::remove_all(tmpDir, cleanupEc);
 }
 
+/// 22) 客户端界面组: 入参校验 (未启用插件时合法入参给空结果, 非法入参给错误码)
+void testClientUiValidation() {
+    namespace fs = std::filesystem;
+
+    const auto tmpDir
+        = fs::temp_directory_path()
+          / ("ffi_client_ui_"
+             + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::error_code ec;
+    fs::create_directories(tmpDir, ec);
+
+    const std::string configJson
+        = utilxx_base::Json{
+              {"dataDir", tmpDir.generic_string()},
+              {"workDir", tmpDir.generic_string()},
+    }
+              .dump();
+    const std::string modelJson = utilxx_base::Json{
+        {"name",      "m"                 },
+        {"type",      "openai"            },
+        {"baseUrl",   "http://127.0.0.1:1"},
+        {"modelName", "m"                 },
+    }
+                                      .dump();
+
+    FfiTestClient client;
+    XX_TEST_EXPECT_TRUE(ffiCreate(client, configJson.c_str(), modelJson));
+
+    AgentxxString     out{};
+    AgentxxString     log{};
+    AgentxxStringView emptySv{};
+    auto              id = agentxx_string_view_cstr("plugin.example.panel");
+
+    // NULL 句柄
+    XX_TEST_EXPECT_EQ(
+        agentxx_ffi_client_ui_snapshot(nullptr, &out, &log),
+        AGENTXX_FFI_ERR_INVALID
+    );
+    agentxx_ffi_string_free(&out);
+    agentxx_ffi_string_free(&log);
+
+    // 未启用客户端插件: 合法入参回 OK + 空结果
+    XX_TEST_EXPECT_EQ(agentxx_ffi_client_ui_snapshot(client.a, &out, &log), AGENTXX_FFI_OK);
+    XX_TEST_EXPECT_TRUE(out.data != nullptr && std::strstr(out.data, "\"enabled\":false") != nullptr);
+    agentxx_ffi_string_free(&out);
+    agentxx_ffi_string_free(&log);
+
+    // 空 id 不能当“找不到内容”: 拼错的 id 会被误当成正常空结果
+    XX_TEST_EXPECT_EQ(
+        agentxx_ffi_client_ui_content(client.a, &emptySv, &out, &log),
+        AGENTXX_FFI_ERR_INVALID
+    );
+    agentxx_ffi_string_free(&out);
+    agentxx_ffi_string_free(&log);
+    XX_TEST_EXPECT_EQ(
+        agentxx_ffi_client_ui_request(client.a, &emptySv, 0, &out, &log),
+        AGENTXX_FFI_ERR_INVALID
+    );
+    agentxx_ffi_string_free(&out);
+    agentxx_ffi_string_free(&log);
+    XX_TEST_EXPECT_EQ(agentxx_ffi_client_ui_content(client.a, &id, &out, &log), AGENTXX_FFI_OK);
+    XX_TEST_EXPECT_TRUE(out.data != nullptr && std::strstr(out.data, "\"found\":false") != nullptr);
+    agentxx_ffi_string_free(&out);
+    agentxx_ffi_string_free(&log);
+
+    // 区域: 空 id / 负尺寸 → INVALID; 0 尺寸 (未知) 合法
+    XX_TEST_EXPECT_EQ(
+        agentxx_ffi_client_ui_region(client.a, &emptySv, 10, 10, 1, &log),
+        AGENTXX_FFI_ERR_INVALID
+    );
+    agentxx_ffi_string_free(&log);
+    XX_TEST_EXPECT_EQ(
+        agentxx_ffi_client_ui_region(client.a, &id, -1, 10, 1, &log),
+        AGENTXX_FFI_ERR_INVALID
+    );
+    agentxx_ffi_string_free(&log);
+    XX_TEST_EXPECT_EQ(
+        agentxx_ffi_client_ui_region(client.a, &id, 0, 0, 1, &log),
+        AGENTXX_FFI_OK
+    );
+    agentxx_ffi_string_free(&log);
+
+    // 连接状态: 只认四个取值 (空 = connecting), 拼错的大小写要报错
+    auto badState = agentxx_string_view_cstr("READY");
+    auto okState  = agentxx_string_view_cstr("ready");
+    XX_TEST_EXPECT_EQ(
+        agentxx_ffi_client_ui_client_state(client.a, &badState, nullptr, &log),
+        AGENTXX_FFI_ERR_INVALID
+    );
+    agentxx_ffi_string_free(&log);
+    XX_TEST_EXPECT_EQ(
+        agentxx_ffi_client_ui_client_state(client.a, &okState, nullptr, &log),
+        AGENTXX_FFI_OK
+    );
+    agentxx_ffi_string_free(&log);
+    XX_TEST_EXPECT_EQ(
+        agentxx_ffi_client_ui_client_state(client.a, &emptySv, nullptr, &log),
+        AGENTXX_FFI_OK
+    );
+    agentxx_ffi_string_free(&log);
+
+    // 工具行: 空 tool_call_id / 越界的 part → INVALID
+    AgentxxClientUiToolRowRequest row{};
+    row.struct_size = sizeof(row);
+    row.part        = AGENTXX_CLIENT_UI_TOOL_SUMMARY;
+    row.tool_name   = agentxx_string_view_cstr("read_file");
+    XX_TEST_EXPECT_EQ(
+        agentxx_ffi_client_ui_tool_row(client.a, &row, &out, &log),
+        AGENTXX_FFI_ERR_INVALID
+    );
+    agentxx_ffi_string_free(&out);
+    agentxx_ffi_string_free(&log);
+    row.tool_call_id = agentxx_string_view_cstr("call_1");
+    row.part         = static_cast<AgentxxClientUiToolPart>(7);
+    XX_TEST_EXPECT_EQ(
+        agentxx_ffi_client_ui_tool_row(client.a, &row, &out, &log),
+        AGENTXX_FFI_ERR_INVALID
+    );
+    agentxx_ffi_string_free(&out);
+    agentxx_ffi_string_free(&log);
+    row.part = AGENTXX_CLIENT_UI_TOOL_SUMMARY;
+    XX_TEST_EXPECT_EQ(agentxx_ffi_client_ui_tool_row(client.a, &row, &out, &log), AGENTXX_FFI_OK);
+    XX_TEST_EXPECT_TRUE(
+        out.data != nullptr && std::strstr(out.data, "\"matched\":false") != nullptr
+    );
+    agentxx_ffi_string_free(&out);
+    agentxx_ffi_string_free(&log);
+
+    // 动作: 越界的 kind / 空 name → INVALID; 合法 CALL → OK + handled:false
+    AgentxxClientUiAction action{};
+    action.struct_size = sizeof(action);
+    action.kind        = static_cast<AgentxxClientUiActionKind>(99);
+    action.name        = agentxx_string_view_cstr("a.do");
+    XX_TEST_EXPECT_EQ(
+        agentxx_ffi_client_ui_action(client.a, &action, &out, &log),
+        AGENTXX_FFI_ERR_INVALID
+    );
+    agentxx_ffi_string_free(&out);
+    agentxx_ffi_string_free(&log);
+    action.kind = AGENTXX_CLIENT_UI_ACTION_CALL;
+    action.name = emptySv;
+    XX_TEST_EXPECT_EQ(
+        agentxx_ffi_client_ui_action(client.a, &action, &out, &log),
+        AGENTXX_FFI_ERR_INVALID
+    );
+    agentxx_ffi_string_free(&out);
+    agentxx_ffi_string_free(&log);
+    action.name = agentxx_string_view_cstr("a.do");
+    XX_TEST_EXPECT_EQ(agentxx_ffi_client_ui_action(client.a, &action, &out, &log), AGENTXX_FFI_OK);
+    XX_TEST_EXPECT_TRUE(
+        out.data != nullptr && std::strstr(out.data, "\"handled\":false") != nullptr
+    );
+    agentxx_ffi_string_free(&out);
+    agentxx_ffi_string_free(&log);
+
+    // 命令 / 快捷键: 空 name / keys → INVALID; 合法入参 → OK + handled:false
+    XX_TEST_EXPECT_EQ(
+        agentxx_ffi_client_ui_command(client.a, &emptySv, nullptr, &out, &log),
+        AGENTXX_FFI_ERR_INVALID
+    );
+    agentxx_ffi_string_free(&out);
+    agentxx_ffi_string_free(&log);
+    auto commandName = agentxx_string_view_cstr("/hello");
+    XX_TEST_EXPECT_EQ(
+        agentxx_ffi_client_ui_command(client.a, &commandName, nullptr, &out, &log),
+        AGENTXX_FFI_OK
+    );
+    XX_TEST_EXPECT_TRUE(
+        out.data != nullptr && std::strstr(out.data, "\"handled\":false") != nullptr
+    );
+    agentxx_ffi_string_free(&out);
+    agentxx_ffi_string_free(&log);
+    XX_TEST_EXPECT_EQ(
+        agentxx_ffi_client_ui_keybind(client.a, &emptySv, &out, &log),
+        AGENTXX_FFI_ERR_INVALID
+    );
+    agentxx_ffi_string_free(&out);
+    agentxx_ffi_string_free(&log);
+    auto keys = agentxx_string_view_cstr("ctrl+k");
+    XX_TEST_EXPECT_EQ(agentxx_ffi_client_ui_keybind(client.a, &keys, &out, &log), AGENTXX_FFI_OK);
+    XX_TEST_EXPECT_TRUE(
+        out.data != nullptr && std::strstr(out.data, "\"handled\":false") != nullptr
+    );
+    agentxx_ffi_string_free(&out);
+    agentxx_ffi_string_free(&log);
+
+    // 未 start 的句柄可以销毁 (Created 状态)
+    XX_TEST_EXPECT_EQ(client.destroy(), AGENTXX_FFI_OK);
+
+    std::error_code cleanupEc;
+    fs::remove_all(tmpDir, cleanupEc);
+}
+
 } // namespace
 
 namespace agentxx {
@@ -2251,6 +2451,7 @@ agentxx::test::TestResult testFfiCApi() {
     testHeadless();
     testSessionStoreOps();
     testSessionListBrokenStore();
+    testClientUiValidation();
     return agentxx::test::TestResult(g_ffi_passed, g_ffi_failed);
 }
 

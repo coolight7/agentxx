@@ -81,6 +81,11 @@ int32_t emitHostToolResult(
 /// op 全集 (顺序即能力清单里的顺序)
 const std::vector<FfiOpDef>& opsDefinition();
 
+/// 能力清单 JSON: `{apiVersion, libraryVersion, ops, features}`
+/// - `agentxx_ffi_get_capabilities` (句柄为空与有句柄两条路径) 共用这一份,
+///   新增 op 或能力标记时只改这里
+std::string capabilitiesJson();
+
 /// 按名查 op; 未知名返回 nullptr
 const FfiOpDef* findOp(std::string_view name);
 
