@@ -65,12 +65,21 @@
 | `resource_real_tui_child` | 真实 TUI 子进程 + 真实 server | 客户端经**伪终端 (PTY)** 启动, 用"打字"驱动轮次 (仅 POSIX) |
 | `resource_plugin_attrib` | 同进程 | 逐个加载/卸载 5 个常用插件, 量化每个插件的边际内存与回收量 |
 | `resource_tui_longctx` | 同进程 + **真实 TUI** | 逐轮流式对话 + 展示历史注入, 累计内容 20M/100M/200M/1G/2G 五档; 回答"会话越聊越长时内存会不会涨" (第 19、20 节) |
+| `resource_server_longctx` | 同进程 + **仅 server 端** | 与上一行同一套驱动与五档采样点, 但客户端只作协议端点 (不启动 FTXUI、不加载客户端插件); 同档位与 TUI 形态的差值 = 界面线程 + 客户端插件 + 渲染缓存的代价 |
 
 聚合模块 `resource` 默认把**每个场景放到独立子进程**执行 (父进程合并各场景报告):
 内存基准要求各场景从相同的干净进程基线开始, 同进程连续运行时前一场景的堆 arena/
 页驻留/峰值 RSS 会污染后续场景的 startup 数据 (实测同进程连跑时 `plugin_attrib`
 基线由 12MB 变为 41MB, 峰值 RSS 也会继承前者)。`AGENTXX_BENCH_NO_ISOLATE=1`
 可退回同进程顺序运行 (快速验证)。
+
+两个长上下文模块 (`resource_tui_longctx` / `resource_server_longctx`) 单次运行要写
+GB 级会话库, 默认不跑在聚合 `resource` 里, 需要按名字单独指定。两者共用一套变量名,
+只是前缀不同: TUI 形态用 `AGENTXX_TUI_CTX_*`, 仅 server 形态用 `AGENTXX_SRV_CTX_*`;
+默认值相同 (采样点 20M/100M/200M/1G/2G, 单条 8 KB, 会话库开, 5 个 agent 插件);
+例如 `AGENTXX_SRV_CTX_POINTS=20M,100M` 只跑前两档。仅 server 形态的汇总表最后一列
+是"每轮ms" (区间内平均每轮耗时), TUI 形态是"帧ms"; 两个形态同档位的 RSS 差值就是
+界面线程 + 客户端插件 + 渲染缓存的代价 (同一进程里只差这几块)。
 
 真实两进程场景的轮次负载可用 `AGENTXX_BENCH_SCALE` (0.01~1.0, 默认 1.0) 缩放,
 报告 note 会标注实际使用的系数与目标 token 数。
@@ -1924,6 +1933,9 @@ set AGENTXX_TUI_CTX_MODEL_MAX=30000
   - 已否决的提速办法: 一轮注入多条 `next-step` 消息 —— 没赶上本轮 modelcall 边界的输入会被
     `rolloverLeftoverNextStepInputs` 合并成一条 `source=event:pending-rollover` 的 event
     输入, 展示行变成 57 KB 的合并行 (窗口 12~15 MB), 吞吐也只有 67 ms/条。
+- 同一套驱动与采样点另有**仅 server 形态** (`resource_server_longctx`): 服务端侧创建的内容相同,
+  客户端只作协议端点、不启动 FTXUI、不加载客户端插件, 环境变量前缀换成 `AGENTXX_SRV_CTX_`。
+  两个形态同档位的 RSS 差值就是界面线程 + 客户端插件 + 渲染缓存的代价。
 
 ### 20.2 结果 (两次运行, 同参数)
 

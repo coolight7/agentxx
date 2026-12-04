@@ -171,6 +171,9 @@ int main(int argn, char** argv) {
         {"resource_tui_longctx",
          "Real TUI long-context turns with streaming replies, sampled at 20M/100M/200M/1G/2G cumulative content bytes (after compaction)",
          agentxx::bench::benchResourceTuiLongCtx, true},
+        {"resource_server_longctx",
+         "Server-side only long-context turns (no TUI/client plugins), same 20M/100M/200M/1G/2G sampling points",
+         agentxx::bench::benchResourceServerLongCtx, true},
     };
 
     // 处理 --list

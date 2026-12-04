@@ -43,6 +43,13 @@ void benchResourcePluginAttrib();
 /// - 环境变量说明见该函数上方的注释 (AGENTXX_TUI_CTX_*)
 void benchResourceTuiLongCtx();
 
+/// 场景 6: 仅 server 形态的长上下文 (与场景 5 同一套驱动与五档采样点)
+/// - 同一个进程内创建 server 侧 (AgentHost + 插件 + 会话库 + 会话端点), 客户端只作协议端点:
+///   不启动 FTXUI、不加载客户端插件
+/// - 与场景 5 同档位的 RSS 差值 = 界面线程 + 客户端插件 + 渲染缓存的代价
+/// - 环境变量前缀 `AGENTXX_SRV_CTX_*` (各项含义与场景 5 相同)
+void benchResourceServerLongCtx();
+
 /// 运行全部真实运行场景
 void benchResourceRealAll();
 

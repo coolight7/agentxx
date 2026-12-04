@@ -3,6 +3,8 @@
 // - resource_server_only    : 真实 server 子进程单独运行 (无客户端常驻, bench 内 WS 客户端驱动负载)
 // - resource_real_tui_child : 真实 TUI 子进程 (伪终端驱动, 等同用户敲键盘) + 真实 server 子进程
 // - resource_plugin_attrib  : 逐插件加载/卸载的边际内存占用与回收量
+// - resource_tui_longctx    : 真实 TUI 长上下文, 累计内容 20M/100M/200M/1G/2G 五档
+// - resource_server_longctx : 仅 server 形态的同规格长上下文 (无界面线程、无客户端插件)
 //
 // 目标: 在尽量贴近真实使用的运行形态下采集内存/CPU/渲染性能数据, 并给出
 // 各部分模块的内存归属 (smaps 模块分解 + 逻辑内存统计 + 分阶段增量), 供优化前后对比。
@@ -2020,9 +2022,10 @@ inline std::string sizePointName(size_t bytes) {
 }
 
 /// 采集逻辑内存 (agent 会话 + TUI 侧 + 会话库磁盘), 与 real_tui 场景同一套统计口径
+/// - `tui` 为空时只采 agent 与磁盘: 仅 server 形态没有界面状态
 /// - `dataDir` 非空时额外给出会话库的磁盘字节 (`__store.*` 行不计入逻辑内存合计):
 ///   GB 级累计内容的场景里, 它就是"被转存到磁盘"的那一份
-inline void collectLogicalForTuiLongCtx(
+inline void collectLogicalForLongCtx(
     ResourceResult&                                          res,
     const std::shared_ptr<agent::CodeAgent>&                 agent,
     const std::shared_ptr<agentxx::client::TUIClientAgentIO>& tui,
@@ -2038,9 +2041,11 @@ inline void collectLogicalForTuiLongCtx(
         p.set_value();
     });
     p.get_future().wait();
-    if (auto snap = tui->sharedState().readSnapshot()) {
-        auto rows = collectTuiLogicalMem(*snap);
-        res.logical.insert(res.logical.end(), rows.begin(), rows.end());
+    if (tui) {
+        if (auto snap = tui->sharedState().readSnapshot()) {
+            auto rows = collectTuiLogicalMem(*snap);
+            res.logical.insert(res.logical.end(), rows.begin(), rows.end());
+        }
     }
     if (!dataDir.empty()) {
         auto storeRows = collectStoreLogicalMem(dataDir, sessionId);
@@ -2050,11 +2055,17 @@ inline void collectLogicalForTuiLongCtx(
 
 } // namespace
 
-/// 场景 5: 真实 TUI 长上下文 (真实流式回复 + 逐字渲染 + 超限自动压缩后的稳态)
+/// 场景 5/6: 长上下文 (真实流式回复 + 累计内容到 GB 级; 两种形态共用一套驱动)
 ///
-/// 装配与 `real_tui` 一致 (AgentHost + 插件 + Channel + 真实 FTXUI + 会话库),
-/// 区别是逐轮真实对话: 每轮发若干条 `msgBytes` 用户消息, mock LLM 把回复切成多帧流式
-/// 吐回, TUI 逐帧渲染; 累计内容字节到采样点就采一次内存/渲染/上下文数据。
+/// 两种形态的创建方式与采样点完全一致, 只有"客户端有没有界面"不同:
+/// - `withTui = true` (`resource_tui_longctx`): 创建的内容与 `real_tui` 相同
+///   (AgentHost + 插件 + Channel + 真实 FTXUI + 会话库), 回复逐帧渲染;
+/// - `withTui = false` (`resource_server_longctx`): 服务端侧创建的内容不变, 客户端只作为
+///   协议端点 (不启动 FTXUI、不加载客户端插件), 回答"只跑 server 时常驻内存/每轮耗时多少"。
+///   同一档位与 TUI 形态的 RSS 差值, 就是界面线程 + 客户端插件 + 渲染缓存的代价。
+///
+/// 逐轮真实对话: 每轮发若干条 `msgBytes` 用户消息, mock LLM 把回复切成多帧流式吐回,
+/// 累计内容字节到采样点就采一次内存/上下文/渲染数据。
 ///
 /// **累计内容怎么来到 GB 级** (两个模式):
 /// - `history` (默认): 先用真实轮次累积到 `REAL_BYTES`, 之后每个采样点把差额通过
@@ -2064,89 +2075,108 @@ inline void collectLogicalForTuiLongCtx(
 ///   (见 benchmark.md 第 19 节), 单条 8 KB 到 2 GB 需要 26 万轮 (几小时), 所以只适合
 ///   小型采样点; 它另外用来核对"逐轮累积"与"历史注入"两条路径的内存差异。
 ///
-/// - 环境变量 (均可选, 括号内为默认值):
-///     - `AGENTXX_TUI_CTX_POINTS` (20M,100M,200M,1G,2G) 采样点: **累计内容字节**
+/// - 环境变量 (均可选, 括号内为默认值; 前缀 `AGENTXX_TUI_CTX_` 为 TUI 形态,
+///   `AGENTXX_SRV_CTX_` 为仅 server 形态, 下面按 TUI 前缀列出):
+///     - `..._POINTS` (20M,100M,200M,1G,2G) 采样点: **累计内容字节**
 ///       (支持 K/M/G 后缀, 1024 进制); 累计量 = 用户消息字节 + 回复字节 + 注入历史字节
-///     - `AGENTXX_TUI_CTX_MODE` (history) `history` = 超出真实轮次预算的部分注入历史;
+///     - `..._MODE` (history) `history` = 超出真实轮次预算的部分注入历史;
 ///       `turns` = 全部真实轮次
-///     - `AGENTXX_TUI_CTX_REAL_BYTES` (2M) `history` 模式下用真实轮次累积多少内容
-///     - `AGENTXX_TUI_CTX_RESYNC` (1) 注入历史后让客户端重新尾窗同步一次
+///     - `..._REAL_BYTES` (2M) `history` 模式下用真实轮次累积多少内容 (支持 K/M/G 后缀)
+///     - `..._RESYNC` (1) 注入历史后让客户端重新尾窗同步一次
 ///       (使客户端持有的是"最近 100 条", 而不是注入前那批)
-///     - `AGENTXX_TUI_CTX_MSG_BYTES` (8192) 单条用户消息字节数 (也决定注入历史单条字节数)
-///     - `AGENTXX_TUI_CTX_INPUTS_PER_TURN` (1) 一轮注入多少条消息
-///     - `AGENTXX_TUI_CTX_REPLY_BYTES` (600) mock 回复正文字节数
-///     - `AGENTXX_TUI_CTX_MODEL_MAX` (300000) 模型上下文上限 (达 75% 触发自动压缩)
-///     - `AGENTXX_TUI_CTX_STREAM_CHUNKS` (48) 回复切成多少个 SSE 帧
-///     - `AGENTXX_TUI_CTX_CHUNK_DELAY_MS` (1) 帧间停顿 (毫秒)
-///     - `AGENTXX_TUI_CTX_PLUGINS` (1) 是否加载 5 个基准插件
-///     - `AGENTXX_TUI_CTX_SESSION_STORE` (1) 是否启用会话库 (关掉后展示历史不淘汰)
-///     - `AGENTXX_TUI_CTX_MAX_ROUNDS` (20000) 驱动批次上限 (一批 = 一轮)
-///     - `AGENTXX_TUI_CTX_ROUND_TIMEOUT_MS` (180000) 单批等待上限
-void benchResourceTuiLongCtx() {
+///     - `..._MSG_BYTES` (8192) 单条用户消息字节数 (也决定注入历史单条字节数)
+///     - `..._INPUTS_PER_TURN` (1) 一轮注入多少条消息
+///     - `..._REPLY_BYTES` (600) mock 回复正文字节数
+///     - `..._MODEL_MAX` (300000) 模型上下文上限 (达 75% 触发自动压缩)
+///     - `..._STREAM_CHUNKS` (48) 回复切成多少个 SSE 帧
+///     - `..._CHUNK_DELAY_MS` (1) 帧间停顿 (毫秒)
+///     - `..._PLUGINS` (1) 是否加载 5 个基准插件 (仅 server 形态的客户端插件恒不加载)
+///     - `..._SESSION_STORE` (1) 是否启用会话库 (关掉后展示历史不淘汰)
+///     - `..._MAX_ROUNDS` (20000) 驱动批次上限 (一批 = 一轮)
+///     - `..._ROUND_TIMEOUT_MS` (180000) 单批等待上限
+static void runLongCtxScenario(bool withTui) {
 #ifndef AGENTXX_BUILD_CLIENT
-    std::cout << "  [resource][tui_longctx] skipped: AGENTXX_BUILD_CLIENT not enabled"
-              << std::endl;
+    std::cout << fmt::format(
+        "  [resource][{}] skipped: AGENTXX_BUILD_CLIENT not enabled\n",
+        withTui ? "tui_longctx" : "server_longctx"
+    );
     return;
 #else
-    std::cout << "\n=== Resource Benchmark: 真实 TUI 长上下文 (流式回复 + 自动压缩) ==="
-              << std::endl;
+    // 两种形态共用的驱动/采样实现: 只有"是否启动 FTXUI、是否加载客户端插件、
+    // 是否统计帧耗时"这几处按 withTui 分支, 其余顺序保持原样
+    const std::string scenario  = withTui ? "tui_longctx" : "server_longctx";
+    const std::string envPrefix = withTui ? "AGENTXX_TUI_CTX_" : "AGENTXX_SRV_CTX_";
+    const std::string tag       = fmt::format("[{}]", scenario);
+    std::cout << fmt::format(
+        "\n=== Resource Benchmark: {} ===\n",
+        withTui ? "真实 TUI 长上下文 (流式回复 + 自动压缩)"
+                : "仅 server 端长上下文 (无 TUI 客户端)"
+    );
 
-    auto envSize = [](std::string_view name, size_t def) -> size_t {
-        if (auto v = utilxx_base::ApplicationEnv::instance().get(name)) {
+    auto envSize = [&envPrefix](std::string_view name, size_t def) -> size_t {
+        if (auto v
+            = utilxx_base::ApplicationEnv::instance().get(envPrefix + std::string{name})) {
             return static_cast<size_t>(std::strtoull(v->c_str(), nullptr, 10));
         }
         return def;
     };
-    auto envText = [](std::string_view name, std::string_view def) -> std::string {
-        if (auto v = utilxx_base::ApplicationEnv::instance().get(name)) {
+    auto envText = [&envPrefix](std::string_view name, std::string_view def) -> std::string {
+        if (auto v
+            = utilxx_base::ApplicationEnv::instance().get(envPrefix + std::string{name})) {
             return *v;
         }
         return std::string{def};
     };
 
+    /// 尺寸类变量: 支持 K/M/G 后缀 (与采样点同一套解析), 解析不出时用默认值
+    auto envBytes = [&](std::string_view name, size_t def) -> size_t {
+        const auto parsed = parseSizePoints(envText(name, ""));
+        return parsed.empty() ? def : parsed.front();
+    };
+
     const auto  points    = parseSizePoints(
-        envText("AGENTXX_TUI_CTX_POINTS", "20M,100M,200M,1G,2G")
+        envText("POINTS", "20M,100M,200M,1G,2G")
     );
-    const std::string mode = envText("AGENTXX_TUI_CTX_MODE", "history");
-    const size_t msgBytes  = envSize("AGENTXX_TUI_CTX_MSG_BYTES", 8192);
-    const size_t inputsPerTurn = std::max<size_t>(1, envSize("AGENTXX_TUI_CTX_INPUTS_PER_TURN", 1));
+    const std::string mode = envText("MODE", "history");
+    const size_t msgBytes  = envSize("MSG_BYTES", 8192);
+    const size_t inputsPerTurn = std::max<size_t>(1, envSize("INPUTS_PER_TURN", 1));
     const size_t realBytes = (mode == "turns")
                                  ? std::numeric_limits<size_t>::max()
-                                 : envSize("AGENTXX_TUI_CTX_REAL_BYTES", 2 * 1024 * 1024);
-    const bool   resyncAfterSeed = envSize("AGENTXX_TUI_CTX_RESYNC", 1) != 0;
-    const size_t modelMax  = envSize("AGENTXX_TUI_CTX_MODEL_MAX", 300000);
-    const size_t chunks    = envSize("AGENTXX_TUI_CTX_STREAM_CHUNKS", 48);
-    const int    chunkMs   = static_cast<int>(envSize("AGENTXX_TUI_CTX_CHUNK_DELAY_MS", 1));
-    const size_t replyBytes = envSize("AGENTXX_TUI_CTX_REPLY_BYTES", 600);
-    const bool   usePlugins = envSize("AGENTXX_TUI_CTX_PLUGINS", 1) != 0;
-    const bool   useStore   = envSize("AGENTXX_TUI_CTX_SESSION_STORE", 1) != 0;
-    const size_t maxRounds  = envSize("AGENTXX_TUI_CTX_MAX_ROUNDS", 20000);
-    const int    roundTimeoutMs = static_cast<int>(envSize("AGENTXX_TUI_CTX_ROUND_TIMEOUT_MS", 180000));
+                                 : envBytes("REAL_BYTES", 2 * 1024 * 1024);
+    const bool   resyncAfterSeed = envSize("RESYNC", 1) != 0;
+    const size_t modelMax  = envSize("MODEL_MAX", 300000);
+    const size_t chunks    = envSize("STREAM_CHUNKS", 48);
+    const int    chunkMs   = static_cast<int>(envSize("CHUNK_DELAY_MS", 1));
+    const size_t replyBytes = envSize("REPLY_BYTES", 600);
+    const bool   usePlugins = envSize("PLUGINS", 1) != 0;
+    const bool   useStore   = envSize("SESSION_STORE", 1) != 0;
+    const size_t maxRounds  = envSize("MAX_ROUNDS", 20000);
+    const int    roundTimeoutMs = static_cast<int>(envSize("ROUND_TIMEOUT_MS", 180000));
 
     if (points.empty()) {
-        std::cout << "  [resource][tui_longctx] 采样点为空, 跳过" << std::endl;
+        std::cout << fmt::format("  [resource]{} 采样点为空, 跳过", tag) << std::endl;
         return;
     }
     if (msgBytes == 0) {
-        std::cout << "  [resource][tui_longctx] 单条消息字节数为 0, 跳过" << std::endl;
+        std::cout << fmt::format("  [resource]{} 单条消息字节数为 0, 跳过", tag) << std::endl;
         return;
     }
 
     auto  sim      = startStreamingLlmSim(replyBytes, chunks, chunkMs);
-    auto  tmpDir   = createBenchTempDir("bench_tui_longctx");
+    auto  tmpDir   = createBenchTempDir("bench_" + scenario);
     auto& reporter = BenchReporter::instance();
 
     MemPhaseTracker phaseTracker(0, "self");
     // 阶段常驻分解: 看清每个阶段新增的 RSS 是代码页 (exe/系统 DLL/插件) 还是堆
-    auto dumpPhaseBreakdown = [](std::ostream& os, const std::string& label) {
+    auto dumpPhaseBreakdown = [&tag](std::ostream& os, const std::string& label) {
         auto bd = sampleModuleBreakdown(0, 0);
         if (!bd.valid) {
-            os << fmt::format("  [tui_longctx] {} 分解不可用: {}\n", label, bd.note);
+            os << fmt::format("  {} {} 分解不可用: {}\n", tag, label, bd.note);
             return;
         }
         printKindSummary(bd, "阶段 " + label, os);
     };
-    phaseTracker.mark("process_base", "仅流式 mock LLM 服务; agent/TUI 未构建");
+    phaseTracker.mark("process_base", "仅流式 mock LLM 服务; agent/客户端未构建");
     dumpPhaseBreakdown(std::cout, "process_base");
 
     auto agentConfig                = std::make_shared<agent::AgentConfig>();
@@ -2202,36 +2232,47 @@ void benchResourceTuiLongCtx() {
     tui->setDataDir((tmpDir / "data").string());
     tui->setWorkDir(tmpDir.string());
 
+    // 客户端端点: 两种形态都要一个端点来驱动轮次; 仅 server 形态不启动界面、
+    // 不加载客户端插件 (界面与客户端插件都属于 TUI 侧的代价)
     auto pluginMgr = std::make_shared<agentxx::plugin::ClientPluginManager>(clientEx);
     pluginMgr->setUiAdapter(std::make_shared<agentxx::client::TuiPluginAdapter>(tui));
     pluginMgr->setSessionId(sessionId);
     tui->setPluginManager(pluginMgr);
     tui->setEventSink(pluginMgr);
 
-    // TUI 绘制到 fd 1: 本次只看内存/帧数, 输出直接丢弃 (否则长跑会写出 GB 级转义序列)
     std::ostringstream console;
     StdoutCapture      capture(false, "");
-    tui->start();
-    bool firstFrameOk = waitTuiFrames(tui, 1, 5000);
-    phaseTracker.mark(
-        "tui_started",
-        fmt::format("FTXUI 界面线程启动, 首帧{}", firstFrameOk ? "已渲染" : "超时")
-    );
-    dumpPhaseBreakdown(console, "tui_started");
+    if (withTui) {
+        // TUI 绘制到 fd 1: 本次只看内存/帧数, 输出直接丢弃
+        // (否则长跑会写出 GB 级转义序列)
+        tui->start();
+        bool firstFrameOk = waitTuiFrames(tui, 1, 5000);
+        phaseTracker.mark(
+            "tui_started",
+            fmt::format("FTXUI 界面线程启动, 首帧{}", firstFrameOk ? "已渲染" : "超时")
+        );
+        dumpPhaseBreakdown(console, "tui_started");
 
-    std::atomic<bool> pluginsLoaded{false};
-    asio::co_spawn(
-        clientEx,
-        [&]() -> asio::awaitable<void> {
-            co_await pluginMgr->loadConfiguredClientPlugins(agentConfig->plugins);
-            pluginsLoaded.store(true);
-            co_return;
-        },
-        asio::detached
-    );
-    while (!pluginsLoaded.load()) {
-        clientCtx.poll();
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::atomic<bool> pluginsLoaded{false};
+        asio::co_spawn(
+            clientEx,
+            [&]() -> asio::awaitable<void> {
+                co_await pluginMgr->loadConfiguredClientPlugins(agentConfig->plugins);
+                pluginsLoaded.store(true);
+                co_return;
+            },
+            asio::detached
+        );
+        while (!pluginsLoaded.load()) {
+            clientCtx.poll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    } else {
+        phaseTracker.mark(
+            "client_endpoint_ready",
+            "协议端点已建立 (不启动 FTXUI, 不加载客户端插件)"
+        );
+        dumpPhaseBreakdown(console, "client_endpoint_ready");
     }
 
     auto agentEx = agent->ioCtx->get_executor();
@@ -2280,7 +2321,10 @@ void benchResourceTuiLongCtx() {
             }
             co_await agent->init();
             host->attachRoot(agent);
-            tui->requestAppendComponentInfo(sessionId);
+            if (withTui) {
+                // 仅界面形态需要组件面板数据; server 形态没地方展示它
+                tui->requestAppendComponentInfo(sessionId);
+            }
             tui->onServerReady();
             serverReady.store(true);
             co_await serverIO->run();
@@ -2424,8 +2468,9 @@ void benchResourceTuiLongCtx() {
         }
         auto snap = readSession();
         std::cerr << fmt::format(
-            "  [tui_longctx] 等待轮次终态超时 ({} ms): 轮次={} 终态={} ({}) idle={} 队列={} "
+            "  {} 等待轮次终态超时 ({} ms): 轮次={} 终态={} ({}) idle={} 队列={} "
             "待注入={} 上下文={}\n",
+            tag,
             timeoutMs,
             snap.turnsStarted,
             snap.turnsEnded,
@@ -2526,7 +2571,7 @@ void benchResourceTuiLongCtx() {
         auto before = readSession();
         tui->sendToPeer(agent::WireUserInput{sessionId, "hello"});
         if (!waitBurstIdle(before, roundTimeoutMs)) {
-            console << "  [tui_longctx] 预热轮超时, 继续\n";
+            console << fmt::format("  {} 预热轮超时, 继续\n", tag);
         }
     }
     phaseTracker.mark("warmup_turn_done", "首轮流式对话完成");
@@ -2570,9 +2615,10 @@ void benchResourceTuiLongCtx() {
     };
 
     console << fmt::format(
-        "  [tui_longctx] 模式 {} (真实轮次预算 {}), 每轮 {} 条 x {} 字节 ({} token/条) + 回复 {} "
+        "  {} 模式 {} (真实轮次预算 {}), 每轮 {} 条 x {} 字节 ({} token/条) + 回复 {} "
         "字节 ({} token) = {} /轮; 模型上限 {} token ({}% 压缩), SSE {} 帧/回复, 帧间隔 {} ms, "
         "会话库 {}\n",
+        tag,
         mode,
         realBytes == std::numeric_limits<size_t>::max() ? std::string{"不限"}
                                                         : fmtSize(realBytes),
@@ -2590,7 +2636,7 @@ void benchResourceTuiLongCtx() {
     );
 
     if (userTokensPerRound == 0) {
-        console << "  [tui_longctx] token 估算异常 (0), 结束\n";
+        console << fmt::format("  {} token 估算异常 (0), 结束\n", tag);
         tui->stop();
         capture.restore();
         std::cout << console.str();
@@ -2604,9 +2650,11 @@ void benchResourceTuiLongCtx() {
     size_t              cumulative      = 0;
     size_t              nextPoint       = 0;
     CpuWindow           cpuWin          = cpuBegin(0);
-    uint64_t            lastFrames      = 0;
-    auto                lastFrameStats  = tui->frameStats();
-    uint64_t            lastCompactions = 0;
+    // 只统计 TUI 形态的帧耗时; server 形态没有界面线程, 帧统计恒为 0
+    uint64_t lastFrames = 0;
+    auto     lastFrameStats
+        = withTui ? tui->frameStats() : agentxx::client::TUIClientAgentIO::FrameStats{};
+    uint64_t lastCompactions = 0;
     // 区间统计 (上次采样到本次采样之间): 轮数、活上下文峰值、耗时
     size_t intervalRounds  = 0;
     size_t intervalMaxLive = 0;
@@ -2649,6 +2697,9 @@ void benchResourceTuiLongCtx() {
         size_t seededBytes     = 0; ///< 其中来自注入展示历史的内容
         size_t realBytes       = 0; ///< 其中来自真实轮次的内容
         int64_t seedMs         = 0; ///< 本次采样前注入历史耗时 (毫秒)
+        int64_t resyncMs       = 0; ///< 注入后客户端重新尾窗同步耗时 (毫秒)
+        /// 区间内平均每轮耗时 (不含注入历史与重新同步): 仅 server 形态直接看它
+        double intervalAvgMs = -1.0;
     };
 
     std::vector<ResourceResult> samples;
@@ -2662,13 +2713,14 @@ void benchResourceTuiLongCtx() {
         const auto   before = readSession();
         const size_t sent   = sendBurst(msgsSent, inputsPerTurn);
         if (sent == 0) {
-            console << "  [tui_longctx] 一批消息未发出, 停止驱动\n";
+            console << fmt::format("  {} 一批消息未发出, 停止驱动\n", tag);
             return false;
         }
         msgsSent += sent;
         if (!waitBurstIdle(before, roundTimeoutMs)) {
             console << fmt::format(
-                "  [tui_longctx] 第 {} 轮 ({} 条消息) {} ms 未完成, 停止驱动\n",
+                "  {} 第 {} 轮 ({} 条消息) {} ms 未完成, 停止驱动\n",
+                tag,
                 round + 1,
                 sent,
                 roundTimeoutMs
@@ -2682,7 +2734,8 @@ void benchResourceTuiLongCtx() {
         // 长跑进度: 直接写 stderr (stdout 交给 console 缓冲, 结束才输出)
         if (round <= 3 || round % 50 == 0) {
             std::cerr << fmt::format(
-                "  [tui_longctx] 第 {} 轮完成 ({} 条消息), 累计内容 {}\n",
+                "  {} 第 {} 轮完成 ({} 条消息), 累计内容 {}\n",
+                tag,
                 round,
                 msgsSent,
                 fmtSize(cumulative)
@@ -2701,7 +2754,8 @@ void benchResourceTuiLongCtx() {
             }
         }
         // (2) 差额注入展示历史 (history 模式)
-        int64_t seedMs = 0;
+        int64_t seedMs   = 0;
+        int64_t resyncMs = 0;
         if (cumulative < target) {
             const auto   seedStart = std::chrono::steady_clock::now();
             const size_t need      = target - cumulative;
@@ -2714,7 +2768,8 @@ void benchResourceTuiLongCtx() {
             seededTotal += seeded;
             cumulative  += seeded;
             console << fmt::format(
-                "  [tui_longctx] 注入展示历史 {} ({} 条, 耗时 {:.1f} s), 累计 {}\n",
+                "  {} 注入展示历史 {} ({} 条, 耗时 {:.1f} s), 累计 {}\n",
+                tag,
                 fmtSize(seeded),
                 rows,
                 static_cast<double>(seedMs) / 1000.0,
@@ -2723,6 +2778,7 @@ void benchResourceTuiLongCtx() {
             // 注入后让客户端重新同步一次: 让客户端持有"最近 100 条展示历史"
             // (注入的历史没有经 wire 下发, 不重新同步的话客户端还拿着注入前的窗口)
             if (resyncAfterSeed) {
+                const auto resyncStart = std::chrono::steady_clock::now();
                 tui->sendToPeer(agent::WireHello{sessionId, "", 0, "", "en", 0, 100});
                 // 等客户端消息数稳定 (尾部同步 + 本地窗口裁剪完成)
                 size_t lastCount = std::numeric_limits<size_t>::max();
@@ -2737,6 +2793,10 @@ void benchResourceTuiLongCtx() {
                     lastCount = now;
                     std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 }
+                resyncMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - resyncStart
+                )
+                               .count();
             }
             // 注入后再跑一轮真实对话: 让每个采样点都落在"轮次刚结束"的同一状态,
             // 同时核实注入的历史不影响后续真实轮次
@@ -2746,7 +2806,8 @@ void benchResourceTuiLongCtx() {
         }
         if (cumulative < target) {
             console << fmt::format(
-                "  [tui_longctx] 累计 {} 未达到采样点 {}, 停止驱动\n",
+                "  {} 累计 {} 未达到采样点 {}, 停止驱动\n",
+                tag,
                 fmtSize(cumulative),
                 fmtSize(target)
             );
@@ -2765,6 +2826,7 @@ void benchResourceTuiLongCtx() {
             extra.seededBytes = seededTotal;
             extra.realBytes   = cumulative > seededTotal ? cumulative - seededTotal : 0;
             extra.seedMs      = seedMs;
+            extra.resyncMs    = resyncMs;
             if (agent->agentContext->metrics) {
                 extra.compactions = agent->agentContext->metrics->compactions();
             }
@@ -2780,7 +2842,7 @@ void benchResourceTuiLongCtx() {
                 = snap.viewWindowBytes + snap.llmBytes + extra.clientBytes;
 
             ResourceResult res;
-            res.mode          = "tui_longctx";
+            res.mode          = scenario;
             res.side          = "self";
             res.point         = sizePointName(target);
             res.tokens        = cumulative;
@@ -2793,13 +2855,16 @@ void benchResourceTuiLongCtx() {
             res.cpu           = cpuWin.result;
             cpuWin            = cpuBegin(0);
 
-            const auto fs = tui->frameStats();
-            res.frames     = fs.frames - lastFrames;
-            res.frameAvgMs = (res.frames > 0)
-                                 ? (fs.totalRenderMs - lastFrameStats.totalRenderMs) / res.frames
-                                 : -1.0;
-            lastFrames     = fs.frames;
-            lastFrameStats = fs;
+            if (withTui) {
+                const auto fs  = tui->frameStats();
+                res.frames     = fs.frames - lastFrames;
+                res.frameAvgMs = (res.frames > 0)
+                                     ? (fs.totalRenderMs - lastFrameStats.totalRenderMs)
+                                           / res.frames
+                                     : -1.0;
+                lastFrames     = fs.frames;
+                lastFrameStats = fs;
+            }
 
             const uint64_t compactionDelta = extra.compactions - lastCompactions;
             lastCompactions                = extra.compactions;
@@ -2815,14 +2880,26 @@ void benchResourceTuiLongCtx() {
                       .count();
             const double avgRoundMs
                 = intervalRounds > 0
-                      ? static_cast<double>(std::max<int64_t>(0, intervalMs - extra.seedMs))
+                      ? static_cast<double>(std::max<int64_t>(
+                            0,
+                            intervalMs - extra.seedMs - extra.resyncMs
+                        ))
                             / intervalRounds
                       : -1.0;
+            extra.intervalAvgMs = avgRoundMs;
+            // 两种形态只差在这一段说明与汇总表最后一列: TUI 看帧, server 看每轮耗时
+            const std::string endpointLabel = withTui ? "客户端" : "协议端点";
+            std::string       paceNote;
+            if (withTui) {
+                paceNote = fmt::format("渲染 {} 帧/平均 {:.3f} ms", res.frames, res.frameAvgMs);
+            } else {
+                paceNote = "无界面渲染 (仅协议端点)";
+            }
             res.note = fmt::format(
                 "累计内容 {} (真实轮次 {} + 注入历史 {}; 第 {} 轮/共 {} 条); 服务端回报用量 {}"
                 " token; 活上下文 {} / 上限 {} (区间峰值 {}); 压缩 {} 次 (累计 {}); 展示窗口 {}"
-                " 条/{}/总 {} 条; 客户端 {} 条/{}; 内存内容合计 {}; 会话库磁盘 {}; 区间 {} 轮 + 注入"
-                " {:.1f} s (每轮均 {:.0f} ms); 渲染 {} 帧/平均 {:.3f} ms",
+                " 条/{}/总 {} 条; {} {} 条/{}; 内存内容合计 {}; 会话库磁盘 {}; 区间 {} 轮 + 注入"
+                " {:.1f} s/同步 {:.1f} s (每轮均 {:.0f} ms); {}; 传输 client→server {} / server→client {}",
                 fmtSize(cumulative),
                 fmtSize(extra.realBytes),
                 fmtSize(extra.seededBytes),
@@ -2837,18 +2914,28 @@ void benchResourceTuiLongCtx() {
                 snap.viewWindowCount,
                 fmtSize(snap.viewWindowBytes),
                 snap.viewTotalCount,
+                endpointLabel,
                 extra.clientMsgs,
                 fmtSize(extra.clientBytes),
                 fmtSize(extra.memContentBytes),
                 fmtSize(extra.storeBytes),
                 intervalRounds,
                 static_cast<double>(extra.seedMs) / 1000.0,
+                static_cast<double>(extra.resyncMs) / 1000.0,
                 avgRoundMs,
-                res.frames,
-                res.frameAvgMs
+                paceNote,
+                countingClient->sends->load(),
+                countingClient->recvs->load()
             );
 
-            collectLogicalForTuiLongCtx(res, agent, tui, sessionId, agentConfig->dataDir);
+            // server 形态没有界面状态: 只采 agent 侧与会话库
+            collectLogicalForLongCtx(
+                res,
+                agent,
+                withTui ? tui : nullptr,
+                sessionId,
+                agentConfig->dataDir
+            );
             // 不在采样点做 malloc_trim/_heapmin: 它会提前把空闲页归还系统,
             // 后面的采样点就量不到真实稳态 (端点之间的回收行为也会被抹平)
             fillResourceMemDetail(res, 0, true, false);
@@ -2862,10 +2949,14 @@ void benchResourceTuiLongCtx() {
                 full.totalRssMB = res.rssMB;
                 full.totalPssMB = res.mem.pssMB;
                 full.heap       = res.heapStat;
-                printKindSummary(full, fmt::format("tui_longctx {} 常驻分解", res.point), console);
+                printKindSummary(
+                    full,
+                    fmt::format("{} {} 常驻分解", scenario, res.point),
+                    console
+                );
                 printModuleBreakdown(
                     full,
-                    fmt::format("tui_longctx {} 模块", res.point),
+                    fmt::format("{} {} 模块", scenario, res.point),
                     14,
                     console
                 );
@@ -2889,13 +2980,14 @@ void benchResourceTuiLongCtx() {
         }
     }
 
-    phaseTracker.printTable("tui_longctx 分阶段内存", console);
-    reporter.attachPhases("tui_longctx", "self", phaseTracker.samples());
+    phaseTracker.printTable(scenario + " 分阶段内存", console);
+    reporter.attachPhases(scenario, "self", phaseTracker.samples());
 
     // ---- 汇总表: 各采样点的规模/磁盘/内存/渲染 ----
     console << fmt::format(
-        "\n  [tui_longctx] 采样汇总 (模式 {}; 累计内容 {} = 真实轮次 {} + 注入历史 {}; 共 {} 轮 / "
+        "\n  {} 采样汇总 (模式 {}; 累计内容 {} = 真实轮次 {} + 注入历史 {}; 共 {} 轮 / "
         "{} 条消息, 驱动总耗时 {:.1f} s, mock 普通轮次 {} / 压缩 {} 次)\n",
+        tag,
         mode,
         fmtSize(cumulative),
         fmtSize(cumulative > seededTotal ? cumulative - seededTotal : 0),
@@ -2917,13 +3009,17 @@ void benchResourceTuiLongCtx() {
         "私有",
         "峰值RSS",
         "线程",
-        "帧ms"
+        withTui ? "帧ms" : "每轮ms"
     );
     for (size_t i = 0; i < samples.size(); ++i) {
         const auto& r = samples[i];
         const auto& e = extras[i];
+        // TUI 看平均帧耗时, server 看区间平均每轮耗时; 无数据时打 "-"
+        const double pace = withTui ? r.frameAvgMs : e.intervalAvgMs;
+        const std::string paceText
+            = pace >= 0.0 ? fmt::format("{:.3f}", pace) : std::string{"-"};
         console << fmt::format(
-            "    {:<9} {:>10} {:>11} {:>11} {:>10} {:>8.2f} {:>8.2f} {:>8.2f} {:>6} {:>7.3}\n",
+            "    {:<9} {:>10} {:>11} {:>11} {:>10} {:>8.2f} {:>8.2f} {:>8.2f} {:>6} {:>7}\n",
             r.point,
             fmtSize(r.tokens),
             fmtSize(e.storeBytes),
@@ -2933,7 +3029,7 @@ void benchResourceTuiLongCtx() {
             r.privateMB,
             r.mem.peakRssMB,
             r.mem.threads,
-            r.frameAvgMs
+            paceText
         );
     }
 
@@ -2970,6 +3066,14 @@ void benchResourceTuiLongCtx() {
     std::error_code ec;
     std::filesystem::remove_all(tmpDir, ec);
 #endif
+}
+
+void benchResourceTuiLongCtx() {
+    runLongCtxScenario(true);
+}
+
+void benchResourceServerLongCtx() {
+    runLongCtxScenario(false);
 }
 
 void benchResourceRealAll() {
