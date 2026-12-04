@@ -604,8 +604,7 @@ public:
     /// 清理指定 thread 的全部中间件状态 (graphData 与各 handle states)
     /// - 供一次性会话 (subagent、headless run) 结束后的资源回收, 防止按 thread 累积泄漏
     ///   (Session 由 SessionStore::remove 另行移除)
-    /// - 共享存储的最近条目缓存由 `AgentContext::store` 自己清理
-    ///   (见 [agentxx::store::ValueStore::forgetSession])
+    /// - 共享存储只写会话库, 不按 thread 保留内存状态, 无需在这里清理
     /// - 须由 agent io 线程调用 (与状态读写同一线程)
     void cleanupSession(std::string_view sessionId);
 

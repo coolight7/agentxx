@@ -172,19 +172,8 @@ inline std::vector<LogicalMemRow> collectAgentLogicalMem(
         );
     }
 
-    // ---- 中间件状态 (graph data) / 共享存储缓存 ----
+    // ---- 中间件状态 (graph data) ----
     if (ctx->middlewareHandleContext) {
-        // 共享存储: 内容在会话库/主程序库里, 内存只有每个 (作用域, 命名空间)
-        // 最近几条 (大值不进缓存)
-        if (ctx->store) {
-            const auto recent = ctx->store->recentSnapshot();
-            rows.push_back(
-                {"agent.middleware.share_store",
-                 recent.bytes,
-                 recent.entries,
-                 "share_store 按命名空间保留的最近条目 (内容存库) + 节点开销"}
-            );
-        }
         size_t graphSessionCount = ctx->middlewareHandleContext->graphData.size();
         rows.push_back(
             {"agent.middleware.graph_data",

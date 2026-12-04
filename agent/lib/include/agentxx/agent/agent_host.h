@@ -158,12 +158,6 @@ public:
     ///   `mountAgentAsync` 挂载 (见 `BaseAgent::init` 的 `plugin_mount` 步骤)
     std::shared_ptr<agentxx::plugin::PluginManager> pluginHost() const;
 
-    /// 本进程的存储后端登记 (按数据目录一份)
-    /// - agent / 主程序作用域的共享存储写在 `{dataDir}/sqlite/store/` 下
-    /// - [dataDir] 为空时返回空指针 (调用方退回内存)
-    /// - 多个 agent 共用同一数据目录时拿到同一个登记表 (库文件不会各建一份)
-    std::shared_ptr<agentxx::store::StoreRegistry> storeRegistry(std::string_view dataDir);
-
     /// 加载插件加载表 (拓扑排序 + 依赖 + 内置/外置 + create + start)
     /// - 必须在 agent `init` 之前完成: 插件只加载一次, 各 agent 只挂载
     /// - 重复调用无副作用; 列表为空时直接返回
@@ -503,10 +497,6 @@ private:
     /// 插件管理器 (进程一份; **构造即建**, 并自带插件执行线程与工作池)
     /// - 声明在 roots_ 之前: 成员逆序析构, 这样 agent 先释放 (拆挂载) 再关管理器
     std::shared_ptr<agentxx::plugin::PluginManager> pluginHost_;
-    /// 存储后端登记 (数据目录 -> 登记表; 需锁: 插件线程可能卸根)
-    mutable std::mutex storeRegistriesMutex_;
-    std::map<std::string, std::shared_ptr<agentxx::store::StoreRegistry>, std::less<>>
-        storeRegistries_;
     /// 配置里的插件是否已加载过 ([loadPluginsAsync] 的本幂标志)
     bool pluginsLoaded_ = false;
     /// 已挂载的根 (含内置根; 按挂载顺序)

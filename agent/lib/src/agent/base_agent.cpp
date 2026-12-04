@@ -483,18 +483,11 @@ asio::awaitable<void> BaseAgent::init() {
             // 保证两边写的是同一份 id 空间。
             if (!agentContext->store) {
                 notifyInitProgress("初始化共享存储 ...");
-                std::shared_ptr<agentxx::store::StoreRegistry> registry;
-                if (auto hostPtr = agentContext->host.lock(); hostPtr) {
-                    registry = hostPtr->storeRegistry(config->dataDir);
-                } else if (!config->dataDir.empty()) {
-                    registry
-                        = std::make_shared<agentxx::store::StoreRegistry>(config->dataDir);
-                }
-                agentContext->store = std::make_shared<agentxx::store::ValueStore>(
-                    std::move(registry),
-                    agentContext->sessions ? agentContext->sessions->sessionStore : nullptr,
-                    agentContext->agentId.empty() ? std::string{"root"} : agentContext->agentId
-                );
+                // 存储只写会话库; 子代理已在创建时绑定到父会话的存储, 这里不覆盖
+                auto sessions = agentContext->sessions ? agentContext->sessions->sessionStore
+                                                       : nullptr;
+                agentContext->store
+                    = std::make_shared<agentxx::store::ValueStore>(std::move(sessions));
             }
             co_return;
         },
@@ -1728,7 +1721,7 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
     if (agentContext->agentConfig && agentContext->agentConfig->userInputSummaryLimitLength > 0) {
         auto offload = agentxx::util::offloadShareStoreIfOversized(
             agentContext,
-            agentxx::store::sessionScope(sessionId),
+            sessionId,
             agentxx::store::StoreNamespace::Input,
             processedInput,
             agentContext->agentConfig->userInputSummaryLimitLength
@@ -2354,10 +2347,6 @@ asio::awaitable<BaseAgent::SimpleRunResult> BaseAgent::runInternalAsync(
     if (cleanupAfter) {
         if (agentContext->middlewareHandleContext) {
             agentContext->middlewareHandleContext->cleanupSession(std::string{sessionId});
-        }
-        // 共享存储的最近条目缓存 (库里的内容不动)
-        if (agentContext->store) {
-            agentContext->store->forgetSession(sessionId);
         }
         // 提示词段落的会话文本一并释放 (按会话持有的来源文本会随会话累积)
         if (agentContext->promptSources) {

@@ -388,21 +388,6 @@ std::shared_ptr<agentxx::plugin::PluginManager> AgentHost::pluginHost() const {
     return pluginHost_;
 }
 
-std::shared_ptr<agentxx::store::StoreRegistry>
-    AgentHost::storeRegistry(std::string_view dataDir) {
-    if (dataDir.empty()) {
-        return nullptr;
-    }
-    const std::string key{dataDir};
-    std::lock_guard   lock(storeRegistriesMutex_);
-    if (auto it = storeRegistries_.find(key); it != storeRegistries_.end()) {
-        return it->second;
-    }
-    auto registry = std::make_shared<agentxx::store::StoreRegistry>(key);
-    storeRegistries_.emplace(key, registry);
-    return registry;
-}
-
 asio::awaitable<void> AgentHost::loadPluginsAsync() {
     if (pluginsLoaded_) {
         co_return; // 幂等: 插件只加载一次
@@ -1307,10 +1292,12 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
         subCtx->usageAccountSessionId = std::string{parentSessionId};
     }
 
-    // 同上下文模式: 子代理直接继承父级的共享存储入口
-    // (id 空间一致: 子代理写入的长内容, 父会话按摘要中的句柄可直接读取)
-    if (sameContext && requestCtx && requestCtx->store) {
-        subCtx->store = requestCtx->store;
+    // 会话树共用一份共享存储: 子代理写入的长内容落到父会话的库, 两边按同一个句柄
+    // 都能读到 (文本从子代理回到父会话时句柄仍然有效)
+    if (requestCtx && requestCtx->store) {
+        subCtx->store = requestCtx->store->forSessionTree(parentSessionId);
+    } else if (parentAgentCtx && parentAgentCtx->store) {
+        subCtx->store = parentAgentCtx->store->forSessionTree(parentSessionId);
     }
 
     // 唯一运行 id 与 session id
