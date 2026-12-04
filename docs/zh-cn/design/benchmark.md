@@ -55,10 +55,7 @@
 
 | 模块名 | 形态 | 说明 |
 |---|---|---|
-| `resource_cli` | 同进程 CLI + Channel | 进程内 stdio 客户端 + agent, 真实轮次 + 100K/200K 上下文注入 + **真实逐轮往返** (每轮走完整流程, 无注入历史) |
-| `resource_tui` | 同进程(无界面) TUI + Channel | TUI 端点仅作协议端点 (不启动 FTXUI), 测同步/分页/消息窗口 |
-| `resource_split_cli` | 真实两进程 | `agentxx server` + `agentxx stdio --agent ws://...`, 分别采样 |
-| `resource_split_tui` | 真实 server + 连接客户端 | server 子进程 + bench 进程内 headless TUI 端点 (WS) |
+| `resource_stdio` | 同进程 stdio 客户端 + Channel | 进程内 stdio 客户端 + agent, 真实轮次 + 100K/200K 上下文注入 + **真实逐轮往返** (每轮走完整流程, 无注入历史) |
 | `resource_ffi` | 动态库调用 | `dlopen(libagentxx.so)` + C ABI (`agentxx_ffi_call` 提交 + `EVT_RESULT` 应答) 驱动轮次 (对照组); 除 `startup`/`ctx100k`/`ctx200k` 外另有调用吞吐/合批/首屏尾窗子场景, 见下 |
 | `resource_real_tui` | 同进程 + **真实 TUI** | `TUIClientAgentIO::start()` 启动 FTXUI 界面线程, 采集帧耗时/帧数/渲染字节 |
 | `resource_server_only` | 真实 server 单独运行 | 无客户端常驻; 空载波动、真实 WS 轮次负载、客户端断开后回收 |
@@ -67,7 +64,14 @@
 | `resource_tui_longctx` | 同进程 + **真实 TUI** | 逐轮流式对话 + 展示历史注入, 累计内容 20M/100M/200M/1G/2G 五档; 回答"会话越聊越长时内存会不会涨" (第 19、20 节) |
 | `resource_server_longctx` | 同进程 + **仅 server 端** | 与上一行同一套驱动与五档采样点, 但客户端只作协议端点 (不启动 FTXUI、不加载客户端插件); 同档位与 TUI 形态的差值 = 界面线程 + 客户端插件 + 渲染缓存的代价 |
 
-聚合模块 `resource` 默认把**每个场景放到独立子进程**执行 (父进程合并各场景报告):
+已移除的场景: `resource_tui` (被 `resource_real_tui` 覆盖)、`resource_split_cli` /
+`resource_split_tui` (与 `resource_server_only` + `resource_real_tui` 重叠, 且依赖已不维护的拆分形态),
+`code_agent_turn` / `code_agent_simple` / `code_agent_multi` / `code_agent_large_history` /
+`code_agent_init_warm` (不走 AgentHost/插件/会话库, 被 resource 场景与长上下文模块覆盖)。
+后面历史章节里出现的这些名字是当时的记录, 不再对应现有模块。
+
+聚合模块 `resource` 默认把**每个场景放到独立子进程**执行 (父进程合并各场景报告),
+现在的场景是 `stdio` / `ffi` / `real_tui` / `server_only` / `real_tui_child` / `plugin_attrib`:
 内存基准要求各场景从相同的干净进程基线开始, 同进程连续运行时前一场景的堆 arena/
 页驻留/峰值 RSS 会污染后续场景的 startup 数据 (实测同进程连跑时 `plugin_attrib`
 基线由 12MB 变为 41MB, 峰值 RSS 也会继承前者)。`AGENTXX_BENCH_NO_ISOLATE=1`
@@ -88,7 +92,7 @@ GB 级会话库, 默认不跑在聚合 `resource` 里, 需要按名字单独指�
 用于量"不加载插件"时的启动/上下文占用与插件边际; 采样点为 `startup_ready` (启动完成、
 未对话) / `startup` (首轮预热后) / `ctx100k` / `ctx200k`。
 
-`resource_cli` 末段是**真实逐轮往返** (采样点 `rounds<N>x<bytes>`): 每轮都走完整流程
+`resource_stdio` 末段是**真实逐轮往返** (采样点 `rounds<N>x<bytes>`): 每轮都走完整流程
 (用户输入 → LLM 请求/SSE → 工具调用与结果回写 → 消息写入数据库 → 事件回传), 与真实对话
 一致, 用于观察长上下文下的每轮固定开销与稳态波动 (此前的 P1/P2 是直接注入历史,
 序列化/事件次数少于真实逐轮)。相关环境变量:
@@ -2210,7 +2214,40 @@ agentxx_benchmark.exe resource_tui_longctx
 set AGENTXX_TUI_CTX_POINTS=20M
 ```
 
+## 21. 仅 server 形态长上下文 5 档: 无界面线程、无客户端插件 (Windows release, 2026-12-05)
 
+`resource_server_longctx` 的首轮实测。驱动与采样点跟第 20 节完全一样, 区别只在于只创建
+服务端侧 (AgentHost + 5 个 agent 插件 + 会话库 + 会话端点), 客户端仅作协议端点:
+不启动 FTXUI、不加载客户端插件。原始报告见
+[resource/benchmark/2026-12-05_12d23a9f_windows-server-longctx](/resource/benchmark/2026-12-05_12d23a9f_windows-server-longctx/README.md)。
 
+运行条件: Windows Release + LTO (`AGENTXX_ENABLE_MIMALLOC=OFF`), 默认参数 (累计内容
+20M/100M/200M/1G/2G、单条 8 KB、真实轮次先累积 2 MB、模型上限 300,000 token、会话库开)。
+单轮一次, 运行期间整机 CPU 约 29% (12 核, 后台有编辑器与终端进程), 未在空闲机器上复测。
 
+| 累计内容 | 会话库(磁盘) | 内存里的内容 | 活上下文 | 展示窗口 | 协议端点 | RSS | 私有提交 | 峰值RSS |
+|---|---|---|---|---|---|---|---|---|
+| 20 MB | 27.9 MB | 3.6 MB | 87,464 | 303 条 / 2.53 MB | 103 条 / 0.85 MB | 43.78 | 32.10 | 50.79 |
+| 100 MB | 113.1 MB | 3.6 MB | 89,671 | 同上 | 同上 | 42.46 | 27.35 | 50.79 |
+| 200 MB | 220.1 MB | 3.7 MB | 91,878 | 同上 | 同上 | 42.57 | 28.35 | 50.79 |
+| 1 GB | 1.07 GB | 3.7 MB | 94,085 | 同上 | 同上 | 46.92 | 34.27 | 50.79 |
+| 2 GB | 2.14 GB | 3.7 MB | 96,292 | 同上 | 同上 | 46.06 | 30.88 | 50.79 |
 
+- 累计内容 ×102、会话库 ×77, 内存里的内容恒定 3.6~3.7 MB; 展示窗口始终是最后 303 条
+  (会话库开着时按条数淘汰), 协议端点始终是 100 条尾窗 + 3 条流式项。
+- RSS 在 42.5~46.9 MB 之间, 五档最大差 4.5 MB 且不单调; 峰值 50.79 MB 五档相同。
+- 堆: 活对象 13.25 → 13.43 MB, 已提交 32.5 → 33.2 MB, 预留 50.8 MB 不变;
+  私有匿名 23.9 → 26.1 MB, 是已释放但未归还的空闲页。
+- 与第 20.7 节同机 TUI 形态 (`resource_tui_longctx`, RSS 48.65/53.25/53.40/48.62/49.48,
+  峰值 56.21~56.51) 相比, 常驻低 4~7 MB: 少的是界面线程与渲染缓存、4 个客户端插件
+  与 FTXUI 的代码页。
+- 首段真实轮次 (240 轮、2 MB) 触发了 2 次自动压缩 (区间峰值活上下文 224,298 token ≈
+  75% × 300,000), 之后每个采样点只再跑 1 轮, 活上下文稳定在 87K~96K token。
+- 本轮 498.8 s 跑完: 注入展示历史 318.1 s, 真实轮次 244 轮约 181 s (均 740 ms/轮);
+  2 GB 档的会话库写在系统临时目录, 结束自动删除。
+
+复现 (只看前两档时设 `AGENTXX_SRV_CTX_POINTS=20M,100M`):
+
+```bash
+AGENTXX_BENCH_OUTPUT_DIR=./bench_out agentxx_benchmark resource_server_longctx
+```

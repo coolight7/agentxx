@@ -83,28 +83,6 @@ int main(int argn, char** argv) {
         }
     }
 
-    auto makeCodeAgentConfig = []() {
-        agentxx::bench::CodeAgentBenchConfig config;
-        config.openAIBaseUrl
-            = utilxx_base::ApplicationEnv::instance().getOr("AGENTXX_BENCH_LLM_BASE_URL", "");
-        config.openAIApiKey
-            = utilxx_base::ApplicationEnv::instance().getOr("AGENTXX_BENCH_LLM_API_KEY", "EMPTY");
-        config.openAIModelName = utilxx_base::ApplicationEnv::instance().getOr(
-            "AGENTXX_BENCH_LLM_MODEL_NAME",
-            "Agentxx"
-        );
-        config.systemPrompt = utilxx_base::ApplicationEnv::instance().getOr(
-            "AGENTXX_BENCH_LLM_SYSTEM_PROMPT",
-            "You are a helpful assistant."
-        );
-        config.userInput = utilxx_base::ApplicationEnv::instance().getOr(
-            "AGENTXX_BENCH_LLM_USER_INPUT",
-            "Hello, please respond briefly."
-        );
-        config.iterations = 5;
-        return config;
-    };
-
     // 模块注册表 (仿 test 单点维护)
     std::vector<BenchModule> modules = {
         {"string_util",
@@ -117,41 +95,10 @@ int main(int argn, char** argv) {
         {"router", "Benchmark URL routing and dispatching", agentxx::bench::benchRouter},
         {"code_agent_init",
          "Benchmark CodeAgent cold initialization", agentxx::bench::benchCodeAgentInit},
-        {"code_agent_init_warm",
-         "Benchmark CodeAgent warm initialization", agentxx::bench::benchCodeAgentInitWarm},
-        {"code_agent_turn",
-         "Benchmark CodeAgent single conversation turn", [=]() {
-             auto cfg = makeCodeAgentConfig();
-             agentxx::bench::benchCodeAgentRunConversationTurnAsync(cfg);
-         }},
-        {"code_agent_simple",
-         "Benchmark CodeAgent simple completion", [=]() {
-             auto cfg = makeCodeAgentConfig();
-             agentxx::bench::benchCodeAgentSimpleCompletion(cfg);
-         }},
-        {"code_agent_multi",
-         "Benchmark CodeAgent multi-turn conversation", [=]() {
-             auto cfg = makeCodeAgentConfig();
-             agentxx::bench::benchCodeAgentMultiTurn(cfg);
-         }},
-        {"code_agent_large_history",
-         "Benchmark CodeAgent with large conversation history", [=]() {
-             auto cfg = makeCodeAgentConfig();
-             agentxx::bench::benchCodeAgentLargeHistory(cfg);
-         }},
         {"resource",
-         "Benchmark memory and CPU across all 5 modes (startup/100K/200K)", agentxx::bench::benchResourceAll},
-        {"resource_cli",
-         "Benchmark memory and CPU for in-process CLI", agentxx::bench::benchResourceCli,
-         true},
-        {"resource_tui",
-         "Benchmark memory and CPU for in-process TUI", agentxx::bench::benchResourceTui,
-         true},
-        {"resource_split_cli",
-         "Benchmark memory and CPU for split CLI + Server", agentxx::bench::benchResourceSplitCli,
-         true},
-        {"resource_split_tui",
-         "Benchmark memory and CPU for split TUI + Server", agentxx::bench::benchResourceSplitTui,
+         "Benchmark memory and CPU across all resource scenes (startup/100K/200K)", agentxx::bench::benchResourceAll},
+        {"resource_stdio",
+         "Benchmark memory and CPU for in-process stdio client", agentxx::bench::benchResourceStdio,
          true},
         {"resource_ffi",
          "Benchmark memory and CPU for libagentxx_shared control group", agentxx::bench::benchResourceFfi,

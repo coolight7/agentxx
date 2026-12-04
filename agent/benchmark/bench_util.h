@@ -150,7 +150,7 @@ struct CpuDelta {
 
 /// 资源占用基准测试结果 (内存、CPU、容器大小、Token 等)
 struct ResourceResult {
-    std::string mode;                 ///< 模式: cli | tui | split_cli | split_tui | ...
+    std::string mode;                 ///< 模式: stdio | ffi | real_tui | server_only | ...
     std::string side;                 ///< 侧: self | server | client
     std::string point;                ///< 采样时机: startup | ctx100k | ctx200k
     double      rssMB         = 0.0;  ///< 常驻物理内存 (MB)
