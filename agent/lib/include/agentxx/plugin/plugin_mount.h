@@ -391,11 +391,10 @@ public:
     // 会话与 share store (agentxx.agent.session / .context)
     // =====================================================================
 
-    /// 读一条共享存储条目 (作用域/命名空间文本为空时按 session / tool)
+    /// 读一条共享存储条目 (命名空间文本为空时按 tool)
     PluginxxString getShareStore(
         PluginInstance*    inst,
         PluginxxStringView session_id,
-        std::string_view   scope,
         std::string_view   ns,
         int64_t            id
     );
@@ -404,7 +403,6 @@ public:
     int64_t addShareStore(
         PluginInstance*    inst,
         PluginxxStringView session_id,
-        std::string_view   scope,
         std::string_view   ns,
         PluginxxStringView content
     );

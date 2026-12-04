@@ -938,34 +938,30 @@ public:
     /// 写入共享存储 (**协程形态**; `co_await` 后取 `.text()` 读 id)
     ///
     /// 第一个参数是插件实例上下文 (带驱动桥), 返回 asio 协程操作。
-    /// `scope` 空 = `session`, `ns` 空 = `tool`。
+    /// `ns` 空 = `tool`; 内容属于 `tid` 这个会话。
     template<typename Ctx>
     asio::awaitable<pluginxx::TableOpResult> addShareStore(
         Ctx&               ctx,
         const ScopeRef&    agent,
         PluginxxStringView tid,
         std::string_view   content,
-        std::string_view   scope = {},
-        std::string_view   ns    = {}
+        std::string_view   ns = {}
     ) const {
-        auto ref        = agent;
-        auto key        = PluginStringView::from(tid.data, tid.size);
-        auto text       = std::string{content};
-        auto scopeText  = std::string{scope};
-        auto nsText     = std::string{ns};
+        auto ref    = agent;
+        auto key    = PluginStringView::from(tid.data, tid.size);
+        auto text   = std::string{content};
+        auto nsText = std::string{ns};
         co_return co_await asyncTableOp(
             ctx,
             co_await asio::this_coro::executor,
-            [this, ref, key, text, scopeText, nsText](auto cb, auto ud, auto err) {
-                auto r        = ref.raw();
-                auto sv       = PluginStringView::from(text.data(), text.size());
-                auto scopeSv  = PluginStringView::from(scopeText.data(), scopeText.size());
-                auto nsSv     = PluginStringView::from(nsText.data(), nsText.size());
+            [this, ref, key, text, nsText](auto cb, auto ud, auto err) {
+                auto r    = ref.raw();
+                auto sv   = PluginStringView::from(text.data(), text.size());
+                auto nsSv = PluginStringView::from(nsText.data(), nsText.size());
                 return iface.session->add_share_store(
                     host,
                     &r,
                     &key,
-                    &scopeSv,
                     &nsSv,
                     &sv,
                     cb,
@@ -1992,8 +1988,7 @@ inline asio::awaitable<int64_t> addShareStoreAsync(
     const ScopeRef&    agent,
     std::string        tid,
     std::string        content,
-    std::string        scope = {},
-    std::string        ns    = {}
+    std::string        ns = {}
 ) {
     if (!ctx.host || !ctx.iface.session || !ctx.iface.session->add_share_store) {
         co_return int64_t{-1};
@@ -2006,19 +2001,16 @@ inline asio::awaitable<int64_t> addShareStoreAsync(
          agent,
          tid     = std::move(tid),
          content = std::move(content),
-         scope   = std::move(scope),
          ns      = std::move(ns)](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            auto ref       = agent.raw();
-            auto key       = PluginStringView::from(tid);
-            auto text      = PluginStringView::from(content);
-            auto scopeView = PluginStringView::from(scope);
-            auto nsView    = PluginStringView::from(ns);
+            auto ref    = agent.raw();
+            auto key    = PluginStringView::from(tid);
+            auto text   = PluginStringView::from(content);
+            auto nsView = PluginStringView::from(ns);
             return ctx.iface.session->add_share_store(
                 ctx.host,
                 &ref,
                 &key,
-                &scopeView,
                 &nsView,
                 &text,
                 cb,
