@@ -186,13 +186,12 @@ std::string renderEntryDetail(const Json& entry, bool withResult = true) {
         if (!result.empty()) {
             out += fmt::format("\nresult:\n{}", result);
         } else {
-            // 大结果: 正文在共享存储里, 这里只给地址/字节数与开头片段
-            const auto resultRef = entry.value("resultRef", std::string{});
-            if (!resultRef.empty()) {
+            // 大结果: 正文只在任务项里 (超过广播阈值时只给字节数与开头片段)
+            const auto resultBytes = entry.value("resultBytes", size_t{0});
+            if (resultBytes > 0) {
                 out += fmt::format(
-                    "\nresult: {} ({} bytes, preview: {})",
-                    resultRef,
-                    entry.value("resultBytes", size_t{0}),
+                    "\nresult: not returned ({} bytes, preview: {})",
+                    resultBytes,
                     entry.value("resultPreview", std::string{})
                 );
             }
@@ -610,7 +609,8 @@ AsyncQueryTool::AsyncQueryTool(std::weak_ptr<agentxx::agent::AgentContext> in_ag
     XXToolBase(
         "agentxx_async_query",
         in_agentContext,
-        /*autoSummaryOutput=*/false,
+        // 查询单条任务时会给结果正文 (子代理回答可能很长): 与 await 一样按阈值转存
+        /*autoSummaryOutput=*/true,
         /*canDelayLoad=*/false,
         /*maxRetry=*/0,
         /*repeatCallCheck=*/false,

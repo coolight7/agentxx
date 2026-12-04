@@ -430,7 +430,7 @@ Absent (default): the sub-agent runs with the same tool set as this agent — it
 - `group` values: `all` (default, every task of this session), `queued`, `running`, `done`, `failed`, `canceled`.
 - A task still waiting for its `delayMs` shows up as `queued` with a `*` bullet and the time left.
 - Tasks started with `notify:true` also deliver their result as an input by themselves; querying again is harmless.
-- Finished tasks stay in the task table for the life of the process (no time limit). The result body lives in the shared store: a small result is also cut into `result`, a large one only gives `resultRef` / `resultPreview` / `resultBytes` — read it with `agentxx_share_store` by that `resultRef`.)_",
+- Finished tasks stay in the task table for the life of the process (no time limit); the oldest finished ones are dropped once the table grows past its limit. The result body is kept in the task entry: a small result is cut into `result`, a large one only gives `resultPreview` / `resultBytes` (query the task again to get the body).)_",
               .args =
                   {
                       {"group",
@@ -451,7 +451,7 @@ Absent (default): the sub-agent runs with the same tool set as this agent — it
 - A task that already finished returns its result immediately (no waiting, no event needed).
 - A task that is still running returns its result as soon as it finishes; that wait also cancels the automatic notification for it, so the body is not added twice.
 - A task that already finished returns its result from the task table right away. Asking again later returns it again — a tool call returns what it asks for; nothing is filtered.
-- A small result comes back as plain text. A large result only gives `result: <ref> (N bytes, preview: ...)`: fetch the body with `agentxx_share_store` (`opt=get`, that id).
+- A small result comes back as plain text. A large result comes back as its full text too; when it exceeds the tool output limit it is offloaded to this session's share store and you get an `event:<id>` handle for `agentxx_share_store`.
 - Use it only when your next step really needs that result now; otherwise let `notify` deliver it, or keep working and query later.
 - On timeout you get a note instead of an error: query again or keep working. Cancelling the session interrupts the wait.)_",
               .args =

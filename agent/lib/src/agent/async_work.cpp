@@ -201,12 +201,10 @@ void postAsyncWorksChanged(
     );
 }
 
-/// 结果正文小到这个字节数时, 事件值与任务表 JSON 里直接内联正文
-/// - 正文本身仍然已经写入共享存储 (地址对所有结果都分配), 内联只是为了方便
-///   插件与旧读者: 小结果不值得让它们再查一次存储
-constexpr size_t kInlineResultBytes = 2048;
-/// 没有存储后端时事件值里内联的正文字节上限 (退回方案)
-constexpr size_t kFallbackResultBytes = 8 * 1024;
+/// 已完成任务在表里保留的条数 (超出后从最旧的开始丢)
+constexpr size_t kMaxFinishedEntries = 100;
+/// 已完成任务保留的结果正文总字节上限
+constexpr size_t kMaxFinishedResultBytes = 32 * 1024 * 1024;
 
 /// 结果正文的开头片段 (列表/插件展示用; 最多 200 个 utf8 字符)
 std::string previewOfText(std::string_view text, size_t maxChars = 200) {
@@ -235,22 +233,6 @@ std::string previewOfText(std::string_view text, size_t maxChars = 200) {
     if (index < text.size()) {
         out += "...";
     }
-    return out;
-}
-
-/// 按字节上限截断 (退到 UTF-8 字符边界, 避免留下半个字符)
-std::string truncateUtf8(std::string_view text, size_t maxBytes) {
-    if (maxBytes == 0 || text.size() <= maxBytes) {
-        return std::string{text};
-    }
-    size_t cut = maxBytes;
-    // 回退到字符首字节之后 (续字节不能作为切点)
-    while (cut > 0 && cut < text.size()
-           && utilxx_base::utf8IsContinuationChar(static_cast<unsigned char>(text[cut]))) {
-        --cut;
-    }
-    std::string out{text.substr(0, cut)};
-    out += fmt::format("...(truncated, {} bytes total)", text.size());
     return out;
 }
 
@@ -477,7 +459,7 @@ asio::awaitable<events::RespSubagentBatchItem> runToolWork(
     agentxx::util::offloadToolResultIfOversized(
         creator,
         toolExtra,
-        agentxx::store::sessionScope(spec.creatorSessionId),
+        spec.creatorSessionId,
         agentxx::store::StoreNamespace::Call,
         result
     );
@@ -1158,12 +1140,11 @@ void AsyncWorkManager::finishEntry(
         return;
     }
 
-    // ---- 结果正文写共享存储 ----
-    // 写库可能阻塞, 放在取任务表锁之前: 不要占着管理器的锁
-    // - 正文只存一份, 条目里只留地址/预览/字节数
-    // - 作用域跟随事件中心 (默认主程序作用域): 任何会话/agent 都能按地址取回
-    std::shared_ptr<AgentContext> storeCtx;
+    // ---- 结果正文留在任务项里 ----
+    // - 投递 / 查询到某个会话时才写入那个会话的存储 (句柄只有接收方能读)
+    // - 这里先做预览与字节数, 取任务表锁前算完
     {
+        // 已经收过尾: 幂等 (完成回调可能被重复调用)
         std::lock_guard<std::mutex> lock(mutex_);
         auto                        it = entries_.find(entryId);
         if (it == entries_.end()) {
@@ -1171,21 +1152,11 @@ void AsyncWorkManager::finishEntry(
         }
         if (it->second.state != AsyncWorkState::Queued
             && it->second.state != AsyncWorkState::Running) {
-            return; // 已经收过尾: 幂等
+            return;
         }
-        storeCtx = it->second.creatorCtx.lock();
     }
-    agentxx::store::StoreRef resultRef;
-    const size_t             resultBytes   = content.size();
-    const std::string        resultPreview = previewOfText(content);
-    if (storeCtx && storeCtx->store) {
-        const auto scope = storeCtx->eventHub
-                               ? storeCtx->eventHub->config().storeScope
-                               : agentxx::store::hostScope();
-        resultRef.scope  = scope;
-        resultRef.ns     = agentxx::store::StoreNamespace::Event;
-        resultRef.id     = storeCtx->store->put(scope, resultRef.ns, content);
-    }
+    const size_t      resultBytes   = content.size();
+    const std::string resultPreview = previewOfText(content);
 
     AsyncWorkKind                              kind = AsyncWorkKind::Agent;
     std::string                                name;
@@ -1253,12 +1224,9 @@ void AsyncWorkManager::finishEntry(
         entry.hasError      = hasError;
         entry.canceled      = canceled;
         entry.error         = error;
-        entry.resultRef     = resultRef;
+        entry.resultText    = content;
         entry.resultPreview = resultPreview;
         entry.resultBytes   = resultBytes;
-        // 没有存储后端: 小结果留一份内存副本 (大结果只给预览)
-        entry.resultInline = resultRef.id == 0 ? truncateUtf8(content, kInlineResultBytes)
-                                             : std::string{};
     }
 
     // ---- 叫醒等终态的调用 ----
@@ -1275,40 +1243,23 @@ void AsyncWorkManager::finishEntry(
 
     // ---- 结果事件: 纯广播 (插件 / 外部订阅者) ----
     // 不再承担"把结果交给会话"的职责 (那个直接在下面做)
-    // - 工具结果: 正文由工具执行层决定 (已按工具自己的声明裁剪, 或就是原样给出),
-    //   事件值里带全文, 投递时原样给出 (见 EventHub::contentText 的工具结果分支)
-    // - 子代理回答: 小结果直接给 (插件与旧读者方便); 大结果只给
-    //   `resultRef` / `resultPreview` / `resultBytes`, 正文用 `agentxx_share_store`
-    //   按该地址取回
-    // - 没有存储后端时退回: `content` 截断到 8 KB (至少让读者拿到一部分)
+    // - 正文就放在事件值里 (工具结果已按工具自己的声明裁剪过)
+    // - 监视该事件的会话/插件拿到的是同一份文本; 超过阈值的部分由投递侧
+    //   写入接收会话的存储, 事件记录本身受 `EventHub::Config::maxRetainedBytes` 限制
     const std::string evName = eventName.empty() ? std::string{kAsyncDoneEvent} : eventName;
-    std::string inlineContent;
-    if (kind == AsyncWorkKind::Tool) {
-        inlineContent = content;
-    } else if (resultRef.id == 0) {
-        inlineContent = truncateUtf8(content, kFallbackResultBytes);
-    } else if (resultBytes <= kInlineResultBytes) {
-        inlineContent = content;
-    }
-    auto value = utilxx_base::Json{
-        {"asyncId",          entryId                                 },
-        {"kind",             toString(kind)                          },
-        {"name",             name                                    },
-        {"resultRef",        resultRef.id != 0 ? resultRef.text() : std::string{}},
-        {"resultBytes",      resultBytes                             },
-        {"hasError",         hasError                                },
-        {"canceled",         canceled                                },
-        {"errorMessage",     error                                   },
-        {"creatorSessionId", sessionId                               },
-        {"startedAtMs",      startedAtMs                             },
-        {"finishedAtMs",     finishedAtMs                            },
+    auto              value  = utilxx_base::Json{
+        {"asyncId",          entryId     },
+        {"kind",             toString(kind)},
+        {"name",             name          },
+        {"resultBytes",      resultBytes   },
+        {"hasError",         hasError      },
+        {"canceled",         canceled      },
+        {"errorMessage",     error         },
+        {"creatorSessionId", sessionId     },
+        {"startedAtMs",      startedAtMs   },
+        {"finishedAtMs",     finishedAtMs  },
     };
-    if (!inlineContent.empty()) {
-        // 正文已经内联: 不再给预览, 否则预览里会重复一遍正文开头的提示文本
-        value["content"] = inlineContent;
-    } else {
-        value["resultPreview"] = resultPreview;
-    }
+    value["content"] = content;
 
     // ---- 结果回到创建者会话 (`notify_delivery`) ----
     // 没有等待方时直接交给会话端点: 文本与旧的事件输入同一形态
@@ -1322,14 +1273,9 @@ void AsyncWorkManager::finishEntry(
         synthetic.spec.ref   = std::string{entryId};
         // 这里不是事件等待 (直接投递): `[Info]` 的 wait 行给 `-`, 不再编一个不存在的 id
         synthetic.waitId = "-";
+        // 投递用全文: 超过阈值的部分由 contentText 写入接收会话的库
         const std::vector<utilxx_base::Json> values{value};
-        // 大结果已在共享存储里: 把它的地址一并交给 contentText, 避免同一段正文
-        // 再被写第二遍
-        std::vector<agentxx::store::StoreRef> refs;
-        if (resultRef.id != 0) {
-            refs.push_back(resultRef);
-        }
-        const auto contentText = creator->eventHub->contentText(sessionId, evName, values, refs);
+        const auto contentText = creator->eventHub->contentText(sessionId, evName, values);
         agentxx::events::EventDelivery delivery;
         delivery.sessionId     = sessionId;
         delivery.text          = agentxx::events::renderEventText(synthetic, "value", contentText);
@@ -1430,6 +1376,43 @@ void AsyncWorkManager::finishEntry(
         asio::post(ex, [host, key = std::move(queueKey)]() {
             host->asyncWork_->pump(key);
         });
+    }
+
+    // 过旧的任务连同结果正文一起清掉 (任务表没有别的回收路径)
+    pruneFinishedEntries();
+}
+
+void AsyncWorkManager::pruneFinishedEntries() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::pair<uint64_t, std::string>> finished;
+    size_t                                        totalBytes = 0;
+    for (const auto& item : entries_) {
+        const auto& entry = item.second;
+        if (!isTerminalState(entry.state)) {
+            continue;
+        }
+        finished.emplace_back(entry.seq, entry.asyncId);
+        totalBytes += entry.resultText.size();
+    }
+    size_t count = finished.size();
+    if (count <= kMaxFinishedEntries && totalBytes <= kMaxFinishedResultBytes) {
+        return;
+    }
+    // 从最旧的开始丢 (seq 单调递增)
+    std::sort(finished.begin(), finished.end(), [](const auto& a, const auto& b) {
+        return a.first < b.first;
+    });
+    for (const auto& item : finished) {
+        if (count <= kMaxFinishedEntries && totalBytes <= kMaxFinishedResultBytes) {
+            break;
+        }
+        auto it = entries_.find(item.second);
+        if (it == entries_.end()) {
+            continue;
+        }
+        totalBytes -= it->second.resultText.size();
+        --count;
+        entries_.erase(it);
     }
 }
 
@@ -1605,10 +1588,7 @@ size_t AsyncWorkManager::cancelByOwner(std::string_view owner) {
 }
 
 utilxx_base::Json AsyncWorkManager::entryJson(std::string_view asyncId) const {
-    utilxx_base::Json                          out = utilxx_base::Json::object();
-    agentxx::store::StoreRef                   resultRef;
-    size_t                                     resultBytes = 0;
-    std::shared_ptr<agentxx::store::ValueStore> store;
+    utilxx_base::Json out = utilxx_base::Json::object();
     {
         std::lock_guard<std::mutex> lock(mutex_);
         auto                        it = entries_.find(asyncId);
@@ -1633,7 +1613,6 @@ utilxx_base::Json AsyncWorkManager::entryJson(std::string_view asyncId) const {
                       {"hasError",         e.hasError         },
                       {"canceled",         e.canceled         },
                       {"delivered",        e.delivered        },
-                      {"resultRef",        e.resultRef.id != 0 ? e.resultRef.text() : std::string{}},
                       {"resultPreview",    e.resultPreview    },
                       {"resultBytes",      e.resultBytes      },
                       // 中断策略属于提交快照, 诊断/测试用它确认"从配置解析到了什么"
@@ -1662,34 +1641,11 @@ utilxx_base::Json AsyncWorkManager::entryJson(std::string_view asyncId) const {
             const auto now        = steadyNowMs();
             out["queueRemainingMs"] = e.queueDeadlineSteadyMs > now ? e.queueDeadlineSteadyMs - now : 0;
         }
-        // 小结果在锁外回存储读正文 (读库不能占着管理器的锁)
-        if (e.resultRef.id != 0 && e.resultBytes <= kInlineResultBytes) {
-            resultRef   = e.resultRef;
-            resultBytes = e.resultBytes;
-            if (auto ctx = e.creatorCtx.lock(); ctx) {
-                store = ctx->store;
-            }
-        } else if (e.resultRef.id == 0 && !e.resultInline.empty()) {
-            // 没有存储后端: 用任务表里的小结果副本
-            out["result"] = e.resultInline;
-        }
-    }
-    if (store) {
-        auto text = agentxx::util::catchError<std::optional<std::string>>(
-            [&]() -> std::optional<std::string> {
-                return store->get(resultRef.scope, resultRef.ns, resultRef.id);
-            },
-            [&](std::string errmsg) -> std::optional<std::string> {
-                XX_LOGD(
-                    "[async_work] read result {} failed: {}",
-                    resultRef.text(),
-                    errmsg
-                );
-                return std::nullopt;
-            }
-        );
-        if (text.has_value()) {
-            out["result"] = *text;
+        // 结果正文就在任务项里 (正文只有一份来源), 锁外拷贝交给调用方
+        // - 超长正文由工具层的压缩统一处理 (工具声明了 autoSummaryOutput 时
+        //   写入接收会话的存储)
+        if (!e.resultText.empty()) {
+            out["result"] = e.resultText;
         }
     }
     return out;

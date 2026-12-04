@@ -266,11 +266,9 @@ struct AsyncWorkEntry {
     bool           hasError  = false;
     bool           canceled  = false;
     bool           delivered = false; ///< 结果事件是否已发布到事件中心
-    /// 结果正文在共享存储里的地址 (id 为 0 = 没有存储后端, 正文不在存储里)
-    agentxx::store::StoreRef resultRef;
-    /// 没有存储后端时的小结果副本 (不超过 2 KB)
-    /// - 创建者上下文已释放时也能读到小结果, 大结果只给预览
-    std::string    resultInline;
+    /// 结果正文 (任务项保留一份; 超过内存预算的旧任务会连同正文一起清理)
+    /// - 投递到会话时才写入该会话的存储, 句柄由会话自己读回
+    std::string    resultText;
     /// 结果正文的开头片段 (列表与插件展示用; 固定 200 个字符以内)
     std::string    resultPreview;
     /// 结果正文字节数
@@ -397,6 +395,11 @@ private:
 
     /// 摘掉一次等待登记 (等待结束/超时/取消时调; 已终态被取走时不必摘)
     void removeWaiter(std::string_view asyncId, const std::shared_ptr<AsyncResultTicket>& ticket);
+
+    /// 清理过旧的已完成任务 (按提交序号从旧到新丢, 连同结果正文)
+    /// - 任务表以前只增不减, 长跑的进程会一直占着结果正文
+    /// - 正在等终态的调用不受影响: 只清理已终态的条目
+    void pruneFinishedEntries();
 
     /// 任务主体: 跑子代理 / 工具, 结果发事件 + 回任务表 (容器 io 线程)
     /// - 协程帧持有容器强引用: 容器 (含本管理器) 在任务结束前不会被释放
