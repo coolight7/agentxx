@@ -63,39 +63,6 @@ size_t valueBytesOf(const Json& value) {
     return value.dump().size();
 }
 
-/// 值正文的开头片段 (日志/预览/大值记录里给人看的那一小段)
-/// - 按 **utf8 字符** 截断 (不能按字节切: 中文字符会被切成半个)
-/// - 只保留首行的前 [kPreviewChars] 个字符, 被截断时追加 "..."
-std::string previewOfText(std::string_view text, size_t maxChars = 200) {
-    constexpr std::string_view kSuffix = "...";
-    size_t                     chars   = 0;
-    size_t                     index   = 0;
-    while (index < text.size() && chars < maxChars) {
-        if (text[index] == '\n' || text[index] == '\r') {
-            break;
-        }
-        const auto byte = static_cast<unsigned char>(text[index]);
-        size_t     step = 1;
-        if (byte >= 0xf0) {
-            step = 4;
-        } else if (byte >= 0xe0) {
-            step = 3;
-        } else if (byte >= 0xc0) {
-            step = 2;
-        }
-        if (index + step > text.size()) {
-            break;
-        }
-        index += step;
-        ++chars;
-    }
-    std::string out{text.substr(0, index)};
-    if (index < text.size()) {
-        out += kSuffix;
-    }
-    return out;
-}
-
 /// 终态等待在表里保留多久 (供事后查询)
 constexpr int64_t kTerminalWaitLingerMs = 60 * 1000;
 /// 超时/回收检查周期
@@ -157,16 +124,6 @@ bool asyncValuesAreToolKind(const std::vector<Json>& values) {
         }
     }
     return true;
-}
-
-/// 值里是否内联了正文 (`content` 是非空字符串)
-/// - 小结果直接给正文, 大结果只在共享存储里 (值里只有 `resultRef` / `resultPreview`)
-bool valueHasInlineContent(const Json& value) {
-    if (!value.is_object()) {
-        return false;
-    }
-    const auto& content = value["content"];
-    return content.is_string() && !content.get<std::string>().empty();
 }
 
 } // namespace
@@ -322,6 +279,7 @@ EventHub::RecordEntry*
                 break;
             }
             ++stats_.eventsEvicted;
+            releaseRetained(retainedBytesOf(oldest->second.rec));
             records_.erase(oldest);
         }
         if (records_.size() >= cfg_.maxEvents) {
@@ -576,38 +534,22 @@ std::expected<PublishOutcome, std::string>
     if (rec->rec.kind == EventKind::Single && rec->rec.published > 0) {
         ++rec->rec.overwritten;
         XX_LOGW("[event_hub] single-value event `{}` got another value, overwriting", name);
+        releaseRetained(retainedBytesOf(rec->rec));
         rec->rec.history.clear();
     }
     const size_t historyLimit = rec->rec.historyLimit == 0 ? 1 : rec->rec.historyLimit;
     if (rec->rec.history.size() >= historyLimit) {
+        releaseRetained(rec->rec.history.front().bytes);
         rec->rec.history.pop_front();
         ++rec->rec.droppedForHistory;
     }
-    // 历史记录: 达到阈值的大值写入共享存储, 记录里只留地址与开头片段
-    // - **不管当前有没有等待者都写**: 后注册的等待靠记录回放, 回放要能读到正文
-    // - 本次投递仍用原始 Json (不需要回读)
+    // 历史记录保留正文本身 (事件值只活在进程内存里), 投递到会话时才决定是否写该会话的库
+    // - **不管当前有没有等待者都留**: 后注册的等待靠记录回放
     EventValue storedValue;
     storedValue.bytes = bytes;
-    const bool shouldStore
-        = cfg_.contentLimitLength > 0 && bytes >= cfg_.contentLimitLength;
-    if (shouldStore) {
-        auto ctx = ctx_.lock();
-        if (ctx && ctx->store) {
-            auto ref = agentxx::store::StoreRef{.scope = cfg_.storeScope,
-                                                .ns    = agentxx::store::StoreNamespace::Event,
-                                                .id    = 0};
-            ref.id   = ctx->store->put(cfg_.storeScope, ref.ns, value.dump());
-            if (ref.id != 0) {
-                storedValue.stored  = true;
-                storedValue.ref     = ref;
-                storedValue.preview = previewOfText(value.dump());
-            }
-        }
-    }
-    if (!storedValue.stored) {
-        storedValue.inlineValue = value;
-    }
+    storedValue.value = value;
     rec->rec.history.push_back(std::move(storedValue));
+    retainedBytes_ += bytes;
     ++rec->rec.published;
     ++stats_.valueCount;
     rec->rec.updatedAtMs = systemNowMs();
@@ -619,14 +561,11 @@ std::expected<PublishOutcome, std::string>
     }
     const auto nameCopy = rec->rec.name;
     const auto count    = rec->rec.published;
-    outcome.deliveries  = dispatchValue(
-        *rec,
-        value,
-        rec->rec.history.back().stored ? rec->rec.history.back().ref
-                                       : agentxx::store::StoreRef{}
-    );
+    outcome.deliveries  = dispatchValue(*rec, value);
     outcome.delivered   = outcome.deliveries.size();
     outcome.published   = count;
+    // 内存预算: 超过时淘汰旧记录 (事件值没有等待者时也跟着释放)
+    trimRetainedBytes();
     if (rec->rec.kind == EventKind::Single) {
         // 单值事件发完就收尾: 以记录自己的归属收尾, 不受本次发布者影响
         std::string endErr;
@@ -827,6 +766,7 @@ bool EventHub::removeEvent(std::string_view name, std::string_view owner, std::s
             finishWait(entry, WaitState::Satisfied, "event-removed", true);
         }
     }
+    releaseRetained(retainedBytesOf(it->second.rec));
     records_.erase(it);
     return true;
 }
@@ -926,11 +866,7 @@ std::pair<size_t, size_t> EventHub::ownedCounts(std::string_view owner) {
 // 值 → 等待 → 投递
 // ---------------------------------------------------------------------------
 
-Json EventHub::dispatchValue(
-    RecordEntry&                       rec,
-    const Json&                        value,
-    const agentxx::store::StoreRef&    ref
-) {
+Json EventHub::dispatchValue(RecordEntry& rec, const Json& value) {
     const auto bytes      = valueBytesOf(value);
     Json       deliveries = Json::array();
     for (auto& [_, entry] : waits_) {
@@ -947,8 +883,6 @@ Json EventHub::dispatchValue(
         if (spec.mode == "first") {
             wait.values = {value};
             wait.bytes  = bytes;
-            entry.valueRefs = ref.id != 0 ? std::vector<agentxx::store::StoreRef>{ref}
-                                          : std::vector<agentxx::store::StoreRef>{};
             // 值保留在等待里: 查询与 `awaitOnce` 的返回值都靠它
             flushWait(entry, "value", /*resetValues=*/false);
             deliveries.push_back({{ "waitId", wait.waitId }, { "delivery", wait.spec.delivery }});
@@ -959,7 +893,6 @@ Json EventHub::dispatchValue(
             if (spec.coalesce.count() > 0) {
                 entry.coalesced.push_back(value);
                 entry.coalescedBytes += bytes;
-                entry.coalescedRefs.push_back(ref);
                 if (entry.coalesceUntilMs == 0) {
                     entry.coalesceUntilMs = nowSteadyMs() + spec.coalesce.count();
                 }
@@ -967,9 +900,7 @@ Json EventHub::dispatchValue(
                                      || (spec.maxBytes > 0 && entry.coalescedBytes >= spec.maxBytes);
                 if (reached) {
                     wait.values = std::move(entry.coalesced);
-                    entry.valueRefs = std::move(entry.coalescedRefs);
                     entry.coalesced.clear();
-                    entry.coalescedRefs.clear();
                     entry.coalescedBytes  = 0;
                     entry.coalesceUntilMs = 0;
                     flushWait(entry, "values");
@@ -981,8 +912,6 @@ Json EventHub::dispatchValue(
             }
             wait.values     = {value};
             wait.bytes      = bytes;
-            entry.valueRefs = ref.id != 0 ? std::vector<agentxx::store::StoreRef>{ref}
-                                          : std::vector<agentxx::store::StoreRef>{};
             flushWait(entry, "value");
             deliveries.push_back({ { "waitId", wait.waitId }, { "delivery", wait.spec.delivery } });
             continue;
@@ -990,9 +919,6 @@ Json EventHub::dispatchValue(
         // all: 累积到上限就整体投递一次, 之后继续累积
         wait.values.push_back(value);
         wait.bytes += bytes;
-        if (ref.id != 0) {
-            entry.valueRefs.push_back(ref);
-        }
         const bool reached = (spec.maxItems > 0 && wait.values.size() >= spec.maxItems)
                              || (spec.maxBytes > 0 && wait.bytes >= spec.maxBytes);
         if (reached) {
@@ -1015,10 +941,8 @@ void EventHub::dispatchEnded(RecordEntry& rec) {
             continue;
         }
         if (!entry.coalesced.empty()) {
-            wait.values     = std::move(entry.coalesced);
-            entry.valueRefs = std::move(entry.coalescedRefs);
+            wait.values = std::move(entry.coalesced);
             entry.coalesced.clear();
-            entry.coalescedRefs.clear();
             entry.coalescedBytes  = 0;
             entry.coalesceUntilMs = 0;
             flushWait(entry, "values");
@@ -1040,8 +964,7 @@ void EventHub::dispatchEnded(RecordEntry& rec) {
 
 void EventHub::flushWait(WaitEntry& entry, std::string_view status, bool resetValues) {
     auto&      wait    = entry.wait;
-    const auto content
-        = contentText(wait.spec.originSession, wait.spec.event, wait.values, entry.valueRefs);
+    const auto content = contentText(wait.spec.originSession, wait.spec.event, wait.values);
     std::string note;
     if (status == "stream-ended" || status == "ended-empty") {
         if (const auto* rec = findRecord(wait.spec.event)) {
@@ -1083,7 +1006,6 @@ void EventHub::flushWait(WaitEntry& entry, std::string_view status, bool resetVa
     if (resetValues) {
         wait.values.clear();
         wait.bytes = 0;
-        entry.valueRefs.clear();
     }
 }
 
@@ -1111,10 +1033,9 @@ void EventHub::finishWait(
 }
 
 std::string EventHub::contentText(
-    std::string_view                            sessionId,
-    std::string_view                            eventName,
-    const std::vector<Json>&                    values,
-    const std::vector<agentxx::store::StoreRef>& refs
+    std::string_view         sessionId,
+    std::string_view         eventName,
+    const std::vector<Json>& values
 ) {
     // 值按原样输出 (别人的 JSON 不改); 只有框架自己的后台任务结果事件把正文字段原文给出
     auto text = renderEventValuesText(values, eventTextPayloadField(eventName));
@@ -1126,85 +1047,83 @@ std::string EventHub::contentText(
     if (isAsyncResultEvent(eventName) && asyncValuesAreToolKind(values)) {
         return text;
     }
-    // 取回提示: 正文在存储里, 文本里只留开头片段
-    auto hintOf = [&](const agentxx::store::StoreRef& ref) {
-        return fmt::format(
-            R"_({} Use the `agentxx_share_store` tool to fetch the full content by ID {}. Total {} lines.]
-{}...)_",
-            agentxx::util::kOffloadHintPrefix,
-            ref.text(),
-            utilxx_base::countLines(text),
-            text.substr(0, cfg_.contentLimitLength)
-        );
-    };
-    const bool singleStoredValue = values.size() == 1 && !refs.empty() && refs.front().id != 0;
-    // 单个值带地址且值里没有内联正文: 正文只在共享存储里
-    // (子代理回答等大结果走这里; 不写第二份)
-    if (singleStoredValue && !valueHasInlineContent(values.front())) {
-        return hintOf(refs.front());
-    }
-    // 短文本不需要取回提示 (小事件值本来就不写存储)
+    // 短文本不需要取回提示
     if (text.size() < cfg_.contentLimitLength) {
         return text;
     }
-    // 单个值已经存过: 直接用它自己的地址给取回提示, 不再二次写一份
-    if (singleStoredValue) {
-        return hintOf(refs.front());
-    }
     auto ctx = ctx_.lock();
-    if (!ctx || !ctx->store) {
-        return text;
+    auto fallback = [&]() {
+        // 没有可用存储 (会话库关闭 / 写入失败): 至少把文本截到阈值, 否则整段进上下文
+        const auto [index, lineCount, lastLine]
+            = utilxx_base::findIndexAndLastLineIndexByUtf8Length(text, cfg_.contentLimitLength);
+        (void)lineCount;
+        (void)lastLine;
+        std::string out = index == 0 ? std::string{} : text.substr(0, index);
+        out += "\n...(content not stored: no session store available)";
+        return out;
+    };
+    if (!ctx || !ctx->store || sessionId.empty()) {
+        return fallback();
     }
-    // 多值合成文本或未存过的大值: 整段写入存储, 文本里给地址与开头片段
-    auto scope = cfg_.storeScope;
-    if (scope.kind == agentxx::store::StoreScope::Kind::Session && scope.id.empty()) {
-        scope.id = std::string{sessionId};
-    }
+    // 文本过长: 整段写入**接收会话**的存储, 文本里给地址与开头片段
+    // (同一段事件发给两个会话时各写一份, 各自按自己的句柄读回)
     auto offload = agentxx::util::offloadShareStoreIfOversized(
         ctx,
-        scope,
+        sessionId,
         agentxx::store::StoreNamespace::Event,
         text,
         cfg_.contentLimitLength
     );
+    if (!offload.offloaded) {
+        return fallback();
+    }
     return std::move(offload.text);
 }
 
-std::optional<Json> EventHub::resolveValue(const EventValue& value) const {
-    if (!value.stored) {
-        return value.inlineValue;
+const Json& EventHub::resolveValue(const EventValue& value) const {
+    return value.value;
+}
+
+size_t EventHub::retainedBytesOf(const EventRecord& rec) {
+    size_t total = 0;
+    for (const auto& value : rec.history) {
+        total += value.bytes;
     }
-    auto ctx = ctx_.lock();
-    if (!ctx || !ctx->store) {
-        return std::nullopt;
+    return total;
+}
+
+void EventHub::releaseRetained(size_t bytes) {
+    retainedBytes_ = retainedBytes_ >= bytes ? retainedBytes_ - bytes : 0;
+}
+
+void EventHub::trimRetainedBytes() {
+    if (cfg_.maxRetainedBytes == 0 || retainedBytes_ <= cfg_.maxRetainedBytes) {
+        return;
     }
-    auto text = agentxx::util::catchError<std::optional<std::string>>(
-        [&]() -> std::optional<std::string> {
-            return ctx->store->get(value.ref.scope, value.ref.ns, value.ref.id);
-        },
-        [&](std::string errmsg) -> std::optional<std::string> {
-            XX_LOGW(
-                "[event_hub] read stored value {} failed: {}",
-                value.ref.text(),
-                errmsg
-            );
-            return std::nullopt;
+    while (retainedBytes_ > cfg_.maxRetainedBytes && !records_.empty()) {
+        // 先淘汰最旧的已结束记录; 全是打开状态时淘汰最旧一条, 否则内存会一直涨
+        auto oldest = records_.end();
+        for (auto it = records_.begin(); it != records_.end(); ++it) {
+            if (it->second.rec.state == EventState::Open) {
+                continue;
+            }
+            if (oldest == records_.end()
+                || it->second.rec.endedAtMs < oldest->second.rec.endedAtMs) {
+                oldest = it;
+            }
         }
-    );
-    if (!text.has_value()) {
-        return std::nullopt;
-    }
-    return agentxx::util::catchError<std::optional<Json>>(
-        [&]() -> std::optional<Json> { return Json::parse(*text); },
-        [&](std::string errmsg) -> std::optional<Json> {
-            XX_LOGW(
-                "[event_hub] stored value {} is not valid JSON: {}",
-                value.ref.text(),
-                errmsg
-            );
-            return std::nullopt;
+        if (oldest == records_.end()) {
+            oldest = records_.begin();
         }
-    );
+        XX_LOGW(
+            "[event_hub] retained values exceeded {} bytes, evicting event `{}`",
+            cfg_.maxRetainedBytes,
+            oldest->second.rec.name
+        );
+        ++stats_.eventsEvicted;
+        releaseRetained(retainedBytesOf(oldest->second.rec));
+        records_.erase(oldest);
+    }
 }
 
 DeliverResult EventHub::drop(std::string_view reason) {
@@ -1455,33 +1374,19 @@ std::expected<EventWait, std::string> EventHub::watch(EventWaitSpec spec) {
     // 回放: 注册之前到达的值也要给 (减少"我明明发了它却没收到"的往返)
     if (stored.wait.spec.replay) {
         if (auto* rec = findRecord(stored.wait.spec.event); rec && !rec->rec.history.empty()) {
-            std::vector<Json>                    replay;
-            std::vector<agentxx::store::StoreRef> replayRefs;
+            std::vector<Json> replay;
             replay.reserve(rec->rec.history.size());
             for (const auto& value : rec->rec.history) {
-                auto resolved = resolveValue(value);
-                if (!resolved.has_value()) {
-                    // 存储里取不到 (库不可用/被删): 用开头片段当字符串值, 至少让调用方
-                    // 知道发生了什么, 而不要把整条历史默默吞掉
-                    if (value.preview.empty()) {
-                        continue;
-                    }
-                    resolved = Json{value.preview};
-                }
-                if (waitMatchesSpec(stored.wait.spec, *resolved)) {
-                    replay.push_back(std::move(*resolved));
-                    replayRefs.push_back(value.stored ? value.ref : agentxx::store::StoreRef{});
+                if (waitMatchesSpec(stored.wait.spec, value.value)) {
+                    replay.push_back(value.value);
                 }
             }
             if (replay.empty()) {
                 // 历史里没有匹配的值: 不回放, 继续等新值
             } else if (stored.wait.spec.mode == "all") {
-                for (size_t i = 0; i < replay.size(); ++i) {
-                    stored.wait.bytes += valueBytesOf(replay[i]);
-                    stored.wait.values.push_back(std::move(replay[i]));
-                    if (replayRefs[i].id != 0) {
-                        stored.valueRefs.push_back(replayRefs[i]);
-                    }
+                for (auto& value : replay) {
+                    stored.wait.bytes += valueBytesOf(value);
+                    stored.wait.values.push_back(std::move(value));
                     if ((stored.wait.spec.maxItems > 0
                          && stored.wait.values.size() >= stored.wait.spec.maxItems)
                         || (stored.wait.spec.maxBytes > 0
@@ -1493,10 +1398,6 @@ std::expected<EventWait, std::string> EventHub::watch(EventWaitSpec spec) {
                 // first / each: 历史值合并成一次投递 (逐条投会把注册瞬间变成刷屏)
                 stored.wait.values.clear();
                 stored.wait.bytes = valueBytesOf(replay.back());
-                stored.valueRefs.clear();
-                if (replayRefs.back().id != 0) {
-                    stored.valueRefs.push_back(replayRefs.back());
-                }
                 stored.wait.values.push_back(std::move(replay.back()));
                 if (stored.wait.spec.mode == "first") {
                     flushWait(stored, "value", /*resetValues=*/false);
@@ -1615,12 +1516,11 @@ Json EventHub::listEventsJson(std::string_view prefix) const {
         item["publishTo"]   = publishMaskText(entry.rec.publishMask);
         item["published"]   = entry.rec.published;
         item["history"]     = entry.rec.history.size();
-        const auto storedCount = static_cast<size_t>(std::count_if(
-            entry.rec.history.begin(),
-            entry.rec.history.end(),
-            [](const EventValue& value) { return value.stored; }
-        ));
-        item["stored"]      = storedCount;
+        size_t retainedBytes = 0;
+        for (const auto& value : entry.rec.history) {
+            retainedBytes += value.bytes;
+        }
+        item["bytes"]       = retainedBytes;
         item["waits"]       = std::count_if(
             waits_.begin(),
             waits_.end(),
@@ -1630,18 +1530,7 @@ Json EventHub::listEventsJson(std::string_view prefix) const {
             }
         );
         if (!entry.rec.history.empty()) {
-            const auto& last = entry.rec.history.back();
-            if (last.stored) {
-                // 正文在共享存储里: 只给地址与开头片段, 不把整份值展开到列表输出
-                item["last"] = Json{
-                    {"stored",  true           },
-                    {"ref",     last.ref.text()},
-                    {"bytes",   last.bytes     },
-                    {"preview", last.preview   },
-                };
-            } else {
-                item["last"] = last.inlineValue;
-            }
+            item["last"] = entry.rec.history.back().value;
         }
         list.push_back(std::move(item));
     }
@@ -1861,9 +1750,7 @@ size_t EventHub::sweepExpired(int64_t steadyNowMs) {
             continue;
         }
         entry.wait.values = std::move(entry.coalesced);
-        entry.valueRefs   = std::move(entry.coalescedRefs);
         entry.coalesced.clear();
-        entry.coalescedRefs.clear();
         entry.coalescedBytes  = 0;
         entry.coalesceUntilMs = 0;
         if (!entry.wait.values.empty()) {
@@ -1884,7 +1771,6 @@ size_t EventHub::sweepExpired(int64_t steadyNowMs) {
         if (entry.wait.spec.notifyOnTimeout) {
             entry.wait.values.clear();
             entry.wait.bytes = 0;
-            entry.valueRefs.clear();
             flushWait(entry, "timeout");
         }
         finishWait(entry, WaitState::TimedOut, "timeout", true);

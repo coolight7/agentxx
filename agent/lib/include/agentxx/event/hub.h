@@ -95,17 +95,10 @@ struct EventDefineSpec {
 };
 
 /// 一个历史值的存放形态
-/// - 小值直接内联在事件记录里 (与旧行为一致)
-/// - 达到压缩阈值的大值正文存进共享存储, 记录里只留地址/字节数与开头片段,
-///   回放或投递时再按地址取出 (进程内一直占着的内存与值大小无关)
+/// - 正文就在记录里 (不再另存一份到共享存储), 投递到某个会话时再决定是否转存
 struct EventValue {
-    /// true: 正文在共享存储里 ([ref] 有效); false: 正文就是 [inlineValue]
-    bool stored = false;
-    agentxx::store::StoreRef ref;
-    /// stored = false 时的值
-    Json inlineValue;
-    /// stored = true 时给人看的开头片段
-    std::string preview;
+    /// 值本身
+    Json value;
     /// 值的字节数 (紧凑 JSON 文本长度)
     size_t bytes = 0;
 };
@@ -279,17 +272,17 @@ public:
         size_t maxWaits              = 256;
         size_t maxWaitsPerSession    = 32;
         /// 投递内容 (`[Content]` 段) 的压缩阈值, 单位为 utf8 字符数 (0 = 不压缩)
-        /// - 达到阈值时正文写入共享存储 (见 [storeScope]), 记录与投递文本里只留
-        ///   地址与开头片段
-        /// - 单个值带地址: 直接用它生成取回提示, 不再二次写存储
+        /// - 达到阈值时正文写入接收会话的共享存储, 投递文本里只留地址与开头片段
         /// - 后台工具任务 (`kind=tool`) 的结果不在这里转存: 正文由工具执行层
         ///   按工具自己的声明裁剪 (见 [agentxx::util::offloadToolResultIfOversized])
         size_t contentLimitLength    = 2 * 1024;
         size_t valueHardBytes        = 1024 * 1024;
         size_t deliveryBacklogPerSession = 64;
         bool   allowHeadlessTurn     = false;
-        /// 事件值写入的作用域 (默认主程序作用域: 任何会话/agent 都能按地址取回)
-        agentxx::store::StoreScope storeScope = agentxx::store::hostScope();
+        /// 所有事件记录保留的正文总字节上限
+        /// - 超过时淘汰最旧的已结束记录 (没有已结束记录时淘汰最旧的一条)
+        /// - 事件值只活在进程内存里: 没有等待者的值随记录淘汰一起释放
+        size_t maxRetainedBytes = 32 * 1024 * 1024;
         /// 等待未指定 timeout 时使用 (0 = 不限)
         std::chrono::milliseconds waitTimeoutDefault{0};
         /// 等待未指定 delivery 时使用
@@ -357,17 +350,15 @@ public:
     /// 退订总线前缀 (关闭时调用)
     void detachBus();
 
-    /// 值列表 → `[Content]` 段文本 (超长时整段转存共享存储)
+    /// 值列表 → `[Content]` 段文本 (超长时整段转存接收会话的共享存储)
     /// - 投递文本与工具返回值共用这一处, 保证两边展示一致
     /// - 值本身是**别人的 JSON**: 对象/数组原样 `dump()` 输出, 不改字段/不改转义;
     ///   只有后台任务结果事件 (见 [eventTextPayloadField]) 的正文字段按原文单独给出
-    /// - [refs] 给出已存进共享存储的值的地址 (非空时对应 [values] 里的存过项):
-    ///   只有一个值且带地址时直接用它生成取回提示, 不再二次写存储
+    /// - [sessionId] 是接收方会话: 转存写进它的库, 文本里的 `event:<id>` 由它自己读回
     std::string contentText(
-        std::string_view                        sessionId,
-        std::string_view                        eventName,
-        const std::vector<Json>&                values,
-        const std::vector<agentxx::store::StoreRef>& refs = {}
+        std::string_view         sessionId,
+        std::string_view         eventName,
+        const std::vector<Json>& values
     );
 
     // -------------------------------------------------------------------
@@ -564,10 +555,6 @@ private:
         int64_t       deadlineMs = 0; ///< 0 = 不限
         /// 合并窗口里的待投递值 (仅 `each` + `coalesce > 0`)
         std::vector<Json> coalesced;
-        /// 与 [coalesced] 同长的存储地址 (没有存储的值对应 id = 0)
-        std::vector<agentxx::store::StoreRef> coalescedRefs;
-        /// 与 `wait.values` 同长的存储地址 (仅在实际存过值时有意义)
-        std::vector<agentxx::store::StoreRef> valueRefs;
         size_t            coalescedBytes = 0;
         int64_t           coalesceUntilMs = 0;
         /// `awaitOnce` 的回调 (值到达/超时/取消时唤醒等待方)
@@ -590,6 +577,8 @@ private:
     TurnRunner                                  turnRunner_;
 
     std::map<std::string, RecordEntry, std::less<>> records_;
+    /// 所有记录里保留的正文总字节数 (随 history 增删维护)
+    size_t                                         retainedBytes_ = 0;
     std::map<std::string, WaitEntry, std::less<>>   waits_;
     std::map<std::string, TimerSource, std::less<>> timers_;
 
@@ -612,17 +601,21 @@ private:
     /// 建记录 (预算内); 已存在时返回已有项
     RecordEntry* ensureRecord(std::string_view name, std::string_view owner, std::string_view sessionId);
 
-    /// 把一个历史值还原成 Json (大值按地址回存储取; 取不到时用开头片段作字符串值)
-    std::optional<Json> resolveValue(const EventValue& value) const;
+    /// 把一个历史值还原成 Json (值就在记录里)
+    const Json& resolveValue(const EventValue& value) const;
+
+    /// 一条记录里的正文总字节数
+    static size_t retainedBytesOf(const EventRecord& rec);
+
+    /// 扣减已保留字节数 (不会减到 0 以下: 记录被外部移走时计数可能对不上)
+    void releaseRetained(size_t bytes);
+
+    /// 超出 [Config::maxRetainedBytes] 时淘汰旧记录 (先已结束, 再最旧)
+    void trimRetainedBytes();
 
     /// 值到达后匹配等待并投递
     /// `return` 本次值实际投递到的等待 (`[{"waitId":..,"delivery":..}]`)
-    /// - [ref] 非 0 表示该值已存进共享存储, 投递超长时直接用它生成取回提示
-    Json dispatchValue(
-        RecordEntry&                    rec,
-        const Json&                     value,
-        const agentxx::store::StoreRef& ref
-    );
+    Json dispatchValue(RecordEntry& rec, const Json& value);
     /// 事件结束 (含 single 自动结束) 后的等待处理
     void dispatchEnded(RecordEntry& rec);
 
