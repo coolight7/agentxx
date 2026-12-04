@@ -11,27 +11,15 @@
 namespace agentxx {
 namespace util {
 
-namespace {
-
-/// 该作用域能否存入: 会话作用域必须有会话 id, 其它作用域不需要
-bool scopeUsable(const agentxx::store::StoreScope& scope) {
-    if (scope.kind == agentxx::store::StoreScope::Kind::Session) {
-        return !scope.id.empty();
-    }
-    return true;
-}
-
-} // namespace
-
 ShareStoreOffload offloadShareStoreIfOversized(
     const std::shared_ptr<agentxx::agent::AgentContext>& agentContext,
-    const agentxx::store::StoreScope&                    scope,
+    std::string_view                                     sessionId,
     agentxx::store::StoreNamespace                       ns,
     std::string_view                                     text,
     size_t                                               limitLength
 ) {
     auto out = ShareStoreOffload{.text = std::string{text}};
-    if (0 == limitLength || !agentContext || !agentContext->store || !scopeUsable(scope)) {
+    if (0 == limitLength || !agentContext || !agentContext->store || sessionId.empty()) {
         return out;
     }
     // 字节数不足阈值时不可能达到阈值字符数 (utf8 每字符至少 1 字节), 提前返回
@@ -49,14 +37,12 @@ ShareStoreOffload offloadShareStoreIfOversized(
         return out;
     }
 
-    // 达到阈值: 原文存入共享存储, 上下文里只保留片段
-    // - 写入失败时 [ValueStore::put] 仍会分配 id 并留在内存副本里, 保证本次会话内可读
-    // - 存储不可用 (没有 id 可给) 按未卸载处理: 分页只是省 token 的优化, 不能让一条
-    //   过长输入把整个轮次打断 (调用方拿到原文继续用)
+    // 达到阈值: 原文存入当前会话的共享存储, 上下文里只保留片段
+    // - 存储不可用 (没有会话库 / 写失败) 时 put 返回 0, 按未卸载处理: 分页只是省
+    //   token 的优化, 不能让一条过长输入把整个轮次打断 (调用方拿到原文继续用)
     try {
-        out.ref.id  = agentContext->store->put(scope, ns, text);
-        out.ref.scope = scope;
-        out.ref.ns    = ns;
+        out.ref.id  = agentContext->store->put(sessionId, ns, text);
+        out.ref.ns  = ns;
         if (0 == out.ref.id) {
             return ShareStoreOffload{.text = std::string{text}};
         }
@@ -99,11 +85,11 @@ ShareStoreOffload offloadShareStoreIfOversized(
 bool offloadToolResultIfOversized(
     const std::shared_ptr<agentxx::agent::AgentContext>& agentContext,
     const std::map<std::string, std::string>&            toolExtra,
-    const agentxx::store::StoreScope&                    scope,
+    std::string_view                                     sessionId,
     agentxx::store::StoreNamespace                       ns,
     ToolResult&                                          result
 ) {
-    if (!agentContext || !scopeUsable(scope) || result.text.empty()) {
+    if (!agentContext || sessionId.empty() || result.text.empty()) {
         return false;
     }
     // 用 find 读取 (operator[] 会在共享的 extra 表上插入缺失键); 缺失 = 未启用压缩
@@ -117,7 +103,8 @@ bool offloadToolResultIfOversized(
     if (0 == limitLength || result.text.size() < limitLength) {
         return false;
     }
-    auto offload = offloadShareStoreIfOversized(agentContext, scope, ns, result.text, limitLength);
+    auto offload
+        = offloadShareStoreIfOversized(agentContext, sessionId, ns, result.text, limitLength);
     if (!offload.offloaded) {
         return false;
     }

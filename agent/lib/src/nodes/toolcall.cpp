@@ -794,7 +794,7 @@ asio::awaitable<agentxx::util::ToolResult> ToolcallWrapNode::finalizeToolCall(
         agentxx::util::offloadToolResultIfOversized(
             agentCtxPtr,
             tool->extra,
-            agentxx::store::sessionScope(session_id),
+            session_id,
             agentxx::store::StoreNamespace::Call,
             rawResult
         );

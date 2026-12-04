@@ -172,7 +172,7 @@ std::string contextTextForInjectedInput(
     }
     auto offload = agentxx::util::offloadShareStoreIfOversized(
         ctx,
-        agentxx::store::sessionScope(sessionId),
+        sessionId,
         agentxx::store::StoreNamespace::Input,
         input.text,
         ctx->agentConfig->userInputSummaryLimitLength

@@ -204,13 +204,14 @@ asio::awaitable<agentxx::util::ToolResult>
     auto* storePtr = agentContextPtr->store.get();
     if (text_opt == std::string_view{"new"}) {
         // 手动存储只写当前会话的 `tool` 命名空间: 别的命名空间由写入方自己分配
-        const auto scope = agentxx::store::sessionScope(session_id);
-        const auto id
-            = storePtr->put(scope, agentxx::store::StoreNamespace::Tool, std::move(text));
+        const auto id = storePtr->put(
+            session_id,
+            agentxx::store::StoreNamespace::Tool,
+            std::move(text)
+        );
         const agentxx::store::StoreRef ref{
-            .scope = scope,
-            .ns    = agentxx::store::StoreNamespace::Tool,
-            .id    = id,
+            .ns = agentxx::store::StoreNamespace::Tool,
+            .id = id,
         };
         co_return agentxx::util::ToolResult::ok(utilxx_base::Json{
             {"id", id},
@@ -218,28 +219,25 @@ asio::awaitable<agentxx::util::ToolResult>
         }
                                                    .dump());
     }
-    // get / update 按 `[作用域/]命名空间:id` 解析; 纯数字按旧的 Session/tool 理解
+    // get / update 按 `命名空间:id` 解析; 纯数字按 `tool` 理解
     const auto idText = shareStoreIdText(arguments);
     if (idText.empty()) {
         throw std::invalid_argument{"Arg `id` is empty"};
     }
-    const auto ref = agentxx::store::StoreRef::parse(
-        idText,
-        session_id,
-        agentContextPtr->agentId
-    );
+    const auto ref = agentxx::store::StoreRef::parse(idText);
     if (!ref.has_value()) {
-        throw std::invalid_argument{
-            fmt::format("Arg `id` is not a valid share store reference: {}", idText)
-        };
+        throw std::invalid_argument{fmt::format(
+            "Arg `id` is not a valid share store reference: {} ({})",
+            idText,
+            ref.error()
+        )};
     }
     if (0 == ref->id) {
         throw std::invalid_argument{"Arg `id` is empty"};
     }
     if (text_opt == std::string_view{"get"}) {
-        auto result = storePtr->get(ref->scope, ref->ns, ref->id);
+        auto result = storePtr->get(session_id, ref->ns, ref->id);
         if (false == result.has_value()) {
-            // id 存在但条目缺失 (例如只有高位 id 的旧数据): 与参数检查同样按错误抛出
             throw std::invalid_argument{
                 fmt::format("Share store item not found: id={}", ref->text())
             };
@@ -248,12 +246,10 @@ asio::awaitable<agentxx::util::ToolResult>
         co_return agentxx::util::ToolResult::ok(sliceByLine(std::move(result.value())));
     }
     if (text_opt == std::string_view{"update"}) {
-        if (!storePtr->replace(ref->scope, ref->ns, ref->id, text)) {
-            XX_LOGW(
-                "Share store update kept in memory only: id={} bytes={}",
-                ref->text(),
-                text.size()
-            );
+        if (!storePtr->replace(session_id, ref->ns, ref->id, text)) {
+            throw std::invalid_argument{
+                fmt::format("Share store item not found: id={}", ref->text())
+            };
         }
         co_return agentxx::util::ToolResult::ok("success");
     }

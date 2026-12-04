@@ -54,7 +54,7 @@ struct ShareStoreOffload {
 ///
 /// - `args`:
 ///     - [agentContext] 会话所在的 agent 上下文 (为空或没有共享存储时不做卸载)
-///     - [scope]        写入作用域 (会话作用域时 `scope.id` 就是会话 id)
+///     - [sessionId]    写入哪个会话的存储 (空 = 不卸载)
 ///     - [ns]           写入命名空间
 ///     - [text]         待检查的文本
 ///     - [limitLength]  阈值 (utf8 字符数; 0 = 不检查, 直接返回原文)
@@ -62,7 +62,7 @@ struct ShareStoreOffload {
 ///   [ShareStoreOffload::offloaded] 为 false 且原样返回文本
 ShareStoreOffload offloadShareStoreIfOversized(
     const std::shared_ptr<agentxx::agent::AgentContext>& agentContext,
-    const agentxx::store::StoreScope&                    scope,
+    std::string_view                                     sessionId,
     agentxx::store::StoreNamespace                       ns,
     std::string_view                                     text,
     size_t                                               limitLength
@@ -85,14 +85,14 @@ ShareStoreOffload offloadShareStoreIfOversized(
 /// - `args`:
 ///     - [agentContext] 会话所在的 agent 上下文 (为空或没有配置时不做压缩)
 ///     - [toolExtra]    被调用工具的 `extra` 开关表 (`neograph::Tool::extra`)
-///     - [scope]        写入作用域 (会话作用域时 `scope.id` 就是会话 id)
+///     - [sessionId]    写入哪个会话的存储
 ///     - [ns]           写入命名空间 (工具输出用 `Call`)
 ///     - [result]       工具结果, 就地把 `text` 换成压缩后的文本 (状态位不变)
 /// - `return` 是否发生了压缩
 bool offloadToolResultIfOversized(
     const std::shared_ptr<agentxx::agent::AgentContext>& agentContext,
     const std::map<std::string, std::string>&            toolExtra,
-    const agentxx::store::StoreScope&                    scope,
+    std::string_view                                     sessionId,
     agentxx::store::StoreNamespace                       ns,
     ToolResult&                                          result
 );
