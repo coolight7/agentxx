@@ -112,6 +112,8 @@ asio::awaitable<std::expected<utilxx::HttpResponse, std::string>> peerGet(
 /// 身份信息 (不含令牌) —— `/cli/ping`、`app.info`、`/active` 共用同一份字段
 utilxx_base::Json identityJson(const RuntimeIdentity& identity, uint16_t port) {
     utilxx_base::Json out  = utilxx_base::Json::object();
+    const int         http = static_cast<int>(port != 0 ? port : identity.httpPort);
+    out["app"]             = std::string{kAppName};
     out["runtimeId"]       = identity.runtimeId;
     out["deviceId"]        = identity.deviceId;
     out["displayName"]     = identity.displayName;
@@ -126,7 +128,8 @@ utilxx_base::Json identityJson(const RuntimeIdentity& identity, uint16_t port) {
     out["uiActiveMs"]      = identity.uiActiveMs;
     out["hasUi"]           = identity.hasUi;
     out["httpAddress"]     = identity.httpAddress;
-    out["httpPort"]        = static_cast<int>(port != 0 ? port : identity.httpPort);
+    out["httpPort"]        = http;
+    out["port"]            = http;
     out["capabilities"]    = utilxx_base::Json::array();
     for (const auto& cap : identity.capabilities) {
         out["capabilities"].push_back(cap);
@@ -1329,26 +1332,6 @@ bool ControlPlane::unregisterPluginCommand(std::string_view name) {
         return false;
     }
     return commands_.remove(name);
-}
-
-asio::awaitable<CommandOutcome> ControlPlane::runPluginCommand(
-    std::string name,
-    std::string argsJson,
-    std::string sessionId,
-    std::string pluginId,
-    int         nested
-) {
-    if (nested > kCommandNestingLimit) {
-        co_return CommandOutcome::failure(CommandError::PermissionDenied, "命令嵌套调用超过上限");
-    }
-    CommandCall call;
-    call.face      = CommandFace::Plugin;
-    call.fromLocal = true; // 插件调用等同本机来源 (审计里记 source)
-    call.source    = "plugin." + pluginId;
-    call.sessionId = std::move(sessionId);
-    call.nested    = nested;
-    call.args      = parseJsonObject(argsJson);
-    co_return co_await runCommand(std::move(name), std::move(call));
 }
 
 } // namespace control

@@ -92,7 +92,8 @@
 
 ### 3.3 应答信封
 
-HTTP、MCP（`content` 里的文本）、FFI 三处返回同一个结构，便于调用方共用解析：
+HTTP、FFI、插件接口三处返回同一个结构，便于调用方共用解析（MCP 把它放在
+`content[0].text` 里，命令行 `--json` 原样输出）：
 
 ```json
 {"ok": true, "cmd": "session.list", "runtimeId": "ax-7f3c9a12", "elapsedMs": 9, "data": {}}
@@ -107,6 +108,28 @@ HTTP、MCP（`content` 里的文本）、FFI 三处返回同一个结构，便�
 FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，结果也是这个信封；
 它只在本进程执行，不进 wire。同一能力另有具名导出函数 `agentxx_ffi_cli_exec`
 （入参 `AgentxxFFICliRequest`，见 [ffi.md](ffi.md) §4.4），两者走同一份实现。
+
+### 3.4 六个出口，一份实现
+
+命令的处理函数只有一份（`CommandSpec::handler`）。各出口只做两件事：把请求归一成
+`CommandCall`，再把结果包成自己的协议：
+
+| 出口 | 入口 | 归一与投递 |
+|---|---|---|
+| HTTP | `POST /cli`、`GET /cli?uri=` / `?argv=` | `normalizeCommandRequest` → `runCommandEnvelope` |
+| 命令行 | `agentxx cli <子命令>`、`cli call`、`cli open` | 走 `POST /cli`，与 HTTP 同一份 |
+| MCP | `POST /mcp` 的 `tools/call` | 工具名即命令名，参数直给 → `runCommand` |
+| FFI | `cli.exec` / `agentxx_ffi_cli_exec` | 命令名 + 参数 → `runCommandEnvelope` |
+| 插件 | `agentxx.agent.control` 的 `call_command` | `normalizeCommandRequest`（同样认 cmd / argv / uri）→ `runCommandEnvelope` |
+| 深链接 | `agentxx://` → `POST /cli {"uri":…}` | `normalizeCommandRequest`，置 `deeplink` 标记，只放行 `remote_safe` |
+
+- 参数检查、安全级别、令牌范围、嵌套深度、审计都在 `ControlPlane::runCommand` 一处；
+- 信封 `{ok, cmd, runtimeId, elapsedMs, data|error}` 由 `runCommandEnvelope` 一处生成；
+- 请求体的三种写法（`cmd` / `argv` / `uri`）由 `agentxx/control/request.h` 一处解析：
+  HTTP 与插件 `call_command` 共用，不各自实现 `--cmd` / `--args` 的解析规则；
+- 只读视图不经过命令表：`GET /cli`、`/cli/list` 用 `CommandRegistry::describeAll()`，
+  `GET /cli/ping` 就是 `app.ping` 命令，`GET /info`、`GET /help`、`GET /active` 是身份与
+  发现接口；`/agent` 是另一套 wire 协议（见 §9）。
 
 ## 4. HTTP 命令面
 

@@ -135,9 +135,17 @@ public:
         return auth_;
     }
 
-    /// 执行一条命令 (五个出口的共用入口)
-    /// - 参数检查、安全级别、令牌范围都在这里统一判断
+    /// 执行一条命令 (六个出口的共用入口)
+    /// - 参数检查、安全级别、令牌范围、嵌套深度都在这里统一判断
     asio::awaitable<CommandOutcome> runCommand(std::string name, CommandCall call);
+
+    /// 命令调用信封 (同一份耗时统计与 `{ok,cmd,runtimeId,elapsedMs,data|error}` 形状)
+    /// - HTTP `/cli`、FFI `cli.exec`、插件 `call_command` 都用它
+    asio::awaitable<utilxx_base::Json> runCommandEnvelope(
+        std::string name,
+        CommandCall call,
+        uint64_t*   outHttpStatus = nullptr
+    );
 
     /// 事件流订阅 (SSE 用)
     /// - 订阅后控制面端点的增量/轮次结果/中断都会经队列转给订阅方
@@ -228,15 +236,6 @@ public:
     /// 注销插件命令 (按全名)
     bool unregisterPluginCommand(std::string_view name);
 
-    /// 插件嵌套调用的入口 (深度检查 + 来源标记)
-    asio::awaitable<CommandOutcome> runPluginCommand(
-        std::string       name,
-        std::string       argsJson,
-        std::string       sessionId,
-        std::string       pluginId,
-        int               nested
-    );
-
     /// 局域网发现 (可能为空)
     std::shared_ptr<Discovery> discovery() const {
         return discovery_;
@@ -323,13 +322,6 @@ private:
         const utilxx_base::Json&     body,
         std::string_view             extraHeaderName  = {},
         std::string_view             extraHeaderValue = {}
-    );
-
-    /// 命令调用信封 (带耗时)
-    asio::awaitable<utilxx_base::Json> runCommandEnvelope(
-        std::string  name,
-        CommandCall  call,
-        uint64_t*    outHttpStatus = nullptr
     );
 
     std::shared_ptr<agent::BaseAgent> agent_;

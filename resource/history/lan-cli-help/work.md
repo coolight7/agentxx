@@ -185,7 +185,62 @@ musicxx：
 `GET  /cli`、`mcp-session-id`、`503` 等）。涉及 `help_text.cpp`、`LumenxxApiHelp.dart`、
 `MusicxxApiHelp.dart`。
 
-## 八、与计划的差异
+## 八、六个出口的一致性检查
+
+### 8.1 结论
+
+六个出口的处理函数只有一份（`CommandSpec::handler`），都经 `ControlPlane::runCommand`：
+
+| 出口 | 入口 | 归一与投递 |
+|---|---|---|
+| HTTP | `POST /cli`、`GET /cli?uri=` / `?argv=` | `normalizeCommandRequest` → `runCommandEnvelope` |
+| 命令行 | `agentxx cli <子命令>` / `call` / `open` | 走 `POST /cli` |
+| MCP | `POST /mcp` 的 `tools/call` | 工具名即命令名，参数直给 |
+| FFI | `cli.exec` / `agentxx_ffi_cli_exec` | 命令名 + 参数 |
+| 插件 | `agentxx.agent.control` 的 `call_command` | `normalizeCommandRequest` |
+| 深链接 | `agentxx://` → `/cli {"uri"}` | `normalizeCommandRequest` + `deeplink` 标记 |
+
+### 8.2 这一轮补的
+
+| 改动 | 原因 |
+|---|---|
+| 新增 `control/request.{h,cpp}` | `cmd` / `argv` / `uri` 三种写法的解析原来在 HTTP 与插件接口各写一份 |
+| HTTP `/cli` 与插件 `call_command` 改用它 | 参数规则（如 `args` 不是对象）只有一处定义 |
+| 插件 `uri` 形态置 `call.deeplink = true` | 原来插件走链接形态可以调 `local` 命令，与“链接触发只放行 remote_safe”不一致 |
+| HTTP `/cli/ping` 改跑 `app.ping` | 原来两处各写一份身份与就绪字段 |
+| `identityJson` 补 `app` 与 `port` | `app.info`、`app.ping`、`/cli/ping` 共用一份字段 |
+| FFI `cli.exec` 改调 `runCommandEnvelope` | 信封与耗时统计原来另写一份 |
+| 删掉未使用的 `runPluginCommand`，嵌套深度检查移进 `runCommand` | 只有定义没有调用方；检查应该在唯一入口 |
+| `control_plane.h` 把 `runCommandEnvelope` 移到公开区 | FFI 与插件接口要用同一个信封生成函数 |
+
+### 8.3 没有改的地方
+
+- `/active`、`/info`、`/help`、`/auth/token`、`/cli/stream`、`/agent` 不是命令：前三个是发现协议与说明
+  文本，`/auth/token` 是凭据签发，`/cli/stream` 是 SSE，`/agent` 是另一套 wire 协议；
+- `GET /cli` / `/cli/list` 的 `commands` 与 `app.commands` 都取 `CommandRegistry::describeAll()`，
+  同一份数据，不再多包一层调用；
+- 行为变化：插件 `call_command` 的 `uri` 形态现在按深链接处理（`remote_safe` 限制）；
+  `cmd` 不是字符串、`args` 不是对象、`argv` 不是数组、`uri` 不是字符串都回 `invalid_args`，
+  不再静默按空参数执行。
+
+### 8.4 验证
+
+构建 `windows_debug_build.bat` 通过；`boundaries` 22（首次抓到 2 处用词，已改写）、
+`control_info` 98、`control_mcp` 51；`ffi_c_api` 552、`remote_agent` 602、`wire_roundtrip` 286
+共 1440 项全过。
+
+真机（端口 7850）：
+
+| 项 | 结果 |
+|---|---|
+| `GET /cli/ping` | 键为 `app.ping` 的数据 + `ok`（`app`、`runtimeId`、`ready`、`port`、`lan` 等） |
+| `POST /cli {"cmd":"app.ping"}` | 与 `GET /cli/ping` 除 `ok` 外逐字段相同 |
+| `POST /cli {"argv":[…]}`、`GET /cli?uri=agentxx://call/?cmd=app.ping` | `ok=true`，`cmd=app.ping` |
+| `POST /cli {"cmd":"app.ping","args":"oops"}` | 200 + `invalid_args`（“参数 args 需要是对象”） |
+| `POST /cli {"cmd":123}` | 200 + `invalid_args`（“参数 cmd 需要是字符串”） |
+| `agentxx cli ping` | 仍打出 `agentxx 2026.1011.0 pid=… 端口=7850 协议=1 就绪=是` |
+
+## 九、与计划的差异
 
 - 原计划把 `cli` 主题让给 HTTP 接口、命令行内容改名 `cmdline`；实现后按“`topic=cli` 仍讲命令行、
   HTTP `/cli` 的细节放在 `http` 里”重排，主题回到 6 个（`cmdline` 取消）；随之改了测试、
@@ -194,7 +249,7 @@ musicxx：
   `MusicxxApiHelp.dart`、`NetServerExt.dart`、两个测试文件与 `docs/architecture/10-network-lan.md`。
 - `helpOverview` 里两行机器可读入口加上了 `GET ` 前缀，避免与主题名 `cli` 混淆。
 
-## 九、遗留事项
+## 十、遗留事项
 
 - lumenxx 的 `/cli` 与 `/help` 只做了静态检查，没有真实跑起来对过 HTTP 响应；
 - lumenxx 的工具名不带 `cli` 前缀，与 agentxx 的命令名不是同一套词汇，调用方要先读自描述；

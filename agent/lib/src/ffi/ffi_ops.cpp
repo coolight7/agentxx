@@ -726,10 +726,9 @@ int32_t opCliExec(
         commandArgs = *it;
     }
 
-    auto runtimeId = plane->runtimeId();
     asio::co_spawn(
         *agent->ioCtx,
-        [plane, runtimeId = std::move(runtimeId), cmd = std::move(cmd), sessionId = std::move(sessionId),
+        [plane, cmd = std::move(cmd), sessionId = std::move(sessionId),
          commandArgs = std::move(commandArgs), complete = ctx.completeLocal]() -> asio::awaitable<void> {
             control::CommandCall call;
             call.face      = control::CommandFace::Ffi;
@@ -737,24 +736,10 @@ int32_t opCliExec(
             call.source    = "ffi";
             call.sessionId = sessionId;
             call.args      = commandArgs;
-            const auto startMs = std::chrono::steady_clock::now();
-            auto outcome = co_await agentxx::util::catchErrorAsync<control::CommandOutcome>(
-                [&]() -> asio::awaitable<control::CommandOutcome> {
-                    co_return co_await plane->runCommand(cmd, call);
-                },
-                [](std::string errmsg) -> asio::awaitable<control::CommandOutcome> {
-                    co_return control::CommandOutcome::failure(
-                        control::CommandError::Internal,
-                        std::move(errmsg)
-                    );
-                }
-            );
-            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                       std::chrono::steady_clock::now() - startMs
-            )
-                                       .count();
+            // 与 HTTP /cli 同一个信封生成函数
+            auto envelope = co_await plane->runCommandEnvelope(cmd, std::move(call));
             if (complete) {
-                complete(control::makeCliEnvelope(cmd, runtimeId, elapsedMs, outcome));
+                complete(std::move(envelope));
             }
             co_return;
         },

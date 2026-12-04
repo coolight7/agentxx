@@ -9,7 +9,7 @@
 #include "agentxx/agent/session_store.h"
 #include "agentxx/control/command.h"
 #include "agentxx/control/control_plane.h"
-#include "agentxx/control/deeplink.h"
+#include "agentxx/control/request.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/event/naming.h"
 #include "agentxx/plugin/plugin_framework.h"
@@ -3368,59 +3368,39 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_control_call_command(
                 }
                 auto plane = ctx->controlPlane;
 
-                // 三种请求写法归一到一次命令调用 (与 HTTP /cli 一致)
-                std::string        cmd  = cmdText;
-                utilxx_base::Json  args = utilxx_base::Json::object();
-                std::string        session = sessionText;
+                // 三种请求写法归一到一次命令调用: 与 HTTP /cli 共用同一份解析
+                utilxx_base::Json wrapper = utilxx_base::Json::object();
+                if (!cmdText.empty()) {
+                    wrapper["cmd"] = cmdText;
+                }
                 if (!argsText.empty()) {
-                    auto parsed = parseJsonLoose(argsText, utilxx_base::Json{});
-                    if (parsed.is_object()) {
-                        args = std::move(parsed);
-                    }
+                    wrapper["args"] = parseJsonLoose(argsText, utilxx_base::Json::object());
                 }
-                if (cmd.empty() && !argvText.empty()) {
-                    auto list = parseJsonLoose(argvText, utilxx_base::Json{});
-                    if (list.is_array()) {
-                        std::vector<std::string> items;
-                        for (const auto& item : list) {
-                            if (item.is_string()) {
-                                items.push_back(item.get<std::string>());
-                            }
-                        }
-                        for (size_t i = 0; i + 1 < items.size(); ++i) {
-                            if (items[i] == "--cmd") {
-                                cmd = items[i + 1];
-                            } else if (items[i] == "--args") {
-                                auto parsed = parseJsonLoose(items[i + 1], utilxx_base::Json{});
-                                if (parsed.is_object()) {
-                                    args = std::move(parsed);
-                                }
-                            } else if (items[i] == "--session") {
-                                session = items[i + 1];
-                            }
-                        }
-                    }
+                if (!argvText.empty()) {
+                    wrapper["argv"] = parseJsonLoose(argvText, utilxx_base::Json::array());
                 }
-                if (cmd.empty() && !uriText.empty()) {
-                    std::string linkError;
-                    auto        link = control::deeplink::parse(uriText, linkError);
-                    if (!link.has_value()) {
-                        auto envelopeText = utilxx_base::Json{
-                            {"ok", false},
-                            {"error",
-                             utilxx_base::Json{{"code", "invalid_args"}, {"message", linkError}}}
-                        }
-                                                .dump();
-                        PluginxxStringView view{envelopeText.data(),
-                                                static_cast<uint64_t>(envelopeText.size())};
-                        core->onDoneCore(core.get(), PLUGINXX_OPERATOR_FAILED, &view);
-                        return;
+                if (!uriText.empty()) {
+                    wrapper["uri"] = uriText;
+                }
+                if (!sessionText.empty()) {
+                    wrapper["sessionId"] = sessionText;
+                }
+
+                auto request = control::normalizeCommandRequest(wrapper);
+                if (!request.errorCode.empty()) {
+                    auto envelopeText = utilxx_base::Json{
+                        {"ok", false},
+                        {"error",
+                         utilxx_base::Json{
+                             {"code", request.errorCode},
+                             {"message", request.errorMessage}
+                         }}
                     }
-                    cmd  = link->cmd;
-                    args = link->args;
-                    if (!link->sessionId.empty()) {
-                        session = link->sessionId;
-                    }
+                                            .dump();
+                    PluginxxStringView view{envelopeText.data(),
+                                            static_cast<uint64_t>(envelopeText.size())};
+                    core->onDoneCore(core.get(), PLUGINXX_OPERATOR_FAILED, &view);
+                    return;
                 }
 
                 auto done = [core](std::string text) mutable {
@@ -3434,22 +3414,25 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_control_call_command(
 
                 asio::co_spawn(
                     ex,
-                    [plane, cmd, args, session, inst, done]() mutable -> asio::awaitable<void> {
+                    [plane,
+                     cmd     = std::move(request.cmd),
+                     args    = std::move(request.args),
+                     session = std::move(request.sessionId),
+                     deeplink = request.deeplink,
+                     inst,
+                     done]() mutable -> asio::awaitable<void> {
                         control::CommandCall call;
                         call.face      = control::CommandFace::Plugin;
                         call.fromLocal = true;
                         call.source
                             = fmt::format("plugin.{}", inst ? inst->name : std::string{"?"});
-                        call.sessionId = session;
+                        call.sessionId = std::move(session);
                         call.nested    = 1;
-                        call.args      = args;
-                        auto outcome   = co_await plane->runCommand(cmd, std::move(call));
-                        auto envelope = control::makeCliEnvelope(
-                            cmd,
-                            plane->runtimeId(),
-                            0,
-                            outcome
-                        );
+                        call.args      = std::move(args);
+                        // 链接形态与 HTTP 一致: 只放行 remote_safe 命令
+                        call.deeplink = deeplink;
+                        auto envelope
+                            = co_await plane->runCommandEnvelope(std::move(cmd), std::move(call));
                         done(envelope.dump());
                     },
                     asio::detached

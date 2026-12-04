@@ -620,6 +620,13 @@ void ControlPlane::auditCommand(
 
 asio::awaitable<CommandOutcome>
     ControlPlane::runCommand(std::string name, CommandCall call) {
+    // 嵌套深度在这里统一判: 任何出口进来的调用都经过这一处
+    if (call.nested > kCommandNestingLimit) {
+        co_return CommandOutcome::failure(
+            CommandError::PermissionDenied,
+            "命令嵌套调用超过上限"
+        );
+    }
     if (call.sessionId.empty()) {
         call.sessionId = defaultSessionId_;
     }

@@ -7,12 +7,12 @@
 
 #include "agentxx/agent/context.h"
 #include "agentxx/control/cli_description.h"
-#include "agentxx/control/deeplink.h"
 #include "agentxx/control/discovery.h"
 #include "agentxx/control/help_text.h"
 #include "agentxx/control/info.h"
 #include "agentxx/control/net_peer.h"
 #include "agentxx/control/peer_store.h"
+#include "agentxx/control/request.h"
 #include "agentxx/control/json_util.h"
 #include "agentxx/control/mcp_bridge.h"
 #include "agentxx/control/uri_scheme.h"
@@ -341,34 +341,31 @@ asio::awaitable<void> ControlPlane::handleFallback(
         co_return;
     }
 
-    // ---- /cli/ping ----
+    // ---- /cli/ping (即 app.ping 命令, 这里只做出口适配) ----
     if (path == kRouteCliPing) {
         if (!isGet) {
             writeJsonResponse(resp, 405, utilxx_base::Json{{"error", "method_not_allowed"}});
             co_return;
         }
-        const auto identity = this->identity();
-        utilxx_base::Json body = utilxx_base::Json::object();
-        body["ok"]              = true;
-        // `app` / `appVersion` / `pid` / `port` / `ready` 与另外两家的 `/cli/ping` 同名
-        body["app"]             = std::string{kAppName};
-        body["runtimeId"]       = identity.runtimeId;
-        body["pid"]             = identity.pid;
-        body["ready"]           = started_.load(std::memory_order_acquire);
-        body["mode"]            = config_.mode;
-        body["appVersion"]      = identity.appVersion;
-        body["controlProtocol"] = identity.controlProtocol;
-        body["startedAtMs"]     = identity.startedAtMs;
-        body["displayName"]     = identity.displayName;
-        body["hasUi"]           = identity.hasUi;
-        body["defaultSession"]  = defaultSessionId_;
-        body["workDir"]         = identity.workDir;
-        // 端口与协议版本给出与另外两家同名同位置的键, 命令行才能用同一套取法
-        body["port"]            = static_cast<int>(port());
-        utilxx_base::Json lan   = utilxx_base::Json::object();
-        lan["advertising"]      = discovery_ != nullptr && discovery_->advertising();
-        lan["httpPort"]         = static_cast<int>(port());
-        body["lan"]             = std::move(lan);
+        CommandCall call;
+        call.face       = CommandFace::Http;
+        call.fromLocal  = peerAuth.local;
+        call.peer       = peerAuth.peer;
+        call.source     = peerAuth.local ? std::string{"local"} : std::string{"remote"};
+        call.tokenId    = authResult.tokenId;
+        call.tokenScope = authResult.scope;
+        const auto        outcome = co_await runCommand("app.ping", std::move(call));
+        utilxx_base::Json body    = outcome.data.is_object()
+                                        ? std::move(outcome.data)
+                                        : utilxx_base::Json::object();
+        body["ok"] = outcome.ok;
+        if (!outcome.ok) {
+            body["error"]            = utilxx_base::Json::object();
+            body["error"]["code"]    = outcome.code.empty()
+                                           ? std::string{CommandError::Internal}
+                                           : outcome.code;
+            body["error"]["message"] = outcome.message;
+        }
         writeJsonResponse(resp, 200, body);
         co_return;
     }
@@ -505,14 +502,34 @@ asio::awaitable<void> ControlPlane::handleFallback(
             co_return;
         }
 
+        // 三种请求体归一到一次命令调用 (与插件接口共用同一份解析)
+        auto request = normalizeCommandRequest(wrapper);
+        if (!request.errorCode.empty()) {
+            utilxx_base::Json body = utilxx_base::Json::object();
+            body["ok"]             = false;
+            body["error"]          = utilxx_base::Json::object();
+            body["error"]["code"]    = request.errorCode;
+            body["error"]["message"] = request.errorMessage;
+            writeJsonResponse(resp, 200, body);
+            co_return;
+        }
+        if (request.cmd.empty()) {
+            writeJsonResponse(resp, 400, utilxx_base::Json{{"error", "missing_cmd"}});
+            co_return;
+        }
+
         CommandCall call;
-        call.fromLocal = peerAuth.local;
-        call.peer      = peerAuth.peer;
-        call.source    = peerAuth.local ? std::string{"local"} : std::string{"remote"};
-        call.tokenId   = authResult.tokenId;
+        call.fromLocal  = peerAuth.local;
+        call.peer       = peerAuth.peer;
+        call.source     = peerAuth.local ? std::string{"local"} : std::string{"remote"};
+        call.tokenId    = authResult.tokenId;
         call.tokenScope = authResult.scope;
-        if (auto session = wrapper.value("sessionId", std::string{}); !session.empty()) {
-            call.sessionId = session;
+        call.sessionId  = std::move(request.sessionId);
+        call.args       = std::move(request.args);
+        if (request.deeplink) {
+            // 链接触发的调用一律按深链接处理: 只放行 remote_safe 命令
+            call.deeplink = true;
+            call.source   = "deeplink";
         }
         if (auto clientKind = headerOf(req, kHeaderClientKind);
             clientKind == "deeplink") {
@@ -520,69 +537,9 @@ asio::awaitable<void> ControlPlane::handleFallback(
             call.source   = "deeplink";
         }
 
-        // 三种请求体归一到一次命令调用
-        std::string cmdName;
-        if (wrapper.find("cmd") != wrapper.end()) {
-            cmdName        = wrapper.value("cmd", std::string{});
-            call.args      = wrapper.value("args", utilxx_base::Json::object());
-        } else if (wrapper.find("argv") != wrapper.end() && wrapper["argv"].is_array()) {
-            std::vector<std::string> argvList;
-            for (const auto& item : wrapper["argv"]) {
-                if (item.is_string()) {
-                    argvList.push_back(item.get<std::string>());
-                }
-            }
-            for (size_t i = 0; i + 1 < argvList.size(); ++i) {
-                if (argvList[i] == "--cmd") {
-                    cmdName = argvList[i + 1];
-                } else if (argvList[i] == "--args") {
-                    call.args = parseJsonSafe(argvList[i + 1]);
-                } else if (argvList[i] == "--session") {
-                    call.sessionId = argvList[i + 1];
-                }
-            }
-        } else if (wrapper.find("uri") != wrapper.end() && wrapper["uri"].is_string()) {
-            // 链接原样转发到目标 runtime, 在这里解析成一次命令调用: 接收进程
-            // 不需要加载配置与命令表, 只负责选目标 (见 control-plane.md 深链接)
-            const auto  uri = wrapper.value("uri", std::string{});
-            std::string linkError;
-            auto        link = deeplink::parse(uri, linkError);
-            if (!link.has_value()) {
-                utilxx_base::Json body = utilxx_base::Json::object();
-                body["ok"]             = false;
-                body["error"]          = utilxx_base::Json::object();
-                body["error"]["code"]    = "invalid_args";
-                body["error"]["message"] = linkError;
-                writeJsonResponse(resp, 200, body);
-                co_return;
-            }
-            cmdName   = link->cmd;
-            call.args = link->args;
-            if (!link->sessionId.empty()) {
-                call.sessionId = link->sessionId;
-            }
-            // 链接触发的调用一律按深链接处理: 只放行 remote_safe 命令
-            call.deeplink = true;
-            call.source   = "deeplink";
-            // 链接默认不等结果 (系统打开链接时没有窗口); 接收进程可用 wrapper
-            // 的 wait 覆盖, 链接自己写 wait=true 也认
-            bool wait = link->wait;
-            if (auto it = wrapper.find("wait");
-                it != wrapper.end() && it->is_boolean()) {
-                wait = it->get<bool>();
-            }
-            if (cmdName == "input.send") {
-                call.args["wait"] = wait;
-            }
-        }
-        if (cmdName.empty()) {
-            writeJsonResponse(resp, 400, utilxx_base::Json{{"error", "missing_cmd"}});
-            co_return;
-        }
-
         uint64_t                  httpStatus = 200;
         auto                      envelope   = co_await runCommandEnvelope(
-            cmdName,
+            std::move(request.cmd),
             std::move(call),
             &httpStatus
         );

@@ -46,6 +46,8 @@
 - musicxx：`/help` 增加 `?topic=http|cli|mcp|endpoints|all`，目录页给地址、接口与主题列表。
 - 命令行只用通用接口：`ping` 只取 `/cli/ping`（对端没有就报不支持、退出码 7），
   `lan.info` 只取 `/info`，不再回退到 `/active`；`/active` 只保留在发现协议里。
+- 六个出口（HTTP、命令行、MCP、FFI、插件接口、深链接）都落到 `ControlPlane::runCommand`：
+  请求体归一在 `control/request.*`，信封在 `runCommandEnvelope`，`/cli/ping` 就是 `app.ping`。
 - lumenxx：新增 `GET /cli`（自描述）、`GET /cli/list`、`GET /cli/ping`、`POST /cli` 与 `GET /help`；
   口令规则与 `/mcp` 相同，命令名就是工具名，命令本身的失败回 200 + `ok:false`。
 - 验证：构建通过；`control_info` 98、`control_mcp` 51、`boundaries` 22，
