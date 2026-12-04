@@ -1128,9 +1128,13 @@ asio::awaitable<TestResult> run_summarization_tests() {
         // 长内容原样保留: 不 offload, 不标记
         XX_TEST_EXPECT_EQ(res[5].content, longContent);
         XX_TEST_EXPECT_FALSE(msgHasFlag(res[5], neograph::MessageFlag::ContentOffloaded));
-        // share store 未被写入 (最近条目缓存为空)
+        // share store 未被写入 (会话库里没有该会话的条目)
         XX_TEST_EXPECT_TRUE(
-            !env->ctx->store || env->ctx->store->recentSnapshot().entries == 0
+            !env->ctx->store
+            || (env->ctx->store->lastId(env->sessionId, agentxx::store::StoreNamespace::Input)
+                    == 0
+                && env->ctx->store->lastId(env->sessionId, agentxx::store::StoreNamespace::Call)
+                       == 0)
         );
         // 没有出现总结消息
         bool hasSummary = false;
@@ -1911,9 +1915,13 @@ asio::awaitable<TestResult> run_summarization_tests() {
         const auto promptContent = reqMsgs.back().value("content", std::string{});
         XX_TEST_EXPECT_TRUE(promptContent.find("Summarize") != std::string::npos);
         XX_TEST_EXPECT_TRUE(promptContent.find("agentxx_share_store") == std::string::npos);
-        // 压缩后不产生 share_store 条目
+        // 压缩后不产生 share_store 条目 (id 由会话库分配)
         XX_TEST_EXPECT_TRUE(
-            !env->ctx->store || env->ctx->store->recentSnapshot().entries == 0
+            !env->ctx->store
+            || (env->ctx->store->lastId(env->sessionId, agentxx::store::StoreNamespace::Input)
+                    == 0
+                && env->ctx->store->lastId(env->sessionId, agentxx::store::StoreNamespace::Call)
+                       == 0)
         );
     }
 

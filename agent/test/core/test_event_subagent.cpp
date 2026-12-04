@@ -294,7 +294,7 @@ asio::awaitable<void> test_async_dispatch_returns_immediately() {
             co_return false;
         }
         auto rec = hub->queryEvent(kAsyncDone);
-        value    = rec->history.front().inlineValue;
+        value    = rec->history.front().value;
         co_return true;
     });
 
@@ -439,7 +439,7 @@ asio::awaitable<void> test_async_tool_result_text() {
     XX_TEST_EXPECT_TRUE(rec.has_value());
     if (rec.has_value() && !rec->history.empty()) {
         XX_TEST_EXPECT_EQ(
-            rec->history.front().inlineValue.value("content", std::string{}),
+            rec->history.front().value.value("content", std::string{}),
             std::string{"async child result"}
         );
     }
@@ -578,7 +578,7 @@ asio::awaitable<void> test_async_cancel() {
     });
     XX_TEST_EXPECT_TRUE(ok);
     if (auto rec = hub->queryEvent(kAsyncDone); rec.has_value() && !rec->history.empty()) {
-        const auto& value = rec->history.front().inlineValue;
+        const auto& value = rec->history.front().value;
         XX_TEST_EXPECT_TRUE(value.value("canceled", false) || value.value("hasError", false));
     }
     XX_TEST_EXPECT_EQ(fx->host->runningAsyncWork(), size_t{0});

@@ -374,17 +374,13 @@ std::optional<std::string> shareStoreValueOfRef(
     if (!agent || !agent->agentContext || !agent->agentContext->store) {
         return std::nullopt;
     }
-    const auto ref = agentxx::store::StoreRef::parse(
-        refText,
-        sessionId,
-        agent->agentContext->agentId
-    );
+    const auto ref = agentxx::store::StoreRef::parse(refText);
     if (!ref.has_value() || ref->id == 0) {
         return std::nullopt;
     }
     return agentxx::util::catchError<std::optional<std::string>>(
         [&]() -> std::optional<std::string> {
-            return agent->agentContext->store->get(ref->scope, ref->ns, ref->id);
+            return agent->agentContext->store->get(sessionId, ref->ns, ref->id);
         },
         [](std::string) -> std::optional<std::string> { return std::nullopt; }
     );

@@ -375,35 +375,31 @@ KvBackend makeSessionStoreBackend(const std::string& root) {
 // ---------------------------------------------------------------------------
 
 struct ShareStoreState {
-    std::string                                             sessionId;
-    std::map<std::string, size_t>                           ids;
-    std::shared_ptr<agentxx::store::ValueStore>             ctx;
-    std::shared_ptr<agentxx::agent::SessionStore>           store; ///< 空 = 纯内存替身
-    std::shared_ptr<agentxx::store::StoreRegistry>          registry;
-    std::unique_ptr<ForeignWriterLock>                      foreign;
-    std::string                                             root;
+    std::string                                   sessionId;
+    std::map<std::string, size_t>                 ids;
+    std::shared_ptr<agentxx::store::ValueStore>   ctx;
+    std::shared_ptr<agentxx::agent::SessionStore> store;
+    std::unique_ptr<ForeignWriterLock>            foreign;
+    std::string                                   root;
 };
 
-/// 按当前会话库建一个存储入口 (registry 为空 = 只有会话作用域)
-KvBackend makeShareStoreBackend(const std::string& root, bool withPersistence) {
+/// 会话库上的共享存储入口 (存储只写会话库)
+KvBackend makeShareStoreBackend(const std::string& root) {
     auto st       = std::make_shared<ShareStoreState>();
     st->root      = root;
-    st->sessionId = withPersistence ? "share-cached" : "share-memory";
-    st->store = withPersistence ? std::make_shared<agentxx::agent::SessionStore>(root) : nullptr;
-    st->ctx   = std::make_shared<agentxx::store::ValueStore>(nullptr, st->store, "root");
+    st->sessionId = "share-cached";
+    st->store     = std::make_shared<agentxx::agent::SessionStore>(root);
+    st->ctx       = std::make_shared<agentxx::store::ValueStore>(st->store);
 
     KvBackend bk;
-    bk.name    = withPersistence ? "share_store.cached" : "share_store.memory";
-    bk.durable = withPersistence;
+    bk.name    = "share_store.cached";
+    bk.durable = true;
     bk.put     = [st](std::string_view k, std::string_view v) {
         const auto key = std::string{k};
         auto       it  = st->ids.find(key);
         if (it == st->ids.end()) {
-            const auto id = st->ctx->put(
-                agentxx::store::sessionScope(st->sessionId),
-                agentxx::store::StoreNamespace::Tool,
-                v
-            );
+            const auto id
+                = st->ctx->put(st->sessionId, agentxx::store::StoreNamespace::Tool, v);
             if (id == 0) {
                 return false;
             }
@@ -411,7 +407,7 @@ KvBackend makeShareStoreBackend(const std::string& root, bool withPersistence) {
             return true;
         }
         return st->ctx->replace(
-            agentxx::store::sessionScope(st->sessionId),
+            st->sessionId,
             agentxx::store::StoreNamespace::Tool,
             it->second,
             v
@@ -422,54 +418,32 @@ KvBackend makeShareStoreBackend(const std::string& root, bool withPersistence) {
         if (it == st->ids.end()) {
             return std::nullopt;
         }
-        try {
-            return st->ctx->get(
-                agentxx::store::sessionScope(st->sessionId),
-                agentxx::store::StoreNamespace::Tool,
-                it->second
-            );
-        } catch (const std::exception&) {
-            // 写入磁盘失败时按内存计数分配的 id 在库里并不存在, 新上下文按"id 未分配"
-            // 拒绝读取 (抛参数错误); 本约定按"读不到"处理, 与"没写入磁盘"的结论一致
-            return std::nullopt;
-        }
+        return st->ctx->get(st->sessionId, agentxx::store::StoreNamespace::Tool, it->second);
     };
-    if (!withPersistence) {
-        // 纯内存替身: 重开 = 新上下文, 值没了, id 映射也没有意义
-        bk.reopen = [st] {
-            st->ids.clear();
-            st->ctx = std::make_shared<agentxx::store::ValueStore>(nullptr, st->store, "root");
-        };
-        return bk;
-    }
-    // 注入持久化: 重开只清内存缓存 (键 -> id 的映射是主程序的知识, 重启后仍在)
+    // 重开: 新的存储入口指向同一份会话库 (键 -> id 的映射是主程序的知识, 重启后仍在)
     bk.reopen = [st] {
-        st->ctx = std::make_shared<agentxx::store::ValueStore>(nullptr, st->store, "root");
+        st->ctx = std::make_shared<agentxx::store::ValueStore>(st->store);
     };
-    // 写入先落内存副本再写入数据库: 写入数据库失败时读回仍能命中内存副本, 必须靠失败原因诊断
-    bk.failureVisibleOnReadBack = false;
+    // 只有会话库这一份存储: 写入失败就是没写入, 读回看不到 (没有内存副本)
+    bk.failureVisibleOnReadBack = true;
     bk.makeWritesFail           = [st] {
         const auto dir = (fs::path{st->root} / st->sessionId).string();
         fs::create_directories(utilxx_base::utf8ToPath(dir));
         // 先丢掉持有旧库的上下文, 再丢库本身: 否则旧库的写租约不释放, 外部锁拿不到
-        st->ctx = std::make_shared<agentxx::store::ValueStore>(
-            nullptr,
-            std::shared_ptr<agentxx::agent::SessionStore>{},
-            "root"
-        );
+        st->ctx.reset();
         st->store.reset();
         st->foreign = std::make_unique<ForeignWriterLock>(dir);
         if (!st->foreign->held()) {
             throw std::runtime_error{"storage_consistency: 无法取得外部写锁 (测试夹具失效)"};
         }
-        // 新库实例: 写连接拿不到租约 -> 分配 id/写入数据库都失败并记录原因
+        // 新库实例: 写连接拿不到租约 -> 写入失败, put 返回 0
         st->store = std::make_shared<agentxx::agent::SessionStore>(st->root);
-        st->ctx   = std::make_shared<agentxx::store::ValueStore>(nullptr, st->store, "root");
+        st->ctx   = std::make_shared<agentxx::store::ValueStore>(st->store);
     };
     bk.restoreWrites = [st] {
         st->foreign.reset();
         st->store = std::make_shared<agentxx::agent::SessionStore>(st->root);
-        st->ctx   = std::make_shared<agentxx::store::ValueStore>(nullptr, st->store, "root");
+        st->ctx   = std::make_shared<agentxx::store::ValueStore>(st->store);
     };
     bk.lastError = [st]() {
         return st->store ? st->store->lastWriteError() : std::string{};
@@ -495,16 +469,10 @@ TestResult testStorageConsistency() {
         runKvContract(makeSessionStoreBackend(root));
         removeTempRoot(root);
     }
-    // 后端 3: share store 纯内存替身 (重开即丢, 无法制造写失败)
-    {
-        const auto root = makeTempRoot("share-memory");
-        runKvContract(makeShareStoreBackend(root, false));
-        removeTempRoot(root);
-    }
-    // 后端 4: share store 缓存 + 回库 (重开后必须从库读回, 覆盖缓存淘汰与回读路径)
+    // 后端 3: share store (会话库 store 表; 重开后从库读回, 外部持锁制造写失败)
     {
         const auto root = makeTempRoot("share-cached");
-        runKvContract(makeShareStoreBackend(root, true));
+        runKvContract(makeShareStoreBackend(root));
         removeTempRoot(root);
     }
 

@@ -126,9 +126,9 @@ ContainerSnapshot snapshotContainers(
         out.llmMsgBytes      = estimateJsonBytes(session->llmMessagesJson());
     }
     if (ctx->store) {
-        // 内存中的条目数: 内容落在会话库/主程序库里, 内存只有每个 (作用域, 命名空间)
-        // 最近使用的少量条目
-        out.shareStoreItems = ctx->store->recentSnapshot().entries;
+        // 会话库里 call 命名空间已分配的 id 数 (id 从 1 连续分配, 等于条目数)
+        // - 存储只写会话库, 进程内不再有最近条目缓存
+        out.shareStoreItems = ctx->store->lastId(sessionId, agentxx::store::StoreNamespace::Call);
     }
     return out;
 }

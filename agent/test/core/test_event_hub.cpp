@@ -2,6 +2,7 @@
 
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/session_input_sink.h"
+#include "agentxx/agent/session_store.h"
 #include "agentxx/event/event_stream.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/event/naming.h"
@@ -18,6 +19,7 @@
 #include "fmt/format.h"
 #include "utilxx_base/asio_error.h"
 #include <chrono>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -83,17 +85,47 @@ struct HubFixture {
     std::shared_ptr<FakeSink>                     sink;
     std::shared_ptr<EventHub>                     hub;
     std::string                                   sessionId = "s1";
+    /// 临时会话库 (存储只写会话库, 投递过长文本时需要它)
+    std::string                                              storeRoot;
+    std::shared_ptr<agentxx::agent::SessionStore>             sessions;
+
+    ~HubFixture() {
+        if (ctx) {
+            ctx->store.reset();
+        }
+        hub.reset();
+        sessions.reset();
+        std::error_code ec;
+        if (!storeRoot.empty()) {
+            std::filesystem::remove_all(storeRoot, ec);
+        }
+    }
 };
 
+/// 本模块用的临时数据目录
+inline std::string makeHubStoreRoot() {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    auto       dir = std::filesystem::temp_directory_path()
+               / fmt::format("agentxx-event-hub-{}", stamp);
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir.string();
+}
+
 asio::awaitable<std::shared_ptr<HubFixture>> makeFixture(EventHub::Config cfg = {}) {
-    auto fx          = std::make_shared<HubFixture>();
-    auto ex          = co_await asio::this_coro::executor;
-    fx->ctx          = std::make_shared<agentxx::agent::AgentContext>();
+    auto fx              = std::make_shared<HubFixture>();
+    auto ex              = co_await asio::this_coro::executor;
+    fx->ctx              = std::make_shared<agentxx::agent::AgentContext>();
     fx->ctx->agentConfig = std::make_shared<agentxx::agent::AgentConfig>();
-    fx->session      = fx->ctx->sessions->getOrCreate(fx->sessionId);
-    fx->sink         = std::make_shared<FakeSink>();
+    // 存储只写会话库: 给夹具一份临时库, 过长的事件值在投递时写进接收会话
+    fx->storeRoot                        = makeHubStoreRoot();
+    fx->sessions = std::make_shared<agentxx::agent::SessionStore>(fx->storeRoot, false);
+    fx->ctx->sessions->sessionStore = fx->sessions;
+    fx->ctx->store = std::make_shared<agentxx::store::ValueStore>(fx->sessions);
+    fx->session            = fx->ctx->sessions->getOrCreate(fx->sessionId);
+    fx->sink               = std::make_shared<FakeSink>();
     fx->session->inputSink = fx->sink;
-    fx->hub = std::make_shared<EventHub>(ex, fx->ctx, std::move(cfg));
+    fx->hub                = std::make_shared<EventHub>(ex, fx->ctx, std::move(cfg));
     co_return fx;
 }
 
@@ -221,7 +253,7 @@ asio::awaitable<void> test_hub_single_event() {
         auto rec = hub.queryEvent(ev("job.result"));
         XX_TEST_EXPECT_TRUE(rec->overwritten == 1);
         XX_TEST_EXPECT_TRUE(rec->history.size() == 1);
-        XX_TEST_EXPECT_TRUE(rec->history.back().inlineValue["n"].get<int>() == 2);
+        XX_TEST_EXPECT_TRUE(rec->history.back().value["n"].get<int>() == 2);
     }
 
     // 同名不同 kind: 拒绝, 且不影响已有记录
@@ -385,10 +417,9 @@ asio::awaitable<void> test_hub_content_offload() {
     cfg.contentLimitLength = 64;
     auto  fx  = co_await makeFixture(cfg);
     auto& hub = *fx->hub;
-    // share store 挂在本 agent 上下文上 (无持久化时按内存计数分配 id)
+    // share store 挂在夹具会话库上 (id 由会话库分配)
     fx->ctx->middlewareHandleContext
         = std::make_shared<agentxx::middleware::MiddlewareContext>();
-    fx->ctx->store = std::make_shared<agentxx::store::ValueStore>(nullptr, nullptr, "root");
     fx->sink->busy = true;
     std::string err;
 
@@ -417,9 +448,9 @@ asio::awaitable<void> test_hub_content_offload() {
         XX_TEST_EXPECT_TRUE(contains(text, "event:1"));
         XX_TEST_EXPECT_TRUE(text.ends_with("..."));
     }
-    // 原文完整写入共享存储 (模型用地址取回全文); 值本身仍是 JSON
+    // 原文完整写入接收会话的共享存储 (模型用地址取回全文); 值本身仍是 JSON
     auto stored = fx->ctx->store->get(
-        agentxx::store::hostScope(),
+        fx->sessionId,
         agentxx::store::StoreNamespace::Event,
         1
     );
@@ -1010,9 +1041,8 @@ asio::awaitable<void> test_hub_bus_bridge() {
     XX_TEST_EXPECT_TRUE(rec.has_value());
     if (rec.has_value()) {
         XX_TEST_EXPECT_TRUE(rec->history.size() == 1);
-        XX_TEST_EXPECT_TRUE(rec->history.front().stored == false);
         XX_TEST_EXPECT_EQ(
-            rec->history.front().inlineValue["text"].get<std::string>(),
+            rec->history.front().value["text"].get<std::string>(),
             std::string{"hi"}
         );
     }
@@ -1024,7 +1054,7 @@ asio::awaitable<void> test_hub_bus_bridge() {
     XX_TEST_EXPECT_TRUE(pong.has_value());
     if (pong.has_value() && !pong->history.empty()) {
         XX_TEST_EXPECT_EQ(
-            pong->history.front().inlineValue.get<std::string>(),
+            pong->history.front().value.get<std::string>(),
             std::string{"plain text"}
         );
     }
@@ -1066,8 +1096,8 @@ asio::awaitable<void> test_hub_async_tool_result_not_offloaded() {
     auto& hub = *fx->hub;
     fx->ctx->middlewareHandleContext
         = std::make_shared<agentxx::middleware::MiddlewareContext>();
-    // 大值转存需要共享存储 (无持久化时按内存计数分配 id)
-    fx->ctx->store = std::make_shared<agentxx::store::ValueStore>(nullptr, nullptr, "root");
+    fx->ctx->middlewareHandleContext
+        = std::make_shared<agentxx::middleware::MiddlewareContext>();
     fx->sink->busy = true; // 轮次在跑: 投递写进待注入输入, 便于直接断言文本
     std::string err;
 

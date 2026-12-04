@@ -189,15 +189,9 @@ asio::awaitable<void> test_middleware_cleanup_thread() {
 
     const std::string tid = "subagent_research_parent_1";
 
-    // 写入三类 per-thread 状态
+    // 写入两类 per-thread 内存状态 (共享存储只写会话库, 没有按 thread 的内存状态)
     agentContext->middlewareHandleContext
         ->setGraphDataItemValue<std::string>(tid, "xx_key", "value");
-    agentContext->store = std::make_shared<agentxx::store::ValueStore>(nullptr, nullptr, "root");
-    agentContext->store->put(
-        agentxx::store::sessionScope(tid),
-        agentxx::store::StoreNamespace::Call,
-        "big content"
-    );
     auto handle = std::make_shared<
         agentxx::middleware::MiddlewareWrapHandle<agentxx::middleware::BaseMiddlewareState>>(
         "TestHandle",
@@ -207,14 +201,11 @@ asio::awaitable<void> test_middleware_cleanup_thread() {
     agentContext->middlewareHandleContext->handles.push_back(handle);
 
     XX_TEST_EXPECT_TRUE(agentContext->middlewareHandleContext->graphData.contains(tid));
-    XX_TEST_EXPECT_TRUE(agentContext->store->recentSnapshot().entries > 0);
     XX_TEST_EXPECT_TRUE(handle->states.contains(tid));
 
-    // 清理后全部移除 (共享存储的缓存也要单独清, 库里的内容不动)
+    // 清理后全部移除
     agentContext->middlewareHandleContext->cleanupSession(tid);
-    agentContext->store->forgetSession(tid);
     XX_TEST_EXPECT_FALSE(agentContext->middlewareHandleContext->graphData.contains(tid));
-    XX_TEST_EXPECT_EQ(agentContext->store->recentSnapshot().entries, size_t{0});
     XX_TEST_EXPECT_FALSE(handle->states.contains(tid));
 
     co_return;
