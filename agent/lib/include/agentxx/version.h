@@ -24,6 +24,13 @@
 #define AGENTXX_VERSION_PATCH 0
 #endif
 
+/// 构建时的 git 提交号 (短形式)
+/// - CMake 注入; 没有 git / 没有 `.git` / 子目录独立构建时为空串
+/// - `/info` 的 `commit` 字段就用它
+#ifndef AGENTXX_GIT_COMMIT
+#define AGENTXX_GIT_COMMIT ""
+#endif
+
 #ifdef __cplusplus
 #include <string_view>
 
@@ -102,6 +109,9 @@ inline constexpr BuildDateHolder kBuildDateHolder = parseBuildDate();
 
 /// 项目发布版本字符串视图 (如 "0.1.0")
 inline constexpr std::string_view kVersion = AGENTXX_VERSION_STRING;
+
+/// 构建提交号 (可为空; 供 `/info` 使用)
+inline constexpr std::string_view kGitCommit = AGENTXX_GIT_COMMIT;
 
 /// 项目构建日期字符串视图 (ISO 8601 格式，如 "2026-03-29")
 inline constexpr std::string_view kBuildDate{detail::kBuildDateHolder.data, 10};

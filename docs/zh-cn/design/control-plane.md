@@ -114,20 +114,24 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 
 | 方法 | 路径 | 用途 | 鉴权 |
 |---|---|---|---|
-| GET | `/active` | 身份与存活（局域网协议格式） | 不要 |
-| GET | `/help` | 怎么调用（纯文本） | 不要 |
-| GET | `/cli/ping` | 存活与就绪 | 本机免密，远程要凭据 |
-| GET | `/cli/list` | 命令表（自描述） | 同上 |
+| GET | `/active` | 身份与存活（局域网发现协议格式） | 不要 |
+| GET | `/info` | 本进程身份（扁平 JSON：可执行文件、版本、路由） | 不要 |
+| GET | `/help` | 使用说明；`?topic=<名字>` 看详情 | 不要 |
+| GET | `/cli` | 命令表自描述（与 `/cli/list` 同一份 JSON） | 本机免密，远程要凭据 |
+| GET | `/cli/list` | 同上（旧名） | 同上 |
+| GET | `/cli/ping` | 存活与就绪 | 同上 |
 | POST | `/cli` | 执行一条命令 | 同上 |
 | GET | `/cli?uri=…` / `?argv=…` | 浏览器/脚本直接触发 | 同上 |
 | POST | `/mcp` | MCP JSON-RPC（`initialize` / `ping` / `tools/list` / `tools/call`） | 同上 |
 | GET | `/cli/stream` | SSE 事件流 | **必须带凭据** |
 | GET | `/auth/token` | 取本机令牌（只对回环放行） | 本机 |
-| POST | `/control` | musicxx / lumenxx 的私有指令号（兼容层） | 本机 / 令牌 |
-| ANY | `/connectEvent` | 播放状态推送，不实现，回 `4024` | 不要 |
 
 `/cli` 的请求体有三种写法，按顺序认：`{"cmd": "...", "args": {...}, "sessionId": "..."}`、
 `{"argv": ["--cmd", "...", "--args", "{...}"]}`、`{"uri": "agentxx://..."}`。
+
+不带参数的 `GET /cli` 返回自描述：应用与版本、`runtimeId`、`controlProtocol`、`ready`、端口、
+命令清单、可用的请求体形状（`requests`）与错误码（`errorCodes`），还有各路径的 `endpoints`。
+它由 `control/cli_description.*` 生成，`/cli/list` 用同一份实现，两个路径不会各写一套。
 
 ### 4.2 为什么用兜底处理器
 
@@ -148,23 +152,35 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 
 频率限制按来源地址计数，`/cli` 每分钟 60 次，`/mcp` 每分钟 240 次（工具调用更密）。
 
-### 4.4 音乐系兼容层 (`/control`)
+### 4.4 身份与说明 (`/info`、`/help`)
 
-musicxx / lumenxx 用私有指令号（`POST /control {"id":N,…}`）控制同一层里别的 APP。
-agentxx 没有播放功能，所以只映射能对上的几条，其余一律回 `4004`（未知指令），
-让对方界面直接显示"不支持"，而不是等超时：
+`/info` 与 `/help` 都不鉴权、只看 GET，回答“这个进程是谁、怎么调它”：
 
-| id | 命令 |
+| 接口 | 内容 |
 |---|---|
-| 100001 | `input.send`（带 `wait=false`，不等回答） |
-| 100002 | `input.cancel` |
-| 100003 | `session.list` |
-| 100004 | `session.select` |
-| 100010 | `app.info` |
+| `GET /info` | 扁平 JSON：`app` / `appType` / `version` / `commit` / `repo` / `protocol` / `process{name,path,pid}` / `device{id,name,displayName,platform}` / `runtime{id,mode,startedAtMs}` / `port` / `endpoints` / `help` / `docs` |
+| `GET /help` | 一页目录（应用、进程、主题） |
+| `GET /help?topic=<名字>` | 一节详情：`http` / `info` / `cli` / `mcp` / `deeplink` / `commands`；`all` 给全部 |
 
-应答用它们的结构 `{code, tip, data}`：成功 `2000`、鉴权 `4001`、参数 `4010`、未知指令 `4004`。
-`/connectEvent`（播放状态推送）不实现，回 `4024`。映射表在
-`agentxx/control/peer_compat.h`，路由在 `control_routes.cpp`。
+一节讲一件事：
+
+| 主题 | 内容 |
+|---|---|
+| `http` | 公开与要凭据的路径、凭据写法、限流、状态码、事件流，以及“HTTP /cli 接口”一段（三种请求体、答复信封、错误码、自描述的样子与例子） |
+| `info` | `/active` 与 `/info` 的字段与含义 |
+| `cli` | `agentxx cli` 的子命令、选项、退出码与选目标顺序；末尾指向 `topic=http` 里那一段 |
+| `mcp` | `POST /mcp` 的方法、工具命名与暴露规则、当前工具清单 |
+| `deeplink` | `agentxx://` 的链接形式与选目标规则 |
+| `commands` | 命令表逐条（名字、安全级别、说明） |
+
+- 字段名固定，缺项照样输出（空串/0），对方不用判断“有没有这个键”；
+- `process.path` 取运行中可执行文件的绝对路径，`process.name` 是它最后一段；版本与 commit 在构建时
+  写入（没有 git 时 `commit` 为空串）；
+- `/help` 首几行是 `key: value`，程序可以先读这几行再决定读哪一节；
+- 路由表与命令清单都从当前代码生成，命令改了 `commands` 一节跟着变；
+- `/help` 是给人看的，同一份信息的机器可读版是 `GET /info` 与 `GET /cli`（见 §4.1）；
+- 想看别的设备的身份用 `agentxx cli info --target <目标>`，看它的说明用
+  `agentxx cli help <topic> --target <目标>`；运行时里也有同名命令 `lan.info` / `lan.help`。
 
 ### 4.5 事件流
 
@@ -206,6 +222,16 @@ agentxx 没有播放功能，所以只映射能对上的几条，其余一律回
 子命令：`list`、`doctor`、`version`、`ping`、`info`、`commands`、`status`、`send`、`watch`、
 `cancel`、`sessions`、`context`、`models`、`tools`、`queue`、`interrupt`、`ui`、`devices`、
 `token`、`call`、`open`、`scheme`、`help`。
+
+两个子命令直接读对方的公开接口：
+
+- `info` 取对方 `/info`（身份、可执行文件、版本与路由）；对方没有 `/info` 时报 404；
+- `help [topic]` 带 `--target` 时取对方 `/help`（可带 topic），不带 `--target` 时打印本机用法；
+- `ping` 取对方 `/cli/ping`（三家都有这个接口）；对端没有时报“目标不支持”（退出码 7），
+  不再退到 `/active` 之类的其它路径：拿另一种格式的数据冒充回答更容易误导调用方。
+
+`call` 只对 agentxx 目标有效：对方不是 agentxx 时用 `info` / `help` 看它能提供什么，
+再按它自己的文档调用（agentxx 不翻译别人的指令号）。
 
 目标解析顺序：
 
@@ -345,7 +371,65 @@ agentxx 没有播放功能，所以只映射能对上的几条，其余一律回
 - `remote_confirm` 从非本机来源调用一律拒绝：界面上的确认卡片还没做；
 - MCP 只有 POST `/mcp`，没有 SSE 通知通道；
 - 深链接只认 `remote_safe` 命令，且要求本机已有 runtime（不会为了链接自己启动一个）；
-- 跨设备命令行只支持“本机已有 runtime 帮查设备”的方式；与 musicxx / lumenxx 的 `/control`
-  兼容层只映射了五条指令，其余回 `4004`，没有实现媒体共享与同步播放；
+- 跨设备命令行只支持“本机已有 runtime 帮查设备”的方式；agentxx 不实现 musicxx / lumenxx 的
+  `/control` 指令号，对方的玩法由它的 `/info` 与 `/help` 回答；
+- musicxx / lumenxx 都已按同一份字段约定提供 `/info` 与 `/help`，lumenxx 还提供 `/cli`；
+  老版本或没实现的应用上 `cli info` 报 404（退出码 7）。
 - 插件命令走 `agentxx.agent.control` 注册；没开 `mcp_tool` 的插件命令不单独出 MCP 工具，
   只能经通用入口 `agentxx_command` 调用（仍受安全级别限制）。
+
+## 13. 局域网互通约定（agentxx / musicxx / lumenxx）
+
+三方共享同一套发现与服务约定：三个免鉴权的说明接口，加一份要凭据的 `/cli` 命令入口。
+
+| 接口 | 作用 | 内容 |
+|---|---|---|
+| `GET /active` | 发现协议的存活与设备信息 | `{code:2000,data:<设备信息>,tip:""}`；服务未开时 `data` 为空串 |
+| `GET /info` | 本进程身份 | 扁平 JSON，键见下 |
+| `GET /help` | 使用说明 | 纯文本；`?topic=<名字>` 给一节详情 |
+| `GET/POST /cli` | 命令与工具 | 要凭据；JSON，见下 |
+
+`/info` 的公共键（缺项也输出，值为空串/0）：
+
+| 键 | 说明 |
+|---|---|
+| `app` | 应用名（与 mDNS TXT 的 `app` 一致） |
+| `appType` | 0 未知 / 1 musicxx / 2 lumenxx / 3 agentxx |
+| `version` | 应用版本 |
+| `commit` | 构建提交号（拿不到时为空串） |
+| `repo` / `docs` | 仓库与文档地址 |
+| `protocol` | 该应用对外协议版本 |
+| `process` | `{name, path, pid}`；`path` 是运行中可执行文件的绝对路径 |
+| `device` | `{id, name, displayName, platform}` |
+| `runtime` | `{id, mode, startedAtMs}`（没有这个概念的应用可省略） |
+| `port` | 本机 HTTP 端口 |
+| `endpoints` | 本进程实际提供的路径 |
+| `help` | `/help` |
+
+`/cli` 的公共约定（有命令概念的应用提供）：
+
+| 方法 | 路径 | 内容 |
+|---|---|---|
+| GET | `/cli`、`/cli/list` | 自描述：应用、版本、协议版本、命令清单、可用请求体、错误码 |
+| GET | `/cli/ping` | 存活与就绪 |
+| POST | `/cli` | `{"cmd":"<名字>","args":{…}}` → `{ok,cmd,data}` 或 `{ok,cmd,error{code,message}}` |
+
+`/cli/ping` 的公共键：`app` / `appVersion` / `pid` / `port` / `protocol`（agentxx 另写
+`controlProtocol`）/ `ready`。agentxx 与 lumenxx 把它们放在根上，musicxx 放在 `data` 里；
+读的一侧两处都找，写的一侧不必因此改形状。
+
+- 命令名由各自的自描述给出：agentxx 是命令表的名字（如 `session.list`），lumenxx 是工具名
+  （如 `lumenxx_plugin_list`），参数看每条命令的 `inputSchema`；
+- 自描述的键不完全相同：agentxx 写 `controlProtocol`（控制面协议版本），lumenxx 写 `protocol`
+  （局域网服务版本）；调用方按名字取自己认识的键，不认识的直接忽略；
+- 本机回环来源免凭据，其它地址要密码或口令；与 `/mcp` 同一份凭据；
+- 命令本身的失败在 HTTP 200 里用 `ok:false` 表达，4xx 只表示请求本身不对；
+- agentxx 的 `/help?topic=http` 里有“HTTP /cli 接口”一段（包括自描述与错误码），
+  `/help?topic=cli` 讲命令行程序；
+
+约定：
+
+- `/active` 属于发现协议，保持原有形状；agentxx 声明 `appType=3`、`app=agentxx`；
+- `/info` 与 `/help` 不鉴权、只看 GET：先取身份与说明，再决定用什么凭据调哪个接口；
+- 各家不翻译、不代理对方的指令：要控制对方就按对方 `/help` 与文档里的接口调；
+- `endpoints` 写本进程真实有的路径，对方据此判断能不能调 `/cli`、`/mcp` 等。

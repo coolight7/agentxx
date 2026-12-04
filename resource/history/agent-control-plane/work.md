@@ -2,6 +2,8 @@
 
 ## 进度
 
+> 下表按代码实况维护；逐项核对结果与复跑数据见第二十步（2026-12-03）。
+
 - [x] 现状调查：agentxx 的运行形态、会话端点、已有协议服务端、FFI op 层、网络工具、配置约束
 - [x] 现状调查：musicxx / lumenxx 的局域网协议、`/cli` 命令面、深链接与命令行约定
 - [x] 写出方案（[plan.md](plan.md)），按模块分节写完并通读一遍
@@ -15,21 +17,21 @@
   - [x] `control_identity` 59 项通过; `config_keys` 229 项通过 (生成物已重生成)
   - [x] `remote_agent` 602 项、`wire_roundtrip`/`wire_schema`/`session_schema`/`view_replica`/
     `events`/`task_scope`/`settings_db`/`storage_consistency` 共 2264 项通过
-  - [ ] 未做: 真实进程的端到端冒烟 (要一份带可用模型的 config, 本机没有)
-- [~] P2 MCP、FFI 入口与会话命令补全
+  - [x] 真实进程的端到端验证（第十八步：`server` + `cli send` / `cli open` / `cli watch`）
+- [x] P2 MCP、FFI 入口与会话命令补全（界面确认卡片除外）
   - [x] MCP 命令桥 `POST /mcp` 与 `agentxx mcp`; `control_mcp` 23 项通过
   - [x] FFI `cli.exec` op (与命令行同一信封); 在 `test_ffi_c_api` 的本 op 用例里验证
-  - [ ] FFI 导出函数 `agentxx_ffi_cli_exec` 未做: 仓库约定"新增能力只加 op 名, 不再加符号"
-    (见 `agent/lib/ffi_symbols.map` 文件头), 加符号要同步改 map / 版本号 / dart 绑定, 留给用户确认
+  - [x] FFI 导出函数 `agentxx_ffi_cli_exec` 已补上：规则改成“每个能力 = 具名导出函数 + 同名 op”，
+    API 5 → 6、导出面 24 → 27，由 `ffi-typed-symbols` 任务完成
   - [x] `model.add` / `model.remove` 已接真实实现（复用界面添加/删除模型那条 wire 消息）
   - [x] `app.plugins` 已接插件管理器现成的清单 JSON
-  - [ ] `tool.call` / `input.queue.list` 仍回 `unsupported`
+  - [x] `tool.call` / `input.queue.list` 已实现（第十九步：工具按名找执行体、队列读 `lastQueueUpdate()` 快照）
   - [ ] 界面上的确认卡片 (TUI) 未做
 - [x] P3 深链接
   - [x] 链接解析与选目标 (`deeplink.h`)、系统注册 (`uri_scheme.h`)
   - [x] `cli open` / `cli scheme`、`/cli {"uri":…}` 转命令、`input.send` 附件
   - [x] `control_uri` 80 项通过; `scheme install/status/uninstall` 在 Windows 注册表实测通过
-  - [ ] 未做: 真实 runtime 上的端到端链接 (本机没有可用模型配置)
+  - [x] 真实 runtime 上的端到端链接（第十八步：`cli open "agentxx://send/?text=8+8=?" --wait` 回 16）
 - [x] P4 局域网发现与跨设备（命令行部分）
   - [x] `cli list --lan`、`cli token fetch`、`--target <设备 id>` 经发现表换地址
   - [ ] 未做: 第一次远程调用的确认卡片 (P2 同一项), 没有它时 `/auth/token` 对远程回 `askUnavailable`
@@ -38,7 +40,10 @@
   - [x] 出站: `cli ping --target <设备 id>` 走 `/active`; `cli call <命令> --target <设备 id>` 走 `/control`
   - [x] 与真实 musicxx 对接: `/active` 结构一致, 入站 `/control` 实测 2000 / 4004 / 4024
   - [ ] 未做: 跨 APP 令牌流程（要对方界面同意）、媒体相关接口（计划内不做）
-- [ ] P6 插件接口
+- [x] P6 插件接口（第十九步）
+
+复核后仍未完成的：界面确认卡片（`remote_confirm` 与 `/auth/token` 都等它）、两台真机之间的
+局域网调用、与真实 musicxx / lumenxx 设备的互通。
 
 ## 第一步：现状调查（agentxx）
 
@@ -222,6 +227,8 @@
 1. **没有加导出函数 `agentxx_ffi_cli_exec`**。`lib/ffi_symbols.map` 文件头写明“新增能力只加
    op 名，不再加符号”，加符号要同步改白名单、API 版本、dart 绑定与文档。本轮只加 op
    `cli.exec`（能力清单里能看到），导出函数留给用户确认后再加。
+   > 后续变更（2026-12-02）：用户确认改为“每个能力 = 具名导出函数 + 同名 op”，
+   > `agentxx_ffi_cli_exec` 已随 API v6 补上，见 [ffi-typed-symbols](../ffi-typed-symbols/work.md)。
 2. **`ControlPlane::stop()` 现在会清掉 `ctx->controlPlane`**。上下文与控制面互持
    `shared_ptr` 会成环，FFI 反复创建/销毁句柄时 agent 与整个会话都不会释放；先用
    `weak_from_this()` 保活再断开反向引用，两边都能正常销毁。
@@ -477,8 +484,10 @@ config_keys` 共 391 项通过。
 
 ### 19.7 与计划的差异
 
-- `agentxx_ffi_cli_exec` 导出符号**没有加**: `agent/lib/ffi_symbols.map` 文件头约定“新增能力
-  只加 op 名, 不加符号”, 而 `cli.exec` op 已经能覆盖同等能力; 因此 FFI 侧用 op, 不加符号。
+- `agentxx_ffi_cli_exec` 导出符号当时**没有加**: `agent/lib/ffi_symbols.map` 文件头约定“新增能力
+  只加 op 名, 不加符号”, 而 `cli.exec` op 已经能覆盖同等能力。
+  > 后续变更 (2026-12-02): 该约定作废, 改成“每个能力 = 具名导出函数 + 同名 op”; 三个具名入口
+  > (含 `agentxx_ffi_cli_exec`) 已补齐, API 5 → 6、导出面 24 → 27, 见 [ffi-typed-symbols](../ffi-typed-symbols/work.md)。
 - 界面上的确认卡片仍未做: `remote_confirm` 从非本机来源调用时一律按“没人确认”拒绝
   (`askLocalUser` 写 Warn 日志后回 false)。做它需要客户端渲染一张卡片并把结果送回来, 单独列任务。
 
@@ -490,14 +499,99 @@ config_keys` 共 391 项通过。
 - 其余: `control_identity` 59、`control_uri` 80、`control_peer` 30、`config_keys` 229、
   `wire_roundtrip` 286、`ffi_c_api` 500 (含 `cli.exec` + `input.send` 建会话用例), 均通过。
 
+## 第二十步：按代码实况复核（2026-12-03）
+
+用户要求核对代码现状后更新本文件。逐项查过代码、测试与一次真实运行，结论如下。
+
+### 20.1 与早期记录不一致的地方
+
+| 旧记录 | 代码实况 | 处理 |
+|---|---|---|
+| 进度：P6 未开始 | 插件命令表 `agentxx.agent.control` 已实现（`register_command` / `unregister_command` / `call_command`），`plugin_manager.h` 的 `kInterfaceTableCount = 9 + 10` | 进度改为完成（内容见第十九步） |
+| 进度：`tool.call` / `input.queue.list` 仍回 `unsupported` | 两条都已实现（`ControlPlane::cmdToolCall` / `cmdInputQueueList`） | 同上 |
+| 第十二步与 19.7：没有 `agentxx_ffi_cli_exec` | 已导出；`AGENTXX_FFI_API_VERSION` = 6，`ffi_symbols.map` 27 个符号 | 旧决定加“后续变更”标注，指向 `resource/history/ffi-typed-symbols/` |
+| 进度：P1 / P3 的“真实进程端到端未做” | 第十八步已做（`server` + `cli send` / `cli open` / `cli watch`） | 进度改为完成 |
+| 19.5：MCP 工具清单 29 个 | 默认配置下 28 个：通用入口 + 27 条 `remote_safe` 且带 `mcp` 出口的命令；29 是多挂了 `example_feature` 那次的数字 | 本步写明这个差异 |
+| 第十八步：`cli commands` 报 44 条 | 现在实测 43 条（`/cli/list` 与 `app.commands` 都是 43）；翻过的历史提交里内置命令也一直是 43 条 | 以实测 43 为准，当时多出的那一条查不到出处 |
+| 旧记录未提 | 19.3 之后 `tool.call` 又补了工具名忽略大小写与参数类型修正（`util::findByNameIgnoreCase` / `util::autoFixToolArgsTypes`），与前台 `ToolcallWrapNode` 同一套 | 见 20.2 |
+
+### 20.2 当前代码实况
+
+| 位置 | 现状 |
+|---|---|
+| 命令表 | 内置 45 条（含 `lan.info` / `lan.help`），插件命令按注册追加 |
+| 路由 | `/active` `/info` `/help`（`?topic=`） `/cli` `/cli/ping` `/cli/list` `/cli/stream` `/auth/token` `/mcp`（`/agent` 仍归会话服务端，见 `constants.h`） |
+| 会话命令 | `session.*` 8 条、`input.*` 6 条（含排队 4 条）、`interrupt.*` 2 条、`permission.*` 2 条、`ui.switch_session` |
+| 进程命令 | `app.*` 6 条、`model.*` 4 条、`tool.*` 2 条、`async.*` 2 条、`event.*` 2 条、`lan.*` 8 条 |
+| MCP | 通用入口 `agentxx_command` + 29 个单命令工具（合计 30）；不单独出工具的仍是 `local` 与 `remote_confirm` 两类（含 `tool.call`、`model.add`、`interrupt.respond`、`lan.send`），其中 `app.stop` / `ui.switch_session` 连 `mcp` 出口都不声明 |
+| FFI | op `cli.exec` + 具名 `agentxx_ffi_cli_exec`（入参 `AgentxxFFICliRequest`），API v6、27 个符号 |
+| 插件 | `agentxx.agent.control` 三成员；`example_feature` 挂载时注册 `echo`（`remote_safe`，`mcp_tool=1`）与 `secret`（`local`） |
+| 工具调用 | 先按名字精确匹配，未命中时忽略大小写；参数类型按工具 schema 修正；`input.queue.list` 读 `lastQueueUpdate()` 快照（服务端按 `queue.snapshot` 能力补发一次） |
+| 接口表数量 | agent 19 张（9 通用 + 10 业务）、client 16 张（9 通用 + `agentxx.net` + 6 自有） |
+| `/agent` 鉴权 | 本机来源免密 → 非本机看 `agentServerPublic` → 再比密码（`agent_server.cpp`） |
+
+### 20.3 测试（Windows debug，2026-12-03 复跑）
+
+| 模块 | 结果 |
+|---|---|
+| `boundaries` | 22 |
+| `control_identity` | 59 |
+| `control_uri` | 80 |
+| `control_mcp` | 51 |
+| `control_peer` | 30 |
+| `config_keys` | 229 |
+| `ffi_c_api` | 552 |
+| `wire_roundtrip` | 286 |
+| `remote_agent` | 602 |
+| `session_schema` / `view_replica` / `events` / `task_scope` / `settings_db` / `storage_consistency` | 合计 601 |
+
+`toolcall_args` 306 项属于 `tool-name-args-compat` 任务，本轮一并跑过（与 `tool.call` 共用参数修正函数）。
+
+### 20.4 真实运行复核
+
+`agentxx server --host 127.0.0.1 --port 7811` 起来后，同一次运行里查到：
+
+| 项 | 结果 |
+|---|---|
+| `/cli/ping` | 200，`ready=true`，`mode=server`，`controlProtocol=1` |
+| `/cli/ping` 的 `lan.advertising` | `false`（绑回环不广播，与 design/control-plane.md §8 一致） |
+| `/cli/list` | `commands` 45 条 |
+| `POST /cli` 的 `app.commands` | `ok=true`，45 条 |
+| `POST /mcp` 的 `tools/list` | 30 个工具，首条 `agentxx_command` |
+
+强制结束进程后留下的注册文件，由下一次 `agentxx cli list` 按“pid 不存在”清掉（实测清干净）。
+
+### 20.5 文档修正
+
+| 位置 | 改法 |
+|---|---|
+| `docs/zh-cn/design/control-plane.md` §3.3 | “也不新增导出符号”改成“另有具名导出函数 `agentxx_ffi_cli_exec`，两者走同一份实现” |
+| 同上 §12 | 删掉“插件命令注册入口尚未实现”，换成实际限制：没开 `mcp_tool` 的插件命令不单独出 MCP 工具 |
+
+### 20.6 后续变更（`lan-info-help` 任务）
+
+第二十步复核完之后，控制面又改了两处，与本节上面的数字不同：
+
+| 项 | 变更 |
+|---|---|
+| musicxx / lumenxx 控制协议 | 删掉入站 `/control` 与 `/connectEvent`、出站 `--app` 翻译与 `peer_compat`；`test_control_peer` 一并删除 |
+| 新增接口 | `GET /info`（身份：可执行文件、版本、commit、路由）与 `GET /help?topic=`（http / cli / mcp / deeplink / commands / all） |
+| 新增命令 | `lan.info` / `lan.help`（`remote_safe`），命令表 43 → 45，MCP 工具 28 → 30 |
+| 命令行 | `cli info` 改为读对方 `/info`；`cli help [topic] --target` 读对方 `/help`；`--app` 删除 |
+| 文档 | `control-plane.md` §4.4 改写、§6.1 / §12 同步，新增 §13“局域网互通约定” |
+
+详细记录见 [lan-info-help](../lan-info-help/work.md)。`config_keys` 的数字也从 229 降到 223：那是另一个任务删了配置键，与本任务无关。
+
 ## 验证命令
 
 ```bash
 # 构建
 agent/script/windows_debug_build.bat
 
-# 测试
-agent/build/windows-debug/exec/agentxx_test --log-level warn control_identity control_uri config_keys
+# 测试（2026-12-03 复跑的数字见第二十步）
+agent/build/windows-debug/exec/agentxx_test --log-level warn boundaries control_identity control_uri \
+    control_mcp control_peer config_keys
+agent/build/windows-debug/exec/agentxx_test --log-level warn ffi_c_api wire_roundtrip remote_agent
 
 # 手工: 同机多开
 agentxx tui                     # 窗口 1
@@ -506,17 +600,20 @@ agentxx cli ping
 agentxx cli commands
 agentxx cli send "1+1=?"        # 等本轮结束并打印回复
 agentxx cli watch --for 60      # 跟随事件流
+agentxx cli call tool.call --args '{"name":"agentxx_get_current_datetime","args":{}}'
+agentxx cli call app.plugins    # 插件清单, 带 command_count
 ```
 
 ## 遗留事项
 
-未完成（计划内、按阶段靠后）：
+未完成（都不在控制面主路径上）：
 
-- P2：未做 `agentxx_ffi_cli_exec` 导出符号与界面上的确认卡片。前者按 `ffi_symbols.map` 的
-  约定不加符号, 用已实现的 `cli.exec` op 盖同样的能力; 后者需要客户端渲染卡片并把结果送回, 单独做。
-- P5 与 musicxx / lumenxx 互通: 控制面这一侧已经做完（`/control` 兼容层、`/active` 解析、
-  `cli call/ping/token` 对音乐系目标的适配）; 真正的切歌等效果要同网段里跑着 musicxx /
-  lumenxx 才能验证, 本轮只用 `--app musicxx --target 127.0.0.1:7807` 验证了协议形状。
+- 界面确认卡片：`remote_confirm` 现在从非本机来源调用一律 `permission_denied`
+  （`ControlPlane::askLocalUser` 只写一条 Warn 日志后回 false），`/auth/token` 对远程来源回
+  `askUnavailable`。做它要客户端渲染卡片并把结果送回，单独列任务。
+- 跨设备调用没有实测：没有第二台跑着 agentxx 的机器；与 musicxx / lumenxx 也只在本机用
+  `--app musicxx --target 127.0.0.1:7807` 对过协议形状，没和另一台设备上的对方 APP 联调。
+- 跨 APP 令牌流程（要对方界面同意）与媒体相关接口：计划内不做。
 
 已知限制：
 
@@ -527,4 +624,7 @@ agentxx cli watch --for 60      # 跟随事件流
   通用入口 `agentxx_command` 也拒绝前两类 (`local` 在远程本来就不允许)。
 - `session.new` 只生成 id；在 `tui` / `stdio` 形态下，新建的会话要到第一次 `input.send` 才会
   由控制面自己建控制器（同一进程内可以并存多个会话控制器）。
+- `input.queue.list` 依赖服务端推的队列快照：没收到过 `WireMessageQueueUpdate` 时回
+  `{"state":"","items":[],"available":false}`；服务端只在客户端声明 `queue.snapshot` 能力时
+  才在 hello 后补发一次（控制面声明了，界面与测试里的假对端没有）。
 - 用词检查：本任务新增与改动过的文件已无停用词；`boundaries` 的规则 15 现在全仓库通过。

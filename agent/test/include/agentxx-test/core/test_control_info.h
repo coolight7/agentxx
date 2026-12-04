@@ -5,8 +5,8 @@
 namespace agentxx {
 namespace test {
 
-/// 音乐系 `/control` 兼容层: 指令号映射、参数转换、应答结构
-TestResult testControlPeer();
+/// `/info` 与 `/help` 的纯函数: 字段、主题、命令表与 MCP 清单
+TestResult testControlInfo();
 
 } // namespace test
 } // namespace agentxx

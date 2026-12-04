@@ -66,19 +66,28 @@ struct Invocation {
 
 const std::set<std::string>& valueOptions() {
     static const std::set<std::string> names = {
-        "--target",  "--password", "--token",   "--timeout", "--registry", "--session",
-        "--model",   "--types",    "--for",     "--count",   "--limit",    "--args",
-        "--attach",  "--id",       "--name",    "--scope",   "--cmd",      "--text",
-        "--level",   "--keyword",  "--address", "--title",   "--path",     "--host",
-        "--port",    "--uri",     "--app",
+        "--target", "--password", "--token", "--timeout", "--registry", "--session", "--model",
+        "--types",  "--for",      "--count", "--limit",   "--args",     "--attach",  "--id",
+        "--name",   "--scope",    "--cmd",   "--text",    "--level",    "--keyword", "--address",
+        "--title",  "--path",     "--host",  "--port",    "--uri",
     };
     return names;
 }
 
 const std::set<std::string>& booleanFlags() {
     static const std::set<std::string> names = {
-        "--json",    "--quiet",  "--local", "--lan",  "--all",  "--stream",
-        "--no-wait", "--refresh", "--wait", "--force", "--help", "-h",
+        "--json",
+        "--quiet",
+        "--local",
+        "--lan",
+        "--all",
+        "--stream",
+        "--no-wait",
+        "--refresh",
+        "--wait",
+        "--force",
+        "--help",
+        "-h",
     };
     return names;
 }
@@ -90,11 +99,13 @@ void printUsage(std::ostream& os) {
   list [--json] [--lan]            列出本机运行中的 runtime (--lan 连局域网设备一起列)
   doctor                           诊断注册目录、连接、版本
   version                          版本 (本进程 + 控制面协议版本)
-  help                             用法
+  help                             本机用法 (带 --target 时问对端的 /help)
 
 控制命令 (连到指定 runtime)
   ping                             存活与就绪
-  info                             设备信息 (app.info)
+  info                             对方信息 (/info: 可执行文件、版本、路由)
+  help [topic] --target <目标>     对方的 /help
+                                    topic: http/info/cli/mcp/deeplink/commands/all
   commands                         命令表 (/cli/list)
   status                           当前会话与上下文摘要
   send <文本> [--session ID] [--model 名] [--no-wait]
@@ -122,7 +133,6 @@ void printUsage(std::ostream& os) {
 
 选项
   --target <值>       目标 runtime ID / 显示名 / 局域网设备 id / ip:port
-  --app <类型>        指定对端类型: agentxx / musicxx / lumenxx (默认按发现表判断)
   --password <凭据>   远程密码或令牌 (--token 为旧别名); 本机目标不需要
   --json              原样打印响应 JSON (脚本用)
   --timeout <秒>      单次请求超时, 默认 30
@@ -151,7 +161,7 @@ bool parseInvocation(const std::vector<std::string>& args, Invocation& out, std:
             }
             continue;
         }
-        std::string name  = arg;
+        std::string name = arg;
         std::string value;
         bool        hasEq = false;
         if (auto eq = arg.find('='); eq != std::string::npos) {
@@ -239,8 +249,8 @@ std::string currentWorkDir() {
 
 std::vector<std::pair<std::string, control::RuntimeIdentity>>
     loadRuntimes(const std::string& registryDir) {
-    auto            entries = control::listRuntimeFiles(registryDir);
-    const int64_t   now     = control::nowUnixMs();
+    auto          entries = control::listRuntimeFiles(registryDir);
+    const int64_t now     = control::nowUnixMs();
     std::vector<std::pair<std::string, control::RuntimeIdentity>> alive;
     for (auto& [path, identity] : entries) {
         if (control::isRuntimeFileStale(identity, now)) {
@@ -292,11 +302,17 @@ void printFailure(const CliReply& reply, bool json) {
 }
 
 /// 解析目标; 失败时填 `error`
-bool prepareTarget(const Invocation& inv, CliTarget& target, std::string& error) {
+/// - `requireCredential = false` 用于 `/info` `/help` 这类公开端点
+bool prepareTarget(
+    const Invocation& inv,
+    CliTarget&        target,
+    std::string&      error,
+    bool              requireCredential = true
+) {
     std::vector<control::RuntimeIdentity> candidates;
     auto resolved = resolveCliTarget(inv.registryDir, inv.target, inv.password, error, candidates);
-    if (!resolved.has_value() && !inv.target.empty()
-        && inv.target.find(':') == std::string::npos && !inv.target.starts_with("ax-")) {
+    if (!resolved.has_value() && !inv.target.empty() && inv.target.find(':') == std::string::npos
+        && !inv.target.starts_with("ax-")) {
         // 既不是本机 runtime ID 也不是 `ip:port`: 当成局域网设备 id, 用发现表换地址
         resolved = resolveLanTarget(inv.registryDir, inv.target, inv.password, error);
     }
@@ -304,22 +320,8 @@ bool prepareTarget(const Invocation& inv, CliTarget& target, std::string& error)
         return false;
     }
     target = std::move(*resolved);
-    // `--app` 显式指定对端类型: 对端不广播 appType 或发现表猜不出来时用
-    if (auto app = inv.option("app"); !app.empty() && app != "auto") {
-        if (app == "agentxx") {
-            target.appType = 3;
-        } else if (app == "musicxx") {
-            target.appType = 1;
-        } else if (app == "lumenxx") {
-            target.appType = 2;
-        } else {
-            error = fmt::format("--app 只支持 agentxx / musicxx / lumenxx / auto, 收到 `{}`", app);
-            return false;
-        }
-    }
-    // 只有确定对端是 agentxx 时才强制要凭据; 音乐系的 `/active`、`/control` 可能不需要令牌,
-    // 何况 `ip:port` 写法不知道对方是谁 —— 让对端自己回 4001 比在这里猜更准
-    if (!target.local && target.credential.empty() && target.appType == 3) {
+    // 需要凭据的命令: 远程目标没有凭据就不发, 直接告诉用户怎么给
+    if (requireCredential && !target.local && target.credential.empty()) {
         error = "目标是远程设备, 需要 --password <凭据>";
         return false;
     }
@@ -344,12 +346,12 @@ int commandList(const Invocation& inv) {
         utilxx_base::Json out = utilxx_base::Json::array();
         for (const auto& [path, identity] : entries) {
             (void)path;
-            utilxx_base::Json item  = utilxx_base::Json::object();
-            item["runtimeId"]       = identity.runtimeId;
-            item["mode"]            = identity.mode;
-            item["pid"]             = identity.pid;
-            item["workDir"]         = identity.workDir;
-            item["httpPort"]        = static_cast<int>(identity.httpPort);
+            utilxx_base::Json item   = utilxx_base::Json::object();
+            item["runtimeId"]        = identity.runtimeId;
+            item["mode"]             = identity.mode;
+            item["pid"]              = identity.pid;
+            item["workDir"]          = identity.workDir;
+            item["httpPort"]         = static_cast<int>(identity.httpPort);
             item["isCurrentWorkDir"] = (!cwd.empty() && identity.workDir == cwd);
             out.push_back(std::move(item));
         }
@@ -370,19 +372,13 @@ int commandList(const Invocation& inv) {
         std::cout << combined.dump() << "\n";
         return static_cast<int>(CliExitCode::Ok);
     }
-    std::cout << fmt::format(
-        "   {:<12} {:<7} {:<7} {:<40} {}\n",
-        "ID",
-        "MODE",
-        "PID",
-        "WORKDIR",
-        "状态"
-    );
+    std::cout
+        << fmt::format("   {:<12} {:<7} {:<7} {:<40} {}\n", "ID", "MODE", "PID", "WORKDIR", "状态");
     for (const auto& [path, identity] : entries) {
         (void)path;
-        const bool    sameDir = !cwd.empty() && !identity.workDir.empty() && identity.workDir == cwd;
-        const int64_t last    = identity.uiActiveMs > 0 ? identity.uiActiveMs : identity.startedAtMs;
-        const int64_t ageMs   = control::nowUnixMs() - last;
+        const bool sameDir  = !cwd.empty() && !identity.workDir.empty() && identity.workDir == cwd;
+        const int64_t last  = identity.uiActiveMs > 0 ? identity.uiActiveMs : identity.startedAtMs;
+        const int64_t ageMs = control::nowUnixMs() - last;
         std::cout << fmt::format(
             "{} {:<12} {:<7} {:<7} {:<40} {}{}\n",
             sameDir ? '*' : ' ',
@@ -409,7 +405,8 @@ int commandList(const Invocation& inv) {
         if (devices.empty()) {
             if (!inv.quiet) {
                 std::cerr << "[cli] 局域网里还没看到设备"
-                          << (data->value("advertising", false) ? "" : " (本机未广播: 绑定了回环地址)")
+                          << (data->value("advertising", false) ? ""
+                                                                : " (本机未广播: 绑定了回环地址)")
                           << "\n";
             }
             return static_cast<int>(CliExitCode::Ok);
@@ -444,13 +441,14 @@ int commandDoctor(const Invocation& inv) {
     std::cout << "运行中的 runtime  : " << entries.size() << "\n";
     for (const auto& [path, identity] : entries) {
         (void)path;
-        std::string                          error;
+        std::string                           error;
         std::vector<control::RuntimeIdentity> candidates;
-        auto resolved = resolveCliTarget(inv.registryDir, identity.runtimeId, {}, error, candidates);
+        auto                                  resolved
+            = resolveCliTarget(inv.registryDir, identity.runtimeId, {}, error, candidates);
         std::string reach = "不可达";
         if (resolved.has_value()) {
             auto ping = callCliGet(*resolved, control::kRouteCliPing, 5);
-            reach     = ping.ok() ? std::string{"可连"} : fmt::format("连接失败 ({})", ping.status);
+            reach = ping.ok() ? std::string{"可连"} : fmt::format("连接失败 ({})", ping.status);
         }
         std::cout << fmt::format(
             "  {} {} mode={} pid={} 端口={} 启动={} {} workDir={}\n",
@@ -488,13 +486,8 @@ int runSimple(const Invocation& inv, std::string_view cmd, utilxx_base::Json arg
         std::cerr << "[cli] " << error << "\n";
         return static_cast<int>(CliExitCode::NoTarget);
     }
-    auto reply = callCliCommand(
-        target,
-        cmd,
-        std::move(args),
-        inv.option("session"),
-        inv.timeoutSeconds
-    );
+    auto reply
+        = callCliCommand(target, cmd, std::move(args), inv.option("session"), inv.timeoutSeconds);
     if (inv.json) {
         std::cout << (reply.body.is_null() ? utilxx_base::Json::object() : reply.body).dump()
                   << "\n";
@@ -510,6 +503,38 @@ int runSimple(const Invocation& inv, std::string_view cmd, utilxx_base::Json arg
     return static_cast<int>(CliExitCode::Ok);
 }
 
+/// `/cli/ping` 的字段可能在根上 (agentxx / lumenxx), 也可能在 `data` 里 (musicxx)
+/// - 两处都找, 取到就用: 这是三家唯一的差别, 不为某一家写分支
+utilxx_base::Json pingValue(const utilxx_base::Json& body, std::string_view key) {
+    if (!body.is_object()) {
+        return {};
+    }
+    if (auto it = body.find(std::string{key}); it != body.end()) {
+        return *it;
+    }
+    if (auto it = body.find("data"); it != body.end() && it->is_object()) {
+        if (auto nested = it->find(std::string{key}); nested != it->end()) {
+            return *nested;
+        }
+    }
+    return {};
+}
+
+/// ping 字段显示成文本: 布尔写“是/否”, 数字原样, 缺失给空串
+std::string pingText(const utilxx_base::Json& body, std::string_view key) {
+    const auto value = pingValue(body, key);
+    if (value.is_string()) {
+        return value.get<std::string>();
+    }
+    if (value.is_boolean()) {
+        return value.get<bool>() ? "是" : "否";
+    }
+    if (value.is_number()) {
+        return value.dump();
+    }
+    return {};
+}
+
 int commandPing(const Invocation& inv) {
     CliTarget   target;
     std::string error;
@@ -517,10 +542,127 @@ int commandPing(const Invocation& inv) {
         std::cerr << "[cli] " << error << "\n";
         return static_cast<int>(CliExitCode::NoTarget);
     }
-    // 音乐系没有 `/cli/ping`, 用它们的 `/active` 代替
-    const bool music = !target.local && (target.appType == 1 || target.appType == 2);
-    auto       reply = music ? peerActive(target, inv.timeoutSeconds)
-                             : callCliGet(target, control::kRouteCliPing, inv.timeoutSeconds);
+    // `/cli/ping` 是三家共用的存活接口: 对端没有就是没有, 不再去试别的路径
+    auto reply = callCliGet(target, control::kRouteCliPing, inv.timeoutSeconds);
+    if (inv.json) {
+        std::cout << (reply.body.is_null() ? utilxx_base::Json::object() : reply.body).dump()
+                  << "\n";
+        if (reply.status == 404) {
+            return static_cast<int>(CliExitCode::Unsupported);
+        }
+        return reply.ok() ? 0 : exitCodeForReply(reply);
+    }
+    if (!reply.ok()) {
+        printFailure(reply, false);
+        if (reply.status == 404) {
+            std::cerr << "[cli] 对端没有 /cli/ping; 它可能是不带这个接口的旧版本\n";
+            return static_cast<int>(CliExitCode::Unsupported);
+        }
+        return exitCodeForReply(reply);
+    }
+
+    const auto show = [](std::string text) {
+        return text.empty() ? std::string{"-"} : text;
+    };
+    const auto protocol = pingText(reply.body, "controlProtocol");
+    std::cout << fmt::format(
+        "{} {} pid={} 端口={} 协议={} 就绪={}\n",
+        show(pingText(reply.body, "app")),
+        show(pingText(reply.body, "appVersion")),
+        show(pingText(reply.body, "pid")),
+        show(pingText(reply.body, "port")),
+        show(protocol.empty() ? pingText(reply.body, "protocol") : protocol),
+        show(pingText(reply.body, "ready"))
+    );
+    return 0;
+}
+
+int commandInfo(const Invocation& inv) {
+    CliTarget   target;
+    std::string error;
+    // `/info` 是公开端点: 远程目标不要求凭据
+    if (!prepareTarget(inv, target, error, false)) {
+        std::cerr << "[cli] " << error << "\n";
+        return static_cast<int>(CliExitCode::NoTarget);
+    }
+    auto reply = peerInfo(target, inv.timeoutSeconds);
+    if (inv.json) {
+        std::cout << (reply.body.is_null() ? utilxx_base::Json::object() : reply.body).dump()
+                  << "\n";
+        return reply.ok() ? 0 : exitCodeForReply(reply);
+    }
+    if (!reply.ok()) {
+        printFailure(reply, false);
+        if (reply.status == 404) {
+            std::cerr << "[cli] 对端没有 /info; 它可能是不带这个接口的旧版本\n";
+        }
+        return exitCodeForReply(reply);
+    }
+    const auto data    = reply.body.value("data", utilxx_base::Json::object());
+    const auto process = data.value("process", utilxx_base::Json::object());
+    const auto device  = data.value("device", utilxx_base::Json::object());
+    const auto runtime = data.value("runtime", utilxx_base::Json::object());
+    const auto commit  = data.value("commit", std::string{});
+    std::cout << fmt::format(
+        "{} {}{}\n",
+        data.value("app", std::string{"?"}),
+        data.value("version", std::string{}),
+        commit.empty() ? std::string{} : fmt::format(" (commit {})", commit)
+    );
+    std::cout << fmt::format(
+        "exe    : {} (pid {})\n",
+        process.value("path", std::string{}),
+        process.value("pid", 0)
+    );
+    std::cout << fmt::format(
+        "device : {} ({}) id={}\n",
+        device.value("displayName", std::string{}),
+        device.value("platform", std::string{}),
+        device.value("id", std::string{})
+    );
+    std::cout << fmt::format(
+        "runtime: {} ({})\n",
+        runtime.value("id", std::string{}),
+        runtime.value("mode", std::string{})
+    );
+    std::cout << fmt::format("port   : {}\n", data.value("port", 0));
+    if (auto repo = data.value("repo", std::string{}); !repo.empty()) {
+        std::cout << fmt::format("repo   : {}\n", repo);
+    }
+    if (auto docs = data.value("docs", std::string{}); !docs.empty()) {
+        std::cout << fmt::format("docs   : {}\n", docs);
+    }
+    const auto endpoints = data.value("endpoints", utilxx_base::Json::array());
+    if (endpoints.is_array() && !endpoints.empty()) {
+        std::string joined;
+        for (const auto& item : endpoints) {
+            if (!item.is_string()) {
+                continue;
+            }
+            if (!joined.empty()) {
+                joined += " ";
+            }
+            joined += item.get<std::string>();
+        }
+        std::cout << fmt::format("routes : {}\n", joined);
+    }
+    return 0;
+}
+
+int commandHelp(const Invocation& inv) {
+    // 不带 --target 时是本机用法; 带上它才去问对端的 `/help`
+    if (inv.target.empty()) {
+        printUsage(std::cout);
+        return static_cast<int>(CliExitCode::Ok);
+    }
+    CliTarget   target;
+    std::string error;
+    if (!prepareTarget(inv, target, error, false)) {
+        std::cerr << "[cli] " << error << "\n";
+        return static_cast<int>(CliExitCode::NoTarget);
+    }
+    const std::string topic = inv.positionals.empty() ? std::string{} : inv.positionals.front();
+    auto              reply = peerHelp(target, topic, inv.timeoutSeconds);
     if (inv.json) {
         std::cout << (reply.body.is_null() ? utilxx_base::Json::object() : reply.body).dump()
                   << "\n";
@@ -530,28 +672,7 @@ int commandPing(const Invocation& inv) {
         printFailure(reply, false);
         return exitCodeForReply(reply);
     }
-    if (music) {
-        const auto data = reply.body.value("data", utilxx_base::Json::object());
-        std::cout << fmt::format(
-            "{} ({}) {}:{} 版本={}\n",
-            data.value("clientId", std::string{}),
-            data.value("viewName", std::string{}),
-            data.value("platform", std::string{}),
-            data.value("httpPort", 0),
-            data.value("version", 0)
-        );
-        return 0;
-    }
-    const auto lan = reply.body.value("lan", utilxx_base::Json::object());
-    std::cout << fmt::format(
-        "{} ({}) {} pid={} 端口={} 就绪={}\n",
-        reply.body.value("runtimeId", std::string{}),
-        reply.body.value("displayName", std::string{}),
-        reply.body.value("appVersion", std::string{}),
-        reply.body.value("pid", 0),
-        lan.value("httpPort", 0),
-        reply.body.value("ready", false) ? "是" : "否"
-    );
+    std::cout << reply.body.value("data", utilxx_base::Json::object()).value("text", std::string{});
     return 0;
 }
 
@@ -611,13 +732,8 @@ int commandSend(const Invocation& inv) {
     }
     // `send` 默认等本轮结束; 这一侧不设超时, 由服务端行为决定
     const int timeout = inv.flags.contains("--no-wait") ? inv.timeoutSeconds : 0;
-    auto      reply   = callCliCommand(
-        target,
-        "input.send",
-        std::move(args),
-        inv.option("session"),
-        timeout
-    );
+    auto      reply
+        = callCliCommand(target, "input.send", std::move(args), inv.option("session"), timeout);
     if (inv.json) {
         std::cout << (reply.body.is_null() ? utilxx_base::Json::object() : reply.body).dump()
                   << "\n";
@@ -662,8 +778,8 @@ int commandSessions(const Invocation& inv) {
             std::cerr << "[cli] " << error << "\n";
             return static_cast<int>(CliExitCode::NoTarget);
         }
-        auto reply =
-            callCliCommand(target, "session.list", std::move(args), {}, inv.timeoutSeconds);
+        auto reply
+            = callCliCommand(target, "session.list", std::move(args), {}, inv.timeoutSeconds);
         if (inv.json) {
             std::cout << (reply.body.is_null() ? utilxx_base::Json::object() : reply.body).dump()
                       << "\n";
@@ -939,9 +1055,9 @@ int commandDevices(const Invocation& inv) {
 }
 
 int commandToken(const Invocation& inv) {
-    const auto      action = inv.positionals.empty() ? std::string{"list"} : inv.positionals[0];
-    utilxx_base::Json args = utilxx_base::Json::object();
-    std::string      cmd;
+    const auto        action = inv.positionals.empty() ? std::string{"list"} : inv.positionals[0];
+    utilxx_base::Json args   = utilxx_base::Json::object();
+    std::string       cmd;
     if (action == "issue") {
         cmd = "lan.token.issue";
         if (inv.positionals.size() > 1) {
@@ -998,9 +1114,9 @@ int commandToken(const Invocation& inv) {
 }
 
 int commandQueue(const Invocation& inv) {
-    const auto      action = inv.positionals.empty() ? std::string{"list"} : inv.positionals[0];
-    utilxx_base::Json args = utilxx_base::Json::object();
-    std::string      cmd;
+    const auto        action = inv.positionals.empty() ? std::string{"list"} : inv.positionals[0];
+    utilxx_base::Json args   = utilxx_base::Json::object();
+    std::string       cmd;
     if (action == "clear") {
         cmd = "input.queue.clear";
     } else if (action == "run-next") {
@@ -1081,17 +1197,14 @@ int commandOpen(const Invocation& inv) {
     }
 
     // 命令行 --target 优先于链接里自带的 target
-    const std::string wanted = inv.target.empty() ? link->target : inv.target;
+    const std::string                     wanted = inv.target.empty() ? link->target : inv.target;
     std::vector<control::RuntimeIdentity> candidates;
     for (const auto& [path, identity] : loadRuntimes(inv.registryDir)) {
         (void)path;
         candidates.push_back(identity);
     }
-    auto choice = control::deeplink::chooseTarget(
-        std::move(candidates),
-        wanted,
-        control::nowUnixMs()
-    );
+    auto choice
+        = control::deeplink::chooseTarget(std::move(candidates), wanted, control::nowUnixMs());
     if (!choice.runtime.has_value()) {
         std::cerr << "[cli] " << choice.error << "\n";
         return static_cast<int>(CliExitCode::NoTarget);
@@ -1224,13 +1337,14 @@ int runControlCli(int argc, char** argv) {
         return static_cast<int>(CliExitCode::Usage);
     }
 
-    if (inv.flags.contains("--help") || inv.flags.contains("-h") || inv.command == "help") {
+    // `help` 带 `--target` 时是去问对端的 `/help`，不在这里拦
+    if (inv.flags.contains("--help") || inv.flags.contains("-h")
+        || (inv.command == "help" && inv.target.empty())) {
         printUsage(std::cout);
         return static_cast<int>(CliExitCode::Ok);
     }
     if (inv.command.empty()) {
-        // 没有子命令: 说明改名, 不退化成"连本机的 stdio 交互"
-        std::cerr << "原来的 stdio 交互模式已改名为 `agentxx stdio`。\n\n";
+        // 没有子命令
         printUsage(std::cerr);
         return static_cast<int>(CliExitCode::Usage);
     }
@@ -1248,7 +1362,10 @@ int runControlCli(int argc, char** argv) {
         return commandPing(inv);
     }
     if (inv.command == "info") {
-        return runSimple(inv, "app.info");
+        return commandInfo(inv);
+    }
+    if (inv.command == "help") {
+        return commandHelp(inv);
     }
     if (inv.command == "commands") {
         return commandCommands(inv);

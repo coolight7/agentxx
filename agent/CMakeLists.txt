@@ -35,6 +35,30 @@ unset(_AGENTXX_CMAKE_VERSION)
 
 message("[agentxx] Release Version: ${AGENTXX_VERSION}")
 
+# ===== 构建提交号 (对外 /info 用) =====
+# 没有 git 或没有 .git 时留空串: /info 仍然给出字段, 只是值为空。
+# 这个宏同时供 lib / client / test 使用, 所以加在顶层 (子目录里的独立构建
+# 由 version.h 的 #ifndef 兜底)。
+if (NOT DEFINED AGENTXX_GIT_COMMIT)
+  set(AGENTXX_GIT_COMMIT "")
+  find_program(AGENTXX_GIT_EXECUTABLE git)
+  if (AGENTXX_GIT_EXECUTABLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../.git")
+    execute_process(
+      COMMAND "${AGENTXX_GIT_EXECUTABLE}" rev-parse --short HEAD
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
+      OUTPUT_VARIABLE _AGENTXX_GIT_COMMIT
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_QUIET
+    )
+    if (_AGENTXX_GIT_COMMIT)
+      set(AGENTXX_GIT_COMMIT "${_AGENTXX_GIT_COMMIT}")
+    endif()
+    unset(_AGENTXX_GIT_COMMIT)
+  endif()
+endif()
+message("[agentxx] Git Commit: '${AGENTXX_GIT_COMMIT}'")
+add_compile_definitions(AGENTXX_GIT_COMMIT="${AGENTXX_GIT_COMMIT}")
+
 # ===== 对外标识 (编译期常量) =====
 # HTTP 服务端 Server 头 / 客户端 User-Agent 的产品标识与版本号。两者在编译
 # cxx_utilxx_base 时定死 (该库构建时必须声明 XX_PRODUCT_NAME / XX_VERSION_STRING,
@@ -841,6 +865,8 @@ set(_AGENTXX_COMMON_CMAKE_CACHE_ARGS
 )
 set(_AGENTXX_COMMON_CMAKE_ARGS
     "-DAGENTXX_VERSION=${AGENTXX_VERSION}"
+    # 构建提交号: 子工程 (lib / client / test) 各自把它写进编译宏, `/info` 靠它对外报 commit
+    "-DAGENTXX_GIT_COMMIT=${AGENTXX_GIT_COMMIT}"
     # zstd 的 config 包钉死到本项目安装前缀 (zstd_repo 装的那份)。不钉住时
     # find_package(zstd CONFIG) 会先命中构建机上的同名包 —— 实测 Linux + conda
     # 环境拉到 /root/miniconda3/lib/cmake/zstd (1.5.6), 于是嵌套构建记录的库路径

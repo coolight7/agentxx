@@ -1,7 +1,8 @@
 /// 控制面: 进程内由 agent 端一并启动的一组对外入口
 ///
 /// 包含:
-/// - HTTP 路由: 命令面 `/cli`、事件流 `/cli/stream`、MCP `/mcp`、设备信息 `/active`
+/// - HTTP 路由: 命令面 `/cli`、事件流 `/cli/stream`、MCP `/mcp`、设备信息 `/active`、
+///   身份 `/info`、使用说明 `/help`
 /// - 局域网发现 (mDNS) 与链接处理器注册
 /// - 命令表: HTTP / MCP / 深链接 / FFI / 插件五个出口共用一份实现
 ///
@@ -211,6 +212,8 @@ public:
     asio::awaitable<CommandOutcome> cmdLanDevices(CommandCall& call);
     asio::awaitable<CommandOutcome> cmdLanStatus(CommandCall& call);
     asio::awaitable<CommandOutcome> cmdLanSend(CommandCall& call);
+    asio::awaitable<CommandOutcome> cmdLanInfo(CommandCall& call);
+    asio::awaitable<CommandOutcome> cmdLanHelp(CommandCall& call);
     asio::awaitable<CommandOutcome> cmdLanTokenList(CommandCall& call);
     asio::awaitable<CommandOutcome> cmdLanTokenIssue(CommandCall& call);
     asio::awaitable<CommandOutcome> cmdLanTokenRevoke(CommandCall& call);

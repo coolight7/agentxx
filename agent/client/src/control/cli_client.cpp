@@ -3,7 +3,7 @@
 #include "agentxx/control/constants.h"
 #include "agentxx/control/identity.h"
 #include "agentxx/control/json_util.h"
-#include "agentxx/control/peer_compat.h"
+#include "agentxx/control/net_peer.h"
 #include "agentxx/util/exception.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -101,6 +101,7 @@ CliReply doRequest(
             } else {
                 reply.transportOk = true;
                 reply.status      = result->status;
+                reply.rawBody     = result->body;
                 reply.body        = control::parseJsonSafe(result->body);
             }
             co_return;
@@ -116,71 +117,29 @@ CliReply doRequest(
     return reply;
 }
 
-/// 对端是不是音乐系应用 (musicxx / lumenxx): 它们只认自己的 `/control` 指令号
-bool isMusicApp(int appType) noexcept {
-    return appType == 1 || appType == 2;
-}
-
-/// 把它们 `{code, data, tip}` 的应答转成其它子命令都认的信封
-CliReply musicReply(const CliReply& raw, std::string_view cmd, utilxx_base::Json parsed) {
+/// 把一个扁平 JSON 应答包成 CLI 信封 (`/info` 不带信封)
+CliReply wrapFlat(const CliReply& raw, std::string_view cmd) {
     CliReply reply;
     reply.transportOk = raw.transportOk;
     reply.status      = raw.status;
     reply.error       = raw.error;
-    if (!reply.transportOk || !parsed.is_object()) {
+    reply.rawBody     = raw.rawBody;
+    utilxx_base::Json out = utilxx_base::Json::object();
+    out["cmd"]            = std::string{cmd};
+    if (raw.transportOk && raw.status == 200 && raw.body.is_object()) {
+        out["ok"]   = true;
+        out["data"] = raw.body;
+        reply.body  = std::move(out);
         return reply;
     }
-    const int         code = parsed.value("code", 0);
-    utilxx_base::Json out  = utilxx_base::Json::object();
-    out["cmd"]             = std::string{cmd};
-    out["ok"]              = code == control::peer_compat::kCodeOk;
-    if (code == control::peer_compat::kCodeOk) {
-        out["data"] = parsed.value("data", utilxx_base::Json::object());
-    } else {
-        out["error"]           = utilxx_base::Json::object();
-        out["error"]["code"]    = code == control::peer_compat::kCodeAuth ? "permission_denied"
-                                                                         : "unsupported";
-        out["error"]["message"] = parsed.value("tip", std::string{});
-    }
+    out["ok"]            = false;
+    out["error"]         = utilxx_base::Json::object();
+    out["error"]["code"] = raw.status == 404 ? "unsupported" : "internal";
+    out["error"]["message"] = raw.error.empty()
+                                   ? fmt::format("对端返回 HTTP {}", raw.status)
+                                   : raw.error;
     reply.body = std::move(out);
     return reply;
-}
-
-/// 给 musicxx / lumenxx 发一条 `/control` 指令
-/// - 命令没有对应指令号时直接回 `unsupported`, 不白发一次请求
-CliReply callMusicControl(
-    const CliTarget&  target,
-    std::string_view  cmd,
-    utilxx_base::Json args,
-    int               timeoutSeconds
-) {
-    CliReply reply;
-    auto     id = control::peer_compat::idOf(cmd);
-    if (!id.has_value()) {
-        reply.transportOk              = true;
-        reply.status                   = 200;
-        reply.body                     = utilxx_base::Json::object();
-        reply.body["cmd"]              = std::string{cmd};
-        reply.body["ok"]               = false;
-        reply.body["error"]            = utilxx_base::Json::object();
-        reply.body["error"]["code"]    = "unsupported";
-        reply.body["error"]["message"] = fmt::format(
-            "{} 只认自己的 /control 指令号, 没有命令 {}",
-            target.deviceName.empty() ? std::string{"对端"} : target.deviceName,
-            std::string{cmd}
-        );
-        return reply;
-    }
-    utilxx_base::Json body = args.is_object() ? std::move(args) : utilxx_base::Json::object();
-    body["id"]             = *id;
-    auto raw               = doRequest(
-        "POST",
-        target.baseUrl + "/control",
-        body.dump(),
-        buildHeaders(target.credential, {}),
-        timeoutSeconds
-    );
-    return musicReply(raw, cmd, raw.body);
 }
 
 } // namespace
@@ -193,7 +152,15 @@ CliTarget makeRemoteTarget(std::string_view address, std::string_view credential
     }
     target.baseUrl    = std::move(text);
     target.credential = std::string{credential};
-    target.local      = false;
+    // 本机地址 (回环或本机网卡) 与服务端同一套判定: 服务端免密, 这里也就不要求凭据
+    std::string_view hostPort = target.baseUrl;
+    if (auto pos = hostPort.find("://"); pos != std::string_view::npos) {
+        hostPort.remove_prefix(pos + 3);
+    }
+    if (auto pos = hostPort.find('/'); pos != std::string_view::npos) {
+        hostPort = hostPort.substr(0, pos);
+    }
+    target.local = control::isLocalPeer(hostPort);
     return target;
 }
 
@@ -395,10 +362,7 @@ CliReply callCliCommand(
     int               timeoutSeconds,
     std::string_view  clientKind
 ) {
-    // 音乐系只认自己的 `/control` 私有指令号, 不认 `/cli`
-    if (!target.local && isMusicApp(target.appType)) {
-        return callMusicControl(target, cmd, std::move(args), timeoutSeconds);
-    }
+    // 一律走 agentxx 自己的 `/cli`; 对方的身份与用法由 `/info` 与 `/help` 回答
     utilxx_base::Json body = utilxx_base::Json::object();
     body["cmd"]            = std::string{cmd};
     body["args"]           = args.is_object() ? std::move(args) : utilxx_base::Json::object();
@@ -424,15 +388,46 @@ CliReply callCliGet(const CliTarget& target, std::string_view path, int timeoutS
     );
 }
 
-CliReply peerActive(const CliTarget& target, int timeoutSeconds) {
+CliReply peerInfo(const CliTarget& target, int timeoutSeconds) {
     auto raw = doRequest(
         "GET",
-        target.baseUrl + "/active",
+        target.baseUrl + std::string{control::kRouteInfo},
         "",
         buildHeaders(target.credential, {}),
         timeoutSeconds
     );
-    return musicReply(raw, "app.info", raw.body);
+    return wrapFlat(raw, "app.info");
+}
+
+CliReply peerHelp(const CliTarget& target, std::string_view topic, int timeoutSeconds) {
+    std::string url = target.baseUrl + std::string{control::kRouteHelp};
+    if (!topic.empty()) {
+        url += "?topic=" + std::string{topic};
+    }
+    auto raw = doRequest("GET", url, "", buildHeaders(target.credential, {}), timeoutSeconds);
+
+    CliReply reply;
+    reply.transportOk = raw.transportOk;
+    reply.status      = raw.status;
+    reply.error       = raw.error;
+    reply.rawBody     = raw.rawBody;
+
+    utilxx_base::Json out = utilxx_base::Json::object();
+    out["cmd"]            = "help";
+    if (raw.transportOk && raw.status == 200) {
+        utilxx_base::Json data = utilxx_base::Json::object();
+        data["text"]           = raw.rawBody;
+        out["ok"]              = true;
+        out["data"]            = std::move(data);
+        reply.body             = std::move(out);
+        return reply;
+    }
+    out["ok"]               = false;
+    out["error"]            = utilxx_base::Json::object();
+    out["error"]["code"]    = raw.status == 404 ? "unknown_topic" : "internal";
+    out["error"]["message"] = raw.error.empty() ? raw.rawBody : raw.error;
+    reply.body              = std::move(out);
+    return reply;
 }
 
 CliReply forwardDeepLink(

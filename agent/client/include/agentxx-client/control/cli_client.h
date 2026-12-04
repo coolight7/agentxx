@@ -32,7 +32,7 @@ struct CliTarget {
     /// 注册文件里的身份 (远程目标为空)
     control::RuntimeIdentity identity;
     /// 对端应用类型 (0 未知 / 1 musicxx / 2 lumenxx / 3 agentxx)
-    /// - 音乐系只认 `/control` 私有指令号, 所以发命令前要先看这个值
+    /// - 只用于显示与日志; 命令一律走 agentxx 自己的 `/cli`, 对方的身份以 `/info` 为准
     int appType = 0;
     /// 对端显示名 (来自发现表; 本机目标为空)
     std::string deviceName;
@@ -43,7 +43,9 @@ struct CliReply {
     bool              transportOk = false;
     int               status      = 0;
     utilxx_base::Json body;
-    std::string       error;
+    /// 原始响应正文 (纯文本端点如 `/help` 用)
+    std::string rawBody;
+    std::string error;
 
     bool ok() const {
         return transportOk && status == 200 && body.value("ok", false);
@@ -112,8 +114,12 @@ CliReply callCliCommand(
 /// GET 一个 JSON 端点 (`/cli/ping`、`/cli/list`)
 CliReply callCliGet(const CliTarget& target, std::string_view path, int timeoutSeconds);
 
-/// 向 musicxx / lumenxx 要一份 `/active` (它们的身份与端口; 音乐系没有 `/cli/ping`)
-CliReply peerActive(const CliTarget& target, int timeoutSeconds);
+/// 向任意对端要一份 `/info` (本进程身份; 对端不支持时 `status` 会是 404)
+CliReply peerInfo(const CliTarget& target, int timeoutSeconds);
+
+/// 向任意对端要一份 `/help` 纯文本 (`topic` 为空时是要目录)
+/// - `body` 里放的是 `{"text":"..."}`, 与 JSON 应答统一成同一个结构
+CliReply peerHelp(const CliTarget& target, std::string_view topic, int timeoutSeconds);
 
 /// 转发一条深链接 (`POST /cli {"uri": …}`)
 /// - 链接原样给目标 runtime, 由它的命令表解析与鉴权; 接收进程只负责选目标

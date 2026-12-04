@@ -6,13 +6,16 @@
 #include "agentxx/control/control_plane.h"
 
 #include "agentxx/agent/context.h"
+#include "agentxx/control/cli_description.h"
 #include "agentxx/control/deeplink.h"
 #include "agentxx/control/discovery.h"
+#include "agentxx/control/help_text.h"
+#include "agentxx/control/info.h"
 #include "agentxx/control/net_peer.h"
 #include "agentxx/control/peer_store.h"
 #include "agentxx/control/json_util.h"
 #include "agentxx/control/mcp_bridge.h"
-#include "agentxx/control/peer_compat.h"
+#include "agentxx/control/uri_scheme.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/version.h"
 #include "asio/co_spawn.hpp"
@@ -25,6 +28,7 @@
 #include "utilxx/http_server.h"
 #include "utilxx_base/log.h"
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 
 namespace agentxx {
@@ -65,6 +69,21 @@ std::string_view headerOf(const http::request<http::string_body>& req, std::stri
         return {};
     }
     return {it->value().data(), it->value().size()};
+}
+
+/// `/cli` 与 `/cli/list` 的自描述输入 (两份内容完全一样, 避免各自漂移)
+CliDescriptionInputs makeCliDescriptionInputs(
+    const RuntimeIdentity& identity,
+    int                    port,
+    bool                   ready
+) {
+    CliDescriptionInputs inputs;
+    inputs.appVersion      = identity.appVersion;
+    inputs.runtimeId       = identity.runtimeId;
+    inputs.controlProtocol = identity.controlProtocol;
+    inputs.ready           = ready;
+    inputs.port            = port;
+    return inputs;
 }
 
 /// 本机/令牌的鉴权结论
@@ -218,38 +237,62 @@ asio::awaitable<void> ControlPlane::handleFallback(
         co_return;
     }
 
+    // ---- /info (免鉴权: 只回答“我是谁、跑的是哪个可执行文件”) ----
+    if (path == kRouteInfo) {
+        if (!isGet) {
+            writeJsonResponse(resp, 405, utilxx_base::Json{{"error", "method_not_allowed"}});
+            co_return;
+        }
+        const auto inputs
+            = makeInfoInputs(identity(), static_cast<int>(port()), currentExecutablePath(), config_.mode);
+        writeJsonResponse(resp, 200, buildInfoJson(inputs));
+        co_return;
+    }
+
+    // ---- /help (免鉴权: 先给目录, ?topic=<名字> 给详情) ----
     if (path == kRouteHelp) {
+        if (!isGet) {
+            resp.result(http::status::method_not_allowed);
+            resp.set(http::field::allow, "GET");
+            resp.set(http::field::content_type, "text/plain; charset=utf-8");
+            resp.body() = "Method Not Allowed";
+            resp.prepare_payload();
+            co_return;
+        }
+        HelpInputs inputs;
+        inputs.info = makeInfoInputs(
+            identity(),
+            static_cast<int>(port()),
+            currentExecutablePath(),
+            config_.mode
+        );
+        inputs.commands = &commands_;
+
+        std::string topic{queryParam(req.target(), "topic")};
+        std::transform(topic.begin(), topic.end(), topic.begin(), [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+
         std::string help;
-        help += "agentxx control plane\n\n";
-        help += fmt::format("runtime : {}\n", runtimeId());
-        help += fmt::format("version : {} (control protocol {})\n", kVersion, kControlProtocolVersion);
-        help += fmt::format("port    : {}\n\n", port());
-        help += "Endpoints\n";
-        help += "  GET  /active        device info + liveness (musicxx compatible)\n";
-        help += "  GET  /help          this text (no token needed)\n";
-        help += "  GET  /cli/ping      liveness + runtime summary\n";
-        help += "  GET  /cli/list      command table (self describing)\n";
-        help += "  POST /cli           run a command\n";
-        help += "  GET  /cli/stream    event stream (SSE; credential required)\n";
-        help += "  GET  /auth/token    request a remote token\n\n";
-        help += "Credential (any of)\n";
-        help += "  Authorization: Bearer <credential>\n";
-        help += "  X-Agentxx-Password: <credential>\n";
-        help += "  ?password=<credential>\n";
-        help += "  legacy: X-Agentxx-Token / Token / ?token=\n\n";
-        help += "Requests to /cli\n";
-        help += "  {\"cmd\":\"session.list\",\"args\":{},\"sessionId\":\"...\",\"timeoutMs\":30000}\n";
-        help += "  {\"uri\":\"agentxx://send/?text=hello\"}\n";
-        help += "  {\"argv\":[\"--cmd\",\"app.ping\"]}\n\n";
-        help += "Response\n";
-        help += "  {\"ok\":true,\"cmd\":\"...\",\"runtimeId\":\"...\",\"elapsedMs\":9,\"data\":{}}\n";
-        help += "  {\"ok\":false,\"cmd\":\"...\",\"error\":{\"code\":\"...\",\"message\":\"...\"}}\n";
-        help += "  Command failures are still HTTP 200; only transport problems use 4xx/5xx.\n\n";
-        help += "Notes\n";
-        help += "  - Requests from this machine (loopback or a local interface) need no credential.\n";
-        help += "  - The event stream always needs a credential (the local CLI reads it from the\n";
-        help += "    runtime registry file).\n";
-        help += "  - Plain HTTP: do not use this over an untrusted network.\n";
+        if (topic.empty()) {
+            help = helpOverview(inputs);
+        } else {
+            help = helpTopic(inputs, topic);
+        }
+        if (help.empty()) {
+            std::string available;
+            for (const auto name : helpTopics()) {
+                if (!available.empty()) {
+                    available += ", ";
+                }
+                available += name;
+            }
+            resp.result(http::status::not_found);
+            resp.set(http::field::content_type, "text/plain; charset=utf-8");
+            resp.body() = fmt::format("unknown topic: {}\n可用主题: {}, all\n", topic, available);
+            resp.prepare_payload();
+            co_return;
+        }
         resp.result(http::status::ok);
         resp.set(http::field::content_type, "text/plain; charset=utf-8");
         resp.body() = std::move(help);
@@ -258,20 +301,7 @@ asio::awaitable<void> ControlPlane::handleFallback(
     }
 
     if (path != kRouteCli && path != kRouteCliPing && path != kRouteCliList
-        && path != kRouteAuthToken && path != kRouteMcp && path != kRouteControl) {
-        // `WS /connectEvent` 是音乐系的播放状态推送: 没有对应功能, 按它的错误码回 4024
-        if (path == kRouteConnectEvent) {
-            writeJsonResponse(
-                resp,
-                200,
-                peer_compat::reply(
-                    peer_compat::kCodeUnsupported,
-                    {},
-                    "agentxx 不提供播放状态事件"
-                )
-            );
-            co_return;
-        }
+        && path != kRouteAuthToken && path != kRouteMcp) {
         writeJsonResponse(resp, 404, utilxx_base::Json{{"error", "not_found"}});
         co_return;
     }
@@ -320,6 +350,8 @@ asio::awaitable<void> ControlPlane::handleFallback(
         const auto identity = this->identity();
         utilxx_base::Json body = utilxx_base::Json::object();
         body["ok"]              = true;
+        // `app` / `appVersion` / `pid` / `port` / `ready` 与另外两家的 `/cli/ping` 同名
+        body["app"]             = std::string{kAppName};
         body["runtimeId"]       = identity.runtimeId;
         body["pid"]             = identity.pid;
         body["ready"]           = started_.load(std::memory_order_acquire);
@@ -331,6 +363,8 @@ asio::awaitable<void> ControlPlane::handleFallback(
         body["hasUi"]           = identity.hasUi;
         body["defaultSession"]  = defaultSessionId_;
         body["workDir"]         = identity.workDir;
+        // 端口与协议版本给出与另外两家同名同位置的键, 命令行才能用同一套取法
+        body["port"]            = static_cast<int>(port());
         utilxx_base::Json lan   = utilxx_base::Json::object();
         lan["advertising"]      = discovery_ != nullptr && discovery_->advertising();
         lan["httpPort"]         = static_cast<int>(port());
@@ -339,18 +373,24 @@ asio::awaitable<void> ControlPlane::handleFallback(
         co_return;
     }
 
-    // ---- /cli/list ----
+    // ---- /cli/list (与 GET /cli 同一份自描述) ----
     if (path == kRouteCliList) {
         if (!isGet) {
             writeJsonResponse(resp, 405, utilxx_base::Json{{"error", "method_not_allowed"}});
             co_return;
         }
-        utilxx_base::Json body = utilxx_base::Json::object();
-        body["ok"]              = true;
-        body["runtimeId"]       = runtimeId();
-        body["controlProtocol"] = kControlProtocolVersion;
-        body["commands"]        = commands_.describeAll();
-        writeJsonResponse(resp, 200, body);
+        writeJsonResponse(
+            resp,
+            200,
+            buildCliDescription(
+                makeCliDescriptionInputs(
+                    identity(),
+                    static_cast<int>(port()),
+                    started_.load(std::memory_order_acquire)
+                ),
+                commands_
+            )
+        );
         co_return;
     }
 
@@ -377,82 +417,6 @@ asio::awaitable<void> ControlPlane::handleFallback(
         body["ok"]             = true;
         body["data"]           = std::move(data);
         writeJsonResponse(resp, 200, body);
-        co_return;
-    }
-
-    // ---- /control (musicxx / lumenxx 的私有指令号; 应答用它们的 {code, tip, data}) ----
-    if (path == kRouteControl) {
-        if (!isPost) {
-            writeJsonResponse(
-                resp,
-                200,
-                peer_compat::reply(peer_compat::kCodeBadArgs, {}, "只接受 POST")
-            );
-            co_return;
-        }
-        auto body = parseJsonSafe(req.body());
-        if (!body.is_object()) {
-            writeJsonResponse(
-                resp,
-                200,
-                peer_compat::reply(
-                    peer_compat::kCodeBadArgs,
-                    {},
-                    "请求体必须是 JSON 对象"
-                )
-            );
-            co_return;
-        }
-        const int64_t id    = body.value("id", int64_t{0});
-        auto          entry = peer_compat::lookup(id);
-        if (!entry.has_value()) {
-            writeJsonResponse(
-                resp,
-                200,
-                peer_compat::reply(
-                    peer_compat::kCodeUnknownCommand,
-                    {},
-                    fmt::format("agentxx 不支持指令 {}", id)
-                )
-            );
-            co_return;
-        }
-
-        CommandCall call;
-        call.face       = CommandFace::Http;
-        call.fromLocal  = peerAuth.local;
-        call.peer       = peerAuth.peer;
-        call.source     = peerAuth.local ? std::string{"local"} : std::string{"remote"};
-        call.tokenId    = authResult.tokenId;
-        call.tokenScope = authResult.scope;
-        call.sessionId  = peer_compat::sessionIdOf(body);
-        call.args       = peer_compat::argsFor(*entry, body);
-
-        uint64_t httpStatus = 200;
-        auto     envelope   = co_await runCommandEnvelope(
-            std::string{entry->cmd},
-            std::move(call),
-            &httpStatus
-        );
-        const bool ok = envelope.value("ok", false);
-        if (ok) {
-            writeJsonResponse(
-                resp,
-                200,
-                peer_compat::reply(
-                    peer_compat::kCodeOk,
-                    envelope.value("data", utilxx_base::Json::object())
-                )
-            );
-            co_return;
-        }
-        const auto error    = envelope.value("error", utilxx_base::Json::object());
-        const auto codeText = error.value("code", std::string{});
-        const auto message  = error.value("message", std::string{});
-        const int  code     = (codeText == "permission_denied" || codeText == "need_token")
-                                  ? peer_compat::kCodeAuth
-                                  : peer_compat::kCodeBadArgs;
-        writeJsonResponse(resp, 200, peer_compat::reply(code, {}, message));
         co_return;
     }
 
@@ -503,7 +467,7 @@ asio::awaitable<void> ControlPlane::handleFallback(
         co_return;
     }
 
-    // ---- /cli (POST 执行命令; GET 传 uri/argv 也可) ----
+    // ---- /cli (POST 执行命令; GET 无参数给自描述, 带 uri/argv 直接触发) ----
     if (path == kRouteCli) {
         std::string bodyText = req.body();
         if (isGet) {
@@ -514,7 +478,19 @@ asio::awaitable<void> ControlPlane::handleFallback(
             } else if (auto argv = queryParam(req.target(), "argv"); !argv.empty()) {
                 wrapper["argv"] = parseJsonSafe(argv);
             } else {
-                writeJsonResponse(resp, 400, utilxx_base::Json{{"error", "empty_request"}});
+                // 什么都不带就是问“怎么调我”: 与 /cli/list 同一份内容
+                writeJsonResponse(
+                    resp,
+                    200,
+                    buildCliDescription(
+                        makeCliDescriptionInputs(
+                            identity(),
+                            static_cast<int>(port()),
+                            started_.load(std::memory_order_acquire)
+                        ),
+                        commands_
+                    )
+                );
                 co_return;
             }
             bodyText = wrapper.dump();

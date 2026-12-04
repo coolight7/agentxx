@@ -112,6 +112,7 @@ inline constexpr std::string_view kPeerStoreRelativePath = "control/peers.json";
 
 /// HTTP 路由
 inline constexpr std::string_view kRouteActive     = "/active";
+inline constexpr std::string_view kRouteInfo       = "/info";
 inline constexpr std::string_view kRouteHelp       = "/help";
 inline constexpr std::string_view kRouteCli        = "/cli";
 inline constexpr std::string_view kRouteCliPing    = "/cli/ping";
@@ -119,10 +120,12 @@ inline constexpr std::string_view kRouteCliList    = "/cli/list";
 inline constexpr std::string_view kRouteCliStream  = "/cli/stream";
 inline constexpr std::string_view kRouteAuthToken  = "/auth/token";
 inline constexpr std::string_view kRouteMcp        = "/mcp";
-inline constexpr std::string_view kRouteControl    = "/control";
-/// 音乐系的播放状态推送 (不实现, 回 4024)
-inline constexpr std::string_view kRouteConnectEvent = "/connectEvent";
 inline constexpr std::string_view kRouteAgent      = "/agent";
+
+/// 项目地址与文档 ( `/info` 与 `/help` 里对外公布)
+inline constexpr std::string_view kRepoUrl = "https://github.com/coolight7/agentxx";
+inline constexpr std::string_view kDocsUrl
+    = "https://github.com/coolight7/agentxx/blob/main/docs/zh-cn/design/control-plane.md";
 
 /// 客户端标记请求头 (只用于日志, 不参与鉴权)
 inline constexpr std::string_view kHeaderClientKind = "X-Agentxx-Client";
