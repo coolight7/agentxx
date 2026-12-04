@@ -2067,6 +2067,43 @@ void SessionStore::setShareStoreItem(
     );
 }
 
+std::optional<bool> SessionStore::updateShareStoreItem(
+    std::string_view sessionId,
+    std::string_view ns,
+    size_t           id,
+    std::string_view value
+) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::optional<bool>         out;
+    agentxx::util::catchError<bool>(
+        [&]() -> bool {
+            auto& db   = dbs(sessionId).sessionDb;
+            auto  stmt = db.prepare("UPDATE store SET value = ? WHERE ns = ? AND id = ?");
+            stmt.bindText(1, value);
+            stmt.bindText(2, ns);
+            stmt.bindInt64(3, static_cast<int64_t>(id));
+            stmt.step();
+            // 影响行数为 0 = 这个 id 还没有条目; 单独查一次, 让调用方能区分
+            // "条目不存在" 与 "写失败"
+            auto changed = db.prepare("SELECT changes()");
+            out          = changed.step() && changed.columnInt64(0) > 0;
+            return true;
+        },
+        [&](std::string errmsg) -> bool {
+            XX_LOGE(
+                "SessionStore: updateShareStoreItem({}, {}, {}) failed: {}",
+                sessionId,
+                ns,
+                id,
+                errmsg
+            );
+            out.reset();
+            return false;
+        }
+    );
+    return out;
+}
+
 size_t SessionStore::addShareStoreItem(
     std::string_view sessionId,
     std::string_view ns,

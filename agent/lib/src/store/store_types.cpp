@@ -38,6 +38,11 @@ std::optional<size_t> parseId(std::string_view text) {
     return value;
 }
 
+/// 早期句柄里的作用域前缀 (`session` / `agent` / `host`)
+bool isRemovedScopePrefix(std::string_view text) {
+    return text == "session" || text == "agent" || text == "host";
+}
+
 } // namespace
 
 std::string_view toText(StoreNamespace ns) {
@@ -75,137 +80,58 @@ std::optional<StoreNamespace> parseNamespace(std::string_view text) {
     return std::nullopt;
 }
 
-std::string_view toText(StoreScope::Kind kind) {
-    switch (kind) {
-        case StoreScope::Kind::Session:
-            return "session";
-        case StoreScope::Kind::Agent:
-            return "agent";
-        case StoreScope::Kind::Host:
-            return "host";
-    }
-    return "session";
-}
-
-std::optional<StoreScope::Kind> parseScopeKind(std::string_view text) {
-    if (text == "session") {
-        return StoreScope::Kind::Session;
-    }
-    if (text == "agent") {
-        return StoreScope::Kind::Agent;
-    }
-    if (text == "host") {
-        return StoreScope::Kind::Host;
-    }
-    return std::nullopt;
-}
-
-StoreScope::Kind defaultScopeKindOf(StoreNamespace ns) {
-    switch (ns) {
-        case StoreNamespace::Tool:
-        case StoreNamespace::Call:
-        case StoreNamespace::Input:
-            return StoreScope::Kind::Session;
-        case StoreNamespace::Event:
-        case StoreNamespace::Broadcast:
-            return StoreScope::Kind::Host;
-    }
-    return StoreScope::Kind::Session;
-}
-
-StoreScope defaultScopeOf(
-    StoreNamespace   ns,
-    std::string_view currentSessionId,
-    std::string_view currentAgentId
-) {
-    switch (defaultScopeKindOf(ns)) {
-        case StoreScope::Kind::Session:
-            return sessionScope(currentSessionId);
-        case StoreScope::Kind::Agent:
-            return agentScope(currentAgentId);
-        case StoreScope::Kind::Host:
-            return hostScope();
-    }
-    return hostScope();
-}
-
-bool sameScope(const StoreScope& a, const StoreScope& b) noexcept {
-    return a.kind == b.kind && a.id == b.id;
-}
-
 std::string StoreRef::text() const {
     std::string out;
-    if (scope.kind != defaultScopeKindOf(ns)) {
-        out += toText(scope.kind);
-        out += '/';
-    }
     out += toText(ns);
     out += ':';
     out += std::to_string(id);
     return out;
 }
 
-std::optional<StoreRef> StoreRef::parse(
-    std::string_view text,
-    std::string_view currentSessionId,
-    std::string_view currentAgentId
-) {
-    auto body = trim(text);
+std::expected<StoreRef, std::string> StoreRef::parse(std::string_view text) {
+    const auto body = trim(text);
     if (body.empty()) {
-        return std::nullopt;
+        return std::unexpected{std::string{"share store reference is empty"}};
     }
     const auto colon = body.find(':');
     if (colon == std::string_view::npos) {
-        // 旧提示里的纯数字 id: 按 Session / tool 解析
+        // 早期提示里只有数字 id: 按 `tool` 解析
         auto id = parseId(body);
         if (!id.has_value()) {
-            return std::nullopt;
+            return std::unexpected{
+                std::string{"share store reference is not `namespace:id`: "} + std::string{body}
+            };
         }
-        return StoreRef{
-            .scope = sessionScope(currentSessionId),
-            .ns    = StoreNamespace::Tool,
-            .id    = *id,
+        return StoreRef{.ns = StoreNamespace::Tool, .id = *id};
+    }
+    auto head = trim(body.substr(0, colon));
+    auto id   = parseId(trim(body.substr(colon + 1)));
+    if (!id.has_value()) {
+        return std::unexpected{
+            std::string{"share store reference has a non-numeric id: "} + std::string{body}
         };
     }
-    auto       head    = body.substr(0, colon);
-    const auto idText  = body.substr(colon + 1);
-    auto       id      = parseId(trim(idText));
-    if (!id.has_value()) {
-        return std::nullopt;
-    }
-    // 头部可以是 `命名空间` 或 `作用域/命名空间`
-    std::string_view scopeText;
-    std::string_view nsText = head;
     if (const auto slash = head.find('/'); slash != std::string_view::npos) {
-        scopeText = head.substr(0, slash);
-        nsText    = head.substr(slash + 1);
+        const auto prefix = head.substr(0, slash);
+        if (isRemovedScopePrefix(trim(prefix))) {
+            return std::unexpected{
+                std::string{
+                    "share store no longer takes a scope prefix, use `namespace:id` instead: "
+                }
+                + std::string{body}
+            };
+        }
+        return std::unexpected{
+            std::string{"share store reference is not `namespace:id`: "} + std::string{body}
+        };
     }
-    const auto ns = parseNamespace(trim(nsText));
+    const auto ns = parseNamespace(head);
     if (!ns.has_value()) {
-        return std::nullopt;
+        return std::unexpected{
+            std::string{"unknown share store namespace: "} + std::string{head}
+        };
     }
-    StoreRef ref{.scope = {}, .ns = *ns, .id = *id};
-    if (scopeText.empty()) {
-        ref.scope = defaultScopeOf(*ns, currentSessionId, currentAgentId);
-        return ref;
-    }
-    const auto kind = parseScopeKind(trim(scopeText));
-    if (!kind.has_value()) {
-        return std::nullopt;
-    }
-    ref.scope.kind = *kind;
-    switch (*kind) {
-        case StoreScope::Kind::Session:
-            ref.scope.id = std::string{currentSessionId};
-            break;
-        case StoreScope::Kind::Agent:
-            ref.scope.id = std::string{currentAgentId};
-            break;
-        case StoreScope::Kind::Host:
-            ref.scope.id.clear();
-            break;
-    }
-    return ref;
+    return StoreRef{.ns = *ns, .id = *id};
 }
 
 } // namespace store

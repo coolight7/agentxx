@@ -334,6 +334,15 @@ public:
         std::string_view value
     );
 
+    /// 覆盖已有条目 (不新建)
+    /// - `return` 空 = 写失败; true = 已更新; false = 这一 id 没有条目
+    std::optional<bool> updateShareStoreItem(
+        std::string_view sessionId,
+        std::string_view ns,
+        size_t           id,
+        std::string_view value
+    );
+
     /// 插入新条目并返回分配的 id (该命名空间现有最大 id + 1, 单调递增且重启后延续,
     /// 与显式 set 的高位 id 不冲突); 失败返回 0
     size_t addShareStoreItem(std::string_view sessionId, std::string_view ns, std::string_view value);
