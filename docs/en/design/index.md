@@ -127,7 +127,7 @@ Enabling registers the `agentxx_git_worktree` tool (`agentxx::tools::GitWorktree
 - **Tool Operations**: `create` (create + bind) / `info` (list + current binding) / `status` (uncommitted changes & unmerged commits summary) / `remove` (delete; the sole deletion entry under the default retention policy).
 - **Bind on Creation**: A successful `create` writes directly to `Session::WorktreeBinding` (`{repoRoot}/.agentxx/agent/worktrees/{name}`, branch `agentxx/wt-{name}`, based on `base_ref` defaulting to current HEAD). All subsequent relative path resolutions and child process working directories for the session automatically switch to the worktree—ensuring correct behavior is platform-enforced rather than model-dependent. Simultaneously appends `.agentxx/` to `.git/info/exclude` (effective locally without polluting tracked files).
 - **Permission Boundary Enforcement** (Code-level constraint): Binds per-session isolation (`SessionFsIsolation`) into `PermissionMiddleware`: write operations in the main checkout tree are DENIED (reads remain unrestricted), with isolation taking precedence over whitelists and mode defaults. Filesystem tool relative paths resolve against the worktree via `normalizePermissionPath(path, sessionId)`, ensuring stable path-permission synchronization.
-- **Plugin Chain Propagation**: The `agentxx_agent_session` interface table (IID `agentxx_agent_session2`)'s `get_session_work_dir(host, agent, session_id)` prioritizes worktree bindings (empty falls back to the default session workdir); before v3 it lived on the framework table `pluginxx.config`. Filesystem and execute_command plugins resolve paths dynamically per invocation using injected session IDs rather than static initialization caches.
+- **Plugin Chain Propagation**: The `agentxx_agent_session` interface table (IID `agentxx_agent_session3`)'s `get_session_work_dir(host, agent, session_id)` prioritizes worktree bindings (empty falls back to the default session workdir); before v3 it lived on the framework table `pluginxx.config`. Filesystem and execute_command plugins resolve paths dynamically per invocation using injected session IDs rather than static initialization caches.
 - **Subagent Inheritance**: When `AgentHost` derives subagents, they inherit parent session worktree bindings (subagent `config.workDir` is preset to the worktree path with `inheritedWorktreePath` flag set). Permission Ask default rules and all toolchains automatically target the inherited worktree.
 - **Lifecycle Management**: Worktrees are preserved under a keep policy and do not auto-delete on session termination. Deletion via `remove` runs dual-layer safety checks (uncommitted changes, untracked files, unmerged commits); if work artifacts exist, deletion is rejected with instructions to commit first, requiring `force=true` to override.
 - Git underlying encapsulation: See `agent/lib/include/agentxx/tools/worktree.h` (direct argv execution bypassing shells, terminating entire process group on timeout; tested in `worktree`). Requires `AGENTXX_ENABLE_BOOST_PROCESS=ON`.
@@ -194,28 +194,31 @@ Large texts that do not fit in the context (tool output, user input, event value
 task results) are kept by `AgentContext::store` (`agentxx::store::ValueStore`); the context keeps
 only the leading excerpt plus a handle.
 
-- **Scopes** (`StoreScope`, independent of the namespace):
-  - `Session` (with a session id): the session database `store` table, created/removed with the session
-  - `Agent` (with an agent id): `{dataDir}/sqlite/store/agent/{agentId}.db`
-  - `Host` (no id): `{dataDir}/sqlite/store/host.db`, shared by the whole process
+**The store belongs to the session**: everything is written to the current session's database
+(`store` table); there is no separate agent or host database. One session database has exactly one
+writing process (the session write lease), so several processes sharing a `data_dir` never
+overwrite each other.
+
 - **Namespaces** (`StoreNamespace`): every namespace has its own id sequence starting at 1 —
   `tool` (manual `agentxx_share_store` writes), `call` (tool output), `input` (user and injected
-  input), `event` (event values and background task results, host scope), `broadcast` (reserved).
-- **Handles** (`StoreRef`): `[scope/]namespace:id`; the scope prefix is omitted when it equals the
-  namespace default — `call:7` / `tool:3` / `input:2` are session scoped, `event:12` is host scoped,
-  other scopes are explicit (`host/call:7` / `agent/event:3`). A bare number (`7`) parses as
-  session / `tool`, which keeps old hints readable.
-- **Storage**: the session scope uses the session database; agent and host scopes use the files
-  managed by `StoreRegistry` (one instance per path, callable from any thread). With an empty
-  `dataDir` or a disabled session store everything falls back to memory (visible inside the process only).
-- **Cache**: each (scope, namespace) keeps its 3 most recent entries; values over 8 KB are not cached
-  and are read back from the database. Reading an id that was never allocated fails as an
-  invalid argument; a missing entry returns nothing. There is no delete entry.
-- **Lifetime**: no time limit — entries are only added, and removing a session clears its memory
-  cache without touching the stored rows.
+  input), `event` (event values and background task results), `broadcast` (reserved).
+- **Handles** (`StoreRef`): `namespace:id` (`call:7` / `tool:3` / `input:2` / `event:12`).
+  A bare number (`7`) parses as `tool`, which keeps old hints readable; handles with a
+  `session/` / `agent/` / `host/` prefix are rejected with a clear error.
+- **Id allocation**: done inside the session database (`SessionStore::addShareStoreItem`), so ids
+  keep increasing and continue after a restart; there is no in-memory counter.
+- **Without a session database**: a process-local copy is used (visible in this process only);
+  ids start at 1 there too. With a session database but a failed write (disk full, write lease held
+  by another process) `put` returns 0 and the caller keeps the original text; there is no
+  fall-back to memory, because one id must not resolve to two different values.
+- **Session tree**: a sub-agent shares the parent session's store (`ValueStore::forSessionTree`),
+  so a handle written by the sub-agent also resolves in the parent session.
+- **Lifetime**: entries are removed together with the session database; event values and task
+  results are written only when they are delivered to (or queried by) a session.
 - **Writers**: `agentxx::util::offloadShareStoreIfOversized` / `offloadToolResultIfOversized`.
-- **Events and background tasks**: oversized event values and task result bodies live in the host
-  scoped `event` namespace; records and task entries keep only the reference, a preview and the size.
+- **Events and background tasks**: event values stay in process memory (byte budget) and are
+  written to the receiving session's `event` namespace at delivery time; task results stay in the
+  task entry and are written to the requesting session on delivery or query.
 
 #### Session Switching (TUI Session Selector Modal)
 

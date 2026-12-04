@@ -473,8 +473,7 @@ Context
 - 每次推送都是当前快照, 客户端**直接覆盖**本地列表; 去掉时间限制后完成态一直留在表里
   (进程退出才清), 直到任务被取消或进程结束;
 - Info 侧只读状态与名称, 结果正文不进线消息 (要正文用 `agentxx_async_query` /
-  `agentxx_async_await`, 结果正文在共享存储的 `event` 命名空间, 条目只带
-  `resultRef` / `resultPreview` / `resultBytes`);
+  `agentxx_async_await`, 结果正文留在任务项里, 条目只带 `resultPreview` / `resultBytes`);
 - 文案键: `info.asyncWorks` / `info.asyncWorksEmpty` / `info.asyncWorkRunning` /
   `info.asyncWorkQueued` / `info.asyncWorkDone`;
 - 回归测试: `agentxx_test tui_widget` 的 `test_info_sidebar_async_works`

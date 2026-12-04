@@ -59,7 +59,7 @@ Agentxx 是一个使用 C++23 实现的 AI Agent 框架，编译器启用 C++26/
 
 - **多轮对话**: 支持完整的多轮对话管理，维护展示历史 (库里的历史按 append-only 追加, 会话内存只常驻尾部窗口) 和会话 LLM 上下文 (可压缩的调用上下文) 双消息集
   - **会话是 LLM 上下文的唯一权威**: 上下文以 typed 形式 (`std::vector<neograph::ChatMessage>`) 存在会话里, 带单调递增版本号 `messagesVersion`; Json 形态 (`Session::llmMessagesJson()`) 只在持久化 / `WireGetContext` / 插件查询等边界按需惰性生成
-  - **图状态不再持有上下文**: neograph 执行图里没有 `messages` 通道, `state.serialize()` (每 super-step checkpoint、VALUES 事件、插件 stateJson) 的载荷与上下文大小无关; 需要上下文内容或要改写上下文的插件经会话接口表 `agentxx_agent_session` (IID `agent_session2`) 的 `get_llm_messages` / `append_llm_messages` 一类成员读写, 图状态里的只读通道 `xx_messagesMeta` 只给条数/版本/末尾消息摘要
+  - **图状态不再持有上下文**: neograph 执行图里没有 `messages` 通道, `state.serialize()` (每 super-step checkpoint、VALUES 事件、插件 stateJson) 的载荷与上下文大小无关; 需要上下文内容或要改写上下文的插件经会话接口表 `agentxx_agent_session` (IID `agent_session3`) 的 `get_llm_messages` / `append_llm_messages` 一类成员读写, 图状态里的只读通道 `xx_messagesMeta` 只给条数/版本/末尾消息摘要
   - 上下文变更只经 `Session::appendMessages` / `replaceMessages` / `truncateMessages` 单一入口 (节点与中间件经 `agentxx/nodes/session_context.h` 的入口调用), 不再有"图状态写通道 + 轮末整体覆盖对账"的双份拷贝
   - ReAct 循环路由由 `llm` 节点按"本轮是否有 tool_calls"返回 `Command.goto_node` (tools / agent_end) 给出, 不再依赖读上下文的条件边; 节点级 `xx_autoRoute=false` 可关闭, 交由图定义/自定义路由节点接管
 - **流式输出**: LLM 响应以增量 Delta 事件推送 (stream_begin / text_token / thinking_token / insert_message / update_message / stream_end + 界面状态类 turn_start / turn_end / node_start / node_end / message_tip / gen_status)，每个 Delta 携带单调递增 seq 用于重放与同步; **展示历史的唯一写者是 agent**: 消息边界/正文归组/耗时/折叠默认值/id 全在 agent 端决定, 客户端只按 op 维护副本 (按 id 追加文本 / 整条 upsert / 丢弃流式项), 不再有归组与事后补齐的猜测逻辑 (见下文 "展示历史 (viewMessages) 与客户端副本")
@@ -104,7 +104,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 | **规划** | `agentxx_planning` | 两层任务规划 (Mermaid 状态图 + Todo List + 备忘录; 双端插件: 规划持久化到 `<插件数据目录>/plans/{thread}.json` (即 `{data_dir}/plugins/data/agentxx_planning/plans/`), 发布 `plugin.agentxx_planning.planning` 事件, client 侧经类型级工具渲染器 (实时+历史回溯) 与实时装饰+Info 段落渲染, 订阅 `agentxx.agent.host.client_attached` 做接入重发自愈) |
 | **子代理** | `agentxx_subagent` | 创建和管理子代理执行委派任务 (单任务字段 subagent/message, 或批量 tasks 数组并行; 由 SubagentManager 中间件持有单实例注入, 默认注册 `subagent_task`) |
 | | `tool_skill_search` 逻辑 | 延迟加载工具/技能的搜索: `ToolSkillSearchSubAgentTask` 仅为 system prompt 模板 (当前未独立注册为 tool, 由 subagent 按需内联检索逻辑) |
-| **数据** | `agentxx_share_store` | 文本寄存，节省上下文。条目标识是句柄 `[作用域/]命名空间:id` (`tool:` 手动存储 / `call:` 工具输出 / `input:` 用户与注入输入在会话作用域, `event:` 事件值与后台任务结果在主程序作用域), 各命名空间的 id 独立编号 |
+| **数据** | `agentxx_share_store` | 文本寄存，节省上下文。条目标识是句柄 `命名空间:id` (`tool:` 手动存储 / `call:` 工具输出 / `input:` 用户与注入输入 / `event:` 事件值与后台任务结果), 各命名空间的 id 在同一会话里独立编号; 存储只属于会话 |
 | **事件/后台** | `agentxx_async_emit` | 发布值 / 结束事件流 (`value` + `end`)；能不能发由事件创建时声明的发布者决定 |
 | | `agentxx_async_run` | 把**一次工具调用或子代理任务**放后台跑, `notify`（默认 true）开启时结果自动插回上下文; `delayMs` 起跑延时、`queueTimeoutMs`/`runTimeoutMs` 排队与运行时限; 只在 `async_work.enable` 时注册 |
 | | `agentxx_async_query` | 查本会话的后台任务 (`group` 六档 / `id` 单条, 含结果正文; 延时中的项开头 `*`) |
@@ -279,10 +279,11 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
     加载时只解析尾部窗口, 更早的行按 `seq` 区间查询; 窗口淘汰只删内存, 这张表一行不删
   - `llm_context` 表: 会话 LLM 上下文 (单行整体替换; Json 形态由 typed 上下文按需生成)
   - `meta` 表: viewSeqCounter (历史总条数)/msgIdCounter/title/lastActiveMs
-  - `store` 表: 会话作用域的共享存储条目, 主键 `(ns, id)`, `ns` 取 `tool` / `call` / `input` / `event`;
+  - `store` 表: 共享存储条目, 主键 `(ns, id)`, `ns` 取 `tool` / `call` / `input` / `event`;
     每个命名空间的 id 自增 = 该命名空间现有最大 id + 1, 重启后延续;
-    内存只缓存各命名空间最近使用的 3 条 (单值不超过 8 KB), 其余按 id 回库读取 ——
-    与消息历史同一生命周期 (随 session 创建/删除), 写入经 `ValueStore` 内部互斥串行保护
+    读取按 id 直接查库 (内容只存一份, 不在进程内存里留副本) ——
+    与消息历史同一生命周期 (随 session 创建/删除); 存储只属于会话,
+    不再有 agent / 主程序作用域的库文件
   - v3 → v4 迁移: 旧 `store` 表 (`id` 单键) 的行全部落到 `tool` 命名空间 —— 旧提示里
     只有数字 id, 而当年写这张表的只有 `agentxx_share_store` 手动存储; 迁移在事务内完成,
     迁移前备份 `session.db.bak.v3`; 迁移后旧版本程序 (schema 版本更高) 拒绝打开该库
@@ -348,30 +349,30 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 放不进上下文的大段文本 (工具输出、用户输入、事件值、后台任务结果) 统一经
 `AgentContext::store` (`agentxx::store::ValueStore`) 寄存, 上下文里只留开头片段与一个句柄。
 
-- **作用域** (`StoreScope`, 与命名空间相互独立):
-  - `Session` (带会话 id): 写该会话的会话库 `store` 表, 随会话创建/删除
-  - `Agent` (带 agent id): 写 `{dataDir}/sqlite/store/agent/{agentId}.db`
-  - `Host` (无 id): 写 `{dataDir}/sqlite/store/host.db`, 整个进程共用
+**存储只属于会话**: 内容一律写当前会话的会话库 (`store` 表), 不另建 agent / 主程序库。
+一个会话库只有一个写进程 (见会话写租约), 所以多个进程共用 `data_dir` 时不会互相覆盖。
+
 - **命名空间** (`StoreNamespace`): 每个命名空间自己一套 id 数列, 各自从 1 开始
   - `tool`: `agentxx_share_store` 工具手动存储
   - `call`: 工具输出原文
   - `input`: 用户输入与 next-step/inject 注入输入
-  - `event`: 事件值与后台任务结果 (默认主程序作用域)
+  - `event`: 事件值与后台任务结果
   - `broadcast`: 预留, 目前没有写入方
-- **句柄** (`StoreRef`): `[作用域/]命名空间:id`; 作用域与命名空间的默认作用域一致时省略前缀 ——
-  `call:7` / `tool:3` / `input:2` 在会话作用域, `event:12` 在主程序作用域; 其它作用域显式写
-  `host/call:7` / `agent/event:3`。纯数字 (`7`) 按会话 / `tool` 解析, 兼容历史提示里的旧写法
-- **存储位置**: 会话作用域走会话库; agent / 主程序作用域由 `StoreRegistry` 管理库文件
-  (同一路径只建一个实例, 可跳线程调用); `dataDir` 为空或会话库关闭时退回内存, 只保证
-  进程内可见
-- **缓存**: 每个 (作用域, 命名空间) 保留最近 3 条, 单值超过 8 KB 不入缓存 (每次回库读);
-  读取的 id 必须是已分配的, 超过已分配最大值按参数错误拒绝, 条目不存在返空
-- **生命周期**: 不再有时间限制, 条目只增不删 (没有清理入口); 会话删除只清内存缓存,
-  库里的内容不动 —— 需要限制时按命名空间加数量或大小上限
+- **句柄** (`StoreRef`): `命名空间:id` (`call:7` / `tool:3` / `input:2` / `event:12`)。
+  纯数字 (`7`) 按 `tool` 解析, 兼容历史提示里的旧写法; 带 `session/` / `agent/` / `host/`
+  前缀的旧句柄会返回明确错误
+- **id 分配**: 由会话库内部分配 (`SessionStore::addShareStoreItem`), 同一个会话里单调递增、
+  重启后延续, 不再有内存计数器
+- **没有会话库时**: 用进程内副本 (只保证本进程可见), id 同样从 1 开始递增;
+  有会话库但写失败 (磁盘满 / 写租约被别的进程持有) 时 `put` 返回 0, 调用方保留原文,
+  不退回进程内存 (否则同一个 id 可能对应两份内容)
+- **会话树**: 子代理与父会话共用一份存储 (`ValueStore::forSessionTree`), 子代理写下的正文,
+  父会话按同一个句柄就能读到
+- **生命周期**: 随会话库一起删除; 事件值与任务结果在投递 / 查询到某个会话时才写入该会话
 - **写入方**: `agentxx::util::offloadShareStoreIfOversized` / `offloadToolResultIfOversized`
   (`agent/lib/include/agentxx/util/share_store_offload.h`), 提示文本里带句柄
-- **事件与后台任务**: 超过阈值的事件值、后台任务结果正文写在主程序作用域的 `event` 命名空间,
-  事件记录与任务条目只留引用、预览与字节数 (见 [events.md](events.md))
+- **事件与后台任务**: 事件值先留在进程内存 (有字节预算), 投递时再写接收会话的 `event`
+  命名空间; 后台任务结果留在任务项里, 投递 / 查询时写入请求方会话 (见 [events.md](events.md))
 
 #### 会话切换 (TUI 会话选择弹窗)
 
@@ -971,9 +972,7 @@ mcp:
 #   - Windows: %APPDATA%/agentxx/
 # 配置后数据子路径:
 #   - {data_dir}/sqlite/global.db                     全局设置 (TUI 设置等)
-#   - {data_dir}/sqlite/sessions/{sessionId}/          会话数据 (session.db, 含会话作用域的 store 表)
-#   - {data_dir}/sqlite/store/host.db                  主程序作用域的共享存储 (事件值/后台任务结果)
-#   - {data_dir}/sqlite/store/agent/{agentId}.db       agent 作用域的共享存储
+#   - {data_dir}/sqlite/sessions/{sessionId}/          会话数据 (session.db, 含共享存储的 store 表)
 #   - {data_dir}/plugins/data/{插件 id}/               插件自己的数据 (规划/索引/截图/媒体/下载)
 #   - {data_dir}/plugins/installed/                    安装式插件落点 (预留)
 # data_dir: ~/.agentxx
