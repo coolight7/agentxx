@@ -100,6 +100,7 @@
 #include "agentxx-test/plugin/test_plugin_cleanup.h"
 #include "agentxx-test/plugin/test_plugin_broadcast.h"
 #include "agentxx-test/plugin/test_plugin_feature.h"
+#include "agentxx-test/plugin/test_paddle_ocr.h"
 #include "agentxx-test/plugin/test_plugin_point.h"
 #include "agentxx-test/plugin/test_plugin_net.h"
 #include "agentxx-test/plugin/test_plugin_dispatch.h"
@@ -608,6 +609,7 @@ int main(int argn, char** argv) {
                 co_await run("plugin_llm_uncensored", agentxx::test::run_llm_uncensored_tests);
                 co_await run("plugin_cleanup", agentxx::test::run_plugin_cleanup_tests);
                 co_await run("plugin_feature", agentxx::test::run_plugin_feature_tests);
+                co_await run("paddle_ocr", agentxx::test::run_paddle_ocr_tests);
         co_await run("plugin_point", agentxx::test::run_plugin_point_tests);
         co_await run("plugin_net", agentxx::test::run_plugin_net_tests);
                 co_await run("plugin_broadcast", agentxx::test::run_plugin_broadcast_tests);

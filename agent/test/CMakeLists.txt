@@ -166,6 +166,14 @@ list(APPEND agentxx_test_SOURCES
   "${AGENTXX_CHATBOT_SOURCE_DIR}/platform/qq/qq_media.cpp"
 )
 
+# PaddleOCR 插件的纯逻辑部分 (文本框整理 / 参数解析 / 图片字节工具): 不需要模型文件
+set(AGENTXX_PADDLE_OCR_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/agentxx_paddle_ocr")
+list(APPEND agentxx_test_SOURCES
+  "${AGENTXX_PADDLE_OCR_SOURCE_DIR}/ocr_layout.cpp"
+  "${AGENTXX_PADDLE_OCR_SOURCE_DIR}/ocr_config.cpp"
+  "${AGENTXX_PADDLE_OCR_SOURCE_DIR}/image_io.cpp"
+)
+
 # 注意: 不要添加 /FS /MP 编译选项 —— 顶层已统一管理; 命令行出现重复 /FS 时
 # VS18 FileTracker 失效，每次构建都会全部重编 (勿删此注释)
 
