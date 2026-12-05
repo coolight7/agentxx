@@ -126,7 +126,8 @@ void testConfig() {
         R"({"model_dir":"/m","cls_model":"textline_ori/inference.onnx",
               "doc_ori_model":"doc_ori/inference.onnx","cls_threshold":0.8,
               "doc_ori_threshold":0.3,"unwarp_model":"unwarp/inference.onnx",
-              "unwarp_max_side":1200})",
+              "unwarp_max_side":1200,"layout_threshold":0.42,
+              "table_model":"table_onnx/inference.onnx"})",
         stageError
     );
     XX_TEST_EXPECT_TRUE(stageError.empty());
@@ -136,6 +137,8 @@ void testConfig() {
     XX_TEST_EXPECT_TRUE(stages.docOriThreshold > 0.29f && stages.docOriThreshold < 0.31f);
     XX_TEST_EXPECT_EQ(stages.unwarpModel, std::string{"unwarp/inference.onnx"});
     XX_TEST_EXPECT_EQ(stages.unwarpMaxSide, 1200);
+    XX_TEST_EXPECT_TRUE(stages.layoutThreshold > 0.41f && stages.layoutThreshold < 0.43f);
+    XX_TEST_EXPECT_EQ(stages.tableModel, std::string{"table_onnx/inference.onnx"});
 
     // 默认不启用方向分类, 整页方向默认总是按 top1 转正
     OcrConfig plain;
