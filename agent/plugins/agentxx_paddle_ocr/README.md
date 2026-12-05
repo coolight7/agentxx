@@ -7,14 +7,26 @@
 
 推理在本进程内完成: 插件链接 ONNX Runtime, 用一条专用线程按队列执行任务,
 模型常驻内存, 空闲一段时间后释放。只处理本地文件, 网络图片请调用方先存成临时文件。
+整条流程都是 C++: 模型文件、字典、推理都直接读原文件, 不需要 Python 或其他脚本参与。
 
-## 1. 准备模型
+## 1. 支持平台
+
+源码与配置在五个平台上是同一份, 模型档位和路径全部由插件参数决定, 不按平台区分:
+
+| 平台 | 编译 | ONNX Runtime |
+|---|---|---|
+| Windows / Linux / macOS | 支持 | 优先静态链接; 找不到静态库时退回动态库 |
+| Android / iOS | 支持 | 只接受静态库, 没有静态库时跳过本插件 |
+
+在移动端把 `model_dir` 写成绝对路径 (或应用沙箱里的路径), 桌面端相对路径按进程当前目录解析。
+
+## 2. 准备模型
 
 模型放在 `resource/models/paddleocr/` (已被 `.gitignore` 忽略), 按档位分目录:
 
 ```
 resource/models/paddleocr/
-  ppocr_v6/tiny/{det,rec}/inference.onnx + inference.yml + rec/keys.txt
+  ppocr_v6/tiny/{det,rec}/inference.onnx + inference.yml
   ppocr_v6/small/{det,rec}/...
   ppocr_v6/medium/{det,rec}/...
   layout/inference.onnx        # 可选: 版面检测 (PP-DocLayout_plus-L)
@@ -49,33 +61,45 @@ curl.exe -L -o "$root/layout/inference.yml" `
   "https://huggingface.co/PaddlePaddle/PP-DocLayout_plus-L_onnx/resolve/main/inference.yml"
 ```
 
-`keys.txt` 是每行一个字符的字典 (顺序与训练时一致)。用 Python 从各自的 `inference.yml` 生成:
+**识别字典**直接取识别模型目录里 `inference.yml` 的 `PostProcess.character_dict`,
+下载完就能用, 不用再生成 `keys.txt`。如果手里已经有 `keys.txt` (每行一个字符),
+也可以放在 `ppocr_v6/<档位>/rec/keys.txt` 或由 `rec_keys` 指定, 插件优先用它。
 
-```python
-import yaml
-for size in ("tiny", "small", "medium"):
-    base = f"resource/models/paddleocr/ppocr_v6/{size}/rec"
-    with open(f"{base}/inference.yml", encoding="utf-8") as f:
-        chars = yaml.safe_load(f)["PostProcess"]["character_dict"]
-    with open(f"{base}/keys.txt", "w", encoding="utf-8", newline="\n") as f:
-        for ch in chars:
-            f.write(str(ch) + "\n")
+## 3. 准备 ONNX Runtime
+
+ONNX Runtime 静态链接进插件, 插件产物本身不依赖第三方动态库。
+
+```
+resource/libs/onnxruntime/
+  include/                                 头文件
+  static/win-x64/onnxruntime.lib           静态库, 按平台-架构分目录
+  static/linux-x64/libonnxruntime.a
+  static/android-arm64/libonnxruntime.a
+  static/ios-arm64/libonnxruntime.a
+  ...
+  onnxruntime.dll / onnxruntime.lib        桌面平台的动态库, 只在退回动态链接时用
 ```
 
-## 2. 准备 ONNX Runtime
+- 目录名取 `static/<平台>-<架构>/`, 平台是 `win` / `linux` / `macos` / `android` / `ios`,
+  架构是 `x64` / `arm64` / `armv7`; 也可以直接把库放在 `static/` 下。
+- 静态库要按当前目标平台编, iOS 用设备架构, Android 按 ABI 各编一份。
+- 静态库的 `ORT_API_VERSION` 要和插件自带的 C API 头一致 (当前 32, 对应 ONNX Runtime 1.32)。
+- 也可以用 `-DAGENTXX_PADDLE_OCR_ORT_STATIC_LIB=<库文件>` 直接指定, 或用
+  `-DAGENTXX_PADDLE_OCR_ORT_EXTRA_LIBS=<额外的库>` 追加厂商运行时依赖。
 
-插件**链接** ONNX Runtime, 不再运行期 `dlopen`:
+静态库由 ONNX Runtime 源码编出 (`--build_shared_lib OFF --skip_tests` 等参数),
+这一步在开发机上做一次即可; 它的构建脚本是 Python, 但**编出的库和本插件在运行时不依赖
+Python**, 也不需要 Python 参与插件构建。若一时拿不到静态库:
 
-- 构建时用 `resource/libs/onnxruntime/onnxruntime.lib` (Linux: `libonnxruntime.so`);
-- 运行期需要 `onnxruntime.dll` 在**主程序目录**或系统搜索路径里 (构建会复制到
-  `exec/` 与插件目录);
-- 想完全静态链接, 用 ORT 源码 `--build_shared_lib OFF` 编出静态库, 把它传给
-  `-DAGENTXX_PADDLE_OCR_ORT_STATIC_LIB=<lib>`。
+- 桌面平台会退回链接 `onnxruntime.lib` / `libonnxruntime.so`, 构建把动态库复制到
+  `exec/` 与插件目录, 运行期要求它在主程序目录或系统搜索路径里;
+- 加 `-DAGENTXX_PADDLE_OCR_REQUIRE_STATIC=ON` 可以让"找不到静态库"直接跳过本插件,
+  移动端默认就是这个行为。
 
 准备好运行库后构建: `agent/script/windows_debug_build.bat` 会带上插件;
 插件单独构建用 `pwsh -File agent/script/build_plugins.ps1 agentxx_paddle_ocr`。
 
-## 3. 启用插件
+## 4. 启用插件
 
 `agentxx-config.yaml`:
 
@@ -85,19 +109,19 @@ plugin:
     - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_paddle_ocr
       enabled: true
       args:
-        model_dir: resource/models/paddleocr   # 相对启动目录; 也可用绝对路径
-        model_size: medium                     # tiny / small / medium
+        model_dir: D:/models/paddleocr       # 必填; 相对路径按进程当前目录解析
+        model_size: medium                   # tiny / small / medium
 ```
 
 完整参数 (未写的用默认值):
 
 ```yaml
 args:
-  model_dir: resource/models/paddleocr
+  model_dir: ""                   # 必填: 含 ppocr_v6/ (与可选 layout/) 的目录
   model_size: medium              # 档位: 只决定下面三个路径的默认值
   det_model: ""                   # 空 = ppocr_v6/<model_size>/det/inference.onnx
   rec_model: ""                   # 空 = ppocr_v6/<model_size>/rec/inference.onnx
-  rec_keys: ""                    # 空 = ppocr_v6/<model_size>/rec/keys.txt
+  rec_keys: ""                    # 空 = ppocr_v6/<model_size>/rec/keys.txt; 没有该文件时读 inference.yml
   det_limit_side_len: 960         # 检测时长边缩到这个值以内
   det_thresh: 0.2                 # 概率图二值化阈值
   det_box_thresh: 0.45            # 文本框平均概率阈值
@@ -110,8 +134,9 @@ args:
 ```
 
 环境变量 `AGENTXX_PADDLE_OCR_MODEL_DIR` 可以覆盖 `model_dir`。
+每 agent 的挂载参数 (`mount.args`) 按插件名覆盖同一组键。
 
-## 4. 工具参数
+## 5. 工具参数
 
 | 参数 | 类型 | 默认 | 说明 |
 |---|---|---|---|
@@ -122,7 +147,7 @@ args:
 
 相对路径按会话工作目录解析。
 
-## 5. 能力接口
+## 6. 能力接口
 
 ```json
 // 入参
@@ -135,7 +160,7 @@ args:
 
 `regions` 只在启用版面模型时出现, 按阅读顺序排列。
 
-## 6. 工作方式
+## 7. 工作方式
 
 - 插件启动时创建一条工作线程, 工具与能力都把任务放进它的队列;
 - 模型在第一次任务时加载, 后续任务复用, 同一时刻只跑一个任务;
@@ -143,18 +168,21 @@ args:
   `OCR models released after idle ...`;
 - `idle_release_ms: 0` 适合批处理: 队列空了就释放; 负数适合常驻服务。
 
-## 7. 限制
+## 8. 限制
 
-- 没有表格结构、公式、文本行/整页方向分类: 这些模型官方只发布 Paddle 权重,
-  需要先转 ONNX, 插件暂未接入; 版面模型能给出区域类型与阅读顺序, 表格只输出区域内的文字行。
+- 没有表格结构、公式、文本行/整页方向分类、文档去扭曲: 这些模型官方只发布 Paddle 权重,
+  要先离线转成 ONNX 才能接进来。转换是一次性的准备工作 (`paddle2onnx` 是 Paddle 官方的
+  Paddle→ONNX 转换器), 转换完的 `.onnx` 由插件直接推理, 插件运行时不涉及它。
+  版面模型能给出区域类型与阅读顺序, 表格只输出区域内的文字行。
 - 倾斜文本用轴对齐包围框裁剪, 明显倾斜的图片识别率会下降。
 - PP-OCRv6 的 ONNX 权重一次只处理一行 (批量输入只有第一行有结果), `rec_batch_size` 默认 1。
 - 只做本地图片; PDF 与网络图片需要调用方先转成本地图片。
 
-## 8. 自检
+## 9. 自检
 
-插件目录里的 `selftest.cpp` 检查文本整理、配置解析、base64、工作线程与空闲释放,
-并在模型存在时按 tiny / small / medium 各跑一次识别, 另外跑一次版面阶段:
+插件目录里的 `selftest.cpp` 检查文本整理、配置解析、base64、`inference.yml` 字典解析、
+工作线程与空闲释放, 并在模型存在时按 tiny / small / medium 各跑一次识别、跑一次版面阶段、
+再跑一次"没有 keys.txt 只用 inference.yml"的识别:
 
 ```powershell
 cmake --build agent/build/windows-debug/agentxx_lib_repo-prefix/src/agentxx_lib_repo-build `

@@ -192,3 +192,49 @@ cmake --build agent/build/windows-debug/agentxx_lib_repo-prefix/src/agentxx_lib_
   （输出的 token 序列与预期不符），按"宁可不出错"的原则未接入流水线，配置项也一并去掉。
 - 文本行/整页方向分类、公式识别、文档去扭曲：官方只发布 Paddle 权重（无 ONNX），需要
   paddle2onnx 转换；本次尝试安装 paddlepaddle/paddle2onnx 未完成，未接入。
+## 9. 平台声明、静态链接与去脚本化（2026-12-05）
+
+按用户要求做的四点改动：插件声明支持 Android/iOS；ONNX Runtime 静态链接进插件动态库；
+模型选择不做系统分化、只由配置决定；整条流程不依赖 Python 或其他脚本。
+
+改动文件：
+
+| 文件 | 内容 |
+|---|---|
+| `agent/plugins/agentxx_paddle_ocr/CMakeLists.txt` | 平台 gate 改为 `windows linux macos android ios`；按 `static/<平台>-<架构>/` 查找 ONNX Runtime 静态库并静态链接（含各平台系统库）；移动端只接受静态库；`-DAGENTXX_PADDLE_OCR_ORT_STATIC_LIB` 显式指定、`-DAGENTXX_PADDLE_OCR_ORT_EXTRA_LIBS` 追加依赖、`-DAGENTXX_PADDLE_OCR_REQUIRE_STATIC` 强制静态；动态链接退路只在桌面平台保留 |
+| `agent/plugins/agentxx_paddle_ocr/model_yaml.h/.cpp` | 新增：按行解析 `inference.yml` 的 `PostProcess.character_dict`（块状/行内列表、引号与 `''` 转义、行尾注释） |
+| `agent/plugins/agentxx_paddle_ocr/ppocr_engine.h/.cpp` | 字典加载改为 `loadDictionary`：有 `keys.txt` 用它，没有就读识别模型同目录的 `inference.yml`；`model_dir` 为空时给出明确错误；`unload` 同步改名 |
+| `agent/plugins/agentxx_paddle_ocr/ocr_config.h` | `modelDir` 不再有默认值（模型放哪由配置决定，各平台一致） |
+| `agent/plugins/agentxx_paddle_ocr/agentxx_paddle_ocr.cpp` | 启动日志：`model_dir` 未配置时写 warn，日志里显示 `<not set>` |
+| `agent/plugins/agentxx_paddle_ocr/layout_engine.cpp` | 调试开关改用 `readEnvVar`，去掉 MSVC 的 `getenv` 警告 |
+| `agent/plugins/agentxx_paddle_ocr/selftest.cpp` | 新增 `inference.yml` 字典解析、与 `keys.txt` 条目数对比、无 `keys.txt` 时识别、`model_dir` 未配置时报错四个用例 |
+| `agent/test/plugin/test_paddle_ocr.cpp`、`agent/test/CMakeLists.txt` | 新增 `testYamlDictionary`（块状/行内/错误路径/标量解码）与 `model_dir` 默认空断言；测试源码加入 `model_yaml.cpp` |
+| `agent/plugins/agentxx_paddle_ocr/README.md` | 重写：平台表、静态链接目录布局与参数、字典读 `inference.yml`、`model_dir` 必填、不需要 Python 的说明、paddle2onnx 的作用 |
+| `docs/zh-cn/design/plugins.md`、`docs/en/design/plugins.md` | §13.2 与插件表按静态链接、五平台、配置选模型、字典读模型文件改写；§14 平台矩阵补一句 |
+| `agentxx-config.yaml` | 该插件的示例注释改为 `args.model_dir` 必填（`enabled` 保持用户原值） |
+
+设计要点：
+
+- **静态库布局**：`resource/libs/onnxruntime/static/<平台>-<架构>/`（Windows 用 `onnxruntime.lib`，
+  其他平台用 `libonnxruntime.a`），也可以直接把库放 `static/`；目录不存在时才考虑动态库。
+- **平台与模型解耦**：配置键与档位在所有平台相同，`model_dir` 无默认值，移动端由使用方给绝对路径。
+- **字典来自模型文件**：`PostProcess.character_dict` 与 `keys.txt` 是同一份字典的两种写法；
+  自检在三档上对比条目数（6904 / 18708 / 18708）一致，并跑通只用 `inference.yml` 的识别。
+
+验证：
+
+- 插件、自检程序、`agentxx_test` 构建无警告。
+- `agentxx_test paddle_ocr boundaries config_validation`：52 / 22 / 47 全通过。
+- 自检 `ALL PASSED`：三档字典条目数与 `keys.txt` 一致；tiny/small 空闲释放；版面 3 个区域；
+  没有 `keys.txt` 时用 `inference.yml` 正常识别；`model_dir` 未配置时给出错误。
+- 静态链接分支：临时放一个占位 `static/win-x64/onnxruntime.lib` 后 configure 报
+  `linking static ONNX Runtime: ...`；`REQUIRE_STATIC=ON` 且没有静态库时报
+  `static ONNX Runtime not found under .../static/win-x64; plugin skipped`。
+
+未完成（受环境限制）：
+
+- 本机无法取得或编译 ONNX Runtime 静态库：GitHub 不可访问（源码与发布物都下不到），
+  NuGet 官方包只有动态库。因此本机构建仍走动态链接退路；静态链接代码路径已实现并用占位库
+  验证了 configure 行为，真正的静态产物需要在能拿到 `libonnxruntime.a` / `onnxruntime.lib`
+  的环境里再编一次。
+- Android / iOS 只做了声明与构建分支，没有交叉编译验证：两端的静态库需要按 ABI 各备一份。

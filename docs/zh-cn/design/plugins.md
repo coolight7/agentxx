@@ -1799,8 +1799,14 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 
 - 工具 `paddle_ocr` 与能力 `plugin.agentxx_paddle_ocr.ocr`；模型目录、档位与阈值都由插件参数给，
   参数表见 [插件 README](../../../agent/plugins/agentxx_paddle_ocr/README.md)。
-- **链接 ONNX Runtime**（构建用 `onnxruntime.lib`，运行期需要同名动态库在主程序目录），不再是
-  运行期 `dlopen`；想完全静态链接可传 `-DAGENTXX_PADDLE_OCR_ORT_STATIC_LIB=`。
+- **静态链接 ONNX Runtime**：库放在 `resource/libs/onnxruntime/static/<平台>-<架构>/`，
+  由 `CMakeLists.txt` 按目标平台查找并直接链进插件，插件产物不依赖第三方动态库；
+  桌面平台找不到静态库时退回链接动态库（这时需要同名动态库在主程序目录），
+  移动端没有静态库就跳过编译。
+- **平台**：`windows` / `linux` / `macos` / `android` / `ios` 共用同一份源码与配置，
+  模型档位与路径只由插件参数决定，不按系统区分；`model_dir` 不设默认值，必须由使用方给。
+- **字典直接读模型文件**：识别模型目录里的 `inference.yml` 自带 `PostProcess.character_dict`，
+  插件按行解析这份文件取字符表，不需要先用脚本生成 `keys.txt`（有 `keys.txt` 时优先用它）。
 - **专用线程 + 队列**：插件启动时建一条工作线程，工具与能力都往它的队列里提交任务；模型在
   第一次任务时加载并复用，同一时刻只跑一个任务。
 - **空闲释放**：`idle_release_ms` 控制模型内存的释放时机——`> 0` 空闲这么久后释放（默认
@@ -1811,8 +1817,9 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 - **可选版面阶段**：配置 `layout_model` 后先跑 PP-DocLayout_plus-L（DETR，800×800），
   按区域类型（标题/正文/表格/图片等）与阅读顺序拼 markdown；未配置时退化为按行高与行距
   切段落。
-- 限制：表格结构、公式、方向分类（文本行/整页）官方只有 Paddle 权重，尚未接 ONNX；
-  版面阶段的表格只输出区域内的文字行；ONNX 识别权重按单样本导出，`rec_batch_size` 默认 1。
+- 限制：表格结构、公式、方向分类（文本行/整页）、文档去扭曲官方只有 Paddle 权重，需要先
+  离线转成 ONNX 才能接入；版面阶段的表格只输出区域内的文字行；ONNX 识别权重按单样本导出，
+  `rec_batch_size` 默认 1。
 
 ---
 
@@ -1831,7 +1838,7 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 > Release 配置不含 sanitizer 编译/链接参数，探针一并跳过（否则插桩 TU 会因缺少
 > `__ubsan_handle_*` 运行库符号而链接失败）。
 
-- **平台矩阵**：各插件在自身 `CMakeLists.txt` 开头经 `plugin_platform_support.cmake` 的 `gate` 函数判定；`XX_IS_*_D` 由全项目唯一一份 `cxx_utilxx_base/cmake/xx_platform_macros.cmake` 推导 (插件目录也 include 同一份)，不支持的平台跳过编译 (screen_capture/computer_use/text_selection_monitor 仅 Windows, audio_stream 全平台未实现等)
+- **平台矩阵**：各插件在自身 `CMakeLists.txt` 开头经 `plugin_platform_support.cmake` 的 `gate` 函数判定；`XX_IS_*_D` 由全项目唯一一份 `cxx_utilxx_base/cmake/xx_platform_macros.cmake` 推导 (插件目录也 include 同一份)，不支持的平台跳过编译 (screen_capture/computer_use/text_selection_monitor 仅 Windows, audio_stream 全平台未实现等); paddle_ocr 声明五个平台，移动端要求提供对应 ABI 的静态 ONNX Runtime，否则编译时跳过
 - **内置合并编译**：按 `AGENTXX_PLUGIN_BUILTIN_LIST` 合并进 `libagentxx`；此时 `test_ffi_c_api` 与 `client_plugins` 测试按条件跳过动态库路径
 - **产物布局**：独立动态库模式产物统一输出到 `{build}/exec/plugins/<插件名>/` (含 `plugin.yaml` 清单时按目录分派)
 

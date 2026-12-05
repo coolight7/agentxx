@@ -451,8 +451,8 @@ plugin:
       enabled: false
 
     # === 本地 OCR (PP-OCRv6 检测 + 识别, 进程内推理, 可选版面模型)
-    # - 模型放在 resource/models/paddleocr (相对启动目录), 或用 args.model_dir /
-    #   环境变量 AGENTXX_PADDLE_OCR_MODEL_DIR 指定绝对路径
+    # - args.model_dir 必填: 指向含 ppocr_v6/ 的目录 (也可用环境变量 AGENTXX_PADDLE_OCR_MODEL_DIR);
+    #   插件不分平台预置模型路径, 放哪由这里的配置决定
     # - args.model_size 选 tiny / small / medium; args.idle_release_ms 控制模型空闲释放
     # - args.layout_model 给了才启用版面 (region 分类与阅读顺序)
     - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_paddle_ocr
