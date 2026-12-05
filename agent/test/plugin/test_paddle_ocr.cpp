@@ -111,6 +111,27 @@ void testConfig() {
     applyConfigJson(R"({"model_dir":"other"})", overridden);
     XX_TEST_EXPECT_EQ(overridden.modelDir, std::string{"other"});
 
+    // 可选阶段: 模型路径给了才启用, 阈值可调
+    std::string       stageError;
+    const OcrConfig   stages = parseConfig(
+        R"({"model_dir":"/m","cls_model":"textline_ori/inference.onnx",
+              "doc_ori_model":"doc_ori/inference.onnx","cls_threshold":0.8,
+              "doc_ori_threshold":0.3})",
+        stageError
+    );
+    XX_TEST_EXPECT_TRUE(stageError.empty());
+    XX_TEST_EXPECT_EQ(stages.clsModel, std::string{"textline_ori/inference.onnx"});
+    XX_TEST_EXPECT_EQ(stages.docOriModel, std::string{"doc_ori/inference.onnx"});
+    XX_TEST_EXPECT_TRUE(stages.clsThreshold > 0.79f && stages.clsThreshold < 0.81f);
+    XX_TEST_EXPECT_TRUE(stages.docOriThreshold > 0.29f && stages.docOriThreshold < 0.31f);
+
+    // 默认不启用方向分类, 整页方向默认总是按 top1 转正
+    OcrConfig plain;
+    XX_TEST_EXPECT_TRUE(plain.clsModel.empty());
+    XX_TEST_EXPECT_TRUE(plain.docOriModel.empty());
+    XX_TEST_EXPECT_TRUE(plain.clsThreshold > 0.89f && plain.clsThreshold < 0.91f);
+    XX_TEST_EXPECT_TRUE(plain.docOriThreshold == 0.0f);
+
     // 默认不预设模型目录: 放哪由使用方在配置里选, 各平台一致
     OcrConfig blank;
     XX_TEST_EXPECT_TRUE(blank.modelDir.empty());
