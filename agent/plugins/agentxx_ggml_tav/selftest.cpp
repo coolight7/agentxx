@@ -1,0 +1,196 @@
+/// 不依赖主程序的命令行自检：直接调用三个引擎适配器，用来确认链接与推理调用路径。
+///
+///   agentxx_ggml_tav_selftest --status
+///   agentxx_ggml_tav_selftest --llm <model.gguf> [prompt]
+///   agentxx_ggml_tav_selftest --image <model.safetensors> <output.png> [prompt]
+///   agentxx_ggml_tav_selftest --asr <model-dir> <audio.wav>
+///   agentxx_ggml_tav_selftest --tts <model-dir> <output.wav> <text>
+///
+/// 可选环境变量：
+///   TAV_SELFTEST_FAMILY   audio.cpp 模型族（默认 sense_asr / pocket_tts）
+///   TAV_SELFTEST_TASK     audio.cpp 任务名（默认按命令取 asr / tts）
+#include "engines/audio_engine.h"
+#include "engines/llama_engine.h"
+#include "engines/sd_engine.h"
+#include "runtime/ggml_env.h"
+#include "tav_config.h"
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <thread>
+
+using namespace agentxx_ggml_tav;
+
+namespace {
+
+int32_t defaultThreads() {
+    const uint32_t hardware = std::thread::hardware_concurrency();
+    return static_cast<int32_t>(hardware == 0 ? 4 : std::min<uint32_t>(hardware, 16));
+}
+
+LogFn consoleLog() {
+    return [](std::string_view text) {
+        std::printf("[engine] %.*s\n", static_cast<int>(text.size()), text.data());
+        std::fflush(stdout);
+    };
+}
+
+ModelSpec baseSpec(std::string name, const std::string& path) {
+    ModelSpec spec;
+    spec.name = std::move(name);
+    spec.path = path;
+    spec.gpuLayers = -1;
+    return spec;
+}
+
+int runStatus() {
+    GgmlEnv env;
+    env.ensureInitialized();
+    std::printf("llama   : %s\n", LlamaEngine::version().c_str());
+    std::printf("sd      : %s\n", SdEngine::version().c_str());
+    std::printf("audio   : %s\n", AudioEngine::version().c_str());
+    std::printf("devices : %s\n", env.summary().c_str());
+    std::printf(
+        "memory  : host available %.0fMB / total %.0fMB, process rss %.0fMB\n",
+        static_cast<double>(GgmlEnv::hostAvailableBytes()) / (1024.0 * 1024.0),
+        static_cast<double>(GgmlEnv::hostTotalBytes()) / (1024.0 * 1024.0),
+        static_cast<double>(GgmlEnv::processResidentBytes()) / (1024.0 * 1024.0)
+    );
+    return 0;
+}
+
+int runLlm(const std::string& modelPath, const std::string& prompt) {
+    GgmlEnv env;
+    env.ensureInitialized();
+    LlamaEngine engine(defaultThreads(), consoleLog());
+    std::string error;
+    ModelSpec   spec = baseSpec("llm", modelPath);
+    spec.kind        = ModelKind::Text;
+    spec.context     = 2048;
+    auto model       = engine.load(spec, error);
+    if (!model) {
+        std::printf("load failed: %s\n", error.c_str());
+        return 1;
+    }
+    LlmRequest request;
+    request.prompt      = prompt;
+    request.maxTokens   = 128;
+    request.temperature = 0.2f;
+    LlmResult result;
+    if (!model->generate(request, result, [] { return false; }, error)) {
+        std::printf("generate failed: %s\n", error.c_str());
+        return 1;
+    }
+    std::printf("--- text (%d prompt tokens, %d output tokens) ---\n%s\n",
+                result.promptTokens,
+                result.outputTokens,
+                result.text.c_str());
+    return 0;
+}
+
+int runImage(const std::string& modelPath, const std::string& outputPath, const std::string& prompt) {
+    GgmlEnv  env;
+    env.ensureInitialized();
+    SdEngine engine(defaultThreads(), "", consoleLog());
+    std::string error;
+    ModelSpec   spec = baseSpec("sd", modelPath);
+    spec.kind        = ModelKind::Image;
+    auto model       = engine.load(spec, error);
+    if (!model) {
+        std::printf("load failed: %s\n", error.c_str());
+        return 1;
+    }
+    ImageRequest request;
+    request.prompt     = prompt;
+    request.outputPath = outputPath;
+    request.width      = 256;
+    request.height     = 256;
+    request.steps      = 4;
+    ImageResult result;
+    if (!model->generate(request, result, [] { return false; }, error)) {
+        std::printf("generate failed: %s\n", error.c_str());
+        return 1;
+    }
+    for (const auto& path : result.paths) {
+        std::printf("image written: %s (%dx%d)\n", path.c_str(), result.width, result.height);
+    }
+    return 0;
+}
+
+int runAudio(bool tts, const std::string& modelPath, const std::string& inputOrOutput, const std::string& text) {
+    GgmlEnv     env;
+    env.ensureInitialized();
+    AudioEngine engine("cpu", 0, defaultThreads(), consoleLog());
+    std::string error;
+    if (!engine.initialize(error)) {
+        std::printf("audio engine unavailable: %s\n", error.c_str());
+        return 1;
+    }
+    ModelSpec spec = baseSpec("audio", modelPath);
+    spec.engine    = EngineKind::Audio;
+    spec.family    = tts ? "pocket_tts" : "sense_asr";
+    spec.task      = tts ? "tts" : "asr";
+    spec.kind      = tts ? ModelKind::Tts : ModelKind::Asr;
+    auto model     = engine.load(spec, error);
+    if (!model) {
+        std::printf("load failed: %s\n", error.c_str());
+        return 1;
+    }
+    const auto noCancel = [] { return false; };
+    if (!tts) {
+        AsrRequest request;
+        request.audioPath = inputOrOutput;
+        AsrResult result;
+        if (!model->transcribe(request, result, noCancel, error)) {
+            std::printf("transcribe failed: %s\n", error.c_str());
+            return 1;
+        }
+        std::printf("--- transcript ---\n%s\n", result.text.c_str());
+        return 0;
+    }
+    TtsRequest request;
+    request.text       = text;
+    request.outputPath = inputOrOutput;
+    TtsResult result;
+    if (!model->speak(request, result, noCancel, error)) {
+        std::printf("speak failed: %s\n", error.c_str());
+        return 1;
+    }
+    std::printf("audio written: %s (%d Hz, %d ch, %.2fs)\n",
+                result.path.c_str(),
+                result.sampleRate,
+                result.channels,
+                result.seconds);
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        std::printf("usage: %s --status | --llm <model.gguf> [prompt] | "
+                    "--image <model> <out.png> [prompt] | --asr <model-dir> <audio.wav> | "
+                    "--tts <model-dir> <out.wav> <text>\n",
+                    argv[0]);
+        return 2;
+    }
+    const std::string command = argv[1];
+    if (command == "--status") {
+        return runStatus();
+    }
+    if (command == "--llm" && argc >= 3) {
+        return runLlm(argv[2], argc >= 4 ? argv[3] : "Hello, reply in one short sentence.");
+    }
+    if (command == "--image" && argc >= 4) {
+        return runImage(argv[2], argv[3], argc >= 5 ? argv[4] : "a red cube on a table");
+    }
+    if (command == "--asr" && argc >= 4) {
+        return runAudio(false, argv[2], argv[3], "");
+    }
+    if (command == "--tts" && argc >= 5) {
+        return runAudio(true, argv[2], argv[3], argv[4]);
+    }
+    std::printf("unknown command or missing arguments\n");
+    return 2;
+}

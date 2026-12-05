@@ -1,0 +1,94 @@
+/// 模型池：按配置管理模型驻留、重复使用、按预算换出。
+///
+/// 所有会改变状态的方法（acquire / release / releaseIdle / unloadAll）只在
+/// 队列工作线程上调用；`statusJson` 可以从工具线程读，内部加锁。
+#pragma once
+
+#include "engine.h"
+#include "tav_config.h"
+
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace agentxx_ggml_tav {
+
+/// 一个已经加载的模型；指针在池存活期间有效
+struct ResidentModel {
+    const ModelSpec*           spec = nullptr;
+    std::unique_ptr<LlmModel>   llm;
+    std::unique_ptr<ImageModel> image;
+    std::unique_ptr<AudioModel> audio;
+
+    int64_t bytes      = 0; ///< 估算占用
+    int64_t loadedAtMs = 0;
+    int64_t lastUsedMs = 0;
+    int32_t refs       = 0; ///< 正在使用的任务数
+};
+
+class ModelPool {
+public:
+    ModelPool(TavConfig config, EngineSet engines, std::string baseDir);
+    ~ModelPool();
+
+    ModelPool(const ModelPool&)            = delete;
+    ModelPool& operator=(const ModelPool&) = delete;
+
+    /// 取一个模型；必要时加载或换出其他模型。返回的指针用完必须 [release]
+    ResidentModel* acquire(std::string_view name, std::string& error);
+
+    /// 追加或更新模型声明（某个 agent 在挂载时覆盖模型表）
+    /// - 新增的名字直接加入；已有且未驻留的更新声明；已驻留的保留当前实例
+    void addModels(const std::vector<ModelSpec>& models);
+
+    /// 引用计数减一
+    void release(ResidentModel* model);
+
+    /// 释放空闲超时且不常驻的模型
+    void releaseIdle(int64_t nowMs);
+
+    /// 释放全部模型（停止插件时调用）
+    void unloadAll();
+
+    /// 状态快照（JSON）
+    std::string statusJson() const;
+
+    int64_t budgetBytes() const;
+    int64_t residentBytes() const;
+
+private:
+    struct Entry {
+        ModelSpec                  spec;
+        int64_t                    estimatedBytes = 0;
+        std::unique_ptr<ResidentModel> resident;
+        std::string                error;
+        bool                       loading = false;
+    };
+
+    Entry*       findEntryLocked(std::string_view name);
+    const Entry* findEntryLocked(std::string_view name) const;
+
+    /// 为即将加载的模型腾出空间；失败时写 `error`
+    bool ensureCapacityLocked(int64_t needBytes, std::string_view name, std::string& error);
+
+    /// 选一个可换出的模型（不常驻、无人使用）；没有则返回 nullptr
+    Entry* pickVictimLocked();
+
+    /// 卸载一个条目；调用方已持锁
+    void unloadLocked(Entry& entry);
+
+    /// 解析路径并调用引擎加载；调用时不持锁，只读 `entry.spec`
+    std::unique_ptr<ResidentModel> loadEntry(const Entry& entry, std::string& error);
+
+    mutable std::mutex          mutex_;
+    TavConfig                   config_;
+    EngineSet                   engines_;
+    std::string                 baseDir_;
+    std::vector<std::unique_ptr<Entry>> entries_;
+    int64_t                     residentBytes_ = 0;
+    int64_t                     budgetBytes_   = 0;
+};
+
+} // namespace agentxx_ggml_tav

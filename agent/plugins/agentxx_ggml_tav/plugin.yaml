@@ -1,0 +1,12 @@
+name: agentxx_ggml_tav
+version: 0.1.0
+description: "Local text, audio and image inference: llama.cpp (text), audio.cpp (ASR/TTS), stable-diffusion.cpp (images) with one shared model pool, memory budget and task queue"
+entry: libagentxx_ggml_tav.so
+depends:
+interfaces:
+  require:
+    - agentxx.agent.core
+    - agentxx.agent.tools
+  optional:
+    - agentxx.agent.permission
+    - agentxx.agent.config

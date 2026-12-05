@@ -1,0 +1,122 @@
+/// agentxx_ggml_tav 的配置：模型表、内存预算、队列策略。
+///
+/// 配置来自插件参数（yaml `plugin.list[].args`），某个 agent 挂载时还可以在
+/// `mount` 的 `config_json` 里覆盖模型表与部分默认值。解析只做取值与校验，
+/// 不碰文件系统，也不加载模型。
+#pragma once
+
+#include "utilxx_base/json.h"
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace agentxx_ggml_tav {
+
+/// 负责加载某个模型的上游引擎
+enum class EngineKind {
+    Llama,     ///< llama.cpp：文本生成
+    Diffusion, ///< stable-diffusion.cpp：图片、视频
+    Audio,     ///< audio.cpp：语音识别、语音合成
+};
+
+/// 引擎名的稳定写法（配置与状态输出共用）
+std::string_view engineName(EngineKind kind) noexcept;
+
+/// 从配置文本还原引擎名；空串表示“按字段推断”
+bool parseEngineName(std::string_view text, EngineKind& out) noexcept;
+
+/// 模型种类：决定工具把它当成哪一类任务
+enum class ModelKind {
+    Text,  ///< 文本生成
+    Image, ///< 图片生成
+    Asr,   ///< 语音转文字
+    Tts,   ///< 文字转语音
+};
+
+std::string_view modelKindName(ModelKind kind) noexcept;
+bool             parseModelKind(std::string_view text, ModelKind& out) noexcept;
+
+/// 一条模型配置
+struct ModelSpec {
+    std::string name; ///< 唯一名，工具用 `model` 参数指定
+    EngineKind  engine{EngineKind::Llama};
+    ModelKind   kind{ModelKind::Text};
+    std::string path;   ///< 模型文件或模型目录
+    std::string family; ///< audio.cpp 的模型族提示（--family）
+    std::string task;   ///< audio.cpp 的任务名（asr/tts/...）；sd 的生成方式
+    int32_t     context     = 0;  ///< llama 上下文长度；0 = 默认
+    int32_t     gpuLayers   = -1; ///< 放到显存的层数；负数 = 全部
+    int32_t     threads     = 0;  ///< 0 = 用设备策略里的线程数
+    bool        keepResident = false; ///< 常驻，不参与换出
+    int64_t     idleReleaseMs = -1;   ///< 空闲多久释放；负数 = 用全局值
+    int64_t     estimatedBytes = 0;   ///< 估算占用；0 = 按文件大小推算
+    utilxx_base::Json params;         ///< 引擎私有参数（原样保留）
+};
+
+/// 内存预算与换出策略
+struct MemoryPolicy {
+    int64_t ramBudgetBytes  = 0; ///< 0 = 启动时按可用内存与比例计算
+    int64_t vramBudgetBytes = 0; ///< 0 = 不单独限制（交给 ggml 后端）
+    int64_t reserveBytes    = 1024LL * 1024 * 1024; ///< 留给系统和主程序
+    double  ramBudgetRatio  = 0.6; ///< 自动计算时使用的比例
+    int64_t idleReleaseMs   = 600000; ///< 全局空闲释放时间，0 = 不自动释放
+    std::string policy      = "lru";  ///< lru / fifo / none
+    bool    allowOverBudget = false;  ///< 预算不够时是否仍然加载
+};
+
+/// 任务队列策略
+struct QueuePolicy {
+    int32_t maxPending        = 4;      ///< 等待中的任务上限
+    int64_t defaultTimeoutMs  = 600000; ///< 工具等待结果的默认上限
+    int32_t maxParallel       = 1;      ///< 同时执行的重任务数，第一阶段固定为 1
+};
+
+/// 设备与线程
+struct DevicePolicy {
+    std::string prefer  = "auto"; ///< auto / cpu / cuda / vulkan / metal
+    int32_t     threads = 0;      ///< 0 = 硬件线程数
+};
+
+/// 解析后的完整配置
+struct TavConfig {
+    std::vector<ModelSpec> models;
+    MemoryPolicy           memory;
+    QueuePolicy            queue;
+    DevicePolicy           devices;
+
+    /// 按名字找模型；找不到返回 nullptr
+    const ModelSpec* find(std::string_view name) const;
+
+    /// 按种类列出模型（状态工具与“只有一个候选”的默认选择用）
+    std::vector<const ModelSpec*> byKind(ModelKind kind) const;
+};
+
+/// 解析结果：配置 + 非致命问题的说明
+struct TavConfigParse {
+    TavConfig                  config;
+    std::vector<std::string>   errors; ///< 被跳过的条目及原因
+};
+
+/// 解析插件参数（JSON 对象文本）；空文本得到全默认配置
+TavConfigParse parseTavConfig(std::string_view json);
+
+/// 在基础配置上叠加某次挂载的覆盖值
+///
+/// - `models`：按 `name` 覆盖同一条，新的名字追加；
+/// - `memory` / `queue` / `devices`：逐字段覆盖；
+/// - 覆盖值同样允许出错，出错时保留基础配置并记录说明。
+TavConfigParse mergeTavConfig(const TavConfig& base, std::string_view overrideJson);
+
+/// 模型占用估算（字节）
+///
+/// - `estimated_mb` 优先；
+/// - 否则按路径是文件还是目录分别统计；
+/// - 路径不存在时返回 0。
+int64_t estimateModelBytes(const ModelSpec& spec);
+
+/// 把模型路径按 `baseDir` 补全（相对路径才处理）
+std::string resolveModelPath(const ModelSpec& spec, std::string_view baseDir);
+
+} // namespace agentxx_ggml_tav

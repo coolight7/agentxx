@@ -1,0 +1,428 @@
+#include "audio_engine.h"
+
+#include "runtime/path_util.h"
+
+#include "audiocpp.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+namespace agentxx_ggml_tav {
+
+namespace {
+
+struct WavData {
+    std::vector<float> samples; ///< 交错排列
+    int32_t            sampleRate = 0;
+    int32_t            channels   = 0;
+    int64_t            frames     = 0;
+};
+
+uint16_t readU16(const uint8_t* data) {
+    return static_cast<uint16_t>(data[0] | (data[1] << 8));
+}
+
+uint32_t readU32(const uint8_t* data) {
+    return static_cast<uint32_t>(data[0]) | (static_cast<uint32_t>(data[1]) << 8)
+           | (static_cast<uint32_t>(data[2]) << 16) | (static_cast<uint32_t>(data[3]) << 24);
+}
+
+/// 读 WAV：支持 PCM 8/16/24/32 位与 32 位浮点。
+bool readWav(const std::string& path, WavData& out, std::string& error) {
+    std::ifstream file(pathFromUtf8(path), std::ios::binary);
+    if (!file) {
+        error = "cannot open audio file: " + path;
+        return false;
+    }
+    std::vector<uint8_t> bytes(
+        (std::istreambuf_iterator<char>(file)),
+        std::istreambuf_iterator<char>()
+    );
+    if (bytes.size() < 12 || std::memcmp(bytes.data(), "RIFF", 4) != 0
+        || std::memcmp(bytes.data() + 8, "WAVE", 4) != 0) {
+        error = "not a WAV file: " + path;
+        return false;
+    }
+
+    uint16_t format        = 0;
+    uint16_t channels      = 0;
+    uint32_t sampleRate    = 0;
+    uint16_t bitsPerSample = 0;
+    const uint8_t* data    = nullptr;
+    size_t         dataSize = 0;
+
+    size_t offset = 12;
+    while (offset + 8 <= bytes.size()) {
+        const uint8_t* chunk = bytes.data() + offset;
+        const uint32_t size  = readU32(chunk + 4);
+        const size_t   body  = offset + 8;
+        if (body + size > bytes.size()) {
+            break;
+        }
+        if (std::memcmp(chunk, "fmt ", 4) == 0 && size >= 16) {
+            format        = readU16(bytes.data() + body);
+            channels      = readU16(bytes.data() + body + 2);
+            sampleRate    = readU32(bytes.data() + body + 4);
+            bitsPerSample = readU16(bytes.data() + body + 14);
+            if (format == 0xFFFE && size >= 26) {
+                format = readU16(bytes.data() + body + 24);
+            }
+        } else if (std::memcmp(chunk, "data", 4) == 0) {
+            data     = bytes.data() + body;
+            dataSize = size;
+        }
+        offset = body + size + (size & 1);
+    }
+
+    if (format == 0 || channels == 0 || sampleRate == 0 || data == nullptr || dataSize == 0) {
+        error = "WAV file has no usable audio data: " + path;
+        return false;
+    }
+    if (format != 1 && format != 3) {
+        error = "unsupported WAV encoding (only PCM and float are supported)";
+        return false;
+    }
+    const int32_t bytesPerSample = bitsPerSample / 8;
+    if (bytesPerSample <= 0) {
+        error = "invalid WAV sample size";
+        return false;
+    }
+    const size_t frames = dataSize / (static_cast<size_t>(bytesPerSample) * channels);
+    out.samples.resize(frames * channels);
+    out.sampleRate = static_cast<int32_t>(sampleRate);
+    out.channels   = static_cast<int32_t>(channels);
+    out.frames     = static_cast<int64_t>(frames);
+
+    for (size_t i = 0; i < frames * channels; ++i) {
+        const uint8_t* sample = data + i * bytesPerSample;
+        float          value  = 0.0f;
+        if (format == 3 && bitsPerSample == 32) {
+            float raw = 0.0f;
+            std::memcpy(&raw, sample, sizeof(raw));
+            value = raw;
+        } else if (bitsPerSample == 8) {
+            value = (static_cast<int>(sample[0]) - 128) / 128.0f;
+        } else if (bitsPerSample == 16) {
+            value = static_cast<int16_t>(readU16(sample)) / 32768.0f;
+        } else if (bitsPerSample == 24) {
+            const uint32_t raw = (static_cast<uint32_t>(sample[0]) << 8)
+                                 | (static_cast<uint32_t>(sample[1]) << 16)
+                                 | (static_cast<uint32_t>(sample[2]) << 24);
+            value = static_cast<int32_t>(raw) / 2147483648.0f;
+        } else if (bitsPerSample == 32) {
+            value = static_cast<int32_t>(readU32(sample)) / 2147483648.0f;
+        }
+        out.samples[i] = std::clamp(value, -1.0f, 1.0f);
+    }
+    return true;
+}
+
+bool writeWav(const std::string& path, const float* samples, size_t frames, int32_t channels, int32_t sampleRate, std::string& error) {
+    if (samples == nullptr || frames == 0 || channels <= 0 || sampleRate <= 0) {
+        error = "no audio to write";
+        return false;
+    }
+    std::error_code ec;
+    const auto      parent = pathFromUtf8(path).parent_path();
+    if (!parent.empty()) {
+        std::filesystem::create_directories(parent, ec);
+    }
+    std::ofstream file(pathFromUtf8(path), std::ios::binary);
+    if (!file) {
+        error = "cannot create output file: " + path;
+        return false;
+    }
+    const uint32_t dataSize = static_cast<uint32_t>(frames * channels * 2);
+    const uint32_t riffSize = 36 + dataSize;
+    auto           put32    = [&file](uint32_t value) {
+        const uint8_t bytes[4] = {
+            static_cast<uint8_t>(value & 0xFF),
+            static_cast<uint8_t>((value >> 8) & 0xFF),
+            static_cast<uint8_t>((value >> 16) & 0xFF),
+            static_cast<uint8_t>((value >> 24) & 0xFF),
+        };
+        file.write(reinterpret_cast<const char*>(bytes), 4);
+    };
+    auto put16 = [&file](uint16_t value) {
+        const uint8_t bytes[2] = {
+            static_cast<uint8_t>(value & 0xFF),
+            static_cast<uint8_t>((value >> 8) & 0xFF),
+        };
+        file.write(reinterpret_cast<const char*>(bytes), 2);
+    };
+    file.write("RIFF", 4);
+    put32(riffSize);
+    file.write("WAVE", 4);
+    file.write("fmt ", 4);
+    put32(16);
+    put16(1); // PCM
+    put16(static_cast<uint16_t>(channels));
+    put32(static_cast<uint32_t>(sampleRate));
+    put32(static_cast<uint32_t>(sampleRate * channels * 2));
+    put16(static_cast<uint16_t>(channels * 2));
+    put16(16);
+    file.write("data", 4);
+    put32(dataSize);
+    for (size_t i = 0; i < frames * static_cast<size_t>(channels); ++i) {
+        const float   clamped = std::clamp(samples[i], -1.0f, 1.0f);
+        const int16_t value   = static_cast<int16_t>(std::lround(clamped * 32767.0f));
+        put16(static_cast<uint16_t>(value));
+    }
+    return true;
+}
+
+std::string takeAudioError(audiocpp_status status) {
+    const char* detail = audiocpp_last_error();
+    if (detail != nullptr && *detail != '\0') {
+        return detail;
+    }
+    const char* name = audiocpp_status_string(status);
+    return name != nullptr ? name : "audio.cpp call failed";
+}
+
+class AudioModelImpl final : public AudioModel {
+public:
+    AudioModelImpl(audiocpp_model* model, std::string task, std::string backend, int32_t device, int32_t threads)
+        : model_(model), task_(std::move(task)), backend_(std::move(backend)), device_(device), threads_(threads) {}
+
+    ~AudioModelImpl() override {
+        if (model_ != nullptr) {
+            audiocpp_model_free(model_);
+            model_ = nullptr;
+        }
+    }
+
+    bool transcribe(
+        const AsrRequest&  request,
+        AsrResult&         result,
+        const CancelCheck& cancel,
+        std::string&       error
+    ) override {
+        if (cancel && cancel()) {
+            error = "canceled";
+            return false;
+        }
+        WavData audio;
+        if (!readWav(request.audioPath, audio, error)) {
+            return false;
+        }
+        audiocpp_backend_config backend{backend_.c_str(), device_, threads_};
+        audiocpp_session*       session = nullptr;
+        audiocpp_status         status  = audiocpp_session_create(
+            model_,
+            task_.c_str(),
+            "offline",
+            &backend,
+            nullptr,
+            &session
+        );
+        if (status != AUDIOCPP_OK || session == nullptr) {
+            error = takeAudioError(status);
+            return false;
+        }
+        audiocpp_request* req = audiocpp_request_create();
+        if (req == nullptr) {
+            audiocpp_session_free(session);
+            error = "failed to create an audio request";
+            return false;
+        }
+        status = audiocpp_request_set_audio(
+            req,
+            audio.samples.data(),
+            static_cast<size_t>(audio.frames),
+            audio.sampleRate,
+            audio.channels
+        );
+        if (status == AUDIOCPP_OK && !request.language.empty()) {
+            status = audiocpp_request_set_text_language(req, request.language.c_str());
+        }
+        audiocpp_result* audioResult = nullptr;
+        if (status == AUDIOCPP_OK) {
+            status = audiocpp_session_run(session, req, &audioResult);
+        }
+        audiocpp_request_free(req);
+        audiocpp_session_free(session);
+        if (status != AUDIOCPP_OK || audioResult == nullptr) {
+            error = takeAudioError(status);
+            if (audioResult != nullptr) {
+                audiocpp_result_free(audioResult);
+            }
+            return false;
+        }
+        const char* text     = nullptr;
+        const char* language = nullptr;
+        status               = audiocpp_result_text(audioResult, &text, &language);
+        if (status != AUDIOCPP_OK || text == nullptr) {
+            error = takeAudioError(status);
+            audiocpp_result_free(audioResult);
+            return false;
+        }
+        result.text = text;
+        if (language != nullptr) {
+            result.language = language;
+        }
+        audiocpp_result_free(audioResult);
+        return true;
+    }
+
+    bool speak(
+        const TtsRequest&  request,
+        TtsResult&         result,
+        const CancelCheck& cancel,
+        std::string&       error
+    ) override {
+        if (cancel && cancel()) {
+            error = "canceled";
+            return false;
+        }
+        audiocpp_backend_config backend{backend_.c_str(), device_, threads_};
+        audiocpp_session*       session = nullptr;
+        audiocpp_status         status  = audiocpp_session_create(
+            model_,
+            task_.c_str(),
+            "offline",
+            &backend,
+            nullptr,
+            &session
+        );
+        if (status != AUDIOCPP_OK || session == nullptr) {
+            error = takeAudioError(status);
+            return false;
+        }
+        audiocpp_request* req = audiocpp_request_create();
+        if (req == nullptr) {
+            audiocpp_session_free(session);
+            error = "failed to create an audio request";
+            return false;
+        }
+        status = audiocpp_request_set_text(
+            req,
+            request.text.c_str(),
+            request.language.empty() ? nullptr : request.language.c_str()
+        );
+        if (status == AUDIOCPP_OK && !request.voicePath.empty()) {
+            WavData voice;
+            std::string voiceError;
+            if (!readWav(request.voicePath, voice, voiceError)) {
+                audiocpp_request_free(req);
+                audiocpp_session_free(session);
+                error = voiceError;
+                return false;
+            }
+            status = audiocpp_request_set_voice_audio(
+                req,
+                voice.samples.data(),
+                static_cast<size_t>(voice.frames),
+                voice.sampleRate,
+                voice.channels
+            );
+        }
+        audiocpp_result* audioResult = nullptr;
+        if (status == AUDIOCPP_OK) {
+            status = audiocpp_session_run(session, req, &audioResult);
+        }
+        audiocpp_request_free(req);
+        audiocpp_session_free(session);
+        if (status != AUDIOCPP_OK || audioResult == nullptr) {
+            error = takeAudioError(status);
+            if (audioResult != nullptr) {
+                audiocpp_result_free(audioResult);
+            }
+            return false;
+        }
+        const float* samples    = nullptr;
+        size_t       frames     = 0;
+        int          sampleRate = 0;
+        int          channels   = 0;
+        status = audiocpp_result_audio(audioResult, &samples, &frames, &sampleRate, &channels);
+        if (status != AUDIOCPP_OK || samples == nullptr || frames == 0) {
+            error = takeAudioError(status);
+            audiocpp_result_free(audioResult);
+            return false;
+        }
+        if (!writeWav(request.outputPath, samples, frames, channels, sampleRate, error)) {
+            audiocpp_result_free(audioResult);
+            return false;
+        }
+        result.path       = request.outputPath;
+        result.sampleRate = sampleRate;
+        result.channels   = channels;
+        result.seconds    = sampleRate > 0
+                                ? static_cast<double>(frames) / static_cast<double>(sampleRate)
+                                : 0.0;
+        audiocpp_result_free(audioResult);
+        return true;
+    }
+
+private:
+    audiocpp_model* model_ = nullptr;
+    std::string     task_;
+    std::string     backend_;
+    int32_t         device_  = 0;
+    int32_t         threads_ = 0;
+};
+
+} // namespace
+
+AudioEngine::AudioEngine(std::string backend, int32_t device, int32_t threads, LogFn log)
+    : backend_(std::move(backend)), device_(device), threads_(threads), log_(std::move(log)) {}
+
+AudioEngine::~AudioEngine() {
+    if (registry_ != nullptr) {
+        audiocpp_registry_free(registry_);
+        registry_ = nullptr;
+    }
+}
+
+bool AudioEngine::initialize(std::string& error) {
+    const audiocpp_status status = audiocpp_registry_create(nullptr, &registry_);
+    if (status != AUDIOCPP_OK || registry_ == nullptr) {
+        error = takeAudioError(status);
+        return false;
+    }
+    return true;
+}
+
+std::unique_ptr<AudioModel> AudioEngine::load(const ModelSpec& spec, std::string& error) {
+    if (registry_ == nullptr) {
+        error = "audio registry is not initialized";
+        return nullptr;
+    }
+    if (!std::filesystem::exists(pathFromUtf8(spec.path))) {
+        error = "model path does not exist: " + spec.path;
+        return nullptr;
+    }
+    audiocpp_model_config config{};
+    if (!spec.family.empty()) {
+        config.family_hint = spec.family.c_str();
+    }
+    audiocpp_model* model  = nullptr;
+    const audiocpp_status status = audiocpp_model_load(
+        registry_,
+        spec.path.c_str(),
+        &config,
+        nullptr,
+        &model
+    );
+    if (status != AUDIOCPP_OK || model == nullptr) {
+        error = takeAudioError(status);
+        return nullptr;
+    }
+    std::string task = spec.task.empty() ? "asr" : spec.task;
+    return std::make_unique<AudioModelImpl>(model, std::move(task), backend_, device_, threads_);
+}
+
+std::string AudioEngine::version() {
+    const char* version = audiocpp_build_version();
+    return version != nullptr ? version : "";
+}
+
+} // namespace agentxx_ggml_tav
