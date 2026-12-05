@@ -8,7 +8,9 @@
 #include "agentxx_paddle_ocr/model_yaml.h"
 #include "agentxx_paddle_ocr/ocr_config.h"
 #include "agentxx_paddle_ocr/ocr_layout.h"
+#include "agentxx_paddle_ocr/table_codec.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -26,6 +28,7 @@ namespace test {
 namespace {
 
 using agentxx_paddle_ocr::applyConfigJson;
+using agentxx_paddle_ocr::assignCellText;
 using agentxx_paddle_ocr::base64Decode;
 using agentxx_paddle_ocr::base64Encode;
 using agentxx_paddle_ocr::buildText;
@@ -37,6 +40,12 @@ using agentxx_paddle_ocr::OcrRegion;
 using agentxx_paddle_ocr::orderRegions;
 using agentxx_paddle_ocr::parseConfig;
 using agentxx_paddle_ocr::readCharacterDictFromYaml;
+using agentxx_paddle_ocr::renderTableHtml;
+using agentxx_paddle_ocr::buildTableDict;
+using agentxx_paddle_ocr::decodeTableStructure;
+using agentxx_paddle_ocr::isTableCellToken;
+using agentxx_paddle_ocr::TableCell;
+using agentxx_paddle_ocr::TableStructure;
 using agentxx_paddle_ocr::RegionKind;
 using agentxx_paddle_ocr::renderRegions;
 using agentxx_paddle_ocr::renderText;
@@ -234,6 +243,74 @@ void testYamlDictionary() {
     );
 }
 
+void testTableCodec() {
+    // 字典: merge_no_span_structure 时去掉 <td>、补 <td></td>, 前后加 sos/eos
+    const auto dict = buildTableDict({"<tr>", "<td>", "</td>"}, true);
+    XX_TEST_EXPECT_EQ(static_cast<int>(dict.size()), 5);
+    XX_TEST_EXPECT_EQ(dict.front(), std::string{"sos"});
+    XX_TEST_EXPECT_EQ(dict.back(), std::string{"eos"});
+    XX_TEST_EXPECT_TRUE(
+        std::find(dict.begin(), dict.end(), std::string{"<td></td>"}) != dict.end()
+    );
+    XX_TEST_EXPECT_TRUE(
+        std::find(dict.begin(), dict.end(), std::string{"<td>"}) == dict.end()
+    );
+    XX_TEST_EXPECT_TRUE(isTableCellToken("<td"));
+    XX_TEST_EXPECT_TRUE(isTableCellToken("<td></td>"));
+    XX_TEST_EXPECT_TRUE(!isTableCellToken("<tr>"));
+
+    // 解码: sos 跳过, eos 截断, td token 取对应位置的框
+    const std::vector<std::string> codecDict
+        = {"sos", "<tr>", "<td", "</td>", "</tr>", " colspan=\"2\"", "eos"};
+    const int          classes = static_cast<int>(codecDict.size());
+    const int          tokens  = 6;
+    std::vector<float> scores(static_cast<size_t>(tokens) * classes, 0.0f);
+    const int          picks[tokens] = {0, 1, 2, 5, 3, 6};
+    for (int t = 0; t < tokens; ++t) {
+        scores[static_cast<size_t>(t) * classes + picks[t]] = 1.0f;
+    }
+    std::vector<float> boxes(static_cast<size_t>(tokens) * 8, 0.0f);
+    const float        quad[8] = {0.1f, 0.1f, 0.2f, 0.1f, 0.2f, 0.2f, 0.1f, 0.2f};
+    for (int t = 0; t < tokens; ++t) {
+        for (int k = 0; k < 8; ++k) {
+            boxes[static_cast<size_t>(t) * 8 + k] = quad[k];
+        }
+    }
+    const auto structure
+        = decodeTableStructure(scores, tokens, classes, codecDict, boxes, 100.0f);
+    XX_TEST_EXPECT_EQ(static_cast<int>(structure.cells.size()), 1);
+    XX_TEST_EXPECT_EQ(static_cast<int>(structure.tokens.size()), 4);
+    if (!structure.cells.empty()) {
+        XX_TEST_EXPECT_EQ(structure.cells[0].colspan, 2);
+        XX_TEST_EXPECT_TRUE(
+            structure.cells[0].box.x1 > 9.9f && structure.cells[0].box.x1 < 10.1f
+        );
+        XX_TEST_EXPECT_TRUE(
+            structure.cells[0].box.y2 > 19.9f && structure.cells[0].box.y2 < 20.1f
+        );
+    }
+
+    // 文字按中心点入格, HTML 里转义
+    std::vector<TableCell> cells(1);
+    cells[0].box     = TextBox{0, 0, 100, 100};
+    cells[0].text    = "A&B";
+    cells[0].colspan = 2;
+    std::vector<TextLine> lines;
+    lines.push_back(TextLine{"inside", 0.9f, TextBox{10, 10, 50, 30}});
+    lines.push_back(TextLine{"outside", 0.9f, TextBox{200, 200, 260, 230}});
+    assignCellText(cells, lines);
+    XX_TEST_EXPECT_EQ(cells[0].text, std::string{"A&B inside"});
+
+    TableStructure rendered;
+    rendered.cells  = cells;
+    rendered.tokens = {"<tr>", "<td", " colspan=\"2\"", ">", "</td>", "</tr>"};
+    const std::string html = renderTableHtml(rendered);
+    XX_TEST_EXPECT_TRUE(html.find("<table>") == 0);
+    XX_TEST_EXPECT_TRUE(html.find("<td colspan=\"2\">") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(html.find("A&amp;B inside") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(html.find("</table>") != std::string::npos);
+}
+
 } // namespace
 
 asio::awaitable<TestResult> run_paddle_ocr_tests() {
@@ -245,6 +322,7 @@ asio::awaitable<TestResult> run_paddle_ocr_tests() {
     testJoinRules();
     testConfig();
     testYamlDictionary();
+    testTableCodec();
     testRegions();
     testBase64();
     co_return TestResult{g_ocr_passed, g_ocr_failed};
