@@ -5,6 +5,7 @@
 #include "agentxx-test/plugin/test_paddle_ocr.h"
 
 #include "agentxx_paddle_ocr/image_io.h"
+#include "agentxx_paddle_ocr/model_yaml.h"
 #include "agentxx_paddle_ocr/ocr_config.h"
 #include "agentxx_paddle_ocr/ocr_layout.h"
 
@@ -28,6 +29,7 @@ using agentxx_paddle_ocr::applyConfigJson;
 using agentxx_paddle_ocr::base64Decode;
 using agentxx_paddle_ocr::base64Encode;
 using agentxx_paddle_ocr::buildText;
+using agentxx_paddle_ocr::decodeYamlScalar;
 using agentxx_paddle_ocr::fillDefaultModelPaths;
 using agentxx_paddle_ocr::isAbsolutePath;
 using agentxx_paddle_ocr::joinLineText;
@@ -35,6 +37,7 @@ using agentxx_paddle_ocr::OcrConfig;
 using agentxx_paddle_ocr::OcrRegion;
 using agentxx_paddle_ocr::orderRegions;
 using agentxx_paddle_ocr::parseConfig;
+using agentxx_paddle_ocr::readCharacterDictFromYaml;
 using agentxx_paddle_ocr::RegionKind;
 using agentxx_paddle_ocr::renderRegions;
 using agentxx_paddle_ocr::renderText;
@@ -109,6 +112,11 @@ void testConfig() {
     applyConfigJson(R"({"model_dir":"other"})", overridden);
     XX_TEST_EXPECT_EQ(overridden.modelDir, std::string{"other"});
 
+    // 默认不预设模型目录: 放哪由使用方在配置里选, 各平台一致
+    OcrConfig blank;
+    XX_TEST_EXPECT_TRUE(blank.modelDir.empty());
+    XX_TEST_EXPECT_TRUE(blank.recKeys.empty());
+
     XX_TEST_EXPECT_EQ(resolvePath("/data", "a/b"), std::string{"/data/a/b"});
     XX_TEST_EXPECT_EQ(resolvePath("/data", "/abs"), std::string{"/abs"});
     XX_TEST_EXPECT_TRUE(isAbsolutePath("D:/models"));
@@ -151,6 +159,57 @@ void testBase64() {
     XX_TEST_EXPECT_EQ(std::string(decoded.begin(), decoded.end()), source);
 }
 
+void testYamlDictionary() {
+    // 模型自带的写法: 块状列表, 条目可能带引号, 单引号里的 '' 表示一个单引号
+    const std::string block
+        = "PostProcess:\n"
+          "  name: CTCLabelDecode\n"
+          "  character_dict:\n"
+          "  - '!'\n"
+          "  - '\"'\n"
+          "  - ''''\n"
+          "  - $\n"
+          "  - ' '\n"
+          "  - \xE4\xB8\xAD\n"
+          "  use_space_char: true\n";
+    std::vector<std::string> chars;
+    std::string              error;
+    XX_TEST_EXPECT_TRUE(readCharacterDictFromYaml(block, chars, error));
+    XX_TEST_EXPECT_EQ(static_cast<int>(chars.size()), 6);
+    if (chars.size() == 6) {
+        XX_TEST_EXPECT_EQ(chars[0], std::string{"!"});
+        XX_TEST_EXPECT_EQ(chars[1], std::string{"\""});
+        XX_TEST_EXPECT_EQ(chars[2], std::string{"'"});
+        XX_TEST_EXPECT_EQ(chars[3], std::string{"$"});
+        XX_TEST_EXPECT_EQ(chars[4], std::string{" "});
+        XX_TEST_EXPECT_EQ(chars[5], std::string{"\xE4\xB8\xAD"});
+    }
+
+    // 行内列表也要认
+    const std::string flow
+        = "PostProcess:\n  character_dict: ['a', 'b', \"c\", d]\n  use_space_char: false\n";
+    chars.clear();
+    XX_TEST_EXPECT_TRUE(readCharacterDictFromYaml(flow, chars, error));
+    XX_TEST_EXPECT_EQ(static_cast<int>(chars.size()), 4);
+    if (chars.size() == 4) {
+        XX_TEST_EXPECT_EQ(chars[2], std::string{"c"});
+        XX_TEST_EXPECT_EQ(chars[3], std::string{"d"});
+    }
+
+    // 取不到字典时给出错误, 不能当成功
+    chars.clear();
+    XX_TEST_EXPECT_TRUE(!readCharacterDictFromYaml("Global:\n  model_name: x\n", chars, error));
+    XX_TEST_EXPECT_TRUE(!error.empty());
+    XX_TEST_EXPECT_TRUE(
+        !readCharacterDictFromYaml("PostProcess:\n  name: DBPostProcess\n", chars, error)
+    );
+
+    XX_TEST_EXPECT_EQ(decodeYamlScalar("'a'"), std::string{"a"});
+    XX_TEST_EXPECT_EQ(decodeYamlScalar("a # comment"), std::string{"a"});
+    XX_TEST_EXPECT_EQ(decodeYamlScalar("\"x\\\"y\""), std::string{"x\"y"});
+    XX_TEST_EXPECT_EQ(decodeYamlScalar("C#"), std::string{"C#"});
+}
+
 } // namespace
 
 asio::awaitable<TestResult> run_paddle_ocr_tests() {
@@ -161,6 +220,7 @@ asio::awaitable<TestResult> run_paddle_ocr_tests() {
     testListItems();
     testJoinRules();
     testConfig();
+    testYamlDictionary();
     testRegions();
     testBase64();
     co_return TestResult{g_ocr_passed, g_ocr_failed};

@@ -172,6 +172,7 @@ list(APPEND agentxx_test_SOURCES
   "${AGENTXX_PADDLE_OCR_SOURCE_DIR}/ocr_layout.cpp"
   "${AGENTXX_PADDLE_OCR_SOURCE_DIR}/ocr_config.cpp"
   "${AGENTXX_PADDLE_OCR_SOURCE_DIR}/image_io.cpp"
+  "${AGENTXX_PADDLE_OCR_SOURCE_DIR}/model_yaml.cpp"
 )
 
 # 注意: 不要添加 /FS /MP 编译选项 —— 顶层已统一管理; 命令行出现重复 /FS 时
