@@ -126,6 +126,10 @@ else ()
   message(STATUS "[${PLUGIN_NAME}] linking static ONNX Runtime: ${_ORT_LINK}")
 endif ()
 
+# ===== 依赖 =====
+# yaml-cpp: 解析模型自带的 inference.yml (项目已有的静态依赖)
+find_package(yaml-cpp REQUIRED)
+
 # 链接 ONNX Runtime 及其在目标平台上需要的系统库
 function(agentxx_paddle_ocr_link_runtime target)
   target_link_libraries(${target} PRIVATE "${_ORT_LINK}" ${CMAKE_DL_LIBS})
@@ -204,7 +208,7 @@ if (_AGENTXX_ADD_AS_BUILTIN)
     "agentxx_agent_plugin_unmount=agentxx_plugin_agent_builtin_unmount_${PLUGIN_NAME}"
   )
   target_include_directories(${_target} PRIVATE ${_OCR_INCLUDES})
-  target_link_libraries(${_target} PRIVATE cxx_utilxx_base_static)
+  target_link_libraries(${_target} PRIVATE cxx_utilxx_base_static yaml-cpp::yaml-cpp)
   agentxx_paddle_ocr_link_runtime(${_target})
   set_target_properties(${_target} PROPERTIES
     POSITION_INDEPENDENT_CODE ON
@@ -232,7 +236,7 @@ if (NOT TARGET cxx_utilxx_base_static)
 endif ()
 
 target_include_directories(${PLUGIN_NAME} PRIVATE ${_OCR_INCLUDES})
-target_link_libraries(${PLUGIN_NAME} PRIVATE cxx_utilxx_base_static)
+target_link_libraries(${PLUGIN_NAME} PRIVATE cxx_utilxx_base_static yaml-cpp::yaml-cpp)
 agentxx_paddle_ocr_link_runtime(${PLUGIN_NAME})
 target_link_directories(${PLUGIN_NAME} PRIVATE "${AGENTXX_INSTALL_DIR}/lib/")
 
@@ -264,7 +268,7 @@ add_executable(agentxx_paddle_ocr_selftest EXCLUDE_FROM_ALL
   ${_OCR_CORE_SOURCES}
 )
 target_include_directories(agentxx_paddle_ocr_selftest PRIVATE ${_OCR_INCLUDES})
-target_link_libraries(agentxx_paddle_ocr_selftest PRIVATE cxx_utilxx_base_static)
+target_link_libraries(agentxx_paddle_ocr_selftest PRIVATE cxx_utilxx_base_static yaml-cpp::yaml-cpp)
 agentxx_paddle_ocr_link_runtime(agentxx_paddle_ocr_selftest)
 set_target_properties(agentxx_paddle_ocr_selftest PROPERTIES
   CXX_STANDARD 26

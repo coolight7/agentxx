@@ -29,7 +29,6 @@ using agentxx_paddle_ocr::applyConfigJson;
 using agentxx_paddle_ocr::base64Decode;
 using agentxx_paddle_ocr::base64Encode;
 using agentxx_paddle_ocr::buildText;
-using agentxx_paddle_ocr::decodeYamlScalar;
 using agentxx_paddle_ocr::fillDefaultModelPaths;
 using agentxx_paddle_ocr::isAbsolutePath;
 using agentxx_paddle_ocr::joinLineText;
@@ -160,7 +159,7 @@ void testBase64() {
 }
 
 void testYamlDictionary() {
-    // 模型自带的写法: 块状列表, 条目可能带引号, 单引号里的 '' 表示一个单引号
+    // 模型自带的写法: 块状列表, 条目带引号或不带, 由 yaml-cpp 负责解码
     const std::string block
         = "PostProcess:\n"
           "  name: CTCLabelDecode\n"
@@ -171,18 +170,22 @@ void testYamlDictionary() {
           "  - $\n"
           "  - ' '\n"
           "  - \xE4\xB8\xAD\n"
+          "  - C#\n"
+          "  - \"x\\\"y\"\n"
           "  use_space_char: true\n";
     std::vector<std::string> chars;
     std::string              error;
     XX_TEST_EXPECT_TRUE(readCharacterDictFromYaml(block, chars, error));
-    XX_TEST_EXPECT_EQ(static_cast<int>(chars.size()), 6);
-    if (chars.size() == 6) {
+    XX_TEST_EXPECT_EQ(static_cast<int>(chars.size()), 8);
+    if (chars.size() == 8) {
         XX_TEST_EXPECT_EQ(chars[0], std::string{"!"});
         XX_TEST_EXPECT_EQ(chars[1], std::string{"\""});
         XX_TEST_EXPECT_EQ(chars[2], std::string{"'"});
         XX_TEST_EXPECT_EQ(chars[3], std::string{"$"});
         XX_TEST_EXPECT_EQ(chars[4], std::string{" "});
         XX_TEST_EXPECT_EQ(chars[5], std::string{"\xE4\xB8\xAD"});
+        XX_TEST_EXPECT_EQ(chars[6], std::string{"C#"});
+        XX_TEST_EXPECT_EQ(chars[7], std::string{"x\"y"});
     }
 
     // 行内列表也要认
@@ -203,11 +206,6 @@ void testYamlDictionary() {
     XX_TEST_EXPECT_TRUE(
         !readCharacterDictFromYaml("PostProcess:\n  name: DBPostProcess\n", chars, error)
     );
-
-    XX_TEST_EXPECT_EQ(decodeYamlScalar("'a'"), std::string{"a"});
-    XX_TEST_EXPECT_EQ(decodeYamlScalar("a # comment"), std::string{"a"});
-    XX_TEST_EXPECT_EQ(decodeYamlScalar("\"x\\\"y\""), std::string{"x\"y"});
-    XX_TEST_EXPECT_EQ(decodeYamlScalar("C#"), std::string{"C#"});
 }
 
 } // namespace
