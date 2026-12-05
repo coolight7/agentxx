@@ -1798,13 +1798,17 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 ### 13.2 `agentxx_paddle_ocr`：本地 OCR (PP-OCRv6)
 
 - 工具 `paddle_ocr` 与能力 `plugin.agentxx_paddle_ocr.ocr`；模型目录、档位与阈值都由插件参数给，
+  参数按阶段分组（`ppocr` / `det` / `rec` / `layout` / `cls` / `doc_ori` / `unwarp` / `table`），
   参数表见 [插件 README](../../../agent/plugins/agentxx_paddle_ocr/README.md)。
+- **参数分组**：`ppocr.dir` 是模型根目录，`ppocr.size` 只在 `det.model` / `rec.model` 为空时
+  决定默认路径；其余每组都是可选阶段，组里给了 `model` 才启用。旧版平铺写法
+  （`model_dir` / `det_thresh` / `layout_model` …）已不生效，启动日志会逐条提示新位置。
 - **链接 ONNX Runtime**：当前用官方发布形态的动态库，构建链接导入库、运行期从主程序目录加载
   `onnxruntime.dll`（构建会把它复制到 `exec/` 与插件目录）；静态链接分支保留，把静态库放到
   `resource/libs/onnxruntime/static/<平台>-<架构>/` 就自动改链静态库（静态库需从源码编译，
   且是 Release 运行时，插件也要用 Release 构建），移动端没有静态库时跳过编译。
 - **平台**：`windows` / `linux` / `macos` / `android` / `ios` 共用同一份源码与配置，
-  模型档位与路径只由插件参数决定，不按系统区分；`model_dir` 不设默认值，必须由使用方给。
+  模型档位与路径只由插件参数决定，不按系统区分；`ppocr.dir` 不设默认值，必须由使用方给。
 - **字典直接读模型文件**：识别模型目录里的 `inference.yml` 自带 `PostProcess.character_dict`，
   插件用 yaml-cpp 解析这份文件取字符表，不需要先用脚本生成 `keys.txt`（有 `keys.txt` 时优先用它）。
 - **专用线程 + 队列**：插件启动时建一条工作线程，工具与能力都往它的队列里提交任务；模型在
@@ -1812,23 +1816,23 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 - **空闲释放**：`idle_release_ms` 控制模型内存的释放时机——`> 0` 空闲这么久后释放（默认
   300000，即 5 分钟），`0` 表示队列空就释放，`< 0` 表示常驻。
 - **只读本地文件**：网络图片与 PDF 由调用方先转成本地图片，插件不再自己下载。
-- **模型档位**：`model_size` 取 `tiny` / `small` / `medium`，分别对应 1.8+4.5 MB、9.9+21 MB、
-  62+77 MB 的检测与识别权重；单独特定路径仍可用 `det_model` / `rec_model` / `rec_keys` 覆盖。
-- **可选版面阶段**：配置 `layout_model` 后先跑 PP-DocLayout_plus-L（DETR，800×800），
+- **模型档位**：`ppocr.size` 取 `tiny` / `small` / `medium`，分别对应 1.8+4.5 MB、9.9+21 MB、
+  62+77 MB 的检测与识别权重；单独特定路径仍可用 `det.model` / `rec.model` / `rec.keys` 覆盖。
+- **可选版面阶段**：配置 `layout.model` 后先跑 PP-DocLayout_plus-L（DETR，800×800），
   按区域类型（标题/正文/表格/图片等）与阅读顺序拼 markdown；未配置时退化为按行高与行距
-  切段落。
-- **可选方向分类**：`doc_ori_model`（PP-LCNet_x1_0_doc_ori，224×224）在检测前判断整页倾角
-  0/90/180/270 并转正，结果里的 `docAngle` 是顺时针转正的角度；`cls_model`
+  切段落，区域分数阈值用 `layout.threshold`（默认 0.5）。
+- **可选方向分类**：`doc_ori.model`（PP-LCNet_x1_0_doc_ori，224×224）在检测前判断整页倾角
+  0/90/180/270 并转正，结果里的 `docAngle` 是顺时针转正的角度；`cls.model`
   （PP-LCNet_x0_25_textline_ori，160×80）在识别前逐行修正 0/180 倒置。两个模型都是“给了路径才启用”，
-  `cls_threshold` 默认 0.9，`doc_ori_threshold` 默认 0（总是按 top1 转正）。
-- **可选去扭曲**：`unwarp_model`（UVDoc）输入整图（BGR，0..1），输出同尺寸展平图，
-  后续检测与识别都在展平图上做；大图先按 `unwarp_max_side`（默认 1600）缩小再跑。
-- **可选表格结构**：`table_model`（SLANet_plus）对版面阶段认出的表格区域单独推理：
+  `cls.threshold` 默认 0.9，`doc_ori.threshold` 默认 0（总是按 top1 转正）。
+- **可选去扭曲**：`unwarp.model`（UVDoc）输入整图（BGR，0..1），输出同尺寸展平图，
+  后续检测与识别都在展平图上做；大图先按 `unwarp.max_side`（默认 1600）缩小再跑。
+- **可选表格结构**：`table.model`（SLANet_plus）对版面阶段认出的表格区域单独推理：
   输入缩放到 488×488，输出逐位置的结构类别与单元格框，结构字典取模型同目录 `inference.yml`
   的 `character_dict`（按 `merge_no_span_structure` 处理），单元格文字按行中心点填入后拼 HTML；
   没有版面结果时把整张图当作一块表格。
 - 限制：公式尚未接入；版面阶段的表格没有模型时只输出区域内的文字行；
-  ONNX 识别权重按单样本导出，`rec_batch_size` 默认 1。
+  ONNX 识别权重按单样本导出，`rec.batch_size` 默认 1。
 
 ---
 

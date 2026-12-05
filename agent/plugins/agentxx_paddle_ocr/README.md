@@ -19,7 +19,7 @@
 | Windows / Linux / macOS | 支持 | 动态库（`onnxruntime.dll` 随主程序一起分发）；静态链接可选 |
 | Android / iOS | 支持 | 只接受静态库，暂未出产物 |
 
-在移动端把 `model_dir` 写成绝对路径 (或应用沙箱里的路径), 桌面端相对路径按进程当前目录解析。
+在移动端把 `ppocr.dir` 写成绝对路径 (或应用沙箱里的路径), 桌面端相对路径按进程当前目录解析。
 
 ## 2. 准备模型
 
@@ -84,7 +84,7 @@ curl.exe -L -o "$root/table/inference.yml" `
 
 **识别字典**直接取识别模型目录里 `inference.yml` 的 `PostProcess.character_dict`,
 下载完就能用, 不用再生成 `keys.txt`。如果手里已经有 `keys.txt` (每行一个字符),
-也可以放在 `ppocr_v6/<档位>/rec/keys.txt` 或由 `rec_keys` 指定, 插件优先用它。
+也可以放在 `ppocr_v6/<档位>/rec/keys.txt` 或由 `rec.keys` 指定, 插件优先用它。
 
 ## 3. 准备 ONNX Runtime（动态库）
 
@@ -131,39 +131,52 @@ plugin:
     - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_paddle_ocr
       enabled: true
       args:
-        model_dir: D:/models/paddleocr       # 必填; 相对路径按进程当前目录解析
-        model_size: medium                   # tiny / small / medium
+        ppocr:
+          dir: D:/models/paddleocr        # 必填; 相对路径按进程当前目录解析
+          size: medium                    # tiny / small / medium
 ```
 
-完整参数 (未写的用默认值):
+完整参数 (未写的用默认值)。参数按阶段分组, 每组只管自己那一段;
+`ppocr` 是基础识别的位置, `det` / `rec` 是它的两个子阶段, 其余每组都是可选阶段:
 
 ```yaml
 args:
-  model_dir: ""                   # 必填: 含 ppocr_v6/ (与可选 layout/) 的目录
-  model_size: medium              # 档位: 只决定下面三个路径的默认值
-  det_model: ""                   # 空 = ppocr_v6/<model_size>/det/inference.onnx
-  rec_model: ""                   # 空 = ppocr_v6/<model_size>/rec/inference.onnx
-  rec_keys: ""                    # 空 = ppocr_v6/<model_size>/rec/keys.txt; 没有该文件时读 inference.yml
-  det_limit_side_len: 960         # 检测时长边缩到这个值以内
-  det_thresh: 0.2                 # 概率图二值化阈值
-  det_box_thresh: 0.45            # 文本框平均概率阈值
-  det_unclip_ratio: 1.4           # 文本框外扩
-  rec_batch_size: 1               # 当前 ONNX 权重按单样本导出, 保持 1
-  rec_max_width: 3200             # 识别输入宽度上限
+  ppocr:
+    dir: ""                       # 必填: 含 ppocr_v6/ (与可选 layout/) 的目录
+    size: medium                  # 档位: 只决定 det.model / rec.model / rec.keys 的默认值
+  det:
+    model: ""                     # 空 = ppocr_v6/<size>/det/inference.onnx
+    limit_side_len: 960           # 检测时长边缩到这个值以内
+    thresh: 0.2                   # 概率图二值化阈值
+    box_thresh: 0.45              # 文本框平均概率阈值
+    unclip_ratio: 1.4             # 文本框外扩
+  rec:
+    model: ""                     # 空 = ppocr_v6/<size>/rec/inference.onnx
+    keys: ""                      # 空 = ppocr_v6/<size>/rec/keys.txt; 没有该文件时读 inference.yml
+    batch_size: 1                 # 当前 ONNX 权重按单样本导出, 保持 1
+    max_width: 3200               # 识别输入宽度上限
+  layout:                         # 给了 model 才启用版面
+    model: ""                     # layout/inference.onnx
+    threshold: 0.5                # 区域分数阈值
+  cls:                            # 给了 model 才启用文本行方向 (0/180)
+    model: ""                     # textline_ori/inference.onnx
+    threshold: 0.9                # 置信度下限, 低于它不旋转
+  doc_ori:                        # 给了 model 才启用整页方向 (0/90/180/270)
+    model: ""                     # doc_ori/inference.onnx
+    threshold: 0.0                # 置信度下限; 0 = 总是按 top1 转正
+  unwarp:                         # 给了 model 才启用去扭曲
+    model: ""                     # unwarp/inference.onnx
+    max_side: 1600                # 去扭曲前把长边缩到这个值以内
+  table:                          # 给了 model 才启用表格结构
+    model: ""                     # table/inference.onnx
   idle_release_ms: 300000         # 空闲释放: >0 空闲多少毫秒后释放; 0 队列空即释放; <0 常驻
-  layout_model: ""                # 给了才启用版面: layout/inference.onnx
-  layout_threshold: 0.5           # 版面区域分数阈值
-  cls_model: ""                   # 给了才启用文本行方向分类: textline_ori/inference.onnx
-  cls_threshold: 0.9              # 文本行方向分类置信度下限, 低于它不旋转
-  doc_ori_model: ""               # 给了才启用整页方向分类: doc_ori/inference.onnx
-  doc_ori_threshold: 0.0          # 整页方向置信度下限; 0 = 总是按 top1 转正
-  unwarp_model: ""                # 给了才启去扭曲: unwarp/inference.onnx
-  unwarp_max_side: 1600           # 去扭曲前把长边缩到这个值以内
-  table_model: ""                 # 给了才启用表格结构: table/inference.onnx
 ```
 
-环境变量 `AGENTXX_PADDLE_OCR_MODEL_DIR` 可以覆盖 `model_dir`。
-每 agent 的挂载参数 (`mount.args`) 按插件名覆盖同一组键。
+环境变量 `AGENTXX_PADDLE_OCR_MODEL_DIR` 可以覆盖 `ppocr.dir`。
+每 agent 的挂载参数 (`mount.args`) 按插件名覆盖同一组键, 只需写想改的那几项。
+
+旧版的平铺写法 (`model_dir` / `det_thresh` / `layout_model` ...) 已不再生效,
+启动日志会逐条提示对应的新位置。
 
 ## 5. 工具参数
 
@@ -199,22 +212,22 @@ args:
 
 ### 7.1 方向分类 (可选)
 
-- **整页方向** (`doc_ori_model`): 检测前先判断页面是否横倒 (0/90/180/270 度), 需要时把整张图
+- **整页方向** (`doc_ori.model`): 检测前先判断页面是否横倒 (0/90/180/270 度), 需要时把整张图
   转正, 后面的版面与识别都在转正后的图上做。模型给出的是当前倾角, 插件反方向旋回去;
-  结果 JSON 里的 `docAngle` 是转正时顺时针旋转的角度 (未转正时不出现)。默认 `doc_ori_threshold: 0`
+  结果 JSON 里的 `docAngle` 是转正时顺时针旋转的角度 (未转正时不出现)。默认 `doc_ori.threshold: 0`
   表示总是按最可能的类别转正 (与 PaddleOCR 一致), 想保守一点可以调高。
-- **文本行方向** (`cls_model`): 每行裁出来后先判断是否倒置, 置信度达到 `cls_threshold`
+- **文本行方向** (`cls.model`): 每行裁出来后先判断是否倒置, 置信度达到 `cls.threshold`
   (默认 0.9) 才转 180 度再识别。它只修正单行的字形方向, 阅读顺序靠整页方向或版面阶段。
 
 ### 7.2 文档去扭曲 (可选)
 
-配置 `unwarp_model` 后用 UVDoc 把拍歪、卷曲的页面展平: 模型输入是整张图 (BGR, 0..1 归一化,
+配置 `unwarp.model` 后用 UVDoc 把拍歪、卷曲的页面展平: 模型输入是整张图 (BGR, 0..1 归一化,
 不缩放), 输出同尺寸的展平图, 插件直接用它做后续检测与识别。大图会先把长边缩到
-`unwarp_max_side` (默认 1600) 再跑, 所以结果坐标相对缩小后的图。
+`unwarp.max_side` (默认 1600) 再跑, 所以结果坐标相对缩小后的图。
 
 ### 7.3 表格结构 (可选)
 
-配置 `table_model` 后, 版面阶段认出的表格区域会用 SLANet_plus 单独识别:
+配置 `table.model` 后, 版面阶段认出的表格区域会用 SLANet_plus 单独识别:
 
 - 区域按 PaddleOCR 的预处理缩放到长边 488 并补零, 输出逐位置的结构类别与单元格框;
 - 结构字典直接取模型同目录 `inference.yml` 的 `PostProcess.character_dict` (含
@@ -224,12 +237,10 @@ args:
 
 ## 8. 限制
 
-- 没有表格结构、公式、文本行/整页方向分类、文档去扭曲: 这些模型官方只发布 Paddle 权重,
-  要先离线转成 ONNX 才能接进来。转换是一次性的准备工作 (`paddle2onnx` 是 Paddle 官方的
-  Paddle→ONNX 转换器), 转换完的 `.onnx` 由插件直接推理, 插件运行时不涉及它。
-  版面模型能给出区域类型与阅读顺序, 表格只输出区域内的文字行。
+- 没有公式识别: 官方没有可直接用的 ONNX 权重, 现有第三方权重需要自写自回归解码与分词, 暂未实现。
+- 版面模型能给出区域类型与阅读顺序; 没配 `table.model` 时表格只输出区域内的文字行。
 - 倾斜文本用轴对齐包围框裁剪, 明显倾斜的图片识别率会下降。
-- PP-OCRv6 的 ONNX 权重一次只处理一行 (批量输入只有第一行有结果), `rec_batch_size` 默认 1。
+- PP-OCRv6 的 ONNX 权重一次只处理一行 (批量输入只有第一行有结果), `rec.batch_size` 默认 1。
 - 只做本地图片; PDF 与网络图片需要调用方先转成本地图片。
 
 ## 9. 自检

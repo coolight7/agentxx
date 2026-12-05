@@ -451,50 +451,56 @@ plugin:
       enabled: false
 
     # === 本地 OCR (PP-OCRv6 检测 + 识别, 进程内推理)
-    # - 模型放哪由 args.model_dir 决定 (必填, 也可用环境变量 AGENTXX_PADDLE_OCR_MODEL_DIR);
+    # - 模型放哪由 args.ppocr.dir 决定 (必填, 也可用环境变量 AGENTXX_PADDLE_OCR_MODEL_DIR);
     #   目录里要有 ppocr_v6/<档位>/{det,rec}/inference.onnx 与 inference.yml
-    # - 可选阶段都是"给了模型路径才启用", 没给的阶段整段跳过
+    # - 参数按阶段分组, 每组只管自己那一段; 可选阶段给了 model 才启用, 没给就整段跳过
     # - 参数 (括号里是默认值):
-    #     model_dir            模型根目录 (含 ppocr_v6/, 以及可选的 layout/ doc_ori/ ...)
-    #     model_size           档位 tiny | small | medium (medium; 只在下面具体路径为空时生效)
-    #     det_model            检测模型, 空 = ppocr_v6/<model_size>/det/inference.onnx
-    #     rec_model            识别模型, 空 = ppocr_v6/<model_size>/rec/inference.onnx
-    #     rec_keys             识别字典, 空 = ppocr_v6/<model_size>/rec/keys.txt;
-    #                          这个文件不存在时直接读同目录 inference.yml 的字符表
-    #     det_limit_side_len   检测长边上限 (960)
-    #     det_thresh           概率图二值化阈值 (0.2)
-    #     det_box_thresh       文本框平均概率阈值 (0.45)
-    #     det_unclip_ratio     文本框外扩比例 (1.4)
-    #     rec_batch_size       一次识别多少行 (1; 当前 ONNX 权重按单样本导出)
-    #     rec_max_width        识别输入宽度上限 (3200)
+    #     ppocr.dir            模型根目录 (含 ppocr_v6/, 以及可选的 layout/ doc_ori/ ...)
+    #     ppocr.size           档位 tiny | small | medium (medium; 只在 det/rec 的 model 为空时生效)
+    #     det.model            检测模型 (空 = ppocr_v6/<size>/det/inference.onnx)
+    #     det.limit_side_len   检测长边上限 (960)
+    #     det.thresh           概率图二值化阈值 (0.2)
+    #     det.box_thresh       文本框平均概率阈值 (0.45)
+    #     det.unclip_ratio     文本框外扩比例 (1.4)
+    #     rec.model            识别模型 (空 = ppocr_v6/<size>/rec/inference.onnx)
+    #     rec.keys             识别字典 (空 = ppocr_v6/<size>/rec/keys.txt;
+    #                          这个文件不存在时直接读同目录 inference.yml 的字符表)
+    #     rec.batch_size       一次识别多少行 (1; 当前 ONNX 权重按单样本导出)
+    #     rec.max_width        识别输入宽度上限 (3200)
+    #     layout.model         版面检测 PP-DocLayout_plus-L (空 = 不分区)
+    #     layout.threshold     版面区域分数阈值 (0.5)
+    #     cls.model            文本行方向 0/180, 给了才逐行转正 (空 = 不判断)
+    #     cls.threshold        文本行方向置信度下限 (0.9)
+    #     doc_ori.model        整页方向 0/90/180/270, 给了才先转正 (空 = 不判断)
+    #     doc_ori.threshold    整页方向置信度下限 (0.0 = 总是按 top1 转正)
+    #     unwarp.model         文档去扭曲 UVDoc, 给了才展平 (空 = 不去扭曲)
+    #     unwarp.max_side      去扭曲前把长边缩到这个值以内 (1600)
+    #     table.model          表格结构 SLANet_plus, 给了才把表格区域输出成 HTML (空 = 不识别)
     #     idle_release_ms      空闲释放: >0 空闲这么多毫秒后释放 (300000 = 5 分钟),
     #                          0 = 队列空即释放, <0 = 常驻不释放
-    #     layout_model         版面检测 PP-DocLayout_plus-L (空 = 不分区)
-    #     layout_threshold     版面区域分数阈值 (0.5)
-    #     cls_model            文本行方向 0/180, 给了才逐行转正 (空 = 不判断)
-    #     cls_threshold        文本行方向置信度下限 (0.9)
-    #     doc_ori_model        整页方向 0/90/180/270, 给了才先转正 (空 = 不判断)
-    #     doc_ori_threshold    整页方向置信度下限 (0.0 = 总是按 top1 转正)
-    #     unwarp_model         文档去扭曲 UVDoc, 给了才展平 (空 = 不去扭曲)
-    #     unwarp_max_side      去扭曲前把长边缩到这个值以内 (1600)
-    #     table_model          表格结构 SLANet_plus, 给了才把表格区域输出成 HTML (空 = 不识别)
     # - 各模型的下载地址与能力说明见 agent/plugins/agentxx_paddle_ocr/README.md
     - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_paddle_ocr
       enabled: false
       args:
-        model_dir: resource/models/paddleocr   # 必填; 相对进程当前目录, 部署时建议用绝对路径
-        model_size: medium                     # tiny 最快, medium 精度最高
-        idle_release_ms: 300000                # 5 分钟没人用就释放模型内存
-        # 下面这些缺省即不启用, 想用就把注释去掉 (路径相对 model_dir)
-        # layout_model: layout/inference.onnx          # 版面分区与阅读顺序
-        # layout_threshold: 0.5
-        # cls_model: textline_ori/inference.onnx      # 文本行倒置 0/180
-        # cls_threshold: 0.9
-        # doc_ori_model: doc_ori/inference.onnx       # 整页横倒 0/90/180/270
-        # doc_ori_threshold: 0.0
-        # unwarp_model: unwarp/inference.onnx         # 拍歪的页面展平
-        # unwarp_max_side: 1600
-        # table_model: table_onnx/inference.onnx      # 表格区域输出 HTML
+        ppocr:
+          dir: resource/models/paddleocr   # 必填; 相对进程当前目录, 部署时建议用绝对路径
+          size: medium                     # tiny 最快, medium 精度最高
+        idle_release_ms: 300000            # 5 分钟没人用就释放模型内存
+        # 下面每个阶段给了 model 才启用, 想用就把注释去掉 (路径相对 ppocr.dir)
+        # layout:
+        #   model: layout/inference.onnx          # 版面分区与阅读顺序
+        #   threshold: 0.5
+        # cls:
+        #   model: textline_ori/inference.onnx    # 文本行倒置 0/180
+        #   threshold: 0.9
+        # doc_ori:
+        #   model: doc_ori/inference.onnx         # 整页横倒 0/90/180/270
+        #   threshold: 0.0
+        # unwarp:
+        #   model: unwarp/inference.onnx          # 拍歪的页面展平
+        #   max_side: 1600
+        # table:
+        #   model: table_onnx/inference.onnx      # 表格区域输出 HTML
 
     # === 群聊机器人 (QQ 群聊 / 私聊 <-> agent 会话)
     # 该插件的配置比较多比较复杂，可以用主程序 agentxx 启动后让 AI 分析和自动修改实现你的需求
