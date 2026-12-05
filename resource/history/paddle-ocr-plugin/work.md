@@ -304,4 +304,34 @@ cmake --build agent/build/windows-debug/agentxx_lib_repo-prefix/src/agentxx_lib_
   实现自回归解码、读 tokenizer 词表把 id 转回 LaTeX、处理公式区域的预处理（单通道、384×384）。
   这是一项独立任务，本轮未开工。
 
+## 12. 公式识别不再做、主配置补上 OCR 参数示例
+
+用户的决定：公式识别不做了。上面两个第三方来源（`jinzhenj/PP-FormulaNet_plus-M_onnx`、
+`ningpp/PP-FormulaNet_plus-L-ONNX`）只作为以后想重启时的线索保留，插件里不加公式阶段，
+`ocr_service` 的流水线也不再预留公式分支。
+
+主配置 `agentxx-config.yaml` 里原来 OCR 只有 4 行注释加 `path` / `enabled`，看不出要配什么。
+现在改成：
+
+- 逐键说明：`model_dir`（必填，也可用环境变量）、`model_size`（档位）、`det_model` / `rec_model` /
+  `rec_keys`（含"没有 `keys.txt` 时读同目录 `inference.yml`"的说明）、`det_*` 四个检测参数、
+  `rec_batch_size` / `rec_max_width`、`idle_release_ms` 三种取值的含义、以及五个可选阶段的模型路径与阈值；
+  每项后面括号里写默认值，和 `ocr_config.h` 保持一致；
+- `args:` 示例只留必填与常用的三项（`model_dir` / `model_size` / `idle_release_ms`），
+  可选阶段用注释列出相对 `model_dir` 的路径，需要时去掉注释即可；
+- 样例保持 `enabled: false`，模型不入库，下载地址指向插件 README。
+
+核对方式：
+
+- 配置里的键与 `applyConfigJson` 逐个对上，`model_dir` 相对进程当前目录、阶段路径相对 `model_dir`
+  的说明与 `resolvePath` 的用法一致；
+- `agentxx_test/plugin/test_paddle_ocr.cpp` 的配置用例补上 `layout_threshold` 与 `table_model`，
+  让示例里出现的键都有解析断言；
+- `agentxx.exe --dump-config` 打印的插件行是
+  `agentxx_paddle_ocr [disabled] args=[model_dir, model_size, idle_release_ms]`，`config issues[0]`；
+- `agentxx_test --log-level warn paddle_ocr config_keys config_loader config_validation boundaries`
+  → 819 项通过（原来 817，新增两条断言）。
+
+剩余：移动端只做了构建分支与平台声明，没有交叉编译实测；静态库链接分支仍是占位库验证。
+
 
