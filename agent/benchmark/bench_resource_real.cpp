@@ -3,7 +3,7 @@
 // - resource_server_only    : 真实 server 子进程单独运行 (无客户端常驻, bench 内 WS 客户端驱动负载)
 // - resource_real_tui_child : 真实 TUI 子进程 (伪终端驱动, 等同用户敲键盘) + 真实 server 子进程
 // - resource_plugin_attrib  : 逐插件加载/卸载的边际内存占用与回收量
-// - resource_tui_longctx    : 真实 TUI 长上下文, 累计内容 20M/100M/200M/1G/2G 五档
+// - resource_tui_longctx    : 真实 TUI 长上下文, 7 档: 活上下文 100K/200K token + 累计内容 20M/100M/200M/1G/2G
 // - resource_server_longctx : 仅 server 形态的同规格长上下文 (无界面线程、无客户端插件)
 //
 // 目标: 在尽量贴近真实使用的运行形态下采集内存/CPU/渲染性能数据, 并给出
@@ -1955,7 +1955,7 @@ inline StreamingLlmSim
     return sim;
 }
 
-/// 解析逗号分隔的采样点, 单位是**累计内容字节** (空项忽略)
+/// 解析逗号分隔的尺寸列表, 单位是**字节** (空项忽略)
 /// - 支持 `K` / `M` / `G` 后缀 (1024 进制, 大小写不敏感): `20M` = 20 MiB
 /// - 纯数字按字节解释
 inline std::vector<size_t> parseSizePoints(std::string_view text) {
@@ -2004,7 +2004,7 @@ inline std::vector<size_t> parseSizePoints(std::string_view text) {
 }
 
 /// 采样点名字: 20971520 -> ctx20mb, 2147483648 -> ctx2gb
-/// - 一律带 `b` 后缀: 本场景的量是**字节**, 与旧批次按 token 命名的 `ctx2m` 区分开
+/// - 一律带 `b` 后缀: 本场景的量是**字节**, 与按 token 命名的 `ctx100k` 区分开
 inline std::string sizePointName(size_t bytes) {
     constexpr size_t kKib = 1024ull;
     constexpr size_t kMib = 1024ull * 1024ull;
@@ -2019,6 +2019,69 @@ inline std::string sizePointName(size_t bytes) {
         return fmt::format("ctx{}kb", bytes / kKib);
     }
     return fmt::format("ctx{}b", bytes);
+}
+
+/// 一个采样点: 按活上下文 token 或累计内容字节
+struct CtxPoint {
+    size_t value  = 0;
+    bool   tokens = false; ///< true = 活上下文 token 数; false = 累计内容字节
+};
+
+/// 采样点名字: token 档 `ctx100k` / `ctx1m`, 字节档沿用 [sizePointName] (`ctx20mb`)
+inline std::string ctxPointName(const CtxPoint& point) {
+    if (!point.tokens) {
+        return sizePointName(point.value);
+    }
+    constexpr size_t kKib = 1024ull;
+    constexpr size_t kMib = 1024ull * 1024ull;
+    if (point.value != 0 && point.value % kMib == 0) {
+        return fmt::format("ctx{}m", point.value / kMib);
+    }
+    if (point.value != 0 && point.value % kKib == 0) {
+        return fmt::format("ctx{}k", point.value / kKib);
+    }
+    return fmt::format("ctx{}", point.value);
+}
+
+/// 解析采样点列表 (空项忽略)
+/// - `tok` 前缀 = **活上下文 token** 数 (`tok100K` = 102,400 token), 其余按
+///   累计内容字节解析 (支持 K/M/G); 默认 `tok100K,tok200K,20M,100M,200M,1G,2G`
+inline std::vector<CtxPoint> parseCtxPoints(std::string_view text) {
+    std::vector<CtxPoint> out;
+    size_t                start = 0;
+    while (start <= text.size()) {
+        size_t comma = text.find(',', start);
+        if (comma == std::string_view::npos) {
+            comma = text.size();
+        }
+        std::string item{text.substr(start, comma - start)};
+        item.erase(std::remove_if(item.begin(), item.end(), [](unsigned char c) {
+                       return std::isspace(c) != 0;
+                   }),
+                   item.end());
+        if (!item.empty()) {
+            CtxPoint         point;
+            std::string_view rest{item};
+            // `tok` 前缀大小写不敏感
+            if (rest.size() > 3
+                && std::tolower(static_cast<unsigned char>(rest[0])) == 't'
+                && std::tolower(static_cast<unsigned char>(rest[1])) == 'o'
+                && std::tolower(static_cast<unsigned char>(rest[2])) == 'k') {
+                point.tokens = true;
+                rest         = rest.substr(3);
+            }
+            const auto parsed = parseSizePoints(rest);
+            if (!parsed.empty()) {
+                point.value = parsed.front();
+                out.push_back(point);
+            }
+        }
+        if (comma == text.size()) {
+            break;
+        }
+        start = comma + 1;
+    }
+    return out;
 }
 
 /// 采集逻辑内存 (agent 会话 + TUI 侧 + 会话库磁盘), 与 real_tui 场景同一套统计口径
@@ -2055,20 +2118,30 @@ inline void collectLogicalForLongCtx(
 
 } // namespace
 
-/// 场景 5/6: 长上下文 (真实流式回复 + 累计内容到 GB 级; 两种形态共用一套驱动)
+/// 场景 5/6: 上下文 7 档 (100K/200K token + 累计内容 20M/100M/200M/1G/2G)
 ///
 /// 两种形态的创建方式与采样点完全一致, 只有"客户端有没有界面"不同:
 /// - `withTui = true` (`resource_tui_longctx`): 创建的内容与 `real_tui` 相同
 ///   (AgentHost + 插件 + Channel + 真实 FTXUI + 会话库), 回复逐帧渲染;
 /// - `withTui = false` (`resource_server_longctx`): 服务端侧创建的内容不变, 客户端只作为
 ///   协议端点 (不启动 FTXUI、不加载客户端插件), 回答"只跑 server 时常驻内存/每轮耗时多少"。
-///   同一档位与 TUI 形态的 RSS 差值, 就是界面线程 + 客户端插件 + 渲染缓存的代价。
+///   同一档与 TUI 形态的 RSS 差值, 就是界面线程 + 客户端插件 + 渲染缓存的代价。
 ///
 /// 逐轮真实对话: 每轮发若干条 `msgBytes` 用户消息, mock LLM 把回复切成多帧流式吐回,
-/// 累计内容字节到采样点就采一次内存/上下文/渲染数据。
+/// 到采样点就采一次内存/上下文/渲染数据。
+///
+/// **两种采样点**:
+/// - **token 档** (`tok100K` / `tok200K`): 用真实轮次把**活上下文**推到目标 token 数;
+///   注入展示历史不会进 LLM 上下文, 所以这两档只能逐轮对话。它们与旧 `ctx100k` /
+///   `ctx200k` 同名、同一量级, 并且都在压缩触发点以下, 结果可以直接对比。
+/// - **字节档** (`20M` / `100M` / ...): 累计内容字节 (用户消息 + 回复 + 注入历史)。
+///
+/// **压缩约定**: 中间件在"上下文达到模型上限的 75%"时自动压缩, 场景统一把触发点
+/// 定在 500K token (`COMPACT_AT`), 模型上限 = 500K × 4/3, 因此 100K/200K 两档不会被
+/// 压缩影响。
 ///
 /// **累计内容怎么来到 GB 级** (两个模式):
-/// - `history` (默认): 先用真实轮次累积到 `REAL_BYTES`, 之后每个采样点把差额通过
+/// - `history` (默认): 先用真实轮次累积到 `REAL_BYTES`, 之后每个字节档把差额通过
 ///   展示历史的写入入口 (`Session::appendViewMessage`, 与真实轮次同一条落库路径)
 ///   按条注入, 再跑一轮真实对话后采样。回答的是"会话历史 N GB 时常驻内存多少"。
 /// - `turns`: 全部用真实轮次累积 (不注入历史)。真实轮次有约 140 ms/轮的地板
@@ -2077,8 +2150,9 @@ inline void collectLogicalForLongCtx(
 ///
 /// - 环境变量 (均可选, 括号内为默认值; 前缀 `AGENTXX_TUI_CTX_` 为 TUI 形态,
 ///   `AGENTXX_SRV_CTX_` 为仅 server 形态, 下面按 TUI 前缀列出):
-///     - `..._POINTS` (20M,100M,200M,1G,2G) 采样点: **累计内容字节**
-///       (支持 K/M/G 后缀, 1024 进制); 累计量 = 用户消息字节 + 回复字节 + 注入历史字节
+///     - `..._POINTS` (tok100K,tok200K,20M,100M,200M,1G,2G) 采样点: `tok` 前缀按
+///       **活上下文 token** 解析 (100K = 102,400), 其余按**累计内容字节**解析
+///       (支持 K/M/G 后缀, 1024 进制); 字节档累计量 = 用户消息 + 回复 + 注入历史
 ///     - `..._MODE` (history) `history` = 超出真实轮次预算的部分注入历史;
 ///       `turns` = 全部真实轮次
 ///     - `..._REAL_BYTES` (2M) `history` 模式下用真实轮次累积多少内容 (支持 K/M/G 后缀)
@@ -2087,12 +2161,14 @@ inline void collectLogicalForLongCtx(
 ///     - `..._MSG_BYTES` (8192) 单条用户消息字节数 (也决定注入历史单条字节数)
 ///     - `..._INPUTS_PER_TURN` (1) 一轮注入多少条消息
 ///     - `..._REPLY_BYTES` (600) mock 回复正文字节数
-///     - `..._MODEL_MAX` (300000) 模型上下文上限 (达 75% 触发自动压缩)
+///     - `..._COMPACT_AT` (500K) 压缩触发点 (token, 支持 K/M); 模型上限取它的 4/3
+///     - `..._MODEL_MAX` (0 = 由 `COMPACT_AT` 推算) 显式指定模型上下文上限
 ///     - `..._STREAM_CHUNKS` (48) 回复切成多少个 SSE 帧
 ///     - `..._CHUNK_DELAY_MS` (1) 帧间停顿 (毫秒)
 ///     - `..._PLUGINS` (1) 是否加载 5 个基准插件 (仅 server 形态的客户端插件恒不加载)
 ///     - `..._SESSION_STORE` (1) 是否启用会话库 (关掉后展示历史不淘汰)
 ///     - `..._MAX_ROUNDS` (20000) 驱动批次上限 (一批 = 一轮)
+///     - `..._MAX_POINT_ROUNDS` (2000) token 档单个采样点的轮数上限
 ///     - `..._ROUND_TIMEOUT_MS` (180000) 单批等待上限
 static void runLongCtxScenario(bool withTui) {
 #ifndef AGENTXX_BUILD_CLIENT
@@ -2134,8 +2210,8 @@ static void runLongCtxScenario(bool withTui) {
         return parsed.empty() ? def : parsed.front();
     };
 
-    const auto  points    = parseSizePoints(
-        envText("POINTS", "20M,100M,200M,1G,2G")
+    const auto  points    = parseCtxPoints(
+        envText("POINTS", "tok100K,tok200K,20M,100M,200M,1G,2G")
     );
     const std::string mode = envText("MODE", "history");
     const size_t msgBytes  = envSize("MSG_BYTES", 8192);
@@ -2144,13 +2220,20 @@ static void runLongCtxScenario(bool withTui) {
                                  ? std::numeric_limits<size_t>::max()
                                  : envBytes("REAL_BYTES", 2 * 1024 * 1024);
     const bool   resyncAfterSeed = envSize("RESYNC", 1) != 0;
-    const size_t modelMax  = envSize("MODEL_MAX", 300000);
+    // 压缩触发点: 中间件在"上下文达到模型上限 75%"时自动压缩
+    // (见 middlewares/summarization.cpp), 所以模型上限 = 触发点 × 4/3。
+    // 默认 500K (512,000) token 触发; `MODEL_MAX` 可显式覆盖 (优先)。
+    const size_t compactAt   = envBytes("COMPACT_AT", 500 * 1024);
+    const size_t modelMaxEnv = envSize("MODEL_MAX", 0);
+    const size_t modelMax    = modelMaxEnv != 0 ? modelMaxEnv : compactAt * 4 / 3;
     const size_t chunks    = envSize("STREAM_CHUNKS", 48);
     const int    chunkMs   = static_cast<int>(envSize("CHUNK_DELAY_MS", 1));
     const size_t replyBytes = envSize("REPLY_BYTES", 600);
     const bool   usePlugins = envSize("PLUGINS", 1) != 0;
     const bool   useStore   = envSize("SESSION_STORE", 1) != 0;
     const size_t maxRounds  = envSize("MAX_ROUNDS", 20000);
+    // token 档的轮数上限: 防止"压缩后上下文降下来"时无限追赶
+    const size_t maxPointRounds = envSize("MAX_POINT_ROUNDS", 2000);
     const int    roundTimeoutMs = static_cast<int>(envSize("ROUND_TIMEOUT_MS", 180000));
 
     if (points.empty()) {
@@ -2745,73 +2828,97 @@ static void runLongCtxScenario(bool withTui) {
     };
 
     while (nextPoint < points.size() && round < maxRounds) {
-        const size_t target = points[nextPoint];
+        const CtxPoint point    = points[nextPoint];
+        const size_t   target   = point.value;
+        int64_t        seedMs   = 0;
+        int64_t        resyncMs = 0;
 
-        // (1) 真实轮次累积: 到采样点或真实轮次预算为止
-        while (cumulative < target && cumulative < realBytes && round < maxRounds) {
-            if (!driveOneBurst()) {
-                break;
-            }
-        }
-        // (2) 差额注入展示历史 (history 模式)
-        int64_t seedMs   = 0;
-        int64_t resyncMs = 0;
-        if (cumulative < target) {
-            const auto   seedStart = std::chrono::steady_clock::now();
-            const size_t need      = target - cumulative;
-            const size_t rows      = seedHistory(need);
-            const size_t seeded    = rows * msgBytes;
-            seedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                         std::chrono::steady_clock::now() - seedStart
-            )
-                         .count();
-            seededTotal += seeded;
-            cumulative  += seeded;
-            console << fmt::format(
-                "  {} 注入展示历史 {} ({} 条, 耗时 {:.1f} s), 累计 {}\n",
-                tag,
-                fmtSize(seeded),
-                rows,
-                static_cast<double>(seedMs) / 1000.0,
-                fmtSize(cumulative)
-            );
-            // 注入后让客户端重新同步一次: 让客户端持有"最近 100 条展示历史"
-            // (注入的历史没有经 wire 下发, 不重新同步的话客户端还拿着注入前的窗口)
-            if (resyncAfterSeed) {
-                const auto resyncStart = std::chrono::steady_clock::now();
-                tui->sendToPeer(agent::WireHello{sessionId, "", 0, "", "en", 0, 100});
-                // 等客户端消息数稳定 (尾部同步 + 本地窗口裁剪完成)
-                size_t lastCount = std::numeric_limits<size_t>::max();
-                for (int i = 0; i < 200; ++i) {
-                    size_t now = 0;
-                    if (auto tuiSnap = tui->sharedState().readSnapshot()) {
-                        now = tuiSnap->messages().size();
-                    }
-                    if (now == lastCount) {
-                        break;
-                    }
-                    lastCount = now;
-                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (point.tokens) {
+            // token 档: 注入展示历史不进 LLM 上下文, 只能逐轮真实对话把活上下文推上去
+            size_t live  = readLiveTokens();
+            size_t guard = 0;
+            while (live < target && round < maxRounds && guard < maxPointRounds) {
+                if (!driveOneBurst()) {
+                    break;
                 }
-                resyncMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                               std::chrono::steady_clock::now() - resyncStart
-                )
-                               .count();
+                live = readLiveTokens();
+                ++guard;
             }
-            // 注入后再跑一轮真实对话: 让每个采样点都落在"轮次刚结束"的同一状态,
-            // 同时核实注入的历史不影响后续真实轮次
-            if (round < maxRounds && !driveOneBurst()) {
+            if (live < target) {
+                console << fmt::format(
+                    "  {} 活上下文 {} 未达到采样点 {} (停了 {} 轮), 停止驱动\n",
+                    tag,
+                    live,
+                    target,
+                    guard
+                );
                 break;
             }
-        }
-        if (cumulative < target) {
-            console << fmt::format(
-                "  {} 累计 {} 未达到采样点 {}, 停止驱动\n",
-                tag,
-                fmtSize(cumulative),
-                fmtSize(target)
-            );
-            break;
+        } else {
+            // (1) 真实轮次累积: 到采样点或真实轮次预算为止
+            while (cumulative < target && cumulative < realBytes && round < maxRounds) {
+                if (!driveOneBurst()) {
+                    break;
+                }
+            }
+            // (2) 差额注入展示历史 (history 模式)
+            if (cumulative < target) {
+                const auto   seedStart = std::chrono::steady_clock::now();
+                const size_t need      = target - cumulative;
+                const size_t rows      = seedHistory(need);
+                const size_t seeded    = rows * msgBytes;
+                seedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - seedStart
+                )
+                             .count();
+                seededTotal += seeded;
+                cumulative  += seeded;
+                console << fmt::format(
+                    "  {} 注入展示历史 {} ({} 条, 耗时 {:.1f} s), 累计 {}\n",
+                    tag,
+                    fmtSize(seeded),
+                    rows,
+                    static_cast<double>(seedMs) / 1000.0,
+                    fmtSize(cumulative)
+                );
+                // 注入后让客户端重新同步一次: 让客户端持有"最近 100 条展示历史"
+                // (注入的历史没有经 wire 下发, 不重新同步的话客户端还拿着注入前的窗口)
+                if (resyncAfterSeed) {
+                    const auto resyncStart = std::chrono::steady_clock::now();
+                    tui->sendToPeer(agent::WireHello{sessionId, "", 0, "", "en", 0, 100});
+                    // 等客户端消息数稳定 (尾部同步 + 本地窗口裁剪完成)
+                    size_t lastCount = std::numeric_limits<size_t>::max();
+                    for (int i = 0; i < 200; ++i) {
+                        size_t now = 0;
+                        if (auto tuiSnap = tui->sharedState().readSnapshot()) {
+                            now = tuiSnap->messages().size();
+                        }
+                        if (now == lastCount) {
+                            break;
+                        }
+                        lastCount = now;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    }
+                    resyncMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - resyncStart
+                    )
+                                   .count();
+                }
+                // 注入后再跑一轮真实对话: 让每个采样点都落在"轮次刚结束"的同一状态,
+                // 同时核实注入的历史不影响后续真实轮次
+                if (round < maxRounds && !driveOneBurst()) {
+                    break;
+                }
+            }
+            if (cumulative < target) {
+                console << fmt::format(
+                    "  {} 累计 {} 未达到采样点 {}, 停止驱动\n",
+                    tag,
+                    fmtSize(cumulative),
+                    fmtSize(target)
+                );
+                break;
+            }
         }
 
         {
@@ -2844,7 +2951,7 @@ static void runLongCtxScenario(bool withTui) {
             ResourceResult res;
             res.mode          = scenario;
             res.side          = "self";
-            res.point         = sizePointName(target);
+            res.point         = ctxPointName(point);
             res.tokens        = cumulative;
             res.pluginsAgent  = agent->agentContext->pluginManager
                                     ? agent->agentContext->pluginManager->list().size()
@@ -2895,11 +3002,16 @@ static void runLongCtxScenario(bool withTui) {
             } else {
                 paceNote = "无界面渲染 (仅协议端点)";
             }
+            // token 档的采样条件是活上下文 token 数, 与字节档的说明分开写
+            const std::string pointNote = point.tokens
+                                              ? fmt::format("采样点 活上下文 {} token; ", target)
+                                              : std::string{};
             res.note = fmt::format(
-                "累计内容 {} (真实轮次 {} + 注入历史 {}; 第 {} 轮/共 {} 条); 服务端回报用量 {}"
+                "{}累计内容 {} (真实轮次 {} + 注入历史 {}; 第 {} 轮/共 {} 条); 服务端回报用量 {}"
                 " token; 活上下文 {} / 上限 {} (区间峰值 {}); 压缩 {} 次 (累计 {}); 展示窗口 {}"
                 " 条/{}/总 {} 条; {} {} 条/{}; 内存内容合计 {}; 会话库磁盘 {}; 区间 {} 轮 + 注入"
                 " {:.1f} s/同步 {:.1f} s (每轮均 {:.0f} ms); {}; 传输 client→server {} / server→client {}",
+                pointNote,
                 fmtSize(cumulative),
                 fmtSize(extra.realBytes),
                 fmtSize(extra.seededBytes),

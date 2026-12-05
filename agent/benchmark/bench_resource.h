@@ -29,12 +29,14 @@ void benchResourceRealTuiChild();
 void benchResourcePluginAttrib();
 
 /// 场景 5: 真实 TUI 长上下文 (真实流式回复 + 逐字渲染 + 超限后自动压缩后的稳态)
-/// - 逐轮真实对话, **累计内容字节** 达到 20M/100M/200M/1G/2G 时采样
-///   (真实轮次先累积 2 MB, 其余按差额注入展示历史, 见 `AGENTXX_TUI_CTX_MODE`)
+/// - 逐轮真实对话, 7 个采样点: 活上下文 100K/200K token 两档, 之后是累计内容
+///   20M/100M/200M/1G/2G 五档 (真实轮次先累积 2 MB, 其余按差额注入展示历史,
+///   见 `AGENTXX_TUI_CTX_MODE`)
+/// - 压缩统一约定在活上下文 500K token 时触发 (`AGENTXX_TUI_CTX_COMPACT_AT`)
 /// - 环境变量说明见该函数上方的注释 (AGENTXX_TUI_CTX_*)
 void benchResourceTuiLongCtx();
 
-/// 场景 6: 仅 server 形态的长上下文 (与场景 5 同一套驱动与五档采样点)
+/// 场景 6: 仅 server 形态的长上下文 (与场景 5 同一套驱动与 7 个采样点)
 /// - 同一个进程内创建 server 侧 (AgentHost + 插件 + 会话库 + 会话端点), 客户端只作协议端点:
 ///   不启动 FTXUI、不加载客户端插件
 /// - 与场景 5 同档位的 RSS 差值 = 界面线程 + 客户端插件 + 渲染缓存的代价

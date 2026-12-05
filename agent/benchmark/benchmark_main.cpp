@@ -116,10 +116,10 @@ int main(int argn, char** argv) {
          "Per-plugin marginal memory cost and unload reclaim", agentxx::bench::benchResourcePluginAttrib,
          true},
         {"resource_tui_longctx",
-         "Real TUI long-context turns with streaming replies, sampled at 20M/100M/200M/1G/2G cumulative content bytes (after compaction)",
+         "Real TUI long-context turns with streaming replies, 7 sampling points: 100K/200K live context tokens then 20M/100M/200M/1G/2G cumulative content bytes (compaction at 500K tokens)",
          agentxx::bench::benchResourceTuiLongCtx, true},
         {"resource_server_longctx",
-         "Server-side only long-context turns (no TUI/client plugins), same 20M/100M/200M/1G/2G sampling points",
+         "Server-side only long-context turns (no TUI/client plugins), same 7 sampling points",
          agentxx::bench::benchResourceServerLongCtx, true},
     };
 
