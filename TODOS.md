@@ -14,8 +14,7 @@
 - 允许 agentxx_subagent tool 复用、发送给指定 subagent 会话
 - 框架处理支持 toolcall 参数采用变量取值，比如 edit、write 失败时可以将参数存入 share_store，减少下一次 edit 所需的token
 - 机器人插件提供tool给主程序调用，实现通知
-- share_store 支持 grep、输出到文件等 
-- 插件自定义 tool 特化渲染逻辑顺序重构，提前注册声明特化名
+- share_store 支持 grep、输出到文件等
 - 事件消息特化渲染
 - 中断特化渲染展开，把内容显示到下方
 - 预设异步事件：延时、循环延时、指定时间点

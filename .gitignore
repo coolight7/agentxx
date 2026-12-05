@@ -1,6 +1,8 @@
 /isolation/*
 /package/*
 /resource/temp/*
+/resource/ffmpeg/
+/resource/models/
 /resource/train/
 /resource/benchmark/
 /resource/keys/

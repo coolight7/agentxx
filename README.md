@@ -268,8 +268,7 @@
 - ✅`agentxx_computer_use`windows 系统上控制鼠标键盘
 - ⬜PaddleOCR (图片转文本)
 - ⬜SD.cpp 图片视频生成
-- ⬜FunASR 语音识别
-- ⬜Qwen3-TTS 文本转语音
+- ⬜audio.cpp 语音识别
 
 ### FFI动态库接口
 - ✅[FFI动态库C-Api符号导出](/agent/ffi/); [设计文档](/docs/zh-cn/design/ffi.md); [示例](/agent/example/ffi/)
