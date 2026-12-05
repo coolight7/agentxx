@@ -1,52 +1,153 @@
 # agentxx_paddle_ocr —— PaddleOCR 文字识别插件
 # - 默认: 独立动态库 (SHARED)
 # - 内置模式: 源文件编译为 OBJECT 库合并进 libagentxx
-# - 推理运行时: 链接 ONNX Runtime (onnxruntime.lib / libonnxruntime.so), 运行期需要
-#   同名动态库在主程序目录或系统搜索路径里
+# - 推理运行时: ONNX Runtime 静态链接进插件, 插件不额外依赖第三方动态库;
+#   桌面平台找不到静态库时退回链接动态库, 这时运行期要求同名动态库在主程序目录
 set(PLUGIN_NAME agentxx_paddle_ocr)
 
 # ===== 平台支持判定 =====
-# 目前只在桌面平台验证; 移动端需要先准备对应平台的 ONNX Runtime
+# 五个平台共用同一份源码与插件参数: 模型档位与路径全部由配置决定, 不按平台区分
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/plugin_platform_support.cmake")
-agentxx_plugin_platform_gate(${PLUGIN_NAME} _AGENTXX_PLATFORM_OK windows linux macos)
+agentxx_plugin_platform_gate(${PLUGIN_NAME} _AGENTXX_PLATFORM_OK windows linux macos android ios)
 if (NOT _AGENTXX_PLATFORM_OK)
   return()
 endif ()
 
 # ===== ONNX Runtime =====
-# 目录里要同时有头文件引用 (third_party/onnxruntime 自带) 与链接用的库:
-#   Windows: onnxruntime.lib + onnxruntime.dll
-#   Linux:   libonnxruntime.so
-#   macOS:   libonnxruntime.dylib
+# 目录布局 (resource/libs/onnxruntime):
+#   include/                              头文件
+#   static/<平台>-<架构>/libonnxruntime.a  静态库 (Windows 上是 onnxruntime.lib)
+#   onnxruntime.dll / .lib / .so          桌面平台的动态库, 只在退回动态链接时用
 set(AGENTXX_PADDLE_OCR_ORT_DIR
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../resource/libs/onnxruntime"
-    CACHE PATH "Directory that contains the ONNX Runtime library")
-# 想完全静态链接时, 指向自己编的 ORT 静态库 (--build_shared_lib OFF), 此时不再需要动态库
+    CACHE PATH "ONNX Runtime 目录: include/ 头文件, static/<平台>-<架构>/ 静态库")
 set(AGENTXX_PADDLE_OCR_ORT_STATIC_LIB
     ""
-    CACHE FILEPATH "Optional static ONNX Runtime library; empty means link the shared one")
+    CACHE FILEPATH "显式指定 ONNX Runtime 静态库; 留空时在 ORT 目录里按平台查找")
+set(AGENTXX_PADDLE_OCR_ORT_EXTRA_LIBS
+    ""
+    CACHE STRING "静态链接时追加的库 (例如厂商运行时), 用分号分隔")
+set(AGENTXX_PADDLE_OCR_REQUIRE_STATIC
+    OFF
+    CACHE BOOL "为 ON 时找不到静态库就跳过本插件")
 
-if (WIN32)
-  set(_ORT_SHARED "${AGENTXX_PADDLE_OCR_ORT_DIR}/onnxruntime.dll")
-  set(_ORT_LINK "${AGENTXX_PADDLE_OCR_ORT_DIR}/onnxruntime.lib")
-elseif (APPLE)
-  set(_ORT_SHARED "${AGENTXX_PADDLE_OCR_ORT_DIR}/libonnxruntime.dylib")
-  set(_ORT_LINK "${AGENTXX_PADDLE_OCR_ORT_DIR}/libonnxruntime.dylib")
-else ()
-  set(_ORT_SHARED "${AGENTXX_PADDLE_OCR_ORT_DIR}/libonnxruntime.so")
-  set(_ORT_LINK "${AGENTXX_PADDLE_OCR_ORT_DIR}/libonnxruntime.so")
+# 平台-架构标签: 静态库放在 static/<标签>/ 下
+set(_ORT_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
+if (XX_IS_ANDROID_D AND CMAKE_ANDROID_ARCH_ABI)
+  if (CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+    set(_ORT_ARCH "arm64")
+  elseif (CMAKE_ANDROID_ARCH_ABI STREQUAL "armeabi-v7a")
+    set(_ORT_ARCH "armv7")
+  else ()
+    set(_ORT_ARCH "${CMAKE_ANDROID_ARCH_ABI}")
+  endif ()
+elseif (APPLE AND CMAKE_OSX_ARCHITECTURES)
+  list(GET CMAKE_OSX_ARCHITECTURES 0 _ORT_ARCH)
 endif ()
+string(TOLOWER "${_ORT_ARCH}" _ORT_ARCH)
+if (_ORT_ARCH STREQUAL "amd64" OR _ORT_ARCH STREQUAL "x86_64")
+  set(_ORT_ARCH "x64")
+elseif (_ORT_ARCH STREQUAL "arm64ec")
+  set(_ORT_ARCH "arm64")
+endif ()
+
+if (XX_IS_WIN_D)
+  set(_ORT_PLATFORM "win")
+elseif (XX_IS_ANDROID_D)
+  set(_ORT_PLATFORM "android")
+elseif (XX_IS_IOS_D)
+  set(_ORT_PLATFORM "ios")
+elseif (XX_IS_MACOS_D)
+  set(_ORT_PLATFORM "macos")
+else ()
+  set(_ORT_PLATFORM "linux")
+endif ()
+set(_ORT_TAG "${_ORT_PLATFORM}-${_ORT_ARCH}")
+
+if (XX_IS_WIN_D)
+  set(_ORT_STATIC_NAMES "onnxruntime.lib")
+else ()
+  set(_ORT_STATIC_NAMES "libonnxruntime.a" "onnxruntime.a")
+endif ()
+
+set(_ORT_LINK "")
+set(_ORT_LINK_IS_STATIC OFF)
+set(_ORT_SHARED_RUNTIME "")
 
 if (AGENTXX_PADDLE_OCR_ORT_STATIC_LIB)
+  if (NOT EXISTS "${AGENTXX_PADDLE_OCR_ORT_STATIC_LIB}")
+    message(FATAL_ERROR "[${PLUGIN_NAME}] AGENTXX_PADDLE_OCR_ORT_STATIC_LIB not found: "
+                        "${AGENTXX_PADDLE_OCR_ORT_STATIC_LIB}")
+  endif ()
   set(_ORT_LINK "${AGENTXX_PADDLE_OCR_ORT_STATIC_LIB}")
-  set(_ORT_SHARED "")
+  set(_ORT_LINK_IS_STATIC ON)
+else ()
+  foreach (_dir IN ITEMS "${AGENTXX_PADDLE_OCR_ORT_DIR}/static/${_ORT_TAG}"
+    "${AGENTXX_PADDLE_OCR_ORT_DIR}/static")
+    if (_ORT_LINK)
+      break()
+    endif ()
+    foreach (_name IN LISTS _ORT_STATIC_NAMES)
+      if (EXISTS "${_dir}/${_name}")
+        set(_ORT_LINK "${_dir}/${_name}")
+        set(_ORT_LINK_IS_STATIC ON)
+        break()
+      endif ()
+    endforeach ()
+  endforeach ()
 endif ()
 
-if (NOT EXISTS "${_ORT_LINK}")
-  message(STATUS "[${PLUGIN_NAME}] ONNX Runtime library not found at ${_ORT_LINK}; "
-                 "plugin skipped (put the runtime library into ${AGENTXX_PADDLE_OCR_ORT_DIR})")
-  return()
+if (NOT _ORT_LINK)
+  # 移动端不加载第三方动态库: 没有静态库就直接跳过, 不退回动态链接
+  if (XX_IS_ANDROID_D OR XX_IS_IOS_D OR AGENTXX_PADDLE_OCR_REQUIRE_STATIC)
+    message(STATUS "[${PLUGIN_NAME}] static ONNX Runtime not found under "
+                   "${AGENTXX_PADDLE_OCR_ORT_DIR}/static/${_ORT_TAG}; plugin skipped")
+    return()
+  endif ()
+  if (XX_IS_WIN_D)
+    set(_ORT_LINK "${AGENTXX_PADDLE_OCR_ORT_DIR}/onnxruntime.lib")
+    set(_ORT_SHARED_RUNTIME "${AGENTXX_PADDLE_OCR_ORT_DIR}/onnxruntime.dll")
+  elseif (APPLE)
+    set(_ORT_LINK "${AGENTXX_PADDLE_OCR_ORT_DIR}/libonnxruntime.dylib")
+    set(_ORT_SHARED_RUNTIME "${_ORT_LINK}")
+  else ()
+    set(_ORT_LINK "${AGENTXX_PADDLE_OCR_ORT_DIR}/libonnxruntime.so")
+    set(_ORT_SHARED_RUNTIME "${_ORT_LINK}")
+  endif ()
+  if (NOT EXISTS "${_ORT_LINK}")
+    message(STATUS "[${PLUGIN_NAME}] ONNX Runtime not found under "
+                   "${AGENTXX_PADDLE_OCR_ORT_DIR}; plugin skipped "
+                   "(put a static library into static/${_ORT_TAG}/)")
+    return()
+  endif ()
+  message(STATUS "[${PLUGIN_NAME}] linking shared ONNX Runtime; the plugin needs "
+                 "${_ORT_SHARED_RUNTIME} next to the executable")
+else ()
+  message(STATUS "[${PLUGIN_NAME}] linking static ONNX Runtime: ${_ORT_LINK}")
 endif ()
+
+# 链接 ONNX Runtime 及其在目标平台上需要的系统库
+function(agentxx_paddle_ocr_link_runtime target)
+  target_link_libraries(${target} PRIVATE "${_ORT_LINK}" ${CMAKE_DL_LIBS})
+  if (NOT _ORT_LINK_IS_STATIC)
+    return()
+  endif ()
+  if (XX_IS_WIN_D)
+    target_link_libraries(${target} PRIVATE
+      advapi32 shell32 ole32 ws2_32 dbghelp shlwapi userenv crypt32)
+  elseif (XX_IS_ANDROID_D)
+    target_link_libraries(${target} PRIVATE log android)
+  elseif (XX_IS_IOS_D OR XX_IS_MACOS_D)
+    target_link_libraries(${target} PRIVATE
+      "-framework Foundation" "-framework CoreFoundation"
+      "-framework CoreML" "-framework Accelerate")
+  else ()
+    target_link_libraries(${target} PRIVATE pthread m)
+  endif ()
+  if (AGENTXX_PADDLE_OCR_ORT_EXTRA_LIBS)
+    target_link_libraries(${target} PRIVATE ${AGENTXX_PADDLE_OCR_ORT_EXTRA_LIBS})
+  endif ()
+endfunction()
 
 set(_OCR_CORE_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/ocr_config.cpp
@@ -56,6 +157,7 @@ set(_OCR_CORE_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/image_io.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/image_ops.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/layout_engine.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/model_yaml.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/onnx_runtime.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ppocr_engine.cpp
 )
@@ -67,23 +169,24 @@ set(_OCR_SOURCES
 set(_OCR_INCLUDES
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime"
+  "${AGENTXX_PADDLE_OCR_ORT_DIR}/include"
   "${AGENTXX_LIB_INCLUDE_DIR}"
   "${AGENTXX_INSTALL_DIR}/include/"
 )
 
-# 运行库放到主程序目录: 插件加载器用的是普通 LoadLibraryW, 依赖库按
+# 动态链接时把运行库放到主程序目录: 插件加载器用的是普通 LoadLibraryW, 依赖库按
 # "可执行文件目录 → 系统目录 → PATH" 的顺序查找, 插件目录不在其中
 function(agentxx_paddle_ocr_copy_runtime target)
-  if (NOT _ORT_SHARED OR NOT EXISTS "${_ORT_SHARED}")
+  if (NOT _ORT_SHARED_RUNTIME OR NOT EXISTS "${_ORT_SHARED_RUNTIME}")
     return()
   endif ()
   add_custom_command(TARGET ${target} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-      "${_ORT_SHARED}" "${AGENTXX_EXEC_INSTALL_PREFIX}/"
+      "${_ORT_SHARED_RUNTIME}" "${AGENTXX_EXEC_INSTALL_PREFIX}/"
     COMMENT "Copy ONNX Runtime next to the executable")
   add_custom_command(TARGET ${target} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-      "${_ORT_SHARED}" "${AGENTXX_EXEC_INSTALL_PREFIX}/plugins/${PLUGIN_NAME}/"
+      "${_ORT_SHARED_RUNTIME}" "${AGENTXX_EXEC_INSTALL_PREFIX}/plugins/${PLUGIN_NAME}/"
     COMMENT "Copy ONNX Runtime next to ${PLUGIN_NAME}")
 endfunction()
 
@@ -101,7 +204,8 @@ if (_AGENTXX_ADD_AS_BUILTIN)
     "agentxx_agent_plugin_unmount=agentxx_plugin_agent_builtin_unmount_${PLUGIN_NAME}"
   )
   target_include_directories(${_target} PRIVATE ${_OCR_INCLUDES})
-  target_link_libraries(${_target} PRIVATE cxx_utilxx_base_static ${CMAKE_DL_LIBS} "${_ORT_LINK}")
+  target_link_libraries(${_target} PRIVATE cxx_utilxx_base_static)
+  agentxx_paddle_ocr_link_runtime(${_target})
   set_target_properties(${_target} PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     CXX_STANDARD 26
@@ -128,7 +232,8 @@ if (NOT TARGET cxx_utilxx_base_static)
 endif ()
 
 target_include_directories(${PLUGIN_NAME} PRIVATE ${_OCR_INCLUDES})
-target_link_libraries(${PLUGIN_NAME} PRIVATE cxx_utilxx_base_static ${CMAKE_DL_LIBS} "${_ORT_LINK}")
+target_link_libraries(${PLUGIN_NAME} PRIVATE cxx_utilxx_base_static)
+agentxx_paddle_ocr_link_runtime(${PLUGIN_NAME})
 target_link_directories(${PLUGIN_NAME} PRIVATE "${AGENTXX_INSTALL_DIR}/lib/")
 
 set_target_properties(${PLUGIN_NAME} PROPERTIES
@@ -159,8 +264,8 @@ add_executable(agentxx_paddle_ocr_selftest EXCLUDE_FROM_ALL
   ${_OCR_CORE_SOURCES}
 )
 target_include_directories(agentxx_paddle_ocr_selftest PRIVATE ${_OCR_INCLUDES})
-target_link_libraries(agentxx_paddle_ocr_selftest PRIVATE
-  cxx_utilxx_base_static ${CMAKE_DL_LIBS} "${_ORT_LINK}")
+target_link_libraries(agentxx_paddle_ocr_selftest PRIVATE cxx_utilxx_base_static)
+agentxx_paddle_ocr_link_runtime(agentxx_paddle_ocr_selftest)
 set_target_properties(agentxx_paddle_ocr_selftest PROPERTIES
   CXX_STANDARD 26
   CXX_STANDARD_REQUIRED OFF

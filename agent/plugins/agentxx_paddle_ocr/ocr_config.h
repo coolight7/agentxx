@@ -12,8 +12,9 @@ namespace agentxx_paddle_ocr {
 /// 可选阶段 (方向分类、版面、表格、公式、去扭曲) 都按"给没给模型路径"判断是否启用,
 /// 没给就整段跳过, 不影响基础识别。
 struct OcrConfig {
-    /// 模型根目录; 相对路径按会话工作目录解析
-    std::string modelDir = "resource/models/paddleocr";
+    /// 模型根目录; 相对路径按进程当前目录解析, 建议在移动端与部署环境用绝对路径
+    /// - 默认空: 模型放哪由使用方在配置里指定, 各平台一致, 不按系统区分
+    std::string modelDir;
 
     /// 模型档位: `tiny` / `small` / `medium` (体积与精度递增)
     /// - 只在下面的具体路径为空时决定默认路径, 单独指定路径时以路径为准

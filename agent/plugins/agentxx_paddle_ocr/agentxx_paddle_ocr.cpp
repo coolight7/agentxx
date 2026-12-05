@@ -227,7 +227,15 @@ static asio::awaitable<void> startSetupAsync(PaddleOcrCtx& ctx) {
     });
 
     // 只做提示: 模型在第一次调用时加载, 启动阶段不占内存也不阻塞
-    std::string message = std::string{kPluginName} + ": model_dir=" + config.modelDir
+    if (config.modelDir.empty()) {
+        ctx.log.warn(
+            std::string{kPluginName}
+            + ": model_dir is not configured; set plugin args model_dir to the folder "
+              "that contains ppocr_v6/ (and the optional layout/)"
+        );
+    }
+    std::string message = std::string{kPluginName} + ": model_dir="
+                          + (config.modelDir.empty() ? std::string{"<not set>"} : config.modelDir)
                           + ", model_size=" + config.modelSize;
     char        idle[64];
     std::snprintf(

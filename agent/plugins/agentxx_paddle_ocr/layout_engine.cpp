@@ -2,6 +2,7 @@
 #include "layout_engine.h"
 
 #include "image_ops.h"
+#include "ocr_config.h"
 #include "ocr_layout.h"
 
 #include <algorithm>
@@ -50,8 +51,8 @@ std::string lowerCase(std::string_view text) {
 }
 
 bool debugEnabled() {
-    const char* value = std::getenv("AGENTXX_PADDLE_OCR_DEBUG");
-    return value != nullptr && value[0] != '\0' && std::string_view{value} != "0";
+    const std::string value = readEnvVar("AGENTXX_PADDLE_OCR_DEBUG");
+    return !value.empty() && value != "0";
 }
 
 /// 找一个形状像 [1, N, 4] 或 [N, 4] 的普通框输出
