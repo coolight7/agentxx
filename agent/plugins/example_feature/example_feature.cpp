@@ -117,8 +117,12 @@ static asio::awaitable<void>
 
     // 0. 命令表 (agentxx.agent.control): 把两条命令开放给脚本 / MCP / 别的插件
     //    - 表缺失时降级 (主程序较旧), 不影响插件加载
+    //    - 注册被拒同样只记日志: 控制面只装在根 agent 上, 子 agent 与嵌入方程序没有,
+    //      命令面用不了时, 后面的功能埋点与广播订阅照常登记
     //    - 注册完成后命令立即生效; 卸载时由主程序按挂载记录撤销
     if (ctx.iface.control && ctx.iface.control->register_command) {
+        // 两条命令都注册成功才做下面的 app.ping 探测
+        bool commandsReady = true;
         struct CommandSeed {
             const char* name;
             const char* summary;
@@ -153,15 +157,16 @@ static asio::awaitable<void>
                 return ctx.iface.control->register_command(ctx.host, &raw, &spec, cb, ud, err);
             });
             if (!r.ok()) {
-                throw std::runtime_error{
-                    fmt::format("example_feature: register_command({}) rejected: {}",
-                                seed.name,
-                                r.accepted() ? std::string(r.text()) : r.startError)
-                };
+                commandsReady = false;
+                ctx.log.warn(fmt::format(
+                    "example_feature: register_command({}) rejected, command face disabled: {}",
+                    seed.name,
+                    r.accepted() ? std::string(r.text()) : r.startError
+                ));
             }
         }
         // 顺手调一下内置命令, 验证“插件 → 命令”这条路是通的
-        {
+        if (commandsReady) {
             AgentxxPluginCommandRequest req{};
             req.struct_size = sizeof(AgentxxPluginCommandRequest);
             req.cmd         = PluginStringView::from(std::string_view{"app.ping"});

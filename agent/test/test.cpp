@@ -70,6 +70,7 @@
 #include "agentxx-test/core/test_settings_db.h"
 #include "agentxx-test/core/test_share_store.h"
 #include "agentxx-test/core/test_shutdown_stages.h"
+#include "agentxx-test/core/test_startup_check.h"
 #include "agentxx-test/core/test_storage_consistency.h"
 #include "agentxx-test/core/test_string_tools.h"
 #include "agentxx-test/core/test_string_util.h"
@@ -602,6 +603,7 @@ int main(int argn, char** argv) {
                 co_await run("prompt_sources", agentxx::test::run_prompt_source_tests);
                 co_await run("prompt_cache_prefix", agentxx::test::run_prompt_cache_prefix_tests);
                 co_await run("assembly_snapshot_io", agentxx::test::run_assembly_snapshot_tests);
+                co_await run("startup_check", agentxx::test::run_startup_check_tests);
                 co_await run("shutdown_stages", agentxx::test::run_shutdown_stage_tests);
 
                 co_await run("anthropic_provider", agentxx::test::run_anthropic_provider_tests);

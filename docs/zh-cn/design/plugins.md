@@ -1015,6 +1015,12 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自�
   `agentxx.client.layout` = 主程序会上报展示区域尺寸 (事件 + 快照)。插件在
   `get_client_state().interfaces` 里查这些名字决定推送"新组件"还是降级为旧 kind;
   老主程序不认识这些名字 → 插件降级, 不报错、不静默丢内容。
+- agent 侧依赖按 `agentxx.agent.<表名>` 写 (`agentxx.agent.tools` / `.config` /
+  `.capabilities` / `.cancel` …), 与本项目既有清单一致。通用表 (log / json / config /
+  plugins / broadcasts / scheduler / tasks / cancel / capabilities) 两侧都由插件框架
+  提供, 但清单里的名字仍要带侧前缀: 不带 `agentxx.agent.` / `agentxx.client.` 前缀的
+  名字会被两侧一起核对, 而 client 主程序的支持集只有 `agentxx.client.*` 能力名,
+  写成 `pluginxx.config` 之类会在加载时被报成"不支持的可选接口"。
 
 ### 9.1 客户端 UI 组件描述（界面描述层 `cxx_pluginxx_ui`）
 

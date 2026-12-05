@@ -350,9 +350,13 @@ ConfigValidationReport validateAgentConfig(const AgentConfig& config) {
     }
 
     // ---- 插件声明 ----
+    // 禁用条目不会加载: 不参与下面的写法校验, 启用后才需要它们成立
     for (size_t i = 0; i < config.plugins.size(); ++i) {
         const auto& plugin = config.plugins[i];
-        const auto  key    = indexed("plugin.list", i);
+        if (!plugin.enabled) {
+            continue;
+        }
+        const auto key = indexed("plugin.list", i);
         if (plugin.path.empty()) {
             addIssue(report, ConfigIssueLevel::Warning, key, "empty `path`, entry is ignored");
         }
@@ -370,11 +374,15 @@ ConfigValidationReport validateAgentConfig(const AgentConfig& config) {
         }
     }
     // 同一文件/目录被声明多次: 第二次加载会因重名工具被拒绝 (日志里容易被忽略)
+    // 只比较会加载的条目 (启用); 禁用条目不影响加载结果, 与它重复不算冲突
     for (size_t i = 0; i < config.plugins.size(); ++i) {
-        if (config.plugins[i].path.empty()) {
+        if (!config.plugins[i].enabled || config.plugins[i].path.empty()) {
             continue;
         }
         for (size_t j = i + 1; j < config.plugins.size(); ++j) {
+            if (!config.plugins[j].enabled) {
+                continue;
+            }
             if (config.plugins[j].path == config.plugins[i].path) {
                 addIssue(
                     report,
@@ -514,9 +522,10 @@ ConfigValidationReport validateConfigPaths(const AgentConfig& config) {
     checkList(config.ragDocsPaths, "rag.paths", true);
 
     // ---- 插件引用的文件/目录 (缺失只警告: 启动时跳过该插件) ----
+    // 禁用条目不会加载, 不检查它的路径 (与启动检查 BaseAgent::verifyStartupAssembly 同一规则)
     for (size_t i = 0; i < config.plugins.size(); ++i) {
         const auto& plugin = config.plugins[i];
-        if (plugin.path.empty() || plugin.path.starts_with("builtin://")) {
+        if (!plugin.enabled || plugin.path.empty() || plugin.path.starts_with("builtin://")) {
             continue;
         }
         std::error_code ec;

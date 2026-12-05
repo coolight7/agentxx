@@ -999,7 +999,12 @@ void BaseAgent::verifyStartupAssembly() const {
     }
 
     // ---- 插件目录: 配置引用的插件文件缺失只告警不阻断 (可选依赖) ----
+    // 禁用条目不参与检查: 它本来就不会加载, 路径存在与否不影响本次启动;
+    // 一起检查会让配置里长期留着的禁用项每次启动都报路径不存在, 看起来像加载失败
     for (const auto& plugin : config->plugins) {
+        if (!plugin.enabled) {
+            continue;
+        }
         if (plugin.path.empty()) {
             XX_LOGW("startup check: plugin entry with empty path is ignored");
             continue;

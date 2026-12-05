@@ -2,9 +2,10 @@
 ///
 /// 覆盖:
 /// - 致命项: 无可用模型、`model.use` 指向不存在的模型、`work_dir` 非绝对路径、
-///   插件 `config` 非绝对路径
+///   插件 `config` 非绝对路径 (只看启用的条目)
 /// - 警告项: 会被夹取的取值、空白名单 + 开启过滤、白黑名单同路径、Deny 模式 + 白名单、
-///   插件路径重复/不存在、资源路径不存在、内存模式 (无 data_dir)
+///   插件路径重复/不存在、资源路径不存在、内存模式 (无 data_dir); 禁用的插件条目不参与
+///   插件相关的路径与写法检查
 /// - 路径可写性: 持久化开启且会话根不可用 → 致命
 /// - 结构化输出与来源标记
 #include "agentxx-test/core/test_config_validation.h"
@@ -142,6 +143,12 @@ TestResult testConfigValidation() {
         auto report = agentxx::agent::validateAgentConfig(cfg);
         XX_TEST_EXPECT_TRUE(report.hasFatal());
 
+        // 同一条目禁用后不参与写法校验: 相对 config 路径不再致命
+        cfg.plugins[0].enabled = false;
+        auto disabledConfigReport = agentxx::agent::validateAgentConfig(cfg);
+        XX_TEST_EXPECT_FALSE(disabledConfigReport.hasFatal());
+        XX_TEST_EXPECT_FALSE(hasKey(disabledConfigReport, "plugin.list[0].config"));
+
         cfg.plugins.clear();
         agentxx::agent::PluginConfig missing;
         missing.path = (fs::path{root} / "not_exists_plugin.dll").string();
@@ -159,6 +166,44 @@ TestResult testConfigValidation() {
         XX_TEST_EXPECT_TRUE(
             messageOf(dupReport, "plugin.list[1]").find("duplicates") != std::string::npos
         );
+
+        // 禁用的插件不会加载: 路径缺失不报 (与启动检查同一规则); 启用后同样的路径要报
+        cfg.plugins.clear();
+        agentxx::agent::PluginConfig disabledMissing;
+        disabledMissing.path    = (fs::path{root} / "not_exists_disabled_plugin.dll").string();
+        disabledMissing.enabled = false;
+        cfg.plugins.push_back(disabledMissing);
+        auto disabledReport = agentxx::agent::validateConfigPaths(cfg);
+        XX_TEST_EXPECT_FALSE(hasKey(disabledReport, "plugin.list[0]"));
+
+        cfg.plugins[0].enabled = true;
+        auto reEnabledReport   = agentxx::agent::validateConfigPaths(cfg);
+        XX_TEST_EXPECT_TRUE(hasKey(reEnabledReport, "plugin.list[0]"));
+
+        // 空 path 只在启用时报; 两个禁用条目同路径不算重复
+        cfg.plugins.clear();
+        agentxx::agent::PluginConfig disabledEmpty;
+        disabledEmpty.enabled = false;
+        cfg.plugins.push_back(disabledEmpty);
+        cfg.plugins.push_back(disabledEmpty);
+        auto disabledEmptyReport = agentxx::agent::validateAgentConfig(cfg);
+        XX_TEST_EXPECT_FALSE(hasKey(disabledEmptyReport, "plugin.list[0]"));
+        XX_TEST_EXPECT_FALSE(hasKey(disabledEmptyReport, "plugin.list[1]"));
+
+        cfg.plugins[0].enabled = true;
+        auto enabledEmptyReport = agentxx::agent::validateAgentConfig(cfg);
+        XX_TEST_EXPECT_TRUE(hasKey(enabledEmptyReport, "plugin.list[0]"));
+
+        // 启用 + 禁用声明同一路径: 只有一份会加载, 不算重复
+        cfg.plugins.clear();
+        agentxx::agent::PluginConfig enabledOne;
+        enabledOne.path = (fs::path{root} / "dup_plugin.dll").string();
+        agentxx::agent::PluginConfig disabledOne = enabledOne;
+        disabledOne.enabled                      = false;
+        cfg.plugins.push_back(enabledOne);
+        cfg.plugins.push_back(disabledOne);
+        auto mixedReport = agentxx::agent::validateAgentConfig(cfg);
+        XX_TEST_EXPECT_FALSE(hasKey(mixedReport, "plugin.list[1]"));
     }
 
     // ---- 权限组合: Deny + 白名单、Pass 模式、白黑名单同路径 ----

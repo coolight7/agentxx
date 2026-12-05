@@ -11,7 +11,7 @@ path/to/agentxx_test --fail-fast        # 遇到失败立即终止
 path/to/agentxx_test string_util regex  # 只跑指定模块
 ```
 
-模块总数: 148 (同步 76 / 异步 72)
+模块总数: 150 (同步 76 / 异步 74)
 
 | 模块 | 调度 | 构建 |
 |---|---|---|
@@ -137,12 +137,14 @@ path/to/agentxx_test string_util regex  # 只跑指定模块
 | `prompt_sources` | 异步 | 通用 |
 | `prompt_cache_prefix` | 异步 | 通用 |
 | `assembly_snapshot_io` | 异步 | 通用 |
+| `startup_check` | 异步 | 通用 |
 | `shutdown_stages` | 异步 | 通用 |
 | `anthropic_provider` | 异步 | 通用 |
 | `plugins` | 异步 | 通用 |
 | `plugin_llm_uncensored` | 异步 | 通用 |
 | `plugin_cleanup` | 异步 | 通用 |
 | `plugin_feature` | 异步 | 通用 |
+| `paddle_ocr` | 异步 | 通用 |
 | `plugin_point` | 异步 | 通用 |
 | `plugin_net` | 异步 | 通用 |
 | `plugin_broadcast` | 异步 | 通用 |
