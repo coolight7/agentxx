@@ -561,7 +561,7 @@ Agentxx maintains a single unified C++ plugin infrastructure. JavaScript script 
 | `agentxx_text_selection_monitor` | Text selection event listener (Windows UIAutomation only). |
 | `agentxx_javascript_engine` | QuickJS execution engine (exports `interpreter.js` capability). |
 | `example_js_execute_command` | JS code execution tool (`example_js_execute_command`; depends on `agentxx_javascript_engine`). |
-| `agentxx_paddle_ocr` | Local OCR: PP-OCRv6 detection/recognition in-process with ONNX Runtime (`paddle_ocr` tool, `plugin.agentxx_paddle_ocr.ocr` capability; `keep_structure` and `markdown` default to `true`). No layout model: tables are not reconstructed and document structure is left to a vision model; `rec_batch_size` defaults to 1 because the ONNX recognition weights are exported for a single sample. |
+| `agentxx_paddle_ocr` | Local OCR: PP-OCRv6 detection/recognition in-process with a linked ONNX Runtime (`paddle_ocr` tool, `plugin.agentxx_paddle_ocr.ocr` capability). A dedicated worker thread runs a task queue; models stay loaded and are released after `idle_release_ms` (default 300000, `0` = release when the queue drains, `< 0` = keep forever). `model_size` selects tiny/small/medium weights; an optional `layout_model` adds PP-DocLayout_plus-L region types and reading order. Only local image files; table/formula/orientation models are not wired yet. |
 
 > **Plugins own their tool prompts (including runtime env probing)**: tool definitions
 > (`description` / `parameters`) are frozen by `register_tool`, so a plugin must finish any

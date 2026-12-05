@@ -1797,15 +1797,22 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 
 ### 13.2 `agentxx_paddle_ocr`：本地 OCR (PP-OCRv6)
 
-- 工具 `paddle_ocr` 与能力 `plugin.agentxx_paddle_ocr.ocr`；模型目录与阈值都由插件参数给，
+- 工具 `paddle_ocr` 与能力 `plugin.agentxx_paddle_ocr.ocr`；模型目录、档位与阈值都由插件参数给，
   参数表见 [插件 README](../../../agent/plugins/agentxx_paddle_ocr/README.md)。
-- PP-OCRv6 检测 + 识别，ONNX Runtime 在插件进程内执行（运行期按路径加载动态库，只用 C API）；
-  模型路径与阈值从 `model_dir` / `det_*` / `rec_*` 读取。图片解码用插件自带的 stb_image，
-  不引入 OpenCV。
-- 输出默认保留段落并转 markdown（`keep_structure` / `markdown`，都默认 `true`）：按行高与
-  行距切段落，项目符号统一成 `- `，CJK 之间不补空格。
-- 文档结构（表格、公式、多栏顺序）不在本插件内，交给带图片输入的视觉模型；
-  限制还包括：ONNX 识别权重按单样本导出、`rec_batch_size` 默认 1；PDF 需要先转成图片。
+- **链接 ONNX Runtime**（构建用 `onnxruntime.lib`，运行期需要同名动态库在主程序目录），不再是
+  运行期 `dlopen`；想完全静态链接可传 `-DAGENTXX_PADDLE_OCR_ORT_STATIC_LIB=`。
+- **专用线程 + 队列**：插件启动时建一条工作线程，工具与能力都往它的队列里提交任务；模型在
+  第一次任务时加载并复用，同一时刻只跑一个任务。
+- **空闲释放**：`idle_release_ms` 控制模型内存的释放时机——`> 0` 空闲这么久后释放（默认
+  300000，即 5 分钟），`0` 表示队列空就释放，`< 0` 表示常驻。
+- **只读本地文件**：网络图片与 PDF 由调用方先转成本地图片，插件不再自己下载。
+- **模型档位**：`model_size` 取 `tiny` / `small` / `medium`，分别对应 1.8+4.5 MB、9.9+21 MB、
+  62+77 MB 的检测与识别权重；单独特定路径仍可用 `det_model` / `rec_model` / `rec_keys` 覆盖。
+- **可选版面阶段**：配置 `layout_model` 后先跑 PP-DocLayout_plus-L（DETR，800×800），
+  按区域类型（标题/正文/表格/图片等）与阅读顺序拼 markdown；未配置时退化为按行高与行距
+  切段落。
+- 限制：表格结构、公式、方向分类（文本行/整页）官方只有 Paddle 权重，尚未接 ONNX；
+  版面阶段的表格只输出区域内的文字行；ONNX 识别权重按单样本导出，`rec_batch_size` 默认 1。
 
 ---
 

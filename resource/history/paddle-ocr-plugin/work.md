@@ -151,3 +151,44 @@ cmake --build agent/build/windows-debug/agentxx_lib_repo-prefix/src/agentxx_lib_
 - 表格不还原成管道表、倾斜文本用轴对齐框裁剪（识别率略低于官方最小面积矩形做法）。
 - `rec_batch_size` 保持 1；换成支持批量的权重后可调大。
 - 英文文档只加了插件表一行，§13.2 的完整说明暂未翻译。
+
+## 8. 后续改动：直接链接、专用线程、三档模型、版面阶段
+
+用户要求：改为直接链接 ONNX Runtime、用本进程内的线程与任务队列而不是额外进程、模型常驻并
+按空闲时间释放、只支持本地文件、下载 tiny/small/medium 三档、把可选模型阶段做成"配置了路径
+才启用"。
+
+改动：
+
+- **链接 ONNX Runtime**：删除 `onnx_engine.cpp`（运行期 `dlopen`）与 `http_util.cpp`（不再下载图片），
+  新增 `onnx_runtime.cpp`：链接 `onnxruntime.lib`，用 `OrtGetApiBase` 取 API 表；输入类型按模型
+  自报的 float32/int64 填；输出支持 float32/int64/int32。CMake 把运行库复制到主程序目录
+  （插件加载器用的是普通 `LoadLibraryW`，依赖库按"可执行文件目录 → 系统目录 → PATH"查找），
+  并支持 `-DAGENTXX_PADDLE_OCR_ORT_STATIC_LIB=` 换成自己编的静态库。
+- **专用线程 + 队列**：新增 `ocr_worker.cpp`；插件启动时起一条线程，工具与能力把任务入队，
+  同一时刻只跑一个任务；`idle_release_ms` 解释为 `> 0` 空闲后释放（默认 300000）、`0` 队列空即释放、
+  `< 0` 常驻，释放时写一行日志。
+- **只读本地文件**：`loadLocalImage` 负责相对路径解析与解码，去掉网络下载与 `agentxx.net` 依赖。
+- **三档模型**：`resource/models/paddleocr/ppocr_v6/{tiny,small,medium}/{det,rec}`；`model_size`
+  决定默认路径，`det_model` / `rec_model` / `rec_keys` 仍可单独覆盖。三档字典分别为 6 904、
+  18 708、18 708 个字符，`keys.txt` 由各自的 `inference.yml` 生成。
+- **版面阶段**：新增 `layout_engine.cpp`（PP-DocLayout_plus-L，输入 `image` 800×800 与
+  `im_shape`/`scale_factor`，导出输出是 `[N,6]` = 类别、分数、x1、y1、x2、y2）。区域按类型渲染
+  （标题加 `#`/`##`、表格用区域文字、图片占位），文字行按中心点归到区域。
+- `ocr_layout.cpp` 增加 `orderRegions` 与 `renderRegions`；测试覆盖档位补全、空闲释放配置、
+  区域排序与渲染。
+
+验证：
+
+- 插件与自检程序构建无警告；`agentxx_test paddle_ocr` 31 项、`boundaries` 22 项、
+  `config_validation` 47 项全部通过。
+- 自检：tiny / small / medium 三档都识别出标题、中文与数字；tiny 与 small 在 `idle_release_ms=0`
+  下确认释放（日志出现释放记录）；版面阶段在样例图上得到 3 个区域并输出 `## PaddleOCR OCR Test`。
+- 控制面端到端（small 档 + 版面，`idle_release_ms=0`）返回带标题的 markdown，耗时 17.7 s（含首次加载）。
+
+未完成：
+
+- 表格结构（SLANet_plus）：模型已下载并跑通推理，但结构 token 解码与单元格行列还原不正确
+  （输出的 token 序列与预期不符），按"宁可不出错"的原则未接入流水线，配置项也一并去掉。
+- 文本行/整页方向分类、公式识别、文档去扭曲：官方只发布 Paddle 权重（无 ONNX），需要
+  paddle2onnx 转换；本次尝试安装 paddlepaddle/paddle2onnx 未完成，未接入。
