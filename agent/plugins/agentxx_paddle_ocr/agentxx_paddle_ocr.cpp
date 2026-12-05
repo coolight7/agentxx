@@ -212,6 +212,14 @@ static asio::awaitable<void> startSetupAsync(PaddleOcrCtx& ctx) {
     if (!parseError.empty()) {
         ctx.log.warn(std::string{kPluginName} + ": " + parseError);
     }
+    // 旧版平铺写法不再生效, 启动时提示改成分组写法
+    if (const std::string legacy = legacyFlatArgs(rawArgs); !legacy.empty()) {
+        ctx.log.warn(
+            std::string{kPluginName}
+            + ": plugin args still use flat keys, they are ignored; move them into groups: "
+            + legacy
+        );
+    }
     {
         std::lock_guard<std::mutex> lock(ctx.configMutex);
         ctx.config = config;
@@ -227,16 +235,17 @@ static asio::awaitable<void> startSetupAsync(PaddleOcrCtx& ctx) {
     });
 
     // 只做提示: 模型在第一次调用时加载, 启动阶段不占内存也不阻塞
-    if (config.modelDir.empty()) {
+    if (config.ppocr.dir.empty()) {
         ctx.log.warn(
             std::string{kPluginName}
-            + ": model_dir is not configured; set plugin args model_dir to the folder "
+            + ": ppocr.dir is not configured; set plugin args ppocr.dir to the folder "
               "that contains ppocr_v6/ (and the optional layout/)"
         );
     }
     std::string message = std::string{kPluginName} + ": model_dir="
-                          + (config.modelDir.empty() ? std::string{"<not set>"} : config.modelDir)
-                          + ", model_size=" + config.modelSize;
+                          + (config.ppocr.dir.empty() ? std::string{"<not set>"}
+                                                      : config.ppocr.dir)
+                          + ", model_size=" + config.ppocr.size;
     char        idle[64];
     std::snprintf(
         idle,
@@ -245,7 +254,7 @@ static asio::awaitable<void> startSetupAsync(PaddleOcrCtx& ctx) {
         config.idleReleaseMs
     );
     message += idle;
-    if (!config.layoutModel.empty()) {
+    if (!config.layout.model.empty()) {
         message += ", layout enabled";
     }
     ctx.log.info(message);

@@ -74,6 +74,44 @@ void readFloat(const utilxx_base::Json& json, std::string_view key, float& out) 
     }
 }
 
+/// 取子对象; 没配置或类型不对时返回空指针
+const utilxx_base::Json* subObject(const utilxx_base::Json& json, std::string_view key) {
+    if (!json.is_object() || !json.contains(std::string{key})) {
+        return nullptr;
+    }
+    const utilxx_base::Json& value = json[std::string{key}];
+    return value.is_object() ? &value : nullptr;
+}
+
+/// 旧版平铺写法与新位置的对照
+struct LegacyArg {
+    std::string_view flat;
+    std::string_view target;
+};
+
+constexpr LegacyArg kLegacyArgs[] = {
+    {"model_dir", "ppocr.dir"},
+    {"model_size", "ppocr.size"},
+    {"det_model", "det.model"},
+    {"det_limit_side_len", "det.limit_side_len"},
+    {"det_thresh", "det.thresh"},
+    {"det_box_thresh", "det.box_thresh"},
+    {"det_unclip_ratio", "det.unclip_ratio"},
+    {"rec_model", "rec.model"},
+    {"rec_keys", "rec.keys"},
+    {"rec_batch_size", "rec.batch_size"},
+    {"rec_max_width", "rec.max_width"},
+    {"layout_model", "layout.model"},
+    {"layout_threshold", "layout.threshold"},
+    {"cls_model", "cls.model"},
+    {"cls_threshold", "cls.threshold"},
+    {"doc_ori_model", "doc_ori.model"},
+    {"doc_ori_threshold", "doc_ori.threshold"},
+    {"unwarp_model", "unwarp.model"},
+    {"unwarp_max_side", "unwarp.max_side"},
+    {"table_model", "table.model"},
+};
+
 } // namespace
 
 bool isAbsolutePath(std::string_view path) {
@@ -109,7 +147,7 @@ OcrConfig parseConfig(std::string_view json, std::string& error) {
     OcrConfig config;
     // 环境变量优先于默认值, 便于测试与不同机器共用同一份配置
     if (std::string env = readEnvVar("AGENTXX_PADDLE_OCR_MODEL_DIR"); !env.empty()) {
-        config.modelDir = env;
+        config.ppocr.dir = env;
     }
     if (json.empty()) {
         fillDefaultModelPaths(config);
@@ -144,46 +182,89 @@ void applyConfigJson(std::string_view json, OcrConfig& config) {
     if (!parsed.is_object()) {
         return;
     }
-    readString(parsed, "model_dir", config.modelDir);
-    readString(parsed, "model_size", config.modelSize);
-    readString(parsed, "det_model", config.detModel);
-    readString(parsed, "rec_model", config.recModel);
-    readString(parsed, "rec_keys", config.recKeys);
-    readInt(parsed, "det_limit_side_len", config.detLimitSideLen);
-    readFloat(parsed, "det_thresh", config.detThresh);
-    readFloat(parsed, "det_box_thresh", config.detBoxThresh);
-    readFloat(parsed, "det_unclip_ratio", config.detUnclipRatio);
-    readInt(parsed, "rec_batch_size", config.recBatchSize);
-    readInt(parsed, "rec_max_width", config.recMaxWidth);
+    // 每个阶段一个子对象: 组的名字就是阶段名, 组里只用短键 (model / threshold ...)
     readInt(parsed, "idle_release_ms", config.idleReleaseMs);
-    readString(parsed, "layout_model", config.layoutModel);
-    readFloat(parsed, "layout_threshold", config.layoutThreshold);
-    readString(parsed, "cls_model", config.clsModel);
-    readString(parsed, "doc_ori_model", config.docOriModel);
-    readFloat(parsed, "cls_threshold", config.clsThreshold);
-    readFloat(parsed, "doc_ori_threshold", config.docOriThreshold);
-    readString(parsed, "unwarp_model", config.unwarpModel);
-    readInt(parsed, "unwarp_max_side", config.unwarpMaxSide);
-    readString(parsed, "table_model", config.tableModel);
+    if (const utilxx_base::Json* group = subObject(parsed, "ppocr")) {
+        readString(*group, "dir", config.ppocr.dir);
+        readString(*group, "size", config.ppocr.size);
+    }
+    if (const utilxx_base::Json* group = subObject(parsed, "det")) {
+        readString(*group, "model", config.det.model);
+        readInt(*group, "limit_side_len", config.det.limitSideLen);
+        readFloat(*group, "thresh", config.det.thresh);
+        readFloat(*group, "box_thresh", config.det.boxThresh);
+        readFloat(*group, "unclip_ratio", config.det.unclipRatio);
+    }
+    if (const utilxx_base::Json* group = subObject(parsed, "rec")) {
+        readString(*group, "model", config.rec.model);
+        readString(*group, "keys", config.rec.keys);
+        readInt(*group, "batch_size", config.rec.batchSize);
+        readInt(*group, "max_width", config.rec.maxWidth);
+    }
+    if (const utilxx_base::Json* group = subObject(parsed, "layout")) {
+        readString(*group, "model", config.layout.model);
+        readFloat(*group, "threshold", config.layout.threshold);
+    }
+    if (const utilxx_base::Json* group = subObject(parsed, "cls")) {
+        readString(*group, "model", config.cls.model);
+        readFloat(*group, "threshold", config.cls.threshold);
+    }
+    if (const utilxx_base::Json* group = subObject(parsed, "doc_ori")) {
+        readString(*group, "model", config.docOri.model);
+        readFloat(*group, "threshold", config.docOri.threshold);
+    }
+    if (const utilxx_base::Json* group = subObject(parsed, "unwarp")) {
+        readString(*group, "model", config.unwarp.model);
+        readInt(*group, "max_side", config.unwarp.maxSide);
+    }
+    if (const utilxx_base::Json* group = subObject(parsed, "table")) {
+        readString(*group, "model", config.table.model);
+    }
+}
+
+std::string legacyFlatArgs(std::string_view json) {
+    if (json.empty()) {
+        return {};
+    }
+    utilxx_base::Json parsed;
+    try {
+        parsed = utilxx_base::Json::parse(std::string{json});
+    } catch (...) {
+        return {};
+    }
+    if (!parsed.is_object()) {
+        return {};
+    }
+    std::string hint;
+    for (const LegacyArg& arg : kLegacyArgs) {
+        if (!parsed.contains(std::string{arg.flat})) {
+            continue;
+        }
+        if (!hint.empty()) {
+            hint += ", ";
+        }
+        hint += std::string{arg.flat} + " -> " + std::string{arg.target};
+    }
+    return hint;
 }
 
 void fillDefaultModelPaths(OcrConfig& config) {
-    std::string size = config.modelSize;
+    std::string size = config.ppocr.size;
     for (char& ch : size) {
         ch = static_cast<char>((ch >= 'A' && ch <= 'Z') ? (ch - 'A' + 'a') : ch);
     }
     if (size != "tiny" && size != "small" && size != "medium") {
         size = "medium";
     }
-    config.modelSize = size;
-    if (config.detModel.empty()) {
-        config.detModel = "ppocr_v6/" + size + "/det/inference.onnx";
+    config.ppocr.size = size;
+    if (config.det.model.empty()) {
+        config.det.model = "ppocr_v6/" + size + "/det/inference.onnx";
     }
-    if (config.recModel.empty()) {
-        config.recModel = "ppocr_v6/" + size + "/rec/inference.onnx";
+    if (config.rec.model.empty()) {
+        config.rec.model = "ppocr_v6/" + size + "/rec/inference.onnx";
     }
-    if (config.recKeys.empty()) {
-        config.recKeys = "ppocr_v6/" + size + "/rec/keys.txt";
+    if (config.rec.keys.empty()) {
+        config.rec.keys = "ppocr_v6/" + size + "/rec/keys.txt";
     }
 }
 

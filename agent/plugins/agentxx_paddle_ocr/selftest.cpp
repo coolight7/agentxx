@@ -82,40 +82,51 @@ void testLayout() {
 void testConfig() {
     std::string error;
     const std::string json
-        = R"({"model_dir":"/tmp/models","det_limit_side_len":736,"det_thresh":0.3,
-              "model_size":"small","idle_release_ms":0,
-              "layout_model":"layout/inference.onnx"})";
+        = R"({"ppocr":{"dir":"/tmp/models","size":"small"},
+              "det":{"limit_side_len":736,"thresh":0.3},
+              "rec":{"batch_size":1},
+              "layout":{"model":"layout/inference.onnx"},
+              "idle_release_ms":0})";
     const OcrConfig config = parseConfig(json, error);
     check(error.empty(), "配置 JSON 解析成功");
-    check(config.modelDir == "/tmp/models", "model_dir 生效");
-    check(config.detLimitSideLen == 736, "检测边长生效");
-    check(config.detThresh > 0.29f && config.detThresh < 0.31f, "检测阈值生效");
-    check(config.recBatchSize == 1, "识别批量默认为 1");
-    check(config.modelSize == "small", "模型档位生效");
-    check(config.detModel == "ppocr_v6/small/det/inference.onnx", "档位补全检测模型路径");
-    check(config.recKeys == "ppocr_v6/small/rec/keys.txt", "档位补全字典路径");
+    check(config.ppocr.dir == "/tmp/models", "ppocr.dir 生效");
+    check(config.det.limitSideLen == 736, "检测边长生效");
+    check(config.det.thresh > 0.29f && config.det.thresh < 0.31f, "检测阈值生效");
+    check(config.rec.batchSize == 1, "识别批量默认为 1");
+    check(config.ppocr.size == "small", "模型档位生效");
+    check(config.det.model == "ppocr_v6/small/det/inference.onnx", "档位补全检测模型路径");
+    check(config.rec.keys == "ppocr_v6/small/rec/keys.txt", "档位补全字典路径");
     check(config.idleReleaseMs == 0, "空闲释放配置生效");
-    check(config.layoutModel == "layout/inference.onnx", "版面模型路径生效");
+    check(config.layout.model == "layout/inference.onnx", "版面模型路径生效");
 
     OcrConfig defaults;
     fillDefaultModelPaths(defaults);
-    check(defaults.modelSize == "medium", "默认档位为 medium");
-    check(defaults.detModel == "ppocr_v6/medium/det/inference.onnx", "默认检测模型路径");
+    check(defaults.ppocr.size == "medium", "默认档位为 medium");
+    check(defaults.det.model == "ppocr_v6/medium/det/inference.onnx", "默认检测模型路径");
 
-    OcrConfig bad = parseConfig(R"({"model_size":"huge"})", error);
-    check(bad.modelSize == "medium", "未知档位回落到 medium");
+    OcrConfig bad = parseConfig(R"({"ppocr":{"size":"huge"}})", error);
+    check(bad.ppocr.size == "medium", "未知档位回落到 medium");
+
+    // 旧的平铺写法不再生效, 只给出新位置提示
+    const std::string hint = legacyFlatArgs(R"({"model_dir":"/m","det_thresh":0.3})");
+    check(
+        hint.find("model_dir -> ppocr.dir") != std::string::npos
+            && hint.find("det_thresh -> det.thresh") != std::string::npos,
+        "旧平铺写法提示新位置"
+    );
+    check(legacyFlatArgs(R"({"ppocr":{"dir":"/m"}})").empty(), "分组写法不报旧键");
 
     check(resolvePath("/data", "a/b") == "/data/a/b", "相对路径拼接");
     check(resolvePath("/data", "/abs") == "/abs", "绝对路径不变");
     check(isAbsolutePath("D:/models"), "识别 Windows 盘符路径");
 
-    // 没配置 model_dir 时不应当静默失败, 要给出可读的错误
+    // 没配置模型目录时不应当静默失败, 要给出可读的错误
     OcrConfig   noDir;
     std::string prepareError;
     OcrPipeline pipeline;
     check(
         !pipeline.prepare(noDir, "", prepareError) && !prepareError.empty(),
-        "model_dir 未配置时报错"
+        "ppocr.dir 未配置时报错"
     );
 }
 
@@ -185,12 +196,12 @@ void testDictionaryFallback(const std::string& imagePath, const std::string& mod
         return;
     }
     OcrConfig config;
-    config.modelDir      = modelDir;
-    config.modelSize     = "small";
+    config.ppocr.dir     = modelDir;
+    config.ppocr.size    = "small";
     config.idleReleaseMs = -1;
     fillDefaultModelPaths(config);
     // 故意指向不存在的 keys.txt, 让引擎改用 inference.yml
-    config.recKeys = "ppocr_v6/small/rec/keys.absent.txt";
+    config.rec.keys = "ppocr_v6/small/rec/keys.absent.txt";
 
     OcrPipeline pipeline;
     if (!pipeline.prepare(config, modelDir, error)) {
@@ -222,10 +233,10 @@ void testLayoutStage(const std::string& imagePath, const std::string& modelDir) 
         return;
     }
     OcrConfig config;
-    config.modelDir      = modelDir;
-    config.modelSize     = "medium";
+    config.ppocr.dir     = modelDir;
+    config.ppocr.size    = "medium";
     config.idleReleaseMs = -1;
-    config.layoutModel   = "layout/inference.onnx";
+    config.layout.model  = "layout/inference.onnx";
     fillDefaultModelPaths(config);
 
     OcrPipeline pipeline;
@@ -273,8 +284,8 @@ void testOcrWithSize(
     }
 
     OcrConfig config;
-    config.modelDir      = modelDir;
-    config.modelSize     = size;
+    config.ppocr.dir     = modelDir;
+    config.ppocr.size    = size;
     config.idleReleaseMs = idleReleaseMs;
     fillDefaultModelPaths(config);
 
@@ -431,10 +442,10 @@ void testTextLineClsPipeline(const std::string& imagePath, const std::string& mo
     const Image upsideDown = rotate90(image, 2);
 
     OcrConfig config;
-    config.modelDir      = modelDir;
-    config.modelSize     = "small";
+    config.ppocr.dir     = modelDir;
+    config.ppocr.size    = "small";
     config.idleReleaseMs = -1;
-    config.clsModel      = "textline_ori/inference.onnx";
+    config.cls.model     = "textline_ori/inference.onnx";
     fillDefaultModelPaths(config);
 
     OcrPipeline pipeline;
@@ -479,10 +490,10 @@ void testDocOriPipeline(const std::string& imagePath, const std::string& modelDi
     const Image rotated = rotate90(image, 1);
 
     OcrConfig config;
-    config.modelDir      = modelDir;
-    config.modelSize     = "small";
+    config.ppocr.dir     = modelDir;
+    config.ppocr.size    = "small";
     config.idleReleaseMs = -1;
-    config.docOriModel   = "doc_ori/inference.onnx";
+    config.docOri.model  = "doc_ori/inference.onnx";
     fillDefaultModelPaths(config);
 
     OcrPipeline pipeline;
@@ -617,10 +628,10 @@ void testUnwarp(const std::string& imagePath, const std::string& modelDir) {
         return;
     }
     OcrConfig config;
-    config.modelDir      = modelDir;
-    config.modelSize     = "small";
+    config.ppocr.dir     = modelDir;
+    config.ppocr.size    = "small";
     config.idleReleaseMs = -1;
-    config.unwarpModel   = "unwarp/inference.onnx";
+    config.unwarp.model  = "unwarp/inference.onnx";
     fillDefaultModelPaths(config);
 
     OcrPipeline pipeline;
@@ -688,10 +699,10 @@ void testTable(const std::string& modelDir, const std::string& tableImagePath) {
         return;
     }
     OcrConfig config;
-    config.modelDir      = modelDir;
-    config.modelSize     = "small";
+    config.ppocr.dir     = modelDir;
+    config.ppocr.size    = "small";
     config.idleReleaseMs = -1;
-    config.tableModel    = "table_onnx/inference.onnx";
+    config.table.model   = "table_onnx/inference.onnx";
     fillDefaultModelPaths(config);
 
     OcrPipeline pipeline;

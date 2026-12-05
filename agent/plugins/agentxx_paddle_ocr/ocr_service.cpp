@@ -104,10 +104,10 @@ utilxx_base::Json regionsToJson(const std::vector<OcrRegion>& regions) {
 } // namespace
 
 std::string resolveModelDir(const OcrConfig& config) {
-    if (isAbsolutePath(config.modelDir)) {
-        return config.modelDir;
+    if (isAbsolutePath(config.ppocr.dir)) {
+        return config.ppocr.dir;
     }
-    return resolvePath(currentDirectory(), config.modelDir);
+    return resolvePath(currentDirectory(), config.ppocr.dir);
 }
 
 bool loadLocalImage(
@@ -143,20 +143,20 @@ bool OcrPipeline::prepare(
     if (!ppocr_.ensureModels(config, modelDir, error)) {
         return false;
     }
-    if (!config.docOriModel.empty()
+    if (!config.docOri.model.empty()
         && !docOri_.ensureModel(
-            resolvePath(modelDir, config.docOriModel),
+            resolvePath(modelDir, config.docOri.model),
             OrientKind::Doc,
             error
         )) {
         return false;
     }
-    if (!config.unwarpModel.empty()
-        && !unwarp_.ensureModel(resolvePath(modelDir, config.unwarpModel), error)) {
+    if (!config.unwarp.model.empty()
+        && !unwarp_.ensureModel(resolvePath(modelDir, config.unwarp.model), error)) {
         return false;
     }
-    if (!config.tableModel.empty()
-        && !table_.ensureModel(resolvePath(modelDir, config.tableModel), error)) {
+    if (!config.table.model.empty()
+        && !table_.ensureModel(resolvePath(modelDir, config.table.model), error)) {
         return false;
     }
     return layout_.ensureModel(config, modelDir, error);
@@ -200,14 +200,14 @@ OcrOutcome OcrPipeline::run(
 
     // 整页方向: 先转正, 后面的版面与识别都在转正后的图上做
     Image upright = image;
-    if (!config.docOriModel.empty()) {
+    if (!config.docOri.model.empty()) {
         int   classIndex = 0;
         float score      = 0.0f;
         if (!docOri_.classify(image, classIndex, score, error)) {
             out.error = error;
             return finish();
         }
-        if (score >= config.docOriThreshold) {
+        if (score >= config.docOri.threshold) {
             const int times = OrientEngine::docRotateTimes(classIndex);
             if (times != 0) {
                 upright      = rotate90(image, times);
@@ -217,9 +217,9 @@ OcrOutcome OcrPipeline::run(
     }
 
     // 文档去扭曲: 把拍歪的页面展平, 后面的检测、版面与识别都用展平后的图
-    if (!config.unwarpModel.empty()) {
+    if (!config.unwarp.model.empty()) {
         Image unwarped;
-        if (!unwarp_.unwarp(upright, config.unwarpMaxSide, unwarped, error)) {
+        if (!unwarp_.unwarp(upright, config.unwarp.maxSide, unwarped, error)) {
             out.error = error;
             return finish();
         }
@@ -230,7 +230,7 @@ OcrOutcome OcrPipeline::run(
 
     // 版面检测: 先分区, 再把识别出的行按位置归到区域里
     std::vector<OcrRegion> regions;
-    if (!config.layoutModel.empty()) {
+    if (!config.layout.model.empty()) {
         if (!layout_.detect(upright, config, regions, error)) {
             out.error = error;
             return finish();
@@ -247,7 +247,7 @@ OcrOutcome OcrPipeline::run(
     options.markdown      = request.markdown;
 
     // 没有版面结果时, 配了表格模型就把整张图当成一块表格
-    if (regions.empty() && !config.tableModel.empty() && !out.lines.empty()) {
+    if (regions.empty() && !config.table.model.empty() && !out.lines.empty()) {
         TableStructure structure;
         std::string    tableError;
         if (table_.run(upright, structure, tableError)) {
@@ -283,7 +283,7 @@ OcrOutcome OcrPipeline::run(
     out.regions = regions;
 
     // 表格结构: 对每个表格区域单独跑 SLANet_plus, 再把区域内的文字填进单元格
-    if (!config.tableModel.empty()) {
+    if (!config.table.model.empty()) {
         for (auto& region : regions) {
             if (region.kind != RegionKind::Table) {
                 continue;

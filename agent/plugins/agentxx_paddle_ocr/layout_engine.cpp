@@ -175,10 +175,10 @@ bool LayoutEngine::ensureModel(
     const std::string& modelDir,
     std::string&       error
 ) {
-    if (config.layoutModel.empty()) {
+    if (config.layout.model.empty()) {
         return true;
     }
-    const std::string path = resolvePath(modelDir, config.layoutModel);
+    const std::string path = resolvePath(modelDir, config.layout.model);
     if (path == path_ && model_.loaded()) {
         return true;
     }
@@ -200,7 +200,7 @@ bool LayoutEngine::detect(
     std::vector<OcrRegion>& regions,
     std::string&            error
 ) {
-    if (config.layoutModel.empty()) {
+    if (config.layout.model.empty()) {
         return true;
     }
     if (!model_.loaded()) {
@@ -297,7 +297,7 @@ bool LayoutEngine::detect(
         return false;
     }
 
-    const float threshold = std::clamp(config.layoutThreshold, 0.05f, 0.95f);
+    const float threshold = std::clamp(config.layout.threshold, 0.05f, 0.95f);
 
     if (packedIndex_ >= 0) {
         // 导出把每个候选压成一行: [类别, 分数, x1, y1, x2, y2]

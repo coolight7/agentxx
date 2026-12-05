@@ -200,7 +200,7 @@ bool PpOcrEngine::loadDictionary(
     std::string&       source,
     std::string&       error
 ) {
-    const std::string keysPath = resolvePath(modelDir, config.recKeys);
+    const std::string keysPath = resolvePath(modelDir, config.rec.keys);
     std::vector<std::string> chars;
     if (fileExists(keysPath)) {
         std::ifstream file(toPath(keysPath), std::ios::binary);
@@ -248,15 +248,15 @@ bool PpOcrEngine::ensureModels(
     std::string&       error
 ) {
     if (modelDir.empty()) {
-        error = "model_dir is not configured: set plugin args model_dir to the folder that "
+        error = "model_dir is not configured: set plugin args ppocr.dir to the folder that "
                 "contains ppocr_v6/ (and the optional layout/)";
         return false;
     }
-    const std::string detPath = resolvePath(modelDir, config.detModel);
-    const std::string recPath = resolvePath(modelDir, config.recModel);
+    const std::string detPath = resolvePath(modelDir, config.det.model);
+    const std::string recPath = resolvePath(modelDir, config.rec.model);
 
     // 字典优先用 keys.txt; 没有就用识别模型同目录的 inference.yml
-    const std::string keysPath   = resolvePath(modelDir, config.recKeys);
+    const std::string keysPath   = resolvePath(modelDir, config.rec.keys);
     const std::string dictSource = fileExists(keysPath) ? keysPath : yamlPathForRec(recPath);
 
     const bool detReady  = det_.loaded() && loadedDetPath_ == detPath;
@@ -288,8 +288,8 @@ bool PpOcrEngine::ensureModels(
     }
 
     // 文本行方向分类是可选阶段: 没配路径就跳过 (已加载的顺手释放)
-    if (!config.clsModel.empty()) {
-        const std::string clsPath = resolvePath(modelDir, config.clsModel);
+    if (!config.cls.model.empty()) {
+        const std::string clsPath = resolvePath(modelDir, config.cls.model);
         if (!(cls_.loaded() && loadedClsPath_ == clsPath)) {
             if (!cls_.ensureModel(clsPath, OrientKind::TextLine, error)) {
                 return false;
@@ -309,7 +309,7 @@ bool PpOcrEngine::detect(
     std::vector<TextBox>& boxes,
     std::string&          error
 ) {
-    const int limit = std::max(kDetStride * 2, config.detLimitSideLen);
+    const int limit = std::max(kDetStride * 2, config.det.limitSideLen);
     const int maxSide = std::max(image.width, image.height);
     float     scale   = 1.0f;
     if (maxSide > limit) {
@@ -345,9 +345,9 @@ bool PpOcrEngine::detect(
         return false;
     }
 
-    const float thresh   = std::clamp(config.detThresh, 0.01f, 0.99f);
-    const float boxLimit = std::clamp(config.detBoxThresh, 0.01f, 0.99f);
-    const float unclip   = std::max(0.0f, config.detUnclipRatio);
+    const float thresh   = std::clamp(config.det.thresh, 0.01f, 0.99f);
+    const float boxLimit = std::clamp(config.det.boxThresh, 0.01f, 0.99f);
+    const float unclip   = std::max(0.0f, config.det.unclipRatio);
 
     std::vector<uint8_t> visited(pixels, 0);
     std::vector<int32_t> stack;
@@ -449,8 +449,8 @@ bool PpOcrEngine::recognizeBoxes(
     std::string&                error,
     const CancelCheck&          canceled
 ) {
-    const int batchSize = std::clamp(config.recBatchSize, 1, 32);
-    const int maxWidth  = std::clamp(config.recMaxWidth, 32, 8192);
+    const int batchSize = std::clamp(config.rec.batchSize, 1, 32);
+    const int maxWidth  = std::clamp(config.rec.maxWidth, 32, 8192);
 
     for (size_t begin = 0; begin < boxes.size(); begin += static_cast<size_t>(batchSize)) {
         if (canceled && canceled()) {
@@ -475,7 +475,7 @@ bool PpOcrEngine::recognizeBoxes(
                 float       score      = 0.0f;
                 std::string clsError;
                 if (cls_.classify(crop, classIndex, score, clsError)
-                    && score >= config.clsThreshold
+                    && score >= config.cls.threshold
                     && OrientEngine::textLineRotateTimes(classIndex) == 2) {
                     crop = rotate90(crop, 2);
                 }

@@ -35,6 +35,7 @@ using agentxx_paddle_ocr::buildText;
 using agentxx_paddle_ocr::fillDefaultModelPaths;
 using agentxx_paddle_ocr::isAbsolutePath;
 using agentxx_paddle_ocr::joinLineText;
+using agentxx_paddle_ocr::legacyFlatArgs;
 using agentxx_paddle_ocr::OcrConfig;
 using agentxx_paddle_ocr::OcrRegion;
 using agentxx_paddle_ocr::orderRegions;
@@ -93,66 +94,82 @@ void testJoinRules() {
 void testConfig() {
     std::string       error;
     const std::string json
-        = R"({"model_dir":"/tmp/models","det_limit_side_len":736,"det_thresh":0.3,
-              "rec_batch_size":1,"model_size":"tiny","idle_release_ms":0,
-              "layout_model":"layout/inference.onnx"})";
+        = R"({"ppocr":{"dir":"/tmp/models","size":"tiny"},
+              "det":{"limit_side_len":736,"thresh":0.3},
+              "rec":{"batch_size":1},
+              "layout":{"model":"layout/inference.onnx"},
+              "idle_release_ms":0})";
     const OcrConfig config = parseConfig(json, error);
     XX_TEST_EXPECT_TRUE(error.empty());
-    XX_TEST_EXPECT_EQ(config.modelDir, std::string{"/tmp/models"});
-    XX_TEST_EXPECT_EQ(config.detLimitSideLen, 736);
-    XX_TEST_EXPECT_TRUE(config.detThresh > 0.29f && config.detThresh < 0.31f);
-    XX_TEST_EXPECT_EQ(config.recBatchSize, 1);
-    XX_TEST_EXPECT_EQ(config.modelSize, std::string{"tiny"});
-    XX_TEST_EXPECT_EQ(config.detModel, std::string{"ppocr_v6/tiny/det/inference.onnx"});
-    XX_TEST_EXPECT_EQ(config.recKeys, std::string{"ppocr_v6/tiny/rec/keys.txt"});
+    XX_TEST_EXPECT_EQ(config.ppocr.dir, std::string{"/tmp/models"});
+    XX_TEST_EXPECT_EQ(config.det.limitSideLen, 736);
+    XX_TEST_EXPECT_TRUE(config.det.thresh > 0.29f && config.det.thresh < 0.31f);
+    XX_TEST_EXPECT_EQ(config.rec.batchSize, 1);
+    XX_TEST_EXPECT_EQ(config.ppocr.size, std::string{"tiny"});
+    XX_TEST_EXPECT_EQ(config.det.model, std::string{"ppocr_v6/tiny/det/inference.onnx"});
+    XX_TEST_EXPECT_EQ(config.rec.keys, std::string{"ppocr_v6/tiny/rec/keys.txt"});
     XX_TEST_EXPECT_EQ(config.idleReleaseMs, 0);
-    XX_TEST_EXPECT_EQ(config.layoutModel, std::string{"layout/inference.onnx"});
+    XX_TEST_EXPECT_EQ(config.layout.model, std::string{"layout/inference.onnx"});
 
     OcrConfig defaults;
     fillDefaultModelPaths(defaults);
-    XX_TEST_EXPECT_EQ(defaults.modelSize, std::string{"medium"});
+    XX_TEST_EXPECT_EQ(defaults.ppocr.size, std::string{"medium"});
     XX_TEST_EXPECT_EQ(
-        defaults.recModel,
+        defaults.rec.model,
         std::string{"ppocr_v6/medium/rec/inference.onnx"}
     );
 
+    // 只覆盖出现的字段, 分组里的其他项保持原值
     OcrConfig overridden;
-    applyConfigJson(R"({"model_dir":"other"})", overridden);
-    XX_TEST_EXPECT_EQ(overridden.modelDir, std::string{"other"});
+    applyConfigJson(R"({"ppocr":{"dir":"other"}})", overridden);
+    XX_TEST_EXPECT_EQ(overridden.ppocr.dir, std::string{"other"});
+    XX_TEST_EXPECT_EQ(overridden.ppocr.size, std::string{"medium"});
 
     // 可选阶段: 模型路径给了才启用, 阈值可调
     std::string       stageError;
     const OcrConfig   stages = parseConfig(
-        R"({"model_dir":"/m","cls_model":"textline_ori/inference.onnx",
-              "doc_ori_model":"doc_ori/inference.onnx","cls_threshold":0.8,
-              "doc_ori_threshold":0.3,"unwarp_model":"unwarp/inference.onnx",
-              "unwarp_max_side":1200,"layout_threshold":0.42,
-              "table_model":"table_onnx/inference.onnx"})",
+        R"({"ppocr":{"dir":"/m"},
+              "layout":{"model":"layout/inference.onnx","threshold":0.42},
+              "cls":{"model":"textline_ori/inference.onnx","threshold":0.8},
+              "doc_ori":{"model":"doc_ori/inference.onnx","threshold":0.3},
+              "unwarp":{"model":"unwarp/inference.onnx","max_side":1200},
+              "table":{"model":"table_onnx/inference.onnx"}})",
         stageError
     );
     XX_TEST_EXPECT_TRUE(stageError.empty());
-    XX_TEST_EXPECT_EQ(stages.clsModel, std::string{"textline_ori/inference.onnx"});
-    XX_TEST_EXPECT_EQ(stages.docOriModel, std::string{"doc_ori/inference.onnx"});
-    XX_TEST_EXPECT_TRUE(stages.clsThreshold > 0.79f && stages.clsThreshold < 0.81f);
-    XX_TEST_EXPECT_TRUE(stages.docOriThreshold > 0.29f && stages.docOriThreshold < 0.31f);
-    XX_TEST_EXPECT_EQ(stages.unwarpModel, std::string{"unwarp/inference.onnx"});
-    XX_TEST_EXPECT_EQ(stages.unwarpMaxSide, 1200);
-    XX_TEST_EXPECT_TRUE(stages.layoutThreshold > 0.41f && stages.layoutThreshold < 0.43f);
-    XX_TEST_EXPECT_EQ(stages.tableModel, std::string{"table_onnx/inference.onnx"});
+    XX_TEST_EXPECT_EQ(stages.cls.model, std::string{"textline_ori/inference.onnx"});
+    XX_TEST_EXPECT_EQ(stages.docOri.model, std::string{"doc_ori/inference.onnx"});
+    XX_TEST_EXPECT_TRUE(stages.cls.threshold > 0.79f && stages.cls.threshold < 0.81f);
+    XX_TEST_EXPECT_TRUE(
+        stages.docOri.threshold > 0.29f && stages.docOri.threshold < 0.31f
+    );
+    XX_TEST_EXPECT_EQ(stages.unwarp.model, std::string{"unwarp/inference.onnx"});
+    XX_TEST_EXPECT_EQ(stages.unwarp.maxSide, 1200);
+    XX_TEST_EXPECT_TRUE(
+        stages.layout.threshold > 0.41f && stages.layout.threshold < 0.43f
+    );
+    XX_TEST_EXPECT_EQ(stages.table.model, std::string{"table_onnx/inference.onnx"});
 
     // 默认不启用方向分类, 整页方向默认总是按 top1 转正
     OcrConfig plain;
-    XX_TEST_EXPECT_TRUE(plain.clsModel.empty());
-    XX_TEST_EXPECT_TRUE(plain.docOriModel.empty());
-    XX_TEST_EXPECT_TRUE(plain.unwarpModel.empty());
-    XX_TEST_EXPECT_EQ(plain.unwarpMaxSide, 1600);
-    XX_TEST_EXPECT_TRUE(plain.clsThreshold > 0.89f && plain.clsThreshold < 0.91f);
-    XX_TEST_EXPECT_TRUE(plain.docOriThreshold == 0.0f);
+    XX_TEST_EXPECT_TRUE(plain.cls.model.empty());
+    XX_TEST_EXPECT_TRUE(plain.docOri.model.empty());
+    XX_TEST_EXPECT_TRUE(plain.unwarp.model.empty());
+    XX_TEST_EXPECT_EQ(plain.unwarp.maxSide, 1600);
+    XX_TEST_EXPECT_TRUE(plain.cls.threshold > 0.89f && plain.cls.threshold < 0.91f);
+    XX_TEST_EXPECT_TRUE(plain.docOri.threshold == 0.0f);
 
     // 默认不预设模型目录: 放哪由使用方在配置里选, 各平台一致
     OcrConfig blank;
-    XX_TEST_EXPECT_TRUE(blank.modelDir.empty());
-    XX_TEST_EXPECT_TRUE(blank.recKeys.empty());
+    XX_TEST_EXPECT_TRUE(blank.ppocr.dir.empty());
+    XX_TEST_EXPECT_TRUE(blank.rec.keys.empty());
+
+    // 旧版平铺写法不再生效, 只给出新位置提示
+    const std::string hint = legacyFlatArgs(R"({"model_dir":"/m","det_thresh":0.3})");
+    XX_TEST_EXPECT_TRUE(hint.find("model_dir -> ppocr.dir") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(hint.find("det_thresh -> det.thresh") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(legacyFlatArgs(R"({"ppocr":{"dir":"/m"}})").empty());
+    XX_TEST_EXPECT_TRUE(legacyFlatArgs("not json").empty());
 
     XX_TEST_EXPECT_EQ(resolvePath("/data", "a/b"), std::string{"/data/a/b"});
     XX_TEST_EXPECT_EQ(resolvePath("/data", "/abs"), std::string{"/abs"});
