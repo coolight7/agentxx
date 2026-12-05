@@ -1817,9 +1817,12 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 - **可选版面阶段**：配置 `layout_model` 后先跑 PP-DocLayout_plus-L（DETR，800×800），
   按区域类型（标题/正文/表格/图片等）与阅读顺序拼 markdown；未配置时退化为按行高与行距
   切段落。
-- 限制：表格结构、公式、方向分类（文本行/整页）、文档去扭曲官方只有 Paddle 权重，需要先
-  离线转成 ONNX 才能接入；版面阶段的表格只输出区域内的文字行；ONNX 识别权重按单样本导出，
-  `rec_batch_size` 默认 1。
+- **可选方向分类**：`doc_ori_model`（PP-LCNet_x1_0_doc_ori，224×224）在检测前判断整页倾角
+  0/90/180/270 并转正，结果里的 `docAngle` 是顺时针转正的角度；`cls_model`
+  （PP-LCNet_x0_25_textline_ori，160×80）在识别前逐行修正 0/180 倒置。两个模型都是“给了路径才启用”，
+  `cls_threshold` 默认 0.9，`doc_ori_threshold` 默认 0（总是按 top1 转正）。
+- 限制：表格结构、公式、文档去扭曲尚未接入；版面阶段的表格只输出区域内的文字行；
+  ONNX 识别权重按单样本导出，`rec_batch_size` 默认 1。
 
 ---
 

@@ -4,6 +4,7 @@
 
 - **工具** `paddle_ocr`: 识别一张本地图片, 默认按段落输出 markdown;
 - **能力** `plugin.agentxx_paddle_ocr.ocr`: 同一次识别, 返回带每行文字、坐标与版面区域的 JSON。
+- **可选阶段** (给了对应模型路径才启用): 版面分区、整页方向转正、文本行方向转正。
 
 推理在本进程内完成: 插件链接 ONNX Runtime（动态库）, 用一条专用线程按队列执行任务,
 模型常驻内存, 空闲一段时间后释放。只处理本地文件, 网络图片请调用方先存成临时文件。
@@ -59,6 +60,16 @@ curl.exe -L --create-dirs -o "$root/layout/inference.onnx" `
   "https://huggingface.co/PaddlePaddle/PP-DocLayout_plus-L_onnx/resolve/main/inference.onnx"
 curl.exe -L -o "$root/layout/inference.yml" `
   "https://huggingface.co/PaddlePaddle/PP-DocLayout_plus-L_onnx/resolve/main/inference.yml"
+# 可选: 文本行方向分类 (0/180 度)
+curl.exe -L --create-dirs -o "$root/textline_ori/inference.onnx" `
+  "https://huggingface.co/PaddlePaddle/PP-LCNet_x0_25_textline_ori_onnx/resolve/main/inference.onnx"
+curl.exe -L -o "$root/textline_ori/inference.yml" `
+  "https://huggingface.co/PaddlePaddle/PP-LCNet_x0_25_textline_ori_onnx/resolve/main/inference.yml"
+# 可选: 整页方向分类 (0/90/180/270 度)
+curl.exe -L --create-dirs -o "$root/doc_ori/inference.onnx" `
+  "https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx/resolve/main/inference.onnx"
+curl.exe -L -o "$root/doc_ori/inference.yml" `
+  "https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx/resolve/main/inference.yml"
 ```
 
 **识别字典**直接取识别模型目录里 `inference.yml` 的 `PostProcess.character_dict`,
@@ -132,6 +143,10 @@ args:
   idle_release_ms: 300000         # 空闲释放: >0 空闲多少毫秒后释放; 0 队列空即释放; <0 常驻
   layout_model: ""                # 给了才启用版面: layout/inference.onnx
   layout_threshold: 0.5           # 版面区域分数阈值
+  cls_model: ""                   # 给了才启用文本行方向分类: textline_ori/inference.onnx
+  cls_threshold: 0.9              # 文本行方向分类置信度下限, 低于它不旋转
+  doc_ori_model: ""               # 给了才启用整页方向分类: doc_ori/inference.onnx
+  doc_ori_threshold: 0.0          # 整页方向置信度下限; 0 = 总是按 top1 转正
 ```
 
 环境变量 `AGENTXX_PADDLE_OCR_MODEL_DIR` 可以覆盖 `model_dir`。
@@ -168,6 +183,15 @@ args:
 - 空闲达到 `idle_release_ms` 后释放模型内存 (下次任务重新加载), 日志里会记一行
   `OCR models released after idle ...`;
 - `idle_release_ms: 0` 适合批处理: 队列空了就释放; 负数适合常驻服务。
+
+### 7.1 方向分类 (可选)
+
+- **整页方向** (`doc_ori_model`): 检测前先判断页面是否横倒 (0/90/180/270 度), 需要时把整张图
+  转正, 后面的版面与识别都在转正后的图上做。模型给出的是当前倾角, 插件反方向旋回去;
+  结果 JSON 里的 `docAngle` 是转正时顺时针旋转的角度 (未转正时不出现)。默认 `doc_ori_threshold: 0`
+  表示总是按最可能的类别转正 (与 PaddleOCR 一致), 想保守一点可以调高。
+- **文本行方向** (`cls_model`): 每行裁出来后先判断是否倒置, 置信度达到 `cls_threshold`
+  (默认 0.9) 才转 180 度再识别。它只修正单行的字形方向, 阅读顺序靠整页方向或版面阶段。
 
 ## 8. 限制
 
