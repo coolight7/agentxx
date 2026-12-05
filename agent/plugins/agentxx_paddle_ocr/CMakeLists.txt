@@ -1,8 +1,8 @@
 # agentxx_paddle_ocr —— PaddleOCR 文字识别插件
 # - 默认: 独立动态库 (SHARED)
 # - 内置模式: 源文件编译为 OBJECT 库合并进 libagentxx
-# - 推理运行时: ONNX Runtime 静态链接进插件, 插件不额外依赖第三方动态库;
-#   桌面平台找不到静态库时退回链接动态库, 这时运行期要求同名动态库在主程序目录
+# - 推理运行时: ONNX Runtime 动态库 (官方发布形态), 构建链接导入库, 运行期把
+#   onnxruntime.dll 放在主程序目录; 静态库分支保留, 放好静态库就自动改链静态库
 set(PLUGIN_NAME agentxx_paddle_ocr)
 
 # ===== 平台支持判定 =====
@@ -16,8 +16,8 @@ endif ()
 # ===== ONNX Runtime =====
 # 目录布局 (resource/libs/onnxruntime):
 #   include/                              头文件
-#   static/<平台>-<架构>/libonnxruntime.a  静态库 (Windows 上是 onnxruntime.lib)
-#   onnxruntime.dll / .lib / .so          桌面平台的动态库, 只在退回动态链接时用
+#   onnxruntime.dll / .lib / .so          动态库与导入库 (当前使用的形态)
+#   static/<平台>-<架构>/libonnxruntime.a  静态库 (可选, 从源码自己编)
 set(AGENTXX_PADDLE_OCR_ORT_DIR
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../resource/libs/onnxruntime"
     CACHE PATH "ONNX Runtime 目录: include/ 头文件, static/<平台>-<架构>/ 静态库")
@@ -121,7 +121,8 @@ if (NOT _ORT_LINK)
     return()
   endif ()
   message(STATUS "[${PLUGIN_NAME}] linking shared ONNX Runtime; the plugin needs "
-                 "${_ORT_SHARED_RUNTIME} next to the executable")
+                 "${_ORT_SHARED_RUNTIME} next to the executable (a static library under "
+                 "static/${_ORT_TAG}/ would be linked instead)")
 else ()
   message(STATUS "[${PLUGIN_NAME}] linking static ONNX Runtime: ${_ORT_LINK}")
 endif ()
