@@ -70,3 +70,12 @@
 [submodule "agent/third_party/zstd"]
 	path = agent/third_party/zstd
 	url = https://github.com/facebook/zstd
+[submodule "agent/plugins/agentxx_ggml_tav/third_party/stable-diffusion.cpp"]
+	path = agent/plugins/agentxx_ggml_tav/third_party/stable-diffusion.cpp
+	url = https://github.com/leejet/stable-diffusion.cpp
+[submodule "agent/plugins/agentxx_ggml_tav/third_party/llama.cpp"]
+	path = agent/plugins/agentxx_ggml_tav/third_party/llama.cpp
+	url = https://github.com/ggml-org/llama.cpp
+[submodule "agent/plugins/agentxx_ggml_tav/third_party/audio.cpp"]
+	path = agent/plugins/agentxx_ggml_tav/third_party/audio.cpp
+	url = https://github.com/0xShug0/audio.cpp
