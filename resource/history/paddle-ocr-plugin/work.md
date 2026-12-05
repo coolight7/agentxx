@@ -263,3 +263,41 @@ cmake --build agent/build/windows-debug/agentxx_lib_repo-prefix/src/agentxx_lib_
    - 静态库分支、`REQUIRE_STATIC`、`static/<平台>-<架构>/` 目录约定保留，放好库就自动改链；
    - 静态库要注意是 Release 的 `/MD` 运行时，插件也要用 Release 构建（否则 LNK2038）。
 
+## 11. 方向分类、去扭曲与表格结构（2026-12-06）
+
+官方 Hugging Face 现已提供 ONNX 权重，直接下载即可，不再需要 paddle2onnx 转换：
+`PaddlePaddle/PP-LCNet_x0_25_textline_ori_onnx`、`PP-LCNet_x1_0_doc_ori_onnx`、`UVDoc_onnx`、
+`SLANet_plus_onnx`，已下载到 `resource/models/paddleocr/{textline_ori,doc_ori,unwarp,table_onnx}`。
+
+| 文件 | 内容 |
+|---|---|
+| `orient_engine.h/.cpp` | 方向分类：文本行 160×80/两类，整页 224×224/四类（短边 256 + 居中裁剪）；输出先看是不是概率分布，是就直接取最大，否则补一次 softmax |
+| `unwarp_engine.h/.cpp` | UVDoc 去扭曲：输入整图 BGR/0..1，输出同尺寸展平图（模型输出就是图，不是位移场） |
+| `table_codec.h/.cpp` | 表格结构与 HTML（纯逻辑）：按 PaddleOCR 的 `TableLabelDecode` 建字典（`merge_no_span_structure` 去 `<td>`、补 `<td></td>`，前后加 sos/eos）、逐位置 argmax、td token 取框、文字按中心点入格、HTML 转义 |
+| `table_engine.h/.cpp` | SLANet_plus 推理：长边缩到 488 再右下补零，ImageNet 归一化；从同目录 `inference.yml` 读结构字典 |
+| `ocr_service.*` | 流水线顺序：整页方向 → 去扭曲 → 版面 → 识别 → （表格区域）表格结构；结果 JSON 增加 `docAngle` |
+| `ocr_config.*` | 新键 `cls_model` / `cls_threshold` / `doc_ori_model` / `doc_ori_threshold` / `unwarp_model` / `unwarp_max_side` / `table_model` |
+| `selftest.cpp` | 新增方向分类（正向/倒置/顺时针 90 度）、流水线级方向修正、去扭曲（尺寸、亮度、识别）、表格（token、单元格、HTML）用例；另加 `--probe` 打印模型输入输出 |
+| `agent/test/plugin/test_paddle_ocr.cpp` | 新增方向/去扭曲配置解析与 `testTableCodec`（字典构建、解码、文字入格、HTML 转义） |
+| 文档 | README（模型下载、参数、7.1~7.3 三个阶段）、`plugins.md` §13.2、英文插件表 |
+
+关键结论：
+
+- **分类模型输出已经是 softmax 概率**，再套一次 softmax 会把 0.9999 压成 0.73，导致阈值判断错误；
+- **整页方向模型给出的是当前倾角**，转正要反方向旋回去（顺时针 90 度 → 需要顺时针 270 度）；
+- **UVDoc 的 ONNX 输出是展平后的图**（PaddleX 的 `doctr_img`），不是网格；大图先缩小再跑；
+- **SLANet_plus 的结构输出是逐位置类别概率**（[1,T,50]），字典 48 项 + sos/eos 正好 50 类，
+  不再靠猜 token 序列。
+
+验证：
+
+- 自检 `ALL PASSED`：方向（正向 0.99999 / 倒置 0.99989）、整页顺时针 90 度判为 90 度且转正后识别正确、
+  去扭曲 1000×560 耗时约 320 ms、表格解出 8 个单元格并生成 HTML；
+- `agentxx_test paddle_ocr` 81 项通过。
+
+未完成：
+
+- **公式识别**：`PaddlePaddle/PP-FormulaNet_plus-L_onnx` 仓库只有 README，没有 `inference.onnx`；
+  官方其余公式仓库也只有 Paddle 权重与 safetensors，需要先转换或找其他来源。
+
+

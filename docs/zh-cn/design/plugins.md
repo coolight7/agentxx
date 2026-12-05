@@ -1823,7 +1823,11 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
   `cls_threshold` 默认 0.9，`doc_ori_threshold` 默认 0（总是按 top1 转正）。
 - **可选去扭曲**：`unwarp_model`（UVDoc）输入整图（BGR，0..1），输出同尺寸展平图，
   后续检测与识别都在展平图上做；大图先按 `unwarp_max_side`（默认 1600）缩小再跑。
-- 限制：表格结构与公式尚未接入；版面阶段的表格只输出区域内的文字行；
+- **可选表格结构**：`table_model`（SLANet_plus）对版面阶段认出的表格区域单独推理：
+  输入缩放到 488×488，输出逐位置的结构类别与单元格框，结构字典取模型同目录 `inference.yml`
+  的 `character_dict`（按 `merge_no_span_structure` 处理），单元格文字按行中心点填入后拼 HTML；
+  没有版面结果时把整张图当作一块表格。
+- 限制：公式尚未接入；版面阶段的表格没有模型时只输出区域内的文字行；
   ONNX 识别权重按单样本导出，`rec_batch_size` 默认 1。
 
 ---

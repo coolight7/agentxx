@@ -75,6 +75,11 @@ curl.exe -L --create-dirs -o "$root/unwarp/inference.onnx" `
   "https://huggingface.co/PaddlePaddle/UVDoc_onnx/resolve/main/inference.onnx"
 curl.exe -L -o "$root/unwarp/inference.yml" `
   "https://huggingface.co/PaddlePaddle/UVDoc_onnx/resolve/main/inference.yml"
+# 可选: 表格结构 (SLANet_plus)
+curl.exe -L --create-dirs -o "$root/table/inference.onnx" `
+  "https://huggingface.co/PaddlePaddle/SLANet_plus_onnx/resolve/main/inference.onnx"
+curl.exe -L -o "$root/table/inference.yml" `
+  "https://huggingface.co/PaddlePaddle/SLANet_plus_onnx/resolve/main/inference.yml"
 ```
 
 **识别字典**直接取识别模型目录里 `inference.yml` 的 `PostProcess.character_dict`,
@@ -154,6 +159,7 @@ args:
   doc_ori_threshold: 0.0          # 整页方向置信度下限; 0 = 总是按 top1 转正
   unwarp_model: ""                # 给了才启去扭曲: unwarp/inference.onnx
   unwarp_max_side: 1600           # 去扭曲前把长边缩到这个值以内
+  table_model: ""                 # 给了才启用表格结构: table/inference.onnx
 ```
 
 环境变量 `AGENTXX_PADDLE_OCR_MODEL_DIR` 可以覆盖 `model_dir`。
@@ -205,6 +211,16 @@ args:
 配置 `unwarp_model` 后用 UVDoc 把拍歪、卷曲的页面展平: 模型输入是整张图 (BGR, 0..1 归一化,
 不缩放), 输出同尺寸的展平图, 插件直接用它做后续检测与识别。大图会先把长边缩到
 `unwarp_max_side` (默认 1600) 再跑, 所以结果坐标相对缩小后的图。
+
+### 7.3 表格结构 (可选)
+
+配置 `table_model` 后, 版面阶段认出的表格区域会用 SLANet_plus 单独识别:
+
+- 区域按 PaddleOCR 的预处理缩放到长边 488 并补零, 输出逐位置的结构类别与单元格框;
+- 结构字典直接取模型同目录 `inference.yml` 的 `PostProcess.character_dict` (含
+  `merge_no_span_structure` 处理), 不需要额外的字典文件;
+- 单元格框按原图坐标还原, 行文字按中心点填进对应单元格, 最后拼成 HTML 表格;
+- 没有版面结果时, 整张图当作一块表格处理。
 
 ## 8. 限制
 
