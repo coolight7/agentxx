@@ -7,6 +7,7 @@
 ///   agentxx_paddle_ocr_selftest [图片路径] [模型目录]
 /// 模型目录默认取 AGENTXX_PADDLE_OCR_MODEL_DIR, 否则 resource/models/paddleocr。
 #include "image_io.h"
+#include "model_yaml.h"
 #include "ocr_config.h"
 #include "ocr_layout.h"
 #include "ocr_service.h"
@@ -15,6 +16,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <iostream>
 #include <string>
@@ -103,6 +105,15 @@ void testConfig() {
     check(resolvePath("/data", "a/b") == "/data/a/b", "相对路径拼接");
     check(resolvePath("/data", "/abs") == "/abs", "绝对路径不变");
     check(isAbsolutePath("D:/models"), "识别 Windows 盘符路径");
+
+    // 没配置 model_dir 时不应当静默失败, 要给出可读的错误
+    OcrConfig   noDir;
+    std::string prepareError;
+    OcrPipeline pipeline;
+    check(
+        !pipeline.prepare(noDir, "", prepareError) && !prepareError.empty(),
+        "model_dir 未配置时报错"
+    );
 }
 
 void testBase64() {
@@ -119,8 +130,80 @@ void testBase64() {
 bool modelsReady(const std::string& modelDir, const std::string& size) {
     const std::string base = modelDir + "/ppocr_v6/" + size;
     return std::filesystem::exists(base + "/det/inference.onnx")
-           && std::filesystem::exists(base + "/rec/inference.onnx")
-           && std::filesystem::exists(base + "/rec/keys.txt");
+           && std::filesystem::exists(base + "/rec/inference.onnx");
+}
+
+/// 模型目录里的 inference.yml 能直接读出字符表, 不必先生成 keys.txt
+void testModelYaml(const std::string& modelDir) {
+    for (const char* size : {"tiny", "small", "medium"}) {
+        const std::string yml = modelDir + "/ppocr_v6/" + size + "/rec/inference.yml";
+        if (!std::filesystem::exists(yml)) {
+            continue;
+        }
+        std::vector<std::string> chars;
+        std::string              error;
+        check(
+            loadCharacterDictFromYamlFile(yml, chars, error),
+            std::string{size} + ": 从 inference.yml 读出字典"
+        );
+        check(
+            !chars.empty() && chars.front() == "!",
+            std::string{size} + ": 字典首项正确"
+        );
+        std::cout << "  " << size << " dict=" << chars.size() << "\n";
+
+        // 有 keys.txt 时两边条目数应当一致 (同一个字典的两种写法)
+        const std::string keys = modelDir + "/ppocr_v6/" + size + "/rec/keys.txt";
+        if (std::filesystem::exists(keys)) {
+            std::ifstream file(keys, std::ios::binary);
+            size_t        lines = 0;
+            std::string   line;
+            while (std::getline(file, line)) {
+                ++lines;
+            }
+            check(
+                lines == chars.size(),
+                std::string{size} + ": keys.txt 与 inference.yml 条目数一致"
+            );
+        }
+    }
+}
+
+/// 没有 keys.txt 时靠 inference.yml 也能完成一次识别
+void testDictionaryFallback(const std::string& imagePath, const std::string& modelDir) {
+    if (!modelsReady(modelDir, "small")) {
+        std::cout << "[SKIP] small 档模型不在 " << modelDir << "\n";
+        return;
+    }
+    Image       image;
+    std::string error;
+    if (!loadImageFile(imagePath, image, error)) {
+        std::cout << "[SKIP] 字典回落测试: " << error << "\n";
+        return;
+    }
+    OcrConfig config;
+    config.modelDir      = modelDir;
+    config.modelSize     = "small";
+    config.idleReleaseMs = -1;
+    fillDefaultModelPaths(config);
+    // 故意指向不存在的 keys.txt, 让引擎改用 inference.yml
+    config.recKeys = "ppocr_v6/small/rec/keys.absent.txt";
+
+    OcrPipeline pipeline;
+    if (!pipeline.prepare(config, modelDir, error)) {
+        std::cout << "[FAIL] 没有 keys.txt 时加载失败: " << error << "\n";
+        ++g_failed;
+        return;
+    }
+    OcrRequest request;
+    const auto outcome = pipeline.run(image, request, config, modelDir, CancelCheck{});
+    pipeline.unload();
+    if (!outcome.ok) {
+        std::cout << "[FAIL] 没有 keys.txt 时识别失败: " << outcome.error << "\n";
+        ++g_failed;
+        return;
+    }
+    check(outcome.text.find("PaddleOCR") != std::string::npos, "没有 keys.txt 时用 inference.yml 识别");
 }
 
 /// 版面阶段: 有模型时跑一次, 看区域分类与按区域拼出的文本
@@ -263,12 +346,14 @@ int main(int argc, char** argv) {
     testLayout();
     testConfig();
     testBase64();
+    testModelYaml(modelDir);
 
     // 三档各跑一次: tiny / small 用空闲释放 0 验证释放, medium 常驻
     testOcrWithSize(imagePath, modelDir, "tiny", 0, true);
     testOcrWithSize(imagePath, modelDir, "small", 0, true);
     testOcrWithSize(imagePath, modelDir, "medium", -1, false);
     testLayoutStage(imagePath, modelDir);
+    testDictionaryFallback(imagePath, modelDir);
 
     std::cout << (g_failed == 0 ? "ALL PASSED" : "FAILED") << "\n";
     return g_failed == 0 ? 0 : 1;

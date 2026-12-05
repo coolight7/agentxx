@@ -5,6 +5,8 @@
 /// → 按框裁剪并缩放到高 48 → 识别 (CTC 解码 → 查字典)。
 #include "ppocr_engine.h"
 
+#include "model_yaml.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -176,31 +178,75 @@ void sortBoxes(std::vector<TextBox>& boxes) {
 
 } // namespace
 
-bool PpOcrEngine::loadKeys(const std::string& path, std::string& error) {
-    std::ifstream file(
-        std::filesystem::path(std::u8string(
-            reinterpret_cast<const char8_t*>(path.data()),
-            path.size()
-        )),
-        std::ios::binary
+namespace {
+
+std::filesystem::path toPath(std::string_view text) {
+    return std::filesystem::path(
+        std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size())
     );
-    if (!file) {
-        error = "cannot open recognition dictionary: " + path;
+}
+
+bool fileExists(const std::string& path) {
+    if (path.empty()) {
         return false;
     }
-    keys_.clear();
-    std::string line;
-    while (std::getline(file, line)) {
-        if (!line.empty() && line.back() == '\r') {
-            line.pop_back();
+    std::error_code code;
+    return std::filesystem::is_regular_file(toPath(path), code);
+}
+
+/// 识别模型同目录的 inference.yml (模型包里自带, 里面有字符表)
+std::string yamlPathForRec(const std::string& recPath) {
+    const auto file
+        = toPath(recPath).parent_path() / std::filesystem::path("inference.yml");
+    const std::u8string text = file.u8string();
+    return std::string(reinterpret_cast<const char*>(text.data()), text.size());
+}
+
+} // namespace
+
+bool PpOcrEngine::loadDictionary(
+    const OcrConfig&   config,
+    const std::string& modelDir,
+    const std::string& recPath,
+    std::string&       source,
+    std::string&       error
+) {
+    const std::string keysPath = resolvePath(modelDir, config.recKeys);
+    std::vector<std::string> chars;
+    if (fileExists(keysPath)) {
+        std::ifstream file(toPath(keysPath), std::ios::binary);
+        if (!file) {
+            error = "cannot open recognition dictionary: " + keysPath;
+            return false;
         }
-        // 字典的每一行是一个字符 (可以是多字节 UTF-8); 空行代表空格占位, 保留为空串
-        keys_.push_back(line);
+        std::string line;
+        while (std::getline(file, line)) {
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+            }
+            // 字典的每一行是一个字符 (可以是多字节 UTF-8); 空行代表空格占位, 保留为空串
+            chars.push_back(line);
+        }
+        if (chars.empty()) {
+            error = "recognition dictionary is empty: " + keysPath;
+            return false;
+        }
+        source = keysPath;
+    } else {
+        // 没有 keys.txt 时直接用模型自带的 inference.yml, 不需要额外的转换脚本
+        const std::string yamlPath = yamlPathForRec(recPath);
+        if (!fileExists(yamlPath)) {
+            error = "recognition dictionary not found: neither " + keysPath + " nor "
+                    + yamlPath;
+            return false;
+        }
+        if (!loadCharacterDictFromYamlFile(yamlPath, chars, error)) {
+            return false;
+        }
+        source = yamlPath;
     }
-    if (keys_.empty()) {
-        error = "recognition dictionary is empty: " + path;
-        return false;
-    }
+    keys_        = std::move(chars);
+    dictChecked_ = false;
     return true;
 }
 
@@ -212,14 +258,22 @@ bool PpOcrEngine::ensureModels(
     const std::string& modelDir,
     std::string&       error
 ) {
-    const std::string detPath  = resolvePath(modelDir, config.detModel);
-    const std::string recPath  = resolvePath(modelDir, config.recModel);
-    const std::string keysPath = resolvePath(modelDir, config.recKeys);
+    if (modelDir.empty()) {
+        error = "model_dir is not configured: set plugin args model_dir to the folder that "
+                "contains ppocr_v6/ (and the optional layout/)";
+        return false;
+    }
+    const std::string detPath = resolvePath(modelDir, config.detModel);
+    const std::string recPath = resolvePath(modelDir, config.recModel);
 
-    const bool detReady = det_.loaded() && loadedDetPath_ == detPath;
-    const bool recReady = rec_.loaded() && loadedRecPath_ == recPath;
-    const bool keysReady = !keys_.empty() && loadedKeysPath_ == keysPath;
-    if (detReady && recReady && keysReady) {
+    // 字典优先用 keys.txt; 没有就用识别模型同目录的 inference.yml
+    const std::string keysPath   = resolvePath(modelDir, config.recKeys);
+    const std::string dictSource = fileExists(keysPath) ? keysPath : yamlPathForRec(recPath);
+
+    const bool detReady  = det_.loaded() && loadedDetPath_ == detPath;
+    const bool recReady  = rec_.loaded() && loadedRecPath_ == recPath;
+    const bool dictReady = !keys_.empty() && loadedDictSource_ == dictSource;
+    if (detReady && recReady && dictReady) {
         return true;
     }
     if (!detReady) {
@@ -236,11 +290,12 @@ bool PpOcrEngine::ensureModels(
         }
         loadedRecPath_ = recPath;
     }
-    if (!keysReady) {
-        if (!loadKeys(keysPath, error)) {
+    if (!dictReady) {
+        std::string source;
+        if (!loadDictionary(config, modelDir, recPath, source, error)) {
             return false;
         }
-        loadedKeysPath_ = keysPath;
+        loadedDictSource_ = source;
     }
     return true;
 }
@@ -534,7 +589,8 @@ void PpOcrEngine::unload() {
     keys_.clear();
     loadedDetPath_.clear();
     loadedRecPath_.clear();
-    loadedKeysPath_.clear();
+    loadedDictSource_.clear();
+    dictChecked_ = false;
 }
 
 } // namespace agentxx_paddle_ocr

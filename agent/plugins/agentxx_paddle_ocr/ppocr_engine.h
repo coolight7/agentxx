@@ -64,15 +64,27 @@ private:
         const CancelCheck&     canceled
     );
 
-    bool loadKeys(const std::string& path, std::string& error);
+    /// 读识别字典
+    /// - 有 keys.txt 时按行读 (每行一个字符); 没有时读同目录 inference.yml 的
+    ///   `PostProcess.character_dict`, 模型目录保持原样即可用
+    bool loadDictionary(
+        const OcrConfig&   config,
+        const std::string& modelDir,
+        const std::string& recPath,
+        std::string&       source,
+        std::string&       error
+    );
 
     std::mutex  mutex_;
     OrtModel    det_;
     OrtModel    rec_;
     std::string loadedDetPath_;
     std::string loadedRecPath_;
-    std::string loadedKeysPath_;
-    bool        dictChecked_ = false;
+
+    /// 实际用到的字典来源 (keys.txt 或 inference.yml)
+    std::string loadedDictSource_;
+
+    bool                     dictChecked_ = false;
     std::vector<std::string> keys_;
 };
 } // namespace agentxx_paddle_ocr
