@@ -77,14 +77,13 @@ void testConfig() {
     std::string       error;
     const std::string json
         = R"({"model_dir":"/tmp/models","det_limit_side_len":736,"det_thresh":0.3,
-              "vl":{"base_url":"http://127.0.0.1:8118/v1","timeout_ms":5000}})";
+              "rec_batch_size":1})";
     const OcrConfig config = parseConfig(json, error);
     XX_TEST_EXPECT_TRUE(error.empty());
     XX_TEST_EXPECT_EQ(config.modelDir, std::string{"/tmp/models"});
     XX_TEST_EXPECT_EQ(config.detLimitSideLen, 736);
     XX_TEST_EXPECT_TRUE(config.detThresh > 0.29f && config.detThresh < 0.31f);
-    XX_TEST_EXPECT_EQ(config.vl.baseUrl, std::string{"http://127.0.0.1:8118/v1"});
-    XX_TEST_EXPECT_EQ(config.vl.timeoutMs, 5000);
+    XX_TEST_EXPECT_EQ(config.recBatchSize, 1);
 
     OcrConfig overridden;
     applyConfigJson(R"({"model_dir":"other"})", overridden);

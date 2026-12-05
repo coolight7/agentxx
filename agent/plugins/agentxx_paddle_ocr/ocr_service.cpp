@@ -33,15 +33,6 @@ std::string currentDirectory() {
     return std::string(reinterpret_cast<const char*>(text.data()), text.size());
 }
 
-std::string lowerCase(std::string_view text) {
-    std::string out;
-    out.reserve(text.size());
-    for (const char ch : text) {
-        out.push_back(static_cast<char>((ch >= 'A' && ch <= 'Z') ? (ch - 'A' + 'a') : ch));
-    }
-    return out;
-}
-
 bool readFileBytes(const std::string& path, std::vector<uint8_t>& bytes, std::string& error) {
     std::ifstream file(pathFromUtf8(path), std::ios::binary);
     if (!file) {
@@ -105,25 +96,6 @@ std::string resolveModelDir(const OcrConfig& config) {
     return resolvePath(currentDirectory(), config.modelDir);
 }
 
-/// VL 服务地址: 配置优先; 自动启动时用本机端口
-std::string vlAddress(const VlConfig& config) {
-    const std::string configured = trimSpace(config.baseUrl);
-    if (!configured.empty()) {
-        return configured;
-    }
-    return "http://127.0.0.1:" + std::to_string(config.port) + "/v1";
-}
-
-std::string vlPrompt(bool markdown) {
-    if (markdown) {
-        return "Convert the document in the image to Markdown. Keep the reading order, "
-               "headings, lists, tables and formulas. Output only the Markdown, without "
-               "code fences or explanations.";
-    }
-    return "Extract all text from the image in reading order. Output only the text, "
-           "without explanations.";
-}
-
 utilxx_base::Json linesToJson(const std::vector<TextLine>& lines) {
     utilxx_base::Json array = utilxx_base::Json::array();
     for (const auto& line : lines) {
@@ -183,61 +155,6 @@ OcrOutcome runOcr(
         return finish();
     }
 
-    const std::string backend = lowerCase(trimSpace(request.backend));
-    const bool        wantVl  = backend == "vl"
-                     || (backend != "ppocr" && request.markdown
-                         && vlConfigured(runtime.config.vl));
-    if (wantVl && runtime.vlServer != nullptr) {
-        // 服务进程只起一份: 同一实例的 VL 调用串行进行
-        std::unique_lock<std::mutex> vlLock;
-        if (runtime.vlMutex != nullptr) {
-            vlLock = std::unique_lock<std::mutex>(*runtime.vlMutex);
-        }
-        std::string vlError;
-        if (!runtime.vlServer->ensureRunning(
-                runtime.config.vl,
-                resolveModelDir(runtime.config),
-                runtime.host,
-                runtime.net,
-                runtime.scheduler,
-                vlError
-            )) {
-            out.vlError = vlError;
-            if (backend == "vl") {
-                out.error = vlError;
-                return finish();
-            }
-        } else {
-            VlRequest vlRequest;
-            vlRequest.baseUrl    = vlAddress(runtime.config.vl);
-            vlRequest.model      = runtime.config.vl.model;
-            vlRequest.prompt     = vlPrompt(request.markdown);
-            vlRequest.mimeType   = guessImageMime(request.image, bytes.data(), bytes.size());
-            vlRequest.imageBase64 = base64Encode(bytes.data(), bytes.size());
-            vlRequest.timeoutMs  = runtime.config.vl.timeoutMs;
-            const VlResult vlResult = callVlServer(
-                runtime.host,
-                runtime.net,
-                runtime.scheduler,
-                vlRequest
-            );
-            if (vlResult.ok) {
-                out.ok      = true;
-                out.text    = vlResult.text;
-                out.backend = "vl";
-                return finish();
-            }
-            out.vlError = vlResult.error;
-            if (backend == "vl") {
-                out.error = vlResult.error;
-                return finish();
-            }
-        }
-    } else if (backend == "vl") {
-        out.error = "VL backend is unavailable in this plugin instance";
-        return finish();
-    }
-
     if (runtime.engine == nullptr) {
         out.error = "PP-OCRv6 engine is unavailable";
         return finish();
@@ -262,7 +179,6 @@ OcrOutcome runOcr(
     options.markdown      = request.markdown;
     out.text              = renderText(out.lines, options);
     out.ok                = true;
-    out.backend           = "ppocr";
     return finish();
 }
 
@@ -288,13 +204,9 @@ std::string ocrOutcomeToJson(const OcrOutcome& outcome) {
         json["error"] = outcome.error;
         return json.dump();
     }
-    json["backend"]   = outcome.backend;
     json["text"]      = outcome.text;
     json["elapsedMs"] = outcome.elapsedMs;
     json["lines"]     = linesToJson(outcome.lines);
-    if (!outcome.vlError.empty()) {
-        json["vlError"] = outcome.vlError;
-    }
     return json.dump();
 }
 

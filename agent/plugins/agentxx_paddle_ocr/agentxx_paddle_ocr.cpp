@@ -5,9 +5,7 @@
 /// - 能力 `plugin.agentxx_paddle_ocr.ocr`: 同一次识别, 供主程序或其他插件调用。
 ///
 /// 后端:
-/// - PP-OCRv6 (检测 + 识别) 在插件进程内用 ONNX Runtime 执行;
-/// - PaddleOCR-VL-1.8 经 llama.cpp 的 llama-server (OpenAI 兼容接口) 执行,
-///   适合整页文档转 markdown。未配置时自动使用 PP-OCRv6。
+/// - PP-OCRv6 (检测 + 识别) 在插件进程内用 ONNX Runtime 执行。
 ///
 /// 配置来自插件参数 (yaml `plugin.list[].args`), 每 agent 的挂载参数可覆盖。
 #include "agentxx/plugin/api/agent_plugin_kit.h"
@@ -17,7 +15,6 @@
 #include "ocr_config.h"
 #include "ocr_service.h"
 #include "ppocr_engine.h"
-#include "vl_client.h"
 
 #include <filesystem>
 #include <memory>
@@ -36,9 +33,8 @@ constexpr std::string_view kCapability = "ocr";
 
 constexpr std::string_view kToolDepict
     = "OCR an image with local PaddleOCR models and return the text. "
-      "By default PP-OCRv6 detects and recognizes text lines and keeps line/paragraph "
-      "structure; when PaddleOCR-VL is configured, it can convert a whole document image "
-      "to Markdown. Accepts a local image path or an http(s) URL.";
+      "PP-OCRv6 detects and recognizes text lines and keeps line/paragraph structure. "
+      "Accepts a local image path or an http(s) URL.";
 
 constexpr std::string_view kImageDesc
     = "Image to read: a local file path (PNG/JPG/BMP/WebP/GIF) or an http(s) URL. "
@@ -50,12 +46,7 @@ constexpr std::string_view kKeepStructureDesc
 
 constexpr std::string_view kMarkdownDesc
     = "Default `true`: output Markdown (blank line between paragraphs, lists and headings "
-      "normalized). `false` outputs plain text. With `backend=auto`, Markdown prefers the "
-      "PaddleOCR-VL backend when it is configured.";
-
-constexpr std::string_view kBackendDesc
-    = "`auto` (default) picks PaddleOCR-VL for Markdown when configured, otherwise "
-      "PP-OCRv6. `ppocr` always uses PP-OCRv6. `vl` requires PaddleOCR-VL to be reachable.";
+      "normalized). `false` outputs plain text.";
 
 constexpr std::string_view kWithBoxesDesc
     = "Default `false`. When `true`, append a JSON list with each text line and its "
@@ -66,8 +57,6 @@ struct PaddleOcrCtx : public PluginBase {
     std::mutex                   configMutex;
     OcrConfig                    config;
     std::shared_ptr<PpOcrEngine> engine = std::make_shared<PpOcrEngine>();
-    VlServerProcess              vlServer;
-    std::mutex                   vlMutex;
 };
 
 CancelCheck makeCancelCheck(const PluginxxCancelToken* token) {
@@ -88,8 +77,6 @@ OcrRuntime makeRuntime(PaddleOcrCtx& ctx, const OcrConfig& config) {
     runtime.net       = ctx.iface.net;
     runtime.scheduler = ctx.iface.scheduler;
     runtime.engine    = ctx.engine.get();
-    runtime.vlServer  = &ctx.vlServer;
-    runtime.vlMutex   = &ctx.vlMutex;
     runtime.config    = config;
     return runtime;
 }
@@ -108,9 +95,6 @@ OcrRequest parseRequest(std::string_view argsJson) {
     }
     if (auto value = reader.get<bool>("markdown"); value.has_value()) {
         request.markdown = *value;
-    }
-    if (auto value = reader.get<std::string>("backend"); value.has_value()) {
-        request.backend = *value;
     }
     if (auto value = reader.get<bool>("with_boxes"); value.has_value()) {
         request.withBoxes = *value;
@@ -181,11 +165,7 @@ static asio::awaitable<void> startSetupAsync(PaddleOcrCtx& ctx) {
     }
 
     // 只做提示: 模型在第一次调用时加载, 启动阶段不占内存也不阻塞
-    ctx.log.info(
-        std::string{kPluginName} + ": model_dir=" + config.modelDir
-        + (config.vl.autoStart || !config.vl.baseUrl.empty() ? ", VL backend configured"
-                                                            : ", VL backend not configured")
-    );
+    ctx.log.info(std::string{kPluginName} + ": model_dir=" + config.modelDir);
 
     if (!ctx.iface.capabilities || !ctx.iface.capabilities->register_capability) {
         ctx.log.info(std::string{kPluginName} + ": capabilities iface unavailable");
@@ -217,13 +197,6 @@ static asio::awaitable<void>
                       .string("image", kImageDesc, /*required=*/true)
                       .boolean("keep_structure", kKeepStructureDesc, false, true)
                       .boolean("markdown", kMarkdownDesc, false, true)
-                      .enumString(
-                          "backend",
-                          kBackendDesc,
-                          {"auto", "ppocr", "vl"},
-                          false,
-                          "auto"
-                      )
                       .boolean("with_boxes", kWithBoxesDesc, false, false)
                       .build();
 
@@ -252,13 +225,6 @@ static asio::awaitable<void>
                 OcrOutcome outcome = runOcr(runtime, request, makeCancelCheck(cancel));
                 if (!outcome.ok) {
                     return ToolResult::fail(outcome.error);
-                }
-                if (!outcome.vlError.empty()) {
-                    // auto 模式回落时给出原因, 便于判断是服务没起还是配置不对
-                    c.log.warn(
-                        std::string{kPluginName} + ": VL backend unavailable, used PP-OCRv6: "
-                        + outcome.vlError
-                    );
                 }
                 return ToolResult::ok(formatOcrText(outcome, request.withBoxes));
             }
@@ -369,8 +335,7 @@ static void unmountEntry(
 }
 
 static void stopEntry(PaddleOcrCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString*) {
-    // 结束自己启动的 llama-server; 注册项由主程序按实例撤销
-    ctx.vlServer.stop();
+    // 释放在本实例内加载的推理会话; 注册项由主程序按实例撤销
     ctx.engine->unload();
     if (notify) {
         notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
@@ -384,8 +349,8 @@ AGENTXX_AGENT_PLUGIN_EXPORT(
     PaddleOcrCtx,
     "agentxx_paddle_ocr",
     "1.0.0",
-    "Local PaddleOCR OCR: PP-OCRv6 text detection/recognition in-process, optional "
-    "PaddleOCR-VL-1.8 document markdown via llama.cpp (tool paddle_ocr, capability ocr)",
+    "Local PaddleOCR OCR with PP-OCRv6: text detection and recognition in-process "
+    "(tool paddle_ocr, capability ocr)",
     startEntry,
     stopEntry,
     mountEntry,

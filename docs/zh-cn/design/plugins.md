@@ -1795,18 +1795,17 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 
 ---
 
-### 13.2 `agentxx_paddle_ocr`：本地 OCR (PP-OCRv6 + PaddleOCR-VL)
+### 13.2 `agentxx_paddle_ocr`：本地 OCR (PP-OCRv6)
 
-- 工具 `paddle_ocr` 与能力 `plugin.agentxx_paddle_ocr.ocr`；模型目录、阈值与 VL 地址
-  都由插件参数给，参数表见
-  [插件 README](../../../agent/plugins/agentxx_paddle_ocr/README.md)。
-- `ppocr` 后端：PP-OCRv6 检测 + 识别，ONNX Runtime 在插件进程内执行；模型路径与阈值
-  从 `model_dir` / `det_*` / `rec_*` 读取。图片解码用插件自带的 stb_image，不引入 OpenCV。
-- `vl` 后端：PaddleOCR-VL-1.8 的 GGUF 由 llama.cpp 的 `llama-server` 执行，插件按
-  OpenAI 兼容接口调用；`auto` 在配置了 VL 地址且需要 markdown 时优先用它，失败回落 `ppocr`。
-- 输出默认保留段落并转 markdown（`keep_structure` / `markdown`，都默认 `true`）。
-- 限制：没有版面模型，表格不还原成管道表；ONNX 识别权重按单样本导出，`rec_batch_size`
-  默认 1；PDF 需要先转成图片。
+- 工具 `paddle_ocr` 与能力 `plugin.agentxx_paddle_ocr.ocr`；模型目录与阈值都由插件参数给，
+  参数表见 [插件 README](../../../agent/plugins/agentxx_paddle_ocr/README.md)。
+- PP-OCRv6 检测 + 识别，ONNX Runtime 在插件进程内执行（运行期按路径加载动态库，只用 C API）；
+  模型路径与阈值从 `model_dir` / `det_*` / `rec_*` 读取。图片解码用插件自带的 stb_image，
+  不引入 OpenCV。
+- 输出默认保留段落并转 markdown（`keep_structure` / `markdown`，都默认 `true`）：按行高与
+  行距切段落，项目符号统一成 `- `，CJK 之间不补空格。
+- 文档结构（表格、公式、多栏顺序）不在本插件内，交给带图片输入的视觉模型；
+  限制还包括：ONNX 识别权重按单样本导出、`rec_batch_size` 默认 1；PDF 需要先转成图片。
 
 ---
 

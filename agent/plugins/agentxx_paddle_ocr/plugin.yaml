@@ -1,6 +1,6 @@
 name: agentxx_paddle_ocr
 version: 1.0.0
-description: "Local PaddleOCR OCR: PP-OCRv6 text detection/recognition with ONNX Runtime, optional PaddleOCR-VL-1.8 markdown parsing through a llama.cpp server (tool paddle_ocr; capability plugin.agentxx_paddle_ocr.ocr)"
+description: "Local PaddleOCR OCR: PP-OCRv6 text detection and recognition with ONNX Runtime in the plugin process (tool paddle_ocr; capability plugin.agentxx_paddle_ocr.ocr)"
 entry: libagentxx_paddle_ocr.so
 depends:
 interfaces:

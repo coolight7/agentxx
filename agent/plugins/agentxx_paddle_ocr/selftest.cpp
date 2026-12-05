@@ -1,7 +1,7 @@
 /// agentxx_paddle_ocr 自检程序 (开发用)
 ///
 /// 不依赖插件加载器: 直接编译插件的核心源码, 检查文本整理、配置解析、
-/// base64、VL 响应解析, 并在模型存在时对样例图片跑一次 PP-OCRv6。
+/// 文本整理、配置解析、base64, 并在模型存在时对样例图片跑一次 PP-OCRv6。
 ///
 /// 用法:
 ///   agentxx_paddle_ocr_selftest [图片路径] [模型目录]
@@ -11,7 +11,6 @@
 #include "ocr_layout.h"
 #include "ocr_service.h"
 #include "ppocr_engine.h"
-#include "vl_client.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -76,15 +75,13 @@ void testLayout() {
 void testConfig() {
     std::string error;
     const std::string json
-        = R"({"model_dir":"/tmp/models","det_limit_side_len":736,"det_thresh":0.3,
-              "vl":{"base_url":"http://127.0.0.1:8118/v1","timeout_ms":5000}})";
+        = R"({"model_dir":"/tmp/models","det_limit_side_len":736,"det_thresh":0.3})";
     const OcrConfig config = parseConfig(json, error);
     check(error.empty(), "配置 JSON 解析成功");
     check(config.modelDir == "/tmp/models", "model_dir 生效");
     check(config.detLimitSideLen == 736, "检测边长生效");
     check(config.detThresh > 0.29f && config.detThresh < 0.31f, "检测阈值生效");
-    check(config.vl.baseUrl == "http://127.0.0.1:8118/v1", "VL 地址生效");
-    check(config.vl.timeoutMs == 5000, "VL 超时生效");
+    check(config.recBatchSize == 1, "识别批量默认为 1");
 
     OcrConfig base;
     applyConfigJson(R"({"model_dir":"other"})", base);
@@ -95,7 +92,7 @@ void testConfig() {
     check(isAbsolutePath("D:/models"), "识别 Windows 盘符路径");
 }
 
-void testBase64AndVl() {
+void testBase64() {
     const std::string source = "PaddleOCR";
     const std::string encoded = base64Encode(
         reinterpret_cast<const uint8_t*>(source.data()),
@@ -107,27 +104,6 @@ void testBase64AndVl() {
         std::string(decoded.begin(), decoded.end()) == source,
         "base64 往返一致"
     );
-
-    VlRequest request;
-    request.baseUrl    = "http://127.0.0.1:8118/v1";
-    request.model      = "PaddleOCR-VL-1.8-0.9B";
-    request.prompt     = "Convert to markdown";
-    request.mimeType   = "image/png";
-    request.imageBase64 = "AAAA";
-    const std::string body = buildVlRequestJson(request);
-    check(body.find("data:image/png;base64,AAAA") != std::string::npos, "VL 请求带图片");
-
-    std::string text;
-    std::string error;
-    check(
-        parseVlResponse(
-            R"({"choices":[{"message":{"content":"```markdown\n# Title\n```"}}]})",
-            text,
-            error
-        ),
-        "VL 响应解析成功"
-    );
-    check(text == "# Title", "VL 响应去掉代码围栏");
 }
 
 void testOcr(const std::string& imagePath, const std::string& modelDir) {
@@ -176,7 +152,7 @@ int main(int argc, char** argv) {
 
     testLayout();
     testConfig();
-    testBase64AndVl();
+    testBase64();
     testOcr(imagePath, modelDir);
 
     std::cout << (g_failed == 0 ? "ALL PASSED" : "FAILED") << "\n";

@@ -5,7 +5,7 @@
 set(PLUGIN_NAME agentxx_paddle_ocr)
 
 # ===== 平台支持判定 =====
-# ONNX Runtime 与 llama-server 只在桌面平台验证; 移动端没有对应运行时
+# ONNX Runtime 只在桌面平台验证; 移动端需要先准备对应平台的运行库
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/plugin_platform_support.cmake")
 agentxx_plugin_platform_gate(${PLUGIN_NAME} _AGENTXX_PLATFORM_OK windows linux macos)
 if (NOT _AGENTXX_PLATFORM_OK)
@@ -20,7 +20,6 @@ set(_OCR_CORE_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/http_util.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/onnx_engine.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ppocr_engine.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/vl_client.cpp
 )
 set(_OCR_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr.cpp

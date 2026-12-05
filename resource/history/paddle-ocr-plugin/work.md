@@ -14,7 +14,7 @@
 | `onnx_engine.h/.cpp` | 运行期加载 `onnxruntime.dll`（`LoadLibraryW`/`dlopen`），只用 C API |
 | `ppocr_engine.h/.cpp` | PP-OCRv6 检测（DB 后处理）与识别（CTC 解码） |
 | `http_util.h/.cpp` | 在工作线程同步等待 `pluginxx.net` 的 http 结果 |
-| `vl_client.h/.cpp` | PaddleOCR-VL 客户端（OpenAI 兼容接口），可启动并结束 `llama-server` |
+| `vl_client.h/.cpp` | PaddleOCR-VL 客户端（OpenAI 兼容接口），可启动并结束 `llama-server`；后续按用户要求删除，见 §7 |
 | `ocr_service.h/.cpp` | 取图 → 选后端 → 识别 → 文本/JSON |
 | `selftest.cpp` | 开发自检程序（不随 ALL 构建） |
 | `third_party/stb_image.h` | 图片解码单头文件副本 |
@@ -129,6 +129,25 @@ cmake --build agent/build/windows-debug/agentxx_lib_repo-prefix/src/agentxx_lib_
   （请求体、响应解析、去掉代码围栏）已用本地 mock 服务验证。补测方法：装好 llama.cpp 后
   `llama-server -m PaddleOCR-VL-1.8-GGUF.gguf --mmproj PaddleOCR-VL-1.8-GGUF-mmproj.gguf --port 8118 --alias ...`，
   再把 `vl.base_url` 指过去跑 `paddle_ocr`。两个 GGUF 已下完并校验过 SHA256。
+  （该后端随后被移除，见 §7；模型文件仍在磁盘上，未再使用。）
+
+## 7. 后续改动：移除 PaddleOCR-VL 后端
+
+用户判断 PaddleOCR-VL-1.8 本质就是视觉语言模型（LLM），而主程序已有图片输入能力，
+不值得为它维护一个额外的 `llama-server` 进程，因此删掉 `backend=vl` 与 `auto` 选择逻辑。
+
+删除内容：
+
+- `vl_client.h/.cpp`（OpenAI 兼容请求、响应解析、`llama-server` 进程管理）整体删除。
+- `OcrConfig::vl`（`VlConfig`）与 `vl.*` 配置项、`applyVlJson`。
+- 工具参数 `backend`（只剩一个后端，不再需要选择），能力入参同步去掉。
+- 结果里 `backend` 与 `vlError` 字段，以及回落时的 warn 日志。
+- `selftest` 与测试里的 VL 请求/响应用例（改为校验 `rec_batch_size` 默认值）。
+- README、设计文档 §13.2、`agentxx-config.yaml` 注释里的 VL 说明与 `plugin.yaml` 描述。
+
+验证：插件与自检程序重新构建无警告；`agentxx_test paddle_ocr` 19 项通过；
+`boundaries` 22 项、`config_validation` 47 项通过；`agentxx_paddle_ocr_selftest` ALL PASSED；
+控制面 `tool.call` 返回同一份 markdown（约 5.9 s）。
 - 表格不还原成管道表、倾斜文本用轴对齐框裁剪（识别率略低于官方最小面积矩形做法）。
 - `rec_batch_size` 保持 1；换成支持批量的权重后可调大。
 - 英文文档只加了插件表一行，§13.2 的完整说明暂未翻译。

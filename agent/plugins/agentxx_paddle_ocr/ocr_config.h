@@ -7,28 +7,6 @@
 
 namespace agentxx_paddle_ocr {
 
-/// PaddleOCR-VL 后端配置 (llama.cpp 的 llama-server, OpenAI 兼容接口)
-struct VlConfig {
-    /// 服务根地址, 例如 http://127.0.0.1:8118/v1; 空表示没有配置
-    std::string baseUrl;
-    /// 请求里的模型名 (llama-server 的 --alias)
-    std::string model = "PaddleOCR-VL-1.8-0.9B";
-    /// 单次请求超时
-    int timeoutMs = 120000;
-    /// 是否由插件启动 llama-server
-    bool autoStart = false;
-    /// llama-server 可执行文件; 为空时按 PATH 查找 llama-server
-    std::string serverExe;
-    /// 传给 llama-server 的权重与视觉投影文件 (相对 model_dir)
-    std::string modelPath  = "paddleocr_vl_1_8/PaddleOCR-VL-1.8-GGUF.gguf";
-    std::string mmprojPath = "paddleocr_vl_1_8/PaddleOCR-VL-1.8-GGUF-mmproj.gguf";
-    /// 自动启动时监听的本机端口与 GPU 层数
-    int port      = 8118;
-    int gpuLayers = 99;
-    /// 等待服务就绪的最长时间
-    int startTimeoutMs = 120000;
-};
-
 /// 插件配置
 struct OcrConfig {
     /// 模型根目录; 相对路径按会话工作目录解析
@@ -54,8 +32,6 @@ struct OcrConfig {
     int recBatchSize = 1;
     /// 识别输入宽度的上限
     int recMaxWidth = 3200;
-
-    VlConfig vl;
 };
 
 /// 解析插件参数 JSON; 非法 JSON 或个别字段类型不对时用默认值

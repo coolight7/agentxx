@@ -74,22 +74,6 @@ void readFloat(const utilxx_base::Json& json, std::string_view key, float& out) 
     }
 }
 
-void applyVlJson(const utilxx_base::Json& json, VlConfig& vl) {
-    if (!json.is_object()) {
-        return;
-    }
-    readString(json, "base_url", vl.baseUrl);
-    readString(json, "model", vl.model);
-    readInt(json, "timeout_ms", vl.timeoutMs);
-    readBool(json, "auto_start", vl.autoStart);
-    readString(json, "server_exe", vl.serverExe);
-    readString(json, "model_path", vl.modelPath);
-    readString(json, "mmproj_path", vl.mmprojPath);
-    readInt(json, "port", vl.port);
-    readInt(json, "gpu_layers", vl.gpuLayers);
-    readInt(json, "start_timeout_ms", vl.startTimeoutMs);
-}
-
 } // namespace
 
 bool isAbsolutePath(std::string_view path) {
@@ -169,9 +153,6 @@ void applyConfigJson(std::string_view json, OcrConfig& config) {
     readFloat(parsed, "det_unclip_ratio", config.detUnclipRatio);
     readInt(parsed, "rec_batch_size", config.recBatchSize);
     readInt(parsed, "rec_max_width", config.recMaxWidth);
-    if (parsed.contains("vl")) {
-        applyVlJson(parsed["vl"], config.vl);
-    }
 }
 
 } // namespace agentxx_paddle_ocr

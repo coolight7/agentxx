@@ -5,14 +5,9 @@
 - **工具** `paddle_ocr`: 识别一张图片, 默认按段落输出 markdown;
 - **能力** `plugin.agentxx_paddle_ocr.ocr`: 同一次识别, 返回带每行文字与坐标的 JSON。
 
-两个后端:
-
-| 后端 | 模型 | 运行方式 | 适合 |
-|---|---|---|---|
-| `ppocr` (默认) | PP-OCRv6 检测 + 识别 (ONNX) | 插件进程内, ONNX Runtime | 截图、单据、单行/多行文字 |
-| `vl` | PaddleOCR-VL-1.8 (GGUF) | 外部 llama.cpp 的 `llama-server` | 整页文档转 markdown (标题、表格、公式) |
-
-`backend=auto` (默认) 在 `markdown=true` 且配置了 VL 地址时优先用 VL, 否则用 PP-OCRv6。
+识别在插件进程内完成: PP-OCRv6 检测 + 识别, 推理用 ONNX Runtime。
+适合截图、单据、单行/多行文字的读取; 文档结构 (标题、表格、公式) 建议交给带图片输入的
+视觉模型, 本插件不依赖外部服务。
 
 ## 1. 准备模型
 
@@ -25,8 +20,6 @@ resource/models/paddleocr/
   ppocr_v6/rec/inference.onnx
   ppocr_v6/rec/inference.yml
   ppocr_v6/rec/keys.txt              # 由 rec 的 inference.yml 里 character_dict 生成
-  paddleocr_vl_1_8/PaddleOCR-VL-1.8-GGUF.gguf
-  paddleocr_vl_1_8/PaddleOCR-VL-1.8-GGUF-mmproj.gguf
 ```
 
 下载 (PowerShell; 国内可用 ModelScope 地址替换 huggingface.co):
@@ -54,8 +47,8 @@ with open("resource/models/paddleocr/ppocr_v6/rec/keys.txt", "w", encoding="utf-
         f.write(ch + "\n")
 ```
 
-PaddleOCR-VL-1.8 的两个 GGUF 文件从
-`PaddlePaddle/PaddleOCR-VL-1.8-GGUF` 下载到 `paddleocr_vl_1_8/`。
+`PP-OCRv6` 还有 `tiny` / `small` 两档权重 (`PP-OCRv6_{tiny,small}_{det,rec}_onnx`),
+CPU 较弱或想减小体积时换掉 `det_model` / `rec_model` 即可, 字典要换成对应权重的 `keys.txt`。
 
 ## 2. 准备 ONNX Runtime
 
@@ -93,17 +86,6 @@ args:
   det_unclip_ratio: 1.4           # 文本框外扩
   rec_batch_size: 1               # 当前 ONNX 权重按单样本导出, 保持 1
   rec_max_width: 3200             # 识别输入宽度上限
-  vl:
-    base_url: ""                  # 例如 http://127.0.0.1:8118/v1
-    model: PaddleOCR-VL-1.8-0.9B  # llama-server 的 --alias
-    timeout_ms: 120000
-    auto_start: false             # 由插件启动 llama-server
-    server_exe: ""                # 空 = PATH 里的 llama-server
-    model_path: paddleocr_vl_1_8/PaddleOCR-VL-1.8-GGUF.gguf
-    mmproj_path: paddleocr_vl_1_8/PaddleOCR-VL-1.8-GGUF-mmproj.gguf
-    port: 8118
-    gpu_layers: 99
-    start_timeout_ms: 120000
 ```
 
 环境变量 `AGENTXX_PADDLE_OCR_MODEL_DIR` 可以覆盖 `model_dir` (测试和换机器时方便)。
@@ -115,7 +97,6 @@ args:
 | `image` | string | 必填 | 本地图片路径 (PNG/JPG/BMP/WebP/GIF) 或 http(s) 地址 |
 | `keep_structure` | bool | `true` | 保留换行与段落; `false` 按阅读顺序拼成一段 |
 | `markdown` | bool | `true` | 输出 markdown (段落空行、列表、标题); `false` 纯文本 |
-| `backend` | string | `auto` | `auto` / `ppocr` / `vl` |
 | `with_boxes` | bool | `false` | 正文末尾附每行文字与像素坐标 (JSON) |
 
 相对路径按会话工作目录解析。
@@ -124,42 +105,27 @@ args:
 
 ```json
 // 入参
-{"image": "page.png", "keepStructure": true, "markdown": true, "backend": "auto"}
+{"image": "page.png", "keepStructure": true, "markdown": true}
 // 返回
-{"ok": true, "backend": "ppocr", "text": "...", "elapsedMs": 1234,
+{"ok": true, "text": "...", "elapsedMs": 1234,
  "lines": [{"text": "...", "score": 0.99, "box": [x1, y1, x2, y2]}]}
 ```
 
 其他插件经 `agentxx.capabilities` 的 `invoke` 调用
 (`plugin.agentxx_paddle_ocr.ocr`)。
 
-## 6. 启动 PaddleOCR-VL 后端
+## 6. 限制
 
-官方给出的 C++ 用法是 llama.cpp。先准备 `llama-server` (带 `--mmproj` 支持), 然后:
-
-```bash
-llama-server --model resource/models/paddleocr/paddleocr_vl_1_8/PaddleOCR-VL-1.8-GGUF.gguf \
-  --mmproj resource/models/paddleocr/paddleocr_vl_1_8/PaddleOCR-VL-1.8-GGUF-mmproj.gguf \
-  --alias PaddleOCR-VL-1.8-0.9B --host 127.0.0.1 --port 8118 \
-  --ctx-size 16384 --n-gpu-layers 99 --parallel 1
-```
-
-把 `vl.base_url` 指到 `http://127.0.0.1:8118/v1` 即可; 也可以设 `vl.auto_start: true`
-和 `vl.server_exe`, 由插件负责启动与结束进程。插件把整张图交给服务, 提示词要求输出
-markdown; 版面切分 (PP-DocLayoutV4) 与逐区域识别不在本插件内。
-
-## 7. 限制
-
-- 没有版面模型: 表格不会还原成管道表, 多栏页面按从上到下排序; 需要文档结构时用 VL 后端。
+- 没有版面模型: 表格不会还原成管道表, 多栏页面按从上到下排序。
 - 倾斜文本用轴对齐包围框裁剪, 明显倾斜的图片识别率会下降。
 - PP-OCRv6 的 ONNX 权重一次只处理一行 (批量输入只有第一行有结果), 所以
   `rec_batch_size` 默认 1; 换成支持批量的权重后再调大。
 - 只做图片; PDF 需要先转成图片。
 
-## 8. 自检
+## 7. 自检
 
-插件目录里的 `selftest.cpp` 检查文本整理、配置解析、base64 与 VL 响应解析, 并在模型
-存在时对 `resource/testdata/paddle_ocr_sample.png` 跑一次 PP-OCRv6:
+插件目录里的 `selftest.cpp` 检查文本整理、配置解析、base64, 并在模型存在时对
+`resource/testdata/paddle_ocr_sample.png` 跑一次 PP-OCRv6:
 
 ```powershell
 # 先构建 (不参与 ALL)
