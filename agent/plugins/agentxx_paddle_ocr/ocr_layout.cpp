@@ -362,4 +362,100 @@ std::string renderText(std::vector<TextLine> lines, const TextBuildOptions& opti
     return buildText(groupParagraphs(std::move(lines)), options);
 }
 
+namespace {
+
+/// 一个区域内的行拼成一段文字
+std::string joinLines(const std::vector<TextLine>& lines) {
+    std::string text;
+    for (const auto& line : lines) {
+        if (line.text.empty()) {
+            continue;
+        }
+        if (text.empty()) {
+            text = line.text;
+        } else {
+            text = joinLineText(text, line.text);
+        }
+    }
+    return text;
+}
+
+} // namespace
+
+void orderRegions(std::vector<OcrRegion>& regions) {
+    if (regions.empty()) {
+        return;
+    }
+    std::stable_sort(
+        regions.begin(),
+        regions.end(),
+        [](const OcrRegion& left, const OcrRegion& right) {
+            const float overlap = std::min(left.box.y2, right.box.y2)
+                                  - std::max(left.box.y1, right.box.y1);
+            const float smaller = std::min(left.box.height(), right.box.height());
+            // 纵向重叠超过一半当作同一行, 同一行内先左后右
+            if (smaller > 0.0f && overlap > smaller * 0.5f) {
+                return left.box.x1 < right.box.x1;
+            }
+            return left.box.y1 < right.box.y1;
+        }
+    );
+    for (size_t i = 0; i < regions.size(); ++i) {
+        regions[i].order = static_cast<int>(i);
+    }
+}
+
+std::string renderRegions(
+    const std::vector<OcrRegion>& regions,
+    const TextBuildOptions&       options
+) {
+    std::string out;
+    for (const auto& region : regions) {
+        std::string text;
+        switch (region.kind) {
+            case RegionKind::DocTitle:
+                text = joinLines(region.lines);
+                if (options.markdown && !text.empty()) {
+                    text = "# " + text;
+                }
+                break;
+            case RegionKind::ParagraphTitle:
+            case RegionKind::FigureTitle:
+                text = joinLines(region.lines);
+                if (options.markdown && !text.empty()) {
+                    text = "## " + text;
+                }
+                break;
+            case RegionKind::Table:
+                text = region.markdown.empty() ? joinLines(region.lines) : region.markdown;
+                break;
+            case RegionKind::Formula:
+                text = joinLines(region.lines);
+                if (options.markdown && !text.empty()) {
+                    text = "$$" + text + "$$";
+                }
+                break;
+            case RegionKind::Figure:
+                // 图片区域没有文字, 只在保留结构时给一个占位
+                if (options.keepStructure && options.markdown) {
+                    text = "[figure]";
+                }
+                break;
+            default:
+                if (!region.lines.empty()) {
+                    text = renderText(region.lines, options);
+                }
+                break;
+        }
+        if (text.empty()) {
+            continue;
+        }
+        if (!out.empty()) {
+            out += options.markdown ? "\n\n" : "\n";
+        }
+        out += text;
+    }
+    return out;
+}
+
 } // namespace agentxx_paddle_ocr

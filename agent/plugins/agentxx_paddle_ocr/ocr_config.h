@@ -8,15 +8,20 @@
 namespace agentxx_paddle_ocr {
 
 /// 插件配置
+///
+/// 可选阶段 (方向分类、版面、表格、公式、去扭曲) 都按"给没给模型路径"判断是否启用,
+/// 没给就整段跳过, 不影响基础识别。
 struct OcrConfig {
     /// 模型根目录; 相对路径按会话工作目录解析
     std::string modelDir = "resource/models/paddleocr";
-    /// onnxruntime 动态库路径; 空表示插件目录与系统 PATH
-    std::string onnxRuntime;
 
-    std::string detModel = "ppocr_v6/det/inference.onnx";
-    std::string recModel = "ppocr_v6/rec/inference.onnx";
-    std::string recKeys   = "ppocr_v6/rec/keys.txt";
+    /// 模型档位: `tiny` / `small` / `medium` (体积与精度递增)
+    /// - 只在下面的具体路径为空时决定默认路径, 单独指定路径时以路径为准
+    std::string modelSize = "medium";
+
+    std::string detModel;
+    std::string recModel;
+    std::string recKeys;
 
     /// 检测前把长边缩到这个长度以内 (再取 32 的倍数)
     int detLimitSideLen = 960;
@@ -32,6 +37,17 @@ struct OcrConfig {
     int recBatchSize = 1;
     /// 识别输入宽度的上限
     int recMaxWidth = 3200;
+
+    /// 模型空闲释放 (毫秒)
+    /// - `> 0`: 这么久没有任务就释放模型内存, 下次调用重新加载
+    /// - `0`: 队列里的任务做完就释放
+    /// - `< 0`: 一直常驻, 不释放
+    int idleReleaseMs = 300000;
+
+    /// 版面检测模型 (区域分类与阅读顺序); 给了才启用
+    std::string layoutModel;
+    /// 版面检测的分数阈值
+    float layoutThreshold = 0.5f;
 };
 
 /// 解析插件参数 JSON; 非法 JSON 或个别字段类型不对时用默认值
@@ -40,6 +56,9 @@ OcrConfig parseConfig(std::string_view json, std::string& error);
 
 /// 解析挂载参数, 覆盖到进程级配置上 (只覆盖出现的字段)
 void applyConfigJson(std::string_view json, OcrConfig& config);
+
+/// 按 `modelSize` 补全空着的模型路径
+void fillDefaultModelPaths(OcrConfig& config);
 
 /// 相对路径按 `baseDir` 解析; 绝对路径原样返回
 std::string resolvePath(std::string_view baseDir, std::string_view path);

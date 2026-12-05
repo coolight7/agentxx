@@ -1,11 +1,12 @@
 /// agentxx_paddle_ocr —— 本地 PaddleOCR 文字识别插件
 ///
 /// 提供:
-/// - 工具 `paddle_ocr`: 识别图片文字, 可保留段落结构并按 markdown 输出;
+/// - 工具 `paddle_ocr`: 识别本地图片文字, 可保留段落结构并按 markdown 输出;
 /// - 能力 `plugin.agentxx_paddle_ocr.ocr`: 同一次识别, 供主程序或其他插件调用。
 ///
-/// 后端:
-/// - PP-OCRv6 (检测 + 识别) 在插件进程内用 ONNX Runtime 执行。
+/// 后端只有 PP-OCRv6 (检测 + 识别), 链接 ONNX Runtime 在本进程内推理。
+/// 方向分类、版面、表格、公式、去扭曲都是可选阶段: 配置里给了对应模型路径才启用。
+/// 识别在插件自己的线程上排队执行, 模型常驻, 空闲超时后释放内存。
 ///
 /// 配置来自插件参数 (yaml `plugin.list[].args`), 每 agent 的挂载参数可覆盖。
 #include "agentxx/plugin/api/agent_plugin_kit.h"
@@ -14,9 +15,10 @@
 
 #include "ocr_config.h"
 #include "ocr_service.h"
-#include "ppocr_engine.h"
+#include "ocr_worker.h"
 
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -32,13 +34,13 @@ constexpr std::string_view kToolName   = "paddle_ocr";
 constexpr std::string_view kCapability = "ocr";
 
 constexpr std::string_view kToolDepict
-    = "OCR an image with local PaddleOCR models and return the text. "
-      "PP-OCRv6 detects and recognizes text lines and keeps line/paragraph structure. "
-      "Accepts a local image path or an http(s) URL.";
+    = "OCR a local image file with PP-OCRv6 and return the text. Detects text lines, "
+      "recognizes them, and keeps line/paragraph structure. Optional layout, table and "
+      "formula stages start only when their model paths are configured.";
 
 constexpr std::string_view kImageDesc
-    = "Image to read: a local file path (PNG/JPG/BMP/WebP/GIF) or an http(s) URL. "
-      "Relative paths are resolved against the session working directory.";
+    = "Local image file (PNG/JPG/BMP/WebP/GIF). Relative paths are resolved against the "
+      "session working directory. Download network images to a temporary file first.";
 
 constexpr std::string_view kKeepStructureDesc
     = "Default `true`: keep line breaks and paragraphs. `false` joins all text in reading "
@@ -49,14 +51,14 @@ constexpr std::string_view kMarkdownDesc
       "normalized). `false` outputs plain text.";
 
 constexpr std::string_view kWithBoxesDesc
-    = "Default `false`. When `true`, append a JSON list with each text line and its "
-      "bounding box (pixel coordinates) for diagnostics.";
+    = "Default `false`. When `true`, append a JSON object with the detected regions and "
+      "text lines (with pixel bounding boxes) for diagnostics.";
 
 /// 插件实例上下文 (多实例约定: 状态只放这里)
 struct PaddleOcrCtx : public PluginBase {
-    std::mutex                   configMutex;
-    OcrConfig                    config;
-    std::shared_ptr<PpOcrEngine> engine = std::make_shared<PpOcrEngine>();
+    std::mutex             configMutex;
+    OcrConfig              config;
+    std::unique_ptr<OcrWorker> worker;
 };
 
 CancelCheck makeCancelCheck(const PluginxxCancelToken* token) {
@@ -69,16 +71,6 @@ CancelCheck makeCancelCheck(const PluginxxCancelToken* token) {
 OcrConfig snapshotConfig(PaddleOcrCtx& ctx) {
     std::lock_guard<std::mutex> lock(ctx.configMutex);
     return ctx.config;
-}
-
-OcrRuntime makeRuntime(PaddleOcrCtx& ctx, const OcrConfig& config) {
-    OcrRuntime runtime;
-    runtime.host      = ctx.host;
-    runtime.net       = ctx.iface.net;
-    runtime.scheduler = ctx.iface.scheduler;
-    runtime.engine    = ctx.engine.get();
-    runtime.config    = config;
-    return runtime;
 }
 
 /// 把参数读成请求; 两种命名都接受 (工具用下划线, 能力用驼峰)
@@ -109,6 +101,69 @@ OcrRequest parseRequest(std::string_view argsJson) {
     return request;
 }
 
+/// 把任务交给工作线程并等结果; 工作线程不在时返回错误
+OcrOutcome runOnWorker(PaddleOcrCtx& ctx, OcrTask task, const PluginxxCancelToken* cancel) {
+    OcrWorker* worker = ctx.worker.get();
+    if (worker == nullptr) {
+        OcrOutcome outcome;
+        outcome.error = "OCR worker is not running";
+        return outcome;
+    }
+    auto promise = std::make_shared<std::promise<OcrOutcome>>();
+    auto future  = promise->get_future();
+    const bool queued = worker->submit(std::move(task), [promise](OcrOutcome outcome) {
+        try {
+            promise->set_value(std::move(outcome));
+        } catch (...) {
+        }
+    });
+    if (!queued) {
+        OcrOutcome outcome;
+        outcome.error = "OCR worker is not running";
+        return outcome;
+    }
+    if (cancel != nullptr && makeCancelCheck(cancel)()) {
+        // 已经取消也要等任务结束: 工作线程串行执行, 提前走会让结果无人接收
+        return future.get();
+    }
+    return future.get();
+}
+
+/// 组一个任务: 图片在提交前解码, 推理在工作线程里做
+OcrOutcome runRequest(
+    PaddleOcrCtx&              ctx,
+    const OcrRequest&          request,
+    const PluginxxCancelToken* cancel
+) {
+    if (request.image.empty()) {
+        OcrOutcome outcome;
+        outcome.error = "image is required";
+        return outcome;
+    }
+    const OcrConfig config   = snapshotConfig(ctx);
+    const std::string modelDir = resolveModelDir(config);
+    Image             image;
+    std::string       error;
+    if (!loadLocalImage(request.image, request.workDir, image, error)) {
+        OcrOutcome outcome;
+        outcome.error = error;
+        return outcome;
+    }
+    OcrTask task;
+    task.config   = config;
+    task.modelDir = modelDir;
+    task.run      = [image, request, config, modelDir, cancel](OcrPipeline& pipeline) {
+        return pipeline.run(
+            image,
+            request,
+            config,
+            modelDir,
+            makeCancelCheck(cancel)
+        );
+    };
+    return runOnWorker(ctx, std::move(task), cancel);
+}
+
 std::string errorJson(std::string_view message) {
     utilxx_base::Json json = utilxx_base::Json::object();
     json["ok"]             = false;
@@ -126,13 +181,11 @@ std::string runCapability(
     if (request.image.empty()) {
         return errorJson("image is required");
     }
-    const OcrConfig config  = snapshotConfig(ctx);
-    OcrRuntime      runtime = makeRuntime(ctx, config);
-    const OcrOutcome outcome = runOcr(runtime, request, makeCancelCheck(cancel));
+    const OcrOutcome outcome = runRequest(ctx, request, cancel);
     return ocrOutcomeToJson(outcome);
 }
 
-/// 进程级启动: 读插件参数并登记能力
+/// 启动阶段: 读参数、起工作线程、登记能力
 static asio::awaitable<void> startSetupAsync(PaddleOcrCtx& ctx) {
     std::string rawArgs;
     if (ctx.iface.config && ctx.iface.config->get_plugin_args) {
@@ -164,8 +217,30 @@ static asio::awaitable<void> startSetupAsync(PaddleOcrCtx& ctx) {
         ctx.config = config;
     }
 
+    ctx.worker = std::make_unique<OcrWorker>();
+    std::string workerError;
+    if (!ctx.worker->start(workerError)) {
+        throw std::runtime_error(workerError);
+    }
+    ctx.worker->setLog([&ctx](std::string_view message) {
+        ctx.log.info(std::string{kPluginName} + ": " + std::string{message});
+    });
+
     // 只做提示: 模型在第一次调用时加载, 启动阶段不占内存也不阻塞
-    ctx.log.info(std::string{kPluginName} + ": model_dir=" + config.modelDir);
+    std::string message = std::string{kPluginName} + ": model_dir=" + config.modelDir
+                          + ", model_size=" + config.modelSize;
+    char        idle[64];
+    std::snprintf(
+        idle,
+        sizeof(idle),
+        ", idle_release_ms=%d",
+        config.idleReleaseMs
+    );
+    message += idle;
+    if (!config.layoutModel.empty()) {
+        message += ", layout enabled";
+    }
+    ctx.log.info(message);
 
     if (!ctx.iface.capabilities || !ctx.iface.capabilities->register_capability) {
         ctx.log.info(std::string{kPluginName} + ": capabilities iface unavailable");
@@ -221,8 +296,7 @@ static asio::awaitable<void>
                 if (request.workDir.empty()) {
                     request.workDir = std::string{workDir};
                 }
-                OcrRuntime runtime = makeRuntime(c, *config);
-                OcrOutcome outcome = runOcr(runtime, request, makeCancelCheck(cancel));
+                OcrOutcome outcome = runRequest(c, request, cancel);
                 if (!outcome.ok) {
                     return ToolResult::fail(outcome.error);
                 }
@@ -308,6 +382,7 @@ static void* mountEntry(
             std::string_view(spec->config_json.data, static_cast<size_t>(spec->config_json.size)),
             *config
         );
+        fillDefaultModelPaths(*config);
     }
     const AgentRef agentRef(*spec);
     ctx.spawn([later, agentRef, config](PaddleOcrCtx& c, OpCtl&) -> asio::awaitable<void> {
@@ -335,8 +410,11 @@ static void unmountEntry(
 }
 
 static void stopEntry(PaddleOcrCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString*) {
-    // 释放在本实例内加载的推理会话; 注册项由主程序按实例撤销
-    ctx.engine->unload();
+    // 先停工作线程 (它会释放模型), 注册项由主程序按实例撤销
+    if (ctx.worker) {
+        ctx.worker->stop();
+        ctx.worker.reset();
+    }
     if (notify) {
         notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
     }

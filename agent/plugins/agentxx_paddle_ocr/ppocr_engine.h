@@ -4,7 +4,7 @@
 
 #include "ocr_config.h"
 #include "ocr_types.h"
-#include "onnx_engine.h"
+#include "onnx_runtime.h"
 
 #include <functional>
 #include <mutex>
@@ -39,6 +39,12 @@ public:
     /// 释放已加载的模型
     void unload();
 
+    /// 按需加载模型与字典 (配置里的路径不变时直接复用)
+    bool ensureModels(const OcrConfig& config, const std::string& modelDir, std::string& error);
+
+    /// 是否有模型已加载
+    bool loaded() const;
+
 private:
     /// 检测文本行; 结果坐标是原图像素坐标
     bool detect(
@@ -58,21 +64,17 @@ private:
         const CancelCheck&     canceled
     );
 
-    /// 按需加载模型与字典
-    bool ensureLoaded(const OcrConfig& config, const std::string& modelDir, std::string& error);
-
     bool loadKeys(const std::string& path, std::string& error);
 
     std::mutex  mutex_;
-    OnnxEngine  det_;
-    OnnxEngine  rec_;
+    OrtModel    det_;
+    OrtModel    rec_;
     std::string loadedDetPath_;
     std::string loadedRecPath_;
     std::string loadedKeysPath_;
     bool        dictChecked_ = false;
     std::vector<std::string> keys_;
 };
-
 } // namespace agentxx_paddle_ocr
 
 #endif /* AGENTXX_PADDLE_OCR_PPOCR_ENGINE_H */

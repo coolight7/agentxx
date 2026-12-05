@@ -204,7 +204,10 @@ bool PpOcrEngine::loadKeys(const std::string& path, std::string& error) {
     return true;
 }
 
-bool PpOcrEngine::ensureLoaded(
+bool PpOcrEngine::loaded() const {
+    return det_.loaded() && rec_.loaded() && !keys_.empty();
+}
+bool PpOcrEngine::ensureModels(
     const OcrConfig&   config,
     const std::string& modelDir,
     std::string&       error
@@ -212,7 +215,6 @@ bool PpOcrEngine::ensureLoaded(
     const std::string detPath  = resolvePath(modelDir, config.detModel);
     const std::string recPath  = resolvePath(modelDir, config.recModel);
     const std::string keysPath = resolvePath(modelDir, config.recKeys);
-    const std::string library  = config.onnxRuntime;
 
     const bool detReady = det_.loaded() && loadedDetPath_ == detPath;
     const bool recReady = rec_.loaded() && loadedRecPath_ == recPath;
@@ -221,14 +223,14 @@ bool PpOcrEngine::ensureLoaded(
         return true;
     }
     if (!detReady) {
-        if (!det_.load(library, detPath, error)) {
+        if (!det_.load(detPath, error)) {
             error = "cannot load detection model: " + error;
             return false;
         }
         loadedDetPath_ = detPath;
     }
     if (!recReady) {
-        if (!rec_.load(library, recPath, error)) {
+        if (!rec_.load(recPath, error)) {
             error = "cannot load recognition model: " + error;
             return false;
         }
@@ -264,11 +266,11 @@ bool PpOcrEngine::detect(
     const int dstWidth  = roundUp(static_cast<float>(image.width) * scale);
     const int dstHeight = roundUp(static_cast<float>(image.height) * scale);
 
-    FloatTensor input;
+    OrtTensor input;
     input.shape = {1, 3, dstHeight, dstWidth};
-    resizeToDetInput(image, dstWidth, dstHeight, input.data);
+    resizeToDetInput(image, dstWidth, dstHeight, input.floats);
 
-    std::vector<FloatTensor> outputs;
+    std::vector<OrtTensor> outputs;
     if (!det_.run(input, outputs, error)) {
         return false;
     }
@@ -280,7 +282,7 @@ bool PpOcrEngine::detect(
     const int   mapHeight = static_cast<int>(map.shape[2]);
     const int   mapWidth  = static_cast<int>(map.shape[3]);
     const size_t pixels   = static_cast<size_t>(mapHeight) * mapWidth;
-    if (map.data.size() < pixels) {
+    if (map.floats.size() < pixels) {
         error = "detection model output is smaller than its shape";
         return false;
     }
@@ -298,7 +300,7 @@ bool PpOcrEngine::detect(
     for (int startY = 0; startY < mapHeight; ++startY) {
         for (int startX = 0; startX < mapWidth; ++startX) {
             const size_t startIndex = static_cast<size_t>(startY) * mapWidth + startX;
-            if (visited[startIndex] != 0 || map.data[startIndex] <= thresh) {
+            if (visited[startIndex] != 0 || map.floats[startIndex] <= thresh) {
                 continue;
             }
             // 8 邻域连通域
@@ -317,7 +319,7 @@ bool PpOcrEngine::detect(
                 const int px = index % mapWidth;
                 const int py = index / mapWidth;
                 ++count;
-                probSum += map.data[static_cast<size_t>(index)];
+                probSum += map.floats[static_cast<size_t>(index)];
                 minX = std::min(minX, px);
                 maxX = std::max(maxX, px);
                 minY = std::min(minY, py);
@@ -333,7 +335,7 @@ bool PpOcrEngine::detect(
                             continue;
                         }
                         const size_t ni = static_cast<size_t>(ny) * mapWidth + nx;
-                        if (visited[ni] != 0 || map.data[ni] <= thresh) {
+                        if (visited[ni] != 0 || map.floats[ni] <= thresh) {
                             continue;
                         }
                         visited[ni] = 1;
@@ -413,9 +415,9 @@ bool PpOcrEngine::recognizeBoxes(
         const int batchWidth = *std::max_element(widths.begin(), widths.end());
         const int count      = static_cast<int>(end - begin);
 
-        FloatTensor input;
+        OrtTensor input;
         input.shape = {count, 3, kRecHeight, batchWidth};
-        input.data.assign(
+        input.floats.assign(
             static_cast<size_t>(count) * 3 * kRecHeight * batchWidth,
             0.0f
         );
@@ -426,11 +428,11 @@ bool PpOcrEngine::recognizeBoxes(
                 batchWidth,
                 static_cast<int>(i - begin),
                 count,
-                input.data
+                input.floats
             );
         }
 
-        std::vector<FloatTensor> outputs;
+        std::vector<OrtTensor> outputs;
         if (!rec_.run(input, outputs, error)) {
             return false;
         }
@@ -460,7 +462,7 @@ bool PpOcrEngine::recognizeBoxes(
             float       scoreSum = 0;
             int         kept     = 0;
             int         previous = -1;
-            const float* base = logits.data.data()
+            const float* base = logits.floats.data()
                                 + static_cast<size_t>(b) * steps * classes;
             for (int t = 0; t < steps; ++t) {
                 const float* row = base + static_cast<size_t>(t) * classes;
@@ -508,7 +510,7 @@ bool PpOcrEngine::recognize(
         return false;
     }
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!ensureLoaded(config, modelDir, error)) {
+    if (!ensureModels(config, modelDir, error)) {
         return false;
     }
     if (canceled && canceled()) {

@@ -11,4 +11,3 @@ interfaces:
     - agentxx.agent.permission
     - pluginxx.capabilities
     - pluginxx.config
-    - agentxx.net

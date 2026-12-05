@@ -112,6 +112,7 @@ OcrConfig parseConfig(std::string_view json, std::string& error) {
         config.modelDir = env;
     }
     if (json.empty()) {
+        fillDefaultModelPaths(config);
         return config;
     }
     utilxx_base::Json parsed;
@@ -126,6 +127,7 @@ OcrConfig parseConfig(std::string_view json, std::string& error) {
         return config;
     }
     applyConfigJson(json, config);
+    fillDefaultModelPaths(config);
     return config;
 }
 
@@ -143,7 +145,7 @@ void applyConfigJson(std::string_view json, OcrConfig& config) {
         return;
     }
     readString(parsed, "model_dir", config.modelDir);
-    readString(parsed, "onnxruntime", config.onnxRuntime);
+    readString(parsed, "model_size", config.modelSize);
     readString(parsed, "det_model", config.detModel);
     readString(parsed, "rec_model", config.recModel);
     readString(parsed, "rec_keys", config.recKeys);
@@ -153,6 +155,29 @@ void applyConfigJson(std::string_view json, OcrConfig& config) {
     readFloat(parsed, "det_unclip_ratio", config.detUnclipRatio);
     readInt(parsed, "rec_batch_size", config.recBatchSize);
     readInt(parsed, "rec_max_width", config.recMaxWidth);
+    readInt(parsed, "idle_release_ms", config.idleReleaseMs);
+    readString(parsed, "layout_model", config.layoutModel);
+    readFloat(parsed, "layout_threshold", config.layoutThreshold);
+}
+
+void fillDefaultModelPaths(OcrConfig& config) {
+    std::string size = config.modelSize;
+    for (char& ch : size) {
+        ch = static_cast<char>((ch >= 'A' && ch <= 'Z') ? (ch - 'A' + 'a') : ch);
+    }
+    if (size != "tiny" && size != "small" && size != "medium") {
+        size = "medium";
+    }
+    config.modelSize = size;
+    if (config.detModel.empty()) {
+        config.detModel = "ppocr_v6/" + size + "/det/inference.onnx";
+    }
+    if (config.recModel.empty()) {
+        config.recModel = "ppocr_v6/" + size + "/rec/inference.onnx";
+    }
+    if (config.recKeys.empty()) {
+        config.recKeys = "ppocr_v6/" + size + "/rec/keys.txt";
+    }
 }
 
 } // namespace agentxx_paddle_ocr

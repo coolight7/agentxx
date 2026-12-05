@@ -1,4 +1,4 @@
-/// 图片解码与小工具 (base64、MIME 判断)
+/// 图片解码与小工具 (base64)
 #ifndef AGENTXX_PADDLE_OCR_IMAGE_IO_H
 #define AGENTXX_PADDLE_OCR_IMAGE_IO_H
 
@@ -25,9 +25,6 @@ std::string base64Encode(const uint8_t* data, size_t size);
 
 /// 标准 base64 解码; 忽略空白字符, 非法字符或长度不对时返回 false
 bool base64Decode(std::string_view text, std::vector<uint8_t>& out);
-
-/// 依据文件头与扩展名判断图片 MIME 类型; 无法判断时返回 `application/octet-stream`
-std::string guessImageMime(std::string_view path, const uint8_t* data, size_t size);
 
 /// 去掉路径首尾空白 (配置里的路径常带空格)
 std::string trimSpace(std::string_view text);

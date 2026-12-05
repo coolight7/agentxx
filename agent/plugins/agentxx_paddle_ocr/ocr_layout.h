@@ -27,6 +27,15 @@ std::string renderText(std::vector<TextLine> lines, const TextBuildOptions& opti
 /// 两段文字拼接时的分隔符规则: 两边都是 ASCII 词字符时补一个空格, 中文之间不补
 std::string joinLineText(std::string_view left, std::string_view right);
 
+/// 按阅读顺序给版面区域编号: 先从上到下, 纵向重叠的区域按从左到右
+void orderRegions(std::vector<OcrRegion>& regions);
+
+/// 按区域类型拼文本: 标题加 `#`、表格用区域自己的 markdown、其余按段落整理
+std::string renderRegions(
+    const std::vector<OcrRegion>& regions,
+    const TextBuildOptions&       options
+);
+
 } // namespace agentxx_paddle_ocr
 
 #endif /* AGENTXX_PADDLE_OCR_OCR_LAYOUT_H */

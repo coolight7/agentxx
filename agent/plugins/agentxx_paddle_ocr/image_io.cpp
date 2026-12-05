@@ -113,52 +113,6 @@ std::string base64Encode(const uint8_t* data, size_t size) {
     return out;
 }
 
-std::string guessImageMime(std::string_view path, const uint8_t* data, size_t size) {    if (data != nullptr && size >= 12) {
-        if (data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') {
-            return "image/png";
-        }
-        if (data[0] == 0xFF && data[1] == 0xD8) {
-            return "image/jpeg";
-        }
-        if (data[0] == 'G' && data[1] == 'I' && data[2] == 'F') {
-            return "image/gif";
-        }
-        if (data[0] == 'B' && data[1] == 'M') {
-            return "image/bmp";
-        }
-        if (data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F'
-            && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P') {
-            return "image/webp";
-        }
-    }
-    std::string lower;
-    lower.reserve(path.size());
-    for (const char ch : path) {
-        lower.push_back(static_cast<char>(
-            (ch >= 'A' && ch <= 'Z') ? (ch - 'A' + 'a') : ch
-        ));
-    }
-    auto endsWith = [&lower](std::string_view suffix) {
-        return lower.size() >= suffix.size()
-               && lower.compare(lower.size() - suffix.size(), suffix.size(), suffix) == 0;
-    };
-    if (endsWith(".png")) {
-        return "image/png";
-    }
-    if (endsWith(".jpg") || endsWith(".jpeg")) {
-        return "image/jpeg";
-    }
-    if (endsWith(".gif")) {
-        return "image/gif";
-    }
-    if (endsWith(".bmp")) {
-        return "image/bmp";
-    }
-    if (endsWith(".webp")) {
-        return "image/webp";
-    }
-    return "application/octet-stream";
-}
 
 std::string trimSpace(std::string_view text) {
     size_t begin = 0;

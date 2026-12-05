@@ -1,8 +1,8 @@
 /// OCR 调用流程的实现
 #include "ocr_service.h"
 
-#include "http_util.h"
 #include "image_io.h"
+#include "layout_engine.h"
 #include "ocr_layout.h"
 
 #include "utilxx_base/json.h"
@@ -10,8 +10,6 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 
 namespace agentxx_paddle_ocr {
 
@@ -33,69 +31,7 @@ std::string currentDirectory() {
     return std::string(reinterpret_cast<const char*>(text.data()), text.size());
 }
 
-bool readFileBytes(const std::string& path, std::vector<uint8_t>& bytes, std::string& error) {
-    std::ifstream file(pathFromUtf8(path), std::ios::binary);
-    if (!file) {
-        error = "cannot open image file: " + path;
-        return false;
-    }
-    bytes.assign(
-        std::istreambuf_iterator<char>(file),
-        std::istreambuf_iterator<char>()
-    );
-    if (bytes.empty()) {
-        error = "image file is empty: " + path;
-        return false;
-    }
-    return true;
-}
-
-/// 读入图片字节; 网络图片经主程序网络接口取回
-bool loadImageBytes(
-    const OcrRuntime&     runtime,
-    const std::string&    image,
-    const std::string&    workDir,
-    std::vector<uint8_t>& bytes,
-    std::string&          error
-) {
-    if (isHttpUrl(image)) {
-        const HttpResult result = httpFetch(
-            runtime.host,
-            runtime.net,
-            runtime.scheduler,
-            image,
-            "GET",
-            {},
-            "{}",
-            "bytes",
-            30000
-        );
-        if (!result.accepted) {
-            error = "cannot download image: "
-                    + (result.error.empty() ? std::string{"request rejected"} : result.error);
-            return false;
-        }
-        if (result.status != 200) {
-            error = "cannot download image: HTTP " + std::to_string(result.status);
-            return false;
-        }
-        if (result.bodyBase64.empty() || !base64Decode(result.bodyBase64, bytes)) {
-            error = "downloaded image body is empty or not valid base64";
-            return false;
-        }
-        return true;
-    }
-    const std::string fullPath = isAbsolutePath(image) ? image : resolvePath(workDir, image);
-    return readFileBytes(fullPath, bytes, error);
-}
-
-std::string resolveModelDir(const OcrConfig& config) {
-    if (isAbsolutePath(config.modelDir)) {
-        return config.modelDir;
-    }
-    return resolvePath(currentDirectory(), config.modelDir);
-}
-
+/// 结果里每一行文字与坐标 (调试与能力接口共用)
 utilxx_base::Json linesToJson(const std::vector<TextLine>& lines) {
     utilxx_base::Json array = utilxx_base::Json::array();
     for (const auto& line : lines) {
@@ -116,11 +52,113 @@ utilxx_base::Json linesToJson(const std::vector<TextLine>& lines) {
     return array;
 }
 
+const char* regionKindName(RegionKind kind) {
+    switch (kind) {
+        case RegionKind::DocTitle:
+            return "doc_title";
+        case RegionKind::ParagraphTitle:
+            return "paragraph_title";
+        case RegionKind::FigureTitle:
+            return "figure_title";
+        case RegionKind::Table:
+            return "table";
+        case RegionKind::Formula:
+            return "formula";
+        case RegionKind::Figure:
+            return "figure";
+        case RegionKind::Header:
+            return "header";
+        case RegionKind::Footer:
+            return "footer";
+        case RegionKind::Other:
+            return "other";
+        case RegionKind::Text:
+        default:
+            return "text";
+    }
+}
+
+utilxx_base::Json regionsToJson(const std::vector<OcrRegion>& regions) {
+    utilxx_base::Json array = utilxx_base::Json::array();
+    for (const auto& region : regions) {
+        utilxx_base::Json item = utilxx_base::Json::object();
+        item["kind"]  = regionKindName(region.kind);
+        item["score"] = static_cast<double>(region.score);
+        item["box"]   = utilxx_base::Json::array({
+            static_cast<double>(region.box.x1),
+            static_cast<double>(region.box.y1),
+            static_cast<double>(region.box.x2),
+            static_cast<double>(region.box.y2),
+        });
+        if (!region.markdown.empty()) {
+            item["markdown"] = region.markdown;
+        } else {
+            item["lines"] = linesToJson(region.lines);
+        }
+        array.push_back(std::move(item));
+    }
+    return array;
+}
+
 } // namespace
 
-OcrOutcome runOcr(
-    const OcrRuntime&  runtime,
+std::string resolveModelDir(const OcrConfig& config) {
+    if (isAbsolutePath(config.modelDir)) {
+        return config.modelDir;
+    }
+    return resolvePath(currentDirectory(), config.modelDir);
+}
+
+bool loadLocalImage(
+    const std::string& path,
+    const std::string& workDir,
+    Image&             image,
+    std::string&       error
+) {
+    if (path.empty()) {
+        error = "image is required";
+        return false;
+    }
+    std::string resolved = path;
+    if (!isAbsolutePath(resolved)) {
+        const std::string base = workDir.empty() ? currentDirectory() : workDir;
+        resolved               = resolvePath(base, resolved);
+    }
+    if (!std::filesystem::exists(pathFromUtf8(resolved))) {
+        error = "image file not found: " + resolved;
+        return false;
+    }
+    if (!loadImageFile(resolved, image, error)) {
+        return false;
+    }
+    return true;
+}
+
+bool OcrPipeline::prepare(
+    const OcrConfig&   config,
+    const std::string& modelDir,
+    std::string&       error
+) {
+    if (!ppocr_.ensureModels(config, modelDir, error)) {
+        return false;
+    }
+    return layout_.ensureModel(config, modelDir, error);
+}
+
+void OcrPipeline::unload() {
+    ppocr_.unload();
+    layout_.unload();
+}
+
+bool OcrPipeline::loaded() const {
+    return ppocr_.loaded() || layout_.loaded();
+}
+
+OcrOutcome OcrPipeline::run(
+    const Image&       image,
     const OcrRequest&  request,
+    const OcrConfig&   config,
+    const std::string& modelDir,
     const CancelCheck& canceled
 ) {
     const auto begin = std::chrono::steady_clock::now();
@@ -133,52 +171,55 @@ OcrOutcome runOcr(
         return out;
     };
 
-    if (request.image.empty()) {
-        out.error = "image is required";
-        return finish();
-    }
+    std::string error;
     if (canceled && canceled()) {
         out.error = "canceled";
         return finish();
     }
 
-    std::vector<uint8_t> bytes;
-    std::string          error;
-    if (!loadImageBytes(runtime, request.image, request.workDir, bytes, error)) {
+    // 版面检测: 先分区, 再把识别出的行按位置归到区域里
+    std::vector<OcrRegion> regions;
+    if (!config.layoutModel.empty()) {
+        if (!layout_.detect(image, config, regions, error)) {
+            out.error = error;
+            return finish();
+        }
+    }
+
+    if (!ppocr_.recognize(image, config, modelDir, out.lines, error, canceled)) {
         out.error = error;
         return finish();
     }
 
-    Image image;
-    if (!decodeImage(bytes.data(), bytes.size(), image, error)) {
-        out.error = error;
-        return finish();
-    }
-
-    if (runtime.engine == nullptr) {
-        out.error = "PP-OCRv6 engine is unavailable";
-        return finish();
-    }
-    if (canceled && canceled()) {
-        out.error = "canceled";
-        return finish();
-    }
-    if (!runtime.engine->recognize(
-            image,
-            runtime.config,
-            resolveModelDir(runtime.config),
-            out.lines,
-            error,
-            canceled
-        )) {
-        out.error = error;
-        return finish();
-    }
     TextBuildOptions options;
     options.keepStructure = request.keepStructure;
     options.markdown      = request.markdown;
-    out.text              = renderText(out.lines, options);
-    out.ok                = true;
+
+    if (regions.empty()) {
+        out.text = renderText(out.lines, options);
+        out.ok   = true;
+        return finish();
+    }
+
+    // 每行按中心点归到包含它的区域; 不落在任何区域里的行单独成段
+    for (auto& line : out.lines) {
+        OcrRegion* target = nullptr;
+        for (auto& region : regions) {
+            const float cx = (line.box.x1 + line.box.x2) * 0.5f;
+            const float cy = (line.box.y1 + line.box.y2) * 0.5f;
+            if (cx >= region.box.x1 && cx <= region.box.x2 && cy >= region.box.y1
+                && cy <= region.box.y2) {
+                target = &region;
+                break;
+            }
+        }
+        if (target != nullptr) {
+            target->lines.push_back(line);
+        }
+    }
+    out.regions = regions;
+    out.text    = renderRegions(out.regions, options);
+    out.ok      = true;
     return finish();
 }
 
@@ -190,9 +231,13 @@ std::string formatOcrText(const OcrOutcome& outcome, bool withBoxes) {
     if (text.empty()) {
         text = "No text detected in the image.";
     }
-    if (withBoxes && !outcome.lines.empty()) {
-        utilxx_base::Json lines = linesToJson(outcome.lines);
-        text += "\n\n[text boxes]\n" + lines.dump();
+    if (withBoxes) {
+        utilxx_base::Json boxes = utilxx_base::Json::object();
+        if (!outcome.regions.empty()) {
+            boxes["regions"] = regionsToJson(outcome.regions);
+        }
+        boxes["lines"] = linesToJson(outcome.lines);
+        text += "\n\n[text boxes]\n" + boxes.dump();
     }
     return text;
 }
@@ -207,6 +252,9 @@ std::string ocrOutcomeToJson(const OcrOutcome& outcome) {
     json["text"]      = outcome.text;
     json["elapsedMs"] = outcome.elapsedMs;
     json["lines"]     = linesToJson(outcome.lines);
+    if (!outcome.regions.empty()) {
+        json["regions"] = regionsToJson(outcome.regions);
+    }
     return json.dump();
 }
 
