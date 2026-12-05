@@ -1,7 +1,7 @@
 # Plugin System Development Guide
 
 > Translation base: docs/zh-cn/design/plugins.md (2026-12-01).
-> The Chinese page is authoritative; sections 16-23 were added later and are being synchronized.
+> The Chinese page is authoritative; sections 16-24 were added later and are being synchronized.
 
 
 > Related: [design](index.md) (Core Architecture) · [ffi.md](ffi.md) (FFI) · Source: [agent/plugins/](/agent/plugins/) · C ABI Contracts: [plugin_api.h](/agent/lib/include/agentxx/plugin/api/plugin_api.h) / [client_plugin_api.h](/agent/lib/include/agentxx/plugin/api/client_plugin_api.h) / SDK: [plugin_kit.h](/agent/lib/include/agentxx/plugin/api/plugin_kit.h)
@@ -883,7 +883,7 @@ Costs and rules that must be respected together with the implementation:
 | End-to-end (migrated plugins) | `plugins`: `agentxx_filesystem` read/write/edit (polled) alongside list (offload) in one instance; `agentxx_websearch` fetching through a local loopback HTTP server including 6 concurrent requests (non-blocking); `agentxx_execute_command` unloaded while `sleep 5` is in flight — cancel drain, pump stop, inflight reaching zero well before the command's own timeout |
 | Memory | `plugin_bridge` alone reports 0 leaks; plugin-focused ASan+LSan matches the pre-refactor baseline item by item (4480 bytes / 64 allocations) and is unchanged after adding the controlled-polling cases (in-flight unload / abandoned path) |
 
-## 16-23. Sections Only in the Chinese Version
+## 16-24. Sections Only in the Chinese Version
 
 The following chapters exist in the Chinese page and are not translated yet. They cover the coroutine
 driver protocol, interface table versions, multi-agent mounts, the session runtime, the broadcast
@@ -899,5 +899,6 @@ surface, the naming contract and the network capability:
 | §21 | Naming contract (bus topics / event names / feature point ids) |
 | §22 | Network capability (`agentxx.net`) |
 | §23 | Rules shared with `musicxx_extern_plugin` |
+| §24 | Local three-engine inference plugin (`agentxx_ggml_tav`): llama.cpp text, audio.cpp speech, stable-diffusion.cpp images, one shared model pool and task queue; audio.cpp keeps its own patched ggml and is built as a separate `audiocpp` library |
 
 Read [docs/zh-cn/design/plugins.md](../../zh-cn/design/plugins.md) for the full text.

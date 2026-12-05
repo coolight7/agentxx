@@ -1857,7 +1857,7 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 > Release 配置不含 sanitizer 编译/链接参数，探针一并跳过（否则插桩 TU 会因缺少
 > `__ubsan_handle_*` 运行库符号而链接失败）。
 
-- **平台矩阵**：各插件在自身 `CMakeLists.txt` 开头经 `plugin_platform_support.cmake` 的 `gate` 函数判定；`XX_IS_*_D` 由全项目唯一一份 `cxx_utilxx_base/cmake/xx_platform_macros.cmake` 推导 (插件目录也 include 同一份)，不支持的平台跳过编译 (screen_capture/computer_use/text_selection_monitor 仅 Windows, audio_stream 全平台未实现等); paddle_ocr 声明五个平台，移动端要求提供对应 ABI 的静态 ONNX Runtime，否则编译时跳过
+- **平台矩阵**：各插件在自身 `CMakeLists.txt` 开头经 `plugin_platform_support.cmake` 的 `gate` 函数判定；`XX_IS_*_D` 由全项目唯一一份 `cxx_utilxx_base/cmake/xx_platform_macros.cmake` 推导 (插件目录也 include 同一份)，不支持的平台跳过编译 (screen_capture/computer_use/text_selection_monitor 仅 Windows, audio_stream 全平台未实现等); paddle_ocr 声明五个平台，移动端要求提供对应 ABI 的静态 ONNX Runtime，否则编译时跳过; ggml_tav 声明 Windows/Linux/macOS，移动端暂不支持
 - **内置合并编译**：按 `AGENTXX_PLUGIN_BUILTIN_LIST` 合并进 `libagentxx`；此时 `test_ffi_c_api` 与 `client_plugins` 测试按条件跳过动态库路径
 - **产物布局**：独立动态库模式产物统一输出到 `{build}/exec/plugins/<插件名>/` (含 `plugin.yaml` 清单时按目录分派)
 
@@ -3098,3 +3098,73 @@ timeoutMs / maxBytes / followRedirects / maxRedirects / tlsVerify。
 
 补充：多目标（系统 / 架构分支）清单解析也下沉到 `cxx_pluginxx/host/manifest_targets.h`，
 打包脚本与加载路径按需接；安装预检（`plugin.inspect` 类 op）用同一份解析结果，不要另写一套判定。
+
+---
+
+## 24. 本地三引擎推理插件 (`agentxx_ggml_tav`)
+
+一个插件里提供本地文本、语音、图片推理。三个上游工程都基于 ggml：
+
+| 上游 | 用途 | 链接方式 |
+|---|---|---|
+| llama.cpp | 文本生成 | 静态链接；它自带的 ggml 是插件里唯一一份 |
+| stable-diffusion.cpp | 图片生成 | 静态链接，经 `SD_USE_SYSTEM_GGML` + `SD_USE_UPSTREAM_GGML` 复用同一份 ggml |
+| audio.cpp | 语音识别、语音合成 | 上游自带改造过的 ggml，单独编成 `audiocpp` 动态库，插件经它的 C ABI (`audiocpp.h`) 调用 |
+
+### 24.1 为什么 audio.cpp 单独成库
+
+audio.cpp 的 `external/ggml` 不是上游原样：它增加了 `GGML_TYPE_TQ2_1` 这类量化类型、
+`ggml_graph_slice` / `ggml_graph_set_n_nodes` 的图切分接口和
+`ggml_backend_dev_init_with_impl`。用 llama.cpp 的 ggml 编译会在这些符号上直接失败，
+把两边拼成一份 ggml 需要维护一个分支，代价高于收益。
+
+因此插件里只保留一份 ggml（llama.cpp 的），audio.cpp 在自己的构建目录里用自带 ggml 编成
+`audiocpp` 动态库；动态库内部符号不导出，和插件里的 ggml 互不影响。模型池、队列、内存预算
+仍然只有一份，由插件统一管理。
+
+### 24.2 构建要点
+
+- sd.cpp 要求 `GGML_MAX_NAME >= 160`，这个宏必须对所有包含 `ggml.h` 的目标一致，插件在
+  `add_subdirectory(llama.cpp)` 之前统一加。
+- sd.cpp 的 `cmake/ggml.cmake` 从 `ggml` 目标的 `SOURCE_DIR` 找 `ggml-impl.h`；
+  llama.cpp 的私有头在 `ggml/src`，所以在 `cmake_policy(SET CMP0160 OLD)` 下把该属性指过去。
+- audio.cpp 的构建目录放在外层构建根下（`{build}/ggml-tav-audio`），不能放在内层
+  `agentxx_lib_repo-build` 的插件子目录里：再叠加 MSBuild 的临时工程会超过 260 字符，
+  文件跟踪器直接报错。
+- 插件默认关闭（`AGENTXX_ENABLE_PLUGIN_GGML_TAV=OFF`），三个工程一起编译很慢；子模块未
+  初始化时插件自身也跳过，不影响普通构建。
+- 三个上游库静态链接进插件。外层构建为 libagentxx 打开了 `BUILD_SHARED_LIBS`，插件在
+  自己的目录范围内把它关掉，否则还会额外产出 `llama.dll` 与 `ggml*.dll`，加载插件时
+  必须能找到它们。
+- audio.cpp 的部分模型源码（例如 `pocket_tts` 的 `assets.cpp`）里写着 UTF-8 文本，上游
+  只给个别模型目标加了 `/utf-8`。插件通过 `CMAKE_PROJECT_INCLUDE` 引入
+  `cmake/audio_utf8.cmake`，给它的整个构建统一加，避免逐个模型补。
+- sd.cpp 的静态库里没有 `stb_image_write` 的实现，插件用 `runtime/stb_write_impl.cpp`
+  单独编一份，`sd_engine` 才能写 PNG。
+- `audiocpp` 动态库在构建完成后复制到插件目录旁，插件加载时和它同目录。
+
+### 24.3 运行时
+
+- `ModelPool`：按配置持有模型条目，估算占用来自 `estimated_mb` 或文件大小；加载前按
+  `memory.ram_budget_*` 与系统剩余内存判断，空间不够按 `lru` / `fifo` 换出空闲模型，
+  `keep_resident` 的模型不参与。
+- `TaskQueue`：一个工作线程串行执行重任务，默认同一时刻只跑一个模型推理；队列满、
+  等待超时、插件停止都会给调用方明确结果。文本生成通过 llama 的 abort 回调响应取消，
+  图片生成调用 `sd_cancel_generation`，audio.cpp 的 C ABI 没有取消接口。
+- 工具：`ggml_tav_status`、`llm_generate`、`image_generate`、`audio_transcribe`、
+  `audio_speak`。读写本地路径的参数都声明了权限，由主程序权限中间件判定。
+
+### 24.4 自检程序
+
+`agentxx_ggml_tav_selftest` 不进默认构建，用来在没有主程序的情况下确认链接与推理调用路径：
+
+```bash
+cmake --build <build> --target agentxx_ggml_tav_selftest
+<build>/exec/plugins/agentxx_ggml_tav/agentxx_ggml_tav_selftest --status
+```
+
+`--status` 打印三个上游版本、可见设备与内存；`--llm` / `--image` / `--asr` / `--tts`
+分别用给定模型跑一次，便于排查是模型、路径还是适配层的问题。调试构建生成的插件依赖
+ASan 运行库，单独运行自检程序时要把主程序目录加进 `PATH`。
+
+详细配置示例与字段说明见插件目录的 [README](/agent/plugins/agentxx_ggml_tav/README.md)。
