@@ -24,13 +24,19 @@ namespace test {
 
 namespace {
 
+using agentxx_paddle_ocr::applyConfigJson;
 using agentxx_paddle_ocr::base64Decode;
 using agentxx_paddle_ocr::base64Encode;
 using agentxx_paddle_ocr::buildText;
+using agentxx_paddle_ocr::fillDefaultModelPaths;
 using agentxx_paddle_ocr::isAbsolutePath;
 using agentxx_paddle_ocr::joinLineText;
 using agentxx_paddle_ocr::OcrConfig;
+using agentxx_paddle_ocr::OcrRegion;
+using agentxx_paddle_ocr::orderRegions;
 using agentxx_paddle_ocr::parseConfig;
+using agentxx_paddle_ocr::RegionKind;
+using agentxx_paddle_ocr::renderRegions;
 using agentxx_paddle_ocr::renderText;
 using agentxx_paddle_ocr::resolvePath;
 using agentxx_paddle_ocr::TextBox;
@@ -77,13 +83,27 @@ void testConfig() {
     std::string       error;
     const std::string json
         = R"({"model_dir":"/tmp/models","det_limit_side_len":736,"det_thresh":0.3,
-              "rec_batch_size":1})";
+              "rec_batch_size":1,"model_size":"tiny","idle_release_ms":0,
+              "layout_model":"layout/inference.onnx"})";
     const OcrConfig config = parseConfig(json, error);
     XX_TEST_EXPECT_TRUE(error.empty());
     XX_TEST_EXPECT_EQ(config.modelDir, std::string{"/tmp/models"});
     XX_TEST_EXPECT_EQ(config.detLimitSideLen, 736);
     XX_TEST_EXPECT_TRUE(config.detThresh > 0.29f && config.detThresh < 0.31f);
     XX_TEST_EXPECT_EQ(config.recBatchSize, 1);
+    XX_TEST_EXPECT_EQ(config.modelSize, std::string{"tiny"});
+    XX_TEST_EXPECT_EQ(config.detModel, std::string{"ppocr_v6/tiny/det/inference.onnx"});
+    XX_TEST_EXPECT_EQ(config.recKeys, std::string{"ppocr_v6/tiny/rec/keys.txt"});
+    XX_TEST_EXPECT_EQ(config.idleReleaseMs, 0);
+    XX_TEST_EXPECT_EQ(config.layoutModel, std::string{"layout/inference.onnx"});
+
+    OcrConfig defaults;
+    fillDefaultModelPaths(defaults);
+    XX_TEST_EXPECT_EQ(defaults.modelSize, std::string{"medium"});
+    XX_TEST_EXPECT_EQ(
+        defaults.recModel,
+        std::string{"ppocr_v6/medium/rec/inference.onnx"}
+    );
 
     OcrConfig overridden;
     applyConfigJson(R"({"model_dir":"other"})", overridden);
@@ -92,6 +112,32 @@ void testConfig() {
     XX_TEST_EXPECT_EQ(resolvePath("/data", "a/b"), std::string{"/data/a/b"});
     XX_TEST_EXPECT_EQ(resolvePath("/data", "/abs"), std::string{"/abs"});
     XX_TEST_EXPECT_TRUE(isAbsolutePath("D:/models"));
+}
+
+void testRegions() {
+    std::vector<OcrRegion> regions;
+    OcrRegion              second;
+    second.box    = TextBox{60, 200, 400, 240};
+    second.kind   = RegionKind::Text;
+    second.lines  = {TextLine{"Body text", 0.9f, second.box}};
+    OcrRegion          first;
+    first.box          = TextBox{60, 40, 400, 80};
+    first.kind         = RegionKind::DocTitle;
+    first.lines        = {TextLine{"Doc title", 0.9f, first.box}};
+    OcrRegion          table;
+    table.box          = TextBox{60, 400, 400, 500};
+    table.kind         = RegionKind::Table;
+    table.markdown     = "| a | b |\n| --- | --- |\n| 1 | 2 |";
+    regions            = {second, table, first};
+    orderRegions(regions);
+    XX_TEST_EXPECT_EQ(regions[0].kind, RegionKind::DocTitle);
+    XX_TEST_EXPECT_EQ(regions[1].kind, RegionKind::Text);
+    XX_TEST_EXPECT_EQ(regions[2].kind, RegionKind::Table);
+
+    TextBuildOptions options;
+    const std::string text = renderRegions(regions, options);
+    XX_TEST_EXPECT_TRUE(text.find("# Doc title") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(text.find("| a | b |") != std::string::npos);
 }
 
 void testBase64() {
@@ -115,6 +161,7 @@ asio::awaitable<TestResult> run_paddle_ocr_tests() {
     testListItems();
     testJoinRules();
     testConfig();
+    testRegions();
     testBase64();
     co_return TestResult{g_ocr_passed, g_ocr_failed};
 }
