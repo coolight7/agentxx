@@ -1,0 +1,78 @@
+/// PP-OCRv6 检测 + 识别流水线 (ONNX Runtime)
+#ifndef AGENTXX_PADDLE_OCR_PPOCR_ENGINE_H
+#define AGENTXX_PADDLE_OCR_PPOCR_ENGINE_H
+
+#include "ocr_config.h"
+#include "ocr_types.h"
+#include "onnx_engine.h"
+
+#include <functional>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace agentxx_paddle_ocr {
+
+/// 中途取消的检查: 返回 true 表示调用方已经取消
+using CancelCheck = std::function<bool()>;
+
+/// PP-OCRv6 引擎
+///
+/// 模型在第一次识别时加载, 之后复用; 配置里的模型路径变化时会重新加载。
+/// 同一个实例允许被多个工作线程调用, 内部串行执行。
+class PpOcrEngine {
+public:
+    PpOcrEngine() = default;
+
+    /// 识别一张图片
+    /// - [modelDir] 已经解析好的模型根目录
+    /// - 成功时把每行文字与框写入 [lines]
+    bool recognize(
+        const Image&                   image,
+        const OcrConfig&               config,
+        const std::string&             modelDir,
+        std::vector<TextLine>&         lines,
+        std::string&                   error,
+        const CancelCheck&             canceled = {}
+    );
+
+    /// 释放已加载的模型
+    void unload();
+
+private:
+    /// 检测文本行; 结果坐标是原图像素坐标
+    bool detect(
+        const Image&       image,
+        const OcrConfig&   config,
+        std::vector<TextBox>& boxes,
+        std::string&       error
+    );
+
+    /// 逐批识别框内文字
+    bool recognizeBoxes(
+        const Image&           image,
+        const OcrConfig&       config,
+        const std::vector<TextBox>& boxes,
+        std::vector<TextLine>& lines,
+        std::string&           error,
+        const CancelCheck&     canceled
+    );
+
+    /// 按需加载模型与字典
+    bool ensureLoaded(const OcrConfig& config, const std::string& modelDir, std::string& error);
+
+    bool loadKeys(const std::string& path, std::string& error);
+
+    std::mutex  mutex_;
+    OnnxEngine  det_;
+    OnnxEngine  rec_;
+    std::string loadedDetPath_;
+    std::string loadedRecPath_;
+    std::string loadedKeysPath_;
+    bool        dictChecked_ = false;
+    std::vector<std::string> keys_;
+};
+
+} // namespace agentxx_paddle_ocr
+
+#endif /* AGENTXX_PADDLE_OCR_PPOCR_ENGINE_H */

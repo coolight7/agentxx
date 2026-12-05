@@ -450,6 +450,13 @@ plugin:
     - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_llm_uncensored
       enabled: false
 
+    # === 本地 OCR (PP-OCRv6 检测 + 识别, 可选 PaddleOCR-VL 文档 markdown)
+    # - 模型放在 resource/models/paddleocr (相对启动目录), 或用 args.model_dir /
+    #   环境变量 AGENTXX_PADDLE_OCR_MODEL_DIR 指定绝对路径
+    # - VL 后端需要先启动 llama.cpp 的 llama-server, 用 args.vl.base_url 指过去
+    - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_paddle_ocr
+      enabled: false
+
     # === 群聊机器人 (QQ 群聊 / 私聊 <-> agent 会话)
     # 该插件的配置比较多比较复杂，可以用主程序 agentxx 启动后让 AI 分析和自动修改实现你的需求
     #
