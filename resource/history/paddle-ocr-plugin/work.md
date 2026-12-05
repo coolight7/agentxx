@@ -334,4 +334,52 @@ cmake --build agent/build/windows-debug/agentxx_lib_repo-prefix/src/agentxx_lib_
 
 剩余：移动端只做了构建分支与平台声明，没有交叉编译实测；静态库链接分支仍是占位库验证。
 
+## 13. 插件参数改为按阶段分组
+
+用户指出平铺键名的结构不好：键一多就分不清哪个属于哪一段，应该按结构体分。
+现在插件参数改成按阶段分组，每组一个子对象，名字都用短键：
+
+```yaml
+args:
+  ppocr: { dir: <模型根目录>, size: tiny|small|medium }
+  det: { model, limit_side_len, thresh, box_thresh, unclip_ratio }
+  rec: { model, keys, batch_size, max_width }
+  layout: { model, threshold }
+  cls: { model, threshold }
+  doc_ori: { model, threshold }
+  unwarp: { model, max_side }
+  table: { model }
+  idle_release_ms: 300000
+```
+
+代码里的 `OcrConfig` 同样拆开，不再是一堆平铺字段：`PpocrConfig` / `DetConfig` / `RecConfig` /
+`LayoutConfig` / `OrientConfig`（`cls` 与 `doc_ori` 共用，默认阈值分别 0.9 与 0）/ `UnwarpConfig` /
+`TableConfig`，各阶段的参数只在自己那份结构体里。
+
+旧键与新位置对照（平铺写法已不生效，启动日志用 `legacyFlatArgs` 提示）：
+
+| 旧键 | 新位置 |
+|---|---|
+| `model_dir` / `model_size` | `ppocr.dir` / `ppocr.size` |
+| `det_model` / `det_limit_side_len` / `det_thresh` / `det_box_thresh` / `det_unclip_ratio` | `det.model` / `det.limit_side_len` / `det.thresh` / `det.box_thresh` / `det.unclip_ratio` |
+| `rec_model` / `rec_keys` / `rec_batch_size` / `rec_max_width` | `rec.model` / `rec.keys` / `rec.batch_size` / `rec.max_width` |
+| `layout_model` / `layout_threshold` | `layout.model` / `layout.threshold` |
+| `cls_model` / `cls_threshold` | `cls.model` / `cls.threshold` |
+| `doc_ori_model` / `doc_ori_threshold` | `doc_ori.model` / `doc_ori.threshold` |
+| `unwarp_model` / `unwarp_max_side` | `unwarp.model` / `unwarp.max_side` |
+| `table_model` | `table.model` |
+
+改动文件：`ocr_config.h`（结构体拆分）、`ocr_config.cpp`（`subObject` 读子对象、
+`legacyFlatArgs` 给旧键提示）、`ppocr_engine.*` / `ocr_service.*` / `layout_engine.*` /
+`agentxx_paddle_ocr.cpp`（字段改名与提示日志）、`selftest.cpp` 与 `test_paddle_ocr.cpp`（改用分组写法，
+新增旧键提示用例）、README 与 `plugins.md` §13.2、`agentxx-config.yaml` 示例。
+
+验证：
+
+- 自检 `ALL PASSED`（含新旧写法解析用例）；
+- `agentxx_test --log-level warn paddle_ocr config_keys config_loader config_validation boundaries`
+  → 无失败；
+- `agentxx.exe --dump-config` 的插件行变成 `args=[ppocr, idle_release_ms]`，`config issues[0]`；
+- 每个阶段字段只在自己那个子对象里读，只是给单个键时不覆盖其他段。
+
 
