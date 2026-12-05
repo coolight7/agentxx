@@ -116,7 +116,8 @@ void testConfig() {
     const OcrConfig   stages = parseConfig(
         R"({"model_dir":"/m","cls_model":"textline_ori/inference.onnx",
               "doc_ori_model":"doc_ori/inference.onnx","cls_threshold":0.8,
-              "doc_ori_threshold":0.3})",
+              "doc_ori_threshold":0.3,"unwarp_model":"unwarp/inference.onnx",
+              "unwarp_max_side":1200})",
         stageError
     );
     XX_TEST_EXPECT_TRUE(stageError.empty());
@@ -124,11 +125,15 @@ void testConfig() {
     XX_TEST_EXPECT_EQ(stages.docOriModel, std::string{"doc_ori/inference.onnx"});
     XX_TEST_EXPECT_TRUE(stages.clsThreshold > 0.79f && stages.clsThreshold < 0.81f);
     XX_TEST_EXPECT_TRUE(stages.docOriThreshold > 0.29f && stages.docOriThreshold < 0.31f);
+    XX_TEST_EXPECT_EQ(stages.unwarpModel, std::string{"unwarp/inference.onnx"});
+    XX_TEST_EXPECT_EQ(stages.unwarpMaxSide, 1200);
 
     // 默认不启用方向分类, 整页方向默认总是按 top1 转正
     OcrConfig plain;
     XX_TEST_EXPECT_TRUE(plain.clsModel.empty());
     XX_TEST_EXPECT_TRUE(plain.docOriModel.empty());
+    XX_TEST_EXPECT_TRUE(plain.unwarpModel.empty());
+    XX_TEST_EXPECT_EQ(plain.unwarpMaxSide, 1600);
     XX_TEST_EXPECT_TRUE(plain.clsThreshold > 0.89f && plain.clsThreshold < 0.91f);
     XX_TEST_EXPECT_TRUE(plain.docOriThreshold == 0.0f);
 
