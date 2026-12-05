@@ -13,6 +13,7 @@
 #include "ocr_layout.h"
 #include "ocr_service.h"
 #include "ocr_worker.h"
+#include "table_engine.h"
 #include "unwarp_engine.h"
 
 #include <chrono>
@@ -643,6 +644,75 @@ void testUnwarp(const std::string& imagePath, const std::string& modelDir) {
     );
 }
 
+/// 表格结构: 在样例表格图上解出结构, 并把单元格文字拼成 HTML
+void testTable(const std::string& modelDir, const std::string& tableImagePath) {
+    const std::string model = modelDir + "/table_onnx/inference.onnx";
+    if (!std::filesystem::exists(model)) {
+        std::cout << "[SKIP] 表格结构模型不在 " << model << "\n";
+        return;
+    }
+    Image       image;
+    std::string error;
+    if (!loadImageFile(tableImagePath, image, error)) {
+        std::cout << "[SKIP] 表格测试: " << error << "\n";
+        return;
+    }
+
+    TableEngine engine;
+    if (!engine.ensureModel(model, error)) {
+        std::cout << "[FAIL] 表格模型加载失败: " << error << "\n";
+        ++g_failed;
+        return;
+    }
+    TableStructure structure;
+    if (!engine.run(image, structure, error)) {
+        std::cout << "[FAIL] 表格结构推理失败: " << error << "\n";
+        ++g_failed;
+        engine.unload();
+        return;
+    }
+    std::cout << "  tokens:";
+    for (const auto& token : structure.tokens) {
+        std::cout << token;
+    }
+    std::cout << "\n  cells=" << structure.cells.size() << "\n";
+    for (const auto& cell : structure.cells) {
+        std::cout << "   cell (" << cell.box.x1 << "," << cell.box.y1 << ")-(" << cell.box.x2
+                  << "," << cell.box.y2 << ") colspan=" << cell.colspan << "\n";
+    }
+    check(structure.cells.size() >= 6, "表格解出至少 6 个单元格");
+    engine.unload();
+
+    if (!modelsReady(modelDir, "small")) {
+        std::cout << "[SKIP] small 档模型不在 " << modelDir << "\n";
+        return;
+    }
+    OcrConfig config;
+    config.modelDir      = modelDir;
+    config.modelSize     = "small";
+    config.idleReleaseMs = -1;
+    config.tableModel    = "table_onnx/inference.onnx";
+    fillDefaultModelPaths(config);
+
+    OcrPipeline pipeline;
+    if (!pipeline.prepare(config, modelDir, error)) {
+        std::cout << "[FAIL] 表格流水线准备失败: " << error << "\n";
+        ++g_failed;
+        return;
+    }
+    OcrRequest request;
+    const auto outcome = pipeline.run(image, request, config, modelDir, CancelCheck{});
+    pipeline.unload();
+    if (!outcome.ok) {
+        std::cout << "[FAIL] 表格识别失败: " << outcome.error << "\n";
+        ++g_failed;
+        return;
+    }
+    std::cout << "---- 表格 HTML ----\n" << outcome.text << "\n---- end ----\n";
+    check(outcome.text.find("<table>") != std::string::npos, "输出是 HTML 表格");
+    check(outcome.text.find("Alice") != std::string::npos, "单元格里填上了识别文字");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -655,6 +725,8 @@ int main(int argc, char** argv) {
     const std::string imagePath
         = argc > 1 ? argv[1] : "resource/testdata/paddle_ocr_sample.png";
     const std::string modelDir = findModelDir(argc > 2 ? argv[2] : "");
+    const std::string tableImagePath
+        = argc > 3 ? argv[3] : "resource/testdata/paddle_ocr_table.png";
 
     testLayout();
     testConfig();
@@ -671,6 +743,7 @@ int main(int argc, char** argv) {
     testTextLineClsPipeline(imagePath, modelDir);
     testDocOriPipeline(imagePath, modelDir);
     testUnwarp(imagePath, modelDir);
+    testTable(modelDir, tableImagePath);
 
     std::cout << (g_failed == 0 ? "ALL PASSED" : "FAILED") << "\n";
     return g_failed == 0 ? 0 : 1;

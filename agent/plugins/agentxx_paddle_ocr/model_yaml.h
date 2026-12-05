@@ -28,6 +28,10 @@ bool loadCharacterDictFromYamlFile(
     std::string&              error
 );
 
+/// 取 `PostProcess` 下的布尔字段 (例如 `merge_no_span_structure`)
+/// - 字段不存在或类型不对时返回 false, [value] 不变
+bool readPostProcessBool(std::string_view text, std::string_view key, bool& value);
+
 } // namespace agentxx_paddle_ocr
 
 #endif /* AGENTXX_PADDLE_OCR_MODEL_YAML_H */

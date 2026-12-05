@@ -85,4 +85,27 @@ bool loadCharacterDictFromYamlFile(
     return true;
 }
 
+bool readPostProcessBool(std::string_view text, std::string_view key, bool& value) {
+    YAML::Node root;
+    try {
+        root = YAML::Load(std::string{ text });
+    } catch (const std::exception&) {
+        return false;
+    }
+    const YAML::Node postProcess = root["PostProcess"];
+    if (!postProcess || !postProcess.IsMap()) {
+        return false;
+    }
+    const YAML::Node node = postProcess[std::string{ key }];
+    if (!node || !node.IsScalar()) {
+        return false;
+    }
+    try {
+        value = node.as<bool>();
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 } // namespace agentxx_paddle_ocr

@@ -63,6 +63,9 @@ struct OcrConfig {
     std::string unwarpModel;
     /// 去扭曲前把图片长边缩到这个值以内 (像素); 越大越慢
     int unwarpMaxSide = 1600;
+
+    /// 表格结构模型 (SLANet_plus); 给了才启用
+    std::string tableModel;
 };
 
 /// 解析插件参数 JSON; 非法 JSON 或个别字段类型不对时用默认值

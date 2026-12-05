@@ -155,6 +155,10 @@ bool OcrPipeline::prepare(
         && !unwarp_.ensureModel(resolvePath(modelDir, config.unwarpModel), error)) {
         return false;
     }
+    if (!config.tableModel.empty()
+        && !table_.ensureModel(resolvePath(modelDir, config.tableModel), error)) {
+        return false;
+    }
     return layout_.ensureModel(config, modelDir, error);
 }
 
@@ -163,10 +167,12 @@ void OcrPipeline::unload() {
     layout_.unload();
     docOri_.unload();
     unwarp_.unload();
+    table_.unload();
 }
 
 bool OcrPipeline::loaded() const {
-    return ppocr_.loaded() || layout_.loaded() || docOri_.loaded() || unwarp_.loaded();
+    return ppocr_.loaded() || layout_.loaded() || docOri_.loaded() || unwarp_.loaded()
+           || table_.loaded();
 }
 
 OcrOutcome OcrPipeline::run(
@@ -240,6 +246,18 @@ OcrOutcome OcrPipeline::run(
     options.keepStructure = request.keepStructure;
     options.markdown      = request.markdown;
 
+    // 没有版面结果时, 配了表格模型就把整张图当成一块表格
+    if (regions.empty() && !config.tableModel.empty() && !out.lines.empty()) {
+        TableStructure structure;
+        std::string    tableError;
+        if (table_.run(upright, structure, tableError)) {
+            assignCellText(structure.cells, out.lines);
+            out.text = renderTableHtml(structure);
+            out.ok   = true;
+            return finish();
+        }
+    }
+
     if (regions.empty()) {
         out.text = renderText(out.lines, options);
         out.ok   = true;
@@ -263,7 +281,37 @@ OcrOutcome OcrPipeline::run(
         }
     }
     out.regions = regions;
-    out.text    = renderRegions(out.regions, options);
+
+    // 表格结构: 对每个表格区域单独跑 SLANet_plus, 再把区域内的文字填进单元格
+    if (!config.tableModel.empty()) {
+        for (auto& region : regions) {
+            if (region.kind != RegionKind::Table) {
+                continue;
+            }
+            const int x = std::max(0, static_cast<int>(std::floor(region.box.x1)));
+            const int y = std::max(0, static_cast<int>(std::floor(region.box.y1)));
+            const int w = std::max(1, static_cast<int>(std::ceil(region.box.width())));
+            const int h = std::max(1, static_cast<int>(std::ceil(region.box.height())));
+            TableStructure structure;
+            std::string    tableError;
+            // 表格识别失败不影响整页结果, 保留区域内的文字行
+            if (!table_.run(cropImage(upright, x, y, w, h), structure, tableError)) {
+                continue;
+            }
+            const float offsetX = static_cast<float>(x);
+            const float offsetY = static_cast<float>(y);
+            for (auto& cell : structure.cells) {
+                cell.box.x1 += offsetX;
+                cell.box.x2 += offsetX;
+                cell.box.y1 += offsetY;
+                cell.box.y2 += offsetY;
+            }
+            assignCellText(structure.cells, region.lines);
+            region.markdown = renderTableHtml(structure);
+        }
+    }
+
+    out.text = renderRegions(out.regions, options);
     out.ok      = true;
     return finish();
 }

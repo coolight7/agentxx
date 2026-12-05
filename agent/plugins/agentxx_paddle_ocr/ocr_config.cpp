@@ -164,6 +164,7 @@ void applyConfigJson(std::string_view json, OcrConfig& config) {
     readFloat(parsed, "doc_ori_threshold", config.docOriThreshold);
     readString(parsed, "unwarp_model", config.unwarpModel);
     readInt(parsed, "unwarp_max_side", config.unwarpMaxSide);
+    readString(parsed, "table_model", config.tableModel);
 }
 
 void fillDefaultModelPaths(OcrConfig& config) {
