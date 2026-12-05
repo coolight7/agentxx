@@ -297,7 +297,11 @@ cmake --build agent/build/windows-debug/agentxx_lib_repo-prefix/src/agentxx_lib_
 
 未完成：
 
-- **公式识别**：`PaddlePaddle/PP-FormulaNet_plus-L_onnx` 仓库只有 README，没有 `inference.onnx`；
-  官方其余公式仓库也只有 Paddle 权重与 safetensors，需要先转换或找其他来源。
+- **公式识别**：官方 `PaddlePaddle/PP-FormulaNet_plus-L_onnx` 仓库只有 README，没有 `inference.onnx`。
+  可用的第三方来源有：`jinzhenj/PP-FormulaNet_plus-M_onnx`（单文件 566 MB，内含 UniMERNet 分词器，
+  输入是 1×1×384×384 灰度图）与 `ningpp/PP-FormulaNet_plus-L-ONNX`（encoder 366 MB +
+  decoder 329 MB + `tokenizer.json`，需要自己写贪心解码与 KV cache）。两者都要求：
+  实现自回归解码、读 tokenizer 词表把 id 转回 LaTeX、处理公式区域的预处理（单通道、384×384）。
+  这是一项独立任务，本轮未开工。
 
 
