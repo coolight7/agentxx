@@ -1799,10 +1799,10 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 
 - 工具 `paddle_ocr` 与能力 `plugin.agentxx_paddle_ocr.ocr`；模型目录、档位与阈值都由插件参数给，
   参数表见 [插件 README](../../../agent/plugins/agentxx_paddle_ocr/README.md)。
-- **静态链接 ONNX Runtime**：库放在 `resource/libs/onnxruntime/static/<平台>-<架构>/`，
-  由 `CMakeLists.txt` 按目标平台查找并直接链进插件，插件产物不依赖第三方动态库；
-  桌面平台找不到静态库时退回链接动态库（这时需要同名动态库在主程序目录），
-  移动端没有静态库就跳过编译。
+- **链接 ONNX Runtime**：当前用官方发布形态的动态库，构建链接导入库、运行期从主程序目录加载
+  `onnxruntime.dll`（构建会把它复制到 `exec/` 与插件目录）；静态链接分支保留，把静态库放到
+  `resource/libs/onnxruntime/static/<平台>-<架构>/` 就自动改链静态库（静态库需从源码编译，
+  且是 Release 运行时，插件也要用 Release 构建），移动端没有静态库时跳过编译。
 - **平台**：`windows` / `linux` / `macos` / `android` / `ios` 共用同一份源码与配置，
   模型档位与路径只由插件参数决定，不按系统区分；`model_dir` 不设默认值，必须由使用方给。
 - **字典直接读模型文件**：识别模型目录里的 `inference.yml` 自带 `PostProcess.character_dict`，

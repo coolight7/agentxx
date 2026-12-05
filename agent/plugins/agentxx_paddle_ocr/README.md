@@ -5,7 +5,7 @@
 - **工具** `paddle_ocr`: 识别一张本地图片, 默认按段落输出 markdown;
 - **能力** `plugin.agentxx_paddle_ocr.ocr`: 同一次识别, 返回带每行文字、坐标与版面区域的 JSON。
 
-推理在本进程内完成: 插件链接 ONNX Runtime, 用一条专用线程按队列执行任务,
+推理在本进程内完成: 插件链接 ONNX Runtime（动态库）, 用一条专用线程按队列执行任务,
 模型常驻内存, 空闲一段时间后释放。只处理本地文件, 网络图片请调用方先存成临时文件。
 整条流程都是 C++: 模型文件、字典、推理都直接读原文件, 不需要 Python 或其他脚本参与。
 
@@ -15,8 +15,8 @@
 
 | 平台 | 编译 | ONNX Runtime |
 |---|---|---|
-| Windows / Linux / macOS | 支持 | 优先静态链接; 找不到静态库时退回动态库 |
-| Android / iOS | 支持 | 只接受静态库, 没有静态库时跳过本插件 |
+| Windows / Linux / macOS | 支持 | 动态库（`onnxruntime.dll` 随主程序一起分发）；静态链接可选 |
+| Android / iOS | 支持 | 只接受静态库，暂未出产物 |
 
 在移动端把 `model_dir` 写成绝对路径 (或应用沙箱里的路径), 桌面端相对路径按进程当前目录解析。
 
@@ -65,36 +65,37 @@ curl.exe -L -o "$root/layout/inference.yml" `
 下载完就能用, 不用再生成 `keys.txt`。如果手里已经有 `keys.txt` (每行一个字符),
 也可以放在 `ppocr_v6/<档位>/rec/keys.txt` 或由 `rec_keys` 指定, 插件优先用它。
 
-## 3. 准备 ONNX Runtime
+## 3. 准备 ONNX Runtime（动态库）
 
-ONNX Runtime 静态链接进插件, 插件产物本身不依赖第三方动态库。
+ONNX Runtime 官方发布的就是动态库, 插件链接它的导入库, 运行期加载 `onnxruntime.dll`
+(Linux / macOS 是对应后缀的同名库)。构建会把动态库复制到 `exec/` 与
+`exec/plugins/agentxx_paddle_ocr/`, 和主程序放在一起, 插件加载时能在可执行文件目录里找到。
 
 ```
 resource/libs/onnxruntime/
-  include/                                 头文件
-  static/win-x64/onnxruntime.lib           静态库, 按平台-架构分目录
-  static/linux-x64/libonnxruntime.a
-  static/android-arm64/libonnxruntime.a
-  static/ios-arm64/libonnxruntime.a
-  ...
-  onnxruntime.dll / onnxruntime.lib        桌面平台的动态库, 只在退回动态链接时用
+  include/            头文件
+  onnxruntime.dll     运行库
+  onnxruntime.lib     导入库 (构建时链接用)
 ```
+
+- 插件自带的 C API 头是 API 版本 32, 要配 ONNX Runtime 1.32 的动态库; 换版本时三个文件一起换掉再构建;
+- 放在别处用 `-DAGENTXX_PADDLE_OCR_ORT_DIR=<目录>` 指定;
+- 插件目录里也会放一份, 方便单独运行自检程序。
+
+### 3.1 静态链接（可选, 以后再考虑）
+
+静态链接的构建分支保留着：把静态库放到 `resource/libs/onnxruntime/static/<平台>-<架构>/`
+(Windows 用 `onnxruntime.lib`, 其他平台用 `libonnxruntime.a`), 或用
+`-DAGENTXX_PADDLE_OCR_ORT_STATIC_LIB=<库文件>` 指定, 构建就改链静态库、不再复制动态库。
+静态库要从 ONNX Runtime 源码编 (`--build_shared_lib OFF`), 且是 Release 的 `/MD` 运行时,
+所以用静态库时插件也要在 Release 配置下构建。`-DAGENTXX_PADDLE_OCR_REQUIRE_STATIC=ON`
+可以在找不到静态库时直接跳过本插件 (Android / iOS 默认就是这个行为)。
 
 - 目录名取 `static/<平台>-<架构>/`, 平台是 `win` / `linux` / `macos` / `android` / `ios`,
   架构是 `x64` / `arm64` / `armv7`; 也可以直接把库放在 `static/` 下。
-- 静态库要按当前目标平台编, iOS 用设备架构, Android 按 ABI 各编一份。
-- 静态库的 `ORT_API_VERSION` 要和插件自带的 C API 头一致 (当前 32, 对应 ONNX Runtime 1.32)。
-- 也可以用 `-DAGENTXX_PADDLE_OCR_ORT_STATIC_LIB=<库文件>` 直接指定, 或用
-  `-DAGENTXX_PADDLE_OCR_ORT_EXTRA_LIBS=<额外的库>` 追加厂商运行时依赖。
-
-静态库由 ONNX Runtime 源码编出 (`--build_shared_lib OFF --skip_tests` 等参数),
-这一步在开发机上做一次即可; 它的构建脚本是 Python, 但**编出的库和本插件在运行时不依赖
-Python**, 也不需要 Python 参与插件构建。若一时拿不到静态库:
-
-- 桌面平台会退回链接 `onnxruntime.lib` / `libonnxruntime.so`, 构建把动态库复制到
-  `exec/` 与插件目录, 运行期要求它在主程序目录或系统搜索路径里;
-- 加 `-DAGENTXX_PADDLE_OCR_REQUIRE_STATIC=ON` 可以让"找不到静态库"直接跳过本插件,
-  移动端默认就是这个行为。
+- 静态库要按目标平台各编一份 (iOS 用设备架构, Android 按 ABI), 其 `ORT_API_VERSION` 要和
+  插件自带的 C API 头一致 (当前 32)。
+- 需要用到的其他库 (例如厂商运行时) 用 `-DAGENTXX_PADDLE_OCR_ORT_EXTRA_LIBS=<库;库>` 追加。
 
 准备好运行库后构建: `agent/script/windows_debug_build.bat` 会带上插件;
 插件单独构建用 `pwsh -File agent/script/build_plugins.ps1 agentxx_paddle_ocr`。

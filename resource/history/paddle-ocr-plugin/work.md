@@ -238,3 +238,28 @@ cmake --build agent/build/windows-debug/agentxx_lib_repo-prefix/src/agentxx_lib_
   验证了 configure 行为，真正的静态产物需要在能拿到 `libonnxruntime.a` / `onnxruntime.lib`
   的环境里再编一次。
 - Android / iOS 只做了声明与构建分支，没有交叉编译验证：两端的静态库需要按 ABI 各备一份。
+
+## 10. 改用 yaml-cpp 与"继续用动态库"的决定
+
+两件事：
+
+1. **字典解析改用项目已有的 yaml-cpp**（`agent/third_party/yaml-cpp`，静态库，`agentxx_chatbot`
+   已在用）：`model_yaml.cpp` 只保留 `YAML::Load` + `PostProcess.character_dict`，删掉自写的
+   300 行按行解析器与 `decodeYamlScalar`；CMake 加 `find_package(yaml-cpp REQUIRED)`，
+   插件、内置合并目标、自检程序都链接 `yaml-cpp::yaml-cpp`。
+   验证：`paddle_ocr` 50 项、`boundaries` 22 项、`config_validation` 47 项通过；自检三档字典
+   条目数仍为 6904 / 18708 / 18708，与 `keys.txt` 一致。
+
+2. **网络重试结论与决定**：Clash 在 `127.0.0.1:7897`（系统代理未开），走代理后 GitHub 上
+   其他仓库（vscode/linux/onnx/flatbuffers/protobuf/abseil）与 gitlab 都能下载，但
+   `microsoft/onnxruntime` 的 raw/codeload/API/各分支全部 404（用户说明是微软把部分仓库
+   转为私有做安全审查）；gitcode 镜像能 `ls-remote` 拿到 v1.32.0，但 `git clone` 在 0 字节处
+   停滞（直连、代理、`protocol.version=0` 都试过），archive 地址返回的是站点 HTML；
+   gitee 无此镜像，ghproxy 一类镜像对该仓库 404；PyPI/NuGet 没有任何带静态库的包
+   （`onnxruntime-static`、`onnxruntime-cpp` 均 404）。
+
+   决定：**继续用动态库**，静态链接分支保留到以后：
+   - 插件与 README、设计文档改回"动态库是默认形态"（`onnxruntime.dll` 随主程序分发）；
+   - 静态库分支、`REQUIRE_STATIC`、`static/<平台>-<架构>/` 目录约定保留，放好库就自动改链；
+   - 静态库要注意是 Release 的 `/MD` 运行时，插件也要用 Release 构建（否则 LNK2038）。
+
