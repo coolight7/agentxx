@@ -158,6 +158,10 @@ void applyConfigJson(std::string_view json, OcrConfig& config) {
     readInt(parsed, "idle_release_ms", config.idleReleaseMs);
     readString(parsed, "layout_model", config.layoutModel);
     readFloat(parsed, "layout_threshold", config.layoutThreshold);
+    readString(parsed, "cls_model", config.clsModel);
+    readString(parsed, "doc_ori_model", config.docOriModel);
+    readFloat(parsed, "cls_threshold", config.clsThreshold);
+    readFloat(parsed, "doc_ori_threshold", config.docOriThreshold);
 }
 
 void fillDefaultModelPaths(OcrConfig& config) {

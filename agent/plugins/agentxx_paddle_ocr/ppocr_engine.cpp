@@ -5,6 +5,7 @@
 /// → 按框裁剪并缩放到高 48 → 识别 (CTC 解码 → 查字典)。
 #include "ppocr_engine.h"
 
+#include "image_ops.h"
 #include "model_yaml.h"
 
 #include <algorithm>
@@ -89,65 +90,53 @@ void resizeToDetInput(
     }
 }
 
-/// 把一个框裁剪出来并缩放到识别输入 (高 48, 宽保持比例), 归一化后追加到 batch 缓冲
-/// - [dstWidth] 是该样本在 batch 里的宽度 (右侧补 0)
+/// 把一行裁剪图缩放到识别输入 (高 48, 宽度为 [targetWidth]), 右侧补 0 到 [dstWidth]
 void fillRecInput(
-    const Image& image,
-    const TextBox& box,
-    int          dstWidth,
-    int          batchIndex,
-    int          batchCount,
+    const Image&        crop,
+    int                 targetWidth,
+    int                 dstWidth,
+    int                 batchIndex,
+    int                 batchCount,
     std::vector<float>& out
 ) {
-    const int x1 = std::max(0, static_cast<int>(std::floor(box.x1)));
-    const int y1 = std::max(0, static_cast<int>(std::floor(box.y1)));
-    const int x2 = std::min(image.width, static_cast<int>(std::ceil(box.x2)));
-    const int y2 = std::min(image.height, static_cast<int>(std::ceil(box.y2)));
-    const int srcWidth  = std::max(1, x2 - x1);
-    const int srcHeight = std::max(1, y2 - y1);
+    const int srcWidth  = std::max(1, crop.width);
+    const int srcHeight = std::max(1, crop.height);
+    const int width     = std::clamp(targetWidth, 1, std::max(1, dstWidth));
     const size_t sampleStride = static_cast<size_t>(3) * kRecHeight * dstWidth;
     const size_t batchStride  = sampleStride * static_cast<size_t>(batchCount);
     if (out.size() < batchStride * static_cast<size_t>(batchIndex + 1)) {
         out.resize(batchStride * static_cast<size_t>(batchIndex + 1), 0.0f);
     }
     float* base = out.data() + batchStride * static_cast<size_t>(batchIndex);
-    // 先整块清零 (右侧补齐用 0, 与 PaddleOCR 的 resize_norm_img 一致)
+    // 右侧补齐保持 0 (PaddleOCR 的 resize_norm_img 就是这么做的), 不复制边缘像素
     std::fill(base, base + sampleStride, 0.0f);
 
-    const float scaleX = static_cast<float>(srcWidth) / static_cast<float>(dstWidth);
-    const float scaleY = static_cast<float>(srcHeight) / static_cast<float>(kRecHeight);
-    const size_t plane = static_cast<size_t>(dstWidth) * kRecHeight;
+    const float  scaleX = static_cast<float>(srcWidth) / static_cast<float>(width);
+    const float  scaleY = static_cast<float>(srcHeight) / static_cast<float>(kRecHeight);
+    const size_t plane  = static_cast<size_t>(dstWidth) * kRecHeight;
     for (int y = 0; y < kRecHeight; ++y) {
         const float srcY = (static_cast<float>(y) + 0.5f) * scaleY - 0.5f;
-        int         localY = static_cast<int>(std::floor(srcY));
-        float       fy     = srcY - static_cast<float>(localY);
-        if (localY < 0) {
-            localY = 0;
-            fy     = 0;
+        int         y0   = static_cast<int>(std::floor(srcY));
+        float       fy   = srcY - static_cast<float>(y0);
+        if (y0 < 0) {
+            y0 = 0;
+            fy = 0.0f;
         }
-        const int nextLocalY = std::min(srcHeight - 1, localY + 1);
-        const int yy         = std::clamp(localY + y1, y1, y2 - 1);
-        const int nextY      = std::clamp(nextLocalY + y1, y1, y2 - 1);
-        for (int x = 0; x < dstWidth; ++x) {
+        const int y1 = std::min(srcHeight - 1, y0 + 1);
+        for (int x = 0; x < width; ++x) {
             const float srcX = (static_cast<float>(x) + 0.5f) * scaleX - 0.5f;
-            int         localX = static_cast<int>(std::floor(srcX));
-            float       fx     = srcX - static_cast<float>(localX);
-            if (localX < 0) {
-                localX = 0;
-                fx     = 0;
+            int         x0   = static_cast<int>(std::floor(srcX));
+            float       fx   = srcX - static_cast<float>(x0);
+            if (x0 < 0) {
+                x0 = 0;
+                fx = 0.0f;
             }
-            // 超过图片宽度的部分保持 0 (PaddleOCR 的右侧补 0), 不能复制边缘像素
-            if (localX >= srcWidth) {
-                continue;
-            }
-            const int nextLocalX = std::min(srcWidth - 1, localX + 1);
-            const int xx         = std::clamp(localX + x1, x1, x2 - 1);
-            const int nextX      = std::clamp(nextLocalX + x1, x1, x2 - 1);
+            const int x1 = std::min(srcWidth - 1, x0 + 1);
             uint8_t r00, g00, b00, r10, g10, b10, r01, g01, b01, r11, g11, b11;
-            image.pixelAt(xx, yy, r00, g00, b00);
-            image.pixelAt(nextX, yy, r10, g10, b10);
-            image.pixelAt(xx, nextY, r01, g01, b01);
-            image.pixelAt(nextX, nextY, r11, g11, b11);
+            crop.pixelAt(x0, y0, r00, g00, b00);
+            crop.pixelAt(x1, y0, r10, g10, b10);
+            crop.pixelAt(x0, y1, r01, g01, b01);
+            crop.pixelAt(x1, y1, r11, g11, b11);
             const float w00 = (1 - fx) * (1 - fy);
             const float w10 = fx * (1 - fy);
             const float w01 = (1 - fx) * fy;
@@ -296,6 +285,20 @@ bool PpOcrEngine::ensureModels(
             return false;
         }
         loadedDictSource_ = source;
+    }
+
+    // 文本行方向分类是可选阶段: 没配路径就跳过 (已加载的顺手释放)
+    if (!config.clsModel.empty()) {
+        const std::string clsPath = resolvePath(modelDir, config.clsModel);
+        if (!(cls_.loaded() && loadedClsPath_ == clsPath)) {
+            if (!cls_.ensureModel(clsPath, OrientKind::TextLine, error)) {
+                return false;
+            }
+            loadedClsPath_ = clsPath;
+        }
+    } else if (cls_.loaded()) {
+        cls_.unload();
+        loadedClsPath_.clear();
     }
     return true;
 }
@@ -455,17 +458,35 @@ bool PpOcrEngine::recognizeBoxes(
             return false;
         }
         const size_t end = std::min(boxes.size(), begin + static_cast<size_t>(batchSize));
+        std::vector<Image> crops;
+        crops.reserve(end - begin);
         std::vector<int> widths;
         widths.reserve(end - begin);
         for (size_t i = begin; i < end; ++i) {
             const auto& box = boxes[i];
+            const int   x1  = std::max(0, static_cast<int>(std::floor(box.x1)));
+            const int   y1  = std::max(0, static_cast<int>(std::floor(box.y1)));
             const int   w   = std::max(1, static_cast<int>(std::ceil(box.width())));
             const int   h   = std::max(1, static_cast<int>(std::ceil(box.height())));
-            int         target = static_cast<int>(std::lround(
-                static_cast<double>(w) * kRecHeight / static_cast<double>(h)
+            Image       crop = cropImage(image, x1, y1, w, h);
+            // 文本行方向: 倒置的行先转 180 度再识别; 分类失败时按原方向继续
+            if (cls_.loaded()) {
+                int         classIndex = 0;
+                float       score      = 0.0f;
+                std::string clsError;
+                if (cls_.classify(crop, classIndex, score, clsError)
+                    && score >= config.clsThreshold
+                    && OrientEngine::textLineRotateTimes(classIndex) == 2) {
+                    crop = rotate90(crop, 2);
+                }
+            }
+            int target = static_cast<int>(std::lround(
+                static_cast<double>(crop.width) * kRecHeight
+                / static_cast<double>(std::max(1, crop.height))
             ));
             target = std::clamp(target, 4, maxWidth);
             widths.push_back(target);
+            crops.push_back(std::move(crop));
         }
         const int batchWidth = *std::max_element(widths.begin(), widths.end());
         const int count      = static_cast<int>(end - begin);
@@ -476,12 +497,12 @@ bool PpOcrEngine::recognizeBoxes(
             static_cast<size_t>(count) * 3 * kRecHeight * batchWidth,
             0.0f
         );
-        for (size_t i = begin; i < end; ++i) {
+        for (size_t i = 0; i < crops.size(); ++i) {
             fillRecInput(
-                image,
-                boxes[i],
+                crops[i],
+                widths[i],
                 batchWidth,
-                static_cast<int>(i - begin),
+                static_cast<int>(i),
                 count,
                 input.floats
             );
@@ -586,6 +607,8 @@ void PpOcrEngine::unload() {
     std::lock_guard<std::mutex> lock(mutex_);
     det_.unload();
     rec_.unload();
+    cls_.unload();
+    loadedClsPath_.clear();
     keys_.clear();
     loadedDetPath_.clear();
     loadedRecPath_.clear();

@@ -49,6 +49,15 @@ struct OcrConfig {
     std::string layoutModel;
     /// 版面检测的分数阈值
     float layoutThreshold = 0.5f;
+
+    /// 文本行方向分类模型 (0/180 度); 给了才启用
+    std::string clsModel;
+    /// 整页方向分类模型 (0/90/180/270 度); 给了才启用
+    std::string docOriModel;
+    /// 方向分类的置信度下限; 低于它时按正向处理, 不旋转
+    float clsThreshold = 0.9f;
+    /// 整页方向分类的置信度下限; 默认 0 = 总是按 top1 转正 (与 PaddleOCR 一致)
+    float docOriThreshold = 0.0f;
 };
 
 /// 解析插件参数 JSON; 非法 JSON 或个别字段类型不对时用默认值

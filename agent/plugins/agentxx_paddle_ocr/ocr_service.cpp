@@ -2,6 +2,7 @@
 #include "ocr_service.h"
 
 #include "image_io.h"
+#include "image_ops.h"
 #include "layout_engine.h"
 #include "ocr_layout.h"
 
@@ -142,16 +143,25 @@ bool OcrPipeline::prepare(
     if (!ppocr_.ensureModels(config, modelDir, error)) {
         return false;
     }
+    if (!config.docOriModel.empty()
+        && !docOri_.ensureModel(
+            resolvePath(modelDir, config.docOriModel),
+            OrientKind::Doc,
+            error
+        )) {
+        return false;
+    }
     return layout_.ensureModel(config, modelDir, error);
 }
 
 void OcrPipeline::unload() {
     ppocr_.unload();
     layout_.unload();
+    docOri_.unload();
 }
 
 bool OcrPipeline::loaded() const {
-    return ppocr_.loaded() || layout_.loaded();
+    return ppocr_.loaded() || layout_.loaded() || docOri_.loaded();
 }
 
 OcrOutcome OcrPipeline::run(
@@ -177,16 +187,34 @@ OcrOutcome OcrPipeline::run(
         return finish();
     }
 
+    // 整页方向: 先转正, 后面的版面与识别都在转正后的图上做
+    Image upright = image;
+    if (!config.docOriModel.empty()) {
+        int   classIndex = 0;
+        float score      = 0.0f;
+        if (!docOri_.classify(image, classIndex, score, error)) {
+            out.error = error;
+            return finish();
+        }
+        if (score >= config.docOriThreshold) {
+            const int times = OrientEngine::docRotateTimes(classIndex);
+            if (times != 0) {
+                upright      = rotate90(image, times);
+                out.docAngle = times * 90;
+            }
+        }
+    }
+
     // 版面检测: 先分区, 再把识别出的行按位置归到区域里
     std::vector<OcrRegion> regions;
     if (!config.layoutModel.empty()) {
-        if (!layout_.detect(image, config, regions, error)) {
+        if (!layout_.detect(upright, config, regions, error)) {
             out.error = error;
             return finish();
         }
     }
 
-    if (!ppocr_.recognize(image, config, modelDir, out.lines, error, canceled)) {
+    if (!ppocr_.recognize(upright, config, modelDir, out.lines, error, canceled)) {
         out.error = error;
         return finish();
     }
@@ -251,6 +279,9 @@ std::string ocrOutcomeToJson(const OcrOutcome& outcome) {
     }
     json["text"]      = outcome.text;
     json["elapsedMs"] = outcome.elapsedMs;
+    if (outcome.docAngle != 0) {
+        json["docAngle"] = outcome.docAngle;
+    }
     json["lines"]     = linesToJson(outcome.lines);
     if (!outcome.regions.empty()) {
         json["regions"] = regionsToJson(outcome.regions);

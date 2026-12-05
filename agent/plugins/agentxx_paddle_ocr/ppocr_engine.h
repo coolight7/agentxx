@@ -5,6 +5,7 @@
 #include "ocr_config.h"
 #include "ocr_types.h"
 #include "onnx_runtime.h"
+#include "orient_engine.h"
 
 #include <functional>
 #include <mutex>
@@ -80,6 +81,10 @@ private:
     OrtModel    rec_;
     std::string loadedDetPath_;
     std::string loadedRecPath_;
+
+    /// 文本行方向分类 (可选, 配置里给了 cls_model 才加载)
+    OrientEngine cls_;
+    std::string  loadedClsPath_;
 
     /// 实际用到的字典来源 (keys.txt 或 inference.yml)
     std::string loadedDictSource_;

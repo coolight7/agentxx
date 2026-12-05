@@ -7,6 +7,7 @@
 ///   agentxx_paddle_ocr_selftest [图片路径] [模型目录]
 /// 模型目录默认取 AGENTXX_PADDLE_OCR_MODEL_DIR, 否则 resource/models/paddleocr。
 #include "image_io.h"
+#include "image_ops.h"
 #include "model_yaml.h"
 #include "ocr_config.h"
 #include "ocr_layout.h"
@@ -336,6 +337,174 @@ void testOcrWithSize(
     worker.stop();
 }
 
+/// 方向分类: 文本行 0/180 度与整页 0/90/180/270 度
+void testOrientation(const std::string& imagePath, const std::string& modelDir) {
+    Image       image;
+    std::string error;
+    if (!loadImageFile(imagePath, image, error)) {
+        std::cout << "[SKIP] 方向分类测试: " << error << "\n";
+        return;
+    }
+
+    const std::string lineModel = modelDir + "/textline_ori/inference.onnx";
+    if (std::filesystem::exists(lineModel)) {
+        // 取标题所在的一行 (样例图上标题在左上角), 尽量贴紧文字
+        const Image line    = cropImage(image, 40, 40, 440, 50);
+        const Image flipped = rotate90(line, 2);
+        OrientEngine engine;
+        check(
+            engine.ensureModel(lineModel, OrientKind::TextLine, error),
+            "文本行方向模型加载"
+        );
+        int   classIndex = 0;
+        float score      = 0.0f;
+        std::vector<float> logits;
+        check(
+            engine.classify(line, classIndex, score, error, &logits) && classIndex == 0,
+            "文本行正向判为 0 度"
+        );
+        std::cout << "  line forward class=" << classIndex << " score=" << score
+                  << " logits=";
+        for (float value : logits) {
+            std::cout << value << " ";
+        }
+        std::cout << "\n";
+        check(
+            engine.classify(flipped, classIndex, score, error, &logits) && classIndex == 1,
+            "文本行倒置判为 180 度"
+        );
+        std::cout << "  line flipped class=" << classIndex << " score=" << score
+                  << " logits=";
+        for (float value : logits) {
+            std::cout << value << " ";
+        }
+        std::cout << "\n";
+        engine.unload();
+    } else {
+        std::cout << "[SKIP] 文本行方向模型不在 " << lineModel << "\n";
+    }
+
+    const std::string docModel = modelDir + "/doc_ori/inference.onnx";
+    if (std::filesystem::exists(docModel)) {
+        OrientEngine engine;
+        check(engine.ensureModel(docModel, OrientKind::Doc, error), "整页方向模型加载");
+        int   classIndex = 0;
+        float score      = 0.0f;
+        check(
+            engine.classify(image, classIndex, score, error) && classIndex == 0,
+            "整页正向判为 0 度"
+        );
+        // 图片顺时针转 90 度后再分类: 模型给出当前倾角 90, 转正要顺时针转 270
+        const Image rotated = rotate90(image, 1);
+        check(
+            engine.classify(rotated, classIndex, score, error),
+            "整页旋转后分类成功"
+        );
+        std::cout << "  doc class=" << classIndex << " score=" << score
+                  << " rotateTimes=" << OrientEngine::docRotateTimes(classIndex) << "\n";
+        check(classIndex == 1, "整页顺时针 90 度判为 90 度");
+        check(OrientEngine::docRotateTimes(classIndex) == 3, "转正需要顺时针 270 度");
+        engine.unload();
+    } else {
+        std::cout << "[SKIP] 整页方向模型不在 " << docModel << "\n";
+    }
+}
+
+/// 文本行方向分类接进识别: 整张图倒置时仍然能识别出正确文字
+void testTextLineClsPipeline(const std::string& imagePath, const std::string& modelDir) {
+    if (!modelsReady(modelDir, "small")) {
+        std::cout << "[SKIP] small 档模型不在 " << modelDir << "\n";
+        return;
+    }
+    if (!std::filesystem::exists(modelDir + "/textline_ori/inference.onnx")) {
+        std::cout << "[SKIP] 文本行方向模型不在 " << modelDir << "\n";
+        return;
+    }
+    Image       image;
+    std::string error;
+    if (!loadImageFile(imagePath, image, error)) {
+        std::cout << "[SKIP] 文本行方向测试: " << error << "\n";
+        return;
+    }
+    const Image upsideDown = rotate90(image, 2);
+
+    OcrConfig config;
+    config.modelDir      = modelDir;
+    config.modelSize     = "small";
+    config.idleReleaseMs = -1;
+    config.clsModel      = "textline_ori/inference.onnx";
+    fillDefaultModelPaths(config);
+
+    OcrPipeline pipeline;
+    if (!pipeline.prepare(config, modelDir, error)) {
+        std::cout << "[FAIL] 文本行方向模型加载失败: " << error << "\n";
+        ++g_failed;
+        return;
+    }
+    OcrRequest request;
+    const auto outcome = pipeline.run(upsideDown, request, config, modelDir, CancelCheck{});
+    pipeline.unload();
+    if (!outcome.ok) {
+        std::cout << "[FAIL] 倒置图片识别失败: " << outcome.error << "\n";
+        ++g_failed;
+        return;
+    }
+    // 小模型在倒置后可能把一个字母识别成相近字符, 这里只要求标题文字回来
+    check(
+        outcome.text.find("OCR Test") != std::string::npos,
+        "倒置的图片经文本行方向分类后仍识别正确"
+    );
+    std::cout << "---- 倒置图片识别结果 (" << outcome.lines.size() << " lines) ----\n"
+              << outcome.text << "\n---- end ----\n";
+}
+
+/// 整页方向分类接进流水线: 顺时针转 90 度的图片先转正再识别
+void testDocOriPipeline(const std::string& imagePath, const std::string& modelDir) {
+    if (!modelsReady(modelDir, "small")) {
+        std::cout << "[SKIP] small 档模型不在 " << modelDir << "\n";
+        return;
+    }
+    if (!std::filesystem::exists(modelDir + "/doc_ori/inference.onnx")) {
+        std::cout << "[SKIP] 整页方向模型不在 " << modelDir << "\n";
+        return;
+    }
+    Image       image;
+    std::string error;
+    if (!loadImageFile(imagePath, image, error)) {
+        std::cout << "[SKIP] 整页方向测试: " << error << "\n";
+        return;
+    }
+    const Image rotated = rotate90(image, 1);
+
+    OcrConfig config;
+    config.modelDir      = modelDir;
+    config.modelSize     = "small";
+    config.idleReleaseMs = -1;
+    config.docOriModel   = "doc_ori/inference.onnx";
+    fillDefaultModelPaths(config);
+
+    OcrPipeline pipeline;
+    if (!pipeline.prepare(config, modelDir, error)) {
+        std::cout << "[FAIL] 整页方向模型加载失败: " << error << "\n";
+        ++g_failed;
+        return;
+    }
+    OcrRequest request;
+    const auto outcome = pipeline.run(rotated, request, config, modelDir, CancelCheck{});
+    pipeline.unload();
+    if (!outcome.ok) {
+        std::cout << "[FAIL] 旋转图片识别失败: " << outcome.error << "\n";
+        ++g_failed;
+        return;
+    }
+    std::cout << "  docAngle=" << outcome.docAngle << "\n";
+    check(outcome.docAngle != 0, "整页方向分类给出了转正角度");
+    check(
+        outcome.text.find("PaddleOCR") != std::string::npos,
+        "旋转 90 度的图片转正后仍识别出文字"
+    );
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -354,6 +523,9 @@ int main(int argc, char** argv) {
     testOcrWithSize(imagePath, modelDir, "medium", -1, false);
     testLayoutStage(imagePath, modelDir);
     testDictionaryFallback(imagePath, modelDir);
+    testOrientation(imagePath, modelDir);
+    testTextLineClsPipeline(imagePath, modelDir);
+    testDocOriPipeline(imagePath, modelDir);
 
     std::cout << (g_failed == 0 ? "ALL PASSED" : "FAILED") << "\n";
     return g_failed == 0 ? 0 : 1;

@@ -4,6 +4,7 @@
 
 #include "ocr_config.h"
 #include "ocr_types.h"
+#include "orient_engine.h"
 #include "ppocr_engine.h"
 #include "layout_engine.h"
 #include <functional>
@@ -32,6 +33,8 @@ struct OcrOutcome {
     std::vector<TextLine> lines;
     /// 使用了版面模型时的区域结果 (按阅读顺序)
     std::vector<OcrRegion> regions;
+    /// 整页方向分类转正的角度 (0/90/180/270); 未启用时为 0
+    int                   docAngle = 0;
     long long             elapsedMs = 0;
 };
 
@@ -57,8 +60,9 @@ public:
     bool loaded() const;
 
 private:
-    PpOcrEngine ppocr_;
-    LayoutEngine layout_;
+    PpOcrEngine   ppocr_;
+    LayoutEngine  layout_;
+    OrientEngine  docOri_;
 };
 
 /// 模型根目录: 相对路径按进程当前目录解析
