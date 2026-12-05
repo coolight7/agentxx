@@ -4,7 +4,7 @@
 
 - **工具** `paddle_ocr`: 识别一张本地图片, 默认按段落输出 markdown;
 - **能力** `plugin.agentxx_paddle_ocr.ocr`: 同一次识别, 返回带每行文字、坐标与版面区域的 JSON。
-- **可选阶段** (给了对应模型路径才启用): 版面分区、整页方向转正、文本行方向转正。
+- **可选阶段** (给了对应模型路径才启用): 版面分区、整页方向转正、文本行方向转正、文档去扭曲。
 
 推理在本进程内完成: 插件链接 ONNX Runtime（动态库）, 用一条专用线程按队列执行任务,
 模型常驻内存, 空闲一段时间后释放。只处理本地文件, 网络图片请调用方先存成临时文件。
@@ -70,6 +70,11 @@ curl.exe -L --create-dirs -o "$root/doc_ori/inference.onnx" `
   "https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx/resolve/main/inference.onnx"
 curl.exe -L -o "$root/doc_ori/inference.yml" `
   "https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx/resolve/main/inference.yml"
+# 可选: 文档去扭曲 (UVDoc)
+curl.exe -L --create-dirs -o "$root/unwarp/inference.onnx" `
+  "https://huggingface.co/PaddlePaddle/UVDoc_onnx/resolve/main/inference.onnx"
+curl.exe -L -o "$root/unwarp/inference.yml" `
+  "https://huggingface.co/PaddlePaddle/UVDoc_onnx/resolve/main/inference.yml"
 ```
 
 **识别字典**直接取识别模型目录里 `inference.yml` 的 `PostProcess.character_dict`,
@@ -147,6 +152,8 @@ args:
   cls_threshold: 0.9              # 文本行方向分类置信度下限, 低于它不旋转
   doc_ori_model: ""               # 给了才启用整页方向分类: doc_ori/inference.onnx
   doc_ori_threshold: 0.0          # 整页方向置信度下限; 0 = 总是按 top1 转正
+  unwarp_model: ""                # 给了才启去扭曲: unwarp/inference.onnx
+  unwarp_max_side: 1600           # 去扭曲前把长边缩到这个值以内
 ```
 
 环境变量 `AGENTXX_PADDLE_OCR_MODEL_DIR` 可以覆盖 `model_dir`。
@@ -192,6 +199,12 @@ args:
   表示总是按最可能的类别转正 (与 PaddleOCR 一致), 想保守一点可以调高。
 - **文本行方向** (`cls_model`): 每行裁出来后先判断是否倒置, 置信度达到 `cls_threshold`
   (默认 0.9) 才转 180 度再识别。它只修正单行的字形方向, 阅读顺序靠整页方向或版面阶段。
+
+### 7.2 文档去扭曲 (可选)
+
+配置 `unwarp_model` 后用 UVDoc 把拍歪、卷曲的页面展平: 模型输入是整张图 (BGR, 0..1 归一化,
+不缩放), 输出同尺寸的展平图, 插件直接用它做后续检测与识别。大图会先把长边缩到
+`unwarp_max_side` (默认 1600) 再跑, 所以结果坐标相对缩小后的图。
 
 ## 8. 限制
 
