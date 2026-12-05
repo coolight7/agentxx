@@ -58,6 +58,11 @@ struct OcrConfig {
     float clsThreshold = 0.9f;
     /// 整页方向分类的置信度下限; 默认 0 = 总是按 top1 转正 (与 PaddleOCR 一致)
     float docOriThreshold = 0.0f;
+
+    /// 文档去扭曲模型 (UVDoc); 给了才启用
+    std::string unwarpModel;
+    /// 去扭曲前把图片长边缩到这个值以内 (像素); 越大越慢
+    int unwarpMaxSide = 1600;
 };
 
 /// 解析插件参数 JSON; 非法 JSON 或个别字段类型不对时用默认值

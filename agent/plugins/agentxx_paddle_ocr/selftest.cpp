@@ -13,6 +13,7 @@
 #include "ocr_layout.h"
 #include "ocr_service.h"
 #include "ocr_worker.h"
+#include "unwarp_engine.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -505,9 +506,152 @@ void testDocOriPipeline(const std::string& imagePath, const std::string& modelDi
     );
 }
 
+/// 打印模型的输入/输出信息 (开发用): `selftest --probe <模型>...`
+void probeModel(const std::string& path) {
+    std::cout << "=== " << path << "\n";
+    OrtModel    model;
+    std::string error;
+    if (!model.load(path, error)) {
+        std::cout << "  load failed: " << error << "\n";
+        return;
+    }
+    for (size_t i = 0; i < model.inputNames().size(); ++i) {
+        std::cout << "  in[" << i << "] " << model.inputNames()[i] << " shape=";
+        for (int64_t dim : model.inputShape(i)) {
+            std::cout << dim << ",";
+        }
+        std::cout << " type=" << static_cast<int>(model.inputType(i)) << "\n";
+    }
+    for (const auto& name : model.outputNames()) {
+        std::cout << "  out " << name << "\n";
+    }
+
+    // 用 1 填一个合法形状的输入跑一次, 看输出的形状与取值范围
+    std::vector<int64_t> shape = model.inputShape(0);
+    for (size_t i = 0; i < shape.size(); ++i) {
+        if (shape[i] <= 0) {
+            shape[i] = i == 0 ? 1 : 488;
+        }
+    }
+    size_t count = 1;
+    for (int64_t dim : shape) {
+        count *= static_cast<size_t>(dim);
+    }
+    OrtTensor input;
+    input.shape = shape;
+    if (model.inputType(0) == TensorDtype::Int64) {
+        input.ints.assign(count, 1);
+    } else {
+        input.floats.assign(count, 0.5f);
+    }
+    std::vector<OrtTensor> outputs;
+    if (!model.run(input, outputs, error)) {
+        std::cout << "  run failed: " << error << "\n";
+        return;
+    }
+    for (size_t i = 0; i < outputs.size(); ++i) {
+        float minValue = 0.0f;
+        float maxValue = 0.0f;
+        if (!outputs[i].floats.empty()) {
+            minValue = outputs[i].floats.front();
+            maxValue = minValue;
+            for (float value : outputs[i].floats) {
+                minValue = std::min(minValue, value);
+                maxValue = std::max(maxValue, value);
+            }
+        }
+        std::cout << "  result[" << i << "] shape=";
+        for (int64_t dim : outputs[i].shape) {
+            std::cout << dim << ",";
+        }
+        std::cout << " floats=" << outputs[i].floats.size()
+                  << " ints=" << outputs[i].ints.size() << " range=[" << minValue << ", "
+                  << maxValue << "]\n";
+    }
+}
+
+/// 文档去扭曲: 样例图应当被原尺寸展平, 并且展平后仍能识别
+void testUnwarp(const std::string& imagePath, const std::string& modelDir) {
+    const std::string model = modelDir + "/unwarp/inference.onnx";
+    if (!std::filesystem::exists(model)) {
+        std::cout << "[SKIP] 去扭曲模型不在 " << model << "\n";
+        return;
+    }
+    Image       image;
+    std::string error;
+    if (!loadImageFile(imagePath, image, error)) {
+        std::cout << "[SKIP] 去扭曲测试: " << error << "\n";
+        return;
+    }
+
+    UnwarpEngine engine;
+    check(engine.ensureModel(model, error), "去扭曲模型加载");
+    Image      unwarped;
+    const auto begin = std::chrono::steady_clock::now();
+    const bool ok     = engine.unwarp(image, 1600, unwarped, error);
+    const auto ms     = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - begin
+    )
+                        .count();
+    if (!ok) {
+        std::cout << "[FAIL] 去扭曲失败: " << error << "\n";
+        ++g_failed;
+        engine.unload();
+        return;
+    }
+    double sum = 0.0;
+    for (uint8_t value : unwarped.rgb) {
+        sum += value;
+    }
+    const double mean = unwarped.rgb.empty() ? 0.0 : sum / static_cast<double>(unwarped.rgb.size());
+    std::cout << "  unwarp " << unwarped.width << "x" << unwarped.height << " in " << ms
+              << " ms, mean=" << mean << "\n";
+    check(unwarped.width == image.width && unwarped.height == image.height, "去扭曲输出尺寸不变");
+    check(mean > 8.0, "去扭曲输出不是全黑");
+    engine.unload();
+
+    // 接进流水线: 展平后仍能识别
+    if (!modelsReady(modelDir, "small")) {
+        std::cout << "[SKIP] small 档模型不在 " << modelDir << "\n";
+        return;
+    }
+    OcrConfig config;
+    config.modelDir      = modelDir;
+    config.modelSize     = "small";
+    config.idleReleaseMs = -1;
+    config.unwarpModel   = "unwarp/inference.onnx";
+    fillDefaultModelPaths(config);
+
+    OcrPipeline pipeline;
+    if (!pipeline.prepare(config, modelDir, error)) {
+        std::cout << "[FAIL] 去扭曲流水线准备失败: " << error << "\n";
+        ++g_failed;
+        return;
+    }
+    OcrRequest request;
+    const auto outcome = pipeline.run(image, request, config, modelDir, CancelCheck{});
+    pipeline.unload();
+    if (!outcome.ok) {
+        std::cout << "[FAIL] 去扭曲后识别失败: " << outcome.error << "\n";
+        ++g_failed;
+        return;
+    }
+    std::cout << "---- 去扭曲后识别 ----\n" << outcome.text << "\n---- end ----\n";
+    check(
+        outcome.text.find("OCR Test") != std::string::npos,
+        "去扭曲后仍能识别出文字"
+    );
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 2 && std::string{argv[1]} == "--probe") {
+        for (int i = 2; i < argc; ++i) {
+            probeModel(argv[i]);
+        }
+        return 0;
+    }
     const std::string imagePath
         = argc > 1 ? argv[1] : "resource/testdata/paddle_ocr_sample.png";
     const std::string modelDir = findModelDir(argc > 2 ? argv[2] : "");
@@ -526,6 +670,7 @@ int main(int argc, char** argv) {
     testOrientation(imagePath, modelDir);
     testTextLineClsPipeline(imagePath, modelDir);
     testDocOriPipeline(imagePath, modelDir);
+    testUnwarp(imagePath, modelDir);
 
     std::cout << (g_failed == 0 ? "ALL PASSED" : "FAILED") << "\n";
     return g_failed == 0 ? 0 : 1;

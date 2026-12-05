@@ -166,6 +166,7 @@ set(_OCR_CORE_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/onnx_runtime.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/orient_engine.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ppocr_engine.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/unwarp_engine.cpp
 )
 set(_OCR_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/agentxx_paddle_ocr.cpp

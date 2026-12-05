@@ -7,6 +7,7 @@
 #include "orient_engine.h"
 #include "ppocr_engine.h"
 #include "layout_engine.h"
+#include "unwarp_engine.h"
 #include <functional>
 #include <mutex>
 #include <string>
@@ -63,6 +64,7 @@ private:
     PpOcrEngine   ppocr_;
     LayoutEngine  layout_;
     OrientEngine  docOri_;
+    UnwarpEngine  unwarp_;
 };
 
 /// 模型根目录: 相对路径按进程当前目录解析

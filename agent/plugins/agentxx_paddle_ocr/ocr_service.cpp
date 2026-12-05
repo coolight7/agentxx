@@ -151,6 +151,10 @@ bool OcrPipeline::prepare(
         )) {
         return false;
     }
+    if (!config.unwarpModel.empty()
+        && !unwarp_.ensureModel(resolvePath(modelDir, config.unwarpModel), error)) {
+        return false;
+    }
     return layout_.ensureModel(config, modelDir, error);
 }
 
@@ -158,10 +162,11 @@ void OcrPipeline::unload() {
     ppocr_.unload();
     layout_.unload();
     docOri_.unload();
+    unwarp_.unload();
 }
 
 bool OcrPipeline::loaded() const {
-    return ppocr_.loaded() || layout_.loaded() || docOri_.loaded();
+    return ppocr_.loaded() || layout_.loaded() || docOri_.loaded() || unwarp_.loaded();
 }
 
 OcrOutcome OcrPipeline::run(
@@ -202,6 +207,18 @@ OcrOutcome OcrPipeline::run(
                 upright      = rotate90(image, times);
                 out.docAngle = times * 90;
             }
+        }
+    }
+
+    // 文档去扭曲: 把拍歪的页面展平, 后面的检测、版面与识别都用展平后的图
+    if (!config.unwarpModel.empty()) {
+        Image unwarped;
+        if (!unwarp_.unwarp(upright, config.unwarpMaxSide, unwarped, error)) {
+            out.error = error;
+            return finish();
+        }
+        if (!unwarped.empty()) {
+            upright = std::move(unwarped);
         }
     }
 
