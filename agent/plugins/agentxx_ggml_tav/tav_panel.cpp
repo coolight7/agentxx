@@ -380,11 +380,11 @@ std::vector<pluginxx::ui::Item> panelItemsOf(
     items.push_back(build::gap());
 
     // ---- 每个模型一个折叠分组；展开与收起由客户端按 id 维护 ----
+    //
+    // 展开体直接作为子项：`Collapse` 自己会把子项缩到标题列，不必再加留白。
     for (const auto& model : snapshot.models) {
         pluginxx::ui::Item header = modelHeader(model);
-        header.children.push_back(
-            build::padding(Edges{16.0, 0.0, 0.0, 0.0}, modelBody(model))
-        );
+        header.children.push_back(modelBody(model));
         items.push_back(std::move(header));
     }
 
