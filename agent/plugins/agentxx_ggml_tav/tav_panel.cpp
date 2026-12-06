@@ -294,7 +294,10 @@ std::vector<pluginxx::ui::Item> panelItemsOf(const PanelSnapshot& snapshot, bool
     }
 
     // ---- 顶部摘要：内存、系统、队列 ----
-    std::string memoryLine = "内存: 常驻 " + formatSize(snapshot.residentMb);
+    const std::string residentText = snapshot.residentMb > 0.0
+                                         ? formatSize(snapshot.residentMb)
+                                         : std::string{"0MB"};
+    std::string       memoryLine   = "内存: 常驻 " + residentText;
     if (snapshot.budgetMb > 0.0) {
         memoryLine += " / " + formatSize(snapshot.budgetMb);
     }

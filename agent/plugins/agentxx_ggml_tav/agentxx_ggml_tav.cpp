@@ -226,6 +226,10 @@ void publishPanelSnapshot(TavPluginCtx& ctx) {
     auto topicSv = PluginStringView::from(kPanelTopic.data(), kPanelTopic.size());
     auto jsonSv  = PluginStringView::from(json.data(), json.size());
     publishPluginBroadcastNoWait(ctx.host, ctx.iface.broadcasts, topicSv, jsonSv);
+    ctx.log.debug(
+        std::string{kPluginName} + ": panel snapshot published, models="
+        + std::to_string(snapshot.models.size())
+    );
 }
 
 void PLUGINXX_CALL onPanelDriveTicket(void* userData);
