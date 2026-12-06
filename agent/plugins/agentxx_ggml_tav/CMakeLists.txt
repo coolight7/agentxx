@@ -235,6 +235,15 @@ if (AGENTXX_GGML_TAV_AUDIO AND _TAV_AUDIO_LINK)
   target_link_libraries(${PLUGIN_NAME}_selftest PRIVATE "${_TAV_AUDIO_LINK}")
   add_dependencies(${PLUGIN_NAME}_selftest ${PLUGIN_NAME}_audiocpp)
 endif ()
+# 自检程序也放在插件目录里，语音识别的 VAD 资源跟着插件目标一起复制；
+# 只编自检目标时这里补一次，保证它能直接跑 --asr。
+if (AGENTXX_GGML_TAV_AUDIO)
+  add_custom_command(TARGET ${PLUGIN_NAME}_selftest POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+      "${_TAV_AUDIO_DIR}/assets/framework/models"
+      "${AGENTXX_EXEC_INSTALL_PREFIX}/plugins/${PLUGIN_NAME}/assets/framework/models"
+    COMMENT "Copy audio.cpp bundled VAD models next to ${PLUGIN_NAME}_selftest")
+endif ()
 set_target_properties(${PLUGIN_NAME}_selftest PROPERTIES
   CXX_STANDARD 26
   CXX_STANDARD_REQUIRED OFF
