@@ -351,6 +351,15 @@ public:
     ///   并在 Info 侧边栏底部显示提示行 (点击复制发布页链接)
     void startUpdateCheck();
 
+    /// 加载动画的逐帧重绘（UI 线程上每 90ms 检查一次）
+    ///
+    /// 渲染层按墙上时间取帧，界面只在状态变化时重绘；有内容带动画
+    /// （`Spinner` 或 `Collapse.loading`）时按帧投重绘，动画等级关闭时不做。
+    void startUiAnimationTicker();
+
+    /// 当前插件内容里有没有正在跑的加载动画（`Spinner` / `Collapse.loading`）
+    bool hasUiAnimation() const;
+
     /// 应用更新检查结果 (UI 线程): 记录可用新版本"tag/url"并提示 (toast + 重绘)
     /// - `ok=false` (检查失败) 时只记日志
     /// - 无更新时不改动界面状态

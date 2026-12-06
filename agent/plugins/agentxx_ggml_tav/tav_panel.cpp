@@ -4,7 +4,6 @@
 
 #include "utilxx_base/json.h"
 
-#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <utility>
@@ -153,31 +152,19 @@ std::string modelTitle(const PanelModelView& model) {
     return title;
 }
 
-/// 加载动画的帧（模型正在推理时替换行首的 `+` / `-`）
-std::string_view spinnerFrame(uint32_t tick) {
-    static constexpr std::string_view kFrames[] = {
-        "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏",
-    };
-    return kFrames[tick % (sizeof(kFrames) / sizeof(kFrames[0]))];
-}
-
-bool isExpanded(const PanelViewState& view, std::string_view name) {
-    return std::find(view.expanded.begin(), view.expanded.end(), name) != view.expanded.end();
-}
-
-/// 模型行：`+ 名字 · 状态` / 推理中是加载动画；点行内任意位置折叠 / 展开
-pluginxx::ui::Item modelHeader(const PanelModelView& model, const PanelSnapshot& snapshot, bool expanded) {
-    std::string marker = expanded ? "-" : "+";
-    if (model.running) {
-        marker = std::string{spinnerFrame(snapshot.tick)};
-    }
-    pluginxx::ui::Item header = pluginxx::ui::build::text(marker + " " + modelTitle(model));
-    header.color              = model.state == "error" ? "warn" : "accent";
-    header.bold               = true;
-
-    utilxx_base::Json args = utilxx_base::Json::object();
-    args["id"]             = model.name;
-    header.action          = pluginxx::ui::build::call(kPanelToggleAction, args.dump());
+/// 模型行：折叠分组，推理中由客户端把行首的 `+` / `-` 换成加载动画
+///
+/// 展开状态由客户端按 `id` 维护，插件不再自己记；行内不需要点击动作。
+pluginxx::ui::Item modelHeader(const PanelModelView& model) {
+    pluginxx::ui::Item header = pluginxx::ui::build::collapse(
+        "model:" + model.name,
+        modelTitle(model),
+        {},
+        false,
+        model.running
+    );
+    header.color = model.state == "error" ? "warn" : "accent";
+    header.bold  = true;
     return header;
 }
 
@@ -316,9 +303,8 @@ bool parsePanelSnapshot(std::string_view json, PanelSnapshot& out) {
 }
 
 std::vector<pluginxx::ui::Item> panelItemsOf(
-    const PanelSnapshot&  snapshot,
-    bool                  hasData,
-    const PanelViewState& view
+    const PanelSnapshot& snapshot,
+    bool                 hasData
 ) {
     using namespace pluginxx::ui;
 
@@ -393,15 +379,13 @@ std::vector<pluginxx::ui::Item> panelItemsOf(
 
     items.push_back(build::gap());
 
-    // ---- 每个模型一行；默认折叠，点行内任意位置展开 ----
+    // ---- 每个模型一个折叠分组；展开与收起由客户端按 id 维护 ----
     for (const auto& model : snapshot.models) {
-        const bool expanded = isExpanded(view, model.name);
-        items.push_back(modelHeader(model, snapshot, expanded));
-        if (!expanded) {
-            continue;
-        }
-        // 正文往右缩两格，与行首标记后的文字对齐（终端 1 格 = 8u）
-        items.push_back(build::padding(Edges{16.0, 0.0, 0.0, 0.0}, modelBody(model)));
+        pluginxx::ui::Item header = modelHeader(model);
+        header.children.push_back(
+            build::padding(Edges{16.0, 0.0, 0.0, 0.0}, modelBody(model))
+        );
+        items.push_back(std::move(header));
     }
 
     return items;

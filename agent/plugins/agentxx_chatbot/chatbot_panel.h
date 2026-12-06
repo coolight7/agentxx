@@ -84,7 +84,7 @@ struct PanelTaskView {
 
 /// 一份面板快照 (一次事件推送的完整内容)
 struct PanelSnapshot {
-    /// 刷新计数 (1 起): 客户端用它取加载动画的当前帧, 所以同一份数据也要换帧号
+    /// 快照序号 (1 起): 只用于诊断, 界面不再用它取帧
     uint32_t tick        = 0;
     std::string startupTime;
     std::vector<PanelAccountView> accounts;

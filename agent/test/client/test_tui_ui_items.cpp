@@ -18,6 +18,7 @@
 #include "pluginxx/ui.h"
 #include "utilxx_base/json.h"
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -47,6 +48,28 @@ namespace {
 const TUITheme& theme() {
     static const TUITheme t = TUITheme::darkTheme();
     return t;
+}
+
+/// 文本里有没有加载动画的一帧（帧字符与消息列表的加载动画同一套 braille 点阵）
+bool hasSpinnerFrame(const std::string& text) {
+    static constexpr std::string_view kFrames[] = {
+        "⠋",
+        "⠙",
+        "⠹",
+        "⠸",
+        "⠼",
+        "⠴",
+        "⠦",
+        "⠧",
+        "⠇",
+        "⠏",
+    };
+    for (const auto frame : kFrames) {
+        if (text.find(frame) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /// 渲染上下文 (固定宽度与缩进; 默认 60 列)
@@ -449,6 +472,40 @@ TestResult testTuiUiItems() {
         if (region != nullptr) {
             XX_TEST_EXPECT_EQ(region->kind, UiHitRegionKind::Collapse);
         }
+    }
+    {
+        // 加载动画: 在跑时占一行, `active` 为假时什么都不画
+        auto active = renderJson(R"([{"kind":"Spinner","active":true,"color":"accent"}])", ctxFor(20));
+        XX_TEST_EXPECT_EQ(measuredLines(active), size_t{1});
+        XX_TEST_EXPECT_TRUE(hasSpinnerFrame(renderToText(active, 20)));
+
+        auto idle = renderJson(R"([{"kind":"Spinner","active":false}])", ctxFor(20));
+        XX_TEST_EXPECT_EQ(measuredLines(idle), size_t{0});
+    }
+    {
+        // 折叠分组在跑: 行首换成动画帧 (不再画 `+` / `-`), 展开状态仍按 `expanded` 走,
+        // 标题仍可点 (动画帧后补一格空白, 标题列不变)
+        auto loading = renderJson(
+            R"([{"kind":"Collapse","id":"c1","title":"Stack","expanded":false,
+                                    "loading":true,"child":{"kind":"Text","text":"detail"}}])",
+            ctxFor(30)
+        );
+        auto loadingText = renderToText(loading, 30);
+        XX_TEST_EXPECT_TRUE(hasSpinnerFrame(loadingText));
+        XX_TEST_EXPECT_FALSE(screenHas(loadingText, "+ Stack"));
+        XX_TEST_EXPECT_TRUE(screenHas(loadingText, "Stack"));
+        XX_TEST_EXPECT_FALSE(screenHas(loadingText, "detail"));
+        XX_TEST_EXPECT_TRUE(findRegion(loading, "c1") != nullptr);
+
+        // 不跑时恢复成 `+`
+        auto idle = renderJson(
+            R"([{"kind":"Collapse","id":"c1","title":"Stack","expanded":false,
+                                    "loading":false,"child":{"kind":"Text","text":"detail"}}])",
+            ctxFor(30)
+        );
+        auto idleText = renderToText(idle, 30);
+        XX_TEST_EXPECT_TRUE(screenHas(idleText, "+ Stack"));
+        XX_TEST_EXPECT_FALSE(hasSpinnerFrame(idleText));
     }
     {
         // 折叠状态由主程序的回调决定 (描述里 expanded=true, 主程序返回 false)

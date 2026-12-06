@@ -1763,9 +1763,9 @@ void testPanelItems() {
     const auto          items = panelItemsOf(snap);
     XX_TEST_EXPECT_TRUE(items.size() >= size_t{4});
 
-    // 会话段: 段标题 `标题: 数量`, 正在执行的一行左侧是加载帧 (tick % 10), 右侧是排队数
+    // 会话段: 段标题 `标题: 数量`, 正在执行的一行左侧是 Spinner 组件, 右侧是排队数
     XX_TEST_EXPECT_TRUE(anyTextContains(items, "会话: 1"));
-    XX_TEST_EXPECT_TRUE(anyTextContains(items, std::string{panelSpinnerFrame(snap.tick)}));
+    XX_TEST_EXPECT_TRUE(anyKindOf(items, "Spinner"));
     XX_TEST_EXPECT_TRUE(anyTextContains(items, "技术群"));
     XX_TEST_EXPECT_TRUE(anyTextContains(items, "assistant · 群聊 · always"));
     XX_TEST_EXPECT_TRUE(anyTextContains(items, "3"));
@@ -1840,7 +1840,7 @@ void testPanelItems() {
     idle.sessions[0].running = false;
     idle.sessions[0].queued  = 0;
     const auto idleItems     = panelItemsOf(idle);
-    XX_TEST_EXPECT_FALSE(anyTextContains(idleItems, std::string{panelSpinnerFrame(idle.tick)}));
+    XX_TEST_EXPECT_FALSE(anyKindOf(idleItems, "Spinner"));
     XX_TEST_EXPECT_TRUE(anyTextContains(idleItems, "·"));
 
     // 会话为空但人设已加载: 给一行说明而不是空白
@@ -1849,12 +1849,6 @@ void testPanelItems() {
     const auto noSessionItems = panelItemsOf(noSession);
     XX_TEST_EXPECT_TRUE(anyTextContains(noSessionItems, "会话"));
     XX_TEST_EXPECT_TRUE(anyTextContains(noSessionItems, "还没有会话"));
-
-    // 加载帧序列与 TUI 消息列表的加载中一致 (10 帧 braille 点阵)
-    XX_TEST_EXPECT_EQ(panelSpinnerFrames().size(), size_t{10});
-    XX_TEST_EXPECT_EQ(panelSpinnerFrame(0), std::string_view{"⠋"});
-    XX_TEST_EXPECT_EQ(panelSpinnerFrame(10), std::string_view{"⠋"});
-    XX_TEST_EXPECT_EQ(panelSpinnerFrame(11), std::string_view{"⠙"});
 }
 
 /* ==================== 时间与时区 ==================== */

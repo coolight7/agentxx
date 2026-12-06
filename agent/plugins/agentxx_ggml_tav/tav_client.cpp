@@ -39,8 +39,6 @@ struct TavClientCtx : public agentxx::plugin::ClientPluginBase {
     std::shared_ptr<agentxx::plugin::Content> panel;
     /// 最近一次收到的快照（只在 client io 线程读写）
     agentxx_ggml_tav::PanelSnapshot snapshot;
-    /// 交互状态：哪些模型行被展开（点行切换）
-    agentxx_ggml_tav::PanelViewState view;
     /// 是否收到过快照（false = 面板显示等待提示）
     bool hasSnapshot = false;
     /// 上一次交给主程序的面板内容（内容没变就不重复提交）
@@ -55,7 +53,7 @@ struct TavClientCtx : public agentxx::plugin::ClientPluginBase {
             return;
         }
         const std::string json = blocksJson(
-            agentxx_ggml_tav::panelItemsOf(snapshot, hasSnapshot, view)
+            agentxx_ggml_tav::panelItemsOf(snapshot, hasSnapshot)
         );
         if (!force && json == renderedJson) {
             return;
@@ -159,35 +157,6 @@ asio::awaitable<void> tavClientSetupAsync(TavClientCtx& ctx) {
         }
         // 先给一份占位内容：免得 tab 里一片空白，也让用户知道在等谁的数据
         ctx.render(true);
-    }
-
-    // 模型行的点击：切换展开状态后重推一份（动作名短名回本插件，绑定一次永久生效）
-    ctx.actions.on(
-        std::string{agentxx_ggml_tav::kPanelToggleAction},
-        [&ctx](const utilxx_base::Json& args) {
-            const std::string id
-                = (args.is_object()) ? args.value("id", std::string{}) : std::string{};
-            if (id.empty()) {
-                return;
-            }
-            auto&      expanded = ctx.view.expanded;
-            const auto it       = std::find(expanded.begin(), expanded.end(), id);
-            if (it == expanded.end()) {
-                expanded.push_back(id);
-            } else {
-                expanded.erase(it);
-            }
-            ctx.render(true);
-        }
-    );
-    if (!agentxx::plugin::clientBindAction(
-            host,
-            ui,
-            {},
-            &agentxx::plugin::kit::ActionController::dispatch,
-            &ctx.actions
-        )) {
-        ctx.log.warn("bind `ggml_tav.toggle` failed (model rows will not expand)");
     }
 
     const auto broadcasts = ctx.iface.broadcasts;

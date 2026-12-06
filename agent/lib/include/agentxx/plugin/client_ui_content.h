@@ -111,6 +111,11 @@ struct ClientUiContentView {
     /// 不再逐帧解析文本)。解析失败时是空数组 (= 什么都不画)。
     utilxx_base::Json parsed = utilxx_base::Json::array();
     std::string       data;    ///< 同一次的附带数据 (原样保留)
+    /// 内容里有没有正在跑的加载动画 (`Spinner` 的 `active`、`Collapse.loading`)
+    ///
+    /// 界面线程按它决定要不要按帧重绘: 内容里没有动画就不重绘。按解析后的块树
+    /// 判定, 不受 JSON 文本格式影响。
+    bool hasAnimation = false;
 };
 
 /// 插件自己声明的插槽 (界面线程读的拷贝)

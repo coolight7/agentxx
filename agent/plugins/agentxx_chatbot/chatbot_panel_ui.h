@@ -9,23 +9,10 @@
 
 #include <pluginxx/ui/item.h>
 
-#include <array>
-#include <cstdint>
-#include <string_view>
 #include <vector>
 
 namespace agentxx {
 namespace chatbot {
-
-/// 加载中动画的帧序列
-///
-/// 与 TUI 消息列表的"加载中"点阵**同一套字符** (braille 旋转点,
-/// 见 `agent/client/.../components/spinner.h` 的 `kDefaultFrames`), 这样面板里的
-/// 加载态和消息里的加载态看起来是同一个东西。
-const std::array<std::string_view, 10>& panelSpinnerFrames();
-
-/// 按计数取当前帧 (`tick` 由 agent 侧的刷新周期递增)
-std::string_view panelSpinnerFrame(uint32_t tick);
 
 /// 面板组件树
 ///

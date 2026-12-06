@@ -213,6 +213,43 @@ std::shared_ptr<const ClientUiSnapshot> ClientPluginManager::uiContentSnapshot()
 
 namespace {
 
+/// 内容里有没有正在跑的加载动画（`Spinner` 的 `active`、`Collapse.loading`）
+///
+/// 界面线程按它决定要不要按帧重绘；只看解析后的块树，不受 JSON 文本格式影响。
+bool hasAnimationBlock(const Json& node) {
+    if (node.is_array()) {
+        for (const auto& child : node) {
+            if (hasAnimationBlock(child)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (!node.is_object()) {
+        return false;
+    }
+    if (node.contains("kind") && node["kind"].is_string()) {
+        const std::string kind = node["kind"].get<std::string>();
+        if (kind == "Spinner") {
+            // 没写 `active` 时按默认 true 算（与解析规则一致）
+            if (!node.contains("active") || !node["active"].is_boolean()
+                || node["active"].get<bool>()) {
+                return true;
+            }
+        }
+        if (kind == "Collapse" && node.contains("loading") && node["loading"].is_boolean()
+            && node["loading"].get<bool>()) {
+            return true;
+        }
+    }
+    for (const char* key : {"blocks", "child", "children"}) {
+        if (node.contains(key) && hasAnimationBlock(node[key])) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// 收集内容依赖的广播频道（`vars` 声明 + 每个块绑定里的内联 `src`）
 void collectContentTopics(
     const pluginxx::ui::Document&          doc,
@@ -381,6 +418,7 @@ void ClientPluginManager::publishUiContentSnapshot() {
             }
         }
         view.data = content.lastData;
+        view.hasAnimation = hasAnimationBlock(view.parsed);
         snapshot->contents.push_back(std::move(view));
     }
     std::sort(

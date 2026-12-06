@@ -955,6 +955,8 @@ void TUIClientAgentIO::start() {
     // - 在 client io 线程的协程中延迟若干秒后发一次请求, 不阻塞 UI 线程
     // - 结果经 applyUpdateCheckResult 记录到共享状态并在 Info 侧边栏底部提示
     startUpdateCheck();
+    // 加载动画的逐帧重绘
+    startUiAnimationTicker();
 }
 
 TUIClientAgentIO::FrameStats TUIClientAgentIO::frameStats() const {
@@ -2414,7 +2416,55 @@ namespace {
 /// 启动后到发起更新请求的等待时长: 不与首屏渲染/agent 初始化争抢网络与 CPU
 /// (检查只为附加提示, 晚几秒到达无影响)
 constexpr auto kUpdateCheckDelay = std::chrono::seconds{3};
+
+/// 加载动画的重绘间隔（渲染层按 90ms 一帧取图，重绘跟得上就够）
+constexpr auto kUiAnimationTick = std::chrono::milliseconds{90};
 } // namespace
+
+void TUIClientAgentIO::startUiAnimationTicker() {
+    auto weak = weak_from_this();
+    asio::co_spawn(
+        ex_,
+        [weak]() -> asio::awaitable<void> {
+            asio::steady_timer timer(co_await asio::this_coro::executor);
+            for (;;) {
+                timer.expires_after(kUiAnimationTick);
+                co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
+                auto self = weak.lock();
+                if (!self || !self->running()) {
+                    co_return;
+                }
+                // 动画等级关闭时不白耗 CPU（与插件定时器的门控一致）
+                if (!TUISettings::instance().isAnimationEnabled(AnimationLevel::Low)) {
+                    continue;
+                }
+                if (!self->hasUiAnimation()) {
+                    continue;
+                }
+                self->postRedraw();
+            }
+        },
+        asio::detached
+    );
+}
+
+bool TUIClientAgentIO::hasUiAnimation() const {
+    const auto mgr = pluginManager_;
+    if (!mgr) {
+        return false;
+    }
+    const auto snapshot = mgr->uiContentSnapshot();
+    if (!snapshot) {
+        return false;
+    }
+    // 内容在推快照时已按块树算好这个标记, 这里只看标志
+    for (const auto& content : snapshot->contents) {
+        if (content.hasAnimation) {
+            return true;
+        }
+    }
+    return false;
+}
 
 void TUIClientAgentIO::startUpdateCheck() {
     if (!TUISettings::instance().checkUpdateOnStartup()) {

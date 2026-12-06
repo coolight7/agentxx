@@ -2153,9 +2153,10 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
             expanded = ctx.collapseExpanded(item.id, item.expanded);
         }
         const std::string        title  = textOf(item.title, ctx);
-        // 正在跑（loading）时前导标记换成加载动画；仍然可点开/合上
+        // 正在跑（loading）时前导标记换成加载动画；仍然可点开/合上。
+        // 动画帧后补一个空格，与 `+ ` / `- ` 同宽，标题不会左右跳
         const std::string        marker = item.loading
-                                              ? std::string{tuiSpinnerFrame()}
+                                              ? std::string{tuiSpinnerFrame()} + " "
                                               : std::string{expanded ? "- " : "+ "};
         Element                  header = hbox({
             text(marker) | color(theme.accentColor),

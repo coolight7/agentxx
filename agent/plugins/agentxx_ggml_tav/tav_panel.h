@@ -32,16 +32,6 @@ constexpr std::string_view kPanelTopic = "plugin.agentxx_ggml_tav.panel";
 constexpr std::string_view kPanelRefreshTopic
     = "agentxx.client.plugin.agentxx_ggml_tav.refresh";
 
-/// 模型行的点击动作（短名回本插件；参数 `{"id":"<模型名>"}`）
-///
-/// 模型行没有用 `Collapse`：折叠组件的前导 `+` / `-` 由客户端写死，而这里在模型
-/// 正在推理时要把那个位置换成加载动画。所以行由一个带动作的 `Text` 画，展开状态
-/// 由本插件自己记住。
-constexpr std::string_view kPanelToggleAction = "ggml_tav.toggle";
-
-/// 推理进行中时 agent 侧重推快照的间隔（也决定动画帧速率）
-constexpr int32_t kPanelAnimationMs = 120;
-
 /// 展开后的一行参数（标签与值都由 agent 侧整理好）
 struct PanelDetail {
     std::string label;
@@ -87,12 +77,6 @@ struct PanelSnapshot {
     std::vector<PanelModelView> models;
 };
 
-/// 面板的交互状态（client 侧维护）
-struct PanelViewState {
-    /// 已展开的模型名（点一行切换）
-    std::vector<std::string> expanded;
-};
-
 /// 结构体 → 快照 JSON 文本
 std::string panelSnapshotJson(const PanelSnapshot& snapshot);
 
@@ -102,13 +86,12 @@ bool parsePanelSnapshot(std::string_view json, PanelSnapshot& out);
 /// 快照 → 面板组件项
 ///
 /// - `hasData` 为 false（还没收到过快照）时只给一行等待提示；
-/// - 每个模型一行：`+ 名字 · 状态 · 占用`（已展开时是 `-`）；模型正在推理时行首换成
-///   加载动画（帧号取自快照的 `tick`），点行内任意位置折叠 / 展开；
+/// - 每个模型一个 `Collapse`（`id` = `model:<名字>`）：标题是 `名字 · 状态 · 占用`，
+///   推理中把行首的 `+` / `-` 换成加载动画（`loading`），展开状态由客户端按 id 维护；
 /// - 展开后是参数键值对。
 std::vector<pluginxx::ui::Item> panelItemsOf(
     const PanelSnapshot& snapshot,
-    bool                 hasData,
-    const PanelViewState& view = {}
+    bool                 hasData
 );
 
 /// 模型状态文案（未知状态原样返回）

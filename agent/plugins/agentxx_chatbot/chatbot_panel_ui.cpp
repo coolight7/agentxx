@@ -47,27 +47,6 @@ std::string sectionHeaderText(std::string_view title, size_t count) {
 
 } // namespace
 
-const std::array<std::string_view, 10>& panelSpinnerFrames() {
-    static const std::array<std::string_view, 10> kFrames{
-        "⠋",
-        "⠙",
-        "⠹",
-        "⠸",
-        "⠼",
-        "⠴",
-        "⠦",
-        "⠧",
-        "⠇",
-        "⠏",
-    };
-    return kFrames;
-}
-
-std::string_view panelSpinnerFrame(uint32_t tick) {
-    const auto& frames = panelSpinnerFrames();
-    return frames[tick % frames.size()];
-}
-
 std::vector<pluginxx::ui::Item> panelItemsOf(const PanelSnapshot& snapshot) {
     using namespace pluginxx::ui;
 
@@ -110,12 +89,14 @@ std::vector<pluginxx::ui::Item> panelItemsOf(const PanelSnapshot& snapshot) {
             lines.push_back(std::move(idLine));
         }
 
-        // 状态标记: 正在执行一轮就是加载中 (点阵逐帧转动), 空闲时用一个点占位,
-        // 保证各行标题从同一列开始
-        Item marker = build::text(
-            session.running ? std::string{panelSpinnerFrame(snapshot.tick)} : std::string{"·"}
-        );
-        marker.color = session.running ? "accent" : "hint";
+        // 状态标记: 正在执行一轮就是加载中（`Spinner` 由客户端动画时钟推进，
+        // 插件不再自己算帧），空闲时用一个点占位，保证各行标题从同一列开始
+        Item marker = session.running
+                          ? build::spinner("accent")
+                          : build::text("·");
+        if (!session.running) {
+            marker.color = "hint";
+        }
         marker.wrap = false;
 
         // 右侧: 排队消息条数 (有积压时用强调色), 靠右对齐
@@ -148,17 +129,15 @@ std::vector<pluginxx::ui::Item> panelItemsOf(const PanelSnapshot& snapshot) {
         items.push_back(build::title(sectionHeaderText("后台任务", snapshot.tasks.size())));
         for (const auto& task : snapshot.tasks) {
             const bool pending = task.state == "queued" || task.state == "running";
-            // 运行中借用会话那段同一个点阵 (每帧转一格), 终态给一个静态标记
+            // 运行中借用会话那段同一个加载动画（`Spinner`，帧由客户端推进）
             std::string markerText = "✓";
-            if (pending) {
-                markerText = panelSpinnerFrame(snapshot.tick);
-            } else if (task.state == "failed" || task.state == "canceled") {
+            if (task.state == "failed" || task.state == "canceled") {
                 markerText = "×";
-            } else if (task.state == "queued") {
-                markerText = "·";
             }
-            Item marker = build::text(markerText);
-            marker.color = pending ? "accent" : (task.state == "done" ? "hint" : "warn");
+            Item marker = pending ? build::spinner("accent") : build::text(markerText);
+            if (!pending) {
+                marker.color = (task.state == "done") ? "hint" : "warn";
+            }
             marker.wrap = false;
 
             Item row = build::row(

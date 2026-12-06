@@ -2019,12 +2019,13 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     XX_TEST_EXPECT_TRUE(dump.find("Divider") == std::string::npos);
                     // 副标题/说明等减淡内容走 hint 色 (与 `|- ` 前缀一致, 不再叠加 dim)
                     XX_TEST_EXPECT_TRUE(dump.find("\"color\":\"hint\"") != std::string::npos);
-                    // 会话行: 标题 + 副标题 + 会话 id + 左侧加载帧 (tick 7 -> 第 8 帧 ⠧)
+                    // 会话行: 标题 + 副标题 + 会话 id + 左侧加载动画（Spinner 组件）
                     XX_TEST_EXPECT_TRUE(dump.find("技术群") != std::string::npos);
                     XX_TEST_EXPECT_TRUE(dump.find("assistant · 群聊 · always") != std::string::npos);
                     // 会话 id 单独一行 (从 chatKey 第三段取, 用户要抄进 bind.chats[].id)
                     XX_TEST_EXPECT_TRUE(dump.find("\"text\":\"id G1\"") != std::string::npos);
-                    XX_TEST_EXPECT_TRUE(dump.find("⠧") != std::string::npos);
+                    XX_TEST_EXPECT_TRUE(dump.find("\"kind\":\"Spinner\"") != std::string::npos);
+                    XX_TEST_EXPECT_TRUE(dump.find("\"active\":false") == std::string::npos);
                     // 右侧排队条数
                     XX_TEST_EXPECT_TRUE(dump.find("\"text\":\"3\"") != std::string::npos);
                     // 人设段
@@ -2139,51 +2140,28 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                         dump.find("队列: 正在 llm_generate · 排队 1") != std::string::npos
                     );
                     XX_TEST_EXPECT_TRUE(dump.find("完成 2") != std::string::npos);
-                    // 模型行: 行首是折叠标记, 已折叠 (没有用 Collapse 组件)
-                    XX_TEST_EXPECT_TRUE(dump.find("Collapse") == std::string::npos);
-                    XX_TEST_EXPECT_TRUE(dump.find("+ asr-local") != std::string::npos);
-                    XX_TEST_EXPECT_TRUE(dump.find("未加载") != std::string::npos);
-                    // 正在推理的模型: 行首换成加载动画 (tick 3 -> 第 4 帧 ⠸)
-                    XX_TEST_EXPECT_TRUE(dump.find("⠸ qwen-local") != std::string::npos);
-                    XX_TEST_EXPECT_TRUE(dump.find("运行中") != std::string::npos);
-                    XX_TEST_EXPECT_TRUE(dump.find("469MB") != std::string::npos);
-                    // 行带点击动作 (短名回本插件)
-                    XX_TEST_EXPECT_TRUE(dump.find("ggml_tav.toggle") != std::string::npos);
-                    // 默认折叠: 展开体里的参数与错误都不在文档里
-                    XX_TEST_EXPECT_TRUE(dump.find("32768") == std::string::npos);
+                    // 模型行是折叠分组：展开状态由客户端按 id 维护
+                    XX_TEST_EXPECT_TRUE(dump.find("\"kind\":\"Collapse\"") != std::string::npos);
                     XX_TEST_EXPECT_TRUE(
-                        dump.find("load failed: bad file") == std::string::npos
+                        dump.find("\"id\":\"model:qwen-local\"") != std::string::npos
                     );
+                    XX_TEST_EXPECT_TRUE(
+                        dump.find("\"id\":\"model:asr-local\"") != std::string::npos
+                    );
+                    XX_TEST_EXPECT_TRUE(dump.find("\"expanded\":false") != std::string::npos);
+                    // 正在推理的模型：行首由客户端换成加载动画（loading=true）
+                    XX_TEST_EXPECT_TRUE(dump.find("\"loading\":true") != std::string::npos);
+                    XX_TEST_EXPECT_TRUE(dump.find("运行中") != std::string::npos);
+                    XX_TEST_EXPECT_TRUE(dump.find("未加载") != std::string::npos);
+                    XX_TEST_EXPECT_TRUE(dump.find("469MB") != std::string::npos);
+                    // 展开体是折叠分组的子块，结构上一直在（收起只是渲染层不画）
+                    XX_TEST_EXPECT_TRUE(dump.find("32768") != std::string::npos);
+                    XX_TEST_EXPECT_TRUE(
+                        dump.find("load failed: bad file") != std::string::npos
+                    );
+                    // 行不再自带点击动作（折叠由客户端按 id 处理）
+                    XX_TEST_EXPECT_TRUE(dump.find("ggml_tav.toggle") == std::string::npos);
                 }
-
-                // 点正在推理的模型行: 展开后看到参数 (行首仍是动画)
-                mgr->dispatchAction(
-                    "agentxx_ggml_tav",
-                    "agentxx_ggml_tav.models",
-                    "ggml_tav.toggle",
-                    R"({"id":"qwen-local"})"
-                );
-                co_await drainPlugin(mgr, "agentxx_ggml_tav");
-                XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
-                    return tavPanel().find("32768") != std::string::npos;
-                }));
-                XX_TEST_EXPECT_TRUE(
-                    tavPanel().find("⠸ qwen-local") != std::string::npos
-                );
-
-                // 点另一个模型行: 标记从 `+` 变成 `-`
-                mgr->dispatchAction(
-                    "agentxx_ggml_tav",
-                    "agentxx_ggml_tav.models",
-                    "ggml_tav.toggle",
-                    R"({"id":"asr-local"})"
-                );
-                co_await drainPlugin(mgr, "agentxx_ggml_tav");
-                XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
-                    return tavPanel().find("load failed: bad file") != std::string::npos;
-                }));
-                XX_TEST_EXPECT_TRUE(tavPanel().find("- asr-local") != std::string::npos);
-
                 // 坏载荷不能清掉已有内容 (面板停在上一份快照)
                 agentxx::agent::WirePluginData broken;
                 broken.topic = "plugin.agentxx_ggml_tav.panel";
@@ -5693,6 +5671,8 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                             XX_TEST_EXPECT_TRUE(
                                 b->json.find("\"loading\":true") == std::string::npos
                             );
+                            // 没有在跑的动画: 界面不用按帧重绘
+                            XX_TEST_EXPECT_FALSE(b->hasAnimation);
                         }
                     }
                     // 插件发布广播: 框架重新求值, 内容跟着变
@@ -5709,6 +5689,8 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                             XX_TEST_EXPECT_TRUE(
                                 b->json.find("\"loading\":true") != std::string::npos
                             );
+                            // 折叠分组进入 loading: 界面要按帧重绘
+                            XX_TEST_EXPECT_TRUE(b->hasAnimation);
                         }
                     }
                     // 无关的频道不触发重算

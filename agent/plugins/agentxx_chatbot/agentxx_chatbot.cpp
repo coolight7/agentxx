@@ -71,14 +71,7 @@ std::string lowerText(std::string text) {
     return text;
 }
 
-/// 侧边栏面板事件的刷新周期 (毫秒)
-///
-/// 有会话正在执行时按这个间隔推快照: 客户端每收到一份就取下一帧点阵, 看起来就是
-/// 消息列表里那种"加载中"; 同时排队条数也跟着实时刷新。没有会话在跑时只推一次
-/// (状态变化时) 就停, 不空转。
-constexpr int32_t kPanelTickMs = 120;
-
-/// 面板快照的主题 (插件族: `plugin.<插件名>.<事件>`, 名字写全, 框架只校验不补前缀)
+/// 侧边栏面板快照的主题（插件族: `plugin.<插件名>.<事件>`, 名字写全, 框架只校验不补前缀）
 constexpr const char* kPanelTopic = "plugin.agentxx_chatbot.panel";
 
 /// 客户端插件请求重发快照 (client → agent)
@@ -232,13 +225,6 @@ struct ChatbotCtx : public PluginBase {
 
     /* ---------- 侧边栏「机器人」栏的快照发布 ---------- */
 
-    /// 刷新周期定时器 (只在插件 io 线程访问)
-    std::shared_ptr<asio::steady_timer> panelTimer;
-    /// 定时循环是否在跑 (只在插件 io 线程访问)
-    bool panelLoopActive = false;
-    /// 快照刷新计数 (客户端用它取加载动画的当前帧)
-    uint32_t panelTick = 0;
-
     /// 待发布的快照
     ///
     /// 为什么要绕一道: 插件接口表的 `publish` 是"投到主程序 IO 线程并等它执行"的同步
@@ -265,8 +251,6 @@ struct ChatbotCtx : public PluginBase {
     void requestPanelDrive();
     /// 驱动请求回调 (主程序 IO 线程): 发布待发快照
     void onPanelDrive();
-    /// 安排下一拍
-    void schedulePanelTick();
     /// 状态变了: 需要推一份快照 (短时间内的多次变化合并成一次)
     void panelChanged();
 
@@ -519,7 +503,6 @@ void ChatbotCtx::publishPanel() {
         return;
     }
     ac::PanelSnapshot snapshot = engine.panelSnapshot();
-    snapshot.tick              = ++panelTick;
     snapshot.tasks             = panelTaskViewsOf(tasks);
     {
         std::lock_guard lock(panelOutbox.mutex);
@@ -527,31 +510,6 @@ void ChatbotCtx::publishPanel() {
         panelOutbox.hasData = true;
     }
     requestPanelDrive();
-}
-
-void ChatbotCtx::schedulePanelTick() {
-    if (!io) {
-        panelLoopActive = false;
-        return;
-    }
-    if (!panelTimer) {
-        panelTimer = std::make_shared<asio::steady_timer>(*io);
-    }
-    panelTimer->expires_after(std::chrono::milliseconds(kPanelTickMs));
-    panelTimer->async_wait([this](const auto& ec) {
-        if (ec) {
-            // 定时器被取消 (stop/卸载): 不要继续排下一拍
-            panelLoopActive = false;
-            return;
-        }
-        publishPanel();
-        if (started.load(std::memory_order_acquire)
-            && (engine.hasRunningSession() || tasks.pendingTotal() > 0)) {
-            schedulePanelTick();
-            return;
-        }
-        panelLoopActive = false;
-    });
 }
 
 void ChatbotCtx::panelChanged() {
@@ -565,11 +523,9 @@ void ChatbotCtx::panelChanged() {
         });
         return;
     }
-    if (panelLoopActive) {
-        return; // 定时器在跑: 下一拍就带上这次变化, 不必立刻再推一份
-    }
-    panelLoopActive = true;
-    schedulePanelTick();
+    // 状态变了就推一份；行首的加载动画由客户端渲染（`Spinner`），
+    // 插件不再按帧重推快照
+    publishPanel();
 }
 
 auto guardLogger(ChatbotCtx* ctx) noexcept {
@@ -1855,10 +1811,6 @@ asio::awaitable<void> chatbotStopBody(
         // 1. 停平台连接 (不再收新消息)
         c.runOnIoBlocking([&c]() {
             // 面板刷新周期先停: 停止后不再推快照
-            if (c.panelTimer) {
-                c.panelTimer->cancel();
-            }
-            c.panelLoopActive = false;
             for (auto& [id, runtime] : c.accounts) {
                 if (runtime && runtime->platform) {
                     runtime->platform->stop();
@@ -1893,9 +1845,6 @@ asio::awaitable<void> chatbotStopBody(
             std::lock_guard lock(c.accountsMutex);
             c.accounts.clear();
         }
-        // 6. 面板定时器同样带着 io 的 executor: 停完线程就放掉
-        //    (下次 start 会换新的 io_context, 留着它就是指着旧的那个)
-        c.panelTimer.reset();
         c.log.info(fmt::format("已停止 (关闭 {} 个通道, 卸载 {} 个人设根)", closed, roots.size()));
     }
     // 幂等: 上面已停过 (未启动时也走到这里, io 为空则直接返回)
