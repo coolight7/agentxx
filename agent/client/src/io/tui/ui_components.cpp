@@ -38,7 +38,7 @@ using utilxx_base::Json;
 // ---------------------------------------------------------------------------
 
 /// TUI 实际支持的组件 (未列出的由 adapt 降级: Stack → 最后一个子节点 /
-/// Image → alt 文本 / musicxx.Shader → 跳过)
+/// Image → alt 文本；别的客户端的块整块忽略)
 constexpr std::string_view kTuiBlockNames[] = {
     "Text",     "Divider",  "Gap",     "Button",  "Block",    "Row",   "Column",
     "Expanded", "Spacer",   "SizedBox", "Padding", "Align",    "Collapse", "Spinner", "KV",

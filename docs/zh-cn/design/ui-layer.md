@@ -54,7 +54,8 @@
 
 客户端**没实现**的可选块不列进去，由适配自动降级：`Stack` → 最后一个子节点、
 `Image` → `alt` 文本、`ThemeScope` → 展开子节点（样式不生效）、`UISlot` → 跳过
-（终端没有内容运行时，画不了插槽）、`musicxx.Shader`（musicxx 专属块）→ 跳过。
+（终端没有内容运行时，画不了插槽）；别的客户端的块（`musicxx.Shader` 这类
+`<客户端>.<名字>`）不是降级，而是整块忽略（见 §2.1）。
 
 组件词汇从 0.1 升到 0.2（`uiApiVersion` 4）后的两处写法要点：
 
@@ -92,6 +93,24 @@
 
 新增客户端只需要在渲染层加分支、**把组件名加进 `kTuiBlockNames`**（或将来 GUI 客户端的
 同名清单）——少声明只会让内容被降级，多声明会画不出来。
+
+### 2.1 客户端定义：语义色
+
+描述层的基础定义只留通用语义色（`normal` / `hint` / `accent` / `title` / `error` /
+`warning` / `success`）。终端自己的会话角色色由**本客户端的定义**追加：
+
+- 定义文件 `agent/schema/agentxx-ui-blocks.def.json`：`blocks` 是空的（agentxx 没有专属块），
+  只给 `color` 追加 `tool` / `thinking` / `user` / `assistant` / `system`；
+- 生成物 `agent/lib/include/agentxx/plugin/api/agentxx_ui_blocks.g.h`（由
+  `agent/script/gen_ui_kit.ps1` 产出，改定义后重跑那个脚本）；
+- 进程启动时装一次：`agentxx::plugin::installAgentxxUiDefinition()`（声明在
+  `agentxx/plugin/client_ui_content.h`），`agent/client/main.cpp` 与用例入口都调它。
+  **没装时这五个取值会被当成未知色退回 `normal`**，渲染层的 `uiRoleColor()` 就取不到角色色；
+- 颜色合不合法只由定义决定（库的 `fieldColor()` 先查基础表，再查已装的定义），渲染层只按
+  字符串取色（`uiRoleColor()` / `itemColor()` / `buttonRoleOf()`），不自己判断。
+
+别的客户端的块（`<客户端>.<名字>`）整块忽略：不走 `fallback`、不展开子块，也不进能力段；
+本客户端命名空间里不认识的块才按“未识别组件”处理（有 `fallback` 就画它）。
 
 ## 3. 尺寸：一个数值单位 u
 

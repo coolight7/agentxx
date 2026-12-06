@@ -14,6 +14,7 @@
 /// JSON → `FfiAgentRuntime::call`), 与通用入口走同一份实现, 两边的语义不会分叉。
 #include "agentxx/ffi_api.h"
 #include "agentxx/agent/io/user_input_json.h"
+#include "agentxx/plugin/client_ui_content.h"
 #include "agentxx/version.h"
 #include "ffi_client_plugin.h"
 #include "ffi_ops.h"
@@ -356,6 +357,9 @@ AgentxxFFIAgent* AGENTXX_FFI_CALL agentxx_ffi_create(
             return nullptr;
         }
         // 失败只回 NULL: C 面没有错误码出口, 原因写在 log 里 (错误码只用于有返回值的调用)
+        // 嵌入方程序不走 main, 界面定义在这里装一次（与自带客户端同一个安装点,
+        // 重复调用等价）
+        agentxx::plugin::installAgentxxUiDefinition();
         auto rt = FfiAgentRuntime::create(config_json, model_json, cb, err);
         if (!rt) {
             ffiFail(AGENTXX_FFI_ERR_CONFIG, err, log);

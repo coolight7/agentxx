@@ -65,8 +65,9 @@ The components the TUI of this project actually supports are `kTuiBlockNames` in
 
 Optional blocks the client does **not** implement are not listed there; adaptation degrades them:
 `Stack` → last child, `Image` → `alt` text, `ThemeScope` → expands children (styles do not apply),
-`UISlot` → skipped (a terminal has no content runtime and cannot draw slots), `musicxx.Shader`
-(musicxx-specific block) → skipped.
+`UISlot` → skipped (a terminal has no content runtime and cannot draw slots). Another client's
+blocks (`musicxx.Shader` and any other `<client>.<name>`) are not degraded but dropped as a whole
+(see §2.1).
 
 Two vocabulary changes introduced by 0.2 (`uiApiVersion` 4):
 
@@ -119,6 +120,29 @@ How the terminal draws list blocks (`renderListBlock`; all GUI differences are h
 A new client only adds rendering branches and **adds the component names to `kTuiBlockNames`** (or
 the equivalent list in a GUI client). Declaring fewer components only degrades content; declaring
 ones you cannot draw produces empty areas.
+
+### 2.1 Client definition: semantic colors
+
+The base definition keeps only generic semantic colors (`normal` / `hint` / `accent` / `title` /
+`error` / `warning` / `success`). The terminal's own session role colors are appended by **this
+client's definition**:
+
+- definition file `agent/schema/agentxx-ui-blocks.def.json`: `blocks` is empty (agentxx has no
+  client-only blocks); it only appends `tool` / `thinking` / `user` / `assistant` / `system`
+  to `color`;
+- generated header `agent/lib/include/agentxx/plugin/api/agentxx_ui_blocks.g.h` (produced by
+  `agent/script/gen_ui_kit.ps1`; rerun that script after changing the definition);
+- installed once at process start: `agentxx::plugin::installAgentxxUiDefinition()` (declared in
+  `agentxx/plugin/client_ui_content.h`), called from `agent/client/main.cpp` and the test entry.
+  **Without it those five values are unknown and fall back to `normal`**, so `uiRoleColor()`
+  in the renderer cannot pick a role color;
+- the definition alone decides which colors are valid (the library's `fieldColor()` checks the
+  base table first, then the installed definition); the renderer only maps strings
+  (`uiRoleColor()` / `itemColor()` / `buttonRoleOf()`) and does not validate them.
+
+Another client's blocks (`<client>.<name>`) are ignored as a whole: no `fallback`, no child blocks,
+and they are not part of the capability list. Only unknown blocks inside our own namespace are
+treated as "unrecognized components" (drawn through `fallback` when present).
 
 ## 3. Sizes: One Numeric Unit u
 

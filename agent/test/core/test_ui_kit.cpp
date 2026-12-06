@@ -93,14 +93,14 @@ bool allSupported(const std::vector<Item>& items, const Capabilities& caps) {
     return true;
 }
 
-/// 终端常用集: 去掉 Stack / Image 与客户端专属块 (与 TUI 客户端上报的一致)
+/// 终端常用集: 去掉 Stack / Image (与 TUI 客户端上报的一致)
 Capabilities tuiCaps() {
     Capabilities caps = pluginxx::ui::fullCapabilities();
     caps.kind         = "tui";
     caps.cell         = pluginxx::ui::CellSize{8.0, 20.0};
     std::vector<std::string> keep;
     for (const auto& name : caps.blocks) {
-        if (name == "Stack" || name == "Image" || name == "musicxx.Shader") {
+        if (name == "Stack" || name == "Image") {
             continue;
         }
         keep.push_back(name);
@@ -431,21 +431,20 @@ TestResult testUiKit() {
             {"kind":"Diff","path":"p","oldStr":"a","newStr":"b"},
             {"kind":"Sparkline","data":[1,2,3]},
             {"kind":"Diagram","mermaid":"stateDiagram-v2\n  [*] --> A"},
-            {"kind":"musicxx.Shader","bundle":"bg.bundle"}
+            {"kind":"other.Shader","bundle":"bg.bundle"}
         ])");
         const auto origin      = pluginxx::ui::parseBlocks(description);
         XX_TEST_EXPECT_EQ(origin.size(), size_t{7});
 
-        // 完整能力: 不做任何降级
+        // 完整能力: 降级规则一条都不命中 (外来块照样忽略)
         const Capabilities full    = pluginxx::ui::fullCapabilities();
         const auto         fullOut = pluginxx::ui::adaptBlocks(origin, full);
-        XX_TEST_EXPECT_EQ(fullOut.size(), size_t{7});
+        XX_TEST_EXPECT_EQ(fullOut.size(), size_t{6});
         XX_TEST_EXPECT_TRUE(allSupported(fullOut, full));
         XX_TEST_EXPECT_EQ(fullOut[1].kind, std::string{"Image"});
         XX_TEST_EXPECT_EQ(fullOut[2].kind, std::string{"Stack"});
-        XX_TEST_EXPECT_EQ(fullOut[6].kind, std::string{"musicxx.Shader"});
 
-        // 终端常用集: Image → alt 文本, Stack → 最后一个子节点, 专属块跳过;
+        // 终端常用集: Image → alt 文本, Stack → 最后一个子节点;
         // Diagram 本端支持, 保持原样
         const Capabilities tui    = tuiCaps();
         const auto         tuiOut = pluginxx::ui::adaptBlocks(origin, tui);
@@ -454,7 +453,7 @@ TestResult testUiKit() {
         bool sawTopChild = false;
         bool sawDiagram  = false;
         for (const auto& item : tuiOut) {
-            XX_TEST_EXPECT_FALSE(item.kind == "musicxx.Shader");
+            XX_TEST_EXPECT_FALSE(item.kind == "other.Shader");
             XX_TEST_EXPECT_FALSE(item.kind == "Image");
             XX_TEST_EXPECT_FALSE(item.kind == "Stack");
             if (item.kind == "Text" && item.text.fallback == "无封面") {

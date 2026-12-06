@@ -38,6 +38,14 @@ inline constexpr std::string_view kClientUiSlotTool = "agentxx.client.tool";
 /// 客户端插槽前缀 (短名 → 全名的规则由 `pluginxx::host::UiSlotCatalog` 给出)
 inline constexpr std::string_view kClientUiSlotPrefix = "agentxx.client.";
 
+/// 装一次本客户端的界面定义（agentxx 的语义色）
+///
+/// 定义文件是 `agent/schema/agentxx-ui-blocks.def.json`，生成物是
+/// `agent/plugin/api/agentxx_ui_blocks.g.h`（见 `agent/script/gen_ui_kit.ps1`）。
+/// 进程启动时调一次（重复调用等价）；没装时 `color` 只认基础表里的通用语义名，
+/// `tool` / `thinking` 这类会话角色色会被当成未知取值退回默认色。
+void installAgentxxUiDefinition();
+
 /// 变量: 会话状态 (`{"sessionId","connState","startupProgress"}`)
 inline constexpr std::string_view kClientUiVarState   = "agentxx.client.state";
 /// 变量: 展示区域尺寸快照 (`[{"id","w","h"},...]`)

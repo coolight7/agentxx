@@ -23,8 +23,9 @@
   文档的日期或提交），并列出未同步的章节。
 - 新增文档要同时在两个索引里登记语言版本；英文版缺失时在索引里标注。
 - 生成物不要手改：`zh-cn/design/config-keys.md` 与 `zh-cn/design/wire-protocol-fields.md`
-  分别由配置键扫描与 `AGENTXX_UPDATE_WIRE_SCHEMA=1` 生成，`agentxx_ui_kit.g.h` 由
-  `agent/schema/` 生成。
+  分别由配置键扫描与 `AGENTXX_UPDATE_WIRE_SCHEMA=1` 生成，`agentxx_ui_kit.g.h` /
+  `agentxx_ui_blocks.g.h` 与对应的 `zh-cn/design/agentxx-ui-*.md` 由 `agent/schema/` 生成
+  （`agent/script/gen_ui_kit.ps1`）。
 
 ## 3. 任务记录（`resource/history/`）
 

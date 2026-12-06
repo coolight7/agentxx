@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 2,
+  "client": "agentxx",
+  "blocks": [],
+  "enums": {
+    "color": ["tool", "thinking", "user", "assistant", "system"]
+  }
+}

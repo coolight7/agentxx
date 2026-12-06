@@ -272,6 +272,27 @@ TestResult testTuiUiItems() {
         XX_TEST_EXPECT_TRUE(screenHas(mixed, "after"));
     }
 
+    // ---------------- 语义色: 会话角色色由客户端定义追加 ----------------
+    {
+        // `tool` / `thinking` 这类角色色不在描述层的基础表里，由 agentxx 的客户端
+        // 定义（agent/schema/agentxx-ui-blocks.def.json）追加；解析时必须原样保留，
+        // 否则渲染时按角色取不到主题色，会退成普通色。
+        auto parsed = pluginxx::ui::parseBlocks(Json::parse(
+            R"([{"kind":"Text","text":"工具","color":"tool"},
+                {"kind":"Text","text":"思考","color":"THINKING"},
+                {"kind":"Text","text":"未知","color":"nope"}])"
+        ));
+        XX_TEST_EXPECT_EQ(parsed.size(), size_t{3});
+        XX_TEST_EXPECT_EQ(parsed[0].color, std::string{"tool"});
+        XX_TEST_EXPECT_EQ(parsed[1].color, std::string{"thinking"}); // 写法按定义归一
+        XX_TEST_EXPECT_EQ(parsed[2].color, std::string{"normal"});  // 未知色退回默认
+
+        // 渲染时按角色取主题色（与消息列表同一套角色色）
+        auto       res    = renderJson(R"([{"kind":"Text","text":"工具行","color":"tool"}])", ctxFor(20));
+        auto       screen = renderScreen(res, 20, 1);
+        XX_TEST_EXPECT_TRUE(screen.CellAt(0, 0).foreground_color == theme().toolColor);
+    }
+
     // ---------------- 渲染层不依赖运行期注册表 (空注册表也能出画面) ----------------
     {
         // UiRenderCtx 的注册表字段为空 (客户端插件未加载/加载失败) 时,

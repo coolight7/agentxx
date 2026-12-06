@@ -18,6 +18,7 @@
 #include "agentxx/control/control_plane.h"
 #include "agentxx/control/identity.h"
 #include "agentxx/control/uri_scheme.h"
+#include "agentxx/plugin/client_ui_content.h"
 #include "agentxx/protocol/acp_server.h"
 #include "agentxx/util/diagnostics.h"
 #include "agentxx/util/exception.h"
@@ -785,6 +786,10 @@ int main(int argn, char** argv) {
             );
         }
     }
+
+    // 界面描述层的客户端定义（本客户端的语义色）：解析插件 UI 之前装好，
+    // 之后 `color` 才认 `tool` / `thinking` 这类会话角色色
+    agentxx::plugin::installAgentxxUiDefinition();
 
 #if defined(AGENTXX_ENABLE_MIMALLOC_D)
     // 记录实际接入的内存分配器 (mimalloc 版本号编码: 主版本 + 2 位次版本 + 2 位修订)

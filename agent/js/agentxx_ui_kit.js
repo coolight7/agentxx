@@ -1,5 +1,5 @@
 // 本文件由 tools/gen_ui.dart 生成，请勿手工修改。
-// 定义来源：schema/ui.def.json / schema/kit.def.json；扩展 kit 定义：agent/schema/agentxx-ui-kit.def.json
+// 定义来源：schema/ui.def.json / schema/kit.def.json；扩展 kit 定义：agent/schema/agentxx-ui-kit.def.json + agent/schema/agentxx-ui-blocks.def.json
 // kit（JS 插件用）：随插件目录分发，脚本里直接用全局 pluginxx.ui.kit。
 //   const kit = pluginxx.ui.kit;
 //   const row = kit.listRow({ title: '切歌次数', trailing: '3' }, env);
@@ -167,7 +167,7 @@
   // 参数：label(text)、variant(enum:buttonVariant, 默认 normal)、highlight(bool, 默认 false)、icon(string)、glyph(string)、color(color)、size(size)、disabled(bool, 默认 false)、action(action)
   kit.button = function (params, env) { return expand("button", params || {}, env); };
 
-  // 子树样式作用域：包住一块内容，data 由客户端定义（musicxx 用 text / surface / button / mask / shimmer 五组颜色）；客户端不支持时只给内容，样式不生效
+  // 子树样式作用域：包住一块内容，data 由客户端定义（例如本客户端自己的配色规格：文本 / 背景 / 按钮 / 蒙版 / 占位五组颜色）；客户端不支持时只给内容，样式不生效
   // 参数：child(item, 必填)、data(json, 必填)
   kit.themeScope = function (params, env) { return expand("themeScope", params || {}, env); };
 

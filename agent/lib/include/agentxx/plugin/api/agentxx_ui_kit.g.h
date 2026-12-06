@@ -1,8 +1,8 @@
 // 本文件由 tools/gen_ui.dart 生成，请勿手工修改。
-// 定义来源：schema/ui.def.json / schema/kit.def.json；扩展 kit 定义：agent/schema/agentxx-ui-kit.def.json
+// 定义来源：schema/ui.def.json / schema/kit.def.json；扩展 kit 定义：agent/schema/agentxx-ui-kit.def.json + agent/schema/agentxx-ui-blocks.def.json
 #pragma once
 
-// kit：共享便捷组件。只加载、不含逻辑，也不引用客户端专属块。
+// kit：共享便捷组件。只加载、不含逻辑；客户端专属块的模板在展开时会解析成块。
 // 参数用 utilxx_base::Json 传（对象），键即组件参数名：
 //   agentxx::ui::kit::listRow({{"title", "切歌次数"}, {"trailing", "3"}})
 // 传 env（客户端能力摘要）时按目标选择更合适的变体；不传 env 时产出中立描述，
@@ -17,6 +17,9 @@
 #include <map>
 #include <string>
 #include <string_view>
+
+// 客户端专属块的定义与安装（本文件里的模板要用到它们）
+#include "agentxx_ui_blocks.g.h"
 
 namespace agentxx {
 namespace ui {
@@ -179,7 +182,7 @@ inline pluginxx::ui::Item button(
     return pluginxx::ui::detail::expandKit("button", params, env, &kitTemplate);
 }
 
-/// 子树样式作用域：包住一块内容，data 由客户端定义（musicxx 用 text / surface / button / mask / shimmer 五组颜色）；客户端不支持时只给内容，样式不生效
+/// 子树样式作用域：包住一块内容，data 由客户端定义（例如本客户端自己的配色规格：文本 / 背景 / 按钮 / 蒙版 / 占位五组颜色）；客户端不支持时只给内容，样式不生效
 /// 参数：child(item, 必填)、data(json, 必填)
 inline pluginxx::ui::Item themeScope(
     const pluginxx::ui::Json& params = pluginxx::ui::Json::object(),

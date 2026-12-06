@@ -1,5 +1,6 @@
 #include "agentxx/plugin/client_plugin_manager.h"
 
+#include "agentxx/plugin/api/agentxx_ui_blocks.g.h"
 #include "agentxx/plugin/api/client_plugin_api.h"
 #include "agentxx/plugin/client_ui_content.h"
 #include "asio/post.hpp"
@@ -145,6 +146,11 @@ struct ToolContentDoneState {
 // =====================================================================
 // 插槽目录与快照 (界面线程只读)
 // =====================================================================
+
+void installAgentxxUiDefinition() {
+    // 生成物里的安装函数按定义文件装一份（重复调用等价）
+    agentxx::ui::blocks::installClientBlocks();
+}
 
 std::string clientUiFullName(std::string_view instanceName, std::string_view raw) {
     return fullUiIdOf(uiInstancePluginId(instanceName), raw);

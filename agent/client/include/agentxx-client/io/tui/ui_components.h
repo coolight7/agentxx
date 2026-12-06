@@ -60,7 +60,8 @@ inline constexpr std::string_view kFormCancelActionId = middleware::kInterruptCa
 /// 插件经主程序能力通道读到同一份内容 (`agentxx.client.ui`), 据此选择用什么组件;
 /// `adaptItems` 也按它做降级。
 /// - 不支持的组件: `Stack` (叠放, 降级为最后一个子节点)、`Image` (图片, 降级为
-///   `alt` 文本)、`musicxx.Shader` (其他客户端专属块, 跳过)
+///   `alt` 文本)；别的客户端的块 (`<客户端>.<名字>`) 整块忽略，本客户端命名空间里
+///   不认识的块按未知组件处理 (有 `fallback` 就画它)
 /// - 支持的控件形态: buttons / select / checkbox / switch / text / number / password
 ///   (password 与 text 同一套输入与派发, 只是显示文本打码)
 /// - 列表块 `ListViewBase` / `ListView` 按终端形式渲染 (项、菜单与列表动作排成可点

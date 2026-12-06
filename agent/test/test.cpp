@@ -119,6 +119,7 @@
 #include "agentxx-test/test_toolcall_args.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
+#include "agentxx/plugin/client_ui_content.h"
 #include "asio/awaitable.hpp"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -258,6 +259,9 @@ int main(int argn, char** argv) {
     // 注册库日志 sink (Warn/Error → stderr): 插件加载失败等原因不再被静默丢弃
     auto testLogSink = std::make_shared<TestWarnErrorLogSink>();
     utilxx_base::LogDispatcher::instance().addSink(testLogSink);
+
+    // 界面描述层的客户端定义（本客户端的语义色）：与正式启动一致，跑测试前先装好
+    agentxx::plugin::installAgentxxUiDefinition();
 
     // 凭据环境清理: 见 clearCredentialEnv 说明
     {

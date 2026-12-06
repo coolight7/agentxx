@@ -1,6 +1,6 @@
 # 扩展 kit（agentxx）（v2）
 
-> 本文件由 `tools/gen_ui.dart` 生成。定义来源：`schema/ui.def.json` / `schema/kit.def.json`；扩展 kit 定义：`agent/schema/agentxx-ui-kit.def.json`。
+> 本文件由 `tools/gen_ui.dart` 生成。定义来源：`schema/ui.def.json` / `schema/kit.def.json`；扩展 kit 定义：`agent/schema/agentxx-ui-kit.def.json + agent/schema/agentxx-ui-blocks.def.json`。
 
 纪律：① 只写数值单位 u（8 / 12 / 20 这类）；② 不引用客户端专属块；③ 不含逻辑（只加载）。
 需要项目特有的间距规则时，由扩展 kit 覆盖同名组件实现。
@@ -15,7 +15,7 @@
 | `gap` | `size`=gap | 竖直留白（缺省用客户端默认行距） |
 | `divider` | — | 分隔线 |
 | `button` | `label` `variant`=normal `highlight`=false `icon` `glyph` `color` `size` `disabled`=false `action` | 按钮（不写 label 就是纯图标按钮，图标与文字都没有时用 glyph 当文字；color 定内容色，会盖住选中 / 禁用态） |
-| `themeScope` | `child`* `data`* | 子树样式作用域：包住一块内容，data 由客户端定义（musicxx 用 text / surface / button / mask / shimmer 五组颜色）；客户端不支持时只给内容，样式不生效 |
+| `themeScope` | `child`* `data`* | 子树样式作用域：包住一块内容，data 由客户端定义（例如本客户端自己的配色规格：文本 / 背景 / 按钮 / 蒙版 / 占位五组颜色）；客户端不支持时只给内容，样式不生效 |
 | `actionsRow` | `buttons`* | 一排等宽按钮（按钮列表里的每一项占一等份） |
 | `card` | `title` `variant`=card `padding`={horizontal: 8, vertical: 4} `margin` `child` | 内容块（覆盖基础 kit：终端卡片的留白更紧） |
 | `listRow` | `title`* `subtitle` `trailing` `action` | 卡片里的一行（覆盖基础 kit：终端行更紧，右侧文字用说明色调） |
