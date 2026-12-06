@@ -40,6 +40,16 @@ Library CMake targets: `cxx_pluginxx_ui` (headers only) and `cxx_pluginxx_ui_sta
 `agent/plugins` (standalone dynamic library plugins) link the static variant, so plugins can use the
 description layer and kit directly instead of hand-writing component JSON.
 
+> **`Item` is large now (about 14 KB)**: after the gesture callbacks were added, every `Item`
+> carries close to a hundred `Action` fields. Pass it by reference or rvalue reference, never by
+> value — MSVC reserves one parameter temporary per by-value call site, so a function with many
+> branches ends up with a stack frame of 600 KB or more and overflows the stack
+> (`withIndentColumns` in `interrupt_ui.cpp` did exactly that). Rebuild the plugin dynamic libraries
+> after upgrading the library (`agent/script/build_plugins`): a plugin links the description layer
+> statically into its DLL, so its headers and that static library must be the same version — when an
+> incremental build skips the recompile the two get mixed (`agentxx_ggml_tav` read the wrong memory
+> in `Action::empty()` because of that).
+
 ---
 
 ## 2. Component Vocabulary and Rendering Support
@@ -81,6 +91,13 @@ The frames of both animation blocks are taken from wall-clock time (one frame ev
 contains a `Spinner` or a `Collapse` whose `loading` is true, the client starts a 90ms redraw timer
 (`startUiAnimationTicker()` / `hasUiAnimation()`); without animation it does not start one. The
 plugin only states "is it running", never pushes content per frame.
+
+`uiApiVersion` 6 adds three optional gesture and pointer blocks (`GestureDetector` /
+`GestureListener` / `MouseRegion`): single tap, double tap, long press, secondary tap, drag, pan,
+scale, pressure and hover callbacks are all `action`s, which is why `Item` gained many fields. A
+terminal does not handle pointer events, so the adapt rule is `flatten` — all three blocks only
+expand their child and the callbacks have no effect, and `kTuiBlockNames` stays unchanged. The
+library has no builders for them; a plugin sets `Item.kind` directly.
 
 How the terminal draws list blocks (`renderListBlock`; all GUI differences are here):
 
@@ -125,7 +142,7 @@ The TUI reports capabilities (`tuiUiCapabilities()`) from the same source used b
 
 ```jsonc
 {
-  "apiVersion": 5,
+  "apiVersion": 6,
   "kind": "tui",
   "blocks": ["Text", "Divider", "…"],     // actually supported (<= kTuiBlockNames)
   "controls": ["buttons", "select", "checkbox", "switch", "text", "number", "password"],

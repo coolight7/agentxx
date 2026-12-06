@@ -66,6 +66,11 @@ inline constexpr uint32_t kMdnsQueryPeriodSeconds = 30;
 /// 设备离线判定 (毫秒): 这么久没有任何通信就标为 offline
 inline constexpr int64_t kDeviceOfflineMs = 7 * 60 * 1000;
 
+/// 设备记录删除时限 (毫秒): 离线超过这么久的设备从发现表里删掉, 列表只留近期出现过的
+///
+/// 大于 [kDeviceOfflineMs] 与广播周期: 设备只要还在广播就会刷新可见时间, 不会误删
+inline constexpr int64_t kDeviceForgetMs = 30 * 60 * 1000;
+
 /// 设备清理周期 (毫秒)
 inline constexpr int64_t kDeviceCleanupMs = 60 * 1000;
 

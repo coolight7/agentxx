@@ -63,9 +63,13 @@ std::vector<InterruptUiOption> jsonOptions(const Json& j, std::string_view key) 
 ///
 /// 描述层没有"缩进"字段 (终端专有概念, 见 plan §3.5): 缩进由容器表达,
 /// 客户端渲染时按能力段把 u 换算成列/行。
-pluginxx::ui::Item withIndentColumns(pluginxx::ui::Item item, int indentCols) {
+///
+/// 参数按右值引用传: `Item` 带手势回调字段后有 14 KB, 按值传时调用方要为每个
+/// 调用点各留一份参数临时对象; [itemOf] 有十几个分支, 实测栈帧会涨到 600 KB 以上,
+/// 直接栈溢出 (见 agent/test/core/test_ui_items.cpp)。
+pluginxx::ui::Item withIndentColumns(pluginxx::ui::Item&& item, int indentCols) {
     if (indentCols <= 0) {
-        return item;
+        return std::move(item);
     }
     pluginxx::ui::Item padding = pluginxx::ui::build::node("Padding");
     padding.padding            = pluginxx::ui::Edges{
@@ -564,10 +568,7 @@ std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
         );
     };
 
-    const int  indentCols = std::max(0, block.indent);
-    const auto withIndent = [indentCols](Item item) {
-        return withIndentColumns(std::move(item), indentCols);
-    };
+    const int indentCols = std::max(0, block.indent);
 
     Item item;
     item.color = block.color;
@@ -578,19 +579,19 @@ std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
     if (block.kind == "text") {
         item.kind = "Text";
         item.text = textOf(block.textKey, block.text);
-        return withIndent(std::move(item));
+        return withIndentColumns(std::move(item), indentCols);
     }
     if (block.kind == "markdown") {
         item.kind     = "Markdown";
         item.markdown = block.text;
-        return withIndent(std::move(item));
+        return withIndentColumns(std::move(item), indentCols);
     }
     if (block.kind == "diff") {
         item.kind   = "Diff";
         item.path   = block.path;
         item.oldStr = block.oldStr;
         item.newStr = block.newStr;
-        return withIndent(std::move(item));
+        return withIndentColumns(std::move(item), indentCols);
     }
     if (block.kind == "image") {
         // 组件层没有"图片"元素: 降级为一行文本 —— 优先替代文本, 其次路径, 最后数据源
@@ -610,7 +611,7 @@ std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
             "",
             detail.empty() ? std::string{"[图片]"} : fmt::format("[图片: {}]", detail)
         );
-        return withIndent(std::move(item));
+        return withIndentColumns(std::move(item), indentCols);
     }
     if (block.kind == "progress") {
         item.kind = "Text";
@@ -636,16 +637,16 @@ std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
             }
         }
         item.text = textOf(block.labelKey.empty() ? block.textKey : block.labelKey, textStr);
-        return withIndent(std::move(item));
+        return withIndentColumns(std::move(item), indentCols);
     }
     if (block.kind == "separator") {
         item.kind = "Divider";
-        return withIndent(std::move(item));
+        return withIndentColumns(std::move(item), indentCols);
     }
     if (block.kind == "gap") {
         item.kind = "Gap";
         item.size = gapSizeOf(block.lines);
-        return withIndent(std::move(item));
+        return withIndentColumns(std::move(item), indentCols);
     }
     if (block.kind == "control") {
         if (block.control == "path") {
@@ -659,7 +660,7 @@ std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
                     block.pathMode.empty() ? "file" : block.pathMode
                 )
             );
-            return withIndent(std::move(item));
+            return withIndentColumns(std::move(item), indentCols);
         }
         item.kind      = "Control";
         item.id        = block.id;
@@ -685,7 +686,7 @@ std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
         }
         // 注: `commitOnPick` 不进描述层 —— 它是"点击候选项即提交整份表单"的
         // **域内约定** (中断表单提交整份表单; 描述层只表达"值变化即派发")
-        return withIndent(std::move(item));
+        return withIndentColumns(std::move(item), indentCols);
     }
     if (block.kind == "submit") {
         // 确认/取消行: 域内用两个按钮表达 —— 描述层没有"表单提交"这一层
@@ -721,7 +722,7 @@ std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
         row.hasGap = true;
         row.gap    = pluginxx::ui::SizeValue::of(pluginxx::ui::gen::kDefaultCellWidth * 2.0);
         row.main   = "start";
-        return withIndent(std::move(row));
+        return withIndentColumns(std::move(row), indentCols);
     }
     if (block.kind == "custom") {
         // 自定义块已并入描述层: `props.items` 作为块数组展开, 其余按 fallback 文本
@@ -730,11 +731,11 @@ std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
             if (!parsed.empty()) {
                 Item row     = pluginxx::ui::build::column({});
                 row.children = std::move(parsed);
-                return withIndent(std::move(row));
+                return withIndentColumns(std::move(row), indentCols);
             }
         }
         if (!block.fallback.empty()) {
-            return withIndent(pluginxx::ui::build::caption(block.fallback));
+            return withIndentColumns(pluginxx::ui::build::caption(block.fallback), indentCols);
         }
         return std::nullopt;
     }
@@ -754,7 +755,7 @@ InterruptUiBlock blockOf(const pluginxx::ui::Item& item) {
     // 缩进在描述层没有字段, 用 Padding 容器表达 (itemOf 的 indent → Padding 是反向):
     // 这里解包还原成域的 `indent` 列数, 否则本函数会把带缩进的块当成"未知组件"
     // 原样放进 raw, 域的 text/color 等字段全部丢失 (往返与纯文本降级都会受影响)
-    // - 只解包"纯左缩进"的容器 (withIndent 的产物); 其余边有留白时按普通容器保留
+    // - 只解包"纯左缩进"的容器 (withIndentColumns 的产物); 其余边有留白时按普通容器保留
     if (item.kind == "Padding" && item.children.size() == 1) {
         constexpr double kCellWidth = pluginxx::ui::gen::kDefaultCellWidth;
         const double     left       = item.hasPadding ? item.padding.left : 0.0;

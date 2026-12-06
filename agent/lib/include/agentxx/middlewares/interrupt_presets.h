@@ -58,7 +58,9 @@ InterruptUiOption
 std::vector<InterruptUiBlock> blocksOf(const std::vector<pluginxx::ui::Item>& items);
 
 /// 内容块 (任意组件项; 与 [blocksOf] 的单项等价)
-InterruptUiBlock contentBlock(pluginxx::ui::Item item);
+///
+/// 参数按引用收: `Item` 约 14 KB, 按值传会让每个调用点多留一份临时对象
+InterruptUiBlock contentBlock(const pluginxx::ui::Item& item);
 
 /// 表格块 (中断里的路径/候选项清单等; 表头为字面文本)
 /// - `columns`: {标题, 对齐(left|center|right), 固定列宽(0 = 自动分配)}

@@ -33,6 +33,13 @@
 `agent/lib`、`agent/client`、`agent/test` 与 `agent/plugins`（独立动态库插件）都已链接静态变体，
 插件可以直接用描述层与 kit，不必手写组件 JSON。
 
+> **`Item` 已经很大（约 14 KB）**：补齐手势回调后每个 `Item` 带近百个 `Action` 字段。
+> 函数的参数与返回值一律用引用或右值引用，不要按值传——按值传时 MSVC 会为每个调用点各留一份
+> 参数临时对象，分支多的函数栈帧会涨到 600 KB 以上并直接栈溢出（`interrupt_ui.cpp` 的
+> `withIndentColumns` 就是这样）。库升级后插件动态库要重新编译（`agent/script/build_plugins`）：
+> 插件把描述层静态链接进自己的 DLL，头文件与静态库必须是同一个版本，增量编译漏掉重编时两者会
+> 混在一起（`agentxx_ggml_tav` 就因此在 `Action::empty()` 上读到错位内存）。
+
 ---
 
 ## 2. 组件词汇与渲染支持
@@ -67,6 +74,11 @@
 90ms 的重绘定时器（`startUiAnimationTicker()` / `hasUiAnimation()`），没有动画就不起。
 插件只说"是否在运行"，不按帧推内容。
 
+`uiApiVersion` 6 补了手势与指针相关的三个可选块（`GestureDetector` / `GestureListener` /
+`MouseRegion`）：单击、双击、长按、右键、拖动、平移、缩放、压感与悬停的回调都写成 `action`，
+`Item` 的字段因此变多。终端不处理指针事件，适配规则是 `flatten`——三个块只展开子块，
+回调不生效，`kTuiBlockNames` 不用改；库没有对应的构建器，插件直接写 `Item.kind`。
+
 列表块（`ListViewBase` / `ListView`）在终端的方式（`renderListBlock`，与 GUI 的差别都在这里）：
 
 - 项的 `image` / `icon` 是封面与 svg 图标，终端不画（要点信息应写进 `title` / `subtitle` / `trailing`）；
@@ -99,7 +111,7 @@ TUI 客户端上报的能力（`tuiUiCapabilities()`）与渲染前 `adaptItems`
 
 ```jsonc
 {
-  "apiVersion": 5,
+  "apiVersion": 6,
   "kind": "tui",
   "blocks": ["Text", "Divider", "…"],     // 实际支持（<= kTuiBlockNames）
   "controls": ["buttons", "select", "checkbox", "switch", "text", "number", "password"],

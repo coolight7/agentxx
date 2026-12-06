@@ -588,7 +588,9 @@ void Discovery::probeDevices() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         for (const auto& [key, device] : devices_) {
-            if (device.port == 0 || device.address.empty()) {
+            // 已判离线的设备不再探测: 对端多半已经退出, 每 30 秒连一次只是白费流量
+            // (重新广播会把它改回在线, 不需要靠探测恢复)
+            if (device.offline || device.port == 0 || device.address.empty()) {
                 continue;
             }
             targets.emplace_back(key, fmt::format("{}:{}", device.address, device.port));
@@ -604,7 +606,10 @@ void Discovery::probeDevices() {
                 utilxx::RequestConfig config;
                 config.connectTimeout   = std::chrono::milliseconds{kDeviceProbeTimeoutMs};
                 config.readChunkTimeout = std::chrono::milliseconds{kDeviceProbeTimeoutMs};
-                auto response           = co_await agentxx::util::catchErrorAsync<
+                // 探测是后台存活检查: 对端关机、退出、没开 HTTP 服务都是正常情况,
+                // 失败不能写告警日志, 否则一张设备表会让日志每 30 秒响一次
+                config.logConnectFailure = false;
+                auto response = co_await agentxx::util::catchErrorAsync<
                     std::expected<utilxx::HttpResponse, std::string>>(
                     [&]() -> asio::awaitable<std::expected<utilxx::HttpResponse, std::string>> {
                         co_return co_await utilxx::HttpClient::requestAsync(
@@ -622,7 +627,14 @@ void Discovery::probeDevices() {
                     }
                 );
                 if (!response.has_value() || response->status != 200) {
-                    continue; // 探测失败不记错误日志 (设备可能刚离开)
+                    // 只留调试日志: 设备可能刚离开, 也常年不回应探测
+                    XX_LOGD(
+                        "[control] probe {} failed: {}",
+                        address,
+                        response.has_value() ? fmt::format("HTTP {}", response->status)
+                                            : response.error()
+                    );
+                    continue;
                 }
                 const auto now = nowUnixMs();
                 std::lock_guard<std::mutex> lock(self->mutex_);
@@ -641,11 +653,24 @@ void Discovery::probeDevices() {
 void Discovery::cleanupDevices() {
     const auto now = nowUnixMs();
     std::lock_guard<std::mutex> lock(mutex_);
-    for (auto& [key, device] : devices_) {
-        (void)key;
-        if (now - device.lastSeenMs > kDeviceOfflineMs) {
-            device.offline = true;
+    for (auto it = devices_.begin(); it != devices_.end();) {
+        const auto idleMs = now - it->second.lastSeenMs;
+        if (idleMs > kDeviceForgetMs) {
+            // 长期没有联系: 记录删掉, 只留最近出现过的设备
+            XX_LOGD(
+                "[control] forget device {} ({}:{}) after {} ms without contact",
+                it->second.cid,
+                it->second.address,
+                it->second.port,
+                idleMs
+            );
+            it = devices_.erase(it);
+            continue;
         }
+        if (idleMs > kDeviceOfflineMs) {
+            it->second.offline = true;
+        }
+        ++it;
     }
 }
 

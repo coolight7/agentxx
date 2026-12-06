@@ -75,9 +75,11 @@ std::pair<std::string, std::string> pickOptionLabel(
 }
 
 /// 缩进 (终端列数) 包装: 描述层没有"缩进"字段, 用 Padding (长度 u) 表达
-pluginxx::ui::Item withIndent(pluginxx::ui::Item item, int indentCols) {
+///
+/// 参数按右值引用收: `Item` 带手势回调字段后约 14 KB, 按值传时每个调用点各留一份临时对象
+pluginxx::ui::Item withIndent(pluginxx::ui::Item&& item, int indentCols) {
     if (indentCols <= 0) {
-        return item;
+        return std::move(item);
     }
     pluginxx::ui::Item padding = pluginxx::ui::build::node("Padding");
     padding.padding            = pluginxx::ui::Edges{
@@ -107,7 +109,7 @@ std::vector<InterruptUiBlock> blocksOf(const std::vector<pluginxx::ui::Item>& it
     return out;
 }
 
-InterruptUiBlock contentBlock(pluginxx::ui::Item item) {
+InterruptUiBlock contentBlock(const pluginxx::ui::Item& item) {
     return blockOf(item);
 }
 

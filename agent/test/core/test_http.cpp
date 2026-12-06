@@ -405,6 +405,73 @@ asio::awaitable<void> test_http_client() {
     co_return;
 }
 
+namespace {
+
+/// 收集告警及以上级别的日志, 用来断言"预期内的失败不写告警"
+struct WarnCaptureSink : utilxx_base::LogSink {
+    std::vector<std::string> messages;
+
+    void onLog(const utilxx_base::LogEntry& entry) override {
+        const bool isWarning = entry.level == utilxx_base::LogLevel::Warn
+                            || entry.level == utilxx_base::LogLevel::Error;
+        if (!isWarning) {
+            return;
+        }
+        messages.push_back(entry.message);
+    }
+
+    bool contains(std::string_view text) const {
+        for (const auto& message : messages) {
+            if (message.find(text) != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+} // namespace
+
+/// `RequestConfig::logConnectFailure`: 后台探测关掉告警, 普通请求仍然告警
+asio::awaitable<void> test_http_client_connect_failure_log() {
+    // 127.0.0.1:1 上没有服务: 建连一定失败 (被拒绝或超时), 用来制造"预期内的失败"
+    const std::string url = "http://127.0.0.1:1/active";
+
+    utilxx::RequestConfig config;
+    config.connectTimeout = std::chrono::seconds{1};
+
+    auto  sink       = std::make_shared<WarnCaptureSink>();
+    auto& dispatcher = utilxx_base::LogDispatcher::instance();
+    dispatcher.addSink(sink);
+
+    {
+        auto quiet              = config;
+        quiet.logConnectFailure = false;
+        auto result             = co_await HttpClient::requestAsync("GET", url, "", "", {}, quiet);
+        XX_TEST_EXPECT_FALSE(result.has_value());
+        if (!result.has_value()) {
+            // 失败仍要交给调用方, 只是不写告警日志
+            XX_TEST_EXPECT_FALSE(result.error().empty());
+        }
+        // dispatch 只入队: pump 之后 onLog 才会执行
+        sink->pump();
+        XX_TEST_EXPECT_FALSE(sink->contains("[http] connect"));
+        XX_TEST_EXPECT_FALSE(sink->contains("127.0.0.1:1"));
+    }
+
+    {
+        // 默认配置保持原行为: 真正的连接问题要能在日志里看到
+        auto result = co_await HttpClient::requestAsync("GET", url, "", "", {}, config);
+        XX_TEST_EXPECT_FALSE(result.has_value());
+        sink->pump();
+        XX_TEST_EXPECT_TRUE(sink->contains("[http] connect"));
+        XX_TEST_EXPECT_TRUE(sink->contains("127.0.0.1:1"));
+    }
+
+    dispatcher.removeSink(sink);
+    co_return;
+}
+
 void test_http_server_unit() {
     {
         XX_TEST_EXPECT_EQ(httpMethodIndex(boost::beast::http::verb::get), 0);
@@ -2596,6 +2663,7 @@ asio::awaitable<TestResult> run_http_client_tests() {
     test_http_client_unit();
     test_http_server_unit();
     co_await test_http_client();
+    co_await test_http_client_connect_failure_log();
     co_await test_http_client_beast_server();
     co_await test_http_server_expect_100_continue();
     co_await test_http_server_absolute_form_target();
