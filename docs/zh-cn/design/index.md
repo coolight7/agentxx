@@ -547,12 +547,12 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
   ([ui_components.h](/agent/client/include/agentxx-client/io/tui/ui_components.h)) 统一渲染
   (测量与渲染同源, 行数估算与真实布局一致)。能力矩阵:
   - 组件描述由**独立库 `cxx_pluginxx_ui`**（界面描述层，`agent/third_party/` 子模块）定义，
-    与渲染器无关: 同一份 JSON 经 `parse` → `adapt(caps)` 后既能画在终端也能画在 GUI
-    （详见 [ui-layer.md](ui-layer.md)）；组件全集见库生成的 `docs/ui-schema.md`
+    与渲染器无关: 同一份 JSON 经 `parse` → `resolve`（属性绑定按广播值求值）→ `adapt(caps)`
+    后既能画在终端也能画在 GUI（详见 [ui-layer.md](ui-layer.md)）；组件全集见库生成的 `docs/ui-schema.md`
   - 本项目 TUI 支持的组件: `Text` / `Divider` / `Gap` / `Button` / `Block` / `Row` / `Column` /
-    `Expanded` / `Spacer` / `SizedBox` / `Padding` / `Align` / `Collapse` / `KV` / `Table` /
-    `Tree` / `Progress` / `Badge` / `Control` / `Markdown` / `Icon` / `Diff` / `Sparkline` /
-    `Diagram` / `ListViewBase` / `ListView`；未实现的可选块（`Stack` / `Image` /
+    `Expanded` / `Spacer` / `SizedBox` / `Padding` / `Align` / `Collapse` / `Spinner` / `KV` /
+    `Table` / `Tree` / `Progress` / `Badge` / `Control` / `Markdown` / `Icon` / `Diff` /
+    `Sparkline` / `Diagram` / `ListViewBase` / `ListView`；未实现的可选块（`Stack` / `Image` /
     `musicxx.Shader`）由适配降级；控件形态支持 `buttons` / `select` / `checkbox` /
     `switch` / `text` / `number` / `password`（password 与 text 同一套输入与派发,
     界面打码、提交值仍为明文）

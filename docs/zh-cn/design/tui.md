@@ -91,6 +91,9 @@
   (由根组件沿组件树转发, 未 `Add()` 进树的组件收不到回调)。
 - `App::RunOnce()` 无任务时不重绘; 本项目用 `Loop::RunOnceBlocking()` + `Event::Custom`
   显式请求重绘 (贴日志、delta 到达、状态变化等), 空闲时不烧 CPU。
+- 插件内容里的加载动画 (`Spinner` / `Collapse.loading`) 由渲染层按墙上时间取帧,
+  侧边栏平时只在内容变化时重绘; `startUiAnimationTicker()` 每 90ms 看一眼内容快照的
+  `hasAnimation` 标记, 有动画才投一次重绘 (动画等级关闭时不投), 没有动画就只睡不画。
 
 ### 1.5 弹窗与滚动
 

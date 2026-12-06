@@ -4,7 +4,7 @@
 > the plugin side) · [tui.md](../../zh-cn/design/tui.md) (TUI implementation, Chinese only) · library
 > integration guide: `docs/integration.md` in the library repository
 
-> Translation base: docs/zh-cn/design/ui-layer.md (2026-12-01).
+> Translation base: docs/zh-cn/design/ui-layer.md (2026-12-06).
 
 Plugins do not write UI code. They submit a JSON declaration and the client draws it. The
 declaration is defined by a **separate library**, `cxx_pluginxx_ui` (the UI description layer), and
@@ -12,7 +12,8 @@ is independent of any renderer: after adaptation the same declaration can be dra
 (character columns and rows) or in a graphical client (logical pixels).
 
 ```text
-plugin JSON --parse--> normalized model --adapt(caps)--> model the client can draw --> render
+plugin JSON --parse--> normalized model --resolve--> attributes evaluated against broadcast values
+    --adapt(caps)--> model the client can draw --> render
                         |
                         +-- enforce limits and unknown items (truncate / fallback / report)
 ```
@@ -45,11 +46,12 @@ description layer and kit directly instead of hand-writing component JSON.
 
 The full set of components, fields and enums is in the generated `docs/ui-schema.md` of the library.
 The components the TUI of this project actually supports are `kTuiBlockNames` in
-`ui_components.cpp` (26):
+`ui_components.cpp` (27):
 
 `Text` / `Divider` / `Gap` / `Button` / `Block` / `Row` / `Column` / `Expanded` / `Spacer` /
-`SizedBox` / `Padding` / `Align` / `Collapse` / `KV` / `Table` / `Tree` / `Progress` / `Badge` /
-`Control` / `Markdown` / `Icon` / `Diff` / `Sparkline` / `Diagram` / `ListViewBase` / `ListView`.
+`SizedBox` / `Padding` / `Align` / `Collapse` / `Spinner` / `KV` / `Table` / `Tree` / `Progress` /
+`Badge` / `Control` / `Markdown` / `Icon` / `Diff` / `Sparkline` / `Diagram` / `ListViewBase` /
+`ListView`.
 
 Optional blocks the client does **not** implement are not listed there; adaptation degrades them:
 `Stack` → last child, `Image` → `alt` text, `ThemeScope` → expands children (styles do not apply),
@@ -64,6 +66,21 @@ Two vocabulary changes introduced by 0.2 (`uiApiVersion` 4):
 - The semantic color field is **`color`** (`tone` is gone). Button `variant` is `normal` / `full` /
   `simple`, the selected state uses `highlight`, the height uses `size`, and `label` may be omitted
   (icon-only button; the terminal uses `glyph` as the text).
+
+`uiApiVersion` 5 adds two "in progress" spellings and attribute bindings:
+
+- `Spinner` (`active` / `intervalMs` / `color`): a standalone loading animation; it draws nothing
+  when `active` is false;
+- `Collapse.loading`: when true the leading `+` / `-` is replaced by the loading animation, and the
+  row can still be clicked to expand;
+- attribute bindings (`vars` + `$bind`): an attribute value is an expression that the client
+  re-evaluates from broadcast values (see §8).
+
+The frames of both animation blocks are taken from wall-clock time (one frame every 90ms,
+`tuiSpinnerFrame()`), so whether the picture moves is decided by the client: when sidebar content
+contains a `Spinner` or a `Collapse` whose `loading` is true, the client starts a 90ms redraw timer
+(`startUiAnimationTicker()` / `hasUiAnimation()`); without animation it does not start one. The
+plugin only states "is it running", never pushes content per frame.
 
 How the terminal draws list blocks (`renderListBlock`; all GUI differences are here):
 
@@ -108,13 +125,14 @@ The TUI reports capabilities (`tuiUiCapabilities()`) from the same source used b
 
 ```jsonc
 {
-  "apiVersion": 4,
+  "apiVersion": 5,
   "kind": "tui",
   "blocks": ["Text", "Divider", "…"],     // actually supported (<= kTuiBlockNames)
   "controls": ["buttons", "select", "checkbox", "switch", "text", "number", "password"],
   "cell": { "width": 8, "height": 20 },   // how many u one character cell equals
   "gap": 12,                              // default row spacing
   "percent": true, "aspect": true,
+  "bind": true,                           // evaluates $bind (see §8)
   "limits": { "maxDepth": 0, "maxItems": 0, "…": 0 }   // 0 = no limit
 }
 ```
@@ -132,6 +150,9 @@ items.push_back(agentxx::ui::kit::listRow({{"title", "Track changes"}}, ctx.kitE
 Coarse capability names (`agentxx.client.components` / `agentxx.client.form` /
 `agentxx.client.layout`) are still published for whole-feature decisions ("new component or old
 style"). Fine-grained decisions always use `blocks` / `controls`.
+
+`bind` = false means the client does not evaluate `$bind`: the plugin writes direct values only, or
+gives every binding a `fallback`.
 
 ## 5. Adaptation: The Renderer Does Not Say "I Do Not Support That"
 
@@ -189,7 +210,90 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
   for interrupts is provided by `UiRenderCtx::commitOnPick`; the description layer has no submit
   semantics.
 
-## 8. Line-Based Front Ends: Plain-Text Fallback
+## 8. Attribute Bindings: The Plugin Publishes a Broadcast, the UI Updates Itself
+
+Panel content often changes in just a few values (is it running, how many are queued, the last
+error). With the old style the plugin had to rebuild the whole component tree and `publish` it on
+every change. With a binding the plugin only publishes a broadcast and the client re-evaluates the
+attributes and redraws.
+
+### 8.1 Writing a Binding
+
+The content document gains a `vars` section (name → broadcast topic), and an attribute value is
+written as `{"$bind": "<expression>"}`:
+
+```jsonc
+{"vars": {"m": "plugin.agentxx_ggml_tav.panel"}, "blocks": [
+  {"kind": "Collapse", "id": "model:qwen", "title": "qwen · running", "expanded": false,
+   "loading": {"$bind": "lookup(m.models, \"name\", \"qwen\").running"}},
+  {"kind": "Text", "text": {"$bind": "coalesce(m.queue.current, \"idle\")"}}]}
+```
+
+- The expression uses the `vars` name directly; its value is the latest broadcast JSON of that topic.
+- Inline source: `{"$bind": {"expr": "…", "src": "plugin.x.y", "fallback": <json>}}`; inside the
+  expression that topic's value is called `payload`, so there is no need to name it in `vars` first.
+- `fallback` is the value used before a broadcast arrives (or when the client does not evaluate); it
+  is equivalent to writing the attribute directly.
+- Any attribute can be bound, using the schema field names (`text` / `title` / `color` / `bold` /
+  `loading` / `expanded` / `active` / `value` / `maxLines`, ...). The structure itself (`kind` /
+  `children` / `id`) cannot be bound: when the number of elements changes, publish the content again.
+- An evaluated `null` leaves the field unchanged (text is not cleared); arrays and objects cannot be
+  written into scalar attributes.
+
+On the C++ side the builders can produce bindings instead of hand-written JSON:
+
+```c++
+pluginxx::ui::Item header = build::collapse("model:qwen", "qwen · running", {}, false);
+header.binds.push_back(
+    build::bind("loading", kPanelTopic, "lookup(payload.models, \"name\", \"qwen\").running")
+);
+```
+
+With an empty `src` in `build::bind(attr, src, expr, fallbackJson)` the expression is evaluated
+against the names declared in `vars`.
+
+### 8.2 Expressions
+
+The grammar is fixed and only reads broadcast values (no files, no environment variables, no script
+engine):
+
+| Kind | Spelling |
+|---|---|
+| literals | `true` / `false` / `null` / `12` / `1.5` / `"text"` |
+| access | `a.b`, `a[0]`, `a[i]` (objects by name, arrays by index; missing gives `null`) |
+| operators | `!` `-` (unary), `*` `/` `%`, `+` `-`, `<` `<=` `>` `>=`, `==` `!=`, `&&`, `\|\|` |
+| functions | `len(x)`; `lookup(list, "key", value)` (first array element whose `key` equals the value, otherwise `null`); `coalesce(a, b, …)` (first non-null value); `str(x)` / `num(x)`; `contains(text, substring)`; `has(obj, "key")` |
+
+- Truthiness: `null` / `false` / `0` / empty string / empty array / empty object are false, everything
+  else is true.
+- Comparisons with `null` are always false (except `== null` / `!= null`).
+- Limits: at most 512 syntax nodes, evaluation depth 32, 100000 evaluation steps. A binding with a
+  syntax error only logs a warning and leaves the attribute unchanged.
+
+### 8.3 When the Client Re-evaluates
+
+```text
+plugin send_plugin_data(topic, json)
+  -> client stores the latest value of that topic
+  -> finds the contents that reference it (`vars` + inline `src`)
+  -> parse -> resolve -> publish the snapshot + notify the UI (the plugin does not resend JSON)
+```
+
+- Unrelated topics do not trigger a re-evaluation.
+- A content without any binding is not parsed a second time and takes the old path.
+- Evaluation only happens when the capability section has `bind` = true (see §4); otherwise only
+  `fallback` is used and the UI degrades to a static picture.
+- A binding only changes attributes, never the number of elements: a change from one row to three
+  still requires publishing the content again.
+
+### 8.4 Animation: Who Moves
+
+The frames of `Spinner` and `Collapse.loading` come from the client, taken from wall-clock time (one
+frame every 90ms). The plugin only states "is it running" (optionally bound to a broadcast value) and
+never pushes content per frame; when the sidebar contains an animation block the client starts its
+90ms redraw timer, and without animation it does not start one (see §2).
+
+## 9. Line-Based Front Ends: Plain-Text Fallback
 
 CLI, logs and FFI text hosts use `plainText` from the library (`interruptUiPlainText` is the interrupt
 entry):
@@ -201,7 +305,7 @@ entry):
   default cell width);
 - blocks are never skipped for being "empty" (an empty line still occupies a line).
 
-## 9. Submit Entry Points and Size Limit
+## 10. Submit Entry Points and Size Limit
 
 | Entry | Meaning |
 |---|---|
@@ -214,14 +318,15 @@ entry):
   rejected as a whole and logged; the registry keeps the last successful content.
 - Registry entries carry a content `version` used by cache keys and diagnostics.
 
-## 10. Tests
+## 11. Tests
 
 | Module | Coverage |
 |---|---|
 | `ui_kit` | Loading results of every extension kit component, `env` variant selection, adaptation convergence under capability matrices, dump→parse round trip |
 | `ui_items` | Interrupt blocks ↔ component items bridge, preset structure, plain-text fallback, display width |
 | `tui_ui_items` | Component rendering (`percent` / `aspect` / `Align` / `Spacer` / nested collapse / automatic table columns / three list layouts and item actions / password masking), measurement matching layout, hit regions |
-| Library unit tests | Parsing, round trips, limits, adaptation rules, plain-text golden files (run in the library repository) |
+| `client_plugins` | Panel content declaring `vars` + `$bind`: expression defaults before any broadcast, attributes changing after a broadcast, unrelated topics not triggering re-evaluation |
+| Library unit tests | Parsing, round trips, limits, adaptation rules, expressions and evaluation, plain-text golden files (run in the library repository) |
 
 ```bash
 # Common (from the exec directory)
@@ -230,13 +335,13 @@ entry):
 
 ---
 
-## 11. GUI Client Integration Guide
+## 12. GUI Client Integration Guide
 
 A future agentxx GUI client (Flutter/Qt/Web, ...) only has to do four things: **report capabilities →
 parse → adapt → render and handle actions**. The description layer, adaptation rules, plain-text
 fallback, base kit and fixtures are reused directly; **the library does not need changes**.
 
-### 11.1 Components to Implement
+### 12.1 Components to Implement
 
 Required (core components): `Text` / `Divider` / `Gap` / `Button` / `Block` / `Row` / `Column` /
 `Expanded` / `Spacer` / `SizedBox` / `Padding` / `Align` / `Collapse` / `KV` / `Table` / `Tree` /
@@ -245,8 +350,10 @@ Required (core components): `Text` / `Divider` / `Gap` / `Button` / `Block` / `R
 Optional (do not list what you do not implement; adaptation degrades it): `Icon` (GUI uses `name`,
 falls back to `glyph`), `Image` (falls back to `alt`), `Stack`, `Diff`, `Sparkline`, `Diagram`,
 `ThemeScope` (subtree style scope; the client defines the meaning of `data`), `UISlot` (requires a
-content runtime), `ListViewBase` / `ListView` (list blocks: four `layout` forms, item clicks pass
-`index`/`itemId`, `height`/`padding`, `menu`/`itemMenu` and edit actions) and client-specific blocks.
+content runtime), `Spinner` / `Collapse.loading` (in-progress animation; without `Spinner` the block
+is skipped and `Collapse.loading` is cleared), `ListViewBase` / `ListView` (list blocks: four `layout`
+forms, item clicks pass `index`/`itemId`, `height`/`padding`, `menu`/`itemMenu` and edit actions) and
+client-specific blocks.
 
 Implementation notes (same as TUI, with pixels instead of cells):
 
@@ -258,16 +365,22 @@ Implementation notes (same as TUI, with pixels instead of cells):
 - `Table` column widths in three forms (omitted/auto distributes automatically, number, percent);
   overflow is compressed proportionally;
 - `Collapse` keeps expansion state per `id` (client state); `Control` dispatch and local override
-  values (see §7).
+  values (see §7);
+- `Spinner` / `Collapse.loading` advance their own frames (wall-clock time or a timer); attribute
+  bindings use the library `resolveItems` (see §8), and reporting `bind` in the capability section
+  states that you evaluate them.
 
-### 11.2 Adaptation Hook
+### 12.2 Adaptation Hook
 
 ```c++
 pluginxx::ui::ParseReport parseReport;
 auto doc = pluginxx::ui::parseDocument(json, limits, &parseReport);
 
+pluginxx::ui::ResolveReport resolveReport;
+auto bound = pluginxx::ui::resolveDocument(doc, bindEnv, &resolveReport);  // when bindings exist
+
 pluginxx::ui::AdaptReport adaptReport;
-auto renderable = pluginxx::ui::adaptDocument(doc, guiCapabilities(), &adaptReport);
+auto renderable = pluginxx::ui::adaptDocument(bound, guiCapabilities(), &adaptReport);
 // renderable.blocks only contains components declared in guiCapabilities().blocks, at worst Text
 ```
 
@@ -276,7 +389,7 @@ auto renderable = pluginxx::ui::adaptDocument(doc, guiCapabilities(), &adaptRepo
 - During development, `lintWithCaps(items, caps)` reports problems (u values that are not multiples
   of a cell, fixed width mixed with flex, `percent` under a parent with unbounded height, ...).
 
-### 11.3 Capability Reporting
+### 12.3 Capability Reporting
 
 One definition, three places (do not write three copies):
 
@@ -285,7 +398,7 @@ One definition, three places (do not write three copies):
 2. the same coarse capability names as the TUI (`agentxx.client.components`, ...);
 3. the client's own debug/diagnostics screen, to answer "why did the plugin not send me a component".
 
-### 11.4 Actions and Control Channel
+### 12.4 Actions and Control Channel
 
 - `call`: the content is handed back to its owner (panel/info/decoration/overlay actions are bound by
   the plugin instance); the client merges `{id, value}` into the action arguments.
@@ -295,11 +408,11 @@ One definition, three places (do not write three copies):
 - Domain-specific "submit together" behavior is implemented by the client; the description layer has
   no submit semantics.
 
-### 11.5 Reuse Checklist
+### 12.5 Reuse Checklist
 
 | Reused directly | Note |
 |---|---|
-| `cxx_pluginxx_ui` (C++/Dart/JS bindings) | Model, parse, adapt, plain text, builders, base kit |
+| `cxx_pluginxx_ui` (C++/Dart/JS bindings) | Model, parse, binding evaluation, adapt, plain text, builders, base kit |
 | `agentxx::ui::kit` (project extension kit) | agentxx spacing and common combinations |
 | Interrupt bridge `interrupt_ui.h` / `interrupt_presets.h` | Interrupt description ↔ component items, preset templates (domain terms are concentrated here) |
 | Capabilities and reporting channel | `uiCapabilitiesJson()` + coarse capability names |

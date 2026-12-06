@@ -1035,8 +1035,9 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自�
 
 本项目 (TUI) 实际支持的组件（`ui_components.cpp` 的 `kTuiBlockNames`）:
 `Text` / `Divider` / `Gap` / `Button` / `Block` / `Row` / `Column` / `Expanded` / `Spacer` /
-`SizedBox` / `Padding` / `Align` / `Collapse` / `KV` / `Table` / `Tree` / `Progress` / `Badge` /
-`Control` / `Markdown` / `Icon` / `Diff` / `Sparkline` / `Diagram` / `ListViewBase` / `ListView`。
+`SizedBox` / `Padding` / `Align` / `Collapse` / `Spinner` / `KV` / `Table` / `Tree` / `Progress` /
+`Badge` / `Control` / `Markdown` / `Icon` / `Diff` / `Sparkline` / `Diagram` / `ListViewBase` /
+`ListView`。
 本端没实现的可选块（`Stack` / `Image` / `ThemeScope` / `UISlot` / `musicxx.Shader`）
 **不列进去**，由适配自动降级（`Stack` → 最后一个子节点、`Image` → `alt` 文本、
 `ThemeScope` → 展开子节点、`UISlot` → 跳过、专属块 → 跳过）。
@@ -1064,7 +1065,12 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自�
   `label` 可省（纯图标按钮，终端用 `glyph` 当文字）；
 - 布局：`Row` / `Column` 的 `main`（含 `spaceBetween`）与 `cross`、`Expanded` / `Spacer` 的 `flex`；
 - 动作：字符串短写 = `call`；对象形式 `{"kind":"call"|"route"|"none", …}`
-  （旧名 `dispatch` / `command` 已被库删除，写了也当 `none`）。
+  （旧名 `dispatch` / `command` 已被库删除，写了也当 `none`）；
+- 进行中：`Spinner`（`active` / `intervalMs` / `color`）是单独的加载动画；`Collapse.loading`
+  为真时行首的 `+` / `-` 换成加载动画。帧由客户端推进（90ms 一帧），插件只说“是否在运行”；
+- 属性绑定：内容可带 `vars`（名字 → 广播频道），属性值写成 `{"$bind": "<表达式>"}`；
+  插件发广播后客户端自动重新求值并重画，不必重发界面 JSON。写法与表达式见
+  [ui-layer.md](ui-layer.md) §8。
 
 约束与降级:
 
@@ -1698,16 +1704,17 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
 「拷贝 → post 到插件 io 线程」，不在回调里阻塞。
 
 **侧边栏「机器人」栏（client 侧）**：插件同时实现 client 端入口，注册一个名为「机器人」的
-侧边栏 tab（面板 id `agentxx_chatbot.bots`），分三段显示，段标题统一写成 `标题: 数量`
+侧边栏 tab（面板 id `agentxx_chatbot.bots`），按段显示，段标题统一写成 `标题: 数量`
 （`会话: 2` / `人设: 1` / `账号: 1`），段与段之间留一行空白（不画分隔线），列表项统一
 `|- 内容` 的前缀，辅助内容一律用 hint 色（和内容的默认色区分开）：
 
 - **会话列表**：每行 = `|- ` + 状态标记 + 群名/昵称，下面两行小字是 `人设 · 群聊 · always`
   与 `id <会话 id>`（平台会话 id，就是配置里 `bind.chats[].id` 要填的值，从快照的
   `chatKey` 第三段取；允许折行，保证窄栏里能整串拖选复制），行尾右对齐显示还在排队、
-  还没投给模型的消息条数（有积压才用强调色）；正在跑一轮的会话的
-  状态标记是与消息列表同一套 braille 点阵（`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`，帧号取快照里的
-  `tick % 10`），空闲时用一个 `·` 占位，让各行标题从同一列开始；
+  还没投给模型的消息条数（有积压才用强调色）；正在跑一轮的会话的状态标记是 `Spinner`
+  （加载动画，帧由客户端推进），空闲时用一个 `·` 占位，让各行标题从同一列开始；
+- **后台任务**（有任务时才出现）：`|- ` + 状态标记 + 任务名，排队与执行中用 `Spinner`，
+  完成 `✓`，失败 / 取消 `×`；
 - **人设**：`|- ` + 名字，下面两行小字分别是 `模型 · 会话 2/64 · 绑定 3`（模型空时写
   `默认模型`，没挂上根时追加 `· 未挂载`）与提示词第一行摘录；
 - **账号**：一个账号一行（`|- qq_main online`，平台给了原因时附在括号里），最后一行小字是
@@ -1733,15 +1740,17 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
 收 12 · 发 5 · 失败 1
 ```
 
+示例里的 `⠧` 是加载动画的某一帧，由客户端按 90ms 换帧；插件只声明“这一行在跑”。
+
 数据只有一条来源：agent 侧把运行态整理成 `PanelSnapshot`（`chatbot_panel.h`，结构版本
 `kPanelSnapshotVersion = 1`），按主题 `plugin.agentxx_chatbot.panel` 发布；主程序把它转成
 `WirePluginData{topic,data}` 下发（`data` 是快照 JSON 文本），client 侧订阅同名频道
 `plugin.agentxx_chatbot.panel`（主程序把 `data` 原样发布上去）就能拿到快照。
 解析失败或结构版本更高时只记一条警告（含字节数与前 120 字），面板保留上一次的内容。
 
-- **推送周期**：agent 侧 `kPanelTickMs = 120` 的定时器。只有存在正在跑一轮的会话时才持续推
-  （加载帧要逐帧走），否则由 `engine.setChangeHook` 的变更回调（收消息 / 平台状态 / 通道就绪 /
-  轮起止 / 模式切换 / 发消息都会触发）推一份就停；
+- **推送时机**：状态真的变化时由 `engine.setChangeHook` 的变更回调（收消息 / 平台状态 /
+  通道就绪 / 轮起止 / 模式切换 / 发消息都会触发）推一份；推理中的动画由客户端按 90ms 一帧
+  重绘（见 [ui-layer.md](ui-layer.md) §8.4），插件不再按 120ms 推快照；
 - **晚接入时的补充推送**：client 侧在频道 `agentxx.client.ready` 与
   `agentxx.client.connection_state`（`connState == "connected"`）时
   各发一次 `send_plugin_data("agentxx.client.plugin.agentxx_chatbot.refresh")`。上行主题
@@ -3189,22 +3198,21 @@ cmake --build <build> --target agentxx_ggml_tav_selftest
 插槽上注册一份内容：id `agentxx_ggml_tav.models`，标题「本地推理」。面板内容：
 
 - 顶部两行是内存与队列摘要（常驻 / 预算 / 系统可用，当前任务与排队数）；
-- 下面每个配置的模型一行，行首是 `+`（展开后 `-`），后面是 `名字 · 状态 · 估算占用`；
-  **默认全部折叠**，点这一行展开。展开体是键值对：文件位置、引擎与类型、各引擎自己的
-  参数（上下文 / 批量 / 采样、尺寸 / 步数 / CFG、模型族 / 任务 / 声音）、估算占用、
-  常驻与空闲释放、已加载与最近使用、上次错误；
-- 模型正在推理或正在加载时，行首换成旋转的加载动画（10 帧 braille），状态写「运行中」。
+- 下面每个配置的模型一个折叠分组（`Collapse`，`id` = `model:<名字>`），标题是
+  `名字 · 状态 · 估算占用`；**默认全部折叠**，点标题展开。展开体是键值对：文件位置、
+  引擎与类型、各引擎自己的参数（上下文 / 批量 / 采样、尺寸 / 步数 / CFG、模型族 / 任务 /
+  声音）、估算占用、常驻与空闲释放、已加载与最近使用、上次错误；
+- 模型正在推理或正在加载时把 `Collapse.loading` 置真，客户端把行首的 `+` / `-` 换成
+  加载动画，状态写「运行中」。
 
-**为什么不用 `Collapse`**：折叠组件的前导 `+` / `-` 由客户端在渲染层写死，插件换不掉；
-这里要把那个位置换成动画，所以模型行是一个带动作的 `Text`（动作 `ggml_tav.toggle`，
-参数 `{"id":"<模型名>"}`，命中区整行），展开状态由 client 侧插件自己记
-（`PanelViewState`）：重新推送不会把已展开的行收回去，新出现的模型仍是折叠的。
+展开状态由客户端按 `id` 维护，插件不自己记：重新推送内容不会把已展开的行收回去，
+新出现的模型仍是折叠的；模型行因此不需要点击动作（旧的 `ggml_tav.toggle` 动作已删除）。
 没有侧边栏的精简主程序上注册失败即为降级，agent 侧工具照常可用。
 
 **数据只有一条来源**：agent 侧把模型池与队列的当前状态整理成快照
 （`tav_panel_source.cpp`），发布到 `plugin.agentxx_ggml_tav.panel`；主程序转成
-`WirePluginData` 下发，client 侧订阅同名频道后重画。快照带结构版本 `v`（当前 1），
-客户端遇到更高版本只记一条警告并停在上一份内容上。
+`WirePluginData` 下发，client 侧订阅同名频道后重画。快照带结构版本 `v`（当前 1）与
+自增序号 `tick`（只用于诊断），客户端遇到更高版本只记一条警告并停在上一份内容上。
 
 **推送时机**（不做定时轮询）：
 
@@ -3214,10 +3222,8 @@ cmake --build <build> --target agentxx_ggml_tav_selftest
   `agentxx.client.connection_state`（`connected`）时各发一次
   `send_plugin_data("agentxx.client.plugin.agentxx_ggml_tav.refresh")`；agent 侧还订阅
   主程序约定主题 `agentxx.agent.host.client_attached`，有客户端接上就补一份。
-- 推理期间：插件里一个后台协程（`ctx.spawn` + `sleepAsync`，与 `system_monitor`
-  的周期任务同一写法，不自建线程）每 120ms（`kPanelAnimationMs`）检查一次，有任务
-  在执行时打一个脏标记；行首动画按快照的 `tick` 取帧（`tick` 每推一份加一，10 帧
-  一循环）。没任务时只睡不推。
+- 推理期间的动画不靠插件推内容：行首的加载动画由客户端按 90ms 一帧重绘
+  （见 [ui-layer.md](ui-layer.md) §8.4），插件只在状态真的变化时推一份快照。
 
 **为什么要在主程序 IO 线程上发布**：插件接口表的 `publish` 是“投到主程序 IO 线程并等它
 执行”的同步调用，而工具执行期间主程序 IO 线程正在等插件交结果——在工具线程上直接发布

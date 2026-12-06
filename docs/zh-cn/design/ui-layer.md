@@ -8,7 +8,7 @@
 既能画在终端（字符列/行），也能画在图形界面（逻辑像素）。
 
 ```text
-插件 JSON ──parse──► 规范模型 ──adapt(caps)──► 客户端能画的模型 ──► 客户端渲染
+插件 JSON ──parse──► 规范模型 ──resolve──► 属性按广播值求值 ──adapt(caps)──► 客户端能画的模型 ──► 客户端渲染
                         │
                         └─ 校验上限与未知项（截断 / fallback / 提示）
 ```
@@ -38,11 +38,12 @@
 ## 2. 组件词汇与渲染支持
 
 组件全集、字段与枚举见库生成的 `docs/ui-schema.md`；本项目 TUI 实际支持的组件是
-`ui_components.cpp` 的 `kTuiBlockNames`（26 个）：
+`ui_components.cpp` 的 `kTuiBlockNames`（27 个）：
 
 `Text` / `Divider` / `Gap` / `Button` / `Block` / `Row` / `Column` / `Expanded` / `Spacer` /
-`SizedBox` / `Padding` / `Align` / `Collapse` / `KV` / `Table` / `Tree` / `Progress` / `Badge` /
-`Control` / `Markdown` / `Icon` / `Diff` / `Sparkline` / `Diagram` / `ListViewBase` / `ListView`。
+`SizedBox` / `Padding` / `Align` / `Collapse` / `Spinner` / `KV` / `Table` / `Tree` / `Progress` /
+`Badge` / `Control` / `Markdown` / `Icon` / `Diff` / `Sparkline` / `Diagram` / `ListViewBase` /
+`ListView`。
 
 客户端**没实现**的可选块不列进去，由适配自动降级：`Stack` → 最后一个子节点、
 `Image` → `alt` 文本、`ThemeScope` → 展开子节点（样式不生效）、`UISlot` → 跳过
@@ -54,6 +55,17 @@
   的子块字段是 **`child`**（一个对象），不再接受 `children` 数组；多块内容包一层 `Column`；
 - 语义色字段统一叫 **`color`**（不再有 `tone`）；按钮的 `variant` 是 `normal` / `full` / `simple`，
   选中态用 `highlight`，高度用 `size`，`label` 可省（纯图标按钮，终端用 `glyph` 当文字）。
+
+`uiApiVersion` 5 加了两种"进行中"的写法和属性绑定：
+
+- `Spinner`（`active` / `intervalMs` / `color`）：单独的加载动画，`active` 为假时不出内容；
+- `Collapse.loading`：为真时把行首的 `+` / `-` 换成加载动画，行仍可点击展开；
+- 属性绑定（`vars` + `$bind`）：属性值写成表达式，客户端按广播值重新求值（见 §8）。
+
+这两种动画块的帧按墙上时间取（90ms 一帧，`tuiSpinnerFrame()`），所以"画面在不在动"
+由客户端决定：侧边栏内容里有 `Spinner`、或 `loading` 为真的 `Collapse` 时，客户端起一个
+90ms 的重绘定时器（`startUiAnimationTicker()` / `hasUiAnimation()`），没有动画就不起。
+插件只说"是否在运行"，不按帧推内容。
 
 列表块（`ListViewBase` / `ListView`）在终端的方式（`renderListBlock`，与 GUI 的差别都在这里）：
 
@@ -87,13 +99,14 @@ TUI 客户端上报的能力（`tuiUiCapabilities()`）与渲染前 `adaptItems`
 
 ```jsonc
 {
-  "apiVersion": 4,
+  "apiVersion": 5,
   "kind": "tui",
   "blocks": ["Text", "Divider", "…"],     // 实际支持（<= kTuiBlockNames）
   "controls": ["buttons", "select", "checkbox", "switch", "text", "number", "password"],
   "cell": { "width": 8, "height": 20 },   // 每个字符格相当于多少 u
   "gap": 12,                              // 默认行距
   "percent": true, "aspect": true,
+  "bind": true,                           // 会求值 $bind（见 §8）
   "limits": { "maxDepth": 0, "maxItems": 0, "…": 0 }   // 0 = 不限制
 }
 ```
@@ -110,6 +123,8 @@ items.push_back(agentxx::ui::kit::listRow({{"title", "切歌次数"}}, ctx.kitEn
 
 粗粒度能力名（`agentxx.client.components` / `agentxx.client.form` / `agentxx.client.layout`）
 仍然保留，用于"新组件还是旧写法"这种整体判断；细粒度判断一律看 `blocks` / `controls`。
+
+`bind` 为假表示客户端不求值 `$bind`：插件只写直接值，或者给绑定写上 `fallback`。
 
 ## 5. 适配：渲染层不写"我不支持谁"
 
@@ -155,7 +170,79 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
   与客户端 `kFormSubmitActionId` 同源），提交参数形如 `{"values": {"<控件 id>": 值}}`；
   中断的"点击候选项即提交"由 `UiRenderCtx::commitOnPick` 提供（描述层不表达提交语义）。
 
-## 8. 行式前端：纯文本降级
+## 8. 属性绑定：插件发广播，界面自动更新
+
+面板内容往往只有几个值在变（是否在运行、排队几条、最近一次错误）。旧写法每变一次就要
+重算整棵组件树再 `publish` 一遍；改用绑定后，插件只发广播，客户端把属性重新求值再重画。
+
+### 8.1 写法
+
+内容文档多一个 `vars` 段（名字 → 广播频道），属性值写成 `{"$bind": "<表达式>"}`：
+
+```jsonc
+{"vars": {"m": "plugin.agentxx_ggml_tav.panel"}, "blocks": [
+  {"kind": "Collapse", "id": "model:qwen", "title": "qwen · 运行中", "expanded": false,
+   "loading": {"$bind": "lookup(m.models, \"name\", \"qwen\").running"}},
+  {"kind": "Text", "text": {"$bind": "coalesce(m.queue.current, \"空闲\")"}}]}
+```
+
+- 表达式里直接用 `vars` 的名字，值是那个频道最近一份广播的 JSON；
+- 内联来源：`{"$bind": {"expr": "…", "src": "plugin.x.y", "fallback": <json>}}`，
+  表达式里该频道的值叫 `payload`，不必先在 `vars` 里起名字；
+- `fallback` 是还没收到广播（或客户端不求值）时用的值，等价于直接写属性；
+- 能绑定的属性与 schema 字段名一致（`text` / `title` / `color` / `bold` / `loading` /
+  `expanded` / `active` / `value` / `maxLines` …）；组件结构（`kind` / `children` / `id`）
+  不能绑定：元素数量变了要重新发布内容；
+- 求值给 `null` 时保持字段原样（不会把文本清空）；数组与对象不能写进标量属性。
+
+C++ 侧用构建器拼绑定，不必手写 JSON：
+
+```c++
+pluginxx::ui::Item header = build::collapse("model:qwen", "qwen · 运行中", {}, false);
+header.binds.push_back(
+    build::bind("loading", kPanelTopic, "lookup(payload.models, \"name\", \"qwen\").running")
+);
+```
+
+`build::bind(attr, src, expr, fallbackJson)` 的 `src` 留空时按 `vars` 里的名字求值。
+
+### 8.2 表达式
+
+语法固定、只读广播值（不读文件与环境变量，也不调脚本引擎）：
+
+| 类别 | 写法 |
+|---|---|
+| 字面量 | `true` / `false` / `null` / `12` / `1.5` / `"文本"` |
+| 取值 | `a.b`、`a[0]`、`a[i]`（对象按名字、数组按下标，取不到给 `null`） |
+| 运算 | `!` `-`（单目）、`*` `/` `%`、`+` `-`、`<` `<=` `>` `>=`、`==` `!=`、`&&`、`\|\|` |
+| 函数 | `len(x)`；`lookup(list, "键", 值)`（取数组里 `键` 等于该值的第一项，没有给 `null`）；`coalesce(a, b, …)`（第一个非空值）；`str(x)` / `num(x)`；`contains(text, 子串)`；`has(obj, "键")` |
+
+- 真值：`null` / `false` / `0` / 空串 / 空数组 / 空对象为假，其余为真；
+- 比较对 `null` 一律为假（`== null` / `!= null` 除外）；
+- 上限：语法树最多 512 个节点、求值深度 32、求值步数 100000；语法错的绑定只记一条警告，
+  该属性保持原样。
+
+### 8.3 客户端什么时候重算
+
+```text
+插件 send_plugin_data(topic, json)
+  → 客户端记下该频道的最近一份值
+  → 找出内容里引用了这个频道的那几份（`vars` + 内联 `src`）
+  → parse → resolve → 推快照 + 通知界面重画（插件不重发 JSON）
+```
+
+- 无关频道不触发重算；
+- 一份内容里没有任何绑定时不解析第二遍，直接走原来的路径；
+- 客户端能力段的 `bind` 为真才求值（见 §4）；为假时只用 `fallback`，界面退化成静态展示；
+- 绑定只改属性，不改元素数量：一行变三行这类变化仍要重新发布内容。
+
+### 8.4 动画：谁在动
+
+`Spinner` 与 `Collapse.loading` 的帧由客户端按墙上时间取（90ms 一帧），所以插件只声明
+"是否在运行"（可以绑在广播值上），不按帧推内容；侧边栏里有动画块时客户端自己起 90ms 的
+重绘定时器，没有动画就不起（见 §2）。
+
+## 9. 行式前端：纯文本降级
 
 CLI / 日志 / FFI 文本主程序走库的 `plainText`（`interruptUiPlainText` 是中断侧入口）：
 
@@ -164,7 +251,7 @@ CLI / 日志 / FFI 文本主程序走库的 `plainText`（`interruptUiPlainText`
 - `Gap` 与 `Padding` 的左留白都保留（缩进按默认格宽折算成列）；
 - 内容块之间不因为"空"被跳过（空行仍占一行）。
 
-## 9. 提交入口与体积上限
+## 10. 提交入口与体积上限
 
 | 入口 | 说明 |
 |---|---|
@@ -177,14 +264,15 @@ CLI / 日志 / FFI 文本主程序走库的 `plainText`（`interruptUiPlainText`
   注册表保持上一次成功内容；
 - 注册表条目带内容 `version`，供缓存 key 与诊断使用。
 
-## 10. 测试
+## 11. 测试
 
 | 模块 | 覆盖 |
 |---|---|
 | `ui_kit` | 扩展 kit 各组件加载结果、`env` 变体选择、能力矩阵下的适配收敛、dump→parse 往返 |
 | `ui_items` | 中断块 ↔ 组件项桥接、预设结构、纯文本降级、显示列宽 |
 | `tui_ui_items` | 组件渲染（含 `percent` / `aspect` / `Align` / `Spacer` / 折叠嵌套 / 表格自动列宽 / 列表块三种布局与项动作 / 密码控件打码）、测量与布局一致、命中区域 |
-| 库自带单测 | 解析/往返/上限/适配规则/纯文本金文件（在库仓库跑） |
+| `client_plugins` | 面板内容声明 `vars` + `$bind`：没有广播时用表达式默认值、广播到达后属性变化、无关频道不触发重算 |
+| 库自带单测 | 解析/往返/上限/适配规则/表达式与求值/纯文本金文件（在库仓库跑） |
 
 ```bash
 # 常用（在 exec 目录）
@@ -193,12 +281,12 @@ CLI / 日志 / FFI 文本主程序走库的 `plainText`（`interruptUiPlainText`
 
 ---
 
-## 11. GUI 客户端接入指引
+## 12. GUI 客户端接入指引
 
 将来的 agentxx GUI 客户端（Flutter/Qt/Web…）要做的事只有四件：**声明能力 → 解析 → 适配 → 渲染 + 接动作**。
 描述层、适配规则、纯文本降级、基础 kit、夹具都可直接复用，**不需要改库**。
 
-### 11.1 需要实现的能力（组件）
+### 12.1 需要实现的能力（组件）
 
 必须实现（核心组件）：`Text` / `Divider` / `Gap` / `Button` / `Block` / `Row` / `Column` /
 `Expanded` / `Spacer` / `SizedBox` / `Padding` / `Align` / `Collapse` / `KV` / `Table` / `Tree` /
@@ -207,6 +295,8 @@ CLI / 日志 / FFI 文本主程序走库的 `plainText`（`interruptUiPlainText`
 可选（不实现就别写进 `blocks`，由适配降级）：`Icon`（GUI 用 `name`，不认识就用 `glyph`）、
 `Image`（取不到源用 `alt`）、`Stack`、`Diff`、`Sparkline`、`Diagram`、`ThemeScope`（子树样式作用域，
 `data` 的含义由客户端定义）、`UISlot`（插槽，需要内容运行时）、
+`Spinner` / `Collapse.loading`（进行中动画；不声明 `Spinner` 时该块被跳过，
+`Collapse.loading` 被清掉）、
 `ListViewBase` / `ListView`（列表块，GUI 里就是应用的列表组件：`layout` 四种形态、
 项点击传 `index`/`itemId`、`height`/`padding`、`menu`/`itemMenu` 与编辑动作）与客户端专属块。
 
@@ -217,16 +307,21 @@ CLI / 日志 / FFI 文本主程序走库的 `plainText`（`interruptUiPlainText`
 - `SizedBox` 的 `width`/`height`/`aspect`；`percent` 基准 = 直接父容器；
 - `Edges` 三种写法；`KV.keyWidth` 的 auto/数值/percent；
 - `Table` 列宽三态（省略/auto 自动分配、数值、percent），超出可用宽度按比例压缩；
-- `Collapse` 按 `id` 维护展开状态（客户端状态）；`Control` 的派发与本地覆盖值（见 §7）。
+- `Collapse` 按 `id` 维护展开状态（客户端状态）；`Control` 的派发与本地覆盖值（见 §7）；
+- `Spinner` / `Collapse.loading` 自己推进帧（可按墙上时间或定时器）；属性绑定用库的
+  `resolveItems`（见 §8），能力段里报 `bind` 表示会求值。
 
-### 11.2 适配接入
+### 12.2 适配接入
 
 ```c++
 pluginxx::ui::ParseReport parseReport;
 auto doc = pluginxx::ui::parseDocument(json, limits, &parseReport);
 
+pluginxx::ui::ResolveReport resolveReport;
+auto bound = pluginxx::ui::resolveDocument(doc, bindEnv, &resolveReport);  // 有绑定时
+
 pluginxx::ui::AdaptReport adaptReport;
-auto renderable = pluginxx::ui::adaptDocument(doc, guiCapabilities(), &adaptReport);
+auto renderable = pluginxx::ui::adaptDocument(bound, guiCapabilities(), &adaptReport);
 // renderable.blocks 只含 guiCapabilities().blocks 里声明过的组件，最多降到 Text
 ```
 
@@ -235,7 +330,7 @@ auto renderable = pluginxx::ui::adaptDocument(doc, guiCapabilities(), &adaptRepo
 - 开发期可以调 `lintWithCaps(items, caps)` 做检查（u 值不是格整数倍、固定宽度与 flex 混用、
   `percent` 出现在高度无界的父容器里…）。
 
-### 11.3 能力上报
+### 12.3 能力上报
 
 一处内容、三处发布（不要各写一份）：
 
@@ -243,7 +338,7 @@ auto renderable = pluginxx::ui::adaptDocument(doc, guiCapabilities(), &adaptRepo
 2. 与 TUI 相同的粗粒度能力名（`agentxx.client.components` 等）；
 3. 客户端自己的调试/诊断界面（用于回答"插件为什么没给我某个组件"）。
 
-### 11.4 动作与控件通道
+### 12.4 动作与控件通道
 
 - 守卫 `call`：交回内容归属方（面板/Info/装饰/overlay 由插件实例的动作绑定接住），
   客户端把 `{id, value}` 合并进动作参数；
@@ -251,11 +346,11 @@ auto renderable = pluginxx::ui::adaptDocument(doc, guiCapabilities(), &adaptRepo
 - 控件状态（焦点、编辑中的值、本地覆盖值、校验）在客户端，描述里的 `value` 只是初值；
 - 域内提交（如果需要）自己实现，不要指望描述层有提交语义。
 
-### 11.5 复用清单
+### 12.5 复用清单
 
 | 直接复用 | 说明 |
 |---|---|
-| `cxx_pluginxx_ui`（C++/Dart/JS 绑定） | 模型、解析、适配、纯文本、构建器、基础 kit |
+| `cxx_pluginxx_ui`（C++/Dart/JS 绑定） | 模型、解析、绑定求值、适配、纯文本、构建器、基础 kit |
 | `agentxx::ui::kit`（本项目扩展 kit） | agentxx 风格的留白与常用组合 |
 | 中断桥接 `interrupt_ui.h` / `interrupt_presets.h` | 中断描述与组件项互转、预设模板（域内词汇集中在这一层） |
 | 能力段与上报通道 | `uiCapabilitiesJson()` + 粗粒度能力名 |
