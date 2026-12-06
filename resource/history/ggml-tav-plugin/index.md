@@ -13,8 +13,9 @@
 
 ## 状态
 
-- 已实施：插件可编译并加载，`ggml_tav_status` 列出设备与预算，`llm_generate` 用
-  Qwen2.5-0.5B-Instruct 完成端到端文本生成；图像与语音需要对应模型，见 work.md。
+- 已实施：插件可编译并加载，`ggml_tav_status` 列出设备与预算；文本生成、语音合成、
+  语音识别都已端到端验证（Qwen2.5-0.5B-Instruct、pocket_tts、sense_asr），
+  图像生成等待模型到位。
 - `agentxx_test boundaries` 与 `agentxx_test plugins` 通过。
 
 ## 范围
@@ -48,5 +49,6 @@
   只有一份。
 - 构建上有三处必须处理：`GGML_MAX_NAME=160` 全局一致、audio.cpp 整个构建加 `/utf-8`、
   上游库改为静态链接（否则还要随插件分发 `llama.dll` / `ggml*.dll`）。
-- 运行时已经能用：`--status` 列出 CPU 设备与内存预算，`--llm` 用 Qwen2.5-0.5B-Instruct
-  生成正常回答；图像与语音需要各自模型，构建与调用路径已打通，模型到位即可验证。
+- 运行时已经能用：`--status` 列出 CPU 设备与内存预算，`--llm` 生成正常回答，
+  `--tts` 产出 WAV，`--asr` 把这段 WAV 还原成同一句话；图像需要扩散模型，
+  构建与调用路径已打通，模型到位即可验证。

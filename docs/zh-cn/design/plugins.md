@@ -3142,6 +3142,8 @@ audio.cpp 的 `external/ggml` 不是上游原样：它增加了 `GGML_TYPE_TQ2_1
 - sd.cpp 的静态库里没有 `stb_image_write` 的实现，插件用 `runtime/stb_write_impl.cpp`
   单独编一份，`sd_engine` 才能写 PNG。
 - `audiocpp` 动态库在构建完成后复制到插件目录旁，插件加载时和它同目录。
+- audio.cpp 的内置 VAD（`assets/framework/models`，约 1.8MB）也在构建时复制到插件目录旁：
+  它按“模块目录/assets/...”查找，放进插件目录后不受启动时工作目录影响。
 
 ### 24.3 运行时
 

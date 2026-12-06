@@ -73,15 +73,25 @@
 - `dumpbin /dependents` 确认插件只依赖 `audiocpp.dll` 与系统库，没有 `llama.dll` / `ggml*.dll`。
 - `agentxx_ggml_tav_selftest --status`：llama `1.1.1-dev`、sd `master-1199-6f3aac6`、
   audio `dev`，设备为 CPU（AMD Ryzen 5 5600G），可用内存 34.7GB。
-- `--llm` 用 `resource/models/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf`：15 个提示 token，
-  输出 10 个 token，文本“Hello! It's a pleasure to meet you!”。
+- `--llm` 用 `resource/models/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf`：13 个提示 token，
+  输出 11 个 token，文本“Three primary colors are red, blue, and yellow.”。
+- `--config` 用一段 JSON 验证配置解析：模型表、`kind` 推断、`policy`、`reserve_mb`
+  都按预期输出。
+- `--tts` 用 `resource/models/audio/pocket-tts-english-q8_0.gguf` + 内置声音 `alba`：
+  输出 24kHz 单声道 WAV，2.48 秒，文件约 119KB。pocket_tts 必须给声音：内置声音读模型
+  同目录的 `embeddings/<voice_id>.safetensors`，或给参考音频。
+- `--asr` 用 `resource/models/audio/sensevoice-small-q8-audiocpp-v1.gguf` 识别上一步的
+  WAV，结果与原文一致（“Hello from the local text to speech engine.”），语音往返链路走通。
+- sense_asr 默认要用 audio.cpp 内置的 VAD，而它按“模块目录/assets/...”查找：构建时把
+  `third_party/audio.cpp/assets/framework/models`（共 1.8MB）复制到插件目录旁，
+  插件从任何工作目录启动都能找到。
 - `agentxx_test boundaries`：passed=22 failed=0；`agentxx_test plugins`：passed=723 failed=0。
 
 ## 遗留事项
 
-- 图像（sd.cpp）与语音（audio.cpp）需要各自模型，本轮未跑端到端：
-  - 图像：任意 sd.cpp 支持的 safetensors / GGUF；
-  - 语音：`sensevoice-small-q8-audiocpp-v1.gguf`（ASR）、
-    `PocketTTS-GGUF/english/pocket-tts-english-q8_0.gguf`（TTS）。
-  两个语音模型已开始下载到 `resource/models/audio`，下完后用自检程序跑 `--asr` / `--tts`。
+- 图像（sd.cpp）需要扩散模型，本轮未跑端到端：已开始拉取
+  `second-state/stable-diffusion-v1-5-GGUF` 的 Q4_0 版本（1.5GB），到位后跑一次
+  256x256、4 步的生成。
+- 环境里的下载速度很低且会中途停住（HF 与 ModelScope 都一样），模型下载不属于项目工作，
+  这里只靠分段续传拉取。
 - GPU 后端（CUDA/Vulkan/Metal）只有构建选项，未实测。
