@@ -4,6 +4,7 @@
 
 #include "utilxx_base/json.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <utility>
@@ -82,6 +83,7 @@ Json modelToJson(const PanelModelView& model) {
     item["engine"]   = model.engine;
     item["kind"]     = model.kind;
     item["state"]    = model.state;
+    item["running"]  = model.running;
     item["path"]     = model.path;
     item["error"]    = model.error;
     item["estimatedMb"] = roundMb(model.estimatedMb);
@@ -99,6 +101,7 @@ PanelModelView modelFromJson(const Json& item) {
     model.engine      = textOf(item, "engine");
     model.kind        = textOf(item, "kind");
     model.state       = textOf(item, "state");
+    model.running     = boolOf(item, "running");
     model.path        = textOf(item, "path");
     model.error       = textOf(item, "error");
     model.estimatedMb = numberOf(item, "estimatedMb");
@@ -113,7 +116,8 @@ PanelModelView modelFromJson(const Json& item) {
 }
 
 /// 占用显示：小于 1GB 用 MB，否则 GB（保留一位小数）
-std::string formatSize(double mb) {    if (mb <= 0.0) {
+std::string formatSize(double mb) {
+    if (mb <= 0.0) {
         return "—";
     }
     char buffer[32];
@@ -141,12 +145,40 @@ pluginxx::ui::Item warnText(std::string value) {
 std::string modelTitle(const PanelModelView& model) {
     std::string title = model.name.empty() ? std::string{"(未命名)"} : model.name;
     title += " · ";
-    title += panelStateText(model.state);
+    title += model.running ? std::string_view{"运行中"} : panelStateText(model.state);
     if (model.estimatedMb > 0.0) {
         title += " · ";
         title += formatSize(model.estimatedMb);
     }
     return title;
+}
+
+/// 加载动画的帧（模型正在推理时替换行首的 `+` / `-`）
+std::string_view spinnerFrame(uint32_t tick) {
+    static constexpr std::string_view kFrames[] = {
+        "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏",
+    };
+    return kFrames[tick % (sizeof(kFrames) / sizeof(kFrames[0]))];
+}
+
+bool isExpanded(const PanelViewState& view, std::string_view name) {
+    return std::find(view.expanded.begin(), view.expanded.end(), name) != view.expanded.end();
+}
+
+/// 模型行：`+ 名字 · 状态` / 推理中是加载动画；点行内任意位置折叠 / 展开
+pluginxx::ui::Item modelHeader(const PanelModelView& model, const PanelSnapshot& snapshot, bool expanded) {
+    std::string marker = expanded ? "-" : "+";
+    if (model.running) {
+        marker = std::string{spinnerFrame(snapshot.tick)};
+    }
+    pluginxx::ui::Item header = pluginxx::ui::build::text(marker + " " + modelTitle(model));
+    header.color              = model.state == "error" ? "warn" : "accent";
+    header.bold               = true;
+
+    utilxx_base::Json args = utilxx_base::Json::object();
+    args["id"]             = model.name;
+    header.action          = pluginxx::ui::build::call(kPanelToggleAction, args.dump());
+    return header;
 }
 
 /// 折叠分组里的正文：参数键值对（有错误时再接一行错误）
@@ -283,7 +315,11 @@ bool parsePanelSnapshot(std::string_view json, PanelSnapshot& out) {
     return true;
 }
 
-std::vector<pluginxx::ui::Item> panelItemsOf(const PanelSnapshot& snapshot, bool hasData) {
+std::vector<pluginxx::ui::Item> panelItemsOf(
+    const PanelSnapshot&  snapshot,
+    bool                  hasData,
+    const PanelViewState& view
+) {
     using namespace pluginxx::ui;
 
     std::vector<Item> items;
@@ -357,14 +393,15 @@ std::vector<pluginxx::ui::Item> panelItemsOf(const PanelSnapshot& snapshot, bool
 
     items.push_back(build::gap());
 
-    // ---- 每个模型一个折叠分组（默认全部折叠） ----
+    // ---- 每个模型一行；默认折叠，点行内任意位置展开 ----
     for (const auto& model : snapshot.models) {
-        Item collapse     = build::node("Collapse");
-        collapse.id       = "model:" + model.name;
-        collapse.title    = TextValue::of(modelTitle(model));
-        collapse.expanded = false;
-        collapse.children.push_back(modelBody(model));
-        items.push_back(std::move(collapse));
+        const bool expanded = isExpanded(view, model.name);
+        items.push_back(modelHeader(model, snapshot, expanded));
+        if (!expanded) {
+            continue;
+        }
+        // 正文往右缩两格，与行首标记后的文字对齐（终端 1 格 = 8u）
+        items.push_back(build::padding(Edges{16.0, 0.0, 0.0, 0.0}, modelBody(model)));
     }
 
     return items;

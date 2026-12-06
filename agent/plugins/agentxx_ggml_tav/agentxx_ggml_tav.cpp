@@ -22,6 +22,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -79,6 +81,21 @@ struct TavPluginCtx : public PluginBase {
     std::atomic<PluginxxDriver*> panelDriver{nullptr};
     /// 快照序号（只在主程序 IO 线程上递增）
     uint32_t panelTick = 0;
+
+    /// 动画线程：模型推理期间每 kPanelAnimationMs 推一份快照
+    std::thread             panelTicker;
+    std::atomic<bool>       panelTickerStop{false};
+    std::mutex              panelTickerMutex;
+    std::condition_variable panelTickerCv;
+
+    ~TavPluginCtx() override {
+        // 防御：主程序若跳过 stop 直接销毁实例，先把动画线程收掉再析构其它成员
+        panelTickerStop.store(true, std::memory_order_release);
+        panelTickerCv.notify_all();
+        if (panelTicker.joinable()) {
+            panelTicker.join();
+        }
+    }
 };
 
 bool tokenCanceled(const PluginxxCancelToken* token) {
@@ -298,6 +315,47 @@ void markPanelDirty(TavPluginCtx& ctx) {
     requestPanelDrive(ctx);
 }
 
+/// 模型推理期间每 [kPanelAnimationMs] 推一份快照，让面板行首的加载动画动起来
+///
+/// 只在“有任务正在执行”时循环；其它时间线程阻塞在条件变量上，队列的变更回调
+/// 负责叫醒它。帧号用快照的 `tick`，客户端按它取下一帧。
+void startPanelTicker(TavPluginCtx& ctx) {
+    if (ctx.panelTicker.joinable()) {
+        return;
+    }
+    ctx.panelTickerStop.store(false, std::memory_order_release);
+    ctx.panelTicker = std::thread([&ctx] {
+        std::unique_lock<std::mutex> lock(ctx.panelTickerMutex);
+        for (;;) {
+            ctx.panelTickerCv.wait(lock, [&ctx] {
+                if (ctx.panelTickerStop.load(std::memory_order_acquire)) {
+                    return true;
+                }
+                return ctx.queue != nullptr && !ctx.queue->state().current.empty();
+            });
+            if (ctx.panelTickerStop.load(std::memory_order_acquire)) {
+                return;
+            }
+            lock.unlock();
+            std::this_thread::sleep_for(std::chrono::milliseconds(kPanelAnimationMs));
+            if (!ctx.panelTickerStop.load(std::memory_order_acquire) && ctx.queue != nullptr
+                && !ctx.queue->state().current.empty()) {
+                markPanelDirty(ctx);
+            }
+            lock.lock();
+        }
+    });
+}
+
+/// 停止动画线程（join，之后不再读队列状态）
+void stopPanelTicker(TavPluginCtx& ctx) {
+    ctx.panelTickerStop.store(true, std::memory_order_release);
+    ctx.panelTickerCv.notify_all();
+    if (ctx.panelTicker.joinable()) {
+        ctx.panelTicker.join();
+    }
+}
+
 /// 客户端请求刷新 / 有客户端接入（回调在主程序 IO 线程）
 void PLUGINXX_CALL onPanelRefreshEvent(const PluginxxStringView*, void* userData) {
     if (auto* ctx = static_cast<TavPluginCtx*>(userData); ctx != nullptr) {
@@ -412,8 +470,12 @@ asio::awaitable<void> startSetupAsync(TavPluginCtx& ctx) {
             ctx.log.warn(std::string{kPluginName} + ": " + std::string{text});
         }
     );
-    // 队列里每次变化（排队 / 开始跑 / 模型加载完 / 空闲换出）都刷一次面板
-    ctx.queue->setChangeHook([&ctx] { markPanelDirty(ctx); });
+    // 队列里每次变化（排队 / 开始跑 / 模型加载完 / 空闲换出）都刷一次面板，
+    // 同时叫醒动画线程：有任务在跑时它负责逐帧推送
+    ctx.queue->setChangeHook([&ctx] {
+        markPanelDirty(ctx);
+        ctx.panelTickerCv.notify_all();
+    });
     ctx.queue->start();
 
     std::string summary = "started: models=";
@@ -446,6 +508,7 @@ asio::awaitable<void> startSetupAsync(TavPluginCtx& ctx) {
 
     // 侧边栏面板: 先订阅客户端的刷新请求与接入事件，再推第一份快照
     ctx.started.store(true, std::memory_order_release);
+    startPanelTicker(ctx);
     co_await subscribePanelEvents(ctx);
     markPanelDirty(ctx);
     co_return;
@@ -920,6 +983,7 @@ void unmountEntry(TavPluginCtx&, void*, const PluginxxOperatorNotify* notify, Pl
 void stopEntry(TavPluginCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString*) {
     // 先关面板：之后不再发布，已申请的驱动请求也不再落到本实例上
     ctx.started.store(false, std::memory_order_release);
+    stopPanelTicker(ctx);
     if (auto* driver = ctx.panelDriver.exchange(nullptr, std::memory_order_acq_rel);
         driver != nullptr && ctx.iface.scheduler && ctx.iface.scheduler->cancel_driver) {
         ctx.iface.scheduler->cancel_driver(driver);

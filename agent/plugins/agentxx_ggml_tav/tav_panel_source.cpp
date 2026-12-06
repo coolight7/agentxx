@@ -320,7 +320,9 @@ PanelSnapshot buildPanelSnapshot(
         model.estimatedMb = static_cast<double>(estimatedBytes) / kBytesPerMb;
         model.state       = state != nullptr ? stateOf(*state) : std::string{"unloaded"};
         if (state != nullptr) {
-            model.error = state->error;
+            model.error   = state->error;
+            // 加载中或正在被任务使用：面板行首换成加载动画
+            model.running = state->loading || state->refs > 0;
         }
 
         // 展开后的参数：先文件位置与引擎，再各引擎自己的参数，最后是池里的运行信息

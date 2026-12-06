@@ -2113,9 +2113,9 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     R"("queue":{"running":true,"pending":1,"maxPending":4,"current":"llm_generate","completed":2,"failed":0,"lastError":""},)"
                     R"("errors":[],)"
                     R"("models":[)"
-                    R"({"name":"qwen-local","engine":"llama-cpp","kind":"text","state":"resident","path":"D:/models/q.gguf","error":"","estimatedMb":469,)"
+                    R"({"name":"qwen-local","engine":"llama-cpp","kind":"text","state":"resident","running":true,"path":"D:/models/q.gguf","error":"","estimatedMb":469,)"
                     R"("details":[{"k":"上下文","v":"32768"},{"k":"常驻","v":"是"}]},)"
-                    R"({"name":"asr-local","engine":"audio-cpp","kind":"asr","state":"unloaded","path":"D:/models/a.gguf","error":"load failed: bad file","estimatedMb":242,)"
+                    R"({"name":"asr-local","engine":"audio-cpp","kind":"asr","state":"unloaded","running":false,"path":"D:/models/a.gguf","error":"load failed: bad file","estimatedMb":242,)"
                     R"("details":[{"k":"模型族","v":"sense_asr"}]}]})"
                 };
                 agentxx::agent::WirePluginData panelData;
@@ -2139,22 +2139,50 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                         dump.find("队列: 正在 llm_generate · 排队 1") != std::string::npos
                     );
                     XX_TEST_EXPECT_TRUE(dump.find("完成 2") != std::string::npos);
-                    // 每个模型一个折叠分组, 默认折叠 (expanded 字段为 false)
-                    XX_TEST_EXPECT_TRUE(dump.find("Collapse") != std::string::npos);
-                    XX_TEST_EXPECT_TRUE(dump.find("\"expanded\":false") != std::string::npos);
-                    XX_TEST_EXPECT_TRUE(
-                        dump.find("\"id\":\"model:qwen-local\"") != std::string::npos
-                    );
-                    XX_TEST_EXPECT_TRUE(dump.find("已加载") != std::string::npos);
-                    XX_TEST_EXPECT_TRUE(dump.find("469MB") != std::string::npos);
-                    // 展开体里的参数与错误 (折叠只是渲染层不画, 文档里仍有内容)
-                    XX_TEST_EXPECT_TRUE(dump.find("上下文") != std::string::npos);
-                    XX_TEST_EXPECT_TRUE(dump.find("32768") != std::string::npos);
+                    // 模型行: 行首是折叠标记, 已折叠 (没有用 Collapse 组件)
+                    XX_TEST_EXPECT_TRUE(dump.find("Collapse") == std::string::npos);
+                    XX_TEST_EXPECT_TRUE(dump.find("+ asr-local") != std::string::npos);
                     XX_TEST_EXPECT_TRUE(dump.find("未加载") != std::string::npos);
+                    // 正在推理的模型: 行首换成加载动画 (tick 3 -> 第 4 帧 ⠸)
+                    XX_TEST_EXPECT_TRUE(dump.find("⠸ qwen-local") != std::string::npos);
+                    XX_TEST_EXPECT_TRUE(dump.find("运行中") != std::string::npos);
+                    XX_TEST_EXPECT_TRUE(dump.find("469MB") != std::string::npos);
+                    // 行带点击动作 (短名回本插件)
+                    XX_TEST_EXPECT_TRUE(dump.find("ggml_tav.toggle") != std::string::npos);
+                    // 默认折叠: 展开体里的参数与错误都不在文档里
+                    XX_TEST_EXPECT_TRUE(dump.find("32768") == std::string::npos);
                     XX_TEST_EXPECT_TRUE(
-                        dump.find("load failed: bad file") != std::string::npos
+                        dump.find("load failed: bad file") == std::string::npos
                     );
                 }
+
+                // 点正在推理的模型行: 展开后看到参数 (行首仍是动画)
+                mgr->dispatchAction(
+                    "agentxx_ggml_tav",
+                    "agentxx_ggml_tav.models",
+                    "ggml_tav.toggle",
+                    R"({"id":"qwen-local"})"
+                );
+                co_await drainPlugin(mgr, "agentxx_ggml_tav");
+                XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                    return tavPanel().find("32768") != std::string::npos;
+                }));
+                XX_TEST_EXPECT_TRUE(
+                    tavPanel().find("⠸ qwen-local") != std::string::npos
+                );
+
+                // 点另一个模型行: 标记从 `+` 变成 `-`
+                mgr->dispatchAction(
+                    "agentxx_ggml_tav",
+                    "agentxx_ggml_tav.models",
+                    "ggml_tav.toggle",
+                    R"({"id":"asr-local"})"
+                );
+                co_await drainPlugin(mgr, "agentxx_ggml_tav");
+                XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                    return tavPanel().find("load failed: bad file") != std::string::npos;
+                }));
+                XX_TEST_EXPECT_TRUE(tavPanel().find("- asr-local") != std::string::npos);
 
                 // 坏载荷不能清掉已有内容 (面板停在上一份快照)
                 agentxx::agent::WirePluginData broken;
