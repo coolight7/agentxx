@@ -1859,7 +1859,7 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 
 - **平台矩阵**：各插件在自身 `CMakeLists.txt` 开头经 `plugin_platform_support.cmake` 的 `gate` 函数判定；`XX_IS_*_D` 由全项目唯一一份 `cxx_utilxx_base/cmake/xx_platform_macros.cmake` 推导 (插件目录也 include 同一份)，不支持的平台跳过编译 (screen_capture/computer_use/text_selection_monitor 仅 Windows, audio_stream 全平台未实现等); paddle_ocr 声明五个平台，移动端要求提供对应 ABI 的静态 ONNX Runtime，否则编译时跳过; ggml_tav 声明 Windows/Linux/macOS，移动端暂不支持
 - **内置合并编译**：按 `AGENTXX_PLUGIN_BUILTIN_LIST` 合并进 `libagentxx`；此时 `test_ffi_c_api` 与 `client_plugins` 测试按条件跳过动态库路径
-- **产物布局**：独立动态库模式产物统一输出到 `{build}/exec/plugins/<插件名>/` (含 `plugin.yaml` 清单时按目录分派)
+- **产物布局**：独立动态库模式产物统一输出到 `{build}/exec/plugins/<插件名>/` (含 `plugin.yaml` 清单时按目录分派)；插件自带的依赖 (如 ggml_tav 的 `audiocpp.dll`) 放在同一目录即可。Windows 上主程序用 `LOAD_WITH_ALTERED_SEARCH_PATH` 加载插件动态库 (`pluginxx` 的 `loader.cpp`)，依赖从插件所在目录开始找，不必再往主程序目录复制一份 (Linux / macOS 由 `$ORIGIN` / `@loader_path` 得到同样效果)
 
 ---
 
@@ -3141,9 +3141,10 @@ audio.cpp 的 `external/ggml` 不是上游原样：它增加了 `GGML_TYPE_TQ2_1
   `cmake/audio_utf8.cmake`，给它的整个构建统一加，避免逐个模型补。
 - sd.cpp 的静态库里没有 `stb_image_write` 的实现，插件用 `runtime/stb_write_impl.cpp`
   单独编一份，`sd_engine` 才能写 PNG。
-- `audiocpp` 动态库在构建完成后复制到插件目录旁，插件加载时和它同目录。Windows 的
-  `LoadLibrary` 不会在插件目录里找依赖，所以还要在主程序目录再放一份；Linux / macOS
-  由插件自带的 `$ORIGIN` / `@loader_path` 搜到同目录那一份。
+- `audiocpp` 动态库在构建完成后复制到插件目录旁，插件加载时和它同目录。这份依赖只放
+  插件目录就够：主程序用 `LOAD_WITH_ALTERED_SEARCH_PATH` 加载插件，依赖从插件所在
+  目录开始找（见 §14 产物布局）；Linux / macOS 由插件自带的 `$ORIGIN` /
+  `@loader_path` 得到同样结果，不需要再往主程序目录复制。
 - audio.cpp 的内置 VAD（`assets/framework/models`，约 1.8MB）也在构建时复制到插件目录旁：
   它按“模块目录/assets/...”查找，放进插件目录后不受启动时工作目录影响。
 
@@ -3188,13 +3189,16 @@ cmake --build <build> --target agentxx_ggml_tav_selftest
 插槽上注册一份内容：id `agentxx_ggml_tav.models`，标题「本地推理」。面板内容：
 
 - 顶部两行是内存与队列摘要（常驻 / 预算 / 系统可用，当前任务与排队数）；
-- 下面每个配置的模型一个 `Collapse` 折叠分组，标题是 `名字 · 状态 · 估算占用`；
-  **默认全部折叠**，点标题展开。展开体是键值对：文件位置、引擎与类型、各引擎自己的
+- 下面每个配置的模型一行，行首是 `+`（展开后 `-`），后面是 `名字 · 状态 · 估算占用`；
+  **默认全部折叠**，点这一行展开。展开体是键值对：文件位置、引擎与类型、各引擎自己的
   参数（上下文 / 批量 / 采样、尺寸 / 步数 / CFG、模型族 / 任务 / 声音）、估算占用、
-  常驻与空闲释放、已加载与最近使用、上次错误。
+  常驻与空闲释放、已加载与最近使用、上次错误；
+- 模型正在推理或正在加载时，行首换成旋转的加载动画（10 帧 braille），状态写「运行中」。
 
-折叠状态由客户端按 `Collapse.id`（`model:<名字>`）维护：插件每份快照都写
-`expanded: false`，用户点开之后重新推送不会把它收回去，而新出现的模型仍是折叠的。
+**为什么不用 `Collapse`**：折叠组件的前导 `+` / `-` 由客户端在渲染层写死，插件换不掉；
+这里要把那个位置换成动画，所以模型行是一个带动作的 `Text`（动作 `ggml_tav.toggle`，
+参数 `{"id":"<模型名>"}`，命中区整行），展开状态由 client 侧插件自己记
+（`PanelViewState`）：重新推送不会把已展开的行收回去，新出现的模型仍是折叠的。
 没有侧边栏的精简主程序上注册失败即为降级，agent 侧工具照常可用。
 
 **数据只有一条来源**：agent 侧把模型池与队列的当前状态整理成快照
@@ -3210,6 +3214,9 @@ cmake --build <build> --target agentxx_ggml_tav_selftest
   `agentxx.client.connection_state`（`connected`）时各发一次
   `send_plugin_data("agentxx.client.plugin.agentxx_ggml_tav.refresh")`；agent 侧还订阅
   主程序约定主题 `agentxx.agent.host.client_attached`，有客户端接上就补一份。
+- 推理期间：插件里有一个动画线程，队列有正在执行的任务时每 120ms（`kPanelAnimationMs`）
+  打一次脏标记；行首动画按快照的 `tick` 取帧（`tick` 每推一份加一，10 帧一循环）。
+  没有任务时这个线程等在条件变量上，不产生推送；队列变更回调负责叫醒它。
 
 **为什么要在主程序 IO 线程上发布**：插件接口表的 `publish` 是“投到主程序 IO 线程并等它
 执行”的同步调用，而工具执行期间主程序 IO 线程正在等插件交结果——在工具线程上直接发布
