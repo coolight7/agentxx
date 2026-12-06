@@ -2,7 +2,6 @@
 
 #include "agentxx-client/io/tui/framework/owned_reflect.h"
 #include "agentxx-client/io/tui/framework/tui_i18n.h"
-#include "agentxx-client/io/tui/components/spinner.h"
 #include "agentxx-client/io/tui/markdown_block.h"
 #include "agentxx-client/io/tui/text_layout.h"
 #include "fmt/format.h"
@@ -154,17 +153,20 @@ int gapCols(const SizeValue& size) {
 
 /// 加载动画的当前帧
 ///
-/// 与消息列表的 [SpinnerComponent] 同一套字符 (`kDefaultFrames`)：按墙上时间取帧，
+/// 字符与消息列表的加载动画（`components/spinner.h` 的 `kDefaultFrames`）一致；
+/// 渲染层不能依赖那个组件（两边分层），所以这里自己留一份。按墙上时间取帧，
 /// 同一帧里多次渲染得到同一个字，避免界面因重绘而乱跳。
 std::string_view tuiSpinnerFrame() {
-    using Frames = std::remove_reference_t<decltype(SpinnerComponent::kDefaultFrames)>;
+    static constexpr std::string_view kFrames[] = {
+        "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏",
+    };
     constexpr int64_t kFrameMs = 90;
-    const auto now = std::chrono::steady_clock::now().time_since_epoch();
-    const auto index = static_cast<std::size_t>(
+    const auto        now      = std::chrono::steady_clock::now().time_since_epoch();
+    const auto        index    = static_cast<std::size_t>(
         (std::chrono::duration_cast<std::chrono::milliseconds>(now).count() / kFrameMs)
-        % static_cast<int64_t>(Frames{}.size())
+        % static_cast<int64_t>(sizeof(kFrames) / sizeof(kFrames[0]))
     );
-    return SpinnerComponent::kDefaultFrames[index];
+    return kFrames[index];
 }
 
 /// 内边距/外边距 → 列 (左右) 与行 (上下); 终端不做像素级留白, 小于半格即消失
