@@ -85,6 +85,10 @@
 - sense_asr 默认要用 audio.cpp 内置的 VAD，而它按“模块目录/assets/...”查找：构建时把
   `third_party/audio.cpp/assets/framework/models`（共 1.8MB）复制到插件目录旁，
   插件从任何工作目录启动都能找到。
+- 自定义 VAD：模型 `params` 变成 audio.cpp 的会话选项（`audiocpp_options_set`，键原样、
+  值转字符串），工具参数 `vad_path` 再覆盖一次（映射为 `<family>.vad_model_path`）。
+  验证方式：把插件目录的 `assets` 改名后，不带选项的 ASR 按预期报找不到 VAD；
+  传 `sense_asr.vad_model_path` 指向自定义文件后正常识别出同一句话。
 - `agentxx_test boundaries`：passed=22 failed=0；`agentxx_test plugins`：passed=723 failed=0。
 
 ## 遗留事项

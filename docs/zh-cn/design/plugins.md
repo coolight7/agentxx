@@ -3155,6 +3155,10 @@ audio.cpp 的 `external/ggml` 不是上游原样：它增加了 `GGML_TYPE_TQ2_1
   图片生成调用 `sd_cancel_generation`，audio.cpp 的 C ABI 没有取消接口。
 - 工具：`ggml_tav_status`、`llm_generate`、`image_generate`、`audio_transcribe`、
   `audio_speak`。读写本地路径的参数都声明了权限，由主程序权限中间件判定。
+- 模型配置里的 `params` 按用途交给上游：sd.cpp 作为上下文选项，audio.cpp 作为会话选项
+  （键原样保留，值转字符串）。语音识别因此可以换 VAD：模型 `params` 里写
+  `sense_asr.vad_model_path`，或工具参数 `vad_path` 临时指定；不配时用插件目录里的
+  silero_vad。
 
 ### 24.4 自检程序
 
