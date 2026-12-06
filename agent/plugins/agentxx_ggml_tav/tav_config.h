@@ -29,9 +29,8 @@ enum class EngineKind {
 /// 引擎名的稳定写法（配置与状态输出共用）：llama-cpp / stable-diffusion-cpp / audio-cpp
 std::string_view engineName(EngineKind kind) noexcept;
 
-/// 解析引擎名。只接受完整写法；旧简写仍能解析，但会通过 `legacy` 告诉调用方，
-/// 由调用方给出“请改写成完整名”的提示。
-bool parseEngineName(std::string_view text, EngineKind& out, bool* legacy = nullptr) noexcept;
+/// 解析引擎名；只接受 llama-cpp / stable-diffusion-cpp / audio-cpp
+bool parseEngineName(std::string_view text, EngineKind& out) noexcept;
 
 /// 模型种类：决定工具把它当成哪一类任务
 enum class ModelKind {
@@ -55,6 +54,9 @@ enum class ModelLoadMode {
 };
 
 /// 一条模型配置
+///
+/// `engine` / `path` 必填，其余参数都放在配置的 `args` 里，键名与上游命令行一致；
+/// 结构体里的字段就是解析结果。
 struct ModelSpec {
     std::string name; ///< 唯一名，工具用 `model` 参数指定
     EngineKind  engine{EngineKind::LlamaCpp};

@@ -25,13 +25,7 @@ std::string_view engineName(EngineKind kind) noexcept {
     return "llama-cpp";
 }
 
-bool parseEngineName(std::string_view text, EngineKind& out, bool* legacy) noexcept {
-    if (text.empty()) {
-        return false;
-    }
-    if (legacy != nullptr) {
-        *legacy = false;
-    }
+bool parseEngineName(std::string_view text, EngineKind& out) noexcept {
     if (text == "llama-cpp") {
         out = EngineKind::LlamaCpp;
         return true;
@@ -42,28 +36,6 @@ bool parseEngineName(std::string_view text, EngineKind& out, bool* legacy) noexc
     }
     if (text == "audio-cpp") {
         out = EngineKind::AudioCpp;
-        return true;
-    }
-    // 旧简写还能用，但调用方会提示改成完整名
-    if (text == "llama" || text == "llm" || text == "text") {
-        out    = EngineKind::LlamaCpp;
-        if (legacy != nullptr) {
-            *legacy = true;
-        }
-        return true;
-    }
-    if (text == "sd" || text == "diffusion" || text == "image" || text == "video") {
-        out    = EngineKind::StableDiffusionCpp;
-        if (legacy != nullptr) {
-            *legacy = true;
-        }
-        return true;
-    }
-    if (text == "audio" || text == "audiocpp" || text == "asr" || text == "tts") {
-        out    = EngineKind::AudioCpp;
-        if (legacy != nullptr) {
-            *legacy = true;
-        }
         return true;
     }
     return false;
@@ -166,24 +138,20 @@ bool isTtsTask(std::string_view task) {
            task == "design" || task == "s2s" || task == "vc";
 }
 
-/// 参数名统一成小写、下划线换连字符，便于同时接受 --ctx-size 与 ctx_size。
-/// 带点的键直接放行：那是上游的选项表键（如 `sample.steps`）或限定名
-/// （如 `sense_asr.vad_model_path`），改了就找不到。
-bool isDottedKey(std::string_view key) {
-    return key.find('.') != std::string_view::npos;
-}
-
-std::string normalizeKey(std::string_view key) {
+/// 参数值（不是参数名）统一小写，便于接受 auto / Auto 这类写法
+std::string normalizeValue(std::string_view text) {
     std::string out;
-    out.reserve(key.size());
-    for (const char ch : key) {
-        if (ch == '_') {
-            out.push_back('-');
-        } else {
-            out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
-        }
+    out.reserve(text.size());
+    for (const char ch : text) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
     }
     return out;
+}
+
+/// 带点的键是上游的选项表键（如 `sample.steps`）或限定名（如
+/// `sense_asr.vad_model_path`），原样交给上游。
+bool isDottedKey(std::string_view key) {
+    return key.find('.') != std::string_view::npos;
 }
 
 bool readInt(const Json& value, int64_t& out) {
@@ -234,7 +202,7 @@ bool readBool(const Json& value, bool& out) {
         return true;
     }
     if (value.is_string()) {
-        const std::string text = normalizeKey(value.get_string_view());
+        const std::string text = normalizeValue(value.get_string_view());
         if (text == "true" || text == "yes" || text == "on" || text == "1") {
             out = true;
             return true;
@@ -278,7 +246,7 @@ bool stringifyOption(const Json& value, std::string& out) {
 
 /// `--load-mode` 的取值
 bool parseLoadMode(std::string_view text, ModelLoadMode& out) {
-    const std::string key = normalizeKey(text);
+    const std::string key = normalizeValue(text);
     if (key == "auto") {
         out = ModelLoadMode::Auto;
         return true;
@@ -321,7 +289,7 @@ bool parseFlashAttn(const Json& value, int32_t& out) {
         return true;
     }
     if (value.is_string()) {
-        const std::string key = normalizeKey(value.get_string_view());
+        const std::string key = normalizeValue(value.get_string_view());
         if (key == "auto") {
             out = -1;
             return true;
@@ -344,7 +312,7 @@ void warnArg(std::vector<std::string>& warnings, std::string_view model, std::st
     );
 }
 
-/// llama.cpp 的命令行参数；键名已归一化（小写、下划线换连字符）
+/// llama.cpp 的命令行参数；键名原样比较，不转换大小写与下划线
 bool applyLlamaArg(
     ModelSpec&                  model,
     std::string_view            key,
@@ -355,9 +323,8 @@ bool applyLlamaArg(
     double      doubleValue = 0.0;
     bool        boolValue   = false;
     std::string text;
-    const auto  name = [&model](std::string_view k) { return "model '" + model.name + "': args." + std::string{k}; };
 
-    if (key == "ctx-size" || key == "n-ctx" || key == "context") {
+    if (key == "ctx-size") {
         if (!readInt(value, intValue)) {
             warnArg(warnings, model.name, key, "should be an integer");
             return true;
@@ -365,7 +332,7 @@ bool applyLlamaArg(
         model.context = static_cast<int32_t>(intValue);
         return true;
     }
-    if (key == "n-gpu-layers" || key == "gpu-layers" || key == "ngl") {
+    if (key == "n-gpu-layers") {
         if (!readInt(value, intValue)) {
             warnArg(warnings, model.name, key, "should be an integer");
             return true;
@@ -389,7 +356,7 @@ bool applyLlamaArg(
         model.threadsBatch = static_cast<int32_t>(intValue);
         return true;
     }
-    if (key == "batch-size" || key == "n-batch") {
+    if (key == "batch-size") {
         if (!readInt(value, intValue)) {
             warnArg(warnings, model.name, key, "should be an integer");
             return true;
@@ -397,7 +364,7 @@ bool applyLlamaArg(
         model.batchSize = static_cast<int32_t>(intValue);
         return true;
     }
-    if (key == "ubatch-size" || key == "n-ubatch") {
+    if (key == "ubatch-size") {
         if (!readInt(value, intValue)) {
             warnArg(warnings, model.name, key, "should be an integer");
             return true;
@@ -405,7 +372,7 @@ bool applyLlamaArg(
         model.ubatchSize = static_cast<int32_t>(intValue);
         return true;
     }
-    if (key == "n-predict" || key == "max-tokens") {
+    if (key == "n-predict") {
         if (!readInt(value, intValue)) {
             warnArg(warnings, model.name, key, "should be an integer");
             return true;
@@ -413,7 +380,7 @@ bool applyLlamaArg(
         model.maxTokens = static_cast<int32_t>(intValue);
         return true;
     }
-    if (key == "temp" || key == "temperature") {
+    if (key == "temp") {
         if (!readDouble(value, doubleValue)) {
             warnArg(warnings, model.name, key, "should be a number");
             return true;
@@ -493,7 +460,6 @@ bool applyLlamaArg(
         }
         return true;
     }
-    (void) name;
     return false;
 }
 
@@ -519,7 +485,7 @@ bool mapStableDiffusionArg(std::string_view key, std::string& optionKey) {
         optionKey = "batch_count";
         return true;
     }
-    if (key == "sampling-method" || key == "sampler") {
+    if (key == "sampling-method") {
         optionKey = "sample.method";
         return true;
     }
@@ -632,7 +598,7 @@ bool applyAudioArg(ModelSpec& model, std::string_view key, const Json& value, st
         model.voiceId = std::move(text);
         return true;
     }
-    if (key == "voice-ref" || key == "voice-path") {
+    if (key == "voice-ref") {
         if (!readString(value, text)) {
             warnArg(warnings, model.name, key, "should be a string");
             return true;
@@ -686,26 +652,12 @@ void parseModelArgs(const Json& args, ModelSpec& model, std::vector<std::string>
         return;
     }
     for (auto [rawKey, value] : args.items()) {
-        const std::string key = std::string{rawKey};
-        if (key == "keep_resident" || key == "keep-resident") {
-            model.keepResident = boolOf(args, rawKey, model.keepResident);
-            continue;
-        }
-        if (key == "idle_release_ms" || key == "idle-release-ms") {
-            model.idleReleaseMs = intOf(args, rawKey, model.idleReleaseMs);
-            continue;
-        }
-        if (key == "estimated_mb" || key == "estimated-mb") {
-            model.estimatedBytes = mbToBytes(numOf(args, rawKey, 0.0));
-            continue;
-        }
-
-        const bool        dotted    = isDottedKey(key);
-        const std::string normalized = dotted ? std::string{} : normalizeKey(key);
+        const std::string key    = std::string{rawKey};
+        const bool        dotted = isDottedKey(key);
 
         switch (model.engine) {
             case EngineKind::LlamaCpp:
-                if (!dotted && applyLlamaArg(model, normalized, value, warnings)) {
+                if (!dotted && applyLlamaArg(model, key, value, warnings)) {
                     break;
                 }
                 warnArg(warnings, model.name, key, "is not a llama.cpp parameter");
@@ -714,7 +666,7 @@ void parseModelArgs(const Json& args, ModelSpec& model, std::vector<std::string>
                 std::string optionKey;
                 if (dotted) {
                     putOption(model, key, value);
-                } else if (mapStableDiffusionArg(normalized, optionKey)) {
+                } else if (mapStableDiffusionArg(key, optionKey)) {
                     putOption(model, optionKey, value);
                 } else {
                     // 其余按 stable-diffusion.cpp 选项表的键原样交给上游
@@ -723,7 +675,7 @@ void parseModelArgs(const Json& args, ModelSpec& model, std::vector<std::string>
                 break;
             }
             case EngineKind::AudioCpp:
-                if (!dotted && applyAudioArg(model, normalized, value, warnings)) {
+                if (!dotted && applyAudioArg(model, key, value, warnings)) {
                     break;
                 }
                 if (dotted) {
@@ -787,10 +739,6 @@ bool parseModel(
     }
     model.path = strOf(item, "path");
     if (model.path.empty()) {
-        // 兼容 llama.cpp 风格的 --model 写法
-        model.path = strOf(item, "model");
-    }
-    if (model.path.empty()) {
         error = "model '" + model.name + "' has no path";
         return false;
     }
@@ -800,25 +748,16 @@ bool parseModel(
         error = "model '" + model.name + "' has no engine (llama-cpp / stable-diffusion-cpp / audio-cpp)";
         return false;
     }
-    {
-        bool legacy = false;
-        if (!parseEngineName(engineText, model.engine, &legacy)) {
-            error = "model '" + model.name + "' has unknown engine '" + engineText
-                    + "' (use llama-cpp / stable-diffusion-cpp / audio-cpp)";
-            return false;
-        }
-        if (legacy) {
-            warnings.push_back(
-                "model '" + model.name + "': engine '" + engineText + "' is a shorthand, write '"
-                + std::string{engineName(model.engine)} + "' instead"
-            );
-        }
+    if (!parseEngineName(engineText, model.engine)) {
+        error = "model '" + model.name + "' has unknown engine '" + engineText
+                + "' (use llama-cpp / stable-diffusion-cpp / audio-cpp)";
+        return false;
     }
 
     // 顶层保留的池参数；其余参数一律走 args
-    model.keepResident   = boolOf(item, "keep_resident", boolOf(item, "keep-resident", false));
-    model.idleReleaseMs  = intOf(item, "idle_release_ms", intOf(item, "idle-release-ms", -1));
-    model.estimatedBytes = mbToBytes(numOf(item, "estimated_mb", numOf(item, "estimated-mb", 0.0)));
+    model.keepResident   = boolOf(item, "keep_resident", false);
+    model.idleReleaseMs  = intOf(item, "idle_release_ms", -1);
+    model.estimatedBytes = mbToBytes(numOf(item, "estimated_mb", 0.0));
 
     if (item.contains("args")) {
         parseModelArgs(item["args"], model, warnings);

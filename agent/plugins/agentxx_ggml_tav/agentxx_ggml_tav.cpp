@@ -23,7 +23,6 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -72,39 +71,6 @@ std::string normalizePath(std::string_view workDir, std::string_view path) {
         value = pathFromUtf8(workDir) / value;
     }
     return pathToUtf8(value.lexically_normal());
-}
-
-/// 工具参数读值：同一含义同时支持上游写法的名字与旧名字，先读前者。
-std::optional<int64_t> argInt(ArgReader& reader, const char* primary, const char* alias = nullptr) {
-    if (auto value = reader.get<int64_t>(primary); value) {
-        return value;
-    }
-    if (alias != nullptr) {
-        if (auto value = reader.get<int64_t>(alias); value) {
-            return value;
-        }
-    }
-    return std::nullopt;
-}
-
-std::optional<double> argNumber(ArgReader& reader, const char* primary, const char* alias = nullptr) {
-    if (auto value = reader.get<double>(primary); value) {
-        return value;
-    }
-    if (alias != nullptr) {
-        if (auto value = reader.get<double>(alias); value) {
-            return value;
-        }
-    }
-    return std::nullopt;
-}
-
-std::optional<std::string> argString(ArgReader& reader, const char* primary, const char* alias = nullptr) {
-    auto value = reader.get<std::string>(primary);
-    if (!value && alias != nullptr) {
-        value = reader.get<std::string>(alias);
-    }
-    return value;
 }
 
 /// 按种类挑模型：给了名字就校验种类；没给时要求该种类只有一个候选
@@ -387,7 +353,7 @@ asio::awaitable<void> mountSetupAsync(
                     return ToolResult::fail("prompt is required");
                 }
                 std::string      error;
-                const ModelSpec* spec = pickModel(*config, ModelKind::Text, argString(reader, "model").value_or(""), error);
+                const ModelSpec* spec = pickModel(*config, ModelKind::Text, reader.get<std::string>("model").value_or(""), error);
                 if (spec == nullptr) {
                     return ToolResult::fail(error);
                 }
@@ -395,31 +361,31 @@ asio::awaitable<void> mountSetupAsync(
                 // 工具参数覆盖模型 args；没给就用模型配置
                 LlmRequest request;
                 request.prompt = std::move(prompt);
-                request.system = argString(reader, "system").value_or("");
-                request.maxTokens = static_cast<int32_t>(argInt(reader, "n_predict", "max_tokens").value_or(0));
+                request.system = reader.get<std::string>("system").value_or("");
+                request.maxTokens = static_cast<int32_t>(reader.get<int64_t>("n_predict").value_or(0));
                 if (request.maxTokens <= 0) {
                     request.maxTokens = spec->maxTokens;
                 }
                 if (request.maxTokens <= 0) {
                     request.maxTokens = 512;
                 }
-                const double temperature = argNumber(reader, "temp", "temperature").value_or(-1.0);
+                const double temperature = reader.get<double>("temp").value_or(-1.0);
                 request.temperature = temperature >= 0.0
                                           ? static_cast<float>(temperature)
                                           : (spec->temperature >= 0.0f ? spec->temperature : 0.8f);
-                const double topP = argNumber(reader, "top_p").value_or(-1.0);
+                const double topP = reader.get<double>("top_p").value_or(-1.0);
                 request.topP      = topP >= 0.0
                                         ? static_cast<float>(topP)
                                         : (spec->topP >= 0.0f ? spec->topP : 0.95f);
-                const int64_t topK = argInt(reader, "top_k").value_or(0);
+                const int64_t topK = reader.get<int64_t>("top_k").value_or(0);
                 request.topK       = static_cast<int32_t>(topK > 0 ? topK : spec->topK);
                 if (request.topK <= 0) {
                     request.topK = 40;
                 }
                 request.seed = static_cast<uint32_t>(
-                    std::max<int64_t>(0, argInt(reader, "seed").value_or(spec->seed))
+                    std::max<int64_t>(0, reader.get<int64_t>("seed").value_or(spec->seed))
                 );
-                request.chatTemplate = argString(reader, "chat_template").value_or(spec->chatTemplate);
+                request.chatTemplate = reader.get<std::string>("chat_template").value_or(spec->chatTemplate);
                 request.stop         = reader.get<std::vector<std::string>>("stop").value_or(std::vector<std::string>{});
                 JobOutcome outcome = runJob(
                     c,
@@ -484,18 +450,18 @@ asio::awaitable<void> mountSetupAsync(
                     return ToolResult::fail("output_path is required");
                 }
                 // 0 / 负数表示没指定，让模型 args 里的选项表键决定
-                request.width      = static_cast<int32_t>(argInt(reader, "width").value_or(0));
-                request.height     = static_cast<int32_t>(argInt(reader, "height").value_or(0));
-                request.steps      = static_cast<int32_t>(argInt(reader, "steps").value_or(0));
-                request.batchCount = static_cast<int32_t>(argInt(reader, "batch_count").value_or(0));
-                request.cfgScale   = static_cast<float>(argNumber(reader, "cfg_scale").value_or(-1.0));
-                if (const auto seed = argInt(reader, "seed"); seed) {
+                request.width      = static_cast<int32_t>(reader.get<int64_t>("width").value_or(0));
+                request.height     = static_cast<int32_t>(reader.get<int64_t>("height").value_or(0));
+                request.steps      = static_cast<int32_t>(reader.get<int64_t>("steps").value_or(0));
+                request.batchCount = static_cast<int32_t>(reader.get<int64_t>("batch_count").value_or(0));
+                request.cfgScale   = static_cast<float>(reader.get<double>("cfg_scale").value_or(-1.0));
+                if (const auto seed = reader.get<int64_t>("seed"); seed) {
                     request.seed = *seed;
                 }
-                request.sampler = argString(reader, "sampling_method", "sampler").value_or("");
+                request.sampler = reader.get<std::string>("sampling_method").value_or("");
 
                 std::string      error;
-                const ModelSpec* spec = pickModel(*config, ModelKind::Image, argString(reader, "model").value_or(""), error);
+                const ModelSpec* spec = pickModel(*config, ModelKind::Image, reader.get<std::string>("model").value_or(""), error);
                 if (spec == nullptr) {
                     return ToolResult::fail(error);
                 }
@@ -555,14 +521,14 @@ asio::awaitable<void> mountSetupAsync(
                 AsrRequest request;
                 request.audioPath = normalizePath(
                     workDir,
-                    argString(reader, "audio_path", "audio").value_or("")
+                    reader.get<std::string>("audio_path").value_or("")
                 );
-                request.language  = argString(reader, "language").value_or("");
+                request.language  = reader.get<std::string>("language").value_or("");
                 if (request.audioPath.empty()) {
                     return ToolResult::fail("audio_path is required");
                 }
                 std::string      error;
-                const ModelSpec* spec = pickModel(*config, ModelKind::Asr, argString(reader, "model").value_or(""), error);
+                const ModelSpec* spec = pickModel(*config, ModelKind::Asr, reader.get<std::string>("model").value_or(""), error);
                 if (spec == nullptr) {
                     return ToolResult::fail(error);
                 }
@@ -622,17 +588,17 @@ asio::awaitable<void> mountSetupAsync(
             agentRef,
             kToolTts,
             "Synthesize speech from text with a local audio.cpp model (text to speech) and save it as WAV. "
-            "Models that need a voice accept voice_id (built-in name) or voice_path (reference WAV).",
+            "Models that need a voice accept voice_id (built-in name) or voice_ref (reference WAV).",
             schema,
             onWorkerAsync([config, timeoutMs](TavPluginCtx& c, std::string_view argsJson, std::string_view, std::string_view workDir, const PluginxxCancelToken* cancel) -> ToolResult {
                 ArgReader    reader(argsJson);
                 TtsRequest   request;
                 request.text       = reader.get<std::string>("text").value_or("");
-                request.language   = argString(reader, "language").value_or("");
-                request.voiceId    = argString(reader, "voice_id").value_or("");
+                request.language   = reader.get<std::string>("language").value_or("");
+                request.voiceId    = reader.get<std::string>("voice_id").value_or("");
                 request.voicePath  = normalizePath(
                     workDir,
-                    argString(reader, "voice_ref", "voice_path").value_or("")
+                    reader.get<std::string>("voice_ref").value_or("")
                 );
                 request.outputPath = normalizePath(workDir, reader.get<std::string>("output_path").value_or(""));
                 if (request.text.empty()) {
@@ -642,7 +608,7 @@ asio::awaitable<void> mountSetupAsync(
                     return ToolResult::fail("output_path is required");
                 }
                 std::string      error;
-                const ModelSpec* spec = pickModel(*config, ModelKind::Tts, argString(reader, "model").value_or(""), error);
+                const ModelSpec* spec = pickModel(*config, ModelKind::Tts, reader.get<std::string>("model").value_or(""), error);
                 if (spec == nullptr) {
                     return ToolResult::fail(error);
                 }
