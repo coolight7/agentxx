@@ -105,13 +105,14 @@
     其余键（含带点的）原样交给上游；
   - `audio-cpp`：`family`、`task`、`mode`、`backend`、`device`、`threads`、`language`、
     `voice-id`、`voice-ref`、`session-option`、`load-option`；带点键算会话选项。
-- 引擎名改为完整写法 `llama-cpp` / `stable-diffusion-cpp` / `audio-cpp`；旧简写仍能解析，
-  但会在配置警告里提示改写。
+- 引擎名改为完整写法 `llama-cpp` / `stable-diffusion-cpp` / `audio-cpp`，只认全写；
+  简写、下划线键与旧参数名（含 `args` 里的池参数）按“插件未发布不保留兼容”一并删除，
+  写了会给配置错误或未知键警告。
 - llama 默认上下文从 4096 改为 32768（`ctx-size`），并支持 `batch-size` / `ubatch-size` /
   `threads-batch` / `load-mode` / `flash-attn` / `chat-template` 与采样默认值。
 - 工具参数同步上游叫法：`n_predict`、`temp`、`top_k`、`top_p`、`seed`、`chat_template`、
   `sampling_method`、`batch_count`、`voice_ref`；旧的 `max_tokens` / `temperature` /
-  `sampler` / `voice_path` 仍可作为别名读取。
+  `sampler` / `voice_path` 已删除，不作为别名读取。
 - 参数优先级：工具参数 > 模型 `args` > 上游默认值；sd 的生成默认值先铺 `args`
   里的选项表键，再用工具显式值覆盖。
 

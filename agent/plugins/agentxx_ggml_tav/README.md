@@ -102,7 +102,7 @@ plugin:
 | 字段 | 说明 |
 |---|---|
 | `name` | 唯一名，工具用 `model` 指定 |
-| `engine` | `llama-cpp` / `stable-diffusion-cpp` / `audio-cpp`（旧简写仍能解析，但会给提示） |
+| `engine` | `llama-cpp` / `stable-diffusion-cpp` / `audio-cpp` |
 | `path` | 模型文件；audio.cpp 也可以给目录。相对路径按插件数据目录解析 |
 | `kind` | `text` / `image` / `asr` / `tts`；留空按 engine 与 task 推断 |
 | `keep_resident` | 常驻，不参与换出 |
@@ -114,7 +114,7 @@ plugin:
 - **llama-cpp**：`ctx-size`（`-c`，默认 32768）、`n-gpu-layers`（`-ngl`）、`threads`（`-t`）、
   `threads-batch`、`batch-size`（`-b`）、`ubatch-size`（`-ub`）、`n-predict`（`-n`）、
   `temp`、`top-k`、`top-p`、`seed`、`chat-template`、`mmap` / `mlock` / `load-mode`、
-  `flash-attn`。带下划线的写法同样可用（`ctx_size`、`n_gpu_layers`）。
+  `flash-attn`。键名直接照搬上游，不另设别名。
 - **stable-diffusion-cpp**：`width`（`-W`）、`height`（`-H`）、`steps`、`cfg-scale`、`seed`、
   `batch-count`、`sampling-method`、`scheduler`、`vae`、`clip-l`、`t5xxl`、`control-net` 等；
   其余键按 sd 的选项表原样交给上游（如 `sample.scheduler`）。
@@ -122,8 +122,8 @@ plugin:
   `voice-id`、`voice-ref`；`session-option` / `load-option` 分别对应上游的会话选项与
   加载选项，带点的键（如 `sense_asr.vad_model_path`）也直接算作会话选项。
 
-同一个含义同时接受两种写法：上游的短横线名与本插件早期的下划线名。参数优先级：
-工具参数 > 模型 `args` > 上游默认值。
+参数优先级：工具参数 > 模型 `args` > 上游默认值；写错键名时，llama-cpp 与 audio-cpp 会给出
+配置警告（状态工具的 `config_warnings`），stable-diffusion-cpp 的其余键按选项表交给上游。
 
 内存预算是准入控制：加载前按“估算占用 + 预留”判断，空间不够时按 `lru` / `fifo`
 换出空闲模型；仍不够就报错，除非打开 `memory.allow_over_budget`。估算值与进程实际

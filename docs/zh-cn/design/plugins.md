@@ -3157,8 +3157,9 @@ audio.cpp 的 `external/ggml` 不是上游原样：它增加了 `GGML_TYPE_TQ2_1
   `audio_speak`。读写本地路径的参数都声明了权限，由主程序权限中间件判定。
 - 模型配置：每条模型只有 `name` / `engine` / `path` 必填，其余参数放在 `args` 里，
   键名与上游命令行一致（llama.cpp 的 `ctx-size` / `n-gpu-layers`，sd.cpp 的
-  `steps` / `cfg-scale`，audio.cpp 的 `family` / `session-option`）。引擎名写全：
-  `llama-cpp` / `stable-diffusion-cpp` / `audio-cpp`，旧简写仍能解析但会给出提示。
+  `steps` / `cfg-scale`，audio.cpp 的 `family` / `session-option`）。引擎名只认全写：
+  `llama-cpp` / `stable-diffusion-cpp` / `audio-cpp`，简写与旧参数名都已删除，写了会报
+  配置错误；`args` 里认不出的键，llama 与 audio 会给配置警告（sd 的键原样交给上游）。
 - llama 的默认上下文长度是 32768（`ctx-size`）；显存/内存紧张时在 `args` 里调小。
 - 模型 `args` 按用途交给上游：sd.cpp 的选项表键在加载时作上下文选项、生成时作默认值；
   audio.cpp 的 `session-option` 与带点键作为会话选项（键原样保留，值转字符串）。
