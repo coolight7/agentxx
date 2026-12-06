@@ -1,6 +1,7 @@
 /// 不依赖主程序的命令行自检：直接调用三个引擎适配器，用来确认链接与推理调用路径。
 ///
 ///   agentxx_ggml_tav_selftest --status
+///   agentxx_ggml_tav_selftest --config <args.json>
 ///   agentxx_ggml_tav_selftest --llm <model.gguf> [prompt]
 ///   agentxx_ggml_tav_selftest --image <model.safetensors> <output.png> [prompt]
 ///   agentxx_ggml_tav_selftest --asr <model-dir> <audio.wav>
@@ -14,11 +15,14 @@
 #include "engines/llama_engine.h"
 #include "engines/sd_engine.h"
 #include "runtime/ggml_env.h"
+#include "runtime/path_util.h"
 #include "tav_config.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <thread>
 
@@ -59,6 +63,45 @@ int runStatus() {
         static_cast<double>(GgmlEnv::hostTotalBytes()) / (1024.0 * 1024.0),
         static_cast<double>(GgmlEnv::processResidentBytes()) / (1024.0 * 1024.0)
     );
+    return 0;
+}
+
+int runConfig(const std::string& argument) {
+    std::string text = argument;
+    if (!text.empty() && text.front() != '{') {
+        std::ifstream file(pathFromUtf8(text), std::ios::binary);
+        if (!file) {
+            std::printf("cannot open config file: %s\n", argument.c_str());
+            return 1;
+        }
+        text.assign(
+            (std::istreambuf_iterator<char>(file)),
+            std::istreambuf_iterator<char>()
+        );
+    }
+    const TavConfigParse parsed = parseTavConfig(text);
+    for (const auto& warning : parsed.errors) {
+        std::printf("warning: %s\n", warning.c_str());
+    }
+    std::printf("models=%zu policy=%s budget_ratio=%.2f reserve_mb=%lld threads=%d\n",
+                parsed.config.models.size(),
+                parsed.config.memory.policy.c_str(),
+                parsed.config.memory.ramBudgetRatio,
+                static_cast<long long>(parsed.config.memory.reserveBytes / (1024 * 1024)),
+                parsed.config.devices.threads);
+    for (const auto& model : parsed.config.models) {
+        std::printf(
+            "  %s: engine=%s kind=%s path=%s family=%s task=%s context=%d estimated_mb=%.0f\n",
+            model.name.c_str(),
+            std::string{engineName(model.engine)}.c_str(),
+            std::string{modelKindName(model.kind)}.c_str(),
+            model.path.c_str(),
+            model.family.c_str(),
+            model.task.c_str(),
+            model.context,
+            static_cast<double>(estimateModelBytes(model)) / (1024.0 * 1024.0)
+        );
+    }
     return 0;
 }
 
@@ -172,7 +215,7 @@ int runAudio(bool tts, const std::string& modelPath, const std::string& inputOrO
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::printf("usage: %s --status | --llm <model.gguf> [prompt] | "
+        std::printf("usage: %s --status | --config <args.json|file> | --llm <model.gguf> [prompt] | "
                     "--image <model> <out.png> [prompt] | --asr <model-dir> <audio.wav> | "
                     "--tts <model-dir> <out.wav> <text>\n",
                     argv[0]);
@@ -181,6 +224,9 @@ int main(int argc, char** argv) {
     const std::string command = argv[1];
     if (command == "--status") {
         return runStatus();
+    }
+    if (command == "--config" && argc >= 3) {
+        return runConfig(argv[2]);
     }
     if (command == "--llm" && argc >= 3) {
         return runLlm(argv[2], argc >= 4 ? argv[3] : "Hello, reply in one short sentence.");

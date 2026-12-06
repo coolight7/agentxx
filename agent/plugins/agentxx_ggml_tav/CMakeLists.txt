@@ -258,4 +258,11 @@ if (AGENTXX_GGML_TAV_AUDIO AND _TAV_AUDIO_RUNTIME)
       "${_TAV_AUDIO_RUNTIME}"
       "${AGENTXX_EXEC_INSTALL_PREFIX}/plugins/${PLUGIN_NAME}/"
     COMMENT "Copy audiocpp runtime next to ${PLUGIN_NAME}")
+  # 语音识别默认用 audio.cpp 内置的 VAD（silero_vad）：它按“模块目录/assets/...”查找，
+  # 所以把这份小资源放在插件目录旁，插件从任何工作目录启动都能找到。
+  add_custom_command(TARGET ${PLUGIN_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+      "${_TAV_AUDIO_DIR}/assets/framework/models"
+      "${AGENTXX_EXEC_INSTALL_PREFIX}/plugins/${PLUGIN_NAME}/assets/framework/models"
+    COMMENT "Copy audio.cpp bundled VAD models next to ${PLUGIN_NAME}")
 endif ()
