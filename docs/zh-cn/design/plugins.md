@@ -3141,7 +3141,9 @@ audio.cpp 的 `external/ggml` 不是上游原样：它增加了 `GGML_TYPE_TQ2_1
   `cmake/audio_utf8.cmake`，给它的整个构建统一加，避免逐个模型补。
 - sd.cpp 的静态库里没有 `stb_image_write` 的实现，插件用 `runtime/stb_write_impl.cpp`
   单独编一份，`sd_engine` 才能写 PNG。
-- `audiocpp` 动态库在构建完成后复制到插件目录旁，插件加载时和它同目录。
+- `audiocpp` 动态库在构建完成后复制到插件目录旁，插件加载时和它同目录。Windows 的
+  `LoadLibrary` 不会在插件目录里找依赖，所以还要在主程序目录再放一份；Linux / macOS
+  由插件自带的 `$ORIGIN` / `@loader_path` 搜到同目录那一份。
 - audio.cpp 的内置 VAD（`assets/framework/models`，约 1.8MB）也在构建时复制到插件目录旁：
   它按“模块目录/assets/...”查找，放进插件目录后不受启动时工作目录影响。
 
@@ -3176,7 +3178,47 @@ cmake --build <build> --target agentxx_ggml_tav_selftest
 ```
 
 `--status` 打印三个上游版本、可见设备与内存；`--llm` / `--image` / `--asr` / `--tts`
-分别用给定模型跑一次，便于排查是模型、路径还是适配层的问题。调试构建生成的插件依赖
-ASan 运行库，单独运行自检程序时要把主程序目录加进 `PATH`。
+分别用给定模型跑一次，便于排查是模型、路径还是适配层的问题。`--panel` 打印侧边栏用的
+快照 JSON（只看配置与内存估算，不加载模型），改面板数据时先用它确认字段。调试构建
+生成的插件依赖 ASan 运行库，单独运行自检程序时要把主程序目录加进 `PATH`。
+
+### 24.5 侧边栏「本地推理」栏
+
+同一个动态库同时导出 `agentxx_client_plugin_*` 入口（`tav_client.cpp`），在 `panel`
+插槽上注册一份内容：id `agentxx_ggml_tav.models`，标题「本地推理」。面板内容：
+
+- 顶部两行是内存与队列摘要（常驻 / 预算 / 系统可用，当前任务与排队数）；
+- 下面每个配置的模型一个 `Collapse` 折叠分组，标题是 `名字 · 状态 · 估算占用`；
+  **默认全部折叠**，点标题展开。展开体是键值对：文件位置、引擎与类型、各引擎自己的
+  参数（上下文 / 批量 / 采样、尺寸 / 步数 / CFG、模型族 / 任务 / 声音）、估算占用、
+  常驻与空闲释放、已加载与最近使用、上次错误。
+
+折叠状态由客户端按 `Collapse.id`（`model:<名字>`）维护：插件每份快照都写
+`expanded: false`，用户点开之后重新推送不会把它收回去，而新出现的模型仍是折叠的。
+没有侧边栏的精简主程序上注册失败即为降级，agent 侧工具照常可用。
+
+**数据只有一条来源**：agent 侧把模型池与队列的当前状态整理成快照
+（`tav_panel_source.cpp`），发布到 `plugin.agentxx_ggml_tav.panel`；主程序转成
+`WirePluginData` 下发，client 侧订阅同名频道后重画。快照带结构版本 `v`（当前 1），
+客户端遇到更高版本只记一条警告并停在上一份内容上。
+
+**推送时机**（不做定时轮询）：
+
+- 队列每次变化（提交 / 开始执行 / 模型加载完 / 任务结束 / 空闲换出）时，插件在
+  `TaskQueue::setChangeHook` 里打一个脏标记，多次变化合并成一次推送；
+- 客户端晚接入：client 侧在 `agentxx.client.ready` 与
+  `agentxx.client.connection_state`（`connected`）时各发一次
+  `send_plugin_data("agentxx.client.plugin.agentxx_ggml_tav.refresh")`；agent 侧还订阅
+  主程序约定主题 `agentxx.agent.host.client_attached`，有客户端接上就补一份。
+
+**为什么要在主程序 IO 线程上发布**：插件接口表的 `publish` 是“投到主程序 IO 线程并等它
+执行”的同步调用，而工具执行期间主程序 IO 线程正在等插件交结果——在工具线程上直接发布
+两边会互等。现在队列线程只调 `request_driver`（任意线程可调、不阻塞）要一张 ticket，
+主程序在自己的 IO 线程上回调时再生成并发布快照；`stop` 时取消未执行的 ticket。
+
+代码分层：`tav_panel.h/.cpp` 是两端共用的协议与组件摆放（不引用引擎与模型池），
+`tav_panel_source.cpp` 只在 agent 侧用，`tav_client.cpp` 是 client 入口。面板流程与
+刷新请求在 `client_plugins` 模块的 13c 分组里测（插件未构建时跳过），快照内容用
+自检程序的 `--panel` 确认。
 
 详细配置示例与字段说明见插件目录的 [README](/agent/plugins/agentxx_ggml_tav/README.md)。

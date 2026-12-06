@@ -509,6 +509,8 @@ plugin:
     # - 每条模型只有 name / engine / path 必填; 其余参数放 args, 键名与各上游命令行一致
     # - 工具: ggml_tav_status(状态与预算) / llm_generate / image_generate /
     #         audio_transcribe / audio_speak; 参数说明见插件 README
+    # - 启用后 client 侧在侧边栏加一个「本地推理」栏: 每个模型的加载状态与参数,
+    #   默认全部折叠, 点标题展开
     - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_ggml_tav
       enabled: false
       args:
