@@ -460,6 +460,28 @@ static std::string findExamplePluginPath() {
     return findPluginPath("example_plugin");
 }
 
+/// 插件目录里是否真的有动态库产物（未构建的可选插件不能当作加载失败）
+static bool pluginDirReady(const std::string& path) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::is_directory(path, ec)) {
+        return false;
+    }
+    for (const auto& entry : fs::directory_iterator(path, ec)) {
+        if (!entry.is_regular_file(ec)) {
+            continue;
+        }
+        const std::string name = entry.path().filename().string();
+        if (name.rfind("lib", 0) == 0 && (name.size() > 4)
+            && (name.find(".dll") != std::string::npos
+                || name.find(".so") != std::string::npos
+                || name.find(".dylib") != std::string::npos)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// Mock UI 适配器: 记录信号 (线程安全)
 class MockPluginUiAdapter : public agentxx::plugin::PluginUiAdapter {
 public:
@@ -2042,6 +2064,124 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     const auto* p    = snap ? snap->contentOf(
                                                   agentxx::plugin::kClientUiSlotPanel,
                                                   "agentxx_chatbot.bots"
+                                              )
+                                           : nullptr;
+                    XX_TEST_EXPECT_TRUE(p == nullptr);
+                }
+            }
+        }
+    }
+
+    // ---- 13c. agentxx_ggml_tav client 插件: 侧边栏「本地推理」栏 ----
+    //  ggml_tav 默认不参与构建, 没编出来时跳过 (不能把"没编"当成加载失败)。
+    {
+        const auto tavPath = findPluginPath("agentxx_ggml_tav");
+        if (pluginDirReady(tavPath)) {
+            auto tavInst = co_await mgr->loadNativeAsync(tavPath);
+            XX_TEST_EXPECT_TRUE(tavInst != nullptr);
+            if (tavInst) {
+                auto tavPanel = [&]() -> std::string {
+                    auto        snap = mgr->uiContentSnapshot();
+                    const auto* p    = snap ? snap->contentOf(
+                                                  agentxx::plugin::kClientUiSlotPanel,
+                                                  "agentxx_ggml_tav.models"
+                                              )
+                                           : nullptr;
+                    return p != nullptr ? p->json : std::string{};
+                };
+                {
+                    auto        snap = mgr->uiContentSnapshot();
+                    const auto* p    = snap ? snap->contentOf(
+                                                  agentxx::plugin::kClientUiSlotPanel,
+                                                  "agentxx_ggml_tav.models"
+                                              )
+                                           : nullptr;
+                    XX_TEST_EXPECT_TRUE(p != nullptr);
+                    if (p != nullptr) {
+                        XX_TEST_EXPECT_EQ(p->title, std::string{"本地推理"});
+                    }
+                }
+                // 还没收到快照: 一行等待提示
+                XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                    return tavPanel().find("等待服务端数据") != std::string::npos;
+                }));
+
+                // 两个模型: 一个已加载并常驻, 一个加载失败; 队列正在跑一个任务
+                const auto snapshot = std::string{
+                    R"({"v":1,"tick":3,)"
+                    R"("memory":{"budgetMb":8192,"residentMb":469,"hostAvailableMb":20480,"processRssMb":512,"policy":"lru"},)"
+                    R"("queue":{"running":true,"pending":1,"maxPending":4,"current":"llm_generate","completed":2,"failed":0,"lastError":""},)"
+                    R"("errors":[],)"
+                    R"("models":[)"
+                    R"({"name":"qwen-local","engine":"llama-cpp","kind":"text","state":"resident","path":"D:/models/q.gguf","error":"","estimatedMb":469,)"
+                    R"("details":[{"k":"上下文","v":"32768"},{"k":"常驻","v":"是"}]},)"
+                    R"({"name":"asr-local","engine":"audio-cpp","kind":"asr","state":"unloaded","path":"D:/models/a.gguf","error":"load failed: bad file","estimatedMb":242,)"
+                    R"("details":[{"k":"模型族","v":"sense_asr"}]}]})"
+                };
+                agentxx::agent::WirePluginData panelData;
+                panelData.topic = "plugin.agentxx_ggml_tav.panel";
+                panelData.data   = snapshot;
+                mgr->onPluginData(panelData);
+                co_await drainPlugin(mgr, "agentxx_ggml_tav");
+                XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                    return tavPanel().find("qwen-local") != std::string::npos;
+                }));
+                {
+                    const std::string dump = tavPanel();
+                    // 顶部两行: 内存与队列摘要
+                    XX_TEST_EXPECT_TRUE(
+                        dump.find("内存: 常驻 469MB / 8.0GB") != std::string::npos
+                    );
+                    XX_TEST_EXPECT_TRUE(
+                        dump.find("系统: 可用 20.0GB · 进程 512MB") != std::string::npos
+                    );
+                    XX_TEST_EXPECT_TRUE(
+                        dump.find("队列: 正在 llm_generate · 排队 1") != std::string::npos
+                    );
+                    XX_TEST_EXPECT_TRUE(dump.find("完成 2") != std::string::npos);
+                    // 每个模型一个折叠分组, 默认折叠 (expanded 字段为 false)
+                    XX_TEST_EXPECT_TRUE(dump.find("Collapse") != std::string::npos);
+                    XX_TEST_EXPECT_TRUE(dump.find("\"expanded\":false") != std::string::npos);
+                    XX_TEST_EXPECT_TRUE(
+                        dump.find("\"id\":\"model:qwen-local\"") != std::string::npos
+                    );
+                    XX_TEST_EXPECT_TRUE(dump.find("已加载") != std::string::npos);
+                    XX_TEST_EXPECT_TRUE(dump.find("469MB") != std::string::npos);
+                    // 展开体里的参数与错误 (折叠只是渲染层不画, 文档里仍有内容)
+                    XX_TEST_EXPECT_TRUE(dump.find("上下文") != std::string::npos);
+                    XX_TEST_EXPECT_TRUE(dump.find("32768") != std::string::npos);
+                    XX_TEST_EXPECT_TRUE(dump.find("未加载") != std::string::npos);
+                    XX_TEST_EXPECT_TRUE(
+                        dump.find("load failed: bad file") != std::string::npos
+                    );
+                }
+
+                // 坏载荷不能清掉已有内容 (面板停在上一份快照)
+                agentxx::agent::WirePluginData broken;
+                broken.topic = "plugin.agentxx_ggml_tav.panel";
+                broken.data   = "not-json";
+                mgr->onPluginData(broken);
+                co_await drainPlugin(mgr, "agentxx_ggml_tav");
+                XX_TEST_EXPECT_TRUE(tavPanel().find("qwen-local") != std::string::npos);
+
+                // 连接就绪: 插件向上要一份快照 (send_plugin_data("refresh"))
+                const int upBefore = adapter->dataUpCount();
+                mgr->onConnStateChanged("connected", "100%");
+                co_await drainPlugin(mgr, "agentxx_ggml_tav");
+                XX_TEST_EXPECT_TRUE(adapter->dataUpCount() > upBefore);
+                XX_TEST_EXPECT_EQ(
+                    adapter->lastDataTopic(),
+                    std::string{"agentxx.client.plugin.agentxx_ggml_tav.refresh"}
+                );
+
+                // 卸载: 面板内容随之撤销
+                co_await mgr->unloadAsync("agentxx_ggml_tav");
+                XX_TEST_EXPECT_TRUE(mgr->find("agentxx_ggml_tav") == nullptr);
+                {
+                    auto        snap = mgr->uiContentSnapshot();
+                    const auto* p    = snap ? snap->contentOf(
+                                                  agentxx::plugin::kClientUiSlotPanel,
+                                                  "agentxx_ggml_tav.models"
                                               )
                                            : nullptr;
                     XX_TEST_EXPECT_TRUE(p == nullptr);

@@ -280,8 +280,9 @@ void ModelPool::release(ResidentModel* model) {
     model->lastUsedMs = nowMs();
 }
 
-void ModelPool::releaseIdle(int64_t now) {
+bool ModelPool::releaseIdle(int64_t now) {
     std::lock_guard<std::mutex> lock(mutex_);
+    bool                        unloaded = false;
     for (auto& entry : entries_) {
         if (!entry->resident || entry->resident->refs > 0 || entry->spec.keepResident) {
             continue;
@@ -292,8 +293,10 @@ void ModelPool::releaseIdle(int64_t now) {
         }
         if (idleMs > 0 && now - entry->resident->lastUsedMs >= idleMs) {
             unloadLocked(*entry);
+            unloaded = true;
         }
     }
+    return unloaded;
 }
 
 void ModelPool::unloadAll() {
@@ -343,6 +346,25 @@ std::string ModelPool::statusJson() const {
     }
     root["models"] = std::move(models);
     return root.dump(2);
+}
+
+std::vector<ModelState> ModelPool::states() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<ModelState>     out;
+    out.reserve(entries_.size());
+    for (const auto& entry : entries_) {
+        ModelState state;
+        state.name           = entry->spec.name;
+        state.resident       = entry->resident != nullptr;
+        state.loading        = entry->loading;
+        state.refs           = entry->resident ? entry->resident->refs : 0;
+        state.estimatedBytes = entry->estimatedBytes;
+        state.loadedAtMs     = entry->resident ? entry->resident->loadedAtMs : 0;
+        state.lastUsedMs     = entry->resident ? entry->resident->lastUsedMs : 0;
+        state.error          = entry->error;
+        out.push_back(std::move(state));
+    }
+    return out;
 }
 
 int64_t ModelPool::budgetBytes() const {

@@ -2,6 +2,7 @@
 ///
 ///   agentxx_ggml_tav_selftest --status
 ///   agentxx_ggml_tav_selftest --config <args.json>
+///   agentxx_ggml_tav_selftest --panel <args.json>
 ///   agentxx_ggml_tav_selftest --llm <model.gguf> [prompt]
 ///   agentxx_ggml_tav_selftest --image <model.safetensors> <output.png> [prompt]
 ///   agentxx_ggml_tav_selftest --asr <model-dir> <audio.wav>
@@ -16,8 +17,12 @@
 #include "engines/llama_engine.h"
 #include "engines/sd_engine.h"
 #include "runtime/ggml_env.h"
+#include "runtime/model_pool.h"
 #include "runtime/path_util.h"
+#include "runtime/task_queue.h"
 #include "tav_config.h"
+#include "tav_panel.h"
+#include "tav_panel_source.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -51,6 +56,23 @@ ModelSpec baseSpec(std::string name, const std::string& path) {
     return spec;
 }
 
+/// 参数可以是一段 JSON 文本，也可以是包含 JSON 的文件路径
+bool readConfigText(const std::string& argument, std::string& text) {
+    text = argument;
+    if (!text.empty() && text.front() != '{') {
+        std::ifstream file(pathFromUtf8(text), std::ios::binary);
+        if (!file) {
+            std::printf("cannot open config file: %s\n", argument.c_str());
+            return false;
+        }
+        text.assign(
+            (std::istreambuf_iterator<char>(file)),
+            std::istreambuf_iterator<char>()
+        );
+    }
+    return true;
+}
+
 int runStatus() {
     GgmlEnv env;
     env.ensureInitialized();
@@ -68,17 +90,9 @@ int runStatus() {
 }
 
 int runConfig(const std::string& argument) {
-    std::string text = argument;
-    if (!text.empty() && text.front() != '{') {
-        std::ifstream file(pathFromUtf8(text), std::ios::binary);
-        if (!file) {
-            std::printf("cannot open config file: %s\n", argument.c_str());
-            return 1;
-        }
-        text.assign(
-            (std::istreambuf_iterator<char>(file)),
-            std::istreambuf_iterator<char>()
-        );
+    std::string text;
+    if (!readConfigText(argument, text)) {
+        return 1;
     }
     const TavConfigParse parsed = parseTavConfig(text);
     for (const auto& warning : parsed.errors) {
@@ -109,7 +123,35 @@ int runConfig(const std::string& argument) {
             model.loadOptions.is_object() ? model.loadOptions.size() : 0,
             static_cast<double>(estimateModelBytes(model)) / (1024.0 * 1024.0)
         );
-    }    return 0;
+    }
+    return 0;
+}
+
+/// 侧边栏面板的快照（agent 侧发给客户端的那份 JSON）：只看配置与内存估算，不加载模型
+int runPanel(const std::string& argument) {
+    std::string text;
+    if (!readConfigText(argument, text)) {
+        return 1;
+    }
+    const TavConfigParse parsed = parseTavConfig(text);
+    for (const auto& warning : parsed.errors) {
+        std::printf("warning: %s\n", warning.c_str());
+    }
+
+    EngineSet engines; // 空实现：这里只需要模型池的预算与逐条运行态
+    ModelPool pool(parsed.config, std::move(engines), "");
+    TaskQueue queue(pool, parsed.config.queue, LogFn{});
+    PanelSnapshot snapshot = buildPanelSnapshot(
+        parsed.config.models,
+        parsed.config.memory,
+        parsed.config.devices,
+        pool,
+        queue,
+        parsed.errors
+    );
+    snapshot.tick = 1;
+    std::printf("%s\n", panelSnapshotJson(snapshot).c_str());
+    return 0;
 }
 
 int runLlm(const std::string& modelPath, const std::string& prompt) {
@@ -227,7 +269,8 @@ int runAudio(bool tts, const std::string& modelPath, const std::string& inputOrO
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::printf("usage: %s --status | --config <args.json|file> | --llm <model.gguf> [prompt] | "
+        std::printf("usage: %s --status | --config <args.json|file> | --panel <args.json|file> | "
+                    "--llm <model.gguf> [prompt] | "
                     "--image <model> <out.png> [prompt] | --asr <model-dir> <audio.wav> | "
                     "--tts <model-dir> <out.wav> <text>\n",
                     argv[0]);
@@ -239,6 +282,9 @@ int main(int argc, char** argv) {
     }
     if (command == "--config" && argc >= 3) {
         return runConfig(argv[2]);
+    }
+    if (command == "--panel" && argc >= 3) {
+        return runPanel(argv[2]);
     }
     if (command == "--llm" && argc >= 3) {
         return runLlm(argv[2], argc >= 4 ? argv[3] : "Hello, reply in one short sentence.");

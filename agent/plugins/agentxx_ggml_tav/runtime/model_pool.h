@@ -15,6 +15,18 @@
 
 namespace agentxx_ggml_tav {
 
+/// 一个模型的运行态（`states()` 返回的普通数据，不指向池内对象）
+struct ModelState {
+    std::string name;
+    bool        resident = false;
+    bool        loading  = false;
+    int32_t     refs     = 0;
+    int64_t     estimatedBytes = 0;
+    int64_t     loadedAtMs     = 0;
+    int64_t     lastUsedMs     = 0;
+    std::string error; ///< 上次加载失败原因
+};
+
 /// 一个已经加载的模型；指针在池存活期间有效
 struct ResidentModel {
     const ModelSpec*           spec = nullptr;
@@ -46,11 +58,14 @@ public:
     /// 引用计数减一
     void release(ResidentModel* model);
 
-    /// 释放空闲超时且不常驻的模型
-    void releaseIdle(int64_t nowMs);
+    /// 释放空闲超时且不常驻的模型；返回是否真的释放了至少一个
+    bool releaseIdle(int64_t nowMs);
 
     /// 释放全部模型（停止插件时调用）
     void unloadAll();
+
+    /// 逐条模型的运行态（内部加锁，任意线程可读）
+    std::vector<ModelState> states() const;
 
     /// 状态快照（JSON）
     std::string statusJson() const;

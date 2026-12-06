@@ -154,6 +154,9 @@ endif ()
 set(_TAV_SOURCES
   ${_TAV_DIR}/agentxx_ggml_tav.cpp
   ${_TAV_DIR}/tav_config.cpp
+  ${_TAV_DIR}/tav_panel.cpp
+  ${_TAV_DIR}/tav_panel_source.cpp
+  ${_TAV_DIR}/tav_client.cpp
   ${_TAV_DIR}/runtime/ggml_env.cpp
   ${_TAV_DIR}/runtime/model_pool.cpp
   ${_TAV_DIR}/runtime/stb_write_impl.cpp
@@ -212,8 +215,12 @@ endforeach()
 add_executable(${PLUGIN_NAME}_selftest EXCLUDE_FROM_ALL
   ${_TAV_DIR}/selftest.cpp
   ${_TAV_DIR}/tav_config.cpp
+  ${_TAV_DIR}/tav_panel.cpp
+  ${_TAV_DIR}/tav_panel_source.cpp
   ${_TAV_DIR}/runtime/ggml_env.cpp
+  ${_TAV_DIR}/runtime/model_pool.cpp
   ${_TAV_DIR}/runtime/stb_write_impl.cpp
+  ${_TAV_DIR}/runtime/task_queue.cpp
   ${_TAV_DIR}/engines/llama_engine.cpp
   ${_TAV_DIR}/engines/sd_engine.cpp
   ${_TAV_DIR}/engines/audio_engine.cpp
@@ -267,6 +274,16 @@ if (AGENTXX_GGML_TAV_AUDIO AND _TAV_AUDIO_RUNTIME)
       "${_TAV_AUDIO_RUNTIME}"
       "${AGENTXX_EXEC_INSTALL_PREFIX}/plugins/${PLUGIN_NAME}/"
     COMMENT "Copy audiocpp runtime next to ${PLUGIN_NAME}")
+  if (WIN32)
+    # Windows 的 LoadLibrary 只按“主程序目录 -> 系统目录 -> PATH”找依赖，不会搜插件
+    # 自己所在的目录；audiocpp.dll 还要在主程序目录放一份，插件才能被加载。
+    # Linux / macOS 由插件自带的 $ORIGIN / @loader_path 搜到同目录的那一份。
+    add_custom_command(TARGET ${PLUGIN_NAME} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${_TAV_AUDIO_RUNTIME}"
+        "${AGENTXX_EXEC_INSTALL_PREFIX}/"
+      COMMENT "Copy audiocpp runtime next to the main program (Windows loader)")
+  endif ()
   # 语音识别默认用 audio.cpp 内置的 VAD（silero_vad）：它按“模块目录/assets/...”查找，
   # 所以把这份小资源放在插件目录旁，插件从任何工作目录启动都能找到。
   add_custom_command(TARGET ${PLUGIN_NAME} POST_BUILD

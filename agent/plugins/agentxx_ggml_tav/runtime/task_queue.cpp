@@ -67,6 +67,21 @@ void TaskQueue::stop() {
     }
 }
 
+void TaskQueue::setChangeHook(std::function<void()> hook) {
+    changeHook_ = std::move(hook);
+}
+
+void TaskQueue::notifyChange() {
+    if (!changeHook_) {
+        return;
+    }
+    try {
+        changeHook_();
+    } catch (...) {
+        // 状态通知只是面板刷新：失败不影响任务执行，也不应把工作线程带下去
+    }
+}
+
 JobTicket TaskQueue::submit(std::string label, std::string model, JobFn fn, std::string& error) {
     JobTicket ticket;
     ticket.label  = label;
@@ -96,6 +111,8 @@ JobTicket TaskQueue::submit(std::string label, std::string model, JobFn fn, std:
         queue_.push_back(std::move(job));
     }
     cv_.notify_one();
+    // 排队条数变了（面板据此刷新）
+    notifyChange();
     return ticket;
 }
 
@@ -133,15 +150,19 @@ void TaskQueue::runLoop() {
                 if (!running_) {
                     return;
                 }
-                // 空闲时顺便释放超时未用的模型
+                // 空闲时顺便释放超时未用的模型（真的释放了才通知面板）
                 lock.unlock();
-                pool_.releaseIdle(nowMs());
+                if (pool_.releaseIdle(nowMs())) {
+                    notifyChange();
+                }
                 continue;
             }
             job = std::move(queue_.front());
             queue_.pop_front();
             current_ = job.label;
         }
+        // 队列少了一条、当前任务变了
+        notifyChange();
 
         JobOutcome outcome;
         CancelCheck cancel = [flag = job.cancel, stop = stopping_] {
@@ -170,6 +191,8 @@ void TaskQueue::runLoop() {
                 pool_.release(model);
             }
         }
+        // 模型可能刚加载完或加载失败
+        notifyChange();
 
         if (!outcome.ok && !outcome.canceled && !outcome.error.empty()) {
             if (log_) {
@@ -194,22 +217,37 @@ void TaskQueue::runLoop() {
         } catch (...) {
         }
         pool_.releaseIdle(nowMs());
+        // 当前任务清空、计数与最近错误已更新
+        notifyChange();
     }
 }
 
 std::string TaskQueue::statusJson() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    utilxx_base::Json           root = utilxx_base::Json::object();
-    root["running"]     = running_;
-    root["pending"]     = static_cast<int64_t>(queue_.size());
-    root["max_pending"] = policy_.maxPending;
-    root["current"]     = current_;
-    root["completed"]   = completed_;
-    root["failed"]      = failed_;
-    if (!lastError_.empty()) {
-        root["last_error"] = lastError_;
+    const QueueState current = state();
+    utilxx_base::Json root   = utilxx_base::Json::object();
+    root["running"]     = current.running;
+    root["pending"]     = static_cast<int64_t>(current.pending);
+    root["max_pending"] = static_cast<int64_t>(current.maxPending);
+    root["current"]     = current.current;
+    root["completed"]   = current.completed;
+    root["failed"]      = current.failed;
+    if (!current.lastError.empty()) {
+        root["last_error"] = current.lastError;
     }
     return root.dump(2);
+}
+
+QueueState TaskQueue::state() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    QueueState                  state;
+    state.running     = running_;
+    state.pending     = static_cast<int32_t>(queue_.size());
+    state.maxPending  = policy_.maxPending;
+    state.current     = current_;
+    state.completed   = completed_;
+    state.failed      = failed_;
+    state.lastError   = lastError_;
+    return state;
 }
 
 } // namespace agentxx_ggml_tav

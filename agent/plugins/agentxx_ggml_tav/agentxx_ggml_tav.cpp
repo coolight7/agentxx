@@ -17,8 +17,11 @@
 #include "runtime/path_util.h"
 #include "runtime/task_queue.h"
 #include "tav_config.h"
+#include "tav_panel.h"
+#include "tav_panel_source.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -41,12 +44,19 @@ constexpr std::string_view kToolImage  = "image_generate";
 constexpr std::string_view kToolAsr    = "audio_transcribe";
 constexpr std::string_view kToolTts    = "audio_speak";
 
+/// 主程序在有客户端接入/重连时发布的事件（总线主题 `agentxx.agent.host.client_attached`）
+///
+/// 晚接入的客户端据此立刻拿到一份当前快照，不用等下一次状态变化。
+constexpr std::string_view kClientAttachedTopic = "agentxx.agent.host.client_attached";
+
 /// 插件实例上下文（多实例约定：可变状态只放这里）
 struct TavPluginCtx : public PluginBase {
     std::mutex         mutex;
     TavConfig          config;
     std::string        dataDir;
     std::vector<std::string> configErrors;
+    /// 面板显示的模型表：基础配置 + 各次挂载按名字覆盖/追加的模型
+    std::vector<ModelSpec>   panelModels;
 
     std::unique_ptr<GgmlEnv>     env;
     std::unique_ptr<LlamaEngine> llama;
@@ -56,6 +66,19 @@ struct TavPluginCtx : public PluginBase {
     std::unique_ptr<TaskQueue>   queue;
 
     bool audioReady = false;
+
+    /* ---------- 侧边栏「本地推理」栏 ---------- */
+
+    /// 插件已启动（stop 后置 false，防止把回调落到已销毁的实例上）
+    std::atomic<bool> started{false};
+    /// 有一份新状态等着发布（多次变化合并成一次）
+    std::atomic<bool> panelDirty{false};
+    /// 已有一张驱动请求在路上
+    std::atomic<bool> panelDriverPending{false};
+    /// 进行中的驱动请求（stop 时取消）
+    std::atomic<PluginxxDriver*> panelDriver{nullptr};
+    /// 快照序号（只在主程序 IO 线程上递增）
+    uint32_t panelTick = 0;
 };
 
 bool tokenCanceled(const PluginxxCancelToken* token) {
@@ -168,6 +191,139 @@ LogFn makeLogFn(TavPluginCtx& ctx) {
     };
 }
 
+/* ==================== 侧边栏「本地推理」栏 ==================== *
+ *
+ * 数据只有一条来源：模型池与队列的当前状态。快照在**主程序 IO 线程**上生成并
+ * 发布——插件接口表的 `publish` 是"投到主程序 IO 线程并等它执行"的同步调用，
+ * 在工具线程上直接调会与正在等工具结果的主程序互等。
+ *
+ * 状态变化（提交任务 / 模型加载 / 任务结束 / 空闲换出）发生在队列线程上，那里
+ * 只把脏标记打上，再向调度表要一张驱动请求（任意线程可调、不阻塞），由主程序在
+ * 自己的 IO 线程上回调这里发布。多次变化合并成一次推送。
+ */
+
+/// 在 IO 线程上生成一份快照并发布
+void publishPanelSnapshot(TavPluginCtx& ctx) {
+    if (!ctx.pool || !ctx.queue || !ctx.iface.broadcasts) {
+        return;
+    }
+    std::vector<ModelSpec>   models;
+    MemoryPolicy             memory;
+    DevicePolicy             devices;
+    std::vector<std::string> errors;
+    {
+        std::lock_guard<std::mutex> lock(ctx.mutex);
+        models  = ctx.panelModels;
+        memory  = ctx.config.memory;
+        devices = ctx.config.devices;
+        errors  = ctx.configErrors;
+    }
+    PanelSnapshot snapshot =
+        buildPanelSnapshot(models, memory, devices, *ctx.pool, *ctx.queue, errors);
+    snapshot.tick          = ++ctx.panelTick;
+    const std::string json = panelSnapshotJson(snapshot);
+
+    auto topicSv = PluginStringView::from(kPanelTopic.data(), kPanelTopic.size());
+    auto jsonSv  = PluginStringView::from(json.data(), json.size());
+    publishPluginBroadcastNoWait(ctx.host, ctx.iface.broadcasts, topicSv, jsonSv);
+}
+
+void PLUGINXX_CALL onPanelDriveTicket(void* userData);
+
+/// 向主程序要一张驱动请求（非阻塞；已有一张在路上时不重复要）
+void requestPanelDrive(TavPluginCtx& ctx) {
+    if (!ctx.started.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (!ctx.host || !ctx.iface.scheduler || !ctx.iface.scheduler->request_driver) {
+        return;
+    }
+    if (ctx.panelDriverPending.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    PluginxxString err{nullptr, 0};
+    auto*          driver =
+        ctx.iface.scheduler->request_driver(ctx.host, &onPanelDriveTicket, &ctx, &err);
+    if (err.data != nullptr) {
+        // 实例正在关闭 / 启动尚未完成时会被拒绝：丢掉这一次就行，下一次状态变化
+        // 或客户端请求会重新申请，不必在日志里连篇累牍
+        ctx.log.debug(
+            std::string{kPluginName} + ": panel publish ticket rejected: "
+            + std::string{err.data, static_cast<size_t>(err.size)}
+        );
+        PluginString::free(ctx.host, &err);
+    }
+    if (driver == nullptr) {
+        ctx.panelDriverPending.store(false, std::memory_order_release);
+        return;
+    }
+    ctx.panelDriver.store(driver, std::memory_order_release);
+}
+
+/// 驱动回调（主程序 IO 线程）：发布待发快照
+void PLUGINXX_CALL onPanelDriveTicket(void* userData) {
+    auto* ctx = static_cast<TavPluginCtx*>(userData);
+    if (ctx == nullptr) {
+        return;
+    }
+    ctx->panelDriver.store(nullptr, std::memory_order_release);
+    ctx->panelDriverPending.store(false, std::memory_order_release);
+    if (!ctx->started.load(std::memory_order_acquire)) {
+        return;
+    }
+    // 先清脏标记再发布：发布期间新来的变化会重新申请一张 ticket
+    ctx->panelDirty.store(false, std::memory_order_release);
+    try {
+        publishPanelSnapshot(*ctx);
+    } catch (const std::exception& e) {
+        ctx->log.warn(std::string{kPluginName} + ": panel snapshot failed: " + e.what());
+    } catch (...) {
+        ctx->log.warn(std::string{kPluginName} + ": panel snapshot failed");
+    }
+    if (ctx->panelDirty.load(std::memory_order_acquire)) {
+        requestPanelDrive(*ctx);
+    }
+}
+
+/// 状态变了：推一份快照（短时间内多次变化合并成一次）
+void markPanelDirty(TavPluginCtx& ctx) {
+    if (!ctx.started.load(std::memory_order_acquire)) {
+        return;
+    }
+    ctx.panelDirty.store(true, std::memory_order_release);
+    requestPanelDrive(ctx);
+}
+
+/// 客户端请求刷新 / 有客户端接入（回调在主程序 IO 线程）
+void PLUGINXX_CALL onPanelRefreshEvent(const PluginxxStringView*, void* userData) {
+    if (auto* ctx = static_cast<TavPluginCtx*>(userData); ctx != nullptr) {
+        markPanelDirty(*ctx);
+    }
+}
+
+/// 订阅与面板有关的两条事件：客户端刷新请求、客户端接入
+asio::awaitable<void> subscribePanelEvents(TavPluginCtx& ctx) {
+    if (!ctx.host || !ctx.iface.broadcasts) {
+        co_return;
+    }
+    for (const std::string_view topic : {kPanelRefreshTopic, kClientAttachedTopic}) {
+        auto result = co_await subscribePluginBroadcastAsync(
+            ctx,
+            nullptr,
+            topic,
+            &onPanelRefreshEvent,
+            &ctx
+        );
+        if (!result.ok()) {
+            ctx.log.warn(
+                std::string{kPluginName} + ": subscribe '" + std::string{topic} + "' failed: "
+                + (result.accepted() ? std::string{result.text()} : result.startError)
+            );
+        }
+    }
+    co_return;
+}
+
 } // namespace
 
 /* ==================== 生命周期 ==================== */
@@ -209,6 +365,7 @@ asio::awaitable<void> startSetupAsync(TavPluginCtx& ctx) {
         std::lock_guard<std::mutex> lock(ctx.mutex);
         ctx.config       = parsed.config;
         ctx.configErrors = parsed.errors;
+        ctx.panelModels  = parsed.config.models;
     }
 
     ctx.env = std::make_unique<GgmlEnv>();
@@ -251,6 +408,8 @@ asio::awaitable<void> startSetupAsync(TavPluginCtx& ctx) {
             ctx.log.warn(std::string{kPluginName} + ": " + std::string{text});
         }
     );
+    // 队列里每次变化（排队 / 开始跑 / 模型加载完 / 空闲换出）都刷一次面板
+    ctx.queue->setChangeHook([&ctx] { markPanelDirty(ctx); });
     ctx.queue->start();
 
     std::string summary = "started: models=";
@@ -280,6 +439,11 @@ asio::awaitable<void> startSetupAsync(TavPluginCtx& ctx) {
             + ": no model is configured; set plugin args models in the yaml plugin list"
         );
     }
+
+    // 侧边栏面板: 先订阅客户端的刷新请求与接入事件，再推第一份快照
+    ctx.started.store(true, std::memory_order_release);
+    co_await subscribePanelEvents(ctx);
+    markPanelDirty(ctx);
     co_return;
 }
 
@@ -708,6 +872,23 @@ void* mountEntry(
         if (ctx.pool) {
             ctx.pool->addModels(config->models);
         }
+        // 面板要能看到这次挂载新增/覆盖的模型
+        {
+            std::lock_guard<std::mutex> lock(ctx.mutex);
+            for (const auto& model : config->models) {
+                auto existing = std::find_if(
+                    ctx.panelModels.begin(),
+                    ctx.panelModels.end(),
+                    [&model](const ModelSpec& item) { return item.name == model.name; }
+                );
+                if (existing == ctx.panelModels.end()) {
+                    ctx.panelModels.push_back(model);
+                } else {
+                    *existing = model;
+                }
+            }
+        }
+        markPanelDirty(ctx);
     }
 
     auto        later    = finishLater(notify);
@@ -715,6 +896,8 @@ void* mountEntry(
     ctx.spawn([later, agentRef, config](TavPluginCtx& c, OpCtl&) -> asio::awaitable<void> {
         try {
             co_await mountSetupAsync(c, agentRef, config);
+            // 挂载完成时插件已经是运行状态：这时推一份，晚接入的客户端能立刻看到模型
+            markPanelDirty(c);
             later.ok();
         } catch (const std::exception& e) {
             later.failed(e.what());
@@ -731,7 +914,15 @@ void unmountEntry(TavPluginCtx&, void*, const PluginxxOperatorNotify* notify, Pl
 }
 
 void stopEntry(TavPluginCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString*) {
-    // 先停队列（它可能正在跑一次推理），再释放模型，最后释放引擎。
+    // 先关面板：之后不再发布，已申请的驱动请求也不再落到本实例上
+    ctx.started.store(false, std::memory_order_release);
+    if (auto* driver = ctx.panelDriver.exchange(nullptr, std::memory_order_acq_rel);
+        driver != nullptr && ctx.iface.scheduler && ctx.iface.scheduler->cancel_driver) {
+        ctx.iface.scheduler->cancel_driver(driver);
+    }
+    ctx.panelDriverPending.store(false, std::memory_order_release);
+
+    // 再停队列（它可能正在跑一次推理），然后释放模型，最后释放引擎。
     if (ctx.queue) {
         ctx.queue->stop();
         ctx.queue.reset();
@@ -754,10 +945,11 @@ void stopEntry(TavPluginCtx& ctx, const PluginxxOperatorNotify* notify, Pluginxx
 AGENTXX_AGENT_PLUGIN_EXPORT(
     TavPluginCtx,
     "agentxx_ggml_tav",
-    "0.1.0",
+    "0.2.0",
     "Local text / audio / image inference: llama.cpp (text), audio.cpp (ASR/TTS), "
     "stable-diffusion.cpp (images), one shared model pool and task queue "
-    "(tools ggml_tav_status, llm_generate, image_generate, audio_transcribe, audio_speak)",
+    "(tools ggml_tav_status, llm_generate, image_generate, audio_transcribe, audio_speak); "
+    "client side adds a sidebar panel listing each model's state",
     startEntry,
     stopEntry,
     mountEntry,

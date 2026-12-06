@@ -29,6 +29,17 @@ struct JobOutcome {
     std::string output; ///< 任务的文本结果（由任务自己填）
 };
 
+/// 队列运行态（`state()` 返回的普通数据）
+struct QueueState {
+    bool        running    = false;
+    int32_t     pending    = 0;
+    int32_t     maxPending = 0;
+    std::string current; ///< 正在执行的任务名（空 = 空闲）
+    int64_t     completed = 0;
+    int64_t     failed    = 0;
+    std::string lastError;
+};
+
 /// 提交后的凭据
 struct JobTicket {
     std::shared_future<JobOutcome>     future;
@@ -56,8 +67,17 @@ public:
     /// 等待结果；超时会把任务的取消标记置位
     JobOutcome wait(const JobTicket& ticket, int64_t timeoutMs);
 
+    /// 登记状态变更回调（队列内容 / 正在跑的任务 / 模型加载与换出都会触发）
+    ///
+    /// 回调在队列工作线程或提交任务的线程上执行，必须很快返回且不要抛异常；
+    /// 侧边栏面板用它合并成一次快照推送。只在 [start] 前设置。
+    void setChangeHook(std::function<void()> hook);
+
     /// 队列状态（JSON）
     std::string statusJson() const;
+
+    /// 队列运行态（内部加锁，任意线程可读）
+    QueueState state() const;
 
 private:
     struct Job {
@@ -70,6 +90,9 @@ private:
     };
 
     void runLoop();
+
+    /// 通知一次状态变更（回调抛异常不向外传播，否则会杀死工作线程）
+    void notifyChange();
 
     ModelPool&                pool_;
     QueuePolicy               policy_;
@@ -86,6 +109,7 @@ private:
     int64_t                   completed_ = 0;
     int64_t                   failed_    = 0;
     std::string               lastError_;
+    std::function<void()>     changeHook_;
 };
 
 } // namespace agentxx_ggml_tav
