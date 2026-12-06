@@ -540,6 +540,7 @@ asio::awaitable<void> mountSetupAsync(
                           .string("text", "Text to speak.", true)
                           .string("model", "Model name from the plugin config; optional when only one TTS model is configured.")
                           .string("language", "Optional language hint, e.g. zh or en.")
+                          .string("voice_id", "Built-in voice name of the model, e.g. alba; empty uses the model default.")
                           .string("voice_path", "Optional reference WAV for voice cloning models.")
                           .string("output_path", "File path for the WAV output. Relative paths are resolved against the session working directory.", true)
                           .build();
@@ -547,13 +548,15 @@ asio::awaitable<void> mountSetupAsync(
             ctx,
             agentRef,
             kToolTts,
-            "Synthesize speech from text with a local audio.cpp model (text to speech) and save it as WAV.",
+            "Synthesize speech from text with a local audio.cpp model (text to speech) and save it as WAV. "
+            "Models that need a voice accept voice_id (built-in name) or voice_path (reference WAV).",
             schema,
             onWorkerAsync([config, timeoutMs](TavPluginCtx& c, std::string_view argsJson, std::string_view, std::string_view workDir, const PluginxxCancelToken* cancel) -> ToolResult {
                 ArgReader reader(argsJson);
                 TtsRequest request;
                 request.text       = reader.get<std::string>("text").value_or("");
                 request.language   = reader.get<std::string>("language").value_or("");
+                request.voiceId    = reader.get<std::string>("voice_id").value_or("");
                 request.voicePath  = normalizePath(workDir, reader.get<std::string>("voice_path").value_or(""));
                 request.outputPath = normalizePath(workDir, reader.get<std::string>("output_path").value_or(""));
                 if (request.text.empty()) {

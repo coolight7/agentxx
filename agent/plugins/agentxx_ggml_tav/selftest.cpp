@@ -9,6 +9,7 @@
 /// 可选环境变量：
 ///   TAV_SELFTEST_FAMILY   audio.cpp 模型族（默认 sense_asr / pocket_tts）
 ///   TAV_SELFTEST_TASK     audio.cpp 任务名（默认按命令取 asr / tts）
+///   TAV_SELFTEST_VOICE    TTS 内置声音名（例如 alba）
 #include "engines/audio_engine.h"
 #include "engines/llama_engine.h"
 #include "engines/sd_engine.h"
@@ -16,6 +17,7 @@
 #include "tav_config.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -151,6 +153,7 @@ int runAudio(bool tts, const std::string& modelPath, const std::string& inputOrO
     }
     TtsRequest request;
     request.text       = text;
+    request.voiceId    = std::getenv("TAV_SELFTEST_VOICE") ? std::getenv("TAV_SELFTEST_VOICE") : "";
     request.outputPath = inputOrOutput;
     TtsResult result;
     if (!model->speak(request, result, noCancel, error)) {

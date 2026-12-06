@@ -120,6 +120,9 @@ std::unique_ptr<ResidentModel> ModelPool::loadEntry(const Entry& entry, std::str
                 return nullptr;
             }
             break;
+        default:
+            error = "unknown engine for model '" + spec.name + "'";
+            return nullptr;
     }
     model->bytes = entry.estimatedBytes > 0 ? entry.estimatedBytes : 0;
     return model;

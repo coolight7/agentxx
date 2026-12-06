@@ -308,6 +308,9 @@ public:
             request.text.c_str(),
             request.language.empty() ? nullptr : request.language.c_str()
         );
+        if (status == AUDIOCPP_OK && !request.voiceId.empty()) {
+            status = audiocpp_request_set_voice_id(req, request.voiceId.c_str());
+        }
         if (status == AUDIOCPP_OK && !request.voicePath.empty()) {
             WavData voice;
             std::string voiceError;

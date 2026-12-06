@@ -66,13 +66,13 @@ plugin:
             family: sense_asr
             task: asr
             kind: asr
-            path: D:/models/sensevoice-small
+            path: D:/models/audio/sensevoice-small-q8-audiocpp-v1.gguf
           - name: tts
             engine: audio
             family: pocket_tts
             task: tts
             kind: tts
-            path: D:/models/pocket-tts
+            path: D:/models/audio/pocket-tts-english-q8_0.gguf
         memory:
           ram_budget_ratio: 0.6
           reserve_mb: 2048
@@ -117,7 +117,10 @@ plugin:
 | `llm_generate` | 文本生成 |
 | `image_generate` | 生成 PNG 图片 |
 | `audio_transcribe` | WAV 语音转文字 |
-| `audio_speak` | 文字转 WAV 语音 |
+| `audio_speak` | 文字转 WAV 语音；`voice_id` 选模型自带声音，`voice_path` 给参考音频 |
+
+pocket_tts 的内置声音取自模型同目录的 `embeddings/<voice_id>.safetensors`，
+例如 `alba.safetensors`；不传 `voice_id` 与 `voice_path` 时上游会报错。
 
 不指定 `model` 时，该种类必须只有一个候选，否则工具会列出候选名要求显式指定。
 读写的本地路径参数会声明读/写权限，由主程序权限中间件决定是否询问。

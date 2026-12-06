@@ -72,6 +72,7 @@ struct AsrResult {
 struct TtsRequest {
     std::string text;
     std::string language;
+    std::string voiceId;   ///< 模型内置声音名，可空
     std::string voicePath; ///< 参考音频，可空
     std::string outputPath;
 };

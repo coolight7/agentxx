@@ -156,15 +156,27 @@ bool tokenize(const llama_vocab* vocab, std::string_view text, bool addBos, std:
     return true;
 }
 
-/// 一批 token 从 `pos0` 开始写入 batch，并把最后一个 token 标成输出 logits
-void fillBatch(llama_batch_ext* batch, const llama_token* tokens, int32_t count, llama_pos pos0) {
+/// 一批 token 从 `pos0` 开始写入 batch；需要时把最后一个 token 标成输出 logits。
+/// 返回 false 表示 batch 放不下这批 token。
+bool fillBatch(
+    llama_batch_ext* batch,
+    const llama_token* tokens,
+    int32_t count,
+    llama_pos pos0,
+    bool logitsLast
+) {
     llama_batch_ext_clear(batch);
     for (int32_t i = 0; i < count; ++i) {
-        const int32_t    index = llama_batch_ext_add_token(batch, 0, tokens[i]);
-        const llama_pos  pos   = pos0 + i;
-        llama_batch_ext_set_pos(batch, index, &pos);
+        const int32_t   index = llama_batch_ext_add_token(batch, 0, tokens[i]);
+        const llama_pos pos   = pos0 + i;
+        if (index < 0 || !llama_batch_ext_set_pos(batch, index, &pos)) {
+            return false;
+        }
     }
-    llama_batch_ext_set_output_logits(batch, count - 1, true);
+    if (logitsLast) {
+        return llama_batch_ext_set_output_logits(batch, count - 1, true);
+    }
+    return true;
 }
 
 class LlamaModelImpl final : public LlmModel {
@@ -197,9 +209,11 @@ public:
 
         llama_context_params ctxParams = llama_context_default_params();
         ctxParams.n_ctx     = static_cast<uint32_t>(spec.context > 0 ? spec.context : 4096);
+        // 一次最多送多少 token：提示长度超过它时分批送，见 generate()
         ctxParams.n_batch   = std::min<uint32_t>(ctxParams.n_ctx, 2048);
-        ctxParams.n_threads = threads;
-        ctxParams.n_threads_batch = threads;
+        const int32_t modelThreads = spec.threads > 0 ? spec.threads : threads;
+        ctxParams.n_threads = modelThreads;
+        ctxParams.n_threads_batch = modelThreads;
         ctxParams.no_perf   = true;
         context_ = llama_init_from_model(model_, ctxParams);
         if (context_ == nullptr) {
@@ -207,7 +221,8 @@ public:
                     + std::to_string(ctxParams.n_ctx) + ")";
             return false;
         }
-        nCtx_ = static_cast<int32_t>(llama_n_ctx(context_));
+        nCtx_   = static_cast<int32_t>(llama_n_ctx(context_));
+        nBatch_ = static_cast<int32_t>(ctxParams.n_batch);
         return true;
     }
 
@@ -276,20 +291,34 @@ public:
         int32_t     generated  = 0;
         llama_pos   position   = 0;
 
-        fillBatch(batch, promptTokens.data(), static_cast<int32_t>(promptTokens.size()), position);
-        position += static_cast<llama_pos>(promptTokens.size());
+        // 提示可能比一次能送的最大 token 数长，按 nBatch_ 分批送入，只有最后一批要 logits。
+        for (size_t done = 0; done < promptTokens.size();) {
+            const int32_t chunk = std::min<int32_t>(
+                nBatch_,
+                static_cast<int32_t>(promptTokens.size() - done)
+            );
+            const bool last = done + static_cast<size_t>(chunk) >= promptTokens.size();
+            if (!fillBatch(batch, promptTokens.data() + done, chunk, position, last)) {
+                error = "failed to add the prompt tokens to the batch";
+                ok    = false;
+                break;
+            }
+            if (llama_process(context_, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
+                error = cancel() ? "canceled" : "llama_process failed on the prompt";
+                ok    = false;
+                break;
+            }
+            done += static_cast<size_t>(chunk);
+            position += static_cast<llama_pos>(chunk);
+        }
 
-        while (generated < maxTokens) {
+        while (ok && generated < maxTokens) {
             if (cancel()) {
                 error = "canceled";
                 ok    = false;
                 break;
             }
-            if (llama_process(context_, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
-                error = cancel() ? "canceled" : "llama_process failed";
-                ok    = false;
-                break;
-            }
+            // 先用上一步留下的 logits 采样；提示刚送完时取的就是提示最后一个 token 的 logits
             const llama_token token = llama_sampler_sample(sampler, context_, -1);
             if (llama_vocab_is_eog(vocab_, token)) {
                 break;
@@ -320,12 +349,22 @@ public:
                     break;
                 }
             }
-            if (stopped) {
+            if (stopped || generated >= maxTokens) {
                 break;
             }
 
-            fillBatch(batch, &token, 1, position);
+            // 把刚采样的 token 送回上下文，为下一次采样准备 logits
+            if (!fillBatch(batch, &token, 1, position, true)) {
+                error = "failed to add the generated token to the batch";
+                ok    = false;
+                break;
+            }
             position += 1;
+            if (llama_process(context_, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
+                error = cancel() ? "canceled" : "llama_process failed";
+                ok    = false;
+                break;
+            }
         }
 
         llama_set_abort_callback(context_, nullptr, nullptr);
@@ -346,6 +385,7 @@ private:
     llama_context*     context_ = nullptr;
     const llama_vocab* vocab_   = nullptr;
     int32_t            nCtx_    = 0;
+    int32_t            nBatch_  = 0;
 };
 
 } // namespace
