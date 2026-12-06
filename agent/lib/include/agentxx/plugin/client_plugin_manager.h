@@ -1204,6 +1204,18 @@ private:
     /// 重建声明式界面快照 (io 线程; 注册表改动后调一次)
     void publishUiContentSnapshot();
 
+    /// 解析一份内容 JSON 并按当前广播值求值属性绑定
+    ///
+    /// - 没有绑定 / 没有声明的广播时原样返回解析结果；
+    /// - 求值只读 `uiBroadcastValues_`，不碰插件代码。
+    utilxx_base::Json resolveUiContentJson(std::string_view json) const;
+
+    /// 这份内容是否依赖某个广播频道（`vars` 声明或绑定里的内联 `src`）
+    bool uiContentUsesTopic(std::string_view json, std::string_view topic) const;
+
+    /// 跨端插件广播的最近一份值（频道名 → payload），供界面绑定求值
+    std::map<std::string, utilxx_base::Json> uiBroadcastValues_;
+
     /// 一个变量的当前值 (JSON 文本; 未知变量给 `null`)
     /// - `scope` 非空时给工具行变量 (这次调用的数据)
     std::string clientUiVariableJson(

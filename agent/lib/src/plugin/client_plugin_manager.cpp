@@ -1789,6 +1789,32 @@ void ClientPluginManager::onPluginData(const agentxx::agent::WirePluginData& dat
 
     // 跨端插件数据: 主题就是频道全名 (`plugin.<插件名>.<事件>`), 原样发给订阅方
     publishClientChannel(data.topic, data.data);
+
+    // 界面绑定：记下这个频道的最近一份值；有内容依赖它时重算并推一份新快照
+    // （插件只发广播，不再重发界面 JSON）
+    try {
+        uiBroadcastValues_[data.topic] = utilxx_base::Json::parse(data.data);
+    } catch (...) {
+        uiBroadcastValues_[data.topic] = utilxx_base::Json{};
+    }
+    if (!uiContent_.contents().empty()) {
+        std::vector<std::pair<std::string, std::string>> affected; // (slot, 短 id)
+        for (const auto& [fullId, content] : uiContent_.contents()) {
+            (void)fullId;
+            if (uiContentUsesTopic(content.lastJson, data.topic)) {
+                affected.emplace_back(content.slot, content.id);
+            }
+        }
+        if (!affected.empty()) {
+            publishUiContentSnapshot();
+            // 内容没重发，但求值结果变了：通知界面重画
+            if (uiAdapter_) {
+                for (const auto& [slot, shortId] : affected) {
+                    uiAdapter_->onContentUpdated(slot, shortId);
+                }
+            }
+        }
+    }
 }
 
 // ==================== 内部 ====================

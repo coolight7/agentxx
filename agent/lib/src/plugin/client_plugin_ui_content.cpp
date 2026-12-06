@@ -7,7 +7,9 @@
 #include "pluginxx/host/table_op.h"
 #include "pluginxx/host/ui_content.h"
 #include "pluginxx/runtime/instance_base.h"
+#include "pluginxx/ui/expr.h"
 #include "pluginxx/ui/parse.h"
+#include "pluginxx/ui/resolve.h"
 #include "utilxx_base/json.h"
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"
@@ -209,6 +211,120 @@ std::shared_ptr<const ClientUiSnapshot> ClientPluginManager::uiContentSnapshot()
     return uiContentSnapshot_;
 }
 
+namespace {
+
+/// 收集内容依赖的广播频道（`vars` 声明 + 每个块绑定里的内联 `src`）
+void collectContentTopics(
+    const pluginxx::ui::Document&          doc,
+    std::vector<std::string>&              out
+) {
+    for (const auto& entry : doc.vars) {
+        if (!entry.second.empty()) {
+            out.push_back(entry.second);
+        }
+    }
+    std::function<void(const pluginxx::ui::Item&)> walk = [&](const pluginxx::ui::Item& item) {
+        for (const auto& bind : item.binds) {
+            if (!bind.src.empty()) {
+                out.push_back(bind.src);
+            }
+        }
+        for (const auto& child : item.children) {
+            walk(child);
+        }
+    };
+    for (const auto& block : doc.blocks) {
+        walk(block);
+    }
+}
+
+/// 有没有属性绑定（没有就不用求值）
+bool hasAnyBinding(const pluginxx::ui::Item& item) {
+    if (!item.binds.empty()) {
+        return true;
+    }
+    for (const auto& child : item.children) {
+        if (hasAnyBinding(child)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+utilxx_base::Json ClientPluginManager::resolveUiContentJson(const std::string_view json) const {
+    Json parsed = parseSafe(json);
+    if (parsed.is_null()) {
+        return parsed;
+    }
+    pluginxx::ui::ParseReport             parseReport;
+    pluginxx::ui::Limits                  limits;
+    const pluginxx::ui::Document          doc = pluginxx::ui::parseDocument(parsed, limits, &parseReport);
+    bool                                  bound = !doc.vars.empty();
+    for (const auto& block : doc.blocks) {
+        if (!bound && hasAnyBinding(block)) {
+            bound = true;
+        }
+    }
+    if (!bound) {
+        return parsed;
+    }
+
+    pluginxx::ui::BindEnv env;
+    env.enabled = true;
+    for (const auto& entry : doc.vars) {
+        const auto it = uiBroadcastValues_.find(entry.second);
+        env.vars.emplace_back(
+            entry.first,
+            pluginxx::ui::ExprValue::fromJson(it != uiBroadcastValues_.end() ? it->second : Json{})
+        );
+    }
+    std::vector<std::string> topics;
+    collectContentTopics(doc, topics);
+    for (const auto& topic : topics) {
+        const auto it = uiBroadcastValues_.find(topic);
+        env.topics.emplace_back(
+            topic,
+            pluginxx::ui::ExprValue::fromJson(it != uiBroadcastValues_.end() ? it->second : Json{})
+        );
+    }
+
+    pluginxx::ui::ResolveReport report;
+    const pluginxx::ui::Document resolved = pluginxx::ui::resolveDocument(doc, env, &report);
+    for (const auto& warning : report.warnings) {
+        XX_LOGW("[client_plugin] panel binding: {}", warning);
+    }
+    if (!resolved.title.empty() || !resolved.subtitle.empty()) {
+        // 带标题/副标题的内容保持对象形态
+        Json out = Json::object();
+        out["title"] = resolved.title.fallback; // 只在有字面文本时往返
+        out["subtitle"] = resolved.subtitle.fallback;
+        out["blocks"] = pluginxx::ui::dumpBlocks(resolved.blocks);
+        return out;
+    }
+    return pluginxx::ui::dumpBlocks(resolved.blocks);
+}
+
+bool ClientPluginManager::uiContentUsesTopic(
+    const std::string_view json,
+    const std::string_view topic
+) const {
+    if (json.empty()) {
+        return false;
+    }
+    const Json parsed = parseSafe(json);
+    if (parsed.is_null()) {
+        return false;
+    }
+    pluginxx::ui::ParseReport    parseReport;
+    pluginxx::ui::Limits         limits;
+    const pluginxx::ui::Document doc = pluginxx::ui::parseDocument(parsed, limits, &parseReport);
+    std::vector<std::string>     topics;
+    collectContentTopics(doc, topics);
+    return std::find(topics.begin(), topics.end(), topic) != topics.end();
+}
+
 void ClientPluginManager::publishUiContentSnapshot() {
     auto snapshot = std::make_shared<ClientUiSnapshot>();
     snapshot->entries.reserve(uiContent_.entries().size());
@@ -255,9 +371,13 @@ void ClientPluginManager::publishUiContentSnapshot() {
         view.json      = content.lastJson;
         if (!content.lastJson.empty()) {
             // 界面每帧都用它: 推快照时解析一次, 不在渲染线程里反复解析文本
-            view.parsed = parseSafe(content.lastJson);
+            // 有属性绑定时在这里按当前的广播值求值一次（插件不需要重发 JSON）
+            view.parsed = resolveUiContentJson(content.lastJson);
             if (!view.parsed.is_array() && !view.parsed.is_object()) {
                 view.parsed = Json::array();
+            } else if (view.parsed.dump() != parseSafe(content.lastJson).dump()) {
+                // 求值结果与原文不同: 让读文本的一方也看到当前值
+                view.json = view.parsed.dump();
             }
         }
         view.data = content.lastData;

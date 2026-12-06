@@ -9,7 +9,7 @@
   var ui = root.ui || (root.ui = {});
   var kit = ui.kit || (ui.kit = {});
   kit.kitVersion = 2;
-  kit.apiVersion = 4;
+  kit.apiVersion = 5;
   kit.defaultGap = 12;
   kit.cell = { width: 8, height: 20 };
 

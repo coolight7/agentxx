@@ -5652,6 +5652,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 }
                 const int revAfterFirst = c ? c->rev : 0;
 
+
                 // 主动推送: 不等生成函数, 版本号 +1 且内容换成推来的那份
                 const int32_t pushed = mgrUi->pushUiContent(
                     instGen.get(),
@@ -5668,6 +5669,65 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     if (c2) {
                         XX_TEST_EXPECT_TRUE(c2->json.find("pushed") != std::string::npos);
                         XX_TEST_EXPECT_EQ(c2->rev, revAfterFirst + 1);
+                    }
+                }
+
+                // 属性绑定: 插件发广播后框架自己重算属性, 不需要插件重发界面 JSON
+                {
+                    const std::string boundJson =
+                        R"JSON({"json":{"vars":{"m":"plugin.testmod.state"},"blocks":[)JSON"
+                        R"JSON({"kind":"Text","text":{"$bind":"coalesce(lookup(m.items,\"id\",\"a\").n, \"静止\")"}},)JSON"
+                        R"JSON({"kind":"Collapse","id":"c1","title":"行走","expanded":false,)JSON"
+                        R"JSON("loading":{"$bind":"lookup(m.items,\"id\",\"a\").running == true"}}]}})JSON";
+                    XX_TEST_EXPECT_EQ(
+                        mgrUi->pushUiContent(instGen.get(), "sys", boundJson),
+                        PLUGINXX_RESULT_OK
+                    );
+                    // 还没收到广播: 表达式取不到值, 用 coalesce 的另一支
+                    {
+                        auto        s = mgrUi->uiContentSnapshot();
+                        const auto* b = s ? s->contentOf("agentxx.client.status", "sys") : nullptr;
+                        XX_TEST_EXPECT_TRUE(b != nullptr);
+                        if (b) {
+                            XX_TEST_EXPECT_TRUE(b->json.find("静止") != std::string::npos);
+                            XX_TEST_EXPECT_TRUE(
+                                b->json.find("\"loading\":true") == std::string::npos
+                            );
+                        }
+                    }
+                    // 插件发布广播: 框架重新求值, 内容跟着变
+                    agentxx::agent::WirePluginData modData;
+                    modData.topic = "plugin.testmod.state";
+                    modData.data  = R"({"items":[{"id":"a","n":5,"running":true}]})";
+                    mgrUi->onPluginData(modData);
+                    {
+                        auto        s = mgrUi->uiContentSnapshot();
+                        const auto* b = s ? s->contentOf("agentxx.client.status", "sys") : nullptr;
+                        XX_TEST_EXPECT_TRUE(b != nullptr);
+                        if (b) {
+                            XX_TEST_EXPECT_TRUE(b->json.find("\"text\":\"5\"") != std::string::npos);
+                            XX_TEST_EXPECT_TRUE(
+                                b->json.find("\"loading\":true") != std::string::npos
+                            );
+                        }
+                    }
+                    // 无关的频道不触发重算
+                    const std::string before = [&] {
+                        auto        s = mgrUi->uiContentSnapshot();
+                        const auto* b = s ? s->contentOf("agentxx.client.status", "sys") : nullptr;
+                        return b != nullptr ? b->json : std::string{};
+                    }();
+                    agentxx::agent::WirePluginData other;
+                    other.topic = "plugin.other.state";
+                    other.data  = R"({"items":[{"id":"a","n":9,"running":false}]})";
+                    mgrUi->onPluginData(other);
+                    {
+                        auto        s = mgrUi->uiContentSnapshot();
+                        const auto* b = s ? s->contentOf("agentxx.client.status", "sys") : nullptr;
+                        XX_TEST_EXPECT_TRUE(b != nullptr);
+                        if (b) {
+                            XX_TEST_EXPECT_EQ(b->json, before);
+                        }
                     }
                 }
 

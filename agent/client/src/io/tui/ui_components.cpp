@@ -2,6 +2,7 @@
 
 #include "agentxx-client/io/tui/framework/owned_reflect.h"
 #include "agentxx-client/io/tui/framework/tui_i18n.h"
+#include "agentxx-client/io/tui/components/spinner.h"
 #include "agentxx-client/io/tui/markdown_block.h"
 #include "agentxx-client/io/tui/text_layout.h"
 #include "fmt/format.h"
@@ -11,6 +12,7 @@
 #include "utilxx_base/log.h"
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <functional>
@@ -40,7 +42,7 @@ using utilxx_base::Json;
 /// Image → alt 文本 / musicxx.Shader → 跳过)
 constexpr std::string_view kTuiBlockNames[] = {
     "Text",     "Divider",  "Gap",     "Button",  "Block",    "Row",   "Column",
-    "Expanded", "Spacer",   "SizedBox", "Padding", "Align",    "Collapse", "KV",
+    "Expanded", "Spacer",   "SizedBox", "Padding", "Align",    "Collapse", "Spinner", "KV",
     "Table",    "Tree",     "Progress", "Badge",   "Control",  "Markdown", "Icon",
     "Diff",     "Sparkline", "Diagram", "ListViewBase", "ListView",
 };
@@ -150,9 +152,23 @@ int gapCols(const SizeValue& size) {
     return colsOf(size, 0);
 }
 
+/// 加载动画的当前帧
+///
+/// 与消息列表的 [SpinnerComponent] 同一套字符 (`kDefaultFrames`)：按墙上时间取帧，
+/// 同一帧里多次渲染得到同一个字，避免界面因重绘而乱跳。
+std::string_view tuiSpinnerFrame() {
+    using Frames = std::remove_reference_t<decltype(SpinnerComponent::kDefaultFrames)>;
+    constexpr int64_t kFrameMs = 90;
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    const auto index = static_cast<std::size_t>(
+        (std::chrono::duration_cast<std::chrono::milliseconds>(now).count() / kFrameMs)
+        % static_cast<int64_t>(Frames{}.size())
+    );
+    return SpinnerComponent::kDefaultFrames[index];
+}
+
 /// 内边距/外边距 → 列 (左右) 与行 (上下); 终端不做像素级留白, 小于半格即消失
-struct Insets {
-    int left   = 0;
+struct Insets {    int left   = 0;
     int right  = 0;
     int top    = 0;
     int bottom = 0;
@@ -2116,6 +2132,18 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
         return rows;
     }
 
+    // ---------------- Spinner (加载动画的一帧) ----------------
+    if (item.kind == "Spinner") {
+        if (!item.active) {
+            return rows;
+        }
+        pushPlain(
+            text(std::string{tuiSpinnerFrame()}) | color(itemColor(item.color, theme)),
+            1
+        );
+        return rows;
+    }
+
     // ---------------- Collapse (可折叠分组) ----------------
     if (item.kind == "Collapse") {
         bool expanded = item.expanded;
@@ -2123,8 +2151,12 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
             expanded = ctx.collapseExpanded(item.id, item.expanded);
         }
         const std::string        title  = textOf(item.title, ctx);
+        // 正在跑（loading）时前导标记换成加载动画；仍然可点开/合上
+        const std::string        marker = item.loading
+                                              ? std::string{tuiSpinnerFrame()}
+                                              : std::string{expanded ? "- " : "+ "};
         Element                  header = hbox({
-            text(expanded ? "- " : "+ ") | color(theme.accentColor),
+            text(marker) | color(theme.accentColor),
             text(title) | color(theme.accentColor) | bold,
         });
         std::vector<UiHitRegion> regions;
@@ -2425,6 +2457,7 @@ const pluginxx::ui::Capabilities& tuiUiCapabilities() {
         out.gap     = pluginxx::ui::gen::kDefaultGap;
         out.percent = true; // 终端可按可用宽度算比例
         out.aspect  = true; // 按字符宽高比近似 (见 SizedBox)
+        out.bind    = true; // 支持 {"$bind": …} 属性绑定求值
         return out;
     }();
     return caps;
