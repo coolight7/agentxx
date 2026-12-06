@@ -62,8 +62,9 @@
 - `tav_panel_source.cpp`：`running = state->loading || state->refs > 0`。
 - `tav_client.cpp`：注册 `ggml_tav.toggle` 动作（切换 `view.expanded` 后重推），
   `clientBindAction` 绑到 kit 的 `ActionController`。
-- `agentxx_ggml_tav.cpp`：动画线程（条件变量等"有任务在执行"→ 每 120ms 打脏标记）、
-  队列变更回调叫醒它、`start` 里启动、`stop` 里 join、析构兜底 join。
+- `agentxx_ggml_tav.cpp`：动画循环（`ctx.spawn` + `sleepAsync`，与 `system_monitor`
+  同写法，有任务在执行时每 120ms 打脏标记）、`start` 里拉起、`stop` 置 `started` 后
+  循环自行退出。
 - `agent/test/plugin/test_client_plugins.cpp`：13c 断言改为 `+ asr-local` / `⠸ qwen-local` /
   「运行中」/ `ggml_tav.toggle`，再用 `dispatchAction` 验证展开与 `- asr-local`。
 - 文档：`docs/zh-cn/design/plugins.md` §14 产物布局、§24.2、§24.5；
@@ -77,7 +78,7 @@
   临时改名插件目录里的 `audiocpp.dll` 复测，加载报 error 126 且 13c 失败，说明依赖确实
   只从插件目录取。
 - `--panel` 快照出现 `running` 字段（`false`）；真实进程 `agentxx server` 加载 v0.2.0
-  插件，启动后推了 5 份快照（配置变化与客户端请求），`stop` 时动画线程 join 正常退出。
+  插件，启动后推了 5 份快照（配置变化与客户端请求），`stop` 后进程正常退出。
 
 ### 遗留
 

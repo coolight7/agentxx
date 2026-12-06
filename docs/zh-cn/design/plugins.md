@@ -3214,9 +3214,10 @@ cmake --build <build> --target agentxx_ggml_tav_selftest
   `agentxx.client.connection_state`（`connected`）时各发一次
   `send_plugin_data("agentxx.client.plugin.agentxx_ggml_tav.refresh")`；agent 侧还订阅
   主程序约定主题 `agentxx.agent.host.client_attached`，有客户端接上就补一份。
-- 推理期间：插件里有一个动画线程，队列有正在执行的任务时每 120ms（`kPanelAnimationMs`）
-  打一次脏标记；行首动画按快照的 `tick` 取帧（`tick` 每推一份加一，10 帧一循环）。
-  没有任务时这个线程等在条件变量上，不产生推送；队列变更回调负责叫醒它。
+- 推理期间：插件里一个后台协程（`ctx.spawn` + `sleepAsync`，与 `system_monitor`
+  的周期任务同一写法，不自建线程）每 120ms（`kPanelAnimationMs`）检查一次，有任务
+  在执行时打一个脏标记；行首动画按快照的 `tick` 取帧（`tick` 每推一份加一，10 帧
+  一循环）。没任务时只睡不推。
 
 **为什么要在主程序 IO 线程上发布**：插件接口表的 `publish` 是“投到主程序 IO 线程并等它
 执行”的同步调用，而工具执行期间主程序 IO 线程正在等插件交结果——在工具线程上直接发布
