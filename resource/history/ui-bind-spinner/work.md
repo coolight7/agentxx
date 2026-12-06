@@ -88,6 +88,7 @@
   文档用词、渲染层依赖边界）。
 - 插件单独构建：`agentxx_ggml_tav`、`agentxx_ggml_tav_selftest`、`agentxx_chatbot`
   编译通过。
+- 全量 `agentxx_test --log-level warn`：44938 项通过 0 失败。
 
 ## 与计划的差异
 
