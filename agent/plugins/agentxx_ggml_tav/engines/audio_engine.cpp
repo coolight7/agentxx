@@ -189,6 +189,30 @@ std::string takeAudioError(audiocpp_status status) {
     return name != nullptr ? name : "audio.cpp call failed";
 }
 
+/// 把 JSON 选项表的标量值转成 audio.cpp 需要的字符串键值对
+std::vector<std::pair<std::string, std::string>> flattenOptions(const utilxx_base::Json& values) {
+    std::vector<std::pair<std::string, std::string>> entries;
+    if (!values.is_object()) {
+        return entries;
+    }
+    for (auto [key, value] : values.items()) {
+        std::string text;
+        if (value.is_string()) {
+            text = std::string{value.get_string_view()};
+        } else if (value.is_boolean()) {
+            text = value.get<bool>() ? "true" : "false";
+        } else if (value.is_number_integer()) {
+            text = std::to_string(value.get<long long>());
+        } else if (value.is_number()) {
+            text = std::to_string(value.get<double>());
+        } else {
+            continue;
+        }
+        entries.emplace_back(std::string{key}, std::move(text));
+    }
+    return entries;
+}
+
 /// 把请求里的键值对变成会话选项。
 /// 选项在 `audiocpp_session_create` 里被拷走，所以调用方用完直接释放即可。
 audiocpp_options* buildSessionOptions(const std::vector<std::pair<std::string, std::string>>& entries) {
@@ -207,8 +231,28 @@ audiocpp_options* buildSessionOptions(const std::vector<std::pair<std::string, s
 
 class AudioModelImpl final : public AudioModel {
 public:
-    AudioModelImpl(audiocpp_model* model, std::string task, std::string backend, int32_t device, int32_t threads)
-        : model_(model), task_(std::move(task)), backend_(std::move(backend)), device_(device), threads_(threads) {}
+    AudioModelImpl(
+        audiocpp_model*                   model,
+        std::string                       task,
+        std::string                       mode,
+        std::string                       backend,
+        int32_t                           device,
+        int32_t                           threads,
+        utilxx_base::Json                 options,
+        std::string                       language,
+        std::string                       voiceId,
+        std::string                       voiceRef
+    )
+        : model_(model),
+          task_(std::move(task)),
+          mode_(std::move(mode)),
+          backend_(std::move(backend)),
+          device_(device),
+          threads_(threads),
+          options_(std::move(options)),
+          language_(std::move(language)),
+          voiceId_(std::move(voiceId)),
+          voiceRef_(std::move(voiceRef)) {}
 
     ~AudioModelImpl() override {
         if (model_ != nullptr) {
@@ -231,13 +275,15 @@ public:
         if (!readWav(request.audioPath, audio, error)) {
             return false;
         }
+        std::vector<std::pair<std::string, std::string>> entries = flattenOptions(options_);
+        entries.insert(entries.end(), request.options.begin(), request.options.end());
         audiocpp_backend_config backend{backend_.c_str(), device_, threads_};
-        audiocpp_options*       options = buildSessionOptions(request.options);
+        audiocpp_options*       options = buildSessionOptions(entries);
         audiocpp_session*       session = nullptr;
         audiocpp_status         status  = audiocpp_session_create(
             model_,
             task_.c_str(),
-            "offline",
+            mode_.c_str(),
             &backend,
             options,
             &session
@@ -262,6 +308,8 @@ public:
         );
         if (status == AUDIOCPP_OK && !request.language.empty()) {
             status = audiocpp_request_set_text_language(req, request.language.c_str());
+        } else if (status == AUDIOCPP_OK && !language_.empty()) {
+            status = audiocpp_request_set_text_language(req, language_.c_str());
         }
         audiocpp_result* audioResult = nullptr;
         if (status == AUDIOCPP_OK) {
@@ -303,12 +351,14 @@ public:
             return false;
         }
         audiocpp_backend_config backend{backend_.c_str(), device_, threads_};
-        audiocpp_options*       options = buildSessionOptions(request.options);
+        std::vector<std::pair<std::string, std::string>> entries = flattenOptions(options_);
+        entries.insert(entries.end(), request.options.begin(), request.options.end());
+        audiocpp_options*       options = buildSessionOptions(entries);
         audiocpp_session*       session = nullptr;
         audiocpp_status         status  = audiocpp_session_create(
             model_,
             task_.c_str(),
-            "offline",
+            mode_.c_str(),
             &backend,
             options,
             &session
@@ -327,15 +377,18 @@ public:
         status = audiocpp_request_set_text(
             req,
             request.text.c_str(),
-            request.language.empty() ? nullptr : request.language.c_str()
+            !request.language.empty() ? request.language.c_str()
+                                      : (language_.empty() ? nullptr : language_.c_str())
         );
-        if (status == AUDIOCPP_OK && !request.voiceId.empty()) {
-            status = audiocpp_request_set_voice_id(req, request.voiceId.c_str());
+        const std::string& voiceId   = request.voiceId.empty() ? voiceId_ : request.voiceId;
+        const std::string& voicePath = request.voicePath.empty() ? voiceRef_ : request.voicePath;
+        if (status == AUDIOCPP_OK && !voiceId.empty()) {
+            status = audiocpp_request_set_voice_id(req, voiceId.c_str());
         }
-        if (status == AUDIOCPP_OK && !request.voicePath.empty()) {
+        if (status == AUDIOCPP_OK && !voicePath.empty()) {
             WavData voice;
             std::string voiceError;
-            if (!readWav(request.voicePath, voice, voiceError)) {
+            if (!readWav(voicePath, voice, voiceError)) {
                 audiocpp_request_free(req);
                 audiocpp_session_free(session);
                 error = voiceError;
@@ -387,11 +440,16 @@ public:
     }
 
 private:
-    audiocpp_model* model_ = nullptr;
-    std::string     task_;
-    std::string     backend_;
-    int32_t         device_  = 0;
-    int32_t         threads_ = 0;
+    audiocpp_model*  model_ = nullptr;
+    std::string      task_;
+    std::string      mode_;
+    std::string      backend_;
+    int32_t          device_  = 0;
+    int32_t          threads_ = 0;
+    utilxx_base::Json options_;   ///< --session-option 与带点键
+    std::string      language_;   ///< --language 默认值
+    std::string      voiceId_;    ///< --voice-id 默认值
+    std::string      voiceRef_;   ///< --voice-ref 默认值
 };
 
 } // namespace
@@ -428,20 +486,37 @@ std::unique_ptr<AudioModel> AudioEngine::load(const ModelSpec& spec, std::string
     if (!spec.family.empty()) {
         config.family_hint = spec.family.c_str();
     }
-    audiocpp_model* model  = nullptr;
-    const audiocpp_status status = audiocpp_model_load(
+    // --load-option 只在加载模型时生效
+    audiocpp_options* modelOptions = buildSessionOptions(flattenOptions(spec.loadOptions));
+    audiocpp_model*   model        = nullptr;
+    const audiocpp_status status   = audiocpp_model_load(
         registry_,
         spec.path.c_str(),
         &config,
-        nullptr,
+        modelOptions,
         &model
     );
+    audiocpp_options_free(modelOptions);
     if (status != AUDIOCPP_OK || model == nullptr) {
         error = takeAudioError(status);
         return nullptr;
     }
-    std::string task = spec.task.empty() ? "asr" : spec.task;
-    return std::make_unique<AudioModelImpl>(model, std::move(task), backend_, device_, threads_);
+    std::string task    = spec.task.empty() ? "asr" : spec.task;
+    std::string mode    = spec.mode.empty() ? "offline" : spec.mode;
+    std::string backend = spec.backend.empty() ? backend_ : spec.backend;
+    const int32_t threads = spec.threads > 0 ? spec.threads : threads_;
+    return std::make_unique<AudioModelImpl>(
+        model,
+        std::move(task),
+        std::move(mode),
+        std::move(backend),
+        spec.device,
+        threads,
+        spec.options,
+        spec.language,
+        spec.voiceId,
+        spec.voiceRef
+    );
 }
 
 std::string AudioEngine::version() {

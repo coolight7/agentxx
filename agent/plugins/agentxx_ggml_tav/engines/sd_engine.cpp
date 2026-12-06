@@ -146,11 +146,12 @@ public:
             return false;
         }
         sd_opt_set_string(options, "model_path", spec.path.c_str());
-        sd_opt_set_int(options, "n_threads", threads);
+        sd_opt_set_int(options, "n_threads", spec.threads > 0 ? spec.threads : threads);
         if (!backend.empty() && backend != "auto") {
             sd_opt_set_string(options, "backend", backend.c_str());
         }
-        applyOptions(options, spec.params);
+        applyOptions(options, spec.options);
+        modelOptions_  = spec.options;
         const sd_status_t status = sd_ctx_create(options, &context_);
         sd_opt_free(options);
         if (status != SD_STATUS_OK || context_ == nullptr) {
@@ -176,14 +177,28 @@ public:
             error = "failed to create image generation options";
             return false;
         }
+        // 先铺模型 args 里的选项表键，再覆盖工具显式给出的值
+        applyOptions(options, modelOptions_);
         sd_opt_set_string(options, "prompt", request.prompt.c_str());
         sd_opt_set_string(options, "negative_prompt", request.negativePrompt.c_str());
-        sd_opt_set_int(options, "width", request.width);
-        sd_opt_set_int(options, "height", request.height);
-        sd_opt_set_int(options, "batch_count", std::max<int32_t>(request.batchCount, 1));
-        sd_opt_set_int(options, "seed", request.seed);
-        sd_opt_set_int(options, "sample.steps", request.steps);
-        sd_opt_set_float(options, "sample.guidance.txt_cfg", request.cfgScale);
+        if (request.width > 0) {
+            sd_opt_set_int(options, "width", request.width);
+        }
+        if (request.height > 0) {
+            sd_opt_set_int(options, "height", request.height);
+        }
+        if (request.batchCount > 0) {
+            sd_opt_set_int(options, "batch_count", request.batchCount);
+        }
+        if (request.seed != ImageRequest::kSeedUnset) {
+            sd_opt_set_int(options, "seed", request.seed);
+        }
+        if (request.steps > 0) {
+            sd_opt_set_int(options, "sample.steps", request.steps);
+        }
+        if (request.cfgScale > 0.0f) {
+            sd_opt_set_float(options, "sample.guidance.txt_cfg", request.cfgScale);
+        }
         if (!request.sampler.empty()) {
             sd_opt_set_string(options, "sample.method", request.sampler.c_str());
         }
@@ -252,7 +267,8 @@ public:
     }
 
 private:
-    sd_ctx_t* context_ = nullptr;
+    sd_ctx_t*            context_ = nullptr;
+    utilxx_base::Json    modelOptions_; ///< 模型 args 里的选项表键，生成时作默认值
 };
 
 } // namespace

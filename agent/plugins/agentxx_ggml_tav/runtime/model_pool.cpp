@@ -90,7 +90,7 @@ std::unique_ptr<ResidentModel> ModelPool::loadEntry(const Entry& entry, std::str
     model->lastUsedMs = model->loadedAtMs;
 
     switch (spec.engine) {
-        case EngineKind::Llama:
+        case EngineKind::LlamaCpp:
             if (!engines_.loadLlm) {
                 error = "llama engine is not available";
                 return nullptr;
@@ -100,7 +100,7 @@ std::unique_ptr<ResidentModel> ModelPool::loadEntry(const Entry& entry, std::str
                 return nullptr;
             }
             break;
-        case EngineKind::Diffusion:
+        case EngineKind::StableDiffusionCpp:
             if (!engines_.loadImage) {
                 error = "stable-diffusion engine is not available";
                 return nullptr;
@@ -110,7 +110,7 @@ std::unique_ptr<ResidentModel> ModelPool::loadEntry(const Entry& entry, std::str
                 return nullptr;
             }
             break;
-        case EngineKind::Audio:
+        case EngineKind::AudioCpp:
             if (!engines_.loadAudio) {
                 error = "audio engine is not available";
                 return nullptr;

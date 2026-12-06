@@ -92,18 +92,24 @@ int runConfig(const std::string& argument) {
                 parsed.config.devices.threads);
     for (const auto& model : parsed.config.models) {
         std::printf(
-            "  %s: engine=%s kind=%s path=%s family=%s task=%s context=%d estimated_mb=%.0f\n",
+            "  %s: engine=%s kind=%s path=%s family=%s task=%s mode=%s context=%d batch=%d threads=%d n_predict=%d temp=%.2f options=%zu load_options=%zu estimated_mb=%.0f\n",
             model.name.c_str(),
             std::string{engineName(model.engine)}.c_str(),
             std::string{modelKindName(model.kind)}.c_str(),
             model.path.c_str(),
             model.family.c_str(),
             model.task.c_str(),
+            model.mode.c_str(),
             model.context,
+            model.batchSize,
+            model.threads,
+            model.maxTokens,
+            static_cast<double>(model.temperature),
+            model.options.is_object() ? model.options.size() : 0,
+            model.loadOptions.is_object() ? model.loadOptions.size() : 0,
             static_cast<double>(estimateModelBytes(model)) / (1024.0 * 1024.0)
         );
-    }
-    return 0;
+    }    return 0;
 }
 
 int runLlm(const std::string& modelPath, const std::string& prompt) {
@@ -112,8 +118,8 @@ int runLlm(const std::string& modelPath, const std::string& prompt) {
     LlamaEngine engine(defaultThreads(), consoleLog());
     std::string error;
     ModelSpec   spec = baseSpec("llm", modelPath);
+    spec.engine      = EngineKind::LlamaCpp;
     spec.kind        = ModelKind::Text;
-    spec.context     = 2048;
     auto model       = engine.load(spec, error);
     if (!model) {
         std::printf("load failed: %s\n", error.c_str());
@@ -141,6 +147,7 @@ int runImage(const std::string& modelPath, const std::string& outputPath, const 
     SdEngine engine(defaultThreads(), "", consoleLog());
     std::string error;
     ModelSpec   spec = baseSpec("sd", modelPath);
+    spec.engine      = EngineKind::StableDiffusionCpp;
     spec.kind        = ModelKind::Image;
     auto model       = engine.load(spec, error);
     if (!model) {
@@ -174,10 +181,14 @@ int runAudio(bool tts, const std::string& modelPath, const std::string& inputOrO
         return 1;
     }
     ModelSpec spec = baseSpec("audio", modelPath);
-    spec.engine    = EngineKind::Audio;
+    spec.engine    = EngineKind::AudioCpp;
     spec.family    = tts ? "pocket_tts" : "sense_asr";
     spec.task      = tts ? "tts" : "asr";
     spec.kind      = tts ? ModelKind::Tts : ModelKind::Asr;
+    if (const char* vad = std::getenv("TAV_SELFTEST_VAD"); vad != nullptr && *vad != '\0') {
+        spec.options = utilxx_base::Json::object();
+        spec.options["sense_asr.vad_model_path"] = std::string{vad};
+    }
     auto model     = engine.load(spec, error);
     if (!model) {
         std::printf("load failed: %s\n", error.c_str());
@@ -187,9 +198,6 @@ int runAudio(bool tts, const std::string& modelPath, const std::string& inputOrO
     if (!tts) {
         AsrRequest request;
         request.audioPath = inputOrOutput;
-        if (const char* vad = std::getenv("TAV_SELFTEST_VAD"); vad != nullptr && *vad != '\0') {
-            request.options.emplace_back("sense_asr.vad_model_path", vad);
-        }
         AsrResult result;
         if (!model->transcribe(request, result, noCancel, error)) {
             std::printf("transcribe failed: %s\n", error.c_str());

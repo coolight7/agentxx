@@ -23,6 +23,7 @@ using LogFn = std::function<void(std::string_view)>;
 struct LlmRequest {
     std::string              prompt;
     std::string              system;
+    std::string              chatTemplate; ///< --chat-template；空 = 用模型自带模板
     int32_t                  maxTokens   = 512;
     float                    temperature = 0.8f;
     float                    topP        = 0.95f;
@@ -37,18 +38,20 @@ struct LlmResult {
     int32_t     outputTokens = 0;
 };
 
-/// 图片生成请求
+/// 图片生成请求；数值为 0 或 `kSeedUnset` 表示没指定，让模型 args 或上游默认决定
 struct ImageRequest {
+    static constexpr int64_t kSeedUnset = INT64_MIN;
+
     std::string prompt;
     std::string negativePrompt;
     std::string outputPath;
-    int32_t     width      = 512;
-    int32_t     height     = 512;
-    int32_t     steps      = 20;
-    int32_t     batchCount = 1;
-    float       cfgScale   = 7.0f;
-    int64_t     seed       = -1; ///< 负数 = 随机
-    std::string sampler;         ///< 空 = 上游默认
+    int32_t     width      = 0; ///< --width
+    int32_t     height     = 0; ///< --height
+    int32_t     steps      = 0; ///< --steps
+    int32_t     batchCount = 0; ///< --batch-count
+    float       cfgScale   = -1.0f; ///< --cfg-scale
+    int64_t     seed       = kSeedUnset; ///< --seed；-1 = 随机
+    std::string sampler;         ///< --sampling-method；空 = 上游默认
 };
 
 struct ImageResult {

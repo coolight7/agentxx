@@ -76,9 +76,11 @@ std::string trimSuffix(std::string text) {
     return text;
 }
 
-/// 优先用模型自带的聊天模板；没有模板时退回简单的对话格式
+/// 优先用请求指定的模板，其次模型自带；都没有时退回简单的对话格式
 std::string buildPrompt(const llama_model* model, const LlmRequest& request) {
-    const char* tmpl = llama_model_chat_template(model, nullptr);
+    const char* tmpl = request.chatTemplate.empty()
+                           ? llama_model_chat_template(model, nullptr)
+                           : request.chatTemplate.c_str();
     if (tmpl == nullptr) {
         std::string prompt;
         if (!request.system.empty()) {
@@ -179,6 +181,25 @@ bool fillBatch(
     return true;
 }
 
+/// 配置里的加载方式对应回调 llama 的 --load-mode / --mmap / --mlock
+llama_load_mode mapLoadMode(ModelLoadMode mode) {
+    switch (mode) {
+        case ModelLoadMode::Mmap:
+            return LLAMA_LOAD_MODE_MMAP;
+        case ModelLoadMode::Mlock:
+            return LLAMA_LOAD_MODE_MLOCK;
+        case ModelLoadMode::MmapMlock:
+            return LLAMA_LOAD_MODE_MMAP_MLOCK;
+        case ModelLoadMode::DirectIo:
+            return LLAMA_LOAD_MODE_DIRECT_IO;
+        case ModelLoadMode::None:
+            return LLAMA_LOAD_MODE_NONE;
+        case ModelLoadMode::Auto:
+        default:
+            return LLAMA_LOAD_MODE_AUTO;
+    }
+}
+
 class LlamaModelImpl final : public LlmModel {
 public:
     ~LlamaModelImpl() override {
@@ -199,7 +220,7 @@ public:
         }
         llama_model_params params = llama_model_default_params();
         params.n_gpu_layers        = spec.gpuLayers; // 负数表示全部放到显存
-        params.load_mode           = LLAMA_LOAD_MODE_MMAP;
+        params.load_mode           = mapLoadMode(spec.loadMode);
         model_ = llama_model_load_from_file(spec.path.c_str(), params);
         if (model_ == nullptr) {
             error = "failed to load llama model: " + spec.path;
@@ -208,13 +229,20 @@ public:
         vocab_ = llama_model_get_vocab(model_);
 
         llama_context_params ctxParams = llama_context_default_params();
-        ctxParams.n_ctx     = static_cast<uint32_t>(spec.context > 0 ? spec.context : 4096);
+        ctxParams.n_ctx     = static_cast<uint32_t>(spec.context > 0 ? spec.context : 32768);
         // 一次最多送多少 token：提示长度超过它时分批送，见 generate()
-        ctxParams.n_batch   = std::min<uint32_t>(ctxParams.n_ctx, 2048);
+        ctxParams.n_batch   = static_cast<uint32_t>(spec.batchSize > 0 ? spec.batchSize : 2048);
+        ctxParams.n_ubatch  = static_cast<uint32_t>(
+            spec.ubatchSize > 0 ? spec.ubatchSize : static_cast<int32_t>(ctxParams.n_batch)
+        );
         const int32_t modelThreads = spec.threads > 0 ? spec.threads : threads;
-        ctxParams.n_threads = modelThreads;
-        ctxParams.n_threads_batch = modelThreads;
-        ctxParams.no_perf   = true;
+        ctxParams.n_threads        = modelThreads;
+        ctxParams.n_threads_batch  = spec.threadsBatch > 0 ? spec.threadsBatch : modelThreads;
+        ctxParams.flash_attn_type  = spec.flashAttn < 0
+                                         ? LLAMA_FLASH_ATTN_TYPE_AUTO
+                                         : (spec.flashAttn == 0 ? LLAMA_FLASH_ATTN_TYPE_DISABLED
+                                                                : LLAMA_FLASH_ATTN_TYPE_ENABLED);
+        ctxParams.no_perf          = true;
         context_ = llama_init_from_model(model_, ctxParams);
         if (context_ == nullptr) {
             error = "failed to create llama context (context length "

@@ -3,6 +3,11 @@
 /// 配置来自插件参数（yaml `plugin.list[].args`），某个 agent 挂载时还可以在
 /// `mount` 的 `config_json` 里覆盖模型表与部分默认值。解析只做取值与校验，
 /// 不碰文件系统，也不加载模型。
+///
+/// 每条模型只有 `name` / `engine` / `path` 必填，其余参数放在 `args` 里，键名与
+/// 各上游项目的命令行参数保持一致（llama.cpp 的 `--ctx-size`、`--n-gpu-layers`，
+/// stable-diffusion.cpp 的 `--steps`、`--cfg-scale`，audio.cpp 的 `--family`、
+/// `--session-option` 等）。
 #pragma once
 
 #include "utilxx_base/json.h"
@@ -14,18 +19,19 @@
 
 namespace agentxx_ggml_tav {
 
-/// 负责加载某个模型的上游引擎
+/// 负责加载某个模型的上游引擎；名字与各项目自己的称呼一致
 enum class EngineKind {
-    Llama,     ///< llama.cpp：文本生成
-    Diffusion, ///< stable-diffusion.cpp：图片、视频
-    Audio,     ///< audio.cpp：语音识别、语音合成
+    LlamaCpp,           ///< llama.cpp：文本生成
+    StableDiffusionCpp, ///< stable-diffusion.cpp：图片、视频
+    AudioCpp,           ///< audio.cpp：语音识别、语音合成
 };
 
-/// 引擎名的稳定写法（配置与状态输出共用）
+/// 引擎名的稳定写法（配置与状态输出共用）：llama-cpp / stable-diffusion-cpp / audio-cpp
 std::string_view engineName(EngineKind kind) noexcept;
 
-/// 从配置文本还原引擎名；空串表示“按字段推断”
-bool parseEngineName(std::string_view text, EngineKind& out) noexcept;
+/// 解析引擎名。只接受完整写法；旧简写仍能解析，但会通过 `legacy` 告诉调用方，
+/// 由调用方给出“请改写成完整名”的提示。
+bool parseEngineName(std::string_view text, EngineKind& out, bool* legacy = nullptr) noexcept;
 
 /// 模型种类：决定工具把它当成哪一类任务
 enum class ModelKind {
@@ -38,21 +44,64 @@ enum class ModelKind {
 std::string_view modelKindName(ModelKind kind) noexcept;
 bool             parseModelKind(std::string_view text, ModelKind& out) noexcept;
 
+/// llama.cpp 的模型加载方式，对应 --load-mode / --mmap / --mlock
+enum class ModelLoadMode {
+    Auto,      ///< 交给上游按设备能力选
+    Mmap,      ///< --mmap
+    Mlock,     ///< --mlock
+    MmapMlock, ///< mmap + mlock
+    DirectIo,  ///< --direct-io
+    None,      ///< --no-mmap
+};
+
 /// 一条模型配置
 struct ModelSpec {
     std::string name; ///< 唯一名，工具用 `model` 参数指定
-    EngineKind  engine{EngineKind::Llama};
+    EngineKind  engine{EngineKind::LlamaCpp};
     ModelKind   kind{ModelKind::Text};
-    std::string path;   ///< 模型文件或模型目录
-    std::string family; ///< audio.cpp 的模型族提示（--family）
-    std::string task;   ///< audio.cpp 的任务名（asr/tts/...）；sd 的生成方式
-    int32_t     context     = 0;  ///< llama 上下文长度；0 = 默认
-    int32_t     gpuLayers   = -1; ///< 放到显存的层数；负数 = 全部
-    int32_t     threads     = 0;  ///< 0 = 用设备策略里的线程数
-    bool        keepResident = false; ///< 常驻，不参与换出
-    int64_t     idleReleaseMs = -1;   ///< 空闲多久释放；负数 = 用全局值
-    int64_t     estimatedBytes = 0;   ///< 估算占用；0 = 按文件大小推算
-    utilxx_base::Json params;         ///< 引擎私有参数（原样保留）
+    std::string path; ///< 模型文件；audio.cpp 也可以给目录
+
+    // ---- 通用 ----
+    int32_t threads = 0; ///< -t / --threads；0 = 用 devices.threads
+
+    // ---- llama-cpp（键名对应 llama.cpp 的命令行参数）----
+    int32_t     context      = 32768; ///< -c / --ctx-size
+    int32_t     gpuLayers    = -1;    ///< -ngl / --n-gpu-layers；负数 = 全部
+    int32_t     batchSize    = 2048;  ///< -b / --batch-size
+    int32_t     ubatchSize   = 0;     ///< -ub / --ubatch-size；0 = 与 batch-size 相同
+    int32_t     threadsBatch = 0;     ///< --threads-batch；0 = 与 threads 相同
+    int32_t     maxTokens    = 0;     ///< -n / --n-predict；0 = 用工具默认
+    float       temperature  = -1.0f; ///< --temp；负数 = 用工具默认
+    int32_t     topK         = 0;     ///< --top-k；0 = 用工具默认
+    float       topP         = -1.0f; ///< --top-p；负数 = 用工具默认
+    uint32_t    seed         = 0;     ///< --seed；0 = 每轮随机
+    std::string chatTemplate;         ///< --chat-template；空 = 用模型自带模板
+    ModelLoadMode loadMode   = ModelLoadMode::Auto; ///< --load-mode / --mmap / --mlock
+    int32_t     flashAttn    = -1;    ///< --flash-attn：-1 auto / 0 off / 1 on
+
+    // ---- audio-cpp（键名对应 audio.cpp 的命令行参数）----
+    std::string family;           ///< --family
+    std::string task;             ///< --task
+    std::string mode = "offline"; ///< --mode
+    std::string backend;          ///< --backend；空 = devices.prefer
+    int32_t     device = 0;       ///< --device
+    std::string language;         ///< --language；默认的识别/合成语言
+    std::string voiceId;          ///< --voice-id；内置声音名
+    std::string voiceRef;         ///< --voice-ref；参考音频
+
+    // ---- 模型池 ----
+    bool    keepResident   = false; ///< 常驻，不参与换出
+    int64_t idleReleaseMs  = -1;    ///< 空闲多久释放；负数 = 用全局值
+    int64_t estimatedBytes = 0;     ///< 估算占用；0 = 按文件大小推算
+
+    // ---- 上游选项 ----
+    /// 其余选项，键名沿用上游：
+    /// - stable-diffusion.cpp 的选项表键（加载时作上下文选项，生成时作默认值），
+    ///   例如 `vae_path`、`sample.steps`
+    /// - audio.cpp 的会话选项（--session-option），例如 `sense_asr.vad_model_path`
+    utilxx_base::Json options;
+    /// audio.cpp 的加载选项（--load-option）
+    utilxx_base::Json loadOptions;
 };
 
 /// 内存预算与换出策略
@@ -68,9 +117,9 @@ struct MemoryPolicy {
 
 /// 任务队列策略
 struct QueuePolicy {
-    int32_t maxPending        = 4;      ///< 等待中的任务上限
-    int64_t defaultTimeoutMs  = 600000; ///< 工具等待结果的默认上限
-    int32_t maxParallel       = 1;      ///< 同时执行的重任务数，第一阶段固定为 1
+    int32_t maxPending       = 4;      ///< 等待中的任务上限
+    int64_t defaultTimeoutMs = 600000; ///< 工具等待结果的默认上限
+    int32_t maxParallel      = 1;      ///< 同时执行的重任务数，第一阶段固定为 1
 };
 
 /// 设备与线程
@@ -95,8 +144,8 @@ struct TavConfig {
 
 /// 解析结果：配置 + 非致命问题的说明
 struct TavConfigParse {
-    TavConfig                  config;
-    std::vector<std::string>   errors; ///< 被跳过的条目及原因
+    TavConfig                config;
+    std::vector<std::string> errors; ///< 被跳过的条目、被忽略的参数及原因
 };
 
 /// 解析插件参数（JSON 对象文本）；空文本得到全默认配置
