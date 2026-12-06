@@ -506,47 +506,66 @@ plugin:
     # - 插件默认不随主构建编译: 需要时用 -DAGENTXX_ENABLE_PLUGIN_GGML_TAV=ON 重新配置,
     #   再编译目标 agentxx_ggml_tav; 产物在 exec/plugins/agentxx_ggml_tav/
     # - 三个引擎共用一个模型池与一个任务队列: 按内存预算加载, 空闲释放, 空间不够按策略换出
+    # - 每条模型只有 name / engine / path 必填; 其余参数放 args, 键名与各上游命令行一致
     # - 工具: ggml_tav_status(状态与预算) / llm_generate / image_generate /
-    #         audio_transcribe / audio_speak
-    # - 参数说明见 agent/plugins/agentxx_ggml_tav/README.md
+    #         audio_transcribe / audio_speak; 参数说明见插件 README
     - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_ggml_tav
       enabled: false
       args:
-        # engine: llama | sd | audio (留空按 family/task 推断)
-        # kind:   text | image | asr | tts (留空按 engine 推断)
         models:
-          # --- 文本: llama.cpp ---
+          # --- 文本: llama.cpp (参数同 llama-server: -c / -ngl / -t / -b / -n / --temp ...) ---
           - name: qwen-local
-            engine: llama
+            engine: llama-cpp
             path: D:/models/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf
-            context: 4096          # 上下文长度, 默认 4096
-            gpu_layers: -1         # 放显存的层数, 负数 = 全部
-            keep_resident: false   # true = 常驻, 不参与换出
-          # --- 图片: stable-diffusion.cpp ---
+            args:
+              ctx-size: 32768        # -c, 默认 32768
+              n-gpu-layers: -1       # -ngl, 负数 = 全部放显存
+              batch-size: 2048       # -b
+              # threads: 8           # -t, 0 = 用 devices.threads
+              # n-predict: 512       # -n, 工具没给 n_predict 时的默认
+              temp: 0.8              # --temp
+              top-k: 40
+              top-p: 0.95
+              # seed: 0              # --seed, 0 = 每轮随机
+              # chat-template: ...   # --chat-template, 空 = 模型自带模板
+              # mmap: true           # --mmap / --no-mmap
+              # mlock: false         # --mlock
+              # flash-attn: auto     # --flash-attn: auto | on | off
+          # --- 图片: stable-diffusion.cpp (参数同 sd-cli: -W / -H / --steps / --cfg-scale ...) ---
           - name: sd-local
-            engine: sd
-            kind: image
+            engine: stable-diffusion-cpp
             path: D:/models/sd/stable-diffusion-v1-5-Q4_0.gguf
-            estimated_mb: 1600     # 占用估算; 留空按文件大小
-          # --- 语音识别: audio.cpp ---
+            args:
+              width: 512             # -W
+              height: 512            # -H
+              steps: 20              # --steps
+              cfg-scale: 7.0         # --cfg-scale
+              seed: -1               # -s, -1 = 随机
+              # sampling-method: euler_a   # --sampling-method
+              # vae: D:/models/sd/vae.safetensors      # --vae
+              # 其余键按 sd 选项表原样交给上游, 如 sample.scheduler: karras
+          # --- 语音识别: audio.cpp (参数同 audiocpp: --family / --task / --session-option ...) ---
           - name: asr-local
-            engine: audio
-            family: sense_asr      # audio.cpp 模型族
-            task: asr
-            kind: asr
+            engine: audio-cpp
             path: D:/models/audio/sensevoice-small-q8-audiocpp-v1.gguf
-            # params 原样变成 audio.cpp 的会话选项; 不配时用插件目录里的 silero_vad
-            # params:
-            #   sense_asr.vad_model_path: D:/models/audio/silero_vad_16k.safetensors
+            args:
+              family: sense_asr      # --family
+              task: asr              # --task
+              # mode: offline        # --mode
+              # backend: cpu         # --backend
+              # threads: 8           # --threads
+              # language: zh         # --language
+              # 不配 VAD 时用插件目录里的 silero_vad
+              # session-option:
+              #   sense_asr.vad_model_path: D:/models/audio/silero_vad_16k.safetensors
           # --- 语音合成: audio.cpp ---
           - name: tts-local
-            engine: audio
-            family: pocket_tts
-            task: tts
-            kind: tts
+            engine: audio-cpp
             path: D:/models/audio/pocket-tts-english-q8_0.gguf
-            # pocket_tts 必须给声音: 工具参数 voice_id (内置声音, 读模型同目录
-            # embeddings/<id>.safetensors) 或 voice_path (参考音频)
+            args:
+              family: pocket_tts
+              task: tts
+              voice-id: alba         # --voice-id; 工具参数 voice_ref 可临时给参考音频
         memory:
           ram_budget_ratio: 0.6    # 未配 ram_budget_mb 时, 按可用内存的比例算预算
           # ram_budget_mb: 8192
