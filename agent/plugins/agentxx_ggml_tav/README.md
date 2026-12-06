@@ -100,7 +100,7 @@ plugin:
 | `keep_resident` | 常驻，不参与换出 |
 | `idle_release_ms` | 空闲多久释放，负数用全局值 |
 | `estimated_mb` | 占用估算，留空按文件大小推算 |
-| `params` | 传给上游的选项：sd.cpp 用它设置上下文选项，例如 `{ "vae_path": "..." }` |
+| `params` | 传给上游的选项：sd.cpp 用它设置上下文选项（如 `vae_path`），audio.cpp 用它设置会话选项（如 `sense_asr.vad_model_path`） |
 
 内存预算是准入控制：加载前按“估算占用 + 预留”判断，空间不够时按 `lru` / `fifo`
 换出空闲模型；仍不够就报错，除非打开 `memory.allow_over_budget`。估算值与进程实际
@@ -116,11 +116,31 @@ plugin:
 | `ggml_tav_status` | 设备、版本、模型状态、预算、队列、最近错误 |
 | `llm_generate` | 文本生成 |
 | `image_generate` | 生成 PNG 图片 |
-| `audio_transcribe` | WAV 语音转文字 |
+| `audio_transcribe` | WAV 语音转文字；`vad_path` 可临时指定 VAD 权重文件 |
 | `audio_speak` | 文字转 WAV 语音；`voice_id` 选模型自带声音，`voice_path` 给参考音频 |
 
 pocket_tts 的内置声音取自模型同目录的 `embeddings/<voice_id>.safetensors`，
 例如 `alba.safetensors`；不传 `voice_id` 与 `voice_path` 时上游会报错。
+
+语音识别默认用插件目录里的 silero_vad（构建时从 audio.cpp 复制，约 1.2MB）。
+要换 VAD 有两种写法，工具参数优先：
+
+```yaml
+models:
+  - name: asr
+    engine: audio
+    family: sense_asr
+    path: D:/models/audio/sensevoice-small-q8-audiocpp-v1.gguf
+    params:
+      sense_asr.vad_model_path: D:/models/audio/vad/silero_vad_16k.safetensors
+```
+
+```json
+{ "audio_path": "a.wav", "vad_path": "D:/models/audio/vad/silero_vad_16k.safetensors" }
+```
+
+`params` 的键原样交给 audio.cpp，值统一转成字符串；音频模型可用的键看上游文档（如
+`sense_asr.vad_model_path`、`sense_asr.encoder_graph_arena_mb`）。
 
 不指定 `model` 时，该种类必须只有一个候选，否则工具会列出候选名要求显式指定。
 读写的本地路径参数会声明读/写权限，由主程序权限中间件决定是否询问。

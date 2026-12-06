@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace agentxx_ggml_tav {
@@ -188,6 +189,22 @@ std::string takeAudioError(audiocpp_status status) {
     return name != nullptr ? name : "audio.cpp call failed";
 }
 
+/// 把请求里的键值对变成会话选项。
+/// 选项在 `audiocpp_session_create` 里被拷走，所以调用方用完直接释放即可。
+audiocpp_options* buildSessionOptions(const std::vector<std::pair<std::string, std::string>>& entries) {
+    if (entries.empty()) {
+        return nullptr;
+    }
+    audiocpp_options* options = audiocpp_options_create();
+    if (options == nullptr) {
+        return nullptr;
+    }
+    for (const auto& [key, value] : entries) {
+        audiocpp_options_set(options, key.c_str(), value.c_str());
+    }
+    return options;
+}
+
 class AudioModelImpl final : public AudioModel {
 public:
     AudioModelImpl(audiocpp_model* model, std::string task, std::string backend, int32_t device, int32_t threads)
@@ -215,15 +232,17 @@ public:
             return false;
         }
         audiocpp_backend_config backend{backend_.c_str(), device_, threads_};
+        audiocpp_options*       options = buildSessionOptions(request.options);
         audiocpp_session*       session = nullptr;
         audiocpp_status         status  = audiocpp_session_create(
             model_,
             task_.c_str(),
             "offline",
             &backend,
-            nullptr,
+            options,
             &session
         );
+        audiocpp_options_free(options);
         if (status != AUDIOCPP_OK || session == nullptr) {
             error = takeAudioError(status);
             return false;
@@ -284,15 +303,17 @@ public:
             return false;
         }
         audiocpp_backend_config backend{backend_.c_str(), device_, threads_};
+        audiocpp_options*       options = buildSessionOptions(request.options);
         audiocpp_session*       session = nullptr;
         audiocpp_status         status  = audiocpp_session_create(
             model_,
             task_.c_str(),
             "offline",
             &backend,
-            nullptr,
+            options,
             &session
         );
+        audiocpp_options_free(options);
         if (status != AUDIOCPP_OK || session == nullptr) {
             error = takeAudioError(status);
             return false;

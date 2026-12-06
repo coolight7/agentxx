@@ -11,6 +11,7 @@
 ///   TAV_SELFTEST_FAMILY   audio.cpp 模型族（默认 sense_asr / pocket_tts）
 ///   TAV_SELFTEST_TASK     audio.cpp 任务名（默认按命令取 asr / tts）
 ///   TAV_SELFTEST_VOICE    TTS 内置声音名（例如 alba）
+///   TAV_SELFTEST_VAD      ASR 用的 VAD 权重文件（默认用插件目录的内置 silero_vad）
 #include "engines/audio_engine.h"
 #include "engines/llama_engine.h"
 #include "engines/sd_engine.h"
@@ -186,6 +187,9 @@ int runAudio(bool tts, const std::string& modelPath, const std::string& inputOrO
     if (!tts) {
         AsrRequest request;
         request.audioPath = inputOrOutput;
+        if (const char* vad = std::getenv("TAV_SELFTEST_VAD"); vad != nullptr && *vad != '\0') {
+            request.options.emplace_back("sense_asr.vad_model_path", vad);
+        }
         AsrResult result;
         if (!model->transcribe(request, result, noCancel, error)) {
             std::printf("transcribe failed: %s\n", error.c_str());

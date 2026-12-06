@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace agentxx_ggml_tav {
@@ -60,6 +61,8 @@ struct ImageResult {
 struct AsrRequest {
     std::string audioPath;
     std::string language;
+    /// 会话选项，键值原样交给 audio.cpp（例如 sense_asr.vad_model_path）
+    std::vector<std::pair<std::string, std::string>> options;
 };
 
 struct AsrResult {
@@ -75,6 +78,8 @@ struct TtsRequest {
     std::string voiceId;   ///< 模型内置声音名，可空
     std::string voicePath; ///< 参考音频，可空
     std::string outputPath;
+    /// 会话选项，键值原样交给 audio.cpp
+    std::vector<std::pair<std::string, std::string>> options;
 };
 
 struct TtsResult {

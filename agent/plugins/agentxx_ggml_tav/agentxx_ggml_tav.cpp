@@ -26,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace agentxx::plugin;
@@ -70,6 +71,28 @@ std::string normalizePath(std::string_view workDir, std::string_view path) {
         value = pathFromUtf8(workDir) / value;
     }
     return pathToUtf8(value.lexically_normal());
+}
+
+/// 把模型配置里的 `params` 变成 audio.cpp 的会话选项：键原样保留，值统一转字符串。
+/// 这样 `sense_asr.vad_model_path` 这类上游选项不用插件逐个写参数。
+void appendAudioOptions(
+    const utilxx_base::Json& params,
+    std::vector<std::pair<std::string, std::string>>& out
+) {
+    if (!params.is_object()) {
+        return;
+    }
+    for (auto [key, value] : params.items()) {
+        if (value.is_string()) {
+            out.emplace_back(std::string{key}, std::string{value.get_string_view()});
+        } else if (value.is_boolean()) {
+            out.emplace_back(std::string{key}, value.get<bool>() ? "true" : "false");
+        } else if (value.is_number_integer()) {
+            out.emplace_back(std::string{key}, std::to_string(value.get<long long>()));
+        } else if (value.is_number()) {
+            out.emplace_back(std::string{key}, std::to_string(value.get<double>()));
+        }
+    }
 }
 
 /// 按种类挑模型：给了名字就校验种类；没给时要求该种类只有一个候选
@@ -480,6 +503,7 @@ asio::awaitable<void> mountSetupAsync(
                           .string("audio_path", "Local WAV file to transcribe. Relative paths are resolved against the session working directory.", true)
                           .string("model", "Model name from the plugin config; optional when only one ASR model is configured.")
                           .string("language", "Optional language hint, e.g. zh or en.")
+                          .string("vad_path", "Optional VAD model file used to split the audio before recognition; empty uses the bundled silero_vad.")
                           .build();
         co_await toolAsync(
             ctx,
@@ -499,6 +523,13 @@ asio::awaitable<void> mountSetupAsync(
                 const ModelSpec* spec = pickModel(*config, ModelKind::Asr, reader.get<std::string>("model").value_or(""), error);
                 if (spec == nullptr) {
                     return ToolResult::fail(error);
+                }
+                // 配置里的 params 先铺一遍，工具参数再覆盖，便于临时换 VAD
+                appendAudioOptions(spec->params, request.options);
+                const std::string vadPath = normalizePath(workDir, reader.get<std::string>("vad_path").value_or(""));
+                if (!vadPath.empty()) {
+                    const std::string family = spec->family.empty() ? "sense_asr" : spec->family;
+                    request.options.emplace_back(family + ".vad_model_path", vadPath);
                 }
                 JobOutcome outcome = runJob(
                     c,
@@ -532,6 +563,7 @@ asio::awaitable<void> mountSetupAsync(
             })
         );
         co_await registerReadPathPermissionAsync(ctx, agentRef, kToolAsr, "audio_path");
+        co_await registerReadPathPermissionAsync(ctx, agentRef, kToolAsr, "vad_path");
     }
 
     // ---- 语音合成 ----
@@ -570,6 +602,7 @@ asio::awaitable<void> mountSetupAsync(
                 if (spec == nullptr) {
                     return ToolResult::fail(error);
                 }
+                appendAudioOptions(spec->params, request.options);
                 JobOutcome outcome = runJob(
                     c,
                     std::string{kToolTts},
