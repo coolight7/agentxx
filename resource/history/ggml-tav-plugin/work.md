@@ -85,11 +85,35 @@
 - sense_asr 默认要用 audio.cpp 内置的 VAD，而它按“模块目录/assets/...”查找：构建时把
   `third_party/audio.cpp/assets/framework/models`（共 1.8MB）复制到插件目录旁，
   插件从任何工作目录启动都能找到。
-- 自定义 VAD：模型 `params` 变成 audio.cpp 的会话选项（`audiocpp_options_set`，键原样、
-  值转字符串），工具参数 `vad_path` 再覆盖一次（映射为 `<family>.vad_model_path`）。
+- 自定义 VAD：模型 `args` 里的 `session-option` / 带点键变成 audio.cpp 的会话选项，
+  工具参数 `vad_path` 再覆盖一次（映射为 `<family>.vad_model_path`）。
   验证方式：把插件目录的 `assets` 改名后，不带选项的 ASR 按预期报找不到 VAD；
-  传 `sense_asr.vad_model_path` 指向自定义文件后正常识别出同一句话。
+  模型 `args` 里给 `sense_asr.vad_model_path` 后正常识别出同一句话。
+- 新配置形状与 32K 上下文：`--config` 校验四个引擎的参数映射与警告；`--llm` 用默认 32K
+  上下文跑通（33 秒内完成加载与生成）；`--tts` / `--asr` 重新跑通。
 - `agentxx_test boundaries`：passed=22 failed=0；`agentxx_test plugins`：passed=723 failed=0。
+
+## 配置形状调整
+
+- 模型条目只保留 `name` / `engine` / `path`（另有池参数 `keep_resident` / `idle_release_ms` /
+  `estimated_mb`），其余参数全部放进 `args`，键名跟随上游命令行：
+  - `llama-cpp`：`ctx-size`、`n-gpu-layers`、`threads`、`threads-batch`、`batch-size`、
+    `ubatch-size`、`n-predict`、`temp`、`top-k`、`top-p`、`seed`、`chat-template`、
+    `mmap` / `mlock` / `load-mode`、`flash-attn`；
+  - `stable-diffusion-cpp`：`width`、`height`、`steps`、`cfg-scale`、`seed`、`batch-count`、
+    `sampling-method`、`scheduler`、`vae`、`clip-l`、`t5xxl` 等，映射到 sd 选项表键；
+    其余键（含带点的）原样交给上游；
+  - `audio-cpp`：`family`、`task`、`mode`、`backend`、`device`、`threads`、`language`、
+    `voice-id`、`voice-ref`、`session-option`、`load-option`；带点键算会话选项。
+- 引擎名改为完整写法 `llama-cpp` / `stable-diffusion-cpp` / `audio-cpp`；旧简写仍能解析，
+  但会在配置警告里提示改写。
+- llama 默认上下文从 4096 改为 32768（`ctx-size`），并支持 `batch-size` / `ubatch-size` /
+  `threads-batch` / `load-mode` / `flash-attn` / `chat-template` 与采样默认值。
+- 工具参数同步上游叫法：`n_predict`、`temp`、`top_k`、`top_p`、`seed`、`chat_template`、
+  `sampling_method`、`batch_count`、`voice_ref`；旧的 `max_tokens` / `temperature` /
+  `sampler` / `voice_path` 仍可作为别名读取。
+- 参数优先级：工具参数 > 模型 `args` > 上游默认值；sd 的生成默认值先铺 `args`
+  里的选项表键，再用工具显式值覆盖。
 
 ## 遗留事项
 

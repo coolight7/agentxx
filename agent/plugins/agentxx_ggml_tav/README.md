@@ -42,8 +42,8 @@ agent/script/build_plugins.sh agentxx_ggml_tav
 
 ## 配置
 
-插件参数写在 yaml `plugin.list[].args`。模型都在 `models` 里声明，`engine` 决定由哪个
-上游库加载：
+插件参数写在 yaml `plugin.list[].args`。每条模型只有 `name` / `engine` / `path` 必填，
+其余参数放在 `args` 里，键名与各上游项目的命令行参数一致：
 
 ```yaml
 plugin:
@@ -52,27 +52,38 @@ plugin:
       args:
         models:
           - name: qwen3-4b
-            engine: llama
+            engine: llama-cpp
             path: D:/models/Qwen3-4B-Instruct-Q4_K_M.gguf
-            context: 8192
-            gpu_layers: -1
+            args:
+              ctx-size: 32768        # -c
+              n-gpu-layers: -1       # -ngl
+              batch-size: 2048       # -b
+              n-predict: 512         # -n
+              temp: 0.8              # --temp
           - name: sdxl-turbo
-            engine: sd
+            engine: stable-diffusion-cpp
             path: D:/models/sd_xl_turbo_1.0_fp16.safetensors
-            kind: image
-            estimated_mb: 7000
-          - name: whisper
-            engine: audio
-            family: sense_asr
-            task: asr
-            kind: asr
+            args:
+              width: 512             # -W
+              height: 512            # -H
+              steps: 4               # --steps
+              cfg-scale: 1.0         # --cfg-scale
+              seed: -1               # -s
+          - name: asr
+            engine: audio-cpp
             path: D:/models/audio/sensevoice-small-q8-audiocpp-v1.gguf
+            args:
+              family: sense_asr      # --family
+              task: asr              # --task
+              # session-option:
+              #   sense_asr.vad_model_path: D:/models/audio/silero_vad_16k.safetensors
           - name: tts
-            engine: audio
-            family: pocket_tts
-            task: tts
-            kind: tts
+            engine: audio-cpp
             path: D:/models/audio/pocket-tts-english-q8_0.gguf
+            args:
+              family: pocket_tts
+              task: tts
+              voice-id: alba         # --voice-id
         memory:
           ram_budget_ratio: 0.6
           reserve_mb: 2048
@@ -86,21 +97,33 @@ plugin:
           threads: 0
 ```
 
-字段说明：
+模型顶层的字段：
 
 | 字段 | 说明 |
 |---|---|
-| `engine` | `llama` / `sd` / `audio`；留空时按 `family` 与 `task` 推断 |
-| `kind` | `text` / `image` / `asr` / `tts`；决定哪个工具能用它 |
-| `path` | 模型文件或模型目录；相对路径按插件数据目录解析 |
-| `family` | audio.cpp 的模型族提示（`--family`） |
-| `task` | audio.cpp 的任务名（`asr`、`tts`、`clon` 等）；sd.cpp 的生成方式 |
-| `context` | llama 上下文长度，默认 4096 |
-| `gpu_layers` | 放到显存的层数，负数表示全部 |
+| `name` | 唯一名，工具用 `model` 指定 |
+| `engine` | `llama-cpp` / `stable-diffusion-cpp` / `audio-cpp`（旧简写仍能解析，但会给提示） |
+| `path` | 模型文件；audio.cpp 也可以给目录。相对路径按插件数据目录解析 |
+| `kind` | `text` / `image` / `asr` / `tts`；留空按 engine 与 task 推断 |
 | `keep_resident` | 常驻，不参与换出 |
 | `idle_release_ms` | 空闲多久释放，负数用全局值 |
 | `estimated_mb` | 占用估算，留空按文件大小推算 |
-| `params` | 传给上游的选项：sd.cpp 用它设置上下文选项（如 `vae_path`），audio.cpp 用它设置会话选项（如 `sense_asr.vad_model_path`） |
+
+`args` 里的键名：
+
+- **llama-cpp**：`ctx-size`（`-c`，默认 32768）、`n-gpu-layers`（`-ngl`）、`threads`（`-t`）、
+  `threads-batch`、`batch-size`（`-b`）、`ubatch-size`（`-ub`）、`n-predict`（`-n`）、
+  `temp`、`top-k`、`top-p`、`seed`、`chat-template`、`mmap` / `mlock` / `load-mode`、
+  `flash-attn`。带下划线的写法同样可用（`ctx_size`、`n_gpu_layers`）。
+- **stable-diffusion-cpp**：`width`（`-W`）、`height`（`-H`）、`steps`、`cfg-scale`、`seed`、
+  `batch-count`、`sampling-method`、`scheduler`、`vae`、`clip-l`、`t5xxl`、`control-net` 等；
+  其余键按 sd 的选项表原样交给上游（如 `sample.scheduler`）。
+- **audio-cpp**：`family`、`task`、`mode`、`backend`、`device`、`threads`、`language`、
+  `voice-id`、`voice-ref`；`session-option` / `load-option` 分别对应上游的会话选项与
+  加载选项，带点的键（如 `sense_asr.vad_model_path`）也直接算作会话选项。
+
+同一个含义同时接受两种写法：上游的短横线名与本插件早期的下划线名。参数优先级：
+工具参数 > 模型 `args` > 上游默认值。
 
 内存预算是准入控制：加载前按“估算占用 + 预留”判断，空间不够时按 `lru` / `fifo`
 换出空闲模型；仍不够就报错，除非打开 `memory.allow_over_budget`。估算值与进程实际
@@ -114,13 +137,13 @@ plugin:
 | 工具 | 作用 |
 |---|---|
 | `ggml_tav_status` | 设备、版本、模型状态、预算、队列、最近错误 |
-| `llm_generate` | 文本生成 |
-| `image_generate` | 生成 PNG 图片 |
-| `audio_transcribe` | WAV 语音转文字；`vad_path` 可临时指定 VAD 权重文件 |
-| `audio_speak` | 文字转 WAV 语音；`voice_id` 选模型自带声音，`voice_path` 给参考音频 |
+| `llm_generate` | 文本生成；参数 `n_predict`、`temp`、`top_k`、`top_p`、`seed`、`chat_template`、`stop` |
+| `image_generate` | 生成 PNG；参数 `width`、`height`、`steps`、`cfg_scale`、`seed`、`batch_count`、`sampling_method` |
+| `audio_transcribe` | WAV 转文字；参数 `language`、`vad_path` |
+| `audio_speak` | 文字转 WAV；参数 `language`、`voice_id`、`voice_ref` |
 
 pocket_tts 的内置声音取自模型同目录的 `embeddings/<voice_id>.safetensors`，
-例如 `alba.safetensors`；不传 `voice_id` 与 `voice_path` 时上游会报错。
+例如 `alba.safetensors`；没给 `voice_id` 也没给 `voice_ref` 时上游会报错。
 
 语音识别默认用插件目录里的 silero_vad（构建时从 audio.cpp 复制，约 1.2MB）。
 要换 VAD 有两种写法，工具参数优先：
@@ -128,18 +151,19 @@ pocket_tts 的内置声音取自模型同目录的 `embeddings/<voice_id>.safete
 ```yaml
 models:
   - name: asr
-    engine: audio
-    family: sense_asr
+    engine: audio-cpp
     path: D:/models/audio/sensevoice-small-q8-audiocpp-v1.gguf
-    params:
-      sense_asr.vad_model_path: D:/models/audio/vad/silero_vad_16k.safetensors
+    args:
+      family: sense_asr
+      session-option:
+        sense_asr.vad_model_path: D:/models/audio/vad/silero_vad_16k.safetensors
 ```
 
 ```json
 { "audio_path": "a.wav", "vad_path": "D:/models/audio/vad/silero_vad_16k.safetensors" }
 ```
 
-`params` 的键原样交给 audio.cpp，值统一转成字符串；音频模型可用的键看上游文档（如
+`session-option` 的键原样交给 audio.cpp，值统一转成字符串；可用的键看上游文档（如
 `sense_asr.vad_model_path`、`sense_asr.encoder_graph_arena_mb`）。
 
 不指定 `model` 时，该种类必须只有一个候选，否则工具会列出候选名要求显式指定。
