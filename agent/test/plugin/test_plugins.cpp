@@ -147,9 +147,8 @@ asio::awaitable<TestResult> run_plugin_tests() {
     XX_TEST_EXPECT_EQ(inst->version, "1.0.0");
     XX_TEST_EXPECT_TRUE(ctx->toolRegistry->contains("example_echo"));
     XX_TEST_EXPECT_TRUE(ctx->toolRegistry->contains("example_caller"));
-    XX_TEST_EXPECT_TRUE(
-        ctx->pluginManager->capabilities()->has("plugin.example_plugin.example.demo")
-    );
+    XX_TEST_EXPECT_TRUE(ctx->pluginManager->capabilities()->has("plugin.example_plugin.example.demo"
+    ));
     XX_TEST_EXPECT_TRUE(
         ctx->pluginManager->hasCapability("plugin.example_plugin.example.demo") == 1
     );
@@ -165,8 +164,8 @@ asio::awaitable<TestResult> run_plugin_tests() {
         XX_TEST_EXPECT_TRUE(ifaceConfig != nullptr);
         if (ifaceConfig) {
             XX_TEST_EXPECT_EQ(ifaceConfig->version, PLUGINXX_IFACE_CONFIG_VERSION);
-            const auto caps    = agentxx::plugin::AgentIfaces::query(inst->hostView());
-            auto       langOf  = [&]() {
+            const auto caps   = agentxx::plugin::AgentIfaces::query(inst->hostView());
+            auto       langOf = [&]() {
                 return agentxx::test::tableOpWait(
                     inst->hostView(),
                     caps.cancel,
@@ -182,10 +181,10 @@ asio::awaitable<TestResult> run_plugin_tests() {
                            caps.cancel,
                            caps.scheduler,
                            [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                               return ifaceConfig->set_language(inst->hostView(), lang, cb, ud, err);
+                               return ifaceConfig
+                                   ->set_language(inst->hostView(), lang, cb, ud, err);
                            }
-                )
-                    .ok();
+                ).ok();
             };
 
             // 默认语言为 "en"
@@ -209,8 +208,8 @@ asio::awaitable<TestResult> run_plugin_tests() {
 
     // ---- 2.6 接口表: v3 追加的会话/提示词成员 (从通用表迁入的业务能力) ----
     {
-        const auto ref = scopeRefOf(*ctx->pluginManager);
-        auto makeSv = [](std::string_view s) {
+        const auto ref    = scopeRefOf(*ctx->pluginManager);
+        auto       makeSv = [](std::string_view s) {
             return PluginxxStringView{s.data(), static_cast<uint64_t>(s.size())};
         };
 
@@ -264,10 +263,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
 
             // 取消查询: 新会话未取消 = 0; 空引用按失败处理也是 0
             auto tidSv = makeSv("no_such_session");
-            XX_TEST_EXPECT_EQ(
-                ifaceSession->is_canceled(inst->hostView(), &scopeRaw, &tidSv),
-                0
-            );
+            XX_TEST_EXPECT_EQ(ifaceSession->is_canceled(inst->hostView(), &scopeRaw, &tidSv), 0);
             XX_TEST_EXPECT_EQ(ifaceSession->is_canceled(inst->hostView(), nullptr, &tidSv), 0);
         }
 
@@ -286,13 +282,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 nullptr,
                 nullptr,
                 [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                    return ifacePrompt->get_tool_prompt(
-                        inst->hostView(),
-                        &unknownSv,
-                        cb,
-                        ud,
-                        err
-                    );
+                    return ifacePrompt->get_tool_prompt(inst->hostView(), &unknownSv, cb, ud, err);
                 },
                 std::chrono::milliseconds{5000}
             );
@@ -307,10 +297,11 @@ asio::awaitable<TestResult> run_plugin_tests() {
         XX_TEST_EXPECT_TRUE(tool != nullptr);
         if (tool) {
             auto out = (co_await tool->execute_async(utilxx_base::Json{
-                {"sessionId", "t1"   },
-                {"hello",     "world"},
-            })).text;
-            auto j   = utilxx_base::Json::parse(out);
+                            {"sessionId", "t1"   },
+                            {"hello",     "world"},
+            }))
+                           .text;
+            auto j = utilxx_base::Json::parse(out);
             XX_TEST_EXPECT_EQ(j["echo"]["hello"].get<std::string>(), "world");
             XX_TEST_EXPECT_EQ(j["sessionId"].get<std::string>(), "t1");
         }
@@ -322,10 +313,11 @@ asio::awaitable<TestResult> run_plugin_tests() {
         XX_TEST_EXPECT_TRUE(tool != nullptr);
         if (tool) {
             auto out = (co_await tool->execute_async(utilxx_base::Json{
-                {"sessionId", "t1"},
-                {"x",         42  },
-            })).text;
-            auto j   = utilxx_base::Json::parse(out);
+                            {"sessionId", "t1"},
+                            {"x",         42  },
+            }))
+                           .text;
+            auto j = utilxx_base::Json::parse(out);
             XX_TEST_EXPECT_EQ(j["via_call_tool"]["echo"]["x"].get<int>(), 42);
         }
     }
@@ -378,9 +370,10 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 }
 
                 auto out = (co_await tool->execute_async(utilxx_base::Json{
-                    {"command", "echo polled_e2e_ok"},
-                    {"timeout", 15                  },
-                })).text;
+                                {"command", "echo polled_e2e_ok"},
+                                {"timeout", 15                  },
+                }))
+                               .text;
                 XX_TEST_EXPECT_TRUE(out.find("polled_e2e_ok") != std::string::npos);
                 XX_TEST_EXPECT_TRUE(out.find("[ExitCode]") != std::string::npos);
             }
@@ -416,55 +409,65 @@ asio::awaitable<TestResult> run_plugin_tests() {
             if (tool) {
                 // 1. 同步计算与返回值
                 auto out1 = (co_await tool->execute_async(utilxx_base::Json{
-                    {"code", "return 2+3"},
-                })).text;
+                                 {"code", "return 2+3"},
+                }))
+                                .text;
                 XX_TEST_EXPECT_TRUE(out1.find("5") != std::string::npos);
                 XX_TEST_EXPECT_TRUE(out1.find("[ExitCode]\n0") != std::string::npos);
 
                 // 2. 控制台输出与异常捕获
                 auto out2 = (co_await tool->execute_async(utilxx_base::Json{
-                    {"code", "console.log('hi_js'); throw new Error('oops_js')"},
-                })).text;
+                                 {"code", "console.log('hi_js'); throw new Error('oops_js')"},
+                }))
+                                .text;
                 XX_TEST_EXPECT_TRUE(out2.find("hi_js") != std::string::npos);
                 XX_TEST_EXPECT_TRUE(out2.find("oops_js") != std::string::npos);
                 XX_TEST_EXPECT_TRUE(out2.find("[StdErr]") != std::string::npos);
                 XX_TEST_EXPECT_TRUE(out2.find("[ExitCode]\n1") != std::string::npos);
 
                 // 3. 异步 Promise 等待与对象 JSON 返回
-                auto out3 = (co_await tool->execute_async(utilxx_base::Json{
-                    {"code",
-                     "await new Promise(r=>setTimeout(r,10)); return { status: 'async_ok', val: 42 };"
-                    },
-                })).text;
+                auto out3
+                    = (co_await tool->execute_async(utilxx_base::Json{
+                           {"code",
+                            "await new Promise(r=>setTimeout(r,10)); return { status: 'async_ok', val: 42 };"
+                           },
+                }))
+                          .text;
                 XX_TEST_EXPECT_TRUE(out3.find("async_ok") != std::string::npos);
                 XX_TEST_EXPECT_TRUE(out3.find("42") != std::string::npos);
 
                 // 4. 超时场景处理 (1秒超时)
                 auto out4 = (co_await tool->execute_async(utilxx_base::Json{
-                    {"code",    "await new Promise(r=>setTimeout(r,2000)); return 99"},
-                    {"timeout", 1                                                    },
-                })).text;
+                                 {"code",    "await new Promise(r=>setTimeout(r,2000)); return 99"},
+                                 {"timeout", 1                                                    },
+                }))
+                                .text;
                 XX_TEST_EXPECT_TRUE(out4.find("Command timed out") != std::string::npos);
 
                 // 5. full_output=false 策略 (成功不输出，失败输出)
                 auto out5 = (co_await tool->execute_async(utilxx_base::Json{
-                    {"code",        "console.log('secret_log'); return 'hide_log';"},
-                    {"full_output", false                                          },
-                })).text;
+                                 {"code",        "console.log('secret_log'); return 'hide_log';"},
+                                 {"full_output", false                                          },
+                }))
+                                .text;
                 XX_TEST_EXPECT_TRUE(out5.find("secret_log") == std::string::npos);
                 XX_TEST_EXPECT_TRUE(out5.find("[ExitCode]\n0") != std::string::npos);
 
-                auto out5_err = (co_await tool->execute_async(utilxx_base::Json{
-                    {"code",        "console.log('err_log'); throw new Error('visible_on_fail');"},
-                    {"full_output", false                                                        },
-                })).text;
+                auto out5_err
+                    = (co_await tool->execute_async(utilxx_base::Json{
+                           {"code",        "console.log('err_log'); throw new Error('visible_on_fail');"},
+                           {"full_output", false                                                        },
+                }))
+                          .text;
                 XX_TEST_EXPECT_TRUE(out5_err.find("visible_on_fail") != std::string::npos);
 
                 // 6. 大文本截断
-                auto out6 = (co_await tool->execute_async(utilxx_base::Json{
-                    {"code", "let s = 'x'.repeat(35000); console.log(s); return s.length;"},
-                })).text;
-                XX_TEST_EXPECT_TRUE(out6.find("[Content offloaded") != std::string::npos);
+                auto out6
+                    = (co_await tool->execute_async(utilxx_base::Json{
+                           {"code", "let s = 'x'.repeat(35000); console.log(s); return s.length;"},
+                }))
+                          .text;
+                XX_TEST_EXPECT_TRUE(out6.find("[Store:") != std::string::npos);
             }
 
             // 7. 别名工具调用验证
@@ -472,16 +475,18 @@ asio::awaitable<TestResult> run_plugin_tests() {
             XX_TEST_EXPECT_TRUE(aliasTool != nullptr);
             if (aliasTool) {
                 auto outAlias = (co_await aliasTool->execute_async(utilxx_base::Json{
-                    {"code", "return 'alias_ok';"},
-                })).text;
+                                     {"code", "return 'alias_ok';"},
+                }))
+                                    .text;
                 XX_TEST_EXPECT_TRUE(outAlias.find("alias_ok") != std::string::npos);
             }
             auto aliasTool2 = ctx->toolRegistry->find("agentxx_execute_javascript");
             XX_TEST_EXPECT_TRUE(aliasTool2 != nullptr);
             if (aliasTool2) {
                 auto outAlias2 = (co_await aliasTool2->execute_async(utilxx_base::Json{
-                    {"code", "return 'alias2_ok';"},
-                })).text;
+                                      {"code", "return 'alias2_ok';"},
+                }))
+                                     .text;
                 XX_TEST_EXPECT_TRUE(outAlias2.find("alias2_ok") != std::string::npos);
             }
 
@@ -519,7 +524,8 @@ asio::awaitable<TestResult> run_plugin_tests() {
         XX_TEST_EXPECT_TRUE(noRunner == nullptr);
         // 装回运行器: 立刻又能加载 (与"撤销后回到原实现"同一路径)
         auto engineAgain
-            = co_await ctx->pluginManager->loadPluginAsync(findPluginDir("agentxx_javascript_engine"));
+            = co_await ctx->pluginManager->loadPluginAsync(findPluginDir("agentxx_javascript_engine"
+            ));
         XX_TEST_EXPECT_TRUE(engineAgain != nullptr);
         auto jsAgain = co_await ctx->pluginManager->loadPluginAsync(jsDir);
         XX_TEST_EXPECT_TRUE(jsAgain != nullptr);
@@ -546,7 +552,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
         ctx->pluginManager->ensureBroadcast("plugin.example_plugin.demo");
         bool        received = false;
         std::string subError;
-        const auto  token    = ctx->pluginManager->broadcasts()->subscribe(
+        const auto  token = ctx->pluginManager->broadcasts()->subscribe(
             "plugin.example_plugin.demo",
             std::string{},
             [&](std::string_view data) {
@@ -561,13 +567,12 @@ asio::awaitable<TestResult> run_plugin_tests() {
         // 频道属主是 example_plugin: 以属主身份发 (应用不能写别人的属主频道)
         std::string pubError;
         XX_TEST_EXPECT_TRUE(
-            ctx->pluginManager->broadcasts()
-                ->publish(
-                    "plugin.example_plugin.demo",
-                    R"({"k":"v"})",
-                    std::string_view{"example_plugin"},
-                    &pubError
-                )
+            ctx->pluginManager->broadcasts()->publish(
+                "plugin.example_plugin.demo",
+                R"({"k":"v"})",
+                std::string_view{"example_plugin"},
+                &pubError
+            )
             || !pubError.empty()
         );
         XX_TEST_EXPECT_TRUE(received); ///< 广播同步派发 (不经协程总线)
@@ -633,7 +638,8 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 return neograph::ChatTool{};
             }
 
-            asio::awaitable<agentxx::util::ToolResult> execute_async(const utilxx_base::Json&) override {
+            asio::awaitable<agentxx::util::ToolResult>
+                execute_async(const utilxx_base::Json&) override {
                 co_return agentxx::util::ToolResult::ok(std::string{});
             }
         };
@@ -680,7 +686,10 @@ asio::awaitable<TestResult> run_plugin_tests() {
             XX_TEST_EXPECT_TRUE(false);
             co_return TestResult{g_plugin_passed, g_plugin_failed};
         }
-        XX_TEST_EXPECT_TRUE(ctx->pluginManager->hasCapability("plugin.agentxx_javascript_engine.interpreter.js") == 1);
+        XX_TEST_EXPECT_TRUE(
+            ctx->pluginManager->hasCapability("plugin.agentxx_javascript_engine.interpreter.js")
+            == 1
+        );
 
         // ---- 13. JS 插件 (plugin.yaml 目录分派) ----
         // 需主程序 example_echo 供 js_call_host 互调
@@ -725,10 +734,11 @@ asio::awaitable<TestResult> run_plugin_tests() {
             XX_TEST_EXPECT_TRUE(tool != nullptr);
             if (tool) {
                 auto out = (co_await tool->execute_async(utilxx_base::Json{
-                    {"sessionId", "t1"     },
-                    {"name",      "agentxx"},
-                })).text;
-                auto j   = utilxx_base::Json::parse(out);
+                                {"sessionId", "t1"     },
+                                {"name",      "agentxx"},
+                }))
+                               .text;
+                auto j = utilxx_base::Json::parse(out);
                 XX_TEST_EXPECT_EQ(j["greeting"].get<std::string>(), "Hello, agentxx!");
                 XX_TEST_EXPECT_EQ(j["from"].get<std::string>(), "js plugin");
             }
@@ -736,7 +746,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
             XX_TEST_EXPECT_TRUE(asyncTool != nullptr);
             if (asyncTool) {
                 auto out = (co_await asyncTool->execute_async(utilxx_base::Json{
-                    {"sessionId", "t2"}
+                                {"sessionId", "t2"}
                 })).text;
                 auto j   = utilxx_base::Json::parse(out);
                 XX_TEST_EXPECT_EQ(j["waited"].get<bool>(), true);
@@ -750,7 +760,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
             XX_TEST_EXPECT_TRUE(tool != nullptr);
             if (tool) {
                 auto out = (co_await tool->execute_async(utilxx_base::Json{
-                    {"name", "inner-x"}
+                                {"name", "inner-x"}
                 })).text;
                 auto j   = utilxx_base::Json::parse(out);
                 XX_TEST_EXPECT_EQ(j["inner"]["greeting"].get<std::string>(), "Hello, inner-x!");
@@ -777,7 +787,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
             XX_TEST_EXPECT_TRUE(tool != nullptr);
             if (tool) {
                 auto out = (co_await tool->execute_async(utilxx_base::Json{
-                    {"hello", "host"}
+                                {"hello", "host"}
                 })).text;
                 auto j   = utilxx_base::Json::parse(out);
                 XX_TEST_EXPECT_EQ(j["host"]["echo"]["hello"].get<std::string>(), "host");
@@ -823,15 +833,12 @@ asio::awaitable<TestResult> run_plugin_tests() {
             auto tool = ctx->toolRegistry->find("js_sdk_probe");
             XX_TEST_EXPECT_TRUE(tool != nullptr);
             if (tool) {
-                const auto result = co_await tool->execute_async(
-                    utilxx_base::Json{{"sessionId", "t-sdk"}}
-                );
+                const auto result = co_await tool->execute_async(utilxx_base::Json{
+                    {"sessionId", "t-sdk"}
+                });
                 XX_TEST_EXPECT_TRUE(result.status == agentxx::util::ToolStatus::Ok);
                 auto       j      = utilxx_base::Json::parse(result.text);
-                const auto kindIs = [&j](
-                                        const char*                 key,
-                                        std::initializer_list<const char*> want
-                                    ) {
+                const auto kindIs = [&j](const char* key, std::initializer_list<const char*> want) {
                     if (!j.contains(key) || !j[key].is_string()) {
                         return false;
                     }
@@ -871,7 +878,8 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 XX_TEST_EXPECT_TRUE(kindIs("prompt", {"null", "object", "string"}));
                 XX_TEST_EXPECT_TRUE(kindIs("toolPrompt", {"null"}));
                 XX_TEST_EXPECT_TRUE(kindIs("shareStore", {"null"}));
-                // 网络: 要结果的入口给 Promise (结果晚些到); `netCancel` 是同步成员, `ok` 是 boolean
+                // 网络: 要结果的入口给 Promise (结果晚些到); `netCancel` 是同步成员, `ok` 是
+                // boolean
                 XX_TEST_EXPECT_TRUE(j["netInfoIsPromise"].get<bool>());
                 XX_TEST_EXPECT_TRUE(j["netCallIsPromise"].get<bool>());
                 XX_TEST_EXPECT_TRUE(kindIs("netCancelOkType", {"boolean"}));
@@ -922,10 +930,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 XX_TEST_EXPECT_TRUE(j["ownInfo"].is_object());
                 XX_TEST_EXPECT_EQ(j["ownId"].get<std::string>(), std::string{"example_js"});
                 // getPluginConfigPath (`config.get_plugin_config_path`): 未配置给空串
-                XX_TEST_EXPECT_EQ(
-                    j["configPathKind"].get<std::string>(),
-                    std::string{"string"}
-                );
+                XX_TEST_EXPECT_EQ(j["configPathKind"].get<std::string>(), std::string{"string"});
                 // checkPaths / filterPaths (`permission.check_paths`): 三态数组 + 允许子集
                 // - 没有权限中间件时主程序不支持查询, 桥给 null (调用方按"不过滤"处理)
                 XX_TEST_EXPECT_TRUE(j["checkPathsIsArray"].is_boolean());
@@ -1002,9 +1007,9 @@ asio::awaitable<TestResult> run_plugin_tests() {
             auto tool = ctx->toolRegistry->find("js_net_fetch");
             XX_TEST_EXPECT_TRUE(tool != nullptr);
             if (tool) {
-                const auto result = co_await tool->execute_async(
-                    utilxx_base::Json{{"url", "http://127.0.0.1:1/"}}
-                );
+                const auto result = co_await tool->execute_async(utilxx_base::Json{
+                    {"url", "http://127.0.0.1:1/"}
+                });
                 // 工具本身必须成功: 网络失败体现在返回值的 ok 上
                 XX_TEST_EXPECT_TRUE(result.status == agentxx::util::ToolStatus::Ok);
                 auto j = utilxx_base::Json::parse(result.text);
@@ -1030,8 +1035,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
                      "nodes", {{"js_echo", {{"type", "js_echo_node"}, {"echo", "hello-js"}}}},
                      },
                     {
-                     "edges",
-                     neograph::json::array({
+                     "edges", neograph::json::array({
                             {{"from", "__start__"}, {"to", "js_echo"}},
                             {{"from", "js_echo"}, {"to", "__end__"}},
                         }),
@@ -1061,10 +1065,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
                     XX_TEST_EXPECT_TRUE(channels.contains("js.out"));
                     if (channels.contains("js.out")) {
                         const auto& value = channels["js.out"]["value"];
-                        XX_TEST_EXPECT_EQ(
-                            value["node"].get<std::string>(),
-                            std::string{"js_echo"}
-                        );
+                        XX_TEST_EXPECT_EQ(value["node"].get<std::string>(), std::string{"js_echo"});
                         XX_TEST_EXPECT_EQ(
                             value["echo"].get<std::string>(),
                             std::string{"hello-js"}
@@ -1088,8 +1089,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
             auto cancelTool = ctx->toolRegistry->find("js_cancel_probe");
             XX_TEST_EXPECT_TRUE(cancelTool != nullptr);
             if (cancelTool) {
-                const auto result
-                    = co_await cancelTool->execute_async(utilxx_base::Json::object());
+                const auto result = co_await cancelTool->execute_async(utilxx_base::Json::object());
                 XX_TEST_EXPECT_TRUE(result.status == agentxx::util::ToolStatus::Failed);
                 XX_TEST_EXPECT_TRUE(result.text.find("timed out") != std::string::npos);
             }
@@ -1180,7 +1180,7 @@ throw new Error("top-level rollback probe");
             auto hello = ctx->toolRegistry->find("js_hello");
             if (hello) {
                 auto out = (co_await hello->execute_async(utilxx_base::Json{
-                    {"name", "after-rollback"}
+                                {"name", "after-rollback"}
                 })).text;
                 XX_TEST_EXPECT_TRUE(out.find("after-rollback") != std::string::npos);
             }
@@ -1207,7 +1207,9 @@ throw new Error("top-level rollback probe");
         {
             auto ok = co_await ctx->pluginManager->unloadAsync("agentxx_javascript_engine");
             XX_TEST_EXPECT_TRUE(ok);
-            XX_TEST_EXPECT_FALSE(ctx->pluginManager->capabilities()->has("plugin.agentxx_javascript_engine.interpreter.js"));
+            XX_TEST_EXPECT_FALSE(ctx->pluginManager->capabilities()->has(
+                "plugin.agentxx_javascript_engine.interpreter.js"
+            ));
         }
 
         // ---- 20. 依赖图级联卸载: 引擎卸载连带 depends 它的JS 插件 ----
@@ -1259,7 +1261,8 @@ throw new Error("top-level rollback probe");
                     XX_TEST_EXPECT_EQ(j["name"].get<std::string>(), "agentxx_javascript_engine");
                     bool hasInterp = false;
                     for (const auto& c : j["capabilities"]) {
-                        if (c.get<std::string>() == "plugin.agentxx_javascript_engine.interpreter.js") {
+                        if (c.get<std::string>()
+                            == "plugin.agentxx_javascript_engine.interpreter.js") {
                             hasInterp = true;
                         }
                     }
@@ -1409,9 +1412,13 @@ throw new Error("top-level rollback probe");
             XX_TEST_EXPECT_TRUE(inst24->enabled);
             const auto& handles = ctx->middlewareHandleContext->handles;
             XX_TEST_EXPECT_EQ(
-                std::count_if(handles.begin(), handles.end(), [](const auto& h) {
-                    return h->name == "plugin_points";
-                }),
+                std::count_if(
+                    handles.begin(),
+                    handles.end(),
+                    [](const auto& h) {
+                        return h->name == "plugin_points";
+                    }
+                ),
                 std::ptrdiff_t{1}
             );
             XX_TEST_EXPECT_TRUE(hasDispatch(false));
@@ -1432,7 +1439,7 @@ throw new Error("top-level rollback probe");
             co_await sleepMs(50);
         }
         if (engine25 && js25) {
-            co_await ctx->pluginManager->disable("example_js");// 用户手动禁用
+            co_await ctx->pluginManager->disable("example_js"); // 用户手动禁用
             XX_TEST_EXPECT_FALSE(ctx->pluginManager->find("example_js")->enabled);
             // 启用引擎 → 不应级联恢复被用户手动禁用的JS 插件
             co_await ctx->pluginManager->enable("agentxx_javascript_engine");
@@ -1458,7 +1465,10 @@ throw new Error("top-level rollback probe");
             co_await sleepMs(25);
         }
         XX_TEST_EXPECT_TRUE(ctx->toolRegistry->contains("js_hello"));
-        XX_TEST_EXPECT_TRUE(ctx->pluginManager->hasCapability("plugin.agentxx_javascript_engine.interpreter.js") == 1);
+        XX_TEST_EXPECT_TRUE(
+            ctx->pluginManager->hasCapability("plugin.agentxx_javascript_engine.interpreter.js")
+            == 1
+        );
 
         // 禁用引擎 → 级联禁用JS 插件 → 两者 stop (引擎退出 JS 线程并释放 runtime)
         co_await ctx->pluginManager->disable("agentxx_javascript_engine");
@@ -1474,7 +1484,9 @@ throw new Error("top-level rollback probe");
             engine25b->lifetime->state() == pluginxx::PluginInstanceState::Disabled
         );
         // 停用期间: 能力与脚本工具都不可见, 但实例/上下文保留 (未 destroy)
-        XX_TEST_EXPECT_FALSE(ctx->pluginManager->capabilities()->has("plugin.agentxx_javascript_engine.interpreter.js"));
+        XX_TEST_EXPECT_FALSE(ctx->pluginManager->capabilities()->has(
+            "plugin.agentxx_javascript_engine.interpreter.js"
+        ));
         XX_TEST_EXPECT_FALSE(ctx->toolRegistry->contains("js_hello"));
         XX_TEST_EXPECT_TRUE(ctx->pluginManager->find("agentxx_javascript_engine") == engine25b);
         XX_TEST_EXPECT_TRUE(ctx->pluginManager->find("example_js") == js25b);
@@ -1484,13 +1496,16 @@ throw new Error("top-level rollback probe");
         for (int i = 0; i < 400 && !ctx->toolRegistry->contains("js_hello"); ++i) {
             co_await sleepMs(10);
         }
-        XX_TEST_EXPECT_TRUE(ctx->pluginManager->hasCapability("plugin.agentxx_javascript_engine.interpreter.js") == 1);
+        XX_TEST_EXPECT_TRUE(
+            ctx->pluginManager->hasCapability("plugin.agentxx_javascript_engine.interpreter.js")
+            == 1
+        );
         XX_TEST_EXPECT_TRUE(ctx->toolRegistry->contains("js_hello"));
         auto hello25b = ctx->toolRegistry->find("js_hello");
         XX_TEST_EXPECT_TRUE(hello25b != nullptr);
         if (hello25b) {
             auto out = (co_await hello25b->execute_async(utilxx_base::Json{
-                {"name", "reenabled"}
+                            {"name", "reenabled"}
             })).text;
             XX_TEST_EXPECT_TRUE(out.find("reenabled") != std::string::npos);
         }
@@ -1504,12 +1519,15 @@ throw new Error("top-level rollback probe");
         }
         XX_TEST_EXPECT_TRUE(ctx->toolRegistry->contains("js_hello"));
         XX_TEST_EXPECT_TRUE(ctx->pluginManager->find("example_js")->enabled);
-        XX_TEST_EXPECT_TRUE(ctx->pluginManager->hasCapability("plugin.agentxx_javascript_engine.interpreter.js") == 1);
+        XX_TEST_EXPECT_TRUE(
+            ctx->pluginManager->hasCapability("plugin.agentxx_javascript_engine.interpreter.js")
+            == 1
+        );
         auto hello25b2 = ctx->toolRegistry->find("js_hello");
         XX_TEST_EXPECT_TRUE(hello25b2 != nullptr);
         if (hello25b2) {
             auto out = (co_await hello25b2->execute_async(utilxx_base::Json{
-                {"name", "storm"}
+                            {"name", "storm"}
             })).text;
             XX_TEST_EXPECT_TRUE(out.find("storm") != std::string::npos);
         }
@@ -1522,7 +1540,9 @@ throw new Error("top-level rollback probe");
         XX_TEST_EXPECT_TRUE(ctx->pluginManager->find("agentxx_javascript_engine") == nullptr);
         XX_TEST_EXPECT_TRUE(ctx->pluginManager->find("example_js") == nullptr);
         XX_TEST_EXPECT_FALSE(ctx->toolRegistry->contains("js_hello"));
-        XX_TEST_EXPECT_FALSE(ctx->pluginManager->capabilities()->has("plugin.agentxx_javascript_engine.interpreter.js"));
+        XX_TEST_EXPECT_FALSE(ctx->pluginManager->capabilities()->has(
+            "plugin.agentxx_javascript_engine.interpreter.js"
+        ));
     }
 
     // ---- 26. H2 回归: shutdownAsync (含 JS 引擎) 先子后父, stop/destroy 后 dlclose ----
@@ -1550,7 +1570,9 @@ throw new Error("top-level rollback probe");
         );
         // 对外注册已移除 (工具/能力不可见), 但插件上下文与 DSO 仍保留
         XX_TEST_EXPECT_FALSE(ctx->toolRegistry->contains("js_hello"));
-        XX_TEST_EXPECT_FALSE(ctx->pluginManager->capabilities()->has("plugin.agentxx_javascript_engine.interpreter.js"));
+        XX_TEST_EXPECT_FALSE(ctx->pluginManager->capabilities()->has(
+            "plugin.agentxx_javascript_engine.interpreter.js"
+        ));
 
         // 异步关闭: 先子后父完成 stop/destroy, 实例表清空
         const bool closed26 = co_await ctx->pluginManager->shutdownAsync(std::chrono::seconds(30));
@@ -1714,24 +1736,20 @@ throw new Error("top-level rollback probe");
                 bc30,
                 "plugin.example_plugin.demo"
             );
-            XX_TEST_EXPECT_TRUE(
-                agentxx::plugin::publishPluginBroadcastNoWait(
-                    inst30->hostView(),
-                    bc30,
-                    "plugin.example_plugin.demo",
-                    R"({"k":"v"})"
-                )
-            );
+            XX_TEST_EXPECT_TRUE(agentxx::plugin::publishPluginBroadcastNoWait(
+                inst30->hostView(),
+                bc30,
+                "plugin.example_plugin.demo",
+                R"({"k":"v"})"
+            ));
             co_await ctx->pluginManager->disable("example_plugin");
             // 禁用状态: 接口表 publish 拒绝 (返回 false)
-            XX_TEST_EXPECT_FALSE(
-                agentxx::plugin::publishPluginBroadcastNoWait(
-                    inst30->hostView(),
-                    bc30,
-                    "plugin.example_plugin.demo",
-                    R"({"k":"v"})"
-                )
-            );
+            XX_TEST_EXPECT_FALSE(agentxx::plugin::publishPluginBroadcastNoWait(
+                inst30->hostView(),
+                bc30,
+                "plugin.example_plugin.demo",
+                R"({"k":"v"})"
+            ));
             co_await ctx->pluginManager->unloadAsync("example_plugin");
         }
     }
@@ -1817,7 +1835,7 @@ throw new Error("top-level rollback probe");
             XX_TEST_EXPECT_TRUE(asyncTool != nullptr);
             if (asyncTool) {
                 auto out = (co_await asyncTool->execute_async(utilxx_base::Json{
-                    {"sessionId", "t31"}
+                                {"sessionId", "t31"}
                 })).text;
                 XX_TEST_EXPECT_EQ(out, "{}");
             }
@@ -1855,12 +1873,8 @@ throw new Error("top-level rollback probe");
                 if (o && o->notify.done) {
                     auto nullSv  = agentxx::plugin::PluginStringView::from(nullptr, 0);
                     auto emptySv = agentxx::plugin::PluginStringView::from(nullptr, 0);
-                    o->notify.done(
-                        o->notify.host_ud,
-                        PLUGINXX_OPERATOR_CANCELED,
-                        &nullSv,
-                        &emptySv
-                    );
+                    o->notify
+                        .done(o->notify.host_ud, PLUGINXX_OPERATOR_CANCELED, &nullSv, &emptySv);
                 }
                 delete o;
                 s_activeOp = nullptr;
@@ -1931,7 +1945,7 @@ throw new Error("top-level rollback probe");
                 bool failedAsExpected = false;
                 try {
                     auto out = (co_await throwTool->execute_async(utilxx_base::Json{
-                        {"sessionId", "t31"}
+                                    {"sessionId", "t31"}
                     })).text;
                     (void)out;
                 } catch (const std::exception& e) {
@@ -1967,7 +1981,7 @@ throw new Error("top-level rollback probe");
                 bool failedAsExpected = false;
                 try {
                     auto out = (co_await nullTool->execute_async(utilxx_base::Json{
-                        {"sessionId", "t31"}
+                                    {"sessionId", "t31"}
                     })).text;
                     (void)out;
                 } catch (const std::exception&) {
@@ -2083,7 +2097,7 @@ throw new Error("top-level rollback probe");
             std::atomic<bool> goodHandlerRan{false};
             // 频道由主程序声明 (应用频道): 这一用例只验证派发保护, 与插件归属无关
             ctx->pluginManager->ensureBroadcast("plugin.example_plugin.guard_throw");
-            auto* subBad                 = ctx->pluginManager->subscribeBroadcast(
+            auto* subBad = ctx->pluginManager->subscribeBroadcast(
                 inst31.get(),
                 nullptr, ///< 主程序总线（进程级事件）
                 "plugin.example_plugin.guard_throw",
@@ -2149,7 +2163,10 @@ throw new Error("top-level rollback probe");
                     cmdToolName,
                     R"({"command":"echo repro_check"})",
                     "t_exec_no_token",
-                    [](void* ud, int32_t st, const PluginxxStringView* res, const PluginxxStringView*) {
+                    [](void*                     ud,
+                       int32_t                   st,
+                       const PluginxxStringView* res,
+                       const PluginxxStringView*) {
                         auto* r   = static_cast<AsyncRes*>(ud);
                         r->status = st;
                         if (res && res->data && res->size > 0) {
@@ -2190,7 +2207,10 @@ throw new Error("top-level rollback probe");
                     cmdToolName,
                     R"({"command":"echo token_case"})",
                     "t_exec_with_token",
-                    [](void* ud, int32_t st, const PluginxxStringView* res, const PluginxxStringView*) {
+                    [](void*                     ud,
+                       int32_t                   st,
+                       const PluginxxStringView* res,
+                       const PluginxxStringView*) {
                         auto* r   = static_cast<AsyncRes*>(ud);
                         r->status = st;
                         if (res && res->data && res->size > 0) {
@@ -2233,7 +2253,10 @@ throw new Error("top-level rollback probe");
                     cmdToolName,
                     timeoutCmd,
                     "t_exec_no_token",
-                    [](void* ud, int32_t st, const PluginxxStringView* res, const PluginxxStringView*) {
+                    [](void*                     ud,
+                       int32_t                   st,
+                       const PluginxxStringView* res,
+                       const PluginxxStringView*) {
                         auto* r   = static_cast<AsyncRes*>(ud);
                         r->status = st;
                         if (res && res->data && res->size > 0) {
@@ -2274,7 +2297,7 @@ throw new Error("top-level rollback probe");
             if (tool) {
                 auto t0  = std::chrono::steady_clock::now();
                 auto out = (co_await tool->execute_async(utilxx_base::Json{
-                    {"durationMs", 50}
+                                {"durationMs", 50}
                 })).text;
                 auto ms  = std::chrono::duration_cast<std::chrono::milliseconds>(
                               std::chrono::steady_clock::now() - t0
@@ -2347,7 +2370,7 @@ throw new Error("top-level rollback probe");
         gctx->pluginManager = std::make_shared<agentxx::plugin::PluginManager>(gctx);
         gctx->pluginManager->setIoExecutor(co_await asio::this_coro::executor);
         // 建立挂载: 之后加载的插件挂到本 agent (运行期新加载的自动挂上)
-        gctx->pluginMount = co_await gctx->pluginManager->mountAgentAsync(gctx);
+        gctx->pluginMount   = co_await gctx->pluginManager->mountAgentAsync(gctx);
         gctx->graphRegistry = std::make_shared<neograph::graph::GraphRegistry>();
         // agentxx 图条件 (与 BaseAgent::initRegisterNodes 一致; 自建 registry 需显式注册,
         // 否则图定义引用的 xx_has_tool_calls 编译报"Unknown condition")
@@ -2805,7 +2828,8 @@ throw new Error("top-level rollback probe");
         rollbackCtx->pluginManager = std::make_shared<agentxx::plugin::PluginManager>(rollbackCtx);
         rollbackCtx->pluginManager->setIoExecutor(co_await asio::this_coro::executor);
         // 建立挂载: 之后加载的插件挂到本 agent (运行期新加载的自动挂上)
-        rollbackCtx->pluginMount = co_await rollbackCtx->pluginManager->mountAgentAsync(rollbackCtx);
+        rollbackCtx->pluginMount
+            = co_await rollbackCtx->pluginManager->mountAgentAsync(rollbackCtx);
 
         auto fakeInst = std::make_shared<agentxx::plugin::PluginInstance>("fake_rollback_plugin");
         fakeInst->manager     = rollbackCtx->pluginManager;
@@ -2857,10 +2881,11 @@ throw new Error("top-level rollback probe");
                     ex,
                     keepAliveRun([tool, completed, i]() -> asio::awaitable<void> {
                         auto out = (co_await tool->execute_async(utilxx_base::Json{
-                            {"sessionId", fmt::format("conc_{}", i)},
-                            {"x", i},
-                        })).text;
-                        auto j   = utilxx_base::Json::parse(out);
+                                        {"sessionId", fmt::format("conc_{}", i)},
+                                        {"x", i},
+                        }))
+                                       .text;
+                        auto j = utilxx_base::Json::parse(out);
                         if (j["via_call_tool"]["echo"]["x"].get<int>() == i) {
                             completed->fetch_add(1, std::memory_order_relaxed);
                         }
@@ -2912,8 +2937,8 @@ throw new Error("top-level rollback probe");
             );
 
             auto out = (co_await bridgeTool->execute_async(utilxx_base::Json{
-                {"sessionId", "bridge_e2e"},
-                {"ticks",     3           }
+                            {"sessionId", "bridge_e2e"},
+                            {"ticks",     3           }
             })).text;
             pluginDone->store(true, std::memory_order_release);
             auto j = utilxx_base::Json::parse(out);
@@ -2961,10 +2986,11 @@ throw new Error("top-level rollback probe");
 
             auto t0  = std::chrono::steady_clock::now();
             auto out = (co_await polledTool->execute_async(utilxx_base::Json{
-                {"sessionId",  "polled_e2e"},
-                {"ticks",      3           },
-                {"intervalMs", 15          },
-            })).text;
+                            {"sessionId",  "polled_e2e"},
+                            {"ticks",      3           },
+                            {"intervalMs", 15          },
+            }))
+                           .text;
             polledDone->store(true, std::memory_order_release);
             auto wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                               std::chrono::steady_clock::now() - t0
@@ -3013,29 +3039,32 @@ throw new Error("top-level rollback probe");
             if (writeTool && readTool && editTool && listTool) {
                 // 1. write (受控轮询 + stream_file)
                 auto w = (co_await writeTool->execute_async(utilxx_base::Json{
-                    {"path",      file                         },
-                    {"content",   "hello polled\nsecond line\n"},
-                    {"overwrite", true                         },
-                })).text;
+                              {"path",      file                         },
+                              {"content",   "hello polled\nsecond line\n"},
+                              {"overwrite", true                         },
+                }))
+                             .text;
                 XX_TEST_EXPECT_TRUE(w.find("success") != std::string::npos);
 
                 // 2. read (受控轮询, 带行区间)
                 auto r = (co_await readTool->execute_async(utilxx_base::Json{
-                    {"path",   file},
-                    {"offset", 0   },
-                    {"limit",  2   },
-                })).text;
+                              {"path",   file},
+                              {"offset", 0   },
+                              {"limit",  2   },
+                }))
+                             .text;
                 XX_TEST_EXPECT_TRUE(r.find("hello polled") != std::string::npos);
 
                 // 3. edit (受控轮询: 异步读 + 原子写)
                 auto e = (co_await editTool->execute_async(utilxx_base::Json{
-                    {"path",    file         },
-                    {"old_str", "second line"},
-                    {"new_str", "SECOND"     },
-                })).text;
+                              {"path",    file         },
+                              {"old_str", "second line"},
+                              {"new_str", "SECOND"     },
+                }))
+                             .text;
                 XX_TEST_EXPECT_TRUE(e.find("success") != std::string::npos);
                 auto r2 = (co_await readTool->execute_async(utilxx_base::Json{
-                    {"path", file}
+                               {"path", file}
                 })).text;
                 XX_TEST_EXPECT_TRUE(r2.find("SECOND") != std::string::npos);
 
@@ -3065,24 +3094,26 @@ throw new Error("top-level rollback probe");
                     editArgs["properties"]["edits"]["items"]["properties"].contains("new_str")
                 );
 
-                auto eMul = (co_await editTool->execute_async(utilxx_base::Json{
-                    {"path",  file},
-                    {"edits",
-                     utilxx_base::Json::array(
-                         {utilxx_base::Json{{"old_str", "hello"}, {"new_str", "HELLO"}},
-                          utilxx_base::Json{{"old_str", "SECOND"}, {"new_str", "second"}}}
-                     )            },
-                })).text;
+                auto eMul
+                    = (co_await editTool->execute_async(utilxx_base::Json{
+                           {"path",  file},
+                           {"edits",
+                            utilxx_base::Json::array(
+                                {utilxx_base::Json{{"old_str", "hello"}, {"new_str", "HELLO"}},
+                                 utilxx_base::Json{{"old_str", "SECOND"}, {"new_str", "second"}}}
+                            )            },
+                }))
+                          .text;
                 XX_TEST_EXPECT_EQ(eMul, std::string{"success"});
                 auto r3 = (co_await readTool->execute_async(utilxx_base::Json{
-                    {"path", file}
+                               {"path", file}
                 })).text;
                 XX_TEST_EXPECT_TRUE(r3.find("HELLO") != std::string::npos);
                 XX_TEST_EXPECT_TRUE(r3.find("second") != std::string::npos);
 
                 // 4. list (仍走 offload 阻塞池): 两类工具在同一实例内共存
                 auto l = (co_await listTool->execute_async(utilxx_base::Json{
-                    {"path", dir.string()}
+                              {"path", dir.string()}
                 })).text;
                 XX_TEST_EXPECT_TRUE(l.find("polled.txt") != std::string::npos);
             }
@@ -3128,28 +3159,31 @@ throw new Error("top-level rollback probe");
             if (writeTool && readTool && editTool) {
                 // write / read / edit 全程走同步备用实现 (tool)
                 auto w = (co_await writeTool->execute_async(utilxx_base::Json{
-                    {"path",      file                           },
-                    {"content",   "hello fallback\nsecond line\n"},
-                    {"overwrite", true                           },
-                })).text;
+                              {"path",      file                           },
+                              {"content",   "hello fallback\nsecond line\n"},
+                              {"overwrite", true                           },
+                }))
+                             .text;
                 XX_TEST_EXPECT_TRUE(w.find("success") != std::string::npos);
 
                 auto r = (co_await readTool->execute_async(utilxx_base::Json{
-                    {"path",   file},
-                    {"offset", 0   },
-                    {"limit",  2   },
-                })).text;
+                              {"path",   file},
+                              {"offset", 0   },
+                              {"limit",  2   },
+                }))
+                             .text;
                 XX_TEST_EXPECT_TRUE(r.find("hello fallback") != std::string::npos);
 
                 auto e = (co_await editTool->execute_async(utilxx_base::Json{
-                    {"path",    file         },
-                    {"old_str", "second line"},
-                    {"new_str", "SECOND"     },
-                })).text;
+                              {"path",    file         },
+                              {"old_str", "second line"},
+                              {"new_str", "SECOND"     },
+                }))
+                             .text;
                 XX_TEST_EXPECT_TRUE(e.find("success") != std::string::npos);
 
                 auto r2 = (co_await readTool->execute_async(utilxx_base::Json{
-                    {"path", file}
+                               {"path", file}
                 })).text;
                 XX_TEST_EXPECT_TRUE(r2.find("SECOND") != std::string::npos);
 
@@ -3166,7 +3200,7 @@ throw new Error("top-level rollback probe");
                 XX_TEST_EXPECT_TRUE(eMul.status == agentxx::util::ToolStatus::Failed);
                 XX_TEST_EXPECT_TRUE(eMul.text.find("not_in_file") != std::string::npos);
                 auto r3 = (co_await readTool->execute_async(utilxx_base::Json{
-                    {"path", file}
+                               {"path", file}
                 })).text;
                 XX_TEST_EXPECT_TRUE(r3.find("SECOND") != std::string::npos);
             }
@@ -3407,24 +3441,28 @@ throw new Error("top-level rollback probe");
             // (1) 对照: 未配置拒绝规则 → 被扫目录的文件全部出现在结果中
             if (globTool && grepTool) {
                 auto globOut = (co_await globTool->execute_async(utilxx_base::Json{
-                    {"file_patterns", utilxx_base::Json::array({patternAll})},
-                })).text;
+                                    {"file_patterns", utilxx_base::Json::array({patternAll})},
+                }))
+                                   .text;
                 XX_TEST_EXPECT_TRUE(globOut.find("ok.txt") != std::string::npos);
                 XX_TEST_EXPECT_TRUE(globOut.find("hidden.txt") != std::string::npos);
                 XX_TEST_EXPECT_TRUE(globOut.find("hidden2.txt") != std::string::npos);
 
                 // 默认输出模式 (files_with_matches): 列出命中的文件路径与计数
                 auto grepOut = (co_await grepTool->execute_async(utilxx_base::Json{
-                    {"file_patterns", utilxx_base::Json::array({patternAll})},
-                    {"text_patterns", utilxx_base::Json::array({"needle_"}) },
-                })).text;
+                                    {"file_patterns", utilxx_base::Json::array({patternAll})},
+                                    {"text_patterns", utilxx_base::Json::array({"needle_"}) },
+                }))
+                                   .text;
                 XX_TEST_EXPECT_TRUE(grepOut.find("hidden.txt") != std::string::npos);
                 // content 模式: 命中行内容 (含被拒目录内的内容, 此时尚未配置拒绝规则)
-                auto grepContentOut = (co_await grepTool->execute_async(utilxx_base::Json{
-                    {"file_patterns", utilxx_base::Json::array({patternAll})},
-                    {"text_patterns", utilxx_base::Json::array({"needle_"}) },
-                    {"output_mode",   "content"                             },
-                })).text;
+                auto grepContentOut
+                    = (co_await grepTool->execute_async(utilxx_base::Json{
+                           {"file_patterns", utilxx_base::Json::array({patternAll})},
+                           {"text_patterns", utilxx_base::Json::array({"needle_"}) },
+                           {"output_mode",   "content"                             },
+                }))
+                          .text;
                 XX_TEST_EXPECT_TRUE(grepContentOut.find("needle_secret") != std::string::npos);
             }
 
@@ -3434,8 +3472,9 @@ throw new Error("top-level rollback probe");
             // (3) glob: 模式仍可匹配到 secret 下文件, 但逐路径过滤后不出现在结果里
             if (globTool) {
                 auto globOut = (co_await globTool->execute_async(utilxx_base::Json{
-                    {"file_patterns", utilxx_base::Json::array({patternAll})},
-                })).text;
+                                    {"file_patterns", utilxx_base::Json::array({patternAll})},
+                }))
+                                   .text;
                 XX_TEST_EXPECT_TRUE(globOut.find("ok.txt") != std::string::npos);
                 XX_TEST_EXPECT_TRUE(globOut.find("hidden.txt") == std::string::npos);
                 XX_TEST_EXPECT_TRUE(globOut.find("hidden2.txt") == std::string::npos);
@@ -3444,10 +3483,11 @@ throw new Error("top-level rollback probe");
             // (4) grep: 被拒目录的文件不读取, 命中行不出现在结果里 (keep 目录仍可搜索)
             if (grepTool) {
                 auto grepOut = (co_await grepTool->execute_async(utilxx_base::Json{
-                    {"file_patterns", utilxx_base::Json::array({patternAll})},
-                    {"text_patterns", utilxx_base::Json::array({"needle_"}) },
-                    {"output_mode",   "content"                             },
-                })).text;
+                                    {"file_patterns", utilxx_base::Json::array({patternAll})},
+                                    {"text_patterns", utilxx_base::Json::array({"needle_"}) },
+                                    {"output_mode",   "content"                             },
+                }))
+                                   .text;
                 XX_TEST_EXPECT_TRUE(grepOut.find("needle_keep") != std::string::npos);
                 XX_TEST_EXPECT_TRUE(grepOut.find("needle_secret") == std::string::npos);
             }
@@ -3466,10 +3506,11 @@ throw new Error("top-level rollback probe");
                 XX_TEST_EXPECT_TRUE(listTool != nullptr);
                 if (listTool) {
                     auto listOut = (co_await listTool->execute_async(utilxx_base::Json{
-                        {"path",      listRoot.generic_string()},
-                        {"recursive", true                     },
-                        {"limit",     5                        },
-                    })).text;
+                                        {"path",      listRoot.generic_string()},
+                                        {"recursive", true                     },
+                                        {"limit",     5                        },
+                    }))
+                                       .text;
                     // 被拒目录自身与其下条目都不输出
                     XX_TEST_EXPECT_TRUE(listOut.find("deny_dir") == std::string::npos);
                     XX_TEST_EXPECT_TRUE(listOut.find("d0.txt") == std::string::npos);
@@ -3573,8 +3614,9 @@ throw new Error("top-level rollback probe");
             ctx->middlewareHandleContext->handles.pop_back();
             if (globTool) {
                 auto globOut = (co_await globTool->execute_async(utilxx_base::Json{
-                    {"file_patterns", utilxx_base::Json::array({patternAll})},
-                })).text;
+                                    {"file_patterns", utilxx_base::Json::array({patternAll})},
+                }))
+                                   .text;
                 XX_TEST_EXPECT_TRUE(globOut.find("ok.txt") != std::string::npos);
                 XX_TEST_EXPECT_TRUE(globOut.find("hidden.txt") != std::string::npos);
             }
@@ -3583,9 +3625,10 @@ throw new Error("top-level rollback probe");
                 auto listTool = ctx->toolRegistry->find("agentxx_filesystem_list");
                 if (listTool) {
                     auto listOut = (co_await listTool->execute_async(utilxx_base::Json{
-                        {"path",      root.generic_string()},
-                        {"recursive", true                 },
-                    })).text;
+                                        {"path",      root.generic_string()},
+                                        {"recursive", true                 },
+                    }))
+                                       .text;
                     XX_TEST_EXPECT_TRUE(listOut.find("keep") != std::string::npos);
                     XX_TEST_EXPECT_TRUE(listOut.find("hidden.txt") != std::string::npos);
                 }
@@ -3603,10 +3646,10 @@ throw new Error("top-level rollback probe");
                         views.push_back(agentxx::plugin::PluginStringView::from(p));
                     }
                     AgentxxPluginPermissionPathQuery query{};
-                    query.struct_size = sizeof(AgentxxPluginPermissionPathQuery);
-                    query.scope       = AGENTXX_PLUGIN_PERMISSION_SCOPE_READ;
-                    query.path_count  = 1;
-                    query.paths       = views.data();
+                    query.struct_size  = sizeof(AgentxxPluginPermissionPathQuery);
+                    query.scope        = AGENTXX_PLUGIN_PERMISSION_SCOPE_READ;
+                    query.path_count   = 1;
+                    query.paths        = views.data();
                     const auto pathRef = scopeRefOf(*ctx->pluginManager);
                     // 表成员是异步约定: 权限中间件未加载时完成回调给失败
                     auto pathOp = agentxx::test::tableOpWait(
@@ -3700,18 +3743,20 @@ throw new Error("top-level rollback probe");
                 // 1. 单请求 (受控轮询驱动 socket 收发)
                 // 1. raw 路径
                 auto out1 = (co_await fetchTool->execute_async(utilxx_base::Json{
-                    {"url",     baseUrl + "/hello"},
-                    {"timeout", 10                },
-                    {"format",  "raw"             },
-                })).text;
+                                 {"url",     baseUrl + "/hello"},
+                                 {"timeout", 10                },
+                                 {"format",  "raw"             },
+                }))
+                                .text;
                 XX_TEST_EXPECT_TRUE(out1.find("polled_web_ok") != std::string::npos);
 
                 // 2. markdown 路径
                 auto out2 = (co_await fetchTool->execute_async(utilxx_base::Json{
-                    {"url",     baseUrl + "/hello"},
-                    {"timeout", 10                },
-                    {"format",  "markdown"        },
-                })).text;
+                                 {"url",     baseUrl + "/hello"},
+                                 {"timeout", 10                },
+                                 {"format",  "markdown"        },
+                }))
+                                .text;
                 XX_TEST_EXPECT_TRUE(out2.find("polled_web_ok") != std::string::npos);
 
                 // 3. 并发 6 路请求: 共享同一实例的 polled 驱动序列, 互不阻塞
@@ -3724,9 +3769,10 @@ throw new Error("top-level rollback probe");
                         keepAliveRun(
                             [fetchTool, okCount, doneCount, baseUrl]() -> asio::awaitable<void> {
                                 auto out = (co_await fetchTool->execute_async(utilxx_base::Json{
-                                    {"url",     baseUrl + "/hello"},
-                                    {"timeout", 10                },
-                                })).text;
+                                                {"url",     baseUrl + "/hello"},
+                                                {"timeout", 10                },
+                                }))
+                                               .text;
                                 if (out.find("polled_web_ok") != std::string::npos) {
                                     okCount->fetch_add(1, std::memory_order_relaxed);
                                 }
@@ -3897,7 +3943,7 @@ throw new Error("top-level rollback probe");
         sctx->pluginManager = std::make_shared<plugin::PluginManager>(sctx);
         sctx->pluginManager->setIoExecutor(co_await asio::this_coro::executor);
         // 建立挂载: 之后加载的插件挂到本 agent (运行期新加载的自动挂上)
-        sctx->pluginMount = co_await sctx->pluginManager->mountAgentAsync(sctx);
+        sctx->pluginMount   = co_await sctx->pluginManager->mountAgentAsync(sctx);
         sctx->graphRegistry = std::make_shared<neograph::graph::GraphRegistry>();
         // 资源应用器 (skill/memory 中间件): 插件 start 经 vtable 注册 skill 目录,
         // 回滚后所有权记录必须为空。
@@ -3928,7 +3974,9 @@ throw new Error("top-level rollback probe");
         const auto probeToken = sctx->pluginManager->broadcasts()->subscribe(
             "plugin.test_start_fail_plugin.probe",
             std::string{},
-            [&reports](std::string_view data) { reports.push_back(std::string{data}); }
+            [&reports](std::string_view data) {
+                reports.push_back(std::string{data});
+            }
         );
         XX_TEST_EXPECT_TRUE(probeToken != 0);
         const std::string promptBefore = sctx->pluginMount->getPromptJson();
@@ -4098,8 +4146,8 @@ throw new Error("top-level rollback probe");
     // 开始时清掉, 否则该会话之后的每次工具调用都会被判为"已取消" (命令工具直接
     // 被杀, 表现为 [User canceled])。
     {
-        auto roundCtx                     = std::make_shared<agentxx::agent::AgentContext>();
-        roundCtx->agentConfig             = std::make_shared<agentxx::agent::AgentConfig>();
+        auto roundCtx         = std::make_shared<agentxx::agent::AgentContext>();
+        roundCtx->agentConfig = std::make_shared<agentxx::agent::AgentConfig>();
         roundCtx->middlewareHandleContext
             = std::make_shared<agentxx::middleware::MiddlewareContext>();
         roundCtx->bus
@@ -4109,9 +4157,9 @@ throw new Error("top-level rollback probe");
         roundCtx->pluginManager->setIoExecutor(co_await asio::this_coro::executor);
         roundCtx->pluginMount = co_await roundCtx->pluginManager->mountAgentAsync(roundCtx);
 
-        auto probeInst    = std::make_shared<agentxx::plugin::PluginInstance>("round_start_probe");
-        probeInst->manager  = roundCtx->pluginManager;
-        probeInst->self     = probeInst;
+        auto probeInst     = std::make_shared<agentxx::plugin::PluginInstance>("round_start_probe");
+        probeInst->manager = roundCtx->pluginManager;
+        probeInst->self    = probeInst;
         probeInst->ownerSelf = probeInst;
         // 事件投递会校验实例处于 Ready (acceptsOperations): 手工构造的实例需要显式给
         // 出生周期与 Ready 状态, 否则回调被静默丢弃
@@ -4121,13 +4169,14 @@ throw new Error("top-level rollback probe");
             uint64_t{1}
         );
         probeInst->lifetime->setState(pluginxx::PluginInstanceState::Ready);
-        auto vtableSv      = agentxx::plugin::PluginStringView::fromCstr("__vtable");
+        auto vtableSv          = agentxx::plugin::PluginStringView::fromCstr("__vtable");
         probeInst->hostControl = agentxx::plugin::PluginHostControl::create(
             probeInst,
             (const PluginxxHostVtable*)agentxx::plugin::xx_query_interface(nullptr, &vtableSv)
         );
 
         struct RoundProbeCtx : public agentxx::plugin::PluginBase {};
+
         RoundProbeCtx probe;
         probe.attachHost(probeInst->hostView());
 
@@ -4168,7 +4217,9 @@ throw new Error("top-level rollback probe");
         probe.cancelRegistry.cancel(sid);
         XX_TEST_EXPECT_TRUE(probe.cancelRegistry.isCanceled(sid));
 
-        auto payload = utilxx_base::Json{{"sessionId", sid}}.dump();
+        auto payload = utilxx_base::Json{
+            {"sessionId", sid}
+        }.dump();
         // 轮次开始的通知面就是这个广播频道 (事件中心的值会镜像到这里)
         roundCtx->pluginManager->publishBroadcastValue("agentxx.agent.round.start", payload);
         XX_TEST_EXPECT_EQ(hits.load(), 1);

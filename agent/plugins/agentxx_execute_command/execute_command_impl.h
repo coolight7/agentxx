@@ -20,9 +20,9 @@
 /// - 禁用 ToolcallNode 的自动压缩，改由自己实现压缩, 分别独立对 stdout、stderr 压缩
 /// - 格式:
 /// [ExitCode]0
-/// [StdOut][Content offloaded. xxx]
+/// [StdOut][Store: xxx]
 /// xxx
-/// [StdErr][Content offloaded. xxx]
+/// [StdErr][Store: xxx]
 /// xxx
 ///
 /// - 某一流没有输出时, 该段写成 `[StdOut: empty]` / `[StdErr: empty]` (不再留一个空行):
@@ -81,8 +81,8 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <windows.h>
 #include "boost/process/v2/windows/creation_flags.hpp"
+#include <windows.h>
 #endif
 
 #if !XX_IS_WIN_D
@@ -114,7 +114,7 @@ namespace detail {
 // ---------------------------------------------------------------------
 // 手动裁剪 stdout / stderr (插件侧自治, 不依赖 ToolcallNode 的 share_store 卸载)
 // - 每路独立按 UTF-8 字符数限制, 超限时截断并以 toolcall 同款格式提示
-//   [Content offloaded. Use the `agentxx_share_store` tool ... Total X lines,
+//   [Store: Use the `agentxx_share_store` tool ... Total X lines,
 //    show [1, Y], hide [Y+1, X]]\n<cropped>...
 //   与 ToolcallNode::execTool 的 offload 格式统一, 便于模型用
 //   agentxx_share_store 按行分页取回; 超限时经 [StoreFn] 把该路完整原文写入
@@ -136,13 +136,9 @@ inline std::string truncateWithStoreFormat(
     if (s.empty()) {
         return s;
     }
-    // 快速路径: 未超限直接返回 (先按字节粗判，避免大串的 utf8GetLength 开销)
-    // 与 ToolcallNode 保持一致: 先判字节 size >= limit 再按 utf8 长度
     if (s.size() < maxLen) {
-        const size_t totalLen = utilxx_base::utf8GetLength(s);
-        if (totalLen <= maxLen) {
-            return s;
-        }
+        // 先判字节 size >= limit 再按 utf8 长度 (先按字节粗判，避免大串的 utf8GetLength 开销)
+        return s;
     } else {
         // 大串仍需精确 utf8 长度判断
         const size_t totalLen = utilxx_base::utf8GetLength(s);
@@ -156,61 +152,42 @@ inline std::string truncateWithStoreFormat(
         // 极端情况 (如非法 UTF-8 导致 0) 回退按字节截断，避免返回空
         const size_t cut        = std::min(s.size(), maxLen);
         const size_t totalLines = utilxx_base::countLines(s);
-        std::string  truncated(s.data(), cut);
-        std::string  header;
-        if (storeId >= 0) {
-            header = fmt::format(
-                "[Content offloaded. Use the `agentxx_share_store` tool to fetch the content by ID {}. Total {} lines.]",
+        return fmt::format(
+            "{}\n{}",
+            fmt::format(
+                "[Store: Use the `agentxx_share_store` tool to fetch the content by ID {}. Total {} lines.]",
                 storeId,
                 totalLines
-            );
-        } else {
-            header = fmt::format(
-                "[Content offloaded. Use the `agentxx_share_store` tool to fetch the full content. Total {} lines.]",
-                totalLines
-            );
-        }
-        return fmt::format("{}\n{}...", header, truncated);
+            ),
+            std::string_view{s.data(), cut}
+        );
     }
     const size_t totalLineCount = utilxx_base::countLines(s);
     if (lastLineIndex >= targetIndex / 3) {
         // 行边界截断可行: 显示 [1, lineCount], 隐藏 [lineCount+1, total]
-        std::string header;
-        if (storeId >= 0) {
-            header = fmt::format(
-                "[Content offloaded. Use the `agentxx_share_store` tool to fetch the content by ID {}. Total {} lines, show [1, {}], hide [{}, {}].]",
+        return fmt::format(
+            "{}\n{}...",
+            fmt::format(
+                "[Store: Use the `agentxx_share_store` tool to fetch the content by ID {}. Total {} lines, show [1, {}], hide [{}, {}].]",
                 storeId,
                 totalLineCount,
                 lineCount,
                 lineCount + 1,
                 totalLineCount
-            );
-        } else {
-            header = fmt::format(
-                "[Content offloaded. Use the `agentxx_share_store` tool to fetch the content. Total {} lines, show [1, {}], hide [{}, {}].]",
-                totalLineCount,
-                lineCount,
-                lineCount + 1,
-                totalLineCount
-            );
-        }
-        return fmt::format("{}\n{}...", header, std::string_view{s}.substr(0, lastLineIndex));
+            ),
+            std::string_view{s}.substr(0, lastLineIndex)
+        );
     } else {
         // 无法按行截断 (如单行超长): 按字符截断
-        std::string header;
-        if (storeId >= 0) {
-            header = fmt::format(
-                "[Content offloaded. Use the `agentxx_share_store` tool to fetch the full content by ID {}. Total {} lines.]",
+        return fmt::format(
+            "{}\n{}...",
+            fmt::format(
+                "[Store: Use the `agentxx_share_store` tool to fetch the full content by ID {}. Total {} lines.]",
                 storeId,
                 totalLineCount
-            );
-        } else {
-            header = fmt::format(
-                "[Content offloaded. Use the `agentxx_share_store` tool to fetch the full content. Total {} lines.]",
-                totalLineCount
-            );
-        }
-        return fmt::format("{}\n{}...", header, std::string_view{s}.substr(0, targetIndex));
+            ),
+            std::string_view{s}.substr(0, targetIndex)
+        );
     }
 }
 
@@ -295,8 +272,7 @@ inline std::string resolveCwdArg(const utilxx_base::Json& arguments, std::string
     }
     std::error_code ec;
     if (false == fs::is_directory(target, ec)) {
-        throw std::invalid_argument{
-            fmt::format("Arg `cwd` is not an existing directory: `{}`", cwd)
+        throw std::invalid_argument{fmt::format("Arg `cwd` is not an existing directory: `{}`", cwd)
         };
     }
     return utilxx_base::pathToUtf8Generic(target);
@@ -358,10 +334,10 @@ struct EnvPreset {
 inline constexpr EnvPreset kEnvPresets[] = {
     {.name = "PYTHONIOENCODING", .value = "utf-8"},
     {.name = "PYTHONUTF8", .value = "1"},
-    // 追加而非覆盖: 用户可能用同名变量设置内存/代理等选项, 不能丢
-    // file.encoding: JDK 18 起默认 UTF-8, 17 及以前跟随系统代码页 (如 GBK);
-    // 不设置时 new FileReader/PrintWriter 之类按系统代码页读写, 与 python 侧的
-    // PYTHONUTF8=1 不一致, 故一并固定为 UTF-8 (读写旧 GBK 文件需显式 Charset)
+ // 追加而非覆盖: 用户可能用同名变量设置内存/代理等选项, 不能丢
+  // file.encoding: JDK 18 起默认 UTF-8, 17 及以前跟随系统代码页 (如 GBK);
+  // 不设置时 new FileReader/PrintWriter 之类按系统代码页读写, 与 python 侧的
+  // PYTHONUTF8=1 不一致, 故一并固定为 UTF-8 (读写旧 GBK 文件需显式 Charset)
     {.name         = "JAVA_TOOL_OPTIONS",
      .value        = "-Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 "
                      "-Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 "
@@ -572,8 +548,8 @@ inline void ensureUtf8Output(std::string& text) {
             return false;
         }
         // GB18030 覆盖 936; 其它代码页用 iconv 的 CPxxxx 名
-        const std::string enc = (936 == codePage) ? std::string{"GB18030"}
-                                                  : fmt::format("CP{}", codePage);
+        const std::string enc
+            = (936 == codePage) ? std::string{"GB18030"} : fmt::format("CP{}", codePage);
         auto [ok, converted] = utilxx_base::convertCharset(text, enc, "UTF-8");
         if (false == ok || false == converted.has_value()
             || utilxx_base::utf8GetLengthCheckAvail(*converted) == 0) {
@@ -675,11 +651,11 @@ inline asio::awaitable<void> procCancelWatchLoop(
     void*                    winJob         = nullptr,
     CancelRegistry*          cancelRegistry = nullptr,
     std::string_view         sessionKey     = {},
-    const IsCanceledFn&     isCanceled    = nullptr
+    const IsCanceledFn&      isCanceled     = nullptr
 ) {
     auto ex          = co_await asio::this_coro::executor;
     auto cancelTimer = std::make_shared<asio::steady_timer>(ex);
-    auto Canceled   = std::make_shared<std::atomic<bool>>(false);
+    auto Canceled    = std::make_shared<std::atomic<bool>>(false);
 
     // 1. 初始状态检查 (单次原子/内存判断，非轮询)
     if ((cancelRegistry && !sessionKey.empty() && cancelRegistry->isCanceled(sessionKey))
@@ -695,24 +671,20 @@ inline asio::awaitable<void> procCancelWatchLoop(
     // 2. 事件驱动取消注册 (零轮询)
     CancelRegistry::ScopedRegistration regGuard;
     if (cancelRegistry) {
-        regGuard = cancelRegistry->bind(
-            sessionKey,
-            [&proc, winJob, ex, cancelTimer, Canceled]() {
-                bool expected = false;
-                if (!Canceled
-                         ->compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-                    return;
-                }
-                // 立即整组 kill (Linux: setsid killpg, Windows: TerminateJobObject)
-                detail::killProcGroup(proc, winJob);
-                // 关闭管道读句柄要留在本协程里做 (见下方步骤 4), 这里只投递"取消计时器"
-                // 唤醒它 —— 投递体只捕获 shared_ptr: 主工作可能在本协程收尾前就结束,
-                // 捕获本协程帧里的 pipe 引用会在帧销毁后被访问 (悬垂引用)
-                asio::post(ex, [cancelTimer]() {
-                    cancelTimer->cancel();
-                });
+        regGuard = cancelRegistry->bind(sessionKey, [&proc, winJob, ex, cancelTimer, Canceled]() {
+            bool expected = false;
+            if (!Canceled->compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+                return;
             }
-        );
+            // 立即整组 kill (Linux: setsid killpg, Windows: TerminateJobObject)
+            detail::killProcGroup(proc, winJob);
+            // 关闭管道读句柄要留在本协程里做 (见下方步骤 4), 这里只投递"取消计时器"
+            // 唤醒它 —— 投递体只捕获 shared_ptr: 主工作可能在本协程收尾前就结束,
+            // 捕获本协程帧里的 pipe 引用会在帧销毁后被访问 (悬垂引用)
+            asio::post(ex, [cancelTimer]() {
+                cancelTimer->cancel();
+            });
+        });
     }
 
     // 3. 挂起等待：等待取消事件唤醒或由并行组取消 (主工作完成)
@@ -823,7 +795,7 @@ inline void closePipesAfterKill(asio::readable_pipe& outpip, asio::readable_pipe
 
 /// 追加一段标准流 (`[StdOut]` / `[StdErr]`)
 /// - 有内容: `[标记]\n内容\n`; 内容被截断到 share store 时正文自带
-///   `[Content offloaded. ...]`, 与段标记同行更紧凑 (`[标记][Content offloaded. ...]`)
+///   `[Store: ...]`, 与段标记同行更紧凑 (`[标记][Store: ...]`)
 /// - 没有内容: `[标记: empty]` (与事件投递的 `[Content: empty]` 同一种写法)
 ///
 /// - `args`:
@@ -928,7 +900,7 @@ inline asio::awaitable<ToolResult> runProcPipeline(
     asio::readable_pipe&     errpip,
     int                      timeout,
     bool                     full_output,
-    const IsCanceledFn&     isCanceled    = nullptr,
+    const IsCanceledFn&      isCanceled     = nullptr,
     const StoreFn&           storeFn        = nullptr,
     void*                    winJob         = nullptr,
     CancelRegistry*          cancelRegistry = nullptr,
@@ -970,7 +942,7 @@ inline asio::awaitable<ToolResult> runProcPipeline(
             result = fmt::format("[ExitCode]\n{}\n", exitCode);
             if (full_output || 0 != exitCode) {
                 // 手动裁剪: 每路 stdout/stderr 独立按 UTF-8 长度限制, 格式与
-                // ToolcallNode::execTool 的 [Content offloaded...] 保持一致，通过 storeFn
+                // ToolcallNode::execTool 的 [Store: ...] 保持一致，通过 storeFn
                 // 将完整内容 offload 到 share_store（超限时）并带 ID
                 detail::ensureUtf8Output(strout);
                 if (!strout.empty()) {
@@ -1070,7 +1042,7 @@ inline asio::awaitable<ToolResult> runProcPipeline(
 inline asio::awaitable<ToolResult> bashExecuteAsync(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn&     isCanceled    = nullptr,
+    const IsCanceledFn&      isCanceled     = nullptr,
     const StoreFn&           storeFn        = nullptr,
     CancelRegistry*          cancelRegistry = nullptr,
     std::string_view         sessionKey     = {}
@@ -1128,23 +1100,20 @@ inline asio::awaitable<ToolResult> bashExecuteAsync(
     auto procExe  = boost::process::environment::find_executable("setsid");
     auto procArgs = std::vector<std::string>{"bash", "-c", command};
 #endif
-    auto proc = boost::process::process{
-        ex,
-        procExe,
-        procArgs,
-        boost::process::process_environment(procEnv),
-        // 子进程初始工作目录: `cwd` 参数或会话工作目录 (未配置时显式取进程 cwd, 行为等价继承)
-        boost::process::process_start_dir{detail::subprocessWorkDir(runDir)},
-        // stdin 重定向到 null 设备 (Windows: NUL / POSIX: /dev/null),
-        // 避免子进程 (如交互式命令) 抢读 agent 进程的终端输入
-        boost::process::process_stdio{.in = nullptr, .out = outpip, .err = errpip},
+    auto proc = boost::process::process {
+        ex, procExe, procArgs, boost::process::process_environment(procEnv),
+            // 子进程初始工作目录: `cwd` 参数或会话工作目录 (未配置时显式取进程 cwd, 行为等价继承)
+            boost::process::process_start_dir{detail::subprocessWorkDir(runDir)},
+            // stdin 重定向到 null 设备 (Windows: NUL / POSIX: /dev/null),
+            // 避免子进程 (如交互式命令) 抢读 agent 进程的终端输入
+            boost::process::process_stdio{.in = nullptr, .out = outpip, .err = errpip},
 #if XX_IS_WIN_D
-        // 不继承 agent 的控制台 (否则命令里的 chcp 会改掉 TUI 的输出代码页/列宽
-        // 假设, 见 [WinNoConsole] 说明)
-        detail::WinNoConsole{},
+            // 不继承 agent 的控制台 (否则命令里的 chcp 会改掉 TUI 的输出代码页/列宽
+            // 假设, 见 [WinNoConsole] 说明)
+            detail::WinNoConsole{},
 #endif
 #if XX_IS_MACOS_D || XX_IS_IOS_D
-        detail::NewProcessGroup{},
+            detail::NewProcessGroup{},
 #endif
     };
 
@@ -1167,7 +1136,7 @@ inline asio::awaitable<ToolResult> bashExecuteAsync(
 inline asio::awaitable<ToolResult> windowsExecuteAsync(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn&     isCanceled    = nullptr,
+    const IsCanceledFn&      isCanceled     = nullptr,
     const StoreFn&           storeFn        = nullptr,
     CancelRegistry*          cancelRegistry = nullptr,
     std::string_view         sessionKey     = {}
@@ -1228,12 +1197,12 @@ inline asio::awaitable<ToolResult> windowsExecuteAsync(
         procExe,
         launch.args,
         boost::process::process_environment(procEnv),
-        // 子进程初始工作目录: `cwd` 参数或会话工作目录 (未配置时显式取进程 cwd, 行为等价继承)
+ // 子进程初始工作目录: `cwd` 参数或会话工作目录 (未配置时显式取进程 cwd, 行为等价继承)
         boost::process::process_start_dir{detail::subprocessWorkDir(runDir)},
-        // stdin 重定向到 null 设备, 避免子进程抢读 agent 进程的终端输入
+ // stdin 重定向到 null 设备, 避免子进程抢读 agent 进程的终端输入
         boost::process::process_stdio{.in = nullptr, .out = outpip, .err = errpip},
-        // 不继承 agent 的控制台: 命令里的 chcp 等会改掉共享的输出代码页,
-        // 使 TUI 的中文变乱码且画面定位错位 (见 [WinNoConsole] 说明)
+ // 不继承 agent 的控制台: 命令里的 chcp 等会改掉共享的输出代码页,
+  // 使 TUI 的中文变乱码且画面定位错位 (见 [WinNoConsole] 说明)
         detail::WinNoConsole{}
     };
 
@@ -1293,7 +1262,7 @@ inline asio::awaitable<ToolResult> windowsExecuteAsync(
 inline ToolResult bashExecute(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn&     isCanceled    = nullptr,
+    const IsCanceledFn&      isCanceled     = nullptr,
     CancelRegistry*          cancelRegistry = nullptr,
     std::string_view         sessionKey     = {}
 ) {
@@ -1315,8 +1284,8 @@ inline ToolResult bashExecute(
     // / Windows `set ...&&`), 与 boost.process 路径同一份策略 (见 resolveExecEnvPolicy)。
     // 该路径也改不了子进程目录: 未给 `cwd` 时命令在主程序当前目录下运行 (PWD 取
     // 进程当前目录); 给了 `cwd` 时用 `cd` 前缀切目录, 并让 PWD 跟着它走
-    const auto cwd    = arguments.value("cwd", std::string{});
-    const auto runDir = detail::resolveCwdArg(arguments, workDir);
+    const auto  cwd    = arguments.value("cwd", std::string{});
+    const auto  runDir = detail::resolveCwdArg(arguments, workDir);
     std::string cdPrefix;
     if (false == cwd.empty()) {
 #if XX_IS_WIN_D
@@ -1326,7 +1295,9 @@ inline ToolResult bashExecute(
 #endif
     }
     const auto hardenedCommand
-        = detail::execEnvCommandPrefix(detail::resolveExecEnvPolicy(cwd.empty() ? std::string{} : runDir))
+        = detail::execEnvCommandPrefix(
+              detail::resolveExecEnvPolicy(cwd.empty() ? std::string{} : runDir)
+          )
           + cdPrefix + command;
 #if XX_IS_WIN_D
     auto pipe
@@ -1357,7 +1328,7 @@ inline ToolResult bashExecute(
 inline ToolResult windowsExecute(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn&     isCanceled    = nullptr,
+    const IsCanceledFn&      isCanceled     = nullptr,
     CancelRegistry*          cancelRegistry = nullptr,
     std::string_view         sessionKey     = {}
 ) {

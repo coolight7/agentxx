@@ -842,7 +842,7 @@ agent 线程插入会话历史的展示条目: 轮次统计、错误/取消提�
   - 配色: 折叠标记与 `[事件]` 前缀用高亮色 `theme.accentColor`; 事件名折叠态叠加
     `theme.dim()` (展开态保持高亮), 分隔符与内容预览同样 dim; 正文用 `theme.toolColor`
   - 预览取正文 `[Content]` 段的第一行 (`eventContentPreview`, 标记常量见
-    `agentxx/event/text_sections.h`): 跳过空行与 `[Content offloaded. ...]` 转存提示行,
+    `agentxx/event/text_sections.h`): 跳过空行与 `[Store: ...]` 转存提示行,
     正文首行 `[Event] <名字>` 与头部重复、`[Info]` 只是元信息, 都不适合当预览;
     正文是 `[Content: empty]` (本次没值) 时不画 ` · ` 与预览; 找不到段标记时退回正文首行
   - 正文按纯文本渲染 (`renderPlainText`, 保留硬换行)

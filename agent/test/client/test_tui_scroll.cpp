@@ -63,8 +63,8 @@ std::string screenRowText(const ftxui::Screen& screen, int y) {
     std::string row;
     row.reserve(static_cast<size_t>(screen.dimx()));
     for (int x = 0; x < screen.dimx(); ++x) {
-        const auto& ch = screen.PixelAt(x, y).character;
-        row += ch.empty() ? ' ' : ch[0];
+        const auto& ch  = screen.PixelAt(x, y).character;
+        row            += ch.empty() ? ' ' : ch[0];
     }
     return row;
 }
@@ -97,13 +97,13 @@ size_t prependRow(TUIRenderState& st, TUIMessage row) {
 /// - `epoch` 非 0 时用它当流 id (同一 epoch = 同一条流), 否则每次换一条新流
 /// - 真实路径只会追加, 这里的"整段设置"语义仅服务于夹具
 void setStream(
-    TUIRenderState&   st,
-    TUIMessage::Role  role,
+    TUIRenderState&    st,
+    TUIMessage::Role   role,
     const std::string& text,
-    uint64_t          epoch = 0
+    uint64_t           epoch = 0
 ) {
-    static uint64_t seq = 0;
-    const auto      id  = fmt::format("t_stream_{}", epoch == 0 ? ++seq : epoch);
+    static uint64_t           seq = 0;
+    const auto                id  = fmt::format("t_stream_{}", epoch == 0 ? ++seq : epoch);
     agentxx::agent::WireDelta begin;
     begin.type       = agentxx::agent::WireDelta::Type::StreamBegin;
     begin.msgId      = id;
@@ -111,8 +111,8 @@ void setStream(
     st.replica.applyDelta(begin);
     if (!text.empty()) {
         agentxx::agent::WireDelta tok;
-        tok.type = (role == TUIMessage::Role::Think) ? agentxx::agent::WireDelta::Type::ThinkToken
-                                                     : agentxx::agent::WireDelta::Type::TextToken;
+        tok.type  = (role == TUIMessage::Role::Think) ? agentxx::agent::WireDelta::Type::ThinkToken
+                                                      : agentxx::agent::WireDelta::Type::TextToken;
         tok.msgId = id;
         tok.text  = text;
         st.replica.applyDelta(tok);
@@ -198,9 +198,9 @@ struct ScrollFixture {
     /// 模拟 onDelta 新建流式 token (指定流身份 epoch + 整体替换内容);
     /// 同流追加时保持相同 epoch (与 onDelta 的"同一段流追加"语义一致)
     void setTokenEpoch(
-        uint64_t         epoch,
+        uint64_t           epoch,
         const std::string& tok,
-        TUIMessage::Role role = TUIMessage::Role::Assistant
+        TUIMessage::Role   role = TUIMessage::Role::Assistant
     ) {
         tokenStreamId_ = fmt::format("t_token_{}", epoch);
         sharedState.mutate([&](TUIRenderState& st) {
@@ -229,8 +229,9 @@ struct ScrollFixture {
     void endStream() {
         sharedState.mutate([&](TUIRenderState& st) {
             if (st.replica.hasStream() && !st.replica.stream().text->empty()) {
-                auto m  = TUIMessage::makeText(TUIMessage::Role::Assistant, *st.replica.stream().text);
-                m.id    = st.replica.stream().id;
+                auto m
+                    = TUIMessage::makeText(TUIMessage::Role::Assistant, *st.replica.stream().text);
+                m.id = st.replica.stream().id;
                 pushRow(st, std::move(m));
             }
             clearStream(st);
@@ -482,9 +483,9 @@ static void testHistoryPrependAnchoring() {
 
         size_t inserted = 0;
         f.sharedState.mutate([&](TUIRenderState& st) {
-            auto m  = std::make_shared<TUIMessage>();
-            m->role = TUIMessage::Role::Assistant;
-            m->text = "PAGED_OLDER_MESSAGE";
+            auto m   = std::make_shared<TUIMessage>();
+            m->role  = TUIMessage::Role::Assistant;
+            m->text  = "PAGED_OLDER_MESSAGE";
             inserted = prependRow(st, std::move(*m));
             st.history.reset(99, 108, st.messages().size());
         });
@@ -739,7 +740,9 @@ static void testScrollSuspensionDuringHistoryLoad() {
         }
         XX_TEST_EXPECT_EQ(f.comp->scrollOffset(), 0);
         int requested            = 0;
-        f.ctx.requestMoreHistory = [&requested] { ++requested; };
+        f.ctx.requestMoreHistory = [&requested] {
+            ++requested;
+        };
         f.comp->setScrollSuspended(true);
         for (int i = 0; i < 5; ++i) {
             (void)f.wheel(ftxui::Mouse::WheelUp);
@@ -770,7 +773,9 @@ static void testScrollSuspensionDuringHistoryLoad() {
         }
         XX_TEST_EXPECT_EQ(f.comp->scrollOffset(), 0);
         int requested            = 0;
-        f.ctx.requestMoreHistory = [&requested] { ++requested; };
+        f.ctx.requestMoreHistory = [&requested] {
+            ++requested;
+        };
         // 停在开头继续下滚: 视口正在离开顶部, 不该把更早的一页插回上方
         XX_TEST_EXPECT_TRUE(f.wheel(ftxui::Mouse::WheelDown));
         XX_TEST_EXPECT_EQ(requested, 0);
@@ -923,11 +928,11 @@ void testEventSourceBadge() {
     ScrollFixture f;
     f.sharedState.mutate([](TUIRenderState& st) {
         // 正文是事件中心渲染好的三段文本 (内容段是值本身 + 后台任务的产物正文)
-        auto eventMsg = std::make_shared<TUIMessage>(TUIMessage::makeText(
+        auto eventMsg    = std::make_shared<TUIMessage>(TUIMessage::makeText(
             TUIMessage::Role::Event,
             "[Event] chat.message\n[Info]\nmode: first\nwait: w-3\nstatus: value\n"
-            "[Content]\n{\"asyncId\":\"async-7\",\"kind\":\"tool\",\"name\":\"grep\"}\n"
-            "content:\ntext: hi there\ntail: EVBODY9XYZ",
+               "[Content]\n{\"asyncId\":\"async-7\",\"kind\":\"tool\",\"name\":\"grep\"}\n"
+               "content:\ntext: hi there\ntail: EVBODY9XYZ",
             1000
         ));
         eventMsg->source = std::string{agentxx::agent::kInputSourceEventPrefix} + "chat.message";
@@ -951,8 +956,8 @@ void testEventSourceBadge() {
     // 事件名只出现一次 (只在那条事件消息的头部)
     {
         size_t first = frame.find(header);
-        size_t next  = first == std::string::npos ? std::string::npos
-                                                  : frame.find(header, first + 1);
+        size_t next
+            = first == std::string::npos ? std::string::npos : frame.find(header, first + 1);
         XX_TEST_EXPECT_TRUE(first != std::string::npos);
         XX_TEST_EXPECT_TRUE(next == std::string::npos);
     }
@@ -1087,24 +1092,24 @@ void testEventOffloadPreview() {
 
     ScrollFixture f;
     f.sharedState.mutate([](TUIRenderState& st) {
-        auto eventMsg = std::make_shared<TUIMessage>(TUIMessage::makeText(
+        auto eventMsg    = std::make_shared<TUIMessage>(TUIMessage::makeText(
             TUIMessage::Role::Event,
             "[Event] big.done\n[Info]\nmode: first\nwait: w-1\nstatus: value\n[Content]\n"
-            "[Content offloaded. Use the `agentxx_share_store` tool to fetch the content by "
-            "ID 3. Total 200 lines, show [1, 66], hide [67, 200].]\n"
-            "{\"asyncId\":\"async-7\"}\ncontent:\nPREVIEWLINE7Q",
+               "[Store: Use the `agentxx_share_store` tool to fetch the content by "
+               "ID 3. Total 200 lines, show [1, 66], hide [67, 200].]\n"
+               "{\"asyncId\":\"async-7\"}\ncontent:\nPREVIEWLINE7Q",
             1000
         ));
         eventMsg->source = std::string{agentxx::agent::kInputSourceEventPrefix} + "big.done";
         pushRow(st, std::move(*eventMsg));
 
         // 没有值的投递 (`[Content: empty]`): 折叠头不画预览
-        auto quiet       = std::make_shared<TUIMessage>(TUIMessage::makeText(
+        auto quiet    = std::make_shared<TUIMessage>(TUIMessage::makeText(
             TUIMessage::Role::Event,
             "[Event] quiet.evt\n[Info]\nmode: first\nwait: w-2\nstatus: ended-empty\n[Content: empty]",
             2000
         ));
-        quiet->source    = std::string{agentxx::agent::kInputSourceEventPrefix} + "quiet.evt";
+        quiet->source = std::string{agentxx::agent::kInputSourceEventPrefix} + "quiet.evt";
         pushRow(st, std::move(*quiet));
     });
 
@@ -1113,7 +1118,7 @@ void testEventOffloadPreview() {
     XX_TEST_EXPECT_TRUE(
         frame.find("+ [事件] big.done · {\"asyncId\":\"async-7\"}") != std::string::npos
     );
-    XX_TEST_EXPECT_TRUE(frame.find("Content offloaded") == std::string::npos);
+    XX_TEST_EXPECT_TRUE(frame.find("Store:") == std::string::npos);
     // `[Content: empty]`: 只有折叠头, 没有 " · " 与预览
     XX_TEST_EXPECT_TRUE(frame.find("+ [事件] quiet.evt") != std::string::npos);
     XX_TEST_EXPECT_TRUE(frame.find("quiet.evt · ") == std::string::npos);
@@ -1135,15 +1140,15 @@ void testUserMessageCollapse() {
     f.sharedState.mutate([](TUIRenderState& st) {
         auto userMsg  = std::make_shared<TUIMessage>();
         userMsg->role = TUIMessage::Role::User;
-        userMsg->text
-            = "first line of the user input USRHEAD7XYZ\nsecond line USRTAIL3ABC";
+        userMsg->text = "first line of the user input USRHEAD7XYZ\nsecond line USRTAIL3ABC";
         pushRow(st, std::move(*userMsg));
     });
 
     // 默认展开: `- ` 开头, 正文逐行展示
     std::string frame = stripAnsiCodes(f.render());
-    XX_TEST_EXPECT_TRUE(frame.find("- first line of the user input USRHEAD7XYZ")
-                        != std::string::npos);
+    XX_TEST_EXPECT_TRUE(
+        frame.find("- first line of the user input USRHEAD7XYZ") != std::string::npos
+    );
     XX_TEST_EXPECT_TRUE(frame.find("second line USRTAIL3ABC") != std::string::npos);
 
     // 点击 -> 折叠: `+ ` 开头 + 单行预览 (只保留首行)
@@ -1163,8 +1168,9 @@ void testUserMessageCollapse() {
     }
     XX_TEST_EXPECT_TRUE(clicked);
     frame = stripAnsiCodes(f.render());
-    XX_TEST_EXPECT_TRUE(frame.find("+ first line of the user input USRHEAD7XYZ")
-                        != std::string::npos);
+    XX_TEST_EXPECT_TRUE(
+        frame.find("+ first line of the user input USRHEAD7XYZ") != std::string::npos
+    );
     XX_TEST_EXPECT_TRUE(frame.find("second line USRTAIL3ABC") == std::string::npos);
 
     // 再点一次 -> 展开
@@ -1250,7 +1256,7 @@ void testUserMessageAttachments() {
     f.sharedState.mutate([&f](TUIRenderState& st) {
         f.sharedState.mutableMessage(st, 0).collapsed = true;
     });
-    frame = stripAnsiCodes(f.render());
+    frame                = stripAnsiCodes(f.render());
     const int previewRow = screenRowOf(frame, "+ look at ATTACHPHOTO7");
     XX_TEST_EXPECT_TRUE(previewRow >= 0);
     // 数量与预览在同一行, 且该行去尾后以数量结尾 (即贴在本项最右侧);
@@ -1274,8 +1280,9 @@ void testUserMessageAttachments() {
         st.replica.replaceRow(0, row);
     });
     frame = stripAnsiCodes(f.render());
-    XX_TEST_EXPECT_TRUE(trimRowEnd(screenRowText(frame, screenRowOf(frame, "+ look at")))
-                            .ends_with("1个附件"));
+    XX_TEST_EXPECT_TRUE(
+        trimRowEnd(screenRowText(frame, screenRowOf(frame, "+ look at"))).ends_with("1个附件")
+    );
 
     settings.setLanguage(savedLang);
 }
@@ -1423,10 +1430,11 @@ void testUserMessageFoldOnReceive() {
         return client.sharedState().snapshot()->replica.rows();
     };
     auto insertUser = [&client](std::string id, std::string text) {
-        agentxx::agent::ViewMessage row
-            = agentxx::agent::ViewMessage::makeText(agentxx::agent::ViewMessage::Role::User,
-                                                   std::move(text));
-        row.id                             = std::move(id);
+        agentxx::agent::ViewMessage row = agentxx::agent::ViewMessage::makeText(
+            agentxx::agent::ViewMessage::Role::User,
+            std::move(text)
+        );
+        row.id = std::move(id);
         agentxx::agent::WireDelta d;
         d.type    = agentxx::agent::WireDelta::Type::InsertMessage;
         d.msgId   = row.id;
@@ -1448,11 +1456,11 @@ void testUserMessageFoldOnReceive() {
     // ---- 同步快照里的历史用户行同样按规则定初始状态 ----
     {
         agentxx::agent::WireSyncPayload payload;
-        auto shortRow = agentxx::agent::ViewMessage::makeText(
+        auto                            shortRow = agentxx::agent::ViewMessage::makeText(
             agentxx::agent::ViewMessage::Role::User,
             "history short SYNCROW1"
         );
-        shortRow.id = "msg_h1";
+        shortRow.id  = "msg_h1";
         auto longRow = agentxx::agent::ViewMessage::makeText(
             agentxx::agent::ViewMessage::Role::User,
             "line\nline\nline\nline\nline\nline\nline SYNCROW2"
@@ -1471,11 +1479,12 @@ void testUserMessageFoldOnReceive() {
 
     // ---- 其它角色不受规则影响 (agent 给出的折叠状态原样保留) ----
     {
-        agentxx::agent::ViewMessage think
-            = agentxx::agent::ViewMessage::makeText(agentxx::agent::ViewMessage::Role::Think,
-                                                    "thinking text");
-        think.id                        = "msg_think";
-        think.collapsed                 = false;
+        agentxx::agent::ViewMessage think = agentxx::agent::ViewMessage::makeText(
+            agentxx::agent::ViewMessage::Role::Think,
+            "thinking text"
+        );
+        think.id        = "msg_think";
+        think.collapsed = false;
         agentxx::agent::WireDelta d;
         d.type    = agentxx::agent::WireDelta::Type::InsertMessage;
         d.msgId   = think.id;
@@ -2431,12 +2440,12 @@ TestResult testTuiScroll() {
 
         // 压缩结束 (更新消息带 running=false): 折叠标记回到静态 "+" (折叠态)
         f.sharedState.mutate([&](TUIRenderState& st) {
-            auto m         = std::make_shared<TUIMessage>();
-            m->role        = TUIMessage::Role::Tip;
-            m->tip         = TUIMessage::TipData{};
-            m->collapsed   = true;
-            m->text        = "Summarized LLM Context 100->50/200 · 0.8s";
-            m->id          = st.replica.rows()[0]->id; // 同一行按 id 更新
+            auto m       = std::make_shared<TUIMessage>();
+            m->role      = TUIMessage::Role::Tip;
+            m->tip       = TUIMessage::TipData{};
+            m->collapsed = true;
+            m->text      = "Summarized LLM Context 100->50/200 · 0.8s";
+            m->id        = st.replica.rows()[0]->id; // 同一行按 id 更新
             st.replica.replaceRow(0, std::move(m));
         });
         std::string done = stripAnsiCodes(f.render());
@@ -3243,7 +3252,11 @@ TestResult testTuiScroll() {
         {
             ScrollFixture f;
             f.sharedState.mutate([&](TUIRenderState& st) {
-                setStream(st, TUIMessage::Role::Think, "Thinking step one\nThinking step two\nThinking step three final tail marker THK_TAIL_18A");
+                setStream(
+                    st,
+                    TUIMessage::Role::Think,
+                    "Thinking step one\nThinking step two\nThinking step three final tail marker THK_TAIL_18A"
+                );
             });
             std::string frame = f.render();
             // 单行折叠标志 "+ [Think]"
@@ -3259,7 +3272,11 @@ TestResult testTuiScroll() {
         {
             ScrollFixture f;
             f.sharedState.mutate([&](TUIRenderState& st) {
-                setStream(st, TUIMessage::Role::Think, "Thinking step one auto expand header\nThinking step two\nThinking step three THK_TAIL_18B");
+                setStream(
+                    st,
+                    TUIMessage::Role::Think,
+                    "Thinking step one auto expand header\nThinking step two\nThinking step three THK_TAIL_18B"
+                );
             });
             std::string frame = f.render();
             // 自动展开标志 "- [Think]"
@@ -3309,7 +3326,13 @@ TestResult testTuiScroll() {
         {
             ScrollFixture f;
             f.sharedState.mutate([&](TUIRenderState& st) {
-                setStream(st, TUIMessage::Role::Think, "Thinking head line hidden when collapsed THK18D_HEAD\n" "Thinking step two\nThinking step three tail THK_TAIL_18D", 7);
+                setStream(
+                    st,
+                    TUIMessage::Role::Think,
+                    "Thinking head line hidden when collapsed THK18D_HEAD\n"
+                    "Thinking step two\nThinking step three tail THK_TAIL_18D",
+                    7
+                );
             });
             // 两帧建立布局与命中区域
             std::string frame = f.render();
@@ -3341,7 +3364,13 @@ TestResult testTuiScroll() {
         {
             ScrollFixture f;
             f.sharedState.mutate([&](TUIRenderState& st) {
-                setStream(st, TUIMessage::Role::Think, "Auto expand head line THK18E_HEAD\n" "Thinking step two\nThinking step three tail THK_TAIL_18E", 8);
+                setStream(
+                    st,
+                    TUIMessage::Role::Think,
+                    "Auto expand head line THK18E_HEAD\n"
+                    "Thinking step two\nThinking step three tail THK_TAIL_18E",
+                    8
+                );
             });
             std::string frame = f.render();
             frame             = f.render();
@@ -3368,7 +3397,12 @@ TestResult testTuiScroll() {
         {
             ScrollFixture f;
             f.sharedState.mutate([&](TUIRenderState& st) {
-                setStream(st, TUIMessage::Role::Think, "Stream one head THK18F_HEAD\nStream one tail THK_TAIL_18F", 3);
+                setStream(
+                    st,
+                    TUIMessage::Role::Think,
+                    "Stream one head THK18F_HEAD\nStream one tail THK_TAIL_18F",
+                    3
+                );
             });
             f.render();
             f.render();
@@ -3393,7 +3427,12 @@ TestResult testTuiScroll() {
 
             // 新一轮思考开始 (新 epoch): 不沿用上一流的折叠覆盖态, 自动展开
             f.sharedState.mutate([&](TUIRenderState& st) {
-                setStream(st, TUIMessage::Role::Think, "Stream two head THK18F_HEAD2\nStream two tail THK_TAIL_18F2", 9);
+                setStream(
+                    st,
+                    TUIMessage::Role::Think,
+                    "Stream two head THK18F_HEAD2\nStream two tail THK_TAIL_18F2",
+                    9
+                );
             });
             std::string nextStreamFrame = f.render();
             nextStreamFrame             = f.render();
@@ -3780,8 +3819,7 @@ TestResult testTuiScroll() {
             st.genToolName = "agentxx_filesystem_list";
         });
         XX_TEST_EXPECT_TRUE(
-            stripAnsiCodes(f.render()).find("List · receiving tool call...")
-            != std::string::npos
+            stripAnsiCodes(f.render()).find("List · receiving tool call...") != std::string::npos
         );
         XX_TEST_EXPECT_TRUE(
             stripAnsiCodes(f.render()).find("agentxx_filesystem_list") == std::string::npos
@@ -3792,8 +3830,7 @@ TestResult testTuiScroll() {
             st.genToolName = "agentxx_share_store";
         });
         XX_TEST_EXPECT_TRUE(
-            stripAnsiCodes(f.render()).find("Store · receiving tool call...")
-            != std::string::npos
+            stripAnsiCodes(f.render()).find("Store · receiving tool call...") != std::string::npos
         );
 
         // 未注册渲染器的工具: 回退原始工具名
@@ -3826,7 +3863,9 @@ TestResult testTuiScroll() {
         auto blank  = std::make_shared<TUIMessage>();
         blank->role = TUIMessage::Role::Assistant;
         blank->text = "\xE2\x80\x8B"; // U+200B 零宽空格
-        f.sharedState.mutate([&](TUIRenderState& st) { pushRow(st, *blank); });
+        f.sharedState.mutate([&](TUIRenderState& st) {
+            pushRow(st, *blank);
+        });
         (void)f.render();
         XX_TEST_EXPECT_EQ(f.sharedState.snapshot()->messages().size(), size_t{0});
         XX_TEST_EXPECT_EQ(f.comp->totalHeight(), baseHeight);
@@ -3834,7 +3873,9 @@ TestResult testTuiScroll() {
         auto normal  = std::make_shared<TUIMessage>();
         normal->role = TUIMessage::Role::Assistant;
         normal->text = "hello";
-        f.sharedState.mutate([&](TUIRenderState& st) { pushRow(st, *normal); });
+        f.sharedState.mutate([&](TUIRenderState& st) {
+            pushRow(st, *normal);
+        });
         (void)f.render();
         const int afterNormal = f.comp->totalHeight();
         XX_TEST_EXPECT_EQ(afterNormal, 2); // 内容 1 行 + 尾部空行 1 行
@@ -3846,20 +3887,24 @@ TestResult testTuiScroll() {
         think->text       = " ";
         think->durationMs = 10900;
         think->collapsed  = true;
-        f.sharedState.mutate([&](TUIRenderState& st) { pushRow(st, *think); });
+        f.sharedState.mutate([&](TUIRenderState& st) {
+            pushRow(st, *think);
+        });
         (void)f.render();
         XX_TEST_EXPECT_EQ(f.sharedState.snapshot()->messages().size(), size_t{1});
         XX_TEST_EXPECT_EQ(f.comp->totalHeight(), afterNormal);
 
         // 带加密思考统计的空正文 Think 有内容 (头部会展示 token 统计):
         // 头部 1 行 + 尾部空行 1 行
-        auto enc      = std::make_shared<TUIMessage>();
-        enc->role     = TUIMessage::Role::Think;
-        enc->text     = " ";
-        enc->collapsed = true;
-        enc->think     = TUIMessage::ThinkData{};
+        auto enc                    = std::make_shared<TUIMessage>();
+        enc->role                   = TUIMessage::Role::Think;
+        enc->text                   = " ";
+        enc->collapsed              = true;
+        enc->think                  = TUIMessage::ThinkData{};
         enc->think->reasoningTokens = 128;
-        f.sharedState.mutate([&](TUIRenderState& st) { pushRow(st, *enc); });
+        f.sharedState.mutate([&](TUIRenderState& st) {
+            pushRow(st, *enc);
+        });
         (void)f.render();
         XX_TEST_EXPECT_EQ(f.comp->totalHeight(), afterNormal + 2);
     }

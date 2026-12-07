@@ -315,7 +315,7 @@ bool contextHasText(
     }
     for (const auto& m : session->messages()) {
         // 只看非 system 消息: 内置系统提示词里就描述了这些标记的含义
-        // (`[Content offloaded. ...]` 等), 一并搜会恒为真
+        // (`[Store: ...]` 等), 一并搜会恒为真
         if (m.role == "system") {
             continue;
         }
@@ -353,8 +353,9 @@ std::vector<std::string> shareStoreIdsInText(std::string_view text) {
     while ((pos = text.find("by ID ", pos)) != std::string_view::npos) {
         const auto begin = pos + 6;
         auto       end   = begin;
-        while (end < text.size() && (std::isalnum(static_cast<unsigned char>(text[end]))
-                                     || text[end] == ':' || text[end] == '/' || text[end] == '_')) {
+        while (end < text.size()
+               && (std::isalnum(static_cast<unsigned char>(text[end])) || text[end] == ':'
+                   || text[end] == '/' || text[end] == '_')) {
             ++end;
         }
         if (end > begin) {
@@ -382,7 +383,9 @@ std::optional<std::string> shareStoreValueOfRef(
         [&]() -> std::optional<std::string> {
             return agent->agentContext->store->get(sessionId, ref->ns, ref->id);
         },
-        [](std::string) -> std::optional<std::string> { return std::nullopt; }
+        [](std::string) -> std::optional<std::string> {
+            return std::nullopt;
+        }
     );
 }
 
@@ -1100,7 +1103,7 @@ asio::awaitable<void> test_oversized_input_offload() {
         return fx->recorder->turnResults.load() >= 1;
     }));
     XX_TEST_EXPECT_TRUE(contextHasText(fx->agent, fx->sessionId, "short input"));
-    XX_TEST_EXPECT_TRUE(!contextHasText(fx->agent, fx->sessionId, "Content offloaded"));
+    XX_TEST_EXPECT_TRUE(!contextHasText(fx->agent, fx->sessionId, "Store:"));
 
     // ② 超长输入 (多行): 上下文只留开头片段与取回提示, 原文进 share store
     std::string longInput;
@@ -1113,7 +1116,7 @@ asio::awaitable<void> test_oversized_input_offload() {
         return fx->recorder->turnResults.load() >= 2;
     }));
 
-    XX_TEST_EXPECT_TRUE(contextHasText(fx->agent, fx->sessionId, "Content offloaded"));
+    XX_TEST_EXPECT_TRUE(contextHasText(fx->agent, fx->sessionId, "Store:"));
     XX_TEST_EXPECT_TRUE(contextHasText(fx->agent, fx->sessionId, "payload line 001"));
     XX_TEST_EXPECT_TRUE(!contextHasText(fx->agent, fx->sessionId, tailMarker));
     // 发给模型的请求里同样只有分页后的内容
@@ -1124,12 +1127,11 @@ asio::awaitable<void> test_oversized_input_offload() {
 
     // 提示里的 id 能取回完整原文
     const auto userText = lastUserMessage(fx->agent, fx->sessionId);
-    XX_TEST_EXPECT_TRUE(userText.find("[Content offloaded.") == 0);
+    XX_TEST_EXPECT_TRUE(userText.find("[Store:") == 0);
     const auto storeIds = shareStoreIdsInText(userText);
     XX_TEST_EXPECT_EQ(storeIds.size(), size_t{1});
     if (!storeIds.empty()) {
-        auto stored
-            = shareStoreValueOfRef(fx->agent, fx->sessionId, storeIds.front());
+        auto stored = shareStoreValueOfRef(fx->agent, fx->sessionId, storeIds.front());
         XX_TEST_EXPECT_TRUE(stored.has_value());
         XX_TEST_EXPECT_EQ(stored.value_or(std::string{}), longInput);
     }
@@ -1211,7 +1213,7 @@ asio::awaitable<void> test_oversized_injected_input_offload() {
         return g_da_sim_last_request.dump().find("inject line 001") != std::string::npos;
     }));
     const auto dumped = g_da_sim_last_request.dump();
-    XX_TEST_EXPECT_TRUE(dumped.find("Content offloaded") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(dumped.find("Store:") != std::string::npos);
     XX_TEST_EXPECT_TRUE(dumped.find("inject line 001") != std::string::npos);
     XX_TEST_EXPECT_TRUE(dumped.find(injectTail) == std::string::npos);
     XX_TEST_EXPECT_TRUE(!contextHasText(fx->agent, fx->sessionId, "inject line"));

@@ -7,7 +7,7 @@
 // 顶层 registerTool 注册的就是“本 agent 的那一份工具”；脚本里的全局变量天然按 agent 隔离。
 // 进程级状态（连接 / 线程 / 文件句柄）请写在 C++ 壳的 start 里, 不要放脚本顶层。
 
-await (async function () {
+await(async function () {
   var kName = "example_js_execute_command";
   var kMaxStdOut = 30000; // 字符数限制，对齐 execute_command_impl.h kMaxStdOutUtf8Length
   var kMaxStdErr = 30000;
@@ -41,10 +41,10 @@ await (async function () {
     var totalLines = countLines(s);
     if (lastNL >= Math.floor(targetIndex / 3) && lastNL >= 0) {
       var lineCount = countLines(s.slice(0, lastNL));
-      var header = "[Content offloaded. Use the `agentxx_share_store` tool to fetch the full content. Total " + totalLines + " lines, show [1, " + lineCount + "], hide [" + (lineCount + 1) + ", " + totalLines + "].]";
+      var header = "[Store: Use the `agentxx_share_store` tool to fetch the full content. Total " + totalLines + " lines, show [1, " + lineCount + "], hide [" + (lineCount + 1) + ", " + totalLines + "].]";
       return header + "\n" + s.slice(0, lastNL) + "...";
     } else {
-      var header = "[Content offloaded. Use the `agentxx_share_store` tool to fetch the full content. Total " + totalLines + " lines.]";
+      var header = "[Store: Use the `agentxx_share_store` tool to fetch the full content. Total " + totalLines + " lines.]";
       return header + "\n" + slice + "...";
     }
   }

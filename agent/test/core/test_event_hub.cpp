@@ -9,7 +9,6 @@
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/store/value_store.h"
 #include "agentxx/util/share_store_offload.h"
-#include "neograph/graph/cancel.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/redirect_error.hpp"
@@ -17,6 +16,7 @@
 #include "asio/this_coro.hpp"
 #include "asio/use_awaitable.hpp"
 #include "fmt/format.h"
+#include "neograph/graph/cancel.h"
 #include "utilxx_base/asio_error.h"
 #include <chrono>
 #include <filesystem>
@@ -86,8 +86,8 @@ struct HubFixture {
     std::shared_ptr<EventHub>                     hub;
     std::string                                   sessionId = "s1";
     /// 临时会话库 (存储只写会话库, 投递过长文本时需要它)
-    std::string                                              storeRoot;
-    std::shared_ptr<agentxx::agent::SessionStore>             sessions;
+    std::string                                   storeRoot;
+    std::shared_ptr<agentxx::agent::SessionStore> sessions;
 
     ~HubFixture() {
         if (ctx) {
@@ -105,8 +105,7 @@ struct HubFixture {
 /// 本模块用的临时数据目录
 inline std::string makeHubStoreRoot() {
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    auto       dir = std::filesystem::temp_directory_path()
-               / fmt::format("agentxx-event-hub-{}", stamp);
+    auto dir = std::filesystem::temp_directory_path() / fmt::format("agentxx-event-hub-{}", stamp);
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     return dir.string();
@@ -118,14 +117,14 @@ asio::awaitable<std::shared_ptr<HubFixture>> makeFixture(EventHub::Config cfg = 
     fx->ctx              = std::make_shared<agentxx::agent::AgentContext>();
     fx->ctx->agentConfig = std::make_shared<agentxx::agent::AgentConfig>();
     // 存储只写会话库: 给夹具一份临时库, 过长的事件值在投递时写进接收会话
-    fx->storeRoot                        = makeHubStoreRoot();
-    fx->sessions = std::make_shared<agentxx::agent::SessionStore>(fx->storeRoot, false);
+    fx->storeRoot = makeHubStoreRoot();
+    fx->sessions  = std::make_shared<agentxx::agent::SessionStore>(fx->storeRoot, false);
     fx->ctx->sessions->sessionStore = fx->sessions;
-    fx->ctx->store = std::make_shared<agentxx::store::ValueStore>(fx->sessions);
-    fx->session            = fx->ctx->sessions->getOrCreate(fx->sessionId);
-    fx->sink               = std::make_shared<FakeSink>();
-    fx->session->inputSink = fx->sink;
-    fx->hub                = std::make_shared<EventHub>(ex, fx->ctx, std::move(cfg));
+    fx->ctx->store                  = std::make_shared<agentxx::store::ValueStore>(fx->sessions);
+    fx->session                     = fx->ctx->sessions->getOrCreate(fx->sessionId);
+    fx->sink                        = std::make_shared<FakeSink>();
+    fx->session->inputSink          = fx->sink;
+    fx->hub                         = std::make_shared<EventHub>(ex, fx->ctx, std::move(cfg));
     co_return fx;
 }
 
@@ -176,7 +175,7 @@ std::vector<std::string> takeEventInputs(const std::shared_ptr<agentxx::agent::S
 
 /// 1. 记录状态机: 流式多值 + end + 幂等 + end 后再来值重新打开
 asio::awaitable<void> test_hub_record_statemachine() {
-    auto fx = co_await makeFixture();
+    auto  fx  = co_await makeFixture();
     auto& hub = *fx->hub;
 
     EventDefineSpec spec;
@@ -190,7 +189,13 @@ asio::awaitable<void> test_hub_record_statemachine() {
 
     XX_TEST_EXPECT_TRUE(hub.eventCount() == 1);
 
-    XX_TEST_EXPECT_TRUE(hub.publishValue(ev("build.done"), Json{{"ok", true}}, &err));
+    XX_TEST_EXPECT_TRUE(hub.publishValue(
+        ev("build.done"),
+        Json{
+            {"ok", true}
+    },
+        &err
+    ));
     {
         auto rec = hub.queryEvent(ev("build.done"));
         XX_TEST_EXPECT_TRUE(rec.has_value());
@@ -211,7 +216,13 @@ asio::awaitable<void> test_hub_record_statemachine() {
         XX_TEST_EXPECT_TRUE(rec->published == 3);
     }
 
-    XX_TEST_EXPECT_TRUE(hub.endEvent(ev("build.done"), Json{{"summary", "done"}}, &err));
+    XX_TEST_EXPECT_TRUE(hub.endEvent(
+        ev("build.done"),
+        Json{
+            {"summary", "done"}
+    },
+        &err
+    ));
     {
         auto rec = hub.queryEvent(ev("build.done"));
         XX_TEST_EXPECT_TRUE(rec->state == EventState::Ended);
@@ -242,13 +253,25 @@ asio::awaitable<void> test_hub_single_event() {
     spec.kind = EventKind::Single;
     std::string err;
     XX_TEST_EXPECT_TRUE(hub.define(spec, &err));
-    XX_TEST_EXPECT_TRUE(hub.publishValue(ev("job.result"), Json{{"n", 1}}, &err));
+    XX_TEST_EXPECT_TRUE(hub.publishValue(
+        ev("job.result"),
+        Json{
+            {"n", 1}
+    },
+        &err
+    ));
     {
         auto rec = hub.queryEvent(ev("job.result"));
         XX_TEST_EXPECT_TRUE(rec->state == EventState::Ended);
         XX_TEST_EXPECT_TRUE(rec->published == 1);
     }
-    XX_TEST_EXPECT_TRUE(hub.publishValue(ev("job.result"), Json{{"n", 2}}, &err));
+    XX_TEST_EXPECT_TRUE(hub.publishValue(
+        ev("job.result"),
+        Json{
+            {"n", 2}
+    },
+        &err
+    ));
     {
         auto rec = hub.queryEvent(ev("job.result"));
         XX_TEST_EXPECT_TRUE(rec->overwritten == 1);
@@ -289,8 +312,8 @@ asio::awaitable<void> test_hub_name_validation() {
 
 /// 4. 回放: watch 之前到达的值也能拿到 (first / all / replay=false)
 asio::awaitable<void> test_hub_replay() {
-    auto  fx  = co_await makeFixture();
-    auto& hub = *fx->hub;
+    auto        fx  = co_await makeFixture();
+    auto&       hub = *fx->hub;
     std::string err;
     XX_TEST_EXPECT_TRUE(hub.publishValue(ev("chat.msg"), Json("hello"), &err));
 
@@ -300,7 +323,7 @@ asio::awaitable<void> test_hub_replay() {
     spec.event         = ev("chat.msg");
     spec.mode          = "first";
     spec.originSession = fx->sessionId;
-    auto wait = hub.watch(spec);
+    auto wait          = hub.watch(spec);
     XX_TEST_EXPECT_TRUE(wait.has_value());
     XX_TEST_EXPECT_TRUE(wait->state == WaitState::Satisfied);
     XX_TEST_EXPECT_TRUE(wait->deliveries == 1);
@@ -333,19 +356,24 @@ asio::awaitable<void> test_hub_replay() {
 /// - 只有后台任务结果事件 (`agentxx.agent.async.*`) 的 `content` 字段按原文单独给出
 asio::awaitable<void> test_hub_text_format() {
     agentxx::events::EventWait wait;
-    wait.waitId      = "w-7";
-    wait.spec.event  = ev("build.done");
-    wait.spec.mode   = "first";
-    wait.spec.ref    = "call_1";
-    wait.spec.label  = "nightly";
+    wait.waitId     = "w-7";
+    wait.spec.event = ev("build.done");
+    wait.spec.mode  = "first";
+    wait.spec.ref   = "call_1";
+    wait.spec.label = "nightly";
 
     // 自定义 JSON 值 (嵌套对象/数组/多行字符串): 原样输出, 一个字节都不改
-    Json value = Json::object();
+    Json value       = Json::object();
     value["asyncId"] = "async-7";
     value["ok"]      = true;
     value["log"]     = "line1\nline2";
     value["count"]   = 2;
-    value["items"]   = Json::array({Json::object({{ "n", 1 }}), Json::object({{ "n", 2 }})});
+    value["items"]   = Json::array({
+        Json::object({{"n", 1}}
+        ),
+        Json::object({{"n", 2}}
+        )
+    });
 
     const auto content = agentxx::events::renderEventValuesText(std::vector<Json>{value});
     XX_TEST_EXPECT_EQ(content, value.dump());
@@ -383,12 +411,10 @@ asio::awaitable<void> test_hub_text_format() {
         std::string_view{"content"}
     );
     XX_TEST_EXPECT_TRUE(agentxx::events::eventTextPayloadField(ev("build.done")).empty());
-    XX_TEST_EXPECT_TRUE(
-        agentxx::events::eventTextPayloadField("plugin.demo.chat.ping").empty()
-    );
+    XX_TEST_EXPECT_TRUE(agentxx::events::eventTextPayloadField("plugin.demo.chat.ping").empty());
 
-    Json asyncValue = Json::object();
-    asyncValue["asyncId"] = "async-7";
+    Json asyncValue        = Json::object();
+    asyncValue["asyncId"]  = "async-7";
     asyncValue["hasError"] = false;
     asyncValue["content"]  = "line1\nline2";
     XX_TEST_EXPECT_EQ(
@@ -399,8 +425,10 @@ asio::awaitable<void> test_hub_text_format() {
         std::string{"{\"asyncId\":\"async-7\",\"hasError\":false}\ncontent:\nline1\nline2"}
     );
     // 声明的字段不是字符串时不动值 (仍按 JSON 原样给出)
-    Json oddValue = Json::object();
-    oddValue["content"] = Json::object({{ "nested", 1 }});
+    Json oddValue       = Json::object();
+    oddValue["content"] = Json::object({
+        {"nested", 1}
+    });
     XX_TEST_EXPECT_EQ(
         agentxx::events::renderEventValuesText(
             std::vector<Json>{oddValue},
@@ -415,12 +443,11 @@ asio::awaitable<void> test_hub_text_format() {
 asio::awaitable<void> test_hub_content_offload() {
     EventHub::Config cfg;
     cfg.contentLimitLength = 64;
-    auto  fx  = co_await makeFixture(cfg);
-    auto& hub = *fx->hub;
+    auto  fx               = co_await makeFixture(cfg);
+    auto& hub              = *fx->hub;
     // share store 挂在夹具会话库上 (id 由会话库分配)
-    fx->ctx->middlewareHandleContext
-        = std::make_shared<agentxx::middleware::MiddlewareContext>();
-    fx->sink->busy = true;
+    fx->ctx->middlewareHandleContext = std::make_shared<agentxx::middleware::MiddlewareContext>();
+    fx->sink->busy                   = true;
     std::string err;
 
     // 30 行内容 (超过 64 字符阈值)
@@ -428,7 +455,7 @@ asio::awaitable<void> test_hub_content_offload() {
     for (int i = 1; i <= 30; ++i) {
         body += fmt::format("line{}\n", i);
     }
-    Json value = Json::object();
+    Json value   = Json::object();
     value["log"] = body;
     XX_TEST_EXPECT_TRUE(hub.publishValue(ev("big.done"), std::move(value), &err));
 
@@ -443,17 +470,13 @@ asio::awaitable<void> test_hub_content_offload() {
     if (!inputs.empty()) {
         const auto& text = inputs.front();
         // 提示与工具输出压缩完全一致: 给出地址 / 总行数 / 可见行区间
-        XX_TEST_EXPECT_TRUE(contains(text, "[Content]\n[Content offloaded."));
+        XX_TEST_EXPECT_TRUE(contains(text, "[Content]\n[Store:"));
         XX_TEST_EXPECT_TRUE(contains(text, "`agentxx_share_store`"));
         XX_TEST_EXPECT_TRUE(contains(text, "event:1"));
         XX_TEST_EXPECT_TRUE(text.ends_with("..."));
     }
     // 原文完整写入接收会话的共享存储 (模型用地址取回全文); 值本身仍是 JSON
-    auto stored = fx->ctx->store->get(
-        fx->sessionId,
-        agentxx::store::StoreNamespace::Event,
-        1
-    );
+    auto stored = fx->ctx->store->get(fx->sessionId, agentxx::store::StoreNamespace::Event, 1);
     XX_TEST_EXPECT_TRUE(stored.has_value());
     if (stored.has_value()) {
         XX_TEST_EXPECT_TRUE(contains(*stored, "\"log\":\"line1"));
@@ -464,9 +487,9 @@ asio::awaitable<void> test_hub_content_offload() {
 
 /// 5. mode=each: 每个值各投递一条; 事件结束后静默收尾
 asio::awaitable<void> test_hub_mode_each() {
-    auto  fx  = co_await makeFixture();
-    auto& hub = *fx->hub;
-    fx->sink->busy   = true;
+    auto  fx       = co_await makeFixture();
+    auto& hub      = *fx->hub;
+    fx->sink->busy = true;
     std::string err;
 
     EventWaitSpec spec;
@@ -501,9 +524,9 @@ asio::awaitable<void> test_hub_mode_each() {
 
 /// 6. mode=all: 攒到流结束一次投递, 或达到 max_items 先投一次
 asio::awaitable<void> test_hub_mode_all() {
-    auto  fx  = co_await makeFixture();
-    auto& hub = *fx->hub;
-    fx->sink->busy   = true;
+    auto  fx       = co_await makeFixture();
+    auto& hub      = *fx->hub;
+    fx->sink->busy = true;
     std::string err;
 
     EventWaitSpec spec;
@@ -547,9 +570,9 @@ asio::awaitable<void> test_hub_mode_all() {
 
 /// 7. 事件在 watch 时已经结束: ended-empty / stream-ended 直接收尾
 asio::awaitable<void> test_hub_watch_ended_event() {
-    auto  fx  = co_await makeFixture();
-    auto& hub = *fx->hub;
-    fx->sink->busy   = true;
+    auto  fx       = co_await makeFixture();
+    auto& hub      = *fx->hub;
+    fx->sink->busy = true;
     std::string err;
 
     XX_TEST_EXPECT_TRUE(hub.define(EventDefineSpec{.name = ev("empty.stream")}, &err));
@@ -597,9 +620,9 @@ asio::awaitable<void> test_hub_budgets() {
     cfg.maxEvents          = 1;
     cfg.maxWaits           = 2;
     cfg.maxWaitsPerSession = 1;
-    auto  fx  = co_await makeFixture(cfg);
-    auto& hub = *fx->hub;
-    fx->sink->busy   = true;
+    auto  fx               = co_await makeFixture(cfg);
+    auto& hub              = *fx->hub;
+    fx->sink->busy         = true;
     std::string err;
 
     XX_TEST_EXPECT_TRUE(hub.define(EventDefineSpec{.name = ev("one.event")}, &err));
@@ -612,7 +635,7 @@ asio::awaitable<void> test_hub_budgets() {
     spec.delivery      = "none";
     XX_TEST_EXPECT_TRUE(hub.watch(spec).has_value());
     // 同会话超过每会话上限
-    auto secondSessionSpec = spec;
+    auto secondSessionSpec          = spec;
     secondSessionSpec.originSession = "s2";
     // maxWaits=2: 本会话 1 条 + s2 1 条 已达上限
     XX_TEST_EXPECT_TRUE(hub.watch(secondSessionSpec).has_value());
@@ -625,8 +648,8 @@ asio::awaitable<void> test_hub_budgets() {
     // 每会话上限: 视上一条是否被拒而定, 单独再验一次
     EventHub::Config cfg2;
     cfg2.maxWaitsPerSession = 1;
-    auto  fx2  = co_await makeFixture(cfg2);
-    auto& hub2 = *fx2->hub;
+    auto          fx2       = co_await makeFixture(cfg2);
+    auto&         hub2      = *fx2->hub;
     EventWaitSpec spec2;
     spec2.event         = ev("a.event");
     spec2.originSession = fx2->sessionId;
@@ -640,8 +663,8 @@ asio::awaitable<void> test_hub_budgets() {
 
 /// 9. 取消与关闭: cancelWait / cancelWaitsOfSession / closeAll
 asio::awaitable<void> test_hub_cancel_and_close() {
-    auto  fx  = co_await makeFixture();
-    auto& hub = *fx->hub;
+    auto        fx  = co_await makeFixture();
+    auto&       hub = *fx->hub;
     std::string err;
 
     EventWaitSpec spec;
@@ -697,7 +720,7 @@ asio::awaitable<void> test_hub_delivery_table() {
     }
 
     // 轮次在跑 + inject → 待注入输入 (投递模式保留 inject)
-    auto inject    = idle;
+    auto inject     = idle;
     inject.delivery = "inject";
     XX_TEST_EXPECT_TRUE(hub.deliver(inject) == DeliverResult::Queued);
     {
@@ -707,7 +730,7 @@ asio::awaitable<void> test_hub_delivery_table() {
     }
 
     // 轮次在跑 + dropIfBusy → 丢弃并计数
-    auto busyDrop      = idle;
+    auto busyDrop       = idle;
     busyDrop.dropIfBusy = true;
     XX_TEST_EXPECT_TRUE(hub.deliver(busyDrop) == DeliverResult::Dropped);
     XX_TEST_EXPECT_TRUE(hub.stats().dropped == 1);
@@ -738,9 +761,9 @@ asio::awaitable<void> test_hub_delivery_table() {
 asio::awaitable<void> test_hub_backlog_limit() {
     EventHub::Config cfg;
     cfg.deliveryBacklogPerSession = 3;
-    auto  fx  = co_await makeFixture(cfg);
-    auto& hub = *fx->hub;
-    fx->sink->busy = true;
+    auto  fx                      = co_await makeFixture(cfg);
+    auto& hub                     = *fx->hub;
+    fx->sink->busy                = true;
 
     EventDelivery delivery;
     delivery.sessionId = fx->sessionId;
@@ -762,8 +785,8 @@ asio::awaitable<void> test_hub_backlog_limit() {
 
 /// 12. awaitOnce: 值到达 / 超时 / 取消
 asio::awaitable<void> test_hub_await_once() {
-    auto  fx  = co_await makeFixture();
-    auto& hub = *fx->hub;
+    auto        fx  = co_await makeFixture();
+    auto&       hub = *fx->hub;
     std::string err;
 
     // 值到达
@@ -772,7 +795,13 @@ asio::awaitable<void> test_hub_await_once() {
         [hubPtr = fx->hub]() -> asio::awaitable<void> {
             co_await sleepMs(60);
             std::string ignored;
-            hubPtr->publishValue(ev("await.me"), Json{{"v", 7}}, &ignored);
+            hubPtr->publishValue(
+                ev("await.me"),
+                Json{
+                    {"v", 7}
+            },
+                &ignored
+            );
             co_return;
         },
         asio::detached
@@ -821,9 +850,9 @@ asio::awaitable<void> test_hub_await_once() {
     cancelSpec.event         = ev("cancel.me.out");
     cancelSpec.originSession = fx->sessionId;
     cancelSpec.timeout       = std::chrono::milliseconds{5000};
-    bool Canceled           = false;
+    bool Canceled            = false;
     try {
-        auto ignored  = co_await hub.awaitOnce(cancelSpec, token);
+        auto ignored = co_await hub.awaitOnce(cancelSpec, token);
         (void)ignored;
     } catch (const neograph::graph::CancelledException&) {
         Canceled = true;
@@ -835,8 +864,8 @@ asio::awaitable<void> test_hub_await_once() {
 
 /// 13. 定时源: armTimer 到点发布 `timer.<名字>`
 asio::awaitable<void> test_hub_timer_source() {
-    auto  fx  = co_await makeFixture();
-    auto& hub = *fx->hub;
+    auto  fx       = co_await makeFixture();
+    auto& hub      = *fx->hub;
     fx->sink->busy = true;
 
     EventWaitSpec spec;
@@ -870,9 +899,9 @@ asio::awaitable<void> test_hub_timer_source() {
 /// 14. 记录不再按时间回收: 未结束的事件一直留着; 记录数到预算时按最旧的已结束记录淘汰
 asio::awaitable<void> test_hub_no_time_expiry() {
     EventHub::Config cfg;
-    cfg.maxEvents = 2;
-    auto  fx  = co_await makeFixture(cfg);
-    auto& hub = *fx->hub;
+    cfg.maxEvents   = 2;
+    auto        fx  = co_await makeFixture(cfg);
+    auto&       hub = *fx->hub;
     std::string err;
 
     XX_TEST_EXPECT_TRUE(hub.define(EventDefineSpec{.name = ev("keep.a")}, &err));
@@ -896,10 +925,10 @@ asio::awaitable<void> test_hub_no_time_expiry() {
 
 /// 15. 列表与统计的输出字段
 asio::awaitable<void> test_hub_queries() {
-    auto  fx  = co_await makeFixture();
-    auto& hub = *fx->hub;
-    fx->sink->busy   = true;
-    std::string err;
+    auto  fx       = co_await makeFixture();
+    auto& hub      = *fx->hub;
+    fx->sink->busy = true;
+    std::string     err;
     EventDefineSpec spec;
     spec.name        = ev("q.event");
     spec.description = "for queries";
@@ -1041,10 +1070,7 @@ asio::awaitable<void> test_hub_bus_bridge() {
     XX_TEST_EXPECT_TRUE(rec.has_value());
     if (rec.has_value()) {
         XX_TEST_EXPECT_TRUE(rec->history.size() == 1);
-        XX_TEST_EXPECT_EQ(
-            rec->history.front().value["text"].get<std::string>(),
-            std::string{"hi"}
-        );
+        XX_TEST_EXPECT_EQ(rec->history.front().value["text"].get<std::string>(), std::string{"hi"});
     }
 
     // 非 JSON 按纯文本值
@@ -1087,17 +1113,16 @@ asio::awaitable<void> test_hub_bus_bridge() {
     }
     co_return;
 }
+
 /// 4.3 后台工具任务的结果不在事件侧二次卸载: 工具执行层已按工具自己的声明裁过
 /// (见 `offloadToolResultIfOversized`), 事件侧再整段卸载就等于给同一段输出套两层提示
 asio::awaitable<void> test_hub_async_tool_result_not_offloaded() {
     EventHub::Config cfg;
-    cfg.contentLimitLength = 64;
-    auto  fx  = co_await makeFixture(cfg);
-    auto& hub = *fx->hub;
-    fx->ctx->middlewareHandleContext
-        = std::make_shared<agentxx::middleware::MiddlewareContext>();
-    fx->ctx->middlewareHandleContext
-        = std::make_shared<agentxx::middleware::MiddlewareContext>();
+    cfg.contentLimitLength           = 64;
+    auto  fx                         = co_await makeFixture(cfg);
+    auto& hub                        = *fx->hub;
+    fx->ctx->middlewareHandleContext = std::make_shared<agentxx::middleware::MiddlewareContext>();
+    fx->ctx->middlewareHandleContext = std::make_shared<agentxx::middleware::MiddlewareContext>();
     fx->sink->busy = true; // 轮次在跑: 投递写进待注入输入, 便于直接断言文本
     std::string err;
 
@@ -1117,10 +1142,10 @@ asio::awaitable<void> test_hub_async_tool_result_not_offloaded() {
             .match         = Json{{"asyncId", "async-1"}},
         });
         XX_TEST_EXPECT_TRUE(watched.has_value());
-        Json value        = Json::object();
-        value["asyncId"]  = "async-1";
-        value["kind"]     = "tool";
-        value["content"]  = body;
+        Json value       = Json::object();
+        value["asyncId"] = "async-1";
+        value["kind"]    = "tool";
+        value["content"] = body;
         XX_TEST_EXPECT_TRUE(hub.publishValue(asyncDone, std::move(value), &err));
         auto inputs = takeEventInputs(fx->session);
         XX_TEST_EXPECT_EQ(inputs.size(), size_t{1});
@@ -1140,10 +1165,10 @@ asio::awaitable<void> test_hub_async_tool_result_not_offloaded() {
             .match         = Json{{"asyncId", "async-2"}},
         });
         XX_TEST_EXPECT_TRUE(watched.has_value());
-        Json value        = Json::object();
-        value["asyncId"]  = "async-2";
-        value["kind"]     = "agent";
-        value["content"]  = body;
+        Json value       = Json::object();
+        value["asyncId"] = "async-2";
+        value["kind"]    = "agent";
+        value["content"] = body;
         XX_TEST_EXPECT_TRUE(hub.publishValue(asyncDone, std::move(value), &err));
         auto inputs = takeEventInputs(fx->session);
         XX_TEST_EXPECT_EQ(inputs.size(), size_t{1});
@@ -1157,22 +1182,26 @@ asio::awaitable<void> test_hub_async_tool_result_not_offloaded() {
 
 /// 4.4 后台任务结果的投递要求解除暂停 (会话空闲时也要进上下文), 其他事件不主动解除
 asio::awaitable<void> test_hub_async_result_unpauses_idle_session() {
-    auto  fx  = co_await makeFixture();
-    auto& hub = *fx->hub;
+    auto  fx       = co_await makeFixture();
+    auto& hub      = *fx->hub;
     fx->sink->busy = false; // 空闲: 投递要开新一轮
     std::string err;
 
     // 普通事件: 暂停态由用户显式恢复, 投递不要求解除
-    XX_TEST_EXPECT_TRUE(
-        hub.watch(EventWaitSpec{
-                      .event         = ev("build.done"),
-                      .mode          = "first",
-                      .delivery      = "next-step",
-                      .originSession = fx->sessionId,
-                  })
-            .has_value()
-    );
-    XX_TEST_EXPECT_TRUE(hub.publishValue(ev("build.done"), Json{{"ok", true}}, &err));
+    XX_TEST_EXPECT_TRUE(hub.watch(EventWaitSpec{
+                                      .event         = ev("build.done"),
+                                      .mode          = "first",
+                                      .delivery      = "next-step",
+                                      .originSession = fx->sessionId,
+                                  })
+                            .has_value());
+    XX_TEST_EXPECT_TRUE(hub.publishValue(
+        ev("build.done"),
+        Json{
+            {"ok", true}
+    },
+        &err
+    ));
     XX_TEST_EXPECT_EQ(fx->sink->texts.size(), size_t{1});
     XX_TEST_EXPECT_EQ(fx->sink->unpaused.size(), size_t{1});
     if (!fx->sink->unpaused.empty()) {
@@ -1181,15 +1210,13 @@ asio::awaitable<void> test_hub_async_result_unpauses_idle_session() {
 
     // 后台任务结果: 必须解除暂停 (否则它要等用户下次发消息才被取走)
     const std::string asyncDone{agentxx::events::naming::kAgentAsyncDoneEvent};
-    XX_TEST_EXPECT_TRUE(
-        hub.watch(EventWaitSpec{
-                      .event         = asyncDone,
-                      .mode          = "first",
-                      .delivery      = "next-step",
-                      .originSession = fx->sessionId,
-                  })
-            .has_value()
-    );
+    XX_TEST_EXPECT_TRUE(hub.watch(EventWaitSpec{
+                                      .event         = asyncDone,
+                                      .mode          = "first",
+                                      .delivery      = "next-step",
+                                      .originSession = fx->sessionId,
+                                  })
+                            .has_value());
     Json value       = Json::object();
     value["asyncId"] = "async-3";
     value["kind"]    = "agent";

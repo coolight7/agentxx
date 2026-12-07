@@ -190,7 +190,7 @@ label: ...
   - 其它超长文本: 整段写入**接收会话**的 `event` 命名空间，提示里给 `event:<id>`
     (两个会话都收到同一段值时各写一份, 各自按自己的句柄读回);
   - 提示由 `agentxx::util::offloadShareStoreIfOversized` 生成，与工具输出压缩同一套判定与格式;
-    文本里留 `[Content offloaded. ...]` 与开头片段, 模型用 `agentxx_share_store` 按地址按行取回;
+    文本里留 `[Store: ...]` 与开头片段, 模型用 `agentxx_share_store` 按地址按行取回;
   - 超过 1 MB 硬上限（`event.value_max_bytes`）直接拒绝发布。
 - 后台任务结果（`kind=tool` / `kind=agent`）正文留在任务项里, 投递时再写入接收会话的
   `event` 命名空间:

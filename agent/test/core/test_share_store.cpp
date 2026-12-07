@@ -31,9 +31,8 @@ int g_ss_failed = 0;
 namespace agentxx {
 namespace test {
 
-static std::shared_ptr<agentxx::agent::AgentContext> makeShareStoreCtx(
-    const std::shared_ptr<agentxx::agent::SessionStore>& sessions
-) {
+static std::shared_ptr<agentxx::agent::AgentContext>
+    makeShareStoreCtx(const std::shared_ptr<agentxx::agent::SessionStore>& sessions) {
     auto ctx                     = std::make_shared<agentxx::agent::AgentContext>();
     ctx->agentConfig             = std::make_shared<agentxx::agent::AgentConfig>();
     ctx->middlewareHandleContext = std::make_shared<agentxx::middleware::MiddlewareContext>();
@@ -44,9 +43,9 @@ static std::shared_ptr<agentxx::agent::AgentContext> makeShareStoreCtx(
 
 /// 本模块用的临时数据目录 (会话库写在这里, 退出时尽量清掉)
 static std::string makeShareStoreRoot() {
-    namespace fs = std::filesystem;
-    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    auto       dir   = fs::temp_directory_path() / fmt::format("agentxx-share-store-{}", stamp);
+    namespace fs          = std::filesystem;
+    const auto      stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    auto            dir = fs::temp_directory_path() / fmt::format("agentxx-share-store-{}", stamp);
     std::error_code ec;
     fs::create_directories(dir, ec);
     return dir.string();
@@ -255,9 +254,7 @@ asio::awaitable<TestResult> run_share_store_tests() {
             });
         } catch (const std::invalid_argument& e) {
             threwEmpty = true;
-            XX_TEST_EXPECT_TRUE(
-                std::string_view{e.what()}.find("not found") != std::string::npos
-            );
+            XX_TEST_EXPECT_TRUE(std::string_view{e.what()}.find("not found") != std::string::npos);
         }
         XX_TEST_EXPECT_TRUE(threwEmpty);
 
@@ -271,9 +268,7 @@ asio::awaitable<TestResult> run_share_store_tests() {
             });
         } catch (const std::invalid_argument& e) {
             threwGet = true;
-            XX_TEST_EXPECT_TRUE(
-                std::string_view{e.what()}.find("not found") != std::string::npos
-            );
+            XX_TEST_EXPECT_TRUE(std::string_view{e.what()}.find("not found") != std::string::npos);
         }
         XX_TEST_EXPECT_TRUE(threwGet);
 
@@ -288,9 +283,7 @@ asio::awaitable<TestResult> run_share_store_tests() {
             });
         } catch (const std::invalid_argument& e) {
             threwSet = true;
-            XX_TEST_EXPECT_TRUE(
-                std::string_view{e.what()}.find("not found") != std::string::npos
-            );
+            XX_TEST_EXPECT_TRUE(std::string_view{e.what()}.find("not found") != std::string::npos);
         }
         XX_TEST_EXPECT_TRUE(threwSet);
     }
@@ -472,7 +465,7 @@ asio::awaitable<TestResult> run_share_store_tests() {
             XX_TEST_EXPECT_EQ(
                 r.text,
                 fmt::format(
-                    "[Content offloaded. Use the `agentxx_share_store` tool to fetch the content by "
+                    "[Store: Use the `agentxx_share_store` tool to fetch the content by "
                     "ID {}. Total {} lines, show [1, {}], hide [{}, {}].]\n{}\n...",
                     "call:1",
                     20,
@@ -483,11 +476,8 @@ asio::awaitable<TestResult> run_share_store_tests() {
                 )
             );
             // 原文可在 store 中完整取回
-            auto stored = ctx->store->get(
-                "offload-lines",
-                agentxx::store::StoreNamespace::Call,
-                r.ref.id
-            );
+            auto stored
+                = ctx->store->get("offload-lines", agentxx::store::StoreNamespace::Call, r.ref.id);
             XX_TEST_EXPECT_TRUE(stored.has_value());
             XX_TEST_EXPECT_EQ(stored.value_or(std::string{}), longText);
         }
@@ -507,18 +497,15 @@ asio::awaitable<TestResult> run_share_store_tests() {
             XX_TEST_EXPECT_EQ(
                 r.text,
                 fmt::format(
-                    "[Content offloaded. Use the `agentxx_share_store` tool to fetch the full "
+                    "[Store: Use the `agentxx_share_store` tool to fetch the full "
                     "content by ID {}. Total {} lines.]\n{}...",
                     "call:1",
                     1,
                     std::string(128, 'z')
                 )
             );
-            auto stored = ctx->store->get(
-                "offload-single",
-                agentxx::store::StoreNamespace::Call,
-                r.ref.id
-            );
+            auto stored
+                = ctx->store->get("offload-single", agentxx::store::StoreNamespace::Call, r.ref.id);
             XX_TEST_EXPECT_TRUE(stored.has_value());
             XX_TEST_EXPECT_EQ(stored.value_or(std::string{}), longText);
         }
@@ -554,10 +541,10 @@ asio::awaitable<TestResult> run_share_store_tests() {
 
     // 句柄形态: `[作用域/]命名空间:id`
     {
-        auto ins = co_await run(utilxx_base::Json{
-            {"sessionId", "t1"                 },
-            {"opt",       "new"                },
-            {"text",      "namespace content\n"},
+        auto       ins     = co_await run(utilxx_base::Json{
+                      {"sessionId", "t1"                 },
+                      {"opt",       "new"                },
+                      {"text",      "namespace content\n"},
         });
         const auto j       = utilxx_base::Json::parse(ins);
         const auto id      = j.value<size_t>("id", 0);
@@ -569,22 +556,19 @@ asio::awaitable<TestResult> run_share_store_tests() {
                 {"sessionId", "t1"   },
                 {"opt",       "get"  },
                 {"id",        refText},
-            }),
+        }),
             "namespace content\n"
         );
 
         // 另一个命名空间的同号 id 是另一条内容
-        const auto callId = ctx->store->put(
-            "t1",
-            agentxx::store::StoreNamespace::Call,
-            "call body"
-        );
+        const auto callId
+            = ctx->store->put("t1", agentxx::store::StoreNamespace::Call, "call body");
         XX_TEST_EXPECT_EQ(
             co_await run(utilxx_base::Json{
-                {"sessionId", "t1"                             },
-                {"opt",       "get"                            },
-                {"id",        fmt::format("call:{}", callId)},
-            }),
+                {"sessionId", "t1"},
+                {"opt", "get"},
+                {"id", fmt::format("call:{}", callId)},
+        }),
             "call body"
         );
 
@@ -593,39 +577,38 @@ asio::awaitable<TestResult> run_share_store_tests() {
             bool threwScope = false;
             try {
                 (void)co_await run(utilxx_base::Json{
-                    {"sessionId", "t1"},
+                    {"sessionId", "t1" },
                     {"opt",       "get"},
-                    {"id",        bad},
+                    {"id",        bad  },
                 });
             } catch (const std::invalid_argument& e) {
-                threwScope =
-                    std::string_view{e.what()}.find("scope") != std::string_view::npos;
+                threwScope = std::string_view{e.what()}.find("scope") != std::string_view::npos;
             }
             XX_TEST_EXPECT_TRUE(threwScope);
         }
 
         // 同一个 id 在别的会话里是另一份存储: 各读各的
-        auto otherIns = co_await run(utilxx_base::Json{
-            {"sessionId", "t2"              },
-            {"opt",       "new"             },
-            {"text",      "t2 tool content"},
+        auto       otherIns = co_await run(utilxx_base::Json{
+                  {"sessionId", "t2"             },
+                  {"opt",       "new"            },
+                  {"text",      "t2 tool content"},
         });
-        const auto otherId = utilxx_base::Json::parse(otherIns).value<size_t>("id", 0);
+        const auto otherId  = utilxx_base::Json::parse(otherIns).value<size_t>("id", 0);
         XX_TEST_EXPECT_EQ(otherId, size_t{1});
         XX_TEST_EXPECT_EQ(
             co_await run(utilxx_base::Json{
-                {"sessionId", "t2"                                },
-                {"opt",       "get"                               },
-                {"id",        fmt::format("tool:{}", otherId)},
-            }),
+                {"sessionId", "t2"},
+                {"opt", "get"},
+                {"id", fmt::format("tool:{}", otherId)},
+        }),
             "t2 tool content"
         );
         XX_TEST_EXPECT_TRUE(
             co_await run(utilxx_base::Json{
-                {"sessionId", "t1"                                },
-                {"opt",       "get"                               },
-                {"id",        fmt::format("tool:{}", otherId)},
-            })
+                {"sessionId", "t1"},
+                {"opt", "get"},
+                {"id", fmt::format("tool:{}", otherId)},
+        })
             != std::string{"t2 tool content"}
         );
 
@@ -634,9 +617,9 @@ asio::awaitable<TestResult> run_share_store_tests() {
             bool threwBad = false;
             try {
                 (void)co_await run(utilxx_base::Json{
-                    {"sessionId", "t1"},
+                    {"sessionId", "t1" },
                     {"opt",       "get"},
-                    {"id",        bad},
+                    {"id",        bad  },
                 });
             } catch (const std::invalid_argument& e) {
                 threwBad = std::string_view{e.what()}.find("not a valid") != std::string_view::npos;
@@ -648,14 +631,15 @@ asio::awaitable<TestResult> run_share_store_tests() {
         bool threwMissing = false;
         try {
             (void)co_await run(utilxx_base::Json{
-                {"sessionId", "t1"                     },
-                {"opt",       "get"                    },
+                {"sessionId", "t1"                  },
+                {"opt",       "get"                 },
                 {"id",        fmt::format("event:1")},
             });
         } catch (const std::invalid_argument& e) {
             // event 命名空间从未写过 -> id 1 未分配, 也是参数错误
-            threwMissing = std::string_view{e.what()}.find("out of range") != std::string_view::npos
-                           || std::string_view{e.what()}.find("not found") != std::string_view::npos;
+            threwMissing
+                = std::string_view{e.what()}.find("out of range") != std::string_view::npos
+                  || std::string_view{e.what()}.find("not found") != std::string_view::npos;
         }
         XX_TEST_EXPECT_TRUE(threwMissing);
     }
