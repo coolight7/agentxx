@@ -732,14 +732,19 @@ private:
     double countTokens(std::string_view text);
 
     /// 每 [tpsPushIntervalSec_] 秒推送一次最近窗口内的平均生成速度 (token/s) 到对端
-    /// - 经 WireContextStats.tps 携带, 与上下文统计共用同一通道;
-    ///   无流式数据 (io_ 为空/无会话统计) 时静默跳过
+    /// - 速度先写进会话统计 ([agentxx::agent::ContextStats::tps]), 再随上下文统计下发:
+    ///   其它推送点也读这份值, 所以界面在两次推送之间不会掉回 0
+    /// - 窗口内没有新 token 时保留上一次的速度 (模型停顿不让显示闪烁);
+    ///   流结束时由 [settleCurrentStream] 清零
+    /// - 无对端 (headless) 或无会话统计时静默跳过
     void pushTpsIfDue();
 
     /// 结算当前进行中的 ModelCall 流: 将流耗时累加到轮级统计, 并重置流级计数
     /// - 在节点结束 (handleNodeEnd) / 出错 (handleError) 时调用, 保证每个流
     ///   的耗时恰好结算一次
-    void settleCurrentStream();
+    /// - 同时把 [agentxx::agent::ContextStats::tps] 清零 (模型调用流已结束)
+    /// - `return`: 清零前确实有速度 (调用方据此补推一次统计, 让界面不再显示旧值)
+    bool settleCurrentStream();
 
     /// 发布总线事件: LLM_TOKEN -> EventModelToken (无订阅者时跳过, 避免无效协程创建)
     void publishModelToken(const std::string& token, std::string_view kind);

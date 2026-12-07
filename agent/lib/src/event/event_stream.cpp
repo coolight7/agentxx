@@ -803,12 +803,22 @@ void EventBridge::handleTurnStart() {
     tpsPendingText_.clear();
     tpsLastPushSec_   = 0.0;
     tpsLastPushToken_ = 0.0;
+    // 换轮时也不再有当前速度 (上一轮的流已结算)
+    if (session_ && session_->contextStats) {
+        session_->contextStats->tps = 0.0;
+    }
     // 新轮次开始: 上一轮的生成占位提示已随 client 侧 TurnEnd 清除, 此处只重置标记
     // (不补发 Done: 补发会在新轮次的用户消息之后插入一条无意义的清除指令)
     genStatusActive_ = false;
 }
 
-void EventBridge::settleCurrentStream() {
+bool EventBridge::settleCurrentStream() {
+    // 模型调用流结束了: 界面上的速度清零 (无论本流有没有产生速度)
+    bool hadTps = false;
+    if (session_->contextStats) {
+        hadTps                       = session_->contextStats->tps > 0.0;
+        session_->contextStats->tps = 0.0;
+    }
     // 结算 pending 文本
     if (!tpsPendingText_.empty()) {
         tpsTokenCount_ += countTokens(tpsPendingText_);
@@ -816,7 +826,7 @@ void EventBridge::settleCurrentStream() {
     }
     // 无进行中的流 (当前流无 token 输出) 时跳过
     if (tpsTokenCount_ <= 0.0) {
-        return;
+        return hadTps;
     }
     // 将当前流的累计估算 token 与流式耗时累加到轮级统计
     // (耗时仅计 LLM 流式期间, 从首个 token 到节点结束)
@@ -832,6 +842,7 @@ void EventBridge::settleCurrentStream() {
     tpsPendingText_.clear();
     tpsLastPushSec_   = 0.0;
     tpsLastPushToken_ = 0.0;
+    return hadTps;
 }
 
 double EventBridge::takeTurnTps() {
@@ -869,7 +880,7 @@ void EventBridge::handleNodeStart(const neograph::graph::GraphEvent& event) {
 
 void EventBridge::handleNodeEnd(const neograph::graph::GraphEvent& event) {
     // 结算当前 LLM 流: 将流耗时累加到轮级 tps 统计 (ModelCall 节点结束即流结束)
-    settleCurrentStream();
+    const bool hadStreamTps = settleCurrentStream();
     // 定稿未收尾的流式段 (思考后无正文直接结束的流, 如纯思考/仅 tool_calls):
     // 定稿行先于 NodeEnd WireDelta 发送, client 先拿到行 (含耗时) 再收节点结束事件
     flushOpenStream();
@@ -891,6 +902,15 @@ void EventBridge::handleNodeEnd(const neograph::graph::GraphEvent& event) {
         .durationMs  = duration_ms,
         .type        = agentxx::agent::WireDelta::Type::NodeEnd,
     });
+    // 模型调用的速度随流结束清零: 立刻补推一次统计, 否则界面会把最后的速度
+    // 一直显示到下一次推送 (工具执行期间不该显示速度)
+    if (hadStreamTps && io_ && session_->contextStats) {
+        io_->sendToPeer(agentxx::agent::io::makeWireContextStats(
+            ctx_.lock(),
+            sessionId_,
+            *session_->contextStats
+        ));
+    }
 }
 
 void EventBridge::handleError(const neograph::graph::GraphEvent& event) {
@@ -960,12 +980,16 @@ void EventBridge::pushTpsIfDue() {
                                  : 0.0;
     tpsLastPushSec_        = nowSec;
     tpsLastPushToken_      = tpsTokenCount_;
+    // 写回会话统计 (界面速度的唯一来源): 窗口内没有新 token 时保留上一次的值 ——
+    // 模型停顿一下不该让状态栏的速度消失, 流结束时由 settleCurrentStream 清零
+    if (tps > 0.0 && session_->contextStats) {
+        session_->contextStats->tps = tps;
+    }
     // 统一下发: 除占用/用量/速度外还带上后台任务段 (界面按整份覆盖, 缺了就显示成空)
     io_->sendToPeer(agentxx::agent::io::makeWireContextStats(
         ctx_.lock(),
         sessionId_,
-        *session_->contextStats,
-        tps
+        *session_->contextStats
     ));
 }
 

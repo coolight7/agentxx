@@ -13,24 +13,22 @@ namespace io {
 /// 会话上下文统计 → 线消息 `context_stats` (唯一生成点)
 ///
 /// 服务端把会话的上下文占用与累计用量下发给客户端时都经这里生成, 避免多处各写
-/// 一份字段拷贝 (新增统计字段时只改这一处)。各推送点的差别只有 `tps`:
+/// 一份字段拷贝 (新增统计字段时只改这一处)。所有推送点报的是同一份内容:
+/// 占用、累计用量、会话标题, 以及当前 ModelCall 的生成速度 (`ContextStats::tps`)。
 ///
-/// - `handleNodeEnd` / `sendContextStats` 只报占用与用量, `tps` 取 0
-/// - 流式期间的定时推送 (EventBridge::pushTpsIfDue) 额外带上当前窗口的生成速度
-///
-/// 会话标题 (ContextStats::title) 于所有推送点一并下发 —— 界面据此显示当前会话标题,
-/// 标题在会话加载/自动命名/改名后才变, 取不到时为空串 (界面保留原显示)。
+/// 生成速度**不能**只由流式期间的定时推送携带: 界面按"收到什么显示什么"覆盖,
+/// 夹在中间的其它推送 (后台任务每秒刷新、工具结果、压缩完成、改名) 若报 0, 状态栏的
+/// 速度就会闪一下。因此速度以会话统计里的值为准, 每次推送都带上。
 ///
 /// - `args`:
 ///     - [stats] 会话持有的统计 (Session::contextStats; 必须非空)
-///     - [tps]   当前 ModelCall 的平均生成速度 (token/s); 0 表示本次不报速度
 ///
 /// - `return` 可直接发往对端的线消息 (累计用量字段一并填充)
-inline WireContextStats toWireContextStats(const ContextStats& stats, double tps = 0.0) {
+inline WireContextStats toWireContextStats(const ContextStats& stats) {
     WireContextStats out;
     out.contextTokens    = static_cast<uint64_t>(stats.contextTokens);
     out.maxContextTokens = static_cast<uint64_t>(stats.maxContextTokens);
-    out.tps              = tps;
+    out.tps              = stats.tps;
     out.sessionTitle     = stats.title;
     // 累计用量按非负值下发 (统计本身只增, 负数只可能来自脏数据)
     out.promptTokens = static_cast<uint64_t>(std::max<int64_t>(0, stats.usage.promptTokens));
@@ -57,14 +55,12 @@ inline WireContextStats toWireContextStats(const ContextStats& stats, double tps
 ///     - [ctx]       会话所属的 agent 上下文 (可为空)
 ///     - [sessionId] 会话 id (空 = 不查任务表)
 ///     - [stats]     会话持有的统计 (Session::contextStats; 必须非空)
-///     - [tps]       当前 ModelCall 的平均生成速度 (token/s); 0 表示本次不报速度
 ///
 /// - `return` 可直接发往对端的线消息
 WireContextStats makeWireContextStats(
     const std::shared_ptr<AgentContext>& ctx,
     std::string_view                     sessionId,
-    const ContextStats&                  stats,
-    double                               tps = 0.0
+    const ContextStats&                  stats
 );
 
 } // namespace io

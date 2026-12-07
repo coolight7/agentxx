@@ -659,6 +659,7 @@ asio::awaitable<void> test_eventbridge_node_delta() {
 /// - 从首个 token (节点开始后) 计时, 每 [tpsPushIntervalSec_] 秒推送一次平均速度
 /// - 默认间隔 1 秒 (流式 token 到达 1 秒后界面即可显示 tps)
 /// - 间隔未到不推送; 新流 (NODE_START 后) 重新计时
+/// - 速度写入会话统计 (`ContextStats::tps`): 其它统计推送也带它, 且窗口空时不清零
 /// - token 估算复用 EventBus 上注册的 TokenCount 服务
 asio::awaitable<void> test_eventbridge_tps() {
     auto agentContext = std::make_shared<agentxx::agent::AgentContext>();
@@ -719,6 +720,37 @@ asio::awaitable<void> test_eventbridge_tps() {
         XX_TEST_EXPECT_EQ(io->stats[0].totalTokens, uint64_t{1000});
         XX_TEST_EXPECT_EQ(io->stats[0].cachedPromptTokens, uint64_t{600});
     }
+    // 速度同时写进会话统计: 之后其它统计推送 (后台任务每秒刷新/工具结果/压缩完成)
+    // 也会带上这份值, 状态栏不会因为夹在中间的推送回到 0
+    const double firstTps = session->contextStats->tps;
+    XX_TEST_EXPECT_TRUE(firstTps > 0.0);
+
+    // 再一个推送间隔, 只发一个空 token (窗口内没有新 token): 保留上一次的速度
+    co_await asio::steady_timer(executor, std::chrono::milliseconds(1050))
+        .async_wait(asio::use_awaitable);
+    bridgeCb(neograph::graph::GraphEvent{
+        neograph::graph::GraphEvent::Type::LLM_TOKEN,
+        "llm",
+        neograph::json(std::string{})
+    });
+    XX_TEST_EXPECT_EQ(io->stats.size(), size_t{2});
+    XX_TEST_EXPECT_EQ(session->contextStats->tps, firstTps);
+    if (io->stats.size() == 2) {
+        XX_TEST_EXPECT_EQ(io->stats[1].tps, firstTps);
+    }
+
+    // 节点结束 = 模型调用流结束: 速度清零并补推一次统计 (界面随即隐藏),
+    // 下一轮重新计时
+    bridgeCb(neograph::graph::GraphEvent{
+        neograph::graph::GraphEvent::Type::NODE_END,
+        "llm",
+        neograph::json::object()
+    });
+    XX_TEST_EXPECT_EQ(session->contextStats->tps, 0.0);
+    XX_TEST_EXPECT_EQ(io->stats.size(), size_t{3});
+    if (io->stats.size() == 3) {
+        XX_TEST_EXPECT_EQ(io->stats[2].tps, 0.0);
+    }
 
     // 新流 (NODE_START) 重新计时: 间隔从新流首个 token 起算, 立即发 token 不推送
     bridgeCb(neograph::graph::GraphEvent{
@@ -732,7 +764,7 @@ asio::awaitable<void> test_eventbridge_tps() {
         neograph::json(std::string{"new stream"})
     });
     // 上一次推送时间戳已按新流重置: nowSec 重新从 0 起算, 未到 1 秒不推送
-    XX_TEST_EXPECT_EQ(io->stats.size(), size_t{1});
+    XX_TEST_EXPECT_EQ(io->stats.size(), size_t{3});
 
     co_return;
 }

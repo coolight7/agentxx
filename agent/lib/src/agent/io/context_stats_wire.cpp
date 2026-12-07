@@ -112,10 +112,9 @@ std::vector<WireAsyncWorkItem>
 WireContextStats makeWireContextStats(
     const std::shared_ptr<AgentContext>& ctx,
     std::string_view                     sessionId,
-    const ContextStats&                  stats,
-    double                               tps
+    const ContextStats&                  stats
 ) {
-    WireContextStats out = toWireContextStats(stats, tps);
+    WireContextStats out = toWireContextStats(stats);
     if (!ctx || sessionId.empty()) {
         return out;
     }
