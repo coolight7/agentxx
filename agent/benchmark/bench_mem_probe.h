@@ -468,7 +468,27 @@ inline double trimReclaimableMB() {
     auto   after = sampleProcMemDetailMedian(0, 3, 10).rssMB;
     double delta = before - after;
     return (delta > 0.0) ? delta : 0.0;
-#elif XX_IS_WIN_D || !defined(__GLIBC__)
+#elif XX_IS_WIN_D
+    // Windows: 逐堆 HeapCompact 压缩空闲块并让空段还给系统 (等价 _heapmin)
+    // - 只对自身进程有效; 返回 RSS 下降量
+    auto before = sampleProcMemDetailMedian(0, 3, 10).rssMB;
+    DWORD count = ::GetProcessHeaps(0, nullptr);
+    if (count > 0) {
+        std::vector<HANDLE> heaps(static_cast<size_t>(count) + 8, nullptr);
+        DWORD got = ::GetProcessHeaps(static_cast<DWORD>(heaps.size()), heaps.data());
+        if (got > 0) {
+            heaps.resize(got);
+            for (HANDLE hh : heaps) {
+                if (hh != nullptr) {
+                    ::HeapCompact(hh, 0);
+                }
+            }
+        }
+    }
+    auto   after = sampleProcMemDetailMedian(0, 3, 10).rssMB;
+    double delta = before - after;
+    return (delta > 0.0) ? delta : 0.0;
+#elif !defined(__GLIBC__)
     return -1.0;
 #else
     auto before = sampleProcMemDetailMedian(0, 3, 10).rssMB;
@@ -477,6 +497,163 @@ inline double trimReclaimableMB() {
     double delta = before - after;
     return (delta > 0.0) ? delta : 0.0;
 #endif
+}
+
+/// 堆内块按大小分档 (Windows `HeapWalk`; 其他平台不可用)
+/// - 回答"堆活对象由什么尺寸的块堆出来": 8 KB 的消息、2 MB 的请求正文、
+///   几百字节的对象各占多少块与多少字节
+/// - 只统计忙碌块; 空闲块 (已提交但未使用) 只给合计
+/// - `HeapWalk` 要求堆当前不被其他线程占用, 取不到时把错误码记在 note 里, 不报错
+struct HeapBlockBucket {
+    size_t lower  = 0; ///< 下界 (含; 字节)
+    size_t upper  = 0; ///< 上界 (不含; 0 = 无上界)
+    size_t blocks = 0;
+    size_t bytes  = 0;
+};
+
+struct HeapBlockStat {
+    bool        valid      = false;
+    std::string note;
+    size_t      heaps      = 0;
+    size_t      busyBlocks = 0;
+    size_t      busyBytes  = 0;
+    size_t      freeBlocks = 0;
+    size_t      freeBytes  = 0;
+    std::vector<HeapBlockBucket> buckets; ///< 按块大小升序
+    std::vector<size_t>          largest; ///< 最大的若干个忙碌块 (字节, 降序)
+};
+
+inline HeapBlockStat sampleHeapBlocks(size_t keepLargest = 8) {
+    HeapBlockStat out;
+#if XX_IS_WIN_D
+    // 分档边界: 小对象 / 字符串 / 单条消息 / 工具结果 / 请求正文各占一档
+    static const size_t kEdges[]    = {64, 256, 1024, 4096, 16384, 65536, 262144, 1048576};
+    constexpr size_t    kEdgeCount  = sizeof(kEdges) / sizeof(kEdges[0]);
+    size_t              blocks[kEdgeCount + 1] = {};
+    size_t              bytes[kEdgeCount + 1]  = {};
+
+    DWORD count = ::GetProcessHeaps(0, nullptr);
+    if (count == 0) {
+        out.note = "GetProcessHeaps 取堆个数失败";
+        return out;
+    }
+    std::vector<HANDLE> heaps(static_cast<size_t>(count) + 8, nullptr);
+    DWORD got = ::GetProcessHeaps(static_cast<DWORD>(heaps.size()), heaps.data());
+    if (got == 0) {
+        out.note = "GetProcessHeaps 取堆列表失败";
+        return out;
+    }
+    heaps.resize(got);
+    out.heaps     = got;
+    bool anyBlock = false;
+    for (HANDLE hh : heaps) {
+        if (hh == nullptr) {
+            continue;
+        }
+        PROCESS_HEAP_ENTRY entry{};
+        while (::HeapWalk(hh, &entry) != FALSE) {
+            anyBlock = true;
+            if ((entry.wFlags & PROCESS_HEAP_ENTRY_BUSY) != 0) {
+                const size_t n   = static_cast<size_t>(entry.cbData);
+                size_t       idx = kEdgeCount;
+                for (size_t i = 0; i < kEdgeCount; ++i) {
+                    if (n < kEdges[i]) {
+                        idx = i;
+                        break;
+                    }
+                }
+                blocks[idx] += 1;
+                bytes[idx]  += n;
+                out.busyBlocks += 1;
+                out.busyBytes  += n;
+                if (keepLargest > 0) {
+                    if (out.largest.size() < keepLargest) {
+                        out.largest.push_back(n);
+                    } else if (n > out.largest.back()) {
+                        out.largest.back() = n;
+                    } else {
+                        continue;
+                    }
+                    std::sort(out.largest.begin(), out.largest.end(), [](size_t a, size_t b) {
+                        return a > b;
+                    });
+                }
+            } else {
+                out.freeBlocks += 1;
+                out.freeBytes  += static_cast<size_t>(entry.cbData);
+            }
+        }
+        // 遍历正常结束时的错误码; 其他值表示这一堆没走完 (被占用/不支持)
+        const DWORD err = ::GetLastError();
+        if (err != ERROR_NO_MORE_ITEMS && out.note.empty()) {
+            out.note = fmt::format("HeapWalk 提前结束 (GetLastError={})", err);
+        }
+    }
+    out.valid = anyBlock;
+    if (!anyBlock) {
+        if (out.note.empty()) {
+            out.note = "HeapWalk 没有取到任何块";
+        }
+        return out;
+    }
+    for (size_t i = 0; i <= kEdgeCount; ++i) {
+        if (blocks[i] == 0) {
+            continue;
+        }
+        HeapBlockBucket b;
+        b.lower  = (i == 0) ? 0 : kEdges[i - 1];
+        b.upper  = (i == kEdgeCount) ? 0 : kEdges[i];
+        b.blocks = blocks[i];
+        b.bytes  = bytes[i];
+        out.buckets.push_back(b);
+    }
+#else
+    (void)keepLargest;
+    out.note = "仅 Windows 提供 (HeapWalk)";
+#endif
+    return out;
+}
+
+/// 打印堆块分布 (合计 / 各尺寸档 / 最大的几块)
+inline void printHeapBlocks(const HeapBlockStat& s, const std::string& title, std::ostream& os) {
+    constexpr double kMB = 1024.0 * 1024.0;
+    if (!s.valid) {
+        os << fmt::format("  [{}] 堆块分布不可用: {}\n", title, s.note);
+        return;
+    }
+    os << fmt::format(
+        "  [{}] 堆 {} 个; 忙碌 {} 块 / {:.2f} MB; 空闲 {} 块 / {:.2f} MB\n",
+        title,
+        s.heaps,
+        s.busyBlocks,
+        static_cast<double>(s.busyBytes) / kMB,
+        s.freeBlocks,
+        static_cast<double>(s.freeBytes) / kMB
+    );
+    for (const auto& b : s.buckets) {
+        const std::string range = (b.upper == 0)
+                                      ? fmt::format(">= {}", b.lower)
+                                      : fmt::format("{} ~ {}", b.lower, b.upper - 1);
+        os << fmt::format(
+            "      {:<16} {:>9} 块 {:>9.2f} MB\n",
+            range,
+            b.blocks,
+            static_cast<double>(b.bytes) / kMB
+        );
+    }
+    if (!s.largest.empty()) {
+        std::string text;
+        for (size_t n : s.largest) {
+            if (!text.empty()) {
+                text += ", ";
+            }
+            text += fmt::format("{:.2f}MB", static_cast<double>(n) / kMB);
+        }
+        os << fmt::format("      最大块: {}\n", text);
+    }
+    if (!s.note.empty()) {
+        os << fmt::format("      说明: {}\n", s.note);
+    }
 }
 
 // ---------------------------------------------------------------------------

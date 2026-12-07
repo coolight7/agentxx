@@ -146,10 +146,10 @@ inline std::vector<LogicalMemRow> collectAgentLogicalMem(
             }
             totalViewBytes += estimateViewMessagesBytes(sess->viewWindow());
             totalViewCount += sess->viewWindow().size();
-            totalLlmBytes
-                += sess->llmMessagesJson().is_null() ? 0 : sess->llmMessagesJson().dump().size();
-            totalLlmCount
-                += sess->llmMessagesJson().is_array() ? sess->llmMessagesJson().size() : 0;
+            // 用文本形态字节数: 与 Json dump 逐字节一致, 但不会为了量数而生一份 DOM
+            // 并缓存下来 (见 Session::llmMessagesJsonText)
+            totalLlmBytes += sess->llmMessagesJsonText().size();
+            totalLlmCount += sess->messagesCount();
         }
         rows.push_back(
             {"agent.session.view_messages",
@@ -161,7 +161,7 @@ inline std::vector<LogicalMemRow> collectAgentLogicalMem(
             {"agent.session.llm_messages",
              totalLlmBytes,
              totalLlmCount,
-             "LLM 上下文 (JSON dump 字节)"}
+             "LLM 上下文 (JSON 文本字节)"}
         );
         // msgIndex_ 为 map<string,size_t>, 每条约 80B (键 + 节点开销)
         rows.push_back(

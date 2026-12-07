@@ -70,7 +70,7 @@ int main(int argn, char** argv) {
                 << "\n"
                 << "资源基准测试 (resource_*) 采集内容:\n"
                 << "  RSS/PSS/私有脏页/匿名/峰值/线程/fd、glibc 堆在用与碎片、\n"
-                << "  malloc_trim 可回收量、smaps 模块级分解 (插件/库/堆/匿名)、\n"
+                << "  malloc_trim/HeapCompact 可回收量、smaps 模块级分解 (插件/库/堆/匿名)、\n"
                 << "  逻辑内存 (消息容器/TUI 状态/工具 schema)、分阶段增量、CPU 用户/内核时间;\n"
                 << "  报告同时输出 JSON (机器对比) 与 Markdown (人工阅读)。\n"
                 << "环境变量: AGENTXX_BENCH_OUTPUT_DIR (报告目录) / AGENTXX_BENCH_SCALE\n"

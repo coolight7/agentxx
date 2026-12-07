@@ -2167,6 +2167,10 @@ inline void collectLogicalForLongCtx(
 ///     - `..._CHUNK_DELAY_MS` (1) 帧间停顿 (毫秒)
 ///     - `..._PLUGINS` (1) 是否加载 5 个基准插件 (仅 server 形态的客户端插件恒不加载)
 ///     - `..._SESSION_STORE` (1) 是否启用会话库 (关掉后展示历史不淘汰)
+///     - `..._HEAP_BLOCKS` (0) 每个采样点打印本进程的堆块大小分布 (仅 Windows, `HeapWalk`):
+///       看清堆活对象是由什么尺寸的块堆出来的
+///     - `..._HEAP_COMPACT` (0) 全部采样点跑完后做一次堆收缩 (Windows `HeapCompact` /
+///       Linux `malloc_trim`) 并打印可归还量; 会改变进程内存状态, 所以只放在最后
 ///     - `..._MAX_ROUNDS` (20000) 驱动批次上限 (一批 = 一轮)
 ///     - `..._MAX_POINT_ROUNDS` (2000) token 档单个采样点的轮数上限
 ///     - `..._ROUND_TIMEOUT_MS` (180000) 单批等待上限
@@ -2231,6 +2235,9 @@ static void runLongCtxScenario(bool withTui) {
     const size_t replyBytes = envSize("REPLY_BYTES", 600);
     const bool   usePlugins = envSize("PLUGINS", 1) != 0;
     const bool   useStore   = envSize("SESSION_STORE", 1) != 0;
+    // 可选探针 (默认关): 堆块分布与收尾时的堆收缩回收量
+    const bool   dumpHeapBlocks = envSize("HEAP_BLOCKS", 0) != 0;
+    const bool   compactAtEnd   = envSize("HEAP_COMPACT", 0) != 0;
     const size_t maxRounds  = envSize("MAX_ROUNDS", 20000);
     // token 档的轮数上限: 防止"压缩后上下文降下来"时无限追赶
     const size_t maxPointRounds = envSize("MAX_POINT_ROUNDS", 2000);
@@ -2502,8 +2509,10 @@ static void runLongCtxScenario(bool withTui) {
         asio::post(*agent->ioCtx, [&]() {
             if (auto sess = agent->agentContext->getSession(sessionId)) {
                 snap.viewWindowBytes = estimateViewMessagesBytes(sess->viewWindow());
-                snap.llmCount        = sess->llmMessagesJson().size();
-                snap.llmBytes        = estimateLlmMessagesBytes(sess->llmMessagesJson());
+                // 取文本形态而不是 Json 形态: 后者会为了一次数字节而构造整段数组 DOM,
+                // 并且一直缓存到下次上下文变更 (长上下文下多出几 MB 常数)
+                snap.llmCount        = sess->messagesCount();
+                snap.llmBytes        = sess->llmMessagesJsonText().size();
             }
             p.set_value();
         });
@@ -2923,6 +2932,15 @@ static void runLongCtxScenario(bool withTui) {
 
         {
             auto snap = readSession();
+            // 可选诊断: 采样动作本身 (fillSessionDetail 会生成上下文 DOM 镜像)
+            // 带来多少堆增长, 用来看"测出来的堆活对象"里有多少是采样自己造的
+            double heapBeforeDetail = -1.0;
+            if (dumpHeapBlocks) {
+                const auto hs = sampleModuleBreakdown(0, 0).heap;
+                if (hs.valid) {
+                    heapBeforeDetail = hs.allocatedMB;
+                }
+            }
             fillSessionDetail(snap);
 
             SampleExtra extra;
@@ -3051,6 +3069,22 @@ static void runLongCtxScenario(bool withTui) {
             // 不在采样点做 malloc_trim/_heapmin: 它会提前把空闲页归还系统,
             // 后面的采样点就量不到真实稳态 (端点之间的回收行为也会被抹平)
             fillResourceMemDetail(res, 0, true, false);
+            // 可选: 堆块分布 (看清堆活对象由什么尺寸的块组成)
+            if (dumpHeapBlocks) {
+                printHeapBlocks(
+                    sampleHeapBlocks(),
+                    fmt::format("{} {} 堆块", scenario, res.point),
+                    console
+                );
+                if (heapBeforeDetail >= 0.0 && res.heapStat.valid) {
+                    console << fmt::format(
+                        "  {} {} 采样动作 (读快照 + 逻辑内存统计) 增加堆活对象: {:+.2f} MB\n",
+                        scenario,
+                        res.point,
+                        res.heapStat.allocatedMB - heapBeforeDetail
+                    );
+                }
+            }
             reporter.addResource(res);
             printResourceResult(res, console);
             // 常驻内存归属 (不过滤系统库): 说明 RSS 里除会话/上下文数据外的部分是什么
@@ -3089,6 +3123,29 @@ static void runLongCtxScenario(bool withTui) {
             intervalMaxLive = snap.liveContextTokens;
             intervalStart   = std::chrono::steady_clock::now();
             ++nextPoint;
+        }
+    }
+
+    // 可选: 全部采样点跑完后量"堆还能还给系统多少"
+    // - Windows 逐堆 HeapCompact, Linux 走 malloc_trim: 把已释放的空闲块与空段归还
+    // - 会改变进程内存状态, 所以只放在最后, 不影响前面各采样点的读数
+    if (compactAtEnd) {
+        const double before  = sampleProcMemDetailMedian(0, 3, 10).rssMB;
+        const double reclaim = trimReclaimableMB();
+        const auto   after   = sampleModuleBreakdown(0, 0);
+        console << fmt::format(
+            "  {} 收尾堆收缩: 归还 {:.2f} MB (RSS {:.2f} → {:.2f}); 堆活对象 {:.2f} / 已提交 "
+            "{:.2f} / 预留 {:.2f}\n",
+            tag,
+            reclaim,
+            before,
+            after.totalRssMB,
+            after.heap.allocatedMB,
+            after.heap.committedMB,
+            after.heap.reservedMB
+        );
+        if (dumpHeapBlocks) {
+            printHeapBlocks(sampleHeapBlocks(), fmt::format("{} 收缩后堆块", scenario), console);
         }
     }
 
