@@ -49,8 +49,8 @@
 
 `Text` / `Divider` / `Gap` / `Button` / `Block` / `Row` / `Column` / `Expanded` / `Spacer` /
 `SizedBox` / `Padding` / `Align` / `Collapse` / `Spinner` / `KV` / `Table` / `Tree` / `Progress` /
-`Badge` / `Control` / `Markdown` / `Icon` / `Diff` / `Sparkline` / `Diagram` / `ListViewBase` /
-`ListView`。
+`Badge` / `Control` / `Markdown` / `Icon` / `Sparkline` / `ListViewBase` / `ListView` /
+`agentxx.Diff` / `agentxx.Diagram`。
 
 客户端**没实现**的可选块不列进去，由适配自动降级：`Stack` → 最后一个子节点、
 `Image` → `alt` 文本、`ThemeScope` → 展开子节点（样式不生效）、`UISlot` → 跳过
@@ -67,10 +67,11 @@
 `uiApiVersion` 5 加了两种"进行中"的写法和属性绑定：
 
 - `Spinner`（`active` / `intervalMs` / `color`）：单独的加载动画，`active` 为假时不出内容；
+  `intervalMs` 是插件要求的帧间隔（0 = 用终端的缺省 90 毫秒）；
 - `Collapse.loading`：为真时把行首的 `+` / `-` 换成加载动画，行仍可点击展开；
 - 属性绑定（`vars` + `$bind`）：属性值写成表达式，客户端按广播值重新求值（见 §8）。
 
-这两种动画块的帧按墙上时间取（90ms 一帧，`tuiSpinnerFrame()`），所以"画面在不在动"
+这两种动画块的帧按墙上时间取（缺省 90ms 一帧，`Spinner.intervalMs` 给了就按它），所以"画面在不在动"
 由客户端决定：侧边栏内容里有 `Spinner`、或 `loading` 为真的 `Collapse` 时，客户端起一个
 90ms 的重绘定时器（`startUiAnimationTicker()` / `hasUiAnimation()`），没有动画就不起。
 插件只说"是否在运行"，不按帧推内容。
@@ -94,23 +95,51 @@
 新增客户端只需要在渲染层加分支、**把组件名加进 `kTuiBlockNames`**（或将来 GUI 客户端的
 同名清单）——少声明只会让内容被降级，多声明会画不出来。
 
-### 2.1 客户端定义：语义色
+### 2.1 客户端定义：专属块与语义色
 
-描述层的基础定义只留通用语义色（`normal` / `hint` / `accent` / `title` / `error` /
-`warning` / `success`）。终端自己的会话角色色由**本客户端的定义**追加：
+描述层的基础定义只留通用块与通用语义色（`normal` / `hint` / `accent` / `title` / `error` /
+`warning` / `success`）。本客户端自己的块与会话角色色由**本客户端的定义**声明：
 
-- 定义文件 `agent/schema/agentxx-ui-blocks.def.json`：`blocks` 是空的（agentxx 没有专属块），
-  只给 `color` 追加 `tool` / `thinking` / `user` / `assistant` / `system`；
+- 定义文件 `agent/schema/agentxx-ui-blocks.def.json`：
+  - 专属块 `agentxx.Diff`（`path` / `oldStr` / `newStr`）与 `agentxx.Diagram`（`mermaid`）：
+    差异对比与状态图是客户端的界面形态，不会出现在别的客户端的能力段里；
+  - 给 `color` 追加 `tool` / `thinking` / `user` / `assistant` / `system`；
 - 生成物 `agent/lib/include/agentxx/plugin/api/agentxx_ui_blocks.g.h`（由
   `agent/script/gen_ui_kit.ps1` 产出，改定义后重跑那个脚本）；
 - 进程启动时装一次：`agentxx::plugin::installAgentxxUiDefinition()`（声明在
   `agentxx/plugin/client_ui_content.h`），`agent/client/main.cpp` 与用例入口都调它。
   **没装时这五个取值会被当成未知色退回 `normal`**，渲染层的 `uiRoleColor()` 就取不到角色色；
+  没装时 `agentxx.Diff` / `agentxx.Diagram` 也不认识（插件写了会按未知块降级到 `fallback`）；
 - 颜色合不合法只由定义决定（库的 `fieldColor()` 先查基础表，再查已装的定义），渲染层只按
   字符串取色（`uiRoleColor()` / `itemColor()` / `buttonRoleOf()`），不自己判断。
 
 别的客户端的块（`<客户端>.<名字>`）整块忽略：不走 `fallback`、不展开子块，也不进能力段；
 本客户端命名空间里不认识的块才按“未识别组件”处理（有 `fallback` 就画它）。
+
+拼内容时写专属块的字段用 `Item::setClientString()` 这类方法（字段名与类型按定义表），渲染层
+取值用 `item.clientString("path")`，不要自己拼 `ClientField`。
+
+### 2.2 声明了但终端不生效的字段
+
+描述层是多个客户端共用的，字段齐不代表每个客户端都能表达。终端里下列字段可以写、但不影响画面
+（能写并不代表能力段里可以少声明组件）：
+
+| 字段 | 终端里的处理 |
+|---|---|
+| `visible` | 生效：为假时不画这一块、不占位（`Text` + `Button` 的隐式同行合并也跳过它） |
+| `Button.size`（高度） | 不生效：按钮固定一行高 |
+| `Column.main`（纵向分布） | 不生效：需要父容器有界高度，终端没有该信息，一律按内容顺序排列 |
+| `Align.vertical` | 同上 |
+| `Row.cross` | `center` / `end` 生效（多行子项补空行对齐）；`stretch` 不生效 |
+| `Column.cross` | `center` / `end` 生效（子块行居中 / 靠右）；`stretch` 与默认相同（子块本来就按可用宽度排版） |
+| `Control.disabled` | 生效：不登记命中区域（点不动）且整行减淡 |
+| `Control.multiline` | 不生效：终端输入框只有一行 |
+| `Icon.alt` | 生效：没有 `glyph` 时当替代文本画；`Icon.name` / `Icon.size` 不生效（终端没有图标） |
+| `Text.mono` | 只影响纯文本降级（终端本来就只有等宽字体），不改变渲染 |
+| `ListView.enableCheck` / `enableDrop` | 不生效：终端没有多选框与拖拽排序 |
+| `Image.*` | 不生效：`Image` 不在能力段里，适配时已降级成 `alt` 文本 |
+
+以后某端不打算实现某个字段时，把它加进这张表，并在插件文档里同步说明。
 
 ## 3. 尺寸：一个数值单位 u
 

@@ -1036,8 +1036,8 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自�
 本项目 (TUI) 实际支持的组件（`ui_components.cpp` 的 `kTuiBlockNames`）:
 `Text` / `Divider` / `Gap` / `Button` / `Block` / `Row` / `Column` / `Expanded` / `Spacer` /
 `SizedBox` / `Padding` / `Align` / `Collapse` / `Spinner` / `KV` / `Table` / `Tree` / `Progress` /
-`Badge` / `Control` / `Markdown` / `Icon` / `Diff` / `Sparkline` / `Diagram` / `ListViewBase` /
-`ListView`。
+`Badge` / `Control` / `Markdown` / `Icon` / `Sparkline` / `ListViewBase` / `ListView` /
+`agentxx.Diff` / `agentxx.Diagram`（后两个是本客户端的专属块，见 [ui-layer.md](ui-layer.md) §2.1）。
 本端没实现的可选块（`Stack` / `Image` / `ThemeScope` / `UISlot` / `musicxx.Shader`）
 **不列进去**，由适配自动降级（`Stack` → 最后一个子节点、`Image` → `alt` 文本、
 `ThemeScope` → 展开子节点、`UISlot` → 跳过、专属块 → 跳过）。
@@ -1339,7 +1339,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
      按路径从 `args_json` 取值) —— 它只能拼一行、拿不到结果, 与另一条路径行为不一致
      (未就绪帧/参数类型/结果依赖都不同)。现在只有内容一条路径 (短到一行的内容就在生成函数里
      返回一块 `Text`), 模版机制已删除。
-   - **通用 Diff 渲染**：展开体组件项支持 `{"kind":"Diff","path":"...","oldStr":"...","newStr":"..."}`（或直接用扩展 kit 的 `agentxx::ui::kit::pathDiffRow`），TUI 会通用化渲染为自适应屏幕宽度的 side-by-side 或统一差异对比，任何插件均可自由复用。
+   - **通用 Diff 渲染**：展开体组件项支持 `{"kind":"agentxx.Diff","path":"...","oldStr":"...","newStr":"..."}`（或直接用扩展 kit 的 `agentxx::ui::kit::pathDiffRow`），TUI 会通用化渲染为自适应屏幕宽度的 side-by-side 或统一差异对比，任何插件均可自由复用。
 2. **主程序内置工具行 (lib 内置工具, 无对应插件)**：
    - 少数工具由 **lib 内置实现**提供、没有对应插件 (当前为 `agentxx_share_store` 会话共享存储
      与 `agentxx_subagent` 子代理委派)，其工具行同样登记成 `agentxx.client.tool` 上的

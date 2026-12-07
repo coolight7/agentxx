@@ -480,7 +480,7 @@ The Agentxx client renders tool rows from declarative content. The TUI core is c
      `registerUiItem` + `registerUiContent`. Tool rows registered through the removed
      `register_tool_renderer` / `registerToolRenderer` APIs must be migrated.
    - **Generic Diff Rendering**: the expanded body supports
-     `{"kind":"Diff","path":"...","oldStr":"...","newStr":"..."}` (or the kit helper
+     `{"kind":"agentxx.Diff","path":"...","oldStr":"...","newStr":"..."}` (or the kit helper
      `agentxx::ui::kit::pathDiffRow`). The TUI generically renders it as an adaptive side-by-side or
      unified diff, freely reusable by any plugin.
    - **Pending frames show no raw arguments**: both parts are computed outside the UI thread, so the first

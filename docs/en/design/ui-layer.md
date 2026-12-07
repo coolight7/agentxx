@@ -60,8 +60,8 @@ The components the TUI of this project actually supports are `kTuiBlockNames` in
 
 `Text` / `Divider` / `Gap` / `Button` / `Block` / `Row` / `Column` / `Expanded` / `Spacer` /
 `SizedBox` / `Padding` / `Align` / `Collapse` / `Spinner` / `KV` / `Table` / `Tree` / `Progress` /
-`Badge` / `Control` / `Markdown` / `Icon` / `Diff` / `Sparkline` / `Diagram` / `ListViewBase` /
-`ListView`.
+`Badge` / `Control` / `Markdown` / `Icon` / `Sparkline` / `ListViewBase` / `ListView` /
+`agentxx.Diff` / `agentxx.Diagram`.
 
 Optional blocks the client does **not** implement are not listed there; adaptation degrades them:
 `Stack` → last child, `Image` → `alt` text, `ThemeScope` → expands children (styles do not apply),
@@ -81,17 +81,18 @@ Two vocabulary changes introduced by 0.2 (`uiApiVersion` 4):
 `uiApiVersion` 5 adds two "in progress" spellings and attribute bindings:
 
 - `Spinner` (`active` / `intervalMs` / `color`): a standalone loading animation; it draws nothing
-  when `active` is false;
+  when `active` is false. `intervalMs` is the frame interval the plugin asks for (0 = the
+  terminal's default 90ms);
 - `Collapse.loading`: when true the leading `+` / `-` is replaced by the loading animation, and the
   row can still be clicked to expand;
 - attribute bindings (`vars` + `$bind`): an attribute value is an expression that the client
   re-evaluates from broadcast values (see §8).
 
-The frames of both animation blocks are taken from wall-clock time (one frame every 90ms,
-`tuiSpinnerFrame()`), so whether the picture moves is decided by the client: when sidebar content
-contains a `Spinner` or a `Collapse` whose `loading` is true, the client starts a 90ms redraw timer
-(`startUiAnimationTicker()` / `hasUiAnimation()`); without animation it does not start one. The
-plugin only states "is it running", never pushes content per frame.
+The frames of both animation blocks are taken from wall-clock time (one frame every 90ms by
+default, `Spinner.intervalMs` when given), so whether the picture moves is decided by the client:
+when sidebar content contains a `Spinner` or a `Collapse` whose `loading` is true, the client starts
+a 90ms redraw timer (`startUiAnimationTicker()` / `hasUiAnimation()`); without animation it does not
+start one. The plugin only states "is it running", never pushes content per frame.
 
 `uiApiVersion` 6 adds three optional gesture and pointer blocks (`GestureDetector` /
 `GestureListener` / `MouseRegion`): single tap, double tap, long press, secondary tap, drag, pan,
@@ -121,28 +122,58 @@ A new client only adds rendering branches and **adds the component names to `kTu
 the equivalent list in a GUI client). Declaring fewer components only degrades content; declaring
 ones you cannot draw produces empty areas.
 
-### 2.1 Client definition: semantic colors
+### 2.1 Client definition: client-only blocks and semantic colors
 
-The base definition keeps only generic semantic colors (`normal` / `hint` / `accent` / `title` /
-`error` / `warning` / `success`). The terminal's own session role colors are appended by **this
-client's definition**:
+The base definition keeps only generic blocks and generic semantic colors (`normal` / `hint` /
+`accent` / `title` / `error` / `warning` / `success`). Everything that belongs to this client is in
+its client definition:
 
-- definition file `agent/schema/agentxx-ui-blocks.def.json`: `blocks` is empty (agentxx has no
-  client-only blocks); it only appends `tool` / `thinking` / `user` / `assistant` / `system`
-  to `color`;
+- definition file `agent/schema/agentxx-ui-blocks.def.json`:
+  - client-only blocks `agentxx.Diff` (`path` / `oldStr` / `newStr`) and `agentxx.Diagram`
+    (`mermaid`): a diff view and a state diagram are this client's UI shapes and never appear in
+    another client's capability list;
+  - appends `tool` / `thinking` / `user` / `assistant` / `system` to `color`;
 - generated header `agent/lib/include/agentxx/plugin/api/agentxx_ui_blocks.g.h` (produced by
   `agent/script/gen_ui_kit.ps1`; rerun that script after changing the definition);
 - installed once at process start: `agentxx::plugin::installAgentxxUiDefinition()` (declared in
   `agentxx/plugin/client_ui_content.h`), called from `agent/client/main.cpp` and the test entry.
   **Without it those five values are unknown and fall back to `normal`**, so `uiRoleColor()`
-  in the renderer cannot pick a role color;
+  in the renderer cannot pick a role color, and `agentxx.Diff` / `agentxx.Diagram` are unknown too
+  (a plugin that emits them gets the `fallback` path);
 - the definition alone decides which colors are valid (the library's `fieldColor()` checks the
   base table first, then the installed definition); the renderer only maps strings
   (`uiRoleColor()` / `itemColor()` / `buttonRoleOf()`) and does not validate them.
 
+When building content, write client-only block fields through `Item::setClientString()` and
+friends; read them through `item.clientString("path")` — do not assemble `ClientField` by hand.
+
 Another client's blocks (`<client>.<name>`) are ignored as a whole: no `fallback`, no child blocks,
 and they are not part of the capability list. Only unknown blocks inside our own namespace are
 treated as "unrecognized components" (drawn through `fallback` when present).
+
+### 2.2 Fields declared but not effective in the terminal
+
+The description layer is shared by several clients, so a complete field list does not mean every
+client can express it. The following fields can be written in the terminal but do not change the
+picture (writing them does not let you drop a component from the capability list):
+
+| Field | Terminal behaviour |
+|---|---|
+| `visible` | Effective: a false value draws nothing and takes no space (the implicit `Text` + `Button` merge skips it too) |
+| `Button.size` (height) | Not effective: a button is always one row high |
+| `Column.main` (vertical distribution) | Not effective: needs a bounded parent height the terminal does not have, so content order is kept |
+| `Align.vertical` | Same |
+| `Row.cross` | `center` / `end` are effective (blank rows align multi-line children); `stretch` is not |
+| `Column.cross` | `center` / `end` are effective (child rows are centred / right-aligned); `stretch` equals the default (children already lay out to the available width) |
+| `Control.disabled` | Effective: no hit regions (cannot be clicked) and the row is dimmed |
+| `Control.multiline` | Not effective: the terminal input field is one row |
+| `Icon.alt` | Effective: used as the replacement text when there is no `glyph`; `Icon.name` / `Icon.size` are not (a terminal has no icons) |
+| `Text.mono` | Only affects plain-text fallback (the terminal is monospace anyway); it does not change rendering |
+| `ListView.enableCheck` / `enableDrop` | Not effective: no multi-select boxes or drag reordering |
+| `Image.*` | Not effective: `Image` is not in the capability list and is already degraded to `alt` text |
+
+When a client decides not to implement a field, add it to this table and mention it in the plugin
+documentation as well.
 
 ## 3. Sizes: One Numeric Unit u
 

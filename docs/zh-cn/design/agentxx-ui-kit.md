@@ -33,8 +33,8 @@
 | `toolCallRow` | `name`* `depict` `status` `statusColor`=hint `action` | 工具调用行：工具名 + 一行摘要 + 可选状态标签 |
 | `thinkingBlock` | `content`* `label` | 思考 / 说明段落：可选小标题 + 次要色调的正文 |
 | `sessionStats` | `title` `columns`* `rows`* | 统计表：可选标题 + 表格（列宽由客户端自动分配） |
-| `pathDiffRow` | `path`* `oldStr`* `newStr`* `title` | 路径差异：可选标题 + 差异对比（目标不支持 Diff 时退化成等宽文本） |
-| `diagramBlock` | `mermaid`* `title` | 状态图：可选标题 + mermaid 描述（目标不支持 Diagram 时退化成等宽源码） |
+| `pathDiffRow` | `path`* `oldStr`* `newStr`* `title` | 路径差异：可选标题 + 差异对比（目标不支持 `agentxx.Diff` 时退化成等宽文本） |
+| `diagramBlock` | `mermaid`* `title` | 状态图：可选标题 + mermaid 描述（目标不支持 `agentxx.Diagram` 时退化成等宽源码） |
 | `interruptRow` | `confirmLabel`* `cancelLabel`* `confirmAction`=__submit `cancelAction`=__cancel | 确认 / 取消行（动作名缺省用中断域内约定：__submit / __cancel） |
 
 按格换算的辅助函数（用客户端 `cell`，缺省取 `defaults.cell`）：
