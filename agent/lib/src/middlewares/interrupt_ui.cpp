@@ -550,6 +550,38 @@ double interruptValueDouble(const Json& values, std::string_view id, double defa
 // 组件桥接 (中断块 ↔ 组件项)
 // ---------------------------------------------------------------------------
 
+/// 差异对比的纯文本形态（描述层不再认识这个块，所以由本端给一份文本降解）
+///
+/// 格式：`@@ 路径`（有路径时）+ `- 旧行` + `+ 新行`；日志、`--jsonl` 与别的客户端的降级都用它。
+std::string diffPlainText(const std::string& path, const std::string& oldStr, const std::string& newStr) {
+    std::string out;
+    if (!path.empty()) {
+        out += "@@ " + path;
+    }
+    const auto appendLines = [&out](const std::string& text, const char* prefix) {
+        std::size_t begin = 0;
+        while (begin <= text.size()) {
+            const std::size_t end = text.find('\n', begin);
+            const std::string line
+                = text.substr(begin, (end == std::string::npos ? text.size() : end) - begin);
+            if (!line.empty()) {
+                if (!out.empty()) {
+                    out += '\n';
+                }
+                out += prefix;
+                out += line;
+            }
+            if (end == std::string::npos) {
+                break;
+            }
+            begin = end + 1;
+        }
+    };
+    appendLines(oldStr, "- ");
+    appendLines(newStr, "+ ");
+    return out;
+}
+
 std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
     using pluginxx::ui::Item;
     using pluginxx::ui::TextValue;
@@ -587,10 +619,13 @@ std::optional<pluginxx::ui::Item> itemOf(const InterruptUiBlock& block) {
         return withIndentColumns(std::move(item), indentCols);
     }
     if (block.kind == "diff") {
-        item.kind   = "Diff";
-        item.path   = block.path;
-        item.oldStr = block.oldStr;
-        item.newStr = block.newStr;
+        // 差异对比是客户端的专属块（`agentxx.Diff`），字段按客户端定义写在 client 容器里；
+        // 纯文本与别的客户端的降级靠 `fallback`（库不认识这个块的字段含义）
+        item.kind = "agentxx.Diff";
+        item.setClientString("path", block.path);
+        item.setClientString("oldStr", block.oldStr);
+        item.setClientString("newStr", block.newStr);
+        item.fallback = diffPlainText(block.path, block.oldStr, block.newStr);
         return withIndentColumns(std::move(item), indentCols);
     }
     if (block.kind == "image") {
@@ -787,11 +822,11 @@ InterruptUiBlock blockOf(const pluginxx::ui::Item& item) {
     } else if (item.kind == "Markdown") {
         b.kind = "markdown";
         b.text = item.markdown;
-    } else if (item.kind == "Diff") {
+    } else if (item.kind == "agentxx.Diff") {
         b.kind   = "diff";
-        b.path   = item.path;
-        b.oldStr = item.oldStr;
-        b.newStr = item.newStr;
+        b.path   = std::string{item.clientString("path")};
+        b.oldStr = std::string{item.clientString("oldStr")};
+        b.newStr = std::string{item.clientString("newStr")};
     } else if (item.kind == "Divider") {
         b.kind = "separator";
     } else if (item.kind == "Gap") {

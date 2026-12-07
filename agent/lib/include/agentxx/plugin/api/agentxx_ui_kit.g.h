@@ -84,9 +84,9 @@ inline pluginxx::ui::Json kitTemplate(const std::string_view name) {
         {"sessionStats",
          R"KIT({"variants":[{"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Column","gap":4,"children":[{"$require":"title","kind":"Text","text":"$title","type":"title"},{"kind":"Table","header":true,"columns":"$columns","rows":"$rows"}]}}}],"params":{"title":null,"columns":null,"rows":null}})KIT"},
         {"pathDiffRow",
-         R"KIT({"variants":[{"requires":["Diff"],"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Column","gap":4,"children":[{"$require":"title","kind":"Text","text":"$title","type":"caption","color":"hint","mono":true},{"kind":"Diff","path":"$path","oldStr":"$oldStr","newStr":"$newStr"}]}}},{"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Column","gap":4,"children":[{"kind":"Text","text":"$path","type":"caption","color":"hint","mono":true},{"kind":"Text","text":"${oldStr}\n${newStr}","mono":true}]}}}],"params":{"path":null,"oldStr":null,"newStr":null,"title":null}})KIT"},
+         R"KIT({"variants":[{"requires":["agentxx.Diff"],"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Column","gap":4,"children":[{"$require":"title","kind":"Text","text":"$title","type":"caption","color":"hint","mono":true},{"kind":"agentxx.Diff","path":"$path","oldStr":"$oldStr","newStr":"$newStr"}]}}},{"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Column","gap":4,"children":[{"kind":"Text","text":"$path","type":"caption","color":"hint","mono":true},{"kind":"Text","text":"${oldStr}\n${newStr}","mono":true}]}}}],"params":{"path":null,"oldStr":null,"newStr":null,"title":null}})KIT"},
         {"diagramBlock",
-         R"KIT({"variants":[{"requires":["Diagram"],"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Column","gap":4,"children":[{"$require":"title","kind":"Text","text":"$title","type":"caption","color":"hint"},{"kind":"Diagram","mermaid":"$mermaid"}]}}},{"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Text","text":"$mermaid","mono":true,"color":"hint"}}}],"params":{"mermaid":null,"title":null}})KIT"},
+         R"KIT({"variants":[{"requires":["agentxx.Diagram"],"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Column","gap":4,"children":[{"$require":"title","kind":"Text","text":"$title","type":"caption","color":"hint"},{"kind":"agentxx.Diagram","mermaid":"$mermaid"}]}}},{"template":{"kind":"Block","variant":"inset","padding":{"horizontal":8,"vertical":4},"child":{"kind":"Text","text":"$mermaid","mono":true,"color":"hint"}}}],"params":{"mermaid":null,"title":null}})KIT"},
         {"interruptRow",
          R"KIT({"variants":[{"template":{"kind":"Row","gap":8,"main":"end","children":[{"kind":"Expanded","child":{"kind":"Button","label":"$confirmLabel","variant":"normal","action":"$confirmAction"}},{"kind":"Expanded","child":{"kind":"Button","label":"$cancelLabel","variant":"simple","action":"$cancelAction"}}]}}],"params":{"confirmLabel":null,"cancelLabel":null,"confirmAction":"__submit","cancelAction":"__cancel"}})KIT"},
     };
@@ -344,7 +344,7 @@ inline pluginxx::ui::Item sessionStats(
     return pluginxx::ui::detail::expandKit("sessionStats", params, env, &kitTemplate);
 }
 
-/// 路径差异：可选标题 + 差异对比（目标不支持 Diff 时退化成等宽文本）
+/// 路径差异：可选标题 + 差异对比（目标不支持 `agentxx.Diff` 时退化成等宽文本）
 /// 参数：path(string, 必填)、oldStr(string, 必填)、newStr(string, 必填)、title(text)
 inline pluginxx::ui::Item pathDiffRow(
     const pluginxx::ui::Json& params = pluginxx::ui::Json::object(),
@@ -353,7 +353,7 @@ inline pluginxx::ui::Item pathDiffRow(
     return pluginxx::ui::detail::expandKit("pathDiffRow", params, env, &kitTemplate);
 }
 
-/// 状态图：可选标题 + mermaid 描述（目标不支持 Diagram 时退化成等宽源码）
+/// 状态图：可选标题 + mermaid 描述（目标不支持 `agentxx.Diagram` 时退化成等宽源码）
 /// 参数：mermaid(string, 必填)、title(text)
 inline pluginxx::ui::Item diagramBlock(
     const pluginxx::ui::Json& params = pluginxx::ui::Json::object(),

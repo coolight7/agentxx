@@ -2937,11 +2937,15 @@ std::vector<pluginxx::ui::Item> DiffOverlay::buildContentItems(
             out.push_back(std::move(divider));
         }
         pluginxx::ui::Item diff;
-        diff.kind = "Diff";
+        diff.kind = "agentxx.Diff";
         // 文件路径只在首段展示 (多段是同一个文件的多处改动)
-        diff.path   = (i == 0) ? path : std::string{};
-        diff.oldStr = (i < segments.size()) ? segments[i].oldStr : std::string{};
-        diff.newStr = (i < segments.size()) ? segments[i].newStr : std::string{};
+        diff.setClientString("path", (i == 0) ? path : std::string{});
+        diff.setClientString(
+            "oldStr", (i < segments.size()) ? segments[i].oldStr : std::string{}
+        );
+        diff.setClientString(
+            "newStr", (i < segments.size()) ? segments[i].newStr : std::string{}
+        );
         out.push_back(std::move(diff));
     }
     return out;

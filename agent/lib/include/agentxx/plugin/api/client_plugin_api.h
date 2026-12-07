@@ -264,7 +264,9 @@ typedef struct AgentxxClientUiIface {
     ///    "items": [                          // 可选; 展开体内容
     ///      {"kind":"Text","text":"Todos:","type":"title"},
     ///      {"kind":"Text","text":"[~] do task A","color":"hint"},
-    ///      {"kind":"Diagram","mermaid":"stateDiagram-v2..."} ]}
+    ///      {"kind":"agentxx.Diagram","mermaid":"stateDiagram-v2..."} ]}
+    /// - 客户端专属块以 `agentxx.` 开头 (`agentxx.Diagram` / `agentxx.Diff`)；
+    ///   它们由本客户端渲染，别的客户端会整块忽略
     /// - 按钮 (可点): {"kind":"Button","label":"Graph",
     ///   "action":{"kind":"call","name":"planning.open_graph"}}
     /// - 不使用构建器时按上面的规范写法手写即可 (组件名 PascalCase, 字段 camelCase);

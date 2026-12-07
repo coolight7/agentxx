@@ -134,10 +134,10 @@ TestResult testUiItems() {
         const auto item = itemOf(b);
         XX_TEST_EXPECT_TRUE(item.has_value());
         if (item) {
-            XX_TEST_EXPECT_EQ(item->kind, std::string{"Diff"});
-            XX_TEST_EXPECT_EQ(item->path, std::string{"a.cpp"});
-            XX_TEST_EXPECT_EQ(item->oldStr, std::string{"x"});
-            XX_TEST_EXPECT_EQ(item->newStr, std::string{"y"});
+            XX_TEST_EXPECT_EQ(item->kind, std::string{"agentxx.Diff"});
+            XX_TEST_EXPECT_EQ(item->clientString("path"), std::string_view{"a.cpp"});
+            XX_TEST_EXPECT_EQ(item->clientString("oldStr"), std::string_view{"x"});
+            XX_TEST_EXPECT_EQ(item->clientString("newStr"), std::string_view{"y"});
         }
     }
     {

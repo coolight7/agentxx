@@ -43,7 +43,7 @@ constexpr std::string_view kTuiBlockNames[] = {
     "Text",     "Divider",  "Gap",     "Button",  "Block",    "Row",   "Column",
     "Expanded", "Spacer",   "SizedBox", "Padding", "Align",    "Collapse", "Spinner", "KV",
     "Table",    "Tree",     "Progress", "Badge",   "Control",  "Markdown", "Icon",
-    "Diff",     "Sparkline", "Diagram", "ListViewBase", "ListView",
+    "Sparkline", "ListViewBase", "ListView", "agentxx.Diff", "agentxx.Diagram",
 };
 
 // ---------------------------------------------------------------------------
@@ -156,11 +156,13 @@ int gapCols(const SizeValue& size) {
 /// 字符与消息列表的加载动画（`components/spinner.h` 的 `kDefaultFrames`）一致；
 /// 渲染层不能依赖那个组件（两边分层），所以这里自己留一份。按墙上时间取帧，
 /// 同一帧里多次渲染得到同一个字，避免界面因重绘而乱跳。
-std::string_view tuiSpinnerFrame() {
+///
+/// - `frameMs`：每帧时长（描述里的 `Spinner.intervalMs`，`<= 0` 用缺省的 90 毫秒）
+std::string_view tuiSpinnerFrame(int64_t frameMs = 90) {
     static constexpr std::string_view kFrames[] = {
         "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏",
     };
-    constexpr int64_t kFrameMs = 90;
+    const int64_t kFrameMs = (frameMs > 0) ? frameMs : 90;
     const auto        now      = std::chrono::steady_clock::now().time_since_epoch();
     const auto        index    = static_cast<std::size_t>(
         (std::chrono::duration_cast<std::chrono::milliseconds>(now).count() / kFrameMs)
@@ -269,10 +271,12 @@ std::vector<std::string> textLines(const Item& item, const UiRenderCtx& ctx) {
 /// - 并排形态: 上下文行一行; 连续的"删除 + 新增"按较多的一侧占行 (与渲染时的
 ///   左右配对方式一致) —— 多段替换时各段的估算都与实际渲染一致, 不会多留空行
 size_t diffBlockLines(const Item& item, const UiRenderCtx& ctx) {
-    const auto   diff       = utilxx::computeLineDiff(item.oldStr, item.newStr);
+    const auto   diff =
+        utilxx::computeLineDiff(std::string(item.clientString("oldStr")),
+                                std::string(item.clientString("newStr")));
     const int    sw         = (ctx.width > 0) ? ctx.width : Terminal::Size().dimx;
     const bool   sideBySide = sw >= 100;
-    const size_t pathLines  = item.path.empty() ? 0 : 1;
+    const size_t pathLines  = item.clientString("path").empty() ? 0 : 1;
     if (diff.empty()) {
         return pathLines + 1; // "(no changes)"
     }
@@ -304,15 +308,16 @@ size_t diffBlockLines(const Item& item, const UiRenderCtx& ctx) {
 
 /// mermaid 状态图解析 + 渲染 (解析失败返回空元素与 0 行)
 std::pair<Element, size_t> buildDiagram(const Item& item, const UiRenderCtx& ctx) {
-    if (item.mermaid.empty()) {
+    const std::string_view mermaid = item.clientString("mermaid");
+    if (mermaid.empty()) {
         return {text(""), 0};
     }
-    auto diagram = markdown::parseMermaidStateDiagram(item.mermaid);
+    auto diagram = markdown::parseMermaidStateDiagram(std::string(mermaid));
     if (diagram.nodes.empty()) {
         return {text(""), 0};
     }
     size_t srcLines = 1;
-    for (char ch : item.mermaid) {
+    for (char ch : mermaid) {
         if (ch == '\n') {
             ++srcLines;
         }
@@ -1635,6 +1640,11 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
         return fallbackRows(item, ctx, out);
     }
 
+    // 公共字段 visible 为假: 不画这一块 (也不占位)
+    if (!item.visible) {
+        return rows;
+    }
+
     const std::string pad     = spaces(ctx.indent);
     const int         padCols = static_cast<int>(pad.size());
     auto              padRow  = [&](Element el) -> Element {
@@ -1742,10 +1752,14 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
         return rows;
     }
 
-    // ---------------- Diff ----------------
-    if (item.kind == "Diff") {
+    // ---------------- Diff（客户端专属块：agentxx.Diff） ----------------
+    if (item.kind == "agentxx.Diff") {
         pushPlain(
-            renderPluginDiff(item.path, item.oldStr, item.newStr, theme, ctx.width),
+            renderPluginDiff(std::string(item.clientString("path")),
+                             std::string(item.clientString("oldStr")),
+                             std::string(item.clientString("newStr")),
+                             theme,
+                             ctx.width),
             diffBlockLines(item, ctx)
         );
         return rows;
@@ -1786,8 +1800,8 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
         return rows;
     }
 
-    // ---------------- Diagram ----------------
-    if (item.kind == "Diagram") {
+    // ---------------- Diagram（客户端专属块：agentxx.Diagram） ----------------
+    if (item.kind == "agentxx.Diagram") {
         auto [el, lines] = buildDiagram(item, ctx);
         if (lines == 0) {
             return rows;
@@ -1796,13 +1810,17 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
         return rows;
     }
 
-    // ---------------- Icon (终端用 glyph; 没有 glyph 则跳过) ----------------
+    // ---------------- Icon (终端用 glyph; 没有 glyph 用 alt 文本; 都没有则跳过) ----------------
     if (item.kind == "Icon") {
-        if (item.glyph.empty()) {
+        std::string mark = item.glyph;
+        if (mark.empty()) {
+            mark = textOf(item.alt, ctx);
+        }
+        if (mark.empty()) {
             return rows;
         }
         pushPlain(
-            text(item.glyph) | color(itemColor(item.color, theme)),
+            text(mark) | color(itemColor(item.color, theme)),
             1,
             actionRegion(item.action, 1)
         );
@@ -1888,15 +1906,20 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
                 weights[static_cast<size_t>(i)] = std::max(1, child.flex);
             }
         }
-        const auto widths = layoutColumnWidths(fixed, weights, avail, gap, item.align == "stretch");
+        // cross = stretch 在终端里没有含义（子块本来就占自己那一行），宽度分配不拿它当依据
+        const auto widths = layoutColumnWidths(fixed, weights, avail, gap, false);
 
-        Elements columnEls;
-        Rows     columns;
-        int      maxLines = 1;
+        /// 一列渲染好的内容（纵向对齐要看到全部列的行数，所以先存起来再组装）
+        struct RenderedColumn {
+            Element                  element;
+            size_t                   lines = 1;
+            std::vector<UiHitRegion> regions;
+        };
+        std::vector<RenderedColumn> columns;
+        size_t                      maxLines = 1;
         for (int i = 0; i < n; ++i) {
             const int   w     = std::max(1, widths[static_cast<size_t>(i)]);
             const Item& child = item.children[static_cast<size_t>(i)];
-            const bool  last  = (i + 1 == n);
             // 列内子项按列宽渲染 (indent = 0: 本行的基础缩进由 pushPlain 叠加)
             Rows subRows;
             if (child.kind == "Spacer") {
@@ -1906,33 +1929,71 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
             } else {
                 subRows = renderItemRows(child, childCtx(ctx, w, 0), out);
             }
-            Row     columnRow = stackRows(subRows);
-            Element el        = std::move(columnRow.element);
-            // 行内对齐: main = center/end 时整行留白; spaceBetween 时末列右对齐
-            const bool rightAlign  = (item.main == "spaceBetween" && last) || item.align == "end";
-            const bool centerAlign = (item.align == "center" && !rightAlign);
-            if (rightAlign) {
-                el = hbox({filler(), std::move(el)});
-            } else if (centerAlign) {
-                el = hbox({filler(), std::move(el), filler()});
-            }
-            columnEls.push_back(std::move(el) | size(WIDTH, EQUAL, w));
-            maxLines = std::max(maxLines, static_cast<int>(columnRow.lines));
-            columns.push_back(std::move(columnRow));
-            if (!last && gap > 0) {
-                columnEls.push_back(text(spaces(gap)));
-            }
+            Row columnRow = stackRows(subRows);
+            RenderedColumn rendered;
+            rendered.element = std::move(columnRow.element);
+            rendered.lines   = columnRow.lines;
+            rendered.regions = std::move(columnRow.regions);
+            maxLines         = std::max(maxLines, rendered.lines);
+            columns.push_back(std::move(rendered));
         }
 
+        // main = spaceBetween: 把剩余的宽度摊到列间隙上（只有一列时无意义）
+        int usedWidth = gap * (n - 1);
+        for (int i = 0; i < n; ++i) {
+            usedWidth += widths[static_cast<size_t>(i)];
+        }
+        const int extraGap
+            = (item.main == "spaceBetween" && n > 1 && avail > usedWidth)
+                  ? (avail - usedWidth) / (n - 1)
+                  : 0;
+        const int stepX = gap + extraGap;
+
+        // cross = start / center / end: 列与列之间的纵向对齐（终端里补空行）
+        const bool crossCenter = (item.cross == "center");
+        const bool crossEnd    = (item.cross == "end");
+        Elements   columnEls;
         std::vector<UiHitRegion> regions;
         int                      offsetX = 0;
         for (int i = 0; i < n; ++i) {
-            for (const auto& region : columns[static_cast<size_t>(i)].regions) {
-                regions.push_back(region.offsetBy(offsetX, 0));
+            RenderedColumn& column = columns[static_cast<size_t>(i)];
+            const int       pad    = static_cast<int>(maxLines - column.lines);
+            const int padTop = (pad <= 0) ? 0 : (crossEnd ? pad : (crossCenter ? pad / 2 : 0));
+            const int padBottom = std::max(0, pad - padTop);
+            Element   el        = std::move(column.element);
+            // main = spaceBetween: 末列内容靠右（两端对齐的右端），其余列保持左对齐
+            if (item.main == "spaceBetween" && i + 1 == n) {
+                el = hbox({filler(), std::move(el)});
             }
-            offsetX += widths[static_cast<size_t>(i)] + gap;
+            if (pad > 0) {
+                Elements stack;
+                for (int k = 0; k < padTop; ++k) {
+                    stack.push_back(text(" "));
+                }
+                stack.push_back(std::move(el));
+                for (int k = 0; k < padBottom; ++k) {
+                    stack.push_back(text(" "));
+                }
+                el = vbox(std::move(stack));
+            }
+            columnEls.push_back(std::move(el) | size(WIDTH, EQUAL, widths[static_cast<size_t>(i)]));
+            for (const auto& region : column.regions) {
+                regions.push_back(region.offsetBy(offsetX, padTop));
+            }
+            offsetX += widths[static_cast<size_t>(i)] + stepX;
+            if (i + 1 < n && stepX > 0) {
+                columnEls.push_back(text(spaces(stepX)));
+            }
         }
-        pushPlain(hbox(std::move(columnEls)), static_cast<size_t>(maxLines), std::move(regions));
+
+        // main = center / end: 整行留白（spaceBetween 已在列间隙里摊掉）
+        Element rowEl = hbox(std::move(columnEls));
+        if (item.main == "center") {
+            rowEl = hbox({filler(), std::move(rowEl), filler()});
+        } else if (item.main == "end") {
+            rowEl = hbox({filler(), std::move(rowEl)});
+        }
+        pushPlain(std::move(rowEl), maxLines, std::move(regions));
         return rows;
     }
 
@@ -1957,9 +2018,19 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
                 std::make_move_iterator(sub.end())
             );
         }
-        // main 的纵向分布与 cross 的居中都要求"父容器有界高度", 终端没有该信息:
-        // 纵向按内容顺序排列 (vertical 对齐尽力而为), 命中区域保持子项自身坐标
+        // main 的纵向分布要求“父容器有界高度”, 终端没有该信息: 纵向按内容顺序排列
+        // (即 main = start), 命中区域保持子项自身坐标。
+        // cross 是子项的水平对齐, 不依赖父容器高度, 这里能按声明做。
+        const bool crossCenter = (item.cross == "center");
+        const bool crossEnd    = (item.cross == "end");
         for (auto& row : childrenRows) {
+            if ((crossCenter || crossEnd) && row.regions.empty() && row.element) {
+                // 子项自身宽度未知: 交给 FTXUI 的 filler 居中/靠右 (有命中区域时
+                // 位置无法预测, 保持左对齐以保证命中正确)
+                row.element = crossCenter
+                                  ? hbox({filler(), std::move(row.element), filler()})
+                                  : hbox({filler(), std::move(row.element)});
+            }
             rows.push_back(std::move(row));
         }
         return rows;
@@ -2139,8 +2210,9 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
         if (!item.active) {
             return rows;
         }
+        // intervalMs 是插件要求的帧间隔 (0 = 缺省值)
         pushPlain(
-            text(std::string{tuiSpinnerFrame()}) | color(itemColor(item.color, theme)),
+            text(std::string{tuiSpinnerFrame(item.intervalMs)}) | color(itemColor(item.color, theme)),
             1
         );
         return rows;
@@ -2189,9 +2261,20 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
     // ---------------- Control (交互控件) ----------------
     if (item.kind == "Control") {
         const bool        interactive = ctx.form != nullptr;
+        // 禁用态: 不登记命中区域 (点不动) 且整行减淡
+        const bool        disabled    = item.disabled;
         const std::string label       = textOf(item.label, ctx);
         const std::string help        = textOf(item.help, ctx);
         const bool        inlineLabel = (item.control == "checkbox" || item.control == "switch");
+        /// 控件本体那一行（表头/说明行不走它）
+        const auto        pushControl
+            = [&](Element el, size_t lines, std::vector<UiHitRegion> regions) {
+                  if (disabled) {
+                      el = std::move(el) | theme.dim();
+                      regions.clear();
+                  }
+                  pushPlain(std::move(el), lines, std::move(regions));
+              };
         // 输入类控件 (text/number/password): help 作为输入框内的占位文本 (空值时显示),
         // 不再单起一行说明 (与主消息输入框的占位行为一致)
         const bool inputLike
@@ -2215,19 +2298,19 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
             }
             Element el = hbox({std::move(mark), text(caption) | color(theme.normalColor)});
             std::vector<UiHitRegion> regions;
-            if (interactive && !item.id.empty()) {
+            if (interactive && !disabled && !item.id.empty()) {
                 addControlRegion(regions, ctx, item, 0, 0, 0, 0);
             }
-            pushPlain(std::move(el), 1, std::move(regions));
+            pushControl(std::move(el), 1, std::move(regions));
         } else if (item.control == "text" || item.control == "password") {
             // 整行输入框: 点击行内任意位置聚焦输入 (w = 0 表示延伸到行右边界)
             // 密码控件同样是输入框, 只是显示文本打码 (占位文本仍用 help)
             const std::string        value = controlEditText(item, ctx.form);
             std::vector<UiHitRegion> regions;
-            if (interactive && !item.id.empty()) {
+            if (interactive && !disabled && !item.id.empty()) {
                 addControlRegion(regions, ctx, item, 0, 0, 0, 0);
             }
-            pushPlain(
+            pushControl(
                 inputFieldRow(
                     item.control == "password" ? maskedText(value) : value,
                     help,
@@ -2248,7 +2331,7 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
                 inputStepButton("[ + ]", theme),
             });
             std::vector<UiHitRegion> regions;
-            if (interactive && !item.id.empty()) {
+            if (interactive && !disabled && !item.id.empty()) {
                 addControlRegion(regions, ctx, item, 0, 0, kStepW, 0);
                 if (rowW > kStepW * 2) {
                     // 宽度可知: "+" 贴右边界, 值区域延伸到 "+" 之前
@@ -2262,7 +2345,7 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
                     addControlRegion(regions, ctx, item, kStepW + valueW, 0, kStepW, 1);
                 }
             }
-            pushPlain(std::move(el), 1, std::move(regions));
+            pushControl(std::move(el), 1, std::move(regions));
         } else if (item.control == "buttons") {
             const int                selected = controlSelected(item, ctx.form);
             Elements                 els;
@@ -2284,7 +2367,7 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
                     false,
                     static_cast<int>(i) == selected
                 ));
-                if (interactive && !item.id.empty()) {
+                if (interactive && !disabled && !item.id.empty()) {
                     addControlRegion(
                         regions,
                         ctx,
@@ -2300,7 +2383,7 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
             if (els.empty()) {
                 els.push_back(text(tr("ui.none")) | color(theme.hintColor));
             }
-            pushPlain(hbox(std::move(els)), 1, std::move(regions));
+            pushControl(hbox(std::move(els)), 1, std::move(regions));
         } else if (item.control == "select") {
             const int                selected = controlSelected(item, ctx.form);
             Elements                 els;
@@ -2320,7 +2403,7 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
                                      | color(theme.buttonActiveTextColor) | bold
                                        : entry;
                 els.push_back(std::move(entry));
-                if (interactive && !item.id.empty()) {
+                if (interactive && !disabled && !item.id.empty()) {
                     addControlRegion(regions, ctx, item, 0, y, 0, static_cast<int>(i));
                 }
                 ++y;
@@ -2328,15 +2411,14 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
             if (els.empty()) {
                 els.push_back(text(tr("ui.none")) | color(theme.hintColor));
             }
-            pushPlain(
+            pushControl(
                 vbox(std::move(els)),
                 static_cast<size_t>(std::max(1, y)),
                 std::move(regions)
             );
         } else {
             pushPlain(text(fmt::format("[control: {}]", item.control)) | color(theme.hintColor), 1);
-        }
-        if (ctx.form != nullptr) {
+        }        if (ctx.form != nullptr) {
             if (const auto* state = ctx.form->find(item.id);
                 state != nullptr && state->initialized && !state->tip.empty()) {
                 pushPlain(text(state->tip) | color(theme.errorColor), 1);
@@ -2877,8 +2959,9 @@ void renderItems(
     for (size_t i = 0; i < adapted.size(); ++i) {
         // 文本 + 按钮的隐式同行合并: 面板/Info 段落常用 `Text` + `Button` 表达
         // "前缀 + 按钮" (按钮渲染在文本之后), 此处保持该外观, 各接入点行为一致
-        if (adapted[i].kind == "Text" && i + 1 < adapted.size()
-            && adapted[i + 1].kind == "Button") {
+        // (隐藏的块不参与合并: 否则可见性由 visible 控制时仍会把两个块画出来)
+        if (adapted[i].kind == "Text" && adapted[i].visible && i + 1 < adapted.size()
+            && adapted[i + 1].kind == "Button" && adapted[i + 1].visible) {
             if (mergeTextButton(adapted[i], adapted[i + 1], ctx, out)) {
                 ++i;
                 continue;

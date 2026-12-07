@@ -2505,7 +2505,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             XX_TEST_EXPECT_TRUE(editRes.summary.find("/home/user/b.cpp") != std::string::npos);
             XX_TEST_EXPECT_EQ(editRes.items.size(), 1U);
             if (!editRes.items.empty()) {
-                XX_TEST_EXPECT_EQ(editRes.items[0].value("kind", std::string{}), "Diff");
+                XX_TEST_EXPECT_EQ(editRes.items[0].value("kind", std::string{}), "agentxx.Diff");
                 XX_TEST_EXPECT_EQ(
                     editRes.items[0].value("path", std::string{}),
                     "/home/user/b.cpp"
@@ -2581,14 +2581,14 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             );
             XX_TEST_EXPECT_EQ(editSegments.items.size(), 3U);
             if (editSegments.items.size() == 3) {
-                XX_TEST_EXPECT_EQ(editSegments.items[0].value("kind", std::string{}), "Diff");
+                XX_TEST_EXPECT_EQ(editSegments.items[0].value("kind", std::string{}), "agentxx.Diff");
                 XX_TEST_EXPECT_EQ(
                     editSegments.items[0].value("path", std::string{}),
                     "/home/user/g.cpp"
                 );
                 XX_TEST_EXPECT_EQ(editSegments.items[0].value("oldStr", std::string{}), "oldA();");
                 XX_TEST_EXPECT_EQ(editSegments.items[1].value("kind", std::string{}), "Divider");
-                XX_TEST_EXPECT_EQ(editSegments.items[2].value("kind", std::string{}), "Diff");
+                XX_TEST_EXPECT_EQ(editSegments.items[2].value("kind", std::string{}), "agentxx.Diff");
                 // 后续段不带 path (路径只在首段展示一次)
                 XX_TEST_EXPECT_EQ(editSegments.items[2].value("path", std::string{}), "");
                 XX_TEST_EXPECT_EQ(
@@ -2618,7 +2618,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             );
             XX_TEST_EXPECT_EQ(editSingleObj.items.size(), 1U);
             if (editSingleObj.items.size() == 1) {
-                XX_TEST_EXPECT_EQ(editSingleObj.items[0].value("kind", std::string{}), "Diff");
+                XX_TEST_EXPECT_EQ(editSingleObj.items[0].value("kind", std::string{}), "agentxx.Diff");
                 XX_TEST_EXPECT_EQ(
                     editSingleObj.items[0].value("path", std::string{}),
                     "/home/user/i.cpp"

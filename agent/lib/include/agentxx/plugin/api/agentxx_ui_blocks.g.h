@@ -20,6 +20,24 @@ namespace blocks {
 /// 客户端命名空间（能力名 / 变量名 / 块名前缀）
 inline constexpr std::string_view kClientNamespace = "agentxx";
 
+/// 字段声明（解析与回写按它来）
+inline constexpr pluginxx::ui::ClientFieldMeta kClientFields[] = {
+    // agentxx.Diff
+    {"path", "string", "", ""},
+    {"oldStr", "string", "", ""},
+    {"newStr", "string", "", ""},
+    // agentxx.Diagram
+    {"mermaid", "string", "", ""},
+};
+
+/// 客户端专属块（顺序与定义文件一致）
+inline constexpr pluginxx::ui::ClientBlockMeta kClientBlocks[] = {
+    {"agentxx.Diff", "agentxx", pluginxx::ui::AdaptRule::PlainTextMono, "", pluginxx::ui::ClientPlainTextKind::Fallback, "", "", kClientFields + 0, 3},
+    {"agentxx.Diagram", "agentxx", pluginxx::ui::AdaptRule::PlainTextMono, "", pluginxx::ui::ClientPlainTextKind::Fallback, "", "", kClientFields + 3, 1},
+};
+inline constexpr std::size_t kClientBlockCount =
+    sizeof(kClientBlocks) / sizeof(kClientBlocks[0]);
+
 /// 追加的枚举取值（枚举名 / 取值）
 inline constexpr pluginxx::ui::ClientEnumValue kClientEnums[] = {
     {"color", "tool"},
@@ -38,6 +56,7 @@ inline constexpr std::size_t kClientEnumCount =
 inline void installClientBlocks() {
     pluginxx::ui::ClientDefinition definition;
     definition.host.assign(kClientNamespace);
+    definition.blocks.assign(kClientBlocks, kClientBlocks + kClientBlockCount);
     for (const pluginxx::ui::ClientEnumValue& entry : kClientEnums) {
         definition.enums[std::string(entry.enumName)].emplace_back(entry.value);
     }

@@ -316,7 +316,7 @@ TestResult testUiSnapshots() {
     // ---------------- 差异 ----------------
     {
         auto res = renderJson(
-            R"([{"kind":"Diff","path":"app.json","oldStr":"{\n  \"a\": 1,\n  \"b\": 2\n}","newStr":"{\n  \"a\": 1,\n  \"b\": 3,\n  \"c\": 4\n}"}])",
+            R"([{"kind":"agentxx.Diff","path":"app.json","oldStr":"{\n  \"a\": 1,\n  \"b\": 2\n}","newStr":"{\n  \"a\": 1,\n  \"b\": 3,\n  \"c\": 4\n}"}])",
             ctxFor(48)
         );
         XX_EXPECT_SNAPSHOT("diff_json", res, 48, 12);

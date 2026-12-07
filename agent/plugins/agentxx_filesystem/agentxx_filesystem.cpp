@@ -1171,7 +1171,7 @@ static asio::awaitable<void> fsClientSetupAsync(FsClientCtx& ctx) {
                        items.push_back(std::move(divider));
                    }
                    utilxx_base::Json diffItem;
-                   diffItem["kind"]   = "Diff";
+                   diffItem["kind"]   = "agentxx.Diff";
                    diffItem["path"]   = firstSegment ? std::string{path} : std::string{};
                    diffItem["oldStr"] = seg.oldStr;
                    diffItem["newStr"] = seg.newStr;

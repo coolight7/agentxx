@@ -199,7 +199,7 @@
     },
     {
       "name": "pathDiffRow",
-      "doc": "路径差异：可选标题 + 差异对比（目标不支持 Diff 时退化成等宽文本）",
+      "doc": "路径差异：可选标题 + 差异对比（目标不支持 `agentxx.Diff` 时退化成等宽文本）",
       "params": [
         {"name": "path", "type": "string", "required": true},
         {"name": "oldStr", "type": "string", "required": true},
@@ -208,7 +208,7 @@
       ],
       "variants": [
         {
-          "requires": ["Diff"],
+          "requires": ["agentxx.Diff"],
           "template": {
             "kind": "Block",
             "variant": "inset",
@@ -225,7 +225,7 @@
                   "color": "hint",
                   "mono": true
                 },
-                {"kind": "Diff", "path": "$path", "oldStr": "$oldStr", "newStr": "$newStr"}
+                {"kind": "agentxx.Diff", "path": "$path", "oldStr": "$oldStr", "newStr": "$newStr"}
               ]
             }
           }
@@ -249,11 +249,11 @@
     },
     {
       "name": "diagramBlock",
-      "doc": "状态图：可选标题 + mermaid 描述（目标不支持 Diagram 时退化成等宽源码）",
+      "doc": "状态图：可选标题 + mermaid 描述（目标不支持 `agentxx.Diagram` 时退化成等宽源码）",
       "params": [{"name": "mermaid", "type": "string", "required": true}, {"name": "title", "type": "text"}],
       "variants": [
         {
-          "requires": ["Diagram"],
+          "requires": ["agentxx.Diagram"],
           "template": {
             "kind": "Block",
             "variant": "inset",
@@ -269,7 +269,7 @@
                   "type": "caption",
                   "color": "hint"
                 },
-                {"kind": "Diagram", "mermaid": "$mermaid"}
+                {"kind": "agentxx.Diagram", "mermaid": "$mermaid"}
               ]
             }
           }

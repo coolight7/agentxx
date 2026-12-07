@@ -2,6 +2,7 @@
 
 #include "agentxx/plugin/client_plugin_manager.h"
 #include "agentxx/plugin/plugin_manager.h"
+#include "agentxx/plugin/api/agentxx_ui_blocks.g.h"
 #include "pluginxx/ui/gen/blocks.g.h"
 #include "utilxx_base/string_util.h"
 #include <algorithm>
@@ -357,7 +358,8 @@ void checkRenderLayerIncludes(const fs::path& root, Violations& v) {
 /// 永远走不到, 插件按能力表以为可以拿到富组件。因此这里把"声明"与"描述层
 /// 组件表"绑成一条检查规则:
 ///   - 客户端能力数组 (`kTuiBlockNames`) 里每个名字都必须能在组件表里找到
-///     (同大小写; 拼错 / 自造名字立即失败);
+///     (同大小写; 拼错 / 自造名字立即失败); 客户端专属块（`agentxx.*`）按生成的
+///     客户端块表认;
 ///   - 组件表里 `BlockLevel::Core` 的组件必须全部声明 (核心组件不支持等于
 ///     大面积降级, 属于实现缺口而不是取舍);
 ///   - 数组内不得有重复名字 (重复会让能力段 JSON 出现重复项)。
@@ -400,6 +402,12 @@ void checkTuiBlockNames(const fs::path& root, Violations& v) {
     const auto inTable = [](std::string_view name) {
         for (size_t i = 0; i < pluginxx::ui::gen::kBlockCount; ++i) {
             if (pluginxx::ui::gen::kBlockTable[i].kind == name) {
+                return true;
+            }
+        }
+        // 客户端专属块（`agentxx.Diff` 这类）不在基础表里，在生成的客户端块表里
+        for (size_t i = 0; i < agentxx::ui::blocks::kClientBlockCount; ++i) {
+            if (agentxx::ui::blocks::kClientBlocks[i].kind == name) {
                 return true;
             }
         }

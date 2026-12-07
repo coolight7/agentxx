@@ -364,7 +364,7 @@ std::shared_ptr<agentxx::plugin::ClientUiRegistry> makeTestToolRegistry() {
                 });
             }
             arr.push_back(utilxx_base::Json{
-                {"kind",   "Diff"                             },
+                {"kind",   "agentxx.Diff"                     },
                 {"path",   firstSegment ? path : std::string{}},
                 {"oldStr", seg.oldStr                         },
                 {"newStr", seg.newStr                         },
@@ -510,7 +510,7 @@ std::shared_ptr<agentxx::plugin::ClientUiRegistry> makeTestToolRegistry() {
         const auto        roadmap = plan->value("roadmap", std::string{});
         if (!roadmap.empty()) {
             utilxx_base::Json diagram;
-            diagram["kind"]    = "diagram";
+            diagram["kind"]    = "agentxx.Diagram";
             diagram["mermaid"] = roadmap;
             items.push_back(std::move(diagram));
         }
@@ -693,7 +693,7 @@ struct ToolHeaderFixture {
             d.displayName     = "Plan";
             d.summary         = "[~] reproduce issue; [ ] fix root cause; [#] write tests";
             d.items           = utilxx_base::Json::parse(R"([
-                {"kind":"diagram","mermaid":"stateDiagram-v2\n[*] --> phase1\nphase1 --> [*]"},
+                {"kind":"agentxx.Diagram","mermaid":"stateDiagram-v2\n[*] --> phase1\nphase1 --> [*]"},
                 {"kind":"text","role":"title","text":"Todos:"},
                 {"kind":"text","role":"normal","text":"[~] do task A"},
                 {"kind":"text","role":"hint","text":"- working on A"},

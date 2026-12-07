@@ -8,6 +8,7 @@
 // - kit 产出 → dumpItem → parseBlock 的往返
 #include "agentxx-test/core/test_ui_kit.h"
 
+#include "agentxx/plugin/api/agentxx_ui_blocks.g.h"
 #include "agentxx/plugin/api/agentxx_ui_kit.g.h"
 #include "pluginxx/ui.h"
 #include "utilxx_base/json.h"
@@ -93,7 +94,16 @@ bool allSupported(const std::vector<Item>& items, const Capabilities& caps) {
     return true;
 }
 
-/// 终端常用集: 去掉 Stack / Image (与 TUI 客户端上报的一致)
+/// 完整能力 + 本客户端的专属块（`agentxx.Diff` / `agentxx.Diagram` 不在基础表里）
+Capabilities agentxxFullCaps() {
+    Capabilities caps = pluginxx::ui::fullCapabilities();
+    for (size_t i = 0; i < agentxx::ui::blocks::kClientBlockCount; ++i) {
+        caps.blocks.emplace_back(agentxx::ui::blocks::kClientBlocks[i].kind);
+    }
+    return caps;
+}
+
+/// 终端常用集: 去掉 Stack / Image, 加上本客户端的专属块 (与 TUI 上报的一致)
 Capabilities tuiCaps() {
     Capabilities caps = pluginxx::ui::fullCapabilities();
     caps.kind         = "tui";
@@ -106,12 +116,16 @@ Capabilities tuiCaps() {
         keep.push_back(name);
     }
     caps.blocks = std::move(keep);
+    // 客户端专属块（`agentxx.Diff` / `agentxx.Diagram`）不在基础表里，由客户端自己声明
+    for (size_t i = 0; i < agentxx::ui::blocks::kClientBlockCount; ++i) {
+        caps.blocks.emplace_back(agentxx::ui::blocks::kClientBlocks[i].kind);
+    }
     return caps;
 }
 
 /// 去掉某个组件的能力 (模拟"这个客户端没实现它")
 Capabilities capsWithout(std::string_view drop) {
-    Capabilities             caps = pluginxx::ui::fullCapabilities();
+    Capabilities             caps = agentxxFullCaps();
     std::vector<std::string> keep;
     for (const auto& name : caps.blocks) {
         if (name != drop) {
@@ -328,21 +342,21 @@ TestResult testUiKit() {
         XX_TEST_EXPECT_TRUE(findItem(titled, "Text") != nullptr);
     }
     {
-        // pathDiffRow: 目标未知 → 第一个变体 (Diff); 目标不支持 Diff → 等宽文本回退
+        // pathDiffRow: 目标未知 → 第一个变体 (agentxx.Diff); 目标不支持 → 等宽文本回退
         const Item  diff     = agentxx::ui::kit::pathDiffRow({
             {"path",   "src/main.cpp"},
             {"oldStr", "old"         },
             {"newStr", "new"         }
         });
-        const Item* diffNode = findItem(diff, "Diff");
+        const Item* diffNode = findItem(diff, "agentxx.Diff");
         XX_TEST_EXPECT_TRUE(diffNode != nullptr);
         if (diffNode != nullptr) {
-            XX_TEST_EXPECT_EQ(diffNode->path, std::string{"src/main.cpp"});
-            XX_TEST_EXPECT_EQ(diffNode->oldStr, std::string{"old"});
-            XX_TEST_EXPECT_EQ(diffNode->newStr, std::string{"new"});
+            XX_TEST_EXPECT_EQ(diffNode->clientString("path"), std::string_view{"src/main.cpp"});
+            XX_TEST_EXPECT_EQ(diffNode->clientString("oldStr"), std::string_view{"old"});
+            XX_TEST_EXPECT_EQ(diffNode->clientString("newStr"), std::string_view{"new"});
         }
 
-        const Capabilities noDiff   = capsWithout("Diff");
+        const Capabilities noDiff   = capsWithout("agentxx.Diff");
         const Item         degraded = agentxx::ui::kit::pathDiffRow(
             {
                 {"path",   "src/main.cpp"},
@@ -351,7 +365,7 @@ TestResult testUiKit() {
         },
             &noDiff
         );
-        XX_TEST_EXPECT_TRUE(findItem(degraded, "Diff") == nullptr);
+        XX_TEST_EXPECT_TRUE(findItem(degraded, "agentxx.Diff") == nullptr);
         const Item* text = findTextContaining(degraded, "old");
         XX_TEST_EXPECT_TRUE(text != nullptr);
         if (text != nullptr) {
@@ -360,20 +374,20 @@ TestResult testUiKit() {
         }
     }
     {
-        // diagramBlock: 支持 Diagram 时给图; 不支持时退化成等宽源码
+        // diagramBlock: 支持 agentxx.Diagram 时给图; 不支持时退化成等宽源码
         const Item diagram = agentxx::ui::kit::diagramBlock({
             {"mermaid", "stateDiagram-v2\n  [*] --> A"}
         });
-        XX_TEST_EXPECT_TRUE(findItem(diagram, "Diagram") != nullptr);
+        XX_TEST_EXPECT_TRUE(findItem(diagram, "agentxx.Diagram") != nullptr);
 
-        const Capabilities noDiagram = capsWithout("Diagram");
+        const Capabilities noDiagram = capsWithout("agentxx.Diagram");
         const Item         degraded  = agentxx::ui::kit::diagramBlock(
             {
                 {"mermaid", "stateDiagram-v2\n  [*] --> A"}
         },
             &noDiagram
         );
-        XX_TEST_EXPECT_TRUE(findItem(degraded, "Diagram") == nullptr);
+        XX_TEST_EXPECT_TRUE(findItem(degraded, "agentxx.Diagram") == nullptr);
         const Item* text = findItem(degraded, "Text");
         XX_TEST_EXPECT_TRUE(text != nullptr);
         if (text != nullptr) {
@@ -428,16 +442,16 @@ TestResult testUiKit() {
             {"kind":"Text","text":"封面与图标"},
             {"kind":"Image","source":"cover","src":"a.png","alt":"无封面"},
             {"kind":"Stack","children":[{"kind":"Text","text":"底层"},{"kind":"Text","text":"顶层"}]},
-            {"kind":"Diff","path":"p","oldStr":"a","newStr":"b"},
+            {"kind":"agentxx.Diff","path":"p","oldStr":"a","newStr":"b"},
             {"kind":"Sparkline","data":[1,2,3]},
-            {"kind":"Diagram","mermaid":"stateDiagram-v2\n  [*] --> A"},
+            {"kind":"agentxx.Diagram","mermaid":"stateDiagram-v2\n  [*] --> A"},
             {"kind":"other.Shader","bundle":"bg.bundle"}
         ])");
         const auto origin      = pluginxx::ui::parseBlocks(description);
         XX_TEST_EXPECT_EQ(origin.size(), size_t{7});
 
         // 完整能力: 降级规则一条都不命中 (外来块照样忽略)
-        const Capabilities full    = pluginxx::ui::fullCapabilities();
+        const Capabilities full    = agentxxFullCaps();
         const auto         fullOut = pluginxx::ui::adaptBlocks(origin, full);
         XX_TEST_EXPECT_EQ(fullOut.size(), size_t{6});
         XX_TEST_EXPECT_TRUE(allSupported(fullOut, full));
@@ -445,7 +459,7 @@ TestResult testUiKit() {
         XX_TEST_EXPECT_EQ(fullOut[2].kind, std::string{"Stack"});
 
         // 终端常用集: Image → alt 文本, Stack → 最后一个子节点;
-        // Diagram 本端支持, 保持原样
+        // agentxx.Diagram 本端支持, 保持原样
         const Capabilities tui    = tuiCaps();
         const auto         tuiOut = pluginxx::ui::adaptBlocks(origin, tui);
         XX_TEST_EXPECT_TRUE(allSupported(tuiOut, tui));
@@ -462,7 +476,7 @@ TestResult testUiKit() {
             if (item.kind == "Text" && item.text.fallback == "顶层") {
                 sawTopChild = true; // Stack 降级后保留最后一个子节点
             }
-            if (item.kind == "Diagram") {
+            if (item.kind == "agentxx.Diagram") {
                 sawDiagram = true;
             }
         }
@@ -470,19 +484,23 @@ TestResult testUiKit() {
         XX_TEST_EXPECT_TRUE(sawTopChild);
         XX_TEST_EXPECT_TRUE(sawDiagram);
 
-        // 不支持 Diagram 的客户端: 退化成等宽文本 (源码仍可见)
-        const Capabilities noDiagram    = capsWithout("Diagram");
+        // 不支持 agentxx.Diagram 的客户端: 客户端块的降级只能看 `fallback`（描述层不认字段含义），
+        // 没写 fallback 时整块跳过，不报错
+        const Capabilities noDiagram    = capsWithout("agentxx.Diagram");
         const auto         noDiagramOut = pluginxx::ui::adaptBlocks(origin, noDiagram);
         XX_TEST_EXPECT_TRUE(allSupported(noDiagramOut, noDiagram));
-        bool sawMermaid = false;
         for (const auto& item : noDiagramOut) {
-            XX_TEST_EXPECT_FALSE(item.kind == "Diagram");
-            if (item.kind == "Text" && item.mono
-                && item.text.fallback.find("stateDiagram-v2") != std::string::npos) {
-                sawMermaid = true;
-            }
+            XX_TEST_EXPECT_FALSE(item.kind == "agentxx.Diagram");
         }
-        XX_TEST_EXPECT_TRUE(sawMermaid);
+        // 写了 fallback 就降成等宽文本（插件要跨客户端可见时按这个写）
+        const auto withFallback = pluginxx::ui::parseBlocks(Json::parse(R"([
+            {"kind":"agentxx.Diagram","mermaid":"stateDiagram-v2","fallback":"stateDiagram-v2 图"}
+        ])"));
+        const auto fallbackOut = pluginxx::ui::adaptBlocks(withFallback, noDiagram);
+        XX_TEST_EXPECT_EQ(fallbackOut.size(), size_t{1});
+        XX_TEST_EXPECT_EQ(fallbackOut.front().kind, std::string{"Text"});
+        XX_TEST_EXPECT_TRUE(fallbackOut.front().mono);
+        XX_TEST_EXPECT_EQ(fallbackOut.front().text.fallback, std::string{"stateDiagram-v2 图"});
 
         // 最小能力: 只留 Text
         const Capabilities minimal = pluginxx::ui::minimalCapabilities();

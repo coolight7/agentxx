@@ -223,10 +223,11 @@ InterruptUiBlock markdownBlock(std::string markdown, int indent) {
 }
 
 InterruptUiBlock diffBlock(std::string path, std::string oldStr, std::string newStr) {
-    pluginxx::ui::Item item = pluginxx::ui::build::node("Diff");
-    item.path               = std::move(path);
-    item.oldStr             = std::move(oldStr);
-    item.newStr             = std::move(newStr);
+    // 差异对比是客户端专属块（`agentxx.Diff`），字段写进 client 容器
+    pluginxx::ui::Item item = pluginxx::ui::build::node("agentxx.Diff");
+    item.setClientString("path", std::move(path));
+    item.setClientString("oldStr", std::move(oldStr));
+    item.setClientString("newStr", std::move(newStr));
     return contentBlock(std::move(item));
 }
 

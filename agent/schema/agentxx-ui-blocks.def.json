@@ -1,7 +1,55 @@
 {
   "schemaVersion": 2,
   "client": "agentxx",
-  "blocks": [],
+  "blocks": [
+    {
+      "kind": "agentxx.Diff",
+      "adapt": "plainTextMono",
+      "doc": "差异对比：路径 + 旧内容 + 新内容。渲染形态由本客户端决定（整行统一视图；行太长时按宽度折行），其它客户端不实现这个块",
+      "fields": [
+        {
+          "name": "path",
+          "type": "string",
+          "doc": "文件路径（可为空，为空时不画路径行）"
+        },
+        {
+          "name": "oldStr",
+          "type": "string",
+          "required": true,
+          "doc": "旧内容"
+        },
+        {
+          "name": "newStr",
+          "type": "string",
+          "required": true,
+          "doc": "新内容"
+        }
+      ],
+      "sample": {
+        "kind": "agentxx.Diff",
+        "path": "app.json",
+        "oldStr": "a\nb",
+        "newStr": "a\nc"
+      }
+    },
+    {
+      "kind": "agentxx.Diagram",
+      "adapt": "plainTextMono",
+      "doc": "状态图：mermaid 文本（本客户端只认 stateDiagram-v2 的子集，认不出的行按源码显示）",
+      "fields": [
+        {
+          "name": "mermaid",
+          "type": "string",
+          "required": true,
+          "doc": "mermaid 源码"
+        }
+      ],
+      "sample": {
+        "kind": "agentxx.Diagram",
+        "mermaid": "stateDiagram-v2\n  a --> b"
+      }
+    }
+  ],
   "enums": {
     "color": ["tool", "thinking", "user", "assistant", "system"]
   }

@@ -2846,7 +2846,7 @@ TestResult testTuiScroll() {
                 decor.toolCallId           = "call_edit_scroll_1";
                 decor.displayName          = "Edit";
                 utilxx_base::Json diffItem = utilxx_base::Json::object();
-                diffItem["kind"]           = "Diff";
+                diffItem["kind"]           = "agentxx.Diff";
                 diffItem["path"]           = "/a/b.txt";
                 diffItem["oldStr"]         = oldStr;
                 diffItem["newStr"]         = newStr;
