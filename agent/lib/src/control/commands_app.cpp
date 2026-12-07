@@ -819,7 +819,7 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdLanHelp(CommandCall& call) {
     utilxx_base::Json data = utilxx_base::Json::object();
     data["target"]         = address;
     data["topic"]          = topic;
-    // 说明文本可能很长, 设一个上限免得一次回几十 MB
+    // 说明文本可能很长, 设一个上限以免一次回几十 MB
     data["text"] = response->body.substr(0, 64 * 1024);
     co_return CommandOutcome::success(std::move(data));
 }

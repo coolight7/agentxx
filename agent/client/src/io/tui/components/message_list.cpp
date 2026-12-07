@@ -534,7 +534,7 @@ Element MessageListComponent::OnRender() {
     }
 
     // 连接失败 banner 的 [重试] 按钮命中: banner (空状态) 不在本帧列表中时清空 ——
-    // 按钮消失后不再占用那块区域。
+    // 按钮消失后不再占用该区域。
     // 注意: 不能每帧无条件清空 —— banner 元素跨帧缓存时不重建, 若每帧清空则会
     // 丢失登记 (按钮变成点不动); 缓存期间命中项连同其 Box 由 reflect 每帧更新。
     // 判定规则与 itemCount/fillViewport 一致: 无消息、无流式内容且无生成占位提示

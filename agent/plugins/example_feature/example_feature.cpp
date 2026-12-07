@@ -165,7 +165,7 @@ static asio::awaitable<void>
                 ));
             }
         }
-        // 顺手调一下内置命令, 验证“插件 → 命令”这条路是通的
+        // 同时调一下内置命令, 验证“插件 → 命令”这条路是通的
         if (commandsReady) {
             AgentxxPluginCommandRequest req{};
             req.struct_size = sizeof(AgentxxPluginCommandRequest);

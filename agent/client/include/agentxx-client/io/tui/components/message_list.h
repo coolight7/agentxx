@@ -332,7 +332,7 @@ private:
     /// - banner 元素可能跨帧缓存 (itemKey 未变时不重建), 因此命中项也跨帧保留:
     ///   其 Box 由同一 Element 内的 reflect 每帧更新, 仍指向屏幕上的实际位置
     /// - 清空时机 (见 OnRender/buildBanner): banner 不在本帧列表中 (已有消息) 时,
-    ///   或 banner 重建时 —— 因此 [重试] 按钮消失后不再占用那块区域
+    ///   或 banner 重建时 —— 因此 [重试] 按钮消失后不再占用该区域
     agentxx::client::UiHitMap bannerHits_;
 
     /// [重试] 按钮点击回调 (连接失败后重新发起连接; 由 TUIClientAgentIO 加载)

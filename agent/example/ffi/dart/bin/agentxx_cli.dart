@@ -7,7 +7,7 @@
 ///     --api-key sk-xxx \
 ///     --model gpt-4o-mini
 /// ```
-/// 也可用 --model-json/--config-json 直接传 ffi_api.h 契约的 JSON 文件,
+/// 也可用 --model-json/--config-json 直接传 ffi_api.h 约定的 JSON 文件,
 /// 或经环境变量 AGENTXX_BASE_URL / AGENTXX_API_KEY / AGENTXX_MODEL_NAME 提供。
 library;
 
@@ -27,7 +27,7 @@ Future<void> main(List<String> args) async {
     return; // --help 已打印 / 参数错误已报告
   }
 
-  // ---- 加载模型配置 (ffi_api.h ModelConfig 契约) ----
+  // ---- 加载模型配置 (ffi_api.h ModelConfig 约定) ----
   final modelJson = await _loadModelJson(opts);
   if (modelJson == null) {
     stdout.writeln('缺少模型配置。请任选其一:');
@@ -186,7 +186,7 @@ agentxx_dart_cli —— libagentxx 的 Dart FFI 命令行 agent 客户端
   -h, --help                 显示本帮助
       --dll <path>           显式指定 libagentxx 动态库路径
                              (默认按仓库布局查找, 或设环境变量 AGENTXX_DLL)
-      --model-json <path>    主模型 ModelConfig JSON 文件 (契约见 agent/lib/include/agentxx/ffi_api.h)
+      --model-json <path>    主模型 ModelConfig JSON 文件 (约定见 agent/lib/include/agentxx/ffi_api.h)
       --config-json <path>   可选 AgentConfig 覆盖 JSON 文件
 
 快捷模型配置 (等价于手写 ModelConfig JSON):
@@ -205,7 +205,7 @@ agentxx_dart_cli —— libagentxx 的 Dart FFI 命令行 agent 客户端
 ''');
 }
 
-/// 优先 --model-json 文件; 否则由快捷参数/环境变量拼装
+/// 优先 --model-json 文件; 否则由快捷参数/环境变量组合
 Future<String?> _loadModelJson(_Options o) async {
   if (o.modelJsonPath != null) {
     return File(o.modelJsonPath!).readAsString();

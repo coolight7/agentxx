@@ -718,7 +718,7 @@ inline agentxx::plugin::NetResult netCallWait(
 /// - 网络经主程序的 `<应用名>.net` 表发 (插件不自己建连接):
 ///   `http.fetch` 走异步受理 + 本函数在**工作线程**上等结果, 与原来的
 ///   "局部 io_context 同步驱动" 等价, 区别只是连接与超时归主程序的网络服务管;
-/// - `timeoutMs` 与原实现的 `readChunkTimeout = 15s` 对齐 (整条请求上限)。
+/// - `timeoutMs` 与原实现的 `readChunkTimeout = 15s` 一致 (整条请求上限)。
 inline EmbedFn makeHttpEmbedder(
     const PluginxxHost*           host,
     const PluginxxNetIface*       net,

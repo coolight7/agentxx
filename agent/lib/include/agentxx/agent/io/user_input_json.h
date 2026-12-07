@@ -51,7 +51,7 @@ std::expected<WireUserInput, UserInputError> parseUserInputJson(std::string_view
 
 /// 同上, 直接接受已解析的 JSON 对象
 ///
-/// 调用方本来就拿着 Json 时用它, 免得为了复用校验再 dump 一次 (大附件时
+/// 调用方本来就拿着 Json 时用它, 以免为了复用校验再 dump 一次 (大附件时
 /// 多一份完整拷贝)。校验顺序与语义与 [parseUserInputJson] 完全一致
 /// (标量赋值是拷贝, 不改动传入的对象)。
 std::expected<WireUserInput, UserInputError>

@@ -2084,7 +2084,7 @@ inline std::vector<CtxPoint> parseCtxPoints(std::string_view text) {
     return out;
 }
 
-/// 采集逻辑内存 (agent 会话 + TUI 侧 + 会话库磁盘), 与 real_tui 场景同一套统计口径
+/// 采集逻辑内存 (agent 会话 + TUI 侧 + 会话库磁盘), 与 real_tui 场景同一套统计方式
 /// - `tui` 为空时只采 agent 与磁盘: 仅 server 形态没有界面状态
 /// - `dataDir` 非空时额外给出会话库的磁盘字节 (`__store.*` 行不计入逻辑内存合计):
 ///   GB 级累计内容的场景里, 它就是"被转存到磁盘"的那一份
@@ -2142,7 +2142,7 @@ inline void collectLogicalForLongCtx(
 ///
 /// **累计内容怎么来到 GB 级** (两个模式):
 /// - `history` (默认): 先用真实轮次累积到 `REAL_BYTES`, 之后每个字节档把差额通过
-///   展示历史的写入入口 (`Session::appendViewMessage`, 与真实轮次同一条落库路径)
+///   展示历史的写入入口 (`Session::appendViewMessage`, 与真实轮次同一条写入路径)
 ///   按条注入, 再跑一轮真实对话后采样。回答的是"会话历史 N GB 时常驻内存多少"。
 /// - `turns`: 全部用真实轮次累积 (不注入历史)。真实轮次有约 140 ms/轮的地板
 ///   (见 benchmark.md 第 19 节), 单条 8 KB 到 2 GB 需要 26 万轮 (几小时), 所以只适合
@@ -2599,11 +2599,11 @@ static void runLongCtxScenario(bool withTui) {
     /// 已注入的展示历史条数 (种子文本序号用)
     size_t histRows = 0;
 
-    /// 注入展示历史: 按条写入会话的展示历史 (与真实轮次同一条写入/落库路径)
+    /// 注入展示历史: 按条写入会话的展示历史 (与真实轮次同一条写入路径)
     /// - 用途: 把"会话历史"做大到 GB 级。真实轮次有时间地板 (约 140 ms/轮),
     ///   单条 8 KB 到 2 GB 要几个小时, 不具可行性 (见 benchmark.md 第 19 节)
     /// - 分批投递到 io 线程 (单批 [kSeedChunk] 条), 每批结束 flush 一次:
-    ///   ① 待落盘队列不积压 (窗口只在队列空时才真正淘汰, 否则内容全堆在内存里)
+    ///   ① 待写入队列不积压 (窗口只在队列空时才真正淘汰, 否则内容全堆在内存里)
     ///   ② io 线程不会被长时间占住
     /// - `return` 实际写入条数
     auto seedHistory = [&](size_t bytes) -> size_t {
@@ -2634,7 +2634,7 @@ static void runLongCtxScenario(bool withTui) {
                         ));
                         ++appended;
                     }
-                    // 落盘 + 让窗口淘汰跟上来 (淘汰只在待落盘队列为空时真正删除)
+                    // 写入磁盘 + 让窗口淘汰跟上来 (淘汰只在待写入队列为空时真正删除)
                     sess->flushViewMessages();
                 }
                 p.set_value(appended);

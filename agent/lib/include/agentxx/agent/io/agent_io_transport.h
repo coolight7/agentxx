@@ -277,7 +277,7 @@ struct WireUserInput {
 struct WireInputAck {
     uint64_t    requestId = 0; ///< 回显请求序号 (客户端据此关联本地输入)
     std::string sessionId;
-    std::string delivery; ///< 归一化后的投递模式 ([InputDelivery])
+    std::string delivery; ///< 规范化后的投递模式 ([InputDelivery])
     std::string status;   ///< 受理状态 ([InputStatus])
     std::string reason;   ///< 拒绝原因 ([InputRejectReason]; 仅 rejected)
     std::string detail;   ///< 给人看的说明 (可本地化/含细节)

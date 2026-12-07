@@ -135,7 +135,7 @@ target_include_directories(agentxx_test PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/"
 )
 
-# chatbot 插件的纯逻辑部分 (切分/命令解析/配置解析与校验/路由表/QQ 事件归一化) 直接编进测试:
+# chatbot 插件的纯逻辑部分 (切分/命令解析/配置解析与校验/路由表/QQ 事件规范化) 直接编进测试:
 # 这些源文件不碰网络也不碰主程序, 与其他内置工具的 *_impl.h 同一思路 ——
 # 测的是插件真实实现 (源码始终在仓库里, 与插件是否启用编译无关)
 # 例外: qq_api.cpp / qq_media.cpp 会发 HTTP, 但只打本地模拟服务端 (见 chatbot_media_io)
@@ -220,7 +220,7 @@ target_compile_definitions(agentxx_test PRIVATE
 
 # agent 源码根目录 (含 lib/client/plugins/test): 少数测试要读源码本身做自检
 # (config_keys 扫 config_loader.cpp 的键名, boundaries 查分层规则)。
-# 不能用 `__FILE__` 推导: 构建脚本打开的 ccache 归一化 (CCACHE_BASEDIR) 会把编译器
+# 不能用 `__FILE__` 推导: 构建脚本打开的 ccache 规范化 (CCACHE_BASEDIR) 会把编译器
 # 收到的源文件路径改写成相对路径, `__FILE__` 跟着变成相对路径, 从任意工作目录都
 # 推不出源码树。故构建期把绝对路径写成宏传进去 (见 test_framework.h 的 sourceRootDir)
 get_filename_component(AGENTXX_TEST_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)

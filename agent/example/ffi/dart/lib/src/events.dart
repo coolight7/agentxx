@@ -19,7 +19,7 @@ import 'package:agentxx_ffi_bindings/agentxx_ffi_bindings.dart' as bind;
 sealed class AgentEvent {
   AgentEvent(this.raw);
 
-  /// 原始 payload JSON 文本对应的对象 (排障/透传用)
+  /// 原始 payload JSON 文本对应的对象 (排障/原样传递用)
   final Map<String, dynamic> raw;
 }
 
@@ -55,7 +55,7 @@ class CallError {
   String toString() => 'CallError($code $name${message.isEmpty ? '' : ': $message'})';
 }
 
-/// EVT_RESULT: 一次 `call` 的回执 (每个受理的 reqId 恰好一条)
+/// EVT_RESULT: 一次 `call` 的应答 (每个受理的 reqId 恰好一条)
 class ResultEvent extends AgentEvent {
   ResultEvent(super.raw);
 
@@ -145,7 +145,7 @@ class ContextStatsEvent extends AgentEvent {
 /// 单个模型的多模态输入能力 (capabilities[] 单项)
 ///
 /// 来自 agent 侧模型配置 (model_json 的 imageInput/audioInput/videoInput 或
-/// yaml 的 image_input/audio_input/video_input); 宿主据此判断是否展示
+/// yaml 的 image_input/audio_input/video_input); 嵌入方据此判断是否展示
 /// 图片/音频/视频输入入口 —— 与 TUI 的附件按钮判定同源。
 class ModelCapability {
   ModelCapability._(this.name, this.imageInput, this.audioInput, this.videoInput);
@@ -168,8 +168,8 @@ class ModelCapability {
 
 /// EVT_MODEL_INFO: 当前模型信息 / 可用模型列表 / 各模型多模态能力
 ///
-/// 既可能是 `model.list` 的回执, 也可能是切换会话/增删模型后的广播
-/// (广播对应的 payload 与回执一致; 回执走 [ResultEvent])
+/// 既可能是 `model.list` 的应答, 也可能是切换会话/增删模型后的广播
+/// (广播对应的 payload 与应答一致; 应答走 [ResultEvent])
 class ModelInfoEvent extends AgentEvent {
   ModelInfoEvent(super.raw);
 
@@ -326,7 +326,7 @@ class InterruptReqEvent extends AgentEvent {
       .map(InterruptControl.fromJson)
       .toList(growable: false);
 
-  /// 内容块纯文本 (text/markdown 原文; 供控制台宿主展示)
+  /// 内容块纯文本 (text/markdown 原文; 供控制台程序展示)
   List<String> get contentLines => uiBlocks
       .where((b) => b['kind'] == 'text' || b['kind'] == 'markdown')
       .map((b) => b['text'] as String? ?? '')

@@ -101,7 +101,7 @@ inline ExceptionClassification
         throw;
     } catch (const utilxx::CanceledException& e) {
         // 统一取消抽象 (utilxx::CancelToken) 抛出的取消异常: 与图引擎版同语义。
-        // 异常指针统一归一化为图引擎取消异常, 使上层 (toolcall 节点等) 按
+        // 异常指针统一转换为图引擎取消异常, 使上层 (toolcall 节点等) 按
         // neograph::graph::CancelledException 判定取消的逻辑保持有效。
         res.isControlFlow = true;
         res.controlKind   = ControlFlowKind::Canceled;

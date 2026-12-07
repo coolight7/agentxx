@@ -81,7 +81,7 @@ struct ClientUiToolScope {
 /// 客户端插槽目录 (三个保留插槽 + 两个变量; 插件自建插槽由注册表另存)
 pluginxx::host::UiSlotCatalog buildClientUiSlotCatalog();
 
-/// 短名归一为全名 `plugin.<插件 id>.<短名>` (client 侧的插件 id 就是实例名)
+/// 短名统一为全名 `plugin.<插件 id>.<短名>` (client 侧的插件 id 就是实例名)
 ///
 /// - 已带自己的命名空间前缀 → 原样返回;
 /// - 带别人的前缀 → 空串 (拒绝);

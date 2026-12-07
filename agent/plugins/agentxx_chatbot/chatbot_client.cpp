@@ -157,7 +157,7 @@ asio::awaitable<void> chatbotClientSetupAsync(ChatbotClientCtx& ctx) {
         if (!ctx.panel) {
             ctx.log.warn("register panel `agentxx_chatbot.bots` failed (id taken or no sidebar)");
         }
-        // 先给一份占位内容: 免得 tab 里一片空白, 也让用户知道在等谁的数据
+        // 先给一份占位内容: 以免 tab 里一片空白, 也让用户知道在等谁的数据
         ctx.render(true);
     }
     const auto broadcasts = ctx.iface.broadcasts;

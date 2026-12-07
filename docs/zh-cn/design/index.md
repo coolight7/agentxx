@@ -116,7 +116,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 | | `agentxx_get_system_core_info` | 获取 CPU (使用率/逻辑核数)/内存/GPU 使用率 (Windows/Linux/Android/macOS) |
 | **UI 控制** | `agentxx_ui_control_keyboard_mouse` | Windows 键鼠控制 (仅 Windows, 由 `agentxx_computer_use` 插件提供, depends: screen_capture) |
 | **屏幕捕获** | `agentxx_screen_capture` | 屏幕截图/流式捕获 (仅 Windows) |
-| **音频流** | `agentxx_audio_stream` | 系统/程序/麦克风音频流捕获 (**全平台跳过构建**: WASAPI 实现未启用, 当前仅桩实现; 平台矩阵见 plugins.md) |
+| **音频流** | `agentxx_audio_stream` | 系统/程序/麦克风音频流捕获 (**全平台跳过构建**: WASAPI 实现未启用, 当前仅桩实现; 平台支持见 plugins.md) |
 | **文本选择监听** | `agentxx_text_selection_monitor` | 系统级文本选择事件流 (仅 Windows UIAutomation) |
 | **JS 执行** | `example_js_execute_command` | QuickJS 执行 JS 代码 (depends: `agentxx_javascript_engine` 的 `interpreter.js` 能力) |
 
@@ -313,7 +313,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
     toolFinished/toolResult/collapsed, 保证重启恢复的历史与内存状态一致)
   - **持久化节流** (`Session::kPersistThrottleMs` = 3s): 首次触发立即写入磁盘,
     窗口内的后续触发合并 (view 压入待写入磁盘的操作队列保持 append/update 顺序回放;
-    llm 仅更新内存), 待下次触发或轮末强制补存收敛。目的: 进程在轮次中途
+    llm 仅更新内存), 等下次触发或轮末强制补存时统一写回。目的: 进程在轮次中途
     被杀/崩溃/自杀 (如 agent 执行 taskkill 清理自身) 时, 已结算的消息最多丢失
     一个节流窗口 (<3s), 而非整轮 —— 如果 viewMessages 逐条即时写入数据库、
     llmContext 仅轮末保存, 反复中途被杀的会话会出现"view 完整而 llm 上下文
@@ -517,7 +517,7 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
   TUI 侧前插后经
   LazyScrollable::notifyPrepended 做滚动锚定 (既有条目缓存/实测高度随索引
   平移保留, 偏移按新增区高度在 prepareLayout 内按新快照全额补偿并随
-  实测增量收敛), 视口内容保持稳定 —— 平移条数取 `ViewReplica::prependRows`
+  实测增量趋于稳定), 视口内容保持稳定 —— 平移条数取 `ViewReplica::prependRows`
   返回的实际前插条数, 少算会让视口跳到刚加载出来的那一段开头
 - **客户端本地消息条数上限**: 客户端 (TUI) 的保留窗口 = max(末尾 100 条展示消息
   (kLocalMessageLimit), 视口顶行及其后的全部 + 视口上方 3 条
@@ -545,7 +545,7 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
 - **组件描述能力 (`agentxx.ui.item`)**: 插件的面板/Info 段落/工具装饰/overlay 与中断描述的
   内容块使用同一套组件描述 (JSON 组件树), 由客户端**唯一渲染实现**
   ([ui_components.h](/agent/client/include/agentxx-client/io/tui/ui_components.h)) 统一渲染
-  (测量与渲染同源, 行数估算与真实布局一致)。能力矩阵:
+  (测量与渲染同源, 行数估算与真实布局一致)。各能力如下:
   - 组件描述由**独立库 `cxx_pluginxx_ui`**（界面描述层，`agent/third_party/` 子模块）定义，
     与渲染器无关: 同一份 JSON 经 `parse` → `resolve`（属性绑定按广播值求值）→ `adapt(caps)`
     后既能画在终端也能画在 GUI（详见 [ui-layer.md](ui-layer.md)）；组件全集见库生成的 `docs/ui-schema.md`
@@ -1025,7 +1025,7 @@ plugin:
       enabled: true                        # 默认 true
       sides: auto                          # auto|agent|client (双端插件用; 默认 auto 按导出符号自动决定)
       config: ""                           # 插件配置文件路径或目录 (可选; 支持 ~ 与 ${VAR}, 相对路径按工作目录解析;
-                                           # 主程序归一化为绝对路径后经 get_plugin_config_path 原样转给插件)
+                                           # 主程序规范化为绝对路径后经 get_plugin_config_path 原样转给插件)
       args:                                # 插件参数 (主程序原样保存并整体传递, 字段语义由插件定义)
         # ---- agentxx_codegraph 参数 ----
         paths:                             # 加载(索引)路径列表 (可选, 可多个目录)
@@ -1823,7 +1823,7 @@ AgentContext
 这三项开关必须经**中断参数**完整传递 (自动压缩走
 `SubAgentManagerTool` → 中断参数 → `AgentRunner` → `AgentHost`): 工具侧漏解析会让子代理
 退回自己的工具集与 system, 前缀从工具段就不一致 (曾经发生过, 见 benchmark.md 18.4);
-压缩载荷也不要"顺手清理" —— 裁剪阈值别加余量、别清理 thinking
+压缩载荷也不要附带清理 —— 裁剪阈值别加余量、别清理 thinking
 (`send_thinking` 打开时每条 assistant 的 `reasoning_content` 都进请求体),
 否则一次无谓的改动就让整段前缀失效。
 
@@ -2339,7 +2339,7 @@ agent/
 │       │   │                                  #   test_agent.h 同时提供共享 LLM 模拟器 (DaSimServer),
 │       │   │                                  #   被 agent_host/session_persistence/remote_agent/cancel/memgrowth 等复用
 │       │   ├── test_agent_host.h              # AgentHost 主程序测试 (子代理派生/深度并发预算/回收)
-│       │   ├── test_training.h                # 进化训练测试 (变异/评估/优化/收敛/持久化)
+│       │   ├── test_training.h                # 进化训练测试 (变异/评估/优化/收敛判定/持久化)
 │       │   ├── test_events.h                  # 事件类型测试
 │       │   ├── test_event_stream.h            # EventBus / EventStream / RequestResponseStream 测试
 │       │   ├── test_json.h                    # 自主 Json 解析/序列化测试
@@ -2672,7 +2672,7 @@ EventBus (事件总线)
   - `tool/capability/providePoint/spawn` 便捷注册族
 - 多实例三条硬性规则: 禁止可变全局 static / 状态经 user_data 闭包恢复 / 接口表缓存入实例上下文
 - 导出控制: -fvisibility=hidden + version script 白名单 (PLUGINXX_EXPORT), 单端插件兼容 Android lld
-- 平台矩阵: 各插件 CMakeLists 开头经 plugin_platform_support.cmake 判定 (screen_capture/computer_use/text_selection_monitor 仅 Windows, system_monitor 覆盖 Windows/Linux/Android/macOS 等)
+- 平台支持: 各插件 CMakeLists 开头经 plugin_platform_support.cmake 判定 (screen_capture/computer_use/text_selection_monitor 仅 Windows, system_monitor 覆盖 Windows/Linux/Android/macOS 等)
 - 工具复用: 内置插件经 `cxx_utilxx_base` / `cxx_utilxx` 静态库复用全部基础工具
   (各自静态链接, 符号隐藏互不冲突; 见 `docs/zh-cn/design/plugins.md` §5)
 

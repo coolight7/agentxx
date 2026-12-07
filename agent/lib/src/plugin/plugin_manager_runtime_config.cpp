@@ -248,7 +248,7 @@ std::shared_ptr<agentxx::agent::AgentConfig> PluginManager::deriveRootConfig(
     auto base    = primary && primary->agentConfig ? primary->agentConfig : nullptr;
     auto cfg     = std::make_shared<agentxx::agent::AgentConfig>();
     if (base) {
-        // 只拷"解释器/上下文级"的东西: 模型表、语言、目录、权限默认值;
+        // 只拷"解释器/上下文级"的内容: 模型表、语言、目录、权限默认值;
         // 提示词、工具白名单、插件表一律不拷 (那些是内置会话的)
         cfg->dataDir    = base->dataDir;
         cfg->model      = base->model;

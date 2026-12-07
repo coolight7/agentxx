@@ -100,7 +100,7 @@ Json jsonOf(const std::string& text) {
     }
 }
 
-/// 候选项原值下标 → 选中下标 (按归一化文本比较, 生产者不必与候选项值严格同型)
+/// 候选项原值下标 → 选中下标 (按规范化文本比较, 生产者不必与候选项值严格同型)
 int optionIndex(const std::vector<pluginxx::ui::ControlOption>& options, const std::string& value) {
     if (options.empty()) {
         return 0;

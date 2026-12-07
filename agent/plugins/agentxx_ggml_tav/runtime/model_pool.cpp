@@ -222,7 +222,7 @@ void ModelPool::addModels(const std::vector<ModelSpec>& models) {
             continue;
         }
         if (existing->resident) {
-            // 已加载的实例继续用旧声明，避免改配置把正在跑的任务弄坏
+            // 已加载的实例继续用旧声明，避免改配置把正在跑的任务破坏
             continue;
         }
         existing->spec           = model;

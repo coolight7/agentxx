@@ -638,7 +638,7 @@ struct FfiMockLLM {
     }
 
     /// 构造 model_json 指向本 mock
-    /// - `multimodal` 为 true 时声明多模态输入能力 (对齐 yaml 的
+    /// - `multimodal` 为 true 时声明多模态输入能力 (与 yaml 的这一项一致:
     ///   image_input/audio_input/video_input), 用于校验能力经 model.list 的
     ///   capabilities 下发
     std::string modelJson(bool multimodal = false) const {
@@ -715,7 +715,7 @@ void testVersionAndMemory() {
     XX_TEST_EXPECT_TRUE(std::memcmp(p.data, bytes, sizeof(bytes)) == 0);
     agentxx_ffi_string_free(&p);
 
-    // 空视图归一: data 非空但 size == 0 时给空输出 (不分配单字节空串)
+    // 空视图统一处理: data 非空但 size == 0 时给空输出 (不分配单字节空串)
     AgentxxString emptyView{};
     auto          zeroSv = agentxx_string_view(text, 0);
     XX_TEST_EXPECT_EQ(agentxx_ffi_strdup_n(&zeroSv, &emptyView), AGENTXX_FFI_OK);

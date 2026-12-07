@@ -2147,7 +2147,7 @@ void test_model_config_values_mapping() {
         );
     }
 
-    // TLS 关闭三态 / 空 API Key 归一 / 空 JSON 文本按未指定处理
+    // TLS 关闭三态 / 空 API Key 统一处理 / 空 JSON 文本按未指定处理
     {
         auto v = utilxx_base::Json::parse(
             R"({"values":{"name":"n","ssl_verify":"false","api_key":"","base_url":"https://x.example.com","extra_headers":"  ","extra_api_config":""}})"

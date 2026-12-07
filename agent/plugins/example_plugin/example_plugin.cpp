@@ -802,7 +802,7 @@ static asio::awaitable<void> exampleClientSetupAsync(ClientCtx& ctx) {
         }
     }
 
-    // 三处先各给一份初始内容: 免得界面在第一批数据之前空着
+    // 三处先各给一份初始内容: 以免界面在第一批数据之前空着
     {
         utilxx_base::Json line;
         line["kind"] = "Text";

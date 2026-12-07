@@ -797,7 +797,7 @@ std::expected<agentxx::agent::ModelConfig, std::string>
     mc.baseUrl = textOf(kBaseUrlId);
     mc.apiPath = textOf(kApiPathId);
     mc.apiKey  = textOf(kApiKeyId);
-    // 无鉴权服务的 Key 留空: 按 EMPTY 归一 (与写盘时一致)
+    // 无鉴权服务的 Key 留空: 按 EMPTY 统一处理 (与写盘时一致)
     if (mc.apiKey.empty()) {
         mc.apiKey = "EMPTY";
     }

@@ -128,7 +128,7 @@ echo "[version] Agentxx version: ${AGENTXX_VERSION:-0.1.0}"
 # ===== 工具链文件 =====
 mkdir -p "$build_dir"
 cat > "$toolchain_file" <<'EOF'
-# 由 macos_x64_release_build.sh 生成: 目标架构 x86_64 (宿主可为 Apple Silicon)
+# 由 macos_x64_release_build.sh 生成: 目标架构 x86_64 (构建机可为 Apple Silicon)
 set(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "" FORCE)
 EOF
 

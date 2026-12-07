@@ -253,7 +253,7 @@ static PluginxxOperatorHandle* asyncQueryCall(
     );
 }
 
-/// 主程序堆字符串 → std::string (顺手释放)
+/// 主程序堆字符串 → std::string (同时释放)
 static std::string takePluginString(PluginxxString& s) {
     std::string out;
     if (s.data != nullptr) {
@@ -3361,7 +3361,7 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_control_call_command(
                 }
                 auto plane = ctx->controlPlane;
 
-                // 三种请求写法归一到一次命令调用: 与 HTTP /cli 共用同一份解析
+                // 三种请求写法统一到一次命令调用: 与 HTTP /cli 共用同一份解析
                 utilxx_base::Json wrapper = utilxx_base::Json::object();
                 if (!cmdText.empty()) {
                     wrapper["cmd"] = cmdText;
@@ -4074,7 +4074,7 @@ std::shared_ptr<agentxx::agent::Session> PluginMount::findSession(std::string_vi
     if (!ctx || !ctx->sessions) {
         return nullptr;
     }
-    // 只认已加载的会话: 插件拿着不存在的 id 时要拿到错误, 不能顺手建一个空会话
+    // 只认已加载的会话: 插件拿着不存在的 id 时要拿到错误, 不能额外建一个空会话
     return ctx->sessions->get(session_id);
 }
 

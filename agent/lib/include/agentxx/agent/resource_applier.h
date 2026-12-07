@@ -139,7 +139,7 @@ private:
         PluginResourceDecls applied;
     };
 
-    /// 路径归一化 (weakly_canonical; 失败回退 lexically_normal / 原值)
+    /// 路径规范化 (weakly_canonical; 失败回退 lexically_normal / 原值)
     static std::string normalizePath(std::string_view p);
 
     bool addSkillDirImpl(const std::string& owner, std::string normPath, std::string& errOut);

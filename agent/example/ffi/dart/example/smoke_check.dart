@@ -253,7 +253,7 @@ Future<void> _scenarioA(_MockServer mock) async {
 
     await client.ready.timeout(const Duration(seconds: 60));
 
-    // 提交 + 回执: 输入被受理 (status 由服务端给)
+    // 提交 + 应答: 输入被受理 (status 由服务端给)
     final ack = await client.sendInput('hello');
     if (ack['status'] == 'rejected') {
       throw StateError('输入被拒: ${ack['reason']}');
@@ -327,7 +327,7 @@ Future<void> _scenarioB(_MockServer mock) async {
 }
 
 Future<void> _scenarioC(_MockServer mock) async {
-  // 模型清单会落盘到 `{dataDir}/agentxx-config.yaml`: 用一个临时数据目录, 让重复跑
+  // 模型清单会写入 `{dataDir}/agentxx-config.yaml`: 用一个临时数据目录, 让重复跑
   // 不相互影响 (否则第二次 `model.add` 会报"已有同名模型")
   final dataDir = Directory.systemTemp.createTempSync('agentxx_smoke_');
   final client = await _createClient(
@@ -337,7 +337,7 @@ Future<void> _scenarioC(_MockServer mock) async {
   try {
     await client.ready.timeout(const Duration(seconds: 60));
 
-    // 1) 添加模型 → 2) 切换 → 3) 列表: 每步都等回执, 因此顺序有保证
+    // 1) 添加模型 → 2) 切换 → 3) 列表: 每步都等应答, 因此顺序有保证
     await client.addModel(<String, Object?>{
       'name': 'dart-ordered-model',
       'type': 'openai',
@@ -347,7 +347,7 @@ Future<void> _scenarioC(_MockServer mock) async {
     });
     final selected = await client.selectModel('dart-ordered-model');
     if (selected['model'] != 'dart-ordered-model') {
-      throw StateError('切换回执里的模型名不对: ${selected['model']}');
+      throw StateError('切换应答里的模型名不对: ${selected['model']}');
     }
     final list = await client.listModels();
     if (list['currentModel'] != 'dart-ordered-model') {
@@ -378,10 +378,10 @@ Future<void> _scenarioC(_MockServer mock) async {
       throw StateError('context.view_page 缺 messages: $page');
     }
 
-    // 6) 本地 op (不进 wire, 立即回执)
+    // 6) 本地 op (不进 wire, 立即应答)
     final batch = await client.enableDeltaBatch(maxDelayMs: 16);
     if (batch['maxDelayMs'] != 16) {
-      throw StateError('delta.set_batch 回执不对: $batch');
+      throw StateError('delta.set_batch 应答不对: $batch');
     }
     await client.disableDeltaBatch();
   } finally {
@@ -409,7 +409,7 @@ Future<void> _scenarioD(_MockServer mock) async {
     sub.cancel();
 
     // 让模型慢下来: 压缩要调模型, 于是"提交 → 取消"必然落在在飞窗口内
-    // (空会话的压缩会立刻失败, 那条错误回执会跑在取消之前, 测不到取消)
+    // (空会话的压缩会立刻失败, 那条错误应答会跑在取消之前, 测不到取消)
     mock.responseDelayMs = 3000;
     final token = AgentxxCancelToken();
     final pending = client.call('session.compact', cancel: token);

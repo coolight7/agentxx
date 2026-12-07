@@ -86,7 +86,7 @@ struct ContextOverlayFixture {
         return normalizeScreenText(screen.ToString());
     }
 
-    /// 剥离 ANSI CSI 转义序列并把 "\r\n" 归一为 "\n"
+    /// 剥离 ANSI CSI 转义序列并把 "\r\n" 统一为 "\n"
     static std::string normalizeScreenText(const std::string& raw) {
         std::string noAnsi;
         noAnsi.reserve(raw.size());

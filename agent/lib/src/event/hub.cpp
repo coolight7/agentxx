@@ -784,7 +784,7 @@ size_t EventHub::removeEventsOfOwner(std::string_view owner) {
     if (owner.empty()) {
         return 0;
     }
-    // 先收集名字再逐个删: removeEvent 会顺手把挂着它的等待收尾, 不能边遍历边 erase
+    // 先收集名字再逐个删: removeEvent 会同时把挂着它的等待收尾, 不能边遍历边 erase
     std::vector<std::string> names;
     for (const auto& [name, entry] : records_) {
         if (entry.rec.owner == owner) {

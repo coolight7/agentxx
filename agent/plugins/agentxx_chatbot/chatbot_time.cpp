@@ -221,7 +221,7 @@ Rfc3339Time parseRfc3339Time(std::string_view text, int32_t defaultOffsetMinutes
         }
     }
     if (pos != body.size()) {
-        // 尾部还有看不懂的东西 (例如 "+08:00[Asia/Shanghai]"): 不当成合法时间
+        // 尾部还有看不懂的部分 (例如 "+08:00[Asia/Shanghai]"): 不当成合法时间
         return out;
     }
     const int32_t usedOffset = offset != kUnknownTzOffset ? offset : defaultOffsetMinutes;

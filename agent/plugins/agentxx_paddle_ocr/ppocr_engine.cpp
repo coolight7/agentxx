@@ -287,7 +287,7 @@ bool PpOcrEngine::ensureModels(
         loadedDictSource_ = source;
     }
 
-    // 文本行方向分类是可选阶段: 没配路径就跳过 (已加载的顺手释放)
+    // 文本行方向分类是可选阶段: 没配路径就跳过 (已加载的同时释放)
     if (!config.cls.model.empty()) {
         const std::string clsPath = resolvePath(modelDir, config.cls.model);
         if (!(cls_.loaded() && loadedClsPath_ == clsPath)) {

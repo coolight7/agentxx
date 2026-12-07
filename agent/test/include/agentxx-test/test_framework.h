@@ -86,7 +86,7 @@ inline std::optional<std::filesystem::path> executableDir() {
 /// 解析按顺序取第一个通过目录特征校验的候选:
 /// 1. `AGENTXX_TEST_SOURCE_ROOT` —— 构建期写入的绝对路径 (最可靠);
 /// 2. `__FILE__` 推导 —— 没有该宏时的回退, 要求编译器收到的是绝对路径; 构建脚本
-///    打开的 ccache 归一化 (`CCACHE_BASEDIR`) 会把源文件参数改写成相对路径,
+///    打开的 ccache 规范化 (`CCACHE_BASEDIR`) 会把源文件参数改写成相对路径,
 ///    此时 `__FILE__` 相对**当前工作目录**, 从构建产物目录运行推不出源码树;
 /// 3. 当前工作目录向上回溯 —— 手工在源码树内运行时的备用手段。
 ///

@@ -26,7 +26,7 @@ namespace {
 
 /// 一次 `emitPoint` 的完成状态: 持有 `use_awaitable` 的完成回调
 ///
-/// 平台保证完成回调**恰好一次**, 所以这块内存由回调自己释放 (回调进来即接管所有权)。
+/// 平台保证完成回调**恰好一次**, 所以这块内存由回调自行释放 (回调进来即接管所有权)。
 /// 只有"受理失败、回调不会再来"的那条路径由发起方释放。
 template <typename Handler>
 struct PointEmitState {

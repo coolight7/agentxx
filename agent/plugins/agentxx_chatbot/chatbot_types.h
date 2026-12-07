@@ -1,9 +1,9 @@
 #pragma once
 
-/// chatbot 归一化数据结构 (平台层与调度层之间只交换这些类型)
+/// chatbot 规范化数据结构 (平台层与调度层之间只交换这些类型)
 ///
 /// 设计见 `resource/history/chatbot/plan.md` §13.1: 加一个新平台只需实现
-/// `IPlatform` 并把事件归一化成 [InboundEvent], 把回复收敛成 [OutboundMessage]。
+/// `IPlatform` 并把事件转换成 [InboundEvent], 把回复转换成 [OutboundMessage]。
 ///
 /// 注意: 本头不引用任何主程序内部头 (插件边界), 只用标准库。
 #include "chatbot_time.h"
@@ -91,7 +91,7 @@ struct MediaRef {
     std::string asrText;
 };
 
-/// 平台归一化后的一条入站消息
+/// 平台规范化后的一条入站消息
 struct InboundEvent {
     std::string accountId;
     ChatType    type = ChatType::Group;
@@ -141,7 +141,7 @@ struct InboundEvent {
     std::vector<std::string> mentionIds;
     /// 被 @ 的其他成员 (昵称; 不含机器人、不含机器人自己、不含 `all`)
     ///
-    /// 给模型看「这条 @ 的是谁」, 免得它把「@某某」当成 @ 自己。
+    /// 给模型看「这条 @ 的是谁」, 以免它把「@某某」当成 @ 自己。
     std::vector<std::string> mentionOthers;
     /// 被 @ 的其它机器人 (昵称; 与 [mentionOthers] 不重叠, 单独一份便于诊断)
     std::vector<std::string> mentionBots;

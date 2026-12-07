@@ -210,7 +210,7 @@ foreach (_config DEBUG RELEASE MINSIZEREL RELWITHDEBINFO)
 endforeach()
 
 # ===== 自检程序 =====
-# 不进默认构建：它只调用引擎适配器，用来在没有主程序的情况下确认链接与推理链路。
+# 不进默认构建：它只调用引擎适配器，用来在没有主程序的情况下确认链接与推理流程。
 #   cmake --build <build> --target agentxx_ggml_tav_selftest
 add_executable(${PLUGIN_NAME}_selftest EXCLUDE_FROM_ALL
   ${_TAV_DIR}/selftest.cpp

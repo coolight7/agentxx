@@ -160,7 +160,7 @@ void test_hit_registry_unrendered_item_never_hits() {
     hits.beginFrame();
 
     // 只登记不渲染 (元素被丢弃): Box 保持空区域, 不参与命中
-    // (这是"未显示的按钮占那块区域"问题的根因 —— 登记表用帧首清空 + 空 Box 占位)
+    // (这是"未显示的按钮占该区域"问题的根因 —— 登记表用帧首清空 + 空 Box 占位)
     (void)hits.add(ftxui::text("hidden"), "hidden", std::string{});
     XX_TEST_EXPECT_TRUE(hits.size() == 1);
     XX_TEST_EXPECT_TRUE(hits.find(5, 0) == nullptr);

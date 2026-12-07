@@ -82,7 +82,7 @@ std::string_view trimAscii(std::string_view s) {
     return s.substr(begin, end - begin);
 }
 
-/// 修饰键别名归一 (非修饰键返回空串)
+/// 修饰键别名统一 (非修饰键返回空串)
 std::string_view modifierOf(std::string_view token) {
     if (token == "ctrl" || token == "control") {
         return "ctrl";
@@ -99,7 +99,7 @@ std::string_view modifierOf(std::string_view token) {
     return {};
 }
 
-/// 主键别名归一; 非法主键返回空串 (允许的主键见 client_plugin_api.h 的说明)
+/// 主键别名统一; 非法主键返回空串 (允许的主键见 client_plugin_api.h 的说明)
 std::string keyOf(std::string_view token) {
     if (token.empty()) {
         return {};
@@ -547,7 +547,7 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
     }
     // ---- 目录插件: 解析 plugin.yaml 取 entry 库路径 (与 agent 侧一致) ----
     // - manifest: name/entry/depends/optional_depends/interfaces(接口声明)
-    // - entry 平台化 + 配置子目录回退见公共 resolvePluginEntryPath
+    // - entry 按平台改写文件名 + 配置子目录回退见公共 resolvePluginEntryPath
     // - 依赖解析与正式加载合并: 不再先 dlopen 探测再 close 后重新
     //   dlopen —— 本函数一次 dlopen 完成 探测(entry 符号) + 加载
     std::error_code          ec;

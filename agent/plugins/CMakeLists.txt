@@ -242,7 +242,7 @@ set(_AGENTXX_BUILTIN_NAMED "")
 if ("${AGENTXX_PLUGIN_BUILTIN_LIST}" STREQUAL "all")
   set(_AGENTXX_BUILTIN_ALL ON)
 else()
-  # 宽容处理: 逗号分隔同样接受 (命令行 -D 传分号列表需转义, 逗号更顺手)
+  # 宽容处理: 逗号分隔同样接受 (命令行 -D 传分号列表需转义, 逗号更方便)
   string(REPLACE "," ";" _AGENTXX_BUILTIN_NAMED "${AGENTXX_PLUGIN_BUILTIN_LIST}")
   list(REMOVE_ITEM _AGENTXX_BUILTIN_NAMED "")
 endif()
@@ -320,7 +320,7 @@ agentxx_load_plugin(example_graph_node AGENTXX_ENABLE_PLUGIN_EXAMPLE)
 agentxx_load_plugin(example_runtime AGENTXX_ENABLE_PLUGIN_EXAMPLE)
 # 功能点示例插件 (声明点 / 登记实现 / 调用点)
 agentxx_load_plugin(example_feature AGENTXX_ENABLE_PLUGIN_EXAMPLE)
-# 事件中枢示例插件 (声明事件源 / 发布值 / 替会话登记等待)
+# 事件中心示例插件 (声明事件源 / 发布值 / 替会话登记等待)
 agentxx_load_plugin(example_event AGENTXX_ENABLE_PLUGIN_EXAMPLE)
 # JS 相关 (example_js 依赖 quickjs 引擎目标)
 agentxx_load_plugin(agentxx_javascript_engine AGENTXX_ENABLE_PLUGIN_JS)
@@ -357,7 +357,7 @@ agentxx_load_plugin(agentxx_ggml_tav AGENTXX_ENABLE_PLUGIN_GGML_TAV)
 
 # ===== 内置清单生成 =====
 # 说明: 各插件子目录只登记"插件名 + 需要改名的入口符号"(避免合并编译时符号冲突),
-# 清单内容在这里统一生成 —— 子目录不再各自拼装清单片段 (曾出现两处生成、其中一处
+# 清单内容在这里统一生成 —— 子目录不再各自生成清单片段 (曾出现两处生成、其中一处
 # 被覆盖的重复实现)。
 list(LENGTH AGENTXX_BUILTIN_PLUGIN_NAMES AGENTXX_BUILTIN_PLUGIN_COUNT)
 set(AGENTXX_BUILTIN_PLUGIN_MANIFEST_DECLS "")

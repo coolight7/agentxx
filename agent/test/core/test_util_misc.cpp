@@ -718,7 +718,7 @@ void test_wire_add_model_protocol() {
         XX_TEST_EXPECT_FALSE(back.sslVerify.has_value());
         XX_TEST_EXPECT_TRUE(back.extraHeaders.size() == 1);
         XX_TEST_EXPECT_EQ(back.extraHeaders["X-A"], std::string("1"));
-        // 空 API Key 按 "EMPTY" 归一 (无鉴权服务)
+        // 空 API Key 按 "EMPTY" 统一处理 (无鉴权服务)
         ModelConfig noKey;
         noKey.name = "no-key";
         noKey.apiKey.clear();

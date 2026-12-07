@@ -490,7 +490,7 @@ void benchResourceStdio() {
 
     // ---------------- P3: 真实逐轮往返 (长上下文下的每轮开销) ----------------
     // 与 P1/P2 的"注入历史"不同: 这里每轮都走完整流程 —— 用户输入 → LLM 请求
-    // (SSE) → 工具调用与结果回写 → 消息落库 → 事件回传, 与真实对话一致。
+    // (SSE) → 工具调用与结果回写 → 消息写入数据库 → 事件回传, 与真实对话一致。
     // 用于观察长上下文下的每轮固定开销、稳态波动与单轮耗时; 轮数与消息字节数
     // 由 AGENTXX_BENCH_ROUNDS / AGENTXX_BENCH_ROUND_BYTES 控制 (默认 20 轮 × 8 KB)。
     {
@@ -646,7 +646,7 @@ struct FfiBenchLib {
     FfiBenchLib(const FfiBenchLib&)            = delete;
     FfiBenchLib& operator=(const FfiBenchLib&) = delete;
 
-    /// 载入动态库并解析全部导出符号
+    /// 加载动态库并解析全部导出符号
     bool load(const std::string& path);
     void close();
 
@@ -745,10 +745,10 @@ void FfiBenchLib::close() {
     handle = nullptr;
 }
 
-/// 事件接收端: 回调里立刻释放 payload, 只留下基准需要的计数与回执
+/// 事件接收端: 回调里立刻释放 payload, 只留下基准需要的计数与应答
 ///
 /// 事件 payload 归回调所有 (v4): 结构体与正文同在一块堆内存上, 用 agentxx_ffi_free
-/// 释放整块; 这里也顺便验证了"回调 free"这条契约在长跑里是稳定的 (上千条事件)
+/// 释放整块; 这里也顺便验证了"回调 free"这条约定在长跑里是稳定的 (上千条事件)
 struct FfiBenchEvents {
     /// 必须在 create 之前填好 (payload 由回调负责释放)
     void(AGENTXX_FFI_CALL* memFree)(const void*) = nullptr;
@@ -760,7 +760,7 @@ struct FfiBenchEvents {
     bool   stopped = false;
     size_t turnEnd = 0;
 
-    /// 回执: reqId → (ok, error.name, result JSON 文本)
+    /// 应答: reqId → (ok, error.name, result JSON 文本)
     struct Reply {
         bool        ok = false;
         std::string errorName;
@@ -770,7 +770,7 @@ struct FfiBenchEvents {
 
     std::map<uint64_t, Reply> replies;
 
-    /// 是否保留 `result` 段: 1k 次吞吐测量时关掉, 免得 JSON 转存成本盖过边界成本
+    /// 是否保留 `result` 段: 1k 次吞吐测量时关掉, 以免 JSON 转存成本盖过边界成本
     std::atomic<bool> keepResult{true};
 
     /// 增量事件计数 (事件吞吐子场景)
@@ -815,7 +815,7 @@ struct FfiBenchEvents {
         });
     }
 
-    /// 等某条调用的回执
+    /// 等某条调用的应答
     bool waitReply(uint64_t reqId, std::chrono::milliseconds timeout, Reply& out) {
         std::unique_lock<std::mutex> lock(mutex);
         const bool                   hit = cv.wait_for(lock, timeout, [this, reqId] {
@@ -864,7 +864,7 @@ struct FfiBenchEvents {
     );
 };
 
-/// C 回调: 按事件类型取计数/回执, 然后无条件释放 payload
+/// C 回调: 按事件类型取计数/应答, 然后无条件释放 payload
 void AGENTXX_FFI_CALL FfiBenchEvents::onEvent(
     int32_t        type,
     AgentxxString* payload,
@@ -962,7 +962,7 @@ std::size_t ffiEnvSize(std::string_view name, std::size_t def) {
     return def;
 }
 
-/// 一次 FFI 句柄: 提交 + 等回执 + 停止/销毁 (全部经 15 个导出符号调用)
+/// 一次 FFI 句柄: 提交 + 等应答 + 停止/销毁 (全部经 15 个导出符号调用)
 class FfiBenchHandle {
 public:
     FfiBenchHandle(const FfiBenchLib& lib, FfiBenchEvents& events) :
@@ -1044,7 +1044,7 @@ public:
         return reqId;
     }
 
-    /// 提交并等回执 (超时也算失败)
+    /// 提交并等应答 (超时也算失败)
     bool callOp(
         std::string_view            op,
         const neograph::json&       args,
@@ -1229,7 +1229,7 @@ void benchResourceFfi() {
         ffi.waitTurnEnd(baseline, std::chrono::seconds{10});
     }
 
-    /// 一轮真实对话: 提交输入 (等受理回执) → 等轮次结束
+    /// 一轮真实对话: 提交输入 (等受理应答) → 等轮次结束
     const auto runTurn = [&](const std::string& label) -> bool {
         const size_t baseline = events.turnEndCount();
         FfiBenchEvents::Reply reply;
@@ -1265,7 +1265,7 @@ void benchResourceFfi() {
     res0.note          = "FfiClientAgentIO over in-process Channel, dll loaded";
 
     {
-        // 上下文体积: 走 call("context.get") 的回执 (v3 的同步查询已删除)
+        // 上下文体积: 走 call("context.get") 的应答 (v3 的同步查询已删除)
         FfiBenchEvents::Reply reply;
         if (ffi.callOp("context.get", neograph::json::object(), reply) && reply.ok) {
             res0.llmBytes = reply.resultJson.size();
@@ -1373,7 +1373,7 @@ void benchResourceFfi() {
     reporter.addResource(res2);
     printResourceResult(res2);
 
-    // ---------------- P3: 调用吞吐 (C 边界 + 回执 + 事件回调) ----------------
+    // ---------------- P3: 调用吞吐 (C 边界 + 应答 + 事件回调) ----------------
     {
         constexpr size_t kCalls   = 1000;
         constexpr size_t kWarmup  = 20;
@@ -1418,7 +1418,7 @@ void benchResourceFfi() {
         resCall.privateMB  = memCall.privateMB;
         resCall.cpuIdlePct = -1.0;
         resCall.note       = note;
-        phaseTracker.mark("call_throughput", "1k 次 model.list 提交+回执完成");
+        phaseTracker.mark("call_throughput", "1k 次 model.list 提交+应答完成");
         reporter.addResource(resCall);
         printResourceResult(resCall);
     }
@@ -1507,7 +1507,7 @@ void benchResourceFfi() {
             reportDelta("delta_batch_off", off, 0);
             reportDelta("delta_batch_24ms", on, 24);
 
-            // 切回主模型, 后面的子场景用默认的对话链路
+            // 切回主模型, 后面的子场景用默认的对话流程
             ffi.callOp(
                 "model.select",
                 neograph::json{{"name", "bench-sim"}},
@@ -1519,7 +1519,7 @@ void benchResourceFfi() {
 
     // ---------------- P5: 首屏尾窗 (syncTailCount 0 vs 200) ----------------
     //
-    // 尾窗只在"接入一个已有长历史的会话"时起作用: 先用一个临时句柄 (会话落盘打开)
+    // 尾窗只在"接入一个已有长历史的会话"时起作用: 先用一个临时句柄 (会话存储打开)
     // 跑出长会话, 再用两个只有 syncTailCount 不同的句柄切到同一会话, 量同步体积与耗时
     {
         const auto tailDir = tmpDir / "tail";

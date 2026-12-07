@@ -86,7 +86,7 @@ inline uint32_t currentProcessId() {
 #endif
 }
 
-/// 归一化进程 id: 0 表示自身进程
+/// 规范化进程 id: 0 表示自身进程
 inline uint32_t normalizePid(uint32_t pid) {
     return (pid == 0) ? currentProcessId() : pid;
 }
@@ -242,7 +242,7 @@ inline ProcMemDetail sampleProcMemDetail(uint32_t pid = 0) {
 ///
 /// - 自身进程: `task_info(MACH_TASK_BASIC_INFO)` 给常驻/峰值常驻/虚拟大小;
 ///   `task_info(TASK_VM_INFO)` 的 `internal` 是"不与其它进程共享的字节",
-///   口径接近 `top` 显示的 RES-SHR (README 内存表用的就是这个); `phys_footprint`
+///   统计方式接近 `top` 显示的 RES-SHR (README 内存表用的就是这个); `phys_footprint`
 ///   是活动监视器"内存"列的值, 这里不单独记录
 /// - 其它进程: `proc_pidinfo(PROC_PIDTASKINFO)` 只给常驻/虚拟大小, 私有量按常驻计
 /// - PSS / 私有脏页 / 换出量没有对应接口, 保持 0; 堆统计用 `malloc_zone_statistics`
@@ -268,7 +268,7 @@ inline ProcMemDetail sampleProcMemDetail(uint32_t pid = 0) {
         if (::task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&vm),
                         &vmCount)
             == KERN_SUCCESS) {
-            // internal = 不与其它进程共享的字节 (口径接近 top 的 RES-SHR),
+            // internal = 不与其它进程共享的字节 (统计方式接近 top 的 RES-SHR),
             // external = 文件/共享映射字节; 与 resident_size 对不齐时以常驻为上限
             out.privateMB = static_cast<double>(vm.internal) / kMB;
             if (out.privateMB > out.rssMB) {
@@ -284,7 +284,7 @@ inline ProcMemDetail sampleProcMemDetail(uint32_t pid = 0) {
             out.privateMB = out.rssMB;
         }
 
-        // 线程数: task_threads 需要随后释放内核返回的数组
+        // 线程数: task_threads 返回的数组需要随后释放
         thread_act_array_t     threadList  = nullptr;
         mach_msg_type_number_t threadCount = 0;
         if (::task_threads(mach_task_self(), &threadList, &threadCount) == KERN_SUCCESS) {
@@ -558,7 +558,7 @@ inline void classifyMappedPath(
         kind = MemRegionKind::Exe;
         return;
     }
-    // 插件: .../exec/plugins/<插件目录>/xxx.dll —— 显示插件目录名, 与 Linux 侧口径一致
+    // 插件: .../exec/plugins/<插件目录>/xxx.dll —— 显示插件目录名, 与 Linux 侧一致
     const auto pluginsPos = lowerAscii(path).find("/plugins/");
     if (pluginsPos != std::string::npos) {
         std::string after = path.substr(pluginsPos + 9);

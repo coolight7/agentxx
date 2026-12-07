@@ -4,8 +4,8 @@
 /// - 有挂起的 HIL 中断询问时, 输入行优先作为当前询问的应答
 /// - 其余输入行以 '/' 开头解析为本地命令, 否则作为用户输入发送给 agent
 ///
-/// 调用模型: 每个本地命令都是一次 `await client.call(...)` (提交 + 回执),
-/// 因此命令之间天然有序 —— 上一条拿到回执才发下一条。
+/// 调用模型: 每个本地命令都是一次 `await client.call(...)` (提交 + 应答),
+/// 因此命令之间天然有序 —— 上一条拿到应答才发下一条。
 library;
 
 import 'dart:async';
@@ -41,7 +41,7 @@ class CliRenderer {
   /// thinking_token 流式着色状态机 (避免逐 token 包裹转义序列)
   bool _inThinking = false;
 
-  /// 是否打印调用回执 (命令模式下由 REPL 自行打印; 默认只报失败)
+  /// 是否打印调用应答 (命令模式下由 REPL 自行打印; 默认只报失败)
   bool verboseResults = false;
 
   void render(AgentEvent event) {
@@ -108,18 +108,18 @@ class CliRenderer {
         stdout.writeln(Ansi.paint(
             '[完全授权: ${event.fullAuth ? '开' : '关'}]', Ansi.gray));
       case PluginDataEvent():
-        // 插件数据透传展示 (截断避免刷屏)
+        // 插件数据原样传递展示 (截断避免刷屏)
         final raw = const JsonEncoder.withIndent('  ').convert(event.raw);
         stdout.writeln(Ansi.paint('[插件数据] ', Ansi.magenta) +
             (raw.length > 400 ? '${raw.substring(0, 400)}…' : raw));
       case HostToolCallEvent():
         stdout.writeln(Ansi.paint(
-            '▶ 宿主工具调用 ${event.name} (callId=${event.callId}): '
+            '▶ 嵌入方工具调用 ${event.name} (callId=${event.callId}): '
             '${_oneLine(event.argsJson, maxChars: 200)}',
             Ansi.magenta));
       case HostToolCanceledEvent():
         stdout.writeln(Ansi.paint(
-            '⚠ 宿主工具调用 ${event.callId} 已取消 (${event.reason})', Ansi.yellow));
+            '⚠ 嵌入方工具调用 ${event.callId} 已取消 (${event.reason})', Ansi.yellow));
       case ErrorEvent():
         _endThinking();
         stdout.writeln(Ansi.paint(
@@ -351,7 +351,7 @@ class CliRepl {
     } else {
       stdout.writeln();
       stdout.writeln(Ansi.paint('❓ 需要补充输入 (${e.interruptName})', Ansi.magenta));
-      // 内容块 (text/markdown) 由描述驱动; 行式宿主直接打印文本
+      // 内容块 (text/markdown) 由描述驱动; 行式程序直接打印文本
       for (final line in e.contentLines) {
         stdout.writeln('   $line');
       }
@@ -555,7 +555,7 @@ class CliRepl {
             stdout.writeln(Ansi.paint('已重命名当前会话', Ansi.gray));
           }
         case 'compact':
-          stdout.writeln(Ansi.paint('正在压缩上下文 (回执在压缩结束后到)…', Ansi.gray));
+          stdout.writeln(Ansi.paint('正在压缩上下文 (应答在压缩结束后到)…', Ansi.gray));
           final result = await client.compact();
           stdout.writeln(Ansi.paint(
               '压缩完成 (ok=${result['ok'] ?? '?'})', Ansi.gray));
@@ -672,7 +672,7 @@ class CliRepl {
   /sessions                 列出持久化会话 (需开启会话持久化)
   /switch <sessionId>       切换到指定会话
   /rename <标题>            重命名当前会话
-  /compact                  压缩当前会话上下文 (等压缩结束才回执)
+  /compact                  压缩当前会话上下文 (等压缩结束才应答)
   /context                  查看当前 LLM 上下文消息
   /page [count]             按页拉取展示历史 (默认 20 条)
   /batch [off|<毫秒>]       增量合批开关 (默认关闭; 建议 16~32ms)

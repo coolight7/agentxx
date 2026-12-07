@@ -2,7 +2,7 @@
 
 /// QQ 平台实现: 网关事件 → `InboundEvent`; `OutboundMessage` → openapi
 ///
-/// 归一化的全部平台字段集中在本文件 (见 `resource/history/chatbot/plan.md` §12.1
+/// 规范化的全部平台字段集中在本文件 (见 `resource/history/chatbot/plan.md` §12.1
 /// 的风险对策: 解析失败只丢该条并 warn, 不影响连接)。
 #include "../../chatbot_config.h"
 #include "../platform.h"
@@ -58,7 +58,7 @@ public:
 
 private:
 
-    /// 一条网关事件 → 归一化; 解析失败返回 false
+    /// 一条网关事件 → 规范化; 解析失败返回 false
     ///
     /// 真正的字段解析在 `qq_normalize.cpp` (纯函数, 不碰网络, 便于用真实事件做回归);
     /// 本方法负责提供/写回自己的身份表并统计 @ 判定依据 (因此不是 const)

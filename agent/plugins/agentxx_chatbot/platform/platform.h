@@ -27,7 +27,7 @@ struct ChatbotNet;
 
 /// 平台回调入口 (由调度层实现, 平台实现持有引用)
 struct PlatformEventSink {
-    /// 收到一条已归一化的消息
+    /// 收到一条已规范化的消息
     std::function<void(InboundEvent)> onInbound;
     /// 连接状态变化 (原因用于日志与 `chatbot_status`)
     std::function<void(PlatformState, std::string)> onStateChanged;

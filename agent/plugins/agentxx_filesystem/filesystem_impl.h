@@ -104,18 +104,18 @@ inline std::string wsAbs(const std::string& workDir, const std::string& path) {
 // 两个会话(或同一会话的两次工具调用) 并发改同一文件时互相覆盖 (丢失更新)。
 //
 // 形状与边界:
-// - 表是按路径的短生命周期门闩, **不属于插件实例状态**: 同一动态库内所有实例共享
+// - 表是按路径的短生命周期锁, **不属于插件实例状态**: 同一动态库内所有实例共享
 //   同一张表 —— 这正是需要的行为 (两个 agent 实例写同一文件同样要排队);
 // - 表项只保存 `mutex + locked 标记 + 引用计数`, 引用计数归零且未加锁时立即删除,
 //   不会随"历史上访问过的路径数"增长 (见 [pathLockStats] 的 entries 计数);
 // - 同步执行体用阻塞等待, 协程执行体用 1ms 间隔的 try-lock 轮询 (单个文件操作通常
 //   在毫秒级, 轮询次数可忽略); 两者共用同一个 locked 标记, 因此不会同时进入;
-// - 只读操作 (list/read/glob/grep) 不加门闩: 它们本就声明并行安全, 且门闩只解决
+// - 只读操作 (list/read/glob/grep) 不加锁: 它们本就声明并行安全, 且锁只解决
 //   "写-写/写-改" 冲突, 读到的中间态由调用方的调用顺序决定。
 // ---------------------------------------------------------------------------
 
-/// 规范化路径键: 已存在部分解析软链接/`..` (weakly_canonical), 其余按词法归一
-/// - 同一文件的不同写法 (相对/绝对/`..`/软链接) 归一到同一把门闩
+/// 规范化路径键: 已存在部分解析软链接/`..` (weakly_canonical), 其余按词法规范化
+/// - 同一文件的不同写法 (相对/绝对/`..`/软链接) 统一到同一把锁
 inline std::string pathLockKey(std::string_view absolutePath) {
     auto            p = utilxx_base::utf8ToPath(std::string{absolutePath});
     std::error_code ec;
@@ -128,7 +128,7 @@ inline std::string pathLockKey(std::string_view absolutePath) {
     return utilxx_base::pathToUtf8Generic(canonical);
 }
 
-/// 路径门闩表 (进程内按动态库共享)
+/// 路径锁表 (进程内按动态库共享)
 class PathLockTable {
 public:
 
@@ -160,7 +160,7 @@ public:
         Lease(const Lease&)            = delete;
         Lease& operator=(const Lease&) = delete;
 
-        /// 是否真正持有门闩 (暂不支持超时, 恒为 true; 保留接口便于将来扩展)
+        /// 是否真正持有锁 (暂不支持超时, 恒为 true; 保留接口便于将来扩展)
         bool ownsLock() const noexcept {
             return entry_ != nullptr;
         }
@@ -227,7 +227,7 @@ private:
     std::map<std::string, std::shared_ptr<Entry>, std::less<>> table_;
 };
 
-/// 同步获取路径门闩 (阻塞直到拿到)
+/// 同步获取路径锁 (阻塞直到拿到)
 inline std::shared_ptr<PathLockTable::Lease> lockPathBlocking(const std::string& absolutePath) {
     const auto                            key   = pathLockKey(absolutePath);
     std::shared_ptr<PathLockTable::Entry> entry = PathLockTable::instance().acquireEntry(key);
@@ -243,7 +243,7 @@ inline std::shared_ptr<PathLockTable::Lease> lockPathBlocking(const std::string&
     }
 }
 
-/// 协程获取路径门闩 (等待时按 1ms 间隔重试)
+/// 协程获取路径锁 (等待时按 1ms 间隔重试)
 inline asio::awaitable<std::shared_ptr<PathLockTable::Lease>> lockPathAsync(std::string absolutePath
 ) {
     const auto                            key      = pathLockKey(absolutePath);
@@ -264,7 +264,7 @@ inline asio::awaitable<std::shared_ptr<PathLockTable::Lease>> lockPathAsync(std:
     }
 }
 
-/// 路径门闩表统计 (测试用: entries 应当在使用结束后回到 0)
+/// 路径锁表统计 (测试用: entries 应当在使用结束后回到 0)
 inline PathLockTable& pathLockTable() {
     return PathLockTable::instance();
 }
@@ -1078,7 +1078,7 @@ inline ToolResult fileWriteExecuteImpl(
 
     std::ofstream stream;
     auto          path = utilxx_base::utf8ToPath(filepath);
-    // 按规范化路径排队: 存在性检查与写入必须相对其它写者原子
+    // 按规范化路径排队: 检查是否存在与写入必须相对其它写者原子
     auto pathLease = detail::lockPathBlocking(filepath);
     if (false == overwrite && std::filesystem::exists(path)) {
         throw std::runtime_error{"File already exist. Set `overwrite` = true if want to overwrite."
@@ -1126,7 +1126,7 @@ struct EditSegment {
     std::string oldStr;
     std::string newStr;
     /// 该段新旧文本相同 (不改动任何字符): 只记警告并跳过, 不当作错误
-    /// (在换行符归一化之后判定, 因此 CRLF/LF 写法差异导致的"看起来不同"也归入此类)
+    /// (在换行符规范化之后判定, 因此 CRLF/LF 写法差异导致的"看起来不同"也归入此类)
     bool unchanged = false;
 };
 
@@ -1238,7 +1238,7 @@ inline std::vector<EditSegment> parseEditSegments(const utilxx_base::Json& argum
 }
 
 /// 标出 `old_str` 与 `new_str` 相同的段 ([EditSegment::unchanged])
-/// - 参数应当是已做好换行符归一化的段 (CRLF/LF 写法差异也归入"未改动")
+/// - 参数应当是已做好换行符规范化的段 (CRLF/LF 写法差异也归入"未改动")
 /// - `unchangedSegments` 依次收到这些段的 1 基段号 (结果文本的警告用)
 ///
 /// - `return` 真正会改动文本的段数 (0 = 不需读盘/写盘)
@@ -1826,7 +1826,7 @@ inline ToolResult fileGrepExecuteImpl(
 
     /// 加载并预处理文本文件: 跳过二进制文件 (含 NUL 字节), 非 UTF-8 编码
     /// (GBK 等) 转换为 UTF-8, 转换失败视为非文本跳过。额外统一 CRLF -> LF
-    /// (归一化仅作用于本次搜索的内存副本, 不修改原文件)
+    /// (规范化仅作用于本次搜索的内存副本, 不修改原文件)
     /// 超过 `max_file_size_mb` 的文件在读入前跳过并计数 (见 [skippedTooLarge])
     size_t skippedTooLarge    = 0;
     auto   loadSearchableText = [&](const std::string& filepath) -> std::optional<std::string> {
@@ -1955,7 +1955,7 @@ inline ToolResult fileGrepExecuteImpl(
     // 保证单文件仅输出一次: files_with_matches 单行、content 模式单组头,
     // max_count_per_file 对并集生效); 两者都为空已在入口拒绝
 
-    /// 文件内两种模式命中区间的统一表示 (对齐 XXRegexMatchResult 语义)
+    /// 文件内两种模式命中区间的统一表示 (与 XXRegexMatchResult 语义一致)
     struct MatchRange {
         size_t start;
         size_t end;
@@ -2016,7 +2016,7 @@ inline ToolResult fileGrepExecuteImpl(
             continue;
         }
 
-        // 合并重叠区间 (对齐 XXRegex match 语义: 仅真正重叠的合并, 相邻不合并),
+        // 合并重叠区间 (与 XXRegex match 语义一致: 仅真正重叠的合并, 相邻不合并),
         // 使并集区间互不重叠、计数/行输出不重复
         std::sort(ranges.begin(), ranges.end(), [](const MatchRange& a, const MatchRange& b) {
             return a.start != b.start ? a.start < b.start : a.end < b.end;
@@ -2634,9 +2634,9 @@ inline asio::awaitable<ToolResult>
     auto content   = arguments.value<std::string>("content", std::string{});
     auto overwrite = arguments.value<bool>("overwrite", false);
 
-    // 存在性检查与父目录创建: 快速元数据操作, 与原实现一致内联执行
+    // 检查是否存在与创建父目录: 快速元数据操作, 与原实现一致内联执行
     auto path = utilxx_base::utf8ToPath(filepath);
-    // 按规范化路径排队: 存在性检查与写入必须相对其它写者原子
+    // 按规范化路径排队: 检查是否存在与写入必须相对其它写者原子
     auto pathLease = co_await detail::lockPathAsync(filepath);
     if (false == overwrite && std::filesystem::exists(path)) {
         throw std::runtime_error{"File already exist. Set `overwrite` = true if want to overwrite."
@@ -2680,7 +2680,7 @@ inline asio::awaitable<ToolResult>
 }
 
 /// agentxx_filesystem_edit 执行体协程版 (原 FilesystemEditTextFileTool::execute_async)
-/// - 异步读完整文件 → UTF-8/LF 归一化 → 按段顺序替换 → 原子写 (同目录临时文件 +
+/// - 异步读完整文件 → UTF-8/LF 规范化 → 按段顺序替换 → 原子写 (同目录临时文件 +
 ///   rename 覆盖), 与同步版行为一致
 inline asio::awaitable<ToolResult>
     fileEditExecuteAsyncImpl(const utilxx_base::Json& arguments, const std::string& workDir) {

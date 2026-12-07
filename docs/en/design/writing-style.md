@@ -75,14 +75,45 @@ to use instead.
 | 旗标 / 旁路 / 闭环 | 标记, 绕过, 完整流程 | |
 | 感知度 / 方法论 / 点线面 / 体验度量 / 信息屏障 | Describe the concrete content | |
 | 鲁棒性 / 心智 / 卡点 / 打法 / 复盘 / 拉齐 / 生态位 | 稳定性, 认知负担, 阻塞点, 做法, 回顾, 保持一致, 定位 | |
+| 矩阵 | 清单, 组合, 支持情况 | Write "平台支持" for a platform matrix, "场景清单" for a scenario matrix |
+| 归一 / 归一化 | 规范化, 统一为 | Not for paths or values; numeric and image normalization (0..1 normalization, mean/std normalization, normalized distance) keeps its wording |
+| 语义对齐 / 已对齐 | 语义一致, 已与…一致, 已提供 | `对齐` itself stays for text and memory layout |
+| 收敛 | 集中到一处, 合并, 减少 | Numeric iteration terms (convergence check, convergence threshold) stay |
+| 存在性 | 是否存在 | "Path existence check" becomes "check whether the path exists" |
+| 可观测性 | 监控与诊断 | The umbrella term for metrics and diagnostic bundles |
+| 平台化 | 按平台改写 | For example rewriting library file extensions per platform |
+| 拆解 | 拆分 | |
+| 大概率 | 通常 | |
+| 东西 | 内容, 对象, 注册项, 数据 | Use a concrete noun instead of "this thing" |
+| 免得 | 以免 | |
+| 顺手 | 同时, 一并 | |
+| 弄坏 / 弄错 / 弄反 | 破坏, 写错, 写反 | |
+| 踩坑 / 踩过的坑 | 遇到问题, 容易出问题 | |
 
 ### 1.2 Wording We Keep
 
 - "兜底" (fallback): a common Chinese word; use it as is, including "兜底发送" for `fallbackReply`.
 - "埋点" (feature point): `agentxx.agent.point.*` is a defined concept; keep using it.
+- "对齐" (align): an ordinary word for text and memory layout, such as byte alignment, left
+  alignment, scrolling a row to the top, or keeping a request prefix identical.
+- "归一化": numeric and image normalization, such as 0..1 normalization or normalized distance.
+- "收敛判定" / "收敛检测" / "收敛阈值": fixed terms in training and iteration.
+- "可见性", "结构化", "序列化": ordinary technical words.
 - "挂载", "句柄", "回调", "投递", "序列化", "幂等", "复用": ordinary developer words.
 - "事件中心", "后台任务", "展示历史", "功能埋点", "界面描述层": project concepts. Write the full
   name when they first appear.
+
+### 1.3 Parentheses and Tone
+
+Parentheses hold a unit, a value range, a short note after `=`, or a very short clarification, for
+example `(milliseconds)`, `(default 8)`, `(0 means unlimited)`. Do not write:
+
+- a whole sentence in parentheses, especially one that needs nested parentheses; move it into the
+  sentence or drop it, because the comment already says what the code does;
+- a restatement such as "that is, ..." inside parentheses;
+- colloquial Chinese wording (东西, 顺手, 免得, 弄坏, 搞定); write 内容, 同时, 以免, 破坏, 完成;
+- direct address to the reader ("note that", "never do this"); state the constraint as a plain
+  sentence, for example "do not wait here".
 
 ## 2. Code Comments
 

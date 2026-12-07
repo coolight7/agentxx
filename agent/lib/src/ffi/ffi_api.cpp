@@ -241,7 +241,7 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_strdup_n(const AgentxxStringView* s, Agentx
     }
     out->data = nullptr;
     out->size = 0;
-    // 空视图 (NULL / 长度为 0) 归一为空输出: 不分配单字节空串, 免得调用方
+    // 空视图 (NULL / 长度为 0) 统一为空输出: 不分配单字节空串, 以免调用方
     // 把“有指针但 size=0”当成错误写法
     if (s == nullptr || s->data == nullptr || s->size == 0) {
         return AGENTXX_FFI_OK;

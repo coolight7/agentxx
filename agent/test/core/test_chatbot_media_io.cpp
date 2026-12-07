@@ -457,7 +457,7 @@ private:
         return rc;
     }
 
-    /// 完成回调的副本 (回调与 user_data 是调用方栈上的东西, 调用返回就失效)
+    /// 完成回调的副本 (回调与 user_data 是调用方栈上的对象, 调用返回就失效)
     struct DoneCopy {
         PluginxxOperatorCallback cb    = nullptr;
         void*                     cbUd  = nullptr;

@@ -370,7 +370,7 @@ memory:
 # - args:    插件参数 json (整体传递给插件, 主程序不解析其字段语义;
 #            参数含义由插件自行定义)
 # - config:  插件配置文件所在目录或文件路径 (可指向文件或目录;
-#            支持 `~`/`${VAR}`/相对路径, 归一化为绝对路径后透传给插件,
+#            支持 `~`/`${VAR}`/相对路径, 规范化为绝对路径后原样传给插件,
 #            插件经 `agentxx.agent.config` / `agentxx.client.self` 的
 #            `get_plugin_config_path` 查询; 为空表示未指定)
 # - 依赖排序: 加载时按 manifest depends 拓扑排序 (脚本插件须在引擎之后,

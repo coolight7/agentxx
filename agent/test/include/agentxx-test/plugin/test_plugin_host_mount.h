@@ -9,7 +9,7 @@ namespace asio = ::boost::asio;
 namespace agentxx {
 namespace test {
 
-/// 一主程序多 agent 挂载 (阶段 F 的挂载矩阵)
+/// 一主程序多 agent 挂载 (阶段 F 的挂载组合)
 ///
 /// 覆盖: 插件只加载一次 / 多个 agent 各自挂载、工具隔离、提示词只影响本 agent、
 /// 通知只在本 agent 派发、事件订阅按挂载分开并在拆挂载时撤销、重复挂载幂等、

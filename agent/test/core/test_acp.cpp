@@ -330,7 +330,7 @@ void test_acp_server_stdio() {
 }
 
 /// 各会话工作目录彼此独立: 同一 agent 的多个 session/new 可分别绑定不同
-/// cwd, getSessionWorkDir 按会话隔离取值 (相对路径按进程 cwd 归一为绝对路径)
+/// cwd, getSessionWorkDir 按会话隔离取值 (相对路径按进程 cwd 统一为绝对路径)
 void test_acp_server_stdio_session_cwd() {
     auto agent = makeTestAgent("test-acp-session-cwd");
     json info{
@@ -370,7 +370,7 @@ void test_acp_server_stdio_session_cwd() {
     auto sidB = responses[1]["result"]["sessionId"].get<std::string>();
     XX_TEST_EXPECT_TRUE(sidA != sidB);
 
-    // 会话 A 绑定 /tmp; 会话 B 相对路径 "." 归一为进程启动 cwd —— 两会话互不影响
+    // 会话 A 绑定 /tmp; 会话 B 相对路径 "." 统一为进程启动 cwd —— 两会话互不影响
     XX_TEST_EXPECT_EQ(
         agent->getContext()->getSessionWorkDir(sidA),
         utilxx_base::toCurrentSystemAbsolutePath("/tmp")

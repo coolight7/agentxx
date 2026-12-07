@@ -57,7 +57,7 @@ std::string_view uiInstancePluginId(std::string_view instanceName) {
     return instanceName;
 }
 
-/// 短名归一为全名 `plugin.<插件 id>.<短名>`
+/// 短名统一为全名 `plugin.<插件 id>.<短名>`
 /// - 已带自己的命名空间前缀 → 原样;
 /// - 带别人的前缀 → 空串 (拒绝);
 /// - 没前缀 → 补上。
@@ -879,7 +879,7 @@ bool ClientPluginManager::requestUiContentRefresh(std::string_view fullId) {
     if (fullId.empty()) {
         return false;
     }
-    // 先按快照确认内容存在 (任意线程读快照), 免得每次都往 io 线程投一条无用任务
+    // 先按快照确认内容存在 (任意线程读快照), 以免每次都往 io 线程投一条无用任务
     bool exists = false;
     if (auto snapshot = uiContentSnapshot()) {
         for (const auto& content : snapshot->contents) {

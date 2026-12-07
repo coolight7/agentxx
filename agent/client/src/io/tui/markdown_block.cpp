@@ -46,7 +46,7 @@ Element renderPlainText(std::string_view content, Color color) {
 }
 
 /// 估算 markdown 渲染高度 (行), 与 renderMarkdown (cmark-gfm + DomBuilder)
-/// 的渲染语义对齐 (仅用于未进入视口的消息; 进入视口后实测修正)。
+/// 的渲染语义一致 (仅用于未进入视口的消息; 进入视口后实测修正)。
 ///
 /// 背景: estimateLines 把每个 \n 都当硬换行, 但 DomBuilder 对普通段落把段内
 /// 单个换行 (cmark softbreak) 合并为空格, 段落只按宽度折行 (仅空行分隔的

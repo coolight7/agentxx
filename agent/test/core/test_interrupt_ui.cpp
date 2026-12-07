@@ -554,7 +554,7 @@ void test_result_contract_helpers() {
         1.5
     );
 
-    // 非对象 values 归一化: 空对象 (未应答语义)
+    // 非对象 values 规范化: 空对象 (未应答语义)
     const auto empty = makeInterruptResult(Json::array());
     XX_TEST_EXPECT_TRUE(empty["values"].is_object());
     XX_TEST_EXPECT_TRUE(empty["values"].empty());

@@ -13,7 +13,7 @@
 /// 登记等待 (值被投递进会话); 广播面只做"某频道的值变了", 收到值之后怎么用由订阅方决定。
 ///
 /// 挂载配置 (可选): `{"logRounds": true}` —— 每收到一次轮次通知写一条日志
-/// (默认只在第一次写, 免得刷屏)。
+/// (默认只在第一次写, 以免刷屏)。
 #include "agentxx/plugin/api/agentxx_broadcast_ids.h"
 #include "agentxx/plugin/api/plugin_api.h"
 #include "agentxx/plugin/api/plugin_guard.h"

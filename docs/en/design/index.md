@@ -105,7 +105,7 @@ Rich suite of tools organized by functional categories. Core programming utiliti
 | | `agentxx_get_system_core_info` | Retrieves CPU (utilization and logical core count), memory, and GPU utilization metrics (Windows / Linux / Android / macOS). |
 | **UI Control** | `agentxx_ui_control_keyboard_mouse` | Mouse and keyboard automation on Windows (Windows only; provided by the `agentxx_computer_use` plugin, depends: screen_capture). |
 | **Screen Capture** | `agentxx_screen_capture` | Screen capture and streaming (Windows only). |
-| **Audio Stream** | `agentxx_audio_stream` | System/application/microphone audio capture (**skipped on all platforms**: WASAPI implementation not enabled, stub only; see platform matrix in plugins.md). |
+| **Audio Stream** | `agentxx_audio_stream` | System/application/microphone audio capture (**skipped on all platforms**: WASAPI implementation not enabled, stub only; see platform support in plugins.md). |
 | **Text Selection Monitor** | `agentxx_text_selection_monitor` | System-wide text selection event stream (Windows UIAutomation only). |
 | **JS Execution** | `example_js_execute_command` | Executes JS code via QuickJS (depends: `interpreter.js` capability of `agentxx_javascript_engine`). |
 
@@ -402,7 +402,7 @@ Parent Agent LLM calls agentxx_subagent (single task = tasks array with 1 item, 
   back after compaction; the client shows "( no data )" until the server has reported any usage.
 - Plugin Info section injection: Client plugins register content on the `info` slot (a title plus `{"blocks":[…]}`) and it is rendered into the sidebar Info tab below the component list, straight from the client plugin content snapshot.
 - **Modular TUI Rendering**: Message list, sidebar, overlays, and diff tools are cleanly split into dedicated source files.
-- **LazyScrollable (Flutter ListView.builder Paradigm)**: Message lists use a lazy virtual rendering architecture—describing lists via `itemCount`, `itemKey`, `estimateHeight`, and `buildItem` callbacks. Only viewport-intersecting children are constructed, laid out, and painted. Constructed children are cached in a bounded LRU cache (budgeted by both item count and source byte size), purging off-screen messages to decouple memory consumption from conversation length. Off-screen items utilize estimated heights, updated with measured heights upon entering view. Cache invalidation keys leverage message pointers combined with cheap O(1) mutations (`TUISharedState::mutableMessage`), avoiding expensive per-frame full-text hashing. Two-phase layout: builds and measures visible children (correcting estimated total heights) before calculating unified positioning, eliminating 1-line layout jitter during token streaming.
+- **LazyScrollable (Flutter ListView.builder Paradigm)**: Message lists use a lazy virtual rendering architecture—describing lists via `itemCount`, `itemKey`, `estimateHeight`, and `buildItem` callbacks. Only viewport-intersecting children are constructed, laid out, and painted. Constructed children are cached in a bounded LRU cache (budgeted by both item count and source byte size), purging off-screen messages to decouple memory consumption from conversation length. Off-screen items utilize estimated heights, updated with measured heights upon entering view. Cache invalidation keys use message pointers combined with cheap O(1) mutations (`TUISharedState::mutableMessage`), avoiding expensive per-frame full-text hashing. Two-phase layout: builds and measures visible children (correcting estimated total heights) before calculating unified positioning, eliminating 1-line layout jitter during token streaming.
 - **TUILogSink**: Diverts `XX_LOG` output directly into the TUI right-hand log panel.
 - **CLI Mode**: Streamlined stdin/stdout terminal interaction.
 
@@ -1881,7 +1881,7 @@ EventBus (Event Bus)
   - `PluginBase` state base + `Task<T>` coroutines + awaiters (`sleep`/`yield`/`offload`/`call_tool`/`invoke_cap`) + registration family (`tool`/`hook`/`capability`/`spawn`).
 - Three Hard Rules for Multi-Instance Safety: No mutable global statics / State recovered via `user_data` closures / Cache interface tables in instance contexts.
 - Export control: `-fvisibility=hidden` + version script whitelist (`PLUGINXX_EXPORT`).
-- Platform matrix: Evaluated at the start of each plugin's `CMakeLists.txt` via `plugin_platform_support.cmake`.
+- Platform support: Evaluated at the start of each plugin's `CMakeLists.txt` via `plugin_platform_support.cmake`.
 - Utility reuse: Built-in plugins link statically against `cxx_utilxx_base` / `cxx_utilxx` (symbols hidden without conflict); the host-only `sqlite` / `settings_db` helpers stayed in `agentxx/util/`.
 
 ---

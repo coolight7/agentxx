@@ -38,7 +38,7 @@ using utilxx_base::Json;
 
 namespace {
 
-/// 子串存在性 (纯文本降级断言用)
+/// 判断子串是否出现 (纯文本降级断言用)
 bool has(std::string_view haystack, std::string_view needle) {
     return haystack.find(needle) != std::string_view::npos;
 }

@@ -109,7 +109,7 @@ static std::string getExecutableDir() noexcept {
     return std::filesystem::path(buf).parent_path().generic_string();
 #elif XX_IS_MACOS_D || XX_IS_IOS_D
     // macOS/iOS: _NSGetExecutablePath 返回的路径可能含符号链接/相对段,
-    // 经 weakly_canonical 归一化为绝对路径后取目录
+    // 经 weakly_canonical 规范化为绝对路径后取目录
     uint32_t size = 0;
     (void)::_NSGetExecutablePath(nullptr, &size);
     std::vector<char> buf(size + 1, '\0');
@@ -338,7 +338,7 @@ static std::string extractTokenFromUrl(std::string& url) {
 /// 应用运行侧共享的插件列表 (yaml `plugin.list`)
 /// - **两侧都用**: 同一个文件里写全部插件, 由条目的 `sides` 决定哪个进程去加载
 ///   (`agent` = 服务端, `client` = 界面端, `auto` = 有对应入口就加载)
-/// - 本函数只做路径归一化, 不判断运行侧 (过滤发生在两个插件管理器里)
+/// - 本函数只做路径规范化, 不判断运行侧 (过滤发生在两个插件管理器里)
 static void applyPluginListConfig(
     std::shared_ptr<agentxx::agent::AgentConfig>&            config,
     const YamlAppConfig&                                     yamlCfg,
@@ -347,7 +347,7 @@ static void applyPluginListConfig(
     // 插件配置 (yaml `plugin.list` 段): 相对路径按程序工作目录解析为绝对路径
     // (与 skill/memory 一致; BaseAgent::init 按此加载, 拓扑排序见 PluginManager)
     // - path 前缀 `builtin://` 为内置插件简写, 保留原样不做文件路径解析
-    // - config 支持 `~` 展开与相对路径解析 (可指向文件或目录), 归一化后原样转发
+    // - config 支持 `~` 展开与相对路径解析 (可指向文件或目录), 规范化后原样转发
     auto resolvePluginPath = [&](std::string_view p) -> std::string {
         if (p.starts_with("builtin://")) {
             return std::string{p};
@@ -952,7 +952,7 @@ Options:
     //   按键归并; skill/memory/permission 白黑名单追加合并; .env 同名舍弃 base 值)
     // - 只加载一层 base (base 内的 data_dir 不再向下查找)
     if (configExplicit && !std::filesystem::exists(configPath)) {
-        // 显式 --config 指定的文件不存在: 大概率是路径拼写错误, 直接报错
+        // 显式 --config 指定的文件不存在: 通常是路径拼写错误, 直接报错
         XX_LOGE("[Config] Config file not found: {}", configPath);
         return 1;
     }
@@ -1245,7 +1245,7 @@ Options:
         );
     }
 
-    // 配置校验: 结构/语义 + 路径存在性与权限组合
+    // 配置校验: 结构/语义 + 路径是否存在 + 权限组合
     // - 致命问题 (无可用模型 / 必需绝对路径写错 / 持久化目录不可用) 在此终止启动
     // - 警告照常启动 (内存降级、会被夹取的取值、白黑名单重复等)
     // - 远程 client 不校验: 本进程没有模型与资源路径可校验 (服务端启动时已校验)

@@ -120,7 +120,7 @@ inline std::string depsJsonOf(const std::vector<std::string>& deps) {
 
 /// 提交一份内容: 先声明项、再内容; 内容没注册上就把声明项撤掉
 ///
-/// 工具行与其它内容都走这一条, 免得每处各写一遍提交与回滚。
+/// 工具行与其它内容都走这一条, 以免每处各写一遍提交与回滚。
 template<typename Ctx>
 inline asio::awaitable<bool> clientSubmitContentAsync(
     Ctx&                ctx,
@@ -637,7 +637,7 @@ struct ContentSpec {
     /// 生成函数: 拿到的 `ctx` 只含 [deps] 的变量, 往 `out` 里写界面文档
     ///
     /// 不写就是"只推不算": 生成函数回最近一次 [Content::publish] 的文档
-    /// (状态由别的线程更新时用这个, 免得在插件执行线程上跨线程读别人的状态)。
+    /// (状态由别的线程更新时用这个, 以免在插件执行线程上跨线程读别人的状态)。
     std::function<void(const utilxx_base::Json& ctx, utilxx_base::Json& out)> generate;
 };
 
@@ -1193,7 +1193,7 @@ public:
         const std::string json = j.dump();
         auto              sv   = PluginStringView::from(json.data(), json.size());
         auto              tid  = PluginStringView::from(toolCallId.data(), toolCallId.size());
-        // 只提交不等结果: 装饰不是调用方要判断成败的东西 (失败在主程序侧记日志)
+        // 只提交不等结果: 装饰不是调用方要判断成败的操作 (失败在主程序侧记日志)
         const bool submitted = clientTableCall(
             host,
             iface,

@@ -502,7 +502,7 @@ asio::awaitable<void> ControlPlane::handleFallback(
             co_return;
         }
 
-        // 三种请求体归一到一次命令调用 (与插件接口共用同一份解析)
+        // 三种请求体统一到一次命令调用 (与插件接口共用同一份解析)
         auto request = normalizeCommandRequest(wrapper);
         if (!request.errorCode.empty()) {
             utilxx_base::Json body = utilxx_base::Json::object();

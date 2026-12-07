@@ -17,7 +17,7 @@
 | ARC-1 | 核心边界可执行检查 | 已实施 | `agent/test/core/test_boundaries.cpp`（测试模块 `boundaries`） |
 | ARC-2 | 目录级规则文件 | 已实施 | `agent/{lib,client,plugins,test}/AGENTS.md` |
 | ARC-3 | 加载清单和启动断言 | 已实施 | `agent/lib/src/agent/base_agent.cpp`（`InitStep` 清单 + `verifyStartupAssembly`） |
-| ARC-5 | 分阶段关闭与后台任务结束 | 已实施（不等待轮次） | `util/task_scope.{h,cpp}` + `BaseAgent::shutdownAsync`（停止输入 → 后台任务取消收敛 → 关插件 → 刷盘）+ `AgentContext::markShuttingDown`；模块 `task_scope`、`shutdown_stages` |
+| ARC-5 | 分阶段关闭与后台任务结束 | 已实施（不等待轮次） | `util/task_scope.{h,cpp}` + `BaseAgent::shutdownAsync`（停止输入 → 后台任务取消与收尾 → 关插件 → 刷盘）+ `AgentContext::markShuttingDown`；模块 `task_scope`、`shutdown_stages` |
 | ARC-6 | 生效加载快照（启动日志 + `--dump-config`） | 已实施（限定范围） | `agent/lib/{include/agentxx/agent,src/agent}/assembly_snapshot.*`（配置侧 + 运行侧快照、渲染、启动日志）+ `agent/client/main.cpp` 的 `--dump-config`；模块 `assembly_snapshot`、`assembly_snapshot_io` |
 | ARC-7 | 新能力不进入核心框架 | 已实施（纪律） | `agent/lib/AGENTS.md` |
 | ARC-8 | 处理方使用窄接口（试点） | 部分实施（试点结论：不新增一层） | 现有等价窄接口：上下文 `nodes/session_context.h`（读/写入口 + 影子通道刷新）、权限走总线服务 `service.permission.check/reverify`、工具注册 `agentxx_agent_tools` 表 + `ToolAssemblyRecord`、子代理 `service.subagent`（`AgentHost::spawnBatch`）；四处都有测试替身用例（`prompt_stability_io` / `permission` / `assembly_snapshot_io` / `subagent_bus`），再包一层 C++ 窄视图属重复抽象，故不新增 |
@@ -38,7 +38,7 @@
 
 | 编号 | 内容 | 状态 | 代码位置 / 验收 |
 |---|---|---|---|
-| PRM-1 | stablePrefix / dynamicSuffix | 已实施 | `agent/context.cpp`（稳定段含运行时稳定附加段: 记忆文件/技能清单拼进 system 消息末尾，随前缀命中缓存）+ `nodes/modelcall.cpp`（末尾动态消息仅预留给插件/今后功能 + 稳定段哈希 + 动态段存在性告警）；模块 `prompt_stability`、`prompt_stability_io` |
+| PRM-1 | stablePrefix / dynamicSuffix | 已实施 | `agent/context.cpp`（稳定段含运行时稳定附加段: 记忆文件/技能清单拼进 system 消息末尾，随前缀命中缓存）+ `nodes/modelcall.cpp`（末尾动态消息仅预留给插件/今后功能 + 稳定段哈希 + 动态段缺失告警）；模块 `prompt_stability`、`prompt_stability_io` |
 | PRM-2 | 段落排序号（`order`） | 已实施（限定：只加 order） | `agent/prompt.{h,cpp}`（`PromptSectionMeta` / `setAppendSection` / `orderedAppendSections`）；模块 `prompt_stability` |
 | PRM-4 | 记忆文件过大警告 | 已实施（限定：只告警） | `middlewares/memory_file.{h,cpp}`（`kOversizeWarnChars = 8000`）；模块 `plugin_resources` |
 | PRM-5 | 技能优先级与同名裁决 | 已实施 | `middlewares/skill.{h,cpp}`（`SkillDirEntry` 优先级 + 同名裁决 + 来源展示）；模块 `prompt_stability_io` |
@@ -69,7 +69,7 @@
 | TOOL-1 | 分阶段并行 prepare / dispatch / finalize | 已实施 | `nodes/toolcall.cpp`（prepare/run/finalize 三段）；模块 `toolcall_parallel` |
 | TOOL-2 | 并发分类与上限 | 已实施 | `tools/tool.h`（`supportsParallel`）+ `AgentConfig::toolParallelMaxConcurrency`；插件 flags `AGENTXX_PLUGIN_TOOL_FLAG_PARALLEL_SAFE` |
 | TOOL-3 | 并行取消与收尾 | 已实施 | `nodes/toolcall.cpp`（按声明顺序写回、已完成结果保留、未完成补 `[Canceled]`）；模块 `toolcall_parallel` |
-| TOOL-16 | 按规范化文件路径排队执行 | 已实施 | `plugins/agentxx_filesystem/filesystem_impl.h`（`PathLockTable` / `lockPathBlocking` / `lockPathAsync`，写与读-改-写共用同一门闩）；模块 `filesystem` |
+| TOOL-16 | 按规范化文件路径排队执行 | 已实施 | `plugins/agentxx_filesystem/filesystem_impl.h`（`PathLockTable` / `lockPathBlocking` / `lockPathAsync`，写与读-改-写共用同一把锁）；模块 `filesystem` |
 | TOOL-17 | 执行环境加固（`NO_COLOR` / `TERM` / `PAGER` / locale / `PWD` / 输出编码 UTF-8：`PYTHONIOENCODING` / `PYTHONUTF8` / `JAVA_TOOL_OPTIONS`（含 `file.encoding`）；系统代码页变量 `AGENTXX_EXEC_*_CODEPAGE`；原生工具的混合编码输出**不做按段改写**（整段保证是合法 UTF-8：按系统代码页转，判定不出时非法字节换 U+FFFD），读不准的部分由提示词引导模型自行切控制台解码或写文件后显式读回） | 已实施 | `plugins/agentxx_execute_command/execute_command_impl.h`（`kEnvPresets` + `resolveEnvPresets`）与 `execute_command_env.h`（`systemCodePages` / `consoleEncodingSection`）；模块 `command` |
 | TOOL-12 | 工具可用性诊断（并入 ARC-6 快照） | 已实施（限定范围） | `AgentContext::ToolAssemblyRecord` + `assembly_snapshot.cpp`（来源 / 开关 / 被白名单过滤原因）；模块 `assembly_snapshot_io` |
 | TOOL-4 / TOOL-5 / TOOL-6 / TOOL-7 / TOOL-8 / TOOL-9 / TOOL-10 / TOOL-11 / TOOL-13 / TOOL-15 | 分发层超时 / 结果守卫 / 聚合预算 / 结构化定位符 / 结构化结果 / 单调 guard / 错误状态 / 公告身份 / 审批身份绑定 / 后置上下文 | 不做 | 各工具自带超时、share_store 定位、异常分类已覆盖；插件为受信代码（见 [security.md](security.md)） |
@@ -155,7 +155,7 @@
 | CFG-10 | 配置运行侧归属（服务端 / 客户端 / 两侧） | 已实施 | [configuration.md](configuration.md) 第 5 节（运行形态表 / 键归属表 / 客户端显示项来源 / 新增键该放哪）+ `agent/client/main.cpp` 的 `clientOnlyMode`（`applyPluginListConfig` 两侧共用、`applyServerRuntimeConfig` 只给跑 agent 的进程）；[config-keys.md](config-keys.md) 新增「归属」列（`config_keys` 的 `keyOwnerOf`，未归类会让模块失败） |
 | CFG-2 / CFG-3 / CFG-4 / CFG-5 / CFG-6 / CFG-7 | 配置版本迁移 / 来源清单 / 模型元数据 / 世代快照 / 凭据分层 / 项目信任 | 不做（3 并入 ARC-6） | 结构变化用告警 + 内存态适配；不写版本、不改源文件 |
 
-## 13. 检索、诊断与可观测性
+## 13. 检索、诊断与监控
 
 | 编号 | 内容 | 状态 | 代码位置 / 验收 |
 |---|---|---|---|
@@ -271,7 +271,7 @@
   `runToolWork`（参数补 `sessionId`/`tool_call_id`, 50 ms 轮询取消）、插件
   `AgentxxPluginAsyncWorkSpec` 尾部追加 `tool_name`/`tool_args_json`（基线停在
   `offsetof`, 旧插件按 `ERR_ARG` 降级）。
-- 2026-11-06 (工具族收敛): 模型侧后台任务收敛成 `agentxx_async_start` / `_query` / `_await` /
+- 2026-11-06 (工具族合并): 模型侧后台任务合并成 `agentxx_async_start` / `_query` / `_await` /
   `_cancel`，事件工具只留 `emit`/`end`（`watch` 与定时器参数删除）；
   `agentxx_async_start` 的 `notify` 默认 `true`（结果经 `next-step` 主动插回会话）；
   `agentxx_subagent` 回到同步语义，后台跑走 `async_start {tool:"agentxx_subagent"}`；

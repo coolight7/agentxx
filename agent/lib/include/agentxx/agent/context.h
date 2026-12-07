@@ -442,7 +442,7 @@ public:
     /// - 必须在 ioContext 线程内调用 (assertIoThread 强制校验)
     /// - 已绑定持久化回调时按节流规则写入数据库 (失败仅记日志)
     /// - `reuseId` 非空时沿用它 (定稿路径复用直播槽预留的 id, 否则客户端那条
-    ///   流式项无法收敛到正式行); 此时不推进 msgIdCounter_
+    ///   流式项无法并到正式行); 此时不推进 msgIdCounter_
     /// - 追加后可能触发窗口淘汰 (仅当待写入磁盘队列为空时)
     std::string appendViewMessage(ViewMessage msg, std::string_view reuseId = {});
 
@@ -450,7 +450,7 @@ public:
     /// - 必须在 ioContext 线程内调用 (assertIoThread 强制校验)
     /// - 已绑定持久化回调时按节流规则更新库内对应行 (失败仅记日志)
     /// - 已在窗口外 (被淘汰) 时**不改内存、直接写库**: 调用方持有的副本可能
-    ///   已过期, 不能据此重建整行; 客户端最终靠定稿的整条 upsert 收敛
+    ///   已过期, 不能据此重建整行; 客户端最终以定稿的整条 upsert 为准
     void updateViewMessage(ViewMessage msg);
 
     /// 整段替换展示历史 (插件接口表 `set_view_messages`)
@@ -1216,7 +1216,7 @@ public:
     static std::string sessionTempDir(std::string_view sessionId);
 
     /// 设置会话工作目录覆写 (会话级独立工作目录):
-    /// - absWorkDir 应为绝对路径 (相对路径/`~` 由调用方按需归一, 如 ACP 侧
+    /// - absWorkDir 应为绝对路径 (相对路径/`~` 由调用方按需规范化, 如 ACP 侧
     ///   经 toCurrentSystemAbsolutePath); 空串等价 clearSessionWorkDir
     /// - 供端点在会话运行前/外注入 (如 ACP session/new), 与 Session 可变状态
     ///   的 io 线程约束解耦 —— mutex 保护, 任意线程可调用
@@ -1242,7 +1242,7 @@ public:
         return "en";
     }
 
-    /// 设置语言: 不支持 auto, 空或 auto 归一化为 "en"
+    /// 设置语言: 不支持 auto, 空或 auto 统一为 "en"
     /// 若 sessionId 非空则设置会话独立语言, 同时同步更新 agentConfig->language; 若 sessionId
     /// 为空则仅更新 agentConfig->language
     void setLanguage(std::string_view lang, std::string_view sessionId = "") {

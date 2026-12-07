@@ -1,6 +1,6 @@
 # 实现注意事项
 
-本文件收集"写代码时容易踩、但设计文档里不好归位"的实现细节。改到相关代码前先看对应小节。
+本文件收集"写代码时容易出问题、但设计文档里不好归位"的实现细节。改到相关代码前先看对应小节。
 
 ## 1. 协程帧大小
 
@@ -110,7 +110,7 @@ LLM 建连与 SSE 保活的既有约束：
   协程读到 chunked 终止块再把连接还回池（`RequestConfig::sseFinishGrace`，默认 1 秒），
   provider 不需要也不应该再调任何"延迟关闭"接口。
 
-收尾的两个硬性约束（否则互相踩踏）：
+收尾的两个硬性约束（否则两边互相干扰）：
 
 1. 那段读的计时器回调在操作结束后**不得再关连接** —— 收尾一结束连接就可能已回池并被
    下一条请求借走，晚到的 `close` 让别人拿到本地已关闭的 socket，下一条请求立刻报
@@ -151,7 +151,7 @@ LLM 请求失败**一律重试**，一轮请求的停止条件只有两个：取
 - 少数模块读源码自检（`config_keys` 扫 `client/src/config_loader.cpp`、`boundaries` 查
   分层规则）：源码根目录经构建期宏 `AGENTXX_TEST_SOURCE_ROOT` 传入（解析见
   `test_framework.h` 的 `sourceRootDir` / `sourceFilePath`），**不能**用 `__FILE__` 推导 ——
-  ccache 归一化（`CCACHE_BASEDIR`）会把编译器收到的路径改成相对路径，`boundaries` 会静默
+  ccache 规范化（`CCACHE_BASEDIR`）会把编译器收到的路径改成相对路径，`boundaries` 会静默
   跳过、`config_keys` 扫到 0 个键。
 - 堆用量类断言（如 `ftxui_text` 的渲染树内存上界）在 ASan 构建下必须用 ASan 自己的分配
   计数（`__sanitizer_get_current_allocated_bytes`）：ASan 接管分配器后

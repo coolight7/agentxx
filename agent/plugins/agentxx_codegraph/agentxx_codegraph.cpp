@@ -209,7 +209,7 @@ static asio::awaitable<void>
     codegraph::Json patch = codegraph::Json::object();
     codegraph::Json tools = codegraph::Json::object();
     bool            dirty = false;
-    // 已有提示词经 ArgReader 原始 Json 判断存在性
+    // 已有提示词经 ArgReader 原始 Json 判断是否存在
     const auto& raw = promptArgs.raw();
     const bool  hasToolPrompt
         = raw.is_object() && raw.contains("toolPrompt") && raw["toolPrompt"].is_object();
@@ -821,7 +821,7 @@ using namespace agentxx_codegraph_plugin;
 
 /// 实例初始化 (协程): 打开索引库并初始化 (可降级: 无插件数据目录 / 初始化失败时保持 mgr 为空)
 ///
-/// 接口存在性校验放在 createCtxEntry 的 check 里 (同步、不碰表), 这里只做需要
+/// 接口是否存在放在 createCtxEntry 的 check 里校验 (同步、不碰表), 这里只做需要
 /// co_await 的配置读取与本地初始化。
 static asio::awaitable<std::string> codegraphInit(PluginCtx& ctx) {
     auto cfg = co_await readHostConfigAsync(ctx);

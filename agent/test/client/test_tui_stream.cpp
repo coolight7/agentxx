@@ -998,7 +998,7 @@ void testTuiStreamScenario14(asio::io_context& ioCtx) {
 }
 
 // 场景 15: token 自愈 —— stream_begin 丢了也能按 token 里的 id 建流式项,
-// 定稿行到达时正常收敛成一行
+// 定稿行到达时正常合并成一行
 void testTuiStreamScenario15(asio::io_context& ioCtx) {
     TestTUIClientIO client(ioCtx);
 
@@ -1075,7 +1075,7 @@ void testTuiStreamEventSource(asio::io_context& ioCtx) {
         ViewMessage plain = ViewMessage::makeText(ViewMessage::Role::User, "hi", 2);
         XX_TEST_EXPECT_FALSE(plain.toJson().contains("source"));
         // 事件输入只用 Role::Event: 老数据里把事件输入记成 user + source 的写法
-        // 不再做角色归一化, 解析后仍是 user (折叠状态与来源字段按原文保留)
+        // 不再做角色规范化, 解析后仍是 user (折叠状态与来源字段按原文保留)
         auto legacy      = plain.toJson();
         legacy["source"] = std::string{agentxx::agent::kInputSourceEventPrefix} + "old.event";
         const auto unnormalized = ViewMessage::fromJson(legacy);

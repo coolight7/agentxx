@@ -16,9 +16,9 @@
 #
 # 注意:
 # - 生成的目标名是 `<base>_obj_0`、`<base>_obj_1` …
-# - `agentxx_inherit_usage_requirements` 用生成器表达式在"生成阶段"读宿主目标的
+# - `agentxx_inherit_usage_requirements` 用生成器表达式在"生成阶段"读所属目标的
 #   INCLUDE_DIRECTORIES / COMPILE_DEFINITIONS / COMPILE_OPTIONS / LINK_LIBRARIES,
-#   因此可以在宿主目标配置完成之后才调用, 不需要把每个 target_* 调用都改写一遍
+#   因此可以在所属目标配置完成之后才调用, 不需要把每个 target_* 调用都改写一遍
 
 if (NOT DEFINED AGENTXX_MSVC_SPLIT_OBJECTS)
   # MSVC 下把源文件拆成多个 OBJECT 目标并行编译; 其他编译器不拆
@@ -78,13 +78,13 @@ function(agentxx_split_object_sources base chunk_size out_targets out_objects)
   set(${out_objects} "${_objects}" PARENT_SCOPE)
 endfunction()
 
-# 让 OBJECT 目标继承宿主目标的编译/链接要求
+# 让 OBJECT 目标继承所属目标的编译/链接要求
 #
-# - 用生成器表达式读宿主目标的属性, 调用时机在宿主目标配置完成之后即可
+# - 用生成器表达式读所属目标的属性, 调用时机在所属目标配置完成之后即可
 # - 链接项一并带过去, 是为了让被链接目标的 INTERFACE 头文件路径/宏也作用于编译
 #
 # - `args`:
-#     - [host] 宿主目标 (可执行文件或库)
+#     - [host] 所属目标 (可执行文件或库)
 #     - 其余参数 = `agentxx_split_object_sources` 给出的 OBJECT 目标
 function(agentxx_inherit_usage_requirements host)
   foreach(_target IN LISTS ARGN)

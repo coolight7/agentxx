@@ -776,9 +776,9 @@ asio::awaitable<void> test_agent_permission_mode_rules() {
     cfgBase->model.apiKey    = "EMPTY";
     cfgBase->model.modelName = "test-sim";
 
-    // 路径集合 (与中间件归一化方式一致: 相对/绝对均基于 cwd 解析)
+    // 路径集合 (与中间件规范化方式一致: 相对/绝对均基于 cwd 解析)
     // 注: 路由器通配符仅支持整段 "*", 白/黑名单目录按最长前缀回退匹配其子路径
-    // 工作目录外路径的期望值按归一化方式给出 (Windows 上会解析为当前盘符下的小写路径)
+    // 工作目录外路径的期望值按规范化方式给出 (Windows 上会解析为当前盘符下的小写路径)
     const std::string cwd         = std::filesystem::current_path().generic_string();
     const std::string insidePath  = cwd + "/inside.txt";
     const std::string trustedPath = cwd + "/trusted/trusted.txt";

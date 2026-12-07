@@ -770,7 +770,7 @@ std::vector<std::string> renderAssemblySnapshot(const utilxx_base::Json& snapsho
             }
         }
     }
-    // 本 agent 角度: 本挂载装了哪些插件、各自注册了多少东西
+    // 本 agent 角度: 本挂载装了哪些插件、各自注册了多少项
     if (snapshot.contains("plugins_agent") && snapshot["plugins_agent"].is_object()) {
         const auto& mount = snapshot["plugins_agent"];
         add(fmt::format(

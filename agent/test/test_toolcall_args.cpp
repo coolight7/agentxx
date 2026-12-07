@@ -85,7 +85,7 @@ neograph::json makeParamsOf(const utilxx_base::Json& props) {
     });
 }
 
-/// 测试用工具: 只提供名字与参数 schema, 不执行任何东西 (工具注册表用例用)
+/// 测试用工具: 只提供名字与参数 schema, 不执行任何操作 (工具注册表用例用)
 class MockRegistryTool : public agentxx::tools::XXToolBase {
 public:
 

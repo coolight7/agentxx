@@ -51,7 +51,7 @@
 - 写盘由 `RuntimeRegistry` 的一条小写线程完成：身份变化只改内存并唤醒写线程，5 秒内的多次变化合并；
 - 写入用"临时文件 + 改名"，POSIX 下文件 0600、目录 0700；
 - 进程正常退出时删除文件；异常退出留下的文件按"pid 不存在"或"启动超过 7 天"判过期，
-  命令行在读取时顺手删掉。
+  命令行在读取时同时删掉。
 
 ### 2.3 为什么不用端口文件
 
@@ -111,10 +111,10 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 
 ### 3.4 六个出口，一份实现
 
-命令的处理函数只有一份（`CommandSpec::handler`）。各出口只做两件事：把请求归一成
+命令的处理函数只有一份（`CommandSpec::handler`）。各出口只做两件事：把请求统一成
 `CommandCall`，再把结果包成自己的协议：
 
-| 出口 | 入口 | 归一与投递 |
+| 出口 | 入口 | 统一与投递 |
 |---|---|---|
 | HTTP | `POST /cli`、`GET /cli?uri=` / `?argv=` | `normalizeCommandRequest` → `runCommandEnvelope` |
 | 命令行 | `agentxx cli <子命令>`、`cli call`、`cli open` | 走 `POST /cli`，与 HTTP 同一份 |

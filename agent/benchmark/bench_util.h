@@ -350,7 +350,7 @@ struct MetricColumn {
 } // namespace detail
 
 /// 是否运行在"聚合运行的子进程场景"模式 (由父进程设置 AGENTXX_BENCH_CHILD=1):
-/// 此时抑制对比摘要与报告落盘的提示输出, 避免与父进程输出交错
+/// 此时抑制对比摘要与报告写入的提示输出, 避免与父进程输出交错
 inline bool benchChildMode() {
     return utilxx_base::ApplicationEnv::instance().has("AGENTXX_BENCH_CHILD");
 }
@@ -578,7 +578,7 @@ public:
         outputDir_ = dir;
     }
 
-    /// 子进程场景模式 (只写文件, 不打印摘要/落盘提示)
+    /// 子进程场景模式 (只写文件, 不打印摘要/写入提示)
 
     const std::string& getOutputDir() const {
         return outputDir_;
@@ -891,7 +891,7 @@ public:
     }
 
     // -----------------------------------------------------------------------
-    // 落盘 (JSON + Markdown)
+    // 写入文件 (JSON + Markdown)
     // -----------------------------------------------------------------------
 
     void flushToFile() const {

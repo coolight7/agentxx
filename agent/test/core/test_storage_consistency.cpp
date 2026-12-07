@@ -230,7 +230,7 @@ void runKvContract(const KvBackend& bk) {
     const auto after   = bk.get("k-fail");
     const bool visible = after.has_value() && *after == "fail-value";
     if (bk.failureVisibleOnReadBack) {
-        // 不能"报告成功且读回还是新值"却其实没写入磁盘
+        // 不能"报告成功且读回还是新值"却没有写入磁盘
         XX_TEST_EXPECT_TRUE(!ok || !visible);
     } else {
         // 先写内存副本再写入数据库: 缓存里能看到刚写的值 (既定语义, 不是漏写)

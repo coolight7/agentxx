@@ -33,7 +33,7 @@ QQ 群/私聊 ──► IPlatform (qq) ──► ChatbotEngine ──► 会话�
 3. **回复只有一个出口：`chatbot_send_message`**。想让对方看到的话必须调这个工具。
    模型不调工具就等于「不说话」，但注意 `behavior.fallbackReply`（默认 `mention`）会在
    模型漏调时把**本轮最后一段正文**作为兜底发出去 —— 所以「不发言」要表达清楚：**正文只写
-   `[静默]` 这一个标记**（插件认这个标记，见 §3）。不写标记又写在正文里的东西（例如
+   `[静默]` 这一个标记**（插件认这个标记，见 §3）。不写标记又写在正文里的内容（例如
    `（保持安静）`）在兜底发送生效的会话里会被当成回复发出去；`fallbackReply: never` 时
    正文一律不发。
 
@@ -163,7 +163,7 @@ QQ 群里默认**只有 @ 机器人的消息**会推送（事件 `GROUP_AT_MESSA
 4. 授权后让插件重连一次（或等网关重连），`chatbot_status` 的 `fullModeMessage`
    就会开始增长。
 
-几个容易踩的地方：
+几个容易出问题的地方：
 
 - 从聊天窗口点机器人头像弹出的是**资料卡**，不是上面说的「资料页 → 右上角设置」，
   那里只显示「仅@回复」这类状态文字，改不了；
@@ -203,7 +203,7 @@ QQ 群里默认**只有 @ 机器人的消息**会推送（事件 `GROUP_AT_MESSA
 | 私聊（`type: private`） | 对方在这个机器人下的 `user_openid` | 同上，每个用户一个 |
 | 通配 | `"*"` | 该账号下同 `type` 的全部会话 |
 
-两点最容易踩：
+两点最容易出问题：
 
 - **群号 / QQ 号填进来一定匹配不上**：平台推送里没有这两个数字，插件能拿到的只有 openid；
 - **侧边栏每行标题的 `群聊(尾号 xxxxxxxx)` 只是显示名**（群名拿不到时用 id 末 8 位凑的），
@@ -264,7 +264,7 @@ openid 是平台按机器人（`appId`）分配的，换了 `appId` 之后这些
 1. 正文里的 `<@成员openid>` 标记是否等于**已知的**自己的 openid；
 2. `mentions[]` 里有没有条目的 openid 等于自己的 openid；
 3. 都没有时，看 `mentions[]` 里有没有条目的昵称等于**机器人昵称**（READY 的
-   `d.user.username`）—— 自身 openid 还没学到时的兜底判断，命中后顺手把这个群的 openid
+   `d.user.username`）—— 自身 openid 还没学到时的兜底判断，命中后同时把这个群的 openid
    学下来，之后就走 1、2 精确判定。
 
 **不把 `mentions[]` 里的 `bot: true` 当依据**：群里往往还有别的机器人（元宝之类），
@@ -474,7 +474,7 @@ QQ群「技术交流群」(群 id 尾号 6789); 下面是最近收到的消息�
    （超过 100 字不算标记，因为那更可能是真要说的话）；
 2. 人设在自己 `prompt.append` 里用了 `chatbot-silence` 这个键，把插件自动追加的「不发言只写
    `[静默]`」那段顶掉了（键相同以用户的为准）；
-3. 模型这轮其实调了 `chatbot_send_message`（工具结果里没有「静默标记」字样），那是模型主动发的，
+3. 模型这轮实际调用了 `chatbot_send_message`（工具结果里没有「静默标记」字样），那是模型主动发的，
    从提示词/人设上让它少说话。
 
 **它说的“现在几点” / 消息时间跟你手机上对不上。** 看 `chatbot_status` 的 `timezone` 与
@@ -530,8 +530,8 @@ behavior:
 
 ## 6. 扩展新平台
 
-`platform/platform.h` 的 `IPlatform` 是唯一需要实现的东西（`start` / `stop` / `send` /
-`caps` / `statusJson`），把平台事件归一化成 `chatbot_types.h` 的 `InboundEvent`、把出站收成
+`platform/platform.h` 的 `IPlatform` 是唯一需要实现的接口（`start` / `stop` / `send` /
+`caps` / `statusJson`），把平台事件转换成 `chatbot_types.h` 的 `InboundEvent`、把出站收成
 `OutboundMessage` 即可。平台差异写成 `PlatformCaps` 的数据（markdown / 被动回复 / 引用 / 单条上限），
 不在业务代码里写 if。
 

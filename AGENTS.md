@@ -60,7 +60,7 @@ schema 与生成物都一样。原因与写法见 [writing-style.md](docs/zh-cn/
 - 自检：`git ls-files --eol`，自己改过的文件应为 `w/lf`。
 - Windows 侧 `Out-File` / `Set-Content` / 记事本默认写 CRLF，需要显式选 LF、不加 BOM。
 
-### 1.5 不要碰的东西
+### 1.5 不要改动的内容
 
 - 非必要不修改 `agent/third_party/` 内的代码；改了就要删除 build 里对应目录让 CMake 重新编译。
 - `resource/history/` 是历史记录，整理文档、批量改命名时不修改里面的文件。

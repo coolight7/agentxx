@@ -389,7 +389,7 @@ static YamlAppConfig parseYamlConfigNode(
 ) {
     YamlAppConfig cfg;
 
-    // 模型列表 (归一化形状: `model.list`)
+    // 模型列表 (统一结构: `model.list`)
     const auto modelItems = mapChild(mapChild(root, "model"), kSectionItemsKey);
     if (modelItems.IsSequence()) {
         for (const auto& node : modelItems) {
@@ -592,7 +592,7 @@ static YamlAppConfig parseYamlConfigNode(
         }
     }
 
-    // 用途 → 模型名 (归一化形状: `model.use`; 原顶层 `use_model` 段)
+    // 用途 → 模型名 (统一结构: `model.use`; 原顶层 `use_model` 段)
     const auto useModelNode = mapChild(mapChild(root, "model"), kSectionUseKey);
     if (isNodePresent(useModelNode)) {
         auto useValue = [&](std::string_view key) {
@@ -611,7 +611,7 @@ static YamlAppConfig parseYamlConfigNode(
         cfg.useModelTrainOptimizer = useValue("train_optimizer");
     }
 
-    // mcp 列表 (归一化形状: `mcp.list`)
+    // mcp 列表 (统一结构: `mcp.list`)
     const auto mcpItems = mapChild(mapChild(root, "mcp"), kSectionItemsKey);
     if (mcpItems.IsSequence()) {
         for (const auto& node : mcpItems) {
@@ -703,7 +703,7 @@ static YamlAppConfig parseYamlConfigNode(
         }
     }
 
-    // 技能目录 (归一化形状: `skill.list`)
+    // 技能目录 (统一结构: `skill.list`)
     const auto skillItems = mapChild(mapChild(root, "skill"), kSectionItemsKey);
     if (skillItems.IsSequence()) {
         for (const auto& node : skillItems) {
@@ -714,7 +714,7 @@ static YamlAppConfig parseYamlConfigNode(
         }
     }
 
-    // 上下文文件 (归一化形状: `memory.list`)
+    // 上下文文件 (统一结构: `memory.list`)
     const auto memoryItems = mapChild(mapChild(root, "memory"), kSectionItemsKey);
     if (memoryItems.IsSequence()) {
         for (const auto& node : memoryItems) {
@@ -1040,7 +1040,7 @@ static YamlAppConfig parseYamlConfigNode(
                 XX_LOGW("[Config] Warning: unknown permission.mode '{}', fallback to 'ask'", val);
             }
         }
-        // 白/黑名单 (归一化形状: `permission.whitelist.list` / `blacklist.list`)
+        // 白/黑名单 (统一结构: `permission.whitelist.list` / `blacklist.list`)
         const auto whitelistItems
             = mapChild(mapChild(permissionNode, "whitelist"), kSectionItemsKey);
         if (whitelistItems.IsSequence()) {
@@ -1074,7 +1074,7 @@ static YamlAppConfig parseYamlConfigNode(
     // - args: 插件参数 (整体传递给插件, 主程序不解析)
     // - config: 插件配置文件所在目录或文件路径 (可指向文件/目录;
     //   支持 `~`/`${VAR}`/相对路径, 由加载侧解析为绝对路径后原样转给插件)
-    // 插件列表 (归一化形状: `plugin.list`)
+    // 插件列表 (统一结构: `plugin.list`)
     const auto pluginItems = mapChild(mapChild(root, "plugin"), kSectionItemsKey);
     if (pluginItems.IsSequence()) {
         for (const auto& node : pluginItems) {
@@ -1133,7 +1133,7 @@ static YamlAppConfig parseYamlConfigNode(
             }
             if (node["config"]) {
                 // 插件配置文件所在目录或文件路径 (可指向文件/目录);
-                // 支持 ${VAR} 展开 (路径归一化与绝对化由加载侧完成)
+                // 支持 ${VAR} 展开 (路径规范化与绝对化由加载侧完成)
                 auto c = resolveEnvVars(
                     node["config"].as<std::string>(""),
                     dotEnvVars,
@@ -1259,7 +1259,7 @@ struct ListMergePolicy {
     std::vector<std::string> remove; ///< 从合并结果中剔除的条目身份串
 };
 
-/// 归一化后的列表段读取结果
+/// 规范化后的列表段读取结果
 struct ListSection {
     ListMergePolicy policy;
     YAML::Node      items{YAML::NodeType::Sequence}; ///< 本层条目
@@ -1590,7 +1590,7 @@ static YAML::Node mergeListSection(
     return out;
 }
 
-/// 列表段的合并 (返回归一化节点 `{list: [...]}`; 两层均无该段时返回空节点)
+/// 列表段的合并 (返回规范化节点 `{list: [...]}`; 两层均无该段时返回空节点)
 static YAML::Node mergeListSectionNode(
     const YAML::Node&                    baseSection,
     const YAML::Node&                    overlaySection,
@@ -1729,8 +1729,8 @@ static YAML::Node
     return mergeGenericNode(base, overlay);
 }
 
-/// 合并两个配置文件的根节点 (base 为底, overlay 覆盖), 输出归一化节点
-/// - 列表段统一归一化为 `{list: [...]}` (model 段另含 `use`), `overwrite` 策略不再保留
+/// 合并两个配置文件的根节点 (base 为底, overlay 覆盖), 输出规范化节点
+/// - 列表段统一为 `{list: [...]}` (model 段另含 `use`), `overwrite` 策略不再保留
 /// - 未识别的顶层键按通用规则合并 (标量覆盖 / 映射逐键合并 / 列表覆盖)
 static YAML::Node mergeConfigRoots(const YAML::Node& base, const YAML::Node& overlay) {
     warnLegacySectionKeys(base);
@@ -1769,7 +1769,7 @@ YamlAppConfig loadYamlConfig(
     const std::map<std::string, std::string>& dotEnvVars,
     const std::map<std::string, std::string>& overrideEnvVars
 ) {
-    // 单层加载: 与分层加载共用同一条归一化/合并路径 (base 层为空)
+    // 单层加载: 与分层加载共用同一条规范化/合并路径 (base 层为空)
     return parseYamlConfigNode(
         mergeConfigRoots(YAML::Node{}, loadYamlFile(path)),
         dotEnvVars,

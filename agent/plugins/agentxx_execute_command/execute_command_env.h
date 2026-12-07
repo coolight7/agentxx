@@ -412,7 +412,7 @@ inline constexpr std::string_view kEnvOemCodePage  = "AGENTXX_EXEC_OEM_CODEPAGE"
 /// - 只在"会用到"的机器上追加: PowerShell 可用 (cmd.exe 直通字节, 无此问题) 且
 ///   系统代码页不是 UTF-8 (65001) 时才有该问题
 /// - 工具侧不猜测混合编码 (按行/按段切分时样本太短, 字符集判定容易认错, 误转会把
-///   本来正常的 UTF-8 文本也弄坏), 因此这里给出模型可自行执行的两条路:
+///   本来正常的 UTF-8 文本也破坏), 因此这里给出模型可自行执行的两条路:
 ///   命令内切换控制台解码 / 落文件后用显式编码读回
 inline std::string consoleEncodingSection(const ExecEnvInfo& env) {
     if (false == env.powershell.available) {

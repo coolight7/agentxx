@@ -1,7 +1,7 @@
 /// 路径与 UTF-8 文本互转。
 ///
 /// C++20 起 `std::filesystem::path::u8string()` 返回 `char8_t` 字符串，而
-/// `u8path()` 被标记为弃用；插件统一用这两个函数，避免在 C++26 下踩到移除。
+/// `u8path()` 被标记为弃用；插件统一用这两个函数，避免在 C++26 下遇到已被移除的接口。
 #pragma once
 
 #include <filesystem>

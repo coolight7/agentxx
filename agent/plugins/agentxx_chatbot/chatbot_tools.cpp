@@ -615,7 +615,7 @@ std::string toolDebugPlatform(const ChatbotToolDeps& deps, std::string_view args
         if (platform == nullptr) {
             continue;
         }
-        // 这些开关只对假平台有意义: 真平台没有对应的东西可拨, 跳过
+        // 这些开关只对假平台有意义: 真平台没有对应的开关可拨, 跳过
         auto* fake = dynamic_cast<FakePlatform*>(platform);
         if (fake == nullptr) {
             continue;

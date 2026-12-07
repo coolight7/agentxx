@@ -26,7 +26,7 @@
 /// xxx
 ///
 /// - 某一流没有输出时, 该段写成 `[StdOut: empty]` / `[StdErr: empty]` (不再留一个空行):
-///   模型一眼看出这一路确实没东西, 不必怀疑内容被裁掉; 与事件投递的 `[Content: empty]`
+///   模型一眼看出这一路确实没有输出, 不必怀疑内容被裁掉; 与事件投递的 `[Content: empty]`
 ///   是同一种写法
 ///
 /// - 这是为了方便 LLM 判断是否存在 [StdErr] 内容，由 ToolcallNode 压缩时如果 [StdOut] 过长，
@@ -214,7 +214,7 @@ inline std::string truncateStdErr(const std::string& s, long long storeId = -1) 
 //                            stdout.*/stderr.* 供 JDK 19+), 以及 file.encoding (默认字符集,
 //                            JDK 18 起已是 UTF-8, 17 及以前跟随系统代码页 —— 不设置时
 //                            new FileReader/PrintWriter 之类按 GBK 读写, 与 python 侧
-//                            的 PYTHONUTF8=1 语义对齐; 代价是读写旧 GBK 文件需显式 Charset)。
+//                            的 PYTHONUTF8=1 语义一致; 代价是读写旧 GBK 文件需显式 Charset)。
 //                            该机制本身要求 JVM 启动时向 stderr 打一行
 //                            "Picked up JAVA_TOOL_OPTIONS: ..."
 // - NO_COLOR=1             : 尊重 NO_COLOR 约定的工具不再输出 ANSI 颜色码
@@ -496,7 +496,7 @@ inline std::string execEnvCommandPrefix(const ExecEnvPolicy& policy) {
 // Windows 工具 (net / tasklist / ipconfig ...) 的中文按系统代码页写出原始字节 ——
 // PowerShell 在输出重定向时原样转发这些字节, 两者混在同一段缓冲区里。这种混合无法
 // 可靠判定: 按行/按段切分时样本太短, 字符集判定 (uchardet) 经常认错, 误转会把本来
-// 正常的 UTF-8 部分也弄坏, 因此不按段猜; 但整段文本必须变成合法 UTF-8, 否则模型请求
+// 正常的 UTF-8 部分也破坏, 因此不按段猜; 但整段文本必须变成合法 UTF-8, 否则模型请求
 // 里会出现非法编码 (modelcall 只得逐条 repair 并报警)。处理顺序见 [ensureUtf8Output]。
 // - 想读到正确中文时, 仍建议在命令内切换控制台解码 (见 execute_command_env.h 的
 //   [consoleEncodingSection]), 或把输出重定向到文件后用显式编码读回。

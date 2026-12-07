@@ -1,4 +1,4 @@
-/// 请求体归一: 三种写法都变成一次命令调用
+/// 请求体统一: 三种写法都变成一次命令调用
 ///
 /// HTTP `/cli`、插件接口 `agentxx.agent.control` 的 `call_command`、以及后续新增的出口
 /// 共用这一份解析, 避免各自实现一遍 `--cmd` / `--args` 的解析规则。
@@ -11,7 +11,7 @@
 namespace agentxx {
 namespace control {
 
-/// 一次调用的归一化结果
+/// 一次调用的规范化结果
 struct NormalizedRequest {
     std::string       cmd;
     utilxx_base::Json args = utilxx_base::Json::object();

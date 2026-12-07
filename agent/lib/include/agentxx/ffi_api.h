@@ -71,7 +71,7 @@ extern "C" {
 /// FFI API 版本
 /// - 1 → 2: `agentxx_ffi_send_input` 的文本参数改为输入 JSON (支持附件)
 /// - 2 → 3: 展示历史单写者 (wire 协议 v4), delta 改为按消息 id 寻址的操作集合
-/// - 3 → 4: 导出面收敛为"提交 + 应答" (本文件)
+/// - 3 → 4: 导出接口缩减为"提交 + 应答" (本文件)
 ///   - 35 个符号 → 15 个: 所有查询/命令都变成 `agentxx_ffi_call` 的 op, 新增能力只加
 ///     op 名, 不再加符号
 ///   - 删除全部同步阻塞查询 (`get_model_info` / `get_context_messages` /
@@ -194,7 +194,7 @@ AGENTXX_FFI_EXPORT void AGENTXX_FFI_CALL agentxx_ffi_free(const void* ptr);
 AGENTXX_FFI_EXPORT void AGENTXX_FFI_CALL agentxx_ffi_string_free(AgentxxString* str);
 
 /// 分配并拷贝字符串视图为 AgentxxString
-/// - 空视图 (`s == NULL` 或 `s->size == 0`) 归一为空输出 (`data == NULL`, `size == 0`)
+/// - 空视图 (`s == NULL` 或 `s->size == 0`) 统一为空输出 (`data == NULL`, `size == 0`)
 /// - 输出需 agentxx_ffi_string_free 释放
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL
     agentxx_ffi_strdup_n(const AgentxxStringView* s, AgentxxString* out);

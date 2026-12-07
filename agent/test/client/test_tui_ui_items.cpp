@@ -284,7 +284,7 @@ TestResult testTuiUiItems() {
         ));
         XX_TEST_EXPECT_EQ(parsed.size(), size_t{3});
         XX_TEST_EXPECT_EQ(parsed[0].color, std::string{"tool"});
-        XX_TEST_EXPECT_EQ(parsed[1].color, std::string{"thinking"}); // 写法按定义归一
+        XX_TEST_EXPECT_EQ(parsed[1].color, std::string{"thinking"}); // 写法按定义统一
         XX_TEST_EXPECT_EQ(parsed[2].color, std::string{"normal"});  // 未知色退回默认
 
         // 渲染时按角色取主题色（与消息列表同一套角色色）
@@ -1223,7 +1223,7 @@ TestResult testTuiUiItems() {
                  ]}])",
             ctxFor(40)
         );
-        // 文本存在性用 renderToText (renderToGrid 会把宽字符的第二格补成空格,
+        // 断言文本是否出现用 renderToText (renderToGrid 会把宽字符的第二格补成空格,
         // 汉字串中间会多出空格, 子串匹配不上)
         const auto text = renderToText(res, 40);
         XX_TEST_EXPECT_TRUE(screenHas(text, "每周新歌"));

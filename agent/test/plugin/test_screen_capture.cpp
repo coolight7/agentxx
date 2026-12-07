@@ -293,7 +293,7 @@ asio::awaitable<agentxx::test::TestResult>
         XX_TEST_EXPECT_TRUE(ctx->pluginManager->find("agentxx_computer_use") == nullptr);
     }
 
-    // 清理临时 dataDir (截图 PNG 已在上方断言过存在性)
+    // 清理临时 dataDir (上方已断言截图 PNG 存在)
     std::filesystem::remove_all(tmpDataDir, fsEc);
 #else
     TEST_SKIP << "agentxx_screen_capture (screen_capture) 仅支持 Windows 平台" << std::endl;

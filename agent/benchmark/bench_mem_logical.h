@@ -90,7 +90,7 @@ struct LogicalMemReport {
 
 inline size_t estimateViewMessageBytes(const agentxx::agent::ViewMessage& m) {
     // 只算消息自身持有的容器内容 + 结构体尺寸; 附件按估算函数算
-    // (dataUrl 这类外部内容不算在内, 落库版本也已剔除)
+    // (dataUrl 这类外部内容不算在内, 写入数据库的版本也已剔除)
     size_t n = sizeof(agentxx::agent::ViewMessage) + m.id.size() + m.text.size() + m.source.size();
     if (m.tool.has_value()) {
         n += m.tool->toolName.size() + m.tool->toolCallId.size() + m.tool->toolResult.size()

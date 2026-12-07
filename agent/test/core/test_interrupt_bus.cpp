@@ -1003,8 +1003,8 @@ asio::awaitable<void> test_permission_worktree_isolation_subtree() {
         agentxx::middleware::PermissionMiddlewareHandle::FilesystemPermissionWRITE
     );
     // 会话绑定 worktree: worktree 子树放行, 主检出子树写拒绝
-    // 注意: 这里传入的是未归一化的原始路径 (Windows 下盘符/目录名大小写混排),
-    // 隔离边界由 setSessionIsolation 内部统一归一化 —— 否则前缀比较会因大小写
+    // 注意: 这里传入的是未规范化的原始路径 (Windows 下盘符/目录名大小写混排),
+    // 隔离边界由 setSessionIsolation 内部统一规范化 —— 否则前缀比较会因大小写
     // 不一致而失配, 主检出写拒绝形同失效
     permission->setSessionIsolation(
         "wt_session",
@@ -1063,7 +1063,7 @@ void test_make_interrupt_result_forms() {
         XX_TEST_EXPECT_TRUE(form["values"].value("remember", false));
     }
 
-    // 非对象 values 归一化为空对象 (取消/未提交语义)
+    // 非对象 values 统一为空对象 (取消/未提交语义)
     auto normalized = makeInterruptResult(Json::array({"x"}));
     XX_TEST_EXPECT_TRUE(normalized.is_object());
     XX_TEST_EXPECT_TRUE(normalized["values"].is_object());

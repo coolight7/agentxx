@@ -1574,7 +1574,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         }
     }
 
-    // ---- 10. 主程序约定事件 (server_plugins) + 对端缺失可观测性 ----
+    // ---- 10. 主程序约定事件 (server_plugins) + 对端缺失时的诊断信息 ----
     // - server_plugins (结构化载荷) → 记录服务端已加载插件列表, get_client_state
     //   以 "agentPlugins" 暴露 [{name,version,interfaces},...] (client 插件
     //   判断对端可用性/能力的正式通道)
@@ -4591,7 +4591,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 XX_TEST_EXPECT_TRUE(timerSet(instT->hostView(), ifaceTimer, &bad) == nullptr);
             }
 
-            // 30.2 一次性定时器: 触发恰好一次 (间隔低于下限时按 50ms 收敛)
+            // 30.2 一次性定时器: 触发恰好一次 (间隔低于下限时按 50ms 处理)
             {
                 counter.ticks = 0;
                 auto  spec    = makeSpec(10, 0, false);
@@ -4723,7 +4723,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 return spec;
             };
 
-            // 31.1 键位规范化: 别名/顺序/大小写归一; 非法键位拒绝
+            // 31.1 键位规范化: 别名/顺序/大小写统一; 非法键位拒绝
             {
                 XX_TEST_EXPECT_EQ(
                     agentxx::plugin::normalizeKeybindSpec("  Control + Alt + K "),
@@ -5364,7 +5364,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     XX_TEST_EXPECT_TRUE(sdkToast.find(" read=true") != std::string::npos);
                     XX_TEST_EXPECT_TRUE(sdkToast.find(" ended=true") != std::string::npos);
                     XX_TEST_EXPECT_TRUE(sdkToast.find(" afterEnd=true") != std::string::npos);
-                    // 第一轮: 脚本自己的订阅还没收到过东西
+                    // 第一轮: 脚本自己的订阅还没收到过值
                     XX_TEST_EXPECT_TRUE(sdkToast.find(" echo=0 ends=0") != std::string::npos);
                     // 能力行 (client 侧登记为进程级行): 登记 → 调用 → 注销 一轮跑通
                     XX_TEST_EXPECT_TRUE(

@@ -53,7 +53,7 @@ public:
     }
 
     /// 重新打开本弹窗时优先选中的模型名 (新增模型成功后再打开列表时选中它;
-    /// 该模型尚未出现在列表时保持原有对齐)
+    /// 该模型尚未出现在列表时保持原有选中项)
     void selectModelAfterLoad(std::string name) {
         selectAfterLoad_ = std::move(name);
     }

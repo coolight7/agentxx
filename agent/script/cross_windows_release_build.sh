@@ -116,7 +116,7 @@ ensure_toolchain() {
     local url="$LLVM_MINGW_URL"
     local tarball="$LLVM_MINGW_TARBALL"
 
-    # 下载 (curl 优先, wget 回退, 均透传 http_proxy)
+    # 下载 (curl 优先, wget 回退, 均传递 http_proxy)
     local dl_ok=0
     if command -v curl >/dev/null 2>&1; then
         echo "[download] curl -L $url -> $tmp_tarball"
@@ -482,7 +482,7 @@ EOFJAM
         cat "$user_jam"
         echo "[boost] b2 toolset=clang-mingw ..."
         # 允许部分可选库失败 (如 context/thread 的 asm 在旧版 mingw 上), 只要核心库 (headers/filesystem) 成功即视为可用
-        # 故捕获 b2 退出码, 但后续以文件存在性判定而非直接失败
+        # 故捕获 b2 退出码, 但后续以文件是否存在判定而非直接失败
         set +e
         (cd "$boost_src" && \
             ./b2 --user-config="$user_jam" \

@@ -12,7 +12,7 @@
 /// (通道的 client 端就用主程序 io 执行器), 插件回调里不得同步阻塞。
 ///
 /// 生命周期: 对象的归属者是插件实例名 (`owner`)。插件禁用/卸载/关闭时按 owner 整批
-/// 回收 (见 [PluginManager::releaseRuntimeOfOwner]) —— 不依赖插件自己记得关。
+/// 回收 (见 [PluginManager::releaseRuntimeOfOwner]) —— 不依赖插件自己关闭。
 #include "agentxx/plugin/plugin_manager.h"
 
 #include "agentxx/agent/agent_host.h"

@@ -142,13 +142,13 @@ struct ClientToolContentBinding {
 /// - **只有一份来源**: `agentxx.client.tool` 上注册的内容 (声明项 + 内容);
 ///   主程序内置工具行 (lib 内置工具没有对应插件) 也登记在同一张表里,
 ///   见 [ClientPluginManager::registerBuiltinToolContent]
-/// - `displayName` 在注册时归一 (空 → 工具名), 因此命中项的显示名恒非空 ——
+/// - `displayName` 在注册时统一 (空 → 工具名), 因此命中项的显示名恒非空 ——
 ///   UI 线程同步读得到, 首帧即可显示
 /// - 折叠头与展开体共用 [binding], 各自缓存
 struct ClientToolRenderReg {
     std::string plugin;
     std::string toolName;
-    std::string displayName; ///< 归一后恒非空
+    std::string displayName; ///< 统一后恒非空
     /// 内容数据 (插件内容或内置工具行; 空 = 不可用)
     std::shared_ptr<ClientToolContentBinding> binding;
 };
@@ -200,7 +200,7 @@ struct ClientKeybindConflict {
     std::string owner;  ///< 当前占用该键位的插件
 };
 
-/// 快捷键描述规范化: 小写化 + 修饰键固定顺序 (ctrl/alt/shift/super) + 别名归一
+/// 快捷键描述规范化: 小写化 + 修饰键固定顺序 (ctrl/alt/shift/super) + 别名统一
 /// (`control`→`ctrl` / `cmd`/`win`/`meta`→`super` / `return`→`enter`);
 /// 非法描述 (空 / 未知修饰键 / 缺少主键 / 多个主键 / 无修饰键的可打印单字符) 返回空串。
 ///

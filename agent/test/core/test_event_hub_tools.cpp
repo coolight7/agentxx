@@ -137,7 +137,7 @@ asio::awaitable<void> test_tool_definition() {
     co_return;
 }
 
-/// 2. 发布: 第一次发布顺手建流, 之后的发布只累加计数
+/// 2. 发布: 第一次发布同时建流, 之后的发布只累加计数
 asio::awaitable<void> test_publish_creates_and_counts() {
     auto fx = co_await makeToolFixture();
     auto first = co_await execTool(

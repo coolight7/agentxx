@@ -174,7 +174,7 @@ label: ...
   - 多个值（`mode=all` 等）给 JSON 数组（`[1,2]`）
   - 本次投递没有值时, 段标记写 `[Content: empty]` (不再留一个空的 `[Content]` 与 `(no value)` 占位;
     标记常量见 `agentxx/event/text_sections.h`, 展示端也按它跳过预览。与命令工具的空段
-    `[StdOut: empty]` / `[StdErr: empty]` 是同一种写法, 一眼看出“这一段没有东西”)
+    `[StdOut: empty]` / `[StdErr: empty]` 是同一种写法, 一眼看出“这一段为空”)
   - **唯一例外**: 框架自己的后台任务结果事件（`agentxx.agent.async.*`）把产物正文放在
     `content` 字段里（工具输出 / 子代理回答，本身可能就是 JSON 文本）：该字段按原文单独
     给出（`content:` 一行 + 原文），其余字段仍是同一个 JSON。原文即原文，不经 JSON 转义，
@@ -261,7 +261,7 @@ status: value
   投递方与展示方共用一份，不各记一套字符串
 - 客户端只拿它做展示（折叠头 `+ [事件] <事件名> · <内容预览>`，i18n 键 `msg.eventPrefix`），
   **不解析正文**（唯一例外是折叠预览按固定分段标记 `[Content]` 取一行）；空值不写进 JSON
-- 只认 `Role::Event`：`fromJson` 按 JSON 里的角色原样解析，不做角色归一化 —— 早期把事件
+- 只认 `Role::Event`：`fromJson` 按 JSON 里的角色原样解析，不做角色规范化 —— 早期把事件
   输入记成 `role=user` + `source=event:*` 的历史消息就按普通用户消息展示
   （User 行不画事件头，折叠默认值也走用户消息规则）
 - 历史消息经 Sync（`ViewMessage` JSON）与会话库重载后角色与来源都保留；
@@ -313,7 +313,7 @@ status: value
 - 给了 `value` → 发布一个值；
 - `end: true` → 收尾这条流；两个都没给是参数错误。
 
-事件不存在时，只有**有创建资格**的调用方才能顺手建出来（按流式事件建，归属 `tool`）：
+事件不存在时，只有**有创建资格**的调用方才能同时建出来（按流式事件建，归属 `tool`）：
 模型只能在 `agentxx.agent.event.<名字>` 里建，且不能占框架保留子段；插件只能在 `plugin.*` 里建。
 
 发布权限由**创建它的那一方**决定（参数就一个布尔值）：
@@ -420,7 +420,7 @@ status: value
   `{创建者会话目录}/agent/{asyncId}`，提交时按（存储根, asyncId）独占登记、任务结束释放；
   只服务事后回看，不做重启续跑；创建者没有 `dataDir` / `sessionStoreDirectory` 时
   明确拒绝，不默默跳过保存；`async_work.session_store_keep_days`（默认 0 = 不清理）开启后，
-  提交保存会话的任务时顺手清掉超过该天数的旧任务会话目录；
+  提交保存会话的任务时同时清掉超过该天数的旧任务会话目录；
 - 任务表（entry）是纯内存记录，**不按时间清扫**（`async_work.linger_ms` 已移除）:
   运行中一直在，结束后也保留供查询; 已结束项超过 100 条或结果正文超过 32 MB 时
   从最旧的开始丢弃;
@@ -505,7 +505,7 @@ status: value
 现在改成一个 `AsyncWake`（共享 `asio::steady_timer` + 原子计数）：完成、取消、超时三条路径
 都调 `signal()` —— 它在定时器还睡着时就 `cancel()` 掉，让 `wait()` 立刻返回并重新判断。
 于是取消息是零延迟（以前最坏 50 ms）、空闲时不产生 wakeup（以前每个在跑的工具任务
-每秒 20 次空转），同一个原语顺手把 `runTimeoutMs` 做到了毫秒级精度。
+每秒 20 次空转），同一个原语同时把 `runTimeoutMs` 做到了毫秒级精度。
 
 还剩下的限制（**未做**，需要动引擎与工具的公共接口）：
 
@@ -602,10 +602,10 @@ status: value
 
 ## 13. 已知取舍与未做的事项
 
-- **触发器/定时器还没有收敛到事件中心**：`agentxx_agent_runtime` 的 `register_trigger` /
+- **触发器/定时器还没有并入事件中心**：`agentxx_agent_runtime` 的 `register_trigger` /
   `register_timer` 仍然自带一份合并、忙时丢弃与输入拼接，与事件中心的投递规则并存；
   原计划把它们改成"spec → `EventWaitSpec`"的参数转换，本轮没做（C ABI 与插件写法不变，
-  纯内部收敛，需要单独一轮改动 + 回归）；
+  纯内部调整，需要单独一轮改动 + 回归）；
 - **后台任务的人工介入只在任务上**：`kind=agent` 的 `InterruptPolicy`
   （`bubble` / `deny` / `allow`）接入会话总线应答器；`kind=tool` 没有自己的会话，
   中断不回弹，权限只在**提交时**按目标工具判定一次；

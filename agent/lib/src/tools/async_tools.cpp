@@ -540,7 +540,7 @@ asio::awaitable<agentxx::util::ToolResult> AsyncRunTool::execute_async(const Jso
         // 与直接调用 `agentxx_subagent` 一致 (tools=[] 时执行层仍会跳过插件挂载)
         spec.inherit = agentxx::agent::SubagentInherit::full();
     } else {
-        // 普通工具: 内置/中间件工具 (图引擎持有) 与插件/动态注册工具都行
+        // 普通工具: 内置/中间件工具 (图引擎持有) 与插件/动态注册工具都可以
         if (!creatorHasTool(state.ctx, toolName)) {
             throw std::invalid_argument{fmt::format(
                 "tool `{}` is not available to this agent (not a built-in tool and not in the "

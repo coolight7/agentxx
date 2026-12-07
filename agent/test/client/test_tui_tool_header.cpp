@@ -2041,7 +2041,7 @@ void testTuiToolHeaderEditDiffStat() {
         XX_TEST_EXPECT_TRUE(f.render().find("Edit · [+2 -2] /home/e.cpp") != std::string::npos);
     }
 
-    // CRLF 形态参数: 行尾差异不当作整段重写 (与 edit 执行体同为 LF 归一化后匹配)
+    // CRLF 形态参数: 行尾差异不当作整段重写 (与 edit 执行体同为 LF 规范化后匹配)
     {
         ToolHeaderFixture f(120, 16);
         f.pushTool(

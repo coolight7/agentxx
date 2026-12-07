@@ -115,7 +115,7 @@ void PluginManager::ensureTopicBroadcast(std::string_view id) {
 void PluginManager::declareBuiltinBroadcasts() {
     // 插件在加载阶段 (start) 就可能订阅这些频道, 而事件中心要晚到 `init()` 才建出来,
     // 事件中心的"按需声明"来不及 —— 未声明的频道订阅会被拒, 于是这里先声明好 (幂等)。
-    // 缓存策略与事件中心按需声明保持一致 (`cache: latest`), 免得两边对同一频道给出不同属性。
+    // 缓存策略与事件中心按需声明保持一致 (`cache: latest`), 以免两边对同一频道给出不同属性。
     for (const auto id : {
              broadcasts::AgentRoundStart,
              broadcasts::AgentAsyncDone,

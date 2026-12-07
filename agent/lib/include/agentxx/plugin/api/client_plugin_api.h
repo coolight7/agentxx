@@ -413,7 +413,7 @@ typedef struct AgentxxClientUiIface {
         PluginxxString*          error_out
     );
     /// 按当前变量重新生成 (`slot` 可短名; `ids_json` 空 = 该插槽上本插件的全部内容)
-    /// - 插槽没挂界面时也能用 (先备好内容, 打开时直接有东西画)
+    /// - 插槽没挂界面时也能用 (先备好内容, 打开时可以直接绘制)
     PluginxxOperatorHandle*(PLUGINXX_CALL* update_ui_slot)(
         const PluginxxHost*       host,
         const PluginxxStringView* slot,
@@ -564,7 +564,7 @@ typedef struct AgentxxClientSelfIface {
     /// 本插件配置文件所在目录或文件路径 (yaml `plugins` 条目 config; 插件执行线程;
     /// 未指定时结果为空串)
     /// - 可指向文件或目录 (由插件自行判断类型并加载)
-    /// - 主程序已归一化为绝对路径 (正斜杠, lexically_normal)
+    /// - 主程序已规范化为绝对路径 (正斜杠, lexically_normal)
     PluginxxOperatorHandle*(PLUGINXX_CALL* get_plugin_config_path)(
         const PluginxxHost*      host,
         PluginxxOperatorCallback cb,

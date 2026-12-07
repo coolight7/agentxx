@@ -3252,7 +3252,7 @@ inline asio::awaitable<pluginxx::TableOpResult> registerToolAwaitable(
  * 约束 (与实现一起遵守):
  * - **不要**在 polled 协程里做重 CPU/阻塞工作: 它运行在主程序 IO 线程上
  *   (目录遍历 / 全文件扫描 / 向量相似度这类用 `onWorkerAsync` 包一层, 交给工作池);
- * - **不要**在 polled 协程里同步等任何东西 (表调用一律 `co_await` 本节后面的
+ * - **不要**在 polled 协程里同步等待任何结果 (表调用一律 `co_await` 本节后面的
  *   asio 形态入口); 需要等一段时间时用 asio 原生 `steady_timer` (pump 下可用),
  *   或经 `bridge().local_executor()` 投递后续步骤;
  */
@@ -4265,7 +4265,7 @@ inline asio::awaitable<std::vector<uint8_t>> filterPathPermissionsAsync(
                 if (unmountFn) {                                                              \
                     unmountFn(*ctx, mount_ud, notify, err);                                   \
                 } else {                                                                      \
-                    /* 无挂载状态 = 没有要撤销的东西, 仍要给出完成信号 */                          \
+                    /* 无挂载状态 = 没有要撤销的注册, 仍要给出完成信号 */                          \
                     if (notify && notify->done) {                                             \
                         notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);         \
                     }                                                                         \

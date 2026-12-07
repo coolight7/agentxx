@@ -262,7 +262,7 @@ struct InterruptUi {
 /// 中断结果生成 (客户端提交后回传的 JSON 形态; 与 agent 侧解析规则一致)
 ///
 /// 结果**恒为对象形态**: `{"values": {控件 id: 值}}`
-/// - 非对象 values 归一化为空对象 (取消/未提交时为空对象)
+/// - 非对象 values 统一为空对象 (取消/未提交时为空对象)
 utilxx_base::Json makeInterruptResult(const utilxx_base::Json& values);
 
 /// 结果值容错读取 (结果对象或其内层 `values` 对象均可传入)

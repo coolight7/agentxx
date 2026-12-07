@@ -16,7 +16,7 @@ using utilxx_base::Json;
 ///
 /// 这里写一份常量而不是包含 `plugin_api.h`: 本文件要能编进测试目标, 而测试不链接
 /// 插件 SDK 头的那套宏 (值必须与 SDK 一致, `boundaries` 之外没有强校验, 改 SDK 时
-/// 记得同步这里)。
+/// 修改时要同步这里)。
 constexpr int32_t kEventQueued   = 0;
 constexpr int32_t kEventStarted  = 1;
 constexpr int32_t kEventFinished = 2;
@@ -105,7 +105,7 @@ std::string formatTaskElapsed(int64_t ms) {
     }
     const int64_t totalSeconds = ms / 1000;
     if (totalSeconds < 60) {
-        // 不到 1 秒也给 `1s`, 免得面板里一直显示 0
+        // 不到 1 秒也给 `1s`, 以免面板里一直显示 0
         return std::to_string(std::max<int64_t>(1, totalSeconds)) + "s";
     }
     const int64_t minutes = totalSeconds / 60;
@@ -262,7 +262,7 @@ asio::awaitable<std::string>
     }
     if (canceled == 0) {
         // 主程序没受理: 最常见的情形是任务刚好跑完 (排队/运行都已经不在), 这不属于
-        // 取消失败 —— 按"已结束"回答, 免得模型/用户把它当成错误再重试一遍
+        // 取消失败 —— 按"已结束"回答, 以免模型/用户把它当成错误再重试一遍
         co_return "任务" + (targets.size() > 1 ? std::string{"都已结束"}
                                                  : targets.front() + " 已经结束")
                   + "或正在收尾, 主程序没有接受取消";

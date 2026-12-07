@@ -290,7 +290,7 @@ public:
     std::string sessionTitle(std::string_view sessionId);
 
     /// 该会话是否已存在数据目录 (未创建过 = 无数据)
-    /// - 供"给已有会话改名""校验目标会话"这类操作先判断存在性, 避免为了写一个
+    /// - 供"给已有会话改名""校验目标会话"这类操作先判断是否存在, 避免为了写一个
     ///   字段就把目录/库建出来 (改名不是新建会话的入口)
     bool sessionDataDirExists(std::string_view sessionId) const;
 

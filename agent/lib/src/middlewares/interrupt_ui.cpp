@@ -427,7 +427,7 @@ Json InterruptUi::toJson() const {
 // ---------------------------------------------------------------------------
 
 Json makeInterruptResult(const Json& values) {
-    // 结果恒为对象形态 {"values": {...}}; 非对象 values 归一化为空对象
+    // 结果恒为对象形态 {"values": {...}}; 非对象 values 统一为空对象
     // (空对象 = 用户未提交/取消, 处理方按未应答处理)
     return Json{
         {"values", values.is_object() ? values : Json::object()},

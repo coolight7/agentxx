@@ -350,7 +350,7 @@ void Session::updateViewMessage(ViewMessage msg) {
     }
     // 已淘汰 (不在内存窗口): 只写库, 不改内存
     // - 调用方持有的是淘汰前读到的副本, 不能据此重建整行;
-    //   客户端的显示由定稿的整条 upsert 收敛
+    //   客户端的显示以定稿的整条 upsert 为准
     XX_LOGD("Session::updateViewMessage: msg id {} is outside the window, write to store only", msg.id);
     if (hooks_.onUpdateViewMessage) {
         hooks_.onUpdateViewMessage(msg);

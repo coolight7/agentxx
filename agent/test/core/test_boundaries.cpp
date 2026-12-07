@@ -960,7 +960,7 @@ void checkInterfaceTableLayout(const fs::path& root, Violations& v) {
 ///   `票据` / `台账` / `钩子` / `交付`:
 ///   等结果的登记项写'等待登记', 记录表写'任务表', 留出来的调用点写'回调'或直接写
 ///   函数名, 把内容送给某一方写'交给/投递/发送';
-///   注: `平台账号` / `平台账户` 里的"台账"是产品词, 不算违规 (见下方例外串);
+///   注: `平台账号` / `平台账户` 里的"台账"是产品词, 不算违规 (见 `kPlatformAccountExcept`);
 ///   注: `埋点` **不**是禁用词 —— 核心留出的这类位置统一叫**功能埋点**
 ///   (`agentxx.agent.point.*`: 一个 id 既是能力（实现行可被覆盖替换）又是同名广播频道);
 /// - 产品用语与生硬比喻: `在途` / `收口` / `铁律` / `水位` / `触达` /
@@ -974,12 +974,25 @@ void checkInterfaceTableLayout(const fs::path& root, Violations& v) {
 ///   按句意写'写入磁盘' / '写入数据库' / '结构·框架' / '启动' / '结束·收尾' /
 ///   '创建·初始化' / '拼接·生成' / '检查' / '耗时操作' / '直接可用' /
 ///   '插槽·位置' / '移除' / '应答' / '约定';
+/// - 报告用语与口语: `存在性` / `可观测性` / `矩阵` / `平台化` / `拆解` / `大概率` /
+///   `东西` / `免得` / `顺手` / `弄坏` / `弄错` / `弄反` / `踩坑`:
+///   按句意写'是否存在' / '监控与诊断' / '清单·组合' / '按平台改写' / '拆分' /
+///   '通常' / 具体名词 (内容·对象·注册项) / '以免' / '同时' / '破坏' / '写错' /
+///   '写反' / '遇到问题';
+/// - `归一` (含 `归一化`): 只在数值或图像的标准化意义上保留 (`0..1` 归一化、
+///   均值方差归一化、归一化距离); 路径与取值一律写'规范化' / '统一为';
+/// - `收敛`: 只在数值迭代意义上保留 (`收敛判定` / `收敛检测` / `收敛阈值` /
+///   收敛条件 / 收敛速度 / 收敛性); 表示'集中到一处''数量减少'时按句意改写;
+/// - `语义对齐` / `已对齐`: 写'语义一致' / '已与…一致';
 /// - `内核`: 只允许操作系统内核含义 (后面紧跟技术名词: `内核级` / `内核态` /
 ///   `内核时间` / `内核对象` / `内核接口` / `内核线程` / `内核模块` / `内核栈` /
 ///   `内核日志` / `内核版本` 等; 指插件框架时写'插件框架');
 /// - `领域`: 只允许出现在标识符所在行 (`DomainHooks` /
 ///   `plugin_manager_domain_hooks` 一类);
 /// - `拓扑`: 只允许 `拓扑排序` (算法名)。
+///
+/// 注: `对齐` 本身不整体停用 —— 它同时是排版与内存布局的常用词 (字节对齐、左对齐、
+/// 对齐到视口顶行); 只停用表示'两边保持一致'的两个说法 (见上一条)。
 ///
 /// 豁免 (只保留两条明确规则, 不再靠"一行里禁用词个数"猜):
 /// - 行内带 `term-table` 标记 (本检查表自身的词表行);
@@ -991,8 +1004,18 @@ void checkTerminology(const fs::path& root, Violations& v) {
     struct Rule {
         const char* term;
         const char* why;
-        /// 行内出现该子串时不算违规 (避免固定搭配被误判, 如 "挂载入口" 含 "载入")
-        const char* exceptInLine = nullptr;
+        /// 行内出现其中任一子串时本词算正常用法 (固定搭配或技术术语), nullptr 结尾
+        const char* const* exceptInLine = nullptr;
+    };
+
+    /// `载入` 的正常用法: 只出现在"XX 载入口"这类固定搭配里
+    static const char* const kLoadEntryExcept[] = {"载入口", nullptr};
+    /// `台账` 的正常用法: 产品词"平台账号"里含这两个字
+    static const char* const kPlatformAccountExcept[] = {"平台账", nullptr};
+    /// `归一` 的正常用法: 数值与图像的标准化 (`0..1`、均值方差、坐标归一化)
+    static const char* const kNormalizeExcept[] = {
+        "归一化距离", "归一化坐标", "坐标归一化", "归一化/像素", "归一化/输入",
+        "归一化检测", "0..1", "均值方差", "波动归一化", nullptr
     };
 
     // 本表自身就是"停用词"清单, 逐行带 `term-table` 标记跳过检查
@@ -1001,7 +1024,7 @@ void checkTerminology(const fs::path& root, Violations& v) {
         {"应用侧", "统一称呼为'主程序'"                                }, // term-table
         {"基座",    "统一称呼为'插件框架'"                             }, // term-table
         {"装载",    "统一用'加载'"                                         }, // term-table
-        {"载入",    "统一用'加载'", "载入口"                              }, // term-table
+        {"载入",    "统一用'加载'", kLoadEntryExcept                    }, // term-table
         {"承载",    "按句意写'保存/包含/提供/负责'"                 }, // term-table
         {"载体",    "按句意写'内容/数据/块'"                           }, // term-table
         {"编排",    "用'调度/组织'"                                        }, // term-table
@@ -1013,7 +1036,7 @@ void checkTerminology(const fs::path& root, Violations& v) {
         {"门禁",    "用'校验/检查'"                                        }, // term-table
         {"颗粒度", "用'划分粗细/粒度'"                                  }, // term-table
         {"票据",    "用'等待登记' (等结果的登记项)"                     }, // term-table
-        {"台账",    "用'任务表/记录'"                              , "平台账"}, // term-table
+        {"台账",    "用'任务表/记录'", kPlatformAccountExcept           }, // term-table
         {"钩子",    "用'回调/通知/接入点'"                                }, // term-table
         {"交付",    "用'交给/投递/发送'"                                  }, // term-table
         {"在途",    "用'进行中'"                                              }, // term-table
@@ -1043,6 +1066,22 @@ void checkTerminology(const fs::path& root, Violations& v) {
         {"摘除",    "用'移除'"                                              }, // term-table
         {"回执",    "用'应答'"                                              }, // term-table
         {"契约",    "用'约定'"                                              }, // term-table
+        {"东西",    "按句意写具体名词'内容/对象/注册项'"            }, // term-table
+        {"免得",    "用'以免'"                                              }, // term-table
+        {"顺手",    "用'同时/一并'"                                        }, // term-table
+        {"弄坏",    "用'破坏'"                                              }, // term-table
+        {"弄错",    "用'写错/记错'"                                        }, // term-table
+        {"弄反",    "用'写反'"                                              }, // term-table
+        {"踩坑",    "用'遇到问题'"                                          }, // term-table
+        {"大概率", "用'通常'"                                              }, // term-table
+        {"存在性", "写'是否存在'或直接写检查动作"                          }, // term-table
+        {"可观测性", "写'监控与诊断'"                                      }, // term-table
+        {"矩阵",    "写'清单/组合/支持情况'"                                }, // term-table
+        {"平台化", "写'按平台改写'"                                        }, // term-table
+        {"拆解",    "写'拆分'"                                              }, // term-table
+        {"归一",    "路径与取值写'规范化/统一为'", kNormalizeExcept     }, // term-table
+        {"语义对齐", "写'语义一致'"                                        }, // term-table
+        {"已对齐",  "写'已与…一致'或'已提供'"                              }, // term-table
     };
 
     const auto            repoRoot = root.parent_path();
@@ -1052,6 +1091,10 @@ void checkTerminology(const fs::path& root, Violations& v) {
         root / "client",
         root / "plugins",
         root / "test",
+        // 基准程序与 JS / FFI 侧的说明也按同一套用词写
+        root / "benchmark",
+        root / "js",
+        root / "ffi",
         root / "third_party" / "cxx_pluginxx",
         root / "third_party" / "cxx_pluginxx_ui",
         root / "third_party" / "cxx_utilxx",
@@ -1162,14 +1205,56 @@ void checkTerminology(const fs::path& root, Violations& v) {
                   || (termListFile && bannedInLine >= 2);
             if (!exemptLine) {
                 for (const auto& rule : kRules) {
-                    if (rule.exceptInLine != nullptr
-                        && line.find(rule.exceptInLine) != std::string::npos) {
+                    // 行内出现约定好的固定搭配/技术术语时, 本行不算违规
+                    bool excepted = false;
+                    if (rule.exceptInLine != nullptr) {
+                        for (const char* const* allowed = rule.exceptInLine; *allowed != nullptr;
+                             ++allowed) {
+                            if (line.find(*allowed) != std::string::npos) {
+                                excepted = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (excepted) {
                         continue;
                     }
                     if (line.find(rule.term) != std::string::npos) {
                         v.push_back(
                             genericPath + ":" + std::to_string(lineNo) + ": 称呼/用词 `" + rule.term
                             + "` 已停用 (" + rule.why + ")\n      " + line
+                        );
+                    }
+                }
+                // `收敛` 只允许数值迭代含义: 后面紧跟这些词
+                {
+                    static constexpr std::string_view kConvergeSuffixes[] = {
+                        "判", "检", "阈", "条", "速", "性", "曲", "于",
+                    };
+                    bool badConverge = false;
+                    size_t at = 0;
+                    constexpr std::string_view converge{"收敛"}; // 6 字节 UTF-8
+                    while ((at = line.find(converge.data(), at, converge.size()))
+                           != std::string::npos) {
+                        const auto tail = std::string_view{line}.substr(at + converge.size());
+                        bool ok = false;
+                        for (auto suffix : kConvergeSuffixes) {
+                            if (tail.starts_with(suffix)) {
+                                ok = true;
+                                break;
+                            }
+                        }
+                        if (!ok) {
+                            badConverge = true;
+                            break;
+                        }
+                        at += converge.size();
+                    }
+                    if (badConverge) {
+                        v.push_back(
+                            genericPath + ":" + std::to_string(lineNo)
+                            + ": `收敛` 只用于数值/迭代含义 (表示'集中到一处''数量减少'时按句意写)\n      "
+                            + line
                         );
                     }
                 }

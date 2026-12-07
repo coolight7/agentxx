@@ -120,7 +120,7 @@ cd "%boost_source_dir%"
 
 ### 编译 openssl
 - 有两种方式，任选一个:
-  1. 下载预编译包: 前往下载 `https://slproweb.com/products/Win32OpenSSL.html`, 进入网页后往下滑动，找到 `Win64 OpenSSL vx.x.x`，注意没有末尾 Light，下载其 `EXE` 或 `MSI` 都行，然后运行安装，安装目录选择到 `{项目根目录}/agent/third_party/OpenSSL-windows-build/` 即可
+  1. 下载预编译包: 前往下载 `https://slproweb.com/products/Win32OpenSSL.html`, 进入网页后往下滑动，找到 `Win64 OpenSSL vx.x.x`，注意没有末尾 Light，下载其 `EXE` 或 `MSI` 都可以，然后运行安装，安装目录选择到 `{项目根目录}/agent/third_party/OpenSSL-windows-build/` 即可
   2. 从源码自行编译 (可选, 需要 perl): 用本机 MSVC 从源码编译 (`no-asm`, 无需 nasm), 参考 `agent/third_party/openssl-4.0.1/NOTES-WINDOWS.md`:
 ```sh
 perl Configure VC-WIN64A no-shared no-asm no-tests no-docs nmake

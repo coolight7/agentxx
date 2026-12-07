@@ -247,7 +247,7 @@ enum BridgeMagic {
     B_REMOVE_MEMORY_FILE,
     B_ADD_MCP_SERVER,
     B_REMOVE_MCP_SERVER,
-    // 与 C++ 插件 SDK 对齐的查询/声明类接口 (命名同 plugin_kit.h)
+    // 与 C++ 插件 SDK 一致的查询/声明类接口 (命名同 plugin_kit.h)
     B_SCOPE,
     B_GET_CONFIG,
     B_GET_PLUGIN_ARGS,
@@ -2863,7 +2863,7 @@ private:
 
     /// 驱动 Promise 直至 settle (JS 线程内调用)
     /// - 非 Promise/普通值原样 Dup 为 Value;
-    /// - JS 异常值统一归一为 Rejected (拒绝原因已取出, 不再留在 context 上);
+    /// - JS 异常值统一转换为 Rejected (拒绝原因已取出, 不再留在 context 上);
     /// - 另用 steady_clock 绝对截止时间判超时 (interrupt handler 负责打断 CPU 长任务),
     ///   等待点是"队列任务/下一个定时器/截止时间"三者中最近的一个, 不忙轮询。
     PromiseOutcome drivePromise(JSContext* ctx, JSValue value) {
@@ -6433,7 +6433,7 @@ JSValue JsEngine::bridgeCall(
             );
         }
 
-        // ---- 与 C++ 插件 SDK 对齐的查询/声明接口 ----
+        // ---- 与 C++ 插件 SDK 一致的查询/声明接口 ----
         case B_SCOPE: {
             // 本脚本实例所属的 agent 挂载 (与 C++ 侧的 PluginxxScopeRef 同义)
             JSValue out = JS_NewObject(ctx);

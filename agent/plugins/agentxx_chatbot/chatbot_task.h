@@ -190,7 +190,7 @@ public:
     /// 清空 (stop 时)
     void clear();
 
-    /// 丢掉过期的终态记录 (submit/onEvent 时顺手调; 也可以外部调)
+    /// 丢掉过期的终态记录 (submit/onEvent 时同时调用; 也可以外部调)
     void prune();
 
 private:

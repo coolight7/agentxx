@@ -466,7 +466,7 @@ void PluginManager::fireTimer(int64_t timerId) {
     auto timer = *it;
     auto* channel = runtimeChannelOf(nullptr, timer->channelId);
     if (channel == nullptr || channel->closed) {
-        // 通道关了: 定时器失去意义, 直接注销 (不用等插件自己记得清)
+        // 通道关了: 定时器失去意义, 直接注销 (不用等插件自己清理)
         if (timer->timer) {
             timer->timer->cancel();
         }

@@ -328,7 +328,7 @@ CLI / 日志 / FFI 文本主程序走库的 `plainText`（`interruptUiPlainText`
 
 | 模块 | 覆盖 |
 |---|---|
-| `ui_kit` | 扩展 kit 各组件加载结果、`env` 变体选择、能力矩阵下的适配收敛、dump→parse 往返 |
+| `ui_kit` | 扩展 kit 各组件加载结果、`env` 变体选择、能力不足时的适配降级、dump→parse 往返 |
 | `ui_items` | 中断块 ↔ 组件项桥接、预设结构、纯文本降级、显示列宽 |
 | `tui_ui_items` | 组件渲染（含 `percent` / `aspect` / `Align` / `Spacer` / 折叠嵌套 / 表格自动列宽 / 列表块三种布局与项动作 / 密码控件打码）、测量与布局一致、命中区域 |
 | `client_plugins` | 面板内容声明 `vars` + `$bind`：没有广播时用表达式默认值、广播到达后属性变化、无关频道不触发重算 |

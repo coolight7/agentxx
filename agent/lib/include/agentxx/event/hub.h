@@ -206,7 +206,7 @@ std::string publishMaskText(PublishMask mask);
 /// 发布者能否往这条事件发布值 (创建者自己总能发, 其他人看 `publishMask`)
 bool mayPublish(const EventRecord& rec, std::string_view publisherOwner);
 
-/// 发布者能否通过"第一次发布"顺手把这条事件建出来
+/// 发布者能否通过"第一次发布"同时把这条事件建出来
 /// - 模型: 只能 `agentxx.agent.event.*` 且不占内建保留子段
 /// - 插件: 只能 `plugin.*` (框架不补前缀)
 /// - 内置源: `agentxx.agent.event.*` 与 `agentxx.agent.async.*`
@@ -214,7 +214,7 @@ bool mayCreateByPublish(std::string_view name, std::string_view publisherOwner);
 
 /// 一次发布的统计结果 (工具用它给出有意义的结果文本)
 struct PublishOutcome {
-    /// 本次发布顺手建了记录
+    /// 本次发布同时建了记录
     bool created = false;
     /// 单值事件在本次发布后自动结束
     bool endedNow = false;
@@ -534,7 +534,7 @@ public:
     /// - `return` 本次处理的条目数
     size_t sweepExpired(int64_t steadyNowMs = -1);
 
-    /// 当前 steady 时间 (毫秒); 供测试与统计对齐
+    /// 当前 steady 时间 (毫秒); 供测试与统计使用
     static int64_t nowSteadyMs();
 
     // -------------------------------------------------------------------
@@ -729,7 +729,7 @@ auto EventHub::callSync(Fn&& fn, bool* completed) {
 
 /// 值列表 → 纯文本 (给模型看的 `[Content]` 段)
 ///
-/// 值可能是别人自定义的 JSON (插件/模型发布的东西), 所以**不做任何字段解释**:
+/// 值可能是别人自定义的 JSON (插件/模型发布的值), 所以**不做任何字段解释**:
 /// - 单个值: 字符串给原文; 对象/数组给紧凑 JSON (`dump()`, 键序/转义/数字格式与发布时一致)
 /// - 多个值 (`mode=all` 等): 整体给 JSON 数组
 /// - 只有 [textPayloadField] 非空时, 才把值里那个顶层字符串字段按原文单独给出

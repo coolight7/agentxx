@@ -50,7 +50,7 @@ struct MountedRoot {
 
 /// 挂载一个根的参数
 ///
-/// "根的配置"是 `AgentConfig` 级的东西 (提示词/工具白名单/插件挂载策略),
+/// "根的配置"是 `AgentConfig` 级别的内容 (提示词/工具白名单/插件挂载策略),
 /// 都在 agent 自己的上下文里 —— 本结构只管"怎么挂进容器"。
 struct MountSpec {
     /// 根的 agentId

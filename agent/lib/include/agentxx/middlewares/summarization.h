@@ -156,7 +156,7 @@ public:
     ///   tools=[] (子代理无任何工具, 仅对当前上下文原样做压缩, 不经过
     ///   share_store 外置), enable_summarization=false (禁止二次压缩)
     /// - 载荷与父会话上一次请求逐字节一致 (含 thinking / 工具定义 / system 原文):
-    ///   任何"顺手清理"都会让上游前缀缓存整段失效, 所以这里不做 thinking 清理
+    ///   任何附带清理都会让上游前缀缓存整段失效, 所以这里不做 thinking 清理
     /// - subagent 内部完成"阅读上下文 → 输出摘要"的完整 agent 循环,
     ///   最终纯文本输出即为摘要
     /// - direct=false (默认): 自动触发压缩, 在 agent 轮次内调用 —— 经

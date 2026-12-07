@@ -1467,7 +1467,7 @@ asio::awaitable<void>
     auto tool = agentxx::tools::FilesystemReadTextFileTool{agentContext};
 
     // 完整读取: 保留原始换行符 (CRLF 文件返回 CRLF 内容, 见插件注释:
-    // read 保留原始内容、edit 归一化 LF 后匹配)
+    // read 保留原始内容、edit 规范化 LF 后匹配)
     auto args = utilxx_base::Json{
         {"path", filePath}
     };
@@ -1504,7 +1504,7 @@ asio::awaitable<void>
 
 asio::awaitable<void>
     test_edit_text_file_crlf_file(std::weak_ptr<agentxx::agent::AgentContext> agentContext) {
-    // CRLF 文件 + LF 形式的 old_str/new_str: 归一化后匹配成功, 写入磁盘统一为 LF
+    // CRLF 文件 + LF 形式的 old_str/new_str: 规范化后匹配成功, 写入磁盘统一为 LF
     auto filePath = testDir + "/crlf_edit_test.txt";
     {
         std::ofstream f(filePath, std::ios::binary);
@@ -1634,7 +1634,7 @@ asio::awaitable<void>
         TEST_FAIL << "edit_text_file multi segments result text wrong: '" << result << "'"
                   << std::endl;
     }
-    // CRLF 文件 + 第二段带 CRLF 的 LF 形式 old_str: 归一化后匹配, 写入磁盘为 LF
+    // CRLF 文件 + 第二段带 CRLF 的 LF 形式 old_str: 规范化后匹配, 写入磁盘为 LF
     const auto content = readAllBytes(filePath);
     if (content == "ALPHA\nBETA\ngamma\n") {
         g_fs_passed++;
@@ -1874,7 +1874,7 @@ asio::awaitable<void>
 /// `old_str` 与 `new_str` 相同的段只给警告, 不当作错误:
 /// - 混合场景: 其余段照常应用, 警告指明未改动的是第几段
 /// - 未改动段不要求在文件里能匹配到 (不报 `No match` 错误)
-/// - 换行符归一化后才比较 (CRLF/LF 写法差异也算未改动)
+/// - 换行符规范化后才比较 (CRLF/LF 写法差异也算未改动)
 /// - 单段旧写法 (old_str/new_str) 与数组写法一致
 /// - 全部段都未改动时结果首行是 `success (no change)`, 文件字节保持原样
 asio::awaitable<void> test_edit_text_file_unchanged_segment_warns(
@@ -1907,7 +1907,7 @@ asio::awaitable<void> test_edit_text_file_unchanged_segment_warns(
         XX_TEST_EXPECT_EQ(readAllBytes(filePath), std::string{"one\nTWO\nthree\n"});
     }
 
-    // CRLF 的 old_str 与 LF 的 new_str: 归一化后相同 → 只警告, 文件不改写
+    // CRLF 的 old_str 与 LF 的 new_str: 规范化后相同 → 只警告, 文件不改写
     {
         auto result = co_await tool.execute_async(utilxx_base::Json{
             {"path",    filePath    },
@@ -3947,9 +3947,9 @@ asio::awaitable<void>
 /// - 同一文件的两次"读-改-写"并发执行: 只有一次命中 `old_str`, 另一次报
 ///   "No match old_str" —— 串行化语义 (不会两个都读旧内容再互相覆盖后都报成功)
 /// - 文件最终内容一致 (等于其中一次替换结果, 不是混写)
-/// - 门闩表用完即删 (`pathLockTable().entryCount()` 回到 0)
-/// - 等价路径写法 (`.` / `..` 归一) 共用同一把门闩; 不同路径互不阻塞
-/// - 同步实现同样参与同一把门闩 (同步写与协程写交替时不会同时进入)
+/// - 锁表用完即删 (`pathLockTable().entryCount()` 回到 0)
+/// - 等价路径写法 (`.` / `..` 规范化) 共用同一把锁; 不同路径互不阻塞
+/// - 同步实现同样参与同一把锁 (同步写与协程写交替时不会同时进入)
 asio::awaitable<void> test_path_queue_serializes_read_modify_write(
     std::weak_ptr<agentxx::agent::AgentContext> agentContext
 ) {
@@ -3958,7 +3958,7 @@ asio::awaitable<void> test_path_queue_serializes_read_modify_write(
     auto filePath = dirPath + "/queue.txt";
     fs::create_directories(utilxx_base::utf8ToPath(dirPath));
 
-    // 路径键归一: 同一文件的不同写法必须落到同一把门闩
+    // 路径键规范化: 同一文件的不同写法必须落到同一把锁
     const auto keyA = agentxx_fs_plugin::detail::pathLockKey(filePath);
     const auto keyB = agentxx_fs_plugin::detail::pathLockKey(dirPath + "/sub/../queue.txt");
     const auto keyC = agentxx_fs_plugin::detail::pathLockKey(dirPath + "//queue.txt");
@@ -3966,7 +3966,7 @@ asio::awaitable<void> test_path_queue_serializes_read_modify_write(
     XX_TEST_EXPECT_EQ(keyA, keyC);
     XX_TEST_EXPECT_TRUE(keyA != agentxx_fs_plugin::detail::pathLockKey(dirPath + "/other.txt"));
 
-    // 门闩互斥 (直接测门闩本身): 持有时第二次获取不完成, 释放后立即完成
+    // 锁互斥 (直接测锁本身): 持有时第二次获取不完成, 释放后立即完成
     {
         auto lease = co_await agentxx_fs_plugin::detail::lockPathAsync(filePath);
         XX_TEST_EXPECT_TRUE(lease->ownsLock());
@@ -4100,7 +4100,7 @@ asio::awaitable<void> test_path_queue_serializes_read_modify_write(
         XX_TEST_EXPECT_EQ(resB, std::string{"success"});
     }
 
-    // 同步实现共用同一把门闩 (引用计数归还后表项删除)
+    // 同步实现共用同一把锁 (引用计数归还后表项删除)
     {
         auto syncWriteRes = agentxx_fs_test::fileWriteExecute(
             utilxx_base::Json{
@@ -4121,7 +4121,7 @@ asio::awaitable<void> test_path_queue_serializes_read_modify_write(
         );
         XX_TEST_EXPECT_EQ(syncEditRes, std::string{"success"});
     }
-    // 全部操作结束: 门闩表应当已清空 (不随访问过的路径数增长)
+    // 全部操作结束: 锁表应当已清空 (不随访问过的路径数增长)
     XX_TEST_EXPECT_EQ(agentxx_fs_plugin::detail::pathLockTable().entryCount(), size_t{0});
     co_return;
 }

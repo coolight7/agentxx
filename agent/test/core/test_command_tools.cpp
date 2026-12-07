@@ -844,7 +844,7 @@ asio::awaitable<void> test_exec_empty_sections(std::weak_ptr<agentxx::agent::Age
     // 1) 两路都空: 两个段标记都带 `: empty`
     {
 #if XX_IS_WIN_D
-        // PowerShell 包装层本身不输出任何东西; exit 0 避免走失败分支之外的差异
+        // PowerShell 包装层本身不输出任何内容; exit 0 避免走失败分支之外的差异
         const auto text = co_await runCommand(utilxx_base::Json{{"command", "cmd /c exit 0"}});
 #else
         const auto text = co_await runCommand(utilxx_base::Json{{"command", "true"}});
@@ -1042,7 +1042,7 @@ asio::awaitable<void>
 /// 原生工具输出编码: 工具侧不猜测混合编码, 提示词给出的做法必须真的可用
 /// - 依据 execute_command_env.h 的 [consoleEncodingSection]: 原生字节落到文件,
 ///   再用系统代码页显式读回 (顺带验证代码页变量与 `[int]` 转换写法)
-/// - 同时断言主程序侧 UTF-8 文本原样通过 (工具侧不做猜测, 不会弄坏正常文本)
+/// - 同时断言主程序侧 UTF-8 文本原样通过 (工具侧不做猜测, 不会破坏正常文本)
 asio::awaitable<void>
     test_exec_output_encoding_recipe(std::weak_ptr<agentxx::agent::AgentContext> agentContext) {
 #if XX_IS_WIN_D

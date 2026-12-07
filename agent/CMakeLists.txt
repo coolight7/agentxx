@@ -199,7 +199,7 @@ endif()
 
 # 平台/编译器/架构判定 (XX_IS_*_D): 全项目只有一份, 在 cxx_utilxx_base 里
 # - 其他自研库 (cxx_utilxx / cxx_pluginxx / cxx_pluginxx_ui) 与插件目录 include 的
-#   是同一个文件; 本进程已在上面归一化过 debug/release, 脚本只补未定义的变量
+#   是同一个文件; 本进程已在上面统一过 debug/release, 脚本只补未定义的变量
 # - 这里只留 agentxx 自己的判定 (IOCP / io_uring / 不支持的编译器)
 set(CXX_UTILXX_BASE_PLATFORM_MACROS
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/cxx_utilxx_base/cmake/xx_platform_macros.cmake")
@@ -546,7 +546,7 @@ if (XX_IS_MSVC_D)
   # 说明: 不使用 CMAKE_INTERPROCEDURAL_OPTIMIZATION, 而是把 /GL (编译) 与
   # /LTCG (链接) 直接写进 Release 参数。原因: 该变量只作用于本工程自身目标,
   # 本项目依赖库全部经 ExternalProject 嵌套构建, 需经 CMAKE_*_FLAGS_RELEASE /
-  # 链接参数显式透传, 二者同时使用会出现重复 /GL (无害但冗余), 故统一走 FLAGS 通道。
+  # 链接参数显式传递, 二者同时使用会出现重复 /GL (无害但冗余), 故统一走 FLAGS 通道。
 else ()
   # XX_IS_CLANG_D OR XX_IS_GCC_D
   set(_AGENTXX_C_FLAGS   "${_AGENTXX_COMMON_C_CXX_FLAGS} ${_AGENTXX_C_FLAGS}   -fvisibility=default -ffunction-sections -fdata-sections -Wall -fPIC -pipe -D_GNU_SOURCE")
@@ -644,13 +644,13 @@ if (CMAKE_CROSSCOMPILING AND XX_IS_WIN_D)
   add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00 NTDDI_VERSION=0x0A000000 _WIN32_IE=0x0A00)
 endif()
 
-# 插件 API 契约代次 (v7): 表成员统一成**异步操作契约** —— 结果经
+# 插件 API 约定代次 (v7): 表成员统一成**异步操作约定** —— 结果经
 # PluginxxOperatorCallback 交回, 返回 NULL 表示未受理; 受影响的表逐个抬
 # VERSION 并重置 BASELINE_SIZE, 老插件在加载阶段被拒 (未发布, 明确不兼容)。
 # - v6: 工具结果改成两段上报 (正文原样字节 + 元数据 JSON)。完成通知器换成
 #   AgentxxPluginToolNotify (四参 done), 插件互调回调换成 AgentxxPluginToolCallback,
 #   agentxx.agent.tools 表版本 3 → 4
-# - v5: 钩子 / 功能点 / 事件中枢三张业务表删除, 扩展点统一成 "功能埋点"
+# - v5: 回调 / 功能点 / 事件中心三张业务表删除, 扩展点统一成 "功能埋点"
 #   (能力实现行 + 同名广播频道); 插件面所有发布/订阅走广播表, 网络能力
 #   走 `<应用名>.net`。client 侧删 events / json / log 三张自有表
 # - **库代码里的默认值不改**: cxx_pluginxx 被多个主程序共用, `abi.h` 的
@@ -660,13 +660,13 @@ endif()
 #   FLAGS, 因此框架、使用方与插件看到的值一致; 插件不链接框架库也能拿到 (只用头文件)
 set(
   AGENTXX_PLUGIN_API_VERSION "9"
-  CACHE STRING "agentxx 使用的插件 API 契约代次 (宏覆盖 cxx_pluginxx 的默认值 1)"
+  CACHE STRING "agentxx 使用的插件 API 约定代次 (宏覆盖 cxx_pluginxx 的默认值 1)"
 )
 # 配置缓存不会因为默认值改了而自动更新: 老的 build 目录里还是上一代的值, 不纠正会让
 # 插件与主程序编译到不同代次 (表现为加载阶段就被“API 版本过低”拦住)
 if (NOT AGENTXX_PLUGIN_API_VERSION STREQUAL "9")
   set(AGENTXX_PLUGIN_API_VERSION "9" CACHE STRING
-    "agentxx 使用的插件 API 契约代次 (宏覆盖 cxx_pluginxx 的默认值 1)" FORCE)
+    "agentxx 使用的插件 API 约定代次 (宏覆盖 cxx_pluginxx 的默认值 1)" FORCE)
 endif()
 if (NOT(CMAKE_CXX_FLAGS MATCHES "-DPLUGINXX_API_VERSION=${AGENTXX_PLUGIN_API_VERSION}"
         AND CMAKE_CXX_FLAGS MATCHES
@@ -871,7 +871,7 @@ set(_AGENTXX_COMMON_CMAKE_ARGS
     # zstd 的 config 包钉死到本项目安装前缀 (zstd_repo 装的那份)。不钉住时
     # find_package(zstd CONFIG) 会先命中构建机上的同名包 —— 实测 Linux + conda
     # 环境拉到 /root/miniconda3/lib/cmake/zstd (1.5.6), 于是嵌套构建记录的库路径
-    # 指向宿主机, 版本不受控且换机器就编不过。写进 CMAKE_ARGS (而不是只放
+    # 指向本机, 版本不受控且换机器就编不过。写进 CMAKE_ARGS (而不是只放
     # CMAKE_CACHE_ARGS) 是为了让已有的构建缓存也被覆盖
     "-Dzstd_DIR:PATH=${AGENTXX_INSTALL_DIR}lib/cmake/zstd"
     # 平台/编译器/架构宏脚本 (全项目唯一一份) 的路径: 嵌套构建拿到绝对路径,
@@ -914,7 +914,7 @@ set(_AGENTXX_COMMON_CMAKE_ARGS
     # (嵌套构建里实测每次多花约 10 秒, 且与源文件是否修改无关)
     -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
     # MSVC 下把源文件拆成多个 OBJECT 工程并行编译 (VS 生成器同一工程内是串行的);
-    # 顶层开关透传给嵌套构建, 需要对照排查时可 -DAGENTXX_MSVC_SPLIT_OBJECTS=OFF
+    # 顶层开关原样传给嵌套构建, 需要对照排查时可 -DAGENTXX_MSVC_SPLIT_OBJECTS=OFF
     -DAGENTXX_MSVC_SPLIT_OBJECTS=${AGENTXX_MSVC_SPLIT_OBJECTS}
 
     "-DCMAKE_MSVC_RUNTIME_LIBRARY=${CMAKE_MSVC_RUNTIME_LIBRARY}"

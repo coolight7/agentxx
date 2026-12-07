@@ -14,7 +14,7 @@
 
 核心规范与目标:
 
-1. **导出符号收敛**: 共享库导出面只有 **27 个** C 符号 (`agent/lib/ffi_symbols.map`
+1. **导出符号缩减**: 共享库导出面只有 **27 个** C 符号 (`agent/lib/ffi_symbols.map`
    白名单), 其余 C++ 符号全部隐藏。**每个能力 = 具名导出函数 + 同名 op**:
    具名函数入参是结构体 (绑定生成器能据此生成严格参数校验的 SDK), op 保留给脚本与
    动态调用, 两者走同一份实现 (见 4.3、4.4)。
@@ -32,7 +32,7 @@
      `AgentxxString` 全面替换 `const char*` / `char*`
 4. **事件 payload 归回调所有**: `on_event` 收到的 `AgentxxString*` 是库分配的**一整块**
    堆内存 (结构体 + JSON 正文), 回调取完正文后用 `agentxx_ffi_free(payload)` 释放;
-   结构体本身也在那块内存上, 因此回调可以安全地投递到自己的线程/事件循环
+   结构体本身也位于同一块内存上, 因此回调可以安全地投递到自己的线程/事件循环
    (Dart `NativeCallable.listener`、Node threadsafe function、Python queue 等)。
 5. **交互参考 client**: FFI 层实现一个自定义 `AgentIOBase` client 端点
    (`FfiClientAgentIO`), 经进程内 `ChannelAgentIOTransport` 与
@@ -204,7 +204,7 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* 任意线程, 幂等 */
 
 - 1 → 2: `agentxx_ffi_send_input` 的文本参数改为输入 JSON (支持附件)
 - 2 → 3: 展示历史单写者 (wire 协议 v4), delta 改为按消息 id 寻址的操作集合
-- 3 → 4: **导出面收敛为"提交 + 应答"**: 35 个符号 → 15 个; 删除全部同步阻塞查询、
+- 3 → 4: **导出接口缩减为"提交 + 应答"**: 35 个符号 → 15 个; 删除全部同步阻塞查询、
   `send_wire` 与 `event_queue_*`; 新增 `call` / `call_cancel` 与 `EVT_RESULT` /
   `EVT_STOPPED`; `on_event` 的 payload 改为归回调所有; `stop` 改异步、`destroy` 变纯释放
 - 4 → 5: 新增客户端插件界面这一组 (9 个带类型导出函数 + 2 结构体 + 2 枚举) 与
@@ -350,7 +350,7 @@ payload 均为 `AgentxxString*` JSON, **归回调所有**: 结构体与正文是
   "sslVerify": true|null, "maxConcurrentConnections": 5,
   "anthropicVersion": "2023-06-01", "modelContextMaxToken": 0,
   "imageInput": false, "audioInput": false, "videoInput": false,
-  // ↑ 多模态输入能力 (对齐 yaml 的 image_input/audio_input/video_input,
+  // ↑ 多模态输入能力 (与 yaml 的 image_input/audio_input/video_input 一致,
   //   字段名兼容下划线写法): 经 model.list / EVT_MODEL_INFO 的 capabilities
   //   下发给嵌入方程序, 供其决定是否展示图片/音频/视频输入入口
   "extraHeaders": {"k":"v"}, "extraConfig": {} }
@@ -728,7 +728,7 @@ await client.dispose();                                // destroy + 释放回调
   (schema 见 `agent/middlewares/interrupt_ui.h`), 渲染指引见 4.7
 - **跨 CRT 堆**: 所有 `AgentxxString` 出参与事件 payload 均经 `agentxx_ffi_malloc`
   分配, 用后 `agentxx_ffi_string_free`; `agentxx_ffi_strdup_n` 为统一拷贝入口
-  (空视图 `NULL` / `size == 0` 归一为空输出, 不分配内存)
+  (空视图 `NULL` / `size == 0` 统一为空输出, 不分配内存)
 
 ---
 

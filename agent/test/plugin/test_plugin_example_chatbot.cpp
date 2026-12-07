@@ -1171,7 +1171,7 @@ asio::awaitable<void> runBody(
 
     // ===================== 7e. 视频: 模型没声明视频输入时不投多模态附件 =====================
     //
-    // 背景 (真机踩到的): QQ 视频被当成多模态附件投上去后, 上游不认 `video_url`
+    // 背景 (真机上遇到的): QQ 视频被当成多模态附件投上去后, 上游不认 `video_url`
     // 就整轮 HTTP 400, 机器人从此一声不出; 而 base64 视频还会永久留在会话上下文里,
     // 之后每一轮都重发一次。图片/音频同理, 所以三类都按模型声明的能力投递。
     // 切换测试模型声明的多模态能力 (改注册表里的配置; 覆盖会重建 provider)
@@ -1599,7 +1599,7 @@ asio::awaitable<void> runBody(
         }));
         XX_TEST_EXPECT_TRUE(co_await drain());
 
-        // 没有发出任何东西: 会话的 sent 计数不变, 出站记录里也没有这句
+        // 没有发出任何内容: 会话的 sent 计数不变, 出站记录里也没有这句
         const int64_t sentAfter
             = sentOf(co_await callTool(rootCtx, "chatbot_chat_info", R"({"chat":"fake_main|group|G1"})"));
         XX_TEST_EXPECT_EQ(sentAfter, sentBefore);
@@ -1619,7 +1619,7 @@ asio::awaitable<void> runBody(
     // ===================== 13b. 后台任务: 工具提交/查询/取消 + 命令入口 =====================
     //
     // 走真实流程: 工具 → 插件 SDK 的 submit_async_work → 主程序任务表 → 任务事件
-    // → 插件 io 线程记账。这里只断言**业务层看得到的东西** (受理应答、清单、取消),
+    // → 插件 io 线程记账。这里只断言**业务层能看到的信息** (受理应答、清单、取消),
     // 任务本身能不能跑完取决于有没有可用模型, 不在本用例的验收范围。
     {
         XX_TEST_EXPECT_TRUE(co_await drain());

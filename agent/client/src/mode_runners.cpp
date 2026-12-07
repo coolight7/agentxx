@@ -198,7 +198,7 @@ static std::shared_ptr<agent::AgentSessionRuntime> setupLocalUnifiedDirect(
         cfg.initialSyncTailCount = kTuiInitialSyncTailCount;
         // hello 里也声明同一个值 (客户端偏好), 与远程 TUI 的声明保持一致
         cfg.historyTail = static_cast<int32_t>(kTuiInitialSyncTailCount);
-        // 客户端界面语言: hello 带它对齐会话语言 (配置已显式指定语言时不生效)
+        // 客户端界面语言: hello 带它与会话语言一致 (配置已显式指定语言时不生效)
         cfg.language = TUISettings::instance().languageCode();
     }
     if (auto tui = dynamic_cast<TUIClientAgentIO*>(clientIO.get())) {

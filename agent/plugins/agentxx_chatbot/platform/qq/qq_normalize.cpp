@@ -53,7 +53,7 @@ std::string sceneExtValue(std::string_view ext, std::string_view key) {
     return {};
 }
 
-/// `message_scene.ext` 归一化成 `key=value` 串
+/// `message_scene.ext` 转换成 `key=value` 串
 ///
 /// 实测有两种形态 (同一账号的不同事件都出现过):
 /// - 单个字符串: `"msg_idx=REFIDX_...\tref_msg_idx=REFIDX_..."`
@@ -271,7 +271,7 @@ void collectMentions(
                 }
             }
             // 2) 认不出来再比昵称 (自身 openid 还没学到时的兜底);
-            //    只对 `bot: true` 的那项学 openid, 免得同名成员把自己的 id 印进身份表
+            //    只对 `bot: true` 的那项学 openid, 以免同名成员把自己的 id 印进身份表
             if (selfSource == MentionSelfSource::None && self->matchesName(name)) {
                 selfSource = MentionSelfSource::Nickname;
                 if (isBot) {
@@ -334,7 +334,7 @@ struct MentionMarkup {
 ///
 /// 全量消息的正文把 @ 写成 `<@` + 成员 openid + `>` (官方文档 group_message_create)。
 /// 原样交给模型会变成“@7A3B9C1D…”这种 openid, 模型会当成正文念出来, 所以先换掉。
-/// 认不出昵称时写成 `@其他成员` —— 不写“@成员”那种含糊的说法, 免得模型把它当成自己。
+/// 认不出昵称时写成 `@其他成员` —— 不写“@成员”那种含糊的说法, 以免模型把它当成自己。
 MentionMarkup renderMentionMarkup(
     std::string_view      text,
     const QqSelfIdentity* self,
@@ -620,7 +620,7 @@ bool normalizeQqEvent(
     }
 
     // `message_scene.ext`: msg_idx 是**本条消息自己**的引用索引 (回复它时要用),
-    // ref_msg_idx 是它引用的那条的索引 —— 两者别弄反
+    // ref_msg_idx 是它引用的那条的索引 —— 两者别写反
     if (data.contains("message_scene")) {
         const std::string ext = sceneExtText(data["message_scene"]);
         if (!ext.empty()) {

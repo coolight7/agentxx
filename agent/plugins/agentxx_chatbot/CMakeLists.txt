@@ -1,7 +1,7 @@
 # agentxx_chatbot —— 聊天平台桥接插件 (先做 QQ)
 #
 # 把平台 (群聊 / 私聊) 的消息投给插件自己的根 agent 会话, 再把回复发回平台。
-# 设计见 resource/history/chatbot/plan.md, 插件骨架参照 example_runtime。
+# 设计见 resource/history/chatbot/plan.md, 插件结构参照 example_runtime。
 #
 # - 默认: 独立动态库 (MODULE), 只依赖纯 C ABI 头 + cxx_utilxx_static (HTTP/WS/散列)
 #   + yaml-cpp (可选配置文件)

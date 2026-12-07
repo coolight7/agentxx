@@ -682,7 +682,7 @@ asio::awaitable<void> BaseAgent::init() {
 
                 // - tool prompt 描述 (depict) 为空时, 定义 description 为空,
                 //   模型无法理解工具用途; 插件/MCP 工具可无 toolPrompt 条目,
-                //   故仅检查最终生成的 description 而非条目存在性
+                //   故只检查最终生成的 description, 不检查条目本身是否存在
                 if (def.description.empty()) {
                     XX_LOGW(
                         "Tool `{}` definition description is empty (missing/empty toolPrompt "

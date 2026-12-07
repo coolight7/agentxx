@@ -54,7 +54,7 @@ inline std::vector<std::string> stringListArg(const utilxx_base::Json& args, std
 /// - 计数基于逐行 LCS (`utilxx::computeLineDiff`, 与 client 展开体 diff 渲染同一
 ///   算法), 因此折叠头显示的行数与展开后看到的差异一致 —— 不是 `old_str`/`new_str`
 ///   的行数差 (那样会把未变的上下文行也算进来)
-/// - 先按 LF 归一化行尾: 与 edit 工具执行体一致 (它匹配前会把两侧统一为 LF),
+/// - 先按 LF 规范化行尾: 与 edit 工具执行体一致 (它匹配前会把两侧统一为 LF),
 ///   否则 LLM 下发 CRLF 的多行 `old_str` 会被判为整段重写
 ///
 /// - `args`:
@@ -68,7 +68,7 @@ inline std::pair<int64_t, int64_t>
         return {0, 0};
     }
     // 参数此刻可能仍在流式输出中 (截断的 JSON 由调用方按解析失败处理),
-    // 这里只做文本处理: 拷贝一份再归一化, 不改动调用方持有的字符串
+    // 这里只做文本处理: 拷贝一份再规范化, 不改动调用方持有的字符串
     std::string oldText{oldStr};
     std::string newText{newStr};
     utilxx_base::normalizeCrlfToLf(oldText);

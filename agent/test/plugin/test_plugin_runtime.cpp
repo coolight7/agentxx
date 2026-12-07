@@ -142,7 +142,7 @@ struct RuntimeFixture {
             reached->store(true, std::memory_order_release);
         });
         for (int i = 0; i < 2000 && !reached->load(std::memory_order_acquire); ++i) {
-            // 插件线程可能正在同步等 io (同步桥查表): 等待期间顺手推进 io,
+            // 插件线程可能正在同步等 io (同步桥查表): 等待期间同时推进 io,
             // 否则两边互等 (插件线程等 io 的完成, 而 io 没人跑)
             io.restart();
             io.poll();
@@ -511,7 +511,7 @@ void PLUGINXX_CALL lifecycleCreateHook(
     };
 
     if (pending->remaining == 0) {
-        // 没有要登记的东西: 直接收尾
+        // 没有要登记的项: 直接收尾
         notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
         return;
     }

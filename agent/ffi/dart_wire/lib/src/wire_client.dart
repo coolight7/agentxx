@@ -164,7 +164,7 @@ class AgentxxWireClient {
     });
   }
 
-  /// 应答宿主工具 (Host Tool)
+  /// 应答嵌入方工具 (Host Tool)
   void respondHostTool(
     int callId, {
     bool isError = false,
@@ -179,12 +179,12 @@ class AgentxxWireClient {
     ));
   }
 
-  /// 注册宿主工具
+  /// 注册嵌入方工具
   void registerHostTools(List<WireHostToolInfo> tools) {
     send(WireHostToolRegister(sessionId: sessionId, tools: tools));
   }
 
-  /// 注销宿主工具
+  /// 注销嵌入方工具
   void unregisterHostTools(List<String> names) {
     send(WireHostToolUnregister(sessionId: sessionId, names: names));
   }

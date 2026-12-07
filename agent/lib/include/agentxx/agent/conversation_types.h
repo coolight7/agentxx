@@ -392,7 +392,7 @@ struct InputDelivery {
     inline static constexpr std::string_view Inject   = "inject";
     inline static constexpr std::string_view Collect  = "collect";
 
-    /// 归一化投递模式: 空取 [NextTurn]; 其余原样返回 (未知取值由调用方拒绝)
+    /// 规范化投递模式: 空取 [NextTurn]; 其余原样返回 (未知取值由调用方拒绝)
     static std::string_view normalize(std::string_view v) noexcept {
         return v.empty() ? NextTurn : v;
     }

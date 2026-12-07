@@ -612,7 +612,7 @@ void parseBehavior(const Json& root, ChatbotConfig& out) {
 ///
 /// 命令是插件自己的交互约定 (名字、回复文案、要不要进模型), 写死在
 /// [builtinCommands] 里, 不从配置读 —— 每个部署各写一套只会让文档与排查对不上。
-/// 配置里还留着的 `commands` 段不再生效, 提一句免得"改了配置却没反应"。
+/// 配置里还留着的 `commands` 段不再生效, 提一句以免"改了配置却没反应"。
 void applyBuiltinCommands(const Json& root, ChatbotConfig& out) {
     out.commands = builtinCommands();
     if (!root.contains("commands")) {
@@ -892,7 +892,7 @@ bool validateConfig(ChatbotConfig& config, int32_t maxRoots, ConfigError& err) {
                             err,
                             "personas[" + persona.name + "].bind",
                             "会话 '" + scope + "' 已由人设 '" + it->second
-                                + "' 接管 (同一会话只能归一个人设)"
+                                + "' 接管 (同一会话只能绑定一个人设)"
                         );
                         return false;
                     }

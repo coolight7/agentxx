@@ -1,11 +1,11 @@
-/// AgentClient —— libagentxx C API (v4: 提交 + 回执) 的 Dart 面向对象封装。
+/// AgentClient —— libagentxx C API (v4: 提交 + 应答) 的 Dart 面向对象封装。
 ///
-/// 线程/并发模型 (与 C++ FFI 层契约对应):
-/// - 事件经 `NativeCallable.listener` 接收: 回调在宿主 isolate 上执行, payload 是库分配的一块堆内存
+/// 线程/并发模型 (与 C++ FFI 层约定对应):
+/// - 事件经 `NativeCallable.listener` 接收: 回调在嵌入方 isolate 上执行, payload 是库分配的一块堆内存
 ///   (结构体 + 正文), 归回调所有 —— 取完正文后 `agentxx_ffi_free(payload)` 释放整块。
 ///   因为结构体本身也在那块内存上, 回调延后执行不会悬垂
 /// - **所有业务操作都是 `call(op, args)`**: 提交即返回 reqId, 结果经 `EVT_RESULT`
-///   送到宿主; 本类维护 `reqId → Completer` 表, 把回执还原成 `Future`
+///   送到嵌入方; 本类维护 `reqId → Completer` 表, 把应答还原成 `Future`
 /// - 调用线程上没有任何跨线程等待: 回调里也可以继续调 [call] / [cancelCall]
 /// - 同一句柄可以同时有任意多个未完成调用; 需要"前一步生效再发下一步"就
 ///   `await` 前一步的 Future
@@ -28,7 +28,7 @@ import 'events.dart';
 class AgentxxException implements Exception {
   const AgentxxException(this.code, [this.name = 'failed', this.detail = '']);
 
-  /// `AGENTXX_FFI_ERR_*` (同步失败) 或回执里的 `error.code`
+  /// `AGENTXX_FFI_ERR_*` (同步失败) 或应答里的 `error.code`
   final int code;
 
   /// 稳定名字: `invalid_argument` / `timeout` / `canceled` / `rejected` ...
@@ -90,7 +90,7 @@ class AgentClient {
       : _lib = lib ?? openAgentxxLibrary(override: dllPath) {
     _bind = bind.AgentxxFfiBindings(_lib);
 
-    // 版本契约校验: 动态库必须满足最低版本 (>= AGENTXX_FFI_API_VERSION)
+    // 版本约定校验: 动态库必须满足最低版本 (>= AGENTXX_FFI_API_VERSION)
     final apiVersion = _bind.agentxx_ffi_api_version();
     if (apiVersion < bind.AGENTXX_FFI_API_VERSION) {
       throw StateError(
@@ -106,7 +106,7 @@ class AgentClient {
   /// 运行时句柄
   Pointer<bind.AgentxxFFIAgent> _handle = nullptr;
 
-  /// 事件回调 (listener: 回调在宿主 isolate 上执行)
+  /// 事件回调 (listener: 回调在嵌入方 isolate 上执行)
   NativeCallable<Void Function(Int32, Pointer<bind.AgentxxString>, Pointer<Void>)>?
       _callable;
 
@@ -114,7 +114,7 @@ class AgentClient {
   final _readyCompleter = Completer<void>();
   final _stoppedCompleter = Completer<void>();
 
-  /// reqId → 回执等待者
+  /// reqId → 应答等待者
   final Map<int, Completer<ResultEvent>> _pending =
       <int, Completer<ResultEvent>>{};
 
@@ -134,7 +134,7 @@ class AgentClient {
   /// 当前会话 sessionId (READY 后有效)
   String? sessionId;
 
-  /// 最近一次 `model_info` 给的当前模型名 (回执或广播)
+  /// 最近一次 `model_info` 给的当前模型名 (应答或广播)
   String? currentModel;
 
   /// 最近一次权限状态里的"完全授权"标记
@@ -146,7 +146,7 @@ class AgentClient {
 
   /// 创建并启动 agent; 返回后事件经 [events] 投递, 就绪用 [ready] 等。
   ///
-  /// - [configJson] / [modelJson]: 契约见 `agentxx/ffi_api.h` 的 create
+  /// - [configJson] / [modelJson]: 约定见 `agentxx/ffi_api.h` 的 create
   /// - [syncTailCount] 首屏只同步最近 N 条展示消息 (`0` = 完整同步);
   ///   更早的历史用 [viewPage] 按页拉。该值写进 `config_json` 一起交给 create
   Future<void> start({
@@ -260,7 +260,7 @@ class AgentClient {
   // 调用 (唯一的业务入口)
   // -------------------------------------------------------------------------
 
-  /// 提交一次调用并等回执
+  /// 提交一次调用并等应答
   ///
   /// - [op] 见 `ffi.md` 的 op 表 (也可用 [capabilities] 的 `ops` 取全集)
   /// - [args] 按 op 约定; 会话作用域由原生侧自动填, 不用写 sessionId
@@ -282,7 +282,7 @@ class AgentClient {
 
     final ResultEvent result;
     try {
-      // 原生侧到点会自己回一条 timeout 回执; 这里的兵底只防"回执彻底丢失"
+      // 原生侧到点会自己回一条 timeout 应答; 这里的兜底只防"应答彻底丢失"
       result = await (timeout == null
           ? completer.future
           : completer.future.timeout(
@@ -292,7 +292,7 @@ class AgentClient {
                 throw AgentxxException(
                   bind.AGENTXX_FFI_ERR_TIMEOUT,
                   'timeout',
-                  '$op 未在 ${timeout.inMilliseconds} ms 内拿到回执',
+                  '$op 未在 ${timeout.inMilliseconds} ms 内拿到应答',
                 );
               },
             ));
@@ -318,7 +318,7 @@ class AgentClient {
     return result.result;
   }
 
-  /// 只提交不等回执; 返回 reqId (回执仍会经 [events] 的 [ResultEvent] 到达)
+  /// 只提交不等应答; 返回 reqId (应答仍会经 [events] 的 [ResultEvent] 到达)
   int callNoWait(
     String op, {
     Map<String, Object?> args = const <String, Object?>{},
@@ -421,7 +421,7 @@ class AgentClient {
     return result;
   }
 
-  /// 切换模型 (空名字 = 沿用当前); 回执 data 给出生效后的模型名
+  /// 切换模型 (空名字 = 沿用当前); 应答 data 给出生效后的模型名
   Future<Map<String, dynamic>> selectModel(String name) async {
     final result = await call('model.select', args: <String, Object?>{'name': name});
     final model = result['model'];
@@ -431,7 +431,7 @@ class AgentClient {
     return result;
   }
 
-  /// 新增模型配置 (与 `create` 的 modelJson 同字段); 需要写配置落盘
+  /// 新增模型配置 (与 `create` 的 modelJson 同字段); 需要写入配置文件
   Future<Map<String, dynamic>> addModel(Map<String, Object?> modelConfig) =>
       call('model.add', args: modelConfig, timeout: const Duration(seconds: 30));
 
@@ -460,7 +460,7 @@ class AgentClient {
     });
   }
 
-  /// 切换会话 (需开启会话持久化); 历史/模型/统计事件先到, 回执在切换提交后到
+  /// 切换会话 (需开启会话持久化); 历史/模型/统计事件先到, 应答在切换提交后到
   Future<Map<String, dynamic>> switchSession(String sid) async {
     final result = await call(
       'session.switch',
@@ -476,7 +476,7 @@ class AgentClient {
   Future<Map<String, dynamic>> renameSession(String title) =>
       call('session.rename', args: <String, Object?>{'title': title});
 
-  /// 压缩当前会话上下文 (可能跑很久: 回执在压缩真的结束后才到)
+  /// 压缩当前会话上下文 (可能跑很久: 应答在压缩真的结束后才到)
   Future<Map<String, dynamic>> compact() => call('session.compact');
 
   /// LLM 上下文消息: `{messages[]}` ([tail] 只取最近 N 条)
@@ -506,7 +506,7 @@ class AgentClient {
     return result;
   }
 
-  /// 切换"完全授权"; 回执里是生效后的状态
+  /// 切换"完全授权"; 应答里是生效后的状态
   Future<Map<String, dynamic>> setFullAuth(bool value) async {
     final result = await call(
       'permission.set_full_auth',
@@ -545,17 +545,17 @@ class AgentClient {
     });
   }
 
-  /// 注册宿主程序提供的工具; 回执 `{registered[], failed[{name,error}]}`
+  /// 注册嵌入方程序提供的工具; 应答 `{registered[], failed[{name,error}]}`
   Future<Map<String, dynamic>> registerHostTools(
     List<Map<String, Object?>> tools,
   ) =>
       call('hosttool.register', args: <String, Object?>{'tools': tools});
 
-  /// 注销宿主工具; 回执 `{removed[]}`
+  /// 注销嵌入方工具; 应答 `{removed[]}`
   Future<Map<String, dynamic>> unregisterHostTools(List<String> names) =>
       call('hosttool.unregister', args: <String, Object?>{'names': names});
 
-  /// 回应宿主工具调用 (callId 来自 [HostToolCallEvent])
+  /// 回应嵌入方工具调用 (callId 来自 [HostToolCallEvent])
   Future<Map<String, dynamic>> respondHostTool(
     int callId, {
     bool ok = true,
@@ -588,7 +588,7 @@ class AgentClient {
   /// 打开增量合批 (窗口 [maxDelayMs], 建议 16~32ms)
   ///
   /// **默认关闭**: 逐 token 事件在跨语言边界上有固定成本, 高频流式输出时打开
-  /// 能显著减少回调次数; 代价是文本按窗口成块到达 (需要"回执前增量已到齐"
+  /// 能显著减少回调次数; 代价是文本按窗口成块到达 (需要"应答前增量已到齐"
   /// 这类强顺序时不要打开)。
   Future<Map<String, dynamic>> enableDeltaBatch({int maxDelayMs = 24}) =>
       call('delta.set_batch', args: <String, Object?>{'maxDelayMs': maxDelayMs});
@@ -621,7 +621,7 @@ class AgentClient {
         );
       });
       if (rc != bind.AGENTXX_FFI_OK) {
-        // 同步失败: 不会有回执, 也不用登记等待
+        // 同步失败: 不会有应答, 也不用登记等待
         throw AgentxxException(rc, 'submit_failed', log ?? '$op 提交失败');
       }
       final reqId = reqIdOut.value;
@@ -639,7 +639,7 @@ class AgentClient {
     try {
       cancelCall(reqId);
     } catch (_) {
-      // 取消失败不影响调用方: 回执仍会到 (或被本地超时兜底)
+      // 取消失败不影响调用方: 应答仍会到 (或被本地超时兜底)
     }
   }
 
@@ -657,7 +657,7 @@ class AgentClient {
   // 内部: 事件分发
   // -------------------------------------------------------------------------
 
-  /// 原生事件回调 (运行在宿主 isolate; 任何异常都不能外抛)
+  /// 原生事件回调 (运行在嵌入方 isolate; 任何异常都不能外抛)
   void _onNativeEvent(
     int type,
     Pointer<bind.AgentxxString> payload,
@@ -782,7 +782,7 @@ class AgentClient {
 ///
 /// - v4 的 `create` / `call` 收 `const AgentxxStringView*`: 调用方要自己准备
 ///   结构体, 原生侧只在本次调用内读取
-/// - `null` 字符串写成"data == NULL, size == 0" (契约里的"未给"形态)
+/// - `null` 字符串写成"data == NULL, size == 0" (约定里的"未给"形态)
 class _Utf8View {
   _Utf8View._(this._buffer, this._view);
 

@@ -28,7 +28,7 @@ std::pair<ftxui::Element, std::unique_ptr<markdown::DomBuilder>> renderMarkdown(
 );
 
 /// 估算 markdown 渲染高度 (行), 与 renderMarkdown (cmark-gfm + DomBuilder)
-/// 的渲染语义对齐 (仅用于未进入视口的消息; 进入视口后实测修正)
+/// 的渲染语义一致 (仅用于未进入视口的消息; 进入视口后实测修正)
 size_t estimateMarkdownLines(std::string_view s, int width);
 
 /// 把纯文本渲染为单节点折行文本 (不解析 markdown)

@@ -9,7 +9,7 @@
 ## 当前状态：JS 侧已有界面入口
 
 agentxx 的 JS 插件（`agentxx_javascript_engine` 的 `interpreter.js` 能力）桥接面是
-**工具 / 钩子 / 事件 / 会话资源 / 定时器 / 界面内容**（见引擎里的 `registerTool` / `onHook` /
+**工具 / 回调 / 事件 / 会话资源 / 定时器 / 界面内容**（见引擎里的 `registerTool` / `onHook` /
 `subscribe` / `addSkillDir` / `registerUiItem` / `registerUiContent` …）。
 
 界面只有一条路：**声明项 + 内容**，没有旧的状态栏项 / 面板 / Info 段落成员
@@ -49,7 +49,7 @@ const items = [
 1. **构建期拼接**（推荐）：插件自己的 `CMakeLists.txt` 用 `add_custom_command` 把
    `agentxx_ui_kit.js` 与 `plugin.js` 按顺序拼成一个发布用的脚本；
 2. **粘贴**：直接把 `agentxx_ui_kit.js` 的内容放在 `plugin.js` 开头（脚本顶层是
-   `(function (global) { … })(globalThis)`，不注册任何工具/钩子）。
+   `(function (global) { … })(globalThis)`，不注册任何工具/回调）。
 
 ## 纪律
 

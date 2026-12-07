@@ -569,7 +569,7 @@ asio::awaitable<void> PluginManager::onInstanceEnabledAsync(
     if (!inst || !inst->enabled || mounts_.empty()) {
         co_return;
     }
-    // 解释执行的形态: 脚本先重新加载, 才有东西可挂
+    // 解释执行的形态: 脚本先重新加载, 才有内容可挂载
     if (!inst->kind.empty() && inst->kind != "native" && !inst->kindLoaded) {
         std::string reason;
         if (!co_await startInterpretedInstance(inst, reason)) {
@@ -677,7 +677,7 @@ void PluginManager::clearDomainRegistrations(PluginInstance* inst) {
 
 /// 卸载时释放实例级资源: 各挂载上的工具对象 + 清单资源所有权 + 运行时对象
 void PluginManager::releaseInstanceResources(PluginInstance& inst) {
-    // 运行时对象 (根/通道/触发器/定时器) 按实例名整批回收: 不依赖插件在 stop 里记得清
+    // 运行时对象 (根/通道/触发器/定时器) 按实例名整批回收: 不依赖插件在 stop 里主动清理
     releaseRuntimeOfOwner(inst.name);
     for (const auto& mount : mounts_) {
         if (!mount) {

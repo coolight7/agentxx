@@ -645,7 +645,7 @@ AsyncWorkSubmitResult
             return out;
         }
         spec.sessionStoreRoot = std::move(root);
-        // 保留天数 (`session_store_keep_days`, 0 = 不自动清理): 顺手清掉过期的
+        // 保留天数 (`session_store_keep_days`, 0 = 不自动清理): 同时清掉过期的
         // 任务会话目录 (只在提交要保存会话的任务时做一次, 不另起定时器)
         if (spec.baseConfig && spec.baseConfig->asyncWorkSessionStoreKeepDays > 0) {
             purgeExpiredSessionDirs(

@@ -1,6 +1,6 @@
 #pragma once
 
-/// QQ 网关事件 → `InboundEvent` 的归一化 (纯函数, 不碰网络也不碰连接状态)
+/// QQ 网关事件 → `InboundEvent` 的规范化 (纯函数, 不碰网络也不碰连接状态)
 ///
 /// 单独拆成一层的理由: 平台对不同附件 (图片/语音/文件/引用) 的字段布局并不一致,
 /// 只靠读文档猜很容易整类漏掉 —— 这层的正确性只能靠**真实事件**验证, 所以把它做成
@@ -73,7 +73,7 @@ struct QqSelfIdentity {
     }
 };
 
-/// 一条网关事件 → 归一化结果
+/// 一条网关事件 → 规范化结果
 ///
 /// - `eventName` 只认消息类事件 (`GROUP_AT_MESSAGE_CREATE` / `GROUP_MESSAGE_CREATE` /
 ///   `C2C_MESSAGE_CREATE`), 其它事件返回 false

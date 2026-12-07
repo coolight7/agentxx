@@ -55,8 +55,8 @@ const PluginxxBuiltinManifest* get_builtin_manifests(uint64_t* count);
 
 /// 一个已加载的插件实例 (进程一份)
 ///
-/// 本类只放**与 agent 无关**的东西: 加载元信息、插件上下文、生命周期入口。
-/// 凡是落在某个 agent 上的东西 (工具/权限/提示词/功能埋点/图/资源/事件订阅/挂载状态)
+/// 本类只放**与 agent 无关**的内容: 加载元信息、插件上下文、生命周期入口。
+/// 凡是属于某个 agent 的注册项 (工具/权限/提示词/功能埋点/图/资源/事件订阅/挂载状态)
 /// 都在 [PluginMount::Entry] 里 —— 同一个实例可以同时挂在多个 agent 上, 各自一份。
 class PluginInstance : public PluginInstanceBase {
 public:
@@ -616,7 +616,7 @@ public:
     /// - 其他名字: 按主程序频道声明, 任何人可发 (跨端频道由另一端声明)。
     ///
     /// 用在“运行时替插件接受一条主题”的地方 (`register_trigger` / `runtime_emit_event`),
-    /// 免得插件发布自己的频道时被“属主不是它”拒掉。
+    /// 以免插件发布自己的频道时被“属主不是它”拒掉。
     void ensureTopicBroadcast(std::string_view id);
 
     /// 结束一条广播 (属主/应用可结束; 失败只记日志)

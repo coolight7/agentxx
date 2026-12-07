@@ -109,7 +109,7 @@ Test conventions that are easy to get wrong:
   `find_package(cxx_utilxx_base|cxx_utilxx)` plus
   `target_link_libraries(PRIVATE cxx_utilxx_base_static|cxx_utilxx_static)` (third-party plugins only
   need the pure C ABI headers).
-- **Platform matrix**: each plugin's `CMakeLists.txt` gates its supported platforms through the
+- **Platform support**: each plugin's `CMakeLists.txt` gates its supported platforms through the
   `gate` function in `plugin_platform_support.cmake`.
 
 See [plugins.md](design/plugins.md).

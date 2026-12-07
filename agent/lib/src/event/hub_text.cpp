@@ -22,7 +22,7 @@ void appendTextField(std::string& out, std::string_view fieldName, std::string_v
 
 /// 单个值 → 文本 (见 [renderEventValuesText] 的规则说明)
 std::string renderOneValue(const Json& value, std::string_view textPayloadField) {
-    // 字符串: 它本身就是文本, 直接给原文 (不是 JSON 结构, 没有可保的东西)
+    // 字符串: 它本身就是文本, 直接给原文 (不是 JSON 结构, 没有可保留的字段)
     if (value.is_string()) {
         return std::string{value.get_string_view()};
     }

@@ -109,7 +109,7 @@ fi
 # - 未安装时自动跳过 (apt-get install ccache)
 # - 缓存目录默认 ~/.cache/ccache-agentxx，可用 CCACHE_DIR 覆盖
 # - CCACHE_MAXSIZE 默认 3G (磁盘紧张可调小如 1G；磁盘充足建议调大如 30G)
-# - CCACHE_BASEDIR 归一化绝对路径，项目目录移动后缓存仍可命中
+# - CCACHE_BASEDIR 规范化绝对路径，项目目录移动后缓存仍可命中
 if command -v ccache >/dev/null 2>&1; then
     export CCACHE_DIR="${CCACHE_DIR:-$HOME/.cache/ccache-agentxx}"
     export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-3G}"

@@ -1141,7 +1141,7 @@ void testConfigValidationFailures() {
             err
         );
         XX_TEST_EXPECT_FALSE(validateConfig(config, 8, err));
-        XX_TEST_EXPECT_TRUE(contains(err.message, "只能归一个人设"));
+        XX_TEST_EXPECT_TRUE(contains(err.message, "只能绑定一个人设"));
     }
     // 同一 (账号, 类型) 两条通配
     {

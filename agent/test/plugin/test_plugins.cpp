@@ -918,7 +918,7 @@ asio::awaitable<TestResult> run_plugin_tests() {
             }
         }
 
-        // ---- 16b2. JS SDK 对齐自查 (自身信息 / 配置路径 / 路径权限 / 能力行 / 流结束) ----
+        // ---- 16b2. JS SDK 一致性自查 (自身信息 / 配置路径 / 路径权限 / 能力行 / 流结束) ----
         {
             auto tool = ctx->toolRegistry->find("js_parity_probe");
             XX_TEST_EXPECT_TRUE(tool != nullptr);
@@ -2021,7 +2021,7 @@ throw new Error("top-level rollback probe");
                 XX_TEST_EXPECT_TRUE(result.status == agentxx::util::ToolStatus::Failed);
                 XX_TEST_EXPECT_TRUE(result.text.find("timed out after") != std::string::npos);
             }
-            // 等业务体自己跑完再注销, 免得卸载阶段还要等这一次未结算的调用
+            // 等业务体自己跑完再注销, 以免卸载阶段还要等这一次未结算的调用
             co_await sleepMs(300);
             ctx->pluginMount->unregisterTool(inst31.get(), "timeout_tool");
         }
@@ -2434,7 +2434,7 @@ throw new Error("top-level rollback probe");
             // 35.2 用修改后的图构建 engine 并执行: 走意图路由流程 (需要
             // mock provider 供 llm 节点输出意图)
             {
-                // 注册 4 个基础节点类型 (对齐 BaseAgent::initRegisterNodes)
+                // 注册 4 个基础节点类型 (与 BaseAgent::initRegisterNodes 一致)
                 std::weak_ptr<agentxx::agent::AgentContext> agCtx = gctx;
                 gctx->graphRegistry->register_type(
                     std::string{"xx_MiddlewareWrapAgentStartCall"},
@@ -3798,7 +3798,7 @@ throw new Error("top-level rollback probe");
                 // 插件等待网络期间主程序任务仍在推进
                 XX_TEST_EXPECT_GE(hostTicks->load(), 2);
                 if (!allFetchesDone) {
-                    XX_TEST_EXPECT_TRUE(false); // 已有断言失败; 此时卸载会踩到未结束的协程
+                    XX_TEST_EXPECT_TRUE(false); // 已有断言失败; 此时卸载会遇到未结束的协程
                 }
             }
             // 卸载: 无未完成操作 -> pump 已停止, 无残留

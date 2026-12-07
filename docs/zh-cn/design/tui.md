@@ -151,7 +151,7 @@
 
 `ui_components` 是全部展示描述的唯一渲染实现: 侧边栏面板、Info 段落、工具消息装饰、
 通用 overlay、中断描述**全部块** (内容块 + 扩展组件 + 控件块 + 提交行) 都经它渲染
-(此前面板/Info/装饰各有一份 switch, 中断另有自己的控件布局, 均已收敛)。
+(此前面板/Info/装饰各有一份 switch, 中断另有自己的控件布局, 均已合并到一处)。
 渲染前先按客户端能力适配 (`adaptItems`, 能力见 `tuiUiCapabilities`), 因此渲染层只处理
 本端声明支持的组件; 新增一种组件要改三处: 描述层库的 `schema/ui.def.json`
 (字段与适配规则) → 本端 `ui_components.cpp` (渲染 + 测量) → 能力表 `kTuiBlockNames`;
@@ -626,7 +626,7 @@ Info tab 底部三行: 工作目录行、`Agentxx <版本> · 连接方式` 行,
     `handleFormKeyInput`), 提交行是 `__submit` / `__cancel` 两个按钮;
   - 字段级校验 (必填、JSON 对象文本、数值范围) 在
     `ModelConfigOverlay::configOfValues` 完成, 失败时把错误文本显示在表单底部并保持打开;
-  - 取值 → `agentxx::agent::ModelConfig` 由 `configOfValues` 负责 (空 API Key 归一为
+  - 取值 → `agentxx::agent::ModelConfig` 由 `configOfValues` 负责 (空 API Key 统一为
     `EMPTY`, `ssl_verify` 三态映射为 `std::nullopt`/`true`/`false`)。
 - 提交路径: `WireAddModel` (客户端 → 服务端, 见 wire_protocol.h) →
   `SessionServerAgentIO::handleAddModel`:
@@ -852,12 +852,12 @@ agent 线程插入会话历史的展示条目: 轮次统计、错误/取消提�
   [events.md](events.md) 第 5 节调整, 从正文里再扒一次等于把展示绑在文本格式上
   (例外仅是折叠预览: 按固定分段标记 `[Content]` 切一行给用户看, 不影响交互)
 - 只认 `Role::Event`: 早期把事件输入记成 `role=user` + `source=event:*` 的写法**不再做角色
-  归一化** (`ViewMessage::fromJson` 按 JSON 里的角色原样解析), 展示端也不再给 user 行
+  规范化** (`ViewMessage::fromJson` 按 JSON 里的角色原样解析), 展示端也不再给 user 行
   画事件头 —— 这类历史消息就按普通用户消息展示
 - 历史消息经 Sync (`ViewMessage` JSON) 与会话库重载后角色与来源都保留
 - 相关测试: `agentxx_test tui_scroll` 的事件折叠头场景 (默认折叠、点击展开/折回、
   事件名只出现一次、` · ` 列距、折叠态逐格 dim/高亮色)、`agentxx_test tui_stream`
-  的 TurnStart 场景 (角色推导、JSON 往返、user + source 不再归一化)、
+  的 TurnStart 场景 (角色推导、JSON 往返、user + source 不再规范化)、
   `agentxx_test event_delivery` (展示角色与来源、默认折叠)
 
 ### 2.18 用户消息的展开/折叠与附件段 (所有消息共用)
@@ -921,7 +921,7 @@ gpt-oss / harmony 形态的模型以及部分网关转发的 `reasoning_content`
   "一个 assistant 消息 = reasoning_content + content"的 LLM 上下文对得上。
 - 正在输出的那一段存在会话的**直播槽** (`Session::streamingView`): 不进 viewMessages、
   不占持久化序号、不写入磁盘、不参与分页; 定稿 (`flushOpenStream`) 时用预留
-  的 id 走正常 `appendViewMessage`, 并发一条 `insert_message` 让客户端把流式项收敛成行。
+  的 id 走正常 `appendViewMessage`, 并发一条 `insert_message` 让客户端把流式项合并成行。
 - 客户端副本 (`ViewReplica`) 的 token 追加按 id 定位: 直播槽 id 优先, 否则找已落定的同 id
   行 (换成新对象再追加, 渲染缓存以指针失效), 不新开流式项。
 - `messages` 通道写入时的定稿对账 (`reconcileSegment`): 本步骤内该角色没有行就新建一行

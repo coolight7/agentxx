@@ -233,7 +233,7 @@ struct PluginConfig {
 
     /// 插件配置文件所在目录或文件路径 (yaml `config`)
     /// - 可指向文件或目录; 支持 `~` 与 ${VAR} 展开, 相对路径按工作目录解析
-    /// - 主程序归一化为绝对路径后保存并原样转给插件 (经
+    /// - 主程序规范化为绝对路径后保存并原样转给插件 (经
     ///   `agentxx.agent.config` / `agentxx.client.self` 的
     ///   `get_plugin_config_path` 查询)
     /// - 为空表示未指定 (插件使用默认配置加载逻辑)

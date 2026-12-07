@@ -32,7 +32,7 @@ namespace protocol {
 ///   - baseUrl 自动去除末尾 '/'，避免拼接出 `//chat/completions` 双斜杠
 ///   - apiPath 可自定义端点路径 (适配 DeepSeek/Moonshot/Ollama/Azure 等兼容服务)
 ///   - 发送 params.max_tokens (支持 max_completion_tokens 字段切换)
-///   - finish_reason → stop_reason 归一化
+///   - finish_reason → stop_reason 转换
 ///   - tool_calls 缺失 id 时自动补齐 call_N (流式/非流式一致)
 ///   - 非 2xx 响应自动解析 error.message / error.code 提升报错可读性
 ///   - extraHeaders 支持自定义 HTTP 请求头
@@ -159,7 +159,7 @@ private:
     /// X-Opencode-Session)
     void applyHeaders(utilxx::HeaderMap& headers, const neograph::CompletionParams& params) const;
 
-    /// 归一化 finish_reason → stop_reason
+    /// 规范化 finish_reason → stop_reason
     static std::string mapStopReason(std::string_view finishReason);
 
     /// 从错误响应 body 中提取 error.message / error.code, 失败时返回原 body
@@ -172,7 +172,7 @@ private:
     ///
     /// - 目的: 请求体里 `messages` / `tools` 两个数组占绝大多数字节, 先用 DOM 装下来
     ///   再 dump, 会在每轮请求时同时留下"整段 DOM + 整段文本"两份 O(上下文) 的临时内存;
-    ///   长上下文下这块临时内存抬高了堆的峰值, 表现为会话越长常驻内存越高。
+    ///   长上下文下这部分临时内存抬高了堆的峰值, 表现为会话越长常驻内存越高。
     ///   这里逐条消息追加文本, 临时内存降到单条消息量级, 且容量按实际内容一次性预留
     ///   (旧路径 `dump()` 按元素个数 `size()*8+16` 预留, 长数组会反复扩容并搬移)
     /// - 逐字节一致的依据: 消息/工具元素复用 [chatMessagesToOpenAIJson] /

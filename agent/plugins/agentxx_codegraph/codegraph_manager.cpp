@@ -560,8 +560,8 @@ public:
 
 private:
 
-    /// 归一化目录路径用于相等比较: lexically_normal 并去除尾部 `/`
-    /// (Windows 盘符根 `C:/` 归一化后仍为自身, 不会死循环)
+    /// 规范化目录路径用于相等比较: lexically_normal 并去除尾部 `/`
+    /// (Windows 盘符根 `C:/` 规范化后仍为自身, 不会死循环)
     static fs::path normalizeDirPath(const fs::path& p) {
         fs::path n = p.lexically_normal();
         if (!n.empty() && n.filename().empty()) {

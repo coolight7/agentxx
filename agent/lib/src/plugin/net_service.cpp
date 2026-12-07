@@ -1,6 +1,6 @@
 /// 插件网络能力: `utilxx::NetHub` 的插件面适配 (实现)
 ///
-/// 这里只做"属主 id 换名 / 事件换频道 / 状态位对齐"三件事; 真正的网络实现在
+/// 这里只做"属主 id 换名 / 事件换频道 / 状态位同步"三件事; 真正的网络实现在
 /// `cxx_utilxx` 的 `utilxx::NetHub` (HTTP / TCP / WebSocket / UDP, 自有网络线程)。
 #include "agentxx/plugin/net_service.h"
 

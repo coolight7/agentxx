@@ -315,7 +315,7 @@ static void parseUsage(const utilxx_base::Json& u, neograph::ChatCompletion& com
 
 /// JsonView 零拷贝辅助 (SSE 高频路径: 先 View 命中再按需物化)
 /// - View 仅做只读路由/标量提取; 需要 dump/复用时经 to_json() 物化
-/// - 数字 id 等非字符串标量经 viewToString() 归一化 (与 jsonStrField dump 语义一致:
+/// - 数字 id 等非字符串标量经 viewToString() 规范化 (与 jsonStrField dump 语义一致:
 ///   字符串原样, 数字按 JSON 字面量, bool true/false, null/缺失为空)
 ///
 /// **宽容解析约定** (含下方 jsonStrField/viewStrField 等取字段辅助函数):
@@ -323,7 +323,7 @@ static void parseUsage(const utilxx_base::Json& u, neograph::ChatCompletion& com
 ///   逐个记日志 —— 这些函数处于 SSE 每个 chunk / 每个字段的热路径上, 逐次输出
 ///   日志会产生大量噪声并显著增加开销;
 /// - 因此"上游网关改了字段名/结构"不会在这里报错, 而是表现为该字段静默失效。
-///   这类兼容性问题的可观测入口在响应级: 完全无输出 (无正文/无工具调用) 会由
+///   这类兼容性问题只能在响应级观察: 完全无输出 (无正文/无工具调用) 会由
 ///   provider 判为生成失败并向调用方报错/重试。需要逐字段定位时, 用
 ///   `g_da_sim_requests` 式的请求/响应抓取或代理抓包比对字段名, 不要靠日志。
 static std::string viewToString(const utilxx_base::JsonView& v) {
@@ -927,7 +927,7 @@ utilxx_base::Json OpenAIProvider::buildResponsesBody(const neograph::CompletionP
                         // Responses API 官方 schema 中 reasoning item 的 summary 为必填字段;
                         // 部分网关 (如 opencode-muse-spark / ConsoleGo) 严格校验, 缺失时
                         // HTTP 400 "input[N] missing required field summary"。
-                        // 捕获时仅保存 {type, encrypted_content, id}, 此处发送前归一化补
+                        // 捕获时仅保存 {type, encrypted_content, id}, 此处发送前规范化补
                         // 空数组 (对官方 API 无影响, 且兼容旧持久化会话数据)
                         if (!item.contains("summary")) {
                             item["summary"] = utilxx_base::Json::array();
@@ -1110,7 +1110,7 @@ asio::awaitable<neograph::ChatCompletion>
     neograph::ChatCompletion completion;
     completion.message = neograph::parse_response_message(agentxx::util::toNeographJson(choice));
 
-    // finish_reason → stop_reason 归一化 (部分网关返回非字符串类型, 仅接受字符串)
+    // finish_reason → stop_reason 转换 (部分网关返回非字符串类型, 仅接受字符串)
     if (choice.contains("finish_reason") && choice["finish_reason"].is_string()) {
         completion.stop_reason = mapStopReason(choice["finish_reason"].get<std::string>());
     }
@@ -2196,7 +2196,7 @@ bool OpenAIProvider::processResponsesSseLine(
 
     // 错误事件 (与原 Json 路径语义一致):
     // - message 为字符串 → 直接取
-    // - error 为对象 → 取 error.message (数字等非字符串经 dump 归一化,
+    // - error 为对象 → 取 error.message (数字等非字符串经 dump 规范化,
     //   与原 jsonStrField 一致); 缺失/空 → 整包 dump
     // - error 缺失/null → 整包 dump
     // - error 为字符串 → 原实现走 else 整包 dump (非 error.message):

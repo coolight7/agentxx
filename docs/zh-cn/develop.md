@@ -24,11 +24,11 @@ path/to/agentxx_test test_modules` 重新生成）。client 侧模块需要 `AGE
 自动运行时建议加 `--log-level warn`：`[PASS]` / `[INFO]` / `[SKIP]` 属于 info，只要警告与错误
 时输出量小很多；`[FAIL]` 不受日志级别影响。
 
-几个容易踩的测试约定：
+几个容易出问题的测试约定：
 
 - 少数模块读源码自检（`config_keys` 扫 `client/src/config_loader.cpp`、`boundaries` 查分层规则）：
   源码根目录经构建期宏 `AGENTXX_TEST_SOURCE_ROOT` 传入（解析见 `test_framework.h` 的
-  `sourceRootDir` / `sourceFilePath`），**不能**用 `__FILE__` 推导 —— ccache 归一化会把编译器
+  `sourceRootDir` / `sourceFilePath`），**不能**用 `__FILE__` 推导 —— ccache 规范化会把编译器
   收到的路径改成相对路径，导致 `boundaries` 静默跳过、`config_keys` 扫到 0 个键。
 - 堆用量断言（如 `ftxui_text` 的渲染树上界）在 ASan 构建下要用
   `__sanitizer_get_current_allocated_bytes`：ASan 接管分配器后 `mallinfo2` / malloc zone / CRT
@@ -69,7 +69,7 @@ path/to/agentxx_test test_modules` 重新生成）。client 侧模块需要 `AGE
 - **遵守三条硬性规则**：无可变全局 static / 状态经 `user_data` 闭包恢复 / 接口表缓存入实例上下文
 - **组件异常记录**：MCP、Skill、Memory 等外部资源初始化失败时统一记录于 `appendComponentInfo.failedComponents`，供客户端查看详细错误信息
 - **复用 `cxx_utilxx_base` / `cxx_utilxx`**：内置插件 `find_package(cxx_utilxx_base|cxx_utilxx)` + `target_link_libraries(PRIVATE cxx_utilxx_base_static|cxx_utilxx_static)` (第三方插件仅需包含纯 C ABI 头即可)
-- **平台矩阵**：在各插件 `CMakeLists.txt` 开头经 `plugin_platform_support.cmake` 的 `gate` 函数按需控制编译平台
+- **平台支持**：在各插件 `CMakeLists.txt` 开头经 `plugin_platform_support.cmake` 的 `gate` 函数按需控制编译平台
 
 详见 [plugins.md](design/plugins.md)
 

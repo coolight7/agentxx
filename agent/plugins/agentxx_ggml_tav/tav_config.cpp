@@ -528,7 +528,7 @@ bool mapStableDiffusionArg(std::string_view key, std::string& optionKey) {
     return false;
 }
 
-/// audio.cpp 的命令行参数；键名已归一化
+/// audio.cpp 的命令行参数；键名已规范化
 bool applyAudioArg(ModelSpec& model, std::string_view key, const Json& value, std::vector<std::string>& warnings) {
     int64_t     intValue = 0;
     bool        boolValue = false;

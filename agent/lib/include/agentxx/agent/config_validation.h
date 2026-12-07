@@ -51,7 +51,7 @@ struct ConfigValidationReport {
 ///   重复/空字段
 ConfigValidationReport validateAgentConfig(const AgentConfig& config);
 
-/// 路径存在性与可写性检查 (访问文件系统, 只做 stat/建目录探测)
+/// 检查路径是否存在、是否可写 (访问文件系统, 只做 stat/建目录探测)
 /// - skill/memory/rag 路径不存在 → Warning (不阻断, 启动时记为加载失败)
 /// - 插件配置引用的文件/目录不存在 → Warning (启动时跳过该插件)
 /// - 持久化开启时 dataDir / session root 不可用 → Fatal

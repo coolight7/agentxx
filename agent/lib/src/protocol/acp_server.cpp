@@ -295,7 +295,7 @@ json AcpProtocolHandler::handleSessionNew(const json& params, const json& id) {
     if (!cwd.empty()) {
         auto ctx = agent_ ? agent_->getContext() : nullptr;
         if (ctx) {
-            // 归一为绝对路径 (~ 展开与相对路径按进程 cwd 解析; ACP 客户端
+            // 统一为绝对路径 (~ 展开与相对路径按进程 cwd 解析; ACP 客户端
             // 通常直接发送绝对路径, 此处仅兼容非规范输入)
             auto absCwd = utilxx_base::toCurrentSystemAbsolutePath(cwd);
             // 词法规范化对以 '.'/'..' 结尾的路径保留尾部分隔符 (".../dir/"

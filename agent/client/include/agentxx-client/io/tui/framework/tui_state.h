@@ -234,7 +234,7 @@ struct TUIRenderState {
     /// - 与 contextTokens 的区别: 后者是"当前装了多少" (随压缩回落), 这里是
     ///   "累计花掉多少", 只增不减; Info 侧边栏的 Context 段据此显示
     /// - sessionUsageKnown 为 false 表示服务端尚未推送过 (老服务端或无数据),
-    ///   此时 Context 段显示无数据而不是一堆 0
+    ///   此时 Context 段显示无数据而不是一串 0
     uint64_t                             sessionPromptTokens       = 0;
     uint64_t                             sessionCompletionTokens   = 0;
     uint64_t                             sessionTotalTokens        = 0;

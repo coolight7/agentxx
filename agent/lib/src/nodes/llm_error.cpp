@@ -242,7 +242,7 @@ bool networkFailureIn(std::string_view text) noexcept {
         )) {
         return true;
     }
-    // 平台 socket 错误码 (WSA / errno): 按独立数字判, 免得 `recv=110054B` 这类字节数命中
+    // 平台 socket 错误码 (WSA / errno): 按独立数字判, 以免 `recv=110054B` 这类字节数命中
     return containsStatusCode(
         text,
         {"10050", "10051", "10052", "10053", "10054", "10055", "10060", "10061", "10065"}

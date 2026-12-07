@@ -200,8 +200,8 @@ std::string resolveEnvVars(
 );
 
 /// 加载单个配置文件为应用配置 (单层; 分层合并见 loadYamlConfigLayered)
-/// - 同样按新段结构归一化 (`model.list` / `plugin.list` / `*/list` + `overwrite`),
-///   解析层只读归一化后的形状
+/// - 同样按新段结构规范化 (`model.list` / `plugin.list` / `*/list` + `overwrite`),
+///   解析层只读规范化后的形状
 YamlAppConfig loadYamlConfig(
     std::string_view                          path,
     const std::map<std::string, std::string>& dotEnvVars,
@@ -214,7 +214,7 @@ YamlAppConfig loadYamlConfig(
 ///   Windows: %APPDATA%/agentxx/)
 std::string resolveDataDirValue(std::string_view raw);
 
-/// 读取 yaml 配置中 `data_dir` 字段的原始值 (经 `${VAR}` 展开, 不做路径归一化)
+/// 读取 yaml 配置中 `data_dir` 字段的原始值 (经 `${VAR}` 展开, 不做路径规范化)
 /// - 仅用于分层加载时定位 base 配置所在目录 (此时 base 的 .env 尚未加载)
 /// - 文件不存在/根节点非映射/无 `data_dir` 字段时返回空串; 解析失败抛出异常
 std::string readYamlDataDirValue(
@@ -297,7 +297,7 @@ struct LayeredConfigLoad {
     std::string baseConfigPath;
     /// base .env 文件路径 ({baseDir}/.env)
     std::string baseEnvPath;
-    /// 定位 base 用的数据目录: overlay 的 `data_dir` (经 `~`/相对路径归一化);
+    /// 定位 base 用的数据目录: overlay 的 `data_dir` (经 `~`/相对路径规范化);
     /// overlay 未配置 `data_dir` 或 overlay 不存在时取系统数据目录
     std::string baseDir;
     /// 各层配置文件是否存在并加载成功

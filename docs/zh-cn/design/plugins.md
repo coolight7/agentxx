@@ -668,7 +668,7 @@ agent 侧与 client 侧各提供一份。广播 / 能力 / 调度 / 配置 / 日
 | `agentxx.capabilities` | 10 | `register_capability/unregister_capability/invoke_capability/capability_info/list_capabilities` (另有 `unregister_capability_ex`; v7 删掉 `op_cancel`, 取消统一走 `agentxx.cancel`)。`invoke_capability` 带 `timeout_ms` (这一次调用的超时, `< 0` = 用声明里的值); v10 把原来的 `invoke_capability_ex` 并了回来 —— 调用只有一种入口, 不再有“成员不存在就退回旧签名”那条路。能力行按 **scope** 隔离 (同一个插件挂在多个 agent 上时各一行), 一个能力可以由多家登记实现行, 取值链按 `(priority 升序, 登记序号)` 排序后取首行 —— **功能埋点的实现行就是能力行** (见 §21.4)。v8 = 登记 / 注销 / 两道自省改成异步操作约定 (调用本来就是操作约定, 不变); 清单 JSON 与登记结论经 `payload` 交回, 未声明按 `not_declared` 失败 |
 | `agentxx.scheduler` | 2 | 调度与驱动: `is_io_thread` / `sleep` / `offload` / `request_driver` / `cancel_driver` (driver ticket/wake 协议, 见 §16; 早期的 `post_to_io` 与 `op_cancel` 已删, 独立的 `coroutine_runtime` 表已并入) |
 | `agentxx.plugins` | 2 | `list_plugins/get_plugin/get_own_info` (JSON; `list_plugins` 每项带 `mount_count` / `mount_agents`, 一眼看出装了但没挂到谁身上; `get_own_info` / `get_plugin` 带 `dataDir` = 本插件数据目录, 见 §6 第 7 条)。v2 = 三个成员改成异步操作约定 (清单经 `payload` 交回, `get_plugin` 找不到按 `not_found` 失败) |
-| `agentxx.config` | 4 | `get_config/get_plugin_args/get_plugin_config_path/get_language/set_language` (`get_plugin_config_path` 返回 yaml `config` 归一化绝对路径，可指向文件/目录；`get_language/set_language` 查询或指定运行时生效语言)。v3 起不再含业务成员 (`get_tool_prompt`/`get_session_work_dir` 已分别迁到 `agentxx_agent_prompt` / `agentxx_agent_session`); v4 = 五个成员改成异步操作约定 (配置 JSON / 语言码经 `payload` 交回) |
+| `agentxx.config` | 4 | `get_config/get_plugin_args/get_plugin_config_path/get_language/set_language` (`get_plugin_config_path` 返回 yaml `config` 规范化后的绝对路径，可指向文件/目录；`get_language/set_language` 查询或指定运行时生效语言)。v3 起不再含业务成员 (`get_tool_prompt`/`get_session_work_dir` 已分别迁到 `agentxx_agent_prompt` / `agentxx_agent_session`); v4 = 五个成员改成异步操作约定 (配置 JSON / 语言码经 `payload` 交回) |
 | `agentxx.cancel` | 3 | `op_cancel` (取消一个操作句柄; 原先分散在 tools/feature 的同名成员已收拢到这里)。v3 起 `is_canceled` 迁到 `agentxx_agent_session` (会话是业务概念, 框架表只管通用取消句柄) |
 | `agentxx.json` | 1 | `json_get_string/json_escape` |
 | `agentxx.log` | 1 | `log(level, msg)` (0 trace .. 4 error) |
@@ -945,7 +945,7 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自�
 | `agentxx_client_ui` | 5 | `register_command/unregister_command`, `show_toast`, `update_tool_decor(tool_call_id, decor_json)`, `bind_action_handler/unbind_action_handler`, `open_overlay/close_overlay`; v3 追加声明式界面 (与共享 UI 表同一形状): `register_ui_item/unregister_ui_item/list_ui_items`, `register_ui_content/unregister_ui_content/push_ui_content/list_ui_contents/update_ui_slot`, `define_ui_slot/undefine_ui_slot/list_ui_slots`; v4 删除工具行回调 `register_tool_renderer/unregister_tool_renderer` (工具行只走 `tool` 插槽的内容); v5 删除状态栏项 / 侧边栏面板 / Info 段落的九个成员与三个句柄类型 (`status` / `panel` / `info` 三处只走插槽上的内容) |
 | `agentxx_client_session` | 2 | `get_client_state` (快照 JSON), `send_user_input`, `request_cancel` |
 | `agentxx_client_wire` | 2 | `send_plugin_data(topic, json)` → 服务端原样发到 agent 总线的同一个主题 (topic 必须是全名 `agentxx.client.plugin.<名字>.<事件>`, 不限定插件名) |
-| `agentxx_client_self` | 2 | `get_own_info/get_plugin_args/get_plugin_config_path` (后者返回 yaml `config` 归一化绝对路径) |
+| `agentxx_client_self` | 2 | `get_own_info/get_plugin_args/get_plugin_config_path` (后者返回 yaml `config` 规范化后的绝对路径) |
 | `agentxx_client_timer` | 2 | 一次性/周期定时器与区域可见性查询 (暂停策略见 §9.5) |
 | `agentxx_client_keybind` | 2 | 全局快捷键注册/注销/列表 (键位规范与优先级见 §9.6) |
 
@@ -1209,7 +1209,7 @@ typedef struct AgentxxClientTimerIface {
 } AgentxxClientTimerIface;
 ```
 
-- `AgentxxTimerSpec`: `interval_ms` (下限 50, 更小按 50 收敛) / `repeat`
+- `AgentxxTimerSpec`: `interval_ms` (下限 50, 更小按 50 处理) / `repeat`
   (0 = 一次性, > 0 = 周期触发次数上限) / `pause_when_hidden` /
   `owner_id` (关联的面板/Info 段落 id) / `on_timer` + `user_data`
 - **回调线程**: 插件执行线程 (client 侧由 `ClientPluginManager` 首次加载时自动起; 见 §15.3, 插件代码永不进 UI 线程);
@@ -1507,13 +1507,13 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
 
   `PluginManifestResources` 与插件框架都不认识具体种类: agentxx 认 `skill` / `memory` /
   `mcp` 三种 (`plugin_mount.cpp` 按 `type` 分发), 未知种类只记一条警告。旧的顶层
-  `skill:` / `memory:` / `mcp:` 段仍会被解析并归一成同 type 的条目, 老清单无需改动。
+  `skill:` / `memory:` / `mcp:` 段仍会被解析并统一成同 type 的条目, 老清单无需改动。
 - **编程式**：运行时经 `agentxx_agent_resources` 接口表动态注册/注销 (如 `agentxx_codegraph` 按 args 动态注册索引路径)
 - 主程序对声明式+编程式资源做去重与生命周期管理 (所有权语义见 `resource_applier.h`)；失败项经 `AppendComponentNotification` 单独统计 (供客户端 Failed 组展示)
 
 ### 插件配置文件 (`config` 字段)
 
-- `agentxx-config.yaml` 中每个 `plugins` 条目可通过 `config` 指定插件的配置文件所在目录或文件路径 (可指向文件或目录；支持 `~`/`${VAR}`/相对路径，主程序归一化为绝对路径后原样转发)
+- `agentxx-config.yaml` 中每个 `plugins` 条目可通过 `config` 指定插件的配置文件所在目录或文件路径 (可指向文件或目录；支持 `~`/`${VAR}`/相对路径，主程序规范化为绝对路径后原样转发)
 - 插件经 `agentxx.agent.config` (agent 侧) / `agentxx_client_self` (client 侧) 的 `get_plugin_config_path` 查询该路径 (返回 `NULL` 表示未配置)，自行判断类型并加载 (如目录下扫描 `*.yaml`、读取单个文件等)
 - 典型用法：`config: ${AGENTXX_WORK_DIR}/config/my_plugin.yaml` 或 `config: ./my_plugin_config/` (相对工作目录)；SDK 中 `PluginBase::configPath()` 提供便捷封装
 
@@ -1549,15 +1549,15 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
     - 纯本地函数保持**同步**: `log` / `jsonEscape` / `jsonGetString` / `scope()` / `setTimeout` / `clearTimeout`, client 侧另有 `showToast` / `closeOverlay` / `requestCancel`
     - 需要“当场给内容”的回调仍然同步: 内容生成函数 (`generate`)、client 命令的 `execute` (要延后取结果就在里面 `.then` 后 `showToast`)
 - **JS SDK 与 C++ 插件 SDK 同名同义**：`registerTool` / `unregisterTool` / `callTool`、`subscribe` / `unsubscribe` / `publish`、`addSkillDir` / `addMemoryFile` / `addMcpServer` (含 remove)、`registerToolPermission` / `registerReadPathPermission` / `registerWritePathPermission` / `unregisterToolPermission`、`getConfig` / `getPluginArgs` / `getLanguage` / `setLanguage`、`log`、`scope()` (返回 `{agentId, mountSeq}`，等同 C++ 侧的 `PluginxxScopeRef`)、`setTimeout` / `clearTimeout`、`jsonEscape(text)` / `jsonGetString(jsonText, key)` (对应 `pluginxx.json` 的两个成员；`jsonEscape` 与 C++ kit 一样返回**带引号**的 JSON 字符串字面量)。注册工具时与 C++ 侧 `toolAsync` 同一组可选项：`timeoutMs`（次调用的默认超时，0 = 不限）、`autoSummary` / `parallelSafe` / `repeatCallCheck`（对应 `AGENTXX_PLUGIN_TOOL_FLAG_*`）。工具回调的 `ctx` 是 `{sessionId, toolCallId, isCanceled()}`：**协作式取消**与 C++ SDK 同语义，主程序取消（会话取消 / 超时 / 后台任务取消）只置标记，脚本在回调里轮询 `ctx.isCanceled()` 才看得到，不看就一直跑到结束（那次的终态是 `canceled`，结果不再被采用）。
-- **网络 (`agentxx_plugin_net`) 已对齐**：`netCall(op, args)` / `netFetch(urlOrOptions)` / `netDownload(urlOrOptions, fileName)` / `netHttpServe(options)` / `netInfo()` 返回 **Promise**（总是 resolve 成结果对象，业务结论看 `ok`：连不上、超时都是 `ok:false` + `error`，不是异常）；`netWsConnect(urlOrOptions)` / `netWsSend(id, text)` / `netWsClose(id, code, reason)` / `netHttpRespond(options)` 提交即返回 `{ok:true, requestId}`（`ok` 只表示已提交，业务结果看 `ws.open` / `ws.close` 这类事件）；`netCancel(requestId)` 是表里的同步成员。同引擎里的脚本共享一份网络资源（归属是引擎这个插件实例，见 §22），连接 id 请自己带脚本名前缀；命令/渲染这类**同步回调**里拿不到 Promise 结果，请改成“先回一句 + `.then` 里再 `showToast`”
-- **后台任务已对齐**：`submitAsyncWork(options)` (返回 `asyncId`，被拒时为空串) / `cancelAsyncWork(id)` / `getAsyncWork(id)` / `listAsyncWork(sessionId?)`，只能操作本实例提交的任务；`options.onEvent(phase, payload)` 的 `phase` 取 `queued` / `started` / `finished` / `canceled`，payload 是解析后的对象。主程序在容器 io 线程发事件，引擎转投 JS 线程后才调脚本回调，脚本侧无需考虑线程
-- **查询面已对齐**：`getPrompt()` / `setPrompt(objOrString)` / `getToolPrompt(name)` (提示词贡献与工具提示词)、`getSessionWorkDir(sessionId?)` / `isCanceled(sessionId?)`、`getMessages(sessionId)` / `messagesCount(sessionId)`、`getGraphJson()` / `getGraphName()` / `setGraphJson(objOrString)`、`listMounts()` / `getMount(agentId?)` (缺省查本实例所属 agent)、`addShareStore(sessionId, content, scope?, ns?)` (返回条目 id, 后两个省略即 `session` / `tool`)、`getShareStore(sessionId, id, scope?, ns?)` (返回正文或 `null`)、`getOwnResources()`、`getModelConfig()`
-- **能力行与功能埋点已对齐**（`agentxx.capabilities`，脚本侧只开 agent 侧）：`provideCapability({id, handler, ownerTag?, priority?, timeoutMs?, impls?, merge?, phases?})` 登记一行实现（返回 `Promise<boolean>`）、`unprovideCapability(id, ownerTag?)`、`providePoint(pointId, handler, {priority?, timeoutMs?, ownerTag?})`（与 kit 的 `providePoint` 同一形状：`impls: many` + `merge: first` + 只开 `impl` 阶段，回答按 `pointAnswer` 规范化）、`listCapabilities()` / `capabilityInfo(id)`（自省，后者未声明时给 `null`）、`invokeCapability(id, args?, {phase?, timeoutMs?})`（**始终返回 Promise**，resolve 成 `{ok, status, value|error}`；失败也 resolve，结论看 `ok`）。行为约定：脚本回调跑在 JS 线程（登记的是**异步处理器**，返回 token 稍后 `notify->done`），`providePoint` 是能参与功能埋点取值链的**唯一**脚本途径（只是想知道点被触发就订阅同名频道）；行归属于**脚本所在插件**（不是引擎实例），随挂载/脚本卸载自动撤销，重复登记同一 `(id, ownerTag)` 后登记者覆盖。`invokeCapability` 不要写成同步等待（同引擎里 A 脚本调 B 脚本会自锁）。
-- **执行图节点类型已对齐**（`agentxx_agent_graph`）：`registerNodeType({type, run, configSchema?})`（返回 `true`，被拒抛异常）、`unregisterNodeType(type)`（不存在的类型什么也不做）。`run(input)` 收到 `{nodeName, type, config, state, threadId}`（`config` 是该节点在图定义里的配置对象、`state` 是当前图状态快照，解析不了就原样给字符串），返回节点输出对象 `{writes: [{channel, value, mode}], command: {goto_node, updates}, sends: [{target_node, input}]}`；返回 `undefined` / `null` 视为“这个节点什么也不写”，返回别的类型按失败收尾（图引擎只接受对象）。节点执行同样是**异步操作约定**（`run_start` 拿 op 句柄、结果经 `notify->done` 回来），所以 `run` 可以是 `async` / 返回 Promise，脚本回调始终跑在 JS 线程，主程序 io 线程不等 JS。类型名必须在**建图之前**登记才生效：请在脚本初始化（顶层）阶段登记，运行中登记只影响之后重建的图。类型归属于脚本所在插件、随挂载/脚本卸载自动撤销；同一实例重复登记同名类型按覆盖处理（后登记者生效），与其他插件已登记的类型重名会被拒。时机细节：脚本实例是挂载时投递到 JS 线程建立的，顶层的登记因此发生在 `mount` 回调之后；而主程序的初始化顺序是 `plugin_mount` 之后紧接着 `engine_build`，这次登记会与建图并行 —— 要让类型**一定**进入首次建图，请写 C++ 插件在 mount 回调里同步登记（示例 `example_graph_node`）；脚本登记适合“之后重建图才用到”或主程序在建图前已留出初始化窗口的场景。
-- **路径权限三态查询已对齐**：`checkPaths(paths, scope?, sessionId?)` → `["allow"|"deny"|"ask"]`（对应 `permission.check_paths`，只读判定、不发起询问，按 512 项分批）；`filterPaths(...)` → 允许的子集。主程序没装权限中间件时两者都给 `null`，脚本按“不过滤”处理（与 kit 的 `filterPathPermissions` 同语义）。
-- **自身信息与配置路径已对齐**：`getOwnInfo()`（`plugins.get_own_info`，含 `name`/`version`/`tools`/`capabilities` 等）、`getPluginConfigPath()`（`config.get_plugin_config_path`，未配置为空串）。
+- **网络 (`agentxx_plugin_net`) 已提供**：`netCall(op, args)` / `netFetch(urlOrOptions)` / `netDownload(urlOrOptions, fileName)` / `netHttpServe(options)` / `netInfo()` 返回 **Promise**（总是 resolve 成结果对象，业务结论看 `ok`：连不上、超时都是 `ok:false` + `error`，不是异常）；`netWsConnect(urlOrOptions)` / `netWsSend(id, text)` / `netWsClose(id, code, reason)` / `netHttpRespond(options)` 提交即返回 `{ok:true, requestId}`（`ok` 只表示已提交，业务结果看 `ws.open` / `ws.close` 这类事件）；`netCancel(requestId)` 是表里的同步成员。同引擎里的脚本共享一份网络资源（归属是引擎这个插件实例，见 §22），连接 id 请自己带脚本名前缀；命令/渲染这类**同步回调**里拿不到 Promise 结果，请改成“先回一句 + `.then` 里再 `showToast`”
+- **后台任务已提供**：`submitAsyncWork(options)` (返回 `asyncId`，被拒时为空串) / `cancelAsyncWork(id)` / `getAsyncWork(id)` / `listAsyncWork(sessionId?)`，只能操作本实例提交的任务；`options.onEvent(phase, payload)` 的 `phase` 取 `queued` / `started` / `finished` / `canceled`，payload 是解析后的对象。主程序在容器 io 线程发事件，引擎转投 JS 线程后才调脚本回调，脚本侧无需考虑线程
+- **查询接口已提供**：`getPrompt()` / `setPrompt(objOrString)` / `getToolPrompt(name)` (提示词贡献与工具提示词)、`getSessionWorkDir(sessionId?)` / `isCanceled(sessionId?)`、`getMessages(sessionId)` / `messagesCount(sessionId)`、`getGraphJson()` / `getGraphName()` / `setGraphJson(objOrString)`、`listMounts()` / `getMount(agentId?)` (缺省查本实例所属 agent)、`addShareStore(sessionId, content, scope?, ns?)` (返回条目 id, 后两个省略即 `session` / `tool`)、`getShareStore(sessionId, id, scope?, ns?)` (返回正文或 `null`)、`getOwnResources()`、`getModelConfig()`
+- **能力行与功能埋点已提供**（`agentxx.capabilities`，脚本侧只开 agent 侧）：`provideCapability({id, handler, ownerTag?, priority?, timeoutMs?, impls?, merge?, phases?})` 登记一行实现（返回 `Promise<boolean>`）、`unprovideCapability(id, ownerTag?)`、`providePoint(pointId, handler, {priority?, timeoutMs?, ownerTag?})`（与 kit 的 `providePoint` 同一形状：`impls: many` + `merge: first` + 只开 `impl` 阶段，回答按 `pointAnswer` 规范化）、`listCapabilities()` / `capabilityInfo(id)`（自省，后者未声明时给 `null`）、`invokeCapability(id, args?, {phase?, timeoutMs?})`（**始终返回 Promise**，resolve 成 `{ok, status, value|error}`；失败也 resolve，结论看 `ok`）。行为约定：脚本回调跑在 JS 线程（登记的是**异步处理器**，返回 token 稍后 `notify->done`），`providePoint` 是能参与功能埋点取值链的**唯一**脚本途径（只是想知道点被触发就订阅同名频道）；行归属于**脚本所在插件**（不是引擎实例），随挂载/脚本卸载自动撤销，重复登记同一 `(id, ownerTag)` 后登记者覆盖。`invokeCapability` 不要写成同步等待（同引擎里 A 脚本调 B 脚本会自锁）。
+- **执行图节点类型已提供**（`agentxx_agent_graph`）：`registerNodeType({type, run, configSchema?})`（返回 `true`，被拒抛异常）、`unregisterNodeType(type)`（不存在的类型什么也不做）。`run(input)` 收到 `{nodeName, type, config, state, threadId}`（`config` 是该节点在图定义里的配置对象、`state` 是当前图状态快照，解析不了就原样给字符串），返回节点输出对象 `{writes: [{channel, value, mode}], command: {goto_node, updates}, sends: [{target_node, input}]}`；返回 `undefined` / `null` 视为“这个节点什么也不写”，返回别的类型按失败收尾（图引擎只接受对象）。节点执行同样是**异步操作约定**（`run_start` 拿 op 句柄、结果经 `notify->done` 回来），所以 `run` 可以是 `async` / 返回 Promise，脚本回调始终跑在 JS 线程，主程序 io 线程不等 JS。类型名必须在**建图之前**登记才生效：请在脚本初始化（顶层）阶段登记，运行中登记只影响之后重建的图。类型归属于脚本所在插件、随挂载/脚本卸载自动撤销；同一实例重复登记同名类型按覆盖处理（后登记者生效），与其他插件已登记的类型重名会被拒。时机细节：脚本实例是挂载时投递到 JS 线程建立的，顶层的登记因此发生在 `mount` 回调之后；而主程序的初始化顺序是 `plugin_mount` 之后紧接着 `engine_build`，这次登记会与建图并行 —— 要让类型**一定**进入首次建图，请写 C++ 插件在 mount 回调里同步登记（示例 `example_graph_node`）；脚本登记适合“之后重建图才用到”或主程序在建图前已留出初始化窗口的场景。
+- **路径权限三态查询已提供**：`checkPaths(paths, scope?, sessionId?)` → `["allow"|"deny"|"ask"]`（对应 `permission.check_paths`，只读判定、不发起询问，按 512 项分批）；`filterPaths(...)` → 允许的子集。主程序没装权限中间件时两者都给 `null`，脚本按“不过滤”处理（与 kit 的 `filterPathPermissions` 同语义）。
+- **自身信息与配置路径已提供**：`getOwnInfo()`（`plugins.get_own_info`，含 `name`/`version`/`tools`/`capabilities` 等）、`getPluginConfigPath()`（`config.get_plugin_config_path`，未配置为空串）。
 - **脚本侧不做的事**（确实不需要，不是遗漏）：`scheduler.*`（脚本没有线程概念，定时用 `setTimeout`、`offload` 只能跑 C++ 函数）、`cancel.op_cancel`（脚本侧没有通用 op 句柄：网络有 `netCancel`、通道有 `cancelChannel`、后台任务有 `cancelAsyncWork`、能力调用与工具自带 `timeoutMs`）、`tasks.*`（后台工作走 `submitAsyncWork`）、`coroutine_runtime.*`（脚本无协程）。`graph.register_node_type` 原先列在这里（理由是“图引擎同步调节点、脚本只能在 JS 线程跑”），后来发现节点执行本身就是异步操作约定（`run_start` + `notify->done`），与能力行走同一条跨线程记账即可，已按上面的“执行图节点类型”实现；`json.*` 也已上桥。
-- **会话运行时 (`agentxx_agent_runtime`) 已对齐**：`mountRoot({name, config, mountPlugins, includeCreator})` (返回 `rootId`，被拒为空串，需在容器级时机调，在 `mount` 里调会被拒)、`unmountRoot(rootId)`；`openChannel({rootId, sessionId?, title?, model?, maxQueue?, interruptTimeoutMs?, onEvent})` (返回 `channelId`，被拒为 0)、`closeChannel` / `cancelChannel` / `sendInput(channelId, textOrInput)` / `selectModel` / `respondInterrupt(channelId, interruptId, values)` / `getChannelState` / `getChannelMessages`；`registerTrigger({channelId, topic, policy?, debounceMs?, maxQueue?, delivery?})` / `unregisterTrigger`、`registerTimer({channelId, firstDelayMs, intervalMs?, policy?, input?})` / `unregisterTimer`、`emitEvent(topic, payload)`。`onEvent(ev)` 的 `ev` 是 `{channelId, kind, text?, interruptId?, payload}`，`kind` 取 `ready` / `turn_start` / `delta_text` / `delta_thinking` / `tool_start` / `tool_end` / `gen_status` / `turn_end` / `context_stats` / `input_ack` / `queue_state` / `interrupt` / `interrupt_expired` / `tip` / `error` / `closed`；与后台任务一样在主程序 io 线程收事件、转投 JS 线程后才调脚本（`closed` 是最后一条，到这就释放登记）。`listRuntime()` 返回清单对象 `{roots, triggers, timers}`（`roots[]` 每项带 `rootId` / `name` / `ready` / `configSummary` / `channels[]`）
+- **会话运行时 (`agentxx_agent_runtime`) 已提供**：`mountRoot({name, config, mountPlugins, includeCreator})` (返回 `rootId`，被拒为空串，需在容器级时机调，在 `mount` 里调会被拒)、`unmountRoot(rootId)`；`openChannel({rootId, sessionId?, title?, model?, maxQueue?, interruptTimeoutMs?, onEvent})` (返回 `channelId`，被拒为 0)、`closeChannel` / `cancelChannel` / `sendInput(channelId, textOrInput)` / `selectModel` / `respondInterrupt(channelId, interruptId, values)` / `getChannelState` / `getChannelMessages`；`registerTrigger({channelId, topic, policy?, debounceMs?, maxQueue?, delivery?})` / `unregisterTrigger`、`registerTimer({channelId, firstDelayMs, intervalMs?, policy?, input?})` / `unregisterTimer`、`emitEvent(topic, payload)`。`onEvent(ev)` 的 `ev` 是 `{channelId, kind, text?, interruptId?, payload}`，`kind` 取 `ready` / `turn_start` / `delta_text` / `delta_thinking` / `tool_start` / `tool_end` / `gen_status` / `turn_end` / `context_stats` / `input_ack` / `queue_state` / `interrupt` / `interrupt_expired` / `tip` / `error` / `closed`；与后台任务一样在主程序 io 线程收事件、转投 JS 线程后才调脚本（`closed` 是最后一条，到这就释放登记）。`listRuntime()` 返回清单对象 `{roots, triggers, timers}`（`roots[]` 每项带 `rootId` / `name` / `ready` / `configSummary` / `channels[]`）
 - **广播**：`declareBroadcast(decl)` (声明自己的频道，失败给 `false`，`id` 可短名) / `readBroadcast(id)` (没声明、没当前值或已结束都返回 `null`) / `publish` / `subscribe(topic, handler, options?)` (返回订阅 token) / `unsubscribe` / `endBroadcast(id, reason?)`。`options` 可给 `{intervalMs, mode, onEnd}`：`intervalMs`/`mode` 对应表成员的 `options_json`（每个订阅自己的通知频率），`onEnd(reason)` 对应 `subscribe_broadcast_ex` 的流结束回调（老主程序没有该成员时退回普通订阅，脚本收不到结束而已）。同一频道的多个订阅**各收一次**（派发按订阅下标，不再一次派发把所有同频道处理器都调一遍）；agent 与 client 两侧同一套语义。
 - **client 侧脚本 (`agentxx.side === "client"`)**：同一个动态库同时导出 `agentxx_client_plugin_*` 入口，因此脚本可以直接作为 **client 端插件**运行（客户端插件加载器给它一份 JS 实例，桥只暴露 client 侧接口）：
     - 展示：`showToast(text, level)`、`updateToolDecor(toolCallId, decor)`、`openOverlay({type, title, payload, extra})` / `closeOverlay()`
@@ -1757,10 +1757,10 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
   由 client 侧写全（client 插件自己那一族），服务端原样发布到 agent 总线，所以 agent 侧订阅的
   就是同一个全名；另订阅主程序约定主题 `agentxx.agent.host.client_attached`，有客户端接上
   就补一份；
-- **必须在主程序 IO 线程上发布**（实现时踩过的坑）：插件接口表的 `publish` / `subscribe` /
+- **必须在主程序 IO 线程上发布**（实现时遇到的问题）：插件接口表的 `publish` / `subscribe` /
   `post_to_io` 都是"投到主程序 IO 线程并等它执行完"的同步调用，而工具执行期间主程序 IO 线程
   正在等插件 io 线程的 `runOnIoBlocking` 结果 —— 在插件 io 线程里直接 `publish` 就会互等
-  （实测双向死锁，随后踩到已释放的栈）。现在插件 io 线程只把快照 JSON 放进 `PanelOutbox`，
+  （实测双向死锁，随后访问了已释放的栈）。现在插件 io 线程只把快照 JSON 放进 `PanelOutbox`，
   再调 `coroutineRuntime->request_driver`（任意线程可调、不阻塞），主程序在它自己的 IO 线程上
   回调 `onPanelDrive()`，那里 `publish` 是就地执行；`stop` 时 `cancel_driver` 取消进行中的票；
 - 面板是 `panel` 插槽上的一份内容: 没有侧边栏的精简主程序上注册失败即为降级, 清单里不声明
@@ -1805,7 +1805,7 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 弹窗，需要批准的操作按 `behavior.humanInLoop`（`auto-allow` / `auto-deny`）自动处理。
 
 **已知限制**：当前只实现 QQ（`accounts[].type = "qq"`）与内存假平台（`"fake"`，测试与本地
-演示用）；平台差异走 `IPlatform` + `PlatformCaps` 数据表，加平台只需实现接口并把事件归一化
+演示用）；平台差异走 `IPlatform` + `PlatformCaps` 数据表，加平台只需实现接口并把事件规范化
 成 `InboundEvent`。
 
 ---
@@ -1866,7 +1866,7 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 > Release 配置不含 sanitizer 编译/链接参数，探针一并跳过（否则插桩 TU 会因缺少
 > `__ubsan_handle_*` 运行库符号而链接失败）。
 
-- **平台矩阵**：各插件在自身 `CMakeLists.txt` 开头经 `plugin_platform_support.cmake` 的 `gate` 函数判定；`XX_IS_*_D` 由全项目唯一一份 `cxx_utilxx_base/cmake/xx_platform_macros.cmake` 推导 (插件目录也 include 同一份)，不支持的平台跳过编译 (screen_capture/computer_use/text_selection_monitor 仅 Windows, audio_stream 全平台未实现等); paddle_ocr 声明五个平台，移动端要求提供对应 ABI 的静态 ONNX Runtime，否则编译时跳过; ggml_tav 声明 Windows/Linux/macOS，移动端暂不支持
+- **平台支持**：各插件在自身 `CMakeLists.txt` 开头经 `plugin_platform_support.cmake` 的 `gate` 函数判定；`XX_IS_*_D` 由全项目唯一一份 `cxx_utilxx_base/cmake/xx_platform_macros.cmake` 推导 (插件目录也 include 同一份)，不支持的平台跳过编译 (screen_capture/computer_use/text_selection_monitor 仅 Windows, audio_stream 全平台未实现等); paddle_ocr 声明五个平台，移动端要求提供对应 ABI 的静态 ONNX Runtime，否则编译时跳过; ggml_tav 声明 Windows/Linux/macOS，移动端暂不支持
 - **内置合并编译**：按 `AGENTXX_PLUGIN_BUILTIN_LIST` 合并进 `libagentxx`；此时 `test_ffi_c_api` 与 `client_plugins` 测试按条件跳过动态库路径
 - **产物布局**：独立动态库模式产物统一输出到 `{build}/exec/plugins/<插件名>/` (含 `plugin.yaml` 清单时按目录分派)；插件自带的依赖 (如 ggml_tav 的 `audiocpp.dll`) 放在同一目录即可。Windows 上主程序用 `LOAD_WITH_ALTERED_SEARCH_PATH` 加载插件动态库 (`pluginxx` 的 `loader.cpp`)，依赖从插件所在目录开始找，不必再往主程序目录复制一份 (Linux / macOS 由 `$ORIGIN` / `@loader_path` 得到同样效果)
 
@@ -1876,7 +1876,7 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 
 > 本节描述主程序 (agent 侧 `PluginManager` / client 侧 `ClientPluginManager`) 与插件之间的
 > 实例生命周期、Operation 终态与线程约定。它是插件实现的**必须遵守项**；
-> 迁移方案与验收矩阵见 `resource/history/plugin-refactor-2/plugin.md`。
+> 迁移方案与验收项见 `resource/history/plugin-refactor-2/plugin.md`。
 
 ### 15.1 入口与状态机
 
@@ -1978,7 +1978,7 @@ Closing → CloseFailed → Closing (可重试)
   现在与 agent 侧一致走加载线程池。
 - 没配插件执行器的主程序（测试、直接 new 管理器的嵌入方程序）行为与改造前一致：
   `dispatchToPlugin` 就地执行，插件代码与 io 同线程；
-- 可观测性：单次插件回调超过预算（框架默认 100 ms，嵌入方经 `setPluginCallbackBudget`
+- 监控与诊断：单次插件回调超过预算（框架默认 100 ms，嵌入方经 `setPluginCallbackBudget`
   可改；目前没有 yaml 配置键）计入 `overBudget`，并按 (插件, 回调名) **限频告警** ——
   这里量的是墙钟时间，单次超预算分不清“插件真的干了这么久”与“这条线程被系统调度挂起”，
   而只有周期很短的回调（如 `agentxx_system_monitor` 每 5 秒一次的 usage 广播）才会统计到
@@ -2054,12 +2054,12 @@ Closing → CloseFailed → Closing (可重试)
   `JS_IsJobPending` 为 false”时才真正释放；定时器只持实例的 `weak_ptr`
   （加载期实例还没进 `plugins_`，按实例键查不到）。
 
-### 15.6 平台支持矩阵与验证状态
+### 15.6 平台支持与验证状态
 
 - **平台 gate**：各插件在自身 `CMakeLists.txt` 开头调用 `agentxx_plugin_platform_gate`
   声明支持平台，列表为空表示**全平台跳过**（无实现）。跳过发生在 `add_subdirectory`
   入口，内置合并清单登记也随之天然跳过。
-- 当前矩阵：`screen_capture` / `computer_use` / `text_selection_monitor` 仅 Windows；
+- 当前平台支持：`screen_capture` / `computer_use` / `text_selection_monitor` 仅 Windows；
   `agentxx_audio_stream` **全平台跳过**（WASAPI 实现未启用，`audio_stream.cpp` 中该分支
   带 `&& false`，仅剩桩实现；实现可用后声明 `windows` 并同步本节）。
   `agentxx_system_monitor` 覆盖 windows/linux/android/macos：Windows 用 PDH + DXGI，
@@ -2070,19 +2070,19 @@ Closing → CloseFailed → Closing (可重试)
     1765/0、扩展回归 2251/0、工具模块 360/0；
   - Linux（GCC 16.1，Debug + ASan/LSan、定向 UBSan、定向 TSan）：插件框架 TSan 0 告警，
     ASan 扩展回归 2179/0；
-  - macOS（Apple M1、Apple clang、Debug + ASan）：`agentxx_system_monitor` 平台矩阵回归
+  - macOS（Apple M1、Apple clang、Debug + ASan）：`agentxx_system_monitor` 平台支持回归
     cpu_gpu 32/0、plugin_multi_instance 80/0、client_plugins 537/0
     （CPU 利用率按 1s 负载对照校验：空载 23%、4 线程 63.8%、8 线程 100%；GPU 利用率与
     显存经 Metal 计算负载对照校验：空载 8% → 满载 100%，GPU 占用系统内存同步上升）；
   - Android：未验证。
 - **测试二进制在 Windows 上的运行前提**：工作目录必须是可执行文件所在目录
   （`exec/`），因为插件目录按 `GetModuleFileNameW` 推导；Linux 用 `/proc/self/exe`。
-- 平台矩阵的迁移记录与逐条验证结果见
+- 平台支持的迁移记录与逐条验证结果见
   `resource/history/plugin-refactor-2/work.md`（1.10、3.6 节）。
 
 ### 15.7 注册可逆、独占 slot 与加载失败提示
 
-**注册可逆（贡献集合与重算）**：插件向主程序贡献的东西分三类，撤销方式都只有一处实现：
+**注册可逆（贡献集合与重算）**：插件向主程序贡献的注册项分三类，撤销方式都只有一处实现：
 
 - **叠加型**（工具 / 权限声明 / 图节点类型 / 事件订阅（含通知型功能埋点频道） / 能力 / 清单资源 skill·memory·mcp）：
   注册时按 owner 记账，禁用时"摘生效、留记录"，启用时由插件 `start` 事务重新声明，
@@ -2278,7 +2278,7 @@ polledRoots_ 归零
 的 `asio::stream_file`），在没有 wake source 时无法被推进。
 
 **方案：声明式受控轮询（`toolAsync` 的协程体）**。插件在注册时就**声明**"该工具需要受控轮询
-驱动"（而不是隐藏轮询），参数显式且可观测：
+驱动"（而不是隐藏轮询），参数显式且可观察：
 
 | 项 | 值 | 说明 |
 |---|---|---|
@@ -2485,7 +2485,7 @@ tool(ctx, ref, name, depict, schema,
 ## 18. 主程序与多 agent 挂载
 
 一次加载是进程的事, 注册一次是 agent 的事: 插件只 `dlopen`/`create`/`start` 一次,
-每个 agent 各自"挂载"它, 挂载时插件才声明本 agent 要用的东西。这一节说明两侧职责、
+每个 agent 各自"挂载"它, 挂载时插件才声明本 agent 要用的注册项。这一节说明两侧职责、
 引用怎么传、挂载生命周期与配置写法。
 
 ### 18.1 两层结构
@@ -2588,7 +2588,7 @@ plugin:
 | `agentxx.plugins.list` | 每项带 `mount_count` / `mount_agents` (装了但没挂到谁身上一眼可见) |
 | 加载快照 `plugins` | 进程角度: 每插件挂载数、挂到哪些 agent、清单资源、禁用原因 |
 | 加载快照 `plugins_agent` | 本 agent 角度: 本挂载装了哪些插件、各自实体计数 (`registration_total` 为 0 = 已回到基线) |
-| `--dump-diagnostics` | `## plugin mounts` (挂载矩阵) 与 `## session store roots` (存储根 -> agent) |
+| `--dump-diagnostics` | `## plugin mounts` (挂载清单) 与 `## session store roots` (存储根 -> agent) |
 | 日志 | 挂载完成 INFO (agent/序号/实例数); 引用无效与注册冲突 WARN (带 agent_id/seq) |
 
 ### 18.7 验证
@@ -2611,7 +2611,7 @@ plugin:
 插件的 `create`/`start` 全程各一次 (§18), 所以插件做"QQ 群机器人"这类应用时,
 不能靠"再加载一个自己"; 它需要的是**一个自己的根 agent**:
 
-| 想换的东西 | 只能表达在 |
+| 想换的内容 | 只能表达在 |
 |---|---|
 | 系统提示词、工具白名单、插件挂载、模型 | `AgentConfig` (agent 级) |
 | 上下文、模型选择、工作目录、权限边界、share_store | `sessionId` (会话级) |
@@ -2783,7 +2783,7 @@ v3 起这些码不再作为入口返回值出现: 入口只表达"受理 / 未�
 | 通道 delta 重放缓冲 | 0 (不重连重放) |
 
 归属者是插件实例名: 插件**禁用 / 卸载 / 关闭**时按它在主程序侧整批回收根、通道、
-触发器、定时器 (不依赖插件自己记得清)。
+触发器、定时器 (不依赖插件自己清理)。
 
 `(存储根, sessionId)` 的独占是**进程级** (`AgentHost::claimSession`): 两个通道驱动同一份
 磁盘会话会静默互盖数据, 所以撞了直接 `ERR_CONFLICT`。

@@ -5,7 +5,7 @@
 /// 职责划分:
 /// - ClientPluginManager (agent/lib/src/plugin) 是"界面无关语义层": 加载客户端插件、
 ///   维护声明项/内容/命令/快捷键/动作绑定、按变量调生成函数;
-/// - 本文件把它的能力翻成 FFI 面要的两样东西 —— 事件 (AGENTXX_FFI_EVT_CLIENT_PLUGIN)
+/// - 本文件把它的能力翻成 FFI 面要的两样内容 —— 事件 (AGENTXX_FFI_EVT_CLIENT_PLUGIN)
 ///   与 JSON 出参 (ffi_api.h 末尾那组 agentxx_ffi_client_ui_*);
 /// - 界面实现 (Flutter 侧) 只读快照 + 收事件, 永远不进入插件代码, 也不等待生成。
 ///
