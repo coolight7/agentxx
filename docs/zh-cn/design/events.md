@@ -291,6 +291,9 @@ status: value
   （`AsyncResultTicket`，见 `AsyncWorkManager::waitTerminal`）等终态，醒来后读任务表；
   任务收尾时看到有等待登记，就**把正文交给等待方、本次不再自动投递** ——
   等待登记只在内存里，终态即清空，不是持久状态；
+- `agentxx_async_manager {opt:"cancel"}` 同理**接管结果**（`cancel(..., claimResult=true)`
+  在条目上置一次标记）：取消说明已经在该工具结果里逐条给出，收尾时不再往会话插一条
+  `[Event] agentxx.agent.async.done`；广播事件照发，插件与外部订阅者不受影响；
 - await 是“读”不是“消费”：任务已结束时再 await 会再返回一份正文（工具语义，
   与模型重复调用其他读取类工具一致）；`notify:false` 的任务没有自动投递，await 照常给；
 - 投递失败（会话关停 / 背压丢弃 / 无驱动端）只记 WARN 与 `dropped` 计数，不重试；
@@ -397,6 +400,8 @@ status: value
 - **取消与改延时**：`agentxx_async_manager {opt:"cancel", id}` 与
   `{opt:"delay", id, delayMs}`，`id` 是 **id 数组**（去重后逐条处理、逐条一行结果；模型给单个
   id 时由执行层按 schema 转成数组），只能动本会话启动的任务；`group` 批量入口已删除。
+  `cancel` 会同时**接管结果**（`claimResult`）：取消说明在工具结果里逐条给出，收尾时不再
+  往会话插一条 `[Event]` 消息（广播事件照发）。
   插件侧另有 `agentxx_agent_runtime` 的 `cancel_async_work`，agent 关停走
   `AgentHost::cancelAsyncWorks(ctx)`：排队中的直接出队并立即发终态，运行中的置取消令牌；
   被取消同样发终态，等待方不会挂到超时（机制见 8.2）；
@@ -440,10 +445,15 @@ status: value
   归引擎所有，任务期间先锁住 `AgentContext::engine` 再解引用，引擎没了按失败收尾）；
   插件与动态注册的工具在 `AgentContext::toolRegistry` 里（shared_ptr 保活）。两处都没有时
   运行期按失败收尾。参数原样转交，执行层补 `sessionId` / `tool_call_id`（与前台调用一致，
-  下游工具会读这两个字段）。**权限在提交时按目标工具问一次**（`Topic::ToolPermissionCheck`，
+  下游工具会读这两个字段）与 `async_work_id`（内部键：工具取取消令牌时据此改用任务自己的
+  令牌）。**权限在提交时按目标工具问一次**（`Topic::ToolPermissionCheck`，
   与前台同一套中间件）—— 否则模型只要拿到 `agentxx_async_run` 的调用权就能绕过目标工具
-  自己的限制；后台执行期间不再问人。取消是尽力而为：等待方收到通知立即按取消收尾，
-  但工具本体拿不到任务令牌，它可能继续跑到自己的超时，结果被丢弃（见 8.2）。
+  自己的限制；后台执行期间不再问人。
+  **取消范围是任务自己**：`getSessionCancelToken` 在后台任务里返回任务令牌，而不是
+  创建者会话的轮次令牌。因此打断轮次（例如取消正在等的 `agentxx_async_await`）只停止
+  前台等待，后台任务继续跑；`agentxx_async_manager {opt:"cancel"}` / 运行超时 / 关停
+  置位的也是这枚令牌，会顺带通知工具体（支持取消的工具会尽快收尾，其余可能跑到自己的
+  超时，结果丢弃，见 8.2）。
   执行体是发起方 `co_spawn` 出去的一具**独立后台协程**（发起方返回后它还在跑），
   `co_spawn` 必须传**可调用对象**而不是内联调用的临时闭包 —— lambda 协程帧只存闭包
   指针，临时闭包在语句结束即析构，后台协程恢复后访问它捕获的 `args` / `tool` 就是
@@ -466,7 +476,7 @@ status: value
 | 时限 | 从什么时候算 | 到什么时候为止 | 到点后 |
 |---|---|---|---|
 | `agentxx_async_run` 的 `queueTimeoutMs` | 延时结束那一刻（无延时 = 受理时） | 真正起跑前一刻 | 出队，终态 `failed`，`error` 写 `queue timeout: ... after N ms` |
-| `agentxx_async_run` 的 `runTimeoutMs` | 真正起跑那一刻 | 任务结束 | 终态 `failed`，`error` 写 `run timeout: ... after N ms`；`kind=agent` 置取消令牌由引擎在检查点停下，`kind=tool` 只结束等待（工具本体可能继续跑、结果丢弃） |
+| `agentxx_async_run` 的 `runTimeoutMs` | 真正起跑那一刻 | 任务结束 | 终态 `failed`，`error` 写 `run timeout: ... after N ms`；`kind=agent` 置取消令牌由引擎在检查点停下，`kind=tool` 终止等待并通知工具体（工具能取消就尽快停，否则可能继续跑、结果丢弃） |
 | `agentxx_async_await` 的 `timeoutMs` | 开始等那一刻 | 拿到结果 | 只结束这次等待（返回 `timeout` 文本），**不改任务状态**，任务照旧在后台跑 |
 
 - **延时不算排队时间**：`delayMs` 只是让条目留在队里等，排队计时从**延时结束那一刻**才开始
@@ -480,9 +490,8 @@ status: value
 - 两条超时走同一个收尾函数（发结果事件、通知界面、释放会话存储占用、队列补位），
   所以 `notify` 的自动投递与 `agentxx_async_await` 都能立刻拿到终态，不会挂到自己的超时；
 - **`runTimeoutMs` 两种任务都算数，但能停到哪一步不同**：`kind=agent` 置取消令牌，
-  引擎在检查点真的停下来；`kind=tool` 只能结束等待（工具本体不认识任务令牌，见 8.2），
-  它的结果被丢弃。要真正把工具停下来，用工具自己的超时参数（如 `execute_command` 的
-  `timeout`）更可靠。
+  引擎在检查点真的停下来；`kind=tool` 同样置任务令牌并通知工具体，但能不能停取决于工具
+  是否检查这个令牌（命令类工具会轮询并杀进程），不检查的会继续跑到自己的超时，结果丢弃。
 
 ### 8.2 取消是怎么做的
 
@@ -495,10 +504,12 @@ status: value
 - `kind=agent`（子代理）：令牌经 `RunConfig::cancel_token` 交给图引擎，引擎在每个节点边界
   与模型请求处检查它 —— 这是**真的停下来**，协程从检查点返回；
 - `kind=tool`（异步工具）：工具是从创建者身上取出来、独立 `co_spawn` 出去跑的一具协程，
-  它的入口是 `neograph::Tool::execute_async(const Json&)` —— **没有取消参数**。工具能拿到的
-  只有 `getSessionCancelToken(args)`（按 `sessionId` 取**会话轮次**的令牌），与本任务的令牌
-  不是同一个对象。所以任务层能做的是：不再等它的结果（立即按取消收尾、丢弃后续产物），
-  并把 `Canceled` 传给发起方。工具本体可能继续跑到自己的超时，它的输出没人接收。
+  入口 `neograph::Tool::execute_async` 没有取消参数。执行体在工具参数里注入内部键
+  `async_work_id`，工具经 `getSessionCancelToken(args)` 拿到的就是**本任务的令牌**
+  （限定创建者会话，见 `AsyncWorkManager::cancelTokenFor`）。所以：
+  - 取消任务 → 工具体能看到的取消源就是你置位的那枚令牌，支持取消的工具会尽快收尾；
+  - 打断轮次 → 只动会话轮次令牌，后台任务不受影响（继续跑完并照常投递结果）。
+  仍然不保证立刻停下：不查令牌的工具会跑到自己的超时，任务层不再等它，结果丢弃。
 
 **等待本身不再轮询**：`kind=tool` 的执行方要同时等“工具跑完”“令牌置位”“运行超时”三件事，
 以前是每 50 ms 醒一次看两个标志（`asio` 没有等待普通条件的原语，只能用定时器轮询）。
@@ -507,13 +518,12 @@ status: value
 于是取消息是零延迟（以前最坏 50 ms）、空闲时不产生 wakeup（以前每个在跑的工具任务
 每秒 20 次空转），同一个原语同时把 `runTimeoutMs` 做到了毫秒级精度。
 
-还剩下的限制（**未做**，需要动引擎与工具的公共接口）：
+还剩下的限制（**未做**）：
 
-1. `neograph::Tool::execute_async` 没有“带取消令牌”的重载 —— 要让它协作取消，得加一个
-   接受令牌的入口，并让内置工具在长循环里检查它（这是能一次解决 `kind=tool` 取消问题的改法）；
-2. `getSessionCancelToken` 只按 `sessionId` 查会话令牌，可以改成返回“会话令牌 + 任务令牌”
-   的组合（置任一个即取消），这样现有工具不改签名也能响应任务取消；
-3. 取消目前是“立即终态”，没有中间的 `canceling` 状态 —— 需要工具真的停下并回报时才有意义。
+1. `neograph::Tool::execute_async` 没有“带取消令牌”的重载 —— 现在靠工具参数里的
+   `async_work_id` 让 `getSessionCancelToken` 返回任务令牌，工具自己得在长循环里
+   检查它才有协作取消；不查的工具仍会跑到自己的超时（结果丢弃）；
+2. 取消目前是“立即终态”，没有中间的 `canceling` 状态 —— 需要工具真的停下并回报时才有意义。
 
 ## 9. 预算与背压
 

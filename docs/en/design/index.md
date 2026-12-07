@@ -1143,7 +1143,8 @@ NeoGraph GraphEngine (run_stream_async)
 - New GraphEvent types can be supported purely by extending `EventBridge` without modifying `BaseAgent`.
 
 **TPS (Token/s) Generation Rate Tracking** (Dual-level statistics in EventBridge):
-- Stream Level (Windowed Pushing): Timed from the start of each ModelCall stream (first token after node start), pushing the average rate of the **most recent window** every `tpsPushIntervalSec_` (default 3s) via `WireContextStats.tps` (tokens in window / window duration, reflecting real-time speed rather than cumulative average). Finalized upon stream completion or error.
+- Stream Level (Windowed Pushing): Timed from the start of each ModelCall stream (first token after node start), pushing the average rate of the **most recent window** every `tpsPushIntervalSec_` (default 1s) (tokens in window / window duration, reflecting real-time speed rather than cumulative average).
+- The current rate lives in `ContextStats::tps` (the single source for the UI): a window without new tokens keeps the previous value, and it is cleared only when the stream ends (node end / error / next turn). Every other stats push (per-second background-task refresh, tool results, compression, rename) carries that value, so the status bar speed does not blink during a model call.
 - Turn Level (TurnEnd Reporting): Cumulative estimated tokens across all ModelCalls in a turn divided by cumulative streaming duration, embedded in the TurnEnd Delta and rendered in turn summary banners.
 - Token estimation uses `countTokensForUtf8Str` (matching `SummarizationMiddleware`: ASCII ≈ 4 chars/token, non-ASCII ≈ 1.1 chars/token; internal fallback if summarization is absent).
 

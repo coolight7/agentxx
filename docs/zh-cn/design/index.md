@@ -1691,9 +1691,12 @@ neograph GraphEngine (run_stream_async)
 
 **tps (token/s) 生成速度统计** (EventBridge 内置双级统计):
 - 流级 (窗口推送): 每次 ModelCall 流开始 (节点开始后首个 token) 计时, 每
-  `tpsPushIntervalSec_` (默认 3s) 推送一次**最近窗口**内的平均速度 (窗口内
-  token 增量 / 窗口时长, 而非自流开始以来的累计平均, 反映当前实际速度),
-  经 WireContextStats.tps 下发; 每个流结束 (节点结束/出错) 结算一次
+  `tpsPushIntervalSec_` (默认 1s) 推送一次**最近窗口**内的平均速度 (窗口内
+  token 增量 / 窗口时长, 而非自流开始以来的累计平均, 反映当前实际速度)
+- 当前速度存在 `ContextStats::tps` (界面显示的唯一来源): 窗口内没有新 token 时
+  保留上一次的值, 只在流结束 (节点结束/出错/换轮) 时清零 —— 其它统计推送
+  (后台任务每秒刷新、工具结果、压缩完成、改名) 都带上这份值, 状态栏的速度在
+  模型调用期间不会闪一下
 - 轮级 (TurnEnd 展示): 一轮内所有 ModelCall 的累计估算 token / 累计流式耗时,
   TurnEnd Delta 携带 tps 字段, 并显示在轮次统计系统提示中
 - token 估算与 SummarizationMiddleware 共用 `countTokensForUtf8Str` 算法
