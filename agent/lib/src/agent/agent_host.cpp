@@ -432,8 +432,8 @@ AsyncWorkSubmitResult
     return asyncWork_->submit(std::move(spec), std::move(creator));
 }
 
-bool AgentHost::cancelAsyncWork(std::string_view asyncId) {
-    return asyncWork_ ? asyncWork_->cancel(asyncId) : false;
+bool AgentHost::cancelAsyncWork(std::string_view asyncId, bool claimResult) {
+    return asyncWork_ ? asyncWork_->cancel(asyncId, claimResult) : false;
 }
 
 bool AgentHost::startAsyncWorkNow(std::string_view asyncId) {
@@ -453,6 +453,11 @@ asio::awaitable<AsyncWorkManager::WaitOutcome> AgentHost::waitAsyncWorkResult(
         co_return AsyncWorkManager::WaitOutcome::AlreadyTerminal;
     }
     co_return co_await asyncWork_->waitTerminal(asyncId, timeoutMs, std::move(token));
+}
+
+std::shared_ptr<neograph::graph::CancelToken>
+    AgentHost::asyncWorkCancelToken(std::string_view asyncId, std::string_view creatorSessionId) const {
+    return asyncWork_ ? asyncWork_->cancelTokenFor(asyncId, creatorSessionId) : nullptr;
 }
 
 size_t AgentHost::cancelAsyncWorks(const std::shared_ptr<AgentContext>& creator) {

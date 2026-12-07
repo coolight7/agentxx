@@ -232,6 +232,83 @@ public:
     }
 };
 
+/// 测试工具: 在工具体里观察"当前有效的取消令牌" (与内置/插件工具同一入口)
+/// - 后台任务里执行时拿到的应该是任务自己的令牌: 前台取消轮次不该让它停下
+/// - 只有任务自己被取消 (管理工具/关停) 才看得到取消
+class AtTokenWatchTool final : public agentxx::tools::XXToolBase {
+public:
+
+    explicit AtTokenWatchTool(std::weak_ptr<agentxx::agent::AgentContext> in_ctx) :
+        XXToolBase(
+            "at_test_token_watch",
+            std::move(in_ctx),
+            /*autoSummaryOutput=*/false,
+            /*canDelayLoad=*/false,
+            /*maxRetry=*/0,
+            /*repeatCallCheck=*/false,
+            /*supportsParallel=*/false
+        ) {}
+
+    neograph::ChatTool get_definition() const override {
+        return {
+            get_name(),
+            "Watch the cancel token of the current tool call for a while.",
+            neograph::json::parse(
+                R"({"type":"object","properties":{"watchMs":{"type":"integer"}}})"
+            )
+        };
+    }
+
+    asio::awaitable<agentxx::util::ToolResult>
+        execute_async(const utilxx_base::Json& arguments) override {
+        const auto watchMs
+            = arguments.is_object() ? arguments.value("watchMs", int64_t{200}) : int64_t{200};
+        auto token = agentxx::tools::getSessionCancelToken(agentContext.lock(), arguments);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            sawToken = token != nullptr;
+        }
+        const auto deadline
+            = std::chrono::steady_clock::now() + std::chrono::milliseconds{watchMs};
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (token && token->is_cancelled()) {
+                std::lock_guard<std::mutex> lock(mutex);
+                sawCancellation = true;
+                co_return agentxx::util::ToolResult::fail("watched token canceled");
+            }
+            co_await sleepMs(10);
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            reachedEnd = true;
+        }
+        co_return agentxx::util::ToolResult::ok("watch done");
+    }
+
+    bool tokenSeen() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return sawToken;
+    }
+
+    bool canceled() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return sawCancellation;
+    }
+
+    bool watchedToEnd() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return reachedEnd;
+    }
+
+    std::mutex mutex;
+
+private:
+
+    bool sawToken        = false;
+    bool sawCancellation = false;
+    bool reachedEnd      = false;
+};
+
 /// 夹具: 模拟 LLM + AgentHost + 一个根 CodeAgent + 一个真实会话 (含驱动端)
 struct AtFixture {
     DaSimServer                                  sim;
@@ -241,6 +318,7 @@ struct AtFixture {
     std::shared_ptr<agentxx::agent::AgentConfig> cfg;
     std::shared_ptr<AtFakeSink>                  sink;
     std::shared_ptr<AtSleepTool>                 sleepTool;
+    std::shared_ptr<AtTokenWatchTool>            tokenWatchTool;
     std::string                                  sessionId = "at-session";
 
     ~AtFixture() {
@@ -295,6 +373,13 @@ bool buildFixture(const std::shared_ptr<AtFixture>& fx, size_t maxConcurrent = 3
             fx->sleepTool = std::make_shared<AtSleepTool>(ctx);
             ok            = ctx->toolRegistry != nullptr
                  && ctx->toolRegistry->registerTool(fx->sleepTool->get_name(), fx->sleepTool);
+            // 观察取消令牌的测试工具 (后台任务取消范围的用例)
+            fx->tokenWatchTool = std::make_shared<AtTokenWatchTool>(ctx);
+            ok                 = ok
+                 && ctx->toolRegistry->registerTool(
+                     fx->tokenWatchTool->get_name(),
+                     fx->tokenWatchTool
+                 );
             done = true;
         }),
         asio::detached
@@ -1716,6 +1801,159 @@ asio::awaitable<void> test_await_after_notify_returns_body() {
     co_return;
 }
 
+/// 17. 取消 await 的等待 (打断轮次) 只停等待, 不取消后台任务
+/// - 后台工具的工具体用 [getSessionCancelToken] 拿令牌 (内置/插件工具同一入口)
+/// - 该令牌必须是任务自己的: 会话轮次令牌被取消时任务继续跑完
+asio::awaitable<void> test_await_cancel_keeps_task() {
+    auto fx = std::make_shared<AtFixture>();
+    XX_TEST_EXPECT_TRUE(buildFixture(fx));
+
+    agentxx::tools::AsyncRunTool   run{fx->ctx()};
+    agentxx::tools::AsyncAwaitTool awaitTool{fx->ctx()};
+
+    std::string asyncId;
+    std::string awaitText;
+    std::string stateWhileWaiting;
+    bool        awaitFinished = false;
+
+    XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
+        auto session = fx->ctx()->sessions->get(fx->sessionId);
+        if (!session) {
+            co_return false;
+        }
+        // 模拟"一轮正在跑": 前台调用拿到的就是这枚轮次令牌
+        auto turnToken = std::make_shared<neograph::graph::CancelToken>();
+        session->setCancelToken(turnToken);
+
+        asyncId = parseAsyncId(co_await execTool(
+            run,
+            Json{
+                {"tool",      "at_test_token_watch"  },
+                {"args",      Json{{"watchMs", 600}}},
+                {"sessionId", fx->sessionId           },
+        }
+        ));
+        if (asyncId.empty()) {
+            co_return false;
+        }
+        if (!co_await waitUntil([&] {
+                return fx->host->asyncWorkJson(asyncId).value("state", std::string{}) == "running";
+            })) {
+            co_return false;
+        }
+        // 后台等它: 本次等待会因轮次取消而退出, 任务本身不应受影响
+        auto ex = co_await asio::this_coro::executor;
+        asio::co_spawn(
+            ex,
+            [&]() -> asio::awaitable<void> {
+                awaitText = co_await execTool(
+                    awaitTool,
+                    Json{
+                        {"id",        asyncId      },
+                        {"timeoutMs", 5000         },
+                        {"sessionId", fx->sessionId},
+                }
+                );
+                awaitFinished = true;
+                co_return;
+            },
+            asio::detached
+        );
+        co_await sleepMs(60);
+        // 打断这一轮 = 取消正在等的 `agentxx_async_await`
+        turnToken->cancel();
+        if (!co_await waitUntil([&] {
+                return awaitFinished;
+            }, 5000)) {
+            co_return false;
+        }
+        stateWhileWaiting = fx->host->asyncWorkJson(asyncId).value("state", std::string{});
+        co_return co_await waitUntil(
+            [&] {
+                const auto state = fx->host->asyncWorkJson(asyncId).value("state", std::string{});
+                return state == "done" || state == "failed" || state == "canceled";
+            },
+            4000
+        );
+    }));
+
+    // 等待被取消, 任务没被取消: 取消发生时仍在跑, 最后正常跑完
+    XX_TEST_EXPECT_TRUE(contains(awaitText, "canceled"));
+    XX_TEST_EXPECT_EQ(stateWhileWaiting, std::string{"running"});
+    const auto entry = fx->host->asyncWorkJson(asyncId);
+    XX_TEST_EXPECT_EQ(entry.value("state", std::string{}), std::string{"done"});
+    XX_TEST_EXPECT_EQ(entry.value("result", std::string{}), std::string{"watch done"});
+    // 工具体拿到的是任务令牌 (拿得到), 且没有被轮次取消影响
+    XX_TEST_EXPECT_TRUE(fx->tokenWatchTool->tokenSeen());
+    XX_TEST_EXPECT_FALSE(fx->tokenWatchTool->canceled());
+    XX_TEST_EXPECT_TRUE(fx->tokenWatchTool->watchedToEnd());
+    co_return;
+}
+
+/// 18. 管理工具取消任务: 工具体真的收到取消, 结果不再插入会话
+/// - 取消会接管结果: 工具结果里已经逐条写明, 会话里不再多一条 `[Event]` 消息
+/// - 广播事件照发 (插件/外部订阅者仍能看到), 任务表仍是 canceled
+asio::awaitable<void> test_manager_cancel_claims_result() {
+    auto fx = std::make_shared<AtFixture>();
+    XX_TEST_EXPECT_TRUE(buildFixture(fx));
+
+    agentxx::tools::AsyncRunTool     run{fx->ctx()};
+    agentxx::tools::AsyncManagerTool manager{fx->ctx()};
+    const std::string                asyncDone{agentxx::events::naming::kAgentAsyncDoneEvent};
+    std::string                      asyncId;
+    std::string                      cancelText;
+
+    XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
+        // notify 默认开: 没人接管时结果会插回会话
+        asyncId = parseAsyncId(co_await execTool(
+            run,
+            Json{
+                {"tool",      "at_test_token_watch"   },
+                {"args",      Json{{"watchMs", 5000}}},
+                {"sessionId", fx->sessionId           },
+        }
+        ));
+        if (asyncId.empty()) {
+            co_return false;
+        }
+        if (!co_await waitUntil([&] {
+                return fx->host->asyncWorkJson(asyncId).value("state", std::string{}) == "running";
+            })) {
+            co_return false;
+        }
+        cancelText = co_await execTool(
+            manager,
+            Json{
+                {"opt",       "cancel"             },
+                {"id",        Json::array({asyncId})},
+                {"sessionId", fx->sessionId        },
+        }
+        );
+        if (!co_await waitUntil([&] {
+                return fx->host->asyncWorkJson(asyncId).value("state", std::string{})
+                       == "canceled";
+            })) {
+            co_return false;
+        }
+        // 给工具体一点时间看到令牌被置位 (它在后台继续跑)
+        co_await sleepMs(120);
+        // 再给事件中心一点时间: 若误投递了, 会出现在这里
+        co_await sleepMs(120);
+        co_return true;
+    }));
+
+    XX_TEST_EXPECT_TRUE(cancelText.starts_with("opt=cancel ok=1/1"));
+    const auto entry = fx->host->asyncWorkJson(asyncId);
+    XX_TEST_EXPECT_EQ(entry.value("state", std::string{}), std::string{"canceled"});
+    // 广播事件照发 (任务项 delivered = 是否已发布到事件中心)
+    XX_TEST_EXPECT_TRUE(entry.value("delivered", false));
+    // 会话里没有这条结果: 工具结果已经写明取消, 不再重复
+    XX_TEST_EXPECT_EQ(countEventInputs(fx->sink, asyncDone), size_t{0});
+    // 工具体确实收到了取消 (取消不再只是"停止等待")
+    XX_TEST_EXPECT_TRUE(fx->tokenWatchTool->canceled());
+    co_return;
+}
+
 asio::awaitable<TestResult> run_async_tools_tests() {
     TestResult result;
 
@@ -1736,6 +1974,8 @@ asio::awaitable<TestResult> run_async_tools_tests() {
     co_await test_tool_result_offloaded_once();
     co_await test_await_single_delivery();
     co_await test_await_after_notify_returns_body();
+    co_await test_await_cancel_keeps_task();
+    co_await test_manager_cancel_claims_result();
 
     result.passed = g_at_passed;
     result.failed = g_at_failed;

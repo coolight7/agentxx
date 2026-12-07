@@ -259,7 +259,8 @@ public:
         submitAsyncWork(AsyncWorkSpec spec, std::shared_ptr<AgentContext> creator = nullptr);
 
     /// 取消单条 (运行中 → 置取消令牌; 排队中 → 直接出队)
-    bool cancelAsyncWork(std::string_view asyncId);
+    /// - `claimResult` 为真时接管结果: 收尾不再把结果投递给创建者会话 (工具侧取消时用)
+    bool cancelAsyncWork(std::string_view asyncId, bool claimResult = false);
 
     /// 抹掉一条排队中任务的剩余延时, 让它立即进入排队起跑
     /// - 只对排队中 (`queued`) 的条目有效; 运行中/终态/不存在返回 false
@@ -279,6 +280,11 @@ public:
         int64_t                                        timeoutMs,
         std::shared_ptr<neograph::graph::CancelToken>  token
     );
+
+    /// 一条后台任务自己的取消令牌 (不属于该会话或任务不存在时为空)
+    /// - 在后台任务里执行的工具用它, 使工具只随任务被取消
+    std::shared_ptr<neograph::graph::CancelToken>
+        asyncWorkCancelToken(std::string_view asyncId, std::string_view creatorSessionId) const;
 
     /// 按创建者批量取消 (`creator` 为空 = 全部)
     size_t cancelAsyncWorks(const std::shared_ptr<AgentContext>& creator = nullptr);

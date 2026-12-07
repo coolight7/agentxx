@@ -22,8 +22,18 @@ namespace asio = ::boost::asio;
 namespace agentxx {
 namespace tools {
 
+/// 后台任务执行工具时注入的任务 id 参数
+///
+/// - 由 `AsyncWorkManager` 的执行体 ([runToolWork]) 填入, 与执行层注入的 `sessionId` /
+///   `tool_call_id` 同类: 模型侧 schema 不声明, 工具也不应该读它
+/// - 作用只有一个: 让 [getSessionCancelToken] 改用这条后台任务自己的取消令牌
+///   (后台任务不跟着创建者会话的轮次取消一起停)
+inline constexpr std::string_view kAsyncWorkIdArg = "async_work_id";
+
 /// 从 tool 参数中取 sessionId 并获取对应会话的取消令牌
 /// - sessionId 由 ToolCallNode 在调用工具前注入 arguments
+/// - 在后台任务里执行时 (参数里带 [kAsyncWorkIdArg]) 返回该任务自己的取消令牌:
+///   取消轮次只停止前台等待, 后台任务只随任务本身被取消 (管理工具/关停/运行超时)
 /// - 会话不存在 (如非 toolcall 路径调用) 或令牌为空时返回 nullptr (无取消支持)
 std::shared_ptr<neograph::graph::CancelToken> getSessionCancelToken(
     const std::shared_ptr<agentxx::agent::AgentContext>& agentCtx,

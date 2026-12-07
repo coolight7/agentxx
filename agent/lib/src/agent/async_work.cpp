@@ -387,6 +387,8 @@ asio::awaitable<events::RespSubagentBatchItem> runToolWork(
         if (!spec.resultId.empty()) {
             args["tool_call_id"] = spec.resultId;
         }
+        // 工具取取消令牌时据此改用本任务自己的令牌 (不跟随创建者会话的轮次取消)
+        args[std::string{agentxx::tools::kAsyncWorkIdArg}] = spec.asyncId;
     }
     // 工具的行为开关 (autoSummaryOutput 等) 拷一份出来: `target` 随后被移交给后台
     // 协程, 而结果压缩要在等待结束后用它判断"这个工具的输出要不要转 share store"
@@ -1166,6 +1168,8 @@ void AsyncWorkManager::finishEntry(
     std::string                                notifyDelivery;
     std::string                                sessionStoreRoot;
     std::vector<std::weak_ptr<AsyncResultTicket>> waiters;
+    /// 调用方已接管结果 (工具侧主动取消): 不投递给会话
+    bool                                       resultClaimed = false;
     std::shared_ptr<AgentContext>              creator;
     AsyncWorkEventFn                           onEvent;
     std::shared_ptr<agentxx::util::KeyMetrics> metrics;
@@ -1189,6 +1193,7 @@ void AsyncWorkManager::finishEntry(
         creator          = entry.creatorCtx.lock();
         onEvent          = entry.spec.onEvent;
         metrics          = entry.metrics;
+        resultClaimed    = entry.sessionDeliverySuppressed;
         entry.wake.reset();
         // 正在等终态的调用: 取走等待登记 (锁外叫醒它们), 本次不再自动投递
         waiters.swap(entry.waiters);
@@ -1266,7 +1271,8 @@ void AsyncWorkManager::finishEntry(
     // (`[Event] ... / [Info] ... / [Content] ...`), 界面与协议零改动
     bool        deliveredToSession = false;
     std::string deliveryReason;
-    if (woken == 0 && !notifyDelivery.empty() && creator && creator->eventHub) {
+    if (woken == 0 && !resultClaimed && !notifyDelivery.empty() && creator
+        && creator->eventHub) {
         agentxx::events::EventWait synthetic;
         synthetic.spec.event = evName;
         synthetic.spec.mode  = "first";
@@ -1315,7 +1321,7 @@ void AsyncWorkManager::finishEntry(
     }
     XX_LOGI(
         "[async_work] finished {} state={} hasError={} delivered={} toSession={} awaited={} "
-        "elapsed={}ms",
+        "suppressed={} elapsed={}ms",
         entryId,
         toString(canceled ? AsyncWorkState::Canceled
                           : (hasError ? AsyncWorkState::Failed : AsyncWorkState::Finished)),
@@ -1323,6 +1329,7 @@ void AsyncWorkManager::finishEntry(
         delivered,
         deliveredToSession,
         woken,
+        resultClaimed,
         finishedAtMs - startedAtMs
     );
     if (!delivered) {
@@ -1416,7 +1423,7 @@ void AsyncWorkManager::pruneFinishedEntries() {
     }
 }
 
-bool AsyncWorkManager::cancel(std::string_view asyncId) {
+bool AsyncWorkManager::cancel(std::string_view asyncId, bool claimResult) {
     bool                       canceledRunning = false;
     /// 创建者 (界面通知用; 锁内取得, 锁外投递)
     std::shared_ptr<AgentContext> canceledCreator;
@@ -1430,6 +1437,8 @@ bool AsyncWorkManager::cancel(std::string_view asyncId) {
             return false;
         }
         auto& e = it->second;
+        // 接管结果: 与"有等待登记"同一效果 (收尾时不投递给会话)
+        e.sessionDeliverySuppressed = e.sessionDeliverySuppressed || claimResult;
         if (e.state == AsyncWorkState::Queued) {
             dequeued         = true;
             canceledCreator  = e.creatorCtx.lock();
@@ -1649,6 +1658,21 @@ utilxx_base::Json AsyncWorkManager::entryJson(std::string_view asyncId) const {
         }
     }
     return out;
+}
+
+std::shared_ptr<neograph::graph::CancelToken> AsyncWorkManager::cancelTokenFor(
+    std::string_view asyncId,
+    std::string_view creatorSessionId
+) const {
+    if (asyncId.empty() || creatorSessionId.empty()) {
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto                        it = entries_.find(asyncId);
+    if (it == entries_.end() || it->second.creatorSessionId != creatorSessionId) {
+        return nullptr;
+    }
+    return it->second.token;
 }
 
 asio::awaitable<AsyncWorkManager::WaitOutcome> AsyncWorkManager::waitTerminal(

@@ -277,6 +277,9 @@ struct AsyncWorkEntry {
     uint64_t       seq = 0;
     /// 正在等这条任务终态的调用 (等待只在内存里, 终态时就清空)
     std::vector<std::weak_ptr<AsyncResultTicket>> waiters;
+    /// 结果已被调用方接管: 收尾时不自动投递到创建者会话
+    /// - 工具侧主动取消时置位 (`cancel` 的 `claimResult`), 与"有等待登记"同一效果
+    bool sessionDeliverySuppressed = false;
 
     /// ---- 下列为管理器内部字段 (查询与展示不使用) ----
 
@@ -317,7 +320,9 @@ public:
 
     /// 取消单条 (运行中 → 置取消令牌并叫醒等待方; 排队中 → 直接出队并按终态收尾)
     /// - 两种情形都发结果事件 (`agentxx.agent.async.done`), 等它的人不会挂到自己的超时
-    bool cancel(std::string_view asyncId);
+    /// - `claimResult` 为真时接管结果: 收尾仍发广播事件, 但**不再投递给创建者会话**
+    ///   (调用方已经在自己的工具结果里写清了取消, 再插一条事件消息就是重复)
+    bool cancel(std::string_view asyncId, bool claimResult = false);
 
     /// 抹掉一条排队中任务的剩余延时, 让它在本次 pump 里就能起跑
     /// - 只对 `Queued` 条目有效 (运行中/终态/不存在返回 false)
@@ -340,6 +345,13 @@ public:
 
     /// 单条任务 JSON (不存在返回空对象)
     utilxx_base::Json entryJson(std::string_view asyncId) const;
+
+    /// 单条任务自己的取消令牌
+    /// - 给在后台任务里执行的工具用 ([agentxx::tools::getSessionCancelToken]): 工具的
+    ///   取消范围是任务, 不是创建者会话的轮次
+    /// - 只给创建者会话: `creatorSessionId` 不匹配或任务不存在时返回空
+    std::shared_ptr<neograph::graph::CancelToken>
+        cancelTokenFor(std::string_view asyncId, std::string_view creatorSessionId) const;
 
     /// 等一条任务进入终态 ([agentxx_async_await] 用)
     ///

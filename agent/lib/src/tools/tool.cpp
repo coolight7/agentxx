@@ -1,4 +1,5 @@
 #include "agentxx/tools/tool.h"
+#include "agentxx/agent/agent_host.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -21,6 +22,16 @@ std::shared_ptr<neograph::graph::CancelToken> getSessionCancelToken(
     auto sessionId = args.value("sessionId", std::string{});
     if (sessionId.empty()) {
         return nullptr;
+    }
+    // 后台任务里执行工具: 用任务自己的取消令牌。会话令牌是"本轮次"的, 前台打断轮次
+    // (例如取消正在等的 `agentxx_async_await`) 不该把后台任务一起停掉
+    if (auto host = agentCtx->host.lock(); host) {
+        const auto asyncId = args.value(std::string{kAsyncWorkIdArg}, std::string{});
+        if (!asyncId.empty()) {
+            if (auto token = host->asyncWorkCancelToken(asyncId, sessionId)) {
+                return token;
+            }
+        }
     }
     auto sess = agentCtx->sessions->get(sessionId);
     if (nullptr == sess) {

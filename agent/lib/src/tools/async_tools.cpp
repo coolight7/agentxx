@@ -938,7 +938,8 @@ asio::awaitable<agentxx::util::ToolResult> AsyncManagerTool::execute_async(const
             continue;
         }
         if (opt == "cancel") {
-            if (!state.host->cancelAsyncWork(asyncId)) {
+            // 接管结果: 取消说明已经在本工具结果里逐条给出, 不再往会话插一条事件消息
+            if (!state.host->cancelAsyncWork(asyncId, /*claimResult=*/true)) {
                 lines.push_back(fmt::format("- {}: cancel request failed", asyncId));
                 continue;
             }

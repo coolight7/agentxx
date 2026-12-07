@@ -391,7 +391,7 @@ Absent (default): the sub-agent runs with the same tool set as this agent — it
 
 ## Limits
 - `queueTimeoutMs` > 0: how long the task may wait for a queue slot once its delay is over (the delay itself does not count). Default `0` = no limit. A task that misses it ends as `failed` with a `queue timeout` reason.
-- `runTimeoutMs` > 0: how long the task may run once it starts (queue and delay do not count). Default `0` = no limit. A task that exceeds it ends as `failed` with a `run timeout` reason; a running tool keeps going in the background and its result is discarded.
+- `runTimeoutMs` > 0: how long the task may run once it starts (queue and delay do not count). Default `0` = no limit. A task that exceeds it ends as `failed` with a `run timeout` reason; the running tool is asked to stop (tools that watch cancellation stop quickly, others keep going in the background and their result is discarded).
 - These two are task-side limits; `agentxx_async_await`'s `timeoutMs` only limits how long *you* wait.
 
 ## Notes
@@ -454,7 +454,7 @@ Absent (default): the sub-agent runs with the same tool set as this agent — it
 - A task that already finished returns its result from the task table right away. Asking again later returns it again — a tool call returns what it asks for; nothing is filtered.
 - A small result comes back as plain text. A large result comes back as its full text too; when it exceeds the tool output limit it is offloaded to this session's share store and you get an `event:<id>` handle for `agentxx_share_store`.
 - Use it only when your next step really needs that result now; otherwise let `notify` deliver it, or keep working and query later.
-- On timeout you get a note instead of an error: query again or keep working. Cancelling the session interrupts the wait.)_",
+- On timeout you get a note instead of an error: query again or keep working. Cancelling the session interrupts this wait only — the background task keeps running, and its result is delivered later as usual.)_",
               .args =
                   {
                       {"id", "Task id to wait for (`async-7`)."},
@@ -470,7 +470,7 @@ Absent (default): the sub-agent runs with the same tool set as this agent — it
                   R"_(Change the background tasks of this session: cancel them, or adjust their start delay.
 
 ## `opt`
-- `cancel`: drop the task. A queued task is removed from the queue immediately (it never runs); a running task gets a cancellation request and stops at its next cancellation point (best effort). Either way it ends in the `canceled` state and stays in the task table.
+- `cancel`: drop the task. A queued task is removed from the queue immediately (it never runs); a running task gets a cancellation request and stops at its next cancellation point (best effort). Either way it ends in the `canceled` state and stays in the task table. Its result is not inserted into this conversation (this tool already reports the outcome); the broadcast event is still published.
 - `delay`: change the start delay of a queued task. `delayMs` is required: `> 0` waits that many milliseconds before it may start, `0` removes the delay so it can start right away. Tasks that are already running or finished cannot be changed.
 
 ## `id`
