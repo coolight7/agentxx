@@ -1,5 +1,6 @@
 #include "llama_engine.h"
 
+#include "runtime/ggml_log.h"
 #include "runtime/path_util.h"
 
 #include "llama.h"
@@ -8,57 +9,12 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <mutex>
 #include <string>
 #include <vector>
 
 namespace agentxx_ggml_tav {
 
 namespace {
-
-/// llama.cpp 的日志回调是进程级的；这里用一个全局落点把日志转给插件日志。
-/// 多个插件实例只会影响“日志写到哪”，不参与模型状态，因此用互斥量保护即可。
-std::mutex g_logMutex;
-LogFn      g_logSink;
-/// 上一条转发的日志是否是警告以上；用于决定连续行（CONT）是否跟着转发
-bool g_logSinkOpen = false;
-
-void llamaLogTrampoline(ggml_log_level level, const char* text, void*) {
-    if (text == nullptr) {
-        return;
-    }
-    // 模型加载时会打上千行 INFO；只把警告与错误送到插件日志，
-    // 否则 TUI 里会被日志冲满。
-    const bool isWarn = level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR;
-    const bool isCont = level == GGML_LOG_LEVEL_CONT;
-    LogFn      sink;
-    bool       forward = false;
-    {
-        std::lock_guard<std::mutex> lock(g_logMutex);
-        sink    = g_logSink;
-        forward = isWarn || (isCont && g_logSinkOpen);
-        if (!isCont) {
-            g_logSinkOpen = isWarn;
-        }
-    }
-    if (!sink || !forward) {
-        return;
-    }
-    // 上游日志常带换行；去掉尾部空行，避免插件日志里出现空行
-    std::string_view line{text};
-    while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
-        line.remove_suffix(1);
-    }
-    if (!line.empty()) {
-        sink(line);
-    }
-}
-
-void setProcessLogSink(LogFn sink) {
-    std::lock_guard<std::mutex> lock(g_logMutex);
-    g_logSink      = std::move(sink);
-    g_logSinkOpen = false;
-}
 
 struct AbortState {
     const CancelCheck* cancel = nullptr;
@@ -421,8 +377,7 @@ private:
 LlamaEngine::LlamaEngine(int32_t threads, LogFn log)
     : threads_(threads), log_(std::move(log)) {
     if (log_) {
-        setProcessLogSink(log_);
-        llama_log_set(llamaLogTrampoline, nullptr);
+        installGgmlLogSink(log_);
         logInstalled_ = true;
     }
 }
@@ -434,8 +389,7 @@ LlamaEngine::~LlamaEngine() {
     // 插件实例很快销毁时不该再有日志回调指向已释放的日志对象。
     // 多个实例共用同一个上游回调时，这里清掉的是最近一次安装的落点，
     // 只影响日志输出，不影响模型状态。
-    setProcessLogSink({});
-    llama_log_set(nullptr, nullptr);
+    clearGgmlLogSink();
 }
 
 std::unique_ptr<LlmModel> LlamaEngine::load(const ModelSpec& spec, std::string& error) {

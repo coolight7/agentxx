@@ -12,13 +12,57 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace agentxx_ggml_tav {
 
 namespace {
+
+/// audiocpp 的日志回调同样是进程级的（ggml 与引擎共用一份），处理方式和 llama 一样：
+/// 只影响日志去向，不参与模型状态，用一个互斥量保护落点即可。
+std::mutex g_logMutex;
+LogFn      g_logSink;
+/// 上一条转发的日志是否是警告以上；用于决定连续行（CONT）是否跟着转发
+bool g_logSinkOpen = false;
+
+void audioLogTrampoline(audiocpp_log_level level, const char* text, void*) {
+    if (text == nullptr) {
+        return;
+    }
+    // 识别与合成时上游会打不少 INFO；只把警告与错误送到插件日志
+    const bool isWarn = level == AUDIOCPP_LOG_LEVEL_WARN || level == AUDIOCPP_LOG_LEVEL_ERROR;
+    const bool isCont = level == AUDIOCPP_LOG_LEVEL_CONT;
+    LogFn      sink;
+    bool       forward = false;
+    {
+        std::lock_guard<std::mutex> lock(g_logMutex);
+        sink    = g_logSink;
+        forward = isWarn || (isCont && g_logSinkOpen);
+        if (!isCont) {
+            g_logSinkOpen = isWarn;
+        }
+    }
+    if (!sink || !forward) {
+        return;
+    }
+    std::string_view line{text};
+    while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
+        line.remove_suffix(1);
+    }
+    if (!line.empty()) {
+        sink(line);
+    }
+}
+
+void setProcessLogSink(LogFn sink) {
+    std::lock_guard<std::mutex> lock(g_logMutex);
+    g_logSink     = std::move(sink);
+    g_logSinkOpen = false;
+}
 
 struct WavData {
     std::vector<float> samples; ///< 交错排列
@@ -455,12 +499,24 @@ private:
 } // namespace
 
 AudioEngine::AudioEngine(std::string backend, int32_t device, int32_t threads, LogFn log)
-    : backend_(std::move(backend)), device_(device), threads_(threads), log_(std::move(log)) {}
+    : backend_(std::move(backend)), device_(device), threads_(threads), log_(std::move(log)) {
+    if (log_) {
+        // audiocpp 默认把 ggml 与引擎日志写到 stderr，TUI 里会打乱画面；
+        // 换回调要在建注册表（第一次碰 ggml）之前
+        setProcessLogSink(log_);
+        audiocpp_log_set(audioLogTrampoline, nullptr);
+        logInstalled_ = true;
+    }
+}
 
 AudioEngine::~AudioEngine() {
     if (registry_ != nullptr) {
         audiocpp_registry_free(registry_);
         registry_ = nullptr;
+    }
+    if (logInstalled_) {
+        setProcessLogSink({});
+        audiocpp_log_set(nullptr, nullptr);
     }
 }
 

@@ -1,5 +1,7 @@
 #include "ggml_env.h"
 
+#include "runtime/ggml_log.h"
+
 #include "llama.h"
 #include "ggml-backend.h"
 
@@ -19,9 +21,14 @@
 
 namespace agentxx_ggml_tav {
 
-void GgmlEnv::ensureInitialized() {
+void GgmlEnv::ensureInitialized(const LogFn& log) {
     if (initialized_) {
         return;
+    }
+    // 后端注册会打 register_backend / register_device 两行，默认回调直接写 stderr；
+    // 先换成插件日志，TUI 画面才不会被顶乱
+    if (log) {
+        installGgmlLogSink(log);
     }
     // llama_backend_init 会初始化时间函数与 f16 表，并在后端尚未加载时加载后端；
     // 重复调用不会再注册一遍。

@@ -5,6 +5,8 @@
 /// 标记避免重复记录日志。
 #pragma once
 
+#include "runtime/engine.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -23,7 +25,9 @@ struct GgmlDevice {
 class GgmlEnv {
 public:
     /// 初始化 ggml 与 llama 后端；重复调用没有副作用
-    void ensureInitialized();
+    /// - 给了 [log] 时先安装日志转出：后端注册的日志会在这里打出来，先接住才不会
+    ///   直接写 stderr 打乱 TUI 画面
+    void ensureInitialized(const LogFn& log = {});
 
     /// 当前可用设备（顺序与 ggml 注册顺序一致）
     std::vector<GgmlDevice> devices() const;

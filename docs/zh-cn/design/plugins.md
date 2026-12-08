@@ -3177,6 +3177,10 @@ audio.cpp 的 `external/ggml` 不是上游原样：它增加了 `GGML_TYPE_TQ2_1
   audio.cpp 的 `session-option` 与带点键作为会话选项（键原样保留，值转字符串）。
   语音识别因此可以换 VAD：模型 `args` 里写 `sense_asr.vad_model_path`，或工具参数
   `vad_path` 临时指定；不配时用插件目录里的 silero_vad。
+- 日志去向：三个上游的默认回调都把日志直接写 stderr，TUI 全屏时一行就会顶乱画面。
+  插件在第一次碰 ggml 之前先换回调（`runtime/ggml_log.h` 的 `installGgmlLogSink`，
+  audio.cpp 走 `audiocpp_log_set`），只把警告与错误转给插件日志；后端注册打出的
+  register_backend / register_device 两行因此不会落到终端上。
 
 ### 24.4 自检程序
 

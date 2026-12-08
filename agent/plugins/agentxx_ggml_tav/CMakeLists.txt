@@ -158,6 +158,7 @@ set(_TAV_SOURCES
   ${_TAV_DIR}/tav_panel_source.cpp
   ${_TAV_DIR}/tav_client.cpp
   ${_TAV_DIR}/runtime/ggml_env.cpp
+  ${_TAV_DIR}/runtime/ggml_log.cpp
   ${_TAV_DIR}/runtime/model_pool.cpp
   ${_TAV_DIR}/runtime/stb_write_impl.cpp
   ${_TAV_DIR}/runtime/task_queue.cpp
@@ -218,6 +219,7 @@ add_executable(${PLUGIN_NAME}_selftest EXCLUDE_FROM_ALL
   ${_TAV_DIR}/tav_panel.cpp
   ${_TAV_DIR}/tav_panel_source.cpp
   ${_TAV_DIR}/runtime/ggml_env.cpp
+  ${_TAV_DIR}/runtime/ggml_log.cpp
   ${_TAV_DIR}/runtime/model_pool.cpp
   ${_TAV_DIR}/runtime/stb_write_impl.cpp
   ${_TAV_DIR}/runtime/task_queue.cpp

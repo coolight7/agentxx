@@ -31,6 +31,7 @@ private:
     int32_t           device_  = 0;
     int32_t           threads_ = 0;
     LogFn             log_;
+    bool              logInstalled_ = false; ///< 是否装了自己的日志回调
     audiocpp_registry* registry_ = nullptr;
 };
 

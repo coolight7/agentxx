@@ -373,9 +373,10 @@ asio::awaitable<void> startSetupAsync(TavPluginCtx& ctx) {
     }
 
     ctx.env = std::make_unique<GgmlEnv>();
-    ctx.env->ensureInitialized();
-
+    // 先建好日志出口再初始化 ggml：后端注册的日志要走插件日志，不能直接写 stderr
     LogFn log = makeLogFn(ctx);
+    ctx.env->ensureInitialized(log);
+
     ctx.llama = std::make_unique<LlamaEngine>(threads, log);
     ctx.sd    = std::make_unique<SdEngine>(threads, backend, log);
     ctx.audio = std::make_unique<AudioEngine>(audioBackend, 0, threads, log);
