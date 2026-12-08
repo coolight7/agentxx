@@ -1970,6 +1970,15 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
                 fixed[static_cast<size_t>(i)] = std::max(1, colsOf(child.width, avail, true));
             } else if (child.kind == "Expanded" || child.kind == "Spacer") {
                 weights[static_cast<size_t>(i)] = std::max(1, child.flex);
+            } else if (child.kind == "Button") {
+                // 按钮按自身显示宽度占一列，剩下的宽度留给同一行的文字：
+                // 两列平分会把 `|- 硬件: … [更换]` 的文字截掉一半
+                const std::string caption = buttonCaption(
+                    textOf(child.label, ctx),
+                    child.glyph,
+                    child.icon
+                );
+                fixed[static_cast<size_t>(i)] = std::max(1, buttonWidth(caption));
             }
         }
         // cross = stretch 在终端里没有含义（子块本来就占自己那一行），宽度分配不拿它当依据
