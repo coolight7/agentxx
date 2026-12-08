@@ -122,6 +122,13 @@ A new client only adds rendering branches and **adds the component names to `kTu
 the equivalent list in a GUI client). Declaring fewer components only degrades content; declaring
 ones you cannot draw produces empty areas.
 
+Adjacent `Text` and `Button` blocks are merged into one row (the implicit merge, `mergeTextButton`).
+This applies to a panel's top-level items and to the child lists of containers (`Column` / `Block` /
+`Collapse` / `Padding` and so on), so a plugin writes "prefix + button" as two adjacent items and
+does not need a `Row` (inside a `Row`, columns without a declared flex take the remaining width, so
+the button is pushed to the right edge and its background is stretched). Only the "text + button"
+pair is merged: a text after the button starts a new row.
+
 ### 2.1 Client definition: client-only blocks and semantic colors
 
 The base definition keeps only generic blocks and generic semantic colors (`normal` / `hint` /
