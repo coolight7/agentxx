@@ -306,6 +306,8 @@ struct UiActionItem {
   与 [ui-layer.md](ui-layer.md)); client 侧由
   [ui_components.h](/agent/client/include/agentxx-client/io/tui/ui_components.h)
   按本端能力适配后统一渲染为 Element, 并把元素内可点位置登记为可命中区域 (按钮/表格单元格/折叠标题/控件)。
+- 行内排布：`Row` 里的 `Button` 按自身显示宽度占一列（`buttonWidth`），剩下的宽度给同一
+  行的文字；`SizedBox` 按声明宽度、`Expanded` / `Spacer` 按权重，其余列平分。
 - 命中与派发: 侧边栏内容经 `Scrollable::hitTestItem` 定位子项 + 局部坐标后判定区域
   (不用子项内的 `reflect`, 见 3.1); 命中后经 `ClientPluginManager::dispatchAction`
   派发到插件执行线程 (默认 = client io 线程), 二次校验插件存在/启用/实例代次后调用插件回调。

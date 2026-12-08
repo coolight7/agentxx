@@ -7,15 +7,23 @@
 ///   `PanelSnapshot` 后重画面板。
 ///
 /// 面板内容（见 `tav_panel.cpp` 的 `panelItemsOf`）：
-/// - 顶部两行是内存与队列摘要；
-/// - 下面每个配置的模型一个折叠分组，标题是「名字 · 状态 · 估算占用」，默认全部
-///   折叠，点标题展开看参数、常驻策略与最近使用。
+/// - 顶部是内存、系统与队列摘要；
+/// - 中间每个配置的模型一行：`|- 名字: 状态 · 占用 · 类型`；
+/// - 末尾一行运行设备：`|- 硬件: CUDA 0 NVIDIA … [更换]`。
+///
+/// 本端还负责两个按钮动作：
+/// - [agentxx_ggml_tav::kDevicePickerAction]：打开“运行设备”弹窗，列出快照里报告
+///   的可选后端与设备（每行一个 `[使用]`）；
+/// - [agentxx_ggml_tav::kSetDeviceAction]：把选中的后端与序号发给 agent 侧
+///   （频道 [agentxx_ggml_tav::kDeviceControlTopic]），再要一份新快照。
 ///
 /// 刷新时机：agent 侧在任务提交 / 模型加载 / 任务结束 / 空闲换出时各推一份；本端在
 /// 启动、连接就绪与重连时各发一次 refresh 请求，晚接入的客户端不会停在等待提示上。
 #include "agentxx/plugin/api/agentxx_broadcast_ids.h"
 #include "agentxx/plugin/api/client_plugin_api.h"
 #include "agentxx/plugin/api/client_plugin_kit.h"
+
+#include "pluginxx/ui/build.h"
 
 #include "tav_panel.h"
 
@@ -87,6 +95,97 @@ struct TavClientCtx : public agentxx::plugin::ClientPluginBase {
             "{}"
         );
     }
+
+    /// 打开“运行设备”弹窗（面板上的 [更换] 入口）
+    ///
+    /// 可选项来自快照的 `hardware.options`（agent 侧把自己那份 ggml 的设备表报上来）。
+    /// 每行一个 `|- 后端 序号 设备名` + `[使用]`；按钮动作名固定，参数带上这一项的后端与序号。
+    void showDevicePicker() {
+        namespace ui         = pluginxx::ui;
+        const auto& hardware = snapshot.hardware;
+
+        std::vector<ui::Item> items;
+        ui::Item              hint = ui::build::text(
+            "选一项就切运行设备：已经加载的模型会先卸载，下次用到时按新设备加载。"
+        );
+        hint.color = "hint";
+        items.push_back(std::move(hint));
+        // 名单来自插件自己那份 ggml；它没编进的后端（例如只编了 CPU）不会出现，
+        // 这时只能去插件参数里写 devices.backend
+        ui::Item backendHint = ui::build::text(
+            "名单来自插件自己的 ggml 设备表；要用的后端不在里面，就在插件参数里写 devices.backend。"
+        );
+        backendHint.color = "hint";
+        items.push_back(std::move(backendHint));
+        items.push_back(ui::build::gap());
+
+        if (hardware.options.empty()) {
+            ui::Item empty = ui::build::text(
+                hasSnapshot ? std::string{"服务端没有报告可选设备（这份插件没编进 GPU 后端？）"}
+                            : std::string{"还没收到服务端数据，等面板出现模型再换。"}
+            );
+            empty.color = "hint";
+            items.push_back(std::move(empty));
+        }
+        for (const auto& option : hardware.options) {
+            const bool current = !hardware.backend.empty()
+                                 && option.backend == hardware.backend
+                                 && option.device == hardware.device;
+            std::string line
+                = "|- "
+                  + agentxx_ggml_tav::panelDeviceText(option.backend, option.device, option.name);
+            if (current) {
+                line += "  （当前）";
+            }
+            ui::Item text = ui::build::text(std::move(line));
+            text.color    = current ? "accent" : "normal";
+
+            utilxx_base::Json args = utilxx_base::Json::object();
+            args["backend"]        = option.backend;
+            args["device"]         = option.device;
+            ui::Item button        = ui::build::button(
+                "[使用]",
+                ui::build::call(agentxx_ggml_tav::kSetDeviceAction, args.dump())
+            );
+            button.disabled = current;
+            items.push_back(ui::build::row({std::move(text), std::move(button)}));
+        }
+
+        const int32_t result = showItemsOverlay(
+            "运行设备",
+            items,
+            "{\"width_frac\":0.6,\"height_frac\":0.5}"
+        );
+        if (result != 0) {
+            log.warn(
+                std::string{"打开运行设备弹窗失败（主程序没有弹窗能力），code="}
+                + std::to_string(result)
+            );
+        }
+    }
+
+    /// 弹窗里选中了一项：发给 agent 侧，再要一份新快照
+    void applyDevice(const utilxx_base::Json& args) {
+        if (!args.is_object()) {
+            return;
+        }
+        const std::string backend = args.value("backend", std::string{});
+        if (backend.empty()) {
+            log.warn("切换运行设备的请求里没有 backend，忽略");
+            return;
+        }
+        utilxx_base::Json message = utilxx_base::Json::object();
+        message["backend"]        = backend;
+        message["device"]         = args.value("device", static_cast<int64_t>(0));
+        agentxx::plugin::clientSendPluginData(
+            host,
+            iface.wire,
+            agentxx_ggml_tav::kDeviceControlTopic,
+            message.dump()
+        );
+        // agent 侧换完设备会推一份新快照；这里再要一次，界面不用等下一次状态变化
+        requestRefresh();
+    }
 };
 
 /// 面板快照频道回调（client io 线程）
@@ -140,6 +239,28 @@ asio::awaitable<void> tavClientSetupAsync(TavClientCtx& ctx) {
     if (!ui) {
         co_return;
     }
+
+    // 面板与弹窗里的按钮都靠动作分发：不绑 handler 时按钮画得出来但点了没反应。
+    // 用空 target 绑一次：面板内容与自定义弹窗派发回本插件时都落在它上面。
+    if (!agentxx::plugin::clientBindAction(
+            host,
+            ui,
+            {},
+            &agentxx::plugin::kit::ActionController::dispatch,
+            &ctx.actions
+        )) {
+        ctx.log.warn("绑定面板按钮动作失败：界面上的按钮点不动");
+    }
+    // 动作名固定（不用 makeButton 的自增 id）：面板每次快照都会重画，
+    // 自增 id 会攒下一堆再也用不到的处理器
+    ctx.actions.on(
+        std::string{agentxx_ggml_tav::kDevicePickerAction},
+        [&ctx](const utilxx_base::Json&) { ctx.showDevicePicker(); }
+    );
+    ctx.actions.on(
+        std::string{agentxx_ggml_tav::kSetDeviceAction},
+        [&ctx](const utilxx_base::Json& args) { ctx.applyDevice(args); }
+    );
     {
         utilxx_base::Json panelData = utilxx_base::Json::object();
         panelData["title"]          = std::string{agentxx_ggml_tav::kPanelTitle};

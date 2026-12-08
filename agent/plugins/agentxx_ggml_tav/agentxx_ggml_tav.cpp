@@ -202,6 +202,36 @@ LogFn makeLogFn(TavPluginCtx& ctx) {
  * 自己的 IO 线程上回调这里发布。多次变化合并成一次推送。
  */
 
+/// 设备名 → 后端名：ggml 的设备名形如 `CUDA0` / `Vulkan1` / `CPU`
+std::string backendFromDeviceName(std::string_view name) {
+    size_t split = 0;
+    while (split < name.size()
+           && !std::isdigit(static_cast<unsigned char>(name[split]))) {
+        ++split;
+    }
+    std::string backend{name.substr(0, split)};
+    for (char& ch : backend) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return backend;
+}
+
+/// 设备名 → 同后端下的序号：`CUDA1` → 1，`CPU` → 0
+int32_t indexFromDeviceName(std::string_view name) {
+    size_t digits = name.size();
+    while (digits > 0 && std::isdigit(static_cast<unsigned char>(name[digits - 1]))) {
+        --digits;
+    }
+    if (digits == name.size()) {
+        return 0;
+    }
+    try {
+        return static_cast<int32_t>(std::stoi(std::string{name.substr(digits)}));
+    } catch (const std::exception&) {
+        return 0;
+    }
+}
+
 /// 在 IO 线程上生成一份快照并发布
 void publishPanelSnapshot(TavPluginCtx& ctx) {
     if (!ctx.pool || !ctx.queue || !ctx.iface.broadcasts) {
@@ -210,6 +240,7 @@ void publishPanelSnapshot(TavPluginCtx& ctx) {
     std::vector<ModelSpec>   models;
     MemoryPolicy             memory;
     DevicePolicy             devices;
+    PanelHardware            hardware;
     std::vector<std::string> errors;
     {
         std::lock_guard<std::mutex> lock(ctx.mutex);
@@ -218,8 +249,33 @@ void publishPanelSnapshot(TavPluginCtx& ctx) {
         devices = ctx.config.devices;
         errors  = ctx.configErrors;
     }
-    PanelSnapshot snapshot =
-        buildPanelSnapshot(models, memory, devices, *ctx.pool, *ctx.queue, errors);
+    // 末尾“硬件”一行：当前后端/设备 + 可选列表。列表取插件自己这份 ggml 的设备表：
+    // 名字形如 CUDA0 / Vulkan1 / CPU，拆开后正好是 audiocpp 认的后端名与序号。
+    // 没写 devices.backend（自动）时不冒充某个具体设备，面板上写“自动”。
+    hardware.backend = devices.backend;
+    hardware.device  = devices.device;
+    if (ctx.env) {
+        for (const auto& device : ctx.env->devices()) {
+            PanelDeviceOption option;
+            option.backend = backendFromDeviceName(device.name);
+            option.device  = indexFromDeviceName(device.name);
+            option.name    = device.description.empty() ? device.name : device.description;
+            if (!hardware.backend.empty() && option.backend == hardware.backend
+                && option.device == hardware.device) {
+                hardware.name = option.name;
+            }
+            hardware.options.push_back(std::move(option));
+        }
+    }
+    PanelSnapshot snapshot = buildPanelSnapshot(
+        models,
+        memory,
+        devices,
+        hardware,
+        *ctx.pool,
+        *ctx.queue,
+        errors
+    );
     snapshot.tick          = ++ctx.panelTick;
     const std::string json = panelSnapshotJson(snapshot);
 
@@ -305,6 +361,46 @@ void PLUGINXX_CALL onPanelRefreshEvent(const PluginxxStringView*, void* userData
     }
 }
 
+/// 客户端在面板上换了运行设备（回调在主程序 IO 线程）
+///
+/// 只改默认后端与设备序号：新会话按新设置建；已经加载的模型是按旧后端建的，
+/// 这里把它们全部卸载，下一次用到时再按新设置加载。
+void PLUGINXX_CALL onDeviceControlEvent(const PluginxxStringView* payload, void* userData) {
+    auto* ctx = static_cast<TavPluginCtx*>(userData);
+    if (ctx == nullptr || payload == nullptr || payload->data == nullptr || payload->size <= 0) {
+        return;
+    }
+    try {
+        const auto json = utilxx_base::Json::parse(
+            std::string_view{payload->data, static_cast<size_t>(payload->size)}
+        );
+        const std::string backend = json.value("backend", std::string{});
+        const int32_t     device =
+            static_cast<int32_t>(json.value("device", static_cast<int64_t>(0)));
+        if (backend.empty()) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(ctx->mutex);
+            ctx->config.devices.backend = backend;
+            ctx->config.devices.device  = device;
+        }
+        if (ctx->audio) {
+            ctx->audio->setDefaultDevice(backend, device);
+        }
+        if (ctx->pool) {
+            ctx->pool->unloadAll();
+        }
+        ctx->log.info(
+            std::string{kPluginName} + ": audio device -> " + backend + " "
+            + std::to_string(device)
+        );
+        markPanelDirty(*ctx);
+    } catch (const std::exception& e) {
+        ctx->log.warn(std::string{kPluginName} + ": bad device control payload: " + e.what());
+    }
+}
+
 /// 订阅与面板有关的两条事件：客户端刷新请求、客户端接入
 asio::awaitable<void> subscribePanelEvents(TavPluginCtx& ctx) {
     if (!ctx.host || !ctx.iface.broadcasts) {
@@ -324,6 +420,27 @@ asio::awaitable<void> subscribePanelEvents(TavPluginCtx& ctx) {
                 + (result.accepted() ? std::string{result.text()} : result.startError)
             );
         }
+    }
+    co_return;
+}
+
+/// 订阅设备切换频道（面板上的“更换”按钮发到这里）
+asio::awaitable<void> subscribeDeviceControl(TavPluginCtx& ctx) {
+    if (!ctx.host || !ctx.iface.broadcasts) {
+        co_return;
+    }
+    auto result = co_await subscribePluginBroadcastAsync(
+        ctx,
+        nullptr,
+        kDeviceControlTopic,
+        &onDeviceControlEvent,
+        &ctx
+    );
+    if (!result.ok()) {
+        ctx.log.warn(
+            std::string{kPluginName} + ": subscribe '" + std::string{kDeviceControlTopic}
+            + "' failed: " + (result.accepted() ? std::string{result.text()} : result.startError)
+        );
     }
     co_return;
 }
@@ -363,7 +480,12 @@ asio::awaitable<void> startSetupAsync(TavPluginCtx& ctx) {
     }
     const std::string prefer  = parsed.config.devices.prefer;
     const std::string backend = (prefer.empty() || prefer == "auto") ? std::string{} : prefer;
-    const std::string audioBackend = (prefer.empty() || prefer == "auto") ? "best" : prefer;
+    // audio-cpp 的后端：devices.backend 优先，其次 devices.prefer；都空/auto 用 best
+    std::string audioBackend = parsed.config.devices.backend;
+    if (audioBackend.empty()) {
+        audioBackend = (prefer.empty() || prefer == "auto") ? "best" : prefer;
+    }
+    const int32_t audioDevice = parsed.config.devices.device;
 
     {
         std::lock_guard<std::mutex> lock(ctx.mutex);
@@ -379,7 +501,7 @@ asio::awaitable<void> startSetupAsync(TavPluginCtx& ctx) {
 
     ctx.llama = std::make_unique<LlamaEngine>(threads, log);
     ctx.sd    = std::make_unique<SdEngine>(threads, backend, log);
-    ctx.audio = std::make_unique<AudioEngine>(audioBackend, 0, threads, log);
+    ctx.audio = std::make_unique<AudioEngine>(audioBackend, audioDevice, threads, log);
     std::string audioError;
     if (!ctx.audio->initialize(audioError)) {
         ctx.log.warn(
@@ -450,6 +572,7 @@ asio::awaitable<void> startSetupAsync(TavPluginCtx& ctx) {
     // 侧边栏面板: 先订阅客户端的刷新请求与接入事件，再推第一份快照
     ctx.started.store(true, std::memory_order_release);
     co_await subscribePanelEvents(ctx);
+    co_await subscribeDeviceControl(ctx);
     markPanelDirty(ctx);
     co_return;
 }

@@ -85,8 +85,8 @@ struct ModelSpec {
     std::string family;           ///< --family
     std::string task;             ///< --task
     std::string mode = "offline"; ///< --mode
-    std::string backend;          ///< --backend；空 = devices.prefer
-    int32_t     device = 0;       ///< --device
+    std::string backend;          ///< --backend；空 = devices.backend / devices.prefer
+    int32_t     device = -1;      ///< --device；负数 = devices.device
     std::string language;         ///< --language；默认的识别/合成语言
     std::string voiceId;          ///< --voice-id；内置声音名
     std::string voiceRef;         ///< --voice-ref；参考音频
@@ -125,8 +125,16 @@ struct QueuePolicy {
 };
 
 /// 设备与线程
+///
+/// 三个字段各管一段：
+/// - `prefer`：整份配置的默认后端（audio-cpp 只在没有更明确的写法时用它）；
+/// - `backend` / `device`：audio-cpp 模型（识别、合成）的后端与设备序号，
+///   模型条目自己写了 `backend` / `device` 时以条目为准；
+/// - `threads`：CPU 侧线程数。
 struct DevicePolicy {
     std::string prefer  = "auto"; ///< auto / cpu / cuda / vulkan / metal
+    std::string backend;          ///< cpu / cuda / vulkan / …；空 = 用 prefer
+    int32_t     device  = 0;      ///< 同后端下的设备序号（0 = 第一块）
     int32_t     threads = 0;      ///< 0 = 硬件线程数
 };
 

@@ -24,6 +24,12 @@ public:
 
     std::unique_ptr<AudioModel> load(const ModelSpec& spec, std::string& error);
 
+    /// 改默认后端与设备序号（面板上“更换设备”走这里）
+    ///
+    /// 只影响之后新建的会话；已经加载的模型把后端存进了自己的会话，
+    /// 要让新设置生效得先把模型卸载（见模型池的 unloadAll）。
+    void setDefaultDevice(std::string backend, int32_t device);
+
     static std::string version();
 
 private:

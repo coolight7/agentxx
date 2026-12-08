@@ -274,11 +274,13 @@ PanelSnapshot buildPanelSnapshot(
     const std::vector<ModelSpec>&   models,
     const MemoryPolicy&             memory,
     const DevicePolicy&             devices,
+    const PanelHardware&            hardware,
     const ModelPool&                pool,
     const TaskQueue&                queue,
     const std::vector<std::string>& configErrors
 ) {
     PanelSnapshot snapshot;
+    snapshot.hardware        = hardware;
     snapshot.budgetMb        = static_cast<double>(pool.budgetBytes()) / kBytesPerMb;
     snapshot.residentMb      = static_cast<double>(pool.residentBytes()) / kBytesPerMb;
     snapshot.hostAvailableMb = static_cast<double>(GgmlEnv::hostAvailableBytes()) / kBytesPerMb;

@@ -235,10 +235,16 @@ target_include_directories(${PLUGIN_NAME}_selftest PRIVATE
   "${_TAV_AUDIO_DIR}/include"
   "${AGENTXX_INSTALL_DIR}/include/"
 )
+# --panel-items 要把组件树 dump 成 JSON，用到 cxx_pluginxx_ui 的 dumpBlocks；
+# 插件本体只用头文件里的构造器，不需要链接它
+if (NOT TARGET cxx_pluginxx_ui_static)
+  find_package(cxx_pluginxx_ui REQUIRED)
+endif ()
 target_link_libraries(${PLUGIN_NAME}_selftest PRIVATE
   llama
   stable-diffusion
   cxx_utilxx_base_static
+  cxx_pluginxx_ui_static
 )
 if (AGENTXX_GGML_TAV_AUDIO AND _TAV_AUDIO_LINK)
   target_link_libraries(${PLUGIN_NAME}_selftest PRIVATE "${_TAV_AUDIO_LINK}")

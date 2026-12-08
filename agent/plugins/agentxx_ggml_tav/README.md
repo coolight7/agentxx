@@ -97,7 +97,9 @@ plugin:
           max_pending: 4
           default_timeout_ms: 600000
         devices:
-          prefer: auto
+          backend: cuda        # 默认后端: cpu / cuda / vulkan / metal / best
+          device: 0            # 同后端的设备序号
+          prefer: auto         # 只影响 llama / sd 选设备
           threads: 0
 ```
 
@@ -126,8 +128,13 @@ plugin:
   `voice-id`、`voice-ref`；`session-option` / `load-option` 分别对应上游的会话选项与
   加载选项，带点的键（如 `sense_asr.vad_model_path`）也直接算作会话选项。
 
-参数优先级：工具参数 > 模型 `args` > 上游默认值；写错键名时，llama-cpp 与 audio-cpp 会给出
-配置警告（状态工具的 `config_warnings`），stable-diffusion-cpp 的其余键按选项表交给上游。
+参数优先级：工具参数 > 模型 `args` > `devices` 里的默认值；写错键名时，llama-cpp 与
+audio-cpp 会给出配置警告（状态工具的 `config_warnings`），stable-diffusion-cpp 的其余
+键按选项表交给上游。
+
+`devices.backend` / `devices.device` 是所有 audio-cpp 模型的默认后端与设备序号；单个
+模型在 `args` 里写了 `backend` / `device` 时以它为准。侧边栏「本地推理」栏末尾那一行
+可以临时换设备（见下文），改的是这对默认值，只影响本次运行。
 
 内存预算是准入控制：加载前按“估算占用 + 预留”判断，空间不够时按 `lru` / `fifo`
 换出空闲模型；仍不够就报错，除非打开 `memory.allow_over_budget`。估算值与进程实际
@@ -177,22 +184,24 @@ models:
 
 同一个动态库同时实现 client 端入口，在侧边栏注册一个标题为「本地推理」的 tab：
 
-- 顶部两行是内存与队列摘要：常驻 / 预算 / 系统可用，当前任务与排队数；
-- 下面每个配置的模型一个折叠分组，标题写作 `名字 · 状态 · 估算占用`
-  （状态是已加载 / 加载中 / 未加载 / 出错）；
-- **默认全部折叠**，点标题展开看参数：文件位置、引擎与类型、引擎自己的参数
-  （上下文 / 批量 / 采样、尺寸 / 步数 / CFG、模型族 / 任务 / 声音）、估算占用、
-  常驻与空闲释放、已加载与最近使用、上次错误；
-- 模型正在推理（或正在加载）时把折叠分组的 `loading` 置真，客户端把行首的 `+` / `-`
-  换成加载动画，状态写作「运行中」；推理结束后自动恢复成 `+` / `-`。
+- 顶部是内存与队列摘要：常驻 / 预算 / 系统可用，当前任务与排队数；
+- 中间每个配置的模型一行：`|- 名字: 已加载 · 2048MB · tts`
+  （状态是已加载 / 加载中 / 未加载 / 出错，正在推理时写「运行中」）；
+- 末尾一行是运行设备：`|- 硬件: CUDA 0 NVIDIA GeForce RTX 4060 Ti [更换]`，
+  文字与按钮在同一个 `Row` 里，不会换行；没写 `devices.backend` 时写「自动」。
+
+点 `[更换]` 弹出「运行设备」弹窗：每行一个可选的后端与设备，发的是
+`{backend, device}`；agent 侧收到后改默认值、把已加载的模型全部卸载（它们是按旧后端
+建的），下一次用到时按新设备加载。可选项来自插件自己那份 ggml 的设备表，所以插件
+没编进的后端不会出现。
 
 数据来自 agent 侧：模型池与队列变化时（提交任务、模型加载完、任务结束、空闲换出）
-推一份快照，客户端晚接入或重连时补一份。推理中的动画由客户端自己按 90ms 一帧重绘
-（`Spinner` / `Collapse.loading`），插件不按帧推快照。快照结构见 `tav_panel.h`，
-自检程序的 `--panel` 可以直接看它：
+推一份快照，客户端晚接入或重连时补一份。推理中的颜色由客户端自己按快照里的
+`running` 决定，插件不按帧推快照。快照结构见 `tav_panel.h`：
 
 ```bash
-agentxx_ggml_tav_selftest --panel <args.json|file>
+agentxx_ggml_tav_selftest --panel <args.json|file>         # 快照 JSON
+agentxx_ggml_tav_selftest --panel-items <args.json|file>   # 面板组件树
 ```
 
 做法与其它插件面板一致：插件只交组件声明，客户端按自己的能力渲染；没有侧边栏的主程序

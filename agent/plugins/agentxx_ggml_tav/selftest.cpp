@@ -3,6 +3,7 @@
 ///   agentxx_ggml_tav_selftest --status
 ///   agentxx_ggml_tav_selftest --config <args.json>
 ///   agentxx_ggml_tav_selftest --panel <args.json>
+///   agentxx_ggml_tav_selftest --panel-items <args.json>
 ///   agentxx_ggml_tav_selftest --llm <model.gguf> [prompt]
 ///   agentxx_ggml_tav_selftest --image <model.safetensors> <output.png> [prompt]
 ///   agentxx_ggml_tav_selftest --asr <model-dir> <audio.wav>
@@ -23,6 +24,8 @@
 #include "tav_config.h"
 #include "tav_panel.h"
 #include "tav_panel_source.h"
+
+#include "pluginxx/ui/parse.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -128,7 +131,10 @@ int runConfig(const std::string& argument) {
 }
 
 /// 侧边栏面板的快照（agent 侧发给客户端的那份 JSON）：只看配置与内存估算，不加载模型
-int runPanel(const std::string& argument) {
+///
+/// `items` 为真时再打印一份组件树（`panelItemsOf` 的结果）：看的不是数字，而是面板上
+/// 到底摆成了什么样子（`|- 名字: …` 行与末尾的运行设备行）。
+int runPanel(const std::string& argument, bool items) {
     std::string text;
     if (!readConfigText(argument, text)) {
         return 1;
@@ -141,16 +147,27 @@ int runPanel(const std::string& argument) {
     EngineSet engines; // 空实现：这里只需要模型池的预算与逐条运行态
     ModelPool pool(parsed.config, std::move(engines), "");
     TaskQueue queue(pool, parsed.config.queue, LogFn{});
+    // 自检程序不起 ggml，没有设备表可报：只把配置里的后端与序号写在硬件行上
+    PanelHardware hardware;
+    hardware.backend = parsed.config.devices.backend;
+    hardware.device  = parsed.config.devices.device;
     PanelSnapshot snapshot = buildPanelSnapshot(
         parsed.config.models,
         parsed.config.memory,
         parsed.config.devices,
+        hardware,
         pool,
         queue,
         parsed.errors
     );
     snapshot.tick = 1;
     std::printf("%s\n", panelSnapshotJson(snapshot).c_str());
+    if (items) {
+        std::printf(
+            "%s\n",
+            pluginxx::ui::dumpBlocks(panelItemsOf(snapshot, true)).dump().c_str()
+        );
+    }
     return 0;
 }
 
@@ -270,6 +287,7 @@ int runAudio(bool tts, const std::string& modelPath, const std::string& inputOrO
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::printf("usage: %s --status | --config <args.json|file> | --panel <args.json|file> | "
+                    "--panel-items <args.json|file> | "
                     "--llm <model.gguf> [prompt] | "
                     "--image <model> <out.png> [prompt] | --asr <model-dir> <audio.wav> | "
                     "--tts <model-dir> <out.wav> <text>\n",
@@ -284,7 +302,10 @@ int main(int argc, char** argv) {
         return runConfig(argv[2]);
     }
     if (command == "--panel" && argc >= 3) {
-        return runPanel(argv[2]);
+        return runPanel(argv[2], false);
+    }
+    if (command == "--panel-items" && argc >= 3) {
+        return runPanel(argv[2], true);
     }
     if (command == "--llm" && argc >= 3) {
         return runLlm(argv[2], argc >= 4 ? argv[3] : "Hello, reply in one short sentence.");

@@ -560,13 +560,15 @@ std::unique_ptr<AudioModel> AudioEngine::load(const ModelSpec& spec, std::string
     std::string task    = spec.task.empty() ? "asr" : spec.task;
     std::string mode    = spec.mode.empty() ? "offline" : spec.mode;
     std::string backend = spec.backend.empty() ? backend_ : spec.backend;
+    // 模型条目写了自己的 device 就用它，否则用插件级的默认设备
+    const int32_t device  = spec.device >= 0 ? spec.device : device_;
     const int32_t threads = spec.threads > 0 ? spec.threads : threads_;
     return std::make_unique<AudioModelImpl>(
         model,
         std::move(task),
         std::move(mode),
         std::move(backend),
-        spec.device,
+        device,
         threads,
         spec.options,
         spec.language,
@@ -578,6 +580,11 @@ std::unique_ptr<AudioModel> AudioEngine::load(const ModelSpec& spec, std::string
 std::string AudioEngine::version() {
     const char* version = audiocpp_build_version();
     return version != nullptr ? version : "";
+}
+
+void AudioEngine::setDefaultDevice(std::string backend, int32_t device) {
+    backend_ = std::move(backend);
+    device_  = device;
 }
 
 } // namespace agentxx_ggml_tav

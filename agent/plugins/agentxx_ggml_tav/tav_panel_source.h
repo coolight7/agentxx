@@ -19,12 +19,14 @@ class TaskQueue;
 ///
 /// - `models` 是面板要显示的模型表（基础配置 + 各次挂载追加的模型），顺序即面板顺序；
 /// - `memory` / `devices` 只用来显示全局空闲释放时间与线程数；
+/// - `hardware` 是末尾“硬件”一行的后端、设备序号与可选项；
 /// - 每个模型的展开内容（参数、占用、最近使用）在这里整理成标签/值，客户端只负责摆放；
 /// - `configErrors` 是配置解析时被忽略的条目与参数，面板只显示条数。
 PanelSnapshot buildPanelSnapshot(
     const std::vector<ModelSpec>&   models,
     const MemoryPolicy&             memory,
     const DevicePolicy&             devices,
+    const PanelHardware&            hardware,
     const ModelPool&                pool,
     const TaskQueue&                queue,
     const std::vector<std::string>& configErrors

@@ -833,6 +833,15 @@ void applyDevices(const Json& object, DevicePolicy& devices) {
     if (!prefer.empty()) {
         devices.prefer = prefer;
     }
+    // 具体后端与设备序号：audio-cpp 模型的默认值，模型条目可以各自覆盖
+    const std::string backend = strOf(object, "backend");
+    if (!backend.empty()) {
+        devices.backend = backend;
+    }
+    const int64_t device = intOf(object, "device", -1);
+    if (device >= 0) {
+        devices.device = static_cast<int32_t>(device);
+    }
     const int64_t threads = intOf(object, "threads", 0);
     if (threads > 0) {
         devices.threads = static_cast<int32_t>(threads);

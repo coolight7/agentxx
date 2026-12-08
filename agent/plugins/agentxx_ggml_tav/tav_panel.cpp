@@ -4,6 +4,7 @@
 
 #include "utilxx_base/json.h"
 
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <utility>
@@ -141,53 +142,20 @@ pluginxx::ui::Item warnText(std::string value) {
     return item;
 }
 
-std::string modelTitle(const PanelModelView& model) {
-    std::string title = model.name.empty() ? std::string{"(未命名)"} : model.name;
-    title += " · ";
-    title += model.running ? std::string_view{"运行中"} : panelStateText(model.state);
-    if (model.estimatedMb > 0.0) {
-        title += " · ";
-        title += formatSize(model.estimatedMb);
+/// 后端名的显示写法：cpu → CPU、cuda → CUDA，其余首字母大写
+std::string backendLabel(std::string_view backend) {
+    if (backend.empty() || pluginxx::ui::detail::iequals(backend, "auto")) {
+        return "自动";
     }
-    return title;
-}
-
-/// 模型行：折叠分组，推理中由客户端把行首的 `+` / `-` 换成加载动画
-///
-/// 展开状态由客户端按 `id` 维护，插件不再自己记；行内不需要点击动作。
-pluginxx::ui::Item modelHeader(const PanelModelView& model) {
-    pluginxx::ui::Item header = pluginxx::ui::build::collapse(
-        "model:" + model.name,
-        modelTitle(model),
-        {},
-        false,
-        model.running
-    );
-    header.color = model.state == "error" ? "warn" : "accent";
-    header.bold  = true;
-    return header;
-}
-
-/// 折叠分组里的正文：参数键值对（有错误时再接一行错误）
-pluginxx::ui::Item modelBody(const PanelModelView& model) {
-    std::vector<pluginxx::ui::Item> lines;
-    if (!model.details.empty()) {
-        std::vector<pluginxx::ui::KeyValuePair> pairs;
-        pairs.reserve(model.details.size());
-        for (const auto& detail : model.details) {
-            pluginxx::ui::KeyValuePair pair;
-            pair.key   = pluginxx::ui::TextValue::of(detail.label);
-            pair.value = pluginxx::ui::TextValue::of(detail.value);
-            pairs.push_back(std::move(pair));
-        }
-        lines.push_back(pluginxx::ui::build::kv(std::move(pairs)));
+    if (pluginxx::ui::detail::iequals(backend, "cpu")) {
+        return "CPU";
     }
-    if (!model.error.empty()) {
-        lines.push_back(warnText("上次错误: " + model.error));
+    if (pluginxx::ui::detail::iequals(backend, "cuda")) {
+        return "CUDA";
     }
-    pluginxx::ui::Item column = pluginxx::ui::build::node("Column");
-    column.children           = std::move(lines);
-    return column;
+    std::string text{backend};
+    text[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(text[0])));
+    return text;
 }
 
 } // namespace
@@ -206,6 +174,25 @@ std::string_view panelStateText(std::string_view state) {
         return "出错";
     }
     return state;
+}
+
+std::string panelDeviceText(
+    std::string_view backend,
+    int32_t          device,
+    std::string_view name
+) {
+    std::string text = backendLabel(backend);
+    // 自动模式没有确定的设备序号，写了反而误导
+    if (backend.empty() || pluginxx::ui::detail::iequals(backend, "auto")) {
+        return text;
+    }
+    text += " ";
+    text += std::to_string(device);
+    if (!name.empty()) {
+        text += " ";
+        text += name;
+    }
+    return text;
 }
 
 std::string panelSnapshotJson(const PanelSnapshot& snapshot) {
@@ -236,6 +223,21 @@ std::string panelSnapshotJson(const PanelSnapshot& snapshot) {
         errors.push_back(message);
     }
     out["errors"] = std::move(errors);
+
+    Json hardware              = Json::object();
+    hardware["backend"]        = snapshot.hardware.backend;
+    hardware["device"]         = static_cast<int64_t>(snapshot.hardware.device);
+    hardware["name"]           = snapshot.hardware.name;
+    Json options                = Json::array();
+    for (const auto& option : snapshot.hardware.options) {
+        Json item       = Json::object();
+        item["backend"] = option.backend;
+        item["device"]  = static_cast<int64_t>(option.device);
+        item["name"]    = option.name;
+        options.push_back(std::move(item));
+    }
+    hardware["options"] = std::move(options);
+    out["hardware"]     = std::move(hardware);
 
     Json models = Json::array();
     for (const auto& model : snapshot.models) {
@@ -288,6 +290,24 @@ bool parsePanelSnapshot(std::string_view json, PanelSnapshot& out) {
         for (const auto& entry : root["errors"]) {
             if (entry.is_string()) {
                 snapshot.configErrors.push_back(entry.get<std::string>());
+            }
+        }
+    }
+    if (root.contains("hardware") && root["hardware"].is_object()) {
+        const auto& hardware  = root["hardware"];
+        snapshot.hardware.backend = textOf(hardware, "backend");
+        snapshot.hardware.device  = static_cast<int32_t>(intOf(hardware, "device"));
+        snapshot.hardware.name    = textOf(hardware, "name");
+        if (hardware.contains("options") && hardware["options"].is_array()) {
+            for (const auto& entry : hardware["options"]) {
+                if (!entry.is_object()) {
+                    continue;
+                }
+                PanelDeviceOption option;
+                option.backend = textOf(entry, "backend");
+                option.device  = static_cast<int32_t>(intOf(entry, "device"));
+                option.name    = textOf(entry, "name");
+                snapshot.hardware.options.push_back(std::move(option));
             }
         }
     }
@@ -379,14 +399,38 @@ std::vector<pluginxx::ui::Item> panelItemsOf(
 
     items.push_back(build::gap());
 
-    // ---- 每个模型一个折叠分组；展开与收起由客户端按 id 维护 ----
-    //
-    // 展开体直接作为子项：`Collapse` 自己会把子项缩到标题列，不必再加留白。
+    // ---- 每个模型一行：`|- 名字: 状态 · 引擎/类型 · 占用` ----
     for (const auto& model : snapshot.models) {
-        pluginxx::ui::Item header = modelHeader(model);
-        header.children.push_back(modelBody(model));
-        items.push_back(std::move(header));
+        std::string line = "|- ";
+        line += model.name.empty() ? std::string{"(未命名)"} : model.name;
+        line += ": ";
+        line += model.running ? std::string_view{"运行中"} : panelStateText(model.state);
+        if (model.estimatedMb > 0.0) {
+            line += " · ";
+            line += formatSize(model.estimatedMb);
+        }
+        if (!model.kind.empty()) {
+            line += " · ";
+            line += model.kind;
+        }
+        Item item  = build::text(std::move(line));
+        item.color = model.state == "error" ? "warn" : (model.running ? "accent" : "normal");
+        items.push_back(std::move(item));
     }
+
+    // ---- 末尾硬件一行：当前后端与设备，后面跟一个“更换”按钮 ----
+    // 文字与按钮放在同一个 Row 里，用 Row 的间距隔开：终端不接受按钮换行到下一行，
+    // 也不想靠给文字补空格来对齐
+    Item hardwareText = build::text(
+        "|- 硬件: "
+        + panelDeviceText(
+            snapshot.hardware.backend,
+            snapshot.hardware.device,
+            snapshot.hardware.name
+        )
+    );
+    Item changeButton = build::button("[更换]", build::call(kDevicePickerAction));
+    items.push_back(build::row({std::move(hardwareText), std::move(changeButton)}, 1.0));
 
     return items;
 }
