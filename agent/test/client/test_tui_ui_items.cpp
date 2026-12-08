@@ -735,6 +735,35 @@ TestResult testTuiUiItems() {
         XX_TEST_EXPECT_TRUE(findRegion(res2, "inner") == nullptr);
     }
     {
+        // 文本 + 按钮的隐式同行合并: 容器子项列表里也生效
+        // (面板分组里「标题 + 按钮」就是这样写的, 不必包一层 Row)
+        auto res = renderJson(
+            R"([{"kind":"Collapse","id":"dev","title":"设备","expanded":true,
+                 "child":{"kind":"Column","gap":0,"children":[
+                     {"kind":"Text","text":"信息 "},
+                     {"kind":"Button","label":"连接","action":"momoxx.connect:a"},
+                     {"kind":"Text","text":"外设IO"}
+                 ]}}])",
+            ctxFor(30)
+        );
+        // 标题行 + 合并行 + 末尾文本 = 3 行 (按钮没有另起一行)
+        XX_TEST_EXPECT_EQ(measuredLines(res), size_t{3});
+        const std::string text = renderToText(res, 30);
+        const auto        line1End = text.find('\n');
+        const auto        line2End = text.find('\n', line1End + 1);
+        const std::string row      = text.substr(line1End + 1, line2End - line1End - 1);
+        const auto        infoAt   = row.find("信息");
+        XX_TEST_EXPECT_TRUE(infoAt != std::string::npos);
+        XX_TEST_EXPECT_TRUE(row.find("连接") != std::string::npos);
+
+        // 按钮的命中区域紧跟文本之后: 文本起点 + "信息 " 的显示宽度
+        const auto* button = findRegion(res, "momoxx.connect:a");
+        XX_TEST_EXPECT_TRUE(button != nullptr);
+        if (button != nullptr && infoAt != std::string::npos) {
+            XX_TEST_EXPECT_EQ(button->x, static_cast<int>(infoAt) + 5);
+        }
+    }
+    {
         // 自动列宽: 按内容比例分剩余空间 (内容长的列分得多), 末列占满剩余宽度
         auto res = renderJson(
             R"([{"kind":"Table","header":false,

@@ -1101,11 +1101,60 @@ bool isActionable(std::string_view actionId, bool disabled, const UiRenderCtx& c
 
 Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& out);
 
+/// 相邻的 Text 与 Button 并成一行 (返回空表示不能合并, 调用方按普通顺序渲染)
+///
+/// 条件: 两项分别是 Text 与 Button, 且各自都只产出一行。返回值是本行的元素与
+/// 命中区域 (按钮侧的区域已按文本宽度右移, 仍是本行的局部坐标)。
+std::optional<std::pair<Element, std::vector<UiHitRegion>>> renderTextWithButton(
+    const Item&        textItem,
+    const Item&        buttonItem,
+    const UiRenderCtx& ctx,
+    UiRenderResult&    out
+);
+
+/// 相邻的 Text 与 Button 合成一行 (成功时把 index 推进一位, 合并结果写进 row)
+///
+/// 面板分组里的“标题 + 按钮”靠这条规则落在同一行; 纵向排列的子项列表与面板顶层
+/// ([renderItems]) 用同一份判断。
+bool mergeAdjacentTextButton(
+    const std::vector<Item>& items,
+    size_t&                  index,
+    const UiRenderCtx&       ctx,
+    UiRenderResult&          out,
+    Row&                     row
+) {
+    if (index + 1 >= items.size()) {
+        return false;
+    }
+    const Item& textItem   = items[index];
+    const Item& buttonItem = items[index + 1];
+    if (textItem.kind != "Text" || !textItem.visible || buttonItem.kind != "Button"
+        || !buttonItem.visible) {
+        return false;
+    }
+    auto merged = renderTextWithButton(textItem, buttonItem, ctx, out);
+    if (!merged) {
+        return false;
+    }
+    row.element = std::move(merged->first);
+    row.regions = std::move(merged->second);
+    ++index;
+    return true;
+}
+
 /// 渲染子项列表 (返回中间行模型; 容器统一偏移区域坐标并附加命中框)
+///
+/// 相邻的 Text 与 Button 在子项列表里也并成一行: 面板分组里“标题 + 按钮”就是
+/// 这样写的, 与面板顶层 ([renderItems]) 的规则一致。
 Rows renderChildren(const std::vector<Item>& items, const UiRenderCtx& ctx, UiRenderResult& out) {
     Rows rows;
-    for (const auto& child : items) {
-        auto sub = renderItemRows(child, ctx, out);
+    for (size_t i = 0; i < items.size(); ++i) {
+        Row merged;
+        if (mergeAdjacentTextButton(items, i, ctx, out, merged)) {
+            rows.push_back(std::move(merged));
+            continue;
+        }
+        auto sub = renderItemRows(items[i], ctx, out);
         rows.insert(
             rows.end(),
             std::make_move_iterator(sub.begin()),
@@ -1140,10 +1189,10 @@ Rows fallbackRows(
     return renderItemRows(textItem, ctx, out);
 }
 
-/// 文本 + 按钮合并为一行 (返回 false 表示无法合并, 调用方按普通顺序渲染)
+/// 相邻的 Text 与 Button 渲染成同一行 (返回空表示不能合并, 调用方按普通顺序渲染)
 ///
-/// 触发条件: 相邻两项分别是 Text 与 Button, 且各自都只产出一行。
-bool mergeTextButton(
+/// 触发条件: 两项分别是 Text 与 Button, 且各自都只产出一行。
+std::optional<std::pair<Element, std::vector<UiHitRegion>>> renderTextWithButton(
     const Item&        textItem,
     const Item&        buttonItem,
     const UiRenderCtx& ctx,
@@ -1152,24 +1201,22 @@ bool mergeTextButton(
     UiRenderResult left;
     renderItem(textItem, ctx, left);
     if (left.rows.size() != 1) {
-        return false;
+        return std::nullopt;
     }
     UiRenderCtx buttonCtx = ctx;
     buttonCtx.indent      = 0; // 按钮紧跟文本之后, 不再重复基础缩进
     UiRenderResult right;
     renderItem(buttonItem, buttonCtx, right);
     if (right.rows.size() != 1) {
-        return false;
+        return std::nullopt;
     }
 
     // 合并后各区域仍用合并行的局部坐标: 按钮侧区域按文本宽度右移
+    // (文本自己已经按 ctx.indent 缩进, 所以这里带上它)
     const int prefixCols = ctx.indent + pluginxx::ui::displayWidth(textOf(textItem.text, ctx));
-    UiRow     row;
-    row.lines   = 1;
-    row.element = hbox({std::move(left.rows[0].element), std::move(right.rows[0].element)});
-    row.regions = std::move(left.rows[0].regions);
+    auto      regions    = std::move(left.rows[0].regions);
     for (auto& region : right.rows[0].regions) {
-        row.regions.push_back(region.offsetBy(prefixCols, 0));
+        regions.push_back(region.offsetBy(prefixCols, 0));
     }
     for (auto& builder : left.builders) {
         out.builders.push_back(std::move(builder));
@@ -1177,6 +1224,25 @@ bool mergeTextButton(
     for (auto& builder : right.builders) {
         out.builders.push_back(std::move(builder));
     }
+    Element element = hbox({std::move(left.rows[0].element), std::move(right.rows[0].element)});
+    return std::make_pair(std::move(element), std::move(regions));
+}
+
+/// 文本 + 按钮合并为一行 (返回 false 表示无法合并, 调用方按普通顺序渲染)
+bool mergeTextButton(
+    const Item&        textItem,
+    const Item&        buttonItem,
+    const UiRenderCtx& ctx,
+    UiRenderResult&    out
+) {
+    auto merged = renderTextWithButton(textItem, buttonItem, ctx, out);
+    if (!merged) {
+        return false;
+    }
+    UiRow row;
+    row.lines   = 1;
+    row.element = std::move(merged->first);
+    row.regions = std::move(merged->second);
     if (!row.regions.empty()) {
         // 反射框必须由元素自持: 本函数直接把 UiRow 交给调用方, 调用方通常只搬走
         // Element (ScrollItem/面板缓存) —— UiRow::box 随局部 UiRenderResult 析构,
@@ -2002,16 +2068,21 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
         const int gap = item.hasGap ? gapCols(item.gap) : 0;
         Rows      childrenRows;
         bool      first = true;
-        for (const auto& child : item.children) {
+        for (size_t i = 0; i < item.children.size(); ++i) {
             if (!first && gap > 0) {
-                for (int i = 0; i < gap; ++i) {
+                for (int k = 0; k < gap; ++k) {
                     Row blank;
                     blank.element = text(" ");
                     childrenRows.push_back(std::move(blank));
                 }
             }
-            first    = false;
-            auto sub = renderItemRows(child, ctx, out);
+            first = false;
+            Row merged;
+            if (mergeAdjacentTextButton(item.children, i, ctx, out, merged)) {
+                childrenRows.push_back(std::move(merged));
+                continue;
+            }
+            auto sub = renderItemRows(item.children[i], ctx, out);
             childrenRows.insert(
                 childrenRows.end(),
                 std::make_move_iterator(sub.begin()),
@@ -2038,16 +2109,7 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
 
     // ---------------- Expanded / Spacer (不在 flex 容器内时的退化形态) ----------------
     if (item.kind == "Expanded") {
-        Rows out2;
-        for (const auto& child : item.children) {
-            auto sub = renderItemRows(child, ctx, out);
-            out2.insert(
-                out2.end(),
-                std::make_move_iterator(sub.begin()),
-                std::make_move_iterator(sub.end())
-            );
-        }
-        return out2;
+        return renderChildren(item.children, ctx, out);
     }
     if (item.kind == "Spacer") {
         pushPlain(text(" "), 1);
