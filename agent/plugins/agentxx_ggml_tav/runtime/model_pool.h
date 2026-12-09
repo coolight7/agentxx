@@ -61,6 +61,12 @@ public:
     /// 释放空闲超时且不常驻的模型；返回是否真的释放了至少一个
     bool releaseIdle(int64_t nowMs);
 
+    /// 卸掉一个没人在用的模型；返回是否真的卸了
+    ///
+    /// 给“换运行设备”用：模型正在被任务使用（或者正在加载）时不动它，
+    /// 返回 false，下一次加载自然会用新声明。
+    bool unloadIfIdle(std::string_view name);
+
     /// 释放全部模型（停止插件时调用）
     void unloadAll();
 

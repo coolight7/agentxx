@@ -4,7 +4,8 @@
 /// 按主题 `plugin.agentxx_ggml_tav.panel` 发布；主程序把它原样转发给客户端，
 /// client 侧订阅同名频道后重画面板。这里是两端共用的协议与画法：
 /// - [panelSnapshotJson] / [parsePanelSnapshot]：快照 JSON（带结构版本 `v`）；
-/// - [panelItemsOf]：把快照摆成组件项（每个模型一行，末尾一行是运行设备）。
+/// - [panelItemsOf]：把快照摆成组件项（顶部一行标题，每个模型一个折叠分组，
+///   展开后是 `|- 标签: 值` 参数行与这个模型的运行设备）。
 ///
 /// 本文件不引用引擎与模型池头，client 侧只编它就能画面板。
 #pragma once
@@ -33,9 +34,11 @@ constexpr std::string_view kPanelRefreshTopic
     = "agentxx.client.plugin.agentxx_ggml_tav.refresh";
 
 /// 面板上“更换设备”按钮的动作名（client 侧 ActionController 处理）
+/// 参数带 `{"model": "asr-local"}`，换的是这个模型自己的设备
 constexpr std::string_view kDevicePickerAction = "agentxx_ggml_tav.device_picker";
 
-/// 选完设备后真正生效的动作名；参数 `{"backend":"cuda","device":0}`
+/// 选完设备后真正生效的动作名；参数 `{"model":"asr-local","backend":"vulkan","device":1}`
+/// `model` 为空表示改全局默认值（`devices.backend` / `devices.device`）
 constexpr std::string_view kSetDeviceAction = "agentxx_ggml_tav.set_device";
 
 /// client → agent：切换运行设备（payload 同 [kSetDeviceAction] 的参数）
@@ -43,12 +46,15 @@ constexpr std::string_view kDeviceControlTopic = "plugin.agentxx_ggml_tav.contro
 
 /// 可选的一种“后端 + 设备”组合
 struct PanelDeviceOption {
-    std::string backend; ///< cpu / cuda / vulkan / …
+    std::string backend; ///< cpu / vulkan / …
     int32_t     device = 0;
     std::string name;    ///< 设备名（取不到为空）
 };
 
-/// 面板末尾“硬件”一行用的数据
+/// 面板末尾的默认设备与可选设备表
+///
+/// `backend` / `device` 是插件参数里的默认值（模型自己写了就用模型的），
+/// `options` 是能选的全部组合（取插件自己的 ggml 设备表）。
 struct PanelHardware {
     std::string backend; ///< 当前后端；空 = 还没确定
     int32_t     device = 0;
@@ -72,7 +78,9 @@ struct PanelModelView {
     std::string              path;     ///< 配置里的模型路径（原样）
     std::string              error;    ///< 上次加载失败原因
     double                   estimatedMb = 0.0;
-    std::vector<PanelDetail> details;  ///< 展开后的参数行
+    std::vector<PanelDetail> details;  ///< 展开后的参数行（客户端画成 `|- 标签: 值`）
+    /// 这个模型自己的运行设备；可选项用快照里 [PanelSnapshot::hardware] 的那一份
+    PanelHardware            hardware;
 };
 
 /// 面板的一份快照
@@ -98,7 +106,7 @@ struct PanelSnapshot {
     /// 配置解析时被忽略的条目与参数（只显示条数，详细说明在状态工具里）
     std::vector<std::string> configErrors;
 
-    /// 末尾“硬件”一行：当前后端与设备，以及可选列表
+    /// 面板末尾的可选设备表与默认设备：每个模型的可选项都取这里
     PanelHardware hardware;
 
     std::vector<PanelModelView> models;
@@ -113,9 +121,9 @@ bool parsePanelSnapshot(std::string_view json, PanelSnapshot& out);
 /// 快照 → 面板组件项
 ///
 /// - `hasData` 为 false（还没收到过快照）时只给一行等待提示；
-/// - 每个模型一行：`|- 名字: 状态 · 占用 · 引擎/类型`；
-/// - 末尾一行硬件：`|- 硬件: 后端 序号 设备名 [更换]`，文字与按钮放在同一个 Row 里，
-///   按钮打开设备列表弹窗（由 client 侧处理 [kDevicePickerAction]）。
+/// - 顶部一行标题：`本地推理: 空闲` / `本地推理: 排队 2`；
+/// - 每个模型一个折叠分组，标题 `名字 · 状态 · 占用`，展开后每行 `|- 标签: 值`，
+///   最后一行是 `|- 运行设备: Vulkan 1 NVIDIA …` 加一个“更换”按钮（只改这个模型）。
 std::vector<pluginxx::ui::Item> panelItemsOf(
     const PanelSnapshot& snapshot,
     bool                 hasData
@@ -124,9 +132,9 @@ std::vector<pluginxx::ui::Item> panelItemsOf(
 /// 模型状态文案（未知状态原样返回）
 std::string_view panelStateText(std::string_view state);
 
-/// 一个可选项的一行说明：`CUDA 0 NVIDIA GeForce RTX 4060 Ti`
+/// 一个可选项的一行说明：`Vulkan 1 NVIDIA GeForce RTX 4060 Ti`
 ///
-/// 后端名按常见写法显示（cpu → CPU、cuda → CUDA，其余首字母大写；空与 auto → 自动）。
+/// 后端名按常见写法显示（cpu → CPU，其余首字母大写；空与 auto → 自动）。
 /// 自动模式下没有确定的设备序号，只回后端名。面板的硬件行与更换设备的弹窗都用它，
 /// 两边写法才不会走样。
 std::string panelDeviceText(

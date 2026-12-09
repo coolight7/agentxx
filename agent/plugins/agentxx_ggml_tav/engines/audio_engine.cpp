@@ -28,6 +28,116 @@ std::mutex g_logMutex;
 LogFn      g_logSink;
 /// 上一条转发的日志是否是警告以上；用于决定连续行（CONT）是否跟着转发
 bool g_logSinkOpen = false;
+/// 日志里认出的设备（后端初始化时打印的那些行）
+std::vector<AudioDevice> g_devices;
+/// 正在读哪个后端的设备块（空 = 不在设备块里）
+std::string g_deviceBlock;
+
+bool startsWith(std::string_view text, std::string_view prefix) {
+    return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
+}
+
+void removeDevicesOf(std::string_view backend) {
+    g_devices.erase(
+        std::remove_if(
+            g_devices.begin(),
+            g_devices.end(),
+            [backend](const AudioDevice& device) { return device.backend == backend; }
+        ),
+        g_devices.end()
+    );
+}
+
+void addDevice(std::string backend, int32_t index, std::string name) {
+    for (auto& device : g_devices) {
+        if (device.backend == backend && device.device == index) {
+            device.name = std::move(name);
+            return;
+        }
+    }
+    AudioDevice device;
+    device.backend = std::move(backend);
+    device.device  = index;
+    device.name    = std::move(name);
+    g_devices.push_back(std::move(device));
+}
+
+/// 从一段文本里取开头的十进制数；不是数字时返回 -1
+int32_t leadingNumber(std::string_view text, size_t& used) {
+    size_t pos = 0;
+    while (pos < text.size() && text[pos] == ' ') {
+        ++pos;
+    }
+    int32_t value    = 0;
+    bool    hasDigit = false;
+    while (pos < text.size() && text[pos] >= '0' && text[pos] <= '9') {
+        value    = value * 10 + (text[pos] - '0');
+        hasDigit = true;
+        ++pos;
+    }
+    used = pos;
+    return hasDigit ? value : -1;
+}
+
+/// 截到第一个 `" ("` 或 `", "` 之前（去掉驱动名与参数尾巴）
+std::string trimDeviceName(std::string_view text) {
+    const size_t paren = text.find(" (");
+    if (paren != std::string_view::npos) {
+        text = text.substr(0, paren);
+    }
+    const size_t comma = text.find(',');
+    if (comma != std::string_view::npos) {
+        text = text.substr(0, comma);
+    }
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\r')) {
+        text.remove_suffix(1);
+    }
+    return std::string{text};
+}
+
+/// 认一行后端日志里的设备信息
+///
+/// audiocpp 的 C ABI 没有列设备的接口，但它的 ggml 初始化时会打印：
+///   ggml_vulkan: Found 2 Vulkan devices:
+///   ggml_vulkan: 0 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | ...
+/// 这里把名字与序号记下来，面板的可选设备就能列出显卡。
+void rememberDeviceLine(std::string_view line) {
+    if (line.find("Vulkan devices") != std::string_view::npos) {
+        g_deviceBlock = "vulkan";
+        removeDevicesOf("vulkan");
+        return;
+    }
+    if (line.find("Metal devices") != std::string_view::npos) {
+        g_deviceBlock = "metal";
+        removeDevicesOf("metal");
+        return;
+    }
+    if (g_deviceBlock.empty()) {
+        return;
+    }
+    // Metal：`ggml_metal: device 0: Apple M1`，名字在冒号后面
+    if (startsWith(line, "Device ") || line.find("  Device ") != std::string_view::npos) {
+        const size_t start = line.find("Device ");
+        size_t       used  = 0;
+        const int32_t index = leadingNumber(line.substr(start + 7), used);
+        if (index >= 0) {
+            const size_t colon = line.find(':', start + 7 + used);
+            if (colon != std::string_view::npos) {
+                addDevice(g_deviceBlock, index, trimDeviceName(line.substr(colon + 1)));
+            }
+        }
+        return;
+    }
+    // Vulkan：`ggml_vulkan: 1 = NVIDIA GeForce RTX 4060 Ti (NVIDIA) | uma: 0 | ...`
+    const size_t equals = line.find(" = ");
+    if (equals != std::string_view::npos) {
+        size_t        used  = 0;
+        const int32_t index = leadingNumber(line.substr(equals + 3), used);
+        if (index >= 0) {
+            addDevice(g_deviceBlock, index, trimDeviceName(line.substr(equals + 3)));
+        }
+    }
+}
 
 void audioLogTrampoline(audiocpp_log_level level, const char* text, void*) {
     if (text == nullptr) {
@@ -40,6 +150,10 @@ void audioLogTrampoline(audiocpp_log_level level, const char* text, void*) {
     bool       forward = false;
     {
         std::lock_guard<std::mutex> lock(g_logMutex);
+        // 设备名藏在 INFO 日志里：先认下来，再决定要不要转发给插件日志
+        if (!isCont) {
+            rememberDeviceLine(text);
+        }
         sink    = g_logSink;
         forward = isWarn || (isCont && g_logSinkOpen);
         if (!isCont) {
@@ -585,6 +699,11 @@ std::string AudioEngine::version() {
 void AudioEngine::setDefaultDevice(std::string backend, int32_t device) {
     backend_ = std::move(backend);
     device_  = device;
+}
+
+std::vector<AudioDevice> AudioEngine::devices() const {
+    std::lock_guard<std::mutex> lock(g_logMutex);
+    return g_devices;
 }
 
 } // namespace agentxx_ggml_tav

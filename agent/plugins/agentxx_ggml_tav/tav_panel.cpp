@@ -77,6 +77,45 @@ PanelDetail detailFromJson(const Json& item) {
     return detail;
 }
 
+Json hardwareToJson(const PanelHardware& hardware, bool withOptions) {
+    Json out        = Json::object();
+    out["backend"]  = hardware.backend;
+    out["device"]   = static_cast<int64_t>(hardware.device);
+    out["name"]     = hardware.name;
+    if (!withOptions) {
+        return out;
+    }
+    Json options = Json::array();
+    for (const auto& option : hardware.options) {
+        Json item       = Json::object();
+        item["backend"] = option.backend;
+        item["device"]  = static_cast<int64_t>(option.device);
+        item["name"]    = option.name;
+        options.push_back(std::move(item));
+    }
+    out["options"] = std::move(options);
+    return out;
+}
+
+void readHardware(const Json& object, PanelHardware& hardware, bool withOptions) {
+    hardware.backend = textOf(object, "backend");
+    hardware.device  = static_cast<int32_t>(intOf(object, "device"));
+    hardware.name    = textOf(object, "name");
+    if (!withOptions || !object.contains("options") || !object["options"].is_array()) {
+        return;
+    }
+    for (const auto& entry : object["options"]) {
+        if (!entry.is_object()) {
+            continue;
+        }
+        PanelDeviceOption option;
+        option.backend = textOf(entry, "backend");
+        option.device  = static_cast<int32_t>(intOf(entry, "device"));
+        option.name    = textOf(entry, "name");
+        hardware.options.push_back(std::move(option));
+    }
+}
+
 Json modelToJson(const PanelModelView& model) {
     Json item        = Json::object();
     item["name"]     = model.name;
@@ -87,6 +126,7 @@ Json modelToJson(const PanelModelView& model) {
     item["path"]     = model.path;
     item["error"]    = model.error;
     item["estimatedMb"] = roundMb(model.estimatedMb);
+    item["hardware"]    = hardwareToJson(model.hardware, false);
     Json details     = Json::array();
     for (const auto& detail : model.details) {
         details.push_back(detailToJson(detail));
@@ -105,6 +145,9 @@ PanelModelView modelFromJson(const Json& item) {
     model.path        = textOf(item, "path");
     model.error       = textOf(item, "error");
     model.estimatedMb = numberOf(item, "estimatedMb");
+    if (item.contains("hardware") && item["hardware"].is_object()) {
+        readHardware(item["hardware"], model.hardware, false);
+    }
     if (item.contains("details") && item["details"].is_array()) {
         for (const auto& detail : item["details"]) {
             if (detail.is_object()) {
@@ -142,16 +185,13 @@ pluginxx::ui::Item warnText(std::string value) {
     return item;
 }
 
-/// 后端名的显示写法：cpu → CPU、cuda → CUDA，其余首字母大写
+/// 后端名的显示写法：cpu → CPU，其余首字母大写
 std::string backendLabel(std::string_view backend) {
     if (backend.empty() || pluginxx::ui::detail::iequals(backend, "auto")) {
         return "自动";
     }
     if (pluginxx::ui::detail::iequals(backend, "cpu")) {
         return "CPU";
-    }
-    if (pluginxx::ui::detail::iequals(backend, "cuda")) {
-        return "CUDA";
     }
     std::string text{backend};
     text[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(text[0])));
@@ -224,20 +264,8 @@ std::string panelSnapshotJson(const PanelSnapshot& snapshot) {
     }
     out["errors"] = std::move(errors);
 
-    Json hardware              = Json::object();
-    hardware["backend"]        = snapshot.hardware.backend;
-    hardware["device"]         = static_cast<int64_t>(snapshot.hardware.device);
-    hardware["name"]           = snapshot.hardware.name;
-    Json options                = Json::array();
-    for (const auto& option : snapshot.hardware.options) {
-        Json item       = Json::object();
-        item["backend"] = option.backend;
-        item["device"]  = static_cast<int64_t>(option.device);
-        item["name"]    = option.name;
-        options.push_back(std::move(item));
-    }
-    hardware["options"] = std::move(options);
-    out["hardware"]     = std::move(hardware);
+    Json hardware              = hardwareToJson(snapshot.hardware, true);
+    out["hardware"]            = std::move(hardware);
 
     Json models = Json::array();
     for (const auto& model : snapshot.models) {
@@ -294,22 +322,7 @@ bool parsePanelSnapshot(std::string_view json, PanelSnapshot& out) {
         }
     }
     if (root.contains("hardware") && root["hardware"].is_object()) {
-        const auto& hardware  = root["hardware"];
-        snapshot.hardware.backend = textOf(hardware, "backend");
-        snapshot.hardware.device  = static_cast<int32_t>(intOf(hardware, "device"));
-        snapshot.hardware.name    = textOf(hardware, "name");
-        if (hardware.contains("options") && hardware["options"].is_array()) {
-            for (const auto& entry : hardware["options"]) {
-                if (!entry.is_object()) {
-                    continue;
-                }
-                PanelDeviceOption option;
-                option.backend = textOf(entry, "backend");
-                option.device  = static_cast<int32_t>(intOf(entry, "device"));
-                option.name    = textOf(entry, "name");
-                snapshot.hardware.options.push_back(std::move(option));
-            }
-        }
+        readHardware(root["hardware"], snapshot.hardware, true);
     }
     if (root.contains("models") && root["models"].is_array()) {
         for (const auto& entry : root["models"]) {
@@ -335,54 +348,17 @@ std::vector<pluginxx::ui::Item> panelItemsOf(
         return items;
     }
 
-    // ---- 顶部摘要：内存、系统、队列 ----
-    const std::string residentText = snapshot.residentMb > 0.0
-                                         ? formatSize(snapshot.residentMb)
-                                         : std::string{"0MB"};
-    std::string       memoryLine   = "内存: 常驻 " + residentText;
-    if (snapshot.budgetMb > 0.0) {
-        memoryLine += " / " + formatSize(snapshot.budgetMb);
-    }
-    if (!snapshot.policy.empty()) {
-        memoryLine += " · " + snapshot.policy;
-    }
-    items.push_back(hintText(std::move(memoryLine)));
-
-    if (snapshot.hostAvailableMb > 0.0 || snapshot.processRssMb > 0.0) {
-        std::string systemLine = "系统: ";
-        bool        first      = true;
-        if (snapshot.hostAvailableMb > 0.0) {
-            systemLine += "可用 " + formatSize(snapshot.hostAvailableMb);
-            first = false;
-        }
-        if (snapshot.processRssMb > 0.0) {
-            if (!first) {
-                systemLine += " · ";
-            }
-            systemLine += "进程 " + formatSize(snapshot.processRssMb);
-        }
-        items.push_back(hintText(std::move(systemLine)));
-    }
-
-    std::string queueLine;
-    if (snapshot.queueRunning && !snapshot.queueCurrent.empty()) {
-        queueLine = "队列: 正在 " + snapshot.queueCurrent;
-    } else {
-        queueLine = "队列: 空闲";
-    }
+    // ---- 顶部一行标题：只写排队情况，不再列内存与系统信息 ----
+    // `queuePending` 是排队中等调度的任务数；正在跑但没有排队的写「运行中」，都空着就是「空闲」
+    std::string headline = "本地推理: ";
     if (snapshot.queuePending > 0) {
-        queueLine += " · 排队 " + std::to_string(snapshot.queuePending);
-        if (snapshot.queueMaxPending > 0) {
-            queueLine += " / " + std::to_string(snapshot.queueMaxPending);
-        }
+        headline += "排队 " + std::to_string(snapshot.queuePending);
+    } else if (snapshot.queueRunning) {
+        headline += "运行中";
+    } else {
+        headline += "空闲";
     }
-    if (snapshot.completed > 0) {
-        queueLine += " · 完成 " + std::to_string(snapshot.completed);
-    }
-    if (snapshot.failed > 0) {
-        queueLine += " · 失败 " + std::to_string(snapshot.failed);
-    }
-    items.push_back(hintText(std::move(queueLine)));
+    items.push_back(build::title(headline));
 
     if (!snapshot.lastError.empty()) {
         items.push_back(warnText("上次失败: " + snapshot.lastError));
@@ -399,38 +375,52 @@ std::vector<pluginxx::ui::Item> panelItemsOf(
 
     items.push_back(build::gap());
 
-    // ---- 每个模型一行：`|- 名字: 状态 · 引擎/类型 · 占用` ----
+    // ---- 每个模型一个折叠分组：标题是状态摘要，展开后是参数行与这个模型的运行设备 ----
     for (const auto& model : snapshot.models) {
-        std::string line = "|- ";
-        line += model.name.empty() ? std::string{"(未命名)"} : model.name;
-        line += ": ";
-        line += model.running ? std::string_view{"运行中"} : panelStateText(model.state);
+        const std::string name = model.name.empty() ? std::string{"(未命名)"} : model.name;
+        std::string       header = name;
+        header += " · ";
+        header += model.running ? std::string_view{"运行中"} : panelStateText(model.state);
         if (model.estimatedMb > 0.0) {
-            line += " · ";
-            line += formatSize(model.estimatedMb);
+            header += " · ";
+            header += formatSize(model.estimatedMb);
         }
-        if (!model.kind.empty()) {
-            line += " · ";
-            line += model.kind;
-        }
-        Item item  = build::text(std::move(line));
-        item.color = model.state == "error" ? "warn" : (model.running ? "accent" : "normal");
-        items.push_back(std::move(item));
-    }
 
-    // ---- 末尾硬件一行：当前后端与设备，后面跟一个“更换”按钮 ----
-    // 文字与按钮放在同一个 Row 里，用 Row 的间距隔开：终端不接受按钮换行到下一行，
-    // 也不想靠给文字补空格来对齐
-    Item hardwareText = build::text(
-        "|- 硬件: "
-        + panelDeviceText(
-            snapshot.hardware.backend,
-            snapshot.hardware.device,
-            snapshot.hardware.name
-        )
-    );
-    Item changeButton = build::button("[更换]", build::call(kDevicePickerAction));
-    items.push_back(build::row({std::move(hardwareText), std::move(changeButton)}, 1.0));
+        Item group  = build::collapse("tav:" + name, header, {}, false, model.running);
+        group.color = model.state == "error" ? "warn" : "accent";
+        group.bold  = true;
+
+        std::vector<Item> lines;
+        for (const auto& detail : model.details) {
+            lines.push_back(hintText("|- " + detail.label + ": " + detail.value));
+        }
+        if (!model.error.empty()) {
+            lines.push_back(warnText("|- 出错: " + model.error));
+        }
+
+        // 运行设备一行：文字与按钮放在同一个 Row 里（按钮自己带方括号，这里只传文字），
+        // 参数带上模型名，换的只是这个模型的设备
+        Item deviceText = build::text(
+            "|- 运行设备: "
+            + panelDeviceText(
+                model.hardware.backend,
+                model.hardware.device,
+                model.hardware.name
+            )
+        );
+        utilxx_base::Json args = utilxx_base::Json::object();
+        args["model"]          = name;
+        Item changeButton = build::button(
+            "更换",
+            build::call(kDevicePickerAction, args.dump())
+        );
+        lines.push_back(build::row({std::move(deviceText), std::move(changeButton)}, 1.0));
+
+        Item column     = build::node("Column");
+        column.children = std::move(lines);
+        group.children.push_back(std::move(column));
+        items.push_back(std::move(group));
+    }
 
     return items;
 }

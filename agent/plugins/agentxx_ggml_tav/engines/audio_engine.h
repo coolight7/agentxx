@@ -9,10 +9,18 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 struct audiocpp_registry;
 
 namespace agentxx_ggml_tav {
+
+/// audiocpp（它自己那份 ggml）里可用的一个设备
+struct AudioDevice {
+    std::string backend; ///< cpu / vulkan / metal
+    int32_t     device = 0;
+    std::string name;    ///< 设备名（取不到为空）
+};
 
 class AudioEngine {
 public:
@@ -27,8 +35,15 @@ public:
     /// 改默认后端与设备序号（面板上“更换设备”走这里）
     ///
     /// 只影响之后新建的会话；已经加载的模型把后端存进了自己的会话，
-    /// 要让新设置生效得先把模型卸载（见模型池的 unloadAll）。
+    /// 要让新设置生效得先把模型卸载（见模型池的 unloadIfIdle）。
     void setDefaultDevice(std::string backend, int32_t device);
+
+    /// audiocpp 报过、当前已知的设备
+    ///
+    /// audiocpp 的 C ABI 没有“列出设备”的接口，这里是它初始化后端时打印的
+    /// 日志里认出来的（Vulkan / Metal）；一条都没认到时返回空。
+    /// CPU 不在里面：用插件自己那份 ggml 的设备表就行。
+    std::vector<AudioDevice> devices() const;
 
     static std::string version();
 

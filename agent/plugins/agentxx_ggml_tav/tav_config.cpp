@@ -846,6 +846,23 @@ void applyDevices(const Json& object, DevicePolicy& devices) {
     if (threads > 0) {
         devices.threads = static_cast<int32_t>(threads);
     }
+    // 面板可选设备：`options: [{backend, device, name}]`
+    if (object.contains("options") && object["options"].is_array()) {
+        for (const auto& entry : object["options"]) {
+            if (!entry.is_object()) {
+                continue;
+            }
+            DeviceOption option;
+            option.backend = strOf(entry, "backend");
+            const int64_t index = intOf(entry, "device", 0);
+            option.device       = static_cast<int32_t>(index < 0 ? 0 : index);
+            option.name         = strOf(entry, "name");
+            if (option.backend.empty()) {
+                continue;
+            }
+            devices.options.push_back(std::move(option));
+        }
+    }
 }
 
 void parseModels(const Json& root, std::vector<ModelSpec>& models, std::vector<std::string>& errors) {

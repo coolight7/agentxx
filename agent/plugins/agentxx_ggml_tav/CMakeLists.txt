@@ -36,14 +36,26 @@ endforeach ()
 
 # ===== 构建选项 =====
 option(AGENTXX_GGML_TAV_AUDIO "Build audio.cpp and enable speech tools" ON)
-option(AGENTXX_GGML_TAV_CUDA "Build ggml with the CUDA backend" OFF)
-option(AGENTXX_GGML_TAV_VULKAN "Build ggml with the Vulkan backend" OFF)
+option(AGENTXX_GGML_TAV_VULKAN "Build ggml with the Vulkan backend (needs a Vulkan SDK)" ON)
 option(AGENTXX_GGML_TAV_METAL "Build ggml with the Metal backend" OFF)
 option(AGENTXX_GGML_TAV_OPENMP "Build ggml CPU code with OpenMP" OFF)
 option(AGENTXX_GGML_TAV_NATIVE_CPU "Build ggml CPU kernels with native ISA flags" OFF)
 set(AGENTXX_GGML_TAV_AUDIO_MODELS
     "pocket_tts,sense_asr"
     CACHE STRING "audio.cpp model families to compile (AUDIOCPP_MODELS)")
+
+# Vulkan 只要 SDK 里的头文件、vulkan-1.lib 与 glslc.exe（ggml 用它把着色器编成 .spv）。
+# 找不到就关掉后端并说清楚原因，免得没装 SDK 的机器连 CPU 版都配不出来。
+if (AGENTXX_GGML_TAV_VULKAN)
+  find_package(Vulkan QUIET COMPONENTS glslc)
+  if (NOT Vulkan_FOUND OR NOT Vulkan_GLSLC_EXECUTABLE)
+    message(STATUS "[${PLUGIN_NAME}] 没找到可用的 Vulkan SDK（需要 Bin/glslc.exe）：这次只编 CPU 后端；"
+                   "装好 SDK 并把 VULKAN_SDK 指到它的根目录后重新配置就会带 Vulkan")
+    set(AGENTXX_GGML_TAV_VULKAN OFF)
+  else ()
+    message(STATUS "[${PLUGIN_NAME}] Vulkan 着色器编译器: ${Vulkan_GLSLC_EXECUTABLE}")
+  endif ()
+endif ()
 
 # sd.cpp 从 ggml 目标的 SOURCE_DIR 取私有头；该属性在新策略下只读
 cmake_policy(SET CMP0160 OLD)
@@ -59,6 +71,16 @@ if (MSVC)
   add_compile_options(/utf-8 /bigobj)
 endif ()
 
+# 构建根：内层构建目录已经很深（agentxx 的构建树里还嵌着一层），下面要用它的地方
+# 都靠这个变量，不再各自写一遍。
+get_filename_component(_TAV_BUILD_ROOT "${CMAKE_BINARY_DIR}/../../.." ABSOLUTE)
+
+# ggml 的 Vulkan 着色器生成器是构建时才配置的嵌套 CMake 工程（ggml-vulkan 里的
+# ExternalProject），它沿用父构建的 VS 生成器。MSBuild 的 FileTracker 打不开超过
+# 260 字符的跟踪日志（报 FTK1011），而插件目录在内层构建里已经很深，所以把嵌套工程
+# 的目录挪到 EP_BASE 这个短路径下。
+set_property(DIRECTORY PROPERTY EP_BASE "${_TAV_BUILD_ROOT}/ep")
+
 # ===== llama.cpp（提供 ggml）=====
 set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -70,7 +92,6 @@ set(GGML_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(GGML_NATIVE ${AGENTXX_GGML_TAV_NATIVE_CPU} CACHE BOOL "" FORCE)
 set(GGML_OPENMP ${AGENTXX_GGML_TAV_OPENMP} CACHE BOOL "" FORCE)
 set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
-set(GGML_CUDA ${AGENTXX_GGML_TAV_CUDA} CACHE BOOL "" FORCE)
 set(GGML_VULKAN ${AGENTXX_GGML_TAV_VULKAN} CACHE BOOL "" FORCE)
 set(GGML_METAL ${AGENTXX_GGML_TAV_METAL} CACHE BOOL "" FORCE)
 add_subdirectory("${_TAV_LLAMA_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/llama.cpp" EXCLUDE_FROM_ALL)
@@ -92,9 +113,8 @@ add_subdirectory("${_TAV_SD_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/stable-diffusion.
 # 它自带的 ggml 有额外类型与图切分接口，与 llama.cpp 的 ggml 不能共用符号空间，
 # 所以在自己的构建目录里单独配置，产出 audiocpp 动态库后由插件链接导入库。
 #
-# 构建目录放在外层构建根下（而不是插件自己的嵌套目录里）：内层构建目录已经很深，
-# 再叠加 MSBuild 的临时工程会超过 260 字符，文件跟踪器会直接报错。
-get_filename_component(_TAV_BUILD_ROOT "${CMAKE_BINARY_DIR}/../../.." ABSOLUTE)
+# 构建目录放在构建根下（而不是插件自己的嵌套目录里）：套这么多层目录，路径很快就会
+# 超过 260 字符，MSBuild 的文件跟踪器会直接报错。
 set(AGENTXX_GGML_TAV_AUDIO_BUILD_DIR
     "${_TAV_BUILD_ROOT}/ggml-tav-audio"
     CACHE PATH "audio.cpp (audiocpp) build directory")
@@ -102,27 +122,6 @@ set(_TAV_AUDIO_BUILD "${AGENTXX_GGML_TAV_AUDIO_BUILD_DIR}")
 set(_TAV_AUDIO_LINK "")
 set(_TAV_AUDIO_RUNTIME "")
 if (AGENTXX_GGML_TAV_AUDIO)
-  include(ExternalProject)
-  set(_TAV_AUDIO_ARGS
-      -DAUDIOCPP_BUILD_C_API=ON
-      -DAUDIOCPP_BUILD_C_API_STATIC=OFF
-      -DAUDIOCPP_MODEL_SET=custom
-      -DAUDIOCPP_MODELS=${AGENTXX_GGML_TAV_AUDIO_MODELS}
-      -DENGINE_BUILD_EXAMPLES=OFF
-      -DENGINE_BUILD_TESTS=OFF
-      -DENGINE_ENABLE_NATIVE_CPU=${AGENTXX_GGML_TAV_NATIVE_CPU}
-      -DENGINE_ENABLE_OPENMP=${AGENTXX_GGML_TAV_OPENMP}
-      -DENGINE_ENABLE_CUDA=${AGENTXX_GGML_TAV_CUDA}
-      -DENGINE_ENABLE_VULKAN=${AGENTXX_GGML_TAV_VULKAN}
-      -DENGINE_ENABLE_METAL=${AGENTXX_GGML_TAV_METAL}
-      -DCMAKE_PROJECT_INCLUDE=${_TAV_DIR}/cmake/audio_utf8.cmake)
-  if (CMAKE_CONFIGURATION_TYPES)
-    list(APPEND _TAV_AUDIO_ARGS -DCMAKE_CONFIGURATION_TYPES=${CMAKE_CONFIGURATION_TYPES})
-  else ()
-    list(APPEND _TAV_AUDIO_ARGS -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE})
-  endif ()
-  # ExternalProject 会自动带上父构建的 -G/-A/-T，这里不能再写一遍
-
   if (CMAKE_CONFIGURATION_TYPES)
     set(_TAV_AUDIO_CONFIG_DIR "/$<CONFIG>")
   else ()
@@ -138,6 +137,26 @@ if (AGENTXX_GGML_TAV_AUDIO)
     set(_TAV_AUDIO_LINK "${_TAV_AUDIO_BUILD}/bin${_TAV_AUDIO_CONFIG_DIR}/libaudiocpp.so")
     set(_TAV_AUDIO_RUNTIME "${_TAV_AUDIO_LINK}")
   endif ()
+
+  include(ExternalProject)
+  set(_TAV_AUDIO_ARGS
+      -DAUDIOCPP_BUILD_C_API=ON
+      -DAUDIOCPP_BUILD_C_API_STATIC=OFF
+      -DAUDIOCPP_MODEL_SET=custom
+      -DAUDIOCPP_MODELS=${AGENTXX_GGML_TAV_AUDIO_MODELS}
+      -DENGINE_BUILD_EXAMPLES=OFF
+      -DENGINE_BUILD_TESTS=OFF
+      -DENGINE_ENABLE_NATIVE_CPU=${AGENTXX_GGML_TAV_NATIVE_CPU}
+      -DENGINE_ENABLE_OPENMP=${AGENTXX_GGML_TAV_OPENMP}
+      -DENGINE_ENABLE_VULKAN=${AGENTXX_GGML_TAV_VULKAN}
+      -DENGINE_ENABLE_METAL=${AGENTXX_GGML_TAV_METAL}
+      -DCMAKE_PROJECT_INCLUDE=${_TAV_DIR}/cmake/audio_utf8.cmake)
+  if (CMAKE_CONFIGURATION_TYPES)
+    list(APPEND _TAV_AUDIO_ARGS -DCMAKE_CONFIGURATION_TYPES=${CMAKE_CONFIGURATION_TYPES})
+  else ()
+    list(APPEND _TAV_AUDIO_ARGS -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE})
+  endif ()
+  # ExternalProject 会自动带上父构建的 -G/-A/-T，这里不能再写一遍
 
   ExternalProject_Add(${PLUGIN_NAME}_audiocpp
     SOURCE_DIR "${_TAV_AUDIO_DIR}"

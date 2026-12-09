@@ -244,12 +244,7 @@ void appendAudioDetails(std::vector<PanelDetail>& out, const ModelSpec& spec) {
     if (!spec.voiceRef.empty()) {
         addDetail(out, "参考音频", fileNameOf(spec.voiceRef));
     }
-    if (!spec.backend.empty()) {
-        addDetail(out, "后端", spec.backend);
-    }
-    if (spec.device != 0) {
-        addDetail(out, "设备", std::to_string(spec.device));
-    }
+    // 后端与设备单独一行（带“更换”按钮），这里不再重复
     if (spec.options.is_object() && !spec.options.empty()) {
         addDetail(out, "会话选项", std::to_string(spec.options.size()) + " 项");
     }
@@ -266,6 +261,25 @@ std::string stateOf(const ModelState& state) {
         return "loading";
     }
     return state.error.empty() ? "unloaded" : "error";
+}
+
+/// 这个模型自己的运行设备
+///
+/// 模型条目写了 `args.backend` / `args.device` 就用它，否则用插件的默认值；
+/// 设备名从可选表里按后端 + 序号取，取不到就空着（面板只写后端与序号）。
+PanelHardware deviceOf(const ModelSpec& spec, const PanelHardware& defaults) {
+    PanelHardware device;
+    device.backend = spec.backend.empty() ? defaults.backend : spec.backend;
+    device.device  = spec.device >= 0 ? spec.device : defaults.device;
+    if (!device.backend.empty()) {
+        for (const auto& option : defaults.options) {
+            if (option.backend == device.backend && option.device == device.device) {
+                device.name = option.name;
+                break;
+            }
+        }
+    }
+    return device;
 }
 
 } // namespace
@@ -321,6 +335,7 @@ PanelSnapshot buildPanelSnapshot(
                                                         : estimateModelBytes(spec);
         model.estimatedMb = static_cast<double>(estimatedBytes) / kBytesPerMb;
         model.state       = state != nullptr ? stateOf(*state) : std::string{"unloaded"};
+        model.hardware    = deviceOf(spec, hardware);
         if (state != nullptr) {
             model.error   = state->error;
             // 加载中或正在被任务使用：面板行首换成加载动画

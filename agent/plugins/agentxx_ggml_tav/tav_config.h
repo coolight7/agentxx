@@ -124,18 +124,30 @@ struct QueuePolicy {
     int32_t maxParallel      = 1;      ///< 同时执行的重任务数，第一阶段固定为 1
 };
 
+/// 配置里能写的一个“后端 + 设备”组合
+///
+/// 侧边栏面板的「更换」弹窗里列的就是这些（再加上自动探测到的）。
+/// audio.cpp 的 C 接口没有“列出设备”的接口，所以要换到它没报过的设备时，在这里写上就行。
+struct DeviceOption {
+    std::string backend;    ///< cpu / vulkan / metal / hip / sycl
+    int32_t     device = 0; ///< 同后端的设备序号
+    std::string name;       ///< 显示名（可空）
+};
+
 /// 设备与线程
 ///
-/// 三个字段各管一段：
+/// 四个字段各管一段：
 /// - `prefer`：整份配置的默认后端（audio-cpp 只在没有更明确的写法时用它）；
 /// - `backend` / `device`：audio-cpp 模型（识别、合成）的后端与设备序号，
 ///   模型条目自己写了 `backend` / `device` 时以条目为准；
-/// - `threads`：CPU 侧线程数。
+/// - `threads`：CPU 侧线程数；
+/// - `options`：面板可选设备（`devices.options`），写了的排在自动探测到的前面。
 struct DevicePolicy {
-    std::string prefer  = "auto"; ///< auto / cpu / cuda / vulkan / metal
-    std::string backend;          ///< cpu / cuda / vulkan / …；空 = 用 prefer
+    std::string prefer  = "auto"; ///< auto / cpu / vulkan / metal
+    std::string backend;          ///< cpu / vulkan / …；空 = 用 prefer
     int32_t     device  = 0;      ///< 同后端下的设备序号（0 = 第一块）
     int32_t     threads = 0;      ///< 0 = 硬件线程数
+    std::vector<DeviceOption> options; ///< 面板可选设备
 };
 
 /// 解析后的完整配置

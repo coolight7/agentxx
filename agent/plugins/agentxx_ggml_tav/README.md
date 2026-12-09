@@ -35,8 +35,11 @@ agent/script/build_plugins.sh agentxx_ggml_tav
 - `-DAGENTXX_GGML_TAV_AUDIO=OFF`：不编 audio.cpp，只保留文本与图片。
 - `-DAGENTXX_GGML_TAV_AUDIO_MODELS=pocket_tts,sense_asr`：编译哪些 audio.cpp
   模型族（逗号分隔，名称见 audio.cpp 的 `AUDIOCPP_MODELS`）。模型族越多，编译越久。
-- `-DAGENTXX_GGML_TAV_CUDA=ON` / `VULKAN=ON` / `METAL=ON`：给 ggml 打开对应后端，
-  需要本机已装好工具链。audio.cpp 会收到同名开关。
+- `-DAGENTXX_GGML_TAV_VULKAN=OFF` / `METAL=ON`：给 ggml 打开对应后端。Vulkan 默认开着，
+  它要求本机有 Vulkan SDK（头文件、`vulkan-1.lib` 与 `Bin/glslc.exe`，用 `VULKAN_SDK` 指过去）；
+  找不到时配置会给出提示并按 CPU 编。audio.cpp 会收到同一个开关。
+- `-DAGENTXX_GGML_TAV_AUDIO=ON` 时 audio.cpp 由插件自己的 `ExternalProject` 编，
+  产物在构建根下的 `ggml-tav-audio/`，不用再单独跑脚本。
 
 首次编译会从零编 ggml、llama.cpp、stable-diffusion.cpp 与 audio.cpp，耗时较长。
 
@@ -97,10 +100,17 @@ plugin:
           max_pending: 4
           default_timeout_ms: 600000
         devices:
-          backend: cuda        # 默认后端: cpu / cuda / vulkan / metal / best
-          device: 0            # 同后端的设备序号
+          backend: vulkan     # 默认后端: cpu / vulkan / metal / best
+          device: 1            # 同后端的设备序号（Vulkan 下 0/1 是两块卡，用 --list-devices 看过再填）
           prefer: auto         # 只影响 llama / sd 选设备
           threads: 0
+          # 面板「更换」弹窗里能选哪些设备。自动探测列的是插件自己那份 ggml 的设备；
+          # audio-cpp 用的 audiocpp 没有“列设备”的 C 接口，靠它的日志认设备，
+          # 认不到时就在这里写清楚。
+          options:
+            - { backend: vulkan, device: 1, name: NVIDIA GeForce RTX 4060 Ti }
+            - { backend: vulkan, device: 0, name: AMD Radeon(TM) Graphics }
+            - { backend: cpu,    device: 0 }
 ```
 
 模型顶层的字段：
@@ -133,8 +143,12 @@ audio-cpp 会给出配置警告（状态工具的 `config_warnings`），stable-
 键按选项表交给上游。
 
 `devices.backend` / `devices.device` 是所有 audio-cpp 模型的默认后端与设备序号；单个
-模型在 `args` 里写了 `backend` / `device` 时以它为准。侧边栏「本地推理」栏末尾那一行
-可以临时换设备（见下文），改的是这对默认值，只影响本次运行。
+模型在 `args` 里写了 `backend` / `device` 时以它为准。侧边栏「本地推理」里每个模型的
+「更换」按钮改的就是这个模型自己的这两个值（只影响本次运行）。
+
+`devices.options` 是「更换」弹窗里的可选项：写了的排在最前，后面接自动探测到的设备
+（插件自己那份 ggml 的设备表，以及 `audiocpp` 后端日志里认到的设备；后者不一定有）。
+`name` 可以省略。
 
 内存预算是准入控制：加载前按“估算占用 + 预留”判断，空间不够时按 `lru` / `fifo`
 换出空闲模型；仍不够就报错，除非打开 `memory.allow_over_budget`。估算值与进程实际
@@ -184,16 +198,19 @@ models:
 
 同一个动态库同时实现 client 端入口，在侧边栏注册一个标题为「本地推理」的 tab：
 
-- 顶部是内存与队列摘要：常驻 / 预算 / 系统可用，当前任务与排队数；
-- 中间每个配置的模型一行：`|- 名字: 已加载 · 2048MB · tts`
-  （状态是已加载 / 加载中 / 未加载 / 出错，正在推理时写「运行中」）；
-- 末尾一行是运行设备：`|- 硬件: CUDA 0 NVIDIA GeForce RTX 4060 Ti [更换]`，
-  文字与按钮在同一个 `Row` 里，不会换行；没写 `devices.backend` 时写「自动」。
+- 顶部一行标题：`本地推理: 空闲` / `本地推理: 排队 2`（正在跑但没有排队的写「运行中」）；
+- 每个配置的模型一个折叠分组，标题 `名字 · 状态 · 估算占用`
+  （状态是已加载 / 加载中 / 未加载 / 出错，正在推理时写「运行中」），默认折叠；
+- 展开后每行一个参数：`|- 标签: 值`（文件、目录、引擎、类型、各引擎自己的参数、
+  估算占用、常驻、空闲释放、已加载与最近使用、出错原因），最后一行是这个模型的
+  运行设备：`|- 运行设备: Vulkan 1 NVIDIA GeForce RTX 4060 Ti` 后面跟一个「更换」按钮
+  （按钮的方括号由客户端加，插件只传文字）。
 
-点 `[更换]` 弹出「运行设备」弹窗：每行一个可选的后端与设备，发的是
-`{backend, device}`；agent 侧收到后改默认值、把已加载的模型全部卸载（它们是按旧后端
-建的），下一次用到时按新设备加载。可选项来自插件自己那份 ggml 的设备表，所以插件
-没编进的后端不会出现。
+点「更换」弹出这个模型的「运行设备」弹窗：每行一个可选的后端与设备，当前那个标「（当前）」
+并置灰。可选项 = 插件自己那份 ggml 的设备表 + `audiocpp` 初始化后端时打印的设备（后者的
+C ABI 没有“列设备”接口，只能从日志里认）。选一项就改这个模型的 `backend` / `device`
+（与配置里的 `args.backend` / `args.device` 同一个字段），它没在跑时会先卸掉，下一次用到时
+按新设备加载；正在被任务使用的实例不拆，等它释放后下一次加载生效。
 
 数据来自 agent 侧：模型池与队列变化时（提交任务、模型加载完、任务结束、空闲换出）
 推一份快照，客户端晚接入或重连时补一份。推理中的颜色由客户端自己按快照里的

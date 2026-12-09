@@ -202,7 +202,7 @@ LogFn makeLogFn(TavPluginCtx& ctx) {
  * 自己的 IO 线程上回调这里发布。多次变化合并成一次推送。
  */
 
-/// 设备名 → 后端名：ggml 的设备名形如 `CUDA0` / `Vulkan1` / `CPU`
+/// 设备名 → 后端名：ggml 的设备名形如 `Vulkan1` / `CPU`
 std::string backendFromDeviceName(std::string_view name) {
     size_t split = 0;
     while (split < name.size()
@@ -216,7 +216,7 @@ std::string backendFromDeviceName(std::string_view name) {
     return backend;
 }
 
-/// 设备名 → 同后端下的序号：`CUDA1` → 1，`CPU` → 0
+/// 设备名 → 同后端下的序号：`Vulkan1` → 1，`CPU` → 0
 int32_t indexFromDeviceName(std::string_view name) {
     size_t digits = name.size();
     while (digits > 0 && std::isdigit(static_cast<unsigned char>(name[digits - 1]))) {
@@ -249,22 +249,58 @@ void publishPanelSnapshot(TavPluginCtx& ctx) {
         devices = ctx.config.devices;
         errors  = ctx.configErrors;
     }
-    // 末尾“硬件”一行：当前后端/设备 + 可选列表。列表取插件自己这份 ggml 的设备表：
-    // 名字形如 CUDA0 / Vulkan1 / CPU，拆开后正好是 audiocpp 认的后端名与序号。
-    // 没写 devices.backend（自动）时不冒充某个具体设备，面板上写“自动”。
+    // 可选设备：先放配置里写死的（devices.options），再接自动探测到的那些。
+    // 自动探测到的只到插件自己那份 ggml；语音真正能用的是 audiocpp 那份，它的 C 接口又
+    // 没有“列设备”，所以能不能换到显卡最终靠配置里写清楚。
     hardware.backend = devices.backend;
     hardware.device  = devices.device;
+    for (const auto& option : devices.options) {
+        hardware.options.push_back(PanelDeviceOption{option.backend, option.device, option.name});
+    }
     if (ctx.env) {
         for (const auto& device : ctx.env->devices()) {
             PanelDeviceOption option;
             option.backend = backendFromDeviceName(device.name);
             option.device  = indexFromDeviceName(device.name);
             option.name    = device.description.empty() ? device.name : device.description;
-            if (!hardware.backend.empty() && option.backend == hardware.backend
-                && option.device == hardware.device) {
-                hardware.name = option.name;
+            const bool known = std::any_of(
+                hardware.options.begin(),
+                hardware.options.end(),
+                [&option](const PanelDeviceOption& existing) {
+                    return existing.backend == option.backend
+                           && existing.device == option.device;
+                }
+            );
+            if (!known) {
+                hardware.options.push_back(std::move(option));
             }
-            hardware.options.push_back(std::move(option));
+        }
+    }
+    if (ctx.audio) {
+        for (const auto& device : ctx.audio->devices()) {
+            const bool known = std::any_of(
+                hardware.options.begin(),
+                hardware.options.end(),
+                [&device](const PanelDeviceOption& option) {
+                    return option.backend == device.backend && option.device == device.device;
+                }
+            );
+            if (!known) {
+                PanelDeviceOption option;
+                option.backend = device.backend;
+                option.device  = device.device;
+                option.name    = device.name;
+                hardware.options.push_back(std::move(option));
+            }
+        }
+    }
+    // 名字最后再取：同一个后端与序号可能来自 ggml，也可能来自 audiocpp
+    if (!hardware.backend.empty()) {
+        for (const auto& option : hardware.options) {
+            if (option.backend == hardware.backend && option.device == hardware.device) {
+                hardware.name = option.name;
+                break;
+            }
         }
     }
     PanelSnapshot snapshot = buildPanelSnapshot(
@@ -361,10 +397,13 @@ void PLUGINXX_CALL onPanelRefreshEvent(const PluginxxStringView*, void* userData
     }
 }
 
-/// 客户端在面板上换了运行设备（回调在主程序 IO 线程）
+/// 客户端在面板上换了某个模型的运行设备（回调在主程序 IO 线程）
 ///
-/// 只改默认后端与设备序号：新会话按新设置建；已经加载的模型是按旧后端建的，
-/// 这里把它们全部卸载，下一次用到时再按新设置加载。
+/// 两种形式：
+/// - 带 `model`：只改这个模型的 `backend` / `device`（写到模型声明里，与配置里的
+///   `args.backend` / `args.device` 同一个字段），再把它卸掉，下次用到时按新设备加载；
+/// - 不带 `model`：改插件级默认值（`devices.backend` / `devices.device`）。
+/// 不碰正在被任务使用的实例（`unloadIfIdle`），避免把使用中的模型拆掉。
 void PLUGINXX_CALL onDeviceControlEvent(const PluginxxStringView* payload, void* userData) {
     auto* ctx = static_cast<TavPluginCtx*>(userData);
     if (ctx == nullptr || payload == nullptr || payload->data == nullptr || payload->size <= 0) {
@@ -375,26 +414,74 @@ void PLUGINXX_CALL onDeviceControlEvent(const PluginxxStringView* payload, void*
             std::string_view{payload->data, static_cast<size_t>(payload->size)}
         );
         const std::string backend = json.value("backend", std::string{});
+        const std::string model   = json.value("model", std::string{});
         const int32_t     device =
             static_cast<int32_t>(json.value("device", static_cast<int64_t>(0)));
         if (backend.empty()) {
             return;
         }
+
+        if (model.empty()) {
+            // 插件级默认值：所有没写死 backend / device 的模型都跟着变
+            if (ctx->audio) {
+                // 先换默认值，再卸空闲实例：中间若刚好要加载，也会用到新设备
+                ctx->audio->setDefaultDevice(backend, device);
+            }
+            size_t affected = 0;
+            {
+                std::lock_guard<std::mutex> lock(ctx->mutex);
+                ctx->config.devices.backend = backend;
+                ctx->config.devices.device  = device;
+                if (ctx->pool) {
+                    for (const auto& spec : ctx->config.models) {
+                        if (spec.backend.empty() && spec.device < 0) {
+                            (void)ctx->pool->unloadIfIdle(spec.name);
+                            ++affected;
+                        }
+                    }
+                }
+            }
+            ctx->log.info(
+                std::string{kPluginName} + ": default audio device -> " + backend + " "
+                + std::to_string(device) + " (models " + std::to_string(affected) + ")"
+            );
+            markPanelDirty(*ctx);
+            return;
+        }
+
+        // 单个模型：改声明 + 卸掉空闲实例。声明要写两次：addModels 对已加载的条目不改
+        // 声明，卸载前后的顺序不同，两次都写才能确保无论哪步先生效都落到新设备上。
+        ModelSpec updated;
+        bool      found = false;
         {
             std::lock_guard<std::mutex> lock(ctx->mutex);
-            ctx->config.devices.backend = backend;
-            ctx->config.devices.device  = device;
+            for (auto* list : {&ctx->config.models, &ctx->panelModels}) {
+                for (auto& spec : *list) {
+                    if (spec.name != model) {
+                        continue;
+                    }
+                    spec.backend = backend;
+                    spec.device  = device;
+                    updated      = spec;
+                    found        = true;
+                }
+            }
         }
-        if (ctx->audio) {
-            ctx->audio->setDefaultDevice(backend, device);
+        if (!found) {
+            ctx->log.warn(
+                std::string{kPluginName} + ": device switch for unknown model '" + model + "'"
+            );
+            return;
         }
         if (ctx->pool) {
-            ctx->pool->unloadAll();
+            ctx->pool->addModels({updated});
+            const bool unloaded = ctx->pool->unloadIfIdle(model);
+            ctx->pool->addModels({updated});
+            ctx->log.info(
+                std::string{kPluginName} + ": model '" + model + "' device -> " + backend + " "
+                + std::to_string(device) + (unloaded ? " (unloaded)" : " (idle keep)")
+            );
         }
-        ctx->log.info(
-            std::string{kPluginName} + ": audio device -> " + backend + " "
-            + std::to_string(device)
-        );
         markPanelDirty(*ctx);
     } catch (const std::exception& e) {
         ctx->log.warn(std::string{kPluginName} + ": bad device control payload: " + e.what());

@@ -307,6 +307,22 @@ void ModelPool::unloadAll() {
     residentBytes_ = 0;
 }
 
+bool ModelPool::unloadIfIdle(std::string_view name) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Entry*                      entry = findEntryLocked(name);
+    if (entry == nullptr || !entry->resident) {
+        // 没加载，或者正在加载（loading 期间 resident 是空的）：
+        // 下次加载会读当前声明，这里什么都不用做
+        return false;
+    }
+    if (entry->resident->refs > 0) {
+        // 有任务正拿着它：不在这儿强拆，等它释放后由空闲释放或下次换出处理
+        return false;
+    }
+    unloadLocked(*entry);
+    return true;
+}
+
 std::string ModelPool::statusJson() const {
     std::lock_guard<std::mutex> lock(mutex_);
     utilxx_base::Json           root = utilxx_base::Json::object();

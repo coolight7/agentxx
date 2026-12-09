@@ -1,6 +1,7 @@
 /// 不依赖主程序的命令行自检：直接调用三个引擎适配器，用来确认链接与推理调用路径。
 ///
 ///   agentxx_ggml_tav_selftest --status
+///   agentxx_ggml_tav_selftest --devices [model.gguf]
 ///   agentxx_ggml_tav_selftest --config <args.json>
 ///   agentxx_ggml_tav_selftest --panel <args.json>
 ///   agentxx_ggml_tav_selftest --panel-items <args.json>
@@ -28,6 +29,7 @@
 #include "pluginxx/ui/parse.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -147,10 +149,13 @@ int runPanel(const std::string& argument, bool items) {
     EngineSet engines; // 空实现：这里只需要模型池的预算与逐条运行态
     ModelPool pool(parsed.config, std::move(engines), "");
     TaskQueue queue(pool, parsed.config.queue, LogFn{});
-    // 自检程序不起 ggml，没有设备表可报：只把配置里的后端与序号写在硬件行上
+    // 自检程序不起 ggml，没有设备表可报：把配置里的默认值与可选设备写在硬件行上
     PanelHardware hardware;
     hardware.backend = parsed.config.devices.backend;
     hardware.device  = parsed.config.devices.device;
+    for (const auto& option : parsed.config.devices.options) {
+        hardware.options.push_back(PanelDeviceOption{option.backend, option.device, option.name});
+    }
     PanelSnapshot snapshot = buildPanelSnapshot(
         parsed.config.models,
         parsed.config.memory,
@@ -167,6 +172,40 @@ int runPanel(const std::string& argument, bool items) {
             "%s\n",
             pluginxx::ui::dumpBlocks(panelItemsOf(snapshot, true)).dump().c_str()
         );
+    }
+    return 0;
+}
+
+/// audiocpp 报上来的设备（插件面板的可选设备里就有这些）
+///
+/// audiocpp 没有列设备的 C 接口，设备名是从它初始化后端时打印的日志里认出来的；
+/// 后端在第一次加载模型时才注册，所以可以传一个模型路径把这条路跑一遍。
+int runDevices(const std::string& modelPath) {
+    AudioEngine engine("best", 0, defaultThreads(), consoleLog());
+    std::string error;
+    if (!engine.initialize(error)) {
+        std::printf("audio engine is unavailable: %s\n", error.c_str());
+        return 1;
+    }
+    if (!modelPath.empty()) {
+        ModelSpec spec = baseSpec("probe", modelPath);
+        const char* family = std::getenv("TAV_SELFTEST_FAMILY");
+        spec.family        = family != nullptr ? family : "sense_asr";
+        auto model         = engine.load(spec, error);
+        if (!model) {
+            std::printf("load failed: %s\n", error.c_str());
+            return 1;
+        }
+    }
+    // 日志回调是同步的，但后端注册可能发生在加载收尾阶段，稍等一下再取
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    const auto devices = engine.devices();
+    if (devices.empty()) {
+        std::printf("audiocpp reported no device beyond CPU\n");
+        return 1;
+    }
+    for (const auto& device : devices) {
+        std::printf("%s %d \"%s\"\n", device.backend.c_str(), device.device, device.name.c_str());
     }
     return 0;
 }
@@ -233,7 +272,15 @@ int runImage(const std::string& modelPath, const std::string& outputPath, const 
 int runAudio(bool tts, const std::string& modelPath, const std::string& inputOrOutput, const std::string& text) {
     GgmlEnv     env;
     env.ensureInitialized();
-    AudioEngine engine("cpu", 0, defaultThreads(), consoleLog());
+    // 默认还是 CPU；要试显卡就设 TAV_SELFTEST_BACKEND=vulkan（配 TAV_SELFTEST_DEVICE=1）
+    const char* backendEnv = std::getenv("TAV_SELFTEST_BACKEND");
+    const std::string backend = (backendEnv != nullptr && *backendEnv != '\0') ? backendEnv : "cpu";
+    int32_t     device = 0;
+    if (const char* deviceEnv = std::getenv("TAV_SELFTEST_DEVICE"); deviceEnv != nullptr && *deviceEnv != '\0') {
+        device = std::atoi(deviceEnv);
+    }
+    std::printf("audio backend: %s %d\n", backend.c_str(), device);
+    AudioEngine engine(backend, device, defaultThreads(), consoleLog());
     std::string error;
     if (!engine.initialize(error)) {
         std::printf("audio engine unavailable: %s\n", error.c_str());
@@ -286,7 +333,8 @@ int runAudio(bool tts, const std::string& modelPath, const std::string& inputOrO
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::printf("usage: %s --status | --config <args.json|file> | --panel <args.json|file> | "
+        std::printf("usage: %s --status | --devices | --config <args.json|file> | "
+                    "--panel <args.json|file> | "
                     "--panel-items <args.json|file> | "
                     "--llm <model.gguf> [prompt] | "
                     "--image <model> <out.png> [prompt] | --asr <model-dir> <audio.wav> | "
@@ -297,6 +345,9 @@ int main(int argc, char** argv) {
     const std::string command = argv[1];
     if (command == "--status") {
         return runStatus();
+    }
+    if (command == "--devices") {
+        return runDevices(argc >= 3 ? std::string{argv[2]} : std::string{});
     }
     if (command == "--config" && argc >= 3) {
         return runConfig(argv[2]);

@@ -6,3 +6,8 @@
 if (MSVC)
   add_compile_options(/utf-8)
 endif ()
+
+# ggml 的 Vulkan 着色器生成器是构建时再配置的嵌套 CMake 工程，它的目录默认排在构建
+# 目录深处；路径一长，MSBuild 的文件跟踪器就打不开跟踪日志（FTK1011）。放到靠上的
+# 短目录里。
+set_property(DIRECTORY PROPERTY EP_BASE "${CMAKE_BINARY_DIR}/ep")

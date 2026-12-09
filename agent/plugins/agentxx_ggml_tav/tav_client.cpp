@@ -7,14 +7,14 @@
 ///   `PanelSnapshot` 后重画面板。
 ///
 /// 面板内容（见 `tav_panel.cpp` 的 `panelItemsOf`）：
-/// - 顶部是内存、系统与队列摘要；
-/// - 中间每个配置的模型一行：`|- 名字: 状态 · 占用 · 类型`；
-/// - 末尾一行运行设备：`|- 硬件: CUDA 0 NVIDIA … [更换]`。
+/// - 顶部一行标题：`本地推理: 空闲` / `本地推理: 排队 2`；
+/// - 每个模型一个折叠分组，标题是 `名字 · 状态 · 占用`，默认折叠；展开后每行
+///   `|- 标签: 值`，最后一行是 `|- 运行设备: Vulkan 1 NVIDIA …` 加一个“更换”按钮。
 ///
 /// 本端还负责两个按钮动作：
-/// - [agentxx_ggml_tav::kDevicePickerAction]：打开“运行设备”弹窗，列出快照里报告
-///   的可选后端与设备（每行一个 `[使用]`）；
-/// - [agentxx_ggml_tav::kSetDeviceAction]：把选中的后端与序号发给 agent 侧
+/// - [agentxx_ggml_tav::kDevicePickerAction]：参数带模型名，打开这个模型的“运行设备”
+///   弹窗（可选后端与设备）；
+/// - [agentxx_ggml_tav::kSetDeviceAction]：把 `{model, backend, device}` 发给 agent 侧
 ///   （频道 [agentxx_ggml_tav::kDeviceControlTopic]），再要一份新快照。
 ///
 /// 刷新时机：agent 侧在任务提交 / 模型加载 / 任务结束 / 空闲换出时各推一份；本端在
@@ -96,17 +96,38 @@ struct TavClientCtx : public agentxx::plugin::ClientPluginBase {
         );
     }
 
-    /// 打开“运行设备”弹窗（面板上的 [更换] 入口）
+    /// 打开“运行设备”弹窗（模型分组里的 [更换] 入口）
     ///
-    /// 可选项来自快照的 `hardware.options`（agent 侧把自己那份 ggml 的设备表报上来）。
-    /// 每行一个 `|- 后端 序号 设备名` + `[使用]`；按钮动作名固定，参数带上这一项的后端与序号。
-    void showDevicePicker() {
-        namespace ui         = pluginxx::ui;
-        const auto& hardware = snapshot.hardware;
+    /// 动作参数里带着模型名；可选项来自快照的 `hardware.options`（agent 侧把自己那份
+    /// ggml 的设备表报上来）。每行一个 `|- 后端 序号 设备名` + `[使用]`，按钮把
+    /// `{model, backend, device}` 发回 agent 侧。
+    void showDevicePicker(const utilxx_base::Json& args) {
+        namespace ui = pluginxx::ui;
+        const std::string model = args.is_object() ? args.value("model", std::string{})
+                                                   : std::string{};
+        if (model.empty()) {
+            log.warn("打开运行设备弹窗时没有模型名，忽略");
+            return;
+        }
+
+        // 这个模型当前用的是哪块：从快照里的逐条设备信息取
+        agentxx_ggml_tav::PanelHardware current;
+        bool                          found = false;
+        for (const auto& entry : snapshot.models) {
+            if (entry.name == model) {
+                current = entry.hardware;
+                found   = true;
+                break;
+            }
+        }
+        if (!found) {
+            log.warn(std::string{"运行设备弹窗找不到模型 '"} + model + "'");
+            return;
+        }
 
         std::vector<ui::Item> items;
         ui::Item              hint = ui::build::text(
-            "选一项就切运行设备：已经加载的模型会先卸载，下次用到时按新设备加载。"
+            "只改这个模型的运行设备：已经加载的实例会先卸载，下次用到时按新设备加载。"
         );
         hint.color = "hint";
         items.push_back(std::move(hint));
@@ -119,40 +140,39 @@ struct TavClientCtx : public agentxx::plugin::ClientPluginBase {
         items.push_back(std::move(backendHint));
         items.push_back(ui::build::gap());
 
-        if (hardware.options.empty()) {
-            ui::Item empty = ui::build::text(
-                hasSnapshot ? std::string{"服务端没有报告可选设备（这份插件没编进 GPU 后端？）"}
-                            : std::string{"还没收到服务端数据，等面板出现模型再换。"}
-            );
-            empty.color = "hint";
+        const auto& options = snapshot.hardware.options;
+        if (options.empty()) {
+            ui::Item empty = ui::build::text("服务端没有报告可选设备（这份插件没编进 GPU 后端？）");
+            empty.color    = "hint";
             items.push_back(std::move(empty));
         }
-        for (const auto& option : hardware.options) {
-            const bool current = !hardware.backend.empty()
-                                 && option.backend == hardware.backend
-                                 && option.device == hardware.device;
+        for (const auto& option : options) {
+            const bool isCurrent = !current.backend.empty()
+                                   && option.backend == current.backend
+                                   && option.device == current.device;
             std::string line
                 = "|- "
                   + agentxx_ggml_tav::panelDeviceText(option.backend, option.device, option.name);
-            if (current) {
+            if (isCurrent) {
                 line += "  （当前）";
             }
             ui::Item text = ui::build::text(std::move(line));
-            text.color    = current ? "accent" : "normal";
+            text.color    = isCurrent ? "accent" : "normal";
 
-            utilxx_base::Json args = utilxx_base::Json::object();
-            args["backend"]        = option.backend;
-            args["device"]         = option.device;
-            ui::Item button        = ui::build::button(
-                "[使用]",
-                ui::build::call(agentxx_ggml_tav::kSetDeviceAction, args.dump())
+            utilxx_base::Json deviceArgs = utilxx_base::Json::object();
+            deviceArgs["model"]          = model;
+            deviceArgs["backend"]        = option.backend;
+            deviceArgs["device"]         = option.device;
+            ui::Item button              = ui::build::button(
+                "使用",
+                ui::build::call(agentxx_ggml_tav::kSetDeviceAction, deviceArgs.dump())
             );
-            button.disabled = current;
+            button.disabled = isCurrent;
             items.push_back(ui::build::row({std::move(text), std::move(button)}));
         }
 
         const int32_t result = showItemsOverlay(
-            "运行设备",
+            "运行设备 · " + model,
             items,
             "{\"width_frac\":0.6,\"height_frac\":0.5}"
         );
@@ -175,6 +195,7 @@ struct TavClientCtx : public agentxx::plugin::ClientPluginBase {
             return;
         }
         utilxx_base::Json message = utilxx_base::Json::object();
+        message["model"]          = args.value("model", std::string{});
         message["backend"]        = backend;
         message["device"]         = args.value("device", static_cast<int64_t>(0));
         agentxx::plugin::clientSendPluginData(
@@ -255,7 +276,7 @@ asio::awaitable<void> tavClientSetupAsync(TavClientCtx& ctx) {
     // 自增 id 会攒下一堆再也用不到的处理器
     ctx.actions.on(
         std::string{agentxx_ggml_tav::kDevicePickerAction},
-        [&ctx](const utilxx_base::Json&) { ctx.showDevicePicker(); }
+        [&ctx](const utilxx_base::Json& args) { ctx.showDevicePicker(args); }
     );
     ctx.actions.on(
         std::string{agentxx_ggml_tav::kSetDeviceAction},

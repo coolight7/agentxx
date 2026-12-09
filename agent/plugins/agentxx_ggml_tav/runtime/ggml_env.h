@@ -15,7 +15,7 @@ namespace agentxx_ggml_tav {
 
 /// 一个 ggml 后端设备的摘要
 struct GgmlDevice {
-    std::string name;        ///< 例如 "CPU"、"CUDA0"
+    std::string name;        ///< 例如 "CPU"、"Vulkan1"
     std::string description; ///< 硬件描述
     int         type = 0;    ///< ggml_backend_dev_type
     int64_t     freeBytes  = -1; ///< -1 表示该设备不报告
