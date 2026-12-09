@@ -33,8 +33,11 @@ agent/script/build_plugins.sh agentxx_ggml_tav
 可选项：
 
 - `-DAGENTXX_GGML_TAV_AUDIO=OFF`：不编 audio.cpp，只保留文本与图片。
-- `-DAGENTXX_GGML_TAV_AUDIO_MODELS=pocket_tts,sense_asr`：编译哪些 audio.cpp
+- `-DAGENTXX_GGML_TAV_AUDIO_MODELS=pocket_tts,sense_asr,qwen3_tts`：编译哪些 audio.cpp
   模型族（逗号分隔，名称见 audio.cpp 的 `AUDIOCPP_MODELS`）。模型族越多，编译越久。
+  这一项在编译期定下来，运行时改不了：配置里 `args.family` 写了没编进来的名字，
+  加载模型时只会报 `unsupported family: <名字>`。换 family 要改这一项并重新编
+  `audiocpp.dll`。
 - `-DAGENTXX_GGML_TAV_VULKAN=OFF` / `METAL=ON`：给 ggml 打开对应后端。Vulkan 默认开着，
   它要求本机有 Vulkan SDK（头文件、`vulkan-1.lib` 与 `Bin/glslc.exe`，用 `VULKAN_SDK` 指过去）；
   找不到时配置会给出提示并按 CPU 编。audio.cpp 会收到同一个开关。

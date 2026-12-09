@@ -40,8 +40,11 @@ option(AGENTXX_GGML_TAV_VULKAN "Build ggml with the Vulkan backend (needs a Vulk
 option(AGENTXX_GGML_TAV_METAL "Build ggml with the Metal backend" OFF)
 option(AGENTXX_GGML_TAV_OPENMP "Build ggml CPU code with OpenMP" OFF)
 option(AGENTXX_GGML_TAV_NATIVE_CPU "Build ggml CPU kernels with native ISA flags" OFF)
+# audio.cpp 的模型族在编译期挑，运行时换不了：配置里 args.family 写了没编进来的名字，
+# 加载模型时只会报 unsupported family。默认放的三种：识别用 sense_asr，英文合成用
+# pocket_tts，中英混排合成用 qwen3_tts。
 set(AGENTXX_GGML_TAV_AUDIO_MODELS
-    "pocket_tts,sense_asr"
+    "pocket_tts,sense_asr,qwen3_tts"
     CACHE STRING "audio.cpp model families to compile (AUDIOCPP_MODELS)")
 
 # Vulkan 只要 SDK 里的头文件、vulkan-1.lib 与 glslc.exe（ggml 用它把着色器编成 .spv）。
