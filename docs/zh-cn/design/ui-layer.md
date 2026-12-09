@@ -38,7 +38,7 @@
 > 参数临时对象，分支多的函数栈帧会涨到 600 KB 以上并直接栈溢出（`interrupt_ui.cpp` 的
 > `withIndentColumns` 就是这样）。库升级后插件动态库要重新编译（`agent/script/build_plugins`）：
 > 插件把描述层静态链接进自己的 DLL，头文件与静态库必须是同一个版本，增量编译漏掉重编时两者会
-> 混在一起（`agentxx_ggml_tav` 就因此在 `Action::empty()` 上读到错位内存）。
+> 混在一起（`agentxx_ggml` 就因此在 `Action::empty()` 上读到错位内存）。
 
 ---
 
@@ -245,7 +245,7 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
 内容文档多一个 `vars` 段（名字 → 广播频道），属性值写成 `{"$bind": "<表达式>"}`：
 
 ```jsonc
-{"vars": {"m": "plugin.agentxx_ggml_tav.panel"}, "blocks": [
+{"vars": {"m": "plugin.agentxx_ggml.panel"}, "blocks": [
   {"kind": "Collapse", "id": "model:qwen", "title": "qwen · 运行中", "expanded": false,
    "loading": {"$bind": "lookup(m.models, \"name\", \"qwen\").running"}},
   {"kind": "Text", "text": {"$bind": "coalesce(m.queue.current, \"空闲\")"}}]}

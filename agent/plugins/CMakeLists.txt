@@ -46,7 +46,7 @@ option(AGENTXX_ENABLE_PLUGIN_LLM_UNCENSORED "Build agentxx_llm_uncensored plugin
 option(AGENTXX_ENABLE_PLUGIN_CHATBOT "Build agentxx_chatbot plugin (chat platform bridge, QQ first)." ON)
 option(AGENTXX_ENABLE_PLUGIN_PADDLE_OCR "Build agentxx_paddle_ocr plugin (local PaddleOCR text recognition)." ON)
 # 三个 ggml 推理工程一起编译很慢，默认关闭；子模块未初始化时插件自身会跳过
-option(AGENTXX_ENABLE_PLUGIN_GGML_TAV "Build agentxx_ggml_tav plugin (llama.cpp + audio.cpp + stable-diffusion.cpp)." OFF)
+option(AGENTXX_ENABLE_PLUGIN_GGML "Build agentxx_ggml plugin (llama.cpp + audio.cpp + stable-diffusion.cpp)." OFF)
 
 # ===== 插件平台支持 =====
 # 各插件并非全平台适配: 源码无对应平台的真实实现时 (仅有 "not supported/
@@ -353,7 +353,7 @@ agentxx_load_plugin(agentxx_llm_uncensored AGENTXX_ENABLE_PLUGIN_LLM_UNCENSORED)
 # 本地 OCR (PP-OCRv6 ONNX + 可选 PaddleOCR-VL 文档 markdown)
 agentxx_load_plugin(agentxx_paddle_ocr AGENTXX_ENABLE_PLUGIN_PADDLE_OCR)
 # 本地文本 / 音频 / 图像推理 (llama.cpp + audio.cpp + stable-diffusion.cpp)
-agentxx_load_plugin(agentxx_ggml_tav AGENTXX_ENABLE_PLUGIN_GGML_TAV)
+agentxx_load_plugin(agentxx_ggml AGENTXX_ENABLE_PLUGIN_GGML)
 
 # ===== 内置清单生成 =====
 # 说明: 各插件子目录只登记"插件名 + 需要改名的入口符号"(避免合并编译时符号冲突),

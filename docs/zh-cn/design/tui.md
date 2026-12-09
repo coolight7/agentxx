@@ -1189,7 +1189,7 @@ UTF-8 字节按旧代码页解码 —— 中文整屏乱码, 且一个中文字�
   `CREATE_NO_WINDOW` 启动, 不共享 agent 进程的控制台 (输出仍走管道)。
 - 进程内第三方库的默认日志回调也是直接写 stderr (`ggml_log_callback_default` 就是
   `fputs(stderr)`)。插件必须在第一次调用它们之前把回调换成自己的日志出口
-  (参考 `agentxx_ggml_tav/runtime/ggml_log.h` 与 `AudioEngine` 里的 `audiocpp_log_set`),
+  (参考 `agentxx_ggml/runtime/ggml_log.h` 与 `AudioEngine` 里的 `audiocpp_log_set`),
   否则后端注册、模型加载这类单行输出会在界面底部留一行, 下一帧重画才消失。
 - 回归保护: 测试模块 `console_state` (含"行输入/回显位变化不算被改动"的用例); 详见
   [fix-tui-console-codepage/index.md](../../../resource/history/fix-tui-console-codepage/index.md)。

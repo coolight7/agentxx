@@ -1866,9 +1866,9 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 > Release 配置不含 sanitizer 编译/链接参数，探针一并跳过（否则插桩 TU 会因缺少
 > `__ubsan_handle_*` 运行库符号而链接失败）。
 
-- **平台支持**：各插件在自身 `CMakeLists.txt` 开头经 `plugin_platform_support.cmake` 的 `gate` 函数判定；`XX_IS_*_D` 由全项目唯一一份 `cxx_utilxx_base/cmake/xx_platform_macros.cmake` 推导 (插件目录也 include 同一份)，不支持的平台跳过编译 (screen_capture/computer_use/text_selection_monitor 仅 Windows, audio_stream 全平台未实现等); paddle_ocr 声明五个平台，移动端要求提供对应 ABI 的静态 ONNX Runtime，否则编译时跳过; ggml_tav 声明 Windows/Linux/macOS，移动端暂不支持
+- **平台支持**：各插件在自身 `CMakeLists.txt` 开头经 `plugin_platform_support.cmake` 的 `gate` 函数判定；`XX_IS_*_D` 由全项目唯一一份 `cxx_utilxx_base/cmake/xx_platform_macros.cmake` 推导 (插件目录也 include 同一份)，不支持的平台跳过编译 (screen_capture/computer_use/text_selection_monitor 仅 Windows, audio_stream 全平台未实现等); paddle_ocr 声明五个平台，移动端要求提供对应 ABI 的静态 ONNX Runtime，否则编译时跳过; ggml 声明 Windows/Linux/macOS，移动端暂不支持
 - **内置合并编译**：按 `AGENTXX_PLUGIN_BUILTIN_LIST` 合并进 `libagentxx`；此时 `test_ffi_c_api` 与 `client_plugins` 测试按条件跳过动态库路径
-- **产物布局**：独立动态库模式产物统一输出到 `{build}/exec/plugins/<插件名>/` (含 `plugin.yaml` 清单时按目录分派)；插件自带的依赖 (如 ggml_tav 的 `audiocpp.dll`) 放在同一目录即可。Windows 上主程序用 `LOAD_WITH_ALTERED_SEARCH_PATH` 加载插件动态库 (`pluginxx` 的 `loader.cpp`)，依赖从插件所在目录开始找，不必再往主程序目录复制一份 (Linux / macOS 由 `$ORIGIN` / `@loader_path` 得到同样效果)
+- **产物布局**：独立动态库模式产物统一输出到 `{build}/exec/plugins/<插件名>/` (含 `plugin.yaml` 清单时按目录分派)；插件自带的依赖 (如 ggml 的 `audiocpp.dll`) 放在同一目录即可。Windows 上主程序用 `LOAD_WITH_ALTERED_SEARCH_PATH` 加载插件动态库 (`pluginxx` 的 `loader.cpp`)，依赖从插件所在目录开始找，不必再往主程序目录复制一份 (Linux / macOS 由 `$ORIGIN` / `@loader_path` 得到同样效果)
 
 ---
 
@@ -3110,7 +3110,7 @@ timeoutMs / maxBytes / followRedirects / maxRedirects / tlsVerify。
 
 ---
 
-## 24. 本地三引擎推理插件 (`agentxx_ggml_tav`)
+## 24. 本地三引擎推理插件 (`agentxx_ggml`)
 
 一个插件里提供本地文本、语音、图片推理。三个上游工程都基于 ggml：
 
@@ -3137,10 +3137,10 @@ audio.cpp 的 `external/ggml` 不是上游原样：它增加了 `GGML_TYPE_TQ2_1
   `add_subdirectory(llama.cpp)` 之前统一加。
 - sd.cpp 的 `cmake/ggml.cmake` 从 `ggml` 目标的 `SOURCE_DIR` 找 `ggml-impl.h`；
   llama.cpp 的私有头在 `ggml/src`，所以在 `cmake_policy(SET CMP0160 OLD)` 下把该属性指过去。
-- audio.cpp 的构建目录放在外层构建根下（`{build}/ggml-tav-audio`），不能放在内层
+- audio.cpp 的构建目录放在外层构建根下（`{build}/ggml-audio`），不能放在内层
   `agentxx_lib_repo-build` 的插件子目录里：再叠加 MSBuild 的临时工程会超过 260 字符，
   文件跟踪器直接报错。
-- 插件默认关闭（`AGENTXX_ENABLE_PLUGIN_GGML_TAV=OFF`），三个工程一起编译很慢；子模块未
+- 插件默认关闭（`AGENTXX_ENABLE_PLUGIN_GGML=OFF`），三个工程一起编译很慢；子模块未
   初始化时插件自身也跳过，不影响普通构建。
 - 三个上游库静态链接进插件。外层构建为 libagentxx 打开了 `BUILD_SHARED_LIBS`，插件在
   自己的目录范围内把它关掉，否则还会额外产出 `llama.dll` 与 `ggml*.dll`，加载插件时
@@ -3165,7 +3165,7 @@ audio.cpp 的 `external/ggml` 不是上游原样：它增加了 `GGML_TYPE_TQ2_1
 - `TaskQueue`：一个工作线程串行执行重任务，默认同一时刻只跑一个模型推理；队列满、
   等待超时、插件停止都会给调用方明确结果。文本生成通过 llama 的 abort 回调响应取消，
   图片生成调用 `sd_cancel_generation`，audio.cpp 的 C ABI 没有取消接口。
-- 工具：`ggml_tav_status`、`llm_generate`、`image_generate`、`audio_transcribe`、
+- 工具：`ggml_status`、`llm_generate`、`image_generate`、`audio_transcribe`、
   `audio_speak`。读写本地路径的参数都声明了权限，由主程序权限中间件判定。
 - 模型配置：每条模型只有 `name` / `engine` / `path` 必填，其余参数放在 `args` 里，
   键名与上游命令行一致（llama.cpp 的 `ctx-size` / `n-gpu-layers`，sd.cpp 的
@@ -3184,11 +3184,11 @@ audio.cpp 的 `external/ggml` 不是上游原样：它增加了 `GGML_TYPE_TQ2_1
 
 ### 24.4 自检程序
 
-`agentxx_ggml_tav_selftest` 不进默认构建，用来在没有主程序的情况下确认链接与推理调用路径：
+`agentxx_ggml_selftest` 不进默认构建，用来在没有主程序的情况下确认链接与推理调用路径：
 
 ```bash
-cmake --build <build> --target agentxx_ggml_tav_selftest
-<build>/exec/plugins/agentxx_ggml_tav/agentxx_ggml_tav_selftest --status
+cmake --build <build> --target agentxx_ggml_selftest
+<build>/exec/plugins/agentxx_ggml/agentxx_ggml_selftest --status
 ```
 
 `--status` 打印三个上游版本、可见设备与内存；`--llm` / `--image` / `--asr` / `--tts`
@@ -3199,10 +3199,10 @@ cmake --build <build> --target agentxx_ggml_tav_selftest
 ### 24.5 侧边栏「本地推理」栏
 
 同一个动态库同时导出 `agentxx_client_plugin_*` 入口（`tav_client.cpp`），在 `panel`
-插槽上注册一份内容：id `agentxx_ggml_tav.models`，标题「本地推理」。面板内容：
+插槽上注册一份内容：id `agentxx_ggml.models`，标题「本地推理」。面板内容：
 
-- 顶部两行是内存与队列摘要（常驻 / 预算 / 系统可用，当前任务与排队数）；
-- 下面每个配置的模型一个折叠分组（`Collapse`，`id` = `model:<名字>`），标题是
+- 顶部一行是运行状态（`空闲` / `运行中` / `排队 N`）；内存与队列明细在 `ggml_status` 工具里，不占面板；
+- 下面每个配置的模型一个折叠分组（`Collapse`，`id` = `ggml:<名字>`），标题是
   `名字 · 状态 · 估算占用`；**默认全部折叠**，点标题展开。展开体是键值对：文件位置、
   引擎与类型、各引擎自己的参数（上下文 / 批量 / 采样、尺寸 / 步数 / CFG、模型族 / 任务 /
   声音）、估算占用、常驻与空闲释放、已加载与最近使用、上次错误；
@@ -3210,11 +3210,11 @@ cmake --build <build> --target agentxx_ggml_tav_selftest
   加载动画，状态写「运行中」。
 
 展开状态由客户端按 `id` 维护，插件不自己记：重新推送内容不会把已展开的行收回去，
-新出现的模型仍是折叠的；模型行因此不需要点击动作（旧的 `ggml_tav.toggle` 动作已删除）。
+新出现的模型仍是折叠的；模型行因此不需要点击动作（旧的 `ggml.toggle` 动作已删除）。
 没有侧边栏的精简主程序上注册失败即为降级，agent 侧工具照常可用。
 
 **数据只有一条来源**：agent 侧把模型池与队列的当前状态整理成快照
-（`tav_panel_source.cpp`），发布到 `plugin.agentxx_ggml_tav.panel`；主程序转成
+（`tav_panel_source.cpp`），发布到 `plugin.agentxx_ggml.panel`；主程序转成
 `WirePluginData` 下发，client 侧订阅同名频道后重画。快照带结构版本 `v`（当前 1）与
 自增序号 `tick`（只用于诊断），客户端遇到更高版本只记一条警告并停在上一份内容上。
 
@@ -3224,7 +3224,7 @@ cmake --build <build> --target agentxx_ggml_tav_selftest
   `TaskQueue::setChangeHook` 里打一个脏标记，多次变化合并成一次推送；
 - 客户端晚接入：client 侧在 `agentxx.client.ready` 与
   `agentxx.client.connection_state`（`connected`）时各发一次
-  `send_plugin_data("agentxx.client.plugin.agentxx_ggml_tav.refresh")`；agent 侧还订阅
+  `send_plugin_data("agentxx.client.plugin.agentxx_ggml.refresh")`；agent 侧还订阅
   主程序约定主题 `agentxx.agent.host.client_attached`，有客户端接上就补一份。
 - 推理期间的动画不靠插件推内容：行首的加载动画由客户端按 90ms 一帧重绘
   （见 [ui-layer.md](ui-layer.md) §8.4），插件只在状态真的变化时推一份快照。
@@ -3239,4 +3239,4 @@ cmake --build <build> --target agentxx_ggml_tav_selftest
 刷新请求在 `client_plugins` 模块的 13c 分组里测（插件未构建时跳过），快照内容用
 自检程序的 `--panel` 确认。
 
-详细配置示例与字段说明见插件目录的 [README](/agent/plugins/agentxx_ggml_tav/README.md)。
+详细配置示例与字段说明见插件目录的 [README](/agent/plugins/agentxx_ggml/README.md)。

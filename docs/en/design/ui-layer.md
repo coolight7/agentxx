@@ -47,7 +47,7 @@ description layer and kit directly instead of hand-writing component JSON.
 > (`withIndentColumns` in `interrupt_ui.cpp` did exactly that). Rebuild the plugin dynamic libraries
 > after upgrading the library (`agent/script/build_plugins`): a plugin links the description layer
 > statically into its DLL, so its headers and that static library must be the same version — when an
-> incremental build skips the recompile the two get mixed (`agentxx_ggml_tav` read the wrong memory
+> incremental build skips the recompile the two get mixed (`agentxx_ggml` read the wrong memory
 > in `Action::empty()` because of that).
 
 ---
@@ -302,7 +302,7 @@ The content document gains a `vars` section (name → broadcast topic), and an a
 written as `{"$bind": "<expression>"}`:
 
 ```jsonc
-{"vars": {"m": "plugin.agentxx_ggml_tav.panel"}, "blocks": [
+{"vars": {"m": "plugin.agentxx_ggml.panel"}, "blocks": [
   {"kind": "Collapse", "id": "model:qwen", "title": "qwen · running", "expanded": false,
    "loading": {"$bind": "lookup(m.models, \"name\", \"qwen\").running"}},
   {"kind": "Text", "text": {"$bind": "coalesce(m.queue.current, \"idle\")"}}]}

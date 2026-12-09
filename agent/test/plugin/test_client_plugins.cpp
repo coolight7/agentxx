@@ -2073,19 +2073,19 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         }
     }
 
-    // ---- 13c. agentxx_ggml_tav client 插件: 侧边栏「本地推理」栏 ----
-    //  ggml_tav 默认不参与构建, 没编出来时跳过 (不能把"没编"当成加载失败)。
+    // ---- 13c. agentxx_ggml client 插件: 侧边栏「本地推理」栏 ----
+    //  ggml 插件默认不参与构建, 没编出来时跳过 (不能把"没编"当成加载失败)。
     {
-        const auto tavPath = findPluginPath("agentxx_ggml_tav");
-        if (pluginDirReady(tavPath)) {
-            auto tavInst = co_await mgr->loadNativeAsync(tavPath);
-            XX_TEST_EXPECT_TRUE(tavInst != nullptr);
-            if (tavInst) {
-                auto tavPanel = [&]() -> std::string {
+        const auto ggmlPath = findPluginPath("agentxx_ggml");
+        if (pluginDirReady(ggmlPath)) {
+            auto ggmlInst = co_await mgr->loadNativeAsync(ggmlPath);
+            XX_TEST_EXPECT_TRUE(ggmlInst != nullptr);
+            if (ggmlInst) {
+                auto ggmlPanel = [&]() -> std::string {
                     auto        snap = mgr->uiContentSnapshot();
                     const auto* p    = snap ? snap->contentOf(
                                                   agentxx::plugin::kClientUiSlotPanel,
-                                                  "agentxx_ggml_tav.models"
+                                                  "agentxx_ggml.models"
                                               )
                                            : nullptr;
                     return p != nullptr ? p->json : std::string{};
@@ -2094,7 +2094,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     auto        snap = mgr->uiContentSnapshot();
                     const auto* p    = snap ? snap->contentOf(
                                                   agentxx::plugin::kClientUiSlotPanel,
-                                                  "agentxx_ggml_tav.models"
+                                                  "agentxx_ggml.models"
                                               )
                                            : nullptr;
                     XX_TEST_EXPECT_TRUE(p != nullptr);
@@ -2104,7 +2104,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 }
                 // 还没收到快照: 一行等待提示
                 XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
-                    return tavPanel().find("等待服务端数据") != std::string::npos;
+                    return ggmlPanel().find("等待服务端数据") != std::string::npos;
                 }));
 
                 // 两个模型: 一个已加载并常驻, 一个加载失败; 队列正在跑一个任务
@@ -2120,33 +2120,26 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     R"("details":[{"k":"模型族","v":"sense_asr"}]}]})"
                 };
                 agentxx::agent::WirePluginData panelData;
-                panelData.topic = "plugin.agentxx_ggml_tav.panel";
+                panelData.topic = "plugin.agentxx_ggml.panel";
                 panelData.data   = snapshot;
                 mgr->onPluginData(panelData);
-                co_await drainPlugin(mgr, "agentxx_ggml_tav");
+                co_await drainPlugin(mgr, "agentxx_ggml");
                 XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
-                    return tavPanel().find("qwen-local") != std::string::npos;
+                    return ggmlPanel().find("qwen-local") != std::string::npos;
                 }));
                 {
-                    const std::string dump = tavPanel();
-                    // 顶部两行: 内存与队列摘要
-                    XX_TEST_EXPECT_TRUE(
-                        dump.find("内存: 常驻 469MB / 8.0GB") != std::string::npos
-                    );
-                    XX_TEST_EXPECT_TRUE(
-                        dump.find("系统: 可用 20.0GB · 进程 512MB") != std::string::npos
-                    );
-                    XX_TEST_EXPECT_TRUE(
-                        dump.find("队列: 正在 llm_generate · 排队 1") != std::string::npos
-                    );
-                    XX_TEST_EXPECT_TRUE(dump.find("完成 2") != std::string::npos);
+                    const std::string dump = ggmlPanel();
+                    // 顶部一行只写排队情况; 内存与队列明细在 ggml_status 工具里
+                    XX_TEST_EXPECT_TRUE(dump.find("本地推理: 排队 1") != std::string::npos);
+                    XX_TEST_EXPECT_TRUE(dump.find("qwen-local · 运行中") != std::string::npos);
+                    XX_TEST_EXPECT_TRUE(dump.find("asr-local · 未加载") != std::string::npos);
                     // 模型行是折叠分组：展开状态由客户端按 id 维护
                     XX_TEST_EXPECT_TRUE(dump.find("\"kind\":\"Collapse\"") != std::string::npos);
                     XX_TEST_EXPECT_TRUE(
-                        dump.find("\"id\":\"model:qwen-local\"") != std::string::npos
+                        dump.find("\"id\":\"ggml:qwen-local\"") != std::string::npos
                     );
                     XX_TEST_EXPECT_TRUE(
-                        dump.find("\"id\":\"model:asr-local\"") != std::string::npos
+                        dump.find("\"id\":\"ggml:asr-local\"") != std::string::npos
                     );
                     XX_TEST_EXPECT_TRUE(dump.find("\"expanded\":false") != std::string::npos);
                     // 正在推理的模型：行首由客户端换成加载动画（loading=true）
@@ -2160,34 +2153,34 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                         dump.find("load failed: bad file") != std::string::npos
                     );
                     // 行不再自带点击动作（折叠由客户端按 id 处理）
-                    XX_TEST_EXPECT_TRUE(dump.find("ggml_tav.toggle") == std::string::npos);
+                    XX_TEST_EXPECT_TRUE(dump.find("ggml.toggle") == std::string::npos);
                 }
                 // 坏载荷不能清掉已有内容 (面板停在上一份快照)
                 agentxx::agent::WirePluginData broken;
-                broken.topic = "plugin.agentxx_ggml_tav.panel";
+                broken.topic = "plugin.agentxx_ggml.panel";
                 broken.data   = "not-json";
                 mgr->onPluginData(broken);
-                co_await drainPlugin(mgr, "agentxx_ggml_tav");
-                XX_TEST_EXPECT_TRUE(tavPanel().find("qwen-local") != std::string::npos);
+                co_await drainPlugin(mgr, "agentxx_ggml");
+                XX_TEST_EXPECT_TRUE(ggmlPanel().find("qwen-local") != std::string::npos);
 
                 // 连接就绪: 插件向上要一份快照 (send_plugin_data("refresh"))
                 const int upBefore = adapter->dataUpCount();
                 mgr->onConnStateChanged("connected", "100%");
-                co_await drainPlugin(mgr, "agentxx_ggml_tav");
+                co_await drainPlugin(mgr, "agentxx_ggml");
                 XX_TEST_EXPECT_TRUE(adapter->dataUpCount() > upBefore);
                 XX_TEST_EXPECT_EQ(
                     adapter->lastDataTopic(),
-                    std::string{"agentxx.client.plugin.agentxx_ggml_tav.refresh"}
+                    std::string{"agentxx.client.plugin.agentxx_ggml.refresh"}
                 );
 
                 // 卸载: 面板内容随之撤销
-                co_await mgr->unloadAsync("agentxx_ggml_tav");
-                XX_TEST_EXPECT_TRUE(mgr->find("agentxx_ggml_tav") == nullptr);
+                co_await mgr->unloadAsync("agentxx_ggml");
+                XX_TEST_EXPECT_TRUE(mgr->find("agentxx_ggml") == nullptr);
                 {
                     auto        snap = mgr->uiContentSnapshot();
                     const auto* p    = snap ? snap->contentOf(
                                                   agentxx::plugin::kClientUiSlotPanel,
-                                                  "agentxx_ggml_tav.models"
+                                                  "agentxx_ggml.models"
                                               )
                                            : nullptr;
                     XX_TEST_EXPECT_TRUE(p == nullptr);

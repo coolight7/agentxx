@@ -503,15 +503,15 @@ plugin:
         #   model: table_onnx/inference.onnx      # 表格区域输出 HTML
 
     # === 本地文本 / 语音 / 图像推理 (llama.cpp + audio.cpp + stable-diffusion.cpp)
-    # - 插件默认不随主构建编译: 需要时用 -DAGENTXX_ENABLE_PLUGIN_GGML_TAV=ON 重新配置,
-    #   再编译目标 agentxx_ggml_tav; 产物在 exec/plugins/agentxx_ggml_tav/
+    # - 插件默认不随主构建编译: 需要时用 -DAGENTXX_ENABLE_PLUGIN_GGML=ON 重新配置,
+    #   再编译目标 agentxx_ggml; 产物在 exec/plugins/agentxx_ggml/
     # - 三个引擎共用一个模型池与一个任务队列: 按内存预算加载, 空闲释放, 空间不够按策略换出
     # - 每条模型只有 name / engine / path 必填; 其余参数放 args, 键名与各上游命令行一致
-    # - 工具: ggml_tav_status(状态与预算) / llm_generate / image_generate /
+    # - 工具: ggml_status(状态与预算) / llm_generate / image_generate /
     #         audio_transcribe / audio_speak; 参数说明见插件 README
     # - 启用后 client 侧在侧边栏加一个「本地推理」栏: 每个模型的加载状态与参数,
     #   默认全部折叠, 点标题展开
-    - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_ggml_tav
+    - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_ggml
       enabled: false
       args:
         models:

@@ -1,0 +1,396 @@
+#include "model_pool.h"
+
+#include "ggml_env.h"
+
+#include "utilxx_base/json.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+
+namespace agentxx_ggml {
+
+namespace {
+
+int64_t nowMs() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+std::string formatBytes(int64_t bytes) {
+    if (bytes <= 0) {
+        return "0MB";
+    }
+    char buffer[64];
+    std::snprintf(
+        buffer,
+        sizeof(buffer),
+        "%.1fMB",
+        static_cast<double>(bytes) / (1024.0 * 1024.0)
+    );
+    return buffer;
+}
+
+} // namespace
+
+ModelPool::ModelPool(TavConfig config, EngineSet engines, std::string baseDir)
+    : config_(std::move(config)), engines_(std::move(engines)), baseDir_(std::move(baseDir)) {
+    // 启动时按配置与当前可用内存算一次预算；运行中不再变化，避免同一个会话里
+    // 预算忽大忽小导致模型反复换入换出。
+    const int64_t available = GgmlEnv::hostAvailableBytes();
+    const int64_t total     = GgmlEnv::hostTotalBytes();
+    int64_t       budget    = config_.memory.ramBudgetBytes;
+    if (budget <= 0) {
+        const int64_t base = available > 0 ? available : total / 2;
+        budget = static_cast<int64_t>(static_cast<double>(base) * config_.memory.ramBudgetRatio);
+    }
+    if (config_.memory.reserveBytes > 0 && budget > config_.memory.reserveBytes) {
+        budget -= config_.memory.reserveBytes;
+    }
+    budgetBytes_ = std::max<int64_t>(budget, 0);
+
+    for (const auto& model : config_.models) {
+        auto entry           = std::make_unique<Entry>();
+        entry->spec          = model;
+        entry->estimatedBytes = estimateModelBytes(model);
+        entries_.push_back(std::move(entry));
+    }
+}
+
+ModelPool::~ModelPool() {
+    unloadAll();
+}
+
+ModelPool::Entry* ModelPool::findEntryLocked(std::string_view name) {
+    for (auto& entry : entries_) {
+        if (entry->spec.name == name) {
+            return entry.get();
+        }
+    }
+    return nullptr;
+}
+
+const ModelPool::Entry* ModelPool::findEntryLocked(std::string_view name) const {
+    for (const auto& entry : entries_) {
+        if (entry->spec.name == name) {
+            return entry.get();
+        }
+    }
+    return nullptr;
+}
+
+std::unique_ptr<ResidentModel> ModelPool::loadEntry(const Entry& entry, std::string& error) {
+    const ModelSpec& spec = entry.spec;
+    ModelSpec        resolved = spec;
+    resolved.path = resolveModelPath(spec, baseDir_);
+
+    auto model      = std::make_unique<ResidentModel>();
+    model->spec     = &entry.spec;
+    model->loadedAtMs = nowMs();
+    model->lastUsedMs = model->loadedAtMs;
+
+    switch (spec.engine) {
+        case EngineKind::LlamaCpp:
+            if (!engines_.loadLlm) {
+                error = "llama engine is not available";
+                return nullptr;
+            }
+            model->llm = engines_.loadLlm(resolved, error);
+            if (!model->llm) {
+                return nullptr;
+            }
+            break;
+        case EngineKind::StableDiffusionCpp:
+            if (!engines_.loadImage) {
+                error = "stable-diffusion engine is not available";
+                return nullptr;
+            }
+            model->image = engines_.loadImage(resolved, error);
+            if (!model->image) {
+                return nullptr;
+            }
+            break;
+        case EngineKind::AudioCpp:
+            if (!engines_.loadAudio) {
+                error = "audio engine is not available";
+                return nullptr;
+            }
+            model->audio = engines_.loadAudio(resolved, error);
+            if (!model->audio) {
+                return nullptr;
+            }
+            break;
+        default:
+            error = "unknown engine for model '" + spec.name + "'";
+            return nullptr;
+    }
+    model->bytes = entry.estimatedBytes > 0 ? entry.estimatedBytes : 0;
+    return model;
+}
+
+bool ModelPool::ensureCapacityLocked(int64_t needBytes, std::string_view name, std::string& error) {
+    if (needBytes <= 0) {
+        return true;
+    }
+    const bool overBudget = budgetBytes_ > 0 && residentBytes_ + needBytes > budgetBytes_;
+    if (overBudget && !config_.memory.allowOverBudget) {
+        // 先按策略换出空闲模型，再看是否仍然放不下
+        while (budgetBytes_ > 0 && residentBytes_ + needBytes > budgetBytes_) {
+            Entry* victim = pickVictimLocked();
+            if (victim == nullptr) {
+                break;
+            }
+            unloadLocked(*victim);
+        }
+        if (residentBytes_ + needBytes > budgetBytes_) {
+            error = "not enough memory budget for model '" + std::string{name} + "': needs "
+                    + formatBytes(needBytes) + ", budget " + formatBytes(budgetBytes_)
+                    + ", resident " + formatBytes(residentBytes_)
+                    + "; set memory.allow_over_budget to load anyway";
+            return false;
+        }
+    }
+
+    // 物理内存检查：预算只是准入控制，真正加载前再看一眼系统剩余内存，
+    // 不够就先换出空闲模型，仍不够则拒绝，避免整机开始换页。
+    const int64_t reserve = config_.memory.reserveBytes;
+    const int64_t available = GgmlEnv::hostAvailableBytes();
+    if (available > 0 && reserve > 0 && available < needBytes + reserve) {
+        while (true) {
+            const int64_t nowAvailable = GgmlEnv::hostAvailableBytes();
+            if (nowAvailable <= 0 || nowAvailable >= needBytes + reserve) {
+                break;
+            }
+            Entry* victim = pickVictimLocked();
+            if (victim == nullptr) {
+                break;
+            }
+            unloadLocked(*victim);
+        }
+        const int64_t finalAvailable = GgmlEnv::hostAvailableBytes();
+        if (finalAvailable > 0 && finalAvailable < needBytes + reserve) {
+            error = "not enough free memory for model '" + std::string{name} + "': needs "
+                    + formatBytes(needBytes) + ", available " + formatBytes(finalAvailable)
+                    + ", reserve " + formatBytes(reserve)
+                    + "; close other programs or lower memory.reserve_mb";
+            return false;
+        }
+    }
+    return true;
+}
+
+ModelPool::Entry* ModelPool::pickVictimLocked() {
+    if (config_.memory.policy == "none") {
+        return nullptr;
+    }
+    Entry*  victim = nullptr;
+    int64_t best   = 0;
+    for (auto& entry : entries_) {
+        if (!entry->resident || entry->resident->refs > 0 || entry->spec.keepResident) {
+            continue;
+        }
+        const int64_t key = config_.memory.policy == "fifo" ? entry->resident->loadedAtMs
+                                                            : entry->resident->lastUsedMs;
+        if (victim == nullptr || key < best) {
+            victim = entry.get();
+            best   = key;
+        }
+    }
+    return victim;
+}
+
+void ModelPool::unloadLocked(Entry& entry) {
+    if (!entry.resident) {
+        return;
+    }
+    residentBytes_ -= entry.resident->bytes;
+    if (residentBytes_ < 0) {
+        residentBytes_ = 0;
+    }
+    entry.resident.reset();
+}
+
+void ModelPool::addModels(const std::vector<ModelSpec>& models) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& model : models) {
+        Entry* existing = findEntryLocked(model.name);
+        if (existing == nullptr) {
+            auto entry            = std::make_unique<Entry>();
+            entry->spec           = model;
+            entry->estimatedBytes = estimateModelBytes(model);
+            entries_.push_back(std::move(entry));
+            continue;
+        }
+        if (existing->resident) {
+            // 已加载的实例继续用旧声明，避免改配置把正在跑的任务破坏
+            continue;
+        }
+        existing->spec           = model;
+        existing->estimatedBytes = estimateModelBytes(model);
+        existing->error.clear();
+    }
+}
+
+ResidentModel* ModelPool::acquire(std::string_view name, std::string& error) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    Entry*                      entry = findEntryLocked(name);
+    if (entry == nullptr) {
+        error = "unknown model '" + std::string{name} + "'";
+        return nullptr;
+    }
+    if (entry->resident) {
+        entry->resident->refs++;
+        entry->resident->lastUsedMs = nowMs();
+        return entry->resident.get();
+    }
+    if (!ensureCapacityLocked(entry->estimatedBytes, name, error)) {
+        return nullptr;
+    }
+
+    // 加载可能持续几十秒：先放开锁，状态工具在加载期间仍然能看到 "loading"。
+    entry->loading = true;
+    entry->error.clear();
+    lock.unlock();
+
+    std::string loadError;
+    auto        model = loadEntry(*entry, loadError);
+
+    lock.lock();
+    entry->loading = false;
+    if (!model) {
+        entry->error = loadError;
+        error        = loadError;
+        return nullptr;
+    }
+    residentBytes_ += model->bytes;
+    model->refs     = 1;
+    ResidentModel* result = model.get();
+    entry->resident       = std::move(model);
+    return result;
+}
+
+void ModelPool::release(ResidentModel* model) {
+    if (model == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (model->refs > 0) {
+        model->refs--;
+    }
+    model->lastUsedMs = nowMs();
+}
+
+bool ModelPool::releaseIdle(int64_t now) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    bool                        unloaded = false;
+    for (auto& entry : entries_) {
+        if (!entry->resident || entry->resident->refs > 0 || entry->spec.keepResident) {
+            continue;
+        }
+        int64_t idleMs = entry->spec.idleReleaseMs;
+        if (idleMs < 0) {
+            idleMs = config_.memory.idleReleaseMs;
+        }
+        if (idleMs > 0 && now - entry->resident->lastUsedMs >= idleMs) {
+            unloadLocked(*entry);
+            unloaded = true;
+        }
+    }
+    return unloaded;
+}
+
+void ModelPool::unloadAll() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& entry : entries_) {
+        unloadLocked(*entry);
+    }
+    residentBytes_ = 0;
+}
+
+bool ModelPool::unloadIfIdle(std::string_view name) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Entry*                      entry = findEntryLocked(name);
+    if (entry == nullptr || !entry->resident) {
+        // 没加载，或者正在加载（loading 期间 resident 是空的）：
+        // 下次加载会读当前声明，这里什么都不用做
+        return false;
+    }
+    if (entry->resident->refs > 0) {
+        // 有任务正拿着它：不在这儿强拆，等它释放后由空闲释放或下次换出处理
+        return false;
+    }
+    unloadLocked(*entry);
+    return true;
+}
+
+std::string ModelPool::statusJson() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    utilxx_base::Json           root = utilxx_base::Json::object();
+    root["budget_mb"]              = static_cast<double>(budgetBytes_) / (1024.0 * 1024.0);
+    root["resident_mb"]            = static_cast<double>(residentBytes_) / (1024.0 * 1024.0);
+    root["host_available_mb"] =
+        static_cast<double>(GgmlEnv::hostAvailableBytes()) / (1024.0 * 1024.0);
+    root["host_total_mb"] = static_cast<double>(GgmlEnv::hostTotalBytes()) / (1024.0 * 1024.0);
+    root["process_rss_mb"] =
+        static_cast<double>(GgmlEnv::processResidentBytes()) / (1024.0 * 1024.0);
+    root["policy"] = config_.memory.policy;
+
+    utilxx_base::Json models = utilxx_base::Json::array();
+    for (const auto& entry : entries_) {
+        utilxx_base::Json item = utilxx_base::Json::object();
+        item["name"]    = entry->spec.name;
+        item["engine"]  = std::string{engineName(entry->spec.engine)};
+        item["kind"]    = std::string{modelKindName(entry->spec.kind)};
+        item["path"]    = entry->spec.path;
+        item["estimated_mb"] =
+            static_cast<double>(entry->estimatedBytes) / (1024.0 * 1024.0);
+        item["keep_resident"] = entry->spec.keepResident;
+        if (entry->resident) {
+            item["state"]    = "resident";
+            item["refs"]     = entry->resident->refs;
+            item["last_used_ms_ago"] =
+                nowMs() - entry->resident->lastUsedMs;
+        } else if (entry->loading) {
+            item["state"] = "loading";
+        } else {
+            item["state"] = entry->error.empty() ? "unloaded" : "error";
+        }
+        if (!entry->error.empty()) {
+            item["error"] = entry->error;
+        }
+        models.push_back(std::move(item));
+    }
+    root["models"] = std::move(models);
+    return root.dump(2);
+}
+
+std::vector<ModelState> ModelPool::states() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<ModelState>     out;
+    out.reserve(entries_.size());
+    for (const auto& entry : entries_) {
+        ModelState state;
+        state.name           = entry->spec.name;
+        state.resident       = entry->resident != nullptr;
+        state.loading        = entry->loading;
+        state.refs           = entry->resident ? entry->resident->refs : 0;
+        state.estimatedBytes = entry->estimatedBytes;
+        state.loadedAtMs     = entry->resident ? entry->resident->loadedAtMs : 0;
+        state.lastUsedMs     = entry->resident ? entry->resident->lastUsedMs : 0;
+        state.error          = entry->error;
+        out.push_back(std::move(state));
+    }
+    return out;
+}
+
+int64_t ModelPool::budgetBytes() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return budgetBytes_;
+}
+
+int64_t ModelPool::residentBytes() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return residentBytes_;
+}
+
+} // namespace agentxx_ggml
