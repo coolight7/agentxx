@@ -1,6 +1,8 @@
 #include "agentxx/nodes/modelcall.h"
 
 #include "agentxx/agent/conversation_types.h"
+#include "agentxx/agent/media_attachment.h"
+#include "agentxx/agent/media_attachment_loader.h"
 #include "agentxx/agent/model_registry.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/nodes/llm_error.h"
@@ -39,6 +41,18 @@ using agentxx::protocol::makeUniqueToolCallId;
 
 namespace {
 
+/// 图片 URL 会不会被上游拒绝
+///
+/// - data URL 看头部声明的类型; http(s) 地址无从判断, 按可用处理
+/// - 上游只接受 png/jpeg/gif/webp (见 [isUpstreamImageMime]): image/bmp 之类会让
+///   整轮请求被拒, 而这条 URL 留在上下文里每轮重发
+bool imageUrlAcceptedByUpstream(std::string_view url) {
+    if (!url.starts_with("data:")) {
+        return true;
+    }
+    return agentxx::agent::isUpstreamImageMime(agentxx::agent::dataUrlMimeOf(url));
+}
+
 /// 上下文是否需要修复 (只读体检)
 ///
 /// 修复会把整份上下文拷一份再改; 长会话下每次 modelcall 拷 MB 级内容没有意义,
@@ -65,6 +79,12 @@ bool repairNeeded(const std::vector<neograph::ChatMessage>& msgs) {
         }
         if (i > 0 && msg.role == "user" && msgs[i - 1].role == "user") {
             return true; // 连续 user
+        }
+        // 图片附件的格式上游不接受 (image/bmp 等): 不修就每轮请求都被整轮拒绝
+        for (const auto& url : msg.image_urls) {
+            if (!imageUrlAcceptedByUpstream(url)) {
+                return true;
+            }
         }
         if (msg.role != "assistant" || msg.tool_calls.empty()) {
             continue;
@@ -508,6 +528,21 @@ neograph::CompletionParams ModelCallWrapNode::build_params(std::string_view sess
                 "(上游只接受 data: 或 http(s); 该值通常来自旧版本写入)",
                 sessionId,
                 dropped
+            );
+        }
+        // 图片格式上游不接受 (image/bmp 等): 同样剔掉
+        // - 写入时已换成 PNG, 这里处理旧会话与 repairMessages 关闭的情形
+        // - 不剔就整轮请求被拒, 且该 URL 每轮重发
+        const size_t imagesBefore = m.image_urls.size();
+        std::erase_if(m.image_urls, [](const std::string& u) {
+            return !imageUrlAcceptedByUpstream(u);
+        });
+        if (imagesBefore != m.image_urls.size()) {
+            XX_LOGW(
+                "[modelcall] 会话 {} 的上下文里有 {} 个图片附件的格式上游不接受 "
+                "(只接受 png/jpeg/gif/webp), 已跳过",
+                sessionId,
+                imagesBefore - m.image_urls.size()
             );
         }
     }
@@ -1161,6 +1196,44 @@ void ModelCallWrapNode::repairMessages(neograph::graph::NodeInput& in) {
             agentxx::middleware::MiddlewareContext::graphDataKey_messageCheckInfo,
             std::move(checkInfo)
         );
+
+        // 图片附件格式: 上游只接受 png/jpeg/gif/webp
+        // - image/bmp 等换成 PNG (见 [normalizeImageMedia]); 换不了的从上下文移除
+        // - 一个附件就能让该会话此后每轮请求都失败 (它留在上下文里每轮重发),
+        //   移除后文字与其它附件照常发送, 老会话自行恢复
+        {
+            bool imageFixed = false;
+            for (auto& m : msgs) {
+                for (auto& url : m.image_urls) {
+                    if (imageUrlAcceptedByUpstream(url)) {
+                        continue;
+                    }
+                    agentxx::agent::MediaAttachment att;
+                    att.type     = agentxx::agent::MediaType::Image;
+                    att.dataUrl  = std::move(url);
+                    att.mimeType = std::string{agentxx::agent::dataUrlMimeOf(att.dataUrl)};
+                    const std::string declared = att.mimeType;
+                    att                        = agentxx::agent::normalizeImageMedia(std::move(att));
+                    if (att.dataUrl.empty()) {
+                        XX_LOGW(
+                            "RepairMessages: drop image attachment whose format the model api "
+                            "does not accept (was {}), otherwise every request fails",
+                            declared
+                        );
+                    } else {
+                        XX_LOGW(
+                            "RepairMessages: image attachment converted to png (was {})",
+                            declared
+                        );
+                    }
+                    url        = std::move(att.dataUrl);
+                    imageFixed = true;
+                }
+                // 转换失败的 URL 已清空: 统一删掉, 不留空串
+                std::erase(m.image_urls, std::string{});
+            }
+            haveChange = haveChange || imageFixed;
+        }
 
         if (haveChange) {
             // 修复后的上下文整体覆盖回会话 (唯一权威); 修复属"纠错"不产生

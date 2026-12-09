@@ -1762,86 +1762,49 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
     auto takesMedia = [takesImage, takesAudio, takesVideo](MediaType type) {
         return mediaInputEnabled(type, takesImage, takesAudio, takesVideo);
     };
+
+    // 附件逐项准备后分流: 能直接给上游的进 image/audio/video_urls, 其余的按下表计数
+    // - 准备 = 服务端自主读本地文件转 Base64 (免除客户端二次下载上传中转)
+    //   + 图片格式规范化 (image/bmp 等上游不认的类型转 PNG)
+    // - 只接受能直接给上游的形式: Base64 Data URL 或 http(s) 地址。本地路径原样
+    //   放进 image_urls 会被上游直接拒 (HTTP 400 "media[0].url must use the http or
+    //   https scheme"), 整轮失败; 这条路也正是“本地文件读取失败 / 图片格式转不了”的
+    //   去向, 此时应当跳过这个附件, 让文字说明继续可用
+    utilxx_base::Json imgUrls   = utilxx_base::Json::array();
+    utilxx_base::Json audioUrls = utilxx_base::Json::array();
+    utilxx_base::Json videoUrls = utilxx_base::Json::array();
     if (!attachments.empty()) {
         MediaSkipCounts skipped;
-        for (const auto& att : attachments) {
-            if (takesMedia(att.type)) {
-                continue;
-            }
-            switch (att.type) {
-                case MediaType::Image:
-                    ++skipped.image;
-                    break;
-                case MediaType::Audio:
-                    ++skipped.audio;
-                    break;
-                case MediaType::Video:
-                    ++skipped.video;
-                    break;
-            }
-        }
-        if (skipped.total() > 0) {
-            const std::string what  = describeSkippedMedia(skipped);
-            llmInput               += fmt::format("\n[Unsupport media] {}", what);
-            XX_LOGW(
-                "[base_agent] 会话 {} 收到 {} 个未声明支持的媒体附件, 已跳过: {}",
-                sessionId,
-                skipped.total(),
-                what
-            );
-        }
-    }
-
-    auto userMsgJson = utilxx_base::Json{
-        {"role",    "user"  },
-        {"content", llmInput},
-    };
-    if (!attachments.empty()) {
-        // 服务端附件自主加载: 若 dataUrl 为空且 pathOrUrl 为服务端本地路径,
-        // 服务端直接读取并转为 Base64 Data URL, 免除客户端二次下载上传中转
-        auto loadServerAttachmentAsync
-            = [&](MediaAttachment att) -> asio::awaitable<MediaAttachment> {
-            auto* pool = agentContext->threadPool.get();
-            co_return co_await loadLocalMediaAttachmentAsync(std::move(att), pool);
-        };
-
+        auto*           pool = agentContext->threadPool.get();
         for (auto& att : attachments) {
             // 模型未声明该类型: 连文件都不读 (base64 白读一遍也投不上去)
             if (!takesMedia(att.type)) {
+                switch (att.type) {
+                    case MediaType::Image:
+                        ++skipped.image;
+                        break;
+                    case MediaType::Audio:
+                        ++skipped.audio;
+                        break;
+                    case MediaType::Video:
+                        ++skipped.video;
+                        break;
+                }
                 continue;
             }
-            if (att.dataUrl.empty() && !att.pathOrUrl.empty()
-                && !att.pathOrUrl.starts_with("http://")
-                && !att.pathOrUrl.starts_with("https://")) {
-                att = co_await loadServerAttachmentAsync(std::move(att));
-            }
-        }
+            att = co_await prepareMediaAttachmentAsync(std::move(att), pool);
 
-        utilxx_base::Json imgUrls   = utilxx_base::Json::array();
-        utilxx_base::Json audioUrls = utilxx_base::Json::array();
-        utilxx_base::Json videoUrls = utilxx_base::Json::array();
-        for (const auto& att : attachments) {
-            // 模型没声明该类输入能力: 不投 (上游整轮 400, 且 base64 会永久留在上下文)
-            if (!takesMedia(att.type)) {
-                continue;
-            }
-            // 只接受能直接给上游的形式: Base64 Data URL 或 http(s) 地址。
-            // 本地路径原样放进 image_urls 会被上游直接拒 (HTTP 400
-            // "media[0].url must use the http or https scheme"), 整轮失败;
-            // 而这条路正是"本地文件读取失败"的落点 (文件不存在/太大/无权限),
-            // 此时应当跳过这个附件, 让文字说明继续可用。
             const bool hasDataUrl = !att.dataUrl.empty();
             const bool isRemote
                 = att.pathOrUrl.starts_with("http://") || att.pathOrUrl.starts_with("https://");
             if (!hasDataUrl && !isRemote) {
-                if (!att.pathOrUrl.empty()) {
-                    XX_LOGW(
-                        "[base_agent] attachment '{}' 无法转成 Base64 且不是 http(s) 地址, "
-                        "本条请求跳过 ({} 字节)",
-                        !att.displayName.empty() ? att.displayName : att.pathOrUrl,
-                        att.sizeBytes
-                    );
-                }
+                XX_LOGW(
+                    "[base_agent] attachment '{}' 无法投给上游 (读取失败或图片格式不支持), "
+                    "本条请求跳过 ({} 字节)",
+                    !att.displayName.empty() ? att.displayName : att.pathOrUrl,
+                    att.sizeBytes
+                );
+                ++skipped.dropped;
                 continue;
             }
             const auto& url = hasDataUrl ? att.dataUrl : att.pathOrUrl;
@@ -1857,15 +1820,31 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
                     break;
             }
         }
-        if (!imgUrls.empty()) {
-            userMsgJson["image_urls"] = std::move(imgUrls);
+        // 跳过原因写进模型看到的那份正文: 它由此知道附件没送到, 不会当成看过了
+        if (skipped.total() > 0) {
+            const std::string what = describeSkippedMedia(skipped);
+            llmInput              += fmt::format("\n[Unsupport media] {}", what);
+            XX_LOGW(
+                "[base_agent] 会话 {} 有 {} 个媒体附件未投递: {}",
+                sessionId,
+                skipped.total(),
+                what
+            );
         }
-        if (!audioUrls.empty()) {
-            userMsgJson["audio_urls"] = std::move(audioUrls);
-        }
-        if (!videoUrls.empty()) {
-            userMsgJson["video_urls"] = std::move(videoUrls);
-        }
+    }
+
+    auto userMsgJson = utilxx_base::Json{
+        {"role",    "user"  },
+        {"content", llmInput},
+    };
+    if (!imgUrls.empty()) {
+        userMsgJson["image_urls"] = std::move(imgUrls);
+    }
+    if (!audioUrls.empty()) {
+        userMsgJson["audio_urls"] = std::move(audioUrls);
+    }
+    if (!videoUrls.empty()) {
+        userMsgJson["video_urls"] = std::move(videoUrls);
     }
 
     // 展示历史 (ViewMessage) 与 LLM 上下文 (原始 json) 分集维护:

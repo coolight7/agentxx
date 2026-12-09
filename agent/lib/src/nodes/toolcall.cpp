@@ -1537,14 +1537,15 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
                 }
                 continue;
             }
-            if (att.dataUrl.empty() && !att.pathOrUrl.empty()
-                && !att.pathOrUrl.starts_with("http://")
-                && !att.pathOrUrl.starts_with("https://")) {
-                att = co_await agent::loadLocalMediaAttachmentAsync(std::move(att), pool);
-            }
+            // 上游只接受 png/jpeg/gif/webp: image/bmp 等格式在这里转成 PNG,
+            // 本地路径也在这里读成 Base64 (两者都是纯 CPU/IO 工作, 交给线程池)
+            att = co_await agent::prepareMediaAttachmentAsync(std::move(att), pool);
             if (!att.dataUrl.empty() || att.pathOrUrl.starts_with("http://")
                 || att.pathOrUrl.starts_with("https://")) {
                 loadedAttachments.push_back(std::move(att));
+            } else {
+                // 读不出来或格式转不了: 只跳过这个附件, 原因写进下面的说明
+                ++skipped.dropped;
             }
         }
 

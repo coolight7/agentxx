@@ -590,6 +590,10 @@ failure `AGENTXX_FFI_ERR_INVALID` and `log` names the offending item):
   the file**, so the host does not have to (cross-device setups pick a server file through
   `fs.list_dir` and pass only the path)
 - Attachments are merged into `ChatMessage`'s `image_urls` / `audio_urls` / `video_urls` by type
+- Image formats are normalized: the upstream accepts only png/jpeg/gif/webp, so `image/bmp` and
+  friends are converted to PNG, a declaration that does not match the content is relabeled from the
+  file header, and an attachment that cannot be converted is skipped with the reason written into
+  the text the model sees (see [implementation-notes.md](implementation-notes.md) section 12)
 - The acceptance result is the `input.send` reply itself: `{status, delivery, itemId?}` with
   `status` being `started|queued|steered|rejected`; rejection reasons follow
   `InputRejectReason` (`empty_content` / `attachment_too_large` / `too_many_attachments` /

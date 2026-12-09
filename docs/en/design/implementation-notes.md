@@ -243,3 +243,43 @@ bytes. The plugin result adapter also calls `autoConvertToUtf8` once (it checks 
 instead of scanning for non-ASCII first. What still scales with output size is the iconv conversion
 itself; the 30k-character truncation happens after conversion, so a command that prints hundreds of
 MB is processed in full (existing behaviour).
+
+## 12. Upstream Image Input Accepts Only a Few Formats
+
+Session `sess-a8a6ec72b7a8-28548-fd9be45d-0000` failed every LLM request after it read an
+`image/bmp` picture:
+
+```
+API error (HTTP {"error":{"code":"server_error", ... }})
+request failed: [invalid_request_error] Input should be a valid string
+```
+
+- The message has nothing to do with images (it is a pydantic check on some string field), so the
+  log alone does not point at the attachment.
+- Measured against the opencode gateway (`POST /responses` and `POST /chat/completions` behave the
+  same):
+
+  | Declared MIME | Result |
+  |---|---|
+  | `image/png` / `image/jpeg` / `image/gif` / `image/webp` | accepted |
+  | `image/bmp` / `image/tiff` | HTTP 422 `Input should be a valid string` |
+  | bmp bytes declared as `image/png` | accepted (the upstream looks at the content) |
+
+  The trigger is the **declared MIME**, not the pixel content.
+- The attachment is a Base64 data URL stored in the session context and resent every turn, so one
+  such attachment keeps the whole session unusable.
+
+Three places handle it; dropping any one of them leaves sessions that cannot run:
+
+| Where | What it does |
+|---|---|
+| `prepareMediaAttachmentAsync` in `media_attachment_loader.h` | before an attachment enters the session: converts bmp to PNG, relabels a mismatched declaration by the file header, and clears `dataUrl` for unknown image types so the caller skips it |
+| `toolcall.cpp` / `base_agent.cpp` | user attachments and tool-result attachments both go through `prepareMediaAttachmentAsync`; the skip reason is written into the text the model sees |
+| `modelcall.cpp` | `repairMessages` rewrites bmp attachments in the history as PNG in place (removes them when conversion fails) and writes the session back; `build_params` filters unaccepted types again so no path can send a bad MIME |
+
+`bmpToPng` in `image_transcode.h` covers the common BMP variants (`BI_RGB` at 1/4/8/16/24/32 bits,
+`BI_BITFIELDS` at 16/32 bits, bottom-up and top-down) and returns `nullopt` for RLE compression and
+embedded JPEG/PNG. Chunk lengths, CRCs and width/height inside a PNG are **big-endian**; when they
+are written little-endian the unit test (whose own parser had the same bug) still passes, but
+Pillow reports `Truncated File Read` -- check PNG structure with a real decoder, or at least read
+big-endian.

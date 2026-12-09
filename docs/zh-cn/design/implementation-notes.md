@@ -205,3 +205,37 @@ LLM 请求失败**一律重试**，一轮请求的停止条件只有两个：取
 在"大量高字节"的样本上很慢。插件结果适配层也只调一次 `autoConvertToUtf8` (它自己会先判
 合法性), 不再先扫一遍"有没有非 ASCII"。与输出大小成正比的开销仍是 iconv 转换本身; 30k 字符
 的截断发生在转换之后, 所以一次输出上百 MB 的命令会把整段都处理一遍 (既有行为)。
+
+## 12. 上游图片输入只接受少数格式
+
+会话 `sess-a8a6ec72b7a8-28548-fd9be45d-0000` 读了一张 `image/bmp` 图片后, 每轮 LLM 请求都失败:
+
+```
+API error (HTTP {"error":{"code":"server_error", ... }})
+request failed: [invalid_request_error] Input should be a valid string
+```
+
+- 报错与图片毫无关系 (pydantic 对某个字符串字段的校验), 从日志里查不到附件头上;
+- 实测 (opencode 网关 `POST /responses` 与 `POST /chat/completions` 表现一致):
+
+  | 声明的 MIME | 结果 |
+  |---|---|
+  | `image/png` / `image/jpeg` / `image/gif` / `image/webp` | 通过 |
+  | `image/bmp` / `image/tiff` | HTTP 422 `Input should be a valid string` |
+  | bmp 字节 + 声明 `image/png` | 通过 (上游按内容解析) |
+
+  即触发条件是**声明的 MIME**, 与像素内容无关;
+- 附件是 Base64 Data URL, 留在会话上下文里每轮重发, 所以一个附件就能让该会话此后一次也跑不通。
+
+处理 (三处, 少一处就有会话跑不通):
+
+| 位置 | 做什么 |
+|---|---|
+| `media_attachment_loader.h` 的 `prepareMediaAttachmentAsync` | 附件写入会话前: bmp 转 PNG、声明与内容不一致时按文件头改标签、其它不认识的图片清空 `dataUrl` 让调用方跳过 |
+| `toolcall.cpp` / `base_agent.cpp` | 用户附件与工具结果附件都走 `prepareMediaAttachmentAsync`, 跳过时把原因写进模型看到的正文 |
+| `modelcall.cpp` | `repairMessages` 把历史里的 bmp 附件就地换成 PNG (换不了就移除) 并写回会话; `build_params` 再剔一遍上游不接受的类型, 保证任何路径都不会把坏 MIME 发出去 |
+
+`image_transcode.h` 的 `bmpToPng` 只解常见的 BMP 形态 (`BI_RGB` 的 1/4/8/16/24/32 位、
+`BI_BITFIELDS` 的 16/32 位、自顶向下与自底向上), RLE 压缩与内嵌 JPEG/PNG 的返回 `nullopt`。
+PNG 里的块长度、CRC 与宽高都是**大端**; 写小端时单元测试 (自己写的解析器同样写错) 看不出来,
+但 Pillow 直接报 `Truncated File Read` —— 测 PNG 结构要用真实解码器或至少按大端读。

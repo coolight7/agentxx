@@ -547,6 +547,9 @@ delta.set_batch {maxDelayMs: 0}       → 关闭, 逐条事件 (默认关闭)
 - `data_url` 为空且 `path_or_url` 为本机路径时, **服务端读取并编码**, 嵌入方程序不必
   自己读文件 (跨设备场景先经 `fs.list_dir` 选服务端文件, 只传路径即可)
 - 附件最终按类型汇入 `ChatMessage` 的 `image_urls` / `audio_urls` / `video_urls`
+- 图片格式规范化: 上游图片输入只接受 png/jpeg/gif/webp, 所以 `image/bmp` 等会先转成
+  PNG, 声明与内容不一致时按文件头改标签, 转不了的跳过该附件并把原因写进模型看到的正文
+  (见 [implementation-notes.md](implementation-notes.md) §12)
 - 受理结果即 `input.send` 的应答: `{status, delivery, itemId?}`, `status` 取
   `started|queued|steered|rejected`; 拒绝原因见 `InputRejectReason`
   (`empty_content` / `attachment_too_large` / `too_many_attachments` /

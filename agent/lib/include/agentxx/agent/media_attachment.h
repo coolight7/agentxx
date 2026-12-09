@@ -132,7 +132,7 @@ inline uint64_t maxBytesForMediaType(MediaType t) noexcept {
 /// - 服务端据它过滤附件: 没声明的类型上游通常整轮拒绝 (HTTP 400 一类),
 ///   而 base64 附件会永久留在会话上下文里、每轮重发
 ///
-/// - 相关: 使用方见 [base_agent.cpp] 的轮次准备与 [modelcall.cpp] 的请求前兜底
+/// - 相关: 使用方见 [base_agent.cpp] 的轮次准备与 [modelcall.cpp] 的请求前检查
 inline bool
     mediaInputEnabled(MediaType type, bool imageInput, bool audioInput, bool videoInput) noexcept {
     switch (type) {
@@ -146,20 +146,64 @@ inline bool
     return true;
 }
 
-/// 因模型未声明输入能力而没有投递的附件计数 (按大类)
+/// 上游图片输入接受的 MIME 类型
+///
+/// - OpenAI 兼容接口与常见网关的图片输入只接受这几类; 其它类型 (image/bmp、
+///   image/tiff 等) 会被整轮请求拒绝, 例如 opencode 网关对 image/bmp 返回
+///   HTTP 422 `[invalid_request_error] Input should be a valid string`
+/// - 报错与图片毫无关系, 光看日志查不到附件头上; 而 Base64 附件留在会话上下文里
+///   每轮重发, 该会话此后一次也跑不通
+/// - 因此发送前要把其它格式换掉: 见 [normalizeImageMedia]
+inline bool isUpstreamImageMime(std::string_view mime) noexcept {
+    return mime == "image/png" || mime == "image/jpeg" || mime == "image/webp"
+        || mime == "image/gif";
+}
+
+/// data URL 的 MIME 段: `data:image/png;base64,...` → `image/png`; 不是 data URL 时返回空
+inline std::string_view dataUrlMimeOf(std::string_view url) noexcept {
+    constexpr std::string_view kPrefix{"data:"};
+    if (!url.starts_with(kPrefix)) {
+        return {};
+    }
+    auto rest  = url.substr(kPrefix.size());
+    auto comma = rest.find(',');
+    if (comma == std::string_view::npos) {
+        return {};
+    }
+    auto header = rest.substr(0, comma);
+    auto semi   = header.find(';');
+    return semi == std::string_view::npos ? header : header.substr(0, semi);
+}
+
+/// data URL 的载荷段 (Base64 文本); 不是 data URL 时返回空
+inline std::string_view dataUrlPayloadOf(std::string_view url) noexcept {
+    constexpr std::string_view kPrefix{"data:"};
+    if (!url.starts_with(kPrefix)) {
+        return {};
+    }
+    auto comma = url.find(',');
+    if (comma == std::string_view::npos) {
+        return {};
+    }
+    return url.substr(comma + 1);
+}
+
+/// 因模型未声明输入能力、或格式上游不接受而没有投递的附件计数 (按大类)
 struct MediaSkipCounts {
     size_t image = 0;
     size_t audio = 0;
     size_t video = 0;
+    /// 附件本身投不出去: 本地读取失败, 或图片格式上游不接受且转换不了
+    size_t dropped = 0;
 
     size_t total() const noexcept {
-        return image + audio + video;
+        return image + audio + video + dropped;
     }
 };
 
 /// 计数 → 一句话说明 (写进日志与模型看到的正文)
 ///
-/// 例: `1 个图片 (模型配置 image_input = false)、2 个视频 (模型配置 video_input = false)`
+/// 例: `1/图片 count(agentxx config image_input = false), 2/视频 count(agentxx config video_input = false)`
 /// 写法带配置键名: 用户看到后能直接去 yaml 里把那项打开
 inline std::string describeSkippedMedia(const MediaSkipCounts& counts) {
     std::string out;
@@ -175,6 +219,14 @@ inline std::string describeSkippedMedia(const MediaSkipCounts& counts) {
     add(counts.image, "图片", "image_input");
     add(counts.audio, "音频", "audio_input");
     add(counts.video, "视频", "video_input");
+    if (counts.dropped > 0) {
+        if (!out.empty()) {
+            out += ", ";
+        }
+        // 与上面几句的区别: 这几项不是配置能打开的, 而是附件读取失败或图片格式
+        // 上游不接受 (只有 png/jpeg/gif/webp 会被接受, 其它格式转换不了就跳过)
+        out += fmt::format("{} 个附件未发送 (读取失败或图片格式上游不接受)", counts.dropped);
+    }
     return out;
 }
 

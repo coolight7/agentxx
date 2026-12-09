@@ -12,6 +12,7 @@
 #include "agentxx-test/core/test_chatbot_core.h"
 #include "agentxx-test/core/test_chatbot_media.h"
 #include "agentxx-test/core/test_chatbot_task.h"
+#include "agentxx-test/core/test_media_image_format.h"
 #include "agentxx-test/core/test_chatbot_media_io.h"
 #include "agentxx-test/core/test_chatbot_qq.h"
 #include "agentxx-test/core/test_checkpoint_store.h"
@@ -373,6 +374,7 @@ int main(int argn, char** argv) {
         runSync("task_scope", agentxx::test::testTaskScopeSemantics);
         runSync("string_util", agentxx::test::testStringUtil);
         runSync("invisible_text", agentxx::test::testInvisibleText);
+        runSync("media_image_format", agentxx::test::testMediaImageFormat);
         runSync("chatbot_core", agentxx::test::testChatbotCore);
         runSync("chatbot_task", agentxx::test::testChatbotTask);
         runSync("chatbot_qq", agentxx::test::testChatbotQq);
