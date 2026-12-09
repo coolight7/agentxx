@@ -70,52 +70,6 @@ std::string_view asyncWorkMark(std::string_view state) {
     return "#";
 }
 
-/// 渲染插件段落/面板 items 为一组子项 (通用, 零特化; 共享组件层统一入口)
-/// - 全部组件 kind 走 [ui_components.h] 的唯一实现 (与面板/装饰/overlay/中断一致)
-/// - 含可点区域的子项在 [ScrollItem::hits] 内登记局部坐标区域, 点击经
-///   [Scrollable::hitTestItem] 定位子项后按区域判定 (不使用子项内 reflect)
-/// - `form` 为主程序维护的表单状态 (控件值/勾选/选中/焦点); 为空时控件只做展示
-/// - markdown 渲染器的生命周期追加到 [mdBuilders] (调用方持有, 与元素同存活)
-///
-/// - `return` 内容行数 (各行行数之和; 供可用尺寸上报, 与面板计数方式一致)
-static size_t appendPluginItems(
-    const std::vector<pluginxx::ui::Item>&                           items,
-    std::string_view                                                 plugin,
-    std::string_view                                                 ownerId,
-    const agentxx::plugin::ClientUiRegistry*                         reg,
-    const TUITheme&                                                  theme,
-    int                                                              avail,
-    const std::function<bool(const std::string&, bool)>&             collapseExpanded,
-    const agentxx::client::UiFormState*                              form,
-    std::vector<ScrollItem>&                                         out,
-    std::vector<std::vector<std::unique_ptr<markdown::DomBuilder>>>& mdBuilders
-) {
-    agentxx::client::UiRenderCtx rc;
-    rc.theme            = &theme;
-    rc.width            = avail;
-    rc.indent           = 0;
-    rc.plugin           = std::string{plugin};
-    rc.ownerId          = std::string{ownerId};
-    rc.registry         = reg;
-    rc.form             = form;
-    rc.collapseExpanded = collapseExpanded;
-
-    agentxx::client::UiRenderResult res;
-    agentxx::client::renderItems(items, rc, res);
-    if (!res.builders.empty()) {
-        mdBuilders.push_back(std::move(res.builders));
-    }
-    size_t lines = 0;
-    for (auto& row : res.rows) {
-        lines += std::max<size_t>(1, row.lines);
-        ScrollItem item;
-        item.element = std::move(row.element);
-        item.hits    = std::move(row.regions);
-        out.push_back(std::move(item));
-    }
-    return lines;
-}
-
 } // namespace
 
 std::vector<ScrollItem> TUIClientAgentIO::renderLogWindow() {
@@ -196,12 +150,13 @@ std::vector<ScrollItem> TUIClientAgentIO::renderInfoSidebar() {
         pushPlain(text(""));
     }
 
-    // 插件扩展的 Info 段落 (插件经 Info 插槽上的内容注入; UI 线程渲染,
-    // 每帧从 client 插件的声明式界面快照读取, 无需缓存):
+    // 插件扩展的 Info 段落 (插件经 Info 插槽上的内容注入; UI 线程渲染)
     // - 段落在 Append 之后按注册顺序展示 (标题 + 内容块)
     // - 内容为空时跳过, 避免仅显示孤立标题
     // - 含可点内容的子项登记可命中区域 (owner=段落 id), 点击经
     //   [handleSidebarRegionClick] 定位后派发 (滚动容器内不用 reflect 判定)
+    // - 渲染结果按段落缓存 ([pluginContentRender]): 段落内容与输入没变时复用上次
+    //   的元素, 每帧不重新解析描述、不重建元素 (面板/Info 段落同一个入口)
     if (auto mgr = pluginManager_) {
         auto reg = mgr->uiRegistrySnapshot();
         // 内容来源: 声明式注册表
@@ -209,45 +164,15 @@ std::vector<ScrollItem> TUIClientAgentIO::renderInfoSidebar() {
             = mgr->uiContentSnapshot();
         if (reg && uiSnap) {
             for (const auto& content : uiSnap->contentsOn(agentxx::plugin::kClientUiSlotInfo)) {
-                auto collapseCb
-                    = [this, ownerId = content->id](const std::string& id, bool defaultValue) {
-                          return collapseExpanded(ownerId, id, defaultValue);
-                      };
-                // 表单状态: 按最新描述初始化并保留用户已编辑的值
-                auto& form = formFor(
-                    content->id,
-                    content->plugin,
-                    pluginxx::ui::parseBlocks(content->parsed)
-                );
-                std::vector<ScrollItem> secItems;
-                const size_t            secLines = appendPluginItems(
-                    form.items,
-                    content->plugin,
-                    content->id,
-                    reg.get(),
-                    theme_,
-                    avail,
-                    collapseCb,
-                    &form.state,
-                    secItems,
-                    sidebarMdBuilders_
-                );
-                if (secItems.empty()) {
+                const auto& render = pluginContentRender(*content, avail, reg.get());
+                if (render.items.empty()) {
                     continue;
-                }
-                // 上报可用尺寸 (值变化时主程序投递 UI_LAYOUT 事件; 高度按内容行数,
-                // 与面板计数方式一致 —— 插件据此决定是否折叠/分页)
-                if (mgr) {
-                    mgr->reportRegionSize(content->id, avail, static_cast<int>(secLines));
                 }
                 if (!content->title.empty()) {
                     pushPlain(text(content->title) | color(theme_.accentColor));
                 }
-                items.insert(
-                    items.end(),
-                    std::make_move_iterator(secItems.begin()),
-                    std::make_move_iterator(secItems.end())
-                );
+                // 拷贝子项: 元素与缓存共用 (指针不变, 滚动容器的高度缓存保持有效)
+                items.insert(items.end(), render.items.begin(), render.items.end());
                 pushPlain(text(" "));
             }
         }

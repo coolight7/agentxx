@@ -5,8 +5,11 @@
 // - 测量一致: measureItem 的行数与元素真实布局高度相同 (估算走同一实现)
 // - 命中区域: 元素内子区域的坐标与标识 (表格单元格 / 折叠标题 / 控件 / 提交行)
 // - 滚动命中: Scrollable::hitTestItem 在滚动前后都能映射到正确子项与局部坐标
+// - 加载动画: 帧在绘制阶段取 (元素被内容缓存复用时也继续转)
+// - 内容缓存: 输入不变时复用上一次的元素 (面板 / Info 段落每帧不重建)
 #include "agentxx-test/client/test_tui_ui_items.h"
 
+#include "agentxx-client/io/tui/content_cache.h"
 #include "agentxx-client/io/tui/framework/tui_i18n.h"
 #include "agentxx-client/io/tui/scroll_common.h"
 #include "agentxx-client/io/tui/scrollable.h"
@@ -19,6 +22,7 @@
 #include "utilxx_base/json.h"
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -498,7 +502,15 @@ TestResult testTuiUiItems() {
         // 加载动画: 在跑时占一行, `active` 为假时什么都不画
         auto active = renderJson(R"([{"kind":"Spinner","active":true,"color":"accent"}])", ctxFor(20));
         XX_TEST_EXPECT_EQ(measuredLines(active), size_t{1});
-        XX_TEST_EXPECT_TRUE(hasSpinnerFrame(renderToText(active, 20)));
+        const std::string firstFrame = renderToText(active, 20);
+        XX_TEST_EXPECT_TRUE(hasSpinnerFrame(firstFrame));
+
+        // 取帧在绘制阶段: 同一个元素隔一帧再绘会换字 (元素被内容缓存复用时动画继续转;
+        // 建元素时取帧的写法会一直停在第一帧)
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        const std::string secondFrame = renderToText(active, 20);
+        XX_TEST_EXPECT_TRUE(hasSpinnerFrame(secondFrame));
+        XX_TEST_EXPECT_TRUE(firstFrame != secondFrame);
 
         auto idle = renderJson(R"([{"kind":"Spinner","active":false}])", ctxFor(20));
         XX_TEST_EXPECT_EQ(measuredLines(idle), size_t{0});
@@ -1483,6 +1495,85 @@ TestResult testTuiUiItems() {
         auto res           = renderJson(R"([{"kind":"Divider"}])", ctx);
         auto text          = renderToText(res, 20);
         XX_TEST_EXPECT_FALSE(screenHas(text, "─")); // 面性风格不画横线
+    }
+
+    // ---------------- 插件内容渲染缓存 ----------------
+    {
+        agentxx::client::UiContentCache cache;
+        const auto*                  doc = cache.find("panel");
+        XX_TEST_EXPECT_TRUE(doc == nullptr); // 还没渲染过
+
+        int builds = 0;
+        auto build = [&](agentxx::client::UiContentRender& out) {
+            ++builds;
+            agentxx::client::UiRenderResult res;
+            agentxx::client::renderItems(
+                pluginxx::ui::parseBlocks(Json::parse(R"([{"kind":"Text","text":"cached"}])")),
+                ctxFor(20),
+                res
+            );
+            for (auto& row : res.rows) {
+                agentxx::client::ScrollItem item;
+                item.element = std::move(row.element);
+                item.hits    = std::move(row.regions);
+                out.items.push_back(std::move(item));
+            }
+        };
+
+        agentxx::client::UiContentKey key;
+        key.rev      = 1;
+        key.width    = 20;
+        key.registry = &cache;
+
+        // 首次 + 相同输入: 只重建一次, 元素指针不变 (滚动容器的高度缓存因此有效)
+        const auto& first = cache.get("panel", key, build);
+        XX_TEST_EXPECT_EQ(builds, 1);
+        XX_TEST_EXPECT_EQ(first.items.size(), size_t{1});
+        const auto* firstElement = first.items.empty() ? nullptr : first.items[0].element.get();
+        const auto& again        = cache.get("panel", key, build);
+        XX_TEST_EXPECT_EQ(builds, 1);
+        XX_TEST_EXPECT_TRUE(!again.items.empty() && again.items[0].element.get() == firstElement);
+        XX_TEST_EXPECT_EQ(cache.buildCount("panel"), uint64_t{1});
+
+        // 任一输入变化: 重建一次 (内容版本 / 宽度 / 表单版本 / 界面版本 / 注册表)
+        auto changed = key;
+        changed.rev  = 2;
+        cache.get("panel", changed, build);
+        XX_TEST_EXPECT_EQ(builds, 2);
+        changed          = key;
+        changed.width    = 30;
+        cache.get("panel", changed, build);
+        XX_TEST_EXPECT_EQ(builds, 3);
+        changed               = key;
+        changed.formVersion   = 1;
+        cache.get("panel", changed, build);
+        XX_TEST_EXPECT_EQ(builds, 4);
+        changed             = key;
+        changed.uiVersion   = 1;
+        cache.get("panel", changed, build);
+        XX_TEST_EXPECT_EQ(builds, 5);
+        changed           = key;
+        changed.registry  = nullptr;
+        cache.get("panel", changed, build);
+        XX_TEST_EXPECT_EQ(builds, 6);
+
+        // 另一份内容各自缓存 (互不影响)
+        int otherBuilds = 0;
+        cache.get("info", key, [&](agentxx::client::UiContentRender&) {
+            ++otherBuilds;
+        });
+        XX_TEST_EXPECT_EQ(otherBuilds, 1);
+        XX_TEST_EXPECT_EQ(cache.get("panel", key, build).items.size(), size_t{1});
+        XX_TEST_EXPECT_EQ(builds, 7); // 回到初始键 -> 重建一次
+        XX_TEST_EXPECT_EQ(otherBuilds, 1);
+        XX_TEST_EXPECT_EQ(cache.buildCount("info"), uint64_t{1});
+
+        // 内容消失: 丢弃缓存
+        cache.erase("panel");
+        XX_TEST_EXPECT_TRUE(cache.find("panel") == nullptr);
+        XX_TEST_EXPECT_EQ(cache.buildCount("panel"), uint64_t{0});
+        cache.get("panel", key, build);
+        XX_TEST_EXPECT_EQ(builds, 8);
     }
 
     return TestResult{g_tui_ui_items_passed, g_tui_ui_items_failed};

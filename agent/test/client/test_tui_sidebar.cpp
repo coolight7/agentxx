@@ -5,7 +5,8 @@
 // - [点击创建] 点击常驻按钮经 ensure 回调创建对应 tab 并自动激活 (内容区出现)
 // - [footer 按钮] 激活带 footer 的 tab 时 footer 内容 (如 "LLM Context" 按钮) 可见
 // - [再点取消] 已激活的常驻 tab 再点一次取消激活, 内容区隐藏
-// - [动态 tab] addTab 的动态 tab 按钮显示于常驻按钮之后, 点击可切换激活
+// - [动态 tab] addTab 的动态 tab 按钮显示于常驻按钮之后, 点击可切换激活,
+//   已激活时再点一次同样取消激活 (与常驻标签一致)
 #include "agentxx-test/client/test_tui_sidebar.h"
 
 #include "agentxx-client/io/tui/components/overlays.h"
@@ -331,6 +332,31 @@ TestResult testTuiSidebar() {
         // 切回 logs
         XX_TEST_EXPECT_TRUE(fx.clickText(screen, "[Logs]"));
         XX_TEST_EXPECT_TRUE(fx.comp->isTabActive(SidebarFixture::kLogTabId));
+    }
+
+    // ---- 场景 5b: 已激活的动态 tab 再点一次取消激活 (与常驻标签行为一致) ----
+    {
+        SidebarFixture fx;
+        fx.comp->addTab("dyn", "Dyn", []() -> std::vector<ScrollItem> {
+            return {
+                ScrollItem{ftxui::text("DYN_CONTENT_MARK"), false}
+            };
+        });
+        XX_TEST_EXPECT_TRUE(fx.comp->isTabActive("dyn"));
+        auto screen = fx.render();
+        XX_TEST_EXPECT_TRUE(screen.find("DYN_CONTENT_MARK") != std::string::npos);
+        // 再点一次: 取消激活, 内容区隐藏, 按钮仍在列表里 (可再点开)
+        XX_TEST_EXPECT_TRUE(fx.clickText(screen, "[Dyn]"));
+        XX_TEST_EXPECT_FALSE(fx.comp->isTabActive("dyn"));
+        auto screen2 = fx.render();
+        XX_TEST_EXPECT_TRUE(screen2.find("DYN_CONTENT_MARK") == std::string::npos);
+        int x = -1, y = -1;
+        XX_TEST_EXPECT_TRUE(SidebarFixture::findText(screen2, "[Dyn]", x, y));
+        // 第三次点击: 重新展开
+        XX_TEST_EXPECT_TRUE(fx.clickText(screen2, "[Dyn]"));
+        XX_TEST_EXPECT_TRUE(fx.comp->isTabActive("dyn"));
+        auto screen3 = fx.render();
+        XX_TEST_EXPECT_TRUE(screen3.find("DYN_CONTENT_MARK") != std::string::npos);
     }
 
     // ---- 场景 6: footer 按内容区可用宽度布局 (不越过右侧 padding / 分隔线) ----

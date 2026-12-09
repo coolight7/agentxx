@@ -342,19 +342,73 @@ void TUIClientAgentIO::removePluginPanelTab(const std::string& id) {
         return;
     }
     sidebar_->removeTab(id);
+    // 内容已不存在: 连同它的渲染缓存一起释放 (元素与 markdown 渲染器)
+    uiContentCache_.erase(std::string{agentxx::plugin::kClientUiSlotPanel} + "|" + id);
     postRedraw();
 }
 
-namespace {} // namespace
+const UiContentRender& TUIClientAgentIO::pluginContentRender(
+    const agentxx::plugin::ClientUiContentView& content,
+    int                                         width,
+    const agentxx::plugin::ClientUiRegistry*    registry
+) {
+    // 缓存键: 插槽 + 内容 id (同一短名可能同时出现在面板与 Info 两个插槽上)
+    const std::string contentKey = content.slot + "|" + content.id;
+
+    UiContentKey inputs;
+    inputs.rev         = content.rev;
+    inputs.width       = width;
+    inputs.uiVersion   = uiContentVersion_;
+    inputs.registry    = registry;
+    // 表单状态版本要在判定缓存前读: 用户改了控件值/勾选/选中项或焦点移动,
+    // 下一帧就要按新状态重建 (控件值由主程序维护, 内容版本不会因此变化)
+    const auto formIt  = pluginForms_.find(content.id);
+    inputs.formVersion = (formIt == pluginForms_.end()) ? 0 : formIt->second.state.version;
+
+    return uiContentCache_.get(contentKey, inputs, [&](UiContentRender& out) {
+        // 表单状态: 按最新描述初始化并保留用户已编辑的值 (含控件状态清理)
+        auto& form = formFor(content.id, content.plugin, pluginxx::ui::parseBlocks(content.parsed));
+
+        agentxx::client::UiRenderCtx rc;
+        rc.theme            = &theme_;
+        rc.width            = width;
+        rc.indent           = 0;
+        rc.plugin           = content.plugin;
+        rc.ownerId          = content.id;
+        rc.registry         = registry;
+        rc.form             = &form.state;
+        rc.collapseExpanded = [this, ownerId = content.id](const std::string& id, bool defaultValue) {
+            return collapseExpanded(ownerId, id, defaultValue);
+        };
+
+        agentxx::client::UiRenderResult res;
+        renderItems(form.items, rc, res);
+
+        size_t lines = 0;
+        out.builders = std::move(res.builders);
+        out.items.reserve(res.rows.size());
+        for (auto& row : res.rows) {
+            lines += std::max<size_t>(1, row.lines);
+            ScrollItem item;
+            item.element = std::move(row.element);
+            item.hits    = std::move(row.regions);
+            out.items.push_back(std::move(item));
+        }
+        // 上报可用尺寸: 值变化时主程序向插件投递 UI_LAYOUT 事件 (插件按宽度重排)。
+        // 只在重建时上报 —— 尺寸由内容与宽度决定, 两者都在缓存键里。
+        if (auto mgr = pluginManager_) {
+            mgr->reportRegionSize(content.id, width, static_cast<int>(lines));
+        }
+    });
+}
 
 std::vector<ScrollItem> TUIClientAgentIO::renderPluginPanel(const std::string& panelId) {
     // UI 线程调用 (侧边栏 tab render 回调); 读取注册表快照 (短锁拷贝 shared_ptr)
     // 内容渲染统一走共享组件层 (ui_components.h): 面板与 Info 段落/装饰/overlay/
     // 中断内容块使用同一实现, 新增组件只需改那一处
-    std::vector<ScrollItem> out;
-    auto                    mgr = pluginManager_;
+    auto mgr = pluginManager_;
     if (!mgr) {
-        return out;
+        return {};
     }
     auto reg = mgr->uiRegistrySnapshot();
     // 内容来源: 声明式注册表 (面板 tab 按同一个内容 id 建)
@@ -362,7 +416,7 @@ std::vector<ScrollItem> TUIClientAgentIO::renderPluginPanel(const std::string& p
     const agentxx::plugin::ClientUiContentView* content
         = uiSnap ? uiSnap->contentOf(agentxx::plugin::kClientUiSlotPanel, panelId) : nullptr;
     if (content == nullptr) {
-        return out;
+        return {};
     }
 
     // 可用宽度: 内容区宽度 (已扣除侧边栏内边距与滚动条占位)
@@ -376,42 +430,9 @@ std::vector<ScrollItem> TUIClientAgentIO::renderPluginPanel(const std::string& p
         avail = sidebar_ ? sidebar_->width() - 4 : 40;
     }
 
-    // 表单状态: 按最新描述初始化并保留用户已编辑的值 (含控件状态清理)
-    auto parsed = pluginxx::ui::parseBlocks(content->parsed);
-    auto& form  = formFor(content->id, content->plugin, std::move(parsed));
-
-    agentxx::client::UiRenderCtx rc;
-    rc.theme            = &theme_;
-    rc.width            = avail;
-    rc.indent           = 0;
-    rc.plugin           = content->plugin;
-    rc.ownerId          = content->id;
-    rc.registry         = reg.get();
-    rc.form             = &form.state;
-    rc.collapseExpanded = [this, ownerId = content->id](const std::string& id, bool defaultValue) {
-        return collapseExpanded(ownerId, id, defaultValue);
-    };
-
-    agentxx::client::UiRenderResult res;
-    renderItems(form.items, rc, res);
-
-    out.reserve(res.rows.size());
-    if (!res.builders.empty()) {
-        sidebarMdBuilders_.push_back(std::move(res.builders));
-    }
-    size_t lines = 0;
-    for (auto& row : res.rows) {
-        lines += std::max<size_t>(1, row.lines);
-        ScrollItem item;
-        item.element = std::move(row.element);
-        item.hits    = std::move(row.regions);
-        out.push_back(std::move(item));
-    }
-    // 上报可用尺寸: 值变化时主程序会向插件投递 UI_LAYOUT 事件 (插件按宽度重排)
-    if (mgr) {
-        mgr->reportRegionSize(content->id, avail, static_cast<int>(lines));
-    }
-    return out;
+    // 复制一份子项: 元素指针是与缓存共用的同一批 (元素本身不重建), 滚动容器的
+    // 高度缓存因此保持有效
+    return pluginContentRender(*content, avail, reg.get()).items;
 }
 
 // ---------------------------------------------------------------------------
@@ -703,12 +724,6 @@ void TUIClientAgentIO::start() {
             // 命中表: 每帧重建 (渲染期登记, 仅存本帧真正渲染出来的可点项;
             // 缩放/滚动/伸缩/隐藏导致坐标与可见性每帧变动)
             shellHits_.beginFrame();
-            // 侧边栏 (面板/Info 段落) 的 markdown 生命周期: 轮换到本帧的新容器,
-            // 保留上一代 (上一帧元素可能仍在滚动容器缓存中)
-            if (sidebarMdBuilders_.size() >= 2) {
-                sidebarMdBuilders_.erase(sidebarMdBuilders_.begin());
-            }
-            sidebarMdBuilders_.emplace_back();
 
             auto mainWidget = vbox({
                 messageList_->Render() | flex,
@@ -1207,6 +1222,8 @@ void TUIClientAgentIO::openSettings() {
         if (messageList_) {
             messageList_->invalidateCache();
         }
+        // 插件内容 (面板 / Info 段落) 的元素按主题色着色: 主题一变整体重建
+        touchUiContentVersion();
         // 日志行缓存: 已按旧主题着色, 整体清空并重置计数,
         // 使 renderLogWindow 下次渲染时按新主题重建全部日志行
         // (仅 clear 不清计数会因行数未变跳过重建, 导致日志侧边栏显示 [Empty])
@@ -1411,6 +1428,8 @@ void TUIClientAgentIO::toggleLogWindow() {
 void TUIClientAgentIO::refreshLanguage() {
     // 界面语言切换: 静态文本按语言缓存的位置逐项刷新 (语言切换频率极低,
     // 全部清理成本可忽略; 其余组件文本在渲染时实时查翻译表, 无需处理)
+    // 插件内容的文案经语言表解析, 语言一变就要按新语言重建
+    touchUiContentVersion();
     if (messageList_) {
         // banner (空状态) 文本随语言缓存: 失效后下次渲染按新语言重建
         messageList_->invalidateCache();
@@ -1601,6 +1620,8 @@ bool TUIClientAgentIO::handleSidebarRegionClick(const ftxui::Mouse& mouse) {
         auto              it  = collapseStates_.find(key);
         const bool        cur = (it == collapseStates_.end()) ? true : it->second;
         collapseStates_[key]  = !cur;
+        // 展开状态是插件内容渲染的一项输入 (内容版本与表单版本都不会变)
+        touchUiContentVersion();
         postRedraw();
         return true;
     }

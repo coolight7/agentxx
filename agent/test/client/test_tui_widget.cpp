@@ -830,6 +830,62 @@ void test_panel_access_point_extended_components() {
     XX_TEST_EXPECT_TRUE(text2.find("a.txt") == std::string::npos);
 }
 
+/// 面板内容渲染缓存: 内容与输入没变时复用上次的元素
+///
+/// 面板内容可能有几十到几百行, 每帧重新解析描述 + 建元素 + 重新测量高度会让
+/// 界面卡顿。这里验证缓存的两个方向:
+/// - 输入没变: 同一批元素指针 (滚动容器的高度缓存因此保持有效)
+/// - 内容变化: 元素重建, 新内容上屏
+void test_panel_content_render_cache() {
+    asio::io_context io;
+    auto             mgr = std::make_shared<WidgetTestManager>(io.get_executor());
+    mgr->setUiAdapter(std::make_shared<WidgetTestUiAdapter>());
+    auto inst = mgr->createInstance("cache_probe");
+    mgr->plugins_.emplace(inst->name, inst);
+
+    const std::string items = R"({"blocks":[
+        {"kind":"Text","text":"first"},
+        {"kind":"Text","text":"second"}
+    ]})";
+    XX_TEST_EXPECT_EQ(
+        registerProbeContent(
+            mgr.get(), inst.get(), "cache_probe.panel", "panel", "Cache", items
+        ),
+        0
+    );
+
+    auto tui = std::make_shared<TUIClientAgentIO>(io.get_executor(), "session");
+    tui->setPluginManager(mgr);
+    tui->refreshRenderContext();
+
+    // 1) 连续两次渲染: 内容与输入都没变 -> 元素指针完全相同 (复用, 不重建)
+    const auto rows1 = tui->renderPluginPanel("cache_probe.panel");
+    const auto rows2 = tui->renderPluginPanel("cache_probe.panel");
+    XX_TEST_EXPECT_EQ(rows1.size(), rows2.size());
+    XX_TEST_EXPECT_EQ(rows1.size(), size_t{2});
+    bool sameElements = rows1.size() == rows2.size();
+    for (size_t i = 0; i < rows1.size() && i < rows2.size(); ++i) {
+        sameElements = sameElements && (rows1[i].element == rows2[i].element);
+    }
+    XX_TEST_EXPECT_TRUE(sameElements);
+
+    // 2) 插件推送新内容: 版本号变化 -> 重建 (元素指针变化, 新内容上屏)
+    const std::string updated = R"({"blocks":[{"kind":"Text","text":"rebuilt"}]})";
+    XX_TEST_EXPECT_EQ(mgr->pushUiContent(inst.get(), "cache_probe.panel", updated), 0);
+    const auto rows3 = tui->renderPluginPanel("cache_probe.panel");
+    XX_TEST_EXPECT_EQ(rows3.size(), size_t{1});
+    bool rebuilt = rows1.empty() || rows3.empty() || (rows1[0].element != rows3[0].element);
+    XX_TEST_EXPECT_TRUE(rebuilt);
+    const auto text = renderScrollItems(rows3, 40, 2);
+    XX_TEST_EXPECT_TRUE(text.find("rebuilt") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(text.find("first") == std::string::npos);
+
+    // 3) 同一内容再渲染两次: 重建后的一批元素又被复用
+    const auto rows4 = tui->renderPluginPanel("cache_probe.panel");
+    XX_TEST_EXPECT_EQ(rows4.size(), rows3.size());
+    XX_TEST_EXPECT_TRUE(!rows3.empty() && rows3[0].element == rows4[0].element);
+}
+
 /// Info 接入点: 插件 Info 段落里的新组件同样上屏 (与面板共用渲染实现)
 void test_info_access_point_extended_components() {
     asio::io_context io;
@@ -1301,6 +1357,7 @@ TestResult testTuiWidget() {
     test_hidden_button_not_clickable();
     test_status_bar_click_actions();
     test_panel_access_point_extended_components();
+    test_panel_content_render_cache();
     test_info_access_point_extended_components();
     test_info_sidebar_context_section();
     test_info_sidebar_session_title();

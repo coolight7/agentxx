@@ -274,6 +274,10 @@ bool SidebarComponent::handleListMouse(const Mouse& mouse) {
                 activeTab_ = tabIx;
                 scrollable_->setStickToBottom(true);
             }
+        } else if (idx == activeTab_) {
+            // 动态 tab 与常驻标签一致: 已激活再点一次取消激活 (内容区隐藏,
+            // 按钮仍留在列表中, 再点一次重新展开)
+            activeTab_ = -1;
         } else {
             activeTab_ = idx;
             scrollable_->setStickToBottom(true);

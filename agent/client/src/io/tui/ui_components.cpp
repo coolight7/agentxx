@@ -171,6 +171,42 @@ std::string_view tuiSpinnerFrame(int64_t frameMs = 90) {
     return kFrames[index];
 }
 
+/// 加载动画的一格 (绘制阶段取帧)
+///
+/// 为什么不在建元素时取帧 (`text(tuiSpinnerFrame())`): 元素一旦被复用 (侧边栏
+/// 的插件内容缓存会跨帧复用元素, 见 [content_cache.h]) 建元素时取的那一帧就会
+/// 一直停在屏幕上, 动画看起来停住了。本节点每次绘制都按墙上时间重新取帧, 因此
+/// 放进会被复用的元素里也能继续转。前景色由外层 `color` 装饰器铺到这一格上。
+class SpinnerGlyphNode : public Node {
+public:
+
+    explicit SpinnerGlyphNode(int64_t frameMs) :
+        frameMs_(frameMs) {}
+
+    void ComputeRequirement() override {
+        requirement_       = Requirement{};
+        requirement_.min_x = 1;
+        requirement_.min_y = 1;
+    }
+
+    void Render(Screen& screen) override {
+        if (box_.IsEmpty()) {
+            return;
+        }
+        screen.CellAt(box_.x_min, box_.y_min).character
+            = std::string{tuiSpinnerFrame(frameMs_)};
+    }
+
+private:
+
+    int64_t frameMs_ = 90;
+};
+
+/// 加载动画元素 (1 列宽; `frameMs` 为描述里的 `intervalMs`, `<= 0` 用缺省值)
+Element spinnerGlyph(int64_t frameMs) {
+    return std::make_shared<SpinnerGlyphNode>(frameMs);
+}
+
 /// 内边距/外边距 → 列 (左右) 与行 (上下); 终端不做像素级留白, 小于半格即消失
 struct Insets {    int left   = 0;
     int right  = 0;
@@ -2281,9 +2317,9 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
         if (!item.active) {
             return rows;
         }
-        // intervalMs 是插件要求的帧间隔 (0 = 缺省值)
+        // intervalMs 是插件要求的帧间隔 (0 = 缺省值); 取帧在绘制阶段, 元素可复用
         pushPlain(
-            text(std::string{tuiSpinnerFrame(item.intervalMs)}) | color(itemColor(item.color, theme)),
+            spinnerGlyph(item.intervalMs) | color(itemColor(item.color, theme)),
             1
         );
         return rows;
@@ -2295,14 +2331,15 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
         if (ctx.collapseExpanded) {
             expanded = ctx.collapseExpanded(item.id, item.expanded);
         }
-        const std::string        title  = textOf(item.title, ctx);
+        const std::string title = textOf(item.title, ctx);
         // 正在跑（loading）时前导标记换成加载动画；仍然可点开/合上。
         // 动画帧后补一个空格，与 `+ ` / `- ` 同宽，标题不会左右跳
-        const std::string        marker = item.loading
-                                              ? std::string{tuiSpinnerFrame()} + " "
-                                              : std::string{expanded ? "- " : "+ "};
-        Element                  header = hbox({
-            text(marker) | color(theme.accentColor),
+        // (动画帧在绘制阶段取, 元素被缓存复用时也继续转)
+        Element marker = item.loading
+                             ? hbox({spinnerGlyph(0), text(" ")})
+                             : text(std::string{expanded ? "- " : "+ "});
+        Element header = hbox({
+            std::move(marker) | color(theme.accentColor),
             text(title) | color(theme.accentColor) | bold,
         });
         std::vector<UiHitRegion> regions;

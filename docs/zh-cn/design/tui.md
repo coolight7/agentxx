@@ -311,6 +311,12 @@ struct UiActionItem {
 - 命中与派发: 侧边栏内容经 `Scrollable::hitTestItem` 定位子项 + 局部坐标后判定区域
   (不用子项内的 `reflect`, 见 3.1); 命中后经 `ClientPluginManager::dispatchAction`
   派发到插件执行线程 (默认 = client io 线程), 二次校验插件存在/启用/实例代次后调用插件回调。
+- **渲染结果按内容缓存** (`content_cache.h` 的 `UiContentCache`, 入口
+  `TUIClientAgentIO::pluginContentRender`): 面板与 Info 等插件内容可能有几十到几百行,
+  每帧重新解析描述 + 建元素 + 重新测量整份高度会让每一帧的开销 ∝ 内容量 (流式输出、
+  加载动画、插件定时刷新时每秒几十帧) —— 面板一打开就明显卡顿。缓存键见 §3.3.3。
+- 加载动画 (`Spinner` / `Collapse.loading`) 的帧在**绘制阶段**取 (`SpinnerGlyphNode`),
+  不在建元素时取: 元素会被上面的内容缓存跨帧复用, 建元素时取帧会让动画定格。
 - 表单: 控件 (checkbox/select/buttons/number/text) 与提交行的状态由主程序维护, 提交经
   动作通道回传 `__submit` (参数 `{"values":{控件 id: 值}}`), 取消回传 `__cancel`,
   `commitOnPick` 的候选项点击即提交。插件不接触 UI 线程, 只收结果。
@@ -1129,6 +1135,25 @@ gpt-oss / harmony 形态的模型以及部分网关转发的 `reasoning_content`
 - 只渲染需要渲染的内容: 主界面在弹窗打开时不渲染 (ModalContainer 已处理);
   侧边栏 tab 未激活时不渲染其内容; 日志 tab 未激活时日志更新不触发重绘,
   并释放已构建的日志渲染树 (重新打开按需重建)。
+- **插件内容 (侧边栏面板 / Info 段落) 按内容缓存渲染结果** (`UiContentCache`, 见
+  [content_cache.h](/agent/client/include/agentxx-client/io/tui/content_cache.h)):
+
+  | 缓存键 | 变化来源 |
+  |---|---|
+  | 内容版本 `ClientUiContentView::rev` | 插件推送新内容 / 内容生成结果到达 |
+  | 可用宽度 | 侧边栏宽度拖拽、终端 resize |
+  | 表单状态版本 `UiFormState::version` | 控件值、勾选态、选中项、焦点移动、校验提示 |
+  | 界面版本 `TUIClientAgentIO::uiContentVersion_` | 主题切换、界面语言切换、折叠展开状态 |
+  | 注册表快照指针 | 插件注册/卸载/重载 (按钮动作绑定按写时复制替换快照) |
+
+  键不变时每帧只把子项列表拷一份 (元素指针相同), `Scrollable` 的高度缓存因此保持
+  有效 —— 每帧成本从"整份内容"降到"视口内子项"。内容变化 (新版本) 才重建一次。
+  缓存项同时持有该批元素与 markdown 渲染器 (`UiContentRender::builders`): 元素内部的
+  容器/链接 Box 指向渲染器, 两者必须同寿命; 面板 tab 关闭时 (`removePluginPanelTab`)
+  一并释放。
+- 加载动画的帧在绘制阶段取 (`ui_components.cpp` 的 `SpinnerGlyphNode`): 缓存会跨帧
+  复用元素, 建元素时取帧会让 `Spinner` / `Collapse.loading` 定格在第一帧。
+  动画的逐帧重绘仍由内容快照的 `hasAnimation` 驱动 (`startUiAnimationTicker`)。
 - 日志环只保留最近 512 行, 超出后淘汰最旧的行; 同一上限用于日志视图 (`TUILogSink`)、
   诊断包日志捕获与 FFI 日志环。
 - 大列表使用 `LazyScrollable`, 让不可见项零成本, 并把"渲染结果的内存估算"用于缓存预算。
@@ -1236,6 +1261,8 @@ UTF-8 字节按旧代码页解码 —— 中文整屏乱码, 且一个中文字�
 | 每帧多次 `Terminal::Size()` (ioctl), 帧中途 resize 可能造成组件间尺寸不一致 | 各组件 | `TUICtx::refreshFrameSize()` 帧首刷新 + `terminalSize()` |
 | 侧边栏 tab 列表维护"可见下标 -> tab 下标"映射表 | `SidebarComponent` | 命中载荷直接携带条目归属 |
 | 状态栏/输入栏/消息列表的按钮点击散落在全局事件处理里 | `agent_tui.cpp` | 各组件自行处理自身区域内点击 (回调在加载时注入) |
+| 插件注册的侧边栏 tab 点击只展开、再点不关闭 (与内置 Info/Logs 行为不一致) | `SidebarComponent::handleListMouse` 的动态 tab 分支缺少"已激活则取消" | 动态 tab 与常驻标签统一: 已激活再点一次取消激活 (内容区隐藏, 按钮保留); 回归测试见 `agentxx_test tui_sidebar` 场景 5b |
+| 打开插件面板后界面明显卡顿: 每帧按整份内容重建 (解析描述 + 建元素 + 重新测量全部子项高度) | `renderPluginPanel` / `renderInfoSidebar` + `Scrollable` 的高度缓存 (元素指针每帧都变) | 插件内容按 `UiContentKey` 缓存渲染结果, 键不变时复用同一批元素 (见 §3.3.3); 加载动画改为绘制阶段取帧; 回归测试见 `agentxx_test tui_widget` 的 `test_panel_content_render_cache` / `tui_ui_items` 的缓存与动画场景 |
 | 上下文弹窗点击消息, 展开/折叠的是"别的消息" (消息多、滚动后尤其明显) | `ContextOverlay` 折叠头命中框 (子项元素内的 `reflect`: 视口外子项残留测量大框) | 改为按 `Scrollable::visibleBoxes()` + 子项->消息下标映射命中 (回归测试见 `agentxx_test tui_context_overlay`) |
 | 设置条目变多或终端过矮时, 末尾条目被裁掉 (看不到也点不到); 之前靠压缩条目间距回避 | `SettingsOverlay` | 条目改为分组显示 (标题只占一行), 内容区限高 + `vscroll_indicator \| yframe` 滚动 (选中项带 `focus` 自动滚入视口, 滚轮 = 上/下移动选中项); 回归测试见 `agentxx_test tui_settings` |
 | 工具消息刚出现时会闪一下非特化内容 (占位提示显示 `[工具] Read · 正在调用工具...`, 工具消息却先显示 `agentxx_filesystem_read · {"path":...}`, 下一帧才"变回来"); 结果到达 (输入特征变化) 时再闪一次原始结果首行 | 折叠头/占位行的工具内容查询 (`queryToolCollapsed` / `queryToolExpanded` + `renderClientToolCollapsed` / `renderClientToolExpanded`) | 两部分内容只在 client io 线程生成, 结果写入语义缓存前是 `pending` 帧。该帧不画 ` · ` (折叠只画名字)、展开体留空, **不拿默认内容顶替**; 同一调用同一部分的上一份内容在输入特征变化的那一帧继续用 —— 因此不会出现"比上一帧信息更少"或"内容消失一帧再回来"; 见 plugins.md §工具特化渲染架构第 6 条; 回归测试见 `agentxx_test tui_tool_header` 的 `testTuiToolHeaderPendingContent` |

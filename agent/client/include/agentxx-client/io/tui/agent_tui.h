@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agentxx-client/config_loader.h"
+#include "agentxx-client/io/tui/content_cache.h"
 #include "agentxx-client/io/tui/framework/modal_container.h"
 #include "agentxx-client/io/tui/framework/tui_context.h"
 #include "agentxx-client/io/tui/framework/tui_settings.h"
@@ -318,7 +319,33 @@ public:
     void removePluginPanelTab(const std::string& id);
 
     /// 渲染插件侧边栏面板内容 (UI 线程; 从 pluginManager UI 注册表快照读取)
+    ///
+    /// 内容与输入没变时复用上一次的元素 (见 [pluginContentRender]): 面板内容可能
+    /// 有几十到几百行, 每帧重建会让每一帧的开销与整份内容成正比, 界面明显卡顿。
     std::vector<ScrollItem> renderPluginPanel(const std::string& panelId);
+
+    /// 渲染 (或复用) 一份插件声明式内容的子项 (面板 / Info 段落共用的唯一入口)
+    ///
+    /// - 输入没变: 直接返回上次的结果 (不解析描述、不建元素)
+    /// - 输入变化: 解析描述 → 按最新描述刷新表单状态 ([formFor]) → 建元素 →
+    ///   上报可用尺寸 (插件据 `agentxx.client.ui_layout` 事件重排内容)
+    /// - 缓存键见 [UiContentKey]: 内容版本 / 可用宽度 / 表单状态版本 / 界面版本
+    ///   ([uiContentVersion_]) / 注册表快照
+    ///
+    /// 返回的引用在下一次同一份内容重建前有效。
+    const UiContentRender& pluginContentRender(
+        const agentxx::plugin::ClientUiContentView& content,
+        int                                         width,
+        const agentxx::plugin::ClientUiRegistry*    registry
+    );
+
+    /// 界面版本 +1: 主题 / 界面语言 / 折叠展开状态变化时调用
+    ///
+    /// 这三类输入会让插件内容的渲染结果变化, 但内容版本 (插件推送) 与表单版本
+    /// 都不会变, 因此要单独记一个版本让内容缓存失效。
+    void touchUiContentVersion() {
+        ++uiContentVersion_;
+    }
 
     /// 渲染 Info 栏内容 (UI 线程; 内置段落 + 插件 Info 段落)
     ///
@@ -450,14 +477,20 @@ public:
     bool collapseExpanded(const std::string& ownerId, const std::string& id, bool defaultValue);
 
     /// 折叠分组展开状态表 (UI 线程独占; 键 = 归属 id + ":" + 组件 id)
+    ///
+    /// 这里是**唯一**的展开状态来源: 翻转后必须调用 [touchUiContentVersion],
+    /// 否则插件内容的渲染缓存不会失效, 界面看起来"点了没反应"。
     std::map<std::string, bool, std::less<>> collapseStates_;
 
-    /// 侧边栏内容 (插件面板 / Info 段落) 的 markdown 渲染器生命周期
+    /// 侧边栏内容 (插件面板 / Info 段落) 的渲染缓存
     ///
-    /// Element 内部的容器/链接 Box 指向 markdown 的 DomBuilder, 必须随元素一同存活;
-    /// 面板与 Info 段落每帧重建元素, 故按"帧"保存: 每帧轮换到新容器并保留上一代
-    /// (上一帧元素可能仍被滚动容器的子项缓存持有)。
-    std::vector<std::vector<std::unique_ptr<markdown::DomBuilder>>> sidebarMdBuilders_;
+    /// 每份内容按 [UiContentKey] 缓存一次渲染产物 (子项元素 + markdown 渲染器),
+    /// 输入没变时每帧直接复用: 元素指针不变, 滚动容器的高度缓存也随之保持有效。
+    /// 缓存项持有元素与渲染器, 元素生命周期与缓存项一致。
+    UiContentCache uiContentCache_;
+
+    /// 界面版本 (见 [touchUiContentVersion]): 主题 / 语言 / 折叠展开状态变化时 +1
+    uint64_t uiContentVersion_ = 0;
 
     /// 插件表单 (面板 / Info 段落 / overlay 的控件): 归属 id → 状态 + 最近一次描述
     ///
