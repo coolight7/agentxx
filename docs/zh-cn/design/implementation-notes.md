@@ -176,7 +176,7 @@ LLM 请求失败**一律重试**，一轮请求的停止条件只有两个：取
 | 层 | 位置 | 做什么 |
 |----|------|--------|
 | 工具 | `execute_command_impl.h` 的 `ensureUtf8Output` | 合法 UTF-8 不动 → 带 BOM 的按 BOM 转 → CJK 代码页系统先按系统代码页转 → 字符集判定猜一次 → 非法字节换 U+FFFD |
-| 插件适配 | `plugin_manager_adapters.cpp` 的 `mapPluginOpResult` | 插件的 `result` 允许非 UTF-8 字节, 在这里转换; 转换失败用 `utf8Repair` |
+| 插件适配 | `plugin_manager_adapters.cpp` 的 `mapPluginOpResult` | 插件的 `result` 允许非 UTF-8 字节, 用 `autoConvertToUtf8WithFix` 转换 (识别不出时 `utf8Repair` 替换坏字节) |
 | 请求前 | `modelcall.cpp` | 逐条 `utf8Repair` 并打 `Message.content is not utf8 available` 日志 (最后一道检查) |
 
 两点注意:
@@ -192,6 +192,14 @@ LLM 请求失败**一律重试**，一轮请求的停止条件只有两个：取
 返回成功、不校验字节, 非法序列会被当成转换成功放行; 现在返回前会再验一遍结果, 判定不出就报失败
 并保持文本不变, 由调用方决定丢弃、按代码页重试还是 repair。
 
+系统调用的错误文本 (`e.what()` / `ec.message()`) 是另一类来源: Windows 的 `FormatMessage`
+按本机代码页给出窄字符串, 中文系统是 GBK。这类文本用 `utilxx_base::autoConvertToUtf8WithFix`
+(`string_util.h`) 转换: 先按 `autoConvertToUtf8` 自动识别编码转换, 识别不出时用 `utf8Repair`
+把坏字节换成 U+FFFD, 返回值一定是合法 UTF-8。
+网络错误文本都走这条路径: `http_client.cpp` 的建连阶段、复用上一次地址时的提示与下载错误,
+`tcp.cpp` 的收发与监听错误, `net_hub.cpp` 交回调用方的错误与日志 —— 日志和错误文本都不会
+再出现乱码。
+
 开销: 常态只有一次线性扫描。debug 构建、8 MB 文本实测:
 
 | 处理 | 耗时 |
@@ -202,9 +210,10 @@ LLM 请求失败**一律重试**，一轮请求的停止条件只有两个：取
 | GBK: 改动前的 uchardet + 转换 | 30.5 s |
 
 合法输出比以前快 (省掉原来每次都要跑的 uchardet), 本地编码输出快两个数量级 —— uchardet
-在"大量高字节"的样本上很慢。插件结果适配层也只调一次 `autoConvertToUtf8` (它自己会先判
-合法性), 不再先扫一遍"有没有非 ASCII"。与输出大小成正比的开销仍是 iconv 转换本身; 30k 字符
-的截断发生在转换之后, 所以一次输出上百 MB 的命令会把整段都处理一遍 (既有行为)。
+在"大量高字节"的样本上很慢。插件结果适配层也只调一次 `autoConvertToUtf8WithFix`
+(其中的 `autoConvertToUtf8` 会先判合法性), 不再先扫一遍"有没有非 ASCII"。与输出大小
+成正比的开销仍是 iconv 转换本身; 30k 字符的截断发生在转换之后, 所以一次输出上百 MB 的
+命令会把整段都处理一遍 (既有行为)。
 
 ## 12. 上游图片输入只接受少数格式
 

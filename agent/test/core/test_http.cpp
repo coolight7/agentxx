@@ -463,9 +463,18 @@ asio::awaitable<void> test_http_client_connect_failure_log() {
         // 默认配置保持原行为: 真正的连接问题要能在日志里看到
         auto result = co_await HttpClient::requestAsync("GET", url, "", "", {}, config);
         XX_TEST_EXPECT_FALSE(result.has_value());
+        // dispatch 只入队: pump 之后 onLog 才会执行
         sink->pump();
         XX_TEST_EXPECT_TRUE(sink->contains("[http] connect"));
         XX_TEST_EXPECT_TRUE(sink->contains("127.0.0.1:1"));
+        // 系统错误文本来自操作系统 (中文 Windows 是 GBK), 日志与交回调用方的
+        // 错误文本都必须是合法 UTF-8, 否则终端和模型请求里都是乱码
+        for (const auto& message : sink->messages) {
+            XX_TEST_EXPECT_TRUE(utilxx_base::utf8GetLengthCheckAvail(message) > 0u);
+        }
+        if (!result.has_value()) {
+            XX_TEST_EXPECT_TRUE(utilxx_base::utf8GetLengthCheckAvail(result.error()) > 0u);
+        }
     }
 
     dispatcher.removeSink(sink);

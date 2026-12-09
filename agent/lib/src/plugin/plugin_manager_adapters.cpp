@@ -25,20 +25,6 @@ namespace plugin {
 
 namespace {
 
-/// 插件给的正文做一次无损编码校正
-/// - `autoConvertToUtf8` 自己会先验一遍: 合法 UTF-8 (含纯 ASCII 的命令行输出) 直接返回,
-///   不做编码探测, 所以这里不需要再列一个 "要不要转" 的前置判断 —— 多扫一遍整段文本
-/// - 猜不出原编码时把非法字节换成 U+FFFD: 模型请求里不能出现非法 UTF-8,
-///   这里保留能读懂的部分, 不整段丢掉
-void normalizeToolResultEncoding(std::string& text) {
-    if (text.empty()) {
-        return;
-    }
-    if (false == utilxx_base::autoConvertToUtf8(text)) {
-        (void)utilxx_base::utf8Repair(text);
-    }
-}
-
 /// 插件 Operation 终态 -> 工具结果
 /// - `OK` / `FAILED` / `CANCELED` 分别对应 `Ok` / `Failed` / `Canceled`
 /// - 结果的两段来自完成包里的帧 (见 `tool_result_frame.h`): 正文是插件给的**原样字节**,
@@ -64,7 +50,9 @@ agentxx::util::ToolResult mapPluginOpResult(pluginxx::PluginOpResult result) {
             toolResult.status = ToolStatus::Failed;
             break;
     }
-    normalizeToolResultEncoding(toolResult.text);
+    // 插件交上来的正文可能仍是本地代码页: 先自动识别转换, 猜不出时把非法字节
+    // 换成 U+FFFD (保留能读懂的部分, 不整段丢掉); 模型请求里不能出现非法 UTF-8
+    (void)utilxx_base::autoConvertToUtf8WithFix(toolResult.text);
     return toolResult;
 }
 

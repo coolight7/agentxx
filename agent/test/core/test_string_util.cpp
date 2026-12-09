@@ -667,6 +667,57 @@ void test_utf8Repair() {
     }
 }
 
+void test_autoConvertToUtf8WithFix() {
+    // 合法 UTF-8 原样保留, 返回 true
+    {
+        std::string english = "The operation completed successfully [system:0]";
+        XX_TEST_EXPECT_TRUE(utilxx_base::autoConvertToUtf8WithFix(english));
+        XX_TEST_EXPECT_EQ(english, "The operation completed successfully [system:0]");
+
+        const std::string chinese = "由于线程退出或应用程序请求，已中止 I/O 操作。 [system:995]";
+        std::string       utf8    = chinese;
+        XX_TEST_EXPECT_TRUE(utilxx_base::autoConvertToUtf8WithFix(utf8));
+        XX_TEST_EXPECT_EQ(utf8, chinese);
+
+        std::string empty;
+        XX_TEST_EXPECT_TRUE(utilxx_base::autoConvertToUtf8WithFix(empty));
+        XX_TEST_EXPECT_TRUE(empty.empty());
+    }
+    // 真实样本: 中文 Windows 的系统消息 (GBK 字节) 要能自动识别并转回原文
+    {
+        std::string gbk
+            = "\xD3\xC9\xD3\xDA\xCF\xDF\xB3\xCC\xCD\xCB\xB3\xF6\xBB\xF2\xD3\xA6\xD3\xC3"
+              "\xB3\xCC\xD0\xF2\xC7\xEB\xC7\xF3\xA3\xAC\xD2\xD1\xD6\xD0\xD6\xB9\x20\x49"
+              "\x2F\x4F\x20\xB2\xD9\xD7\xF7\xA1\xA3\x20\x5B\x73\x79\x73\x74\x65\x6D\x3A"
+              "\x39\x39\x35\x5D";
+        const std::string want
+            = "由于线程退出或应用程序请求，已中止 I/O 操作。 [system:995]";
+        const bool converted = utilxx_base::autoConvertToUtf8WithFix(gbk);
+        XX_TEST_EXPECT_TRUE(converted);
+        XX_TEST_EXPECT_TRUE(utilxx_base::utf8GetLengthCheckAvail(gbk) > 0u);
+        XX_TEST_EXPECT_EQ(gbk, want);
+    }
+    // 长一点的 GBK 中文: 同样要转对, ASCII 部分保持原样
+    {
+        std::string gbk;
+        for (int i = 0; i < 8; ++i) {
+            gbk += std::string("\xD6\xD0\xCE\xC4", 4); // "中文" 的 GBK 字节
+        }
+        gbk += " [system:995]";
+        const bool converted = utilxx_base::autoConvertToUtf8WithFix(gbk);
+        XX_TEST_EXPECT_TRUE(converted);
+        XX_TEST_EXPECT_TRUE(utilxx_base::utf8GetLengthCheckAvail(gbk) > 0u);
+        XX_TEST_EXPECT_TRUE(gbk.find(" [system:995]") != std::string::npos);
+        XX_TEST_EXPECT_EQ(gbk, "中文中文中文中文中文中文中文中文 [system:995]");
+    }
+    // 判断不出编码时也不能放行坏字节: repair 之后仍然是合法 UTF-8
+    {
+        std::string junk("\xFF\xFF\xFF", 3);
+        (void)utilxx_base::autoConvertToUtf8WithFix(junk);
+        XX_TEST_EXPECT_TRUE(utilxx_base::utf8GetLengthCheckAvail(junk) > 0u);
+    }
+}
+
 void test_compareExtend_pinyin() {
     // 中文拼音比较依赖全局 s_pinyinCallback; 设置后测试并恢复
     auto oldCallback              = utilxx_base::s_pinyinCallback;
@@ -1152,6 +1203,7 @@ TestResult testStringUtil() {
     test_convertCharset();
     test_utf8Check();
     test_utf8Repair();
+    test_autoConvertToUtf8WithFix();
     test_compareExtend_pinyin();
     test_toUpperLower();
     test_charOps();

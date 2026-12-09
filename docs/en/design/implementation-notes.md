@@ -207,7 +207,7 @@ Three layers handle it; dropping any one of them lets invalid bytes reach the mo
 | Layer | Where | What it does |
 |-------|-------|--------------|
 | Tool | `ensureUtf8Output` in `execute_command_impl.h` | valid UTF-8 untouched -> BOM-based conversion -> on CJK code pages convert by the system code page first -> one charset-detection guess -> invalid bytes become U+FFFD |
-| Plugin adapter | `mapPluginOpResult` in `plugin_manager_adapters.cpp` | a plugin `result` may hold non-UTF-8 bytes; conversion happens here, and `utf8Repair` is the fallback |
+| Plugin adapter | `mapPluginOpResult` in `plugin_manager_adapters.cpp` | a plugin `result` may hold non-UTF-8 bytes; `autoConvertToUtf8WithFix` converts it (the `utf8Repair` step replaces bad bytes when detection fails) |
 | Before the request | `modelcall.cpp` | `utf8Repair` per message plus the `Message.content is not utf8 available` log (the last check) |
 
 Two things to keep in mind:
@@ -228,6 +228,15 @@ success without checking any byte when the source and target encoding were both 
 so invalid sequences passed through as "converted". It now validates the result and reports failure
 without touching the text, leaving the caller to discard, retry with a code page, or repair.
 
+Error text from system calls (`e.what()` / `ec.message()`) is another source: on Windows,
+`FormatMessage` returns a narrow string in the system code page (GBK on a Chinese system).
+Convert it with `utilxx_base::autoConvertToUtf8WithFix` (`string_util.h`): it runs the charset
+detection of `autoConvertToUtf8` first and, when that fails, `utf8Repair` replaces the bad bytes
+with U+FFFD, so the result is always valid UTF-8. All network error paths use it: the connect
+stage, the notice about reusing the last known addresses and download errors in `http_client.cpp`,
+send/receive and listen errors in `tcp.cpp`, and the errors and log lines of `net_hub.cpp`, so
+neither the log nor the error text handed back to the caller is garbled any more.
+
 Cost: the common case is a single linear scan. Measured on a debug build with 8 MB of text:
 
 | Work | Time |
@@ -239,10 +248,11 @@ Cost: the common case is a single linear scan. Measured on a debug build with 8 
 
 Valid output is faster than before (the uchardet pass on every output is gone) and local-encoding
 output is two orders of magnitude faster, because uchardet is very slow on samples full of high
-bytes. The plugin result adapter also calls `autoConvertToUtf8` once (it checks validity itself)
-instead of scanning for non-ASCII first. What still scales with output size is the iconv conversion
-itself; the 30k-character truncation happens after conversion, so a command that prints hundreds of
-MB is processed in full (existing behaviour).
+bytes. The plugin result adapter also calls `autoConvertToUtf8WithFix` once (its
+`autoConvertToUtf8` step checks validity itself) instead of scanning for non-ASCII first. What
+still scales with output size is the iconv conversion itself; the 30k-character truncation
+happens after conversion, so a command that prints hundreds of MB is processed in full
+(existing behaviour).
 
 ## 12. Upstream Image Input Accepts Only a Few Formats
 

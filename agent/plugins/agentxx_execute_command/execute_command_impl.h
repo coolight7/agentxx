@@ -528,9 +528,9 @@ inline bool isCjkCodePage(unsigned int codePage) {
 /// 3. CJK 代码页系统: 先按系统代码页转 —— 语法错误在包装脚本执行前就由 PowerShell
 ///    自己写出, 原生工具的中文也按控制台代码页写原始字节 (见 execute_command_env.h
 ///    的 [systemCodePages]);
-/// 4. 其它情况: 让 autoConvertToUtf8 猜一次 (Big5 / Shift-JIS 等);
-/// 5. 仍然不行: 把非法字节换成 U+FFFD, 保留能读懂的部分 (不整段丢弃,
-///    否则模型看不到命令到底报了什么错)。
+/// 4. 前面都转不出: 让 autoConvertToUtf8 猜一次 (Big5 / Shift-JIS 等), 仍不行就
+///    把非法字节换成 U+FFFD (autoConvertToUtf8WithFix), 保留能读懂的部分
+///    (不整段丢弃, 否则模型看不到命令到底报了什么错)。
 ///
 /// 第 3 步必须在第 4 步之前: 命令输出多是"大量 ASCII + 少量本地编码", uchardet
 /// 在这种样本上经常认错 (实测把 GBK 的"中文测试"判成 KOI8-R, 转出一串西里尔字母),
@@ -560,13 +560,18 @@ inline void ensureUtf8Output(std::string& text) {
     };
     const auto pages               = systemCodePages();
     const bool preferCodePageFirst = isCjkCodePage(pages.oem) || isCjkCodePage(pages.ansi);
-    if (preferCodePageFirst && (tryCodePage(pages.oem) || tryCodePage(pages.ansi))) {
+    if (preferCodePageFirst) {
+        if (tryCodePage(pages.oem) || tryCodePage(pages.ansi)) {
+            return;
+        }
+        // 代码页也转不出: 让字符集判定再试一次, 仍不行就把坏字节换成 U+FFFD
+        (void)utilxx_base::autoConvertToUtf8WithFix(text);
         return;
     }
     if (utilxx_base::autoConvertToUtf8(text)) {
         return;
     }
-    if (false == preferCodePageFirst && (tryCodePage(pages.oem) || tryCodePage(pages.ansi))) {
+    if (tryCodePage(pages.oem) || tryCodePage(pages.ansi)) {
         return;
     }
     (void)utilxx_base::utf8Repair(text);
