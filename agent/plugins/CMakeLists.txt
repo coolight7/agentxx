@@ -45,6 +45,7 @@ option(AGENTXX_ENABLE_PLUGIN_RAG_SEARCH "Build agentxx_rag_search plugin (embedd
 option(AGENTXX_ENABLE_PLUGIN_LLM_UNCENSORED "Build agentxx_llm_uncensored plugin (extra system prompt injection)." ON)
 option(AGENTXX_ENABLE_PLUGIN_CHATBOT "Build agentxx_chatbot plugin (chat platform bridge, QQ first)." ON)
 option(AGENTXX_ENABLE_PLUGIN_PADDLE_OCR "Build agentxx_paddle_ocr plugin (local PaddleOCR text recognition)." ON)
+option(AGENTXX_ENABLE_PLUGIN_MEDIAXX "Build agentxx_mediaxx plugin (attachment format convert/detect via ffmpeg)." ON)
 # 三个 ggml 推理工程一起编译很慢，默认关闭；子模块未初始化时插件自身会跳过
 option(AGENTXX_ENABLE_PLUGIN_GGML "Build agentxx_ggml plugin (llama.cpp + audio.cpp + stable-diffusion.cpp)." OFF)
 
@@ -352,6 +353,8 @@ agentxx_load_plugin(agentxx_chatbot AGENTXX_ENABLE_PLUGIN_CHATBOT)
 agentxx_load_plugin(agentxx_llm_uncensored AGENTXX_ENABLE_PLUGIN_LLM_UNCENSORED)
 # 本地 OCR (PP-OCRv6 ONNX + 可选 PaddleOCR-VL 文档 markdown)
 agentxx_load_plugin(agentxx_paddle_ocr AGENTXX_ENABLE_PLUGIN_PADDLE_OCR)
+# 媒体工具 (ffmpeg 转格式 / ffprobe 识别): 附件功能埋点的实现方, 只有 Windows 产物
+agentxx_load_plugin(agentxx_mediaxx AGENTXX_ENABLE_PLUGIN_MEDIAXX)
 # 本地文本 / 音频 / 图像推理 (llama.cpp + audio.cpp + stable-diffusion.cpp)
 agentxx_load_plugin(agentxx_ggml AGENTXX_ENABLE_PLUGIN_GGML)
 

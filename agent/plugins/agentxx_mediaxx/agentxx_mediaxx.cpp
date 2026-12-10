@@ -8,6 +8,8 @@
 ///   进程内调用 libmediaxx 的命令行入口, 取消走库自己的 fftools 取消;
 /// - 工具 `mediaxx_audio_visualization` / `mediaxx_analyse_audio_chorus` /
 ///   `mediaxx_analyse_picture_color`: 频谱波形、副歌区间、封面主色;
+/// - 功能埋点 `agentxx.agent.media.prepare` / `.media.detect`: 附件投递前的格式转换与
+///   类型识别 (bmp 一类格式转 png、音频转 mp3、按内容识别 MIME);
 /// - 同名的 8 条能力 (短名, 主程序补 `plugin.agentxx_mediaxx.`), 供其它插件与
 ///   脚本调用。
 ///
@@ -17,9 +19,11 @@
 ///
 /// 配置来自插件参数 (yaml `plugin.list[].args`), 挂载参数可覆盖, 见 `mediaxx_config.h`。
 #include "agentxx/plugin/api/agent_plugin_kit.h"
+#include "agentxx/plugin/api/agentxx_point_ids.h"
 #include "utilxx_base/json.h"
 
 #include "mediaxx_config.h"
+#include "mediaxx_attachment.h"
 #include "mediaxx_library.h"
 #include "mediaxx_ops.h"
 #include "mediaxx_paths.h"
@@ -870,6 +874,40 @@ static asio::awaitable<void> mountSetupAsync(
             );
         }
     }
+
+    // ---- 附件格式准备 / 识别 (功能埋点) ----
+    // - 阻塞体在主程序工作池线程上跑, libmediaxx 的调用再排到插件自己的队列;
+    // - 库不可用就回 `{}` (没意见), 主程序按扩展名判断后原样发送。
+    co_await providePointAsync(
+        ctx,
+        ref,
+        agentxx::plugin::points::MediaPrepare,
+        [config](MediaxxPluginCtx& c, std::string_view payload) -> asio::awaitable<std::string> {
+            const std::string copy{payload};
+            co_return co_await offloadAsync(c, [&c, copy]() -> std::string {
+                if (!c.library) {
+                    return std::string{"{}"};
+                }
+                return mx::prepareAttachmentValue(*c.library, c.dataDir, copy);
+            });
+        },
+        PointImplOptions{.timeoutMs = 30000, .ownerTag = "attachment"}
+    );
+    co_await providePointAsync(
+        ctx,
+        ref,
+        agentxx::plugin::points::MediaDetect,
+        [](MediaxxPluginCtx& c, std::string_view payload) -> asio::awaitable<std::string> {
+            const std::string copy{payload};
+            co_return co_await offloadAsync(c, [&c, copy]() -> std::string {
+                if (!c.library) {
+                    return std::string{"{}"};
+                }
+                return mx::detectAttachmentValue(*c.library, copy);
+            });
+        },
+        PointImplOptions{.timeoutMs = 10000, .ownerTag = "attachment"}
+    );
     co_return;
 }
 

@@ -34,6 +34,7 @@ endforeach ()
 
 set(_MEDIAXX_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/agentxx_mediaxx.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/mediaxx_attachment.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/mediaxx_config.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/mediaxx_library.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/mediaxx_ops.cpp

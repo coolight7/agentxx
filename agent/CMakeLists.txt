@@ -111,6 +111,8 @@ option(AGENTXX_ENABLE_PLUGIN_RAG_SEARCH "Build agentxx_rag_search plugin (embedd
 option(AGENTXX_ENABLE_PLUGIN_LLM_UNCENSORED "Build agentxx_llm_uncensored plugin (extra system prompt injection)." ON)
 option(AGENTXX_ENABLE_PLUGIN_CHATBOT "Build agentxx_chatbot plugin (chat platform bridge, QQ first)." ON)
 option(AGENTXX_ENABLE_PLUGIN_PADDLE_OCR "Build agentxx_paddle_ocr plugin (local PaddleOCR text recognition)." ON)
+# 媒体工具插件: 附件格式转换与识别 (media.prepare / media.detect), 只在 Windows 有产物
+option(AGENTXX_ENABLE_PLUGIN_MEDIAXX "Build agentxx_mediaxx plugin (attachment format convert/detect via ffmpeg)." ON)
 # 可选内置合并编译: 启用的插件源文件直接编译进 libagentxx, 运行期无需插件
 # 动态库 (无 dlopen; 适合嵌入式/单文件分发)。
 # 
@@ -992,6 +994,7 @@ set(_AGENTXX_COMMON_CMAKE_ARGS
     -DAGENTXX_ENABLE_PLUGIN_RAG_SEARCH=${AGENTXX_ENABLE_PLUGIN_RAG_SEARCH}
     -DAGENTXX_ENABLE_PLUGIN_LLM_UNCENSORED=${AGENTXX_ENABLE_PLUGIN_LLM_UNCENSORED}
     -DAGENTXX_ENABLE_PLUGIN_CHATBOT=${AGENTXX_ENABLE_PLUGIN_CHATBOT}
+    -DAGENTXX_ENABLE_PLUGIN_MEDIAXX=${AGENTXX_ENABLE_PLUGIN_MEDIAXX}
     "-DAGENTXX_PLUGIN_BUILTIN_LIST=${AGENTXX_PLUGIN_BUILTIN_LIST}"
 
     "-DAGENTXX_EXEC_INSTALL_PREFIX=${AGENTXX_EXEC_INSTALL_PREFIX}"
