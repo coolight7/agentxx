@@ -106,14 +106,15 @@ asio::awaitable<bool> waitFor(std::function<bool()> cond, int timeoutMs = 3000) 
 }
 
 // ===========================================================================
-// 1. 声明表: 两边都声明, 缓存策略与类型相符
+// 1. 声明表: 取值点只有能力面, 通知点只有频道面
 // ===========================================================================
 asio::awaitable<void> test_point_declarations() {
     auto f = co_await makeFixture();
 
     for (const auto id : points::kNotifyPoints) {
         const std::string key{id};
-        XX_TEST_EXPECT_TRUE(f.mgr->capabilities()->declares(key));
+        // 通知点只声明频道, 不开放实现行
+        XX_TEST_EXPECT_FALSE(f.mgr->capabilities()->declares(key));
         XX_TEST_EXPECT_TRUE(f.mgr->broadcasts()->declares(key));
         const auto* decl = f.mgr->broadcasts()->declOf(key);
         XX_TEST_EXPECT_TRUE(decl != nullptr);
@@ -125,15 +126,9 @@ asio::awaitable<void> test_point_declarations() {
     }
     for (const auto id : points::kValuePoints) {
         const std::string key{id};
+        // 取值点只声明能力, 没有同名频道
         XX_TEST_EXPECT_TRUE(f.mgr->capabilities()->declares(key));
-        XX_TEST_EXPECT_TRUE(f.mgr->broadcasts()->declares(key));
-        const auto* decl = f.mgr->broadcasts()->declOf(key);
-        XX_TEST_EXPECT_TRUE(decl != nullptr);
-        if (decl != nullptr) {
-            // 取值型: 保留当前值, 订阅时先推一次
-            XX_TEST_EXPECT_TRUE(decl->cache == pluginxx::BroadcastCache_e::Latest);
-            XX_TEST_EXPECT_TRUE(decl->pushOnSubscribe);
-        }
+        XX_TEST_EXPECT_FALSE(f.mgr->broadcasts()->declares(key));
     }
     // 能力侧是 `impls: many` + `merge: first` 的形状 (第一个给出非空结果的行生效)
     const auto info = f.mgr->capabilities()->infoJson(std::string{points::ContextSummarize});
@@ -177,7 +172,7 @@ asio::awaitable<void> test_point_broadcast_face() {
     );
     XX_TEST_EXPECT_TRUE(token != 0);
 
-    f.mgr->publishPoint(points::ToolEnd, {}, R"({"tool":"agentxx_filesystem_read","status":"ok"})");
+    f.mgr->publishPoint(points::ToolEnd, R"({"tool":"agentxx_filesystem_read","status":"ok"})");
     XX_TEST_EXPECT_TRUE(co_await waitFor([&]() { return !got.empty(); }));
     XX_TEST_EXPECT_EQ(got.size(), size_t{1});
     if (!got.empty()) {
@@ -188,17 +183,16 @@ asio::awaitable<void> test_point_broadcast_face() {
 }
 
 // ===========================================================================
-// 4. 取值型频道保留当前值
+// 4. 取值点没有频道: 往它上面发布会失败
 // ===========================================================================
-asio::awaitable<void> test_point_value_cache() {
+asio::awaitable<void> test_point_value_has_no_channel() {
     auto              f = co_await makeFixture();
     const std::string topic{points::ContextSummarize};
-    // 还没写过: 读不到值
+    // 取值点没声明同名频道: 读不到值, 发布也不受理
     std::string value;
     XX_TEST_EXPECT_FALSE(f.mgr->broadcasts()->read(topic, &value));
-    f.mgr->publishPoint(topic, {}, R"({"targetTokens":1000})");
-    XX_TEST_EXPECT_TRUE(f.mgr->broadcasts()->read(topic, &value));
-    XX_TEST_EXPECT_TRUE(value.find("1000") != std::string::npos);
+    f.mgr->publishPoint(topic, R"({"targetTokens":1000})");
+    XX_TEST_EXPECT_FALSE(f.mgr->broadcasts()->read(topic, &value));
     co_return;
 }
 
@@ -229,7 +223,7 @@ asio::awaitable<TestResult> run_plugin_point_tests() {
     co_await test_point_declarations();
     co_await test_point_without_impl();
     co_await test_point_broadcast_face();
-    co_await test_point_value_cache();
+    co_await test_point_value_has_no_channel();
     co_await test_app_capability_declarations();
     co_return TestResult{g_pp_passed, g_pp_failed};
 }

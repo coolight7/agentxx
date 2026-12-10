@@ -331,8 +331,8 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
         if (caps != nullptr && caps->register_capability != nullptr
             && caps->unregister_capability != nullptr) {
             const auto pointId = agentxx::plugin::PluginStringView::from(
-                agentxx::plugin::points::ToolEnd.data(),
-                agentxx::plugin::points::ToolEnd.size()
+                agentxx::plugin::points::ContextCountTokens.data(),
+                agentxx::plugin::points::ContextCountTokens.size()
             );
             PluginxxCapabilitySpec spec{};
             spec.version     = PLUGINXX_API_VERSION;
@@ -362,7 +362,7 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
             );
             XX_TEST_EXPECT_TRUE(regOp.ok());
 
-            const auto pointIdSv = agentxx::plugin::points::ToolEnd;
+            const auto pointIdSv = agentxx::plugin::points::ContextCountTokens;
             // A 上: 实现行给出结果
             const auto valueA = co_await host->emitPoint("agent_a", pointIdSv, "{}");
             XX_TEST_EXPECT_TRUE(valueA.has_value());
@@ -392,7 +392,7 @@ asio::awaitable<TestResult> run_plugin_host_mount_tests() {
     // ================= 8. 事件订阅按挂载分开 =================
     {
         // example_plugin 在 mount 里订阅三处: 自己的演示频道、client 下行主题,
-        // 以及通知型功能埋点 `agentxx.agent.point.tool.end` —— 每个挂载各一份 (作用域标识区分)
+        // 以及通知型功能埋点 `agentxx.agent.notify.tool.end` —— 每个挂载各一份 (作用域标识区分)
         const size_t subA = subscriptionsOf(*inst, "agent_a");
         const size_t subB = subscriptionsOf(*inst, "agent_b");
         XX_TEST_EXPECT_EQ(subA, size_t{3});

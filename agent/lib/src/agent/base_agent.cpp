@@ -452,6 +452,17 @@ asio::awaitable<void> BaseAgent::init() {
                     co_return co_await ctx->pluginManager->emitPoint(agentId, pointId, payloadJson);
                 }
             );
+            // 插件层是否已有实现行: 没有实现行时不必把请求序列化后发过去
+            agentContext->features->setPluginImplProbe(
+                [weakCtx](std::string_view pointId) -> bool {
+                    auto ctx = weakCtx.lock();
+                    if (nullptr == ctx || nullptr == ctx->pluginManager) {
+                        return false;
+                    }
+                    auto capabilities = ctx->pluginManager->capabilities();
+                    return capabilities != nullptr && capabilities->has(pointId);
+                }
+            );
             co_return;
         },
         .rollback =

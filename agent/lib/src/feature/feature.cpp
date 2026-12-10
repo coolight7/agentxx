@@ -469,6 +469,14 @@ void PointBase::setPluginEmitter(PluginEmitFn fn) {
     pluginEmit_ = std::move(fn);
 }
 
+void PointBase::setPluginImplProbe(PluginImplProbe fn) {
+    pluginImplProbe_ = std::move(fn);
+}
+
+bool PointBase::hasPluginImpl() const {
+    return pluginImplProbe_ ? pluginImplProbe_(id_) : false;
+}
+
 asio::awaitable<ChainOutcome> PointBase::runPluginLayer(const ChainEnv& env) {
     ChainOutcome out;
     out.error   = CallError::NoImpl;
@@ -478,7 +486,7 @@ asio::awaitable<ChainOutcome> PointBase::runPluginLayer(const ChainEnv& env) {
     }
 
     // 插件层 = 框架能力表里的实现行: 排序 / 作用域过滤 / 超时 / 合并都由平台做
-    // 发出去的 id 是插件面的功能埋点 id (`agentxx.agent.point.*`), 不是库内点 id
+    // 发出去的 id 就是点 id (取值点的能力 id 与点 id 是同一份字符串)
     const std::string& emitId = pluginPointId_.empty() ? id_ : pluginPointId_;
     // 入参: 库内的两份 JSON (`args` / `request`) 包成一个对象发出去, 插件按名取;
     // 只给一份时另一份不出现 (插件侧不必区分"空"与"没有")
@@ -960,6 +968,8 @@ utilxx_base::Json PointBase::listJson() const {
 
 JsonProvidePoint::JsonProvidePoint(std::string id, PointOptions opts, std::string origin) :
     PointBase(std::move(id), PointType::Provide, std::move(opts)) {
+    // 插件点天生有插件面: 插件登记实现行给它值
+    opts_.pluginFace = true;
     setOrigin(std::move(origin));
 }
 

@@ -1,5 +1,5 @@
 ///
-/// 通知型功能埋点的派发 —— 7 处调用点各发一次广播 (`agentxx.agent.point.*`)
+/// 通知型功能埋点的派发 —— 7 处调用点各发一次广播 (`agentxx.agent.notify.*`)
 ///
 /// 插件参与方式只有一种: **订阅同名频道**。主程序侧只保留一个派发器
 /// (中间件句柄 `plugin_points`, 建挂载时挂上), 它把每个调用点转成一次广播。
@@ -403,7 +403,7 @@ asio::awaitable<void> test_dispatch_without_subscriber() {
     XX_TEST_EXPECT_TRUE(true);
 
     // 空 agentId 的派发 (只发通知面) 也不崩
-    f.mgr->publishPoint(agentxx::plugin::points::TurnStart, std::string{}, "{}");
+    f.mgr->publishPoint(agentxx::plugin::points::TurnStart, "{}");
     XX_TEST_EXPECT_TRUE(true);
     co_await teardown(f);
 }
@@ -647,7 +647,7 @@ asio::awaitable<void> test_manifest_per_mount() {
 // ===========================================================================
 
 asio::awaitable<TestResult> run_plugin_dispatch_tests() {
-    TEST_INFO << "[plugin_dispatch] 通知型功能埋点派发 (agentxx.agent.point.*)" << std::endl;
+    TEST_INFO << "[plugin_dispatch] 通知型功能埋点派发 (agentxx.agent.notify.*)" << std::endl;
     try {
         co_await test_point_manifest();
         co_await test_dispatch_payload_per_point();

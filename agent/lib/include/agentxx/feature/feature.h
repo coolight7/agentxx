@@ -118,6 +118,12 @@ struct PointOptions {
     size_t maxBytes = 0;
     /// 等单个插件实现的超时 (毫秒; 0 = 不限, 默认)
     int32_t implTimeoutMs = 0;
+    /// 这个点对插件开放 (插件登记实现行给它值)
+    ///
+    /// - true: 插件层已有实现行时 `ask` 会生成请求 JSON 发给它; 没有实现行时不生成
+    ///   (长上下文下序列化一笔开销不小)
+    /// - false: 只问本点自己登记的实现与核心实现
+    bool pluginFace = false;
 };
 
 /// 实现在运行期收到的调用上下文 (核心实现直接拿到它)
@@ -320,8 +326,8 @@ public:
 
     /// 插件面功能埋点 id (实现行登记在这个 id 上; 空 = 用点自己的 id)
     ///
-    /// 点的 `id` 是库内名字 (`agentxx.agent.context.*`), 插件面的功能埋点 id 是另一个
-    /// 段 (`agentxx.agent.point.*`, 见 `agentxx_point_ids.h`): 两者由声明处配对。
+    /// 取值点的点 id 就是它的能力 id (同一份字符串), 所以通常留空;
+    /// 只有需要另起一个名字时才用 (插件自己声明的点)。
     const std::string& pluginPointId() const noexcept;
     void               setPluginPointId(std::string id);
 
@@ -361,6 +367,18 @@ public:
 
     /// 设置插件层入口 (来自 `PluginManager::emitPoint`; 空 = 没有插件层)
     void setPluginEmitter(PluginEmitFn fn);
+
+    /// 插件层是否已登记实现行的查询入口 (由注册表在主程序侧设置)
+    ///
+    /// - 用途: 插件层没有实现行时不必把请求序列化后发过去;
+    /// - 空 = 不知道, 按"没有"处理 (只在本点自己登记过实现时才生成请求)。
+    using PluginImplProbe = std::function<bool(std::string_view pointId)>;
+
+    /// 设置插件实现行查询入口 (来自 `PluginManager::capabilities()->has`)
+    void setPluginImplProbe(PluginImplProbe fn);
+
+    /// 插件层现在是否有实现行 (没接查询入口时返回 false)
+    bool hasPluginImpl() const;
 
     /// 插件层实现条数
     size_t implCount() const noexcept;
@@ -463,6 +481,9 @@ protected:
 
     /// 主程序侧插件层入口 (空 = 没装插件管理器)
     PluginEmitFn pluginEmit_;
+
+    /// 插件实现行查询入口 (空 = 按"没有"处理)
+    PluginImplProbe pluginImplProbe_;
 
     /// 清单里的一条实现 (插件层与核心层共用一份展示形状)
     struct ImplView {
@@ -696,11 +717,11 @@ private:
         CoreImplFn  fn;
     };
 
-    /// 填请求: 强类型指针给核心实现用; 请求 JSON 只在存在插件层实现时才生成
-    /// (没有插件实现时省掉整段请求的序列化, 热路径上很值钱)
+    /// 填请求: 强类型指针给核心实现用; 请求 JSON 只在插件层真会收到时生成
+    /// (插件层没有实现行时省掉整段请求的序列化, 长上下文下这笔开销不小)
     void fillRequest(ResolveRequest& rr, const TReq& req) const {
         rr.typedRequest = &req;
-        if (implCount() > 0) {
+        if (implCount() > 0 || (opts_.pluginFace && hasPluginImpl())) {
             rr.requestJson = Codec<TReq>::toJson(req);
             rr.argsJson    = rr.requestJson;
         }

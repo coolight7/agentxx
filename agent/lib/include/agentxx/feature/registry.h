@@ -84,6 +84,12 @@ public:
     ///   本点自己登记的实现与核心实现。
     void setPluginEmitter(PointBase::PluginEmitFn fn);
 
+    /// 设置插件实现行查询入口 (主程序侧: `PluginManager::capabilities()->has`)
+    ///
+    /// - 用途: 插件层没有实现行时不必把请求序列化后发过去;
+    /// - 对已声明的点与之后声明的点都生效。
+    void setPluginImplProbe(PointBase::PluginImplProbe fn);
+
     /// 按 id 取点 (不存在返回 nullptr)
     PointBase* find(std::string_view id) const;
 
@@ -131,6 +137,8 @@ private:
     std::map<std::string, PointBase*, std::less<>> byId_;
     /// 插件层入口 (主程序设置; 空 = 没有插件层)
     PointBase::PluginEmitFn                        pluginEmit_;
+    /// 插件实现行查询入口 (主程序设置; 空 = 按"没有"处理)
+    PointBase::PluginImplProbe                     pluginImplProbe_;
 };
 
 } // namespace feature

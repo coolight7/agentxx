@@ -14,7 +14,7 @@
 /// 另含一个异步形态的实现行 (`plugin.example_feature.slow`): 用 kit 协程原语
 /// (`co_await sleep`) 等待, 由插件协程驱动桥推进 (与 tool 的写法一致)。
 ///
-/// 还演示**订阅通知型功能埋点**: 订阅 `agentxx.agent.point.turn.start`, 只关心"发生了"。
+/// 还演示**订阅通知型功能埋点**: 订阅 `agentxx.agent.notify.turn.start`, 只关心"发生了"。
 #include "agentxx/plugin/api/agentxx_point_ids.h"
 #include "agentxx/plugin/api/plugin_api.h"
 #include "agentxx/plugin/api/plugin_guard.h"
@@ -270,7 +270,7 @@ static asio::awaitable<void>
     }
 
     // 4. 只想"知道某个点发生了"就不必登记实现: 订阅同名广播频道即可
-    //    (通知型功能埋点 `agentxx.agent.point.*` 由主程序声明, 插件只订阅)
+    //    (通知型功能埋点 `agentxx.agent.notify.*` 由主程序声明, 插件只订阅)
     //    - 一个插件可能同时挂在多个 agent 上: 载荷里带 `agentId`, 订阅侧自己过滤
     //    - 订阅跟着实例走: 禁用/卸载时由主程序自动退订
     if (ctx.iface.broadcasts && ctx.iface.broadcasts->subscribe_broadcast) {

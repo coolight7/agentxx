@@ -7,7 +7,6 @@
 #include "agentxx/feature/points.h"
 
 #include "agentxx/feature/registry.h"
-#include "agentxx/plugin/api/agentxx_point_ids.h"
 #include "agentxx/util/exception.h"
 #include "fmt/format.h"
 
@@ -278,9 +277,10 @@ ContextPoints registerContextPoints(Registry& registry, const ContextPointOption
 
     // ---- agentxx.agent.context.countTokens (可调; 按身份的值缓存) ----
     PointOptions countOpts;
-    countOpts.title    = "文本 Token 估算";
-    countOpts.depict   = "按模型规则估算一段文本或一组消息的 token 数";
-    countOpts.callable = true;
+    countOpts.title      = "文本 Token 估算";
+    countOpts.depict     = "按模型规则估算一段文本或一组消息的 token 数";
+    countOpts.callable   = true;
+    countOpts.pluginFace = true;
     countOpts.callDoc = "参数: text 或 messages (二选一, 两个都给时以 messages 为准), "
                         "可选 model / kind / countThinking; 返回: {tokens}";
     countOpts.cache    = CacheMode::ByIdentity;
@@ -293,8 +293,7 @@ ContextPoints registerContextPoints(Registry& registry, const ContextPointOption
             return estimator->identityOf(req);
         }
     );
-    // 插件面的功能埋点 id (`agentxx.agent.point.*` 一房): 实现行登记在它上面
-    out.countTokens->setPluginPointId(std::string{agentxx::plugin::points::ContextCountTokens});
+    // 点 id 就是插件面的能力 id (`agentxx.agent.context.*`): 不再单独设插件面 id
     out.countTokens->addCoreImpl(
         std::string{points::kOwnerCountTokens},
         0, // 核心层内的顺序 (跨层顺序由层决定: 插件层恒在 core 层之前)
@@ -317,6 +316,7 @@ ContextPoints registerContextPoints(Registry& registry, const ContextPointOption
     summarizeOpts.title         = "上下文压缩";
     summarizeOpts.depict        = "把一段上下文压成一段摘要文本 (不写回会话)";
     summarizeOpts.callable      = false;
+    summarizeOpts.pluginFace    = true;
     summarizeOpts.cache         = CacheMode::None;
     summarizeOpts.implTimeoutMs = 0;
     out.summarize               = &registry.provide<SummarizeRequest, SummarizeValue>(
@@ -326,7 +326,6 @@ ContextPoints registerContextPoints(Registry& registry, const ContextPointOption
             return summarizeIdentity(req);
         }
     );
-    out.summarize->setPluginPointId(std::string{agentxx::plugin::points::ContextSummarize});
     if (options.summarizeImpl) {
         auto impl = options.summarizeImpl;
         out.summarize->addCoreImpl(

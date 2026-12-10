@@ -32,6 +32,7 @@ bool Registry::devMode() noexcept {
 PointBase& Registry::addPoint(std::unique_ptr<PointBase> point) {
     PointBase* raw = point.get();
     point->setPluginEmitter(pluginEmit_);
+    point->setPluginImplProbe(pluginImplProbe_);
     storage_.push_back(std::move(point));
     // id 已被占用时不顶掉已有点 (新点仍由 storage_ 持有, 保证返回的引用有效)
     byId_.try_emplace(raw->id(), raw);
@@ -68,6 +69,15 @@ void Registry::setPluginEmitter(PointBase::PluginEmitFn fn) {
     for (auto& point : storage_) {
         if (point) {
             point->setPluginEmitter(pluginEmit_);
+        }
+    }
+}
+
+void Registry::setPluginImplProbe(PointBase::PluginImplProbe fn) {
+    pluginImplProbe_ = fn;
+    for (auto& point : storage_) {
+        if (point) {
+            point->setPluginImplProbe(pluginImplProbe_);
         }
     }
 }

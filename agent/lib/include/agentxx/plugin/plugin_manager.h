@@ -552,12 +552,11 @@ public:
         PluginxxString*          error
     );
 
-    /// 发一次通知型功能埋点 (不等结果, 失败只记日志)
-    void publishPoint(
-        std::string_view pointId,
-        std::string_view agentId,
-        std::string_view payloadJson
-    );
+    /// 往通知频道发一次 (不等结果, 失败只记日志)
+    ///
+    /// - 通知点只声明了频道, 没有实现面, 所以直接发频道而不走能力链;
+    /// - 载荷由调用点组好 (含 `agentId` / `sessionId`), 这里不再加工。
+    void publishPoint(std::string_view pointId, std::string_view payloadJson);
 
     /// 发一次功能埋点并等实现行的结果 (IO 线程)
     ///

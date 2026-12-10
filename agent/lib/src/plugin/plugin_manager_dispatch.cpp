@@ -1,6 +1,6 @@
 /// 通知型功能埋点的派发 —— 7 处调用点各发一次广播
 ///
-/// 插件参与方式只有一种: **订阅同名广播频道** (`agentxx.agent.point.*`, 见
+/// 插件参与方式只有一种: **订阅同名广播频道** (`agentxx.agent.notify.*`, 见
 /// `agentxx/plugin/api/agentxx_point_ids.h`)。插件侧的处理器注册表 (含优先级、
 /// 句柄、core 层) 已随 `agentxx.agent.hooks` 表一起删除 —— 广播本身按订阅顺序投递,
 /// 派发方也不必再排序、等待或处理失败。
@@ -84,7 +84,7 @@ asio::awaitable<void> PluginMount::dispatchHook(
     // 订阅同名的插件在这里收到; 没有订阅方时就是一次哈希查找
     auto host = host_.lock();
     if (host != nullptr) {
-        host->publishPoint(pointId, agentId, payload);
+        host->publishPoint(pointId, payload);
     }
     if (agentxx::agent::AgentConfigStatic::devMode) {
         auto&      stat = hookStats_[hookPointIndex(point)];

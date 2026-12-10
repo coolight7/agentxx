@@ -13,23 +13,23 @@
   ],
   "points": {
     "notify": [
-      { "name": "TurnStart", "id": "agentxx.agent.point.turn.start", "doc": ["通知型: 一轮会话开始"] },
-      { "name": "TurnEnd", "id": "agentxx.agent.point.turn.end", "doc": ["通知型: 一轮会话结束"] },
-      { "name": "ModelStart", "id": "agentxx.agent.point.model.start", "doc": ["通知型: 一次模型调用开始"] },
-      { "name": "ModelRun", "id": "agentxx.agent.point.model.run", "doc": ["通知型: 一次模型尝试 (重试会多次触发)"] },
-      { "name": "ModelEnd", "id": "agentxx.agent.point.model.end", "doc": ["通知型: 一次模型调用结束"] },
-      { "name": "ToolStart", "id": "agentxx.agent.point.tool.start", "doc": ["通知型: 一次工具调用开始"] },
-      { "name": "ToolEnd", "id": "agentxx.agent.point.tool.end", "doc": ["通知型: 一次工具调用结束"] }
+      { "name": "TurnStart", "id": "agentxx.agent.notify.turn.start", "doc": ["通知频道: 一轮会话开始 (订阅即可, 没有实现面)"] },
+      { "name": "TurnEnd", "id": "agentxx.agent.notify.turn.end", "doc": ["通知频道: 一轮会话结束 (订阅即可, 没有实现面)"] },
+      { "name": "ModelStart", "id": "agentxx.agent.notify.model.start", "doc": ["通知频道: 一次模型调用开始 (订阅即可, 没有实现面)"] },
+      { "name": "ModelRun", "id": "agentxx.agent.notify.model.run", "doc": ["通知频道: 一次模型尝试 (重试会多次触发; 订阅即可, 没有实现面)"] },
+      { "name": "ModelEnd", "id": "agentxx.agent.notify.model.end", "doc": ["通知频道: 一次模型调用结束 (订阅即可, 没有实现面)"] },
+      { "name": "ToolStart", "id": "agentxx.agent.notify.tool.start", "doc": ["通知频道: 一次工具调用开始 (订阅即可, 没有实现面)"] },
+      { "name": "ToolEnd", "id": "agentxx.agent.notify.tool.end", "doc": ["通知频道: 一次工具调用结束 (订阅即可, 没有实现面)"] }
     ],
     "value": [
       {
         "name": "ContextCountTokens",
-        "id": "agentxx.agent.point.context.countTokens",
+        "id": "agentxx.agent.context.countTokens",
         "doc": ["取值型: token 估算 (入参 `{agentId, model, kind, text?}`, 实现行回答 `{tokens}`)"]
       },
       {
         "name": "ContextSummarize",
-        "id": "agentxx.agent.point.context.summarize",
+        "id": "agentxx.agent.context.summarize",
         "doc": [
           "取值型: 上下文压缩 (入参 `{agentId, sessionId, model, targetTokens}`,",
           "实现行回答 `{summary, truncated?}`)"
@@ -37,8 +37,25 @@
       },
       {
         "name": "ToolSummarizeOutput",
-        "id": "agentxx.agent.point.tool.summarizeOutput",
+        "id": "agentxx.agent.tool.summarizeOutput",
         "doc": ["取值型: 工具输出摘要 (入参 `{agentId, tool, bytes, text}`, 实现行回答 `{summary}`)"]
+      },
+      {
+        "name": "MediaPrepare",
+        "id": "agentxx.agent.media.prepare",
+        "doc": [
+          "取值型: 附件投递前的格式准备 (入参 `{agentId, sessionId, model, purpose, provider, accept, limits, attachment}`),",
+          "实现行回答 `{action:\"use\"}` / `{action:\"replace\", path|url, mime_type, size_bytes}` /",
+          "`{action:\"drop\", reason}`; 入参只给路径, 不给附件字节"
+        ]
+      },
+      {
+        "name": "MediaDetect",
+        "id": "agentxx.agent.media.detect",
+        "doc": [
+          "取值型: 按内容识别附件的类型与 MIME (入参 `{agentId, path_or_url, declared}`),",
+          "实现行回答 `{type, mime_type, format?, width?, height?, duration_ms?}`"
+        ]
       }
     ]
   },

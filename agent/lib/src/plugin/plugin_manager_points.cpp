@@ -1,8 +1,10 @@
 /// 功能埋点 (point) 的声明与分发 —— 主程序侧入口
 ///
-/// 一个功能埋点 = 一个 id, 同时是能力 (实现面) 与同名广播频道 (通知面), 见
-/// `agentxx/plugin/api/agentxx_point_ids.h`。这里只放"声明表"与"发一次"的薄封装,
-/// 具体调用点 (轮次/模型/工具/压缩) 在后续迁移里逐个接上来。
+/// 一个功能埋点 = 一个 id, 但只承担一个角色:
+/// - 取值型 (`kValuePoints`): 声明成一条应用能力, 插件登记实现行给它值;
+/// - 通知型 (`kNotifyPoints`): 只声明同名广播频道, 插件订阅它收通知。
+/// 两侧不再同时打开 (见 `declareAppPoints`)。具体调用点 (轮次/模型/工具/压缩) 在
+/// 各自的加载代码里接。
 ///
 /// 另有几个官方能力 (不属于功能埋点, 主程序只声明、不代发), 清单在
 /// `agentxx/plugin/api/agentxx_capability_ids.h`。
@@ -68,11 +70,11 @@ struct PointEmitState {
 } // namespace
 
 void PluginManager::declareAppPoints() {
-    // 通知型: 高频, 不缓存 (订阅方只关心"发生了"); 实现行同样开放, 结果没人看
+    // 通知频道: 只开频道面, 没有实现行 (订阅方只关心"发生了", 不缓存)
     for (const auto id : points::kNotifyPoints) {
         pluginxx::PluginPointDecl decl;
         decl.id     = std::string{id};
-        decl.impl   = true;
+        decl.impl   = false;
         decl.notify = true;
         decl.cache  = pluginxx::BroadcastCache_e::None;
         std::string error;
@@ -80,14 +82,12 @@ void PluginManager::declareAppPoints() {
             XX_LOGW("point `{}` could not be declared: {}", id, error);
         }
     }
-    // 取值型: 订阅方需要当前值, 订阅时先推一次
+    // 取值点: 只开能力面, 没有频道 (插件登记实现行给它值)
     for (const auto id : points::kValuePoints) {
         pluginxx::PluginPointDecl decl;
-        decl.id              = std::string{id};
-        decl.impl            = true;
-        decl.notify          = true;
-        decl.cache           = pluginxx::BroadcastCache_e::Latest;
-        decl.pushOnSubscribe = true;
+        decl.id     = std::string{id};
+        decl.impl   = true;
+        decl.notify = false;
         std::string error;
         if (!declarePoint(decl, &error)) {
             XX_LOGW("point `{}` could not be declared: {}", id, error);
@@ -147,16 +147,17 @@ PluginxxOperatorHandle* PluginManager::emitPointAsync(
     return handle;
 }
 
-void PluginManager::publishPoint(
-    std::string_view pointId,
-    std::string_view agentId,
-    std::string_view payloadJson
-) {
-    // 通知型调用点只要"发出去": 不关心实现行的结果, 也不等完成通知
-    // (错误串不要了: 拿不到 host 就没法释放, 这里只记一条日志)
-    auto* handle = emitPointAsync(pointId, agentId, payloadJson, nullptr, nullptr, nullptr);
-    if (handle == nullptr) {
-        XX_LOGW("point `{}` could not be emitted", pointId);
+void PluginManager::publishPoint(std::string_view pointId, std::string_view payloadJson) {
+    // 通知点只有频道: 直接发到频道, 不走能力链 (没有实现面)
+    // - 载荷由调用点自己组好 (含 agentId / sessionId), 这里不再加工
+    auto registry = broadcasts();
+    if (nullptr == registry) {
+        return;
+    }
+    const std::string payload = payloadJson.empty() ? std::string{"{}"} : std::string{payloadJson};
+    std::string       error;
+    if (!registry->publish(pointId, payload, std::string{}, &error)) {
+        XX_LOGW("point `{}` could not be published: {}", pointId, error);
     }
 }
 

@@ -3,7 +3,7 @@
 /// 本文件由 `agent/tool/gen_ids.dart` 从 `agent/schema/ids.def.json` 生成, 请勿手改。
 ///
 /// 频道的职责划分 (见 docs/zh-cn/design/events.md 与 plugins.md):
-/// - **功能埋点**频道 (`agentxx.agent.point.*`): 见 `agentxx_point_ids.h`;
+/// - **功能埋点里的通知频道** (`agentxx.agent.notify.*`): 见 `agentxx_point_ids.h`;
 /// - **生命周期通知** (本头): "某一刻发生了什么", 没有等待者、没有值语义;
 /// - **事件中心的值事件** (`agentxx.agent.event.*` / `agentxx.agent.async.done`):
 ///   由事件中心自己发布, 名字规则在 `agentxx/event/naming.h`, 不在本头。

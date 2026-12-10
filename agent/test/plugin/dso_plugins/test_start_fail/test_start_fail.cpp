@@ -5,7 +5,7 @@
 ///   2. 注册图节点类型      `dso_rollback_type`
 ///   3. 订阅事件            `plugin.test_start_fail_plugin.watch`
 ///   4. prompt 贡献         `appendSystemPrompts.dso_rollback`
-///   5. 订阅通知型功能埋点频道 `agentxx.agent.point.model.start`
+///   5. 订阅通知型功能埋点频道 `agentxx.agent.notify.model.start`
 ///   6. 注册能力            `dso.rollback.cap`
 ///   7. 注册资源            skill 目录 `/tmp/agentxx_dso_rollback_skills`
 ///   8. 发布 `{"step":"all","ok":true}` 到 `plugin.test_start_fail_plugin.probe`，然后以失败收尾
@@ -311,7 +311,7 @@ void runMountStep(MountJob* job) {
             finishMountFail(job, "broadcasts_iface", "broadcasts interface is unavailable");
             return;
         }
-        const auto pointTopic = sv("agentxx.agent.point.model.start");
+        const auto pointTopic = sv("agentxx.agent.notify.model.start");
         op                    = broadcasts->subscribe_broadcast(
             host,
             &ref,

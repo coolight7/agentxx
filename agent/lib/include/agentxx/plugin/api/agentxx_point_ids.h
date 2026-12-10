@@ -2,15 +2,19 @@
 ///
 /// 本文件由 `agent/tool/gen_ids.dart` 从 `agent/schema/ids.def.json` 生成, 请勿手改。
 ///
-/// 一个"功能埋点"= 一个 id, 同时是
-/// - 一条**能力** (`<应用名>.capabilities`, 声明为 `impls: many` + `merge: first`, 只开 `impl`);
-/// - 一个**同名广播频道** (`<应用名>.broadcasts`)。
+/// 功能埋点分两类, 各占一半:
+/// - **取值型** (能力面): 在 `<应用名>.capabilities` 里声明成一条能力
+///   (`impls: many` + `merge: first`, 只开 `impl` 阶段), 插件登记实现行给它值;
+/// - **通知型** (频道面): 只声明同名广播频道, 插件订阅它收通知。
 ///
-/// 插件两种参与方式 (可都选):
-/// - **实现**: 登记一条实现行, 返回 JSON 文本 (需要返回值的功能埋点才看这个);
-/// - **订阅**: 订阅同名频道, 只收通知 (纯通知型功能埋点的等价物就是它)。
+/// 两类只开各自那一侧: 取值点没有频道, 通知点没有实现行
+/// (见 `PluginManager::declareAppPoints`)。
 ///
-/// 载荷字段 (广播与实现行入参见下表) 里一律带 `agentId`。**通知型**点的载荷固定为
+/// 插件两种参与方式:
+/// - **登记实现行**: 取值型点用 (kit `providePoint`), 返回 JSON 文本;
+/// - **订阅频道**: 通知型点用 (kit `subscribePluginBroadcast`), 只收通知。
+///
+/// 载荷字段里一律带 `agentId`。**通知型**点的载荷固定为
 /// `{"agentId": <挂载的 agent id>, "sessionId": <会话 id>, "point": <点名称>}`
 /// (agentId / sessionId 之外的细节在各调用点自己带了才加, 不给整份会话内容);
 /// 订阅侧用它过滤掉其它 agent 的通知 (同一个插件可能同时挂在多个 agent 上)。
@@ -26,36 +30,45 @@ namespace agentxx {
 namespace plugin {
 namespace points {
 
-/// 通知型: 一轮会话开始
-inline constexpr std::string_view TurnStart = "agentxx.agent.point.turn.start";
+/// 通知频道: 一轮会话开始 (订阅即可, 没有实现面)
+inline constexpr std::string_view TurnStart = "agentxx.agent.notify.turn.start";
 
-/// 通知型: 一轮会话结束
-inline constexpr std::string_view TurnEnd = "agentxx.agent.point.turn.end";
+/// 通知频道: 一轮会话结束 (订阅即可, 没有实现面)
+inline constexpr std::string_view TurnEnd = "agentxx.agent.notify.turn.end";
 
-/// 通知型: 一次模型调用开始
-inline constexpr std::string_view ModelStart = "agentxx.agent.point.model.start";
+/// 通知频道: 一次模型调用开始 (订阅即可, 没有实现面)
+inline constexpr std::string_view ModelStart = "agentxx.agent.notify.model.start";
 
-/// 通知型: 一次模型尝试 (重试会多次触发)
-inline constexpr std::string_view ModelRun = "agentxx.agent.point.model.run";
+/// 通知频道: 一次模型尝试 (重试会多次触发; 订阅即可, 没有实现面)
+inline constexpr std::string_view ModelRun = "agentxx.agent.notify.model.run";
 
-/// 通知型: 一次模型调用结束
-inline constexpr std::string_view ModelEnd = "agentxx.agent.point.model.end";
+/// 通知频道: 一次模型调用结束 (订阅即可, 没有实现面)
+inline constexpr std::string_view ModelEnd = "agentxx.agent.notify.model.end";
 
-/// 通知型: 一次工具调用开始
-inline constexpr std::string_view ToolStart = "agentxx.agent.point.tool.start";
+/// 通知频道: 一次工具调用开始 (订阅即可, 没有实现面)
+inline constexpr std::string_view ToolStart = "agentxx.agent.notify.tool.start";
 
-/// 通知型: 一次工具调用结束
-inline constexpr std::string_view ToolEnd = "agentxx.agent.point.tool.end";
+/// 通知频道: 一次工具调用结束 (订阅即可, 没有实现面)
+inline constexpr std::string_view ToolEnd = "agentxx.agent.notify.tool.end";
 
 /// 取值型: token 估算 (入参 `{agentId, model, kind, text?}`, 实现行回答 `{tokens}`)
-inline constexpr std::string_view ContextCountTokens = "agentxx.agent.point.context.countTokens";
+inline constexpr std::string_view ContextCountTokens = "agentxx.agent.context.countTokens";
 
 /// 取值型: 上下文压缩 (入参 `{agentId, sessionId, model, targetTokens}`,
 /// 实现行回答 `{summary, truncated?}`)
-inline constexpr std::string_view ContextSummarize = "agentxx.agent.point.context.summarize";
+inline constexpr std::string_view ContextSummarize = "agentxx.agent.context.summarize";
 
 /// 取值型: 工具输出摘要 (入参 `{agentId, tool, bytes, text}`, 实现行回答 `{summary}`)
-inline constexpr std::string_view ToolSummarizeOutput = "agentxx.agent.point.tool.summarizeOutput";
+inline constexpr std::string_view ToolSummarizeOutput = "agentxx.agent.tool.summarizeOutput";
+
+/// 取值型: 附件投递前的格式准备 (入参 `{agentId, sessionId, model, purpose, provider, accept, limits, attachment}`),
+/// 实现行回答 `{action:"use"}` / `{action:"replace", path|url, mime_type, size_bytes}` /
+/// `{action:"drop", reason}`; 入参只给路径, 不给附件字节
+inline constexpr std::string_view MediaPrepare = "agentxx.agent.media.prepare";
+
+/// 取值型: 按内容识别附件的类型与 MIME (入参 `{agentId, path_or_url, declared}`),
+/// 实现行回答 `{type, mime_type, format?, width?, height?, duration_ms?}`
+inline constexpr std::string_view MediaDetect = "agentxx.agent.media.detect";
 
 /// 全部通知型功能埋点 (声明表与测试按它清点)
 inline constexpr std::string_view kNotifyPoints[] = {
@@ -73,6 +86,8 @@ inline constexpr std::string_view kValuePoints[] = {
     ContextCountTokens,
     ContextSummarize,
     ToolSummarizeOutput,
+    MediaPrepare,
+    MediaDetect,
 };
 
 } // namespace points

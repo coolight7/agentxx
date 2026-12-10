@@ -10,8 +10,8 @@
 /// - **插件自己的能力**: id 写短名, 主程序补成 `plugin.<插件 id>.<短名>`,
 ///   声明与实现都由插件自己给。
 ///
-/// 功能埋点 (`agentxx.agent.point.*`) 也是一批应用声明的能力, 但它们的清单在
-/// `agentxx_point_ids.h` (那边同时还要声明同名广播频道), 不在这里。
+/// 功能埋点里**取值型**那一批也是应用声明的能力, 但它们的清单在
+/// `agentxx_point_ids.h`, 不在这里。
 #ifndef AGENTXX_PLUGIN_API_AGENTXX_CAPABILITY_IDS_H
 #define AGENTXX_PLUGIN_API_AGENTXX_CAPABILITY_IDS_H
 
