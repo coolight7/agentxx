@@ -412,6 +412,10 @@ plugin:
     - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_planning
       enabled: true
 
+    # 提供 ffmpeg、libmediaxx 等音视频处理支持
+    - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_mediaxx
+      enabled: true
+
     # 内置简写示例 (等价于上方目录形态; 无需外部 plugin.yaml):
     # - path: builtin://agentxx_filesystem
     #   enabled: true
@@ -478,6 +482,12 @@ plugin:
     #     table.model          表格结构 SLANet_plus, 给了才把表格区域输出成 HTML (空 = 不识别)
     #     idle_release_ms      空闲释放: >0 空闲这么多毫秒后释放 (300000 = 5 分钟),
     #                          0 = 队列空即释放, <0 = 常驻不释放
+    #     runtime.ep           CPU 加速后端 auto | cpu | dnnl | xnnpack (auto)
+    #                          - oneDNN / XNNPACK 编在 ONNX Runtime 里, 运行库没有就回退 CPU
+    #                          - 官方发布包只带 CPU; 自编的 oneDNN 版实测识别模型会失败,
+    #                            详见插件 README 的 7.4 节
+    #     runtime.intra_op_threads / inter_op_threads  线程数 (0 = 用 ORT 默认)
+    #     runtime.fallback     运行库没有所选后端时是否回退 CPU (true)
     # - 各模型的下载地址与能力说明见 agent/plugins/agentxx_paddle_ocr/README.md
     - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_paddle_ocr
       enabled: false
@@ -486,6 +496,10 @@ plugin:
           dir: resource/models/paddleocr   # 必填; 相对进程当前目录, 部署时建议用绝对路径
           size: medium                     # tiny 最快, medium 精度最高
         idle_release_ms: 300000            # 5 分钟没人用就释放模型内存
+        runtime:
+          ep: auto                         # auto / cpu / dnnl / xnnpack
+          # intra_op_threads: 0               # 0 = 用 ONNX Runtime 默认
+          # fallback: true                   # 运行库没有所选后端时回退 CPU
         # 下面每个阶段给了 model 才启用, 想用就把注释去掉 (路径相对 ppocr.dir)
         # layout:
         #   model: layout/inference.onnx          # 版面分区与阅读顺序

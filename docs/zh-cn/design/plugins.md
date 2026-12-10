@@ -1631,6 +1631,7 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
 | `agentxx_javascript_engine` | QuickJS 引擎 (能力 `interpreter.js`；agent 侧与 client 侧双入口，共用一套 JS 线程/实例，只按侧分流桥与实例作用域) |
 | `example_js_execute_command` | JS 代码执行工具 (`example_js_execute_command`, 依赖 `agentxx_javascript_engine`) |
 | `agentxx_chatbot` | 聊天平台桥接 (QQ, 结构化预留其它平台): 每账号 + 每群/私聊一个独立会话, 每个人设一个根 agent; 工具 `chatbot_send_message` / `_history` / `_chat_info` / `_status` / `_set_mode` / `_recall_message` / `_task`; client 侧「机器人」侧边栏面板 (会话/会话 id/排队数/人设, 见 §13.1) |
+| `agentxx_mediaxx` | libmediaxx 媒体工具 8 个 (ffmpeg/ffprobe 进程内调用与可执行文件路径、取消、音频频谱波形、副歌区间、封面主色) + 8 条同名能力; 随插件分发 `ffmpeg.exe` / `ffprobe.exe` / `libmediaxx.dll` (仅 Windows, 见 §13.3) |
 
 > **插件自管工具提示词 (含运行环境探测)**：工具定义 (`description` / `parameters`) 在
 > `register_tool` 时固化，因此插件必须在自己注册工具**之前**完成一切探测/决策
@@ -1822,6 +1823,16 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
   `onnxruntime.dll`（构建会把它复制到 `exec/` 与插件目录）；静态链接分支保留，把静态库放到
   `resource/libs/onnxruntime/static/<平台>-<架构>/` 就自动改链静态库（静态库需从源码编译，
   且是 Release 运行时，插件也要用 Release 构建），移动端没有静态库时跳过编译。
+- **CPU 加速后端**：`runtime.ep` 选 `auto` / `cpu` / `dnnl` / `xnnpack`。oneDNN 与
+  XNNPACK 都编在 ONNX Runtime 里，插件用 `GetAvailableProviders` 判断有没有，选中的
+  不可用时按 `runtime.fallback` 回退 CPU；`auto` 在 x86 上优先 oneDNN、其它架构优先
+  XNNPACK。启动日志打出「写的值 → 实际值 + 可用列表」，结果 JSON 带 `backend`，
+  自检程序 `--providers` 可以直接查运行库带了哪些 EP。
+- **带执行提供器的运行库**：oneDNN 的提供器是单独的 `onnxruntime_providers_dnnl.dll`，
+  它再用 `dnnl.dll`，两者和 `onnxruntime.dll` 一样从可执行文件目录按名字加载，所以构建会把
+  `resource/libs/onnxruntime/` 下的所有 `*.dll` 一起复制过去。实测（Windows x64，
+  ONNX Runtime 1.32.0 自编）：`dnnl` 能跑检测模型、PP-OCRv6 的识别模型会失败，
+  `xnnpack` 在识别阶段崩在运行库内部，因此默认发布的仍是官方 CPU 运行库。
 - **平台**：`windows` / `linux` / `macos` / `android` / `ios` 共用同一份源码与配置，
   模型档位与路径只由插件参数决定，不按系统区分；`ppocr.dir` 不设默认值，必须由使用方给。
 - **字典直接读模型文件**：识别模型目录里的 `inference.yml` 自带 `PostProcess.character_dict`，
@@ -1851,6 +1862,50 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 
 ---
 
+### 13.3 `agentxx_mediaxx`：libmediaxx 媒体工具 (ffmpeg / 频谱 / 副歌 / 取色)
+
+- **随插件分发的文件**：`{exec}/plugins/agentxx_mediaxx/bin/` 下的 `ffmpeg.exe`、`ffprobe.exe`、
+  `libmediaxx.dll`（构建从 `resource/ffmpeg/` 拷，`-DAGENTXX_MEDIAXX_BIN_DIR=<目录>` 可换）。
+  两个可执行文件的导入表里有 `libmediaxx.dll`，三者必须同目录；少了任何一个就跳过编译该插件。
+- **工具 8 个**：
+  - `mediaxx_ffmpeg_path` / `mediaxx_ffprobe_path`：可执行文件的绝对路径（要在独立进程里跑、
+    要进度输出时交给命令工具用）；
+  - `mediaxx_execute_ffmpeg` / `mediaxx_execute_ffprobe`：进程内调 `mediaxx_execute_ffmpeg` /
+    `mediaxx_execute_ffprobe`；参数是 JSON 字符串数组（不含程序名，首项以 `-` 开头时库会补），
+    结果 JSON 给 `ok` / `statusCode` / `status` / `stdout` / `stderr`，单路默认保留 30000 字符
+    （`output.max_chars` 可改，超出时保留头尾、中间插一行说明）；
+  - `mediaxx_cancel_ffmpeg`：调 `mediaxx_execute_fftools_cancel`；被取消的那次以 255 结束，
+    已经写出的半个文件不删，由调用方处理；
+  - `mediaxx_audio_visualization`：调 `mediaxx_get_audio_visualization`，频谱与波形写成文件
+    （频谱每帧 256 字节 -80~0 dB，波形每帧 1 字节 RMS，10 帧/秒），返回文件路径、帧数与时长；
+    数据不内联进会话（一首歌是 MB 级）；
+  - `mediaxx_analyse_audio_chorus`：调 `mediaxx_analyse_audio_chorus`，输入可以是音频文件
+    （插件先自己做可视化）也可以是上一步的两个文件；结果就是库那份 JSON（补一个 `ok`）；
+  - `mediaxx_analyse_picture_color`：调 `mediaxx_analyse_picture_color`，按文件路径取封面主色。
+- **能力**：同名的 8 条短名（主程序补 `plugin.agentxx_mediaxx.`），载荷与工具参数一致，结果 JSON。
+  工具里带路径的参数按会话工作目录展开，能力里按进程当前目录展开。
+- **动态加载**：`LoadLibraryExW(..., LOAD_WITH_ALTERED_SEARCH_PATH)` + `GetProcAddress`，不在
+  链接期依赖导入库。库缺失时插件照常加载（路径工具照常可用，执行类工具返回明确原因），
+  少了任何一个导出也按“版本不匹配”拒绝加载。文件位置解析顺序：插件参数 `bin.dir` →
+  插件目录 `bin/` → 插件目录 → 可执行文件目录 `plugins/agentxx_mediaxx/bin` → 可执行文件目录；
+  未命中时错误里列出查过的目录。内置合并编译模式下走第 4、5 项。
+- **单线程队列**：所有库调用进插件自己的一条 FIFO 线程。库的 ffmpeg / ffprobe 入口内部本来就
+  串行，且它们会替换 libav 的全局日志回调与输出流，同时进库没有意义。阻塞等待写在
+  `onWorkerAsync` 的工作池线程里，插件执行线程不被占住（同 `agentxx_paddle_ocr` 的做法）。
+- **取消**：等待期间每 `cancel.poll_ms`（默认 50）读一次工具取消令牌；还在排队的任务直接标记
+  取消、不再执行，正在跑的 ffmpeg / ffprobe 调一次 `mediaxx_execute_fftools_cancel`。
+- **参数**（`plugin.list[].args`，挂载参数可覆盖）：`bin.dir` / `bin.library` / `output.dir`
+  / `output.max_chars` / `cancel.poll_ms`。
+- **平台**：当前只有 Windows 产物，其它平台跳过编译；放好对应平台的文件后把
+  `agentxx_plugin_platform_gate` 的平台名加上即可。
+- **自检**：`--target agentxx_mediaxx_selftest`，产物在 `exec/`，跑 ffmpeg/ffprobe 调用、参数
+  拒绝、频谱、副歌、取色与取消。
+- 限制：`mediaxx_execute_ffmpeg` 的参数原样交给库，插件不改写路径（相对路径按进程当前目录，
+  不是会话工作目录），要稳定就把绝对路径写进参数；一个工具只能登记一条权限声明，所以
+  分析类工具只声明输入文件的读权限。
+
+---
+
 ## 14. 构建与平台
 
 > SDK 类型约束的编译期验证：`agent/script/check_sdk_negative_compile.sh` 从测试构建的
@@ -1866,7 +1921,7 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 > Release 配置不含 sanitizer 编译/链接参数，探针一并跳过（否则插桩 TU 会因缺少
 > `__ubsan_handle_*` 运行库符号而链接失败）。
 
-- **平台支持**：各插件在自身 `CMakeLists.txt` 开头经 `plugin_platform_support.cmake` 的 `gate` 函数判定；`XX_IS_*_D` 由全项目唯一一份 `cxx_utilxx_base/cmake/xx_platform_macros.cmake` 推导 (插件目录也 include 同一份)，不支持的平台跳过编译 (screen_capture/computer_use/text_selection_monitor 仅 Windows, audio_stream 全平台未实现等); paddle_ocr 声明五个平台，移动端要求提供对应 ABI 的静态 ONNX Runtime，否则编译时跳过; ggml 声明 Windows/Linux/macOS，移动端暂不支持
+- **平台支持**：各插件在自身 `CMakeLists.txt` 开头经 `plugin_platform_support.cmake` 的 `gate` 函数判定；`XX_IS_*_D` 由全项目唯一一份 `cxx_utilxx_base/cmake/xx_platform_macros.cmake` 推导 (插件目录也 include 同一份)，不支持的平台跳过编译 (screen_capture/computer_use/text_selection_monitor 仅 Windows, audio_stream 全平台未实现等); paddle_ocr 声明五个平台，移动端要求提供对应 ABI 的静态 ONNX Runtime，否则编译时跳过; mediaxx 目前仅 Windows (随插件分发的三个文件是 Windows 产物，缺文件时跳过); ggml 声明 Windows/Linux/macOS，移动端暂不支持
 - **内置合并编译**：按 `AGENTXX_PLUGIN_BUILTIN_LIST` 合并进 `libagentxx`；此时 `test_ffi_c_api` 与 `client_plugins` 测试按条件跳过动态库路径
 - **产物布局**：独立动态库模式产物统一输出到 `{build}/exec/plugins/<插件名>/` (含 `plugin.yaml` 清单时按目录分派)；插件自带的依赖 (如 ggml 的 `audiocpp.dll`) 放在同一目录即可。Windows 上主程序用 `LOAD_WITH_ALTERED_SEARCH_PATH` 加载插件动态库 (`pluginxx` 的 `loader.cpp`)，依赖从插件所在目录开始找，不必再往主程序目录复制一份 (Linux / macOS 由 `$ORIGIN` / `@loader_path` 得到同样效果)
 
