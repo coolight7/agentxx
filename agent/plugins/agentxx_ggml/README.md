@@ -33,9 +33,10 @@ agent/script/build_plugins.sh agentxx_ggml
 可选项：
 
 - `-DAGENTXX_GGML_AUDIO=OFF`：不编 audio.cpp，只保留文本与图片。
-- `-DAGENTXX_GGML_AUDIO_MODELS=pocket_tts,sense_asr,qwen3_tts`：编译哪些 audio.cpp
-  模型族（逗号分隔，名称见 audio.cpp 的 `AUDIOCPP_MODELS`）。模型族越多，编译越久。
-  这一项在编译期定下来，运行时改不了：配置里 `args.family` 写了没编进来的名字，
+- `-DAGENTXX_GGML_AUDIO_MODELS`：编译 audio.cpp 的哪些模型族。默认 `all`，即把 audio.cpp
+  的全部族都编进来（`AUDIOCPP_MODEL_SET=full`，约 6 分钟、`audiocpp.dll` 约 160 MB）；
+  换成逗号列表（如 `pocket_tts,sense_asr,qwen3_tts`）则只编这几个（`custom`），库小、编得快。
+  模型族在编译期定下来，运行时改不了：配置里 `args.family` 写了没编进来的名字，
   加载模型时只会报 `unsupported family: <名字>`。换 family 要改这一项并重新编
   `audiocpp.dll`。
 - `-DAGENTXX_GGML_VULKAN=OFF` / `METAL=ON`：给 ggml 打开对应后端。Vulkan 默认开着，

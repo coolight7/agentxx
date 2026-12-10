@@ -41,11 +41,12 @@ option(AGENTXX_GGML_METAL "Build ggml with the Metal backend" OFF)
 option(AGENTXX_GGML_OPENMP "Build ggml CPU code with OpenMP" OFF)
 option(AGENTXX_GGML_NATIVE_CPU "Build ggml CPU kernels with native ISA flags" OFF)
 # audio.cpp 的模型族在编译期挑，运行时换不了：配置里 args.family 写了没编进来的名字，
-# 加载模型时只会报 unsupported family。默认放的三种：识别用 sense_asr，英文合成用
-# pocket_tts，中英混排合成用 qwen3_tts。
+# 加载模型时只会报 unsupported family。
+#   all      = 编译 audio.cpp 的全部模型族（AUDIOCPP_MODEL_SET=full，体积与编译时间都大）；
+#   逗号列表 = 只编这几个（AUDIOCPP_MODEL_SET=custom，例如 pocket_tts,sense_asr,qwen3_tts）。
 set(AGENTXX_GGML_AUDIO_MODELS
-    "pocket_tts,sense_asr,qwen3_tts"
-    CACHE STRING "audio.cpp model families to compile (AUDIOCPP_MODELS)")
+    "all"
+    CACHE STRING "audio.cpp model families: all, or a comma separated list (AUDIOCPP_MODELS)")
 
 # Vulkan 只要 SDK 里的头文件、vulkan-1.lib 与 glslc.exe（ggml 用它把着色器编成 .spv）。
 # 找不到就关掉后端并说清楚原因，免得没装 SDK 的机器连 CPU 版都配不出来。
@@ -142,11 +143,18 @@ if (AGENTXX_GGML_AUDIO)
   endif ()
 
   include(ExternalProject)
+  # all = 用 audio.cpp 自己的 full 集合（它会自动带上各模型依赖的公共部件）
+  if (AGENTXX_GGML_AUDIO_MODELS STREQUAL "all" OR AGENTXX_GGML_AUDIO_MODELS STREQUAL "")
+    set(_GGML_AUDIO_MODEL_ARGS -DAUDIOCPP_MODEL_SET=full)
+  else ()
+    set(_GGML_AUDIO_MODEL_ARGS
+        -DAUDIOCPP_MODEL_SET=custom
+        -DAUDIOCPP_MODELS=${AGENTXX_GGML_AUDIO_MODELS})
+  endif ()
   set(_GGML_AUDIO_ARGS
       -DAUDIOCPP_BUILD_C_API=ON
       -DAUDIOCPP_BUILD_C_API_STATIC=OFF
-      -DAUDIOCPP_MODEL_SET=custom
-      -DAUDIOCPP_MODELS=${AGENTXX_GGML_AUDIO_MODELS}
+      ${_GGML_AUDIO_MODEL_ARGS}
       -DENGINE_BUILD_EXAMPLES=OFF
       -DENGINE_BUILD_TESTS=OFF
       -DENGINE_ENABLE_NATIVE_CPU=${AGENTXX_GGML_NATIVE_CPU}
