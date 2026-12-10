@@ -14,6 +14,8 @@
 ///   GGML_SELFTEST_FAMILY   audio.cpp 模型族（默认 sense_asr / pocket_tts）
 ///   GGML_SELFTEST_TASK     audio.cpp 任务名（默认按命令取 asr / tts）
 ///   GGML_SELFTEST_VOICE    TTS 内置声音名（例如 alba）
+///   GGML_SELFTEST_VOICE_REF  TTS 参考音频（需要参考音频的族，例如 cosyvoice3）
+///   GGML_SELFTEST_REQUEST_OPTION  请求选项，`键=值,键=值`（例如 template_name=cross_lingual）
 ///   GGML_SELFTEST_VAD      ASR 用的 VAD 权重文件（默认用插件目录的内置 silero_vad）
 #include "engines/audio_engine.h"
 #include "engines/llama_engine.h"
@@ -111,7 +113,7 @@ int runConfig(const std::string& argument) {
                 parsed.config.devices.threads);
     for (const auto& model : parsed.config.models) {
         std::printf(
-            "  %s: engine=%s kind=%s path=%s family=%s task=%s mode=%s context=%d batch=%d threads=%d n_predict=%d temp=%.2f options=%zu load_options=%zu estimated_mb=%.0f\n",
+            "  %s: engine=%s kind=%s path=%s family=%s task=%s mode=%s context=%d batch=%d threads=%d n_predict=%d temp=%.2f options=%zu request_options=%zu load_options=%zu estimated_mb=%.0f\n",
             model.name.c_str(),
             std::string{engineName(model.engine)}.c_str(),
             std::string{modelKindName(model.kind)}.c_str(),
@@ -125,6 +127,7 @@ int runConfig(const std::string& argument) {
             model.maxTokens,
             static_cast<double>(model.temperature),
             model.options.is_object() ? model.options.size() : 0,
+            model.requestOptions.is_object() ? model.requestOptions.size() : 0,
             model.loadOptions.is_object() ? model.loadOptions.size() : 0,
             static_cast<double>(estimateModelBytes(model)) / (1024.0 * 1024.0)
         );
@@ -288,9 +291,34 @@ int runAudio(bool tts, const std::string& modelPath, const std::string& inputOrO
     }
     ModelSpec spec = baseSpec("audio", modelPath);
     spec.engine    = EngineKind::AudioCpp;
-    spec.family    = tts ? "pocket_tts" : "sense_asr";
+    // 族、参考音频、请求选项都能用环境变量改，方便直接试别的族（例如 cosyvoice3）
+    const char* familyEnv = std::getenv("GGML_SELFTEST_FAMILY");
+    spec.family    = (familyEnv != nullptr && *familyEnv != '\0')
+                         ? familyEnv
+                         : (tts ? "pocket_tts" : "sense_asr");
     spec.task      = tts ? "tts" : "asr";
     spec.kind      = tts ? ModelKind::Tts : ModelKind::Asr;
+    if (const char* voiceRef = std::getenv("GGML_SELFTEST_VOICE_REF"); voiceRef != nullptr && *voiceRef != '\0') {
+        spec.voiceRef = voiceRef;
+    }
+    if (const char* requestOptions = std::getenv("GGML_SELFTEST_REQUEST_OPTION");
+        requestOptions != nullptr && *requestOptions != '\0') {
+        spec.requestOptions = utilxx_base::Json::object();
+        std::string text{requestOptions};
+        size_t      start = 0;
+        while (start <= text.size()) {
+            const size_t comma = text.find(',', start);
+            const std::string entry = text.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+            const size_t equal = entry.find('=');
+            if (equal != std::string::npos) {
+                spec.requestOptions[entry.substr(0, equal)] = entry.substr(equal + 1);
+            }
+            if (comma == std::string::npos) {
+                break;
+            }
+            start = comma + 1;
+        }
+    }
     if (const char* vad = std::getenv("GGML_SELFTEST_VAD"); vad != nullptr && *vad != '\0') {
         spec.options = utilxx_base::Json::object();
         spec.options["sense_asr.vad_model_path"] = std::string{vad};

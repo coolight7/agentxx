@@ -139,8 +139,10 @@ plugin:
   `batch-count`、`sampling-method`、`scheduler`、`vae`、`clip-l`、`t5xxl`、`control-net` 等；
   其余键按 sd 的选项表原样交给上游（如 `sample.scheduler`）。
 - **audio-cpp**：`family`、`task`、`mode`、`backend`、`device`、`threads`、`language`、
-  `voice-id`、`voice-ref`；`session-option` / `load-option` 分别对应上游的会话选项与
-  加载选项，带点的键（如 `sense_asr.vad_model_path`）也直接算作会话选项。
+  `voice-id`、`voice-ref`；`session-option` / `request-option` / `load-option` 分别对应
+  上游的会话选项、请求选项与加载选项，带点的键（如 `sense_asr.vad_model_path`）也直接
+  算作会话选项。只在请求上生效的键必须写进 `request-option`：有的模型族（如 cosyvoice3
+  的 `template_name`、`reference_text`）从不读会话选项，写错位置时它只会按默认值跑。
 
 参数优先级：工具参数 > 模型 `args` > `devices` 里的默认值；写错键名时，llama-cpp 与
 audio-cpp 会给出配置警告（状态工具的 `config_warnings`），stable-diffusion-cpp 的其余
@@ -194,6 +196,23 @@ models:
 
 `session-option` 的键原样交给 audio.cpp，值统一转成字符串；可用的键看上游文档（如
 `sense_asr.vad_model_path`、`sense_asr.encoder_graph_arena_mb`）。
+
+`request-option` 同理，但它写到每一轮请求上，用于只在这一轮生效的键，例如 CosyVoice3
+必须有参考音频，而模板与参考音频的文本只在请求选项里读：
+
+```yaml
+models:
+  - name: tts
+    engine: audio-cpp
+    path: D:/models/audio/cosyvoice3-q8_0.gguf
+    args:
+      family: cosyvoice3
+      task: tts
+      voice-ref: D:/models/audio/voice.wav
+      request-option:
+        template_name: cross_lingual   # 不给参考音频的文本时用这个模板
+        # reference_text: 参考音频里说的是什么（zero_shot 模板需要）
+```
 
 不指定 `model` 时，该种类必须只有一个候选，否则工具会列出候选名要求显式指定。
 读写的本地路径参数会声明读/写权限，由主程序权限中间件决定是否询问。

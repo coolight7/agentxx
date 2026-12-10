@@ -619,6 +619,19 @@ bool applyAudioArg(ModelSpec& model, std::string_view key, const Json& value, st
         }
         return true;
     }
+    if (key == "request-option") {
+        if (!value.is_object()) {
+            warnArg(warnings, model.name, key, "should be an object of key: value");
+            return true;
+        }
+        for (auto [optionKey, optionValue] : value.items()) {
+            if (!model.requestOptions.is_object()) {
+                model.requestOptions = Json::object();
+            }
+            model.requestOptions[std::string{optionKey}] = optionValue;
+        }
+        return true;
+    }
     if (key == "load-option") {
         if (!value.is_object()) {
             warnArg(warnings, model.name, key, "should be an object of key: value");

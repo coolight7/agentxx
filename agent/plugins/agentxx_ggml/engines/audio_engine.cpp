@@ -387,6 +387,27 @@ audiocpp_options* buildSessionOptions(const std::vector<std::pair<std::string, s
     return options;
 }
 
+/// 把模型的请求选项（--request-option）写到这次请求上
+///
+/// 有的族只在请求选项里读某个键（cosyvoice3 的 `template_name`、`reference_text`），
+/// 写到会话选项上等于没写，族会按默认值跑。键名写错时族会直接报错，所以错误原样往上传。
+void applyRequestOptions(
+    audiocpp_request*        req,
+    const utilxx_base::Json& options,
+    audiocpp_status&         status
+) {
+    if (status != AUDIOCPP_OK || !options.is_object()) {
+        return;
+    }
+    for (const auto& [key, value] : flattenOptions(options)) {
+        const audiocpp_status set = audiocpp_request_set_option(req, key.c_str(), value.c_str());
+        if (set != AUDIOCPP_OK) {
+            status = set;
+            return;
+        }
+    }
+}
+
 class AudioModelImpl final : public AudioModel {
 public:
     AudioModelImpl(
@@ -397,6 +418,7 @@ public:
         int32_t                           device,
         int32_t                           threads,
         utilxx_base::Json                 options,
+        utilxx_base::Json                 requestOptions,
         std::string                       language,
         std::string                       voiceId,
         std::string                       voiceRef
@@ -408,6 +430,7 @@ public:
           device_(device),
           threads_(threads),
           options_(std::move(options)),
+          requestOptions_(std::move(requestOptions)),
           language_(std::move(language)),
           voiceId_(std::move(voiceId)),
           voiceRef_(std::move(voiceRef)) {}
@@ -469,6 +492,7 @@ public:
         } else if (status == AUDIOCPP_OK && !language_.empty()) {
             status = audiocpp_request_set_text_language(req, language_.c_str());
         }
+        applyRequestOptions(req, requestOptions_, status);
         audiocpp_result* audioResult = nullptr;
         if (status == AUDIOCPP_OK) {
             status = audiocpp_session_run(session, req, &audioResult);
@@ -560,6 +584,7 @@ public:
                 voice.channels
             );
         }
+        applyRequestOptions(req, requestOptions_, status);
         audiocpp_result* audioResult = nullptr;
         if (status == AUDIOCPP_OK) {
             status = audiocpp_session_run(session, req, &audioResult);
@@ -605,6 +630,7 @@ private:
     int32_t          device_  = 0;
     int32_t          threads_ = 0;
     utilxx_base::Json options_;   ///< --session-option 与带点键
+    utilxx_base::Json requestOptions_; ///< --request-option，设到每个请求上
     std::string      language_;   ///< --language 默认值
     std::string      voiceId_;    ///< --voice-id 默认值
     std::string      voiceRef_;   ///< --voice-ref 默认值
@@ -685,6 +711,7 @@ std::unique_ptr<AudioModel> AudioEngine::load(const ModelSpec& spec, std::string
         device,
         threads,
         spec.options,
+        spec.requestOptions,
         spec.language,
         spec.voiceId,
         spec.voiceRef

@@ -102,6 +102,9 @@ struct ModelSpec {
     ///   例如 `vae_path`、`sample.steps`
     /// - audio.cpp 的会话选项（--session-option），例如 `sense_asr.vad_model_path`
     utilxx_base::Json options;
+    /// audio.cpp 的请求选项（--request-option），例如 cosyvoice3 的 `template_name`、
+    /// `reference_text`。只在这一轮推理里生效，不在会话上
+    utilxx_base::Json requestOptions;
     /// audio.cpp 的加载选项（--load-option）
     utilxx_base::Json loadOptions;
 };
