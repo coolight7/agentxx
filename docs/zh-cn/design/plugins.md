@@ -728,8 +728,9 @@ agent 侧与 client 侧各提供一份。广播 / 能力 / 调度 / 配置 / 日
 > 持有它的执行租约, 卸载等待覆盖本次调用)。FFI 的 C 接口目前没有单独的能力调用入口。
 >
 > **官方 id (`agentxx.*`) 由主程序先声明**: 清单在
-> `agent/lib/include/agentxx/plugin/api/agentxx_capability_ids.h` (功能埋点那批同形, 清单在
-> `agentxx_point_ids.h` —— 那边还要一并声明同名广播频道)。声明形状统一是
+> `agent/lib/include/agentxx/plugin/api/agentxx_capability_ids.h`。取值型功能埋点的 id
+> 也在同一个段里 (清单在 `agentxx_point_ids.h` 的 `kValuePoints`), 声明形状相同;
+> 通知型功能埋点只声明广播频道, 不在这里。声明形状统一是
 > `impls: many` + `merge: first` + 只开放 `impl` 阶段: 多个实现行可以并存, 第一个给出结果的
 > 生效, 后来的实现不会把前面的顶掉。插件只能给这类 id 登记实现行, 自己声明会被拒
 > (`register_capability: ... is not declared by the application`)。要加一条新的官方能力,
@@ -1884,6 +1885,13 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
   - `mediaxx_analyse_picture_color`：调 `mediaxx_analyse_picture_color`，按文件路径取封面主色。
 - **能力**：同名的 8 条短名（主程序补 `plugin.agentxx_mediaxx.`），载荷与工具参数一致，结果 JSON。
   工具里带路径的参数按会话工作目录展开，能力里按进程当前目录展开。
+- **附件格式埋点**：`agentxx.agent.media.prepare` 与 `agentxx.agent.media.detect` 两条实现行
+  （`mediaxx_attachment.cpp`）。prepare 在附件 MIME 不在接受表里时用 ffmpeg 转格式：默认表
+  image `png/jpeg/webp/gif`、audio `wav/mp3`、video 不限制（请求里给了 `accept` 就用请求的）；
+  结果写成文件回 `replace`。输出写在请求的 `temp_dir` 下
+  （`{temp_dir}/plugins/agentxx_mediaxx/attachment/`），没给临时目录时退回插件数据目录的
+  `cache/attachment/`。detect 用 ffprobe 读封装名与时长，给出 `type` / `mime_type` / `format` /
+  时长。两条实现都排到同一条插件队列上跑，库不可用时回 `{}`（没意见），附件按原样发送。
 - **动态加载**：`LoadLibraryExW(..., LOAD_WITH_ALTERED_SEARCH_PATH)` + `GetProcAddress`，不在
   链接期依赖导入库。库缺失时插件照常加载（路径工具照常可用，执行类工具返回明确原因），
   少了任何一个导出也按“版本不匹配”拒绝加载。文件位置解析顺序：插件参数 `bin.dir` →
@@ -3048,12 +3056,22 @@ v4 起这 7 个成员都是**异步操作约定**（见 §8.0）：返回 `Plugi
 
 | 种类 | id | 怎么参与 |
 |---|---|---|
-| 通知型 | `agentxx.agent.point.turn.start` / `.turn.end` / `.model.start` / `.model.run` / `.model.end` / `.tool.start` / `.tool.end` | 订阅同名广播频道即可; 载荷固定 `{agentId, sessionId, point}`, 订阅侧按 `agentId` 过滤其它 agent |
-| 取值型 | `agentxx.agent.point.context.countTokens` / `.context.summarize` / `.tool.summarizeOutput` | 登记一条实现行 (kit `providePoint`), 回调拿载荷 JSON, 返回值就是结果 (`pointAnswer` 包成 `{"value":…}`) |
+| 通知型 | `agentxx.agent.notify.turn.start` / `.turn.end` / `.model.start` / `.model.run` / `.model.end` / `.tool.start` / `.tool.end` | 只声明广播频道 (没有实现面), 订阅即可; 载荷固定 `{agentId, sessionId, point}`, 订阅侧按 `agentId` 过滤其它 agent |
+| 取值型 | `agentxx.agent.context.countTokens` / `.context.summarize` / `.tool.summarizeOutput` / `.media.prepare` / `.media.detect` | 只声明能力 (没有频道), 登记一条实现行 (kit `providePoint`); 回调拿载荷 JSON, 返回值就是结果 (`pointAnswer` 包成 `{"value":…}`) |
 
-插件自己的功能埋点写 `plugin.<插件名>.*` (不限定插件名, 建议用自己的)。一个 id 同时是
-**一条能力** (`impls: many` + `merge: first`, 只开 `impl` 阶段) 与**一个同名广播频道**;
-实现行跟着挂载走 (禁用/卸载由主程序按挂载记录撑销), 不想给值就回 `{"disable":true}`。
+插件自己的取值点写 `plugin.<插件名>.*` (不限定插件名, 建议用自己的)。`declareAppPoints`
+只开各自那一侧: 取值点是一条能力 (`impls: many` + `merge: first`, 只开 `impl` 阶段),
+通知点是一个广播频道; 不再一个 id 同时当两者。实现行跟着挂载走 (禁用/卸载由主程序
+按挂载记录撤销), 不想给值就回 `{"disable":true}`。
+
+附件两个点的载荷要点 (字段全表见 `agentxx/feature/points_media.h`):
+
+- 请求只给附件路径与元数据, **不带附件字节**: 功能埋点单次载荷上限 8MB, 一张 10MB
+  图片转 Base64 就超过它; 只有 dataUrl 的附件由主程序先写成临时文件再给路径;
+- 请求带 `temp_dir` (会话临时目录 `{系统临时目录}/agentxx/{会话 ID}/`): 实现的中间产物
+  写在这里 (`{temp_dir}/plugins/{插件名}/…`), 目录随会话清理, 不用自己删旧文件;
+- 结果三选一: `use` (原样用) / `replace` (给 `path` 或 `url`, 主程序读成 Data URL) /
+  `drop` (不投递, `reason` 写进模型看到的正文)。
 
 ## 22. 网络能力 (`agentxx_plugin_net`)
 

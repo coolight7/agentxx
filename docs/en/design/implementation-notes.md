@@ -279,17 +279,21 @@ request failed: [invalid_request_error] Input should be a valid string
 - The attachment is a Base64 data URL stored in the session context and resent every turn, so one
   such attachment keeps the whole session unusable.
 
-Three places handle it; dropping any one of them leaves sessions that cannot run:
+Handling:
 
 | Where | What it does |
 |---|---|
-| `prepareMediaAttachmentAsync` in `media_attachment_loader.h` | before an attachment enters the session: converts bmp to PNG, relabels a mismatched declaration by the file header, and clears `dataUrl` for unknown image types so the caller skips it |
-| `toolcall.cpp` / `base_agent.cpp` | user attachments and tool-result attachments both go through `prepareMediaAttachmentAsync`; the skip reason is written into the text the model sees |
-| `modelcall.cpp` | `repairMessages` rewrites bmp attachments in the history as PNG in place (removes them when conversion fails) and writes the session back; `build_params` filters unaccepted types again so no path can send a bad MIME |
+| `prepareMediaAttachment` in `attachment_prepare.cpp` | reads a local file into Base64; asks `media.detect` when the MIME is missing; hands the file to the `media.prepare` plugin implementation to decide whether a conversion is needed |
+| `toolcall.cpp` / `base_agent.cpp` | user attachments and tool-result attachments share one preparation function; the skip reason is written into the text the model sees |
+| `agentxx_mediaxx` plugin | `media.prepare` uses ffmpeg to turn bmp/tiff into png and ogg/flac/m4a into mp3; the converted file is written below the `temp_dir` given in the request (the session temp directory); when the library is unavailable it answers "no opinion" |
 
-`bmpToPng` in `image_transcode.h` covers the common BMP variants (`BI_RGB` at 1/4/8/16/24/32 bits,
-`BI_BITFIELDS` at 16/32 bits, bottom-up and top-down) and returns `nullopt` for RLE compression and
-embedded JPEG/PNG. Chunk lengths, CRCs and width/height inside a PNG are **big-endian**; when they
-are written little-endian the unit test (whose own parser had the same bug) still passes, but
-Pillow reports `Truncated File Read` -- check PNG structure with a real decoder, or at least read
+Current policy: the core no longer judges formats itself. Without a plugin the attachment is sent
+as-is with the type and MIME derived from its extension -- a bmp/tiff still produces the failure
+described above (the whole request is rejected). Install `agentxx_mediaxx` to support more formats.
+Attachments already stored in old sessions are no longer repaired automatically.
+
+Why the built-in `bmpToPng` is gone: it covered only the common BMP variants (RLE and embedded
+JPEG/PNG were refused), and chunk lengths, CRCs and width/height inside a PNG are **big-endian**;
+written little-endian, the unit test (whose own parser had the same bug) still passed while Pillow
+reported `Truncated File Read` -- maintenance cost in the core, with less capability than ffmpeg.
 big-endian.

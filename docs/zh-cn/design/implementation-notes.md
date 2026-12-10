@@ -236,15 +236,18 @@ request failed: [invalid_request_error] Input should be a valid string
   即触发条件是**声明的 MIME**, 与像素内容无关;
 - 附件是 Base64 Data URL, 留在会话上下文里每轮重发, 所以一个附件就能让该会话此后一次也跑不通。
 
-处理 (三处, 少一处就有会话跑不通):
+处理:
 
 | 位置 | 做什么 |
 |---|---|
-| `media_attachment_loader.h` 的 `prepareMediaAttachmentAsync` | 附件写入会话前: bmp 转 PNG、声明与内容不一致时按文件头改标签、其它不认识的图片清空 `dataUrl` 让调用方跳过 |
-| `toolcall.cpp` / `base_agent.cpp` | 用户附件与工具结果附件都走 `prepareMediaAttachmentAsync`, 跳过时把原因写进模型看到的正文 |
-| `modelcall.cpp` | `repairMessages` 把历史里的 bmp 附件就地换成 PNG (换不了就移除) 并写回会话; `build_params` 再剔一遍上游不接受的类型, 保证任何路径都不会把坏 MIME 发出去 |
+| `attachment_prepare.cpp` 的 `prepareMediaAttachment` | 读本地文件转 Base64; 缺 MIME 时问 `media.detect`; 交给 `media.prepare` 的插件实现决定要不要转换 |
+| `toolcall.cpp` / `base_agent.cpp` | 用户附件与工具结果附件都走同一份准备函数, 没投递时把原因写进模型看到的正文 |
+| `agentxx_mediaxx` 插件 | `media.prepare` 用 ffmpeg 把 bmp/tiff 转 png、ogg/flac/m4a 转 mp3; 转换结果写在请求里的 `temp_dir` 下 (会话临时目录), 库不可用时回没意见 |
 
-`image_transcode.h` 的 `bmpToPng` 只解常见的 BMP 形态 (`BI_RGB` 的 1/4/8/16/24/32 位、
-`BI_BITFIELDS` 的 16/32 位、自顶向下与自底向上), RLE 压缩与内嵌 JPEG/PNG 的返回 `nullopt`。
-PNG 里的块长度、CRC 与宽高都是**大端**; 写小端时单元测试 (自己写的解析器同样写错) 看不出来,
-但 Pillow 直接报 `Truncated File Read` —— 测 PNG 结构要用真实解码器或至少按大端读。
+现在的策略: 本体不再自己判断格式。没有插件给值时, 附件按扩展名判断的类型与 MIME
+原样发送 —— 遇到 bmp/tiff 这类上游不接受的声音, 表现与本节开头一样 (整轮被拒)。
+需要支持更多格式就装 `agentxx_mediaxx`。历史会话里的旧格式附件不再自动修复。
+
+为什么删掉了本体自带的 `bmpToPng`: 它只能解常见 BMP 形态 (RLE 与内嵌 JPEG/PNG 都不行),
+而 PNG 块长度、CRC 与宽高都是**大端**, 写错时自家单测 (解析器同样写错) 看不出来、
+Pillow 直接报 `Truncated File Read` —— 维护代价归本体, 能力还不如 ffmpeg。

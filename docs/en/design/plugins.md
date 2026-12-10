@@ -375,14 +375,22 @@ the same calls on both ends.
 > capability entry point today.
 >
 > **Official ids (`agentxx.*`) are declared by the host first**: the list lives in
-> `agent/lib/include/agentxx/plugin/api/agentxx_capability_ids.h` (feature points have the same
-> shape but their list is `agentxx_point_ids.h`, which also declares the same-named broadcast
-> channel). The declaration is always `impls: many` + `merge: first` + `impl` phase only: several
+> `agent/lib/include/agentxx/plugin/api/agentxx_capability_ids.h`. Value-type feature points share
+> that namespace (their list is `kValuePoints` in `agentxx_point_ids.h`) and have the same shape;
+> notify-type feature points only declare a broadcast channel and are not in this header. The
+> declaration is always `impls: many` + `merge: first` + `impl` phase only: several
 > implementation rows may coexist, the first one that answers wins, and a later implementation
 > does not replace an earlier one. Plugins can only add implementation rows for such ids;
 > declaring one yourself is rejected (`register_capability: ... is not declared by the application`).
 > To add a new official capability, add a line to that header — `PluginManager` declares the whole
 > list at construction time (`declareAppCapabilities`).
+>
+> The two attachment points (`agentxx.agent.media.prepare` / `.media.detect`, fields in
+> `agentxx/feature/points_media.h`) follow the same rule, with two details: the request carries
+> only the attachment path and its metadata (never the bytes — one feature-point payload is capped
+> at 8MB, which a 10MB image exceeds as Base64), and it carries `temp_dir` so an implementation can
+> write its intermediate files below `{temp_dir}/plugins/{plugin}/…`; that directory belongs to the
+> session and is cleaned up with it.
 >
 > - `agentxx.system_usage` (`agentxx_system_monitor`): snapshot of the current system load.
 >   `method` does not branch (by convention `query`), arguments are ignored. Fields
@@ -562,7 +570,7 @@ Agentxx maintains a single unified C++ plugin infrastructure. JavaScript script 
 | `agentxx_javascript_engine` | QuickJS execution engine (exports `interpreter.js` capability). |
 | `example_js_execute_command` | JS code execution tool (`example_js_execute_command`; depends on `agentxx_javascript_engine`). |
 | `agentxx_paddle_ocr` | Local OCR: PP-OCRv6 detection/recognition in-process with ONNX Runtime (`paddle_ocr` tool, `plugin.agentxx_paddle_ocr.ocr` capability). Builds on Windows/Linux/macOS/Android/iOS; desktop targets link the shared runtime shipped next to the executable, while a static library dropped into `resource/libs/onnxruntime/static/<platform>-<arch>/` is linked instead (required for mobile). A dedicated worker thread runs a task queue; models stay loaded and are released after `idle_release_ms` (default 300000, `0` = release when the queue drains, `< 0` = keep forever). `ppocr.size` selects tiny/small/medium weights and every path comes from plugin args, grouped per stage (`ppocr` holds `dir` with no default, plus `det` / `rec` / `layout` / `cls` / `doc_ori` / `unwarp` / `table`; no per-OS model layout; old flat keys are ignored with a hint in the startup log). The recognition dictionary is read from the model's own `inference.yml` (`PostProcess.character_dict`) with yaml-cpp, so no script step is needed; optional stages add PP-DocLayout_plus-L region types and reading order (`layout.model`), page orientation correction 0/90/180/270 (`doc_ori.model`, reported as `docAngle`), per-line 0/180 correction (`cls.model`), document unwarping with UVDoc (`unwarp.model`, long side capped by `unwarp.max_side`) and table structure with SLANet_plus (`table.model`, output as HTML). Only local image files; formula recognition is not wired yet. `runtime.ep` selects the CPU execution provider (`auto` / `cpu` / `dnnl` / `xnnpack`, falling back to CPU when the runtime lacks it); a self-built ONNX Runtime 1.32 with `--use_dnnl --use_xnnpack` was tested, but neither backend runs the PP-OCRv6 recognition models reliably (oneDNN returns a memory descriptor error, XNNPACK crashes inside the runtime), so the shipped runtime stays CPU-only. |
-| `agentxx_mediaxx` | libmediaxx media tools (Windows only): 8 tools (`mediaxx_ffmpeg_path` / `mediaxx_ffprobe_path`, in-process `mediaxx_execute_ffmpeg` / `mediaxx_execute_ffprobe`, `mediaxx_cancel_ffmpeg`, `mediaxx_audio_visualization`, `mediaxx_analyse_audio_chorus`, `mediaxx_analyse_picture_color`) plus 8 same-named capabilities (`plugin.agentxx_mediaxx.*`). Ships `ffmpeg.exe` / `ffprobe.exe` / `libmediaxx.dll` under `plugins/agentxx_mediaxx/bin/`; the library is loaded with `LoadLibraryEx` + `GetProcAddress`, so a missing library only degrades the execution tools. All calls run on one FIFO worker thread (the library serializes ffmpeg/ffprobe internally and swaps libav's global log streams), waiting happens on the host work pool, and tool cancellation either drops a queued job or calls `mediaxx_execute_fftools_cancel` for the running one. Args: `bin.dir` / `bin.library` / `output.dir` / `output.max_chars` / `cancel.poll_ms`. |
+| `agentxx_mediaxx` | libmediaxx media tools (Windows only): 8 tools (`mediaxx_ffmpeg_path` / `mediaxx_ffprobe_path`, in-process `mediaxx_execute_ffmpeg` / `mediaxx_execute_ffprobe`, `mediaxx_cancel_ffmpeg`, `mediaxx_audio_visualization`, `mediaxx_analyse_audio_chorus`, `mediaxx_analyse_picture_color`) plus 8 same-named capabilities (`plugin.agentxx_mediaxx.*`). Ships `ffmpeg.exe` / `ffprobe.exe` / `libmediaxx.dll` under `plugins/agentxx_mediaxx/bin/`; the library is loaded with `LoadLibraryEx` + `GetProcAddress`, so a missing library only degrades the execution tools. All calls run on one FIFO worker thread (the library serializes ffmpeg/ffprobe internally and swaps libav's global log streams), waiting happens on the host work pool, and tool cancellation either drops a queued job or calls `mediaxx_execute_fftools_cancel` for the running one. Args: `bin.dir` / `bin.library` / `output.dir` / `output.max_chars` / `cancel.poll_ms`. It also implements the `agentxx.agent.media.prepare` / `.media.detect` points: prepare converts a format the target does not accept (default table image png/jpeg/webp/gif, audio wav/mp3, video unrestricted; an `accept` list in the request wins) with ffmpeg and returns the converted file as `replace`, written below the request's `temp_dir` (`{temp_dir}/plugins/agentxx_mediaxx/attachment/`, falling back to `cache/attachment/` in the plugin data dir); detect reports type/MIME/format/duration from ffprobe. Both run on the same plugin queue and answer `{}` (no opinion) when the library is unavailable, so the attachment is sent as-is. |
 
 > **Plugins own their tool prompts (including runtime env probing)**: tool definitions
 > (`description` / `parameters`) are frozen by `register_tool`, so a plugin must finish any

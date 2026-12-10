@@ -93,7 +93,7 @@ to use instead.
 ### 1.2 Wording We Keep
 
 - "兜底" (fallback): a common Chinese word; use it as is, including "兜底发送" for `fallbackReply`.
-- "埋点" (feature point): `agentxx.agent.point.*` is a defined concept; keep using it.
+- "埋点" (feature point): `agentxx.agent.*` is a defined concept (value points declare a capability only, notify points declare a channel only); keep using it.
 - "对齐" (align): an ordinary word for text and memory layout, such as byte alignment, left
   alignment, scrolling a row to the top, or keeping a request prefix identical.
 - "归一化": numeric and image normalization, such as 0..1 normalization or normalized distance.

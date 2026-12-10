@@ -498,12 +498,14 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
   `InputAck{status:"rejected", reason:"attachment_too_large"|"too_many_attachments"}`
   并附一条 `Error{code:4}`; 附件的 `dataUrl` 直接可用, 只给 `pathOrUrl` 时由服务端
   自行读取编码 (跨设备选服务端文件的情形)
-- **图片格式规范化**: 附件写入会话前统一经 `prepareMediaAttachmentAsync` (见
-  [media_attachment_loader.h](/agent/lib/include/agentxx/agent/media_attachment_loader.h)):
-  上游图片输入只接受 png/jpeg/gif/webp, `image/bmp` 等转成 PNG, 声明与内容不一致时按
-  文件头改标签, 转换不了的跳过该附件并把原因写进模型看到的正文。历史会话里已经存在的
-  坏格式附件由 modelcall 的 `repairMessages` 就地换成 PNG 并写回会话。原因与实测数据见
-  [implementation-notes.md](implementation-notes.md) §12
+- **附件格式处理交给插件**: 本体只做三件事: 读本地文件转 Base64、按模型开关
+  (`image_input` 一类) 过滤、把没投递的附件与原因写进模型看到的正文。格式判断与转换由
+  功能埋点 `agentxx.agent.media.prepare` 的插件实现负责 (`agentxx_mediaxx` 用 ffmpeg
+  把 bmp/tiff 转 png、把 ogg/flac/m4a 转 mp3); 没有插件时按扩展名判断的类型与 MIME
+  原样发送 (上游可能拒绝, 见 [implementation-notes.md](implementation-notes.md) §12)。
+  历史会话里的旧格式附件不再自动修复
+- **附件类型识别**: MIME 为空 (后缀认不出) 时问一次 `agentxx.agent.media.detect`,
+  插件按内容给出类型与 MIME; 没插件时该附件按“无法判断文件类型”跳过
 - **断线重连**: 客户端自动重连，携带 lastSeq 供增量 Delta 重放，seq 不连续时回退完整 Sync;
   客户端记录的序号高于服务端当前 seq (服务端进程重启/会话重建后 seq 从 0 重新计数) 时同样回退完整 Sync,
   SyncPayload.deltaSeq 携带快照序号 (快照已含 seq <= deltaSeq 的全部增量), 客户端据此重置去重序号
