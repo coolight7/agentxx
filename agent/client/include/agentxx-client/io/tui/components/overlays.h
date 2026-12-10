@@ -1087,7 +1087,6 @@ private:
     std::function<void()>                                onClose_;
     std::function<void(std::string)>                     onSelectFile_;
     std::function<void(agentxx::agent::MediaAttachment)> onSelectAttachment_;
-    std::set<std::string>                                allowedExtensions_;
 
     /// 命中区域登记表 (每帧重建; 未渲染的标签页按钮/条目不会命中)
     UiHitMap hits_;

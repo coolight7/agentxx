@@ -1,6 +1,6 @@
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/conversation_types.h"
-#include "agentxx/agent/media_attachment_loader.h"
+#include "agentxx/agent/attachment_prepare.h"
 #include "agentxx/util/neograph_json_bridge.h"
 
 #include "agentxx/agent/agent_host.h"
@@ -468,6 +468,24 @@ asio::awaitable<void> BaseAgent::init() {
         .rollback =
             [this]() {
                 agentContext->features.reset();
+            },
+    });
+
+    steps.push_back(InitStep{
+        .name  = "media_points",
+        .after = "feature_registry",
+        .run   = [&]() -> asio::awaitable<void> {
+            // 附件处理的两个点 (media.prepare / media.detect): 早于插件加载, 插件登记
+            // 实现行时点已存在; 晚于功能埋点注册表, 因为点要声明在它上面
+            if (agentContext->features) {
+                agentContext->mediaPoints
+                    = agentxx::feature::registerMediaPoints(*agentContext->features);
+            }
+            co_return;
+        },
+        .rollback =
+            [this]() {
+                agentContext->mediaPoints = {};
             },
     });
 
@@ -1775,18 +1793,31 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
     };
 
     // 附件逐项准备后分流: 能直接给上游的进 image/audio/video_urls, 其余的按下表计数
-    // - 准备 = 服务端自主读本地文件转 Base64 (免除客户端二次下载上传中转)
-    //   + 图片格式规范化 (image/bmp 等上游不认的类型转 PNG)
+    // - 准备 = 本体读本地文件转 Base64 (免除客户端二次下载上传中转) + 问一次
+    //   `agentxx.agent.media.prepare`: 插件要转格式就换掉路径, 没插件就按扩展名原样发
     // - 只接受能直接给上游的形式: Base64 Data URL 或 http(s) 地址。本地路径原样
     //   放进 image_urls 会被上游直接拒 (HTTP 400 "media[0].url must use the http or
-    //   https scheme"), 整轮失败; 这条路也正是“本地文件读取失败 / 图片格式转不了”的
-    //   去向, 此时应当跳过这个附件, 让文字说明继续可用
+    //   https scheme"), 整轮失败
     utilxx_base::Json imgUrls   = utilxx_base::Json::array();
     utilxx_base::Json audioUrls = utilxx_base::Json::array();
     utilxx_base::Json videoUrls = utilxx_base::Json::array();
     if (!attachments.empty()) {
         MediaSkipCounts skipped;
         auto*           pool = agentContext->threadPool.get();
+        // 跨 co_await 用: 当场取成值, 不留指向模型注册表的引用
+        std::string providerKind;
+        {
+            const auto& modelCfg = agentContext->getSessionCurrentModelConfig(sessionId);
+            providerKind         = modelCfg.type;
+        }
+        MediaPrepareParams params{
+            .agentId      = agentContext->agentId,
+            .sessionId    = std::string{sessionId},
+            .model        = agentContext->getSessionCurrentModelName(sessionId),
+            .providerKind = std::move(providerKind),
+            .purpose      = "user-input",
+            .tempDir      = AgentContext::sessionTempDir(sessionId),
+        };
         for (auto& att : attachments) {
             // 模型未声明该类型: 连文件都不读 (base64 白读一遍也投不上去)
             if (!takesMedia(att.type)) {
@@ -1803,19 +1834,33 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
                 }
                 continue;
             }
-            att = co_await prepareMediaAttachmentAsync(std::move(att), pool);
+            auto prepared = co_await prepareMediaAttachment(
+                &agentContext->mediaPoints,
+                params,
+                std::move(att),
+                pool
+            );
+            att = std::move(prepared.attachment);
 
             const bool hasDataUrl = !att.dataUrl.empty();
             const bool isRemote
                 = att.pathOrUrl.starts_with("http://") || att.pathOrUrl.starts_with("https://");
-            if (!hasDataUrl && !isRemote) {
+            if (!prepared.usable || (!hasDataUrl && !isRemote)) {
+                const std::string name
+                    = !att.displayName.empty() ? att.displayName : att.pathOrUrl;
+                const std::string reason = prepared.dropReason.empty()
+                                                  ? std::string{"读取失败"}
+                                                  : prepared.dropReason;
                 XX_LOGW(
-                    "[base_agent] attachment '{}' 无法投给上游 (读取失败或图片格式不支持), "
-                    "本条请求跳过 ({} 字节)",
-                    !att.displayName.empty() ? att.displayName : att.pathOrUrl,
+                    "[base_agent] attachment '{}' 无法投给上游: {} ({} 字节)",
+                    name,
+                    reason,
                     att.sizeBytes
                 );
                 ++skipped.dropped;
+                if (skipped.dropReasons.size() < 3) {
+                    skipped.dropReasons.push_back(fmt::format("{}: {}", name, reason));
+                }
                 continue;
             }
             const auto& url = hasDataUrl ? att.dataUrl : att.pathOrUrl;

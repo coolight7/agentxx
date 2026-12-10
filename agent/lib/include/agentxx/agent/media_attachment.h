@@ -2,6 +2,7 @@
 
 #include "utilxx_base/json.h"
 #include "utilxx_base/string_util.h"
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -146,55 +147,29 @@ inline bool
     return true;
 }
 
-/// 上游图片输入接受的 MIME 类型
+/// 上游图片输入接受的 MIME 类型 (仅文档参考)
 ///
-/// - OpenAI 兼容接口与常见网关的图片输入只接受这几类; 其它类型 (image/bmp、
-///   image/tiff 等) 会被整轮请求拒绝, 例如 opencode 网关对 image/bmp 返回
-///   HTTP 422 `[invalid_request_error] Input should be a valid string`
-/// - 报错与图片毫无关系, 光看日志查不到附件头上; 而 Base64 附件留在会话上下文里
-///   每轮重发, 该会话此后一次也跑不通
-/// - 因此发送前要把其它格式换掉: 见 [normalizeImageMedia]
-inline bool isUpstreamImageMime(std::string_view mime) noexcept {
-    return mime == "image/png" || mime == "image/jpeg" || mime == "image/webp"
-        || mime == "image/gif";
-}
+/// 本体不再拿它做判断: 格式判断与转换由 `agentxx.agent.media.prepare` 的插件实现做。
+/// 这里只保留实测结论, 供插件自己的默认表参考: OpenAI 兼容接口与常见网关的图片输入
+/// 只接受 png/jpeg/gif/webp, 其它类型 (image/bmp、image/tiff 等) 会被整轮请求拒绝。
+inline constexpr std::string_view kUpstreamImageMimes[] = {
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+};
 
-/// data URL 的 MIME 段: `data:image/png;base64,...` → `image/png`; 不是 data URL 时返回空
-inline std::string_view dataUrlMimeOf(std::string_view url) noexcept {
-    constexpr std::string_view kPrefix{"data:"};
-    if (!url.starts_with(kPrefix)) {
-        return {};
-    }
-    auto rest  = url.substr(kPrefix.size());
-    auto comma = rest.find(',');
-    if (comma == std::string_view::npos) {
-        return {};
-    }
-    auto header = rest.substr(0, comma);
-    auto semi   = header.find(';');
-    return semi == std::string_view::npos ? header : header.substr(0, semi);
-}
+/// data URL 的 MIME 段与载荷段用 `neograph::parse_data_url` 取 (支持带参数的 data URL)
 
-/// data URL 的载荷段 (Base64 文本); 不是 data URL 时返回空
-inline std::string_view dataUrlPayloadOf(std::string_view url) noexcept {
-    constexpr std::string_view kPrefix{"data:"};
-    if (!url.starts_with(kPrefix)) {
-        return {};
-    }
-    auto comma = url.find(',');
-    if (comma == std::string_view::npos) {
-        return {};
-    }
-    return url.substr(comma + 1);
-}
-
-/// 因模型未声明输入能力、或格式上游不接受而没有投递的附件计数 (按大类)
+/// 未投递的附件计数 (按大类) 与原因
 struct MediaSkipCounts {
     size_t image = 0;
     size_t audio = 0;
     size_t video = 0;
-    /// 附件本身投不出去: 本地读取失败, 或图片格式上游不接受且转换不了
+    /// 附件本身投不出去: 本地读取失败, 或插件回了 drop
     size_t dropped = 0;
+    /// 每个 drop 的原因 (最多保留前几条, 写进正文供用户与模型对照)
+    std::vector<std::string> dropReasons;
 
     size_t total() const noexcept {
         return image + audio + video + dropped;
@@ -223,9 +198,19 @@ inline std::string describeSkippedMedia(const MediaSkipCounts& counts) {
         if (!out.empty()) {
             out += ", ";
         }
-        // 与上面几句的区别: 这几项不是配置能打开的, 而是附件读取失败或图片格式
-        // 上游不接受 (只有 png/jpeg/gif/webp 会被接受, 其它格式转换不了就跳过)
-        out += fmt::format("{} 个附件未发送 (读取失败或图片格式上游不接受)", counts.dropped);
+        // 与上面几句的区别: 这几项不是配置能打开的, 而是附件读不出来或插件未接受
+        out += fmt::format("{} 个附件未发送 (读取失败或插件未接受)", counts.dropped);
+        if (!counts.dropReasons.empty()) {
+            out += " [";
+            const size_t limit = std::min<size_t>(counts.dropReasons.size(), 3);
+            for (size_t i = 0; i < limit; ++i) {
+                if (i > 0) {
+                    out += "; ";
+                }
+                out += counts.dropReasons[i];
+            }
+            out += "]";
+        }
     }
     return out;
 }

@@ -3,6 +3,7 @@
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/conversation_types.h"
 #include "agentxx/agent/prompt_sources.h"
+#include "agentxx/feature/points_media.h"
 #include "agentxx/plugin/session_cancel_snapshot.h"
 #include "asio/awaitable.hpp"
 #include "asio/thread_pool.hpp"
@@ -1071,6 +1072,11 @@ public:
     ///   也早于插件加载, 因此插件登记实现时点已存在)
     /// - 随本 AgentContext 一份: 多 agent 实例互不影响, 不使用全局变量
     std::shared_ptr<agentxx::feature::Registry> features = nullptr;
+
+    /// 附件处理的两个功能埋点 (`media.prepare` / `media.detect`)
+    /// - 由 BaseAgent::init 声明 (早于插件加载, 插件登记实现行时点已存在);
+    /// - 指针为空表示没有功能埋点, 调用方按扩展名判断后原样发送
+    agentxx::feature::MediaPoints mediaPoints;
 
     /// 运行时提示词来源注册表 (记忆文件 / 技能清单 / 将来的插件来源)
     /// - 构造 AgentContext 时即创建 (早于中间件构造与插件加载), 中间件在构造函数里

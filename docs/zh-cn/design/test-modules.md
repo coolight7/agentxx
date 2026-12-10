@@ -11,7 +11,7 @@ path/to/agentxx_test --fail-fast        # 遇到失败立即终止
 path/to/agentxx_test string_util regex  # 只跑指定模块
 ```
 
-模块总数: 151 (同步 77 / 异步 74)
+模块总数: 151 (同步 76 / 异步 75)
 
 | 模块 | 调度 | 构建 |
 |---|---|---|
@@ -27,7 +27,6 @@ path/to/agentxx_test string_util regex  # 只跑指定模块
 | `task_scope` | 同步 | 通用 |
 | `string_util` | 同步 | 通用 |
 | `invisible_text` | 同步 | 通用 |
-| `media_image_format` | 同步 | 通用 |
 | `chatbot_core` | 同步 | 通用 |
 | `chatbot_task` | 同步 | 通用 |
 | `chatbot_qq` | 同步 | 通用 |
@@ -100,6 +99,7 @@ path/to/agentxx_test string_util regex  # 只跑指定模块
 | `async_work` | 异步 | 通用 |
 | `async_tools` | 异步 | 通用 |
 | `feature_points` | 异步 | 通用 |
+| `media_prepare` | 异步 | 通用 |
 | `event_bridge` | 异步 | 通用 |
 | `interrupt_bus` | 异步 | 通用 |
 | `subagent_bus` | 异步 | 通用 |

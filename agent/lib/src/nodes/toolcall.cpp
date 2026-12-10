@@ -1,5 +1,5 @@
 #include "agentxx/nodes/toolcall.h"
-#include "agentxx/agent/media_attachment_loader.h"
+#include "agentxx/agent/attachment_prepare.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/name_match.h"
 #include "agentxx/util/neograph_json_bridge.h"
@@ -1521,6 +1521,16 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
         agent::MediaSkipCounts              skipped;
         std::vector<agent::MediaAttachment> loadedAttachments;
         asio::thread_pool* pool = agentCtxPtr ? agentCtxPtr->threadPool.get() : nullptr;
+        agent::MediaPrepareParams params;
+        if (agentCtxPtr) {
+            params.agentId      = agentCtxPtr->agentId;
+            params.sessionId    = std::string{in.ctx.thread_id};
+            params.model        = agentCtxPtr->getSessionCurrentModelName(in.ctx.thread_id);
+            params.providerKind = agentCtxPtr->getSessionCurrentModelConfig(in.ctx.thread_id).type;
+            params.purpose      = "tool-result";
+            // 插件的中间产物写在这里: 会话目录一并清理
+            params.tempDir = agent::AgentContext::sessionTempDir(in.ctx.thread_id);
+        }
 
         for (auto& att : pendingAttachments) {
             if (!takesMedia(att.type)) {
@@ -1537,15 +1547,27 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
                 }
                 continue;
             }
-            // 上游只接受 png/jpeg/gif/webp: image/bmp 等格式在这里转成 PNG,
-            // 本地路径也在这里读成 Base64 (两者都是纯 CPU/IO 工作, 交给线程池)
-            att = co_await agent::prepareMediaAttachmentAsync(std::move(att), pool);
-            if (!att.dataUrl.empty() || att.pathOrUrl.starts_with("http://")
-                || att.pathOrUrl.starts_with("https://")) {
+            // 本地路径在这里读成 Base64; 要不要转格式由 `media.prepare` 的插件实现决定
+            // (没有插件就按扩展名原样发)
+            auto prepared = co_await agent::prepareMediaAttachment(
+                agentCtxPtr ? &agentCtxPtr->mediaPoints : nullptr,
+                params,
+                std::move(att),
+                pool
+            );
+            att = std::move(prepared.attachment);
+            if (prepared.usable) {
                 loadedAttachments.push_back(std::move(att));
             } else {
-                // 读不出来或格式转不了: 只跳过这个附件, 原因写进下面的说明
+                // 读不出来或插件未接受: 只跳过这个附件, 原因写进下面的说明
                 ++skipped.dropped;
+                if (skipped.dropReasons.size() < 3) {
+                    const std::string name
+                        = !att.displayName.empty() ? att.displayName : att.pathOrUrl;
+                    skipped.dropReasons.push_back(
+                        fmt::format("{}: {}", name, prepared.dropReason)
+                    );
+                }
             }
         }
 

@@ -27,22 +27,8 @@ FilePickerOverlay::FilePickerOverlay(
 ) :
     ctx_(ctx),
     capability_(std::move(capability)) {
-    // 构建允许的扩展名白名单 (小写, 含 '.')
-    if (capability_.imageInput) {
-        for (auto ext : {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}) {
-            allowedExtensions_.insert(ext);
-        }
-    }
-    if (capability_.audioInput) {
-        for (auto ext : {".wav", ".mp3", ".ogg", ".m4a", ".aac", ".flac"}) {
-            allowedExtensions_.insert(ext);
-        }
-    }
-    if (capability_.videoInput) {
-        for (auto ext : {".mp4", ".mov", ".webm", ".mkv"}) {
-            allowedExtensions_.insert(ext);
-        }
-    }
+    // 不按模型能力过滤后缀: 格式转换与取舍由 agent 侧的插件决定
+    // (`agentxx.agent.media.prepare`), 客户端只按扩展名表判断"是不是媒体文件"
 
     // 本地初始目录
     // - 路径字符串一律以 UTF-8 保存 (Windows 下 path::string() 返回本地代码页,
@@ -163,7 +149,7 @@ void FilePickerOverlay::navigateToServer(std::string dirPath) {
         return;
     }
 
-    std::vector<std::string> exts(allowedExtensions_.begin(), allowedExtensions_.end());
+    std::vector<std::string> exts;
     ctx_.requestServerListDir(
         dirPath,
         std::move(exts),
@@ -236,7 +222,8 @@ bool FilePickerOverlay::isMediaFile(const std::string& ext) const {
 }
 
 bool FilePickerOverlay::isSupportedMedia(const std::string& ext) const {
-    return allowedExtensions_.count(ext) > 0;
+    // 不再按模型能力拦截: 模型收不收、要不要转格式由 agent 与插件决定
+    return isMediaFile(ext);
 }
 
 agentxx::agent::MediaType FilePickerOverlay::guessMediaType(const std::string& ext) const {

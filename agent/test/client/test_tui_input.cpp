@@ -713,8 +713,8 @@ void test_file_picker_navigation_without_filter() {
         return screen.ToString();
     };
 
-    // 1. 列表内容: 子目录 + 两个 png 展示; 非媒体文件 (note.txt) 不展示;
-    //    不支持的媒体文件 (song.mp3) 展示但标记为不支持
+    // 1. 列表内容: 子目录 + 两个 png + 一个 mp3 展示; 非媒体文件 (note.txt) 不展示
+    //    (格式能不能投给模型由 agent 侧插件判断, 客户端不再按模型能力拦截)
     std::string out = renderToString(*comp);
     XX_TEST_EXPECT_TRUE(out.find("sub") != std::string::npos);
     XX_TEST_EXPECT_TRUE(out.find("a.png") != std::string::npos);
@@ -760,18 +760,21 @@ void test_file_picker_navigation_without_filter() {
     XX_TEST_EXPECT_TRUE(closed);
     XX_TEST_EXPECT_EQ(fs::path(selectedPath).filename().string(), std::string("b.png"));
 
-    // 6. 不支持的媒体文件不可选中 (另起弹窗, 下移到 song.mp3 并确认)
+    // 6. 音频文件也可选中 (列表 = [上级目录, sub/, a.png, b.png, song.mp3])
     {
         auto comp2     = std::make_shared<FilePickerOverlay>(f.ctx, caps, root.string());
         bool selected2 = false;
-        comp2->onSelectFile([&](std::string) {
+        std::string picked2;
+        comp2->onSelectFile([&](std::string p) {
             selected2 = true;
+            picked2   = std::move(p);
         });
         for (int i = 0; i < 4; ++i) { // 上级目录 -> sub/ -> a.png -> b.png -> song.mp3
             comp2->OnEvent(ftxui::Event::ArrowDown);
         }
         comp2->OnEvent(ftxui::Event::Return);
-        XX_TEST_EXPECT_FALSE(selected2);
+        XX_TEST_EXPECT_TRUE(selected2);
+        XX_TEST_EXPECT_EQ(fs::path(picked2).filename().string(), std::string("song.mp3"));
     }
 
     // 7. Esc 关闭弹窗

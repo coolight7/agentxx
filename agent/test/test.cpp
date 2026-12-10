@@ -12,7 +12,7 @@
 #include "agentxx-test/core/test_chatbot_core.h"
 #include "agentxx-test/core/test_chatbot_media.h"
 #include "agentxx-test/core/test_chatbot_task.h"
-#include "agentxx-test/core/test_media_image_format.h"
+#include "agentxx-test/core/test_media_prepare.h"
 #include "agentxx-test/core/test_chatbot_media_io.h"
 #include "agentxx-test/core/test_chatbot_qq.h"
 #include "agentxx-test/core/test_checkpoint_store.h"
@@ -374,7 +374,6 @@ int main(int argn, char** argv) {
         runSync("task_scope", agentxx::test::testTaskScopeSemantics);
         runSync("string_util", agentxx::test::testStringUtil);
         runSync("invisible_text", agentxx::test::testInvisibleText);
-        runSync("media_image_format", agentxx::test::testMediaImageFormat);
         runSync("chatbot_core", agentxx::test::testChatbotCore);
         runSync("chatbot_task", agentxx::test::testChatbotTask);
         runSync("chatbot_qq", agentxx::test::testChatbotQq);
@@ -543,6 +542,7 @@ int main(int argn, char** argv) {
                 co_await run("async_work", agentxx::test::run_async_work_tests);
                 co_await run("async_tools", agentxx::test::run_async_tools_tests);
                 co_await run("feature_points", agentxx::test::run_feature_points_tests);
+                co_await run("media_prepare", agentxx::test::run_media_prepare_tests);
                 co_await run("event_bridge", agentxx::test::run_event_bridge_tests);
                 co_await run("interrupt_bus", agentxx::test::run_interrupt_bus_tests);
                 co_await run("subagent_bus", agentxx::test::run_subagent_bus_tests);
