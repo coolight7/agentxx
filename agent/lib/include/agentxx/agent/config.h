@@ -392,6 +392,7 @@ public:
     /// - key: 模型显示名称, value: 模型配置
     /// - 由客户端从配置文件加载填充
     std::map<std::string, ModelConfig> availableModels;
+
     /// MCP 服务器配置
     /// - key: MCP 命名空间 (每个 MCP 的命名空间应当唯一，作为该服务所有 tool 的名称前缀)
     std::map<std::string, McpServerConfig> mcpServerUrls{};
@@ -399,12 +400,6 @@ public:
     /// LLM 节点最大重试次数
     /// - 最多执行 1 + 5(retry) = 6 次
     size_t llmMaxRetry = 5;
-    /// - 当 toolcall 启用了 [agentxx::tools::XXToolBase::autoSummaryOutput]
-    /// 且输出超过限制值 [toolcallSummaryLimitOutputLength] 时压缩
-    /// - 前台工具调用与后台工具任务 (`agentxx_async_run` 的 `kind=tool`) 用同一份实现,
-    ///   见 [agentxx::util::offloadToolResultIfOversized]; 后台任务结果投递到会话时
-    ///   不再被事件层二次卸载 (见 `eventValueMaxBytes` 的说明)
-    size_t toolcallSummaryLimitOutputLength = 2 * 1024;
 
     /// 队列输入 (用户发来的消息) 单条过长时的压缩阈值, 单位为 utf8 字符数 (默认 8K)
     /// - 达到该长度时把原文存入会话 share store (模型可用 `agentxx_share_store`
@@ -415,6 +410,13 @@ public:
     ///   [agentxx::util::offloadShareStoreIfOversized]
     /// - 功能实现见 [agentxx::agent::BaseAgent::runTurnAsync]
     size_t userInputSummaryLimitLength = 8 * 1024;
+
+    /// - 当 toolcall 启用了 [agentxx::tools::XXToolBase::autoSummaryOutput]
+    /// 且输出超过限制值 [toolcallSummaryLimitOutputLength] 时压缩
+    /// - 前台工具调用与后台工具任务 (`agentxx_async_run` 的 `kind=tool`) 用同一份实现,
+    ///   见 [agentxx::util::offloadToolResultIfOversized]; 后台任务结果投递到会话时
+    ///   不再被事件层二次卸载 (见 `eventValueMaxBytes` 的说明)
+    size_t toolcallSummaryLimitOutputLength = 2 * 1024;
 
     /// 连续相同调用重复检查阈值 (默认 5 次)
     /// - 当 tool 启用了 [agentxx::tools::XXToolBase::repeatCallCheck] 且同一
