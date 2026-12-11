@@ -139,8 +139,10 @@ stateDiagram-v2
 - **轮末补入下一轮**：待注入输入只在模型调用开头被取用，落在最后一次模型调用之后的输入会在
   轮次结束时提升为下一轮输入（`BaseAgent::runTurnAsync` 的 `rolloverLeftoverNextStepInputs`），
   只在有驱动端时提升 —— 否则没人接，留在原处；
-- **无驱动端 + `event.allow_headless_turn=true`**：由 agent 自己起一轮（嵌入方自己调
-  `runTurnAsync` 的场景），默认关闭，避免没人看结果时白烧额度。
+- **没有客户端时也跑完会话 (`event.allow_headless_turn`, 默认关闭)**: 不看输入来源 ——
+  两种形态都由它控制: 没有任何驱动端时由 agent 自己起一轮 (嵌入方自己调 `runTurnAsync`
+  的场景), 有端点但客户端全断开时端点不取消正在跑的轮次 (见
+  [session_server_agent_io.h] 的宽限期说明)。默认关闭, 避免没人看结果时白烧额度。
 - **`inject` 的来源标记**：注入内容只在本请求可见、不进权威上下文，所以其他非 `user` 来源的
   注入消息正文前会加一层 `[<来源>]` 前缀（让模型知道这段一次性内容的来历）；事件投递的
   正文首行已经是 `[Event] <名字>` + `[Info]`，自带来源，**不再额外加前缀**
@@ -184,14 +186,13 @@ label: ...
 - 值的存放: 值本身就存在事件记录里 (`EventValue{value, bytes}`), 记录只活在进程内存;
   所有记录保留的正文总量有上限 (`EventHub::Config::maxRetainedBytes`, 默认 32 MB),
   超过时淘汰最旧的已结束记录;
-- 投递时按接收会话再过一次阈值:
-  - 后台工具任务 (`kind=tool`) 的结果正文由工具执行层决定: 工具层已按自己的声明裁剪过
-    (没声明的就原样给), 事件中心不再整段转存, 否则同一段输出会套上第二层提示;
-  - 其它超长文本: 整段写入**接收会话**的 `event` 命名空间，提示里给 `event:<id>`
-    (两个会话都收到同一段值时各写一份, 各自按自己的句柄读回);
-  - 提示由 `agentxx::util::offloadShareStoreIfOversized` 生成，与工具输出压缩同一套判定与格式;
-    文本里留 `[Store: ...]` 与开头片段, 模型用 `agentxx_share_store` 按地址按行取回;
-  - 超过 1 MB 硬上限（`event.value_max_bytes`）直接拒绝发布。
+- 超长内容不在事件层处理: 投递的文本随输入进会话, 由会话的输入队列按
+  `userInputSummaryLimitLength` 统一判断并转存共享存储（见
+  [agentxx::util::offloadShareStoreIfOversized], 提示里留 `[Store: ...]` 与开头片段,
+  模型用 `agentxx_share_store` 按地址按行取回）;
+  - 一个值本身超过 1 MB 时仍然直接拒绝发布（`valueHardBytes`），让生产者自己先切分;
+  - 后台工具任务 (`kind=tool`) 的正文由工具执行层按工具声明裁剪, 事件层与输入队列
+    不再给它套第二层提示;
 - 后台任务结果（`kind=tool` / `kind=agent`）正文留在任务项里, 投递时再写入接收会话的
   `event` 命名空间:
   - 工具结果: 事件值里带工具层给出的全文（工具层说了算），投递时原样给出;
@@ -421,11 +422,12 @@ status: value
   权限询问与 HIL 冒泡到创建者会话；创建者会话已销毁时按拒绝。`deny` / `allow` 不冒泡，
   改为在任务自己的会话总线上注册固定应答器 —— 权限询问一律拒绝/允许（不记住选择、
   不切完全授权），其他 HIL 中断 `allow` 用空结果恢复、`deny` 按取消收尾；
-- **会话写入磁盘**（可选，`async_work.session_store`）：目录
+- **会话写入磁盘**（`async_work.session_store`，默认 true）：目录
   `{创建者会话目录}/agent/{asyncId}`，提交时按（存储根, asyncId）独占登记、任务结束释放；
-  只服务事后回看，不做重启续跑；创建者没有 `dataDir` / `sessionStoreDirectory` 时
-  明确拒绝，不默默跳过保存；`async_work.session_store_keep_days`（默认 0 = 不清理）开启后，
-  提交保存会话的任务时同时清掉超过该天数的旧任务会话目录；
+  只服务事后回看，不做重启续跑；显式要求写盘但创建者没有 `dataDir` / `sessionStoreDirectory`
+  时明确拒绝，不默默跳过保存；只是沿用默认值（配置里 `session_store: true`）却没有可写目录时
+  退回"不写盘"并记一条警告，避免没配 `data_dir` 的嵌入方每个任务都提交失败；目录不再按天数
+  自动清理，由使用方按会话列表里的占用决定删除；
 - 任务表（entry）是纯内存记录，**不按时间清扫**（`async_work.linger_ms` 已移除）:
   运行中一直在，结束后也保留供查询; 已结束项超过 100 条或结果正文超过 32 MB 时
   从最旧的开始丢弃;
@@ -531,14 +533,12 @@ status: value
 |---|---|---|
 | 事件记录数 | 256 | — |
 | 等待数 | 256 | — |
-| 单会话等待数 | 32 | `event.max_waits_session` |
 | 单会话"待运行的事件输入" | 64 | — |
-| 事件值写共享存储的阈值 | 2 K 字符（与工具输出同阈值） | `toolcallSummaryLimitOutputLength` |
-| 内容段字节上限 | 32 KB | `event.value_max_bytes` |
+| 事件值随输入转存共享存储的阈值 | 8 K 字符（用户输入队列同一阈值） | `userInputSummaryLimitLength`（`AgentConfig`） |
 | 单值硬上限 | 1 MB | — |
 | `await` 默认超时 | 30 s（硬上限 5 min） | — |
 | 插件/内部等待默认投递模式 | `next-step` | `event.delivery` |
-| 无驱动端自驱一轮 | 关闭 | `event.allow_headless_turn` |
+| 无客户端时照常跑完会话 | 关闭 | `event.allow_headless_turn` |
 
 超预算的处理一律是"明确报错或丢弃 + 计数"，不静默排队：事件/等待超限时 `define`/`watch`
 （内部入口）返回错误文本；丢弃按原因分桶记在 `statsJson()` 的 `droppedByReason` 里。

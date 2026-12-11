@@ -415,11 +415,13 @@ std::vector<WireSample> wireSamples() {
         WireSessionList m;
         m.totalCount = 3;
         m.hasMore    = true;
+        m.totalBytes = 2 * 1024 * 1024;
         m.error      = "session store is broken";
         m.sessions.push_back(SessionInfo{
             .sessionId    = "s10",
             .title        = "会话标题",
             .lastActiveMs = 1700000000000LL,
+            .storeBytes   = 1024 * 1024,
         });
         out.push_back({"session_list", WireMessage{std::move(m)}});
     }

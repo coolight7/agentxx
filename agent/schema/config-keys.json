@@ -2,7 +2,7 @@
   "version": 1,
   "note": "生成物, 请勿手工编辑; 重新生成: AGENTXX_UPDATE_CONFIG_KEYS=1 agentxx_test config_keys",
   "source": "agent/client/src/config_loader.cpp",
-  "count": 71,
+  "count": 67,
   "keys": [
     {
       "path": "data_dir",
@@ -40,25 +40,11 @@
       "sample": "worktree:\n  enable: true"
     },
     {
-      "path": "event.value_max_bytes",
-      "owner": "server",
-      "type": "int (字节)",
-      "default": "32768",
-      "sample": "event:\n  value_max_bytes: 4096"
-    },
-    {
       "path": "event.wait_timeout_ms",
       "owner": "server",
       "type": "int (毫秒, 0 = 不限)",
       "default": "0",
       "sample": "event:\n  wait_timeout_ms: 5000"
-    },
-    {
-      "path": "event.max_waits_session",
-      "owner": "server",
-      "type": "int",
-      "default": "32",
-      "sample": "event:\n  max_waits_session: 8"
     },
     {
       "path": "event.allow_headless_turn",
@@ -99,15 +85,8 @@
       "path": "async_work.session_store",
       "owner": "server",
       "type": "bool",
-      "default": "false",
-      "sample": "async_work:\n  session_store: true"
-    },
-    {
-      "path": "async_work.session_store_keep_days",
-      "owner": "server",
-      "type": "int (0 = 不自动清理)",
-      "default": "0",
-      "sample": "async_work:\n  session_store_keep_days: 7"
+      "default": "true",
+      "sample": "async_work:\n  session_store: false"
     },
     {
       "path": "session.view_window_messages",
@@ -192,13 +171,6 @@
       "type": "string",
       "default": "空",
       "sample": "model:\n  use:\n    subagent: m1"
-    },
-    {
-      "path": "model.use.web_search",
-      "owner": "server",
-      "type": "string",
-      "default": "空",
-      "sample": "model:\n  use:\n    web_search: m1"
     },
     {
       "path": "model.use.acp",

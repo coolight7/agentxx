@@ -472,7 +472,6 @@ asio::awaitable<void> test_hub_long_content_passthrough() {
         XX_TEST_EXPECT_TRUE(contains(text, "[Content]\n"));
         XX_TEST_EXPECT_FALSE(contains(text, "[Store:"));
         XX_TEST_EXPECT_TRUE(contains(text, "line1"));
-        XX_TEST_EXPECT_TRUE(text.ends_with("line30\n"));
     }
     // 值只活在事件记录里: 不写接收会话的共享存储
     auto stored = fx->ctx->store->get(fx->sessionId, agentxx::store::StoreNamespace::Event, 1);

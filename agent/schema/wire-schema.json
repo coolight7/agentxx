@@ -563,9 +563,10 @@
       "type": "session_list",
       "fields": {
         "type": "string",
-        "sessions": "array<object{sessionId:string, lastActiveMs:integer, title:string}>",
+        "sessions": "array<object{sessionId:string, lastActiveMs:integer, storeBytes:integer, title:string}>",
         "totalCount": "integer",
         "hasMore": "boolean",
+        "totalBytes": "integer",
         "error": "string"
       },
       "sample": {
@@ -574,11 +575,13 @@
           {
             "sessionId": "s10",
             "lastActiveMs": 1700000000000,
+            "storeBytes": 1048576,
             "title": "会话标题"
           }
         ],
         "totalCount": 3,
         "hasMore": true,
+        "totalBytes": 2097152,
         "error": "session store is broken"
       }
     },

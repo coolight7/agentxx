@@ -369,7 +369,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
     out.push_back(
         {"async_work.session_store",
          "bool",
-         "false",
+         "true",
          "async_work:\n  session_store: false\n",
          "",
          false,

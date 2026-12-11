@@ -18,7 +18,7 @@
 
 > 相关文档: [index.md](index.md) · [配置与设置边界](configuration.md)
 
-键数: 71
+键数: 67
 
 | 键路径 | 归属 | 类型 | 默认值 |
 |---|---|---|---|
@@ -27,16 +27,13 @@
 | `language` | 服务端 | string (zh-cn | en) | 空 (由客户端界面语言决定) |
 | `subagent.enable` | 服务端 | bool | true |
 | `worktree.enable` | 服务端 | bool | false |
-| `event.value_max_bytes` | 服务端 | int (字节) | 32768 |
 | `event.wait_timeout_ms` | 服务端 | int (毫秒, 0 = 不限) | 0 |
-| `event.max_waits_session` | 服务端 | int | 32 |
 | `event.allow_headless_turn` | 服务端 | bool | false |
 | `event.delivery` | 服务端 | enum (next-step | inject | next-turn | none) | next-step |
 | `async_work.enable` | 服务端 | bool | true |
 | `async_work.max_concurrent` | 服务端 | int | 3 |
 | `async_work.interrupt_policy` | 服务端 | enum (bubble | deny | allow) | bubble |
-| `async_work.session_store` | 服务端 | bool | false |
-| `async_work.session_store_keep_days` | 服务端 | int (0 = 不自动清理) | 0 |
+| `async_work.session_store` | 服务端 | bool | true |
 | `session.view_window_messages` | 服务端 | int (0 = 不淘汰) | 400 |
 | `dev_mode` | 服务端 | bool | false |
 | `server.host` | 服务端 | string | 0.0.0.0 |
@@ -49,7 +46,6 @@
 | `memory.list` | 服务端 | list<string> | 空 |
 | `model.use.default` | 服务端 | string | 空 |
 | `model.use.subagent` | 服务端 | string | 空 |
-| `model.use.web_search` | 服务端 | string | 空 |
 | `model.use.acp` | 服务端 | string | 空 |
 | `model.use.train` | 服务端 | string | 空 |
 | `model.use.train_scorer` | 服务端 | string | 空 |
@@ -130,25 +126,11 @@ worktree:
   enable: true
 ```
 
-### `event.value_max_bytes`
-
-```yaml
-event:
-  value_max_bytes: 4096
-```
-
 ### `event.wait_timeout_ms`
 
 ```yaml
 event:
   wait_timeout_ms: 5000
-```
-
-### `event.max_waits_session`
-
-```yaml
-event:
-  max_waits_session: 8
 ```
 
 ### `event.allow_headless_turn`
@@ -190,14 +172,7 @@ async_work:
 
 ```yaml
 async_work:
-  session_store: true
-```
-
-### `async_work.session_store_keep_days`
-
-```yaml
-async_work:
-  session_store_keep_days: 7
+  session_store: false
 ```
 
 ### `session.view_window_messages`
@@ -287,14 +262,6 @@ model:
 model:
   use:
     subagent: m1
-```
-
-### `model.use.web_search`
-
-```yaml
-model:
-  use:
-    web_search: m1
 ```
 
 ### `model.use.acp`

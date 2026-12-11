@@ -2784,13 +2784,13 @@ v3 起这些码不再作为入口返回值出现: 入口只表达"受理 / 未�
 | `agentName` | `"{name}-{插件名}"` | 展示名 |
 | `prompt.systemPrompt` | 不继承 (用内置人设) | 插件应显式给; 主程序约定与通用准则在内置附加段 (`core-runtime` / `core-workdir` / `core-behavior`), 不随 `systemPrompt` 一起被替换 |
 | `prompt.append` / `prompt.toolPrompt` | 空 | 按 key 写附加段 / 覆盖工具描述 (同名可用 `core-*` 键覆盖内置段) |
-| `toolWhitelist` + `enableToolFiltering` | 不继承 | 工具白名单只影响这个根 |
+| `toolWhitelist` | 不继承 | 工具白名单只影响这个根; 非空即过滤 |
 | `model` | 继承 | 取值必须是可用模型列表里的键 |
 | `language` / `workDir` / 权限路径 | 继承 (`inherit.*` 可关) | |
 | `mcpServers` / `skills` / `memoryFiles` | 清空 | `inherit.mcp/skill/memory` 为 true 才拷贝 |
 | `enableSessionStore` | 跟随主程序 | 会话目录固定为 `{主程序会话根}/{rootId}` (每根独占) |
 | `enableSubagent` | `false` | 对外应答的根通常不需要子代理 |
-| `asyncWork` | 继承 | 后台任务开关/额度/中断策略/写入磁盘与保留期: `enable` / `maxConcurrent` / `interruptPolicy` (bubble\|deny\|allow) / `sessionStore` / `lingerMs` / `resultMaxBytes` / `sessionStoreKeepDays`, 非法取值退回默认 |
+| `asyncWork` | 继承 | 后台任务开关/额度/中断策略/写入磁盘: `enable` / `maxConcurrent` / `interruptPolicy` (bubble\|deny\|allow) / `sessionStore` / `lingerMs` / `resultMaxBytes`, 非法取值退回默认 |
 | `pluginMount*` | **不要给** | 插件挂载用 `spec.mount_plugins`, 两处都给 → `ERR_ARG` |
 
 `spec.mount_plugins` 与 yaml `plugin.mount` 同构:
