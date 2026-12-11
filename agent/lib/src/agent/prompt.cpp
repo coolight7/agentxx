@@ -209,6 +209,9 @@ Read-only tasks (analysis/questions) don't need a worktree.
 The conversation above will be compacted to free context space.
 Once the summary is extracted the context has plenty of room again: the work continues far below the model limit, with space to read files, run commands and write code.
 
+You cannot call any tool in this run: no tool is available, and a tool call returns a notice that it was not executed.
+Answer with the summary text only.
+
 Summarize the ENTIRE conversation into ONE self-contained summary that preserves everything needed to continue the current work.
 Write it with these fixed sections, in this order, keeping each one short:
 

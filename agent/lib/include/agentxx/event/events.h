@@ -337,7 +337,7 @@ struct SubagentBatchItem {
     bool keepProvidedSystemMessage = false;
     /// 同上下文运行: 继承父会话上一次请求的工具定义 (只用于保持请求前缀一致)
     bool inheritRequestTools = false;
-    /// 本次运行不执行工具: 模型若仍返回 tool_calls, 忽略它们并结束本轮
+    /// 本次运行不执行工具: 模型若仍返回 tool_calls, 先回一条"不可调用"的工具结果再继续一轮
     /// - 工具定义仍在请求里 (前缀一致), 但不会调用任何工具
     bool toolExecutionDisabled = false;
     /// 从父配置继承哪些重量级资源 (插件/MCP/Skill/Memory/RAG)

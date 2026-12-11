@@ -40,6 +40,38 @@ using agentxx::protocol::makeUniqueToolCallId;
 
 namespace {
 
+/// 本次运行禁止工具时写回给模型的提示前缀
+/// - 提示里带上工具名, 模型能看出是"哪个调用没被执行"
+/// - 前缀同时用于识别自己写过的提示 (见 [countToolDisabledNotices])
+constexpr std::string_view kToolDisabledNoticePrefix =
+    "Tool execution is disabled for this run: ";
+
+/// 一次运行内最多写回多少条"不可调用工具"提示
+/// - 达到上限后按旧行为清空 tool_calls 收尾, 保证轮次一定会结束
+/// - 一次 assistant 消息可能同时声明多个调用, 这里按调用数计
+constexpr size_t kToolDisabledMaxNotices = 3;
+
+/// 上下文末尾已经写回多少条"不可调用工具"提示
+/// - 从末尾往前数, 遇到无法归类到本轮的讯息 (user / 普通 assistant / 其他 tool) 就停
+/// - 只看尾部: 同上下文运行会复用父会话上下文, 用户消息之前的历史与本轮无关
+size_t countToolDisabledNotices(const std::vector<neograph::ChatMessage>& msgs) {
+    size_t total = 0;
+    for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
+        if (it->role == "tool") {
+            if (it->content.starts_with(kToolDisabledNoticePrefix)) {
+                ++total;
+                continue;
+            }
+            break;
+        }
+        if (it->role == "assistant" && !it->tool_calls.empty()) {
+            continue;
+        }
+        break;
+    }
+    return total;
+}
+
 /// 上下文是否需要修复 (只读体检)
 ///
 /// 修复会把整份上下文拷一份再改; 长会话下每次 modelcall 拷 MB 级内容没有意义,
@@ -721,24 +753,54 @@ asio::awaitable<neograph::graph::NodeOutput>
     // 通道写入同形的事件 (UI 展开 view 消息 + 请求节流持久化)
     bool hasToolCalls = !completion.message.tool_calls.empty();
 
-    // 本次运行不执行工具 (上下文压缩子代理): 模型若仍返回 tool_calls, 忽略它们
-    // 并结束本轮 —— 工具定义只是为了让请求前缀与父会话一致, 不产生任何工具调用;
-    // 响应正文就是结果, 工具调用不入上下文 (避免出现没有结果的悬挂 tool_calls)
+    // 本次运行不执行工具 (例如上下文压缩子代理): 工具定义只是为了保持请求前缀一致。
+    // 模型若仍返回 tool_calls, 不能直接结束本轮 —— 那样丢掉了它想做的事, 而且正文可能是空的;
+    // 改成把"本轮不能调用工具"写成工具结果回给它, 让它改用正文回答 (见下方 goto llm)。
+    // 连续多轮仍只要工具时按旧行为收尾, 保证轮次一定会结束。
+    std::vector<neograph::ChatMessage> toolDisabledNotices;
+    bool                               toolDisabledRedirect = false;
     if (hasToolCalls) {
         if (auto ctxPtr = agentContext.lock();
             ctxPtr && ctxPtr->agentConfig && ctxPtr->agentConfig->toolExecutionDisabled) {
-            XX_LOGD(
-                "[modelcall] {} tool_call(s) ignored: tool execution disabled for this run",
-                completion.message.tool_calls.size()
-            );
-            if (completion.message.content.empty()) {
-                // 只有 tool_calls 没有正文: 本次生成没有可用结果 (上层按空结果
-                // 走压缩失败/重试回退), 这里只把 tool_calls 清掉, 不改错误语义
-                XX_LOGW("[modelcall] tool execution disabled but model returned only tool_calls "
-                        "(no content); result will be empty");
+            const auto& sessionMsgs
+                = agentxx::nodes::sessionMessages(ctxPtr, in.ctx.thread_id);
+            const auto written = countToolDisabledNotices(sessionMsgs);
+            if (written < kToolDisabledMaxNotices) {
+                toolDisabledRedirect = true;
+                XX_LOGD(
+                    "[modelcall] {} tool_call(s) rejected: tool execution disabled for this run",
+                    completion.message.tool_calls.size()
+                );
+                toolDisabledNotices.reserve(completion.message.tool_calls.size());
+                for (const auto& toolCall : completion.message.tool_calls) {
+                    neograph::ChatMessage notice;
+                    notice.role = "tool";
+                    notice.content = fmt::format(
+                        "{}{}` cannot be called: this run has tool execution disabled "
+                        "(no tool is available here). Answer with text only.",
+                        kToolDisabledNoticePrefix,
+                        toolCall.name.empty() ? std::string{"the tool"} : toolCall.name
+                    );
+                    notice.tool_call_id = toolCall.id;
+                    notice.tool_name    = toolCall.name;
+                    notice.flags        = neograph::MessageFlag::AutoInserted;
+                    toolDisabledNotices.push_back(std::move(notice));
+                }
+            } else {
+                // 已经提示过足够多次: 按旧行为清空并结束, 不再继续追问
+                XX_LOGW(
+                    "[modelcall] {} tool_call(s) ignored after {} notice(s): tool execution "
+                    "disabled for this run, ending the turn",
+                    completion.message.tool_calls.size(),
+                    written
+                );
+                if (completion.message.content.empty()) {
+                    XX_LOGW("[modelcall] tool execution disabled but model returned only tool_calls "
+                            "(no content); result will be empty");
+                }
+                completion.message.tool_calls.clear();
+                hasToolCalls = false;
             }
-            completion.message.tool_calls.clear();
-            hasToolCalls = false;
         }
     }
 
@@ -748,16 +810,30 @@ asio::awaitable<neograph::graph::NodeOutput>
         std::vector<neograph::ChatMessage>{std::move(completion.message)},
         nodeName
     );
+    if (toolDisabledRedirect) {
+        // 工具结果随后写入: assistant(tool_calls) 与 tool 结果成对出现, 上下文始终是合法的
+        agentxx::nodes::appendSessionMessages(
+            agentContext.lock(),
+            in,
+            std::move(toolDisabledNotices),
+            nodeName
+        );
+    }
 
     // ReAct 循环路由: 由本节点直接给出下一节点, 不再依赖
     // "读末尾消息判断 xx_has_tool_calls" 的条件边 (上下文已不在图状态里)
     // - 有 tool_calls → tools; 无 → agent_end (本轮结束)
+    // - 只有"工具不可调用"的提示时回 llm 再要一次正文 (不进 tools 节点)
     // - 图定义显式关闭自动路由 (xx_autoRoute=false) 时不给出 Command, 由图的边决定
     neograph::graph::NodeOutput out;
     if (autoRoute_) {
-        out.command = neograph::graph::Command{
-            .goto_node = hasToolCalls ? std::string{"tools"} : std::string{"agent_end"},
-        };
+        std::string_view next = "agent_end";
+        if (toolDisabledRedirect) {
+            next = "llm";
+        } else if (hasToolCalls) {
+            next = "tools";
+        }
+        out.command = neograph::graph::Command{.goto_node = std::string{next}};
     }
     XX_LOGT("ModelCallWrapNode::callLLM END");
     co_return out;

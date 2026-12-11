@@ -452,8 +452,9 @@ public:
     std::shared_ptr<const std::vector<neograph::ChatTool>> requestToolsOverride = nullptr;
 
     /// 本次运行不执行任何工具
-    /// - 模型若仍返回 tool_calls, 忽略它们并结束本轮 (正文就是结果)
     /// - 工具定义仍在请求里 (前缀一致), 但不会调用任何工具
+    /// - 模型若仍返回 tool_calls, 先写回一条"本次不可调用工具"的工具结果并继续一轮,
+    ///   让它改用正文回答; 连续两轮都只要工具时清空 tool_calls 收尾, 保证轮次会结束
     /// - 注意: 不再额外发送 `tool_choice` (各网关兼容性差, 且会改变请求体导致
     ///   前缀缓存不命中); 需要时用模型配置的 `extra_api_config` 显式指定
     bool toolExecutionDisabled = false;
