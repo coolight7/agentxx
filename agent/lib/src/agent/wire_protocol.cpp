@@ -141,7 +141,7 @@ utilxx_base::Json toJson(const WireListSessions& msg) {
 
 utilxx_base::Json toJson(const WireSessionList& msg) {
     return withReqId(
-        makeSessionList(msg.sessions, msg.totalCount, msg.hasMore, msg.error),
+        makeSessionList(msg.sessions, msg.totalCount, msg.hasMore, msg.error, msg.totalBytes),
         msg
     );
 }

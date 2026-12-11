@@ -990,6 +990,31 @@ static int64_t sessionDirActivityHintMs(const fs::path& dir) {
     return best;
 }
 
+/// 会话目录占用的字节数 (目录下全部文件之和)
+/// - 含 session.db / -wal / -shm 等全部文件; 读不了的条目跳过
+/// - 会话列表展示存储占用用: 不计子目录以外的软链目标, 也不跟随符号链接
+static uint64_t sessionDirBytes(const fs::path& dir) {
+    uint64_t        total = 0;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
+         it != end;
+         it.increment(ec)) {
+        if (ec) {
+            break;
+        }
+        std::error_code itemEc;
+        if (!it->is_regular_file(itemEc)) {
+            continue;
+        }
+        const auto size = it->file_size(itemEc);
+        if (itemEc) {
+            continue;
+        }
+        total += static_cast<uint64_t>(size);
+    }
+    return total;
+}
+
 /// 读取单个会话目录的 meta 摘要 (只读; 独立临时连接, 不复用 dbs_ 缓存, 也不创建目录):
 /// sessionId 优先取 meta 中的原始值 (目录名经 sanitize 后可能失真),
 /// 老数据无 meta.sessionId 时回退目录名 (generateUniqueSessionId 生成的
@@ -1030,6 +1055,8 @@ static bool readSessionDirMeta(const fs::path& dir, SessionInfo& info) {
             if (info.lastActiveMs <= 0) {
                 info.lastActiveMs = sessionDirActivityHintMs(dir);
             }
+            // 存储占用: 紧跟在 meta 读取后统计, 与列表其他字段同一次访问得到
+            info.storeBytes = sessionDirBytes(dir);
             return true;
         },
         [&](std::string errmsg) -> bool {

@@ -115,6 +115,14 @@ static std::string normalizeSessionTitle(std::string_view raw) {
 /// 目录扫描与 SQLite 读取属阻塞 I/O, 调用方负责把它卸载到线程池执行。
 static WireSessionList
     listSessionsFor(const WireListSessions& req, agentxx::agent::SessionStore& store) {
+    // 占用总计: 汇总返回条目的字节数 (分页/检索时是这一页的量, 全部列举时是总量)
+    auto sumBytes = [](const std::vector<SessionInfo>& sessions) -> uint64_t {
+        uint64_t total = 0;
+        for (const auto& item : sessions) {
+            total += item.storeBytes;
+        }
+        return total;
+    };
     if (!req.keyword.empty()) {
         auto                     hits = store.searchSessions(req.keyword, req.limit);
         std::vector<SessionInfo> sessions;
@@ -128,15 +136,18 @@ static WireSessionList
         // 检索不做分页: 一次返回全部命中 (数量上限由 SessionStore::kSearchDefaultLimit
         // / 客户端传入的 limit 决定), hasMore 恒为 false
         const auto count = static_cast<uint64_t>(sessions.size());
-        return WireSessionList{std::move(sessions), count, false};
+        const auto bytes = sumBytes(sessions);
+        return WireSessionList{std::move(sessions), count, false, bytes};
     }
     if (req.limit > 0) {
-        const auto p = store.listSessionsPage(req.beforeMs, req.beforeId, req.limit);
-        return WireSessionList{std::move(p.sessions), p.totalCount, p.hasMore};
+        const auto p     = store.listSessionsPage(req.beforeMs, req.beforeId, req.limit);
+        const auto bytes = sumBytes(p.sessions);
+        return WireSessionList{std::move(p.sessions), p.totalCount, p.hasMore, bytes};
     }
     // 旧行为全部列举 (totalCount/hasMore 旧客户端不处理)
-    auto sessions = store.listSessions();
-    return WireSessionList{std::move(sessions), 0, false};
+    auto       sessions = store.listSessions();
+    const auto bytes    = sumBytes(sessions);
+    return WireSessionList{std::move(sessions), 0, false, bytes};
 }
 
 // ---------------------------------------------------------------------------

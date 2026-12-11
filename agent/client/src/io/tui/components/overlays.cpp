@@ -15,6 +15,7 @@
 #include "pluginxx/ui.h"
 #include "utilxx_base/json.h"
 #include "utilxx_base/log.h"
+#include "fmt/format.h"
 #include <algorithm>
 #include <filesystem>
 #include <markdown/dom_builder.hpp>
@@ -852,6 +853,25 @@ std::expected<agentxx::agent::ModelConfig, std::string>
 // SessionSelectorOverlay
 // ---------------------------------------------------------------------------
 
+namespace {
+
+/// 会话占用大小的显示文本 (空串 = 未知/内存会话)
+std::string sessionSizeText(uint64_t bytes) {
+    if (bytes == 0) {
+        return {};
+    }
+    constexpr double kKb = 1024.0;
+    if (bytes < static_cast<uint64_t>(kKb * kKb)) {
+        return fmt::format("{:.1f} KB", static_cast<double>(bytes) / kKb);
+    }
+    if (bytes < static_cast<uint64_t>(kKb * kKb * kKb)) {
+        return fmt::format("{:.1f} MB", static_cast<double>(bytes) / (kKb * kKb));
+    }
+    return fmt::format("{:.2f} GB", static_cast<double>(bytes) / (kKb * kKb * kKb));
+}
+
+} // namespace
+
 SessionSelectorOverlay::SessionSelectorOverlay(TUICtx& ctx) :
     ctx_(ctx),
     style_(UiActionStyle::fromTheme(*ctx.theme)) {
@@ -882,13 +902,18 @@ void SessionSelectorOverlay::buildItems() {
     });
 
     for (const auto& s : st.sessionList) {
-        // 第一行: 会话名称 (title 为空时回退 sessionId); 第二行: 最近活动日期
+        // 第一行: 会话名称 (title 为空时回退 sessionId); 第二行: 最近活动日期 + 占用大小
+        // (占用来自服务端的会话目录统计, 供用户判断哪个会话值得清理)
         const bool        isCurrent = (s.sessionId == ctx_.sessionId);
         const std::string title     = s.title.empty() ? s.sessionId : s.title;
+        std::string       hint      = utilxx_base::formatDateTimeMilliseconds(s.lastActiveMs);
+        if (const auto size = sessionSizeText(s.storeBytes); !size.empty()) {
+            hint += "  " + size;
+        }
         items.push_back(UiActionItem{
             .id    = std::string{kSessionIdPrefix} + s.sessionId,
             .label = isCurrent ? trf("session.current", title) : title,
-            .hint  = utilxx_base::formatDateTimeMilliseconds(s.lastActiveMs),
+            .hint  = std::move(hint),
             .onActivate =
                 [this, id = s.sessionId] {
                     requestClose(id);

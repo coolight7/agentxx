@@ -557,6 +557,8 @@ struct WireSessionList {
     uint64_t totalCount = 0;
     /// 是否还有未加载的更早会话; 旧版服务端无此字段 → false (视为完整响应)
     bool hasMore = false;
+    /// 全部持久化会话的占用字节数 (供界面显示存储占用与清理决策); 旧版服务端无此字段 → 0
+    uint64_t totalBytes = 0;
     /// 取数失败的原因 (库打不开/目录读不了等); 空 = 本响应可用
     ///
     /// 失败时仍然回这一帧 (sessions 为空), 调用方据此区分“真的没有会话”与“没读出

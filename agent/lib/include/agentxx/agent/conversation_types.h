@@ -248,6 +248,9 @@ struct SessionInfo {
     std::string sessionId;
     std::string title;
     int64_t     lastActiveMs = 0;
+    /// 会话占用磁盘字节数 (目录下全部文件之和; 内存会话为 0)
+    /// - 界面用它决定要不要清理, 不参与排序或过滤
+    uint64_t storeBytes = 0;
     /// 检索命中片段 (仅检索结果填充, 普通列表为空)
     /// - 正文命中时为关键词附近的文本片段; 标题命中时为空 (标题本身即命中处)
     std::string snippet;

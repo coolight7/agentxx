@@ -1063,6 +1063,7 @@ inline utilxx_base::Json sessionInfoToJson(const SessionInfo& s) {
     utilxx_base::Json j = {
         {"sessionId",    s.sessionId   },
         {"lastActiveMs", s.lastActiveMs},
+        {"storeBytes",   s.storeBytes  },
     };
     if (!s.title.empty()) {
         j["title"] = s.title;
@@ -1078,6 +1079,7 @@ inline SessionInfo sessionInfoFromJson(const utilxx_base::Json& j) {
     s.sessionId    = j.value("sessionId", std::string{});
     s.title        = j.value("title", std::string{});
     s.lastActiveMs = j.value("lastActiveMs", int64_t{0});
+    s.storeBytes   = static_cast<uint64_t>(std::max<int64_t>(0, j.value("storeBytes", int64_t{0})));
     s.snippet      = j.value("snippet", std::string{});
     return s;
 }
@@ -1086,7 +1088,8 @@ inline utilxx_base::Json makeSessionList(
     const std::vector<SessionInfo>& sessions,
     uint64_t                        totalCount = 0,
     bool                            hasMore    = false,
-    std::string_view                error      = {}
+    std::string_view                error      = {},
+    uint64_t                        totalBytes = 0
 ) {
     utilxx_base::Json j = {
         {"type", MsgType::SessionList}
@@ -1102,6 +1105,10 @@ inline utilxx_base::Json makeSessionList(
     }
     if (hasMore) {
         j["hasMore"] = true;
+    }
+    // 全部持久化会话的占用字节数 (用于界面显示存储占用与清理决策)
+    if (totalBytes > 0) {
+        j["totalBytes"] = totalBytes;
     }
     // 取数失败的原因 (可选; 缺省时旧版客户端按空列表处理)
     if (!error.empty()) {
@@ -1121,6 +1128,7 @@ inline WireSessionList sessionListFromJson(const utilxx_base::Json& j) {
     // 分页元数据 (旧版服务端不携带 → 0/false, 客户端按完整响应处理)
     out.totalCount = j.value("totalCount", uint64_t{0});
     out.hasMore    = j.value("hasMore", false);
+    out.totalBytes = j.value("totalBytes", uint64_t{0});
     // 取数失败原因 (旧版服务端不携带 → 空, 按可用处理)
     out.error = j.value("error", std::string{});
     return out;

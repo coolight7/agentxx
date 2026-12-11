@@ -392,6 +392,7 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
 - 仅当无进行中轮次时切换 (客户端前置拦截 + 服务端双重保护)
 - 新会话历史由 SessionStore 从持久化恢复 (不存在时创建空会话)
 - 会话列表数据源: `{dataDir}/sqlite/sessions/` 目录扫描 + meta 表 (sessionId/title/lastActiveMs)
+  + 目录文件大小 (`storeBytes`, 列表总计在 `totalBytes`): 界面显示占用, 供用户判断清理哪些
 - 回推的 WireModelInfo 与客户端接入时的 WireGetModel 响应同构 (含各模型多模态能力
   `capabilities`): 客户端据此判断输入框右侧 [ @︎ ] 按钮是否展示; 客户端侧
   模型能力表与会话无关 (来自 agent 配置), 跨 Sync 保留不清空
@@ -687,6 +688,7 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
     配色定义见 [tui_theme.h](/agent/client/include/agentxx-client/io/tui/tui_theme.h)
   - 会话选择弹窗 (F3): 列出持久化会话 (WireListSessions, keyset 游标分页按最近活动降序),
     确认后经 WireSwitchSession 切换, 服务端回推新会话 Sync (尾窗分页)/模型/上下文统计;
+    每项的副标题是最近活动时间 + 占用大小 (`storeBytes`), 便于发现体积大的会话;
     当前会话在列表里高亮 (名称行标注 `( 当前 )` 并用强调色加粗, 选中时按选中配色),
     首页到达后自动把选中项落到当前会话上 (用户尚未自己移动选择时)
   - 设置弹窗: 条目按 界面/显示/更新/其他 分组 (条目表驱动, 见
