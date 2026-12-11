@@ -248,20 +248,32 @@ bool hasAnimationBlock(const Json& node) {
             return true;
         }
     }
-    for (const char* key : {"blocks", "child", "children"}) {
+    for (const char* key : {"blocks", "child", "children", "custom", "header", "footer",
+                            "toolbar", "fallback"}) {
         if (node.contains(key) && hasAnimationBlock(node[key])) {
             return true;
+        }
+    }
+    // 客户端专属块的块字段：字段名由客户端定义，类型为块数组，逐个值看
+    if (node.contains("client")) {
+        const auto& client = node["client"];
+        if (client.is_object()) {
+            for (auto it = client.begin(); it != client.end(); ++it) {
+                if (hasAnimationBlock(it.value())) {
+                    return true;
+                }
+            }
         }
     }
     return false;
 }
 
-/// 收集内容依赖的广播频道（`vars` 声明 + 每个块绑定里的内联 `src`）
+/// 收集内容依赖的广播（`broadcasts` 声明 + 每个块绑定里的内联 `src`）
 void collectContentTopics(
     const pluginxx::ui::Document&          doc,
     std::vector<std::string>&              out
 ) {
-    for (const auto& entry : doc.vars) {
+    for (const auto& entry : doc.broadcasts) {
         if (!entry.second.empty()) {
             out.push_back(entry.second);
         }
@@ -304,7 +316,7 @@ utilxx_base::Json ClientPluginManager::resolveUiContentJson(const std::string_vi
     pluginxx::ui::ParseReport             parseReport;
     pluginxx::ui::Limits                  limits;
     const pluginxx::ui::Document          doc = pluginxx::ui::parseDocument(parsed, limits, &parseReport);
-    bool                                  bound = !doc.vars.empty();
+    bool                                  bound = !doc.broadcasts.empty();
     for (const auto& block : doc.blocks) {
         if (!bound && hasAnyBinding(block)) {
             bound = true;
@@ -316,7 +328,7 @@ utilxx_base::Json ClientPluginManager::resolveUiContentJson(const std::string_vi
 
     pluginxx::ui::BindEnv env;
     env.enabled = true;
-    for (const auto& entry : doc.vars) {
+    for (const auto& entry : doc.broadcasts) {
         const auto it = uiBroadcastValues_.find(entry.second);
         env.vars.emplace_back(
             entry.first,
