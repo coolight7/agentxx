@@ -326,24 +326,35 @@ asio::awaitable<void> run_prefix_body(
         XX_TEST_EXPECT_EQ(systemOf(g_da_sim_requests.back()), system2);
     }
 
-    // ---- 不执行工具: 模型返回 tool_calls 时忽略, 不进入 tools 节点 ----
-    // 若工具被执行, 图会再发一次请求 (llm -> tools -> llm), 请求数增量 > 1
+    // ---- 不执行工具: 模型返回 tool_calls 时先回一条"不可调用"的工具结果再要正文 ----
+    // 工具本身仍然不执行 (没有 tools 节点, 也就没有工具输出), 但会多一次模型请求:
+    // 第一次返回 tool_calls → 写入提示后回到 llm; 第二次只回正文收尾
     {
-        g_da_sim_tool_calls = utilxx_base::Json::array({
-            utilxx_base::Json{
-                              {"id", "call_prefix_1"},
-                              {"type", "function"},
-                              {"function",
-                 utilxx_base::Json{
-                     {"name", "agentxx_filesystem_read"},
-                     {"arguments", R"({"path":"a.txt"})"},
-                 }},
-                              }
-        });
-        const int before    = static_cast<int>(g_da_sim_requests.size());
+        daSimSetToolCalls(
+            utilxx_base::Json::array({
+                utilxx_base::Json{
+                                  {"id", "call_prefix_1"},
+                                  {"type", "function"},
+                                  {"function",
+                     utilxx_base::Json{
+                         {"name", "agentxx_filesystem_read"},
+                         {"arguments", R"({"path":"a.txt"})"},
+                     }},
+                                  }
+        }),
+            1
+        );
+        const int before = static_cast<int>(g_da_sim_requests.size());
         (void)co_await summarization->compactSessionContext(sessionId);
-        XX_TEST_EXPECT_EQ(g_da_sim_requests.size(), static_cast<size_t>(before) + 1);
-        g_da_sim_tool_calls = utilxx_base::Json::array();
+        XX_TEST_EXPECT_EQ(g_da_sim_requests.size(), static_cast<size_t>(before) + 2);
+        if (g_da_sim_requests.size() >= static_cast<size_t>(before) + 2) {
+            // 第二次请求里带着"本次不能调用工具"的提示
+            XX_TEST_EXPECT_TRUE(
+                g_da_sim_requests.back().dump().find("Tool execution is disabled for this run")
+                != std::string::npos
+            );
+        }
+        daSimSetToolCalls(utilxx_base::Json::array(), -1);
 
         // 压缩结果里不会出现 tool 角色的消息 (工具没有被执行)
         auto session = agent->agentContext->sessions->get(sessionId);
