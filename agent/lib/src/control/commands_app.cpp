@@ -609,16 +609,39 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdLanDevices(CommandCall& call) {
         data["note"]           = "局域网发现未启动 (绑定回环地址或 5353 被占用)";
         co_return CommandOutcome::success(std::move(data));
     }
-    // `refresh` 是布尔参数 (命令表里声明的类型), 传数字会在参数检查处就被回 invalid_args
+    // `refresh` 是布尔参数 (命令表里声明的类型), 传数字会在参数检查处就被回 invalidArgs
     const bool refresh = argBool(call.args, "refresh", false);
     if (refresh) {
-        // 主动查一轮之后等一小会儿: mDNS 应答是异步的, 不等就返回拿到的是上一轮的快照,
+        // 主动查一轮后等应答: mDNS 应答是异步的, 不等就返回拿到的是上一轮的快照,
         // 刚启动或刚换网时命令行会看到空表
+        // - 不等固定时长: 表里设备数一旦停止变化 (静默 kSettleMs) 就返回, 固定等
+        //   一两秒会让每次调用都卡在那里
+        // - 封顶 kMaxWaitMs: 对端慢或丢包时不让调用方一直挂着
+        constexpr int64_t kSettleMs = 150;
+        constexpr int64_t kMaxWaitMs = 1200;
+        constexpr int64_t kPollMs    = 50;
         discovery_->refresh();
-        auto timer = std::make_unique<asio::steady_timer>(co_await asio::this_coro::executor);
-        timer->expires_after(std::chrono::milliseconds{1200});
-        utilxx_base::AsioErrorCode ec;
-        co_await timer->async_wait(asio::redirect_error(asio::use_awaitable, ec));
+        auto ex        = co_await asio::this_coro::executor;
+        auto lastCount = discovery_->devices().size();
+        int64_t waitedMs = 0;
+        int64_t stableMs = 0;
+        while (waitedMs < kMaxWaitMs && stableMs < kSettleMs) {
+            asio::steady_timer timer(ex);
+            timer.expires_after(std::chrono::milliseconds{kPollMs});
+            utilxx_base::AsioErrorCode ec;
+            co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+            if (ec) {
+                break;
+            }
+            waitedMs += kPollMs;
+            const auto count = discovery_->devices().size();
+            if (count == lastCount) {
+                stableMs += kPollMs;
+                continue;
+            }
+            lastCount = count;
+            stableMs  = 0;
+        }
     }
     utilxx_base::Json devices = utilxx_base::Json::array();
     for (const auto& device : discovery_->devices()) {

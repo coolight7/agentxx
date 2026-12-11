@@ -14,6 +14,7 @@
 #include "utilxx/udp.h"
 #include "utilxx_base/log.h"
 #include <algorithm>
+#include <array>
 #include <chrono>
 
 namespace agentxx {
@@ -261,9 +262,9 @@ void Discovery::tickLoop() {
         [self = shared_from_this()]() -> asio::awaitable<void> {
             auto ex = co_await asio::this_coro::executor;
             int64_t elapsedMs = 0;
-            // 启动时连发两次广播 (间隔 1 秒) 与三次查询 (0/1/3 秒), 让对端尽快看到
+            // 启动时立即广播一次, 查询由 [startupBurst] 连发几次
             self->sendAnnouncement(false);
-            self->sendQuery();
+            self->startupBurst();
             while (self->running_.load(std::memory_order_acquire)) {
                 asio::steady_timer timer(ex);
                 timer.expires_after(std::chrono::seconds{1});
@@ -273,13 +274,6 @@ void Discovery::tickLoop() {
                     break;
                 }
                 elapsedMs += 1000;
-                // 查询: 0 / 1 / 3 秒, 之后每 30 秒
-                if (elapsedMs == 1000 || elapsedMs == 3000) {
-                    self->sendQuery();
-                }
-                if (elapsedMs == 1000) {
-                    self->sendAnnouncement(false);
-                }
                 if (elapsedMs % (static_cast<int64_t>(kMdnsQueryPeriodSeconds) * 1000) == 0) {
                     self->sendQuery();
                     self->probeDevices();
@@ -298,6 +292,41 @@ void Discovery::tickLoop() {
     );
 }
 
+void Discovery::startupBurst() {
+    // 启动时的查询密集一些: 对端要过一会儿才回, 早问几次能让设备列表尽快出来
+    // (第一个应答通常在 20~150 ms 内到达, 所以差距在启动后的第一秒就能看出来)
+    static constexpr std::array<int64_t, 4> kDelaysMs{0, 200, 800, 3000};
+    asio::co_spawn(
+        ex_,
+        [self = shared_from_this()]() -> asio::awaitable<void> {
+            auto ex = co_await asio::this_coro::executor;
+            int64_t sent = 0;
+            for (const auto delayMs : kDelaysMs) {
+                if (!self->running_.load(std::memory_order_acquire)) {
+                    co_return;
+                }
+                if (delayMs > sent) {
+                    asio::steady_timer timer(ex);
+                    timer.expires_after(std::chrono::milliseconds{delayMs - sent});
+                    utilxx_base::AsioErrorCode ec;
+                    co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+                    if (ec) {
+                        co_return;
+                    }
+                    sent = delayMs;
+                }
+                self->sendQuery();
+                if (delayMs >= 800) {
+                    // 启动 1 秒后再广播一次: 丢第一个包的对端仍能很快看到
+                    self->sendAnnouncement(false);
+                }
+            }
+            co_return;
+        },
+        asio::detached
+    );
+}
+
 void Discovery::sendQuery() {
     if (!socket_ || !browseAvailable_.load(std::memory_order_acquire)) {
         return;
@@ -308,6 +337,9 @@ void Discovery::sendQuery() {
     mdns::Question question;
     question.name  = mdns::serviceTypeName(kMdnsServiceType);
     question.qtype = mdns::type::PTR;
+    // 请对端单播回复: 不用等组播的随机延迟, 也对局域网里其它主机更安静
+    // (mDNS 规范要求应答方支持 QU 位; 不支持的一方照旧组播回复, 同样能收到)
+    question.unicast = true;
     message.questions.push_back(std::move(question));
 
     auto bytes = mdns::encode(message);
@@ -482,6 +514,65 @@ void Discovery::handleDatagram(std::string_view data, std::string_view fromAddre
         return it == byName.end() ? nullptr : it->second;
     };
 
+    // TXT 字段应用到设备记录 (两种报文形态共用一份解析)
+    auto applyTxt = [](Device& device, const mdns::Record& txt) {
+        device.address.clear();
+        device.capabilities.clear();
+        for (const auto& [key, value] : txt.txt) {
+            if (key == "cid") {
+                if (!value.empty()) {
+                    device.cid = value;
+                }
+            } else if (key == "name" || key == "viewName") {
+                if (device.name.empty() || key == "name") {
+                    device.name = value;
+                }
+            } else if (key == "app") {
+                device.app = value;
+            } else if (key == "appType") {
+                try {
+                    device.appType = std::stoi(value);
+                } catch (...) {
+                    device.appType = 0;
+                }
+            } else if (key == "ver") {
+                try {
+                    device.version = std::stoi(value);
+                } catch (...) {
+                    device.version = 0;
+                }
+            } else if (key == "plat") {
+                device.platform = value;
+            } else if (key == "mode") {
+                device.mode = value;
+            } else if (key == "httpPort") {
+                try {
+                    const int port = std::stoi(value);
+                    if (port > 0 && port < 65536) {
+                        device.port = static_cast<uint16_t>(port);
+                    }
+                } catch (...) {
+                }
+            } else if (key == "cap") {
+                size_t pos = 0;
+                while (pos <= value.size()) {
+                    auto comma = value.find(',', pos);
+                    auto item  = value.substr(
+                        pos,
+                        comma == std::string::npos ? std::string::npos : comma - pos
+                    );
+                    if (!item.empty()) {
+                        device.capabilities.push_back(item);
+                    }
+                    if (comma == std::string::npos) {
+                        break;
+                    }
+                    pos = comma + 1;
+                }
+            }
+        }
+    };
+
     const auto serviceName = mdns::serviceTypeName(kMdnsServiceType);
     const auto now         = nowUnixMs();
     std::lock_guard<std::mutex> lock(mutex_);
@@ -525,66 +616,50 @@ void Discovery::handleDatagram(std::string_view data, std::string_view fromAddre
             device.address = std::string{fromAddress};
         }
         if (txt != nullptr) {
-            device.address.clear();
-            device.capabilities.clear();
-            for (const auto& [key, value] : txt->txt) {
-                if (key == "name" || key == "viewName") {
-                    if (device.name.empty() || key == "name") {
-                        device.name = value;
-                    }
-                } else if (key == "app") {
-                    device.app = value;
-                } else if (key == "appType") {
-                    try {
-                        device.appType = std::stoi(value);
-                    } catch (...) {
-                        device.appType = 0;
-                    }
-                } else if (key == "ver") {
-                    try {
-                        device.version = std::stoi(value);
-                    } catch (...) {
-                        device.version = 0;
-                    }
-                } else if (key == "plat") {
-                    device.platform = value;
-                } else if (key == "mode") {
-                    device.mode = value;
-                } else if (key == "httpPort") {
-                    try {
-                        const int port = std::stoi(value);
-                        if (port > 0 && port < 65536) {
-                            device.port = static_cast<uint16_t>(port);
-                        }
-                    } catch (...) {
-                    }
-                } else if (key == "cap") {
-                    size_t pos = 0;
-                    while (pos <= value.size()) {
-                        auto comma = value.find(',', pos);
-                        auto item  = value.substr(
-                            pos,
-                            comma == std::string::npos ? std::string::npos : comma - pos
-                        );
-                        if (!item.empty()) {
-                            device.capabilities.push_back(item);
-                        }
-                        if (comma == std::string::npos) {
-                            break;
-                        }
-                        pos = comma + 1;
-                    }
-                }
-            }
+            applyTxt(device, *txt);
         }
         if (device.address.empty()) {
             device.address = std::string{fromAddress};
         }
     }
+
+    // 应答被拆成多个报文: 后续报文只有 SRV/TXT/A, 没有 PTR
+    // - 名字能对上一个已知实例时照样补齐 (以前这类报文直接丢掉, 设备只能显示实例名)
+    auto applyLateRecord = [&](const mdns::Record& record) {
+        if (record.rtype != mdns::type::SRV && record.rtype != mdns::type::TXT
+            && record.rtype != mdns::type::A) {
+            return;
+        }
+        auto it = devices_.find(record.name);
+        if (it == devices_.end()) {
+            return;
+        }
+        auto& device      = it->second;
+        device.lastSeenMs = now;
+        device.offline    = false;
+        if (record.rtype == mdns::type::SRV) {
+            if (record.srvPort != 0) {
+                device.port = record.srvPort;
+            }
+        } else if (record.rtype == mdns::type::TXT) {
+            applyTxt(device, record);
+        }
+        if (device.address.empty()) {
+            device.address = record.rtype == mdns::type::A ? record.address
+                                                           : std::string{fromAddress};
+        }
+    };
+    for (const auto& record : parsed->answers) {
+        applyLateRecord(record);
+    }
+    for (const auto& record : parsed->additionals) {
+        applyLateRecord(record);
+    }
 }
 
 void Discovery::probeDevices() {
     std::vector<std::pair<std::string, std::string>> targets; // (key, 地址)
+    const auto                                        probeStartedMs = nowUnixMs();
     {
         std::lock_guard<std::mutex> lock(mutex_);
         for (const auto& [key, device] : devices_) {
@@ -593,16 +668,28 @@ void Discovery::probeDevices() {
             if (device.offline || device.port == 0 || device.address.empty()) {
                 continue;
             }
+            // 刚收到过广播的设备不必再探: 广播本身就是存活证据
+            if (probeStartedMs - device.lastSeenMs < kDeviceProbeIntervalMs) {
+                continue;
+            }
             targets.emplace_back(key, fmt::format("{}:{}", device.address, device.port));
         }
     }
     if (targets.empty()) {
         return;
     }
-    asio::co_spawn(
-        ex_,
-        [self = shared_from_this(), targets]() -> asio::awaitable<void> {
-            for (const auto& [key, address] : targets) {
+    // 并发探测: 每个设备一条协程, 一个不回应的设备不会拖住其它设备
+    // - 串行时每个设备最多占 kDeviceProbeTimeoutMs, 设备一多就变成十几秒
+    // - 一轮最多探 kDeviceProbeMaxPerRound 个, 避免设备表异常大时同时开太多连接
+    constexpr size_t kDeviceProbeMaxPerRound = 16;
+    if (targets.size() > kDeviceProbeMaxPerRound) {
+        targets.resize(kDeviceProbeMaxPerRound);
+    }
+    auto self = shared_from_this();
+    for (const auto& [key, address] : targets) {
+        asio::co_spawn(
+            ex_,
+            [self, key, address]() -> asio::awaitable<void> {
                 utilxx::RequestConfig config;
                 config.connectTimeout   = std::chrono::milliseconds{kDeviceProbeTimeoutMs};
                 config.readChunkTimeout = std::chrono::milliseconds{kDeviceProbeTimeoutMs};
@@ -634,20 +721,20 @@ void Discovery::probeDevices() {
                         response.has_value() ? fmt::format("HTTP {}", response->status)
                                             : response.error()
                     );
-                    continue;
+                    co_return;
                 }
-                const auto now = nowUnixMs();
+                const auto          now = nowUnixMs();
                 std::lock_guard<std::mutex> lock(self->mutex_);
                 auto                        it = self->devices_.find(key);
                 if (it != self->devices_.end()) {
                     it->second.lastSeenMs = now;
                     it->second.offline    = false;
                 }
-            }
-            co_return;
-        },
-        asio::detached
-    );
+                co_return;
+            },
+            asio::detached
+        );
+    }
 }
 
 void Discovery::cleanupDevices() {

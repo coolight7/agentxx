@@ -118,6 +118,8 @@ private:
     void recvLoop();
     /// 定时: 广播 / 浏览 / 探测 / 清理
     void tickLoop();
+    /// 启动后的一连串查询 (0 / 200 / 800 / 3000 ms), 让设备表尽快出来
+    void startupBurst();
     void sendAnnouncement(bool goodbye);
     /// 拼广播报文 (不含发送); 编码失败时返回空串
     std::string buildAnnouncement(bool goodbye) const;
