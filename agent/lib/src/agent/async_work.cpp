@@ -567,7 +567,11 @@ AsyncWorkSubmitResult
     // 会话持久化 (可选): 未指定时跟随配置; 开启时算出存储根
     // - 目录 = {创建者会话目录}/agent, 会话 id = asyncId
     //   → 库文件 `{存储根}/{asyncId}/session.db`
-    if (!spec.sessionStore.has_value()) {
+    // - 显式要求写盘却没地方写 (没有 dataDir / sessionStoreDirectory) 时拒绝提交;
+    //   仅来自配置默认值的请求退回不写盘, 只记一条警告 —— 否则没配 dataDir 的嵌入方
+    //   会让每个后台任务都提交失败
+    const bool sessionStoreExplicit = spec.sessionStore.has_value();
+    if (!sessionStoreExplicit) {
         spec.sessionStore = spec.baseConfig ? spec.baseConfig->asyncWorkSessionStore : true;
     }
     if (*spec.sessionStore) {
@@ -584,11 +588,19 @@ AsyncWorkSubmitResult
             }
         }
         if (root.empty()) {
-            out.error = "session_store requested but no store directory "
-                        "(dataDir/sessionStoreDirectory empty)";
-            return out;
+            if (sessionStoreExplicit) {
+                out.error = "session_store requested but no store directory "
+                            "(dataDir/sessionStoreDirectory empty)";
+                return out;
+            }
+            XX_LOGW(
+                "[async_work] no store directory (dataDir/sessionStoreDirectory empty): "
+                "session of this task stays in memory"
+            );
+            spec.sessionStore = false;
+        } else {
+            spec.sessionStoreRoot = std::move(root);
         }
-        spec.sessionStoreRoot = std::move(root);
     }
 
     {
