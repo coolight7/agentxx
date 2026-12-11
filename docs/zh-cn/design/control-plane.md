@@ -235,8 +235,8 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 `content[0].text`（同一份信封 JSON），`isError` 表示命令失败。未知工具、通用入口指向不
 能经 MCP 调用的命令，都回 JSON-RPC `-32602`。
 
-只支持 POST：本桥不主动推送通知，因此没有 GET 的 SSE 通道。MCP 客户端只能用 HTTP 时，
-`agentxx mcp` 提供 stdio 版本（见 6.2）。
+只支持 POST：本桥不主动推送通知，因此没有 GET 的 SSE 通道。MCP 客户端只能用 stdio 时，
+用插件工具或直接调 HTTP `/cli`（见 §4）。
 
 ## 6. 命令行
 
@@ -269,15 +269,7 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 退出码：0 成功、1 参数错误、2 找不到唯一目标、3 等待超时、4 命令执行失败、
 5 协议版本不匹配、6 鉴权失败、7 目标不支持该命令。
 
-### 6.2 `agentxx mcp`
-
-以 stdio 提供 MCP 服务：stdin 一行一条 JSON-RPC，stdout 一行一条应答，诊断信息走 stderr。
-每条 `tools/call` 变成一条 `POST /cli`，目标解析规则与 `agentxx cli` 相同
-（`--target` / `--password` / `--registry` / `--timeout`）。
-
-它不加载配置，也不需要模型：只是一个协议转换层。
-
-### 6.3 深链接 (`agentxx://`)
+### 6.2 深链接 (`agentxx://`)
 
 系统打开链接时会新起一个进程，参数里带链接；这个进程叫**接收进程**，只做三件事：解析链接、
 选目标、转发一次。它不加载配置、不建模型、不起监听，命令由目标 runtime 的控制面执行
@@ -347,7 +339,7 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 | `stdio` | 自建，端口随机 | 有 | 同上 |
 | `server` | 与 `/agent` 共用端口（默认 7007） | 有 | `server` 启动后挂到同一个 HTTP 服务上 |
 | `jsonl` / `acp` / `train` | 不开 | 无 | 不开：这些形态本身就是别人驱动的协议端 |
-| `cli` / `mcp` | 不开 | 无 | 客户端，连别人的控制面 |
+| `cli` | 不开 | 无 | 客户端，连别人的控制面 |
 
 监听地址取配置 `server.host`（默认 `0.0.0.0`）或 `--host`；绑定回环地址时不广播 mDNS
 （广播出去也没人连得上）。
