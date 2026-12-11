@@ -1,4 +1,4 @@
-# 写作规范（注释、文档、提交信息）
+# 编写规范（注释、文档、提交信息）
 
 > 相关：项目规则见 [AGENTS.md](../../../AGENTS.md)，任务记录格式见 [docs/README.md](../../README.md)，
 > 文档索引见 [README.md](../README.md)。

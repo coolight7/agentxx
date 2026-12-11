@@ -4,20 +4,8 @@
   - PluginGraphNode 构造函数参数 `AgentxxPluginGraphNodeTypeSpec  spec`
   - PluginTool 构造函数参数 `AgentxxPluginToolSpec spec`
   - PluginManager::qualifyEventTopic 不能放过 `client.*`，客户端插件事件也应当 plugin.client.*
-- 迁移 websearch 相关配置到插件配置
+
 - 配置 languageExplicit 疑似无用
-- 移除enableToolFiltering，由 toolWhitelist 控制
-- 检查局域网发现的逻辑，目前的速度较慢
-- 移除 agentxx mcp 模式
-- toolParallelMaxConcurrency 放宽 [1, 128]
-- 调整 toolExecutionDisabled 的逻辑，压缩提示应当声明不可调用tool，存在tool调用时不直接结束，而是提示不可调用
-- 不限制 eventValueMaxBytes，应当由 user input 队列自行转存 store
-- 移除，不限制 eventMaxWaitsSession
-- 提升 eventAllowHeadlessTurn 影响范围，对任意输入都支持，启用后会话客户端断开、无客户端也仍然执行
-- asyncWorkSessionStore 默认取 true
-- 移除 asyncWorkSessionStoreKeepDays
-- 增加 agent-io、ffi 接口查看会话列表存储占用，以便tui管理删除
-- 移除 isSystemWSL
 
 - tui支持修改上下文
 - 验证subagent

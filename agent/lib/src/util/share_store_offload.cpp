@@ -41,8 +41,8 @@ ShareStoreOffload offloadShareStoreIfOversized(
     // - 存储不可用 (没有会话库 / 写失败) 时 put 返回 0, 按未卸载处理: 分页只是省
     //   token 的优化, 不能让一条过长输入把整个轮次打断 (调用方拿到原文继续用)
     try {
-        out.ref.id  = agentContext->store->put(sessionId, ns, text);
-        out.ref.ns  = ns;
+        out.ref.id = agentContext->store->put(sessionId, ns, text);
+        out.ref.ns = ns;
         if (0 == out.ref.id) {
             return ShareStoreOffload{.text = std::string{text}};
         }
@@ -52,7 +52,7 @@ ShareStoreOffload offloadShareStoreIfOversized(
         if (lastLineIndex >= targetIndex / 3) {
             // 按行截断后仍剩得下内容: 给出隐藏行号区间, 便于模型按行分页取回
             out.text = fmt::format(
-                R"_({}Use the `agentxx_share_store` tool to fetch the content by ID {}. Total {} lines, show [1, {}], hide [{}, {}].]
+                R"_({}Use the `agentxx_share_store` tool to fetch the content by ID `{}`. Total {} lines, show [1, {}], hide [{}, {}].]
 {}
 ...)_",
                 kOffloadHintPrefix,

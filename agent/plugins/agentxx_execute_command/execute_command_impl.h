@@ -155,7 +155,7 @@ inline std::string truncateWithStoreFormat(
         return fmt::format(
             "{}\n{}",
             fmt::format(
-                "[Store: Use the `agentxx_share_store` tool to fetch the content by ID {}. Total {} lines.]",
+                "[Store: Use the `agentxx_share_store` tool to fetch the content by ID `{}`. Total {} lines.]",
                 storeId,
                 totalLines
             ),
@@ -168,7 +168,7 @@ inline std::string truncateWithStoreFormat(
         return fmt::format(
             "{}\n{}...",
             fmt::format(
-                "[Store: Use the `agentxx_share_store` tool to fetch the content by ID {}. Total {} lines, show [1, {}], hide [{}, {}].]",
+                "[Store: Use the `agentxx_share_store` tool to fetch the content by ID `{}`. Total {} lines, show [1, {}], hide [{}, {}].]",
                 storeId,
                 totalLineCount,
                 lineCount,
