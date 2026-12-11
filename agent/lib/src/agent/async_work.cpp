@@ -1195,8 +1195,9 @@ void AsyncWorkManager::finishEntry(
     // ---- 结果事件: 纯广播 (插件 / 外部订阅者) ----
     // 不再承担"把结果交给会话"的职责 (那个直接在下面做)
     // - 正文就放在事件值里 (工具结果已按工具自己的声明裁剪过)
-    // - 监视该事件的会话/插件拿到的是同一份文本; 超过阈值的部分由投递侧
-    //   写入接收会话的存储, 事件记录本身受 `EventHub::Config::maxRetainedBytes` 限制
+    // - 监视该事件的会话/插件拿到的是同一份文本; 事件层不裁剪也不转存, 投递进会话后
+    //   由输入队列按 `userInputSummaryLimitLength` 处理; 事件记录本身受
+    //   `EventHub::Config::maxRetainedBytes` 限制
     const std::string evName = eventName.empty() ? std::string{kAsyncDoneEvent} : eventName;
     auto              value  = utilxx_base::Json{
         {"asyncId",          entryId     },
@@ -1225,7 +1226,7 @@ void AsyncWorkManager::finishEntry(
         synthetic.spec.ref   = std::string{entryId};
         // 这里不是事件等待 (直接投递): `[Info]` 的 wait 行给 `-`, 不再编一个不存在的 id
         synthetic.waitId = "-";
-        // 投递用全文: 超过用户输入阈值的部分由会话输入队列转存
+        // 投递用全文: 事件层不裁剪, 进场后由会话输入队列按阈值转存
         const std::vector<utilxx_base::Json> values{value};
         const auto contentText = creator->eventHub->contentText(evName, values);
         agentxx::events::EventDelivery delivery;
