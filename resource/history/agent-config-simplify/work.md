@@ -58,8 +58,8 @@
 
 ### 6. `toolExecutionDisabled`
 - `modelcall.cpp`: 有 tool_calls 时写回 assistant(tool_calls) 与每调用一条
-  "不可调用"的工具结果 (`kToolDisabledNoticePrefix`), 然后 `goto` 回 `llm`;
-  已达 `kToolDisabledMaxNotices = 3` 时按旧行为清空并结束, 保证轮次一定结束。
+  "不可调用"的工具结果 (`kToolDisabledNoticePrefix`), 然后回 `llm` 再要一次;
+  不设次数上限, 每次都如实回, 由模型自己停止调用。
 - `prompt.cpp`: 默认 `summarizePrompt` 增加"本次不能调用任何工具"两行。
 - `events.h` / `config.h` 字段注释同步。
 
@@ -95,6 +95,9 @@
 - 测试: `agent/build/windows-debug/exec/agentxx_test.exe --log-level warn` 全量跑通;
   期间修掉两处: `event_subagent` / `async_work` 因默认写盘 + 无 dataDir 而全部失败
   (见 §10 的回退), `test_event_hub` 的旧阈值断言改为"原样投递"。
+- 收尾复核 (只跑受影响模块): `boundaries` / `event_hub` / `event_subagent` /
+  `async_work` / `agent_host` / `plugin_agent_runtime` / `prompt_cache_prefix` /
+  `summarization` 全部通过 (908 + 519 条断言)。
 - 生成物: `AGENTXX_UPDATE_CONFIG_KEYS=1` 与 `AGENTXX_UPDATE_WIRE_SCHEMA=1` 重新生成
   (`config-keys.md` / `config-keys.json` / `wire-protocol-fields.md` / `wire-schema.json`)。
 - 与本次无关的既有失败: `ui_snapshot` 的 `form_controls` 两份基线差异 (提交/取消按钮
@@ -104,4 +107,5 @@
 - 会话删除动作本身未实现: 本次只让 agent-io / FFI / TUI 拿到占用数据
   (`storeBytes` / `totalBytes`), 删除入口需要单独设计 (删除中的会话、正在跑的轮次)。
 - 事件值按用户输入阈值 (默认 8 K 字符) 转存, 若该阈值被配成 0, 超长事件值会整段进上下文。
-- `toolExecutionDisabled` 的提示上限固定 3 条, 没有配置项; 需要调时改常量。
+- `toolExecutionDisabled` 不设提示次数上限: 模型反复要工具时每次都回"不可调用",
+  由模型自己停止调用 (若某个模型始终不停, 只能靠取消轮次结束)。
