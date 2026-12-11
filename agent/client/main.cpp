@@ -417,8 +417,6 @@ static void applyServerRuntimeConfig(
         = static_cast<size_t>(std::max<int64_t>(1, yamlCfg.asyncWorkMaxConcurrent));
     config->asyncWorkInterruptPolicy = yamlCfg.asyncWorkInterruptPolicy;
     config->asyncWorkSessionStore    = yamlCfg.asyncWorkSessionStore;
-    config->asyncWorkSessionStoreKeepDays
-        = static_cast<size_t>(std::max<int64_t>(0, yamlCfg.asyncWorkSessionStoreKeepDays));
     // 任务条目与结果正文不再按时间丢弃: 结果正文写在共享存储里, 条目只带引用与预览
     // 展示历史常驻窗口 (yaml `session.view_window_messages`, 0 = 不淘汰)
     config->sessionViewWindowMessages

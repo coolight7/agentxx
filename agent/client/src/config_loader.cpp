@@ -977,9 +977,6 @@ static YamlAppConfig parseYamlConfigNode(
         int64_t maxConcurrent = static_cast<int64_t>(cfg.asyncWorkMaxConcurrent);
         readNumber("max_concurrent", maxConcurrent, 1);
         cfg.asyncWorkMaxConcurrent = static_cast<size_t>(maxConcurrent);
-        int64_t keepDays = static_cast<int64_t>(cfg.asyncWorkSessionStoreKeepDays);
-        readNumber("session_store_keep_days", keepDays, 0);
-        cfg.asyncWorkSessionStoreKeepDays = static_cast<size_t>(keepDays);
         if (const auto node = mapChild(asyncWorkNode, "interrupt_policy"); isNodePresent(node)) {
             const auto val = utilxx_base::toLower(
                 resolveEnvVars(nodeScalarText(node), dotEnvVars, overrideEnvVars)

@@ -720,7 +720,7 @@ asio::awaitable<void> runBody(
             rootSpec.struct_size   = sizeof(AgentxxPluginMountRootSpec);
             std::string rootName{"probe-root"};
             rootSpec.name          = PluginStringView::from(rootName);
-            const std::string configJson = R"({"prompt":{"systemPrompt":"hi"},"asyncWork":{"enable":true,"maxConcurrent":5,"interruptPolicy":"allow","sessionStore":true,"sessionStoreKeepDays":7}})";
+            const std::string configJson = R"({"prompt":{"systemPrompt":"hi"},"asyncWork":{"enable":true,"maxConcurrent":5,"interruptPolicy":"allow","sessionStore":true}})";
             rootSpec.config_json         = PluginStringView::from(configJson);
             std::string err;
             auto        cfg = mgr->deriveRootConfig(rootSpec, "ext:probe:1", *inst, err);
@@ -730,7 +730,6 @@ asio::awaitable<void> runBody(
                 XX_TEST_EXPECT_EQ(cfg->asyncWorkMaxConcurrent, size_t{5});
                 XX_TEST_EXPECT_EQ(cfg->asyncWorkInterruptPolicy, std::string{"allow"});
                 XX_TEST_EXPECT_TRUE(cfg->asyncWorkSessionStore);
-                XX_TEST_EXPECT_EQ(cfg->asyncWorkSessionStoreKeepDays, size_t{7});
             }
             // 非法中断策略退回 bubble (与 yaml 加载期同一套取值)
             const std::string badJson = R"({"asyncWork":{"interruptPolicy":"bogus"}})";

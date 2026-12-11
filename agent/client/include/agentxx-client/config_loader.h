@@ -124,10 +124,8 @@ struct YamlAppConfig {
     int64_t asyncWorkMaxConcurrent = 3;
     /// 后台任务的权限询问/中断策略 (yaml `async_work.interrupt_policy`, 默认 bubble)
     std::string asyncWorkInterruptPolicy = "bubble";
-    /// 后台任务会话是否写入磁盘 (yaml `async_work.session_store`, 默认 false)
-    bool asyncWorkSessionStore = false;
-    /// 写入磁盘目录保留天数 (yaml `async_work.session_store_keep_days`, 默认 0 = 不清理)
-    int64_t asyncWorkSessionStoreKeepDays = 0;
+    /// 后台任务会话是否写入磁盘 (yaml `async_work.session_store`, 默认 true)
+    bool asyncWorkSessionStore = true;
     /// git worktree 模式开关 (yaml `worktree.enable`, 默认 false)
     /// - 开启后注册 agentxx_git_worktree 工具 + 注入行为提示词, 模型在代码
     ///   修改任务开始时创建独立 worktree 并绑定会话 (详见

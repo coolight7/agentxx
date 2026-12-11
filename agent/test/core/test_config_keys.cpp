@@ -370,26 +370,13 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
         {"async_work.session_store",
          "bool",
          "false",
-         "async_work:\n  session_store: true\n",
+         "async_work:\n  session_store: false\n",
          "",
          false,
-         "false",
          "true",
+         "false",
          [](const YamlAppConfig& cfg) {
              return boolText(cfg.asyncWorkSessionStore);
-         }}
-    );
-    out.push_back(
-        {"async_work.session_store_keep_days",
-         "int (0 = 不自动清理)",
-         "0",
-         "async_work:\n  session_store_keep_days: 7\n",
-         "",
-         false,
-         "0",
-         "7",
-         [](const YamlAppConfig& cfg) {
-             return std::to_string(cfg.asyncWorkSessionStoreKeepDays);
          }}
     );
     out.push_back(

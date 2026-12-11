@@ -383,12 +383,7 @@ std::shared_ptr<agentxx::agent::AgentConfig> PluginManager::deriveRootConfig(
                 = agentxx::agent::parseInterruptPolicy(policy, &parsed) ? policy : "bubble";
         }
         if (aw.contains("sessionStore")) {
-            cfg->asyncWorkSessionStore = aw.value("sessionStore", false);
-        }
-        if (aw.contains("sessionStoreKeepDays") && aw["sessionStoreKeepDays"].is_number()) {
-            cfg->asyncWorkSessionStoreKeepDays = static_cast<size_t>(
-                std::max<int64_t>(0, aw.value("sessionStoreKeepDays", int64_t{0}))
-            );
+            cfg->asyncWorkSessionStore = aw.value("sessionStore", true);
         }
     }
 
