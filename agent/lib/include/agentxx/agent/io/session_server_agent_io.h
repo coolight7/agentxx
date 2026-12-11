@@ -52,7 +52,8 @@ class Session;
 ///     会话列表 (WireListSessions)、模型查询等仅发回给发起请求的具体客户端 transport
 /// - 持有 delta 环形缓冲, 供重连时增量重放 (seq 连续则重放, 否则回退完整 Sync)
 /// - 多客户端断开与宽限期: 只要有至少一个客户端在线，就不会触发宽限期;
-///   仅当所有客户端均断开且轮次活动时才进入 gracePeriod 宽限期; 期间任意客户端接入即取消宽限期
+///   仅当所有客户端均断开且轮次活动时才进入 gracePeriod 宽限期; 期间任意客户端接入即取消宽限期;
+///   `event.allow_headless_turn` 打开时不起宽限期也不取消轮次 (没有客户端也把会话跑完)
 /// - 线程模型: 所有成员状态 (clients_/deltaBuffer_/pending_/graceTimer_) 仅在 ex_ 线程访问，
 ///   无需锁保护; stop() 通过 asio::dispatch(ex_) 保证在 ex_ 线程执行清理
 class SessionServerAgentIO : public AgentIOBase,
@@ -463,6 +464,10 @@ private:
     void startGraceTimer();
     void cancelGraceTimer();
     void failAllPending();
+
+    /// 配置是否允许"没有客户端也把会话跑完" (`event.allow_headless_turn`)
+    /// - 为 true 时客户端断开不取消正在跑的轮次, 也不起宽限定时器
+    bool agentConfigAllowsHeadlessTurn() const;
 
     /// 排定一次「后台任务」段刷新 (仅 ex_ 线程)
     /// - 已在排定中时忽略: 窗口内的多次变化合并成一次推送, 那一刻读到的就是最新快照

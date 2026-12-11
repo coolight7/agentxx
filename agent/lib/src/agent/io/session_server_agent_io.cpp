@@ -3755,7 +3755,25 @@ std::shared_ptr<Session> SessionServerAgentIO::session() {
 // grace / pending
 // ---------------------------------------------------------------------------
 
+bool SessionServerAgentIO::agentConfigAllowsHeadlessTurn() const {
+    auto agent = agent_.lock();
+    if (!agent || !agent->agentContext || !agent->agentContext->agentConfig) {
+        return false;
+    }
+    return agent->agentContext->agentConfig->eventAllowHeadlessTurn;
+}
+
 void SessionServerAgentIO::startGraceTimer() {
+    // 允许没有客户端时也跑完会话 (`event.allow_headless_turn`): 不起宽限定时器,
+    // 也不取消正在跑的轮次 —— 输入来自用户还是事件都一样对待
+    if (agentConfigAllowsHeadlessTurn()) {
+        XX_LOGD(
+            "[session_ctrl] no client left, turn keeps running "
+            "(event.allow_headless_turn=true, thread={})",
+            config_.sessionId
+        );
+        return;
+    }
     if (config_.gracePeriod.count() <= 0) {
         onCancel("grace_period_disabled");
         failAllPending();

@@ -211,8 +211,9 @@ protected:
 
     /// 创建事件中心 (值 / 状态 / 等待 / 投递) 并挂到 agent 总线上
     /// - 按 AgentConfig 的 `event.*` 填预算与默认值
-    /// - 注入"跑一轮"回调: 无驱动端 (headless) 且 `event.allow_headless_turn` 时
-    ///   由事件中心自己开一轮 (否则只做延迟投递, 不烧额度)
+    /// - 注入"跑一轮"回调: 没有任何驱动端 (headless 嵌入方) 且 `event.allow_headless_turn`
+    ///   时由事件中心自己开一轮 (否则只做延迟投递, 不烧额度); 该开关同时影响端点:
+    ///   客户端断开超过宽限期也不取消正在跑的轮次 (见 SessionServerAgentIO)
     /// - 注入后重启时经 shutdownAsync 的 closeAll 清空等待与定时器
     void initEventHub(asio::any_io_executor executor);
 
