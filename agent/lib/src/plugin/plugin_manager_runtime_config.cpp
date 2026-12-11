@@ -286,8 +286,7 @@ std::shared_ptr<agentxx::agent::AgentConfig> PluginManager::deriveRootConfig(
         }
         cfg->enableSessionStore = base->enableSessionStore;
         cfg->enableSummarization = base->enableSummarization;
-        cfg->enableToolFiltering = false; // 白名单不继承
-        cfg->toolWhitelist.clear();
+        cfg->toolWhitelist.clear(); // 白名单不继承
     }
     // 挂载策略与插件表: 根不加载插件 (加载是进程级), 只决定挂载哪些
     cfg->plugins.clear();
@@ -325,9 +324,6 @@ std::shared_ptr<agentxx::agent::AgentConfig> PluginManager::deriveRootConfig(
     }
     if (j.contains("toolWhitelist")) {
         cfg->toolWhitelist = stringArrayOf(j, "toolWhitelist");
-    }
-    if (j.contains("enableToolFiltering")) {
-        cfg->enableToolFiltering = j.value("enableToolFiltering", false);
     }
     if (j.contains("prompt") && j["prompt"].is_object()) {
         applyPrompt(*cfg, j["prompt"], inst.name);
