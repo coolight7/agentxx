@@ -409,8 +409,7 @@ public:
     /// - 当 toolcall 启用了 [agentxx::tools::XXToolBase::autoSummaryOutput]
     /// 且输出超过限制值 [toolcallSummaryLimitOutputLength] 时压缩
     /// - 前台工具调用与后台工具任务 (`agentxx_async_run` 的 `kind=tool`) 用同一份实现,
-    ///   见 [agentxx::util::offloadToolResultIfOversized]; 后台任务结果投递到会话时
-    ///   不再被事件层二次卸载 (见 `eventValueMaxBytes` 的说明)
+    ///   见 [agentxx::util::offloadToolResultIfOversized]
     size_t toolcallSummaryLimitOutputLength = 2 * 1024;
 
     /// 连续相同调用重复检查阈值 (默认 5 次)
@@ -479,35 +478,16 @@ public:
     /// 事件中心是常驻设施 (没有开关): 每次 init 都会建 hub, `agentxx_async_emit`
     /// 与后台任务查询/取消工具也随之常驻注册 (后者另需 `async_work.enable` 与容器)。
 
-    /// 事件内容 (`[Content]` 段) 进入上下文前的阈值, 单位为**字节**
-    /// (yaml `event.value_max_bytes`, 默认 32 KB)
-    /// - 超过时把整段内容转存会话 share store, 文本里只留取回提示与开头片段
-    ///   (与工具输出压缩同一套实现与提示, 见 [agentxx::util::offloadShareStoreIfOversized])
-    /// - 实际阈值同时受 [toolcallSummaryLimitOutputLength] (utf8 字符数) 约束:
-    ///   取两者较小者 (字符数不会超过字节数, 取小只会更早压缩, 不会放过超阈值内容);
-    ///   默认取工具输出压缩阈值 (2 K)
-    /// - 0 表示这一项不限制 (仍受工具输出压缩阈值约束; 两者都为 0 时不压缩)
-    /// - 合成规则见 [eventContentLimitLength]
-    /// - 例外: 后台**工具**任务的结果 (`agentxx.agent.async.*` 里 `kind=tool` 的值)
-    ///   不在这里卸载 —— 它的正文已由工具执行层按工具声明裁剪过
-    ///   (见 [toolcallSummaryLimitOutputLength]), 事件层再整段卸载会多套一层取回提示
-    size_t eventValueMaxBytes = 32 * 1024;
-
-    /// 事件内容 (`[Content]` 段) 的压缩阈值, 单位为 utf8 字符数 (0 = 不压缩)
-    /// - 由 [eventValueMaxBytes] 与 [toolcallSummaryLimitOutputLength] 取较小者合成
-    ///   (0 视为该项不限制), 见 [agentxx::events::EventHub::Config::contentLimitLength]
-    size_t eventContentLimitLength() const;
-
     /// 等待未指定超时时的默认值, 单位毫秒 (插件 `register_wait` 与模型侧的等待都用它)
     /// (yaml `event.wait_timeout_ms`, 默认 0 = 不限)
     int64_t eventWaitTimeoutMs = 0;
 
-    /// 每个会话允许同时挂起的等待数上限 (yaml `event.max_waits_session`, 默认 32)
-    size_t eventMaxWaitsSession = 32;
-
-    /// 没有会话驱动端 (headless 嵌入方自己跑轮次) 时, 是否允许事件自驱一轮
-    /// (yaml `event.allow_headless_turn`, 默认 false)
+    /// 是否允许没有客户端时也把会话跑完 (yaml `event.allow_headless_turn`, 默认 false)
     /// - 默认关闭: 没有人看结果时不应该烧额度
+    /// - 打开后不看输入来源: 用户输入、事件投递、后台任务结果都照跑, 具体表现为
+    ///   - 没有任何客户端连着时, 会话照常执行 (等待输入/工具结果照常推进)
+    ///   - 客户端断开超过宽限期也不取消正在跑的轮次, 让它自己跑完
+    /// - 权限询问这类必须人工回答的中断仍按自己的超时处理, 没人回答时该轮以失败结束
     bool eventAllowHeadlessTurn = false;
 
     /// `watch` 未指定投递模式时的默认值 (yaml `event.delivery`, 默认 `next-step`)

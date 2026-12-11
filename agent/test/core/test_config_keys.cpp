@@ -288,19 +288,6 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
     );
     // ---- 事件中心 (yaml `event` 块) ----
     out.push_back(
-        {"event.value_max_bytes",
-         "int (字节)",
-         "32768",
-         "event:\n  value_max_bytes: 4096\n",
-         "",
-         false,
-         "32768",
-         "4096",
-         [](const YamlAppConfig& cfg) {
-             return std::to_string(cfg.eventValueMaxBytes);
-         }}
-    );
-    out.push_back(
         {"event.wait_timeout_ms",
          "int (毫秒, 0 = 不限)",
          "0",
@@ -311,19 +298,6 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "5000",
          [](const YamlAppConfig& cfg) {
              return std::to_string(cfg.eventWaitTimeoutMs);
-         }}
-    );
-    out.push_back(
-        {"event.max_waits_session",
-         "int",
-         "32",
-         "event:\n  max_waits_session: 8\n",
-         "",
-         false,
-         "32",
-         "8",
-         [](const YamlAppConfig& cfg) {
-             return std::to_string(cfg.eventMaxWaitsSession);
          }}
     );
     out.push_back(

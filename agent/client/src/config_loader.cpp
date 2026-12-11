@@ -843,11 +843,8 @@ static YamlAppConfig parseYamlConfigNode(
 
     // 事件中心 (yaml `event` 块)
     // - 事件中心常驻, 没有 enable 开关
-    // - value_max_bytes:     内容 (即 [Content] 段) 的字节上限 (超出整段转 share store;
-    //                        默认 32768, 与工具输出压缩阈值取小生效)
     // - wait_timeout_ms:     watch 的默认超时 (毫秒, 0 = 不限; 默认 0)
-    // - max_waits_session:   每会话同时挂起的等待数上限 (默认 32)
-    // - allow_headless_turn: 无驱动端时是否允许事件自驱一轮 (默认 false)
+    // - allow_headless_turn: 没有客户端时是否照常跑完会话 (默认 false)
     // - delivery:            watch 的默认投递模式 (默认 next-step)
     const auto eventNode = mapChild(root, "event");
     if (isNodePresent(eventNode)) {
@@ -870,9 +867,7 @@ static YamlAppConfig parseYamlConfigNode(
                 );
             }
         };
-        readNumber("value_max_bytes", cfg.eventValueMaxBytes, 0);
         readNumber("wait_timeout_ms", cfg.eventWaitTimeoutMs, 0);
-        readNumber("max_waits_session", cfg.eventMaxWaitsSession, 0);
         if (const auto node = mapChild(eventNode, "allow_headless_turn"); isNodePresent(node)) {
             const auto val
                 = utilxx_base::toLower(resolveEnvVars(nodeScalarText(node), dotEnvVars, overrideEnvVars));

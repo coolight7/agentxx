@@ -270,12 +270,6 @@ public:
     struct Config {
         size_t maxEvents             = 256;
         size_t maxWaits              = 256;
-        size_t maxWaitsPerSession    = 32;
-        /// 投递内容 (`[Content]` 段) 的压缩阈值, 单位为 utf8 字符数 (0 = 不压缩)
-        /// - 达到阈值时正文写入接收会话的共享存储, 投递文本里只留地址与开头片段
-        /// - 后台工具任务 (`kind=tool`) 的结果不在这里转存: 正文由工具执行层
-        ///   按工具自己的声明裁剪 (见 [agentxx::util::offloadToolResultIfOversized])
-        size_t contentLimitLength    = 2 * 1024;
         size_t valueHardBytes        = 1024 * 1024;
         size_t deliveryBacklogPerSession = 64;
         bool   allowHeadlessTurn     = false;
@@ -294,7 +288,6 @@ public:
     ///   同一套取值, 写进展示消息供界面区分事件输入与用户输入
     using TurnRunner =
         std::function<void(std::string sessionId, std::string text, std::string source)>;
-
     /// 默认配置 (构造函数默认实参)
     ///
     /// 不能在类体里直接写 `Config cfg = {}`: `Config` 带默认成员初始化器, 在自身类
@@ -350,16 +343,13 @@ public:
     /// 退订总线前缀 (关闭时调用)
     void detachBus();
 
-    /// 值列表 → `[Content]` 段文本 (超长时整段转存接收会话的共享存储)
+    /// 值列表 → `[Content]` 段文本
     /// - 投递文本与工具返回值共用这一处, 保证两边展示一致
     /// - 值本身是**别人的 JSON**: 对象/数组原样 `dump()` 输出, 不改字段/不改转义;
     ///   只有后台任务结果事件 (见 [eventTextPayloadField]) 的正文字段按原文单独给出
-    /// - [sessionId] 是接收方会话: 转存写进它的库, 文本里的 `event:<id>` 由它自己读回
-    std::string contentText(
-        std::string_view         sessionId,
-        std::string_view         eventName,
-        const std::vector<Json>& values
-    );
+    /// - 超长内容不在这里裁剪: 它随输入进会话, 由用户输入队列按
+    ///   `AgentConfig::userInputSummaryLimitLength` 统一转存共享存储
+    std::string contentText(std::string_view eventName, const std::vector<Json>& values);
 
     // -------------------------------------------------------------------
     // 定义 / 发布 (hub 线程)

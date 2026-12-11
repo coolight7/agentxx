@@ -7,7 +7,6 @@
 #include "agentxx/event/naming.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/observability.h"
-#include "agentxx/util/share_store_offload.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/post.hpp"
@@ -105,26 +104,6 @@ bool isAsyncResultEvent(std::string_view eventName) {
 
 /// 后台任务结果正文的投递由 `AsyncWorkManager` 直接交给会话 (见 `finishEntry`),
 /// 事件中心这里只把它们当普通事件广播 / 普通等待处理。
-
-/// 后台工具任务的结果 (值里 `kind` 全是 `tool`)
-/// - 这类正文由工具执行层按工具自己的声明裁剪过 (见
-///   [agentxx::util::offloadToolResultIfOversized]): 事件中心不再整段转存,
-///   否则同一段输出会套上第二层取回提示 (两个不同的地址)
-bool asyncValuesAreToolKind(const std::vector<Json>& values) {
-    if (values.empty()) {
-        return false;
-    }
-    for (const auto& value : values) {
-        if (!value.is_object()) {
-            return false;
-        }
-        const auto& kind = value["kind"];
-        if (!kind.is_string() || kind.get<std::string>() != "tool") {
-            return false;
-        }
-    }
-    return true;
-}
 
 } // namespace
 
@@ -964,7 +943,7 @@ void EventHub::dispatchEnded(RecordEntry& rec) {
 
 void EventHub::flushWait(WaitEntry& entry, std::string_view status, bool resetValues) {
     auto&      wait    = entry.wait;
-    const auto content = contentText(wait.spec.originSession, wait.spec.event, wait.values);
+    const auto content = contentText(wait.spec.event, wait.values);
     std::string note;
     if (status == "stream-ended" || status == "ended-empty") {
         if (const auto* rec = findRecord(wait.spec.event)) {
@@ -1032,52 +1011,10 @@ void EventHub::finishWait(
     }
 }
 
-std::string EventHub::contentText(
-    std::string_view         sessionId,
-    std::string_view         eventName,
-    const std::vector<Json>& values
-) {
+std::string EventHub::contentText(std::string_view eventName, const std::vector<Json>& values) {
     // 值按原样输出 (别人的 JSON 不改); 只有框架自己的后台任务结果事件把正文字段原文给出
-    auto text = renderEventValuesText(values, eventTextPayloadField(eventName));
-    if (text.empty() || cfg_.contentLimitLength == 0) {
-        return text;
-    }
-    // 后台工具任务的结果正文由工具执行层决定 (已按工具自己的声明裁剪, 或就是原样给出):
-    // 事件中心不再整段转存, 否则同一段输出会套上第二层取回提示
-    if (isAsyncResultEvent(eventName) && asyncValuesAreToolKind(values)) {
-        return text;
-    }
-    // 短文本不需要取回提示
-    if (text.size() < cfg_.contentLimitLength) {
-        return text;
-    }
-    auto ctx = ctx_.lock();
-    auto fallback = [&]() {
-        // 没有可用存储 (会话库关闭 / 写入失败): 至少把文本截到阈值, 否则整段进上下文
-        const auto [index, lineCount, lastLine]
-            = utilxx_base::findIndexAndLastLineIndexByUtf8Length(text, cfg_.contentLimitLength);
-        (void)lineCount;
-        (void)lastLine;
-        std::string out = index == 0 ? std::string{} : text.substr(0, index);
-        out += "\n...(content not stored: no session store available)";
-        return out;
-    };
-    if (!ctx || !ctx->store || sessionId.empty()) {
-        return fallback();
-    }
-    // 文本过长: 整段写入**接收会话**的存储, 文本里给地址与开头片段
-    // (同一段事件发给两个会话时各写一份, 各自按自己的句柄读回)
-    auto offload = agentxx::util::offloadShareStoreIfOversized(
-        ctx,
-        sessionId,
-        agentxx::store::StoreNamespace::Event,
-        text,
-        cfg_.contentLimitLength
-    );
-    if (!offload.offloaded) {
-        return fallback();
-    }
-    return std::move(offload.text);
+    // 超长内容不在这里裁剪: 投递到会话后由输入队列按配置统一转存共享存储
+    return renderEventValuesText(values, eventTextPayloadField(eventName));
 }
 
 const Json& EventHub::resolveValue(const EventValue& value) const {
@@ -1318,22 +1255,6 @@ std::expected<EventWait, std::string> EventHub::watch(EventWaitSpec spec) {
     }
     if (waits_.size() >= cfg_.maxWaits) {
         return std::unexpected{fmt::format("too many waits (limit {})", cfg_.maxWaits)};
-    }
-    if (!spec.originSession.empty() && cfg_.maxWaitsPerSession > 0) {
-        const auto perSession = static_cast<size_t>(std::count_if(
-            waits_.begin(),
-            waits_.end(),
-            [&](const auto& item) {
-                return item.second.wait.state == WaitState::Armed
-                       && item.second.wait.spec.originSession == spec.originSession;
-            }
-        ));
-        if (perSession >= cfg_.maxWaitsPerSession) {
-            return std::unexpected{fmt::format(
-                "too many waits for this session (limit {})",
-                cfg_.maxWaitsPerSession
-            )};
-        }
     }
     if (spec.timeout.count() <= 0 && cfg_.waitTimeoutDefault.count() > 0) {
         spec.timeout = cfg_.waitTimeoutDefault;

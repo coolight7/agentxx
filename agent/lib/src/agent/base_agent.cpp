@@ -1153,11 +1153,6 @@ void BaseAgent::initEventHub(asio::any_io_executor executor) {
     const auto&                       config = agentContext->agentConfig;
     agentxx::events::EventHub::Config hubConfig;
     if (config) {
-        // 内容压缩阈值: 与工具输出压缩同一规则 (见 AgentConfig::eventContentLimitLength)
-        hubConfig.contentLimitLength = config->eventContentLimitLength();
-        if (config->eventMaxWaitsSession > 0) {
-            hubConfig.maxWaitsPerSession = config->eventMaxWaitsSession;
-        }
         hubConfig.waitTimeoutDefault = std::chrono::milliseconds{config->eventWaitTimeoutMs};
         hubConfig.allowHeadlessTurn  = config->eventAllowHeadlessTurn;
         if (!config->eventDelivery.empty()) {
@@ -1198,12 +1193,9 @@ void BaseAgent::initEventHub(asio::any_io_executor executor) {
     }
     agentContext->eventHub = std::move(hub);
     XX_LOGD(
-        "[event_hub] ready: maxEvents={} maxWaits={} maxWaitsPerSession={} contentLimit={} "
-        "delivery={} allowHeadlessTurn={}",
+        "[event_hub] ready: maxEvents={} maxWaits={} delivery={} allowHeadlessTurn={}",
         hubConfig.maxEvents,
         hubConfig.maxWaits,
-        hubConfig.maxWaitsPerSession,
-        hubConfig.contentLimitLength,
         hubConfig.deliveryDefault,
         hubConfig.allowHeadlessTurn
     );

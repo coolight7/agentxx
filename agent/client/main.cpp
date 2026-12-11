@@ -406,11 +406,9 @@ static void applyServerRuntimeConfig(
 
     // 子代理开关 (yaml `subagent.enable`, 默认 true)
     config->enableSubagent = yamlCfg.enableSubagent;
-    // 事件中心 (yaml `event.*`): 事件中心常驻, 这里只给单值阈值 / 默认超时 /
-    // 每会话等待上限 / 无驱动端自驱 / 默认投递模式
-    config->eventValueMaxBytes      = static_cast<size_t>(std::max<int64_t>(0, yamlCfg.eventValueMaxBytes));
+    // 事件中心 (yaml `event.*`): 事件中心常驻, 这里只给默认超时 /
+    // 无客户端是否照跑 / 默认投递模式
     config->eventWaitTimeoutMs      = yamlCfg.eventWaitTimeoutMs;
-    config->eventMaxWaitsSession    = static_cast<size_t>(std::max<int64_t>(0, yamlCfg.eventMaxWaitsSession));
     config->eventAllowHeadlessTurn  = yamlCfg.eventAllowHeadlessTurn;
     config->eventDelivery           = yamlCfg.eventDelivery;
     // 异步任务 (yaml `async_work.*`): 开关 / 并发额度 / 中断策略 / 会话写入磁盘

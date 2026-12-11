@@ -1279,9 +1279,9 @@ void AsyncWorkManager::finishEntry(
         synthetic.spec.ref   = std::string{entryId};
         // 这里不是事件等待 (直接投递): `[Info]` 的 wait 行给 `-`, 不再编一个不存在的 id
         synthetic.waitId = "-";
-        // 投递用全文: 超过阈值的部分由 contentText 写入接收会话的库
+        // 投递用全文: 超过用户输入阈值的部分由会话输入队列转存
         const std::vector<utilxx_base::Json> values{value};
-        const auto contentText = creator->eventHub->contentText(sessionId, evName, values);
+        const auto contentText = creator->eventHub->contentText(evName, values);
         agentxx::events::EventDelivery delivery;
         delivery.sessionId     = sessionId;
         delivery.text          = agentxx::events::renderEventText(synthetic, "value", contentText);

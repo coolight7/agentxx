@@ -439,18 +439,17 @@ asio::awaitable<void> test_hub_text_format() {
     co_return;
 }
 
-/// 4.2 长内容转 share store: 与工具输出压缩共用同一套判定与提示
-asio::awaitable<void> test_hub_content_offload() {
-    EventHub::Config cfg;
-    cfg.contentLimitLength = 64;
-    auto  fx               = co_await makeFixture(cfg);
-    auto& hub              = *fx->hub;
+/// 4.2 长内容不在这里裁剪: 事件侧原样投递, 转存共享存储由用户输入队列统一做
+/// (阈值是 `AgentConfig::userInputSummaryLimitLength`, 见 test_input_delivery)
+asio::awaitable<void> test_hub_long_content_passthrough() {
+    auto  fx       = co_await makeFixture();
+    auto& hub      = *fx->hub;
     // share store 挂在夹具会话库上 (id 由会话库分配)
     fx->ctx->middlewareHandleContext = std::make_shared<agentxx::middleware::MiddlewareContext>();
     fx->sink->busy                   = true;
     std::string err;
 
-    // 30 行内容 (超过 64 字符阈值)
+    // 30 行内容: 比旧的事件侧阈值长得多, 现在整段给出
     std::string body;
     for (int i = 1; i <= 30; ++i) {
         body += fmt::format("line{}\n", i);
@@ -469,19 +468,15 @@ asio::awaitable<void> test_hub_content_offload() {
     XX_TEST_EXPECT_TRUE(inputs.size() == 1);
     if (!inputs.empty()) {
         const auto& text = inputs.front();
-        // 提示与工具输出压缩完全一致: 给出地址 / 总行数 / 可见行区间
-        XX_TEST_EXPECT_TRUE(contains(text, "[Content]\n[Store:"));
-        XX_TEST_EXPECT_TRUE(contains(text, "`agentxx_share_store`"));
-        XX_TEST_EXPECT_TRUE(contains(text, "event:1"));
-        XX_TEST_EXPECT_TRUE(text.ends_with("..."));
+        // 没有 [Store: ...] 提示: 原文与结尾都在
+        XX_TEST_EXPECT_TRUE(contains(text, "[Content]\n"));
+        XX_TEST_EXPECT_FALSE(contains(text, "[Store:"));
+        XX_TEST_EXPECT_TRUE(contains(text, "line1"));
+        XX_TEST_EXPECT_TRUE(text.ends_with("line30\n"));
     }
-    // 原文完整写入接收会话的共享存储 (模型用地址取回全文); 值本身仍是 JSON
+    // 值只活在事件记录里: 不写接收会话的共享存储
     auto stored = fx->ctx->store->get(fx->sessionId, agentxx::store::StoreNamespace::Event, 1);
-    XX_TEST_EXPECT_TRUE(stored.has_value());
-    if (stored.has_value()) {
-        XX_TEST_EXPECT_TRUE(contains(*stored, "\"log\":\"line1"));
-        XX_TEST_EXPECT_TRUE(contains(*stored, "line30"));
-    }
+    XX_TEST_EXPECT_FALSE(stored.has_value());
     co_return;
 }
 
@@ -614,12 +609,11 @@ asio::awaitable<void> test_hub_watch_ended_event() {
     co_return;
 }
 
-/// 8. 预算: 事件数 / 等待总数 / 单会话等待数
+/// 8. 预算: 事件数 / 等待总数
 asio::awaitable<void> test_hub_budgets() {
     EventHub::Config cfg;
     cfg.maxEvents          = 1;
     cfg.maxWaits           = 2;
-    cfg.maxWaitsPerSession = 1;
     auto  fx               = co_await makeFixture(cfg);
     auto& hub              = *fx->hub;
     fx->sink->busy         = true;
@@ -634,30 +628,13 @@ asio::awaitable<void> test_hub_budgets() {
     spec.originSession = fx->sessionId;
     spec.delivery      = "none";
     XX_TEST_EXPECT_TRUE(hub.watch(spec).has_value());
-    // 同会话超过每会话上限
+    // maxWaits=2: 本会话 1 条 + s2 1 条 已达上限
     auto secondSessionSpec          = spec;
     secondSessionSpec.originSession = "s2";
-    // maxWaits=2: 本会话 1 条 + s2 1 条 已达上限
     XX_TEST_EXPECT_TRUE(hub.watch(secondSessionSpec).has_value());
     auto third = hub.watch(spec);
     XX_TEST_EXPECT_FALSE(third.has_value());
-    XX_TEST_EXPECT_TRUE(
-        contains(third.error(), "too many waits") || contains(third.error(), "for this session")
-    );
-
-    // 每会话上限: 视上一条是否被拒而定, 单独再验一次
-    EventHub::Config cfg2;
-    cfg2.maxWaitsPerSession = 1;
-    auto          fx2       = co_await makeFixture(cfg2);
-    auto&         hub2      = *fx2->hub;
-    EventWaitSpec spec2;
-    spec2.event         = ev("a.event");
-    spec2.originSession = fx2->sessionId;
-    spec2.delivery      = "none";
-    XX_TEST_EXPECT_TRUE(hub2.watch(spec2).has_value());
-    auto rejected = hub2.watch(spec2);
-    XX_TEST_EXPECT_FALSE(rejected.has_value());
-    XX_TEST_EXPECT_TRUE(contains(rejected.error(), "for this session"));
+    XX_TEST_EXPECT_TRUE(contains(third.error(), "too many waits"));
     co_return;
 }
 
@@ -1114,14 +1091,13 @@ asio::awaitable<void> test_hub_bus_bridge() {
     co_return;
 }
 
-/// 4.3 后台工具任务的结果不在事件侧二次卸载: 工具执行层已按工具自己的声明裁过
-/// (见 `offloadToolResultIfOversized`), 事件侧再整段卸载就等于给同一段输出套两层提示
-asio::awaitable<void> test_hub_async_tool_result_not_offloaded() {
-    EventHub::Config cfg;
-    cfg.contentLimitLength           = 64;
-    auto  fx                         = co_await makeFixture(cfg);
+/// 4.3 后台任务结果原样投递, 不在事件侧二次卸载
+/// - 工具输出由工具执行层裁剪 (见 `offloadToolResultIfOversized`)
+/// - 子代理回答等正文由用户输入队列按 `userInputSummaryLimitLength` 转存
+/// 事件侧再卸载一次就等于给同一段输出套两层提示
+asio::awaitable<void> test_hub_async_result_passthrough() {
+    auto  fx                         = co_await makeFixture();
     auto& hub                        = *fx->hub;
-    fx->ctx->middlewareHandleContext = std::make_shared<agentxx::middleware::MiddlewareContext>();
     fx->ctx->middlewareHandleContext = std::make_shared<agentxx::middleware::MiddlewareContext>();
     fx->sink->busy = true; // 轮次在跑: 投递写进待注入输入, 便于直接断言文本
     std::string err;
@@ -1155,7 +1131,7 @@ asio::awaitable<void> test_hub_async_tool_result_not_offloaded() {
         }
     }
 
-    // kind=agent (子代理回答) 仍按长度限制整段转 share store
+    // kind=agent (子代理回答) 也一样: 正文完整给出
     {
         auto watched = hub.watch(EventWaitSpec{
             .event         = asyncDone,
@@ -1173,8 +1149,8 @@ asio::awaitable<void> test_hub_async_tool_result_not_offloaded() {
         auto inputs = takeEventInputs(fx->session);
         XX_TEST_EXPECT_EQ(inputs.size(), size_t{1});
         if (!inputs.empty()) {
-            XX_TEST_EXPECT_TRUE(contains(inputs.front(), agentxx::util::kOffloadHintPrefix));
-            XX_TEST_EXPECT_TRUE(contains(inputs.front(), "`agentxx_share_store`"));
+            XX_TEST_EXPECT_FALSE(contains(inputs.front(), agentxx::util::kOffloadHintPrefix));
+            XX_TEST_EXPECT_TRUE(contains(inputs.front(), "line30"));
         }
     }
     co_return;
@@ -1238,8 +1214,8 @@ asio::awaitable<TestResult> run_event_hub_tests() {
     co_await test_hub_name_validation();
     co_await test_hub_replay();
     co_await test_hub_text_format();
-    co_await test_hub_content_offload();
-    co_await test_hub_async_tool_result_not_offloaded();
+    co_await test_hub_long_content_passthrough();
+    co_await test_hub_async_result_passthrough();
     co_await test_hub_async_result_unpauses_idle_session();
     co_await test_hub_mode_each();
     co_await test_hub_mode_all();
