@@ -454,6 +454,15 @@ std::string PluginManager::sessionWorkDir(const PluginxxScopeRef* agent, std::st
     return c->agentConfig->resolvedWorkDir();
 }
 
+std::string PluginManager::sessionTempDir(const PluginxxScopeRef* agent, std::string_view sessionId) {
+    // 路径只跟会话 id 有关; 带上 agent 是为了一致的"引用必须有效"约定
+    auto c = agentContextOf(agent);
+    if (!c) {
+        return {};
+    }
+    return agentxx::agent::AgentContext::sessionTempDir(sessionId);
+}
+
 bool PluginManager::isSessionCanceled(const PluginxxScopeRef* agent, std::string_view sessionId) {
     if (sessionId.empty()) {
         return false;

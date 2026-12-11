@@ -261,6 +261,40 @@ asio::awaitable<TestResult> run_plugin_tests() {
                 XX_TEST_EXPECT_EQ(std::string{workDirRes.text()}, ctx->getSessionWorkDir(""));
             }
 
+            // 追加成员 (v7): 会话临时目录 = 系统临时目录下的会话目录
+            XX_TEST_EXPECT_TRUE(ifaceSession->get_session_temp_dir != nullptr);
+            if (ifaceSession->get_session_temp_dir != nullptr) {
+                auto tempSidSv = makeSv("sess_plugin_iface");
+                auto tempDirRes = agentxx::test::tableOpWait(
+                    inst->hostView(),
+                    agentxx::plugin::queryInterface<PluginxxCancelIface>(
+                        inst->hostView(),
+                        PLUGINXX_IFACE_CANCEL
+                    ),
+                    agentxx::plugin::queryInterface<PluginxxSchedulerIface>(
+                        inst->hostView(),
+                        PLUGINXX_IFACE_SCHEDULER
+                    ),
+                    [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+                        return ifaceSession->get_session_temp_dir(
+                            inst->hostView(),
+                            &scopeRaw,
+                            &tempSidSv,
+                            cb,
+                            ud,
+                            err
+                        );
+                    }
+                );
+                XX_TEST_EXPECT_TRUE(tempDirRes.ok());
+                if (tempDirRes.ok()) {
+                    XX_TEST_EXPECT_EQ(
+                        std::string{tempDirRes.text()},
+                        agentxx::agent::AgentContext::sessionTempDir("sess_plugin_iface")
+                    );
+                }
+            }
+
             // 取消查询: 新会话未取消 = 0; 空引用按失败处理也是 0
             auto tidSv = makeSv("no_such_session");
             XX_TEST_EXPECT_EQ(ifaceSession->is_canceled(inst->hostView(), &scopeRaw, &tidSv), 0);

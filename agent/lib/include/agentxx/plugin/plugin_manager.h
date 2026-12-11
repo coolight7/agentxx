@@ -674,6 +674,8 @@ public:
 
     /// 指定 agent 的会话工作目录 (会话有 worktree 绑定时优先; 未加载返回空串)
     std::string sessionWorkDir(const PluginxxScopeRef* agent, std::string_view sessionId);
+    /// 指定 agent 的会话临时目录 (`{系统临时目录}/agentxx/{会话 ID}/`; 只拼路径不建目录)
+    std::string sessionTempDir(const PluginxxScopeRef* agent, std::string_view sessionId);
     /// 指定 agent 的会话是否已取消 (advisory 查询; 无会话/无取消令牌返回 false)
     bool isSessionCanceled(const PluginxxScopeRef* agent, std::string_view sessionId);
     /// 工具提示词配置 JSON (`{"depict": ..., "args": {...}}`; 未配置返回空串)

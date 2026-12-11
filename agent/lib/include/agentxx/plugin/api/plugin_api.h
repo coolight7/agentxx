@@ -658,10 +658,13 @@ typedef struct AgentxxPluginPermissionIface {
 ///     基线与最低版本重置 (删成员属于破坏性改动)
 /// v6: 共享存储只属于会话 —— 删掉 `get_share_store` / `add_share_store` 的 `scope`
 ///     参数 (改签名按规则换 IID, 基线随本代重置为完整布局)
-#define AGENTXX_PLUGIN_IFACE_AGENT_SESSION_VERSION     1
+/// v7: 表尾追加会话临时目录查询 (`get_session_temp_dir`); 基线改为
+///     `offsetof(第一个追加成员)`
+#define AGENTXX_PLUGIN_IFACE_AGENT_SESSION_VERSION     2
 #define AGENTXX_PLUGIN_IFACE_AGENT_SESSION_MIN_VERSION 1
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
-#define AGENTXX_PLUGIN_IFACE_AGENT_SESSION_BASELINE_SIZE sizeof(AgentxxPluginSessionIface)
+#define AGENTXX_PLUGIN_IFACE_AGENT_SESSION_BASELINE_SIZE \
+    offsetof(AgentxxPluginSessionIface, get_session_temp_dir)
 
 typedef struct AgentxxPluginSessionIface {
     int32_t  version; ///< 主程序填 AGENTXX_PLUGIN_IFACE_AGENT_SESSION_VERSION
@@ -853,6 +856,23 @@ typedef struct AgentxxPluginSessionIface {
         const PluginxxScopeRef*   agent,
         const PluginxxStringView* session_id,
         const PluginxxStringView* messages_json,
+        PluginxxOperatorCallback  cb,
+        void*                     ud,
+        PluginxxString*           error_out
+    );
+
+    /* ---- (v7) 会话临时目录 ---- */
+
+    /// 指定会话的临时目录 (**异步**; 成功时 `payload` 是绝对路径):
+    /// - 路径 `{系统临时目录}/agentxx/{会话 ID}/`, 目录段按会话 id 清洗规则处理
+    ///   (空 id 记为 `default`); 与系统提示词里的 Temp 目录是同一个
+    /// - **只拼路径不建目录**: 写入方自己建父目录 (转换类插件在临时目录下再分一层子目录)
+    /// - `agent` 必须非空 (引用无效时入口返回 NULL 并记警告)
+    /// - 插件把自己的中间产物放这里: 目录随会话临时空间清理, 不用自己删旧文件
+    PluginxxOperatorHandle*(PLUGINXX_CALL* get_session_temp_dir)(
+        const PluginxxHost*       host,
+        const PluginxxScopeRef*   agent,
+        const PluginxxStringView* session_id,
         PluginxxOperatorCallback  cb,
         void*                     ud,
         PluginxxString*           error_out

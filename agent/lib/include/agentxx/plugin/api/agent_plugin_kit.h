@@ -989,6 +989,34 @@ public:
         );
     }
 
+    /// 会话临时目录 (**协程形态**; `co_await` 后 `.text()` 是绝对路径)
+    ///
+    /// - 路径 `{系统临时目录}/agentxx/{会话 ID}/`, 与系统提示词里的 Temp 目录相同;
+    /// - 只拼路径不建目录: 写入方自己建父目录;
+    /// - 追加在表尾, 旧主程序没这个成员时返回未受理 (`.ok()` 为假), 调用方降级即可。
+    template<typename Ctx>
+    asio::awaitable<pluginxx::TableOpResult>
+        tempDir(Ctx& ctx, const ScopeRef& agent, std::string_view sessionId = {}) const {
+        auto ref = agent;
+        auto sid = std::string{sessionId};
+        co_return co_await asyncTableOp(
+            ctx,
+            co_await asio::this_coro::executor,
+            [this, ref, sid](auto cb, auto ud, auto err) {
+                // 追加段成员: 表长不覆盖它时不能去读 (读到的是表外的内存)
+                if (!host || !iface.session
+                    || !pluginxx::ifaceHas<&AgentxxPluginSessionIface::get_session_temp_dir>(
+                        iface.session
+                    )) {
+                    return static_cast<PluginxxOperatorHandle*>(nullptr);
+                }
+                auto r  = ref.raw();
+                auto sv = PluginStringView::from(sid.data(), sid.size());
+                return iface.session->get_session_temp_dir(host, &r, &sv, cb, ud, err);
+            }
+        );
+    }
+
     /// 会话消息成员 (get / count 这类只读成员) 的公共调用封装
     /// - 主程序未实现该成员时返回未受理 (表调用按失败交回), 插件不必逐个判空
     template<typename Ctx, typename Member>

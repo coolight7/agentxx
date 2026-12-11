@@ -820,6 +820,38 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_session_work_dir(
     });
 }
 
+/// `agentxx.agent.session.get_session_temp_dir` (**异步**; 会话临时目录)
+/// - `agent` 必须有效 (引用无效按 FAILED 交回并记一条警告)
+/// - `session_id` 可为空: 空 id 的目录段记为 `default`
+/// - 只拼路径不建目录: 调用方自己建父目录
+static PluginxxOperatorHandle* PLUGINXX_CALL xx_session_temp_dir(
+    const PluginxxHost*       host,
+    const PluginxxScopeRef*   agent,
+    const PluginxxStringView* session_id,
+    PluginxxOperatorCallback  cb,
+    void*                     ud,
+    PluginxxString*           error_out
+) {
+    return agentxx::plugin::guardVtableCall<PluginxxOperatorHandle*>(nullptr, [&]() {
+        auto sid = svToStr(session_id);
+        return asyncScopedTableCall(
+            host,
+            agent,
+            cb,
+            ud,
+            error_out,
+            "session.get_session_temp_dir",
+            [sid](
+                PluginInstance*,
+                PluginManager*          mgr,
+                const PluginxxScopeRef& ref
+            ) -> std::string {
+                return mgr->sessionTempDir(&ref, sid);
+            }
+        );
+    });
+}
+
 /// `agentxx.agent.session.is_canceled`
 /// - `agent` 必须有效: 引用无效返回 0 (未取消) 并记一条警告
 /// - 只是主动查询: 权威的取消通知始终是取消回调
@@ -1858,6 +1890,7 @@ static const AgentxxPluginSessionIface g_ifaceSession = {
     /* set_llm_messages */ xx_session_set_llm_messages,
     /* append_llm_messages */ xx_session_append_llm_messages,
     /* update_llm_messages */ xx_session_update_llm_messages,
+    /* get_session_temp_dir */ xx_session_temp_dir,
 };
 
 static const AgentxxPluginPromptIface g_ifacePrompt = {
