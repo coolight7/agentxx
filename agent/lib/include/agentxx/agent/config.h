@@ -529,7 +529,6 @@ public:
     /// - 子代理经 AgentHost::spawnOneTask 继承父会话绑定
     ///   (workDir 预置为 worktree 路径 + inheritedWorktreePath 标记)
     bool enableWorktree = false;
-    bool isSystemWSL    = false;
 
     /// 是否启用会话 SQLite 持久化 (消息上下文/展示历史/share store)
     /// - 数据目录: {dataDir}/sqlite/sessions/{sessionId}/
