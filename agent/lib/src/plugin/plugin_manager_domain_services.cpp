@@ -412,21 +412,9 @@ std::string PluginManager::getModelConfigJson() {
     }
     const auto&       cfg = *c->agentConfig;
     utilxx_base::Json out;
-    out["baseUrl"]                       = cfg.model.baseUrl;
-    out["apiKey"]                        = cfg.model.apiKey;
-    out["modelName"]                     = cfg.model.modelName;
-    out["websearchApiUrl"]               = cfg.websearchApiUrl;
-    out["websearchConvertHtml2markdown"] = cfg.websearchConvertHtml2markdown;
-    if (cfg.websearchModel) {
-        utilxx_base::Json wm;
-        wm["baseUrl"]                 = cfg.websearchModel->baseUrl;
-        wm["apiKey"]                  = cfg.websearchModel->apiKey;
-        wm["modelName"]               = cfg.websearchModel->modelName;
-        wm["readChunkTimeoutSeconds"] = cfg.websearchModel->maxConcurrentConnections;
-        out["websearchModel"]         = wm;
-    } else {
-        out["websearchModel"] = nullptr;
-    }
+    out["baseUrl"]      = cfg.model.baseUrl;
+    out["apiKey"]       = cfg.model.apiKey;
+    out["modelName"]    = cfg.model.modelName;
     out["ragDocsPaths"] = cfg.ragDocsPaths;
     return out.dump();
 }

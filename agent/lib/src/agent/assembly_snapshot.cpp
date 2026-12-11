@@ -235,11 +235,6 @@ utilxx_base::Json buildConfigSnapshot(const AgentConfig& config) {
         sub = modelSnapshotJson(*config.subagentModel);
     }
     model["subagent"]     = std::move(sub);
-    utilxx_base::Json web = utilxx_base::Json();
-    if (config.websearchModel.has_value()) {
-        web = modelSnapshotJson(*config.websearchModel);
-    }
-    model["websearch"]          = std::move(web);
     utilxx_base::Json available = utilxx_base::Json::object();
     for (const auto& [name, mc] : config.availableModels) {
         available[name] = modelSnapshotJson(mc);

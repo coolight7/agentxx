@@ -551,7 +551,6 @@ model:
     default: "my-model"           # Primary model
     subagent: "my-model"          # Subagent model (pinned to the subagent session at creation;
                                   # primary model when unspecified)
-    web_search: ""                # Model-driven search (empty uses traditional search)
     acp: "my-model"               # ACP service mode model
     train: "my-model"             # Training agent model
     train_scorer: "my-model"      # Training scoring model
@@ -631,6 +630,16 @@ plugin:
         use_gitignore: true                # Respects .gitignore rules, .gitmodules submodules, and .git
                                            # Index database: {data_dir}/plugins/data/agentxx_codegraph/sqlite/codegraph/<hashed_path>/index.db
                                            # (plugin data directory comes from the host; skipped if data_dir is unconfigured)
+    - path: "./plugins/agentxx_websearch"
+      args:
+        # ---- agentxx_websearch args (all search settings live here) ----
+        api_url: "https://duckduckgo.com/html/?q={}"  # Traditional search API, `{}` is the query
+        convert_html2markdown: true                   # Convert HTML responses to Markdown
+        # model:                                      # Configures model-driven search instead
+        #   base_url: "https://api.example.com/v1"
+        #   api_key: "${WEBSEARCH_API_KEY}"
+        #   model_name: "speaker-1"
+        #   read_chunk_timeout: 100
 
   # Permission prompt mode (default ask; see PermissionMode)
   # - ask:     Allows reads/writes within working directory, prompts user for external paths (default)

@@ -481,7 +481,6 @@ static int dumpDiagnosticsAndExit(
         config->workDir = resolvedWorkDir;
         applyModelToConfig(config, yamlCfg.models, yamlCfg.useModelDefault);
         applySubagentModelToConfig(config, yamlCfg.models, yamlCfg.useModelSubagent);
-        applyWebSearchModelToConfig(config, yamlCfg.models, yamlCfg.useModelWebSearch);
         applyAvailableModelsToConfig(config, yamlCfg.models, yamlCfg.useModelDefault);
         applyServerRuntimeConfig(config, yamlCfg, resolvePath);
     }
@@ -585,7 +584,6 @@ static int dumpConfigAndExit(
         config->workDir = resolvedWorkDir;
         applyModelToConfig(config, yamlCfg.models, yamlCfg.useModelDefault);
         applySubagentModelToConfig(config, yamlCfg.models, yamlCfg.useModelSubagent);
-        applyWebSearchModelToConfig(config, yamlCfg.models, yamlCfg.useModelWebSearch);
         applyAvailableModelsToConfig(config, yamlCfg.models, yamlCfg.useModelDefault);
         applyServerRuntimeConfig(config, yamlCfg, resolvePath);
     }
@@ -1178,7 +1176,6 @@ Options:
         config->logPrintSummarizationResultTokenCount = false;
         applyModelToConfig(config, yamlCfg.models, yamlCfg.useModelAcp);
         applySubagentModelToConfig(config, yamlCfg.models, yamlCfg.useModelSubagent);
-        applyWebSearchModelToConfig(config, yamlCfg.models, yamlCfg.useModelWebSearch);
         // 服务端运行时加载 (MCP/Skill/Memory/权限/子代理) + 插件列表: ACP 模式下
         // agent 运行在独立进程 (分离进程启动), 与 server/tui 模式一致需要完整加载;
         // 曾缺失导致 acp 启动的 agent 不加载任何插件
@@ -1221,7 +1218,6 @@ Options:
         config->workDir = resolvedWorkDir;
         applyModelToConfig(config, yamlCfg.models, yamlCfg.useModelDefault);
         applySubagentModelToConfig(config, yamlCfg.models, yamlCfg.useModelSubagent);
-        applyWebSearchModelToConfig(config, yamlCfg.models, yamlCfg.useModelWebSearch);
         applyAvailableModelsToConfig(config, yamlCfg.models, yamlCfg.useModelDefault);
         applyServerRuntimeConfig(config, yamlCfg, resolvePath);
     } else {

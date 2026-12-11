@@ -45,7 +45,6 @@ struct YamlAppConfig {
     // 成员按对齐/尺寸从大到小排列, 减少结构体内填充字节
     std::string useModelDefault;
     std::string useModelSubagent;
-    std::string useModelWebSearch;
     std::string useModelAcp;
     std::string useModelTrain;
     std::string useModelTrainScorer;
@@ -338,12 +337,6 @@ void applyModelToConfig(
 );
 
 void applySubagentModelToConfig(
-    std::shared_ptr<agent::AgentConfig>              agentConfig,
-    const std::map<std::string, agent::ModelConfig>& models,
-    std::string_view                                 modelName
-);
-
-void applyWebSearchModelToConfig(
     std::shared_ptr<agent::AgentConfig>              agentConfig,
     const std::map<std::string, agent::ModelConfig>& models,
     std::string_view                                 modelName

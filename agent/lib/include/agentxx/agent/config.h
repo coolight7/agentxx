@@ -248,10 +248,6 @@ public:
     /// subagent 模型配置
     /// - 未指定时默认使用主模型 [model]
     std::optional<ModelConfig> subagentModel;
-    /// 用模型做网络搜索的配置
-    /// - 指定后将使用模型搜索替代传统 websearchApiUrl 方式
-    /// - 未指定时按 websearchApiUrl 判断是否启用传统搜索
-    std::optional<ModelConfig> websearchModel;
 
     /// 主模型配置
     ModelConfig model;
@@ -318,9 +314,6 @@ public:
     ///   dataDir 为空且 root 未指定时, 会话持久化自动禁用, 不写入磁盘)
     /// - 数据目录结构: {root}/{sessionId}/session.db (单库, 含 store 表)
     std::string sessionStoreDirectory;
-
-    /// - [duckduckgo] `https://duckduckgo.com/html/?q={}` 国内连接不稳定
-    std::string websearchApiUrl = "";
 
     /// 获取 subagent 实际使用的模型配置
     /// - 如果指定了 subagentModel 则返回它，否则返回主模型
@@ -567,7 +560,6 @@ public:
     /// - 开启后会话在重启后可恢复历史消息/上下文/模型选择/share store
     /// - 默认关闭 (库使用方按需开启); agentxx 在 buildDefaultConfig 中开启
     bool enableSessionStore            = false;
-    bool websearchConvertHtml2markdown = true;
 
     /// 展示历史常驻条数上限 (yaml `session.view_window_messages`, 默认 400)
     ///

@@ -604,7 +604,6 @@ static YamlAppConfig parseYamlConfigNode(
         };
         cfg.useModelDefault        = useValue("default");
         cfg.useModelSubagent       = useValue("subagent");
-        cfg.useModelWebSearch      = useValue("web_search");
         cfg.useModelAcp            = useValue("acp");
         cfg.useModelTrain          = useValue("train");
         cfg.useModelTrainScorer    = useValue("train_scorer");
@@ -2028,17 +2027,6 @@ void applySubagentModelToConfig(
     auto mc = resolveModelConfig(models, modelName);
     if (mc.isValid()) {
         agentConfig->subagentModel = std::move(mc);
-    }
-}
-
-void applyWebSearchModelToConfig(
-    std::shared_ptr<agent::AgentConfig>              agentConfig,
-    const std::map<std::string, agent::ModelConfig>& models,
-    std::string_view                                 modelName
-) {
-    auto mc = resolveModelConfig(models, modelName);
-    if (mc.isValid()) {
-        agentConfig->websearchModel = std::move(mc);
     }
 }
 

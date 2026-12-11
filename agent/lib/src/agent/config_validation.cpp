@@ -180,14 +180,6 @@ ConfigValidationReport validateAgentConfig(const AgentConfig& config) {
             "subagent model has neither `base_url` nor `api_key`: it will fail at runtime"
         );
     }
-    if (config.websearchModel.has_value() && !config.websearchModel->isValid()) {
-        addIssue(
-            report,
-            ConfigIssueLevel::Warning,
-            "model.websearch",
-            "websearch model has neither `base_url` nor `api_key`: it will fail at runtime"
-        );
-    }
 
     // ---- 路径形态 (绝对路径要求; 相对路径的展开归属加载侧) ----
     if (!config.workDir.empty() && !fs::path(config.workDir).is_absolute()) {

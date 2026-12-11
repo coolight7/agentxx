@@ -409,6 +409,15 @@ plugin:
       enabled: true
     - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_websearch
       enabled: true
+      # 搜索配置全在插件自己的 args 里 (主程序不再有 model.use.web_search):
+      # args:
+      #   api_url: "https://duckduckgo.com/html/?q={}"  # 传统搜索接口, `{}` 处填关键词
+      #   convert_html2markdown: true                   # 返回 HTML 时转 Markdown
+      #   model:                                         # 配了就用模型搜索代替 api_url
+      #     base_url: "https://api.example.com/v1"
+      #     api_key: "${WEBSEARCH_API_KEY}"
+      #     model_name: "speaker-1"
+      #     read_chunk_timeout: 100
     - path: ${AGENTXX_EXEC_DIR}/plugins/agentxx_planning
       enabled: true
 

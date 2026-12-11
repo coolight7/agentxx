@@ -214,7 +214,6 @@ bool FfiAgentRuntime::buildConfigs(
         config->permissionDenyPaths = utilxx_base::jsonGetStringArray(cfgJ, "permissionDenyPaths");
         config->skillDirPaths       = utilxx_base::jsonGetStringArray(cfgJ, "skills");
         config->memoryFilePaths     = utilxx_base::jsonGetStringArray(cfgJ, "memoryFiles");
-        config->websearchApiUrl     = cfgJ.value("websearchApiUrl", config->websearchApiUrl);
 
         // 首屏只同步尾窗 (默认 200 条): 更早历史由 `context.view_page` 按页拉
         // - 0 = 完整同步 (旧行为; 嵌入方自己按页拉时不需要)

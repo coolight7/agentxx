@@ -254,8 +254,6 @@ std::shared_ptr<agentxx::agent::AgentConfig> PluginManager::deriveRootConfig(
         cfg->model      = base->model;
         cfg->availableModels = base->availableModels;
         cfg->currentModelName = base->currentModelName;
-        cfg->websearchModel   = base->websearchModel;
-        cfg->websearchApiUrl  = base->websearchApiUrl;
         cfg->devMode          = base->devMode;
 
         const auto flags = inheritFlagsOf(j);

@@ -960,7 +960,6 @@ model:
   use:
     default: "my-model"           # 主模型
     subagent: "my-model"          # 子代理模型 (创建时固定到子代理会话; 未指定用主模型)
-    web_search: ""                # 模型搜索 (空则用传统搜索)
     acp: "my-model"               # ACP 服务模式模型
     train: "my-model"             # 训练模型
     train_scorer: "my-model"      # 训练评分模型
@@ -1044,6 +1043,16 @@ plugin:
         use_gitignore: true                # 默认忽略 .gitignore 规则/.gitmodules 子模块/.git
                                            # 索引库: {data_dir}/plugins/data/agentxx_codegraph/sqlite/codegraph/<折叠路径>/index.db
                                            # (插件数据目录由主程序提供; data_dir 未配置时不写入磁盘、插件自动跳过)
+    - path: "./plugins/agentxx_websearch"
+      args:
+        # ---- agentxx_websearch 参数 (搜索配置全在插件自己这里) ----
+        api_url: "https://duckduckgo.com/html/?q={}"  # 传统搜索接口, `{}` 处填关键词
+        convert_html2markdown: true                   # 接口返回 HTML 时转 Markdown
+        # model:                                      # 配了就用模型搜索代替 api_url
+        #   base_url: "https://api.example.com/v1"
+        #   api_key: "${WEBSEARCH_API_KEY}"
+        #   model_name: "speaker-1"
+        #   read_chunk_timeout: 100
 
 # 权限询问处理模式 (默认 ask, 见 PermissionMode)
 # - ask:     当前工作目录内允许读写, 其他路径询问用户 (默认)

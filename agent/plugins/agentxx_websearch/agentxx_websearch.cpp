@@ -133,7 +133,6 @@ struct WebsearchPluginCtx : public PluginBase {
     ModelSearchConfig model_cfg;
     bool              use_model_search = false;
 };
-
 /// 把一次请求交给主程序网络服务 (`<应用名>.net` 的 `http.fetch`)
 ///
 /// 工具实现体跑在主程序工作线程上, 所以在那里等结果 ([netCallWait]);
@@ -172,31 +171,42 @@ static HttpResult netHttpExecute(WebsearchPluginCtx& ctx, const HttpRequestSpec&
     return out;
 }
 
-/// 注册事务 (start 的实际内容): 读取主程序配置并注册三个工具。
+/// 注册事务 (start 的实际内容): 读取插件参数并注册三个工具。
+///
+/// 搜索配置全部来自插件自己的 `args` (`get_plugin_args`), 主程序不再替插件存
+/// websearch 的模型与接口配置。
 ///
 /// 两个工具的实现体都是**同步**函数: 网络经主程序 `<应用名>.net` 表的
 /// `http.fetch` (异步受理 + 工作线程上等结果), 因此注册为 `tool` ——
 /// 等待期间只占一个工作线程, 不在主程序 io 线程上阻塞。
 static asio::awaitable<void> websearchSetupAsync(WebsearchPluginCtx& ctx, ScopeRef ref) {
-    if (ctx.iface.model && ctx.iface.model->get_config) {
-        auto        cfgRes  = co_await agentxx::plugin::modelConfigJsonAsync(ctx, ref.ptr());
-        std::string cfgJson = cfgRes.ok() ? std::string{cfgRes.text()} : std::string{};
-        if (!cfgJson.empty()) {
+    if (ctx.iface.config && ctx.iface.config->get_plugin_args) {
+        auto r = co_await tableOpAsync(
+            ctx,
+            [&ctx](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+                return ctx.iface.config->get_plugin_args(ctx.host, cb, ud, err);
+            }
+        );
+        const std::string argsJson{r.ok() ? r.text() : std::string_view{}};
+        if (!argsJson.empty()) {
             try {
-                auto cfg                  = utilxx_base::Json::parse(cfgJson);
-                ctx.convert_html2markdown = cfg.value("websearchConvertHtml2markdown", true);
-                ctx.search_api_url        = cfg.value("websearchApiUrl", std::string{});
-                if (cfg.contains("websearchModel") && cfg["websearchModel"].is_object()) {
-                    const auto& m           = cfg["websearchModel"];
-                    ctx.model_cfg.baseUrl   = m.value("baseUrl", std::string{});
-                    ctx.model_cfg.apiKey    = m.value("apiKey", std::string{"EMPTY"});
-                    ctx.model_cfg.modelName = m.value("modelName", std::string{"Agentxx"});
-                    ctx.model_cfg.readChunkTimeoutSeconds = m.value("readChunkTimeoutSeconds", 100);
-                    if (!ctx.model_cfg.baseUrl.empty()) {
-                        ctx.use_model_search = true;
+                utilxx_base::Json j = utilxx_base::Json::parse(argsJson);
+                if (j.is_object()) {
+                    ctx.convert_html2markdown = j.value("convert_html2markdown", true);
+                    ctx.search_api_url        = j.value("api_url", std::string{});
+                    if (auto it = j.find("model"); it != j.end() && it->is_object()) {
+                        const auto& m           = *it;
+                        ctx.model_cfg.baseUrl   = m.value("base_url", std::string{});
+                        ctx.model_cfg.apiKey    = m.value("api_key", std::string{"EMPTY"});
+                        ctx.model_cfg.modelName = m.value("model_name", std::string{"Agentxx"});
+                        ctx.model_cfg.readChunkTimeoutSeconds
+                            = m.value("read_chunk_timeout", 100);
+                        ctx.use_model_search = !ctx.model_cfg.baseUrl.empty();
                     }
                 }
-            } catch (...) {
+            } catch (const std::exception& e) {
+                ctx.log.warn(fmt::format("agentxx_websearch: invalid args ({}), search disabled",
+                    e.what()));
             }
         }
     }
