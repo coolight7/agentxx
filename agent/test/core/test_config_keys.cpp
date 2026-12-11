@@ -579,19 +579,6 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          }}
     );
     out.push_back(
-        {"model.use.web_search",
-         "string",
-         "空",
-         "model:\n  use:\n    web_search: m1\n",
-         "",
-         false,
-         "",
-         "m1",
-         [](const YamlAppConfig& cfg) {
-             return cfg.useModelWebSearch;
-         }}
-    );
-    out.push_back(
         {"model.use.acp",
          "string",
          "空",

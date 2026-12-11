@@ -349,7 +349,6 @@ std::string rootConfigJson(std::string_view systemPrompt) {
     j["prompt"]              = utilxx_base::Json{{"systemPrompt", std::string{systemPrompt}}};
     j["model"]               = "test-sim";
     j["toolWhitelist"]       = std::vector<std::string>{"agentxx_share_store"};
-    j["enableToolFiltering"] = true;
     j["enableSessionStore"]  = false;
     return j.dump();
 }
@@ -873,7 +872,6 @@ asio::awaitable<void> runBody(
             XX_TEST_EXPECT_TRUE(ctx != nullptr);
             if (ctx && ctx->agentConfig) {
                 XX_TEST_EXPECT_EQ(ctx->agentConfig->prompt.systemPrompt, promptA);
-                XX_TEST_EXPECT_TRUE(ctx->agentConfig->enableToolFiltering);
                 XX_TEST_EXPECT_EQ(ctx->agentConfig->toolWhitelist.size(), size_t{1});
                 // 内置会话的配置一个字都没动
                 XX_TEST_EXPECT_TRUE(primaryCtx->agentConfig->prompt.systemPrompt != promptA);

@@ -642,13 +642,14 @@ asio::awaitable<void> BaseAgent::init() {
         .after = "tools",
         .run   = [&]() -> asio::awaitable<void> {
             // 工具白名单过滤 (子代理"无工具/自定义/继承父工具"场景):
+            // - 白名单非空即过滤; 空 = 不过滤 (创建全部工具)
             // - 作用于 initTools + 中间件收集后的完整工具集
             // - 仅按名称过滤; 白名单中不存在的名称自然跳过 (不报错)
             // - 被过滤掉的工具保留一条加载记录 (filtered=true + 原因), 便于回答
             //   "为什么模型看不到这个工具"
-            if (agentContext->agentConfig->enableToolFiltering) {
-                const auto& whitelist = agentContext->agentConfig->toolWhitelist;
-                auto        removed   = std::stable_partition(
+            const auto& whitelist = agentContext->agentConfig->toolWhitelist;
+            if (!whitelist.empty()) {
+                auto removed = std::stable_partition(
                     tools.begin(),
                     tools.end(),
                     [&](const std::unique_ptr<agentxx::tools::XXToolBase>& tool) {
@@ -661,7 +662,7 @@ asio::awaitable<void> BaseAgent::init() {
                     rec.name         = (*it)->get_name();
                     rec.source       = resolveToolSource(*agentContext, rec.name);
                     rec.filtered     = true;
-                    rec.filterReason = "not in toolWhitelist (enableToolFiltering)";
+                    rec.filterReason = "not in toolWhitelist";
                     agentContext->toolAssembly.push_back(std::move(rec));
                 }
                 tools.erase(removed, tools.end());
@@ -676,10 +677,8 @@ asio::awaitable<void> BaseAgent::init() {
             //   (plugin_mount 在 engine_build 之前), 所以只能把白名单交给注册表,
             //   由它在读取侧过滤 (否则挂了插件的 agent 会绕过 tools:[] / 自定义名单)
             if (agentContext->toolRegistry) {
-                if (agentContext->agentConfig->enableToolFiltering) {
-                    agentContext->toolRegistry->setNameFilter(
-                        agentContext->agentConfig->toolWhitelist
-                    );
+                if (!whitelist.empty()) {
+                    agentContext->toolRegistry->setNameFilter(whitelist);
                 } else {
                     agentContext->toolRegistry->setNameFilter(std::nullopt);
                 }

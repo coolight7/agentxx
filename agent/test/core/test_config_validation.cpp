@@ -241,14 +241,11 @@ TestResult testConfigValidation() {
     // ---- 取值会被夹取 / 组合无意义 ----
     {
         auto cfg                       = makeValidConfig(root);
-        cfg.toolParallelMaxConcurrency = 99;
-        cfg.enableToolFiltering        = true;
-        cfg.toolWhitelist.clear();
-        cfg.enableSessionStore    = false;
-        cfg.sessionStoreDirectory = root; // 配了根但关掉持久化
-        auto report               = agentxx::agent::validateAgentConfig(cfg);
+        cfg.toolParallelMaxConcurrency = 200;
+        cfg.enableSessionStore         = false;
+        cfg.sessionStoreDirectory      = root; // 配了根但关掉持久化
+        auto report                    = agentxx::agent::validateAgentConfig(cfg);
         XX_TEST_EXPECT_TRUE(hasKey(report, "tool.parallel_max"));
-        XX_TEST_EXPECT_TRUE(hasKey(report, "tool.whitelist"));
         XX_TEST_EXPECT_TRUE(hasKey(report, "session_store.enable"));
         XX_TEST_EXPECT_FALSE(report.hasFatal());
     }

@@ -1141,12 +1141,18 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     }
 
     // ---- 子代理工具策略 (无工具 / 继承父 / 自定义白名单) ----
+    // - 白名单非空即过滤 (AgentConfig::toolWhitelist)
+    // - `[]` = 无工具: 请求里不放任何工具定义, 同时不执行工具
+    const bool noToolsRequested
+        = task.tools.has_value() && task.tools->is_array() && task.tools->empty();
     if (task.tools.has_value()) {
         if (task.tools->is_array()) {
-            subCfg->enableToolFiltering = true;
             subCfg->toolWhitelist.clear();
             if (task.tools->empty()) {
                 // []: 无工具 (纯文本回答)
+                subCfg->requestToolsOverride
+                    = std::make_shared<const std::vector<neograph::ChatTool>>();
+                subCfg->toolExecutionDisabled = true;
                 XX_LOGD("spawnOneTask `{}`: tool policy = none", subagentName);
             } else if (task.tools->size() == 1 && (*task.tools)[0].is_string()
                        && (*task.tools)[0].get<std::string>() == "*") {
@@ -1219,8 +1225,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
             }
             if (parentTools && !parentTools->empty()) {
                 // 继承时父工具定义必须原样出现在请求里 (数量/顺序/内容逐字节一致),
-                // 因此关闭工具白名单过滤: 子代理本来也不执行工具
-                subCfg->enableToolFiltering = false;
+                // 因此不再按白名单过滤: 子代理本来也不执行工具
                 subCfg->toolWhitelist.clear();
                 subCfg->requestToolsOverride = std::move(parentTools);
                 XX_LOGD(
@@ -1236,6 +1241,10 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                 );
             }
         }
+    }
+    // `tools: []` 的"不执行工具"不能被同上下文开关覆盖 (上面赋值来自任务参数)
+    if (noToolsRequested) {
+        subCfg->toolExecutionDisabled = true;
     }
 
     auto subagent = createAgentInstance(std::move(subCfg));

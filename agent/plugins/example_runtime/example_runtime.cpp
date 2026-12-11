@@ -136,8 +136,8 @@ utilxx_base::Json rootConfigOf(const utilxx_base::Json& args) {
         cfg["model"] = args["model"];
     }
     if (args.contains("toolWhitelist") && args["toolWhitelist"].is_array()) {
-        cfg["toolWhitelist"]       = args["toolWhitelist"];
-        cfg["enableToolFiltering"] = true;
+        // 白名单非空即过滤, 不再需要额外开关
+        cfg["toolWhitelist"] = args["toolWhitelist"];
     }
     return cfg;
 }

@@ -272,7 +272,6 @@ utilxx_base::Json buildConfigSnapshot(const AgentConfig& config) {
     features["summarization"]   = config.enableSummarization;
     features["subagent"]        = config.enableSubagent;
     features["worktree"]        = config.enableWorktree;
-    features["tool_filtering"]  = config.enableToolFiltering;
     features["tool_whitelist"]  = config.toolWhitelist;
     features["repair_messages"] = config.repairMessages;
     root["features"]            = std::move(features);

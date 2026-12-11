@@ -85,7 +85,6 @@ std::shared_ptr<agentxx::agent::AgentConfig> makeRichConfig() {
     cfg->enableSummarization        = true;
     cfg->enableSubagent             = true;
     cfg->enableWorktree             = true;
-    cfg->enableToolFiltering        = true;
     cfg->toolWhitelist              = {"agentxx_share_store"};
     cfg->toolParallelMaxConcurrency = 6;
     // 队列输入分页阈值 (加载快照 `limits.user_input_summary_limit` 取值来源)
@@ -171,7 +170,6 @@ TestResult testAssemblySnapshotConfig() {
 
     // ---- 特性与上限 ----
     XX_TEST_EXPECT_TRUE(snapshot["features"].value("session_store", false));
-    XX_TEST_EXPECT_TRUE(snapshot["features"].value("tool_filtering", false));
     XX_TEST_EXPECT_EQ(snapshot["features"]["tool_whitelist"].size(), size_t{1});
     XX_TEST_EXPECT_EQ(snapshot["limits"].value("tool_parallel_max", 0), 6);
     XX_TEST_EXPECT_EQ(snapshot["limits"].value("user_input_summary_limit", 0), 4096);
@@ -352,7 +350,6 @@ asio::awaitable<TestResult> run_assembly_snapshot_tests() {
         cfg->model.modelName     = "test-model";
         cfg->model.baseUrl       = "http://127.0.0.1:1/v1";
         cfg->model.apiKey        = "EMPTY";
-        cfg->enableToolFiltering = true;
         cfg->toolWhitelist       = {"agentxx_share_store"};
         cfg->enableSubagent      = true;
 

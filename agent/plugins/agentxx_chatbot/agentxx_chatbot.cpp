@@ -1044,8 +1044,8 @@ Json personaRootConfig(const ac::PersonaConfig& persona, std::string_view fallba
         cfg["model"] = persona.model;
     }
     if (!persona.tools.empty()) {
-        cfg["toolWhitelist"]       = persona.tools;
-        cfg["enableToolFiltering"] = true;
+        // 白名单非空即过滤, 不再需要额外开关
+        cfg["toolWhitelist"] = persona.tools;
     }
     return cfg;
 }

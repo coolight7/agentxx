@@ -177,7 +177,7 @@ public:
     /// 执行体是否声明并行安全 (未声明 = 独占)
     static bool isParallelSafeTool(const neograph::Tool& tool);
 
-    /// 并行安全调用的并发上限 (AgentConfig::toolParallelMaxConcurrency, 夹到 [1, 32])
+    /// 并行安全调用的并发上限 (AgentConfig::toolParallelMaxConcurrency, 夹到 [1, 128])
     size_t toolParallelLimit() const;
 
     /// 计算重复调用标识 key: `{toolName}_{arg字符串长度}_{arg哈希值}`

@@ -286,7 +286,6 @@ asio::awaitable<void> runBody(
                     primaryCtx->agentConfig->prompt.systemPrompt != prompt
                 );
                 // 工具白名单只让 share_store 留在该根里
-                XX_TEST_EXPECT_TRUE(ctx->agentConfig->enableToolFiltering);
                 const auto hasTool = [&ctx](std::string_view name) {
                     return std::find(ctx->toolNames.begin(), ctx->toolNames.end(), name)
                            != ctx->toolNames.end();

@@ -329,8 +329,10 @@ public:
     /// - 没有可用模型列表时返回主模型的上游名 (那时表里只有它)
     std::string defaultModelName() const;
 
-    /// 工具白名单 (enableToolFiltering 时生效): 仅保留名称在列表中的工具;
-    /// 列表中的名称在子代理中不存在时自然跳过 (不报错)
+    /// 工具白名单: 非空时只保留名称在列表里的工具 (空 = 不过滤, 创建全部工具)
+    /// - 子代理的 "无工具 / 自定义工具 / 继承父工具" 也用它表达: 无工具用空工具定义
+    ///   (`requestToolsOverride`) + 禁止工具执行, 继承父工具用父工具名清单
+    /// - 列表中的名称在本 agent 里不存在时自然跳过 (不报错)
     std::vector<std::string> toolWhitelist;
     std::vector<std::string> skillDirPaths{};
     /// 上下文文件路径列表
@@ -423,17 +425,13 @@ public:
     /// 同一条 assistant 消息内**并行安全工具**的最大并发数 (默认 4)
     /// - 只有声明了并行安全的工具 (见 [agentxx::tools::XXToolBase::supportsParallel])
     ///   才会并发; 其余工具保持独占并按声明顺序形成屏障
-    /// - 取值被夹到 [1, 32]; 结果始终按声明的 tool_call 顺序写回
+    /// - 取值被夹到 [1, 128]; 结果始终按声明的 tool_call 顺序写回
     size_t toolParallelMaxConcurrency = 4;
 
     /// 权限询问处理模式 (yaml `permission.mode`; 见 PermissionMode)
     /// - CodeAgent 启动时按模式注册文件系统读写默认规则:
     ///   Ask=工作目录内允许+其他询问 / AllAsk=全部询问 / Pass=全部放行 / Deny=全部拒绝
     PermissionMode permissionMode = PermissionMode::Ask;
-
-    /// 工具白名单过滤开关 (默认 false = 不过滤, 创建全部工具)
-    /// - 子代理"无工具/自定义工具/继承父工具"场景由 AgentHost 按需开启
-    bool enableToolFiltering = false;
 
     // -------------------------------------------------------------------
     // 子代理专用的瞬时字段 (不参与配置序列化, 由 AgentHost::spawnOneTask 按

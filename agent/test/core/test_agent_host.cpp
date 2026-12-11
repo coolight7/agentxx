@@ -1035,7 +1035,6 @@ asio::awaitable<void> test_host_multi_root() {
             auto qqCfg                 = makeSimConfig(baseUrl);
             qqCfg->agentName           = "QQ群助手";
             qqCfg->prompt.systemPrompt = "你只在 QQ 群里回答问题。";
-            qqCfg->enableToolFiltering = true;
             qqCfg->toolWhitelist       = {"agentxx_share_store"};
             qqCfg->pluginMountPolicy   = agentxx::agent::PluginMountPolicy::None;
             auto qq                    = std::make_shared<agentxx::agent::CodeAgent>(qqCfg);

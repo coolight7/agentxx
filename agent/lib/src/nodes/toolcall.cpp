@@ -432,11 +432,11 @@ size_t ToolcallWrapNode::toolParallelLimit() const {
     if (auto ctx = agentContext.lock(); ctx && ctx->agentConfig) {
         limit = ctx->agentConfig->toolParallelMaxConcurrency;
     }
-    // 上限夹到 [1, 32]: 0/异常配置退化为串行, 避免误配出无界并发
+    // 上限夹到 [1, 128]: 0/异常配置退化为串行, 避免误配出无界并发
     if (limit == 0) {
         return 1;
     }
-    return std::min<size_t>(limit, 32);
+    return std::min<size_t>(limit, 128);
 }
 
 namespace {

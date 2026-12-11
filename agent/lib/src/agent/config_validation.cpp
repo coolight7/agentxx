@@ -302,23 +302,15 @@ ConfigValidationReport validateAgentConfig(const AgentConfig& config) {
     }
 
     // ---- 取值会被夹取/忽略的字段 ----
-    if (config.toolParallelMaxConcurrency < 1 || config.toolParallelMaxConcurrency > 32) {
+    if (config.toolParallelMaxConcurrency < 1 || config.toolParallelMaxConcurrency > 128) {
         addIssue(
             report,
             ConfigIssueLevel::Warning,
             "tool.parallel_max",
             fmt::format(
-                "{} is out of range [1, 32]: it will be clamped at startup",
+                "{} is out of range [1, 128]: it will be clamped at startup",
                 config.toolParallelMaxConcurrency
             )
-        );
-    }
-    if (config.enableToolFiltering && config.toolWhitelist.empty()) {
-        addIssue(
-            report,
-            ConfigIssueLevel::Warning,
-            "tool.whitelist",
-            "tool filtering is enabled but the whitelist is empty: no tool will be assembled"
         );
     }
     if (config.toolcallRepeatCheckThreshold == 0) {
