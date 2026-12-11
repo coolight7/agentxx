@@ -12,7 +12,8 @@
 /// 载荷约定 (与 `agentxx/plugin/api/agentxx_point_ids.h` 一致):
 /// - 请求里只给路径, **不给附件字节**: 功能埋点单次载荷上限 8MB, 一张 10MB 图片转
 ///   Base64 就超过它。只有 dataUrl 的附件由调用方先写临时文件再给路径;
-/// - 请求里带会话临时目录 (`temp_dir`), 实现的中间产物写在那里, 由会话目录一起清;
+/// - 结果的中间产物由实现自己放会话临时目录 (经 `agentxx.agent.session` 的
+///   `get_session_temp_dir` 取), 目录随会话清理;
 /// - 结果三种: `use` (原样用) / `replace` (换成本地路径或 http 地址) / `drop` (不投递)。
 #pragma once
 
@@ -38,12 +39,6 @@ struct MediaPrepareRequest {
     std::string purpose;
     /// Provider 类型 (`openai` 等); 实现据此选自己的默认格式表
     std::string providerKind;
-
-    /// 会话临时目录 (`{系统临时目录}/agentxx/{会话 ID}/`; 空 = 取不到)
-    ///
-    /// 实现可以把转换结果写在这里 (`{tempDir}/plugins/{插件名}/...`): 目录随会话走,
-    /// 不用自己做过期清理。插件拿不到这条规则 (会话数据是主程序的), 所以由主程序传入。
-    std::string tempDir;
 
     /// 目标格式 (MIME); 空列表 = 不指定, 实现用自己的默认表
     ///

@@ -109,13 +109,10 @@ private:
 
 /// 把 Base64 Data URL 写成临时文件; 失败返回空串 (`error` 写原因)
 ///
-/// - `tempDir` 非空时写在它下面 (`{tempDir}/agentxx-media/`), 与插件的中间产物同处一个
-///   会话目录; 为空时退回系统临时目录;
-/// - 目录由这里创建: 调用方只拼路径, 不保证目录已存在。
+/// 写在系统临时目录: 这个文件只在本调用里活一下 (读完转成 Data URL 后立即删)。
 std::string writeDataUrlToTempFile(
     std::string_view dataUrl,
     std::string_view mimeType,
-    std::string_view tempDir,
     std::string&     error
 ) {
     const auto parsed = neograph::parse_data_url(dataUrl);
@@ -129,16 +126,9 @@ std::string writeDataUrlToTempFile(
         return {};
     }
     std::error_code ec;
-    auto            dir = tempDir.empty()
-                            ? std::filesystem::temp_directory_path(ec)
-                            : utilxx_base::utf8ToPath(std::string{tempDir}) / "agentxx-media";
+    const auto      dir = std::filesystem::temp_directory_path(ec);
     if (ec) {
         error = "取不到临时目录: " + ec.message();
-        return {};
-    }
-    std::filesystem::create_directories(dir, ec);
-    if (ec) {
-        error = "临时目录建不出来: " + ec.message();
         return {};
     }
     const auto        seq   = g_tempMediaSeq.fetch_add(1, std::memory_order_relaxed);
@@ -242,12 +232,7 @@ asio::awaitable<PreparedAttachment> prepareMediaAttachment(
     TempMediaFile temp;
     if (localFile.empty()) {
         std::string writeError;
-        auto        written = writeDataUrlToTempFile(
-            att.dataUrl,
-            att.mimeType,
-            params.tempDir,
-            writeError
-        );
+        auto        written = writeDataUrlToTempFile(att.dataUrl, att.mimeType, writeError);
         if (written.empty()) {
             // 写不出来就不问插件: 附件本身可用, 按原样发送
             XX_LOGW(
@@ -271,7 +256,6 @@ asio::awaitable<PreparedAttachment> prepareMediaAttachment(
         req.purpose   = params.purpose;
         req.providerKind
             = params.providerKind.empty() ? std::string{"openai"} : params.providerKind;
-        req.tempDir          = params.tempDir;
         req.maxBytes         = maxBytesForMediaType(att.type);
         req.attachment       = att;
         req.attachment.dataUrl   = {};

@@ -63,7 +63,6 @@ std::string Codec<MediaPrepareRequest>::toJson(const MediaPrepareRequest& req) {
     json["model"]          = req.model;
     json["purpose"]        = req.purpose;
     json["provider"]       = utilxx_base::Json{{"kind", req.providerKind}};
-    json["temp_dir"]       = req.tempDir;
 
     utilxx_base::Json accept = utilxx_base::Json::object();
     if (!req.accept.image.empty()) {
@@ -94,7 +93,6 @@ std::optional<MediaPrepareRequest> Codec<MediaPrepareRequest>::fromJson(std::str
             req.sessionId    = readString(json, "sessionId");
             req.model        = readString(json, "model");
             req.purpose      = readString(json, "purpose");
-            req.tempDir      = readString(json, "temp_dir");
             if (const auto it = json.find("provider"); it != json.end() && it->is_object()) {
                 req.providerKind = readString(*it, "kind");
             }

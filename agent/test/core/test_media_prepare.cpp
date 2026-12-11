@@ -4,7 +4,7 @@
 /// - 请求 / 结果编解码往返: 请求里的附件只带路径, 不带 dataUrl;
 /// - 没有插件实现: 本地文件读成 Base64 Data URL, 读取失败给出原因;
 /// - 插件实现: `drop` 不投递且带原因, `replace` 换成插件给的文件, `use` 原样保留;
-/// - 只有 dataUrl 的附件: 临时文件落在会话临时目录, 调用结束就删掉;
+/// - 只有 dataUrl 的附件: 本体写一份临时文件交给插件, 调用结束就删;
 /// - `media.detect`: 有实现返回识别结果, 没实现返回空。
 #include "agentxx-test/core/test_media_prepare.h"
 
@@ -127,7 +127,6 @@ void test_media_codec() {
     req.providerKind = "openai";
     req.accept.image = {"image/png", "image/jpeg"};
     req.maxBytes     = 10u * 1024u * 1024u;
-    req.tempDir      = "/tmp/agentxx/sess-media";
     req.attachment   = makeAttachment("/tmp/a.bmp", "image/bmp", "a.bmp");
     req.attachment.sizeBytes = 4096;
 
@@ -141,7 +140,6 @@ void test_media_codec() {
         XX_TEST_EXPECT_EQ(decoded->providerKind, std::string{"openai"});
         XX_TEST_EXPECT_EQ(decoded->accept.image.size(), size_t{2});
         XX_TEST_EXPECT_EQ(decoded->maxBytes, uint64_t{10u * 1024u * 1024u});
-        XX_TEST_EXPECT_EQ(decoded->tempDir, std::string{"/tmp/agentxx/sess-media"});
         XX_TEST_EXPECT_EQ(decoded->attachment.pathOrUrl, std::string{"/tmp/a.bmp"});
         XX_TEST_EXPECT_EQ(decoded->attachment.mimeType, std::string{"image/bmp"});
         XX_TEST_EXPECT_EQ(decoded->attachment.displayName, std::string{"a.bmp"});
@@ -298,12 +296,10 @@ asio::awaitable<void> test_prepare_plugin_answers() {
 }
 
 // ---------------------------------------------------------------------------
-// 3.5 只有 dataUrl 的附件: 临时文件写在会话临时目录里
+// 3.5 只有 dataUrl 的附件: 写一份临时文件交给插件, 调用结束就删
 // ---------------------------------------------------------------------------
 
-asio::awaitable<void> test_prepare_temp_dir() {
-    TempDir            dir;
-    const std::string  tempDir = dir.file("session-temp");
+asio::awaitable<void> test_prepare_inline_data_url() {
     feature::Registry registry;
     auto              points = feature::registerMediaPoints(registry);
 
@@ -313,25 +309,20 @@ asio::awaitable<void> test_prepare_temp_dir() {
         &seen
     ));
 
-    auto params        = makeParams();
-    params.tempDir     = tempDir;
-    auto       att     = makeAttachment("", "image/bmp", "inline.bmp");
-    att.dataUrl        = "data:image/bmp;base64,Qk1QREFUQQ==";
+    auto params    = makeParams();
+    auto att       = makeAttachment("", "image/bmp", "inline.bmp");
+    att.dataUrl    = "data:image/bmp;base64,Qk1QREFUQQ==";
 
     auto prepared = co_await agent::prepareMediaAttachment(&points, params, att, nullptr);
     XX_TEST_EXPECT_TRUE(prepared.usable);
 
-    // 插件拿到的路径在会话临时目录下, 请求里也带着同一个目录
+    // 插件拿到的是一个可读路径 (本体写出的临时文件), 调用结束就删掉
     const auto call = utilxx_base::Json::parse(seen);
     XX_TEST_EXPECT_TRUE(call.find("request") != call.end());
     if (call.find("request") != call.end()) {
         const auto& request = call["request"];
-        XX_TEST_EXPECT_EQ(request.value("temp_dir", std::string{}), tempDir);
-        const auto path
-            = request["attachment"].value("path_or_url", std::string{});
-        XX_TEST_EXPECT_TRUE(path.starts_with(tempDir));
+        const auto  path    = request["attachment"].value("path_or_url", std::string{});
         XX_TEST_EXPECT_TRUE(path.ends_with(".bmp"));
-        // 本次调用结束就删掉, 不给会话目录里留文件
         XX_TEST_EXPECT_FALSE(std::filesystem::exists(utilxx_base::utf8ToPath(path)));
     }
     co_return;
@@ -383,7 +374,7 @@ asio::awaitable<TestResult> run_media_prepare_tests() {
     test_media_codec();
     co_await test_prepare_without_point();
     co_await test_prepare_plugin_answers();
-    co_await test_prepare_temp_dir();
+    co_await test_prepare_inline_data_url();
     co_await test_detect();
     co_return TestResult{g_mp_passed, g_mp_failed};
 }

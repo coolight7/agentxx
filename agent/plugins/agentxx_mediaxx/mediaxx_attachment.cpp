@@ -144,18 +144,18 @@ std::string readString(const utilxx_base::Json& json, std::string_view key) {
 
 /// 转换结果的输出位置
 ///
-/// - 会话临时目录 (`{tempDir}/plugins/agentxx_mediaxx/attachment/`) 随会话目录一起清,
+/// - 会话临时目录 (`{sessionTempDir}/plugins/agentxx_mediaxx/attachment/`) 随会话目录一起清,
 ///   不需要自己删旧文件: 转换结果只被主程序读一次, 读完就没人再用;
-/// - 请求没带临时目录 (老主程序 / 嵌入场景) 时退回 `{dataDir}/cache/attachment/`。
+/// - 没拿到临时目录 (旧主程序 / 嵌入场景) 时退回 `{dataDir}/cache/attachment/`。
 std::string makeOutputPath(
-    std::string_view tempDir,
+    std::string_view sessionTempDir,
     std::string_view dataDir,
     std::string_view format
 ) {
     std::error_code       ec;
     std::filesystem::path dir;
-    if (!tempDir.empty()) {
-        dir = utilxx_base::utf8ToPath(std::string{tempDir}) / "plugins" / "agentxx_mediaxx"
+    if (!sessionTempDir.empty()) {
+        dir = utilxx_base::utf8ToPath(std::string{sessionTempDir}) / "plugins" / "agentxx_mediaxx"
             / "attachment";
     } else if (!dataDir.empty()) {
         dir = utilxx_base::utf8ToPath(std::string{dataDir}) / "cache" / "attachment";
@@ -249,6 +249,7 @@ std::string mimeFromProbe(std::string_view formatName, std::string_view codecTyp
 std::string prepareAttachmentValue(
     MediaxxLibrary&  library,
     std::string_view dataDir,
+    std::string_view sessionTempDir,
     std::string_view payloadJson
 ) {
     utilxx_base::Json payload;
@@ -303,9 +304,8 @@ std::string prepareAttachmentValue(
         return "{}";
     }
 
-    // 输出文件: 优先写会话临时目录 (随会话清理), 没有临时目录时退回插件数据目录
-    const std::string tempDir = readString(request, "temp_dir");
-    const std::string output  = makeOutputPath(tempDir, dataDir, format);
+    // 输出文件: 优先写会话临时目录 (随会话清理), 没拿到时退回插件数据目录
+    const std::string output = makeOutputPath(sessionTempDir, dataDir, format);
     if (output.empty()) {
         return "{}";
     }
@@ -466,6 +466,18 @@ std::string detectAttachmentValue(MediaxxLibrary& library, std::string_view payl
         value["duration_ms"] = durationMs;
     }
     return valueAnswer(std::move(value));
+}
+
+std::string sessionIdOfPayload(std::string_view payloadJson) {
+    try {
+        const auto payload = utilxx_base::Json::parse(std::string{payloadJson});
+        if (!payload.is_object()) {
+            return {};
+        }
+        return readString(requestOf(payload), "sessionId");
+    } catch (const std::exception&) {
+        return {};
+    }
 }
 
 } // namespace agentxx_mediaxx

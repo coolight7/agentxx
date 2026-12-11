@@ -1816,7 +1816,6 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
             .model        = agentContext->getSessionCurrentModelName(sessionId),
             .providerKind = std::move(providerKind),
             .purpose      = "user-input",
-            .tempDir      = AgentContext::sessionTempDir(sessionId),
         };
         for (auto& att : attachments) {
             // 模型未声明该类型: 连文件都不读 (base64 白读一遍也投不上去)

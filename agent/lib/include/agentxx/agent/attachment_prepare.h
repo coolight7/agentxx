@@ -26,8 +26,6 @@ struct MediaPrepareParams {
     std::string providerKind;
     /// 发生在哪里: `user-input` / `tool-result`
     std::string purpose;
-    /// 会话临时目录 (空 = 取不到): 本体的临时文件与插件的中间产物都写在这里
-    std::string tempDir;
 };
 
 /// 一次准备的结果
@@ -50,7 +48,6 @@ struct PreparedAttachment {
 ///    `use` / 没实现 / 没意见 / 超时 = 原样用, `replace` = 读插件给的文件, `drop` = 投不出去;
 /// 5. 本体写的临时文件在本次调用结束时删除 (插件写的归插件所有, 它应放在会话临时目录里)。
 ///
-/// - 临时文件落在 `params.tempDir` 下的 `agentxx-media/`; 目录为空时用系统临时目录;
 /// - `points` 为空或两个指针都为空表示没有功能埋点可用 (嵌入场景), 直接按第 2 步的结果返回;
 /// - `pool` 为空时读文件在本协程里做 (仅测试用; 生产上传线程池)。
 asio::awaitable<PreparedAttachment> prepareMediaAttachment(

@@ -543,7 +543,7 @@ C++ 侧有两种消费形态在插件 SDK (`agent_plugin_kit.h` / `client_plugin
 | `agentxx_agent_tools` | 5 | `register_tool/unregister_tool`, `call_tool` (插件互调, cb 保证 IO 线程 post; 取消统一用 `agentxx.cancel.op_cancel`); v3 = 工具成败只由最终通知的状态位表达，结果文本不带 `[Error]` 前缀; v4 = 工具结果改成**两段上报** (正文原样字节 + 元数据 JSON), 完成通知器换成 `AgentxxPluginToolNotify`, 互调回调换成 `AgentxxPluginToolCallback` (见 §8.4); v5 = `register_tool`/`unregister_tool` 改成异步操作约定，`call_tool_async` 更名为 `call_tool` (见 §8.0) |
 | `agentxx_agent_control` | 1 | 命令表 (给脚本/命令行/MCP/别的插件调): `register_command` (在挂载的 agent 上注册一条命令, 对外全名 `plugin.<插件 id>.<短名>`) + `unregister_command` (只能注销自己注册的) + `call_command` (调任何命令, 含内置与别的插件注册的; 来源记 `plugin.<插件 id>`, 嵌套上限 8, 重入自身回 `permission_denied`)。安全级别 `remote_safe` / `local`, 出口位 http/mcp/ffi/plugin, `mcp_tool` 非 0 且 `remote_safe` 时在 MCP 里单独成一个工具。详见 §8.1.2 |
 | `agentxx_agent_permission` | 3 | `register_tool_permission/unregister_tool_permission` (工具权限限制由工具来源方声明) + `check_paths` (批量路径权限三态查询, 不发起询问/中断; 完成时判定数组按 JSON 数组文本交回; 见下方说明)。v3 = 全部成员改成异步操作约定 (见 §8.0) |
-| `agentxx_agent_session` | 5 | `get_share_store/add_share_store` (v4 起异步; v6 删掉 `scope` 参数, 只按 `session_id` + `ns` 读写会话自己的存储, 见 §8.1.3) + `get_session_work_dir(agent, session_id)` (会话生效工作目录: worktree 绑定优先, session_id 为空返回默认工作目录) + `is_canceled(agent, thread_id)` (advisory 查询, 权威通知仍是取消回调)。v5 = 补齐会话消息读写: 删除 `emit_message_tip` (提示消息改用写一条 `tip` 角色的展示消息), 表尾追加展示历史与 LLM 上下文的 `get/count/set/append/update` 十项 (原 `agentxx_agent_context` 表的两个成员并入这里, 该表已删除), 详见 §8.1.1。当前 IID 是 `agentxx_agent_session3` (v1): 共享存储只属于会话, 删参数属于改签名, 按规则换 IID 并重置四件套, 旧插件需按新 IID 重编 |
+| `agentxx_agent_session` | 2 | `get_share_store/add_share_store` (v4 起异步; v6 删掉 `scope` 参数, 只按 `session_id` + `ns` 读写会话自己的存储, 见 §8.1.3) + `get_session_work_dir(agent, session_id)` (会话生效工作目录: worktree 绑定优先, session_id 为空返回默认工作目录) + `is_canceled(agent, thread_id)` (advisory 查询, 权威通知仍是取消回调)。v5 = 补齐会话消息读写: 删除 `emit_message_tip` (提示消息改用写一条 `tip` 角色的展示消息), 表尾追加展示历史与 LLM 上下文的 `get/count/set/append/update` 十项 (原 `agentxx_agent_context` 表的两个成员并入这里, 该表已删除), 详见 §8.1.1。v7 = 表尾追加 `get_session_temp_dir(agent, session_id)` (会话临时目录 `{系统临时目录}/agentxx/{会话 ID}/`, 只拼路径不建目录), 基线改为 `offsetof` 该成员, 旧插件照常加载。当前 IID 是 `agentxx_agent_session3` (v1 重置, 现 v2): 共享存储只属于会话, 删参数属于改签名, 按规则换 IID 并重置四件套, 旧插件需按新 IID 重编 |
 | `agentxx_agent_model` | 3 | `get_config(agent)` (该 agent 的主模型及关联配置 JSON, 经 `payload` 交回)。v3 = 改成异步操作约定 (见 §8.0) |
 | `agentxx_agent_prompt` | 4 | `get_prompt/set_prompt` (主程序提示词读写) + `get_tool_prompt(tool_name)` (工具提示词配置 JSON `{depict, args}`, 主程序级配置; v3 从插件框架通用表迁入)。v4 = 全部成员改成异步操作约定 (见 §8.0) |
 | `agentxx_agent_resources` | 3 | `register_skill_dir/memory_file/mcp_server` (仅初始化阶段) + `get_own_resources` (冻结后不可变)。v3 = 全部成员改成异步操作约定 (登记类完成时已生效, 清单经 `payload` 交回, 见 §8.0) |
@@ -1523,6 +1523,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
 ## 11. Worktree 与会话工作目录
 
 - 插件经 `AgentxxPluginSessionIface::get_session_work_dir(host, agent, thread_id)` 取当前会话生效工作目录 (worktree 绑定优先；thread_id 为空时返回默认会话工作目录), SDK 封装为 `PluginBase::workDir(scope, key)`
+- 会话临时目录 `get_session_temp_dir(host, agent, thread_id)`（v7 表尾追加）：`{系统临时目录}/agentxx/{会话 ID}/`，与系统提示词里的 Temp 目录是同一个；只拼路径不建目录，SDK 封装为 `PluginBase::tempDir(ctx, scope, sessionId)`。转换类插件把中间产物写在这里，目录随会话临时空间清理，不用自己做过期删除
 - 会话取消查询 `AgentxxPluginSessionIface::is_canceled(host, agent, thread_id)` (SDK: `PluginBase::sessionCancelled`; 先看本地登记, 未命中才询主程序)
 - 工具体收到的 `workDir` 由主程序随调用带入 (`AgentxxPluginToolInvoke.work_dir`)，插件不必查表，也没有跨线程 `ioCallSync`
 - 文件系统 / 命令执行插件每次 `execute` 按注入 `sessionId` 动态解析路径，会话绑定后基准即时切换
@@ -1888,8 +1889,8 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 - **附件格式埋点**：`agentxx.agent.media.prepare` 与 `agentxx.agent.media.detect` 两条实现行
   （`mediaxx_attachment.cpp`）。prepare 在附件 MIME 不在接受表里时用 ffmpeg 转格式：默认表
   image `png/jpeg/webp/gif`、audio `wav/mp3`、video 不限制（请求里给了 `accept` 就用请求的）；
-  结果写成文件回 `replace`。输出写在请求的 `temp_dir` 下
-  （`{temp_dir}/plugins/agentxx_mediaxx/attachment/`），没给临时目录时退回插件数据目录的
+  结果写成文件回 `replace`。输出写会话临时目录（接口表 `get_session_temp_dir` →
+  `{会话临时目录}/plugins/agentxx_mediaxx/attachment/`），没拿到临时目录时退回插件数据目录的
   `cache/attachment/`。detect 用 ffprobe 读封装名与时长，给出 `type` / `mime_type` / `format` /
   时长。两条实现都排到同一条插件队列上跑，库不可用时回 `{}`（没意见），附件按原样发送。
 - **动态加载**：`LoadLibraryExW(..., LOAD_WITH_ALTERED_SEARCH_PATH)` + `GetProcAddress`，不在
@@ -3068,8 +3069,8 @@ v4 起这 7 个成员都是**异步操作约定**（见 §8.0）：返回 `Plugi
 
 - 请求只给附件路径与元数据, **不带附件字节**: 功能埋点单次载荷上限 8MB, 一张 10MB
   图片转 Base64 就超过它; 只有 dataUrl 的附件由主程序先写成临时文件再给路径;
-- 请求带 `temp_dir` (会话临时目录 `{系统临时目录}/agentxx/{会话 ID}/`): 实现的中间产物
-  写在这里 (`{temp_dir}/plugins/{插件名}/…`), 目录随会话清理, 不用自己删旧文件;
+- 实现的中间产物由它自己放会话临时目录 (经 `agentxx.agent.session` 的 `get_session_temp_dir`
+  取, 见 §11): 目录随会话清理, 不用自己删旧文件;
 - 结果三选一: `use` (原样用) / `replace` (给 `path` 或 `url`, 主程序读成 Data URL) /
   `drop` (不投递, `reason` 写进模型看到的正文)。
 

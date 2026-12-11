@@ -1528,8 +1528,6 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
             params.model        = agentCtxPtr->getSessionCurrentModelName(in.ctx.thread_id);
             params.providerKind = agentCtxPtr->getSessionCurrentModelConfig(in.ctx.thread_id).type;
             params.purpose      = "tool-result";
-            // 插件的中间产物写在这里: 会话目录一并清理
-            params.tempDir = agent::AgentContext::sessionTempDir(in.ctx.thread_id);
         }
 
         for (auto& att : pendingAttachments) {

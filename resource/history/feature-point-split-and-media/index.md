@@ -52,8 +52,9 @@
 - 附件格式处理已经全部离开本体：本体只读本地文件、按模型开关过滤、按限额拦截，遇到拿不准的
   格式就问插件。没有插件时按后缀原样发送，可能被上游拒绝。
 - 插件实现受点的超时约束（prepare 30s、detect 10s），超时按没意见处理，不会拖住轮次开始。
-- 插件的中间产物写在请求带的会话临时目录里（`{temp_dir}/plugins/{插件名}/…`），
-  随会话目录一起清，插件不用自己做过期清理。
+- 插件的中间产物写在会话临时目录里：接口表 `agentxx.agent.session` 表尾追加了
+  `get_session_temp_dir`（kit 封装 `tempDir`），插件自己拿到目录、自己建子目录，
+  文件随会话临时空间清理，插件不用做过期删除。
 - `agentxx_mediaxx` 已加进 `agent/plugins/CMakeLists.txt`（开关 `AGENTXX_ENABLE_PLUGIN_MEDIAXX`）
   与顶层开关转发，能经 `build_plugins.ps1` 编出 `libagentxx_mediaxx.dll`。
 - 待跟进：公开 id 改名对仓库外插件是破坏性变化；没有插件时的推荐安装提示还没加到

@@ -285,7 +285,7 @@ Handling:
 |---|---|
 | `prepareMediaAttachment` in `attachment_prepare.cpp` | reads a local file into Base64; asks `media.detect` when the MIME is missing; hands the file to the `media.prepare` plugin implementation to decide whether a conversion is needed |
 | `toolcall.cpp` / `base_agent.cpp` | user attachments and tool-result attachments share one preparation function; the skip reason is written into the text the model sees |
-| `agentxx_mediaxx` plugin | `media.prepare` uses ffmpeg to turn bmp/tiff into png and ogg/flac/m4a into mp3; the converted file is written below the `temp_dir` given in the request (the session temp directory); when the library is unavailable it answers "no opinion" |
+| `agentxx_mediaxx` plugin | `media.prepare` uses ffmpeg to turn bmp/tiff into png and ogg/flac/m4a into mp3; the converted file goes into the session temp directory (interface table member `get_session_temp_dir`); when the library is unavailable it answers "no opinion" |
 
 Current policy: the core no longer judges formats itself. Without a plugin the attachment is sent
 as-is with the type and MIME derived from its extension -- a bmp/tiff still produces the failure

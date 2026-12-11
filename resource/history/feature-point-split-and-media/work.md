@@ -88,18 +88,19 @@
 
 ### 会话临时目录
 
-- `feature::MediaPrepareRequest` / `MediaPrepareParams` 加 `tempDir`（JSON `temp_dir`），
-  由 `base_agent.cpp` / `toolcall.cpp` 用 `AgentContext::sessionTempDir(sessionId)` 填；
-- `attachment_prepare.cpp` 写临时文件时落在 `{tempDir}/agentxx-media/`（目录由它创建），
-  取不到临时目录时退回系统临时目录。
-- 测试：`test_media_prepare.cpp` 的 `test_prepare_temp_dir`（只有 dataUrl 的附件、插件收到的
-  路径在会话临时目录下、调用结束文件已删）。
+- 接口表 `agentxx.agent.session` 表尾追加 `get_session_temp_dir(agent, session_id)`
+  (`plugin_api.h`, `VERSION` 1→2, 基线改 `offsetof`), 实现走
+  `PluginManager::sessionTempDir` → `AgentContext::sessionTempDir`;
+- kit 加 `PluginBase::tempDir(ctx, scope, sessionId)` (协程, 用 `ifaceHas` 判追加段);
+- mediaxx 在 `media.prepare` 的协程部分先问临时目录, 再传给阻塞的转换;
+- 本体自己写的临时文件仍在系统临时目录 (只在本次调用里活一下)。
 
 ### 测试
 
 - 删除 `agent/test/core/test_media_image_format.cpp` 及其头文件与 `test.cpp` 注册。
 - 新增 `agent/test/core/test_media_prepare.cpp` + 头文件：codec 往返、无插件读文件、drop / replace / use、
-  只有 dataUrl 时写会话临时目录、detect 六种情形。
+  只有 dataUrl 时写临时文件、detect 六种情形；`test_plugins.cpp` §2.6 补
+  `get_session_temp_dir` 的接口表用例。
 - `test_plugin_point.cpp`：取值点断言"没有频道"、通知点断言"没有能力"，`test_point_value_cache`
   改名 `test_point_value_has_no_channel`。
 - `test_plugin_host_mount.cpp`（实现行 id 换 `ContextCountTokens`）、`test_plugin_dispatch.cpp`、
@@ -129,9 +130,10 @@
 ## 复查时改掉的问题
 
 - `mediaxx` 每转一次格式就在 `<dataDir>/cache/attachment/` 留一个文件，主程序读完就没人再用，
-  长期跑会越长越大。第一版加的是"写新文件前删两小时前的旧文件"，按用户意见改成写会话临时目录：
-  请求多带一个 `temp_dir`，插件写到 `{temp_dir}/plugins/agentxx_mediaxx/attachment/`，
-  目录随会话清理，插件不用自己删。
+  长期跑会越长越大。第一版加的是"写新文件前删两小时前的旧文件"，又试过在功能埋点请求里带
+  `temp_dir`；按用户意见改成加接口表成员 `get_session_temp_dir`：插件经 kit 的
+  `tempDir(ctx, scope, sessionId)` 拿到会话临时目录，写到
+  `{会话临时目录}/plugins/agentxx_mediaxx/attachment/`，目录随会话清理，插件不用自己删。
 - `agent_plugin_kit.h` 里通知频道写的是 `agentxx.agent.event.*`，与 `notify.*` 不一致，已改。
 
 ## 遗留

@@ -242,7 +242,7 @@ request failed: [invalid_request_error] Input should be a valid string
 |---|---|
 | `attachment_prepare.cpp` 的 `prepareMediaAttachment` | 读本地文件转 Base64; 缺 MIME 时问 `media.detect`; 交给 `media.prepare` 的插件实现决定要不要转换 |
 | `toolcall.cpp` / `base_agent.cpp` | 用户附件与工具结果附件都走同一份准备函数, 没投递时把原因写进模型看到的正文 |
-| `agentxx_mediaxx` 插件 | `media.prepare` 用 ffmpeg 把 bmp/tiff 转 png、ogg/flac/m4a 转 mp3; 转换结果写在请求里的 `temp_dir` 下 (会话临时目录), 库不可用时回没意见 |
+| `agentxx_mediaxx` 插件 | `media.prepare` 用 ffmpeg 把 bmp/tiff 转 png、ogg/flac/m4a 转 mp3; 转换结果写会话临时目录 (接口表 `get_session_temp_dir`), 库不可用时回没意见 |
 
 现在的策略: 本体不再自己判断格式。没有插件给值时, 附件按扩展名判断的类型与 MIME
 原样发送 —— 遇到 bmp/tiff 这类上游不接受的声音, 表现与本节开头一样 (整轮被拒)。

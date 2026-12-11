@@ -877,18 +877,27 @@ static asio::awaitable<void> mountSetupAsync(
 
     // ---- 附件格式准备 / 识别 (功能埋点) ----
     // - 阻塞体在主程序工作池线程上跑, libmediaxx 的调用再排到插件自己的队列;
+    // - 转换结果写会话临时目录 (`get_session_temp_dir`): 目录随会话清理,
+    //   插件不用自己删旧文件;
     // - 库不可用就回 `{}` (没意见), 主程序按扩展名判断后原样发送。
     co_await providePointAsync(
         ctx,
         ref,
         agentxx::plugin::points::MediaPrepare,
-        [config](MediaxxPluginCtx& c, std::string_view payload) -> asio::awaitable<std::string> {
-            const std::string copy{payload};
-            co_return co_await offloadAsync(c, [&c, copy]() -> std::string {
+        [config, ref](
+            MediaxxPluginCtx& c,
+            std::string_view  payload
+        ) -> asio::awaitable<std::string> {
+            const std::string copy = std::string{payload};
+            // 先问会话临时目录 (目录按会话 id 分): 没拿到就退回插件数据目录
+            const std::string sid     = mx::sessionIdOfPayload(copy);
+            const auto        dirRes  = co_await c.tempDir(c, ref, sid);
+            const std::string tempDir = dirRes.ok() ? std::string{dirRes.text()} : std::string{};
+            co_return co_await offloadAsync(c, [&c, copy, tempDir]() -> std::string {
                 if (!c.library) {
                     return std::string{"{}"};
                 }
-                return mx::prepareAttachmentValue(*c.library, c.dataDir, copy);
+                return mx::prepareAttachmentValue(*c.library, c.dataDir, tempDir, copy);
             });
         },
         PointImplOptions{.timeoutMs = 30000, .ownerTag = "attachment"}
