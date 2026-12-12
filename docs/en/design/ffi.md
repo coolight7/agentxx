@@ -697,7 +697,7 @@ typedef struct AgentxxClientUiToolRowRequest {
 | `content_updated` | `{slot,id}` | re-fetch that content with `_content` and redraw |
 | `content_removed` | `{slot,id}` | drop the tab / the cached entry |
 | `toast` | `{text,level}` | show a hint (0 info / 1 warning / 2 error) |
-| `overlay_open` | `{plugin,type,title,payload,extraJson}` | open an overlay (0 mermaid / 1 text / 2 diff / 3 custom) |
+| `overlay_open` | `{plugin,kind,title,payload,extraJson}` | open an overlay (`kind`: 0 mermaid / 1 text / 2 diff / 3 custom) |
 | `overlay_close` | `{plugin}` | close the overlay |
 | `tool_render_updated` | `{toolCallId,toolName}` | ask `_tool_row` again |
 | `send_message` | `{text}` | deliver a user message on behalf of the plugin |

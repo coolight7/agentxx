@@ -172,10 +172,23 @@ TUI 客户端上报的能力（`tuiUiCapabilities()`）与渲染前 `adaptItems`
   "cell": { "width": 8, "height": 20 },   // 每个字符格相当于多少 u
   "gap": 12,                              // 默认行距
   "percent": true, "aspect": true,
-  "bind": true,                           // 会求值 $bind（见 §8）
+  "bind": true,                           // 粗粒度：会求值绑定（见 §8）
+  "values": {                              // 细粒度：认哪些值写法
+    "var": true, "bind": true, "interpolation": true, "expressions": false,
+    "kinds": []                           // 每帧值的节点（空 = 按全部支持）
+  },
+  "slots": { "kinds": [], "args": false, "fallback": false, "declare": true, "maxNesting": 0 },
   "limits": { "maxDepth": 0, "maxItems": 0, "…": 0 }   // 0 = 不限制
 }
 ```
+
+`values` 与 `slots` 两段由描述层的 `capabilitiesToJson(tuiUiCapabilities())` 生成：
+客户端在自己的能力表里填（`ui_components.cpp`），不要在适配器里手拼 JSON ——
+手拼会与渲染前 `adaptItems` 用的那份能力漂移。
+
+`values.bind` 为假表示客户端不求值 `$bind`：插件只写直接值，或者给绑定写上 `default`。
+`values.var` / `values.interpolation` 分别是 `{"var": …}` 与 `{id}` 插值，
+`values.expressions` 表示 `$bind` 里除单个名字外还认函数 / 比较 / 逻辑（终端报 `false`）。
 
 发布通道是**客户端状态快照 `get_client_state()` 的 `ui` 段**（`PluginUiAdapter::uiCapabilitiesJson()`），
 插件侧读法：
@@ -188,9 +201,8 @@ items.push_back(agentxx::ui::kit::listRow({{"title", "切歌次数"}}, ctx.kitEn
 ```
 
 粗粒度能力名（`agentxx.client.components` / `agentxx.client.form` / `agentxx.client.layout`）
-仍然保留，用于"新组件还是旧写法"这种整体判断；细粒度判断一律看 `blocks` / `controls`。
-
-`bind` 为假表示客户端不求值 `$bind`：插件只写直接值，或者给绑定写上 `fallback`。
+仍然保留，用于"新组件还是旧写法"这种整体判断；细粒度判断一律看 `blocks` / `controls` /
+`values` / `slots`。
 
 ## 5. 适配：渲染层不写"我不支持谁"
 
@@ -250,17 +262,34 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
 | 工具装饰 | `update_tool_decor` 给的 `items` | 就地重算，结果变了才换版本并让消息块重建 |
 | 工具行 | 生成函数给出的文档 | 这条缓存失效，界面下一帧重新请插件生成 |
 
-### 8.1 五个名字
+### 8.1 词汇表
 
-| 名字 | 写在哪 | 作用 |
+一个词一个意思，写之前先查这张表：
+
+| 词 | 写在哪 | 含义 |
 |---|---|---|
-| `broadcasts` | 内容注册与文档顶层 | `{名字: 广播 id}`：这份界面读哪些广播 |
-| `$bind` | 块的属性值 | `{"$bind": "表达式"}` 或 `{"$bind": {"expr", "fallback", "follow"}}` |
+| `slot` | 注册、目录、内容 | 能放内容的位置（`status` / `panel` / `info` / `tool` …） |
+| `content` | 注册、事件、运行时 | 一份界面 JSON + 注册信息（`slot` / `short` / `inputs` / `order` / `title`）+ 缓存 + `rev` |
+| `broadcasts` | 内容注册与文档顶层 | `{短名: 广播 id}`：表达式与插值里用短名取值 |
+| `inputs` | 内容注册（`ContentSpec.inputs`） | 生成函数要读的变量 id：值变化 → 请插件重新生成 |
+| `{"var": <id>}` | 值位置 | 取一个值（短名或全 id）；缺值用 `default`，没有就删键 |
+| `$bind` | 值位置 | `{"$bind": "表达式"}` 或 `{"$bind": {"expr", "default", "follow"}}` |
+| 插值 | 字符串 | `"第 {song.index} 首"`：值 id 换成当前值，其余占位原样保留 |
+| `refs` | 运行时内部 | 文档里自动收集到的值（`all` 求值要读、`live` 变化要重算）；订阅集合是 `inputs ∪ refs.all` |
 | `local` | 表达式作用域（只读） | 主程序填的这份界面的信息 |
 | `data` | 弹窗 / 装饰载荷顶层；内容生成结果 | 插件给这份界面的常量数据，求值时在 `local.data` |
-| `options_json` | 界面规格（目前只有 `open_overlay`） | 外观选项（尺寸 / 底栏 / 滚动 / 叠放），不参与求值 |
+| `default` | 值位置 | 取不到值时用的字面量（`{"var": …}` 的 `default`、`$bind.default`） |
+| `fallback` | 块 / `UISlot` | 结构回退：客户端不认识这个块、插槽没有内容时画什么 |
+| `rev` | 内容 / 弹窗 / 装饰 / 工具行快照 | 结果版本：每次更新 +1，晚到的丢弃，相同结果不通知 |
+| `options` | 界面规格（C 字段 `options_json`） | 外观选项（尺寸 / 底栏 / 滚动 / 叠放），不参与求值 |
 
-表达式里能用的名字只有两类：`broadcasts` 里的名字，和 `local`。
+四条容易混的：
+
+- `default` 与 `fallback` 不混：取值失败用 `default`，结构缺失用 `fallback`；
+- `inputs` 与 `refs` 不混：`inputs` 是插件声明的生成输入，`refs` 是文档里自动收集的求值引用；
+- `rev` / 注册顺序 / 接口版本不混：结果版本、同一位置的注册先后、C ABI 的 `version` 各用各的；
+- 取值写法只有两种来源：**全局值只有广播**（`broadcasts` 表 + 广播 id），**局部值只有作用域**
+  （`local` 是当前主程序填的那份；下一轮改为 `scope:agentxx.*` 前缀）。
 
 ### 8.2 写法
 
@@ -272,7 +301,10 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
 ```
 
 - 表达式里直接用 `broadcasts` 的名字，值是那条广播最近一份 JSON；
-- `fallback` 是还没收到值（或客户端不求值）、求值给 `null` 时用的值，等价于直接写属性；
+- `default` 是取不到值时用的字面量（还没收到值、表达式求值给 `null`），等价于直接写属性；
+  旧写法 `$bind.fallback` 仍能读，写出去只写 `default`；
+- `{"var": "<id>"}` 是“只取一个名字”的写法：`id` 可以是 `broadcasts` 里的短名，也可以是
+  全 id（`plugin.<插件id>.<名字>`）；也可以写 `"default"` 与 `"unit": "percent"`；
 - `follow` 默认 `true`：这条绑定引用的广播变化时触发重算；写 `false` 表示“不因为它
   触发重算”。它**不冻结取值**：同一份界面因别的广播重算时照样读当前值；
   `follow` 只能写在对象形态里（`{"$bind": "表达式"}` 没有位置放它）；
@@ -285,8 +317,13 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
   字段名）；嵌套容器（列表项自定义内容、列表头尾、工具条、插槽回退块、客户端专属块的
   块字段）里的绑定同样生效。
 
-内容的 `broadcasts` 有两处，职责不同：注册时那张是**生成输入**（值变化 → 请插件重新
-生成），文档里那张是**绑定用名字**（值变化只触发重算与重画）。同名时两者都会发生。
+内容的 `broadcasts` 与 `inputs` 是两件事：注册时的 `inputs`（id 数组）是**生成输入**
+（值变化 → 请插件重新生成），文档里的 `broadcasts` 是**绑定与插值用名字**（值变化只触发重算
+与重画）。同一个广播同时出现在两处时两者都会发生。
+
+kit 里用 `detail::inputIdsOfTable(表)` 从同一张“短名 → 广播 id”表里拆出 `inputs`，
+文档再用 `blocksJson(items, 表)` 原样写进去，
+两处不会对不上。
 
 C++ 侧用构建器拼绑定，不必手写 JSON：
 
@@ -348,7 +385,8 @@ header.binds.push_back(
 
 - 无关广播不触发任何界面；
 - 一份界面没有任何绑定时不解析第二遍，直接走原来的路径；
-- 客户端能力段的 `bind` 为真才求值（见 §4）；为假时只用 `fallback`，界面退化成静态展示；
+- 客户端能力段的 `values.bind` 为真才求值 `$bind`（见 §4）；为假时只用 `default`，界面退化成
+  静态展示；
 - 绑定只改属性，不改元素数量：一行变三行这类变化仍要重新发布内容；
 - 内容还有“生成输入”一道：注册时声明的广播变化会请插件重新生成（同一内容只跑一次，
   期间再催只保留最新；`min_interval_ms` 控制最小间隔）。

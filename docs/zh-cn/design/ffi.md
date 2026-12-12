@@ -645,7 +645,7 @@ typedef struct AgentxxClientUiToolRowRequest {
 | `content_updated` | `{slot,id}` | 调 `_content` 重取这一份内容并重绘 |
 | `content_removed` | `{slot,id}` | 摘 tab / 清缓存 |
 | `toast` | `{text,level}` | 弹提示 (0 info / 1 warning / 2 error) |
-| `overlay_open` | `{plugin,type,title,payload,extraJson}` | 打开浮层 (0 mermaid / 1 text / 2 diff / 3 custom) |
+| `overlay_open` | `{plugin,kind,title,payload,extraJson}` | 打开浮层 (`kind`: 0 mermaid / 1 text / 2 diff / 3 custom) |
 | `overlay_close` | `{plugin}` | 关闭浮层 |
 | `tool_render_updated` | `{toolCallId,toolName}` | 重新问 `_tool_row` |
 | `send_message` | `{text}` | 代发一条用户消息 (与用户输入同排队语义) |

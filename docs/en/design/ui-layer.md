@@ -212,10 +212,20 @@ The TUI reports capabilities (`tuiUiCapabilities()`) from the same source used b
   "cell": { "width": 8, "height": 20 },   // how many u one character cell equals
   "gap": 12,                              // default row spacing
   "percent": true, "aspect": true,
-  "bind": true,                           // evaluates $bind (see §8)
+  "bind": true,                           // coarse: evaluates bindings (see §8)
+  "values": {                              // fine-grained: which value spellings are understood
+    "var": true, "bind": true, "interpolation": true, "expressions": false,
+    "kinds": []                           // per-frame value nodes (empty = all supported)
+  },
+  "slots": { "kinds": [], "args": false, "fallback": false, "declare": true, "maxNesting": 0 },
   "limits": { "maxDepth": 0, "maxItems": 0, "…": 0 }   // 0 = no limit
 }
 ```
+
+The `values` and `slots` sections are produced by the description library
+(`capabilitiesToJson(tuiUiCapabilities())`): a client fills them in its own capability table
+(`ui_components.cpp`) and must not assemble them by hand in the adapter — a hand-built copy drifts
+away from the one `adaptItems` uses before rendering.
 
 The channel is the `ui` section of the client state snapshot (`get_client_state()`), produced by
 `PluginUiAdapter::uiCapabilitiesJson()`. Plugins read it like this:
@@ -229,10 +239,12 @@ items.push_back(agentxx::ui::kit::listRow({{"title", "Track changes"}}, ctx.kitE
 
 Coarse capability names (`agentxx.client.components` / `agentxx.client.form` /
 `agentxx.client.layout`) are still published for whole-feature decisions ("new component or old
-style"). Fine-grained decisions always use `blocks` / `controls`.
+style"). Fine-grained decisions always use `blocks` / `controls` / `values` / `slots`.
 
-`bind` = false means the client does not evaluate `$bind`: the plugin writes direct values only, or
-gives every binding a `fallback`.
+`values.bind` = false means the client does not evaluate `$bind`: the plugin writes direct values
+only, or gives every binding a `default`. `values.var` / `values.interpolation` cover
+`{"var": …}` and `{id}` interpolation, `values.expressions` says whether `$bind` accepts
+functions / comparisons / logic beyond a single name (the terminal reports `false`).
 
 ## 5. Adaptation: The Renderer Does Not Say "I Do Not Support That"
 
@@ -306,17 +318,36 @@ All four surfaces use the same spelling; they differ only in when they re-evalua
 | tool decor | the `items` given to `update_tool_decor` | re-evaluate in place; only a changed result bumps the version and rebuilds the message block |
 | tool row | the document returned by the generation function | drop that cache entry; the UI requests generation again on the next frame |
 
-### 8.1 Five Names
+### 8.1 Vocabulary
 
-| Name | Where it is written | Meaning |
+One word, one meaning; check this table before writing:
+
+| Word | Where it is written | Meaning |
 |---|---|---|
-| `broadcasts` | content registration and document top level | `{name: broadcast id}`: which broadcasts this surface reads |
-| `$bind` | an attribute value of a block | `{"$bind": "expression"}` or `{"$bind": {"expr", "fallback", "follow"}}` |
+| `slot` | registration, catalogue, content | a place that can hold content (`status` / `panel` / `info` / `tool`, ...) |
+| `content` | registration, events, runtime | one UI JSON plus its registration (`slot` / `short` / `inputs` / `order` / `title`), cache and `rev` |
+| `broadcasts` | content registration and document top level | `{short name: broadcast id}`: expressions and interpolation read values through these names |
+| `inputs` | content registration (`ContentSpec.inputs`) | variable ids the generation function reads: a change asks the plugin to regenerate |
+| `{"var": <id>}` | a value position | read one value (short name or full id); a missing value uses `default`, otherwise the key is dropped |
+| `$bind` | a value position | `{"$bind": "expression"}` or `{"$bind": {"expr", "default", "follow"}}` |
+| interpolation | a string | `"track {song.index}"`: value ids are replaced, other placeholders are kept as written |
+| `refs` | runtime internals | values collected from the document (`all` = read, `live` = re-evaluate on change); the subscription set is `inputs ∪ refs.all` |
 | `local` | expression scope (read-only) | information the main program fills in for this surface |
 | `data` | overlay / decor payload top level; content generation result | constant data the plugin gives this surface; read as `local.data` |
-| `options_json` | UI spec (currently only `open_overlay`) | appearance options (size / footer / scroll / stack); not evaluated |
+| `default` | a value position | the literal used when no value is available (`{"var": …}`'s `default`, `$bind.default`) |
+| `fallback` | a block / `UISlot` | structural fallback: what to draw when the client does not know the block or the slot is empty |
+| `rev` | content / overlay / decor / tool row snapshot | result version: +1 on every update, late results are dropped, an unchanged result is not notified |
+| `options` | UI spec (C field `options_json`) | appearance options (size / footer / scroll / stack); not evaluated |
 
-An expression can only use two kinds of names: the names in `broadcasts`, and `local`.
+Four pairs that are easy to mix up:
+
+- `default` is not `fallback`: a failed value read uses `default`, a missing structure uses `fallback`;
+- `inputs` is not `refs`: `inputs` are the generation inputs the plugin declared, `refs` are the
+  evaluation references collected from the document;
+- `rev`, registration order and the interface version are three different things;
+- values come from exactly two places: **global values are broadcasts only** (the `broadcasts`
+  table plus broadcast ids), **local values are the scope only** (`local` is what the main program
+  fills in today; the next round moves it to the `scope:agentxx.*` prefix).
 
 ### 8.2 Writing a Binding
 
@@ -328,8 +359,11 @@ An expression can only use two kinds of names: the names in `broadcasts`, and `l
 ```
 
 - The expression uses the `broadcasts` name directly; its value is the latest broadcast JSON.
-- `fallback` is the value used before a value arrives, when the client does not evaluate, or when
-  the expression yields `null`; it is equivalent to writing the attribute directly.
+- `default` is the literal used when no value is available (nothing arrived yet, or the expression
+  yields `null`); it is equivalent to writing the attribute directly. The old `$bind.fallback` key
+  is still read, but only `default` is written back.
+- `{"var": "<id>"}` is the “read one name” form: `id` is either a short name from `broadcasts` or a
+  full id (`plugin.<plugin id>.<name>`); `"default"` and `"unit": "percent"` are accepted too.
 - `follow` defaults to `true`: a change of a broadcast this binding references triggers a
   re-evaluation. `false` means "do not re-evaluate because of it". It does **not** freeze the value:
   when the same surface is re-evaluated because of another broadcast, the current value is read.
@@ -346,10 +380,14 @@ An expression can only use two kinds of names: the names in `broadcasts`, and `l
   content, list header / footer, toolbar, slot fallback, block fields of client-only blocks) work as
   well.
 
-A content has two `broadcasts` tables with different jobs: the one given at registration is the
-**generation input** (a change asks the plugin to regenerate), the one inside the document is the
-**binding name table** (a change only triggers re-evaluation and redraw). With the same name both
-happen.
+A content has two different things: the `inputs` given at registration (an id array) are the
+**generation inputs** (a change asks the plugin to regenerate), the `broadcasts` inside the document
+are the **names used by bindings and interpolation** (a change only triggers re-evaluation and
+redraw). When the same broadcast appears in both, both happen.
+
+In the kit, `detail::inputIdsOfTable(table)` splits `inputs` out of the same “short name → broadcast
+id” table, and `blocksJson(items, table)` writes that table into the document, so the two sides
+cannot drift apart.
 
 On the C++ side the builders can produce bindings instead of hand-written JSON:
 

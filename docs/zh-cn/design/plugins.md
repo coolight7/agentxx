@@ -1150,7 +1150,8 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自�
 
 ### 9.3 通用 overlay (`open_overlay`)
 
-- `type`: `MERMAID` (payload = mermaid 源码) / `TEXT` (payload = 原文, `options.markdown`
+- `kind` (C 结构字段 `AgentxxOverlaySpec.kind`, 取值为 `AgentxxOverlayType`):
+  `MERMAID` (payload = mermaid 源码) / `TEXT` (payload = 原文, `options.markdown`
   控制是否按 markdown 渲染) / `DIFF` (payload = 见下) /
   `CUSTOM` (payload = 界面文档 `{"broadcasts"?, "data"?, "blocks":[...]}`, 见 9.1)。
   前三种的 payload 是文本, 不支持绑定; 只有 `CUSTOM` 会求值并就地更新。
@@ -1170,8 +1171,8 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自�
      `edits` 传成单个对象时渲染器拿到的是数组
   - SDK 便捷方法: `ClientPluginBase::showDiffOverlay(title, path, segments)`
     (段一律放在 `edits` 数组里下发; 空列表打开"无变化"的 diff)
-- `options_json` (原名 `extra_json`) 是**通用界面选项** (数据层, 老主程序忽略未知键;
-  目前只有弹窗用到):
+- `options_json` (C 字段名; 文档与 JSON 里叫 `options`, 原名 `extra_json`) 是**通用界面选项**
+  (数据层, 老主程序忽略未知键; 目前只有弹窗用到):
 
   | 键 | 取值 | 说明 |
   |---|---|---|
@@ -1375,10 +1376,10 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
 3. **实例级工具装饰 (`update_tool_decor`)**：
    - 订阅 `EVT_DELTA` 的 `insert_message` / `update_message` 后，按特定调用的 `tool_call_id` 推送语义 JSON (优先级高于类型级渲染器)；
      典型实现见 `agentxx_planning` (Mermaid 状态图 + 动态待办列表)。
-   - 载荷：`{"displayName", "summary", "data"?, "broadcasts"?, "items"}`。`items` 是界面
+   - 载荷：`{"title", "summary", "data"?, "broadcasts"?, "items"}`。`items` 是界面
      文档里的块数组，`data` 进 `local.data`，`broadcasts` 给 `$bind` 起名；主程序写注册表前
      按当前值求值一次，广播命中时重算，**结果真的变了**才换版本号并通知界面重画。
-   - 折叠头那行 (`displayName` / `summary`) 是一行文本，不支持绑定；要随值变化的内容放进
+   - 折叠头那行 (`title` / `summary`) 是一行文本，不支持绑定；要随值变化的内容放进
      展开体。同一份 `toolCallId` 只能有一份装饰生效 (先注册的那份)，插件卸载时自动移除。
    - **只覆盖本进程内实时发生的调用**：重启客户端恢复会话、重连、切换会话时，历史 `Tool` 消息由
      `WireSyncPayload`/`WireViewMessagesPage` 回放，此时没有任何 delta 事件与装饰推送 ——
@@ -1592,10 +1593,10 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
 - **会话运行时 (`agentxx_agent_runtime`) 已提供**：`mountRoot({name, config, mountPlugins, includeCreator})` (返回 `rootId`，被拒为空串，需在容器级时机调，在 `mount` 里调会被拒)、`unmountRoot(rootId)`；`openChannel({rootId, sessionId?, title?, model?, maxQueue?, interruptTimeoutMs?, onEvent})` (返回 `channelId`，被拒为 0)、`closeChannel` / `cancelChannel` / `sendInput(channelId, textOrInput)` / `selectModel` / `respondInterrupt(channelId, interruptId, values)` / `getChannelState` / `getChannelMessages`；`registerTrigger({channelId, topic, policy?, debounceMs?, maxQueue?, delivery?})` / `unregisterTrigger`、`registerTimer({channelId, firstDelayMs, intervalMs?, policy?, input?})` / `unregisterTimer`、`emitEvent(topic, payload)`。`onEvent(ev)` 的 `ev` 是 `{channelId, kind, text?, interruptId?, payload}`，`kind` 取 `ready` / `turn_start` / `delta_text` / `delta_thinking` / `tool_start` / `tool_end` / `gen_status` / `turn_end` / `context_stats` / `input_ack` / `queue_state` / `interrupt` / `interrupt_expired` / `tip` / `error` / `closed`；与后台任务一样在主程序 io 线程收事件、转投 JS 线程后才调脚本（`closed` 是最后一条，到这就释放登记）。`listRuntime()` 返回清单对象 `{roots, triggers, timers}`（`roots[]` 每项带 `rootId` / `name` / `ready` / `configSummary` / `channels[]`）
 - **广播**：`declareBroadcast(decl)` (声明自己的频道，失败给 `false`，`id` 可短名) / `readBroadcast(id)` (没声明、没当前值或已结束都返回 `null`) / `publish` / `subscribe(topic, handler, options?)` (返回订阅 token) / `unsubscribe` / `endBroadcast(id, reason?)`。`options` 可给 `{intervalMs, mode, onEnd}`：`intervalMs`/`mode` 对应表成员的 `options_json`（每个订阅自己的通知频率），`onEnd(reason)` 对应 `subscribe_broadcast_ex` 的流结束回调（老主程序没有该成员时退回普通订阅，脚本收不到结束而已）。同一频道的多个订阅**各收一次**（派发按订阅下标，不再一次派发把所有同频道处理器都调一遍）；agent 与 client 两侧同一套语义。
 - **client 侧脚本 (`agentxx.side === "client"`)**：同一个动态库同时导出 `agentxx_client_plugin_*` 入口，因此脚本可以直接作为 **client 端插件**运行（客户端插件加载器给它一份 JS 实例，桥只暴露 client 侧接口）：
-    - 展示：`showToast(text, level)`、`updateToolDecor(toolCallId, decor)`、`openOverlay({type, title, payload, options})` / `closeOverlay()`。
+    - 展示：`showToast(text, level)`、`updateToolDecor(toolCallId, decor)`、`openOverlay({kind, title, payload, options})` / `closeOverlay()`。
   `payload` 是字符串或对象（`CUSTOM` 时就是界面文档 `{"broadcasts"?, "data"?, "blocks":[…]}`），
   `options` 是界面选项（尺寸 / 底栏 / 滚动 / 叠放），不参与求值；
-  `updateToolDecor` 的 `decor` 支持 `{"displayName","summary","data","broadcasts","items"}`（见 §9.6 前的工具渲染一节）。
+  `updateToolDecor` 的 `decor` 支持 `{"title","summary","data","broadcasts","items"}`（见 §9.6 前的工具渲染一节）。
     - 声明式界面（与 C++ 插件同一批表，都返回 `Promise<boolean>`）：`registerUiItem({slot, id, data, order})` / `unregisterUiItem(id)`、`registerUiContent({slot, id, title, depict, broadcasts, routes, order, generate})` / `unregisterUiContent(id)`、`pushUiContent(id, doc)`、`updateUiSlot(slot, ids?)`。**工具行内容就是 `slot: "tool"` 的声明项 + 内容**：`data` = `{tool, displayName}`，生成函数的 `ctx.local.tool` 是这次调用的数据（`name` / `args` / `result` / `width` / `state`），`ctx.local.part === "summary"` 时返回一行文字、否则返回界面文档
       ```js
       await agentxx.registerUiItem({
