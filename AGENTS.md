@@ -152,7 +152,11 @@ schema 与生成物都一样。原因与写法见 [writing-style.md](docs/zh-cn/
 
 ### 3.4 界面层
 
-- 插件只提交 JSON 组件声明，不写界面代码；客户端 `parse` → `adapt(caps)` → 渲染。
+- 插件只提交 JSON 组件声明，不写界面代码；客户端 `parse` → `resolve`（属性绑定按广播值求值）
+  → `adapt(caps)` → 渲染。
+- 四种界面（内容 / 弹窗 / 工具装饰 / 工具行）共用一套声明式绑定：`broadcasts`
+  （名字 → 广播 id）、`$bind`、`local`、`data`、`options_json`。广播变化时就地重算，不重发整份 JSON、
+  不重开弹窗；`$bind` 的 `follow: false` 只关掉“因它触发”，不冻结取值。
 - 渲染层不判断"支持谁"：能力差异由 `adapt(caps)` 统一降级；能力表如实上报，多声明会画不出来。
 - 尺寸单位只有 `u`（GUI 1u = 1 逻辑像素，终端按 `cell` 换算），另有 `{"percent": n}` 与 `"auto"`。
 - 控件值变化即派发；"一组值一起提交"是本项目的约定（`__submit` / `__cancel`）。

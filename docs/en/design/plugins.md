@@ -427,21 +427,23 @@ tables (`agentxx.client.*`). Client events are broadcast channels now — the ol
 | `agentxx_client_keybind` | 1 | Global keybind register/unregister/list (normalization and priority: §9.6 in the Chinese doc). |
 
 Client channels declared by the host at startup (subscribe directly, no `declare_broadcast`
-needed): `agentxx.client.ready`, `agentxx.client.connection_state`,
-`agentxx.client.session_switch`, `agentxx.client.ui_layout`, `agentxx.client.user_input`,
-`agentxx.client.delta`, `agentxx.client.turn_end`, and
-`agentxx.client.plugin.<plugin name>.<event>` for cross-side plugin data.
+needed): `agentxx.client.ready`, `agentxx.client.state`, `agentxx.client.session_switch`,
+`agentxx.client.regions`, `agentxx.client.user_input`, `agentxx.client.delta`,
+`agentxx.client.turn_end`, and `agentxx.client.plugin.<plugin name>.<event>` for cross-side plugin
+data.
 
 Status items, sidebar panels, Info sections and tool rows are all **a declaration item plus
 content** (`register_ui_item` / `register_ui_content`, slots `status` / `panel` / `info` / `tool`).
 The C++ kit registers them in one coroutine call:
 
-- `co_await clientRegisterContentAsync(ctx, ContentSpec{.slot, .id, .title, .data, .deps, .generate})`
+- `co_await clientRegisterContentAsync(ctx, ContentSpec{.slot, .id, .title, .data, .broadcasts, .generate})`
   for status / panel / info, `co_await clientRegisterToolRowAsync(ctx, tool, displayName, ToolRowSpec)` for rows;
-- content can be **computed from variables** (the `generate` function; keep it cheap) or **push only**
-  (leave `generate` empty, call `Content::publish(doc)` from whichever thread owns the data). `publish`
-  remembers the document, so the generate call the host makes later answers with that copy and never
-  reads another thread's state;
+- content can be **computed from broadcasts** (the `generate` function receives the declared values plus
+  `local`; keep it cheap) or **push only** (leave `generate` empty, call `Content::publish(doc)` from
+  whichever thread owns the data). `publish` remembers the document, so the generate call the host makes
+  later answers with that copy and never reads another thread's state. `ContentSpec.broadcasts` (name →
+  broadcast id) is the **generation input**: a change asks the plugin to regenerate. The `broadcasts`
+  table inside the document is the **binding name table**: a change only re-evaluates and redraws;
 - panel, Info and status documents are `{"blocks":[…]}` (a status item is a single line);
 - keep the returned handle alive until the instance unloads (the generate function's `user_data` points at it).
 
@@ -458,10 +460,15 @@ The Agentxx client renders tool rows from declarative content. The TUI core is c
 1. **Type-Level Tool Row Content (`agentxx.client.tool`)**:
    - During client initialization a plugin registers **one declaration item plus one content** on the
      `agentxx.client.tool` slot (`data_json` = `{"tool":"<tool name>","displayName":"<header name>"}`).
-     The generate function receives this invocation's variables (arguments / result / width / `part` /
-     `state`) and takes effect whenever the TUI renders that tool's messages, live or replayed.
-     **There is no separate callback registration**: both the collapsed header and the expanded body come
-     from that one content (`part = summary` takes the first plain-text line, `body` takes `blocks`).
+     The generate function receives `local` as its context (`local.tool` = name / arguments / result /
+     width / state, `local.part` = summary or body) and takes effect whenever the TUI renders that tool's
+     messages, live or replayed. **There is no separate callback registration**: both the collapsed header
+     and the expanded body come from that one content (`part = summary` takes the first plain-text line,
+     `body` takes `blocks`).
+   - **The generated document may carry bindings**: its `broadcasts` and `$bind` are evaluated once against
+     `local` before the result is cached, and the entry remembers which broadcasts it read. When one of
+     them changes the entry is dropped and the UI asks the plugin to generate again on the next frame, so a
+     static generator can use bindings too.
    - **The display name is fixed at registration time and readable synchronously on the UI thread**
      (`toolDisplayNameFor`: instance decoration > declaration name > raw tool name), so a tool row shows
      `Read` on its very first frame. Per-invocation renaming goes through instance-level decoration
@@ -498,6 +505,7 @@ The Agentxx client renders tool rows from declarative content. The TUI core is c
      while the fingerprint changes (result arrival, width change), so content never disappears for a frame.
 2. **Instance-Level Tool Decorations (`update_tool_decor`)**:
    - Subscribing to `tool_start` / `tool_end` in `EVT_DELTA`, the plugin pushes semantic JSON keyed by the specific invocation's `tool_call_id` (taking higher priority than type-level renderers). A prominent implementation is `agentxx_planning` (Mermaid state diagrams and reactive todo lists).
+   - Payload: `{"displayName", "summary", "data"?, "broadcasts"?, "items"}`. `items` is the block array of a UI document, `data` lands in `local.data` and `broadcasts` names the broadcasts used by `$bind`. The host evaluates it once before writing the registry and re-evaluates when a broadcast changes; only a changed result bumps the version and redraws the message block. The header line (`displayName` / `summary`) is plain text and is not bindable — put changing content into the expanded body.
    - **Only real-time invocations of the current process are covered**: on client restart (session restore), reconnect or session switch, historical `Tool` messages are replayed by `WireSyncPayload` / `WireViewMessagesPage` with no delta events and therefore no pushed decorations. Such messages must be rendered by **tool row content** derived from the message's own arguments/result (see item 1; `agentxx_planning` registers both, sharing one content builder).
 3. **Priority Order and Fallback Path**:
    - Lookup order during rendering: `toolDecors` (by `tool_call_id`) > plugin tool-row content (by the declaration item's `tool`) > built-in tool rows (`agentxx_share_store` / `agentxx_subagent`, registered by the host) > generic fallback presentation (raw `toolName` + arguments/result text).

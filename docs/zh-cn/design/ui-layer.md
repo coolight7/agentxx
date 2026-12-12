@@ -69,7 +69,8 @@
 - `Spinner`（`active` / `intervalMs` / `color`）：单独的加载动画，`active` 为假时不出内容；
   `intervalMs` 是插件要求的帧间隔（0 = 用终端的缺省 90 毫秒）；
 - `Collapse.loading`：为真时把行首的 `+` / `-` 换成加载动画，行仍可点击展开；
-- 属性绑定（`vars` + `$bind`）：属性值写成表达式，客户端按广播值重新求值（见 §8）。
+- 属性绑定（`broadcasts` + `$bind`）：属性值写成表达式，客户端按广播值重新求值（见 §8）。
+  内容 / 弹窗 / 工具装饰 / 工具行四种界面同一套写法，广播变化时就地更新。
 
 这两种动画块的帧按墙上时间取（缺省 90ms 一帧，`Spinner.intervalMs` 给了就按它），所以"画面在不在动"
 由客户端决定：侧边栏内容里有 `Spinner`、或 `loading` 为真的 `Collapse` 时，客户端起一个
@@ -240,38 +241,84 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
 面板内容往往只有几个值在变（是否在运行、排队几条、最近一次错误）。旧写法每变一次就要
 重算整棵组件树再 `publish` 一遍；改用绑定后，插件只发广播，客户端把属性重新求值再重画。
 
-### 8.1 写法
+四种界面共用同一套写法，区别只在“谁在什么时候重算”：
 
-内容文档多一个 `vars` 段（名字 → 广播频道），属性值写成 `{"$bind": "<表达式>"}`：
+| 界面 | 数据形态 | 广播命中后 |
+|---|---|---|
+| 内容 | 插件生成的文档（或 `publish` 推的文档） | 重算绑定并出新快照；生成输入命中时另请插件重新生成 |
+| 弹窗（overlay） | `open_overlay` 给的文档 | 就地重算，结果变了才通知界面（弹窗不重建） |
+| 工具装饰 | `update_tool_decor` 给的 `items` | 就地重算，结果变了才换版本并让消息块重建 |
+| 工具行 | 生成函数给出的文档 | 这条缓存失效，界面下一帧重新请插件生成 |
+
+### 8.1 五个名字
+
+| 名字 | 写在哪 | 作用 |
+|---|---|---|
+| `broadcasts` | 内容注册与文档顶层 | `{名字: 广播 id}`：这份界面读哪些广播 |
+| `$bind` | 块的属性值 | `{"$bind": "表达式"}` 或 `{"$bind": {"expr", "fallback", "follow"}}` |
+| `local` | 表达式作用域（只读） | 主程序填的这份界面的信息 |
+| `data` | 弹窗 / 装饰载荷顶层；内容生成结果 | 插件给这份界面的常量数据，求值时在 `local.data` |
+| `options_json` | 界面规格（目前只有 `open_overlay`） | 外观选项（尺寸 / 底栏 / 滚动 / 叠放），不参与求值 |
+
+表达式里能用的名字只有两类：`broadcasts` 里的名字，和 `local`。
+
+### 8.2 写法
 
 ```jsonc
-{"vars": {"m": "plugin.agentxx_ggml.panel"}, "blocks": [
-  {"kind": "Collapse", "id": "model:qwen", "title": "qwen · 运行中", "expanded": false,
+{"broadcasts": {"m": "plugin.agentxx_ggml.panel"}, "blocks": [
+  {"kind": "Collapse", "id": "model:qwen", "title": "qwen · 运行中",
    "loading": {"$bind": "lookup(m.models, \"name\", \"qwen\").running"}},
   {"kind": "Text", "text": {"$bind": "coalesce(m.queue.current, \"空闲\")"}}]}
 ```
 
-- 表达式里直接用 `vars` 的名字，值是那个频道最近一份广播的 JSON；
-- 内联来源：`{"$bind": {"expr": "…", "src": "plugin.x.y", "fallback": <json>}}`，
-  表达式里该频道的值叫 `payload`，不必先在 `vars` 里起名字；
-- `fallback` 是还没收到广播（或客户端不求值）时用的值，等价于直接写属性；
+- 表达式里直接用 `broadcasts` 的名字，值是那条广播最近一份 JSON；
+- `fallback` 是还没收到值（或客户端不求值）、求值给 `null` 时用的值，等价于直接写属性；
+- `follow` 默认 `true`：这条绑定引用的广播变化时触发重算；写 `false` 表示“不因为它
+  触发重算”。它**不冻结取值**：同一份界面因别的广播重算时照样读当前值；
+  `follow` 只能写在对象形态里（`{"$bind": "表达式"}` 没有位置放它）；
+- 广播表里只有 `cache: latest` 的广播有当前值，事件类广播读到 `null`；
 - 能绑定的属性与 schema 字段名一致（`text` / `title` / `color` / `bold` / `loading` /
   `expanded` / `active` / `value` / `maxLines` …）；组件结构（`kind` / `children` / `id`）
-  不能绑定：元素数量变了要重新发布内容；
-- 求值给 `null` 时保持字段原样（不会把文本清空）；数组与对象不能写进标量属性。
+  不能绑定：元素数量变了要重新生成或重新发布内容；
+- 求值给 `null` 时保持字段原样（不会把文本清空）；数组与对象不能写进标量属性；
+- 列表项 / 表格 / 键值对 / 菜单 / 树节点里的值位置同样能写 `$bind`（属性名就是结构体
+  字段名）；嵌套容器（列表项自定义内容、列表头尾、工具条、插槽回退块、客户端专属块的
+  块字段）里的绑定同样生效。
+
+内容的 `broadcasts` 有两处，职责不同：注册时那张是**生成输入**（值变化 → 请插件重新
+生成），文档里那张是**绑定用名字**（值变化只触发重算与重画）。同名时两者都会发生。
 
 C++ 侧用构建器拼绑定，不必手写 JSON：
 
 ```c++
 pluginxx::ui::Item header = build::collapse("model:qwen", "qwen · 运行中", {}, false);
 header.binds.push_back(
-    build::bind("loading", kPanelTopic, "lookup(payload.models, \"name\", \"qwen\").running")
+    build::bind("loading", {}, "lookup(m.models, \"name\", \"qwen\").running")
 );
 ```
 
-`build::bind(attr, src, expr, fallbackJson)` 的 `src` 留空时按 `vars` 里的名字求值。
+`build::bind(attr, src, expr, fallbackJson, follow)` 的 `src` 是共享库保留的旧写法（按
+广播 id 内联取值，表达式里叫 `payload`），agentxx 不写也不生成：新写法一律先在
+`broadcasts` 表里起名。
 
-### 8.2 表达式
+### 8.3 `local` 与 `data`
+
+`local` 是“这一份界面自己的信息”，由主程序在求值 / 生成时填好：
+
+| 界面 | `local` 的内容 |
+|---|---|
+| 内容 | `{surface:"content", plugin, id, slot, title, order, data}` |
+| 弹窗 | `{surface:"overlay", plugin, title, data}` |
+| 工具装饰 | `{surface:"decor", plugin, id(工具调用 id), data}` |
+| 工具行 | `{surface:"tool", plugin, id, part:"summary"\|"body", tool:{name,args,result,width,state}, data}` |
+
+- `data` 只有一个来源：插件给的 JSON（内容取生成结果里的 `data`，弹窗与装饰取载荷顶层
+  的 `data`）；界面生命周期内不变，不触发更新；
+- `local.tool` 是这次工具调用的数据（参数与结果都是原文文本），与插件自己的 `data` 分开；
+- `local` 是保留名：`broadcasts` 里出现 `local` 会被忽略并记一条警告；
+- 要随值变化的用广播（例如区域尺寸走 `agentxx.client.regions`）。
+
+### 8.4 表达式
 
 语法固定、只读广播值（不读文件与环境变量，也不调脚本引擎）：
 
@@ -287,21 +334,37 @@ header.binds.push_back(
 - 上限：语法树最多 512 个节点、求值深度 32、求值步数 100000；语法错的绑定只记一条警告，
   该属性保持原样。
 
-### 8.3 客户端什么时候重算
+### 8.5 客户端什么时候重算
 
 ```text
-插件 send_plugin_data(topic, json)
-  → 客户端记下该频道的最近一份值
-  → 找出内容里引用了这个频道的那几份（`vars` + 内联 `src`）
-  → parse → resolve → 推快照 + 通知界面重画（插件不重发 JSON）
+广播有新值（client 端自己发 / agent 端转发过来 / 插件发布）
+  → 客户端写进广播登记表（只有 cache: latest 留当前值）
+  → 四种界面各看自己的 live 集合：
+      内容 → 重算快照，只通知求值结果真变了的
+      弹窗 → 就地重算，结果变了才通知（弹窗不重建、不闪、不丢点击）
+      装饰 → 就地重算，结果变了才换版本号（消息块据此重建）
+      工具行 → 多一份“要重新生成”的待办，界面下一帧重新请求
 ```
 
-- 无关频道不触发重算；
-- 一份内容里没有任何绑定时不解析第二遍，直接走原来的路径；
+- 无关广播不触发任何界面；
+- 一份界面没有任何绑定时不解析第二遍，直接走原来的路径；
 - 客户端能力段的 `bind` 为真才求值（见 §4）；为假时只用 `fallback`，界面退化成静态展示；
-- 绑定只改属性，不改元素数量：一行变三行这类变化仍要重新发布内容。
+- 绑定只改属性，不改元素数量：一行变三行这类变化仍要重新发布内容；
+- 内容还有“生成输入”一道：注册时声明的广播变化会请插件重新生成（同一内容只跑一次，
+  期间再催只保留最新；`min_interval_ms` 控制最小间隔）。
 
-### 8.4 动画：谁在动
+### 8.6 跨端：界面用到才转发
+
+agent 端广播有两个前缀（`plugin.*` / `agentxx.agent.host.*`）照旧全量转发；其余名字
+（包括其他 `agentxx.agent.*`）走按需代理：
+
+- 客户端把四种界面用到的名字（`broadcasts` 表里的全部 id，含 `follow: false` 的）
+  并成一份需求表，只对本端还没有值的名字向 agent 端点登记（`broadcast_watch`）；
+- 端点读当前值先发一条，之后按订阅推送；`scope: system` 的调试 / 自省广播不代理；
+- 界面删掉（内容撤销 / 弹窗关闭 / 插件卸载 / 工具行缓存失效）后名字不再需要时发退订；
+- 重连后整份需求表重发一次，否则新连接上拿不到初值。
+
+### 8.7 动画：谁在动
 
 `Spinner` 与 `Collapse.loading` 的帧由客户端按墙上时间取（90ms 一帧），所以插件只声明
 "是否在运行"（可以绑在广播值上），不按帧推内容；侧边栏里有动画块时客户端自己起 90ms 的
@@ -336,7 +399,7 @@ CLI / 日志 / FFI 文本主程序走库的 `plainText`（`interruptUiPlainText`
 | `ui_kit` | 扩展 kit 各组件加载结果、`env` 变体选择、能力不足时的适配降级、dump→parse 往返 |
 | `ui_items` | 中断块 ↔ 组件项桥接、预设结构、纯文本降级、显示列宽 |
 | `tui_ui_items` | 组件渲染（含 `percent` / `aspect` / `Align` / `Spacer` / 折叠嵌套 / 表格自动列宽 / 列表块三种布局与项动作 / 密码控件打码）、测量与布局一致、命中区域 |
-| `client_plugins` | 面板内容声明 `vars` + `$bind`：没有广播时用表达式默认值、广播到达后属性变化、无关频道不触发重算 |
+| `client_plugins` | 四种界面的绑定：内容声明 `broadcasts` + `$bind`（没有值时用表达式默认值、广播到达后属性变化、无关广播不触发重生）、弹窗 / 装饰广播命中就地重算且结果不变不通知、工具行命中后重新生成、`follow: false` 不触发 |
 | 库自带单测 | 解析/往返/上限/适配规则/表达式与求值/纯文本金文件（在库仓库跑） |
 
 ```bash
@@ -391,6 +454,9 @@ auto renderable = pluginxx::ui::adaptDocument(bound, guiCapabilities(), &adaptRe
 ```
 
 - 能力段用库生成：`pluginxx::ui::capabilitiesToJson(caps).dump()`；
+- 广播表怎么给：文档 `broadcasts`（名字 → 广播 id）逐项取当前值，再加一条 `local`
+  （这份界面的信息）；主程序侧的实现是 `resolveUiDocument` / `resolveUiBlocks`
+  （`agent/lib/src/plugin/client_plugin_ui_binding.h`），四个界面共用；
 - 不要在自己这边再写"我不支持谁"的判断；失败/降级原因写日志；
 - 开发期可以调 `lintWithCaps(items, caps)` 做检查（u 值不是格整数倍、固定宽度与 flex 混用、
   `percent` 出现在高度无界的父容器里…）。

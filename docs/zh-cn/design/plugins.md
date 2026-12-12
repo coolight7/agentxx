@@ -984,9 +984,9 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自�
 | 频道 | cache | 载荷 |
 |------|-------|------|
 | `agentxx.client.ready` | latest | `{"interfaces":[...],"sessionId":"…"}` |
-| `agentxx.client.connection_state` | latest | `{"connState","startupProgress"}` |
+| `agentxx.client.state` | latest | `{"sessionId","connState","startupProgress"}` |
 | `agentxx.client.session_switch` | latest | `{"sessionId"}` |
-| `agentxx.client.ui_layout` | latest | `{"regions":[{"id","w","h"}]}` |
+| `agentxx.client.regions` | latest | `{"regions":[{"id","w","h","visible"}]}` |
 | `agentxx.client.user_input` | none | `{"sessionId","text"}` |
 | `agentxx.client.delta` | none | 流式增量 (同 wire delta 的 JSON) |
 | `agentxx.client.turn_end` | none | `{"sessionId","hasError","interrupted",…}` |
@@ -1069,9 +1069,9 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自�
   （旧名 `dispatch` / `command` 已被库删除，写了也当 `none`）；
 - 进行中：`Spinner`（`active` / `intervalMs` / `color`）是单独的加载动画；`Collapse.loading`
   为真时行首的 `+` / `-` 换成加载动画。帧由客户端推进（90ms 一帧），插件只说“是否在运行”；
-- 属性绑定：内容可带 `vars`（名字 → 广播频道），属性值写成 `{"$bind": "<表达式>"}`；
-  插件发广播后客户端自动重新求值并重画，不必重发界面 JSON。写法与表达式见
-  [ui-layer.md](ui-layer.md) §8。
+- 属性绑定：内容可带 `broadcasts`（名字 → 广播 id），属性值写成 `{"$bind": "<表达式>"}`；
+  插件发广播后客户端自动重新求值并重画，不必重发界面 JSON。内容 / 弹窗 / 工具装饰 /
+  工具行四种界面同一套写法，写法与表达式见 [ui-layer.md](ui-layer.md) §8。
 
 约束与降级:
 
@@ -1150,9 +1150,10 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自�
 
 ### 9.3 通用 overlay (`open_overlay`)
 
-- `type`: `MERMAID` (payload = mermaid 源码) / `TEXT` (payload = 原文, `extra.markdown`
+- `type`: `MERMAID` (payload = mermaid 源码) / `TEXT` (payload = 原文, `options.markdown`
   控制是否按 markdown 渲染) / `DIFF` (payload = 见下) /
-  `CUSTOM` (payload = `{"blocks":[...]}` 文档, 见 9.1)。
+  `CUSTOM` (payload = 界面文档 `{"broadcasts"?, "data"?, "blocks":[...]}`, 见 9.1)。
+  前三种的 payload 是文本, 不支持绑定; 只有 `CUSTOM` 会求值并就地更新。
 - `DIFF` payload = JSON, 支持**单段与多段** (一段 = 一次替换):
 
   | 写法 | payload | 说明 |
@@ -1169,7 +1170,8 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自�
      `edits` 传成单个对象时渲染器拿到的是数组
   - SDK 便捷方法: `ClientPluginBase::showDiffOverlay(title, path, segments)`
     (段一律放在 `edits` 数组里下发; 空列表打开"无变化"的 diff)
-- `extra_json` 支持尺寸与外观选项 (数据层, 老主程序忽略未知键):
+- `options_json` (原名 `extra_json`) 是**通用界面选项** (数据层, 老主程序忽略未知键;
+  目前只有弹窗用到):
 
   | 键 | 取值 | 说明 |
   |---|---|---|
@@ -1178,6 +1180,10 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自�
   | `footer` | 布尔 (缺省 true) | 是否显示底栏提示 |
   | `scroll` | 布尔 (缺省 true) | `false` 表示内容不需滚动 (隐藏滚动提示) |
   | `stack` | 布尔 (缺省 false) | 已有 overlay/核心弹窗时: `false` 替换 (last-wins), `true` 保留现有并丢弃本次 |
+
+- `CUSTOM` 载荷里还能写 `broadcasts` (名字 → 广播 id) 与 `data` (这份弹窗自己的常量,
+  求值时在 `local.data`); 广播变化时主程序就地重算并把新文档交给界面, **弹窗不重建**:
+  滚动位置、折叠状态、表单里已输入的值都保留。弹窗已被关掉/被别的弹窗顶掉时不再更新。
 
 - 在 overlay 里可以放控件与提交行 (见 9.2): 点击/键盘由主程序的表单状态处理, 提交经
   动作通道回传 `__submit`, 取消回传 `__cancel` (owner 固定 `__overlay`, 由实例级
@@ -1188,10 +1194,11 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自�
 面板与 Info 段落由主程序布局, 插件默认拿不到可用宽度。主程序 (声明能力名
 `agentxx.client.layout`) 提供两件套:
 
-- **频道 `agentxx.client.ui_layout`**: 载荷
-  `{"regions":[{"id":"<面板/段落 id>","w":60,"h":20}]}`
+- **广播 `agentxx.client.regions`**: 载荷
+  `{"regions":[{"id":"<面板/段落 id>","w":60,"h":20,"visible":true}]}`
   - 首次布局完成、终端尺寸变化、侧边栏宽度拖拽、面板激活/打开时发布
   - 仅在数值变化时发布 (每帧上报会自然合并), 发布到 client io 线程执行
+  - 界面里绑定它就能在尺寸变化时就地写字 (见 ui-layer.md §8)
 - **快照查询**: `get_client_state().regions` 与 SDK
   `ClientPluginBase::regionSize(regionId)` (返回 `{width, height}`; 未上报为 0)
 
@@ -1296,9 +1303,13 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
 1. **类型级工具行内容 (`agentxx.client.tool`)**：
    - 插件在 client 初始化时向 `agentxx.client.tool` 注册**一份声明项 + 一份内容**
      (`data_json` = `{"tool":"<工具名>","displayName":"<折叠头显示名>"}`); 生成函数每次拿到
-     "这次调用"的变量 (参数 / 结果 / 宽度 / `part` / `state`), TUI 渲染该工具消息
-     (实时流式或历史回溯) 时统一生效。**工具行没有单独的回调注册接口**: 折叠头与展开体
-     都出自这份内容 (`part = summary` 取纯文本首行, `body` 取 `blocks`)。
+     的上下文是 `local` (`local.tool` = 名字 / 参数 / 结果 / 宽度 / 状态, `local.part` =
+     折叠还是展开), TUI 渲染该工具消息 (实时流式或历史回溯) 时统一生效。**工具行没有
+     单独的回调注册接口**: 折叠头与展开体都出自这份内容 (`part = summary` 取纯文本首行,
+     `body` 取 `blocks`)。
+   - **生成结果里也能写绑定**：文档里的 `broadcasts` 与 `$bind` 在写入缓存前按 `local.tool`
+     求值一次；条目记住它读了哪些广播，某条广播变化时这条缓存失效、界面下一帧重新
+     请插件生成 (所以静态生成器也能用绑定，不必自己跟广播)。
    - **显示名在注册时确定, UI 线程同步可读**：`displayName` 直接进注册表
      (`toolDisplayNameFor`: 实例级装饰 > 声明项显示名 > 原始工具名), 工具行**第一帧**就显示
      `Read` 这类名字; 按单次调用改名走实例级装饰 (`update_tool_decor`)。
@@ -1364,6 +1375,11 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
 3. **实例级工具装饰 (`update_tool_decor`)**：
    - 订阅 `EVT_DELTA` 的 `insert_message` / `update_message` 后，按特定调用的 `tool_call_id` 推送语义 JSON (优先级高于类型级渲染器)；
      典型实现见 `agentxx_planning` (Mermaid 状态图 + 动态待办列表)。
+   - 载荷：`{"displayName", "summary", "data"?, "broadcasts"?, "items"}`。`items` 是界面
+     文档里的块数组，`data` 进 `local.data`，`broadcasts` 给 `$bind` 起名；主程序写注册表前
+     按当前值求值一次，广播命中时重算，**结果真的变了**才换版本号并通知界面重画。
+   - 折叠头那行 (`displayName` / `summary`) 是一行文本，不支持绑定；要随值变化的内容放进
+     展开体。同一份 `toolCallId` 只能有一份装饰生效 (先注册的那份)，插件卸载时自动移除。
    - **只覆盖本进程内实时发生的调用**：重启客户端恢复会话、重连、切换会话时，历史 `Tool` 消息由
      `WireSyncPayload`/`WireViewMessagesPage` 回放，此时没有任何 delta 事件与装饰推送 ——
      这类消息的特化渲染必须由**类型级渲染器**从消息自带的参数/结果推导
@@ -1409,6 +1425,9 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
      `PluginUiAdapter::onToolRenderUpdated` 通知重绘；消息块缓存 key 计入两部分的
      `ClientToolRenderCache::version(key)` (折叠态只计折叠键) 与显示名, 因此
      "未就绪 → 特化内容" 能及时上屏。
+   - **广播命中**：条目记录了自己读了哪些广播 (`all` / `live`)。`live` 里的某条有新值时
+     主程序丢掉该条目 (版本号递增, 界面下一帧重新请插件生成) 并通知重绘; 此时还在执行中的
+     请求会被标成过期, 晚到的结果直接丢掉 (不把旧值写回缓存)。
    - **未就绪帧不展示原始参数/结果** (也不闪一下再换掉)：
      - `renderClientToolCollapsed` / `renderClientToolExpanded` 命中注册项但缓存未命中时
        返回 `pending = true`；折叠行**只画名字** (不画 ` · `), 展开态首行之后留空。
@@ -1435,7 +1454,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
 
 ### 9.6 声明式界面：声明项 + 内容 (`agentxx.client.ui` v5)
 
-与 agent 侧同一套规则（`pluginxx/api/ui.h` + `pluginxx/host/ui_content.h`），差在插槽与变量：
+与 agent 侧同一套规则（`pluginxx/api/ui.h` + `pluginxx/host/ui_content.h`），差在插槽与广播：
 
 - **插槽只有三个分类**，具体是谁由内容 id 表达（与声明项同名）：
   - `status` (`agentxx.client.status`)：状态栏项；声明项的 `data_json` = `{"align":0|1,"order":n}`
@@ -1443,8 +1462,13 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
   - `info` (`agentxx.client.info`)：Info 栏段落；`data_json` = `{"title":"…"}`
   - 插件也可以自己声明插槽（`define_ui_slot`，id 必须是 `plugin.<自己>.ui.<名字>`，kind 仅 `insert` / `replace`），
     别家插件就能往里放内容
-- **变量**：`agentxx.client.state`（`{"sessionId","connState","startupProgress"}`）与
-  `agentxx.client.regions`（`[{"id","w","h"}]`）；内容在 `deps_json` 里声明要哪些，生成函数只拿到这些
+- **广播**：内置两条 `agentxx.client.state`（`{"sessionId","connState","startupProgress"}`）与
+  `agentxx.client.regions`（`{"regions":[{"id","w","h","visible"}]}`），外加 client 插件自己发布
+  的广播与 agent 端转发过来的广播。内容分两张表（见 ui-layer.md §8）：
+  - 注册时 `broadcasts`（名字 → 广播 id）：**生成输入**，值变化请插件重新生成，
+    生成函数只在 `ctx` 里拿到这些名字的当前值（框架字段仍是 `deps_json`，装的是 id 数组）；
+  - 文档里 `broadcasts`：**绑定用名字**，值变化只触发重算与重画，不重新生成。
+  - 生成上下文总有 `local`：`{surface:"content", plugin, id, slot, title, order, data}`。
 - **表成员**（v3 追加，均在 `agentxx.client.ui` 末尾）：`register_ui_item` / `unregister_ui_item` /
   `list_ui_items`、`register_ui_content` / `unregister_ui_content` / `push_ui_content` / `list_ui_contents` /
   `update_ui_slot`、`define_ui_slot` / `undefine_ui_slot` / `list_ui_slots`
@@ -1455,13 +1479,17 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
   停用 / 卸载时声明项、内容与自建插槽一起撤销（重新启用时由插件 `start` 事务重新登记）。
 - **插件侧怎么写**（C++ 用 kit）：
   - 状态栏项 / 面板 / Info 段落 / 工具行都是"声明项 + 内容"，一条注册函数：
-    `co_await clientRegisterContentAsync(ctx, ContentSpec{.slot, .id, .title, .data, .deps, .generate})`；
+    `co_await clientRegisterContentAsync(ctx, ContentSpec{.slot, .id, .title, .data, .broadcasts, .generate})`；
     工具行专用 `co_await clientRegisterToolRowAsync(ctx, 工具名, 显示名, ToolRowSpec{.summary, .body})`。
   - 内容"算"有两种：
-    1. **按变量算**：在 `generate` 里把主程序给的变量变成文档（纯函数，别做耗时操作）；
+    1. **按广播算**：在 `generate` 里把主程序给的上下文（声明过的广播当前值 + `local`）变成文档
+       （纯函数，别做耗时操作）；
     2. **只推不算**：`generate` 留空，状态由频道回调 / 网络线程更新，算好文档就
        `content->publish(doc)` —— `publish` 记住这一份，主程序之后来问生成函数时回的是这份拷贝，
        所以生成函数（插件执行线程）不会跨线程读别人的状态。
+  - **要让界面少重画**：文档里写 `broadcasts` + `$bind`，高频、只影响几个字的值用
+    `follow: false` 只重算不触发（见 ui-layer.md §8）—— 这比每变一次就 `publish` 一份
+    省得多，而且内容不会闪。
   - 面板与 Info 段落交回的是块树（`{title, blocks}` / `{"blocks":[…]}` / 单块）；状态栏项是 `{"blocks":[…]}`
     （一行文本 / 一行横排片段）。旧实现的 `{"items":[…]}` 文档包装已删除（只认 `blocks` 与裸数组）。
   - 句柄要活到实例卸载（生成函数的 `user_data` 指着它）：放进实例上下文即可。
@@ -1473,11 +1501,13 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
 - **工具行也是内容**（`agentxx.client.tool`）：一份内容 = 某个工具名的行渲染（例：`agentxx_websearch` 的 client 侧）。
   与上面三个插槽不同，它**不是同时只画一份** —— 每次工具调用各要一份：
   - 声明项的 `data` 给出 `{"tool":"<工具名>","displayName":"<折叠头显示名>"}`；
-  - 内容的生成函数每次拿到“这次调用”的变量（只给 `deps` 里声明过的那些）：
-    `agentxx.client.tool.name` / `.args`（参数原文）/ `.result`（结果原文）/ `.width`（可用列数）/
-    `.part`（`summary` = 折叠头，`body` = 展开体）/ `.state`（`running` / `finished` / `error`）；
+  - 内容的生成函数每次拿到 `local` 作为上下文（声明过的广播另给在顶层）：
+    `local.tool.name` / `.args`（参数原文）/ `.result`（结果原文）/ `.width`（可用列数）/
+    `.state`（`running` / `finished` / `error`），`local.part` 是 `summary`（折叠头）或 `body`
+    （展开体）；工具行不再有六个 `agentxx.client.tool.*` 变量；
   - 交回的文档里**折叠头取纯文本第一行**（`plainTextJson`），**展开体取 `blocks`** ——
     一个生成函数同时管两处；结果按（调用, 折叠/展开）各自缓存，多次调用不会互相覆盖；
+    文档里的 `broadcasts` + `$bind` 会按 `local` 求值一次，之后广播命中就让这条缓存失效重生成；
   - 插件不需要句柄：撤销内容就是卸掉这个工具的行渲染；
   - **工具行内容只有这一条注册路径**：回调式注册（`register_tool_renderer` / kit 的
     `registerToolRenderer` / JS 的 `registerToolRenderer`）已删除，不保留别名。
@@ -1562,8 +1592,11 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
 - **会话运行时 (`agentxx_agent_runtime`) 已提供**：`mountRoot({name, config, mountPlugins, includeCreator})` (返回 `rootId`，被拒为空串，需在容器级时机调，在 `mount` 里调会被拒)、`unmountRoot(rootId)`；`openChannel({rootId, sessionId?, title?, model?, maxQueue?, interruptTimeoutMs?, onEvent})` (返回 `channelId`，被拒为 0)、`closeChannel` / `cancelChannel` / `sendInput(channelId, textOrInput)` / `selectModel` / `respondInterrupt(channelId, interruptId, values)` / `getChannelState` / `getChannelMessages`；`registerTrigger({channelId, topic, policy?, debounceMs?, maxQueue?, delivery?})` / `unregisterTrigger`、`registerTimer({channelId, firstDelayMs, intervalMs?, policy?, input?})` / `unregisterTimer`、`emitEvent(topic, payload)`。`onEvent(ev)` 的 `ev` 是 `{channelId, kind, text?, interruptId?, payload}`，`kind` 取 `ready` / `turn_start` / `delta_text` / `delta_thinking` / `tool_start` / `tool_end` / `gen_status` / `turn_end` / `context_stats` / `input_ack` / `queue_state` / `interrupt` / `interrupt_expired` / `tip` / `error` / `closed`；与后台任务一样在主程序 io 线程收事件、转投 JS 线程后才调脚本（`closed` 是最后一条，到这就释放登记）。`listRuntime()` 返回清单对象 `{roots, triggers, timers}`（`roots[]` 每项带 `rootId` / `name` / `ready` / `configSummary` / `channels[]`）
 - **广播**：`declareBroadcast(decl)` (声明自己的频道，失败给 `false`，`id` 可短名) / `readBroadcast(id)` (没声明、没当前值或已结束都返回 `null`) / `publish` / `subscribe(topic, handler, options?)` (返回订阅 token) / `unsubscribe` / `endBroadcast(id, reason?)`。`options` 可给 `{intervalMs, mode, onEnd}`：`intervalMs`/`mode` 对应表成员的 `options_json`（每个订阅自己的通知频率），`onEnd(reason)` 对应 `subscribe_broadcast_ex` 的流结束回调（老主程序没有该成员时退回普通订阅，脚本收不到结束而已）。同一频道的多个订阅**各收一次**（派发按订阅下标，不再一次派发把所有同频道处理器都调一遍）；agent 与 client 两侧同一套语义。
 - **client 侧脚本 (`agentxx.side === "client"`)**：同一个动态库同时导出 `agentxx_client_plugin_*` 入口，因此脚本可以直接作为 **client 端插件**运行（客户端插件加载器给它一份 JS 实例，桥只暴露 client 侧接口）：
-    - 展示：`showToast(text, level)`、`updateToolDecor(toolCallId, decor)`、`openOverlay({type, title, payload, extra})` / `closeOverlay()`
-    - 声明式界面（与 C++ 插件同一批表，都返回 `Promise<boolean>`）：`registerUiItem({slot, id, data, order})` / `unregisterUiItem(id)`、`registerUiContent({slot, id, title, depict, deps, routes, order, generate})` / `unregisterUiContent(id)`、`pushUiContent(id, doc)`、`updateUiSlot(slot, ids?)`。**工具行内容就是 `slot: "tool"` 的声明项 + 内容**：`data` = `{tool, displayName}`，生成函数的 `ctx` 里是 `agentxx.client.tool.*` 变量，`part === "summary"` 时返回一行文字、否则返回界面文档
+    - 展示：`showToast(text, level)`、`updateToolDecor(toolCallId, decor)`、`openOverlay({type, title, payload, options})` / `closeOverlay()`。
+  `payload` 是字符串或对象（`CUSTOM` 时就是界面文档 `{"broadcasts"?, "data"?, "blocks":[…]}`），
+  `options` 是界面选项（尺寸 / 底栏 / 滚动 / 叠放），不参与求值；
+  `updateToolDecor` 的 `decor` 支持 `{"displayName","summary","data","broadcasts","items"}`（见 §9.6 前的工具渲染一节）。
+    - 声明式界面（与 C++ 插件同一批表，都返回 `Promise<boolean>`）：`registerUiItem({slot, id, data, order})` / `unregisterUiItem(id)`、`registerUiContent({slot, id, title, depict, broadcasts, routes, order, generate})` / `unregisterUiContent(id)`、`pushUiContent(id, doc)`、`updateUiSlot(slot, ids?)`。**工具行内容就是 `slot: "tool"` 的声明项 + 内容**：`data` = `{tool, displayName}`，生成函数的 `ctx.local.tool` 是这次调用的数据（`name` / `args` / `result` / `width` / `state`），`ctx.local.part === "summary"` 时返回一行文字、否则返回界面文档
       ```js
       await agentxx.registerUiItem({
         slot: "tool",
@@ -1573,19 +1606,21 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
       await agentxx.registerUiContent({
         slot: "tool",
         id: "js_hello",
-        deps: [
-          "agentxx.client.tool.args",
-          "agentxx.client.tool.part",
-          "agentxx.client.tool.state",
-        ],
+        // 注册表 = 生成输入（值变化请脚本重新生成）；文档里的表才是绑定用名字
+        broadcasts: { st: "agentxx.client.state" },
         generate: (ctx) =>
-          ctx["agentxx.client.tool.part"] === "summary"
-            ? "greeting " + who
-            : { blocks: [{ kind: "Text", text: "JS Hello" }] },
+          ctx.local.part === "summary"
+            ? "greeting " + (ctx.local.tool.args || "")
+            : {
+                blocks: [
+                  { kind: "Text", text: "JS Hello" },
+                  { kind: "Text", text: { $bind: "st.connState" } },
+                ],
+              },
       });
       ```
-      生成函数可以当场返回，也可以返回 Promise（结果到了再交回）；`pushUiContent` 直接给一份算好的内容，`updateUiSlot` 让主程序按当前变量重新生成
-    - 展示项与工具行一样是"声明项 + 内容"：`registerUiItem({slot, id, data})` + `registerUiContent({slot, id, title, generate})` 注册（`status` / `panel` / `info` / `tool`），之后 `pushUiContent(id, doc)` 推一份算好的、或 `updateUiSlot(slot, [id])` 让主程序按变量重新生成；注销用 `unregisterUiContent(id)` + `unregisterUiItem(id)`。**旧的 `registerStatusItem` / `registerPanel` / `registerInfoSection` 一类全局已删除**
+      生成函数可以当场返回，也可以返回 Promise（结果到了再交回）；`pushUiContent` 直接给一份算好的内容，`updateUiSlot` 让主程序按当前值重新生成
+    - 展示项与工具行一样是"声明项 + 内容"：`registerUiItem({slot, id, data})` + `registerUiContent({slot, id, title, generate})` 注册（`status` / `panel` / `info` / `tool`），之后 `pushUiContent(id, doc)` 推一份算好的、或 `updateUiSlot(slot, [id])` 让主程序按当前值重新生成；注销用 `unregisterUiContent(id)` + `unregisterUiItem(id)`。**旧的 `registerStatusItem` / `registerPanel` / `registerInfoSection` 一类全局已删除**
     - 交互：`registerCommand({name, description, execute})` / `unregisterCommand(name)`（`execute(args)` 同步返回动作 JSON，与 C++ 插件同格式：`{"action":"toast"|"send"|"none",...}`）、`bindAction(targetId, handler)` / `unbindAction(targetId)`（按钮动作，`handler({ownerId, actionId, args})`）、`registerKeybind({keys, description}, fn)` / `unregisterKeybind(h)` / `listKeybinds()`、`setClientTimer({intervalMs, repeat, pauseWhenHidden, ownerId}, fn)` / `cancelClientTimer(h)` / `isRegionVisible(ownerId)`
     - 句柄约定：client 表的句柄是不透明指针，JS 的 number 存不下 —— 桥把它们换成**整数 token**（`JsPluginCtx::clientHandles`），注销/更新用 token；类别不对或已注销一律返回 false，不报错
     - 会话与跨端：`getClientState()`、`sendUserInput(sessionId, text)`、`requestCancel(sessionId)`、`sendPluginData(topic, json)`
@@ -1753,9 +1788,9 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
 
 - **推送时机**：状态真的变化时由 `engine.setChangeHook` 的变更回调（收消息 / 平台状态 /
   通道就绪 / 轮起止 / 模式切换 / 发消息都会触发）推一份；推理中的动画由客户端按 90ms 一帧
-  重绘（见 [ui-layer.md](ui-layer.md) §8.4），插件不再按 120ms 推快照；
+  重绘（见 [ui-layer.md](ui-layer.md) §8.7），插件不再按 120ms 推快照；
 - **晚接入时的补充推送**：client 侧在频道 `agentxx.client.ready` 与
-  `agentxx.client.connection_state`（`connState == "connected"`）时
+  `agentxx.client.state`（`connState == "connected"`）时
   各发一次 `send_plugin_data("agentxx.client.plugin.agentxx_chatbot.refresh")`。上行主题
   由 client 侧写全（client 插件自己那一族），服务端原样发布到 agent 总线，所以 agent 侧订阅的
   就是同一个全名；另订阅主程序约定主题 `agentxx.agent.host.client_attached`，有客户端接上
@@ -3297,11 +3332,11 @@ cmake --build <build> --target agentxx_ggml_selftest
 - 队列每次变化（提交 / 开始执行 / 模型加载完 / 任务结束 / 空闲换出）时，插件在
   `TaskQueue::setChangeHook` 里打一个脏标记，多次变化合并成一次推送；
 - 客户端晚接入：client 侧在 `agentxx.client.ready` 与
-  `agentxx.client.connection_state`（`connected`）时各发一次
+  `agentxx.client.state`（`connected`）时各发一次
   `send_plugin_data("agentxx.client.plugin.agentxx_ggml.refresh")`；agent 侧还订阅
   主程序约定主题 `agentxx.agent.host.client_attached`，有客户端接上就补一份。
 - 推理期间的动画不靠插件推内容：行首的加载动画由客户端按 90ms 一帧重绘
-  （见 [ui-layer.md](ui-layer.md) §8.4），插件只在状态真的变化时推一份快照。
+  （见 [ui-layer.md](ui-layer.md) §8.7），插件只在状态真的变化时推一份快照。
 
 **为什么要在主程序 IO 线程上发布**：插件接口表的 `publish` 是“投到主程序 IO 线程并等它
 执行”的同步调用，而工具执行期间主程序 IO 线程正在等插件交结果——在工具线程上直接发布

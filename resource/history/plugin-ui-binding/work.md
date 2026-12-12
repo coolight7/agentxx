@@ -15,8 +15,9 @@
 - [x] 阶段 4：工具装饰与工具行 —— 装饰记住原文 / 广播表 / `data`，`live` 命中就地重算、
       结果变了才换版本并 `onToolDecorUpdated`；工具行条目记住读的广播，命中后失效重生成，
       进行中的请求作废；远端需求改成每次全量重算
-- [ ] 阶段 5：SDK、能力、文档、示例、全量验证
-- [ ] 阶段 6：列表项 / 表格 / 键值对等非 Item 结构的值绑定
+- [x] 阶段 5：SDK、能力、文档、示例、全量验证
+- [x] 阶段 6：列表项 / 表格 / 键值对等非 Item 结构的值绑定（库侧已在阶段 1 完成，
+      示例与文档随阶段 5 补齐）
 
 ## 每一步要记的内容
 
@@ -280,6 +281,60 @@ agentxx_test --log-level warn tui_surface tui_form boundaries plugin_broadcast
 
 剩下的问题：阶段 5（SDK / 能力 / 文档 / 示例 / 全量验证）与阶段 6（非 Item 值位置已实现，
 只需补示例与文档）。
+
+## 阶段 5：SDK、能力、文档、示例、全量验证
+
+改了哪些文件：
+
+- `client_plugin_kit.h`：`DecorSpec` 加 `broadcasts` / `data`，`setToolDecor` 把它们写进
+  载荷（空对象不写）。`blocksJson` / `showItemsOverlay` 的 `broadcastsJson` / `dataJson`
+  参数与 `ContentSpec.broadcasts` / `ToolRow` 读 `local.tool` 已在阶段 2–3 完成。
+- `example_plugin`（client 侧）：新增两个命令，演示新写法：
+  - `/example_overlay`：`showItemsOverlay` 打开一份绑 `agentxx.client.state` 的弹窗，
+    `data` 里放常量，`local.data` 在表达式里可读；
+  - `/example_decor {"toolCallId":"…"}`：用 `DecorSpec` 给某次工具调用写展开体，
+    绑同一条广播（折叠头不绑定）。
+  两个命令的注册改成共用一个局部 `registerCommand` 协程（原来每个命令重复一段表调用）。
+- 测试（`test_client_plugins.cpp`）：新增第 39 段，用两个命令分别验证弹窗载荷的求值结果
+  与装饰的 `topics.live` / `items`；同时固定一条 `agentxx.client.state` 值，断言才有确定值。
+- 文档（中英同步）：
+  - `docs/zh-cn/design/ui-layer.md` §2 / §8 / §11 / §12.2 与 `docs/en/design/ui-layer.md`
+    对应章节：§8 换成“四个界面 + 五个名字 + `local`/`data` + 重算时机 + 跨端按需转发”；
+  - `docs/zh-cn/design/plugins.md`：客户端广播表（`state` / `regions`）、§9.3 overlay
+    （`options_json`、CUSTOM 载荷、就地更新）、§9.4 `agentxx.client.regions`、工具特化
+    渲染（工具行 `local.tool` 与生成结果里的绑定、装饰载荷与重算）、§9.6 声明式界面
+    （两张 `broadcasts` 表、`local`、JS 桥示例）、两处 `connection_state` → `state`；
+  - `docs/en/design/plugins.md`：广播清单、`ContentSpec.broadcasts`、工具行与装饰两节；
+  - `docs/zh-cn/design/tui.md`：尺寸通知改成 `agentxx.client.regions`；
+  - `AGENTS.md` §3.4：补“四种界面共用一套绑定”、五个名字与 `follow` 一句。
+
+怎么验证的：
+
+```
+cmake --build agent/build/windows-debug --config Debug          # 全量
+pwsh -NoProfile -File agent/script/build_plugins.ps1            # 27 个插件全部 ok
+agentxx_test --log-level warn                                   # 全量
+```
+
+结果：分发 45232 通过 / 6 失败；`client_plugins` 1095 / 0（新增第 39 段 14 条断言）、
+`boundaries` 22 / 0。6 条失败与本任务无关（已逐条核到具体提交）：
+
+- `ui_snapshot` 2 条：`form_controls` 基线是 2026-10-06 的，`ui_components.cpp` 在
+  2026-12-09 的 `f6a00194`（按钮位置）改了布局，基线没重生；
+- `share_store` 1 条 + `input_delivery` 3 条的同一原因：今天的 `650930ad` 把提示文本里的
+  id 包上了反引号（`` ID `call:1` ``），测试里的期望字符串与 `shareStoreIdsInText()`
+  解析还是旧格式。
+
+阶段 6（非 Item 值位置）：库侧在阶段 1 已实现（`ListItem` / `TableColumn` / `TableCell` /
+`KeyValuePair` / `MenuItem` / `TreeNode` 各带 `binds`，解析 / 回写 / 求值 / 依赖收集
+成对），库测试覆盖；本轮在 `ui-layer.md` §8.2 写清“这些位置同样能写 `$bind`”。
+
+剩下的问题：
+
+- 手工验收（TUI 里每秒变一次的数字、Esc 后不再更新、连续点击不丢）需要交互终端，
+  本次没做；自动化侧由 `client_plugins` 与 `tui_surface` 覆盖。
+- 上面 6 条失败建议各自单独修：重生 `form_controls` 基线；把两处测试的期望字符串与
+  解析函数跟上反引号格式。
 
 ## momoxx 侧（另仓，本仓库只留约定）
 
