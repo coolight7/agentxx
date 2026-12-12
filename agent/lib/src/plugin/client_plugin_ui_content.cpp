@@ -145,8 +145,7 @@ const char* uiReasonOf(int32_t rc) {
 /// - `called` 与调用方共享: 回调里已经把本对象释放了, 调用方只能看这个标记
 struct ToolContentDoneState {
     PluginxxOperatorNotify             outer{};
-    bool                               summary = false;
-    std::shared_ptr<std::atomic<bool>> called  = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<std::atomic<bool>> called = std::make_shared<std::atomic<bool>>(false);
 };
 
 } // namespace
@@ -247,24 +246,28 @@ bool ClientPluginManager::topicsContain(
     return std::find(topics.begin(), topics.end(), id) != topics.end();
 }
 
-void ClientPluginManager::retainRemoteTopics(const std::vector<std::string>& topics) {
-    for (const auto& id : topics) {
-        if (!id.empty()) {
-            ++watchDemand_[id];
+void ClientPluginManager::rebuildWatchDemand() {
+    // 四种界面读到的广播并成一张表: overlay / 内容（含生成输入） / 装饰 / 工具行
+    std::vector<std::string> topics;
+    if (uiOverlay_) {
+        appendTopics(topics, uiOverlay_->topics.all);
+    }
+    for (const auto& [fullId, contentTopics] : contentTopics_) {
+        (void)fullId;
+        appendTopics(topics, contentTopics.all);
+    }
+    {
+        std::lock_guard<std::mutex> lock(uiMutex_);
+        for (const auto& decor : uiRegistry_->toolDecors) {
+            appendTopics(topics, decor.topics.all);
         }
     }
-    syncBroadcastWatch();
-}
-
-void ClientPluginManager::releaseRemoteTopics(const std::vector<std::string>& topics) {
-    for (const auto& id : topics) {
-        const auto it = watchDemand_.find(id);
-        if (it == watchDemand_.end()) {
-            continue;
-        }
-        if (--it->second <= 0) {
-            watchDemand_.erase(it);
-        }
+    if (toolRenderCache_) {
+        toolRenderCache_->appendTopics(topics);
+    }
+    watchDesired_.clear();
+    for (auto& id : topics) {
+        watchDesired_.insert(std::move(id));
     }
     syncBroadcastWatch();
 }
@@ -273,11 +276,10 @@ void ClientPluginManager::syncBroadcastWatch() {
     if (!uiAdapter_) {
         return;
     }
-    auto registry = broadcasts();
+    auto                     registry = broadcasts();
     std::vector<std::string> watch;
-    std::vector<std::string> unwatch;
-    for (const auto& [id, count] : watchDemand_) {
-        if (count <= 0 || watchSent_.contains(id)) {
+    std::vector<std::string> unwatch;    for (const auto& id : watchDesired_) {
+        if (watchSent_.contains(id)) {
             continue;
         }
         // 本端自己发的（client 族）不向远端要
@@ -292,8 +294,7 @@ void ClientPluginManager::syncBroadcastWatch() {
         watch.push_back(id);
     }
     for (auto it = watchSent_.begin(); it != watchSent_.end();) {
-        const auto demand = watchDemand_.find(*it);
-        if (demand == watchDemand_.end() || demand->second <= 0) {
+        if (!watchDesired_.contains(*it)) {
             unwatch.push_back(*it);
             it = watchSent_.erase(it);
         } else {
@@ -325,23 +326,16 @@ void ClientPluginManager::refreshContentTopics(pluginxx::host::UiContent& conten
     }
     // 生成输入虽然不靠 `follow` 控制触发, 但值变化要能让插件重算, 也算进 all
     appendTopics(topics.all, topics.input);
-    // 远端需求: 旧集合先退, 新集合再要（内容重新注册 / 推送后依赖可能变了）
-    const auto old = contentTopics_.find(content.fullId);
-    if (old != contentTopics_.end()) {
-        releaseRemoteTopics(old->second.all);
-    }
     contentTopics_[content.fullId] = std::move(topics);
-    retainRemoteTopics(contentTopics_[content.fullId].all);
+    // 依赖换了一批: 需求集合全量重算（远端才有名字可要）
+    rebuildWatchDemand();
 }
 
 void ClientPluginManager::forgetContentTopics(std::string_view fullId) {
-    const auto it = contentTopics_.find(fullId);
-    if (it == contentTopics_.end()) {
+    if (contentTopics_.erase(std::string{fullId}) == 0) {
         return;
     }
-    const auto topics = it->second;
-    contentTopics_.erase(it);
-    releaseRemoteTopics(topics.all);
+    rebuildWatchDemand();
 }
 
 std::string ClientPluginManager::clientUiContextJson(const pluginxx::host::UiContent& content) {
@@ -371,17 +365,36 @@ std::string ClientPluginManager::toolUiContextJson(
         const auto value = uiVariables().read(dep);
         ctx[dep]         = value ? *value : Json{};
     }
-    // 参数与结果保持原文文本 (`argsJson` / `resultText`): 生成函数与 kit 都按文本读
-    Json tool = Json::object();
-    tool["name"]   = scope.toolName;
-    tool["args"]   = scope.argsJson;
-    tool["result"] = scope.resultText;
-    tool["width"]  = scope.width;
-    tool["state"]  = !scope.finished ? "running" : (scope.error ? "error" : "finished");
     ctx["local"] = UiScope::tool(binding.plugin, scope.toolCallId, scope.summary ? "summary" : "body",
-                                  std::move(tool), Json::object())
+                                  toolLocalJson(
+                                      scope.toolName,
+                                      scope.argsJson,
+                                      scope.resultText,
+                                      scope.finished,
+                                      scope.error,
+                                      scope.width
+                                  ),
+                                  Json::object())
                         .toJson();
     return ctx.dump();
+}
+
+utilxx_base::Json ClientPluginManager::toolLocalJson(
+    std::string_view toolName,
+    std::string_view argsJson,
+    std::string_view resultText,
+    bool             finished,
+    bool             error,
+    int              width
+) {
+    // 参数与结果保持原文文本 (`argsJson` / `resultText`): 生成函数与 kit 都按文本读
+    Json tool     = Json::object();
+    tool["name"]   = toolName;
+    tool["args"]   = argsJson;
+    tool["result"] = resultText;
+    tool["width"]  = width;
+    tool["state"]  = !finished ? "running" : (error ? "error" : "finished");
+    return tool;
 }
 
 void ClientPluginManager::publishUiContentSnapshot() {
@@ -1295,7 +1308,6 @@ int32_t ClientPluginManager::toolContentRender(
 
     auto*                   state = new ToolContentDoneState();
     state->outer                  = *notify;
-    state->summary                = summary;
     auto                    called = state->called;
     PluginxxOperatorNotify  forward{&ClientPluginManager::toolContentDone, state};
     const PluginxxStringView ctxView{contextJson.data(), static_cast<uint64_t>(contextJson.size())};
@@ -1337,27 +1349,11 @@ void PLUGINXX_CALL ClientPluginManager::toolContentDone(
         return;
     }
     state->called->store(true, std::memory_order_release);
+    // 原文交给 client io 线程: 那里按 `local.tool` 求值（静态生成器也能写绑定）
+    // 再折成折叠头一行 / 展开体块数组
     std::string text;
     if (status == PLUGINXX_OPERATOR_OK && payload != nullptr && payload->data != nullptr) {
-        const std::string_view raw{payload->data, static_cast<size_t>(payload->size)};
-        const Json             parsed = parseSafe(raw);
-        // 生成函数按内容约定交回 `{"json": <文档>}`; 裸文档也接受
-        const Json doc = (parsed.is_object() && parsed.contains("json")) ? parsed["json"] : parsed;
-        if (state->summary) {
-            // 折叠头只要一行: 取内容的纯文本
-            std::string plain = pluginxx::ui::plainTextJson(doc);
-            if (const auto nl = plain.find('\n'); nl != std::string::npos) {
-                plain.resize(nl);
-            }
-            text = std::move(plain);
-        } else if (doc.is_array()) {
-            text = doc.dump();
-        } else if (doc.is_object()) {
-            const auto it = doc.find("blocks");
-            if (it != doc.end() && it->is_array()) {
-                text = it->dump();
-            }
-        }
+        text.assign(payload->data, static_cast<size_t>(payload->size));
     }
     const PluginxxStringView view{text.data(), static_cast<uint64_t>(text.size())};
     if (state->outer.done != nullptr) {

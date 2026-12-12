@@ -602,6 +602,49 @@ public:
         return watchRequested_;
     }
 
+    /// 工具装饰更新信号（按 toolCallId 逐个记）
+    void onToolDecorUpdated(const std::string& toolCallId) override {
+        std::lock_guard<std::mutex> lock(m_);
+        ++toolDecorUpdated_;
+        lastDecorToolCallId_ = toolCallId;
+        decorUpdatedIds_.push_back(toolCallId);
+    }
+
+    /// 工具行结果更新信号
+    void onToolRenderUpdated(
+        const std::string& toolCallId,
+        const std::string& /*toolName*/
+    ) override {
+        std::lock_guard<std::mutex> lock(m_);
+        ++toolRenderUpdated_;
+        lastRenderToolCallId_ = toolCallId;
+    }
+
+    int toolDecorUpdated() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return toolDecorUpdated_;
+    }
+
+    std::string lastDecorToolCallId() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return lastDecorToolCallId_;
+    }
+
+    std::vector<std::string> decorUpdatedIds() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return decorUpdatedIds_;
+    }
+
+    int toolRenderUpdated() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return toolRenderUpdated_;
+    }
+
+    std::string lastRenderToolCallId() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return lastRenderToolCallId_;
+    }
+
     int watchCallCount() const {
         std::lock_guard<std::mutex> lock(m_);
         return watchCallCount_;
@@ -729,6 +772,11 @@ private:
     int                overlayCloseCount_     = 0;
     int                overlayUpdateCount_    = 0;
     int                watchCallCount_        = 0;
+    int                toolDecorUpdated_      = 0;
+    int                toolRenderUpdated_     = 0;
+    std::string        lastDecorToolCallId_;
+    std::string        lastRenderToolCallId_;
+    std::vector<std::string> decorUpdatedIds_;
     std::vector<std::string>   lastWatch_;
     std::vector<std::string>   lastUnwatch_;
     std::set<std::string>      watchRequested_;
@@ -1030,6 +1078,50 @@ void PLUGINXX_CALL testToolRowGenerate(
     doc["blocks"] = utilxx_base::Json::array({block});
     utilxx_base::Json body = utilxx_base::Json::object();
     body["json"]           = doc;
+    const std::string        payload = body.dump();
+    const PluginxxStringView view{payload.data(), payload.size()};
+    notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, &view);
+}
+
+/// 工具行内容: 生成结果里带 `broadcasts` + `$bind`（静态生成器也能写绑定）
+///
+/// - 折叠头与展开体交回同一份文档, 区别只是主程序取纯文本还是取块数组；
+/// - `delayMs` 用于"结果还没到就被失效"的用例。
+struct ToolRowBindProbe {
+    std::atomic<int> calls{0};
+    int              delayMs = 0;
+    std::string      topic; ///< 绑定的广播 id
+    std::string      field; ///< 读它的哪个字段（`value` 等）
+};
+
+void PLUGINXX_CALL testToolRowBindGenerate(
+    const PluginxxHost*           /*host*/,
+    const PluginxxStringView*     /*ctx*/,
+    void*                         ud,
+    const PluginxxOperatorNotify* notify,
+    PluginxxString*               /*error_out*/
+) {
+    auto* probe = static_cast<ToolRowBindProbe*>(ud);
+    if (probe == nullptr || notify == nullptr || notify->done == nullptr) {
+        return;
+    }
+    if (probe->delayMs > 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{probe->delayMs});
+    }
+    ++probe->calls;
+    utilxx_base::Json bind = utilxx_base::Json::object();
+    bind["expr"]           = std::string{"vol."} + probe->field;
+    utilxx_base::Json text  = utilxx_base::Json::object();
+    text["$bind"]          = bind;
+    utilxx_base::Json block = utilxx_base::Json::object();
+    block["kind"]          = "Text";
+    block["text"]          = text;
+    utilxx_base::Json doc    = utilxx_base::Json::object();
+    doc["broadcasts"]        = utilxx_base::Json::object();
+    doc["broadcasts"]["vol"] = probe->topic;
+    doc["blocks"]            = utilxx_base::Json::array({block});
+    utilxx_base::Json body   = utilxx_base::Json::object();
+    body["json"]             = doc;
     const std::string        payload = body.dump();
     const PluginxxStringView view{payload.data(), payload.size()};
     notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, &view);
@@ -6352,6 +6444,298 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 mgr->notifyOverlayDismissed("example_plugin");
             }
         }
+    }
+
+    // ---- 37. 工具装饰: 绑定广播后就地重算（不重开、结果不变不通知） ----
+    {
+        auto decorInst = co_await mgr->loadNativeAsync(findExamplePluginPath());
+        XX_TEST_EXPECT_TRUE(decorInst != nullptr);
+        if (decorInst) {
+            auto       decorHost = decorInst->hostView();
+            const auto ui        = agentxx::plugin::ClientIfaces::query(decorHost).ui;
+            XX_TEST_EXPECT_TRUE(ui != nullptr && ui->update_tool_decor != nullptr);
+            if (ui && ui->update_tool_decor) {
+                const std::string vol   = "plugin.example_plugin.volume";
+                const std::string scale = "plugin.example_plugin.scale";
+                const std::string muted = "plugin.example_plugin.muted";
+                mgr->publishClientChannelValue(vol, R"({"value":10})");
+                mgr->publishClientChannelValue(scale, R"({"value":1})");
+                mgr->publishClientChannelValue(muted, R"({"value":5})");
+
+                // A 读 vol, B 读 scale: 两次调用的装饰互不影响
+                const std::string decorA = R"JSON({
+                    "displayName": "Volume",
+                    "summary": "vol",
+                    "broadcasts": { "vol": "plugin.example_plugin.volume" },
+                    "data": { "cid": "living-room" },
+                    "items": [
+                        { "kind": "Text", "text": { "$bind": "vol.value" } },
+                        { "kind": "Text", "text": { "$bind": "local.data.cid" } }
+                    ]
+                })JSON";
+                const std::string decorB = R"JSON({
+                    "broadcasts": { "scale": "plugin.example_plugin.scale" },
+                    "items": [ { "kind": "Text", "text": { "$bind": "scale.value" } } ]
+                })JSON";
+                XX_TEST_EXPECT_EQ(uiUpdateToolDecor(decorHost, ui, "call_decor_a", decorA), 0);
+                XX_TEST_EXPECT_EQ(uiUpdateToolDecor(decorHost, ui, "call_decor_b", decorB), 0);
+
+                uint64_t versionA = 0;
+                uint64_t versionB = 0;
+                {
+                    // 注册时就按当前值求值一次; 原文留着（重算用它，不拿上次结果当输入）
+                    auto reg = mgr->uiRegistrySnapshot();
+                    for (const auto& d : reg->toolDecors) {
+                        if (d.toolCallId == "call_decor_a") {
+                            versionA = d.version;
+                            XX_TEST_EXPECT_EQ(d.items.size(), size_t{2});
+                            XX_TEST_EXPECT_EQ(
+                                d.items[0]["text"].get<std::string>(),
+                                std::string{"10"}
+                            );
+                            XX_TEST_EXPECT_EQ(
+                                d.items[1]["text"].get<std::string>(),
+                                std::string{"living-room"}
+                            );
+                            XX_TEST_EXPECT_TRUE(d.rawItems[0]["text"].is_object());
+                            XX_TEST_EXPECT_EQ(
+                                d.topics.live,
+                                std::vector<std::string>{vol}
+                            );
+                        }
+                        if (d.toolCallId == "call_decor_b") {
+                            versionB = d.version;
+                            XX_TEST_EXPECT_EQ(
+                                d.topics.live,
+                                std::vector<std::string>{scale}
+                            );
+                        }
+                    }
+                }
+                XX_TEST_EXPECT_TRUE(versionA != 0 && versionB != 0);
+
+                // 广播命中: 只重算 A 一次并通知界面, B 不动
+                int before = adapter->toolDecorUpdated();
+                mgr->publishClientChannelValue(vol, R"({"value":42})");
+                XX_TEST_EXPECT_EQ(adapter->toolDecorUpdated(), before + 1);
+                XX_TEST_EXPECT_EQ(adapter->lastDecorToolCallId(), std::string{"call_decor_a"});
+                {
+                    auto reg = mgr->uiRegistrySnapshot();
+                    for (const auto& d : reg->toolDecors) {
+                        if (d.toolCallId == "call_decor_a") {
+                            XX_TEST_EXPECT_EQ(
+                                d.items[0]["text"].get<std::string>(),
+                                std::string{"42"}
+                            );
+                            XX_TEST_EXPECT_TRUE(d.version != versionA);
+                        }
+                        if (d.toolCallId == "call_decor_b") {
+                            XX_TEST_EXPECT_EQ(d.version, versionB);
+                        }
+                    }
+                }
+
+                // 值没变: 求值结果相同 → 不通知界面
+                before = adapter->toolDecorUpdated();
+                mgr->publishClientChannelValue(vol, R"({"value":42})");
+                XX_TEST_EXPECT_EQ(adapter->toolDecorUpdated(), before);
+
+                // 另一条广播只叫醒 B
+                mgr->publishClientChannelValue(scale, R"({"value":7})");
+                XX_TEST_EXPECT_EQ(adapter->toolDecorUpdated(), before + 1);
+                XX_TEST_EXPECT_EQ(adapter->lastDecorToolCallId(), std::string{"call_decor_b"});
+
+                // 界面渲染路径读的是求值后的 items
+                {
+                    auto reg   = mgr->uiRegistrySnapshot();
+                    auto cache = mgr->toolRenderCache();
+                    auto shown = agentxx::plugin::renderClientToolExpanded(
+                        reg.get(),
+                        cache.get(),
+                        "call_decor_a",
+                        "demo_tool",
+                        "{}",
+                        "",
+                        true,
+                        false,
+                        80
+                    );
+                    XX_TEST_EXPECT_TRUE(shown.isDecor);
+                    XX_TEST_EXPECT_EQ(
+                        shown.items[0]["text"].get<std::string>(),
+                        std::string{"42"}
+                    );
+                }
+
+                // `follow: false`: 这条广播不触发重算（但仍在 all 里, 取值不冻结）
+                const std::string decorC = R"JSON({
+                    "broadcasts": { "vol": "plugin.example_plugin.muted" },
+                    "items": [ { "kind": "Text", "text": {
+                        "$bind": { "expr": "vol.value", "follow": false }
+                    } } ]
+                })JSON";
+                XX_TEST_EXPECT_EQ(uiUpdateToolDecor(decorHost, ui, "call_decor_c", decorC), 0);
+                {
+                    auto reg = mgr->uiRegistrySnapshot();
+                    for (const auto& d : reg->toolDecors) {
+                        if (d.toolCallId != "call_decor_c") {
+                            continue;
+                        }
+                        XX_TEST_EXPECT_TRUE(d.topics.live.empty());
+                        XX_TEST_EXPECT_EQ(d.topics.all, std::vector<std::string>{muted});
+                    }
+                }
+                before = adapter->toolDecorUpdated();
+                mgr->publishClientChannelValue(muted, R"({"value":6})");
+                XX_TEST_EXPECT_EQ(adapter->toolDecorUpdated(), before);
+
+                // 撤销装饰后不再被叫醒
+                XX_TEST_EXPECT_EQ(
+                    uiUpdateToolDecor(decorHost, ui, "call_decor_a", std::string{}),
+                    0
+                );
+                before = adapter->toolDecorUpdated();
+                mgr->publishClientChannelValue(vol, R"({"value":123})");
+                XX_TEST_EXPECT_EQ(adapter->toolDecorUpdated(), before);
+            }
+        }
+        XX_TEST_EXPECT_TRUE(
+            co_await mgr->unloadAsync("example_plugin", std::chrono::seconds{5})
+        );
+    }
+
+    // ---- 38. 工具行: 结果带绑定 → 广播命中后失效并重新生成 ----
+    {
+        auto rowInst = co_await mgr->loadNativeAsync(findExamplePluginPath());
+        XX_TEST_EXPECT_TRUE(rowInst != nullptr);
+        if (rowInst) {
+            const std::string vol = "plugin.example_plugin.volume";
+            mgr->publishClientChannelValue(vol, R"({"value":10})");
+
+            ToolRowBindProbe probe;
+            probe.topic = vol;
+            probe.field = "value";
+
+            const std::string rowId  = "bind_tool_row";
+            const std::string slot   = "tool";
+            const std::string rowData = R"({"tool":"bind_tool","displayName":"Bind"})";
+            const std::string deps    = "[]";
+            PluginxxUiEntrySpec entry{};
+            entry.version     = 1;
+            entry.struct_size = sizeof(PluginxxUiEntrySpec);
+            entry.item_id     = PluginxxStringView{rowId.data(), rowId.size()};
+            entry.type        = PluginxxStringView{slot.data(), slot.size()};
+            entry.data_json   = PluginxxStringView{rowData.data(), rowData.size()};
+            XX_TEST_EXPECT_EQ(mgr->registerUiEntry(rowInst.get(), &entry), PLUGINXX_RESULT_OK);
+
+            PluginxxUiContentSpec rowSpec{};
+            rowSpec.version     = 1;
+            rowSpec.struct_size = sizeof(PluginxxUiContentSpec);
+            rowSpec.id          = PluginxxStringView{rowId.data(), rowId.size()};
+            rowSpec.slot        = PluginxxStringView{slot.data(), slot.size()};
+            rowSpec.deps_json   = PluginxxStringView{deps.data(), deps.size()};
+            rowSpec.generate    = &testToolRowBindGenerate;
+            rowSpec.user_data   = &probe;
+            XX_TEST_EXPECT_EQ(mgr->registerUiContent(rowInst.get(), &rowSpec), PLUGINXX_RESULT_OK);
+
+            auto         cache  = mgr->toolRenderCache();
+            const std::string callId = "tool_row_bind_1";
+            const auto part = agentxx::plugin::ClientToolRenderPart::Collapsed;
+            const std::string key = agentxx::plugin::ClientToolRenderRequest::keyFor(
+                callId,
+                "bind_tool",
+                part
+            );
+            const uint64_t runningHash = agentxx::plugin::ClientToolRenderRequest::hashInputs(
+                "bind_tool",
+                "{}",
+                "",
+                false,
+                false,
+                70
+            );
+            const uint64_t doneHash = agentxx::plugin::ClientToolRenderRequest::hashInputs(
+                "bind_tool",
+                "{}",
+                "done",
+                true,
+                false,
+                70
+            );
+            const auto renderOnce = [&]() -> asio::awaitable<
+                std::shared_ptr<const agentxx::plugin::ClientToolRenderEntry>> {
+                agentxx::plugin::ClientToolRenderRequest req;
+                req.toolCallId = callId;
+                req.toolName   = "bind_tool";
+                req.argsJson   = "{}";
+                req.part       = part;
+                req.maxWidth   = 70;
+                mgr->requestToolRender(req);
+                for (int i = 0; i < 500 && !cache->lookup(key, runningHash); ++i) {
+                    co_await sleepMs(1);
+                }
+                co_return cache->lookup(key, runningHash);
+            };
+
+            const auto first = co_await renderOnce();
+            XX_TEST_EXPECT_TRUE(first != nullptr);
+            if (first) {
+                XX_TEST_EXPECT_EQ(first->text, std::string{"10"});
+                XX_TEST_EXPECT_EQ(first->toolCallId, callId);
+                XX_TEST_EXPECT_EQ(first->toolName, std::string{"bind_tool"});
+                // 条目记住读的广播（`follow` 默认 true）
+                XX_TEST_EXPECT_EQ(first->topics.live, std::vector<std::string>{vol});
+            }
+
+            // 广播命中: 条目失效 + 通知界面重绘（界面下一帧重新请求生成）
+            const int renderBefore = adapter->toolRenderUpdated();
+            mgr->publishClientChannelValue(vol, R"({"value":77})");
+            XX_TEST_EXPECT_EQ(adapter->toolRenderUpdated(), renderBefore + 1);
+            XX_TEST_EXPECT_EQ(adapter->lastRenderToolCallId(), callId);
+            XX_TEST_EXPECT_TRUE(cache->lookup(key, runningHash) == nullptr);
+
+            // 再请求一次: 拿到新值
+            const auto second = co_await renderOnce();
+            XX_TEST_EXPECT_TRUE(second != nullptr);
+            if (second) {
+                XX_TEST_EXPECT_EQ(second->text, std::string{"77"});
+            }
+
+            // 进行中的请求作废: 结果还没回来就失效 → 晚到的那份被丢掉
+            probe.delayMs = 120;
+            agentxx::plugin::ClientToolRenderRequest slowReq;
+            slowReq.toolCallId = callId;
+            slowReq.toolName   = "bind_tool";
+            slowReq.argsJson   = "{}";
+            slowReq.resultText = "done";
+            slowReq.part       = part;
+            slowReq.isFinished = true;
+            slowReq.maxWidth   = 70;
+            mgr->requestToolRender(slowReq);
+            for (int i = 0; i < 500 && !mgr->toolRenderInFlight(key, doneHash); ++i) {
+                co_await sleepMs(1);
+            }
+            XX_TEST_EXPECT_TRUE(mgr->toolRenderInFlight(key, doneHash));
+            mgr->publishClientChannelValue(vol, R"({"value":88})");
+            for (int i = 0; i < 800 && mgr->toolRenderInFlight(key, doneHash); ++i) {
+                co_await sleepMs(1);
+            }
+            XX_TEST_EXPECT_FALSE(mgr->toolRenderInFlight(key, doneHash));
+            XX_TEST_EXPECT_TRUE(cache->lookup(key, doneHash) == nullptr);
+            probe.delayMs = 0;
+
+            XX_TEST_EXPECT_EQ(
+                mgr->unregisterUiContent(rowInst.get(), rowId),
+                PLUGINXX_RESULT_OK
+            );
+            XX_TEST_EXPECT_EQ(
+                mgr->unregisterUiEntry(rowInst.get(), rowId),
+                PLUGINXX_RESULT_OK
+            );
+        }
+        XX_TEST_EXPECT_TRUE(
+            co_await mgr->unloadAsync("example_plugin", std::chrono::seconds{5})
+        );
     }
 
     co_return TestResult{g_client_plugin_passed, g_client_plugin_failed};

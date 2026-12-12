@@ -12,7 +12,9 @@
       内容状态按 `ContentHub` 形状、能力段字段（`values.*` / `slots.*`）、
       生成输入（注册的 `broadcasts`）触发重生成、`minIntervalMs` 生效；agent 端广播按需代理
       （`broadcast_watch`、端点登记与初值、声明回调、重连重发、退订）
-- [ ] 阶段 4：工具装饰与工具行 —— 依赖记录、版本失效、重新生成
+- [x] 阶段 4：工具装饰与工具行 —— 装饰记住原文 / 广播表 / `data`，`live` 命中就地重算、
+      结果变了才换版本并 `onToolDecorUpdated`；工具行条目记住读的广播，命中后失效重生成，
+      进行中的请求作废；远端需求改成每次全量重算
 - [ ] 阶段 5：SDK、能力、文档、示例、全量验证
 - [ ] 阶段 6：列表项 / 表格 / 键值对等非 Item 结构的值绑定
 
@@ -206,6 +208,78 @@ pwsh -NoProfile -File agent/script/build_plugins.ps1     # 插件跟着 kit 头�
   表），注册当时为空。
 
 剩下的问题：工具装饰与工具行还没有接 `live` 集合的失效重算（阶段 4）。
+
+## 阶段 4：工具装饰与工具行
+
+改了哪些文件：
+
+- `client_plugin_manager.h`：`ClientToolDecor` 加 `rawItems`（插件给的原文）、`items`
+  （求值后的展开体）、`broadcasts`、`data`、`topics`；`ClientToolRenderEntry` 加
+  `toolCallId` / `toolName` / `topics`；`ClientToolRenderCache` 加 `invalidateTopic()`、
+  `appendTopics()`、`stale_`；`UiBindTopics`（库的 `BindTopics` 加一个生成输入集合）
+  取代原来的私有 `ContentTopics`；`ContentTopics` 改成它的别名；新增
+  `refreshToolDecor()` / `refreshToolRows()` / `rebuildWatchDemand()` 与 `watchDesired_`、
+  `toolLocalJson()`。
+- `client_plugin_manager.cpp`：
+  - `updateToolDecor()`：读 `data` / `broadcasts`，注册时按当前值求值一次，记 `topics`
+    （`rawItems` 留原文，重算不拿上次结果当输入）；删除时同样重算需求集合；
+    顺手修了“实例注册信息同步”复用了 `replaced` 变量导致可能不补记录的问题。
+  - `onBroadcastChanged()`：新增装饰与工具行两段（overlay 与内容之间），
+    `refreshToolDecor()` 命中 `live` 才重算、求值结果不同才换版本并逐个通知；
+    `refreshToolRows()` 掉缓存条目后通知界面重新请求。
+  - `performToolRender()`：请求对象改成 `shared_ptr<const T>`（收尾求值要读
+    `local.tool`，不在两处各拷一份大段文本）；收尾时先按 `{}`/`{json,data}` 两种形态
+    解析结果，文档形态按 `UiScope::tool()` + 文档 `broadcasts` 求值一次并记下 `topics`，
+    再折成折叠头一行（`plainTextJson` 首行）或展开体块数组；写入后重算远端需求。
+  - overlay 四处登记变化、`detachDomainRegistrations()` 改成调 `rebuildWatchDemand()`。
+- `client_plugin_ui_content.cpp`：`toolContentDone()` 不再扁平化，改为把原文交给 io 线程
+  （绑定求值只能在那里做）；`toolUiContextJson()` 与工具行求值共用 `toolLocalJson()`；
+  `retainRemoteTopics` / `releaseRemoteTopics` + 计数表删掉，换成
+  `rebuildWatchDemand()`（扫 overlay / 内容 / 装饰 / 工具行），`syncBroadcastWatch()`
+  改成与 `watchDesired_` 求差集。
+- `tui_plugin_adapter.h`：`onToolDecorUpdated` → `requestRedraw()`（消息块缓存键含装饰版本号）。
+- 测试（`test_client_plugins.cpp`）：Mock 适配器补 `onToolDecorUpdated` / `onToolRenderUpdated`
+  计数；新增 `testToolRowBindGenerate`（生成结果带 `broadcasts` + `$bind`，带可选延迟）；
+  新增两段用例（装饰 / 工具行）。
+
+怎么验证的：
+
+```
+cmake --build agent/build/windows-debug --config Debug --target agentxx_lib_repo
+cmake --build agent/build/windows-debug --config Debug --target agentxx_client_repo
+cmake --build agent/build/windows-debug --config Debug --target agentxx_test_repo
+agentxx_test --log-level warn client_plugins
+agentxx_test --log-level warn tui_surface tui_form boundaries plugin_broadcast
+```
+
+结果：`client_plugins` 1081 / 0（新增 47 条断言）、`tui_surface` 856 / 0、`tui_form` 83 / 0、
+`plugin_broadcast` 113 / 0、`boundaries` 22 / 0。新用例覆盖：
+
+- 装饰注册时就求值（`items` 是当前值、`rawItems` 仍是带 `$bind` 的原文、`topics.live` 只含
+  自己读的广播）；
+- 广播命中只重算命中的那份并通知一次（另一份版本号不变）；值不变不通知；
+- `follow: false` 不触发重算，但 `all` 里仍有它（远端仍给当前值）；
+- 撤销装饰后不再被叫醒；界面渲染路径读的是求值后的 `items`；
+- 工具行文档带绑定：折叠头内容 = 当前广播值，条目 `topics.live` 记下名字；广播命中后
+  条目消失 + `onToolRenderUpdated` 一次，再次请求拿到新值；
+- 进行中的请求作废：结果未回就失效，晚到的那份不写进缓存。
+
+与计划不一致：
+
+- 计划里叫 `allTopics` / `liveTopics` 与 `invalidate(key)`，实现上叫 `topics.all` /
+  `topics.live` 与 `invalidateTopic(id)`（按广播名失效：界面只知道名字，不需要自己算键）。
+- 计划写“按 topic 计数”维护远端需求；实现改成每次全量重算（`rebuildWatchDemand()`）。
+  四种界面的涨消来自很多处，计数容易漏减；内容、装饰、工具行条目数量都在几十量级，
+  扫描一遍的开销可以忽略。
+- 工具行结果的扁平化从插件线程（`toolContentDone`）挪到了 io 线程（`performToolRender`
+  的收尾）：只有那里能拿到管理器与当前广播值，而绑定求值必须在写缓存前做。“没内容”的
+  判定口径没变（折叠头取纯文本、展开体取块数组）。
+- `ClientToolRenderCache::stale_` 只对“已有条目、又有新请求在跑”的键生效：
+  首次渲染还没回来时没有条目，也就没有依赖可判断，晚到的结果仍然上屏
+  （下一条广播到达后再失效）。
+
+剩下的问题：阶段 5（SDK / 能力 / 文档 / 示例 / 全量验证）与阶段 6（非 Item 值位置已实现，
+只需补示例与文档）。
 
 ## momoxx 侧（另仓，本仓库只留约定）
 

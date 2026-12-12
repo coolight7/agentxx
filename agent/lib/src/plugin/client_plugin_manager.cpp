@@ -15,6 +15,7 @@
 #include "pluginxx/host/table_op.h"
 #include "pluginxx/runtime/driver.h"
 #include "pluginxx/runtime/op_driver.h"
+#include "pluginxx/ui/parse.h"
 #include "utilxx_base/container_util.h"
 
 #include "agentxx/agent/io/wire_protocol.h"
@@ -1045,8 +1046,13 @@ uint64_t ClientToolRenderCache::version(const std::string& key) const {
 
 std::shared_ptr<const ClientToolRenderEntry>
     ClientToolRenderCache::store(ClientToolRenderEntry entry) {
-    auto snapshot = std::make_shared<const ClientToolRenderEntry>(std::move(entry));
+    auto snapshot = std::make_shared<const ClientToolRenderEntry>(entry);
     std::lock_guard<std::mutex> lock(mutex_);
+    // 广播已经让这个键失效了: 丢掉这份晚到的结果, 界面下一帧会再请求
+    if (stale_.erase(snapshot->key) > 0) {
+        ++versions_[snapshot->key];
+        return snapshot;
+    }
     // 首次写入 (含淘汰后重写) 才登记顺序; 已有版本记录的键保留原顺序位置
     if (versions_.find(snapshot->key) == versions_.end()) {
         order_.push_back(snapshot->key);
@@ -1055,6 +1061,28 @@ std::shared_ptr<const ClientToolRenderEntry>
     entries_[snapshot->key] = snapshot;
     evictLocked();
     return snapshot;
+}
+
+std::vector<std::pair<std::string, std::string>>
+    ClientToolRenderCache::invalidateTopic(std::string_view id) {
+    std::vector<std::pair<std::string, std::string>> dropped;
+    const std::string                                topic{id};
+    std::lock_guard                                  lock(mutex_);
+    for (auto it = entries_.begin(); it != entries_.end();) {
+        const auto& live = it->second->topics.live;
+        if (std::find(live.begin(), live.end(), topic) != live.end()) {
+            dropped.emplace_back(it->second->toolCallId, it->second->toolName);
+            ++versions_[it->first]; // 版本号变化驱动界面重建并重新请求
+            // 有未完成的请求时把它标成过期: 结果到了直接丢掉
+            if (pending_.contains(it->first)) {
+                stale_.insert(it->first);
+            }
+            it = entries_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return dropped;
 }
 
 void ClientToolRenderCache::invalidatePlugin(std::string_view plugin) {
@@ -1085,6 +1113,18 @@ void ClientToolRenderCache::clear() {
 size_t ClientToolRenderCache::size() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return entries_.size();
+}
+
+void ClientToolRenderCache::appendTopics(std::vector<std::string>& out) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& [key, entry] : entries_) {
+        (void)key;
+        for (const auto& id : entry->topics.all) {
+            if (!id.empty() && std::find(out.begin(), out.end(), id) == out.end()) {
+                out.push_back(id);
+            }
+        }
+    }
 }
 
 void ClientToolRenderCache::evictLocked() {
@@ -1270,14 +1310,72 @@ std::shared_ptr<const ClientToolRenderEntry>
 ///   避免每帧重复请求
 /// - 插件回调可能当场完成 (常形), 也可能稍后才 `done`: 两种路径最终都走同一个
 ///   收尾函数 (写缓存 + 通知 UI 重绘)
+namespace {
+
+/// 工具行结果的两种形态
+///
+/// - 插件生成结果按内容约定交回 `{"json": <界面文档>, "data": <任意>}`（裸文档也接受）；
+/// - 主程序内置工具行给的是纯文本（折叠头）或块数组文本（展开体）。
+///
+/// 收尾时统一按界面文档求值一次：静态生成器也能写 `broadcasts` 与 `$bind`，
+/// 求值结果与这份文档读到的广播一起进缓存。
+struct ToolRowPayload {
+    utilxx_base::Json doc;   ///< 界面文档（null = 不是文档，按 `plain` 处理）
+    utilxx_base::Json data;  ///< 生成结果里的 `data`（进 `local.data`）
+    std::string       plain; ///< 纯文本（折叠头）
+};
+
+ToolRowPayload parseToolRowPayload(std::string_view text) {
+    ToolRowPayload out;
+    if (text.empty()) {
+        return out;
+    }
+    utilxx_base::Json parsed;
+    try {
+        parsed = utilxx_base::Json::parse(std::string{text});
+    } catch (...) {
+        out.plain = std::string{text};
+        return out;
+    }
+    if (parsed.is_object() && parsed.contains("json")) {
+        out.doc = parsed["json"];
+        if (const auto it = parsed.find("data"); it != parsed.end()) {
+            out.data = *it;
+        }
+        return out;
+    }
+    if (parsed.is_array() || (parsed.is_object() && parsed.contains("blocks"))) {
+        out.doc = std::move(parsed);
+        return out;
+    }
+    out.plain = std::string{text};
+    return out;
+}
+
+/// 库给出的依赖集 → 管理器的依赖集（后者多一个生成输入集合）
+UiBindTopics toUiTopics(pluginxx::ui::BindTopics collected) {
+    UiBindTopics out;
+    out.all  = std::move(collected.all);
+    out.live = std::move(collected.live);
+    return out;
+}
+
+} // namespace
+
 void ClientPluginManager::performToolRender(
     ClientToolRenderRequest req,
     std::string             key,
     uint64_t                inputHash
 ) {
+    // 请求对象供收尾求值使用（工具行文档里的绑定要读 `local.tool`）：用共享指针传递，
+    // 避免在两处各拷一份大段参数与结果文本
+    auto reqPtr = std::make_shared<const ClientToolRenderRequest>(std::move(req));
+
     ClientToolRenderEntry entry;
-    entry.key       = key;
-    entry.inputHash = inputHash;
+    entry.key        = key;
+    entry.inputHash  = inputHash;
+    entry.toolCallId = reqPtr->toolCallId;
+    entry.toolName   = reqPtr->toolName;
 
     /// 本次没有自定义内容: 写一条未命中条目并清掉“进行中”标记
     /// (不清标记的话该键再也不会重新渲染)
@@ -1294,21 +1392,21 @@ void ClientPluginManager::performToolRender(
     // 快照强引用保活: hit 指向快照内的注册记录, 后续插件回调期间不得失效
     // 查找顺序与 [renderClientToolCollapsed/Expanded] 一致: 插件内容优先,
     // 未命中再取主程序内置工具行
-    const bool                 wantCollapsedFlag = (req.part == ClientToolRenderPart::Collapsed);
+    const bool wantCollapsedFlag = (reqPtr->part == ClientToolRenderPart::Collapsed);
     const ClientToolRenderReg* hit              = nullptr;
     const auto                 usable           = [wantCollapsedFlag](const ClientToolRenderReg& r) {
         return r.binding != nullptr
                && (wantCollapsedFlag ? r.binding->hasSummary() : r.binding->hasBody());
     };
     for (const auto& r : snapshot->toolRenderers) {
-        if (r.toolName == req.toolName && usable(r) && r.binding->generate != nullptr) {
+        if (r.toolName == reqPtr->toolName && usable(r) && r.binding->generate != nullptr) {
             hit = &r;
             break;
         }
     }
     if (!hit) {
         for (const auto& r : snapshot->toolRenderers) {
-            if (r.toolName == req.toolName && usable(r)) {
+            if (r.toolName == reqPtr->toolName && usable(r)) {
                 hit = &r;
                 break;
             }
@@ -1338,19 +1436,19 @@ void ClientPluginManager::performToolRender(
     }
 
     ClientToolRenderInput input{};
-    input.toolCallId = req.toolCallId;
-    input.toolName   = req.toolName;
-    input.argsJson   = req.argsJson;
-    input.resultText = req.resultText;
-    input.finished   = req.isFinished;
-    input.error      = req.isError;
-    input.maxWidth   = req.maxWidth;
+    input.toolCallId = reqPtr->toolCallId;
+    input.toolName   = reqPtr->toolName;
+    input.argsJson   = reqPtr->argsJson;
+    input.resultText = reqPtr->resultText;
+    input.finished   = reqPtr->isFinished;
+    input.error      = reqPtr->isError;
+    input.maxWidth   = reqPtr->maxWidth;
     input.summary    = wantCollapsedFlag;
 
-    const std::string toolCallId    = req.toolCallId;
-    const std::string toolName      = req.toolName;
-    const bool        wantCollapsed = wantCollapsedFlag;
-    const std::string pluginName    = hit->plugin;
+    const std::string& toolCallId    = reqPtr->toolCallId;
+    const std::string& toolName      = reqPtr->toolName;
+    const bool         wantCollapsed = wantCollapsedFlag;
+    const std::string  pluginName    = hit->plugin;
 
     /// 实例仍可执行 (租约有效 + 启用中 + 生命周期允许)
     const auto ownerReady = [&hit, &owner]() {
@@ -1363,7 +1461,11 @@ void ClientPluginManager::performToolRender(
         return;
     }
 
-    /// 收尾: 把插件结果拷成主程序文本/JSON 写入缓存并通知 UI 重绘
+    /// 收尾: 把结果拷成主程序文本/JSON 写入缓存并通知 UI 重绘
+    ///
+    /// 文档形态的结果先按 `local.tool` 与文档 `broadcasts` 求值一次（没有绑定时
+    /// 与原文一致），同时记下它读到的广播：某条广播变化时这条缓存失效，
+    /// 界面下一帧重新请插件生成。
     auto finish = [this,
                    entry = std::move(entry),
                    key,
@@ -1371,21 +1473,54 @@ void ClientPluginManager::performToolRender(
                    toolCallId,
                    toolName,
                    wantCollapsed,
-                   pluginName](int32_t status, std::string_view text) mutable {
+                   pluginName,
+                   reqPtr](int32_t status, std::string_view text) mutable {
         if (status == PLUGINXX_OPERATOR_OK && !text.empty()) {
-            if (wantCollapsed) {
-                entry.text    = std::string{text};
-                entry.matched = !entry.text.empty();
-            } else if (acceptUiJsonSize(text, "tool_renderer output", pluginName)) {
-                try {
-                    entry.items = utilxx_base::Json::parse(std::string{text});
-                } catch (...) {
+            ToolRowPayload payload = parseToolRowPayload(text);
+            if (!payload.doc.is_null()) {
+                const std::string docText = payload.doc.dump();
+                entry.topics              = toUiTopics(ui::topicsOfDocument(docText));
+                const utilxx_base::Json resolved = ui::resolveUiDocument(
+                    uiVariables(),
+                    docText,
+                    UiScope::tool(
+                        pluginName,
+                        toolCallId,
+                        wantCollapsed ? "summary" : "body",
+                        toolLocalJson(
+                            reqPtr->toolName,
+                            reqPtr->argsJson,
+                            reqPtr->resultText,
+                            reqPtr->isFinished,
+                            reqPtr->isError,
+                            reqPtr->maxWidth
+                        ),
+                        payload.data
+                    ),
+                    {},
+                    "tool row"
+                );
+                if (wantCollapsed) {
+                    // 折叠头只要一行
+                    std::string plain = pluginxx::ui::plainTextJson(resolved);
+                    if (const auto nl = plain.find('\n'); nl != std::string::npos) {
+                        plain.resize(nl);
+                    }
+                    entry.text    = std::move(plain);
+                    entry.matched = !entry.text.empty();
+                } else {
+                    entry.items   = ui::blocksOf(resolved);
+                    entry.matched = entry.items.is_array() && !entry.items.empty();
                 }
-                entry.matched = entry.items.is_array() && !entry.items.empty();
+            } else if (wantCollapsed) {
+                entry.text    = payload.plain;
+                entry.matched = !entry.text.empty();
             }
         }
         toolRenderCache_->store(std::move(entry));
         toolRenderCache_->endRequest(key, inputHash);
+        // 新条目可能读了一批新广播，失效的条目则少了一批
+        rebuildWatchDemand();
         if (uiAdapter_) {
             uiAdapter_->onToolRenderUpdated(toolCallId, toolName);
         }
@@ -1426,15 +1561,15 @@ void ClientPluginManager::performToolRender(
     const bool queued    = pluginxx::dispatchToPlugin(
         owner,
         "client tool render " + toolName,
-        [binding, req, notify, owner, raw, toolCallId, toolName, wantCollapsed]() mutable {
+        [binding, reqPtr, notify, owner, raw, toolCallId, toolName, wantCollapsed]() mutable {
             ClientToolRenderInput view;
             view.toolCallId = toolCallId;
             view.toolName   = toolName;
-            view.argsJson   = req.argsJson;
-            view.resultText = req.resultText;
-            view.finished   = req.isFinished;
-            view.error      = req.isError;
-            view.maxWidth   = req.maxWidth;
+            view.argsJson   = reqPtr->argsJson;
+            view.resultText = reqPtr->resultText;
+            view.finished   = reqPtr->isFinished;
+            view.error      = reqPtr->isError;
+            view.maxWidth   = reqPtr->maxWidth;
             view.summary    = wantCollapsed;
             PluginxxString err{nullptr, 0};
             int32_t        rc = AGENTXX_RESULT_ERR_INTERNAL;
@@ -1839,9 +1974,9 @@ void ClientPluginManager::detachDomainRegistrations(ClientPluginInstance* inst) 
     detachUiContent(inst->name);
     // 通用 overlay 的登记也跟着实例：停用 / 卸载后不再有广播能写进那个弹窗
     if (uiOverlay_ && uiOverlay_->plugin == inst->name) {
-        releaseRemoteTopics(uiOverlay_->topics.all);
         uiOverlay_.reset();
         uiOverlayAnimation_.store(false, std::memory_order_relaxed);
+        rebuildWatchDemand();
     }
     // 网络资源跟着实例: 服务、连接与未完成请求一起收掉 (未完成按"已取消"结算)
     netShutdownPlugin(inst->name);
@@ -3320,6 +3455,8 @@ int ClientPluginManager::updateToolDecor(
             ),
             regs.end()
         );
+        // 退掉的装饰不再需要它读的广播
+        rebuildWatchDemand();
         return AGENTXX_RESULT_OK;
     }
 
@@ -3338,11 +3475,24 @@ int ClientPluginManager::updateToolDecor(
         decor.displayName = j.value("displayName", std::string{});
         decor.summary     = j.value("summary", std::string{});
         if (j.contains("items") && j["items"].is_array()) {
-            decor.items = j["items"];
+            decor.rawItems = j["items"];
         }
+        // 绑定用的广播表与这份装饰自己的数据 (都可选)
+        decor.broadcasts = ui::broadcastsOf(j, "tool decor");
+        decor.data       = ui::dataOf(j);
     } catch (...) {
         return AGENTXX_RESULT_ERR_JSON; ///< JSON 非法
     }
+
+    // 记下这份装饰读哪些广播, 再按当前值求值一次（原文留着, 广播命中时重算）
+    decor.topics = toUiTopics(ui::topicsOfBlocks(decor.rawItems, decor.broadcasts));
+    decor.items  = ui::resolveUiBlocks(
+        uiVariables(),
+        decor.rawItems,
+        decor.broadcasts,
+        UiScope::decor(inst->name, tid, decor.data),
+        "tool decor"
+    );
 
     bool replaced = false;
     {
@@ -3353,7 +3503,11 @@ int ClientPluginManager::updateToolDecor(
             if (d.plugin == inst->name && d.toolCallId == tid) {
                 d.displayName = decor.displayName;
                 d.summary     = decor.summary;
+                d.rawItems    = decor.rawItems;
                 d.items       = decor.items;
+                d.broadcasts  = decor.broadcasts;
+                d.data        = decor.data;
+                d.topics      = decor.topics;
                 d.version     = decor.version;
                 replaced      = true;
                 break;
@@ -3366,20 +3520,20 @@ int ClientPluginManager::updateToolDecor(
     }
     // 实例注册信息同步 (disable/enable 恢复用); 无 adapter 信号 —— 装饰随
     // 按正常帧率渲染 (工具消息本身的变化已驱动重绘)
-    auto& regs = inst->toolDecorRegs;
+    bool regReplaced = false;
+    auto& regs       = inst->toolDecorRegs;
     for (auto& d : regs) {
         if (d.toolCallId == tid) {
-            d.displayName = decor.displayName;
-            d.summary     = decor.summary;
-            d.items       = decor.items;
-            d.version     = decor.version;
-            replaced      = true;
+            d = decor;
+            regReplaced = true;
             break;
         }
     }
-    if (!replaced) {
+    if (!regReplaced) {
         regs.push_back(decor);
     }
+    // 装饰也读广播: 新登记的名字要远端给当前值
+    rebuildWatchDemand();
     return AGENTXX_RESULT_OK;
 }
 
@@ -4186,11 +4340,9 @@ int ClientPluginManager::openOverlay(ClientPluginInstance* inst, const AgentxxOv
 
     // 非 CUSTOM 类型的 payload 不是块树，不支持绑定
     if (spec->type != AGENTXX_OVERLAY_CUSTOM) {
-        if (uiOverlay_) {
-            releaseRemoteTopics(uiOverlay_->topics.all);
-        }
         uiOverlay_.reset();
         uiOverlayAnimation_.store(false, std::memory_order_relaxed);
+        rebuildWatchDemand();
         uiAdapter_->onOverlayOpen(inst->name, spec->type, title, payload, options);
         return AGENTXX_RESULT_OK;
     }
@@ -4224,12 +4376,9 @@ int ClientPluginManager::openOverlay(ClientPluginInstance* inst, const AgentxxOv
     const std::string resolvedText = surface.resolved.dump();
     const std::string finalTitle   = surface.title;
     uiOverlayAnimation_.store(surface.hasAnimation, std::memory_order_relaxed);
-    // 依赖换了一批: 旧集合退回, 新集合登记（远端广播才会转发过来）
-    if (uiOverlay_) {
-        releaseRemoteTopics(uiOverlay_->topics.all);
-    }
-    retainRemoteTopics(surface.topics.all);
+    // 依赖换了一批: 旧登记已随 `uiOverlay_` 替换消失, 需求集合全量重算
     uiOverlay_ = std::move(surface);
+    rebuildWatchDemand();
     // 拷贝字符串后直调 adapter (TUI 实现内部 postToUi, 不阻塞插件)
     uiAdapter_->onOverlayOpen(inst->name, spec->type, finalTitle, resolvedText, options);
     return AGENTXX_RESULT_OK;
@@ -4241,9 +4390,9 @@ void ClientPluginManager::closeOverlay(ClientPluginInstance* inst) {
     }
     // 只清自己的登记：别的插件打开的弹窗不归本插件管
     if (uiOverlay_ && uiOverlay_->plugin == inst->name) {
-        releaseRemoteTopics(uiOverlay_->topics.all);
         uiOverlay_.reset();
         uiOverlayAnimation_.store(false, std::memory_order_relaxed);
+        rebuildWatchDemand();
     }
     uiAdapter_->onOverlayClose(inst->name);
 }
@@ -4259,9 +4408,9 @@ void ClientPluginManager::notifyOverlayDismissed(std::string_view plugin) {
             return;
         }
         XX_LOGD("[client_plugin] `{}` overlay closed by the client, dropping its bindings", name);
-        self->releaseRemoteTopics(self->uiOverlay_->topics.all);
         self->uiOverlay_.reset();
         self->uiOverlayAnimation_.store(false, std::memory_order_relaxed);
+        self->rebuildWatchDemand();
     });
 }
 
@@ -4282,6 +4431,9 @@ void ClientPluginManager::onBroadcastChanged(std::string_view id) {
             refreshOverlay();
         }
     }
+    // 工具装饰：命中就直接重算（快照类，不调插件）；工具行：让缓存失效（生成类）
+    refreshToolDecor(id);
+    refreshToolRows(id);
     if (uiContent_.contents().empty()) {
         return;
     }
@@ -4347,6 +4499,71 @@ void ClientPluginManager::refreshOverlay() {
     surface.hasAnimation = ui::hasUiAnimation(surface.resolved);
     uiOverlayAnimation_.store(surface.hasAnimation, std::memory_order_relaxed);
     uiAdapter_->onOverlayUpdated(surface.plugin, surface.resolved.dump());
+}
+
+void ClientPluginManager::refreshToolDecor(std::string_view id) {
+    // 先看有没有命中，没命中就不复制注册表
+    {
+        std::lock_guard<std::mutex> lock(uiMutex_);
+        const auto                  hit = std::find_if(
+            uiRegistry_->toolDecors.begin(),
+            uiRegistry_->toolDecors.end(),
+            [id](const ClientToolDecor& d) { return topicsContain(d.topics.live, id); }
+        );
+        if (hit == uiRegistry_->toolDecors.end()) {
+            return;
+        }
+    }
+
+    std::vector<std::string> updated;
+    {
+        std::lock_guard<std::mutex> lock(uiMutex_);
+        auto                        cur = std::make_shared<ClientUiRegistry>(*uiRegistry_);
+        for (auto& decor : cur->toolDecors) {
+            if (!topicsContain(decor.topics.live, id)) {
+                continue;
+            }
+            // 用插件给的原文重算，不拿上次结果当输入
+            utilxx_base::Json next = ui::resolveUiBlocks(
+                uiVariables(),
+                decor.rawItems,
+                decor.broadcasts,
+                UiScope::decor(decor.plugin, decor.toolCallId, decor.data),
+                "tool decor"
+            );
+            if (next.dump() == decor.items.dump()) {
+                continue; // 值变了但这份装饰的显示结果没变
+            }
+            decor.items   = std::move(next);
+            decor.version = toolDecorVersionSeq_++;
+            updated.push_back(decor.toolCallId);
+        }
+        uiRegistry_ = std::move(cur);
+    }
+    if (updated.empty() || !uiAdapter_) {
+        return;
+    }
+    for (const auto& toolCallId : updated) {
+        uiAdapter_->onToolDecorUpdated(toolCallId);
+    }
+}
+
+void ClientPluginManager::refreshToolRows(std::string_view id) {
+    if (!toolRenderCache_) {
+        return;
+    }
+    auto dropped = toolRenderCache_->invalidateTopic(id);
+    if (dropped.empty()) {
+        return;
+    }
+    // 条目没了，它读的广播也不再需要远端代理
+    rebuildWatchDemand();
+    if (!uiAdapter_) {
+        return;
+    }
+    for (const auto& [toolCallId, toolName] : dropped) {
+        uiAdapter_->onToolRenderUpdated(toolCallId, toolName);
+    }
 }
 
 void ClientPluginManager::reportRegionSize(const std::string& id, int width, int height) {

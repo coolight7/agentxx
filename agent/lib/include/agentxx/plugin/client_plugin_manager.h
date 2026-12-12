@@ -52,7 +52,18 @@ struct ClientToolRendererLease {
     std::atomic<bool>                   alive{true};
 };
 
-/// 工具消息装饰注册记录 (UI 注册表快照条目; update_tool_decor 写入)/// - 插件对某次工具调用 (toolCallId) 的语义层渲染声明: 折叠头显示名/一行摘要
+/// 一份界面的依赖集（内容 / overlay / 装饰 / 工具行共用）
+///
+/// - `all`：读到的全部广播（含 `follow: false`）；`live`：值变化要重算并通知界面的；
+/// - `input`：生成输入（内容注册时声明的那些）—— 值变化要请插件重新生成。
+struct UiBindTopics {
+    std::vector<std::string> all;
+    std::vector<std::string> live;
+    std::vector<std::string> input;
+};
+
+/// 工具消息装饰注册记录 (UI 注册表快照条目; update_tool_decor 写入)
+/// - 插件对某次工具调用 (toolCallId) 的语义层渲染声明: 折叠头显示名/一行摘要
 ///   + 展开体 items (text/diagram kind); TUI 按通用渲染器展示, 无任何工具特化
 /// - 生命周期: 插件卸载/禁用时自动移除 (enable 时恢复), 会话切换由插件自行清理
 struct ClientToolDecor {
@@ -60,7 +71,16 @@ struct ClientToolDecor {
     std::string       toolCallId;  ///< 目标工具调用 id
     std::string       displayName; ///< 折叠头显示名 (空 = 原始 toolName)
     std::string       summary;     ///< 折叠头一行摘要 (空 = 回退参数预览)
-    utilxx_base::Json items = utilxx_base::Json::array(); ///< 展开体 items ({"items":[...]})
+    /// 插件给的原文（广播命中后重新求值用它，不拿上次结果当输入）
+    utilxx_base::Json rawItems = utilxx_base::Json::array();
+    /// 当前该显示的展开体 (`rawItems` 按 `broadcasts` 与 `local` 求值的结果)
+    utilxx_base::Json items = utilxx_base::Json::array();
+    /// 载荷里的 `broadcasts` 表（名字 → 广播 id）
+    pluginxx::ui::BroadcastTable broadcasts;
+    /// 载荷里的 `data`：插件给这份装饰的常量数据（求值时在 `local.data`）
+    utilxx_base::Json data = utilxx_base::Json::object();
+    /// 这份装饰读哪些广播（`live` 命中时重算）
+    UiBindTopics topics;
     /// 内容版本号 (每次更新递增; 计入 TUI 块缓存 key —— 消息指针不变时
     /// 装饰更新仍需触发该消息块重建)
     uint64_t version = 0;
@@ -311,11 +331,15 @@ struct ClientToolExpandedResult {
 struct ClientToolRenderEntry {
     std::string       key;            ///< 缓存键 (含部分后缀, 见 keyFor)
     std::string       plugin;         ///< 产出该结果的插件名
+    std::string       toolCallId;     ///< 这次调用 (广播命中失效后通知界面用)
+    std::string       toolName;       ///< 工具名 (同上)
     uint64_t          generation = 0; ///< 产出时的实例代次
     uint64_t          inputHash  = 0; ///< 输入特征 (args/结果/宽度等)
     bool              matched    = false; ///< 回调有返回内容 (false = 本次无自定义内容)
     std::string       text;            ///< 折叠内容 (折叠部分)
     utilxx_base::Json items = utilxx_base::Json::array(); ///< 展开内容 (展开部分)
+    /// 这份结果读哪些广播（`live` 命中时丢掉条目、让界面重新请求生成）
+    UiBindTopics topics;
 };
 
 /// 工具语义渲染请求 (UI 线程构造; 所有字段为拥有型拷贝, 不在 UI 线程进入插件代码)
@@ -388,6 +412,12 @@ public:
     /// 丢弃某插件的全部条目 (禁用/卸载/重载/会话切换)
     void invalidatePlugin(std::string_view plugin);
 
+    /// 丢掉“读这个广播”的条目 (广播命中时调; 界面下一帧会重新请求)
+    ///
+    /// 返回被丢弃条目的 (toolCallId, toolName)，供主程序通知界面重绘；
+    /// 还有未完成请求的键会被标成过期，按结果到达后直接丢掉。
+    std::vector<std::pair<std::string, std::string>> invalidateTopic(std::string_view id);
+
     void clear();
 
     /// 标记"该键的这次输入特征已有渲染请求在执行" (返回 false = 已存在)。
@@ -401,6 +431,9 @@ public:
 
     /// 条目数 (测试/诊断)
     size_t size() const;
+
+    /// 追加当前条目读到的广播名字 (去重; 供重算远端需求集合)
+    void appendTopics(std::vector<std::string>& out) const;
 
 private:
 
@@ -416,6 +449,8 @@ private:
     std::deque<std::string> order_;
     /// 键 → 尚未完成的请求的输入特征
     std::unordered_map<std::string, uint64_t> pending_;
+    /// 广播已让这些键失效: 仍在进行中的请求，结果到了直接丢掉
+    std::set<std::string> stale_;
 };
 
 /// 查询行为规范 (折叠部分; UI 线程可调, 不进入插件代码):
@@ -1275,6 +1310,12 @@ private:
     /// 重算当前 overlay，结果与上次不同才通知界面
     void refreshOverlay();
 
+    /// 工具装饰：命中 `live` 的重算，结果变了才换版本号并通知界面（io 线程）
+    void refreshToolDecor(std::string_view id);
+
+    /// 工具行：命中 `live` 的缓存条目失效，界面下一帧重新请插件生成（io 线程）
+    void refreshToolRows(std::string_view id);
+
     /// 当前 overlay 登记（io 线程；界面线程读动画标记）
     std::optional<UiOverlaySurface> uiOverlay_;
 
@@ -1285,11 +1326,7 @@ private:
     std::shared_ptr<UiVariableReader> uiVariableReader_;
 
     /// 一份内容的依赖集（由最近一份 JSON 的 `broadcasts` 表 + 声明的 broadcast id 算出）
-    struct ContentTopics {
-        std::vector<std::string> all;   ///< 全部绑定到的广播（含 `follow: false`）
-        std::vector<std::string> live;  ///< 值变化要重算并通知界面
-        std::vector<std::string> input; ///< 生成输入：值变化要请插件重新生成
-    };
+    using ContentTopics = UiBindTopics;
 
     /// 重新算一份内容的依赖集（JSON 或声明变了时调；io 线程）
     void refreshContentTopics(pluginxx::host::UiContent& content);
@@ -1309,14 +1346,25 @@ private:
         const ClientUiToolScope&        scope
     );
 
+    /// `local.tool` 的对象（生成上下文与工具行文档求值共用同一形状）
+    static utilxx_base::Json toolLocalJson(
+        std::string_view toolName,
+        std::string_view argsJson,
+        std::string_view resultText,
+        bool             finished,
+        bool             error,
+        int              width
+    );
+
     /// 一条广播命中哪份内容的哪个集合（按集合逐个比对）
     static bool topicsContain(const std::vector<std::string>& topics, std::string_view id);
 
-    /// 登记 "这些广播需要远端给当前值与后续更新"（按 topic 计数; io 线程）
-    void retainRemoteTopics(const std::vector<std::string>& topics);
-
-    /// 对应地少一份需求 (计数归零时通知端点退订; io 线程)
-    void releaseRemoteTopics(const std::vector<std::string>& topics);
+    /// 重新算远端需求集合（四种界面的 `all` 合集；io 线程）
+    ///
+    /// 全量重算而不是增减计数: 界面的涨消来自很多处（内容注册 / 推送、overlay
+    /// 开关、装饰写入、工具行结果入缓存），逐处维护计数容易漏减，扫描一遍更稳。
+    /// 界面数量不多（内容几十份、装饰与工具行条目各几十），代价可以忽略。
+    void rebuildWatchDemand();
 
     /// 按需求集合与已请求集合的差集通知端点 (io 线程)
     ///
@@ -1327,10 +1375,10 @@ private:
     /// 重连后把当前集合重发一次 (否则新连接上拿不到初值)
     void resendBroadcastWatch();
 
-    /// 广播需求计数（topic → 引用数）
-    std::map<std::string, int, std::less<>> watchDemand_;
+    /// 本端界面用到的远端广播名字（`rebuildWatchDemand` 写入）
+    std::set<std::string, std::less<>> watchDesired_;
 
-    /// 已经请求过远端的名字（与 `watchDemand_` 求差集用）
+    /// 已经请求过远端的名字（与 `watchDesired_` 求差集用）
     std::set<std::string, std::less<>> watchSent_;
 
     /// 让某个内容按当前值生成一次 (io 线程; 投递到插件执行线程, 界面不等)
