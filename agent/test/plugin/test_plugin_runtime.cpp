@@ -1771,7 +1771,7 @@ TestResult testPluginRuntime() {
 
         XX_TEST_EXPECT_EQ(offsetof(AgentxxOverlaySpec, version), size_t{0});
         XX_TEST_EXPECT_EQ(offsetof(AgentxxOverlaySpec, struct_size), size_t{4});
-        XX_TEST_EXPECT_EQ(offsetof(AgentxxOverlaySpec, type), size_t{8});
+        XX_TEST_EXPECT_EQ(offsetof(AgentxxOverlaySpec, kind), size_t{8});
         XX_TEST_EXPECT_EQ(offsetof(AgentxxOverlaySpec, title), size_t{16});
 
         XX_TEST_EXPECT_EQ(offsetof(AgentxxUiActionContext, struct_size), size_t{0});

@@ -1690,7 +1690,7 @@ bool TUIClientAgentIO::handleSidebarRegionClick(const ftxui::Mouse& mouse) {
 }
 
 void TUIClientAgentIO::openOverlay(
-    int         type,
+    int         kind,
     std::string title,
     std::string payload,
     std::string optionsJson,
@@ -1712,7 +1712,7 @@ void TUIClientAgentIO::openOverlay(
     const std::string owner = ownerPlugin;
     auto              overlay = createUniversalOverlay(
         ctx_,
-        type,
+        kind,
         title,
         payload,
         optionsJson,
@@ -1730,7 +1730,7 @@ void TUIClientAgentIO::openOverlay(
         }
     );
     if (!overlay) {
-        XX_LOGW("[tui] open_overlay failed: payload could not be built (type {})", type);
+        XX_LOGW("[tui] open_overlay failed: payload could not be built (kind {})", kind);
         return;
     }
     if (modal_->hasModal()) {

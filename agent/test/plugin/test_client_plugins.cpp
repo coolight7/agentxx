@@ -59,6 +59,13 @@ namespace {
 int g_client_plugin_passed = 0;
 int g_client_plugin_failed = 0;
 
+/// 求值后的值位置读显示文本（数字按通用格式化，与渲染时读 `TextValue` 一致）
+///
+/// 值位置求值后保留原类型（`{"var": …}` 是数字就写成数字），断言不想关心 JSON 类型时用它。
+static std::string uiTextOf(const utilxx_base::Json& node) {
+    return pluginxx::ui::parseBlock(node).text.fallback;
+}
+
 /// 等待若干毫秒 (工具语义渲染请求投递到 io 线程后等待其完成)
 static asio::awaitable<void> sleepMs(int ms) {
     auto timer
@@ -552,7 +559,7 @@ public:
 
     void onOverlayOpen(
         const std::string& plugin,
-        int                type,
+        int                kind,
         const std::string& title,
         const std::string& payload,
         const std::string& optionsJson
@@ -560,7 +567,7 @@ public:
         std::lock_guard<std::mutex> lock(m_);
         ++overlayOpenCount_;
         lastOverlayPlugin_  = plugin;
-        lastOverlayType_    = type;
+        lastOverlayType_    = kind;
         lastOverlayTitle_   = title;
         lastOverlayPayload_ = payload;
         lastOverlayExtra_   = optionsJson;
@@ -2463,7 +2470,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             for (const auto& d : reg->toolDecors) {
                 if (d.toolCallId == "call_plan_write_1") {
                     foundDecor = true;
-                    XX_TEST_EXPECT_EQ(d.displayName, std::string{"Plan"});
+                    XX_TEST_EXPECT_EQ(d.title, std::string{"Plan"});
                     XX_TEST_EXPECT_TRUE(d.summary.find("[~] write task") != std::string::npos);
                     std::string dump = d.items.dump();
                     XX_TEST_EXPECT_TRUE(dump.find("Diagram") != std::string::npos);
@@ -3137,18 +3144,18 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 // version 非法 → 失败
                 AgentxxOverlaySpec badVer{};
                 badVer.version = 99;
-                badVer.type    = AGENTXX_OVERLAY_MERMAID;
+                badVer.kind    = AGENTXX_OVERLAY_MERMAID;
                 XX_TEST_EXPECT_TRUE(uiOpenOverlay(exHost, ui, &badVer) != 0);
                 // type 越界 → 失败
                 AgentxxOverlaySpec badType{};
                 badType.version = 1;
-                badType.type    = 99;
+                badType.kind    = 99;
                 XX_TEST_EXPECT_TRUE(uiOpenOverlay(exHost, ui, &badType) != 0);
                 // MERMAID 成功 → 适配器收到信号
                 const char*        mermaid = "stateDiagram-v2\n[*] --> a\na --> [*]";
                 AgentxxOverlaySpec spec{};
                 spec.version    = 1;
-                spec.type       = AGENTXX_OVERLAY_MERMAID;
+                spec.kind       = AGENTXX_OVERLAY_MERMAID;
                 spec.title      = agentxx::plugin::PluginStringView::fromCstr("T");
                 spec.payload    = agentxx::plugin::PluginStringView::fromCstr(mermaid);
                 spec.options_json = agentxx::plugin::PluginStringView::fromCstr("{}");
@@ -3165,7 +3172,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 // DIFF payload 原样转发 (主程序不解析, 仅校验类型)
                 AgentxxOverlaySpec diffSpec{};
                 diffSpec.version = 1;
-                diffSpec.type    = AGENTXX_OVERLAY_DIFF;
+                diffSpec.kind    = AGENTXX_OVERLAY_DIFF;
                 diffSpec.title   = agentxx::plugin::PluginStringView::fromCstr("D");
                 diffSpec.payload = agentxx::plugin::PluginStringView::fromCstr(
                     R"({"path":"a","edits":[{"old_str":"x","new_str":"y"}]})"
@@ -3651,7 +3658,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
 
             // 装饰 (update_tool_decor) 优先, 但缺某一项时回落注册项 (不是清空)
             {
-                std::string decorJson = R"({"displayName":"ReadDecor"})";
+                std::string decorJson = R"({"title":"ReadDecor"})";
                 auto        ui = agentxx::plugin::ClientIfaces::query(fsInst->hostView()).ui;
                 XX_TEST_EXPECT_TRUE(ui != nullptr && ui->update_tool_decor != nullptr);
                 if (ui && ui->update_tool_decor) {
@@ -5862,7 +5869,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                         const auto* b = s ? s->contentOf("agentxx.client.status", "sys") : nullptr;
                         XX_TEST_EXPECT_TRUE(b != nullptr);
                         if (b) {
-                            XX_TEST_EXPECT_TRUE(b->json.find("\"text\":\"5\"") != std::string::npos);
+                            XX_TEST_EXPECT_TRUE(b->json.find("\"text\":5") != std::string::npos);
                             XX_TEST_EXPECT_TRUE(
                                 b->json.find("\"loading\":true") != std::string::npos
                             );
@@ -5930,7 +5937,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                         R"({"value":7})"
                     );
                     XX_TEST_EXPECT_TRUE(
-                        co_await waitUntil([&] { return textOf().find("\"7\"") != std::string::npos; })
+                        co_await waitUntil([&] { return textOf().find("\"text\":7") != std::string::npos; })
                     );
                     XX_TEST_EXPECT_TRUE(textOf().find("off") != std::string::npos);
                     XX_TEST_EXPECT_TRUE(adapterUi->contentUpdated() > beforeFollow);
@@ -5959,7 +5966,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                         R"({"value":8})"
                     );
                     XX_TEST_EXPECT_TRUE(
-                        co_await waitUntil([&] { return textOf().find("\"8\"") != std::string::npos; })
+                        co_await waitUntil([&] { return textOf().find("\"text\":8") != std::string::npos; })
                     );
                     XX_TEST_EXPECT_TRUE(textOf().find("on") != std::string::npos);
 
@@ -6359,7 +6366,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 })JSON";
                 AgentxxOverlaySpec spec{};
                 spec.version      = 1;
-                spec.type         = AGENTXX_OVERLAY_CUSTOM;
+                spec.kind         = AGENTXX_OVERLAY_CUSTOM;
                 spec.payload      = agentxx::plugin::PluginStringView::from(payload.data(), payload.size());
                 spec.options_json = agentxx::plugin::PluginStringView::fromCstr("{\"size\":\"large\"}");
                 const int openBefore = adapter->overlayOpenCount();
@@ -6371,11 +6378,11 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     XX_TEST_EXPECT_TRUE(resolved.contains("blocks"));
                     XX_TEST_EXPECT_EQ(resolved["blocks"].size(), size_t{2});
                     XX_TEST_EXPECT_EQ(
-                        resolved["blocks"][0]["text"].get<std::string>(),
+                        uiTextOf(resolved["blocks"][0]),
                         std::string{"10"}
                     );
                     XX_TEST_EXPECT_EQ(
-                        resolved["blocks"][1]["text"].get<std::string>(),
+                        uiTextOf(resolved["blocks"][1]),
                         std::string{"living-room"}
                     );
                     // 求值后不再带广播表（客户端不需要它）
@@ -6390,7 +6397,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 {
                     auto updated = utilxx_base::Json::parse(adapter->lastOverlayUpdatePayload());
                     XX_TEST_EXPECT_EQ(
-                        updated["blocks"][0]["text"].get<std::string>(),
+                        uiTextOf(updated["blocks"][0]),
                         std::string{"20"}
                     );
                 }
@@ -6413,7 +6420,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 // 坏 JSON → 返回错误（以前是 OK 但界面什么都不显示）
                 AgentxxOverlaySpec badJson{};
                 badJson.version = 1;
-                badJson.type    = AGENTXX_OVERLAY_CUSTOM;
+                badJson.kind    = AGENTXX_OVERLAY_CUSTOM;
                 badJson.payload = agentxx::plugin::PluginStringView::fromCstr("{not json");
                 XX_TEST_EXPECT_TRUE(uiOpenOverlay(exHost, ui, &badJson) != 0);
 
@@ -6425,7 +6432,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 })JSON";
                 AgentxxOverlaySpec otherSpec{};
                 otherSpec.version = 1;
-                otherSpec.type    = AGENTXX_OVERLAY_CUSTOM;
+                otherSpec.kind    = AGENTXX_OVERLAY_CUSTOM;
                 otherSpec.payload = agentxx::plugin::PluginStringView::from(other.data(), other.size());
                 XX_TEST_EXPECT_EQ(uiOpenOverlay(exHost, ui, &otherSpec), 0);
                 updateBefore = adapter->overlayUpdateCount();
@@ -6464,7 +6471,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
 
                 // A 读 vol, B 读 scale: 两次调用的装饰互不影响
                 const std::string decorA = R"JSON({
-                    "displayName": "Volume",
+                    "title": "Volume",
                     "summary": "vol",
                     "broadcasts": { "vol": "plugin.example_plugin.volume" },
                     "data": { "cid": "living-room" },
@@ -6490,11 +6497,11 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                             versionA = d.version;
                             XX_TEST_EXPECT_EQ(d.items.size(), size_t{2});
                             XX_TEST_EXPECT_EQ(
-                                d.items[0]["text"].get<std::string>(),
-                                std::string{"10"}
-                            );
+                        uiTextOf(d.items[0]),
+                        std::string{"10"}
+                    );
                             XX_TEST_EXPECT_EQ(
-                                d.items[1]["text"].get<std::string>(),
+                                uiTextOf(d.items[1]),
                                 std::string{"living-room"}
                             );
                             XX_TEST_EXPECT_TRUE(d.rawItems[0]["text"].is_object());
@@ -6524,7 +6531,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     for (const auto& d : reg->toolDecors) {
                         if (d.toolCallId == "call_decor_a") {
                             XX_TEST_EXPECT_EQ(
-                                d.items[0]["text"].get<std::string>(),
+                                uiTextOf(d.items[0]),
                                 std::string{"42"}
                             );
                             XX_TEST_EXPECT_TRUE(d.version != versionA);
@@ -6562,7 +6569,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     );
                     XX_TEST_EXPECT_TRUE(shown.isDecor);
                     XX_TEST_EXPECT_EQ(
-                        shown.items[0]["text"].get<std::string>(),
+                        uiTextOf(shown.items[0]),
                         std::string{"42"}
                     );
                 }
@@ -6762,11 +6769,11 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     XX_TEST_EXPECT_EQ(payload["blocks"].size(), size_t{3});
                     // 绑定已按当前值求值; `local.data` 读的是插件给的常量
                     XX_TEST_EXPECT_EQ(
-                        payload["blocks"][1]["text"].get<std::string>(),
+                        uiTextOf(payload["blocks"][1]),
                         std::string{"testing"}
                     );
                     XX_TEST_EXPECT_TRUE(
-                        payload["blocks"][2]["text"].get<std::string>().find("data 里的常量")
+                        uiTextOf(payload["blocks"][2]).find("data 里的常量")
                         != std::string::npos
                     );
                 }
@@ -6796,11 +6803,11 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     );
                     XX_TEST_EXPECT_EQ(d.items.size(), size_t{2});
                     XX_TEST_EXPECT_EQ(
-                        d.items[0]["text"].get<std::string>(),
+                        uiTextOf(d.items[0]),
                         std::string{"testing"}
                     );
                     XX_TEST_EXPECT_EQ(
-                        d.items[1]["text"].get<std::string>(),
+                        uiTextOf(d.items[1]),
                         std::string{"call_from_command"}
                     );
                 }

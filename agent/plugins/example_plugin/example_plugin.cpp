@@ -739,7 +739,7 @@ static int32_t PLUGINXX_CALL example_decor_execute(
             return 0;
         }
         agentxx::plugin::ClientPluginBase::DecorSpec spec;
-        spec.displayName = "Example";
+        spec.title       = "Example";
         spec.summary     = "decorated";
         spec.broadcasts  = utilxx_base::Json{{"st", "agentxx.client.state"}};
         spec.data        = utilxx_base::Json{{"toolCallId", toolCallId}};

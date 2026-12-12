@@ -1169,7 +1169,7 @@ TestResult testPluginSdk() {
         // 3) 工具消息装饰: DecorSpec → update_tool_decor; 清除 = 空 JSON
         {
             ClientPluginBase::DecorSpec spec;
-            spec.displayName             = "Plan";
+            spec.title                   = "Plan";
             spec.summary                 = "[~] a; [ ] b";
             pluginxx::ui::Item stepTable = pluginxx::ui::build::node("Table");
             stepTable.header             = true;
@@ -1189,7 +1189,7 @@ TestResult testPluginSdk() {
             XX_TEST_EXPECT_EQ(g_clientUiCapture.decorUpdates, 1);
             XX_TEST_EXPECT_EQ(g_clientUiCapture.decorToolCallId, std::string{"call_1"});
             XX_TEST_EXPECT_TRUE(
-                g_clientUiCapture.decorJson.find("\"displayName\":\"Plan\"") != std::string::npos
+                g_clientUiCapture.decorJson.find("\"title\":\"Plan\"") != std::string::npos
             );
             XX_TEST_EXPECT_TRUE(g_clientUiCapture.decorJson.find("\"Table\"") != std::string::npos);
 

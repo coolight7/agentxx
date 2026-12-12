@@ -90,6 +90,27 @@ TestResult testUiCapabilities() {
     XX_TEST_EXPECT_TRUE(parsed.supportsBlock("Text"));
     XX_TEST_EXPECT_EQ(parsed.cell.width, caps.cell.width);
 
+    // ---- 值写法与插槽：描述层生成，与 tuiUiCapabilities() 同源（不手拼）----
+    XX_TEST_EXPECT_TRUE(json.contains("values") && json["values"].is_object());
+    XX_TEST_EXPECT_EQ(json["values"].value("var", false), caps.values.var);
+    XX_TEST_EXPECT_EQ(json["values"].value("bind", false), caps.values.bind);
+    XX_TEST_EXPECT_EQ(
+        json["values"].value("interpolation", false),
+        caps.values.interpolation
+    );
+    XX_TEST_EXPECT_FALSE(json["values"].value("expressions", true));
+    XX_TEST_EXPECT_TRUE(caps.values.bind, "终端做构建期求值");
+    XX_TEST_EXPECT_TRUE(caps.values.interpolation, "终端认插值");
+    XX_TEST_EXPECT_EQ(parsed.values.var, caps.values.var);
+    XX_TEST_EXPECT_EQ(parsed.values.interpolation, caps.values.interpolation);
+    XX_TEST_EXPECT_EQ(parsed.values.expressions, caps.values.expressions);
+
+    XX_TEST_EXPECT_TRUE(json.contains("slots") && json["slots"].is_object());
+    XX_TEST_EXPECT_EQ(json["slots"].value("declare", false), caps.slots.declare);
+    XX_TEST_EXPECT_EQ(json["slots"].value("args", true), caps.slots.args);
+    XX_TEST_EXPECT_EQ(json["slots"].value("fallback", true), caps.slots.fallback);
+    XX_TEST_EXPECT_EQ(parsed.slots.declare, caps.slots.declare);
+
     return TestResult{g_uc_passed - passedBefore, g_uc_failed - failedBefore};
 }
 

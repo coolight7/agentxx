@@ -1352,8 +1352,8 @@ ToolRowPayload parseToolRowPayload(std::string_view text) {
     return out;
 }
 
-/// 库给出的依赖集 → 管理器的依赖集（后者多一个生成输入集合）
-UiBindTopics toUiTopics(pluginxx::ui::BindTopics collected) {
+/// 库给出的引用集 → 管理器的依赖集（后者多一个生成输入集合）
+UiBindTopics toUiTopics(pluginxx::ui::ValueRefs collected) {
     UiBindTopics out;
     out.all  = std::move(collected.all);
     out.live = std::move(collected.live);
@@ -1479,7 +1479,7 @@ void ClientPluginManager::performToolRender(
             ToolRowPayload payload = parseToolRowPayload(text);
             if (!payload.doc.is_null()) {
                 const std::string docText = payload.doc.dump();
-                entry.topics              = toUiTopics(ui::topicsOfDocument(docText));
+                entry.topics              = toUiTopics(ui::refsOfDocument(docText));
                 const utilxx_base::Json resolved = ui::resolveUiDocument(
                     uiVariables(),
                     docText,
@@ -3472,7 +3472,7 @@ int ClientPluginManager::updateToolDecor(
         }
         decor.plugin      = inst->name;
         decor.toolCallId  = tid;
-        decor.displayName = j.value("displayName", std::string{});
+        decor.title = j.value("title", j.value("displayName", std::string{}));
         decor.summary     = j.value("summary", std::string{});
         if (j.contains("items") && j["items"].is_array()) {
             decor.rawItems = j["items"];
@@ -3485,7 +3485,7 @@ int ClientPluginManager::updateToolDecor(
     }
 
     // 记下这份装饰读哪些广播, 再按当前值求值一次（原文留着, 广播命中时重算）
-    decor.topics = toUiTopics(ui::topicsOfBlocks(decor.rawItems, decor.broadcasts));
+    decor.topics = toUiTopics(ui::refsOfBlocks(decor.rawItems, decor.broadcasts));
     decor.items  = ui::resolveUiBlocks(
         uiVariables(),
         decor.rawItems,
@@ -3501,7 +3501,7 @@ int ClientPluginManager::updateToolDecor(
         decor.version                   = toolDecorVersionSeq_++;
         for (auto& d : cur->toolDecors) {
             if (d.plugin == inst->name && d.toolCallId == tid) {
-                d.displayName = decor.displayName;
+                d.title = decor.title;
                 d.summary     = decor.summary;
                 d.rawItems    = decor.rawItems;
                 d.items       = decor.items;
@@ -4316,7 +4316,7 @@ int ClientPluginManager::openOverlay(ClientPluginInstance* inst, const AgentxxOv
         XX_LOGW("[client_plugin] `{}` openOverlay rejected: closing or disabled", inst->name);
         return AGENTXX_RESULT_ERR_ARG;
     }
-    if (spec->type < AGENTXX_OVERLAY_MERMAID || spec->type > AGENTXX_OVERLAY_CUSTOM) {
+    if (spec->kind < AGENTXX_OVERLAY_MERMAID || spec->kind > AGENTXX_OVERLAY_CUSTOM) {
         return AGENTXX_RESULT_ERR_ARG;
     }
     if (!hostSupportedInterfaces().contains(std::string{plugin_interfaces::ClientOverlay})) {
@@ -4339,11 +4339,11 @@ int ClientPluginManager::openOverlay(ClientPluginInstance* inst, const AgentxxOv
     }
 
     // 非 CUSTOM 类型的 payload 不是块树，不支持绑定
-    if (spec->type != AGENTXX_OVERLAY_CUSTOM) {
+    if (spec->kind != AGENTXX_OVERLAY_CUSTOM) {
         uiOverlay_.reset();
         uiOverlayAnimation_.store(false, std::memory_order_relaxed);
         rebuildWatchDemand();
-        uiAdapter_->onOverlayOpen(inst->name, spec->type, title, payload, options);
+        uiAdapter_->onOverlayOpen(inst->name, spec->kind, title, payload, options);
         return AGENTXX_RESULT_OK;
     }
 
@@ -4356,7 +4356,7 @@ int ClientPluginManager::openOverlay(ClientPluginInstance* inst, const AgentxxOv
     UiOverlaySurface surface;
     surface.plugin      = inst->name;
     surface.rawPayload  = payload;
-    surface.type        = spec->type;
+    surface.kind        = spec->kind;
     surface.optionsJson = options;
     surface.data        = ui::dataOf(parsed);
     surface.title       = title;
@@ -4364,7 +4364,7 @@ int ClientPluginManager::openOverlay(ClientPluginInstance* inst, const AgentxxOv
         // 规格没给标题时用文档里的（`{"title": …}`）
         surface.title = pluginxx::ui::parseDocument(parsed).title.resolve();
     }
-    surface.topics   = ui::topicsOfDocument(surface.rawPayload);
+    surface.topics   = ui::refsOfDocument(surface.rawPayload);
     surface.resolved = ui::resolveUiDocument(
         uiVariables(),
         surface.rawPayload,
@@ -4380,7 +4380,7 @@ int ClientPluginManager::openOverlay(ClientPluginInstance* inst, const AgentxxOv
     uiOverlay_ = std::move(surface);
     rebuildWatchDemand();
     // 拷贝字符串后直调 adapter (TUI 实现内部 postToUi, 不阻塞插件)
-    uiAdapter_->onOverlayOpen(inst->name, spec->type, finalTitle, resolvedText, options);
+    uiAdapter_->onOverlayOpen(inst->name, spec->kind, finalTitle, resolvedText, options);
     return AGENTXX_RESULT_OK;
 }
 
@@ -4732,11 +4732,11 @@ std::string_view toolDisplayNameFor(
     if (!reg) {
         return {};
     }
-    // 1. 实例级装饰 (update_tool_decor) 的 displayName 优先 (按调用改名)
+    // 1. 实例级装饰 (update_tool_decor) 的 title 优先 (按调用改名)
     if (!toolCallId.empty()) {
         for (const auto& d : reg->toolDecors) {
-            if (d.toolCallId == toolCallId && !d.displayName.empty()) {
-                return d.displayName;
+            if (d.toolCallId == toolCallId && !d.title.empty()) {
+                return d.title;
             }
         }
     }

@@ -690,7 +690,7 @@ struct ToolHeaderFixture {
             auto& d           = reg->toolDecors.emplace_back();
             d.plugin          = "agentxx_planning";
             d.toolCallId      = "call_1";
-            d.displayName     = "Plan";
+            d.title           = "Plan";
             d.summary         = "[~] reproduce issue; [ ] fix root cause; [#] write tests";
             d.items           = utilxx_base::Json::parse(R"([
                 {"kind":"agentxx.Diagram","mermaid":"stateDiagram-v2\n[*] --> phase1\nphase1 --> [*]"},
@@ -714,7 +714,7 @@ struct ToolHeaderFixture {
             auto& d       = reg->toolDecors.emplace_back();
             d.plugin      = "agentxx_planning";
             d.toolCallId  = "call_1";
-            d.displayName = "Plan";
+            d.title       = "Plan";
             d.summary     = "[~] reproduce issue";
             d.items       = utilxx_base::Json::parse(R"([
                 {"kind":"Button","label":" Graph ","color":"accent",
@@ -745,7 +745,7 @@ struct ToolHeaderFixture {
             auto& d           = reg->toolDecors.emplace_back();
             d.plugin          = "agentxx_codegraph";
             d.toolCallId      = "call_1";
-            d.displayName     = "Index";
+            d.title           = "Index";
             d.summary         = "indexed 2 files";
             d.items           = utilxx_base::Json::parse(R"([
                 {"kind":"Table","header":true,

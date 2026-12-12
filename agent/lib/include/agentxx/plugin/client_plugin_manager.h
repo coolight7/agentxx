@@ -21,6 +21,7 @@
 #include "pluginxx/host/ui_slots.h"
 #include "pluginxx/runtime/plugin_thread.h"
 #include "pluginxx/ui/resolve.h"
+#include "pluginxx/ui/value.h"
 #include "utilxx_base/json.h"
 #include <atomic>
 #include <chrono>
@@ -69,7 +70,7 @@ struct UiBindTopics {
 struct ClientToolDecor {
     std::string       plugin;      ///< 所属插件名
     std::string       toolCallId;  ///< 目标工具调用 id
-    std::string       displayName; ///< 折叠头显示名 (空 = 原始 toolName)
+    std::string       title;       ///< 折叠头标题 (空 = 原始 toolName)
     std::string       summary;     ///< 折叠头一行摘要 (空 = 回退参数预览)
     /// 插件给的原文（广播命中后重新求值用它，不拿上次结果当输入）
     utilxx_base::Json rawItems = utilxx_base::Json::array();
@@ -207,8 +208,8 @@ struct UiOverlaySurface {
     std::string rawPayload;  ///< 插件给的原文（每次求值都用它）
     std::string title;       ///< 最终标题（规格为空时取文档标题）
     std::string optionsJson; ///< 界面选项（尺寸 / 底栏 / 滚动 / 叠放）
-    int         type = 0;    ///< AgentxxOverlayType
-    pluginxx::ui::BindTopics  topics;   ///< all / live
+    int         kind = 0;    ///< AgentxxOverlayType 的取值
+    pluginxx::ui::ValueRefs    topics;   ///< all / live
     utilxx_base::Json         data     = utilxx_base::Json::object(); ///< `local.data`
     utilxx_base::Json         resolved = utilxx_base::Json::object(); ///< 最近一次求值
     bool                      hasAnimation = false;
@@ -1678,11 +1679,11 @@ public:
     }
 
     /// 通用 overlay 打开 (client io 线程; 快速返回, 实现须自行跨线程投递)
-    /// - type: AgentxxOverlayType (0=MERMAID 1=TEXT 2=DIFF 3=CUSTOM)
+    /// - kind: AgentxxOverlayType 的取值 (0=MERMAID 1=TEXT 2=DIFF 3=CUSTOM)
     /// - 单模态 last-wins: 替换当前 overlay (含核心弹窗)
     virtual void onOverlayOpen(
         const std::string& /*plugin*/,
-        int /*type*/,
+        int /*kind*/,
         const std::string& /*title*/,
         const std::string& /*payload*/,
         const std::string& /*optionsJson*/

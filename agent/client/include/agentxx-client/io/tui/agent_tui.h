@@ -456,7 +456,7 @@ public:
     /// - 内容先建好再顶掉旧弹窗：建不出来时界面保持不变
     /// (由 TuiPluginAdapter 在 client io 线程经 postToUi 投递调用)
     void openOverlay(
-        int         type,
+        int         kind,
         std::string title,
         std::string payload,
         std::string optionsJson,

@@ -2650,7 +2650,17 @@ const pluginxx::ui::Capabilities& tuiUiCapabilities() {
         out.gap     = pluginxx::ui::gen::kDefaultGap;
         out.percent = true; // 终端可按可用宽度算比例
         out.aspect  = true; // 按字符宽高比近似 (见 SizedBox)
-        out.bind    = true; // 支持 {"$bind": …} 属性绑定求值
+        // 值写法: 只做构建期求值（`var` / `$bind` / 插值），不求每帧节点
+        out.bind                  = true;
+        out.values.var            = true;
+        out.values.bind           = true;
+        out.values.interpolation  = true;
+        out.values.expressions    = false;
+        // 插槽: 插件可自建插槽（insert / replace），不支持给插槽传参数与回退块
+        out.slots.args       = false;
+        out.slots.fallback   = false;
+        out.slots.declare    = true;
+        out.slots.maxNesting = 0;
         return out;
     }();
     return caps;

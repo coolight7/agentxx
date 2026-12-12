@@ -60,13 +60,13 @@ public:
     }
 
     /// 客户端界面能力段 (`get_client_state()` 的 `ui` 段): 终端如实上报自己能画的
-    /// 组件/控件、每格相当于多少 u 与默认行距。内容由界面描述层的
-    /// `capabilitiesToJson` 生成, 与渲染前 `adaptItems` 使用的是同一份
-    /// [tuiUiCapabilities] —— 插件读到的能力与本端实际能力不会出现差异。
+    /// 组件/控件、每格相当于多少 u 与默认行距，以及支持的取值写法（`values`）与
+    /// 插槽能力（`slots`）。描述层能表达的部分由 `capabilitiesToJson` 生成，与渲染前
+    /// `adaptItems` 使用的是同一份 [tuiUiCapabilities] —— 插件读到的能力与本端实际
+    /// 能力不会出现差异。
     ///
-    /// 另外补一段**体验级别**字段: 描述层的能力段只表达"能画哪些
-    /// 组件/控件", 而插件在选择交互形态时还需要知道表单提交方式、尺寸形态与终端
-    /// 能力。这些字段只增不改 (未知字段插件忽略即可), 描述层的解析不受影响。
+    /// 这里只补描述层没有的**体验级别**字段（表单提交方式、尺寸形态、终端能力）；
+    /// 插槽形态清单等描述层字段不要手拼，改在 `tuiUiCapabilities()` 里填。
     std::string uiCapabilitiesJson() const override {
         auto j = pluginxx::ui::capabilitiesToJson(tuiUiCapabilities());
 
@@ -95,25 +95,6 @@ public:
         // 不支持时回退到输入栏自绘的光标格
         term["hardware_cursor"] = tuiHardwareCursorSupported();
         j["terminal"]           = std::move(term);
-
-        // 取值方式: 只用广播绑定 (`$bind`), 不认表达式里算值、不做字符串插值。
-        // `values.bindings` 为真时说明本端会在属性上原地求值（含 `follow`），
-        // 并且 overlay / 装饰 / 工具行的绑定同样会就地更新。
-        utilxx_base::Json values = utilxx_base::Json::object();
-        values["bindings"]      = true;
-        values["interpolation"] = false;
-        values["expressions"]   = false;
-        values["kinds"]         = utilxx_base::Json::array();
-        j["values"]             = std::move(values);
-
-        // 插槽: 插件可自建插槽（insert / replace），不支持给插槽传参数与回退块；
-        // `maxNesting` 是容器嵌层上限（0 = 未声明）
-        utilxx_base::Json slots = utilxx_base::Json::object();
-        slots["args"]          = false;
-        slots["fallback"]      = false;
-        slots["declare"]       = true;
-        slots["maxNesting"]    = 0;
-        j["slots"]             = std::move(slots);
 
         return j.dump();
     }
@@ -199,7 +180,7 @@ public:
     // ---- 通用 overlay (io 线程; 投递到 UI 线程打开 / 更新 / 关闭) ----
     void onOverlayOpen(
         const std::string& plugin,
-        int                type,
+        int                kind,
         const std::string& title,
         const std::string& payload,
         const std::string& optionsJson
@@ -208,8 +189,8 @@ public:
         if (!tui) {
             return;
         }
-        tui->postToUi([tui, plugin, type, title, payload, optionsJson]() {
-            tui->openOverlay(type, title, payload, optionsJson, plugin);
+        tui->postToUi([tui, plugin, kind, title, payload, optionsJson]() {
+            tui->openOverlay(kind, title, payload, optionsJson, plugin);
         });
     }
 

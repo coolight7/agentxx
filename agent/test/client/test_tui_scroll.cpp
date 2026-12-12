@@ -2853,7 +2853,7 @@ TestResult testTuiScroll() {
                 auto& decor                = reg->toolDecors.emplace_back();
                 decor.plugin               = "agentxx_filesystem";
                 decor.toolCallId           = "call_edit_scroll_1";
-                decor.displayName          = "Edit";
+                decor.title                = "Edit";
                 utilxx_base::Json diffItem = utilxx_base::Json::object();
                 diffItem["kind"]           = "agentxx.Diff";
                 diffItem["path"]           = "/a/b.txt";

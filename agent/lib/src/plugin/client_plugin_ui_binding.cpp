@@ -1,6 +1,7 @@
 #include "client_plugin_ui_binding.h"
 
 #include "pluginxx/ui/parse.h"
+#include "pluginxx/ui/resolve.h"
 
 #include "utilxx_base/log.h"
 
@@ -26,13 +27,51 @@ Json parseOrNull(std::string_view text) {
     }
 }
 
-/// 文本里有没有任何 `$bind`（含非块结构里的）
+/// 把主程序的变量来源适配成共享库的取值接口
+class ReaderAdapter final : public pluginxx::ui::ValueReader {
+public:
+    explicit ReaderAdapter(const UiVariableReader& reader) : reader_(reader) {}
+
+    bool read(
+        std::string_view id,
+        const pluginxx::ui::UiScope* /*scope*/,
+        pluginxx::ui::ExprValue& out
+    ) const override {
+        auto value = reader_.read(id);
+        if (!value.has_value()) {
+            return false;
+        }
+        out = pluginxx::ui::ExprValue::fromJson(*value);
+        return true;
+    }
+
+private:
+    const UiVariableReader& reader_;
+};
+
+/// 文本里有没有任何值位置（`$bind` / `{"var": …}` / `{<值 id>}` 插值）
 ///
-/// 没有绑定时求值只是把文档重新序列化一遍，没必要改原文（保持字段顺序与未知字段）。
-bool hasBindValue(const Json& node) {
+/// 没有时求值只是把文档重新序列化一遍，没必要改原文（保持字段顺序与未知字段）。
+bool hasValuePosition(const Json& node) {
+    if (node.is_string()) {
+        const std::string_view text = node.get_string_view();
+        std::size_t            index = 0;
+        while ((index = text.find('{', index)) != std::string_view::npos) {
+            const std::size_t close = text.find('}', index + 1);
+            if (close == std::string_view::npos) {
+                return false;
+            }
+            const std::string_view name = text.substr(index + 1, close - index - 1);
+            if (pluginxx::ui::isValueId(name)) {
+                return true;
+            }
+            index = close + 1;
+        }
+        return false;
+    }
     if (node.is_array()) {
-        for (const auto& child : node) {
-            if (hasBindValue(child)) {
+        for (const Json& child : node) {
+            if (hasValuePosition(child)) {
                 return true;
             }
         }
@@ -44,56 +83,39 @@ bool hasBindValue(const Json& node) {
     if (node.contains("$bind")) {
         return true;
     }
+    // 变量写法：`{"var": "<id>"}`
+    if (node.contains("var") && node["var"].is_string()) {
+        return true;
+    }
     for (auto it = node.begin(); it != node.end(); ++it) {
-        if (hasBindValue(it.value())) {
+        if (hasValuePosition(it.value())) {
             return true;
         }
     }
     return false;
 }
 
-/// 求值上下文：广播表里的名字取当前值，再加一条 `local`
-pluginxx::ui::BindEnv bindEnvOf(
-    const UiVariableReader&             reader,
-    const pluginxx::ui::BroadcastTable& table,
-    const UiScope&                      scope,
-    const std::vector<std::string>&     topics
-) {
-    pluginxx::ui::BindEnv env;
-    env.enabled = true;
-    for (const auto& [name, id] : table) {
-        (void)name;
-        env.vars.emplace_back(
-            name,
-            pluginxx::ui::ExprValue::fromJson(reader.read(id).value_or(Json{}))
-        );
+/// 求值结果按原文形态返回：文档对象去掉广播表（它是输入，不是展示内容）
+Json shapeOf(const Json& original, Json resolved) {
+    if (original.is_array() || !resolved.is_object()) {
+        return resolved;
     }
-    // `local` 是保留名：主程序填的这份界面的信息
-    env.vars.emplace_back("local", pluginxx::ui::ExprValue::fromJson(scope.toJson()));
-    // 旧写法（内联 `src`）在表达式里叫 `payload`
-    for (const std::string& topic : topics) {
-        env.topics.emplace_back(
-            topic,
-            pluginxx::ui::ExprValue::fromJson(reader.read(topic).value_or(Json{}))
-        );
-    }
-    return env;
+    resolved.erase("broadcasts");
+    resolved.erase("vars");
+    return resolved;
 }
 
-/// 求值后的文档按原文形态拼回去
-Json shapeOf(const Json& original, const pluginxx::ui::Document& doc) {
-    if (original.is_array()) {
-        return pluginxx::ui::dumpBlocks(doc.blocks);
+/// 文档顶层的广播表（含旧键 `vars`）
+pluginxx::ui::BroadcastTable tableOfDocument(const Json& doc, std::string_view what) {
+    if (doc.contains("broadcasts")) {
+        return broadcastsOf(doc, what);
     }
-    Json out = Json::object();
-    if (!doc.title.empty()) {
-        out["title"] = doc.title.fallback;
+    if (doc.contains("vars")) {
+        Json wrapped = Json::object();
+        wrapped["broadcasts"] = doc["vars"];
+        return broadcastsOf(wrapped, what);
     }
-    if (!doc.subtitle.empty()) {
-        out["subtitle"] = doc.subtitle.fallback;
-    }
-    out["blocks"] = pluginxx::ui::dumpBlocks(doc.blocks);
-    return out;
+    return {};
 }
 
 } // namespace
@@ -115,27 +137,30 @@ Json resolveUiDocument(
     if (parsed.is_null()) {
         return parsed;
     }
-    if (!hasBindValue(parsed)) {
-        // 没有绑定：原文直接交给界面（与加绑定之前的行为一致）
+    if (!hasValuePosition(parsed)) {
+        // 没有值位置：原文直接交给界面（与加绑定之前的行为一致）
         return parsed;
     }
 
-    pluginxx::ui::ParseReport parseReport;
-    const pluginxx::ui::Document doc = pluginxx::ui::parseDocument(parsed, {}, &parseReport);
-    logBindWarnings(what, parseReport.warnings);
-
     const pluginxx::ui::BroadcastTable table
-        = pluginxx::ui::mergeBroadcasts(inherited, doc.broadcasts);
-    const pluginxx::ui::BindTopics topics = pluginxx::ui::collectBindTopics(doc, inherited);
+        = pluginxx::ui::mergeBroadcasts(inherited, tableOfDocument(parsed, what));
 
-    pluginxx::ui::ResolveReport resolveReport;
-    const pluginxx::ui::Document resolved = pluginxx::ui::resolveDocument(
-        doc,
-        bindEnvOf(reader, table, scope, topics.all),
-        &resolveReport
-    );
-    logBindWarnings(what, resolveReport.warnings);
-    return shapeOf(parsed, resolved);
+    const ReaderAdapter          adapter{reader};
+    pluginxx::ui::ValueContext   context;
+    context.reader = &adapter;
+    context.local  = scope.toJson();
+    pluginxx::ui::ValueReport report;
+    Json                      resolved = pluginxx::ui::applyValues(parsed, context, table, &report);
+    logBindWarnings(what, report.warnings);
+    if (!report.missing.empty()) {
+        XX_LOGW(
+            "[client_plugin] {} binding: {} 个名字取不到值（{}）",
+            what,
+            report.missing.size(),
+            report.missing.front()
+        );
+    }
+    return shapeOf(parsed, std::move(resolved));
 }
 
 Json resolveUiBlocks(
@@ -145,28 +170,22 @@ Json resolveUiBlocks(
     const UiScope&                      scope,
     const std::string_view              what
 ) {
-    if (!hasBindValue(blocks)) {
+    if (!hasValuePosition(blocks)) {
         return blocks;
     }
-    pluginxx::ui::ParseReport parseReport;
-    const std::vector<pluginxx::ui::Item> items
-        = pluginxx::ui::parseBlocks(blocks, {}, &parseReport);
-    logBindWarnings(what, parseReport.warnings);
-
     const pluginxx::ui::BroadcastTable table = pluginxx::ui::mergeBroadcasts({}, broadcasts);
-    const pluginxx::ui::BindTopics     topics = pluginxx::ui::collectBindTopics(items, broadcasts);
 
-    pluginxx::ui::ResolveReport resolveReport;
-    const std::vector<pluginxx::ui::Item> resolved = pluginxx::ui::resolveItems(
-        items,
-        bindEnvOf(reader, table, scope, topics.all),
-        &resolveReport
-    );
-    logBindWarnings(what, resolveReport.warnings);
-    return pluginxx::ui::dumpBlocks(resolved);
+    const ReaderAdapter        adapter{reader};
+    pluginxx::ui::ValueContext context;
+    context.reader = &adapter;
+    context.local  = scope.toJson();
+    pluginxx::ui::ValueReport report;
+    Json                      resolved = pluginxx::ui::applyValues(blocks, context, table, &report);
+    logBindWarnings(what, report.warnings);
+    return resolved;
 }
 
-pluginxx::ui::BindTopics topicsOfDocument(
+pluginxx::ui::ValueRefs refsOfDocument(
     const std::string_view              json,
     const pluginxx::ui::BroadcastTable& inherited
 ) {
@@ -174,20 +193,20 @@ pluginxx::ui::BindTopics topicsOfDocument(
     if (parsed.is_null()) {
         return {};
     }
-    pluginxx::ui::ParseReport          parseReport;
-    const pluginxx::ui::Document       doc = pluginxx::ui::parseDocument(parsed, {}, &parseReport);
-    return pluginxx::ui::collectBindTopics(doc, inherited);
+    const pluginxx::ui::BroadcastTable table
+        = pluginxx::ui::mergeBroadcasts(inherited, tableOfDocument(parsed, "content"));
+    return pluginxx::ui::collectValueRefs(parsed, table);
 }
 
-pluginxx::ui::BindTopics topicsOfBlocks(
+pluginxx::ui::ValueRefs refsOfBlocks(
     const Json&                         blocks,
     const pluginxx::ui::BroadcastTable& broadcasts
 ) {
     if (!blocks.is_array() && !blocks.is_object()) {
         return {};
     }
-    const std::vector<pluginxx::ui::Item> items = pluginxx::ui::parseBlocks(blocks);
-    return pluginxx::ui::collectBindTopics(items, broadcasts);
+    const pluginxx::ui::BroadcastTable table = pluginxx::ui::mergeBroadcasts({}, broadcasts);
+    return pluginxx::ui::collectValueRefs(blocks, table);
 }
 
 Json blocksOf(const Json& payload) {

@@ -10,6 +10,9 @@
 #include "agentxx/plugin/api/client_plugin_api.h"
 #include "agentxx/plugin/api/agentxx_ui_kit.g.h"
 
+#include <algorithm>
+#include <vector>
+
 namespace agentxx {
 namespace plugin {
 
@@ -130,6 +133,34 @@ inline std::string depsJsonOfTable(const utilxx_base::Json& table) {
         }
     }
     return depsJsonOf(ids);
+}
+
+/// `{"名字": "广播 id"}` → 名字 → id 的映射拆两半
+///
+/// 插件写界面时手上有的是“短名 → 广播 id”表：
+/// - 文档里的 `broadcasts` 用整张表（`blocksJson(items, broadcastsJson)` 原样写）；
+/// - 内容注册的 `inputs` 只要 id 数组（生成函数按 id 读值）。
+///
+/// 两处必须一致，所以从同一张表拆：`inputs` 按表里的顺序去重。
+inline std::vector<std::string> inputIdsOfTable(const utilxx_base::Json& table) {
+    std::vector<std::string> ids;
+    if (!table.is_object()) {
+        return ids;
+    }
+    for (const auto& [name, id] : table.items()) {
+        (void)name;
+        if (!id.is_string()) {
+            continue;
+        }
+        std::string text = id.get<std::string>();
+        if (text.empty()) {
+            continue;
+        }
+        if (std::find(ids.begin(), ids.end(), text) == ids.end()) {
+            ids.push_back(std::move(text));
+        }
+    }
+    return ids;
 }
 
 /// JSON 对象文本 → Json（空串或非法文本给空对象）
@@ -680,11 +711,14 @@ struct ContentSpec {
     std::string              id;      ///< 短名 (同一插槽上唯一)
     std::string              title;   ///< 展示名 (可空)
     utilxx_base::Json        data = utilxx_base::Json::object(); ///< 声明项的 data
-    /// 生成时要读的广播 (`{"名字": "广播 id"}`): 同一个名字在生成的 `ctx` 里取值,
-    /// 值变化会让主程序重新调一次生成函数; 不写的名字在 `ctx` 里没有
-    utilxx_base::Json        broadcasts = utilxx_base::Json::object();
+    /// 生成时要读的变量（id 数组）：值变化会让主程序重新调一次生成函数
+    ///
+    /// 插件通常手上是“短名 → 广播 id”表：用 `detail::inputIdsOfTable()` 拆出这一边，
+    /// 同一张表原样写进文档的 `broadcasts`（两处名字对得上）。
+    /// 生成函数的 `ctx` 以 **id 为键**，与文档里的 `{"var": id}` 一致。
+    std::vector<std::string> inputs;
     int32_t                  order = 0; ///< 同一插槽上的排序
-    /// 生成函数: 拿到的 `ctx` 是 `{名字: 当前值}` + `local`, 往 `out` 里写界面文档
+    /// 生成函数: 拿到的 `ctx` 是 `{id: 当前值}` + `local`, 往 `out` 里写界面文档
     ///
     /// 不写就是"只推不算": 生成函数回最近一次 [Content::publish] 的文档
     /// (状态由别的线程更新时用这个, 以免在插件执行线程上跨线程读别人的状态)。
@@ -772,17 +806,10 @@ public:
                         raw = std::move(parsed);
                     }
                 }
-                // 主程序给的上下文按广播 id 作键（框架不知道名字表）: 这里换成插件写的名字
+                // 主程序给的上下文以广播 id 作键（与文档里的 `{"var": id}` 一致）
                 utilxx_base::Json ctx = utilxx_base::Json::object();
-                for (const auto& [name, id] : self->spec_.broadcasts.items()) {
-                    (void)name;
-                    if (id.is_string()) {
-                        const auto it = raw.find(id.get<std::string>());
-                        ctx[name]     = it != raw.end() ? *it : utilxx_base::Json{};
-                    }
-                }
-                if (const auto local = raw.find("local"); local != raw.end()) {
-                    ctx["local"] = *local;
+                if (raw.is_object()) {
+                    ctx = std::move(raw);
                 }
                 utilxx_base::Json out = utilxx_base::Json::object();
                 self->spec_.generate(ctx, out);
@@ -834,7 +861,7 @@ inline asio::awaitable<std::shared_ptr<Content>> clientRegisterContentAsync(
     }
     const bool               pushOnly = !spec.generate;
     const std::string        title    = spec.title;
-    const std::string        depsJson = detail::depsJsonOfTable(spec.broadcasts);
+    const std::string        depsJson = detail::depsJsonOf(spec.inputs);
     const int32_t            order    = spec.order;
     auto content = std::make_shared<Content>(ctx.host, ctx.iface.ui, std::move(spec));
     const bool ok = co_await detail::clientSubmitContentAsync(
@@ -1202,9 +1229,9 @@ public:
         return showOverlay(AGENTXX_OVERLAY_CUSTOM, title, payload.dump(), optionsJson);
     }
 
-    /// 打开通用 overlay (type 见 AgentxxOverlayType; payload 语义随类型)
+    /// 打开通用 overlay (`kind` 取 AgentxxOverlayType 的值; payload 语义随类型)
     int32_t showOverlay(
-        int              type,
+        int              kind,
         std::string_view title,
         std::string_view payload,
         std::string_view optionsJson = {}
@@ -1215,7 +1242,7 @@ public:
         AgentxxOverlaySpec spec{};
         spec.version      = 1;
         spec.struct_size  = sizeof(AgentxxOverlaySpec);
-        spec.type         = type;
+        spec.kind         = kind;
         spec.title        = PluginStringView::from(title.data(), title.size());
         spec.payload      = PluginStringView::from(payload.data(), payload.size());
         spec.options_json = PluginStringView::from(optionsJson.data(), optionsJson.size());
@@ -1252,10 +1279,10 @@ public:
 
     // ==================== 组件树就地构建 ====================
 
-    /// 工具消息装饰参数 (折叠头显示名/摘要 + 展开体组件树)
+    /// 工具消息装饰参数 (折叠头标题/摘要 + 展开体组件树)
     struct DecorSpec {
-        std::string                     displayName; ///< 折叠头显示名 (空 = 原始工具名)
-        std::string                     summary;     ///< 折叠头一行摘要 (空 = 参数预览)
+        std::string                     title;   ///< 折叠头标题 (空 = 原始工具名)
+        std::string                     summary; ///< 折叠头一行摘要 (空 = 参数预览)
         std::vector<pluginxx::ui::Item> items;       ///< 展开体组件树
         /// 展开体里 `$bind` 用的名字 (`{"名字": "广播 id"}`，可空)
         utilxx_base::Json               broadcasts = utilxx_base::Json::object();
@@ -1273,8 +1300,8 @@ public:
             return AGENTXX_RESULT_ERR_ARG;
         }
         utilxx_base::Json j = utilxx_base::Json::object();
-        if (!decor.displayName.empty()) {
-            j["displayName"] = decor.displayName;
+        if (!decor.title.empty()) {
+            j["title"] = decor.title;
         }
         if (!decor.summary.empty()) {
             j["summary"] = decor.summary;

@@ -8816,22 +8816,27 @@ JSValue JsEngine::clientBridgeCall(
                 return JS_ThrowTypeError(ctx, "openOverlay: spec object required");
             }
             const JSValueConst specObj = argv[0];
-            // 类型: 数字直接用; 字符串按名字 (`mermaid` / `text` / `diff` / `custom`)
-            int32_t type = AGENTXX_OVERLAY_TEXT;
+            // 类型: 取 `kind`（旧写法 `type` 仍能读）: 数字直接用; 字符串按名字
+            // (`mermaid` / `text` / `diff` / `custom`)
+            int32_t kind = AGENTXX_OVERLAY_TEXT;
             {
-                JSValue tv = JS_GetPropertyStr(ctx, specObj, "type");
+                JSValue tv = JS_GetPropertyStr(ctx, specObj, "kind");
+                if (JS_IsUndefined(tv) || JS_IsNull(tv)) {
+                    JS_FreeValue(ctx, tv);
+                    tv = JS_GetPropertyStr(ctx, specObj, "type");
+                }
                 if (JS_IsNumber(tv)) {
-                    JS_ToInt32(ctx, &type, tv);
+                    JS_ToInt32(ctx, &kind, tv);
                 } else if (JS_IsString(tv)) {
                     const std::string name = jsToCppString(ctx, tv);
                     if (name == "mermaid") {
-                        type = AGENTXX_OVERLAY_MERMAID;
+                        kind = AGENTXX_OVERLAY_MERMAID;
                     } else if (name == "diff") {
-                        type = AGENTXX_OVERLAY_DIFF;
+                        kind = AGENTXX_OVERLAY_DIFF;
                     } else if (name == "custom") {
-                        type = AGENTXX_OVERLAY_CUSTOM;
+                        kind = AGENTXX_OVERLAY_CUSTOM;
                     } else {
-                        type = AGENTXX_OVERLAY_TEXT;
+                        kind = AGENTXX_OVERLAY_TEXT;
                     }
                 }
                 JS_FreeValue(ctx, tv);
@@ -8842,7 +8847,7 @@ JSValue JsEngine::clientBridgeCall(
             AgentxxOverlaySpec spec{};
             spec.version     = 1;
             spec.struct_size = sizeof(AgentxxOverlaySpec);
-            spec.type        = type;
+            spec.kind        = kind;
             spec.title       = agentxx::plugin::PluginStringView::from(title.data(), title.size());
             spec.payload = agentxx::plugin::PluginStringView::from(payload.data(), payload.size());
             spec.options_json

@@ -1,9 +1,9 @@
-/// 界面文档的求值与依赖收集（内容 / overlay / 工具装饰 / 工具行共用）
+/// 界面文档的求值与引用收集（内容 / overlay / 工具装饰 / 工具行共用）
 ///
 /// 一份界面 = 文档 JSON + 广播表 + 这份界面的 [UiScope]：
-/// - 求值：把 `broadcasts` 表里的每个名字按变量来源取当前值，加一条 `local`，
-///   跑 `pluginxx::ui::resolveDocument()`，再按原文形态（对象 / 裸块数组）返回；
-/// - 依赖：`topicsOfDocument()` 给出这份界面读哪些广播（all）与哪些要触发重算（live）。
+/// - 求值：按共享库的值层（`pluginxx::ui::applyValues`）把值位置换成当前值 ——
+///   `{"var": …}`、`{"$bind": …}`、字符串里的 `{<值 id>}` 都走同一条路；
+/// - 引用：`refsOfDocument()` 给出这份界面读哪些广播（all）与哪些要触发重算（live）。
 ///
 /// 这里不做任何缓存：调用方每次都用原文重算，求值结果只用于"和上一次比较"。
 #ifndef AGENTXX_PLUGIN_CLIENT_PLUGIN_UI_BINDING_H
@@ -12,7 +12,7 @@
 #include "agentxx/plugin/ui_variables.h"
 
 #include "pluginxx/ui/item.h"
-#include "pluginxx/ui/resolve.h"
+#include "pluginxx/ui/value.h"
 #include "utilxx_base/json.h"
 
 #include <string_view>
@@ -47,14 +47,14 @@ utilxx_base::Json resolveUiBlocks(
     std::string_view                    what = {}
 );
 
-/// 一份文档读哪些广播
-pluginxx::ui::BindTopics topicsOfDocument(
+/// 一份文档引用到的值
+pluginxx::ui::ValueRefs refsOfDocument(
     std::string_view                    json,
     const pluginxx::ui::BroadcastTable& inherited = {}
 );
 
-/// 一组块读哪些广播
-pluginxx::ui::BindTopics topicsOfBlocks(
+/// 一组块引用到的值
+pluginxx::ui::ValueRefs refsOfBlocks(
     const utilxx_base::Json&            blocks,
     const pluginxx::ui::BroadcastTable& broadcasts
 );
@@ -65,6 +65,7 @@ utilxx_base::Json blocksOf(const utilxx_base::Json& payload);
 /// 界面载荷里的 `broadcasts` 表（没写给空表；非法项记日志后忽略）
 ///
 /// 对端可能稍后才声明广播，这里不因为"登记表里还没有这个 id"拒绝。
+/// 旧键 `vars` 仍能读（与共享库的解析规则一致）。
 pluginxx::ui::BroadcastTable broadcastsOf(const utilxx_base::Json& payload, std::string_view what);
 
 /// 界面载荷里的 `data`（没写给空对象）

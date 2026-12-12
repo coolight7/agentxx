@@ -182,9 +182,9 @@ typedef enum AgentxxOverlayType {
 typedef struct AgentxxOverlaySpec {
     int32_t            version;     ///< 结构体版本 (当前 == 1)
     uint32_t           struct_size; ///< sizeof(AgentxxOverlaySpec); 0 = 基线布局
-    int32_t            type;        ///< AgentxxOverlayType
+    int32_t            kind;        ///< AgentxxOverlayType (取值见枚举)
     PluginxxStringView title;       ///< 标题 (空则用文档里的 title)
-    /// 内容 (语义见 AgentxxOverlayType)
+    /// 内容 (语义见 AgentxxOverlaySpec.kind)
     /// - CUSTOM: 界面文档 = `{"broadcasts"?, "data"?, "blocks":[...]}` 或裸块数组；
     ///   `broadcasts` 是 `{表达式里的名字: 广播 id}`，`data` 进 `local.data`
     PluginxxStringView payload;

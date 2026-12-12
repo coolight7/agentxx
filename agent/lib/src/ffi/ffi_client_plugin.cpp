@@ -141,7 +141,7 @@ public:
 
     void onOverlayOpen(
         const std::string& plugin,
-        int                type,
+        int                kind,
         const std::string& title,
         const std::string& payload,
         const std::string& extraJson
@@ -150,7 +150,7 @@ public:
             "overlay_open",
             Json{
                 {"plugin",    plugin   },
-                {"type",      type     },
+                {"kind",      kind     },
                 {"title",     title    },
                 {"payload",   payload  },
                 {"extraJson", extraJson}

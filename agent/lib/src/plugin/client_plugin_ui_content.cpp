@@ -316,11 +316,11 @@ void ClientPluginManager::resendBroadcastWatch() {
 
 void ClientPluginManager::refreshContentTopics(pluginxx::host::UiContent& content) {
     ContentTopics topics;
-    // 生成输入: 注册时声明要读的广播 id (框架的 `deps_json`, kit 由 `broadcasts` 表生成)
-    appendTopics(topics.input, content.deps);
-    // 绑定: 最近一份 JSON 的 `broadcasts` 表 (= 全部) 与其中会触发重算的部分 (= live)
+    // 生成输入: 注册时声明要读的广播 id (框架的 `deps_json`, kit 由 `inputs` 给)
+    appendTopics(topics.input, content.inputs());
+    // 绑定: 最近一份 JSON 里的值位置 (= 全部) 与其中会触发重算的部分 (= live)
     if (!content.lastJson.empty()) {
-        const auto collected = ui::topicsOfDocument(content.lastJson);
+        const auto collected = ui::refsOfDocument(content.lastJson);
         appendTopics(topics.all, collected.all);
         appendTopics(topics.live, collected.live);
     }
@@ -340,7 +340,7 @@ void ClientPluginManager::forgetContentTopics(std::string_view fullId) {
 
 std::string ClientPluginManager::clientUiContextJson(const pluginxx::host::UiContent& content) {
     Json ctx = Json::object();
-    for (const auto& dep : content.deps) {
+    for (const auto& dep : content.inputs()) {
         const auto value = uiVariables().read(dep);
         ctx[dep]         = value ? *value : Json{};
     }
@@ -606,7 +606,6 @@ int32_t ClientPluginManager::registerUiContent(
     // 依赖: 生成时要读的广播 id（框架的 `deps_json`）。
     // 对端 / 本端插件可能稍后才声明这条广播，因此"登记表里还没有"只记一条警告，
     // 不拒绝注册；真读不到值时生成上下文里是 `null`。
-    std::vector<std::string> deps;
     const std::string        depsJson = viewToStr(spec->deps_json);
     if (!depsJson.empty()) {
         const Json parsed = parseSafe(depsJson);
@@ -628,7 +627,6 @@ int32_t ClientPluginManager::registerUiContent(
                     name
                 );
             }
-            deps.push_back(name);
         }
     }
     const std::string shortId = shortUiIdOf(pluginId, fullId);
@@ -640,7 +638,6 @@ int32_t ClientPluginManager::registerUiContent(
         content.depict      = viewToStr(spec->depict);
         content.routesJson  = viewToStr(spec->routes_json);
         content.depsJson    = depsJson.empty() ? std::string{"[]"} : depsJson;
-        content.deps        = std::move(deps);
         content.order       = spec->order;
         content.minIntervalMs = spec->min_interval_ms;
         content.spec        = *spec;
@@ -655,7 +652,6 @@ int32_t ClientPluginManager::registerUiContent(
         content.depict       = viewToStr(spec->depict);
         content.routesJson   = viewToStr(spec->routes_json);
         content.depsJson     = depsJson.empty() ? std::string{"[]"} : depsJson;
-        content.deps         = std::move(deps);
         content.order        = spec->order;
         content.minIntervalMs = spec->min_interval_ms;
         content.seq          = uiContent_.nextContentSeq();
@@ -1127,14 +1123,13 @@ int ClientPluginManager::registerBuiltinToolContent(
 
     // 内容: 生成函数留空 (主程序在 client io 线程同步算), 不声明依赖
     // (这次调用的数据全在 `local.tool` 里)
-    std::vector<std::string> deps;
     const std::string        depsJson = "[]";
     {
         auto it = uiContent_.contents().find(fullId);
         if (it != uiContent_.contents().end()) {
             it->second.slot  = std::string{kClientUiSlotTool};
             it->second.title = title;
-            it->second.deps  = deps;
+            it->second.depsJson = depsJson;
             it->second.rev += 1;
         } else {
             pluginxx::host::UiContent entry;
@@ -1145,7 +1140,6 @@ int ClientPluginManager::registerBuiltinToolContent(
             entry.slot     = std::string{kClientUiSlotTool};
             entry.title    = title;
             entry.depsJson = depsJson;
-            entry.deps     = deps;
             entry.seq      = uiContent_.nextContentSeq();
             uiContent_.contents().emplace(fullId, std::move(entry));
         }
@@ -1214,7 +1208,7 @@ void ClientPluginManager::syncToolContentRenderer(
     bound->plugin          = builtin ? std::string{kBuiltinRendererOwner} : inst->name;
     bound->toolName        = toolName;
     bound->displayName     = displayName.empty() ? toolName : displayName;
-    bound->deps            = content->deps;
+    bound->deps            = content->inputs();
     bound->row             = hasRow ? rowIt->second : ClientToolRowContent{};
     bound->generate        = builtin ? nullptr : content->spec.generate;
     bound->generateUd      = builtin ? nullptr : content->spec.user_data;
