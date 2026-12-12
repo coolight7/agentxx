@@ -5977,6 +5977,54 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     );
                 }
 
+                // `{"var": …}` 与字符串插值: 与 `$bind` 同一套取值路径
+                {
+                    const std::string id   = "vars";
+                    const std::string slot = "status";
+                    auto              varProbe = std::make_unique<UiDocProbe>();
+                    varProbe->doc = R"JSON({"broadcasts":{"name":"plugin.test_var.name",)JSON"
+                        R"JSON("index":"plugin.test_var.index"},"blocks":[)JSON"
+                        R"JSON({"kind":"Text","text":{"var":"name","default":"未命名"}},)JSON"
+                        R"JSON({"kind":"Text","text":"第 {index} 首 / {n}"}]})JSON";
+                    const std::string deps
+                        = R"(["plugin.test_var.name","plugin.test_var.index"])";
+                    PluginxxUiContentSpec spec{};
+                    spec.version     = 1;
+                    spec.struct_size = sizeof(PluginxxUiContentSpec);
+                    spec.id          = PluginxxStringView{id.data(), id.size()};
+                    spec.slot        = PluginxxStringView{slot.data(), slot.size()};
+                    spec.deps_json   = PluginxxStringView{deps.data(), deps.size()};
+                    spec.generate    = &testFixedDocGenerate;
+                    spec.user_data   = varProbe.get();
+                    XX_TEST_EXPECT_EQ(
+                        mgrUi->registerUiContent(instGen.get(), &spec),
+                        PLUGINXX_RESULT_OK
+                    );
+                    const auto varsTextOf = [&mgrUi]() {
+                        auto        s = mgrUi->uiContentSnapshot();
+                        const auto* c = s ? s->contentOf("agentxx.client.status", "vars") : nullptr;
+                        return c != nullptr ? c->json : std::string{};
+                    };
+                    // 还没收到广播: `var` 用 default, 插值里的值 id 换成空串
+                    XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                        return varsTextOf().find("未命名") != std::string::npos;
+                    }));
+                    XX_TEST_EXPECT_TRUE(varsTextOf().find("第 ") != std::string::npos);
+                    // `{n}` 不是值 id: 原样保留给 TextValue 的占位替换
+                    XX_TEST_EXPECT_TRUE(varsTextOf().find("{n}") != std::string::npos);
+
+                    mgrUi->publishClientChannelValue("plugin.test_var.name", R"("晴天")");
+                    mgrUi->publishClientChannelValue("plugin.test_var.index", R"(3)");
+                    XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                        return varsTextOf().find("晴天") != std::string::npos;
+                    }));
+                    XX_TEST_EXPECT_TRUE(varsTextOf().find("第 3 首") != std::string::npos);
+                    XX_TEST_EXPECT_EQ(
+                        mgrUi->unregisterUiContent(instGen.get(), "vars"),
+                        PLUGINXX_RESULT_OK
+                    );
+                }
+
                 // 生成输入命中: 再请插件生成一次（界面不等, 只保留最新）
                 {
                     const std::string id   = "tick";
