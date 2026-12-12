@@ -8774,15 +8774,15 @@ JSValue JsEngine::clientBridgeCall(
             }
             std::string title      = strField(specObj, "title");
             std::string payload    = strField(specObj, "payload");
-            std::string extraJson  = jsonField(specObj, "extra");
+            std::string optionsJson  = jsonField(specObj, "options");
             AgentxxOverlaySpec spec{};
             spec.version     = 1;
             spec.struct_size = sizeof(AgentxxOverlaySpec);
             spec.type        = type;
             spec.title       = agentxx::plugin::PluginStringView::from(title.data(), title.size());
             spec.payload = agentxx::plugin::PluginStringView::from(payload.data(), payload.size());
-            spec.extra_json
-                = agentxx::plugin::PluginStringView::from(extraJson.data(), extraJson.size());
+            spec.options_json
+                = agentxx::plugin::PluginStringView::from(optionsJson.data(), optionsJson.size());
             return tableOkPromise(
                 ctx,
                 host,

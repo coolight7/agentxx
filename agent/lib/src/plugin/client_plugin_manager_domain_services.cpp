@@ -299,6 +299,8 @@ void ClientPluginManager::publishClientChannel(
     if (!registry->publish(channel, payloadJson, publisher, &err)) {
         XX_LOGD("[client_plugin] broadcast `{}` not published: {}", channel, err);
     }
+    // 写入之后再看有没有界面在等这条广播（求值读的是登记表里的当前值）
+    onBroadcastChanged(channel);
 }
 
 } // namespace plugin

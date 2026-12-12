@@ -5,7 +5,7 @@
 - [x] 阶段 1：库层 —— `Document` 加 `broadcasts`（`vars` 保留为 deprecated 别名）、
       `AttrBind.follow`、`src` / `topics` / `BindEnv` 字段保留、嵌套容器求值、
       `collectBindTopics()`、重复子块修复、库测试
-- [ ] 阶段 2：overlay 就地更新 —— `UiVariableReader` / `UiScope`、登记与求值、
+- [x] 阶段 2：overlay 就地更新 —— `UiVariableReader` / `UiScope`、登记与求值、
       `onOverlayUpdated`、关闭回传、`CustomOverlay::setDocument`、
       `broadcasts` / `data` / `options_json` 新名字
 - [ ] 阶段 3：数据源统一为广播 —— `state` / `regions`、`local` / `data`、删掉变量概念、
@@ -74,6 +74,68 @@ cmake --build <temp>/ui-tests --config Debug
   计划里写的是“属性名就是结构体字段名”，这里按 JSON 字段名（对外可见的名字）为准。
 
 剩下的问题：无（库层）。
+
+## 阶段 2：overlay 就地更新
+
+改了哪些文件：
+
+- 新增 `agent/lib/include/agentxx/plugin/ui_variables.h` +
+  `agent/lib/src/plugin/ui_variables.cpp`：`UiVariableReader`（读一个广播原始值的接口）与
+  `BroadcastVariableReader`（走 `BroadcastRegistry::read()`）；`UiScope` 给出 `content` /
+  `overlay` / `decor` / `tool` 四种取值作用域，`toJson()` 输出 `local` 对象，`read()` 按绑定
+  路径取 `{value, data, ...}`。
+- 新增 `agent/lib/src/plugin/client_plugin_ui_binding.h` + `.cpp`：`resolveUiDocument()`、
+  `resolveUiBlocks()`、`topicsOfDocument()`、`topicsOfBlocks()`、`blocksOf()`、
+  `broadcastsOf()`、`dataOf()`、`hasUiAnimation()`、`logBindWarnings()`。没有 `$bind` 的文档
+  直接按原文解析（`hasBindValue()` 递归检测），不做多余的重新排版。
+- `client_plugin_manager.h`：新增 `UiOverlaySurface`（插件、原始 payload、标题、
+  `options_json`、类型、依赖的广播、`data`、求值结果、是否含动画）与
+  `notifyOverlayDismissed()`、`uiOverlayHasAnimation()`，私有 `uiVariables()`、
+  `onBroadcastChanged()`、`refreshOverlay()`；`PluginUiAdapter` 增加 `onOverlayUpdated()` /
+  `onToolDecorUpdated()`（默认空实现）。
+- `client_plugin_manager.cpp`：`openOverlay()` 对 CUSTOM 解析 payload（坏 JSON 返回
+  `AGENTXX_RESULT_ERR_JSON`）、求值一次并登记依赖；`closeOverlay()` 只清自己的登记；
+  `onBroadcastChanged()` 命中登记时重新求值，结果与上次不同才回调；
+  `detachDomainRegistrations()` 清掉登记；`SpecKeep` 改用 `options_json`。
+- `client_plugin_ui_content.cpp`：`hasAnimationBlock()` 改为委托 `ui::hasUiAnimation()`。
+- `client_plugin_api.h`：`AgentxxOverlaySpec.extra_json` → `options_json`（注释说明 CUSTOM 的
+  payload 支持 `broadcasts` / `data`）；`client_plugin_kit.h` 增加
+  `blocksJson(items, broadcastsJson)` 与
+  `showItemsOverlay(title, items, optionsJson, broadcastsJson, dataJson)`，
+  `showOverlay()` / `showDiffOverlay()` 的最后参数改名 `optionsJson`。
+  JS 引擎的 `extra` 字段一并改为 `options`。
+- 客户端：`overlays.h/.cpp` 新增 `overlayBlocksOf()`（`blocks` / 裸数组 / 单块对象都认）与
+  `CustomOverlay::setDocument()`（内容相同不动，清掉已消失控件的焦点，保留折叠状态、
+  滚动位置与表单状态）；`agent_tui.h/.cpp` 新增 `updateOverlay()`，`openOverlay()` 先建后
+  pop/push（失败保持原界面），Esc 关闭时回传 `notifyOverlayDismissed()`；
+  `tui_plugin_adapter.h` 增加 `onOverlayUpdated` → `postToUi` → `updateOverlay`。
+- 测试：`test_tui_surface.cpp` 新增“就地换内容”用例；`test_client_plugins.cpp` 第 22 段
+  （打开时求值、广播命中更新一次、值不变不通知、关闭后不通知、坏 JSON 返回错误、
+  换插件与卸载清登记、`local.data`）。
+
+怎么验证的：
+
+```
+cmake --build agent/build/windows-debug --config Debug --target agentxx_client_repo
+cmake --build agent/build/windows-debug --config Debug --target agentxx_test_repo
+agent/build/windows-debug/exec/agentxx_test.exe --log-level warn tui_surface
+agent/build/windows-debug/exec/agentxx_test.exe --log-level warn client_plugins
+agent/build/windows-debug/exec/agentxx_test.exe --log-level warn plugin_sdk tui_form tui_interrupt
+                                     tui_context_overlay tui_ui_items
+```
+
+结果：`tui_surface` 856 通过 / 0 失败；`client_plugins` 1013 / 0；`plugin_sdk`、`tui_form`、
+`tui_interrupt`、`tui_context_overlay`、`tui_ui_items` 合计 944 / 0。
+
+与计划不一致：
+
+- 计划写的是“控件值不被新文档覆盖”。实际按“用户改过的保留、没动过的跟随新文档值”实现，
+  也就是 `state.edited ? editText : defaultEditText(item)` 原本的语义：插件反复重发同一份
+  描述时不会打断正在输入的文本，而普通展示值照常跟着新文档走。用例按这个语义写：输入框
+  先点击输入再换文档，输入内容保留；另一个没动过的控件换成新值。
+- `onToolDecorUpdated()` 这次只加了接口，实现留到阶段 4。
+
+剩下的问题：示例插件里还没有 overlay 绑定演示（放到阶段 5 与示例一起做）。
 
 ## momoxx 侧（另仓，本仓库只留约定）
 

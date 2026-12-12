@@ -45,6 +45,9 @@
 
 namespace agentxx::client {
 
+/// 通用自定义 overlay（定义在 components/overlays.h；那头引本头，故这里只前置声明）
+class CustomOverlay;
+
 // ---------------------------------------------------------------------------
 // TUI 共享工具函数
 // (时长/时间戳格式化已迁移到
@@ -450,15 +453,21 @@ public:
     /// 通用 overlay 打开 (open_overlay 驱动; UI 线程; 单模态 last-wins):
     /// - type: AgentxxOverlayType (0=MERMAID 1=TEXT 2=DIFF 3=CUSTOM)
     /// - ownerPlugin: 发起插件 (CUSTOM 内按钮与 close 的来源记录用)
+    /// - 内容先建好再顶掉旧弹窗：建不出来时界面保持不变
     /// (由 TuiPluginAdapter 在 client io 线程经 postToUi 投递调用)
     void openOverlay(
         int         type,
         std::string title,
         std::string payload,
-        std::string extraJson,
+        std::string optionsJson,
         std::string ownerPlugin
     );
-    /// 通用 overlay 关闭 (UI 线程; 由 TuiPluginAdapter 经 postToUi 投递调用)
+    /// 通用 overlay 内容就地更新 (UI 线程; 由 TuiPluginAdapter 经 postToUi 投递)
+    ///
+    /// 弹窗已经不在屏幕上（用户 Esc 关掉 / 被别的弹窗顶掉）时只回传一次
+    /// [ClientPluginManager::notifyOverlayDismissed]，不凭空打开新弹窗。
+    void updateOverlay(std::string plugin, std::string payload);
+    /// 通用 overlay 关闭 (UI 线程; 由 TuiPluginAdapter 经 postToUi 投递)
     void closeOverlay();
 
     /// 侧边栏内容区点击处理 (面板 / Info 段落; UI 线程)
@@ -941,6 +950,12 @@ private:
     /// 当前通用 overlay 的发起插件 (CUSTOM 内按钮与 close 的来源记录用;
     /// 单模态 last-wins, 仅记日志与来源, 不做强互斥)
     std::string overlayOwnerPlugin_;
+
+    /// 当前通用 overlay 组件 (只为"就地更新"判断弹窗是否还在屏幕上)
+    ///
+    /// UI 线程独占。弹窗被 Esc 关闭或被别的弹窗顶掉后，这里自然变空；
+    /// 更新路径发现不一致就不再写内容，而是回传一次"已经关掉了"。
+    std::weak_ptr<agentxx::client::CustomOverlay> overlayComponent_;
 
     static constexpr const char* kLogTabId            = "xx_logs";
     static constexpr const char* kInfoTabId           = "xx_info";

@@ -554,7 +554,7 @@ public:
         int                type,
         const std::string& title,
         const std::string& payload,
-        const std::string& extraJson
+        const std::string& optionsJson
     ) override {
         std::lock_guard<std::mutex> lock(m_);
         ++overlayOpenCount_;
@@ -562,13 +562,20 @@ public:
         lastOverlayType_    = type;
         lastOverlayTitle_   = title;
         lastOverlayPayload_ = payload;
-        lastOverlayExtra_   = extraJson;
+        lastOverlayExtra_   = optionsJson;
     }
 
     void onOverlayClose(const std::string& plugin) override {
         std::lock_guard<std::mutex> lock(m_);
         ++overlayCloseCount_;
         lastOverlayClosePlugin_ = plugin;
+    }
+
+    void onOverlayUpdated(const std::string& plugin, const std::string& payload) override {
+        std::lock_guard<std::mutex> lock(m_);
+        ++overlayUpdateCount_;
+        lastOverlayUpdatePlugin_  = plugin;
+        lastOverlayUpdatePayload_ = payload;
     }
 
     // ---- 读取 (加锁) ----
@@ -610,6 +617,21 @@ public:
     int overlayCloseCount() const {
         std::lock_guard<std::mutex> lock(m_);
         return overlayCloseCount_;
+    }
+
+    int overlayUpdateCount() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return overlayUpdateCount_;
+    }
+
+    std::string lastOverlayUpdatePlugin() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return lastOverlayUpdatePlugin_;
+    }
+
+    std::string lastOverlayUpdatePayload() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return lastOverlayUpdatePayload_;
     }
 
     int lastOverlayType() const {
@@ -676,6 +698,7 @@ private:
     int                dataUpCount_           = 0;
     int                overlayOpenCount_      = 0;
     int                overlayCloseCount_     = 0;
+    int                overlayUpdateCount_    = 0;
     int                lastToastLvl_          = 0;
     int                lastOverlayType_       = -1;
     std::string        lastToast_;
@@ -688,6 +711,8 @@ private:
     std::string        lastOverlayPayload_;
     std::string        lastOverlayExtra_;
     std::string        lastOverlayClosePlugin_;
+    std::string        lastOverlayUpdatePlugin_;
+    std::string        lastOverlayUpdatePayload_;
 };
 
 /// 工具特化渲染的测试视图 (折叠内容与展开内容各查一次, 与 UI 线程同一路径)
@@ -2967,7 +2992,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 spec.type       = AGENTXX_OVERLAY_MERMAID;
                 spec.title      = agentxx::plugin::PluginStringView::fromCstr("T");
                 spec.payload    = agentxx::plugin::PluginStringView::fromCstr(mermaid);
-                spec.extra_json = agentxx::plugin::PluginStringView::fromCstr("{}");
+                spec.options_json = agentxx::plugin::PluginStringView::fromCstr("{}");
                 XX_TEST_EXPECT_EQ(uiOpenOverlay(exHost, ui, &spec), 0);
                 XX_TEST_EXPECT_EQ(adapter->overlayOpenCount(), 1);
                 XX_TEST_EXPECT_EQ(adapter->lastOverlayType(), AGENTXX_OVERLAY_MERMAID);
@@ -2986,7 +3011,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 diffSpec.payload = agentxx::plugin::PluginStringView::fromCstr(
                     R"({"path":"a","edits":[{"old_str":"x","new_str":"y"}]})"
                 );
-                diffSpec.extra_json = agentxx::plugin::PluginStringView::fromCstr("{}");
+                diffSpec.options_json = agentxx::plugin::PluginStringView::fromCstr("{}");
                 XX_TEST_EXPECT_EQ(uiOpenOverlay(exHost, ui, &diffSpec), 0);
                 XX_TEST_EXPECT_EQ(adapter->overlayOpenCount(), 2);
                 XX_TEST_EXPECT_EQ(adapter->lastOverlayType(), AGENTXX_OVERLAY_DIFF);
@@ -5997,6 +6022,116 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(
             co_await mgr->unloadAsync("example_plugin", std::chrono::seconds{5})
         );
+    }
+
+    // ---- 22. overlay 绑定: 打开时求值、广播命中就地更新 ----
+    {
+        auto exInst = co_await mgr->loadNativeAsync(findExamplePluginPath());
+        XX_TEST_EXPECT_TRUE(exInst != nullptr);
+        if (exInst) {
+            const auto ui     = agentxx::plugin::ClientIfaces::query(exInst->hostView()).ui;
+            auto       exHost = exInst->hostView();
+            XX_TEST_EXPECT_TRUE(ui != nullptr && ui->open_overlay != nullptr);
+            if (ui && ui->open_overlay) {
+                const std::string topic = "plugin.example_plugin.volume";
+                // 先给一条初值: 打开时就应该读到它（不需要插件先读一次）
+                mgr->publishClientChannelValue(topic, R"({"value":10,"name":"kitchen"})");
+
+                const std::string payload = R"JSON({
+                    "broadcasts": { "vol": "plugin.example_plugin.volume" },
+                    "data": { "cid": "living-room" },
+                    "blocks": [
+                        { "kind": "Text", "text": { "$bind": "vol.value" } },
+                        { "kind": "Text", "text": { "$bind": "local.data.cid" } }
+                    ]
+                })JSON";
+                AgentxxOverlaySpec spec{};
+                spec.version      = 1;
+                spec.type         = AGENTXX_OVERLAY_CUSTOM;
+                spec.payload      = agentxx::plugin::PluginStringView::from(payload.data(), payload.size());
+                spec.options_json = agentxx::plugin::PluginStringView::fromCstr("{\"size\":\"large\"}");
+                const int openBefore = adapter->overlayOpenCount();
+                XX_TEST_EXPECT_EQ(uiOpenOverlay(exHost, ui, &spec), 0);
+                XX_TEST_EXPECT_EQ(adapter->overlayOpenCount(), openBefore + 1);
+                XX_TEST_EXPECT_EQ(adapter->lastOverlayType(), AGENTXX_OVERLAY_CUSTOM);
+                {
+                    auto resolved = utilxx_base::Json::parse(adapter->lastOverlayPayload());
+                    XX_TEST_EXPECT_TRUE(resolved.contains("blocks"));
+                    XX_TEST_EXPECT_EQ(resolved["blocks"].size(), size_t{2});
+                    XX_TEST_EXPECT_EQ(
+                        resolved["blocks"][0]["text"].get<std::string>(),
+                        std::string{"10"}
+                    );
+                    XX_TEST_EXPECT_EQ(
+                        resolved["blocks"][1]["text"].get<std::string>(),
+                        std::string{"living-room"}
+                    );
+                    // 求值后不再带广播表（客户端不需要它）
+                    XX_TEST_EXPECT_FALSE(resolved.contains("broadcasts"));
+                }
+
+                // 广播变化 → 就地更新一次（不重开弹窗）
+                int updateBefore = adapter->overlayUpdateCount();
+                mgr->publishClientChannelValue(topic, R"({"value":20,"name":"kitchen"})");
+                XX_TEST_EXPECT_EQ(adapter->overlayUpdateCount(), updateBefore + 1);
+                XX_TEST_EXPECT_EQ(adapter->lastOverlayUpdatePlugin(), "example_plugin");
+                {
+                    auto updated = utilxx_base::Json::parse(adapter->lastOverlayUpdatePayload());
+                    XX_TEST_EXPECT_EQ(
+                        updated["blocks"][0]["text"].get<std::string>(),
+                        std::string{"20"}
+                    );
+                }
+                XX_TEST_EXPECT_EQ(adapter->overlayOpenCount(), openBefore + 1);
+
+                // 值没变 → 不通知界面
+                updateBefore = adapter->overlayUpdateCount();
+                mgr->publishClientChannelValue(topic, R"({"value":20,"name":"kitchen"})");
+                XX_TEST_EXPECT_EQ(adapter->overlayUpdateCount(), updateBefore);
+
+                // 关掉之后再来广播: 不再回调（也不重开）
+                const int closeBefore = adapter->overlayCloseCount();
+                uiCloseOverlay(exHost, ui);
+                XX_TEST_EXPECT_EQ(adapter->overlayCloseCount(), closeBefore + 1);
+                updateBefore = adapter->overlayUpdateCount();
+                mgr->publishClientChannelValue(topic, R"({"value":30})");
+                XX_TEST_EXPECT_EQ(adapter->overlayUpdateCount(), updateBefore);
+                XX_TEST_EXPECT_EQ(adapter->overlayOpenCount(), openBefore + 1);
+
+                // 坏 JSON → 返回错误（以前是 OK 但界面什么都不显示）
+                AgentxxOverlaySpec badJson{};
+                badJson.version = 1;
+                badJson.type    = AGENTXX_OVERLAY_CUSTOM;
+                badJson.payload = agentxx::plugin::PluginStringView::fromCstr("{not json");
+                XX_TEST_EXPECT_TRUE(uiOpenOverlay(exHost, ui, &badJson) != 0);
+
+                // 打开 A 再打开 B: A 的登记被清, A 的广播不再更新
+                XX_TEST_EXPECT_EQ(uiOpenOverlay(exHost, ui, &spec), 0);
+                const std::string other = R"JSON({
+                    "broadcasts": { "vol": "agentxx.client.ready" },
+                    "blocks": [ { "kind": "Text", "text": { "$bind": "vol.sessionId" } } ]
+                })JSON";
+                AgentxxOverlaySpec otherSpec{};
+                otherSpec.version = 1;
+                otherSpec.type    = AGENTXX_OVERLAY_CUSTOM;
+                otherSpec.payload = agentxx::plugin::PluginStringView::from(other.data(), other.size());
+                XX_TEST_EXPECT_EQ(uiOpenOverlay(exHost, ui, &otherSpec), 0);
+                updateBefore = adapter->overlayUpdateCount();
+                mgr->publishClientChannelValue(topic, R"({"value":40})");
+                XX_TEST_EXPECT_EQ(adapter->overlayUpdateCount(), updateBefore);
+
+                // 插件卸载: 登记清掉
+                XX_TEST_EXPECT_TRUE(co_await mgr->unloadAsync("example_plugin"));
+                updateBefore = adapter->overlayUpdateCount();
+                mgr->publishClientChannelValue(
+                    "agentxx.client.ready",
+                    R"({"sessionId":"s2"})"
+                );
+                XX_TEST_EXPECT_EQ(adapter->overlayUpdateCount(), updateBefore);
+                // 客户端回报"已经关掉了": 已清空的登记不受影响（不崩）
+                mgr->notifyOverlayDismissed("example_plugin");
+            }
+        }
     }
 
     co_return TestResult{g_client_plugin_passed, g_client_plugin_failed};

@@ -699,6 +699,99 @@ TestResult testTuiSurface() {
         }
     }
 
+    // ---- 通用 Custom 弹窗: 就地换内容 (setDocument) ----
+    //
+    // 广播变化后主程序只换弹窗里的块数组: 不重建弹窗、不 pop/push,
+    // 滚动位置、折叠状态与表单值都保持。
+    {
+        SurfaceFixture    fx;
+        utilxx_base::Json items = utilxx_base::Json::parse(R"JSON([
+            {"kind": "Text", "text": "旧内容"},
+            {"kind": "Collapse", "id": "c1", "title": "分组", "expanded": true,
+             "child": {"kind": "Text", "text": "折叠里的文字"}},
+            {"kind": "Control", "control": "text", "id": "name", "label": "名字", "value": "abc"},
+            {"kind": "Control", "control": "text", "id": "note", "label": "备注", "value": "n1"}
+        ])JSON");
+        auto comp = std::make_shared<CustomOverlay>(fx.ctx, "弹窗", std::move(items), "test");
+        auto first = fx.probe(comp);
+        XX_TEST_EXPECT_TRUE(first.text.find("旧内容") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(first.text.find("折叠里的文字") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(first.text.find("abc") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(first.text.find("n1") != std::string::npos);
+
+        // 点击折叠标题收起
+        int        ix = -1, iy = -1;
+        const bool found = first.findText("分组", ix, iy);
+        XX_TEST_EXPECT_TRUE(found);
+        bool collapsed = false;
+        if (found) {
+            ftxui::Mouse mouse;
+            mouse.x      = ix;
+            mouse.y      = iy;
+            mouse.button = ftxui::Mouse::Left;
+            mouse.motion = ftxui::Mouse::Released;
+            comp->OnEvent(ftxui::Event::Mouse(std::string{}, mouse));
+            auto afterClick = fx.probe(comp);
+            collapsed       = afterClick.text.find("折叠里的文字") == std::string::npos;
+            XX_TEST_EXPECT_TRUE(collapsed);
+        }
+
+        // 点击输入框并输入: 已经动过的控件以表单状态为准
+        const auto clickText = [&](std::string_view label) {
+            int vx = -1, vy = -1;
+            if (!fx.probe(comp).findText(label, vx, vy)) {
+                return false;
+            }
+            ftxui::Mouse click;
+            click.x      = vx;
+            click.y      = vy;
+            click.button = ftxui::Mouse::Left;
+            click.motion = ftxui::Mouse::Released;
+            comp->OnEvent(ftxui::Event::Mouse(std::string{}, click));
+            return true;
+        };
+        XX_TEST_EXPECT_TRUE(clickText("abc"));
+        comp->OnEvent(ftxui::Event::Character("Q"));
+        comp->OnEvent(ftxui::Event::Character("Z"));
+        auto typed = fx.probe(comp);
+        XX_TEST_EXPECT_TRUE(typed.text.find("QZ") != std::string::npos);
+
+        // 换内容: 新文本上屏, 旧文本消失
+        //
+        // 控件值分两种: 用户改过的 (`name`) 保留输入内容 —— 插件反复重发同一份
+        // 描述时不能覆盖正在输入的文本; 没用动过的 (`note`) 跟随新的文档值。
+        comp->setDocument(utilxx_base::Json::parse(R"JSON([
+            {"kind": "Text", "text": "新内容"},
+            {"kind": "Collapse", "id": "c1", "title": "分组", "expanded": true,
+             "child": {"kind": "Text", "text": "折叠里的文字"}},
+            {"kind": "Control", "control": "text", "id": "name", "label": "名字", "value": "xyz"},
+            {"kind": "Control", "control": "text", "id": "note", "label": "备注", "value": "n2"}
+        ])JSON"));
+        auto second = fx.probe(comp);
+        XX_TEST_EXPECT_TRUE(second.text.find("新内容") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(second.text.find("旧内容") == std::string::npos);
+        XX_TEST_EXPECT_TRUE(second.text.find("QZ") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(second.text.find("xyz") == std::string::npos);
+        XX_TEST_EXPECT_TRUE(second.text.find("n2") != std::string::npos);
+        if (collapsed) {
+            // 展开状态跟着组件 id 走: 换了内容也不会自己展开
+            XX_TEST_EXPECT_TRUE(second.text.find("折叠里的文字") == std::string::npos);
+        }
+
+        // 空内容不崩
+        comp->setDocument(utilxx_base::Json::array());
+        auto third = fx.probe(comp);
+        XX_TEST_EXPECT_TRUE(third.text.find("新内容") == std::string::npos);
+
+        // 内容没变时不换（同一个块数组重复上报不产生额外变化）
+        comp->setDocument(utilxx_base::Json::parse(R"JSON([{"kind": "Text", "text": "重复"}])JSON"));
+        auto fourth = fx.probe(comp);
+        XX_TEST_EXPECT_TRUE(fourth.text.find("重复") != std::string::npos);
+        comp->setDocument(utilxx_base::Json::parse(R"JSON([{"kind": "Text", "text": "重复"}])JSON"));
+        auto fifth = fx.probe(comp);
+        XX_TEST_EXPECT_EQ(fifth.text, fourth.text);
+    }
+
     // ---- 通用 Diff 弹窗 (open_overlay DIFF): 单段 / 多段 / `edits` 单对象 ----
     //
     // 段落形态与 edit 工具参数同一套"少写一层"规则: 工具参数的类型自动修正会把
@@ -1104,7 +1197,7 @@ TestResult testTuiSurface() {
     TUISettings::instance().setLanguage(savedLang);
     ftxui::Terminal::SetColorSupport(savedColorSupport);
 
-    // ---- 通用 overlay 尺寸与外观选项 (extra_json, 数据层) ----
+    // ---- 通用 overlay 尺寸与外观选项 (options_json, 数据层) ----
     {
         // 缺省: 常规尺寸, 底栏显示, 不保留已有 overlay
         auto   def = agentxx::client::OverlayOptions::fromJson("");

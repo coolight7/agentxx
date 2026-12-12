@@ -286,8 +286,8 @@ PluginxxOperatorHandle* PLUGINXX_CALL fakeOpenOverlay(
               ? std::string{spec->payload.data, static_cast<size_t>(spec->payload.size)}
               : "";
     g_clientUiCapture.overlayExtra
-        = (spec->extra_json.data)
-              ? std::string{spec->extra_json.data, static_cast<size_t>(spec->extra_json.size)}
+        = (spec->options_json.data)
+              ? std::string{spec->options_json.data, static_cast<size_t>(spec->options_json.size)}
               : "";
     if (cb) {
         cb(ud, PLUGINXX_OPERATOR_OK, nullptr);

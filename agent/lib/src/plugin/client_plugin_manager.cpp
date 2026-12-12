@@ -10,6 +10,7 @@
 /// - UI 线程从不直接调用插件代码: 命令/点击经 postCommandInvocation / 派发投递
 #include "agentxx/plugin/client_plugin_manager.h"
 #include "agentxx/plugin/plugin_manager.h"
+#include "client_plugin_ui_binding.h"
 #include "pluginxx/host/kind_registry.h"
 #include "pluginxx/host/table_op.h"
 #include "pluginxx/runtime/driver.h"
@@ -65,6 +66,18 @@ using agentxx::agent::PluginConfig;
 namespace {
 
 // ==================== 快捷键描述解析 ====================
+
+/// 安全解析一份 JSON 文本 (失败给 null)
+utilxx_base::Json parseJsonOrNull(std::string_view text) {
+    if (text.empty()) {
+        return utilxx_base::Json{};
+    }
+    try {
+        return utilxx_base::Json::parse(text);
+    } catch (...) {
+        return utilxx_base::Json{};
+    }
+}
 
 /// 两端去空白 (含 tab/换行)
 std::string_view trimAscii(std::string_view s) {
@@ -1833,6 +1846,11 @@ void ClientPluginManager::detachDomainRegistrations(ClientPluginInstance* inst) 
     }
     // 声明式界面: 声明项 / 内容 / 自建插槽跟着实例走 (重新启用时由 start 事务重新声明)
     detachUiContent(inst->name);
+    // 通用 overlay 的登记也跟着实例：停用 / 卸载后不再有广播能写进那个弹窗
+    if (uiOverlay_ && uiOverlay_->plugin == inst->name) {
+        uiOverlay_.reset();
+        uiOverlayAnimation_.store(false, std::memory_order_relaxed);
+    }
     // 网络资源跟着实例: 服务、连接与未完成请求一起收掉 (未完成按"已取消"结算)
     netShutdownPlugin(inst->name);
     // 定时器全部取消 (运行时资源; enable 后由插件 start 事务重新注册)
@@ -2462,7 +2480,7 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_copen_overlay(
         AgentxxOverlaySpec spec{};
         std::string        title;
         std::string        payload;
-        std::string        extra;
+        std::string        options;
 
         explicit SpecKeep(const AgentxxOverlaySpec* in) {
             spec = *in;
@@ -2472,9 +2490,9 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_copen_overlay(
                 }
                 return agentxx::plugin::PluginStringView::from(out);
             };
-            spec.title      = copy(in->title, title);
-            spec.payload    = copy(in->payload, payload);
-            spec.extra_json = copy(in->extra_json, extra);
+            spec.title        = copy(in->title, title);
+            spec.payload      = copy(in->payload, payload);
+            spec.options_json = copy(in->options_json, options);
         }
     };
     auto keep = std::make_shared<SpecKeep>(spec);
@@ -4165,15 +4183,54 @@ int ClientPluginManager::openOverlay(ClientPluginInstance* inst, const AgentxxOv
     }
     const std::string title   = svToStr(spec->title);
     const std::string payload = svToStr(spec->payload);
-    const std::string extra   = agentxx::plugin::PluginStringView::empty(&spec->extra_json)
-                                    ? "{}"
-                                    : svToStr(spec->extra_json);
+    const std::string options = agentxx::plugin::PluginStringView::empty(&spec->options_json)
+                                    ? std::string{"{}"}
+                                    : svToStr(spec->options_json);
     if (!acceptUiJsonSize(payload, "open_overlay payload", inst->name)
-        || !acceptUiJsonSize(extra, "open_overlay extra_json", inst->name)) {
+        || !acceptUiJsonSize(options, "open_overlay options_json", inst->name)) {
         return AGENTXX_RESULT_ERR_ARG;
     }
+
+    // 文本型 overlay（mermaid / text / diff）的 payload 不是块树，不支持绑定
+    if (spec->type != AGENTXX_OVERLAY_CUSTOM) {
+        uiOverlay_.reset();
+        uiOverlayAnimation_.store(false, std::memory_order_relaxed);
+        uiAdapter_->onOverlayOpen(inst->name, spec->type, title, payload, options);
+        return AGENTXX_RESULT_OK;
+    }
+
+    // CUSTOM：payload 是界面文档，先按当前广播值求值一次再交出去
+    const utilxx_base::Json parsed = parseJsonOrNull(payload);
+    if (!parsed.is_object() && !parsed.is_array()) {
+        XX_LOGW("[client_plugin] `{}` open_overlay: payload is not a JSON object/array", inst->name);
+        return AGENTXX_RESULT_ERR_JSON;
+    }
+    UiOverlaySurface surface;
+    surface.plugin      = inst->name;
+    surface.rawPayload  = payload;
+    surface.type        = spec->type;
+    surface.optionsJson = options;
+    surface.data        = ui::dataOf(parsed);
+    surface.title       = title;
+    if (surface.title.empty()) {
+        // 规格没给标题时用文档里的（`{"title": …}`）
+        surface.title = pluginxx::ui::parseDocument(parsed).title.resolve();
+    }
+    surface.topics   = ui::topicsOfDocument(surface.rawPayload);
+    surface.resolved = ui::resolveUiDocument(
+        uiVariables(),
+        surface.rawPayload,
+        UiScope::overlay(surface.plugin, surface.title, surface.data),
+        {},
+        "overlay"
+    );
+    surface.hasAnimation      = ui::hasUiAnimation(surface.resolved);
+    const std::string resolvedText = surface.resolved.dump();
+    const std::string finalTitle   = surface.title;
+    uiOverlayAnimation_.store(surface.hasAnimation, std::memory_order_relaxed);
+    uiOverlay_ = std::move(surface);
     // 拷贝字符串后直调 adapter (TUI 实现内部 postToUi, 不阻塞插件)
-    uiAdapter_->onOverlayOpen(inst->name, spec->type, title, payload, extra);
+    uiAdapter_->onOverlayOpen(inst->name, spec->type, finalTitle, resolvedText, options);
     return AGENTXX_RESULT_OK;
 }
 
@@ -4181,7 +4238,69 @@ void ClientPluginManager::closeOverlay(ClientPluginInstance* inst) {
     if (!inst || !uiAdapter_) {
         return;
     }
+    // 只清自己的登记：别的插件打开的弹窗不归本插件管
+    if (uiOverlay_ && uiOverlay_->plugin == inst->name) {
+        uiOverlay_.reset();
+        uiOverlayAnimation_.store(false, std::memory_order_relaxed);
+    }
     uiAdapter_->onOverlayClose(inst->name);
+}
+
+void ClientPluginManager::notifyOverlayDismissed(std::string_view plugin) {
+    if (plugin.empty()) {
+        return;
+    }
+    auto        self = shared_from_this();
+    std::string name{plugin};
+    postToIo([self, name = std::move(name)]() {
+        if (!self->uiOverlay_ || self->uiOverlay_->plugin != name) {
+            return;
+        }
+        XX_LOGD("[client_plugin] `{}` overlay closed by the client, dropping its bindings", name);
+        self->uiOverlay_.reset();
+        self->uiOverlayAnimation_.store(false, std::memory_order_relaxed);
+    });
+}
+
+const UiVariableReader& ClientPluginManager::uiVariables() {
+    if (!uiVariableReader_) {
+        uiVariableReader_ = std::make_shared<BroadcastVariableReader>(broadcasts());
+    }
+    return *uiVariableReader_;
+}
+
+void ClientPluginManager::onBroadcastChanged(std::string_view id) {
+    if (id.empty()) {
+        return;
+    }
+    if (uiOverlay_) {
+        const auto& live = uiOverlay_->topics.live;
+        if (std::find(live.begin(), live.end(), id) != live.end()) {
+            refreshOverlay();
+        }
+    }
+}
+
+void ClientPluginManager::refreshOverlay() {
+    if (!uiOverlay_ || !uiAdapter_) {
+        return;
+    }
+    UiOverlaySurface& surface = *uiOverlay_;
+    utilxx_base::Json next    = ui::resolveUiDocument(
+        uiVariables(),
+        surface.rawPayload,
+        UiScope::overlay(surface.plugin, surface.title, surface.data),
+        {},
+        "overlay"
+    );
+    // 值没变就不打扰界面（比较对象是快照本身，不参与下次求值）
+    if (next.dump() == surface.resolved.dump()) {
+        return;
+    }
+    surface.resolved     = std::move(next);
+    surface.hasAnimation = ui::hasUiAnimation(surface.resolved);
+    uiOverlayAnimation_.store(surface.hasAnimation, std::memory_order_relaxed);
+    uiAdapter_->onOverlayUpdated(surface.plugin, surface.resolved.dump());
 }
 
 void ClientPluginManager::reportRegionSize(const std::string& id, int width, int height) {

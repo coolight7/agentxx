@@ -1,0 +1,86 @@
+/// 界面文档的求值与依赖收集（内容 / overlay / 工具装饰 / 工具行共用）
+///
+/// 一份界面 = 文档 JSON + 广播表 + 这份界面的 [UiScope]：
+/// - 求值：把 `broadcasts` 表里的每个名字按变量来源取当前值，加一条 `local`，
+///   跑 `pluginxx::ui::resolveDocument()`，再按原文形态（对象 / 裸块数组）返回；
+/// - 依赖：`topicsOfDocument()` 给出这份界面读哪些广播（all）与哪些要触发重算（live）。
+///
+/// 这里不做任何缓存：调用方每次都用原文重算，求值结果只用于"和上一次比较"。
+#ifndef AGENTXX_PLUGIN_CLIENT_PLUGIN_UI_BINDING_H
+#define AGENTXX_PLUGIN_CLIENT_PLUGIN_UI_BINDING_H
+
+#include "agentxx/plugin/ui_variables.h"
+
+#include "pluginxx/ui/item.h"
+#include "pluginxx/ui/resolve.h"
+#include "utilxx_base/json.h"
+
+#include <string_view>
+#include <vector>
+
+namespace agentxx {
+namespace plugin {
+namespace ui {
+
+/// 求值一份界面文档
+///
+/// - `json`：文档文本（`{title, subtitle, broadcasts, blocks}` 或裸块数组）；
+/// - `scope`：这份界面的 `local`；
+/// - `inherited`：先放的广播表（内容注册时声明的那张），文档表覆盖同名项；
+/// - `what`：日志前缀（`overlay` / `content …`），只用于告警。
+///
+/// 文本不是合法 JSON 时返回 null；其余情况返回与原文同形态的求值结果。
+utilxx_base::Json resolveUiDocument(
+    const UiVariableReader&             reader,
+    std::string_view                    json,
+    const UiScope&                      scope,
+    const pluginxx::ui::BroadcastTable& inherited = {},
+    std::string_view                    what      = {}
+);
+
+/// 求值一组块（工具装饰的 `items`、工具行的 `blocks`）
+utilxx_base::Json resolveUiBlocks(
+    const UiVariableReader&             reader,
+    const utilxx_base::Json&            blocks,
+    const pluginxx::ui::BroadcastTable& broadcasts,
+    const UiScope&                      scope,
+    std::string_view                    what = {}
+);
+
+/// 一份文档读哪些广播
+pluginxx::ui::BindTopics topicsOfDocument(
+    std::string_view                    json,
+    const pluginxx::ui::BroadcastTable& inherited = {}
+);
+
+/// 一组块读哪些广播
+pluginxx::ui::BindTopics topicsOfBlocks(
+    const utilxx_base::Json&            blocks,
+    const pluginxx::ui::BroadcastTable& broadcasts
+);
+
+/// 界面载荷 → 块数组（`payload.blocks` 或裸数组；不认识的形态给空数组）
+utilxx_base::Json blocksOf(const utilxx_base::Json& payload);
+
+/// 界面载荷里的 `broadcasts` 表（没写给空表；非法项记日志后忽略）
+///
+/// 对端可能稍后才声明广播，这里不因为"登记表里还没有这个 id"拒绝。
+pluginxx::ui::BroadcastTable broadcastsOf(const utilxx_base::Json& payload, std::string_view what);
+
+/// 界面载荷里的 `data`（没写给空对象）
+utilxx_base::Json dataOf(const utilxx_base::Json& payload);
+
+/// 块树里有没有正在跑的加载动画（`Spinner.active` / `Collapse.loading`）
+///
+/// 界面线程按它决定要不要按帧重绘；容器范围与求值一致（子块、列表项自定义内容、
+/// 列表头尾、工具条、插槽回退块、客户端专属块的块字段）。
+bool hasUiAnimation(const utilxx_base::Json& node);
+
+/// 逐条打日志（同一份界面一次求值的告警）
+void logBindWarnings(std::string_view what, const std::vector<std::string>& warnings);
+
+} // namespace ui
+} // namespace plugin
+} // namespace agentxx
+
+#endif /* AGENTXX_PLUGIN_CLIENT_PLUGIN_UI_BINDING_H */

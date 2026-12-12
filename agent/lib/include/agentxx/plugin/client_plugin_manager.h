@@ -10,6 +10,7 @@
 #include "agentxx/plugin/net_service.h"
 #include "agentxx/plugin/plugin_framework.h"
 #include "agentxx/plugin/plugin_interfaces.h"
+#include "agentxx/plugin/ui_variables.h"
 
 #include "asio/any_io_executor.hpp"
 #include "asio/awaitable.hpp"
@@ -18,6 +19,7 @@
 #include "pluginxx/host/ui_content.h"
 #include "pluginxx/host/ui_slots.h"
 #include "pluginxx/runtime/plugin_thread.h"
+#include "pluginxx/ui/resolve.h"
 #include "utilxx_base/json.h"
 #include <atomic>
 #include <chrono>
@@ -26,6 +28,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -48,8 +51,7 @@ struct ClientToolRendererLease {
     std::atomic<bool>                   alive{true};
 };
 
-/// 工具消息装饰注册记录 (UI 注册表快照条目; update_tool_decor 写入)
-/// - 插件对某次工具调用 (toolCallId) 的语义层渲染声明: 折叠头显示名/一行摘要
+/// 工具消息装饰注册记录 (UI 注册表快照条目; update_tool_decor 写入)/// - 插件对某次工具调用 (toolCallId) 的语义层渲染声明: 折叠头显示名/一行摘要
 ///   + 展开体 items (text/diagram kind); TUI 按通用渲染器展示, 无任何工具特化
 /// - 生命周期: 插件卸载/禁用时自动移除 (enable 时恢复), 会话切换由插件自行清理
 struct ClientToolDecor {
@@ -173,6 +175,22 @@ struct ClientRegionSize {
     std::string id;         ///< 归属 id (面板 id / 段落 id)
     int         width  = 0; ///< 可用显示宽度 (列)
     int         height = 0; ///< 当前内容行数 (行)
+};
+
+/// 一份通用 overlay 的登记 (client io 线程; 关闭 / 换插件 / 卸载时删)
+///
+/// 界面本身由适配器持有，这里只留重算需要的输入：插件给的原文、这份界面读哪些
+/// 广播，以及上一次求值结果（**只用来比较是否变了**，不参与下次求值）。
+struct UiOverlaySurface {
+    std::string plugin;      ///< 发起插件
+    std::string rawPayload;  ///< 插件给的原文（每次求值都用它）
+    std::string title;       ///< 最终标题（规格为空时取文档标题）
+    std::string optionsJson; ///< 界面选项（尺寸 / 底栏 / 滚动 / 叠放）
+    int         type = 0;    ///< AgentxxOverlayType
+    pluginxx::ui::BindTopics  topics;   ///< all / live
+    utilxx_base::Json         data     = utilxx_base::Json::object(); ///< `local.data`
+    utilxx_base::Json         resolved = utilxx_base::Json::object(); ///< 最近一次求值
+    bool                      hasAnimation = false;
 };
 
 /// 全局快捷键注册记录 (UI 注册表快照条目)
@@ -905,9 +923,23 @@ public:
 
     /// 通用 overlay 打开 (io 线程; 校验 version/type, 拷贝字符串后经
     /// adapter->onOverlayOpen 投递 UI 线程); 返回 0 成功
+    ///
+    /// CUSTOM 类型的 payload 是界面文档：打开时按当前广播值求值一次再交出去，
+    /// 之后广播变化就地重算（见 [onOverlayUpdated]），不重开弹窗。
     int openOverlay(ClientPluginInstance* inst, const AgentxxOverlaySpec* spec);
     /// 通用 overlay 关闭 (io 线程; 经 adapter->onOverlayClose)
     void closeOverlay(ClientPluginInstance* inst);
+
+    /// 界面回报"这个弹窗已经不在屏幕上了"（Esc 关闭 / 被别的弹窗替换）
+    ///
+    /// 任意线程可调（投递到 io 线程）；按插件名比对，不是该插件的 overlay 时忽略。
+    /// 清掉登记后这条插件再发广播也不会再往已关闭的弹窗写内容。
+    void notifyOverlayDismissed(std::string_view plugin);
+
+    /// 当前 overlay 里有没有正在跑的加载动画（任意线程；弹窗里的 `Spinner` 会动）
+    bool uiOverlayHasAnimation() const {
+        return uiOverlayAnimation_.load(std::memory_order_relaxed);
+    }
 
     // ==================== 展示区域尺寸 (任意线程) ====================
     //
@@ -1209,6 +1241,26 @@ private:
     /// - 没有绑定 / 没有声明的广播时原样返回解析结果；
     /// - 求值只读 `uiBroadcastValues_`，不碰插件代码。
     utilxx_base::Json resolveUiContentJson(std::string_view json) const;
+
+    /// 按变量 id 取当前值的读取器（懒创建；广播登记表唯一来源）
+    const UiVariableReader& uiVariables();
+
+    /// 一条广播有新值（io 线程；写入登记表之后调）
+    ///
+    /// 只做一件事：命中某份界面的 `live` 集合时重算并通知适配器。
+    void onBroadcastChanged(std::string_view id);
+
+    /// 重算当前 overlay，结果与上次不同才通知界面
+    void refreshOverlay();
+
+    /// 当前 overlay 登记（io 线程；界面线程读动画标记）
+    std::optional<UiOverlaySurface> uiOverlay_;
+
+    /// overlay 里的加载动画标记（io 线程写，界面线程读）
+    std::atomic<bool> uiOverlayAnimation_{false};
+
+    /// 变量读取器（懒创建）
+    std::shared_ptr<UiVariableReader> uiVariableReader_;
 
     /// 这份内容是否依赖某个广播频道（`vars` 声明或绑定里的内联 `src`）
     bool uiContentUsesTopic(std::string_view json, std::string_view topic) const;
@@ -1529,8 +1581,19 @@ public:
         int /*type*/,
         const std::string& /*title*/,
         const std::string& /*payload*/,
-        const std::string& /*extraJson*/
+        const std::string& /*optionsJson*/
     ) {}
+
+    /// 通用 overlay 内容变了 (client io 线程; 已按当前广播值重算)
+    ///
+    /// 实现只换弹窗里的内容，不重建弹窗（滚动位置、折叠状态与表单值保持）。
+    /// 弹窗已经不在屏幕上时实现应调 [ClientPluginManager::notifyOverlayDismissed]，
+    /// 不要凭空打开一个新弹窗。
+    virtual void
+        onOverlayUpdated(const std::string& /*plugin*/, const std::string& /*payload*/) {}
+
+    /// 工具消息装饰变了 (client io 线程; 重绘即可 —— 消息块缓存键含装饰版本号)
+    virtual void onToolDecorUpdated(const std::string& /*toolCallId*/) {}
 
     /// 通用 overlay 关闭 (client io 线程; plugin 仅记日志/鉴权预留)
     virtual void onOverlayClose(const std::string& /*plugin*/) {}

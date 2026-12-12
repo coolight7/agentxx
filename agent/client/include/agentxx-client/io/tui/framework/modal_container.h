@@ -46,6 +46,14 @@ public:
         bgColor_ = c;
     }
 
+    /// 当前模态 (没有时为空)
+    ///
+    /// 供“只关自己那一层”的调用方判断：插件关自己的 overlay 时不能把设置页这类
+    /// 核心弹窗一起关掉。
+    ftxui::Component activeModal() const {
+        return activeModal_;
+    }
+
     /// 打开模态 (替换当前模态; 同一时刻仅一个模态)
     void pushModal(ftxui::Component modal) {
         if (activeModal_) {

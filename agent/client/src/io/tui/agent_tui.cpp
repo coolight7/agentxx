@@ -1676,52 +1676,80 @@ void TUIClientAgentIO::openOverlay(
     int         type,
     std::string title,
     std::string payload,
-    std::string extraJson,
+    std::string optionsJson,
     std::string ownerPlugin
 ) {
     // UI 线程调用 (适配器经 postToUi 投递)
-    // 已有 overlay/核心弹窗时的策略由 extra_json 的 `stack` 决定 (见 plan/overlays.h):
+    // 已有 overlay/核心弹窗时的策略由 options_json 的 `stack` 决定 (见 plan/overlays.h):
     // - 缺省 (stack=false): 替换当前 overlay (last-wins, 与接口注释一致)
     // - stack=true: 保留现有 overlay, 丢弃本次请求 (TUI 无排队语义, 记日志)
-    const auto options = agentxx::client::OverlayOptions::fromJson(extraJson);
+    const auto options = agentxx::client::OverlayOptions::fromJson(optionsJson);
     if (!modal_) {
         return;
     }
-    if (modal_->hasModal()) {
-        if (options.stack) {
-            XX_LOGW("[tui] open_overlay ignored (modal already open, stack=true)");
-            return;
-        }
-        modal_->popModal();
+    if (modal_->hasModal() && options.stack) {
+        XX_LOGW("[tui] open_overlay ignored (modal already open, stack=true)");
+        return;
     }
-    overlayOwnerPlugin_ = std::move(ownerPlugin);
-    auto overlay        = createUniversalOverlay(
+    // 先建内容再顶掉旧弹窗：内容建不出来时当前界面保持不变
+    const std::string owner = ownerPlugin;
+    auto              overlay = createUniversalOverlay(
         ctx_,
         type,
         title,
         payload,
-        extraJson,
-        overlayOwnerPlugin_,
-        [this] {
+        optionsJson,
+        owner,
+        [this, owner] {
             modal_->popModal();
+            overlayComponent_.reset();
             // Esc/底栏关闭同样要撤销 overlay 区域的可见性 (插件定时器据此恢复暂停)
             overlayOwnerPlugin_.clear();
             reportOverlayVisible(false);
+            // 回传一次：管理器据此删掉登记，后续广播不再写这个已关闭的弹窗
+            if (auto mgr = pluginManager_) {
+                mgr->notifyOverlayDismissed(owner);
+            }
         }
     );
-    if (overlay) {
-        modal_->pushModal(std::move(overlay));
-        // overlay 已上屏: 关联区域视为可见 (插件可据 `is_visible` 决定是否刷新内容)
-        reportOverlayVisible(true);
+    if (!overlay) {
+        XX_LOGW("[tui] open_overlay failed: payload could not be built (type {})", type);
+        return;
     }
+    if (modal_->hasModal()) {
+        modal_->popModal();
+    }
+    overlayOwnerPlugin_ = owner;
+    overlayComponent_   = std::dynamic_pointer_cast<agentxx::client::CustomOverlay>(overlay);
+    modal_->pushModal(std::move(overlay));
+    // overlay 已上屏: 关联区域视为可见 (插件可据 `is_visible` 决定是否刷新内容)
+    reportOverlayVisible(true);
+    postRedraw();
+}
+
+void TUIClientAgentIO::updateOverlay(std::string plugin, std::string payload) {
+    // UI 线程调用 (适配器经 postToUi 投递)
+    auto overlay = overlayComponent_.lock();
+    const bool onScreen = overlay && overlayOwnerPlugin_ == plugin;
+    if (!onScreen) {
+        // 弹窗已经不在屏幕上：不要凭空打开一个新的，只把"已关闭"回传一次
+        if (auto mgr = pluginManager_) {
+            mgr->notifyOverlayDismissed(plugin);
+        }
+        return;
+    }
+    overlay->setDocument(agentxx::client::overlayBlocksOf(payload));
     postRedraw();
 }
 
 void TUIClientAgentIO::closeOverlay() {
     // UI 线程调用 (适配器经 postToUi 投递)
-    if (modal_ && modal_->hasModal()) {
+    // 只关自己的弹窗：插件关自己的 overlay 时不能把设置页这类核心弹窗一起关掉
+    auto overlay = overlayComponent_.lock();
+    if (overlay && modal_ && modal_->activeModal() == overlay) {
         modal_->popModal();
     }
+    overlayComponent_.reset();
     overlayOwnerPlugin_.clear();
     reportOverlayVisible(false);
     postRedraw();
@@ -2473,6 +2501,10 @@ bool TUIClientAgentIO::hasUiAnimation() const {
     const auto mgr = pluginManager_;
     if (!mgr) {
         return false;
+    }
+    // 弹窗里的加载动画（Spinner / Collapse.loading）也要按帧重绘
+    if (mgr->uiOverlayHasAnimation()) {
+        return true;
     }
     const auto snapshot = mgr->uiContentSnapshot();
     if (!snapshot) {

@@ -2843,6 +2843,24 @@ bool TextOverlay::OnEvent(Event event) {
     return true;
 }
 
+utilxx_base::Json overlayBlocksOf(std::string_view payload) {
+    utilxx_base::Json items = utilxx_base::Json::array();
+    try {
+        auto j = utilxx_base::Json::parse(payload.empty() ? "{}" : payload);
+        if (j.is_object() && j.contains("blocks") && j["blocks"].is_array()) {
+            items = j["blocks"];
+        } else if (j.is_array()) {
+            items = std::move(j);
+        } else if (j.is_object() && j.contains("kind")) {
+            // 单个块对象等价于一块的数组
+            items.push_back(j);
+        }
+    } catch (...) {
+        return utilxx_base::Json::array();
+    }
+    return items;
+}
+
 std::shared_ptr<ftxui::ComponentBase> createUniversalOverlay(
     TUICtx&               ctx,
     int                   type,
@@ -2904,16 +2922,17 @@ std::shared_ptr<ftxui::ComponentBase> createUniversalOverlay(
             return m;
         }
         case AGENTXX_OVERLAY_CUSTOM: {
-            utilxx_base::Json items = utilxx_base::Json::array();
-            try {
-                auto j = utilxx_base::Json::parse(payload.empty() ? "{}" : payload);
-                if (j.is_object() && j.contains("blocks") && j["blocks"].is_array()) {
-                    items = j["blocks"];
-                } else if (j.is_array()) {
-                    items = std::move(j);
+            utilxx_base::Json items = overlayBlocksOf(payload);
+            if (items.empty() && !payload.empty()) {
+                // 看起来既不像是文档也不是数组：当坏输入处理
+                try {
+                    const auto j = utilxx_base::Json::parse(payload);
+                    if (!j.is_object() && !j.is_array()) {
+                        return nullptr;
+                    }
+                } catch (...) {
+                    return nullptr;
                 }
-            } catch (...) {
-                return nullptr;
             }
             auto m = std::make_shared<CustomOverlay>(
                 ctx,
@@ -3111,6 +3130,23 @@ CustomOverlay::CustomOverlay(
     });
     scrollable_->setStickToBottom(false);
     Add(scrollable_);
+}
+
+void CustomOverlay::setDocument(utilxx_base::Json items) {
+    if (!items.is_array()) {
+        items = utilxx_base::Json::array();
+    }
+    if (items.dump() == items_.dump()) {
+        return; // 内容没变：滚动位置、折叠状态、表单值都不动
+    }
+    items_ = std::move(items);
+    // 控件可能少了一批：不在新内容里的焦点清掉，键盘输入不再落到不存在的控件上
+    if (!form_.focusedId.empty()) {
+        const auto ids = agentxx::client::collectControlIds(pluginxx::ui::parseBlocks(items_));
+        if (std::find(ids.begin(), ids.end(), form_.focusedId) == ids.end()) {
+            form_.focusedId.clear();
+        }
+    }
 }
 
 Element CustomOverlay::OnRender() {

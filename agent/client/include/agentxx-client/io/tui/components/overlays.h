@@ -807,7 +807,7 @@ private:
     std::function<void()> onClearLogs_;
 };
 
-/// 通用 overlay 的尺寸与外观选项 (`AgentxxOverlaySpec.extra_json`, 数据层扩展)
+/// 通用 overlay 的尺寸与外观选项 (`AgentxxOverlaySpec.options_json`, 数据层扩展)
 ///
 /// 示例: `{"size":"large","height_frac":0.6,"footer":false,"stack":true}`
 /// - `size`: auto / compact / normal (缺省) / large / full
@@ -823,8 +823,8 @@ struct OverlayOptions {
     bool        footer     = true;
     bool        stack      = false;
 
-    /// 解析 `extra_json` (空/非法输入返回缺省选项)
-    static OverlayOptions fromJson(std::string_view extraJson);
+    /// 解析 `options_json` (空/非法输入返回缺省选项)
+    static OverlayOptions fromJson(std::string_view optionsJson);
 
     /// 合成宽高比例 (0~1), 供外框按终端尺寸换算像素宽高
     void resolveFractions(double& wFrac, double& hFrac) const;
@@ -844,7 +844,7 @@ public:
         onClose_ = std::move(fn);
     }
 
-    /// 设置尺寸与外观选项 (open_overlay 的 extra_json; 见 [OverlayOptions])
+    /// 设置尺寸与外观选项 (open_overlay 的 options_json; 见 [OverlayOptions])
     void setOptions(const OverlayOptions& options) {
         options_ = options;
     }
@@ -857,7 +857,7 @@ private:
     std::vector<ScrollItem> buildItems();
     // 成员按对齐/尺寸从大到小排列, 减少结构体内填充字节
     std::function<void()> onClose_;
-    /// 尺寸与外观选项 (open_overlay 的 extra_json; 见 [OverlayOptions])
+    /// 尺寸与外观选项 (open_overlay 的 options_json; 见 [OverlayOptions])
     OverlayOptions options_;
     std::string    title_;
     std::string    content_;
@@ -897,7 +897,7 @@ public:
         onClose_ = std::move(fn);
     }
 
-    /// 设置尺寸与外观选项 (open_overlay 的 extra_json; 见 [OverlayOptions])
+    /// 设置尺寸与外观选项 (open_overlay 的 options_json; 见 [OverlayOptions])
     void setOptions(const OverlayOptions& options) {
         options_ = options;
     }
@@ -920,12 +920,11 @@ private:
     std::shared_ptr<Scrollable>     scrollable_;
     std::function<void()>           onClose_;
 
-    /// 尺寸与外观选项 (open_overlay 的 extra_json; 见 [OverlayOptions])
+    /// 尺寸与外观选项 (open_overlay 的 options_json; 见 [OverlayOptions])
     OverlayOptions options_;
 };
 
-/// 通用自定义 overlay (open_overlay CUSTOM 驱动; payload={"blocks":[...]})
-///
+/// 通用自定义 overlay (open_overlay CUSTOM 驱动; payload={"blocks":[...]})///
 /// - items schema 同 panel/items (共享组件层全部 kind, 见 ui_components.h),
 ///   button 同样走 action_id + 通用派发 (owner 固定 "__overlay", 被 fallback 接住)
 /// - overlay 内命中: 滚动容器把点击映射到子项 + 局部坐标, 再按子项登记的
@@ -945,7 +944,13 @@ public:
         onClose_ = std::move(fn);
     }
 
-    /// 设置尺寸与外观选项 (open_overlay 的 extra_json; 见 [OverlayOptions])
+    /// 换掉弹窗内容（按当前广播值重算后的块数组）
+    ///
+    /// 只替换内容：不 pop / push，滚动位置、折叠状态、表单值都保持；
+    /// 消失的控件会被清掉焦点（键盘输入不再落到不存在的控件上）。
+    void setDocument(utilxx_base::Json items);
+
+    /// 设置尺寸与外观选项 (open_overlay 的 options_json; 见 [OverlayOptions])
     void setOptions(const OverlayOptions& options) {
         options_ = options;
     }
@@ -967,7 +972,7 @@ private:
     /// 折叠分组的展开状态 (键 = 组件 id; 主程序维护, 点击标题切换)
     std::map<std::string, bool, std::less<>> collapseStates_;
 
-    /// 尺寸与外观选项 (open_overlay 的 extra_json; 见 [OverlayOptions])
+    /// 尺寸与外观选项 (open_overlay 的 options_json; 见 [OverlayOptions])
     OverlayOptions options_;
 
     /// 表单状态与当前组件树 (控件值/勾选/选中/焦点; 由主程序维护, 见 ui_components.h)
@@ -987,10 +992,15 @@ std::shared_ptr<ftxui::ComponentBase> createUniversalOverlay(
     int                   type,
     std::string_view      title,
     std::string_view      payload,
-    std::string_view      extraJson,
+    std::string_view      optionsJson,
     std::string_view      ownerPlugin,
     std::function<void()> onClose
 );
+
+/// 界面文档 → 块数组 (`payload.blocks`、裸块数组或单个块对象)
+///
+/// 工厂函数与就地更新都用这一份逻辑，避免两处取块规则不一致。
+utilxx_base::Json overlayBlocksOf(std::string_view payload);
 
 /// 多模态文件选择弹窗 (输入框右侧 [ @ ︎] 按钮触发)
 ///

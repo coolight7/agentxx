@@ -1221,7 +1221,7 @@ static int planningClientSetup(ClientCtx* ctx) {
             spec.type        = AGENTXX_OVERLAY_MERMAID;
             spec.title       = agentxx::plugin::PluginStringView::fromCstr("Planning Roadmap");
             spec.payload = agentxx::plugin::PluginStringView::from(roadmap.data(), roadmap.size());
-            spec.extra_json = agentxx::plugin::PluginStringView::fromCstr("{}");
+            spec.options_json = agentxx::plugin::PluginStringView::fromCstr("{}");
             agentxx::plugin::clientOpenOverlay(c->host, c->ui, &spec);
         });
         if (!agentxx::plugin::clientBindAction(

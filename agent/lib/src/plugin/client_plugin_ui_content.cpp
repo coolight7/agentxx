@@ -1,5 +1,7 @@
 #include "agentxx/plugin/client_plugin_manager.h"
 
+#include "client_plugin_ui_binding.h"
+
 #include "agentxx/plugin/api/agentxx_ui_blocks.g.h"
 #include "agentxx/plugin/api/client_plugin_api.h"
 #include "agentxx/plugin/client_ui_content.h"
@@ -222,50 +224,10 @@ namespace {
 /// 内容里有没有正在跑的加载动画（`Spinner` 的 `active`、`Collapse.loading`）
 ///
 /// 界面线程按它决定要不要按帧重绘；只看解析后的块树，不受 JSON 文本格式影响。
+/// 容器范围（子块 / 列表项自定义内容 / 列表头尾 / 工具条 / 插槽回退块 / 客户端块
+/// 字段）与求值一致，实现在 `client_plugin_ui_binding.h`，四处界面共用。
 bool hasAnimationBlock(const Json& node) {
-    if (node.is_array()) {
-        for (const auto& child : node) {
-            if (hasAnimationBlock(child)) {
-                return true;
-            }
-        }
-        return false;
-    }
-    if (!node.is_object()) {
-        return false;
-    }
-    if (node.contains("kind") && node["kind"].is_string()) {
-        const std::string kind = node["kind"].get<std::string>();
-        if (kind == "Spinner") {
-            // 没写 `active` 时按默认 true 算（与解析规则一致）
-            if (!node.contains("active") || !node["active"].is_boolean()
-                || node["active"].get<bool>()) {
-                return true;
-            }
-        }
-        if (kind == "Collapse" && node.contains("loading") && node["loading"].is_boolean()
-            && node["loading"].get<bool>()) {
-            return true;
-        }
-    }
-    for (const char* key : {"blocks", "child", "children", "custom", "header", "footer",
-                            "toolbar", "fallback"}) {
-        if (node.contains(key) && hasAnimationBlock(node[key])) {
-            return true;
-        }
-    }
-    // 客户端专属块的块字段：字段名由客户端定义，类型为块数组，逐个值看
-    if (node.contains("client")) {
-        const auto& client = node["client"];
-        if (client.is_object()) {
-            for (auto it = client.begin(); it != client.end(); ++it) {
-                if (hasAnimationBlock(it.value())) {
-                    return true;
-                }
-            }
-        }
-    }
-    return false;
+    return agentxx::plugin::ui::hasUiAnimation(node);
 }
 
 /// 收集内容依赖的广播（`broadcasts` 声明 + 每个块绑定里的内联 `src`）

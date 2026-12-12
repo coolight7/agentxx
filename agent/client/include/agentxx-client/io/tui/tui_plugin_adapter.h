@@ -167,20 +167,31 @@ public:
         return tui ? tui->sendPluginDataUp(topic, json) : false;
     }
 
-    // ---- 通用 overlay (io 线程; 投递到 UI 线程打开/关闭) ----
+    // ---- 通用 overlay (io 线程; 投递到 UI 线程打开 / 更新 / 关闭) ----
     void onOverlayOpen(
         const std::string& plugin,
         int                type,
         const std::string& title,
         const std::string& payload,
-        const std::string& extraJson
+        const std::string& optionsJson
     ) override {
         auto tui = tui_.lock();
         if (!tui) {
             return;
         }
-        tui->postToUi([tui, plugin, type, title, payload, extraJson]() {
-            tui->openOverlay(type, title, payload, extraJson, plugin);
+        tui->postToUi([tui, plugin, type, title, payload, optionsJson]() {
+            tui->openOverlay(type, title, payload, optionsJson, plugin);
+        });
+    }
+
+    void onOverlayUpdated(const std::string& plugin, const std::string& payload) override {
+        auto tui = tui_.lock();
+        if (!tui) {
+            return;
+        }
+        // 只换弹窗里的内容：不重建弹窗，不闪，也不会丢点击
+        tui->postToUi([tui, plugin, payload]() {
+            tui->updateOverlay(plugin, payload);
         });
     }
 

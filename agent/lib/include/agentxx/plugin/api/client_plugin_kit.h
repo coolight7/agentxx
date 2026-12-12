@@ -118,6 +118,24 @@ inline std::string depsJsonOf(const std::vector<std::string>& deps) {
     return arr.dump();
 }
 
+/// JSON 对象文本 → Json（空串或非法文本给空对象）
+///
+/// 用于插件给的 `broadcasts` / `data` 这类可选对象：写错了不影响其余内容。
+inline utilxx_base::Json objectJsonOf(std::string_view text) {
+    if (text.empty()) {
+        return utilxx_base::Json::object();
+    }
+    try {
+        utilxx_base::Json parsed = utilxx_base::Json::parse(text);
+        if (parsed.is_object()) {
+            return parsed;
+        }
+    } catch (...) {
+        // 非法文本: 当没给（主程序侧还会再校验一次）
+    }
+    return utilxx_base::Json::object();
+}
+
 /// 提交一份内容: 先声明项、再内容; 内容没注册上就把声明项撤掉
 ///
 /// 工具行与其它内容都走这一条, 以免每处各写一遍提交与回滚。
@@ -1099,21 +1117,45 @@ public:
     //
     // 插件可用 `agentxx::ui` 指代描述层与扩展 kit (`agentxx::ui::kit`)。
 
-    /// 组件树 → 提交给主程序的文档形态 (`{"blocks":[…]}`)
-    static std::string blocksJson(const std::vector<pluginxx::ui::Item>& items) {
-        utilxx_base::Json j = utilxx_base::Json::object();
-        j["blocks"]         = pluginxx::ui::dumpBlocks(items);
+    /// 组件树 → 界面文档 (`{"broadcasts"?, "blocks":[…]}`)
+    ///
+    /// - `broadcastsJson`：`{"名字": "广播 id"}`，绑定表达式里用这些名字（可空）
+    static std::string blocksJson(
+        const std::vector<pluginxx::ui::Item>& items,
+        const std::string_view                 broadcastsJson = {}
+    ) {
+        utilxx_base::Json j     = utilxx_base::Json::object();
+        auto              table = detail::objectJsonOf(broadcastsJson);
+        if (!table.empty()) {
+            j["broadcasts"] = std::move(table);
+        }
+        j["blocks"] = pluginxx::ui::dumpBlocks(items);
         return j.dump();
     }
 
     /// 打开自定义 overlay (组件树作为内容)
-    /// - `extraJson` 为扩展 JSON (如 `{"size":"large"}`), 可空
+    ///
+    /// - `optionsJson`：界面选项（如 `{"size":"large"}`），可空；不参与求值
+    /// - `broadcastsJson`：`{"名字": "广播 id"}`，绑定表达式里用这些名字，可空
+    /// - `dataJson`：插件给这份界面的常量数据（表达式里在 `local.data`），可空
     int32_t showItemsOverlay(
         std::string_view                       title,
         const std::vector<pluginxx::ui::Item>& items,
-        std::string_view                       extraJson = {}
+        std::string_view                       optionsJson    = {},
+        std::string_view                       broadcastsJson = {},
+        std::string_view                       dataJson       = {}
     ) const {
-        return showOverlay(AGENTXX_OVERLAY_CUSTOM, title, blocksJson(items), extraJson);
+        utilxx_base::Json payload = utilxx_base::Json::object();
+        auto              table   = detail::objectJsonOf(broadcastsJson);
+        if (!table.empty()) {
+            payload["broadcasts"] = std::move(table);
+        }
+        auto data = detail::objectJsonOf(dataJson);
+        if (!data.empty()) {
+            payload["data"] = std::move(data);
+        }
+        payload["blocks"] = pluginxx::ui::dumpBlocks(items);
+        return showOverlay(AGENTXX_OVERLAY_CUSTOM, title, payload.dump(), optionsJson);
     }
 
     /// 打开通用 overlay (type 见 AgentxxOverlayType; payload 语义随类型)
@@ -1121,18 +1163,18 @@ public:
         int              type,
         std::string_view title,
         std::string_view payload,
-        std::string_view extraJson = {}
+        std::string_view optionsJson = {}
     ) const {
         if (!host || !iface.ui || !iface.ui->open_overlay) {
             return AGENTXX_RESULT_ERR_UNSUPPORTED;
         }
         AgentxxOverlaySpec spec{};
-        spec.version     = 1;
-        spec.struct_size = sizeof(AgentxxOverlaySpec);
-        spec.type        = type;
-        spec.title       = PluginStringView::from(title.data(), title.size());
-        spec.payload     = PluginStringView::from(payload.data(), payload.size());
-        spec.extra_json  = PluginStringView::from(extraJson.data(), extraJson.size());
+        spec.version      = 1;
+        spec.struct_size  = sizeof(AgentxxOverlaySpec);
+        spec.type         = type;
+        spec.title        = PluginStringView::from(title.data(), title.size());
+        spec.payload      = PluginStringView::from(payload.data(), payload.size());
+        spec.options_json = PluginStringView::from(optionsJson.data(), optionsJson.size());
         clientTableCall(host, iface, [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
             return iface.ui->open_overlay(host, &spec, cb, ud, err);
         });
@@ -1147,7 +1189,7 @@ public:
         std::string_view                title,
         std::string_view                path,
         const std::vector<DiffSegment>& segments,
-        std::string_view                extraJson = {}
+        std::string_view                optionsJson = {}
     ) const {
         utilxx_base::Json payload = utilxx_base::Json::object();
         if (!path.empty()) {
@@ -1161,7 +1203,7 @@ public:
             edits.push_back(std::move(one));
         }
         payload["edits"] = std::move(edits);
-        return showOverlay(AGENTXX_OVERLAY_DIFF, title, payload.dump(), extraJson);
+        return showOverlay(AGENTXX_OVERLAY_DIFF, title, payload.dump(), optionsJson);
     }
 
     // ==================== 组件树就地构建 ====================

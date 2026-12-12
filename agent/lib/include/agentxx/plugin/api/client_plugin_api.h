@@ -183,9 +183,13 @@ typedef struct AgentxxOverlaySpec {
     int32_t            version;     ///< 结构体版本 (当前 == 1)
     uint32_t           struct_size; ///< sizeof(AgentxxOverlaySpec); 0 = 基线布局
     int32_t            type;        ///< AgentxxOverlayType
-    PluginxxStringView title;       ///< 标题 (空则主程序回退默认)
-    PluginxxStringView payload;     ///< 内容 (语义见 AgentxxOverlayType)
-    PluginxxStringView extra_json;  ///< 扩展 JSON object (可空)
+    PluginxxStringView title;       ///< 标题 (空则用文档里的 title)
+    /// 内容 (语义见 AgentxxOverlayType)
+    /// - CUSTOM: 界面文档 = `{"broadcasts"?, "data"?, "blocks":[...]}` 或裸块数组；
+    ///   `broadcasts` 是 `{表达式里的名字: 广播 id}`，`data` 进 `local.data`
+    PluginxxStringView payload;
+    /// 界面选项 JSON object (可空；不参与表达式求值)
+    PluginxxStringView options_json;
     /// - TEXT: `{"markdown":bool}` (缺省按 markdown 渲染)
     /// - 通用尺寸与外观: `{"size":"auto|compact|normal|large|full",
     ///   "width_frac":0.8,"height_frac":0.9,"footer":bool,"scroll":bool,"stack":bool}`
@@ -318,7 +322,7 @@ typedef struct AgentxxClientUiIface {
         PluginxxString*           error_out
     );
     /// 通用 overlay (插件执行线程约束; 插件 on_action 内直接调用):
-    /// - 已有 overlay/核心弹窗时的策略由 spec->extra_json 的 `stack` 决定:
+    /// - 已有 overlay/核心弹窗时的策略由 spec->options_json 的 `stack` 决定:
     ///   缺省替换当前 overlay (last-wins), `stack=true` 时保留现有 overlay 并丢弃本次
     /// - spec->version 必须 == 1; type 越界按参数错未受理
     /// - 主程序拷贝字符串后 postToUi, 不阻塞插件
