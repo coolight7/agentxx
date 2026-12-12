@@ -172,7 +172,7 @@ asio::awaitable<void> chatbotClientSetupAsync(ChatbotClientCtx& ctx) {
     const SubSpec required[] = {{kPanelTopic, onPanelSnapshot}};
     const SubSpec optional[] = {
         {agentxx::plugin::broadcasts::ClientReady,           onServerReady},
-        {agentxx::plugin::broadcasts::ClientConnectionState, onConnState  },
+        {agentxx::plugin::broadcasts::ClientState, onConnState  },
     };
     for (const auto& sub : required) {
         const auto idSv = agentxx::plugin::PluginStringView::from(sub.id.data(), sub.id.size());

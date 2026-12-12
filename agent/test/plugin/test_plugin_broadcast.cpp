@@ -836,6 +836,35 @@ asio::awaitable<void> test_bus_bridge() {
     co_await bus->publish(std::string{"agentxx.agent.io.delta"}, std::string{"{}"});
     XX_TEST_EXPECT_FALSE(registry->declares("agentxx.agent.io.delta"));
 
+    // ---- 6.1b 声明回调: 首次声明回调一次, 重复声明不再回调 ----
+    //
+    // 服务端端点用它把"等声明的名字"补上订阅与初值（客户端可能先于插件声明
+    // 就把名字报上来）。
+    {
+        std::vector<std::string> declared;
+        registry->setDeclareCallback([&declared](std::string_view id) {
+            declared.emplace_back(id);
+        });
+        pluginxx::BroadcastDecl decl;
+        decl.id    = "plugin.example_event.declare_probe";
+        decl.cache = pluginxx::BroadcastCache_e::Latest;
+        XX_TEST_EXPECT_TRUE(registry->declare(decl));
+        XX_TEST_EXPECT_EQ(declared.size(), size_t{1});
+        if (!declared.empty()) {
+            XX_TEST_EXPECT_EQ(declared.front(), std::string{decl.id});
+        }
+        // 重复声明（就是发布前的那次）不再回调
+        XX_TEST_EXPECT_TRUE(registry->declare(decl));
+        XX_TEST_EXPECT_EQ(declared.size(), size_t{1});
+        // 取消注入后不再回调
+        registry->setDeclareCallback({});
+        decl.id = "plugin.example_event.declare_probe2";
+        XX_TEST_EXPECT_TRUE(registry->declare(decl));
+        XX_TEST_EXPECT_EQ(declared.size(), size_t{1});
+        registry->removeChannel("plugin.example_event.declare_probe");
+        registry->removeChannel("plugin.example_event.declare_probe2");
+    }
+
     // ---- 6.2 插件发布 → 总线: 端点据此发 WirePluginData 给客户端 ----
     std::map<std::string, std::string> onBus;
     const size_t                       subId = bus->listenPrefix(

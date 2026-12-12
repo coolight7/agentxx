@@ -370,6 +370,10 @@ ClientPluginManager::ClientPluginManager(asio::any_io_executor ex, size_t worker
     publishUiContentSnapshot();
     // 客户端频道: 插件在 start 里就会订阅, 因此管理器构造时就声明好 (幂等)
     declareClientChannels();
+    // 会话状态与区域尺寸先发一次初值: 绑定 / 生成函数一上线就读到当前值,
+    // 不用等第一次变化（广播不重放）。构造期间没有 shared_from_this，这里直接发。
+    publishClientChannel(broadcasts::ClientState, sessionStateJson().dump());
+    publishClientChannel(broadcasts::ClientRegions, regionBroadcastJson());
     // 工作池与插件执行线程: 构造即起 (没有 client 插件也建有), 与 agent 侧同一模型
     const size_t workers = workerThreads == 0 ? kDefaultWorkerThreads : workerThreads;
     try {
@@ -1657,6 +1661,9 @@ std::string ClientPluginManager::clientStateJson() const {
 // ==================== ClientEventSink 实现 ====================
 
 void ClientPluginManager::onReady() {
+    // 重连（或首次就绪）后把广播需求整个重发一遍: 新连接上拿不到旧订阅，
+    // 且广播不重放，不重发就收不到初值
+    resendBroadcastWatch();
     utilxx_base::Json j = utilxx_base::Json::object();
     // 主程序支持的接口名清单 (启动后最早可得的协商结果, 插件在 READY 回调内
     // 即可完成功能启用决策; 位图 uiCaps 字段已移除, 见
@@ -1670,6 +1677,8 @@ void ClientPluginManager::onReady() {
     }();
     j["sessionId"] = sessionId_;
     publishClientChannel(broadcasts::ClientReady, j.dump());
+    // 会话状态 (@see onConnStateChanged) 与 ready 同步发一次, 绑定不必等到第一次变化
+    publishClientChannel(broadcasts::ClientState, sessionStateJson().dump());
     // 三期6: 向服务端上报本 client 支持的接口集 (client 端主程序约定主题,
     // 镜像 server_plugins; 服务端存储并经事件总线发布, agent 侧插件订阅
     // `agentxx.client.host.client_interfaces` 据此自适应 —— 如 emit_message_tip
@@ -1688,10 +1697,15 @@ void ClientPluginManager::onReady() {
 void ClientPluginManager::onConnStateChanged(std::string_view state, std::string_view progress) {
     connState_           = std::string{state};
     startupProgress_     = std::string{progress};
+    publishClientChannel(broadcasts::ClientState, sessionStateJson().dump());
+}
+
+utilxx_base::Json ClientPluginManager::sessionStateJson() const {
     utilxx_base::Json j  = utilxx_base::Json::object();
+    j["sessionId"]       = sessionId_;
     j["connState"]       = connState_;
     j["startupProgress"] = startupProgress_;
-    publishClientChannel(broadcasts::ClientConnectionState, j.dump());
+    return j;
 }
 
 void ClientPluginManager::onUserInput(std::string_view sessionId, std::string_view text) {
@@ -1725,6 +1739,7 @@ void ClientPluginManager::onSessionSwitched(std::string_view sessionId) {
     utilxx_base::Json j = utilxx_base::Json::object();
     j["sessionId"]      = sessionId_;
     publishClientChannel(broadcasts::ClientSessionSwitch, j.dump());
+    publishClientChannel(broadcasts::ClientState, sessionStateJson().dump());
 }
 
 void ClientPluginManager::onPluginData(const agentxx::agent::WirePluginData& data) {
@@ -1800,34 +1815,10 @@ void ClientPluginManager::onPluginData(const agentxx::agent::WirePluginData& dat
         }
     }
 
-    // 跨端插件数据: 主题就是频道全名 (`plugin.<插件名>.<事件>`), 原样发给订阅方
+    // 跨端插件数据: 主题就是频道全名 (`plugin.<插件名>.<事件>`), 原样发给订阅方。
+    // 界面绑定直接读广播表的当前值（`publishClientChannel` 末尾会叫醒四种界面），
+    // 这里不再单独记一份值。
     publishClientChannel(data.topic, data.data);
-
-    // 界面绑定：记下这个频道的最近一份值；有内容依赖它时重算并推一份新快照
-    // （插件只发广播，不再重发界面 JSON）
-    try {
-        uiBroadcastValues_[data.topic] = utilxx_base::Json::parse(data.data);
-    } catch (...) {
-        uiBroadcastValues_[data.topic] = utilxx_base::Json{};
-    }
-    if (!uiContent_.contents().empty()) {
-        std::vector<std::pair<std::string, std::string>> affected; // (slot, 短 id)
-        for (const auto& [fullId, content] : uiContent_.contents()) {
-            (void)fullId;
-            if (uiContentUsesTopic(content.lastJson, data.topic)) {
-                affected.emplace_back(content.slot, content.id);
-            }
-        }
-        if (!affected.empty()) {
-            publishUiContentSnapshot();
-            // 内容没重发，但求值结果变了：通知界面重画
-            if (uiAdapter_) {
-                for (const auto& [slot, shortId] : affected) {
-                    uiAdapter_->onContentUpdated(slot, shortId);
-                }
-            }
-        }
-    }
 }
 
 // ==================== 内部 ====================
@@ -1848,6 +1839,7 @@ void ClientPluginManager::detachDomainRegistrations(ClientPluginInstance* inst) 
     detachUiContent(inst->name);
     // 通用 overlay 的登记也跟着实例：停用 / 卸载后不再有广播能写进那个弹窗
     if (uiOverlay_ && uiOverlay_->plugin == inst->name) {
+        releaseRemoteTopics(uiOverlay_->topics.all);
         uiOverlay_.reset();
         uiOverlayAnimation_.store(false, std::memory_order_relaxed);
     }
@@ -3702,6 +3694,7 @@ void ClientPluginManager::reportRegionVisible(const std::string& id, bool visibl
         }
         it->second = visible;
     }
+    publishRegionBroadcast();
 }
 
 std::map<std::string, bool, std::less<>> ClientPluginManager::regionVisibility() const {
@@ -4191,8 +4184,11 @@ int ClientPluginManager::openOverlay(ClientPluginInstance* inst, const AgentxxOv
         return AGENTXX_RESULT_ERR_ARG;
     }
 
-    // 文本型 overlay（mermaid / text / diff）的 payload 不是块树，不支持绑定
+    // 非 CUSTOM 类型的 payload 不是块树，不支持绑定
     if (spec->type != AGENTXX_OVERLAY_CUSTOM) {
+        if (uiOverlay_) {
+            releaseRemoteTopics(uiOverlay_->topics.all);
+        }
         uiOverlay_.reset();
         uiOverlayAnimation_.store(false, std::memory_order_relaxed);
         uiAdapter_->onOverlayOpen(inst->name, spec->type, title, payload, options);
@@ -4228,6 +4224,11 @@ int ClientPluginManager::openOverlay(ClientPluginInstance* inst, const AgentxxOv
     const std::string resolvedText = surface.resolved.dump();
     const std::string finalTitle   = surface.title;
     uiOverlayAnimation_.store(surface.hasAnimation, std::memory_order_relaxed);
+    // 依赖换了一批: 旧集合退回, 新集合登记（远端广播才会转发过来）
+    if (uiOverlay_) {
+        releaseRemoteTopics(uiOverlay_->topics.all);
+    }
+    retainRemoteTopics(surface.topics.all);
     uiOverlay_ = std::move(surface);
     // 拷贝字符串后直调 adapter (TUI 实现内部 postToUi, 不阻塞插件)
     uiAdapter_->onOverlayOpen(inst->name, spec->type, finalTitle, resolvedText, options);
@@ -4240,6 +4241,7 @@ void ClientPluginManager::closeOverlay(ClientPluginInstance* inst) {
     }
     // 只清自己的登记：别的插件打开的弹窗不归本插件管
     if (uiOverlay_ && uiOverlay_->plugin == inst->name) {
+        releaseRemoteTopics(uiOverlay_->topics.all);
         uiOverlay_.reset();
         uiOverlayAnimation_.store(false, std::memory_order_relaxed);
     }
@@ -4257,6 +4259,7 @@ void ClientPluginManager::notifyOverlayDismissed(std::string_view plugin) {
             return;
         }
         XX_LOGD("[client_plugin] `{}` overlay closed by the client, dropping its bindings", name);
+        self->releaseRemoteTopics(self->uiOverlay_->topics.all);
         self->uiOverlay_.reset();
         self->uiOverlayAnimation_.store(false, std::memory_order_relaxed);
     });
@@ -4278,6 +4281,49 @@ void ClientPluginManager::onBroadcastChanged(std::string_view id) {
         if (std::find(live.begin(), live.end(), id) != live.end()) {
             refreshOverlay();
         }
+    }
+    if (uiContent_.contents().empty()) {
+        return;
+    }
+    // 内容: 命中的按"通知界面"与"请插件重算"分两组（同一份内容可能两组都命中）
+    std::vector<std::pair<std::string, std::string>> painted; // (slot, 短 id)
+    std::vector<std::string>                         regen;
+    for (const auto& [fullId, content] : uiContent_.contents()) {
+        const auto it = contentTopics_.find(fullId);
+        if (it == contentTopics_.end()) {
+            continue;
+        }
+        const auto& topics = it->second;
+        if (topicsContain(topics.live, id)) {
+            painted.emplace_back(content.slot, content.id);
+        }
+        if (content.spec.generate != nullptr && topicsContain(topics.input, id)) {
+            regen.push_back(fullId);
+        }
+    }
+    if (!painted.empty()) {
+        // 先按当前值重算全部内容, 只通知"内容真的变了"的那几张
+        // （比较对象是快照本身: 值变了但求值结果相同也算没变）
+        auto before = uiContentSnapshot();
+        publishUiContentSnapshot();
+        auto after = uiContentSnapshot();
+        if (uiAdapter_) {
+            const auto jsonOf = [](const std::shared_ptr<const ClientUiSnapshot>& snap,
+                                   const std::string& slot,
+                                   const std::string& id) {
+                const auto* view = snap ? snap->contentOf(slot, id) : nullptr;
+                return view != nullptr ? view->json : std::string{};
+            };
+            for (const auto& [slot, shortId] : painted) {
+                if (jsonOf(before, slot, shortId) == jsonOf(after, slot, shortId)) {
+                    continue;
+                }
+                uiAdapter_->onContentUpdated(slot, shortId);
+            }
+        }
+    }
+    for (const auto& fullId : regen) {
+        requestUiContent(fullId);
     }
 }
 
@@ -4319,27 +4365,39 @@ void ClientPluginManager::reportRegionSize(const std::string& id, int width, int
         entry.height = height;
     }
     // 区域尺寸快照先投回 io 线程 (注册表状态只在 io 线程上读写), 由 io 侧的发布路径
-    // 再派发到插件执行线程通知订阅者
+    // 再派发到插件执行线程通知订阅者，同时作为 `agentxx.client.regions` 的新值
+    publishRegionBroadcast();
+}
+
+void ClientPluginManager::publishRegionBroadcast() {
     auto executor = ioExecutor();
     if (!executor) {
         return;
     }
-    auto snapshot = regionSizes();
-    auto payload  = utilxx_base::Json::object();
-    auto regions  = utilxx_base::Json::array();
-    for (const auto& r : snapshot) {
-        auto item  = utilxx_base::Json::object();
-        item["id"] = r.id;
-        item["w"]  = r.width;
-        item["h"]  = r.height;
-        regions.push_back(std::move(item));
-    }
-    payload["regions"]     = std::move(regions);
-    const std::string text = payload.dump();
+    const std::string text = regionBroadcastJson();
     auto              self = shared_from_this();
     asio::post(executor, [self, text]() {
-        self->publishClientChannel(broadcasts::ClientUiLayout, text);
+        self->publishClientChannel(broadcasts::ClientRegions, text);
     });
+}
+
+std::string ClientPluginManager::regionBroadcastJson() const {
+    auto payload = utilxx_base::Json::object();
+    auto regions = utilxx_base::Json::array();
+    {
+        std::lock_guard<std::mutex> lock(regionMutex_);
+        for (const auto& [id, size] : regionSizes_) {
+            auto item        = utilxx_base::Json::object();
+            item["id"]      = id;
+            item["w"]       = size.width;
+            item["h"]       = size.height;
+            const auto it    = regionVisibility_.find(id);
+            item["visible"] = it != regionVisibility_.end() && it->second;
+            regions.push_back(std::move(item));
+        }
+    }
+    payload["regions"] = std::move(regions);
+    return payload.dump();
 }
 
 std::vector<ClientRegionSize> ClientPluginManager::regionSizes() const {

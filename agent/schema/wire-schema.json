@@ -1,6 +1,6 @@
 {
   "protocolVersion": 5,
-  "messageCount": 49,
+  "messageCount": 50,
   "note": "生成物, 请勿手工编辑; 重新生成: AGENTXX_UPDATE_WIRE_SCHEMA=1 agentxx_test wire_schema",
   "messages": [
     {
@@ -630,6 +630,26 @@
     },
     {
       "index": 27,
+      "name": "broadcast_watch",
+      "type": "broadcast_watch",
+      "fields": {
+        "type": "string",
+        "watch": "array<string>",
+        "unwatch": "array<string>"
+      },
+      "sample": {
+        "type": "broadcast_watch",
+        "watch": [
+          "plugin.agentxx_codegraph.status",
+          "agentxx.agent.host.server_plugins"
+        ],
+        "unwatch": [
+          "plugin.agentxx_chatbot.bots"
+        ]
+      }
+    },
+    {
+      "index": 28,
       "name": "message_queue_update",
       "type": "message_queue_update",
       "fields": {
@@ -652,7 +672,7 @@
       }
     },
     {
-      "index": 28,
+      "index": 29,
       "name": "clear_message_queue",
       "type": "clear_message_queue",
       "fields": {
@@ -665,7 +685,7 @@
       }
     },
     {
-      "index": 29,
+      "index": 30,
       "name": "remove_queue_item",
       "type": "remove_queue_item",
       "fields": {
@@ -680,7 +700,7 @@
       }
     },
     {
-      "index": 30,
+      "index": 31,
       "name": "interrupt_and_run_next",
       "type": "interrupt_and_run_next",
       "fields": {
@@ -693,7 +713,7 @@
       }
     },
     {
-      "index": 31,
+      "index": 32,
       "name": "get_view_messages",
       "type": "get_view_messages",
       "fields": {
@@ -710,7 +730,7 @@
       }
     },
     {
-      "index": 32,
+      "index": 33,
       "name": "view_messages_page",
       "type": "view_messages_page",
       "fields": {
@@ -742,7 +762,7 @@
       }
     },
     {
-      "index": 33,
+      "index": 34,
       "name": "list_dir",
       "type": "list_dir",
       "fields": {
@@ -762,7 +782,7 @@
       }
     },
     {
-      "index": 34,
+      "index": 35,
       "name": "list_dir_result",
       "type": "list_dir_result",
       "fields": {
@@ -792,7 +812,7 @@
       }
     },
     {
-      "index": 35,
+      "index": 36,
       "name": "get_permission_state",
       "type": "get_permission_state",
       "fields": {
@@ -803,7 +823,7 @@
       }
     },
     {
-      "index": 36,
+      "index": 37,
       "name": "set_full_auth",
       "type": "set_full_auth",
       "fields": {
@@ -816,7 +836,7 @@
       }
     },
     {
-      "index": 37,
+      "index": 38,
       "name": "permission_state",
       "type": "permission_state",
       "fields": {
@@ -829,7 +849,7 @@
       }
     },
     {
-      "index": 38,
+      "index": 39,
       "name": "add_model",
       "type": "add_model",
       "fields": {
@@ -878,7 +898,7 @@
       }
     },
     {
-      "index": 39,
+      "index": 40,
       "name": "add_model_result",
       "type": "add_model_result",
       "fields": {
@@ -895,7 +915,7 @@
       }
     },
     {
-      "index": 40,
+      "index": 41,
       "name": "rename_session",
       "type": "rename_session",
       "fields": {
@@ -910,7 +930,7 @@
       }
     },
     {
-      "index": 41,
+      "index": 42,
       "name": "rename_session_result",
       "type": "rename_session_result",
       "fields": {
@@ -927,7 +947,7 @@
       }
     },
     {
-      "index": 42,
+      "index": 43,
       "name": "remove_model",
       "type": "remove_model",
       "fields": {
@@ -942,7 +962,7 @@
       }
     },
     {
-      "index": 43,
+      "index": 44,
       "name": "remove_model_result",
       "type": "remove_model_result",
       "fields": {
@@ -957,7 +977,7 @@
       }
     },
     {
-      "index": 44,
+      "index": 45,
       "name": "host_tool_register",
       "type": "host_tool_register",
       "fields": {
@@ -987,7 +1007,7 @@
       }
     },
     {
-      "index": 45,
+      "index": 46,
       "name": "host_tool_unregister",
       "type": "host_tool_unregister",
       "fields": {
@@ -1004,7 +1024,7 @@
       }
     },
     {
-      "index": 46,
+      "index": 47,
       "name": "host_tool_call",
       "type": "host_tool_call",
       "fields": {
@@ -1025,7 +1045,7 @@
       }
     },
     {
-      "index": 47,
+      "index": 48,
       "name": "host_tool_result",
       "type": "host_tool_result",
       "fields": {
@@ -1046,7 +1066,7 @@
       }
     },
     {
-      "index": 48,
+      "index": 49,
       "name": "ack",
       "type": "ack",
       "fields": {

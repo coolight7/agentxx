@@ -83,6 +83,7 @@ using agentxx::agent::WireModelInfo;
 using agentxx::agent::WirePermissionState;
 using agentxx::agent::WirePluginData;
 using agentxx::agent::WirePluginDataUp;
+using agentxx::agent::WireBroadcastWatch;
 using agentxx::agent::WireProtocol;
 using agentxx::agent::WireRemoveQueueItem;
 using agentxx::agent::WireRenameSession;
@@ -440,6 +441,13 @@ std::vector<WireSample> wireSamples() {
         m.topic = "agentxx.client.host.client_interfaces";
         m.data  = R"({"interfaces":["ui"]})";
         out.push_back({"plugin_data_up", WireMessage{std::move(m)}});
+    }
+    // 27b) 广播按需代理 (客户端 -> 服务端)
+    {
+        WireBroadcastWatch m;
+        m.watch   = {"plugin.agentxx_codegraph.status", "agentxx.agent.host.server_plugins"};
+        m.unwatch = {"plugin.agentxx_chatbot.bots"};
+        out.push_back({"broadcast_watch", WireMessage{std::move(m)}});
     }
     // 28) 消息队列更新
     {

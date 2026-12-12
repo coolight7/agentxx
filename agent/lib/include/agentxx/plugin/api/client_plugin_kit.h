@@ -118,6 +118,20 @@ inline std::string depsJsonOf(const std::vector<std::string>& deps) {
     return arr.dump();
 }
 
+/// `{"名字": "广播 id"}` → id 数组 (框架的 `deps_json` 只放 id)
+inline std::string depsJsonOfTable(const utilxx_base::Json& table) {
+    std::vector<std::string> ids;
+    if (table.is_object()) {
+        for (const auto& [name, id] : table.items()) {
+            (void)name;
+            if (id.is_string() && !id.get<std::string>().empty()) {
+                ids.push_back(id.get<std::string>());
+            }
+        }
+    }
+    return depsJsonOf(ids);
+}
+
 /// JSON 对象文本 → Json（空串或非法文本给空对象）
 ///
 /// 用于插件给的 `broadcasts` / `data` 这类可选对象：写错了不影响其余内容。
@@ -451,11 +465,8 @@ public:
     /// `agentxx.client.tool` 插槽的短名
     static constexpr std::string_view kSlot = "tool";
 
-    /// 生成函数要的变量 (这次调用的名字 / 参数 / 结果 / 宽度 / 折叠还是展开 / 状态)
-    static constexpr std::string_view kDepsJson =
-        "[\"agentxx.client.tool.name\",\"agentxx.client.tool.args\","
-        "\"agentxx.client.tool.result\",\"agentxx.client.tool.width\","
-        "\"agentxx.client.tool.part\",\"agentxx.client.tool.state\"]";
+    /// 生成函数不需要声明依赖: 这次调用的数据全在 `local.tool` 里
+    static constexpr std::string_view kDepsJson = "[]";
 
     ToolRow(std::string toolName, std::string displayName, ToolRowSpec spec) :
         toolName_(std::move(toolName)),
@@ -514,16 +525,35 @@ public:
                 return (it != ctx.end() && it->is_string()) ? it->get<std::string>()
                                                             : std::string{};
             };
+            // 这次调用的数据全在 `local.tool` 里 (`local.part` 区分折叠头与展开体)
+            static const utilxx_base::Json kEmpty = utilxx_base::Json::object();
+            const auto&  local = [&]() -> const utilxx_base::Json& {
+                const auto it = ctx.find("local");
+                return it != ctx.end() && it->is_object() ? *it : kEmpty;
+            }();
+            const auto& tool = [&]() -> const utilxx_base::Json& {
+                const auto it = local.find("tool");
+                return it != local.end() && it->is_object() ? *it : kEmpty;
+            }();
+            auto toolStringOf = [&tool](const char* key) -> std::string {
+                const auto it = tool.find(key);
+                return (it != tool.end() && it->is_string()) ? it->get<std::string>()
+                                                              : std::string{};
+            };
             ToolRowInput in;
             in.toolName   = self->toolName_;
-            in.argsJson   = stringOf("agentxx.client.tool.args");
-            in.resultText = stringOf("agentxx.client.tool.result");
-            if (const auto w = ctx.find("agentxx.client.tool.width");
-                w != ctx.end() && w->is_number()) {
+            in.argsJson   = toolStringOf("args");
+            in.resultText = toolStringOf("result");
+            if (const auto w = tool.find("width"); w != tool.end() && w->is_number()) {
                 in.width = w->get<int>();
             }
-            in.summary        = stringOf("agentxx.client.tool.part") != "body";
-            const std::string state = stringOf("agentxx.client.tool.state");
+            auto localStringOf = [&local](const char* key) -> std::string {
+                const auto it = local.find(key);
+                return (it != local.end() && it->is_string()) ? it->get<std::string>()
+                                                               : std::string{};
+            };
+            in.summary        = localStringOf("part") != "body";
+            const std::string state = toolStringOf("state");
             in.finished       = state != "running";
             in.error          = state == "error";
             if (in.summary) {
@@ -650,9 +680,11 @@ struct ContentSpec {
     std::string              id;      ///< 短名 (同一插槽上唯一)
     std::string              title;   ///< 展示名 (可空)
     utilxx_base::Json        data = utilxx_base::Json::object(); ///< 声明项的 data
-    std::vector<std::string> deps;    ///< 生成时要的变量
+    /// 生成时要读的广播 (`{"名字": "广播 id"}`): 同一个名字在生成的 `ctx` 里取值,
+    /// 值变化会让主程序重新调一次生成函数; 不写的名字在 `ctx` 里没有
+    utilxx_base::Json        broadcasts = utilxx_base::Json::object();
     int32_t                  order = 0; ///< 同一插槽上的排序
-    /// 生成函数: 拿到的 `ctx` 只含 [deps] 的变量, 往 `out` 里写界面文档
+    /// 生成函数: 拿到的 `ctx` 是 `{名字: 当前值}` + `local`, 往 `out` 里写界面文档
     ///
     /// 不写就是"只推不算": 生成函数回最近一次 [Content::publish] 的文档
     /// (状态由别的线程更新时用这个, 以免在插件执行线程上跨线程读别人的状态)。
@@ -731,14 +763,26 @@ public:
         std::string doc;
         try {
             if (self->spec_.generate) {
-                utilxx_base::Json ctx = utilxx_base::Json::object();
+                utilxx_base::Json raw = utilxx_base::Json::object();
                 if (ctx_json != nullptr && ctx_json->data != nullptr && ctx_json->size > 0) {
                     auto parsed = utilxx_base::Json::parse(
                         std::string_view{ctx_json->data, static_cast<size_t>(ctx_json->size)}
                     );
                     if (parsed.is_object()) {
-                        ctx = std::move(parsed);
+                        raw = std::move(parsed);
                     }
+                }
+                // 主程序给的上下文按广播 id 作键（框架不知道名字表）: 这里换成插件写的名字
+                utilxx_base::Json ctx = utilxx_base::Json::object();
+                for (const auto& [name, id] : self->spec_.broadcasts.items()) {
+                    (void)name;
+                    if (id.is_string()) {
+                        const auto it = raw.find(id.get<std::string>());
+                        ctx[name]     = it != raw.end() ? *it : utilxx_base::Json{};
+                    }
+                }
+                if (const auto local = raw.find("local"); local != raw.end()) {
+                    ctx["local"] = *local;
                 }
                 utilxx_base::Json out = utilxx_base::Json::object();
                 self->spec_.generate(ctx, out);
@@ -790,7 +834,7 @@ inline asio::awaitable<std::shared_ptr<Content>> clientRegisterContentAsync(
     }
     const bool               pushOnly = !spec.generate;
     const std::string        title    = spec.title;
-    const std::string        depsJson = detail::depsJsonOf(spec.deps);
+    const std::string        depsJson = detail::depsJsonOfTable(spec.broadcasts);
     const int32_t            order    = spec.order;
     auto content = std::make_shared<Content>(ctx.host, ctx.iface.ui, std::move(spec));
     const bool ok = co_await detail::clientSubmitContentAsync(

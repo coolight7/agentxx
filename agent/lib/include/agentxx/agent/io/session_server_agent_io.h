@@ -568,6 +568,43 @@ private:
     /// - 事件载荷带 sessionId, 与排队中的应答按会话 FIFO 配对
     void subscribeSummarizationDone(const std::shared_ptr<agentxx::events::EventBus>& bus);
 
+    // ----- 广播按需代理 (仅 ex_ 线程访问) -----
+
+    /// 一条连接要的远端广播: 已订阅的令牌与还在等声明的名字
+    struct BroadcastWatchState {
+        std::map<std::string, uint64_t, std::less<>> tokens;
+        std::set<std::string, std::less<>>           pending;
+    };
+
+    /// 每连接的订阅记录（断线 / 端点停止时逐条退订）
+    std::map<std::shared_ptr<AgentIOTransportBase>, BroadcastWatchState, std::owner_less<>>
+        broadcastWatch_;
+
+    /// 处理一条 `broadcast_watch`（仅 ex_ 线程）
+    ///
+    /// - `unwatch` 优先: 退订并删记录（不在记录里也不报错）；
+    /// - `watch` 幂等: 已订阅 / 已在等声明的直接跳过；
+    /// - 未声明的先记进 `pending`，由声明回调补上（名字可能在插件 start 之后才出现）；
+    /// - `scope: system` 的广播不代理；每连接最多 256 条；
+    /// - 已声明且有当前值时先发一条初值，再订阅。
+    void handleBroadcastWatch(
+        const WireBroadcastWatch&                    req,
+        const std::shared_ptr<AgentIOTransportBase>& sender
+    );
+
+    /// 一个名字刚被首次声明: 给所有等它的连接补上订阅与初值（仅 ex_ 线程）
+    void onBroadcastDeclared(std::string_view id);
+
+    /// 退订某条连接的全部记录（断线 / 端点停止）
+    void dropBroadcastWatch(const std::shared_ptr<AgentIOTransportBase>& transport);
+
+    /// 把一条广播值发给指定连接（仅 ex_ 线程; 值为 `plugin_data` 消息）
+    void sendBroadcastValue(
+        const std::shared_ptr<AgentIOTransportBase>& sender,
+        const std::string&                          id,
+        std::string_view                            payload
+    );
+
     /// 查询 agent 侧权限中间件 (未加载时返回 nullptr)
     agentxx::middleware::PermissionMiddlewareHandle* permissionMiddleware() const;
 

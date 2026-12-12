@@ -81,9 +81,12 @@
       "doc": ["客户端就绪 (client 侧发布, `cache: latest`)"]
     },
     {
-      "name": "ClientConnectionState",
-      "id": "agentxx.client.connection_state",
-      "doc": ["客户端连接状态变化 (`cache: latest`)"]
+      "name": "ClientState",
+      "id": "agentxx.client.state",
+      "doc": [
+        "客户端会话状态 (client 侧发布, `cache: latest`): `{sessionId, connState, startupProgress}`",
+        "界面绑定用 `state.sessionId` / `state.connState` 写字"
+      ]
     },
     {
       "name": "ClientSessionSwitch",
@@ -91,9 +94,12 @@
       "doc": ["客户端切换会话 (`cache: latest`)"]
     },
     {
-      "name": "ClientUiLayout",
-      "id": "agentxx.client.ui_layout",
-      "doc": ["客户端布局 / 区域尺寸 (`cache: latest`)"]
+      "name": "ClientRegions",
+      "id": "agentxx.client.regions",
+      "doc": [
+        "客户端展示区域尺寸 (`cache: latest`): `{regions:[{id,w,h,visible}]}`",
+        "主程序布局后发布; 首次布局完成发一次初值, 绑定不必等到第一次变化"
+      ]
     },
     {
       "name": "ClientUserInput",

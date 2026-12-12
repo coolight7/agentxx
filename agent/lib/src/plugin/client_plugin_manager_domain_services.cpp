@@ -193,9 +193,9 @@ void ClientPluginManager::declareClientChannels() {
     // 事件类频道不留值 (`cache: none`): 错过就是错过, 避免把旧增量当成新内容。
     for (const auto id : {
              broadcasts::ClientReady,
-             broadcasts::ClientConnectionState,
+             broadcasts::ClientState,
              broadcasts::ClientSessionSwitch,
-             broadcasts::ClientUiLayout,
+             broadcasts::ClientRegions,
          }) {
         ensureClientBroadcast(id, pluginxx::BroadcastCache_e::Latest);
     }
@@ -213,6 +213,24 @@ void ClientPluginManager::publishClientChannelValue(
     std::string_view payloadJson
 ) {
     publishClientChannel(id, std::string{payloadJson});
+}
+
+int ClientPluginManager::publishBroadcastFrom(
+    ClientPluginInstance* inst,
+    std::string_view      broadcastId,
+    std::string_view      payloadJson,
+    std::string*          error
+) {
+    const int rc = pluginxx::PluginHostCore<ClientPluginInstance>::publishBroadcastFrom(
+        inst,
+        broadcastId,
+        payloadJson,
+        error
+    );
+    if (rc == PLUGINXX_RESULT_OK) {
+        onBroadcastChanged(broadcastId);
+    }
+    return rc;
 }
 
 void ClientPluginManager::ensureClientChannelDeclared(std::string_view id) {

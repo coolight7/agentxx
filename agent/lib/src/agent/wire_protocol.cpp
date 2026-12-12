@@ -158,6 +158,10 @@ utilxx_base::Json toJson(const WirePluginDataUp& msg) {
     return withReqId(makePluginDataUp(msg), msg);
 }
 
+utilxx_base::Json toJson(const WireBroadcastWatch& msg) {
+    return makeBroadcastWatch(msg);
+}
+
 utilxx_base::Json toJson(const WireMessageQueueUpdate& msg) {
     return makeMessageQueueUpdate(msg.sessionId, msg.items, msg.state);
 }
@@ -642,6 +646,10 @@ static const std::unordered_map<std::string_view, DeserializerFn>& getDeserializ
         {MsgType::PluginDataUp,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
              return pluginDataUpFromJson(j);
+         }},
+        {MsgType::BroadcastWatch,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return broadcastWatchFromJson(j);
          }},
         {MsgType::MessageQueueUpdate,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {

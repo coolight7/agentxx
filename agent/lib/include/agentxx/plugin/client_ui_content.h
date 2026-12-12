@@ -46,30 +46,14 @@ inline constexpr std::string_view kClientUiSlotPrefix = "agentxx.client.";
 /// `tool` / `thinking` 这类会话角色色会被当成未知取值退回默认色。
 void installAgentxxUiDefinition();
 
-/// 变量: 会话状态 (`{"sessionId","connState","startupProgress"}`)
-inline constexpr std::string_view kClientUiVarState   = "agentxx.client.state";
-/// 变量: 展示区域尺寸快照 (`[{"id","w","h"},...]`)
-inline constexpr std::string_view kClientUiVarRegions = "agentxx.client.regions";
-
-/// 工具行变量 (只在工具行内容的生成里给值, 其它时候是 `null`)
-///
-/// 主程序按这次调用注入, 内容是同一个, 每份结果按 (调用, 折叠/展开) 分开缓存。
-inline constexpr std::string_view kClientUiVarToolName   = "agentxx.client.tool.name";
-inline constexpr std::string_view kClientUiVarToolArgs   = "agentxx.client.tool.args";
-inline constexpr std::string_view kClientUiVarToolResult = "agentxx.client.tool.result";
-inline constexpr std::string_view kClientUiVarToolWidth  = "agentxx.client.tool.width";
-/// `"summary"` (折叠头一行) 或 `"body"` (展开体)
-inline constexpr std::string_view kClientUiVarToolPart  = "agentxx.client.tool.part";
-/// `"running"` / `"finished"` / `"error"`
-inline constexpr std::string_view kClientUiVarToolState = "agentxx.client.tool.state";
-
-/// 一次工具行渲染的变量值 (主程序在请求渲染时注入)
+/// 一次工具行渲染的调用数据 (主程序放进生成的上下文: 表达式里是 `local.tool`)
 ///
 /// - `summary` 为真时只要一行摘要: 生成函数可以只给一块 `Text`;
 ///   主程序取内容的纯文本当作折叠头那一行
 /// - `summary` 为假时给整块内容: 主程序把文档里的 `blocks` 当作展开体
 struct ClientUiToolScope {
     std::string toolName;   ///< 工具名
+    std::string toolCallId; ///< 这次调用的 id (表达式里是 `local.id`)
     std::string argsJson;   ///< 这次调用的参数 (原始文本)
     std::string resultText; ///< 结果 (未完成时为空)
     int         width = 0;  ///< 可用宽度 (列; 0 = 未知)
@@ -78,7 +62,7 @@ struct ClientUiToolScope {
     bool        summary  = false; ///< 折叠头 (true) / 展开体 (false)
 };
 
-/// 客户端插槽目录 (三个保留插槽 + 两个变量; 插件自建插槽由注册表另存)
+/// 客户端插槽目录 (四个保留插槽; 插件自建插槽由注册表另存)
 pluginxx::host::UiSlotCatalog buildClientUiSlotCatalog();
 
 /// 短名统一为全名 `plugin.<插件 id>.<短名>` (client 侧的插件 id 就是实例名)
@@ -109,7 +93,7 @@ struct ClientUiContentView {
     std::string slot;     ///< 插槽全名
     std::string title;    ///< 展示名 (可空)
     std::string depict;   ///< 一行说明 (可空)
-    std::string depsJson; ///< 声明的变量 (JSON 数组)
+    std::string depsJson; ///< 生成时要读的广播 id (JSON 数组; 框架字段名 `deps_json`)
     int32_t     order = 0;
     int32_t     rev   = 0;  ///< 结果版本号 (每次生成 / 推送 +1)
     uint64_t    seq   = 0;

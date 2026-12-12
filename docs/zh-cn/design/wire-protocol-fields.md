@@ -8,7 +8,7 @@
 >
 > 相关文档: [index.md](index.md) · [配置与设置边界](configuration.md)
 
-协议版本: `5` · 消息类型数: 49
+协议版本: `5` · 消息类型数: 50
 
 字段类型按序列化后的 JSON 取值推导 (`array<T>` 表示数组, `object{...}` 展开一层
 字段); 省略的字段表示该字段可缺省 (取零值/默认值), 老对端不认识的新字段会被忽略。
@@ -42,28 +42,29 @@
 | 24 | switch_session | `switch_session` | `type` string, `sessionId` string |
 | 25 | plugin_data | `plugin_data` | `type` string, `topic` string, `data` string |
 | 26 | plugin_data_up | `plugin_data_up` | `type` string, `topic` string, `data` string |
-| 27 | message_queue_update | `message_queue_update` | `type` string, `sessionId` string, `state` string, `items` array<object{id:string, text:string, createdAtMs:integer}> |
-| 28 | clear_message_queue | `clear_message_queue` | `type` string, `sessionId` string |
-| 29 | remove_queue_item | `remove_queue_item` | `type` string, `sessionId` string, `itemId` string |
-| 30 | interrupt_and_run_next | `interrupt_and_run_next` | `type` string, `sessionId` string |
-| 31 | get_view_messages | `get_view_messages` | `type` string, `sessionId` string, `beforeIndex` integer, `count` integer |
-| 32 | view_messages_page | `view_messages_page` | `type` string, `sessionId` string, `startIndex` integer, `totalCount` integer, `messages` array<object{role:string, text:string, startTimeMs:integer, durationMs:integer}> |
-| 33 | list_dir | `list_dir` | `type` string, `reqId` integer, `path` string, `allowedExtensions` array<string> |
-| 34 | list_dir_result | `list_dir_result` | `type` string, `reqId` integer, `ok` boolean, `currentDir` string, `parentDir` string, `entries` array<object{name:string, fullPath:string, isDir:boolean, supported:boolean, sizeBytes:integer, mediaType:integer}> |
-| 35 | get_permission_state | `get_permission_state` | `type` string |
-| 36 | set_full_auth | `set_full_auth` | `type` string, `fullAuth` boolean |
-| 37 | permission_state | `permission_state` | `type` string, `fullAuth` boolean |
-| 38 | add_model | `add_model` | `type` string, `sessionId` string, `name` string, `modelType` string, `baseUrl` string, `apiKey` string, `modelName` string, `apiPath` string, `modelContextMaxToken` integer, `maxConcurrentConnections` integer, `connectTimeoutSeconds` integer, `readChunkTimeoutSeconds` integer, `sslVerify` boolean, `sendThinking` boolean, `requestReasoningSummary` boolean, `imageInput` boolean, `extraApiConfig` object{k:integer}, `extraHeaders` object{H:string} |
-| 39 | add_model_result | `add_model_result` | `type` string, `ok` boolean, `name` string, `error` string |
-| 40 | rename_session | `rename_session` | `type` string, `sessionId` string, `title` string |
-| 41 | rename_session_result | `rename_session_result` | `type` string, `ok` boolean, `sessionId` string, `title` string |
-| 42 | remove_model | `remove_model` | `type` string, `sessionId` string, `name` string |
-| 43 | remove_model_result | `remove_model_result` | `type` string, `ok` boolean, `name` string |
-| 44 | host_tool_register | `host_tool_register` | `type` string, `sessionId` string, `tools` array<object{name:string, description:string, inputSchema:object, timeoutSec:integer, maxConcurrent:integer}> |
-| 45 | host_tool_unregister | `host_tool_unregister` | `type` string, `sessionId` string, `names` array<string> |
-| 46 | host_tool_call | `host_tool_call` | `type` string, `callId` integer, `sessionId` string, `name` string, `argsJson` string, `timeoutSec` integer |
-| 47 | host_tool_result | `host_tool_result` | `type` string, `callId` integer, `ok` boolean, `resultJson` string, `errorMessage` string, `reqId` integer |
-| 48 | ack | `ack` | `type` string, `ok` boolean, `reqId` integer, `reason` string, `error` string |
+| 27 | broadcast_watch | `broadcast_watch` | `type` string, `watch` array<string>, `unwatch` array<string> |
+| 28 | message_queue_update | `message_queue_update` | `type` string, `sessionId` string, `state` string, `items` array<object{id:string, text:string, createdAtMs:integer}> |
+| 29 | clear_message_queue | `clear_message_queue` | `type` string, `sessionId` string |
+| 30 | remove_queue_item | `remove_queue_item` | `type` string, `sessionId` string, `itemId` string |
+| 31 | interrupt_and_run_next | `interrupt_and_run_next` | `type` string, `sessionId` string |
+| 32 | get_view_messages | `get_view_messages` | `type` string, `sessionId` string, `beforeIndex` integer, `count` integer |
+| 33 | view_messages_page | `view_messages_page` | `type` string, `sessionId` string, `startIndex` integer, `totalCount` integer, `messages` array<object{role:string, text:string, startTimeMs:integer, durationMs:integer}> |
+| 34 | list_dir | `list_dir` | `type` string, `reqId` integer, `path` string, `allowedExtensions` array<string> |
+| 35 | list_dir_result | `list_dir_result` | `type` string, `reqId` integer, `ok` boolean, `currentDir` string, `parentDir` string, `entries` array<object{name:string, fullPath:string, isDir:boolean, supported:boolean, sizeBytes:integer, mediaType:integer}> |
+| 36 | get_permission_state | `get_permission_state` | `type` string |
+| 37 | set_full_auth | `set_full_auth` | `type` string, `fullAuth` boolean |
+| 38 | permission_state | `permission_state` | `type` string, `fullAuth` boolean |
+| 39 | add_model | `add_model` | `type` string, `sessionId` string, `name` string, `modelType` string, `baseUrl` string, `apiKey` string, `modelName` string, `apiPath` string, `modelContextMaxToken` integer, `maxConcurrentConnections` integer, `connectTimeoutSeconds` integer, `readChunkTimeoutSeconds` integer, `sslVerify` boolean, `sendThinking` boolean, `requestReasoningSummary` boolean, `imageInput` boolean, `extraApiConfig` object{k:integer}, `extraHeaders` object{H:string} |
+| 40 | add_model_result | `add_model_result` | `type` string, `ok` boolean, `name` string, `error` string |
+| 41 | rename_session | `rename_session` | `type` string, `sessionId` string, `title` string |
+| 42 | rename_session_result | `rename_session_result` | `type` string, `ok` boolean, `sessionId` string, `title` string |
+| 43 | remove_model | `remove_model` | `type` string, `sessionId` string, `name` string |
+| 44 | remove_model_result | `remove_model_result` | `type` string, `ok` boolean, `name` string |
+| 45 | host_tool_register | `host_tool_register` | `type` string, `sessionId` string, `tools` array<object{name:string, description:string, inputSchema:object, timeoutSec:integer, maxConcurrent:integer}> |
+| 46 | host_tool_unregister | `host_tool_unregister` | `type` string, `sessionId` string, `names` array<string> |
+| 47 | host_tool_call | `host_tool_call` | `type` string, `callId` integer, `sessionId` string, `name` string, `argsJson` string, `timeoutSec` integer |
+| 48 | host_tool_result | `host_tool_result` | `type` string, `callId` integer, `ok` boolean, `resultJson` string, `errorMessage` string, `reqId` integer |
+| 49 | ack | `ack` | `type` string, `ok` boolean, `reqId` integer, `reason` string, `error` string |
 
 ## 说明
 

@@ -589,6 +589,17 @@ struct WirePluginData {
     std::string data;
 };
 
+/// 客户端要 / 不要 agent 端广播的当前值与后续更新 (Client -> Server)
+///
+/// 客户端只登记界面真正读到的广播名: 服务端按名单读初值 + 订阅, 值变化时
+/// 以 [WirePluginData] 转发过来。不抬协议版本: 旧服务端不认这个消息, 忽略即可。
+struct WireBroadcastWatch {
+    /// 要当前值与后续更新的广播 id
+    std::vector<std::string> watch;
+    /// 不再需要的广播 id
+    std::vector<std::string> unwatch;
+};
+
 /// client 插件事件上行 (Client -> Server)
 /// - client 侧插件 (`agentxx_client_plugin_create`) 经 `send_plugin_data` 发出的跨端事件;
 ///   服务端收到后把**同一个主题**发布到 agent 事件总线, 由 agent 侧插件按名订阅
@@ -888,6 +899,7 @@ using WireMessage = std::variant<
     WireSwitchSession,
     WirePluginData,
     WirePluginDataUp,
+    WireBroadcastWatch,
     WireMessageQueueUpdate,
     WireClearMessageQueue,
     WireRemoveQueueItem,

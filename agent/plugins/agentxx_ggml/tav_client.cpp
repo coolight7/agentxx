@@ -313,7 +313,7 @@ asio::awaitable<void> tavClientSetupAsync(TavClientCtx& ctx) {
     const SubSpec required[] = {{agentxx_ggml::kPanelTopic, onPanelSnapshot}};
     const SubSpec optional[] = {
         {agentxx::plugin::broadcasts::ClientReady,           onServerReady},
-        {agentxx::plugin::broadcasts::ClientConnectionState, onConnState  },
+        {agentxx::plugin::broadcasts::ClientState, onConnState  },
     };
     for (const auto& sub : required) {
         const auto idSv = PluginStringView::from(sub.id.data(), sub.id.size());

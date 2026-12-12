@@ -553,6 +553,14 @@ public:
     /// 返回 true 表示已投递 (未连接等失败返回 false)
     bool sendPluginDataUp(const std::string& topic, const std::string& json);
 
+    /// 要 / 不要 agent 端广播的当前值与后续更新 (client io 线程)
+    ///
+    /// 只增消息类型: 旧服务端不认识 `broadcast_watch` 就忽略, 界面绑定照旧等广播变化。
+    void sendBroadcastWatch(
+        const std::vector<std::string>& watch,
+        const std::vector<std::string>& unwatch
+    );
+
     /// 设置连接状态 (跨线程安全: 更新 sharedState 并触发重绘)
     /// 状态枚举 ConnState 定义于
     /// [tui_state.h](/agent/client/include/agentxx-client/io/tui/framework/tui_state.h)

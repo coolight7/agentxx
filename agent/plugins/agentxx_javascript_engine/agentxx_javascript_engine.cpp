@@ -610,6 +610,10 @@ struct JsContentReg {
     std::string instanceKey;
     std::string slot; ///< 插槽全名
     std::string id;   ///< 内容短名
+    /// 生成上下文里的广播表 (`{名字: 广播 id}`; JSON 对象文本)
+    ///
+    /// 主程序按广播 id 作键给值, 调用脚本函数前在这里换成脚本写的名字。
+    std::string broadcastsJson = "{}";
     /// 生成函数 token (0 = 已释放)
     /// - 原子: 生成调用会读它, JS 线程会抹零
     std::atomic<int64_t> fnToken{0};
@@ -3240,6 +3244,43 @@ private:
         }
         JS_FreeValue(ctx, phasesVal);
         return mask == 0 ? PLUGINXX_CAPABILITY_PHASE_MASK_IMPL : mask;
+    }
+
+    /// 生成上下文：把广播 id 作键的上下文换成脚本写的名字（`local` 原样保留）
+    ///
+    /// 主程序只知道广播 id（框架的 `deps_json` 只收 id），脚本用 `{"名字": "广播 id"}`
+    /// 写 `broadcasts`，所以这里按名字表换一次键。
+    static std::string mapContentCtxJson(
+        const std::string& broadcastsJson,
+        const std::string& ctxJson
+    ) {
+        if (broadcastsJson.empty() || ctxJson.empty()) {
+            return ctxJson;
+        }
+        try {
+            const auto table = utilxx_base::Json::parse(broadcastsJson);
+            if (!table.is_object()) {
+                return ctxJson;
+            }
+            const auto raw = utilxx_base::Json::parse(ctxJson);
+            if (!raw.is_object()) {
+                return ctxJson;
+            }
+            utilxx_base::Json out = utilxx_base::Json::object();
+            for (const auto& [name, id] : table.items()) {
+                (void)name;
+                if (id.is_string()) {
+                    const auto it = raw.find(id.get<std::string>());
+                    out[name]     = it != raw.end() ? *it : utilxx_base::Json{};
+                }
+            }
+            if (const auto local = raw.find("local"); local != raw.end()) {
+                out["local"] = *local;
+            }
+            return out.dump();
+        } catch (...) {
+            return ctxJson;
+        }
     }
 
     /// JSON 文本 → JS 值 (不是合法 JSON 时按字符串返回; 空文本返回 null)
@@ -8445,6 +8486,29 @@ JSValue JsEngine::clientBridgeCall(
         return out;
     };
 
+    /// `{"名字": "广播 id"}` → id 数组文本 (框架的 `deps_json` 只收 id)
+    auto depsJsonOfBroadcasts = [](const std::string& tableText) -> std::string {
+        if (tableText.empty()) {
+            return "[]";
+        }
+        try {
+            const auto table = utilxx_base::Json::parse(tableText);
+            if (!table.is_object()) {
+                return "[]";
+            }
+            utilxx_base::Json ids = utilxx_base::Json::array();
+            for (const auto& [name, id] : table.items()) {
+                (void)name;
+                if (id.is_string() && !id.get<std::string>().empty()) {
+                    ids.push_back(id.get<std::string>());
+                }
+            }
+            return ids.dump();
+        } catch (...) {
+            return "[]";
+        }
+    };
+
     /// 主程序堆字符串 → JS 值 (JSON 优先, 失败退回原文; 释放主程序字符串)
     auto takeHostJson = [&](PluginxxString& s, const char* tag) -> JSValue {
         if (!s.data) {
@@ -8902,10 +8966,13 @@ JSValue JsEngine::clientBridgeCall(
 
             const std::string title  = strField(specObj, "title");
             const std::string depict = strField(specObj, "depict");
-            std::string       deps   = jsonField(specObj, "deps");
+            // 生成时要读的广播 (`{"名字": "广播 id"}`)，框架只收 id 数组
+            const std::string broadcastsJson = jsonField(specObj, "broadcasts");
+            std::string       deps           = depsJsonOfBroadcasts(broadcastsJson);
             if (deps.empty()) {
                 deps = "[]";
             }
+            reg->broadcastsJson = broadcastsJson.empty() ? std::string{"{}"} : broadcastsJson;
             std::string routes = jsonField(specObj, "routes");
             int32_t     order  = 0;
             {
@@ -10002,7 +10069,7 @@ void JsEngine::runContentCallOnJsThread(
             }
         } guard(pctx.get());
 
-        JSValue ctxValue = jsonTextToValue(ctx, call->ctxJson, "<ui_content_ctx>");
+        JSValue ctxValue = jsonTextToValue(ctx, mapContentCtxJson(reg->broadcastsJson, call->ctxJson), "<ui_content_ctx>");
         JSValue argv[1]  = {ctxValue};
         JSValue ret      = JS_Call(ctx, fit->second, JS_UNDEFINED, 1, argv);
         JS_FreeValue(ctx, ctxValue);

@@ -262,6 +262,8 @@ void SessionServerAgentIO::detachClient(const std::shared_ptr<AgentIOTransportBa
     if (!transport) {
         return;
     }
+    // 这条连接要的广播不再转发（订阅令牌逐条退）
+    dropBroadcastWatch(transport);
     controlClients_.erase(transport);
     auto it = std::find(clients_.begin(), clients_.end(), transport);
     if (it != clients_.end()) {
@@ -374,6 +376,164 @@ asio::awaitable<void>
 // ---------------------------------------------------------------------------
 // AgentIOBase: 主动发送 (BaseAgent 产出的事件经此广播给所有在线客户端)
 // ---------------------------------------------------------------------------
+
+void SessionServerAgentIO::sendBroadcastValue(
+    const std::shared_ptr<AgentIOTransportBase>& sender,
+    const std::string&                          id,
+    std::string_view                            payload
+) {
+    if (!sender) {
+        return;
+    }
+    WirePluginData data;
+    data.topic = id;
+    data.data  = std::string{payload};
+    sendToClient(sender, WireMessage{std::move(data)});
+}
+
+void SessionServerAgentIO::handleBroadcastWatch(
+    const WireBroadcastWatch&                    req,
+    const std::shared_ptr<AgentIOTransportBase>& sender
+) {
+    auto agent = agent_.lock();
+    if (!agent || !agent->agentContext || !agent->agentContext->pluginManager) {
+        XX_LOGD("[session_ctrl] broadcast_watch ignored: no plugin manager");
+        return;
+    }
+    auto registry = agent->agentContext->pluginManager->broadcasts();
+    if (!registry) {
+        XX_LOGD("[session_ctrl] broadcast_watch ignored: no broadcast registry");
+        return;
+    }
+    constexpr size_t kMaxWatchPerClient = 256;
+    auto&            state              = broadcastWatch_[sender];
+
+    // 退订
+    for (const auto& id : req.unwatch) {
+        state.pending.erase(id);
+        const auto it = state.tokens.find(id);
+        if (it != state.tokens.end()) {
+            registry->unsubscribe(id, it->second);
+            state.tokens.erase(it);
+        }
+    }
+
+    // 订阅（幂等）
+    std::weak_ptr<SessionServerAgentIO> weakSelf = shared_from_this();
+    for (const auto& id : req.watch) {
+        if (id.empty() || state.tokens.contains(id) || state.pending.contains(id)) {
+            continue;
+        }
+        if (state.tokens.size() + state.pending.size() >= kMaxWatchPerClient) {
+            XX_LOGW(
+                "[session_ctrl] broadcast_watch limit reached ({}), ignoring `{}`",
+                kMaxWatchPerClient,
+                id
+            );
+            break;
+        }
+        if (const auto* decl = registry->declOf(id)) {
+            if (decl->scope == pluginxx::BroadcastScope_e::System) {
+                XX_LOGD("[session_ctrl] broadcast_watch skipped system broadcast `{}`", id);
+                continue;
+            }
+        } else {
+            // 还没声明: 等声明回调补上（对端插件可能稍后才 start）
+            state.pending.insert(id);
+            continue;
+        }
+        const uint64_t token = registry->subscribe(
+            id,
+            "client",
+            [weakSelf, sender, id](std::string_view payload) {
+                auto sp = weakSelf.lock();
+                if (!sp) {
+                    return;
+                }
+                const std::string value{payload};
+                asio::post(sp->ex_, [sp, sender, id, value]() {
+                    sp->sendBroadcastValue(sender, id, value);
+                });
+            }
+        );
+        if (token == 0) {
+            XX_LOGD("[session_ctrl] broadcast_watch could not subscribe `{}`", id);
+            continue;
+        }
+        state.tokens.emplace(id, token);
+        // 初值: 广播不重放, 订阅只能拿到之后的变化
+        std::string value;
+        if (registry->read(id, &value)) {
+            sendBroadcastValue(sender, id, value);
+        }
+    }
+}
+
+void SessionServerAgentIO::onBroadcastDeclared(std::string_view id) {
+    if (broadcastWatch_.empty()) {
+        return;
+    }
+    auto agent = agent_.lock();
+    if (!agent || !agent->agentContext || !agent->agentContext->pluginManager) {
+        return;
+    }
+    auto registry = agent->agentContext->pluginManager->broadcasts();
+    if (!registry) {
+        return;
+    }
+    std::weak_ptr<SessionServerAgentIO> weakSelf = shared_from_this();
+    for (auto& [sender, state] : broadcastWatch_) {
+        const auto pending = state.pending.find(id);
+        if (pending == state.pending.end()) {
+            continue;
+        }
+        state.pending.erase(pending);
+        if (state.tokens.contains(id)) {
+            continue;
+        }
+        const std::string name{id};
+        const uint64_t    token = registry->subscribe(
+            name,
+            "client",
+            [weakSelf, sender, name](std::string_view payload) {
+                auto sp = weakSelf.lock();
+                if (!sp) {
+                    return;
+                }
+                const std::string value{payload};
+                asio::post(sp->ex_, [sp, sender, name, value]() {
+                    sp->sendBroadcastValue(sender, name, value);
+                });
+            }
+        );
+        if (token == 0) {
+            continue;
+        }
+        state.tokens.emplace(name, token);
+        std::string value;
+        if (registry->read(name, &value)) {
+            sendBroadcastValue(sender, name, value);
+        }
+    }
+}
+
+void SessionServerAgentIO::dropBroadcastWatch(
+    const std::shared_ptr<AgentIOTransportBase>& transport
+) {
+    const auto it = broadcastWatch_.find(transport);
+    if (it == broadcastWatch_.end()) {
+        return;
+    }
+    if (auto agent = agent_.lock(); agent && agent->agentContext
+        && agent->agentContext->pluginManager) {
+        if (auto registry = agent->agentContext->pluginManager->broadcasts()) {
+            for (const auto& [id, token] : it->second.tokens) {
+                registry->unsubscribe(id, token);
+            }
+        }
+    }
+    broadcastWatch_.erase(it);
+}
 
 void SessionServerAgentIO::sendToPeer(WireMessage msg) {
     // 新产出的 delta 写入重放缓冲, 供断线重连 hello 时按 seq 增量重放。
@@ -1974,6 +2134,9 @@ void SessionServerAgentIO::onPeerMessage(
                     },
                     asio::detached
                 );
+            } else if constexpr (std::is_same_v<T, WireBroadcastWatch>) {
+                // 客户端要 / 不要 agent 端广播: 读初值 + 订阅, 之后的值经 plugin_data 转发
+                handleBroadcastWatch(m, sender);
             } else if constexpr (std::is_same_v<T, WirePluginDataUp>) {
                 // client 上行插件数据: 主题由 client 侧写全名 (client 族), 服务端原样
                 // 发布到 agent 总线, agent 侧插件按同一主题名订阅 (读侧可跨族)
@@ -2564,6 +2727,23 @@ void SessionServerAgentIO::subscribePluginEvents() {
     pluginSubId_ = bus->listenPrefix("plugin.", forward);
     hostSubId_   = bus->listenPrefix("agentxx.agent.host.", std::move(forward));
     pluginSubscribed_ = true;
+    // 音播声明回调: 客户端的 `broadcast_watch` 可能先于插件声明到达, 名字一出现
+    // 就给它补上订阅与初值（回调可能在任意线程, 投递回 ex_）
+    if (agent->agentContext->pluginManager) {
+        if (auto registry = agent->agentContext->pluginManager->broadcasts()) {
+            std::weak_ptr<SessionServerAgentIO> weakSelf = self;
+            registry->setDeclareCallback([weakSelf](std::string_view id) {
+                auto sp = weakSelf.lock();
+                if (!sp) {
+                    return;
+                }
+                std::string name{id};
+                asio::post(sp->ex_, [sp, name = std::move(name)]() {
+                    sp->onBroadcastDeclared(name);
+                });
+            });
+        }
+    }
     // 权限状态变更订阅 (完全授权切换广播)
     subscribePermissionEvents(bus);
     // 上下文压缩完成订阅 (命令应答只在压缩真的结束后发出)

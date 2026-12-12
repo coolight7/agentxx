@@ -273,6 +273,23 @@ bool TUIClientAgentIO::sendPluginDataUp(const std::string& topic, const std::str
     return true;
 }
 
+void TUIClientAgentIO::sendBroadcastWatch(
+    const std::vector<std::string>& watch,
+    const std::vector<std::string>& unwatch
+) {
+    if (watch.empty() && unwatch.empty()) {
+        return;
+    }
+    if (!transport_ || !transport_->alive()) {
+        // 未连接: 不发也不报错 (重连后 onReady 会重发整个集合)
+        return;
+    }
+    agentxx::agent::WireBroadcastWatch msg;
+    msg.watch   = watch;
+    msg.unwatch = unwatch;
+    sendToPeer(std::move(msg));
+}
+
 void TUIClientAgentIO::notifyUserInputSent(const std::string& sessionId, const std::string& text) {
     // 事件接收器回调须在 client io 线程 (ClientEventSink 约定):
     // - 本函数可能被 client 线程 (sendUserInputLocked ← dispatchNextPendingInput)

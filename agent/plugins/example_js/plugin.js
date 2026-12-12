@@ -19,9 +19,11 @@ if (SIDE === "client") {
   // ---- client 侧: 工具行内容 (声明项 + 内容) ----
   // 工具行 = `tool` 插槽上的一份声明项 + 一份内容:
   // - 声明项的 data 带工具名与显示名: {tool, displayName}
-  // - 内容生成函数拿到 `agentxx.client.tool.*` 变量 (deps 里声明的那些);
-  //   part === "summary" 时只要一行文字 (主程序取文档里的纯文本),
+  // - 生成函数拿到的上下文: `ctx.local`（这次调用是什么、哪个插件、折叠还是展开）
+  //   与 `ctx.local.tool`（工具名 / 参数 / 结果 / 宽度 / 状态；参数与结果都是原文）；
+  //   `local.part === "summary"` 时只要一行文字（主程序取文档里的纯文本），
   //   否则给整块内容 (blocks / items)
+  // - 要绑广播时写 `broadcasts: {"名字": "广播 id"}`，值在 `ctx.<名字>`
   // - 生成函数可以当场返回, 也可以返回 Promise (结果到了再交回)
   const itemOk = await agentxx.registerUiItem({
     slot: "tool",
@@ -31,21 +33,18 @@ if (SIDE === "client") {
   const contentOk = await agentxx.registerUiContent({
     slot: "tool",
     id: "js_hello",
-    deps: [
-      "agentxx.client.tool.args",
-      "agentxx.client.tool.part",
-      "agentxx.client.tool.state",
-    ],
     generate: (ctx) => {
+      const local = ctx.local || {};
+      const tool = local.tool || {};
       let args = {};
       try {
-        args = JSON.parse(ctx["agentxx.client.tool.args"] || "{}");
+        args = JSON.parse(tool.args || "{}");
       } catch (e) {
         args = {};
       }
       const who = args.name || "world";
-      const state = ctx["agentxx.client.tool.state"];
-      if (ctx["agentxx.client.tool.part"] === "summary") {
+      const state = tool.state;
+      if (local.part === "summary") {
         return state === "running" ? "greeting " + who + "..." : "greeted " + who;
       }
       return {

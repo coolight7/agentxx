@@ -49,6 +49,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -578,6 +579,34 @@ public:
         lastOverlayUpdatePayload_ = payload;
     }
 
+    /// 要 / 不要远端广播的名单（记下来供用例断言）
+    void watchBroadcasts(
+        const std::vector<std::string>& watch,
+        const std::vector<std::string>& unwatch
+    ) override {
+        std::lock_guard<std::mutex> lock(m_);
+        ++watchCallCount_;
+        lastWatch_   = watch;
+        lastUnwatch_ = unwatch;
+        for (const auto& id : watch) {
+            watchRequested_.insert(id);
+        }
+        for (const auto& id : unwatch) {
+            watchRequested_.erase(id);
+        }
+    }
+
+    /// 当前被请求（还没退）的远端广播
+    std::set<std::string> watchRequested() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return watchRequested_;
+    }
+
+    int watchCallCount() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return watchCallCount_;
+    }
+
     // ---- 读取 (加锁) ----
     int contentRegistered() const {
         std::lock_guard<std::mutex> lock(m_);
@@ -699,6 +728,10 @@ private:
     int                overlayOpenCount_      = 0;
     int                overlayCloseCount_     = 0;
     int                overlayUpdateCount_    = 0;
+    int                watchCallCount_        = 0;
+    std::vector<std::string>   lastWatch_;
+    std::vector<std::string>   lastUnwatch_;
+    std::set<std::string>      watchRequested_;
     int                lastToastLvl_          = 0;
     int                lastOverlayType_       = -1;
     std::string        lastToast_;
@@ -881,6 +914,31 @@ struct UiGenProbe {
     bool             fail    = false;
 };
 
+/// 固定文档的生成函数（用来看绑定重算 / `follow` / 通知次数）
+///
+/// 文档由外面写好放在探针里，每次生成原样交回；只数调用次数。
+struct UiDocProbe {
+    std::atomic<int> calls{0};
+    std::string      doc;
+};
+
+void PLUGINXX_CALL testFixedDocGenerate(
+    const PluginxxHost*           /*host*/,
+    const PluginxxStringView*     /*ctx*/,
+    void*                         ud,
+    const PluginxxOperatorNotify* notify,
+    PluginxxString*               /*error_out*/
+) {
+    auto* probe = static_cast<UiDocProbe*>(ud);
+    if (probe == nullptr || notify == nullptr || notify->done == nullptr) {
+        return;
+    }
+    ++probe->calls;
+    const std::string        payload = std::string{"{\"json\":"} + probe->doc + "}";
+    const PluginxxStringView view{payload.data(), payload.size()};
+    notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, &view);
+}
+
 /// 生成函数: 数次数 + 把上下文原样放进 `data`
 /// - `delayMs > 0` 时先睡一下 (抛给“插件卡住时界面不阻塞”的用例)
 /// - `fail` 时用失败状态交回 (主程序保留上一份内容)
@@ -923,9 +981,9 @@ void PLUGINXX_CALL testUiGenerate(
 }
 
 /// 工具行内容的测试生成函数 (声明式写法)
-/// - 折叠头 (`part == "summary"`) 给一行文本的块
-/// - 展开体 (`part == "body"`) 给一块 KV (带这次调用的参数)
-/// 同时把收到的上下文顺序记进 [g_toolRowContexts], 供用例检查“变量只给声明过的”。
+/// - 折叠头 (`local.part == "summary"`) 给一行文本的块
+/// - 展开体 (`local.part == "body"`) 给一块 Text (带这次调用的参数)
+/// 同时把收到的上下文顺序记进 [g_toolRowContexts], 供用例检查"只给声明过的广播 + local"。
 std::vector<std::string> g_toolRowContexts;
 
 void PLUGINXX_CALL testToolRowGenerate(
@@ -949,8 +1007,17 @@ void PLUGINXX_CALL testToolRowGenerate(
     } catch (...) {
         parsed = utilxx_base::Json::object();
     }
-    const std::string part  = parsed.value("agentxx.client.tool.part", std::string{});
-    const std::string args  = parsed.value("agentxx.client.tool.args", std::string{});
+    const auto  localIt = parsed.find("local");
+    const auto* local   = (localIt != parsed.end() && localIt->is_object()) ? &*localIt : nullptr;
+    std::string part;
+    std::string args;
+    if (local != nullptr) {
+        part              = local->value("part", std::string{});
+        const auto toolIt = local->find("tool");
+        if (toolIt != local->end() && toolIt->is_object()) {
+            args = toolIt->value("args", std::string{});
+        }
+    }
     utilxx_base::Json doc   = utilxx_base::Json::object();
     utilxx_base::Json block = utilxx_base::Json::object();
     if (part == "summary") {
@@ -1426,12 +1493,12 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         if (registry != nullptr) {
             for (const auto id : {
                      "agentxx.client.ready",
-                     "agentxx.client.connection_state",
+                     "agentxx.client.state",
                      "agentxx.client.user_input",
                      "agentxx.client.delta",
                      "agentxx.client.turn_end",
                      "agentxx.client.session_switch",
-                     "agentxx.client.ui_layout",
+                     "agentxx.client.regions",
                  }) {
                 XX_TEST_EXPECT_TRUE(registry->declares(id));
             }
@@ -1470,7 +1537,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                                 inst2->hostView(),
                                 broadcasts8,
                                 nullptr,
-                                agentxx::plugin::broadcasts::ClientConnectionState,
+                                agentxx::plugin::broadcasts::ClientState,
                                 subFn,
                                 &hits
                             )
@@ -5731,6 +5798,152 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     }
                 }
 
+                // `follow: false`: 值变了不触发重算与通知, 但下次重算时读当前值（不冻结）
+                {
+                    const std::string id     = "bind";
+                    const std::string slot   = "status";
+                    auto              docProbe = std::make_unique<UiDocProbe>();
+                    docProbe->doc             = R"JSON({"broadcasts":{"a":"plugin.test_bind.a",)JSON"
+                            R"JSON("b":"plugin.test_bind.b"},"blocks":[)JSON"
+                            R"JSON({"kind":"Text","text":{"$bind":"a.value"}},)JSON"
+                            R"JSON({"kind":"Text","text":{"$bind":{"expr":"b.value","follow":false}}}]})JSON";
+                    const std::string deps = "[]";
+                    PluginxxUiContentSpec spec{};
+                    spec.version           = 1;
+                    spec.struct_size       = sizeof(PluginxxUiContentSpec);
+                    spec.id                = PluginxxStringView{id.data(), id.size()};
+                    spec.slot              = PluginxxStringView{slot.data(), slot.size()};
+                    spec.deps_json         = PluginxxStringView{deps.data(), deps.size()};
+                    spec.generate          = &testFixedDocGenerate;
+                    spec.user_data         = docProbe.get();
+                    XX_TEST_EXPECT_EQ(
+                        mgrUi->registerUiContent(instGen.get(), &spec),
+                        PLUGINXX_RESULT_OK
+                    );
+                    const auto textOf = [&mgrUi]() {
+                        auto        s = mgrUi->uiContentSnapshot();
+                        const auto* c = s ? s->contentOf("agentxx.client.status", "bind") : nullptr;
+                        return c != nullptr ? c->json : std::string{};
+                    };
+                    XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return !textOf().empty(); }));
+
+                    // 两条都先给个初值: follow 的那条不是 live, 要等一次 live 重算才读它
+                    mgrUi->publishClientChannelValue(
+                        "plugin.test_bind.b",
+                        R"({"value":"off"})"
+                    );
+                    const int beforeFollow = adapterUi->contentUpdated();
+                    mgrUi->publishClientChannelValue(
+                        "plugin.test_bind.a",
+                        R"({"value":7})"
+                    );
+                    XX_TEST_EXPECT_TRUE(
+                        co_await waitUntil([&] { return textOf().find("\"7\"") != std::string::npos; })
+                    );
+                    XX_TEST_EXPECT_TRUE(textOf().find("off") != std::string::npos);
+                    XX_TEST_EXPECT_TRUE(adapterUi->contentUpdated() > beforeFollow);
+
+                    // 同一个值再来一次: 求值结果没变, 不通知界面
+                    const int afterFirst = adapterUi->contentUpdated();
+                    mgrUi->publishClientChannelValue(
+                        "plugin.test_bind.a",
+                        R"({"value":7})"
+                    );
+                    co_await sleepMs(20);
+                    XX_TEST_EXPECT_EQ(adapterUi->contentUpdated(), afterFirst);
+
+                    // follow: false 的那条不触发（既不重算也不通知）, 快照里还是旧值
+                    mgrUi->publishClientChannelValue(
+                        "plugin.test_bind.b",
+                        R"({"value":"on"})"
+                    );
+                    co_await sleepMs(20);
+                    XX_TEST_EXPECT_EQ(adapterUi->contentUpdated(), afterFirst);
+                    XX_TEST_EXPECT_TRUE(textOf().find("off") != std::string::npos);
+
+                    // 但下一次重算会读它的当前值: 不冻结
+                    mgrUi->publishClientChannelValue(
+                        "plugin.test_bind.a",
+                        R"({"value":8})"
+                    );
+                    XX_TEST_EXPECT_TRUE(
+                        co_await waitUntil([&] { return textOf().find("\"8\"") != std::string::npos; })
+                    );
+                    XX_TEST_EXPECT_TRUE(textOf().find("on") != std::string::npos);
+
+                    // 撤销: 登记与远端需求一并退回
+                    XX_TEST_EXPECT_EQ(
+                        mgrUi->unregisterUiContent(instGen.get(), "bind"),
+                        PLUGINXX_RESULT_OK
+                    );
+                }
+
+                // 生成输入命中: 再请插件生成一次（界面不等, 只保留最新）
+                {
+                    const std::string id   = "tick";
+                    const std::string slot = "status";
+                    auto              tickProbe = std::make_unique<UiDocProbe>();
+                    tickProbe->doc = R"JSON({"blocks":[{"kind":"Text","text":"tick"}]})JSON";
+                    const std::string deps = R"(["plugin.test_bind.tick"])";
+                    PluginxxUiContentSpec spec{};
+                    spec.version     = 1;
+                    spec.struct_size = sizeof(PluginxxUiContentSpec);
+                    spec.id          = PluginxxStringView{id.data(), id.size()};
+                    spec.slot        = PluginxxStringView{slot.data(), slot.size()};
+                    spec.deps_json   = PluginxxStringView{deps.data(), deps.size()};
+                    spec.generate    = &testFixedDocGenerate;
+                    spec.user_data   = tickProbe.get();
+                    XX_TEST_EXPECT_EQ(
+                        mgrUi->registerUiContent(instGen.get(), &spec),
+                        PLUGINXX_RESULT_OK
+                    );
+                    XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                        return tickProbe->calls.load() >= 1;
+                    }));
+                    const int callsBefore = tickProbe->calls.load();
+                    mgrUi->publishClientChannelValue("plugin.test_bind.tick", R"({"n":1})");
+                    XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                        return tickProbe->calls.load() > callsBefore;
+                    }));
+                    XX_TEST_EXPECT_EQ(
+                        mgrUi->unregisterUiContent(instGen.get(), "tick"),
+                        PLUGINXX_RESULT_OK
+                    );
+                }
+
+                // 远端需求: 本端没有的广播名字交给端点去要, 撤销后退订
+                {
+                    const std::string id   = "remote";
+                    const std::string slot = "status";
+                    auto              remoteProbe = std::make_unique<UiDocProbe>();
+                    remoteProbe->doc = R"JSON({"broadcasts":{"r":"plugin.test_remote.value"},)JSON"
+                                       R"JSON("blocks":[{"kind":"Text","text":{"$bind":"r.value"}}]})JSON";
+                    const std::string deps = "[]";
+                    PluginxxUiContentSpec spec{};
+                    spec.version     = 1;
+                    spec.struct_size = sizeof(PluginxxUiContentSpec);
+                    spec.id          = PluginxxStringView{id.data(), id.size()};
+                    spec.slot        = PluginxxStringView{slot.data(), slot.size()};
+                    spec.deps_json   = PluginxxStringView{deps.data(), deps.size()};
+                    spec.generate    = &testFixedDocGenerate;
+                    spec.user_data   = remoteProbe.get();
+                    XX_TEST_EXPECT_EQ(
+                        mgrUi->registerUiContent(instGen.get(), &spec),
+                        PLUGINXX_RESULT_OK
+                    );
+                    const bool asked = co_await waitUntil([&] {
+                        return adapterUi->watchRequested().contains("plugin.test_remote.value");
+                    });
+                    XX_TEST_EXPECT_TRUE(asked);
+                    XX_TEST_EXPECT_EQ(
+                        mgrUi->unregisterUiContent(instGen.get(), "remote"),
+                        PLUGINXX_RESULT_OK
+                    );
+                    XX_TEST_EXPECT_TRUE(
+                        !adapterUi->watchRequested().contains("plugin.test_remote.value")
+                    );
+                }
+
                 // 按当前变量重新生成: 生成函数再跑一次, 内容回到它给的那份
                 XX_TEST_EXPECT_EQ(mgrUi->updateUiSlot(instGen.get(), "status", "[]"), PLUGINXX_RESULT_OK);
                 const bool regenerated = co_await waitUntil([&]() {
@@ -5884,7 +6097,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             const std::string id      = "demo_tool_row";
             const std::string slot    = "tool";
             const std::string data    = R"({"tool":"demo_tool","displayName":"Demo"})";
-            const std::string deps    = R"(["agentxx.client.tool.args","agentxx.client.tool.part"])";
+            const std::string deps    = "[]"; // 这次调用的数据全在 local.tool 里
 
             PluginxxUiEntrySpec entry{};
             entry.version     = 1;
@@ -5950,16 +6163,23 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     XX_TEST_EXPECT_EQ(hit->text, std::string{"summary line"});
                     XX_TEST_EXPECT_EQ(hit->plugin, std::string{"example_plugin"});
                 }
-                // 上下文只给声明过的变量 (工具名 / 结果 / 宽度都没声明)
+                // 上下文 = 声明过的广播 + `local`（工具数据全在 `local.tool`）
                 XX_TEST_EXPECT_EQ(g_toolRowContexts.size(), size_t{1});
                 if (!g_toolRowContexts.empty()) {
                     const auto ctx = utilxx_base::Json::parse(g_toolRowContexts.front());
-                    XX_TEST_EXPECT_EQ(
-                        ctx.value("agentxx.client.tool.part", std::string{}),
-                        std::string{"summary"}
-                    );
-                    XX_TEST_EXPECT_TRUE(ctx.contains("agentxx.client.tool.args"));
-                    XX_TEST_EXPECT_TRUE(!ctx.contains("agentxx.client.tool.name"));
+                    XX_TEST_EXPECT_TRUE(ctx.contains("local"));
+                    const auto local = ctx.find("local");
+                    XX_TEST_EXPECT_TRUE(local != ctx.end() && local->is_object());
+                    if (local != ctx.end() && local->is_object()) {
+                        XX_TEST_EXPECT_EQ(
+                            local->value("part", std::string{}),
+                            std::string{"summary"}
+                        );
+                        // 工具名 / 参数 / 结果 / 宽度都在 `local.tool` 里
+                        XX_TEST_EXPECT_TRUE(local->contains("tool"));
+                    }
+                    // 没有声明的广播不出现在上下文里
+                    XX_TEST_EXPECT_FALSE(ctx.contains("agentxx.client.tool.name"));
                 }
             }
 

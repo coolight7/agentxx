@@ -8,7 +8,7 @@
 - [x] 阶段 2：overlay 就地更新 —— `UiVariableReader` / `UiScope`、登记与求值、
       `onOverlayUpdated`、关闭回传、`CustomOverlay::setDocument`、
       `broadcasts` / `data` / `options_json` 新名字
-- [ ] 阶段 3：数据源统一为广播 —— `state` / `regions`、`local` / `data`、删掉变量概念、
+- [x] 阶段 3：数据源统一为广播 —— `state` / `regions`、`local` / `data`、删掉变量概念、
       内容状态按 `ContentHub` 形状、能力段字段（`values.*` / `slots.*`）、
       生成输入（注册的 `broadcasts`）触发重生成、`minIntervalMs` 生效；agent 端广播按需代理
       （`broadcast_watch`、端点登记与初值、声明回调、重连重发、退订）
@@ -136,6 +136,76 @@ agent/build/windows-debug/exec/agentxx_test.exe --log-level warn plugin_sdk tui_
 - `onToolDecorUpdated()` 这次只加了接口，实现留到阶段 4。
 
 剩下的问题：示例插件里还没有 overlay 绑定演示（放到阶段 5 与示例一起做）。
+
+## 阶段 3：数据源统一为广播
+
+改了哪些文件：
+
+- `agent/schema/ids.def.json` + 生成物：`connection_state` → `state`、`ui_layout` → `regions`
+  （生成物用 `pwsh -File agent/script/gen_ids.ps1` 重建）；仓库内订阅方
+  （`chatbot_client.cpp` / `tav_client.cpp`）改订 `state`，读 `connState` 的方式不变。
+- `client_ui_content.h`：删掉 `kClientUiVar*`（state / regions / 六个工具行变量），
+  `buildClientUiSlotCatalog()` 不再上报变量清单，`ClientUiToolScope` 加 `toolCallId`
+  （表达式里是 `local.id`）。
+- `client_plugin_ui_content.cpp`：删 `collectContentTopics` / `hasAnyBinding` /
+  `resolveUiContentJson` / `uiContentUsesTopic` / `clientUiVariableJson` /
+  `clientUiContextJson(content, valueOf)`；新增 `refreshContentTopics`（算 `all/live/input`）、
+  `forgetContentTopics`（撤销时退回远端需求）、`clientUiContextJson(content)`（声明过的广播当前值 +
+  `local`）与 `toolUiContextJson`（`local.tool` = 名字 / 参数 / 结果 / 宽度 / 状态，参数与结果
+  都是原文）；快照求值改走 `ui::resolveUiDocument()` + `UiScope::content()`。
+- `client_plugin_manager.h/.cpp`：新增 `contentTopics_`、`uiRefreshPending_`、
+  `uiRefreshTimers_`、`uiGeneratedAt_`、`watchDemand_` / `watchSent_` 与
+  `retainRemoteTopics` / `releaseRemoteTopics` / `syncBroadcastWatch` / `resendBroadcastWatch`；
+  `publishRegionBroadcast` / `regionBroadcastJson` / `sessionStateJson`；
+  `publishBroadcastFrom()` 遮蔽基类调一次 `onBroadcastChanged()`；
+  `onBroadcastChanged()` 同时处理 overlay（`live`）、内容（`live` 重算通知 / `input` 请插件重算）、
+  远端需求；内容通知改成“求值结果与快照里的文本相同就不通知”；
+  `onPluginData()` 删掉旧的绑定段；构造时发一次 `state` 与 `regions` 初值；`onReady()` 重发整个
+  watch 集合（重连后才有初值）。
+- `client_plugin_kit.h`：`ContentSpec.deps` → `ContentSpec.broadcasts`（名字 → 广播 id），
+  注册时只把 id 写进框架的 `deps_json`，`Content::generate` 把上下文里的 id 键换回名字；
+  `ToolRow::kDepsJson` 改成 `[]`，`ToolRow::generate` 改读 `local.tool` / `local.part`。
+- 能力段（`tui_plugin_adapter.h`）：新增 `values.bindings/interpolation/expressions/kinds` 与
+  `slots.args/fallback/declare/maxNesting`。
+- 按需代理：`WireBroadcastWatch` + `MsgType::BroadcastWatch`（`agent_io_transport.h` /
+  `wire_protocol.h` / `wire_protocol.cpp`）、 `SessionServerAgentIO::handleBroadcastWatch` /
+  `onBroadcastDeclared` / `dropBroadcastWatch` / `sendBroadcastValue`（每连接 256 条上限、
+  `scope: system` 不代理、未声明先进 `pending`、断线退订）、`PluginUiAdapter::watchBroadcasts`
+  （默认空实现）+ `TuiPluginAdapter` → `TUIClientAgentIO::sendBroadcastWatch`。
+- `cxx_pluginxx` 子模块：`BroadcastRegistry::setDeclareCallback`（首次声明后锁外回调一次）。
+- 插件：`example_js/plugin.js` 的工具行改用 `local.tool` / `local.part`；
+  `agentxx_javascript_engine.cpp` 的 `registerUiContent` 接受 `broadcasts` 对象（只把 id 交给框架，
+  调用脚本前把上下文的 id 键换成名字）。
+
+怎么验证的：
+
+```
+cmake --build agent/build/windows-debug --config Debug --target agentxx_lib_repo
+cmake --build agent/build/windows-debug --config Debug --target agentxx_client_repo
+cmake --build agent/build/windows-debug --config Debug --target agentxx_test_repo
+AGENTXX_UPDATE_WIRE_SCHEMA=1 agentxx_test wire_schema   # 重生成 agent/schema/wire-schema.json
+agentxx_test --log-level warn client_plugins wire_schema wire_roundtrip
+agentxx_test --log-level warn plugin_broadcast plugin_sdk remote_agent boundaries config_keys
+agentxx_test --log-level warn tui_surface tui_form
+pwsh -NoProfile -File agent/script/build_plugins.ps1     # 插件跟着 kit 头文件重编
+```
+
+结果：`client_plugins` 1034 / 0（新增 `follow: false`、生成输入重生成、远端需求三条用例）；
+`wire_schema` 1430 / 0、`wire_roundtrip` 286 / 0、`plugin_broadcast` 113 / 0（含声明回调）、
+`plugin_sdk` 142 / 0、`remote_agent` 602 / 0、`config_keys` 211 / 0、`boundaries` 22 / 0、
+`tui_surface` 856 / 0、`tui_form` 83 / 0。
+
+与计划不一致：
+
+- `follow: false` 只写在 `$bind` 的**对象**形态里（`{"$bind": {"expr": "…", "follow": false}}`）；
+  字符串形态（`{"$bind": "…"}`）没有位置放 `follow`。测试里一开始写成平级字段，库按“没有 follow”
+  处理，改成对象形态后符合预期。
+- 工具行上下文里 `args` / `result` 保持**原文文本**（与 `ClientToolRowInput` 的约定一致），
+  没有改成解析好的 JSON。
+- `watchBroadcasts` 的名单在内容侧于“生成结果到达”后才会出现（依赖集来自文档的 `broadcasts`
+  表），注册当时为空。
+
+剩下的问题：工具装饰与工具行还没有接 `live` 集合的失效重算（阶段 4）。
 
 ## momoxx 侧（另仓，本仓库只留约定）
 

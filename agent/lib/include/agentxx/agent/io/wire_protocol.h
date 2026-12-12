@@ -26,6 +26,8 @@ struct MsgType { // ===== Client -> Server =====
     inline static constexpr std::string_view GetModel               = "get_model";
     inline static constexpr std::string_view GetAppendComponentInfo = "get_append_component_info";
     inline static constexpr std::string_view Ping                   = "ping";
+    /// 客户端要 / 不要 agent 端广播的当前值与后续更新 (按需代理)
+    inline static constexpr std::string_view BroadcastWatch = "broadcast_watch";
     /// 客户端请求压缩当前会话上下文
     inline static constexpr std::string_view CompactContext = "compact_context";
     /// 客户端请求持久化会话列表 (会话选择弹窗数据源)
@@ -1173,8 +1175,52 @@ inline WirePluginData pluginDataFromJson(const utilxx_base::Json& j) {
     return p;
 }
 
-/// client 插件事件上行 (Client -> Server): WirePluginDataUp
-/// - `topic` 是 client 族全名 (`agentxx.client.plugin.<插件名>.<事件>` /
+// ---------------------------------------------------------------------------
+// 广播按需代理 (Client -> Server): 客户端只说"我要哪些", 服务端读初值 + 订阅
+// ---------------------------------------------------------------------------
+
+/// 客户端要 / 不要 agent 端广播的当前值与后续更新
+///
+/// - `watch` 里的名字: 服务端读一次当前值（有值就发一条 `plugin_data`）再订阅，
+///   之后的发布同样以 `plugin_data` 转发；重复请求是幂等的；
+/// - `unwatch` 里的名字: 退订；不在名单里也不报错；
+/// - 只增消息类型，不抬协议版本（旧服务端不认识就忽略）。
+inline utilxx_base::Json makeBroadcastWatch(const WireBroadcastWatch& w) {
+    utilxx_base::Json watch = utilxx_base::Json::array();
+    for (const auto& id : w.watch) {
+        watch.push_back(id);
+    }
+    utilxx_base::Json unwatch = utilxx_base::Json::array();
+    for (const auto& id : w.unwatch) {
+        unwatch.push_back(id);
+    }
+    return utilxx_base::Json{
+        {"type",    MsgType::BroadcastWatch},
+        {"watch",   std::move(watch)      },
+        {"unwatch", std::move(unwatch)    },
+    };
+}
+
+inline WireBroadcastWatch broadcastWatchFromJson(const utilxx_base::Json& j) {
+    WireBroadcastWatch w;
+    if (const auto it = j.find("watch"); it != j.end() && it->is_array()) {
+        for (const auto& id : *it) {
+            if (id.is_string()) {
+                w.watch.push_back(id.get<std::string>());
+            }
+        }
+    }
+    if (const auto it = j.find("unwatch"); it != j.end() && it->is_array()) {
+        for (const auto& id : *it) {
+            if (id.is_string()) {
+                w.unwatch.push_back(id.get<std::string>());
+            }
+        }
+    }
+    return w;
+}
+
+/// client 插件事件上行 (Client -> Server): WirePluginDataUp/// - `topic` 是 client 族全名 (`agentxx.client.plugin.<插件名>.<事件>` /
 ///   `agentxx.client.host.<事件>`); 服务端把同一主题发布到 agent 事件总线
 inline utilxx_base::Json makePluginDataUp(const WirePluginDataUp& p) {
     utilxx_base::Json j = {

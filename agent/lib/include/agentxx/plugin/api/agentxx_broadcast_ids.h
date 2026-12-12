@@ -31,14 +31,16 @@ inline constexpr std::string_view AgentClientAttached = "agentxx.agent.host.clie
 /// 客户端就绪 (client 侧发布, `cache: latest`)
 inline constexpr std::string_view ClientReady = "agentxx.client.ready";
 
-/// 客户端连接状态变化 (`cache: latest`)
-inline constexpr std::string_view ClientConnectionState = "agentxx.client.connection_state";
+/// 客户端会话状态 (client 侧发布, `cache: latest`): `{sessionId, connState, startupProgress}`
+/// 界面绑定用 `state.sessionId` / `state.connState` 写字
+inline constexpr std::string_view ClientState = "agentxx.client.state";
 
 /// 客户端切换会话 (`cache: latest`)
 inline constexpr std::string_view ClientSessionSwitch = "agentxx.client.session_switch";
 
-/// 客户端布局 / 区域尺寸 (`cache: latest`)
-inline constexpr std::string_view ClientUiLayout = "agentxx.client.ui_layout";
+/// 客户端展示区域尺寸 (`cache: latest`): `{regions:[{id,w,h,visible}]}`
+/// 主程序布局后发布; 首次布局完成发一次初值, 绑定不必等到第一次变化
+inline constexpr std::string_view ClientRegions = "agentxx.client.regions";
 
 /// 用户输入 (client 侧发布, 无缓存)
 inline constexpr std::string_view ClientUserInput = "agentxx.client.user_input";

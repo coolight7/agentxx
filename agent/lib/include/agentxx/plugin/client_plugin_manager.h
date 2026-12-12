@@ -14,6 +14,7 @@
 
 #include "asio/any_io_executor.hpp"
 #include "asio/awaitable.hpp"
+#include "asio/steady_timer.hpp"
 #include "asio/thread_pool.hpp"
 #include "pluginxx/api/ui.h"
 #include "pluginxx/host/ui_content.h"
@@ -952,6 +953,18 @@ public:
     /// - 发布投递到 io 线程执行 (订阅回调的线程约定不变)
     void reportRegionSize(const std::string& id, int width, int height);
 
+    /// 会话状态广播的载荷 (`{sessionId, connState, startupProgress}`)
+    utilxx_base::Json sessionStateJson() const;
+
+    /// 把区域尺寸与可见性当前状态发布成 `agentxx.client.regions`（投回 io 线程）
+    ///
+    /// 同名广播也是旧插件读取尺寸的途径；存储仍归 `regionSizes_` / `regionVisibility_`，
+    /// 广播只是它的输出。
+    void publishRegionBroadcast();
+
+    /// 区域广播的载荷文本 (`{regions:[{id,w,h,visible}]}`; 任意线程可读)
+    std::string regionBroadcastJson() const;
+
     /// 当前区域尺寸快照 (任意线程; 按 id 升序)
     std::vector<ClientRegionSize> regionSizes() const;
 
@@ -994,6 +1007,17 @@ public:
 
     /// 发一条客户端频道值 (主程序代发; 失败只记日志)
     void publishClientChannelValue(std::string_view id, std::string_view payloadJson);
+
+    /// 插件发布广播的入口 (表入口的落点; **遮蔽基类同名方法**多一步叫醒界面)
+    ///
+    /// 插件经广播表发的值与主程序自己发的走同一条路: 写入登记表之后再叫醒
+    /// 四种界面 (求值读的是登记表里的当前值)。
+    int publishBroadcastFrom(
+        ClientPluginInstance* inst,
+        std::string_view      broadcastId,
+        std::string_view      payloadJson,
+        std::string*          error
+    );
 
     /// 插件订阅广播的入口 (表入口的落点; **遮蔽基类同名方法**)
     ///
@@ -1236,10 +1260,7 @@ private:
     /// 重建声明式界面快照 (io 线程; 注册表改动后调一次)
     void publishUiContentSnapshot();
 
-    /// 解析一份内容 JSON 并按当前广播值求值属性绑定
-    ///
-    /// - 没有绑定 / 没有声明的广播时原样返回解析结果；
-    /// - 求值只读 `uiBroadcastValues_`，不碰插件代码。
+    /// 解析一份内容 JSON 并按当前广播值求值属性绑定（已由 `client_plugin_ui_binding` 取代）
     utilxx_base::Json resolveUiContentJson(std::string_view json) const;
 
     /// 按变量 id 取当前值的读取器（懒创建；广播登记表唯一来源）
@@ -1247,7 +1268,8 @@ private:
 
     /// 一条广播有新值（io 线程；写入登记表之后调）
     ///
-    /// 只做一件事：命中某份界面的 `live` 集合时重算并通知适配器。
+    /// 四种界面统一在这里被叫醒: overlay 就地重算，内容按 `live` / 生成输入分开
+    /// 处理，工具装饰与工具行看各自登记的集合。
     void onBroadcastChanged(std::string_view id);
 
     /// 重算当前 overlay，结果与上次不同才通知界面
@@ -1262,33 +1284,73 @@ private:
     /// 变量读取器（懒创建）
     std::shared_ptr<UiVariableReader> uiVariableReader_;
 
-    /// 这份内容是否依赖某个广播频道（`vars` 声明或绑定里的内联 `src`）
-    bool uiContentUsesTopic(std::string_view json, std::string_view topic) const;
+    /// 一份内容的依赖集（由最近一份 JSON 的 `broadcasts` 表 + 声明的 broadcast id 算出）
+    struct ContentTopics {
+        std::vector<std::string> all;   ///< 全部绑定到的广播（含 `follow: false`）
+        std::vector<std::string> live;  ///< 值变化要重算并通知界面
+        std::vector<std::string> input; ///< 生成输入：值变化要请插件重新生成
+    };
 
-    /// 跨端插件广播的最近一份值（频道名 → payload），供界面绑定求值
-    std::map<std::string, utilxx_base::Json> uiBroadcastValues_;
+    /// 重新算一份内容的依赖集（JSON 或声明变了时调；io 线程）
+    void refreshContentTopics(pluginxx::host::UiContent& content);
 
-    /// 一个变量的当前值 (JSON 文本; 未知变量给 `null`)
-    /// - `scope` 非空时给工具行变量 (这次调用的数据)
-    std::string clientUiVariableJson(
-        std::string_view         id,
-        const ClientUiToolScope* scope = nullptr
-    ) const;
+    /// 丢掉一份内容的依赖集（内容撤销时调; 同时退回远端需求）
+    void forgetContentTopics(std::string_view fullId);
 
-    /// 让某个内容按当前变量生成一次 (io 线程; 投递到插件执行线程, 界面不等)
-    ///
-    /// - `scope` 非空时: 工具行变量取这次调用的值 (同一个内容可按调用各生成一份)
-    /// - `onResult` 非空时: 结果在本进程 io 线程交给它, 不写这个内容自己的最近结果
-    ///   (工具行走这条: 结果进按调用分键的渲染缓存) ; 此时 `dedupe` 由调用方决定
-    void requestUiContent(
-        std::string_view   fullId,
-        const ClientUiToolScope* scope = nullptr,
-        std::function<void(int32_t, std::string_view)> onResult = {},
-        bool               dedupe = true
+    /// 每份内容的依赖集（全名 → 集合；与 `uiContent_.contents()` 同步增删）
+    std::map<std::string, ContentTopics, std::less<>> contentTopics_;
+
+    /// 生成上下文：声明的广播当前值 + `local`（名字键由 kit 换回来）
+    std::string clientUiContextJson(const pluginxx::host::UiContent& content);
+
+    /// 工具行生成上下文：`local.tool` = 这次调用的数据 + 声明的广播当前值
+    std::string toolUiContextJson(
+        const ClientToolContentBinding& binding,
+        const ClientUiToolScope&        scope
     );
+
+    /// 一条广播命中哪份内容的哪个集合（按集合逐个比对）
+    static bool topicsContain(const std::vector<std::string>& topics, std::string_view id);
+
+    /// 登记 "这些广播需要远端给当前值与后续更新"（按 topic 计数; io 线程）
+    void retainRemoteTopics(const std::vector<std::string>& topics);
+
+    /// 对应地少一份需求 (计数归零时通知端点退订; io 线程)
+    void releaseRemoteTopics(const std::vector<std::string>& topics);
+
+    /// 按需求集合与已请求集合的差集通知端点 (io 线程)
+    ///
+    /// 只请求两类名字: 不以 `agentxx.client.` 开头的（本端自己发）, 且本端登记表
+    /// 读不到当前值的（还没声明 / 没有缓存）。
+    void syncBroadcastWatch();
+
+    /// 重连后把当前集合重发一次 (否则新连接上拿不到初值)
+    void resendBroadcastWatch();
+
+    /// 广播需求计数（topic → 引用数）
+    std::map<std::string, int, std::less<>> watchDemand_;
+
+    /// 已经请求过远端的名字（与 `watchDemand_` 求差集用）
+    std::set<std::string, std::less<>> watchSent_;
+
+    /// 让某个内容按当前值生成一次 (io 线程; 投递到插件执行线程, 界面不等)
+    ///
+    /// - 生成期间再催时只记一个待刷新，结束后再跑一次；
+    /// - `min_interval_ms` 未到间隔时记待刷新并起一个一次性定时器；
+    /// - 没有生成函数的内容（只推不算）不重生成。
+    void requestUiContent(std::string_view fullId);
 
     /// 一次生成结束 (io 线程): 写注册表 + 推快照 + 通知适配器
     void finishUiGeneration(std::string fullId, std::string json, std::string error);
+
+    /// 内容生成期间又收到一次刷新请求的内容（结束后再跑一次）
+    std::set<std::string, std::less<>> uiRefreshPending_;
+
+    /// 还在等 `min_interval_ms` 的内容（到点再请求）
+    std::map<std::string, std::shared_ptr<asio::steady_timer>, std::less<>> uiRefreshTimers_;
+
+    /// 每个内容上次生成开始的时刻（`min_interval_ms` 用）
+    std::map<std::string, std::chrono::steady_clock::time_point, std::less<>> uiGeneratedAt_;
 
     /// 停用 / 卸载: 声明项、内容、自建插槽一起撤销 (io 线程)
     void detachUiContent(std::string_view instanceName);
@@ -1306,12 +1368,6 @@ private:
 
     /// 内容撤销时摘下工具行渲染器 (保留适配数据; io 线程)
     void removeToolContentRenderer(std::string_view fullId);
-
-    /// 工具行内容的生成上下文 (只放内容声明的变量; 工具变量来自这次调用)
-    std::string toolContentContextJson(
-        const ClientToolContentBinding& binding,
-        const ClientUiToolScope&        scope
-    ) const;
 
     /// 插件内容的生成入口 (投到插件执行线程后调用; 结果经 [toolContentDone] 交回)
     static int32_t toolContentRender(
@@ -1594,6 +1650,15 @@ public:
 
     /// 工具消息装饰变了 (client io 线程; 重绘即可 —— 消息块缓存键含装饰版本号)
     virtual void onToolDecorUpdated(const std::string& /*toolCallId*/) {}
+
+    /// 要 / 不要 agent 端广播的当前值与后续更新（io 线程）
+    ///
+    /// 默认空实现: 进程内的界面与插件同域, 不需要远端转发；能连远程 agent 的
+    /// 前端 (TUI / CLI) 覆写它, 把两份名单交给端点。
+    virtual void watchBroadcasts(
+        const std::vector<std::string>& /*watch*/,
+        const std::vector<std::string>& /*unwatch*/
+    ) {}
 
     /// 通用 overlay 关闭 (client io 线程; plugin 仅记日志/鉴权预留)
     virtual void onOverlayClose(const std::string& /*plugin*/) {}

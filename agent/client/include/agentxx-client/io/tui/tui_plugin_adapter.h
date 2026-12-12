@@ -96,6 +96,25 @@ public:
         term["hardware_cursor"] = tuiHardwareCursorSupported();
         j["terminal"]           = std::move(term);
 
+        // 取值方式: 只用广播绑定 (`$bind`), 不认表达式里算值、不做字符串插值。
+        // `values.bindings` 为真时说明本端会在属性上原地求值（含 `follow`），
+        // 并且 overlay / 装饰 / 工具行的绑定同样会就地更新。
+        utilxx_base::Json values = utilxx_base::Json::object();
+        values["bindings"]      = true;
+        values["interpolation"] = false;
+        values["expressions"]   = false;
+        values["kinds"]         = utilxx_base::Json::array();
+        j["values"]             = std::move(values);
+
+        // 插槽: 插件可自建插槽（insert / replace），不支持给插槽传参数与回退块；
+        // `maxNesting` 是容器嵌层上限（0 = 未声明）
+        utilxx_base::Json slots = utilxx_base::Json::object();
+        slots["args"]          = false;
+        slots["fallback"]      = false;
+        slots["declare"]       = true;
+        slots["maxNesting"]    = 0;
+        j["slots"]             = std::move(slots);
+
         return j.dump();
     }
 
@@ -165,6 +184,16 @@ public:
     bool sendPluginData(const std::string& topic, const std::string& json) override {
         auto tui = tui_.lock();
         return tui ? tui->sendPluginDataUp(topic, json) : false;
+    }
+
+    /// 要 / 不要 agent 端广播: 直接告诉端点（io 线程; 不需要投递到界面线程）
+    void watchBroadcasts(
+        const std::vector<std::string>& watch,
+        const std::vector<std::string>& unwatch
+    ) override {
+        if (auto tui = tui_.lock()) {
+            tui->sendBroadcastWatch(watch, unwatch);
+        }
     }
 
     // ---- 通用 overlay (io 线程; 投递到 UI 线程打开 / 更新 / 关闭) ----
