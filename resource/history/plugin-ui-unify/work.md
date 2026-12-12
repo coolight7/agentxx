@@ -70,6 +70,8 @@
 
 验证：`agent/script/windows_debug_build.bat` 通过；`agentxx_test` 全部模块
 45255 条断言 0 失败（含 `client_plugins` / `ui_kit` / `tui_*` / `boundaries`）。
+补完 `var` 与插值的端到端用例后 `client_plugins` 1102 条断言 0 失败；
+全部模块最后一次跑是 45262 条断言 0 失败。
 
 ## 遗留事项
 
