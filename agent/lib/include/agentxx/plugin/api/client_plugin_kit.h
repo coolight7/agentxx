@@ -1257,6 +1257,10 @@ public:
         std::string                     displayName; ///< 折叠头显示名 (空 = 原始工具名)
         std::string                     summary;     ///< 折叠头一行摘要 (空 = 参数预览)
         std::vector<pluginxx::ui::Item> items;       ///< 展开体组件树
+        /// 展开体里 `$bind` 用的名字 (`{"名字": "广播 id"}`，可空)
+        utilxx_base::Json               broadcasts = utilxx_base::Json::object();
+        /// 这份装饰自己的常量数据 (求值时在 `local.data`，可空)
+        utilxx_base::Json               data       = utilxx_base::Json::object();
     };
 
     /// 更新某次工具调用的消息装饰 (见 [DecorSpec])
@@ -1275,7 +1279,14 @@ public:
         if (!decor.summary.empty()) {
             j["summary"] = decor.summary;
         }
-        j["items"]             = pluginxx::ui::dumpBlocks(decor.items);
+        j["items"] = pluginxx::ui::dumpBlocks(decor.items);
+        // 展开体里的绑定：广播表给表达式用，`data` 进 `local.data`
+        if (decor.broadcasts.is_object() && !decor.broadcasts.empty()) {
+            j["broadcasts"] = decor.broadcasts;
+        }
+        if (decor.data.is_object() && !decor.data.empty()) {
+            j["data"] = decor.data;
+        }
         const std::string json = j.dump();
         auto              sv   = PluginStringView::from(json.data(), json.size());
         auto              tid  = PluginStringView::from(toolCallId.data(), toolCallId.size());

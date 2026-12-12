@@ -653,6 +653,111 @@ static int32_t PLUGINXX_CALL example_toast_execute(
     });
 }
 
+/// client 侧示例: 打开一份绑定广播的弹窗 (就地更新, 不重开)
+///
+/// 界面文档里的三件事都在这里演示:
+/// - `broadcasts` 给表达式起名 (`{"st": "agentxx.client.state"}`), 这里绑的是
+///   主程序自己发布的会话状态;
+/// - `data` 是这份弹窗自己的常量, 求值时在 `local.data`;
+/// - 块属性写成 `{"$bind": …}`, 主程序按当前值求值; 广播变化时只换内容, 不重建弹窗。
+static int32_t PLUGINXX_CALL example_overlay_execute(
+    void*                         ud,
+    const PluginxxStringView*     args_json,
+    const PluginxxOperatorNotify* notify,
+    PluginxxString*               error_out
+) {
+    (void)args_json;
+    (void)error_out;
+    auto* ctxRaw = static_cast<ClientCtx*>(ud);
+    return agentxx::plugin::guardCall(clientGuardLogger(ctxRaw), -1, [&]() -> int {
+        auto* ctx = static_cast<ClientCtx*>(ud);
+        if (!ctx || !ctx->host) {
+            return -1;
+        }
+        std::vector<pluginxx::ui::Item> items;
+        items.push_back(agentxx::ui::kit::title({{"text", "Example overlay"}}));
+        // 连接状态跟着广播变: 弹窗不重开也能看到新值
+        items.push_back(agentxx::ui::kit::text({
+            {"text", utilxx_base::Json{{"$bind", "st.connState"}}}
+        }));
+        // 插件给的常量数据在 `local.data` 里
+        items.push_back(agentxx::ui::kit::hint({
+            {"text", utilxx_base::Json{{"$bind", "local.data.note"}}}
+        }));
+        ctx->showItemsOverlay(
+            "Example",
+            items,
+            R"({"size":"medium"})",
+            R"({"st":"agentxx.client.state"})",
+            R"({"note":"data 里的常量, 不随广播变"})"
+        );
+        agentxx::plugin::notifyText(
+            notify,
+            R"({"action":"toast","text":"overlay opened: connState 跟着广播变"})"
+        );
+        return 0;
+    });
+}
+
+/// client 侧示例: 给某次工具调用加一份带绑定的展开体
+///
+/// 参数: `{"toolCallId": "…"}` (哪次调用; 工具行内容的 `local.id` 就是它)。
+/// 折叠头那行 (`displayName` / `summary`) 是一行文本, 不参与绑定;
+/// 要随值变化的内容放进展开体。
+static int32_t PLUGINXX_CALL example_decor_execute(
+    void*                         ud,
+    const PluginxxStringView*     args_json,
+    const PluginxxOperatorNotify* notify,
+    PluginxxString*               error_out
+) {
+    (void)error_out;
+    auto* ctxRaw = static_cast<ClientCtx*>(ud);
+    return agentxx::plugin::guardCall(clientGuardLogger(ctxRaw), -1, [&]() -> int {
+        auto* ctx = static_cast<ClientCtx*>(ud);
+        if (!ctx || !ctx->host) {
+            return -1;
+        }
+        std::string toolCallId;
+        if (ctx->iface.json && ctx->iface.json->json_get_string && args_json) {
+            auto argsSv = agentxx::plugin::PluginStringView::from(
+                args_json->data ? args_json->data : "{}",
+                args_json->size
+            );
+            auto           keySv = agentxx::plugin::PluginStringView::fromCstr("toolCallId");
+            PluginxxString value{nullptr, 0};
+            ctx->iface.json->json_get_string(ctx->host, &argsSv, &keySv, &value);
+            if (value.data) {
+                toolCallId.assign(value.data, static_cast<size_t>(value.size));
+                agentxx::plugin::PluginString::free(ctx->host, &value);
+            }
+        }
+        if (toolCallId.empty()) {
+            agentxx::plugin::notifyText(
+                notify,
+                R"({"action":"toast","text":"/example_decor 需要参数 {\"toolCallId\": \"…\"}"})"
+            );
+            return 0;
+        }
+        agentxx::plugin::ClientPluginBase::DecorSpec spec;
+        spec.displayName = "Example";
+        spec.summary     = "decorated";
+        spec.broadcasts  = utilxx_base::Json{{"st", "agentxx.client.state"}};
+        spec.data        = utilxx_base::Json{{"toolCallId", toolCallId}};
+        spec.items.push_back(agentxx::ui::kit::text({
+            {"text", utilxx_base::Json{{"$bind", "st.connState"}}}
+        }));
+        spec.items.push_back(agentxx::ui::kit::hint({
+            {"text", utilxx_base::Json{{"$bind", "local.data.toolCallId"}}}
+        }));
+        ctx->setToolDecor(toolCallId, spec);
+        agentxx::plugin::notifyText(
+            notify,
+            R"({"action":"toast","text":"decor updated: 展开体绑定 agentxx.client.state"})"
+        );
+        return 0;
+    });
+}
+
 static void PLUGINXX_CALL on_client_ready(const PluginxxStringView* payload_json, void* ud) {
     (void)payload_json;
     auto* ctxRaw = static_cast<ClientCtx*>(ud);
@@ -820,10 +925,12 @@ static asio::awaitable<void> exampleClientSetupAsync(ClientCtx& ctx) {
 
     // 命令回调是异步操作约定: 动作 JSON 经回调自己的 notify 交回 (本插件同步给).
     // 主程序无命令能力 (精简客户端) 时注册失败, 不影响其余展示能力.
-    {
-        const auto nameSv = agentxx::plugin::PluginStringView::fromCstr("example");
+    const auto registerCommand = [&](std::string_view name,
+                                     std::string_view description,
+                                     AgentxxClientCommandExecuteFn execute) -> asio::awaitable<void> {
+        const auto nameSv = agentxx::plugin::PluginStringView::from(name.data(), name.size());
         const auto descSv
-            = agentxx::plugin::PluginStringView::fromCstr("Send a message from the example plugin");
+            = agentxx::plugin::PluginStringView::from(description.data(), description.size());
         auto res = co_await agentxx::plugin::clientTableOpAsync(
             ctx,
             [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
@@ -831,7 +938,7 @@ static asio::awaitable<void> exampleClientSetupAsync(ClientCtx& ctx) {
                     host,
                     &nameSv,
                     &descSv,
-                    example_cmd_execute,
+                    execute,
                     &ctx,
                     cb,
                     ud,
@@ -840,32 +947,32 @@ static asio::awaitable<void> exampleClientSetupAsync(ClientCtx& ctx) {
             }
         );
         if (!res.ok()) {
-            throw std::runtime_error(fmt::format("register command `example` failed: {}", res.text()));
+            throw std::runtime_error(
+                fmt::format("register command `{}` failed: {}", name, res.text())
+            );
         }
-    }
-    {
-        const auto nameSv = agentxx::plugin::PluginStringView::fromCstr("example_toast");
-        const auto descSv
-            = agentxx::plugin::PluginStringView::fromCstr("Show a toast from the example plugin");
-        auto res = co_await agentxx::plugin::clientTableOpAsync(
-            ctx,
-            [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                return ui->register_command(
-                    host,
-                    &nameSv,
-                    &descSv,
-                    example_toast_execute,
-                    &ctx,
-                    cb,
-                    ud,
-                    err
-                );
-            }
-        );
-        if (!res.ok()) {
-            throw std::runtime_error(fmt::format("register command `example_toast` failed: {}", res.text()));
-        }
-    }
+    };
+    co_await registerCommand(
+        "example",
+        "Send a message from the example plugin",
+        example_cmd_execute
+    );
+    co_await registerCommand(
+        "example_toast",
+        "Show a toast from the example plugin",
+        example_toast_execute
+    );
+    // 绑定广播的弹窗与工具装饰: 演示 `broadcasts` / `data` / `$bind` 的写法
+    co_await registerCommand(
+        "example_overlay",
+        "Open a bound overlay (values follow agentxx.client.state)",
+        example_overlay_execute
+    );
+    co_await registerCommand(
+        "example_decor",
+        "Decorate a tool call: {\"toolCallId\": \"…\"}",
+        example_decor_execute
+    );
 
     const auto broadcasts = ctx.iface.broadcasts;
     if (!broadcasts || !broadcasts->subscribe_broadcast) {

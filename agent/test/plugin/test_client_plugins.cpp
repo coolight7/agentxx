@@ -6738,6 +6738,79 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         );
     }
 
+    // ---- 39. 示例插件: 命令打开绑定弹窗 / 写绑定装饰 (kit 写法) ----
+    {
+        auto cmdInst = co_await mgr->loadNativeAsync(findExamplePluginPath());
+        XX_TEST_EXPECT_TRUE(cmdInst != nullptr);
+        if (cmdInst) {
+            // 先把会话状态发成一个固定值: 两条命令都绑它, 断言才有确定值
+            mgr->publishClientChannelValue(
+                std::string{agentxx::plugin::broadcasts::ClientState},
+                R"({"sessionId":"sess-test","connState":"testing","startupProgress":""})"
+            );
+            // 弹窗: 绑主程序自己的 `agentxx.client.state`, 常量放在 `data`
+            const int openBefore = adapter->overlayOpenCount();
+            mgr->postCommandInvocation("example_overlay", "{}");
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                return adapter->overlayOpenCount() > openBefore;
+            }));
+            XX_TEST_EXPECT_EQ(adapter->lastOverlayType(), AGENTXX_OVERLAY_CUSTOM);
+            {
+                auto payload = utilxx_base::Json::parse(adapter->lastOverlayPayload());
+                XX_TEST_EXPECT_TRUE(payload.contains("blocks"));
+                if (payload.contains("blocks")) {
+                    XX_TEST_EXPECT_EQ(payload["blocks"].size(), size_t{3});
+                    // 绑定已按当前值求值; `local.data` 读的是插件给的常量
+                    XX_TEST_EXPECT_EQ(
+                        payload["blocks"][1]["text"].get<std::string>(),
+                        std::string{"testing"}
+                    );
+                    XX_TEST_EXPECT_TRUE(
+                        payload["blocks"][2]["text"].get<std::string>().find("data 里的常量")
+                        != std::string::npos
+                    );
+                }
+            }
+
+            // 装饰: 展开体绑同一条广播, `local.data` 带这次调用的 id
+            mgr->postCommandInvocation("example_decor", R"({"toolCallId":"call_from_command"})");
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                auto reg = mgr->uiRegistrySnapshot();
+                for (const auto& d : reg->toolDecors) {
+                    if (d.toolCallId == "call_from_command") {
+                        return true;
+                    }
+                }
+                return false;
+            }));
+            {
+                auto reg = mgr->uiRegistrySnapshot();
+                for (const auto& d : reg->toolDecors) {
+                    if (d.toolCallId != "call_from_command") {
+                        continue;
+                    }
+                    XX_TEST_EXPECT_EQ(d.plugin, std::string{"example_plugin"});
+                    XX_TEST_EXPECT_EQ(
+                        d.topics.live,
+                        std::vector<std::string>{std::string{agentxx::plugin::broadcasts::ClientState}}
+                    );
+                    XX_TEST_EXPECT_EQ(d.items.size(), size_t{2});
+                    XX_TEST_EXPECT_EQ(
+                        d.items[0]["text"].get<std::string>(),
+                        std::string{"testing"}
+                    );
+                    XX_TEST_EXPECT_EQ(
+                        d.items[1]["text"].get<std::string>(),
+                        std::string{"call_from_command"}
+                    );
+                }
+            }
+        }
+        XX_TEST_EXPECT_TRUE(
+            co_await mgr->unloadAsync("example_plugin", std::chrono::seconds{5})
+        );
+    }
+
     co_return TestResult{g_client_plugin_passed, g_client_plugin_failed};
 
 }
