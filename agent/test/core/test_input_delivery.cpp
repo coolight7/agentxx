@@ -344,15 +344,18 @@ std::string lastUserMessage(
     return {};
 }
 
-/// 从文本里收集所有分页提示中的 share store id (`... by ID 12. ...`); 无提示时为空
-/// 从提示文本里收集"取回地址" (`... by ID <ref>. ...`)
-/// - 返回句柄文本 (`input:3` / `tool:7`), 由调用方按 SessionStore/ValueStore 取回
+/// 从提示文本里收集"取回地址" (`... by ID `<ref>`. ...`)
+/// - 提示里的地址带反引号 (便于按代码显示), 解析时跳过
+/// - 返回句柄文本 (`call:3` / `tool:7`), 由调用方按 SessionStore/ValueStore 取回
 std::vector<std::string> shareStoreIdsInText(std::string_view text) {
     std::vector<std::string> refs;
     size_t                   pos = 0;
     while ((pos = text.find("by ID ", pos)) != std::string_view::npos) {
-        const auto begin = pos + 6;
-        auto       end   = begin;
+        auto begin = pos + 6;
+        if (begin < text.size() && text[begin] == '`') {
+            ++begin;
+        }
+        auto end = begin;
         while (end < text.size()
                && (std::isalnum(static_cast<unsigned char>(text[end])) || text[end] == ':'
                    || text[end] == '/' || text[end] == '_')) {

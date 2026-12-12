@@ -466,7 +466,7 @@ asio::awaitable<TestResult> run_share_store_tests() {
                 r.text,
                 fmt::format(
                     "[Store: Use the `agentxx_share_store` tool to fetch the content by "
-                    "ID {}. Total {} lines, show [1, {}], hide [{}, {}].]\n{}\n...",
+                    "ID `{}`. Total {} lines, show [1, {}], hide [{}, {}].]\n{}\n...",
                     "call:1",
                     20,
                     3,
