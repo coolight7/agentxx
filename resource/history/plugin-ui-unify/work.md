@@ -331,6 +331,9 @@ id 常量与定义同源）；`tools/build_native.ps1` 通过；`flutter analyze
   并把测试程序装进 `exec/`），跳过约 40 个依赖工程的重复配置；实测无改动时库约 15 秒、
   库加测试约 20 秒（顶层只点名库目标空跑要 35 分钟）。
 - 本次后续验证都走 `--quick`，提交前跑一次完整构建。
+- 参数变多后文件涨到 400 行，**纯 LF 的批处理文件会让 cmd.exe 找不到 goto 标签**
+  （实测报 `The system cannot find the batch label specified - args_scope_ready`）。
+  本文件因此改用 CRLF（`i/crlf w/crlf`），并在文件头写了一行原因。
 
 ## 轮次 9（musicxx 侧）：kit 参数与声明载荷改用新名
 
