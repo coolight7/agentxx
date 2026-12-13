@@ -194,14 +194,15 @@ public:
         });
     }
 
-    void onOverlayUpdated(const std::string& plugin, const std::string& payload) override {
+    void onOverlayUpdated(const std::string& plugin, const std::string& payload, uint64_t rev)
+        override {
         auto tui = tui_.lock();
         if (!tui) {
             return;
         }
         // 只换弹窗里的内容：不重建弹窗，不闪，也不会丢点击
-        tui->postToUi([tui, plugin, payload]() {
-            tui->updateOverlay(plugin, payload);
+        tui->postToUi([tui, plugin, payload, rev]() {
+            tui->updateOverlay(plugin, payload, rev);
         });
     }
 

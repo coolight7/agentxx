@@ -82,9 +82,10 @@ struct ClientToolDecor {
     utilxx_base::Json data = utilxx_base::Json::object();
     /// 这份装饰读哪些广播（`live` 命中时重算）
     UiBindTopics topics;
-    /// 内容版本号 (每次更新递增; 计入 TUI 块缓存 key —— 消息指针不变时
-    /// 装饰更新仍需触发该消息块重建)
-    uint64_t version = 0;
+    /// 结果版本（每次更新 +1；相同结果不递增）
+    ///
+    /// 计入 TUI 块缓存 key：消息指针不变时装饰更新仍需触发该消息块重建。
+    uint64_t rev = 0;
 };
 
 /// 命令注册记录
@@ -209,10 +210,14 @@ struct UiOverlaySurface {
     std::string title;       ///< 最终标题（规格为空时取文档标题）
     std::string optionsJson; ///< 界面选项（尺寸 / 底栏 / 滚动 / 叠放）
     int         kind = 0;    ///< AgentxxOverlayType 的取值
-    pluginxx::ui::ValueRefs    topics;   ///< all / live
-    utilxx_base::Json         data     = utilxx_base::Json::object(); ///< `local.data`
-    utilxx_base::Json         resolved = utilxx_base::Json::object(); ///< 最近一次求值
-    bool                      hasAnimation = false;
+    pluginxx::ui::ValueRefs topics; ///< all / live
+    utilxx_base::Json        data     = utilxx_base::Json::object(); ///< `local.data`
+    utilxx_base::Json        resolved = utilxx_base::Json::object(); ///< 最近一次求值
+    bool                     hasAnimation = false;
+    /// 结果版本：打开时置 1，每次求值结果真的变了 +1
+    ///
+    /// 界面侧只在版本比已显示的大时才换内容，晚到的旧内容直接丢掉。
+    uint64_t                 rev = 0;
 };
 
 /// 全局快捷键注册记录 (UI 注册表快照条目)
@@ -334,8 +339,12 @@ struct ClientToolRenderEntry {
     std::string       plugin;         ///< 产出该结果的插件名
     std::string       toolCallId;     ///< 这次调用 (广播命中失效后通知界面用)
     std::string       toolName;       ///< 工具名 (同上)
-    uint64_t          generation = 0; ///< 产出时的实例代次
     uint64_t          inputHash  = 0; ///< 输入特征 (args/结果/宽度等)
+    /// 结果版本：每次写入 +1（与缓存键的版本号同源, 界面的块缓存键读它）
+    ///
+    /// 实例代次不放在这里：点击派发复查的是注册表快照里的实例代次
+    /// （见 `ClientUiRegistry::generationOf`），与结果版本不是一回事。
+    uint64_t          rev        = 0;
     bool              matched    = false; ///< 回调有返回内容 (false = 本次无自定义内容)
     std::string       text;            ///< 折叠内容 (折叠部分)
     utilxx_base::Json items = utilxx_base::Json::array(); ///< 展开内容 (展开部分)
@@ -404,8 +413,8 @@ public:
     /// 注意: 只用于过渡展示; 输入不同 (参数/宽度/完成状态变化) 的条目不等于本次结果。
     std::shared_ptr<const ClientToolRenderEntry> lookupLatest(const std::string& key) const;
 
-    /// 该键的内容版本号 (0 = 从未写入; 计入 TUI 消息块缓存 key)
-    uint64_t version(const std::string& key) const;
+    /// 该键的结果版本 (0 = 从未写入; 计入 TUI 消息块缓存 key)
+    uint64_t rev(const std::string& key) const;
 
     /// 写入条目 (按 entry.key); 返回写入后的不可变快照
     std::shared_ptr<const ClientToolRenderEntry> store(ClientToolRenderEntry entry);
@@ -1446,8 +1455,10 @@ private:
     /// 空对象 = 该客户端不发布 (插件按描述层全支持处理)
     utilxx_base::Json uiCapabilitiesJson_ = utilxx_base::Json::object();
 
-    /// 工具消息装饰版本号序列 (io 线程递增; 计入 ClientToolDecor.version,
-    /// 供 TUI 块缓存 key 知道装饰更新)
+    /// 工具消息装饰的版本号序列 (io 线程递增)
+    ///
+    /// 每次更新计入 `ClientToolDecor::rev`, 供 TUI 块缓存 key 知道装饰更新了。
+    /// 这是结果版本, 与插件实例代次 (ClientToolRenderEntry::generation) 不是一回事。
     uint64_t toolDecorVersionSeq_ = 1;
 
     /// UI 注册表 (COW: io 线程写, 任意线程快照读)
@@ -1694,8 +1705,12 @@ public:
     /// 实现只换弹窗里的内容，不重建弹窗（滚动位置、折叠状态与表单值保持）。
     /// 弹窗已经不在屏幕上时实现应调 [ClientPluginManager::notifyOverlayDismissed]，
     /// 不要凭空打开一个新弹窗。
-    virtual void
-        onOverlayUpdated(const std::string& /*plugin*/, const std::string& /*payload*/) {}
+    /// - rev: 同一份弹窗上递增的结果版本；实现丢了比已显示的旧的内容即可
+    virtual void onOverlayUpdated(
+        const std::string& /*plugin*/,
+        const std::string& /*payload*/,
+        uint64_t /*rev*/
+    ) {}
 
     /// 工具消息装饰变了 (client io 线程; 重绘即可 —— 消息块缓存键含装饰版本号)
     virtual void onToolDecorUpdated(const std::string& /*toolCallId*/) {}

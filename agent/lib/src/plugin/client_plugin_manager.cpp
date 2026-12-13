@@ -1038,7 +1038,7 @@ std::shared_ptr<const ClientToolRenderEntry>
     return it == entries_.end() ? nullptr : it->second;
 }
 
-uint64_t ClientToolRenderCache::version(const std::string& key) const {
+uint64_t ClientToolRenderCache::rev(const std::string& key) const {
     std::lock_guard<std::mutex> lock(mutex_);
     auto                        it = versions_.find(key);
     return it == versions_.end() ? 0 : it->second;
@@ -1046,18 +1046,22 @@ uint64_t ClientToolRenderCache::version(const std::string& key) const {
 
 std::shared_ptr<const ClientToolRenderEntry>
     ClientToolRenderCache::store(ClientToolRenderEntry entry) {
-    auto snapshot = std::make_shared<const ClientToolRenderEntry>(entry);
     std::lock_guard<std::mutex> lock(mutex_);
+    // 结果版本与缓存键的版本号同源: 同一键上第几次写入, 就是这个结果的第几个版本
+    const auto applyRev = [this](ClientToolRenderEntry& target) {
+        target.rev = ++versions_[target.key];
+    };
     // 广播已经让这个键失效了: 丢掉这份晚到的结果, 界面下一帧会再请求
-    if (stale_.erase(snapshot->key) > 0) {
-        ++versions_[snapshot->key];
-        return snapshot;
+    if (stale_.erase(entry.key) > 0) {
+        applyRev(entry);
+        return std::make_shared<const ClientToolRenderEntry>(std::move(entry));
     }
     // 首次写入 (含淘汰后重写) 才登记顺序; 已有版本记录的键保留原顺序位置
-    if (versions_.find(snapshot->key) == versions_.end()) {
-        order_.push_back(snapshot->key);
+    if (versions_.find(entry.key) == versions_.end()) {
+        order_.push_back(entry.key);
     }
-    ++versions_[snapshot->key];
+    applyRev(entry);
+    auto snapshot           = std::make_shared<const ClientToolRenderEntry>(std::move(entry));
     entries_[snapshot->key] = snapshot;
     evictLocked();
     return snapshot;
@@ -1432,7 +1436,6 @@ void ClientPluginManager::performToolRender(
             storeUnmatched();
             return;
         }
-        entry.generation = owner->lifetime ? owner->lifetime->generation() : 0;
     }
 
     ClientToolRenderInput input{};
@@ -3498,17 +3501,17 @@ int ClientPluginManager::updateToolDecor(
     {
         std::lock_guard<std::mutex> lock(uiMutex_);
         auto                        cur = std::make_shared<ClientUiRegistry>(*uiRegistry_);
-        decor.version                   = toolDecorVersionSeq_++;
+        decor.rev                       = toolDecorVersionSeq_++;
         for (auto& d : cur->toolDecors) {
             if (d.plugin == inst->name && d.toolCallId == tid) {
-                d.title = decor.title;
+                d.title       = decor.title;
                 d.summary     = decor.summary;
                 d.rawItems    = decor.rawItems;
                 d.items       = decor.items;
                 d.broadcasts  = decor.broadcasts;
                 d.data        = decor.data;
                 d.topics      = decor.topics;
-                d.version     = decor.version;
+                d.rev         = decor.rev;
                 replaced      = true;
                 break;
             }
@@ -4365,6 +4368,8 @@ int ClientPluginManager::openOverlay(ClientPluginInstance* inst, const AgentxxOv
         surface.title = pluginxx::ui::parseDocument(parsed).title.resolve();
     }
     surface.topics   = ui::refsOfDocument(surface.rawPayload);
+    // 打开时的那份内容就是第一个版本
+    surface.rev      = 1;
     surface.resolved = ui::resolveUiDocument(
         uiVariables(),
         surface.rawPayload,
@@ -4498,7 +4503,8 @@ void ClientPluginManager::refreshOverlay() {
     surface.resolved     = std::move(next);
     surface.hasAnimation = ui::hasUiAnimation(surface.resolved);
     uiOverlayAnimation_.store(surface.hasAnimation, std::memory_order_relaxed);
-    uiAdapter_->onOverlayUpdated(surface.plugin, surface.resolved.dump());
+    ++surface.rev;
+    uiAdapter_->onOverlayUpdated(surface.plugin, surface.resolved.dump(), surface.rev);
 }
 
 void ClientPluginManager::refreshToolDecor(std::string_view id) {
@@ -4535,7 +4541,7 @@ void ClientPluginManager::refreshToolDecor(std::string_view id) {
                 continue; // 值变了但这份装饰的显示结果没变
             }
             decor.items   = std::move(next);
-            decor.version = toolDecorVersionSeq_++;
+            decor.rev     = toolDecorVersionSeq_++;
             updated.push_back(decor.toolCallId);
         }
         uiRegistry_ = std::move(cur);

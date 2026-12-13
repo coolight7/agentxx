@@ -466,7 +466,8 @@ public:
     ///
     /// 弹窗已经不在屏幕上（用户 Esc 关掉 / 被别的弹窗顶掉）时只回传一次
     /// [ClientPluginManager::notifyOverlayDismissed]，不凭空打开新弹窗。
-    void updateOverlay(std::string plugin, std::string payload);
+    /// - rev: 同一份弹窗上递增的结果版本；不大于已显示的那个时忽略更新
+    void updateOverlay(std::string plugin, std::string payload, uint64_t rev);
     /// 通用 overlay 关闭 (UI 线程; 由 TuiPluginAdapter 经 postToUi 投递)
     void closeOverlay();
 
@@ -964,6 +965,9 @@ private:
     /// UI 线程独占。弹窗被 Esc 关闭或被别的弹窗顶掉后，这里自然变空；
     /// 更新路径发现不一致就不再写内容，而是回传一次"已经关掉了"。
     std::weak_ptr<agentxx::client::CustomOverlay> overlayComponent_;
+
+    /// 当前通用 overlay 已显示的结果版本 (UI 线程独占; 打开时重新从 1 算起)
+    uint64_t overlayRev_ = 0;
 
     static constexpr const char* kLogTabId            = "xx_logs";
     static constexpr const char* kInfoTabId           = "xx_info";

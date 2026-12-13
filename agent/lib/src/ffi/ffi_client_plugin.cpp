@@ -158,6 +158,18 @@ public:
         );
     }
 
+    void onOverlayUpdated(const std::string& plugin, const std::string& payload, uint64_t rev)
+        override {
+        emit(
+            "overlay_updated",
+            Json{
+                {"plugin",  plugin },
+                {"payload", payload},
+                {"rev",     rev    },
+        }
+        );
+    }
+
     void onOverlayClose(const std::string& plugin) override {
         emit("overlay_close", Json{{"plugin", plugin}});
     }

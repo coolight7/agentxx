@@ -306,7 +306,7 @@ payload 均为 `AgentxxString*` JSON, **归回调所有**: 结构体与正文是
 | `EVT_HOST_TOOL_CALL` | `{"callId","name","argsJson","sessionId","timeoutSec"}` | 服务端请求嵌入方程序执行已注册的嵌入方工具 (见 4.8) |
 | `EVT_HOST_TOOL_CANCELED` | `{"callId","reason"}` | 嵌入方工具调用被取消 (停止/销毁时未应答的调用统一上报) |
 | `EVT_PLUGIN_DATA` | wire plugin_data JSON | agent 侧插件事件转发 (`{topic,data}`) |
-| `EVT_CLIENT_PLUGIN` | `{kind, ...}` | 客户端插件界面事件 (见 4.13): `plugins_loaded` / `content_registered` / `content_updated` / `content_removed` / `toast` / `overlay_open` / `overlay_close` / `tool_render_updated` / `send_message` / `request_cancel` / `plugin_data` |
+| `EVT_CLIENT_PLUGIN` | `{kind, ...}` | 客户端插件界面事件 (见 4.13): `plugins_loaded` / `content_registered` / `content_updated` / `content_removed` / `toast` / `overlay_open` / `overlay_updated` / `overlay_close` / `tool_render_updated` / `send_message` / `request_cancel` / `plugin_data` |
 
 ### 4.6 配置与模型 JSON (`agentxx_ffi_create` 参数)
 
@@ -646,6 +646,7 @@ typedef struct AgentxxClientUiToolRowRequest {
 | `content_removed` | `{slot,id}` | 摘 tab / 清缓存 |
 | `toast` | `{text,level}` | 弹提示 (0 info / 1 warning / 2 error) |
 | `overlay_open` | `{plugin,kind,title,payload,extraJson}` | 打开浮层 (`kind`: 0 mermaid / 1 text / 2 diff / 3 custom) |
+| `overlay_updated` | `{plugin,payload,rev}` | 就地换浮层内容 (不重建浮层; `rev` 不比已显示的大就丢掉这份) |
 | `overlay_close` | `{plugin}` | 关闭浮层 |
 | `tool_render_updated` | `{toolCallId,toolName}` | 重新问 `_tool_row` |
 | `send_message` | `{text}` | 代发一条用户消息 (与用户输入同排队语义) |

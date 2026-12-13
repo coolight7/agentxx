@@ -318,6 +318,15 @@ All four surfaces use the same spelling; they differ only in when they re-evalua
 | tool decor | the `items` given to `update_tool_decor` | re-evaluate in place; only a changed result bumps the version and rebuilds the message block |
 | tool row | the document returned by the generation function | drop that cache entry; the UI requests generation again on the next frame |
 
+Every result carries a `rev` (result version). The same four rules apply everywhere:
+
+- it increases on one surface (a content id / one open overlay / one part of one tool call) and
+  starts at 1 when an overlay opens;
+- when re-evaluation produces the same result, `rev` does not move and the UI is not notified;
+- the UI applies only a `rev` larger than what it shows and drops an older update that arrives late;
+- it is not the instance generation: after a plugin reload the client drops an old click using the
+  instance generation in the registry snapshot (`ClientUiRegistry::generationOf`), not `rev`.
+
 ### 8.1 Vocabulary
 
 One word, one meaning; check this table before writing:

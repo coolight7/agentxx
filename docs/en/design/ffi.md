@@ -332,7 +332,7 @@ heap block, released with `agentxx_ffi_free(payload)` after reading the body
 | `EVT_HOST_TOOL_CALL` | `{"callId","name","argsJson","sessionId","timeoutSec"}` | The server asks the host to run a registered host tool (see 4.8) |
 | `EVT_HOST_TOOL_CANCELED` | `{"callId","reason"}` | Host-tool call canceled (unanswered calls are reported on stop/destroy) |
 | `EVT_PLUGIN_DATA` | wire plugin_data JSON | Agent-side plugin event forwarding (`{topic,data}`) |
-| `EVT_CLIENT_PLUGIN` | `{kind, ...}` | Client plugin UI events (see 4.13): `plugins_loaded` / `content_registered` / `content_updated` / `content_removed` / `toast` / `overlay_open` / `overlay_close` / `tool_render_updated` / `send_message` / `request_cancel` / `plugin_data` |
+| `EVT_CLIENT_PLUGIN` | `{kind, ...}` | Client plugin UI events (see 4.13): `plugins_loaded` / `content_registered` / `content_updated` / `content_removed` / `toast` / `overlay_open` / `overlay_updated` / `overlay_close` / `tool_render_updated` / `send_message` / `request_cancel` / `plugin_data` |
 
 ### 4.6 Configuration and Model JSON (`agentxx_ffi_create` parameters)
 
@@ -698,6 +698,7 @@ typedef struct AgentxxClientUiToolRowRequest {
 | `content_removed` | `{slot,id}` | drop the tab / the cached entry |
 | `toast` | `{text,level}` | show a hint (0 info / 1 warning / 2 error) |
 | `overlay_open` | `{plugin,kind,title,payload,extraJson}` | open an overlay (`kind`: 0 mermaid / 1 text / 2 diff / 3 custom) |
+| `overlay_updated` | `{plugin,payload,rev}` | replace the overlay payload in place (no rebuild; drop the update when `rev` is not newer than what is shown) |
 | `overlay_close` | `{plugin}` | close the overlay |
 | `tool_render_updated` | `{toolCallId,toolName}` | ask `_tool_row` again |
 | `send_message` | `{text}` | deliver a user message on behalf of the plugin |

@@ -324,7 +324,7 @@ typedef struct AgentxxClientUiIface {
     /// 通用 overlay (插件执行线程约束; 插件 on_action 内直接调用):
     /// - 已有 overlay/核心弹窗时的策略由 spec->options_json 的 `stack` 决定:
     ///   缺省替换当前 overlay (last-wins), `stack=true` 时保留现有 overlay 并丢弃本次
-    /// - spec->version 必须 == 1; type 越界按参数错未受理
+    /// - spec->version 必须 == 1; kind 越界按参数错未受理
     /// - 主程序拷贝字符串后 postToUi, 不阻塞插件
     PluginxxOperatorHandle*(PLUGINXX_CALL* open_overlay)(
         const PluginxxHost*       host,

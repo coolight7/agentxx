@@ -1091,7 +1091,7 @@ uint64_t MessageListComponent::itemKey(size_t index) {
             const std::string callId   = m.tool ? m.tool->toolCallId : std::string{};
             const std::string toolName = m.tool ? m.tool->toolName : std::string{};
             if (const auto* d = findToolDecor(st, callId)) {
-                h = combine(h, d->version);
+                h = combine(h, d->rev);
             }
             // 显示名是同步查表的静态信息, 注册项变化 (插件启用/禁用) 不会改缓存版本:
             // 把名字的字符计进 key, 让名字切换时该块重建
@@ -1100,13 +1100,13 @@ uint64_t MessageListComponent::itemKey(size_t index) {
             for (const char c : nameSv) {
                 h = combine(h, static_cast<uint64_t>(static_cast<uint8_t>(c)));
             }
-            // 内容版本按部分分条: 折叠态只看折叠内容键, 展开态再加展开内容键
+            // 结果版本按部分分开: 折叠态只看折叠内容的键, 展开态再加展开内容的键
             // (两部分各自异步写入, 互不影响)
             if (ctx_.pluginManager && m.tool) {
                 const auto cache = ctx_.pluginManager->toolRenderCache();
                 h                = combine(
                     h,
-                    cache->version(agentxx::plugin::ClientToolRenderRequest::keyFor(
+                    cache->rev(agentxx::plugin::ClientToolRenderRequest::keyFor(
                         callId,
                         toolName,
                         agentxx::plugin::ClientToolRenderPart::Collapsed
@@ -1115,7 +1115,7 @@ uint64_t MessageListComponent::itemKey(size_t index) {
                 if (!m.collapsed) {
                     h = combine(
                         h,
-                        cache->version(agentxx::plugin::ClientToolRenderRequest::keyFor(
+                        cache->rev(agentxx::plugin::ClientToolRenderRequest::keyFor(
                             callId,
                             toolName,
                             agentxx::plugin::ClientToolRenderPart::Expanded

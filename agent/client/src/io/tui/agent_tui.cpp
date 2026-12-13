@@ -1738,13 +1738,15 @@ void TUIClientAgentIO::openOverlay(
     }
     overlayOwnerPlugin_ = owner;
     overlayComponent_   = std::dynamic_pointer_cast<agentxx::client::CustomOverlay>(overlay);
+    // 打开时的那份内容是第一个版本 (与 ClientPluginManager 侧一致)
+    overlayRev_ = 1;
     modal_->pushModal(std::move(overlay));
     // overlay 已上屏: 关联区域视为可见 (插件可据 `is_visible` 决定是否刷新内容)
     reportOverlayVisible(true);
     postRedraw();
 }
 
-void TUIClientAgentIO::updateOverlay(std::string plugin, std::string payload) {
+void TUIClientAgentIO::updateOverlay(std::string plugin, std::string payload, uint64_t rev) {
     // UI 线程调用 (适配器经 postToUi 投递)
     auto overlay = overlayComponent_.lock();
     const bool onScreen = overlay && overlayOwnerPlugin_ == plugin;
@@ -1755,6 +1757,11 @@ void TUIClientAgentIO::updateOverlay(std::string plugin, std::string payload) {
         }
         return;
     }
+    // 投递到 UI 线程的过程中可能已经上屏了更新的内容: 晚到的旧内容直接丢掉
+    if (rev <= overlayRev_) {
+        return;
+    }
+    overlayRev_ = rev;
     overlay->setDocument(agentxx::client::overlayBlocksOf(payload));
     postRedraw();
 }

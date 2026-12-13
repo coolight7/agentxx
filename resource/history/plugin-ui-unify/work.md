@@ -10,12 +10,13 @@
       判定顺序；能力段加 `values` / `slots`，TUI 改由能力表生成
 - [x] 轮次 4（部分）：`collectValueRefs`（`refs.all` / `refs.live`）、`ContentSpec.inputs`、
       生成函数的 `ctx` 以 id 为键、`UiContent` 去掉重复的 `deps`
+- [x] 轮次 8：内容 / 弹窗 / 装饰 / 工具行的结果版本统一叫 `rev`（单调递增、晚到丢弃、
+      相同结果不通知），工具行的实例代次字段删掉
 - [ ] 轮次 1（musicxx）：`js_engine.cpp` 读新名，声明项写新名 —— 见遗留事项
 - [ ] 轮次 3：内置变量改广播
 - [ ] 轮次 5：参数、数据与作用域链（agentxx 的 `local` → `scope:agentxx.*`）
 - [ ] 轮次 6：每帧值与动画
 - [ ] 轮次 7：内容运行时
-- [ ] 轮次 8：版本与序号（`rev`）
 - [ ] 轮次 9：文档、kit、示例与清理
 
 ## 共享库（`cxx_pluginxx_ui`）
@@ -73,15 +74,34 @@
 补完 `var` 与插值的端到端用例后 `client_plugins` 1102 条断言 0 失败；
 全部模块最后一次跑是 45262 条断言 0 失败。
 
+## 轮次 8：版本与序号（`rev`）
+
+提交：`插件界面: 结果版本统一为 rev`
+
+- 工具行缓存：`ClientToolRenderEntry::rev` 与缓存键的版本号同源（`store()` 里
+  `rev = ++versions_[key]`），删掉只写不读的实例代次字段 `generation`；
+  `ClientToolRenderCache::version(key)` → `rev(key)`；
+- 工具装饰：`ClientToolDecor::version` → `rev`，消息块缓存 key 读它；
+- 弹窗：`UiOverlaySurface::rev`（打开时 1，结果真变了才 +1），
+  `PluginUiAdapter::onOverlayUpdated(plugin, payload, rev)`，TUI 只换比已显示的新版本，
+  FFI 事件 `overlay_updated` 带 `rev`；
+- 文档：`ui-layer.md` 写清四条 `rev` 规则、`plugins.md` 的弹窗与注册表段落改新词、
+  `ffi.md`（中英）补 `overlay_updated`。
+
+验证：`agentxx_test client_plugins boundaries` 1140 条断言 0 失败；
+`tui_tool_header tui_ui_items tui_surface tui_context_overlay tui_sidebar` 1496 条断言
+0 失败。新增用例：同一键写入版本递增、广播失效后晚到的结果不进缓存且版本继续递增、
+弹窗结果没变不递增版本。
+
 ## 遗留事项
 
 - **musicxx**：`js_engine.cpp` 与宿主还没读新名（`slot` / `inputs` / `subtitle`），
   子模块指针也没升到本次的共享库版本；`tools/ui_variables.def.json` 的广播声明与生成器
   未动。本次只在这两个仓库的源码里留了一处“依赖列表不再保存第二份”的改动，
   需在 musicxx 侧构建与 `flutter test` 通过后再提交。
-- **轮次 3 / 5 / 6 / 7 / 8 / 9 未做**：内置变量改广播、作用域链落到 agentxx
+- **轮次 3 / 5 / 6 / 7 / 9 未做**：内置变量改广播、作用域链落到 agentxx
   （`local` → `scope:agentxx.*`）、每帧值与值运行时、`ContentRuntime`、
-  `rev` 统一、kit 与示例收尾。
+  kit 与示例收尾。
   共享库已经备好前置件（`UiScope` / `readScopeValue` / `isValueNodeKind` /
   `values.kinds`），缺的是各宿主的接入。
 - `UiContent` 去掉 `deps` 是 C++ 接口的破坏性改动：musicxx 侧已同步（`musicxx_host_ui.cpp`），

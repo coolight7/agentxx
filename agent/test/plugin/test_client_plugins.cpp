@@ -579,11 +579,13 @@ public:
         lastOverlayClosePlugin_ = plugin;
     }
 
-    void onOverlayUpdated(const std::string& plugin, const std::string& payload) override {
+    void onOverlayUpdated(const std::string& plugin, const std::string& payload, uint64_t rev)
+        override {
         std::lock_guard<std::mutex> lock(m_);
         ++overlayUpdateCount_;
         lastOverlayUpdatePlugin_  = plugin;
         lastOverlayUpdatePayload_ = payload;
+        lastOverlayUpdateRev_     = rev;
     }
 
     /// 要 / 不要远端广播的名单（记下来供用例断言）
@@ -713,6 +715,12 @@ public:
         return lastOverlayUpdatePayload_;
     }
 
+    /// 最后一次 overlay 更新的结果版本
+    uint64_t lastOverlayUpdateRev() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return lastOverlayUpdateRev_;
+    }
+
     int lastOverlayType() const {
         std::lock_guard<std::mutex> lock(m_);
         return lastOverlayType_;
@@ -801,6 +809,7 @@ private:
     std::string        lastOverlayClosePlugin_;
     std::string        lastOverlayUpdatePlugin_;
     std::string        lastOverlayUpdatePayload_;
+    uint64_t           lastOverlayUpdateRev_ = 0;
 };
 
 /// 工具特化渲染的测试视图 (折叠内容与展开内容各查一次, 与 UI 线程同一路径)
@@ -3387,9 +3396,8 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         auto fsInst = co_await mgr->loadNativeAsync(fsPath);
         XX_TEST_EXPECT_TRUE(fsInst != nullptr);
         if (fsInst) {
-            const uint64_t generation = fsInst->lifetime ? fsInst->lifetime->generation() : 0;
-            auto           reg        = mgr->uiRegistrySnapshot();
-            auto           cache      = mgr->toolRenderCache();
+            auto reg   = mgr->uiRegistrySnapshot();
+            auto cache = mgr->toolRenderCache();
             XX_TEST_EXPECT_TRUE(reg != nullptr && cache != nullptr);
 
             // 显示名是注册时确定的静态信息: UI 线程同步读得到, 首帧就能显示名字,
@@ -3448,9 +3456,9 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             XX_TEST_EXPECT_FALSE(first.isDecor);
             XX_TEST_EXPECT_TRUE(cache->lookup(collapsedKey, hash) == nullptr);
             // 折叠行不触发展开内容渲染: 展开部分的键还没有任何条目
-            XX_TEST_EXPECT_EQ(cache->version(expandedKey), uint64_t{0});
+            XX_TEST_EXPECT_EQ(cache->rev(expandedKey), uint64_t{0});
 
-            // 提交折叠内容请求: 结果由 client io 线程写入缓存 (含插件名与实例代次)
+            // 提交折叠内容请求: 结果由 client io 线程写入缓存 (含插件名与结果版本)
             mgr->requestToolRender(req);
             for (int i = 0; i < 500 && !cache->lookup(collapsedKey, hash); ++i) {
                 co_await sleepMs(1);
@@ -3460,14 +3468,19 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             if (entry) {
                 XX_TEST_EXPECT_TRUE(entry->matched);
                 XX_TEST_EXPECT_EQ(entry->plugin, std::string{"agentxx_filesystem"});
-                XX_TEST_EXPECT_EQ(entry->generation, generation);
+                // 第一次写入就有版本号 (值由下方与缓存键的版本对帐)
+                XX_TEST_EXPECT_TRUE(entry->rev >= 1);
                 XX_TEST_EXPECT_TRUE(entry->text.find("[10, 60]") != std::string::npos);
                 XX_TEST_EXPECT_TRUE(entry->items.empty()); ///< 折叠部分不带 items
             }
-            const uint64_t versionAfterRender = cache->version(collapsedKey);
-            XX_TEST_EXPECT_TRUE(versionAfterRender > 0);
+            const uint64_t revAfterRender = cache->rev(collapsedKey);
+            XX_TEST_EXPECT_TRUE(revAfterRender > 0);
+            if (entry) {
+                // 结果版本与缓存键上的版本同源 (界面按它判断这块要不要重建)
+                XX_TEST_EXPECT_EQ(entry->rev, revAfterRender);
+            }
             // 折叠内容写入不影响展开内容的键 (两部分各自独立)
-            XX_TEST_EXPECT_EQ(cache->version(expandedKey), uint64_t{0});
+            XX_TEST_EXPECT_EQ(cache->rev(expandedKey), uint64_t{0});
 
             auto second = agentxx::plugin::renderClientToolCollapsed(
                 reg.get(),
@@ -3713,7 +3726,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             co_await mgr->unloadAsync("agentxx_filesystem");
             XX_TEST_EXPECT_TRUE(mgr->find("agentxx_filesystem") == nullptr);
             XX_TEST_EXPECT_TRUE(cache->lookup(collapsedKey, hash) == nullptr);
-            XX_TEST_EXPECT_TRUE(cache->version(collapsedKey) > versionAfterRender);
+            XX_TEST_EXPECT_TRUE(cache->rev(collapsedKey) > revAfterRender);
             auto afterUnload = agentxx::plugin::renderClientToolCollapsed(
                 reg.get(),
                 cache.get(),
@@ -4235,13 +4248,13 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_EQ(cache.size(), size_t{3});
         XX_TEST_EXPECT_TRUE(cache.lookup("k1", 1) == nullptr);
         XX_TEST_EXPECT_TRUE(cache.lookup("k4", 1) != nullptr);
-        XX_TEST_EXPECT_EQ(cache.version("k1"), uint64_t{0});
+        XX_TEST_EXPECT_EQ(cache.rev("k1"), uint64_t{0});
 
-        // 插件失效: 剩余条目的版本号递增 (即使条目被移除)
-        const uint64_t versionK2 = cache.version("k2");
+        // 插件失效: 剩余条目的结果版本递增 (即使条目被移除)
+        const uint64_t versionK2 = cache.rev("k2");
         cache.invalidatePlugin("p");
         XX_TEST_EXPECT_TRUE(cache.lookup("k2", 1) == nullptr);
-        XX_TEST_EXPECT_TRUE(cache.version("k2") > versionK2);
+        XX_TEST_EXPECT_TRUE(cache.rev("k2") > versionK2);
 
         // 继续写入: 被失效键的版本记录随后续淘汰按序回收 (有界)
         cache.store(makeEntry("k5", "p"));
@@ -4250,8 +4263,53 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_EQ(cache.size(), size_t{3});
         XX_TEST_EXPECT_TRUE(cache.lookup("k5", 1) != nullptr);
         XX_TEST_EXPECT_TRUE(cache.lookup("k7", 1) != nullptr);
-        XX_TEST_EXPECT_EQ(cache.version("k2"), uint64_t{0});
-        XX_TEST_EXPECT_EQ(cache.version("k3"), uint64_t{0});
+        XX_TEST_EXPECT_EQ(cache.rev("k2"), uint64_t{0});
+        XX_TEST_EXPECT_EQ(cache.rev("k3"), uint64_t{0});
+    }
+
+    // ---- 27b. 结果版本: 同键写入递增, 失效后晚到的结果丢掉 ----
+    {
+        agentxx::plugin::ClientToolRenderCache cache(4);
+        auto makeEntry = [](const std::string& key) {
+            agentxx::plugin::ClientToolRenderEntry entry;
+            entry.key       = key;
+            entry.plugin    = "p";
+            entry.inputHash = 1;
+            entry.matched   = true;
+            entry.text      = key;
+            entry.topics.live.push_back("plugin.p.tick");
+            return entry;
+        };
+
+        const auto first = cache.store(makeEntry("k"));
+        XX_TEST_EXPECT_TRUE(first != nullptr);
+        if (first) {
+            XX_TEST_EXPECT_EQ(first->rev, uint64_t{1});
+        }
+        XX_TEST_EXPECT_EQ(cache.rev("k"), uint64_t{1});
+
+        // 同一键再写一次: 结果版本 +1, 缓存换成这一份
+        const auto second = cache.store(makeEntry("k"));
+        XX_TEST_EXPECT_TRUE(second != nullptr);
+        if (second) {
+            XX_TEST_EXPECT_EQ(second->rev, uint64_t{2});
+        }
+        XX_TEST_EXPECT_EQ(cache.rev("k"), uint64_t{2});
+
+        // 广播命中: 条目丢掉, 还有未完成请求的键标成过期
+        XX_TEST_EXPECT_TRUE(cache.beginRequest("k", 2));
+        const auto dropped = cache.invalidateTopic("plugin.p.tick");
+        XX_TEST_EXPECT_EQ(dropped.size(), size_t{1});
+        XX_TEST_EXPECT_TRUE(cache.lookupLatest("k") == nullptr);
+
+        // 晚到的旧结果: 不进缓存但版本继续递增 (界面据此再请求一次)
+        const auto late = cache.store(makeEntry("k"));
+        XX_TEST_EXPECT_TRUE(late != nullptr);
+        if (late) {
+            XX_TEST_EXPECT_EQ(late->rev, uint64_t{4});
+        }
+        XX_TEST_EXPECT_TRUE(cache.lookupLatest("k") == nullptr);
+        XX_TEST_EXPECT_EQ(cache.rev("k"), uint64_t{4});
     }
 
     // ---- 28. 主程序内置工具特化渲染: agentxx_share_store / agentxx_subagent ----
@@ -6449,12 +6507,15 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                         std::string{"20"}
                     );
                 }
+                // 结果版本从打开时的 1 起算, 内容真变了才 +1
+                XX_TEST_EXPECT_EQ(adapter->lastOverlayUpdateRev(), uint64_t{2});
                 XX_TEST_EXPECT_EQ(adapter->overlayOpenCount(), openBefore + 1);
 
-                // 值没变 → 不通知界面
+                // 值没变 → 不通知界面 (版本也不动)
                 updateBefore = adapter->overlayUpdateCount();
                 mgr->publishClientChannelValue(topic, R"({"value":20,"name":"kitchen"})");
                 XX_TEST_EXPECT_EQ(adapter->overlayUpdateCount(), updateBefore);
+                XX_TEST_EXPECT_EQ(adapter->lastOverlayUpdateRev(), uint64_t{2});
 
                 // 关掉之后再来广播: 不再回调（也不重开）
                 const int closeBefore = adapter->overlayCloseCount();
@@ -6535,14 +6596,14 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 XX_TEST_EXPECT_EQ(uiUpdateToolDecor(decorHost, ui, "call_decor_a", decorA), 0);
                 XX_TEST_EXPECT_EQ(uiUpdateToolDecor(decorHost, ui, "call_decor_b", decorB), 0);
 
-                uint64_t versionA = 0;
-                uint64_t versionB = 0;
+                uint64_t revA = 0;
+                uint64_t revB = 0;
                 {
                     // 注册时就按当前值求值一次; 原文留着（重算用它，不拿上次结果当输入）
                     auto reg = mgr->uiRegistrySnapshot();
                     for (const auto& d : reg->toolDecors) {
                         if (d.toolCallId == "call_decor_a") {
-                            versionA = d.version;
+                            revA = d.rev;
                             XX_TEST_EXPECT_EQ(d.items.size(), size_t{2});
                             XX_TEST_EXPECT_EQ(
                         uiTextOf(d.items[0]),
@@ -6559,7 +6620,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                             );
                         }
                         if (d.toolCallId == "call_decor_b") {
-                            versionB = d.version;
+                            revB = d.rev;
                             XX_TEST_EXPECT_EQ(
                                 d.topics.live,
                                 std::vector<std::string>{scale}
@@ -6567,7 +6628,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                         }
                     }
                 }
-                XX_TEST_EXPECT_TRUE(versionA != 0 && versionB != 0);
+                XX_TEST_EXPECT_TRUE(revA != 0 && revB != 0);
 
                 // 广播命中: 只重算 A 一次并通知界面, B 不动
                 int before = adapter->toolDecorUpdated();
@@ -6582,10 +6643,10 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                                 uiTextOf(d.items[0]),
                                 std::string{"42"}
                             );
-                            XX_TEST_EXPECT_TRUE(d.version != versionA);
+                            XX_TEST_EXPECT_TRUE(d.rev != revA);
                         }
                         if (d.toolCallId == "call_decor_b") {
-                            XX_TEST_EXPECT_EQ(d.version, versionB);
+                            XX_TEST_EXPECT_EQ(d.rev, revB);
                         }
                     }
                 }
