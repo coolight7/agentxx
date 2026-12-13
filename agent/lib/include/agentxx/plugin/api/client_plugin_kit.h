@@ -556,15 +556,20 @@ public:
                 return (it != ctx.end() && it->is_string()) ? it->get<std::string>()
                                                             : std::string{};
             };
-            // 这次调用的数据全在 `local.tool` 里 (`local.part` 区分折叠头与展开体)
+            // 这次调用的数据在 `args.tool` 里; 折叠头还是展开体看
+            // `values["scope:agentxx.part"]`
             static const utilxx_base::Json kEmpty = utilxx_base::Json::object();
-            const auto&  local = [&]() -> const utilxx_base::Json& {
-                const auto it = ctx.find("local");
+            const auto& args = [&ctx]() -> const utilxx_base::Json& {
+                const auto it = ctx.find("args");
                 return it != ctx.end() && it->is_object() ? *it : kEmpty;
             }();
-            const auto& tool = [&]() -> const utilxx_base::Json& {
-                const auto it = local.find("tool");
-                return it != local.end() && it->is_object() ? *it : kEmpty;
+            const auto& tool = [&args]() -> const utilxx_base::Json& {
+                const auto it = args.find("tool");
+                return it != args.end() && it->is_object() ? *it : kEmpty;
+            }();
+            const auto& values = [&ctx]() -> const utilxx_base::Json& {
+                const auto it = ctx.find("values");
+                return it != ctx.end() && it->is_object() ? *it : kEmpty;
             }();
             auto toolStringOf = [&tool](const char* key) -> std::string {
                 const auto it = tool.find(key);
@@ -578,12 +583,9 @@ public:
             if (const auto w = tool.find("width"); w != tool.end() && w->is_number()) {
                 in.width = w->get<int>();
             }
-            auto localStringOf = [&local](const char* key) -> std::string {
-                const auto it = local.find(key);
-                return (it != local.end() && it->is_string()) ? it->get<std::string>()
-                                                               : std::string{};
-            };
-            in.summary        = localStringOf("part") != "body";
+            const std::string part
+                = values.value(std::string{"scope:agentxx.part"}, std::string{});
+            in.summary        = part != "body";
             const std::string state = toolStringOf("state");
             in.finished       = state != "running";
             in.error          = state == "error";
@@ -718,7 +720,8 @@ struct ContentSpec {
     /// 生成函数的 `ctx` 以 **id 为键**，与文档里的 `{"var": id}` 一致。
     std::vector<std::string> inputs;
     int32_t                  order = 0; ///< 同一插槽上的排序
-    /// 生成函数: 拿到的 `ctx` 是 `{id: 当前值}` + `local`, 往 `out` 里写界面文档
+    /// 生成函数: 拿到的 `ctx` 是 `{id: 当前值}` + 作用域三段 `args` / `values` / `data`,
+    /// 往 `out` 里写界面文档
     ///
     /// 不写就是"只推不算": 生成函数回最近一次 [Content::publish] 的文档
     /// (状态由别的线程更新时用这个, 以免在插件执行线程上跨线程读别人的状态)。

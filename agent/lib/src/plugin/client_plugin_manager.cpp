@@ -1371,7 +1371,7 @@ void ClientPluginManager::performToolRender(
     std::string             key,
     uint64_t                inputHash
 ) {
-    // 请求对象供收尾求值使用（工具行文档里的绑定要读 `local.tool`）：用共享指针传递，
+    // 请求对象供收尾求值使用（工具行文档里的绑定要读 `args.tool`）：用共享指针传递，
     // 避免在两处各拷一份大段参数与结果文本
     auto reqPtr = std::make_shared<const ClientToolRenderRequest>(std::move(req));
 
@@ -1466,7 +1466,7 @@ void ClientPluginManager::performToolRender(
 
     /// 收尾: 把结果拷成主程序文本/JSON 写入缓存并通知 UI 重绘
     ///
-    /// 文档形态的结果先按 `local.tool` 与文档 `broadcasts` 求值一次（没有绑定时
+    /// 文档形态的结果先按 `args.tool` 与文档 `broadcasts` 求值一次（没有绑定时
     /// 与原文一致），同时记下它读到的广播：某条广播变化时这条缓存失效，
     /// 界面下一帧重新请插件生成。
     auto finish = [this,

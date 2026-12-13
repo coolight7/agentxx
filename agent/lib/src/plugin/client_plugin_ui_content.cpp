@@ -344,15 +344,18 @@ std::string ClientPluginManager::clientUiContextJson(const pluginxx::host::UiCon
         const auto value = uiVariables().read(dep);
         ctx[dep]         = value ? *value : Json{};
     }
-    ctx["local"] = UiScope::content(
-                        content.plugin,
-                        content.id,
-                        content.slot,
-                        content.title,
-                        dataOfContent(content),
-                        content.order
-    )
-                        .generationContext();
+    const UiScope uiScope = UiScope::content(
+        content.plugin,
+        content.id,
+        content.slot,
+        content.title,
+        dataOfContent(content),
+        content.order
+    );
+    // 生成函数看到的就是求值作用域的三段（不再叫 `local`）
+    ctx["args"]   = uiScope.shared().args;
+    ctx["values"] = uiScope.shared().values;
+    ctx["data"]   = uiScope.shared().data;
     return ctx.dump();
 }
 
@@ -365,17 +368,23 @@ std::string ClientPluginManager::toolUiContextJson(
         const auto value = uiVariables().read(dep);
         ctx[dep]         = value ? *value : Json{};
     }
-    ctx["local"] = UiScope::tool(binding.plugin, scope.toolCallId, scope.summary ? "summary" : "body",
-                                  toolLocalJson(
-                                      scope.toolName,
-                                      scope.argsJson,
-                                      scope.resultText,
-                                      scope.finished,
-                                      scope.error,
-                                      scope.width
-                                  ),
-                                  Json::object())
-                        .generationContext();
+    const UiScope uiScope = UiScope::tool(
+        binding.plugin,
+        scope.toolCallId,
+        scope.summary ? "summary" : "body",
+        toolLocalJson(
+            scope.toolName,
+            scope.argsJson,
+            scope.resultText,
+            scope.finished,
+            scope.error,
+            scope.width
+        ),
+        Json::object()
+    );
+    ctx["args"]   = uiScope.shared().args;
+    ctx["values"] = uiScope.shared().values;
+    ctx["data"]   = uiScope.shared().data;
     return ctx.dump();
 }
 
@@ -1122,7 +1131,7 @@ int ClientPluginManager::registerBuiltinToolContent(
     }
 
     // 内容: 生成函数留空 (主程序在 client io 线程同步算), 不声明依赖
-    // (这次调用的数据全在 `local.tool` 里)
+    // (这次调用的数据全在 `args.tool` 里)
     const std::string        depsJson = "[]";
     {
         auto it = uiContent_.contents().find(fullId);

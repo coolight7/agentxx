@@ -676,13 +676,22 @@ static int32_t PLUGINXX_CALL example_overlay_execute(
         }
         std::vector<pluginxx::ui::Item> items;
         items.push_back(agentxx::ui::kit::title({{"text", "Example overlay"}}));
-        // 连接状态跟着广播变: 弹窗不重开也能看到新值
+        // 连接状态跟着广播变: 弹窗不重开也能看到新值 (`$bind` 写法)
         items.push_back(agentxx::ui::kit::text({
             {"text", utilxx_base::Json{{"$bind", "st.connState"}}}
         }));
+        // 同一个值也可以用 `{"var": …}` 取（这里读作用域里的插件名）
+        items.push_back(agentxx::ui::kit::text({
+            {"text", pluginxx::ui::build::valueVar("scope:agentxx.plugin")}
+        }));
+        // 字符串插值: 带成员路径的作用域 id 也能直接写
+        items.push_back(agentxx::ui::kit::text({
+            {"text",
+             pluginxx::ui::build::valueText("弹窗 {scope:agentxx.title}: {scope:agentxx.data.note}")}
+        }));
         // 插件给的常量数据在 `scope:agentxx.data` 里 (表达式里是 `data`)
         items.push_back(agentxx::ui::kit::hint({
-            {"text", utilxx_base::Json{{"$bind", "data.note"}}}
+            {"text", pluginxx::ui::build::valueBind("data.note")}
         }));
         ctx->showItemsOverlay(
             "Example",

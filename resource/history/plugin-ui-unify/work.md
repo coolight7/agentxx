@@ -14,11 +14,13 @@
       相同结果不通知），工具行的实例代次字段删掉
 - [x] 轮次 5：作用域链落到 agentxx —— 文档用 `scope:agentxx.*` / `args.tool` / `data`，
       `local` 不再是文档变量；共享库的 `$bind` 可以读作用域的三段
+- [x] 轮次 9（agentxx 侧）：值位置快捷构造（C++ / Dart）、`TextValue` 带值位置原文、
+      生成上下文改用作用域三段、示例演示四种写法、文档同步
 - [ ] 轮次 1（musicxx）：`js_engine.cpp` 读新名，声明项写新名 —— 见遗留事项
 - [ ] 轮次 3：内置变量改广播
 - [ ] 轮次 6：每帧值与动画
 - [ ] 轮次 7：内容运行时
-- [ ] 轮次 9：文档、kit、示例与清理
+- [ ] 轮次 9（musicxx 侧）：musicxx 的 kit 与示例插件
 
 ## 共享库（`cxx_pluginxx_ui`）
 
@@ -112,6 +114,30 @@
 `agentxx_test client_plugins ui_kit boundaries tui_ui_items` 1626 条断言 0 失败
 （`client_plugins` 新增：弹窗文档按 `var scope:agentxx.plugin` 取值、工具行文档按
 `args.tool.name` 取值）。
+
+## 轮次 9：文档、kit、示例与清理
+
+提交：`插件界面: 生成上下文改用作用域, kit 与示例演示值写法`
+（共享库：`界面模型: 文本值可带值位置原文, 补值位置快捷构造`）
+
+- 共享库：
+  - 新增 `build::valueVar` / `valueText` / `valueBind` / `valueNode`（JSON 形态的值位置），
+    Dart 侧同名在 `src/value_build.dart`；`build.h` 自己包含 `utilxx_base/json.h`（之前靠包含顺序）；
+  - `TextValue.rawJson`：kit 交给 `text` 的 `{"var": …}` / `{"kind": …}` 原样保存并写回，
+    主程序求值时再换（`$bind` 仍由属性绑定记录）。没有这个字段时这些值在解析阶段就被丢掉，
+    所以它不只用于示例；
+  - `ui-schema.md` 与 CHANGELOG 同步；C++ 用例 +3（作用域 var、kit 传值对象、快捷构造），
+    Dart 用例 +5。
+- agentxx：
+  - 生成函数的上下文不再叫 `local`：就是作用域三段 `args` / `values` / `data`；
+    `UiScope` 去掉 `generationContext()`，三种界面的上下文构造改成直接取 `shared()`；
+  - kit 的 `ToolRow`、JS 引擎的上下文中继、`example_js` 都改成新结构；
+  - `example_plugin` 的弹窗演示 `$bind` / `var` / 插值 / `data` 四种写法；
+  - 文档：`plugins.md`（工具行、内容生成上下文、JS 示例）与 `ui-layer.md`（中英）同步。
+
+验证：`cxx_pluginxx_ui_tests` 100 个用例 0 失败；`dart test` 120 个用例通过；
+`agentxx_test client_plugins ui_kit boundaries tui_tool_header tui_ui_items`
+1811 条断言 0 失败。
 
 ## 遗留事项
 

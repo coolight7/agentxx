@@ -1045,9 +1045,9 @@ void PLUGINXX_CALL testUiGenerate(
 }
 
 /// 工具行内容的测试生成函数 (声明式写法)
-/// - 折叠头 (`local.part == "summary"`) 给一行文本的块
-/// - 展开体 (`local.part == "body"`) 给一块 Text (带这次调用的参数)
-/// 同时把收到的上下文顺序记进 [g_toolRowContexts], 供用例检查"只给声明过的广播 + local"。
+/// - 折叠头 (`values["scope:agentxx.part"] == "summary"`) 给一行文本的块
+/// - 展开体 (其余 part) 给一块 Text (带这次调用的参数)
+/// 同时把收到的上下文顺序记进 [g_toolRowContexts], 供用例检查"只给声明过的广播 + 作用域"。
 std::vector<std::string> g_toolRowContexts;
 
 void PLUGINXX_CALL testToolRowGenerate(
@@ -1071,14 +1071,19 @@ void PLUGINXX_CALL testToolRowGenerate(
     } catch (...) {
         parsed = utilxx_base::Json::object();
     }
-    const auto  localIt = parsed.find("local");
-    const auto* local   = (localIt != parsed.end() && localIt->is_object()) ? &*localIt : nullptr;
+    const auto  argsIt = parsed.find("args");
+    const auto* argsObj = (argsIt != parsed.end() && argsIt->is_object()) ? &*argsIt : nullptr;
+    const auto  valuesIt = parsed.find("values");
+    const auto* values
+        = (valuesIt != parsed.end() && valuesIt->is_object()) ? &*valuesIt : nullptr;
     std::string part;
     std::string args;
-    if (local != nullptr) {
-        part              = local->value("part", std::string{});
-        const auto toolIt = local->find("tool");
-        if (toolIt != local->end() && toolIt->is_object()) {
+    if (values != nullptr) {
+        part = values->value(std::string{"scope:agentxx.part"}, std::string{});
+    }
+    if (argsObj != nullptr) {
+        const auto toolIt = argsObj->find("tool");
+        if (toolIt != argsObj->end() && toolIt->is_object()) {
             args = toolIt->value("args", std::string{});
         }
     }
@@ -1132,7 +1137,7 @@ void PLUGINXX_CALL testToolRowBindGenerate(
     utilxx_base::Json block = utilxx_base::Json::object();
     block["kind"]          = "Text";
     block["text"]          = text;
-    // 第二块读工具调用数据: 文档里的 `args.tool` 就是这次调用的 `local.tool`
+    // 第二块读工具调用数据: 文档里的 `args.tool` 就是这次调用的数据
     utilxx_base::Json nameText  = utilxx_base::Json::object();
     nameText["$bind"]          = std::string{"args.tool.name"};
     utilxx_base::Json nameBlock = utilxx_base::Json::object();
@@ -6308,7 +6313,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             const std::string id      = "demo_tool_row";
             const std::string slot    = "tool";
             const std::string data    = R"({"tool":"demo_tool","displayName":"Demo"})";
-            const std::string deps    = "[]"; // 这次调用的数据全在 local.tool 里
+            const std::string deps    = "[]"; // 这次调用的数据全在 args.tool 里
 
             PluginxxUiEntrySpec entry{};
             entry.version     = 1;
@@ -6374,20 +6379,27 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     XX_TEST_EXPECT_EQ(hit->text, std::string{"summary line"});
                     XX_TEST_EXPECT_EQ(hit->plugin, std::string{"example_plugin"});
                 }
-                // 上下文 = 声明过的广播 + `local`（工具数据全在 `local.tool`）
+                // 上下文 = 声明过的广播 + 作用域（工具数据在 `args.tool`）
                 XX_TEST_EXPECT_EQ(g_toolRowContexts.size(), size_t{1});
                 if (!g_toolRowContexts.empty()) {
                     const auto ctx = utilxx_base::Json::parse(g_toolRowContexts.front());
-                    XX_TEST_EXPECT_TRUE(ctx.contains("local"));
-                    const auto local = ctx.find("local");
-                    XX_TEST_EXPECT_TRUE(local != ctx.end() && local->is_object());
-                    if (local != ctx.end() && local->is_object()) {
+                    XX_TEST_EXPECT_TRUE(ctx.contains("args"));
+                    XX_TEST_EXPECT_TRUE(ctx.contains("values"));
+                    XX_TEST_EXPECT_TRUE(ctx.contains("data"));
+                    XX_TEST_EXPECT_FALSE(ctx.contains("local"));
+                    const auto values = ctx.find("values");
+                    XX_TEST_EXPECT_TRUE(values != ctx.end() && values->is_object());
+                    if (values != ctx.end() && values->is_object()) {
                         XX_TEST_EXPECT_EQ(
-                            local->value("part", std::string{}),
+                            values->value(std::string{"scope:agentxx.part"}, std::string{}),
                             std::string{"summary"}
                         );
-                        // 工具名 / 参数 / 结果 / 宽度都在 `local.tool` 里
-                        XX_TEST_EXPECT_TRUE(local->contains("tool"));
+                    }
+                    const auto args = ctx.find("args");
+                    XX_TEST_EXPECT_TRUE(args != ctx.end() && args->is_object());
+                    if (args != ctx.end() && args->is_object()) {
+                        // 工具名 / 参数 / 结果 / 宽度都在 `args.tool` 里
+                        XX_TEST_EXPECT_TRUE(args->contains("tool"));
                     }
                     // 没有声明的广播不出现在上下文里
                     XX_TEST_EXPECT_FALSE(ctx.contains("agentxx.client.tool.name"));
@@ -6926,20 +6938,30 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 auto payload = utilxx_base::Json::parse(adapter->lastOverlayPayload());
                 XX_TEST_EXPECT_TRUE(payload.contains("blocks"));
                 if (payload.contains("blocks")) {
-                    XX_TEST_EXPECT_EQ(payload["blocks"].size(), size_t{3});
-                    // 绑定已按当前值求值; `local.data` 读的是插件给的常量
+                    XX_TEST_EXPECT_EQ(payload["blocks"].size(), size_t{5});
+                    // `$bind` 已按当前值求值
                     XX_TEST_EXPECT_EQ(
                         uiTextOf(payload["blocks"][1]),
                         std::string{"testing"}
                     );
+                    // `{"var": …}` 取作用域里的插件名
+                    XX_TEST_EXPECT_EQ(
+                        uiTextOf(payload["blocks"][2]),
+                        std::string{"example_plugin"}
+                    );
+                    // 字符串插值（带成员路径的作用域 id）
                     XX_TEST_EXPECT_TRUE(
-                        uiTextOf(payload["blocks"][2]).find("data 里的常量")
+                        uiTextOf(payload["blocks"][3]).find("弹窗 Example") != std::string::npos
+                    );
+                    // `data` 读的是插件给的常量
+                    XX_TEST_EXPECT_TRUE(
+                        uiTextOf(payload["blocks"][4]).find("data 里的常量")
                         != std::string::npos
                     );
                 }
             }
 
-            // 装饰: 展开体绑同一条广播, `local.data` 带这次调用的 id
+            // 装饰: 展开体绑同一条广播, `data` 带这次调用的 id
             mgr->postCommandInvocation("example_decor", R"({"toolCallId":"call_from_command"})");
             XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
                 auto reg = mgr->uiRegistrySnapshot();

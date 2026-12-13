@@ -35,47 +35,6 @@ std::string scopeKey(std::string_view name) {
     return key;
 }
 
-/// 生成函数的上下文对象（`local`）：只放有值的字段，与旧行为一致
-Json contextObject(
-    std::string_view            surface,
-    const std::string&          plugin,
-    const std::string&          id,
-    const std::string&          slot,
-    const std::string&          title,
-    bool                        hasOrder,
-    std::int32_t                order,
-    const std::string&          part,
-    const Json&                 tool,
-    const Json&                 data
-) {
-    Json out = Json::object();
-    if (surface.empty()) {
-        return out;
-    }
-    out["surface"] = std::string{surface};
-    out["plugin"]  = plugin;
-    if (!id.empty()) {
-        out["id"] = id;
-    }
-    if (!slot.empty()) {
-        out["slot"] = slot;
-    }
-    if (!title.empty()) {
-        out["title"] = title;
-    }
-    if (hasOrder) {
-        out["order"] = order;
-    }
-    if (!part.empty()) {
-        out["part"] = part;
-    }
-    if (!tool.is_null()) {
-        out["tool"] = tool;
-    }
-    out["data"] = data.is_null() ? Json::object() : data;
-    return out;
-}
-
 } // namespace
 
 UiScope UiScope::content(
@@ -97,18 +56,6 @@ UiScope UiScope::content(
     scope.shared_.values[scopeKey("slot")]    = slot;
     scope.shared_.values[scopeKey("title")]   = title;
     scope.shared_.values[scopeKey("order")]   = order;
-    scope.context_              = contextObject(
-        scope.surface_,
-        plugin,
-        id,
-        slot,
-        title,
-        true,
-        order,
-        {},
-        Json{},
-        data
-    );
     return scope;
 }
 
@@ -121,18 +68,6 @@ UiScope UiScope::overlay(std::string plugin, std::string title, utilxx_base::Jso
     scope.shared_.values[scopeKey("surface")] = scope.surface_;
     scope.shared_.values[scopeKey("plugin")]  = plugin;
     scope.shared_.values[scopeKey("title")]   = title;
-    scope.context_                            = contextObject(
-        scope.surface_,
-        plugin,
-        {},
-        {},
-        title,
-        false,
-        0,
-        {},
-        Json{},
-        data
-    );
     return scope;
 }
 
@@ -145,18 +80,6 @@ UiScope UiScope::decor(std::string plugin, std::string id, utilxx_base::Json dat
     scope.shared_.values[scopeKey("surface")] = scope.surface_;
     scope.shared_.values[scopeKey("plugin")]  = plugin;
     scope.shared_.values[scopeKey("id")]      = id;
-    scope.context_                            = contextObject(
-        scope.surface_,
-        plugin,
-        id,
-        {},
-        {},
-        false,
-        0,
-        {},
-        Json{},
-        data
-    );
     return scope;
 }
 
@@ -178,18 +101,6 @@ UiScope UiScope::tool(
     scope.shared_.values[scopeKey("plugin")]  = plugin;
     scope.shared_.values[scopeKey("id")]      = id;
     scope.shared_.values[scopeKey("part")]    = part;
-    scope.context_                            = contextObject(
-        scope.surface_,
-        plugin,
-        id,
-        {},
-        {},
-        false,
-        0,
-        part,
-        tool,
-        data
-    );
     return scope;
 }
 

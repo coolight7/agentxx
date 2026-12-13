@@ -1307,8 +1307,8 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
 1. **类型级工具行内容 (`agentxx.client.tool`)**：
    - 插件在 client 初始化时向 `agentxx.client.tool` 注册**一份声明项 + 一份内容**
      (`data_json` = `{"tool":"<工具名>","displayName":"<折叠头显示名>"}`); 生成函数每次拿到
-     的上下文是 `local` (`local.tool` = 名字 / 参数 / 结果 / 宽度 / 状态, `local.part` =
-     折叠还是展开), TUI 渲染该工具消息 (实时流式或历史回溯) 时统一生效。**工具行没有
+     的上下文与文档同一份作用域 (`args.tool` = 名字 / 参数 / 结果 / 宽度 / 状态，
+     `values["scope:agentxx.part"]` = 折叠还是展开), TUI 渲染该工具消息 (实时流式或历史回溯) 时统一生效。**工具行没有
      单独的回调注册接口**: 折叠头与展开体都出自这份内容 (`part = summary` 取纯文本首行,
      `body` 取 `blocks`)。
    - **生成结果里也能写绑定**：文档里的 `broadcasts` 与 `$bind` 在写入缓存前按 `args.tool`
@@ -1472,7 +1472,8 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
   - 注册时 `broadcasts`（名字 → 广播 id）：**生成输入**，值变化请插件重新生成，
     生成函数只在 `ctx` 里拿到这些名字的当前值（框架字段仍是 `deps_json`，装的是 id 数组）；
   - 文档里 `broadcasts`：**绑定用名字**，值变化只触发重算与重画，不重新生成。
-  - 生成上下文总有 `local`：`{surface:"content", plugin, id, slot, title, order, data}`。
+  - 生成上下文总有作用域三段：`args`（工具行的调用数据在 `args.tool`）、`values`（完整 id → 值，
+    包含 `scope:agentxx.surface/id/slot/title/order/part`）、`data`（插件给的常量数据）。
 - **表成员**（v3 追加，均在 `agentxx.client.ui` 末尾）：`register_ui_item` / `unregister_ui_item` /
   `list_ui_items`、`register_ui_content` / `unregister_ui_content` / `push_ui_content` / `list_ui_contents` /
   `update_ui_slot`、`define_ui_slot` / `undefine_ui_slot` / `list_ui_slots`
@@ -1486,7 +1487,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
     `co_await clientRegisterContentAsync(ctx, ContentSpec{.slot, .id, .title, .data, .broadcasts, .generate})`；
     工具行专用 `co_await clientRegisterToolRowAsync(ctx, 工具名, 显示名, ToolRowSpec{.summary, .body})`。
   - 内容"算"有两种：
-    1. **按广播算**：在 `generate` 里把主程序给的上下文（声明过的广播当前值 + `local`）变成文档
+    1. **按广播算**：在 `generate` 里把主程序给的上下文（声明过的广播当前值 + 作用域三段）变成文档
        （纯函数，别做耗时操作）；
     2. **只推不算**：`generate` 留空，状态由频道回调 / 网络线程更新，算好文档就
        `content->publish(doc)` —— `publish` 记住这一份，主程序之后来问生成函数时回的是这份拷贝，
@@ -1505,10 +1506,10 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
 - **工具行也是内容**（`agentxx.client.tool`）：一份内容 = 某个工具名的行渲染（例：`agentxx_websearch` 的 client 侧）。
   与上面三个插槽不同，它**不是同时只画一份** —— 每次工具调用各要一份：
   - 声明项的 `data` 给出 `{"tool":"<工具名>","displayName":"<折叠头显示名>"}`；
-  - 内容的生成函数每次拿到 `local` 作为上下文（声明过的广播另给在顶层）：
-    `local.tool.name` / `.args`（参数原文）/ `.result`（结果原文）/ `.width`（可用列数）/
-    `.state`（`running` / `finished` / `error`），`local.part` 是 `summary`（折叠头）或 `body`
-    （展开体）；工具行不再有六个 `agentxx.client.tool.*` 变量；
+  - 内容的生成函数每次拿到作用域三段（声明过的广播另给在顶层）：
+    `args.tool.name` / `.args`（参数原文）/ `.result`（结果原文）/ `.width`（可用列数）/
+    `.state`（`running` / `finished` / `error`），`values["scope:agentxx.part"]` 是 `summary`（折叠头）
+    或 `body`（展开体）；工具行不再有六个 `agentxx.client.tool.*` 变量；
   - 交回的文档里**折叠头取纯文本第一行**（`plainTextJson`），**展开体取 `blocks`** ——
     一个生成函数同时管两处；结果按（调用, 折叠/展开）各自缓存，多次调用不会互相覆盖；
     文档里的 `broadcasts` + `$bind` 会按 `args.tool` 求值一次（工具调用数据在
@@ -1601,7 +1602,7 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
   `payload` 是字符串或对象（`CUSTOM` 时就是界面文档 `{"broadcasts"?, "data"?, "blocks":[…]}`），
   `options` 是界面选项（尺寸 / 底栏 / 滚动 / 叠放），不参与求值；
   `updateToolDecor` 的 `decor` 支持 `{"title","summary","data","broadcasts","items"}`（见 §9.6 前的工具渲染一节）。
-    - 声明式界面（与 C++ 插件同一批表，都返回 `Promise<boolean>`）：`registerUiItem({slot, id, data, order})` / `unregisterUiItem(id)`、`registerUiContent({slot, id, title, depict, broadcasts, routes, order, generate})` / `unregisterUiContent(id)`、`pushUiContent(id, doc)`、`updateUiSlot(slot, ids?)`。**工具行内容就是 `slot: "tool"` 的声明项 + 内容**：`data` = `{tool, displayName}`，生成函数的 `ctx.local.tool` 是这次调用的数据（`name` / `args` / `result` / `width` / `state`），`ctx.local.part === "summary"` 时返回一行文字、否则返回界面文档
+    - 声明式界面（与 C++ 插件同一批表，都返回 `Promise<boolean>`）：`registerUiItem({slot, id, data, order})` / `unregisterUiItem(id)`、`registerUiContent({slot, id, title, depict, broadcasts, routes, order, generate})` / `unregisterUiContent(id)`、`pushUiContent(id, doc)`、`updateUiSlot(slot, ids?)`。**工具行内容就是 `slot: "tool"` 的声明项 + 内容**：`data` = `{tool, displayName}`，生成函数的 `ctx.args.tool` 是这次调用的数据（`name` / `args` / `result` / `width` / `state`），`ctx.values["scope:agentxx.part"] === "summary"` 时返回一行文字、否则返回界面文档
       ```js
       await agentxx.registerUiItem({
         slot: "tool",
@@ -1614,8 +1615,8 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
         // 注册表 = 生成输入（值变化请脚本重新生成）；文档里的表才是绑定用名字
         broadcasts: { st: "agentxx.client.state" },
         generate: (ctx) =>
-          ctx.local.part === "summary"
-            ? "greeting " + (ctx.local.tool.args || "")
+          ctx.values["scope:agentxx.part"] === "summary"
+            ? "greeting " + ((ctx.args.tool || {}).args || "")
             : {
                 blocks: [
                   { kind: "Text", text: "JS Hello" },

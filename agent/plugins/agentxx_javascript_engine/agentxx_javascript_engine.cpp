@@ -3246,7 +3246,7 @@ private:
         return mask == 0 ? PLUGINXX_CAPABILITY_PHASE_MASK_IMPL : mask;
     }
 
-    /// 生成上下文：把广播 id 作键的上下文换成脚本写的名字（`local` 原样保留）
+    /// 生成上下文：把广播 id 作键的上下文换成脚本写的名字（`args` / `values` / `data` 原样保留）
     ///
     /// 主程序只知道广播 id（框架的 `deps_json` 只收 id），脚本用 `{"名字": "广播 id"}`
     /// 写 `broadcasts`，所以这里按名字表换一次键。
@@ -3274,8 +3274,11 @@ private:
                     out[name]     = it != raw.end() ? *it : utilxx_base::Json{};
                 }
             }
-            if (const auto local = raw.find("local"); local != raw.end()) {
-                out["local"] = *local;
+            // 作用域三段原样带过去（文档与生成函数用同一份）
+            for (const char* key : {"args", "values", "data"}) {
+                if (const auto it = raw.find(key); it != raw.end()) {
+                    out[key] = *it;
+                }
             }
             return out.dump();
         } catch (...) {

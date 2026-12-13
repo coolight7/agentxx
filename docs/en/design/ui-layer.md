@@ -436,9 +436,9 @@ shared library), in three parts:
   `values["scope:agentxx.title"]`;
 - `data` has one source only: the JSON given by the plugin; it does not change during the life of the
   surface and does not trigger updates;
-- `local` is no longer a document variable: an entry in `broadcasts` is ignored with a warning and an
-  expression reading it gets null plus a hint (`ctx.local` of a generation function is a plugin API
-  argument, not a document variable; see [plugins.md](plugins.md) §9.1);
+- `local` is no longer a document variable and no longer appears in the generation context: an
+  entry in `broadcasts` is ignored with a warning and an expression reading it gets null plus a
+  hint; a generation function receives the same three scope parts `args` / `values` / `data`.
 - use a broadcast for anything that changes (region sizes come through `agentxx.client.regions`).
 
 ### 8.4 Expressions

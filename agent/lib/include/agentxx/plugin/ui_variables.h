@@ -74,8 +74,8 @@ private:
 
 /// 一份界面自己的信息（表达式里的作用域）
 ///
-/// 四个工厂对应四种界面；`shared()` 是求值用的作用域（`args` / `values` / `data`），
-/// `generationContext()` 是生成函数看到的 `local` 对象（与求值作用域分开，不参与文档求值）。
+/// 四个工厂对应四种界面；`shared()` 就是求值用的作用域（`args` / `values` / `data`），
+/// 生成函数的上下文也直接用它这三段。
 class UiScope {
 public:
 
@@ -104,14 +104,9 @@ public:
         utilxx_base::Json            data
     );
 
-    /// 求值作用域（文档里的 `scope:agentxx.*` 按它取值）
+    /// 求值作用域（文档里的 `scope:agentxx.*` 按它取值；生成函数的上下文也用它）
     const pluginxx::ui::UiScope& shared() const noexcept {
         return shared_;
-    }
-
-    /// 生成函数看到的这份界面的信息（上下文里的 `local` 对象）
-    const utilxx_base::Json& generationContext() const noexcept {
-        return context_;
     }
 
     std::string_view surface() const noexcept {
@@ -125,7 +120,6 @@ public:
 private:
 
     pluginxx::ui::UiScope shared_;
-    utilxx_base::Json     context_ = utilxx_base::Json::object();
     std::string           surface_;
 };
 

@@ -370,9 +370,9 @@ header.binds.push_back(
 - `$bind` 表达式里用三段名字：`data.song.title` / `args.tool.name` /
   `values["scope:agentxx.title"]`；
 - `data` 只有一个来源：插件给的 JSON；界面生命周期内不变，不触发更新；
-- `local` 不再是文档变量：写在 `broadcasts` 里会被忽略并记一条警告，写在表达式里取到 null
-  并记一条提示（生成函数的 `ctx.local` 是插件 API 的入参，不是文档变量，见
-  [plugins.md](plugins.md) §9.1）；
+- `local` 不再是文档变量、也不再出现在生成上下文里：写在 `broadcasts` 里会被忽略并记一条警告，
+  写在表达式里取到 null 并记一条提示；生成函数拿到的就是同一份作用域的三段
+  `args` / `values` / `data`。
 - 要随值变化的用广播（例如区域尺寸走 `agentxx.client.regions`）。
 
 ### 8.4 表达式
