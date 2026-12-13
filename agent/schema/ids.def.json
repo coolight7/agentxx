@@ -81,6 +81,14 @@
       "doc": ["客户端就绪 (client 侧发布, `cache: latest`)"]
     },
     {
+      "name": "SessionId",
+      "id": "agentxx.session.id",
+      "doc": [
+        "当前会话 id (client 侧发布, `cache: latest`): 值就是会话 id 字符串",
+        "界面绑定写 `{\"var\": \"session.id\"}`（字段表里把短名映射到本 id）"
+      ]
+    },
+    {
       "name": "ClientState",
       "id": "agentxx.client.state",
       "doc": [

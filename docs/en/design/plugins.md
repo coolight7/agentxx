@@ -427,10 +427,10 @@ tables (`agentxx.client.*`). Client events are broadcast channels now — the ol
 | `agentxx_client_keybind` | 1 | Global keybind register/unregister/list (normalization and priority: §9.6 in the Chinese doc). |
 
 Client channels declared by the host at startup (subscribe directly, no `declare_broadcast`
-needed): `agentxx.client.ready`, `agentxx.client.state`, `agentxx.client.session_switch`,
-`agentxx.client.regions`, `agentxx.client.user_input`, `agentxx.client.delta`,
-`agentxx.client.turn_end`, and `agentxx.client.plugin.<plugin name>.<event>` for cross-side plugin
-data.
+needed): `agentxx.session.id`, `agentxx.client.ready`, `agentxx.client.state`,
+`agentxx.client.session_switch`, `agentxx.client.regions`, `agentxx.client.user_input`,
+`agentxx.client.delta`, `agentxx.client.turn_end`, and
+`agentxx.client.plugin.<plugin name>.<event>` for cross-side plugin data.
 
 Status items, sidebar panels, Info sections and tool rows are all **a declaration item plus
 content** (`register_ui_item` / `register_ui_content`, slots `status` / `panel` / `info` / `tool`).

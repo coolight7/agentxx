@@ -1001,6 +1001,12 @@ public:
     /// 会话状态广播的载荷 (`{sessionId, connState, startupProgress}`)
     utilxx_base::Json sessionStateJson() const;
 
+    /// 发布当前会话 id 的值广播 (`agentxx.session.id`)
+    ///
+    /// `agentxx.client.state` 里的 `sessionId` 是给订阅方看变化的，这个频道是给界面绑定
+    /// 直接取值的（值就是 id 字符串，不再包一层对象）。
+    void publishSessionIdValue();
+
     /// 把区域尺寸与可见性当前状态发布成 `agentxx.client.regions`（投回 io 线程）
     ///
     /// 同名广播也是旧插件读取尺寸的途径；存储仍归 `regionSizes_` / `regionVisibility_`，

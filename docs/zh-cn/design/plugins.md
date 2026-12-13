@@ -983,6 +983,7 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自�
 
 | 频道 | cache | 载荷 |
 |------|-------|------|
+| `agentxx.session.id` | latest | 当前会话 id 字符串（界面绑定直接取，不再包一层对象） |
 | `agentxx.client.ready` | latest | `{"interfaces":[...],"sessionId":"…"}` |
 | `agentxx.client.state` | latest | `{"sessionId","connState","startupProgress"}` |
 | `agentxx.client.session_switch` | latest | `{"sessionId"}` |
@@ -1466,7 +1467,8 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
   - `info` (`agentxx.client.info`)：Info 栏段落；`data_json` = `{"title":"…"}`
   - 插件也可以自己声明插槽（`define_ui_slot`，id 必须是 `plugin.<自己>.ui.<名字>`，kind 仅 `insert` / `replace`），
     别家插件就能往里放内容
-- **广播**：内置两条 `agentxx.client.state`（`{"sessionId","connState","startupProgress"}`）与
+- **广播**：内置三条 `agentxx.session.id`（当前会话 id 字符串）、
+  `agentxx.client.state`（`{"sessionId","connState","startupProgress"}`）与
   `agentxx.client.regions`（`{"regions":[{"id","w","h","visible"}]}`），外加 client 插件自己发布
   的广播与 agent 端转发过来的广播。内容分两张表（见 ui-layer.md §8）：
   - 注册时 `broadcasts`（名字 → 广播 id）：**生成输入**，值变化请插件重新生成，

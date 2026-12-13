@@ -374,6 +374,7 @@ ClientPluginManager::ClientPluginManager(asio::any_io_executor ex, size_t worker
     // 会话状态与区域尺寸先发一次初值: 绑定 / 生成函数一上线就读到当前值,
     // 不用等第一次变化（广播不重放）。构造期间没有 shared_from_this，这里直接发。
     publishClientChannel(broadcasts::ClientState, sessionStateJson().dump());
+    publishSessionIdValue();
     publishClientChannel(broadcasts::ClientRegions, regionBroadcastJson());
     // 工作池与插件执行线程: 构造即起 (没有 client 插件也建有), 与 agent 侧同一模型
     const size_t workers = workerThreads == 0 ? kDefaultWorkerThreads : workerThreads;
@@ -1817,6 +1818,7 @@ void ClientPluginManager::onReady() {
     publishClientChannel(broadcasts::ClientReady, j.dump());
     // 会话状态 (@see onConnStateChanged) 与 ready 同步发一次, 绑定不必等到第一次变化
     publishClientChannel(broadcasts::ClientState, sessionStateJson().dump());
+    publishSessionIdValue();
     // 三期6: 向服务端上报本 client 支持的接口集 (client 端主程序约定主题,
     // 镜像 server_plugins; 服务端存储并经事件总线发布, agent 侧插件订阅
     // `agentxx.client.host.client_interfaces` 据此自适应 —— 如 emit_message_tip
@@ -1836,6 +1838,7 @@ void ClientPluginManager::onConnStateChanged(std::string_view state, std::string
     connState_           = std::string{state};
     startupProgress_     = std::string{progress};
     publishClientChannel(broadcasts::ClientState, sessionStateJson().dump());
+    publishSessionIdValue();
 }
 
 utilxx_base::Json ClientPluginManager::sessionStateJson() const {
@@ -1844,6 +1847,10 @@ utilxx_base::Json ClientPluginManager::sessionStateJson() const {
     j["connState"]       = connState_;
     j["startupProgress"] = startupProgress_;
     return j;
+}
+
+void ClientPluginManager::publishSessionIdValue() {
+    publishClientChannel(broadcasts::SessionId, utilxx_base::Json(sessionId_).dump());
 }
 
 void ClientPluginManager::onUserInput(std::string_view sessionId, std::string_view text) {
@@ -1878,6 +1885,7 @@ void ClientPluginManager::onSessionSwitched(std::string_view sessionId) {
     j["sessionId"]      = sessionId_;
     publishClientChannel(broadcasts::ClientSessionSwitch, j.dump());
     publishClientChannel(broadcasts::ClientState, sessionStateJson().dump());
+    publishSessionIdValue();
 }
 
 void ClientPluginManager::onPluginData(const agentxx::agent::WirePluginData& data) {

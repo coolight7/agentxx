@@ -31,6 +31,10 @@ inline constexpr std::string_view AgentClientAttached = "agentxx.agent.host.clie
 /// 客户端就绪 (client 侧发布, `cache: latest`)
 inline constexpr std::string_view ClientReady = "agentxx.client.ready";
 
+/// 当前会话 id (client 侧发布, `cache: latest`): 值就是会话 id 字符串
+/// 界面绑定写 `{"var": "session.id"}`（字段表里把短名映射到本 id）
+inline constexpr std::string_view SessionId = "agentxx.session.id";
+
 /// 客户端会话状态 (client 侧发布, `cache: latest`): `{sessionId, connState, startupProgress}`
 /// 界面绑定用 `state.sessionId` / `state.connState` 写字
 inline constexpr std::string_view ClientState = "agentxx.client.state";
