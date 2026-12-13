@@ -21,7 +21,8 @@
 - [x] 轮次 3（musicxx 与音乐应用）：界面变量改成广播频道、声明由定义文件生成、
       应用改成"状态变化 → 算一遍 → 发布"、读取只读频道缓存 —— 见下一步记录
 - [ ] 轮次 3（agentxx 侧）：`agentxx.*` 变量 id 与发布点、共享库的广播读取器统一
-- [ ] 轮次 6：每帧值与动画
+- [ ] 轮次 6：每帧值与动画（共享库模型已完成：`AttrNode` / `Item::valueNodes` /
+      `hasPerFrameValues` / `nodeOf`，节点解析与求值待做）
 - [ ] 轮次 7：内容运行时
 - [ ] 轮次 9（musicxx 侧）：musicxx 的 kit 与示例插件
 
@@ -195,6 +196,25 @@
 id 常量与定义同源）；`tools/build_native.ps1` 通过；`flutter analyze` 无问题。
 应用仓库：`test/modules/search_plugin_type_test.dart` 19 个与 `page_background_test.dart`
 21 个用例通过；`flutter analyze` 只剩仓库原有的 1 条 info。
+
+## 轮次 6（第一段）：每帧值的模型
+
+提交（共享库）：`界面模型: 每帧值记进 Item, 补 hasPerFrameValues 与 nodeOf`；
+两个仓库的子模块指针一起升。
+
+- `item.h`：新增 `AttrNode{attr, nodeJson}` 与 `Item::valueNodes`（与 `binds` 平行）。
+  **名字不叫 `nodes`**：`Item::nodes` 已经是 `Tree` 的子节点列表，不能重名。
+- `parse.cpp`：值位置写成 `{"kind": …}` 节点时，把节点原文记进 `valueNodes`，字段保留字面量
+  或默认值；第一版支持的位置是 `value/text/color/visible/width/height/size/gap/opacity/blur`。
+  `sizeValueOf` / `edgesOf` 遇到节点对象不再当非法值告警。`dump` 原样写回，往返不丢。
+- `value.cpp`：`hasPerFrameValues(item)`（含子块）、`hasPerFrameValues(blocks)`、
+  `nodeOf(item, attr)`。引用收集本就能认节点里的 `source`（`walkNode`），不用改。
+- 测试：两个用例（节点存原文/字段保持默认/往返稳定；子块里的节点也算、尺寸位置不告警）；
+  `cxx_pluginxx_ui_tests` 102 个用例 0 失败。
+- musicxx 侧：子模块升级 + `tools/build_native.ps1` 通过 + `flutter test` 72 个用例通过。
+
+未做：节点解析与求值（19 个节点）、agentxx 的帧驱动与 `hasUiAnimation` 接入、
+与 Dart 共用 `fixtures/value-nodes/*.json` 的时间序列对照。
 
 ## 遗留事项
 
