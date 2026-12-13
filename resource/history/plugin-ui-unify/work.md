@@ -20,7 +20,8 @@
       `MusicxxPluginUIContent` 读新名（旧名留读别名）、文档词表改用 `inputs` / `subtitle`
 - [x] 轮次 3（musicxx 与音乐应用）：界面变量改成广播频道、声明由定义文件生成、
       应用改成"状态变化 → 算一遍 → 发布"、读取只读频道缓存 —— 见下一步记录
-- [ ] 轮次 3（agentxx 侧）：`agentxx.*` 变量 id 与发布点、共享库的广播读取器统一
+- [ ] 轮次 3（agentxx 侧）：`agentxx.session.id` 已加（值广播 + 文档）；模型 / 主题两个变量、
+      共享库的广播读取器统一未做
 - [x] 轮次 6（共享库 + agentxx 的动画判断）：每帧值的模型与 19 个节点、共用夹具、
       `hasUiAnimation` 看每帧节点
 - [ ] 轮次 6（剩）：agentxx 的帧驱动（真的每帧求值并画出来）
@@ -252,6 +253,22 @@ id 常量与定义同源）；`tools/build_native.ps1` 通过；`flutter analyze
 
 未做：`ContentRuntime`（激活、订阅计数、串行重生成、`rev`、记忆化、嵌套与循环保护）
 与 agentxx 内容部分的接入；`fixtures/content-runtime-*.json` 两份实现共用的用例。
+
+## 轮次 3（agentxx 侧，第一段）：会话 id 的值广播
+
+提交：`插件界面: 补会话 id 的值广播`。
+
+- `agent/schema/ids.def.json` 加 `SessionId = "agentxx.session.id"`，
+  `dart run agent/tool/gen_ids.dart` 重新生成 `agentxx_broadcast_ids.h`（`--check` 通过）；
+- `ClientPluginManager::publishSessionIdValue()`：在发布 `agentxx.client.state` 的四处（就绪 /
+  连接状态变化 / 会话切换）同时发一次值广播，载荷就是会话 id 字符串；
+- 文档：`plugins.md` 的频道表与广播段落（中英）补上这条。
+
+验证：`windows_debug_build.bat` 通过；`client_plugins` 1127 条、`boundaries` 22 条断言 0 失败；
+`gen_ids --check` 与声明一致。
+
+未做：`agentxx.model.name` / `agentxx.ui.theme`（需要把模型与主题从 agent / TUI 接到 client
+管理器）、共享库的广播读取器收成一个实现、绑这条频道的插件级用例。
 
 ## 遗留事项
 
