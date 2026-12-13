@@ -42,6 +42,8 @@ struct UiContentKey {
     uint64_t uiVersion = 0;
     /// 客户端插件注册表快照 (决定按钮是否可点、动作归属; 快照按写时复制替换)
     const void* registry = nullptr;
+    /// 每帧值的帧序号 (内容里有每帧节点时由调用方每帧推进, 否则保持 0)
+    uint64_t frame = 0;
 
     bool operator==(const UiContentKey& other) const = default;
 };

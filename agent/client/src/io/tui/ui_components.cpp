@@ -4,6 +4,7 @@
 #include "agentxx-client/io/tui/framework/tui_i18n.h"
 #include "agentxx-client/io/tui/markdown_block.h"
 #include "agentxx-client/io/tui/text_layout.h"
+#include "agentxx-client/io/tui/ui_value_runtime.h"
 #include "fmt/format.h"
 #include "ftxui/screen/terminal.hpp"
 #include "markdown/state_diagram.hpp"
@@ -2650,7 +2651,8 @@ const pluginxx::ui::Capabilities& tuiUiCapabilities() {
         out.gap     = pluginxx::ui::gen::kDefaultGap;
         out.percent = true; // 终端可按可用宽度算比例
         out.aspect  = true; // 按字符宽高比近似 (见 SizedBox)
-        // 值写法: 只做构建期求值（`var` / `$bind` / 插值），不求每帧节点
+        // 值写法: 构建期求值（`var` / `$bind` / 插值）, 每帧节点由渲染前的
+        // `UiValueRuntime` 求值写回字段（见 ui_value_runtime.h）
         out.bind                  = true;
         out.values.var            = true;
         out.values.bind           = true;
@@ -3073,7 +3075,9 @@ void renderItems(
 ) {
     // 按本客户端能力适配 (适配结果只含本客户端支持的组件; 已经适配过的内容再过
     // 一次是幂等的)
-    const auto adapted = adaptItems(items);
+    auto adapted = adaptItems(items);
+    // 每帧值: 把这一帧算出的值写回适配后的副本（写回是必须的，渲染层只看字段）
+    uiValueRuntime().applyFrame(adapted, uiFrameNowMs());
     for (size_t i = 0; i < adapted.size(); ++i) {
         // 文本 + 按钮的隐式同行合并: 面板/Info 段落常用 `Text` + `Button` 表达
         // "前缀 + 按钮" (按钮渲染在文本之后), 此处保持该外观, 各接入点行为一致

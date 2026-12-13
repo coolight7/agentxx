@@ -499,6 +499,16 @@ public:
     /// 缓存项持有元素与渲染器, 元素生命周期与缓存项一致。
     UiContentCache uiContentCache_;
 
+    /// 内容里有没有每帧值 (内容键 → 上次构建时发现的标记)
+    ///
+    /// 有每帧值的内容不能一直复用上一次的元素，否则值定格在第一帧；缓存键里带上
+    /// 帧序号 ([pluginContentFrameSerial_]) 让它每帧重建。没有每帧值的内容仍然复用，
+    /// 加载动画不靠重建 (见 `SpinnerGlyphNode` 绘制阶段取帧)。
+    std::map<std::string, bool> pluginContentFrameValues_;
+
+    /// 每帧值的帧序号 (有每帧值的内容每帧 +1, 让缓存键变化)
+    uint64_t pluginContentFrameSerial_ = 0;
+
     /// 界面版本 (见 [touchUiContentVersion]): 主题 / 语言 / 折叠展开状态变化时 +1
     uint64_t uiContentVersion_ = 0;
 

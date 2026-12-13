@@ -15,6 +15,7 @@
 #include "agentxx-client/io/tui/scrollable.h"
 #include "agentxx-client/io/tui/tui_theme.h"
 #include "agentxx-client/io/tui/ui_components.h"
+#include "agentxx-client/io/tui/ui_value_runtime.h"
 #include "ftxui/component/event.hpp"
 #include "ftxui/dom/elements.hpp"
 #include "ftxui/screen/screen.hpp"
@@ -1574,6 +1575,66 @@ TestResult testTuiUiItems() {
         XX_TEST_EXPECT_EQ(cache.buildCount("panel"), uint64_t{0});
         cache.get("panel", key, build);
         XX_TEST_EXPECT_EQ(builds, 8);
+    }
+
+    // ---------------- 每帧值: 绘制前求值 ----------------
+    {
+        // `tween` 按时间推进、`repeat: loop` 循环回起点 (时间由调用方给，不依赖真实时钟)
+        agentxx::client::UiValueRuntime rt;
+        auto items = pluginxx::ui::parseBlocks(Json::parse(
+            R"([{"kind":"Progress","value":{"kind":"tween","durationMs":1000,
+                 "from":0,"to":100,"repeat":"loop"}}])"
+        ));
+        XX_TEST_EXPECT_EQ(items.size(), size_t{1});
+        XX_TEST_EXPECT_EQ(items[0].valueNodes.size(), size_t{1});
+        rt.applyFrame(items, 0);
+        XX_TEST_EXPECT_EQ(items[0].value, 0.0);
+        rt.applyFrame(items, 500);
+        XX_TEST_EXPECT_TRUE(std::abs(items[0].value - 50.0) < 0.5);
+        rt.applyFrame(items, 1000);
+        XX_TEST_EXPECT_EQ(items[0].value, 0.0);
+    }
+    {
+        // 每帧值写在子块里也算; 开关按 0 / 1 处理
+        agentxx::client::UiValueRuntime rt;
+        auto items = pluginxx::ui::parseBlocks(Json::parse(
+            R"([{"kind":"Column","children":[
+                 {"kind":"Text","text":"隐藏","visible":{"kind":"const","value":0}}]}])"
+        ));
+        XX_TEST_EXPECT_EQ(items[0].children.size(), size_t{1});
+        XX_TEST_EXPECT_TRUE(items[0].children[0].visible); // 未求值前按声明的默认值
+        rt.applyFrame(items, 0);
+        XX_TEST_EXPECT_TRUE(!items[0].children[0].visible);
+    }
+    {
+        // `smooth` 按帧间隔追目标: 目标走了一半时输出在起点与目标之间
+        agentxx::client::UiValueRuntime rt;
+        auto items = pluginxx::ui::parseBlocks(Json::parse(
+            R"([{"kind":"Progress","value":{"kind":"smooth","ms":100,
+                 "of":{"kind":"tween","durationMs":1000,"from":0,"to":100}}}])"
+        ));
+        rt.applyFrame(items, 0);
+        XX_TEST_EXPECT_EQ(items[0].value, 0.0);
+        rt.applyFrame(items, 500);
+        XX_TEST_EXPECT_TRUE(items[0].value > 0.0);
+        XX_TEST_EXPECT_TRUE(items[0].value < 50.0);
+    }
+    {
+        // 文本节点把 `TextValue::rawJson` 的原文换成算出的值: 画面上不能出现节点原文
+        auto text = renderToText(renderJson(
+            R"([{"kind":"Text","text":{"kind":"const","value":"节点文本"}}])", ctxFor(40)
+        ));
+        XX_TEST_EXPECT_TRUE(screenHas(text, "节点文本"));
+        XX_TEST_EXPECT_TRUE(!screenHas(text, "\"kind\""));
+    }
+    {
+        // 非法节点: 告警一次，文本位置不把节点原文画出来，其余块照常
+        auto text = renderToText(renderJson(
+            R"([{"kind":"Text","text":{"kind":"smooth"}},{"kind":"Text","text":"after"}])",
+            ctxFor(40)
+        ));
+        XX_TEST_EXPECT_TRUE(screenHas(text, "after"));
+        XX_TEST_EXPECT_TRUE(!screenHas(text, "smooth"));
     }
 
     return TestResult{g_tui_ui_items_passed, g_tui_ui_items_failed};

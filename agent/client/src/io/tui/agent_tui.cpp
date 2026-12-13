@@ -21,6 +21,7 @@
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/middlewares/permission.h"
 #include "agentxx/util/exception.h"
+#include "pluginxx/ui/value.h"
 #include "asio/as_tuple.hpp"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -361,6 +362,7 @@ void TUIClientAgentIO::removePluginPanelTab(const std::string& id) {
     sidebar_->removeTab(id);
     // 内容已不存在: 连同它的渲染缓存一起释放 (元素与 markdown 渲染器)
     uiContentCache_.erase(std::string{agentxx::plugin::kClientUiSlotPanel} + "|" + id);
+    pluginContentFrameValues_.erase(std::string{agentxx::plugin::kClientUiSlotPanel} + "|" + id);
     postRedraw();
 }
 
@@ -381,10 +383,17 @@ const UiContentRender& TUIClientAgentIO::pluginContentRender(
     // 下一帧就要按新状态重建 (控件值由主程序维护, 内容版本不会因此变化)
     const auto formIt  = pluginForms_.find(content.id);
     inputs.formVersion = (formIt == pluginForms_.end()) ? 0 : formIt->second.state.version;
+    // 有每帧值的内容每帧重建一次: 否则值定格在构建时的那一帧
+    const auto framesIt = pluginContentFrameValues_.find(contentKey);
+    if (framesIt != pluginContentFrameValues_.end() && framesIt->second) {
+        inputs.frame = ++pluginContentFrameSerial_;
+    }
 
     return uiContentCache_.get(contentKey, inputs, [&](UiContentRender& out) {
         // 表单状态: 按最新描述初始化并保留用户已编辑的值 (含控件状态清理)
         auto& form = formFor(content.id, content.plugin, pluginxx::ui::parseBlocks(content.parsed));
+        // 记下这份内容要不要每帧重建 (下一次求缓存键时用)
+        pluginContentFrameValues_[contentKey] = pluginxx::ui::hasPerFrameValues(form.items);
 
         agentxx::client::UiRenderCtx rc;
         rc.theme            = &theme_;
