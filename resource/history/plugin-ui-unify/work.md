@@ -24,7 +24,8 @@
 - [x] 轮次 6（共享库 + agentxx 的动画判断）：每帧值的模型与 19 个节点、共用夹具、
       `hasUiAnimation` 看每帧节点
 - [ ] 轮次 6（剩）：agentxx 的帧驱动（真的每帧求值并画出来）
-- [ ] 轮次 7：内容运行时
+- [ ] 轮次 7：内容运行时（第一步：`uiSlotNestable` / `uiSlotSingle` 已加；
+      `ContentRuntime` 未做）
 - [ ] 轮次 9（musicxx 侧）：musicxx 的 kit 与示例插件
 
 ## 共享库（`cxx_pluginxx_ui`）
@@ -238,6 +239,19 @@ id 常量与定义同源）；`tools/build_native.ps1` 通过；`flutter analyze
 
 未做：agentxx 帧驱动（拿 `ValueProgram` 每帧求值并交给渲染层）、TUI 的 `expressions: false`
 降级路径实测、musicxx / GUI 的节点演示。
+
+## 轮次 7（第一段）：槽位规则函数
+
+提交（`cxx_pluginxx`）：`槽位: 补可嵌套与只画一份两个纯函数`。
+
+- `uiSlotNestable(kind)`：只有 `insert` / `replace` 能被 `UISlot` 嵌进界面；
+- `uiSlotSingle(kind)`：`replace` / `selectable` / `pageBackground` / `page` / `overlay`
+  是"同一时刻只画一份"，`insert` 每份都画，`item` 只是数据。
+  两个函数与 Dart 的 `SlotSpec.nestable` 与 `ContentHub.contentsOf` 的取舍一致。
+- musicxx：子模块升级 + `tools/build_native.ps1` 通过 + `flutter test` 72 个用例通过。
+
+未做：`ContentRuntime`（激活、订阅计数、串行重生成、`rev`、记忆化、嵌套与循环保护）
+与 agentxx 内容部分的接入；`fixtures/content-runtime-*.json` 两份实现共用的用例。
 
 ## 遗留事项
 
