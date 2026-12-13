@@ -54,6 +54,53 @@ pkg-config --version
 | `AGENTXX_BUILD_PARALLEL=N` | Number of parallel compilation jobs (default: 4) |
 | `AGENTXX_ENABLE_HYPERSCAN=OFF` | Passed to CMake to disable Hyperscan; ragel is no longer required |
 
+### Building only part of it
+
+With no argument the script does a full build (build → install → copy `exec` into
+`windows-debug-output/`). To build only a part, put the target name after the script:
+
+```bat
+rem library only
+agent\script\windows_debug_build.bat agentxx_lib_repo
+
+rem library and tests
+agent\script\windows_debug_build.bat agentxx_test_repo
+
+rem library and client
+agent\script\windows_debug_build.bat agentxx_client_repo
+
+rem add --install / --copy when they are wanted
+agent\script\windows_debug_build.bat agentxx_test_repo --install --copy
+```
+
+- With a target named, install and copy stay off by default: install needs every install
+  rule's file to exist, and copying only a part of the artifacts into `exec` mixes old
+  and new programs.
+- These three targets still go through the top-level `ExternalProject`: every build
+  re-runs cmake configure and install for about 40 dependency projects (measured: a
+  library-only target with nothing changed still takes about 35 minutes).
+
+Use `--quick` when the question is only "does it compile" / "do the tests pass": it calls
+the nested projects in the build directory directly and skips the repeated configure of
+those 40 dependency projects.
+
+```bat
+agent\script\windows_debug_build.bat --quick          rem library + tests (default)
+agent\script\windows_debug_build.bat --quick lib      rem library only
+agent\script\windows_debug_build.bat --quick client   rem library + client
+agent\script\windows_debug_build.bat --quick all      rem library + tests + client
+```
+
+- The order is fixed: build the library, install it (tests and client compile against
+  the headers and import libraries in the install prefix), build the named projects,
+  then install the test program and the test support plugins into `exec/`;
+- it needs a build directory that a normal build already configured (the nested projects
+  are created by the top-level build);
+- measured with nothing changed: about 15 seconds for the library, about 20 seconds for
+  library + tests.
+
+Run one full build before committing; `--quick` is for checking while editing code.
+
 ## Manual Compilation
 
 ### Compiling Boost

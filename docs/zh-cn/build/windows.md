@@ -62,6 +62,47 @@ pkg-config --version
 | `AGENTXX_ENABLE_MIMALLOC=ON` | 打开 mimalloc 内存分配器 (**默认 OFF**, 用 CRT 分配器; 长上下文常驻内存代价见 benchmark.md 第 10、12 节) |
 | `AGENTXX_MIMALLOC_LINK=SHARED` | 仅 mimalloc 打开时生效: 传给 cmake 改为动态链接 mimalloc (默认 `STATIC`) |
 
+### 只编一部分
+
+脚本不带参数时是全量编译 (编译 → 安装 → 把 `exec` 拷到 `windows-debug-output/`)。
+要只编其中一部分时把目标名写在后面:
+
+```bat
+rem 只编库
+agent\script\windows_debug_build.bat agentxx_lib_repo
+
+rem 只编库与测试
+agent\script\windows_debug_build.bat agentxx_test_repo
+
+rem 只编库与客户端
+agent\script\windows_debug_build.bat agentxx_client_repo
+
+rem 需要安装与拷贝时显式加上
+agent\script\windows_debug_build.bat agentxx_test_repo --install --copy
+```
+
+- 指定目标时默认不安装、不拷贝: 安装要求每条安装规则的文件都存在, 而只把一部分
+  产物拷进 `exec` 会让新旧程序混在一起。
+- 这三个目标仍然经过顶层 `ExternalProject`: 每次构建都会重跑约 40 个依赖工程的
+  cmake 配置与安装 (实测只点名库目标、无任何改动也要约 35 分钟)。
+
+只想确认"能编译"、"测试通过"时用 `--quick`: 它直接调用构建目录里的内层工程,
+跳过上面那 40 个依赖工程的重复配置。
+
+```bat
+agent\script\windows_debug_build.bat --quick          rem 库 + 测试 (默认)
+agent\script\windows_debug_build.bat --quick lib      rem 只编库
+agent\script\windows_debug_build.bat --quick client   rem 库 + 客户端
+agent\script\windows_debug_build.bat --quick all      rem 库 + 测试 + 客户端
+```
+
+- 顺序固定: 先编库, 安装库 (测试与客户端用安装前缀里的头文件与导入库), 再编点名的工程,
+  最后把测试程序与测试用插件装进 `exec/`;
+- 要求构建目录已经用普通构建配置过一次 (内层工程由顶层构建创建);
+- 实测无改动时: 库约 15 秒, 库 + 测试约 20 秒。
+
+协作者请在提交前用全量构建确认一次, `--quick` 只用于改代码过程中的快速检查。
+
 ## 内存分配器 (mimalloc)
 
 默认使用系统分配器 (CRT), 可选 [mimalloc](https://github.com/microsoft/mimalloc) 接管最终程序的

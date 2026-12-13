@@ -205,6 +205,9 @@ agent/script/cross_android_release_build.sh
 ```
 
 - build 目录：`agent/build/{linux,windows,macos}-{debug,release}`、`agent/build/android-release`。
+- Windows 上改代码过程中只想确认"能编译"、"测试通过"时用
+  `agent/script/windows_debug_build.bat --quick`（直接编构建目录里的内层工程，跳过依赖工程的
+  重复配置；无改动时库约 15 秒、库加测试约 20 秒）。提交前仍然跑一次完整构建。
 - 平时跑 debug 即可；Release 默认开 LTO，细节见各平台构建文档。
 - Windows 并行度默认 `NUMBER_OF_PROCESSORS`，可用 `AGENTXX_BUILD_PARALLEL` 覆盖。
 
