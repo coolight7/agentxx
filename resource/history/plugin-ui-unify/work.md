@@ -270,7 +270,101 @@ id 常量与定义同源）；`tools/build_native.ps1` 通过；`flutter analyze
 未做：`agentxx.model.name` / `agentxx.ui.theme`（需要把模型与主题从 agent / TUI 接到 client
 管理器）、共享库的广播读取器收成一个实现、绑这条频道的插件级用例。
 
+## 轮次 6（第三段）：终端每帧值求值
+
+提交：`界面: 终端绘制前求值每帧节点`；文档：`文档: 终端每帧值的求值方式与 source 的取值说明`。
+
+- 新增 `agent/client/{include,src}/agentxx-client/io/tui/ui_value_runtime.{h,cpp}`：
+  - `UiValueRuntime::applyFrame(items, nowMs)`：收集块树（含子块 / 列表头尾 / 工具条 /
+    列表项自定义内容），把 `Item::valueNodes` 的每个节点解析一次（按 `属性名@节点原文` 缓存），
+    之后每帧只求值，结果写回 `value/text/color/visible/width/height/size/gap/opacity/blur`；
+  - 时间基准按节点第一次出现算（重画不会让动画从头开始），`smooth` 的上一次输出存在缓存里；
+  - 节点 10 秒没出现就丢掉，同时保留上限 512 个；无效节点记一条告警，文本位置清空
+    （否则 `TextValue::rawJson` 会把节点原文画出来）；
+  - `source` 节点在终端取不到值（客户端没有广播缓存），按节点自己的 `fallback` 算。
+- `renderItems` 在适配后的副本上调用它：所有画插件界面的地方（弹窗、状态栏、消息装饰、
+  面板 / Info）都自动生效，渲染代码不需要知道节点。
+- 侧边栏内容有渲染缓存：`UiContentKey` 加 `frame`，内容里有每帧值时每帧重建一次
+  （`agent_tui.cpp` 构建时用 `hasPerFrameValues` 记标记），否则值会定格在第一帧。
+- 测试：`tui_ui_items` 新增四组（`tween` 按时间推进与循环、子块里的开关、`smooth` 追目标、
+  节点文本写回与非法节点降级），333 条断言 0 失败。
+- 文档：`tui.md` §1.4、`ui-layer.md`（中英）§4 补每帧值的求值方式与 `source` 的限制。
+
+## 轮次 7（第二段）：内容运行时（共享库）
+
+提交（共享库）：`内容运行时: 注册激活订阅与串行请求的共用实现`；两个仓库子模块指针一起升。
+
+- 新增 `include/pluginxx/ui/runtime.h` + `src/runtime.cpp`：
+  - `ContentRegistration` / `ContentEntry` / `ContentRequest` / `ContentChange`（五种变化）
+    与 Dart 侧 `content_hub.dart` 同名同义；`SlotInfo` 由主程序回答位置的形态；
+  - `ContentVariableReader`（取值 + 订阅，运行时自己记计数）、`ContentPipeline`（结果 → 文档）
+    与默认实现 `DefaultContentPipeline`（先换值位置再解析，输入值按完整 id 优先）；
+  - `ContentRuntime`：注册 / 激活（深度、循环、能不能嵌）/ 取消激活、订阅计数、
+    串行请求（进行中的请求只保留最新一份输入，结果回来后补发）、`rev`（晚到丢弃、
+    相同版本不重复通知）、失败保留上一次内容、按 `(rev, 输入值)` 记忆化、
+    `replace` / `selectable` / `pageBackground` 的取舍、`onlyIds`、位置监听；
+  - `ExprValue::toJson()`：作用域值取出来要变成 JSON 时用。
+- 测试：`tests/test_runtime.cpp` 13 个用例（激活订阅请求、串行补发、相同输入不重复请求、
+  过期结果、失败保留、嵌套深度与循环、替换位置只请求生效的一份、`onlyIds`、记忆化、
+  插件卸载与全部失效、选中项与路由、取不到值与作用域值）；共享库 125 个用例 0 失败。
+- 未做：agentxx 内容路径换成 `ContentRuntime`；与 Dart `ContentHub` 共用的
+  `fixtures/content-runtime-*.json` 与 Dart 侧运行器。
+
+## 轮次 3（agentxx 侧，第二段）：会话 id 的插件级用例
+
+提交：`测试: 内容绑定会话 id 值广播后就地重算`。
+
+- 自定义弹窗文档写 `{"broadcasts": {"sess": "agentxx.session.id"}}` 与
+  `{"var": "sess"}`：打开时读到当前会话 id，`onSessionSwitched` 后就地重算成新值；
+- `client_plugins` 1134 条断言 0 失败。
+- 未做：`agentxx.model.name` / `agentxx.ui.theme`（需要把模型与主题从 agent / TUI 接到
+  client 管理器并加发布点）、共享库的广播读取器收成一个实现。
+
+## 构建脚本：只编指定目标与 --quick
+
+提交：`构建脚本: debug 构建支持只编指定目标与 --quick 内层构建`；
+文档：`文档: 补 debug 构建的指定目标与 --quick 用法`（`docs/{zh-cn,en}/build/windows.md`、`AGENTS.md` §4.1）。
+
+- 不带参数 = 全量；带目标名只编那几个（`agentxx_lib_repo` / `agentxx_test_repo` /
+  `agentxx_client_repo`），默认不安装不拷贝（安装要求每条规则的文件都在，只拷一部分会新旧混在一起）；
+- `--quick [lib|test|client|all]`：直接驱动构建目录里的内层工程（先编库、安装库、再编点名的工程，
+  并把测试程序装进 `exec/`），跳过约 40 个依赖工程的重复配置；实测无改动时库约 15 秒、
+  库加测试约 20 秒（顶层只点名库目标空跑要 35 分钟）。
+- 本次后续验证都走 `--quick`，提交前跑一次完整构建。
+
+## 轮次 9（musicxx 侧）：kit 参数与声明载荷改用新名
+
+提交（musicxx）：`界面: kit 参数与声明载荷改用 subtitle / inputs`、`文档: JS 示例改用 subtitle`。
+
+- `plugin_kit.h` 的 `uiContentRegister` 形参改 `subtitle` / `inputsJson`（C 结构里的
+  `depict` / `deps_json` 不改，旧插件不用重编）；
+- `js_engine.cpp`：`broadcast.declare` 与 `capability.define` 的载荷同时写 `subtitle` 与
+  `depict`（新名优先、旧名仍能读）；`docs/plugin-js-api.md` 示例改用 `subtitle`。
+- 未做：kit 组件参数（`settingRow` / `switchRow` / `inputRow` / `passwordRow` /
+  `selectRow` / `overlayRow` 的 `depict`）改名要重跑 `gen_ui_kit` 并改约 60 处示例插件调用，
+  单独提交再做；示例插件演示 `$bind` 与值节点未做。
+
 ## 遗留事项
+
+### 本次会话的验证
+
+- 共享库：`cxx_pluginxx_ui_tests` 125 个用例 0 失败（新增 13 个内容运行时用例）；
+  改了共享库头文件后独立构建目录先删再全量编（旧 obj 会与新的内联定义冲突）。
+- agentxx：`windows_debug_build.bat --quick` 通过；`client_plugins` 1134 条、
+  `ui_kit` 165 条、`boundaries` 22 条、`tui_ui_items` 333 条、`tui_surface` 856 条、
+  `tui_sidebar` 45 条、`tui_tool_header` 179 条断言 0 失败。
+- musicxx：`tools/build_native.ps1`（Release）与 `-Config Debug -WithTests` 构建通过；
+  原生测试 572 条检查 1 条原本就失败（见下一条）。
+
+- **musicxx 原生测试有一个本来就失败的用例**：`musicxx_extern_plugin_test` 的
+  “切换后设置页显示的速率随之变化”（把本轮改动 stash 后重跑仍失败），与本次任务无关：
+  设置页的速率文字是生成时的字面量，切速率后重新生成没拿到新值。
+  `flutter test`、`flutter analyze` 与原生构建都正常。
+- **轮次 7 剩**：agentxx 内容路径改用 `ContentRuntime`（现在 panel / Info 走的是自己那套
+  注册缓存与进行中请求状态）；与 Dart `ContentHub` 共用的 `fixtures/content-runtime-*.json`
+  与两端运行器。
+- **轮次 9 剩**：musicxx kit 组件参数 `depict` → `subtitle`（要重跑 `gen_ui_kit` 并改
+  约 60 处示例插件调用）；示例插件演示 `$bind` 与值节点。
 
 - **musicxx 的声明项 `data.depict`**：声明项载荷由插件自己写、主程序读，
   这一轮只统一了"内容注册"的说明字段；`data.depict` → `data.subtitle`
