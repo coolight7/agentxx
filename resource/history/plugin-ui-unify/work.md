@@ -12,9 +12,10 @@
       生成函数的 `ctx` 以 id 为键、`UiContent` 去掉重复的 `deps`
 - [x] 轮次 8：内容 / 弹窗 / 装饰 / 工具行的结果版本统一叫 `rev`（单调递增、晚到丢弃、
       相同结果不通知），工具行的实例代次字段删掉
+- [x] 轮次 5：作用域链落到 agentxx —— 文档用 `scope:agentxx.*` / `args.tool` / `data`，
+      `local` 不再是文档变量；共享库的 `$bind` 可以读作用域的三段
 - [ ] 轮次 1（musicxx）：`js_engine.cpp` 读新名，声明项写新名 —— 见遗留事项
 - [ ] 轮次 3：内置变量改广播
-- [ ] 轮次 5：参数、数据与作用域链（agentxx 的 `local` → `scope:agentxx.*`）
 - [ ] 轮次 6：每帧值与动画
 - [ ] 轮次 7：内容运行时
 - [ ] 轮次 9：文档、kit、示例与清理
@@ -92,6 +93,25 @@
 `tui_tool_header tui_ui_items tui_surface tui_context_overlay tui_sidebar` 1496 条断言
 0 失败。新增用例：同一键写入版本递增、广播失效后晚到的结果不进缓存且版本继续递增、
 弹窗结果没变不递增版本。
+
+## 轮次 5：参数、数据与作用域
+
+提交：`插件界面: 文档取值改用作用域`（共享库：`值层: 表达式可读作用域, 作用域 id 支持成员路径`）
+
+- 共享库：`$bind` 的表达式多了三个固定名字 `args` / `data` / `values`（由 `ValueContext::scope`
+  给出）；`{"var": …}` 与字符串插值接受带成员路径的作用域 id；主程序不填 `local` 时，
+  表达式里出现 `local` 记一条提示（值仍是 null）。引用收集不把 `scope:` 算进订阅（原本如此）。
+- agentxx：`UiScope` 改为包裹共享 `pluginxx::ui::UiScope` —— `values` 放
+  `scope:agentxx.surface/plugin/id/slot/title/order/part`，工具行的调用数据放 `args.tool`，
+  插件常量数据放 `data`；`resolveUiDocument` / `resolveUiBlocks` 把作用域交给值层，
+  不再填 `local`。生成函数的 `ctx.local` 保持原样（插件 API 入参，轮次 9 再对齐）。
+- 文档与示例：`example_plugin` 的弹窗与装饰改用 `data.*`；`ui-layer.md` 的词汇表与 §8.3 改写，
+  `plugins.md` 与共享库 `ui-schema.md` 同步。
+
+验证：`cxx_pluginxx_ui_tests` 97 个用例全绿（新增作用域表达式、成员路径、`local` 提示三个）；
+`agentxx_test client_plugins ui_kit boundaries tui_ui_items` 1626 条断言 0 失败
+（`client_plugins` 新增：弹窗文档按 `var scope:agentxx.plugin` 取值、工具行文档按
+`args.tool.name` 取值）。
 
 ## 遗留事项
 

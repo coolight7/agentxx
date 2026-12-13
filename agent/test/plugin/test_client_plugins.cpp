@@ -1132,10 +1132,16 @@ void PLUGINXX_CALL testToolRowBindGenerate(
     utilxx_base::Json block = utilxx_base::Json::object();
     block["kind"]          = "Text";
     block["text"]          = text;
+    // 第二块读工具调用数据: 文档里的 `args.tool` 就是这次调用的 `local.tool`
+    utilxx_base::Json nameText  = utilxx_base::Json::object();
+    nameText["$bind"]          = std::string{"args.tool.name"};
+    utilxx_base::Json nameBlock = utilxx_base::Json::object();
+    nameBlock["kind"]          = "Text";
+    nameBlock["text"]          = nameText;
     utilxx_base::Json doc    = utilxx_base::Json::object();
     doc["broadcasts"]        = utilxx_base::Json::object();
     doc["broadcasts"]["vol"] = probe->topic;
-    doc["blocks"]            = utilxx_base::Json::array({block});
+    doc["blocks"]            = utilxx_base::Json::array({block, nameBlock});
     utilxx_base::Json body   = utilxx_base::Json::object();
     body["json"]             = doc;
     const std::string        payload = body.dump();
@@ -6467,7 +6473,8 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     "data": { "cid": "living-room" },
                     "blocks": [
                         { "kind": "Text", "text": { "$bind": "vol.value" } },
-                        { "kind": "Text", "text": { "$bind": "local.data.cid" } }
+                        { "kind": "Text", "text": { "$bind": "data.cid" } },
+                        { "kind": "Text", "text": { "var": "scope:agentxx.plugin" } }
                     ]
                 })JSON";
                 AgentxxOverlaySpec spec{};
@@ -6482,7 +6489,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 {
                     auto resolved = utilxx_base::Json::parse(adapter->lastOverlayPayload());
                     XX_TEST_EXPECT_TRUE(resolved.contains("blocks"));
-                    XX_TEST_EXPECT_EQ(resolved["blocks"].size(), size_t{2});
+                    XX_TEST_EXPECT_EQ(resolved["blocks"].size(), size_t{3});
                     XX_TEST_EXPECT_EQ(
                         uiTextOf(resolved["blocks"][0]),
                         std::string{"10"}
@@ -6490,6 +6497,11 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     XX_TEST_EXPECT_EQ(
                         uiTextOf(resolved["blocks"][1]),
                         std::string{"living-room"}
+                    );
+                    // 这份界面的信息在 `scope:agentxx.*`
+                    XX_TEST_EXPECT_EQ(
+                        uiTextOf(resolved["blocks"][2]),
+                        std::string{"example_plugin"}
                     );
                     // 求值后不再带广播表（客户端不需要它）
                     XX_TEST_EXPECT_FALSE(resolved.contains("broadcasts"));
@@ -6586,7 +6598,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     "data": { "cid": "living-room" },
                     "items": [
                         { "kind": "Text", "text": { "$bind": "vol.value" } },
-                        { "kind": "Text", "text": { "$bind": "local.data.cid" } }
+                        { "kind": "Text", "text": { "$bind": "data.cid" } }
                     ]
                 })JSON";
                 const std::string decorB = R"JSON({
@@ -6815,6 +6827,45 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             XX_TEST_EXPECT_TRUE(second != nullptr);
             if (second) {
                 XX_TEST_EXPECT_EQ(second->text, std::string{"77"});
+            }
+
+            // 展开体: 文档里的 `args.tool` 读到的是这次调用的数据
+            {
+                const auto expandedPart = agentxx::plugin::ClientToolRenderPart::Expanded;
+                const std::string expandedKey = agentxx::plugin::ClientToolRenderRequest::keyFor(
+                    callId,
+                    "bind_tool",
+                    expandedPart
+                );
+                const uint64_t expandedHash
+                    = agentxx::plugin::ClientToolRenderRequest::hashInputs(
+                        "bind_tool",
+                        "{}",
+                        "done",
+                        true,
+                        false,
+                        70
+                    );
+                agentxx::plugin::ClientToolRenderRequest expandedReq;
+                expandedReq.toolCallId = callId;
+                expandedReq.toolName   = "bind_tool";
+                expandedReq.argsJson   = "{}";
+                expandedReq.resultText = "done";
+                expandedReq.part       = expandedPart;
+                expandedReq.isFinished = true;
+                expandedReq.maxWidth   = 70;
+                mgr->requestToolRender(expandedReq);
+                for (int i = 0; i < 500 && !cache->lookup(expandedKey, expandedHash); ++i) {
+                    co_await sleepMs(1);
+                }
+                const auto expanded = cache->lookup(expandedKey, expandedHash);
+                XX_TEST_EXPECT_TRUE(expanded != nullptr);
+                if (expanded && expanded->items.is_array() && expanded->items.size() >= 2) {
+                    XX_TEST_EXPECT_EQ(
+                        uiTextOf(expanded->items[1]),
+                        std::string{"bind_tool"}
+                    );
+                }
             }
 
             // 进行中的请求作废: 结果还没回来就失效 → 晚到的那份被丢掉

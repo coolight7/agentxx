@@ -1183,7 +1183,8 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自�
   | `stack` | 布尔 (缺省 false) | 已有 overlay/核心弹窗时: `false` 替换 (last-wins), `true` 保留现有并丢弃本次 |
 
 - `CUSTOM` 载荷里还能写 `broadcasts` (名字 → 广播 id) 与 `data` (这份弹窗自己的常量,
-  求值时在 `local.data`); 广播变化时主程序就地重算并把新文档交给界面, **弹窗不重建**:
+  求值时是 `scope:agentxx.data`, 表达式里写 `data.…`); 广播变化时主程序就地重算并把新文档交给界面,
+  **弹窗不重建**:
   滚动位置、折叠状态、表单里已输入的值都保留。弹窗已被关掉/被别的弹窗顶掉时不再更新。
   每次重算结果带一个递增的 `rev` (打开时从 1 算起, 结果没变不递增), 界面只换比已显示的
   新版本, 晚到的旧内容直接丢掉。
@@ -1310,7 +1311,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
      折叠还是展开), TUI 渲染该工具消息 (实时流式或历史回溯) 时统一生效。**工具行没有
      单独的回调注册接口**: 折叠头与展开体都出自这份内容 (`part = summary` 取纯文本首行,
      `body` 取 `blocks`)。
-   - **生成结果里也能写绑定**：文档里的 `broadcasts` 与 `$bind` 在写入缓存前按 `local.tool`
+   - **生成结果里也能写绑定**：文档里的 `broadcasts` 与 `$bind` 在写入缓存前按 `args.tool`
      求值一次；条目记住它读了哪些广播，某条广播变化时这条缓存失效、界面下一帧重新
      请插件生成 (所以静态生成器也能用绑定，不必自己跟广播)。
    - **显示名在注册时确定, UI 线程同步可读**：`displayName` 直接进注册表
@@ -1379,7 +1380,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
    - 订阅 `EVT_DELTA` 的 `insert_message` / `update_message` 后，按特定调用的 `tool_call_id` 推送语义 JSON (优先级高于类型级渲染器)；
      典型实现见 `agentxx_planning` (Mermaid 状态图 + 动态待办列表)。
    - 载荷：`{"title", "summary", "data"?, "broadcasts"?, "items"}`。`items` 是界面
-     文档里的块数组，`data` 进 `local.data`，`broadcasts` 给 `$bind` 起名；主程序写注册表前
+     文档里的块数组，`data` 进 `scope:agentxx.data`，`broadcasts` 给 `$bind` 起名；主程序写注册表前
      按当前值求值一次，广播命中时重算，**结果真的变了**才换版本号并通知界面重画。
    - 折叠头那行 (`title` / `summary`) 是一行文本，不支持绑定；要随值变化的内容放进
      展开体。同一份 `toolCallId` 只能有一份装饰生效 (先注册的那份)，插件卸载时自动移除。
@@ -1510,7 +1511,8 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
     （展开体）；工具行不再有六个 `agentxx.client.tool.*` 变量；
   - 交回的文档里**折叠头取纯文本第一行**（`plainTextJson`），**展开体取 `blocks`** ——
     一个生成函数同时管两处；结果按（调用, 折叠/展开）各自缓存，多次调用不会互相覆盖；
-    文档里的 `broadcasts` + `$bind` 会按 `local` 求值一次，之后广播命中就让这条缓存失效重生成；
+    文档里的 `broadcasts` + `$bind` 会按 `args.tool` 求值一次（工具调用数据在
+    `scope:agentxx.slot.args.tool`），之后广播命中就让这条缓存失效重生成；
   - 插件不需要句柄：撤销内容就是卸掉这个工具的行渲染；
   - **工具行内容只有这一条注册路径**：回调式注册（`register_tool_renderer` / kit 的
     `registerToolRenderer` / JS 的 `registerToolRenderer`）已删除，不保留别名。

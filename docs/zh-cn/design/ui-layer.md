@@ -285,8 +285,9 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
 | `$bind` | 值位置 | `{"$bind": "表达式"}` 或 `{"$bind": {"expr", "default", "follow"}}` |
 | 插值 | 字符串 | `"第 {song.index} 首"`：值 id 换成当前值，其余占位原样保留 |
 | `refs` | 运行时内部 | 文档里自动收集到的值（`all` 求值要读、`live` 变化要重算）；订阅集合是 `inputs ∪ refs.all` |
-| `local` | 表达式作用域（只读） | 主程序填的这份界面的信息 |
-| `data` | 弹窗 / 装饰载荷顶层；内容生成结果 | 插件给这份界面的常量数据，求值时在 `local.data` |
+| `scope:agentxx.*` | 表达式作用域（只读） | 主程序填的这份界面的信息（`surface` / `plugin` / `id` / `slot` / `title` / `order` / `part`） |
+| `args.tool` | 表达式（工具行） | 这次工具调用的数据（名字 / 参数 / 结果 / 宽度 / 状态） |
+| `data` | 弹窗 / 装饰载荷顶层；内容生成结果 | 插件给这份界面的常量数据，求值时是 `scope:agentxx.data` |
 | `default` | 值位置 | 取不到值时用的字面量（`{"var": …}` 的 `default`、`$bind.default`） |
 | `fallback` | 块 / `UISlot` | 结构回退：客户端不认识这个块、插槽没有内容时画什么 |
 | `rev` | 内容 / 弹窗 / 装饰 / 工具行快照 | 结果版本：每次更新 +1，晚到的丢弃，相同结果不通知 |
@@ -298,7 +299,7 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
 - `inputs` 与 `refs` 不混：`inputs` 是插件声明的生成输入，`refs` 是文档里自动收集的求值引用；
 - `rev` / 注册顺序 / 接口版本不混：结果版本、同一位置的注册先后、C ABI 的 `version` 各用各的；
 - 取值写法只有两种来源：**全局值只有广播**（`broadcasts` 表 + 广播 id），**局部值只有作用域**
-  （`local` 是当前主程序填的那份；下一轮改为 `scope:agentxx.*` 前缀）。
+  （`scope:agentxx.*`：这份界面的信息在 `values`，工具调用数据在 `args.tool`，插件常量数据在 `data`）。
 
 ### 8.2 写法
 
@@ -347,21 +348,31 @@ header.binds.push_back(
 广播 id 内联取值，表达式里叫 `payload`），agentxx 不写也不生成：新写法一律先在
 `broadcasts` 表里起名。
 
-### 8.3 `local` 与 `data`
+### 8.3 作用域与 `data`
 
-`local` 是“这一份界面自己的信息”，由主程序在求值 / 生成时填好：
+主程序在求值前给每份界面一层作用域（共享库的 `pluginxx::ui::UiScope`），分为三部分：
 
-| 界面 | `local` 的内容 |
+| 部分 | 表达式里的名字 | 取值 id | 内容 |
+|---|---|---|---|
+| 参数 | `args` | `scope:agentxx.slot.args` | 主程序给这份界面的参数；工具行的调用数据在 `args.tool` |
+| 常量数据 | `data` | `scope:agentxx.data` | 插件给的 JSON（内容取生成结果里的 `data`，弹窗与装饰取载荷顶层） |
+| 这份界面的信息 | `values` | `scope:agentxx.<名字>` | 见下表 |
+
+| 界面 | `values` 里的名字 |
 |---|---|
-| 内容 | `{surface:"content", plugin, id, slot, title, order, data}` |
-| 弹窗 | `{surface:"overlay", plugin, title, data}` |
-| 工具装饰 | `{surface:"decor", plugin, id(工具调用 id), data}` |
-| 工具行 | `{surface:"tool", plugin, id, part:"summary"\|"body", tool:{name,args,result,width,state}, data}` |
+| 内容 | `surface` / `plugin` / `id` / `slot` / `title` / `order` |
+| 弹窗 | `surface` / `plugin` / `title` |
+| 工具装饰 | `surface` / `plugin` / `id`（工具调用 id） |
+| 工具行 | `surface` / `plugin` / `id` / `part`（`summary` / `body`） |
 
-- `data` 只有一个来源：插件给的 JSON（内容取生成结果里的 `data`，弹窗与装饰取载荷顶层
-  的 `data`）；界面生命周期内不变，不触发更新；
-- `local.tool` 是这次工具调用的数据（参数与结果都是原文文本），与插件自己的 `data` 分开；
-- `local` 是保留名：`broadcasts` 里出现 `local` 会被忽略并记一条警告；
+- `{"var": …}` 与插值可以带成员路径：`{"var": "scope:agentxx.data.song.title"}`、
+  `"第 {scope:agentxx.id} 项"`；成员逐层取，取不到按缺值处理；
+- `$bind` 表达式里用三段名字：`data.song.title` / `args.tool.name` /
+  `values["scope:agentxx.title"]`；
+- `data` 只有一个来源：插件给的 JSON；界面生命周期内不变，不触发更新；
+- `local` 不再是文档变量：写在 `broadcasts` 里会被忽略并记一条警告，写在表达式里取到 null
+  并记一条提示（生成函数的 `ctx.local` 是插件 API 的入参，不是文档变量，见
+  [plugins.md](plugins.md) §9.1）；
 - 要随值变化的用广播（例如区域尺寸走 `agentxx.client.regions`）。
 
 ### 8.4 表达式
@@ -501,8 +512,9 @@ auto renderable = pluginxx::ui::adaptDocument(bound, guiCapabilities(), &adaptRe
 ```
 
 - 能力段用库生成：`pluginxx::ui::capabilitiesToJson(caps).dump()`；
-- 广播表怎么给：文档 `broadcasts`（名字 → 广播 id）逐项取当前值，再加一条 `local`
-  （这份界面的信息）；主程序侧的实现是 `resolveUiDocument` / `resolveUiBlocks`
+- 广播表怎么给：文档 `broadcasts`（名字 → 广播 id）逐项取当前值，作用域经
+  `scope:agentxx.*` / `args` / `data` 取（这份界面的信息与插件给的常量数据）；
+  主程序侧的实现是 `resolveUiDocument` / `resolveUiBlocks`
   （`agent/lib/src/plugin/client_plugin_ui_binding.h`），四个界面共用；
 - 不要在自己这边再写"我不支持谁"的判断；失败/降级原因写日志；
 - 开发期可以调 `lintWithCaps(items, caps)` 做检查（u 值不是格整数倍、固定宽度与 flex 混用、

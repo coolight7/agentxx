@@ -658,7 +658,7 @@ static int32_t PLUGINXX_CALL example_toast_execute(
 /// 界面文档里的三件事都在这里演示:
 /// - `broadcasts` 给表达式起名 (`{"st": "agentxx.client.state"}`), 这里绑的是
 ///   主程序自己发布的会话状态;
-/// - `data` 是这份弹窗自己的常量, 求值时在 `local.data`;
+/// - `data` 是这份弹窗自己的常量, 求值时是 `scope:agentxx.data` (表达式里写 `data.…`);
 /// - 块属性写成 `{"$bind": …}`, 主程序按当前值求值; 广播变化时只换内容, 不重建弹窗。
 static int32_t PLUGINXX_CALL example_overlay_execute(
     void*                         ud,
@@ -680,9 +680,9 @@ static int32_t PLUGINXX_CALL example_overlay_execute(
         items.push_back(agentxx::ui::kit::text({
             {"text", utilxx_base::Json{{"$bind", "st.connState"}}}
         }));
-        // 插件给的常量数据在 `local.data` 里
+        // 插件给的常量数据在 `scope:agentxx.data` 里 (表达式里是 `data`)
         items.push_back(agentxx::ui::kit::hint({
-            {"text", utilxx_base::Json{{"$bind", "local.data.note"}}}
+            {"text", utilxx_base::Json{{"$bind", "data.note"}}}
         }));
         ctx->showItemsOverlay(
             "Example",
@@ -701,7 +701,7 @@ static int32_t PLUGINXX_CALL example_overlay_execute(
 
 /// client 侧示例: 给某次工具调用加一份带绑定的展开体
 ///
-/// 参数: `{"toolCallId": "…"}` (哪次调用; 工具行内容的 `local.id` 就是它)。
+/// 参数: `{"toolCallId": "…"}` (哪次调用; 工具行内容的 `scope:agentxx.id` 就是它)。
 /// 折叠头那行 (`displayName` / `summary`) 是一行文本, 不参与绑定;
 /// 要随值变化的内容放进展开体。
 static int32_t PLUGINXX_CALL example_decor_execute(
@@ -747,7 +747,7 @@ static int32_t PLUGINXX_CALL example_decor_execute(
             {"text", utilxx_base::Json{{"$bind", "st.connState"}}}
         }));
         spec.items.push_back(agentxx::ui::kit::hint({
-            {"text", utilxx_base::Json{{"$bind", "local.data.toolCallId"}}}
+            {"text", utilxx_base::Json{{"$bind", "data.toolCallId"}}}
         }));
         ctx->setToolDecor(toolCallId, spec);
         agentxx::plugin::notifyText(

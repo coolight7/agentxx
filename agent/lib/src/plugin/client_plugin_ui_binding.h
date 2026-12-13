@@ -1,8 +1,10 @@
 /// 界面文档的求值与引用收集（内容 / overlay / 工具装饰 / 工具行共用）
 ///
-/// 一份界面 = 文档 JSON + 广播表 + 这份界面的 [UiScope]：
+/// 一份界面 = 文档 JSON + 广播表 + 这份界面的作用域（[UiScope]）：
 /// - 求值：按共享库的值层（`pluginxx::ui::applyValues`）把值位置换成当前值 ——
 ///   `{"var": …}`、`{"$bind": …}`、字符串里的 `{<值 id>}` 都走同一条路；
+/// - 作用域：主程序给这份界面的信息在 `scope:agentxx.*`，插件给的常量数据在
+///   `scope:agentxx.data`，工具行的调用数据在 `args.tool`；
 /// - 引用：`refsOfDocument()` 给出这份界面读哪些广播（all）与哪些要触发重算（live）。
 ///
 /// 这里不做任何缓存：调用方每次都用原文重算，求值结果只用于"和上一次比较"。
@@ -25,7 +27,7 @@ namespace ui {
 /// 求值一份界面文档
 ///
 /// - `json`：文档文本（`{title, subtitle, broadcasts, blocks}` 或裸块数组）；
-/// - `scope`：这份界面的 `local`；
+/// - `scope`：这份界面的作用域（`scope:agentxx.*` 与 `args`）；
 /// - `inherited`：先放的广播表（内容注册时声明的那张），文档表覆盖同名项；
 /// - `what`：日志前缀（`overlay` / `content …`），只用于告警。
 ///

@@ -1208,7 +1208,7 @@ public:
     ///
     /// - `optionsJson`：界面选项（如 `{"size":"large"}`），可空；不参与求值
     /// - `broadcastsJson`：`{"名字": "广播 id"}`，绑定表达式里用这些名字，可空
-    /// - `dataJson`：插件给这份界面的常量数据（表达式里在 `local.data`），可空
+    /// - `dataJson`：插件给这份界面的常量数据（表达式里是 `data`，作用域 `scope:agentxx.data`），可空
     int32_t showItemsOverlay(
         std::string_view                       title,
         const std::vector<pluginxx::ui::Item>& items,
@@ -1286,7 +1286,7 @@ public:
         std::vector<pluginxx::ui::Item> items;       ///< 展开体组件树
         /// 展开体里 `$bind` 用的名字 (`{"名字": "广播 id"}`，可空)
         utilxx_base::Json               broadcasts = utilxx_base::Json::object();
-        /// 这份装饰自己的常量数据 (求值时在 `local.data`，可空)
+        /// 这份装饰自己的常量数据 (表达式里是 `data`，作用域 `scope:agentxx.data`，可空)
         utilxx_base::Json               data       = utilxx_base::Json::object();
     };
 
@@ -1307,7 +1307,7 @@ public:
             j["summary"] = decor.summary;
         }
         j["items"] = pluginxx::ui::dumpBlocks(decor.items);
-        // 展开体里的绑定：广播表给表达式用，`data` 进 `local.data`
+        // 展开体里的绑定：广播表给表达式用，`data` 进作用域 `scope:agentxx.data`
         if (decor.broadcasts.is_object() && !decor.broadcasts.empty()) {
             j["broadcasts"] = decor.broadcasts;
         }

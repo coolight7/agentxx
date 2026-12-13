@@ -352,7 +352,7 @@ std::string ClientPluginManager::clientUiContextJson(const pluginxx::host::UiCon
                         dataOfContent(content),
                         content.order
     )
-                        .toJson();
+                        .generationContext();
     return ctx.dump();
 }
 
@@ -375,7 +375,7 @@ std::string ClientPluginManager::toolUiContextJson(
                                       scope.width
                                   ),
                                   Json::object())
-                        .toJson();
+                        .generationContext();
     return ctx.dump();
 }
 

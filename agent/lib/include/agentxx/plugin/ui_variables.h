@@ -1,15 +1,26 @@
-/// 界面求值用的变量来源与"这份界面自己的数据"
+/// 一份界面自己的信息（求值时的作用域链）
 ///
-/// 插件交上来的界面文档里，表达式的名字只有两个来源：
+/// 表达式里的名字只有两个来源：
 /// - 文档 `broadcasts` 表（名字 → 广播 id），值由 [UiVariableReader] 按 id 取；
-/// - 保留名 `local`，由主程序在求值前填好（这份界面是什么、插件给了什么常量数据）。
+/// - 作用域（`pluginxx::ui::UiScope`）：主程序给这份界面的信息、参数与
+///   插件给的常量数据，插件用 `scope:agentxx.*` 取值。
 ///
 /// 两件事分开的原因：前者随广播变化，后者在界面生命周期内不变。内容 / overlay /
-/// 工具装饰 / 工具行四种界面共用这一套，各自只是 `local` 的字段不同。
+/// 工具装饰 / 工具行四种界面共用这一套，各自只是 `values` 里的键不同。
+///
+/// | 界面 | `values` 里的键（都带 `scope:agentxx.` 前缀） | `args` |
+/// |---|---|---|
+/// | 内容 | surface / plugin / id / slot / title / order | 空 |
+/// | overlay | surface / plugin / title | 空 |
+/// | 工具装饰 | surface / plugin / id | 空 |
+/// | 工具行 | surface / plugin / id / part | `{"tool": …}` |
+///
+/// 插件给的常量数据一律在 `scope:agentxx.data`。
 #ifndef AGENTXX_PLUGIN_UI_VARIABLES_H
 #define AGENTXX_PLUGIN_UI_VARIABLES_H
 
 #include "pluginxx/host/broadcast_registry.h"
+#include "pluginxx/ui/scope.h"
 #include "utilxx_base/json.h"
 
 #include <cstdint>
@@ -22,11 +33,17 @@
 namespace agentxx {
 namespace plugin {
 
-/// 界面类型（`local.surface` 的取值）
+/// 界面类型（`scope:agentxx.surface` 的取值）
 inline constexpr std::string_view kUiSurfaceContent = "content";
 inline constexpr std::string_view kUiSurfaceOverlay = "overlay";
 inline constexpr std::string_view kUiSurfaceDecor   = "decor";
 inline constexpr std::string_view kUiSurfaceTool    = "tool";
+
+/// 作用域 id 前缀（必须与客户端命名空间一致）
+///
+/// 这个命名空间由客户端定义（`agentxx_ui_blocks.g.h` 的 `kClientNamespace`）定下，
+/// 插件文档里的写法是 `scope:agentxx.<名字>`。共享库只认前缀与后缀，不关心名字。
+inline constexpr std::string_view kUiScopePrefix = "scope:agentxx.";
 
 /// 变量读取：按变量 id 取当前值
 ///
@@ -55,16 +72,10 @@ private:
     std::shared_ptr<pluginxx::BroadcastRegistry> registry_;
 };
 
-/// 一份界面自己的信息（表达式里的 `local`）
+/// 一份界面自己的信息（表达式里的作用域）
 ///
-/// | 界面 | 字段 |
-/// |---|---|
-/// | 内容 | surface / plugin / id / slot / title / order / data |
-/// | overlay | surface / plugin / title / data |
-/// | 工具装饰 | surface / plugin / id / data |
-/// | 工具行 | surface / plugin / id / part / tool / data |
-///
-/// `data` 是插件给的常量数据（不随广播变），`tool` 是这次工具调用的数据（主程序填）。
+/// 四个工厂对应四种界面；`shared()` 是求值用的作用域（`args` / `values` / `data`），
+/// `generationContext()` 是生成函数看到的 `local` 对象（与求值作用域分开，不参与文档求值）。
 class UiScope {
 public:
 
@@ -93,11 +104,15 @@ public:
         utilxx_base::Json            data
     );
 
-    /// 表达式里 `local` 的对象形态
-    utilxx_base::Json toJson() const;
+    /// 求值作用域（文档里的 `scope:agentxx.*` 按它取值）
+    const pluginxx::ui::UiScope& shared() const noexcept {
+        return shared_;
+    }
 
-    /// 按名字取一项（目前只有 `local` 自己用；留给下一任务的 `scope:agentxx.*`）
-    std::optional<utilxx_base::Json> read(std::string_view name) const;
+    /// 生成函数看到的这份界面的信息（上下文里的 `local` 对象）
+    const utilxx_base::Json& generationContext() const noexcept {
+        return context_;
+    }
 
     std::string_view surface() const noexcept {
         return surface_;
@@ -109,16 +124,9 @@ public:
 
 private:
 
-    std::string       surface_;
-    std::string       plugin_;
-    std::string       id_;
-    std::string       slot_;
-    std::string       title_;
-    std::string       part_;
-    std::int32_t      order_    = 0;
-    bool              hasOrder_ = false;
-    utilxx_base::Json data_     = utilxx_base::Json::object();
-    utilxx_base::Json tool_     = utilxx_base::Json{};
+    pluginxx::ui::UiScope shared_;
+    utilxx_base::Json     context_ = utilxx_base::Json::object();
+    std::string           surface_;
 };
 
 } // namespace plugin

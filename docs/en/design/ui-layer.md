@@ -341,8 +341,9 @@ One word, one meaning; check this table before writing:
 | `$bind` | a value position | `{"$bind": "expression"}` or `{"$bind": {"expr", "default", "follow"}}` |
 | interpolation | a string | `"track {song.index}"`: value ids are replaced, other placeholders are kept as written |
 | `refs` | runtime internals | values collected from the document (`all` = read, `live` = re-evaluate on change); the subscription set is `inputs ∪ refs.all` |
-| `local` | expression scope (read-only) | information the main program fills in for this surface |
-| `data` | overlay / decor payload top level; content generation result | constant data the plugin gives this surface; read as `local.data` |
+| `scope:agentxx.*` | expression scope (read-only) | information the main program fills in for this surface (`surface` / `plugin` / `id` / `slot` / `title` / `order` / `part`) |
+| `args.tool` | expression (tool row) | data of this tool call (name / arguments / result / width / state) |
+| `data` | overlay / decor payload top level; content generation result | constant data the plugin gives this surface; read as `scope:agentxx.data` |
 | `default` | a value position | the literal used when no value is available (`{"var": …}`'s `default`, `$bind.default`) |
 | `fallback` | a block / `UISlot` | structural fallback: what to draw when the client does not know the block or the slot is empty |
 | `rev` | content / overlay / decor / tool row snapshot | result version: +1 on every update, late results are dropped, an unchanged result is not notified |
@@ -355,8 +356,8 @@ Four pairs that are easy to mix up:
   evaluation references collected from the document;
 - `rev`, registration order and the interface version are three different things;
 - values come from exactly two places: **global values are broadcasts only** (the `broadcasts`
-  table plus broadcast ids), **local values are the scope only** (`local` is what the main program
-  fills in today; the next round moves it to the `scope:agentxx.*` prefix).
+  table plus broadcast ids), **local values are the scope only** (`scope:agentxx.*`: the surface
+  information in `values`, the tool call data in `args.tool`, the plugin constant data in `data`).
 
 ### 8.2 Writing a Binding
 
@@ -411,24 +412,34 @@ header.binds.push_back(
 shared library (a broadcast id read as `payload`); agentxx neither writes nor generates it — new
 code first names the broadcast in `broadcasts`.
 
-### 8.3 `local` and `data`
+### 8.3 Scope and `data`
 
-`local` is "the information of this surface", filled in by the main program before evaluation:
+Before evaluation the main program gives every surface one scope (`pluginxx::ui::UiScope` in the
+shared library), in three parts:
 
-| Surface | `local` content |
+| Part | Name in expressions | Value id | Content |
+|---|---|---|---|
+| arguments | `args` | `scope:agentxx.slot.args` | arguments the main program passes; a tool row carries its call data in `args.tool` |
+| constant data | `data` | `scope:agentxx.data` | JSON given by the plugin (content: `data` of the generation result; overlay and decor: the payload top level) |
+| surface information | `values` | `scope:agentxx.<name>` | see the table below |
+
+| Surface | names in `values` |
 |---|---|
-| content | `{surface:"content", plugin, id, slot, title, order, data}` |
-| overlay | `{surface:"overlay", plugin, title, data}` |
-| tool decor | `{surface:"decor", plugin, id(tool call id), data}` |
-| tool row | `{surface:"tool", plugin, id, part:"summary"\|"body", tool:{name,args,result,width,state}, data}` |
+| content | `surface` / `plugin` / `id` / `slot` / `title` / `order` |
+| overlay | `surface` / `plugin` / `title` |
+| tool decor | `surface` / `plugin` / `id` (tool call id) |
+| tool row | `surface` / `plugin` / `id` / `part` (`summary` / `body`) |
 
-- `data` has one source only: the JSON given by the plugin (for content the `data` of the generation
-  result, for overlay and decor the top-level `data`). It does not change during the life of the
-  surface and does not trigger updates.
-- `local.tool` is the data of that tool call (arguments and result stay raw text), kept apart from
-  the plugin's own `data`.
-- `local` is reserved: a `local` entry in `broadcasts` is ignored with a warning.
-- Use a broadcast for anything that changes (region sizes come through `agentxx.client.regions`).
+- `{"var": …}` and interpolation accept a member path: `{"var": "scope:agentxx.data.song.title"}`,
+  `"item {scope:agentxx.id}"`; members are read one by one and a missing one counts as no value;
+- a `$bind` expression uses the three names: `data.song.title` / `args.tool.name` /
+  `values["scope:agentxx.title"]`;
+- `data` has one source only: the JSON given by the plugin; it does not change during the life of the
+  surface and does not trigger updates;
+- `local` is no longer a document variable: an entry in `broadcasts` is ignored with a warning and an
+  expression reading it gets null plus a hint (`ctx.local` of a generation function is a plugin API
+  argument, not a document variable; see [plugins.md](plugins.md) §9.1);
+- use a broadcast for anything that changes (region sizes come through `agentxx.client.regions`).
 
 ### 8.4 Expressions
 

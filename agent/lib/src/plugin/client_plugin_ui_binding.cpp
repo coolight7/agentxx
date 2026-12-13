@@ -148,7 +148,7 @@ Json resolveUiDocument(
     const ReaderAdapter          adapter{reader};
     pluginxx::ui::ValueContext   context;
     context.reader = &adapter;
-    context.local  = scope.toJson();
+    context.scope  = &scope.shared();
     pluginxx::ui::ValueReport report;
     Json                      resolved = pluginxx::ui::applyValues(parsed, context, table, &report);
     logBindWarnings(what, report.warnings);
@@ -178,7 +178,7 @@ Json resolveUiBlocks(
     const ReaderAdapter        adapter{reader};
     pluginxx::ui::ValueContext context;
     context.reader = &adapter;
-    context.local  = scope.toJson();
+    context.scope  = &scope.shared();
     pluginxx::ui::ValueReport report;
     Json                      resolved = pluginxx::ui::applyValues(blocks, context, table, &report);
     logBindWarnings(what, report.warnings);
