@@ -16,7 +16,8 @@
       `local` 不再是文档变量；共享库的 `$bind` 可以读作用域的三段
 - [x] 轮次 9（agentxx 侧）：值位置快捷构造（C++ / Dart）、`TextValue` 带值位置原文、
       生成上下文改用作用域三段、示例演示四种写法、文档同步
-- [ ] 轮次 1（musicxx）：`js_engine.cpp` 读新名，声明项写新名 —— 见遗留事项
+- [x] 轮次 1（musicxx 与共享库）：`js_engine.cpp` 读新名、快照与事件双写、
+      `MusicxxPluginUIContent` 读新名（旧名留读别名）、文档词表改用 `inputs` / `subtitle`
 - [ ] 轮次 3：内置变量改广播
 - [ ] 轮次 6：每帧值与动画
 - [ ] 轮次 7：内容运行时
@@ -139,14 +140,32 @@
 `agentxx_test client_plugins ui_kit boundaries tui_tool_header tui_ui_items`
 1811 条断言 0 失败。
 
+## 轮次 1（musicxx 与共享库别名）
+
+提交（musicxx）：`界面: 内容注册读新名 (inputs/subtitle/slot), 子模块升到统一值层`、
+`文档: 内容注册词汇改用 inputs / subtitle`、`子模块: cxx_pluginxx_ui 升到内容注册读别名`；
+共享库：`内容注册: 补 inputs / subtitle 读别名`。
+
+- `src/host/js/js_engine.cpp`：内容注册读 `inputs` / `subtitle`（旧名 `deps` / `depict`
+  仍能读）；声明项 `ui.item.register` 认 `slot`（旧名 `type`）；写回主程序时新旧名双写；
+  生成上下文带 `inputs`（同时留 `deps`）；`content.entries` 补 `short`、`shortId` 继续写；
+- `applyUiOpOnHost`：内容注册的 `inputs` 优先、`subtitle` 优先，形状不对仍返回参数错误；
+- `lib/src/ui.dart`：`MusicxxPluginUIContent` 的新字段是 `inputs` / `subtitle`，
+  `deps` / `depict` 留读别名，`short` 等同 `shortId`；`fromJson` 新名优先、旧名兼容；
+- 共享库 `dart/lib/src/content_hub.dart`：`ContentRegistration` 补 `inputs` / `subtitle`
+  读别名（字段名与构造参数不变，主程序侧的调用不用改）；
+- 文档：`plugin-ui.md` / `plugin-js-api.md` / `plugin-api.md` 的内容注册段落改新词，
+  `tools/ui_slots.def.json` 的搜索类型说明同步并用 `gen_contract.dart` 重新生成。
+
+验证：`flutter test` 67 个用例通过、`flutter analyze` 无问题；
+`pwsh tools/build_native.ps1` 通过；共享库 `dart test` 120 个用例通过。
+
 ## 遗留事项
 
-- **musicxx**：`js_engine.cpp` 与宿主还没读新名（`slot` / `inputs` / `subtitle`），
-  子模块指针也没升到本次的共享库版本；`tools/ui_variables.def.json` 的广播声明与生成器
-  未动。本次只在这两个仓库的源码里留了一处“依赖列表不再保存第二份”的改动，
-  需在 musicxx 侧构建与 `flutter test` 通过后再提交。
-- **轮次 3 / 5 / 6 / 7 / 9 未做**：内置变量改广播、作用域链落到 agentxx
-  （`local` → `scope:agentxx.*`）、每帧值与值运行时、`ContentRuntime`、
+- **musicxx 的声明项 `data.depict`**：声明项载荷由插件自己写、主程序读，
+  这一轮只统一了"内容注册"的说明字段；`data.depict` → `data.subtitle`
+  留给轮次 9（与 kit / 示例一起改，读时两个名字都认）。
+- **轮次 3 / 6 / 7 / 9 未做**：内置变量改广播、每帧值与值运行时、`ContentRuntime`、
   kit 与示例收尾。
   共享库已经备好前置件（`UiScope` / `readScopeValue` / `isValueNodeKind` /
   `values.kinds`），缺的是各宿主的接入。
