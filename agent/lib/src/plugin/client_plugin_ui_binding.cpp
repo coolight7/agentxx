@@ -2,6 +2,7 @@
 
 #include "pluginxx/ui/parse.h"
 #include "pluginxx/ui/resolve.h"
+#include "pluginxx/ui/value_node.h"
 
 #include "utilxx_base/log.h"
 
@@ -277,6 +278,10 @@ bool hasUiAnimation(const Json& node) {
         return false;
     }
     if (node.contains("kind") && node["kind"].is_string()) {
+        // 每帧值：`tween` / `lfo` / `smooth` 会随时间变，其它节点只看广播
+        if (pluginxx::ui::isPerFrameKindName(node["kind"].get_string_view())) {
+            return true;
+        }
         const std::string kind = node["kind"].get<std::string>();
         if (kind == "Spinner") {
             // 没写 `active` 时按默认 true 算（与解析规则一致）
@@ -304,6 +309,15 @@ bool hasUiAnimation(const Json& node) {
                 if (hasUiAnimation(it.value())) {
                     return true;
                 }
+            }
+        }
+    }
+    // 每帧值可以写在任意值位置（`visible` / `width` / `value` …）：把剩下的成员也看一眼
+    for (auto it = node.begin(); it != node.end(); ++it) {
+        const Json& value = it.value();
+        if (value.is_object() || value.is_array()) {
+            if (hasUiAnimation(value)) {
+                return true;
             }
         }
     }

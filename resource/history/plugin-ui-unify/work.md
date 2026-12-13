@@ -233,7 +233,8 @@ id 常量与定义同源）；`tools/build_native.ps1` 通过；`flutter analyze
   `lfo` 四种波形、`smooth` 首帧与推进、算术与组合、文本节点、比较与逻辑、非法节点被拒、
   夹具与 Dart 一致）；`cxx_pluginxx_ui_tests` 112 个用例 0 失败，`dart test` 123 个用例通过。
 - agentxx：`hasUiAnimation` 除了动画块，还看 `tween` / `lfo` / `smooth`（值位置写在哪里都能
-  找到：最后把所有成员再走一遍）；这条改动还在构建验证中。
+  找到：最后把所有成员再走一遍）；构建通过，`client_plugins` / `ui_kit` / `boundaries` /
+  `tui_ui_items` / `tui_surface` 2487 条断言 0 失败。
 
 未做：agentxx 帧驱动（拿 `ValueProgram` 每帧求值并交给渲染层）、TUI 的 `expressions: false`
 降级路径实测、musicxx / GUI 的节点演示。
