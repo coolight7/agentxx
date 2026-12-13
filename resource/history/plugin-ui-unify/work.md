@@ -18,7 +18,9 @@
       生成上下文改用作用域三段、示例演示四种写法、文档同步
 - [x] 轮次 1（musicxx 与共享库）：`js_engine.cpp` 读新名、快照与事件双写、
       `MusicxxPluginUIContent` 读新名（旧名留读别名）、文档词表改用 `inputs` / `subtitle`
-- [ ] 轮次 3：内置变量改广播
+- [x] 轮次 3（musicxx 与音乐应用）：界面变量改成广播频道、声明由定义文件生成、
+      应用改成"状态变化 → 算一遍 → 发布"、读取只读频道缓存 —— 见下一步记录
+- [ ] 轮次 3（agentxx 侧）：`agentxx.*` 变量 id 与发布点、共享库的广播读取器统一
 - [ ] 轮次 6：每帧值与动画
 - [ ] 轮次 7：内容运行时
 - [ ] 轮次 9（musicxx 侧）：musicxx 的 kit 与示例插件
@@ -160,13 +162,52 @@
 验证：`flutter test` 67 个用例通过、`flutter analyze` 无问题；
 `pwsh tools/build_native.ps1` 通过；共享库 `dart test` 120 个用例通过。
 
+## 轮次 3：单取值来源（musicxx 与音乐应用）
+
+提交（musicxx）：`界面: 界面变量改成广播频道, 声明由定义文件生成`；
+应用仓库：`界面: 变量取值改走广播频道`。
+
+- **声明由定义文件生成**：新增 `withUiVariableBroadcasts`（`tools/contract/contract_core.dart`），
+  把 `tools/ui_variables.def.json` 的全局变量并进广播声明表 —— 频道 id = 变量 id、
+  `cache: latest`、`pushOnSubscribe` 由 `cache` 派生、`coalesce: false`。
+  已经单独声明过的 7 个频道（`musicxx.app.lifecycle` / `musicxx.theme.*` / `musicxx.ui.*`）
+  保留原声明；因此 `capability_ids.g.dart` / `.g.h` 与 `docs/plugin-broadcasts.md`
+  从 27 条变成 63 条。
+- **与能力同名的 4 个变量不占频道**：`musicxx.app.foreground` / `musicxx.player.volume` /
+  `musicxx.player.speed` / `musicxx.player.pitch` 同时也是能力 id，声明成广播会让能力派发
+  被当成广播发布（`dispatch cannot be used for a broadcast`）。它们仍是变量，值当场算。
+- **应用侧**（`MusicxxUiVariableSources.dart`）：
+  - `value(id)` 先读频道缓存，没发布过时算一次并补发；
+  - 组监听改成 `_publishValue`（一次变化算整组，值没变的由频道自己跳过）；
+  - `watch(id)` 对能建频道的变量订阅该频道（一条频道只订一次），没有频道的仍走本地回调；
+  - `publishAll()` 在 `ExternPluginStore` 启动、`pushStateAll()` 之后调用；
+  - `_publishedElsewhere` 的 7 个频道只读不重发（重发会把同一缓存改成两种形状）；
+  - 进度变量 `musicxx.player.positionMs` 按 200 ms 节流发布。
+- `ui_variables.g.dart` 多了 `MusicxxUiVariableBroadcasts`（声明表）、`MusicxxUiVariableId_c`
+  （每个全局变量的 id 常量），变量元信息多了 `cache` / `coalesce` / `pushOnSubscribe`。
+- `musicxx.app.lifecycle` 变量的值改成频道值（`foreground` / `background`），
+  不再返回原始生命周期名（两个发布者写同一条频道会打架）。
+- 应用里构造 `MusicxxPluginUIContent` 的两处改用新名（`subtitle` / `inputs`）；
+  `ContentRegistration` 的构造参数不变，新名只有读别名。
+
+验证：musicxx `flutter test` 72 个用例通过（新增 `test/ui_variables_broadcast_test.dart`
+五个用例：每个全局变量都有 `cache: latest` 声明、作用域变量不占频道、推值只在 latest 上、
+id 常量与定义同源）；`tools/build_native.ps1` 通过；`flutter analyze` 无问题。
+应用仓库：`test/modules/search_plugin_type_test.dart` 19 个与 `page_background_test.dart`
+21 个用例通过；`flutter analyze` 只剩仓库原有的 1 条 info。
+
 ## 遗留事项
 
 - **musicxx 的声明项 `data.depict`**：声明项载荷由插件自己写、主程序读，
   这一轮只统一了"内容注册"的说明字段；`data.depict` → `data.subtitle`
   留给轮次 9（与 kit / 示例一起改，读时两个名字都认）。
-- **轮次 3 / 6 / 7 / 9 未做**：内置变量改广播、每帧值与值运行时、`ContentRuntime`、
-  kit 与示例收尾。
+- **轮次 3 的 agentxx 侧**：`agentxx.*` 界面变量（会话 / 模型 / 主题）还没加 id 与发布点；
+  目前插件只能绑 `agentxx.client.state` / `agentxx.client.regions` 这类已有频道。
+  共享库的广播读取器也还没收成一个实现（agentxx 的 `BroadcastVariableReader`
+  仍是自己接 `BroadcastRegistry`）。
+- **轮次 6 / 7 / 9（musicxx 侧）未做**：每帧值与值运行时（`value_node.h` / `Item::nodes` /
+  `hasPerFrameValues` / TUI `expressions:false` / 与 Dart 共用的 fixtures）、`ContentRuntime`、
+  musicxx 的 kit 与示例收尾。
   共享库已经备好前置件（`UiScope` / `readScopeValue` / `isValueNodeKind` /
   `values.kinds`），缺的是各宿主的接入。
 - `UiContent` 去掉 `deps` 是 C++ 接口的破坏性改动：musicxx 侧已同步（`musicxx_host_ui.cpp`），
