@@ -7000,6 +7000,46 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         );
     }
 
+    // ---- 会话 id 是值广播: 文档绑它, 切会话后就地重算 ----
+    {
+        auto sessInst = co_await mgr->loadNativeAsync(findExamplePluginPath());
+        XX_TEST_EXPECT_TRUE(sessInst != nullptr);
+        if (sessInst) {
+            auto       sessHost = sessInst->hostView();
+            const auto ui       = agentxx::plugin::ClientIfaces::query(sessHost).ui;
+            const std::string sessPayload = R"JSON({
+                "broadcasts": { "sess": "agentxx.session.id" },
+                "blocks": [ { "kind": "Text", "text": { "var": "sess" } } ]
+            })JSON";
+            AgentxxOverlaySpec sessSpec{};
+            sessSpec.version = 1;
+            sessSpec.kind    = AGENTXX_OVERLAY_CUSTOM;
+            sessSpec.payload = agentxx::plugin::PluginStringView::from(
+                sessPayload.data(),
+                sessPayload.size()
+            );
+            mgr->onSessionSwitched("sess-test");
+            const int sessOpenBefore = adapter->overlayOpenCount();
+            XX_TEST_EXPECT_TRUE(uiOpenOverlay(sessHost, ui, &sessSpec) == 0);
+            XX_TEST_EXPECT_EQ(adapter->overlayOpenCount(), sessOpenBefore + 1);
+            XX_TEST_EXPECT_TRUE(
+                adapter->lastOverlayPayload().find("sess-test") != std::string::npos
+            );
+
+            // 切会话: 值广播随之发布, 弹窗按新值重算
+            const int sessUpdateBefore = adapter->overlayUpdateCount();
+            mgr->onSessionSwitched("sess-alpha");
+            XX_TEST_EXPECT_EQ(adapter->overlayUpdateCount(), sessUpdateBefore + 1);
+            XX_TEST_EXPECT_TRUE(
+                adapter->lastOverlayUpdatePayload().find("sess-alpha") != std::string::npos
+            );
+            uiCloseOverlay(sessHost, ui);
+            XX_TEST_EXPECT_TRUE(
+                co_await mgr->unloadAsync("example_plugin", std::chrono::seconds{5})
+            );
+        }
+    }
+
     co_return TestResult{g_client_plugin_passed, g_client_plugin_failed};
 
 }
