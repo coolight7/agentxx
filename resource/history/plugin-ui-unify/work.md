@@ -21,8 +21,9 @@
 - [x] 轮次 3（musicxx 与音乐应用）：界面变量改成广播频道、声明由定义文件生成、
       应用改成"状态变化 → 算一遍 → 发布"、读取只读频道缓存 —— 见下一步记录
 - [ ] 轮次 3（agentxx 侧）：`agentxx.*` 变量 id 与发布点、共享库的广播读取器统一
-- [ ] 轮次 6：每帧值与动画（共享库模型已完成：`AttrNode` / `Item::valueNodes` /
-      `hasPerFrameValues` / `nodeOf`，节点解析与求值待做）
+- [x] 轮次 6（共享库 + agentxx 的动画判断）：每帧值的模型与 19 个节点、共用夹具、
+      `hasUiAnimation` 看每帧节点
+- [ ] 轮次 6（剩）：agentxx 的帧驱动（真的每帧求值并画出来）
 - [ ] 轮次 7：内容运行时
 - [ ] 轮次 9（musicxx 侧）：musicxx 的 kit 与示例插件
 
@@ -215,6 +216,27 @@ id 常量与定义同源）；`tools/build_native.ps1` 通过；`flutter analyze
 
 未做：节点解析与求值（19 个节点）、agentxx 的帧驱动与 `hasUiAnimation` 接入、
 与 Dart 共用 `fixtures/value-nodes/*.json` 的时间序列对照。
+
+## 轮次 6（第二段）：19 个节点与共用夹具
+
+提交（共享库）：`界面值运行时: 19 个每帧节点与共用夹具`。
+
+- 新增 `value_node.h` / `value_node.cpp`：`Value`（`vec4` 或文本）、`ValueProgram`
+  （解析 + 每帧求值，`smooth` 的状态按节点路径保存，`reset()` 清掉）、`ValueSourceReader`、
+  `easeApply` / `lfoApply` / `isValueNodeKindName` / `isPerFrameKindName`；
+  19 个节点与 Dart 的 `value_runtime.dart` 同名同参数（`source` / `const` / `tween` / `lfo` /
+  `smooth` / `add` / `mul` / `min` / `max` / `mix` / `clamp` / `remap` / `format` / `concat` /
+  `cmp` / `logicAnd` / `logicOr` / `logicNot` / `select`）；节点与嵌套上限沿用 32 / 8；
+- `fixtures/value-nodes/{tween,lfo,smooth}.json`：由 `dart/tool/gen_node_fixtures.dart`
+  用 Dart 实现生成（节点 + 采样时间 + 期望的 4 个分量），两端各有一个用例读同一份文件；
+- 测试：`tests/test_value_node.cpp` 10 个用例（字面量与 `const`、`source` 回退、`tween` 三种重复、
+  `lfo` 四种波形、`smooth` 首帧与推进、算术与组合、文本节点、比较与逻辑、非法节点被拒、
+  夹具与 Dart 一致）；`cxx_pluginxx_ui_tests` 112 个用例 0 失败，`dart test` 123 个用例通过。
+- agentxx：`hasUiAnimation` 除了动画块，还看 `tween` / `lfo` / `smooth`（值位置写在哪里都能
+  找到：最后把所有成员再走一遍）；这条改动还在构建验证中。
+
+未做：agentxx 帧驱动（拿 `ValueProgram` 每帧求值并交给渲染层）、TUI 的 `expressions: false`
+降级路径实测、musicxx / GUI 的节点演示。
 
 ## 遗留事项
 
