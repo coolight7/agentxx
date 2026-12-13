@@ -8,6 +8,9 @@ rem NOTE: keep this batch file pure ASCII, multi-byte chars after chcp 65001 may
 rem trigger cmd.exe batch file-pointer misalignment bug.
 set AgentxxBuildConsoleCP=65001
 
+rem NOTE: this file uses CRLF line endings on purpose: cmd.exe searches jump
+rem targets by byte offset and misses labels in a long LF-only batch file
+rem (seen as 'The system cannot find the batch label specified').
 rem ===== resolve absolute paths: script dir / source root / build dir =====
 rem - %~dp0 already carries the drive, so derive every path from it instead of
 rem   from the caller's %CD%
