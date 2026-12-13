@@ -324,6 +324,9 @@ goto copy_done
 :copy_skipped
 echo [copy] skipped
 :copy_done
+rem the full build ends here; without this the flow falls through into the
+rem --quick section below (which then runs with no stage selected)
+exit /b 0
 
 rem ===== quick nested build (--quick) =====
 rem Same three projects the top level drives, but called directly, so the ~40
