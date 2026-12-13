@@ -189,6 +189,8 @@ TUI 客户端上报的能力（`tuiUiCapabilities()`）与渲染前 `adaptItems`
 `values.bind` 为假表示客户端不求值 `$bind`：插件只写直接值，或者给绑定写上 `default`。
 `values.var` / `values.interpolation` 分别是 `{"var": …}` 与 `{id}` 插值，
 `values.expressions` 表示 `$bind` 里除单个名字外还认函数 / 比较 / 逻辑（终端报 `false`）。
+`values.kinds` 为空表示按全部每帧节点支持；终端把每帧值写在页面上（见 tui.md §1.4），
+其中 `source` 节点取不到广播当前值，按节点自己的 `fallback` 算。
 
 发布通道是**客户端状态快照 `get_client_state()` 的 `ui` 段**（`PluginUiAdapter::uiCapabilitiesJson()`），
 插件侧读法：

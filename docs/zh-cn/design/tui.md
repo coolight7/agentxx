@@ -94,6 +94,15 @@
 - 插件内容里的加载动画 (`Spinner` / `Collapse.loading`) 由渲染层按墙上时间取帧,
   侧边栏平时只在内容变化时重绘; `startUiAnimationTicker()` 每 90ms 看一眼内容快照的
   `hasAnimation` 标记, 有动画才投一次重绘 (动画等级关闭时不投), 没有动画就只睡不画。
+- 插件声明里的**每帧值** (`{"kind": "tween"}` 这类节点) 在绘制前求值:
+  [renderItems](/agent/client/src/io/tui/ui_components.cpp) 先按能力适配一份副本,
+  再用 [UiValueRuntime](/agent/client/src/io/tui/ui_value_runtime.cpp) 把这一帧的值写回
+  字段 (属性表 `value/text/color/visible/width/height/size/gap/opacity/blur`)。
+  - 节点原文只解析一次, 时间基准按节点第一次出现算, 因此界面重画不会让动画从头开始;
+  - `source` 节点在终端取不到值 (客户端没有广播缓存, 广播变化由 agent 端重算后整份推下来),
+    按节点自己的 `fallback` 求值;
+  - 侧边栏内容有渲染缓存: 出现每帧值的内容每帧重建一次 (`UiContentKey::frame`),
+    否则值会定格在第一帧; 弹窗、状态栏、消息装饰本来就每次重画都重新求值。
 
 ### 1.5 弹窗与滚动
 

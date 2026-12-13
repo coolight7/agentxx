@@ -245,6 +245,9 @@ style"). Fine-grained decisions always use `blocks` / `controls` / `values` / `s
 only, or gives every binding a `default`. `values.var` / `values.interpolation` cover
 `{"var": …}` and `{id}` interpolation, `values.expressions` says whether `$bind` accepts
 functions / comparisons / logic beyond a single name (the terminal reports `false`).
+An empty `values.kinds` means every per-frame node is supported; the terminal evaluates them
+while drawing (see tui.md §1.4), and a `source` node has no broadcast value there, so it
+resolves to the node's own `fallback`.
 
 ## 5. Adaptation: The Renderer Does Not Say "I Do Not Support That"
 
