@@ -20,14 +20,13 @@
       `MusicxxPluginUIContent` 读新名（旧名留读别名）、文档词表改用 `inputs` / `subtitle`
 - [x] 轮次 3（musicxx 与音乐应用）：界面变量改成广播频道、声明由定义文件生成、
       应用改成"状态变化 → 算一遍 → 发布"、读取只读频道缓存 —— 见下一步记录
-- [ ] 轮次 3（agentxx 侧）：`agentxx.session.id` 已加（值广播 + 文档）；模型 / 主题两个变量、
-      共享库的广播读取器统一未做
-- [x] 轮次 6（共享库 + agentxx 的动画判断）：每帧值的模型与 19 个节点、共用夹具、
-      `hasUiAnimation` 看每帧节点
-- [ ] 轮次 6（剩）：agentxx 的帧驱动（真的每帧求值并画出来）
-- [ ] 轮次 7：内容运行时（第一步：`uiSlotNestable` / `uiSlotSingle` 已加；
-      `ContentRuntime` 未做）
-- [ ] 轮次 9（musicxx 侧）：musicxx 的 kit 与示例插件
+- [x] 轮次 3（agentxx 侧）：会话 id / 模型名 / 主题三条值广播 + `JsonValueReader`
+- [x] 轮次 6（剩）：终端每帧值求值
+- [x] 轮次 7（第一、二段）：槽位规则函数、内容运行时（共享库）
+- [x] 轮次 9（musicxx 侧）：kit 参数据改名 `subtitle`、示例插件同步、属性表达式示例
+- [x] 轮次 2（Dart 侧收尾）：绑定表达式的解析与求值（`expr.dart` / `applyBinds`）
+- [ ] 轮次 7（剩）：agentxx 的内容路径改用 `ContentRuntime`；与 Dart `ContentHub` 共用的
+      `fixtures/content-runtime-*.json`
 
 ## 共享库（`cxx_pluginxx_ui`）
 
@@ -365,6 +364,47 @@ id 常量与定义同源）；`tools/build_native.ps1` 通过；`flutter analyze
   `selectRow` / `overlayRow` 的 `depict`）改名要重跑 `gen_ui_kit` 并改约 60 处示例插件调用，
   单独提交再做；示例插件演示 `$bind` 与值节点未做。
 
+## 轮次 9（musicxx 侧）：kit 参数改用 `subtitle`
+
+提交（musicxx）：`界面: kit 组件参数改用 subtitle, 示例插件同步`。
+
+- `schema/musicxx-ui-kit.def.json`：`settingRow` / `switchRow` / `inputRow` /
+  `passwordRow` / `selectRow` / `overlayRow` 六个组件的参数 `depict` → `subtitle`；
+  重跑 `tools/gen_ui_kit.ps1` 与 `tools/sync_ui_kit.ps1`（JS kit、C++ 头、组件文档、
+  六个示例插件里的 kit 副本一起更新）；
+- `overlayRow` 的动作参数：同时写 `subtitle` 与 `depict` —— 应用侧浮层现在读 `depict`，
+  两个键都写，应用改成读新名时不用再发一版插件；
+- `plugin_kit.h` 的功能埋点声明载荷同样双写（C 结构里的 `depict` 字段不改，旧插件不用重编）；
+- 示例插件里的 kit 调用与手写行（`params.subtitle`、`STYLE_SUBTITLES` /
+  `ICON_IMAGE_SUBTITLES` 两张说明表）一起改名；内容注册的旧键 `deps` 也改成 `inputs`；
+- `tools/gen_ui_contract.dart` 的示例改写成 `subtitle` + `inputs`，
+  `docs/ui-slots.md` 重新生成。
+
+验证：`tools/build_native.ps1 -Config Debug -RunTests` 构建通过、572 条检查 1 条原本就
+失败的用例（`切换后设置页显示的速率随之变化`）；`flutter test` 里与本任务相关的用例全绿。
+
+## 轮次 2（Dart 侧收尾）：绑定表达式
+
+共享库提交：`界面描述层 Dart: 绑定表达式的解析与求值`、`界面描述层 Dart: 绑定的变量 id 按点铺成嵌套对象`、
+`文档: 接入指引用词修正`。
+
+- 新增 `dart/lib/src/expr.dart`：与 C++ `expr.h` 同一套语法与求值规则（词法 / 递归下降 /
+  求值 / 引用名字），`UiExpr.parse` / `eval` / `rootNames`；
+- `bind.dart` 新增 `applyBinds(raw, values, {enabled})`：纯 JSON 变换，把 `{"$bind": …}`
+  换成求值结果，返回 `value` / `missing` / `refs` / `problems`；`enabled: false`（能力段
+  没声明）时只铺 `default`；
+- 变量 id 本身带点，而表达式里的 `.` 是取成员：求值前按点把 id 铺成嵌套对象，
+  所以 `$bind: "musicxx.song.name"` 与 `{"var": "musicxx.song.name"}` 取的是同一个值；
+- 两端跑同一份 `fixtures/bind-expr.json`（C++ 新增 `tests/test_expr.cpp`）：
+  C++ 128 个用例、Dart 167 个用例全绿；
+- musicxx 应用：`MusicxxUiContentPipeline_c` 先 `applyBinds` 再 `bindVariables`；
+  示例插件在播放列表顶部那一行演示 `$bind`（并把 `musicxx.song.artist` 写进 `inputs`）；
+- 文档：`docs/ui-schema.md` 加“属性表达式”一节，`docs/integration.md` 加“解析前先把值位置
+  换成当前值”（三步与两端入口），`CHANGELOG.md` 记一条。
+
+验证：`flutter test`（应用）里新加的两条 `$bind` 用例通过；顺带修正
+`playing_icon_view_test.dart` 里两条按旧规则写的用例（空块树现在是合法内容，
+“坏内容”改用认不出的形状）。
 ## 遗留事项
 
 ### 本次会话的验证
