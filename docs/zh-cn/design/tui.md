@@ -96,8 +96,9 @@
   `hasAnimation` 标记, 有动画才投一次重绘 (动画等级关闭时不投), 没有动画就只睡不画。
 - 插件声明里的**每帧值** (`{"kind": "tween"}` 这类节点) 在绘制前求值:
   [renderItems](/agent/client/src/io/tui/ui_components.cpp) 先按能力适配一份副本,
-  再用 [UiValueRuntime](/agent/client/src/io/tui/ui_value_runtime.cpp) 把这一帧的值写回
-  字段 (属性表 `value/text/color/visible/width/height/size/gap/opacity/blur`)。
+  再用共享库的 `pluginxx::ui::FrameValueRuntime` (`pluginxx/ui/frame_runtime.h`) 把这一帧的值写回
+  字段 (终端在 [ui_value_runtime.cpp](/agent/client/src/io/tui/ui_value_runtime.cpp) 只给一份共用实例
+  与时钟; 属性表 `value/text/color/visible/width/height/size/gap/opacity/blur`)。
   - 节点原文只解析一次, 时间基准按节点第一次出现算, 因此界面重画不会让动画从头开始;
   - `source` 节点在终端取不到值 (客户端没有广播缓存, 广播变化由 agent 端重算后整份推下来),
     按节点自己的 `fallback` 求值;

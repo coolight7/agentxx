@@ -427,7 +427,9 @@ header.binds.push_back(
       表；`contentTopics_` 只剩“向远端要哪些广播”（`inputs` ∪ 运行时 `refsOf` 的 `all`）；
 - 快照里的内容是运行时求值好的文档对象（`ClientUiContentView::document`）：运行时按 `rev`、
   它引用到的值与作用域记忆化（没脏、版本与作用域都没变时直接返回上一份文档，不重读值也
-  不算指纹），同一份输入在多次快照里是同一个对象；TUI 直接用这份文档渲染（不再逐帧
+  不算指纹），同一份输入在多次快照里是同一个对象；快照同时给这份文档一个 `documentVersion`
+  （每换一份 +1，版本不复用）：界面缓存键用它判断文档变没变 —— 旧文档释放后新文档可能落在
+  同一个地址上，所以不存文档指针；TUI 直接用这份文档渲染（不再逐帧
   `parseBlocks`），`hasAnimation` 用共享库的 `runsAnimation` 按文档判定；求值后的 JSON 文本
   仍留在快照里（共享库默认管线的 `resolvedText()` 与 `calls()`），供 FFI 与“内容变没变”
   的比较用；

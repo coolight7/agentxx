@@ -508,7 +508,9 @@ a broadcast has a new value (published by the client, forwarded from the agent, 
   runtime memoizes it by `rev`, the values it references and the scope (when nothing was marked
   dirty and neither rev nor scope changed it returns the previous document without re-reading
   values or computing a fingerprint), so the same input is the same object across snapshots; the
-  TUI renders that document directly (no per-frame `parseBlocks`), and `hasAnimation` is decided
+  snapshot also gives the document a `documentVersion` (incremented whenever a new document
+  replaces the old one, never reused): UI cache keys compare it instead of storing the document
+  pointer, because a freed document's address can be reused by a new one; the TUI renders that document directly (no per-frame `parseBlocks`), and `hasAnimation` is decided
   from the document by the shared library's `runsAnimation`; the evaluated JSON text stays in the
   snapshot (the shared default pipeline's `resolvedText()` and `calls()`) for FFI and for the
   "did the content change" comparison;
