@@ -801,7 +801,6 @@ int32_t ClientPluginManager::unregisterUiContent(
         // 先让运行时撤掉注册（顺带退掉只有它需要的订阅），再重算远端需求
         uiRuntime().applyChange(pluginxx::ui::ContentChange::unregistered(slot, fullId));
     }
-    uiContentGenRev_.erase(fullId);
     forgetContentTopics(fullId);
     removeToolContentRenderer(fullId);
     publishUiContentSnapshot();
@@ -964,7 +963,6 @@ int32_t ClientPluginManager::undefineUiSlot(
                     pluginxx::ui::ContentChange::unregistered(id, contentIt->first)
                 );
             }
-            uiContentGenRev_.erase(contentIt->first);
             forgetContentTopics(contentIt->first);
             removeToolContentRenderer(contentIt->first);
             contentIt = uiContent_.contents().erase(contentIt);
@@ -1227,12 +1225,12 @@ void ClientPluginManager::finishUiGeneration(
     if (content == nullptr) {
         return;
     }
-    // 运行时也收下这一次结果: 它自己记版本与串行状态 (界面仍从注册表快照渲染)
-    const std::uint64_t rev = ++uiContentGenRev_[fullId];
+    // 运行时也收下这一次结果: 它自己记串行状态与“已处理到哪一版”
+    // （版本用注册表里刚更新过的 `rev`: 两者对同一份内容单调递增）
     uiRuntime().applyChange(pluginxx::ui::ContentChange::result(
         slot,
         fullId,
-        rev,
+        static_cast<std::uint64_t>(content->rev),
         parseSafe(content->lastJson),
         parseSafe(content->lastData)
     ));
@@ -1251,7 +1249,6 @@ void ClientPluginManager::detachUiContent(std::string_view instanceName) {
     for (auto it = uiContent_.contents().begin(); it != uiContent_.contents().end();) {
         if (it->second.plugin == instanceName) {
             removed.emplace_back(it->second.slot, it->second.id);
-            uiContentGenRev_.erase(it->first);
             forgetContentTopics(it->first);
             removeToolContentRenderer(it->first);
             it = uiContent_.contents().erase(it);
@@ -1259,10 +1256,12 @@ void ClientPluginManager::detachUiContent(std::string_view instanceName) {
             ++it;
         }
     }
-    // 运行时那边按插件一次撤掉（它的注册、待发与订阅）
-    uiRuntime().applyChange(pluginxx::ui::ContentChange::pluginDetached(
-        std::string{instanceName}
-    ));
+    // 运行时那边按插件一次撤掉（它的注册、待发与订阅）；没有内容时不必建它
+    if (uiRuntime_) {
+        uiRuntime_->applyChange(pluginxx::ui::ContentChange::pluginDetached(
+            std::string{instanceName}
+        ));
+    }
     uiContent_.detachOwner(instanceName);
     publishUiContentSnapshot();
     if (uiAdapter_) {

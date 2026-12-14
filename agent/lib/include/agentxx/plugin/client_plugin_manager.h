@@ -1587,9 +1587,6 @@ private:
     /// 到点把运行时的待发请求发出去的定时器
     std::shared_ptr<asio::steady_timer> uiPumpTimer_;
 
-    /// 每份内容生成结果的版本号（运行时用它丢弃晚到的旧结果）
-    std::map<std::string, std::uint64_t, std::less<>> uiContentGenRev_;
-
     /// 界面线程读的快照 (io 线程重建, 短锁拷贝 shared_ptr)
     mutable std::mutex                      uiContentMutex_;
     std::shared_ptr<const ClientUiSnapshot> uiContentSnapshot_;
