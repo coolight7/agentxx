@@ -5,7 +5,7 @@
 - [x] 批次 A：引用订阅下沉（共享库 C++ / Dart、夹具、agentxx 去掉 `setWatchedInputs`）
 - [x] 批次 B：agentxx 快照出 `Document` + 记忆化 + TUI 去掉每帧解析/适配
 - [x] 批次 C：agentxx 面板挂载驱动
-- [ ] 批次 D：agentxx 四套界面求值样板合并
+- [x] 批次 D：agentxx 四套界面求值样板合并
 - [ ] 批次 E：musicxx 示例与文档（`inputs` 只写生成要读的）
 - [ ] 批次 F：kit 生成脚本合一份
 
@@ -129,3 +129,38 @@ agentxx 面板按挂载生成（agentxx 提交「插件界面: 面板位置按�
 - `windows_debug_build.bat --quick all` 通过；`client_plugins` passed=1164 failed=0；`boundaries` 22 通过；
   `tui_widget` / `tui_form` / `tui_sidebar` / `tui_ui_items` / `tui_surface` / `tui_tool_header` /
   `tui_context_overlay` / `tui_stream` / `tui_theme` / `tui_scroll` / `tui_lazy_view` 均通过。
+
+### 批次 D
+
+agentxx 求值样板合并（agentxx 提交「插件界面: overlay 与工具装饰共用求值比较」）:
+
+- 新增 `agent/lib/src/plugin/client_ui_surface.{h,cpp}`：
+  - `ClientUiSurfaceValue`（`resolved` 结果、`text` 文本、`hasAnimation`）；
+  - `evaluateUiSurfaceDocument` / `evaluateUiSurfaceBlocks`：调 `resolveUiDocument` /
+    `resolveUiBlocks` 并一次算好文本与动画标记；
+  - `commitUiSurfaceValue(next, current, hasAnimation?)`：按文本与上一次比较，变了才写回
+    结果与动画标记并返回 true（没变则什么都不改）；版本号由调用方换；
+- `client_plugin_manager.cpp`：`openOverlay`（初始求值）/ `refreshOverlay`（live 命中重算）/
+  `updateToolDecor`（注册时求值）/ `refreshToolDecor`（live 命中重算）改用它，删掉四处
+  `dump()` 比较与重复的 `hasUiAnimation` 调用；
+- `ContentRenderPipeline::render` 里 `resolved.dump()` 重复调用的地方未动（不在本批范围）。
+
+与计划不同的地方：
+
+- 没有单独的状态对象 `ClientUiSurfaceState`：`resolved` / `hasAnimation` / `rev` 分别存在
+  `UiOverlaySurface` 与 `ClientToolDecor` 里（两者在公开头里，TUI 与测试直接读
+  `decor.items` / `decor.rev`），改成嵌一个状态对象会连带改 TUI 与测试；所以取名
+  `ClientUiSurfaceValue` + `commitUiSurfaceValue`，状态仍由调用方持有；
+- 工具行没改成用它：工具行的结果到达就写进语义缓存（版本由缓存按写入序号给，
+  已有用例弹 27b 断言同键再写一次版本 +1），没有“值变了就地重算”那一步（广播命中是
+  丢条目、界面重新请求），求值已走共享的 `resolveUiDocument`；
+- 内容侧 `painted` 的比较未动：批次 B 后已经就是“发快照 + 比较前后快照文本才通知”，
+  本想按 `document` 指针比，但工具行内容也在快照里（`document` 为空、只有 `json`），
+  指针比不足以覆盖，保持文本比较。
+
+验证：
+
+- `windows_debug_build.bat --quick all` 通过（新增源文件：`--quick` 首次链接报找不到
+  `client_ui_surface.obj`，重跑一次即过，CMake 的 `GLOB_RECURSE` 重建了对象工程）；
+- `client_plugins` passed=1164 failed=0（含 overlay 与工具装饰的“结果没变不通知”用例）；
+  `boundaries` 22 通过；`tui_*` / `ui_*` / `interrupt_ui` 均通过。

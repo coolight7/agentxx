@@ -11,6 +11,7 @@
 #include "agentxx/plugin/client_plugin_manager.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "client_plugin_ui_binding.h"
+#include "client_ui_surface.h"
 #include "pluginxx/host/kind_registry.h"
 #include "pluginxx/host/table_op.h"
 #include "pluginxx/runtime/driver.h"
@@ -3513,13 +3514,14 @@ int ClientPluginManager::updateToolDecor(
 
     // 记下这份装饰读哪些广播, 再按当前值求值一次（原文留着, 广播命中时重算）
     decor.topics = toUiTopics(ui::refsOfBlocks(decor.rawItems, decor.broadcasts));
-    decor.items  = ui::resolveUiBlocks(
-        uiVariables(),
-        decor.rawItems,
-        decor.broadcasts,
-        UiScope::decor(inst->name, tid, decor.data),
-        "tool decor"
-    );
+    decor.items  = ui::evaluateUiSurfaceBlocks(
+                      uiVariables(),
+                      decor.rawItems,
+                      decor.broadcasts,
+                      UiScope::decor(inst->name, tid, decor.data),
+                      "tool decor"
+    )
+                      .resolved;
 
     bool replaced = false;
     {
@@ -4391,25 +4393,24 @@ int ClientPluginManager::openOverlay(ClientPluginInstance* inst, const AgentxxOv
         // 规格没给标题时用文档里的（`{"title": …}`）
         surface.title = pluginxx::ui::parseDocument(parsed).title.resolve();
     }
-    surface.topics   = ui::refsOfDocument(surface.rawPayload);
+    surface.topics = ui::refsOfDocument(surface.rawPayload);
     // 打开时的那份内容就是第一个版本
-    surface.rev      = 1;
-    surface.resolved = ui::resolveUiDocument(
+    ui::ClientUiSurfaceValue first = ui::evaluateUiSurfaceDocument(
         uiVariables(),
         surface.rawPayload,
         UiScope::overlay(surface.plugin, surface.title, surface.data),
-        {},
         "overlay"
     );
-    surface.hasAnimation      = ui::hasUiAnimation(surface.resolved);
-    const std::string resolvedText = surface.resolved.dump();
-    const std::string finalTitle   = surface.title;
+    surface.resolved     = std::move(first.resolved);
+    surface.hasAnimation = first.hasAnimation;
+    surface.rev          = 1;
+    const std::string finalTitle = surface.title;
     uiOverlayAnimation_.store(surface.hasAnimation, std::memory_order_relaxed);
     // 依赖换了一批: 旧登记已随 `uiOverlay_` 替换消失, 需求集合全量重算
     uiOverlay_ = std::move(surface);
     rebuildWatchDemand();
     // 拷贝字符串后直调 adapter (TUI 实现内部 postToUi, 不阻塞插件)
-    uiAdapter_->onOverlayOpen(inst->name, spec->kind, finalTitle, resolvedText, options);
+    uiAdapter_->onOverlayOpen(inst->name, spec->kind, finalTitle, first.text, options);
     return AGENTXX_RESULT_OK;
 }
 
@@ -4512,23 +4513,20 @@ void ClientPluginManager::refreshOverlay() {
     if (!uiOverlay_ || !uiAdapter_) {
         return;
     }
-    UiOverlaySurface& surface = *uiOverlay_;
-    utilxx_base::Json next    = ui::resolveUiDocument(
+    UiOverlaySurface&      surface = *uiOverlay_;
+    ui::ClientUiSurfaceValue next   = ui::evaluateUiSurfaceDocument(
         uiVariables(),
         surface.rawPayload,
         UiScope::overlay(surface.plugin, surface.title, surface.data),
-        {},
         "overlay"
     );
     // 值没变就不打扰界面（比较对象是快照本身，不参与下次求值）
-    if (next.dump() == surface.resolved.dump()) {
+    if (!ui::commitUiSurfaceValue(next, surface.resolved, &surface.hasAnimation)) {
         return;
     }
-    surface.resolved     = std::move(next);
-    surface.hasAnimation = ui::hasUiAnimation(surface.resolved);
     uiOverlayAnimation_.store(surface.hasAnimation, std::memory_order_relaxed);
     ++surface.rev;
-    uiAdapter_->onOverlayUpdated(surface.plugin, surface.resolved.dump(), surface.rev);
+    uiAdapter_->onOverlayUpdated(surface.plugin, next.text, surface.rev);
 }
 
 void ClientPluginManager::refreshToolDecor(std::string_view id) {
@@ -4554,18 +4552,17 @@ void ClientPluginManager::refreshToolDecor(std::string_view id) {
                 continue;
             }
             // 用插件给的原文重算，不拿上次结果当输入
-            utilxx_base::Json next = ui::resolveUiBlocks(
+            ui::ClientUiSurfaceValue next = ui::evaluateUiSurfaceBlocks(
                 uiVariables(),
                 decor.rawItems,
                 decor.broadcasts,
                 UiScope::decor(decor.plugin, decor.toolCallId, decor.data),
                 "tool decor"
             );
-            if (next.dump() == decor.items.dump()) {
+            if (!ui::commitUiSurfaceValue(next, decor.items)) {
                 continue; // 值变了但这份装饰的显示结果没变
             }
-            decor.items   = std::move(next);
-            decor.rev     = toolDecorVersionSeq_++;
+            decor.rev = toolDecorVersionSeq_++;
             updated.push_back(decor.toolCallId);
         }
         uiRegistry_ = std::move(cur);
