@@ -412,11 +412,8 @@ void ClientPluginManager::refreshContentTopics(pluginxx::host::UiContent& conten
     appendTopics(topics.all, topics.input);
     const std::string fullId = content.fullId;
     contentTopics_[fullId] = std::move(topics);
-    // 运行时只订阅“生成输入”与“要重画的绑定值”: 前者变了重新生成, 后者变了只重画
-    if (content.spec.generate != nullptr) {
-        const auto& saved = contentTopics_[fullId];
-        uiRuntime().setWatchedInputs(content.slot, fullId, saved.live);
-    }    // 依赖换了一批: 需求集合全量重算（远端才有名字可要）
+    // 运行时自己从生成结果里收引用到的值去订阅，这里不用再把 watched 填一遍
+    // 依赖换了一批: 需求集合全量重算（远端才有名字可要）
     rebuildWatchDemand();
 }
 
