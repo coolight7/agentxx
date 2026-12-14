@@ -1,0 +1,58 @@
+# 插件界面架构复查后的整改（运行时记忆化、通知链路接通、求值下沉）
+
+## 目标
+
+按 `resource/history/ui-arch-review/index.md` 的复查结论，实施其中最值得做的几项：
+
+- 共享库内容运行时：记忆化键补上作用域、值变化只让被引用的内容重算（脏标记）、去掉只为字节数的整份 JSON 序列化、
+  订阅按批调用；
+- 共享库 C++ 界面求值/判定：文档求值保形、默认管线带出求值文本、动画判定下沉，agentxx 删掉自写的同类实现；
+- agentxx 接上内容运行时的值变化通知（`notifyVariableChanged` + 槽位监听），删掉主程序重复的 `live`/`input` 规则；
+- Dart 默认管线与 C++ 对齐，musicxx 的内容管线收缩到只做自己的包装与能力适配。
+
+## 状态
+
+- 已完成（四个批次全部做完；实现与验证记录见 `work.md`）。
+
+## 范围
+
+- 共享库 `cxx_pluginxx_ui`：`include/pluginxx/ui/runtime.h`、`value.h`、`src/runtime.cpp`、`value.cpp`、
+  `dart/lib/src/content_hub.dart`、`bind.dart`、`pluginxx_ui.dart`、夹具与两端测试、文档；
+- agentxx：`agent/lib/src/plugin/client_plugin_ui_binding.{h,cpp}`、`client_plugin_ui_content.cpp`、
+  `client_ui_surface.cpp`、`client_plugin_manager.{h,cpp}`、插件界面测试；
+- musicxx 包：`lib/plugin/externPlugin/ui/MusicxxUiContentPipeline.dart`（应用侧）；
+- 两个仓库的子模块指针与 musicxx 应用的包指针。
+- 不做：快照条目共享（A2）、`UiValueRuntime` 下沉、生成函数等待者下沉、`blocksOf`/`dataOf` 等形状工具下沉
+  （留在复查记录里以后再排）。
+
+## 关键决策
+
+- agentxx 未发布，可以破坏性改内部接口（`ContentRenderPipeline` 删除、`ContentEntry::bytes` 删除只影响库与 agentxx）；
+- musicxx 旧插件必须照常运行：Dart 侧只新增能力（`$bind` 认广播短名表、`applyValues`），不删不改已有行为；
+- C++ 运行时的 `selectable` / `pageBackground` 等槽位形态逻辑保留（与 Dart 对齐，夹具覆盖），本轮不动；
+- 两端 `ContentRuntime`（C++）与 `ContentHub`（Dart）的差异写进 `docs/integration.md`，不强行补平。
+
+## 结论
+
+- 共享库 `cxx_pluginxx_ui`（本地提交 `3884958` → `f992910`，未推）：
+  - 运行时记忆化含作用域、值变化用脏标记（引用到该值的内容才标脏，只重解析引用它的那条）、
+    C++ 去掉 `ContentEntry::bytes`（Dart 保留，音乐客户端自省接口在读）、订阅按批
+    （`watchMany` / `unwatchMany`）；
+  - `applyDocumentValues` / `hasValuePositions` / `runsAnimation` 下沉到库；
+    `DefaultContentPipeline` 留下求值文本与调用次数（`resolvedText()` / `calls()`）与可选告警出口；
+  - `ContentRuntime::refsOf(itemId)` 取回最近结果的引用集；
+  - Dart：`applyBinds` 认广播表短名，新增 `applyValues` / `hasValuePositions`，
+    `DefaultContentPipeline` 用文档广播表跑 `$bind` + 变量与插值、没有值位置时原文解析。
+- agentxx（`04fa9add`）：删掉自写的 `ContentRenderPipeline`、`hasValuePosition` / `shapeOf`、
+  `hasUiAnimation`；内容值变化改走 `notifyVariableChanged` + 插槽监听（被通知到的插槽才重画快照，
+  只通知 json 真的变了的条），`contentTopics_` 只剩远端需求（`inputs` ∪ `refsOf` 的 `all`）；
+  `UiContentVariables` 批量订阅只重建一次需求。
+- musicxx：包子模块指针升到新库；`MusicxxUiContentPipeline_c` 改用库的 `hasValuePositions` +
+  `applyValues`，保留自己的 `{view}` 形状归一与能力适配；旧插件写完整 id / 不写 `$bind` 时行为不变。
+- 验证：库 C++ 测试 141 通过、Dart 197 通过；agentxx `client_plugins` 1175 通过，
+  `boundaries config_keys ui_items ui_kit ffi_c_api plugin_runtime plugin_sdk plugin_bridge
+  ui_snapshot ui_capabilities tui_*` 全通过；musicxx 包 24 + 契约校验通过，应用 extern_plugin 测试
+  377 通过（1 条预存失败与本次无关）。
+- 已知差异（未拉平）：`refsOf` / `runsAnimation` / `applyDocumentValues` 只有 C++；
+  Dart `applyBinds` 把表达式里取不到的根名也记进 `missing`；Dart 管线在文档没有值位置时不再做
+  变量的空跑（普通占位 `{n}` 不再被清成空串）。详见 `work.md` 与库的 `docs/integration.md`。

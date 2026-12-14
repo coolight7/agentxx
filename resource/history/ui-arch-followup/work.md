@@ -1,0 +1,166 @@
+# 实施记录
+
+## 进度
+
+- [x] 批次 1：共享库运行时（C++ + Dart）记忆化与批量订阅
+- [x] 批次 2：求值保形 / 默认管线文本 / 动画判定下沉 + agentxx 删除自写件
+- [x] 批次 3：agentxx 接上运行时通知链路
+- [x] 批次 4：Dart 默认管线对齐、musicxx 管线收缩与收尾
+
+## 批次 1
+
+共享库 `cxx_pluginxx_ui`：
+
+- C++ `runtime.h` / `runtime.cpp`：
+  - `Impl::Memo` 增 `rev` 与作用域快照（`scopeArgs` / `scopeData` / `scopeValues`），`Impl::render`
+    先比 rev、作用域（`sameScope` 逐项 `==`）与指纹；命中时直接返回上一份文档；
+  - 新增 `std::set<std::string> dirty`：`notifyVariableChanged` 遍历注册表给引用到该 id 的内容
+    （inputs / watched / refs.all）标脏；`setWatched` 也标脏；`applyRegistered` / `applyResult` /
+    注销 / `dropSlotContents` / `detachPlugin` / `detachAll` 同步清掉；失败时保留脏标记以便重试；
+  - `ContentEntry::bytes` 与 `bytesOf` 删除（C++ 没有读者）；
+  - `ContentVariableReader` 增 `watchMany` / `unwatchMany`（默认逐个调 `watch` / `unwatch`）；
+    `syncSlotWatches` 先算差集再 `applyWatchDiff`（一次 `unwatchMany` + 一次 `watchMany`），
+    `unsubscribeSlot`、`detachAll` 也改用批量；
+  - `runtime.h` 的 `render` 注释更新（作用域参与记忆化、没变化不重读值）；顺手把注释里的
+    `agentxx` 项目名换成中性说法。
+- Dart `content_hub.dart`：`_RenderedDocument` 增 `rev` / `scopeArgs` / `scopeValues`（`_sameScope`
+  逐项深度比较），新增 `_dirty`；`_onVariableChanged` 不再整槽清记忆化，改成给引用到该值的
+  内容标脏；`renderDocument` 同样短路；各清除点同步维护 `_dirty`。
+- 夹具 `fixtures/content-runtime-basic.json` 加“只有引用到值的那条内容重解析”一例（`renderCalls`
+  断言：改 `musicxx.theme` 后只有引用它的那条重解析）。
+- 单测：C++ `test_runtime.cpp` 加“作用域变了重新解析同一个作用域复用文档”“没标脏时重画不重读值”
+  “订阅与退订按批交给取值方”，并把“渲染按版本与输入值记忆化”改成先 `notifyVariableChanged`
+  （值变化要先通知，与别的用例一致）；Dart `content_hub_test.dart` 加作用域记忆化用例。
+- 文档：`docs/integration.md` 补两段（记忆化与脏标记、两端共同部分与差异），`CHANGELOG.md` 记一条。
+
+验证：
+- C++：独立构建（Ninja + VS 环境，`CXX_PLUGINXX_UI_BUILD_TESTS=ON`，prefix 用 musicxx extern plugin
+  install，避免 agentxx install 里的 ASan 与独立测试混用）→ `cxx_pluginxx_ui_tests` 137 通过；
+- Dart：`dart analyze` 无问题；`dart test` 190 通过。
+
+## 批次 2
+
+共享库 `cxx_pluginxx_ui`（提交 `d13509a`）：
+
+- `value.h` / `value.cpp`：
+  - 新增 `hasValuePositions(node)`（从 agentxx 的 `hasValuePosition` 搬入）；
+  - 新增 `applyDocumentValues(raw, context, table, report)`：没有值位置时原文原样返回，
+    有值位置时求值并去掉顶层 `broadcasts` / `vars`（旧键）；
+  - 新增 `runsAnimation(node)` / `runsAnimation(document)`：把 agentxx 的 `hasUiAnimation`
+    两个重载搬入（每帧值节点、`Spinner.active`（缺省真）、`Collapse.loading`，
+    递归范围与原来一致：子块 / 列表项自定义内容 / 列表头尾 / 工具条 / 插槽回退块 /
+    客户端专属块的块字段与任意值位置）。
+- `runtime.h` / `runtime.cpp`：`DefaultContentPipeline` 改走 `applyDocumentValues`；
+  新增 `resolvedText()`（与原文相同或没求值时为空的规则与 agentxx 原管线一致）与 `calls()`；
+  构造函数新增可选的告警出口（原 agentxx 管线会把求值告警打进日志）。
+- 单测：`test_value.cpp` 加“文档求值保留原文形态”“随时间变化的内容判定”；
+  `test_runtime.cpp` 加“默认管线留下求值文本与调用次数”。
+
+agentxx：
+
+- `client_plugin_ui_binding.{h,cpp}`：删 `ContentRenderPipeline`、`hasValuePosition`、`shapeOf`、
+  `hasUiAnimation`（两个重载）与 `itemHasAnimation`；`resolveUiDocument` / `resolveUiBlocks`
+  改调 `pluginxx::ui::hasValuePositions` / `applyDocumentValues`；删掉用不到的 include。
+- `client_plugin_ui_content.cpp`：`uiContentPipeline_` 改共享库的 `DefaultContentPipeline`
+  （取值器空，告警接回 `[client_plugin] content binding: ...`）；快照的动画标记改
+  `pluginxx::ui::runsAnimation(*document)`。
+- `client_ui_surface.cpp`：两处改 `pluginxx::ui::runsAnimation(out.resolved)`。
+- `client_plugin_manager.h`：删 `ui::ContentRenderPipeline` 前置声明，成员类型同步。
+
+与计划不一致：`DefaultContentPipeline` 构造函数多了一个可选的告警出口参数（计划没写）：
+原 agentxx 管线会把求值告警逐条记日志，直接换成默认管线会少掉这些日志，所以把出口加在
+管线上（Dart 侧同类参数是 `parseProblems`），agentxx 把它接回原来的日志。
+
+验证：独立构建的 `cxx_pluginxx_ui_tests` 140 通过（加用例前 137）；agentxx 构建通过。
+单独的批次 2 提交后 `client_plugins` 会失败 9 条：共享库批次 1 的记忆化要求主程序调
+`notifyVariableChanged` 才会失效，而 agentxx 还没接上（批次 3 接上后全部通过）。
+
+## 批次 3
+
+共享库 `cxx_pluginxx_ui`（提交 `6e28c68`）：
+
+- `runtime.h` / `runtime.cpp`：新增 `ContentRuntime::refsOf(itemId)`（返回最近一次结果引用到的值；
+  没结果 / 注销 / 卸载后为空）；`test_runtime.cpp` 加“结果引用集可以从运行时取回”。
+- 文档：`CHANGELOG.md` 记批次 2、3 的导出与行为；`docs/integration.md` 与 `CHANGELOG.md`
+  里 4 处“槽位”改成“插槽”（boundaries 规则 15）；两处文档改动都随 `6e28c68` 提交。
+
+agentxx（提交 `04fa9add`）：
+
+- `client_plugin_manager.h` / `client_plugin_ui_content.cpp`：
+  - 新增成员 `uiSlotListeners_`（位置全名 → 监听 id）、`uiPendingSlots_`、`uiValueNotifying_`；
+  - `ensureUiRuntimeSlot` 在 `activate` 后给位置挂运行时监听（只在 `uiValueNotifying_` 时记下
+    被通知的位置）；`detachUiSlotOnIo` 摘监听并清待重画集合；
+  - `UiContentVariables` 覆盖 `watchMany` / `unwatchMany`：批量记完再重算一次远端需求；
+  - `refreshContentTopics` 只填 `all`：`inputs` ∪ `uiRuntime_->refsOf(fullId)->all`
+    （工具行内容不进运行时，仍用 `ui::refsOfDocument`）。
+- `onBroadcastChanged`：删掉按 `contentTopics_` 分 `painted` / `regen` 的两段循环；改为
+  `before = 快照 → notifyVariableChanged → 有待重画位置才发布快照 → 比较前后 json，变了的才
+  onContentUpdated`；重新生成由运行时按注册的 `inputs` 自己请求（`requestSlot`）。
+- 测试 `client_plugins` 加“值变化只重画引用到它的内容”（loud 引用 `plugin.test_bind.a`、
+  quiet 不引用：改值后 `contentUpdated` 只 +1，收到通知的是 loud，quiet 的文本不变）；
+  `MockPluginUiAdapter` 加 `lastContentId()`。
+- 没有单独在 agentxx 里加“watch 需求只重建一次”的断言：`syncBroadcastWatch` 本来就只发
+  差集，`watchBroadcasts` 次数看不出批处理；批处理本身由库单测“订阅与退订按批交给取值方”
+  约束，agentxx 侧靠 `client_plugins` 已有的远端需求用例回归 `watch` / `unwatch` 结果。
+
+验证：
+- 独立构建 `cxx_pluginxx_ui_tests` 141 通过；
+- agentxx `windows_debug_build.bat --quick all` 通过；
+- `agentxx_test --log-level warn client_plugins` 1175 通过；
+- `boundaries config_keys ui_items ui_kit ffi_c_api plugin_runtime plugin_sdk plugin_bridge
+  ui_snapshot ui_capabilities tui_*` 全通过（boundaries 修掉 4 处“槽位”用词后 22 通过）。
+
+## 批次 4
+
+共享库 `cxx_pluginxx_ui`（提交 `f992910`）：
+
+- `dart/lib/src/bind.dart`：
+  - `applyBinds` 新增可选参数 `broadcasts`：表达式根名在表里时按表把它当广播短名
+    （取 `values[表里的 id]`），`refs` 记广播 id，表里的短名缺值时 `missing` 也记广播 id；
+  - 新增 `hasValuePositions(node)`（与 C++ 同名同义）；
+  - 新增 `ApplyValuesResult` 与 `applyValues(raw, values, {broadcasts, enabled})`：
+    先 `applyBinds` 再 `bindVariables`，合并 `missing` / `refs` / `problems`。
+- `dart/lib/src/content_hub.dart`：`DefaultContentPipeline` 改成“取文档广播表 → 有值位置就
+  `applyValues`，没有就原文解析 → `parseDocument` → 可选 `adaptDocument`”。
+- `dart/lib/pluginxx_ui.dart`：出口文档补 `applyValues` / `hasValuePositions`。
+- 测试：`bind_expr_test.dart` 加广播表短名（两例）、`hasValuePositions`、`applyValues`（两例）；
+  `content_hub_test.dart` 加“默认管线按文档的广播表求值表达式与变量”。
+- 文档：`CHANGELOG.md` 记 Dart 对齐；`docs/integration.md` 的求值步骤表补两端合起来的函数
+  与广播表 / `hasValuePositions` / `applyDocumentValues` / `runsAnimation` 说明，并补两端差异条目。
+
+musicxx（包子模块提交 `1be1ac4`，应用提交 `d1c1e1bd`）：
+
+- 包子模块 `src/third_party/cxx_pluginxx_ui` 由 `34f9218` 升到 `f992910`（本地 fetch）；
+- 应用 `MusicxxUiContentPipeline_c` 改走 `hasValuePositions` +
+  `applyValues(json, values, broadcasts: broadcastTableOfJson(json))`，保留
+  `ExternPluginUiParse_c.isDocument` 判断与 `ExternPluginUiCaps_c.adapt`；
+  旧插件写完整 id / 不写 `$bind` 时行为不变。
+
+与计划不一致 / 行为差异：
+- Dart 管线在没有值位置时跳过求值：旧实现还会跑一遍 `bindVariables`，会把文档里的普通占位
+  `{n}` 换成空串并记 `missing`、把 `\{` 还原成 `{`；现在原文原样交出（与 C++ 一致）。
+  musicxx 旧插件文档若真写普通占位也不再被清空（本来也由客户端文本层处理）。
+- Dart 的 `applyValues` 需要调用方传 `broadcasts`（与 C++ `applyValues` 的参数一致，两端管线自己
+  传 `broadcastTableOfJson(json)`）；Dart 没加对应 C++ `applyDocumentValues` 的去表步骤
+  （Dart 解析不认这两个顶层键）。
+
+验证：
+- 共享库 Dart：`dart analyze` 无问题；`dart test` 197 通过；
+- musicxx 包：`flutter analyze` 无问题；`flutter test test/ui_model_test.dart test/ui_slots_test.dart
+  test/ui_slot_define_example_test.dart test/ui_variables_broadcast_test.dart` 24 通过；
+  `dart run tools/gen_contract.dart --check` 一致；
+- musicxx 应用：`flutter analyze lib/plugin/externPlugin/ui/MusicxxUiContentPipeline.dart` 无问题；
+  `flutter test test/modules/extern_plugin_test.dart test/modules/extern_plugin_ui_slots_test.dart
+  test/modules/extern_plugin_overlay_test.dart test/modules/extern_plugin_drive_test.dart
+  test/modules/extern_plugin_add_song_test.dart test/modules/extern_plugin_view_page_test.dart`
+  377 通过、1 失败（预存的“不可用原因：系统拦截动态库时给面向用户的说明”，与本次无关）。
+
+## 遗留事项
+
+- 共享库子模块的 4 个本地提交（`3884958` → `f992910`）未推远端；agentxx 主仓库的子模块
+  指针已随本次更新提交，musicxx 包 / 应用的指针已在本地提交（未推送）。
+- `ContentRuntime::refsOf` 只有 C++（Dart 的 `_refs` 没暴露取回方法）；`runsAnimation` /
+  `applyDocumentValues` 也只有 C++；Dart `applyBinds` 会把表达式里取不到的根名记进 `missing`
+  （C++ 不记），属于已有的差异，记在 `docs/integration.md` 里没改。
+- 复查记录里剩下的项（快照条目共享、`UiValueRuntime` 下沉、生成留住等待者、`blocksOf` /
+  `dataOf` 等形状工具下沉）未做。
