@@ -270,6 +270,24 @@ id 常量与定义同源）；`tools/build_native.ps1` 通过；`flutter analyze
 未做：`agentxx.model.name` / `agentxx.ui.theme`（需要把模型与主题从 agent / TUI 接到 client
 管理器）、共享库的广播读取器收成一个实现、绑这条频道的插件级用例。
 
+## 轮次 3（agentxx 侧，第三段）：模型名与主题的值广播、取值器统一
+
+提交：`插件界面: 补模型名与主题两个值广播`；共享库 `值层: 补 JSON 取值器, 主程序不再自己写转换`；
+文档：`文档: 补模型名与主题值广播`。
+
+- `ids.def.json` 加 `ModelName = "agentxx.model.name"` 与 `UiTheme = "agentxx.ui.theme"`，
+  重跑 `gen_ids.dart`；
+- `ClientPluginManager::setModelName` / `setUiTheme`：值没变不重新发布，变了就发一条
+  `cache: latest` 的值广播；
+- 发布点：TUI 拿到 `setPluginManager` 时推一次主题与（已知的）模型名；
+  `setPendingModel`（用户选模型）、`WireModelInfo`（服务端首次给模型信息）后推模型名；
+  设置弹窗切主题的回调里推主题；
+- 共享库：新增 `JsonValueReader` / `JsonCallbackValueReader`（`readJson` 给 JSON，
+  `read` 由基类转表达式值），agentxx 的 `ReaderAdapter` 删掉，两处求值改用共享实现；
+  共享库用 +1 个用例（126 个 0 失败）。
+- 测试：`client_plugins` 新增一组（绑 `agentxx.model.name` / `agentxx.ui.theme`，推值后就地重算、
+  值没变不重发），共 1142 条断言 0 失败。
+
 ## 轮次 6（第三段）：终端每帧值求值
 
 提交：`界面: 终端绘制前求值每帧节点`；文档：`文档: 终端每帧值的求值方式与 source 的取值说明`。
@@ -367,7 +385,11 @@ id 常量与定义同源）；`tools/build_native.ps1` 通过；`flutter analyze
   注册缓存与进行中请求状态）；与 Dart `ContentHub` 共用的 `fixtures/content-runtime-*.json`
   与两端运行器。
 - **轮次 9 剩**：musicxx kit 组件参数 `depict` → `subtitle`（要重跑 `gen_ui_kit` 并改
-  约 60 处示例插件调用）；示例插件演示 `$bind` 与值节点。
+  约 60 处示例插件调用，还要跟 `ui.js` / `backgrounds.js` / `icons.js` 里读回 `params.depict`
+  的地方一起改）；示例插件演示 `$bind` 与值节点。
+
+- **轮次 3 的 agentxx 侧**：已完成（会话 id / 模型名 / 主题三条值广播 + `JsonValueReader`）；
+  旧的遗留说明保留在下面，仅作为当时的状态记录。
 
 - **musicxx 的声明项 `data.depict`**：声明项载荷由插件自己写、主程序读，
   这一轮只统一了"内容注册"的说明字段；`data.depict` → `data.subtitle`
