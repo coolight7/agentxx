@@ -670,6 +670,12 @@ public:
         return contentUpdated_;
     }
 
+    /// 最近一次收到内容更新通知的短 id
+    std::string lastContentId() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return lastContentId_;
+    }
+
     int contentRemoved() const {
         std::lock_guard<std::mutex> lock(m_);
         return contentRemoved_;
@@ -6041,6 +6047,80 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     // 撤销: 登记与远端需求一并退回
                     XX_TEST_EXPECT_EQ(
                         mgrUi->unregisterUiContent(instGen.get(), "bind"),
+                        PLUGINXX_RESULT_OK
+                    );
+                }
+
+                // 值变化只重画引用到它的内容: 没引用的不通知界面
+                {
+                    const std::string slot = "status";
+                    auto              loudProbe  = std::make_unique<UiDocProbe>();
+                    loudProbe->doc = R"JSON({"broadcasts":{"a":"plugin.test_bind.a"},)JSON"
+                                     R"JSON("blocks":[{"kind":"Text","text":{"$bind":"a.value"}}]})JSON";
+                    auto quietProbe  = std::make_unique<UiDocProbe>();
+                    quietProbe->doc = R"JSON({"blocks":[{"kind":"Text","text":"static"}]})JSON";
+                    const std::string noDeps = "[]";
+                    const auto        registerOne = [&](const std::string&  id,
+                                               UiDocProbe*          probe) {
+                        PluginxxUiContentSpec spec{};
+                        spec.version     = 1;
+                        spec.struct_size = sizeof(PluginxxUiContentSpec);
+                        spec.id          = PluginxxStringView{id.data(), id.size()};
+                        spec.slot        = PluginxxStringView{slot.data(), slot.size()};
+                        spec.deps_json   = PluginxxStringView{noDeps.data(), noDeps.size()};
+                        spec.generate    = &testFixedDocGenerate;
+                        spec.user_data   = probe;
+                        return mgrUi->registerUiContent(instGen.get(), &spec);
+                    };
+                    XX_TEST_EXPECT_EQ(
+                        registerOne("loud", loudProbe.get()),
+                        PLUGINXX_RESULT_OK
+                    );
+                    XX_TEST_EXPECT_EQ(
+                        registerOne("quiet", quietProbe.get()),
+                        PLUGINXX_RESULT_OK
+                    );
+                    const auto fitted = co_await waitUntil([&mgrUi] {
+                        auto        s = mgrUi->uiContentSnapshot();
+                        const auto* l
+                            = s ? s->contentOf("agentxx.client.status", "loud") : nullptr;
+                        const auto* q
+                            = s ? s->contentOf("agentxx.client.status", "quiet") : nullptr;
+                        return l != nullptr && q != nullptr && l->hasResult && q->hasResult;
+                    });
+                    XX_TEST_EXPECT_TRUE(fitted);
+                    co_await sleepMs(30);
+                    const int updatesBefore = adapterUi->contentUpdated();
+                    mgrUi->publishClientChannelValue(
+                        "plugin.test_bind.a",
+                        R"({"value":11})"
+                    );
+                    XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                        return adapterUi->contentUpdated() > updatesBefore;
+                    }));
+                    co_await sleepMs(30);
+                    XX_TEST_EXPECT_EQ(adapterUi->contentUpdated(), updatesBefore + 1);
+                    XX_TEST_EXPECT_EQ(adapterUi->lastContentId(), std::string{"loud"});
+                    {
+                        auto        s = mgrUi->uiContentSnapshot();
+                        const auto* l
+                            = s ? s->contentOf("agentxx.client.status", "loud") : nullptr;
+                        const auto* q
+                            = s ? s->contentOf("agentxx.client.status", "quiet") : nullptr;
+                        XX_TEST_EXPECT_TRUE(l != nullptr && q != nullptr);
+                        if (l != nullptr) {
+                            XX_TEST_EXPECT_TRUE(l->json.find("11") != std::string::npos);
+                        }
+                        if (q != nullptr) {
+                            XX_TEST_EXPECT_TRUE(q->json.find("static") != std::string::npos);
+                        }
+                    }
+                    XX_TEST_EXPECT_EQ(
+                        mgrUi->unregisterUiContent(instGen.get(), "loud"),
+                        PLUGINXX_RESULT_OK
+                    );
+                    XX_TEST_EXPECT_EQ(
+                        mgrUi->unregisterUiContent(instGen.get(), "quiet"),
                         PLUGINXX_RESULT_OK
                     );
                 }

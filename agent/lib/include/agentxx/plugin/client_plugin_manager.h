@@ -47,10 +47,6 @@ class ClientPluginManager;
 class PluginUiAdapter;
 class ClientPluginInstance;
 
-namespace ui {
-class ContentRenderPipeline;
-} // namespace ui
-
 /// 自定义 renderer 的主程序控制块。UI 线程可能还持有旧 COW 快照；关闭时先
 /// 失效控制块，旧快照只能回退，不能再跳入已经卸载的插件代码。
 struct ClientToolRendererLease {
@@ -1344,8 +1340,8 @@ private:
 
     /// 一条广播有新值（io 线程；写入登记表之后调）
     ///
-    /// 四种界面统一在这里被叫醒: overlay 就地重算，内容按 `live` / 生成输入分开
-    /// 处理，工具装饰与工具行看各自登记的集合。
+    /// 四种界面统一在这里被叫醒: overlay 就地重算；内容交给内容运行时通知值变化
+    /// （它自己记着哪些内容引用到这个值）；工具装饰与工具行看各自登记的集合。
     void onBroadcastChanged(std::string_view id);
 
     /// 重算当前 overlay，结果与上次不同才通知界面
@@ -1366,16 +1362,16 @@ private:
     /// 变量读取器（懒创建）
     std::shared_ptr<UiVariableReader> uiVariableReader_;
 
-    /// 一份内容的依赖集（由最近一份 JSON 的 `broadcasts` 表 + 声明的 broadcast id 算出）
+    /// 一份内容的依赖集（只填远端需求：`all`；`live` / `input` 由内容运行时自己管）
     using ContentTopics = UiBindTopics;
 
-    /// 重新算一份内容的依赖集（JSON 或声明变了时调；io 线程）
+    /// 重新算一份内容的依赖集（结果或声明变了时调；io 线程）
     void refreshContentTopics(pluginxx::host::UiContent& content);
 
     /// 丢掉一份内容的依赖集（内容撤销时调; 同时退回远端需求）
     void forgetContentTopics(std::string_view fullId);
 
-    /// 每份内容的依赖集（全名 → 集合；与 `uiContent_.contents()` 同步增删）
+    /// 每份内容要向内端要的广播（全名 → 集合；与 `uiContent_.contents()` 同步增删）
     std::map<std::string, ContentTopics, std::less<>> contentTopics_;
 
     /// 生成上下文：声明的广播当前值 + `local`（名字键由 kit 换回来）
@@ -1582,6 +1578,10 @@ private:
 
         void unwatch(std::string_view id) override;
 
+        /// 一次订阅 / 退订一批: 记完一批再重算一次远端需求（运行时按批调用）
+        void watchMany(const std::vector<std::string>& ids) override;
+        void unwatchMany(const std::vector<std::string>& ids) override;
+
         /// 运行时当前订阅的全部 id (远端需求要合并它)
         const std::set<std::string, std::less<>>& watched() const noexcept {
             return watched_;
@@ -1596,10 +1596,11 @@ private:
     /// 内容运行时的取值与订阅（先于运行时构造，后于它销毁）
     std::unique_ptr<UiContentVariables> uiContentVariables_;
 
-    /// 内容求值管线（运行时按 `rev` 与值指纹决定要不要调它；先于运行时构造，后于它销毁）
+    /// 内容求值管线（共享库的默认管线；运行时按 `rev`、值与作用域决定要不要调它）
     ///
-    /// 同时记下求值后的 JSON 文本：快照的 `json` 字段与"内容变没变"的比较都读它。
-    std::unique_ptr<ui::ContentRenderPipeline> uiContentPipeline_;
+    /// 先于运行时构造，后于它销毁。同时记下求值后的 JSON 文本：快照的 `json` 字段
+    /// 与“内容变没变”的比较都读它。
+    std::unique_ptr<pluginxx::ui::DefaultContentPipeline> uiContentPipeline_;
 
     /// 内容运行时 (共享库): 注册 / 激活 / 订阅 / 串行请求 / 最短间隔 / 结果版本
     ///
@@ -1610,6 +1611,18 @@ private:
 
     /// 已激活的位置 (全名 → 句柄)
     std::map<std::string, pluginxx::ui::ContentRuntime::Handle, std::less<>> uiRuntimeSlots_;
+
+    /// 已激活位置挂的运行时监听 (全名 → 监听 id; 取消激活时摘掉)
+    std::map<std::string, std::uint64_t, std::less<>> uiSlotListeners_;
+
+    /// 正在把值变化交给运行时的那段时间里，收到运行时通知的位置 (全名)
+    ///
+    /// 只在 `uiValueNotifying_` 为真时记下: 其他路径（注册 / 结果 / 卸载…）的
+    /// 位置通知由各自的显式发布与适配器通知处理。
+    std::set<std::string, std::less<>> uiPendingSlots_;
+
+    /// 正在调 `notifyVariableChanged`（插槽监听的通知算不算“要重画”）
+    bool uiValueNotifying_ = false;
 
     /// 已挂载的位置 (全名 → 挂载点数; io 线程)
     ///

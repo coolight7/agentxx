@@ -4464,48 +4464,37 @@ void ClientPluginManager::onBroadcastChanged(std::string_view id) {
     // 工具装饰：命中就直接重算（快照类，不调插件）；工具行：让缓存失效（生成类）
     refreshToolDecor(id);
     refreshToolRows(id);
-    if (uiContent_.contents().empty()) {
+    if (!uiRuntime_ || uiContent_.contents().empty()) {
         return;
     }
-    // 内容: 命中的按"通知界面"与"请插件重算"分两组（同一份内容可能两组都命中）
-    std::vector<std::pair<std::string, std::string>> painted; // (slot, 短 id)
-    std::vector<std::string>                         regen;
-    for (const auto& [fullId, content] : uiContent_.contents()) {
-        const auto it = contentTopics_.find(fullId);
-        if (it == contentTopics_.end()) {
-            continue;
-        }
-        const auto& topics = it->second;
-        if (topicsContain(topics.live, id)) {
-            painted.emplace_back(content.slot, content.id);
-        }
-        if (content.spec.generate != nullptr && topicsContain(topics.input, id)) {
-            regen.push_back(fullId);
-        }
+    // 内容: 交给运行时通知值变化 —— 它自己记着哪些内容引用到这个值，
+    // 引用到的（含生成要读的输入）由它标脏、通知挂载点并按需再请求插件生成
+    auto before       = uiContentSnapshot();
+    uiPendingSlots_.clear();
+    uiValueNotifying_ = true;
+    uiRuntime_->notifyVariableChanged(id);
+    uiValueNotifying_ = false;
+    if (uiPendingSlots_.empty()) {
+        return;
     }
-    if (!painted.empty()) {
-        // 先按当前值重算全部内容, 只通知"内容真的变了"的那几张
-        // （比较对象是快照本身: 值变了但求值结果相同也算没变）
-        auto before = uiContentSnapshot();
-        publishUiContentSnapshot();
-        auto after = uiContentSnapshot();
-        if (uiAdapter_) {
-            const auto jsonOf = [](const std::shared_ptr<const ClientUiSnapshot>& snap,
-                                   const std::string& slot,
-                                   const std::string& id) {
-                const auto* view = snap ? snap->contentOf(slot, id) : nullptr;
-                return view != nullptr ? view->json : std::string{};
-            };
-            for (const auto& [slot, shortId] : painted) {
-                if (jsonOf(before, slot, shortId) == jsonOf(after, slot, shortId)) {
-                    continue;
-                }
-                uiAdapter_->onContentUpdated(slot, shortId);
+    // 先按当前值重算全部内容, 只通知“内容真的变了”的那几张
+    // （比较对象是快照本身: 值变了但求值结果相同也算没变）
+    const std::set<std::string, std::less<>> pending = std::move(uiPendingSlots_);
+    uiPendingSlots_.clear();
+    publishUiContentSnapshot();
+    auto after = uiContentSnapshot();
+    if (!uiAdapter_ || !after) {
+        return;
+    }
+    for (const auto& slot : pending) {
+        for (const ClientUiContentView* view : after->contentsOn(slot)) {
+            const ClientUiContentView* previous
+                = before ? before->contentOf(slot, view->id) : nullptr;
+            if (previous != nullptr && previous->json == view->json) {
+                continue;
             }
+            uiAdapter_->onContentUpdated(slot, view->id);
         }
-    }
-    for (const auto& fullId : regen) {
-        requestUiContent(fullId);
     }
 }
 

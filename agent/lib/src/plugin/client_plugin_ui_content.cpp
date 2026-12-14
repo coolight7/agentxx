@@ -317,6 +317,30 @@ void ClientPluginManager::UiContentVariables::unwatch(std::string_view id) {
     }
 }
 
+void ClientPluginManager::UiContentVariables::watchMany(const std::vector<std::string>& ids) {
+    bool changed = false;
+    for (const auto& id : ids) {
+        if (watched_.emplace(id).second) {
+            changed = true;
+        }
+    }
+    if (changed) {
+        owner_.rebuildWatchDemand();
+    }
+}
+
+void ClientPluginManager::UiContentVariables::unwatchMany(const std::vector<std::string>& ids) {
+    bool changed = false;
+    for (const auto& id : ids) {
+        if (watched_.erase(std::string{id}) > 0) {
+            changed = true;
+        }
+    }
+    if (changed) {
+        owner_.rebuildWatchDemand();
+    }
+}
+
 void ClientPluginManager::rebuildWatchDemand() {
     // 四种界面读到的广播并成一张表: overlay / 内容（含生成输入） / 装饰 / 工具行
     std::vector<std::string> topics;
@@ -402,18 +426,20 @@ void ClientPluginManager::refreshContentTopics(pluginxx::host::UiContent& conten
     ContentTopics topics;
     // 生成输入: 注册时声明要读的广播 id (框架的 `deps_json`, kit 由 `inputs` 给)
     appendTopics(topics.input, content.inputs());
-    // 绑定: 最近一份 JSON 里的值位置 (= 全部) 与其中会触发重算的部分 (= live)
-    if (!content.lastJson.empty()) {
+    // 结果里引用到的值: 运行时自己会从结果里收，这里只为把名字并进远端需求
+    if (usesUiRuntime(content)) {
+        if (uiRuntime_) {
+            if (const auto* refs = uiRuntime_->refsOf(content.fullId)) {
+                appendTopics(topics.all, refs->all);
+            }
+        }
+    } else if (!content.lastJson.empty()) {
+        // 工具行内容不进入运行时: 仍按最近一份 JSON 自己收
         const auto collected = ui::refsOfDocument(content.lastJson);
         appendTopics(topics.all, collected.all);
-        appendTopics(topics.live, collected.live);
     }
-    // 生成输入虽然不靠 `follow` 控制触发, 但值变化要能让插件重算, 也算进 all
     appendTopics(topics.all, topics.input);
-    const std::string fullId = content.fullId;
-    contentTopics_[fullId] = std::move(topics);
-    // 运行时自己从生成结果里收引用到的值去订阅，这里不用再把 watched 填一遍
-    // 依赖换了一批: 需求集合全量重算（远端才有名字可要）
+    contentTopics_[content.fullId] = std::move(topics);
     rebuildWatchDemand();
 }
 
@@ -568,7 +594,8 @@ void ClientPluginManager::publishUiContentSnapshot() {
                 CachedContentView cached;
                 cached.valid        = true;
                 cached.document     = document;
-                cached.hasAnimation = document != nullptr && ui::hasUiAnimation(*document);
+                cached.hasAnimation
+                    = document != nullptr && pluginxx::ui::runsAnimation(*document);
                 // 求值文本：管线这次真的重算了才拿得到（与原文相同时为空，保留原文本）
                 const bool recomputed = uiContentPipeline_ != nullptr
                                         && uiContentPipeline_->calls() != callsBefore;
@@ -1075,7 +1102,13 @@ pluginxx::ui::ContentRuntime& ClientPluginManager::uiRuntime() {
         uiContentVariables_ = std::make_unique<UiContentVariables>(*this);
     }
     if (!uiContentPipeline_) {
-        uiContentPipeline_ = std::make_unique<ui::ContentRenderPipeline>();
+        // 共享库的默认管线：换值位置 → 解析；求值后的文本由它留下（快照的 `json` 字段读它）
+        uiContentPipeline_ = std::make_unique<pluginxx::ui::DefaultContentPipeline>(
+            nullptr,
+            [](std::string_view message) {
+                XX_LOGW("[client_plugin] content binding: {}", message);
+            }
+        );
     }
     pluginxx::ui::ContentRuntime::Options options;
     // 位置形态: 本端没有“同一时刻只画一份”的取舍（画哪几份由界面按声明项决定），
@@ -1116,7 +1149,14 @@ void ClientPluginManager::ensureUiRuntimeSlot(std::string_view slot) {
     }
     pluginxx::ui::ContentRuntime::ActivateRequest request;
     request.slot = std::string{slot};
-    uiRuntimeSlots_.emplace(std::string{slot}, uiRuntime().activate(request));
+    const std::string key{slot};
+    uiRuntimeSlots_.emplace(key, uiRuntime().activate(request));
+    // 值变化时运行时通知挂载点: 只有被通知到的位置才重画快照（见 onBroadcastChanged）
+    uiSlotListeners_[key] = uiRuntime().addSlotListener(key, [this, key]() {
+        if (uiValueNotifying_) {
+            uiPendingSlots_.insert(key);
+        }
+    });
 }
 
 // =====================================================================
@@ -1172,8 +1212,14 @@ void ClientPluginManager::detachUiSlotOnIo(std::string_view slot) {
     if (uiRuntime_) {
         // 取消激活: 退掉这个位置的订阅（上一份内容留在缓存里）
         uiRuntime_->deactivate(slotIt->second);
+        const auto listenerIt = uiSlotListeners_.find(key);
+        if (listenerIt != uiSlotListeners_.end()) {
+            uiRuntime_->removeSlotListener(key, listenerIt->second);
+            uiSlotListeners_.erase(listenerIt);
+        }
     }
     uiRuntimeSlots_.erase(slotIt);
+    uiPendingSlots_.erase(key);
 }
 
 void ClientPluginManager::scheduleUiPump() {

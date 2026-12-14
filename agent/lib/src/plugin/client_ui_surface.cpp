@@ -18,7 +18,7 @@ ClientUiSurfaceValue evaluateUiSurfaceDocument(
     ClientUiSurfaceValue out;
     out.resolved     = resolveUiDocument(reader, json, scope, inherited, what);
     out.text         = out.resolved.dump();
-    out.hasAnimation = hasUiAnimation(out.resolved);
+    out.hasAnimation = pluginxx::ui::runsAnimation(out.resolved);
     return out;
 }
 
@@ -32,7 +32,7 @@ ClientUiSurfaceValue evaluateUiSurfaceBlocks(
     ClientUiSurfaceValue out;
     out.resolved     = resolveUiBlocks(reader, blocks, broadcasts, scope, what);
     out.text         = out.resolved.dump();
-    out.hasAnimation = hasUiAnimation(out.resolved);
+    out.hasAnimation = pluginxx::ui::runsAnimation(out.resolved);
     return out;
 }
 
