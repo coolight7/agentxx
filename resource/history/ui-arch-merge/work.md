@@ -214,3 +214,10 @@ kit 生成脚本合一份：
 
 验证：两侧各跑一次自己的 `gen_ui_kit.ps1`，生成物无任何变化（`git status` 只有脚本与子模块）；
 `boundaries` 22 通过。
+
+## 剩余事项
+
+- musicxx 应用 `test/modules/extern_plugin_test.dart`「不可用原因：系统拦截动态库时给面向用户的说明」
+  预先失败（应用源码未动），不在本次范围；
+- 共享库 `cxx_pluginxx_ui` 的提交 `f4964ce` / `b50226d` / `d9311c3` / `34f9218` 只在这份克隆里，
+  没推到 GitHub；musicxx 侧从本地路径 fetch 后更新指针。
