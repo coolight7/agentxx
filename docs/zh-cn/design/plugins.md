@@ -984,6 +984,8 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自�
 | 频道 | cache | 载荷 |
 |------|-------|------|
 | `agentxx.session.id` | latest | 当前会话 id 字符串（界面绑定直接取，不再包一层对象） |
+| `agentxx.model.name` | latest | 当前模型名字符串（空串 = 还没从服务端拿到模型信息） |
+| `agentxx.ui.theme` | latest | 当前界面主题：`dark` / `light`（设置里切主题后重发） |
 | `agentxx.client.ready` | latest | `{"interfaces":[...],"sessionId":"…"}` |
 | `agentxx.client.state` | latest | `{"sessionId","connState","startupProgress"}` |
 | `agentxx.client.session_switch` | latest | `{"sessionId"}` |
