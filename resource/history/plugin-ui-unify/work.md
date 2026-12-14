@@ -405,9 +405,75 @@ id 常量与定义同源）；`tools/build_native.ps1` 通过；`flutter analyze
 验证：`flutter test`（应用）里新加的两条 `$bind` 用例通过；顺带修正
 `playing_icon_view_test.dart` 里两条按旧规则写的用例（空块树现在是合法内容，
 “坏内容”改用认不出的形状）。
+
+## 遗留收尾：共用夹具与字段名
+
+### 内容运行时与 Dart 跑同一份夹具
+
+- 新增 `fixtures/content-runtime-basic.json`：5 个用例覆盖“激活时各请求一次 / 输入变了重发、
+  同值不重发 / 晚到版本丢弃且失败保留上一份 / `ids` 只请求指定内容、取消激活后不再请求 /
+  `replace` 位置只留一份”；步骤是 `register` / `activate` / `result` / `fail` / `value` /
+  `deactivate` / `expect`。
+- C++ 运行器在 `tests/test_runtime.cpp`（`运行时夹具与Dart同一份`），Dart 运行器是
+  `dart/test/content_runtime_fixture_test.dart`；两边读同一个文件，规则改歪了会一起失败。
+- 验证：`cxx_pluginxx_ui_tests` 129 个用例 0 失败；`dart test` 174 个用例全过。
+
+### agentxx 内容路径不迁到 `ContentRuntime`（有意不做）
+
+先纠正一处记录：插件界面只在客户端（`agent/client` 的 TUI 与 FFI 宿主各自建
+`ClientPluginManager`），agent 侧的 `PluginManager` 不碰界面内容，挂载 / 卸载是客户端本地的事，
+**与 wire 协议无关**；之前写的“要给 wire 加消息”是错的。
+
+真正的原因是接入面与现有模型对不上：
+
+- 接入点在 `ClientPluginManager`（client 进程内）：它把注册表与缓存整理成 `uiContentSnapshot()`，
+  TUI 与 FFI 都从快照读，渲染不跑插件代码；`ContentRuntime` 要求宿主对每个位置 `activate` /
+  `deactivate`，并实现 `render(entry, handle)`。
+- 要迁就得：给 TUI 的槽位 / 面板与 FFI 宿主各加“显示 / 收起”通知；把 `uiContentSnapshot()`
+  改成从运行时条目生成（或去掉 `UiRegistry` 那份状态）；把 `min_interval_ms` 的节流补在运行时
+  外面（运行时的注册结构有这个字段，但 runtime.cpp 不按时间节流，而 agentxx 有定时器与待刷新记录）。
+- 规则本身已经一致：按 `inputs`（`topics.input`）过滤后请求、同一内容同时只跑一次且待刷新只留最新、
+  晚到版本丢弃、失败保留上一份；迁过去不会带来行为上的改善。
+- 运行时只管“位置上的内容”，agentxx 还另有浮层（`uiOverlay_`）、工具装饰与工具行
+  （`decor` / `toolRenderCache_`）几套相邻状态，迁一半只会变成两套并存。
+- 成本：约 400 行、`uiContent_` 约 60 处调用点，外加两端壳子的挂载通知与用例。
+- 将来真要做，前提是：客户端壳子能稳定上报挂载 / 卸载（TUI 的槽位与面板、FFI 的对应接口），
+  并确定 `uiContentSnapshot()` 是保留还是整个换成运行时。
+
+### 字段名收尾（共享库 Dart 与 musicxx 应用）
+
+- 共享库 Dart：`ContentRegistration` 的 `depict` / `deps` 改成 `subtitle` / `inputs`（与 C++
+  `runtime.h` 一致），旧名留成 getter；`SlotChoiceEntry.depict` 同样改成 `subtitle`；
+  `content_hub.dart` 内部与 Dart 测试改用新名。
+- musicxx 应用的插件界面层：`PluginRenderContentEntry_c` / `PluginRenderCandidate_c` /
+  `PluginRenderSettingChoice_c` 的 `depict` 改成 `subtitle`；候选 JSON 只写 `subtitle`
+  （按计划“只写新名”）；浮层参数、功能埋点与音源声明、音效项声明都改成先读 `subtitle`、
+  读不到再读 `depict`；音效列表输出 `subtitle`；内容注册按 `subtitle` / `inputs` 传给运行时。
+- 插件界面层之外的应用模型不动：`PluginItem.depict`、`Langs` / `SettingStore`、歌单 / 歌词实体、
+  音效条目、UI 变量清单（`MusicxxUiVariableSpec_c`）与功能埋点 / 音源声明模型——它们会进本地存储、
+  局域网协议或已发布的插件接口，改名要么要迁数据，要么要再开一轮别名。
+- 随包文档与生成物一起更新：`docs/plugin-api.md` / `plugin-shader-bundle.md` /
+  `plugin-native-api.md`、`tools/ui_slots.def.json` 与 `dart run tools/gen_contract.dart` 的生成结果、
+  C 接口头里内容快照的字段说明。
+
+验证：
+
+- 共享库：`cxx_pluginxx_ui_tests` 129 个用例 0 失败；`dart test` 174 个用例全过；
+  `dart analyze` 干净。
+- agentxx：`windows_debug_build.bat --quick all` 通过；`agentxx_test` 七个模块
+  2742 条断言 0 失败。
+- musicxx 包：`dart run tools/self_check.dart` 通过（快照里 `depict` 与 `subtitle`、
+  `deps` 与 `inputs` 都写）。
+- musicxx 应用：`flutter analyze` 无错误；相关 6 个测试文件 274 条用例通过，另 1 条是
+  本来就失败的 `ExternPluginPlatform_c`；全量 `flutter test` 3751 通过 / 29 失败，
+  失败构成为：7 条是整目录跑时“模块文件没有 `main`”的结构性失败，7 条是原来就有的
+  4 个用例（`broadcast_value` / `cli_logs` / `ExternPluginPlatform_c` / `test_config`，
+  `main_test` 与模块文件各报一次），15 条是本机没有 Impeller 与 Flutter 的
+  `SnapshotWidget` 变化引起（`page_below_cover` 两条把改动 stash 后重跑仍失败）。
+
 ## 遗留事项
 
-### 本次会话的验证
+### 之前一轮的验证
 
 - 共享库：`cxx_pluginxx_ui_tests` 125 个用例 0 失败（新增 13 个内容运行时用例）；
   改了共享库头文件后独立构建目录先删再全量编（旧 obj 会与新的内联定义冲突）。
@@ -421,27 +487,21 @@ id 常量与定义同源）；`tools/build_native.ps1` 通过；`flutter analyze
   “切换后设置页显示的速率随之变化”（把本轮改动 stash 后重跑仍失败），与本次任务无关：
   设置页的速率文字是生成时的字面量，切速率后重新生成没拿到新值。
   `flutter test`、`flutter analyze` 与原生构建都正常。
-- **轮次 7 剩**：agentxx 内容路径改用 `ContentRuntime`（现在 panel / Info 走的是自己那套
-  注册缓存与进行中请求状态）；与 Dart `ContentHub` 共用的 `fixtures/content-runtime-*.json`
-  与两端运行器。
-- **轮次 9 剩**：musicxx kit 组件参数 `depict` → `subtitle`（要重跑 `gen_ui_kit` 并改
-  约 60 处示例插件调用，还要跟 `ui.js` / `backgrounds.js` / `icons.js` 里读回 `params.depict`
-  的地方一起改）；示例插件演示 `$bind` 与值节点。
+- **轮次 7 剩**：已处理——共用夹具与两端运行器已补，agentxx 内容路径**有意不迁**到
+  `ContentRuntime`（理由与将来的前提见上面“遗留收尾”一节）。
+- **轮次 9 剩**：已完成——kit 组件参数改成 `subtitle`、示例与文档同步，`gen_ui_kit` 已重跑。
 
 - **轮次 3 的 agentxx 侧**：已完成（会话 id / 模型名 / 主题三条值广播 + `JsonValueReader`）；
   旧的遗留说明保留在下面，仅作为当时的状态记录。
 
-- **musicxx 的声明项 `data.depict`**：声明项载荷由插件自己写、主程序读，
-  这一轮只统一了"内容注册"的说明字段；`data.depict` → `data.subtitle`
-  留给轮次 9（与 kit / 示例一起改，读时两个名字都认）。
+- **musicxx 的声明项 `data.depict`**：已完成——应用侧读 `subtitle` 优先、旧名兼容，
+  kit 载荷两个名字都写；文档与生成物已改。
 - **轮次 3 的 agentxx 侧**：`agentxx.*` 界面变量（会话 / 模型 / 主题）还没加 id 与发布点；
   目前插件只能绑 `agentxx.client.state` / `agentxx.client.regions` 这类已有频道。
   共享库的广播读取器也还没收成一个实现（agentxx 的 `BroadcastVariableReader`
   仍是自己接 `BroadcastRegistry`）。
-- **轮次 6 / 7 / 9（musicxx 侧）未做**：每帧值与值运行时（`value_node.h` / `Item::nodes` /
-  `hasPerFrameValues` / TUI `expressions:false` / 与 Dart 共用的 fixtures）、`ContentRuntime`、
-  musicxx 的 kit 与示例收尾。
-  共享库已经备好前置件（`UiScope` / `readScopeValue` / `isValueNodeKind` /
-  `values.kinds`），缺的是各宿主的接入。
+- **轮次 6 / 7 / 9（musicxx 侧）**：已完成——每帧值与值运行时（`value_node.h` / `Item::nodes` /
+  `hasPerFrameValues` / TUI `expressions:false` / 与 Dart 共用的夹具）与 kit 收尾都已落地；
+  `ContentRuntime` 在共享库与 musicxx 的 Dart 侧使用，agentxx 有意不迁（见前文）。
 - `UiContent` 去掉 `deps` 是 C++ 接口的破坏性改动：musicxx 侧已同步（`musicxx_host_ui.cpp`），
   但它的第三方原生插件若直接读 `content.deps` 需要改用 `inputs()`——已发布插件里没有这样的用法。
