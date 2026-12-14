@@ -6090,6 +6090,14 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     });
                     XX_TEST_EXPECT_TRUE(fitted);
                     co_await sleepMs(30);
+                    // 快照里的视图拷贝（指针只在快照活着时有效）
+                    const auto viewOf = [&mgrUi](const std::string& id) {
+                        auto        s = mgrUi->uiContentSnapshot();
+                        const auto* c = s ? s->contentOf("agentxx.client.status", id) : nullptr;
+                        return c != nullptr ? *c : agentxx::plugin::ClientUiContentView{};
+                    };
+                    const auto loudBefore  = viewOf("loud");
+                    const auto quietBefore = viewOf("quiet");
                     const int updatesBefore = adapterUi->contentUpdated();
                     mgrUi->publishClientChannelValue(
                         "plugin.test_bind.a",
@@ -6110,9 +6118,14 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                         XX_TEST_EXPECT_TRUE(l != nullptr && q != nullptr);
                         if (l != nullptr) {
                             XX_TEST_EXPECT_TRUE(l->json.find("11") != std::string::npos);
+                            // 值变了但内容版本没变：文档版本要变（界面靠它重建，不用指针）
+                            XX_TEST_EXPECT_EQ(l->rev, loudBefore.rev);
+                            XX_TEST_EXPECT_TRUE(l->documentVersion != loudBefore.documentVersion);
                         }
                         if (q != nullptr) {
                             XX_TEST_EXPECT_TRUE(q->json.find("static") != std::string::npos);
+                            // 没引用的内容文档没变：版本与文档版本都不动
+                            XX_TEST_EXPECT_EQ(q->documentVersion, quietBefore.documentVersion);
                         }
                     }
                     XX_TEST_EXPECT_EQ(

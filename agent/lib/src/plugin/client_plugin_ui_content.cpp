@@ -587,13 +587,15 @@ void ClientPluginManager::publishUiContentSnapshot() {
             const auto cachedIt = uiContentViewCache_.find(fullId);
             if (cachedIt != uiContentViewCache_.end() && cachedIt->second.valid
                 && cachedIt->second.document == document) {
-                // 文档没变：沿用上次的求值文本与动画标记，不为没变的内容再算一遍
-                view.json         = cachedIt->second.json;
-                view.hasAnimation = cachedIt->second.hasAnimation;
+                // 文档没变：沿用上次的求值文本、动画标记与文档版本，不为没变的内容再算一遍
+                view.json            = cachedIt->second.json;
+                view.hasAnimation    = cachedIt->second.hasAnimation;
+                view.documentVersion = cachedIt->second.documentVersion;
             } else {
                 CachedContentView cached;
-                cached.valid        = true;
-                cached.document     = document;
+                cached.valid           = true;
+                cached.document        = document;
+                cached.documentVersion = ++uiContentDocumentSerial_;
                 cached.hasAnimation
                     = document != nullptr && pluginxx::ui::runsAnimation(*document);
                 // 求值文本：管线这次真的重算了才拿得到（与原文相同时为空，保留原文本）
@@ -604,8 +606,9 @@ void ClientPluginManager::publishUiContentSnapshot() {
                 } else {
                     cached.json = content.lastJson;
                 }
-                view.json         = cached.json;
-                view.hasAnimation = cached.hasAnimation;
+                view.json            = cached.json;
+                view.hasAnimation    = cached.hasAnimation;
+                view.documentVersion = cached.documentVersion;
                 uiContentViewCache_[std::string{fullId}] = std::move(cached);
             }
         }

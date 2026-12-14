@@ -337,8 +337,8 @@ public:
     /// - 输入没变: 直接返回上次的结果 (不解析描述、不建元素)
     /// - 输入变化: 解析描述 → 按最新描述刷新表单状态 ([formFor]) → 建元素 →
     ///   上报可用尺寸 (插件据 `agentxx.client.ui_layout` 事件重排内容)
-    /// - 缓存键见 [UiContentKey]: 内容版本 / 可用宽度 / 表单状态版本 / 界面版本
-    ///   ([uiContentVersion_]) / 注册表快照
+    /// - 缓存键见 [UiContentKey]: 内容版本 / 文档版本 / 可用宽度 / 表单状态版本 /
+    ///   界面版本 ([uiContentVersion_]) / 注册表快照
     ///
     /// 返回的引用在下一次同一份内容重建前有效。
     const UiContentRender& pluginContentRender(

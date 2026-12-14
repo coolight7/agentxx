@@ -1644,10 +1644,17 @@ private:
     struct CachedContentView {
         std::shared_ptr<const pluginxx::ui::Document> document;
         std::string                                   json;
-        bool                                          hasAnimation = false;
-        bool                                          valid        = false;
+        bool                                          hasAnimation    = false;
+        bool                                          valid           = false;
+        /// 文档版本（与快照里的 `documentVersion` 同一个数；纳新文档时递增）
+        uint64_t documentVersion = 0;
     };
     std::map<std::string, CachedContentView, std::less<>> uiContentViewCache_;
+
+    /// 文档版本计数器 (每份新文档 +1)
+    ///
+    /// 版本不复用: 界面侧把文档身份存成缓存键，用指针会被旧地址被新文档重用骗过。
+    uint64_t uiContentDocumentSerial_ = 0;
 
     /// 工具行内容的适配数据 (全 id → 绑定; 内容撤销后保留并置 `active=false`,
     /// 因为已投递的生成回调还会读它; 同一全名再注册时复用)

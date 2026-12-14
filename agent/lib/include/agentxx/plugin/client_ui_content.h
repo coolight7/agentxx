@@ -110,6 +110,11 @@ struct ClientUiContentView {
     /// 同一份输入（同版本、同值）在多次快照里是同一个对象：界面可以拿指针比“变没变”，
     /// 也不必逐帧解析文本。没有结果、或解析不出文档时为空指针。
     std::shared_ptr<const pluginxx::ui::Document> document;
+    /// 文档版本 (每换一份文档 +1; 同一份文档在多次快照里是同一个数)
+    ///
+    /// 界面线程用它判断“文档变没变” (缓存键)。不要拿 [document] 的指针当身份:
+    /// 旧文档释放后，新文档可能落在同一个地址上。
+    uint64_t documentVersion = 0;
     std::string                                    data; ///< 同一次的附带数据 (原样保留)
     /// 内容里有没有正在跑的加载动画 (`Spinner` 的 `active`、`Collapse.loading`)
     ///

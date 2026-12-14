@@ -34,8 +34,10 @@ namespace client {
 struct UiContentKey {
     /// 内容版本 (插件推送新内容时 +1; 见 `ClientUiContentView::rev`)
     int32_t rev = -1;
-    /// 求值后的文档对象（值变了但版本没变时靠它发现；指针同一 = 内容没变）
-    const void* document = nullptr;
+    /// 文档版本 (快照里的文档每换一份 +1; 同一份文档是同一个数)
+    ///
+    /// 不存文档指针: 旧文档释放后, 新文档可能落在同一个地址上 (版本号不复用)。
+    uint64_t documentVersion = 0;
     /// 可用宽度 (影响折行与固定列宽)
     int width = -1;
     /// 表单状态版本 (控件值 / 勾选态 / 选中项 / 焦点)

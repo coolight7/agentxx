@@ -1557,6 +1557,10 @@ TestResult testTuiUiItems() {
         changed.registry  = nullptr;
         cache.get("panel", changed, build);
         XX_TEST_EXPECT_EQ(builds, 6);
+        changed                 = key;
+        changed.documentVersion = 1;
+        cache.get("panel", changed, build);
+        XX_TEST_EXPECT_EQ(builds, 7);
 
         // 另一份内容各自缓存 (互不影响)
         int otherBuilds = 0;
@@ -1565,7 +1569,7 @@ TestResult testTuiUiItems() {
         });
         XX_TEST_EXPECT_EQ(otherBuilds, 1);
         XX_TEST_EXPECT_EQ(cache.get("panel", key, build).items.size(), size_t{1});
-        XX_TEST_EXPECT_EQ(builds, 7); // 回到初始键 -> 重建一次
+        XX_TEST_EXPECT_EQ(builds, 8); // 回到初始键 -> 重建一次
         XX_TEST_EXPECT_EQ(otherBuilds, 1);
         XX_TEST_EXPECT_EQ(cache.buildCount("info"), uint64_t{1});
 
@@ -1574,7 +1578,7 @@ TestResult testTuiUiItems() {
         XX_TEST_EXPECT_TRUE(cache.find("panel") == nullptr);
         XX_TEST_EXPECT_EQ(cache.buildCount("panel"), uint64_t{0});
         cache.get("panel", key, build);
-        XX_TEST_EXPECT_EQ(builds, 8);
+        XX_TEST_EXPECT_EQ(builds, 9);
     }
 
     // ---------------- 每帧值: 绘制前求值 ----------------

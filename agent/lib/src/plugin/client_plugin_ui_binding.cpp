@@ -30,17 +30,16 @@ pluginxx::ui::JsonCallbackValueReader readerOf(const UiVariableReader& reader) {
     );
 }
 
-/// 文档顶层的广播表（含旧键 `vars`）
-pluginxx::ui::BroadcastTable tableOfDocument(const Json& doc, std::string_view what) {
-    if (doc.contains("broadcasts")) {
-        return broadcastsOf(doc, what);
+/// 文档顶层的广播表（含旧键 `vars`）：无效项按 `what` 打日志后忽略
+///
+/// 取表和忽略规则在共享库（`pluginxx::ui::broadcastTableOfJson`），这里只管日志。
+pluginxx::ui::BroadcastTable tableOf(const Json& doc, const std::string_view what) {
+    std::vector<std::string>       notes;
+    const pluginxx::ui::BroadcastTable table = pluginxx::ui::broadcastTableOfJson(doc, &notes);
+    for (const std::string& note : notes) {
+        XX_LOGW("[client_plugin] {} {}", what, note);
     }
-    if (doc.contains("vars")) {
-        Json wrapped = Json::object();
-        wrapped["broadcasts"] = doc["vars"];
-        return broadcastsOf(wrapped, what);
-    }
-    return {};
+    return table;
 }
 
 } // namespace
@@ -68,7 +67,7 @@ Json resolveUiDocument(
     }
 
     const pluginxx::ui::BroadcastTable table
-        = pluginxx::ui::mergeBroadcasts(inherited, tableOfDocument(parsed, what));
+        = pluginxx::ui::mergeBroadcasts(inherited, tableOf(parsed, what));
 
     const auto                 adapter = readerOf(reader);
     pluginxx::ui::ValueContext context;
@@ -121,7 +120,7 @@ pluginxx::ui::ValueRefs refsOfDocument(
         return {};
     }
     const pluginxx::ui::BroadcastTable table
-        = pluginxx::ui::mergeBroadcasts(inherited, tableOfDocument(parsed, "content"));
+        = pluginxx::ui::mergeBroadcasts(inherited, tableOf(parsed, "content"));
     return pluginxx::ui::collectValueRefs(parsed, table);
 }
 
@@ -136,59 +135,8 @@ pluginxx::ui::ValueRefs refsOfBlocks(
     return pluginxx::ui::collectValueRefs(blocks, table);
 }
 
-Json blocksOf(const Json& payload) {
-    if (payload.is_array()) {
-        return payload;
-    }
-    if (!payload.is_object()) {
-        return Json::array();
-    }
-    if (payload.contains("blocks") && payload["blocks"].is_array()) {
-        return payload["blocks"];
-    }
-    // 单个块对象也接受（等价于一块的数组）
-    if (payload.contains("kind")) {
-        Json one = Json::array();
-        one.push_back(payload);
-        return one;
-    }
-    return Json::array();
-}
-
 pluginxx::ui::BroadcastTable broadcastsOf(const Json& payload, const std::string_view what) {
-    pluginxx::ui::BroadcastTable table;
-    if (!payload.is_object() || !payload.contains("broadcasts")) {
-        return table;
-    }
-    const Json& raw = payload["broadcasts"];
-    if (!raw.is_object()) {
-        XX_LOGW("[client_plugin] {} broadcasts must be an object", what);
-        return table;
-    }
-    for (auto it = raw.begin(); it != raw.end(); ++it) {
-        if (it.key() == "local") {
-            XX_LOGW("[client_plugin] {} broadcasts.local is reserved, ignored", what);
-            continue;
-        }
-        if (it.key().empty() || !it.value().is_string()
-            || it.value().get_string_view().empty()) {
-            XX_LOGW(
-                "[client_plugin] {} broadcasts.{} must be a broadcast id (string), ignored",
-                what,
-                it.key()
-            );
-            continue;
-        }
-        table[it.key()] = std::string{it.value().get_string_view()};
-    }
-    return table;
-}
-
-Json dataOf(const Json& payload) {
-    if (payload.is_object() && payload.contains("data") && payload["data"].is_object()) {
-        return payload["data"];
-    }
-    return Json::object();
+    return tableOf(payload, what);
 }
 
 } // namespace ui

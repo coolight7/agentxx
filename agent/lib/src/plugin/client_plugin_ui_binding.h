@@ -68,17 +68,12 @@ pluginxx::ui::ValueRefs refsOfBlocks(
     const pluginxx::ui::BroadcastTable& broadcasts
 );
 
-/// 界面载荷 → 块数组（`payload.blocks` 或裸数组；不认识的形态给空数组）
-utilxx_base::Json blocksOf(const utilxx_base::Json& payload);
-
-/// 界面载荷里的 `broadcasts` 表（没写给空表；非法项记日志后忽略）
+/// 界面载荷里的 `broadcasts` 表（没写给空表；无效项记日志后忽略）
 ///
 /// 对端可能稍后才声明广播，这里不因为"登记表里还没有这个 id"拒绝。
-/// 旧键 `vars` 仍能读（与共享库的解析规则一致）。
+/// 旧键 `vars` 仍能读（与共享库的 `broadcastTableOfJson` 同一套规则，
+/// 库把忽略的原因交给调用方，这里只负责按 `what` 打日志）。
 pluginxx::ui::BroadcastTable broadcastsOf(const utilxx_base::Json& payload, std::string_view what);
-
-/// 界面载荷里的 `data`（没写给空对象）
-utilxx_base::Json dataOf(const utilxx_base::Json& payload);
 
 /// 逐条打日志（同一份界面一次求值的告警）
 void logBindWarnings(std::string_view what, const std::vector<std::string>& warnings);

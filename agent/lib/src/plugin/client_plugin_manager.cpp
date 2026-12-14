@@ -1530,7 +1530,7 @@ void ClientPluginManager::performToolRender(
                     entry.text    = std::move(plain);
                     entry.matched = !entry.text.empty();
                 } else {
-                    entry.items   = ui::blocksOf(resolved);
+                    entry.items   = pluginxx::ui::blocksOf(resolved);
                     entry.matched = entry.items.is_array() && !entry.items.empty();
                 }
             } else if (wantCollapsed) {
@@ -3507,7 +3507,7 @@ int ClientPluginManager::updateToolDecor(
         }
         // 绑定用的广播表与这份装饰自己的数据 (都可选)
         decor.broadcasts = ui::broadcastsOf(j, "tool decor");
-        decor.data       = ui::dataOf(j);
+        decor.data       = pluginxx::ui::dataOf(j);
     } catch (...) {
         return AGENTXX_RESULT_ERR_JSON; ///< JSON 非法
     }
@@ -4387,7 +4387,7 @@ int ClientPluginManager::openOverlay(ClientPluginInstance* inst, const AgentxxOv
     surface.rawPayload  = payload;
     surface.kind        = spec->kind;
     surface.optionsJson = options;
-    surface.data        = ui::dataOf(parsed);
+    surface.data        = pluginxx::ui::dataOf(parsed);
     surface.title       = title;
     if (surface.title.empty()) {
         // 规格没给标题时用文档里的（`{"title": …}`）

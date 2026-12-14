@@ -398,9 +398,9 @@ const UiContentRender& TUIClientAgentIO::pluginContentRender(
 
     UiContentKey inputs;
     inputs.rev         = content.rev;
-    // 文档对象变了（同版本但引用到的值变了）也要重建；快照里的文档按值记忆化，
-    // 同一份输入是同一个对象
-    inputs.document    = content.document.get();
+    // 文档变了（同版本但引用到的值变了）也要重建：快照按值记忆化，
+    // 同一份输入是同一个文档版本（不用指针，地址会被新文档重用）
+    inputs.documentVersion = content.documentVersion;
     inputs.width       = width;
     inputs.uiVersion   = uiContentVersion_;
     inputs.registry    = registry;
