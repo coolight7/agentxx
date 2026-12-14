@@ -1972,12 +1972,8 @@ void TUIClientAgentIO::publishModelNameValue() {
     if (!mgr) {
         return;
     }
-    std::string name;
-    {
-        std::lock_guard<std::mutex> lock(sharedState_.mutex());
-        name = sharedState_.readSnapshot()->cachedModelName;
-    }
-    mgr->setModelName(std::move(name));
+    // readSnapshot 自己加锁: 这里再套一层会在同一把非递归锁上死锁
+    mgr->setModelName(sharedState_.readSnapshot()->cachedModelName);
 }
 
 // ---------------------------------------------------------------------------
