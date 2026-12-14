@@ -157,14 +157,13 @@ musicxx（包子模块提交 `1be1ac4`，应用提交 `d1c1e1bd`）：
 
 ## 遗留事项
 
-- 共享库子模块的 5 个本地提交（`3884958` → `c1a74c8`）未推远端；agentxx 主仓库的子模块
+- 共享库子模块的本地提交（`3884958` → `c1a74c8` → `6365aaf`）未推远端；agentxx 主仓库的子模块
   指针已随本次更新提交，musicxx 包 / 应用的指针已在本地提交（未推送）。
-- `ContentRuntime::refsOf` 的 Dart 对应已补（`ContentHub.refsOf(itemId)`，提交 `c1a74c8`）：
-  两端同名同义，返回最近一次结果引用到的值（没结果 / 注销 / 卸载后为空）；
-  `runsAnimation` / `applyDocumentValues` 仍只有 C++；Dart `applyBinds` 会把表达式里
-  取不到的根名记进 `missing`（C++ 不记），属于已有的差异，记在 `docs/integration.md` 里没改。
-- 复查记录里剩下的项（快照条目共享、`UiValueRuntime` 下沉、生成留住等待者、`blocksOf` /
-  `dataOf` 等形状工具下沉）未做。
+- 复查记录里还没做的项：快照条目共享（A2）、生成函数等待者 / 异常兑底下沉（B6）、
+  kind 词表统一（B7）、作用域键名约定（B8）。
+- 两端 `applyValues` 的差别照旧：Dart 的 `var` 不认广播表短名；Dart 没有 `runsAnimation(document)`
+  与按帧值运行时（模型不保留节点原文）；Dart `applyBinds` 把表达式里取不到的根名记进 `missing`。
+  已做的对齐（Dart `refsOf`、`applyDocumentValues`、`runsAnimation(node)`）见下一节。
 
 ## 补做：Dart 侧 `refsOf`
 
@@ -175,3 +174,67 @@ musicxx（包子模块提交 `1be1ac4`，应用提交 `d1c1e1bd`）：
 - `CHANGELOG.md` 与 `docs/integration.md` 同步：`valuesOf` / `refsOf` 改写到“两端共同”里；
 - 验证：库 Dart `dart analyze` 无问题、`dart test` 198 通过；agentxx 子模块指针、musicxx 包 /
   应用指针跟着升到 `c1a74c8`。
+
+## 补做：注释去项目名、Dart 文档求值与动画判定、载荷工具与按帧值运行时、文档版本键
+
+共享库 `cxx_pluginxx_ui`（提交 `6365aaf`）：
+
+- 注释与示例里的项目名改成中性说法：`scope.h`、`value.h`、`value_node.h`、`value_node.cpp`、
+  `value.cpp`（示例 `scope:demo.data.song.title`、"与 Dart 侧一致"）、Dart `bind.dart`
+  （`demo.song.name`）；
+- Dart 新增 `applyDocumentValues(raw, values, {broadcasts, enabled})`（没有值位置原样返回，
+  有值位置时求值并去掉顶层 `broadcasts` / `vars`）与 `runsAnimation(node)`（与 C++ JSON 版同规则）；
+  `DefaultContentPipeline` 改走 `applyDocumentValues`；
+- C++ 新增 `blocksOf(payload)` / `dataOf(payload)`；`broadcastTableOfJson(raw, notes)`
+  多了可选 `notes` 出口（表不是对象 / `local` 保留名 / 名字为空或非字符串 → 各记一条）；
+- C++ 新增 `FrameValueRuntime`（`include/pluginxx/ui/frame_runtime.h` + `src/frame_runtime.cpp`）：
+  每帧值节点缓存、`applyFrame(items, nowMs)`、`reset()`、可选日志出口；
+  `CMakeLists.txt` 与测试注册同步；
+- 测试：`tests/test_value.cpp` 加“界面载荷形状工具”；新增 `tests/test_frame_runtime.cpp`
+  （时间推进、递归子块与列表项、smooth、非法节点、节点原文共享与 reset）；
+  Dart `bind_expr_test.dart` 加 `applyDocumentValues` 3 例、`value_runtime_test.dart` 加
+  “随时间变化的内容判定”；
+- 文档：`docs/integration.md` 的求值步骤表 / 两端差异 / 新增“界面载荷形状工具与按帧值运行时”段；
+  `CHANGELOG.md` 记一条。
+
+agentxx（提交 `40e454e8`，子模块指针 `5b48b2db`，文档 `b4ce89b7`）：
+
+- `client_plugin_ui_binding.{h,cpp}`：删 `blocksOf` / `dataOf`，`broadcastsOf` 只留日志
+  （取表与忽略原因走 `broadcastTableOfJson(raw, notes)`）；`tableOfDocument` 改调库函数；
+  `client_plugin_manager.cpp` 调用点改用 `pluginxx::ui::blocksOf` / `dataOf`；
+- `ui_value_runtime.{h,cpp}`：`UiValueRuntime` 改成 `pluginxx::ui::FrameValueRuntime` 的别名，
+  只剩 `uiValueRuntime()`（接 `XX_LOGW` 日志出口）与 `uiFrameNowMs()`；
+- 快照内容（`ClientUiContentView`）新增 `documentVersion`：`publishUiContentSnapshot` 比较
+  `shared_ptr`（旧文档还活着，不算指针复用）后递增全局计数，换了文档就换版本；
+  TUI `UiContentKey::document`（裸指针）改成 `documentVersion`；
+- 测试：`client_plugins` 的“值变化只重画引用到它的内容”补文档版本断言（loud 变、quiet 不变），
+  `tui_ui_items` 的缓存键用例加 `documentVersion` 变化重建；
+- 文档：`docs/zh-cn/design/ui-layer.md` / `docs/en/design/ui-layer.md` §8.5 补文档版本键，
+  `docs/zh-cn/design/tui.md` §1.4 改说共享库 `FrameValueRuntime`。
+
+musicxx：
+
+- 包子模块指针升到 `6365aaf`（提交 `4aaaef9`）；
+- 应用 `MusicxxUiContentPipeline.dart` 改走 `applyDocumentValues`（少了 `hasValuePositions` +
+  `applyValues` 的手写判断；结果里不带 `broadcasts` 表；应用提交 `35987c19`）。
+
+验证：
+
+- 库 C++：独立构建 `cxx_pluginxx_ui_tests` 147 通过（原 141）；
+- 库 Dart：`dart analyze` 无问题；`dart test` 202 通过（原 198）；
+- agentxx：`windows_debug_build.bat --quick all` 通过；`client_plugins` 1178 通过；
+  `boundaries tui_ui_items tui_widget` 573 通过（含 boundaries 22）；
+  `config_keys ui_items ui_kit ffi_c_api plugin_runtime plugin_sdk plugin_bridge ui_snapshot
+  ui_capabilities` 2169 通过；
+- musicxx 包：`flutter analyze` 无问题；4 个 ui 测试 24 通过；`gen_contract --check` 一致；
+- musicxx 应用：`flutter analyze <file>` 无问题；6 个 extern_plugin 测试 377 通过、1 预存失败
+  （与之前相同）。
+
+与计划不一致 / 行为差异：
+
+- 两端 `applyValues` 都没改；只有 `applyDocumentValues` 去表（Dart 的 `var` 短名仍按全 id 取，
+  差别照旧）；
+- Dart 没有补 `runsAnimation(Document)` 与按帧值运行时（模型不保留节点原文）；
+- agentxx 的 `broadcastsOf` 保留为日志包装（名字不变），`blocksOf` / `dataOf` 调用点改成库函数；
+- 复查里没做的项（快照条目共享 A2、生成等待者下沉 B6、kind 词表统一 B7、作用域键名约定 B8）
+  仍留在遗留事项。

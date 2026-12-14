@@ -12,7 +12,7 @@
 
 ## 状态
 
-- 已完成（四个批次全部做完；实现与验证记录见 `work.md`）。
+- 已完成（四个批次与后续补做全部做完；实现与验证记录见 `work.md`）。
 
 ## 范围
 
@@ -23,7 +23,7 @@
 - musicxx 包：`lib/plugin/externPlugin/ui/MusicxxUiContentPipeline.dart`（应用侧）；
 - 两个仓库的子模块指针与 musicxx 应用的包指针。
 - 不做：快照条目共享（A2）、`UiValueRuntime` 下沉、生成函数等待者下沉、`blocksOf`/`dataOf` 等形状工具下沉
-  （留在复查记录里以后再排）。
+  （留在复查记录里以后再排；其中 `UiValueRuntime` 下沉与 `blocksOf`/`dataOf` 已在后续补做里做了）。
 
 ## 关键决策
 
@@ -53,7 +53,13 @@
   `boundaries config_keys ui_items ui_kit ffi_c_api plugin_runtime plugin_sdk plugin_bridge
   ui_snapshot ui_capabilities tui_*` 全通过；musicxx 包 24 + 契约校验通过，应用 extern_plugin 测试
   377 通过（1 条预存失败与本次无关）。
-- 已知差异（未拉平）：`runsAnimation` / `applyDocumentValues` 只有 C++（`refsOf` 的 Dart
-  对应已补：`ContentHub.refsOf(itemId)`）；
-  Dart `applyBinds` 把表达式里取不到的根名也记进 `missing`；Dart 管线在文档没有值位置时不再做
-  变量的空跑（普通占位 `{n}` 不再被清成空串）。详见 `work.md` 与库的 `docs/integration.md`。
+- 已知差异（未拉平）：Dart 没有 `runsAnimation(document)` 与按帧值运行时（模型不保留
+  节点原文）；Dart 的 `var` 不认广播表短名；Dart `applyBinds` 把表达式里取不到的根名也记进
+  `missing`；Dart 管线在文档没有值位置时不做变量的空跑（普通占位 `{n}` 不再被清成空串）。
+  详见 `work.md` 与库的 `docs/integration.md`。
+- 补做（未推远端）：共享库 `6365aaf` 把注释里的项目名改成中性说法，Dart 补上
+  `applyDocumentValues` 与 `runsAnimation(node)`，C++ 补上 `blocksOf` / `dataOf`、
+  `broadcastTableOfJson` 的可选 `notes` 出口与 `FrameValueRuntime`；agentxx 删掉自写的
+  `blocksOf` / `dataOf` 与 `UiValueRuntime` 实现，界面文档缓存键从裸指针改成 `documentVersion`；
+  musicxx 包 / 应用指针跟着升，内容管线改走 `applyDocumentValues`。
+  仍未做：快照条目共享（A2）、生成等待者下沉（B6）、kind 词表统一（B7）、作用域键名约定（B8）。
