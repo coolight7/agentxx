@@ -21,6 +21,7 @@
 #include "pluginxx/host/ui_slots.h"
 #include "pluginxx/runtime/plugin_thread.h"
 #include "pluginxx/ui/resolve.h"
+#include "pluginxx/ui/runtime.h"
 #include "pluginxx/ui/value.h"
 #include "utilxx_base/json.h"
 #include <atomic>
@@ -1392,6 +1393,9 @@ private:
     /// 界面数量不多（内容几十份、装饰与工具行条目各几十），代价可以忽略。
     void rebuildWatchDemand();
 
+    /// 把内容运行时订阅的值并进远端需求名单（实现在 `client_plugin_ui_content.cpp`）
+    void appendRuntimeWatchDemand(std::vector<std::string>& topics) const;
+
     /// 按需求集合与已请求集合的差集通知端点 (io 线程)
     ///
     /// 只请求两类名字: 不以 `agentxx.client.` 开头的（本端自己发）, 且本端登记表
@@ -1409,22 +1413,26 @@ private:
 
     /// 让某个内容按当前值生成一次 (io 线程; 投递到插件执行线程, 界面不等)
     ///
-    /// - 生成期间再催时只记一个待刷新，结束后再跑一次；
-    /// - `min_interval_ms` 未到间隔时记待刷新并起一个一次性定时器；
-    /// - 没有生成函数的内容（只推不算）不重生成。
+    /// 走内容运行时的显式刷新（`requestUpdate`）: 串行、只保留最新一份待发、
+    /// `min_interval_ms` 都在运行时里生效；没有生成函数的内容（只推不算）不重生成。
     void requestUiContent(std::string_view fullId);
 
     /// 一次生成结束 (io 线程): 写注册表 + 推快照 + 通知适配器
     void finishUiGeneration(std::string fullId, std::string json, std::string error);
 
-    /// 内容生成期间又收到一次刷新请求的内容（结束后再跑一次）
-    std::set<std::string, std::less<>> uiRefreshPending_;
+    /// 把一次生成投递给插件执行线程（结果经 [finishUiGeneration] 回到 io 线程）
+    ///
+    /// 返回 false = 没投递（内容没了 / 插件已停用），调用方要自己结束这次请求。
+    bool dispatchUiGeneration(std::string_view fullId);
 
-    /// 还在等 `min_interval_ms` 的内容（到点再请求）
-    std::map<std::string, std::shared_ptr<asio::steady_timer>, std::less<>> uiRefreshTimers_;
+    /// 内容运行时（懒创建；io 线程）
+    pluginxx::ui::ContentRuntime& uiRuntime();
 
-    /// 每个内容上次生成开始的时刻（`min_interval_ms` 用）
-    std::map<std::string, std::chrono::steady_clock::time_point, std::less<>> uiGeneratedAt_;
+    /// 让运行时激活一个位置（本端没有挂载点，第一次注册内容时激活一次，之后一直开着）
+    void ensureUiRuntimeSlot(std::string_view slot);
+
+    /// 按运行时给出的“还差多久”排一次 pump 定时器
+    void scheduleUiPump();
 
     /// 停用 / 卸载: 声明项、内容、自建插槽一起撤销 (io 线程)
     void detachUiContent(std::string_view instanceName);
@@ -1534,11 +1542,57 @@ private:
     /// 声明式界面注册表 (client io 线程写; 共享库提供存储 / 快照 / 版本号 / 移除)
     pluginxx::host::UiRegistry     uiContent_;
     pluginxx::host::UiSlotCatalog  uiSlotCatalog_;
+
+    /// 内容运行时的取值与订阅（方法实现在 `client_plugin_ui_content.cpp`）
+    ///
+    /// 全局值走广播登记表 (`plugin.*` / `agentxx.client.*`), `scope:` 走运行时给的作用域。
+    /// 订阅只用来把需求并进远端广播名单: 本端值变化由 `onBroadcastChanged` 直接叫醒。
+    class UiContentVariables final : public pluginxx::ui::ContentVariableReader {
+    public:
+
+        explicit UiContentVariables(ClientPluginManager& owner);
+
+        std::optional<utilxx_base::Json> read(
+            std::string_view             id,
+            const pluginxx::ui::UiScope* scope
+        ) const override;
+
+        void watch(std::string_view id) override;
+
+        void unwatch(std::string_view id) override;
+
+        /// 运行时当前订阅的全部 id (远端需求要合并它)
+        const std::set<std::string, std::less<>>& watched() const noexcept {
+            return watched_;
+        }
+
+    private:
+
+        ClientPluginManager&               owner_;
+        std::set<std::string, std::less<>> watched_;
+    };
+
+    /// 内容运行时的取值与订阅（先于运行时构造，后于它销毁）
+    std::unique_ptr<UiContentVariables> uiContentVariables_;
+
+    /// 内容运行时 (共享库): 注册 / 激活 / 订阅 / 串行请求 / 最短间隔 / 结果版本
+    ///
+    /// 本端没有“挂载点”概念（快照一次给全部内容），所以每个位置在第一次注册
+    /// 可生成内容时自动激活一次，之后一直保持激活；工具行内容不走这里。
+    std::unique_ptr<pluginxx::ui::ContentRuntime> uiRuntime_;
+
+    /// 已自动激活的位置 (全名 → 句柄)
+    std::map<std::string, pluginxx::ui::ContentRuntime::Handle, std::less<>> uiRuntimeSlots_;
+
+    /// 到点把运行时的待发请求发出去的定时器
+    std::shared_ptr<asio::steady_timer> uiPumpTimer_;
+
+    /// 每份内容生成结果的版本号（运行时用它丢弃晚到的旧结果）
+    std::map<std::string, std::uint64_t, std::less<>> uiContentGenRev_;
+
     /// 界面线程读的快照 (io 线程重建, 短锁拷贝 shared_ptr)
     mutable std::mutex                      uiContentMutex_;
     std::shared_ptr<const ClientUiSnapshot> uiContentSnapshot_;
-    /// 正在生成的内容 (全 id; 同一内容同时只跑一次)
-    std::set<std::string> uiGenerating_;
 
     /// 工具行内容的适配数据 (全 id → 绑定; 内容撤销后保留并置 `active=false`,
     /// 因为已投递的生成回调还会读它; 同一全名再注册时复用)

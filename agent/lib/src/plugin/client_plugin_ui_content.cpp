@@ -148,6 +148,47 @@ struct ToolContentDoneState {
     std::shared_ptr<std::atomic<bool>> called = std::make_shared<std::atomic<bool>>(false);
 };
 
+/// 生成函数不可用时的失败原因
+///
+/// 插件停用中 / 内容刚被撤销时会出现: 只用来结束运行时的那次请求，不算生成失败。
+constexpr std::string_view kUiGeneratorUnavailable = "content generator unavailable";
+
+/// 这份内容走不走内容运行时
+///
+/// 工具行内容不走: 它按 (调用, 折叠/展开) 每次生成一份，由工具行渲染器管；
+/// 只推不算的内容也不走（没有生成函数就没有请求）。
+bool usesUiRuntime(const pluginxx::host::UiContent& content) {
+    return content.spec.generate != nullptr && content.slot != kClientUiSlotTool;
+}
+
+/// 注册表里的一条内容 → 运行时的注册
+///
+/// `inputs` 来自 `deps_json`（生成时要读的广播），`routes` 来自 `routes_json`。
+pluginxx::ui::ContentRegistration runtimeRegistrationOf(const pluginxx::host::UiContent& content) {
+    pluginxx::ui::ContentRegistration reg;
+    reg.slot          = content.slot;
+    reg.itemId        = content.fullId;
+    reg.plugin        = content.pluginId;
+    reg.id            = content.id;
+    reg.title         = content.title;
+    reg.subtitle      = content.depict;
+    reg.inputs        = content.inputs();
+    reg.order         = content.order;
+    reg.minIntervalMs = content.minIntervalMs;
+    reg.seq           = static_cast<std::int64_t>(content.seq);
+    if (!content.routesJson.empty()) {
+        const Json routes = parseSafe(content.routesJson);
+        if (routes.is_array()) {
+            for (const auto& route : routes) {
+                if (route.is_string()) {
+                    reg.routes.push_back(route.get<std::string>());
+                }
+            }
+        }
+    }
+    return reg;
+}
+
 } // namespace
 
 // =====================================================================
@@ -246,6 +287,36 @@ bool ClientPluginManager::topicsContain(
     return std::find(topics.begin(), topics.end(), id) != topics.end();
 }
 
+/// 运行时的取值与订阅
+ClientPluginManager::UiContentVariables::UiContentVariables(ClientPluginManager& owner) :
+    owner_(owner) {}
+
+std::optional<Json> ClientPluginManager::UiContentVariables::read(
+    std::string_view             id,
+    const pluginxx::ui::UiScope* scope
+) const {
+    if (id.rfind("scope:", 0) == 0) {
+        pluginxx::ui::ExprValue value;
+        if (pluginxx::ui::readScopeValue(scope, id, value)) {
+            return value.toJson();
+        }
+        return std::nullopt;
+    }
+    return owner_.uiVariables().read(id);
+}
+
+void ClientPluginManager::UiContentVariables::watch(std::string_view id) {
+    if (watched_.emplace(id).second) {
+        owner_.rebuildWatchDemand();
+    }
+}
+
+void ClientPluginManager::UiContentVariables::unwatch(std::string_view id) {
+    if (watched_.erase(std::string{id}) > 0) {
+        owner_.rebuildWatchDemand();
+    }
+}
+
 void ClientPluginManager::rebuildWatchDemand() {
     // 四种界面读到的广播并成一张表: overlay / 内容（含生成输入） / 装饰 / 工具行
     std::vector<std::string> topics;
@@ -265,11 +336,24 @@ void ClientPluginManager::rebuildWatchDemand() {
     if (toolRenderCache_) {
         toolRenderCache_->appendTopics(topics);
     }
+    // 内容运行时订阅的值（生成输入 + 只重画的值）
+    appendRuntimeWatchDemand(topics);
     watchDesired_.clear();
     for (auto& id : topics) {
         watchDesired_.insert(std::move(id));
     }
     syncBroadcastWatch();
+}
+
+void ClientPluginManager::appendRuntimeWatchDemand(std::vector<std::string>& topics) const {
+    if (!uiContentVariables_) {
+        return;
+    }
+    for (const auto& id : uiContentVariables_->watched()) {
+        if (!id.empty() && std::find(topics.begin(), topics.end(), id) == topics.end()) {
+            topics.push_back(id);
+        }
+    }
 }
 
 void ClientPluginManager::syncBroadcastWatch() {
@@ -326,8 +410,13 @@ void ClientPluginManager::refreshContentTopics(pluginxx::host::UiContent& conten
     }
     // 生成输入虽然不靠 `follow` 控制触发, 但值变化要能让插件重算, 也算进 all
     appendTopics(topics.all, topics.input);
-    contentTopics_[content.fullId] = std::move(topics);
-    // 依赖换了一批: 需求集合全量重算（远端才有名字可要）
+    const std::string fullId = content.fullId;
+    contentTopics_[fullId] = std::move(topics);
+    // 运行时只订阅“生成输入”与“要重画的绑定值”: 前者变了重新生成, 后者变了只重画
+    if (content.spec.generate != nullptr) {
+        const auto& saved = contentTopics_[fullId];
+        uiRuntime().setWatchedInputs(content.slot, fullId, saved.live);
+    }    // 依赖换了一批: 需求集合全量重算（远端才有名字可要）
     rebuildWatchDemand();
 }
 
@@ -668,10 +757,18 @@ int32_t ClientPluginManager::registerUiContent(
         uiContent_.contents().emplace(fullId, std::move(content));
     }
     if (auto* content = uiContent_.findContent(fullId)) {
+        if (usesUiRuntime(*content)) {
+            // 本端没有挂载点: 第一次注册可生成内容时把位置激活 (之后一直开着),
+            // 注册交给运行时: 它会按串行与最短间隔发第一次请求
+            ensureUiRuntimeSlot(content->slot);
+            uiRuntime().applyChange(
+                pluginxx::ui::ContentChange::registered(runtimeRegistrationOf(*content))
+            );
+            scheduleUiPump();
+        }
         refreshContentTopics(*content);
     }
     publishUiContentSnapshot();
-    requestUiContent(fullId);
     // 工具行内容: 接成按工具名的渲染器 (结果进按调用分键的缓存)
     syncToolContentRenderer(inst, fullId);
     if (uiAdapter_) {
@@ -696,13 +793,15 @@ int32_t ClientPluginManager::unregisterUiContent(
     const auto*       content = uiContent_.findContent(fullId);
     const std::string slot    = content != nullptr ? content->slot : std::string{};
     const std::string shortId = content != nullptr ? content->id : std::string{};
+    const bool        generated = content != nullptr && usesUiRuntime(*content);
     if (uiContent_.contents().erase(fullId) == 0) {
         return PLUGINXX_RESULT_ERR_NOT_FOUND;
     }
-    uiGenerating_.erase(fullId);
-    uiRefreshPending_.erase(fullId);
-    uiRefreshTimers_.erase(fullId);
-    uiGeneratedAt_.erase(fullId);
+    if (generated) {
+        // 先让运行时撤掉注册（顺带退掉只有它需要的订阅），再重算远端需求
+        uiRuntime().applyChange(pluginxx::ui::ContentChange::unregistered(slot, fullId));
+    }
+    uiContentGenRev_.erase(fullId);
     forgetContentTopics(fullId);
     removeToolContentRenderer(fullId);
     publishUiContentSnapshot();
@@ -860,7 +959,12 @@ int32_t ClientPluginManager::undefineUiSlot(
     for (auto contentIt = uiContent_.contents().begin();
          contentIt != uiContent_.contents().end();) {
         if (contentIt->second.slot == id) {
-            uiGenerating_.erase(contentIt->first);
+            if (usesUiRuntime(contentIt->second)) {
+                uiRuntime().applyChange(
+                    pluginxx::ui::ContentChange::unregistered(id, contentIt->first)
+                );
+            }
+            uiContentGenRev_.erase(contentIt->first);
             forgetContentTopics(contentIt->first);
             removeToolContentRenderer(contentIt->first);
             contentIt = uiContent_.contents().erase(contentIt);
@@ -907,48 +1011,98 @@ bool ClientPluginManager::requestUiContentRefresh(std::string_view fullId) {
 
 void ClientPluginManager::requestUiContent(std::string_view fullId) {
     auto* content = uiContent_.findContent(fullId);
-    if (content == nullptr || !content->spec.generate) {
+    if (content == nullptr || !usesUiRuntime(*content)) {
         return;
     }
-    // 同一个内容同时只跑一次: 界面每帧都可能问, 没有这条会让生成函数堆积
-    if (!uiGenerating_.emplace(std::string{fullId}).second) {
-        // 正在生成: 记一个待刷新, 这一轮结束后再跑一次 (只保留最新)
-        uiRefreshPending_.emplace(fullId);
-        return;
+    // 串行、只保留最新一份待发、最短间隔都在运行时里生效
+    ensureUiRuntimeSlot(content->slot);
+    uiRuntime().requestUpdate(content->slot, {std::string{fullId}});
+    scheduleUiPump();
+}
+
+// =====================================================================
+// 内容运行时 (共享库): 注册 / 激活 / 订阅 / 串行请求 / 最短间隔
+// =====================================================================
+
+pluginxx::ui::ContentRuntime& ClientPluginManager::uiRuntime() {
+    if (uiRuntime_) {
+        return *uiRuntime_;
     }
-    // 两次生成至少相隔 `min_interval_ms`: 没到就记待刷新 + 一个一次性定时器
-    if (content->minIntervalMs > 0) {
-        const auto now = std::chrono::steady_clock::now();
-        const auto it  = uiGeneratedAt_.find(fullId);
-        if (it != uiGeneratedAt_.end()) {
-            const auto due = it->second + std::chrono::milliseconds(content->minIntervalMs);
-            if (now < due) {
-                uiGenerating_.erase(std::string{fullId});
-                if (uiRefreshTimers_.find(fullId) == uiRefreshTimers_.end()) {
-                    auto timer = std::make_shared<asio::steady_timer>(ioExecutor());
-                    timer->expires_after(due - now);
-                    auto              self = shared_from_this();
-                    const std::string key{fullId};
-                    timer->async_wait([self, key, timer](const std::error_code& ec) {
-                        self->uiRefreshTimers_.erase(key);
-                        if (ec) {
-                            return;
-                        }
-                        self->requestUiContent(key);
-                    });
-                    uiRefreshTimers_.emplace(std::string{fullId}, std::move(timer));
-                }
-                return;
-            }
+    if (!uiContentVariables_) {
+        uiContentVariables_ = std::make_unique<UiContentVariables>(*this);
+    }
+    pluginxx::ui::ContentRuntime::Options options;
+    // 位置形态: 本端没有“同一时刻只画一份”的取舍（画哪几份由界面按声明项决定），
+    // 一律按 insert 处理，让每份注册过的内容都能生成
+    options.slotOf = [](std::string_view) -> std::optional<pluginxx::ui::SlotInfo> {
+        return pluginxx::ui::SlotInfo{"insert", true, false};
+    };
+    options.variables = uiContentVariables_.get();
+    options.log       = [](std::string_view message) {
+        XX_LOGD("[client_plugin] ui runtime: {}", message);
+    };
+    options.send = [this](const pluginxx::ui::ContentRequest& request) {
+        if (dispatchUiGeneration(request.itemId)) {
+            return;
         }
+        // 没有可用的生成函数（插件已停用 / 内容刚被撤销）: 回一个失败把这次请求结束掉,
+        // 否则运行时一直以为它在进行中, 之后再也不请求
+        auto              self = shared_from_this();
+        const std::string key{request.itemId};
+        asio::post(ioExecutor(), [self, key]() {
+            self->finishUiGeneration(key, {}, std::string{kUiGeneratorUnavailable});
+        });
+    };
+    uiRuntime_ = std::make_unique<pluginxx::ui::ContentRuntime>(std::move(options));
+    return *uiRuntime_;
+}
+
+void ClientPluginManager::ensureUiRuntimeSlot(std::string_view slot) {
+    if (slot.empty() || uiRuntimeSlots_.find(slot) != uiRuntimeSlots_.end()) {
+        return;
+    }
+    pluginxx::ui::ContentRuntime::ActivateRequest request;
+    request.slot = std::string{slot};
+    uiRuntimeSlots_.emplace(std::string{slot}, uiRuntime().activate(request));
+}
+
+void ClientPluginManager::scheduleUiPump() {
+    if (!uiRuntime_) {
+        return;
+    }
+    const std::int64_t due = uiRuntime_->nextDueInMs();
+    if (due < 0) {
+        return;
+    }
+    if (!uiPumpTimer_) {
+        uiPumpTimer_ = std::make_shared<asio::steady_timer>(ioExecutor());
+    }
+    uiPumpTimer_->expires_after(std::chrono::milliseconds(due));
+    // 弱引用: 定时器还没到点时管理器可以正常销毁
+    std::weak_ptr<ClientPluginManager> weak = weak_from_this();
+    uiPumpTimer_->async_wait([weak](const std::error_code& ec) {
+        if (ec) {
+            return;
+        }
+        auto self = weak.lock();
+        if (!self || !self->uiRuntime_) {
+            return;
+        }
+        self->uiRuntime_->pump();
+        self->scheduleUiPump();
+    });
+}
+
+bool ClientPluginManager::dispatchUiGeneration(std::string_view fullId) {
+    auto* content = uiContent_.findContent(fullId);
+    if (content == nullptr || content->spec.generate == nullptr) {
+        return false;
     }
     auto inst = find(content->plugin);
     if (!inst || !inst->enabled) {
-        uiGenerating_.erase(std::string{fullId});
-        return;
+        return false;
     }
-    uiGeneratedAt_[std::string{fullId}] = std::chrono::steady_clock::now();
-    const std::string contextJson       = clientUiContextJson(*content);
+    const std::string contextJson = clientUiContextJson(*content);
     auto generate  = content->spec.generate;
     void* userData = content->spec.user_data;
     auto  self     = shared_from_this();
@@ -1017,8 +1171,9 @@ void ClientPluginManager::requestUiContent(std::string_view fullId) {
     );
     if (!queued) {
         delete waiter;
-        uiGenerating_.erase(key);
+        return false;
     }
+    return true;
 }
 
 void ClientPluginManager::finishUiGeneration(
@@ -1026,43 +1181,68 @@ void ClientPluginManager::finishUiGeneration(
     std::string jsonText,
     std::string error
 ) {
-    uiGenerating_.erase(fullId);
     auto* content = uiContent_.findContent(fullId);
     if (content == nullptr) {
-        uiRefreshPending_.erase(fullId);
+        // 内容已经撤销: 运行时那边的注册也一起撤了, 不需要再收尾
         return;
     }
     const std::string slot    = content->slot;
     const std::string shortId = content->id;
+    const std::string plugin  = content->plugin;
+    if (error == kUiGeneratorUnavailable) {
+        // 插件停用中 / 内容刚被撤销: 只结束这次请求，不动注册表（撤销由 detach 统一做）
+        uiRuntime().applyChange(pluginxx::ui::ContentChange::failure(slot, fullId, error));
+        scheduleUiPump();
+        return;
+    }
     if (!error.empty()) {
         XX_LOGW(
             "[client_plugin] `{}` content `{}` failed to generate: {}",
-            content->plugin,
+            plugin,
             fullId,
             error
         );
         // 失败保留上一份内容, 只推进版本号让界面知道试过了
         const std::string payload = uiContent_.buildContentPayload(fullId, {}, error);
         (void)payload;
-    } else if (!acceptUiJsonSize(jsonText, "ui content", content->plugin)) {
+        uiRuntime().applyChange(pluginxx::ui::ContentChange::failure(slot, fullId, error));
+        scheduleUiPump();
+        return;
+    }
+    if (!acceptUiJsonSize(jsonText, "ui content", plugin)) {
         // 超限按"这一份不采用"处理: 保留上一份内容, 不让它进快照
-    } else {
-        const std::string payload = uiContent_.buildContentPayload(fullId, jsonText, {});
-        if (!payload.empty()) {
-            content = uiContent_.findContent(fullId);
-            if (content != nullptr) {
-                refreshContentTopics(*content);
-            }
-            publishUiContentSnapshot();
-            if (uiAdapter_) {
-                uiAdapter_->onContentUpdated(slot, shortId);
-            }
-        }
+        uiRuntime().applyChange(pluginxx::ui::ContentChange::failure(
+            slot,
+            fullId,
+            "content too large"
+        ));
+        scheduleUiPump();
+        return;
     }
-    // 生成期间又被催过: 只补跑一次, 不累积 (新的请求保留在集合里等这一轮跑完)
-    if (uiRefreshPending_.erase(fullId) > 0) {
-        requestUiContent(fullId);
+    const std::string payload = uiContent_.buildContentPayload(fullId, jsonText, {});
+    if (payload.empty()) {
+        return;
     }
+    content = uiContent_.findContent(fullId);
+    if (content == nullptr) {
+        return;
+    }
+    // 运行时也收下这一次结果: 它自己记版本与串行状态 (界面仍从注册表快照渲染)
+    const std::uint64_t rev = ++uiContentGenRev_[fullId];
+    uiRuntime().applyChange(pluginxx::ui::ContentChange::result(
+        slot,
+        fullId,
+        rev,
+        parseSafe(content->lastJson),
+        parseSafe(content->lastData)
+    ));
+    // 文档变了: 绑定集合与远端需求跟着变
+    refreshContentTopics(*content);
+    publishUiContentSnapshot();
+    if (uiAdapter_) {
+        uiAdapter_->onContentUpdated(slot, shortId);
+    }
+    scheduleUiPump();
 }
 
 /// 停用 / 卸载: 声明项、内容与自建插槽一起撤销
@@ -1071,7 +1251,7 @@ void ClientPluginManager::detachUiContent(std::string_view instanceName) {
     for (auto it = uiContent_.contents().begin(); it != uiContent_.contents().end();) {
         if (it->second.plugin == instanceName) {
             removed.emplace_back(it->second.slot, it->second.id);
-            uiGenerating_.erase(it->first);
+            uiContentGenRev_.erase(it->first);
             forgetContentTopics(it->first);
             removeToolContentRenderer(it->first);
             it = uiContent_.contents().erase(it);
@@ -1079,6 +1259,10 @@ void ClientPluginManager::detachUiContent(std::string_view instanceName) {
             ++it;
         }
     }
+    // 运行时那边按插件一次撤掉（它的注册、待发与订阅）
+    uiRuntime().applyChange(pluginxx::ui::ContentChange::pluginDetached(
+        std::string{instanceName}
+    ));
     uiContent_.detachOwner(instanceName);
     publishUiContentSnapshot();
     if (uiAdapter_) {

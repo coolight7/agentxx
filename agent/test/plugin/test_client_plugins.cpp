@@ -6127,6 +6127,53 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     );
                 }
 
+                // 最短刷新间隔: 窗口内的变化只留最新一份, 到点补一次
+                {
+                    const std::string id        = "throttled";
+                    const std::string slot      = "status";
+                    auto              thrProbe  = std::make_unique<UiDocProbe>();
+                    thrProbe->doc = R"JSON({"blocks":[{"kind":"Text","text":"t"}]})JSON";
+                    const std::string deps = R"(["plugin.test_throttle.tick"])";
+                    PluginxxUiContentSpec spec{};
+                    spec.version         = 1;
+                    spec.struct_size     = sizeof(PluginxxUiContentSpec);
+                    spec.id              = PluginxxStringView{id.data(), id.size()};
+                    spec.slot            = PluginxxStringView{slot.data(), slot.size()};
+                    spec.deps_json       = PluginxxStringView{deps.data(), deps.size()};
+                    spec.generate        = &testFixedDocGenerate;
+                    spec.user_data       = thrProbe.get();
+                    spec.min_interval_ms = 150;
+                    XX_TEST_EXPECT_EQ(
+                        mgrUi->registerUiContent(instGen.get(), &spec),
+                        PLUGINXX_RESULT_OK
+                    );
+                    XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                        return thrProbe->calls.load() >= 1;
+                    }));
+                    // 窗口内连着变两次: 只留最新一份待发
+                    mgrUi->publishClientChannelValue(
+                        "plugin.test_throttle.tick",
+                        R"({"n":1})"
+                    );
+                    mgrUi->publishClientChannelValue(
+                        "plugin.test_throttle.tick",
+                        R"({"n":2})"
+                    );
+                    co_await sleepMs(40);
+                    XX_TEST_EXPECT_EQ(thrProbe->calls.load(), 1);
+                    // 到点后补一次 (不补两次)
+                    XX_TEST_EXPECT_TRUE(co_await waitUntil(
+                        [&] { return thrProbe->calls.load() >= 2; },
+                        3000
+                    ));
+                    co_await sleepMs(200);
+                    XX_TEST_EXPECT_EQ(thrProbe->calls.load(), 2);
+                    XX_TEST_EXPECT_EQ(
+                        mgrUi->unregisterUiContent(instGen.get(), "throttled"),
+                        PLUGINXX_RESULT_OK
+                    );
+                }
+
                 // 远端需求: 本端没有的广播名字交给端点去要, 撤销后退订
                 {
                     const std::string id   = "remote";

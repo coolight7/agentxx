@@ -482,8 +482,18 @@ a broadcast has a new value (published by the client, forwarded from the agent, 
 - A binding only changes attributes, never the number of elements: a change from one row to three
   still requires publishing the content again.
 - Content additionally has the generation input: a change of a broadcast declared at registration
-  asks the plugin to regenerate (one run per content at a time, a newer request replaces the pending
-  one, and `min_interval_ms` sets the minimum interval).
+  asks the plugin to regenerate. The shared `ContentRuntime` (`pluginxx/ui/runtime.h`) owns this,
+  with the same shape and names as musicxx's Dart `ContentHub`:
+    - one run per content at a time; a newer request replaces the pending one;
+    - `min_interval_ms` means "two request starts are at least this far apart": an early request
+      only marks a pending one, and the client schedules a timer from `nextDueInMs()` and calls
+      `pump()` when it fires;
+    - values the document reads but the generator does not (the live set of `broadcasts`) are
+      subscribed for repaint only, no regeneration;
+    - a result carries `rev`: an older one is dropped, and a failure keeps the previous content;
+- The client has no mount points (one snapshot serves every content), so a slot is activated once
+  when the first generatable content registers on it and stays active; tool row content does not go
+  through the runtime (one generation per tool call).
 
 ### 8.6 Cross-End: Forward What the UI Reads
 
