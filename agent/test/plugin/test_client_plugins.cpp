@@ -1204,7 +1204,9 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             XX_TEST_EXPECT_TRUE(status != nullptr);
             if (status != nullptr) {
                 // 状态栏项的文档是 `{"blocks":[…]}`: 只画一行文本
-                XX_TEST_EXPECT_TRUE(status->parsed.contains("blocks"));
+                XX_TEST_EXPECT_TRUE(
+                    status->document != nullptr && !status->document->blocks.empty()
+                );
             }
             const auto* panel = uiSnap->contentOf(
                 agentxx::plugin::kClientUiSlotPanel,
@@ -1426,16 +1428,11 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             agentxx::plugin::kClientUiSlotInfo,
             "example_plugin.info"
         );
-        if (info == nullptr || !info->parsed.contains("blocks")) {
+        if (info == nullptr || !info->document || info->document->blocks.empty()) {
             return false;
         }
-        const auto& items = info->parsed["blocks"];
-        if (!items.is_array() || items.empty()) {
-            return false;
-        }
-        const auto& first = items[0];
-        return first.value("kind", std::string{}) == "Text"
-            && first.value("text", std::string{}) == "Turns: 1";
+        const auto& first = info->document->blocks.front();
+        return first.kind == "Text" && first.text.fallback == "Turns: 1";
     }));
     XX_TEST_EXPECT_TRUE(adapter->contentUpdated() >= 1);
 
@@ -2425,8 +2422,10 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             if (planContent != nullptr) {
                 hasPlanSection = true;
                 XX_TEST_EXPECT_EQ(planContent->title, std::string{"Plan"});
-                XX_TEST_EXPECT_TRUE(planContent->parsed.is_object());
-                const auto& secItems = planContent->parsed["blocks"];
+                XX_TEST_EXPECT_TRUE(planContent->document != nullptr);
+                // 文档按模型写回 JSON（与求值后的原文同形），下面的断言照旧看字段
+                const utilxx_base::Json planDoc = pluginxx::ui::dumpDocument(*planContent->document);
+                const utilxx_base::Json& secItems = planDoc["blocks"];
                 std::string dump     = secItems.dump();
                 XX_TEST_EXPECT_TRUE(dump.find("Graph") != std::string::npos);
                 XX_TEST_EXPECT_TRUE(dump.find("[~] do step 1") != std::string::npos);
@@ -2633,8 +2632,8 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             if (auto snap = mgr->uiContentSnapshot()) {
                 if (const auto* planAfter
                     = snap->contentOf(agentxx::plugin::kClientUiSlotInfo, "agentxx_planning.plan")) {
-                    const auto& items = planAfter->parsed["blocks"];
-                    hasPlanSecAfterSwitch = items.is_array() && !items.empty();
+                    hasPlanSecAfterSwitch = planAfter->document != nullptr
+                                            && !planAfter->document->blocks.empty();
                 }
             }
             XX_TEST_EXPECT_FALSE(hasPlanSecAfterSwitch);

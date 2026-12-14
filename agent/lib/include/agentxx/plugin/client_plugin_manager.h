@@ -47,6 +47,10 @@ class ClientPluginManager;
 class PluginUiAdapter;
 class ClientPluginInstance;
 
+namespace ui {
+class ContentRenderPipeline;
+} // namespace ui
+
 /// 自定义 renderer 的主程序控制块。UI 线程可能还持有旧 COW 快照；关闭时先
 /// 失效控制块，旧快照只能回退，不能再跳入已经卸载的插件代码。
 struct ClientToolRendererLease {
@@ -1575,6 +1579,11 @@ private:
     /// 内容运行时的取值与订阅（先于运行时构造，后于它销毁）
     std::unique_ptr<UiContentVariables> uiContentVariables_;
 
+    /// 内容求值管线（运行时按 `rev` 与值指纹决定要不要调它；先于运行时构造，后于它销毁）
+    ///
+    /// 同时记下求值后的 JSON 文本：快照的 `json` 字段与"内容变没变"的比较都读它。
+    std::unique_ptr<ui::ContentRenderPipeline> uiContentPipeline_;
+
     /// 内容运行时 (共享库): 注册 / 激活 / 订阅 / 串行请求 / 最短间隔 / 结果版本
     ///
     /// 本端没有“挂载点”概念（快照一次给全部内容），所以每个位置在第一次注册
@@ -1590,6 +1599,18 @@ private:
     /// 界面线程读的快照 (io 线程重建, 短锁拷贝 shared_ptr)
     mutable std::mutex                      uiContentMutex_;
     std::shared_ptr<const ClientUiSnapshot> uiContentSnapshot_;
+
+    /// 快照里一份内容的求值缓存
+    ///
+    /// 文档对象没变（同版本、同引用值）就复用上次的 JSON 文本与动画标记，
+    /// 不为没变的内容再求值一次（运行时按 `rev` 与值指纹记忆化渲染）。
+    struct CachedContentView {
+        std::shared_ptr<const pluginxx::ui::Document> document;
+        std::string                                   json;
+        bool                                          hasAnimation = false;
+        bool                                          valid        = false;
+    };
+    std::map<std::string, CachedContentView, std::less<>> uiContentViewCache_;
 
     /// 工具行内容的适配数据 (全 id → 绑定; 内容撤销后保留并置 `active=false`,
     /// 因为已投递的生成回调还会读它; 同一全名再注册时复用)

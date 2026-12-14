@@ -376,6 +376,9 @@ const UiContentRender& TUIClientAgentIO::pluginContentRender(
 
     UiContentKey inputs;
     inputs.rev         = content.rev;
+    // 文档对象变了（同版本但引用到的值变了）也要重建；快照里的文档按值记忆化，
+    // 同一份输入是同一个对象
+    inputs.document    = content.document.get();
     inputs.width       = width;
     inputs.uiVersion   = uiContentVersion_;
     inputs.registry    = registry;
@@ -391,7 +394,10 @@ const UiContentRender& TUIClientAgentIO::pluginContentRender(
 
     return uiContentCache_.get(contentKey, inputs, [&](UiContentRender& out) {
         // 表单状态: 按最新描述初始化并保留用户已编辑的值 (含控件状态清理)
-        auto& form = formFor(content.id, content.plugin, pluginxx::ui::parseBlocks(content.parsed));
+        static const std::vector<pluginxx::ui::Item> kNoBlocks;
+        const std::vector<pluginxx::ui::Item>& blocks
+            = content.document ? content.document->blocks : kNoBlocks;
+        auto& form = formFor(content.id, content.plugin, blocks);
         // 记下这份内容要不要每帧重建 (下一次求缓存键时用)
         pluginContentFrameValues_[contentKey] = pluginxx::ui::hasPerFrameValues(form.items);
 

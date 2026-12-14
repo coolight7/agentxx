@@ -488,9 +488,21 @@ a broadcast has a new value (published by the client, forwarded from the agent, 
     - `min_interval_ms` means "two request starts are at least this far apart": an early request
       only marks a pending one, and the client schedules a timer from `nextDueInMs()` and calls
       `pump()` when it fires;
-    - values the document reads but the generator does not (the live set of `broadcasts`) are
-      subscribed for repaint only, no regeneration;
+    - values referenced by the result (`{"var": …}`, `$bind`, text interpolation, and the
+      `name` / `source` of per-frame nodes) are collected by the runtime from the result JSON and
+      subscribed: a change of a declared `inputs` asks the plugin to regenerate, a change of a
+      referenced value only repaints (`follow: false` in `$bind` reads the value without
+      triggering); plugins no longer need to list these values in the registration's `watched`
+      (`watched` stays for ids that do not appear in the result but should still repaint);
     - a result carries `rev`: an older one is dropped, and a failure keeps the previous content;
+- The content in a snapshot is an evaluated document object (`ClientUiContentView::document`): the
+  runtime memoizes it by `rev` and the fingerprint of the values it references, so the same input
+  is the same object across snapshots and an unchanged one is neither re-evaluated nor re-parsed;
+  the TUI renders that document directly (no per-frame `parseBlocks`), and `hasAnimation` is
+  decided from the document; the evaluated JSON text stays in the snapshot (for FFI and for the
+  "did the content change" comparison);
+- Pushed content (`push_ui_content`) also goes to the runtime so the snapshot's document and text
+  follow it;
 - The client has no mount points (one snapshot serves every content), so a slot is activated once
   when the first generatable content registers on it and stays active; tool row content does not go
   through the runtime (one generation per tool call).

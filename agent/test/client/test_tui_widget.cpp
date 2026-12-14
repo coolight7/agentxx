@@ -526,17 +526,22 @@ std::shared_ptr<agentxx::plugin::ClientUiSnapshot> makeStatusSnapshot(
         content.id        = item.id;
         content.slot      = std::string{agentxx::plugin::kClientUiSlotStatus};
         content.hasResult = true;
+        utilxx_base::Json parsed;
         if (item.parsed) {
-            content.parsed = utilxx_base::Json::parse(item.json);
+            parsed = utilxx_base::Json::parse(item.json);
         } else {
             utilxx_base::Json block;
             block["kind"] = "Text";
             block["text"] = item.json;
             utilxx_base::Json doc;
             doc["blocks"] = utilxx_base::Json::array({block});
-            content.parsed = std::move(doc);
+            parsed = std::move(doc);
         }
-        content.json = content.parsed.dump();
+        // 快照里的文档已解析好（与快照构建走同一条路：parseBlocks）
+        auto document      = std::make_shared<pluginxx::ui::Document>();
+        document->blocks   = pluginxx::ui::parseBlocks(parsed);
+        content.document   = document;
+        content.json       = parsed.dump();
         snap->contents.push_back(std::move(content));
     }
     return snap;

@@ -309,6 +309,126 @@ bool hasUiAnimation(const Json& node) {
     return false;
 }
 
+namespace {
+
+/// 块树里有没有随时间变化的内容（每帧值 / 加载动画）
+bool itemHasAnimation(const pluginxx::ui::Item& item) {
+    if (!item.valueNodes.empty()) {
+        return true; // 每帧值（tween / lfo / smooth…）
+    }
+    if (item.kind == "Spinner" && item.active) {
+        return true;
+    }
+    if (item.kind == "Collapse" && item.loading) {
+        return true;
+    }
+    for (const auto& child : item.children) {
+        if (itemHasAnimation(child)) {
+            return true;
+        }
+    }
+    for (const auto& child : item.headerBlocks) {
+        if (itemHasAnimation(child)) {
+            return true;
+        }
+    }
+    for (const auto& child : item.footerBlocks) {
+        if (itemHasAnimation(child)) {
+            return true;
+        }
+    }
+    for (const auto& child : item.toolbar) {
+        if (itemHasAnimation(child)) {
+            return true;
+        }
+    }
+    for (const auto& child : item.slotFallback) {
+        if (itemHasAnimation(child)) {
+            return true;
+        }
+    }
+    for (const auto& listItem : item.items) {
+        for (const auto& child : listItem.custom) {
+            if (itemHasAnimation(child)) {
+                return true;
+            }
+        }
+    }
+    for (const auto& entry : item.client) {
+        for (const auto& child : entry.second.blocks) {
+            if (itemHasAnimation(child)) {
+                return true;
+            }
+        }
+        for (const auto& listItem : entry.second.listItems) {
+            for (const auto& child : listItem.custom) {
+                if (itemHasAnimation(child)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+bool hasUiAnimation(const pluginxx::ui::Document& document) {
+    for (const auto& block : document.blocks) {
+        if (itemHasAnimation(block)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::optional<pluginxx::ui::Document> ContentRenderPipeline::render(
+    const Json&                  json,
+    const Json&                  values,
+    const pluginxx::ui::UiScope* scope,
+    std::vector<std::string>*    missing
+) {
+    resolvedText_.clear();
+    ++calls_;
+    if (json.is_null()) {
+        return std::nullopt;
+    }
+    // 值已由内容运行时按这条内容读好（声明的输入 + 它引用到的值），这里只查表
+    const pluginxx::ui::JsonCallbackValueReader reader(
+        [&values](std::string_view id, const pluginxx::ui::UiScope*) -> std::optional<Json> {
+            if (!values.is_object()) {
+                return std::nullopt;
+            }
+            const auto it = values.find(std::string(id));
+            if (it == values.end() || it->is_null()) {
+                return std::nullopt;
+            }
+            return *it;
+        }
+    );
+    pluginxx::ui::ValueContext context;
+    context.reader           = &reader;
+    context.scope            = scope;
+    pluginxx::ui::ValueReport report;
+    Json                      resolved = json;
+    if (hasValuePosition(json)) {
+        const pluginxx::ui::BroadcastTable table = pluginxx::ui::broadcastTableOfJson(json);
+        resolved = pluginxx::ui::applyValues(json, context, table, &report);
+        logBindWarnings("content", report.warnings);
+        resolved = shapeOf(json, std::move(resolved));
+        // 原文与求值结果不同时才留文本（相同时快照用原文本，字节不变）
+        if (resolved.dump() != json.dump()) {
+            resolvedText_ = resolved.dump();
+        }
+    }
+    if (missing != nullptr) {
+        for (const auto& id : report.missing) {
+            missing->push_back(id);
+        }
+    }
+    return pluginxx::ui::parseDocument(resolved);
+}
+
 } // namespace ui
 } // namespace plugin
 } // namespace agentxx

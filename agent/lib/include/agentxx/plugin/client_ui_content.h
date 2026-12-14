@@ -21,6 +21,12 @@
 #include <string_view>
 #include <vector>
 
+namespace pluginxx {
+namespace ui {
+struct Document;
+} // namespace ui
+} // namespace pluginxx
+
 namespace agentxx {
 namespace plugin {
 
@@ -98,11 +104,13 @@ struct ClientUiContentView {
     int32_t     rev   = 0;  ///< 结果版本号 (每次生成 / 推送 +1)
     uint64_t    seq   = 0;
     bool        hasResult = false; ///< 还没有成功结果时界面不画它
-    std::string json;              ///< 最近一次成功的内容 (界面描述层的 JSON)
-    /// 同 [json] 解析后的结果 (推快照时解析一次; 界面每帧直接交给块树渲染器,
-    /// 不再逐帧解析文本)。解析失败时是空数组 (= 什么都不画)。
-    utilxx_base::Json parsed = utilxx_base::Json::array();
-    std::string       data;    ///< 同一次的附带数据 (原样保留)
+    std::string json;              ///< 最近一次成功的内容 (求值后的界面描述 JSON)
+    /// 同 [json] 求值并解析后的文档（内容运行时按 `rev` 与它引用到的值记忆化）
+    ///
+    /// 同一份输入（同版本、同值）在多次快照里是同一个对象：界面可以拿指针比“变没变”，
+    /// 也不必逐帧解析文本。没有结果、或解析不出文档时为空指针。
+    std::shared_ptr<const pluginxx::ui::Document> document;
+    std::string                                    data; ///< 同一次的附带数据 (原样保留)
     /// 内容里有没有正在跑的加载动画 (`Spinner` 的 `active`、`Collapse.loading`)
     ///
     /// 界面线程按它决定要不要按帧重绘: 内容里没有动画就不重绘。按解析后的块树

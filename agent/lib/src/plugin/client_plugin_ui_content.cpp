@@ -260,15 +260,6 @@ std::shared_ptr<const ClientUiSnapshot> ClientPluginManager::uiContentSnapshot()
 
 namespace {
 
-/// 内容里有没有正在跑的加载动画（`Spinner` 的 `active`、`Collapse.loading`）
-///
-/// 界面线程按它决定要不要按帧重绘；只看解析后的块树，不受 JSON 文本格式影响。
-/// 容器范围（子块 / 列表项自定义内容 / 列表头尾 / 工具条 / 插槽回退块 / 客户端块
-/// 字段）与求值一致，实现在 `client_plugin_ui_binding.h`，四处界面共用。
-bool hasAnimationBlock(const Json& node) {
-    return agentxx::plugin::ui::hasUiAnimation(node);
-}
-
 /// 把一组广播 id 追加进集合（重复的不加）
 void appendTopics(std::vector<std::string>& into, const std::vector<std::string>& from) {
     for (const auto& id : from) {
@@ -536,33 +527,61 @@ void ClientPluginManager::publishUiContentSnapshot() {
         view.seq       = content.seq;
         view.hasResult = content.hasResult;
         view.json      = content.lastJson;
+        view.data      = content.lastData;
         if (!content.lastJson.empty()) {
-            // 界面每帧都用它: 推快照时解析一次, 不在渲染线程里反复解析文本。
-            // 有属性绑定时在这里按当前的广播值求值一次（插件不需要重发 JSON）。
-            view.parsed = ui::resolveUiDocument(
-                uiVariables(),
-                content.lastJson,
-                UiScope::content(
-                    content.plugin,
-                    content.id,
-                    content.slot,
-                    content.title,
-                    dataOfContent(content),
-                    content.order
-                ),
-                {},
-                "content"
+            // 求值与解析走内容运行时（按 rev 与它引用到的值记忆化）：同版本、同值的多次
+            // 快照拿到同一个文档对象，界面可以拿指针比"变没变"，也不必逐帧解析文本。
+            // 工具行内容不在这里（它按 (调用, 折叠/展开) 生成，结果不进快照）。
+            const UiScope scope = UiScope::content(
+                content.plugin,
+                content.id,
+                content.slot,
+                content.title,
+                dataOfContent(content),
+                content.order
             );
-            if (!view.parsed.is_array() && !view.parsed.is_object()) {
-                view.parsed = Json::array();
-            } else if (view.parsed.dump() != parseSafe(content.lastJson).dump()) {
-                // 求值结果与原文不同: 让读文本的一方也看到当前值
-                view.json = view.parsed.dump();
+            std::shared_ptr<const pluginxx::ui::Document> document;
+            const std::uint64_t callsBefore
+                = uiContentPipeline_ ? uiContentPipeline_->calls() : 0;
+            if (usesUiRuntime(content)) {
+                if (const auto* entry = uiRuntime().cachedEntryOf(content.slot, fullId)) {
+                    document = uiRuntime().render(*entry, &scope.shared());
+                }
+            }
+            view.document = document;
+            const auto cachedIt = uiContentViewCache_.find(fullId);
+            if (cachedIt != uiContentViewCache_.end() && cachedIt->second.valid
+                && cachedIt->second.document == document) {
+                // 文档没变：沿用上次的求值文本与动画标记，不为没变的内容再算一遍
+                view.json         = cachedIt->second.json;
+                view.hasAnimation = cachedIt->second.hasAnimation;
+            } else {
+                CachedContentView cached;
+                cached.valid        = true;
+                cached.document     = document;
+                cached.hasAnimation = document != nullptr && ui::hasUiAnimation(*document);
+                // 求值文本：管线这次真的重算了才拿得到（与原文相同时为空，保留原文本）
+                const bool recomputed = uiContentPipeline_ != nullptr
+                                        && uiContentPipeline_->calls() != callsBefore;
+                if (recomputed && !uiContentPipeline_->resolvedText().empty()) {
+                    cached.json = uiContentPipeline_->resolvedText();
+                } else {
+                    cached.json = content.lastJson;
+                }
+                view.json         = cached.json;
+                view.hasAnimation = cached.hasAnimation;
+                uiContentViewCache_[std::string{fullId}] = std::move(cached);
             }
         }
-        view.data = content.lastData;
-        view.hasAnimation = hasAnimationBlock(view.parsed);
         snapshot->contents.push_back(std::move(view));
+    }
+    // 丢掉已不在注册表里的缓存条目（内容撤销 / 插件卸载）
+    for (auto it = uiContentViewCache_.begin(); it != uiContentViewCache_.end();) {
+        if (uiContent_.contents().find(it->first) == uiContent_.contents().end()) {
+            it = uiContentViewCache_.erase(it);
+        } else {
+            ++it;
+        }
     }
     std::sort(
         snapshot->contents.begin(),
@@ -834,6 +853,17 @@ int32_t ClientPluginManager::pushUiContent(
         return PLUGINXX_RESULT_ERR_NOT_FOUND;
     }
     if (auto* content = uiContent_.findContent(fullId)) {
+        if (usesUiRuntime(*content)) {
+            // 推来的内容也交给运行时: 快照里的文档从运行时的缓存出，
+            // 否则推一次之后快照还是上一次的结果
+            uiRuntime().applyChange(pluginxx::ui::ContentChange::result(
+                content->slot,
+                fullId,
+                static_cast<std::uint64_t>(content->rev),
+                parseSafe(content->lastJson),
+                parseSafe(content->lastData)
+            ));
+        }
         refreshContentTopics(*content);
     }
     publishUiContentSnapshot();
@@ -1026,6 +1056,9 @@ pluginxx::ui::ContentRuntime& ClientPluginManager::uiRuntime() {
     if (!uiContentVariables_) {
         uiContentVariables_ = std::make_unique<UiContentVariables>(*this);
     }
+    if (!uiContentPipeline_) {
+        uiContentPipeline_ = std::make_unique<ui::ContentRenderPipeline>();
+    }
     pluginxx::ui::ContentRuntime::Options options;
     // 位置形态: 本端没有“同一时刻只画一份”的取舍（画哪几份由界面按声明项决定），
     // 一律按 insert 处理，让每份注册过的内容都能生成
@@ -1033,6 +1066,8 @@ pluginxx::ui::ContentRuntime& ClientPluginManager::uiRuntime() {
         return pluginxx::ui::SlotInfo{"insert", true, false};
     };
     options.variables = uiContentVariables_.get();
+    // 求值 + 解析：结果文档留给快照用，求值后的 JSON 文本也由它留下
+    options.pipeline  = uiContentPipeline_.get();
     options.log       = [](std::string_view message) {
         XX_LOGD("[client_plugin] ui runtime: {}", message);
     };

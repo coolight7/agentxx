@@ -119,7 +119,7 @@ Element StatusBarComponent::OnRender() {
                     agentxx::plugin::kClientUiSlotStatus,
                     entry.shortId
                 );
-                if (content == nullptr || !content->hasResult) {
+                if (content == nullptr || !content->hasResult || !content->document) {
                     continue;
                 }
                 utilxx_base::Json data = utilxx_base::Json::object();
@@ -136,8 +136,6 @@ Element StatusBarComponent::OnRender() {
                 item.order = data.value("order", 0);
                 item.seq   = entry.seq;
 
-                auto doc = pluginxx::ui::parseBlocks(content->parsed);
-
                 agentxx::client::UiRenderCtx rc;
                 rc.theme   = &theme;
                 rc.width   = std::max(12, ctx_.terminalSize().dimx / 3);
@@ -145,7 +143,8 @@ Element StatusBarComponent::OnRender() {
                 rc.ownerId = entry.shortId;
                 rc.registry = uiReg.get();
                 agentxx::client::UiRenderResult res;
-                agentxx::client::renderItems(doc, rc, res);
+                // 快照里的文档已求值、已解析（按 rev 与引用值记忆化）：不再逐帧解析文本
+                agentxx::client::renderItems(content->document->blocks, rc, res);
                 Elements parts;
                 for (auto& row : res.rows) {
                     parts.push_back(std::move(row.element));

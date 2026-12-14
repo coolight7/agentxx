@@ -8,15 +8,22 @@
 /// - 引用：`refsOfDocument()` 给出这份界面读哪些广播（all）与哪些要触发重算（live）。
 ///
 /// 这里不做任何缓存：调用方每次都用原文重算，求值结果只用于"和上一次比较"。
+/// 内容走内容运行时（`ContentRuntime`）时用 [ContentRenderPipeline]：由运行时按
+/// `rev` 与值指纹决定要不要重算。
 #ifndef AGENTXX_PLUGIN_CLIENT_PLUGIN_UI_BINDING_H
 #define AGENTXX_PLUGIN_CLIENT_PLUGIN_UI_BINDING_H
 
 #include "agentxx/plugin/ui_variables.h"
 
 #include "pluginxx/ui/item.h"
+#include "pluginxx/ui/parse.h"
+#include "pluginxx/ui/runtime.h"
 #include "pluginxx/ui/value.h"
 #include "utilxx_base/json.h"
 
+#include <cstdint>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -79,8 +86,47 @@ utilxx_base::Json dataOf(const utilxx_base::Json& payload);
 /// 列表头尾、工具条、插槽回退块、客户端专属块的块字段）。
 bool hasUiAnimation(const utilxx_base::Json& node);
 
+/// 同 [hasUiAnimation]，直接按解析后的文档判定（快照里的文档不再回到 JSON）
+bool hasUiAnimation(const pluginxx::ui::Document& document);
+
 /// 逐条打日志（同一份界面一次求值的告警）
 void logBindWarnings(std::string_view what, const std::vector<std::string>& warnings);
+
+/// 内容的求值管线：把生成结果换成可渲染文档（与 [resolveUiDocument] 同一套规则）
+///
+/// 交给内容运行时用（`ContentRuntime::setPipeline`）：运行时按 `rev` 与它引用到的值
+/// 的指纹记忆化，所以只有"内容或它引用到的值变了"时才调它。管线同时把求值后的 JSON
+/// 文本留下来：快照的 `json` 字段（FFI 与界面都读）与"内容变没变"的比较都要用它，
+/// 不必为同一份内容再求值一遍。
+class ContentRenderPipeline final : public pluginxx::ui::ContentPipeline {
+public:
+
+    /// `values` 是运行时按这条内容读到的完整 id → 当前值；`scope` 是这份内容的作用域
+    std::optional<pluginxx::ui::Document> render(
+        const utilxx_base::Json&     json,
+        const utilxx_base::Json&     values,
+        const pluginxx::ui::UiScope* scope,
+        std::vector<std::string>*    missing
+    ) override;
+
+    /// 最近一次 render 求值后的 JSON 文本（与原文相同、或还没求值时为空串）
+    ///
+    /// 内容运行时按 `rev` 与值指纹记忆化：真的调了 render（[calls] 变了）才说明文本是
+    /// 刚算出来的。调用方在 `ContentRuntime::render` 返回新文档后立刻读。
+    const std::string& resolvedText() const noexcept {
+        return resolvedText_;
+    }
+
+    /// render 一共被调了几次（调用方拿它判断“这次渲染是不是真的重算过”）
+    std::uint64_t calls() const noexcept {
+        return calls_;
+    }
+
+private:
+
+    std::string   resolvedText_;
+    std::uint64_t calls_ = 0;
+};
 
 } // namespace ui
 } // namespace plugin
