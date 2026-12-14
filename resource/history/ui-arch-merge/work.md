@@ -6,8 +6,8 @@
 - [x] 批次 B：agentxx 快照出 `Document` + 记忆化 + TUI 去掉每帧解析/适配
 - [x] 批次 C：agentxx 面板挂载驱动
 - [x] 批次 D：agentxx 四套界面求值样板合并
-- [ ] 批次 E：musicxx 示例与文档（`inputs` 只写生成要读的）
-- [ ] 批次 F：kit 生成脚本合一份
+- [x] 批次 E：musicxx 示例与文档（`inputs` 只写生成要读的）
+- [x] 批次 F：kit 生成脚本合一份
 
 ## 记录
 
@@ -164,3 +164,53 @@ agentxx 求值样板合并（agentxx 提交「插件界面: overlay 与工具装
   `client_ui_surface.obj`，重跑一次即过，CMake 的 `GLOB_RECURSE` 重建了对象工程）；
 - `client_plugins` passed=1164 failed=0（含 overlay 与工具装饰的“结果没变不通知”用例）；
   `boundaries` 22 通过；`tui_*` / `ui_*` / `interrupt_ui` 均通过。
+
+### 批次 E
+
+musicxx 包与示例（`package_extend/musicxx_extern_plugin`，提交 `bd11392` 文档与示例: inputs 只写生成函数要读的变量）:
+
+- `plugins/example_js_playing_slots/slots.js`：`songlistHeader` 的 `inputs` 去掉
+  `musicxx.song.artist`（只出现在界面的 `$bind` 表达式里），保留 `musicxx.song.name`
+  （生成函数写“当前播放：…”那一行要读它）；文件头与注册处注释改成“inputs 写生成函数要读的，
+  界面里引用到的值主程序自己订阅”；
+- `docs/plugin-ui.md` §1.1 / §1.2：`$bind` 引用的值不用写进 `inputs`；`inputs` 规则与“什么时候重生成”
+  各补一条；`docs/plugin-api.md`、`docs/plugin-js-api.md` 同一句；
+- 生成物：改 `tools/gen_ui_contract.dart`（`ui-variables.md` 开头段）与
+  `tools/contract/contract_core.dart`（界面变量广播的 `doc` 一句）后 `dart run tools/gen_contract.dart`
+  重新生成 `docs/ui-variables.md` / `docs/ui-slots.md` / `docs/plugin-broadcasts.md`；
+- 子模块：package 提交 `8716105`（`5562046` → `b50226d`）；app 提交 `4c4d8e7f`（包指针）。
+  `b50226d` 只在 agentxx 那份子模块克隆里（没推到 github），从本地路径 fetch 后 checkout。
+
+与计划不同的地方：
+
+- 四条注册里只有 `songlistHeader` 的 `inputs` 真能瘦（其它三条的生成函数确实读那些变量）；
+- `plugins/example_ftp_source/search.js` 的 `scope:musicxx.search.type` 没动（生成函数也没读它，
+  但不在本批范围）；
+- 应用侧代码未改，只动了 package 指针。
+
+验证：
+
+- package：`dart run tools/gen_contract.dart --check` 通过；`flutter analyze` 无问题；
+  `flutter test test/ui_*.dart` 24 通过；
+- app：`flutter test` 六个 extern_plugin 测试文件 377 通过、1 失败（
+  `extern_plugin_test.dart`「不可用原因：系统拦截动态库时给面向用户的说明」：期望包含“只允许从应用包内加载”，
+  `ExternPluginPlatform.dart` 只返回“系统不允许加载应用包外的动态库”）。该失败与本批改动无关（应用源码未动）。
+
+### 批次 F
+
+kit 生成脚本合一份：
+
+- 共享库 `cxx_pluginxx_ui`（提交 `d9311c3` 工具: 扩展 kit 生成脚本共用一份，`34f9218` 文档: …）：
+  - 新增 `tools/gen_ui_kit.ps1`：参数 `-KitDef` / `-BlocksDef` / `-Prefix` / `-Namespace` /
+    `-BlocksNamespace` / `-Targets` / `-SdkDir` / `-JsDir` / `-DocsDir` / `-DartDir` / `-FixtureDir` /
+    `-SourceNote`（`-LibRoot` 默认 = 脚本上一级）；自己切到库根目录跑 `dart run tools/gen_ui.dart`，
+    先落到临时目录，再按给定目录摆放（文档名用连字符 `<前缀>-ui-kit.md`），只摆给了目录的产物；
+  - `CHANGELOG.md`、`README.md`、`docs/integration.md` §5 同步；
+- agentxx `agent/script/gen_ui_kit.ps1`：只保留参数与调用（+ 原来的提示句）；
+- musicxx 包 `tools/gen_ui_kit.ps1`：同样只保留参数与调用；
+- 子模块：agentxx 与 musicxx 包都升到 `34f9218`；
+- 提交：musicxx 包 `e5ab6b6`（子模块指针）、musicxx 应用 `bfa80221`（包指针）；
+  musicxx 包的子模块从本地路径 fetch 后 checkout。
+
+验证：两侧各跑一次自己的 `gen_ui_kit.ps1`，生成物无任何变化（`git status` 只有脚本与子模块）；
+`boundaries` 22 通过。
