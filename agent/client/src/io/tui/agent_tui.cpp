@@ -1248,6 +1248,12 @@ void TUIClientAgentIO::openSettings() {
         if (messageList_) {
             messageList_->invalidateCache();
         }
+        // 主题也是一条值广播（`agentxx.ui.theme`）: 改了立即推
+        if (pluginManager_) {
+            pluginManager_->setUiTheme(
+                TUISettings::instance().themeKind() == TUISettings::kThemeLight ? "light" : "dark"
+            );
+        }
         // 插件内容 (面板 / Info 段落) 的元素按主题色着色: 主题一变整体重建
         touchUiContentVersion();
         // 日志行缓存: 已按旧主题着色, 整体清空并重置计数,
@@ -1951,10 +1957,27 @@ void TUIClientAgentIO::setPendingModel(std::string model) {
     if (model.empty()) {
         return;
     }
-    std::lock_guard<std::mutex> lock(sharedState_.mutex());
-    auto&                       st = sharedState_.mutableState();
-    st.cachedModelName             = model;
-    st.pendingModel                = std::move(model);
+    {
+        std::lock_guard<std::mutex> lock(sharedState_.mutex());
+        auto&                       st = sharedState_.mutableState();
+        st.cachedModelName             = model;
+        st.pendingModel                = std::move(model);
+    }
+    // 锁外推值广播（推值会进插件广播登记表，不占 sharedState 锁）
+    publishModelNameValue();
+}
+
+void TUIClientAgentIO::publishModelNameValue() {
+    const auto mgr = pluginManager_;
+    if (!mgr) {
+        return;
+    }
+    std::string name;
+    {
+        std::lock_guard<std::mutex> lock(sharedState_.mutex());
+        name = sharedState_.readSnapshot()->cachedModelName;
+    }
+    mgr->setModelName(std::move(name));
 }
 
 // ---------------------------------------------------------------------------
@@ -2048,6 +2071,8 @@ void TUIClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
                     }
                     st.modelInfoLoaded = true;
                 }
+                // 模型信息可能带来一个当前模型（首次加载）: 推给插件
+                publishModelNameValue();
                 postRedraw();
             } else if constexpr (std::is_same_v<T, agentxx::agent::WireAppendComponentInfo>) {
                 {

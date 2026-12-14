@@ -282,6 +282,11 @@ public:
         pluginManager_ = std::move(mgr);
         if (pluginManager_) {
             pluginManager_->setSessionId(currentSessionId());
+            // 值广播: 主题与模型给插件一份当前值（之后变化时各自再推）
+            pluginManager_->setUiTheme(
+                TUISettings::instance().themeKind() == TUISettings::kThemeLight ? "light" : "dark"
+            );
+            publishModelNameValue();
             // 动画等级门控: Disabled 时插件定时器不注册 (插件降级为静态展示);
             // 之后由设置弹窗的动画等级切换回调保持同步
             pluginManager_->setAnimationEnabled(
@@ -389,6 +394,12 @@ public:
 
     /// 当前插件内容里有没有正在跑的加载动画（`Spinner` / `Collapse.loading`）
     bool hasUiAnimation() const;
+
+    /// 把当前模型名推给插件（`agentxx.model.name` 值广播）
+    ///
+    /// 模型信息来自服务端推送或用户在弹窗里选择，两处都会调到这里；
+    /// 值没变时管理器自己不会重发。
+    void publishModelNameValue();
 
     /// 应用更新检查结果 (UI 线程): 记录可用新版本"tag/url"并提示 (toast + 重绘)
     /// - `ok=false` (检查失败) 时只记日志

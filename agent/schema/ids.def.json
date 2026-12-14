@@ -89,6 +89,22 @@
       ]
     },
     {
+      "name": "ModelName",
+      "id": "agentxx.model.name",
+      "doc": [
+        "当前模型名 (client 侧发布, `cache: latest`): 值就是模型标识字符串",
+        "空串 = 还没从服务端拿到模型信息; 界面绑定写 `{\"var\": \"model.name\"}`"
+      ]
+    },
+    {
+      "name": "UiTheme",
+      "id": "agentxx.ui.theme",
+      "doc": [
+        "当前界面主题 (client 侧发布, `cache: latest`): `dark` / `light`",
+        "界面绑定写 `{\"var\": \"ui.theme\"}`; 主题切换后立即重发一次"
+      ]
+    },
+    {
       "name": "ClientState",
       "id": "agentxx.client.state",
       "doc": [

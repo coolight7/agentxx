@@ -517,6 +517,22 @@ void ClientPluginManager::setSessionId(std::string sessionId) {
     sessionId_ = std::move(sessionId);
 }
 
+void ClientPluginManager::setModelName(std::string modelName) {
+    if (modelName_ == modelName) {
+        return;
+    }
+    modelName_ = std::move(modelName);
+    publishClientChannel(broadcasts::ModelName, utilxx_base::Json(modelName_).dump());
+}
+
+void ClientPluginManager::setUiTheme(std::string themeName) {
+    if (uiTheme_ == themeName) {
+        return;
+    }
+    uiTheme_ = std::move(themeName);
+    publishClientChannel(broadcasts::UiTheme, utilxx_base::Json(uiTheme_).dump());
+}
+
 void ClientPluginManager::setDataDir(std::string dataDir) {
     dataDir_ = std::move(dataDir);
 }

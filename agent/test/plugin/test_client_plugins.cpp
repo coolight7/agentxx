@@ -7040,9 +7040,58 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         }
     }
 
+    // ---- 模型名与主题是值广播: 主程序一推, 绑定它的内容就重算 ----
+    {
+        auto themeInst = co_await mgr->loadNativeAsync(findExamplePluginPath());
+        XX_TEST_EXPECT_TRUE(themeInst != nullptr);
+        if (themeInst) {
+            auto       themeHost = themeInst->hostView();
+            const auto themeUi   = agentxx::plugin::ClientIfaces::query(themeHost).ui;
+            const std::string themePayload = R"JSON({
+                "broadcasts": {
+                    "model": "agentxx.model.name",
+                    "theme": "agentxx.ui.theme"
+                },
+                "blocks": [
+                    { "kind": "Text", "text": { "var": "model" } },
+                    { "kind": "Text", "text": { "var": "theme" } }
+                ]
+            })JSON";
+            AgentxxOverlaySpec themeSpec{};
+            themeSpec.version = 1;
+            themeSpec.kind    = AGENTXX_OVERLAY_CUSTOM;
+            themeSpec.payload = agentxx::plugin::PluginStringView::from(
+                themePayload.data(),
+                themePayload.size()
+            );
+            XX_TEST_EXPECT_TRUE(uiOpenOverlay(themeHost, themeUi, &themeSpec) == 0);
+
+            const int modelBefore = adapter->overlayUpdateCount();
+            mgr->setModelName("test-model");
+            XX_TEST_EXPECT_EQ(adapter->overlayUpdateCount(), modelBefore + 1);
+            XX_TEST_EXPECT_TRUE(
+                adapter->lastOverlayUpdatePayload().find("test-model") != std::string::npos
+            );
+            // 值没变不重发
+            mgr->setModelName("test-model");
+            XX_TEST_EXPECT_EQ(adapter->overlayUpdateCount(), modelBefore + 1);
+
+            const int themeBefore = adapter->overlayUpdateCount();
+            mgr->setUiTheme("light");
+            XX_TEST_EXPECT_EQ(adapter->overlayUpdateCount(), themeBefore + 1);
+            XX_TEST_EXPECT_TRUE(
+                adapter->lastOverlayUpdatePayload().find("light") != std::string::npos
+            );
+
+            uiCloseOverlay(themeHost, themeUi);
+            XX_TEST_EXPECT_TRUE(
+                co_await mgr->unloadAsync("example_plugin", std::chrono::seconds{5})
+            );
+        }
+    }
+
     co_return TestResult{g_client_plugin_passed, g_client_plugin_failed};
 
 }
-
 } // namespace test
 } // namespace agentxx

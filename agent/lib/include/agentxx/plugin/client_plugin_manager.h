@@ -691,6 +691,16 @@ public:
     /// 会话切换时经 ClientEventSink::onSessionSwitched 自动更新)
     void setSessionId(std::string sessionId);
 
+    /// 当前模型名 (`agentxx.model.name` 值广播的数据源)
+    ///
+    /// 端点从服务端拿到模型信息或用户换了模型时调用；值没变不重发。
+    void setModelName(std::string modelName);
+
+    /// 当前界面主题 (`agentxx.ui.theme` 值广播的数据源): `dark` / `light`
+    ///
+    /// 主题在设置里切时调用；值没变不重发。
+    void setUiTheme(std::string themeName);
+
     /// 主程序数据根目录 (`data_dir`; 插件数据目录由它派生)
     ///
     /// - 空串 = 客户端没有可用数据目录: 插件拿到的 `dataDir` 为空, 不写入磁盘
@@ -1480,6 +1490,12 @@ private:
 
     /// 会话上下文 (io 线程)
     std::string sessionId_ = "session";
+
+    /// 当前模型名（空串 = 还没从服务端拿到模型信息）
+    std::string modelName_;
+
+    /// 当前界面主题名（`dark` / `light`）
+    std::string uiTheme_ = "dark";
     std::string connState_ = "connecting";
     std::string startupProgress_;
 
