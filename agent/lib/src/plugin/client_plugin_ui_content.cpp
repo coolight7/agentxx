@@ -1095,7 +1095,7 @@ void ClientPluginManager::scheduleUiPump() {
 
 bool ClientPluginManager::dispatchUiGeneration(std::string_view fullId) {
     auto* content = uiContent_.findContent(fullId);
-    if (content == nullptr || content->spec.generate == nullptr) {
+    if (content == nullptr || !usesUiRuntime(*content)) {
         return false;
     }
     auto inst = find(content->plugin);
