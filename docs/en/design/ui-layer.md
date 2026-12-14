@@ -4,7 +4,7 @@
 > the plugin side) · [tui.md](../../zh-cn/design/tui.md) (TUI implementation, Chinese only) · library
 > integration guide: `docs/integration.md` in the library repository
 
-> Translation base: docs/zh-cn/design/ui-layer.md (2026-12-06).
+> Translation base: docs/zh-cn/design/ui-layer.md (2026-12-15).
 
 Plugins do not write UI code. They submit a JSON declaration and the client draws it. The
 declaration is defined by a **separate library**, `cxx_pluginxx_ui` (the UI description layer), and
@@ -467,8 +467,10 @@ engine):
 ```text
 a broadcast has a new value (published by the client, forwarded from the agent, or by a plugin)
   -> the client stores it in the broadcast registry (only cache: latest keeps a current value)
-  -> each of the four surfaces consults its own live set:
-      content  -> re-evaluate the snapshot, notify only those whose result really changed
+  -> each of the four surfaces consults its own set:
+      content  -> let the runtime announce the value change (notifyVariableChanged), which
+                  marks the content that references it; only notified slots repaint the
+                  snapshot, and only entries whose result really changed are notified
       overlay  -> re-evaluate in place, notify only when the result changed (no reopen, no flicker,
                   no lost clicks)
       decor    -> re-evaluate in place, bump the version only when the result changed
@@ -495,12 +497,21 @@ a broadcast has a new value (published by the client, forwarded from the agent, 
       triggering); plugins no longer need to list these values in the registration's `watched`
       (`watched` stays for ids that do not appear in the result but should still repaint);
     - a result carries `rev`: an older one is dropped, and a failure keeps the previous content;
+    - value changes go through the runtime: `onBroadcastChanged` calls `notifyVariableChanged(id)`,
+      which marks the content that references the value and notifies the slots it lives on (only
+      those slots repaint the snapshot); a change of a declared `inputs` still asks the plugin to
+      regenerate through the runtime's serial / min-interval path. The main program no longer
+      keeps its own "which content reads which value" table; `contentTopics_` only holds "which
+      broadcasts to request from the remote end" (`inputs` ∪ the `all` set of the runtime's
+      `refsOf`);
 - The content in a snapshot is an evaluated document object (`ClientUiContentView::document`): the
-  runtime memoizes it by `rev` and the fingerprint of the values it references, so the same input
-  is the same object across snapshots and an unchanged one is neither re-evaluated nor re-parsed;
-  the TUI renders that document directly (no per-frame `parseBlocks`), and `hasAnimation` is
-  decided from the document; the evaluated JSON text stays in the snapshot (for FFI and for the
-  "did the content change" comparison);
+  runtime memoizes it by `rev`, the values it references and the scope (when nothing was marked
+  dirty and neither rev nor scope changed it returns the previous document without re-reading
+  values or computing a fingerprint), so the same input is the same object across snapshots; the
+  TUI renders that document directly (no per-frame `parseBlocks`), and `hasAnimation` is decided
+  from the document by the shared library's `runsAnimation`; the evaluated JSON text stays in the
+  snapshot (the shared default pipeline's `resolvedText()` and `calls()`) for FFI and for the
+  "did the content change" comparison;
 - Pushed content (`push_ui_content`) also goes to the runtime so the snapshot's document and text
   follow it;
 - Resident slots (status / info / plugin-defined slots) are activated once when the first

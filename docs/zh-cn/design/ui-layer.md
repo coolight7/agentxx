@@ -398,8 +398,9 @@ header.binds.push_back(
 ```text
 广播有新值（client 端自己发 / agent 端转发过来 / 插件发布）
   → 客户端写进广播登记表（只有 cache: latest 留当前值）
-  → 四种界面各看自己的 live 集合：
-      内容 → 重算快照，只通知求值结果真变了的
+  → 四种界面各看自己的集合：
+      内容 → 交运行时通知值变化（notifyVariableChanged），引用到的内容标脏；
+             被通知到的插槽才重画快照，只通知求值结果真变了的
       弹窗 → 就地重算，结果变了才通知（弹窗不重建、不闪、不丢点击）
       装饰 → 就地重算，结果变了才换版本号（消息块据此重建）
       工具行 → 多一份“要重新生成”的待办，界面下一帧重新请求
@@ -420,10 +421,16 @@ header.binds.push_back(
       引用到的值变化只重画（`$bind` 的 `follow: false` 只取值、不触发）；插件不用再把
       这些值写进注册的 `watched`（`watched` 留给“结果里没出现、但值变了要只重画”的 id）；
     - 结果带 `rev`：比已显示的旧就丢弃；失败保留上一份内容；
-- 快照里的内容是运行时求值好的文档对象（`ClientUiContentView::document`）：运行时按 `rev`
-  与它引用到的值的指纹记忆化，同一份输入在多次快照里是同一个对象，值没变就不会重新求值或
-  解析；TUI 直接用这份文档渲染（不再逐帧 `parseBlocks`），`hasAnimation` 也按文档判定；
-  求值后的 JSON 文本仍留在快照里（给 FFI 与“内容变没变”的比较用）；
+    - 值变化走运行时：`onBroadcastChanged` 调 `notifyVariableChanged(id)`，引用到它的内容
+      被标脏、它所在的插槽收到监听通知（只有这些插槽才重画快照）；生成要读的 `inputs`
+      仍由运行时按串行 / 最短间隔再请求插件，主程序不再自己维护“哪些内容看哪些值”的
+      表；`contentTopics_` 只剩“向远端要哪些广播”（`inputs` ∪ 运行时 `refsOf` 的 `all`）；
+- 快照里的内容是运行时求值好的文档对象（`ClientUiContentView::document`）：运行时按 `rev`、
+  它引用到的值与作用域记忆化（没脏、版本与作用域都没变时直接返回上一份文档，不重读值也
+  不算指纹），同一份输入在多次快照里是同一个对象；TUI 直接用这份文档渲染（不再逐帧
+  `parseBlocks`），`hasAnimation` 用共享库的 `runsAnimation` 按文档判定；求值后的 JSON 文本
+  仍留在快照里（共享库默认管线的 `resolvedText()` 与 `calls()`），供 FFI 与“内容变没变”
+  的比较用；
 - 推来的内容（`push_ui_content`）也交给运行时，快照里的文档与文本才跟着变；
 - 常驻位置（状态栏 / Info 段落 / 插件自建插槽）在第一次注册可生成内容时自动激活，之后一直
   开着；面板（`agentxx.client.panel`）按挂载驱动：界面打开面板 tab 时 `attachUiSlot`（引用
