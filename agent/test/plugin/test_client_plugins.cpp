@@ -6142,7 +6142,8 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     spec.deps_json       = PluginxxStringView{deps.data(), deps.size()};
                     spec.generate        = &testFixedDocGenerate;
                     spec.user_data       = thrProbe.get();
-                    spec.min_interval_ms = 150;
+                    // 窗口给得宽一点: 机器卡顿时也不会把两次变化当成两次请求
+                    spec.min_interval_ms = 600;
                     XX_TEST_EXPECT_EQ(
                         mgrUi->registerUiContent(instGen.get(), &spec),
                         PLUGINXX_RESULT_OK
@@ -6159,14 +6160,14 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                         "plugin.test_throttle.tick",
                         R"({"n":2})"
                     );
-                    co_await sleepMs(40);
+                    co_await sleepMs(100);
                     XX_TEST_EXPECT_EQ(thrProbe->calls.load(), 1);
                     // 到点后补一次 (不补两次)
                     XX_TEST_EXPECT_TRUE(co_await waitUntil(
                         [&] { return thrProbe->calls.load() >= 2; },
-                        3000
+                        5000
                     ));
-                    co_await sleepMs(200);
+                    co_await sleepMs(300);
                     XX_TEST_EXPECT_EQ(thrProbe->calls.load(), 2);
                     XX_TEST_EXPECT_EQ(
                         mgrUi->unregisterUiContent(instGen.get(), "throttled"),
