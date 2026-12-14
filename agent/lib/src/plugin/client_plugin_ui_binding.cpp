@@ -28,27 +28,12 @@ Json parseOrNull(std::string_view text) {
     }
 }
 
-/// 把主程序的变量来源适配成共享库的取值接口
-class ReaderAdapter final : public pluginxx::ui::ValueReader {
-public:
-    explicit ReaderAdapter(const UiVariableReader& reader) : reader_(reader) {}
-
-    bool read(
-        std::string_view id,
-        const pluginxx::ui::UiScope* /*scope*/,
-        pluginxx::ui::ExprValue& out
-    ) const override {
-        auto value = reader_.read(id);
-        if (!value.has_value()) {
-            return false;
-        }
-        out = pluginxx::ui::ExprValue::fromJson(*value);
-        return true;
-    }
-
-private:
-    const UiVariableReader& reader_;
-};
+/// 把主程序的变量来源接成共享库的取值接口（转换在共享库里，不在这里重写）
+pluginxx::ui::JsonCallbackValueReader readerOf(const UiVariableReader& reader) {
+    return pluginxx::ui::JsonCallbackValueReader(
+        [&reader](std::string_view id, const pluginxx::ui::UiScope*) { return reader.read(id); }
+    );
+}
 
 /// 文本里有没有任何值位置（`$bind` / `{"var": …}` / `{<值 id>}` 插值）
 ///
@@ -146,7 +131,7 @@ Json resolveUiDocument(
     const pluginxx::ui::BroadcastTable table
         = pluginxx::ui::mergeBroadcasts(inherited, tableOfDocument(parsed, what));
 
-    const ReaderAdapter          adapter{reader};
+    const auto                   adapter = readerOf(reader);
     pluginxx::ui::ValueContext   context;
     context.reader = &adapter;
     context.scope  = &scope.shared();
@@ -176,7 +161,7 @@ Json resolveUiBlocks(
     }
     const pluginxx::ui::BroadcastTable table = pluginxx::ui::mergeBroadcasts({}, broadcasts);
 
-    const ReaderAdapter        adapter{reader};
+    const auto                 adapter = readerOf(reader);
     pluginxx::ui::ValueContext context;
     context.reader = &adapter;
     context.scope  = &scope.shared();
