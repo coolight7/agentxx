@@ -854,6 +854,16 @@ public:
     /// - 嵌入方 (FFI 调用方) 用它实现"面板首次可见 / 用户点刷新"; 不要每帧调
     bool requestUiContentRefresh(std::string_view fullId);
 
+    /// 界面挂上 / 撤下一个位置 (任意线程; 调用投到 client io 线程)
+    ///
+    /// - 引用计数: 同一个位置可以有多个挂载点, 第一次挂上才激活运行时 (订阅 +
+    ///   按当前值请插件生成一次), 全部撤下后取消激活 (上一份内容留在快照里,
+    ///   重新挂上时先显示它再刷新)
+    /// - 只有按需生成的位置受影响: `agentxx.client.panel` 在挂上之前不生成内容;
+    ///   `status` / `info` 与插件自建位置仍是注册即可生成
+    void attachUiSlot(std::string_view slot);
+    void detachUiSlot(std::string_view slot);
+
     /// 取工具语义渲染结果 (UI 线程):
     /// - 命中缓存 (同输入特征) → 返回主程序拥有的结果, 不进入插件代码
     /// - 未命中 → 拷贝输入并派发到插件执行线程执行自定义 renderer, 本次返回
@@ -1419,7 +1429,9 @@ private:
     ///
     /// 走内容运行时的显式刷新（`requestUpdate`）: 串行、只保留最新一份待发、
     /// `min_interval_ms` 都在运行时里生效；没有生成函数的内容（只推不算）不重生成。
-    void requestUiContent(std::string_view fullId);
+    /// - `explicitRequest` 为假 = 自动路径（注册 / 输入变化）: 还没挂上的面板不请求
+    ///   （挂上时激活会按当前值请求一遍）
+    void requestUiContent(std::string_view fullId, bool explicitRequest = false);
 
     /// 一次生成结束 (io 线程): 写注册表 + 推快照 + 通知适配器
     void finishUiGeneration(std::string fullId, std::string json, std::string error);
@@ -1432,8 +1444,13 @@ private:
     /// 内容运行时（懒创建；io 线程）
     pluginxx::ui::ContentRuntime& uiRuntime();
 
-    /// 让运行时激活一个位置（本端没有挂载点，第一次注册内容时激活一次，之后一直开着）
+    /// 让运行时激活一个位置（第一次注册内容时激活一次；面板要挂上之后才激活）
     void ensureUiRuntimeSlot(std::string_view slot);
+
+    /// 挂上 / 撤下一个位置（io 线程；引用计数, 第一次挂上 / 最后一次撤下时真正
+    /// 激活 / 取消激活）
+    void attachUiSlotOnIo(std::string_view slot);
+    void detachUiSlotOnIo(std::string_view slot);
 
     /// 按运行时给出的“还差多久”排一次 pump 定时器
     void scheduleUiPump();
@@ -1586,12 +1603,19 @@ private:
 
     /// 内容运行时 (共享库): 注册 / 激活 / 订阅 / 串行请求 / 最短间隔 / 结果版本
     ///
-    /// 本端没有“挂载点”概念（快照一次给全部内容），所以每个位置在第一次注册
-    /// 可生成内容时自动激活一次，之后一直保持激活；工具行内容不走这里。
+    /// 常驻位置（状态栏 / Info 段落 / 插件自建）在第一次注册可生成内容时激活,
+    /// 之后一直保持激活；面板按挂载驱动（`attachUiSlot` / `detachUiSlot`）；
+    /// 工具行内容不走这里。
     std::unique_ptr<pluginxx::ui::ContentRuntime> uiRuntime_;
 
-    /// 已自动激活的位置 (全名 → 句柄)
+    /// 已激活的位置 (全名 → 句柄)
     std::map<std::string, pluginxx::ui::ContentRuntime::Handle, std::less<>> uiRuntimeSlots_;
+
+    /// 已挂载的位置 (全名 → 挂载点数; io 线程)
+    ///
+    /// 只有面板用得上（打开才生成）: 注册 / 值变化这些自动路径看它在不在里面；
+    /// 常驻位置不进这张表也不受影响。
+    std::map<std::string, int, std::less<>> uiSlotAttachCounts_;
 
     /// 到点把运行时的待发请求发出去的定时器
     std::shared_ptr<asio::steady_timer> uiPumpTimer_;

@@ -309,16 +309,38 @@ void TUIClientAgentIO::reportSidebarRegionVisibility() {
     if (!mgr || !sidebar_) {
         return;
     }
+    bool panelActive = false;
     // 面板: 只有当前激活 tab 的内容被渲染 (其余"不可见" → 关联定时器暂停)
     if (auto uiSnap = mgr->uiContentSnapshot()) {
         for (const auto& content : uiSnap->contentsOn(agentxx::plugin::kClientUiSlotPanel)) {
-            mgr->reportRegionVisible(content->id, sidebar_->isTabActive(content->id));
+            const bool active = sidebar_->isTabActive(content->id);
+            mgr->reportRegionVisible(content->id, active);
+            panelActive = panelActive || active;
         }
         // Info 段落: 侧边栏 Info tab 激活时整体可见
         const bool infoVisible = sidebar_->isTabActive(kInfoTabId);
         for (const auto& content : uiSnap->contentsOn(agentxx::plugin::kClientUiSlotInfo)) {
             mgr->reportRegionVisible(content->id, infoVisible);
         }
+    }
+    // 面板打开才请插件生成内容（关掉后撤下）；没有面板 tab 被激活时一并撤下
+    syncPluginPanelSlotMount(panelActive);
+}
+
+void TUIClientAgentIO::syncPluginPanelSlotMount(bool mounted) {
+    if (pluginPanelSlotMounted_ == mounted) {
+        return;
+    }
+    pluginPanelSlotMounted_ = mounted;
+    auto mgr                = pluginManager_;
+    if (!mgr) {
+        return;
+    }
+    // 管理器把调用投到 client io 线程（内容运行时只在那边用）
+    if (mounted) {
+        mgr->attachUiSlot(agentxx::plugin::kClientUiSlotPanel);
+    } else {
+        mgr->detachUiSlot(agentxx::plugin::kClientUiSlotPanel);
     }
 }
 

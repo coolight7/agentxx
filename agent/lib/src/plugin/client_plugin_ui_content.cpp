@@ -161,6 +161,15 @@ bool usesUiRuntime(const pluginxx::host::UiContent& content) {
     return content.spec.generate != nullptr && content.slot != kClientUiSlotTool;
 }
 
+/// 这个位置是不是“界面挂上才生成内容”
+///
+/// 面板按 tab 打开: 没打开时不请插件生成，关掉后也不再订阅值变化；
+/// 状态栏 / Info 段落常驻显示、插件自建位置由主程序自己决定什么时候画，
+/// 它们仍是注册即可生成。
+bool uiSlotNeedsMount(std::string_view slot) {
+    return slot == kClientUiSlotPanel;
+}
+
 /// 注册表里的一条内容 → 运行时的注册
 ///
 /// `inputs` 来自 `deps_json`（生成时要读的广播），`routes` 来自 `routes_json`。
@@ -774,8 +783,9 @@ int32_t ClientPluginManager::registerUiContent(
     }
     if (auto* content = uiContent_.findContent(fullId)) {
         if (usesUiRuntime(*content)) {
-            // 本端没有挂载点: 第一次注册可生成内容时把位置激活 (之后一直开着),
-            // 注册交给运行时: 它会按串行与最短间隔发第一次请求
+            // 注册交给运行时: 它会按串行与最短间隔发第一次请求。
+            // 常驻位置（状态栏 / Info 段落 / 插件自建）此时就激活；面板要等界面
+            // 挂上（attachUiSlot）才激活
             ensureUiRuntimeSlot(content->slot);
             uiRuntime().applyChange(
                 pluginxx::ui::ContentChange::registered(runtimeRegistrationOf(*content))
@@ -920,7 +930,8 @@ int32_t ClientPluginManager::updateUiSlot(
         targets.push_back(content.fullId);
     }
     for (const auto& fullId : targets) {
-        requestUiContent(fullId);
+        // 插件明确要求更新: 面板没打开也照样生成一份（下次打开直接看到）
+        requestUiContent(fullId, true);
     }
     return PLUGINXX_RESULT_OK;
 }
@@ -1025,7 +1036,8 @@ bool ClientPluginManager::requestUiContentRefresh(std::string_view fullId) {
     auto              self = shared_from_this();
     const std::string id{fullId};
     asio::post(ioExecutor(), [self, id]() {
-        self->requestUiContent(id);
+        // 调用方明确要一份: 面板没挂上也照样生成
+        self->requestUiContent(id, true);
     });
     return true;
 }
@@ -1034,9 +1046,15 @@ bool ClientPluginManager::requestUiContentRefresh(std::string_view fullId) {
 // 生成 (投递到插件执行线程; 界面永远不等)
 // =====================================================================
 
-void ClientPluginManager::requestUiContent(std::string_view fullId) {
+void ClientPluginManager::requestUiContent(std::string_view fullId, bool explicitRequest) {
     auto* content = uiContent_.findContent(fullId);
     if (content == nullptr || !usesUiRuntime(*content)) {
+        return;
+    }
+    // 面板没挂上时不自动生成: 注册与输入变化先记着，挂上时 activate 会按当前值
+    // 请求一遍；主程序或插件明确要一份（刷新 / 要求更新）才马上发
+    if (!explicitRequest && uiSlotNeedsMount(content->slot)
+        && uiSlotAttachCounts_.find(std::string{content->slot}) == uiSlotAttachCounts_.end()) {
         return;
     }
     // 串行、只保留最新一份待发、最短间隔都在运行时里生效
@@ -1091,9 +1109,71 @@ void ClientPluginManager::ensureUiRuntimeSlot(std::string_view slot) {
     if (slot.empty() || uiRuntimeSlots_.find(slot) != uiRuntimeSlots_.end()) {
         return;
     }
+    // 面板是挂上才生成的位置: 界面还没挂上就先不激活
+    if (uiSlotNeedsMount(slot)
+        && uiSlotAttachCounts_.find(std::string{slot}) == uiSlotAttachCounts_.end()) {
+        return;
+    }
     pluginxx::ui::ContentRuntime::ActivateRequest request;
     request.slot = std::string{slot};
     uiRuntimeSlots_.emplace(std::string{slot}, uiRuntime().activate(request));
+}
+
+// =====================================================================
+// 挂载 (界面打开 / 关闭)
+// =====================================================================
+
+void ClientPluginManager::attachUiSlot(std::string_view slot) {
+    if (slot.empty()) {
+        return;
+    }
+    auto              self = shared_from_this();
+    const std::string key{slot};
+    asio::post(ioExecutor(), [self, key]() { self->attachUiSlotOnIo(key); });
+}
+
+void ClientPluginManager::detachUiSlot(std::string_view slot) {
+    if (slot.empty()) {
+        return;
+    }
+    auto              self = shared_from_this();
+    const std::string key{slot};
+    asio::post(ioExecutor(), [self, key]() { self->detachUiSlotOnIo(key); });
+}
+
+void ClientPluginManager::attachUiSlotOnIo(std::string_view slot) {
+    const std::string key{slot};
+    int&              count = uiSlotAttachCounts_[key];
+    ++count;
+    if (count > 1) {
+        return; // 已经有挂载点在画: 订阅与上一份内容都还在
+    }
+    // 第一次挂上: 激活位置（订阅 + 按当前值请插件生成一份）
+    ensureUiRuntimeSlot(key);
+}
+
+void ClientPluginManager::detachUiSlotOnIo(std::string_view slot) {
+    const std::string key{slot};
+    const auto        it = uiSlotAttachCounts_.find(key);
+    if (it == uiSlotAttachCounts_.end()) {
+        return;
+    }
+    if (--it->second > 0) {
+        return;
+    }
+    uiSlotAttachCounts_.erase(it);
+    if (!uiSlotNeedsMount(key)) {
+        return; // 注册即可生成的位置不受挂载影响
+    }
+    const auto slotIt = uiRuntimeSlots_.find(key);
+    if (slotIt == uiRuntimeSlots_.end()) {
+        return;
+    }
+    if (uiRuntime_) {
+        // 取消激活: 退掉这个位置的订阅（上一份内容留在缓存里）
+        uiRuntime_->deactivate(slotIt->second);
+    }
+    uiRuntimeSlots_.erase(slotIt);
 }
 
 void ClientPluginManager::scheduleUiPump() {

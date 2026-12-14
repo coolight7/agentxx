@@ -503,9 +503,13 @@ a broadcast has a new value (published by the client, forwarded from the agent, 
   "did the content change" comparison);
 - Pushed content (`push_ui_content`) also goes to the runtime so the snapshot's document and text
   follow it;
-- The client has no mount points (one snapshot serves every content), so a slot is activated once
-  when the first generatable content registers on it and stays active; tool row content does not go
-  through the runtime (one generation per tool call).
+- Resident slots (status / info / plugin-defined slots) are activated once when the first
+  generatable content registers on them and stay active. Panels (`agentxx.client.panel`) are
+  mount-driven: the UI calls `attachUiSlot` when a panel tab opens (reference counted; the first
+  mount activates the slot and requests one generation with the current values) and `detachUiSlot`
+  when all of them close (deactivates and unsubscribes, keeping the last content in the snapshot);
+  while unmounted neither registration nor input changes ask the plugin to generate. Tool row
+  content does not go through the runtime (one generation per tool call).
 
 ### 8.6 Cross-End: Forward What the UI Reads
 

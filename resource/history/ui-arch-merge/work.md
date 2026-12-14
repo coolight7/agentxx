@@ -4,7 +4,7 @@
 
 - [x] 批次 A：引用订阅下沉（共享库 C++ / Dart、夹具、agentxx 去掉 `setWatchedInputs`）
 - [x] 批次 B：agentxx 快照出 `Document` + 记忆化 + TUI 去掉每帧解析/适配
-- [ ] 批次 C：agentxx 面板挂载驱动
+- [x] 批次 C：agentxx 面板挂载驱动
 - [ ] 批次 D：agentxx 四套界面求值样板合并
 - [ ] 批次 E：musicxx 示例与文档（`inputs` 只写生成要读的）
 - [ ] 批次 F：kit 生成脚本合一份
@@ -94,3 +94,38 @@ agentxx：
   `tui_theme` / `tui_context_overlay` / `tui_input` / `tui_scroll` / `tui_lazy_view` /
   `tui_settings` / `interrupt_ui` 共 8471 条断言通过；`boundaries` 22 通过；`ffi_c_api` 552 通过；
   `plugin_runtime` / `plugin_sdk` / `plugin_bridge` 通过。
+
+### 批次 C
+
+agentxx 面板按挂载生成（agentxx 提交「插件界面: 面板位置按挂载生成」）:
+
+- `agent/lib/include/agentxx/plugin/client_plugin_manager.h` / `agent/lib/src/plugin/client_plugin_ui_content.cpp`：
+  - 新增 `attachUiSlot(slot)` / `detachUiSlot(slot)`（任意线程，调用经 `asio::post(ioExecutor())` 投到 io 线程）：
+    按位置计数（`uiSlotAttachCounts_`），第一次挂上才 `activate`（订阅 + 按当前值请求一次），最后一次
+    撤下才 `deactivate`（退订，上一份内容留在运行时缓存与快照里）；
+  - 新增文件内 `uiSlotNeedsMount(slot)`：只有 `agentxx.client.panel` 是“挂上才生成”；状态栏 / Info 段落 /
+    插件自建位置仍是注册即可生成；
+  - `ensureUiRuntimeSlot` 对未挂上的面板不再激活；
+  - `requestUiContent(fullId, explicitRequest = false)`：自动路径（注册声明项 / 广播输入变化）遇到未挂上的
+    面板直接跳过；主程序显式刷新（`requestUiContentRefresh`，含 FFI 调用方）与插件要求更新（`updateUiSlot`）
+    传 `true`，未挂上也照样生成一份；
+- TUI（`agent/client/include/agentxx-client/io/tui/agent_tui.h` / `src/io/tui/agent_tui.cpp`）：
+  `reportSidebarRegionVisibility` 里顺带算“有没有面板 tab 是当前激活项”，状态变化时调
+  `syncPluginPanelSlotMount` 投 `attachUiSlot` / `detachUiSlot`（每帧调用，状态没变不投递）；
+- 测试：`test_client_plugins.cpp` 新增 35b（没挂上不请求、挂上后请求一次、输入变化重生成、引用计数
+  挂两次撤一次仍激活、最后撤下后不再请求且上一份内容还在、重新挂上再请求一次）；
+- 文档：`docs/zh-cn/design/ui-layer.md` §8.5 与 `docs/en/design/ui-layer.md` §8.5。
+
+与计划不同的地方：
+
+- 面板的“打开 / 关闭点”不是在 `addPluginPanelTab` / `removePluginPanelTab` 里挂钩子，而是搭在已有的
+  每帧可见性上报里（侧边栏 tab 切换、右键关闭、取消激活、内容撤销都汇到这一处）；
+- 新增了 `explicitRequest`：`requestUiContent` 原来无参数，显式刷新（FFI 的 `ui_request`）与自动路径
+  必须分开，否则面板关着时 FFI 无法催生成（旧行为会变）；
+- `attachUiSlot` / `detachUiSlot` 自身投到 io 线程（与 `requestUiContentRefresh` 一致），TUI 里不再另投一次。
+
+验证：
+
+- `windows_debug_build.bat --quick all` 通过；`client_plugins` passed=1164 failed=0；`boundaries` 22 通过；
+  `tui_widget` / `tui_form` / `tui_sidebar` / `tui_ui_items` / `tui_surface` / `tui_tool_header` /
+  `tui_context_overlay` / `tui_stream` / `tui_theme` / `tui_scroll` / `tui_lazy_view` 均通过。

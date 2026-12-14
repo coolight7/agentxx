@@ -452,7 +452,14 @@ public:
     /// - 面板 = 是否为当前激活 tab; Info 段落 = Info tab 是否激活
     /// - 命中 `agentxx.client.timer` 的 `is_visible` 与 `pause_when_hidden` 门控
     ///   (管理器按值变化去重)
+    /// - 面板 tab 的打开 / 关闭同时驱动面板位置的挂载（见 [syncPluginPanelSlotMount]）
     void reportSidebarRegionVisibility();
+
+    /// 插件面板挂载: 侧边栏有面板 tab 被激活时挂上位置, 全部关掉后撤下
+    ///
+    /// UI 线程调; 状态没变时什么也不做（每帧调用也无开销）。管理器自己把调用投到
+    /// client io 线程: 挂上之后才请插件生成面板内容, 关掉后不再订阅值变化。
+    void syncPluginPanelSlotMount(bool mounted);
 
     /// 上报通用 overlay 区域的可见性 (UI 线程; 打开/关闭时调用)
     ///
@@ -797,6 +804,9 @@ private:
 
     /// client 插件管理器 (加载后不可变; uiRegistrySnapshot/hasCommand 线程安全)
     std::shared_ptr<agentxx::plugin::ClientPluginManager> pluginManager_;
+
+    /// 面板位置是否已挂上 (UI 线程独占; 见 syncPluginPanelSlotMount)
+    bool pluginPanelSlotMounted_ = false;
 
     /// F12: 切换日志窗口 tab
     void toggleLogWindow();

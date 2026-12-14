@@ -6351,6 +6351,97 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         mgrUi.reset();
     }
 
+    // ---- 35b. 面板位置按挂载生成: 没挂上不请求, 挂上后请求一次, 撤下后不再请求 ----
+    //
+    // 面板是侧边栏里按 tab 打开的内容: 没打开时不请插件生成（省掉生成与求值）；
+    // 同一位置可以有多个挂载点（引用计数），最后一个撤下才取消激活。
+    {
+        auto mgrMount     = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
+        auto adapterMount = std::make_shared<MockPluginUiAdapter>();
+        mgrMount->setUiAdapter(adapterMount);
+        auto instMount = co_await mgrMount->loadNativeAsync(path);
+        XX_TEST_EXPECT_TRUE(instMount != nullptr);
+        if (instMount) {
+            auto boardProbe = std::make_unique<UiDocProbe>();
+            boardProbe->doc = R"JSON({"blocks":[{"kind":"Text","text":"board"}]})JSON";
+            const std::string id   = "board";
+            const std::string slot = "panel";
+            const std::string deps = R"(["plugin.test_panel.tick"])";
+            PluginxxUiContentSpec spec{};
+            spec.version     = 1;
+            spec.struct_size = sizeof(PluginxxUiContentSpec);
+            spec.id          = PluginxxStringView{id.data(), id.size()};
+            spec.slot        = PluginxxStringView{slot.data(), slot.size()};
+            spec.deps_json   = PluginxxStringView{deps.data(), deps.size()};
+            spec.generate    = &testFixedDocGenerate;
+            spec.user_data   = boardProbe.get();
+            XX_TEST_EXPECT_EQ(
+                mgrMount->registerUiContent(instMount.get(), &spec),
+                PLUGINXX_RESULT_OK
+            );
+            const auto boardOf = [&mgrMount]() {
+                auto        s = mgrMount->uiContentSnapshot();
+                return s ? s->contentOf(agentxx::plugin::kClientUiSlotPanel, "board") : nullptr;
+            };
+
+            // 没挂上（面板 tab 没打开）: 注册不请插件生成，快照里也没有结果
+            co_await sleepMs(80);
+            XX_TEST_EXPECT_EQ(boardProbe->calls.load(), 0);
+            XX_TEST_EXPECT_TRUE(boardOf() != nullptr);
+            XX_TEST_EXPECT_TRUE(boardOf() != nullptr && !boardOf()->hasResult);
+            // 输入值变了也不生成（挂上时再按当前值请求）
+            mgrMount->publishClientChannelValue("plugin.test_panel.tick", R"({"n":1})");
+            co_await sleepMs(80);
+            XX_TEST_EXPECT_EQ(boardProbe->calls.load(), 0);
+
+            // 挂上: 按当前值请求一次，结果进快照
+            mgrMount->attachUiSlot(agentxx::plugin::kClientUiSlotPanel);
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return boardProbe->calls.load() >= 1; }));
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                const auto* c = boardOf();
+                return c != nullptr && c->hasResult;
+            }));
+            XX_TEST_EXPECT_EQ(boardProbe->calls.load(), 1);
+            // 挂上之后输入值变化会重新生成
+            mgrMount->publishClientChannelValue("plugin.test_panel.tick", R"({"n":2})");
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return boardProbe->calls.load() >= 2; }));
+
+            // 引用计数: 挂两次撤一次仍然激活（值变化照样重新生成）
+            mgrMount->attachUiSlot(agentxx::plugin::kClientUiSlotPanel);
+            mgrMount->detachUiSlot(agentxx::plugin::kClientUiSlotPanel);
+            co_await sleepMs(40);
+            const int callsBeforeThird = boardProbe->calls.load();
+            mgrMount->publishClientChannelValue("plugin.test_panel.tick", R"({"n":3})");
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                return boardProbe->calls.load() > callsBeforeThird;
+            }));
+
+            // 最后一次撤下: 不再订阅值变化，输入变了也不请求；上一份内容留在快照里
+            mgrMount->detachUiSlot(agentxx::plugin::kClientUiSlotPanel);
+            co_await sleepMs(40);
+            const int callsAfterDetach = boardProbe->calls.load();
+            mgrMount->publishClientChannelValue("plugin.test_panel.tick", R"({"n":4})");
+            co_await sleepMs(80);
+            XX_TEST_EXPECT_EQ(boardProbe->calls.load(), callsAfterDetach);
+            XX_TEST_EXPECT_TRUE(boardOf() != nullptr && boardOf()->hasResult);
+
+            // 重新挂上: 再按当前值请求一次
+            mgrMount->attachUiSlot(agentxx::plugin::kClientUiSlotPanel);
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+                return boardProbe->calls.load() > callsAfterDetach;
+            }));
+
+            XX_TEST_EXPECT_EQ(
+                mgrMount->unregisterUiContent(instMount.get(), "board"),
+                PLUGINXX_RESULT_OK
+            );
+            XX_TEST_EXPECT_TRUE(
+                co_await mgrMount->unloadAsync("example_plugin", std::chrono::seconds{5})
+            );
+        }
+        mgrMount.reset();
+    }
+
     // ---- 36. 工具行内容: 注册一份内容 = 该工具名的行渲染 (按调用各生成一份) ----
     {
         // 前面的用例已经把 example_plugin 卸载了, 这里重新加载一份来做注册
