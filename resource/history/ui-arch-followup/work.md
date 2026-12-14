@@ -157,10 +157,21 @@ musicxx（包子模块提交 `1be1ac4`，应用提交 `d1c1e1bd`）：
 
 ## 遗留事项
 
-- 共享库子模块的 4 个本地提交（`3884958` → `f992910`）未推远端；agentxx 主仓库的子模块
+- 共享库子模块的 5 个本地提交（`3884958` → `c1a74c8`）未推远端；agentxx 主仓库的子模块
   指针已随本次更新提交，musicxx 包 / 应用的指针已在本地提交（未推送）。
-- `ContentRuntime::refsOf` 只有 C++（Dart 的 `_refs` 没暴露取回方法）；`runsAnimation` /
-  `applyDocumentValues` 也只有 C++；Dart `applyBinds` 会把表达式里取不到的根名记进 `missing`
-  （C++ 不记），属于已有的差异，记在 `docs/integration.md` 里没改。
+- `ContentRuntime::refsOf` 的 Dart 对应已补（`ContentHub.refsOf(itemId)`，提交 `c1a74c8`）：
+  两端同名同义，返回最近一次结果引用到的值（没结果 / 注销 / 卸载后为空）；
+  `runsAnimation` / `applyDocumentValues` 仍只有 C++；Dart `applyBinds` 会把表达式里
+  取不到的根名记进 `missing`（C++ 不记），属于已有的差异，记在 `docs/integration.md` 里没改。
 - 复查记录里剩下的项（快照条目共享、`UiValueRuntime` 下沉、生成留住等待者、`blocksOf` /
   `dataOf` 等形状工具下沉）未做。
+
+## 补做：Dart 侧 `refsOf`
+
+- 共享库 `dart/lib/src/content_hub.dart`：在查询区新增 `ValueRefs? refsOf(String itemId)`
+  （直接返回 `_refs[itemId]`，全名；`ValueRefs` 的两份列表本来就是不可变的）；
+- `dart/test/content_hub_test.dart` 加“refsOf 取回最近结果的引用集”（没结果为空 → 结果后
+  拿到 all / live → 注销后为空）；
+- `CHANGELOG.md` 与 `docs/integration.md` 同步：`valuesOf` / `refsOf` 改写到“两端共同”里；
+- 验证：库 Dart `dart analyze` 无问题、`dart test` 198 通过；agentxx 子模块指针、musicxx 包 /
+  应用指针跟着升到 `c1a74c8`。

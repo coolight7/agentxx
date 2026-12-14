@@ -53,6 +53,7 @@
   `boundaries config_keys ui_items ui_kit ffi_c_api plugin_runtime plugin_sdk plugin_bridge
   ui_snapshot ui_capabilities tui_*` 全通过；musicxx 包 24 + 契约校验通过，应用 extern_plugin 测试
   377 通过（1 条预存失败与本次无关）。
-- 已知差异（未拉平）：`refsOf` / `runsAnimation` / `applyDocumentValues` 只有 C++；
+- 已知差异（未拉平）：`runsAnimation` / `applyDocumentValues` 只有 C++（`refsOf` 的 Dart
+  对应已补：`ContentHub.refsOf(itemId)`）；
   Dart `applyBinds` 把表达式里取不到的根名也记进 `missing`；Dart 管线在文档没有值位置时不再做
   变量的空跑（普通占位 `{n}` 不再被清成空串）。详见 `work.md` 与库的 `docs/integration.md`。
