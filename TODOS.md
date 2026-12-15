@@ -30,6 +30,11 @@
   - 分层，事件入口决定是否马上中断并插入新事件消息或是等待下一轮 modelcall 或 turn
   - 将 肢体动作控制 独立一层，允许 模型 编写一些 指令组，自动执行，后续 模型只需要调用就可以产生连贯的快速执行，同时也提供基础指令微操
 
+- 明确插件区分 agent端、client端，部分插件允许多端加载
+- subagent 创建的 异步任务，结果会追加 viewMessage 到主会话中
+- subagent 默认继承主会话的权限、工作目录等环境
+- subagent 传递权限中断到主会话处理恢复后，疑似subagent的结果会变成取中断前的消息content
+
 - share store 仅单行，值过长时的处理
 
 - 程序重启后，后台任务中断，触发会话时需要自动插入提示
@@ -48,9 +53,3 @@
 - exec_command 可以通过在多条命令中穿插 echo === xxx === 隔开输出
 
 ## 问题
-
-- 插件能否自带  ui / client  侧插件能否注册渲染器
-  •  现状 ：agent  侧插件无询问通道；(b)  client  侧已有   register_tool_renderer / update_tool_decor / bind_action_handler / open_overlay，无中断渲染器。
-  •  A  只做  (a) ：新增   agentxx.agent.interrupt  v1（ request_interrupt_async(inputs_json, ui_json, timeout, cb) ），语义= 工具执行内阻塞式询问
-（不参与图  resume、不落历史）； B  (a)+(b)  再加  client  侧按  node/handleName  渲染器； C  暂缓  3.3 ； D  完整图中断/resume ：跨  C  ABI 无法展开插件协程帧，需主程序外层包装"中断-恢复"，成本与语义复杂度高。
-  •  建议 ：先  A （阻塞式），(b)  等真实使用方需求。
