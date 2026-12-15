@@ -2360,10 +2360,10 @@ namespace detail {
 
 /// 手写 get_info 入口的公共实现 (agent 侧): 填插件名/版本/描述与要求的最低主程序版本
 inline int32_t fillAgentPluginInfo(
-    PluginxxInfo* out,
-    const char*   name,
-    const char*   version,
-    const char*   description
+    PluginxxInfo*    out,
+    std::string_view name,
+    std::string_view version,
+    std::string_view description
 ) noexcept {
     return pluginxx::detail::fillPluginInfo(
         out,

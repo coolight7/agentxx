@@ -446,10 +446,10 @@ namespace detail {
 
 /// 手写 get_info 入口的公共实现 (client 侧)
 inline int32_t fillClientPluginInfo(
-    PluginxxInfo* out,
-    const char*   name,
-    const char*   version,
-    const char*   description
+    PluginxxInfo*    out,
+    std::string_view name,
+    std::string_view version,
+    std::string_view description
 ) noexcept {
     return pluginxx::detail::fillPluginInfo(
         out,
