@@ -361,3 +361,44 @@ musicxx 包 `musicxx_extern_plugin`：
   原生构建通过，`musicxx_pluginxx_test` 381 通过、`musicxx_extern_plugin_test` 572 检查 / 1 条预存
   失败（同前）；应用包指针 `c68f90ae`。
 - 提交：`cxx_pluginxx aab62fb`、agentxx `cffe5f79` / `ad9699d4`、musicxx 包 `3bc7769`、应用 `c68f90ae`。
+
+## 收尾：`const char*` 排查与 `UiSlotDecl` 改 `string_view`
+
+用户提出 `UiSlotDecl` 的 `const char*` 成员应改成 `std::string_view`，并顺带排查三个仓库里其他
+`const char*`。改了下面几处（其余保持原样，原因见后）：
+
+- `cxx_pluginxx`（提交 `24ffcc4`）：
+  - `UiSlotDecl::id` / `kind` 改成 `std::string_view`（借用视图，目录自己复制一份，不再用空指针
+    表示“没给”）；`UiSlotCatalog` 补复制（复制后重新指向自己的 id 副本）与移动语义，
+    `find` / `kindTextOf` / `slotsJson` 随之简化；
+  - `kit::fillPluginInfo` 的 `name` / `version` / `description` 改成 `std::string_view`
+    （`PluginStringView::from(sv)`），插件导出宏传字面量不受影响；
+  - `CHANGELOG.md` 记录这两条；`net_op::*` 文本常量试过改 `string_view`，会让调用方（agentxx 的
+    JS 插件桥接）在 `const std::string&` / `const char*` 之间多一次转换，已回退，保持 `const char*`。
+- agentxx（`90ef62b2` / `76a82af0`）：`agent_plugin_kit.h` 的 `fillAgentPluginInfo` 与
+  `client_plugin_kit.h` 的 `fillClientPluginInfo` 参数改 `std::string_view`；子模块指针升到 `24ffcc4`。
+- musicxx 包（`124d979` / `f1bacbc`）：`MusicxxHostManager::capabilityChangedPayloadJson` 的
+  `action` 改 `std::string_view`；`musicxx_host_ui.cpp` 里两处 `known->kind ? … : ""` 改成直接读
+  字符串（目录里不再有空指针）；子模块指针升到 `24ffcc4`；应用 `056ebbbf`。
+
+排查结论（保持 `const char*` 的地方，都属于下面几类，不需要改）：
+
+- **C ABI**：`pluginxx/api/*.h` 的字符串入参全部是 `PluginxxStringView`；`const char*` 只出现在
+  视图结构体自身与主程序侧的 `result::nameOf`（返回静态字面量，调用方靠空指针判失败）。
+  musicxx 自己的 C ABI（`musicxx_extern_plugin_api.h`）同样统一用 `MusicxxExternPluginStringView`，
+  只有 `musicxx_extern_plugin_result_name` 返回静态字面量。
+- **调用方 API 要求 NUL 结尾**：`loader::sym`（`dlsym` / `GetProcAddress`）、musicxx
+  `JsEngine::callBridgeString` 的 `fnName`（`JS_GetPropertyStr`）——换 `string_view` 要每次拼一份
+  临时字符串，反而多一次分配。
+- **agentxx 对外 FFI**（`ffi_api.h`）：面向 Dart / 脚本的 C ABI，字符串用 `AgentxxStringView`；
+  固定入口的 `const char*` 是 ffigen 生成的绑定要的形态，改动要同步绑定与示例，不在本次范围。
+- **静态文本表 / 字面量**：TUI 的名称表（`kAnimationLevelNames` 等）、i18n 表、字形与路由常量、
+  `net_op::*` 这些是常量文本，`const char*` 不影响使用；改 `string_view` 会在部分调用点多一次转换。
+- **`constexpr const char*` 键名**（`kThinkingBlocksKey` 等）：只是 JSON 字段名，读的地方都是
+  `Json` 的 `const char*` 重载或字符串比较。
+
+验证：agentxx `--quick all` 通过，`client_plugins 1181 / tui_widget 217 / tui_ui_items 334 /
+boundaries 22 / config_keys 211 / ui_items 117 / ui_kit 165 / ffi_c_api 552 / plugin_runtime 844 /
+plugin_sdk 142 / plugin_bridge 72 / ui_snapshot 22 / ui_capabilities 44`（3923 通过、0 失败）；
+musicxx 包原生构建通过，`musicxx_pluginxx_test` 381 通过、`musicxx_extern_plugin_test` 572 检查 /
+1 条预存失败（同前）。

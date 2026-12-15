@@ -78,3 +78,10 @@
   （包 `3bc7769`、应用 `c68f90ae`）；原生测试 `musicxx_pluginxx_test` 381 通过，
   `musicxx_extern_plugin_test` 572 检查 / 1 条预存失败（`切换后设置页显示的速率随之变化`，把
   `musicxx_host_ui.cpp` 还原后重编同样失败）。详见 `work.md` 的补做、跟进与收尾三节。
+- 收尾（未推远端）：`UiSlotDecl` 的 `id` / `kind` 改成 `std::string_view`（借用视图，目录自己复制；
+  `UiSlotCatalog` 补复制 / 移动语义），`fillPluginInfo` 与 agentxx 的两个元信息入口参数改成
+  `std::string_view`，musicxx 的 `capabilityChangedPayloadJson(action)` 也改 `std::string_view`
+  （提交 `24ffcc4` / `90ef62b2` / `76a82af0`，musicxx 包 `124d979` / `f1bacbc`、应用 `056ebbbf`）。
+  其余 `const char*` 已排查：C ABI 字符串入参本来就用 `PluginxxStringView`，剩下的属于
+  `dlsym` / QuickJS 这类要求 NUL 结尾的调用、对外 FFI 的固定形态与静态文本表，保持原样；
+  逐类原因见 `work.md` 的“`const char*` 排查”一节。
