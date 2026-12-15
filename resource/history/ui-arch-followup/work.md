@@ -313,9 +313,9 @@ agentxx：
 
 与计划不一致 / 未做：
 
-- B7（kind 词表统一）不做 —— 按设计：共享库注册与管理只看字符串，`kind` 由各项目自己解析；
+- B7（kind 词表统一）不做 —— 按设计：共享库只按字符串登记，`kind` 由各项目自己解析；
   不同项目支持的 kind 不同，同一项目的 TUI 与将来的 GUI 也可能不同，放进共享库会把项目数据
-  带回库里（`SlotInfo::kind` 保持字符串，`UiSlotKind` 留在 `cxx_pluginxx`）。
+  带回库里（`SlotInfo::kind` 保持字符串；`cxx_pluginxx` 的 `UiSlotKind` 也删掉了，见下一节）。
 - musicxx 原生宿主的迁移已在下一节补做。
 
 ## 跟进：musicxx 依赖升级与原生生成迁移（B6 收尾）
@@ -344,3 +344,20 @@ musicxx 包 `musicxx_extern_plugin`：
   失败（572 / 1）；排查时 `cycleBackgroundRate` 后 `probe` 的 `bgRate` 已是为 2，但测试
   `requestUiContent` 取到的 `musicxx.ui.content` 事件仍是旧视图（`1x`），属测试事件取样的旧问题；
 - 包 / 应用的 Dart 代码本批未改，未重跑 Dart 测试。
+
+## 收尾：删掉 `cxx_pluginxx` 的 slot kind 枚举
+
+- 按“只按字符串登记、kind 由项目自己解析”的约定，`cxx_pluginxx` 里也不该留 kind 枚举：
+  `pluginxx/host/ui_slots.h` 删掉 `UiSlotKind`、`uiSlotKindOf` / `uiSlotKindName` /
+  `uiSlotNestable` / `uiSlotSingle` 与 `UiSlotCatalog::kindOf`；`UiSlotDecl::kind` 与
+  `UiSlotCatalog::kindTextOf` 只剩字符串；`src/ui_slots.cpp` 去掉 kind 文本表（包含改成 `<utility>`）；
+- agentxx 两处“目录里认不认这个位置”的判定改用 `UiSlotCatalog::contains`（原来借 `kindOf`
+  与 `Unknown` 比较）；musicxx 原生宿主本来就不用这个枚举，只升了子模块指针（包 `3bc7769`）；
+- `cxx_pluginxx` 的 `CHANGELOG.md` 记为破坏性删除，`README.md` 的 host 头清单写明 kind 只存字符串；
+- 验证：`cxx_pluginxx_repo` 重新安装后 `--quick all` 通过；`client_plugins` 1181、`tui_widget` 217、
+  `tui_ui_items` 334、`boundaries` 22、`config_keys` 211、`ui_items` 117、`ui_kit` 165、
+  `ffi_c_api` 552、`plugin_runtime` 844、`plugin_sdk` 142、`plugin_bridge` 72、`ui_snapshot` 22、
+  `ui_capabilities` 44（一起 3923 通过、0 失败）；musicxx 包 `cxx_pluginxx_repo` 与 `-WithTests`
+  原生构建通过，`musicxx_pluginxx_test` 381 通过、`musicxx_extern_plugin_test` 572 检查 / 1 条预存
+  失败（同前）；应用包指针 `c68f90ae`。
+- 提交：`cxx_pluginxx aab62fb`、agentxx `cffe5f79` / `ad9699d4`、musicxx 包 `3bc7769`、应用 `c68f90ae`。
