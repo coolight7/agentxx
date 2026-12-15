@@ -70,27 +70,21 @@ std::string_view uiInstancePluginId(std::string_view instanceName) {
 /// - 已带自己的命名空间前缀 → 原样;
 /// - 带别人的前缀 → 空串 (拒绝);
 /// - 没前缀 → 补上。
+///
+/// 规则用共享库的同一套（`pluginxx::isIdOfPlugin` / `qualifyOwnedId`）。
 std::string fullUiIdOf(std::string_view pluginId, std::string_view raw) {
     if (raw.empty()) {
         return {};
     }
-    if (raw.rfind("plugin.", 0) == 0) {
-        const std::string own = "plugin." + std::string{pluginId} + ".";
-        if (raw.rfind(own, 0) != 0 || raw.size() == own.size()) {
-            return {};
-        }
-        return std::string{raw};
+    if (pluginxx::isPluginScopedId(raw)) {
+        return pluginxx::isIdOfPlugin(raw, pluginId) ? std::string{raw} : std::string{};
     }
-    return "plugin." + std::string{pluginId} + "." + std::string{raw};
+    return pluginxx::qualifyOwnedId(pluginId, raw);
 }
 
 /// 全名去掉 `plugin.<插件 id>.` 前缀
 std::string shortUiIdOf(std::string_view pluginId, std::string_view full) {
-    const std::string own = "plugin." + std::string{pluginId} + ".";
-    if (full.rfind(own, 0) == 0) {
-        return std::string{full.substr(own.size())};
-    }
-    return std::string{full};
+    return pluginxx::unqualifyOwnedId(pluginId, full);
 }
 
 /// 表成员的业务失败原因 (插件看到的就是这段文本)
@@ -199,10 +193,34 @@ pluginxx::host::UiSlotCatalog buildClientUiSlotCatalog() {
     return pluginxx::host::UiSlotCatalog(kClientUiSlotPrefix, std::move(slots), {});
 }
 
+void ClientUiSnapshot::buildContentIndex() {
+    contentsBySlot.clear();
+    contentByShortName.clear();
+    contentByFullId.clear();
+    for (const auto& content : contents) {
+        if (content == nullptr) {
+            continue;
+        }
+        contentsBySlot[content->slot].push_back(content.get());
+        // 同一 (插槽, 短名) 有多份时保留先出现的那份（与逐项扫描的结果一致）
+        contentByShortName[content->slot].emplace(content->id, content.get());
+        contentByFullId.emplace(content->fullId, content.get());
+    }
+}
+
 const ClientUiContentView* ClientUiSnapshot::contentOf(
     std::string_view slot,
     std::string_view id
 ) const {
+    if (!contentByShortName.empty()) {
+        const auto slotIt = contentByShortName.find(slot);
+        if (slotIt == contentByShortName.end()) {
+            return nullptr;
+        }
+        const auto contentIt = slotIt->second.find(id);
+        return contentIt == slotIt->second.end() ? nullptr : contentIt->second;
+    }
+    // 手动构造的快照（测试）没有建查找表：逐项扫描
     for (const auto& content : contents) {
         if (content->slot == slot && content->id == id) {
             return content.get();
@@ -212,6 +230,13 @@ const ClientUiContentView* ClientUiSnapshot::contentOf(
 }
 
 std::vector<const ClientUiContentView*> ClientUiSnapshot::contentsOn(std::string_view slot) const {
+    if (!contentsBySlot.empty()) {
+        const auto it = contentsBySlot.find(slot);
+        if (it == contentsBySlot.end()) {
+            return {};
+        }
+        return it->second;
+    }
     std::vector<const ClientUiContentView*> out;
     for (const auto& content : contents) {
         if (content->slot == slot) {
@@ -219,6 +244,19 @@ std::vector<const ClientUiContentView*> ClientUiSnapshot::contentsOn(std::string
         }
     }
     return out;
+}
+
+const ClientUiContentView* ClientUiSnapshot::contentByFullIdOf(std::string_view fullId) const {
+    if (!contentByFullId.empty()) {
+        const auto it = contentByFullId.find(fullId);
+        return it == contentByFullId.end() ? nullptr : it->second;
+    }
+    for (const auto& content : contents) {
+        if (content->fullId == fullId) {
+            return content.get();
+        }
+    }
+    return nullptr;
 }
 
 const ClientUiEntryView* ClientUiSnapshot::entryOf(
@@ -361,7 +399,8 @@ void ClientPluginManager::syncBroadcastWatch() {
     }
     auto                     registry = broadcasts();
     std::vector<std::string> watch;
-    std::vector<std::string> unwatch;    for (const auto& id : watchDesired_) {
+    std::vector<std::string> unwatch;
+    for (const auto& id : watchDesired_) {
         if (watchSent_.contains(id)) {
             continue;
         }
@@ -676,6 +715,8 @@ void ClientPluginManager::publishUiContentSnapshot() {
         snapshot->slots.end(),
         [](const auto& a, const auto& b) { return a->seq < b->seq; }
     );
+    // 建好查找表：界面线程按 (插槽, 短名) / 全名查内容时不再逐项扫描
+    snapshot->buildContentIndex();
     {
         std::lock_guard<std::mutex> lock(uiContentMutex_);
         uiContentSnapshot_ = std::move(snapshot);
@@ -914,8 +955,11 @@ int32_t ClientPluginManager::pushUiContent(
     if (!body.is_object()) {
         return PLUGINXX_RESULT_ERR_ARG;
     }
-    const std::string payload = uiContent_.buildContentPayload(fullId, contentJson, {});
-    if (payload.empty()) {
+    // 存结果并把解好的 JSON 直接交给运行时: 不再为了拼载荷把刚写下的
+    // lastJson / lastData 文本重新解析一遍
+    Json docJson;
+    Json dataJson;
+    if (!uiContent_.storeContentResult(fullId, contentJson, {}, &docJson, &dataJson)) {
         return PLUGINXX_RESULT_ERR_NOT_FOUND;
     }
     if (auto* content = uiContent_.findContent(fullId)) {
@@ -926,8 +970,8 @@ int32_t ClientPluginManager::pushUiContent(
                 content->slot,
                 fullId,
                 static_cast<std::uint64_t>(content->rev),
-                parseSafe(content->lastJson),
-                parseSafe(content->lastData)
+                std::move(docJson),
+                std::move(dataJson)
             ));
         }
         refreshContentTopics(*content);
@@ -1049,9 +1093,11 @@ int32_t ClientPluginManager::undefineUiSlot(
     const std::string id = it->second.id;
     uiContent_.pluginSlots().erase(it);
     // 挂在这个插槽上的内容一起失效
+    std::vector<std::pair<std::string, std::string>> removed; // (插槽, 短名)
     for (auto contentIt = uiContent_.contents().begin();
          contentIt != uiContent_.contents().end();) {
         if (contentIt->second.slot == id) {
+            removed.emplace_back(contentIt->second.slot, contentIt->second.id);
             if (usesUiRuntime(contentIt->second)) {
                 uiRuntime().applyChange(
                     pluginxx::ui::ContentChange::unregistered(id, contentIt->first)
@@ -1065,6 +1111,11 @@ int32_t ClientPluginManager::undefineUiSlot(
         }
     }
     publishUiContentSnapshot();
+    if (uiAdapter_) {
+        for (const auto& [slotId, shortId] : removed) {
+            uiAdapter_->onContentRemoved(slotId, shortId);
+        }
+    }
     return PLUGINXX_RESULT_OK;
 }
 

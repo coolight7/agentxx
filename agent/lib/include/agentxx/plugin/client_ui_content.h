@@ -141,13 +141,32 @@ struct ClientUiSnapshot {
     std::vector<std::shared_ptr<const ClientUiSlotView>>    slots;    ///< 按 (seq) 排序
 
     /// 某个插槽上、某个短名的内容 (没有返回 nullptr)
+    ///
+    /// 发布快照时建好了查找表，查得是 O(1)；手动构造的快照（测试）没建表时退回逐项扫描。
     const ClientUiContentView* contentOf(std::string_view slot, std::string_view id) const;
 
     /// 某个插槽上的全部内容 (按 order / seq 排序后的原顺序)
     std::vector<const ClientUiContentView*> contentsOn(std::string_view slot) const;
 
+    /// 某个全名的内容 (没有返回 nullptr)
+    const ClientUiContentView* contentByFullIdOf(std::string_view fullId) const;
+
     /// 某个插槽上、某个短名的声明项 (没有返回 nullptr)
     const ClientUiEntryView* entryOf(std::string_view type, std::string_view shortId) const;
+
+    /// 建好内容查找表（发布快照时调一次；重复调用等价）
+    void buildContentIndex();
+
+    /// 查找表：插槽 → 该插槽上的内容（按 contents 里的顺序）
+    std::map<std::string, std::vector<const ClientUiContentView*>, std::less<>> contentsBySlot;
+    /// 查找表：插槽 → (短名 → 内容)
+    std::map<
+        std::string,
+        std::map<std::string, const ClientUiContentView*, std::less<>>,
+        std::less<>>
+        contentByShortName;
+    /// 查找表：全名 → 内容
+    std::map<std::string, const ClientUiContentView*, std::less<>> contentByFullId;
 };
 
 } // namespace plugin

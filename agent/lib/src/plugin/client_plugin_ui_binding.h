@@ -75,9 +75,6 @@ pluginxx::ui::ValueRefs refsOfBlocks(
 /// 库把忽略的原因交给调用方，这里只负责按 `what` 打日志）。
 pluginxx::ui::BroadcastTable broadcastsOf(const utilxx_base::Json& payload, std::string_view what);
 
-/// 逐条打日志（同一份界面一次求值的告警）
-void logBindWarnings(std::string_view what, const std::vector<std::string>& warnings);
-
 } // namespace ui
 } // namespace plugin
 } // namespace agentxx

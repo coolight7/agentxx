@@ -4488,8 +4488,9 @@ void ClientPluginManager::onBroadcastChanged(std::string_view id) {
     }
     for (const auto& slot : pending) {
         for (const ClientUiContentView* view : after->contentsOn(slot)) {
+            // 按全名配对（短名在不同插件间可能重名）
             const ClientUiContentView* previous
-                = before ? before->contentOf(slot, view->id) : nullptr;
+                = before ? before->contentByFullIdOf(view->fullId) : nullptr;
             if (previous != nullptr && previous->json == view->json) {
                 continue;
             }
