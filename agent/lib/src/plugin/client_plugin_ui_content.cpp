@@ -737,7 +737,7 @@ int32_t ClientPluginManager::registerUiEntry(
     const std::string_view pluginId = uiInstancePluginId(inst->name);
     const std::string      type     = uiSlotCatalog_.fullName(viewToStr(spec->type));
     if (!uiSlotCatalog_.contains(type)) {
-        XX_LOGW("[client_plugin] `{}` register_ui_item: unknown slot `{}`", inst->name, type);
+        XX_LOGW("[client_plugin] `{}` register_entry: unknown slot `{}`", inst->name, type);
         return PLUGINXX_RESULT_ERR_NOT_DECLARED;
     }
     const std::string fullId = fullUiIdOf(pluginId, viewToStr(spec->item_id));
@@ -820,62 +820,44 @@ int32_t ClientPluginManager::registerUiContent(
     std::string slot = uiSlotCatalog_.fullName(viewToStr(spec->slot));
     if (!uiSlotCatalog_.contains(slot)
         && uiContent_.pluginSlots().find(slot) == uiContent_.pluginSlots().end()) {
-        XX_LOGW("[client_plugin] `{}` register_ui_content: unknown slot `{}`", inst->name, slot);
+        XX_LOGW("[client_plugin] `{}` register_content: unknown slot `{}`", inst->name, slot);
         return PLUGINXX_RESULT_ERR_NOT_DECLARED;
+    }
+    // 注册期公共校验与字段拷贝 (与 musicxx 共用同一份规则)
+    pluginxx::host::UiContent content;
+    std::string                 specError;
+    if (!pluginxx::host::applyContentSpec(content, *spec, &specError)) {
+        XX_LOGW(
+            "[client_plugin] `{}` register_content: {}",
+            inst->name,
+            specError
+        );
+        return PLUGINXX_RESULT_ERR_ARG;
     }
     // 依赖: 生成时要读的广播 id（框架的 `deps_json`）。
     // 对端 / 本端插件可能稍后才声明这条广播，因此"登记表里还没有"只记一条警告，
     // 不拒绝注册；真读不到值时生成上下文里是 `null`。
-    const std::string        depsJson = viewToStr(spec->deps_json);
-    if (!depsJson.empty()) {
-        const Json parsed = parseSafe(depsJson);
-        if (!parsed.is_array()) {
-            return PLUGINXX_RESULT_ERR_ARG;
-        }
-        for (const auto& dep : parsed) {
-            if (!dep.is_string()) {
-                return PLUGINXX_RESULT_ERR_ARG;
-            }
-            const std::string name = dep.get<std::string>();
-            if (name.empty()) {
-                return PLUGINXX_RESULT_ERR_ARG;
-            }
-            if (broadcasts() && !broadcasts()->declares(name)) {
-                XX_LOGW(
-                    "[client_plugin] `{}` register_ui_content: broadcast `{}` not declared yet",
-                    inst->name,
-                    name
-                );
-            }
+    for (const std::string& name : content.inputs()) {
+        if (broadcasts() && !broadcasts()->declares(name)) {
+            XX_LOGW(
+                "[client_plugin] `{}` register_content: broadcast `{}` not declared yet",
+                inst->name,
+                name
+            );
         }
     }
-    const std::string shortId = shortUiIdOf(pluginId, fullId);
-    auto              it      = uiContent_.contents().find(fullId);
+    content.plugin   = inst->name;
+    content.pluginId = std::string{pluginId};
+    content.id       = shortUiIdOf(pluginId, fullId);
+    content.fullId   = fullId;
+    content.slot     = slot;
+    auto it          = uiContent_.contents().find(fullId);
     if (it != uiContent_.contents().end()) {
-        pluginxx::host::UiContent& content = it->second;
-        content.slot        = slot;
-        content.title       = viewToStr(spec->title);
-        content.depict      = viewToStr(spec->depict);
-        content.routesJson  = viewToStr(spec->routes_json);
-        content.depsJson    = depsJson.empty() ? std::string{"[]"} : depsJson;
-        content.order       = spec->order;
-        content.minIntervalMs = spec->min_interval_ms;
-        content.spec        = *spec;
+        // 覆盖注册: 生成函数与依赖按这次的来, 注册顺序与上一次结果沿用
+        pluginxx::host::inheritContentResult(content, it->second);
+        it->second = std::move(content);
     } else {
-        pluginxx::host::UiContent content;
-        content.plugin       = inst->name;
-        content.pluginId     = std::string{pluginId};
-        content.id           = shortId;
-        content.fullId       = fullId;
-        content.slot         = slot;
-        content.title        = viewToStr(spec->title);
-        content.depict       = viewToStr(spec->depict);
-        content.routesJson   = viewToStr(spec->routes_json);
-        content.depsJson     = depsJson.empty() ? std::string{"[]"} : depsJson;
-        content.order        = spec->order;
-        content.minIntervalMs = spec->min_interval_ms;
-        content.seq          = uiContent_.nextContentSeq();
-        content.spec         = *spec;
+        content.seq = uiContent_.nextContentSeq();
         uiContent_.contents().emplace(fullId, std::move(content));
     }
     if (auto* content = uiContent_.findContent(fullId)) {
@@ -948,7 +930,7 @@ int32_t ClientPluginManager::pushUiContent(
     if (uiContent_.findContent(fullId) == nullptr) {
         return PLUGINXX_RESULT_ERR_NOT_FOUND;
     }
-    if (!acceptUiJsonSize(contentJson, "push_ui_content", inst->name)) {
+    if (!acceptUiJsonSize(contentJson, "push_content", inst->name)) {
         return PLUGINXX_RESULT_ERR_ARG;
     }
     const Json body = parseSafe(contentJson);

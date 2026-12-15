@@ -290,7 +290,7 @@ inline constexpr size_t kUiJsonMaxBytes = 1024 * 1024;
 ///
 /// - `args`:
 ///     - [json] 待校验的 JSON 文本 (空串视为通过)
-///     - [what] 描述用途 (日志用, 如 "push_ui_content")
+///     - [what] 描述用途 (日志用, 如 "push_content")
 ///     - [plugin] 插件名 (日志用)
 bool acceptUiJsonSize(std::string_view json, std::string_view what, std::string_view plugin);
 
@@ -644,11 +644,12 @@ public:
     /// 主程序向客户端插件提供的接口表数量 (文档里的数字有常量可校验)
     /// - 10 张通用表 (由插件框架实现: log/json/config/plugins/broadcasts/
     ///   scheduler/tasks/cancel/capabilities; 两侧同一套)
-    /// - 6 张自有表 (`agentxx.client.*`: ui/session/wire/self/timer/keybind)
+    /// - 7 张自有表：`agentxx.ui` (声明式界面, 共享库的 `PluginxxUiIface`) 加
+    ///   `agentxx.client.*` (ui/session/wire/self/timer/keybind)
     /// - `net` 由本主程序实现, 单独一张 (`agentxx.net`), 不计入上面两组
     /// - 增删接口表时同时更新本常量与 `docs/zh-cn/design/plugins.md` §9 与根 `AGENTS.md`
     ///   (测试模块 `boundaries` 会校验三者一致)
-    inline static constexpr size_t kInterfaceTableCount = 10 + 6;
+    inline static constexpr size_t kInterfaceTableCount = 10 + 7;
 
     /// 清单行 (诊断与界面展示主程序视图)
     struct PluginListView {

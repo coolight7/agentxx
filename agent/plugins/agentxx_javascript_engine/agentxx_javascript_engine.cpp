@@ -8774,7 +8774,7 @@ JSValue JsEngine::clientBridgeCall(
         }
 
         case B_CLIENT_SHOW_TOAST: {
-            if (!iface.ui || !iface.ui->show_toast || argc < 1) {
+            if (!iface.clientUi || !iface.clientUi->show_toast || argc < 1) {
                 return JS_UNDEFINED;
             }
             std::string text  = jsToCppString(ctx, argv[0]);
@@ -8783,12 +8783,12 @@ JSValue JsEngine::clientBridgeCall(
                 JS_ToInt32(ctx, &level, argv[1]);
             }
             auto textSv = agentxx::plugin::PluginStringView::from(text.data(), text.size());
-            iface.ui->show_toast(host, &textSv, level, nullptr, nullptr, nullptr);
+            iface.clientUi->show_toast(host, &textSv, level, nullptr, nullptr, nullptr);
             return JS_UNDEFINED;
         }
 
         case B_CLIENT_UPDATE_TOOL_DECOR: {
-            if (!iface.ui || !iface.ui->update_tool_decor || argc < 2) {
+            if (!iface.clientUi || !iface.clientUi->update_tool_decor || argc < 2) {
                 return JS_FALSE;
             }
             std::string tcid  = jsToCppString(ctx, argv[0]);
@@ -8806,13 +8806,13 @@ JSValue JsEngine::clientBridgeCall(
                     void*                     ud,
                     PluginxxString*           err
                 ) {
-                    return iface.ui->update_tool_decor(host, &tcidSv, &decorSv, cb, ud, err);
+                    return iface.clientUi->update_tool_decor(host, &tcidSv, &decorSv, cb, ud, err);
                 }
             );
         }
 
         case B_CLIENT_OPEN_OVERLAY: {
-            if (!iface.ui || !iface.ui->open_overlay) {
+            if (!iface.clientUi || !iface.clientUi->open_overlay) {
                 return JS_FALSE;
             }
             if (argc < 1 || !JS_IsObject(argv[0])) {
@@ -8864,14 +8864,14 @@ JSValue JsEngine::clientBridgeCall(
                     void*                     ud,
                     PluginxxString*           err
                 ) {
-                    return iface.ui->open_overlay(host, &spec, cb, ud, err);
+                    return iface.clientUi->open_overlay(host, &spec, cb, ud, err);
                 }
             );
         }
 
         case B_CLIENT_CLOSE_OVERLAY: {
-            if (iface.ui && iface.ui->close_overlay) {
-                iface.ui->close_overlay(host, nullptr, nullptr, nullptr);
+            if (iface.clientUi && iface.clientUi->close_overlay) {
+                iface.clientUi->close_overlay(host, nullptr, nullptr, nullptr);
             }
             return JS_UNDEFINED;
         }
@@ -8880,7 +8880,7 @@ JSValue JsEngine::clientBridgeCall(
         // 与 C++ 插件用同一批表: 声明项只说"有这个位置", 画什么由内容给出。
         // 内容生成函数按 token 存在实例的 clientCallbacks 里, 由 contentGenerate 调用。
         case B_CLIENT_REGISTER_UI_ITEM: {
-            if (!iface.ui || !iface.ui->register_ui_item) {
+            if (!iface.ui || !iface.ui->register_entry) {
                 return JS_FALSE; ///< 主程序不支持声明式界面: 附加能力, 忽略
             }
             if (argc < 1 || !JS_IsObject(argv[0])) {
@@ -8919,7 +8919,7 @@ JSValue JsEngine::clientBridgeCall(
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
-                ) { return iface.ui->register_ui_item(host, &spec, cb, ud, err); }
+                ) { return iface.ui->register_entry(host, &spec, cb, ud, err); }
             );
         }
 
@@ -8928,7 +8928,7 @@ JSValue JsEngine::clientBridgeCall(
                 return JS_ThrowTypeError(ctx, "unregisterUiItem: id required");
             }
             const std::string id = jsToCppString(ctx, argv[0]);
-            if (id.empty() || !iface.ui || !iface.ui->unregister_ui_item) {
+            if (id.empty() || !iface.ui || !iface.ui->unregister_entry) {
                 return JS_FALSE;
             }
             auto idSv = agentxx::plugin::PluginStringView::from(id.data(), id.size());
@@ -8940,12 +8940,12 @@ JSValue JsEngine::clientBridgeCall(
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
-                ) { return iface.ui->unregister_ui_item(host, &idSv, cb, ud, err); }
+                ) { return iface.ui->unregister_entry(host, &idSv, cb, ud, err); }
             );
         }
 
         case B_CLIENT_REGISTER_UI_CONTENT: {
-            if (!iface.ui || !iface.ui->register_ui_content) {
+            if (!iface.ui || !iface.ui->register_content) {
                 return JS_FALSE;
             }
             if (argc < 1 || !JS_IsObject(argv[0])) {
@@ -9010,7 +9010,7 @@ JSValue JsEngine::clientBridgeCall(
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
-                ) { return iface.ui->register_ui_content(host, &spec, cb, ud, err); },
+                ) { return iface.ui->register_content(host, &spec, cb, ud, err); },
                 [engine, iface, host, pctx, reg, slot, id](JSContext*, const JsTableResult& r)
                     -> JSValue {
                     if (!r.ok()) {
@@ -9034,12 +9034,12 @@ JSValue JsEngine::clientBridgeCall(
                     pctx->rollbackActions.push_back(
                         [engine, ui = iface.ui, host, instanceKey = pctx->instanceKey, slot, id]() {
                             engine->retireContentOnJsThread(instanceKey, slot, id);
-                            if (ui && ui->unregister_ui_content) {
+                            if (ui && ui->unregister_content) {
                                 auto idSv = agentxx::plugin::PluginStringView::from(
                                     id.data(),
                                     id.size()
                                 );
-                                ui->unregister_ui_content(host, &idSv, nullptr, nullptr, nullptr);
+                                ui->unregister_content(host, &idSv, nullptr, nullptr, nullptr);
                             }
                         }
                     );
@@ -9053,7 +9053,7 @@ JSValue JsEngine::clientBridgeCall(
                 return JS_ThrowTypeError(ctx, "unregisterUiContent: id required");
             }
             const std::string id = jsToCppString(ctx, argv[0]);
-            if (id.empty() || !iface.ui || !iface.ui->unregister_ui_content) {
+            if (id.empty() || !iface.ui || !iface.ui->unregister_content) {
                 return JS_FALSE;
             }
             engine->retireContentOnJsThread(pctx->instanceKey, std::string{}, id);
@@ -9066,7 +9066,7 @@ JSValue JsEngine::clientBridgeCall(
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
-                ) { return iface.ui->unregister_ui_content(host, &idSv, cb, ud, err); }
+                ) { return iface.ui->unregister_content(host, &idSv, cb, ud, err); }
             );
         }
 
@@ -9074,7 +9074,7 @@ JSValue JsEngine::clientBridgeCall(
             if (argc < 2 || !JS_IsString(argv[0])) {
                 return JS_ThrowTypeError(ctx, "pushUiContent: id and content required");
             }
-            if (!iface.ui || !iface.ui->push_ui_content) {
+            if (!iface.ui || !iface.ui->push_content) {
                 return JS_FALSE;
             }
             const std::string id      = jsToCppString(ctx, argv[0]);
@@ -9093,7 +9093,7 @@ JSValue JsEngine::clientBridgeCall(
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
-                ) { return iface.ui->push_ui_content(host, &idSv, &payloadSv, cb, ud, err); }
+                ) { return iface.ui->push_content(host, &idSv, &payloadSv, cb, ud, err); }
             );
         }
 
@@ -9101,7 +9101,7 @@ JSValue JsEngine::clientBridgeCall(
             if (argc < 1 || !JS_IsString(argv[0])) {
                 return JS_ThrowTypeError(ctx, "updateUiSlot: slot required");
             }
-            if (!iface.ui || !iface.ui->update_ui_slot) {
+            if (!iface.ui || !iface.ui->update_slot) {
                 return JS_FALSE;
             }
             const std::string slot = jsToCppString(ctx, argv[0]);
@@ -9123,13 +9123,13 @@ JSValue JsEngine::clientBridgeCall(
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
-                ) { return iface.ui->update_ui_slot(host, &slotSv, &idsSv, cb, ud, err); }
+                ) { return iface.ui->update_slot(host, &slotSv, &idsSv, cb, ud, err); }
             );
         }
 
         // ---- 斜杠命令 (execute 同步返回动作 JSON) ----
         case B_CLIENT_REGISTER_COMMAND: {
-            if (!iface.ui || !iface.ui->register_command) {
+            if (!iface.clientUi || !iface.clientUi->register_command) {
                 return JS_FALSE; ///< 主程序不支持命令: 附加能力, 忽略
             }
             if (argc < 1 || !JS_IsObject(argv[0])) {
@@ -9160,7 +9160,7 @@ JSValue JsEngine::clientBridgeCall(
                     void*                     doneUd,
                     PluginxxString*           err
                 ) {
-                    return iface.ui->register_command(
+                    return iface.clientUi->register_command(
                         host,
                         &nameSv,
                         &descSv,
@@ -9180,7 +9180,7 @@ JSValue JsEngine::clientBridgeCall(
                     }
                     pctx->clientCbByKey[fmt::format("cmd:{}", name)] = cb;
                     pctx->rollbackActions.push_back(
-                        [engine, ui = iface.ui, host, name, pctx]() {
+                        [engine, ui = iface.clientUi, host, name, pctx]() {
                             if (ui && ui->unregister_command) {
                                 auto nv = agentxx::plugin::PluginStringView::from(
                                     name.data(),
@@ -9209,7 +9209,7 @@ JSValue JsEngine::clientBridgeCall(
                 return JS_FALSE;
             }
             engine->dropClientCallbackByKeyOnJsThread(pctx, fmt::format("cmd:{}", name));
-            if (!iface.ui || !iface.ui->unregister_command) {
+            if (!iface.clientUi || !iface.clientUi->unregister_command) {
                 return JS_FALSE;
             }
             auto nv = agentxx::plugin::PluginStringView::from(name.data(), name.size());
@@ -9222,14 +9222,14 @@ JSValue JsEngine::clientBridgeCall(
                     void*                     ud,
                     PluginxxString*           err
                 ) {
-                    return iface.ui->unregister_command(host, &nv, cb, ud, err);
+                    return iface.clientUi->unregister_command(host, &nv, cb, ud, err);
                 }
             );
         }
 
         // ---- 按钮动作绑定 (fire-and-forget) ----
         case B_CLIENT_BIND_ACTION: {
-            if (!iface.ui || !iface.ui->bind_action_handler) {
+            if (!iface.clientUi || !iface.clientUi->bind_action_handler) {
                 return JS_FALSE;
             }
             if (argc < 2 || !JS_IsFunction(ctx, argv[1])) {
@@ -9252,7 +9252,7 @@ JSValue JsEngine::clientBridgeCall(
                     void*                     doneUd,
                     PluginxxString*           err
                 ) {
-                    return iface.ui->bind_action_handler(
+                    return iface.clientUi->bind_action_handler(
                         host,
                         &tgtSv,
                         &JsEngine::uiActionFire,
@@ -9275,7 +9275,7 @@ JSValue JsEngine::clientBridgeCall(
                     }
                     pctx->clientCbByKey[key] = cb;
                     pctx->rollbackActions.push_back(
-                        [engine, ui = iface.ui, host, target, pctx]() {
+                        [engine, ui = iface.clientUi, host, target, pctx]() {
                             if (ui && ui->unbind_action_handler) {
                                 auto tv = agentxx::plugin::PluginStringView::from(
                                     target.data(),
@@ -9298,7 +9298,7 @@ JSValue JsEngine::clientBridgeCall(
             const std::string target = JS_IsString(argv[0]) ? jsToCppString(ctx, argv[0])
                                                             : std::string{};
             engine->dropClientCallbackByKeyOnJsThread(pctx, fmt::format("act:{}", target));
-            if (!iface.ui || !iface.ui->unbind_action_handler) {
+            if (!iface.clientUi || !iface.clientUi->unbind_action_handler) {
                 return JS_FALSE;
             }
             auto tv = agentxx::plugin::PluginStringView::from(target.data(), target.size());
@@ -9311,7 +9311,7 @@ JSValue JsEngine::clientBridgeCall(
                     void*                     ud,
                     PluginxxString*           err
                 ) {
-                    return iface.ui->unbind_action_handler(host, &tv, cb, ud, err);
+                    return iface.clientUi->unbind_action_handler(host, &tv, cb, ud, err);
                 }
             );
         }

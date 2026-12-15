@@ -529,7 +529,7 @@ a broadcast has a new value (published by the client, forwarded from the agent, 
   document object) and puts the same object back when nothing changed (no rebuild, no string
   copy); only a changed entry gets a new object, and entries that left the registry drop their
   cache. The UI thread can tell "did this entry change" by address;
-- Pushed content (`push_ui_content`) also goes to the runtime so the snapshot's document and text
+- Pushed content (`push_content`) also goes to the runtime so the snapshot's document and text
   follow it;
 - Resident slots (status / info / plugin-defined slots) are activated once when the first
   generatable content registers on them and stay active. Panels (`agentxx.client.panel`) are

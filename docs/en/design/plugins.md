@@ -411,15 +411,17 @@ the same calls on both ends.
 
 ## 9. Client-Side Interface Tables
 
-17 tables: 11 **generic tables** (same set as the agent side: log / json / config / plugins /
-broadcasts / capabilities / scheduler / coroutine_runtime / tasks / cancel / net) plus 6 own
-tables (`agentxx.client.*`). Client events are broadcast channels now — the old
-`agentxx.client.events` / `.json` / `.log` tables are gone (the latter two use `agentxx.json` /
-`agentxx.log`).
+17 tables: 9 **generic tables** (same set as the agent side: log / json / config / plugins /
+broadcasts / capabilities / scheduler / tasks / cancel) plus 1 **network table**
+(`agentxx.net`, provided on both sides) plus 7 business tables: the shared declarative UI
+table `agentxx.ui` and the six `agentxx.client.*` tables. Client events are broadcast channels
+now — the old `agentxx.client.events` / `.json` / `.log` tables are gone (the latter two use
+`agentxx.json` / `agentxx.log`).
 
 | IID | Version | Capability |
 |---|---|---|
-| `agentxx_client_ui` | 5 | `register_command/unregister_command`, `show_toast`, `update_tool_decor(tool_call_id, decor_json)`, `bind_action_handler/unbind_action_handler`, `open_overlay/close_overlay`; v3 added the declarative UI members (`register_ui_item/...`, `register_ui_content/...`, `define_ui_slot/...`); v4 removed the tool-row callbacks (`register_tool_renderer / unregister_tool_renderer`) — a tool row is content on the `tool` slot; v5 removed the nine status-item / panel / Info-section members and their three handle types (those three places are content on the `status` / `panel` / `info` slots). |
+| `agentxx.ui` | 4 | Declarative UI, the plugin framework's `PluginxxUiIface` shared with other applications: `register_entry/unregister_entry/list_entries`, `register_content/unregister_content/push_content/list_contents/update_slot`, `define_slot/undefine_slot/list_slots`, `notify` (notification, same as a toast). Slots and broadcasts: §9.6 in the Chinese doc. |
+| `agentxx_client_ui` | 6 | `register_command/unregister_command`, `show_toast`, `update_tool_decor(tool_call_id, decor_json)`, `bind_action_handler/unbind_action_handler`, `open_overlay/close_overlay`; v4 removed the tool-row callbacks (`register_tool_renderer / unregister_tool_renderer`) — a tool row is content on the `tool` slot; v5 removed the nine status-item / panel / Info-section members and their three handle types (those three places are content on the `status` / `panel` / `info` slots); v6 moved the declarative UI (entries / content / plugin-declared slots) to the shared table `agentxx.ui`. |
 | `agentxx_client_session` | 1 | `get_client_state` (snapshot JSON), `send_user_input`, `request_cancel`. |
 | `agentxx_client_wire` | 1 | `send_plugin_data(topic, json)` → published on the agent bus under the same topic (topic must be the full name `agentxx.client.plugin.<plugin name>.<event>`). |
 | `agentxx_client_self` | 1 | `get_own_info/get_plugin_args/get_plugin_config_path` (Returns normalized absolute path configured via YAML `config`). |
@@ -435,7 +437,8 @@ the theme is switched), `agentxx.client.ready`, `agentxx.client.state`,
 `agentxx.client.plugin.<plugin name>.<event>` for cross-side plugin data.
 
 Status items, sidebar panels, Info sections and tool rows are all **a declaration item plus
-content** (`register_ui_item` / `register_ui_content`, slots `status` / `panel` / `info` / `tool`).
+content** (`register_entry` / `register_content` on `agentxx.ui`, slots `status` / `panel` /
+`info` / `tool`).
 The C++ kit registers them in one coroutine call:
 
 - `co_await clientRegisterContentAsync(ctx, ContentSpec{.slot, .id, .title, .data, .broadcasts, .generate})`

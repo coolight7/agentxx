@@ -118,6 +118,11 @@ struct IfaceMeta<AgentxxPluginRuntimeIface> {
 static_assert(AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_BASELINE_SIZE >= 8u);
 static_assert(AGENTXX_PLUGIN_IFACE_AGENT_RUNTIME_BASELINE_SIZE <= sizeof(AgentxxPluginRuntimeIface));
 
+/* ==================== 共享表 (agentxx.ui) ==================== */
+
+// 声明式界面表 (`agentxx.ui`) 用的是共享库的 `PluginxxUiIface`: 它的 `IfaceMeta` 特化
+// 与两条自检在 `pluginxx/api/iface_meta.h` 里 (本头已经包含那个头), 这里不再重复。
+
 /* ==================== client 侧 (agentxx.client.*) ==================== */
 
 template<>

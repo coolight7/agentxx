@@ -255,12 +255,12 @@ static int32_t uiUpdateToolDecor(
 /// 注册一份声明项 (界面内容的位置与参数); 返回 0 成功
 static int32_t uiRegisterUiItem(
     const PluginxxHost*         host,
-    const AgentxxClientUiIface* ui,
+    const PluginxxUiIface*      ui,
     std::string_view            id,
     std::string_view            slot,
     std::string_view            dataJson
 ) {
-    if (!ui || !ui->register_ui_item) {
+    if (!ui || !ui->register_entry) {
         return -1;
     }
     auto idSv   = agentxx::plugin::PluginStringView::from(id.data(), id.size());
@@ -273,7 +273,7 @@ static int32_t uiRegisterUiItem(
     spec.type        = slotSv;
     spec.data_json   = dataSv;
     const auto call = clientCall(host, [&](PluginxxOperatorCallback cb, void* cud, PluginxxString* err) {
-        return ui->register_ui_item(host, &spec, cb, cud, err);
+        return ui->register_entry(host, &spec, cb, cud, err);
     });
     return call.ok() ? 0 : -1;
 }
@@ -281,17 +281,17 @@ static int32_t uiRegisterUiItem(
 /// 推一份算好的界面内容 (内容要已注册); 返回 0 成功
 static int32_t uiPushContent(
     const PluginxxHost*         host,
-    const AgentxxClientUiIface* ui,
+    const PluginxxUiIface*      ui,
     std::string_view            id,
     std::string_view            docJson
 ) {
-    if (!ui || !ui->push_ui_content) {
+    if (!ui || !ui->push_content) {
         return -1;
     }
     auto idSv  = agentxx::plugin::PluginStringView::from(id.data(), id.size());
     auto docSv = agentxx::plugin::PluginStringView::from(docJson.data(), docJson.size());
     const auto call = clientCall(host, [&](PluginxxOperatorCallback cb, void* cud, PluginxxString* err) {
-        return ui->push_ui_content(host, &idSv, &docSv, cb, cud, err);
+        return ui->push_content(host, &idSv, &docSv, cb, cud, err);
     });
     return call.ok() ? 0 : -1;
 }
@@ -3027,7 +3027,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         auto exInst = co_await mgr->loadNativeAsync(exPath);
         XX_TEST_EXPECT_TRUE(exInst != nullptr);
         if (exInst) {
-            const auto ui = agentxx::plugin::ClientIfaces::query(exInst->hostView()).ui;
+            const auto ui = agentxx::plugin::ClientIfaces::query(exInst->hostView()).clientUi;
             XX_TEST_EXPECT_TRUE(ui != nullptr && ui->bind_action_handler != nullptr);
             XX_TEST_EXPECT_TRUE(ui != nullptr && ui->unbind_action_handler != nullptr);
             if (ui && ui->bind_action_handler && ui->unbind_action_handler) {
@@ -3161,7 +3161,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         auto exInst = co_await mgr->loadNativeAsync(exPath);
         XX_TEST_EXPECT_TRUE(exInst != nullptr);
         if (exInst) {
-            const auto ui = agentxx::plugin::ClientIfaces::query(exInst->hostView()).ui;
+            const auto ui = agentxx::plugin::ClientIfaces::query(exInst->hostView()).clientUi;
             XX_TEST_EXPECT_TRUE(ui != nullptr && ui->open_overlay != nullptr);
             XX_TEST_EXPECT_TRUE(ui != nullptr && ui->close_overlay != nullptr);
             if (ui && ui->open_overlay && ui->close_overlay) {
@@ -3688,7 +3688,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             // 装饰 (update_tool_decor) 优先, 但缺某一项时回落注册项 (不是清空)
             {
                 std::string decorJson = R"({"title":"ReadDecor"})";
-                auto        ui = agentxx::plugin::ClientIfaces::query(fsInst->hostView()).ui;
+                auto        ui = agentxx::plugin::ClientIfaces::query(fsInst->hostView()).clientUi;
                 XX_TEST_EXPECT_TRUE(ui != nullptr && ui->update_tool_decor != nullptr);
                 if (ui && ui->update_tool_decor) {
                     XX_TEST_EXPECT_EQ(
@@ -3769,7 +3769,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         auto first  = co_await mgr->loadNativeAsync(fsPath);
         XX_TEST_EXPECT_TRUE(first != nullptr);
         if (first) {
-            const auto ui = agentxx::plugin::ClientIfaces::query(first->hostView()).ui;
+            const auto ui = agentxx::plugin::ClientIfaces::query(first->hostView()).clientUi;
             XX_TEST_EXPECT_TRUE(ui != nullptr && ui->bind_action_handler != nullptr);
             if (ui && ui->bind_action_handler) {
                 auto secSv = agentxx::plugin::PluginStringView::fromCstr("gen_sec");
@@ -3801,7 +3801,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     co_await drainPlugin(mgr, "agentxx_filesystem");
                     XX_TEST_EXPECT_EQ(hits.load(), 1);
                     // 新实例重新绑定后, 新代次点击正常派发
-                    const auto ui2 = agentxx::plugin::ClientIfaces::query(second->hostView()).ui;
+                    const auto ui2 = agentxx::plugin::ClientIfaces::query(second->hostView()).clientUi;
                     XX_TEST_EXPECT_TRUE(ui2 != nullptr && ui2->bind_action_handler != nullptr);
                     if (ui2 && ui2->bind_action_handler) {
                         XX_TEST_EXPECT_EQ(
@@ -4098,9 +4098,9 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             );
             // 控制块视图地址保持稳定; 接口表本身是进程级静态只读, 查询仍可用
             XX_TEST_EXPECT_TRUE(oldHost->vtable != nullptr);
-            auto ui = agentxx::plugin::queryInterface<AgentxxClientUiIface>(
+            auto ui = agentxx::plugin::queryInterface<PluginxxUiIface>(
                 oldHost,
-                AGENTXX_IFACE_CLIENT_UI
+                PLUGINXX_IFACE_UI
             );
             XX_TEST_EXPECT_TRUE(ui != nullptr);
             if (ui) {
@@ -5170,9 +5170,9 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         mgrCap->setUiAdapter(std::make_shared<MockPluginUiAdapter>());
         auto instCap = co_await mgrCap->loadNativeAsync(findExamplePluginPath());
         XX_TEST_EXPECT_TRUE(instCap != nullptr);
-        auto* ifaceUi = agentxx::plugin::queryInterface<AgentxxClientUiIface>(
+        auto* ifaceUi = agentxx::plugin::queryInterface<PluginxxUiIface>(
             instCap->hostView(),
-            AGENTXX_IFACE_CLIENT_UI
+            PLUGINXX_IFACE_UI
         );
         XX_TEST_EXPECT_TRUE(ifaceUi != nullptr);
         if (instCap && ifaceUi) {
@@ -6719,7 +6719,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         auto exInst = co_await mgr->loadNativeAsync(findExamplePluginPath());
         XX_TEST_EXPECT_TRUE(exInst != nullptr);
         if (exInst) {
-            const auto ui     = agentxx::plugin::ClientIfaces::query(exInst->hostView()).ui;
+            const auto ui     = agentxx::plugin::ClientIfaces::query(exInst->hostView()).clientUi;
             auto       exHost = exInst->hostView();
             XX_TEST_EXPECT_TRUE(ui != nullptr && ui->open_overlay != nullptr);
             if (ui && ui->open_overlay) {
@@ -6839,7 +6839,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(decorInst != nullptr);
         if (decorInst) {
             auto       decorHost = decorInst->hostView();
-            const auto ui        = agentxx::plugin::ClientIfaces::query(decorHost).ui;
+            const auto ui        = agentxx::plugin::ClientIfaces::query(decorHost).clientUi;
             XX_TEST_EXPECT_TRUE(ui != nullptr && ui->update_tool_decor != nullptr);
             if (ui && ui->update_tool_decor) {
                 const std::string vol   = "plugin.example_plugin.volume";
@@ -7253,7 +7253,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(sessInst != nullptr);
         if (sessInst) {
             auto       sessHost = sessInst->hostView();
-            const auto ui       = agentxx::plugin::ClientIfaces::query(sessHost).ui;
+            const auto ui       = agentxx::plugin::ClientIfaces::query(sessHost).clientUi;
             const std::string sessPayload = R"JSON({
                 "broadcasts": { "sess": "agentxx.session.id" },
                 "blocks": [ { "kind": "Text", "text": { "var": "sess" } } ]
@@ -7293,7 +7293,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(themeInst != nullptr);
         if (themeInst) {
             auto       themeHost = themeInst->hostView();
-            const auto themeUi   = agentxx::plugin::ClientIfaces::query(themeHost).ui;
+            const auto themeUi   = agentxx::plugin::ClientIfaces::query(themeHost).clientUi;
             const std::string themePayload = R"JSON({
                 "broadcasts": {
                     "model": "agentxx.model.name",

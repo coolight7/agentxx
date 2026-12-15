@@ -27,7 +27,7 @@ Agentxx 插件系统采用 **纯 C ABI + COM 风格接口表查询**：
   核心 vtable (冻结) ── alloc / free / query_interface (IID → 接口表)
                        │
          ┌─────────────┼─────────────┬──────────────┬─────────────┐
-         │ tools       │ session     │ broadcasts   │ scheduler   │  ...18 张 agent + 16 张 client
+         │ tools       │ session     │ broadcasts   │ scheduler   │  ...19 张 agent + 17 张 client
          │ register/   │ 会话上下文  │ publish/     │ sleep/      │  capabilities/
          │ call_tool   │ 与取消      │ subscribe    │ offload     │  plugins/
          └─────────────┘             └──────────────┘             │  config/model/cancel/...
@@ -937,20 +937,22 @@ SDK 侧对应关系: 工具实现体返回 `agentxx::util::ToolResult` 时,
 
 ## 9. Client 侧接口表一览
 
-client 侧共 16 张表: 9 张**框架通用表** (与 agent 侧同一套: log / json /
+client 侧共 17 张表: 9 张**框架通用表** (与 agent 侧同一套: log / json /
 config / plugins / broadcasts / capabilities / scheduler / tasks /
-cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自有表 (`agentxx.client.*`)。
+cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 7 张业务表
+(共享的声明式界面表 `agentxx.ui` 加 `agentxx.client.*` 六张)。
 
 | IID | 版本 | 能力 |
 |-----|------|------|
-| `agentxx_client_ui` | 5 | `register_command/unregister_command`, `show_toast`, `update_tool_decor(tool_call_id, decor_json)`, `bind_action_handler/unbind_action_handler`, `open_overlay/close_overlay`; v3 追加声明式界面 (与共享 UI 表同一形状): `register_ui_item/unregister_ui_item/list_ui_items`, `register_ui_content/unregister_ui_content/push_ui_content/list_ui_contents/update_ui_slot`, `define_ui_slot/undefine_ui_slot/list_ui_slots`; v4 删除工具行回调 `register_tool_renderer/unregister_tool_renderer` (工具行只走 `tool` 插槽的内容); v5 删除状态栏项 / 侧边栏面板 / Info 段落的九个成员与三个句柄类型 (`status` / `panel` / `info` 三处只走插槽上的内容) |
+| `agentxx.ui` | 4 | 声明式界面, 与其它应用共用插件框架的 `PluginxxUiIface`: `register_entry/unregister_entry/list_entries`, `register_content/unregister_content/push_content/list_contents/update_slot`, `define_slot/undefine_slot/list_slots`, `notify` (通知, 等价 toast)。插槽与广播见 §9.6 |
+| `agentxx_client_ui` | 6 | `register_command/unregister_command`, `show_toast`, `update_tool_decor(tool_call_id, decor_json)`, `bind_action_handler/unbind_action_handler`, `open_overlay/close_overlay`; v4 删除工具行回调 `register_tool_renderer/unregister_tool_renderer` (工具行只走 `tool` 插槽的内容); v5 删除状态栏项 / 侧边栏面板 / Info 段落的九个成员与三个句柄类型 (`status` / `panel` / `info` 三处只走插槽上的内容); v6 声明式界面 (声明项 / 内容 / 插件自建插槽) 移到共享表 `agentxx.ui` |
 | `agentxx_client_session` | 2 | `get_client_state` (快照 JSON), `send_user_input`, `request_cancel` |
 | `agentxx_client_wire` | 2 | `send_plugin_data(topic, json)` → 服务端原样发到 agent 总线的同一个主题 (topic 必须是全名 `agentxx.client.plugin.<名字>.<事件>`, 不限定插件名) |
 | `agentxx_client_self` | 2 | `get_own_info/get_plugin_args/get_plugin_config_path` (后者返回 yaml `config` 规范化后的绝对路径) |
 | `agentxx_client_timer` | 2 | 一次性/周期定时器与区域可见性查询 (暂停策略见 §9.5) |
 | `agentxx_client_keybind` | 2 | 全局快捷键注册/注销/列表 (键位规范与优先级见 §9.6) |
 
-**六张表全部是异步操作约定 (v2)**: 成员返回 `PluginxxOperatorHandle*` (**已受理**),
+**七张表全部是异步操作约定 (v2)**: 成员返回 `PluginxxOperatorHandle*` (**已受理**),
 结果经 `cb(ud, status, payload)` 恰好一次交回 (在**插件执行线程**上, client 侧由
 `ClientPluginManager` 首次加载插件时自动起, 见 §15.3); 返回 `NULL` = 未受理 (原因写
 `error_out`)。查询类的结果在 `payload`、句柄类的 `payload` 是进程内地址的十进制文本
@@ -1008,11 +1010,12 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自�
 - client 侧应声明**细粒度能力名** (`agentxx.client.msg_decor` / `...panel` / `...toast`
   等, 各自映射到 ui 表的非空成员), 主程序据此判断插件功能是否可用; 未实现的预留名
   一律视为"主程序不支持" (保守失败)
-- `agentxx_client_ui` (ui 表 IID) 表示**表整体**: 只有覆盖表内全部子能力的主程序才声明
-  它 (TUI); 插件声明表整体等价于"需要全部子能力", 子能力不全的主程序 (CLI) 会按缺失
-  处理 (`optional` 告警 / `require` 跳过加载)。因此只用到工具行内容 / 工具装饰的插件应声明
-  `agentxx.client.msg_decor`, 而不是表整体 —— 否则会被误报为"缺少 agentxx_client_ui,
-  相关功能停用"
+- `agentxx.ui` (声明式界面表 IID) 表示**表整体**: 只有覆盖表内全部子能力的主程序才声明
+  它 (TUI); 插件声明表整体等价于"需要全部子能力", 子能力不全的主程序 (CLI) 不声明,
+  按缺失处理 (`optional` 告警 / `require` 跳过加载)。只用到工具行内容 / 工具装饰的插件
+  应声明 `agentxx.client.msg_decor`, 不要声明整张表
+- `agentxx_client_ui` 从 v6 起只剩命令 / toast / 工具装饰 / 动作回调 / overlay;
+  声明式界面 (声明项 / 内容 / 插件自建插槽) 在 `agentxx.ui` 上
 - 展示扩展表另有细粒度能力名用于"组件集合"判断 (与表成员无关, 只作能力协商用):
   `agentxx.client.components` = 主程序能渲染 `agentxx.ui.item` 全部组件 (含表格/树/图表/
   容器), `agentxx.client.form` = 主程序支持插件表单 (控件 + 提交回传),
@@ -1028,7 +1031,7 @@ cancel) + 1 张**网络表** `agentxx_plugin_net` (两侧都提供) + 6 张自�
 
 ### 9.1 客户端 UI 组件描述（界面描述层 `cxx_pluginxx_ui`）
 
-状态栏 / 面板 / Info 段落的内容 (`push_ui_content` / 生成结果)、工具行内容、工具装饰 (`update_tool_decor`)、
+状态栏 / 面板 / Info 段落的内容 (`push_content` / 生成结果)、工具行内容、工具装饰 (`update_tool_decor`)、
 自定义 overlay (`open_overlay(CUSTOM)` 的 payload) 与中断描述的
 内容块都使用同一套组件描述：**界面描述层 `cxx_pluginxx_ui`**（命名空间 `pluginxx::ui`，
 本项目里也可写 `agentxx::ui`）。文档形态是 `{title, blocks:[…]}` 或裸块数组
@@ -1459,7 +1462,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
      `tool_call_id` 无限增长。
    - `toolDecors` (实例级装饰) 是纯主程序数据, 仍在 UI 线程直接读 (取 summary / items 两部分)。
 
-### 9.6 声明式界面：声明项 + 内容 (`agentxx.client.ui` v5)
+### 9.6 声明式界面：声明项 + 内容 (`agentxx.ui` v4)
 
 与 agent 侧同一套规则（`pluginxx/api/ui.h` + `pluginxx/host/ui_content.h`），差在插槽与广播：
 
@@ -1467,7 +1470,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
   - `status` (`agentxx.client.status`)：状态栏项；声明项的 `data_json` = `{"align":0|1,"order":n}`
   - `panel` (`agentxx.client.panel`)：侧边栏面板；`data_json` = `{"title":"…"}`
   - `info` (`agentxx.client.info`)：Info 栏段落；`data_json` = `{"title":"…"}`
-  - 插件也可以自己声明插槽（`define_ui_slot`，id 必须是 `plugin.<自己>.ui.<名字>`，kind 仅 `insert` / `replace`），
+  - 插件也可以自己声明插槽（`define_slot`，id 必须是 `plugin.<自己>.ui.<名字>`，kind 仅 `insert` / `replace`），
     别家插件就能往里放内容
 - **广播**：内置三条 `agentxx.session.id`（当前会话 id 字符串）、
   `agentxx.client.state`（`{"sessionId","connState","startupProgress"}`）与
@@ -1478,12 +1481,13 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
   - 文档里 `broadcasts`：**绑定用名字**，值变化只触发重算与重画，不重新生成。
   - 生成上下文总有作用域三段：`args`（工具行的调用数据在 `args.tool`）、`values`（完整 id → 值，
     包含 `scope:agentxx.surface/id/slot/title/order/part`）、`data`（插件给的常量数据）。
-- **表成员**（v3 追加，均在 `agentxx.client.ui` 末尾）：`register_ui_item` / `unregister_ui_item` /
-  `list_ui_items`、`register_ui_content` / `unregister_ui_content` / `push_ui_content` / `list_ui_contents` /
-  `update_ui_slot`、`define_ui_slot` / `undefine_ui_slot` / `list_ui_slots`
+- **表成员**（共享表 `agentxx.ui`, 即 `pluginxx/api/ui.h` 的 `PluginxxUiIface`）：
+  `register_entry` / `unregister_entry` / `list_entries`、
+  `register_content` / `unregister_content` / `push_content` / `list_contents` / `update_slot`、
+  `define_slot` / `undefine_slot` / `list_slots`、`notify`（提示，等价 toast）
 - **生成函数是异步操作约定**：可以当场 `notify`，也可以稍后再交回；主程序把它投到**插件执行线程**上跑，
   界面**不等**它 —— 上一次的内容一直用着，结果到了再重画；失败保留上一份内容（只推进 `rev` 并记一条警告）。
-  所以生成函数里不要做耗时操作：先给一份占位内容，数据到了再 `update_ui_slot` / `push_ui_content`。
+  所以生成函数里不要做耗时操作：先给一份占位内容，数据到了再 `update_slot` / `push_content`。
 - **界面线程只读快照**（`ClientPluginManager::uiContentSnapshot()`）：渲染永远不跑插件代码，也没有同步等待。
   停用 / 卸载时声明项、内容与自建插槽一起撤销（重新启用时由插件 `start` 事务重新登记）。
 - **插件侧怎么写**（C++ 用 kit）：

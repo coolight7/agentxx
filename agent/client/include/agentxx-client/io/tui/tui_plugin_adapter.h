@@ -35,6 +35,8 @@ public:
             // (下方逐个声明), 因此同时声明表整体 —— 清单里按表名声明依赖的插件
             // 视为已满足; 子能力不全的主程序 (cli) 不声明本项
             std::string{pi::ClientUi},
+            // 声明式界面表 (`agentxx.ui`): 声明项 / 内容 / 插件自建插槽
+            std::string{pi::ClientDeclarativeUi},
             std::string{pi::ClientToast},
             std::string{pi::ClientCommand},
             // 工具消息装饰与工具行内容 (ui 表 update_tool_decor 与

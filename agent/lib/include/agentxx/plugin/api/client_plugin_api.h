@@ -21,8 +21,9 @@
 /// ════════════════════════════════════════════════════════════════════
 /// - 插件框架的通用部分 (与主程序业务无关): `pluginxx/api/abi.h` / `pluginxx/api/tables.h`
 ///   (本头已包含, client 插件只需包含本头即可拿到通用 ABI 声明)
-/// - **本头只声明 client 业务表**: 展示界面扩展 (agentxx.client.ui)、
-///   会话与输入 (agentxx.client.session)、跨端数据 (agentxx.client.wire)、
+/// - **本头只声明 client 业务表**: 客户端自有界面能力 (agentxx.client.ui: 命令 / toast /
+///   工具装饰 / 动作回调 / overlay)、声明式界面 (agentxx.ui, 即共享库的
+///   `PluginxxUiIface`)、会话与输入 (agentxx.client.session)、跨端数据 (agentxx.client.wire)、
 ///   自身元信息 (agentxx.client.self)、定时器 (agentxx.client.timer)、
 ///   全局快捷键 (agentxx.client.keybind); client 侧事件走广播频道
 ///   (见 `agentxx/plugin/api/agentxx_broadcast_ids.h`)
@@ -204,6 +205,21 @@ typedef struct AgentxxOverlaySpec {
 /// CUSTOM overlay 内按钮归属 (owner_id 固定值, 走实例级 fallback 派发)
 #define AGENTXX_CLIENT_OVERLAY_OWNER "__overlay"
 
+/* ==================== 接口表: 声明式界面 (agentxx.ui, 共享表) ==================== */
+
+/// 声明式界面 (`agentxx.ui`): 声明项 / 内容 / 插件自建插槽 / 通知
+///
+/// 这张表就是插件框架的 `PluginxxUiIface`（`pluginxx/api/ui.h`）: 与 agentxx 以外
+/// 的应用同一份 C 结构，同一个 IID 拼法（`PLUGINXX_APP_ID("ui")`）。声明式界面的
+/// 成员一起从前面的 `agentxx.client.ui` 表里移出来了（那边从 v6 起只有命令、toast、
+/// 工具装饰、动作回调与 overlay）。
+#define AGENTXX_IFACE_UI                PLUGINXX_IFACE_UI
+#define AGENTXX_IFACE_UI_VERSION        PLUGINXX_IFACE_UI_VERSION
+#define AGENTXX_IFACE_UI_MIN_VERSION    PLUGINXX_IFACE_UI_MIN_VERSION
+#define AGENTXX_IFACE_UI_BASELINE_SIZE  PLUGINXX_IFACE_UI_BASELINE_SIZE
+/// 声明式界面表的 C 类型（共享库同名类型的别名，插件侧只需要用其中一个）
+typedef PluginxxUiIface AgentxxUiIface;
+
 /* ==================== 接口表: 展示/命令/toast (agentxx.client.ui) ==================== */
 
 #define AGENTXX_IFACE_CLIENT_UI             AGENTXX_TABLE_ID("client_ui")
@@ -212,9 +228,11 @@ typedef struct AgentxxOverlaySpec {
 /* v4: 删掉工具行回调 (register_tool_renderer / unregister_tool_renderer): 工具行只走
  *     `agentxx.client.tool` 上的声明项 + 内容, 不保留回调注册
  * v5: 删掉状态栏项 / 侧边栏面板 / Info 栏段落的九个成员 (register/update/unregister):
- *     三处都只走 `agentxx.client.status|panel|info` 上的声明项 + 内容 */
-#define AGENTXX_IFACE_CLIENT_UI_VERSION     5 /* 追加成员 / 语义变化 -> +1 */
-#define AGENTXX_IFACE_CLIENT_UI_MIN_VERSION 5 /* 只在破坏性改动时 +1 (优先换 IID) */
+ *     三处都只走 `agentxx.client.status|panel|info` 上的声明项 + 内容
+ * v6: 声明式界面的十一个成员移到共享表 `agentxx.ui` (`PluginxxUiIface`):
+ *     本表只剩命令 / toast / 工具装饰 / 动作回调 / overlay */
+#define AGENTXX_IFACE_CLIENT_UI_VERSION     6 /* 追加成员 / 语义变化 -> +1 */
+#define AGENTXX_IFACE_CLIENT_UI_MIN_VERSION 6 /* 只在破坏性改动时 +1 (优先换 IID) */
 /* 基线: 重置时 = 完整布局; 以后追加成员保持不变 (改为 offsetof(第一个追加成员)) */
 #define AGENTXX_IFACE_CLIENT_UI_BASELINE_SIZE sizeof(AgentxxClientUiIface)
 
@@ -341,117 +359,9 @@ typedef struct AgentxxClientUiIface {
         PluginxxString*          error_out
     );
 
-    /* ---- 声明式界面: 声明项 (只带数据, 外观由主程序决定) ---- */
-    ///
-    /// 客户端的插槽是固定几个, 插件用短名写:
-    /// - `status` (`agentxx.client.status`): 状态栏项; `data_json` = {"align":0|1,"order":n}
-    /// - `panel` (`agentxx.client.panel`): 侧边栏面板; `data_json` = {"title":"..."}
-    /// - `info` (`agentxx.client.info`): Info 栏段落; `data_json` = {"title":"..."}
-    ///
-    /// 声明项只说"有这个位置", 画什么用 [register_ui_content] 注册的内容; 内容 id 就是
-    /// 声明项的 id。声明项与内容都跟着插件实例走 (禁用到禁用、卸载即撤销).
-    PluginxxOperatorHandle*(PLUGINXX_CALL* register_ui_item)(
-        const PluginxxHost*        host,
-        const PluginxxUiEntrySpec* spec,
-        PluginxxOperatorCallback   cb,
-        void*                      ud,
-        PluginxxString*            error_out
-    );
-    /// 注销声明项 (`item_id` 可短名; 不存在按失败交回)
-    PluginxxOperatorHandle*(PLUGINXX_CALL* unregister_ui_item)(
-        const PluginxxHost*       host,
-        const PluginxxStringView* item_id,
-        PluginxxOperatorCallback  cb,
-        void*                     ud,
-        PluginxxString*           error_out
-    );
-    /// 列出本插件注册的声明项 (JSON 数组, 经完成回调 payload 交回)
-    PluginxxOperatorHandle*(PLUGINXX_CALL* list_ui_items)(
-        const PluginxxHost*      host,
-        PluginxxOperatorCallback cb,
-        void*                    ud,
-        PluginxxString*          error_out
-    );
+    /* 声明式界面（声明项 / 内容 / 插件自建插槽）在共享表 `agentxx.ui` 上:
+     * 成员与 `PluginxxUiIface`（`pluginxx/api/ui.h`）一致，插槽说明见那张表。 */
 
-    /* ---- 声明式界面: 内容 ---- */
-    /// 注册 / 替换一份内容
-    ///
-    /// - `slot` 同上 (`status` / `panel` / `info`), 也可以是插件自己声明的
-    ///   `plugin.<自己>.ui.<名字>`;
-    /// - `id` 是这份内容的短名, 同一 (插槽, 短名) 重复注册即替换;
-    /// - `deps_json` 列出要订阅的变量 (`["agentxx.client.state", ...]`), 生成函数拿到的
-    ///   上下文只含这些变量的当前值;
-    /// - `generate` 是异步操作约定: 可以当场 `notify`, 也可以稍后再交回; 主程序**不等**
-    ///   它 —— 界面先用上一份内容, 结果到了再重画;
-    /// - 内容 JSON 是界面描述层的文档 (`{title, blocks}` 或一棵块), 主程序按自身能力
-    ///   降级渲染, 未支持的块走 fallback。
-    PluginxxOperatorHandle*(PLUGINXX_CALL* register_ui_content)(
-        const PluginxxHost*          host,
-        const PluginxxUiContentSpec* spec,
-        PluginxxOperatorCallback     cb,
-        void*                        ud,
-        PluginxxString*              error_out
-    );
-    /// 注销一份内容 (`id` 可短名或全名; 不存在按失败交回)
-    PluginxxOperatorHandle*(PLUGINXX_CALL* unregister_ui_content)(
-        const PluginxxHost*       host,
-        const PluginxxStringView* id,
-        PluginxxOperatorCallback  cb,
-        void*                     ud,
-        PluginxxString*           error_out
-    );
-    /// 主动推一份内容, 不等主程序来问: `content_json` = {"json":…,"data":…}
-    PluginxxOperatorHandle*(PLUGINXX_CALL* push_ui_content)(
-        const PluginxxHost*       host,
-        const PluginxxStringView* id,
-        const PluginxxStringView* content_json,
-        PluginxxOperatorCallback  cb,
-        void*                     ud,
-        PluginxxString*           error_out
-    );
-    /// 列出本插件注册的内容 (JSON 数组: slot / id / deps / order / rev)
-    PluginxxOperatorHandle*(PLUGINXX_CALL* list_ui_contents)(
-        const PluginxxHost*      host,
-        PluginxxOperatorCallback cb,
-        void*                    ud,
-        PluginxxString*          error_out
-    );
-    /// 按当前变量重新生成 (`slot` 可短名; `ids_json` 空 = 该插槽上本插件的全部内容)
-    /// - 插槽没挂界面时也能用 (先备好内容, 打开时可以直接绘制)
-    PluginxxOperatorHandle*(PLUGINXX_CALL* update_ui_slot)(
-        const PluginxxHost*       host,
-        const PluginxxStringView* slot,
-        const PluginxxStringView* ids_json,
-        PluginxxOperatorCallback  cb,
-        void*                     ud,
-        PluginxxString*           error_out
-    );
-
-    /* ---- 声明式界面: 插件自建插槽 ---- */
-    /// 声明一个插槽 (`id` 必须是 `plugin.<自己>.ui.<名字>`, kind 只能是 insert / replace)
-    /// - 别的插件可以往这个插槽里放内容, 自己也可以放
-    PluginxxOperatorHandle*(PLUGINXX_CALL* define_ui_slot)(
-        const PluginxxHost*       host,
-        const PluginxxUiSlotSpec* spec,
-        PluginxxOperatorCallback  cb,
-        void*                     ud,
-        PluginxxString*           error_out
-    );
-    /// 撤销自己声明的插槽 (挂在该插槽上的内容一起失效)
-    PluginxxOperatorHandle*(PLUGINXX_CALL* undefine_ui_slot)(
-        const PluginxxHost*       host,
-        const PluginxxStringView* slot,
-        PluginxxOperatorCallback  cb,
-        void*                     ud,
-        PluginxxString*           error_out
-    );
-    /// 列出插槽表 (主程序保留的 + 插件声明的)
-    PluginxxOperatorHandle*(PLUGINXX_CALL* list_ui_slots)(
-        const PluginxxHost*      host,
-        PluginxxOperatorCallback cb,
-        void*                    ud,
-        PluginxxString*          error_out
-    );
 } AgentxxClientUiIface;
 
 /* ==================== 接口表: 会话上下文与操作 (agentxx.client.session) ==================== */

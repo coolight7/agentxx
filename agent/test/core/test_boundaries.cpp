@@ -454,11 +454,13 @@ void checkTuiBlockNames(const fs::path& root, Violations& v) {
 ///   - 通用表 (`pluginxx.*`, 由插件框架声明): 数量 + 唯一 + 前缀;
 ///   - agent 业务表 (`agentxx.agent.*`): 数量 + 唯一 + 前缀;
 ///   - client 侧表 (`agentxx.client.*`): 数量 + 唯一 + 前缀;
-/// 同时要求 17 张 agent/client 业务表名都写进 `docs/zh-cn/design/plugins.md`
-/// (文档漏写新表等于插件作者查不到 IID)。
+/// 同时要求 16 张 agent/client 业务表名都写进 `docs/zh-cn/design/plugins.md`
+/// (文档漏写新表等于插件作者查不到 IID)。共享的声明式界面表 (`agentxx.ui`) 的 IID
+/// 来自 `PLUGINXX_APP_ID("ui")`，不是字面量，也不在本规则的扫描范围内；它照样要写进文档。
 ///
 /// 数量约定: 9 张通用表 + 10 张 agent 业务表 = 19 (与 `PluginManager::kInterfaceTableCount`
 /// 一致); 6 张 client 自有表 (ui / session / wire / self / timer / keybind)。
+/// 声明式界面 (`agentxx.ui`) 用共享库的 `PluginxxUiIface`，在数量常量里单算一张。
 void checkInterfaceTableNames(const fs::path& root, Violations& v) {
     const auto genericHeader
         = root / "third_party" / "cxx_pluginxx" / "include" / "pluginxx" / "api" / "tables.h";
@@ -824,7 +826,7 @@ void checkInterfaceTableLayout(const fs::path& root, Violations& v) {
         {"AgentxxClientSessionIface",     "get_client_state|send_user_input|request_cancel"                                                                                                                                                                                                                                                                                   },
         {"AgentxxClientTimerIface",       "set_timer|cancel_timer|is_visible"                                                                                                                                                                                                                                                                                                 },
         {"AgentxxClientUiIface",
-         "register_command|unregister_command|show_toast|update_tool_decor|bind_action_handler|unbind_action_handler|open_overlay|close_overlay|register_ui_item|unregister_ui_item|list_ui_items|register_ui_content|unregister_ui_content|push_ui_content|list_ui_contents|update_ui_slot|define_ui_slot|undefine_ui_slot|list_ui_slots"
+         "register_command|unregister_command|show_toast|update_tool_decor|bind_action_handler|unbind_action_handler|open_overlay|close_overlay"
         },
         {"AgentxxClientWireIface",        "send_plugin_data"                                                                                                                                                                                                                                                                                                                  },
         {"AgentxxPluginControlIface",     "register_command|unregister_command|call_command"                                                                                                                                                                                                                                                                    },
@@ -1478,16 +1480,16 @@ void checkInterfaceTableCount(const fs::path& root, Violations& v) {
     const size_t agentCount  = agentxx::plugin::PluginManager::kInterfaceTableCount;
     const size_t clientCount = agentxx::plugin::ClientPluginManager::kInterfaceTableCount;
 
-    // 数量本身: 9 张通用表 + 10 张 agent 业务表 / 10 张通用表 + 6 张 client 自有表
+    // 数量本身: 9 张通用表 + 10 张 agent 业务表 / 10 张通用表 + 7 张 client 业务表
     if (agentCount != 19) {
         v.push_back(
             "PluginManager::kInterfaceTableCount 应为 19 (9 通用 + 10 业务), 实际 "
             + std::to_string(agentCount)
         );
     }
-    if (clientCount != 16) {
+    if (clientCount != 17) {
         v.push_back(
-            "ClientPluginManager::kInterfaceTableCount 应为 16 (10 通用 + 6 自有), 实际 "
+            "ClientPluginManager::kInterfaceTableCount 应为 17 (10 通用 + 7 业务), 实际 "
             + std::to_string(clientCount)
         );
     }

@@ -1296,7 +1296,7 @@ extern "C" PLUGINXX_EXPORT void PLUGINXX_CALL agentxx_client_plugin_create(
         err,
         "agentxx_planning",
         [](ClientCtx& ctx) -> std::string {
-            ctx.ui = ctx.iface.ui;
+            ctx.ui = ctx.iface.clientUi;
             return {};
         },
         [](ClientCtx& c, const PluginxxOperatorNotify* n, PluginxxString* e) {

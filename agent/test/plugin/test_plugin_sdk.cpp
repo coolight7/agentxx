@@ -295,6 +295,24 @@ PluginxxOperatorHandle* PLUGINXX_CALL fakeOpenOverlay(
     return fakeAcceptedHandle();
 }
 
+/// 伪声明式界面表 (`agentxx.ui`, 共享库的 `PluginxxUiIface`): 本模块只用内容推送
+const PluginxxUiIface g_fakeUi = {
+    /* version */ PLUGINXX_IFACE_UI_VERSION,
+    /* struct_size */ sizeof(PluginxxUiIface),
+    /* register_entry */ nullptr,
+    /* unregister_entry */ nullptr,
+    /* list_entries */ nullptr,
+    /* register_content */ nullptr,
+    /* unregister_content */ nullptr,
+    /* push_content */ fakePushContent,
+    /* list_contents */ nullptr,
+    /* update_slot */ nullptr,
+    /* define_slot */ nullptr,
+    /* undefine_slot */ nullptr,
+    /* list_slots */ nullptr,
+    /* notify */ nullptr,
+};
+
 /// 伪 client UI 表 (只填本模块用到的成员; 其余为 NULL = 该子能力不支持)
 const AgentxxClientUiIface g_fakeClientUi = {
     /* version */ AGENTXX_IFACE_CLIENT_UI_VERSION,
@@ -307,17 +325,6 @@ const AgentxxClientUiIface g_fakeClientUi = {
     /* unbind_action_handler */ nullptr,
     /* open_overlay */ fakeOpenOverlay,
     /* close_overlay */ nullptr,
-    /* register_ui_item */ nullptr,
-    /* unregister_ui_item */ nullptr,
-    /* list_ui_items */ nullptr,
-    /* register_ui_content */ nullptr,
-    /* unregister_ui_content */ nullptr,
-    /* push_ui_content */ fakePushContent,
-    /* list_ui_contents */ nullptr,
-    /* update_ui_slot */ nullptr,
-    /* define_ui_slot */ nullptr,
-    /* undefine_ui_slot */ nullptr,
-    /* list_ui_slots */ nullptr,
 };
 
 /// 伪主程序的定时器登记: 记录到期回调, 由 [runDriver] 在到期后触发
@@ -454,6 +461,9 @@ const void* PLUGINXX_CALL fakeQueryInterface(const PluginxxHost*, const Pluginxx
     if (name == AGENTXX_IFACE_CLIENT_UI) {
         return &g_fakeClientUi;
     }
+    if (name == PLUGINXX_IFACE_UI) {
+        return &g_fakeUi;
+    }
     return nullptr;
 }
 
@@ -466,7 +476,8 @@ const void* PLUGINXX_CALL
         return nullptr;
     }
     const std::string_view name{iid->data, static_cast<size_t>(iid->size)};
-    if (name == AGENTXX_IFACE_CLIENT_UI || name == AGENTXX_IFACE_CLIENT_SESSION
+    if (name == AGENTXX_IFACE_CLIENT_UI || name == PLUGINXX_IFACE_UI
+        || name == AGENTXX_IFACE_CLIENT_SESSION
         || name == AGENTXX_IFACE_CLIENT_WIRE || name == AGENTXX_IFACE_CLIENT_SELF
         || name == AGENTXX_IFACE_CLIENT_TIMER || name == AGENTXX_IFACE_CLIENT_KEYBIND
         || name == PLUGINXX_IFACE_LOG || name == PLUGINXX_IFACE_JSON
@@ -1095,7 +1106,8 @@ TestResult testPluginSdk() {
         ClientPluginBase client;
         client.host  = &host;
         client.iface = ClientIfaces::query(&host);
-        XX_TEST_EXPECT_TRUE(client.iface.ui == &g_fakeClientUi);
+        XX_TEST_EXPECT_TRUE(client.iface.ui == &g_fakeUi);
+        XX_TEST_EXPECT_TRUE(client.iface.clientUi == &g_fakeClientUi);
 
         // 一份内容: 声明项 (位置/标题) 由主程序另存, 这里只验证内容文档的提交
         auto publishPanel = [&](std::vector<pluginxx::ui::Item> items) {
@@ -1103,11 +1115,11 @@ TestResult testPluginSdk() {
             spec.slot  = "panel";
             spec.id    = "demo";
             spec.title = "Demo";
-            agentxx::plugin::Content content{&host, &g_fakeClientUi, spec};
+            agentxx::plugin::Content content{&host, &g_fakeUi, spec};
             return content.publish(ClientPluginBase::blocksJson(items));
         };
 
-        // 1) 组件项 → 内容文档 → push_ui_content
+        // 1) 组件项 → 内容文档 → push_content
         g_clientUiCapture = ClientUiCapture{};
         {
             std::vector<pluginxx::ui::Item> items;

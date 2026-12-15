@@ -15,7 +15,7 @@
 ///    服务多种主程序是预期情况); 声明了本侧接口却缺对应入口符号 → 明确报错;
 /// 3. 决策层: 插件 entry 内经 query_interface 判空 / EVT_READY 与
 ///    get_client_state 的 "interfaces" 字符串数组自行决定启用哪些功能;
-///    展示类子能力经 "agentxx.client.ui" 接口表访问 (表内不支持项为 NULL
+///    声明式界面经 "agentxx.ui" 接口表访问；命令 / toast / 装饰 / overlay 经 "agentxx.client.ui" (表内不支持项为 NULL
 ///    函数指针)
 ///
 /// 命名规范: "agentxx." 为本项目内置接口的保留命名空间, 第三方插件不得使用
@@ -62,7 +62,7 @@ namespace plugin {
 ///    服务多种主程序是预期情况); 声明了本侧接口却缺对应入口符号 → 明确报错;
 /// 3. 决策层: 插件 entry 内经 query_interface 判空 / EVT_READY 与
 ///    get_client_state 的 "interfaces" 字符串数组自行决定启用哪些功能;
-///    展示类子能力经 "agentxx.client.ui" 接口表访问 (表内不支持项为 NULL
+///    声明式界面经 "agentxx.ui" 接口表访问；命令 / toast / 装饰 / overlay 经 "agentxx.client.ui" (表内不支持项为 NULL
 ///    函数指针)
 ///
 /// 命名规范: "agentxx." 为本项目内置接口的保留命名空间, 第三方插件不得使用
@@ -103,12 +103,16 @@ inline constexpr std::string_view AgentModel        = AGENTXX_PLUGIN_IFACE_AGENT
 inline constexpr std::string_view AgentCancel  = PLUGINXX_IFACE_CANCEL;
 inline constexpr std::string_view AgentTasks   = PLUGINXX_IFACE_TASKS;
 
-/// ---- client 侧: 接口表名 + 细粒度能力名 (映射到 agentxx.client.ui 表的非空成员) ----
-/// 展示扩展表整体: 声明它等价于"需要 ui 表内全部子能力", 只有覆盖全部子能力的
-/// 主程序才会声明本项 (tui; cli 只有 toast/command 故不声明)。插件应优先按下方的
-/// 细粒度能力名精确声明自己实际使用的子能力 —— 声明表整体会让"主程序缺某子能力"
-/// 变成"整个插件不可加载/告警"
+/// ---- client 侧: 接口表名 + 细粒度能力名 (映射到 `agentxx.client.ui` 表的非空成员) ----
+/// 客户端自有界面能力表整体 (`agentxx.client.ui`: 命令 / toast / 工具装饰 / 动作回调 /
+/// overlay): 声明它等价于"需要这些子能力全部"; 只有覆盖全部子能力的主程序才会声明本项
+/// (tui; cli 只有 toast/command 故不声明)。插件应优先按下方的细粒度能力名精确声明自己
+/// 实际使用的子能力 —— 声明表整体会让"主程序缺某子能力"变成"整个插件不可加载/告警"
 inline constexpr std::string_view ClientUi         = AGENTXX_IFACE_CLIENT_UI;
+/// 声明式界面表 (`agentxx.ui`, 共享库的 `PluginxxUiIface` 原样):
+/// 声明项 / 内容 / 插件自建插槽 / 通知。能渲染插件声明的界面的主程序才声明本项;
+/// 具体某个插槽能不能画, 看 `get_client_state()` 的 `ui.slots`
+inline constexpr std::string_view ClientDeclarativeUi = PLUGINXX_IFACE_UI;
 /// 客户端广播: 插件端的客户端事件与跨端插件数据都走 `<应用名>.broadcasts`
 inline constexpr std::string_view ClientBroadcasts = PLUGINXX_IFACE_BROADCASTS;
 /// 客户端网络: 与 agent 侧同一个 `PluginNetService`

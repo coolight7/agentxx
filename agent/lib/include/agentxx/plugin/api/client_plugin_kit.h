@@ -23,7 +23,10 @@ namespace plugin {
 /// coroutine/tasks/cancel/capabilities), 另加 client 自有表
 /// (`agentxx.client.*`: ui/session/wire/self/timer/keybind) 与网络表 (`agentxx.net`)。
 struct ClientIfaces {
-    const AgentxxClientUiIface*      ui      = nullptr; ///< "agentxx.client.ui"
+    /// 声明式界面 (`agentxx.ui`, 共享库的 `PluginxxUiIface`): 声明项 / 内容 / 插件自建插槽 / 通知
+    const PluginxxUiIface*            ui       = nullptr;
+    /// 客户端自有界面能力 (`agentxx.client.ui`): 命令 / toast / 工具装饰 / 动作回调 / overlay
+    const AgentxxClientUiIface*       clientUi = nullptr;
     const AgentxxClientSessionIface* session = nullptr; ///< "agentxx.client.session"
     const AgentxxClientWireIface*    wire    = nullptr; ///< "agentxx.client.wire"
     const AgentxxClientSelfIface*    self    = nullptr; ///< "agentxx.client.self"
@@ -58,7 +61,8 @@ struct ClientIfaces {
         if (!host || !host->vtable || !host->vtable->query_interface) {
             return f;
         }
-        f.ui      = queryInterface<AgentxxClientUiIface>(host, AGENTXX_IFACE_CLIENT_UI);
+        f.ui       = queryInterface<PluginxxUiIface>(host, AGENTXX_IFACE_UI);
+        f.clientUi = queryInterface<AgentxxClientUiIface>(host, AGENTXX_IFACE_CLIENT_UI);
         f.session = queryInterface<AgentxxClientSessionIface>(host, AGENTXX_IFACE_CLIENT_SESSION);
         f.wire    = queryInterface<AgentxxClientWireIface>(host, AGENTXX_IFACE_CLIENT_WIRE);
         f.self    = queryInterface<AgentxxClientSelfIface>(host, AGENTXX_IFACE_CLIENT_SELF);
@@ -203,7 +207,7 @@ inline asio::awaitable<bool> clientSubmitContentAsync(
     void*               userData
 ) {
     const auto* ui = ctx.iface.ui;
-    if (!ctx.host || !ui || !ui->register_ui_item || !ui->register_ui_content) {
+    if (!ctx.host || !ui || !ui->register_entry || !ui->register_content) {
         co_return false;
     }
     if (slot.empty() || id.empty() || generate == nullptr) {
@@ -223,7 +227,7 @@ inline asio::awaitable<bool> clientSubmitContentAsync(
     auto entryResult  = co_await clientTableAwaitAsync(
         ctx,
         [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-            return ui->register_ui_item(ctx.host, &entry, cb, ud, err);
+            return ui->register_entry(ctx.host, &entry, cb, ud, err);
         }
     );
     if (!entryResult.ok()) {
@@ -245,13 +249,13 @@ inline asio::awaitable<bool> clientSubmitContentAsync(
     auto contentResult  = co_await clientTableAwaitAsync(
         ctx,
         [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-            return ui->register_ui_content(ctx.host, &content, cb, ud, err);
+            return ui->register_content(ctx.host, &content, cb, ud, err);
         }
     );
     if (!contentResult.ok()) {
         // 内容没注册上就撤销声明项, 不留一个画不出来的位置
         PluginxxString err{nullptr, 0};
-        ui->unregister_ui_item(ctx.host, &idSv, nullptr, nullptr, &err);
+        ui->unregister_entry(ctx.host, &idSv, nullptr, nullptr, &err);
         if (err.data != nullptr) {
             PluginString::free(ctx.host, &err);
         }
@@ -379,7 +383,7 @@ inline asio::awaitable<bool> clientRegisterCommandAsync(
     AgentxxClientCommandExecuteFn execute,
     void*                         commandData
 ) {
-    const auto* ui = ctx.iface.ui;
+    const auto* ui = ctx.iface.clientUi;
     if (!ctx.host || !ui || !ui->register_command || name.empty() || !execute) {
         co_return false;
     }
@@ -667,19 +671,19 @@ inline asio::awaitable<std::shared_ptr<ToolRow>> clientRegisterToolRowAsync(
 ///
 /// 提交即返回: 从任何线程都能调 (包括广播回调与网络线程)。
 inline int32_t clientPushContent(
-    const PluginxxHost*         host,
-    const AgentxxClientUiIface* ui,
+    const PluginxxHost*     host,
+    const PluginxxUiIface*  ui,
     std::string_view            id,
     std::string_view            documentJson
 ) {
-    if (!host || !ui || !ui->push_ui_content || id.empty() || documentJson.empty()) {
+    if (!host || !ui || !ui->push_content || id.empty() || documentJson.empty()) {
         return AGENTXX_RESULT_ERR_UNSUPPORTED;
     }
     const auto iface = ClientIfaces::query(host);
     auto       idSv  = PluginStringView::from(id.data(), id.size());
     auto       docSv = PluginStringView::from(documentJson.data(), documentJson.size());
     clientTableCall(host, iface, [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-        return ui->push_ui_content(host, &idSv, &docSv, cb, ud, err);
+        return ui->push_content(host, &idSv, &docSv, cb, ud, err);
     });
     return AGENTXX_RESULT_OK;
 }
@@ -687,11 +691,11 @@ inline int32_t clientPushContent(
 /// 让主程序按当前变量重新生成 ([ids] 为空 = 该插槽上本插件的全部内容)
 inline int32_t clientRefreshContent(
     const PluginxxHost*             host,
-    const AgentxxClientUiIface*     ui,
+    const PluginxxUiIface*          ui,
     std::string_view                slot,
     const std::vector<std::string>& ids = {}
 ) {
-    if (!host || !ui || !ui->update_ui_slot || slot.empty()) {
+    if (!host || !ui || !ui->update_slot || slot.empty()) {
         return AGENTXX_RESULT_ERR_UNSUPPORTED;
     }
     const auto        iface   = ClientIfaces::query(host);
@@ -699,7 +703,7 @@ inline int32_t clientRefreshContent(
     const std::string idsJson = detail::depsJsonOf(ids);
     auto              idsSv   = PluginStringView::from(idsJson);
     clientTableCall(host, iface, [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-        return ui->update_ui_slot(host, &slotSv, &idsSv, cb, ud, err);
+        return ui->update_slot(host, &slotSv, &idsSv, cb, ud, err);
     });
     return AGENTXX_RESULT_OK;
 }
@@ -733,7 +737,7 @@ struct ContentSpec {
 /// 插件实例持它到卸载: 生成函数的状态在它身上, 提前释放会让主程序调到已销毁的对象。
 class Content {
 public:
-    Content(const PluginxxHost* host, const AgentxxClientUiIface* ui, ContentSpec spec) :
+    Content(const PluginxxHost* host, const PluginxxUiIface* ui, ContentSpec spec) :
         host_(host),
         ui_(ui),
         spec_(std::move(spec)) {}
@@ -834,7 +838,7 @@ public:
 
 private:
     const PluginxxHost*         host_ = nullptr;
-    const AgentxxClientUiIface* ui_   = nullptr;
+    const PluginxxUiIface*      ui_   = nullptr;
     ContentSpec                 spec_;
     mutable std::mutex          mtx_;
     std::string                 snapshot_;
@@ -1148,11 +1152,11 @@ public:
 
     /// 显示 toast (只提交, 不等结果)
     void showToast(std::string_view text, int32_t level = 0) const {
-        if (!host || !iface.ui || !iface.ui->show_toast) {
+        if (!host || !iface.clientUi || !iface.clientUi->show_toast) {
             return;
         }
         auto sv = PluginStringView::from(text.data(), text.size());
-        iface.ui->show_toast(host, &sv, level, nullptr, nullptr, nullptr);
+        iface.clientUi->show_toast(host, &sv, level, nullptr, nullptr, nullptr);
     }
 
     /// 代发用户消息 (**协程形态**); 返回是否已受理
@@ -1239,7 +1243,7 @@ public:
         std::string_view payload,
         std::string_view optionsJson = {}
     ) const {
-        if (!host || !iface.ui || !iface.ui->open_overlay) {
+        if (!host || !iface.clientUi || !iface.clientUi->open_overlay) {
             return AGENTXX_RESULT_ERR_UNSUPPORTED;
         }
         AgentxxOverlaySpec spec{};
@@ -1250,7 +1254,7 @@ public:
         spec.payload      = PluginStringView::from(payload.data(), payload.size());
         spec.options_json = PluginStringView::from(optionsJson.data(), optionsJson.size());
         clientTableCall(host, iface, [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-            return iface.ui->open_overlay(host, &spec, cb, ud, err);
+            return iface.clientUi->open_overlay(host, &spec, cb, ud, err);
         });
         return AGENTXX_RESULT_OK;
     }
@@ -1296,7 +1300,7 @@ public:
     /// 更新某次工具调用的消息装饰 (见 [DecorSpec])
     /// - 空 `toolCallId` 或主程序不支持消息装饰时返回非 0 (插件应降级为不装饰)
     int32_t setToolDecor(std::string_view toolCallId, const DecorSpec& decor) const {
-        if (!host || !iface.ui || !iface.ui->update_tool_decor) {
+        if (!host || !iface.clientUi || !iface.clientUi->update_tool_decor) {
             return AGENTXX_RESULT_ERR_UNSUPPORTED;
         }
         if (toolCallId.empty()) {
@@ -1325,7 +1329,7 @@ public:
             host,
             iface,
             [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                return iface.ui->update_tool_decor(host, &tid, &sv, cb, ud, err);
+                return iface.clientUi->update_tool_decor(host, &tid, &sv, cb, ud, err);
             }
         );
         return submitted ? AGENTXX_RESULT_OK : AGENTXX_RESULT_ERR_FAILED;
@@ -1333,7 +1337,7 @@ public:
 
     /// 清除某次工具调用的消息装饰 (空 `toolCallId` = 清除本插件全部装饰)
     int32_t clearToolDecor(std::string_view toolCallId = {}) const {
-        if (!host || !iface.ui || !iface.ui->update_tool_decor) {
+        if (!host || !iface.clientUi || !iface.clientUi->update_tool_decor) {
             return AGENTXX_RESULT_ERR_UNSUPPORTED;
         }
         auto tid = PluginStringView::from(toolCallId.data(), toolCallId.size());
@@ -1342,7 +1346,7 @@ public:
             host,
             iface,
             [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-                return iface.ui->update_tool_decor(host, &tid, &sv, cb, ud, err);
+                return iface.clientUi->update_tool_decor(host, &tid, &sv, cb, ud, err);
             }
         );
         return submitted ? AGENTXX_RESULT_OK : AGENTXX_RESULT_ERR_FAILED;
@@ -1437,7 +1441,7 @@ public:
     }
 
     /// 展示区域尺寸 (宽/高; 未上报时返回 0)
-    /// - 区域 id 为界面内容的注册 id (`register_ui_content` 的 id)
+    /// - 区域 id 为界面内容的注册 id (`register_content` 的 id)
     /// - 主程序在每次布局后更新快照, 值变化时会另发 `agentxx.client.ui_layout` 频道;
     ///   老主程序 (未声明 `agentxx.client.layout`) 该接口返回 0, 插件应降级为固定宽度
     struct RegionSize {

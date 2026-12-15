@@ -2161,6 +2161,9 @@ static std::string copyView(const PluginxxStringView& sv) {
 /// xx_cquery_interface 处前向引用)
 static const AgentxxClientUiIface* clientUiIface();
 
+/// "agentxx.ui" 声明式界面表访问器 (共享库的 `PluginxxUiIface`)
+static const PluginxxUiIface* sharedUiIface();
+
 /// 其余标准接口表 (定义于下方加载区; 此处前向引用供 query_interface 分发)
 extern const AgentxxClientSessionIface g_clientIfaceSession;
 extern const AgentxxClientWireIface    g_clientIfaceWire;
@@ -2196,6 +2199,9 @@ const void* PLUGINXX_CALL
     }
     if (n == AGENTXX_IFACE_CLIENT_UI) {
         return clientUiIface();
+    }
+    if (n == AGENTXX_IFACE_UI) {
+        return sharedUiIface();
     }
     if (n == AGENTXX_IFACE_CLIENT_SESSION) {
         return &g_clientIfaceSession;
@@ -2346,6 +2352,51 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_cshow_toast(
         ) -> std::string {
             if (auto adapter = mgr->uiAdapter()) {
                 adapter->onToast(std::string{textCopy}, level);
+            }
+            return {};
+        }
+    );
+}
+
+// ---- 共享界面表的通知 (agentxx.ui) ----
+
+/// 声明式界面表的 `notify`: 收 `{"text":…,"level":0|1|2}` 或一串纯文本, 出 toast
+///
+/// 与 `show_toast` 只差入参形状: 共享表的通知统一收一个 JSON 对象。对象里没有 `text`
+/// 时整串文本就当提示文字用 (插件写 `notify("done")` 也能用)。
+PluginxxOperatorHandle* PLUGINXX_CALL xx_cnotify(
+    const PluginxxHost*       host,
+    const PluginxxStringView* message_json,
+    PluginxxOperatorCallback  cb,
+    void*                     ud,
+    PluginxxString*           error_out
+) {
+    if (!message_json || !message_json->data) {
+        pluginxx::setTableOpError(error_out, "notify: message is required");
+        return nullptr;
+    }
+    auto message = copyView(*message_json);
+    return asyncClientTableCall(
+        host,
+        cb,
+        ud,
+        error_out,
+        "ui.notify",
+        [message = std::move(message)](ClientPluginInstance*, ClientPluginManager* mgr)
+            -> std::string {
+            std::string              text  = message;
+            int32_t                  level = 0;
+            const utilxx_base::Json parsed = parseJsonOrNull(message);
+            if (parsed.is_object()) {
+                if (parsed.contains("text") && parsed["text"].is_string()) {
+                    text = parsed["text"].get<std::string>();
+                }
+                if (parsed.contains("level") && parsed["level"].is_number_integer()) {
+                    level = static_cast<int32_t>(parsed["level"].get<int64_t>());
+                }
+            }
+            if (auto adapter = mgr->uiAdapter()) {
+                adapter->onToast(text, level);
             }
             return {};
         }
@@ -2749,7 +2800,7 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_cregister_ui_item(
         cb,
         ud,
         error_out,
-        "client.ui.register_ui_item",
+        "ui.register_entry",
         [itemId = std::move(itemId), type = std::move(type), data = std::move(data), order =
                                                                                         spec->order](
             ClientPluginInstance* inst,
@@ -2762,7 +2813,7 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_cregister_ui_item(
             owned.type        = uiViewOf(type);
             owned.data_json   = uiViewOf(data);
             owned.order       = order;
-            return uiResultOrThrow("register_ui_item", mgr->registerUiEntry(inst, &owned));
+            return uiResultOrThrow("register_entry", mgr->registerUiEntry(inst, &owned));
         }
     );
 }
@@ -2784,9 +2835,9 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_cunregister_ui_item(
         cb,
         ud,
         error_out,
-        "client.ui.unregister_ui_item",
+        "ui.unregister_entry",
         [id = std::move(id)](ClientPluginInstance* inst, ClientPluginManager* mgr) -> std::string {
-            return uiResultOrThrow("unregister_ui_item", mgr->unregisterUiEntry(inst, id));
+            return uiResultOrThrow("unregister_entry", mgr->unregisterUiEntry(inst, id));
         }
     );
 }
@@ -2802,7 +2853,7 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_clist_ui_items(
         cb,
         ud,
         error_out,
-        "client.ui.list_ui_items",
+        "ui.list_entries",
         [](ClientPluginInstance* inst, ClientPluginManager* mgr) -> std::string {
             return mgr->listUiEntries(inst);
         }
@@ -2844,7 +2895,7 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_cregister_ui_content(
         cb,
         ud,
         error_out,
-        "client.ui.register_ui_content",
+        "ui.register_content",
         [id = std::move(id),
          slot = std::move(slot),
          title = std::move(title),
@@ -2868,7 +2919,7 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_cregister_ui_content(
             owned.min_interval_ms = minInterval;
             owned.generate        = generate;
             owned.user_data       = userData;
-            return uiResultOrThrow("register_ui_content", mgr->registerUiContent(inst, &owned));
+            return uiResultOrThrow("register_content", mgr->registerUiContent(inst, &owned));
         }
     );
 }
@@ -2890,9 +2941,9 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_cunregister_ui_content(
         cb,
         ud,
         error_out,
-        "client.ui.unregister_ui_content",
+        "ui.unregister_content",
         [idCopy = std::move(idCopy)](ClientPluginInstance* inst, ClientPluginManager* mgr) -> std::string {
-            return uiResultOrThrow("unregister_ui_content", mgr->unregisterUiContent(inst, idCopy));
+            return uiResultOrThrow("unregister_content", mgr->unregisterUiContent(inst, idCopy));
         }
     );
 }
@@ -2916,13 +2967,13 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_cpush_ui_content(
         cb,
         ud,
         error_out,
-        "client.ui.push_ui_content",
+        "ui.push_content",
         [idCopy = std::move(idCopy), jsonCopy = std::move(jsonCopy)](
             ClientPluginInstance* inst,
             ClientPluginManager*  mgr
         ) -> std::string {
             return uiResultOrThrow(
-                "push_ui_content",
+                "push_content",
                 mgr->pushUiContent(inst, idCopy, jsonCopy)
             );
         }
@@ -2940,7 +2991,7 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_clist_ui_contents(
         cb,
         ud,
         error_out,
-        "client.ui.list_ui_contents",
+        "ui.list_contents",
         [](ClientPluginInstance* inst, ClientPluginManager* mgr) -> std::string {
             return mgr->listUiContents(inst);
         }
@@ -2966,12 +3017,12 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_cupdate_ui_slot(
         cb,
         ud,
         error_out,
-        "client.ui.update_ui_slot",
+        "ui.update_slot",
         [slotCopy = std::move(slotCopy), idsCopy = std::move(idsCopy)](
             ClientPluginInstance* inst,
             ClientPluginManager*  mgr
         ) -> std::string {
-            return uiResultOrThrow("update_ui_slot", mgr->updateUiSlot(inst, slotCopy, idsCopy));
+            return uiResultOrThrow("update_slot", mgr->updateUiSlot(inst, slotCopy, idsCopy));
         }
     );
 }
@@ -2998,7 +3049,7 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_cdefine_ui_slot(
         cb,
         ud,
         error_out,
-        "client.ui.define_ui_slot",
+        "ui.define_slot",
         [id = std::move(id), kind = std::move(kind)](
             ClientPluginInstance* inst,
             ClientPluginManager*  mgr
@@ -3008,7 +3059,7 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_cdefine_ui_slot(
             owned.struct_size = sizeof(PluginxxUiSlotSpec);
             owned.id          = uiViewOf(id);
             owned.kind        = uiViewOf(kind);
-            return uiResultOrThrow("define_ui_slot", mgr->defineUiSlot(inst, &owned));
+            return uiResultOrThrow("define_slot", mgr->defineUiSlot(inst, &owned));
         }
     );
 }
@@ -3030,9 +3081,9 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_cundefine_ui_slot(
         cb,
         ud,
         error_out,
-        "client.ui.undefine_ui_slot",
+        "ui.undefine_slot",
         [slotCopy = std::move(slotCopy)](ClientPluginInstance* inst, ClientPluginManager* mgr) -> std::string {
-            return uiResultOrThrow("undefine_ui_slot", mgr->undefineUiSlot(inst, slotCopy));
+            return uiResultOrThrow("undefine_slot", mgr->undefineUiSlot(inst, slotCopy));
         }
     );
 }
@@ -3048,7 +3099,7 @@ PluginxxOperatorHandle* PLUGINXX_CALL xx_clist_ui_slots(
         cb,
         ud,
         error_out,
-        "client.ui.list_ui_slots",
+        "ui.list_slots",
         [](ClientPluginInstance* inst, ClientPluginManager* mgr) -> std::string {
             return mgr->listUiSlots(inst);
         }
@@ -3255,17 +3306,31 @@ static const AgentxxClientUiIface* clientUiIface() {
         /* unbind_action_handler */ xx_cunbind_action_handler,
         /* open_overlay */ xx_copen_overlay,
         /* close_overlay */ xx_cclose_overlay,
-        /* register_ui_item */ xx_cregister_ui_item,
-        /* unregister_ui_item */ xx_cunregister_ui_item,
-        /* list_ui_items */ xx_clist_ui_items,
-        /* register_ui_content */ xx_cregister_ui_content,
-        /* unregister_ui_content */ xx_cunregister_ui_content,
-        /* push_ui_content */ xx_cpush_ui_content,
-        /* list_ui_contents */ xx_clist_ui_contents,
-        /* update_ui_slot */ xx_cupdate_ui_slot,
-        /* define_ui_slot */ xx_cdefine_ui_slot,
-        /* undefine_ui_slot */ xx_cundefine_ui_slot,
-        /* list_ui_slots */ xx_clist_ui_slots,
+    };
+    return &table;
+}
+
+/// "agentxx.ui" 声明式界面表: 就是共享库的 `PluginxxUiIface`, 成员顺序与它一致
+///
+/// 十一个声明项 / 内容 / 插槽成员直接复用 client 侧原有的包装 (签名相同),
+/// `notify` 落到 toast。表级非空: 主程序支持声明式界面时整表可用, 不支持时
+/// `query_interface` 返回 NULL。
+static const PluginxxUiIface* sharedUiIface() {
+    static const PluginxxUiIface table = {
+        /* version */ AGENTXX_IFACE_UI_VERSION,
+        /* struct_size */ sizeof(PluginxxUiIface),
+        /* register_entry */ xx_cregister_ui_item,
+        /* unregister_entry */ xx_cunregister_ui_item,
+        /* list_entries */ xx_clist_ui_items,
+        /* register_content */ xx_cregister_ui_content,
+        /* unregister_content */ xx_cunregister_ui_content,
+        /* push_content */ xx_cpush_ui_content,
+        /* list_contents */ xx_clist_ui_contents,
+        /* update_slot */ xx_cupdate_ui_slot,
+        /* define_slot */ xx_cdefine_ui_slot,
+        /* undefine_slot */ xx_cundefine_ui_slot,
+        /* list_slots */ xx_clist_ui_slots,
+        /* notify */ xx_cnotify,
     };
     return &table;
 }

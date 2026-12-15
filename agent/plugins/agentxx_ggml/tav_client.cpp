@@ -256,7 +256,7 @@ void PLUGINXX_CALL onConnState(const PluginxxStringView* payload, void* ud) {
 /// 没有界面能力（CLI / 精简主程序）时直接返回：面板注册失败不影响 agent 侧功能。
 asio::awaitable<void> tavClientSetupAsync(TavClientCtx& ctx) {
     const PluginxxHost* host = ctx.host;
-    const auto          ui   = ctx.iface.ui;
+    const auto          ui   = ctx.iface.clientUi;
     if (!ui) {
         co_return;
     }

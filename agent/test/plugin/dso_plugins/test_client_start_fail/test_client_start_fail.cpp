@@ -190,7 +190,7 @@ struct ProbeCtx {
 /// 注册一份界面内容: 声明项 (位置/标题) + 内容 (生成函数) + 推一份文档自检
 bool registerContent(
     const PluginxxHost*         host,
-    const AgentxxClientUiIface* ui,
+    const PluginxxUiIface*      ui,
     const char*                 id,
     const char*                 slot,
     const char*                 title,
@@ -209,9 +209,9 @@ bool registerContent(
     entry.type        = sv(slot);
     entry.data_json   = sv(dataJson);
     if (!submitOk([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-            return ui->register_ui_item(host, &entry, cb, ud, err);
+            return ui->register_entry(host, &entry, cb, ud, err);
         })) {
-        return fail("client start: register_ui_item failed");
+        return fail("client start: register_entry failed");
     }
 
     PluginxxUiContentSpec spec{};
@@ -223,17 +223,17 @@ bool registerContent(
     spec.generate    = &echoDocGenerate;
     spec.user_data   = const_cast<char*>(docJson);
     if (!submitOk([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-            return ui->register_ui_content(host, &spec, cb, ud, err);
+            return ui->register_content(host, &spec, cb, ud, err);
         })) {
-        return fail("client start: register_ui_content failed");
+        return fail("client start: register_content failed");
     }
 
     const auto idSv  = sv(id);
     const auto docSv = sv(docJson);
     if (!submitOk([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-            return ui->push_ui_content(host, &idSv, &docSv, cb, ud, err);
+            return ui->push_content(host, &idSv, &docSv, cb, ud, err);
         })) {
-        return fail("client start: push_ui_content failed");
+        return fail("client start: push_content failed");
     }
     return true;
 }
@@ -244,9 +244,11 @@ bool registerAll(const PluginxxHost* host, ProbeCtx* ctx, PluginxxString* error)
         setError(host, error, what);
         return false;
     };
-    const auto* ui
+    const auto* clientUi
         = static_cast<const AgentxxClientUiIface*>(queryIface(host, AGENTXX_IFACE_CLIENT_UI));
-    if (!ui || !ui->register_ui_item || !ui->register_ui_content || !ui->push_ui_content) {
+    const auto* ui
+        = static_cast<const PluginxxUiIface*>(queryIface(host, PLUGINXX_IFACE_UI));
+    if (!ui || !ui->register_entry || !ui->register_content || !ui->push_content) {
         return fail("client start: ui table missing declarative content members");
     }
 
@@ -287,13 +289,13 @@ bool registerAll(const PluginxxHost* host, ProbeCtx* ctx, PluginxxString* error)
         return false;
     }
 
-    if (!ui->register_command) {
+    if (!clientUi->register_command) {
         return fail("client start: ui table missing register_command");
     }
     const auto cmdName = sv("test_client_start_fail_cmd");
     const auto cmdDesc = sv("client rollback probe command");
     if (!submitOk([&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-            return ui->register_command(
+            return clientUi->register_command(
                 host,
                 &cmdName,
                 &cmdDesc,

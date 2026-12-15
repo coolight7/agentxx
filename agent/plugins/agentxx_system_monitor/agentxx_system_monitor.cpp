@@ -555,7 +555,7 @@ static void refreshUsageDisplay(SysMonClientCtx& ctx) {
 /// 不影响其他展示能力)。
 static asio::awaitable<void> sysMonClientSetupAsync(SysMonClientCtx& ctx) {
     const PluginxxHost* host = ctx.host;
-    const auto          ui   = ctx.iface.ui;
+    const auto          ui   = ctx.iface.clientUi;
     if (!ui) {
         co_return;
     }

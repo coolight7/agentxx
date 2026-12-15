@@ -859,7 +859,7 @@ static void PLUGINXX_CALL on_client_plugin_data(const PluginxxStringView* payloa
 /// `co_await clientTableOpAsync(...)`: 提交后不再阻塞线程, 完成经同步桥就地唤醒。
 static asio::awaitable<void> exampleClientSetupAsync(ClientCtx& ctx) {
     const PluginxxHost* host = ctx.host;
-    const auto          ui   = ctx.iface.ui;
+    const auto          ui   = ctx.iface.clientUi;
     ctx.ui                   = ui;
     if (!ui) {
         throw std::runtime_error("client ui iface is unavailable");
@@ -1090,7 +1090,7 @@ extern "C" PLUGINXX_EXPORT void agentxx_client_plugin_create(
         err,
         "example_plugin",
         [](ClientCtx& ctx) -> std::string {
-            ctx.ui = ctx.iface.ui;
+            ctx.ui = ctx.iface.clientUi;
             if (!ctx.iface.broadcasts || !ctx.iface.broadcasts->subscribe_broadcast) {
                 return "example_plugin: host has no broadcasts interface";
             }
