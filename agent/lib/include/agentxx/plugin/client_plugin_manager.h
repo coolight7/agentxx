@@ -20,6 +20,7 @@
 #include "pluginxx/host/ui_content.h"
 #include "pluginxx/host/ui_slots.h"
 #include "pluginxx/runtime/plugin_thread.h"
+#include "pluginxx/ui/host/content_host.h"
 #include "pluginxx/ui/resolve.h"
 #include "pluginxx/ui/runtime.h"
 #include "pluginxx/ui/value.h"
@@ -1431,15 +1432,28 @@ private:
     void requestUiContent(std::string_view fullId, bool explicitRequest = false);
 
     /// 一次生成结束 (io 线程): 写注册表 + 推快照 + 通知适配器
-    void finishUiGeneration(std::string fullId, std::string json, std::string error);
+    ///
+    /// `complete` 是共享库 `ContentHost` 给的收尾回调（写结果、交给运行时、定定时器）。
+    void finishUiGeneration(
+        std::string                           fullId,
+        std::string                           json,
+        std::string                           error,
+        pluginxx::ui::ContentHost::CompleteFn complete
+    );
 
     /// 把一次生成投递给插件执行线程（结果经 [finishUiGeneration] 回到 io 线程）
     ///
     /// 返回 false = 没投递（内容没了 / 插件已停用），调用方要自己结束这次请求。
-    bool dispatchUiGeneration(std::string_view fullId);
+    bool dispatchUiGeneration(
+        std::string_view                      fullId,
+        pluginxx::ui::ContentHost::CompleteFn complete
+    );
 
-    /// 内容运行时（懒创建；io 线程）
-    pluginxx::ui::ContentRuntime& uiRuntime();
+    /// 内容主程序衔接层（懒创建；io 线程）
+    ///
+    /// 共享库的 `ContentHost`：注册表写入 → 内容运行时、求值结果缓存与版本、
+    /// 激活句柄与作用域、按需定时。
+    pluginxx::ui::ContentHost& uiHost();
 
     /// 让运行时激活一个位置（第一次注册内容时激活一次；面板要挂上之后才激活）
     void ensureUiRuntimeSlot(std::string_view slot);
@@ -1451,6 +1465,11 @@ private:
 
     /// 按运行时给出的“还差多久”排一次 pump 定时器
     void scheduleUiPump();
+
+    /// 按共享库 `ContentHost` 给的毫秒数排一次 pump 定时器
+    ///
+    /// 共享库 `ContentHost::Options::schedulePump` 的实现：到点调 `ContentHost::pump`。
+    void armUiPumpTimer(std::int64_t dueMs);
 
     /// 停用 / 卸载: 声明项、内容、自建插槽一起撤销 (io 线程)
     void detachUiContent(std::string_view instanceName);
@@ -1561,57 +1580,22 @@ private:
     pluginxx::host::UiRegistry     uiContent_;
     pluginxx::host::UiSlotCatalog  uiSlotCatalog_;
 
-    /// 内容运行时的取值与订阅（方法实现在 `client_plugin_ui_content.cpp`）
+    /// 内容运行时的取值与订阅（共享库实现：广播表当前值 + 作用域，记下订阅的 id）
     ///
     /// 全局值走广播登记表 (`plugin.*` / `agentxx.client.*`), `scope:` 走运行时给的作用域。
     /// 订阅只用来把需求并进远端广播名单: 本端值变化由 `onBroadcastChanged` 直接叫醒。
-    class UiContentVariables final : public pluginxx::ui::ContentVariableReader {
-    public:
+    std::unique_ptr<pluginxx::ui::BroadcastContentVariables> uiContentVariables_;
 
-        explicit UiContentVariables(ClientPluginManager& owner);
-
-        std::optional<utilxx_base::Json> read(
-            std::string_view             id,
-            const pluginxx::ui::UiScope* scope
-        ) const override;
-
-        void watch(std::string_view id) override;
-
-        void unwatch(std::string_view id) override;
-
-        /// 一次订阅 / 退订一批: 记完一批再重算一次远端需求（运行时按批调用）
-        void watchMany(const std::vector<std::string>& ids) override;
-        void unwatchMany(const std::vector<std::string>& ids) override;
-
-        /// 运行时当前订阅的全部 id (远端需求要合并它)
-        const std::set<std::string, std::less<>>& watched() const noexcept {
-            return watched_;
-        }
-
-    private:
-
-        ClientPluginManager&               owner_;
-        std::set<std::string, std::less<>> watched_;
-    };
-
-    /// 内容运行时的取值与订阅（先于运行时构造，后于它销毁）
-    std::unique_ptr<UiContentVariables> uiContentVariables_;
-
-    /// 内容求值管线（共享库的默认管线；运行时按 `rev`、值与作用域决定要不要调它）
-    ///
-    /// 先于运行时构造，后于它销毁。同时记下求值后的 JSON 文本：快照的 `json` 字段
-    /// 与“内容变没变”的比较都读它。
-    std::unique_ptr<pluginxx::ui::DefaultContentPipeline> uiContentPipeline_;
-
-    /// 内容运行时 (共享库): 注册 / 激活 / 订阅 / 串行请求 / 最短间隔 / 结果版本
+    /// 内容主程序衔接层 (共享库): 注册 / 注销 / 推送 / 生成结束 → 运行时,
+    /// 求值结果（文档、文本、文档版本、动画标记）与激活句柄。
     ///
     /// 常驻位置（状态栏 / Info 段落 / 插件自建）在第一次注册可生成内容时激活,
     /// 之后一直保持激活；面板按挂载驱动（`attachUiSlot` / `detachUiSlot`）；
     /// 工具行内容不走这里。
-    std::unique_ptr<pluginxx::ui::ContentRuntime> uiRuntime_;
+    std::unique_ptr<pluginxx::ui::ContentHost> uiHost_;
 
     /// 已激活的位置 (全名 → 句柄)
-    std::map<std::string, pluginxx::ui::ContentRuntime::Handle, std::less<>> uiRuntimeSlots_;
+    std::map<std::string, pluginxx::ui::ContentHost::Handle, std::less<>> uiRuntimeSlots_;
 
     /// 已激活位置挂的运行时监听 (全名 → 监听 id; 取消激活时摘掉)
     std::map<std::string, std::uint64_t, std::less<>> uiSlotListeners_;
@@ -1654,11 +1638,6 @@ private:
         uiContentEntryCache_;
     std::map<std::string, std::shared_ptr<const ClientUiSlotView>, std::less<>>
         uiContentSlotCache_;
-
-    /// 文档版本计数器 (每份新文档 +1)
-    ///
-    /// 版本不复用: 界面侧把文档身份存成缓存键，用指针会被旧地址被新文档重用骗过。
-    uint64_t uiContentDocumentSerial_ = 0;
 
     /// 工具行内容的适配数据 (全 id → 绑定; 内容撤销后保留并置 `active=false`,
     /// 因为已投递的生成回调还会读它; 同一全名再注册时复用)

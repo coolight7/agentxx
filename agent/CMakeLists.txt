@@ -1720,6 +1720,7 @@ ExternalProject_Add(
   cxx_pluginxx_ui_repo
   DEPENDS
     cxx_utilxx_base_repo
+    cxx_pluginxx_repo
     fmt_repo
   SOURCE_DIR "${AGENTXX_THIRD_PARTY_DIR}/cxx_pluginxx_ui/"
   INSTALL_DIR "${AGENTXX_INSTALL_DIR}"

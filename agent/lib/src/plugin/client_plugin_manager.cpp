@@ -4529,7 +4529,7 @@ void ClientPluginManager::onBroadcastChanged(std::string_view id) {
     // 工具装饰：命中就直接重算（快照类，不调插件）；工具行：让缓存失效（生成类）
     refreshToolDecor(id);
     refreshToolRows(id);
-    if (!uiRuntime_ || uiContent_.contents().empty()) {
+    if (!uiHost_ || uiContent_.contents().empty()) {
         return;
     }
     // 内容: 交给运行时通知值变化 —— 它自己记着哪些内容引用到这个值，
@@ -4537,7 +4537,7 @@ void ClientPluginManager::onBroadcastChanged(std::string_view id) {
     auto before       = uiContentSnapshot();
     uiPendingSlots_.clear();
     uiValueNotifying_ = true;
-    uiRuntime_->notifyVariableChanged(id);
+    uiHost_->notifyVariableChanged(id);
     uiValueNotifying_ = false;
     if (uiPendingSlots_.empty()) {
         return;

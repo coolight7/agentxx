@@ -383,11 +383,12 @@ set(_AGENTXX_LINK_LIBS
 # - agentxx_shared/static PUBLIC: 目标文件并入共享库; 静态库处理者连带链接
 # - cxx_pluginxx_static 加入后 (插件框架核心), 主程序侧插件实现经其获得通用运行时
 # - cxx_pluginxx_ui_static (界面描述层) 提供解析/降级适配/纯文本降级
+# - cxx_pluginxx_ui_host (内容主程序衔接层) 把注册表与内容运行时接起来
 foreach(_agentxx_target ${_AGENTXX_OBJ_LINK_TARGETS})
-  target_link_libraries(${_agentxx_target} PRIVATE cxx_utilxx_base_static cxx_utilxx_static cxx_pluginxx_static cxx_pluginxx_ui_static)
+  target_link_libraries(${_agentxx_target} PRIVATE cxx_utilxx_base_static cxx_utilxx_static cxx_pluginxx_static cxx_pluginxx_ui_static cxx_pluginxx_ui_host)
 endforeach()
-target_link_libraries(agentxx_shared PUBLIC cxx_utilxx_base_static cxx_utilxx_static cxx_pluginxx_static cxx_pluginxx_ui_static)
-target_link_libraries(agentxx_static PUBLIC cxx_utilxx_base_static cxx_utilxx_static cxx_pluginxx_static cxx_pluginxx_ui_static)
+target_link_libraries(agentxx_shared PUBLIC cxx_utilxx_base_static cxx_utilxx_static cxx_pluginxx_static cxx_pluginxx_ui_static cxx_pluginxx_ui_host)
+target_link_libraries(agentxx_static PUBLIC cxx_utilxx_base_static cxx_utilxx_static cxx_pluginxx_static cxx_pluginxx_ui_static cxx_pluginxx_ui_host)
 foreach(_agentxx_target ${_AGENTXX_OBJ_LINK_TARGETS})
   target_link_libraries(${_agentxx_target} PRIVATE ${_AGENTXX_LINK_LIBS})
 endforeach()
