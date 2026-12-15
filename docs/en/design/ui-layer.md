@@ -433,6 +433,9 @@ shared library), in three parts:
 | tool decor | `surface` / `plugin` / `id` (tool call id) |
 | tool row | `surface` / `plugin` / `id` / `part` (`summary` / `body`) |
 
+- the scope is built with the shared library's `pluginxx::ui::ScopeBuilder` (`ui_variables.cpp`):
+  the three part names and the `scope:agentxx.<name>` spelling live in the library, and this side
+  only decides which names each surface puts in `values` (see the table below);
 - `{"var": …}` and interpolation accept a member path: `{"var": "scope:agentxx.data.song.title"}`,
   `"item {scope:agentxx.id}"`; members are read one by one and a missing one counts as no value;
 - a `$bind` expression uses the three names: `data.song.title` / `args.tool.name` /
@@ -497,6 +500,13 @@ a broadcast has a new value (published by the client, forwarded from the agent, 
       triggering); plugins no longer need to list these values in the registration's `watched`
       (`watched` stays for ids that do not appear in the result but should still repaint);
     - a result carries `rev`: an older one is dropped, and a failure keeps the previous content;
+    - the generate function is called through `cxx_pluginxx`'s `pluginxx::host::runUiGenerate`: the
+      request completes once, and a thrown exception or a non-empty `error_out` ends it as a
+      failure with the `error_out` memory freed (the main program only supplies
+      `UiGenerateState::finish`, which posts the text back to the io thread); a successful result
+      is parsed once: the registry stores the raw text and bumps `rev` (`storeContentResult`),
+      and the parsed UI JSON and `data` go straight to the runtime instead of parsing `lastJson`
+      again to build the payload;
     - value changes go through the runtime: `onBroadcastChanged` calls `notifyVariableChanged(id)`,
       which marks the content that references the value and notifies the slots it lives on (only
       those slots repaint the snapshot); a change of a declared `inputs` still asks the plugin to
@@ -514,6 +524,11 @@ a broadcast has a new value (published by the client, forwarded from the agent, 
   from the document by the shared library's `runsAnimation`; the evaluated JSON text stays in the
   snapshot (the shared default pipeline's `resolvedText()` and `calls()`) for FFI and for the
   "did the content change" comparison;
+- snapshot entries (`entries` / `contents` / `slots`) are immutable objects reused by value:
+  publishing compares each one with the entry published last time (all fields equal and the same
+  document object) and puts the same object back when nothing changed (no rebuild, no string
+  copy); only a changed entry gets a new object, and entries that left the registry drop their
+  cache. The UI thread can tell "did this entry change" by address;
 - Pushed content (`push_ui_content`) also goes to the runtime so the snapshot's document and text
   follow it;
 - Resident slots (status / info / plugin-defined slots) are activated once when the first

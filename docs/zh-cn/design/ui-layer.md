@@ -367,6 +367,8 @@ header.binds.push_back(
 | 工具装饰 | `surface` / `plugin` / `id`（工具调用 id） |
 | 工具行 | `surface` / `plugin` / `id` / `part`（`summary` / `body`） |
 
+- 作用域用共享库的 `pluginxx::ui::ScopeBuilder` 搭（`ui_variables.cpp`）：三段的名字与
+  `scope:agentxx.<名字>` 的拼法在库里，本端只定每个界面在 `values` 里填哪些名字（见下表）；
 - `{"var": …}` 与插值可以带成员路径：`{"var": "scope:agentxx.data.song.title"}`、
   `"第 {scope:agentxx.id} 项"`；成员逐层取，取不到按缺值处理；
 - `$bind` 表达式里用三段名字：`data.song.title` / `args.tool.name` /
@@ -421,6 +423,11 @@ header.binds.push_back(
       引用到的值变化只重画（`$bind` 的 `follow: false` 只取值、不触发）；插件不用再把
       这些值写进注册的 `watched`（`watched` 留给“结果里没出现、但值变了要只重画”的 id）；
     - 结果带 `rev`：比已显示的旧就丢弃；失败保留上一份内容；
+    - 生成函数由 `cxx_pluginxx` 的 `pluginxx::host::runUiGenerate` 调：只完成一次，抛出的异常与非空
+      `error_out` 都按失败结束并释放 `error_out` 内存（主程序只给 `UiGenerateState::finish`，
+      把结果投回 io 线程写注册表）；成功结果只解析一次：注册表存原文并升 `rev`
+      （`storeContentResult`），解好的界面 JSON 与 `data` 直接交运行时，不再为了拼载荷把
+      `lastJson` 再解一遍；
     - 值变化走运行时：`onBroadcastChanged` 调 `notifyVariableChanged(id)`，引用到它的内容
       被标脏、它所在的插槽收到监听通知（只有这些插槽才重画快照）；生成要读的 `inputs`
       仍由运行时按串行 / 最短间隔再请求插件，主程序不再自己维护“哪些内容看哪些值”的
@@ -433,6 +440,9 @@ header.binds.push_back(
   `parseBlocks`），`hasAnimation` 用共享库的 `runsAnimation` 按文档判定；求值后的 JSON 文本
   仍留在快照里（共享库默认管线的 `resolvedText()` 与 `calls()`），供 FFI 与“内容变没变”
   的比较用；
+- 快照条目（`entries` / `contents` / `slots`）是不可变对象、按值复用：发布时先与上次那条比
+  （全字段相等、文档对象也相同），没变就放回同一个对象（不重建、不拷字符串），变了才新建
+  一条；条目已不在注册表里时一并清掉对应的缓存。界面线程可以按地址判断“这一条变没变”；
 - 推来的内容（`push_ui_content`）也交给运行时，快照里的文档与文本才跟着变；
 - 常驻位置（状态栏 / Info 段落 / 插件自建插槽）在第一次注册可生成内容时自动激活，之后一直
   开着；面板（`agentxx.client.panel`）按挂载驱动：界面打开面板 tab 时 `attachUiSlot`（引用
