@@ -695,7 +695,7 @@ int32_t ClientPluginManager::registerUiEntry(
     }
     const std::string_view pluginId = uiInstancePluginId(inst->name);
     const std::string      type     = uiSlotCatalog_.fullName(viewToStr(spec->type));
-    if (uiSlotCatalog_.kindOf(type) == pluginxx::host::UiSlotKind::Unknown) {
+    if (!uiSlotCatalog_.contains(type)) {
         XX_LOGW("[client_plugin] `{}` register_ui_item: unknown slot `{}`", inst->name, type);
         return PLUGINXX_RESULT_ERR_NOT_DECLARED;
     }
@@ -777,7 +777,7 @@ int32_t ClientPluginManager::registerUiContent(
     }
     // 插槽: 目录里的, 或插件自己声明过的
     std::string slot = uiSlotCatalog_.fullName(viewToStr(spec->slot));
-    if (uiSlotCatalog_.kindOf(slot) == pluginxx::host::UiSlotKind::Unknown
+    if (!uiSlotCatalog_.contains(slot)
         && uiContent_.pluginSlots().find(slot) == uiContent_.pluginSlots().end()) {
         XX_LOGW("[client_plugin] `{}` register_ui_content: unknown slot `{}`", inst->name, slot);
         return PLUGINXX_RESULT_ERR_NOT_DECLARED;
