@@ -6090,6 +6090,18 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     });
                     XX_TEST_EXPECT_TRUE(fitted);
                     co_await sleepMs(30);
+                    // 快照条目共享：没变的条目在前后两份快照里是同一个对象
+                    std::shared_ptr<const agentxx::plugin::ClientUiSnapshot> snapBefore;
+                    const agentxx::plugin::ClientUiContentView* loudPtrBefore  = nullptr;
+                    const agentxx::plugin::ClientUiContentView* quietPtrBefore = nullptr;
+                    {
+                        auto s = mgrUi->uiContentSnapshot();
+                        snapBefore = s;
+                        loudPtrBefore
+                            = s ? s->contentOf("agentxx.client.status", "loud") : nullptr;
+                        quietPtrBefore
+                            = s ? s->contentOf("agentxx.client.status", "quiet") : nullptr;
+                    }
                     // 快照里的视图拷贝（指针只在快照活着时有效）
                     const auto viewOf = [&mgrUi](const std::string& id) {
                         auto        s = mgrUi->uiContentSnapshot();
@@ -6116,16 +6128,20 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                         const auto* q
                             = s ? s->contentOf("agentxx.client.status", "quiet") : nullptr;
                         XX_TEST_EXPECT_TRUE(l != nullptr && q != nullptr);
+                        XX_TEST_EXPECT_TRUE(s != nullptr && s != snapBefore);
                         if (l != nullptr) {
                             XX_TEST_EXPECT_TRUE(l->json.find("11") != std::string::npos);
                             // 值变了但内容版本没变：文档版本要变（界面靠它重建，不用指针）
                             XX_TEST_EXPECT_EQ(l->rev, loudBefore.rev);
                             XX_TEST_EXPECT_TRUE(l->documentVersion != loudBefore.documentVersion);
+                            // 变了的条目换了一份对象
+                            XX_TEST_EXPECT_TRUE(l != loudPtrBefore);
                         }
                         if (q != nullptr) {
                             XX_TEST_EXPECT_TRUE(q->json.find("static") != std::string::npos);
-                            // 没引用的内容文档没变：版本与文档版本都不动
+                            // 没引用的内容文档没变：版本与文档版本都不动，条目还是同一个对象
                             XX_TEST_EXPECT_EQ(q->documentVersion, quietBefore.documentVersion);
+                            XX_TEST_EXPECT_TRUE(q == quietPtrBefore);
                         }
                     }
                     XX_TEST_EXPECT_EQ(
@@ -6396,7 +6412,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                     bool found = false;
                     if (snap) {
                         for (const auto& s : snap->slots) {
-                            if (s.id == slotId) {
+                            if (s->id == slotId) {
                                 found = true;
                             }
                         }
@@ -6418,19 +6434,19 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 if (snap) {
                     bool anyContent = false;
                     for (const auto& c : snap->contents) {
-                        if (c.plugin == "example_plugin") {
+                        if (c->plugin == "example_plugin") {
                             anyContent = true;
                         }
                     }
                     bool anyEntry = false;
                     for (const auto& e : snap->entries) {
-                        if (e.plugin == "example_plugin") {
+                        if (e->plugin == "example_plugin") {
                             anyEntry = true;
                         }
                     }
                     bool anySlot = false;
                     for (const auto& s : snap->slots) {
-                        if (s.plugin == "example_plugin") {
+                        if (s->plugin == "example_plugin") {
                             anySlot = true;
                         }
                     }

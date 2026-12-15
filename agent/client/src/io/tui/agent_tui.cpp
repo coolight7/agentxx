@@ -2594,7 +2594,7 @@ bool TUIClientAgentIO::hasUiAnimation() const {
     }
     // 内容在推快照时已按块树算好这个标记, 这里只看标志
     for (const auto& content : snapshot->contents) {
-        if (content.hasAnimation) {
+        if (content->hasAnimation) {
             return true;
         }
     }

@@ -9,6 +9,7 @@
 #include "pluginxx/api/ui.h"
 #include "pluginxx/host/table_op.h"
 #include "pluginxx/host/ui_content.h"
+#include "pluginxx/host/ui_generate.h"
 #include "pluginxx/runtime/instance_base.h"
 #include "pluginxx/ui/expr.h"
 #include "pluginxx/ui/parse.h"
@@ -90,32 +91,6 @@ std::string shortUiIdOf(std::string_view pluginId, std::string_view full) {
         return std::string{full.substr(own.size())};
     }
     return std::string{full};
-}
-
-/// 一次生成完成的等待者 (插件调用 notify 时释放)
-struct GenerateWaiter {
-    std::function<void(int32_t, std::string_view)> finish;
-};
-
-/// 生成完成通知: 只负责取出文本并收尾 (不做注册表写入)
-void PLUGINXX_CALL generateDoneTrampoline(
-    void*                     ud,
-    int32_t                   status,
-    const PluginxxStringView* payload
-) {
-    std::unique_ptr<GenerateWaiter> waiter{static_cast<GenerateWaiter*>(ud)};
-    if (!waiter) {
-        return;
-    }
-    const std::string_view text = (payload && payload->data)
-                                      ? std::string_view{
-                                            payload->data,
-                                            static_cast<size_t>(payload->size)
-                                        }
-                                      : std::string_view{};
-    if (waiter->finish) {
-        waiter->finish(status, text);
-    }
 }
 
 /// 表成员的业务失败原因 (插件看到的就是这段文本)
@@ -229,8 +204,8 @@ const ClientUiContentView* ClientUiSnapshot::contentOf(
     std::string_view id
 ) const {
     for (const auto& content : contents) {
-        if (content.slot == slot && content.id == id) {
-            return &content;
+        if (content->slot == slot && content->id == id) {
+            return content.get();
         }
     }
     return nullptr;
@@ -239,8 +214,8 @@ const ClientUiContentView* ClientUiSnapshot::contentOf(
 std::vector<const ClientUiContentView*> ClientUiSnapshot::contentsOn(std::string_view slot) const {
     std::vector<const ClientUiContentView*> out;
     for (const auto& content : contents) {
-        if (content.slot == slot) {
-            out.push_back(&content);
+        if (content->slot == slot) {
+            out.push_back(content.get());
         }
     }
     return out;
@@ -251,8 +226,8 @@ const ClientUiEntryView* ClientUiSnapshot::entryOf(
     std::string_view shortId
 ) const {
     for (const auto& entry : entries) {
-        if (entry.type == type && entry.shortId == shortId) {
-            return &entry;
+        if (entry->type == type && entry->shortId == shortId) {
+            return entry.get();
         }
     }
     return nullptr;
@@ -523,50 +498,52 @@ void ClientPluginManager::publishUiContentSnapshot() {
     snapshot->entries.reserve(uiContent_.entries().size());
     for (const auto& [id, entry] : uiContent_.entries()) {
         (void)id;
-        ClientUiEntryView view;
-        view.plugin   = entry.plugin;
-        view.id       = entry.id;
-        view.shortId  = shortUiIdOf(uiInstancePluginId(entry.plugin), entry.id);
-        view.type     = entry.type;
-        view.dataJson = entry.dataJson;
-        view.order    = entry.order;
-        view.seq      = entry.seq;
+        const std::string shortId  = shortUiIdOf(uiInstancePluginId(entry.plugin), entry.id);
+        const auto        cachedIt = uiContentEntryCache_.find(entry.id);
+        if (cachedIt != uiContentEntryCache_.end() && cachedIt->second != nullptr) {
+            const ClientUiEntryView& old = *cachedIt->second;
+            if (old.plugin == entry.plugin && old.shortId == shortId && old.type == entry.type
+                && old.dataJson == entry.dataJson && old.order == entry.order
+                && old.seq == entry.seq) {
+                // 声明项没变：复用上次发布的条目（不重建也不拷字符串）
+                snapshot->entries.push_back(cachedIt->second);
+                continue;
+            }
+        }
+        auto view      = std::make_shared<ClientUiEntryView>();
+        view->plugin   = entry.plugin;
+        view->id       = entry.id;
+        view->shortId  = shortId;
+        view->type     = entry.type;
+        view->dataJson = entry.dataJson;
+        view->order    = entry.order;
+        view->seq      = entry.seq;
+        uiContentEntryCache_[entry.id] = view;
         snapshot->entries.push_back(std::move(view));
     }
     std::sort(
         snapshot->entries.begin(),
         snapshot->entries.end(),
-        [](const ClientUiEntryView& a, const ClientUiEntryView& b) {
-            if (a.type != b.type) {
-                return a.type < b.type;
+        [](const auto& a, const auto& b) {
+            if (a->type != b->type) {
+                return a->type < b->type;
             }
-            if (a.order != b.order) {
-                return a.order < b.order;
+            if (a->order != b->order) {
+                return a->order < b->order;
             }
-            return a.seq < b.seq;
+            return a->seq < b->seq;
         }
     );
     snapshot->contents.reserve(uiContent_.contents().size());
     for (const auto& [fullId, content] : uiContent_.contents()) {
         (void)fullId;
-        ClientUiContentView view;
-        view.plugin    = content.plugin;
-        view.fullId    = content.fullId;
-        view.id        = content.id;
-        view.slot      = content.slot;
-        view.title     = content.title;
-        view.depict    = content.depict;
-        view.depsJson  = content.depsJson;
-        view.order     = content.order;
-        view.rev       = content.rev;
-        view.seq       = content.seq;
-        view.hasResult = content.hasResult;
-        view.json      = content.lastJson;
-        view.data      = content.lastData;
-        if (!content.lastJson.empty()) {
-            // 求值与解析走内容运行时（按 rev 与它引用到的值记忆化）：同版本、同值的多次
-            // 快照拿到同一个文档对象，界面可以拿指针比"变没变"，也不必逐帧解析文本。
-            // 工具行内容不在这里（它按 (调用, 折叠/展开) 生成，结果不进快照）。
+        // 求值与解析走内容运行时（按 rev 与它引用到的值记忆化）：同版本、同值的多次
+        // 快照拿到同一个文档对象，界面可以拿指针比"变没变"，也不必逐帧解析文本。
+        // 工具行内容不在这里（它按 (调用, 折叠/展开) 生成，结果不进快照）。
+        std::shared_ptr<const pluginxx::ui::Document> document;
+        const std::uint64_t callsBefore
+            = uiContentPipeline_ ? uiContentPipeline_->calls() : 0;
+        if (!content.lastJson.empty() && usesUiRuntime(content)) {
             const UiScope scope = UiScope::content(
                 content.plugin,
                 content.id,
@@ -575,43 +552,70 @@ void ClientPluginManager::publishUiContentSnapshot() {
                 dataOfContent(content),
                 content.order
             );
-            std::shared_ptr<const pluginxx::ui::Document> document;
-            const std::uint64_t callsBefore
-                = uiContentPipeline_ ? uiContentPipeline_->calls() : 0;
-            if (usesUiRuntime(content)) {
-                if (const auto* entry = uiRuntime().cachedEntryOf(content.slot, fullId)) {
-                    document = uiRuntime().render(*entry, &scope.shared());
-                }
+            if (const auto* entry = uiRuntime().cachedEntryOf(content.slot, fullId)) {
+                document = uiRuntime().render(*entry, &scope.shared());
             }
-            view.document = document;
-            const auto cachedIt = uiContentViewCache_.find(fullId);
-            if (cachedIt != uiContentViewCache_.end() && cachedIt->second.valid
+        }
+        const auto cachedIt = uiContentViewCache_.find(fullId);
+        if (cachedIt != uiContentViewCache_.end() && cachedIt->second.valid
+            && cachedIt->second.view != nullptr) {
+            const ClientUiContentView& old = *cachedIt->second.view;
+            // 元数据、版本与文档对象都没变：复用上次发布的不可变条目，
+            // 不重建也不拷字符串
+            if (old.plugin == content.plugin && old.fullId == content.fullId
+                && old.id == content.id && old.slot == content.slot
+                && old.title == content.title && old.depict == content.depict
+                && old.depsJson == content.depsJson && old.order == content.order
+                && old.rev == content.rev && old.seq == content.seq
+                && old.hasResult == content.hasResult && old.data == content.lastData
                 && cachedIt->second.document == document) {
-                // 文档没变：沿用上次的求值文本、动画标记与文档版本，不为没变的内容再算一遍
-                view.json            = cachedIt->second.json;
-                view.hasAnimation    = cachedIt->second.hasAnimation;
-                view.documentVersion = cachedIt->second.documentVersion;
+                snapshot->contents.push_back(cachedIt->second.view);
+                continue;
+            }
+        }
+        auto view       = std::make_shared<ClientUiContentView>();
+        view->plugin    = content.plugin;
+        view->fullId    = content.fullId;
+        view->id        = content.id;
+        view->slot      = content.slot;
+        view->title     = content.title;
+        view->depict    = content.depict;
+        view->depsJson  = content.depsJson;
+        view->order     = content.order;
+        view->rev       = content.rev;
+        view->seq       = content.seq;
+        view->hasResult = content.hasResult;
+        view->json      = content.lastJson;
+        view->data      = content.lastData;
+        if (!content.lastJson.empty()) {
+            view->document = document;
+            const bool sameDocument = cachedIt != uiContentViewCache_.end()
+                                      && cachedIt->second.valid
+                                      && cachedIt->second.document == document
+                                      && cachedIt->second.view != nullptr;
+            if (sameDocument) {
+                // 文档没变（只是元数据变了）：沿用上次的求值文本、动画标记与文档版本，
+                // 不为没变的内容再算一遍
+                view->json            = cachedIt->second.view->json;
+                view->hasAnimation    = cachedIt->second.view->hasAnimation;
+                view->documentVersion = cachedIt->second.view->documentVersion;
             } else {
-                CachedContentView cached;
-                cached.valid           = true;
-                cached.document        = document;
-                cached.documentVersion = ++uiContentDocumentSerial_;
-                cached.hasAnimation
+                view->documentVersion = ++uiContentDocumentSerial_;
+                view->hasAnimation
                     = document != nullptr && pluginxx::ui::runsAnimation(*document);
                 // 求值文本：管线这次真的重算了才拿得到（与原文相同时为空，保留原文本）
                 const bool recomputed = uiContentPipeline_ != nullptr
                                         && uiContentPipeline_->calls() != callsBefore;
                 if (recomputed && !uiContentPipeline_->resolvedText().empty()) {
-                    cached.json = uiContentPipeline_->resolvedText();
-                } else {
-                    cached.json = content.lastJson;
+                    view->json = uiContentPipeline_->resolvedText();
                 }
-                view.json            = cached.json;
-                view.hasAnimation    = cached.hasAnimation;
-                view.documentVersion = cached.documentVersion;
-                uiContentViewCache_[std::string{fullId}] = std::move(cached);
             }
         }
+        CachedContentView cached;
+        cached.valid    = true;
+        cached.document = document;
+        cached.view     = view;
+        uiContentViewCache_[std::string{fullId}] = std::move(cached);
         snapshot->contents.push_back(std::move(view));
     }
     // 丢掉已不在注册表里的缓存条目（内容撤销 / 插件卸载）
@@ -622,33 +626,55 @@ void ClientPluginManager::publishUiContentSnapshot() {
             ++it;
         }
     }
+    for (auto it = uiContentEntryCache_.begin(); it != uiContentEntryCache_.end();) {
+        if (uiContent_.entries().find(it->first) == uiContent_.entries().end()) {
+            it = uiContentEntryCache_.erase(it);
+        } else {
+            ++it;
+        }
+    }
     std::sort(
         snapshot->contents.begin(),
         snapshot->contents.end(),
-        [](const ClientUiContentView& a, const ClientUiContentView& b) {
-            if (a.slot != b.slot) {
-                return a.slot < b.slot;
+        [](const auto& a, const auto& b) {
+            if (a->slot != b->slot) {
+                return a->slot < b->slot;
             }
-            if (a.order != b.order) {
-                return a.order < b.order;
+            if (a->order != b->order) {
+                return a->order < b->order;
             }
-            return a.seq < b.seq;
+            return a->seq < b->seq;
         }
     );
     snapshot->slots.reserve(uiContent_.pluginSlots().size());
     for (const auto& [id, slot] : uiContent_.pluginSlots()) {
         (void)id;
-        ClientUiSlotView view;
-        view.plugin = slot.plugin;
-        view.id     = slot.id;
-        view.kind   = slot.kind;
-        view.seq    = slot.seq;
+        const auto cachedIt = uiContentSlotCache_.find(slot.id);
+        if (cachedIt != uiContentSlotCache_.end() && cachedIt->second != nullptr
+            && cachedIt->second->plugin == slot.plugin && cachedIt->second->kind == slot.kind
+            && cachedIt->second->seq == slot.seq) {
+            snapshot->slots.push_back(cachedIt->second);
+            continue;
+        }
+        auto view    = std::make_shared<ClientUiSlotView>();
+        view->plugin = slot.plugin;
+        view->id     = slot.id;
+        view->kind   = slot.kind;
+        view->seq    = slot.seq;
+        uiContentSlotCache_[slot.id] = view;
         snapshot->slots.push_back(std::move(view));
+    }
+    for (auto it = uiContentSlotCache_.begin(); it != uiContentSlotCache_.end();) {
+        if (uiContent_.pluginSlots().find(it->first) == uiContent_.pluginSlots().end()) {
+            it = uiContentSlotCache_.erase(it);
+        } else {
+            ++it;
+        }
     }
     std::sort(
         snapshot->slots.begin(),
         snapshot->slots.end(),
-        [](const ClientUiSlotView& a, const ClientUiSlotView& b) { return a.seq < b.seq; }
+        [](const auto& a, const auto& b) { return a->seq < b->seq; }
     );
     {
         std::lock_guard<std::mutex> lock(uiContentMutex_);
@@ -1054,7 +1080,7 @@ bool ClientPluginManager::requestUiContentRefresh(std::string_view fullId) {
     bool exists = false;
     if (auto snapshot = uiContentSnapshot()) {
         for (const auto& content : snapshot->contents) {
-            if (content.fullId == fullId) {
+            if (content->fullId == fullId) {
                 exists = true;
                 break;
             }
@@ -1266,8 +1292,10 @@ bool ClientPluginManager::dispatchUiGeneration(std::string_view fullId) {
     void* userData = content->spec.user_data;
     auto  self     = shared_from_this();
     const std::string key{fullId};
-    auto              waiter = new GenerateWaiter();
-    waiter->finish = [self, key](int32_t status, std::string_view payload) {
+    // 一次生成的共享状态: 同步的 notify、晚到的 notify、异常与非空 error_out 都经它收尾,
+    // 只有第一次生效 (见共享库 ui_generate.h)
+    auto state    = std::make_shared<pluginxx::host::UiGenerateState>();
+    state->finish = [self, key](int32_t status, std::string_view payload) {
         std::string text{payload};
         std::string error;
         if (status != PLUGINXX_OPERATOR_OK) {
@@ -1284,55 +1312,21 @@ bool ClientPluginManager::dispatchUiGeneration(std::string_view fullId) {
         );
     };
     const auto host = inst->hostView();
-    const bool queued = pluginxx::dispatchToPlugin(
+    // 投不到插件执行线程时返回 false, 调用方 (uiRuntime 的 options.send) 会按失败收尾
+    return pluginxx::dispatchToPlugin(
         inst,
         "client ui content " + key,
-        [host, generate, userData, contextJson, waiter]() mutable {
-            // 等待者归完成通知所有 (trampoline 里 delete): 本函数再持有就是双重释放
-            std::unique_ptr<GenerateWaiter> holder{waiter};
-            holder.release();
-            const PluginxxStringView        ctxView{
-                contextJson.data(),
-                static_cast<uint64_t>(contextJson.size())
-            };
-            PluginxxOperatorNotify notify{&generateDoneTrampoline, waiter};
-            PluginxxString         errorOut{};
-            try {
-                generate(host, &ctxView, userData, &notify, &errorOut);
-            } catch (const std::exception& e) {
-                if (errorOut.data) {
-                    pluginxx::hostMemoryFree(errorOut.data);
-                    errorOut = PluginxxString{};
-                }
-                // 异常也要收尾: 否则只有不了结的一次生成
-                const std::string        reason{e.what()};
-                const PluginxxStringView reasonView{reason.data(), reason.size()};
-                generateDoneTrampoline(notify.host_ud, PLUGINXX_OPERATOR_FAILED, &reasonView);
-                return;
-            } catch (...) {
-                if (errorOut.data) {
-                    pluginxx::hostMemoryFree(errorOut.data);
-                    errorOut = PluginxxString{};
-                }
-                const std::string        reason{"the generate function threw an unknown exception"};
-                const PluginxxStringView reasonView{reason.data(), reason.size()};
-                generateDoneTrampoline(notify.host_ud, PLUGINXX_OPERATOR_FAILED, &reasonView);
-                return;
-            }
-            if (errorOut.data) {
-                const std::string reason{errorOut.data, static_cast<size_t>(errorOut.size)};
-                pluginxx::hostMemoryFree(errorOut.data);
-                // 未受理: 插件不会再调 notify, 这里按失败收尾
-                const PluginxxStringView reasonView{reason.data(), reason.size()};
-                generateDoneTrampoline(notify.host_ud, PLUGINXX_OPERATOR_FAILED, &reasonView);
-            }
+        [host, generate, userData, contextJson, state]() {
+            pluginxx::host::runUiGenerate(
+                generate,
+                host,
+                userData,
+                contextJson,
+                state,
+                &pluginxx::hostMemoryFree
+            );
         }
     );
-    if (!queued) {
-        delete waiter;
-        return false;
-    }
-    return true;
 }
 
 void ClientPluginManager::finishUiGeneration(
@@ -1362,8 +1356,7 @@ void ClientPluginManager::finishUiGeneration(
             error
         );
         // 失败保留上一份内容, 只推进版本号让界面知道试过了
-        const std::string payload = uiContent_.buildContentPayload(fullId, {}, error);
-        (void)payload;
+        uiContent_.storeContentResult(fullId, {}, error);
         uiRuntime().applyChange(pluginxx::ui::ContentChange::failure(slot, fullId, error));
         scheduleUiPump();
         return;
@@ -1378,8 +1371,11 @@ void ClientPluginManager::finishUiGeneration(
         scheduleUiPump();
         return;
     }
-    const std::string payload = uiContent_.buildContentPayload(fullId, jsonText, {});
-    if (payload.empty()) {
+    // 写注册表（升 rev、存原文）并拿回解好的那份文档 JSON: 一次解析，
+    // 不再为了拼载荷与再解一遍 `lastJson`（结果直接交运行时）
+    Json docJson;
+    Json dataJson;
+    if (!uiContent_.storeContentResult(fullId, jsonText, {}, &docJson, &dataJson)) {
         return;
     }
     content = uiContent_.findContent(fullId);
@@ -1392,8 +1388,8 @@ void ClientPluginManager::finishUiGeneration(
         slot,
         fullId,
         static_cast<std::uint64_t>(content->rev),
-        parseSafe(content->lastJson),
-        parseSafe(content->lastData)
+        std::move(docJson),
+        std::move(dataJson)
     ));
     // 文档变了: 绑定集合与远端需求跟着变
     refreshContentTopics(*content);

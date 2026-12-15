@@ -132,10 +132,13 @@ struct ClientUiSlotView {
 };
 
 /// 声明式界面的只读快照 (client io 线程写, 界面线程读)
+///
+/// 条目不可变：没变的条目在多次快照里是同一个对象（发布时复用，不重建也不拷字符串），
+/// 界面线程可以按地址比较“这一条变没变”。
 struct ClientUiSnapshot {
-    std::vector<ClientUiEntryView> entries;  ///< 按 (type, order, seq) 排序
-    std::vector<ClientUiContentView> contents; ///< 按 (slot, order, seq) 排序
-    std::vector<ClientUiSlotView> slots;       ///< 按 (seq) 排序
+    std::vector<std::shared_ptr<const ClientUiEntryView>>   entries;  ///< 按 (type, order, seq) 排序
+    std::vector<std::shared_ptr<const ClientUiContentView>> contents; ///< 按 (slot, order, seq) 排序
+    std::vector<std::shared_ptr<const ClientUiSlotView>>    slots;    ///< 按 (seq) 排序
 
     /// 某个插槽上、某个短名的内容 (没有返回 nullptr)
     const ClientUiContentView* contentOf(std::string_view slot, std::string_view id) const;

@@ -28,13 +28,6 @@ namespace {
 
 using utilxx_base::Json;
 
-/// 作用域 `values` 里的一个键（`scope:agentxx.<名字>`）
-std::string scopeKey(std::string_view name) {
-    std::string key{kUiScopePrefix};
-    key += name;
-    return key;
-}
-
 } // namespace
 
 UiScope UiScope::content(
@@ -46,40 +39,45 @@ UiScope UiScope::content(
     const std::int32_t order
 ) {
     UiScope scope;
-    scope.surface_              = std::string{kUiSurfaceContent};
-    scope.shared_.slot          = slot;
-    scope.shared_.data          = data;
-    scope.shared_.values        = Json::object();
-    scope.shared_.values[scopeKey("surface")] = scope.surface_;
-    scope.shared_.values[scopeKey("plugin")]  = plugin;
-    scope.shared_.values[scopeKey("id")]      = id;
-    scope.shared_.values[scopeKey("slot")]    = slot;
-    scope.shared_.values[scopeKey("title")]   = title;
-    scope.shared_.values[scopeKey("order")]   = order;
+    scope.surface_ = std::string{kUiSurfaceContent};
+    // 三段（args / data / values）与变量 id 的拼法在共享库（ScopeBuilder），
+    // 这里只定键名
+    pluginxx::ui::ScopeBuilder builder{kUiScopeNamespace};
+    builder.slot(slot)
+        .data(std::move(data))
+        .value("surface", scope.surface_)
+        .value("plugin", plugin)
+        .value("id", id)
+        .value("slot", slot)
+        .value("title", title)
+        .value("order", order);
+    scope.shared_ = builder.scope();
     return scope;
 }
 
 UiScope UiScope::overlay(std::string plugin, std::string title, utilxx_base::Json data) {
     UiScope scope;
-    scope.surface_                            = std::string{kUiSurfaceOverlay};
-    scope.shared_.slot                        = scope.surface_;
-    scope.shared_.data                        = data;
-    scope.shared_.values                      = Json::object();
-    scope.shared_.values[scopeKey("surface")] = scope.surface_;
-    scope.shared_.values[scopeKey("plugin")]  = plugin;
-    scope.shared_.values[scopeKey("title")]   = title;
+    scope.surface_ = std::string{kUiSurfaceOverlay};
+    pluginxx::ui::ScopeBuilder builder{kUiScopeNamespace};
+    builder.slot(scope.surface_)
+        .data(std::move(data))
+        .value("surface", scope.surface_)
+        .value("plugin", plugin)
+        .value("title", title);
+    scope.shared_ = builder.scope();
     return scope;
 }
 
 UiScope UiScope::decor(std::string plugin, std::string id, utilxx_base::Json data) {
     UiScope scope;
-    scope.surface_                            = std::string{kUiSurfaceDecor};
-    scope.shared_.slot                        = scope.surface_;
-    scope.shared_.data                        = data;
-    scope.shared_.values                      = Json::object();
-    scope.shared_.values[scopeKey("surface")] = scope.surface_;
-    scope.shared_.values[scopeKey("plugin")]  = plugin;
-    scope.shared_.values[scopeKey("id")]      = id;
+    scope.surface_ = std::string{kUiSurfaceDecor};
+    pluginxx::ui::ScopeBuilder builder{kUiScopeNamespace};
+    builder.slot(scope.surface_)
+        .data(std::move(data))
+        .value("surface", scope.surface_)
+        .value("plugin", plugin)
+        .value("id", id);
+    scope.shared_ = builder.scope();
     return scope;
 }
 
@@ -91,16 +89,18 @@ UiScope UiScope::tool(
     utilxx_base::Json data
 ) {
     UiScope scope;
-    scope.surface_                            = std::string{kUiSurfaceTool};
-    scope.shared_.slot                        = scope.surface_;
-    scope.shared_.data                        = data;
-    scope.shared_.args                        = Json::object();
-    scope.shared_.args["tool"]                = tool;
-    scope.shared_.values                      = Json::object();
-    scope.shared_.values[scopeKey("surface")] = scope.surface_;
-    scope.shared_.values[scopeKey("plugin")]  = plugin;
-    scope.shared_.values[scopeKey("id")]      = id;
-    scope.shared_.values[scopeKey("part")]    = part;
+    scope.surface_ = std::string{kUiSurfaceTool};
+    Json args      = Json::object();
+    args["tool"]   = std::move(tool);
+    pluginxx::ui::ScopeBuilder builder{kUiScopeNamespace};
+    builder.slot(scope.surface_)
+        .args(std::move(args))
+        .data(std::move(data))
+        .value("surface", scope.surface_)
+        .value("plugin", plugin)
+        .value("id", id)
+        .value("part", part);
+    scope.shared_ = builder.scope();
     return scope;
 }
 

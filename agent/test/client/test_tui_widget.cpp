@@ -509,23 +509,23 @@ std::shared_ptr<agentxx::plugin::ClientUiSnapshot> makeStatusSnapshot(
 ) {
     auto snap = std::make_shared<agentxx::plugin::ClientUiSnapshot>();
     for (const auto& item : items) {
-        agentxx::plugin::ClientUiEntryView entry;
-        entry.plugin   = "test_plugin";
-        entry.id       = "plugin.test_plugin." + item.id;
-        entry.shortId  = item.id;
-        entry.type     = std::string{agentxx::plugin::kClientUiSlotStatus};
+        auto entry      = std::make_shared<agentxx::plugin::ClientUiEntryView>();
+        entry->plugin   = "test_plugin";
+        entry->id       = "plugin.test_plugin." + item.id;
+        entry->shortId  = item.id;
+        entry->type     = std::string{agentxx::plugin::kClientUiSlotStatus};
         utilxx_base::Json data;
-        data["align"]  = item.align;
-        data["order"]  = item.order;
-        entry.dataJson = data.dump();
+        data["align"]   = item.align;
+        data["order"]   = item.order;
+        entry->dataJson = data.dump();
         snap->entries.push_back(std::move(entry));
 
-        agentxx::plugin::ClientUiContentView content;
-        content.plugin    = "test_plugin";
-        content.fullId    = "plugin.test_plugin." + item.id;
-        content.id        = item.id;
-        content.slot      = std::string{agentxx::plugin::kClientUiSlotStatus};
-        content.hasResult = true;
+        auto content       = std::make_shared<agentxx::plugin::ClientUiContentView>();
+        content->plugin    = "test_plugin";
+        content->fullId    = "plugin.test_plugin." + item.id;
+        content->id        = item.id;
+        content->slot      = std::string{agentxx::plugin::kClientUiSlotStatus};
+        content->hasResult = true;
         utilxx_base::Json parsed;
         if (item.parsed) {
             parsed = utilxx_base::Json::parse(item.json);
@@ -538,10 +538,10 @@ std::shared_ptr<agentxx::plugin::ClientUiSnapshot> makeStatusSnapshot(
             parsed = std::move(doc);
         }
         // 快照里的文档已解析好（与快照构建走同一条路：parseBlocks）
-        auto document      = std::make_shared<pluginxx::ui::Document>();
-        document->blocks   = pluginxx::ui::parseBlocks(parsed);
-        content.document   = document;
-        content.json       = parsed.dump();
+        auto document       = std::make_shared<pluginxx::ui::Document>();
+        document->blocks    = pluginxx::ui::parseBlocks(parsed);
+        content->document   = document;
+        content->json       = parsed.dump();
         snap->contents.push_back(std::move(content));
     }
     return snap;

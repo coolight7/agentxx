@@ -39,10 +39,15 @@ inline constexpr std::string_view kUiSurfaceOverlay = "overlay";
 inline constexpr std::string_view kUiSurfaceDecor   = "decor";
 inline constexpr std::string_view kUiSurfaceTool    = "tool";
 
-/// 作用域 id 前缀（必须与客户端命名空间一致）
+/// 作用域命名空间（`scope:<命名空间>.*`）
 ///
 /// 这个命名空间由客户端定义（`agentxx_ui_blocks.g.h` 的 `kClientNamespace`）定下，
-/// 插件文档里的写法是 `scope:agentxx.<名字>`。共享库只认前缀与后缀，不关心名字。
+/// 插件文档里的写法是 `scope:agentxx.<名字>`。
+inline constexpr std::string_view kUiScopeNamespace = "agentxx";
+
+/// 作用域 id 前缀（必须与客户端命名空间一致）
+///
+/// 共享库只认前缀与后缀，不关心名字。
 inline constexpr std::string_view kUiScopePrefix = "scope:agentxx.";
 
 /// 变量读取：按变量 id 取当前值
@@ -75,7 +80,8 @@ private:
 /// 一份界面自己的信息（表达式里的作用域）
 ///
 /// 四个工厂对应四种界面；`shared()` 就是求值用的作用域（`args` / `values` / `data`），
-/// 生成函数的上下文也直接用它这三段。
+/// 生成函数的上下文也直接用它这三段。三段与 `scope:<命名空间>.<名字>` 的拼法用共享库的
+/// `pluginxx::ui::ScopeBuilder`，本类只定每个位置填哪些键名（`surface` / `plugin` / …）。
 class UiScope {
 public:
 

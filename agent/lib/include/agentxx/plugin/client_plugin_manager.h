@@ -1639,17 +1639,20 @@ private:
 
     /// 快照里一份内容的求值缓存
     ///
-    /// 文档对象没变（同版本、同引用值）就复用上次的 JSON 文本与动画标记，
-    /// 不为没变的内容再求值一次（运行时按 `rev` 与值指纹记忆化渲染）。
+    /// 文档对象与不可变条目都按值记忆化：文档没变（同版本、同引用值、同作用域）就复用
+    /// 上次发布的条目（不重建、不拷字符串），不为没变的内容再求值一次。
     struct CachedContentView {
         std::shared_ptr<const pluginxx::ui::Document> document;
-        std::string                                   json;
-        bool                                          hasAnimation    = false;
-        bool                                          valid           = false;
-        /// 文档版本（与快照里的 `documentVersion` 同一个数；纳新文档时递增）
-        uint64_t documentVersion = 0;
+        std::shared_ptr<const ClientUiContentView>    view; ///< 上一次发布的条目
+        bool                                          valid = false;
     };
     std::map<std::string, CachedContentView, std::less<>> uiContentViewCache_;
+
+    /// 上一次发布的声明项 / 插槽条目（没变的复用同一个对象）
+    std::map<std::string, std::shared_ptr<const ClientUiEntryView>, std::less<>>
+        uiContentEntryCache_;
+    std::map<std::string, std::shared_ptr<const ClientUiSlotView>, std::less<>>
+        uiContentSlotCache_;
 
     /// 文档版本计数器 (每份新文档 +1)
     ///

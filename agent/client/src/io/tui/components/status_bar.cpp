@@ -112,19 +112,19 @@ Element StatusBarComponent::OnRender() {
             };
             std::vector<DeclItem> declItems;
             for (const auto& entry : uiSnap->entries) {
-                if (entry.type != agentxx::plugin::kClientUiSlotStatus) {
+                if (entry->type != agentxx::plugin::kClientUiSlotStatus) {
                     continue;
                 }
                 const auto* content = uiSnap->contentOf(
                     agentxx::plugin::kClientUiSlotStatus,
-                    entry.shortId
+                    entry->shortId
                 );
                 if (content == nullptr || !content->hasResult || !content->document) {
                     continue;
                 }
                 utilxx_base::Json data = utilxx_base::Json::object();
                 try {
-                    data = utilxx_base::Json::parse(entry.dataJson);
+                    data = utilxx_base::Json::parse(entry->dataJson);
                 } catch (...) {
                     data = utilxx_base::Json::object();
                 }
@@ -134,13 +134,13 @@ Element StatusBarComponent::OnRender() {
                 DeclItem item;
                 item.align = data.value("align", 0) == 0 ? 0 : 1;
                 item.order = data.value("order", 0);
-                item.seq   = entry.seq;
+                item.seq   = entry->seq;
 
                 agentxx::client::UiRenderCtx rc;
                 rc.theme   = &theme;
                 rc.width   = std::max(12, ctx_.terminalSize().dimx / 3);
-                rc.plugin  = entry.plugin;
-                rc.ownerId = entry.shortId;
+                rc.plugin  = entry->plugin;
+                rc.ownerId = entry->shortId;
                 rc.registry = uiReg.get();
                 agentxx::client::UiRenderResult res;
                 // 快照里的文档已求值、已解析（按 rev 与引用值记忆化）：不再逐帧解析文本

@@ -364,8 +364,8 @@ std::string FfiClientPluginService::fullIdOf(std::string_view id) const {
         return {};
     }
     for (const auto& content : snapshot->contents) {
-        if (content.fullId == id) {
-            return content.fullId;
+        if (content->fullId == id) {
+            return content->fullId;
         }
     }
     if (id.find('.') != std::string_view::npos) {
@@ -374,13 +374,13 @@ std::string FfiClientPluginService::fullIdOf(std::string_view id) const {
     // 短名: 只有唯一命中才算 (多个插件用同一个短名时不猜)
     std::string hit;
     for (const auto& content : snapshot->contents) {
-        if (content.id != id) {
+        if (content->id != id) {
             continue;
         }
-        if (!hit.empty() && hit != content.fullId) {
+        if (!hit.empty() && hit != content->fullId) {
             return {};
         }
-        hit = content.fullId;
+        hit = content->fullId;
     }
     return hit;
 }
@@ -426,34 +426,34 @@ std::string FfiClientPluginService::snapshotJson() const {
             for (const auto& entry : snapshot->entries) {
                 entries.push_back(
                     Json{
-                        {"plugin",  entry.plugin                          },
-                        {"id",      entry.id                              },
-                        {"shortId", entry.shortId                         },
-                        {"slot",    entry.type                            },
-                        {"data",    parseOrText(entry.dataJson)           },
-                        {"order",   entry.order                           },
+                        {"plugin",  entry->plugin                          },
+                        {"id",      entry->id                              },
+                        {"shortId", entry->shortId                         },
+                        {"slot",    entry->type                            },
+                        {"data",    parseOrText(entry->dataJson)           },
+                        {"order",   entry->order                           },
                 }
                 );
             }
             for (const auto& content : snapshot->contents) {
                 contents.push_back(
                     Json{
-                        {"plugin",    content.plugin                        },
-                        {"fullId",    content.fullId                        },
-                        {"id",        content.id                            },
-                        {"slot",      content.slot                          },
-                        {"title",     content.title                         },
-                        {"depict",    content.depict                        },
-                        {"deps",      parseOrText(content.depsJson)          },
-                        {"order",     content.order                         },
-                        {"rev",       content.rev                           },
-                        {"hasResult", content.hasResult                     },
+                        {"plugin",    content->plugin                        },
+                        {"fullId",    content->fullId                        },
+                        {"id",        content->id                            },
+                        {"slot",      content->slot                          },
+                        {"title",     content->title                         },
+                        {"depict",    content->depict                        },
+                        {"deps",      parseOrText(content->depsJson)          },
+                        {"order",     content->order                         },
+                        {"rev",       content->rev                           },
+                        {"hasResult", content->hasResult                     },
                 }
                 );
             }
             for (const auto& slot : snapshot->slots) {
                 slots.push_back(
-                    Json{{"plugin", slot.plugin}, {"id", slot.id}, {"kind", slot.kind}}
+                    Json{{"plugin", slot->plugin}, {"id", slot->id}, {"kind", slot->kind}}
                 );
             }
         }
@@ -506,19 +506,19 @@ std::string FfiClientPluginService::contentJson(std::string_view id) const {
         return out.dump();
     }
     for (const auto& content : snapshot->contents) {
-        if (content.fullId != fullId) {
+        if (content->fullId != fullId) {
             continue;
         }
         out["found"]     = true;
-        out["id"]        = content.fullId;
-        out["shortId"]   = content.id;
-        out["slot"]      = content.slot;
-        out["title"]     = content.title;
-        out["rev"]       = content.rev;
-        out["hasResult"] = content.hasResult;
+        out["id"]        = content->fullId;
+        out["shortId"]   = content->id;
+        out["slot"]      = content->slot;
+        out["title"]     = content->title;
+        out["rev"]       = content->rev;
+        out["hasResult"] = content->hasResult;
         // 内容本体保持原文: 嵌入方程序用描述层自己解析, 库不重复解析一遍
-        out["json"] = content.json;
-        out["data"] = content.data;
+        out["json"] = content->json;
+        out["data"] = content->data;
         return out.dump();
     }
     return out.dump();
