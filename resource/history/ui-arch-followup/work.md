@@ -161,9 +161,10 @@ musicxx（包子模块提交 `1be1ac4`，应用提交 `d1c1e1bd`）：
 
 - 共享库子模块的本地提交（`3884958` → `c1a74c8` → `6365aaf`）未推远端；agentxx 主仓库的子模块
   指针已随本次更新提交，musicxx 包 / 应用的指针已在本地提交（未推送）。
-- 复查记录里还没做的项：kind 词表统一（B7，不做的原因见下一节）；
-  musicxx 原生宿主里的 `NativeGenerateWaiter` / `runUiContent` 还没迁到共享库的 `runUiGenerate`
-  （行为不受影响，见下一节）。
+- 复查记录里还没做的项：kind 词表统一（B7）不做 —— 按设计，共享库注册与管理只看字符串，
+  kind 由各项目自己解析（支持的 kind 因项目而异，同一项目的 TUI 与将来 GUI 也可能不同）；
+- 遗留：musicxx 原生测试有 1 条预存失败（`切换后设置页显示的速率随之变化`，与本批改动无关，
+  见下面“musicxx 跟进迁移”一节）。
 - 两端 `applyValues` 的差别照旧：Dart 的 `var` 不认广播表短名；Dart 没有 `runsAnimation(document)`
   与按帧值运行时（模型不保留节点原文）；Dart `applyBinds` 把表达式里取不到的根名记进 `missing`。
   已做的对齐（Dart `refsOf`、`applyDocumentValues`、`runsAnimation(node)`）见下一节。
@@ -308,13 +309,38 @@ agentxx：
   `tui_ui_items` 334、`config_keys` 211、`ui_items` 117、`ui_kit` 165、`ffi_c_api` 552、
   `plugin_runtime` 844、`plugin_sdk` 142、`plugin_bridge` 72、`ui_snapshot` 22、
   `ui_capabilities` 44 通过（一起跑共 3923 通过、0 失败）；
-- musicxx：本批未改（子模块指针仍是 `6365aaf`）。
+- musicxx：本批代码未改（子模块指针与原生宿主的迁移见下一节）。
 
 与计划不一致 / 未做：
 
-- B7（kind 词表统一）不做：`pluginxx::host::UiSlotKind` 在 `cxx_pluginxx`，`pluginxx::ui::SlotInfo::kind`
-  是 `cxx_pluginxx_ui` 的字符串；统一要么让 `cxx_pluginxx` 依赖 `cxx_pluginxx_ui`（现在没有这条
-  find_package），要么把枚举挪进共享库并同步 agentxx、musicxx 两处原生构建，收益低；
-- musicxx 原生宿主（`musicxx_host_ui.cpp` 的 `NativeGenerateWaiter` + `nativeGenerateDoneTrampoline` +
-  `runUiContent`）没迁到 `runUiGenerate`：要先把包内的 `cxx_pluginxx` 子模块升到本批提交再改，
-  这次没动 musicxx 仓库；两处逻辑相同，行为不受影响。
+- B7（kind 词表统一）不做 —— 按设计：共享库注册与管理只看字符串，`kind` 由各项目自己解析；
+  不同项目支持的 kind 不同，同一项目的 TUI 与将来的 GUI 也可能不同，放进共享库会把项目数据
+  带回库里（`SlotInfo::kind` 保持字符串，`UiSlotKind` 留在 `cxx_pluginxx`）。
+- musicxx 原生宿主的迁移已在下一节补做。
+
+## 跟进：musicxx 依赖升级与原生生成迁移（B6 收尾）
+
+musicxx 包 `musicxx_extern_plugin`：
+
+- 子模块：`src/third_party/cxx_pluginxx` `a170589` → `6fb1e5e`（`storeContentResult` +
+  `host/ui_generate.h`）；`src/third_party/cxx_pluginxx_ui` `6365aaf` → `3d3892d`（`ScopeBuilder`）；
+  提交 `aea4122`；
+- `src/host/musicxx_host_ui.cpp`：删掉 `NativeGenerateWaiter` /
+  `nativeGenerateDoneTrampoline`（含匿名命名块）与手写的 try/catch、`error_out` 释放；
+  `runUiContent` 原生分支改用 `pluginxx::host::runUiGenerate(generate, host, userData, *context, state)`
+  （`error_out` 内存默认走 `pluginxx_host_free(host, …)`，与原来的
+  `host->vtable->free` 一致），`UiGenerateState::finish` 仍是原来的“判失败 / 校验 JSON 对象 → 投 io
+  线程 → `finishUiGeneration`”；JS 分支（`fromJs`）不变；提交 `7fdff8a`；
+- 应用 `mymusic`：包指针升到 `7fdff8a`，提交 `55549673`。
+
+验证：
+
+- 先增量重编两个依赖库的 repo 目标（`cxx_pluginxx_repo` / `cxx_pluginxx_ui_repo`），安装前缀里
+  已出现 `pluginxx/host/ui_generate.h` 与带 `ScopeBuilder` 的 `scope.h`；
+- `tools/build_native.ps1 -Config Debug -WithTests` 通过（`musicxx_host_ui.cpp` 重新编译）；
+- `musicxx_pluginxx_test` 381 通过、0 失败；
+- `musicxx_extern_plugin_test` 572 检查、**1 失败**（`切换后设置页显示的速率随之变化`）——
+  **预存失败，与本批改动无关**：把 `musicxx_host_ui.cpp` 还原成改动前再增量重编，同样在这一条
+  失败（572 / 1）；排查时 `cycleBackgroundRate` 后 `probe` 的 `bgRate` 已是为 2，但测试
+  `requestUiContent` 取到的 `musicxx.ui.content` 事件仍是旧视图（`1x`），属测试事件取样的旧问题；
+- 包 / 应用的 Dart 代码本批未改，未重跑 Dart 测试。

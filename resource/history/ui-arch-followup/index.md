@@ -24,8 +24,9 @@
 - 两个仓库的子模块指针与 musicxx 应用的包指针。
 - 复查里的其余项：`UiValueRuntime` 下沉、`blocksOf` / `dataOf` 等形状工具下沉、快照条目共享（A2）、
   生成函数等待者下沉（B6）、作用域键名约定（B8）都在后续补做里做了；
-- 不做：kind 词表统一（B7，原因见 `work.md`）；musicxx 原生宿主迁到共享库的 `runUiGenerate` 留着
-  （行为不变）。
+- 不做：kind 词表统一（B7）—— 按设计，共享库注册与管理只看字符串，`kind` 由各项目自己解析
+  （不同项目、同一项目的 TUI 与将来 GUI 支持的 kind 都可能不同）；musicxx 原生宿主的迁移已补做
+  （见 `work.md`）。
 
 ## 关键决策
 
@@ -68,6 +69,9 @@
 - 补做（未推远端）：共享库加作用域构造器 `ScopeBuilder` / `scopeValueId`（B8），`cxx_pluginxx` 加
   `UiRegistry::storeContentResult` 与 `host/ui_generate.h`（B6）；agentxx 的快照条目改成不可变对象、
   没变的条目复用同一个（A2），`finishUiGeneration` 只解析一次结果，生成等待者改用共享库的
-  `runUiGenerate`，`UiScope` 四个工厂改用 `ScopeBuilder`。kind 词表统一（B7）不做：要把两套
-  kind 并成一套得让 `cxx_pluginxx` 依赖 `cxx_pluginxx_ui`（或挪枚举并同步两处原生构建），收益低。
-  详见 `work.md` 的补做一节。
+  `runUiGenerate`，`UiScope` 四个工厂改用 `ScopeBuilder`。kind 词表统一（B7）不做 —— 共享库
+  只按字符串注册与管理，`kind` 由各项目自己解析（各项目、甚至同一项目不同界面支持的 kind 不同）。
+  musicxx 包升了子模块并跟进迁移：`musicxx_host_ui.cpp` 的原生生成改用 `runUiGenerate`
+  （提交 `aea4122` / `7fdff8a`，应用包指针 `55549673`）；原生测试 `musicxx_pluginxx_test` 381 通过，
+  `musicxx_extern_plugin_test` 572 检查 / 1 条预存失败（`切换后设置页显示的速率随之变化`，把
+  `musicxx_host_ui.cpp` 还原后重编同样失败）。详见 `work.md` 的补做与跟进两节。
