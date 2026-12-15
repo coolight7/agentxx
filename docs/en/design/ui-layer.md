@@ -538,6 +538,22 @@ a broadcast has a new value (published by the client, forwarded from the agent, 
   when all of them close (deactivates and unsubscribes, keeping the last content in the snapshot);
   while unmounted neither registration nor input changes ask the plugin to generate. Tool row
   content does not go through the runtime (one generation per tool call).
+- Differences between the two content runtimes (C++ `ContentRuntime` / Dart `ContentHub`): the
+  shared behaviour and fixtures live in the library repo's `docs/integration.md` §2.8; only the
+  differences are listed here:
+    - Dart only: the `SlotDeclared` / `SlotRevoked` changes (a plugin declaring / revoking its own
+      slots; in C++ the slot table belongs to the main program), `setBackgroundRoutes` (picking
+      page background content by route), `ContentEntry.updatedAt` and `bytes`, `autoPump` (a
+      built-in `Timer` calling `pump` when due), `registrationsOf(slot)` (registrations on one
+      slot), and the per-content `requestCount` table;
+    - C++ only: the `Handle` plus `scopeValid(handle)` / `scopeOf(handle)` (in Dart the activation
+      result is the `SlotScope` itself: read `SlotScope.valid` and call `SlotScope.dispose()` to
+      deactivate), `cachedEntryOf` (a pointer into the cache, no copy), `watchCount(id)` (how many
+      subscriptions a value currently has) and `activeCount(slot)` (how many activations a slot
+      has);
+    - `dispose()`: C++ clears registrations, cache, activations and listeners (the timer is the
+      main program's own job via `nextDueInMs()`); Dart additionally cancels its built-in timer
+      and drops the value subscriptions, and `pump()` / the timer do nothing after `dispose`.
 
 ### 8.6 Cross-End: Forward What the UI Reads
 

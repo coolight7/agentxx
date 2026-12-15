@@ -449,6 +449,18 @@ header.binds.push_back(
   计数，第一次挂上才激活、按当前值请求一次），全部关掉后 `detachUiSlot`（取消激活、退订，
   上一份内容留在快照里）；没挂上时注册与输入变化都不请插件生成。工具行内容不走运行时
   （按每次调用各生成一份）。
+- 两端内容运行时的差异（C++ `ContentRuntime` / Dart `ContentHub`）：共同的行为与夹具见库仓库
+  `docs/integration.md` §2.8，这里只列不一样的地方：
+    - 只有 Dart 有：`SlotDeclared` / `SlotRevoked` 两种变化（插件声明 / 撤销自己的插槽；C++ 的
+      插槽表由主程序自己管）、`setBackgroundRoutes`（页面背景按路由挑内容）、
+      `ContentEntry.updatedAt` 与 `bytes`、`autoPump`（内置 `Timer` 到点自动 `pump`）、
+      `registrationsOf(slot)`（按插槽列注册）、按内容记次数的 `requestCount` 表；
+    - 只有 C++ 有：`Handle` 句柄配 `scopeValid(handle)` / `scopeOf(handle)`（Dart 的激活结果
+      就是 `SlotScope`，读 `SlotScope.valid`、用 `SlotScope.dispose()` 取消激活）、
+      `cachedEntryOf`（直接读缓存条目的指针，不拷贝）、`watchCount(id)`（某个值当前被订阅几次）
+      与 `activeCount(slot)`（某个插槽激活了几次）；
+    - `dispose()`：C++ 清掉注册、缓存、激活与监听（定时器由主程序自己按 `nextDueInMs()` 管）；
+      Dart 另外取消内置定时器、退掉值订阅，`dispose` 之后的 `pump()` 与定时器不再动作。
 
 ### 8.6 跨端：界面用到才转发
 
