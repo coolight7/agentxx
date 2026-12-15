@@ -6,6 +6,8 @@
 - [x] 批次 2：求值保形 / 默认管线文本 / 动画判定下沉 + agentxx 删除自写件
 - [x] 批次 3：agentxx 接上运行时通知链路
 - [x] 批次 4：Dart 默认管线对齐、musicxx 管线收缩与收尾
+- [x] 补做：注释去项目名、Dart 文档求值与动画判定、载荷工具与按帧值运行时、文档版本键
+- [x] 补做：快照条目共享（A2）、生成等待者下沉（B6）、作用域构造器（B8）；B7 不做的原因见下
 
 ## 批次 1
 
@@ -159,8 +161,9 @@ musicxx（包子模块提交 `1be1ac4`，应用提交 `d1c1e1bd`）：
 
 - 共享库子模块的本地提交（`3884958` → `c1a74c8` → `6365aaf`）未推远端；agentxx 主仓库的子模块
   指针已随本次更新提交，musicxx 包 / 应用的指针已在本地提交（未推送）。
-- 复查记录里还没做的项：快照条目共享（A2）、生成函数等待者 / 异常兑底下沉（B6）、
-  kind 词表统一（B7）、作用域键名约定（B8）。
+- 复查记录里还没做的项：kind 词表统一（B7，不做的原因见下一节）；
+  musicxx 原生宿主里的 `NativeGenerateWaiter` / `runUiContent` 还没迁到共享库的 `runUiGenerate`
+  （行为不受影响，见下一节）。
 - 两端 `applyValues` 的差别照旧：Dart 的 `var` 不认广播表短名；Dart 没有 `runsAnimation(document)`
   与按帧值运行时（模型不保留节点原文）；Dart `applyBinds` 把表达式里取不到的根名记进 `missing`。
   已做的对齐（Dart `refsOf`、`applyDocumentValues`、`runsAnimation(node)`）见下一节。
@@ -238,3 +241,80 @@ musicxx：
 - agentxx 的 `broadcastsOf` 保留为日志包装（名字不变），`blocksOf` / `dataOf` 调用点改成库函数；
 - 复查里没做的项（快照条目共享 A2、生成等待者下沉 B6、kind 词表统一 B7、作用域键名约定 B8）
   仍留在遗留事项。
+
+## 补做：快照条目共享、生成等待者下沉、作用域构造器（A2 / B6 / B8）
+
+共享库 `cxx_pluginxx_ui`（本地提交，未推）：
+
+- `include/pluginxx/ui/scope.h` / `src/scope.cpp`：新增 `scopeValueId(ns, name)`（拼
+  `scope:<命名空间>.<名字>`）与 `ScopeBuilder`（`slot` / `args` / `data` / `value(name, value)`，
+  `scope()` 取到 `UiScope`）；`value` 的键按 `scopeValueId` 拼；注释提醒变量名不要以 `.data` /
+  `.slot.args` 结尾（取值时这两个后缀先指向 `data` / `args`）；
+- `tests/test_value.cpp`：新增“作用域构造器填三段并按命名空间拼变量 id”，断言拼法、三段与
+  `readScopeValue` 的三条取值路径；
+- `CHANGELOG.md` 0.2.0 与 `docs/integration.md` 补 `ScopeBuilder` / `scopeValueId`。
+
+`cxx_pluginxx`（本地提交，未推）：
+
+- `include/pluginxx/host/ui_content.h` / `src/ui_content.cpp`：新增
+  `UiRegistry::storeContentResult(fullId, jsonText, error, outJson, outData)`：只写结果
+  （升 `rev`、存 `lastJson` / `lastData`），不拼载荷 JSON；出参把解好的界面 JSON 与 `data`
+  直接交回调用方。`buildContentPayload` 改成“先 `storeContentResult` 再拼载荷”，行为不变；
+- 新增 `include/pluginxx/host/ui_generate.h`（header-only，只依赖 C ABI 与标准库）：
+  `UiGenerateState`（共享的完成状态：`done` 与 `finish`）、`completeUiGenerate`（只第一次生效）、
+  `UiGenerateWaiter` / `uiGenerateDone`（notify 的实现：取文本、释放等待者）、
+  `runUiGenerate`（调生成函数：抛出的异常与非空 `error_out` 都按 `PLUGINXX_OPERATOR_FAILED` 结束，
+  `error_out` 内存用传入的释放函数释放，没传就用 `pluginxx_host_free`）。
+  完成状态用 `shared_ptr` 共享：插件先同步 notify、生成函数再抛异常时，第二次完成被忽略，
+  不会像以前那样访问已经释放的等待者；插件没调 notify 就失败时那一个等待者块不再释放，
+  晚到的 notify 只会被忽略；
+- `CHANGELOG.md` 各加一条。
+
+agentxx：
+
+- `agent/lib/include/agentxx/plugin/client_ui_content.h`：`ClientUiSnapshot` 的
+  `entries` / `contents` / `slots` 改成 `std::vector<std::shared_ptr<const …>>`（条目不可变，
+  没变的条目在多份快照里是同一个对象）；`contentOf` / `contentsOn` / `entryOf` 签名不变，
+  返回裸指针；
+- `agent/lib/include/agentxx/plugin/client_plugin_manager.h`：`CachedContentView` 改为持有上次发布的
+  条目与文档；新增声明项 / 插槽条目缓存（`uiContentEntryCache_` / `uiContentSlotCache_`）；
+- `agent/lib/src/plugin/client_plugin_ui_content.cpp`：
+  - `publishUiContentSnapshot`：声明项与插槽条目逐字段比较后复用上次的 `shared_ptr`；内容条目
+    先比元数据、`data`、`hasResult` 与文档对象，全等就复用；文档没变只是元数据变了就沿用上次的
+    求值文本 / 动画标记 / `documentVersion`（仍新建条目）；不在注册表里的缓存一并清掉；
+  - `finishUiGeneration`：失败与成功都改走 `storeContentResult`（失败只看副作用；成功把解好的
+    JSON 与 `data` 直接交运行时，不再 `buildContentPayload` 之后 `(void)` 丢掉，也不再
+    `parseSafe(lastJson)` 二次解析）；`pushUiContent` 仍走 `buildContentPayload`；
+  - `dispatchUiGeneration` 改用 `pluginxx::host::runUiGenerate`：删掉 `GenerateWaiter` /
+    `generateDoneTrampoline` 与 try/catch；`UiGenerateState::finish` 仍是原来的“判失败 → 投 io 线程
+    → `finishUiGeneration`”；投不到插件线程时返回 false，调用方照旧按失败收尾；
+  - 读快照的循环改成 `->`（`contentOf` / `contentsOn` / `entryOf`、`requestUiContentRefresh`）；
+- `agent/lib/src/ffi/ffi_client_plugin.cpp`、`agent/client/src/io/tui/agent_tui.cpp`、
+  `agent/client/src/io/tui/components/status_bar.cpp`：读快照条目改成 `->`；
+- `agent/lib/include/agentxx/plugin/ui_variables.h` / `agent/lib/src/plugin/ui_variables.cpp`：
+  新增 `kUiScopeNamespace = "agentxx"`，四个工厂改用共享库的 `ScopeBuilder`（键名照旧）；
+- 测试：`test_client_plugins.cpp` 的“值变化只重画引用到它的内容”加条目共享断言（变了的条目换新
+  对象、没变的还是同一个对象、快照本身是新的）；`test_tui_widget.cpp` 的快照夹具改成
+  `make_shared` 填 `->`；
+- 文档：`docs/zh-cn/design/ui-layer.md` / `docs/en/design/ui-layer.md` §8.3 补“作用域用共享库的
+  `ScopeBuilder` 搭”，§8.5 补“生成函数走 `runUiGenerate` / 成功结果只解析一次”、
+  “快照条目不可变、按值复用”。
+
+验证：
+
+- 库 C++：独立构建 `cxx_pluginxx_ui_tests` 148 通过（原 147）；库 Dart 本批未改，沿用 202；
+- agentxx：`windows_debug_build.bat --quick all` 通过；`client_plugins` 1181 通过（原 1178，
+  新增断言）；`boundaries` 22（改了 CHANGELOG 里一个停用词后通过）、`tui_widget` 217、
+  `tui_ui_items` 334、`config_keys` 211、`ui_items` 117、`ui_kit` 165、`ffi_c_api` 552、
+  `plugin_runtime` 844、`plugin_sdk` 142、`plugin_bridge` 72、`ui_snapshot` 22、
+  `ui_capabilities` 44 通过（一起跑共 3923 通过、0 失败）；
+- musicxx：本批未改（子模块指针仍是 `6365aaf`）。
+
+与计划不一致 / 未做：
+
+- B7（kind 词表统一）不做：`pluginxx::host::UiSlotKind` 在 `cxx_pluginxx`，`pluginxx::ui::SlotInfo::kind`
+  是 `cxx_pluginxx_ui` 的字符串；统一要么让 `cxx_pluginxx` 依赖 `cxx_pluginxx_ui`（现在没有这条
+  find_package），要么把枚举挪进共享库并同步 agentxx、musicxx 两处原生构建，收益低；
+- musicxx 原生宿主（`musicxx_host_ui.cpp` 的 `NativeGenerateWaiter` + `nativeGenerateDoneTrampoline` +
+  `runUiContent`）没迁到 `runUiGenerate`：要先把包内的 `cxx_pluginxx` 子模块升到本批提交再改，
+  这次没动 musicxx 仓库；两处逻辑相同，行为不受影响。

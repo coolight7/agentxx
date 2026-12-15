@@ -22,8 +22,10 @@
   `client_ui_surface.cpp`、`client_plugin_manager.{h,cpp}`、插件界面测试；
 - musicxx 包：`lib/plugin/externPlugin/ui/MusicxxUiContentPipeline.dart`（应用侧）；
 - 两个仓库的子模块指针与 musicxx 应用的包指针。
-- 不做：快照条目共享（A2）、`UiValueRuntime` 下沉、生成函数等待者下沉、`blocksOf`/`dataOf` 等形状工具下沉
-  （留在复查记录里以后再排；其中 `UiValueRuntime` 下沉与 `blocksOf`/`dataOf` 已在后续补做里做了）。
+- 复查里的其余项：`UiValueRuntime` 下沉、`blocksOf` / `dataOf` 等形状工具下沉、快照条目共享（A2）、
+  生成函数等待者下沉（B6）、作用域键名约定（B8）都在后续补做里做了；
+- 不做：kind 词表统一（B7，原因见 `work.md`）；musicxx 原生宿主迁到共享库的 `runUiGenerate` 留着
+  （行为不变）。
 
 ## 关键决策
 
@@ -62,4 +64,10 @@
   `broadcastTableOfJson` 的可选 `notes` 出口与 `FrameValueRuntime`；agentxx 删掉自写的
   `blocksOf` / `dataOf` 与 `UiValueRuntime` 实现，界面文档缓存键从裸指针改成 `documentVersion`；
   musicxx 包 / 应用指针跟着升，内容管线改走 `applyDocumentValues`。
-  仍未做：快照条目共享（A2）、生成等待者下沉（B6）、kind 词表统一（B7）、作用域键名约定（B8）。
+  仍未做：kind 词表统一（B7，见下）。
+- 补做（未推远端）：共享库加作用域构造器 `ScopeBuilder` / `scopeValueId`（B8），`cxx_pluginxx` 加
+  `UiRegistry::storeContentResult` 与 `host/ui_generate.h`（B6）；agentxx 的快照条目改成不可变对象、
+  没变的条目复用同一个（A2），`finishUiGeneration` 只解析一次结果，生成等待者改用共享库的
+  `runUiGenerate`，`UiScope` 四个工厂改用 `ScopeBuilder`。kind 词表统一（B7）不做：要把两套
+  kind 并成一套得让 `cxx_pluginxx` 依赖 `cxx_pluginxx_ui`（或挪枚举并同步两处原生构建），收益低。
+  详见 `work.md` 的补做一节。
