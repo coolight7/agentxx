@@ -2,7 +2,7 @@
 // libagentxx FFI C API 绑定 (自动生成, 勿手改)。
 // 来源头文件: agent/lib/include/agentxx/ffi_api.h (唯一跨版本稳定接口)。
 // 再生命令: 在本目录执行 `dart run ffigen` (配置见同目录 ffigen.yaml)。
-// 使用前应以 apiVersion 校验 >= AGENTXX_FFI_API_VERSION 约定一致性。
+// 使用前应以 apiVersion 校验 >= AGENTXX_FFI_API_VERSION 接口约定一致性。
 // ---------------------------------------------------------------------------
 
 // AUTO GENERATED FILE, DO NOT EDIT.
@@ -170,9 +170,46 @@ class AgentxxFfiBindings {
               ffi.Pointer<AgentxxString>,
               ffi.Pointer<AgentxxString>)>();
 
+  /// 激活一个插槽 (`client_ui.activate`)
+  ///
+  /// 挂载点创建时调一次, 结束 (销毁) 时用返回的句柄调 `agentxx_ffi_client_ui_deactivate`。
+  /// 应答的 result: `{handle, slot, valid, slotVersion, items[]}`
+  /// - `valid` 为 false 表示这次激活不能用 (嵌套超限 / 循环 / 不能嵌): 调用方画回退, `items` 为空
+  /// - `items` 是这个插槽此刻生效的整份条目 (字段见 ffi.md 4.13); 之后的变化走 `slot_changed`
+  /// - 未启用客户端插件时回 `{handle:0, valid:false, items:[]}`
+  int agentxx_ffi_client_ui_activate(
+    ffi.Pointer<AgentxxFFIAgent> a,
+    ffi.Pointer<AgentxxClientUiActivate> request,
+    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<AgentxxString> log,
+  ) {
+    return _agentxx_ffi_client_ui_activate(
+      a,
+      request,
+      out_req_id,
+      log,
+    );
+  }
+
+  late final _agentxx_ffi_client_ui_activatePtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Int32 Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxClientUiActivate>,
+              ffi.Pointer<ffi.Uint64>,
+              ffi.Pointer<AgentxxString>)>>('agentxx_ffi_client_ui_activate');
+  late final _agentxx_ffi_client_ui_activate =
+      _agentxx_ffi_client_ui_activatePtr.asFunction<
+          int Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxClientUiActivate>,
+              ffi.Pointer<ffi.Uint64>,
+              ffi.Pointer<AgentxxString>)>();
+
   /// 上报嵌入方程序自己的连接状态 (喂 `agentxx.client.state` 与 `get_client_state()`)
   ///
   /// - [conn_state] 连接状态: `connecting` / `ready` / `reconnecting` / `stopped`
+  /// (空 = 未上报, 按 `connecting` 处理; 其它取值回 `AGENTXX_FFI_ERR_INVALID`)
   /// - [startup_progress] 启动进度 (可空)
   int agentxx_ffi_client_ui_client_state(
     ffi.Pointer<AgentxxFFIAgent> a,
@@ -243,10 +280,14 @@ class AgentxxFfiBindings {
 
   /// 一份内容的最新结果
   ///
-  /// 出参 JSON: `{"found":true,"id","slot","title","rev","hasResult","json","data"}`
+  /// 出参 JSON: `{"found":true,"id","shortId","slot","title","rev","hasResult",
+  /// "hasContent","documentVersion","hasAnimation","error","json","data"}`
   /// - [id] 内容全名 (`plugin.<插件 id>.<短名>`); 给短名时按"唯一命中"解析
-  /// - `json` 是界面描述层的原文 (嵌入方程序自己解析); `data` 是同一次的附带数据
+  /// - `json` 是求值后的界面描述文本 (嵌入方程序自己解析); `data` 是同一次的附带数据
   /// - `hasResult` 为 false 表示还没生成出结果, 此时 `json` 为空串 (界面不占位)
+  /// - `hasContent` 为 true 表示 `json` 是一份有效内容; `error` 是最近一次生成失败的原因
+  /// (空串 = 没有失败; 失败时 `json` 还是上一次成功那份)
+  /// - `documentVersion` 每换一份求值后的文档 +1; `hasAnimation` 表示文档里有没有动画
   int agentxx_ffi_client_ui_content(
     ffi.Pointer<AgentxxFFIAgent> a,
     ffi.Pointer<AgentxxStringView> id,
@@ -275,6 +316,35 @@ class AgentxxFfiBindings {
               ffi.Pointer<AgentxxStringView>,
               ffi.Pointer<AgentxxString>,
               ffi.Pointer<AgentxxString>)>();
+
+  /// 取消一次激活 (`client_ui.deactivate`)
+  ///
+  /// 应答的 result: `{slot}` (句柄未知时 `slot` 为空串)。同一句柄重复调用安全。
+  int agentxx_ffi_client_ui_deactivate(
+    ffi.Pointer<AgentxxFFIAgent> a,
+    int handle,
+    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<AgentxxString> log,
+  ) {
+    return _agentxx_ffi_client_ui_deactivate(
+      a,
+      handle,
+      out_req_id,
+      log,
+    );
+  }
+
+  late final _agentxx_ffi_client_ui_deactivatePtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Int32 Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Int64,
+              ffi.Pointer<ffi.Uint64>,
+              ffi.Pointer<AgentxxString>)>>('agentxx_ffi_client_ui_deactivate');
+  late final _agentxx_ffi_client_ui_deactivate =
+      _agentxx_ffi_client_ui_deactivatePtr.asFunction<
+          int Function(ffi.Pointer<AgentxxFFIAgent>, int,
+              ffi.Pointer<ffi.Uint64>, ffi.Pointer<AgentxxString>)>();
 
   /// 派发一个快捷键 (交给插件注册的处理函数)
   ///
@@ -353,6 +423,41 @@ class AgentxxFfiBindings {
               int,
               ffi.Pointer<AgentxxString>)>();
 
+  /// 一个插槽上的注册候选 (`client_ui.registrations`)
+  ///
+  /// 应答的 result: `{slot, items[]}`; 每个候选项是
+  /// `{itemId, id, plugin, slot, title?, subtitle?, routes?, order, seq, minIntervalMs,
+  /// inputs[], rev, error?}` (还没生成也能列出来)
+  int agentxx_ffi_client_ui_registrations(
+    ffi.Pointer<AgentxxFFIAgent> a,
+    ffi.Pointer<AgentxxStringView> slot,
+    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<AgentxxString> log,
+  ) {
+    return _agentxx_ffi_client_ui_registrations(
+      a,
+      slot,
+      out_req_id,
+      log,
+    );
+  }
+
+  late final _agentxx_ffi_client_ui_registrationsPtr = _lookup<
+          ffi.NativeFunction<
+              ffi.Int32 Function(
+                  ffi.Pointer<AgentxxFFIAgent>,
+                  ffi.Pointer<AgentxxStringView>,
+                  ffi.Pointer<ffi.Uint64>,
+                  ffi.Pointer<AgentxxString>)>>(
+      'agentxx_ffi_client_ui_registrations');
+  late final _agentxx_ffi_client_ui_registrations =
+      _agentxx_ffi_client_ui_registrationsPtr.asFunction<
+          int Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Pointer<ffi.Uint64>,
+              ffi.Pointer<AgentxxString>)>();
+
   /// 催一次内容生成 (结果一定走事件, 返回值只表示受理)
   ///
   /// 出参 JSON: `{"accepted":true}`
@@ -390,6 +495,80 @@ class AgentxxFfiBindings {
               ffi.Pointer<AgentxxStringView>,
               int,
               ffi.Pointer<AgentxxString>,
+              ffi.Pointer<AgentxxString>)>();
+
+  /// 设置页面背景插槽当前所在的路由 (`client_ui.set_route`)
+  ///
+  /// 应答的 result: `{slot, route}`
+  int agentxx_ffi_client_ui_set_route(
+    ffi.Pointer<AgentxxFFIAgent> a,
+    ffi.Pointer<AgentxxStringView> slot,
+    ffi.Pointer<AgentxxStringView> route,
+    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<AgentxxString> log,
+  ) {
+    return _agentxx_ffi_client_ui_set_route(
+      a,
+      slot,
+      route,
+      out_req_id,
+      log,
+    );
+  }
+
+  late final _agentxx_ffi_client_ui_set_routePtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Int32 Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Pointer<ffi.Uint64>,
+              ffi.Pointer<AgentxxString>)>>('agentxx_ffi_client_ui_set_route');
+  late final _agentxx_ffi_client_ui_set_route =
+      _agentxx_ffi_client_ui_set_routePtr.asFunction<
+          int Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Pointer<ffi.Uint64>,
+              ffi.Pointer<AgentxxString>)>();
+
+  /// 设置可选样式插槽当前选中的内容 (`client_ui.set_selected`)
+  ///
+  /// 应答的 result: `{slot, selected}` (`selected` 是解析后的内容全名; 空 = 都不选)。
+  /// [item_id] 可给全名或这个插槽上的短名。
+  int agentxx_ffi_client_ui_set_selected(
+    ffi.Pointer<AgentxxFFIAgent> a,
+    ffi.Pointer<AgentxxStringView> slot,
+    ffi.Pointer<AgentxxStringView> item_id,
+    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<AgentxxString> log,
+  ) {
+    return _agentxx_ffi_client_ui_set_selected(
+      a,
+      slot,
+      item_id,
+      out_req_id,
+      log,
+    );
+  }
+
+  late final _agentxx_ffi_client_ui_set_selectedPtr = _lookup<
+          ffi.NativeFunction<
+              ffi.Int32 Function(
+                  ffi.Pointer<AgentxxFFIAgent>,
+                  ffi.Pointer<AgentxxStringView>,
+                  ffi.Pointer<AgentxxStringView>,
+                  ffi.Pointer<ffi.Uint64>,
+                  ffi.Pointer<AgentxxString>)>>(
+      'agentxx_ffi_client_ui_set_selected');
+  late final _agentxx_ffi_client_ui_set_selected =
+      _agentxx_ffi_client_ui_set_selectedPtr.asFunction<
+          int Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Pointer<AgentxxStringView>,
+              ffi.Pointer<ffi.Uint64>,
               ffi.Pointer<AgentxxString>)>();
 
   /// 全量注册表快照: 插件 / 声明项 / 内容 / 插件自建插槽 / 命令 / 快捷键
@@ -460,6 +639,40 @@ class AgentxxFfiBindings {
               ffi.Pointer<AgentxxFFIAgent>,
               ffi.Pointer<AgentxxClientUiToolRowRequest>,
               ffi.Pointer<AgentxxString>,
+              ffi.Pointer<AgentxxString>)>();
+
+  /// 改一次激活的作用域 (`client_ui.update_scope`)
+  ///
+  /// 应答的 result: `{valid}` (句柄无效时为 false)。改完值后需要重新生成的内容由运行时
+  /// 按需再请插件生成一次。
+  int agentxx_ffi_client_ui_update_scope(
+    ffi.Pointer<AgentxxFFIAgent> a,
+    ffi.Pointer<AgentxxClientUiScopeUpdate> request,
+    ffi.Pointer<ffi.Uint64> out_req_id,
+    ffi.Pointer<AgentxxString> log,
+  ) {
+    return _agentxx_ffi_client_ui_update_scope(
+      a,
+      request,
+      out_req_id,
+      log,
+    );
+  }
+
+  late final _agentxx_ffi_client_ui_update_scopePtr = _lookup<
+          ffi.NativeFunction<
+              ffi.Int32 Function(
+                  ffi.Pointer<AgentxxFFIAgent>,
+                  ffi.Pointer<AgentxxClientUiScopeUpdate>,
+                  ffi.Pointer<ffi.Uint64>,
+                  ffi.Pointer<AgentxxString>)>>(
+      'agentxx_ffi_client_ui_update_scope');
+  late final _agentxx_ffi_client_ui_update_scope =
+      _agentxx_ffi_client_ui_update_scopePtr.asFunction<
+          int Function(
+              ffi.Pointer<AgentxxFFIAgent>,
+              ffi.Pointer<AgentxxClientUiScopeUpdate>,
+              ffi.Pointer<ffi.Uint64>,
               ffi.Pointer<AgentxxString>)>();
 
   /// 创建 agent 运行时句柄 (未启动; 同步构造对象与配置, 不启动线程)
@@ -558,11 +771,12 @@ class AgentxxFfiBindings {
       _agentxx_ffi_freePtr.asFunction<void Function(ffi.Pointer<ffi.Void>)>();
 
   /// 查询当前 FFI 运行时能力清单 (JSON):
-  /// `{"apiVersion":4,"libraryVersion":"<版本>","ops":[...],"features":[...]}`
+  /// `{"apiVersion":<AGENTXX_FFI_API_VERSION>,"libraryVersion":"<版本>","ops":[...],"features":[...]}`
   /// - out 需经 agentxx_ffi_string_free 释放
   /// - `ops` 是可用的 op 名全集, `features` 是本文档约定的能力标记
-  /// (`call_api` / `call_cancel` / `event_owned_payload` / `async_stop` / `op_ack`)
-  /// - 句柄可以为 NULL (此时给本库编译进来的能力清单)
+  /// (`call_api` / `call_cancel` / `event_owned_payload` / `async_stop` / `op_ack` /
+  /// `typed_symbols`)
+  /// - 句柄可以为 NULL (此时给本库编译进来的能力清单; 同一份库本清单恒定)
   int agentxx_ffi_get_capabilities(
     ffi.Pointer<AgentxxFFIAgent> a,
     ffi.Pointer<AgentxxString> out,
@@ -713,6 +927,8 @@ class AgentxxFfiBindings {
       int Function(ffi.Pointer<AgentxxFFIAgent>, ffi.Pointer<AgentxxString>)>();
 
   /// 分配并拷贝字符串视图为 AgentxxString
+  /// - 空视图 (`s == NULL` 或 `s->size == 0`) 统一为空输出 (`data == NULL`, `size == 0`)
+  /// - 输出需 agentxx_ffi_string_free 释放
   int agentxx_ffi_strdup_n(
     ffi.Pointer<AgentxxStringView> s,
     ffi.Pointer<AgentxxString> out,
@@ -768,7 +984,7 @@ class AgentxxFfiBindings {
       .asFunction<void Function(ffi.Pointer<AgentxxString>)>();
 }
 
-const int AGENTXX_FFI_API_VERSION = 6;
+const int AGENTXX_FFI_API_VERSION = 7;
 
 const int AGENTXX_FFI_ERR_CANCELED = -9;
 
@@ -801,6 +1017,7 @@ const int AGENTXX_FFI_OK = 0;
 /// - [target_id] 归属键: 面板 / Info 段落 / 工具行的 id (空串 = 该插件的实例级默认绑定)
 /// - [owner_id]  触发这个动作的内容全名 (嵌入方程序从内容快照里拿)
 /// - [name]      CALL 的能力名 / 提交行动作 id (`__submit` / `__cancel`) / ROUTE 的地址
+/// (CALL / ROUTE 必填; NONE 可空)
 /// - [args_json] 动作参数 (JSON 对象文本; 可空)
 /// - [value_json] 控件当前值 (JSON; 对象时与 [args_json] 浅合并, 后者的同名键被覆盖;
 /// 非对象时放进 `value` 字段). 表单提交约定传 `{"values": {控件 id: 值}}`
@@ -849,6 +1066,49 @@ enum AgentxxClientUiActionKind {
         _ => throw ArgumentError(
             'Unknown value for AgentxxClientUiActionKind: $value'),
       };
+}
+
+/// 一次插槽激活 (跨进程界面按挂载点激活; 每次激活得到自己的句柄)
+///
+/// 句柄用来改作用域与取消激活; 之后的条目变化经 `AGENTXX_FFI_EVT_CLIENT_PLUGIN` 的
+/// `slot_changed` 事件推送 (只推激活中的插槽, 只带变了的条目与删掉的条目)。
+final class AgentxxClientUiActivate extends ffi.Struct {
+  /// < = sizeof(AgentxxClientUiActivate)
+  @ffi.Uint32()
+  external int struct_size;
+
+  /// < 插槽全名 (必填; 短名按主程序的插槽目录补全)
+  external AgentxxStringView slot;
+
+  /// < 只关心这几个内容全名 (JSON 字符串数组文本; 可空 = 这个插槽全部)
+  external AgentxxStringView ids_json;
+
+  /// < 作用域 args (JSON 对象文本; 可空)
+  external AgentxxStringView args_json;
+
+  /// < 作用域 values (JSON 对象文本; 可空)
+  external AgentxxStringView values_json;
+
+  /// < 嵌套时的外层句柄 (0 = 顶层; 负数非法)
+  @ffi.Int64()
+  external int parent;
+}
+
+/// 改一次激活的作用域两段 (没给的段保留原值)
+final class AgentxxClientUiScopeUpdate extends ffi.Struct {
+  /// < = sizeof(AgentxxClientUiScopeUpdate)
+  @ffi.Uint32()
+  external int struct_size;
+
+  /// < `agentxx_ffi_client_ui_activate` 给的句柄 (必填, > 0)
+  @ffi.Int64()
+  external int handle;
+
+  /// < 新 args (JSON 对象文本; 空 = 保留原值)
+  external AgentxxStringView args_json;
+
+  /// < 新 values (JSON 对象文本; 空 = 保留原值)
+  external AgentxxStringView values_json;
 }
 
 /// 工具行请求的是哪一部分
