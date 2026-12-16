@@ -721,7 +721,9 @@ keeps no content state machine of its own:
   `args` / `values` and the content it cares about): it delivers the full set of items currently
   effective in that slot, and afterwards only `slot_changed` deltas of
   `AGENTXX_FFI_EVT_CLIENT_PLUGIN` arrive (changed items and removed ids); call `_deactivate` on
-  teardown;
+  teardown; the two scope parts are readable in the evaluated document as well
+  (`scope:agentxx.slot.args` is the args object, `scope:agentxx.<name>` reads a `values` entry by
+  its key, a nested activation inherits the parent chain), the same as in the generate context;
 - an item's `json` is already evaluated (`{"var": …}`, `$bind` and interpolation are resolved),
   so the client only does parse → adapt → render; use `documentVersion` as the cache key,
   `hasAnimation` for deciding per-frame redraws, and `error` for the reason of the most recent
@@ -730,4 +732,5 @@ keeps no content state machine of its own:
   optional-style slot and `_set_selected` to switch it, and `_set_route` for the page-background
   route;
 - only activated slots push; positions that are not activated are not generated, evaluated or
-  pushed.
+  pushed. The version grows monotonically per slot: after the last activation is released the
+  next activation of the same slot continues with a larger `slotVersion`.

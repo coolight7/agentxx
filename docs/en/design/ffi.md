@@ -745,7 +745,16 @@ source):
   effective in that slot (`items[]`) plus a handle of its own; afterwards only `slot_changed`
   events arrive (changed items plus removed ids) instead of asking the snapshot every time;
 - only activated slots push; several changes within one frame merge into one push
-  (`slotVersion` increments on every push);
+  (`slotVersion` increments on every push). The version grows monotonically per slot: after the
+  last handle of a slot is deactivated and the slot is activated again, the version keeps
+  growing (it does not restart at 1), so the client can compare "newer than known" directly.
+  After a main program restart the version starts over at 1; the client clears its local cache
+  and activates again;
+- the `args` and `values` passed to `_activate` / `_update_scope` are not just inputs of the
+  generate function: the evaluated `json` sees them too: `{"var":"scope:agentxx.slot.args"}`
+  reads the args object, `{"var":"scope:agentxx.<name>"}` reads a `values` entry by its key
+  (a nested activation inherits the parent's `values` through the handle chain; the content's
+  own fields such as `scope:agentxx.slot` / `scope:agentxx.title` always come from the content);
 - `valid: false` on `_activate` means this activation cannot be used (nesting limit / cycle /
   not nestable): the host draws its fallback and `items` is empty;
 - an item (the `items[]` of an activation result and of `slot_changed` share one shape; fields

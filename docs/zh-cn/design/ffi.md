@@ -687,7 +687,14 @@ typedef struct AgentxxClientUiScopeUpdate {
 
 - 挂载点创建时调 `_activate`: 这次拿到这个插槽此刻生效的整份条目 (`items[]`) 与自己的句柄,
   之后只收 `slot_changed` 事件 (只带变了的条目与删掉的条目), 不再每次去问快照;
-- 只有激活中的插槽才推送; 同一帧里的多次变化合成一次 (`slotVersion` 每次推送 +1);
+- 只有激活中的插槽才推送; 同一帧里的多次变化合成一次 (`slotVersion` 每次推送 +1)。
+  版本号按插槽单调递增: 最后一个句柄取消激活后再激活同一插槽, 版本接着涨 (不回到 1),
+  客户端直接用「新版本 > 已知版本」判断新旧。主程序重启后版本重新从 1 开始,
+  客户端要清掉本地缓存重新激活;
+- `_activate` / `_update_scope` 的 `args` 与 `values` 不只是生成函数的输入, 求值后的 `json` 里也读得到:
+  文档写 `{"var":"scope:agentxx.slot.args"}` 拿到的是 args, `{"var":"scope:agentxx.<名字>"}`
+  按原键取 `values` (嵌套激活沿父句柄链继承父级的 `values`; 内容自己的信息如
+  `scope:agentxx.slot` / `scope:agentxx.title` 以内容为准);
 - `_activate` 的 `valid` 为 false 表示这次激活不能用 (嵌套超限 / 循环 / 不能嵌): 调用方画回退, `items` 为空;
 - 条目 (激活结果的 `items[]` 与 `slot_changed` 的 `items[]` 同形; 字段只增不改, 读者忽略不认识的键):
 

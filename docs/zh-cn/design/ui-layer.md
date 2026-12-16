@@ -612,9 +612,12 @@ auto renderable = pluginxx::ui::adaptDocument(bound, guiCapabilities(), &adaptRe
 - 挂载点创建时调 `agentxx_ffi_client_ui_activate`（按插槽，带上作用域 `args` / `values` 与只
   关心的内容）：这次给这个插槽此刻生效的整份条目，之后只收 `AGENTXX_FFI_EVT_CLIENT_PLUGIN`
   的 `slot_changed` 增量（变了的条目与删掉的条目）；销毁时 `_deactivate`；
+  作用域两段在求值后的文档里也读得到（`scope:agentxx.slot.args` 是 args，`values` 里的
+  `scope:agentxx.<名字>` 按原键取，嵌套激活沿父句柄链继承），与生成函数的上下文一致；
 - 条目的 `json` 已经求好值（`{"var": …}`、`$bind`、插值都换好），客户端只做
   parse → adapt → 渲染；`documentVersion` 当缓存键，`hasAnimation` 决定要不要按帧重画，
   `error` 是最近一次生成失败的原因（失败时 `json` 还是上一次成功那份）；
 - 作用域改了用 `_update_scope`，可选样式的候选列表用 `_registrations`、切换用
   `_set_selected`，页面背景路由用 `_set_route`；
-- 只有激活中的插槽才推送，没激活的位置不生成、不求值、不推。
+- 只有激活中的插槽才推送，没激活的位置不生成、不求值、不推。版本号按插槽单调递增，
+  取消最后一个激活后再激活同一插槽版本接着涨（`slotVersion`）。
