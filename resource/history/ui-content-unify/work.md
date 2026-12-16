@@ -7,7 +7,7 @@
 - [x] 第 3 步：musicxx 主程序接入（运行时、变量读取、新 op 与事件）
 - [x] 第 4 步：Dart「内容来源」接口 + Flutter 渲染与 `ContentHub` 解耦
 - [x] 第 5 步：musicxx 应用切到主程序内容，删 Dart 状态机
-- [ ] 第 6 步：agentxx GUI 的内容通道（FFI）
+- [x] 第 6 步：agentxx GUI 的内容通道（FFI）
 - [ ] 第 7 步：清理与文档
 
 ## 规划阶段
@@ -201,3 +201,79 @@ musicxx 应用 `9b052753`（子模块指针）、`d124227e`（渲染层改读主
     `extern_plugin_test`（177）全过；`extern_plugin_add_song_test`、
     `extern_plugin_drive_test`、`page_background_test` 合计 98 项全过；
     `main_test --dart-define=TEST_MODULES=broadcast_value` 24 项全过。
+## 第 6 步：agentxx GUI 的内容通道（FFI）
+
+提交：`agentxx` 按“一次提交只做一件事”拆成 4 个提交（界面 / 测试 / 文档 / 绑定）。
+
+- 设计：
+  - 内容运行时只在主程序的 client io 线程上修改，新的一组导出函数不能同步等它，因此走
+    「提交 + 应答」：返回 `reqId`，结果经 `EVT_RESULT` 回来；
+  - 每个函数同时是一个本地 op（`client_ui.*`，`FfiCompletion::Local`，在 io 线程做完后经
+    `ctx.completeLocal` 交回），具名导出与同名 op 共用 `submitArgs` 这一条路径；
+  - 增量推送走 `AGENTXX_FFI_EVT_CLIENT_PLUGIN` 的新 `kind`：`slot_changed`，形状
+    `{slot, slotVersion, items[], removed[]}`；
+  - 原有 9 个 `agentxx_ffi_client_ui_*` 保留，出的 JSON 只加字段（`hasContent` /
+    `documentVersion` / `hasAnimation` / `error` 等），不改名不删；
+  - 导出符号 27 → 33，`AGENTXX_FFI_API_VERSION` 6 → 7。
+
+- `agent/lib/include/agentxx/plugin/client_ui_content.h`：`ClientUiContentView` 新增
+  `hasError` / `error`（生成失败保留上一份内容，原因给界面显示）。
+- `agent/lib/include/agentxx/plugin/client_plugin_manager.h`：
+  - 公开接口 `activateUiSlot` / `deactivateUiSlot` / `updateUiSlotScope` /
+    `setUiSlotSelected` / `setUiSlotRoute` / `listUiSlotRegistrations`（入参同 FFI；最后
+    一个参数是 `std::function<void(utilxx_base::Json)>`，在 io 线程回调）；
+  - 私有执行体 `*OnIo` 6 个，`uiSlotItemJson`（条目的 JSON 形状）、`markUiSlotStreamDirty`
+    与 `flushUiSlotStreams`（合并到下一次事件循环再算增量）；
+  - 推送状态 `UiSlotStream{version, listener, active, items}`（只对经 FFI 激活的插槽有）、
+    `uiSlotHandleSlots_`（句柄 → 插槽）、`uiDirtySlotStreams_`、`uiSlotFlushPosted_`；
+  - `PluginUiAdapter` 新增 `onSlotChanged(const Json& delta)`（默认空实现，TUI 不用）。
+- `agent/lib/src/plugin/client_plugin_ui_content.cpp`：
+  - `publishUiContentSnapshot` 的快照比对与赋值带上 `hasError` / `error`；
+  - 新增「插槽激活与条目推送 (FFI 界面用)」一段：
+    - 激活调 `ContentHost::activate`，只有有效句柄才计数、挂插槽监听、重置基准并
+      `++version`，回 `{handle, slot, valid, slotVersion, items[]}`；
+    - 取消激活在 `deactivate` 前判 `scopeValid` 决定要不要减计数，最后一份撤掉时摘监听、
+      清状态；句柄未知时回 `{slot: ""}`；
+    - 改作用域从 `scopeOf` 取当前两段与入参合并（没给的段保留原值）再 `updateScope`，回 `{valid}`；
+    - 选中：非 `plugin.` 开头的短名按 `registrations` 解析成全名，回 `{slot, selected}`；
+    - 注册候选：每个候选项含 `itemId, id, plugin, slot, title?, subtitle?, routes?, order,
+      seq, minIntervalMs, inputs[], rev, error?`；
+    - 条目含 `itemId, id, plugin, slot, title?, subtitle?, order, seq, rev, documentVersion,
+      hasResult, hasContent, hasAnimation, json(求值文本, 有内容才带), data(解析后), error?`；
+    - `flushUiSlotStreams` 与上次推出的文本比对：有变化才 `++version` 并调
+      `onSlotChanged(delta)`，没变化不推；没经 FFI 激活的插槽不推。
+- `agent/lib/src/ffi/ffi_client_plugin.h` / `.cpp`：
+  - `FfiClientPluginService` 新增 6 个转调方法（`manager_` 为空时回空结果，与未启用客户端
+    插件时的约定一致）；
+  - `FfiPluginUiAdapter` 持 `manager_` 弱引用：`content_updated` 保留 `{slot, id}` 再附
+    `fullId, rev, documentVersion, hasResult, hasContent, hasAnimation, error`；新增
+    `onSlotChanged` → `emit("slot_changed", delta)`；
+  - `snapshotJson` 的 `contents[]` 加 `seq, hasContent, documentVersion, hasAnimation, error`；
+    `contentJson` 加 `hasContent, documentVersion, hasAnimation, error`。
+- `agent/lib/include/agentxx/ffi_api.h` / `agent/lib/src/ffi/ffi_api.cpp`：API 版本 7；新增
+  6 个导出与 2 个入参结构体 `AgentxxClientUiActivate{slot, ids_json, args_json, values_json,
+  parent}`、`AgentxxClientUiScopeUpdate{handle, args_json, values_json}`；入参校验（结构体
+  尺寸、空 slot、负数 parent、非正 handle、JSON 形状 / 语法）在受理前做完，不合法回错误码
+  且不写 `out_req_id`；`agent/lib/ffi_symbols.map` 追加 6 个符号。
+- `agent/lib/src/ffi/ffi_ops.cpp`：注册 6 个本地 op `client_ui.activate` / `deactivate` /
+  `update_scope` / `set_selected` / `set_route` / `registrations`。
+- 测试：
+  - `agent/test/test_ffi_c_api.cpp`：API 版本改 7；新增按插槽通道的入参校验用例（结构体
+    尺寸、空插槽、JSON 形状错、负 parent、非正句柄）、未启用插件时经 `EVT_RESULT` 回空结果、
+    op 自己的参数校验、具名函数与同名 op 同一实现；
+  - `agent/test/plugin/test_client_plugins.cpp`：新增 35c 用例（激活快照 / 增量推送 /
+    作用域 / 选中 / 路由 / 注册候选 / 嵌套无效 / 取消激活后不再推）。面板里还有插件自己
+    注册的 `example_plugin.panel`，条目与候选按内容全名找，不按下标。
+- 文档与绑定：`docs/zh-cn/design/ffi.md` 与 `docs/en/design/ffi.md`（4.3 符号表、版本策略
+  6 → 7、4.4 具名入口与 op 表、4.5 事件 kind、4.13 新函数与新条目字段表）；`AGENTS.md` §3.7
+  的符号数 27 → 33；`agent/ffi/dart/ffigen.yaml` 加 6 个函数与 2 个结构体并重新生成
+  `lib/agentxx_ffi_bindings.dart`（`AGENTXX_FFI_API_VERSION = 7`）。
+
+验证：
+
+- `agent/script/windows_debug_build.bat --quick lib test` 成功；
+- `agentxx_test --log-level warn ffi_c_api client_plugins`：625 / 1245，失败 0；
+  `agentxx_test --log-level warn boundaries`：22，失败 0；
+- `agentxx_test --log-level warn`（全量）：`passed=45495 failed=0`（上一轮全量 45357）。
+- 生成物：ffigen 在 `agent/ffi/dart` 下重新生成了 `lib/agentxx_ffi_bindings.dart`，diff 只有
+  新增符号 / 结构体、版本常量与头文件注释的同步；生成物与 `ffigen.yaml` 一起提交。
