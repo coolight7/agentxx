@@ -68,7 +68,7 @@ void removeTempRoot(const std::string& root) {
     std::error_code ec;
     fs::remove_all(utilxx_base::utf8ToPath(root), ec);
     if (ec) {
-        XX_LOGW("清理测试临时目录失败: {} ({})", root, ec.message());
+        XX_LOGW("failed to clean up the test temp directory: {} ({})", root, ec.message());
     }
 }
 

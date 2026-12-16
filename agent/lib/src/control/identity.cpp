@@ -124,7 +124,7 @@ std::string generateRuntimeId(std::string_view directory) {
             return id;
         }
     }
-    // 连续 16 次撞名 (实际不会发生): 退回时间戳, 至少保证唯一
+    // 连续 16 次重名 (实际不会发生): 退回时间戳, 至少保证唯一
     uint8_t fallback[4];
     const auto now = static_cast<uint64_t>(wallClockMs());
     for (size_t i = 0; i < 4; ++i) {

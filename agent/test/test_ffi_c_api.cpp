@@ -1731,7 +1731,7 @@ void testCapabilities() {
         agentxx_ffi_string_free(&out);
         agentxx_ffi_string_free(&log);
 
-        // null out
+        // 置空
         XX_TEST_EXPECT_EQ(
             agentxx_ffi_get_capabilities(nullptr, nullptr, &log),
             AGENTXX_FFI_ERR_INVALID

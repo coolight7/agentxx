@@ -80,7 +80,7 @@ public:
 
     void delete_thread(const std::string& session_id) override;
 
-    // ── pending writes ──────────────────────────────────────────────────
+    // ── 待写入的记录 ────────────────────────────────────────────────────
 
     void put_writes(
         const std::string&                   session_id,

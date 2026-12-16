@@ -162,8 +162,8 @@ struct RuntimeFixture {
             drainPluginThread();
             io.restart();
             const auto ran = io.poll();
-            // io_context becomes stopped after an empty poll. Keep the fixture's
-            // normal state distinct from an explicit stop used by fault tests.
+            // io_context 在空轮询之后会变成 stopped。要让 fixture 的正常状态
+            // 与故障测试里显式 stop 的状态区分开。
             io.restart();
             if (ran != 0) {
                 idle = 0;

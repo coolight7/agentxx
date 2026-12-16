@@ -105,7 +105,7 @@ void PluginMount::ensureHookDispatch() {
     auto ctx = agent_.lock();
     if (!ctx || !ctx->middlewareHandleContext) {
         // 中间件链还没加载 (理论上不会: 插件在 initMiddleware 之后才加载)
-        XX_LOGW("功能埋点派发器无法挂载: 中间件上下文尚未加载");
+        XX_LOGW("feature point dispatcher cannot attach: middleware context is not loaded yet");
         return;
     }
     if (hookDispatch_ == nullptr) {

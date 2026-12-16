@@ -175,7 +175,7 @@ public:
 };
 
 // ===========================================================================
-// Enhanced LLM Simulator Implementation
+// 增强版 LLM 模拟器的实现
 // ===========================================================================
 // 所有量的读写都在包装内部加锁 (说明见 test_agent.h 的 DaSimValue)
 DaSimValue<std::string> g_da_sim_response_content{

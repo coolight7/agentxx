@@ -393,7 +393,7 @@ std::string SessionStore::sanitizeSessionId(std::string_view sessionId) {
     if (seg.empty() || seg == "." || seg == "..") {
         seg = "session";
     }
-    // 是否发生过改写 (需要附加哈希尾缀保证不同 sessionId 不碰撞到同一目录)
+    // 是否发生过改写 (需要附加哈希尾缀保证不同 sessionId 不会落到同一目录)
     bool changed = (seg != sessionId);
 #if XX_IS_WIN_D
     if (utilxx_base::isWindowsReservedName(seg)) {
@@ -840,7 +840,7 @@ SessionStore::LoadedSession SessionStore::loadSession(std::string_view sessionId
                     },
                     [&](std::string errmsg) -> bool {
                         XX_LOGW(
-                            "SessionStore: loadSession({}) 跳过无法解析的历史消息 (seq={}): {}",
+                            "SessionStore: loadSession({}) skipped unparsable history message (seq={}): {}",
                             sessionId,
                             seq,
                             errmsg
@@ -861,7 +861,7 @@ SessionStore::LoadedSession SessionStore::loadSession(std::string_view sessionId
         },
         [&](std::string errmsg) -> bool {
             XX_LOGE(
-                "SessionStore: loadSession({}) 读取展示历史失败 (保留已恢复部分): {}",
+                "SessionStore: loadSession({}) failed to read view history (keeping the part already restored): {}",
                 sessionId,
                 errmsg
             );
@@ -885,7 +885,7 @@ SessionStore::LoadedSession SessionStore::loadSession(std::string_view sessionId
             return true;
         },
         [&](std::string errmsg) -> bool {
-            XX_LOGE("SessionStore: loadSession({}) 读取 meta 失败: {}", sessionId, errmsg);
+            XX_LOGE("SessionStore: loadSession({}) failed to read meta: {}", sessionId, errmsg);
             return false;
         }
     );
@@ -897,7 +897,7 @@ SessionStore::LoadedSession SessionStore::loadSession(std::string_view sessionId
             return true;
         },
         [&](std::string errmsg) -> bool {
-            XX_LOGE("SessionStore: loadSession({}) 读取用量聚合失败: {}", sessionId, errmsg);
+            XX_LOGE("SessionStore: loadSession({}) failed to read usage totals: {}", sessionId, errmsg);
             return false;
         }
     );
@@ -937,7 +937,7 @@ SessionStore::LoadedSession SessionStore::loadSession(std::string_view sessionId
         },
         [&](std::string errmsg) -> bool {
             XX_LOGE(
-                "SessionStore: loadSession({}) 读取 LLM 上下文失败 (按空上下文恢复): {}",
+                "SessionStore: loadSession({}) failed to read the LLM context (recovering with an empty context): {}",
                 sessionId,
                 errmsg
             );
@@ -1433,7 +1433,7 @@ std::vector<SessionStore::ViewMessageRow> SessionStore::loadViewMessagesAfter(
                     },
                     [&](std::string errmsg) -> bool {
                         XX_LOGW(
-                            "SessionStore: loadViewMessagesAfter({}) 跳过无法解析的消息 "
+                            "SessionStore: loadViewMessagesAfter({}) skipped unparsable message "
                             "(seq={}): {}",
                             sessionId,
                             row.seq,
@@ -1520,7 +1520,7 @@ std::vector<ViewMessage> SessionStore::loadViewMessagesPage(
                     [&](std::string errmsg) -> bool {
                         // 单行解析失败只跳过该行: 返回的条数会少于请求 (调用方按短页处理)
                         XX_LOGW(
-                            "SessionStore: loadViewMessagesPage({}) 跳过无法解析的消息: {}",
+                            "SessionStore: loadViewMessagesPage({}) skipped unparsable message: {}",
                             sessionId,
                             errmsg
                         );

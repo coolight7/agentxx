@@ -44,7 +44,7 @@ enum class PromptSectionScope : uint8_t {
     Session, ///< 会话作用域 (本注册表持有, 按 sessionId)
 };
 
-/// 段落落点
+/// 段落放置位置
 enum class PromptSectionSlot : uint8_t {
     Stable, ///< 进 system 消息 (稳定前缀, 上游前缀缓存可命中)
     Dynamic, ///< 作为请求末尾独立消息 (每轮全额重发, 只放确实每轮都变的内容)
@@ -85,7 +85,7 @@ struct PromptSource {
     std::string owner;
     /// 段内顺序 (小者在前; 同 order 按键名)
     int order = 0;
-    /// 落点 (稳定段进 system 消息 / 动态段作为请求末尾消息)
+    /// 放置位置 (稳定段进 system 消息 / 动态段作为请求末尾消息)
     PromptSectionSlot slot = PromptSectionSlot::Stable;
     /// 文本是否随会话变化 (见上方说明)
     bool perSession = false;

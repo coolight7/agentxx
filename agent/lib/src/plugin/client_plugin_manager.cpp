@@ -2050,7 +2050,7 @@ void ClientPluginManager::detachDomainRegistrations(ClientPluginInstance* inst) 
 }
 
 // =====================================================================
-// host vtable (C ABI)
+// 主程序 vtable (C ABI)
 // =====================================================================
 
 namespace {

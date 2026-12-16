@@ -282,7 +282,7 @@ int32_t PluginManager::runtimeMountRoot(
         return AGENTXX_RESULT_ERR_FAILED;
     }
     // 先认身份再 init: `init` 的 plugin_mount 步骤会拿 `ctx->agentId` 找/建挂载表项,
-    // 空值会被当成内置根 `root` —— 那样创建者插件挂自己时会撞上内置根的挂载
+    // 空值会被当成内置根 `root` —— 那样创建者插件挂自己时会与内置根的挂载冲突
     // ("不是同一个 agent"), 而真正的人设根反而没有工具。容器登记用的是同一个 id。
     ctx->agentId = rootId;
     // 插件可能在自己的 `start` 里就调 `mount_root` (本函数), 那时本次加载尚未收尾,
@@ -407,7 +407,7 @@ int32_t PluginManager::runtimeUnmountRoot(PluginInstance* inst, std::string_view
     // 内置根与"别人的根"都按不存在处理
     auto* record = runtimeRootOf(inst, rootId);
     if (record == nullptr) {
-        XX_LOGW("[runtime] unmount_root: root '{}' 不存在或不属于本实例", rootId);
+        XX_LOGW("[runtime] unmount_root: root '{}' does not exist or does not belong to this instance", rootId);
         return AGENTXX_RESULT_ERR_NOT_FOUND;
     }
     auto host = runtimeHost();
@@ -535,7 +535,7 @@ int32_t PluginManager::runtimeOpenChannel(
         channel->waiting = true;
         root->waitingChannels.push_back(channel->channelId);
         XX_LOGI(
-            "[runtime] channel {} (session '{}') 已排队, 等待 root '{}' 就绪",
+            "[runtime] channel {} (session '{}') queued, waiting for root '{}' to be ready",
             channel->channelId,
             channel->sessionId,
             rootId
@@ -700,7 +700,7 @@ void PluginManager::runtimeFlushWaitingChannels(RuntimeRoot& root) {
         }
         std::string err;
         if (runtimeStartChannel(root, *channel, err) != AGENTXX_RESULT_OK) {
-            XX_LOGE("[runtime] channel {} 启动失败: {}", channelId, err);
+            XX_LOGE("[runtime] channel {} failed to start: {}", channelId, err);
             runtimeCloseChannelNow(*channel, err);
         }
     }

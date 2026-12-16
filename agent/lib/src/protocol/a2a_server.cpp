@@ -78,7 +78,7 @@ bool A2aServer::isStopped() const {
 }
 
 // ---------------------------------------------------------------------------
-// Agent Card
+// Agent Card 端点
 // ---------------------------------------------------------------------------
 
 json A2aServer::agentCard() const {
@@ -122,7 +122,7 @@ json A2aServer::agentCard() const {
 }
 
 // ---------------------------------------------------------------------------
-// Route setup
+// 路由设置
 // ---------------------------------------------------------------------------
 
 void A2aServer::setupRoutes() {
@@ -162,7 +162,7 @@ void A2aServer::setupRoutes() {
 }
 
 // ---------------------------------------------------------------------------
-// HTTP handlers
+// HTTP 处理函数
 // ---------------------------------------------------------------------------
 
 asio::awaitable<void> A2aServer::handleAgentCard(
@@ -251,7 +251,7 @@ asio::awaitable<void> A2aServer::handleSseRequest(
 }
 
 // ---------------------------------------------------------------------------
-// JSON-RPC dispatch
+// JSON-RPC 分派
 // ---------------------------------------------------------------------------
 
 json A2aServer::processJsonRpc(const json& request) {
@@ -292,7 +292,7 @@ json A2aServer::processJsonRpc(const json& request) {
 }
 
 // ---------------------------------------------------------------------------
-// Method handlers
+// 方法处理函数
 // ---------------------------------------------------------------------------
 
 json A2aServer::handleSendMessage(const json& id, const json& params) {
@@ -488,7 +488,7 @@ json A2aServer::handleCancelTask(const json& id, const json& params) {
 }
 
 // ---------------------------------------------------------------------------
-// Task execution
+// 任务执行
 // ---------------------------------------------------------------------------
 
 void A2aServer::executeTask(std::string_view taskId, std::string_view userInput) {
@@ -700,7 +700,7 @@ asio::awaitable<void> A2aServer::stopSSE() {
 }
 
 // ---------------------------------------------------------------------------
-// Task store helpers
+// 任务存储辅助
 // ---------------------------------------------------------------------------
 
 std::shared_ptr<A2aServer::TaskRecord> A2aServer::findTask(std::string_view taskId) {
@@ -745,7 +745,7 @@ void A2aServer::pruneOldTasks() {
 }
 
 // ---------------------------------------------------------------------------
-// Response helpers
+// 应答辅助
 // ---------------------------------------------------------------------------
 
 void A2aServer::writeJsonResponse(
@@ -760,7 +760,7 @@ void A2aServer::writeJsonResponse(
 }
 
 // ---------------------------------------------------------------------------
-// Static helpers
+// 静态辅助函数
 // ---------------------------------------------------------------------------
 
 json A2aServer::jsonRpcResult(const json& id, json result) {

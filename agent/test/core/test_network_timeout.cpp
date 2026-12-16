@@ -32,7 +32,7 @@ using namespace utilxx;
 using namespace std::chrono_literals;
 
 // ---------------------------------------------------------------------------
-// Helper: start server, wait for port, return port (0 = failed)
+// 辅助函数: 启动服务器, 等端口就绪并返回端口 (0 = 失败)
 // ---------------------------------------------------------------------------
 static uint16_t waitServerPort(HttpServer& server) {
     for (int i = 0; i < 100; ++i) {
@@ -46,25 +46,25 @@ static uint16_t waitServerPort(HttpServer& server) {
 }
 
 // ===========================================================================
-// Test 1: HTTP client readTimeout triggers correctly
+// 测试 1: HTTP 客户端 readTimeout 正常触发
 // ===========================================================================
 static asio::awaitable<void> test_http_read_timeout() {
-    // Server that accepts connection but never responds
+    // 接受连接但永不响应的服务器
     HttpServer server({
         .address        = "127.0.0.1",
         .port           = 0,
         .ioThreads      = 1,
-        .requestTimeout = std::chrono::seconds{60}, // server side long timeout
+        .requestTimeout = std::chrono::seconds{60}, // 服务端的超时设得很长
     });
 
-    // Register a handler that sleeps forever (simulates slow backend)
+    // 注册一个一直等待的处理函数 (模拟慢后端)
     server.router().add(
         "/slow",
         0,
         std::make_shared<HttpServer::Handler>(
             [](HttpServer::Request&, HttpServer::Response&, std::string_view
             ) -> asio::awaitable<void> {
-                // Never respond — just wait until Canceled
+                // 永不应答 —— 一直等到被取消
                 asio::steady_timer timer(co_await asio::this_coro::executor);
                 timer.expires_after(std::chrono::seconds{300});
                 utilxx_base::AsioErrorCode ec;
@@ -88,7 +88,7 @@ static asio::awaitable<void> test_http_read_timeout() {
 
     std::string url = "http://127.0.0.1:" + std::to_string(port) + "/slow";
 
-    // Use a very short readTimeout (500ms) — should trigger timeout
+    // 用很短的 readTimeout (500ms) —— 应触发超时
     auto start  = std::chrono::steady_clock::now();
     auto result = co_await HttpClient::getAsync(
         url,
@@ -102,10 +102,10 @@ static asio::awaitable<void> test_http_read_timeout() {
 
     XX_TEST_EXPECT_FALSE(result.has_value());
     if (!result.has_value()) {
-        // Error should mention timeout
+        // 错误里应提到 timeout
         XX_TEST_EXPECT_TRUE(result.error().find("timeout") != std::string::npos);
     }
-    // Should complete in roughly 500ms (allow generous margin)
+    // 应在 500ms 左右完成 (留足余量)
     XX_TEST_EXPECT_TRUE(elapsed < 3s);
     XX_TEST_EXPECT_TRUE(elapsed >= 400ms);
 
@@ -114,11 +114,11 @@ static asio::awaitable<void> test_http_read_timeout() {
 }
 
 // ===========================================================================
-// Test 2: HTTP client connectTimeout as total deadline (not 3x)
+// 测试 2: HTTP 客户端 connectTimeout 是总时限 (不是 3 倍)
 // ===========================================================================
 static asio::awaitable<void> test_http_connect_timeout_total() {
-    // Connect to a non-routable address to trigger connect timeout
-    // 192.0.2.1 is TEST-NET-1 (RFC 5737), guaranteed non-routable
+    // 连一个不可路由的地址, 触发连接超时
+    // 192.0.2.1 是 TEST-NET-1 (RFC 5737), 保证不可路由
     auto start  = std::chrono::steady_clock::now();
     auto result = co_await HttpClient::getAsync(
         "http://192.0.2.1:9999/test",
@@ -131,8 +131,8 @@ static asio::awaitable<void> test_http_connect_timeout_total() {
     auto elapsed = std::chrono::steady_clock::now() - start;
 
     XX_TEST_EXPECT_FALSE(result.has_value());
-    // Total time should be bounded by connectTimeout (1s) + small margin,
-    // NOT 3x (which would be 3s for DNS+TCP+TLS)
+    // 总耗时应受 connectTimeout (1s) 限制, 再加一点余量,
+    // 而不是 3 倍 (DNS+TCP+TLS 各 1s 就是 3s)
     XX_TEST_EXPECT_TRUE(elapsed < 2s);
 
     TEST_INFO << "connect timeout elapsed: "
@@ -141,7 +141,7 @@ static asio::awaitable<void> test_http_connect_timeout_total() {
 }
 
 // ===========================================================================
-// Test 3: WS recv timeout does NOT close connection (per-chunk semantics)
+// 测试 3: WS 的 recv 超时不会关闭连接 (按分片判定)
 // ===========================================================================
 static asio::awaitable<void> test_ws_recv_timeout_keeps_connection() {
     HttpServer server({.address = "127.0.0.1", .port = 0, .ioThreads = 1});
@@ -178,7 +178,7 @@ static asio::awaitable<void> test_ws_recv_timeout_keeps_connection() {
     std::string wsUrl = "ws://127.0.0.1:" + std::to_string(port) + "/ws";
 
     WsClientConfig cfg;
-    cfg.recvTimeout = 500ms; // very short recv timeout
+    cfg.recvTimeout = 500ms; // 接收超时设得很短
 
     auto result = co_await wsConnect(co_await asio::this_coro::executor, wsUrl, {}, cfg);
     XX_TEST_EXPECT_TRUE(result.has_value());
@@ -191,7 +191,7 @@ static asio::awaitable<void> test_ws_recv_timeout_keeps_connection() {
     auto& client = result.value();
     XX_TEST_EXPECT_TRUE(client->isOpen());
 
-    // recv with no data → should timeout
+    // 没有数据时 recv → 应超时
     auto recvRes = co_await client->recv();
     XX_TEST_EXPECT_FALSE(recvRes.has_value());
     if (!recvRes.has_value()) {
@@ -212,7 +212,7 @@ static asio::awaitable<void> test_ws_recv_timeout_keeps_connection() {
 }
 
 // ===========================================================================
-// Test 4: WS sendPing uses sendTimeout (not hardcoded 30s)
+// 测试 4: WS sendPing 使用 sendTimeout (不是写死的 30s)
 // ===========================================================================
 static asio::awaitable<void> test_ws_ping_uses_config_timeout() {
     HttpServer server({.address = "127.0.0.1", .port = 0, .ioThreads = 1});
@@ -261,7 +261,7 @@ static asio::awaitable<void> test_ws_ping_uses_config_timeout() {
 
     auto& client = result.value();
 
-    // Ping should succeed quickly (server auto-responds with pong via Beast)
+    // Ping 应很快成功 (Beast 服务端会自动回 pong)
     auto pingRes = co_await client->sendPing("test");
     XX_TEST_EXPECT_TRUE(pingRes.has_value());
     XX_TEST_EXPECT_TRUE(client->isOpen());
@@ -272,10 +272,10 @@ static asio::awaitable<void> test_ws_ping_uses_config_timeout() {
 }
 
 // ===========================================================================
-// Test 5: HTTP Server maxRequestsPerConnection limits keep-alive reuse
+// 测试 5: HTTP 服务器 maxRequestsPerConnection 限制 keep-alive 复用
 // ===========================================================================
 static asio::awaitable<void> test_http_max_requests_per_connection() {
-    // Server allows only 2 requests per connection
+    // 服务器每条连接只允许 2 次请求
     HttpServer server({
         .address                  = "127.0.0.1",
         .port                     = 0,
@@ -313,8 +313,8 @@ static asio::awaitable<void> test_http_max_requests_per_connection() {
 
     std::string url = "http://127.0.0.1:" + std::to_string(port) + "/count";
 
-    // With keepAlive=true, the server should close after 2 requests
-    // First request should succeed
+    // keepAlive=true 时, 服务器在 2 次请求后应关闭连接
+    // 第一次请求应成功
     auto r1 = co_await HttpClient::getAsync(
         url,
         {},
@@ -322,7 +322,7 @@ static asio::awaitable<void> test_http_max_requests_per_connection() {
     );
     XX_TEST_EXPECT_TRUE(r1.has_value());
 
-    // Second request on a new connection should also succeed
+    // 新连接上的第二次请求也应成功
     auto r2 = co_await HttpClient::getAsync(
         url,
         {},
@@ -330,8 +330,8 @@ static asio::awaitable<void> test_http_max_requests_per_connection() {
     );
     XX_TEST_EXPECT_TRUE(r2.has_value());
 
-    // Third request should also succeed (new connection each time since client
-    // doesn't pool connections), but the server enforces the limit per connection
+    // 第三次请求也应成功 (客户端不使用连接池, 每次都是新连接),
+    // 但服务器按连接数执行上限
     auto r3 = co_await HttpClient::getAsync(
         url,
         {},
@@ -344,10 +344,10 @@ static asio::awaitable<void> test_http_max_requests_per_connection() {
 }
 
 // ===========================================================================
-// Test 6: HTTP Server SSE writer uses configured sseWriteTimeout
+// 测试 6: HTTP 服务器 SSE writer 使用配置的 sseWriteTimeout
 // ===========================================================================
 static asio::awaitable<void> test_sse_writer_timeout_config() {
-    // Server with a custom sseWriteTimeout
+    // 用自定义 sseWriteTimeout 的服务器
     HttpServer server({
         .address         = "127.0.0.1",
         .port            = 0,
@@ -360,7 +360,7 @@ static asio::awaitable<void> test_sse_writer_timeout_config() {
         "/sse",
         [](HttpServer::Request&,
            std::shared_ptr<HttpServer::SseWriter> writer) -> asio::awaitable<void> {
-            // Send one event then stop
+            // 发一个事件然后停下
             bool ok = co_await writer->writeEvent("message", "hello sse");
             if (!ok) {
                 co_return;
@@ -383,7 +383,7 @@ static asio::awaitable<void> test_sse_writer_timeout_config() {
 
     std::string url = "http://127.0.0.1:" + std::to_string(port) + "/sse";
 
-    // SSE request should succeed and receive data
+    // SSE 请求应成功并收到数据
     std::string received;
     try {
         co_await HttpClient::requestSseAsync(
@@ -399,7 +399,7 @@ static asio::awaitable<void> test_sse_writer_timeout_config() {
             }
         );
     } catch (const std::exception&) {
-        // SSE stream may end with an error after close, that's ok
+        // 关闭后 SSE 流可能以错误收尾, 这没问题
     }
 
     XX_TEST_EXPECT_TRUE(received.find("hello sse") != std::string::npos);
@@ -409,10 +409,10 @@ static asio::awaitable<void> test_sse_writer_timeout_config() {
 }
 
 // ===========================================================================
-// Test 7: WS connect timeout
+// Test 7: WS 连接超时
 // ===========================================================================
 static asio::awaitable<void> test_ws_connect_timeout() {
-    // Connect to non-routable address with short timeout
+    // 用很短的超时去连不可路由地址
     WsClientConfig cfg;
     cfg.connectTimeout = 1s;
 
@@ -425,7 +425,7 @@ static asio::awaitable<void> test_ws_connect_timeout() {
     if (!result.has_value()) {
         XX_TEST_EXPECT_TRUE(result.error().find("timeout") != std::string::npos);
     }
-    // Should be bounded by connectTimeout
+    // 应受 connectTimeout 限制
     XX_TEST_EXPECT_TRUE(elapsed < 3s);
 
     TEST_INFO << "ws connect timeout elapsed: "
@@ -434,24 +434,24 @@ static asio::awaitable<void> test_ws_connect_timeout() {
 }
 
 // ===========================================================================
-// Test 8: calcTimeoutBySize boundary values
+// 测试 8: calcTimeoutBySize 的边界值
 // ===========================================================================
 static void test_calc_timeout_by_size() {
-    // Minimum is always 30s
+    // 下限始终是 30s
     XX_TEST_EXPECT_EQ(HttpClient::calcTimeoutBySize(0).count(), 30);
     XX_TEST_EXPECT_EQ(HttpClient::calcTimeoutBySize(1).count(), 30);
     XX_TEST_EXPECT_EQ(HttpClient::calcTimeoutBySize(65536 * 29).count(), 30);
     XX_TEST_EXPECT_EQ(HttpClient::calcTimeoutBySize(65536 * 30).count(), 30);
-    // Above threshold scales linearly
+    // 超过阈值后线性增长
     XX_TEST_EXPECT_EQ(HttpClient::calcTimeoutBySize(65536 * 31).count(), 31);
     XX_TEST_EXPECT_EQ(HttpClient::calcTimeoutBySize(65536 * 100).count(), 100);
     XX_TEST_EXPECT_EQ(HttpClient::calcTimeoutBySize(65536 * 1024).count(), 1024);
-    // Edge: exactly at boundary rounds up
+    // 边界: 正好在边界时向上取整
     XX_TEST_EXPECT_EQ(HttpClient::calcTimeoutBySize(65536 * 30 + 1).count(), 31);
 }
 
 // ===========================================================================
-// Test 9: RequestConfig default values sanity
+// 测试 9: RequestConfig 默认值检查
 // ===========================================================================
 static void test_request_config_defaults() {
     RequestConfig cfg;
@@ -465,7 +465,7 @@ static void test_request_config_defaults() {
 }
 
 // ===========================================================================
-// Test 10: WsClientConfig default values sanity
+// 测试 10: WsClientConfig 默认值检查
 // ===========================================================================
 static void test_ws_client_config_defaults() {
     WsClientConfig cfg;
@@ -477,7 +477,7 @@ static void test_ws_client_config_defaults() {
 }
 
 // ===========================================================================
-// Test 11: HttpServer::Config new fields defaults
+// 测试 11: HttpServer::Config 新增字段默认值
 // ===========================================================================
 static void test_http_server_config_defaults() {
     HttpServer::Config cfg;
@@ -490,10 +490,10 @@ static void test_http_server_config_defaults() {
 }
 
 // ===========================================================================
-// Main entry
+// 主入口
 // ===========================================================================
 asio::awaitable<TestResult> run_network_timeout_tests() {
-    // Unit tests (sync)
+    // 单元测试 (同步)
     std::cout << "  [net_timeout] calcTimeoutBySize..." << std::endl;
     test_calc_timeout_by_size();
 
@@ -506,7 +506,7 @@ asio::awaitable<TestResult> run_network_timeout_tests() {
     std::cout << "  [net_timeout] HttpServer::Config defaults..." << std::endl;
     test_http_server_config_defaults();
 
-    // Async integration tests
+    // 异步集成测试
     std::cout << "  [net_timeout] HTTP read timeout..." << std::endl;
     co_await test_http_read_timeout();
 

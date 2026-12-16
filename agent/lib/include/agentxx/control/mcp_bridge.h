@@ -42,7 +42,7 @@ public:
     static std::string toolNameOf(std::string_view command);
 
     /// 工具名 → 命令名 (按当前命令表反查; 找不到返回空串)
-    /// - 不反向解析字符串: 命令名里本来就有下划线, 解析会撞名
+    /// - 不反向解析字符串: 命令名里本来就有下划线, 解析会重名
     static std::string commandOf(const CommandRegistry& registry, std::string_view toolName);
 
     /// 这条命令能不能经 MCP 调用 (出工具与通用入口共用同一个判断)

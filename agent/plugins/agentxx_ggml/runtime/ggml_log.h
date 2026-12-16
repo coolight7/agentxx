@@ -13,7 +13,7 @@
 
 namespace agentxx_ggml {
 
-/// 安装转出回调（重复调用只替换日志落点）
+/// 安装转出回调（重复调用只替换日志回调）
 /// - [sink] 为空时日志被丢掉，不会写回 stderr
 /// - 必须在第一次调用 ggml / llama 之前安装，后端注册的那几行才接得住
 void installGgmlLogSink(LogFn sink);

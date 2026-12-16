@@ -336,7 +336,7 @@ bool installScheme(std::string& error, std::string_view exePath) {
         ">/dev/null 2>&1"
     );
     if (rc != 0) {
-        XX_LOGW("[control] xdg-mime 未成功 (rc={}), 需要在桌面环境里手动选默认程序", rc);
+        XX_LOGW("[control] xdg-mime did not succeed (rc={}), the default program has to be picked manually in the desktop environment", rc);
     }
     return true;
 #else
@@ -385,19 +385,19 @@ bool uninstallScheme(std::string& error) {
 void ensureSchemeRegistered() {
     const auto status = schemeStatus();
     if (!status.supported) {
-        XX_LOGI("[control] agentxx:// 链接处理器: {}", status.detail);
+        XX_LOGI("[control] agentxx:// link handler: {}", status.detail);
         return;
     }
     if (status.installed) {
-        XX_LOGD("[control] agentxx:// 链接处理器已注册: {}", status.registeredCommand);
+        XX_LOGD("[control] agentxx:// link handler is registered: {}", status.registeredCommand);
         return;
     }
     std::string error;
     if (!installScheme(error)) {
-        XX_LOGW("[control] 注册 agentxx:// 链接处理器失败: {}", error);
+        XX_LOGW("[control] failed to register the agentxx:// link handler: {}", error);
         return;
     }
-    XX_LOGI("[control] 已注册 agentxx:// 链接处理器: {}", status.expectedCommand);
+    XX_LOGI("[control] registered the agentxx:// link handler: {}", status.expectedCommand);
 }
 
 } // namespace control

@@ -447,7 +447,7 @@ mcp:
                                       err
                                   );
                               });
-        XX_TEST_EXPECT_FALSE(rc); // frozen after init
+        XX_TEST_EXPECT_FALSE(rc); // 初始化后不再接受注册
         XX_TEST_EXPECT_FALSE(contains(skillMw->skillDirPathList(), runtimeSkill.string()));
 
         // ---- 快照 JSON (get_own_resources) - 运行时 skill 未注册故不含 ----

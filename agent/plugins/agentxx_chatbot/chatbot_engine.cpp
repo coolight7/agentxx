@@ -37,7 +37,7 @@ asio::awaitable<void> runLogged(const char* tag, asio::awaitable<void> body) {
     try {
         co_await std::move(body);
     } catch (const std::exception& e) {
-        XX_LOGW("[{}] 调度层协程抛异常: {}", tag, e.what());
+        XX_LOGW("[{}] dispatcher coroutine threw: {}", tag, e.what());
     }
     co_return;
 }
@@ -280,7 +280,7 @@ void ChatbotEngine::onPlatformState(
     // 面板上的账号状态随之变化
     notifyChanged();
     XX_LOGI(
-        "[{}] 账号 '{}' 连接状态: {}{}{}",
+        "[{}] account '{}' connection state: {}{}{}",
         kLogTag,
         std::string{accountId},
         platformStateName(state),
@@ -329,13 +329,13 @@ void ChatbotEngine::scheduleFullModeHint(std::string_view accountId) {
             return;
         }
         XX_LOGW(
-            "[{}] 账号 '{}' 上线 {} 分钟后仍未收到任何群全量消息, 但配置里有群聊绑定为 "
-            "always: 平台没给机器人「接收所有消息」能力时, 群里只会推 @ 机器人的消息, "
-            "always 在群里实际等同 mention。这个开关要由**群主**操作: 群聊右上角 -> "
-            "群管理 -> 群成员 -> 点机器人头像 -> 资料页右上角「设置」->「机器人可获取的"
-            "群聊消息范围」设为「获取群内全部消息」; 若没有这一行就把机器人移出群再重新"
-            "添加 (开发者控制台里没有这一项), 授权后重连插件。用 chatbot_status 看 "
-            "accounts[].state.fullModeMessage / atMessage 可以确认平台到底推了什么",
+            "[{}] account '{}' has received no group full-message {} minutes after coming online, but the config has a group chat bound as "
+            "always: when the platform does not give the bot the receive-all-messages ability, the group only pushes messages that mention the bot, "
+            "so always equals mention in groups. This switch has to be changed by the group owner: group chat top right -> "
+            "group settings -> group members -> tap the bot avatar -> profile top right 'Settings' -> set 'messages the bot can receive' "
+            "to 'all messages in the group'; if that entry is missing, remove the bot from the group and add it again "
+            "(the developer console has no such option), then reconnect the plugin after granting. Use chatbot_status to check "
+            "accounts[].state.fullModeMessage / atMessage to see what the platform actually pushed",
             kLogTag,
             id,
             kFullModeHintDelayMs / 60000
@@ -420,7 +420,7 @@ bool ChatbotEngine::mergeDuplicateInto(
         break;
     }
     XX_LOGD(
-        "[{}] 重复消息已合并 (会话 '{}', msgId={}, @判定={}, 立刻唤醒={})",
+        "[{}] duplicate message merged (chat '{}', msgId={}, mention={}, wake now={})",
         kLogTag,
         chatKeyText,
         event.platformMessageId,
@@ -489,8 +489,8 @@ asio::awaitable<void> ChatbotEngine::onInbound(InboundEvent event) {
         // 之后降为 debug, 以免没人管的群刷屏。
         if (state.counters.ignored == 1) {
             XX_LOGI(
-                "[{}] 会话 '{}' 没有匹配的 bind, 消息已丢弃; 要接它就在 personas[].bind.chats "
-                "里加一项: type={}, id=\"{}\" (mode 自选 mention/always)",
+                "[{}] chat '{}' has no matching bind, message dropped; to handle it add an entry to personas[].bind.chats "
+                "here: type={}, id=\"{}\" (mode: mention/always)",
                 kLogTag,
                 chatKeyText,
                 chatTypeName(key.type),
@@ -498,7 +498,7 @@ asio::awaitable<void> ChatbotEngine::onInbound(InboundEvent event) {
             );
         } else {
             XX_LOGD(
-                "[{}] 消息不属于任何启用的人设, 已丢弃 (会话 '{}')",
+                "[{}] message belongs to no enabled persona, dropped (chat '{}')",
                 kLogTag,
                 chatKeyText
             );
@@ -554,7 +554,7 @@ asio::awaitable<void> ChatbotEngine::onInbound(InboundEvent event) {
     const size_t maxChars = static_cast<size_t>(std::max(100, config_.behavior.aggregateMaxChars));
     if (state.items.size() >= maxItems || state.chars >= maxChars) {
         XX_LOGW(
-            "[{}] 会话 '{}' 聚合缓冲达上限 ({} 条 / {} 字符), 先投递一批",
+            "[{}] chat '{}' aggregation buffer reached the limit ({} items / {} chars), delivering a batch first",
             kLogTag,
             chatKeyText,
             state.items.size(),
@@ -856,7 +856,7 @@ asio::awaitable<void> ChatbotEngine::flush(std::string chatKeyText, std::string_
                             && router_->isBusy(existingChannel);
     if (running) {
         XX_LOGD(
-            "[{}] 会话 '{}' 正在跑一轮, {} 条消息按 next-step 插进本轮 (原因: {})",
+            "[{}] chat '{}' is running a turn, {} messages inserted into this turn as next-step (reason: {})",
             kLogTag,
             chatKeyText,
             state.items.size(),
@@ -876,7 +876,7 @@ asio::awaitable<void> ChatbotEngine::flush(std::string chatKeyText, std::string_
         ++state.counters.failed;
         ++globalCounters_.failed;
         state.pendingNotice = "上一条消息投递失败: " + err;
-        XX_LOGW("[{}] 会话 '{}' 投递失败: {}", kLogTag, chatKeyText, err);
+        XX_LOGW("[{}] chat '{}' delivery failed: {}", kLogTag, chatKeyText, err);
         // 保留缓冲 (下次有消息时一起投), 但别无限增长
         const size_t maxItems
             = static_cast<size_t>(std::max(1, config_.behavior.aggregateMaxItems));
@@ -925,11 +925,11 @@ asio::awaitable<void> ChatbotEngine::flush(std::string chatKeyText, std::string_
         const int32_t     retryRc
             = runtime_.sendInput ? co_await runtime_.sendInput(channelId, retryJson) : -1;
         XX_LOGW(
-            "[{}] 会话 '{}' 带附件的输入被拒 (错误码 {}), {} (错误码 {})",
+            "[{}] chat '{}' input with attachments rejected (code {}), {} (code {})",
             kLogTag,
             chatKeyText,
             rc,
-            retryRc == 0 ? "已去掉附件重投" : "去掉附件重投仍失败",
+            retryRc == 0 ? "retried without attachments" : "retry without attachments also failed",
             retryRc
         );
         rc = retryRc;
@@ -940,7 +940,7 @@ asio::awaitable<void> ChatbotEngine::flush(std::string chatKeyText, std::string_
         ++state.counters.failed;
         ++globalCounters_.failed;
         XX_LOGW(
-            "[{}] 会话 '{}' 投递失败 (通道 {}, 错误码 {})",
+            "[{}] chat '{}' delivery failed (channel {}, code {})",
             kLogTag,
             chatKeyText,
             channelId,
@@ -958,7 +958,7 @@ asio::awaitable<void> ChatbotEngine::flush(std::string chatKeyText, std::string_
         co_return;
     }
     XX_LOGI(
-        "[{}] 投递 {} 条消息到会话 '{}' (通道 {}, 原因: {})",
+        "[{}] delivered {} messages to chat '{}' (channel {}, reason: {})",
         kLogTag,
         batch.size(),
         chatKeyText,
@@ -1045,7 +1045,7 @@ asio::awaitable<bool> ChatbotEngine::handleCommand(
     auto& state  = stateOf(chatKeyText);
     ++state.counters.routed;
     XX_LOGI(
-        "[{}] 命中命令 '{}' (mode={}, 会话 '{}')",
+        "[{}] matched command '{}' (mode={}, chat '{}')",
         kLogTag,
         def->name,
         commandModeName(def->mode),
@@ -1111,7 +1111,7 @@ asio::awaitable<bool> ChatbotEngine::handleCommand(
             co_return true;
         }
         // clear (本期未实现: 只提示)
-        XX_LOGW("[{}] 命令动作 '{}' 本期未实现", kLogTag, def->action);
+        XX_LOGW("[{}] command action '{}' is not implemented in this version", kLogTag, def->action);
         notifyChanged();
         co_return true;
     }
@@ -1129,12 +1129,12 @@ asio::awaitable<bool> ChatbotEngine::handleCommand(
                                     )
                                   : 0;
     if (channelId <= 0) {
-        XX_LOGW("[{}] model 命令投递失败: {}", kLogTag, err);
+        XX_LOGW("[{}] model command delivery failed: {}", kLogTag, err);
         co_return true;
     }
     if (router_ != nullptr && router_->isBusy(channelId)) {
         // 正在跑一轮: 这条命令作为下一条输入排队即可 (不打断当前轮)
-        XX_LOGD("[{}] model 命令在通道忙时排队 (会话 '{}')", kLogTag, chatKeyText);
+        XX_LOGD("[{}] model command queued while the channel was busy (chat '{}')", kLogTag, chatKeyText);
     }
     Json input = Json::object();
     input["text"]     = renderTemplate(def->prompt, vars);
@@ -1144,7 +1144,7 @@ asio::awaitable<bool> ChatbotEngine::handleCommand(
         if (rc != 0) {
             ++state.counters.failed;
             ++globalCounters_.failed;
-            XX_LOGW("[{}] model 命令投递失败 (错误码 {})", kLogTag, rc);
+            XX_LOGW("[{}] model command delivery failed (code {})", kLogTag, rc);
         }
     }
     // 这也算一轮: 让工具能拿到被动回复 id
@@ -1273,7 +1273,7 @@ void ChatbotEngine::onChannelClosed(int64_t channelId, std::string_view payloadJ
     router_->markReady(channelId, false);
     router_->markBusy(channelId, false);
     XX_LOGI(
-        "[{}] 通道 {} 已关闭 ({}), 会话 '{}' 的上下文保留在会话库里",
+        "[{}] channel {} closed ({}), the context of chat '{}' stays in the session store",
         kLogTag,
         channelId,
         std::string{payloadJson},
@@ -1304,7 +1304,7 @@ void ChatbotEngine::onChannelInterrupt(
             runtime_.respondInterrupt(channelId, interruptId, values);
         }
         XX_LOGI(
-            "[{}] 权限询问已按 {} 自动应答 (通道 {})",
+            "[{}] permission request answered automatically as {} (channel {})",
             kLogTag,
             allow ? "auto-allow" : "auto-deny",
             channelId
@@ -1316,7 +1316,7 @@ void ChatbotEngine::onChannelInterrupt(
         runtime_.respondInterrupt(channelId, interruptId, R"_({"values":{}})_");
     }
     XX_LOGW(
-        "[{}] 未知中断类型 '{}' 已按取消应答 (通道 {})",
+        "[{}] unknown interrupt type '{}' answered as cancel (channel {})",
         kLogTag,
         node,
         channelId
@@ -1355,7 +1355,7 @@ void ChatbotEngine::fallbackSend(const std::string& chatKey, TurnContext& turn) 
     }
     // 模型这轮明确表示不说话 (正文只有「保持安静」这类标记): 兜底也不能把它发出去
     if (isSilenceReply(text)) {
-        XX_LOGI("[{}] 本轮正文是静默标记, 不兜底发送 (会话 '{}'): {}", kLogTag, chatKey, text);
+        XX_LOGI("[{}] this turn's text is the silence marker, not sending a fallback (chat '{}'): {}", kLogTag, chatKey, text);
         return;
     }
     const ChatKey key = parseChatKey(chatKey);
@@ -1383,9 +1383,9 @@ void ChatbotEngine::fallbackSend(const std::string& chatKey, TurnContext& turn) 
         ++globalCounters_.sent;
         outbound_->noteFallback(chatKey);
         notifyChanged();
-        XX_LOGI("[{}] 模型未调用发送工具, 已作为兜底发出最后一段正文 (会话 '{}')", kLogTag, chatKey);
+        XX_LOGI("[{}] the model did not call the send tool, sent the last text block as a fallback (chat '{}')", kLogTag, chatKey);
     } else if (!outcome.reason.empty()) {
-        XX_LOGW("[{}] 兜底发送失败: {}", kLogTag, outcome.reason);
+        XX_LOGW("[{}] fallback send failed: {}", kLogTag, outcome.reason);
     }
 }
 
@@ -1532,7 +1532,7 @@ asio::awaitable<void> ChatbotEngine::sendTaskResultToChannel(int64_t channelId, 
         const int32_t rc = co_await runtime_.sendInput(channelId, inputJson);
         if (rc != 0) {
             XX_LOGW(
-                "[{}] 后台任务结果投递被拒 (通道 {}, 错误码 {})",
+                "[{}] async work result delivery rejected (channel {}, code {})",
                 kLogTag,
                 channelId,
                 rc
@@ -1558,7 +1558,7 @@ bool ChatbotEngine::deliverTaskResult(std::string_view chatKey, std::string_view
     // “不要再用 outbound 发一遍”的判定上, 重发会变成两条)
     const std::string inputJson = input.dump();
     spawn(sendTaskResultToChannel(channelId, inputJson));
-    XX_LOGI("[{}] 后台任务结果已交给会话 '{}' (通道 {})", kLogTag, chatKey, channelId);
+    XX_LOGI("[{}] async work result handed to chat '{}' (channel {})", kLogTag, chatKey, channelId);
     notifyChanged();
     return true;
 }

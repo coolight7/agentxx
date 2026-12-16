@@ -236,7 +236,7 @@ asio::awaitable<PreparedAttachment> prepareMediaAttachment(
         if (written.empty()) {
             // 写不出来就不问插件: 附件本身可用, 按原样发送
             XX_LOGW(
-                "[media_prepare] 附件临时文件写入失败, 不询问插件: {} ({})",
+                "[media_prepare] failed to write the attachment temp file, not asking plugins: {} ({})",
                 displayNameOf(att),
                 writeError
             );
@@ -271,7 +271,7 @@ asio::awaitable<PreparedAttachment> prepareMediaAttachment(
                 out.dropReason
                     = value.reason.empty() ? std::string{"插件拒绝了这个附件"} : value.reason;
                 XX_LOGW(
-                    "[media_prepare] 插件丢弃附件 {}: {}",
+                    "[media_prepare] plugin dropped attachment {}: {}",
                     displayNameOf(att),
                     out.dropReason
                 );
@@ -299,7 +299,7 @@ asio::awaitable<PreparedAttachment> prepareMediaAttachment(
                     if (replaced.dataUrl.empty()) {
                         out.dropReason = "插件给的文件读不出来或超过单文件上限";
                         XX_LOGW(
-                            "[media_prepare] 插件给的替换文件不可用: {} -> {}",
+                            "[media_prepare] replacement file from the plugin is unusable: {} -> {}",
                             displayNameOf(att),
                             value.path
                         );
@@ -308,7 +308,7 @@ asio::awaitable<PreparedAttachment> prepareMediaAttachment(
                     att = std::move(replaced);
                 } else {
                     XX_LOGW(
-                        "[media_prepare] 插件回 replace 但没给 path/url, 按原样用: {}",
+                        "[media_prepare] plugin answered replace without path/url, using the original: {}",
                         displayNameOf(att)
                     );
                 }

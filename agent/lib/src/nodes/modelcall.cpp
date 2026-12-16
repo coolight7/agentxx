@@ -395,19 +395,17 @@ neograph::CompletionParams ModelCallWrapNode::build_params(std::string_view sess
         messages.assign(sessionMsgs.begin(), sessionMsgs.end());
     }
 
-    // Ensure exactly one system message, carrying `instructions_` (issue #93).
+    // 保证只有一条 system 消息, 内容为 `instructions_` (issue #93)。
     //
-    // The contract: when a node is configured with instructions, the model sees
-    // those instructions as its single system prompt. State that already holds
-    // a system message — seeded by the caller, or restored from a checkpoint
-    // written when instructions_ was different — is replaced, not stacked on
-    // top of. Two system messages is malformed for a single-system-prompt API
-    // such as Anthropic's, and undefined for the OpenAI family.
+    // 约定: 节点配置了 instructions 时, 模型看到的 system 提示词就是这段
+    // instructions。状态里已有的 system 消息 (调用方预置的, 或从
+    // instructions_ 不同的旧检查点恢复的) 会被替换, 而不是叠加两条。
+    // 对 Anthropic 这类只接受一条 system 提示词的接口, 两条 system 消息是非法的;
+    // 对 OpenAI 系列也没有定义。
     //
-    // Replacing (rather than deferring to the state's message) is also what the
-    // previous code effectively did: it inserted instructions_ at position 0,
-    // ahead of any existing system message, so instructions already won on
-    // precedence. Only the duplicate goes away.
+    // 替换 (而不是沿用状态里那条消息) 也是之前代码的实际效果: 旧代码把
+    // instructions_ 插在下标 0, 排在已有 system 消息之前, 所以 instructions
+    // 本来就优先。这里去掉的只是重复的那条。
     if (!instructions_.empty()) {
         // [@coolight] 当存在 system 消息时不再添加
         bool has_system = !messages.empty() && messages[0].role == "system";
@@ -419,7 +417,7 @@ neograph::CompletionParams ModelCallWrapNode::build_params(std::string_view sess
         }
     }
 
-    // Build tool definitions
+    // 组装工具定义
     // - 同上下文运行 (上下文压缩的子代理): 直接继承父会话上一次请求的工具定义,
     //   保证请求里的工具部分与父会话逐字节一致 (前缀缓存才命中);
     //   工具本身在本次运行内不执行 (见 toolExecutionDisabled)
@@ -510,8 +508,8 @@ neograph::CompletionParams ModelCallWrapNode::build_params(std::string_view sess
         dropped        += keepOnlyUpstreamUrls(m.video_urls);
         if (dropped > 0) {
             XX_LOGW(
-                "[modelcall] 会话 {} 的上下文里有 {} 个本地路径形式的附件地址, 已跳过 "
-                "(上游只接受 data: 或 http(s); 该值通常来自旧版本写入)",
+                "[modelcall] session {} context has {} attachment URLs as local paths, skipped "
+                "(the upstream only accepts data: or http(s); such values usually come from an older version)",
                 sessionId,
                 dropped
             );
@@ -550,7 +548,7 @@ neograph::CompletionParams ModelCallWrapNode::build_params(std::string_view sess
             }
             if (dropped.total() > 0) {
                 XX_LOGW(
-                    "[modelcall] 会话 {} 的上下文里有 {} 个附件属于模型未声明的输入类型, 已跳过: {}",
+                    "[modelcall] session {} context has {} attachments of input types the model does not declare, skipped: {}",
                     sessionId,
                     dropped.total(),
                     agent::describeSkippedMedia(dropped)

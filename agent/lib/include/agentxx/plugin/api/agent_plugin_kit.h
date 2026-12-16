@@ -238,7 +238,7 @@ struct NetHttpOptions {
     std::string toArgsJson(std::string_view url) const;
 };
 
-/// 同 [NetHttpOptions::toArgsJson] 的字符串形态 (没有请求头 / 请求体时用它更省事)
+/// 同 [NetHttpOptions::toArgsJson] 的字符串形态 (没有请求头 / 请求体时用它更简单)
 inline std::string netHttpArgs(
     std::string_view             url,
     std::string_view             method = "GET",
@@ -457,7 +457,7 @@ inline std::string netEventTopic(std::string_view pluginId) {
 /// 建立 WebSocket 连接 (同 id 已存在时事件里报 `exists`)
 ///
 /// - `url` 形如 `ws://127.0.0.1:9222/devtools/page/<id>`; 也可给
-///   `netWsConnectHost(host, net, "127.0.0.1", 9222, "/path")` 的拆开写法;
+///   `netWsConnectHost(host, net, "127.0.0.1", 9222, "/path")` 的分开写法;
 /// - `subprotocols`: 逗号分隔 (主程序要的是数组);
 /// - `timeoutMs`: 握手超时 (`<= 0` 用主程序默认);
 /// - **提交即返回**: 结果的 `ok` 只表示已交给网络服务, 握手结果看 `ws.open` /

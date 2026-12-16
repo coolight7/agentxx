@@ -40,7 +40,7 @@ bool FakePlatform::start(const AccountConfig& cfg, PlatformEventSink& sink) {
     if (sink.onStateChanged) {
         sink.onStateChanged(PlatformState::Online, "fake platform ready");
     }
-    XX_LOGI("[{}] 假平台账号 '{}' 已就绪", kLogTag, cfg.id);
+    XX_LOGI("[{}] fake platform account '{}' is ready", kLogTag, cfg.id);
     return true;
 }
 

@@ -496,7 +496,7 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
     }
     co_await registerReadPathPermissionAsync(ctx, ref, kNameRead, "path");
 
-    // 2.1 Read Media
+    // 2.1 读取媒体
     auto readMediaSchema
         = (co_await schemaOfAsync(ctx, kNameReadMedia))
               .string("path", kPathDescMedia, /*required=*/true)

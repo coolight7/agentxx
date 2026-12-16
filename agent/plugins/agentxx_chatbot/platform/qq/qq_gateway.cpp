@@ -70,7 +70,7 @@ void QqGateway::subscribeNetEvents() {
         [this](PluginxxSubscription* sub) {
             if (sub == nullptr) {
                 XX_LOGW(
-                    "[{}] 订阅网络事件失败 (网关收不到连接/消息事件; 检查主程序是否提供广播表)",
+                    "[{}] failed to subscribe to network events (the gateway gets no connect/message events; check whether the host provides the broadcast table)",
                     kLogTag
                 );
                 return;
@@ -87,7 +87,7 @@ void QqGateway::subscribeNetEvents() {
     );
     if (!submitted) {
         XX_LOGW(
-            "[{}] 订阅网络事件失败 (网关收不到连接/消息事件; 检查主程序是否提供广播表)",
+            "[{}] failed to subscribe to network events (the gateway gets no connect/message events; check whether the host provides the broadcast table)",
             kLogTag
         );
     }
@@ -127,7 +127,7 @@ void QqGateway::handleNetEvent(const std::string& payload) {
     if (kind == "ws.open") {
         connected_ = true;
         online_    = true;
-        XX_LOGI("[{}] 网关连接已建立 ({})", kLogTag, event.value("remote", std::string{}));
+        XX_LOGI("[{}] gateway connection established ({})", kLogTag, event.value("remote", std::string{}));
         return;
     }
     if (kind == "ws.message") {
@@ -213,7 +213,7 @@ void QqGateway::sendFrame(const utilxx_base::Json& frame) {
     auto result
         = agentxx::plugin::netWsSend(net_->host, net_->net, connId_, frame.dump());
     if (!result.ok()) {
-        XX_LOGW("[{}] 网关发送失败: {}", kLogTag, result.error());
+        XX_LOGW("[{}] gateway send failed: {}", kLogTag, result.error());
     }
 }
 
@@ -253,7 +253,7 @@ void QqGateway::connect() {
             if (self->stopped_ || self->generation_ != generation) {
                 co_return;
             }
-            XX_LOGI("[{}] 连接网关: {}", kLogTag, url);
+            XX_LOGI("[{}] connecting to gateway: {}", kLogTag, url);
 
             // 每次连接换一个 id: 上一次连接的收尾事件不会误伤这一条
             self->connId_ = "qqgw-" + std::to_string(generation);
@@ -283,7 +283,7 @@ void QqGateway::onFrame(std::string_view payload) {
     try {
         frame = utilxx_base::Json::parse(payload);
     } catch (const std::exception& e) {
-        XX_LOGW("[{}] 网关帧不是合法 JSON, 已忽略: {}", kLogTag, e.what());
+        XX_LOGW("[{}] gateway frame is not valid JSON, ignored: {}", kLogTag, e.what());
         return;
     }
     if (!frame.is_object()) {
@@ -304,7 +304,7 @@ void QqGateway::onFrame(std::string_view payload) {
             const auto& data = frame.contains("d") ? frame["d"] : utilxx_base::Json::object();
             const auto interval = data.value("heartbeat_interval", int64_t{30000});
             heartbeatMs_ = std::max<int64_t>(1000, interval);
-            XX_LOGI("[{}] 网关 Hello (心跳间隔 {} ms)", kLogTag, heartbeatMs_);
+            XX_LOGI("[{}] gateway Hello (heartbeat interval {} ms)", kLogTag, heartbeatMs_);
             startHeartbeat(heartbeatMs_);
 
             // 有 session_id 且序号有效时优先 Resume (不消耗 Identify 配额)
@@ -376,7 +376,7 @@ void QqGateway::onFrame(std::string_view payload) {
                     hooks_.onReady(sessionId_, sequence_, user);
                 }
                 XX_LOGI(
-                    "[{}] 网关已就绪 (session '{}', 机器人 '{}')",
+                    "[{}] gateway is ready (session '{}', bot '{}')",
                     kLogTag,
                     sessionId_,
                     user.value("username", std::string{})
@@ -393,7 +393,7 @@ void QqGateway::onFrame(std::string_view payload) {
                     // Resume 不会再给 `d.user`: 传空对象, 身份已经在 READY 时记下
                     hooks_.onReady(sessionId_, sequence_, utilxx_base::Json::object());
                 }
-                XX_LOGI("[{}] 网关会话已恢复 (session '{}', seq {})", kLogTag, sessionId_, sequence_);
+                XX_LOGI("[{}] gateway session resumed (session '{}', seq {})", kLogTag, sessionId_, sequence_);
                 break;
             }
             if (hooks_.onDispatch) {
@@ -405,7 +405,7 @@ void QqGateway::onFrame(std::string_view payload) {
         case 13:
             break;
         default:
-            XX_LOGD("[{}] 未知网关 op {}", kLogTag, op);
+            XX_LOGD("[{}] unknown gateway op {}", kLogTag, op);
             break;
     }
 }
@@ -480,7 +480,7 @@ void QqGateway::scheduleReconnect(std::string reason, int64_t delayMs) {
         delayMs = backoffMs(reconnectCount_);
     }
     XX_LOGW(
-        "[{}] 网关将重连 (第 {} 次, {} ms 后): {}",
+        "[{}] gateway reconnecting (attempt {}, in {} ms): {}",
         kLogTag,
         reconnectCount_,
         delayMs,

@@ -86,7 +86,7 @@ bool isFenceDelimiter(std::string_view line) noexcept {
     return run >= 3;
 }
 
-/// 句子切分的英文句末标点 (不含 `.`, 以免拆开数字与域名; 全角标点由
+/// 句子切分的英文句末标点 (不含 `.`, 以免把数字与域名分开; 全角标点由
 /// [splitSentences] 里的多字节分支单独识别)
 bool isSentenceEnd(char c) noexcept {
     return c == '!' || c == '?' || c == ';';

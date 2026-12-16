@@ -3771,7 +3771,7 @@ static asio::awaitable<void> test_view_paging_with_store() {
 static asio::awaitable<void> test_wire_pagination_roundtrip() {
     using agentxx::agent::WsAgentIOTransport;
 
-    // ---- WireGetViewMessages roundtrip ----
+    // ---- WireGetViewMessages 往返 ----
     {
         auto jsonText
             = WsAgentIOTransport::serialize(agentxx::agent::WireGetViewMessages{"sess-a", 150, 100}
@@ -3851,7 +3851,7 @@ static asio::awaitable<void> test_wire_pagination_roundtrip() {
         }
     }
 
-    // ---- WireSyncPayload totalMessages / fromIndex roundtrip ----
+    // ---- WireSyncPayload totalMessages / fromIndex 往返 ----
     {
         agentxx::agent::WireSyncPayload sync;
         sync.fromIndex     = 150;

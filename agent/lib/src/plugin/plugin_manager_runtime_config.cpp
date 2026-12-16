@@ -127,7 +127,7 @@ void applyPrompt(agentxx::agent::AgentConfig& cfg, const utilxx_base::Json& prom
         if (prompt["append"].is_object()) {
             for (const auto& [key, value] : prompt["append"].items()) {
                 if (!value.is_string()) {
-                    XX_LOGW("[runtime] prompt.append['{}'] 不是字符串, 已忽略", std::string{key});
+                    XX_LOGW("[runtime] prompt.append['{}'] is not a string, ignored", std::string{key});
                     continue;
                 }
                 cfg.prompt.setAppendSection(
@@ -207,7 +207,7 @@ void applyMcpServers(agentxx::agent::AgentConfig& cfg, const utilxx_base::Json& 
         server.url         = value.value("url", std::string{});
         server.toolTimeout = std::chrono::milliseconds(value.value("timeoutSec", int64_t{120}) * 1000);
         if (server.url.empty()) {
-            XX_LOGW("[runtime] mcpServers['{}'] 缺少 url, 已忽略", std::string{ns});
+            XX_LOGW("[runtime] mcpServers['{}'] has no url, ignored", std::string{ns});
             continue;
         }
         cfg.mcpServerUrls[std::string{ns}] = std::move(server);
@@ -429,7 +429,7 @@ std::shared_ptr<agentxx::agent::AgentConfig> PluginManager::deriveRootConfig(
             // 没有数据目录就没有可共享的会话根: 根退化为内存会话
             cfg->enableSessionStore = false;
             XX_LOGW(
-                "[runtime] root '{}': dataDir 未配置, 会话不保存 (内存会话)",
+                "[runtime] root '{}': dataDir not configured, sessions are not stored (memory sessions)",
                 rootId
             );
         }

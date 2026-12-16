@@ -9,7 +9,7 @@ A2aClient::A2aClient(Config config) :
     config_(std::move(config)) {}
 
 // ---------------------------------------------------------------------------
-// Agent discovery
+// Agent 发现
 // ---------------------------------------------------------------------------
 
 asio::awaitable<std::expected<json, std::string>> A2aClient::fetchAgentCard() {
@@ -35,7 +35,7 @@ asio::awaitable<std::expected<json, std::string>> A2aClient::fetchAgentCard() {
 }
 
 // ---------------------------------------------------------------------------
-// Core operations
+// 核心操作
 // ---------------------------------------------------------------------------
 
 asio::awaitable<std::expected<json, std::string>> A2aClient::sendMessage(
@@ -78,7 +78,7 @@ asio::awaitable<std::expected<json, std::string>> A2aClient::cancelTask(std::str
 }
 
 // ---------------------------------------------------------------------------
-// Low-level JSON-RPC
+// 底层 JSON-RPC
 // ---------------------------------------------------------------------------
 
 asio::awaitable<std::expected<json, std::string>>

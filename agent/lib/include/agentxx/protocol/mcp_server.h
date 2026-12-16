@@ -48,11 +48,11 @@ inline constexpr int kMcpUnsupportedProtocolVersion      = -32022;
 struct McpToolDefinition {
     std::string name;
     std::string description;
-    std::string title; // 2025-11-25: display name
+    std::string title; // 2025-11-25: 展示名称
     json        inputSchema  = json::object();
-    json        outputSchema = json::object(); // 2025-11-25: structured output schema
-    json        annotations  = json::object(); // 2025-11-25: tool behavior metadata
-    json        execution    = json::object(); // 2025-11-25: execution config
+    json        outputSchema = json::object(); // 2025-11-25: 结构化输出 schema
+    json        annotations  = json::object(); // 2025-11-25: 工具行为元数据
+    json        execution    = json::object(); // 2025-11-25: 执行配置
 };
 
 struct McpResourceDefinition {

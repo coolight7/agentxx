@@ -442,7 +442,7 @@ bool normalizeQqEvent(
     if (eventName != "GROUP_AT_MESSAGE_CREATE" && eventName != "GROUP_MESSAGE_CREATE"
         && eventName != "C2C_MESSAGE_CREATE") {
         // 其它事件 (成员增删/消息接收应答等) 只记 debug
-        XX_LOGD("[{}] 忽略事件 {}", kLogTag, std::string{eventName});
+        XX_LOGD("[{}] ignoring event {}", kLogTag, std::string{eventName});
         return false;
     }
     if (!data.is_object()) {
@@ -493,7 +493,7 @@ bool normalizeQqEvent(
         out.chatId = out.senderId;
     }
     if (out.chatId.empty()) {
-        XX_LOGW("[{}] 事件 {} 缺少会话 id, 已丢弃", kLogTag, std::string{eventName});
+        XX_LOGW("[{}] event {} has no chat id, dropped", kLogTag, std::string{eventName});
         return false;
     }
 
@@ -542,7 +542,7 @@ bool normalizeQqEvent(
             described += scan.describe[i];
         }
         XX_LOGD(
-            "[{}] 全量消息 @ 判定 (群尾号 {}): {} | mentions=[{}]",
+            "[{}] full message mention check (group tail {}): {} | mentions=[{}]",
             kLogTag,
             chatIdTail(out.chatId, 4),
             mentionSelfSourceName(out.mentionSelf),

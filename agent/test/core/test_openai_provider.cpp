@@ -73,7 +73,7 @@ agentxx::agent::ModelConfig makeCodexCfg(const std::string& baseUrl) {
 } // namespace
 
 // ---------------------------------------------------------------------------
-// Unit tests
+// 单元测试
 // ---------------------------------------------------------------------------
 
 void test_factory_and_name() {
@@ -218,7 +218,7 @@ void test_extra_body_with_custom_params() {
 }
 
 // ---------------------------------------------------------------------------
-// Unit tests — ModelProviderRegistry::createProvider
+// 单元测试 —— ModelProviderRegistry::createProvider
 // ---------------------------------------------------------------------------
 
 void test_create_provider_openai() {
@@ -248,17 +248,17 @@ void test_create_provider_default_type() {
     mc.name    = "test";
     mc.apiKey  = "sk-test";
     mc.baseUrl = "http://localhost:8080";
-    // type defaults to "openai"
+    // type 默认是 "openai"
     auto p = agentxx::agent::ModelProviderRegistry::createProvider(mc);
     XX_TEST_EXPECT_TRUE(p != nullptr);
     XX_TEST_EXPECT_EQ(p->get_name(), "openai");
 }
 
 // ---------------------------------------------------------------------------
-// Mock server — single /chat/completions handler with mode switching
+// Mock 服务器 —— 单个 /chat/completions 处理函数, 按模式分派
 // ---------------------------------------------------------------------------
 
-/// Controls what the mock returns on the next request.
+/// 控制 mock 下一条请求返回什么。
 enum class MockMode {
     Normal,
     ToolCall,
@@ -266,7 +266,7 @@ enum class MockMode {
     ServerError,
     Streaming,
     StreamingToolCall,
-    // OpenAI Responses API (/responses)
+    // OpenAI Responses API (/responses) 相关响应
     ResponsesNormal,
     ResponsesToolCall,
     ResponsesStreaming,
@@ -287,10 +287,10 @@ public:
     std::string                 lastSessionIdHeader;
     std::string                 lastOpencodeSessionHeader;
 
-    // SSE chunks to emit in streaming mode
+    // 流式模式下要发的 SSE 分片
     std::vector<std::string> sseChunks;
 
-    // Optional override: when non-null, used for the next non-streaming response
+    // 可选覆盖: 非空时用于下一次非流式响应
     std::optional<utilxx_base::Json> customResponse;
 
     // MockMode::Raw 使用的原始状态码与 body
@@ -370,7 +370,7 @@ public:
     }
 
     // ------------------------------------------------------------------
-    // OpenAI Responses API (/responses) response builders
+    // OpenAI Responses API (/responses) 应答构造
     // ------------------------------------------------------------------
 
     utilxx_base::Json
@@ -506,7 +506,7 @@ std::unique_ptr<MockOpenAIServer> startMockServer(uint16_t& outPort) {
         HttpServer::Config{.address = "127.0.0.1", .port = 0, .ioThreads = 1}
     );
 
-    // Single handler for /chat/completions that dispatches by mode
+    // /chat/completions 的单一处理函数, 按模式分派
     auto makeHandler = [mock = mock.get()]() {
         return std::make_shared<HttpServer::Handler>(
             [mock](HttpServer::Request& req, HttpServer::Response& resp, std::string_view)
@@ -610,7 +610,7 @@ std::unique_ptr<MockOpenAIServer> startMockServer(uint16_t& outPort) {
     // 自定义 api_path 测试路由
     mock->server->router().add("/v1/chat/completions", 2, makeHandler());
 
-    // Start server
+    // 启动服务器
     mock->thread = std::thread([s = mock->server.get()]() {
         s->start();
     });
@@ -647,11 +647,11 @@ std::unique_ptr<MockOpenAIServer> startMockServer(uint16_t& outPort) {
 }
 
 // ---------------------------------------------------------------------------
-// Unit tests for reasoning / thinking content parsing
+// reasoning / thinking 内容解析的单元测试
 // ---------------------------------------------------------------------------
 
 void test_parse_response_message_with_reasoning() {
-    // Simulate an OpenAI non-streaming response choice with reasoning_content
+    // 模拟一条带 reasoning_content 的 OpenAI 非流式响应 choice
     auto choice = agentxx::util::parseNeographJson(
         R"({
         "index": 0,
@@ -710,7 +710,7 @@ void test_parse_response_message_null_reasoning_field() {
 }
 
 void test_parse_response_message_with_thinking_field() {
-    // Some providers (e.g. Anthropic-style) use "thinking" instead
+    // 部分服务商 (如 Anthropic 风格) 改用 "thinking" 字段
     auto choice = agentxx::util::parseNeographJson(
         R"({
         "index": 0,
@@ -747,7 +747,7 @@ void test_parse_response_message_without_reasoning() {
 }
 
 void test_parse_response_message_null_reasoning() {
-    // Some providers return "reasoning_content": null
+    // 部分服务商会返回 "reasoning_content": null
     auto choice = agentxx::util::parseNeographJson(
         R"({
         "index": 0,
@@ -766,7 +766,7 @@ void test_parse_response_message_null_reasoning() {
 }
 
 void test_parse_response_message_reasoning_preferred_over_thinking() {
-    // When both are present, reasoning_content should win
+    // 两者都有时, reasoning_content 优先
     auto choice = agentxx::util::parseNeographJson(
         R"({
         "index": 0,
@@ -808,7 +808,7 @@ void test_messages_to_json_without_reasoning() {
 }
 
 void test_messages_to_json_reasoning_roundtrip() {
-    // Serialize → parse back should preserve reasoning
+    // 序列化再解析回来应保留 reasoning
     neograph::ChatMessage original;
     original.role              = "assistant";
     original.content           = "Roundtrip test";
@@ -817,7 +817,7 @@ void test_messages_to_json_reasoning_roundtrip() {
     auto arr     = neograph::messages_to_json({original});
     auto jsonStr = arr[0].dump();
 
-    // Now simulate what a provider would receive and how it would be parsed
+    // 模拟 provider 会收到什么, 以及会怎么解析
     auto choice = agentxx::util::parseNeographJson(
         R"({"index":0,"message":)" + jsonStr + R"(,"finish_reason":"stop"})"
     );
@@ -827,7 +827,7 @@ void test_messages_to_json_reasoning_roundtrip() {
 }
 
 // ---------------------------------------------------------------------------
-// Unit tests for multimodal messages (image / audio / video)
+// 多模态消息 (image / audio / video) 的单元测试
 // ---------------------------------------------------------------------------
 
 void test_parse_data_url() {
@@ -906,7 +906,7 @@ void test_messages_to_json_multimodal() {
     XX_TEST_EXPECT_TRUE(arr[0]["content"].is_array());
 
     const auto& parts = arr[0]["content"];
-    // text + image + audio x2 + video x2
+    // 文本 + 图片 + 音频 x2 + 视频 x2
     XX_TEST_EXPECT_EQ(parts.size(), (size_t)6);
 
     // text
@@ -915,7 +915,7 @@ void test_messages_to_json_multimodal() {
     // image
     XX_TEST_EXPECT_EQ(parts[1]["type"].get<std::string>(), "image_url");
     XX_TEST_EXPECT_EQ(parts[1]["image_url"]["url"].get<std::string>(), "https://example.com/a.png");
-    // audio (data URL → input_audio data+format)
+    // audio (data URL → input_audio 的 data+format)
     XX_TEST_EXPECT_EQ(parts[2]["type"].get<std::string>(), "input_audio");
     XX_TEST_EXPECT_EQ(parts[2]["input_audio"]["data"].get<std::string>(), "UklGRg==");
     XX_TEST_EXPECT_EQ(parts[2]["input_audio"]["format"].get<std::string>(), "wav");
@@ -925,7 +925,7 @@ void test_messages_to_json_multimodal() {
         parts[3]["input_audio"]["url"].get<std::string>(),
         "https://example.com/a.wav"
     );
-    // video x2 (data URL + HTTP URL)
+    // video ×2 (data URL 与 HTTP URL)
     XX_TEST_EXPECT_EQ(parts[4]["type"].get<std::string>(), "video_url");
     XX_TEST_EXPECT_EQ(
         parts[4]["video_url"]["url"].get<std::string>(),
@@ -1291,13 +1291,13 @@ void test_messages_to_json_multimodal_roundtrip() {
 }
 
 // ---------------------------------------------------------------------------
-// Unit tests for <think> tag extraction
+// 提取 <think> 标签的单元测试
 // ---------------------------------------------------------------------------
 
 void test_extract_think_tags_basic() {
     std::string content = "<think>Let me reason</think>The answer is 42.";
     std::string thinking;
-    // Use the same logic as in OpenAIProvider
+    // 与 OpenAIProvider 里的逻辑一致
     std::string cleaned;
     size_t      pos = 0;
     while (pos < content.size()) {
@@ -1616,7 +1616,7 @@ void test_extract_tool_calls_xml_trailing_text() {
 }
 
 // ---------------------------------------------------------------------------
-// Integration tests
+// 集成测试
 // ---------------------------------------------------------------------------
 
 asio::awaitable<void> test_non_streaming_completion(MockOpenAIServer& mock, uint16_t port) {
@@ -1637,7 +1637,7 @@ asio::awaitable<void> test_non_streaming_completion(MockOpenAIServer& mock, uint
         XX_TEST_EXPECT_TRUE(result.message.content.find("Hello") != std::string::npos);
         XX_TEST_EXPECT_TRUE(result.usage.total_tokens > 0);
 
-        // Verify the request body contains expected fields
+        // 确认请求体包含预期字段
         auto sent = utilxx_base::Json::parse(mock.lastRequestBody);
         XX_TEST_EXPECT_EQ(sent["model"].get<std::string>(), "gpt-4o-mini");
         XX_TEST_EXPECT_TRUE(sent.contains("messages"));
@@ -1909,7 +1909,7 @@ asio::awaitable<void> test_extra_body_passthrough(MockOpenAIServer& mock, uint16
         auto result = co_await provider->invoke(params, nullptr);
         XX_TEST_EXPECT_EQ(result.message.role, "assistant");
 
-        // Verify request body includes extra_body fields
+        // 确认请求体包含 extra_body 字段
         auto sent = utilxx_base::Json::parse(mock.lastRequestBody);
         XX_TEST_EXPECT_TRUE(sent.contains("top_p"));
         XX_TEST_EXPECT_EQ(sent["top_p"].get<double>(), 0.9);
@@ -1938,7 +1938,7 @@ asio::awaitable<void> test_per_call_extra_fields(MockOpenAIServer& mock, uint16_
     try {
         co_await provider->invoke(params, nullptr);
         auto sent = utilxx_base::Json::parse(mock.lastRequestBody);
-        // per-call extra_fields should override the provider defaults
+        // 单次调用的 extra_fields 应覆盖 provider 默认值
         XX_TEST_EXPECT_TRUE(sent.contains("temperature"));
         XX_TEST_EXPECT_EQ(sent["temperature"].get<double>(), 0.2);
     } catch (const std::exception& e) {
@@ -1989,9 +1989,9 @@ asio::awaitable<void> test_streaming_completion(MockOpenAIServer& mock, uint16_t
             || result.message.content.find("world") != std::string::npos
         );
 
-        // onChunk should have been called incrementally
+        // onChunk 应被逐段调用
         XX_TEST_EXPECT_FALSE(accumulated.empty());
-        // Verify usage was captured from the final stream chunk
+        // 确认 usage 来自最后一个流分片
         XX_TEST_EXPECT_TRUE(result.usage.total_tokens > 0);
     } catch (const std::exception& e) {
         XX_TEST_FAILED++;
@@ -2000,7 +2000,7 @@ asio::awaitable<void> test_streaming_completion(MockOpenAIServer& mock, uint16_t
 }
 
 // ---------------------------------------------------------------------------
-// Integration tests — reasoning / thinking content
+// 集成测试 —— reasoning / thinking 内容
 // ---------------------------------------------------------------------------
 
 asio::awaitable<void> test_non_streaming_reasoning_content(MockOpenAIServer& mock, uint16_t port) {
@@ -2043,7 +2043,7 @@ asio::awaitable<void> test_non_streaming_thinking_field(MockOpenAIServer& mock, 
         neograph::ChatMessage{.role = "user", .content = "Think quietly"}
     };
 
-    // Some providers put "thinking" at the message level
+    // 部分 provider 把 "thinking" 放在消息层级
     auto resp                                 = mock.makeCompletionResponse("Answer");
     resp["choices"][0]["message"]["thinking"] = "quiet reasoning trace";
     mock.customResponse                       = resp;
@@ -2072,7 +2072,7 @@ asio::awaitable<void>
         neograph::ChatMessage{.role = "user", .content = "Test choice-level"}
     };
 
-    // Some providers put reasoning at the choice level, not inside message
+    // 部分 provider 把 reasoning 放在 choice 层级, 不在 message 里
     auto resp                               = mock.makeCompletionResponse("Answer text");
     resp["choices"][0]["reasoning_content"] = "choice-level reasoning";
     mock.customResponse                     = resp;
@@ -2159,7 +2159,7 @@ asio::awaitable<void> test_streaming_reasoning_content(MockOpenAIServer& mock, u
         auto result = co_await provider->invoke(params, onChunk);
         XX_TEST_EXPECT_EQ(result.message.content, "The answer is 42");
         XX_TEST_EXPECT_EQ(result.message.reasoning_content, "Let me think step by step");
-        // StreamCallback only receives content tokens; thinking is in reasoning_content
+        // StreamCallback 只收到正文分片; thinking 在 reasoning_content
         XX_TEST_EXPECT_EQ(accumulated, "The answer is 42");
         XX_TEST_EXPECT_TRUE(result.usage.total_tokens > 0);
     } catch (const std::exception& e) {
@@ -2180,7 +2180,7 @@ asio::awaitable<void> test_streaming_thinking_field_compat(MockOpenAIServer& moc
         neograph::ChatMessage{.role = "user", .content = "Use thinking field"}
     };
 
-    // Some providers use "thinking" in delta instead of "reasoning_content"
+    // 部分 provider 在 delta 里用 "thinking" 而不是 "reasoning_content"
     mock.sseChunks = {
         MockOpenAIServer::sseData(
             R"({"choices":[{"index":0,"delta":{"role":"assistant","content":""}}]})"
@@ -2206,7 +2206,7 @@ asio::awaitable<void> test_streaming_thinking_field_compat(MockOpenAIServer& moc
         auto result = co_await provider->invoke(params, onChunk);
         XX_TEST_EXPECT_EQ(result.message.content, "Final answer");
         XX_TEST_EXPECT_EQ(result.message.reasoning_content, "deep thought process...");
-        // StreamCallback only receives content tokens; thinking is in reasoning_content
+        // StreamCallback 只收到正文分片; thinking 在 reasoning_content
         XX_TEST_EXPECT_EQ(accumulated, "Final answer");
     } catch (const std::exception& e) {
         XX_TEST_FAILED++;
@@ -2272,7 +2272,7 @@ asio::awaitable<void>
         neograph::ChatMessage{.role = "user", .content = "Null reasoning"}
     };
 
-    // When "reasoning_content" is explicitly null in a chunk, skip it
+    // 分片里 "reasoning_content" 明确为 null 时跳过
     mock.sseChunks = {
         MockOpenAIServer::sseData(
             R"({"choices":[{"index":0,"delta":{"role":"assistant","content":""}}]})"
@@ -2317,7 +2317,7 @@ asio::awaitable<void>
         neograph::ChatMessage{.role = "user", .content = "Both reasoning and thinking"}
     };
 
-    // When both fields appear in delta, reasoning_content takes priority
+    // 两个字段同时出现在 delta 里时, reasoning_content 优先
     mock.sseChunks = {
         MockOpenAIServer::sseData(
             R"({"choices":[{"index":0,"delta":{"role":"assistant","content":""}}]})"
@@ -2360,7 +2360,7 @@ asio::awaitable<void>
         neograph::ChatMessage{.role = "user", .content = "Only reasoning, no content"}
     };
 
-    // Some models emit reasoning without any content at all
+    // 有些模型只输出 reasoning, 没有任何正文
     mock.sseChunks = {
         MockOpenAIServer::sseData(
             R"({"choices":[{"index":0,"delta":{"role":"assistant","content":""}}]})"
@@ -2405,7 +2405,7 @@ asio::awaitable<void>
         neograph::ChatMessage{.role = "user", .content = "Test malformed chunks"}
     };
 
-    // Malformed chunks between valid ones should be skipped gracefully
+    // 合法分片之间的坏分片应被跳过而不报错
     mock.sseChunks = {
         MockOpenAIServer::sseData(
             R"({"choices":[{"index":0,"delta":{"role":"assistant","content":""}}]})"
@@ -2477,7 +2477,7 @@ asio::awaitable<void> test_streaming_missing_done_throws(MockOpenAIServer& mock,
 }
 
 // ---------------------------------------------------------------------------
-// Integration tests — <think> tag in content field
+// 集成测试 —— 正文里的 <think> 标签
 // ---------------------------------------------------------------------------
 
 asio::awaitable<void>
@@ -2521,7 +2521,7 @@ asio::awaitable<void>
         neograph::ChatMessage{.role = "user", .content = "Hybrid with both field and tag"}
     };
 
-    // When reasoning_content is already provided, don't parse <think> tags
+    // 已经给了 reasoning_content 时, 不解析 <think> 标签
     auto resp = mock.makeCompletionResponse(
         "<think>tag thinking</think>Visible answer",
         "field reasoning"
@@ -2530,9 +2530,9 @@ asio::awaitable<void>
 
     try {
         auto result = co_await provider->invoke(params, nullptr);
-        // reasoning_content from the field should take priority
+        // 字段里的 reasoning_content 应优先
         XX_TEST_EXPECT_EQ(result.message.reasoning_content, "field reasoning");
-        // content should preserve <think> tags since we didn't re-parse
+        // content 应保留 <think> 标签, 因为我们没有重新解析
         XX_TEST_EXPECT_TRUE(result.message.content.find("<think>") != std::string::npos);
     } catch (const std::exception& e) {
         XX_TEST_FAILED++;
@@ -2553,7 +2553,7 @@ asio::awaitable<void>
         neograph::ChatMessage{.role = "user", .content = "Stream think tags split across chunks"}
     };
 
-    // <think> tag split across chunks
+    // 被切到多个分片里的 <think> 标签
     mock.sseChunks = {
         MockOpenAIServer::sseData(
             R"({"choices":[{"index":0,"delta":{"role":"assistant","content":""}}]})"
@@ -2578,7 +2578,7 @@ asio::awaitable<void>
 
     try {
         auto result = co_await provider->invoke(params, onChunk);
-        // <think> tags should be extracted from the assembled content
+        // 应从拼好的正文里提取 <think> 标签
         XX_TEST_EXPECT_EQ(result.message.content, "Result.");
         XX_TEST_EXPECT_EQ(result.message.reasoning_content, "Thinking step by step");
     } catch (const std::exception& e) {
@@ -2588,7 +2588,7 @@ asio::awaitable<void>
 }
 
 // ---------------------------------------------------------------------------
-// Integration tests — sendThinking config flag
+// 集成测试 —— sendThinking 配置开关
 // ---------------------------------------------------------------------------
 
 asio::awaitable<void>
@@ -2669,7 +2669,7 @@ asio::awaitable<void>
     try {
         co_await provider->invoke(params, nullptr);
         auto sent = utilxx_base::Json::parse(mock.lastRequestBody);
-        // No reasoning_content at all — sendThinking flag should not inject it
+        // 完全没有 reasoning_content —— sendThinking 标志不应注入
         XX_TEST_EXPECT_FALSE(sent["messages"][0].contains("reasoning_content"));
         XX_TEST_EXPECT_EQ(sent["messages"][0]["content"].get<std::string>(), "Hello");
     } catch (const std::exception& e) {
@@ -2679,7 +2679,7 @@ asio::awaitable<void>
 }
 
 // ---------------------------------------------------------------------------
-// True streaming verification — server sends chunks with delays
+// 真实流式校验 —— 服务器分片并带延迟发送
 // ---------------------------------------------------------------------------
 
 static std::string chunkFrame(const std::string& data) {
@@ -2898,7 +2898,7 @@ void test_stream_idle_timeout_end_to_end() {
 }
 
 // ---------------------------------------------------------------------------
-// Timeout tests — connect, send, read
+// 超时测试 —— 连接、发送、读取
 // ---------------------------------------------------------------------------
 
 class StallServer {
@@ -3160,7 +3160,7 @@ void test_send_timeout_calculation() {
 }
 
 // ---------------------------------------------------------------------------
-// Tests — OpenAI provider compatibility enhancements
+// 测试 —— OpenAI provider 兼容性增强
 // ---------------------------------------------------------------------------
 
 void test_create_provider_codex() {
@@ -3769,7 +3769,7 @@ asio::awaitable<void> test_multimodal_body_responses(MockOpenAIServer& mock, uin
         XX_TEST_EXPECT_EQ(item["role"].get<std::string>(), "user");
         const auto& content = item["content"];
         XX_TEST_EXPECT_TRUE(content.is_array());
-        // text + 1 image + 1 audio + 2 video
+        // 文本 + 1 张图片 + 1 个音频 + 2 个视频
         XX_TEST_EXPECT_EQ(content.size(), (size_t)5);
 
         XX_TEST_EXPECT_EQ(content[0]["type"].get<std::string>(), "input_text");
@@ -3800,7 +3800,7 @@ asio::awaitable<void> test_multimodal_body_responses(MockOpenAIServer& mock, uin
 }
 
 // ---------------------------------------------------------------------------
-// Tests — OpenAI Responses API (Codex)
+// 测试 —— OpenAI Responses API (Codex)
 // ---------------------------------------------------------------------------
 
 asio::awaitable<void> test_responses_non_streaming(MockOpenAIServer& mock, uint16_t port) {
@@ -4948,7 +4948,7 @@ asio::awaitable<void> test_responses_status_failed(MockOpenAIServer& mock, uint1
 }
 
 // ---------------------------------------------------------------------------
-// Test runner
+// 测试入口
 // ---------------------------------------------------------------------------
 
 /// 直接单测 SSE 解析: 冒号后无空格 / 末尾无 "\n" 的行
@@ -5594,7 +5594,7 @@ asio::awaitable<TestResult> run_openai_provider_tests() {
     g_openai_passed = 0;
     g_openai_failed = 0;
 
-    // Unit tests (no server needed)
+    // 单元测试 (不需要服务器)
     test_factory_and_name();
     test_fill_missing_tool_call_ids_unique();
     test_config_defaults();
@@ -5609,7 +5609,7 @@ asio::awaitable<TestResult> run_openai_provider_tests() {
     test_sse_progress_finish_reason_and_events();
     test_stream_output_watchdog();
 
-    // ModelProviderRegistry::createProvider tests
+    // ModelProviderRegistry::createProvider 测试
     test_create_provider_openai();
     test_create_provider_anthropic();
     test_create_provider_default_type();
@@ -5619,7 +5619,7 @@ asio::awaitable<TestResult> run_openai_provider_tests() {
     // Responses API SSE 解析单测
     test_responses_sse_parsing_edge_cases();
 
-    // Unit tests for reasoning/thinking parsing (no server needed)
+    // reasoning/thinking 解析的单元测试 (不需要服务器)
     test_parse_response_message_with_reasoning();
     test_parse_response_message_with_reasoning_field();
     test_parse_response_message_null_reasoning_field();
@@ -5631,7 +5631,7 @@ asio::awaitable<TestResult> run_openai_provider_tests() {
     test_messages_to_json_without_reasoning();
     test_messages_to_json_reasoning_roundtrip();
 
-    // Unit tests for multimodal messages (image / audio / video)
+    // 多模态消息 (image / audio / video) 的单元测试
     test_parse_data_url();
     test_media_format_from_mime();
     test_messages_to_json_multimodal();
@@ -5642,7 +5642,7 @@ asio::awaitable<TestResult> run_openai_provider_tests() {
     test_request_body_messages_json_matches_legacy_path();
     test_request_body_tools_json_matches_legacy_path();
 
-    // Unit tests for <think> tag extraction (no server needed)
+    //  标签提取的单元测试 (不需要服务器)
     test_extract_think_tags_basic();
     test_extract_think_tags_no_tags();
     test_extract_think_tags_unclosed();
@@ -5664,7 +5664,7 @@ asio::awaitable<TestResult> run_openai_provider_tests() {
     test_extract_tool_calls_xml_multiple();
     test_extract_tool_calls_xml_trailing_text();
 
-    // Integration tests with mock server
+    // 用 mock 服务器的集成测试
     uint16_t port = 0;
     auto     mock = startMockServer(port);
     if (!mock || port == 0) {
@@ -5727,7 +5727,7 @@ asio::awaitable<TestResult> run_openai_provider_tests() {
     co_await test_error_top_level_message(*mock, port);
     co_await test_responses_status_failed(*mock, port);
 
-    // Reasoning/thinking content tests
+    // reasoning / thinking 内容测试
     co_await test_non_streaming_reasoning_content(*mock, port);
     co_await test_non_streaming_thinking_field(*mock, port);
     co_await test_non_streaming_reasoning_at_choice_level(*mock, port);
@@ -5746,21 +5746,21 @@ asio::awaitable<TestResult> run_openai_provider_tests() {
     co_await test_streaming_stall_after_finish_accepted();
     co_await test_streaming_stall_timeout_diagnostics();
 
-    // <think> tag tests
+    // <think> 标签相关测试
     co_await test_non_streaming_think_tags_in_content(*mock, port);
     co_await test_non_streaming_think_tags_prefer_reasoning_field(*mock, port);
     co_await test_streaming_think_tags_split_across_chunks(*mock, port);
 
-    // sendThinking config tests
+    // sendThinking 配置测试
     co_await test_sendthinking_false_strips_reasoning(*mock, port);
     co_await test_sendthinking_true_preserves_reasoning(*mock, port);
     co_await test_sendthinking_no_reasoning_has_no_effect(*mock, port);
 
-    // True streaming incremental verification
+    // 真实流式的增量校验
     test_true_streaming_incremental(port);
     test_stream_idle_timeout_end_to_end();
 
-    // Timeout tests
+    // 超时测试
     test_send_timeout_calculation();
     test_connect_timeout();
     test_read_timeout_streaming();

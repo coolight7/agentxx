@@ -201,7 +201,7 @@ asio::awaitable<std::vector<std::unique_ptr<agentxx::tools::XXToolBase>>> CodeAg
         tools.push_back(std::make_unique<agentxx::tools::GitWorktreeTool>(agentContext));
     }
 
-    /// MCP tool
+    /// MCP 工具
     /// - 多个 server 并行初始化 (独立网络 IO, 互不依赖): 串行加载时每个 server
     ///   需 initialize + listTools 两次网络往返, 多 server 会显著拖慢 agent 启动;
     ///   并行化后总耗时约为最慢 server 的单次加载时间

@@ -17,7 +17,7 @@ namespace plugin {
 ///
 /// 与 FFI 的 `FfiClientAgentIO` 同一层 (都是 [EmbeddedClientAgentIO] 的子类):
 /// 中断应答、增量合批、线程判定来自基类, 本类只做"wire 消息 → 通道事件"的映射,
-/// 事件的落点由管理器给的 [EventFn] 决定 (它负责填 `AgentxxPluginChannelEvent`
+/// 事件交给谁由管理器给的 [EventFn] 决定 (它负责填 `AgentxxPluginChannelEvent`
 /// 并调用插件的回调)。
 ///
 /// 线程约定: 与基类一致, 全部状态只在 client io 线程读写。插件通道的 client 侧就用

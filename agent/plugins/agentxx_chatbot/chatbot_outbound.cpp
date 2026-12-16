@@ -200,7 +200,7 @@ size_t ChatbotOutbound::dropOldest(const std::string& chatKey, size_t count) {
     counters_.dropped += dropped;
     if (dropped > 0) {
         XX_LOGW(
-            "[{}] 出站队列溢出, 丢弃 {} 条最旧的消息 (会话 '{}')",
+            "[{}] outbound queue overflow, dropped {} oldest messages (chat '{}')",
             kLogTag,
             dropped,
             chatKey
@@ -261,7 +261,7 @@ std::vector<PassiveUsage> ChatbotOutbound::passiveUsageOf(std::string_view chatK
 void ChatbotOutbound::noteActiveBlocked(std::string_view chatKey) {
     ++counters_.activeBlocked;
     stateOf(std::string{chatKey}).counters.activeBlocked++;
-    XX_LOGW("[{}] 会话 '{}' 的主动消息被用户关闭了 (activeBlocked)", kLogTag, chatKey);
+    XX_LOGW("[{}] proactive messages of chat '{}' are turned off by the user (activeBlocked)", kLogTag, chatKey);
 }
 
 void ChatbotOutbound::noteFallback(std::string_view chatKey) {
@@ -493,7 +493,7 @@ void ChatbotOutbound::pump(const std::string& chatKey) {
                 ++state.counters.droppedOutOfWindow;
                 ++counters_.droppedOutOfWindow;
                 XX_LOGW(
-                    "[{}] 会话 '{}': msg_id 的被动回复次数已用尽, 按 truncate 放弃发送",
+                    "[{}] chat '{}': passive reply count for msg_id is used up, dropping the send as truncate",
                     kLogTag,
                     chatKey
                 );
@@ -505,7 +505,7 @@ void ChatbotOutbound::pump(const std::string& chatKey) {
                 ++state.counters.failed;
                 ++counters_.failed;
                 XX_LOGW(
-                    "[{}] 会话 '{}': msg_id 的被动回复次数已用尽, 按 fail 丢弃",
+                    "[{}] chat '{}': passive reply count for msg_id is used up, discarding as fail",
                     kLogTag,
                     chatKey
                 );
@@ -517,7 +517,7 @@ void ChatbotOutbound::pump(const std::string& chatKey) {
             job.message.passiveReplyTo.clear();
             job.message.passiveSeq = 0;
             XX_LOGI(
-                "[{}] 会话 '{}': 被动回复次数用尽, 降级为主动消息",
+                "[{}] chat '{}': passive reply count used up, downgrading to a proactive message",
                 kLogTag,
                 chatKey
             );
@@ -527,10 +527,10 @@ void ChatbotOutbound::pump(const std::string& chatKey) {
     }
 
     XX_LOGD(
-        "[{}] 发送 (会话 '{}', 被动={}, seq={}, 附件 {}): {} 字符",
+        "[{}] sending (chat '{}', passive={}, seq={}, attachments {}): {} chars",
         kLogTag,
         chatKey,
-        job.message.passiveReplyTo.empty() ? "否" : job.message.passiveReplyTo,
+        job.message.passiveReplyTo.empty() ? "no" : job.message.passiveReplyTo,
         job.message.passiveSeq,
         job.message.attachments.size(),
         utf8CodePointCount(job.message.text)
@@ -587,7 +587,7 @@ void ChatbotOutbound::pump(const std::string& chatKey) {
                     ++state2.counters.droppedOutOfWindow;
                     ++counters_.droppedOutOfWindow;
                     XX_LOGW(
-                        "[{}] 会话 '{}': 被动回复窗口已过期, 按 truncate 放弃发送",
+                        "[{}] chat '{}': passive reply window expired, dropping the send as truncate",
                         kLogTag,
                         chatKey
                     );
@@ -600,7 +600,7 @@ void ChatbotOutbound::pump(const std::string& chatKey) {
                     ++state2.counters.failed;
                     ++counters_.failed;
                     XX_LOGW(
-                        "[{}] 会话 '{}': 被动回复窗口已过期, 按 fail 丢弃",
+                        "[{}] chat '{}': passive reply window expired, discarding as fail",
                         kLogTag,
                         chatKey
                     );
@@ -640,7 +640,7 @@ void ChatbotOutbound::pump(const std::string& chatKey) {
                         wait->noteWarning(warning);
                     }
                     XX_LOGW(
-                        "[{}] 会话 '{}': 被动回复窗口已过期, 改发主动消息 (@{})",
+                        "[{}] chat '{}': passive reply window expired, sending a proactive message instead (@{})",
                         kLogTag,
                         chatKey,
                         message.mentionName.empty() ? std::string{"-"} : message.mentionName
@@ -658,7 +658,7 @@ void ChatbotOutbound::pump(const std::string& chatKey) {
                 ++state2.counters.failed;
                 ++counters_.failed;
                 XX_LOGW(
-                    "[{}] 发送失败 (会话 '{}'): {}",
+                    "[{}] send failed (chat '{}'): {}",
                     kLogTag,
                     chatKey,
                     result.reason

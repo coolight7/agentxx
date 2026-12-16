@@ -360,7 +360,7 @@ void test_http_client_unit() {
         XX_TEST_EXPECT_EQ(HttpClient::urlEncode("a&b=c"), "a%26b%3dc");
         XX_TEST_EXPECT_EQ(HttpClient::urlEncode(""), "");
         XX_TEST_EXPECT_EQ(HttpClient::urlEncode("中文"), "%e4%b8%ad%e6%96%87");
-        // Additional edge cases
+        // 补充的边界情况
         XX_TEST_EXPECT_EQ(HttpClient::urlEncode("!@#$%^&*()"), "%21%40%23%24%25%5e%26%2a%28%29");
         XX_TEST_EXPECT_EQ(HttpClient::urlEncode("-_.~"), "-_.~");
         XX_TEST_EXPECT_EQ(HttpClient::urlEncode("/path/to/file"), "%2fpath%2fto%2ffile");
@@ -379,17 +379,17 @@ void test_http_client_unit() {
 
     {
         bool original = HttpClient::getSslVerify();
-        XX_TEST_EXPECT_FALSE(original); // default should be true (verify enabled)
+        XX_TEST_EXPECT_FALSE(original); // 默认应为 true, 即开启证书校验
         HttpClient::setSslVerify(false);
         XX_TEST_EXPECT_FALSE(HttpClient::getSslVerify());
         HttpClient::setSslVerify(true);
         XX_TEST_EXPECT_TRUE(HttpClient::getSslVerify());
-        // Restore original
+        // 恢复原状
         HttpClient::setSslVerify(original);
     }
 
     {
-        // Protocol-relative URL: //host/path -> scheme://host/path
+        // 不带协议的 URL: //host/path -> scheme://host/path
         XX_TEST_EXPECT_EQ(
             HttpClient::resolveRedirectUrl("https://example.com/a", "//other.com/b"),
             "https://other.com/b"
@@ -549,27 +549,27 @@ void test_http_server_unit() {
     }
 
     {
-        // absolute URL
+        // 绝对 URL
         XX_TEST_EXPECT_EQ(
             HttpClient::resolveRedirectUrl("http://example.com/a", "http://other.com/b"),
             "http://other.com/b"
         );
-        // absolute path
+        // 绝对路径
         XX_TEST_EXPECT_EQ(
             HttpClient::resolveRedirectUrl("http://example.com/a", "/b/c"),
             "http://example.com/b/c"
         );
-        // relative path
+        // 相对路径
         XX_TEST_EXPECT_EQ(
             HttpClient::resolveRedirectUrl("http://example.com/a/b", "c"),
             "http://example.com/a/c"
         );
-        // relative path with no parent
+        // 没有父目录的相对路径
         XX_TEST_EXPECT_EQ(
             HttpClient::resolveRedirectUrl("http://example.com/", "c"),
             "http://example.com/c"
         );
-        // root path
+        // 根路径
         XX_TEST_EXPECT_EQ(
             HttpClient::resolveRedirectUrl("http://example.com/a/b/c", "/"),
             "http://example.com/"
@@ -621,7 +621,7 @@ asio::awaitable<void> test_http_client_beast_server() {
     using Server = HttpServer;
     using namespace boost::beast::http;
 
-    // Build a handler helper: returns Handler for a simple string response
+    // 构造处理函数的辅助: 返回一个直接用字符串应答的 Handler
     auto strResp = [](const char* ct, std::string body, status st = status::ok
                    ) -> std::shared_ptr<Server::Handler> {
         return std::make_shared<Server::Handler>(
@@ -644,9 +644,9 @@ asio::awaitable<void> test_http_client_beast_server() {
     // GET /hello
     server.router().add("/hello", 0, strResp("text/plain", "hello world"));
 
-    // GET /html-utf8 – HTML containing non-ASCII (UTF-8) bytes inside tags.
-    // Regression: ParseCharInTag called isspace()/tolower() with a negative
-    // char on Windows, which asserted in debug CRT (signal 22 crash)
+    // GET /html-utf8 – 标签内包含非 ASCII (UTF-8) 字节的 HTML。
+    // 回归: ParseCharInTag 在 Windows 上把负的 char 传给 isspace()/tolower(),
+    // 在 debug CRT 里触发断言 (signal 22 崩溃)
     server.router().add(
         "/html-utf8",
         0,
@@ -673,7 +673,7 @@ asio::awaitable<void> test_http_client_beast_server() {
         strResp("text/plain", "server error", status::internal_server_error)
     );
 
-    // GET /headers – echo back X-Echo value
+    // GET /headers – 回显 X-Echo 的值
     server.router().add(
         "/headers",
         0,
@@ -690,7 +690,7 @@ asio::awaitable<void> test_http_client_beast_server() {
         )
     );
 
-    // GET /search?q=xxx – use query params
+    // GET /search?q=xxx – 使用查询参数
     server.router().add(
         "/search",
         0,
@@ -723,7 +723,7 @@ asio::awaitable<void> test_http_client_beast_server() {
         )
     );
 
-    // PUT /echo – prefix with "put:"
+    // PUT /echo: 返回内容前加 "put:" 前缀
     server.router().add(
         "/echo",
         3,
@@ -788,7 +788,7 @@ asio::awaitable<void> test_http_client_beast_server() {
         )
     );
 
-    // PATCH /echo – prefix with "patch:"
+    // PATCH /echo: 返回内容前加 "patch:" 前缀
     server.router().add(
         "/echo",
         8,
@@ -804,7 +804,7 @@ asio::awaitable<void> test_http_client_beast_server() {
         )
     );
 
-    // DELETE /echo – echo body
+    // DELETE /echo – 回显正文
     server.router().add(
         "/echo",
         4,
@@ -820,7 +820,7 @@ asio::awaitable<void> test_http_client_beast_server() {
         )
     );
 
-    // HEAD /hello – should return headers only, no body
+    // HEAD /hello – 只应返回响应头, 没有正文
     server.router().add(
         "/hello",
         1,
@@ -836,7 +836,7 @@ asio::awaitable<void> test_http_client_beast_server() {
         )
     );
 
-    // GET /big-body – returns a configurable-size body for limit testing
+    // GET /big-body – 返回可配置大小的正文, 用于上限测试
     server.router().add(
         "/big-body",
         0,
@@ -845,7 +845,7 @@ asio::awaitable<void> test_http_client_beast_server() {
             ) -> asio::awaitable<void> {
                 resp.result(status::ok);
                 resp.set(field::content_type, "text/plain");
-                // Default 1000 bytes, or use ?size=NNNN
+                // 默认 1000 字节, 可以用 ?size=NNNN 指定
                 std::string target = std::string(req.target());
                 size_t      size   = 1000;
                 auto        pos    = target.find("size=");
@@ -859,14 +859,14 @@ asio::awaitable<void> test_http_client_beast_server() {
         )
     );
 
-    // GET /redirect-proto-rel – not used (protocol-relative needs cross-host)
+    // GET /redirect-proto-rel – 未使用 (协议相对跳转需要跨主机)
 
-    // Start server
+    // 启动服务器
     std::thread serverThread([&server]() {
         server.start();
     });
 
-    // Wait for the server to be ready
+    // 等服务器就绪
     uint16_t port = 0;
     for (int i = 0; i < 100; ++i) {
         port = server.port();
@@ -884,7 +884,7 @@ asio::awaitable<void> test_http_client_beast_server() {
         co_return;
     }
 
-    // Verify server is reachable
+    // 确认服务器可以连接
     for (int i = 0; i < 100; ++i) {
         try {
             asio::io_context      tmpCtx;
@@ -901,7 +901,7 @@ asio::awaitable<void> test_http_client_beast_server() {
     std::cout << "Beast Server URL: " << baseUrl << std::endl;
 
     // -----------------------------------------------------------------------
-    // Tests
+    // 测试
     // -----------------------------------------------------------------------
 
     // {
@@ -1028,7 +1028,7 @@ asio::awaitable<void> test_http_client_beast_server() {
     }
 
     {
-        // /data only has a DELETE handler; GET should return 405
+        // /data 只有 DELETE 处理函数; GET 应返回 405
         auto resp = co_await HttpClient::getAsync(baseUrl + "/data");
         XX_TEST_EXPECT_HAS_VALUE(resp);
         if (resp.has_value()) {
@@ -1044,7 +1044,7 @@ asio::awaitable<void> test_http_client_beast_server() {
         XX_TEST_EXPECT_HAS_VALUE(resp);
         if (resp.has_value()) {
             XX_TEST_EXPECT_EQ(resp.value().status, 200);
-            // matched_path should contain the wildcard segment
+            // matched_path 应包含通配段
             XX_TEST_EXPECT_TRUE(resp.value().body.find("wildcard") != std::string::npos);
         }
     }
@@ -1059,7 +1059,7 @@ asio::awaitable<void> test_http_client_beast_server() {
     }
 
     {
-        // POST to a GET-only route
+        // 向只有 GET 的路由发 POST
         auto resp = co_await HttpClient::postAsync(baseUrl + "/hello", "body", "text/plain");
         XX_TEST_EXPECT_HAS_VALUE(resp);
         if (resp.has_value()) {
@@ -1075,7 +1075,7 @@ asio::awaitable<void> test_http_client_beast_server() {
         XX_TEST_EXPECT_HAS_VALUE(resp);
         if (resp.has_value()) {
             XX_TEST_EXPECT_EQ(resp.value().status, 200);
-            // The handler echoes the full target
+            // 处理函数会原样回显完整的请求目标
             XX_TEST_EXPECT_TRUE(resp.value().body.find("q=hello") != std::string::npos);
         }
     }
@@ -1135,13 +1135,13 @@ asio::awaitable<void> test_http_client_beast_server() {
         );
         XX_TEST_EXPECT_HAS_VALUE(resp);
         if (resp.has_value()) {
-            // Should stop at the last redirect (302) since it exceeds max
+            // 超过最大跳转次数, 应停在最后一次重定向 (302)
             XX_TEST_EXPECT_EQ(resp.value().status, 302);
         }
     }
 
     // -----------------------------------------------------------------------
-    // New tests for production readiness improvements
+    // 面向生产环境的新增测试
     // -----------------------------------------------------------------------
 
     {
@@ -1168,7 +1168,7 @@ asio::awaitable<void> test_http_client_beast_server() {
         if (resp.has_value()) {
             auto date = resp.value().findHeader("date");
             XX_TEST_EXPECT_FALSE(date.empty());
-            // Date should contain "GMT" per RFC 7231
+            // 按 RFC 7231, Date 头里应包含 "GMT"
             XX_TEST_EXPECT_TRUE(date.find("GMT") != std::string_view::npos);
         }
     }
@@ -1183,7 +1183,7 @@ asio::awaitable<void> test_http_client_beast_server() {
     }
 
     {
-        // Request a 100-byte body with a 50-byte limit → should fail
+        // 要 100 字节的正文, 上限 50 字节 → 应失败
         auto resp = co_await HttpClient::getAsync(
             baseUrl + "/big-body?size=100",
             {},
@@ -1193,12 +1193,12 @@ asio::awaitable<void> test_http_client_beast_server() {
                 .maxResponseBody  = 50
             }
         );
-        // Body limit exceeded should result in an error (no value)
+        // 正文超过上限应返回错误 (没有值)
         XX_TEST_EXPECT_FALSE(resp.has_value());
     }
 
     {
-        // Request a 100-byte body with a 200-byte limit → should succeed
+        // 要 100 字节的正文, 上限 200 字节 → 应成功
         auto resp = co_await HttpClient::getAsync(
             baseUrl + "/big-body?size=100",
             {},
@@ -1216,7 +1216,7 @@ asio::awaitable<void> test_http_client_beast_server() {
     }
 
     {
-        // Wait for pending connection cleanup (server-side coroutine teardown)
+        // 等未完成的连接清理完 (服务端协程收尾)
         size_t conn = 1;
         for (size_t i = 0; i < 50; ++i) {
             conn = server.activeConnections();
@@ -1229,7 +1229,7 @@ asio::awaitable<void> test_http_client_beast_server() {
     }
 
     {
-        // fetchMarkdown should return error (not UB) for 404
+        // fetchMarkdown 对 404 应返回错误 (不是未定义行为)
         auto result = co_await HttpClient::fetchMarkdown(
             baseUrl + "/nonexistent",
             HttpClient::RequestConfig{.readChunkTimeout = std::chrono::seconds{5}}
@@ -1238,9 +1238,9 @@ asio::awaitable<void> test_http_client_beast_server() {
     }
 
     {
-        // Register an HTML route for markdown conversion
-        // Using /hello which returns "hello world" (text/plain)
-        // fetchMarkdown checks success status, not content-type
+        // 注册一个 HTML 路由用于 markdown 转换
+        // 用 /hello, 它返回 "hello world" (text/plain)
+        // fetchMarkdown 只看状态码是否成功, 不看 content-type
         auto result = co_await HttpClient::fetchMarkdown(
             baseUrl + "/hello",
             HttpClient::RequestConfig{.readChunkTimeout = std::chrono::seconds{5}}
@@ -1249,9 +1249,9 @@ asio::awaitable<void> test_http_client_beast_server() {
     }
 
     {
-        // fetchMarkdown on HTML containing non-ASCII (UTF-8) bytes inside tags
-        // (regression: ParseCharInTag passed negative char to isspace/tolower,
-        //  which crashed in debug CRT on Windows)
+        // fetchMarkdown 处理标签内含非 ASCII (UTF-8) 字节的 HTML
+        // (回归: ParseCharInTag 把负的 char 传给 isspace/tolower,
+        //  在 Windows 的 debug CRT 里崩溃)
         auto result = co_await HttpClient::fetchMarkdown(
             baseUrl + "/html-utf8",
             HttpClient::RequestConfig{.readChunkTimeout = std::chrono::seconds{5}}

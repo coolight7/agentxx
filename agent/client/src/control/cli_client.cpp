@@ -319,7 +319,7 @@ std::optional<CliTarget> resolveLanTarget(
         std::string address = device.value("address", std::string{});
         int         port    = device.value("port", 0);
         if (port <= 0) {
-            // 手工添加的设备把 `ip:port` 整串放进 address, 这里拆开
+            // 手工添加的设备把 `ip:port` 整串放进 address, 这里拆分
             if (auto colon = address.rfind(':'); colon != std::string::npos) {
                 port = std::atoi(address.c_str() + colon + 1);
                 address.resize(colon);

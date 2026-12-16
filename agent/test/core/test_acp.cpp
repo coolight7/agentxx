@@ -36,8 +36,8 @@ using namespace utilxx_base;
 using namespace utilxx;
 
 // -------------------------------------------------------------------
-// Minimal TCP listener as mock OpenAI API server.
-// Only needs to exist so the config URL is reachable.
+// 最小的 TCP 监听器, 充当 mock OpenAI API 服务器。
+// 只需要存在, 让配置里的 URL 能连通。
 // -------------------------------------------------------------------
 
 static uint16_t startMockTcpListener() {
@@ -47,7 +47,7 @@ static uint16_t startMockTcpListener() {
     return acceptor.local_endpoint().port();
 }
 
-/// Create a CodeAgent wrapping a minimal passthrough graph for testing.
+/// 创建包着最小直通图的 CodeAgent 供测试使用。
 static std::shared_ptr<agentxx::agent::CodeAgent> makeTestAgent(const std::string& name) {
     auto port               = startMockTcpListener();
     auto config             = std::make_shared<agentxx::agent::AgentConfig>();
@@ -84,12 +84,12 @@ asio::awaitable<void> test_acp_server_integration() {
 
     Server server(agent, info, config);
 
-    // Start server
+    // 启动服务器
     std::thread serverThread([&server]() {
         server.start();
     });
 
-    // Wait for server to be ready
+    // 等服务器就绪
     uint16_t port = 0;
     for (int i = 0; i < 100; ++i) {
         port = server.port();
@@ -110,7 +110,7 @@ asio::awaitable<void> test_acp_server_integration() {
     std::string baseUrl = "http://127.0.0.1:" + std::to_string(port);
     TEST_INFO << "ACP Server URL: " << baseUrl << std::endl;
 
-    // Wait for server to be reachable
+    // 等服务器可以连接
     for (int i = 0; i < 100; ++i) {
         try {
             asio::io_context      tmpCtx;
@@ -122,7 +122,7 @@ asio::awaitable<void> test_acp_server_integration() {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
     }
-    // Test initialize
+    // 测试 initialize
     {
         json req;
         req["jsonrpc"] = "2.0";
@@ -146,7 +146,7 @@ asio::awaitable<void> test_acp_server_integration() {
         }
     }
 
-    // Test session/new
+    // 测试 session/new
     {
         json req;
         req["jsonrpc"] = "2.0";
@@ -170,7 +170,7 @@ asio::awaitable<void> test_acp_server_integration() {
         }
     }
 
-    // Test method not found
+    // 测试方法不存在
     {
         json req;
         req["jsonrpc"] = "2.0";
@@ -189,7 +189,7 @@ asio::awaitable<void> test_acp_server_integration() {
         }
     }
 
-    // Test invalid JSON
+    // 测试非法 JSON
     {
         HeaderMap headers;
         headers.set("content-type", "application/json");
@@ -206,7 +206,7 @@ asio::awaitable<void> test_acp_server_integration() {
         }
     }
 
-    // Test SSE endpoint
+    // 测试 SSE 端点
     {
         auto resp = co_await HttpClient::getAsync(baseUrl + "/acp/sse");
         XX_TEST_EXPECT_HAS_VALUE(resp);
@@ -218,7 +218,7 @@ asio::awaitable<void> test_acp_server_integration() {
         }
     }
 
-    // Test session/cancel (notification, no response needed)
+    // 测试 session/cancel (通知, 不需要应答)
     {
         json req;
         req["jsonrpc"] = "2.0";
@@ -230,12 +230,12 @@ asio::awaitable<void> test_acp_server_integration() {
         auto resp = co_await HttpClient::postAsync(baseUrl + "/acp", req);
         XX_TEST_EXPECT_HAS_VALUE(resp);
         if (resp.has_value()) {
-            // Cancel is a notification, should return 202 Accepted
+            // Cancel 是通知, 应返回 202 Accepted
             XX_TEST_EXPECT_EQ(resp.value().status, 202);
         }
     }
 
-    // Test ping
+    // 测试 ping
     {
         json req;
         req["jsonrpc"] = "2.0";
@@ -245,8 +245,8 @@ asio::awaitable<void> test_acp_server_integration() {
         auto resp = co_await HttpClient::postAsync(baseUrl + "/acp", req);
         XX_TEST_EXPECT_HAS_VALUE(resp);
         if (resp.has_value()) {
-            // ACP doesn't define ping, but it's a valid JSON-RPC request
-            // Should return method not found
+            // ACP 没有定义 ping, 但它是合法的 JSON-RPC 请求
+            // 应返回 method not found
             auto j = resp.value().bodyJson();
             XX_TEST_EXPECT_HAS_VALUE(j);
             if (j.has_value()) {
@@ -255,7 +255,7 @@ asio::awaitable<void> test_acp_server_integration() {
         }
     }
 
-    // Verify server is not stopped
+    // 确认服务器没有停下
     XX_TEST_EXPECT_FALSE(server.isStopped());
 
     server.stop();
@@ -263,7 +263,7 @@ asio::awaitable<void> test_acp_server_integration() {
 }
 
 // -----------------------------------------------------------------------
-// Stdio transport tests
+// stdio 传输测试
 // -----------------------------------------------------------------------
 
 void test_acp_server_stdio() {
@@ -322,7 +322,7 @@ void test_acp_server_stdio() {
             );
         }
 
-        // Resp 2: nonexistent method
+        // 应答 2: 不存在的方法
         XX_TEST_EXPECT_EQ(responses[2]["id"].get<int>(), 99);
         XX_TEST_EXPECT_TRUE(responses[2].contains("error"));
         XX_TEST_EXPECT_EQ(responses[2]["error"]["code"].get<int>(), -32601);
@@ -420,26 +420,26 @@ void test_acp_server_stdio_errors() {
         }
     }
 
-    // Invalid JSON and wrong jsonrpc version produce error responses.
-    // Empty line is skipped. Notification with no id produces no response.
+    // 非法 JSON 与 jsonrpc 版本不对都会返回错误应答。
+    // 空行被跳过。没有 id 的通知不产生应答。
     XX_TEST_EXPECT_EQ(responses.size(), (size_t)2);
 
     if (responses.size() >= 2) {
-        // Resp 0: parse error
+        // 应答 0: 解析错误
         XX_TEST_EXPECT_TRUE(responses[0].contains("error"));
 
-        // Resp 1: neograph's ACP server routes by method first,
-        // so "ping" with wrong jsonrpc returns method-not-found
+        // 应答 1: neograph 的 ACP 服务器先按方法路由,
+        // 所以 jsonrpc 写错的 "ping" 返回 method-not-found
         XX_TEST_EXPECT_TRUE(responses[1].contains("error"));
     }
 }
 
 // -----------------------------------------------------------------------
-// ACP server more HTTP error tests
+// ACP 服务器更多 HTTP 错误测试
 // -----------------------------------------------------------------------
 
 asio::awaitable<void> test_acp_server_http_errors() {
-    // Use shorter async timeout to avoid hanging
+    // 用更短的异步超时, 避免卡住
     using Server = HttpAcpServer;
 
     auto agent = makeTestAgent("test-acp-errors");
@@ -491,7 +491,7 @@ asio::awaitable<void> test_acp_server_http_errors() {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
     }
-    // Test initialize with protocol version 1 (standard)
+    // 测试用协议版本 1 (标准版本) 调用 initialize
     {
         json req;
         req["jsonrpc"] = "2.0";
@@ -515,7 +515,7 @@ asio::awaitable<void> test_acp_server_http_errors() {
         }
     }
 
-    // Test request with string id
+    // 测试用字符串 id 的请求
     {
         json req;
         req["jsonrpc"] = "2.0";
@@ -547,7 +547,7 @@ asio::awaitable<void> test_acp_server_http_errors() {
 }
 
 // -----------------------------------------------------------------------
-// ACP stdio version/error tests
+// ACP stdio 版本/错误测试
 // -----------------------------------------------------------------------
 
 void test_acp_server_stdio_more() {
@@ -557,7 +557,7 @@ void test_acp_server_stdio_more() {
         {"version", "0.1.0"              }
     };
 
-    // Test notification (no id) produces no response
+    // 测试: 没有 id 的通知不产生应答
     {
         StdioAcpServer server(agent, info);
 
@@ -569,11 +569,11 @@ void test_acp_server_stdio_more() {
 
         server.run(in, out);
         std::string output = out.str();
-        // Notification should produce no output
+        // 通知不应产生任何输出
         XX_TEST_EXPECT_TRUE(output.empty());
     }
 
-    // Test multiple initialization
+    // 测试多次 initialize
     {
         StdioAcpServer server(agent, info);
 
@@ -598,11 +598,11 @@ void test_acp_server_stdio_more() {
             }
         }
 
-        // Both initializes should succeed or at least return some response
+        // 两次 initialize 都应成功, 或至少返回一个应答
         XX_TEST_EXPECT_EQ(responses.size(), (size_t)2);
     }
 
-    // Test integer jsonrpc version
+    // 测试整数形式的 jsonrpc 版本
     {
         StdioAcpServer server(agent, info);
 
@@ -624,13 +624,13 @@ void test_acp_server_stdio_more() {
             }
         }
 
-        // Should still work with jsonrpc as number
+        // jsonrpc 为数字时也应正常工作
         XX_TEST_EXPECT_EQ(responses.size(), (size_t)1);
     }
 }
 
 // -----------------------------------------------------------------------
-// ACP version negotiation tests
+// ACP 版本协商测试
 // -----------------------------------------------------------------------
 
 void test_acp_server_version_negotiation() {
@@ -640,12 +640,12 @@ void test_acp_server_version_negotiation() {
         {"version", "0.1.0"       }
     };
 
-    // Test with different protocol versions
+    // 用不同协议版本测试
     {
         StdioAcpServer server(agent, info);
 
         std::string input;
-        // ACP uses integer protocol version
+        // ACP 的协议版本是整数
         input
             += R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientInfo":{"name":"test"}}})"
                "\n";
@@ -670,16 +670,16 @@ void test_acp_server_version_negotiation() {
         }
 
         XX_TEST_EXPECT_EQ(responses.size(), (size_t)3);
-        // Each initialize should return a result (with sessionId or error)
+        // 每次 initialize 都应返回 result (带 sessionId 或 error)
         for (size_t i = 0; i < responses.size() && i < 3; i++) {
-            XX_TEST_PASSED++; // count as pass as long as we get a response
+            XX_TEST_PASSED++; // 只要拿到响应就算通过
         }
     }
 }
 
 asio::awaitable<TestResult> run_acp_tests() {
-    // HTTP-based tests are disabled due to coroutine/io_context
-    // threading interaction with the test framework's global ioCtx.
+    // HTTP 相关测试已停用: 协程 / io_context 线程与测试框架的全局 ioCtx
+    // 存在交互问题。
     co_await test_acp_server_integration();
     co_await test_acp_server_http_errors();
     test_acp_server_stdio();

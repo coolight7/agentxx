@@ -15,7 +15,7 @@ constexpr const char* kLogTag = "chatbot";
 
 /// 稳定的 64 位散列 (FNV-1a) → 16 位十六进制文本
 ///
-/// 会话 id 只要求「同一 chatId 永远算出同一个值、不同 chatId 基本不撞」, 因此用
+/// 会话 id 只要求「同一 chatId 永远算出同一个值、不同 chatId 基本不会冲突」, 因此用
 /// 不依赖第三方库的散列即可 (设计文档里写的是 md5 前 16 位, 语义等价)。
 std::string stableHash16(std::string_view text) {
     uint64_t hash = 1469598103934665603ULL;
@@ -283,7 +283,7 @@ bool ChatbotRouter::evictLru(std::string_view personaName, std::string& err) {
         return false;
     }
     XX_LOGW(
-        "[{}] 人设 '{}' 活跃会话达上限 {}, 回收最久未活动的会话 '{}' (通道 {})",
+        "[{}] persona '{}' reached the active chat limit {}, reclaiming the least recently active chat '{}' (channel {})",
         kLogTag,
         std::string{personaName},
         maxChatsPerPersona_,
@@ -342,7 +342,7 @@ asio::awaitable<int64_t> ChatbotRouter::acquire(
     entries_[chatKeyText] = std::move(item);
     channelToKey_[channelId] = chatKeyText;
     XX_LOGI(
-        "[{}] 会话 '{}' 的通道已创建: {} (session '{}', 人设 '{}')",
+        "[{}] channel created for chat '{}': {} (session '{}', persona '{}')",
         kLogTag,
         chatKeyText,
         channelId,

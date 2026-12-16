@@ -236,7 +236,7 @@ std::string ChatbotNet::download(
         std::error_code ignore;
         fs::remove(utilxx_base::utf8ToPath(downloaded), ignore);
     }
-    XX_LOGD("[{}] 附件已下载到 {} ({} 字节)", kLogTag, targetPath, result.json.size());
+    XX_LOGD("[{}] attachment downloaded to {} ({} bytes)", kLogTag, targetPath, result.json.size());
     return {};
 }
 
@@ -292,7 +292,7 @@ bool ChatbotNet::subscribeEvents(
     if (!op) {
         std::unique_ptr<Pending> keep(pending);
         if (err.data) {
-            XX_LOGW("[{}] 订阅网络事件被拒: {}", kLogTag, std::string_view{err.data, err.size});
+            XX_LOGW("[{}] network event subscription rejected: {}", kLogTag, std::string_view{err.data, err.size});
             agentxx::plugin::PluginString::free(host, &err);
         }
         return false;

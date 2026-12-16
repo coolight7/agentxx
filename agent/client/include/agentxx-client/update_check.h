@@ -29,7 +29,7 @@ inline constexpr std::string_view kLatestReleaseUrl{
     "https://github.com/coolight7/agentxx/releases/latest"
 };
 
-/// 全部发布页 URL (更新提示的落点; 用户可复制/打开)
+/// 全部发布页 URL (更新提示里给出的链接; 用户可复制/打开)
 inline constexpr std::string_view kReleasesUrl{"https://github.com/coolight7/agentxx/releases"};
 
 /// 三段式版本号 (major, minor, patch)

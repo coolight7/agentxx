@@ -18,7 +18,7 @@ namespace agentxx {
 namespace bench {
 
 // ===========================================================================
-// CodeAgent::init (cold) — graph engine compilation cost
+// CodeAgent::init (冷启动) —— 图引擎编译开销
 // ===========================================================================
 
 /// 冷启动: 每轮新建 io_context + CodeAgent, 只测量 `init()` 本身的耗时

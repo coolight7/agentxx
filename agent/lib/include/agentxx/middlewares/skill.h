@@ -22,46 +22,43 @@ public:
 
     std::string dirpath;
 
-    /// Skill identifier.
-    ///   Constraints per Agent Skills specification:
-    ///   - 1-64 characters
-    ///   - Unicode lowercase alphanumeric and hyphens only (`a-z` and `-`).
-    ///   - Must not start or end with `-`
-    ///   - Must not contain consecutive `--`
-    ///   - Must match the parent directory name containing the `SKILL.md` file
+    /// 技能标识
+    ///   约束来自 Agent Skills 规范:
+    ///   - 1-64 个字符
+    ///   - 只能用 unicode 小写字母、数字与连字符 (`a-z` 与 `-`)
+    ///   - 不能以 `-` 开头或结尾
+    ///   - 不能包含连续的 `--`
+    ///   - 必须与包含 `SKILL.md` 的父目录同名
     std::string name;
 
-    /// What the skill does.
-    ///     Constraints per Agent Skills specification:
-    ///     - 1-1024 characters
-    ///     - Should describe both what the skill does and when to use it
-    ///     - Should include specific keywords that help agents identify
-    ///       relevant tasks
+    /// 技能做什么
+    ///     约束来自 Agent Skills 规范:
+    ///     - 1-1024 个字符
+    ///     - 既要说明技能做什么, 也要说明什么时候用它
+    ///     - 应包含帮助 agent 识别相关任务的关键词
     std::string description;
 
-    /// License name or reference to bundled license file.
+    /// 许可证名称或随附许可证文件的引用
     std::string license;
 
-    /// Environment requirements.
-    ///   Constraints per Agent Skills specification:
-    ///   - 1-500 characters if provided
-    ///   - Should only be included if there are specific compatibility
-    ///     requirements
-    ///   - Can indicate intended product, required packages, etc.
+    /// 运行环境要求
+    ///   约束来自 Agent Skills 规范:
+    ///   - 给出时 1-500 个字符
+    ///   - 只在有明确的兼容性要求时才写
+    ///   - 可以写目标产品、需要的软件包等
     std::string compatibility;
 
-    /// Arbitrary key-value mapping for additional metadata.
-    /// Clients can use this to store additional properties not defined by the
-    /// spec. It is recommended to keep key names unique to avoid conflicts.
+    /// 任意键值对, 用于附加元数据
+    /// 客户端可以用它保存规范未定义的属性; 建议键名保持唯一, 避免冲突
     std::map<std::string, std::string> metadata;
 
-    /// Tool names the skill recommends using.
-    /// Warning: this is experimental.
-    /// Constraints per Agent Skills specification:
-    /// - Space-delimited list of tool names
+    /// 技能建议使用的工具名
+    /// 注意: 这是实验性字段
+    /// 约束来自 Agent Skills 规范:
+    /// - 用空格分隔的工具名列表
     std::vector<std::string> allowed_tools;
 
-    /// SKILL.md text conetnt
+    /// SKILL.md 正文文本
     std::string mdText;
 
     /// 所属扫描目录的优先级 (数字小的优先)

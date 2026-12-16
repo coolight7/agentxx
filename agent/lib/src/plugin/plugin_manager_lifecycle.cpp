@@ -277,7 +277,7 @@ asio::awaitable<std::shared_ptr<PluginMount>>
         // 同一 agent 已经在挂载表里: 只补挂新加载的实例 (幂等)
         if (mount->agentContext().get() != ctx.get()) {
             XX_LOGE(
-                "agent '{}' 已有插件挂载, 但传入的上下文不是同一个 agent; 拒绝重复挂载",
+                "agent '{}' already has plugin mounts, but the context passed in is not the same agent; refusing to mount again",
                 agentId
             );
             co_return nullptr;
@@ -332,13 +332,13 @@ asio::awaitable<std::shared_ptr<PluginMount>>
         }
         // 剔除名单两种策略都生效 (后台任务提交时用它把自己排除在外)
         if (std::find(excluded.begin(), excluded.end(), inst->name) != excluded.end()) {
-            XX_LOGD("agent '{}' 跳过插件 '{}' (在剔除名单里)", mount->agentId(), inst->name);
+            XX_LOGD("agent '{}' skipped plugin '{}' (in the exclusion list)", mount->agentId(), inst->name);
             continue;
         }
         co_await mount->mountOneAsync(inst);
     }
     XX_LOGI(
-        "agent '{}' 完成插件挂载 (seq {}, {} 个实例)",
+        "agent '{}' finished mounting plugins (seq {}, {} instances)",
         mount->agentId(),
         mount->mountSeq(),
         mount->mountedCount()
@@ -356,7 +356,7 @@ asio::awaitable<void> PluginManager::unmountAgentAsync(std::string_view agentId)
     mount->detachHookDispatch();
     std::erase(mounts_, mount);
     releaseCancelSnapshot(agentId);
-    XX_LOGI("agent '{}' 已拆全部插件挂载", mount->agentId());
+    XX_LOGI("agent '{}' unmounted all plugins", mount->agentId());
     co_return;
 }
 

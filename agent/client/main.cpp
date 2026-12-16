@@ -1042,12 +1042,12 @@ Options:
     );
     if (!yamlCfg.permissionAllowPaths.empty()) {
         XX_LOGI(
-            "[Config] permission.whitelist (始终放行): {}",
+            "[Config] permission.whitelist (always allowed): {}",
             yamlCfg.permissionAllowPaths.size()
         );
     }
     if (!yamlCfg.permissionDenyPaths.empty()) {
-        XX_LOGI("[Config] permission.blacklist (始终拒绝): {}", yamlCfg.permissionDenyPaths.size());
+        XX_LOGI("[Config] permission.blacklist (always denied): {}", yamlCfg.permissionDenyPaths.size());
     }
 
     // 解析路径：相对路径按程序工作目录解析为绝对路径

@@ -637,7 +637,7 @@ AsyncWorkSubmitResult
         spec.asyncId           = entry.asyncId;
         entry.spec             = spec;
 
-        // 会话写入磁盘: 同一存储根 + 会话 id 只能有一个驱动者 (撞上就拒绝, 早失败)
+        // 会话写入磁盘: 同一存储根 + 会话 id 只能有一个驱动者 (有冲突就拒绝, 早失败)
         if (!spec.sessionStoreRoot.empty()
             && !host->claimSession(
                 spec.sessionStoreRoot,

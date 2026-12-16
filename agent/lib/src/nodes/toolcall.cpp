@@ -67,7 +67,7 @@ asio::awaitable<void> publishToolEvent(
     if (!ctx) {
         co_return;
     }
-    // 事件发布只是元信息: 订阅方抛错、或发布过程正好撞上取消, 都不能打断工具
+    // 事件发布只是元信息: 订阅方抛错、或发布过程正好遇到取消, 都不能打断工具
     // 执行与结果写入 (取消有各自的检查点), 因此这里统一捕获, 只记一条调试日志
     co_await agentxx::util::catchErrorAsync<bool>(
         [&]() -> asio::awaitable<bool> {
@@ -1221,7 +1221,7 @@ asio::awaitable<void> ToolcallWrapNode::baseRun(
     // 上下文以会话为唯一权威; 本节点只读 (工具结果在成功路径统一追加)
     const auto& messages = session->messages();
 
-    // Find the last assistant message with tool_calls
+    // 找最后一条带 tool_calls 的 assistant 消息
     const neograph::ChatMessage* assistantMsg      = nullptr;
     size_t                       assistantMsgIndex = 0;
     for (size_t i = messages.size(); i > 0; --i) {

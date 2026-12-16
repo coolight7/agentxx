@@ -164,7 +164,7 @@ SummarizationMiddlewareHandle::SummarizationMiddlewareHandle(
         };
         featurePoints = agentxx::feature::registerContextPoints(*ctx->features, pointOptions);
     } else {
-        XX_LOGD("SummarizationMiddlewareHandle: 未取到功能埋点注册表, 只用同步估算路径");
+        XX_LOGD("SummarizationMiddlewareHandle: feature point registry unavailable, using the synchronous estimate path only");
     }
 }
 
@@ -647,13 +647,13 @@ asio::awaitable<std::string> SummarizationMiddlewareHandle::doSummarizeWithLLM(
                 }
             );
             if (batchResp.results.empty()) {
-                XX_LOGW("SummarizationMiddlewareHandle 手动压缩: 子代理无结果 (超时或失败)");
+                XX_LOGW("SummarizationMiddlewareHandle manual compaction: subagent returned no result (timeout or failure)");
                 co_return "";
             }
             const auto& item = batchResp.results[0];
             if (item.hasError) {
                 XX_LOGE(
-                    "SummarizationMiddlewareHandle 手动压缩 subagent 执行失败: {}",
+                    "SummarizationMiddlewareHandle manual compaction subagent failed: {}",
                     item.errorMessage
                 );
                 co_return "";
@@ -662,7 +662,7 @@ asio::awaitable<std::string> SummarizationMiddlewareHandle::doSummarizeWithLLM(
             if (item.content.size() >= 2 && item.content.front() == '{'
                 && item.content.find("\"error\"") != std::string::npos) {
                 XX_LOGW(
-                    "SummarizationMiddlewareHandle 手动压缩结果为错误串, 按失败处理: {}",
+                    "SummarizationMiddlewareHandle manual compaction result is an error string, treated as failure: {}",
                     std::string_view{item.content}.substr(0, 256)
                 );
                 co_return "";
@@ -696,11 +696,11 @@ asio::awaitable<std::string> SummarizationMiddlewareHandle::doSummarizeWithLLM(
                             std::chrono::milliseconds{0}
                         );
         if (!resp.has_value()) {
-            XX_LOGE("SummarizationMiddlewareHandle 压缩 subagent 请求失败: {}", resp.error());
+            XX_LOGE("SummarizationMiddlewareHandle compaction subagent request failed: {}", resp.error());
             co_return "";
         }
         if (resp->hasError) {
-            XX_LOGE("SummarizationMiddlewareHandle 压缩 subagent 执行失败: {}", resp->errorMessage);
+            XX_LOGE("SummarizationMiddlewareHandle compaction subagent failed: {}", resp->errorMessage);
             co_return "";
         }
         // 取消/错误串转发防护: 子代理被取消时主程序返回
@@ -710,7 +710,7 @@ asio::awaitable<std::string> SummarizationMiddlewareHandle::doSummarizeWithLLM(
         if (resp->result.size() >= 2 && resp->result.front() == '{'
             && resp->result.find("\"error\"") != std::string::npos) {
             XX_LOGW(
-                "SummarizationMiddlewareHandle 压缩结果为错误串, 按失败处理: {}",
+                "SummarizationMiddlewareHandle compaction result is an error string, treated as failure: {}",
                 std::string_view{resp->result}.substr(0, 256)
             );
             co_return "";
@@ -727,12 +727,12 @@ asio::awaitable<std::string> SummarizationMiddlewareHandle::doSummarizeWithLLM(
         co_return co_await agentxx::util::catchErrorAsync<std::string>(
             requestViaBus,
             [](std::string errmsg) -> asio::awaitable<std::string> {
-                XX_LOGE("SummarizationMiddlewareHandle 直派压缩 subagent 调用失败: {}", errmsg);
+                XX_LOGE("SummarizationMiddlewareHandle direct compaction subagent call failed: {}", errmsg);
                 co_return "";
             },
             [](std::string& errmsg) -> std::optional<std::string> {
                 XX_LOGW(
-                    "SummarizationMiddlewareHandle 直派压缩无中断处理者, 按压缩失败处理: {}",
+                    "SummarizationMiddlewareHandle direct compaction has no interrupt handler, treated as compaction failure: {}",
                     errmsg
                 );
                 return std::optional<std::string>{std::string{}};
@@ -743,7 +743,7 @@ asio::awaitable<std::string> SummarizationMiddlewareHandle::doSummarizeWithLLM(
     co_return co_await agentxx::util::catchErrorAsync<std::string>(
         requestViaBus,
         [](std::string errmsg) -> asio::awaitable<std::string> {
-            XX_LOGE("SummarizationMiddlewareHandle 压缩 subagent 调用失败: {}", errmsg);
+            XX_LOGE("SummarizationMiddlewareHandle compaction subagent call failed: {}", errmsg);
             co_return "";
         }
     );
@@ -913,7 +913,7 @@ asio::awaitable<void>
                && messages.size() <= lastSummarizedMsgCount + 2);
         if (coolDownActive) {
             XX_LOGD(
-                "SummarizationMiddlewareHandle: 上次压缩后消息增长不足 ({} <= {} + 2), 处于冷却期, 跳过本次压缩",
+                "SummarizationMiddlewareHandle: too few new messages after the last compaction ({} <= {} + 2), in cooldown, skipping this compaction",
                 messages.size(),
                 lastSummarizedMsgCount
             );
@@ -1028,9 +1028,9 @@ asio::awaitable<void>
                     action = ReplaceAction::HardTruncate;
                 }
                 XX_LOGD(
-                    "SummarizationMiddlewareHandle: llm 压缩失败 (计数 {}), {}",
+                    "SummarizationMiddlewareHandle: llm compaction failed (count {}), {}",
                     failCount,
-                    (action == ReplaceAction::HardTruncate) ? "触发硬截断兜底" : "保留原消息重试"
+                    (action == ReplaceAction::HardTruncate) ? "falling back to hard truncation" : "keeping the original messages for retry"
                 );
             }
 
@@ -1075,7 +1075,7 @@ asio::awaitable<void>
             = co_await countTokensViaPoint(sessionId, compressedMessages, enableCountThinking);
         if (compressedTokens >= modelContextMaxToken * 0.95) {
             XX_LOGW(
-                "SummarizationMiddlewareHandle: 压缩后仍超限 ({}/{}), 降级硬截断兜底",
+                "SummarizationMiddlewareHandle: still over the limit after compaction ({}/{}), falling back to hard truncation",
                 compressedTokens,
                 modelContextMaxToken
             );
@@ -1323,7 +1323,7 @@ asio::awaitable<bool>
     // (与 onModelcallRunFunc 相同语义; 手动压缩也保证结果不超限)
     if (countTokens({}, compressedMessages, enableCountThinking) >= modelContextMaxToken * 0.95) {
         XX_LOGW(
-            "SummarizationMiddlewareHandle: 手动压缩后仍超限 ({}/{}), 降级硬截断兜底",
+            "SummarizationMiddlewareHandle: still over the limit after manual compaction ({}/{}), falling back to hard truncation",
             countTokens({}, compressedMessages, enableCountThinking),
             modelContextMaxToken
         );

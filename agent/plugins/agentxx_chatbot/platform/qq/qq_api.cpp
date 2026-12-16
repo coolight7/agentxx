@@ -131,7 +131,7 @@ asio::awaitable<std::optional<std::string>> QqApi::accessToken(bool force) {
     );
     if (!response.ok()) {
         XX_LOGE(
-            "[{}] 取 access_token 失败 (status {}, {}): {}",
+            "[{}] failed to fetch access_token (status {}, {}): {}",
             kLogTag,
             response.status,
             response.error,
@@ -141,12 +141,12 @@ asio::awaitable<std::optional<std::string>> QqApi::accessToken(bool force) {
     }
     auto json = response.json();
     if (!json.has_value() || !json->is_object()) {
-        XX_LOGE("[{}] access_token 响应不是 JSON: {}", kLogTag, response.body.substr(0, 200));
+        XX_LOGE("[{}] access_token response is not JSON: {}", kLogTag, response.body.substr(0, 200));
         co_return std::nullopt;
     }
     const auto token = json->value("access_token", std::string{});
     if (token.empty()) {
-        XX_LOGE("[{}] access_token 为空: {}", kLogTag, response.body.substr(0, 200));
+        XX_LOGE("[{}] access_token is empty: {}", kLogTag, response.body.substr(0, 200));
         co_return std::nullopt;
     }
     // `expires_in` 是**字符串**数字 ("7200"), 解析时两种形态都接受
@@ -166,7 +166,7 @@ asio::awaitable<std::optional<std::string>> QqApi::accessToken(bool force) {
     token_           = token;
     tokenExpireAtMs_ = steadyNowMs() + std::max<int64_t>(60, expiresInSec) * 1000;
     XX_LOGI(
-        "[{}] access_token 已更新 (有效期 {} 秒, 到期前 90 秒自动刷新)",
+        "[{}] access_token updated (valid for {} seconds, refreshed 90 seconds before expiry)",
         kLogTag,
         expiresInSec
     );
@@ -217,7 +217,7 @@ asio::awaitable<QqResponse> QqApi::request(
     // 鉴权失败: 强制刷新 token 后重试一次
     if (response.status == 401 || response.status == 403) {
         XX_LOGW(
-            "[{}] 接口返回 {}, 强制刷新 access_token 后重试一次 ({})",
+            "[{}] API returned {}, forcing a token refresh and retrying once ({})",
             kLogTag,
             response.status,
             std::string{path}

@@ -1,7 +1,7 @@
 /// agentxx::util —— 主程序/图引擎耦合件 (仅保留必须与 neograph 打交道的部分)
 ///
 /// 本头只保留图引擎相关的异常分类与统一捕获工具:
-/// - 通用错误/取消处理 (utilxx_base::catchError 系列) 已下沉到 `cxx_utilxx_base`
+/// - 通用错误/取消处理 (utilxx_base::catchError 系列) 已移到 `cxx_utilxx_base`
 ///   (见 utilxx_base/exception.h), 本头把它与 neograph 的取消/中断语义衔接起来;
 /// - 调用方无需关心分类细节: `agentxx::util::catchError<T>(...)` 保持原有签名与行为
 ///   (多一个可选的取消令牌参数)。

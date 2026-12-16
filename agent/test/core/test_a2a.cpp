@@ -31,7 +31,7 @@ using agentxx::protocol::taskStateToString;
 using json = utilxx_base::Json;
 
 // ---------------------------------------------------------------------------
-// Unit tests: data model helpers
+// 单元测试: 数据模型辅助
 // ---------------------------------------------------------------------------
 
 static void test_task_state_conversion() {
@@ -167,7 +167,7 @@ static void test_error_helpers() {
 }
 
 // ---------------------------------------------------------------------------
-// Client helper tests
+// 客户端辅助函数测试
 // ---------------------------------------------------------------------------
 
 static void test_client_build_text_message() {
@@ -209,7 +209,7 @@ static void test_client_extract_helpers() {
 }
 
 // ---------------------------------------------------------------------------
-// Integration test: A2A server + client over HTTP
+// 集成测试: A2A 服务器 + 客户端走 HTTP
 // ---------------------------------------------------------------------------
 
 static uint16_t startServerThread(A2aServer& server, std::thread& th) {
@@ -243,7 +243,7 @@ static asio::awaitable<void> test_a2a_server_integration() {
     clientCfg.baseUrl = baseUrl;
     A2aClient client(std::move(clientCfg));
 
-    // --- Agent Card ---
+    // --- Agent Card 端点 ---
     {
         auto cardResult = co_await client.fetchAgentCard();
         XX_TEST_EXPECT_TRUE(cardResult.has_value());
@@ -273,7 +273,7 @@ static asio::awaitable<void> test_a2a_server_integration() {
         }
     }
 
-    // --- JSON-RPC: method not found ---
+    // --- JSON-RPC: 方法不存在 ---
     {
         auto result = co_await client.rpcCall("NonExistentMethod", json::object());
         XX_TEST_EXPECT_FALSE(result.has_value());
@@ -282,7 +282,7 @@ static asio::awaitable<void> test_a2a_server_integration() {
         }
     }
 
-    // --- JSON-RPC: invalid request (no message) ---
+    // --- JSON-RPC: 请求非法 (没有 message) ---
     {
         auto result = co_await client.rpcCall("SendMessage", json::object());
         XX_TEST_EXPECT_FALSE(result.has_value());
@@ -291,7 +291,7 @@ static asio::awaitable<void> test_a2a_server_integration() {
         }
     }
 
-    // --- GetTask: not found ---
+    // --- GetTask: 任务不存在 ---
     {
         auto result = co_await client.getTask("nonexistent-task");
         XX_TEST_EXPECT_FALSE(result.has_value());
@@ -300,7 +300,7 @@ static asio::awaitable<void> test_a2a_server_integration() {
         }
     }
 
-    // --- CancelTask: not found ---
+    // --- CancelTask: 任务不存在 ---
     {
         auto result = co_await client.cancelTask("nonexistent-task");
         XX_TEST_EXPECT_FALSE(result.has_value());
@@ -309,7 +309,7 @@ static asio::awaitable<void> test_a2a_server_integration() {
         }
     }
 
-    // --- ListTasks: empty ---
+    // --- ListTasks: 空结果 ---
     {
         auto result = co_await client.listTasks();
         XX_TEST_EXPECT_TRUE(result.has_value());
@@ -321,7 +321,7 @@ static asio::awaitable<void> test_a2a_server_integration() {
         }
     }
 
-    // --- SendMessage: missing parts ---
+    // --- SendMessage: 缺少 parts ---
     {
         json params;
         params["message"] = json{
@@ -331,7 +331,7 @@ static asio::awaitable<void> test_a2a_server_integration() {
         XX_TEST_EXPECT_FALSE(result.has_value());
     }
 
-    // --- SendMessage: wrong role ---
+    // --- SendMessage: role 不对 ---
     {
         json params;
         params["message"] = json{
@@ -342,7 +342,7 @@ static asio::awaitable<void> test_a2a_server_integration() {
         XX_TEST_EXPECT_FALSE(result.has_value());
     }
 
-    // --- Version negotiation: unsupported version ---
+    // --- 版本协商: 不支持的版本 ---
     {
         auto              url = baseUrl + "/a2a";
         utilxx::HeaderMap headers;
@@ -374,7 +374,7 @@ static asio::awaitable<void> test_a2a_server_integration() {
         }
     }
 
-    // --- Version negotiation: valid version 0.3 ---
+    // --- 版本协商: 合法版本 0.3 ---
     {
         auto              url = baseUrl + "/a2a";
         utilxx::HeaderMap headers;
@@ -403,7 +403,7 @@ static asio::awaitable<void> test_a2a_server_integration() {
         }
     }
 
-    // --- Invalid JSON body ---
+    // --- 非法 JSON 正文 ---
     {
         auto url  = baseUrl + "/a2a";
         auto resp = co_await utilxx::HttpClient::postAsync(
@@ -425,7 +425,7 @@ static asio::awaitable<void> test_a2a_server_integration() {
         }
     }
 
-    // --- Invalid jsonrpc version ---
+    // --- jsonrpc 版本不合法 ---
     {
         auto url = baseUrl + "/a2a";
         json request;
@@ -453,7 +453,7 @@ static asio::awaitable<void> test_a2a_server_integration() {
         }
     }
 
-    // --- GetTask: missing id param ---
+    // --- GetTask: 缺少 id 参数 ---
     {
         auto result = co_await client.rpcCall("GetTask", json::object());
         XX_TEST_EXPECT_FALSE(result.has_value());
@@ -462,7 +462,7 @@ static asio::awaitable<void> test_a2a_server_integration() {
         }
     }
 
-    // --- CancelTask: missing id param ---
+    // --- CancelTask: 缺少 id 参数 ---
     {
         auto result = co_await client.rpcCall("CancelTask", json::object());
         XX_TEST_EXPECT_FALSE(result.has_value());
@@ -477,7 +477,7 @@ static asio::awaitable<void> test_a2a_server_integration() {
 }
 
 // ---------------------------------------------------------------------------
-// Test: SendMessage creates task (without BaseAgent, task stays in Working)
+// 测试: SendMessage 创建任务 (没有 BaseAgent 时任务停在 Working)
 // ---------------------------------------------------------------------------
 
 static asio::awaitable<void> test_a2a_send_message_creates_task() {
@@ -495,8 +495,8 @@ static asio::awaitable<void> test_a2a_send_message_creates_task() {
     clientCfg.baseUrl = baseUrl;
     A2aClient client(std::move(clientCfg));
 
-    // SendMessage should create a task (will fail in execution since no BaseAgent,
-    // but the task record should exist)
+    // SendMessage 应创建任务 (没有 BaseAgent 时执行会失败,
+    // 但任务记录应当存在)
     auto sendResult = co_await client.sendMessage("hello world");
     XX_TEST_EXPECT_TRUE(sendResult.has_value());
     std::string taskId;
@@ -507,11 +507,11 @@ static asio::awaitable<void> test_a2a_send_message_creates_task() {
         XX_TEST_EXPECT_TRUE(state == "TASK_STATE_WORKING" || state == "TASK_STATE_SUBMITTED");
     }
 
-    // Wait a bit for the execution thread to finish (it will fail since no BaseAgent)
+    // 等一会儿让执行线程收尾 (没有 BaseAgent 所以会失败)
     co_await asio::steady_timer(co_await asio::this_coro::executor, std::chrono::milliseconds(200))
         .async_wait(asio::use_awaitable);
 
-    // GetTask should find the task
+    // GetTask 应能查到该任务
     if (!taskId.empty()) {
         auto getResult = co_await client.getTask(taskId);
         XX_TEST_EXPECT_TRUE(getResult.has_value());
@@ -523,7 +523,7 @@ static asio::awaitable<void> test_a2a_send_message_creates_task() {
         }
     }
 
-    // ListTasks should include the task
+    // ListTasks 应包含该任务
     {
         auto listResult = co_await client.listTasks();
         XX_TEST_EXPECT_TRUE(listResult.has_value());
@@ -538,7 +538,7 @@ static asio::awaitable<void> test_a2a_send_message_creates_task() {
 }
 
 // ---------------------------------------------------------------------------
-// Test: CancelTask on terminal state returns error
+// 测试: 对终态任务调 CancelTask 返回错误
 // ---------------------------------------------------------------------------
 
 static asio::awaitable<void> test_a2a_cancel_terminal_task() {
@@ -563,11 +563,11 @@ static asio::awaitable<void> test_a2a_cancel_terminal_task() {
         taskId = A2aClient::extractTaskId(sendResult.value());
     }
 
-    // Wait for execution to finish (will fail since no BaseAgent -> terminal state)
+    // 等执行结束 (没有 BaseAgent 所以会失败, 任务进入终态)
     co_await asio::steady_timer(co_await asio::this_coro::executor, std::chrono::milliseconds(200))
         .async_wait(asio::use_awaitable);
 
-    // Cancel should fail on terminal state
+    // 终态下取消应失败
     if (!taskId.empty()) {
         auto cancelResult = co_await client.cancelTask(taskId);
         XX_TEST_EXPECT_FALSE(cancelResult.has_value());
@@ -582,7 +582,7 @@ static asio::awaitable<void> test_a2a_cancel_terminal_task() {
 }
 
 // ---------------------------------------------------------------------------
-// Test: ListTasks with filters
+// 测试: 带过滤条件的 ListTasks
 // ---------------------------------------------------------------------------
 
 static asio::awaitable<void> test_a2a_list_tasks_filters() {
@@ -599,15 +599,15 @@ static asio::awaitable<void> test_a2a_list_tasks_filters() {
     clientCfg.baseUrl = baseUrl;
     A2aClient client(std::move(clientCfg));
 
-    // Create tasks with specific context
+    // 创建带指定上下文的多个任务
     auto sendResult = co_await client.sendMessage("task in context", "", "ctx-filter-test");
     XX_TEST_EXPECT_TRUE(sendResult.has_value());
 
-    // Wait for execution
+    // 等执行结束
     co_await asio::steady_timer(co_await asio::this_coro::executor, std::chrono::milliseconds(200))
         .async_wait(asio::use_awaitable);
 
-    // Filter by contextId
+    // 按 contextId 过滤
     {
         auto result = co_await client.listTasks("ctx-filter-test");
         XX_TEST_EXPECT_TRUE(result.has_value());
@@ -616,7 +616,7 @@ static asio::awaitable<void> test_a2a_list_tasks_filters() {
         }
     }
 
-    // Filter by non-existent context
+    // 按不存在的 context 过滤
     {
         auto result = co_await client.listTasks("nonexistent-context");
         XX_TEST_EXPECT_TRUE(result.has_value());
@@ -625,7 +625,7 @@ static asio::awaitable<void> test_a2a_list_tasks_filters() {
         }
     }
 
-    // Filter by status
+    // 按 status 过滤
     {
         auto result = co_await client.listTasks("", "TASK_STATE_FAILED");
         XX_TEST_EXPECT_TRUE(result.has_value());
@@ -640,7 +640,7 @@ static asio::awaitable<void> test_a2a_list_tasks_filters() {
 }
 
 // ---------------------------------------------------------------------------
-// Test: Agent Card structure validation
+// 测试: Agent Card 结构校验
 // ---------------------------------------------------------------------------
 
 static void test_agent_card_structure() {
@@ -680,7 +680,7 @@ static void test_agent_card_structure() {
 }
 
 // ---------------------------------------------------------------------------
-// Test: SendMessage to existing task in terminal state
+// 测试: 向已处于终态的任务发 SendMessage
 // ---------------------------------------------------------------------------
 
 static asio::awaitable<void> test_a2a_send_to_terminal_task() {
@@ -697,7 +697,7 @@ static asio::awaitable<void> test_a2a_send_to_terminal_task() {
     clientCfg.baseUrl = baseUrl;
     A2aClient client(std::move(clientCfg));
 
-    // Create a task and wait for it to reach terminal state
+    // 创建任务并等它进入终态
     auto sendResult = co_await client.sendMessage("first message");
     XX_TEST_EXPECT_TRUE(sendResult.has_value());
     std::string taskId;
@@ -708,7 +708,7 @@ static asio::awaitable<void> test_a2a_send_to_terminal_task() {
     co_await asio::steady_timer(co_await asio::this_coro::executor, std::chrono::milliseconds(200))
         .async_wait(asio::use_awaitable);
 
-    // Try to send another message to the same task (should fail - terminal state)
+    // 再往同一个任务发一条消息 (任务已是终态, 应失败)
     if (!taskId.empty()) {
         auto result = co_await client.sendMessage("second message", taskId);
         XX_TEST_EXPECT_FALSE(result.has_value());
@@ -723,7 +723,7 @@ static asio::awaitable<void> test_a2a_send_to_terminal_task() {
 }
 
 // ---------------------------------------------------------------------------
-// Test: GetTask with historyLength
+// 测试: 带 historyLength 的 GetTask
 // ---------------------------------------------------------------------------
 
 static asio::awaitable<void> test_a2a_get_task_history() {
@@ -751,7 +751,7 @@ static asio::awaitable<void> test_a2a_get_task_history() {
         .async_wait(asio::use_awaitable);
 
     if (!taskId.empty()) {
-        // Get with history
+        // 带历史记录查一次
         auto result = co_await client.getTask(taskId, 10);
         XX_TEST_EXPECT_TRUE(result.has_value());
         if (result.has_value()) {
@@ -759,11 +759,11 @@ static asio::awaitable<void> test_a2a_get_task_history() {
             XX_TEST_EXPECT_TRUE(task.contains("history"));
             XX_TEST_EXPECT_TRUE(task["history"].is_array());
             XX_TEST_EXPECT_TRUE(task["history"].size() >= 1);
-            // First message should be from user
+            // 第一条消息应来自用户
             XX_TEST_EXPECT_EQ(task["history"][0]["role"].get<std::string>(), "ROLE_USER");
         }
 
-        // Get without history (historyLength=0)
+        // 不带历史记录查一次 (historyLength=0)
         auto result2 = co_await client.getTask(taskId, 0);
         XX_TEST_EXPECT_TRUE(result2.has_value());
         if (result2.has_value()) {
@@ -777,13 +777,13 @@ static asio::awaitable<void> test_a2a_get_task_history() {
 }
 
 // ---------------------------------------------------------------------------
-// Entry point
+// 程序入口
 // ---------------------------------------------------------------------------
 
 asio::awaitable<TestResult> run_a2a_tests() {
     TEST_INFO << "=== A2A Protocol Tests ===" << std::endl;
 
-    // Unit tests (synchronous)
+    // 单元测试 (同步)
     test_task_state_conversion();
     test_terminal_state();
     test_json_rpc_helpers();
@@ -798,7 +798,7 @@ asio::awaitable<TestResult> run_a2a_tests() {
     test_client_extract_helpers();
     test_agent_card_structure();
 
-    // Integration tests (async)
+    // 集成测试 (异步)
     co_await test_a2a_server_integration();
     co_await test_a2a_send_message_creates_task();
     co_await test_a2a_cancel_terminal_task();

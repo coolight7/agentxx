@@ -81,7 +81,7 @@ utilxx_base::Json parseOrNull(std::string_view text) {
             return utilxx_base::Json::parse(text);
         },
         [](std::string errmsg) -> utilxx_base::Json {
-            XX_LOGW("功能埋点: 参数不是合法 JSON, 按空值处理: {}", errmsg);
+            XX_LOGW("feature point: params are not valid JSON, treated as empty: {}", errmsg);
             return utilxx_base::Json{};
         }
     );
@@ -100,7 +100,7 @@ ImplAnswer parseImplAnswer(std::string_view text) {
         },
         [](std::string errmsg) -> std::optional<utilxx_base::Json> {
             // 非法 JSON 等价于"没意见": 调用方记一条警告并继续问下一个实现
-            XX_LOGW("功能埋点: 实现返回的回答不是合法 JSON, 按没意见继续: {}", errmsg);
+            XX_LOGW("feature point: implementation answer is not valid JSON, continuing with no opinion: {}", errmsg);
             return std::nullopt;
         }
     );
@@ -214,7 +214,7 @@ size_t PointBase::invalidateCacheOf(std::string_view owner) {
 
 int32_t PointBase::addImpl(ImplSpec spec) {
     if (id_.empty() || !spec.fn) {
-        XX_LOGW("功能埋点 `{}`: 实现登记被拒绝 (调用函数为空)", id_);
+        XX_LOGW("feature point `{}`: implementation rejected (call function is empty)", id_);
         return -1;
     }
     if (spec.owner.empty()) {
@@ -225,7 +225,7 @@ int32_t PointBase::addImpl(ImplSpec spec) {
     int32_t priority = spec.priority;
     if (priority < kPriorityMin || priority > kPriorityMax) {
         XX_LOGW(
-            "功能埋点 `{}`: 实现 `{}` 的 priority {} 越界, 已裁剪到 [{}, {}]",
+            "feature point `{}`: implementation `{}` priority {} out of range, clamped to [{}, {}]",
             id_,
             spec.owner,
             priority,
@@ -238,7 +238,7 @@ int32_t PointBase::addImpl(ImplSpec spec) {
     for (auto& item : impls_) {
         if (item.owner == spec.owner) {
             // 同一 (点, owner) 重复登记 = 覆盖 (记日志便于排查两个插件抢同一个点)
-            XX_LOGI("功能埋点 `{}`: 实现 `{}` 重复登记, 已覆盖", id_, spec.owner);
+            XX_LOGI("feature point `{}`: implementation `{}` registered again, replacing the previous one", id_, spec.owner);
             item = ImplEntry{
                 spec.layer,
                 std::move(spec.owner),
@@ -389,7 +389,7 @@ asio::awaitable<std::optional<std::string>>
             co_return co_await entry.fn(std::move(callJson));
         },
         [this, owner](std::string errmsg) -> asio::awaitable<std::optional<std::string>> {
-            XX_LOGW("功能埋点 `{}`: 实现 `{}` 抛异常, 按没意见继续: {}", id_, owner, errmsg);
+            XX_LOGW("feature point `{}`: implementation `{}` threw, continuing with no opinion: {}", id_, owner, errmsg);
             co_return std::nullopt;
         }
     );
@@ -420,7 +420,7 @@ asio::awaitable<std::optional<ChainOutcome>>
             timeout,
             [&pointId, &owner, effectiveMs]() -> std::optional<std::string> {
                 XX_LOGW(
-                    "功能埋点 `{}`: 实现 `{}` 超过 {} ms 未完成, 已取消并按没意见继续",
+                    "feature point `{}`: implementation `{}` did not finish within {} ms, canceled and continuing with no opinion",
                     pointId,
                     owner,
                     effectiveMs
@@ -452,7 +452,7 @@ asio::awaitable<std::optional<ChainOutcome>>
     if (parsed.kind == ImplAnswer::Kind::Verdict) {
         // 本轮只有核心点使用裁决型; 插件层给出裁决回答按"没意见"处理并记日志
         XX_LOGW(
-            "功能埋点 `{}`: 实现 `{}` 返回了裁决型回答 `{}`, 本点按没意见处理",
+            "feature point `{}`: implementation `{}` returned a verdict answer `{}`, this point is treated as no opinion",
             id_,
             entry.owner,
             parsed.verdict
@@ -513,7 +513,7 @@ asio::awaitable<ChainOutcome> PointBase::runPluginLayer(const ChainEnv& env) {
     try {
         answer = co_await pluginEmit_(emitId, payloadJson);
     } catch (const std::exception& e) {
-        XX_LOGW("功能埋点 `{}`: 插件层调用失败, 按没意见继续: {}", id_, e.what());
+        XX_LOGW("feature point `{}`: plugin layer call failed, continuing with no opinion: {}", id_, e.what());
         co_return out;
     }
     if (!answer.has_value()) {
@@ -529,7 +529,7 @@ asio::awaitable<ChainOutcome> PointBase::runPluginLayer(const ChainEnv& env) {
             return utilxx_base::Json::parse(*answer);
         },
         [this](std::string err) -> std::optional<utilxx_base::Json> {
-            XX_LOGW("功能埋点 `{}`: 插件层回了非法 JSON, 按没意见处理: {}", id_, err);
+            XX_LOGW("feature point `{}`: plugin layer returned invalid JSON, treated as no opinion: {}", id_, err);
             return std::nullopt;
         }
     );
@@ -610,7 +610,7 @@ ResolvedValue
         }
         if (agentxx::agent::AgentConfigStatic::devMode) {
             XX_LOGI(
-                "功能埋点调用: {} ← {}: {} · {} ms ok{}",
+                "feature point call: {} <- {}: {} ({} ms) ok{}",
                 id_,
                 req.caller.empty() ? "app" : req.caller,
                 out.by,
@@ -632,7 +632,7 @@ ResolvedValue
             disabledBy_ = outcome.by;
         }
         if (!req.viaCall) {
-            XX_LOGW("功能埋点 {}: {}", id_, out.message);
+            XX_LOGW("feature point {}: {}", id_, out.message);
         }
         return out;
     }
@@ -704,7 +704,7 @@ asio::awaitable<ResolvedValue> PointBase::runResolve(ResolveRequest req) {
                 return true;
             },
             [](std::string errmsg) -> bool {
-                XX_LOGW("功能埋点: 参数不是合法 JSON, 按参数不合法拒绝: {}", errmsg);
+                XX_LOGW("feature point: params are not valid JSON, rejected as invalid params: {}", errmsg);
                 return false;
             }
         );
@@ -814,7 +814,7 @@ asio::awaitable<ResolvedValue> PointBase::runResolve(ResolveRequest req) {
             out.error    = CallError::Failed;
             out.ms       = elapsedMs();
             out.message  = fmt::format("timeout after {}ms", req.timeout.count());
-            XX_LOGW("功能埋点 `{}`: {}", id_, out.message);
+            XX_LOGW("feature point `{}`: {}", id_, out.message);
             noteOutcome(false, "", req.caller, out.ms);
             co_return out;
         }
@@ -864,7 +864,7 @@ asio::awaitable<ResolvedValue> PointBase::runResolve(ResolveRequest req) {
                 ChainOutcome o;
                 o.error   = CallError::Failed;
                 o.message = fmt::format("timeout after {}ms", tmo.count());
-                XX_LOGW("功能埋点 `{}`: 调用超时 ({} ms)", pointId, tmo.count());
+                XX_LOGW("feature point `{}`: call timed out ({} ms)", pointId, tmo.count());
                 return o;
             }
         );
@@ -1001,7 +1001,7 @@ JsonResult makeJsonResult(const ResolvedValue& rv) {
             return utilxx_base::Json::parse(rv.valueJson);
         },
         [](std::string errmsg) -> std::optional<utilxx_base::Json> {
-            XX_LOGW("功能埋点: 实现返回的值不是合法 JSON: {}", errmsg);
+            XX_LOGW("feature point: implementation returned a value that is not valid JSON: {}", errmsg);
             return std::nullopt;
         }
     );

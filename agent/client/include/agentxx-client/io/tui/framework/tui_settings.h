@@ -43,12 +43,12 @@ enum class TailThinkingMode : int {
 /// 查询使用: 界面代码只写翻译 key, 展示文本由实际生效语言决定。
 /// - Auto: 自动检测当前系统语言环境, 在已支持语言列表中选择语言使用 (默认)
 /// - ZhCn: 简体中文 (zh-cn)
-/// - EnUs: English (en-us)
+/// - EnUs: 英文 (en-us)
 /// - 持久化键: tui.lang (global.db), 值为 0/1/2
 enum class TuiLanguage : int {
     Auto = 0, ///< 自动 (根据系统语言环境选择, 默认)
     ZhCn = 1, ///< 简体中文 (zh-cn)
-    EnUs = 2, ///< English (en-us)
+    EnUs = 2, ///< 英文 (en-us)
 };
 
 /// 根据系统语言标签字符串在已支持的语言列表中匹配最佳语言

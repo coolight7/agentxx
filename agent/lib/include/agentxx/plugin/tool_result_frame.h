@@ -14,9 +14,9 @@
 /// 因此直接用本机字节序与 `uint32`。
 ///
 /// 用到的两处:
-/// - 工具执行 (`PluginTool::execute_async` → `mapPluginOpResult`): 收端拆开并
+/// - 工具执行 (`PluginTool::execute_async` → `mapPluginOpResult`): 收端拆分并
 ///   对正文做编码校正;
-/// - 插件互调 (`call_tool` 的完成回调): 收端拆开后按两段交给调用方。
+/// - 插件互调 (`call_tool` 的完成回调): 收端拆分后按两段交给调用方。
 ///
 /// 相关: 两段在插件侧的产出见 `plugin_kit.h` 的 `toolBodyResultTo`。
 #ifndef AGENTXX_PLUGIN_TOOL_RESULT_FRAME_H
@@ -60,13 +60,13 @@ inline std::string encodeToolResultFrame(std::string_view result, std::string_vi
     return frame;
 }
 
-/// 拆开帧后的两个视图 (都指向输入缓冲区, 不拥有内存)
+/// 拆分帧后的两个视图 (都指向输入缓冲区, 不拥有内存)
 struct ToolResultFrameView {
     std::string_view result;   ///< 结果正文
     std::string_view metadata; ///< 元数据 JSON (可空)
 };
 
-/// 拆开帧
+/// 拆分帧
 /// - 长度对不上 (不是本函数产出的帧, 例如插件违约/截断) 时**把整段当正文**返回,
 ///   元数据留空: 宁可少一段元数据, 也不能把工具结果丢掉
 /// - `args`:

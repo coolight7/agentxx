@@ -545,8 +545,8 @@ bool AgentHost::claimSessionStoreRoot(AgentContext& ctx, std::string_view agentI
     auto              it = storeRoots_.find(root);
     if (it != storeRoots_.end() && it->second != id) {
         XX_LOGE(
-            "会话存储根 '{}' 已被 agent '{}' 打开, 拒绝 agent '{}' 再打开同一存储根 "
-            "(同一份磁盘会话只能由一个 agent 写)",
+            "session store root '{}' is already open by agent '{}', rejecting agent '{}' opening the same store root "
+            "(one on-disk session store can only be written by one agent)",
             root,
             it->second,
             id
@@ -582,7 +582,7 @@ void AgentHost::attachRoot(std::shared_ptr<BaseAgent> rootAgent) {
     spec.primary  = true;
     spec.owner    = {};
     if (mountRoot(std::move(rootAgent), std::move(spec)).empty()) {
-        XX_LOGE("AgentHost::attachRoot: 拒绝挂载该 agent (见上方原因)");
+        XX_LOGE("AgentHost::attachRoot: refusing to mount this agent (see the reason above)");
     }
 }
 
@@ -666,7 +666,7 @@ std::string AgentHost::mountRoot(std::shared_ptr<BaseAgent> agent, MountSpec spe
     // ---- 预算: 根数上限 ----
     if (roots_.size() >= cfg_.maxRoots) {
         XX_LOGE(
-            "AgentHost::mountRoot: 拒绝挂载, 根数已达上限 {} (AgentHost::Config::maxRoots)",
+            "AgentHost::mountRoot: refusing to mount, root count limit {} reached (AgentHost::Config::maxRoots)",
             cfg_.maxRoots
         );
         return {};
@@ -681,7 +681,7 @@ std::string AgentHost::mountRoot(std::shared_ptr<BaseAgent> agent, MountSpec spe
     // 重复 id 一律拒绝: 覆盖会让旧节点成为孤儿 (它的总线服务还在, 但谁也找不到)
     if (registry_.contains(agentId) || findMountedRoot(agentId) != nullptr) {
         XX_LOGE(
-            "AgentHost::mountRoot: 拒绝挂载, agentId '{}' 已被占用 (不覆盖现有节点)",
+            "AgentHost::mountRoot: refusing to mount, agentId '{}' is already taken (existing roots are not replaced)",
             agentId
         );
         return {};
@@ -689,7 +689,7 @@ std::string AgentHost::mountRoot(std::shared_ptr<BaseAgent> agent, MountSpec spe
     if (!ctx->agentId.empty() && ctx->agentId != "root" && ctx->agentId != agentId) {
         // 上下文里的 agentId 是插件引用的身份, 与容器的登记 id 必须一致
         XX_LOGW(
-            "AgentHost::mountRoot: 上下文 agentId '{}' 与挂载 id '{}' 不一致, 以挂载 id 为准",
+            "AgentHost::mountRoot: context agentId '{}' differs from mount id '{}', using the mount id",
             ctx->agentId,
             agentId
         );
@@ -698,7 +698,7 @@ std::string AgentHost::mountRoot(std::shared_ptr<BaseAgent> agent, MountSpec spe
 
     // ---- 会话存储根: 同一份磁盘会话只能由一个 agent 写 ----
     if (!claimSessionStoreRoot(*ctx, agentId)) {
-        XX_LOGE("AgentHost::mountRoot: 拒绝挂载 '{}' (会话存储根已被别的 agent 占用)", agentId);
+        XX_LOGE("AgentHost::mountRoot: refusing to mount '{}' (session store root already taken by another agent)", agentId);
         return {};
     }
 
@@ -786,7 +786,7 @@ bool AgentHost::unmountRoot(std::string_view agentId) {
     }
     if (it->primary) {
         // 内置根不随外部请求卸载: 它是进程自己的会话入口
-        XX_LOGW("AgentHost::unmountRoot: 内置根 '{}' 不能卸载", agentId);
+        XX_LOGW("AgentHost::unmountRoot: built-in root '{}' cannot be unmounted", agentId);
         return false;
     }
     // 调用方看到的结果立即生效: 子代理服务注销、根表与节点表摘掉、会话目录占用释放。
@@ -925,7 +925,7 @@ bool AgentHost::claimSession(
             return true; // 同一归属者重复占用: 幂等
         }
         XX_LOGE(
-            "AgentHost::claimSession: 会话 '{}' (存储根 '{}') 已被 '{}' 占用, 拒绝 '{}' 驱动同一会话",
+            "AgentHost::claimSession: session '{}' (store root '{}') is already owned by '{}', refusing '{}' driving the same session",
             sessionId,
             storeRoot,
             it->second,
@@ -953,7 +953,7 @@ void AgentHost::releaseSession(
     }
     if (it->second != owner) {
         XX_LOGW(
-            "AgentHost::releaseSession: 会话 '{}' 属于 '{}', 拒绝 '{}' 释放 (防误释放别人的会话)",
+            "AgentHost::releaseSession: session '{}' belongs to '{}', refusing release by '{}' (guards against releasing someone else's session)",
             sessionId,
             it->second,
             owner
@@ -1932,8 +1932,7 @@ void AgentHost::setMailbox(std::string_view agentId, Mailbox mailbox) {
 
 asio::awaitable<bool>
     AgentHost::destroyAgentAsync(std::string_view agentId, std::chrono::milliseconds timeout) {
-    // Children must close before their parent so dependency/session callbacks
-    // cannot observe a parent context that has already been destroyed.
+    // 子节点必须先于父节点关闭, 这样依赖/会话回调不会看到已经销毁的父上下文
     for (auto& child : registry_.childrenOf(agentId)) {
         if (!co_await destroyAgentAsync(child->agentId, timeout)) {
             co_return false;

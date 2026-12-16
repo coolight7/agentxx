@@ -4850,7 +4850,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                         missing += " " + n;
                     }
                     XX_LOGW(
-                        "[test] plugin `{}` client 侧接口声明未被 TUI 主程序支持: {}",
+                        "[test] plugin `{}` client-side interface declarations not supported by the TUI host: {}",
                         pluginName,
                         missing
                     );

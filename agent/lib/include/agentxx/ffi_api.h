@@ -597,7 +597,7 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_tool_row(
     AgentxxString*                          log
 );
 
-/// 上报一个展示区域的尺寸与可见性 (喂 `agentxx.client.regions` 与定时器的可见性门控)
+/// 上报一个展示区域的尺寸与可见性 (写入 `agentxx.client.regions`，并供定时器的可见性门控使用)
 ///
 /// - [id] 区域归属 id (面板 / Info 段落 / 工具行的 id)
 /// - [width]/[height] 可用宽高 (列/行; 0 = 未知)
@@ -611,7 +611,7 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_region(
     AgentxxString*           log
 );
 
-/// 上报嵌入方程序自己的连接状态 (喂 `agentxx.client.state` 与 `get_client_state()`)
+/// 上报嵌入方程序自己的连接状态 (写入 `agentxx.client.state` 与 `get_client_state()`)
 ///
 /// - [conn_state] 连接状态: `connecting` / `ready` / `reconnecting` / `stopped`
 ///   (空 = 未上报, 按 `connecting` 处理; 其它取值回 `AGENTXX_FFI_ERR_INVALID`)

@@ -79,9 +79,9 @@ extern "C" PLUGINXX_EXPORT int32_t agentxx_agent_plugin_get_info(PluginxxInfo* o
     );
 }
 
-/// ---------------- event handlers ----------------
+/// ---------------- 事件处理函数 ----------------
 
-/// ---------------- capability handlers ----------------
+/// ---------------- 能力处理函数 ----------------
 
 /// 能力 "example.demo" 的实现行: 同步完成, 回一段固定 JSON
 /// - 能力没有独立的方法名, 要做什么看 `args_json`

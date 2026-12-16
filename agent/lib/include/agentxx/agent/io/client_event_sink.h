@@ -46,7 +46,7 @@ public:
     virtual void onDelta(const WireDelta& /*delta*/) {}
 
     /// 轮次结束
-    /// - payload: turn result JSON
+    /// - payload: 轮次结果 JSON
     virtual void onTurnResult(const WireTurnResult& /*result*/) {}
 
     /// 当前会话切换 (sessionId 为切换后的会话)

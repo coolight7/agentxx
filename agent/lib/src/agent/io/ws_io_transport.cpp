@@ -256,7 +256,7 @@ void WsAgentIOTransport::setStage(WireConnectionStage stage, std::string_view re
 }
 
 // ---------------------------------------------------------------------------
-// Internal loops
+// 内部循环
 // ---------------------------------------------------------------------------
 
 void WsAgentIOTransport::spawnLoops() {
@@ -502,7 +502,7 @@ asio::awaitable<void> WsAgentIOTransport::heartbeatLoop() {
 }
 
 // ---------------------------------------------------------------------------
-// Connection establishment (client mode with reconnection)
+// 建立连接 (client 模式, 带重连)
 // ---------------------------------------------------------------------------
 
 asio::awaitable<bool> WsAgentIOTransport::establishConnection() {

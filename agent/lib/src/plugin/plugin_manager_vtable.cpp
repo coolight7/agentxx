@@ -81,8 +81,8 @@ static bool scopeOk(const PluginManager* mgr, const PluginxxScopeRef* agent) {
         gotSeq = agent->seq;
     }
     XX_LOGW(
-        "agent 引用无效 (收到 agent_id=`{}` seq={}; 本程序的挂载: {}); "
-        "agent 级接口请在插件的 mount 回调里调用, 并给它本挂载的引用",
+        "invalid agent reference (got agent_id=`{}` seq={}; mounts of this program: {}); "
+        "call agent-level interfaces inside the plugin's mount callback with the reference of that mount",
         gotId.empty() ? std::string{"<empty>"} : gotId,
         gotSeq,
         expected.empty() ? std::string{"<none>"} : expected
@@ -2083,7 +2083,7 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_runtime_mount_root(
                 std::string rootId;
                 const auto  rc = mgr->runtimeMountRoot(inst, &keep->spec, rootId, err);
                 if (rc != AGENTXX_RESULT_OK) {
-                    XX_LOGW("[runtime] mount_root 被拒 ({}): {}", rc, err);
+                    XX_LOGW("[runtime] mount_root rejected ({}): {}", rc, err);
                 }
                 throwRuntimeFailure("mount_root", rc, err);
                 return rootId;
@@ -2144,7 +2144,7 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_runtime_open_channel(
                 int64_t     channelId = 0;
                 const auto  rc        = mgr->runtimeOpenChannel(inst, &keep->spec, &channelId, err);
                 if (rc != AGENTXX_RESULT_OK) {
-                    XX_LOGW("[runtime] open_channel 被拒 ({}): {}", rc, err);
+                    XX_LOGW("[runtime] open_channel rejected ({}): {}", rc, err);
                 }
                 throwRuntimeFailure("open_channel", rc, err);
                 return std::to_string(channelId);
@@ -2196,7 +2196,7 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_runtime_send_input(
                 std::string err;
                 const auto  rc = mgr->runtimeSendInput(inst, channel_id, input, err);
                 if (rc != AGENTXX_RESULT_OK) {
-                    XX_LOGW("[runtime] send_input 被拒 ({}): {}", rc, err);
+                    XX_LOGW("[runtime] send_input rejected ({}): {}", rc, err);
                 }
                 throwRuntimeFailure("send_input", rc, err);
                 return std::string{};
@@ -2280,7 +2280,7 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_runtime_respond_interrupt(
                 const auto  rc
                     = mgr->runtimeRespondInterrupt(inst, channel_id, interrupt_id, values, err);
                 if (rc != AGENTXX_RESULT_OK) {
-                    XX_LOGW("[runtime] respond_interrupt 被拒 ({}): {}", rc, err);
+                    XX_LOGW("[runtime] respond_interrupt rejected ({}): {}", rc, err);
                 }
                 throwRuntimeFailure("respond_interrupt", rc, err);
                 return std::string{};
@@ -2390,7 +2390,7 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_runtime_register_trigger(
                 const auto  rc
                     = mgr->runtimeRegisterTrigger(inst, &keep->spec, &triggerId, err);
                 if (rc != AGENTXX_RESULT_OK) {
-                    XX_LOGW("[runtime] register_trigger 被拒 ({}): {}", rc, err);
+                    XX_LOGW("[runtime] register_trigger rejected ({}): {}", rc, err);
                 }
                 throwRuntimeFailure("register_trigger", rc);
                 return std::to_string(triggerId);
@@ -2480,7 +2480,7 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_runtime_register_timer(
                 int64_t     timerId = 0;
                 const auto  rc      = mgr->runtimeRegisterTimer(inst, &keep->spec, &timerId, err);
                 if (rc != AGENTXX_RESULT_OK) {
-                    XX_LOGW("[runtime] register_timer 被拒 ({}): {}", rc, err);
+                    XX_LOGW("[runtime] register_timer rejected ({}): {}", rc, err);
                 }
                 throwRuntimeFailure("register_timer", rc);
                 return std::to_string(timerId);
@@ -2593,19 +2593,19 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_runtime_submit_async_work(
         work.toolName = text(spec->tool_name);
     }
     if (work.kind == agent::AsyncWorkKind::Tool && work.toolName.empty()) {
-        XX_LOGW("[runtime] submit_async_work 被拒: kind=tool 需要 tool_name");
+        XX_LOGW("[runtime] submit_async_work rejected: kind=tool requires tool_name");
         return rejectTableOp(error_out, "submit_async_work: tool name is required for kind=tool");
     }
     if (specHas(&AgentxxPluginAsyncWorkSpec::tool_args_json, spec->struct_size)) {
         utilxx_base::Json toolArgs;
         std::string       toolErr;
         if (!parseSpecJson(spec->tool_args_json, toolArgs, toolErr, "tool_args_json")) {
-            XX_LOGW("[runtime] submit_async_work 被拒: {}", toolErr);
+            XX_LOGW("[runtime] submit_async_work rejected: {}", toolErr);
             return rejectTableOp(error_out, "submit_async_work: invalid arguments");
         }
         if (!toolArgs.is_null()) {
             if (!toolArgs.is_object()) {
-                XX_LOGW("[runtime] submit_async_work 被拒: `tool_args_json` must be a JSON object");
+                XX_LOGW("[runtime] submit_async_work rejected: `tool_args_json` must be a JSON object");
                 return rejectTableOp(error_out, "submit_async_work: invalid arguments");
             }
             work.toolArgs = std::move(toolArgs);
@@ -2634,24 +2634,24 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_runtime_submit_async_work(
     utilxx_base::Json  json;
     std::vector<std::string> list;
     if (!parseSpecJson(spec->tools_json, json, err, "tools_json")) {
-        XX_LOGW("[runtime] submit_async_work 被拒: {}", err);
+        XX_LOGW("[runtime] submit_async_work rejected: {}", err);
         return rejectTableOp(error_out, "submit_async_work: invalid arguments");
     }
     if (!json.is_null()) {
         if (!json.is_array()) {
-            XX_LOGW("[runtime] submit_async_work 被拒: `tools_json` must be a JSON array");
+            XX_LOGW("[runtime] submit_async_work rejected: `tools_json` must be a JSON array");
             return rejectTableOp(error_out, "submit_async_work: invalid arguments");
         }
         work.tools = json;
     }
     json = utilxx_base::Json{};
     if (!parseSpecJson(spec->plugins_json, json, err, "plugins_json")) {
-        XX_LOGW("[runtime] submit_async_work 被拒: {}", err);
+        XX_LOGW("[runtime] submit_async_work rejected: {}", err);
         return rejectTableOp(error_out, "submit_async_work: invalid arguments");
     }
     if (!json.is_null()) {
         if (!json.is_object()) {
-            XX_LOGW("[runtime] submit_async_work 被拒: `plugins_json` must be a JSON object");
+            XX_LOGW("[runtime] submit_async_work rejected: `plugins_json` must be a JSON object");
             return rejectTableOp(error_out, "submit_async_work: invalid arguments");
         }
         work.plugins = json;
@@ -2673,14 +2673,14 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_runtime_submit_async_work(
     for (const auto& field : listFields) {
         json = utilxx_base::Json{};
         if (!parseSpecJson(*field.view, json, err, field.name)) {
-            XX_LOGW("[runtime] submit_async_work 被拒: {}", err);
+            XX_LOGW("[runtime] submit_async_work rejected: {}", err);
             return rejectTableOp(error_out, "submit_async_work: invalid arguments");
         }
         if (json.is_null() || (json.is_array() && json.empty())) {
             continue;
         }
         if (!specStringList(json, *field.target, err, field.name)) {
-            XX_LOGW("[runtime] submit_async_work 被拒: {}", err);
+            XX_LOGW("[runtime] submit_async_work rejected: {}", err);
             return rejectTableOp(error_out, "submit_async_work: invalid arguments");
         }
     }
@@ -2711,7 +2711,7 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_runtime_submit_async_work(
         [specPtr](PluginInstance* inst, PluginManager* mgr) -> std::string {
             auto outcome = mgr->runtimeSubmitAsyncWork(inst, std::move(*specPtr));
             if (outcome.code != AGENTXX_RESULT_OK) {
-                XX_LOGW("[runtime] submit_async_work 被拒 ({}): {}", outcome.code, outcome.error);
+                XX_LOGW("[runtime] submit_async_work rejected ({}): {}", outcome.code, outcome.error);
                 throw TableOpError(outcome.error.empty() ? "submit_async_work failed"
                                                          : outcome.error);
             }

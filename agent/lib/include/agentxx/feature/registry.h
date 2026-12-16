@@ -59,10 +59,10 @@ public:
         if (auto* existing = find(id)) {
             if (auto* typed = dynamic_cast<ProvidePoint<TReq, TValue>*>(existing);
                 typed != nullptr) {
-                XX_LOGI("功能埋点 `{}` 重复声明, 复用已有点", id);
+                XX_LOGI("feature point `{}` declared again, reusing the existing point", id);
                 return *typed;
             }
-            XX_LOGE("功能埋点 `{}` 重复声明且类型不一致, 本次声明未注册进点表", id);
+            XX_LOGE("feature point `{}` declared again with a different type, this declaration is not registered", id);
         }
         auto point = std::make_unique<ProvidePoint<TReq, TValue>>(
             std::string{id},

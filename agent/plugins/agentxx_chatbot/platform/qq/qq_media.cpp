@@ -248,7 +248,7 @@ asio::awaitable<QqUploadResult> QqMediaUploader::upload(
     // 超软限制降级成「文件」卡片 (设计文档 §3.6)
     if (size > qqSoftLimitOf(fileType)) {
         XX_LOGW(
-            "[{}] 附件 '{}' 超过类型 {} 的软限制, 降级为文件类型发送",
+            "[{}] attachment '{}' exceeds the soft limit of type {}, sending as file type instead",
             kLogTag,
             fileName,
             fileType
@@ -268,7 +268,7 @@ asio::awaitable<QqUploadResult> QqMediaUploader::upload(
     if (auto it = cache_.find(key); it != cache_.end() && it->second.expireAtMs > steadyNowMs()) {
         out.ok       = true;
         out.fileInfo = it->second.fileInfo;
-        XX_LOGD("[{}] 附件 '{}' 命中 file_info 缓存", kLogTag, fileName);
+        XX_LOGD("[{}] attachment '{}' hit the file_info cache", kLogTag, fileName);
         co_return out;
     }
 
@@ -282,7 +282,7 @@ asio::awaitable<QqUploadResult> QqMediaUploader::upload(
         qqBuildPrepareBody(fileType, content.size(), fileName, digests)
     );
     if (!prepare.ok()) {
-        out.reason = describeFailure("upload_prepare 失败", prepare);
+        out.reason = describeFailure("upload_prepare failed", prepare);
         co_return out;
     }
     auto prepareJson = prepare.json();
@@ -327,7 +327,7 @@ asio::awaitable<QqUploadResult> QqMediaUploader::upload(
             qqBuildDirectUploadBody(fileName, fileType, utilxx_base::base64Encode(content))
         );
         if (!direct.ok()) {
-            out.reason = describeFailure("上传文件失败", direct);
+            out.reason = describeFailure("file upload failed", direct);
             co_return out;
         }
         auto              directJson = direct.json();
@@ -359,7 +359,7 @@ asio::awaitable<QqUploadResult> QqMediaUploader::upload(
             if (!putDone) {
                 auto put = co_await api_.putToPresignedUrl(part.url, chunk);
                 if (!put.ok()) {
-                    failReason = describeFailure("分片上传失败 (" + what + ")", put);
+                    failReason = describeFailure("part upload failed (" + what + ")", put);
                     retry      = retryable(put);
                 } else {
                     putDone = true;
@@ -376,7 +376,7 @@ asio::awaitable<QqUploadResult> QqMediaUploader::upload(
                     uploaded = true;
                     break;
                 }
-                failReason = describeFailure("upload_part_finish 失败 (" + what + ")", partFinish);
+                failReason = describeFailure("upload_part_finish failed (" + what + ")", partFinish);
                 retry      = retryable(partFinish);
             }
             const bool lastAttempt = attempt >= kPartAttempts;
@@ -384,7 +384,7 @@ asio::awaitable<QqUploadResult> QqMediaUploader::upload(
                 break;
             }
             XX_LOGW(
-                "[{}] 附件 '{}' 第 {} 片第 {} 次失败, {} 毫秒后重试: {}",
+                "[{}] attachment '{}' part {} attempt {} failed, retrying in {} ms: {}",
                 kLogTag,
                 fileName,
                 part.index,
@@ -413,17 +413,17 @@ asio::awaitable<QqUploadResult> QqMediaUploader::upload(
             break;
         }
         XX_LOGW(
-            "[{}] 附件 '{}' 合并第 {} 次失败, {} 毫秒后重试: {}",
+            "[{}] attachment '{}' merge attempt {} failed, retrying in {} ms: {}",
             kLogTag,
             fileName,
             attempt,
             retryDelayMs * attempt,
-            describeFailure("合并文件失败", merged)
+            describeFailure("file merge failed", merged)
         );
         co_await sleepForMs(retryDelayMs * attempt);
     }
     if (!merged.ok()) {
-        out.reason = describeFailure("合并文件失败", merged);
+        out.reason = describeFailure("file merge failed", merged);
         co_return out;
     }
     auto              mergedJson = merged.json();
@@ -447,7 +447,7 @@ asio::awaitable<QqUploadResult> QqMediaUploader::upload(
     out.ok       = true;
     out.fileInfo = fileInfo;
     XX_LOGI(
-        "[{}] 附件 '{}' 上传完成 ({} 字节, file_type={}, {} 片)",
+        "[{}] attachment '{}' upload finished ({} bytes, file_type={}, {} parts)",
         kLogTag,
         fileName,
         content.size(),

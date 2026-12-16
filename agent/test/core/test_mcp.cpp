@@ -78,9 +78,9 @@ void runMcpStdioServerProcess() {
     server.runStdio();
 }
 
-// Unit test for version negotiation logic (doesn't require a server instance)
+// 版本协商逻辑的单元测试 (不需要启动服务实例)
 void test_mcp_version_negotiation_unit() {
-    // Directly test the version negotiation algorithm
+    // 直接测试版本协商算法
     auto testNegotiate = [](const std::string& clientVer) -> std::string {
         constexpr std::string_view supported[] = {
             "2026-07-28",
@@ -123,7 +123,7 @@ void test_mcp_version_negotiation_unit() {
 }
 
 void test_mcp_server_unit() {
-    // Test JSON-RPC helpers
+    // 测试 JSON-RPC 辅助函数
     {
         auto err = jsonRpcError(-32601, "Method not found");
         XX_TEST_EXPECT_EQ(err["code"].get<int>(), -32601);
@@ -149,7 +149,7 @@ void test_mcp_server_unit() {
         XX_TEST_EXPECT_EQ(resp["error"]["code"].get<int>(), -32700);
     }
 
-    // Test tool registration
+    // 测试工具登记
     {
         auto              server = std::make_unique<McpServer>();
         McpToolDefinition def;
@@ -177,7 +177,7 @@ void test_mcp_server_unit() {
         server.reset();
     }
 
-    // Test resource registration
+    // 测试资源登记
     {
         McpServer             server;
         McpResourceDefinition def;
@@ -206,7 +206,7 @@ void test_mcp_server_unit() {
         XX_TEST_EXPECT_EQ(resources.size(), (size_t)0);
     }
 
-    // Test prompt registration
+    // 测试提示词登记
     {
         McpServer           server;
         McpPromptDefinition def;
@@ -271,12 +271,12 @@ asio::awaitable<void> test_mcp_server_integration() {
         return content;
     });
 
-    // Start server
+    // 启动服务器
     std::thread serverThread([&server]() {
         server.start();
     });
 
-    // Wait for server to be ready
+    // 等服务器就绪
     uint16_t port = 0;
     for (int i = 0; i < 100; ++i) {
         port = server.port();
@@ -297,7 +297,7 @@ asio::awaitable<void> test_mcp_server_integration() {
     std::string baseUrl = "http://127.0.0.1:" + std::to_string(port);
     TEST_INFO << "MCP Server URL: " << baseUrl << std::endl;
 
-    // Wait for server to be reachable
+    // 等服务器可以连接
     for (int i = 0; i < 100; ++i) {
         try {
             asio::io_context      tmpCtx;
@@ -310,7 +310,7 @@ asio::awaitable<void> test_mcp_server_integration() {
         }
     }
 
-    // Test initialize
+    // 测试 initialize
     {
         json req;
         req["jsonrpc"] = "2.0";
@@ -340,7 +340,7 @@ asio::awaitable<void> test_mcp_server_integration() {
         }
     }
 
-    // Test ping
+    // 测试 ping
     {
         json req;
         req["jsonrpc"] = "2.0";
@@ -360,7 +360,7 @@ asio::awaitable<void> test_mcp_server_integration() {
         }
     }
 
-    // Test tools/list
+    // 测试 tools/list
     {
         json req;
         req["jsonrpc"] = "2.0";
@@ -382,7 +382,7 @@ asio::awaitable<void> test_mcp_server_integration() {
         }
     }
 
-    // Test tools/call
+    // 测试 tools/call
     {
         json req;
         req["jsonrpc"] = "2.0";
@@ -407,7 +407,7 @@ asio::awaitable<void> test_mcp_server_integration() {
         }
     }
 
-    // Test tools/call with non-existent tool
+    // 测试用不存在的工具调 tools/call
     {
         json req;
         req["jsonrpc"] = "2.0";
@@ -430,7 +430,7 @@ asio::awaitable<void> test_mcp_server_integration() {
         }
     }
 
-    // Test method not found
+    // 测试方法不存在
     {
         json req;
         req["jsonrpc"] = "2.0";
@@ -449,7 +449,7 @@ asio::awaitable<void> test_mcp_server_integration() {
         }
     }
 
-    // Test invalid JSON
+    // 测试非法 JSON
     {
         HeaderMap headers;
         headers.set("content-type", "application/json");
@@ -466,7 +466,7 @@ asio::awaitable<void> test_mcp_server_integration() {
         }
     }
 
-    // Test notification (no id) – should get 202 Accepted
+    // 测试通知 (没有 id) – 应返回 202 Accepted
     {
         json req;
         req["jsonrpc"] = "2.0";
@@ -507,7 +507,7 @@ asio::awaitable<void> test_mcp_server_integration() {
         XX_TEST_EXPECT_TRUE(sseBody.find("/mcp") != std::string::npos);
     }
 
-    // Test resources/list (should return empty array)
+    // 测试 resources/list (应返回空数组)
     {
         json req;
         req["jsonrpc"] = "2.0";
@@ -527,7 +527,7 @@ asio::awaitable<void> test_mcp_server_integration() {
         }
     }
 
-    // Test prompts/list (should return empty array)
+    // 测试 prompts/list (应返回空数组)
     {
         json req;
         req["jsonrpc"] = "2.0";
@@ -547,7 +547,7 @@ asio::awaitable<void> test_mcp_server_integration() {
         }
     }
 
-    // Verify server is not stopped
+    // 确认服务器没有停下
     XX_TEST_EXPECT_FALSE(server.isStopped());
 
     server.stop();
@@ -555,11 +555,11 @@ asio::awaitable<void> test_mcp_server_integration() {
 }
 
 // -----------------------------------------------------------------------
-// Version negotiation tests
+// 版本协商测试
 // -----------------------------------------------------------------------
 
 void test_mcp_server_version_negotiation() {
-    // Test all three supported versions
+    // 测试三个受支持的版本
     {
         McpServer   server;
         std::string input;
@@ -606,37 +606,37 @@ void test_mcp_server_version_negotiation() {
 
         XX_TEST_EXPECT_EQ(responses.size(), (size_t)7);
         if (responses.size() >= 7) {
-            // Exact match 2024-11-05
+            // 精确匹配 2024-11-05
             XX_TEST_EXPECT_EQ(
                 responses[0]["result"]["protocolVersion"].get<std::string>(),
                 "2024-11-05"
             );
-            // Exact match 2025-03-26
+            // 精确匹配 2025-03-26
             XX_TEST_EXPECT_EQ(
                 responses[1]["result"]["protocolVersion"].get<std::string>(),
                 "2025-03-26"
             );
-            // Exact match 2025-06-18
+            // 精确匹配 2025-06-18
             XX_TEST_EXPECT_EQ(
                 responses[2]["result"]["protocolVersion"].get<std::string>(),
                 "2025-06-18"
             );
-            // Exact match 2025-11-25
+            // 精确匹配 2025-11-25
             XX_TEST_EXPECT_EQ(
                 responses[3]["result"]["protocolVersion"].get<std::string>(),
                 "2025-11-25"
             );
-            // Unknown version 2025-01-01 matches newest 2025
+            // 未知版本 2025-01-01 取最新的 2025 版本
             XX_TEST_EXPECT_EQ(
                 responses[4]["result"]["protocolVersion"].get<std::string>(),
                 "2025-11-25"
             );
-            // Missing version defaults to oldest-supported (max compat)
+            // 缺版本时取最早支持的版本 (兼容性最好)
             XX_TEST_EXPECT_EQ(
                 responses[5]["result"]["protocolVersion"].get<std::string>(),
                 "2024-11-05"
             );
-            // Future version 2026-01-01 matches newest supported (2026-07-28)
+            // 未来的版本 2026-01-01 取最新的受支持版本 (2026-07-28)
             XX_TEST_EXPECT_EQ(
                 responses[6]["result"]["protocolVersion"].get<std::string>(),
                 "2026-07-28"
@@ -646,11 +646,11 @@ void test_mcp_server_version_negotiation() {
 }
 
 // -----------------------------------------------------------------------
-// 2025-11-25 feature tests
+// 2025-11-25 特性测试
 // -----------------------------------------------------------------------
 
 void test_mcp_server_2025_features() {
-    // Test instructions field in initialize response
+    // 测试 initialize 响应里的 instructions 字段
     {
         McpServer   server;
         std::string input;
@@ -679,14 +679,14 @@ void test_mcp_server_2025_features() {
 
         XX_TEST_EXPECT_EQ(responses.size(), (size_t)1);
         if (!responses.empty()) {
-            // Must have instructions field (2025-11-25 feature)
+            // 必须有 instructions 字段 (2025-11-25 起)
             XX_TEST_EXPECT_TRUE(responses[0]["result"].contains("instructions"));
-            // Must have tasks capability
+            // 必须有 tasks 能力
             XX_TEST_EXPECT_TRUE(responses[0]["result"]["capabilities"].contains("tasks"));
         }
     }
 
-    // Test tool with title, outputSchema, annotations, execution
+    // 测试带 title、outputSchema、annotations、execution 的工具
     {
         McpServer         server;
         McpToolDefinition def;
@@ -746,7 +746,7 @@ void test_mcp_server_2025_features() {
         }
     }
 
-    // Test that older versions (2024-11-05) don't receive 2025-only fields
+    // 测试旧版本 (2024-11-05) 不会收到 2025 才有的字段
     {
         McpServer         server;
         McpToolDefinition def;
@@ -788,22 +788,22 @@ void test_mcp_server_2025_features() {
 
         XX_TEST_EXPECT_EQ(responses.size(), (size_t)2);
         if (responses.size() >= 2) {
-            // Initialize response should not have instructions for 2024-11-05
-            // Actually our server always includes them, which is fine (forward
-            // compat) Check tools/list response
+            // 2024-11-05 的 initialize 响应不应有 instructions
+            // 实际我们的服务器总会带上, 这没问题 (向前兼容)
+            // 关键是服务器不因此出错; 接着查 tools/list 响应
             json tools = responses[1]["result"]["tools"];
             if (tools.is_array() && tools.size() >= 1) {
                 json t = tools[0];
                 XX_TEST_EXPECT_EQ(t["name"].get<std::string>(), "basic_tool");
-                // title is not required for old protocol, but including it is harmless
-                // The key is that the server doesn't break
+                // title 在旧协议里不是必填, 带上也无害
+                // 关键是服务器不出错
             }
         }
     }
 }
 
 // -----------------------------------------------------------------------
-// McpClient 2025-11-25 version tests
+// McpClient 2025-11-25 版本测试
 // -----------------------------------------------------------------------
 
 asio::awaitable<void> test_mcp_client_2025_version() {
@@ -862,7 +862,7 @@ asio::awaitable<void> test_mcp_client_2025_version() {
         }
     }
 
-    // Test with 2025-11-25 protocol version
+    // 用 2025-11-25 协议版本测试
     {
         McpClient::Config clientCfg;
         clientCfg.serverUrl       = baseUrl + "/mcp";
@@ -874,11 +874,11 @@ asio::awaitable<void> test_mcp_client_2025_version() {
         auto result = co_await client->initialize();
         XX_TEST_EXPECT_TRUE(result.has_value());
         if (result.has_value()) {
-            // Should negotiate to 2025-11-25
+            // 应协商到 2025-11-25
             XX_TEST_EXPECT_EQ(result->protocolVersion, "2025-11-25");
         }
 
-        // All standard methods should still work
+        // 所有标准方法仍应正常工作
         auto ping = co_await client->ping();
         XX_TEST_EXPECT_TRUE(ping.has_value());
 
@@ -896,7 +896,7 @@ asio::awaitable<void> test_mcp_client_2025_version() {
         co_await client->close();
     }
 
-    // Test with 2024-11-05 (backward compatibility)
+    // 用 2024-11-05 测试 (向后兼容)
     {
         McpClient::Config clientCfg;
         clientCfg.serverUrl       = baseUrl + "/mcp";
@@ -908,8 +908,8 @@ asio::awaitable<void> test_mcp_client_2025_version() {
         auto result = co_await client->initialize();
         XX_TEST_EXPECT_TRUE(result.has_value());
         if (result.has_value()) {
-            // Server always responds with 2025-11-25 now (newest)
-            // Client should accept this per lenient negotiation
+            // 服务器现在总是回 2025-11-25 (最新版本)
+            // 客户端按宽松协商应接受它
             XX_TEST_EXPECT_FALSE(result->protocolVersion.empty());
         }
 
@@ -921,26 +921,26 @@ asio::awaitable<void> test_mcp_client_2025_version() {
 }
 
 // -----------------------------------------------------------------------
-// Lenient parsing tests
+// 宽松解析测试
 // -----------------------------------------------------------------------
 
 void test_mcp_server_lenient_parsing() {
     McpServer server;
 
     std::string input;
-    // jsonrpc as number 2.0 (not string)
+    // jsonrpc 为数字 2.0 (不是字符串)
     input += R"({"jsonrpc":2.0,"id":1,"method":"ping"})"
              "\n";
-    // missing jsonrpc field entirely
+    // 完全没有 jsonrpc 字段
     input += R"({"id":2,"method":"ping"})"
              "\n";
-    // params as null (not object)
+    // params 为 null (不是对象)
     input += R"({"jsonrpc":"2.0","id":3,"method":"ping","params":null})"
              "\n";
-    // integer id
+    // 整数 id
     input += R"({"jsonrpc":"2.0","id":4,"method":"tools/list"})"
              "\n";
-    // string id
+    // 字符串 id
     input += R"({"jsonrpc":"2.0","id":"req-5","method":"ping"})"
              "\n";
 
@@ -963,7 +963,7 @@ void test_mcp_server_lenient_parsing() {
         }
     }
 
-    // All 5 requests should succeed
+    // 5 次请求都应成功
     XX_TEST_EXPECT_EQ(responses.size(), (size_t)5);
     if (responses.size() >= 5) {
         for (size_t i = 0; i < 5; i++) {
@@ -976,7 +976,7 @@ void test_mcp_server_lenient_parsing() {
 }
 
 // -----------------------------------------------------------------------
-// Stdio resource/prompt tests
+// stdio 资源/提示词测试
 // -----------------------------------------------------------------------
 
 void test_mcp_server_stdio_resources_prompts() {
@@ -1057,7 +1057,7 @@ void test_mcp_server_stdio_resources_prompts() {
         }
     }
 
-    // 7 requests → 7 responses (init + 6 resource/prompt ops)
+    // 7 次请求 → 7 条应答 (init + 6 个资源/提示词操作)
     XX_TEST_EXPECT_EQ(responses.size(), (size_t)7);
     if (responses.size() >= 7) {
         // Resp 1: resources/list
@@ -1066,7 +1066,7 @@ void test_mcp_server_stdio_resources_prompts() {
         XX_TEST_EXPECT_TRUE(responses[1]["result"]["resources"].is_array());
         XX_TEST_EXPECT_EQ(responses[1]["result"]["resources"].size(), (size_t)1);
 
-        // Resp 2: resources/read success
+        // 应答 2: resources/read 成功
         XX_TEST_EXPECT_EQ(responses[2]["id"].get<int>(), 3);
         XX_TEST_EXPECT_TRUE(responses[2].contains("result"));
         XX_TEST_EXPECT_EQ(
@@ -1074,7 +1074,7 @@ void test_mcp_server_stdio_resources_prompts() {
             "hello world"
         );
 
-        // Resp 3: resources/read nonexistent
+        // 应答 3: resources/read 不存在的资源
         XX_TEST_EXPECT_EQ(responses[3]["id"].get<int>(), 4);
         XX_TEST_EXPECT_TRUE(responses[3].contains("error"));
 
@@ -1083,7 +1083,7 @@ void test_mcp_server_stdio_resources_prompts() {
         XX_TEST_EXPECT_TRUE(responses[4]["result"]["prompts"].is_array());
         XX_TEST_EXPECT_EQ(responses[4]["result"]["prompts"].size(), (size_t)1);
 
-        // Resp 5: prompts/get success
+        // 应答 5: prompts/get 成功
         XX_TEST_EXPECT_EQ(responses[5]["id"].get<int>(), 6);
         XX_TEST_EXPECT_TRUE(responses[5].contains("result"));
         XX_TEST_EXPECT_EQ(
@@ -1091,14 +1091,14 @@ void test_mcp_server_stdio_resources_prompts() {
             "Hello, World!"
         );
 
-        // Resp 6: prompts/get nonexistent
+        // 应答 6: prompts/get 不存在的提示词
         XX_TEST_EXPECT_EQ(responses[6]["id"].get<int>(), 7);
         XX_TEST_EXPECT_TRUE(responses[6].contains("error"));
     }
 }
 
 // -----------------------------------------------------------------------
-// McpClient HTTP transport tests
+// McpClient HTTP 传输测试
 // -----------------------------------------------------------------------
 
 asio::awaitable<void> test_mcp_client_http() {
@@ -1150,7 +1150,7 @@ asio::awaitable<void> test_mcp_client_http() {
 
     std::string baseUrl = "http://127.0.0.1:" + std::to_string(port);
 
-    // Wait for server to be reachable
+    // 等服务器可以连接
     for (int i = 0; i < 100; ++i) {
         try {
             asio::io_context      tmpCtx;
@@ -1163,7 +1163,7 @@ asio::awaitable<void> test_mcp_client_http() {
         }
     }
 
-    // Create MCP client
+    // 创建 MCP 客户端
     McpClient::Config clientCfg;
     clientCfg.serverUrl       = baseUrl + "/mcp";
     clientCfg.protocolVersion = std::string{McpClient::kProtocol2024_11_05};
@@ -1172,7 +1172,7 @@ asio::awaitable<void> test_mcp_client_http() {
 
     auto client = std::make_shared<McpClient>(std::move(clientCfg));
 
-    // Test initialize
+    // 测试 initialize
     {
         auto result = co_await client->initialize();
         XX_TEST_EXPECT_TRUE(result.has_value());
@@ -1182,7 +1182,7 @@ asio::awaitable<void> test_mcp_client_http() {
         }
     }
 
-    // Test ping
+    // 测试 ping
     {
         auto result = co_await client->ping();
         XX_TEST_EXPECT_TRUE(result.has_value());
@@ -1191,7 +1191,7 @@ asio::awaitable<void> test_mcp_client_http() {
         }
     }
 
-    // Test listTools
+    // 测试 listTools
     {
         auto result = co_await client->listTools();
         XX_TEST_EXPECT_TRUE(result.has_value());
@@ -1203,7 +1203,7 @@ asio::awaitable<void> test_mcp_client_http() {
         }
     }
 
-    // Test callTool
+    // 测试 callTool
     {
         auto result = co_await client->callTool(
             "echo",
@@ -1223,20 +1223,20 @@ asio::awaitable<void> test_mcp_client_http() {
         }
     }
 
-    // Test callTool nonexistent
+    // 测试 callTool 调不存在的工具
     {
         auto result = co_await client->callTool("nonexistent", json::object());
         XX_TEST_EXPECT_TRUE(result.has_value());
         if (result.has_value()) {
-            // Should have error in the response envelope
+            // 应答外层应该有 error
             bool hasDirectError = result->contains("error");
-            // Or isError flag in the result
+            // 或者结果里有 isError 标志
             bool hasIsError = result->contains("isError") && (*result)["isError"].get<bool>();
             XX_TEST_EXPECT_TRUE(hasDirectError || hasIsError);
         }
     }
 
-    // Test listResources (empty)
+    // 测试 listResources (空)
     {
         auto result = co_await client->listResources();
         XX_TEST_EXPECT_TRUE(result.has_value());
@@ -1245,7 +1245,7 @@ asio::awaitable<void> test_mcp_client_http() {
         }
     }
 
-    // Test listPrompts (empty)
+    // 测试 listPrompts (空)
     {
         auto result = co_await client->listPrompts();
         XX_TEST_EXPECT_TRUE(result.has_value());
@@ -1254,7 +1254,7 @@ asio::awaitable<void> test_mcp_client_http() {
         }
     }
 
-    // Test tool adapter creation
+    // 测试工具适配器的创建
     {
         McpToolDefinition toolDef;
         toolDef.name        = "echo";
@@ -1271,7 +1271,7 @@ asio::awaitable<void> test_mcp_client_http() {
 }
 
 // -----------------------------------------------------------------------
-// Stdio transport tests
+// stdio 传输测试
 // -----------------------------------------------------------------------
 
 void test_mcp_server_stdio_basic() {
@@ -1327,7 +1327,7 @@ void test_mcp_server_stdio_basic() {
     std::cin.rdbuf(oldCin);
     std::cout.rdbuf(oldCout);
 
-    // Parse output
+    // 解析输出
     std::string        output = out.str();
     std::istringstream outputStream(output);
     std::string        line;
@@ -1338,7 +1338,7 @@ void test_mcp_server_stdio_basic() {
         }
     }
 
-    // 6 requests with id → 6 responses, 1 notification → no response
+    // 6 条带 id 的请求 → 6 条应答, 1 条通知 → 不应答
     XX_TEST_EXPECT_EQ(responses.size(), (size_t)6);
 
     if (responses.size() >= 6) {
@@ -1360,7 +1360,7 @@ void test_mcp_server_stdio_basic() {
         XX_TEST_EXPECT_EQ(responses[2]["result"]["tools"].size(), (size_t)1);
         XX_TEST_EXPECT_EQ(responses[2]["result"]["tools"][0]["name"].get<std::string>(), "echo");
 
-        // Resp 3: tools/call echo
+        // 应答 3: tools/call echo
         XX_TEST_EXPECT_EQ(responses[3]["id"].get<int>(), 4);
         XX_TEST_EXPECT_TRUE(responses[3].contains("result"));
         XX_TEST_EXPECT_EQ(
@@ -1368,12 +1368,12 @@ void test_mcp_server_stdio_basic() {
             "hello stdio"
         );
 
-        // Resp 4: tools/call nonexistent
+        // 应答 4: tools/call 不存在的工具
         XX_TEST_EXPECT_EQ(responses[4]["id"].get<int>(), 5);
         XX_TEST_EXPECT_TRUE(responses[4].contains("error"));
         XX_TEST_EXPECT_EQ(responses[4]["error"]["code"].get<int>(), -32000);
 
-        // Resp 5: nonexistent method
+        // 应答 5: 不存在的方法
         XX_TEST_EXPECT_EQ(responses[5]["id"].get<int>(), 6);
         XX_TEST_EXPECT_TRUE(responses[5].contains("error"));
         XX_TEST_EXPECT_EQ(responses[5]["error"]["code"].get<int>(), -32601);
@@ -1415,32 +1415,32 @@ void test_mcp_server_stdio_errors() {
         }
     }
 
-    // 3 error responses, empty line skipped
+    // 3 条错误应答, 空行跳过
     XX_TEST_EXPECT_EQ(responses.size(), (size_t)3);
 
     if (responses.size() >= 3) {
-        // Resp 0: parse error
+        // 应答 0: 解析错误
         XX_TEST_EXPECT_TRUE(responses[0].contains("error"));
         XX_TEST_EXPECT_EQ(responses[0]["error"]["code"].get<int>(), -32700);
 
-        // Resp 1: invalid request (wrong jsonrpc version)
+        // 应答 1: 请求非法 (jsonrpc 版本不对)
         XX_TEST_EXPECT_TRUE(responses[1].contains("error"));
         XX_TEST_EXPECT_EQ(responses[1]["error"]["code"].get<int>(), -32600);
 
-        // Resp 2: missing method
+        // 应答 2: 缺少 method
         XX_TEST_EXPECT_TRUE(responses[2].contains("error"));
         XX_TEST_EXPECT_EQ(responses[2]["error"]["code"].get<int>(), -32600);
     }
 }
 
 // -----------------------------------------------------------------------
-// 2025-03-26 specific feature tests
+// 2025-03-26 的专有特性测试
 // -----------------------------------------------------------------------
 
 void test_mcp_server_2025_03_features() {
     McpServer server;
 
-    // Test resource templates list
+    // 测试资源模板列表
     {
         std::string input;
         input += R"({"jsonrpc":"2.0","id":1,"method":"resources/templates/list"})"
@@ -1473,7 +1473,7 @@ void test_mcp_server_2025_03_features() {
         }
     }
 
-    // Test completion/complete
+    // 测试 completion/complete
     {
         std::string input;
         input
@@ -1507,7 +1507,7 @@ void test_mcp_server_2025_03_features() {
         }
     }
 
-    // Test _meta passthrough on response
+    // 测试响应上的 _meta 原样传递
     {
         std::string input;
         input
@@ -1535,14 +1535,14 @@ void test_mcp_server_2025_03_features() {
 
         XX_TEST_EXPECT_EQ(responses.size(), (size_t)1);
         if (!responses.empty()) {
-            // _meta should be passed through to response (2025-03-26+)
+            // _meta 应原样传到响应里 (2025-03-26 起)
             if (responses[0]["result"].contains("_meta")) {
                 XX_TEST_EXPECT_EQ(
                     responses[0]["result"]["_meta"]["progressToken"].get<std::string>(),
                     "tok-123"
                 );
             }
-            // Either way (passthrough or not), server should return a valid ping
+            // 无论是否原样传递, 服务器都应返回合法的 ping 结果
             // response
             XX_TEST_EXPECT_TRUE(responses[0].contains("result"));
         }
@@ -1550,13 +1550,13 @@ void test_mcp_server_2025_03_features() {
 }
 
 // -----------------------------------------------------------------------
-// 2025-06-18 specific feature tests
+// 2025-06-18 的专有特性测试
 // -----------------------------------------------------------------------
 
 void test_mcp_server_2025_06_features() {
     McpServer server;
 
-    // Test that serverInfo includes title (2025-06-18 feature)
+    // 测试 serverInfo 带 title (2025-06-18 特性)
     {
         std::string input;
         input
@@ -1584,36 +1584,36 @@ void test_mcp_server_2025_06_features() {
 
         XX_TEST_EXPECT_EQ(responses.size(), (size_t)1);
         if (!responses.empty()) {
-            // serverInfo should have title (2025-06-18)
+            // serverInfo 应带 title (2025-06-18)
             XX_TEST_EXPECT_TRUE(responses[0]["result"]["serverInfo"].contains("title"));
-            // capabilities should have elicitation (2025-06-18)
+            // capabilities 应带 elicitation (2025-06-18)
             XX_TEST_EXPECT_TRUE(responses[0]["result"]["capabilities"].contains("elicitation"));
         }
     }
 }
 
 // -----------------------------------------------------------------------
-// Cross-version client-server tests
+// 跨版本的客户端-服务器测试
 // -----------------------------------------------------------------------
 
-/// Test all version pairs via stdio
+/// 用 stdio 测试所有版本组合
 void test_mcp_server_cross_version_stdio() {
     struct VersionPair {
         std::string clientVer;
-        std::string expectedVer; // "" means expect exact match
+        std::string expectedVer; // "" 表示要求版本完全一致
     };
 
     VersionPair pairs[] = {
-        // Client requests known version → server responds with same
+        // 客户端请求已知版本 → 服务器用它应答
         {"2024-11-05", "2024-11-05"},
         {"2025-03-26", "2025-03-26"},
         {"2025-06-18", "2025-06-18"},
         {"2025-11-25", "2025-11-25"},
-        // Client requests unknown 2025 version → server responds with newest 2025
+        // 客户端请求未知的 2025 版本 → 服务器回最新的 2025 版本
         {"2025-01-01", "2025-11-25"},
-        // Client requests future version → server responds with newest
+        // 客户端请求未来的版本 → 服务器回最新版本
         {"2026-01-01", "2026-07-28"},
-        // Client requests older version → server responds with that version
+        // 客户端请求较旧的版本 → 服务器回该版本
         {"2024-06-01", "2024-11-05"},
     };
 
@@ -1658,21 +1658,21 @@ void test_mcp_server_cross_version_stdio() {
                 TEST_FAIL << "line ~" << __LINE__ << ": client=" << pair.clientVer
                           << " expected=" << expected << " got=" << got << std::endl;
             }
-            // Verify serverInfo is always present
+            // 确认 serverInfo 始终存在
             if (responses[0]["result"].contains("serverInfo")) {
                 XX_TEST_PASSED++;
             } else {
                 XX_TEST_FAILED++;
                 TEST_FAIL << "line ~" << __LINE__ << ": missing serverInfo" << std::endl;
             }
-            // Verify capabilities is always present
+            // 确认 capabilities 始终存在
             if (responses[0]["result"].contains("capabilities")) {
                 XX_TEST_PASSED++;
             } else {
                 XX_TEST_FAILED++;
                 TEST_FAIL << "line ~" << __LINE__ << ": missing capabilities" << std::endl;
             }
-            // instructions field should be present for all versions (forward compat)
+            // 所有版本都应有 instructions 字段 (向前兼容)
             if (responses[0]["result"].contains("instructions")) {
                 XX_TEST_PASSED++;
             } else {
@@ -1688,7 +1688,7 @@ void test_mcp_server_cross_version_stdio() {
     }
 }
 
-// Test cross-version via HTTP transport (all 3 × 3 = 9 combinations)
+// 通过 HTTP 传输跨版本测试 (3 × 3 = 9 种组合)
 asio::awaitable<void> test_mcp_server_cross_version_http() {
     using Server = McpServer;
 
@@ -1734,7 +1734,7 @@ asio::awaitable<void> test_mcp_server_cross_version_http() {
         }
     }
 
-    // Test each client version against the server
+    // 逐一用每个客户端版本访问服务器
     std::string versions[] = {
         std::string{McpClient::kProtocol2024_11_05},
         std::string{McpClient::kProtocol2025_03_26},
@@ -1753,14 +1753,14 @@ asio::awaitable<void> test_mcp_server_cross_version_http() {
 
         if (result.has_value()) {
             XX_TEST_PASSED++; // initialize succeeded
-            // Verify returned version is non-empty and compatible
+            // 确认返回的版本非空且兼容
             if (!result->protocolVersion.empty()) {
                 XX_TEST_PASSED++;
             } else {
                 XX_TEST_FAILED++;
                 TEST_FAIL << "client=" << clientVer << " empty protocolVersion" << std::endl;
             }
-            // All versions should work for basic operations
+            // 所有版本都应能完成基本操作
             auto ping = co_await client->ping();
             if (ping.has_value()) {
                 XX_TEST_PASSED++;
@@ -1790,7 +1790,7 @@ asio::awaitable<void> test_mcp_server_cross_version_http() {
 }
 
 // -----------------------------------------------------------------------
-// Test 2025-03-26 client connecting to a 2025-03-26 server (stdio)
+// 测试 2025-03-26 客户端连 2025-03-26 服务器 (stdio)
 // -----------------------------------------------------------------------
 
 void test_mcp_server_2025_03_26_stdio() {
@@ -1806,12 +1806,12 @@ void test_mcp_server_2025_03_26_stdio() {
         return c;
     });
 
-    // Simulate a 2025-03-26 client: initialize, then standard tool operations
+    // 模拟 2025-03-26 客户端: initialize, 再做标准工具操作
     std::string input;
     input
         += R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test-client","version":"1.0"}}})"
            "\n";
-    // Notification without id (per spec) → no response
+    // 没有 id 的通知 (按规范) → 不应答
     input += R"({"jsonrpc":"2.0","method":"notifications/initialized"})"
              "\n";
     input += R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})"
@@ -1846,7 +1846,7 @@ void test_mcp_server_2025_03_26_stdio() {
         }
     }
 
-    // 6 requests with id → 6 responses (notification without id → no response)
+    // 6 条带 id 的请求 → 6 条应答 (没有 id 的通知 → 不应答)
     XX_TEST_EXPECT_EQ(responses.size(), (size_t)6);
     if (responses.size() >= 6) {
         // initialize
@@ -1878,7 +1878,7 @@ void test_mcp_server_2025_03_26_stdio() {
 }
 
 // -----------------------------------------------------------------------
-// Accept header validation test
+// Accept 请求头校验测试
 // -----------------------------------------------------------------------
 
 asio::awaitable<void> test_mcp_client_accept_header() {
@@ -1993,8 +1993,8 @@ asio::awaitable<void> test_mcp_client_accept_header() {
 
     std::string baseUrl = "http://127.0.0.1:" + std::to_string(port);
 
-    // Client with default Accept (application/json, text/event-stream) → must
-    // succeed
+    // 用默认 Accept (application/json, text/event-stream) 的客户端必须
+    // 成功
     {
         McpClient::Config clientCfg;
         clientCfg.serverUrl       = baseUrl + "/mcp";
@@ -2014,7 +2014,7 @@ asio::awaitable<void> test_mcp_client_accept_header() {
         co_await client->close();
     }
 
-    // Client with Accept: */* (via extraHeaders override) → also must succeed
+    // Accept: */* 的客户端 (经 extraHeaders 覆盖) → 也必须成功
     {
         McpClient::Config clientCfg;
         clientCfg.serverUrl       = baseUrl + "/mcp";
@@ -2029,8 +2029,8 @@ asio::awaitable<void> test_mcp_client_accept_header() {
         co_await client->close();
     }
 
-    // Client with a wrong Accept header in extraHeaders must still succeed
-    // because buildHttpHeaders() always overrides Accept with the correct value.
+    // 在 extraHeaders 里给了错误 Accept 的客户端仍应成功
+    // 因为 buildHttpHeaders() 总会用正确的值覆盖 Accept。
     {
         McpClient::Config clientCfg;
         clientCfg.serverUrl       = baseUrl + "/mcp";
@@ -2040,8 +2040,8 @@ asio::awaitable<void> test_mcp_client_accept_header() {
 
         auto client = std::make_shared<McpClient>(std::move(clientCfg));
         auto result = co_await client->initialize();
-        // The client always sends Accept: application/json, text/event-stream
-        // regardless of extraHeaders, so this must succeed
+        // 客户端总是发 Accept: application/json, text/event-stream
+        // 不受 extraHeaders 影响, 所以这里必须成功
         XX_TEST_EXPECT_TRUE(result.has_value());
 
         co_await client->close();
@@ -2052,7 +2052,7 @@ asio::awaitable<void> test_mcp_client_accept_header() {
 }
 
 // -----------------------------------------------------------------------
-// Server-side Accept header validation & SSE response mode tests
+// 服务端 Accept 请求头校验与 SSE 响应模式测试
 // -----------------------------------------------------------------------
 
 asio::awaitable<void> test_mcp_server_accept_sse() {
@@ -2110,7 +2110,7 @@ asio::awaitable<void> test_mcp_server_accept_sse() {
         }
     }
 
-    // 1. Wrong Accept header → 406
+    // 1. Accept 请求头不对 → 406
     {
         HeaderMap headers;
         headers.set("Accept", "application/xml");
@@ -2132,7 +2132,7 @@ asio::awaitable<void> test_mcp_server_accept_sse() {
         }
     }
 
-    // 2. Correct Accept header (both types) → 200 JSON
+    // 2. Accept 请求头正确 (两种类型) → 200 JSON
     {
         HeaderMap headers;
         headers.set("Accept", "application/json, text/event-stream");
@@ -2155,7 +2155,7 @@ asio::awaitable<void> test_mcp_server_accept_sse() {
         }
     }
 
-    // 3. */* Accept → 200 JSON (not SSE)
+    // 3. Accept: */* → 200 JSON (不是 SSE)
     {
         json req = {
             {"jsonrpc", "2.0" },
@@ -2170,7 +2170,7 @@ asio::awaitable<void> test_mcp_server_accept_sse() {
         }
     }
 
-    // 4. Accept: text/event-stream → 200 + SSE wrapping
+    // 4. Accept: text/event-stream → 200 且用 SSE 包裹
     {
         HeaderMap headers;
         headers.set("Accept", "text/event-stream");
@@ -2189,10 +2189,10 @@ asio::awaitable<void> test_mcp_server_accept_sse() {
         XX_TEST_EXPECT_HAS_VALUE(resp);
         if (resp.has_value()) {
             XX_TEST_EXPECT_EQ(resp.value().status, 200);
-            // Content-Type should be text/event-stream
+            // Content-Type 应为 text/event-stream
             auto ct = resp.value().contentType();
             XX_TEST_EXPECT_TRUE(ct.find("event-stream") != std::string::npos);
-            // Body should be SSE formatted
+            // 正文应是 SSE 格式
             XX_TEST_EXPECT_TRUE(resp.value().body.find("event: message") != std::string::npos);
             XX_TEST_EXPECT_TRUE(resp.value().body.find("\"result\"") != std::string::npos);
         }
@@ -2224,7 +2224,7 @@ asio::awaitable<void> test_mcp_server_accept_sse() {
                 co_return true;
             }
         );
-        // Should contain endpoint event
+        // 应包含 endpoint 事件
         XX_TEST_EXPECT_TRUE(sseBody.find("event: endpoint") != std::string::npos);
         XX_TEST_EXPECT_TRUE(sseBody.find("/mcp") != std::string::npos);
     }
@@ -2255,7 +2255,7 @@ asio::awaitable<void> test_mcp_server_accept_sse() {
         XX_TEST_EXPECT_TRUE(sseBody.find("event: endpoint") != std::string::npos);
     }
 
-    // 7. SSE endpoint with wrong Accept → server closes connection
+    // 7. SSE 端点收到错误 Accept → 服务器关闭连接
     {
         HeaderMap headers;
         headers.set("Accept", "application/xml");
@@ -2285,7 +2285,7 @@ asio::awaitable<void> test_mcp_server_accept_sse() {
         XX_TEST_EXPECT_TRUE(failed);
     }
 
-    // 8. Notification request with correct Accept → 202
+    // 8. Accept 正确的通知请求 → 202
     {
         HeaderMap headers;
         headers.set("Accept", "application/json, text/event-stream");
@@ -2311,7 +2311,7 @@ asio::awaitable<void> test_mcp_server_accept_sse() {
 }
 
 // -----------------------------------------------------------------------
-// McpClient tool namespace tests
+// McpClient 工具命名空间测试
 // -----------------------------------------------------------------------
 
 asio::awaitable<void> test_mcp_client_tool_namespace() {
@@ -2426,7 +2426,7 @@ asio::awaitable<void> test_mcp_client_tool_namespace() {
 }
 
 // -----------------------------------------------------------------------
-// McpClientTool tool call timeout tests
+// McpClientTool 工具调用超时测试
 // -----------------------------------------------------------------------
 
 asio::awaitable<void> test_mcp_client_tool_timeout() {
@@ -2548,10 +2548,10 @@ asio::awaitable<void> test_mcp_client_tool_timeout() {
 }
 
 // -----------------------------------------------------------------------
-// 2026-07-28 protocol tests
+// 2026-07-28 协议测试
 // -----------------------------------------------------------------------
 
-// server/discover over stdio: modern request returns supportedVersions etc.
+// server/discover 走 stdio: 新式请求返回 supportedVersions 等字段
 void test_mcp_server_2026_discover_stdio() {
     McpServer server;
 
@@ -2601,7 +2601,7 @@ void test_mcp_server_2026_discover_stdio() {
     }
 }
 
-// Unsupported protocol version → -32022 with supported list
+// 不支持的协议版本 → 返回 -32022 与受支持版本列表
 void test_mcp_server_2026_version_gate() {
     McpServer server;
 
@@ -2667,19 +2667,19 @@ void test_mcp_server_2026_version_gate() {
     }
 }
 
-// Modern results carry resultType/_meta/serverInfo/ttlMs; legacy results don't
+// 新式结果带 resultType/_meta/serverInfo/ttlMs; 旧式结果不带
 void test_mcp_server_2026_modern_results() {
     McpServer server;
 
     std::string input;
-    // modern tools/list
+    // 新式 tools/list
     input
         += R"({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"progressToken":"tok-1"}}})"
            "\n";
     // legacy tools/list (无 _meta)
     input += R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})"
              "\n";
-    // modern ping
+    // 新式 ping
     input
         += R"({"jsonrpc":"2.0","id":3,"method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}})"
            "\n";
@@ -2705,7 +2705,7 @@ void test_mcp_server_2026_modern_results() {
 
     XX_TEST_EXPECT_EQ(responses.size(), (size_t)3);
     if (responses.size() >= 3) {
-        // modern: resultType complete + _meta.serverInfo + ttlMs/cacheScope
+        // 新式: resultType complete + _meta.serverInfo + ttlMs/cacheScope
         XX_TEST_EXPECT_EQ(responses[0]["result"]["resultType"].get<std::string>(), "complete");
         XX_TEST_EXPECT_TRUE(
             responses[0]["result"]["_meta"]["io.modelcontextprotocol/serverInfo"].contains("name")
@@ -2725,7 +2725,7 @@ void test_mcp_server_2026_modern_results() {
     }
 }
 
-// subscriptions/listen over stdio: ack notification + graceful-end response
+// subscriptions/listen 走 stdio: 确认通知 + 正常结束的应答
 void test_mcp_server_2026_subscriptions_stdio() {
     McpServer server;
 

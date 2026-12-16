@@ -204,7 +204,7 @@ int32_t PluginManager::runtimeRegisterTrigger(
     runtimeTriggers_.push_back(trigger);
     *outTriggerId = triggerId;
     XX_LOGI(
-        "[runtime] trigger {} 已登记 (topic='{}', channel={}, policy={})",
+        "[runtime] trigger {} registered (topic='{}', channel={}, policy={})",
         triggerId,
         trigger->topic,
         trigger->channelId,
@@ -281,7 +281,7 @@ void PluginManager::onTriggerEvent(int64_t triggerId, std::string_view payload) 
         std::string err;
         if (runtimeSendInput(nullptr, channel->channelId, input, err) != AGENTXX_RESULT_OK) {
             trigger->dropped++;
-            XX_LOGW("[runtime] trigger {} 投递失败: {}", triggerId, err);
+            XX_LOGW("[runtime] trigger {} delivery failed: {}", triggerId, err);
         }
         return;
     }
@@ -290,13 +290,13 @@ void PluginManager::onTriggerEvent(int64_t triggerId, std::string_view payload) 
     if (trigger->policy == AGENTXX_PLUGIN_TRIGGER_POLICY_DROP_IF_BUSY) {
         if (channel->turnBusy) {
             trigger->dropped++;
-            XX_LOGD("[runtime] trigger {} 丢弃一条 (通道在忙)", triggerId);
+            XX_LOGD("[runtime] trigger {} dropped one (channel is busy)", triggerId);
             return;
         }
         std::string err;
         if (runtimeSendInput(nullptr, channel->channelId, input, err) != AGENTXX_RESULT_OK) {
             trigger->dropped++;
-            XX_LOGW("[runtime] trigger {} 投递失败: {}", triggerId, err);
+            XX_LOGW("[runtime] trigger {} delivery failed: {}", triggerId, err);
         }
         return;
     }
@@ -356,7 +356,7 @@ void PluginManager::flushTrigger(int64_t triggerId) {
     const auto  joined = joinInputs(parts, trigger->delivery);
     if (runtimeSendInput(nullptr, channel->channelId, joined, err) != AGENTXX_RESULT_OK) {
         trigger->dropped += parts.size();
-        XX_LOGW("[runtime] trigger {} 合并投递失败: {}", triggerId, err);
+        XX_LOGW("[runtime] trigger {} merged delivery failed: {}", triggerId, err);
     }
 }
 
@@ -479,10 +479,10 @@ void PluginManager::fireTimer(int64_t timerId) {
         std::string err;
         if (runtimeSendInput(nullptr, channel->channelId, timer->inputJson, err)
             != AGENTXX_RESULT_OK) {
-            XX_LOGW("[runtime] timer {} 投递失败: {}", timerId, err);
+            XX_LOGW("[runtime] timer {} delivery failed: {}", timerId, err);
         }
     } else {
-        XX_LOGD("[runtime] timer {} 丢弃一次 (通道在忙)", timerId);
+        XX_LOGD("[runtime] timer {} dropped one (channel is busy)", timerId);
     }
     // 周期定时器挂下一次; 一次性在触发后自动注销
     if (timer->interval.count() > 0) {

@@ -103,7 +103,7 @@ TestResult testConsoleState() {
     // 没有控制台时自检无事可做 (GetConsoleOutputCP 失败返回 0)
     const UINT initialOutCp = ::GetConsoleOutputCP();
     if (initialOutCp == 0) {
-        XX_LOGI("console_state: 进程未附加控制台, 跳过");
+        XX_LOGI("console_state: process has no console attached, skipped");
         return TestResult{g_console_state_passed, g_console_state_failed};
     }
 
@@ -155,7 +155,7 @@ TestResult testConsoleState() {
         XX_TEST_EXPECT_TRUE(fix.needResync);
         XX_TEST_EXPECT_TRUE(outHandleHasVt());
     } else {
-        XX_LOGI("console_state: stdout 不是控制台句柄, 跳过 VT 输出模式用例");
+        XX_LOGI("console_state: stdout is not a console handle, skipping the VT output mode case");
     }
 
     // 4) 输入模式缺 VT 输入位/窗口事件位: 补回
@@ -170,7 +170,7 @@ TestResult testConsoleState() {
         XX_TEST_EXPECT_TRUE(fix.modeRepaired);
         XX_TEST_EXPECT_TRUE(inHandleHasVt());
     } else {
-        XX_LOGI("console_state: stdin 不是控制台句柄, 跳过 VT 输入模式用例");
+        XX_LOGI("console_state: stdin is not a console handle, skipping the VT input mode case");
     }
 
     // 5) 行输入/回显位的变化不算"被外部改动" (回归: 曾把它当判据, 导致每帧清屏闪烁)

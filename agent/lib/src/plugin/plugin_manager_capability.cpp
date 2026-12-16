@@ -1,7 +1,7 @@
 /// 插件工具调用 (agentxx.agent.tools 表的 call_tool 实现)
 ///
 /// 通用表 (能力/事件/调度/任务/协程驱动/日志/JSON/配置/插件互查/取消) 的实现已
-/// 下沉到 cxx_pluginxx (见 pluginxx/host/host_core.h 与 tables_impl.h); 本文件只保留
+/// 移到 cxx_pluginxx (见 pluginxx/host/host_core.h 与 tables_impl.h); 本文件只保留
 /// 业务部分: 工具调用与工具注册表/实例状态的耦合 (工具表是 agent 业务表)。
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/plugin/tool_result_frame.h"
@@ -142,7 +142,7 @@ PluginxxOperatorHandle* PluginMount::callToolAsync(
             setErrOut(caller, error_out, error);
             return nullptr; // 真正拒绝：不调用 cb。
         }
-        // 完成包里的两段帧在这里拆开再交给调用方: 调用方拿到的是它自己的两段
+        // 完成包里的两段帧在这里拆分再交给调用方: 调用方拿到的是它自己的两段
         // (正文原样字节 + 元数据 JSON), 不需要知道帧格式。
         // 处理器由 OpCore 拥有: 终结时被调一次, 之后清空; 迟到/重复 done 由框架丢弃。
         core->setCompletionHandler([cb, ud](int32_t status, std::string_view frame) {

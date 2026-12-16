@@ -4234,7 +4234,7 @@ void JsEngine::finishCapCall(JsCapCall* call, int32_t status, const std::string&
         std::lock_guard<std::mutex> lk(capMtx_);
         auto                        it = capCalls_.find(call);
         if (it == capCalls_.end()) {
-            return; ///< 已经收尾 (取消与正常完成相撞)
+            return; ///< 已经收尾 (取消与正常完成同时发生)
         }
         keep = it->second;
         capCalls_.erase(it);
@@ -4605,7 +4605,7 @@ JSValue JsEngine::registerGraphNodeRow(
                     pctx->capCallbacks.erase(it);
                 }
                 XX_LOGW(
-                    "interpreter.js: registerNodeType {} 登记失败: {}",
+                    "interpreter.js: registerNodeType {} registration failed: {}",
                     typeName,
                     r.startError.empty() ? r.payload : r.startError
                 );
@@ -4851,7 +4851,7 @@ JSValue JsEngine::provideCapabilityRow(
                     pctx->capCallbacks.erase(it);
                 }
                 XX_LOGW(
-                    "interpreter.js: capability {} 登记失败: {}",
+                    "interpreter.js: capability {} registration failed: {}",
                     id,
                     r.startError.empty() ? r.payload : r.startError
                 );
@@ -5813,7 +5813,7 @@ JSValue JsEngine::bridgeCall(
                 ) -> JSValue {
                     if (!r.ok()) {
                         XX_LOGW(
-                            "interpreter.js: registerTool {} 登记失败: {}",
+                            "interpreter.js: registerTool {} registration failed: {}",
                             name,
                             r.startError.empty() ? r.payload : r.startError
                         );
@@ -6260,7 +6260,7 @@ JSValue JsEngine::bridgeCall(
                     -> JSValue {
                     if (!r.ok()) {
                         XX_LOGW(
-                            "interpreter.js: 资源登记失败 (与本插件或主配置的其他声明冲突): {}",
+                            "interpreter.js: resource registration failed (conflicts with another declaration of this plugin or the main config): {}",
                             p
                         );
                         return JS_FALSE;
@@ -6413,7 +6413,7 @@ JSValue JsEngine::bridgeCall(
                 },
                 [host, iface, pctx, ns](JSContext*, const JsTableResult& r) -> JSValue {
                     if (!r.ok()) {
-                        XX_LOGW("interpreter.js: addMcpServer {} 登记失败: {}", ns, r.payload);
+                        XX_LOGW("interpreter.js: addMcpServer {} registration failed: {}", ns, r.payload);
                         return JS_FALSE;
                     }
                     pctx->rollbackActions.push_back(

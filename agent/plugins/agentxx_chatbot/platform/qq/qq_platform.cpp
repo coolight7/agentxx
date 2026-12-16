@@ -113,7 +113,7 @@ bool QqPlatform::start(const AccountConfig& cfg, PlatformEventSink& sink) {
         if (cfg.appId.empty() || cfg.appSecret.empty()) {
             state_       = PlatformState::Disabled;
             stateReason_ = "缺少 appId / appSecret";
-            XX_LOGE("[{}] 账号 '{}' 启动失败: {}", kLogTag, cfg.id, stateReason_);
+            XX_LOGE("[{}] account '{}' failed to start: {}", kLogTag, cfg.id, stateReason_);
             return false;
         }
         api_ = std::make_unique<QqApi>(net_, ex_, cfg.appId, cfg.appSecret, cfg.apiBase);
@@ -167,14 +167,14 @@ bool QqPlatform::start(const AccountConfig& cfg, PlatformEventSink& sink) {
             }
             if (learned) {
                 XX_LOGI(
-                    "[{}] 账号 '{}' 记住了机器人自己的 openid (来源: 网关 READY)",
+                    "[{}] account '{}' recorded the bot's own openid (from: gateway READY)",
                     kLogTag,
                     config_.id
                 );
             }
         }
         XX_LOGI(
-            "[{}] 账号 '{}' 网关就绪 (session '{}', seq {}, 机器人 '{}')",
+            "[{}] account '{}' gateway is ready (session '{}', seq {}, bot '{}')",
             kLogTag,
             config_.id,
             std::string{sessionId},
@@ -207,7 +207,7 @@ bool QqPlatform::start(const AccountConfig& cfg, PlatformEventSink& sink) {
         gateway->start(cfg, std::move(hooks));
     }
     XX_LOGI(
-        "[{}] 账号 '{}' 已启动 (appId {}, sandbox={})",
+        "[{}] account '{}' started (appId {}, sandbox={})",
         kLogTag,
         cfg.id,
         cfg.appId.size() > 4 ? "***" + cfg.appId.substr(cfg.appId.size() - 4) : "***",
@@ -342,7 +342,7 @@ asio::awaitable<void> QqPlatform::doSend(OutboundMessage msg, SendResultFn done)
             std::lock_guard guard(mutex_);
             ++sendFailCount_;
         }
-        XX_LOGW("[{}] 账号 '{}' 发送失败: {}", kLogTag, config_.id, result.reason);
+        XX_LOGW("[{}] account '{}' send failed: {}", kLogTag, config_.id, result.reason);
         if (done) {
             done(result);
         }
@@ -369,7 +369,7 @@ void QqPlatform::downloadAttachment(const std::string& accountId, MediaRef& ref)
     }
     if (ref.sizeBytes > kMaxDownloadBytes) {
         XX_LOGW(
-            "[{}] 附件 '{}' 超过 {} MB, 不下载 (只在文本里给地址)",
+            "[{}] attachment '{}' exceeds {} MB, not downloading (the URL is given in the text only)",
             kLogTag,
             ref.fileName,
             kMaxDownloadBytes / (1024 * 1024)
@@ -386,7 +386,7 @@ void QqPlatform::downloadAttachment(const std::string& accountId, MediaRef& ref)
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (ec) {
-        XX_LOGW("[{}] 附件目录创建失败 ({}), 保留平台地址", kLogTag, ec.message());
+        XX_LOGW("[{}] failed to create the attachment directory ({}), keeping the platform URL", kLogTag, ec.message());
         return;
     }
     const fs::path    target     = dir / (std::to_string(unixNowMs()) + "-" + fileName);
@@ -400,16 +400,16 @@ void QqPlatform::downloadAttachment(const std::string& accountId, MediaRef& ref)
     // - 正文由主程序直接写到磁盘 (`http.download`), 大文件也不经过这边内存
     // - 本函数本来就在插件 io 线程上同步返回 (调用方需要写入磁盘之后的路径)
     if (net_ == nullptr) {
-        XX_LOGW("[{}] 附件 '{}' 没有网络入口, 保留平台地址", kLogTag, fileName);
+        XX_LOGW("[{}] attachment '{}' has no network access, keeping the platform URL", kLogTag, fileName);
         return;
     }
     const auto error = net_->download(ref.url, targetUtf8, static_cast<int64_t>(kMaxDownloadBytes), 300000);
     if (!error.empty()) {
-        XX_LOGW("[{}] 附件 '{}' 下载失败 ({}), 保留平台地址", kLogTag, fileName, error);
+        XX_LOGW("[{}] failed to download attachment '{}' ({}), keeping the platform URL", kLogTag, fileName, error);
         return;
     }
     ref.localPath = targetUtf8;
-    XX_LOGD("[{}] 附件 '{}' 已下载到 {}", kLogTag, fileName, targetUtf8);
+    XX_LOGD("[{}] attachment '{}' downloaded to {}", kLogTag, fileName, targetUtf8);
 }
 
 RecallResult QqPlatform::recallMessage(
@@ -444,7 +444,7 @@ RecallResult QqPlatform::recallMessage(
             auto response = co_await api->recallMessage(type, chatId, messageId);
             if (response.ok()) {
                 result.ok = true;
-                XX_LOGI("[{}] 已撤回消息 {}", kLogTag, messageId);
+                XX_LOGI("[{}] recalled message {}", kLogTag, messageId);
                 co_return;
             }
             if (response.status == 0) {
@@ -454,16 +454,16 @@ RecallResult QqPlatform::recallMessage(
                 result.reason = "撤回失败 (HTTP " + std::to_string(response.status) + "): "
                                 + (response.body.empty() ? response.error : response.body.substr(0, 200));
             }
-            XX_LOGW("[{}] 撤回消息 {} 失败: {}", kLogTag, messageId, result.reason);
+            XX_LOGW("[{}] failed to recall message {}: {}", kLogTag, messageId, result.reason);
         },
         [&rlWork](const std::exception_ptr& ep) {
             if (ep) {
                 try {
                     std::rethrow_exception(ep);
                 } catch (const std::exception& e) {
-                    XX_LOGW("[{}] 撤回协程异常: {}", kLogTag, e.what());
+                    XX_LOGW("[{}] recall coroutine threw: {}", kLogTag, e.what());
                 } catch (...) {
-                    XX_LOGW("[{}] 撤回协程异常 (未知)", kLogTag);
+                    XX_LOGW("[{}] recall coroutine threw (unknown)", kLogTag);
                 }
             }
             rlWork.reset();
@@ -560,7 +560,7 @@ void QqPlatform::learnSelfIdentity(const utilxx_base::Json& data) {
     }
     if (learned) {
         XX_LOGI(
-            "[{}] 账号 '{}' 记住了自己在群里的 openid (来源: 自己消息的回声)",
+            "[{}] account '{}' recorded its own openid in the group (from: echo of its own message)",
             kLogTag,
             config_.id
         );

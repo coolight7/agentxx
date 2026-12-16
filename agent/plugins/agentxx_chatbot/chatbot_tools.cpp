@@ -811,7 +811,7 @@ asio::awaitable<std::string> toolTask(
             throw std::runtime_error(result.message);
         }
         XX_LOGI(
-            "[{}] 受理后台任务 {} (会话 '{}', 人设 '{}')",
+            "[{}] accepted async work {} (chat '{}', persona '{}')",
             kLogTag,
             result.asyncId,
             chatKey,

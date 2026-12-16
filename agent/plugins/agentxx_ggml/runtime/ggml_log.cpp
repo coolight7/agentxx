@@ -11,7 +11,7 @@ namespace agentxx_ggml {
 
 namespace {
 
-/// ggml / llama 的日志回调都是进程级的；这里用一个全局落点把日志转给插件日志。
+/// ggml / llama 的日志回调都是进程级的；这里用一个全局回调把日志转给插件日志。
 /// 多个插件实例只会影响"日志写到哪"，不参与模型状态，因此用互斥量保护即可。
 std::mutex g_logMutex;
 LogFn      g_logSink;

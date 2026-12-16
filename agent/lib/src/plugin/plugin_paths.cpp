@@ -38,7 +38,7 @@ std::string joinUtf8(const fs::path& base, std::string_view child) {
     return utilxx_base::pathToUtf8Generic(base / utilxx_base::utf8ToPath(child));
 }
 
-/// 拼接原始 id 的短哈希 (8 位十六进制; 只用于避免不同 id 撞到同一目录)
+/// 拼接原始 id 的短哈希 (8 位十六进制; 只用于避免不同 id 落到同一目录)
 std::string shortHash(std::string_view text) {
     uint32_t h = 2166136261u;
     for (const char c : text) {

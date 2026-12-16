@@ -660,7 +660,7 @@ protected:
         if (reqPtr == nullptr) {
             decoded = Codec<TReq>::fromJson(env.requestJson);
             if (!decoded.has_value()) {
-                XX_LOGW("功能埋点 `{}`: 请求解码失败, 跳过核心实现", id_);
+                XX_LOGW("feature point `{}`: request decode failed, skipping core implementation", id_);
                 co_return outcome;
             }
             reqPtr = &*decoded;
@@ -689,7 +689,7 @@ protected:
                      &ownerRef](std::string errmsg) -> asio::awaitable<std::optional<TValue>> {
                         // 实现抛异常只等于"没意见": 记一条警告后继续问下一个实现
                         XX_LOGW(
-                            "功能埋点 `{}` 的核心实现 `{}` 失败, 按没意见继续: {}",
+                            "feature point `{}`: core implementation `{}` failed, continuing with no opinion: {}",
                             id_,
                             ownerRef,
                             errmsg

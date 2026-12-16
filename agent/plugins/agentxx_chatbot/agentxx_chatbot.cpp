@@ -130,14 +130,14 @@ asio::awaitable<void> detachedLog(std::string_view what, asio::awaitable<T> call
         auto r = co_await std::move(call);
         if (!r.ok()) {
             XX_LOGW(
-                "[{}] {} 失败: {}",
+                "[{}] {} failed: {}",
                 kLogTag,
                 std::string{what},
                 std::string{r.text()}
             );
         }
     } catch (const std::exception& e) {
-        XX_LOGW("[{}] {} 抛异常: {}", kLogTag, std::string{what}, e.what());
+        XX_LOGW("[{}] {} threw: {}", kLogTag, std::string{what}, e.what());
     }
     co_return;
 }
@@ -165,9 +165,9 @@ asio::awaitable<void> runIoCoroutineBody(
     try {
         co_await (*fn)();
     } catch (const std::exception& e) {
-        XX_LOGE("[chatbot] 插件 io 协程抛异常: {}", e.what());
+        XX_LOGE("[chatbot] plugin io coroutine threw: {}", e.what());
     } catch (...) {
-        XX_LOGE("[chatbot] 插件 io 协程抛未知异常");
+        XX_LOGE("[chatbot] plugin io coroutine threw an unknown exception");
     }
     {
         std::lock_guard lock(state->mutex);
@@ -285,12 +285,12 @@ struct ChatbotCtx : public PluginBase {
                     io->run();
                     break;
                 } catch (const std::exception& e) {
-                    XX_LOGE("[{}] 插件 io 线程收到异常并继续: {}", kLogTag, e.what());
+                    XX_LOGE("[{}] plugin io thread caught an exception and continues: {}", kLogTag, e.what());
                     if (io->stopped()) {
                         break;
                     }
                 } catch (...) {
-                    XX_LOGE("[{}] 插件 io 线程收到未知异常并继续", kLogTag);
+                    XX_LOGE("[{}] plugin io thread caught an unknown exception and continues", kLogTag);
                     if (io->stopped()) {
                         break;
                     }
@@ -1214,7 +1214,7 @@ void sendTaskResultDirectly(ChatbotCtx& ctx, const ac::TaskRecord& record) {
     message.text      = ac::ChatbotTaskManager::finishedText(record);
     ctx.outbound.enqueueDirect(key, std::move(message));
     XX_LOGI(
-        "[{}] 后台任务 {} 的结果直接发到会话 '{}' (通道已回收)",
+        "[{}] async work {} result sent directly to chat '{}' (channel already reclaimed)",
         kLogTag,
         record.asyncId,
         record.chatKey
@@ -1405,7 +1405,7 @@ asio::awaitable<std::string>
         if (const auto* record = ctx.tasks.recordOf(result.asyncId); record != nullptr) {
             title = record->title;
         }
-        XX_LOGI("[{}] 命令受理后台任务 {} (会话 '{}')", kLogTag, result.asyncId, chatKey);
+        XX_LOGI("[{}] command accepted async work {} (chat '{}')", kLogTag, result.asyncId, chatKey);
         co_return "已受理后台任务 " + result.asyncId
                   + (title.empty() ? "" : " (" + title + ")")
                   + "\n跑完我会把结果发出来; 查进度用 `/agentxx-cmd task status "

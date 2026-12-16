@@ -1136,7 +1136,7 @@ void BaseAgent::initModelRegistry() {
         }
     } else if (!config->currentModelName.empty() && !registry->hasModel(config->currentModelName)) {
         // 指定了不存在的模型: 共享表里也没有
-        XX_LOGE("指定使用的模型不存在: `{}`", config->currentModelName);
+        XX_LOGE("configured model does not exist: `{}`", config->currentModelName);
     }
     agentContext->modelRegistry = std::move(registry);
 }
@@ -1264,7 +1264,7 @@ void BaseAgent::initRegisterNodes(neograph::graph::GraphRegistry& registry) {
 }
 
 neograph::json BaseAgent::initGraphDefinition() {
-    // JSON definition equivalent to the Agent::run() ReAct loop:
+    // 与 Agent::run() 的 ReAct 循环等价的 JSON 定义:
     //                 ------- sub_agent_task <--- toolcall/sub_agent_task
     //                 |                            |
     //                 |<---------------------------|
@@ -1737,7 +1737,7 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
 
     // 队列输入单条过长时的压缩 (判定与提示格式与 toolcall 输出压缩共用, 见
     // offloadShareStoreIfOversized): 原文存入会话 share store, LLM 上下文里只保留
-    // 开头片段与取回提示 —— 一次粘贴超长内容 (日志/大文件) 不再直接把上下文顶满,
+    // 开头片段与取回提示 —— 一次粘贴超长内容 (日志/大文件) 不再直接把上下文占满,
     // 模型可用 `agentxx_share_store` 按行取回剩余内容
     // - 只改进入上下文的这份文本: 展示历史与 TurnStart 回显仍是完整原文
     //   (用户看到的是自己发的内容, 不该被悄悄改写)
@@ -1842,7 +1842,7 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
                                                   ? std::string{"读取失败"}
                                                   : prepared.dropReason;
                 XX_LOGW(
-                    "[base_agent] attachment '{}' 无法投给上游: {} ({} 字节)",
+                    "[base_agent] attachment '{}' cannot be sent upstream: {} ({} bytes)",
                     name,
                     reason,
                     att.sizeBytes
@@ -1871,7 +1871,7 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
             const std::string what = describeSkippedMedia(skipped);
             llmInput              += fmt::format("\n[Unsupport media] {}", what);
             XX_LOGW(
-                "[base_agent] 会话 {} 有 {} 个媒体附件未投递: {}",
+                "[base_agent] session {} has {} media attachment(s) not delivered: {}",
                 sessionId,
                 skipped.total(),
                 what

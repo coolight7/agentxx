@@ -1,6 +1,6 @@
 #pragma once
 
-// fix asio check [__cpp_lib_is_invocable]
+// 先包含 type_traits, 让 asio 里的 __cpp_lib_is_invocable 检查正常
 #include <type_traits>
 // ---
 #include "asio/awaitable.hpp"

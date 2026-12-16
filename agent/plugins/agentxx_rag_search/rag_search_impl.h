@@ -40,23 +40,23 @@ namespace agentxx_rag_plugin {
 // =========================================================================
 
 enum class SplitMode {
-    FixedLength,                 // Only fixed-length UTF-8 splitting
-    Character,                   // Only character delimiter splitting
-    Structural,                  // Only markdown-structure splitting
-    StructuralThenChar,          // Structural -> character fallback
-    StructuralThenCharThenFixed, // Structural -> character -> fixed-length
+    FixedLength,                 // 只按 UTF-8 长度切分
+    Character,                   // 只按字符分隔符切分
+    Structural,                  // 只按 markdown 结构切分
+    StructuralThenChar,          // 先按结构, 再退回字符分隔符
+    StructuralThenCharThenFixed, // 先按结构, 再按字符, 最后按固定长度
 };
 
 struct SplitConfig {
     SplitMode mode = SplitMode::StructuralThenCharThenFixed;
 
-    /// Block item max utf8 length
+    /// 单个块的最大 utf8 字节长度
     size_t maxUtf8Length = 256;
 
     /// 20%
     double overlapPercent = 20.0;
 
-    /// Delimiters tried in priority order (most significant first)
+    /// 分隔符, 按优先级排列 (靠前的优先)
     std::vector<std::string> delimiters{
         "\n\n",
         "\n",
@@ -255,7 +255,7 @@ inline std::vector<std::string> splitByStructure(std::string_view text) {
     }
     flushBlock();
 
-    // Merge heading with its following content block
+    // 标题与其后面的内容块合并
     std::vector<std::string> merged;
     for (size_t i = 0; i < blocks.size();) {
         bool blockIsHeading = !blocks[i].empty() && blocks[i][0] == '#' && blocks[i].size() > 1
@@ -546,7 +546,7 @@ public:
         if (appendDocs.empty()) {
             return true;
         }
-        // Batch embed all documents at once
+        // 一次性对所有文档做 embedding
         std::vector<std::string> texts;
         for (auto& doc : appendDocs) {
             texts.insert(texts.end(), doc.content.begin(), doc.content.end());

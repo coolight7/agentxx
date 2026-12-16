@@ -19,7 +19,7 @@ namespace agentxx {
 namespace client {
 
 // ---------------------------------------------------------------------------
-// .env loading
+// .env 加载
 // ---------------------------------------------------------------------------
 
 /// 打开文本文件输入流 (经 utf8ToPath: Windows 下非 ASCII 路径安全; 文本模式,
@@ -378,7 +378,7 @@ inline constexpr std::string_view kSectionRemoveKey    = "remove";    ///< 策�
 inline constexpr std::string_view kSectionUseKey       = "use"; ///< model 段: 用途模型名
 
 // ---------------------------------------------------------------------------
-// YAML config loading
+// YAML 配置加载
 // ---------------------------------------------------------------------------
 
 /// 解析 yaml 根节点为应用配置 (单层; 分层合并见 loadYamlConfigLayered)
@@ -1982,7 +1982,7 @@ LayeredConfigLoad loadLayeredConfig(const LayeredConfigOptions& opts) {
 }
 
 // ---------------------------------------------------------------------------
-// Model config helpers
+// 模型配置辅助函数
 // ---------------------------------------------------------------------------
 
 agent::ModelConfig resolveModelConfig(

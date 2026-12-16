@@ -1593,7 +1593,7 @@ void benchResourcePluginAttrib() {
                                     ->loadPluginAsync(dir, nullptr, true);
                     ok = (inst != nullptr);
                 } catch (const std::exception& e) {
-                    XX_LOGW("[plugin_attrib] 加载 {} 失败: {}", name, e.what());
+                    XX_LOGW("[plugin_attrib] failed to load {}: {}", name, e.what());
                 }
                 loaded.set_value(ok);
                 co_return;

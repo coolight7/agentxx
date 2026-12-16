@@ -673,7 +673,7 @@ asio::awaitable<void> test_delimiters_recursive_split() {
 }
 
 // =========================================================================
-// Tests: splitTextToChunks — FixedLength mode
+// 测试: splitTextToChunks —— FixedLength 模式
 // =========================================================================
 
 asio::awaitable<void> test_chunks_fixed_length() {
@@ -693,7 +693,7 @@ asio::awaitable<void> test_chunks_fixed_length() {
 }
 
 // =========================================================================
-// Tests: splitTextToChunks — Character mode
+// 测试: splitTextToChunks —— Character 模式
 // =========================================================================
 
 asio::awaitable<void> test_chunks_character() {
@@ -712,7 +712,7 @@ asio::awaitable<void> test_chunks_character() {
 }
 
 // =========================================================================
-// Tests: splitTextToChunks — Structural mode
+// 测试: splitTextToChunks —— Structural 模式
 // =========================================================================
 
 asio::awaitable<void> test_chunks_structural() {
@@ -733,7 +733,7 @@ asio::awaitable<void> test_chunks_structural() {
 }
 
 // =========================================================================
-// Tests: splitTextToChunks — StructuralThenChar mode
+// 测试: splitTextToChunks —— StructuralThenChar 模式
 // =========================================================================
 
 asio::awaitable<void> test_chunks_structural_then_char() {
@@ -754,7 +754,7 @@ asio::awaitable<void> test_chunks_structural_then_char() {
 }
 
 // =========================================================================
-// Tests: splitTextToChunks — StructuralThenCharThenFixed mode
+// 测试: splitTextToChunks —— StructuralThenCharThenFixed 模式
 // =========================================================================
 
 asio::awaitable<void> test_chunks_structural_then_char_then_fixed() {
@@ -775,7 +775,7 @@ asio::awaitable<void> test_chunks_structural_then_char_then_fixed() {
 }
 
 // =========================================================================
-// Tests: splitTextToChunks — empty text
+// 测试: splitTextToChunks —— 空文本
 // =========================================================================
 
 asio::awaitable<void> test_chunks_empty() {
@@ -792,7 +792,7 @@ asio::awaitable<void> test_chunks_empty() {
 }
 
 // =========================================================================
-// Tests: splitTextToChunks — default config
+// 测试: splitTextToChunks —— 默认配置
 // =========================================================================
 
 asio::awaitable<void> test_chunks_default_config() {
@@ -837,7 +837,7 @@ asio::awaitable<void> test_chunks_length_enforcement() {
 }
 
 // =========================================================================
-// Tests: splitTextToChunks — Chinese text with character split
+// 测试: splitTextToChunks —— 中文文本按字符切分
 // =========================================================================
 
 asio::awaitable<void> test_chunks_chinese_character() {
@@ -858,7 +858,7 @@ asio::awaitable<void> test_chunks_chinese_character() {
 }
 
 // =========================================================================
-// Tests: splitTextToChunks — fallback chain with small maxUtf8Length
+// 测试: splitTextToChunks —— maxUtf8Length 很小时的逐级回退
 // =========================================================================
 
 asio::awaitable<void> test_chunks_fallback_chain() {
@@ -887,7 +887,7 @@ asio::awaitable<void> test_chunks_fallback_chain() {
 }
 
 // =========================================================================
-// Tests: splitTextToChunks — markdown with code blocks
+// 测试: splitTextToChunks —— 带代码块的 markdown
 // =========================================================================
 
 asio::awaitable<void> test_chunks_markdown_code() {
@@ -916,7 +916,7 @@ asio::awaitable<void> test_chunks_markdown_code() {
 }
 
 // =========================================================================
-// Tests: splitTextToChunks — short text across all modes
+// 测试: splitTextToChunks —— 各种模式下的短文本
 // =========================================================================
 
 asio::awaitable<void> test_chunks_short_text_all_modes() {
@@ -945,7 +945,7 @@ asio::awaitable<void> test_chunks_short_text_all_modes() {
 }
 
 // =========================================================================
-// Tests: splitTextToChunks — custom delimiters
+// 测试: splitTextToChunks —— 自定义分隔符
 // =========================================================================
 
 asio::awaitable<void> test_chunks_custom_delimiters() {
@@ -967,8 +967,7 @@ asio::awaitable<void> test_chunks_custom_delimiters() {
 }
 
 // =========================================================================
-// Tests: splitTextToChunks — very long paragraph with
-// StructuralThenCharThenFixed
+// 测试: splitTextToChunks —— 超长段落 (StructuralThenCharThenFixed)
 // =========================================================================
 
 asio::awaitable<void> test_chunks_very_long_paragraph() {
@@ -997,7 +996,7 @@ asio::awaitable<void> test_chunks_very_long_paragraph() {
 }
 
 // =========================================================================
-// Tests: splitTextToChunks — Chinese structural mode
+// 测试: splitTextToChunks —— 中文结构模式
 // =========================================================================
 
 asio::awaitable<void> test_chunks_chinese_structural() {
@@ -1018,7 +1017,7 @@ asio::awaitable<void> test_chunks_chinese_structural() {
 }
 
 // =========================================================================
-// Tests: splitTextToChunks — numbered list with structural mode
+// 测试: splitTextToChunks —— 结构模式下的有序列表
 // =========================================================================
 
 asio::awaitable<void> test_chunks_numbered_list() {
@@ -1039,7 +1038,7 @@ asio::awaitable<void> test_chunks_numbered_list() {
 }
 
 // =========================================================================
-// Tests: splitTextToChunks — mixed content with all delimiters
+// 测试: splitTextToChunks —— 含全部分隔符的混合内容
 // =========================================================================
 
 asio::awaitable<void> test_chunks_mixed_content() {
@@ -1061,7 +1060,7 @@ asio::awaitable<void> test_chunks_mixed_content() {
 }
 
 // =========================================================================
-// Tests: splitTextToChunks — whitespace only text
+// 测试: splitTextToChunks —— 只有空白字符的文本
 // =========================================================================
 
 asio::awaitable<void> test_chunks_whitespace_only() {
@@ -1075,7 +1074,7 @@ asio::awaitable<void> test_chunks_whitespace_only() {
 }
 
 // =========================================================================
-// Tests: splitByFixedLength — with overlap (sliding window)
+// 测试: splitByFixedLength —— 带重叠 (滑动窗口)
 // =========================================================================
 
 asio::awaitable<void> test_fixed_length_overlap_basic() {
@@ -1261,7 +1260,7 @@ asio::awaitable<void> test_apply_chunk_overlap_utf8() {
 }
 
 // =========================================================================
-// Tests: splitTextToChunks — with overlap
+// 测试: splitTextToChunks —— 带重叠
 // =========================================================================
 
 asio::awaitable<void> test_chunks_overlap_fixed_length() {
@@ -1530,7 +1529,7 @@ asio::awaitable<void> test_cosine_zero_vector() {
 }
 
 // =========================================================================
-// Test runner
+// 测试入口
 // =========================================================================
 
 asio::awaitable<TestResult>
@@ -1592,7 +1591,7 @@ asio::awaitable<TestResult>
     co_await run(test_delimiters_chinese);
     co_await run(test_delimiters_recursive_split);
 
-    // splitTextToChunks — various modes
+    // splitTextToChunks —— 各种模式
     co_await run(test_chunks_fixed_length);
     co_await run(test_chunks_character);
     co_await run(test_chunks_structural);
@@ -1612,7 +1611,7 @@ asio::awaitable<TestResult>
     co_await run(test_chunks_mixed_content);
     co_await run(test_chunks_whitespace_only);
 
-    // splitByFixedLength — overlap (sliding window)
+    // splitByFixedLength —— 重叠 (滑动窗口)
     co_await run(test_fixed_length_overlap_basic);
     co_await run(test_fixed_length_overlap_zero);
     co_await run(test_fixed_length_overlap_single_chunk);

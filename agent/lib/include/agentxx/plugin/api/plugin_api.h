@@ -1285,7 +1285,7 @@ typedef struct AgentxxPluginChannelSpec {
     /// 会话 id
     /// - 空 = 框架生成
     /// - 非空时 **(会话存储根, sessionId)** 在进程内必须唯一: 两个通道驱动同一个
-    ///   会话会静默互盖数据, 因此撞了直接拒
+    ///   会话会静默互盖数据, 因此有冲突就直接拒绝
     PluginxxStringView session_id;
     /// 会话标题 (可空)
     PluginxxStringView title;

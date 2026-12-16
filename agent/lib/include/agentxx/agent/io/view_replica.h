@@ -68,7 +68,7 @@ public:
     bool applyDelta(const WireDelta& delta);
 
     /// 整体替换 (完整/尾窗同步); 保留本地行 (`local_` 前缀) 并按原顺序追加在末尾
-    /// - `payload.streaming` 非空时一并灌入尾部流式项 (中途接入/重连)
+    /// - `payload.streaming` 非空时一并写入尾部流式项 (中途接入/重连)
     void reset(const WireSyncPayload& payload);
 
     /// 增量补拉: 按 id 去重后追加到尾部 (不整体替换, 不动尾部流式项)
@@ -87,7 +87,7 @@ public:
     /// 本地行 upsert (中断表单 / 瞬态提示): id 必须以 `local_` 开头
     bool upsertLocalRow(ViewMessage row);
 
-    /// 灌入同步里的直播槽 (等价于一次 stream_begin + 若干 token)
+    /// 写入同步里的直播槽 (等价于一次 stream_begin + 若干 token)
     void seedStream(const ViewMessage& streaming);
 
     /// 丢弃尾部流式项 (如轮次结束/整体重置)

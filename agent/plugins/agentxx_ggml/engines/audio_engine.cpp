@@ -23,7 +23,7 @@ namespace agentxx_ggml {
 namespace {
 
 /// audiocpp 的日志回调同样是进程级的（ggml 与引擎共用一份），处理方式和 llama 一样：
-/// 只影响日志去向，不参与模型状态，用一个互斥量保护落点即可。
+/// 只影响日志去向，不参与模型状态，用一个互斥量保护这个回调即可。
 std::mutex g_logMutex;
 LogFn      g_logSink;
 /// 上一条转发的日志是否是警告以上；用于决定连续行（CONT）是否跟着转发

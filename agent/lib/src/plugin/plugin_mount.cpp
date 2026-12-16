@@ -49,7 +49,7 @@ PluginMount::~PluginMount() {
     if (!entries_.empty()) {
         // 正常路径下 agent 关闭会先走 unmountAllAsync; 走到这里说明挂载被直接释放,
         // 插件侧没有收到 unmount 通知 (记一条便于定位)
-        XX_LOGW("插件挂载 '{}' 析构时仍有 {} 个实例未拆挂载", agentId_, entries_.size());
+        XX_LOGW("plugin mount '{}' still has {} instances mounted at destruction", agentId_, entries_.size());
     }
     // 派发器属于本挂载: 挂载销毁时从中间件链上摘掉
     // (正常路径已由拆挂载摘过一次, 这里只是兜底)
@@ -298,7 +298,7 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
         mountError
     );
     if (!ok) {
-        XX_LOGE("agent '{}' 挂载插件 `{}` 失败: {}", agentId_, inst->name, mountError);
+        XX_LOGE("agent '{}' failed to mount plugin `{}`: {}", agentId_, inst->name, mountError);
         if (auto* failed = findEntry(inst.get()); failed != nullptr) {
             revokeEntry(*failed);
             failed->mountUserData   = nullptr;
@@ -367,7 +367,7 @@ asio::awaitable<void> PluginMount::unmountOneAsync(std::shared_ptr<PluginInstanc
             unmountError
         );
         if (!ok) {
-            XX_LOGW("agent '{}' 卸载插件 `{}` 失败: {}", agentId_, inst->name, unmountError);
+            XX_LOGW("agent '{}' failed to unmount plugin `{}`: {}", agentId_, inst->name, unmountError);
         }
     }
     if (auto* live = findEntry(inst.get()); live != nullptr) {
@@ -400,7 +400,7 @@ asio::awaitable<void> PluginMount::unmountAllAsync() {
     for (auto it = snapshot.rbegin(); it != snapshot.rend(); ++it) {
         co_await unmountOneAsync(*it);
     }
-    XX_LOGI("agent '{}' 已拆全部插件挂载", agentId_);
+    XX_LOGI("agent '{}' unmounted all plugins", agentId_);
     co_return;
 }
 

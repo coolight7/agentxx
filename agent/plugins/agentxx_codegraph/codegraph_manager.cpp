@@ -728,7 +728,7 @@ static bool isDocOrDataType(std::string_view token) {
 
 /// 结果分组: 0 = 代码文件 (优先展示), 1 = 数据/文档文件 (排后)
 /// - [language] 为节点记录的语言名, 为空时按 [file_path] 的扩展名判断
-/// - 两者都无法判定时按代码文件处理 (保持原有顺序, 不额外下沉)
+/// - 两者都无法判定时按代码文件处理 (保持原有顺序, 不再往后移)
 static int resultSortGroup(std::string_view file_path, std::string_view language) {
     if (!language.empty()) {
         return isDocOrDataType(language) ? 1 : 0;

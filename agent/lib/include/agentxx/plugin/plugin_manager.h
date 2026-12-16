@@ -621,7 +621,7 @@ public:
     /// 结束一条广播 (属主/应用可结束; 失败只记日志)
     void endBroadcastValue(std::string_view id, std::string_view reasonJson);
 
-    /// 插件发布广播的入口 (表入口的落点;**遮蔽基类同名方法**以多一步转给事件中心)
+    /// 插件发布广播的入口 (表入口在这里处理;**遮蔽基类同名方法**以多一步转给事件中心)
     int publishBroadcastFrom(
         PluginInstance*  inst,
         std::string_view broadcastId,
@@ -629,7 +629,7 @@ public:
         std::string*     error
     );
 
-    /// 插件订阅广播的入口 (表入口的落点; 遮蔽基类同名方法)
+    /// 插件订阅广播的入口 (表入口在这里处理; 遮蔽基类同名方法)
     ///
     /// 只多做一件事: 应用命名空间 (`agentxx.*`) 的频道本端还没人声明时先补一条
     /// (跨端频道由另一端声明, 本进程看不到) —— 否则这种订阅会被拒。
@@ -979,7 +979,7 @@ private:
     std::vector<BusBridge> busBridges_;
     std::mutex             busBridgeMutex_;
 
-    /// 总线话题 → 广播频道 ([attachEventBus] 前缀订阅的落点)
+    /// 总线话题 → 广播频道 ([attachEventBus] 里做前缀订阅的地方)
     void mirrorBusValue(std::string_view topic, std::string_view payloadJson);
 
     /// 撤掉全部总线镜像订阅 (析构时调; 总线已销毁时是空操作)

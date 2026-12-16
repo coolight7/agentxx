@@ -385,7 +385,7 @@ std::string Discovery::buildAnnouncement(bool goodbye) const {
     const uint32_t ttl      = goodbye ? 0 : kMdnsRecordTtlSeconds;
 
     mdns::Message message;
-    message.flags = 0x8400; // response + authoritative
+    message.flags = 0x8400; // QR 位是应答标志, AA 位是权威回答标志
 
     mdns::Record ptr;
     ptr.name   = serviceName;

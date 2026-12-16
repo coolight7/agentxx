@@ -460,7 +460,7 @@ bool parsePersonas(const Json& root, ChatbotConfig& out, ConfigError& err) {
                         persona.prompt.append.emplace_back(key, value.get<std::string>());
                     } else {
                         XX_LOGW(
-                            "[{}] {}: prompt.append['{}'] 不是字符串, 已忽略",
+                            "[{}] {}: prompt.append['{}'] is not a string, ignored",
                             kLogTag,
                             where,
                             key
@@ -625,7 +625,7 @@ void applyBuiltinCommands(const Json& root, ChatbotConfig& out) {
         }
         names += command.name;
     }
-    XX_LOGW("[{}] 配置里的 commands 段已不再生效: 命令由插件内置 ({})", kLogTag, names);
+    XX_LOGW("[{}] the commands section in the config no longer takes effect: commands are built into the plugin ({})", kLogTag, names);
 }
 
 } // namespace
@@ -712,7 +712,7 @@ bool parseConfig(std::string_view argsJson, ChatbotConfig& out, ConfigError& err
         setError(err, "args", "必须是 JSON 对象");
         return false;
     }
-    // 环境变量在 args 里通常已由主程序展开, 这里再兜一次 (config 文件合并进来的值需要)
+    // 环境变量在 args 里通常已由主程序展开, 这里再展开一次 (config 文件合并进来的值需要)
     root = expandEnvInJson(root);
 
     if (!parseAccounts(root, out, err)) {
@@ -972,7 +972,7 @@ bool validateConfig(ChatbotConfig& config, int32_t maxRoots, ConfigError& err) {
         value             = std::clamp(value, low, high);
         if (before != value) {
             XX_LOGW(
-                "[{}] behavior.{} = {} 超出合法范围 [{}, {}], 已裁剪为 {}",
+                "[{}] behavior.{} = {} is outside the valid range [{}, {}], clamped to {}",
                 kLogTag,
                 name,
                 before,
@@ -987,7 +987,7 @@ bool validateConfig(ChatbotConfig& config, int32_t maxRoots, ConfigError& err) {
     clampInt(behavior.messageSplitLimit, 0, 20000, "messageSplitLimit");
     if (behavior.messageSplitLimit > 0 && behavior.messageSplitLimit < 100) {
         XX_LOGW(
-            "[{}] behavior.messageSplitLimit = {} 太小, 已提升到 100",
+            "[{}] behavior.messageSplitLimit = {} is too small, raised to 100",
             kLogTag,
             behavior.messageSplitLimit
         );
@@ -1039,14 +1039,14 @@ bool validateConfig(ChatbotConfig& config, int32_t maxRoots, ConfigError& err) {
         if (behavior.timezoneSpec.kind == TimezoneSpec::Kind::Zone
             && !timezoneNameSupported()) {
             XX_LOGW(
-                "[{}] behavior.timezone = '{}': 当前平台没有 chrono 时区库, "
-                "消息时间按系统时区显示 (要固定钟点就写 +08:00)",
+                "[{}] behavior.timezone = '{}': this platform has no chrono timezone database, "
+                "message times are shown in the system timezone (write +08:00 to pin a fixed offset)",
                 kLogTag,
                 behavior.timezone
             );
         }
         XX_LOGI(
-            "[{}] 消息时区: behavior.timezone = '{}' → {}",
+            "[{}] message timezone: behavior.timezone = '{}' -> {}",
             kLogTag,
             behavior.timezone,
             timezoneLabel(behavior.timezoneSpec, systemNowMs())

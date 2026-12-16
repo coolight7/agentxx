@@ -60,7 +60,7 @@ agentxx::agent::ModelConfig makeAntCfg(
 } // namespace
 
 // ---------------------------------------------------------------------------
-// Unit tests
+// 单元测试
 // ---------------------------------------------------------------------------
 
 void test_anthropic_factory_and_name() {
@@ -139,7 +139,7 @@ void test_convert_messages_tool_result() {
     auto [system, arr] = server::AnthropicProvider::convertMessages(msgs);
     XX_TEST_EXPECT_EQ(arr.size(), (size_t)3);
 
-    // Check tool_use block in assistant message
+    // 检查 assistant 消息里的 tool_use 块
     const auto& assistantMsg = arr[1];
     XX_TEST_EXPECT_EQ(assistantMsg["role"].get<std::string>(), "assistant");
     XX_TEST_EXPECT_TRUE(assistantMsg["content"].is_array());
@@ -183,7 +183,7 @@ void test_convert_messages_thinking_enabled() {
     XX_TEST_EXPECT_TRUE(system.empty());
     XX_TEST_EXPECT_EQ(arr.size(), (size_t)1);
 
-    // Content should be an array with thinking + text blocks
+    // content 应是包含 thinking + text 块的数组
     XX_TEST_EXPECT_TRUE(arr[0]["content"].is_array());
     XX_TEST_EXPECT_EQ(arr[0]["content"].size(), (size_t)2);
     XX_TEST_EXPECT_EQ(arr[0]["content"][0]["type"].get<std::string>(), "thinking");
@@ -200,7 +200,7 @@ void test_convert_messages_thinking_disabled() {
     XX_TEST_EXPECT_TRUE(system.empty());
     XX_TEST_EXPECT_EQ(arr.size(), (size_t)1);
 
-    // Content should be a plain string, not an array
+    // content 应是纯字符串, 不是数组
     XX_TEST_EXPECT_TRUE(arr[0]["content"].is_string());
     XX_TEST_EXPECT_EQ(arr[0]["content"].get<std::string>(), "Final answer");
 }
@@ -210,7 +210,7 @@ void test_convert_messages_thinking_default_disabled() {
         {.role = "assistant", .content = "No thinking sent", .reasoning_content = "Hidden reasoning"
         },
     };
-    auto [system, arr] = server::AnthropicProvider::convertMessages(msgs); // default false
+    auto [system, arr] = server::AnthropicProvider::convertMessages(msgs); // 默认 false
     XX_TEST_EXPECT_TRUE(arr[0]["content"].is_string());
     XX_TEST_EXPECT_EQ(arr[0]["content"].get<std::string>(), "No thinking sent");
 }
@@ -227,7 +227,7 @@ void test_convert_messages_thinking_with_tool_calls() {
     auto [system, arr] = server::AnthropicProvider::convertMessages(msgs, true);
     XX_TEST_EXPECT_EQ(arr.size(), (size_t)1);
     const auto& blocks = arr[0]["content"];
-    // order: thinking, text, tool_use
+    // 顺序为 thinking、text、tool_use
     XX_TEST_EXPECT_EQ(blocks.size(), (size_t)3);
     XX_TEST_EXPECT_EQ(blocks[0]["type"].get<std::string>(), "thinking");
     XX_TEST_EXPECT_EQ(blocks[0]["thinking"].get<std::string>(), "I need to search");
@@ -247,14 +247,14 @@ void test_convert_messages_thinking_disabled_with_tool_calls() {
     auto [system, arr] = server::AnthropicProvider::convertMessages(msgs, false);
     XX_TEST_EXPECT_EQ(arr.size(), (size_t)1);
     const auto& blocks = arr[0]["content"];
-    // Only text and tool_use, no thinking
+    // 只有 text 与 tool_use, 没有 thinking
     XX_TEST_EXPECT_EQ(blocks.size(), (size_t)2);
     XX_TEST_EXPECT_EQ(blocks[0]["type"].get<std::string>(), "text");
     XX_TEST_EXPECT_EQ(blocks[1]["type"].get<std::string>(), "tool_use");
 }
 
 void test_convert_messages_thinking_only_reasoning_no_content() {
-    // Edge case: reasoning_content present but content is empty
+    // 边界情况: 有 reasoning_content 但 content 为空
     std::vector<neograph::ChatMessage> msgs = {
         {.role = "assistant", .content = "", .reasoning_content = "Just thinking"},
     };
@@ -266,7 +266,7 @@ void test_convert_messages_thinking_only_reasoning_no_content() {
 }
 
 void test_convert_messages_thinking_user_no_effect() {
-    // User messages with reasoning_content should not be affected
+    // 带 reasoning_content 的用户消息不应受影响
     std::vector<neograph::ChatMessage> msgs = {
         {.role = "user", .content = "Hello", .reasoning_content = "User thinking"},
     };
@@ -386,7 +386,7 @@ void test_parse_response_usage() {
 }
 
 // ---------------------------------------------------------------------------
-// Mock server
+// mock 服务器
 // ---------------------------------------------------------------------------
 
 enum class AnthropicMockMode {
@@ -466,7 +466,7 @@ public:
 std::unique_ptr<MockAnthropicServer> startAnthropicMockServer(uint16_t& outPort) {
     auto mock = std::make_unique<MockAnthropicServer>();
 
-    // Default streaming chunks
+    // 默认的流式分片
     mock->sseChunks = {
         MockAnthropicServer::sseEvent(
             "message_start",
@@ -503,7 +503,7 @@ std::unique_ptr<MockAnthropicServer> startAnthropicMockServer(uint16_t& outPort)
                    )](HttpServer::Request& req, HttpServer::Response& resp, std::string_view
                   ) -> asio::awaitable<void> {
         mock->lastRequestBody = req.body();
-        // Capture headers for verification
+        // 保存请求头以便校验
         std::string headers;
         for (const auto& field : req) {
             headers += std::string(field.name_string()) + ": " + std::string(field.value()) + "\n";
@@ -614,7 +614,7 @@ std::unique_ptr<MockAnthropicServer> startAnthropicMockServer(uint16_t& outPort)
 }
 
 // ---------------------------------------------------------------------------
-// Integration tests
+// 集成测试
 // ---------------------------------------------------------------------------
 
 asio::awaitable<void> test_non_streaming_completion(MockAnthropicServer& mock, uint16_t port) {
@@ -1126,15 +1126,15 @@ asio::awaitable<void> test_request_body_format(MockAnthropicServer& mock, uint16
         co_await provider->invoke(params, nullptr);
         auto sent = utilxx_base::Json::parse(mock.lastRequestBody);
 
-        // System should be top-level
+        // system 应在顶层
         XX_TEST_EXPECT_TRUE(sent.contains("system"));
         XX_TEST_EXPECT_EQ(sent["system"].get<std::string>(), "Be helpful.");
 
-        // Messages should not contain system
+        // messages 里不应包含 system
         XX_TEST_EXPECT_EQ(sent["messages"].size(), (size_t)1);
         XX_TEST_EXPECT_EQ(sent["messages"][0]["role"].get<std::string>(), "user");
 
-        // Tools should use input_schema
+        // tools 应使用 input_schema
         XX_TEST_EXPECT_TRUE(sent.contains("tools"));
         XX_TEST_EXPECT_TRUE(sent["tools"][0].contains("input_schema"));
         XX_TEST_EXPECT_FALSE(sent["tools"][0].contains("parameters"));
@@ -1169,7 +1169,7 @@ asio::awaitable<void> test_sendthinking_in_request_body(MockAnthropicServer& moc
         co_await provider->invoke(params, nullptr);
         auto sent = utilxx_base::Json::parse(mock.lastRequestBody);
 
-        // First message should have thinking content block
+        // 第一条消息应带 thinking 内容块
         XX_TEST_EXPECT_TRUE(sent["messages"][0]["content"].is_array());
         XX_TEST_EXPECT_EQ(sent["messages"][0]["content"].size(), (size_t)2);
         XX_TEST_EXPECT_EQ(sent["messages"][0]["content"][0]["type"].get<std::string>(), "thinking");
@@ -1192,7 +1192,7 @@ asio::awaitable<void> test_streaming_completion(MockAnthropicServer& mock, uint1
     std::string baseUrl = "http://127.0.0.1:" + std::to_string(port);
     mock.mode           = AnthropicMockMode::Streaming;
 
-    // Reset to default streaming chunks
+    // 重置为默认的流式分片
     mock.sseChunks = {
         MockAnthropicServer::sseEvent(
             "message_start",
@@ -1307,8 +1307,8 @@ asio::awaitable<void> test_streaming_thinking(MockAnthropicServer& mock, uint16_
         auto result = co_await provider->invoke(params, onChunk);
         XX_TEST_EXPECT_EQ(result.message.content, "The answer is 42.");
         XX_TEST_EXPECT_EQ(result.message.reasoning_content, "Let me think carefully...");
-        // StreamCallback only receives content tokens; thinking is in
-        // reasoning_content
+        // StreamCallback 只收到正文分片; thinking 在
+        // reasoning_content 里
         XX_TEST_EXPECT_EQ(accumulated, "The answer is 42.");
     } catch (const std::exception& e) {
         XX_TEST_FAILED++;
@@ -1644,7 +1644,7 @@ asio::awaitable<void> test_thinking_callback_separation(MockAnthropicServer& moc
         neograph::ChatMessage{.role = "user", .content = "Separation test"}
     };
 
-    // Set thinking callback to separate thinking from content
+    // 设置 thinking 回调, 把 thinking 与正文分开
     std::string thinkingAccum;
     std::string contentAccum;
 
@@ -1664,7 +1664,7 @@ asio::awaitable<void> test_thinking_callback_separation(MockAnthropicServer& moc
         );
         XX_TEST_EXPECT_EQ(result.message.content, "Answer");
         XX_TEST_EXPECT_EQ(result.message.reasoning_content, "Deep thought");
-        // With thinking_callback set, on_chunk should only get content
+        // 设置了 thinking_callback 后, on_chunk 只应拿到正文
         XX_TEST_EXPECT_EQ(contentAccum, "Answer");
         XX_TEST_EXPECT_EQ(thinkingAccum, "Deep thought");
     } catch (const std::exception& e) {
@@ -1674,7 +1674,7 @@ asio::awaitable<void> test_thinking_callback_separation(MockAnthropicServer& moc
 }
 
 // ---------------------------------------------------------------------------
-// True streaming verification — server sends chunks with delays
+// 真实流式校验 —— 服务器分片并带延迟发送
 // ---------------------------------------------------------------------------
 
 static std::string antChunkFrame(const std::string& data) {
@@ -1855,7 +1855,7 @@ void test_anthropic_true_streaming_incremental() {
 }
 
 // ---------------------------------------------------------------------------
-// Timeout tests — connect, send, read
+// 超时测试 —— 连接、发送、读取
 // ---------------------------------------------------------------------------
 
 class AnthropicStallServer {
@@ -2136,7 +2136,7 @@ void test_anthropic_send_timeout_calculation() {
 }
 
 // ---------------------------------------------------------------------------
-// Test runner
+// 测试入口
 // ---------------------------------------------------------------------------
 
 /// 直接单测 SSE 解析: 多 data: 行拼接 / 冒号后无空格 / 末尾无 "\n\n" 的事件
@@ -2290,7 +2290,7 @@ void test_convert_messages_thinking_signature_roundtrip() {
 
 /// 多模态消息: 图片/音频/视频附件应转换为 image/audio/video 内容块
 /// - data URL → base64 source (自动推导 media_type)
-/// - HTTP URL → url source
+/// - HTTP URL → url 来源
 void test_convert_messages_multimodal() {
     std::vector<neograph::ChatMessage> msgs = {
         {.role       = "user",
@@ -2306,27 +2306,27 @@ void test_convert_messages_multimodal() {
     XX_TEST_EXPECT_TRUE(arr[0]["content"].is_array());
 
     const auto& blocks = arr[0]["content"];
-    // text + image + audio + video x2
+    // 文本 + 图片 + 音频 + 视频 x2
     XX_TEST_EXPECT_EQ(blocks.size(), (size_t)5);
 
     // text
     XX_TEST_EXPECT_EQ(blocks[0]["type"].get<std::string>(), "text");
     XX_TEST_EXPECT_EQ(blocks[0]["text"].get<std::string>(), "看看这个视频");
-    // image (HTTP URL → url source)
+    // image (HTTP URL → url 来源)
     XX_TEST_EXPECT_EQ(blocks[1]["type"].get<std::string>(), "image");
     XX_TEST_EXPECT_EQ(blocks[1]["source"]["type"].get<std::string>(), "url");
     XX_TEST_EXPECT_EQ(blocks[1]["source"]["url"].get<std::string>(), "https://example.com/a.png");
-    // audio (data URL → base64 source)
+    // audio (data URL → base64 来源)
     XX_TEST_EXPECT_EQ(blocks[2]["type"].get<std::string>(), "audio");
     XX_TEST_EXPECT_EQ(blocks[2]["source"]["type"].get<std::string>(), "base64");
     XX_TEST_EXPECT_EQ(blocks[2]["source"]["media_type"].get<std::string>(), "audio/wav");
     XX_TEST_EXPECT_EQ(blocks[2]["source"]["data"].get<std::string>(), "UklGRg==");
-    // video (data URL → base64 source)
+    // video (data URL → base64 来源)
     XX_TEST_EXPECT_EQ(blocks[3]["type"].get<std::string>(), "video");
     XX_TEST_EXPECT_EQ(blocks[3]["source"]["type"].get<std::string>(), "base64");
     XX_TEST_EXPECT_EQ(blocks[3]["source"]["media_type"].get<std::string>(), "video/mp4");
     XX_TEST_EXPECT_EQ(blocks[3]["source"]["data"].get<std::string>(), "AAAA");
-    // video (HTTP URL → url source)
+    // video (HTTP URL → url 来源)
     XX_TEST_EXPECT_EQ(blocks[4]["type"].get<std::string>(), "video");
     XX_TEST_EXPECT_EQ(blocks[4]["source"]["type"].get<std::string>(), "url");
     XX_TEST_EXPECT_EQ(blocks[4]["source"]["url"].get<std::string>(), "https://example.com/b.mp4");
@@ -2617,7 +2617,7 @@ asio::awaitable<TestResult> run_anthropic_provider_tests() {
     g_anthropic_passed = 0;
     g_anthropic_failed = 0;
 
-    // Unit tests
+    // 单元测试
     test_anthropic_factory_and_name();
     test_anthropic_config_defaults();
     test_convert_messages_basic();
@@ -2650,7 +2650,7 @@ asio::awaitable<TestResult> run_anthropic_provider_tests() {
     test_anthropic_sse_message_stop_flag();
     test_anthropic_ping_is_not_output();
 
-    // Integration tests
+    // 集成测试
     uint16_t port = 0;
     auto     mock = startAnthropicMockServer(port);
     if (!mock || port == 0) {
@@ -2683,10 +2683,10 @@ asio::awaitable<TestResult> run_anthropic_provider_tests() {
     co_await test_sendthinking_in_request_body(*mock, port);
     co_await test_thinking_callback_separation(*mock, port);
 
-    // True streaming incremental verification
+    // 真实流式的增量校验
     test_anthropic_true_streaming_incremental();
 
-    // Timeout tests
+    // 超时测试
     test_anthropic_send_timeout_calculation();
     test_anthropic_connect_timeout();
     test_anthropic_read_timeout_streaming();

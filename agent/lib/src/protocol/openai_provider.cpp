@@ -1298,7 +1298,7 @@ asio::awaitable<neograph::ChatCompletion>
         }
     }
 
-    // Responses API usage: input_tokens / output_tokens / total_tokens
+    // Responses API 的用量字段: input_tokens / output_tokens / total_tokens
     // (兼容部分网关沿用 Chat Completions 的 prompt_tokens/completion_tokens 命名)
     if (respJson.contains("usage") && respJson["usage"].is_object()) {
         parseUsage(respJson["usage"], completion);
@@ -2656,7 +2656,7 @@ void OpenAIProvider::extractToolCalls(
         return;
     }
 
-    /// Phase 1: Extract from ```json code fences
+    /// 阶段 1: 从 ```json 代码块里提取
     while (pos < content.size()) {
         auto fenceStart = content.find("```json", pos);
         if (fenceStart == std::string::npos) {
@@ -2686,7 +2686,7 @@ void OpenAIProvider::extractToolCalls(
         cleaned += content.substr(pos);
     }
 
-    /// Phase 2: If nothing found from code fences, try the last JSON object in content
+    /// 阶段 2: 代码块里没找到时, 尝试取正文里最后一个 JSON 对象
     if (numFound == 0) {
         auto lastBrace = cleaned.rfind('}');
         if (lastBrace != std::string::npos && lastBrace > 0) {

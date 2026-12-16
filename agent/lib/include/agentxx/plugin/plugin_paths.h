@@ -10,7 +10,7 @@ namespace plugin {
 ///
 /// 目录布局 (都相对主程序的数据根 `data_dir`):
 /// - `{data_dir}/plugins/data/{插件 id}/` 插件自己的持久化 (缓存 / 索引 / 下载 / 媒体)
-/// - `{data_dir}/plugins/installed/`      以后"安装式插件"的落点 (预留, 当前没有写入方)
+/// - `{data_dir}/plugins/installed/`      以后"安装式插件"的存放目录 (预留, 当前没有写入方)
 ///
 /// 约定:
 /// - `data_dir` 为空 (主程序没配持久化) 时一律返回空串: 插件据此降级为不写入磁盘,

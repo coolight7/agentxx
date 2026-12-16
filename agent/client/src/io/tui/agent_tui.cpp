@@ -758,9 +758,9 @@ void TUIClientAgentIO::start() {
                 // 日志限频: 首次 + 每 100 次记一条 (脚本里反复 chcp 时不刷屏)
                 if (consoleStateRepairCount_++ % 100 == 0) {
                     XX_LOGW(
-                        "[tui] 控制台状态被外部改动 (输出代码页={}, 改写了控制台模式={}), "
-                        "已恢复 UTF-8 并重绘画面; 子进程继承控制台时 chcp 等会改掉共享状态 "
-                        "(累计 {} 次)",
+                        "[tui] console state was changed by another process (output code page={}, console mode rewritten={}), "
+                        "restored UTF-8 and redrew the screen; a child process inheriting the console can change the shared state "
+                        "(total {} times)",
                         consoleFix.previousOutputCodePage,
                         consoleFix.modeRepaired,
                         consoleStateRepairCount_
@@ -2603,7 +2603,7 @@ bool TUIClientAgentIO::hasUiAnimation() const {
 
 void TUIClientAgentIO::startUpdateCheck() {
     if (!TUISettings::instance().checkUpdateOnStartup()) {
-        XX_LOGD("[tui] update check disabled by settings (启动时检查更新: 关)");
+        XX_LOGD("[tui] update check disabled by settings (check on startup: off)");
         return;
     }
     auto weak = weak_from_this();
@@ -3087,7 +3087,7 @@ void TUIClientAgentIO::onSync(const agentxx::agent::WireSyncPayload& payload) {
             }
 
             // 展示历史: 整体替换为服务端快照 (本地行 local_ 保留),
-            // 中途接入时 payload.streaming 灌成尾部流式项
+            // 中途接入时 payload.streaming 写入尾部流式项
             st->replica.reset(payload);
             // 用户消息按正文长短定初始折叠状态 (同步重建的行视为新创建; 本地行跳过)
             foldLongUserMessages(st->replica.rows(), 0, st->replica.rows().size());

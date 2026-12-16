@@ -116,7 +116,7 @@ std::optional<MediaPrepareRequest> Codec<MediaPrepareRequest>::fromJson(std::str
             return req;
         },
         [](std::string errmsg) -> std::optional<MediaPrepareRequest> {
-            XX_LOGW("功能埋点: 附件准备请求解码失败: {}", errmsg);
+            XX_LOGW("feature point: attachment prepare request decode failed: {}", errmsg);
             return std::nullopt;
         }
     );
@@ -163,7 +163,7 @@ std::optional<MediaPrepareValue> Codec<MediaPrepareValue>::fromJson(std::string_
             return value;
         },
         [](std::string errmsg) -> std::optional<MediaPrepareValue> {
-            XX_LOGW("功能埋点: 附件准备结果解码失败: {}", errmsg);
+            XX_LOGW("feature point: attachment prepare result decode failed: {}", errmsg);
             return std::nullopt;
         }
     );
@@ -204,7 +204,7 @@ std::optional<MediaDetectRequest> Codec<MediaDetectRequest>::fromJson(std::strin
             return req;
         },
         [](std::string errmsg) -> std::optional<MediaDetectRequest> {
-            XX_LOGW("功能埋点: 附件识别请求解码失败: {}", errmsg);
+            XX_LOGW("feature point: attachment detect request decode failed: {}", errmsg);
             return std::nullopt;
         }
     );
@@ -253,7 +253,7 @@ std::optional<MediaDetectValue> Codec<MediaDetectValue>::fromJson(std::string_vi
             return value;
         },
         [](std::string errmsg) -> std::optional<MediaDetectValue> {
-            XX_LOGW("功能埋点: 附件识别结果解码失败: {}", errmsg);
+            XX_LOGW("feature point: attachment detect result decode failed: {}", errmsg);
             return std::nullopt;
         }
     );

@@ -214,7 +214,7 @@ std::string quoteWindowsArgument(std::string_view arg) {
 } // namespace
 
 // ---------------------------------------------------------------------------
-// StdioTransport — platform-specific subprocess transport state (PIMPL)
+// StdioTransport —— 各平台子进程传输状态 (PIMPL)
 // ---------------------------------------------------------------------------
 
 struct McpClient::StdioTransport {
@@ -792,7 +792,7 @@ asio::awaitable<std::expected<McpClient::InitializeResult, std::string>> McpClie
         negotiatedVersion_ = config_.protocolVersion;
     }
 
-    // ---- Legacy initialize handshake ----
+    // ---- 旧版 initialize 握手 ----
     json clientInfo;
     clientInfo["name"]    = config_.clientName;
     clientInfo["version"] = config_.clientVersion;

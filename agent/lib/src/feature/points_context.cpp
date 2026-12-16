@@ -144,7 +144,7 @@ std::optional<CountTokensRequest> Codec<CountTokensRequest>::fromJson(std::strin
             return req;
         },
         [](std::string errmsg) -> std::optional<CountTokensRequest> {
-            XX_LOGW("功能埋点: Token 估算请求解码失败: {}", errmsg);
+            XX_LOGW("feature point: token count request decode failed: {}", errmsg);
             return std::nullopt;
         }
     );
@@ -165,7 +165,7 @@ std::optional<CountTokensValue> Codec<CountTokensValue>::fromJson(std::string_vi
             return value;
         },
         [](std::string errmsg) -> std::optional<CountTokensValue> {
-            XX_LOGW("功能埋点: Token 估算结果解码失败: {}", errmsg);
+            XX_LOGW("feature point: token count result decode failed: {}", errmsg);
             return std::nullopt;
         }
     );
@@ -213,7 +213,7 @@ std::optional<SummarizeRequest> Codec<SummarizeRequest>::fromJson(std::string_vi
             return req;
         },
         [](std::string errmsg) -> std::optional<SummarizeRequest> {
-            XX_LOGW("功能埋点: 上下文压缩请求解码失败: {}", errmsg);
+            XX_LOGW("feature point: context summarization request decode failed: {}", errmsg);
             return std::nullopt;
         }
     );
@@ -239,7 +239,7 @@ std::optional<SummarizeValue> Codec<SummarizeValue>::fromJson(std::string_view t
             return value;
         },
         [](std::string errmsg) -> std::optional<SummarizeValue> {
-            XX_LOGW("功能埋点: 上下文压缩结果解码失败: {}", errmsg);
+            XX_LOGW("feature point: context summarization result decode failed: {}", errmsg);
             return std::nullopt;
         }
     );
