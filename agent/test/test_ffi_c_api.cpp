@@ -923,7 +923,7 @@ void testLifecycleAndConversation() {
     // 停止: 受理即返回, 收尾完成后 EVT_STOPPED 是最后一个事件
     // 具名入口: 与同名 op 走同一份实现 (结构体入参)
     {
-        XX_TEST_EXPECT_EQ(agentxx_ffi_api_version(), int32_t{6});
+        XX_TEST_EXPECT_EQ(agentxx_ffi_api_version(), int32_t{7});
 
         // ---- cli.exec ----
         AgentxxFFICliRequest cli{};
@@ -1750,6 +1750,8 @@ void testCapabilities() {
                  "context.view_page",
                  "hosttool.register",
                  "language.get",
+                 "client_ui.activate",
+                 "client_ui.registrations",
              }) {
             XX_TEST_EXPECT_TRUE(caps.find(std::string("\"") + op + "\"") != std::string::npos);
         }
@@ -2418,8 +2420,343 @@ void testClientUiValidation() {
     agentxx_ffi_string_free(&out);
     agentxx_ffi_string_free(&log);
 
+    // ---- 按插槽的内容通道 (提交 + 应答): 入参校验 ----
+    // 结构性入参错 / 语法错在受理前就拒掉 (不写 out_req_id, 不发应答);
+    // 合法入参在未启动的句柄上回 ERR_STATE
+    {
+        uint64_t reqId = 0;
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_activate(client.a, nullptr, &reqId, &log),
+            AGENTXX_FFI_ERR_INVALID
+        );
+        agentxx_ffi_string_free(&log);
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_activate(nullptr, nullptr, &reqId, &log),
+            AGENTXX_FFI_ERR_INVALID
+        );
+        agentxx_ffi_string_free(&log);
+
+        AgentxxClientUiActivate activateReq{};
+        activateReq.struct_size = 1; // 少于 sizeof → 拒
+        activateReq.slot        = agentxx_string_view_cstr("agentxx.client.panel");
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_activate(client.a, &activateReq, &reqId, &log),
+            AGENTXX_FFI_ERR_INVALID
+        );
+        agentxx_ffi_string_free(&log);
+
+        activateReq.struct_size = sizeof(activateReq);
+        activateReq.slot        = emptySv;
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_activate(client.a, &activateReq, &reqId, &log),
+            AGENTXX_FFI_ERR_INVALID
+        );
+        agentxx_ffi_string_free(&log);
+
+        activateReq.slot      = agentxx_string_view_cstr("agentxx.client.panel");
+        activateReq.args_json = agentxx_string_view_cstr("[1]");
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_activate(client.a, &activateReq, &reqId, &log),
+            AGENTXX_FFI_ERR_INVALID
+        );
+        agentxx_ffi_string_free(&log);
+        activateReq.args_json = agentxx_string_view_cstr("{bad");
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_activate(client.a, &activateReq, &reqId, &log),
+            AGENTXX_FFI_ERR_JSON
+        );
+        agentxx_ffi_string_free(&log);
+        activateReq.args_json   = emptySv;
+        activateReq.values_json = agentxx_string_view_cstr("7");
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_activate(client.a, &activateReq, &reqId, &log),
+            AGENTXX_FFI_ERR_INVALID
+        );
+        agentxx_ffi_string_free(&log);
+        activateReq.values_json = emptySv;
+        activateReq.ids_json    = agentxx_string_view_cstr("{\"a\":1}");
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_activate(client.a, &activateReq, &reqId, &log),
+            AGENTXX_FFI_ERR_INVALID
+        );
+        agentxx_ffi_string_free(&log);
+        activateReq.ids_json = agentxx_string_view_cstr("[\"ok\",1]");
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_activate(client.a, &activateReq, &reqId, &log),
+            AGENTXX_FFI_ERR_INVALID
+        );
+        agentxx_ffi_string_free(&log);
+        activateReq.ids_json = emptySv;
+        activateReq.parent   = -1;
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_activate(client.a, &activateReq, &reqId, &log),
+            AGENTXX_FFI_ERR_INVALID
+        );
+        agentxx_ffi_string_free(&log);
+        activateReq.parent = 0;
+        // 合法入参: 未启动的句柄回状态错误, 不写 reqId
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_activate(client.a, &activateReq, &reqId, &log),
+            AGENTXX_FFI_ERR_STATE
+        );
+        XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+        agentxx_ffi_string_free(&log);
+
+        // 取消激活: 句柄必须 > 0
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_deactivate(client.a, 0, &reqId, &log),
+            AGENTXX_FFI_ERR_INVALID
+        );
+        agentxx_ffi_string_free(&log);
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_deactivate(client.a, -3, &reqId, &log),
+            AGENTXX_FFI_ERR_INVALID
+        );
+        agentxx_ffi_string_free(&log);
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_deactivate(client.a, 1, &reqId, &log),
+            AGENTXX_FFI_ERR_STATE
+        );
+        agentxx_ffi_string_free(&log);
+
+        // 改作用域: 结构体 / 句柄 / JSON 形状都校验
+        AgentxxClientUiScopeUpdate scopeReq{};
+        scopeReq.struct_size = sizeof(scopeReq);
+        scopeReq.handle      = 1;
+        scopeReq.args_json   = agentxx_string_view_cstr("[]");
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_update_scope(client.a, &scopeReq, &reqId, &log),
+            AGENTXX_FFI_ERR_INVALID
+        );
+        agentxx_ffi_string_free(&log);
+        scopeReq.args_json = emptySv;
+        scopeReq.handle    = 0;
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_update_scope(client.a, &scopeReq, &reqId, &log),
+            AGENTXX_FFI_ERR_INVALID
+        );
+        agentxx_ffi_string_free(&log);
+        scopeReq.handle = 1;
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_update_scope(client.a, &scopeReq, &reqId, &log),
+            AGENTXX_FFI_ERR_STATE
+        );
+        agentxx_ffi_string_free(&log);
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_update_scope(client.a, nullptr, &reqId, &log),
+            AGENTXX_FFI_ERR_INVALID
+        );
+        agentxx_ffi_string_free(&log);
+
+        // 选中 / 路由 / 注册候选: 空插槽不能当正常请求
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_set_selected(client.a, &emptySv, nullptr, &reqId, &log),
+            AGENTXX_FFI_ERR_INVALID
+        );
+        agentxx_ffi_string_free(&log);
+        auto panelSlot = agentxx_string_view_cstr("agentxx.client.panel");
+        auto itemId    = agentxx_string_view_cstr("plugin.example.board");
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_set_selected(client.a, &panelSlot, &itemId, &reqId, &log),
+            AGENTXX_FFI_ERR_STATE
+        );
+        agentxx_ffi_string_free(&log);
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_set_route(client.a, &emptySv, nullptr, &reqId, &log),
+            AGENTXX_FFI_ERR_INVALID
+        );
+        agentxx_ffi_string_free(&log);
+        auto routeText = agentxx_string_view_cstr("/songs");
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_set_route(client.a, &panelSlot, &routeText, &reqId, &log),
+            AGENTXX_FFI_ERR_STATE
+        );
+        agentxx_ffi_string_free(&log);
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_registrations(client.a, &emptySv, &reqId, &log),
+            AGENTXX_FFI_ERR_INVALID
+        );
+        agentxx_ffi_string_free(&log);
+        XX_TEST_EXPECT_EQ(
+            agentxx_ffi_client_ui_registrations(client.a, &panelSlot, &reqId, &log),
+            AGENTXX_FFI_ERR_STATE
+        );
+        agentxx_ffi_string_free(&log);
+    }
+
     // 未 start 的句柄可以销毁 (Created 状态)
     XX_TEST_EXPECT_EQ(client.destroy(), AGENTXX_FFI_OK);
+
+    // ---- 按插槽的内容通道: 启动后合法入参经 EVT_RESULT 回空结果 ----
+    // (未启用客户端插件: 与同步导出函数的约定一致, 不按错误处理)
+    {
+        FfiMockLLM mock;
+        uint16_t   port = 0;
+        XX_TEST_EXPECT_TRUE(mock.start(port));
+        FfiTestClient started;
+        XX_TEST_EXPECT_TRUE(ffiCreate(started, configJson.c_str(), mock.modelJson()));
+        XX_TEST_EXPECT_EQ(started.start(), AGENTXX_FFI_OK);
+        XX_TEST_EXPECT_TRUE(started.ready());
+
+        // op 形式
+        {
+            auto reply = started.call(
+                "client_ui.activate",
+                utilxx_base::Json{{"slot", "agentxx.client.panel"}}
+            );
+            XX_TEST_EXPECT_TRUE(reply.ok);
+            XX_TEST_EXPECT_EQ(reply.result.value("handle", int64_t{1}), int64_t{0});
+            XX_TEST_EXPECT_FALSE(reply.result.value("valid", true));
+            XX_TEST_EXPECT_EQ(
+                reply.result.value("items", utilxx_base::Json::array()).size(),
+                size_t{0}
+            );
+        }
+        {
+            auto reply = started.call("client_ui.deactivate", utilxx_base::Json{{"handle", 5}});
+            XX_TEST_EXPECT_TRUE(reply.ok);
+            XX_TEST_EXPECT_EQ(reply.result.value("slot", std::string{"x"}), std::string{});
+        }
+        {
+            auto reply = started.call("client_ui.update_scope", utilxx_base::Json{{"handle", 5}});
+            XX_TEST_EXPECT_TRUE(reply.ok);
+            XX_TEST_EXPECT_FALSE(reply.result.value("valid", true));
+        }
+        {
+            auto reply = started.call(
+                "client_ui.set_selected",
+                utilxx_base::Json{{"slot", "agentxx.client.panel"}, {"itemId", "a"}}
+            );
+            XX_TEST_EXPECT_TRUE(reply.ok);
+            XX_TEST_EXPECT_EQ(reply.result.value("selected", std::string{}), std::string{"a"});
+        }
+        {
+            auto reply = started.call(
+                "client_ui.set_route",
+                utilxx_base::Json{{"slot", "agentxx.client.panel"}, {"route", "/p"}}
+            );
+            XX_TEST_EXPECT_TRUE(reply.ok);
+            XX_TEST_EXPECT_EQ(reply.result.value("route", std::string{}), std::string{"/p"});
+        }
+        {
+            auto reply = started.call(
+                "client_ui.registrations",
+                utilxx_base::Json{{"slot", "agentxx.client.panel"}}
+            );
+            XX_TEST_EXPECT_TRUE(reply.ok);
+            XX_TEST_EXPECT_EQ(reply.result.value("slot", std::string{}), std::string{"agentxx.client.panel"});
+            XX_TEST_EXPECT_EQ(
+                reply.result.value("items", utilxx_base::Json::array()).size(),
+                size_t{0}
+            );
+        }
+        // op 自己的参数校验 (缺 slot / 类型不对 / 句柄非正)
+        {
+            uint64_t reqId = 0;
+            XX_TEST_EXPECT_EQ(
+                started.submit(R"({"op":"client_ui.activate","args":{}})", reqId),
+                AGENTXX_FFI_ERR_INVALID
+            );
+            XX_TEST_EXPECT_EQ(reqId, uint64_t{0});
+            XX_TEST_EXPECT_EQ(
+                started.submit(
+                    R"({"op":"client_ui.activate","args":{"slot":"agentxx.client.panel","args":[]}})",
+                    reqId
+                ),
+                AGENTXX_FFI_ERR_INVALID
+            );
+            XX_TEST_EXPECT_EQ(
+                started.submit(
+                    R"({"op":"client_ui.activate","args":{"slot":"agentxx.client.panel","parent":-1}})",
+                    reqId
+                ),
+                AGENTXX_FFI_ERR_INVALID
+            );
+            XX_TEST_EXPECT_EQ(
+                started.submit(R"({"op":"client_ui.deactivate","args":{"handle":0}})", reqId),
+                AGENTXX_FFI_ERR_INVALID
+            );
+            XX_TEST_EXPECT_EQ(
+                started.submit(
+                    R"({"op":"client_ui.update_scope","args":{"handle":1,"values":"x"}})",
+                    reqId
+                ),
+                AGENTXX_FFI_ERR_INVALID
+            );
+            XX_TEST_EXPECT_EQ(
+                started.submit(R"({"op":"client_ui.set_selected","args":{}})", reqId),
+                AGENTXX_FFI_ERR_INVALID
+            );
+            XX_TEST_EXPECT_EQ(
+                started.submit(R"({"op":"client_ui.registrations","args":{"slot":""}})", reqId),
+                AGENTXX_FFI_ERR_INVALID
+            );
+        }
+        // 具名函数与同名 op 走同一份实现: 合法入参回 OK + reqId, 应答经 EVT_RESULT
+        {
+            AgentxxClientUiActivate request{};
+            request.struct_size = sizeof(request);
+            request.slot        = agentxx_string_view_cstr("agentxx.client.panel");
+            request.ids_json    = agentxx_string_view_cstr(R"(["plugin.example.board"])");
+            request.args_json   = agentxx_string_view_cstr(R"({"page":1})");
+            uint64_t reqId      = 0;
+            XX_TEST_EXPECT_EQ(
+                agentxx_ffi_client_ui_activate(started.a, &request, &reqId, &log),
+                AGENTXX_FFI_OK
+            );
+            XX_TEST_EXPECT_TRUE(reqId != 0);
+            agentxx_ffi_string_free(&log);
+            auto reply = started.waitFor(reqId, 10000);
+            XX_TEST_EXPECT_TRUE(reply.ok);
+            XX_TEST_EXPECT_EQ(reply.result.value("handle", int64_t{1}), int64_t{0});
+            XX_TEST_EXPECT_FALSE(reply.result.value("valid", true));
+        }
+        {
+            AgentxxClientUiScopeUpdate request{};
+            request.struct_size = sizeof(request);
+            request.handle      = 1;
+            request.values_json = agentxx_string_view_cstr(R"({"n":2})");
+            uint64_t reqId      = 0;
+            XX_TEST_EXPECT_EQ(
+                agentxx_ffi_client_ui_update_scope(started.a, &request, &reqId, &log),
+                AGENTXX_FFI_OK
+            );
+            XX_TEST_EXPECT_TRUE(reqId != 0);
+            agentxx_ffi_string_free(&log);
+            auto reply = started.waitFor(reqId, 10000);
+            XX_TEST_EXPECT_TRUE(reply.ok);
+            XX_TEST_EXPECT_FALSE(reply.result.value("valid", true));
+        }
+        {
+            auto slotSv = agentxx_string_view_cstr("agentxx.client.panel");
+            uint64_t reqId = 0;
+            XX_TEST_EXPECT_EQ(
+                agentxx_ffi_client_ui_deactivate(started.a, 7, &reqId, &log),
+                AGENTXX_FFI_OK
+            );
+            XX_TEST_EXPECT_TRUE(reqId != 0);
+            agentxx_ffi_string_free(&log);
+            XX_TEST_EXPECT_TRUE(started.waitFor(reqId, 10000).ok);
+            reqId = 0;
+            XX_TEST_EXPECT_EQ(
+                agentxx_ffi_client_ui_registrations(started.a, &slotSv, &reqId, &log),
+                AGENTXX_FFI_OK
+            );
+            XX_TEST_EXPECT_TRUE(reqId != 0);
+            agentxx_ffi_string_free(&log);
+            auto reply = started.waitFor(reqId, 10000);
+            XX_TEST_EXPECT_TRUE(reply.ok);
+            XX_TEST_EXPECT_EQ(
+                reply.result.value("items", utilxx_base::Json::array()).size(),
+                size_t{0}
+            );
+        }
+
+        XX_TEST_EXPECT_EQ(started.stop(), AGENTXX_FFI_OK);
+        XX_TEST_EXPECT_TRUE(started.waitStopped(30000));
+        XX_TEST_EXPECT_EQ(started.destroy(), AGENTXX_FFI_OK);
+        mock.stop();
+    }
 
     std::error_code cleanupEc;
     fs::remove_all(tmpDir, cleanupEc);

@@ -535,6 +535,14 @@ public:
         lastContentId_   = shortId;
     }
 
+    /// 激活中的插槽有条目变化 (FFI 界面用: 增量推送)
+    void onSlotChanged(const utilxx_base::Json& delta) override {
+        std::lock_guard<std::mutex> lock(m_);
+        ++slotChanged_;
+        lastSlotDelta_ = delta.dump();
+        slotDeltas_.push_back(lastSlotDelta_);
+    }
+
     void onToast(const std::string& text, int level) override {
         std::lock_guard<std::mutex> lock(m_);
         ++toastCount_;
@@ -681,6 +689,24 @@ public:
         return contentRemoved_;
     }
 
+    /// 插槽增量推送的次数
+    int slotChangedCount() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return slotChanged_;
+    }
+
+    /// 最后一次插槽增量的内容 (JSON 文本)
+    std::string lastSlotDelta() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return lastSlotDelta_;
+    }
+
+    /// 全部插槽增量 (按到达顺序)
+    std::vector<std::string> slotDeltas() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return slotDeltas_;
+    }
+
     int toastCount() const {
         std::lock_guard<std::mutex> lock(m_);
         return toastCount_;
@@ -784,6 +810,9 @@ private:
     int                contentRegistered_ = 0;
     int                contentUpdated_    = 0;
     int                contentRemoved_    = 0;
+    int                slotChanged_       = 0;
+    std::string        lastSlotDelta_;
+    std::vector<std::string> slotDeltas_;
     std::string        lastContentSlot_;
     std::string        lastContentId_;
     int                toastCount_            = 0;
@@ -816,6 +845,33 @@ private:
     std::string        lastOverlayUpdatePlugin_;
     std::string        lastOverlayUpdatePayload_;
     uint64_t           lastOverlayUpdateRev_ = 0;
+};
+
+/// 一次插槽操作 (激活 / 作用域 / 候选 ...) 的回调结果
+///
+/// 操作在 client io 线程上执行, 回调可能晚些才到; 测试协程poll 这个对象等结果。
+struct SlotOpSink : std::enable_shared_from_this<SlotOpSink> {
+    std::atomic<bool> done{false};
+    mutable std::mutex m;
+    utilxx_base::Json  result = utilxx_base::Json::object();
+
+    std::function<void(utilxx_base::Json)> fn() {
+        auto self = shared_from_this();
+        return [self](utilxx_base::Json value) {
+            std::lock_guard<std::mutex> lock(self->m);
+            self->result = std::move(value);
+            self->done.store(true, std::memory_order_release);
+        };
+    }
+
+    bool finished() const {
+        return done.load(std::memory_order_acquire);
+    }
+
+    utilxx_base::Json value() const {
+        std::lock_guard<std::mutex> lock(m);
+        return result;
+    }
 };
 
 /// 工具特化渲染的测试视图 (折叠内容与展开内容各查一次, 与 UI 线程同一路径)
@@ -6549,6 +6605,247 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             );
         }
         mgrMount.reset();
+    }
+
+    // ---- 35c. 按插槽的内容通道: 激活快照 / 增量推送 / 作用域 / 选中 / 路由 / 候选 ----
+    //
+    // 跨进程界面 (FFI) 的用法: 激活给整份条目, 之后只收变了的条目; 没激活的插槽不推。
+    {
+        auto mgrStream     = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
+        auto adapterStream = std::make_shared<MockPluginUiAdapter>();
+        mgrStream->setUiAdapter(adapterStream);
+        auto instStream = co_await mgrStream->loadNativeAsync(path);
+        XX_TEST_EXPECT_TRUE(instStream != nullptr);
+        if (instStream) {
+            auto boardProbe = std::make_unique<UiDocProbe>();
+            boardProbe->doc = R"JSON({"blocks":[{"kind":"Text","text":"board"}]})JSON";
+            const std::string id   = "board";
+            const std::string slot = "panel";
+            const std::string deps = R"(["plugin.test_panel.tick"])";
+            PluginxxUiContentSpec spec{};
+            spec.version     = 1;
+            spec.struct_size = sizeof(PluginxxUiContentSpec);
+            spec.id          = PluginxxStringView{id.data(), id.size()};
+            spec.slot        = PluginxxStringView{slot.data(), slot.size()};
+            spec.deps_json   = PluginxxStringView{deps.data(), deps.size()};
+            spec.generate    = &testFixedDocGenerate;
+            spec.user_data   = boardProbe.get();
+            XX_TEST_EXPECT_EQ(
+                mgrStream->registerUiContent(instStream.get(), &spec),
+                PLUGINXX_RESULT_OK
+            );
+            const std::string panelSlot = std::string{agentxx::plugin::kClientUiSlotPanel};
+            const std::string fullId    = "plugin.example_plugin.board";
+            // 面板里还有插件自己注册的一份 (example_plugin.panel): 条目与候选都按内容全名找
+            const auto findItem = [](const utilxx_base::Json& items,
+                                     const std::string&       itemId) -> const utilxx_base::Json* {
+                if (!items.is_array()) {
+                    return nullptr;
+                }
+                for (const auto& item : items) {
+                    if (item.is_object() && item.value("itemId", std::string{}) == itemId) {
+                        return &item;
+                    }
+                }
+                return nullptr;
+            };
+
+            // 没激活: 内容变化不推增量 (面板按挂载才激活)
+            mgrStream->publishClientChannelValue("plugin.test_panel.tick", R"({"n":1})");
+            co_await sleepMs(60);
+            XX_TEST_EXPECT_EQ(adapterStream->slotChangedCount(), 0);
+
+            // 激活: 这次给整份条目与句柄; 之后的变化只推增量
+            auto actSink = std::make_shared<SlotOpSink>();
+            mgrStream->activateUiSlot(
+                slot,
+                {},
+                utilxx_base::Json::object(),
+                utilxx_base::Json::object(),
+                0,
+                actSink->fn()
+            );
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return actSink->finished(); }, 3000));
+            const utilxx_base::Json activation = actSink->value();
+            XX_TEST_EXPECT_TRUE(activation.value("valid", false));
+            XX_TEST_EXPECT_EQ(activation.value("slot", std::string{}), panelSlot);
+            const auto handle = activation.value("handle", int64_t{0});
+            XX_TEST_EXPECT_TRUE(handle > 0);
+            XX_TEST_EXPECT_EQ(activation.value("slotVersion", int64_t{0}), int64_t{1});
+            const auto issuedItems = activation.value("items", utilxx_base::Json::array());
+            // 面板里两份内容: 插件自带的那份与这里注册的 board
+            XX_TEST_EXPECT_EQ(issuedItems.size(), size_t{2});
+            const auto* issuedBoard = findItem(issuedItems, fullId);
+            XX_TEST_EXPECT_TRUE(issuedBoard != nullptr);
+            if (issuedBoard != nullptr) {
+                XX_TEST_EXPECT_EQ(issuedBoard->value("id", std::string{}), id);
+                XX_TEST_EXPECT_EQ(
+                    issuedBoard->value("plugin", std::string{}),
+                    std::string{"example_plugin"}
+                );
+                XX_TEST_EXPECT_EQ(issuedBoard->value("slot", std::string{}), panelSlot);
+                XX_TEST_EXPECT_TRUE(issuedBoard->contains("order"));
+                XX_TEST_EXPECT_TRUE(issuedBoard->value("seq", int64_t{0}) > 0);
+                XX_TEST_EXPECT_TRUE(issuedBoard->contains("rev"));
+                XX_TEST_EXPECT_TRUE(issuedBoard->contains("documentVersion"));
+                XX_TEST_EXPECT_TRUE(issuedBoard->contains("hasAnimation"));
+            }
+
+            // 激活后: 生成结果到达 -> 推一条增量 (激活时按整个插槽请求一次, 两份内容都重新生成了)
+            XX_TEST_EXPECT_TRUE(
+                co_await waitUntil([&] { return adapterStream->slotChangedCount() >= 1; }, 3000)
+            );
+            {
+                const auto deltas = adapterStream->slotDeltas();
+                XX_TEST_EXPECT_TRUE(!deltas.empty());
+                if (!deltas.empty()) {
+                    const auto delta = utilxx_base::Json::parse(deltas.back());
+                    XX_TEST_EXPECT_EQ(delta.value("slot", std::string{}), panelSlot);
+                    XX_TEST_EXPECT_TRUE(delta.value("slotVersion", int64_t{0}) > int64_t{1});
+                    const auto items = delta.value("items", utilxx_base::Json::array());
+                    XX_TEST_EXPECT_EQ(items.size(), size_t{2});
+                    const auto* board = findItem(items, fullId);
+                    XX_TEST_EXPECT_TRUE(board != nullptr);
+                    if (board != nullptr) {
+                        XX_TEST_EXPECT_TRUE(board->value("hasContent", false));
+                        XX_TEST_EXPECT_TRUE(board->value("hasResult", false));
+                        const std::string jsonText = board->value("json", std::string{});
+                        XX_TEST_EXPECT_TRUE(jsonText.find("board") != std::string::npos);
+                    }
+                    XX_TEST_EXPECT_EQ(
+                        delta.value("removed", utilxx_base::Json::array()).size(),
+                        size_t{0}
+                    );
+                }
+            }
+
+            // 值变化 -> 插件重新生成 -> 再推一条增量
+            const int  deltasBefore = adapterStream->slotChangedCount();
+            const int  callsBefore  = boardProbe->calls.load();
+            mgrStream->publishClientChannelValue("plugin.test_panel.tick", R"({"n":2})");
+            XX_TEST_EXPECT_TRUE(co_await waitUntil(
+                [&] {
+                    return boardProbe->calls.load() > callsBefore
+                        && adapterStream->slotChangedCount() > deltasBefore;
+                },
+                3000
+            ));
+
+            // 改作用域: 有效句柄返回 true; 不存在的句柄返回 false
+            auto scopeSink = std::make_shared<SlotOpSink>();
+            mgrStream->updateUiSlotScope(
+                static_cast<std::uint64_t>(handle),
+                true,
+                utilxx_base::Json{{"n", 10}},
+                false,
+                utilxx_base::Json::object(),
+                scopeSink->fn()
+            );
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return scopeSink->finished(); }, 3000));
+            XX_TEST_EXPECT_TRUE(scopeSink->value().value("valid", false));
+            auto badScopeSink = std::make_shared<SlotOpSink>();
+            mgrStream->updateUiSlotScope(
+                999999,
+                true,
+                utilxx_base::Json::object(),
+                false,
+                utilxx_base::Json::object(),
+                badScopeSink->fn()
+            );
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return badScopeSink->finished(); }, 3000));
+            XX_TEST_EXPECT_TRUE(!badScopeSink->value().value("valid", true));
+
+            // 注册候选: 还没生成也能列出来 (名称 / 排序 / 输入 / 刷新间隔)
+            auto regSink = std::make_shared<SlotOpSink>();
+            mgrStream->listUiSlotRegistrations("panel", regSink->fn());
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return regSink->finished(); }, 3000));
+            const utilxx_base::Json regResult  = regSink->value();
+            XX_TEST_EXPECT_EQ(regResult.value("slot", std::string{}), panelSlot);
+            const auto candidates = regResult.value("items", utilxx_base::Json::array());
+            // 按 order 与注册顺序列: 面板里两份候选 (插件自带的与 board)
+            XX_TEST_EXPECT_EQ(candidates.size(), size_t{2});
+            const auto* boardCandidate = findItem(candidates, fullId);
+            XX_TEST_EXPECT_TRUE(boardCandidate != nullptr);
+            if (boardCandidate != nullptr) {
+                XX_TEST_EXPECT_EQ(boardCandidate->value("id", std::string{}), id);
+                XX_TEST_EXPECT_EQ(
+                    boardCandidate->value("plugin", std::string{}),
+                    std::string{"example_plugin"}
+                );
+                XX_TEST_EXPECT_EQ(boardCandidate->value("order", 0), 0);
+                XX_TEST_EXPECT_TRUE(boardCandidate->value("seq", int64_t{0}) > 0);
+                XX_TEST_EXPECT_EQ(boardCandidate->value("minIntervalMs", 0), 0);
+                const auto inputs = boardCandidate->value("inputs", utilxx_base::Json::array());
+                XX_TEST_EXPECT_EQ(inputs.size(), size_t{1});
+                if (!inputs.empty()) {
+                    XX_TEST_EXPECT_EQ(
+                        inputs[0].get<std::string>(),
+                        std::string{"plugin.test_panel.tick"}
+                    );
+                }
+                XX_TEST_EXPECT_TRUE(boardCandidate->value("rev", int64_t{0}) >= 1);
+            }
+
+            // 选中与路由: 短名解析成全名, 空串 = 都不选
+            auto selSink = std::make_shared<SlotOpSink>();
+            mgrStream->setUiSlotSelected("panel", "board", selSink->fn());
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return selSink->finished(); }, 3000));
+            XX_TEST_EXPECT_EQ(selSink->value().value("slot", std::string{}), panelSlot);
+            XX_TEST_EXPECT_EQ(selSink->value().value("selected", std::string{}), fullId);
+            auto clearSink = std::make_shared<SlotOpSink>();
+            mgrStream->setUiSlotSelected("panel", "", clearSink->fn());
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return clearSink->finished(); }, 3000));
+            XX_TEST_EXPECT_EQ(clearSink->value().value("selected", std::string{}), std::string{});
+            auto routeSink = std::make_shared<SlotOpSink>();
+            mgrStream->setUiSlotRoute("panel", "/songs", routeSink->fn());
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return routeSink->finished(); }, 3000));
+            XX_TEST_EXPECT_EQ(routeSink->value().value("slot", std::string{}), panelSlot);
+            XX_TEST_EXPECT_EQ(
+                routeSink->value().value("route", std::string{}),
+                std::string{"/songs"}
+            );
+
+            // 嵌套激活: 父句柄不存在时不可用 (valid=false, 没有条目, 版本 0)
+            auto nestedSink = std::make_shared<SlotOpSink>();
+            mgrStream->activateUiSlot(
+                slot,
+                {},
+                utilxx_base::Json::object(),
+                utilxx_base::Json::object(),
+                999999,
+                nestedSink->fn()
+            );
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return nestedSink->finished(); }, 3000));
+            XX_TEST_EXPECT_TRUE(!nestedSink->value().value("valid", true));
+            XX_TEST_EXPECT_EQ(
+                nestedSink->value().value("items", utilxx_base::Json::array()).size(),
+                size_t{0}
+            );
+            XX_TEST_EXPECT_EQ(nestedSink->value().value("slotVersion", int64_t{1}), int64_t{0});
+
+            // 取消激活: 不再推增量; 重复取消给空插槽, 不报错
+            auto deactSink = std::make_shared<SlotOpSink>();
+            mgrStream->deactivateUiSlot(static_cast<std::uint64_t>(handle), deactSink->fn());
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return deactSink->finished(); }, 3000));
+            XX_TEST_EXPECT_EQ(deactSink->value().value("slot", std::string{}), panelSlot);
+            const int deltasAfterDeactivate = adapterStream->slotChangedCount();
+            mgrStream->publishClientChannelValue("plugin.test_panel.tick", R"({"n":3})");
+            co_await sleepMs(80);
+            XX_TEST_EXPECT_EQ(adapterStream->slotChangedCount(), deltasAfterDeactivate);
+            auto againSink = std::make_shared<SlotOpSink>();
+            mgrStream->deactivateUiSlot(static_cast<std::uint64_t>(handle), againSink->fn());
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return againSink->finished(); }, 3000));
+            XX_TEST_EXPECT_EQ(againSink->value().value("slot", std::string{}), std::string{});
+
+            XX_TEST_EXPECT_EQ(
+                mgrStream->unregisterUiContent(instStream.get(), "board"),
+                PLUGINXX_RESULT_OK
+            );
+            XX_TEST_EXPECT_TRUE(
+                co_await mgrStream->unloadAsync("example_plugin", std::chrono::seconds{5})
+            );
+        }
+        mgrStream.reset();
     }
 
     // ---- 36. 工具行内容: 注册一份内容 = 该工具名的行渲染 (按调用各生成一份) ----
