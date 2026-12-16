@@ -1512,6 +1512,21 @@ private:
     /// 激活句柄与作用域、按需定时。
     pluginxx::ui::ContentHost& uiHost();
 
+    /// 一份内容渲染时用的作用域（io 线程）
+    ///
+    /// 内容自己的信息（surface / plugin / id / slot / title / order）与插件给的常量数据，
+    /// 加上这个位置当前激活的作用域：`activate` / `update_scope` 给的 args 与 values。
+    /// 生成函数的上下文看得到它们，文档里写 `scope:agentxx.slot.args` 或自定义的
+    /// `scope:agentxx.<名字>` 也要读得到。没有激活的位置只用内容自己的那一段。
+    ///
+    /// 返回值不挂父级指针：嵌套链上的 values 已经摊平进这一份（见 [mergeParentScopeValues]）。
+    std::optional<pluginxx::ui::UiScope> renderScopeOfContent(
+        const pluginxx::host::UiContent& content
+    );
+
+    /// 内容自带信息与常量数据的基础作用域（按内容缓存；这些没变就复用同一份）
+    const pluginxx::ui::UiScope& contentBaseScope(const pluginxx::host::UiContent& content);
+
     /// 让运行时激活一个位置（第一次注册内容时激活一次；面板要挂上之后才激活）
     void ensureUiRuntimeSlot(std::string_view slot);
 
@@ -1717,9 +1732,12 @@ private:
     /// 常驻位置不进这张表也不受影响。
     std::map<std::string, int, std::less<>> uiSlotAttachCounts_;
 
-    /// 一个插槽的条目推送状态 (只对经 activateUiSlot 激活的插槽有; io 线程)
+    /// 一个插槽的条目推送状态 (只对经 activateUiSlot 激活过的插槽有; io 线程)
+    ///
+    /// 最后一份激活撤下后这条状态还留着 (版本号按位置单调递增); 重新激活时
+    /// `active` 从 0 重新计数、监听重新挂、条目基准重新记。
     struct UiSlotStream {
-        std::uint64_t version  = 0; ///< 条目快照版本 (每次推增量 +1)
+        std::uint64_t version  = 0; ///< 条目快照版本 (每次激活快照与推增量 +1; 不归零)
         std::uint64_t listener = 0; ///< 运行时监听 id (第一份激活时挂上, 最后一份撤下时摘掉)
         int           active   = 0; ///< 经 activateUiSlot 挂了几份
         /// 内容全名 → 上次推出的条目 JSON 文本 (比对哪些变了 / 哪些删了)
@@ -1750,6 +1768,18 @@ private:
         bool                                          valid = false;
     };
     std::map<std::string, CachedContentView, std::less<>> uiContentViewCache_;
+
+    /// 一份内容基础作用域的缓存（内容信息与常量数据没变就复用，不重解析 data）
+    struct ContentScopeCache {
+        std::string           slot;
+        std::string           id;
+        std::string           plugin;
+        std::string           title;
+        std::string           lastData;
+        std::int32_t          order = 0;
+        pluginxx::ui::UiScope scope;
+    };
+    std::map<std::string, ContentScopeCache, std::less<>> uiContentScopes_;
 
     /// 上一次发布的声明项 / 插槽条目（没变的复用同一个对象）
     std::map<std::string, std::shared_ptr<const ClientUiEntryView>, std::less<>>

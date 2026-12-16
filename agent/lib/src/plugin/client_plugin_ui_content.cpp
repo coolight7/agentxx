@@ -22,6 +22,7 @@
 #include <atomic>
 #include <exception>
 #include <utility>
+#include <vector>
 
 namespace agentxx {
 namespace plugin {
@@ -52,6 +53,25 @@ Json parseSafe(std::string_view text) {
         return Json::parse(text);
     } catch (...) {
         return Json{};
+    }
+}
+
+/// 把作用域链（不含最内层）上的 values 由外层到内层合进 [into]（同一个 id 内层覆盖外层）
+///
+/// 文档求值时 `scope:` 变量沿 `values` 向上找；这里把链摊平成一份，文档里能取到父级
+/// （嵌套插槽外层）的变量，而且求值记忆化的同作用域比较不用再管父级指针。
+void mergeParentScopeValues(const pluginxx::ui::UiScope& scope, Json& into) {
+    std::vector<const pluginxx::ui::UiScope*> chain;
+    for (const pluginxx::ui::UiScope* node = scope.parent; node != nullptr; node = node->parent) {
+        chain.push_back(node);
+    }
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+        if (!(*it)->values.is_object()) {
+            continue;
+        }
+        for (const auto& [key, value] : (*it)->values.items()) {
+            into[std::string{key}] = value;
+        }
     }
 }
 
@@ -554,6 +574,13 @@ void ClientPluginManager::publishUiContentSnapshot() {
             ++it;
         }
     }
+    for (auto it = uiContentScopes_.begin(); it != uiContentScopes_.end();) {
+        if (uiContent_.contents().find(it->first) == uiContent_.contents().end()) {
+            it = uiContentScopes_.erase(it);
+        } else {
+            ++it;
+        }
+    }
     for (auto it = uiContentEntryCache_.begin(); it != uiContentEntryCache_.end();) {
         if (uiContent_.entries().find(it->first) == uiContent_.entries().end()) {
             it = uiContentEntryCache_.erase(it);
@@ -1017,6 +1044,69 @@ void ClientPluginManager::requestUiContent(std::string_view fullId, bool explici
 // 内容运行时 (共享库): 注册 / 激活 / 订阅 / 串行请求 / 最短间隔
 // =====================================================================
 
+const pluginxx::ui::UiScope& ClientPluginManager::contentBaseScope(
+    const pluginxx::host::UiContent& content
+) {
+    const auto it = uiContentScopes_.find(content.fullId);
+    if (it != uiContentScopes_.end()) {
+        const ContentScopeCache& cached = it->second;
+        if (cached.slot == content.slot && cached.id == content.id && cached.plugin == content.plugin
+            && cached.title == content.title && cached.lastData == content.lastData
+            && cached.order == content.order) {
+            return cached.scope;
+        }
+    }
+    // 内容信息或常量数据变了才重建：`dataOfContent` 要解析一次 JSON，每次快照都重做不划算
+    ContentScopeCache next;
+    next.slot     = content.slot;
+    next.id       = content.id;
+    next.plugin   = content.plugin;
+    next.title    = content.title;
+    next.lastData = content.lastData;
+    next.order    = content.order;
+    next.scope    = UiScope::content(
+        content.plugin,
+        content.id,
+        content.slot,
+        content.title,
+        dataOfContent(content),
+        content.order
+    )
+                        .shared();
+    const auto inserted = uiContentScopes_.insert_or_assign(content.fullId, std::move(next));
+    return inserted.first->second.scope;
+}
+
+std::optional<pluginxx::ui::UiScope> ClientPluginManager::renderScopeOfContent(
+    const pluginxx::host::UiContent& content
+) {
+    pluginxx::ui::UiScope scope = contentBaseScope(content);
+    // 这个位置有激活时，`activate` / `update_scope` 给的 args 与 values 也进文档：
+    // 生成函数的上下文看得到它们，文档里的 `scope:agentxx.slot.args` 与自定义的
+    // `scope:agentxx.<名字>` 同样要读得到。同一位置有多个激活时用最后激活的那一份
+    // （与生成上下文取作用域的规则一致）。
+    const pluginxx::ui::UiScope* active = uiHost().activeScope(content.slot);
+    if (active == nullptr) {
+        return scope;
+    }
+    scope.args = active->args;
+    // values 的顺序：父级链上的（外层先）→ 本层激活的 → 内容自己的信息（以内容为准）
+    Json values = Json::object();
+    mergeParentScopeValues(*active, values);
+    if (active->values.is_object()) {
+        for (const auto& [key, value] : active->values.items()) {
+            values[std::string{key}] = value;
+        }
+    }
+    if (scope.values.is_object()) {
+        for (const auto& [key, value] : scope.values.items()) {
+            values[std::string{key}] = value;
+        }
+    }
+    scope.values = std::move(values);
+    return scope;
+}
+
 pluginxx::ui::ContentHost& ClientPluginManager::uiHost() {
     if (uiHost_) {
         return *uiHost_;
@@ -1038,20 +1128,10 @@ pluginxx::ui::ContentHost& ClientPluginManager::uiHost() {
     options.runsInRuntime = [](const pluginxx::host::UiContent& content) {
         return usesUiRuntime(content);
     };
-    // 内容渲染的作用域：这份界面自己的信息（surface / plugin / id / slot / title / order）
-    // 与插件给的常量数据
-    options.renderScopeOf = [](const pluginxx::host::UiContent& content)
-        -> std::optional<pluginxx::ui::UiScope> {
-        return UiScope::content(
-                   content.plugin,
-                   content.id,
-                   content.slot,
-                   content.title,
-                   dataOfContent(content),
-                   content.order
-               )
-            .shared();
-    };
+    // 内容渲染的作用域：内容自己的信息（surface / plugin / id / slot / title / order）
+    // 与插件给的常量数据，加上这个位置激活作用域里的 args 与 values（见 [renderScopeOfContent]）
+    options.renderScopeOf = [this](const pluginxx::host::UiContent& content)
+        -> std::optional<pluginxx::ui::UiScope> { return renderScopeOfContent(content); };
     options.variables = uiContentVariables_.get();
     options.log       = [](std::string_view message) {
         XX_LOGD("[client_plugin] ui runtime: {}", message);
@@ -1410,12 +1490,15 @@ void ClientPluginManager::deactivateUiSlotOnIo(
                 --stream.active;
             }
             if (stream.active == 0) {
-                // 没有经 FFI 激活的挂载点了: 监听摘掉, 条目基准清掉 (不推事件)
+                // 没有经 FFI 激活的挂载点了: 监听摘掉、条目基准清掉 (不推事件);
+                // 版本号留着不动: 客户端拿它判断新旧, 归零会把后来的快照与增量
+                // 当成旧的丢掉（同一个主程序实例内版本按插槽一直涨）
                 if (uiHost_ && stream.listener != 0) {
                     uiHost_->removeSlotListener(slot, stream.listener);
                 }
+                stream.listener = 0;
+                stream.items.clear();
                 uiDirtySlotStreams_.erase(slot);
-                uiSlotStreams_.erase(streamIt);
             }
         }
     }
