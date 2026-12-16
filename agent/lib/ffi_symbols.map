@@ -2,9 +2,11 @@
 #
 # 目的: 把 libagentxx.so 的导出面从"全部 C++ 符号 (约 17 万)"收敛为 FFI C API,
 # 供其他语言经 dlopen/dlsym 按名查找:
-#   - 27 个符号 (agentxx/ffi_api.h): 内存/版本 + 生命周期 + 通用调用 (call/call_cancel)
+#   - 33 个符号 (agentxx/ffi_api.h): 内存/版本 + 生命周期 + 通用调用 (call/call_cancel)
 #     + 本地同步查询 (get_capabilities / drain_logs) + 每个能力的具名入口
 #     (cli_exec / input_send / host_tool_respond) + 客户端插件界面一组 (9 个)
+#     + 按插槽的内容通道一组 (6 个: client_ui_activate / deactivate / update_scope /
+#     set_selected / set_route / registrations)
 #   - 每个具名入口都有一个同名 op (agentxx_ffi_call 的 `op` 字段): 两者走同一份实现,
 #     具名入口只是把结构体入参拼成 op 参数。新增能力时两件一起做:
 #     头文件声明 + 本文件追加符号 + op 表新增同名 op (同时更新文档)。
@@ -47,5 +49,12 @@
     agentxx_ffi_client_ui_tool_row;
     agentxx_ffi_client_ui_region;
     agentxx_ffi_client_ui_client_state;
+    # ---- 按插槽的内容通道 (提交 + 应答; 同名 op: client_ui.*) ----
+    agentxx_ffi_client_ui_activate;
+    agentxx_ffi_client_ui_deactivate;
+    agentxx_ffi_client_ui_update_scope;
+    agentxx_ffi_client_ui_set_selected;
+    agentxx_ffi_client_ui_set_route;
+    agentxx_ffi_client_ui_registrations;
   local: *;
 };

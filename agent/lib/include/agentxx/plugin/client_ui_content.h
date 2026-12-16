@@ -121,6 +121,12 @@ struct ClientUiContentView {
     /// 界面线程按它决定要不要按帧重绘: 内容里没有动画就不重绘。按解析后的块树
     /// 判定, 不受 JSON 文本格式影响。
     bool hasAnimation = false;
+    /// 最近一次生成失败 (`error` 是原因; 空 = 没有失败)
+    ///
+    /// 失败时保留上一份成功内容: [json] 与 [documentVersion] 还是上一次那份,
+    /// [error] 给失败原因。界面线程按它显示错误提示, 不把内容清空。
+    bool        hasError = false;
+    std::string error;
 };
 
 /// 插件自己声明的插槽 (界面线程读的拷贝)

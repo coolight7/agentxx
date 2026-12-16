@@ -87,7 +87,14 @@ extern "C" {
 ///   (结构体入参) 并保留同名 op, 两者走同一份实现。本次新增 3 个符号
 ///   (导出面 24 → 27): `agentxx_ffi_cli_exec` / `agentxx_ffi_input_send` /
 ///   `agentxx_ffi_host_tool_respond`; 原有 24 个符号的语义与结构体不变
-#define AGENTXX_FFI_API_VERSION 6
+/// - 6 → 7: 客户端插件界面增加按插槽的激活组 (6 个导出符号:
+///   `agentxx_ffi_client_ui_activate` / `_deactivate` / `_update_scope` /
+///   `_set_selected` / `_set_route` / `_registrations`), 每个有一个同名 op
+///   (`client_ui.*`), 结果经 `EVT_RESULT` 应答; `EVT_CLIENT_PLUGIN` 增加
+///   `slot_changed` 事件; `content_updated` 与 `_content` / `snapshot` 的内容条目
+///   增加 `hasContent` / `documentVersion` / `hasAnimation` / `error` 等字段 (只增不改)。
+///   导出面 27 → 33; 原有 27 个符号的语义与结构体不变
+#define AGENTXX_FFI_API_VERSION 7
 
 #if defined(_WIN32)
 #define AGENTXX_FFI_EXPORT __declspec(dllexport)
@@ -508,10 +515,14 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_snapshot(
 
 /// 一份内容的最新结果
 ///
-/// 出参 JSON: `{"found":true,"id","slot","title","rev","hasResult","json","data"}`
+/// 出参 JSON: `{"found":true,"id","shortId","slot","title","rev","hasResult",
+/// "hasContent","documentVersion","hasAnimation","error","json","data"}`
 /// - [id] 内容全名 (`plugin.<插件 id>.<短名>`); 给短名时按"唯一命中"解析
-/// - `json` 是界面描述层的原文 (嵌入方程序自己解析); `data` 是同一次的附带数据
+/// - `json` 是求值后的界面描述文本 (嵌入方程序自己解析); `data` 是同一次的附带数据
 /// - `hasResult` 为 false 表示还没生成出结果, 此时 `json` 为空串 (界面不占位)
+/// - `hasContent` 为 true 表示 `json` 是一份有效内容; `error` 是最近一次生成失败的原因
+///   (空串 = 没有失败; 失败时 `json` 还是上一次成功那份)
+/// - `documentVersion` 每换一份求值后的文档 +1; `hasAnimation` 表示文档里有没有动画
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_content(
     AgentxxFFIAgent*         a,
     const AgentxxStringView* id,
@@ -609,6 +620,108 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_client_state(
     AgentxxFFIAgent*         a,
     const AgentxxStringView* conn_state,
     const AgentxxStringView* startup_progress,
+    AgentxxString*           log
+);
+
+/* ---- 按插槽的内容通道 (挂载点激活 / 取消激活 / 作用域 / 选中 / 路由 / 候选) ----
+ *
+ * 跨进程界面 (Flutter 等) 用这一组把内容运行时当成插件内容来源: 按挂载点激活插槽,
+ * 拿到整份条目后只收变化 (slot_changed 事件), 不再每次去问注册表快照。
+ *
+ * 与前面几个导出不同, 这一组的函数走“提交 + 应答”: 返回 reqId, 结果经 `EVT_RESULT`
+ * 回来 (op 名在应答的 `op` 字段, 与 `client_ui.*` 同名 op 共用同一份实现)。
+ * 原因是内容运行时只在主程序的 client io 线程上修改, 调用线程不能同步等它。
+ * 入参校验在受理前完成: 不合法的入参返回错误码且不写 out_req_id, 也不发应答。
+ */
+
+/// 一次插槽激活 (跨进程界面按挂载点激活; 每次激活得到自己的句柄)
+///
+/// 句柄用来改作用域与取消激活; 之后的条目变化经 `AGENTXX_FFI_EVT_CLIENT_PLUGIN` 的
+/// `slot_changed` 事件推送 (只推激活中的插槽, 只带变了的条目与删掉的条目)。
+typedef struct AgentxxClientUiActivate {
+    uint32_t          struct_size; ///< = sizeof(AgentxxClientUiActivate)
+    AgentxxStringView slot;        ///< 插槽全名 (必填; 短名按主程序的插槽目录补全)
+    AgentxxStringView ids_json;    ///< 只关心这几个内容全名 (JSON 字符串数组文本; 可空 = 这个插槽全部)
+    AgentxxStringView args_json;   ///< 作用域 args (JSON 对象文本; 可空)
+    AgentxxStringView values_json; ///< 作用域 values (JSON 对象文本; 可空)
+    int64_t           parent;      ///< 嵌套时的外层句柄 (0 = 顶层; 负数非法)
+} AgentxxClientUiActivate;
+
+/// 改一次激活的作用域两段 (没给的段保留原值)
+typedef struct AgentxxClientUiScopeUpdate {
+    uint32_t          struct_size; ///< = sizeof(AgentxxClientUiScopeUpdate)
+    int64_t           handle;      ///< `agentxx_ffi_client_ui_activate` 给的句柄 (必填, > 0)
+    AgentxxStringView args_json;   ///< 新 args (JSON 对象文本; 空 = 保留原值)
+    AgentxxStringView values_json; ///< 新 values (JSON 对象文本; 空 = 保留原值)
+} AgentxxClientUiScopeUpdate;
+
+/// 激活一个插槽 (`client_ui.activate`)
+///
+/// 挂载点创建时调一次, 结束 (销毁) 时用返回的句柄调 `agentxx_ffi_client_ui_deactivate`。
+/// 应答的 result: `{handle, slot, valid, slotVersion, items[]}`
+/// - `valid` 为 false 表示这次激活不能用 (嵌套超限 / 循环 / 不能嵌): 调用方画回退, `items` 为空
+/// - `items` 是这个插槽此刻生效的整份条目 (字段见 ffi.md 4.13); 之后的变化走 `slot_changed`
+/// - 未启用客户端插件时回 `{handle:0, valid:false, items:[]}`
+AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_activate(
+    AgentxxFFIAgent*               a,
+    const AgentxxClientUiActivate* request,
+    uint64_t*                      out_req_id,
+    AgentxxString*                 log
+);
+
+/// 取消一次激活 (`client_ui.deactivate`)
+///
+/// 应答的 result: `{slot}` (句柄未知时 `slot` 为空串)。同一句柄重复调用安全。
+AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_deactivate(
+    AgentxxFFIAgent* a,
+    int64_t          handle,
+    uint64_t*        out_req_id,
+    AgentxxString*   log
+);
+
+/// 改一次激活的作用域 (`client_ui.update_scope`)
+///
+/// 应答的 result: `{valid}` (句柄无效时为 false)。改完值后需要重新生成的内容由运行时
+/// 按需再请插件生成一次。
+AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_update_scope(
+    AgentxxFFIAgent*                  a,
+    const AgentxxClientUiScopeUpdate* request,
+    uint64_t*                         out_req_id,
+    AgentxxString*                    log
+);
+
+/// 设置可选样式插槽当前选中的内容 (`client_ui.set_selected`)
+///
+/// 应答的 result: `{slot, selected}` (`selected` 是解析后的内容全名; 空 = 都不选)。
+/// [item_id] 可给全名或这个插槽上的短名。
+AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_set_selected(
+    AgentxxFFIAgent*         a,
+    const AgentxxStringView* slot,
+    const AgentxxStringView* item_id,
+    uint64_t*                out_req_id,
+    AgentxxString*           log
+);
+
+/// 设置页面背景插槽当前所在的路由 (`client_ui.set_route`)
+///
+/// 应答的 result: `{slot, route}`
+AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_set_route(
+    AgentxxFFIAgent*         a,
+    const AgentxxStringView* slot,
+    const AgentxxStringView* route,
+    uint64_t*                out_req_id,
+    AgentxxString*           log
+);
+
+/// 一个插槽上的注册候选 (`client_ui.registrations`)
+///
+/// 应答的 result: `{slot, items[]}`; 每个候选项是
+/// `{itemId, id, plugin, slot, title?, subtitle?, routes?, order, seq, minIntervalMs,
+/// inputs[], rev, error?}` (还没生成也能列出来)
+AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_registrations(
+    AgentxxFFIAgent*         a,
+    const AgentxxStringView* slot,
+    uint64_t*                out_req_id,
     AgentxxString*           log
 );
 

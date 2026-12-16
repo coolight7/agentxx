@@ -862,6 +862,63 @@ public:
     void attachUiSlot(std::string_view slot);
     void detachUiSlot(std::string_view slot);
 
+    // ---- 插槽激活与条目推送 (FFI 界面用) ----
+    //
+    // 跨进程的界面 (Flutter 等) 按挂载点激活插槽: 每次激活各有一个句柄, 带作用域
+    // (args / values) 与只关心的内容; 激活时给整份条目, 之后只推变了的条目与删掉的
+    // 条目 (经 uiAdapter() 的 onSlotChanged, 只推激活中的插槽)。TUI 仍在进程内按挂载
+    // 计数 (attachUiSlot / detachUiSlot), 两条路径共用同一个 ContentHost。
+    //
+    // 结果都是 FFI 出参用的 JSON 对象 (字段见 docs/zh-cn/design/ffi.md 的 4.13 节);
+    // done 在 client io 线程调用。
+
+    /// 激活一个插槽: 出参 `{handle, slot, valid, slotVersion, items[]}`
+    void activateUiSlot(
+        std::string                            slot,
+        std::vector<std::string>               ids,
+        utilxx_base::Json                      args,
+        utilxx_base::Json                      values,
+        std::uint64_t                          parent,
+        std::function<void(utilxx_base::Json)> done
+    );
+
+    /// 取消一次激活: 出参 `{slot}`
+    void deactivateUiSlot(
+        std::uint64_t                          handle,
+        std::function<void(utilxx_base::Json)> done
+    );
+
+    /// 改一次激活的作用域 (没给的段保留原值): 出参 `{valid}`
+    void updateUiSlotScope(
+        std::uint64_t                          handle,
+        bool                                   hasArgs,
+        utilxx_base::Json                      args,
+        bool                                   hasValues,
+        utilxx_base::Json                      values,
+        std::function<void(utilxx_base::Json)> done
+    );
+
+    /// 设置可选样式插槽当前选中的内容 (短名在这个插槽的注册里解析成全名)
+    /// - 出参 `{slot, selected}`
+    void setUiSlotSelected(
+        std::string                            slot,
+        std::string                            itemId,
+        std::function<void(utilxx_base::Json)> done
+    );
+
+    /// 设置页面背景插槽当前所在的路由: 出参 `{slot, route}`
+    void setUiSlotRoute(
+        std::string                            slot,
+        std::string                            route,
+        std::function<void(utilxx_base::Json)> done
+    );
+
+    /// 一个插槽上的注册候选 (按 order 与注册顺序): 出参 `{slot, items[]}`
+    void listUiSlotRegistrations(
+        std::string                            slot,
+        std::function<void(utilxx_base::Json)> done
+    );
+
     /// 取工具语义渲染结果 (UI 线程):
     /// - 命中缓存 (同输入特征) → 返回主程序拥有的结果, 不进入插件代码
     /// - 未命中 → 拷贝输入并派发到插件执行线程执行自定义 renderer, 本次返回
@@ -1463,6 +1520,51 @@ private:
     void attachUiSlotOnIo(std::string_view slot);
     void detachUiSlotOnIo(std::string_view slot);
 
+    /// 插槽激活面在 io 线程的执行体 (入口见上面同名公开方法)
+    void activateUiSlotOnIo(
+        std::string                            slot,
+        std::vector<std::string>               ids,
+        utilxx_base::Json                      args,
+        utilxx_base::Json                      values,
+        std::uint64_t                          parent,
+        std::function<void(utilxx_base::Json)> done
+    );
+    void deactivateUiSlotOnIo(
+        std::uint64_t                          handle,
+        std::function<void(utilxx_base::Json)> done
+    );
+    void updateUiSlotScopeOnIo(
+        std::uint64_t                          handle,
+        bool                                   hasArgs,
+        utilxx_base::Json                      args,
+        bool                                   hasValues,
+        utilxx_base::Json                      values,
+        std::function<void(utilxx_base::Json)> done
+    );
+    void setUiSlotSelectedOnIo(
+        std::string                            slot,
+        std::string                            itemId,
+        std::function<void(utilxx_base::Json)> done
+    );
+    void setUiSlotRouteOnIo(
+        std::string                            slot,
+        std::string                            route,
+        std::function<void(utilxx_base::Json)> done
+    );
+    void listUiSlotRegistrationsOnIo(
+        std::string                            slot,
+        std::function<void(utilxx_base::Json)> done
+    );
+
+    /// 一条内容的条目内容对象 (激活结果与增量事件共用的形状; io 线程)
+    utilxx_base::Json uiSlotItemJson(const pluginxx::ui::ContentEntry& entry);
+
+    /// 一个插槽有条目变化: 合并到下一次事件循环再算增量 (io 线程)
+    void markUiSlotStreamDirty(std::string_view slot);
+
+    /// 把攒下的插槽变化算成增量交给适配器 (io 线程)
+    void flushUiSlotStreams();
+
     /// 按运行时给出的“还差多久”排一次 pump 定时器
     void scheduleUiPump();
 
@@ -1614,6 +1716,22 @@ private:
     /// 只有面板用得上（打开才生成）: 注册 / 值变化这些自动路径看它在不在里面；
     /// 常驻位置不进这张表也不受影响。
     std::map<std::string, int, std::less<>> uiSlotAttachCounts_;
+
+    /// 一个插槽的条目推送状态 (只对经 activateUiSlot 激活的插槽有; io 线程)
+    struct UiSlotStream {
+        std::uint64_t version  = 0; ///< 条目快照版本 (每次推增量 +1)
+        std::uint64_t listener = 0; ///< 运行时监听 id (第一份激活时挂上, 最后一份撤下时摘掉)
+        int           active   = 0; ///< 经 activateUiSlot 挂了几份
+        /// 内容全名 → 上次推出的条目 JSON 文本 (比对哪些变了 / 哪些删了)
+        std::map<std::string, std::string, std::less<>> items;
+    };
+    std::map<std::string, UiSlotStream, std::less<>> uiSlotStreams_;
+    /// FFI 句柄 → 插槽全名 (取消激活时找得到这个插槽的推送状态)
+    std::map<std::uint64_t, std::string> uiSlotHandleSlots_;
+    /// 有条目变化、还没算增量的插槽
+    std::set<std::string, std::less<>> uiDirtySlotStreams_;
+    /// 已经投了一次 flush 到 io 线程
+    bool uiSlotFlushPosted_ = false;
 
     /// 到点把运行时的待发请求发出去的定时器
     std::shared_ptr<asio::steady_timer> uiPumpTimer_;
@@ -1856,6 +1974,13 @@ public:
     /// 一份声明式内容有了新结果 (client io 线程; 触发重绘即可)
     /// - 渲染从 `ClientPluginManager::uiContentSnapshot()` 读, 不在 UI 线程执行插件回调
     virtual void onContentUpdated(const std::string& /*slot*/, const std::string& /*shortId*/) {}
+
+    /// 激活中的插槽有条目变化 (client io 线程; 只对经 activateUiSlot 激活的插槽回调)
+    ///
+    /// `delta` 是 `{slot, slotVersion, items[], removed[]}`: `items` 是变了的条目,
+    /// `removed` 是被删的条目全名; 没变化的插槽与没变化的条目不会出现在这里。
+    /// TUI 在进程内读快照, 不需要这个通知 (默认空实现)。
+    virtual void onSlotChanged(const utilxx_base::Json& /*delta*/) {}
 };
 
 } // namespace plugin

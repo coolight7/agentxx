@@ -514,7 +514,8 @@ void ClientPluginManager::publishUiContentSnapshot() {
                 && cachedIt->second.document == rendered.document
                 && old.json == rendered.json
                 && old.documentVersion == rendered.documentVersion
-                && old.hasAnimation == rendered.hasAnimation) {
+                && old.hasAnimation == rendered.hasAnimation
+                && old.hasError == rendered.hasError && old.error == rendered.error) {
                 snapshot->contents.push_back(cachedIt->second.view);
                 continue;
             }
@@ -536,6 +537,8 @@ void ClientPluginManager::publishUiContentSnapshot() {
         view->document        = rendered.document;
         view->documentVersion = rendered.documentVersion;
         view->hasAnimation    = rendered.hasAnimation;
+        view->hasError        = rendered.hasError;
+        view->error           = rendered.error;
         CachedContentView cached;
         cached.valid    = true;
         cached.document = rendered.document;
@@ -1153,6 +1156,456 @@ void ClientPluginManager::detachUiSlotOnIo(std::string_view slot) {
     }
     uiRuntimeSlots_.erase(slotIt);
     uiPendingSlots_.erase(key);
+}
+
+// =====================================================================
+// 插槽激活与条目推送 (FFI 界面用)
+// =====================================================================
+
+Json ClientPluginManager::uiSlotItemJson(const pluginxx::ui::ContentEntry& entry) {
+    // 与 musicxx 主程序同形的条目: 注册信息 + 求值后的界面描述文本 + 版本与动画标记
+    const pluginxx::ui::RenderedContent rendered = uiHost().rendered(entry.itemId);
+    Json                             item     = Json::object();
+    item["itemId"]          = entry.itemId;
+    item["id"]              = entry.id;
+    item["plugin"]          = entry.plugin;
+    item["slot"]            = entry.slot;
+    if (const auto* content = uiContent_.findContent(entry.itemId)) {
+        if (!content->title.empty()) {
+            item["title"] = content->title;
+        }
+        if (!content->depict.empty()) {
+            item["subtitle"] = content->depict;
+        }
+    }
+    item["order"]           = entry.order;
+    item["seq"]             = entry.seq;
+    item["rev"]             = rendered.rev;
+    item["documentVersion"] = rendered.documentVersion;
+    item["hasResult"]       = rendered.hasResult;
+    item["hasContent"]      = rendered.hasContent;
+    item["hasAnimation"]    = rendered.hasAnimation;
+    if (rendered.hasContent) {
+        // 求值后的界面描述文本 (`{"var": …}` / `$bind` / 插值都已换好值)
+        item["json"] = rendered.json;
+    }
+    if (!rendered.data.empty()) {
+        const Json data = parseSafe(rendered.data);
+        if (!data.is_null()) {
+            item["data"] = data;
+        }
+    }
+    if (rendered.hasError) {
+        item["error"] = rendered.error;
+    }
+    return item;
+}
+
+void ClientPluginManager::activateUiSlot(
+    std::string                            slot,
+    std::vector<std::string>               ids,
+    utilxx_base::Json                      args,
+    utilxx_base::Json                      values,
+    std::uint64_t                          parent,
+    std::function<void(utilxx_base::Json)> done
+) {
+    auto self = shared_from_this();
+    asio::post(
+        ioExecutor(),
+        [self,
+         slot = std::move(slot),
+         ids = std::move(ids),
+         args = std::move(args),
+         values = std::move(values),
+         parent,
+         done = std::move(done)]() mutable {
+            self->activateUiSlotOnIo(
+                std::move(slot),
+                std::move(ids),
+                std::move(args),
+                std::move(values),
+                parent,
+                std::move(done)
+            );
+        }
+    );
+}
+
+void ClientPluginManager::deactivateUiSlot(
+    std::uint64_t                          handle,
+    std::function<void(utilxx_base::Json)> done
+) {
+    auto self = shared_from_this();
+    asio::post(
+        ioExecutor(),
+        [self, handle, done = std::move(done)]() mutable {
+            self->deactivateUiSlotOnIo(handle, std::move(done));
+        }
+    );
+}
+
+void ClientPluginManager::updateUiSlotScope(
+    std::uint64_t                          handle,
+    bool                                   hasArgs,
+    utilxx_base::Json                      args,
+    bool                                   hasValues,
+    utilxx_base::Json                      values,
+    std::function<void(utilxx_base::Json)> done
+) {
+    auto self = shared_from_this();
+    asio::post(
+        ioExecutor(),
+        [self,
+         handle,
+         hasArgs,
+         args = std::move(args),
+         hasValues,
+         values = std::move(values),
+         done = std::move(done)]() mutable {
+            self->updateUiSlotScopeOnIo(
+                handle,
+                hasArgs,
+                std::move(args),
+                hasValues,
+                std::move(values),
+                std::move(done)
+            );
+        }
+    );
+}
+
+void ClientPluginManager::setUiSlotSelected(
+    std::string                            slot,
+    std::string                            itemId,
+    std::function<void(utilxx_base::Json)> done
+) {
+    auto self = shared_from_this();
+    asio::post(
+        ioExecutor(),
+        [self,
+         slot = std::move(slot),
+         itemId = std::move(itemId),
+         done = std::move(done)]() mutable {
+            self->setUiSlotSelectedOnIo(
+                std::move(slot),
+                std::move(itemId),
+                std::move(done)
+            );
+        }
+    );
+}
+
+void ClientPluginManager::setUiSlotRoute(
+    std::string                            slot,
+    std::string                            route,
+    std::function<void(utilxx_base::Json)> done
+) {
+    auto self = shared_from_this();
+    asio::post(
+        ioExecutor(),
+        [self,
+         slot = std::move(slot),
+         route = std::move(route),
+         done = std::move(done)]() mutable {
+            self->setUiSlotRouteOnIo(
+                std::move(slot),
+                std::move(route),
+                std::move(done)
+            );
+        }
+    );
+}
+
+void ClientPluginManager::listUiSlotRegistrations(
+    std::string                            slot,
+    std::function<void(utilxx_base::Json)> done
+) {
+    auto self = shared_from_this();
+    asio::post(
+        ioExecutor(),
+        [self, slot = std::move(slot), done = std::move(done)]() mutable {
+            self->listUiSlotRegistrationsOnIo(std::move(slot), std::move(done));
+        }
+    );
+}
+
+void ClientPluginManager::activateUiSlotOnIo(
+    std::string                            slot,
+    std::vector<std::string>               ids,
+    utilxx_base::Json                      args,
+    utilxx_base::Json                      values,
+    std::uint64_t                          parent,
+    std::function<void(utilxx_base::Json)> done
+) {
+    const std::string slotFull = uiSlotCatalog_.fullName(slot);
+    auto&             host     = uiHost();
+    if (!args.is_object()) {
+        args = Json::object();
+    }
+    if (!values.is_object()) {
+        values = Json::object();
+    }
+    const auto handle = host.activate(
+        slotFull,
+        ids,
+        std::move(args),
+        std::move(values),
+        static_cast<pluginxx::ui::ContentHost::Handle>(parent)
+    );
+    uiSlotHandleSlots_[handle] = slotFull;
+    const bool    valid = host.scopeValid(handle);
+    Json          items = Json::array();
+    std::uint64_t version = 0;
+    if (valid) {
+        // 有效激活才挂监听与计数: 无效句柄 (嵌套超限 / 循环 / 不能嵌) 不会订阅与请求
+        UiSlotStream& stream = uiSlotStreams_[slotFull];
+        if (stream.listener == 0) {
+            stream.listener = host.addSlotListener(slotFull, [this, slotFull]() {
+                markUiSlotStreamDirty(slotFull);
+            });
+        }
+        ++stream.active;
+        // 这次给整份快照并记下来: 之后的增量只发变了的条目与删掉的条目
+        ++stream.version;
+        version = stream.version;
+        stream.items.clear();
+        for (const pluginxx::ui::ContentEntry& entry : host.contents(slotFull)) {
+            Json        envelope = uiSlotItemJson(entry);
+            std::string text     = envelope.dump();
+            stream.items.emplace(entry.itemId, std::move(text));
+            items.push_back(std::move(envelope));
+        }
+    }
+    Json out           = Json::object();
+    out["handle"]      = static_cast<std::int64_t>(handle);
+    out["slot"]        = slotFull;
+    out["valid"]       = valid;
+    out["slotVersion"] = static_cast<std::int64_t>(version);
+    out["items"]       = std::move(items);
+    if (done) {
+        done(std::move(out));
+    }
+}
+
+void ClientPluginManager::deactivateUiSlotOnIo(
+    std::uint64_t                          handle,
+    std::function<void(utilxx_base::Json)> done
+) {
+    std::string slot;
+    if (const auto it = uiSlotHandleSlots_.find(handle); it != uiSlotHandleSlots_.end()) {
+        slot = it->second;
+        uiSlotHandleSlots_.erase(it);
+    }
+    const auto scopeId     = static_cast<pluginxx::ui::ContentHost::Handle>(handle);
+    const bool validHandle = uiHost_ && uiHost_->scopeValid(scopeId);
+    if (uiHost_) {
+        uiHost_->deactivate(scopeId);
+    }
+    // 无效句柄激活时没有计数 (见 activateUiSlotOnIo), 取消时也不减计数
+    if (validHandle && !slot.empty()) {
+        const auto streamIt = uiSlotStreams_.find(slot);
+        if (streamIt != uiSlotStreams_.end()) {
+            UiSlotStream& stream = streamIt->second;
+            if (stream.active > 0) {
+                --stream.active;
+            }
+            if (stream.active == 0) {
+                // 没有经 FFI 激活的挂载点了: 监听摘掉, 条目基准清掉 (不推事件)
+                if (uiHost_ && stream.listener != 0) {
+                    uiHost_->removeSlotListener(slot, stream.listener);
+                }
+                uiDirtySlotStreams_.erase(slot);
+                uiSlotStreams_.erase(streamIt);
+            }
+        }
+    }
+    Json out     = Json::object();
+    out["slot"]   = slot;
+    if (done) {
+        done(std::move(out));
+    }
+}
+
+void ClientPluginManager::updateUiSlotScopeOnIo(
+    std::uint64_t                          handle,
+    bool                                   hasArgs,
+    utilxx_base::Json                      args,
+    bool                                   hasValues,
+    utilxx_base::Json                      values,
+    std::function<void(utilxx_base::Json)> done
+) {
+    bool valid = false;
+    if (uiHost_) {
+        auto&                        host    = *uiHost_;
+        const auto                   scopeId = static_cast<pluginxx::ui::ContentHost::Handle>(handle);
+        const pluginxx::ui::UiScope* scope   = host.scopeOf(scopeId);
+        if (scope != nullptr) {
+            Json nextArgs   = hasArgs ? std::move(args) : scope->args;
+            Json nextValues = hasValues ? std::move(values) : scope->values;
+            valid           = host.updateScope(scopeId, nextArgs, nextValues);
+        }
+    }
+    Json out    = Json::object();
+    out["valid"] = valid;
+    if (done) {
+        done(std::move(out));
+    }
+}
+
+void ClientPluginManager::setUiSlotSelectedOnIo(
+    std::string                            slot,
+    std::string                            itemId,
+    std::function<void(utilxx_base::Json)> done
+) {
+    const std::string slotFull = uiSlotCatalog_.fullName(slot);
+    std::string       selected;
+    if (!itemId.empty()) {
+        selected = itemId;
+        // 允许传短名: 在这个插槽的注册里找到对应的全名
+        if (selected.rfind("plugin.", 0) != 0) {
+            for (const auto& reg : uiHost().registrations(slotFull)) {
+                if (reg.id == selected || reg.itemId == selected) {
+                    selected = reg.itemId;
+                    break;
+                }
+            }
+        }
+    }
+    uiHost().setSelected(slotFull, selected);
+    Json out       = Json::object();
+    out["slot"]     = slotFull;
+    out["selected"] = selected;
+    if (done) {
+        done(std::move(out));
+    }
+}
+
+void ClientPluginManager::setUiSlotRouteOnIo(
+    std::string                            slot,
+    std::string                            route,
+    std::function<void(utilxx_base::Json)> done
+) {
+    const std::string slotFull = uiSlotCatalog_.fullName(slot);
+    uiHost().setRoute(slotFull, route);
+    Json out    = Json::object();
+    out["slot"]  = slotFull;
+    out["route"] = route;
+    if (done) {
+        done(std::move(out));
+    }
+}
+
+void ClientPluginManager::listUiSlotRegistrationsOnIo(
+    std::string                            slot,
+    std::function<void(utilxx_base::Json)> done
+) {
+    const std::string slotFull = uiSlotCatalog_.fullName(slot);
+    auto&             host     = uiHost();
+    Json              items    = Json::array();
+    for (const pluginxx::ui::ContentRegistration& reg : host.registrations(slotFull)) {
+        Json item      = Json::object();
+        item["itemId"]  = reg.itemId;
+        item["id"]      = reg.id;
+        item["plugin"]  = reg.plugin;
+        item["slot"]    = reg.slot;
+        if (!reg.title.empty()) {
+            item["title"] = reg.title;
+        }
+        if (!reg.subtitle.empty()) {
+            item["subtitle"] = reg.subtitle;
+        }
+        if (!reg.routes.empty()) {
+            Json routes = Json::array();
+            for (const std::string& route : reg.routes) {
+                routes.push_back(route);
+            }
+            item["routes"] = std::move(routes);
+        }
+        item["order"]         = reg.order;
+        item["seq"]           = reg.seq;
+        item["minIntervalMs"] = reg.minIntervalMs;
+        Json inputs = Json::array();
+        for (const std::string& input : reg.inputs) {
+            inputs.push_back(input);
+        }
+        item["inputs"] = std::move(inputs);
+        const pluginxx::ui::RenderedContent rendered = host.rendered(reg.itemId);
+        item["rev"] = rendered.rev;
+        if (rendered.hasError) {
+            item["error"] = rendered.error;
+        }
+        items.push_back(std::move(item));
+    }
+    Json out    = Json::object();
+    out["slot"]  = slotFull;
+    out["items"] = std::move(items);
+    if (done) {
+        done(std::move(out));
+    }
+}
+
+void ClientPluginManager::markUiSlotStreamDirty(std::string_view slot) {
+    const auto it = uiSlotStreams_.find(slot);
+    if (it == uiSlotStreams_.end() || it->second.active <= 0) {
+        return; // 没有经 FFI 激活的挂载点: 不推增量
+    }
+    uiDirtySlotStreams_.insert(std::string{slot});
+    if (uiSlotFlushPosted_) {
+        return;
+    }
+    uiSlotFlushPosted_ = true;
+    auto self          = shared_from_this();
+    // 同一条处理里的多次通知合并到下一次事件循环再推
+    asio::post(ioExecutor(), [self]() { self->flushUiSlotStreams(); });
+}
+
+void ClientPluginManager::flushUiSlotStreams() {
+    uiSlotFlushPosted_ = false;
+    if (!uiHost_ || uiDirtySlotStreams_.empty()) {
+        uiDirtySlotStreams_.clear();
+        return;
+    }
+    std::set<std::string, std::less<>> dirty;
+    dirty.swap(uiDirtySlotStreams_);
+    for (const std::string& slot : dirty) {
+        const auto streamIt = uiSlotStreams_.find(slot);
+        if (streamIt == uiSlotStreams_.end() || streamIt->second.active <= 0) {
+            continue;
+        }
+        UiSlotStream& stream = streamIt->second;
+        std::map<std::string, std::string, std::less<>> next;
+        Json                                            items = Json::array();
+        for (const pluginxx::ui::ContentEntry& entry : uiHost_->contents(slot)) {
+            Json        envelope = uiSlotItemJson(entry);
+            std::string text     = envelope.dump();
+            next.emplace(entry.itemId, text);
+            const auto previous = stream.items.find(entry.itemId);
+            if (previous == stream.items.end() || previous->second != text) {
+                items.push_back(std::move(envelope));
+            }
+        }
+        Json removed = Json::array();
+        for (const auto& [itemId, text] : stream.items) {
+            (void)text;
+            if (next.find(itemId) == next.end()) {
+                removed.push_back(itemId);
+            }
+        }
+        if (items.empty() && removed.empty()) {
+            continue; // 值变了但文档没变 (或变化不影响这份内容): 不推
+        }
+        ++stream.version;
+        stream.items = std::move(next);
+        if (!uiAdapter_) {
+            continue;
+        }
+        Json delta          = Json::object();
+        delta["slot"]        = slot;
+        delta["slotVersion"] = static_cast<std::int64_t>(stream.version);
+        delta["items"]       = std::move(items);
+        delta["removed"]     = std::move(removed);
+        uiAdapter_->onSlotChanged(delta);
+    }
 }
 
 void ClientPluginManager::scheduleUiPump() {

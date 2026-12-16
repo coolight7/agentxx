@@ -19,8 +19,11 @@
 
 #include "asio/any_io_executor.hpp"
 #include "asio/awaitable.hpp"
+#include "utilxx_base/json.h"
 
 #include <atomic>
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -125,6 +128,51 @@ public:
 
     /// 上报嵌入方程序连接状态
     void reportClientState(std::string_view connState, std::string_view progress);
+
+    // ---- 插槽激活组 (任意线程; 结果经 [done] 回调, 回调在 client io 线程) ----
+
+    /// 激活一个插槽 (入参已校验; 回调结果: `{handle,slot,valid,slotVersion,items[]}`)
+    void activateUiSlot(
+        std::string                            slot,
+        std::vector<std::string>               ids,
+        utilxx_base::Json                      args,
+        utilxx_base::Json                      values,
+        int64_t                                parent,
+        std::function<void(utilxx_base::Json)> done
+    );
+
+    /// 取消一次激活 (回调结果: `{slot}`)
+    void deactivateUiSlot(int64_t handle, std::function<void(utilxx_base::Json)> done);
+
+    /// 改一次激活的作用域两段 (回调结果: `{valid}`)
+    void updateUiSlotScope(
+        int64_t                                handle,
+        bool                                   hasArgs,
+        utilxx_base::Json                      args,
+        bool                                   hasValues,
+        utilxx_base::Json                      values,
+        std::function<void(utilxx_base::Json)> done
+    );
+
+    /// 设置可选样式插槽当前选中的内容 (回调结果: `{slot,selected}`)
+    void setUiSlotSelected(
+        std::string                            slot,
+        std::string                            itemId,
+        std::function<void(utilxx_base::Json)> done
+    );
+
+    /// 设置页面背景插槽当前所在的路由 (回调结果: `{slot,route}`)
+    void setUiSlotRoute(
+        std::string                            slot,
+        std::string                            route,
+        std::function<void(utilxx_base::Json)> done
+    );
+
+    /// 一个插槽上的注册候选 (回调结果: `{slot,items[]}`)
+    void listUiSlotRegistrations(
+        std::string                            slot,
+        std::function<void(utilxx_base::Json)> done
+    );
 
     /// 启动参数 (诊断用)
     const FfiClientPluginOptions& options() const {

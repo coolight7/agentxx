@@ -68,9 +68,14 @@ void emitClientUiEvent(
 class FfiPluginUiAdapter final : public plugin::PluginUiAdapter {
 public:
 
-    FfiPluginUiAdapter(std::weak_ptr<FfiClientAgentIO> io, std::string capabilitiesJson) :
+    FfiPluginUiAdapter(
+        std::weak_ptr<FfiClientAgentIO>            io,
+        std::string                                capabilitiesJson,
+        std::weak_ptr<plugin::ClientPluginManager> manager
+    ) :
         io_(std::move(io)),
-        capabilitiesJson_(std::move(capabilitiesJson)) {}
+        capabilitiesJson_(std::move(capabilitiesJson)),
+        manager_(std::move(manager)) {}
 
     // ---- 声明层: 支持哪些接口 + 能画什么 ----
 
@@ -114,7 +119,27 @@ public:
     }
 
     void onContentUpdated(const std::string& slot, const std::string& shortId) override {
-        emit("content_updated", Json{{"slot", slot}, {"id", shortId}});
+        Json fields = Json{{"slot", slot}, {"id", shortId}};
+        // 原有字段 slot / id 不变; 再附这一份的版本与失败原因, 嵌入方程序不必再取一次内容
+        if (auto mgr = manager_.lock()) {
+            if (auto snapshot = mgr->uiContentSnapshot()) {
+                if (const auto* content = snapshot->contentOf(slot, shortId)) {
+                    fields["fullId"]          = content->fullId;
+                    fields["rev"]             = content->rev;
+                    fields["documentVersion"] = content->documentVersion;
+                    fields["hasResult"]       = content->hasResult;
+                    fields["hasContent"]      = !content->json.empty();
+                    fields["hasAnimation"]    = content->hasAnimation;
+                    fields["error"]           = content->error;
+                }
+            }
+        }
+        emit("content_updated", std::move(fields));
+    }
+
+    /// 激活中的插槽有条目变化: 原样转成 `slot_changed` 事件
+    void onSlotChanged(const Json& delta) override {
+        emit("slot_changed", delta);
     }
 
     void onToast(const std::string& text, int level) override {
@@ -187,8 +212,10 @@ private:
         emitClientUiEvent(io_, kind, std::move(fields));
     }
 
-    std::weak_ptr<FfiClientAgentIO> io_;
-    std::string                     capabilitiesJson_;
+    std::weak_ptr<FfiClientAgentIO>            io_;
+    std::string                                capabilitiesJson_;
+    /// 取内容快照用 (`content_updated` 里带上这一份的版本与失败原因)
+    std::weak_ptr<plugin::ClientPluginManager> manager_;
 };
 
 } // namespace
@@ -257,7 +284,13 @@ asio::awaitable<void> FfiClientPluginService::loadAsync() {
     }
     try {
         // 适配器要在加载之前注入: 加载时会读能力段, 插件注册的回调也经它转发
-        mgr->setUiAdapter(std::make_shared<FfiPluginUiAdapter>(io_, options_.capabilitiesJson));
+        mgr->setUiAdapter(
+            std::make_shared<FfiPluginUiAdapter>(
+                io_,
+                options_.capabilitiesJson,
+                std::weak_ptr<plugin::ClientPluginManager>{mgr}
+            )
+        );
         mgr->setSessionId(options_.sessionId);
         mgr->setDataDir(options_.dataDir);
         mgr->setLanguage(options_.language);
@@ -438,16 +471,21 @@ std::string FfiClientPluginService::snapshotJson() const {
             for (const auto& content : snapshot->contents) {
                 contents.push_back(
                     Json{
-                        {"plugin",    content->plugin                        },
-                        {"fullId",    content->fullId                        },
-                        {"id",        content->id                            },
-                        {"slot",      content->slot                          },
-                        {"title",     content->title                         },
-                        {"depict",    content->depict                        },
-                        {"deps",      parseOrText(content->depsJson)          },
-                        {"order",     content->order                         },
-                        {"rev",       content->rev                           },
-                        {"hasResult", content->hasResult                     },
+                        {"plugin",          content->plugin                        },
+                        {"fullId",          content->fullId                        },
+                        {"id",              content->id                            },
+                        {"slot",            content->slot                          },
+                        {"title",           content->title                         },
+                        {"depict",          content->depict                        },
+                        {"deps",            parseOrText(content->depsJson)          },
+                        {"order",           content->order                         },
+                        {"seq",             content->seq                           },
+                        {"rev",             content->rev                           },
+                        {"hasResult",       content->hasResult                     },
+                        {"hasContent",      !content->json.empty()               },
+                        {"documentVersion", content->documentVersion             },
+                        {"hasAnimation",    content->hasAnimation                  },
+                        {"error",           content->error                         },
                 }
                 );
             }
@@ -509,13 +547,17 @@ std::string FfiClientPluginService::contentJson(std::string_view id) const {
         if (content->fullId != fullId) {
             continue;
         }
-        out["found"]     = true;
-        out["id"]        = content->fullId;
-        out["shortId"]   = content->id;
-        out["slot"]      = content->slot;
-        out["title"]     = content->title;
-        out["rev"]       = content->rev;
-        out["hasResult"] = content->hasResult;
+        out["found"]           = true;
+        out["id"]              = content->fullId;
+        out["shortId"]         = content->id;
+        out["slot"]            = content->slot;
+        out["title"]           = content->title;
+        out["rev"]             = content->rev;
+        out["hasResult"]       = content->hasResult;
+        out["hasContent"]      = !content->json.empty();
+        out["documentVersion"] = content->documentVersion;
+        out["hasAnimation"]    = content->hasAnimation;
+        out["error"]           = content->error;
         // 内容本体保持原文: 嵌入方程序用描述层自己解析, 库不重复解析一遍
         out["json"] = content->json;
         out["data"] = content->data;
@@ -796,6 +838,124 @@ void FfiClientPluginService::reportClientState(
             mgr->onConnStateChanged(state, text);
         }
     );
+}
+
+// ---------------------------------------------------------------------------
+// 插槽激活组 (任意线程; 结果经 done 回调, 回调在 client io 线程)
+// ---------------------------------------------------------------------------
+
+void FfiClientPluginService::activateUiSlot(
+    std::string                            slot,
+    std::vector<std::string>               ids,
+    utilxx_base::Json                      args,
+    utilxx_base::Json                      values,
+    int64_t                                parent,
+    std::function<void(utilxx_base::Json)> done
+) {
+    auto mgr = manager_;
+    if (!mgr) {
+        if (done) {
+            done(
+                Json{{"handle", 0},
+                     {"slot", slot},
+                     {"valid", false},
+                     {"slotVersion", 0},
+                     {"items", Json::array()}}
+            );
+        }
+        return;
+    }
+    mgr->activateUiSlot(
+        std::move(slot),
+        std::move(ids),
+        std::move(args),
+        std::move(values),
+        static_cast<std::uint64_t>(parent),
+        std::move(done)
+    );
+}
+
+void FfiClientPluginService::deactivateUiSlot(
+    int64_t                                handle,
+    std::function<void(utilxx_base::Json)> done
+) {
+    auto mgr = manager_;
+    if (!mgr) {
+        if (done) {
+            done(Json{{"slot", ""}});
+        }
+        return;
+    }
+    mgr->deactivateUiSlot(static_cast<std::uint64_t>(handle), std::move(done));
+}
+
+void FfiClientPluginService::updateUiSlotScope(
+    int64_t                                handle,
+    bool                                   hasArgs,
+    utilxx_base::Json                      args,
+    bool                                   hasValues,
+    utilxx_base::Json                      values,
+    std::function<void(utilxx_base::Json)> done
+) {
+    auto mgr = manager_;
+    if (!mgr) {
+        if (done) {
+            done(Json{{"valid", false}});
+        }
+        return;
+    }
+    mgr->updateUiSlotScope(
+        static_cast<std::uint64_t>(handle),
+        hasArgs,
+        std::move(args),
+        hasValues,
+        std::move(values),
+        std::move(done)
+    );
+}
+
+void FfiClientPluginService::setUiSlotSelected(
+    std::string                            slot,
+    std::string                            itemId,
+    std::function<void(utilxx_base::Json)> done
+) {
+    auto mgr = manager_;
+    if (!mgr) {
+        if (done) {
+            done(Json{{"slot", slot}, {"selected", itemId}});
+        }
+        return;
+    }
+    mgr->setUiSlotSelected(std::move(slot), std::move(itemId), std::move(done));
+}
+
+void FfiClientPluginService::setUiSlotRoute(
+    std::string                            slot,
+    std::string                            route,
+    std::function<void(utilxx_base::Json)> done
+) {
+    auto mgr = manager_;
+    if (!mgr) {
+        if (done) {
+            done(Json{{"slot", slot}, {"route", route}});
+        }
+        return;
+    }
+    mgr->setUiSlotRoute(std::move(slot), std::move(route), std::move(done));
+}
+
+void FfiClientPluginService::listUiSlotRegistrations(
+    std::string                            slot,
+    std::function<void(utilxx_base::Json)> done
+) {
+    auto mgr = manager_;
+    if (!mgr) {
+        if (done) {
+            done(Json{{"slot", slot}, {"items", Json::array()}});
+        }
+        return;
+    }
+    mgr->listUiSlotRegistrations(std::move(slot), std::move(done));
 }
 
 } // namespace ffi

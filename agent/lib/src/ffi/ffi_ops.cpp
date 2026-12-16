@@ -14,6 +14,7 @@
 #include "asio/post.hpp"
 #include "fmt/format.h"
 #include "ffi_client_io.h"
+#include "ffi_client_plugin.h"
 #include "ffi_runtime.h"
 #include "utilxx_base/log.h"
 #include <algorithm>
@@ -748,6 +749,257 @@ int32_t opCliExec(
     return 0;
 }
 
+// ---------------------------------------------------------------------------
+// 客户端插件界面: 按插槽的内容通道 (`client_ui.*`)
+//
+// 本地 op: 在调用线程验收参数, 真正的活投到 client io 线程上做 (内容运行时只在
+// 那条线程上修改), 结果经 `completeLocal` 交回 (调用线程不阻塞)。
+// 未启用客户端插件时给空结果, 与同步导出函数的约定一致。
+// ---------------------------------------------------------------------------
+
+/// 把一次调用的结果交给调用方 (回调可能为空)
+void finishClientUiOp(const std::function<void(utilxx_base::Json)>& complete, utilxx_base::Json result) {
+    if (complete) {
+        complete(std::move(result));
+    }
+}
+
+int32_t opClientUiActivate(
+    FfiAgentRuntime&         rt,
+    const utilxx_base::Json& args,
+    const CallContext&       ctx,
+    std::string&             err
+) {
+    std::string slot;
+    if (!requiredString(args, "slot", slot, err)) {
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    std::vector<std::string> ids;
+    if (!optionalStringArray(args, "ids", ids, err)) {
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    utilxx_base::Json scopeArgs = utilxx_base::Json::object();
+    if (args.contains("args") && !args["args"].is_null()) {
+        if (!args["args"].is_object()) {
+            err = "参数 'args' 必须是对象";
+            return AGENTXX_FFI_ERR_INVALID;
+        }
+        scopeArgs = args["args"];
+    }
+    utilxx_base::Json scopeValues = utilxx_base::Json::object();
+    if (args.contains("values") && !args["values"].is_null()) {
+        if (!args["values"].is_object()) {
+            err = "参数 'values' 必须是对象";
+            return AGENTXX_FFI_ERR_INVALID;
+        }
+        scopeValues = args["values"];
+    }
+    int64_t parent = 0;
+    if (!optionalInt(args, "parent", parent, err)) {
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    if (parent < 0) {
+        err = "参数 'parent' 不能为负";
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    auto complete = ctx.completeLocal;
+    auto service  = rt.clientPlugins();
+    if (!service) {
+        finishClientUiOp(
+            complete,
+            utilxx_base::Json{
+                {"handle", 0},
+                {"slot", slot},
+                {"valid", false},
+                {"slotVersion", 0},
+                {"items", utilxx_base::Json::array()}
+            }
+        );
+        return 0;
+    }
+    service->activateUiSlot(
+        std::move(slot),
+        std::move(ids),
+        std::move(scopeArgs),
+        std::move(scopeValues),
+        parent,
+        [complete = std::move(complete)](utilxx_base::Json result) {
+            finishClientUiOp(complete, std::move(result));
+        }
+    );
+    return 0;
+}
+
+int32_t opClientUiDeactivate(
+    FfiAgentRuntime&         rt,
+    const utilxx_base::Json& args,
+    const CallContext&       ctx,
+    std::string&             err
+) {
+    int64_t handle = 0;
+    if (!optionalInt(args, "handle", handle, err)) {
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    if (handle <= 0) {
+        err = "参数 'handle' 必须是正整数 (activate 返回的句柄)";
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    auto complete = ctx.completeLocal;
+    auto service  = rt.clientPlugins();
+    if (!service) {
+        finishClientUiOp(complete, utilxx_base::Json{{"slot", ""}});
+        return 0;
+    }
+    service->deactivateUiSlot(
+        handle,
+        [complete = std::move(complete)](utilxx_base::Json result) {
+            finishClientUiOp(complete, std::move(result));
+        }
+    );
+    return 0;
+}
+
+int32_t opClientUiUpdateScope(
+    FfiAgentRuntime&         rt,
+    const utilxx_base::Json& args,
+    const CallContext&       ctx,
+    std::string&             err
+) {
+    int64_t handle = 0;
+    if (!optionalInt(args, "handle", handle, err)) {
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    if (handle <= 0) {
+        err = "参数 'handle' 必须是正整数 (activate 返回的句柄)";
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    bool              hasArgs    = false;
+    utilxx_base::Json scopeArgs  = utilxx_base::Json::object();
+    if (args.contains("args") && !args["args"].is_null()) {
+        if (!args["args"].is_object()) {
+            err = "参数 'args' 必须是对象";
+            return AGENTXX_FFI_ERR_INVALID;
+        }
+        hasArgs   = true;
+        scopeArgs = args["args"];
+    }
+    bool              hasValues    = false;
+    utilxx_base::Json scopeValues  = utilxx_base::Json::object();
+    if (args.contains("values") && !args["values"].is_null()) {
+        if (!args["values"].is_object()) {
+            err = "参数 'values' 必须是对象";
+            return AGENTXX_FFI_ERR_INVALID;
+        }
+        hasValues   = true;
+        scopeValues = args["values"];
+    }
+    auto complete = ctx.completeLocal;
+    auto service  = rt.clientPlugins();
+    if (!service) {
+        finishClientUiOp(complete, utilxx_base::Json{{"valid", false}});
+        return 0;
+    }
+    service->updateUiSlotScope(
+        handle,
+        hasArgs,
+        std::move(scopeArgs),
+        hasValues,
+        std::move(scopeValues),
+        [complete = std::move(complete)](utilxx_base::Json result) {
+            finishClientUiOp(complete, std::move(result));
+        }
+    );
+    return 0;
+}
+
+int32_t opClientUiSetSelected(
+    FfiAgentRuntime&         rt,
+    const utilxx_base::Json& args,
+    const CallContext&       ctx,
+    std::string&             err
+) {
+    std::string slot;
+    if (!requiredString(args, "slot", slot, err)) {
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    std::string itemId;
+    if (!optionalString(args, "itemId", itemId, err)) {
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    auto complete = ctx.completeLocal;
+    auto service  = rt.clientPlugins();
+    if (!service) {
+        finishClientUiOp(complete, utilxx_base::Json{{"slot", slot}, {"selected", itemId}});
+        return 0;
+    }
+    service->setUiSlotSelected(
+        std::move(slot),
+        std::move(itemId),
+        [complete = std::move(complete)](utilxx_base::Json result) {
+            finishClientUiOp(complete, std::move(result));
+        }
+    );
+    return 0;
+}
+
+int32_t opClientUiSetRoute(
+    FfiAgentRuntime&         rt,
+    const utilxx_base::Json& args,
+    const CallContext&       ctx,
+    std::string&             err
+) {
+    std::string slot;
+    if (!requiredString(args, "slot", slot, err)) {
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    std::string route;
+    if (!optionalString(args, "route", route, err)) {
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    auto complete = ctx.completeLocal;
+    auto service  = rt.clientPlugins();
+    if (!service) {
+        finishClientUiOp(complete, utilxx_base::Json{{"slot", slot}, {"route", route}});
+        return 0;
+    }
+    service->setUiSlotRoute(
+        std::move(slot),
+        std::move(route),
+        [complete = std::move(complete)](utilxx_base::Json result) {
+            finishClientUiOp(complete, std::move(result));
+        }
+    );
+    return 0;
+}
+
+int32_t opClientUiRegistrations(
+    FfiAgentRuntime&         rt,
+    const utilxx_base::Json& args,
+    const CallContext&       ctx,
+    std::string&             err
+) {
+    std::string slot;
+    if (!requiredString(args, "slot", slot, err)) {
+        return AGENTXX_FFI_ERR_INVALID;
+    }
+    auto complete = ctx.completeLocal;
+    auto service  = rt.clientPlugins();
+    if (!service) {
+        finishClientUiOp(
+            complete,
+            utilxx_base::Json{{"slot", slot}, {"items", utilxx_base::Json::array()}}
+        );
+        return 0;
+    }
+    service->listUiSlotRegistrations(
+        std::move(slot),
+        [complete = std::move(complete)](utilxx_base::Json result) {
+            finishClientUiOp(complete, std::move(result));
+        }
+    );
+    return 0;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -900,6 +1152,37 @@ const std::vector<FfiOpDef>& opsDefinition() {
         {"language.set", FfiCompletion::Local, 0, AGENTXX_FFI_ERR_INVALID, &opLanguageSet},
         // 执行一条控制面命令 (与 agentxx cli 同一个信封)
         {"cli.exec", FfiCompletion::Local, 0, AGENTXX_FFI_ERR_INVALID, &opCliExec},
+        // ---- 客户端插件界面 (按插槽的内容通道; 本地 op, 结果在 client io 线程给出) ----
+        {"client_ui.activate",
+         FfiCompletion::Local,
+         0,
+         AGENTXX_FFI_ERR_INVALID,
+         &opClientUiActivate},
+        {"client_ui.deactivate",
+         FfiCompletion::Local,
+         0,
+         AGENTXX_FFI_ERR_INVALID,
+         &opClientUiDeactivate},
+        {"client_ui.update_scope",
+         FfiCompletion::Local,
+         0,
+         AGENTXX_FFI_ERR_INVALID,
+         &opClientUiUpdateScope},
+        {"client_ui.set_selected",
+         FfiCompletion::Local,
+         0,
+         AGENTXX_FFI_ERR_INVALID,
+         &opClientUiSetSelected},
+        {"client_ui.set_route",
+         FfiCompletion::Local,
+         0,
+         AGENTXX_FFI_ERR_INVALID,
+         &opClientUiSetRoute},
+        {"client_ui.registrations",
+         FfiCompletion::Local,
+         0,
+         AGENTXX_FFI_ERR_INVALID,
+         &opClientUiRegistrations},
     };
     return s_ops;
 }
