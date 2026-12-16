@@ -272,6 +272,114 @@ int runImage(const std::string& modelPath, const std::string& outputPath, const 
     return 0;
 }
 
+/// 视频生成自检：用插件同样的模型池路径跑一条视频模型
+///
+///   agentxx_ggml_selftest --video <args.json|file> <output.avi> [prompt]
+///
+/// 配置文本与 `--config` / `--panel` 同一份（`models` 里第一条 `kind: video` 的
+/// 模型拿去跑）；用 `GGML_SELFTEST_MODEL=名字` 指定另一条。
+int runVideo(const std::string& configArg, const std::string& outputPath, const std::string& prompt) {
+    std::string text;
+    if (!readConfigText(configArg, text)) {
+        return 1;
+    }
+    const TavConfigParse parsed = parseTavConfig(text);
+    for (const auto& warning : parsed.errors) {
+        std::printf("warning: %s\n", warning.c_str());
+    }
+    std::string wanted = std::getenv("GGML_SELFTEST_MODEL") ? std::getenv("GGML_SELFTEST_MODEL") : "";
+    if (wanted.empty()) {
+        for (const auto& model : parsed.config.models) {
+            if (model.kind == ModelKind::Video) {
+                wanted = model.name;
+                break;
+            }
+        }
+    }
+    if (wanted.empty()) {
+        std::printf("no video model in the config (set kind: video or GGML_SELFTEST_MODEL)\n");
+        return 1;
+    }
+
+    GgmlEnv env;
+    env.ensureInitialized();
+    const int32_t threads = defaultThreads();
+    LogFn         log     = consoleLog();
+    LlamaEngine   llama(threads, log);
+    SdEngine      sd(threads, "", log);
+
+    EngineSet engines;
+    engines.loadLlm = [&llama](const ModelSpec& spec, std::string& error) {
+        return llama.load(spec, error);
+    };
+    engines.loadImage = [&sd](const ModelSpec& spec, std::string& error) {
+        return sd.load(spec, error);
+    };
+    engines.loadVideo = [&sd](const ModelSpec& spec, std::string& error) {
+        return sd.loadVideo(spec, error);
+    };
+
+    ModelPool pool(parsed.config, std::move(engines), "");
+    std::string error;
+    ResidentModel* resident = pool.acquire(wanted, error);
+    if (resident == nullptr) {
+        std::printf("load failed: %s\n", error.c_str());
+        return 1;
+    }
+    if (!resident->video) {
+        std::printf("model '%s' is not a video model\n", wanted.c_str());
+        pool.release(resident);
+        return 1;
+    }
+
+    VideoRequest request;
+    request.prompt     = prompt;
+    request.outputPath = outputPath;
+    // 环境变量里可以临时改几个常用值（不改配置也能试别的时长 / 尺寸）
+    if (const char* v = std::getenv("GGML_SELFTEST_WIDTH"); v != nullptr && *v != '\0') {
+        request.width = std::atoi(v);
+    }
+    if (const char* v = std::getenv("GGML_SELFTEST_HEIGHT"); v != nullptr && *v != '\0') {
+        request.height = std::atoi(v);
+    }
+    if (const char* v = std::getenv("GGML_SELFTEST_FPS"); v != nullptr && *v != '\0') {
+        request.fps = std::atoi(v);
+    }
+    if (const char* v = std::getenv("GGML_SELFTEST_FRAMES"); v != nullptr && *v != '\0') {
+        request.videoFrames = std::atoi(v);
+    }
+    if (const char* v = std::getenv("GGML_SELFTEST_STEPS"); v != nullptr && *v != '\0') {
+        request.steps = std::atoi(v);
+    }
+
+    VideoResult result;
+    const bool  ok = resident->video->generate(request, result, [] { return false; }, error);
+    pool.release(resident);
+    if (!ok) {
+        std::printf("generate failed: %s\n", error.c_str());
+        return 1;
+    }
+    std::printf(
+        "video written: %s (%dx%d, %d fps, %d frames, %.2fs%s)\n",
+        result.path.c_str(),
+        result.width,
+        result.height,
+        result.fps,
+        result.frames,
+        result.seconds,
+        result.hasAudio ? ", with audio" : ""
+    );
+    if (result.hasAudio) {
+        std::printf(
+            "audio: %d Hz, %d channels, %.2fs\n",
+            result.audioSampleRate,
+            result.audioChannels,
+            result.audioSeconds
+        );
+    }
+    return 0;
+}
+
 int runAudio(bool tts, const std::string& modelPath, const std::string& inputOrOutput, const std::string& text) {
     GgmlEnv     env;
     env.ensureInitialized();
@@ -365,7 +473,9 @@ int main(int argc, char** argv) {
                     "--panel <args.json|file> | "
                     "--panel-items <args.json|file> | "
                     "--llm <model.gguf> [prompt] | "
-                    "--image <model> <out.png> [prompt] | --asr <model-dir> <audio.wav> | "
+                    "--image <model> <out.png> [prompt] | "
+                    "--video <args.json|file> <out.avi> [prompt] | "
+                    "--asr <model-dir> <audio.wav> | "
                     "--tts <model-dir> <out.wav> <text>\n",
                     argv[0]);
         return 2;
@@ -391,6 +501,13 @@ int main(int argc, char** argv) {
     }
     if (command == "--image" && argc >= 4) {
         return runImage(argv[2], argv[3], argc >= 5 ? argv[4] : "a red cube on a table");
+    }
+    if (command == "--video" && argc >= 4) {
+        return runVideo(
+            argv[2],
+            argv[3],
+            argc >= 5 ? argv[4] : "a red cube on a table, slow camera push in"
+        );
     }
     if (command == "--asr" && argc >= 4) {
         return runAudio(false, argv[2], argv[3], "");

@@ -1,4 +1,4 @@
-/// stable-diffusion.cpp 适配：图片生成。
+/// stable-diffusion.cpp 适配：图片 / 视频生成。
 #pragma once
 
 #include "runtime/engine.h"
@@ -14,6 +14,7 @@ public:
     ~SdEngine();
 
     std::unique_ptr<ImageModel> load(const ModelSpec& spec, std::string& error);
+    std::unique_ptr<VideoModel> loadVideo(const ModelSpec& spec, std::string& error);
 
     static std::string version();
 

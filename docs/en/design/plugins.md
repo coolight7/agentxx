@@ -605,7 +605,7 @@ Agentxx maintains a single unified C++ plugin infrastructure. JavaScript script 
 - **Verified platforms (current implementation)**: Windows (MSVC 14.51 / VS18, Debug + ASan: full plugin build, plugin-focused 1765/0, extended regression 2251/0), Linux (GCC, Debug + ASan/LSan, targeted UBSan/TSan) and macOS (Apple M1 / Apple clang, Debug + ASan: `agentxx_system_monitor` platform-matrix regression cpu_gpu 32/0, plugin_multi_instance 80/0, client_plugins 537/0). Android is not verified.
 - **Running the test binary on Windows**: the working directory must be the executable's directory (`exec/`), because plugin paths are derived from `GetModuleFileNameW` (Linux uses `/proc/self/exe`).
 - **Monolithic Built-in Compilation**: Plugins specified in `AGENTXX_PLUGIN_BUILTIN_LIST` are merged into `libagentxx`. In this mode, `test_ffi_c_api` and `client_plugins` tests conditionally bypass dynamic library path checks.
-- **Artifact Layout**: Standalone shared libraries output to `{build}/exec/plugins/<plugin_name>/` (organized into subdirectories when accompanied by a `plugin.yaml` manifest). Dependencies a plugin ships (for example `audiocpp.dll` for ggml) go in that same directory: on Windows the host loads the plugin with `LOAD_WITH_ALTERED_SEARCH_PATH` (`loader.cpp` in `pluginxx`), so dependencies are searched from the plugin's own directory first, and Linux / macOS get the same result through `$ORIGIN` / `@loader_path`. No extra copy next to the main program is needed.
+- **Artifact Layout**: Standalone shared libraries output to `{build}/exec/plugins/<plugin_name>/` (organized into subdirectories when accompanied by a `plugin.yaml` manifest). Dependencies a plugin ships (for example `audiocpp.dll` and `stable-diffusion.dll` for ggml) go in that same directory: on Windows the host loads the plugin with `LOAD_WITH_ALTERED_SEARCH_PATH` (`loader.cpp` in `pluginxx`), so dependencies are searched from the plugin's own directory first, and Linux / macOS get the same result through `$ORIGIN` / `@loader_path`. No extra copy next to the main program is needed.
 
 ---
 
@@ -922,6 +922,6 @@ surface, the naming contract and the network capability:
 | §21 | Naming contract (bus topics / event names / feature point ids) |
 | §22 | Network capability (`agentxx.net`) |
 | §23 | Rules shared with `musicxx_extern_plugin` |
-| §24 | Local three-engine inference plugin (`agentxx_ggml`): llama.cpp text, audio.cpp speech, stable-diffusion.cpp images, one shared model pool and task queue; audio.cpp keeps its own patched ggml and is built as a separate `audiocpp` library |
+| §24 | Local three-engine inference plugin (`agentxx_ggml`): llama.cpp text, audio.cpp speech, stable-diffusion.cpp images and video, one shared model pool and task queue; audio.cpp and stable-diffusion.cpp each keep their own patched ggml and are built as separate `audiocpp` / `stable-diffusion` libraries |
 
 Read [docs/zh-cn/design/plugins.md](../../zh-cn/design/plugins.md) for the full text.

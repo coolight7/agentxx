@@ -36,6 +36,7 @@ bool parseEngineName(std::string_view text, EngineKind& out) noexcept;
 enum class ModelKind {
     Text,  ///< 文本生成
     Image, ///< 图片生成
+    Video, ///< 视频生成
     Asr,   ///< 语音转文字
     Tts,   ///< 文字转语音
 };
@@ -81,6 +82,13 @@ struct ModelSpec {
     ModelLoadMode loadMode   = ModelLoadMode::Auto; ///< --load-mode / --mmap / --mlock
     int32_t     flashAttn    = -1;    ///< --flash-attn：-1 auto / 0 off / 1 on
 
+    // ---- stable-diffusion-cpp ----
+    /// 文本编码器引用：同一份配置里另一个模型条目的名字，解析成它的模型文件路径。
+    /// 图片 / 视频模型用它指向已配置的文本模型（`args.llm_path` 显式写了时以它为准）
+    std::string llmModel;       ///< llm-model → llm_path
+    std::string llmVisionModel; ///< llm-vision-model → llm_vision_path
+    bool        offloadToCpu = false; ///< offload-to-cpu：在 params_backend 前加 `*=cpu`
+
     // ---- audio-cpp（键名对应 audio.cpp 的命令行参数）----
     std::string family;           ///< --family
     std::string task;             ///< --task
@@ -99,7 +107,8 @@ struct ModelSpec {
     // ---- 上游选项 ----
     /// 其余选项，键名沿用上游：
     /// - stable-diffusion.cpp 的选项表键（加载时作上下文选项，生成时作默认值），
-    ///   例如 `vae_path`、`sample.steps`
+    ///   例如 `vae_path`、`diffusion_model_path`、`llm_path`、`audio_vae_path`、`fps`、
+    ///   `video_frames`
     /// - audio.cpp 的会话选项（--session-option），例如 `sense_asr.vad_model_path`
     utilxx_base::Json options;
     /// audio.cpp 的请求选项（--request-option），例如 cosyvoice3 的 `template_name`、

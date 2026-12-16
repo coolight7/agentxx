@@ -52,8 +52,11 @@ ModelPool::ModelPool(TavConfig config, EngineSet engines, std::string baseDir)
     for (const auto& model : config_.models) {
         auto entry           = std::make_unique<Entry>();
         entry->spec          = model;
-        entry->estimatedBytes = estimateModelBytes(model);
         entries_.push_back(std::move(entry));
+    }
+    // 估算放到所有条目就位之后算：模型可能引用列表里另一个模型的文件
+    for (auto& entry : entries_) {
+        entry->estimatedBytes = estimateEntryBytesLocked(entry->spec);
     }
 }
 
@@ -79,10 +82,12 @@ const ModelPool::Entry* ModelPool::findEntryLocked(std::string_view name) const 
     return nullptr;
 }
 
-std::unique_ptr<ResidentModel> ModelPool::loadEntry(const Entry& entry, std::string& error) {
-    const ModelSpec& spec = entry.spec;
-    ModelSpec        resolved = spec;
-    resolved.path = resolveModelPath(spec, baseDir_);
+std::unique_ptr<ResidentModel> ModelPool::loadEntry(
+    const Entry&      entry,
+    const ModelSpec&  resolved,
+    std::string&      error
+) {
+    const ModelSpec& spec = resolved;
 
     auto model      = std::make_unique<ResidentModel>();
     model->spec     = &entry.spec;
@@ -101,6 +106,17 @@ std::unique_ptr<ResidentModel> ModelPool::loadEntry(const Entry& entry, std::str
             }
             break;
         case EngineKind::StableDiffusionCpp:
+            if (spec.kind == ModelKind::Video) {
+                if (!engines_.loadVideo) {
+                    error = "stable-diffusion video engine is not available";
+                    return nullptr;
+                }
+                model->video = engines_.loadVideo(resolved, error);
+                if (!model->video) {
+                    return nullptr;
+                }
+                break;
+            }
             if (!engines_.loadImage) {
                 error = "stable-diffusion engine is not available";
                 return nullptr;
@@ -126,6 +142,69 @@ std::unique_ptr<ResidentModel> ModelPool::loadEntry(const Entry& entry, std::str
     }
     model->bytes = entry.estimatedBytes > 0 ? entry.estimatedBytes : 0;
     return model;
+}
+
+int64_t ModelPool::estimateEntryBytesLocked(const ModelSpec& spec) const {
+    int64_t total = estimateModelBytes(spec);
+    if (spec.engine != EngineKind::StableDiffusionCpp) {
+        return total;
+    }
+    // 图片 / 视频模型的文本编码器可以引用列表里另一个模型条目：sd.cpp 用自己的
+    // 加载器再读一遍那个文件，所以把它也计入占用
+    for (const auto& entry : entries_) {
+        const bool referenced = (!spec.llmModel.empty() && entry->spec.name == spec.llmModel) ||
+                                (!spec.llmVisionModel.empty() && entry->spec.name == spec.llmVisionModel);
+        if (!referenced) {
+            continue;
+        }
+        ModelSpec ref = entry->spec;
+        ref.path      = resolveModelPath(ref, baseDir_);
+        total += estimateModelBytes(ref);
+    }
+    return total;
+}
+
+bool ModelPool::resolveReferencesLocked(
+    const Entry& entry,
+    ModelSpec&   resolved,
+    std::string& error
+) const {
+    const ModelSpec& spec = entry.spec;
+    if (spec.engine != EngineKind::StableDiffusionCpp) {
+        return true;
+    }
+    const auto apply = [&](const std::string& refName,
+                           const char*        optionKey,
+                           const char*        argName) -> bool {
+        if (refName.empty()) {
+            return true;
+        }
+        // args 里显式写了路径时以它为准，引用不再生效
+        const utilxx_base::Json& options = resolved.options;
+        if (options.is_object() && options.contains(optionKey) &&
+            options[optionKey].is_string() && !options[optionKey].get_string_view().empty()) {
+            return true;
+        }
+        const ModelSpec* referenced = nullptr;
+        for (const auto& other : entries_) {
+            if (other->spec.name == refName) {
+                referenced = &other->spec;
+                break;
+            }
+        }
+        if (referenced == nullptr) {
+            error = "model '" + spec.name + "' uses " + argName + " '" + refName
+                    + "', which is not a configured model name";
+            return false;
+        }
+        if (!resolved.options.is_object()) {
+            resolved.options = utilxx_base::Json::object();
+        }
+        resolved.options[std::string{optionKey}] = resolveModelPath(*referenced, baseDir_);
+        return true;
+    };
+    return apply(spec.llmModel, "llm_path", "llm-model") &&
+           apply(spec.llmVisionModel, "llm_vision_path", "llm-vision-model");
 }
 
 bool ModelPool::ensureCapacityLocked(int64_t needBytes, std::string_view name, std::string& error) {
@@ -229,6 +308,10 @@ void ModelPool::addModels(const std::vector<ModelSpec>& models) {
         existing->estimatedBytes = estimateModelBytes(model);
         existing->error.clear();
     }
+    // 引用关系可能因为这次追加而成立，重算所有条目的估算
+    for (auto& entry : entries_) {
+        entry->estimatedBytes = estimateEntryBytesLocked(entry->spec);
+    }
 }
 
 ResidentModel* ModelPool::acquire(std::string_view name, std::string& error) {
@@ -247,13 +330,22 @@ ResidentModel* ModelPool::acquire(std::string_view name, std::string& error) {
         return nullptr;
     }
 
+    // 把模型里的引用（llm-model / llm-vision-model）解成模型文件路径，
+    // 这一步要查其它条目，所以就在持锁时做
+    ModelSpec   resolved = entry->spec;
+    resolved.path        = resolveModelPath(entry->spec, baseDir_);
+    if (!resolveReferencesLocked(*entry, resolved, error)) {
+        entry->error = error;
+        return nullptr;
+    }
+
     // 加载可能持续几十秒：先放开锁，状态工具在加载期间仍然能看到 "loading"。
     entry->loading = true;
     entry->error.clear();
     lock.unlock();
 
     std::string loadError;
-    auto        model = loadEntry(*entry, loadError);
+    auto        model = loadEntry(*entry, resolved, loadError);
 
     lock.lock();
     entry->loading = false;

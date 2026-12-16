@@ -72,7 +72,7 @@ struct PanelDetail {
 struct PanelModelView {
     std::string              name;
     std::string              engine;   ///< llama-cpp / stable-diffusion-cpp / audio-cpp
-    std::string              kind;     ///< text / image / asr / tts
+    std::string              kind;     ///< text / image / video / asr / tts
     std::string              state;    ///< resident / loading / unloaded / error
     bool                     running = false; ///< 正在推理（行首显示加载动画）
     std::string              path;     ///< 配置里的模型路径（原样）

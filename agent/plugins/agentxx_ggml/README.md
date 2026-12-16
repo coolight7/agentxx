@@ -1,16 +1,22 @@
 # agentxx_ggml
 
-本地文本、语音、图片推理插件。三个上游工程：
+本地文本、语音、图片、视频推理插件。三个上游工程：
 
 | 工程 | 用途 | 链接方式 |
 |---|---|---|
-| [llama.cpp](third_party/llama.cpp) | 文本生成 | 静态链接；它的 ggml 是插件里唯一一份 |
-| [stable-diffusion.cpp](third_party/stable-diffusion.cpp) | 图片生成 | 静态链接，复用 llama.cpp 的 ggml |
+| [llama.cpp](third_party/llama.cpp) | 文本生成 | 静态链接；它的 ggml 是不带扩展算子的那份 |
+| [stable-diffusion.cpp](third_party/stable-diffusion.cpp) | 图片 / 视频生成 | 单独编成 `stable-diffusion` 动态库（自带补丁版 ggml），插件通过它的 C 接口调用 |
 | [audio.cpp](third_party/audio.cpp) | 语音识别、语音合成 | 上游自带扩展过的 ggml，单独编成 `audiocpp` 动态库，插件通过它的 C ABI 调用 |
 
 > audio.cpp 的 `external/ggml` 有额外的量化类型（`GGML_TYPE_TQ2_1`）、图切分
-> （`ggml_graph_slice`）等接口，和 llama.cpp 使用的 ggml 不能共用同一份符号空间。
-> 因此它是本插件唯一的独立动态库；模型池、队列、内存预算仍然由插件统一管理。
+> （`ggml_graph_slice`）等接口；stable-diffusion.cpp 的补丁版 ggml 有 `ggml-ext.h` /
+> `ggml-graph.h`（INT8 convrot / W4 量化、RoPE、SageAttention 这些扩展算子都靠它）。
+> 它们和 llama.cpp 的 ggml 不能共用同一份符号空间，因此两个工程各自编成动态库；
+> 模型池、队列、内存预算仍然由插件统一管理。
+
+> 为什么 sd.cpp 不能用 llama.cpp 的 ggml：上游的 `SD_USE_UPSTREAM_GGML=ON` 模式下
+> 它会拒绝加载 INT8 convrot / W4 量化模型与 F8 GGUF，F8 safetensors 只能按 F16 加载
+> （显存翻倍），也不注册那些扩展算子。插件因此默认用 sd.cpp 自带的 ggml。
 
 ## 构建
 
@@ -20,6 +26,11 @@
 git submodule update --init --recursive agent/plugins/agentxx_ggml/third_party/llama.cpp \
     agent/plugins/agentxx_ggml/third_party/stable-diffusion.cpp \
     agent/plugins/agentxx_ggml/third_party/audio.cpp
+# sd.cpp 自带的子模块：补丁版 ggml（SD_USE_UPSTREAM_GGML=OFF 必需）、
+# WebP / WebM 媒体格式（thirdparty/libwebp、thirdparty/libwebm）
+cd agent/plugins/agentxx_ggml/third_party/stable-diffusion.cpp
+    git submodule update --init ggml thirdparty/libwebp thirdparty/libwebm
+cd -
 
 # Windows
 cmake -DAGENTXX_ENABLE_PLUGIN_GGML=ON ... -B agent/build/windows-debug -S agent
@@ -44,12 +55,18 @@ agent/script/build_plugins.sh agentxx_ggml
   找不到时配置会给出提示并按 CPU 编。audio.cpp 会收到同一个开关。
 - `-DAGENTXX_GGML_AUDIO=ON` 时 audio.cpp 由插件自己的 `ExternalProject` 编，
   产物在构建根下的 `ggml-audio/`，不用再单独跑脚本。
+- `-DAGENTXX_GGML_SD_BUILD_DIR`：stable-diffusion.cpp 的构建目录，默认构建根下的
+  `ggml-sd/`；产物 `stable-diffusion` 动态库在它的 `bin/<配置>/` 下。
+- sd.cpp 的 WebP / WebM 媒体格式由子模块是否存在自动决定：
+  `thirdparty/libwebp`、`thirdparty/libwebm` 初始化了就开，没初始化只支持 AVI。
+  要用 WebP / WebM 的参考视频或输出就先把两个子模块拉下来再重配。
 
-首次编译会从零编 ggml、llama.cpp、stable-diffusion.cpp 与 audio.cpp，耗时较长。
+首次编译会从零编 ggml（两份）、llama.cpp、stable-diffusion.cpp 与 audio.cpp，耗时较长。
 
-构建结束后 `audiocpp.dll`（以及 audio.cpp 内置的 VAD 资源）会复制到插件目录
-`<exec>/plugins/agentxx_ggml/`。插件的依赖只放这里就够：主程序加载插件时从插件所在
-目录找依赖，不需要再往主程序目录复制一份。
+构建结束后 `audiocpp.dll`、`stable-diffusion.dll`（安装前缀下叫
+`libstable-diffusion.so` / `libstable-diffusion.dylib`）以及 audio.cpp 内置的 VAD 资源会
+复制到插件目录 `<exec>/plugins/agentxx_ggml/`。插件的依赖只放这里就够：主程序加载插件时
+从插件所在目录找依赖，不需要再往主程序目录复制一份。
 
 ## 配置
 
@@ -136,8 +153,16 @@ plugin:
   `temp`、`top-k`、`top-p`、`seed`、`chat-template`、`mmap` / `mlock` / `load-mode`、
   `flash-attn`。键名直接照搬上游，不另设别名。
 - **stable-diffusion-cpp**：`width`（`-W`）、`height`（`-H`）、`steps`、`cfg-scale`、`seed`、
-  `batch-count`、`sampling-method`、`scheduler`、`vae`、`clip-l`、`t5xxl`、`control-net` 等；
-  其余键按 sd 的选项表原样交给上游（如 `sample.scheduler`）。
+  `batch-count`、`sampling-method`、`scheduler`、`vae`、`clip-l`、`t5xxl`、`control-net`、
+  `diffusion-model`、`audio-vae`、`llm`、`llm-vision`、`embeddings-connectors`、`fps`、
+  `video-frames`、`max-vram`、`offload-to-cpu` 等；其余键按 sd 的选项表原样交给上游
+  （如 `sample.scheduler`、`sample.guidance.txt_cfg`、`params_backend`、`vae_tiling.enabled`）。
+  图片 / 视频模型还认两个引用键：
+  - `llm-model: <模型名>`：把同一份配置里另一个模型条目的文件当作文本编码器
+    （写到选项表的 `llm_path`），例如下面示例里的 `qwen3vl-32b`；`llm-vision-model`
+    同理对应 `llm_vision_path`。模型自己的 `args.llm_path` 显式写了时以 `args` 为准。
+  - `offload-to-cpu: true`：在 `params_backend` 前加 `*=cpu`（权重留内存，算力照旧）：
+    sd.cpp 会按需把权重拷到显存，适合 30GB 权重放 16GB 显卡的场合。
 - **audio-cpp**：`family`、`task`、`mode`、`backend`、`device`、`threads`、`language`、
   `voice-id`、`voice-ref`；`session-option` / `request-option` / `load-option` 分别对应
   上游的会话选项、请求选项与加载选项，带点的键（如 `sense_asr.vad_model_path`）也直接
@@ -170,8 +195,57 @@ audio-cpp 会给出配置警告（状态工具的 `config_warnings`），stable-
 | `ggml_status` | 设备、版本、模型状态、预算、队列、最近错误 |
 | `llm_generate` | 文本生成；参数 `n_predict`、`temp`、`top_k`、`top_p`、`seed`、`chat_template`、`stop` |
 | `image_generate` | 生成 PNG；参数 `width`、`height`、`steps`、`cfg_scale`、`seed`、`batch_count`、`sampling_method` |
+| `video_generate` | 生成视频（有音轨的模型一起出声）；参数 `width`、`height`、`seconds`、`fps`、`video_frames`、`steps`、`cfg_scale`、`seed`、`sampling_method` |
 | `audio_transcribe` | WAV 转文字；参数 `language`、`vad_path` |
 | `audio_speak` | 文字转 WAV；参数 `language`、`voice_id`、`voice_ref` |
+
+模型种类（`kind`）：`text` / `image` / `video` / `asr` / `tts`。stable-diffusion-cpp 的条目
+不写 `kind` 时看 `args.task`（`vid_gen` 等）或是否带 `video_frames` / `fps` /
+`audio_vae_path`：带了就是视频，否则是图片。
+
+视频输出容器的选择跟随 `output_path` 的扩展名：`.avi`（MJPEG + PCM）、`.webm`、`.webp`、
+`.mp4`（需要 FFmpeg）。视频文件由 sd.cpp 的 DGL `video::save` 写出，音频按画面时长裁剪。
+
+### 视频模型示例（MiniMax-H3）
+
+```yaml
+models:
+  - name: qwen3vl-32b                # 只当文本编码器用，也可以提成 llama-cpp 模型给 llm_generate
+    engine: llama-cpp
+    path: D:/models/minimax-h3/qwen3vl_32b_minimax_h3-Q2_K_M.gguf
+  - name: minimax-h3
+    engine: stable-diffusion-cpp
+    kind: video
+    path: D:/models/minimax-h3/minimax_h3_fl2va_pruned-Q4_K.gguf
+    args:
+      vae_path: D:/models/minimax-h3/minimax_h3_video_vae_fp16.safetensors
+      audio_vae_path: D:/models/minimax-h3/minimax_h3_audio_vae_fp32.safetensors
+      llm-model: qwen3vl-32b         # 文本编码器引用另一个模型条目的文件
+      width: 864
+      height: 480
+      fps: 24
+      video_frames: 124              # 5 秒（模型会按 17k+5 对齐到 124 帧）
+      sample.steps: 20
+      sample.method: euler
+      sample.scheduler: discrete
+      sample.guidance.txt_cfg: 1.0
+      offload-to-cpu: true           # 权重留内存，16GB 显卡也能跑
+```
+
+模型的文本编码器不限于某一个：sd.cpp 支持的编码器（MiniMax-H3 的
+Qwen3-VL-32B、Qwen3-VL-4B + P-H3 connector / ClipProj、Qwen3-VL-8B + ClipProj 等）
+把对应文件写进 `llm_path`（或 `llm-model` 引用）和 `embeddings_connectors_path` 就行。
+`vae_path` 同样可以换成 Sol-H3-VAE 蒸馏视频解码器（例如
+`minimax_h3_sol_vae_int8_convrot.safetensors`，约 2GB，INT8 convrot 权重需要 sd.cpp 的
+补丁版 ggml，也就是现在默认的构建）。
+
+16GB 显卡跑 864x480、124 帧、20 步这组参数时，实测（RTX 4060 Ti、Vulkan、权重留内存）
+加载模型约 2 分半，采样约 12 分半（首步 75 秒，要先把权重搬进显存，之后约 37 秒一步），
+解码写文件约半分钟，一次 5 秒视频合计约 16 分钟。
+
+> 引用只是复用同一个文件与配置项：sd.cpp 的文本编码器是它自己用补丁版 ggml 加载的，
+> 没有“外部已加载的 llama.cpp 模型”接口，权重会在 sd 自己的上下文里再读一份，内存
+> 估算也把被引用模型的大小算进去。
 
 pocket_tts 的内置声音取自模型同目录的 `embeddings/<voice_id>.safetensors`，
 例如 `alba.safetensors`；没给 `voice_id` 也没给 `voice_ref` 时上游会报错。
@@ -253,7 +327,7 @@ agentxx_ggml_selftest --panel-items <args.json|file>   # 面板组件树
 一个重任务，避免本地 CPU/GPU 被多个模型争抢。
 
 - 文本生成：llama.cpp 的 abort 回调会检查取消标记，可以中途停止。
-- 图片生成：取消时调用 stable-diffusion.cpp 的 `sd_cancel_generation`。
+- 图片 / 视频生成：取消时调用 stable-diffusion.cpp 的 `sd_cancel_generation`。
 - 语音：audio.cpp 的 C ABI 没有取消接口，只会在开始前检查取消标记。
 
 任务超时后工具会返回错误并把取消标记置位，工作线程在下一个检查点退出。

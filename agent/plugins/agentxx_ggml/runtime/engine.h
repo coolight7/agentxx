@@ -60,6 +60,36 @@ struct ImageResult {
     int32_t                  height = 0;
 };
 
+/// 视频生成请求；数值为 0 或 `kSeedUnset` 表示没指定，让模型 args 或上游默认决定
+struct VideoRequest {
+    static constexpr int64_t kSeedUnset = INT64_MIN;
+
+    std::string prompt;
+    std::string negativePrompt;
+    std::string outputPath;
+    int32_t     width       = 0; ///< width
+    int32_t     height      = 0; ///< height
+    int32_t     videoFrames = 0; ///< video_frames；0 = 模型 args / 上游默认
+    int32_t     fps         = 0; ///< fps；0 = 模型 args / 上游默认
+    int32_t     steps       = 0; ///< sample.steps
+    float       cfgScale    = -1.0f; ///< sample.guidance.txt_cfg
+    int64_t     seed        = kSeedUnset; ///< -1 = 随机
+    std::string sampler;         ///< sample.method；空 = 上游默认
+};
+
+struct VideoResult {
+    std::string path;
+    int32_t     width          = 0;
+    int32_t     height         = 0;
+    int32_t     fps            = 0;
+    int32_t     frames         = 0;
+    double      seconds        = 0.0;
+    bool        hasAudio       = false;
+    int32_t     audioSampleRate = 0;
+    int32_t     audioChannels   = 0;
+    double      audioSeconds    = 0.0;
+};
+
 /// 语音识别请求
 struct AsrRequest {
     std::string audioPath;
@@ -117,6 +147,18 @@ public:
     ) = 0;
 };
 
+class VideoModel {
+public:
+    virtual ~VideoModel() = default;
+
+    virtual bool generate(
+        const VideoRequest& request,
+        VideoResult&        result,
+        const CancelCheck&  cancel,
+        std::string&        error
+    ) = 0;
+};
+
 class AudioModel {
 public:
     virtual ~AudioModel() = default;
@@ -136,10 +178,11 @@ public:
     ) = 0;
 };
 
-/// 三个加载函数；模型池按引擎种类挑一个调用
+/// 各引擎的加载函数；模型池按引擎种类与模型种类挑一个调用
 struct EngineSet {
     std::function<std::unique_ptr<LlmModel>(const ModelSpec&, std::string&)>    loadLlm;
     std::function<std::unique_ptr<ImageModel>(const ModelSpec&, std::string&)> loadImage;
+    std::function<std::unique_ptr<VideoModel>(const ModelSpec&, std::string&)> loadVideo;
     std::function<std::unique_ptr<AudioModel>(const ModelSpec&, std::string&)> loadAudio;
 };
 

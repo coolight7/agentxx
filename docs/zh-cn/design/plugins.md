@@ -3235,47 +3235,56 @@ timeoutMs / maxBytes / followRedirects / maxRedirects / tlsVerify。
 
 ## 24. 本地三引擎推理插件 (`agentxx_ggml`)
 
-一个插件里提供本地文本、语音、图片推理。三个上游工程都基于 ggml：
+一个插件里提供本地文本、语音、图片、视频推理。三个上游工程都基于 ggml：
 
 | 上游 | 用途 | 链接方式 |
 |---|---|---|
-| llama.cpp | 文本生成 | 静态链接；它自带的 ggml 是插件里唯一一份 |
-| stable-diffusion.cpp | 图片生成 | 静态链接，经 `SD_USE_SYSTEM_GGML` + `SD_USE_UPSTREAM_GGML` 复用同一份 ggml |
+| llama.cpp | 文本生成 | 静态链接 |
+| stable-diffusion.cpp | 图片 / 视频生成 | 上游自带补丁版 ggml（`ggml-ext.h` / `ggml-graph.h`），单独编成 `stable-diffusion` 动态库，插件经它的 C 接口（`stable-diffusion.h`）调用 |
 | audio.cpp | 语音识别、语音合成 | 上游自带改造过的 ggml，单独编成 `audiocpp` 动态库，插件经它的 C ABI (`audiocpp.h`) 调用 |
 
-### 24.1 为什么 audio.cpp 单独成库
+### 24.1 为什么 audio.cpp 与 sd.cpp 单独成库
 
 audio.cpp 的 `external/ggml` 不是上游原样：它增加了 `GGML_TYPE_TQ2_1` 这类量化类型、
 `ggml_graph_slice` / `ggml_graph_set_n_nodes` 的图切分接口和
 `ggml_backend_dev_init_with_impl`。用 llama.cpp 的 ggml 编译会在这些符号上直接失败，
 把两边拼成一份 ggml 需要维护一个分支，代价高于收益。
 
-因此插件里只保留一份 ggml（llama.cpp 的），audio.cpp 在自己的构建目录里用自带 ggml 编成
-`audiocpp` 动态库；动态库内部符号不导出，和插件里的 ggml 互不影响。模型池、队列、内存预算
-仍然只有一份，由插件统一管理。
+stable-diffusion.cpp 同理：它的补丁版 ggml 加了 `ggml-ext.h`（注册自定义算子与融合规则）
+与 `ggml-graph.h`（图切割、workspace 测量）。上游的 `SD_USE_UPSTREAM_GGML=ON` 模式会
+排掉这些注册：INT8 convrot / W4 量化模型加载时被拒绝，F8 GGUF 被拒、F8 safetensors
+只能按 F16 加载（显存翻倍），SageAttention / CuTe attention 与各后端的扩展核也不会编。
+插件一开始为了共用 llama.cpp 的 ggml 开的就是这个模式，模型支持并不完整；现在改成
+和 audio.cpp 一样，用 sd.cpp 自带的补丁版 ggml 单独编成 `stable-diffusion` 动态库。
+
+因此插件里只有一份 llama.cpp 的 ggml；sd.cpp 与 audio.cpp 各自在自己的构建目录里用
+自带 ggml 编成动态库，内部符号不导出，和插件里的 ggml 互不影响。模型池、队列、内存
+预算仍然只有一份，由插件统一管理。
 
 ### 24.2 构建要点
 
-- sd.cpp 要求 `GGML_MAX_NAME >= 160`，这个宏必须对所有包含 `ggml.h` 的目标一致，插件在
-  `add_subdirectory(llama.cpp)` 之前统一加。
-- sd.cpp 的 `cmake/ggml.cmake` 从 `ggml` 目标的 `SOURCE_DIR` 找 `ggml-impl.h`；
-  llama.cpp 的私有头在 `ggml/src`，所以在 `cmake_policy(SET CMP0160 OLD)` 下把该属性指过去。
-- audio.cpp 的构建目录放在外层构建根下（`{build}/ggml-audio`），不能放在内层
+- `GGML_MAX_NAME=160` 插件在 `add_subdirectory(llama.cpp)` 之前统一加（sd.cpp 的要求
+  也是至少 160；两边现在分开编译，值保持一致）。
+- sd.cpp 的构建目录放在外层构建根下（`{build}/ggml-sd`，`AGENTXX_GGML_SD_BUILD_DIR`
+  可改），audio.cpp 的放在 `{build}/ggml-audio`，不能放在内层
   `agentxx_lib_repo-build` 的插件子目录里：再叠加 MSBuild 的临时工程会超过 260 字符，
   文件跟踪器直接报错。
+- sd.cpp 的 WebP / WebM 媒体格式看 `thirdparty/libwebp`、`thirdparty/libwebm` 两个子模块：
+  初始化了就开（`SD_WEBP=ON` / `SD_WEBM=ON`），没有就只编 AVI。子模块拉取：在
+  `third_party/stable-diffusion.cpp` 里 `git submodule update --init ggml thirdparty/libwebp thirdparty/libwebm`。
 - 插件默认关闭（`AGENTXX_ENABLE_PLUGIN_GGML=OFF`），三个工程一起编译很慢；子模块未
   初始化时插件自身也跳过，不影响普通构建。
-- 三个上游库静态链接进插件。外层构建为 libagentxx 打开了 `BUILD_SHARED_LIBS`，插件在
-  自己的目录范围内把它关掉，否则还会额外产出 `llama.dll` 与 `ggml*.dll`，加载插件时
-  必须能找到它们。
+- llama.cpp（含 ggml）静态链接进插件。外层构建为 libagentxx 打开了 `BUILD_SHARED_LIBS`，
+  插件在自己的目录范围内把它关掉，否则还会额外产出 `llama.dll` 与 `ggml*.dll`，加载插件时
+  必须能找到它们。sd.cpp 与 audio.cpp 是外部工程，各自产出单份动态库。
 - audio.cpp 的部分模型源码（例如 `pocket_tts` 的 `assets.cpp`）里写着 UTF-8 文本，上游
   只给个别模型目标加了 `/utf-8`。插件通过 `CMAKE_PROJECT_INCLUDE` 引入
   `cmake/audio_utf8.cmake`，给它的整个构建统一加，避免逐个模型补。
 - sd.cpp 的静态库里没有 `stb_image_write` 的实现，插件用 `runtime/stb_write_impl.cpp`
   单独编一份，`sd_engine` 才能写 PNG。
-- `audiocpp` 动态库在构建完成后复制到插件目录旁，插件加载时和它同目录。这份依赖只放
-  插件目录就够：主程序用 `LOAD_WITH_ALTERED_SEARCH_PATH` 加载插件，依赖从插件所在
-  目录开始找（见 §14 产物布局）；Linux / macOS 由插件自带的 `$ORIGIN` /
+- `audiocpp` 与 `stable-diffusion` 动态库在构建完成后复制到插件目录旁，插件加载时和它们
+  同目录。这份依赖只放插件目录就够：主程序用 `LOAD_WITH_ALTERED_SEARCH_PATH` 加载插件，
+  依赖从插件所在目录开始找（见 §14 产物布局）；Linux / macOS 由插件自带的 `$ORIGIN` /
   `@loader_path` 得到同样结果，不需要再往主程序目录复制。
 - audio.cpp 的内置 VAD（`assets/framework/models`，约 1.8MB）也在构建时复制到插件目录旁：
   它按“模块目录/assets/...”查找，放进插件目录后不受启动时工作目录影响。
@@ -3284,12 +3293,24 @@ audio.cpp 的 `external/ggml` 不是上游原样：它增加了 `GGML_TYPE_TQ2_1
 
 - `ModelPool`：按配置持有模型条目，估算占用来自 `estimated_mb` 或文件大小；加载前按
   `memory.ram_budget_*` 与系统剩余内存判断，空间不够按 `lru` / `fifo` 换出空闲模型，
-  `keep_resident` 的模型不参与。
+  `keep_resident` 的模型不参与。图片 / 视频模型的 `llm-model` / `llm-vision-model` 引用
+  （另一个模型条目的名字）在 `acquire` 里持锁解成模型文件路径，找不到时报“不是已配置的
+  模型名”；被引用模型的文件大小也计入 `估计占用`（sd.cpp 用自己的加载器再读一遍）。
 - `TaskQueue`：一个工作线程串行执行重任务，默认同一时刻只跑一个模型推理；队列满、
   等待超时、插件停止都会给调用方明确结果。文本生成通过 llama 的 abort 回调响应取消，
-  图片生成调用 `sd_cancel_generation`，audio.cpp 的 C ABI 没有取消接口。
-- 工具：`ggml_status`、`llm_generate`、`image_generate`、`audio_transcribe`、
-  `audio_speak`。读写本地路径的参数都声明了权限，由主程序权限中间件判定。
+  图片 / 视频生成调用 `sd_cancel_generation`，audio.cpp 的 C ABI 没有取消接口。
+- 工具：`ggml_status`、`llm_generate`、`image_generate`、`video_generate`、
+  `audio_transcribe`、`audio_speak`。读写本地路径的参数都声明了权限，由主程序权限中间件判定。
+- 模型种类：`text` / `image` / `video` / `asr` / `tts`。stable-diffusion-cpp 不写 `kind`
+  时看 `args.task`（`vid_gen` / `t2v` / `i2v` / `t2av` / `ref2va` / `fl2va` …）与是否带
+  `video_frames` / `fps` / `audio_vae_path`，带了就是视频，否则是图片。
+- 视频生成：调 `sd_generate_video`，结果帧与音频交给 `sd_ctx_get_dgl_ctx()` 借到的 DGL
+  上下文，用 `video::save` 写文件（容器看输出扩展名，AVI 默认 MJPEG）；音频按画面时长裁剪。
+- sd.cpp 的文本编码器不写死：`args.llm_path` / `llm-model` 指向哪个文件就用哪个（上游支持
+  的 MiniMax-H3 Qwen3-VL-32B 变体、Qwen3-VL-4B + connector、Qwen3-VL-8B + ClipProj 等）。
+  但 `family = minimax_h3` 在 sd.cpp 里固定按 `LLMArch::QWEN3_VL` 加载，并要求 hidden 5120
+  且 50/64 层（或 4B/8B + connector/ClipProj）：Qwen3.5-9B 是 `qwen35` 架构（hidden 4096、
+  32 层、含线性注意力层），既不是 Qwen3-VL 也没有匹配的投影，不能当 MiniMax-H3 的文本编码器。
 - 模型配置：每条模型只有 `name` / `engine` / `path` 必填，其余参数放在 `args` 里，
   键名与上游命令行一致（llama.cpp 的 `ctx-size` / `n-gpu-layers`，sd.cpp 的
   `steps` / `cfg-scale`，audio.cpp 的 `family` / `session-option`）。引擎名只认全写：
@@ -3314,10 +3335,13 @@ cmake --build <build> --target agentxx_ggml_selftest
 <build>/exec/plugins/agentxx_ggml/agentxx_ggml_selftest --status
 ```
 
-`--status` 打印三个上游版本、可见设备与内存；`--llm` / `--image` / `--asr` / `--tts`
-分别用给定模型跑一次，便于排查是模型、路径还是适配层的问题。`--panel` 打印侧边栏用的
-快照 JSON（只看配置与内存估算，不加载模型），改面板数据时先用它确认字段。调试构建
-生成的插件依赖 ASan 运行库，单独运行自检程序时要把主程序目录加进 `PATH`。
+`--status` 打印三个上游版本、可见设备与内存；`--llm` / `--image` / `--video` / `--asr` /
+`--tts` 分别用给定模型跑一次，便于排查是模型、路径还是适配层的问题。`--video` 收插件参数
+同样的配置（与 `--config` 同一份），跑第一条 `kind: video` 的模型，没有 `kind: video`
+时用 `GGML_SELFTEST_MODEL` 指定模型名；`GGML_SELFTEST_WIDTH` / `HEIGHT` / `FPS` / `FRAMES` /
+`STEPS` 可以临时改几个生成参数。`--panel` 打印侧边栏用的快照 JSON（只看配置与内存
+估算，不加载模型），改面板数据时先用它确认字段。调试构建生成的插件依赖 ASan 运行库，
+单独运行自检程序时要把主程序目录加进 `PATH`。
 
 ### 24.5 侧边栏「本地推理」栏
 

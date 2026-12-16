@@ -233,6 +233,31 @@ void appendImageDetails(std::vector<PanelDetail>& out, const ModelSpec& spec) {
     if (numberOption(spec.options, "batch_count", batch)) {
         addDetail(out, "批量", numberText(batch));
     }
+    // 视频模型：帧率、帧数，以及文本编码器（引用的模型名或直接给的路径）
+    double fps = 0.0;
+    if (numberOption(spec.options, "fps", fps)) {
+        addDetail(out, "帧率", numberText(fps));
+    }
+    double frames = 0.0;
+    if (numberOption(spec.options, "video_frames", frames)) {
+        addDetail(out, "帧数", numberText(frames));
+    }
+    if (!spec.llmModel.empty()) {
+        addDetail(out, "文本编码器", "模型 " + spec.llmModel);
+    } else {
+        const std::string llmPath = textOption(spec.options, "llm_path");
+        if (!llmPath.empty()) {
+            addDetail(out, "文本编码器", fileNameOf(llmPath));
+        }
+    }
+    if (!spec.llmVisionModel.empty()) {
+        addDetail(out, "视觉编码器", "模型 " + spec.llmVisionModel);
+    } else {
+        const std::string visionPath = textOption(spec.options, "llm_vision_path");
+        if (!visionPath.empty()) {
+            addDetail(out, "视觉编码器", fileNameOf(visionPath));
+        }
+    }
 }
 
 /// audio.cpp 的参数行

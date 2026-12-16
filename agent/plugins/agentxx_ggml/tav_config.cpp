@@ -47,6 +47,8 @@ std::string_view modelKindName(ModelKind kind) noexcept {
             return "text";
         case ModelKind::Image:
             return "image";
+        case ModelKind::Video:
+            return "video";
         case ModelKind::Asr:
             return "asr";
         case ModelKind::Tts:
@@ -60,8 +62,12 @@ bool parseModelKind(std::string_view text, ModelKind& out) noexcept {
         out = ModelKind::Text;
         return true;
     }
-    if (text == "image" || text == "video" || text == "diffusion" || text == "sd") {
+    if (text == "image" || text == "diffusion" || text == "sd") {
         out = ModelKind::Image;
+        return true;
+    }
+    if (text == "video" || text == "vid") {
+        out = ModelKind::Video;
         return true;
     }
     if (text == "asr" || text == "transcribe" || text == "speech") {
@@ -136,6 +142,13 @@ int64_t mbToBytes(double mb) {
 bool isTtsTask(std::string_view task) {
     return task == "tts" || task == "clon" || task == "clone" || task == "vdes" ||
            task == "design" || task == "s2s" || task == "vc";
+}
+
+/// stable-diffusion.cpp 里的视频任务名（sd-cli 的 `-M vid_gen` 及包装脚本里的叫法）
+bool isVideoSdTask(std::string_view task) {
+    return task == "vid_gen" || task == "video" || task == "t2v" || task == "i2v" ||
+           task == "t2av" || task == "i2av" || task == "ref2va" || task == "fl2va" ||
+           task == "flf2v";
 }
 
 /// 参数值（不是参数名）统一小写，便于接受 auto / Auto 这类写法
@@ -477,6 +490,30 @@ bool mapStableDiffusionArg(std::string_view key, std::string& optionKey) {
         optionKey = "sample.steps";
         return true;
     }
+    if (key == "fps") {
+        optionKey = "fps";
+        return true;
+    }
+    if (key == "video-frames") {
+        optionKey = "video_frames";
+        return true;
+    }
+    if (key == "max-vram") {
+        optionKey = "max_vram";
+        return true;
+    }
+    if (key == "llm") {
+        optionKey = "llm_path";
+        return true;
+    }
+    if (key == "llm-vision") {
+        optionKey = "llm_vision_path";
+        return true;
+    }
+    if (key == "embeddings-connectors") {
+        optionKey = "embeddings_connectors_path";
+        return true;
+    }
     if (key == "cfg-scale") {
         optionKey = "sample.guidance.txt_cfg";
         return true;
@@ -679,6 +716,28 @@ void parseModelArgs(const Json& args, ModelSpec& model, std::vector<std::string>
                 std::string optionKey;
                 if (dotted) {
                     putOption(model, key, value);
+                } else if (key == "llm-model" || key == "llm_model") {
+                    // 引用同一份配置里另一个模型条目的名字（通常是 llama-cpp 的文本模型）
+                    std::string text;
+                    if (!readString(value, text)) {
+                        warnArg(warnings, model.name, key, "should be a model name");
+                    } else {
+                        model.llmModel = std::move(text);
+                    }
+                } else if (key == "llm-vision-model" || key == "llm_vision_model") {
+                    std::string text;
+                    if (!readString(value, text)) {
+                        warnArg(warnings, model.name, key, "should be a model name");
+                    } else {
+                        model.llmVisionModel = std::move(text);
+                    }
+                } else if (key == "offload-to-cpu" || key == "offload_to_cpu") {
+                    bool enabled = false;
+                    if (!readBool(value, enabled)) {
+                        warnArg(warnings, model.name, key, "should be a boolean");
+                    } else {
+                        model.offloadToCpu = enabled;
+                    }
                 } else if (mapStableDiffusionArg(key, optionKey)) {
                     putOption(model, optionKey, value);
                 } else {
@@ -725,6 +784,15 @@ void applyEngineDefaults(ModelSpec& model) {
 ModelKind inferKind(const ModelSpec& model) {
     switch (model.engine) {
         case EngineKind::StableDiffusionCpp:
+            // 视频模型：task 写了视频任务，或带了只管视频的选项
+            if (isVideoSdTask(model.task)) {
+                return ModelKind::Video;
+            }
+            if (model.options.is_object() &&
+                (model.options.contains("video_frames") || model.options.contains("fps") ||
+                 model.options.contains("audio_vae_path"))) {
+                return ModelKind::Video;
+            }
             return ModelKind::Image;
         case EngineKind::AudioCpp:
             return isTtsTask(model.task) ? ModelKind::Tts : ModelKind::Asr;
@@ -774,6 +842,15 @@ bool parseModel(
 
     if (item.contains("args")) {
         parseModelArgs(item["args"], model, warnings);
+    }
+    // offload-to-cpu：在 params_backend 前面加上 `*=cpu`（未配置时就是 `*=cpu`）
+    if (model.offloadToCpu) {
+        const std::string existing = strOf(model.options, "params_backend");
+        putOption(
+            model,
+            "params_backend",
+            existing.empty() ? std::string{"*=cpu"} : std::string{"*=cpu,"} + existing
+        );
     }
     applyEngineDefaults(model);
 

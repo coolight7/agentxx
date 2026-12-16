@@ -32,6 +32,7 @@ struct ResidentModel {
     const ModelSpec*           spec = nullptr;
     std::unique_ptr<LlmModel>   llm;
     std::unique_ptr<ImageModel> image;
+    std::unique_ptr<VideoModel> video;
     std::unique_ptr<AudioModel> audio;
 
     int64_t bytes      = 0; ///< 估算占用
@@ -94,14 +95,21 @@ private:
     /// 为即将加载的模型腾出空间；失败时写 `error`
     bool ensureCapacityLocked(int64_t needBytes, std::string_view name, std::string& error);
 
+    /// 把模型里的引用（`llm_model` / `llm_vision_model`）换成对应模型文件的路径；
+    /// 返回 false 时写 `error`（引用的名字不存在）
+    bool resolveReferencesLocked(const Entry& entry, ModelSpec& resolved, std::string& error) const;
+
+    /// 一条模型的占用估算：模型自己 + 它引用的其他模型文件（sd.cpp 会再读一遍权重）
+    int64_t estimateEntryBytesLocked(const ModelSpec& spec) const;
+
     /// 选一个可换出的模型（不常驻、无人使用）；没有则返回 nullptr
     Entry* pickVictimLocked();
 
     /// 卸载一个条目；调用方已持锁
     void unloadLocked(Entry& entry);
 
-    /// 解析路径并调用引擎加载；调用时不持锁，只读 `entry.spec`
-    std::unique_ptr<ResidentModel> loadEntry(const Entry& entry, std::string& error);
+    /// 解析路径并调用引擎加载；调用时不持锁，只读 `entry.spec` 与已解好引用的 `resolved`
+    std::unique_ptr<ResidentModel> loadEntry(const Entry& entry, const ModelSpec& resolved, std::string& error);
 
     mutable std::mutex          mutex_;
     TavConfig                   config_;

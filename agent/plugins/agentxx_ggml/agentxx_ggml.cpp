@@ -41,6 +41,7 @@ constexpr std::string_view kPluginName = "agentxx_ggml";
 constexpr std::string_view kToolStatus = "ggml_status";
 constexpr std::string_view kToolLlm    = "llm_generate";
 constexpr std::string_view kToolImage  = "image_generate";
+constexpr std::string_view kToolVideo  = "video_generate";
 constexpr std::string_view kToolAsr    = "audio_transcribe";
 constexpr std::string_view kToolTts    = "audio_speak";
 
@@ -607,6 +608,9 @@ asio::awaitable<void> startSetupAsync(TavPluginCtx& ctx) {
     engines.loadImage = [&ctx](const ModelSpec& spec, std::string& error) {
         return ctx.sd->load(spec, error);
     };
+    engines.loadVideo = [&ctx](const ModelSpec& spec, std::string& error) {
+        return ctx.sd->loadVideo(spec, error);
+    };
     if (ctx.audio) {
         engines.loadAudio = [&ctx](const ModelSpec& spec, std::string& error) {
             return ctx.audio->load(spec, error);
@@ -881,6 +885,106 @@ asio::awaitable<void> mountSetupAsync(
             })
         );
         co_await registerWritePathPermissionAsync(ctx, agentRef, kToolImage, "output_path");
+    }
+
+    // ---- 视频生成 ----
+    {
+        auto schema = (co_await schemaOfAsync(ctx, kToolVideo))
+                          .string("prompt", "What the video should show and sound like.", true)
+                          .string("negative_prompt", "What to avoid in the video (negative_prompt).")
+                          .string("model", "Model name from the plugin config; optional when only one video model is configured.")
+                          .integer("width", "Video width (width); 0 uses the model setting.", false, 0)
+                          .integer("height", "Video height (height); 0 uses the model setting.", false, 0)
+                          .number("seconds", "Clip length in seconds; 0 uses the model setting or video_frames.", false, 0.0)
+                          .integer("fps", "Frames per second (fps); 0 uses the model setting.", false, 0)
+                          .integer("video_frames", "Frames to generate; 0 uses seconds x fps or the model setting.", false, 0)
+                          .integer("steps", "Diffusion steps (sample.steps); 0 uses the model setting.", false, 0)
+                          .number("cfg_scale", "Classifier-free guidance scale; negative uses the model setting.", false, -1.0)
+                          .integer("seed", "Random seed; -1 picks a random seed.", false, -1)
+                          .string("sampling_method", "Sampler name (sample.method), e.g. euler; empty uses the model setting.")
+                          .string("output_path", "File path for the video output (AVI / WebM / WebP / MP4 by extension). Relative paths are resolved against the session working directory.", true)
+                          .build();
+        co_await toolAsync(
+            ctx,
+            agentRef,
+            kToolVideo,
+            "Generate a video (with its soundtrack when the model produces one) with a local stable-diffusion.cpp model "
+            "and save it to a file. Returns the written file path, size, frame rate, frame count and audio info as JSON.",
+            schema,
+            onWorkerAsync([config, timeoutMs](TavPluginCtx& c, std::string_view argsJson, std::string_view, std::string_view workDir, const PluginxxCancelToken* cancel) -> ToolResult {
+                ArgReader    reader(argsJson);
+                VideoRequest request;
+                request.prompt         = reader.get<std::string>("prompt").value_or("");
+                request.negativePrompt = reader.get<std::string>("negative_prompt").value_or("");
+                request.outputPath     = normalizePath(workDir, reader.get<std::string>("output_path").value_or(""));
+                if (request.prompt.empty()) {
+                    return ToolResult::fail("prompt is required");
+                }
+                if (request.outputPath.empty()) {
+                    return ToolResult::fail("output_path is required");
+                }
+                request.width       = static_cast<int32_t>(reader.get<int64_t>("width").value_or(0));
+                request.height      = static_cast<int32_t>(reader.get<int64_t>("height").value_or(0));
+                request.fps         = static_cast<int32_t>(reader.get<int64_t>("fps").value_or(0));
+                request.videoFrames = static_cast<int32_t>(reader.get<int64_t>("video_frames").value_or(0));
+                request.steps       = static_cast<int32_t>(reader.get<int64_t>("steps").value_or(0));
+                request.cfgScale    = static_cast<float>(reader.get<double>("cfg_scale").value_or(-1.0));
+                if (const auto seed = reader.get<int64_t>("seed"); seed) {
+                    request.seed = *seed;
+                }
+                request.sampler = reader.get<std::string>("sampling_method").value_or("");
+                // 没直接给帧数时用时长算：秒数 x 帧率（模型会再按自家网格对齐）
+                const double seconds = reader.get<double>("seconds").value_or(0.0);
+                if (request.videoFrames <= 0 && seconds > 0.0 && request.fps > 0) {
+                    request.videoFrames = static_cast<int32_t>(seconds * static_cast<double>(request.fps) + 0.5);
+                }
+
+                std::string      error;
+                const ModelSpec* spec = pickModel(*config, ModelKind::Video, reader.get<std::string>("model").value_or(""), error);
+                if (spec == nullptr) {
+                    return ToolResult::fail(error);
+                }
+                JobOutcome outcome = runJob(
+                    c,
+                    std::string{kToolVideo},
+                    spec->name,
+                    [request](ResidentModel& resident, const CancelCheck& jobCancel, JobOutcome& out) {
+                        if (!resident.video) {
+                            out.error = "model is not a video model";
+                            return;
+                        }
+                        VideoResult result;
+                        std::string generateError;
+                        if (!resident.video->generate(request, result, jobCancel, generateError)) {
+                            out.error    = generateError;
+                            out.canceled = jobCancel();
+                            return;
+                        }
+                        utilxx_base::Json json = utilxx_base::Json::object();
+                        json["path"]    = result.path;
+                        json["width"]   = result.width;
+                        json["height"]  = result.height;
+                        json["fps"]     = result.fps;
+                        json["frames"]  = result.frames;
+                        json["seconds"] = result.seconds;
+                        if (result.hasAudio) {
+                            utilxx_base::Json audio = utilxx_base::Json::object();
+                            audio["sample_rate"] = result.audioSampleRate;
+                            audio["channels"]    = result.audioChannels;
+                            audio["seconds"]     = result.audioSeconds;
+                            json["audio"]        = std::move(audio);
+                        }
+                        out.ok     = true;
+                        out.output = json.dump(2);
+                    },
+                    timeoutMs,
+                    cancel,
+                    error
+                );
+                return toToolResult(outcome, cancel);
+            })
+        );
+        co_await registerWritePathPermissionAsync(ctx, agentRef, kToolVideo, "output_path");
     }
 
     // ---- 语音识别 ----
@@ -1163,9 +1267,9 @@ AGENTXX_AGENT_PLUGIN_EXPORT(
     TavPluginCtx,
     "agentxx_ggml",
     "0.3.0",
-    "Local text / audio / image inference: llama.cpp (text), audio.cpp (ASR/TTS), "
-    "stable-diffusion.cpp (images), one shared model pool and task queue "
-    "(tools ggml_status, llm_generate, image_generate, audio_transcribe, audio_speak); "
+    "Local text / audio / image / video inference: llama.cpp (text), audio.cpp (ASR/TTS), "
+    "stable-diffusion.cpp (images and video), one shared model pool and task queue "
+    "(tools ggml_status, llm_generate, image_generate, video_generate, audio_transcribe, audio_speak); "
     "client side adds a sidebar panel listing each model's state",
     startEntry,
     stopEntry,

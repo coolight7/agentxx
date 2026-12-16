@@ -1,8 +1,11 @@
-# agentxx_ggml —— 本地文本 / 音频 / 图像推理插件
+# agentxx_ggml —— 本地文本 / 音频 / 图像 / 视频推理插件
 #
 # 三个上游项目：
-#   - llama.cpp              文本生成，提供插件里唯一的一份 ggml
-#   - stable-diffusion.cpp   图片生成，使用 llama.cpp 的 ggml（上游有现成开关）
+#   - llama.cpp              文本生成，静态链接进插件（插件里唯一一份 llama 的 ggml）
+#   - stable-diffusion.cpp   图片 / 视频生成；它用的补丁版 ggml 带有扩展算子
+#                            （INT8 convrot、RoPE、SageAttention 等），与 llama.cpp 的
+#                            ggml 不能共用符号，所以和 audio.cpp 一样单独编成
+#                            stable-diffusion 动态库，插件通过它的 C ABI 调用
 #   - audio.cpp              语音识别 / 合成，依赖自己那份带扩展的 ggml，
 #                            单独编成 audiocpp 动态库，插件通过它的 C ABI 调用
 #
@@ -61,15 +64,12 @@ if (AGENTXX_GGML_VULKAN)
   endif ()
 endif ()
 
-# sd.cpp 从 ggml 目标的 SOURCE_DIR 取私有头；该属性在新策略下只读
-cmake_policy(SET CMP0160 OLD)
-
-# 三个上游库一律静态链接进插件。内层构建为了 libagentxx 打开了 BUILD_SHARED_LIBS，
-# 沿用会让 llama.cpp、ggml 变成单独的 dll，插件加载时还要额外找到它们。
-# 这里只改插件目录范围内的变量，插件目标本身仍然是显式的 SHARED。
+# llama.cpp（含它那份 ggml）静态链接进插件。内层构建为了 libagentxx 打开了
+# BUILD_SHARED_LIBS，沿用会让 llama.cpp、ggml 变成单独的 dll，插件加载时还要额外
+# 找到它们。这里只改插件目录范围内的变量，插件目标本身仍然是显式的 SHARED。
 set(BUILD_SHARED_LIBS OFF)
 
-# 三个工程共用一份 ggml：GGML_MAX_NAME 必须全程一致（sd.cpp 要求至少 160）
+# GGML_MAX_NAME 与 sd.cpp 的上游要求（至少 160）保持一致，两边的模型名字上限一致
 add_compile_definitions(GGML_MAX_NAME=160)
 if (MSVC)
   add_compile_options(/utf-8 /bigobj)
@@ -100,18 +100,82 @@ set(GGML_VULKAN ${AGENTXX_GGML_VULKAN} CACHE BOOL "" FORCE)
 set(GGML_METAL ${AGENTXX_GGML_METAL} CACHE BOOL "" FORCE)
 add_subdirectory("${_GGML_LLAMA_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/llama.cpp" EXCLUDE_FROM_ALL)
 
-# sd.cpp 的 cmake/ggml.cmake 要求目标属性 SOURCE_DIR 下有 ggml-impl.h
-set_target_properties(ggml PROPERTIES SOURCE_DIR "${_GGML_LLAMA_DIR}/ggml/src")
+# ===== stable-diffusion.cpp（独立动态库，自带补丁版 ggml）=====
+# 上游的补丁版 ggml 提供它要用的扩展算子（INT8 convrot / W4、RoPE、SageAttention 等）。
+# 用 llama.cpp 的 ggml（SD_USE_UPSTREAM_GGML=ON）会被上游拒绝加载 INT8 convrot 权重与
+# F8 GGUF，也不注册这些算子，模型支持就不全；两套 ggml 的符号也不能放进同一个动态库。
+# 因此和 audio.cpp 一样在自己的构建目录里单独配置，产出 stable-diffusion 动态库。
+set(AGENTXX_GGML_SD_BUILD_DIR
+    "${_GGML_BUILD_ROOT}/ggml-sd"
+    CACHE PATH "stable-diffusion.cpp (sdapi) build directory")
+set(_GGML_SD_BUILD "${AGENTXX_GGML_SD_BUILD_DIR}")
+if (CMAKE_CONFIGURATION_TYPES)
+  set(_GGML_SD_CONFIG_DIR "/$<CONFIG>")
+else ()
+  set(_GGML_SD_CONFIG_DIR "")
+endif ()
+if (WIN32)
+  # MSVC：DLL 跟着 RUNTIME_OUTPUT_DIRECTORY 进 bin/<配置>/，导入库 .lib
+  # 没设 ARCHIVE 输出目录，落在构建根下的 <配置>/
+  if (CMAKE_CONFIGURATION_TYPES)
+    set(_GGML_SD_LINK "${_GGML_SD_BUILD}/$<CONFIG>/stable-diffusion.lib")
+  else ()
+    set(_GGML_SD_LINK "${_GGML_SD_BUILD}/stable-diffusion.lib")
+  endif ()
+  set(_GGML_SD_RUNTIME "${_GGML_SD_BUILD}/bin${_GGML_SD_CONFIG_DIR}/stable-diffusion.dll")
+elseif (APPLE)
+  set(_GGML_SD_LINK "${_GGML_SD_BUILD}/bin${_GGML_SD_CONFIG_DIR}/libstable-diffusion.dylib")
+  set(_GGML_SD_RUNTIME "${_GGML_SD_LINK}")
+else ()
+  set(_GGML_SD_LINK "${_GGML_SD_BUILD}/bin${_GGML_SD_CONFIG_DIR}/libstable-diffusion.so")
+  set(_GGML_SD_RUNTIME "${_GGML_SD_LINK}")
+endif ()
 
-# ===== stable-diffusion.cpp（复用同一份 ggml）=====
-set(SD_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(SD_BUILD_PCH OFF CACHE BOOL "" FORCE)
-set(SD_WEBP OFF CACHE BOOL "" FORCE)
-set(SD_WEBM OFF CACHE BOOL "" FORCE)
-set(SD_USE_SYSTEM_GGML ON CACHE BOOL "" FORCE)
-set(SD_USE_UPSTREAM_GGML ON CACHE BOOL "" FORCE)
-set(SD_GGML_SOURCE_DIR "${_GGML_LLAMA_DIR}/ggml" CACHE PATH "" FORCE)
-add_subdirectory("${_GGML_SD_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/stable-diffusion.cpp" EXCLUDE_FROM_ALL)
+# WebP / WebM 媒体格式：sd.cpp 用 thirdparty/libwebp、thirdparty/libwebm 两个子模块。
+# 没初始化就只编 AVI 支持，和上游在缺子模块时的默认行为一致。
+set(_GGML_SD_WEBP OFF)
+set(_GGML_SD_WEBM OFF)
+if (EXISTS "${_GGML_SD_DIR}/thirdparty/libwebp/CMakeLists.txt")
+  set(_GGML_SD_WEBP ON)
+endif ()
+if (_GGML_SD_WEBP AND EXISTS "${_GGML_SD_DIR}/thirdparty/libwebm/CMakeLists.txt")
+  set(_GGML_SD_WEBM ON)
+endif ()
+if (NOT _GGML_SD_WEBP)
+  message(STATUS "[${PLUGIN_NAME}] sd.cpp 的 libwebp / libwebm 子模块没初始化：这次不带 "
+                 "WebP / WebM 媒体格式（只支持 AVI）")
+endif ()
+
+include(ExternalProject)
+set(_GGML_SD_ARGS
+    -DSD_BUILD_SHARED_LIBS=ON
+    -DSD_BUILD_EXAMPLES=OFF
+    -DSD_BUILD_PCH=OFF
+    -DSD_WEBP=${_GGML_SD_WEBP}
+    -DSD_WEBM=${_GGML_SD_WEBM}
+    -DSD_USE_SYSTEM_GGML=OFF
+    -DSD_USE_UPSTREAM_GGML=OFF
+    -DSD_VULKAN=${AGENTXX_GGML_VULKAN}
+    -DSD_METAL=${AGENTXX_GGML_METAL}
+    -DGGML_NATIVE=${AGENTXX_GGML_NATIVE_CPU}
+    -DGGML_OPENMP=${AGENTXX_GGML_OPENMP}
+    -DGGML_BUILD_TESTS=OFF
+    -DGGML_BUILD_EXAMPLES=OFF)
+if (CMAKE_CONFIGURATION_TYPES)
+  list(APPEND _GGML_SD_ARGS -DCMAKE_CONFIGURATION_TYPES=${CMAKE_CONFIGURATION_TYPES})
+else ()
+  list(APPEND _GGML_SD_ARGS -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE})
+endif ()
+
+ExternalProject_Add(${PLUGIN_NAME}_sdcpp
+  SOURCE_DIR "${_GGML_SD_DIR}"
+  BINARY_DIR "${_GGML_SD_BUILD}"
+  CMAKE_ARGS ${_GGML_SD_ARGS}
+  BUILD_COMMAND "${CMAKE_COMMAND}" --build "${_GGML_SD_BUILD}" --config "$<CONFIG>" --target stable-diffusion
+  INSTALL_COMMAND ""
+  BUILD_ALWAYS OFF
+  EXCLUDE_FROM_ALL OFF
+)
 
 # ===== audio.cpp（独立动态库）=====
 # 它自带的 ggml 有额外类型与图切分接口，与 llama.cpp 的 ggml 不能共用符号空间，
@@ -142,7 +206,6 @@ if (AGENTXX_GGML_AUDIO)
     set(_GGML_AUDIO_RUNTIME "${_GGML_AUDIO_LINK}")
   endif ()
 
-  include(ExternalProject)
   # all = 用 audio.cpp 自己的 full 集合（它会自动带上各模型依赖的公共部件）
   if (AGENTXX_GGML_AUDIO_MODELS STREQUAL "all" OR AGENTXX_GGML_AUDIO_MODELS STREQUAL "")
     set(_GGML_AUDIO_MODEL_ARGS -DAUDIOCPP_MODEL_SET=full)
@@ -215,9 +278,10 @@ endif ()
 
 target_link_libraries(${PLUGIN_NAME} PRIVATE
   llama
-  stable-diffusion
+  "${_GGML_SD_LINK}"
   cxx_utilxx_base_static
 )
+add_dependencies(${PLUGIN_NAME} ${PLUGIN_NAME}_sdcpp)
 
 if (AGENTXX_GGML_AUDIO AND _GGML_AUDIO_LINK)
   target_link_libraries(${PLUGIN_NAME} PRIVATE "${_GGML_AUDIO_LINK}")
@@ -272,10 +336,11 @@ if (NOT TARGET cxx_pluginxx_ui_static)
 endif ()
 target_link_libraries(${PLUGIN_NAME}_selftest PRIVATE
   llama
-  stable-diffusion
+  "${_GGML_SD_LINK}"
   cxx_utilxx_base_static
   cxx_pluginxx_ui_static
 )
+add_dependencies(${PLUGIN_NAME}_selftest ${PLUGIN_NAME}_sdcpp)
 if (AGENTXX_GGML_AUDIO AND _GGML_AUDIO_LINK)
   target_link_libraries(${PLUGIN_NAME}_selftest PRIVATE "${_GGML_AUDIO_LINK}")
   add_dependencies(${PLUGIN_NAME}_selftest ${PLUGIN_NAME}_audiocpp)
@@ -322,3 +387,9 @@ if (AGENTXX_GGML_AUDIO AND _GGML_AUDIO_RUNTIME)
       "${AGENTXX_EXEC_INSTALL_PREFIX}/plugins/${PLUGIN_NAME}/assets/framework/models"
     COMMENT "Copy audio.cpp bundled VAD models next to ${PLUGIN_NAME}")
 endif ()
+# sd.cpp 自己那份 ggml 放在它的动态库里，和 audiocpp 一样跟着插件目录走
+add_custom_command(TARGET ${PLUGIN_NAME} POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${_GGML_SD_RUNTIME}"
+    "${AGENTXX_EXEC_INSTALL_PREFIX}/plugins/${PLUGIN_NAME}/"
+  COMMENT "Copy stable-diffusion runtime next to ${PLUGIN_NAME}")
