@@ -1515,13 +1515,18 @@ private:
     /// 一份内容渲染时用的作用域（io 线程）
     ///
     /// 内容自己的信息（surface / plugin / id / slot / title / order）与插件给的常量数据，
-    /// 加上这个位置当前激活的作用域：`activate` / `update_scope` 给的 args 与 values。
+    /// 加上这个挂载点句柄的作用域：`activate` / `update_scope` 给的 args 与 values。
     /// 生成函数的上下文看得到它们，文档里写 `scope:agentxx.slot.args` 或自定义的
-    /// `scope:agentxx.<名字>` 也要读得到。没有激活的位置只用内容自己的那一段。
+    /// `scope:agentxx.<名字>` 也要读得到。每个挂载点按自己的句柄各算一份文档
+    ///（同一位置多个挂载点时互不影响）。
+    ///
+    /// `handle` 为 0 表示不带句柄的读取（快照 / 内容查询）：用这个位置最后激活的那份
+    /// 作用域，没有激活时只用内容自己的那一段。
     ///
     /// 返回值不挂父级指针：嵌套链上的 values 已经摊平进这一份（见 [mergeParentScopeValues]）。
     std::optional<pluginxx::ui::UiScope> renderScopeOfContent(
-        const pluginxx::host::UiContent& content
+        const pluginxx::host::UiContent&        content,
+        pluginxx::ui::ContentHost::Handle       handle
     );
 
     /// 内容自带信息与常量数据的基础作用域（按内容缓存；这些没变就复用同一份）
@@ -1571,8 +1576,11 @@ private:
         std::function<void(utilxx_base::Json)> done
     );
 
-    /// 一条内容的条目内容对象 (激活结果与增量事件共用的形状; io 线程)
-    utilxx_base::Json uiSlotItemJson(const pluginxx::ui::ContentEntry& entry);
+    /// 一条内容的条目对象 (激活结果与增量事件共用的形状; 按这个挂载点句柄求值; io 线程)
+    utilxx_base::Json uiSlotItemJson(
+        const pluginxx::ui::ContentEntry&     entry,
+        pluginxx::ui::ContentHost::Handle     handle
+    );
 
     /// 一个插槽有条目变化: 合并到下一次事件循环再算增量 (io 线程)
     void markUiSlotStreamDirty(std::string_view slot);
@@ -1732,19 +1740,23 @@ private:
     /// 常驻位置不进这张表也不受影响。
     std::map<std::string, int, std::less<>> uiSlotAttachCounts_;
 
-    /// 一个插槽的条目推送状态 (只对经 activateUiSlot 激活过的插槽有; io 线程)
+    /// 一个经 FFI 激活的挂载点的条目推送状态 (io 线程; 一次激活一条, 句柄号作键)
     ///
-    /// 最后一份激活撤下后这条状态还留着 (版本号按位置单调递增); 重新激活时
-    /// `active` 从 0 重新计数、监听重新挂、条目基准重新记。
-    struct UiSlotStream {
-        std::uint64_t version  = 0; ///< 条目快照版本 (每次激活快照与推增量 +1; 不归零)
-        std::uint64_t listener = 0; ///< 运行时监听 id (第一份激活时挂上, 最后一份撤下时摘掉)
-        int           active   = 0; ///< 经 activateUiSlot 挂了几份
+    /// 同一插槽可以有多个挂载点、作用域各不相同：每份挂载点的条目文档按它自己的句柄
+    /// 求值，版本号也是这个句柄自己的（激活快照为 1，之后每推一次增量 +1）。
+    /// 句柄取消激活就把这一条删掉（句柄号不复用）。
+    struct UiHandleStream {
+        std::string   slot;        ///< 插槽全名
+        std::uint64_t version = 0; ///< 这个句柄的条目版本 (激活快照与每次增量 +1)
         /// 内容全名 → 上次推出的条目 JSON 文本 (比对哪些变了 / 哪些删了)
         std::map<std::string, std::string, std::less<>> items;
     };
-    std::map<std::string, UiSlotStream, std::less<>> uiSlotStreams_;
-    /// FFI 句柄 → 插槽全名 (取消激活时找得到这个插槽的推送状态)
+    std::map<std::uint64_t, UiHandleStream> uiHandleStreams_;
+    /// 插槽全名 → 经 FFI 激活、还在推增量的句柄
+    std::map<std::string, std::vector<std::uint64_t>, std::less<>> uiSlotHandles_;
+    /// 插槽全名 → 运行时监听 id (第一份经 FFI 的激活挂上, 最后一份撤下时摘掉)
+    std::map<std::string, std::uint64_t, std::less<>> uiHandleStreamListeners_;
+    /// FFI 句柄 → 插槽全名 (取消激活时找得到这个插槽; 无效句柄也记)
     std::map<std::uint64_t, std::string> uiSlotHandleSlots_;
     /// 有条目变化、还没算增量的插槽
     std::set<std::string, std::less<>> uiDirtySlotStreams_;

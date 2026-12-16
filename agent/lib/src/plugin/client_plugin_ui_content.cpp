@@ -1078,14 +1078,17 @@ const pluginxx::ui::UiScope& ClientPluginManager::contentBaseScope(
 }
 
 std::optional<pluginxx::ui::UiScope> ClientPluginManager::renderScopeOfContent(
-    const pluginxx::host::UiContent& content
+    const pluginxx::host::UiContent&  content,
+    const pluginxx::ui::ContentHost::Handle handle
 ) {
     pluginxx::ui::UiScope scope = contentBaseScope(content);
-    // 这个位置有激活时，`activate` / `update_scope` 给的 args 与 values 也进文档：
+    // 这个挂载点有作用域时，`activate` / `update_scope` 给的 args 与 values 也进文档：
     // 生成函数的上下文看得到它们，文档里的 `scope:agentxx.slot.args` 与自定义的
-    // `scope:agentxx.<名字>` 同样要读得到。同一位置有多个激活时用最后激活的那一份
-    // （与生成上下文取作用域的规则一致）。
-    const pluginxx::ui::UiScope* active = uiHost().activeScope(content.slot);
+    // `scope:agentxx.<名字>` 同样要读得到。每个挂载点按自己的句柄各算一份文档
+    //（同一位置多个挂载点时互不影响）。不带句柄的读取（快照 / 内容查询）用这个
+    // 位置最后激活的那一份。
+    const pluginxx::ui::UiScope* active =
+        handle != 0 ? uiHost().scopeOf(handle) : uiHost().activeScope(content.slot);
     if (active == nullptr) {
         return scope;
     }
@@ -1129,9 +1132,14 @@ pluginxx::ui::ContentHost& ClientPluginManager::uiHost() {
         return usesUiRuntime(content);
     };
     // 内容渲染的作用域：内容自己的信息（surface / plugin / id / slot / title / order）
-    // 与插件给的常量数据，加上这个位置激活作用域里的 args 与 values（见 [renderScopeOfContent]）
-    options.renderScopeOf = [this](const pluginxx::host::UiContent& content)
-        -> std::optional<pluginxx::ui::UiScope> { return renderScopeOfContent(content); };
+    // 与插件给的常量数据，加上这次求值的挂载点句柄的作用域里的 args 与 values
+    // （见 [renderScopeOfContent]）
+    options.renderScopeOf = [this](
+                               const pluginxx::host::UiContent& content,
+                               const pluginxx::ui::ContentHost::Handle handle
+                           ) -> std::optional<pluginxx::ui::UiScope> {
+        return renderScopeOfContent(content, handle);
+    };
     options.variables = uiContentVariables_.get();
     options.log       = [](std::string_view message) {
         XX_LOGD("[client_plugin] ui runtime: {}", message);
@@ -1242,9 +1250,13 @@ void ClientPluginManager::detachUiSlotOnIo(std::string_view slot) {
 // 插槽激活与条目推送 (FFI 界面用)
 // =====================================================================
 
-Json ClientPluginManager::uiSlotItemJson(const pluginxx::ui::ContentEntry& entry) {
-    // 与 musicxx 主程序同形的条目: 注册信息 + 求值后的界面描述文本 + 版本与动画标记
-    const pluginxx::ui::RenderedContent rendered = uiHost().rendered(entry.itemId);
+Json ClientPluginManager::uiSlotItemJson(
+    const pluginxx::ui::ContentEntry& entry,
+    const pluginxx::ui::ContentHost::Handle handle
+) {
+    // 与 musicxx 主程序同形的条目: 注册信息 + 按这个挂载点句柄求值后的界面描述文本
+    // + 版本与动画标记
+    const pluginxx::ui::RenderedContent rendered = uiHost().rendered(entry.itemId, handle);
     Json                             item     = Json::object();
     item["itemId"]          = entry.itemId;
     item["id"]              = entry.id;
@@ -1437,20 +1449,22 @@ void ClientPluginManager::activateUiSlotOnIo(
     Json          items = Json::array();
     std::uint64_t version = 0;
     if (valid) {
-        // 有效激活才挂监听与计数: 无效句柄 (嵌套超限 / 循环 / 不能嵌) 不会订阅与请求
-        UiSlotStream& stream = uiSlotStreams_[slotFull];
-        if (stream.listener == 0) {
-            stream.listener = host.addSlotListener(slotFull, [this, slotFull]() {
-                markUiSlotStreamDirty(slotFull);
-            });
+        // 有效激活才有条目流: 无效句柄 (嵌套超限 / 循环 / 不能嵌) 不会订阅与请求
+        UiHandleStream& stream = uiHandleStreams_[handle];
+        stream.slot    = slotFull;
+        stream.version = 1;
+        version        = stream.version;
+        uiSlotHandles_[slotFull].push_back(handle);
+        if (uiHandleStreamListeners_.find(slotFull) == uiHandleStreamListeners_.end()) {
+            uiHandleStreamListeners_[slotFull]
+                = host.addSlotListener(slotFull, [this, slotFull]() {
+                      markUiSlotStreamDirty(slotFull);
+                  });
         }
-        ++stream.active;
-        // 这次给整份快照并记下来: 之后的增量只发变了的条目与删掉的条目
-        ++stream.version;
-        version = stream.version;
+        // 这次给这个句柄整份快照并记下来: 之后的增量只发它变了的条目与删掉的条目
         stream.items.clear();
         for (const pluginxx::ui::ContentEntry& entry : host.contents(slotFull)) {
-            Json        envelope = uiSlotItemJson(entry);
+            Json        envelope = uiSlotItemJson(entry, handle);
             std::string text     = envelope.dump();
             stream.items.emplace(entry.itemId, std::move(text));
             items.push_back(std::move(envelope));
@@ -1481,24 +1495,25 @@ void ClientPluginManager::deactivateUiSlotOnIo(
     if (uiHost_) {
         uiHost_->deactivate(scopeId);
     }
-    // 无效句柄激活时没有计数 (见 activateUiSlotOnIo), 取消时也不减计数
-    if (validHandle && !slot.empty()) {
-        const auto streamIt = uiSlotStreams_.find(slot);
-        if (streamIt != uiSlotStreams_.end()) {
-            UiSlotStream& stream = streamIt->second;
-            if (stream.active > 0) {
-                --stream.active;
-            }
-            if (stream.active == 0) {
-                // 没有经 FFI 激活的挂载点了: 监听摘掉、条目基准清掉 (不推事件);
-                // 版本号留着不动: 客户端拿它判断新旧, 归零会把后来的快照与增量
-                // 当成旧的丢掉（同一个主程序实例内版本按插槽一直涨）
-                if (uiHost_ && stream.listener != 0) {
-                    uiHost_->removeSlotListener(slot, stream.listener);
-                }
-                stream.listener = 0;
-                stream.items.clear();
+    // 无效句柄激活时没有条目流 (见 activateUiSlotOnIo), 取消时也没有这一条
+    if (validHandle) {
+        uiHandleStreams_.erase(scopeId);
+        const auto listIt = uiSlotHandles_.find(slot);
+        if (listIt != uiSlotHandles_.end()) {
+            auto& handles = listIt->second;
+            handles.erase(std::remove(handles.begin(), handles.end(), scopeId), handles.end());
+            if (handles.empty()) {
+                // 这个位置没有经 FFI 激活的挂载点了: 监听摘掉 (不推事件)。
+                // 挂载点的版本号跟着句柄一起没了: 重新激活是新句柄，自己的版本从 1 起
+                uiSlotHandles_.erase(listIt);
                 uiDirtySlotStreams_.erase(slot);
+                if (uiHost_) {
+                    const auto listenIt = uiHandleStreamListeners_.find(slot);
+                    if (listenIt != uiHandleStreamListeners_.end()) {
+                        uiHost_->removeSlotListener(slot, listenIt->second);
+                        uiHandleStreamListeners_.erase(listenIt);
+                    }
+                }
             }
         }
     }
@@ -1628,8 +1643,8 @@ void ClientPluginManager::listUiSlotRegistrationsOnIo(
 }
 
 void ClientPluginManager::markUiSlotStreamDirty(std::string_view slot) {
-    const auto it = uiSlotStreams_.find(slot);
-    if (it == uiSlotStreams_.end() || it->second.active <= 0) {
+    const auto it = uiSlotHandles_.find(slot);
+    if (it == uiSlotHandles_.end() || it->second.empty()) {
         return; // 没有经 FFI 激活的挂载点: 不推增量
     }
     uiDirtySlotStreams_.insert(std::string{slot});
@@ -1651,43 +1666,52 @@ void ClientPluginManager::flushUiSlotStreams() {
     std::set<std::string, std::less<>> dirty;
     dirty.swap(uiDirtySlotStreams_);
     for (const std::string& slot : dirty) {
-        const auto streamIt = uiSlotStreams_.find(slot);
-        if (streamIt == uiSlotStreams_.end() || streamIt->second.active <= 0) {
+        const auto listIt = uiSlotHandles_.find(slot);
+        if (listIt == uiSlotHandles_.end() || listIt->second.empty()) {
             continue;
         }
-        UiSlotStream& stream = streamIt->second;
-        std::map<std::string, std::string, std::less<>> next;
-        Json                                            items = Json::array();
-        for (const pluginxx::ui::ContentEntry& entry : uiHost_->contents(slot)) {
-            Json        envelope = uiSlotItemJson(entry);
-            std::string text     = envelope.dump();
-            next.emplace(entry.itemId, text);
-            const auto previous = stream.items.find(entry.itemId);
-            if (previous == stream.items.end() || previous->second != text) {
-                items.push_back(std::move(envelope));
+        // 每个挂载点句柄按自己的作用域各算一方条目: 同一位置的多个挂载点互不影响
+        const std::vector<std::uint64_t> handles = listIt->second;
+        for (const std::uint64_t handle : handles) {
+            const auto streamIt = uiHandleStreams_.find(handle);
+            if (streamIt == uiHandleStreams_.end()) {
+                continue;
             }
-        }
-        Json removed = Json::array();
-        for (const auto& [itemId, text] : stream.items) {
-            (void)text;
-            if (next.find(itemId) == next.end()) {
-                removed.push_back(itemId);
+            UiHandleStream& stream = streamIt->second;
+            std::map<std::string, std::string, std::less<>> next;
+            Json                                            items = Json::array();
+            for (const pluginxx::ui::ContentEntry& entry : uiHost_->contents(slot)) {
+                Json        envelope = uiSlotItemJson(entry, handle);
+                std::string text     = envelope.dump();
+                next.emplace(entry.itemId, text);
+                const auto previous = stream.items.find(entry.itemId);
+                if (previous == stream.items.end() || previous->second != text) {
+                    items.push_back(std::move(envelope));
+                }
             }
+            Json removed = Json::array();
+            for (const auto& [itemId, text] : stream.items) {
+                (void)text;
+                if (next.find(itemId) == next.end()) {
+                    removed.push_back(itemId);
+                }
+            }
+            if (items.empty() && removed.empty()) {
+                continue; // 值变了但文档没变 (或变化不影响这个挂载点): 不推
+            }
+            ++stream.version;
+            stream.items = std::move(next);
+            if (!uiAdapter_) {
+                continue;
+            }
+            Json delta           = Json::object();
+            delta["handle"]      = static_cast<std::int64_t>(handle);
+            delta["slot"]        = slot;
+            delta["slotVersion"] = static_cast<std::int64_t>(stream.version);
+            delta["items"]       = std::move(items);
+            delta["removed"]     = std::move(removed);
+            uiAdapter_->onSlotChanged(delta);
         }
-        if (items.empty() && removed.empty()) {
-            continue; // 值变了但文档没变 (或变化不影响这份内容): 不推
-        }
-        ++stream.version;
-        stream.items = std::move(next);
-        if (!uiAdapter_) {
-            continue;
-        }
-        Json delta          = Json::object();
-        delta["slot"]        = slot;
-        delta["slotVersion"] = static_cast<std::int64_t>(stream.version);
-        delta["items"]       = std::move(items);
-        delta["removed"]     = std::move(removed);
-        uiAdapter_->onSlotChanged(delta);
     }
 }
 
