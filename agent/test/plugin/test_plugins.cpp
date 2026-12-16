@@ -4262,6 +4262,61 @@ throw new Error("top-level rollback probe");
         roundCtx->pluginManager->shutdownAll();
     }
 
+    // ---- 43. 端声明 (sides 列表): 只列 client 的插件不在 agent 侧加载 ----
+    {
+        namespace fs = std::filesystem;
+        auto            mathDir = findPluginDir("agentxx_math");
+        std::error_code ec;
+        if (fs::is_directory(mathDir, ec)) {
+            auto sidesDir
+                = fs::temp_directory_path(ec)
+                  / fmt::format(
+                      "agentxx_agent_sides_{}",
+                      std::chrono::steady_clock::now().time_since_epoch().count()
+                  );
+            fs::create_directories(sidesDir, ec);
+            bool copied = false;
+            for (fs::directory_iterator it(mathDir, ec), end; it != end; it.increment(ec)) {
+                auto ext = it->path().extension().string();
+                if (ext == ".so" || ext == ".dll" || ext == ".dylib") {
+                    fs::copy_file(
+                        it->path(),
+                        sidesDir / it->path().filename(),
+                        fs::copy_options::overwrite_existing,
+                        ec
+                    );
+                    copied = !ec;
+                    break;
+                }
+            }
+            XX_TEST_EXPECT_TRUE(copied);
+            if (copied) {
+                // 清单只列 client: agent 侧不加载 (不注册进插件表)
+                {
+                    std::ofstream f(sidesDir / "plugin.yaml", std::ios::binary | std::ios::trunc);
+                    f << "name: agentxx_math\nentry: libagentxx_math.so\ndepends:\n"
+                         "sides: [client]\n";
+                }
+                auto skipped = co_await ctx->pluginManager->loadPluginAsync(sidesDir.string());
+                XX_TEST_EXPECT_TRUE(skipped == nullptr);
+                XX_TEST_EXPECT_TRUE(ctx->pluginManager->find("agentxx_math") == nullptr);
+                // 清单列了 agent: 正常加载, 卸载后从插件表移除
+                {
+                    std::ofstream f(sidesDir / "plugin.yaml", std::ios::binary | std::ios::trunc);
+                    f << "name: agentxx_math\nentry: libagentxx_math.so\ndepends:\n"
+                         "sides: [agent]\n";
+                }
+                auto loaded = co_await ctx->pluginManager->loadPluginAsync(sidesDir.string());
+                XX_TEST_EXPECT_TRUE(loaded != nullptr);
+                if (loaded) {
+                    co_await ctx->pluginManager->unloadAsync("agentxx_math");
+                    XX_TEST_EXPECT_TRUE(ctx->pluginManager->find("agentxx_math") == nullptr);
+                }
+            }
+            fs::remove_all(sidesDir, ec);
+        }
+    }
+
     ctx->pluginManager->shutdownAll();
     // 管理器先析构, 再停插件线程与工作池 (必须按这个顺序)
     ctx->pluginManager.reset();

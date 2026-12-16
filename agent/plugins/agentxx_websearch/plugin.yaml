@@ -3,6 +3,7 @@ version: 1.0.0
 description: "Web tools: search (agentxx_web_search, api url / model driven), fetch url raw (agentxx_web_fetch) / markdown (agentxx_web_fetch_markdown)"
 entry: libagentxx_websearch.so
 depends:
+sides: [agent, client] # 双端插件: 同一份动态库导出 agent 与 client 两套入口
 interfaces:
   require:
     - agentxx.agent.core

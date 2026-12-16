@@ -116,6 +116,10 @@ the **client** that only renders the UI. There is one rule:
 | both | `data_dir` | Each process reads its own: the server stores session databases and indexes, the client only stores UI preferences in `sqlite/global.db` |
 | both | `plugin.list` (with `sides` / `args` / `config`) | The same list; each process loads the entries its `sides` allow |
 
+The plugin's own `plugin.yaml` also carries a `sides` list (see [plugins.md](plugins.md) §7): it
+lists the sides the plugin itself serves. The config `sides` can only narrow the set; it cannot
+load a plugin on a side the manifest does not list.
+
 `.env` and `${VAR}` are expanded by each process from **its own** file (built-in variables
 `AGENTXX_WORK_DIR` / `AGENTXX_EXEC_DIR` are also computed per process), so the same key may resolve to
 different values on the two sides. Only `data_dir` and `plugin.list` really apply to both.

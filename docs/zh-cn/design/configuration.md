@@ -97,6 +97,9 @@ agentxx 有两处持久化配置，职责必须分开，避免同一件事两处
 | 两侧 | `data_dir` | 各进程读自己那份：服务端存会话库与索引，客户端只存界面偏好 `sqlite/global.db` |
 | 两侧 | `plugin.list`（含 `sides` / `args` / `config`） | 同一份清单，各进程按条目的 `sides` 决定加载谁 |
 
+插件自己的清单 `plugin.yaml` 还有一个 `sides` 列表（见 [plugins.md](plugins.md) §7）：它把
+插件支持的端逐项列出。配置的 `sides` 只能把范围缩小，不能把插件加载到它没列出的端上。
+
 `.env` 与 `${VAR}` 由各进程用**自己那份**文件展开（内置变量 `AGENTXX_WORK_DIR` /
 `AGENTXX_EXEC_DIR` 也按各自进程计算），所以同一个键在两侧可以解析出不同值；真正在两侧都
 生效的只有 `data_dir` 与 `plugin.list`。

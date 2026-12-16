@@ -2,6 +2,7 @@ name: example_event
 version: 2.0.0
 description: "Example broadcast plugin: declares channels, publishes values, subscribes, reads, ends streams"
 entry: libexample_event.so
+sides: [agent] # 只有 agent 端入口 (没有 client 入口)
 interfaces:
   require:
     - agentxx.agent.core

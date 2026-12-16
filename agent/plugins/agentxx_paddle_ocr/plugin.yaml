@@ -3,6 +3,7 @@ version: 1.0.0
 description: "Local PaddleOCR OCR: PP-OCRv6 text detection and recognition with ONNX Runtime in the plugin process (tool paddle_ocr; capability plugin.agentxx_paddle_ocr.ocr)"
 entry: libagentxx_paddle_ocr.so
 depends:
+sides: [agent] # 只有 agent 端入口 (没有 client 入口)
 interfaces:
   require:
     - agentxx.agent.core

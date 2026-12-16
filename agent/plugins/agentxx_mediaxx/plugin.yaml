@@ -3,6 +3,7 @@ version: 1.0.0
 description: "libmediaxx media tools: bundled ffmpeg/ffprobe (in-process calls and executable paths), audio spectrum + chorus analysis, picture colour analysis, and attachment format preparation for the media.prepare / media.detect points (8 tools, matching capabilities)"
 entry: libagentxx_mediaxx.so
 depends:
+sides: [agent] # 只有 agent 端入口 (没有 client 入口)
 interfaces:
   require:
     - agentxx.agent.core

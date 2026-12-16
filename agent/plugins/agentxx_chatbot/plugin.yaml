@@ -2,6 +2,7 @@ name: agentxx_chatbot
 version: 1.2.0
 description: "Chat platform bridge (QQ first): routes group/private messages into agent sessions and sends replies back (chatbot_send_message / history / chat_info / status / set_mode); client side adds a sidebar panel listing bot sessions, their pending queue and personas"
 entry: libagentxx_chatbot.so
+sides: [agent, client] # 双端插件: 同一份动态库导出 agent 与 client 两套入口
 interfaces:
   require:
     # 会话运行时表: 挂自己的根(人设) / 开会话通道 / 收发事件

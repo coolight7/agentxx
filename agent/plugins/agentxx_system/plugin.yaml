@@ -3,6 +3,7 @@ version: 1.0.0
 description: "System info tools: current date/time with Unix timestamp (agentxx_get_current_datetime)"
 entry: libagentxx_system.so
 depends:
+sides: [agent] # 只有 agent 端入口 (没有 client 入口)
 interfaces:
   require:
     - agentxx.agent.core

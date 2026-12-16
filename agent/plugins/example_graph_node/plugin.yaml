@@ -2,6 +2,7 @@ name: example_graph_node
 version: 1.0.0
 description: "Example graph node plugin: intent router, modifies agent graph"
 entry: libexample_graph_node.so
+sides: [agent] # 只有 agent 端入口 (没有 client 入口)
 interfaces:
   require:
     - agentxx.agent.core

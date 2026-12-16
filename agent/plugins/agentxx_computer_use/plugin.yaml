@@ -5,6 +5,7 @@ entry: libagentxx_computer_use.so
 depends:
   - agentxx_screen_capture
 # 接口协商: 纯 agent 侧工具插件
+sides: [agent] # 只有 agent 端入口 (没有 client 入口)
 interfaces:
   require:
     - agentxx.agent.core

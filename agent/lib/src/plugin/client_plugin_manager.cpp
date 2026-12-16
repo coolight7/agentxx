@@ -24,6 +24,7 @@
 #include "agentxx/event/naming.h"
 #include "agentxx/plugin/api/agentxx_broadcast_ids.h"
 #include "agentxx/plugin/plugin_paths.h"
+#include "agentxx/plugin/plugin_sides.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/post.hpp"
@@ -591,8 +592,11 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
     std::string              manifestKind;
     std::vector<std::string> depends, optionalDepends;
     PluginManifestInterfaces interfaces;
+    /// 清单的端声明 (目录插件才有; 直连库路径 = 未声明, 按导出入口判断)
+    PluginDeclaredSides declaredSides;
     if (std::filesystem::is_directory(path, ec)) {
-        std::string manifestName, manifestEntry;
+        std::string                   manifestName, manifestEntry;
+        pluginxx::PluginManifestSides manifestSides;
         if (!parsePluginManifest(
                 std::filesystem::path(path),
                 manifestName,
@@ -601,9 +605,26 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
                 optionalDepends,
                 nullptr,
                 &interfaces,
-                &manifestKind
+                &manifestKind,
+                nullptr,
+                nullptr,
+                nullptr,
+                &manifestSides
             )) {
             XX_LOGE("[client_plugin] `{}` missing/invalid plugin.yaml", path);
+            co_return nullptr;
+        }
+        // 端声明: 清单只写 agent 的插件不在 client 侧加载 (不必打开动态库)
+        declaredSides = parsePluginDeclaredSides(
+            manifestSides,
+            manifestName.empty() ? path : manifestName
+        );
+        if (declaredSides.declared && !declaredSides.client) {
+            XX_LOGI(
+                "[client_plugin] `{}` skipped on client side: manifest `sides` does not include "
+                "client",
+                manifestName.empty() ? path : manifestName
+            );
             co_return nullptr;
         }
         // 脚本插件 (kind 不是 native) 没有动态库: 交给运行器插件解释执行
@@ -755,9 +776,16 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
         co_return nullptr;
     }
     if (!entryFn) {
-        // 接口声明意图预检: manifest 声明依赖 client 侧接口却未导出
-        // client 入口 → 明确报错 (声明的期望优先于 sides==Auto 的静默容忍)
-        if (requiredEntrySides(interfaces.require).clientEntry) {
+        // 接口声明 / 端声明意图预检: manifest 写了 client 却未导出 client 入口 →
+        // 明确报错 (声明的期望优先于 sides==Auto 的静默容忍)
+        if (declaredSides.client) {
+            XX_LOGE(
+                "[client_plugin] `{}` manifest `sides` includes client but missing {}: {}",
+                path,
+                AGENTXX_CLIENT_PLUGIN_SYMBOL_CREATE,
+                entryErr
+            );
+        } else if (requiredEntrySides(interfaces.require).clientEntry) {
             XX_LOGE(
                 "[client_plugin] `{}` requires client-side interfaces but missing {}: {}",
                 path,
@@ -778,6 +806,20 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
         releasePluginName(name);
         NativeLoader::close(handle);
         co_return nullptr;
+    }
+
+    // 清单声明了 agent 端, 库里却找不到 agent 入口: 清单与库对不上, 记一条警告 (以库为准)
+    if (declaredSides.agent) {
+        std::string symErr;
+        if (NativeLoader::sym(handle, AGENTXX_AGENT_PLUGIN_SYMBOL_CREATE, symErr) == nullptr) {
+            XX_LOGW(
+                "[client_plugin] `{}` manifest `sides` includes agent, but the library exports "
+                "no {} ({})",
+                path,
+                std::string{AGENTXX_AGENT_PLUGIN_SYMBOL_CREATE},
+                symErr
+            );
+        }
     }
 
     // 依赖检查: 必选缺失 → 失败; 可选缺失 → 警告

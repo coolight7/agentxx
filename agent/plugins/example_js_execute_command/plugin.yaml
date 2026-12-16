@@ -7,6 +7,7 @@ description: "Execute JavaScript code (JS equivalent of bash command): example_j
 entry: libexample_js_execute_command.so
 depends:
   - agentxx_javascript_engine
+sides: [agent] # 只有 agent 端入口 (没有 client 入口)
 interfaces:
   require:
     - agentxx.agent.core

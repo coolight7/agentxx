@@ -4,6 +4,7 @@ description: "Screen capture on Windows: all screens, mouse screen, specific scr
 entry: libagentxx_screen_capture.so
 depends:
 # 接口协商: 纯 agent 侧工具插件, 仅依赖核心接口 (client 侧无入口, 自动跳过)
+sides: [agent] # 只有 agent 端入口 (没有 client 入口)
 interfaces:
   require:
     - agentxx.agent.core

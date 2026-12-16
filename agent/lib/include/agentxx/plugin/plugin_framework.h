@@ -92,6 +92,7 @@ using pluginxx::parsePluginManifest;
 using pluginxx::parsePluginManifestFromString;
 using pluginxx::PluginManifestInterfaces;
 using pluginxx::PluginManifestResources;
+using pluginxx::PluginManifestSides;
 using pluginxx::pluginNameFromPath;
 using pluginxx::PluginSortItem;
 using pluginxx::resolvePluginEntryPath;

@@ -21,6 +21,7 @@
 #include "agentxx/middlewares/permission.h"
 #include "agentxx/plugin/plugin_framework.h"
 #include "agentxx/plugin/plugin_interfaces.h"
+#include "agentxx/plugin/plugin_sides.h"
 #include "agentxx/util/exception.h"
 #include "asio/as_tuple.hpp"
 #include "asio/steady_timer.hpp"
@@ -1011,12 +1012,49 @@ asio::awaitable<std::shared_ptr<PluginInstance>> PluginManager::loadPluginAsync(
     bool                        hasOptions = false;
     toLoadOptions(cfg, options, hasOptions);
     const std::string pathForAdvice = path;
+    // 端声明 (清单 `sides`): 只服务 client 的插件不在 agent 侧加载, 不必打开动态库
+    bool        declaredClientAlso  = false; // 清单同时声明了 client 端 (加载后核对入口)
+    bool        declaredAgentSide   = false; // 清单显式声明了 agent 端 (缺入口算错误)
+    std::string manifestLabel       = path;
+    if (isBuiltinScheme(path)) {
+        const std::string        btName = parseBuiltinName(path);
+        std::string              dummyName, dummyEntry;
+        std::vector<std::string> depends, optionalDepends;
+        pluginxx::PluginManifestSides manifestSides;
+        if (!btName.empty()
+            && parseBuiltinManifest(
+                   btName,
+                   dummyName,
+                   dummyEntry,
+                   depends,
+                   optionalDepends,
+                   nullptr,
+                   nullptr,
+                   nullptr,
+                   nullptr,
+                   nullptr,
+                   nullptr,
+                   &manifestSides
+               )) {
+            manifestLabel                = btName;
+            const auto declaredSides     = parsePluginDeclaredSides(manifestSides, btName);
+            if (declaredSides.declared && !declaredSides.agent) {
+                XX_LOGI(
+                    "Plugin `{}` skipped on agent side: manifest `sides` does not include agent",
+                    btName
+                );
+                co_return nullptr;
+            }
+            declaredAgentSide = declaredSides.declared && declaredSides.agent;
+        }
+    }
     // 形态分流: 清单声明了非 `native` 的 kind 时不碰动态库, 交给运行器插件接手
     if (!isBuiltinScheme(path)) {
         std::error_code ec;
         if (std::filesystem::is_directory(utilxx_base::utf8ToPath(path), ec)) {
             std::string name, entry, manifestKind;
             std::vector<std::string> depends, optionalDepends;
+            pluginxx::PluginManifestSides manifestSides;
             if (parsePluginManifest(
                     utilxx_base::utf8ToPath(path),
                     name,
@@ -1025,33 +1063,72 @@ asio::awaitable<std::shared_ptr<PluginInstance>> PluginManager::loadPluginAsync(
                     optionalDepends,
                     nullptr,
                     nullptr,
-                    &manifestKind
-                )
-                && !manifestKind.empty() && manifestKind != "native") {
-                auto inst = co_await loadInterpretedAsync(path, manifestKind, cfg);
-                if (!inst && !allowClientOnlySkip) {
-                    logLoadAdvice(*this, pathForAdvice);
+                    &manifestKind,
+                    nullptr,
+                    nullptr,
+                    nullptr,
+                    &manifestSides
+                )) {
+                manifestLabel = name.empty() ? path : name;
+                const auto declaredSides
+                    = parsePluginDeclaredSides(manifestSides, manifestLabel);
+                if (declaredSides.declared && !declaredSides.agent) {
+                    XX_LOGI(
+                        "Plugin `{}` skipped on agent side: manifest `sides` does not include "
+                        "agent",
+                        manifestLabel
+                    );
+                    co_return nullptr;
                 }
-                if (inst && !mounts_.empty()) {
-                    auto snapshot = mounts_;
-                    for (const auto& mount : snapshot) {
-                        if (mount) {
-                            co_await mount->mountOneAsync(inst);
+                declaredClientAlso = declaredSides.declared && declaredSides.client;
+                declaredAgentSide  = declaredSides.declared && declaredSides.agent;
+                if (!manifestKind.empty() && manifestKind != "native") {
+                    auto inst = co_await loadInterpretedAsync(path, manifestKind, cfg);
+                    if (!inst && !allowClientOnlySkip) {
+                        logLoadAdvice(*this, pathForAdvice);
+                    }
+                    if (inst && !mounts_.empty()) {
+                        auto snapshot = mounts_;
+                        for (const auto& mount : snapshot) {
+                            if (mount) {
+                                co_await mount->mountOneAsync(inst);
+                            }
                         }
                     }
+                    co_return inst;
                 }
-                co_return inst;
             }
         }
     }
+    // 清单显式声明了 agent 端时, 缺 agent 入口属于清单与库对不上: 按失败处理, 不当作
+    // "另一端的插件"静默跳过
+    const bool allowSkipMissingEntry = allowClientOnlySkip && !declaredAgentSide;
     auto inst = co_await pluginxx::PluginHostLifecycle<PluginInstance>::loadPluginAsync(
         std::move(path),
         hasOptions ? &options : nullptr,
-        allowClientOnlySkip
+        allowSkipMissingEntry
     );
     notePluginLoaded(inst, begin);
-    if (!inst && !allowClientOnlySkip) {
+    if (!inst && !allowSkipMissingEntry) {
         logLoadAdvice(*this, pathForAdvice);
+    }
+    // 清单写了 client 端入口, 库里却找不到: 清单与库对不上, 记一条警告 (以库为准)
+    if (inst && declaredClientAlso && inst->dlHandle != nullptr) {
+        std::string symErr;
+        if (pluginxx::NativeLoader::sym(
+                inst->dlHandle,
+                std::string{AGENTXX_CLIENT_PLUGIN_SYMBOL_CREATE}.c_str(),
+                symErr
+            )
+            == nullptr) {
+            XX_LOGW(
+                "Plugin `{}` manifest `sides` includes client, but the library exports no {} "
+                "({})",
+                manifestLabel,
+                std::string{AGENTXX_CLIENT_PLUGIN_SYMBOL_CREATE},
+                symErr
+            );
+        }
     }
     // 已经建立挂载时, 运行期新加载的插件直接挂到这些 agent 上
     // (先加载后挂载的正常路径由 init 的 `plugin_mount` 步骤统一驱动)

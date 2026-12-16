@@ -4,6 +4,7 @@ description: "Example plugin contributing skill/memory/mcp resources"
 entry: libexample_resources.so
 depends:
 # 接口协商: 会话资源注册 (skill/memory/mcp) 属核心接口范围
+sides: [agent] # 只有 agent 端入口 (没有 client 入口)
 interfaces:
   require:
     - agentxx.agent.core

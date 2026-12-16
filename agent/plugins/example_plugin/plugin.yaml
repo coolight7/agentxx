@@ -8,6 +8,7 @@ depends:
 #   (位未置/清单未声明) 将跳过本插件, 而非加载后半失效
 # - optional 声明 toast: 缺失仅警告, 插件注册时降级
 # - client 侧状态栏 / Info 栏 / 面板是插槽上的界面内容, 不单独声明能力
+sides: [agent, client] # 双端插件: 同一份动态库导出 agent 与 client 两套入口
 interfaces:
   require:
     - agentxx.agent.core

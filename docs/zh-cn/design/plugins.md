@@ -413,10 +413,31 @@ co_await toolAsync(
 
 ## 7. 插件分类与编译模式
 
-1. **按功能划分**：
-   - **Agent 插件**：扩展会话执行流 (Tool / Broadcast / Event / Capability / Resources)
-   - **Client 插件**：扩展 TUI/CLI 界面 (状态栏项 / 面板 / Info 段落 / 工具行都是插槽上的内容; 另有命令与工具装饰)
-   - **双端插件**：同时导出 Agent 与 Client 入口，一份动态库同时服务两端；跨端通信统一走 Wire (`PluginData` agent→client / `PluginDataUp` client→agent)
+1. **按端划分 (插件清单 `sides`)**：
+
+   插件在 `plugin.yaml` 的 `sides` 列表里把支持的端逐项列出：`[agent]` / `[client]` /
+   `[agent, client]`（双端插件）。取值只认 `agent` 与 `client`（不区分大小写），没有 `both`；
+   写成标量（如 `sides: agent`）或写了不认识的取值时记警告并忽略。清单不写 `sides`
+   （或一项都没认出）时按未声明处理，加载时看动态库导出了哪一套入口符号。
+
+   | 类型 | `sides` | 入口符号 | 加载在哪一侧 |
+   |---|---|---|---|
+   | Agent 插件 | `[agent]` | `agentxx_agent_plugin_*` | 只在 agent 侧，扩展会话执行流（Tool / Broadcast / Event / Capability / Resources） |
+   | Client 插件 | `[client]` | `agentxx_client_plugin_*` | 只在 client 侧，扩展 TUI/CLI 界面（状态栏项 / 面板 / Info 段落 / 工具行都是插槽上的内容；另有命令与工具装饰） |
+   | 双端插件 | `[agent, client]` | 两套都有 | 两端各加载一份；同一进程（tui 本地模式）里是两份独立实例 |
+
+   - **加载规则**：配置 `plugin.list[].sides` 决定这一端要不要加载（`auto` 默认）；清单写的
+     `sides` 不含本端时，这一端直接跳过，不再打开动态库。两个条件都满足才加载。
+   - **双端插件**：一份动态库写两套入口，两端各用自己的上下文，注册也分开做 —— agent 侧
+     只在 agent 入口（`start` / `mount`）里注册工具、权限、提示词、埋点、订阅与能力；
+     client 侧只在 client 入口（`create`）里注册界面内容、命令、装饰、动作、定时器与快捷键。
+     两端注册的是同名的两份独立实例，互不串用；跨端通信统一走广播频道与 Wire
+     （`PluginData` agent→client / `PluginDataUp` client→agent，见 §20）。
+   - **声明与入口对不上**：清单声明了某一端却没有导出那一端的入口符号时，那一侧拒绝加载
+     并报原因；插件在某一端加载成功后，若清单同时声明了另一端而库里没有对应入口，只记
+     一条警告（以动态库为准）。
+   - **脚本插件**（`kind: js`）同样用 `sides` 声明服务哪端，脚本在运行期用
+     `agentxx.side` 取自己这一端（见 §12）。
 
 2. **编译与分发模式**：
    - **独立动态库 (默认)**：编译为独立动态库，经 `agentxx-config.yaml` 的 `plugins` 字段按 `path` 动态加载 (支持插件目录含 `plugin.yaml` 清单分派)
@@ -660,7 +681,9 @@ MCP 面的取舍 (工具越多模型越容易选错):
 
 由插件框架声明与实现 (`pluginxx/host/tables_impl.h` 的 C ABI 入口 → `PluginHostCore`),
 agent 侧与 client 侧各提供一份。广播 / 能力 / 调度 / 配置 / 日志 / 后台任务这类与业务无关的
-能力都在这里, 两侧同名同版本, 插件换端不用改调用。
+能力都在这里, 两侧同名同版本, 插件换端不用改调用。`AgentIfaces` 与 `ClientIfaces` 都带
+`capabilities` 字段 (同一个 `PluginxxCapabilitiesIface`), 双端插件的两端入口都能声明 /
+登记 / 调用能力。
 
 | IID | 版本 | 能力 |
 |-----|------|------|

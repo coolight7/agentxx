@@ -54,6 +54,9 @@ struct ClientIfaces {
     const PluginxxSchedulerIface* scheduler = nullptr; ///< "pluginxx.scheduler"
     /// 后台任务 (通用表): kit 的协程 `spawn` 用它登记取消
     const PluginxxTasksIface* tasks = nullptr; ///< "pluginxx.tasks"
+    /// 能力 (通用表): 与 agent 侧同一张表, 客户端插件也能声明 / 登记 / 调用能力
+    /// (`pluginxx::capabilityAsync` 等 kit 入口用 `CapabilitiesIfaces` 聚合, 这里给查询入口)
+    const PluginxxCapabilitiesIface* capabilities = nullptr; ///< "pluginxx.capabilities"
 
     /// 从主程序查询全部已知 client 侧接口表 (host 为空时返回全 NULL 聚合)
     static ClientIfaces query(const PluginxxHost* host) {
@@ -78,6 +81,8 @@ struct ClientIfaces {
         f.cancel    = queryInterface<PluginxxCancelIface>(host, PLUGINXX_IFACE_CANCEL);
         f.scheduler = queryInterface<PluginxxSchedulerIface>(host, PLUGINXX_IFACE_SCHEDULER);
         f.tasks     = queryInterface<PluginxxTasksIface>(host, PLUGINXX_IFACE_TASKS);
+        f.capabilities
+            = queryInterface<PluginxxCapabilitiesIface>(host, PLUGINXX_IFACE_CAPABILITIES);
         return f;
     }
 };

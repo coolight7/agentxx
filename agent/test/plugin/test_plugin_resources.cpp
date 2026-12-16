@@ -23,6 +23,7 @@
 #include "agentxx/plugin/plugin_framework.h"
 #include "agentxx/plugin/plugin_interfaces.h"
 #include "agentxx/plugin/plugin_manager.h"
+#include "agentxx/plugin/plugin_sides.h"
 #include "utilxx_base/log.h"
 #include <algorithm>
 #include <asio/steady_timer.hpp>
@@ -361,6 +362,98 @@ mcp:
             d.require = {"vendor.x"};
             auto s3   = plugin::requiredEntrySides(d.require);
             XX_TEST_EXPECT_TRUE(s3.agentEntry && s3.clientEntry);
+        }
+
+        // ---- 端声明段 (`sides` 列表): 框架解析原文, agentxx 解释成 agent / client / 双端 ----
+        {
+            auto sidesDir = tmpRoot / "manifest_sides";
+            fs::create_directories(sidesDir, ec);
+            auto parseSides = [&](const std::string& yaml, plugin::PluginManifestSides& out) {
+                writeTextFile(sidesDir / "plugin.yaml", yaml);
+                std::string              nm, en;
+                std::vector<std::string> dep, opt;
+                return plugin::parsePluginManifest(
+                    sidesDir,
+                    nm,
+                    en,
+                    dep,
+                    opt,
+                    nullptr,
+                    nullptr,
+                    nullptr,
+                    nullptr,
+                    nullptr,
+                    nullptr,
+                    &out
+                );
+            };
+
+            // 列表写法 `[agent, client]`: 两端都声明 (双端插件)
+            plugin::PluginManifestSides sides;
+            XX_TEST_EXPECT_TRUE(
+                parseSides(
+                    "name: msides\nentry: libmsides.so\nsides: [agent, client]\n",
+                    sides
+                )
+            );
+            XX_TEST_EXPECT_TRUE(sides.names.size() == 2);
+            auto dBoth = plugin::parsePluginDeclaredSides(sides, "msides");
+            XX_TEST_EXPECT_TRUE(dBoth.declared && dBoth.agent && dBoth.client);
+
+            // 列表名字不区分大小写
+            XX_TEST_EXPECT_TRUE(
+                parseSides(
+                    "name: msides\nentry: libmsides.so\nsides: [Agent, CLIENT]\n",
+                    sides
+                )
+            );
+            XX_TEST_EXPECT_TRUE(sides.names.size() == 2);
+            auto dList = plugin::parsePluginDeclaredSides(sides, "msides");
+            XX_TEST_EXPECT_TRUE(dList.declared && dList.agent && dList.client);
+
+            // 只列 client: 允许 client 侧, 不在 agent 侧加载
+            XX_TEST_EXPECT_TRUE(
+                parseSides("name: msides\nentry: libmsides.so\nsides: [client]\n", sides)
+            );
+            auto dClient = plugin::parsePluginDeclaredSides(sides, "msides");
+            XX_TEST_EXPECT_TRUE(dClient.declared && !dClient.agent && dClient.client);
+
+            // 不认识的取值 (`both` / `server`): 记警告并忽略, 一项都没认出按未声明处理
+            XX_TEST_EXPECT_TRUE(
+                parseSides(
+                    "name: msides\nentry: libmsides.so\nsides: [both, server]\n",
+                    sides
+                )
+            );
+            XX_TEST_EXPECT_TRUE(sides.names.size() == 2);
+            auto dUnknown = plugin::parsePluginDeclaredSides(sides, "msides");
+            XX_TEST_EXPECT_TRUE(!dUnknown.declared && !dUnknown.agent && !dUnknown.client);
+
+            // 同一列表里混写认识的与不认识的: 只取认识的
+            XX_TEST_EXPECT_TRUE(
+                parseSides(
+                    "name: msides\nentry: libmsides.so\nsides: [server, agent]\n",
+                    sides
+                )
+            );
+            auto dMixed = plugin::parsePluginDeclaredSides(sides, "msides");
+            XX_TEST_EXPECT_TRUE(dMixed.declared && dMixed.agent && !dMixed.client);
+
+            // 标量写法不是列表: 记警告并忽略, 按未声明处理
+            XX_TEST_EXPECT_TRUE(
+                parseSides("name: msides\nentry: libmsides.so\nsides: agent\n", sides)
+            );
+            XX_TEST_EXPECT_TRUE(sides.empty());
+            auto dScalar = plugin::parsePluginDeclaredSides(sides, "msides");
+            XX_TEST_EXPECT_TRUE(!dScalar.declared && !dScalar.agent && !dScalar.client);
+
+            // 没写 sides: 未声明 (加载时按导出的入口符号判断)
+            XX_TEST_EXPECT_TRUE(
+                parseSides("name: msides\nentry: libmsides.so\n", sides)
+            );
+            XX_TEST_EXPECT_TRUE(sides.empty());
+            auto dNone = plugin::parsePluginDeclaredSides(sides, "msides");
+            XX_TEST_EXPECT_TRUE(!dNone.declared && !dNone.agent && !dNone.client);
         }
     }
 

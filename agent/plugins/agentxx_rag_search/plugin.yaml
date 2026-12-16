@@ -3,6 +3,7 @@ version: 1.0.0
 description: "RAG semantic search tool (agentxx_rag_search): embedding based knowledge base search over configured docs paths"
 entry: libagentxx_rag_search.so
 depends:
+sides: [agent] # 只有 agent 端入口 (没有 client 入口)
 interfaces:
   require:
     - agentxx.agent.core

@@ -12,6 +12,7 @@ description: "Example JS plugin: scripts only (kind: js, executed by the javascr
 kind: js
 depends:
   - agentxx_javascript_engine
+sides: [agent, client] # 双端插件: 脚本用 agentxx.side 区分自己在 agent 侧还是 client 侧
 interfaces:
   require:
     - agentxx.agent.core

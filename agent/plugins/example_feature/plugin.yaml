@@ -2,6 +2,7 @@ name: example_feature
 version: 2.0.0
 description: "Example plugin: declares its own extension point and provides impl rows for app points"
 entry: libexample_feature.so
+sides: [agent] # 只有 agent 端入口 (没有 client 入口)
 interfaces:
   # 扩展点实现行 = 能力行 (广播订阅走通用表, 无需声明)
   require:

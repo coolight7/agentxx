@@ -307,10 +307,36 @@ AGENTXX_AGENT_PLUGIN_EXPORT(
 
 ## 7. Plugin Classification & Compilation Modes
 
-1. **By Functional Scope**:
-   - **Agent Plugins**: Extends session execution flows (Tools, Hooks, Events, Capabilities, Resources).
-   - **Client Plugins**: Extends TUI/CLI user interface (status items, panels, Info sections and tool rows as content; commands; tool decors).
-   - **Dual-Sided Plugins**: Exports both Agent and Client entry points in a single binary, servicing both sides simultaneously; cross-side communication utilizes Wire messages (`PluginData` agent→client / `PluginDataUp` client→agent).
+1. **By Served Side (`sides` in the manifest)**:
+
+   A plugin lists the sides it serves in `plugin.yaml`'s `sides` list: `[agent]`, `[client]`
+   or `[agent, client]` (a dual-sided plugin). Only `agent` and `client` are accepted
+   (case-insensitive); there is no `both`. A scalar (e.g. `sides: agent`) or an unknown
+   value logs a warning and is ignored. Without `sides` (or when nothing is recognized)
+   nothing is declared and the loader falls back to the entry symbols the library exports.
+
+   | Type | `sides` | Entry symbols | Loaded on |
+   |---|---|---|---|
+   | Agent plugin | `[agent]` | `agentxx_agent_plugin_*` | agent side only; extends the session flow (tools / broadcasts / events / capabilities / resources) |
+   | Client plugin | `[client]` | `agentxx_client_plugin_*` | client side only; extends the TUI/CLI interface (status items, panels, Info sections and tool rows are slot content; plus commands and tool decors) |
+   | Dual-sided plugin | `[agent, client]` | both sets | one instance per side; in a single process (tui local mode) these are two independent instances |
+
+   - **Loading rule**: the config entry `plugin.list[].sides` decides whether this side wants
+     the plugin (`auto` by default); when the manifest's `sides` does not include this side, the
+     loader skips the plugin without opening the library. Both conditions must hold.
+   - **Dual-sided plugins**: one shared library carries two entry sets, each side owns its own
+     context and does its own registration — the agent side registers tools, permissions,
+     prompts, points, subscriptions and capabilities in the agent entry (`start` / `mount`),
+     the client side registers UI content, commands, decors, actions, timers and keybinds in the
+     client entry (`create`). The two registrations belong to two independent instances that
+     share the plugin name; cross-side traffic goes through broadcast channels and Wire
+     (`PluginData` agent→client / `PluginDataUp` client→agent, see §20).
+   - **Declaration vs. entry symbols**: when the manifest declares a side but the library does
+     not export that side's entry symbols, loading on that side is refused with the reason; when
+     a plugin loads on one side while the manifest also declares the other side without the
+     matching entry in the library, a warning is logged (the library wins).
+   - **Script plugins** (`kind: js`) declare their sides the same way; the script reads
+     `agentxx.side` at run time to see which side it is on (see §12).
 
 2. **By Compilation & Distribution**:
    - **Standalone Shared Library (Default)**: Compiled as a separate dynamic shared library, dynamically loaded via the `plugins` array in `agentxx-config.yaml` based on `path` (supports directories containing `plugin.yaml` manifests).
@@ -345,7 +371,9 @@ provided on both sides), is not counted in those 19.
 
 Declared and implemented by the plugin framework (C ABI entry in `pluginxx/host/tables_impl.h`
 → `PluginHostCore`); the agent side and the client side each provide one copy, so plugins use
-the same calls on both ends.
+the same calls on both ends. Both `AgentIfaces` and `ClientIfaces` carry a `capabilities`
+field (the same `PluginxxCapabilitiesIface`), so either entry of a dual-sided plugin can
+declare, register and invoke capabilities.
 
 | IID | Version | Capability |
 |---|---|---|

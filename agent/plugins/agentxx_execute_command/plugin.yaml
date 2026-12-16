@@ -10,6 +10,7 @@ depends:
 # - agentxx.client.msg_decor: 工具行内容 (`agentxx.client.tool` 上的声明项 + 内容),
 #   折叠头/展开体 (工具消息特化渲染); 无消息渲染面的主程序 (cli) 不支持时注册
 #   被拒绝, 工具按通用样式展示
+sides: [agent, client] # 双端插件: 同一份动态库导出 agent 与 client 两套入口
 interfaces:
   require:
     - agentxx.agent.core

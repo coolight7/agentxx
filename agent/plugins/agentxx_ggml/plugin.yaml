@@ -3,6 +3,7 @@ version: 0.3.0
 description: "Local text, audio, image and video inference: llama.cpp (text), audio.cpp (ASR/TTS), stable-diffusion.cpp (images and video) with one shared model pool, memory budget and task queue; client side adds a sidebar panel listing each model's state"
 entry: libagentxx_ggml.so
 depends:
+sides: [agent, client] # 双端插件: 同一份动态库导出 agent 与 client 两套入口
 interfaces:
   require:
     - agentxx.agent.core

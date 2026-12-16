@@ -3,6 +3,7 @@ version: 1.0.0
 description: "Filesystem tools: list (agentxx_filesystem_list), read (agentxx_filesystem_read), read_media (agentxx_filesystem_read_media), write (agentxx_filesystem_write), edit (agentxx_filesystem_edit), glob (agentxx_filesystem_glob), grep (agentxx_filesystem_grep)"
 entry: libagentxx_filesystem.so
 depends:
+sides: [agent, client] # 双端插件: 同一份动态库导出 agent 与 client 两套入口
 interfaces:
   require:
     - agentxx.agent.core

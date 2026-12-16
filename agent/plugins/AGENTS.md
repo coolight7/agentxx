@@ -22,6 +22,12 @@
 - 生命周期约定：`create` 只构造上下文（不注册、不起线程），`start` 是注册事务
   （失败返回 NULL + error，由主程序回滚），`stop` 撤销自管资源（可重复），
   `destroy` 只释放本地对象。缺少 start/stop 的插件主程序会拒绝加载。
+- 清单 `plugin.yaml` 要写端声明 `sides`（列表）：只导出 agent 端入口的写 `[agent]`，
+  只导出 client 端入口的写 `[client]`，两套入口都有的双端插件写 `[agent, client]`。
+  加载器按它决定这一端要不要加载这个插件（见 [plugins.md](../../docs/zh-cn/design/plugins.md) §7）。
+- 双端插件两端各写自己的入口与上下文：agent 侧注册工具 / 权限 / 提示词 / 能力 / 订阅，
+  client 侧注册界面内容 / 命令 / 装饰 / 动作 / 定时器 / 快捷键；不要在一端的入口里注册
+  另一端的项。
 - 多实例三条硬性规则：禁止可变全局/函数级 static 缓存；实例状态只放 `*plugin_ctx`
   堆块；接口表查询结果存实例上下文，回调经 `spec.user_data` 恢复。
 

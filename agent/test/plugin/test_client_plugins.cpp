@@ -30,6 +30,7 @@
 #include "agentxx/plugin/api/client_plugin_kit.h"
 #include "agentxx/plugin/builtin_tool_renderers.h"
 #include "agentxx/plugin/client_plugin_manager.h"
+#include "agentxx/plugin/plugin_sides.h"
 #include "agentxx/util/diagnostics.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -1542,6 +1543,10 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
 
     // ---- 5. 跨端数据 (agentxx.client.wire 接口表 send_plugin_data 路径) ----
     {
+        // 通用能力表在 client 侧同样可查 (双端插件的 client 入口也能注册能力)
+        XX_TEST_EXPECT_TRUE(
+            agentxx::plugin::ClientIfaces::query(inst->hostView()).capabilities != nullptr
+        );
         const auto wire = agentxx::plugin::ClientIfaces::query(inst->hostView()).wire;
         XX_TEST_EXPECT_TRUE(wire != nullptr && wire->send_plugin_data != nullptr);
         auto host = inst->hostView();
@@ -2069,6 +2074,100 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
 
         // 11.4 加载后 skippedPlugins() 不回退 (仅记录, 不影响后续加载决策)
         XX_TEST_EXPECT_TRUE(!mgr->skippedPlugins().empty());
+
+        // 11.5 端声明 (`sides` 列表): 只列 agent 的清单在 client 侧直接跳过;
+        //      列了 client 却没有 client 入口的库拒绝加载
+        {
+            auto sidesDir
+                = fs::temp_directory_path()
+                  / ("agentxx_iface_sides_"
+                     + std::to_string(
+                         std::chrono::steady_clock::now().time_since_epoch().count()
+                     ));
+            fs::create_directories(sidesDir, ec);
+            bool copiedExample = false;
+            for (fs::directory_iterator it(findExamplePluginPath(), ec), end; it != end;
+                 it.increment(ec)) {
+                auto ext = it->path().extension().string();
+                if (ext == ".so" || ext == ".dll" || ext == ".dylib") {
+                    fs::copy_file(
+                        it->path(),
+                        sidesDir / it->path().filename(),
+                        fs::copy_options::overwrite_existing,
+                        ec
+                    );
+                    copiedExample = !ec;
+                    break;
+                }
+            }
+            XX_TEST_EXPECT_TRUE(copiedExample);
+            if (copiedExample) {
+                // 只列 agent: client 侧加载直接返回空, 不注册进插件表
+                {
+                    std::ofstream f(sidesDir / "plugin.yaml", std::ios::binary | std::ios::trunc);
+                    f << "name: example_plugin\nentry: libexample_plugin.so\ndepends:\n"
+                         "sides: [agent]\n";
+                }
+                auto skipBySides = co_await mgr->loadNativeAsync(sidesDir.string());
+                XX_TEST_EXPECT_TRUE(skipBySides == nullptr);
+                XX_TEST_EXPECT_TRUE(mgr->find("example_plugin") == nullptr);
+
+                // 列出两端 (双端插件): 正常加载
+                {
+                    std::ofstream f(sidesDir / "plugin.yaml", std::ios::binary | std::ios::trunc);
+                    f << "name: example_plugin\nentry: libexample_plugin.so\ndepends:\n"
+                         "sides: [agent, client]\n";
+                }
+                auto bothInst = co_await mgr->loadNativeAsync(sidesDir.string());
+                XX_TEST_EXPECT_TRUE(bothInst != nullptr);
+                if (bothInst) {
+                    co_await mgr->unloadAsync("example_plugin");
+                    XX_TEST_EXPECT_TRUE(mgr->find("example_plugin") == nullptr);
+                }
+            }
+            fs::remove_all(sidesDir, ec);
+
+            // 声明了 client 却只有 agent 入口 (agentxx_math 只导出 agent 入口)
+            auto mathPath = findPluginPath("agentxx_math");
+            if (pluginDirReady(mathPath)) {
+                auto mathSidesDir
+                    = fs::temp_directory_path()
+                      / ("agentxx_iface_sides_math_"
+                         + std::to_string(
+                             std::chrono::steady_clock::now().time_since_epoch().count()
+                         ));
+                fs::create_directories(mathSidesDir, ec);
+                bool copiedMath = false;
+                for (fs::directory_iterator it(mathPath, ec), end; it != end; it.increment(ec)) {
+                    auto ext = it->path().extension().string();
+                    if (ext == ".so" || ext == ".dll" || ext == ".dylib") {
+                        fs::copy_file(
+                            it->path(),
+                            mathSidesDir / it->path().filename(),
+                            fs::copy_options::overwrite_existing,
+                            ec
+                        );
+                        copiedMath = !ec;
+                        break;
+                    }
+                }
+                XX_TEST_EXPECT_TRUE(copiedMath);
+                if (copiedMath) {
+                    {
+                        std::ofstream f(
+                            mathSidesDir / "plugin.yaml",
+                            std::ios::binary | std::ios::trunc
+                        );
+                        f << "name: agentxx_math\nentry: libagentxx_math.so\ndepends:\n"
+                             "sides: [agent, client]\n";
+                    }
+                    auto badInst = co_await mgr->loadNativeAsync(mathSidesDir.string());
+                    XX_TEST_EXPECT_TRUE(badInst == nullptr);
+                    XX_TEST_EXPECT_TRUE(mgr->find("agentxx_math") == nullptr);
+                }
+                fs::remove_all(mathSidesDir, ec);
+            }
+        }
     }
 
     // ---- 12. agentxx_codegraph client 插件: 索引状态与进度 Info 栏渲染 ----
@@ -4829,6 +4928,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                 std::vector<std::string>                  depends;
                 std::vector<std::string>                  optionalDepends;
                 agentxx::plugin::PluginManifestInterfaces decl;
+                agentxx::plugin::PluginManifestSides        declSides;
                 if (!agentxx::plugin::parsePluginManifest(
                         entry.path(),
                         pluginName,
@@ -4836,10 +4936,20 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                         depends,
                         optionalDepends,
                         nullptr,
-                        &decl
+                        &decl,
+                        nullptr,
+                        nullptr,
+                        nullptr,
+                        nullptr,
+                        &declSides
                     )) {
                     continue;
                 }
+                // 内置插件清单要写明端声明 (只 agent / 只 client / 双端)
+                XX_TEST_EXPECT_TRUE(!declSides.empty());
+                const auto declared
+                    = agentxx::plugin::parsePluginDeclaredSides(declSides, pluginName);
+                XX_TEST_EXPECT_TRUE(declared.declared && (declared.agent || declared.client));
                 auto check = agentxx::plugin::checkInterfacesForSide(decl, tuiIfaces, false);
                 if (!check.satisfied || !check.missingOptional.empty()) {
                     std::string missing;

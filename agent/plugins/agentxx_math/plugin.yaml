@@ -3,6 +3,7 @@ version: 1.0.0
 description: "Mathematical expression evaluator: parse and calculate math expressions (agentxx_math_calculate)"
 entry: libagentxx_math.so
 depends:
+sides: [agent] # 只有 agent 端入口 (没有 client 入口)
 interfaces:
   require:
     - agentxx.agent.core
