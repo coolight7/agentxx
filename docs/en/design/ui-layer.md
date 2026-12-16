@@ -65,7 +65,7 @@ The components the TUI of this project actually supports are `kTuiBlockNames` in
 
 Optional blocks the client does **not** implement are not listed there; adaptation degrades them:
 `Stack` → last child, `Image` → `alt` text, `ThemeScope` → expands children (styles do not apply),
-`UISlot` → skipped (a terminal has no content runtime and cannot draw slots). Another client's
+`UISlot` → skipped (a terminal does not draw nested slots). Another client's
 blocks (`musicxx.Shader` and any other `<client>.<name>`) are not degraded but dropped as a whole
 (see §2.1).
 
@@ -487,8 +487,9 @@ a broadcast has a new value (published by the client, forwarded from the agent, 
 - A binding only changes attributes, never the number of elements: a change from one row to three
   still requires publishing the content again.
 - Content additionally has the generation input: a change of a broadcast declared at registration
-  asks the plugin to regenerate. The shared `ContentRuntime` (`pluginxx/ui/runtime.h`) owns this,
-  with the same shape and names as musicxx's Dart `ContentHub`:
+  asks the plugin to regenerate. The shared `ContentRuntime` (`pluginxx/ui/runtime.h`) owns this —
+  the main program uses it through `ContentHost` in the same library, and there is only this one
+  runtime (agentxx and musicxx share it); a UI process only parses, adapts and renders:
     - one run per content at a time; a newer request replaces the pending one;
     - `min_interval_ms` means "two request starts are at least this far apart": an early request
       only marks a pending one, and the client schedules a timer from `nextDueInMs()` and calls
@@ -538,22 +539,26 @@ a broadcast has a new value (published by the client, forwarded from the agent, 
   when all of them close (deactivates and unsubscribes, keeping the last content in the snapshot);
   while unmounted neither registration nor input changes ask the plugin to generate. Tool row
   content does not go through the runtime (one generation per tool call).
-- Differences between the two content runtimes (C++ `ContentRuntime` / Dart `ContentHub`): the
-  shared behaviour and fixtures live in the library repo's `docs/integration.md` §2.8; only the
-  differences are listed here:
-    - Dart only: the `SlotDeclared` / `SlotRevoked` changes (a plugin declaring / revoking its own
-      slots; in C++ the slot table belongs to the main program), `setBackgroundRoutes` (picking
-      page background content by route), `ContentEntry.updatedAt` and `bytes`, `autoPump` (a
-      built-in `Timer` calling `pump` when due), `registrationsOf(slot)` (registrations on one
-      slot), and the per-content `requestCount` table;
-    - C++ only: the `Handle` plus `scopeValid(handle)` / `scopeOf(handle)` (in Dart the activation
-      result is the `SlotScope` itself: read `SlotScope.valid` and call `SlotScope.dispose()` to
-      deactivate), `cachedEntryOf` (a pointer into the cache, no copy), `watchCount(id)` (how many
-      subscriptions a value currently has) and `activeCount(slot)` (how many activations a slot
-      has);
-    - `dispose()`: C++ clears registrations, cache, activations and listeners (the timer is the
-      main program's own job via `nextDueInMs()`); Dart additionally cancels its built-in timer
-      and drops the value subscriptions, and `pump()` / the timer do nothing after `dispose`.
+- There is only one content runtime (the C++ `pluginxx::ui::ContentRuntime`, which the main program
+  drives through `pluginxx::ui::ContentHost`; see §2.8 of `docs/integration.md` in the library
+  repo): registration, activation, subscriptions, serial requests with a minimum interval,
+  automatic subscription to values a result references, memoisation, dirty marking and the
+  per-slot-kind selection all live in it, and both main programs use it. The Dart state machine on
+  musicxx's side is gone: a UI only implements the library's content-source interface
+  (`PluginUiContentSource`) and reads the items and documents the main program gives it;
+- Activation and query surface: `activate` returns a `Handle` (carrying the scope `args` / `values`
+  and the `ids` it cares about; when invalid `scopeValid(handle)` is false and `scopeOf(handle)`
+  gives the scope), `deactivate`, `updateScope`, `setSelected`, `setRoute`, `requestUpdate`,
+  `registrationsOf(slot)` (registrations on one slot), `contentsOf(slot)`, `cachedEntryOf` (a
+  pointer into the cache, no copy), `watchCount(id)` / `activeCount(slot)` /
+  `requestCount(itemId)` (for observation);
+- The timer belongs to the main program, which schedules it from `nextDueInMs()` (the runtime has
+  no timer of its own); `dispose()` clears registrations, cache, activations and listeners and
+  the runtime can still be used afterwards;
+- Cross-process UIs sit on the same runtime too: agentxx's GUI uses the FFI per-slot content
+  channel (`activate` delivers the full item set once, then only `slot_changed` deltas arrive, see
+  `ffi.md` §4.13), and musicxx's Flutter app uses the content source the main program provides.
+  Slots that are not activated are not generated, evaluated or pushed.
 
 ### 8.6 Cross-End: Forward What the UI Reads
 
@@ -705,3 +710,24 @@ One definition, three places (do not write three copies):
 **The interface already has the right hooks**: capabilities carry `kind` (`tui` / `gui`) so plugins can
 make coarse decisions (for example, do not send images to a terminal), and `blocks` lets them pick
 components precisely. A GUI client only fills in its own `blocks` list and rendering branches.
+
+### 12.6 Where Content Comes From: the Per-Slot Content Channel (FFI)
+
+A cross-process GUI client reads plugin content through the FFI per-slot content channel (details
+in [ffi.md](ffi.md) §4.13); it uses the main program's content runtime as a content source and
+keeps no content state machine of its own:
+
+- when a mount point is created call `agentxx_ffi_client_ui_activate` (per slot, with the scope
+  `args` / `values` and the content it cares about): it delivers the full set of items currently
+  effective in that slot, and afterwards only `slot_changed` deltas of
+  `AGENTXX_FFI_EVT_CLIENT_PLUGIN` arrive (changed items and removed ids); call `_deactivate` on
+  teardown;
+- an item's `json` is already evaluated (`{"var": …}`, `$bind` and interpolation are resolved),
+  so the client only does parse → adapt → render; use `documentVersion` as the cache key,
+  `hasAnimation` for deciding per-frame redraws, and `error` for the reason of the most recent
+  failed generation (on failure `json` is still the last successful one);
+- use `_update_scope` when the scope changes, `_registrations` for the candidate list of an
+  optional-style slot and `_set_selected` to switch it, and `_set_route` for the page-background
+  route;
+- only activated slots push; positions that are not activated are not generated, evaluated or
+  pushed.

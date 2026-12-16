@@ -54,7 +54,7 @@
 
 客户端**没实现**的可选块不列进去，由适配自动降级：`Stack` → 最后一个子节点、
 `Image` → `alt` 文本、`ThemeScope` → 展开子节点（样式不生效）、`UISlot` → 跳过
-（终端没有内容运行时，画不了插槽）；别的客户端的块（`musicxx.Shader` 这类
+（终端不画嵌套插槽）；别的客户端的块（`musicxx.Shader` 这类
 `<客户端>.<名字>`）不是降级，而是整块忽略（见 §2.1）。
 
 组件词汇从 0.1 升到 0.2（`uiApiVersion` 4）后的两处写法要点：
@@ -414,7 +414,8 @@ header.binds.push_back(
   静态展示；
 - 绑定只改属性，不改元素数量：一行变三行这类变化仍要重新发布内容；
 - 内容还有“生成输入”一道：注册时声明的广播变化会请插件重新生成。这一道由共享库的
-  `ContentRuntime`（`pluginxx/ui/runtime.h`）管，与 musicxx 的 Dart `ContentHub` 同形同名：
+  `ContentRuntime`（`pluginxx/ui/runtime.h`）管 —— 主程序经同库的 `ContentHost` 用它，
+  内容运行时只有这一份（agentxx 与 musicxx 共用），界面进程只做解析、适配与渲染：
     - 同一份内容同时只跑一次生成，期间再催只保留最新一份待发；
     - `min_interval_ms` 是“两次请求开始时刻至少隔这么久”：没到点只记待发，
       客户端按 `nextDueInMs()` 定的定时器到点调 `pump()`；
@@ -449,18 +450,21 @@ header.binds.push_back(
   计数，第一次挂上才激活、按当前值请求一次），全部关掉后 `detachUiSlot`（取消激活、退订，
   上一份内容留在快照里）；没挂上时注册与输入变化都不请插件生成。工具行内容不走运行时
   （按每次调用各生成一份）。
-- 两端内容运行时的差异（C++ `ContentRuntime` / Dart `ContentHub`）：共同的行为与夹具见库仓库
-  `docs/integration.md` §2.8，这里只列不一样的地方：
-    - 只有 Dart 有：`SlotDeclared` / `SlotRevoked` 两种变化（插件声明 / 撤销自己的插槽；C++ 的
-      插槽表由主程序自己管）、`setBackgroundRoutes`（页面背景按路由挑内容）、
-      `ContentEntry.updatedAt` 与 `bytes`、`autoPump`（内置 `Timer` 到点自动 `pump`）、
-      `registrationsOf(slot)`（按插槽列注册）、按内容记次数的 `requestCount` 表；
-    - 只有 C++ 有：`Handle` 句柄配 `scopeValid(handle)` / `scopeOf(handle)`（Dart 的激活结果
-      就是 `SlotScope`，读 `SlotScope.valid`、用 `SlotScope.dispose()` 取消激活）、
-      `cachedEntryOf`（直接读缓存条目的指针，不拷贝）、`watchCount(id)`（某个值当前被订阅几次）
-      与 `activeCount(slot)`（某个插槽激活了几次）；
-    - `dispose()`：C++ 清掉注册、缓存、激活与监听（定时器由主程序自己按 `nextDueInMs()` 管）；
-      Dart 另外取消内置定时器、退掉值订阅，`dispose` 之后的 `pump()` 与定时器不再动作。
+- 内容运行时只有一份（C++ `pluginxx::ui::ContentRuntime`，主程序经 `pluginxx::ui::ContentHost`
+  衔接，见库仓库 `docs/integration.md` §2.8）：注册 / 激活 / 订阅 / 串行请求与最短间隔 / 结果
+  引用自动订阅 / 记忆化 / 脏标记 / 插槽形态取舍都在这一份里，两家的主程序都用它；musicxx 的
+  Dart 侧状态机已删掉，界面只实现库的内容来源接口（`PluginUiContentSource`），读主程序给的
+  条目与文档；
+- 激活与查询的公共面：`activate` 返回 `Handle`（带作用域 `args` / `values` 与只关心的内容
+  `ids`；无效时 `scopeValid(handle)` 为假、`scopeOf(handle)` 给作用域）、`deactivate`、
+  `updateScope`、`setSelected`、`setRoute`、`requestUpdate`、`registrationsOf(slot)`（按插槽
+  列注册）、`contentsOf(slot)`、`cachedEntryOf`（直接读缓存条目的指针，不拷贝）、
+  `watchCount(id)` / `activeCount(slot)` / `requestCount(itemId)`（观测用）；
+- 定时器由主程序按 `nextDueInMs()` 管（运行时不自带定时器）；`dispose()` 清掉注册、缓存、
+  激活与监听，之后可继续用；
+- 跨进程的界面也挂在这份运行时上：agentxx 的 GUI 走 FFI 的按插槽内容通道（`activate` 给整份
+  条目，之后只收 `slot_changed` 增量，见 `ffi.md` §4.13），musicxx 的 Flutter 走主程序给的
+  内容来源；没激活的插槽不生成、不求值、不推。
 
 ### 8.6 跨端：界面用到才转发
 
@@ -599,3 +603,18 @@ auto renderable = pluginxx::ui::adaptDocument(bound, guiCapabilities(), &adaptRe
 
 **接口已经留好的位置**：能力段带 `kind`（`tui` / `gui`）供插件粗判断（例如不给终端推图片），
 `blocks` 表让插件精确挑组件；GUI 客户端只要填一份自己的 `blocks` 清单与渲染分支即可。
+
+### 12.6 内容从哪来：按插槽的内容通道（FFI）
+
+跨进程的 GUI 客户端读插件内容走 FFI 的按插槽内容通道（细节见 [ffi.md](ffi.md) §4.13）；
+它把主程序的内容运行时当内容来源用，客户端不维护内容状态机：
+
+- 挂载点创建时调 `agentxx_ffi_client_ui_activate`（按插槽，带上作用域 `args` / `values` 与只
+  关心的内容）：这次给这个插槽此刻生效的整份条目，之后只收 `AGENTXX_FFI_EVT_CLIENT_PLUGIN`
+  的 `slot_changed` 增量（变了的条目与删掉的条目）；销毁时 `_deactivate`；
+- 条目的 `json` 已经求好值（`{"var": …}`、`$bind`、插值都换好），客户端只做
+  parse → adapt → 渲染；`documentVersion` 当缓存键，`hasAnimation` 决定要不要按帧重画，
+  `error` 是最近一次生成失败的原因（失败时 `json` 还是上一次成功那份）；
+- 作用域改了用 `_update_scope`，可选样式的候选列表用 `_registrations`、切换用
+  `_set_selected`，页面背景路由用 `_set_route`；
+- 只有激活中的插槽才推送，没激活的位置不生成、不求值、不推。
