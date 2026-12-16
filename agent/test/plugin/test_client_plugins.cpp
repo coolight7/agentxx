@@ -42,6 +42,7 @@
 #include "utilxx_base/log.h"
 #include <atomic>
 #include <chrono>
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -6848,12 +6849,12 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         mgrStream.reset();
     }
 
-    // ---- 35d. 作用域进文档 + 插槽版本号按位置单调 ----
+    // ---- 35d. 作用域进文档 + 每次激活自己的版本号 ----
     //
     // - `activate` / `update_scope` 给的 args 与 values 在文档里也读得到
     //   (`scope:agentxx.slot.args` 与自定义 `scope:agentxx.<名字>`): 与生成上下文一致;
-    // - 最后一个句柄释放后再激活同一插槽, `slotVersion` 接着涨 (不回到 1), 否则客户端
-    //   会把新快照当成旧的丢掉。
+    // - `slotVersion` 按句柄各自计数: 一次激活的快照是 1, 之后这个句柄每收一条增量 +1;
+    //   重新激活是新句柄, 自己的版本从 1 重新起。
     {
         auto mgrScope     = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
         auto adapterScope = std::make_shared<MockPluginUiAdapter>();
@@ -6926,6 +6927,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             const auto firstHandle = firstActivation.value("handle", int64_t{0});
             XX_TEST_EXPECT_TRUE(firstHandle > 0);
             const auto firstVersion = firstActivation.value("slotVersion", int64_t{0});
+            XX_TEST_EXPECT_EQ(firstVersion, int64_t{1});
             XX_TEST_EXPECT_TRUE(co_await waitUntil(
                 [&] { return itemJsonContains("from-args"); },
                 3000
@@ -6952,9 +6954,8 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             ));
             XX_TEST_EXPECT_TRUE(latestSlotVersion() > versionBeforeUpdate);
 
-            // 取消最后一个句柄后再激活同一插槽: 版本接着涨 (不回到 1)
-            const auto versionBeforeDeactivate = latestSlotVersion();
-            auto       deactSink               = std::make_shared<SlotOpSink>();
+            // 取消后再激活同一插槽: 新句柄自己的版本从 1 重新起 (按句柄各自计数)
+            auto deactSink = std::make_shared<SlotOpSink>();
             mgrScope->deactivateUiSlot(static_cast<std::uint64_t>(firstHandle), deactSink->fn());
             XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return deactSink->finished(); }, 3000));
             auto secondSink = std::make_shared<SlotOpSink>();
@@ -6969,11 +6970,9 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return secondSink->finished(); }, 3000));
             const utilxx_base::Json secondActivation = secondSink->value();
             XX_TEST_EXPECT_TRUE(secondActivation.value("valid", false));
-            XX_TEST_EXPECT_TRUE(
-                secondActivation.value("slotVersion", int64_t{0}) > versionBeforeDeactivate
-            );
-            XX_TEST_EXPECT_TRUE(secondActivation.value("slotVersion", int64_t{0}) > firstVersion);
+            XX_TEST_EXPECT_EQ(secondActivation.value("slotVersion", int64_t{0}), int64_t{1});
             const auto secondHandle = secondActivation.value("handle", int64_t{0});
+            XX_TEST_EXPECT_TRUE(secondHandle > firstHandle);
             auto       lastSink     = std::make_shared<SlotOpSink>();
             mgrScope->deactivateUiSlot(static_cast<std::uint64_t>(secondHandle), lastSink->fn());
             XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return lastSink->finished(); }, 3000));
@@ -6987,6 +6986,224 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             );
         }
         mgrScope.reset();
+    }
+
+    // ---- 35e. 同一插槽的两个挂载点各用自己句柄的作用域 ----
+    //
+    // 同一插槽激活两次、args 不同: 两次的条目文档各按自己的句柄求值（互不覆盖）;
+    // 增量按句柄推（载荷带 `handle`）、`slotVersion` 也是每个句柄自己的;
+    // 改一个句柄的作用域只推它的增量，另一个句柄的文档不变。
+    {
+        auto mgrTwo     = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
+        auto adapterTwo = std::make_shared<MockPluginUiAdapter>();
+        mgrTwo->setUiAdapter(adapterTwo);
+        auto instTwo = co_await mgrTwo->loadNativeAsync(path);
+        XX_TEST_EXPECT_TRUE(instTwo != nullptr);
+        if (instTwo) {
+            auto twoProbe = std::make_unique<UiDocProbe>();
+            twoProbe->doc = R"JSON({"blocks":[)JSON"
+                R"JSON({"kind":"Text","text":{"var":"scope:agentxx.slot.args"}}]})JSON";
+            const std::string id     = "scope_two";
+            const std::string slot   = "panel";
+            const std::string deps   = "[]";
+            const std::string fullId = "plugin.example_plugin.scope_two";
+            PluginxxUiContentSpec spec{};
+            spec.version     = 1;
+            spec.struct_size = sizeof(PluginxxUiContentSpec);
+            spec.id          = PluginxxStringView{id.data(), id.size()};
+            spec.slot        = PluginxxStringView{slot.data(), slot.size()};
+            spec.deps_json   = PluginxxStringView{deps.data(), deps.size()};
+            spec.generate    = &testFixedDocGenerate;
+            spec.user_data   = twoProbe.get();
+            XX_TEST_EXPECT_EQ(
+                mgrTwo->registerUiContent(instTwo.get(), &spec),
+                PLUGINXX_RESULT_OK
+            );
+            // 这个句柄收到的条目里，有带这段文字的 json 吗
+            const auto handleHasJson = [&](int64_t handle, const std::string& needle) {
+                const std::vector<std::string> deltas = adapterTwo->slotDeltas();
+                for (const auto& text : deltas) {
+                    const utilxx_base::Json delta = utilxx_base::Json::parse(text);
+                    if (delta.value("handle", int64_t{0}) != handle) {
+                        continue;
+                    }
+                    const utilxx_base::Json items
+                        = delta.value("items", utilxx_base::Json::array());
+                    for (const auto& item : items) {
+                        if (item.is_object() && item.value("itemId", std::string{}) == fullId
+                            && item.value("json", std::string{}).find(needle)
+                                   != std::string::npos) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            };
+            const auto handleDeltaCount = [&](int64_t handle) {
+                int count = 0;
+                for (const auto& text : adapterTwo->slotDeltas()) {
+                    if (utilxx_base::Json::parse(text).value("handle", int64_t{0}) == handle) {
+                        ++count;
+                    }
+                }
+                return count;
+            };
+            const auto latestHandleVersion = [&](int64_t handle) {
+                int64_t version = 0;
+                for (const auto& text : adapterTwo->slotDeltas()) {
+                    const utilxx_base::Json delta = utilxx_base::Json::parse(text);
+                    if (delta.value("handle", int64_t{0}) == handle) {
+                        version = std::max(version, delta.value("slotVersion", int64_t{0}));
+                    }
+                }
+                return version;
+            };
+
+            // 第一个挂载点: args 是 from-a
+            auto firstSink = std::make_shared<SlotOpSink>();
+            mgrTwo->activateUiSlot(
+                slot,
+                {},
+                utilxx_base::Json{{"label", "from-a"}},
+                utilxx_base::Json::object(),
+                0,
+                firstSink->fn()
+            );
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return firstSink->finished(); }, 3000));
+            const utilxx_base::Json firstAct
+                = firstSink->value();
+            XX_TEST_EXPECT_TRUE(firstAct.value("valid", false));
+            const auto handleA = firstAct.value("handle", int64_t{0});
+            XX_TEST_EXPECT_TRUE(handleA > 0);
+            // 每个句柄自己的版本从 1 开始
+            XX_TEST_EXPECT_EQ(firstAct.value("slotVersion", int64_t{0}), int64_t{1});
+            XX_TEST_EXPECT_TRUE(
+                co_await waitUntil([&] { return handleHasJson(handleA, "from-a"); }, 3000)
+            );
+
+            // 第二个挂载点: args 是 from-b（自己的版本也从 1 起）
+            auto secondSink = std::make_shared<SlotOpSink>();
+            mgrTwo->activateUiSlot(
+                slot,
+                {},
+                utilxx_base::Json{{"label", "from-b"}},
+                utilxx_base::Json::object(),
+                0,
+                secondSink->fn()
+            );
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return secondSink->finished(); }, 3000));
+            const utilxx_base::Json secondAct
+                = secondSink->value();
+            XX_TEST_EXPECT_TRUE(secondAct.value("valid", false));
+            const auto handleB = secondAct.value("handle", int64_t{0});
+            XX_TEST_EXPECT_TRUE(handleB > 0 && handleB != handleA);
+            XX_TEST_EXPECT_EQ(secondAct.value("slotVersion", int64_t{0}), int64_t{1});
+            // 第二个挂载点激活时快照里就该带着自己的作用域求值结果
+            // （内容已生成过）；若还没带上就等增量
+            if (const utilxx_base::Json items
+                = secondAct.value("items", utilxx_base::Json::array());
+                items.is_array()) {
+                for (const auto& item : items) {
+                    if (item.is_object() && item.value("itemId", std::string{}) == fullId
+                        && item.value("json", std::string{}).find("from-b")
+                               != std::string::npos) {
+                        XX_TEST_EXPECT_TRUE(
+                            !handleHasJson(handleA, "from-b"),
+                            "第二个挂载点的快照带 from-b; 第一个挂载点的增量里不应有 from-b"
+                        );
+                        break;
+                    }
+                }
+            }
+            // 第二个挂载点收到自己的增量（激活时按整个插槽请一次生成）
+            XX_TEST_EXPECT_TRUE(
+                co_await waitUntil([&] { return handleHasJson(handleB, "from-b"); }, 3000)
+            );
+            // 两个挂载点的文档不串：各自只见到自己的 args
+            XX_TEST_EXPECT_TRUE(!handleHasJson(handleA, "from-b"));
+            XX_TEST_EXPECT_TRUE(!handleHasJson(handleB, "from-a"));
+            XX_TEST_EXPECT_TRUE(latestHandleVersion(handleB) > int64_t{1});
+
+            // 改第二个挂载点的作用域: 只推它的增量，第一个挂载点的条目没变不推
+            const int deltasOfABefore = handleDeltaCount(handleA);
+            auto      scopeBSink      = std::make_shared<SlotOpSink>();
+            mgrTwo->updateUiSlotScope(
+                static_cast<std::uint64_t>(handleB),
+                true,
+                utilxx_base::Json{{"label", "next-b"}},
+                false,
+                utilxx_base::Json::object(),
+                scopeBSink->fn()
+            );
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return scopeBSink->finished(); }, 3000));
+            XX_TEST_EXPECT_TRUE(scopeBSink->value().value("valid", false));
+            XX_TEST_EXPECT_TRUE(
+                co_await waitUntil([&] { return handleHasJson(handleB, "next-b"); }, 3000)
+            );
+            XX_TEST_EXPECT_EQ(handleDeltaCount(handleA), deltasOfABefore);
+            XX_TEST_EXPECT_TRUE(!handleHasJson(handleA, "next-b"));
+
+            // 改第一个挂载点的作用域: 只推它的增量
+            const int deltasOfBBefore = handleDeltaCount(handleB);
+            auto      scopeASink      = std::make_shared<SlotOpSink>();
+            mgrTwo->updateUiSlotScope(
+                static_cast<std::uint64_t>(handleA),
+                true,
+                utilxx_base::Json{{"label", "next-a"}},
+                false,
+                utilxx_base::Json::object(),
+                scopeASink->fn()
+            );
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return scopeASink->finished(); }, 3000));
+            XX_TEST_EXPECT_TRUE(scopeASink->value().value("valid", false));
+            XX_TEST_EXPECT_TRUE(
+                co_await waitUntil([&] { return handleHasJson(handleA, "next-a"); }, 3000)
+            );
+            XX_TEST_EXPECT_EQ(handleDeltaCount(handleB), deltasOfBBefore);
+            XX_TEST_EXPECT_TRUE(!handleHasJson(handleB, "next-a"));
+
+            // 取消一个挂载点: 另一个的文档不受影响，也没有新的增量
+            auto deactASink = std::make_shared<SlotOpSink>();
+            mgrTwo->deactivateUiSlot(
+                static_cast<std::uint64_t>(handleA),
+                deactASink->fn()
+            );
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return deactASink->finished(); }, 3000));
+            XX_TEST_EXPECT_EQ(
+                deactASink->value().value("slot", std::string{}),
+                std::string{agentxx::plugin::kClientUiSlotPanel}
+            );
+            const int deltasAfterDeactA = adapterTwo->slotChangedCount();
+            auto      scopeB2Sink       = std::make_shared<SlotOpSink>();
+            mgrTwo->updateUiSlotScope(
+                static_cast<std::uint64_t>(handleB),
+                true,
+                utilxx_base::Json{{"label", "last-b"}},
+                false,
+                utilxx_base::Json::object(),
+                scopeB2Sink->fn()
+            );
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return scopeB2Sink->finished(); }, 3000));
+            XX_TEST_EXPECT_TRUE(
+                co_await waitUntil([&] { return handleHasJson(handleB, "last-b"); }, 3000)
+            );
+            XX_TEST_EXPECT_TRUE(adapterTwo->slotChangedCount() > deltasAfterDeactA);
+            auto deactBSink = std::make_shared<SlotOpSink>();
+            mgrTwo->deactivateUiSlot(
+                static_cast<std::uint64_t>(handleB),
+                deactBSink->fn()
+            );
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return deactBSink->finished(); }, 3000));
+
+            XX_TEST_EXPECT_EQ(
+                mgrTwo->unregisterUiContent(instTwo.get(), id),
+                PLUGINXX_RESULT_OK
+            );
+            XX_TEST_EXPECT_TRUE(
+                co_await mgrTwo->unloadAsync("example_plugin", std::chrono::seconds{5})
+            );
+        }
+        mgrTwo.reset();
     }
 
     // ---- 36. 工具行内容: 注册一份内容 = 该工具名的行渲染 (按调用各生成一份) ----
