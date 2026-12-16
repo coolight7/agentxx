@@ -6,7 +6,7 @@
 - [x] 第 2 步：共享的主程序衔接层 `cxx_pluginxx_ui_host`，agentxx 改用
 - [x] 第 3 步：musicxx 主程序接入（运行时、变量读取、新 op 与事件）
 - [x] 第 4 步：Dart「内容来源」接口 + Flutter 渲染与 `ContentHub` 解耦
-- [ ] 第 5 步：musicxx 应用切到主程序内容，删 Dart 状态机
+- [x] 第 5 步：musicxx 应用切到主程序内容，删 Dart 状态机
 - [ ] 第 6 步：agentxx GUI 的内容通道（FFI）
 - [ ] 第 7 步：清理与文档
 
@@ -56,7 +56,7 @@
 
 - `src/host/CMakeLists.txt`：链接 `cxx_pluginxx_ui_host`（缺目标直接报错提示重建依赖）。
 - `src/host/musicxx_host.h` / `musicxx_host_ui.cpp`：
-  - 建 `pluginxx::ui::ContentHost`（懒建）：`slotOf` 由 `kKnownUiSlots` 与插件声明的槽位给出
+  - 建 `pluginxx::ui::ContentHost`（懒建）：`slotOf` 由 `kKnownUiSlots` 与插件声明的插槽给出
     （`nestable` = insert / replace、`single` = 非 insert），变量读主程序广播表
     （`BroadcastContentVariables`），生成回调走新的 `runUiGeneration`（原生：`dispatchToPlugin`
     + `runUiGenerate`；JS：`engine->requestUiContent`），pump 用 asio `steady_timer`；
@@ -64,8 +64,8 @@
     `detachUiEntries` 改经 `ContentHost`（覆盖注册沿用结果与注册顺序由共享层做）；
   - `finishUiGeneration` / `completeUiGeneration`：写注册表与运行时后，用注册表当前结果拼
     `musicxx.ui.content` 载荷（形状不变），`ui.request` 仍用同一条载荷收尾；
-  - 新增 `musicxx.ui.slot` 事件：按槽位监听 → 合并到下一次事件循环 → 只发变化条目与
-    `removed`，没变化不推；只在槽位有激活时推；
+  - 新增 `musicxx.ui.slot` 事件：按插槽监听 → 合并到下一次事件循环 → 只发变化条目与
+    `removed`，没变化不推；只在插槽有激活时推；
   - 新 op（C ABI 导出 + `exports.map` + ffigen 绑定 + `manager.dart` 包装 + `events.dart`）：
     `ui.activate` / `ui.deactivate` / `ui.updateScope` / `ui.setSelected` / `ui.setRoute` /
     `ui.registrations` / `ui.requestUpdate`；
@@ -97,13 +97,13 @@
     `addSlotListener` / `removeSlotListener` / `documentOf`；
   - 过渡实现 `ContentHubContentSource`（包住 dart 的 `ContentHub`，行为与直接用它时一样）与
     `ContentHubSlotHandle`；`updateScope` 就地改作用域两段（同一张表时不重写）后按句柄的
-    `onlyIds` 请插件再生成一次（`baa58f3` 修正：原实现请求了整个槽位）。
+    `onlyIds` 请插件再生成一次（`baa58f3` 修正：原实现请求了整个插槽）。
 - musicxx 应用渲染层改读接口（不再出现 `ContentHub` / `SlotScope` / `ContentEntry`）：
   - `render/PluginRenderContent.dart`：`ofSlot(PluginUiContentSource source, String slot)` 读
     `candidatesOf`；`PluginRenderContentEntry_c` 去掉 `updatedAt`（候选不带更新时间），
     `identity` 改为 `"$rev"`；
   - `ui/ExternPluginUiSlots.dart`：`hub` 字段改 `source`（缺省 `extern_plugin_s.uiSource`），
-    `SlotScope` 改 `PluginUiSlotHandle`；值变时就地改 `_values` 后调 `updateScope`；嵌套槽位同理
+    `SlotScope` 改 `PluginUiSlotHandle`；值变时就地改 `_values` 后调 `updateScope`；嵌套插槽同理
     （`args` 改后调 `updateScope(handle, args:)`）；`buildContentBlocks(source:, handle:,
     entries: List<PluginUiContentItem>, …)`；内容面板改 `itemOf` / `documentOf`；
   - `ui/ExternPluginUiOverlay.dart`：`show(..., {source})`，浮层内容状态同上；
@@ -119,7 +119,7 @@
     `itemOf(...)`；
   - `ui/ExternPluginUiRenderer.dart`：注释改「内容来源」；
   - `ExternPluginStore.dart`：新增 `uiSource`（过渡期 `ContentHubContentSource(uiHub)`）；
-    槽位监听、注册表接上、`syncRenderCandidates` 改用 `uiSource`（`clearEntries` 后重启接回
+    插槽监听、注册表接上、`syncRenderCandidates` 改用 `uiSource`（`clearEntries` 后重启接回
     的逻辑不变）。
 - 没改 `ExternAppCapabilities.dart` 的自省能力（`uiSlotInfo` / `uiSlotVars` / `uiSlotUpdate`）：
   它们读的是 `ContentHub` 的内部数据（`valuesOf`、`bytes`、`updatedAt`、`deps`），内容来源接口
@@ -135,3 +135,69 @@
   - `flutter test test/modules/extern_plugin_test.dart`：176 项，1 项既有失败
     （`ExternPluginPlatform_c（平台能力）不可用原因：系统拦截动态库时给面向用户的说明`，
     与本次改动无关）。
+
+## 第 5 步：musicxx 应用切到主程序内容，删 Dart 状态机
+
+提交：`cxx_pluginxx_ui` `6601650`；`musicxx_extern_plugin` `278e405`（子模块指针）、
+`5571cc8`（接口约定与生成物）、`b8b7bf3`（主程序 C++）、`5a2da5c`（测试包装修正）；
+musicxx 应用 `9b052753`（子模块指针）、`d124227e`（渲染层改读主程序运行时）、
+`3246c915`（测试重写）、`8d6a638a`（广播用例的频道数据修正）。
+
+- `cxx_pluginxx_ui` `6601650`：删掉 Dart 侧的 `content_hub.dart`、`SlotCatalogue` 与
+  `ContentHubContentSource`，只留 `content_source.dart` 的接口与模型；`dart test` 173 项全过。
+- 同名界面变量改走内部频道（`musicxx_extern_plugin` `5571cc8`）：
+  - `tools/contract/contract_core.dart`：`CapabilityContract` 新增 `uiValueChannels`；
+    `withUiVariableBroadcasts` 给与能力同名的界面变量声明一条内部频道广播
+    （`musicxx.<rest>` → `musicxx.value.<rest>`，`cache: latest`、`publish: owner`、
+    `pushOnSubscribe: true`、`coalesce: false`、`scope: app`）；
+  - 生成器输出 `kMusicxxUiValueChannels`、`uiValueChannelOf` / `uiValueVariableOf`（Dart）
+    与 `MusicxxUiValueChannel` 表、`musicxxUiValueChannelOf` / `musicxxUiValueVariableOf`（C++）；
+  - 生成物：`capability_ids.g.{dart,h}`、`docs/plugin-broadcasts.md`、`docs/plugin-capabilities.md`；
+  - `tools/capabilities.def.json`：`musicxx.ui.slot.info` 的说明跟着改（contents 字段与去掉
+    `watched`）。
+- 主程序 C++（`musicxx_extern_plugin` `b8b7bf3`）：
+  - `src/host/musicxx_host_ui.cpp`：`uiContentVariables_` 改成自定义的
+    `UiContentVariables`（组合 `BroadcastContentVariables`，把变量 id 映射到内部频道）；
+  - 新增 `notifyUiVariableChanged(topic)`：通知变量 id，若映射到内部频道再通知频道；
+  - `musicxx_host.cpp` 两处变量变化通知改用新入口。
+- 应用渲染层（`d124227e`）：
+  - 新增 `lib/plugin/externPlugin/HostPluginUiContentSource.dart`（实现
+    `PluginUiContentSource`）：收 `musicxx.ui.contents` / `.content` / `.slots` / `.slot`
+    与 `ui.activate` 快照，维护候选、条目与文档缓存（按 `documentVersion`），
+    激活 / 取消激活 / 作用域 / 显式刷新 / 选中 / 路由交给 `MusicxxPluginManager`；
+  - `ExternPluginStore.dart`：删 `uiTransport` / `uiHub` / 旧监听，新增 `uiSource`
+    （`HostPluginUiContentSource`）与 `uiContentSynced`；`_attachRenderSlotSource` 挂五个插槽的
+    监听并接上注册表；`_onHostEvent` 先交给 `applyEvent`；`refreshUIItems` 用 `syncAll()`；
+  - `ExternAppCapabilities.dart`：`uiSlotInfo` / `uiSlotVars` / `uiSlotUpdate` 改读 `uiSource`，
+    `contents` 输出去掉 `updatedAt`、`variables` 去掉 `watched`；`uiSlotUpdate` 支持按 `plugin` 过滤；
+  - `MusicxxUiVariableSources.dart`：删掉 Dart 侧变量监听（`_watchers` / `watch` / `unwatch` /
+    `notify*`），改成把值发布到内部频道（`publishAll` 先绑全部组再发布）；
+  - `MusicxxUiVariables.dart`：删 `MusicxxUiVariableReader_c`；
+  - `MusicxxUiSlots.dart`：删 `SlotCatalogue` 用法，改本地表 + 监听；修正 `syncPluginSlots`
+    里把插槽形态名当插槽 id 查的错（新增 `_kindByName`，原来插件声明的插槽一律被判定为
+    “形态不认识”而登记不上）；
+  - 删 `MusicxxUiContentTransport.dart`；`ui/ExternPluginUiPipeline.dart` 的入口改
+    `renderJson(json)`（只做形状规范化、解析与适配）；`pages/tabs/SearchPage.dart` 改读
+    `uiContentSynced`。
+- 测试（`5a2da5c`、`3246c915`）：
+  - musicxx 包：`src/tests/test_host.cpp` 的 `requestUiContent` 改成按事件对象配对花括号取载荷，
+    只认 `musicxx.ui.content` 事件（原写法用 `rfind('{')` 会取到队列里上一次请求的
+    `musicxx.request.result`，把旧结果当新结果）；
+  - 应用：新增 `test/plugin_ui_source_fake.dart`（`FakePluginUiContentSource`：注册 / 结果 /
+    注销 / 声明与撤销插槽 / 移除 / 清空，并按插槽形态取舍 `contentsOf`；记下激活、作用域更新、
+    刷新、选中与路由）；七个模块改用它，删掉只测 Dart 运行时行为的用例（串行请求、最短间隔、
+    变量订阅计数、`$bind` 求值），保留并补齐挂载点自己的断言；
+  - `broadcast_value_test.dart`（`8d6a638a`）：`cache: none` 的用例改用真正的 `cache: none`
+    频道 `musicxx.player.stateChanged`（`musicxx.player.state` 现在是 `latest`）；
+  - `extern_plugin_test.dart` 里 `ExternPluginPlatform_c` 的不可用原因断言：实现里的文案在
+    `173ca70f` 已改成只留“系统不允许加载应用包外的动态库”，把测试里过时的第二句去掉。
+- 验证：
+  - `musicxx_extern_plugin`：`build_native.ps1 -Config Debug -WithTests` 成功；
+    `musicxx_extern_plugin_test.exe` 597 项、`musicxx_pluginxx_test.exe` 381 项，失败 0；
+  - 应用：`flutter analyze lib` 与 `flutter analyze test` 无 error；
+    `extern_plugin_ui_slots_test`（30）、`extern_plugin_overlay_test`（10）、
+    `extern_plugin_view_page_test`（84）、`search_plugin_type_test`（19）、
+    `playing_icon_view_test`（18）、`playing_background_view_test`（23）、
+    `extern_plugin_test`（177）全过；`extern_plugin_add_song_test`、
+    `extern_plugin_drive_test`、`page_background_test` 合计 98 项全过；
+    `main_test --dart-define=TEST_MODULES=broadcast_value` 24 项全过。
