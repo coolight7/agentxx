@@ -12,8 +12,10 @@
 
 #include "agentxx/event/naming.h"
 #include "agentxx/plugin/api/agentxx_broadcast_ids.h"
+#include "agentxx/plugin/api/agentxx_capability_ids.h"
 
 #include "asio/post.hpp"
+#include "pluginxx/host/capability_registry.h"
 #include "utilxx_base/json.h"
 #include "utilxx_base/log.h"
 
@@ -155,6 +157,11 @@ std::string ClientPluginManager::pluginJson(std::string_view name) {
         item["optional_depends"]    = v.optionalDepends;
         item["required_interfaces"] = v.requiredInterfaces;
         item["optional_interfaces"] = v.optionalInterfaces;
+        // 插件数据目录 (`{data_dir}/plugins/data/{插件 id}/`; 没有数据目录时为空串)
+        // 与 agent 侧 `getPluginJson` 一致: 插件经 `plugins.get_own_info` 取到同一字段
+        if (auto inst = find(name)) {
+            item["dataDir"] = dataDirOfPlugin(*inst);
+        }
         return item.dump();
     }
     return {};
@@ -205,6 +212,24 @@ void ClientPluginManager::declareClientChannels() {
              broadcasts::ClientTurnEnd,
          }) {
         ensureClientBroadcast(id, pluginxx::BroadcastCache_e::None);
+    }
+}
+
+void ClientPluginManager::declareAppCapabilities() {
+    // 官方能力 (`agentxx.*`) 的声明由主程序持有: 插件只能给它登记实现行。
+    // 与 agent 侧 `PluginManager::declareAppCapabilities` 同一份形状
+    // (`impls: many` + `merge: first` + 只开放 impl 阶段), 使双端插件的
+    // client 入口也能登记 `agentxx.system_usage` 这类官方能力。
+    for (const auto id : agentxx::plugin::capabilities::kAppCapabilities) {
+        pluginxx::CapabilityDecl decl;
+        decl.id     = std::string{id};
+        decl.impls  = pluginxx::CapabilityImpls_e::Many;
+        decl.merge  = pluginxx::CapabilityMerge_e::First;
+        decl.phases = pluginxx::kCapabilityPhaseMaskImpl;
+        std::string error;
+        if (!declareCapability(decl, &error)) {
+            XX_LOGW("[client_plugin] capability `{}` could not be declared: {}", id, error);
+        }
     }
 }
 

@@ -164,6 +164,81 @@ inline std::string_view textOfView(const PluginxxStringView& v) noexcept {
 
 } // namespace detail
 
+/* ==================== 阻塞工作 (两端共用) ==================== */
+
+/// 把阻塞工作交给主程序工作池 (asio 形态; 完成后回到本协程的执行器)
+///
+/// `work` 可以不带参数, 也可以接 `const PluginxxCancelToken*` (取消请求来了只会
+/// 置标记, 由工作体自己配合处理):
+///
+/// ```cpp
+/// auto collected = co_await agentxx::plugin::offloadAsync(c, [&] {
+///     return collectExpensivePaths();   // 目录遍历 / 全文件扫描
+/// });
+/// ```
+///
+/// - 两端上下文 (agent `PluginBase` / client `ClientPluginBase`) 都能用;
+/// - 没有可用工作池时抛 `runtime_error` (与 `pluginxx::offload` 一致);
+/// - 工作体抛出的异常原样重抛到 `co_await` 处, 取消抛 `pluginxx::CanceledException`。
+/// offload 工作体的结果类型 (工作体可以不带参数, 也可以收取消令牌)
+/// - 两条 `invoke_result` 只能取一条: 用特化而不是 `conditional_t`, 后者的两个分支
+///   都会被实例化 (带令牌的 lambda 拿零参形式是非良构)
+template<typename WorkFn, bool WithToken>
+struct OffloadAsyncTraits;
+
+template<typename WorkFn>
+struct OffloadAsyncTraits<WorkFn, false> {
+    using Result = std::decay_t<std::invoke_result_t<WorkFn&>>;
+};
+
+template<typename WorkFn>
+struct OffloadAsyncTraits<WorkFn, true> {
+    using Result = std::decay_t<std::invoke_result_t<WorkFn&, const PluginxxCancelToken*>>;
+};
+
+template<typename WorkFn>
+using OffloadAsyncResult = typename OffloadAsyncTraits<
+    WorkFn,
+    std::is_invocable_v<WorkFn&, const PluginxxCancelToken*>>::Result;
+
+template<typename Ctx, typename WorkFn>
+inline asio::awaitable<OffloadAsyncResult<WorkFn>>
+    offloadAsync(Ctx& ctx, WorkFn work) {
+    using ResultT = OffloadAsyncResult<WorkFn>;
+    auto ex{co_await asio::this_coro::executor};
+    auto outcome = co_await pluginxx::asyncOffload(
+        ctx,
+        ex,
+        [work = std::move(work)](const PluginxxCancelToken* token) mutable -> ResultT {
+            if constexpr (std::is_invocable_v<WorkFn&, const PluginxxCancelToken*>) {
+                return work(token);
+            } else {
+                (void)token;
+                return work();
+            }
+        }
+    );
+    if (!outcome.startError.empty()) {
+        throw std::runtime_error(outcome.startError);
+    }
+    if (outcome.workError) {
+        std::rethrow_exception(outcome.workError);
+    }
+    if (outcome.status == PLUGINXX_OPERATOR_CANCELED) {
+        throw pluginxx::CanceledException(
+            outcome.error.empty() ? "offload canceled" : outcome.error
+        );
+    }
+    if (outcome.status == PLUGINXX_OPERATOR_FAILED) {
+        throw std::runtime_error(outcome.error.empty() ? "offload failed" : outcome.error);
+    }
+    if constexpr (std::is_void_v<ResultT>) {
+        co_return;
+    } else {
+        co_return outcome.value ? std::move(*outcome.value) : ResultT{};
+    }
+}
+
 /* ==================== 广播便捷入口 (插件侧) ==================== *
  * 插件面的发布 / 订阅一律走框架的 `<应用名>.broadcasts` 表
  * (取代早期的 `pluginxx.events` 事件表):

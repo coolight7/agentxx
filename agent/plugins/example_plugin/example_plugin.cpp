@@ -10,7 +10,7 @@
 ///    - example_polled_timer (受控轮询样例: 插件本地 reactor 上的 asio steady_timer)
 /// 2. 通知: agent_start 通知点
 /// 3. 事件: 订阅 plugin.demo.topic 与跨端事件
-/// 4. 能力: 声明 capability "example.demo"
+/// 4. 能力: 登记 capability "example.demo" (两端入口都登记一份, 名字相同)
 /// 5. 卸载: destroy 释放实例
 /// 6. client 入口 (双端插件, agentxx_client_plugin_create)
 #include "agentxx/plugin/api/agentxx_broadcast_ids.h"
@@ -863,6 +863,31 @@ static asio::awaitable<void> exampleClientSetupAsync(ClientCtx& ctx) {
     ctx.ui                   = ui;
     if (!ui) {
         throw std::runtime_error("client ui iface is unavailable");
+    }
+
+    // 能力: 与 agent 侧同名 (`example.demo`, 短名由主程序补 `plugin.example_plugin.`)
+    // - 双端插件的两端入口都登记: client 侧没有挂载作用域, 登记的是进程级实现行
+    // - 登记结论只看结果 (`ok()`): 失败只记日志, 不影响界面注册
+    if (ctx.iface.capabilities && ctx.iface.capabilities->register_capability) {
+        auto capResult = co_await capabilityAsync(
+            ctx,
+            "example.demo",
+            [](ClientCtx&, const PluginxxHost*, std::string_view, std::string_view) -> std::string {
+                return std::string{R"_({"ok":true,"from":"example_plugin"})_"};
+            },
+            pluginxx::CapabilityOptions{
+                .impls = PLUGINXX_CAPABILITY_IMPLS_MANY,
+                .merge = PLUGINXX_CAPABILITY_MERGE_FIRST,
+            }
+        );
+        if (!capResult.ok()) {
+            ctx.log.warn(
+                fmt::format(
+                    "example_plugin: register capability failed: {}",
+                    capResult.accepted() ? std::string{capResult.text()} : capResult.startError
+                )
+            );
+        }
     }
 
     // 三处展示位置都用声明项 + 内容: 内容"只推不算" (生成函数回最近一次推的文档),

@@ -4317,6 +4317,75 @@ throw new Error("top-level rollback probe");
         }
     }
 
+    // ---- 43b. 双端插件的 agent 侧能力: 媒体 (agentxx_mediaxx) 与 OCR ----
+    // 能力与端无关: 这两份插件的 agent 入口 (start) 与 client 入口 (create) 各自登记
+    // 同名能力, 装在哪一端就进哪一端的能力表 (client 侧的同名校验在 client_plugins)
+    {
+        namespace fsx = std::filesystem;
+        auto hasLib   = [](const std::string& dir) {
+            std::error_code ec;
+            if (!fsx::is_directory(dir, ec)) {
+                return false;
+            }
+            for (const auto& entry : fsx::directory_iterator(dir, ec)) {
+                if (!entry.is_regular_file(ec)) {
+                    continue;
+                }
+                const std::string name = entry.path().filename().string();
+                if (name.rfind("lib", 0) == 0
+                    && (name.find(".dll") != std::string::npos
+                        || name.find(".so") != std::string::npos
+                        || name.find(".dylib") != std::string::npos)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        auto mxPath = findPluginDir("agentxx_mediaxx");
+        if (hasLib(mxPath)) {
+            auto mxInst = co_await ctx->pluginManager->loadPluginAsync(mxPath);
+            XX_TEST_EXPECT_TRUE(mxInst != nullptr);
+            if (mxInst) {
+                constexpr const char* kMediaCaps[] = {
+                    "plugin.agentxx_mediaxx.ffmpeg_path",
+                    "plugin.agentxx_mediaxx.ffprobe_path",
+                    "plugin.agentxx_mediaxx.execute_ffmpeg",
+                    "plugin.agentxx_mediaxx.execute_ffprobe",
+                    "plugin.agentxx_mediaxx.fftools_cancel",
+                    "plugin.agentxx_mediaxx.audio_visualization",
+                    "plugin.agentxx_mediaxx.analyse_audio_chorus",
+                    "plugin.agentxx_mediaxx.analyse_picture_color",
+                };
+                for (const auto* name : kMediaCaps) {
+                    XX_TEST_EXPECT_TRUE(ctx->pluginManager->hasCapability(name) > 0);
+                }
+                co_await ctx->pluginManager->unloadAsync("agentxx_mediaxx");
+                XX_TEST_EXPECT_TRUE(ctx->pluginManager->find("agentxx_mediaxx") == nullptr);
+                for (const auto* name : kMediaCaps) {
+                    XX_TEST_EXPECT_EQ(ctx->pluginManager->hasCapability(name), 0);
+                }
+            }
+        }
+
+        auto ocrPath = findPluginDir("agentxx_paddle_ocr");
+        if (hasLib(ocrPath)) {
+            auto ocrInst = co_await ctx->pluginManager->loadPluginAsync(ocrPath);
+            XX_TEST_EXPECT_TRUE(ocrInst != nullptr);
+            if (ocrInst) {
+                XX_TEST_EXPECT_TRUE(
+                    ctx->pluginManager->hasCapability("plugin.agentxx_paddle_ocr.ocr") > 0
+                );
+                co_await ctx->pluginManager->unloadAsync("agentxx_paddle_ocr");
+                XX_TEST_EXPECT_TRUE(ctx->pluginManager->find("agentxx_paddle_ocr") == nullptr);
+                XX_TEST_EXPECT_EQ(
+                    ctx->pluginManager->hasCapability("plugin.agentxx_paddle_ocr.ocr"),
+                    0
+                );
+            }
+        }
+    }
+
     ctx->pluginManager->shutdownAll();
     // 管理器先析构, 再停插件线程与工作池 (必须按这个顺序)
     ctx->pluginManager.reset();

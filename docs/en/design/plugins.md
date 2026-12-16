@@ -137,7 +137,7 @@ The plugin framework itself is split into a third standalone project, `agent/thi
   - optional overrides: `detachDomainRegistrations`, `clearDomainRegistrations`, `detachDomainOwnedResources`, `applyDeclaredResources`, `releaseInstanceResources`, `onInstanceEnabledChanged`, `onInstanceLoaded`/`onInstanceUnloaded`, `cascadeUnloadEnabledOnly`, `logTag`.
   - Both agentxx managers derive from it (`PluginManager` and `ClientPluginManager`). The client keeps its own *loading* path (dlopen offloaded to an internal thread pool, interface negotiation, dual agent/client entry probing) but shares unload/start-stop/cascade/close-wait with the agent side.
   - `destroyPlugin()` (destroy entry lookup + call + host control block retirement) lives on `pluginxx::PluginInstanceBase`; both instance classes only provide their own `pluginDestroySymbol()`.
-- **SDK layering**: the generic part lives in the kernel; the host business helpers are split by side into three headers under `agentxx/plugin/api/`: `plugin_kit.h` (shared: kernel name re-exports, broadcast / net helpers, lifecycle entry helpers, `agentxx::ui` alias), `agent_plugin_kit.h` (tool registration / schema builder / graph nodes / permission declarations / runtime / async work / `PluginBase`) and `client_plugin_kit.h` (client tables / UI components / `ClientPluginBase`). Dual-side plugins include both side headers.
+- **SDK layering**: the generic part lives in the kernel; the host business helpers are split by side into three headers under `agentxx/plugin/api/`: `plugin_kit.h` (shared: kernel name re-exports, blocking work `offloadAsync`, broadcast / net helpers, lifecycle entry helpers, `agentxx::ui` alias), `agent_plugin_kit.h` (tool registration / schema builder / graph nodes / permission declarations / runtime / async work / `PluginBase`) and `client_plugin_kit.h` (client tables / UI components / `ClientPluginBase`). Dual-side plugins include both side headers.
 - Cross-boundary C names / struct names / IID strings are frozen: plugins compiled before the split still load into the new host unchanged.
 
 ---
@@ -331,6 +331,15 @@ AGENTXX_AGENT_PLUGIN_EXPORT(
      client entry (`create`). The two registrations belong to two independent instances that
      share the plugin name; cross-side traffic goes through broadcast channels and Wire
      (`PluginData` agent→client / `PluginDataUp` client→agent, see §20).
+   - **Capabilities registered on both sides**: a capability is a local RPC of "capability name
+     + JSON payload", so the ones that do not depend on a side are registered on both (media
+     handling (the 8 ffmpeg / ffprobe / analysis entries of `agentxx_mediaxx`), OCR
+     (`agentxx_paddle_ocr.ocr`), system load (`agentxx.system_usage`), the example
+     (`example.demo`)): both entries of the plugin register an implementation row under the
+     same name (client uses the same capability table through `ClientIfaces::capabilities`),
+     and when the client host loads the plugin the row lands in the client host's capability
+     table (process-wide scope). Tools, permissions, prompts and feature points stay agent-only.
+     Official ids (`agentxx.*`) are declared first by each host (`declareAppCapabilities`).
    - **Declaration vs. entry symbols**: when the manifest declares a side but the library does
      not export that side's entry symbols, loading on that side is refused with the reason; when
      a plugin loads on one side while the manifest also declares the other side without the
@@ -421,8 +430,10 @@ declare, register and invoke capabilities.
 > with the session.
 >
 > - `agentxx.system_usage` (`agentxx_system_monitor`): snapshot of the current system load.
->   `method` does not branch (by convention `query`), arguments are ignored. Fields
->   (usage in percent, capacities in MB):
+>   `method` does not branch (by convention `query`), arguments are ignored. **Registered on
+>   both sides**: the agent row is added in the plugin `start`, the client row in the client
+>   entry `create` (the client host declares the official capabilities at construction too).
+>   Fields (usage in percent, capacities in MB):
 >   - `cpu` / `cpu_cores`
 >   - `mem_total_mb` / `mem_used_mb` / `mem_available_mb` / `mem_percent`
 >   - `gpu_count` / `gpu_peak_percent`: GPU count and the maximum per-card usage

@@ -241,7 +241,7 @@ client 侧插件包含 `client_plugin_kit.h`，双端插件两个都包含 (两�
 | 部分 | 位置 | 内容 |
 |---|---|---|
 | 通用 (与主程序业务无关) | `pluginxx/kit/kit.h`、`pluginxx/kit/guard.h` | `PluginStringView`/`PluginString`、通用接口表查询与聚合 `PluginIfaceCore`、`Logger`、asio 协程驱动桥 (`PollOneBridge`/`PolledRoot`)、`CancelRegistry`/`OpCtl`/`ArgReader`、后台任务 `spawn`、实例上下文基类 `PluginBaseT<IfacesT>`、通用导出宏、边界异常守卫 |
-| agentxx 业务 (两端共用) | `agentxx/plugin/api/plugin_kit.h` | 框架通用名引入、广播 / 网络便捷入口、生命周期入口公共实现 (`createCtxEntry` / `destroyCtxEntry`)、`agentxx::ui` 别名 |
+| agentxx 业务 (两端共用) | `agentxx/plugin/api/plugin_kit.h` | 框架通用名引入、阻塞工作 `offloadAsync`、广播 / 网络便捷入口、生命周期入口公共实现 (`createCtxEntry` / `destroyCtxEntry`)、`agentxx::ui` 别名 |
 | agentxx 业务 (agent 侧) | `agentxx/plugin/api/agent_plugin_kit.h` | 接口表聚合 `AgentIfaces`、工具注册 `toolAsync`（体一律 `asio::awaitable`，阻塞工作经 `onWorkerAsync` 交给工作池）、`ToolSchemaBuilder`、`providePoint`、图节点、工具权限声明、`callToolAsync`、会话运行时 / 后台任务、`PluginBase`、`AGENTXX_AGENT_PLUGIN_*_EXPORT` |
 | agentxx 业务 (client 侧) | `agentxx/plugin/api/client_plugin_kit.h` + `plugin_guard.h` | 接口表聚合 `ClientIfaces`、client 六张表调用、界面组件与 `ClientPluginBase`、`ActionController`、工具行内容 (`clientRegisterToolRowAsync` / `ToolRow`)、`AGENTXX_CLIENT_PLUGIN_*_EXPORT` |
 
@@ -433,6 +433,12 @@ co_await toolAsync(
      client 侧只在 client 入口（`create`）里注册界面内容、命令、装饰、动作、定时器与快捷键。
      两端注册的是同名的两份独立实例，互不串用；跨端通信统一走广播频道与 Wire
      （`PluginData` agent→client / `PluginDataUp` client→agent，见 §20）。
+   - **两端登记的能力**：能力本身就是“能力名 + JSON 载荷”的本地 RPC，与端无关的适合两端都用
+     （媒体处理（`agentxx_mediaxx` 的 ffmpeg / ffprobe / 分析 8 条）、OCR（`agentxx_paddle_ocr.ocr`）、
+     系统负担（`agentxx.system_usage`）、示例（`example.demo`））：插件两端入口各自按同一个名字登记
+     一份实现行（client 侧经 `ClientIfaces::capabilities` 走同一张通用能力表），client 进程里加载
+     插件时就登记在 client 主程序的能力表里（进程级作用域）；工具、权限、提示词、功能埋点
+     仍只在 agent 侧登记。官方 id（`agentxx.*`）由两端主程序各自先声明（`declareAppCapabilities`）。
    - **声明与入口对不上**：清单声明了某一端却没有导出那一端的入口符号时，那一侧拒绝加载
      并报原因；插件在某一端加载成功后，若清单同时声明了另一端而库里没有对应入口，只记
      一条警告（以动态库为准）。
@@ -760,7 +766,9 @@ agent 侧与 client 侧各提供一份。广播 / 能力 / 调度 / 配置 / 日
 > 就在那个头里加一行 —— `PluginManager` 构造时按清单声明一遍 (`declareAppCapabilities`)。
 >
 > - `agentxx.system_usage` (`agentxx_system_monitor`): 读取当前系统负担的快照,
->   `method` 不参与分支 (约定 `query`), 参数忽略。载荷字段 (占用为百分比, 容量为 MB):
+>   `method` 不参与分支 (约定 `query`), 参数忽略。**两端都登记**: agent 侧实现行挂在
+>   插件 `start` 里, client 侧在 client 入口 `create` 里登记 (client 主程序构造时同样声明
+>   官方能力)。载荷字段 (占用为百分比, 容量为 MB):
 >   - `cpu` / `cpu_cores`: CPU 占用与逻辑核心数
 >   - `mem_total_mb` / `mem_used_mb` / `mem_available_mb` / `mem_percent`: 物理内存
 >     **总量 / 已用 / 可用** 与占用率

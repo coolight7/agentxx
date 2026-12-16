@@ -9,6 +9,7 @@
 /// 6. disable/enable 恢复与 unload 清理 (含 Info 栏段落注册/移除信号)
 /// 13b. agentxx_chatbot client 插件: 侧边栏「机器人」栏 (面板注册 / 快照渲染 /
 ///      刷新请求 / 坏载荷容错 / 卸载清理)
+/// 13d. 双端插件 client 侧登记的能力: agentxx_mediaxx 8 条 / agentxx_paddle_ocr.ocr
 /// 18. 通用交互: bind/unbind 覆盖 + 精确优先 vs fallback + 上下文原样转发
 /// 19. 通用 overlay: open/close 参数校验 + 适配器信号
 /// 20. planning 全流程: dispatch(open_graph) → open_overlay(MERMAID)
@@ -92,6 +93,75 @@ asio::awaitable<bool> waitUntil(
         co_await sleepMs(stepMs);
     }
     co_return pred();
+}
+
+/// 一次能力调用的结果 (测试夹具)
+struct CapabilityCall {
+    bool        accepted = false; ///< 入口是否受理 (false = 立即可拒, 原因在 error)
+    bool        done     = false; ///< 是否收到完成通知
+    int32_t     status   = PLUGINXX_OPERATOR_FAILED;
+    std::string payload;          ///< 结果正文 (能力约定是 JSON 文本)
+    std::string error;            ///< 受理失败原因
+};
+
+/// 在 client 主程序上调用一条已登记的能力
+///
+/// - 调用方实例作 caller (能力调用必须携带实例, 租约保护); 能力表是进程级的, scope 传空
+/// - 完成通知在插件一侧的线程上投回, 因此状态与正文都放在带锁的共享块里
+/// - 有界等待 (5 秒上限), 没等到就如实报 `done == false`, 不悬挂测试
+asio::awaitable<CapabilityCall> invokeCapability(
+    const std::shared_ptr<agentxx::plugin::ClientPluginManager>& mgr,
+    agentxx::plugin::ClientPluginInstance*                       caller,
+    std::string                                                  capability,
+    std::string                                                  argsJson = "{}"
+) {
+    struct State {
+        std::mutex  mutex;
+        bool        done   = false;
+        int32_t     status = PLUGINXX_OPERATOR_FAILED;
+        std::string payload;
+    };
+
+    CapabilityCall call;
+    PluginxxString error{nullptr, 0};
+    auto           state = std::make_shared<State>();
+    auto*          op    = mgr->invokeCapabilityAsync(
+        caller,
+        nullptr,
+        capability,
+        argsJson,
+        0,   ///< phase = 0: 走完整链 (before → impl → after)
+        -1,  ///< timeoutMs < 0: 用声明里的值
+        [](void* ud, int32_t status, const PluginxxStringView* payload) {
+            auto*                       s    = static_cast<State*>(ud);
+            std::lock_guard<std::mutex> lock(s->mutex);
+            s->status = status;
+            if (payload && payload->data && payload->size > 0) {
+                s->payload.assign(payload->data, payload->size);
+            }
+            s->done = true;
+        },
+        state.get(),
+        &error
+    );
+    if (op == nullptr) {
+        call.error = std::string{error.data ? error.data : "", static_cast<size_t>(error.size)};
+        co_return call;
+    }
+    call.accepted = true;
+    for (int i = 0; i < 2500; ++i) {
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if (state->done) {
+                call.done    = true;
+                call.status  = state->status;
+                call.payload = state->payload;
+                break;
+            }
+        }
+        co_await sleepMs(2);
+    }
+    co_return call;
 }
 
 /// 等某个插件的执行线程把已投递的回调都跑完 (FIFO 探针)
@@ -1547,6 +1617,20 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         XX_TEST_EXPECT_TRUE(
             agentxx::plugin::ClientIfaces::query(inst->hostView()).capabilities != nullptr
         );
+        // client 入口登记的 `example.demo`: 插件写短名, 主程序补 `plugin.<插件 id>.`
+        XX_TEST_EXPECT_TRUE(co_await waitUntil([&] {
+            return mgr->hasCapability("plugin.example_plugin.example.demo") > 0;
+        }));
+        const auto demoCall = co_await invokeCapability(
+            mgr,
+            inst.get(),
+            "plugin.example_plugin.example.demo"
+        );
+        XX_TEST_EXPECT_TRUE(demoCall.accepted);
+        XX_TEST_EXPECT_TRUE(demoCall.done);
+        XX_TEST_EXPECT_EQ(demoCall.status, PLUGINXX_OPERATOR_OK);
+        XX_TEST_EXPECT_TRUE(demoCall.payload.find("example_plugin") != std::string::npos);
+
         const auto wire = agentxx::plugin::ClientIfaces::query(inst->hostView()).wire;
         XX_TEST_EXPECT_TRUE(wire != nullptr && wire->send_plugin_data != nullptr);
         auto host = inst->hostView();
@@ -2244,6 +2328,7 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
     }
 
     // ---- 13. agentxx_system_monitor client 插件: CPU/内存/GPU 资源监控渲染 ----
+    // 同时校验官方能力 agentxx.system_usage 的 client 侧实现行 (load 后有, 卸载后无)
     // 插件平台支持情况: windows/linux/android/macos 有真实实现 (iOS 无产物), 其余跳过
 #if XX_IS_WIN_D || XX_IS_LINUX_D || XX_IS_ANDROID_D || XX_IS_MACOS_D
     {
@@ -2251,6 +2336,26 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         auto smInst = co_await mgr->loadNativeAsync(smPath);
         XX_TEST_EXPECT_TRUE(smInst != nullptr);
         if (smInst) {
+            // 官方能力 agentxx.system_usage: client 主程序构造时同样声明它, 插件的 client
+            // 入口也登记一份实现行 (界面进程里的脚本与其他插件能直接读当前机器负担)
+            XX_TEST_EXPECT_TRUE(mgr->hasCapability("agentxx.system_usage") > 0);
+            {
+                const auto usageCall = co_await invokeCapability(
+                    mgr,
+                    smInst.get(),
+                    "agentxx.system_usage"
+                );
+                XX_TEST_EXPECT_TRUE(usageCall.accepted);
+                XX_TEST_EXPECT_TRUE(usageCall.done);
+                XX_TEST_EXPECT_EQ(usageCall.status, PLUGINXX_OPERATOR_OK);
+                if (!usageCall.payload.empty()) {
+                    const auto usageJson = utilxx_base::Json::parse(usageCall.payload);
+                    XX_TEST_EXPECT_TRUE(usageJson.is_object());
+                    XX_TEST_EXPECT_TRUE(usageJson.contains("cpu"));
+                    XX_TEST_EXPECT_TRUE(usageJson.value<int64_t>("cpu_cores", 0) > 0);
+                    XX_TEST_EXPECT_TRUE(usageJson.value<uint64_t>("mem_total_mb", 0) > 0);
+                }
+            }
             // Info 段落是声明项 + 内容: 标题在内容上, 正文由插件按事件推
             auto smItems = [&]() -> std::string {
                 auto        snap = mgr->uiContentSnapshot();
@@ -2323,6 +2428,8 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
 
             co_await mgr->unloadAsync("agentxx_system_monitor");
             XX_TEST_EXPECT_TRUE(mgr->find("agentxx_system_monitor") == nullptr);
+            // 卸载带走实现行: 能力表里不再有可用的 agentxx.system_usage
+            XX_TEST_EXPECT_EQ(mgr->hasCapability("agentxx.system_usage"), 0);
         }
     }
 #endif // XX_IS_WIN_D || XX_IS_LINUX_D || XX_IS_ANDROID_D || XX_IS_MACOS_D
@@ -2555,6 +2662,67 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                                            : nullptr;
                     XX_TEST_EXPECT_TRUE(p == nullptr);
                 }
+            }
+        }
+    }
+
+    // ---- 13d. 双端插件在 client 侧登记的能力: agentxx_mediaxx / agentxx_paddle_ocr ----
+    // 能力与端无关 (能力名 + JSON 载荷的本地 RPC): 两份插件的 client 入口也按同一个
+    // 名字登记一份实现行 (短名由主程序补 `plugin.<插件 id>.`), 卸载时随之撕走。
+    //   - 媒体: 8 条 (ffmpeg / ffprobe 路径与进程内调用 + 三项分析 + 取消)
+    //   - OCR: `ocr`
+    {
+        auto mxPath = findPluginPath("agentxx_mediaxx");
+        if (pluginDirReady(mxPath)) {
+            auto mxInst = co_await mgr->loadNativeAsync(mxPath);
+            XX_TEST_EXPECT_TRUE(mxInst != nullptr);
+            if (mxInst) {
+                constexpr const char* kMediaCaps[] = {
+                    "plugin.agentxx_mediaxx.ffmpeg_path",
+                    "plugin.agentxx_mediaxx.ffprobe_path",
+                    "plugin.agentxx_mediaxx.execute_ffmpeg",
+                    "plugin.agentxx_mediaxx.execute_ffprobe",
+                    "plugin.agentxx_mediaxx.fftools_cancel",
+                    "plugin.agentxx_mediaxx.audio_visualization",
+                    "plugin.agentxx_mediaxx.analyse_audio_chorus",
+                    "plugin.agentxx_mediaxx.analyse_picture_color",
+                };
+                for (const auto* name : kMediaCaps) {
+                    XX_TEST_EXPECT_TRUE(mgr->hasCapability(name) > 0);
+                }
+
+                // 路径能力: 只读插件自己解析出的位置, 不启动 ffmpeg
+                const auto pathCall = co_await invokeCapability(
+                    mgr,
+                    mxInst.get(),
+                    "plugin.agentxx_mediaxx.ffmpeg_path"
+                );
+                XX_TEST_EXPECT_TRUE(pathCall.accepted);
+                XX_TEST_EXPECT_TRUE(pathCall.done);
+                XX_TEST_EXPECT_EQ(pathCall.status, PLUGINXX_OPERATOR_OK);
+                if (!pathCall.payload.empty()) {
+                    const auto pathJson = utilxx_base::Json::parse(pathCall.payload);
+                    XX_TEST_EXPECT_TRUE(pathJson.is_object());
+                    XX_TEST_EXPECT_TRUE(pathJson.contains("path"));
+                }
+
+                co_await mgr->unloadAsync("agentxx_mediaxx");
+                XX_TEST_EXPECT_TRUE(mgr->find("agentxx_mediaxx") == nullptr);
+                for (const auto* name : kMediaCaps) {
+                    XX_TEST_EXPECT_EQ(mgr->hasCapability(name), 0);
+                }
+            }
+        }
+
+        auto ocrPath = findPluginPath("agentxx_paddle_ocr");
+        if (pluginDirReady(ocrPath)) {
+            auto ocrInst = co_await mgr->loadNativeAsync(ocrPath);
+            XX_TEST_EXPECT_TRUE(ocrInst != nullptr);
+            if (ocrInst) {
+                XX_TEST_EXPECT_TRUE(mgr->hasCapability("plugin.agentxx_paddle_ocr.ocr") > 0);
+                co_await mgr->unloadAsync("agentxx_paddle_ocr");
+                XX_TEST_EXPECT_TRUE(mgr->find("agentxx_paddle_ocr") == nullptr);
+                XX_TEST_EXPECT_EQ(mgr->hasCapability("plugin.agentxx_paddle_ocr.ocr"), 0);
             }
         }
     }

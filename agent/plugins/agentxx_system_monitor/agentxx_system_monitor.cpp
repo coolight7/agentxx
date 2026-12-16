@@ -191,6 +191,24 @@ std::string formatUsageText(const CpuGpuUsage& usage) {
     return ss.str();
 }
 
+/// 同步读一份系统负担快照 (两端上下文共用)
+/// - `mutex` 串行化同一实例内的并发查询 (CPU 采样基线与 GPU 枚举缓存是实例可变状态);
+/// - 查询只使用调用线程自己创建的 io_context 与文件 IO, 不回调主程序 IO 线程。
+static CpuGpuUsage queryUsageSync(CpuGpuMonitor& monitor, std::mutex& mutex) {
+    std::lock_guard<std::mutex> lock(mutex);
+    asio::io_context            io;
+    CpuGpuUsage                 usage;
+    asio::co_spawn(
+        io,
+        [&monitor, &usage]() -> asio::awaitable<void> {
+            usage = co_await monitor.query();
+        },
+        asio::detached
+    );
+    io.run();
+    return usage;
+}
+
 } // namespace
 
 struct SysMonCtx : public PluginBase {
@@ -211,18 +229,7 @@ struct SysMonCtx : public PluginBase {
     std::mutex queryMutex;
 
     CpuGpuUsage querySync() {
-        std::lock_guard<std::mutex> lock(queryMutex);
-        asio::io_context            io;
-        CpuGpuUsage                 usage;
-        asio::co_spawn(
-            io,
-            [this, &usage]() -> asio::awaitable<void> {
-                usage = co_await monitor.query();
-            },
-            asio::detached
-        );
-        io.run();
-        return usage;
+        return queryUsageSync(monitor, queryMutex);
     }
 };
 
@@ -455,6 +462,13 @@ struct SysMonClientCtx : public ClientPluginBase {
     std::shared_ptr<Content> section;
     std::atomic<bool>        usage_enabled{true};
     std::string              last_usage_json;
+    /// 系统负担能力 (`agentxx.system_usage`) 的数据源 (与 agent 侧同一套查询)
+    CpuGpuMonitor monitor;
+    std::mutex    queryMutex;
+
+    CpuGpuUsage querySync() {
+        return queryUsageSync(monitor, queryMutex);
+    }
 };
 
 struct UsageStat {
@@ -549,13 +563,31 @@ static void refreshUsageDisplay(SysMonClientCtx& ctx) {
     }
 }
 
-/// client 侧注册事务 (协程形态): 无 UI 能力时静默降级
+/// client 侧注册事务 (协程形态): 无 UI 能力时只登记能力后静默降级
 ///
 /// 注册都是提交 + `co_await`: 不阻塞插件执行线程, 失败只记日志 (与原同步版同样
 /// 不影响其他展示能力)。
 static asio::awaitable<void> sysMonClientSetupAsync(SysMonClientCtx& ctx) {
     const PluginxxHost* host = ctx.host;
-    const auto          ui   = ctx.iface.clientUi;
+
+    // 能力: agentxx.system_usage —— 与 agent 侧同一份官方能力 (client 主程序也声明它);
+    // client 插件与脚本在自己进程里也能读到当前机器负担。登记在 UI 判断之前:
+    // 没有界面能力的主程序 (如 cli) 也能调用它。
+    if (ctx.iface.capabilities && ctx.iface.capabilities->register_capability) {
+        co_await capabilityAsync(
+            ctx,
+            agentxx::plugin::capabilities::SystemUsage,
+            [](SysMonClientCtx& c, const PluginxxHost*, std::string_view, std::string_view)
+                -> asio::awaitable<std::string> {
+                auto usage = co_await offloadAsync(c, [&c](const PluginxxCancelToken*) {
+                    return c.querySync();
+                });
+                co_return usageToJson(usage);
+            }
+        );
+    }
+
+    const auto ui = ctx.iface.clientUi;
     if (!ui) {
         co_return;
     }

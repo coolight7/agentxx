@@ -373,6 +373,8 @@ ClientPluginManager::ClientPluginManager(asio::any_io_executor ex, size_t worker
     publishUiContentSnapshot();
     // 客户端频道: 插件在 start 里就会订阅, 因此管理器构造时就声明好 (幂等)
     declareClientChannels();
+    // 官方能力 (`agentxx.*`): 插件只能登记实现行, 声明由主程序持有
+    declareAppCapabilities();
     // 会话状态与区域尺寸先发一次初值: 绑定 / 生成函数一上线就读到当前值,
     // 不用等第一次变化（广播不重放）。构造期间没有 shared_from_this，这里直接发。
     publishClientChannel(broadcasts::ClientState, sessionStateJson().dump());

@@ -11,7 +11,8 @@
 /// - 功能埋点 `agentxx.agent.media.prepare` / `.media.detect`: 附件投递前的格式转换与
 ///   类型识别 (bmp 一类格式转 png、音频转 mp3、按内容识别 MIME);
 /// - 同名的 8 条能力 (短名, 主程序补 `plugin.agentxx_mediaxx.`), 供其它插件与
-///   脚本调用。
+///   脚本调用。能力与端无关: agent 入口与 client 入口都登记这 8 条 (工具 / 权限 /
+///   附件埋点仍只在 agent 侧)。
 ///
 /// 所有库调用都在插件自己的单线程队列上执行 (见 `mediaxx_worker.h`): libmediaxx
 /// 的 ffmpeg 入口内部本来就串行, 同时进库还会互相改动 libav 的全局日志与输出流。
@@ -20,6 +21,7 @@
 /// 配置来自插件参数 (yaml `plugin.list[].args`), 挂载参数可覆盖, 见 `mediaxx_config.h`。
 #include "agentxx/plugin/api/agent_plugin_kit.h"
 #include "agentxx/plugin/api/agentxx_point_ids.h"
+#include "agentxx/plugin/api/client_plugin_kit.h"
 #include "utilxx_base/json.h"
 
 #include "mediaxx_config.h"
@@ -142,20 +144,27 @@ constexpr std::string_view kChorusConfigDepict
       "minRepeatLagSeconds, segmentSimilarity, minSegmentSeconds, maxSegmentSeconds, "
       "mergeGapSeconds, maxSegments). Omit to use the library defaults.";
 
-/// 插件实例上下文 (多实例约定: 状态只放这里)
-struct MediaxxPluginCtx : public PluginBase {
-    std::mutex                            configMutex;
-    agentxx_mediaxx::MediaxxConfig        config;
-    std::string                           pluginPath;
-    std::string                           dataDir;
-    agentxx_mediaxx::MediaxxLocation      location;
+/// 插件实例状态 (多实例约定: 状态只放这里; agent / client 两端各有一份)
+struct MediaxxInstance {
+    std::mutex                                      configMutex;
+    agentxx_mediaxx::MediaxxConfig                  config;
+    std::string                                     pluginPath;
+    std::string                                     dataDir;
+    agentxx_mediaxx::MediaxxLocation                location;
     std::unique_ptr<agentxx_mediaxx::MediaxxLibrary> library;
     std::unique_ptr<agentxx_mediaxx::MediaxxWorker>  worker;
 };
 
+/// agent 侧上下文: 除状态外还提供工具 / 权限 / 埋点注册
+struct MediaxxPluginCtx : public PluginBase, public MediaxxInstance {};
+
+/// client 侧上下文: 只登记能力 (工具与埋点留在 agent 侧)
+struct MediaxxClientCtx : public ClientPluginBase, public MediaxxInstance {};
+
 namespace mx = agentxx_mediaxx;
 
-mx::MediaxxConfig snapshotConfig(MediaxxPluginCtx& ctx) {
+template<typename Ctx>
+mx::MediaxxConfig snapshotConfig(Ctx& ctx) {
     std::lock_guard<std::mutex> lock(ctx.configMutex);
     return ctx.config;
 }
@@ -188,8 +197,24 @@ asio::awaitable<std::string> ownInfoJsonAsync(MediaxxPluginCtx& ctx) {
     co_return result.ok() ? std::string{result.text()} : std::string{};
 }
 
+/// client 侧取自己的摘要 JSON: 走客户端自己的 `agentxx.client.self` 表
+/// (`ClientPluginBase::dataDirAsync` 用的也是它; 返回 JSON 同样带 `path` / `dataDir`)
+asio::awaitable<std::string> ownInfoJsonAsync(MediaxxClientCtx& ctx) {
+    if (!ctx.iface.self || !ctx.iface.self->get_own_info) {
+        co_return std::string{};
+    }
+    auto result = co_await clientTableOpAsync(
+        ctx,
+        [&ctx](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+            return ctx.iface.self->get_own_info(ctx.host, cb, ud, err);
+        }
+    );
+    co_return result.ok() ? std::string{result.text()} : std::string{};
+}
+
 /// 库没准备好时给调用方看的原因
-std::string libraryErrorText(MediaxxPluginCtx& ctx) {
+template<typename Ctx>
+std::string libraryErrorText(Ctx& ctx) {
     if (ctx.library && ctx.library->loaded()) {
         return {};
     }
@@ -208,7 +233,8 @@ ToolResult pathToolResult(MediaxxPluginCtx& ctx, bool ffmpeg) {
     return ToolResult::ok(path);
 }
 
-std::string pathResultJson(MediaxxPluginCtx& ctx, bool ffmpeg) {
+template<typename Ctx>
+std::string pathResultJson(Ctx& ctx, bool ffmpeg) {
     const std::string& path = ffmpeg ? ctx.location.ffmpegPath : ctx.location.ffprobePath;
     utilxx_base::Json  json = utilxx_base::Json::object();
     json["ok"]              = !path.empty();
@@ -244,8 +270,9 @@ std::string toCapabilityResult(const mx::MediaxxOutcome& outcome) {
 }
 
 /// 把任务交给排队线程并等结果 (在调用方线程上阻塞)
+template<typename Ctx>
 mx::MediaxxOutcome runQueued(
-    MediaxxPluginCtx&                    ctx,
+    Ctx&                                 ctx,
     mx::MediaxxJobKind                   kind,
     std::function<mx::MediaxxOutcome()>  work,
     const PluginxxCancelToken*           token,
@@ -467,8 +494,9 @@ ToolResult runCancelTool(MediaxxPluginCtx& ctx) {
 }
 
 /// 能力实现: 参数 JSON 进, 结果 JSON 出
+template<typename Ctx>
 asio::awaitable<std::string>
-    runCapabilityAsync(MediaxxPluginCtx& ctx, std::string_view name, std::string_view payload) {
+    runCapabilityAsync(Ctx& ctx, std::string_view name, std::string_view payload) {
     if (name == kCapFfmpegPath) {
         co_return pathResultJson(ctx, true);
     }
@@ -611,8 +639,51 @@ asio::awaitable<std::string>
     co_return json.dump();
 }
 
+/// 登记 8 条能力 (agent / client 两端调用; 进程级作用域, 调用方写短名)
+template<typename Ctx>
+asio::awaitable<void> registerCapabilitiesAsync(Ctx& ctx) {
+    if (!ctx.iface.capabilities || !ctx.iface.capabilities->register_capability) {
+        ctx.log.info(std::string{kPluginName} + ": capabilities iface unavailable");
+        co_return;
+    }
+    constexpr std::string_view capabilityNames[] = {
+        kCapFfmpegPath,
+        kCapFfprobePath,
+        kCapExecuteFfmpeg,
+        kCapExecuteFfprobe,
+        kCapCancel,
+        kCapVisualization,
+        kCapChorus,
+        kCapPictureColor,
+    };
+    for (const auto name : capabilityNames) {
+        const std::string captured{name};
+        auto              result = co_await capabilityAsync(
+            ctx,
+            name,
+            [captured](
+                Ctx& c,
+                const PluginxxHost*,
+                std::string_view,
+                std::string_view payload
+            ) -> asio::awaitable<std::string> {
+                co_return co_await runCapabilityAsync(c, captured, payload);
+            }
+        );
+        if (!result.ok()) {
+            ctx.log.warn(
+                std::string{kPluginName} + ": cannot register capability `" + captured + "`: "
+                + (result.accepted() ? std::string{result.text()} : result.startError)
+            );
+        }
+    }
+    co_return;
+}
+
 /// 启动阶段: 读参数、解析文件位置、加载库、起工作线程、登记能力
-static asio::awaitable<void> startSetupAsync(MediaxxPluginCtx& ctx) {
+/// (两端同形: client 侧复用同一套库与工作线程, 只是不注册工具 / 权限 / 埋点)
+template<typename Ctx>
+static asio::awaitable<void> startSetupAsync(Ctx& ctx) {
     std::string rawArgs = co_await ctx.argsJsonAsync();
     std::string parseError;
     mx::MediaxxConfig config = mx::parseConfig(rawArgs, parseError);
@@ -653,41 +724,7 @@ static asio::awaitable<void> startSetupAsync(MediaxxPluginCtx& ctx) {
         throw std::runtime_error(workerError);
     }
 
-    if (!ctx.iface.capabilities || !ctx.iface.capabilities->register_capability) {
-        ctx.log.info(std::string{kPluginName} + ": capabilities iface unavailable");
-        co_return;
-    }
-    constexpr std::string_view capabilityNames[] = {
-        kCapFfmpegPath,
-        kCapFfprobePath,
-        kCapExecuteFfmpeg,
-        kCapExecuteFfprobe,
-        kCapCancel,
-        kCapVisualization,
-        kCapChorus,
-        kCapPictureColor,
-    };
-    for (const auto name : capabilityNames) {
-        const std::string captured{name};
-        auto              result = co_await capabilityAsync(
-            ctx,
-            name,
-            [captured](
-                MediaxxPluginCtx& ctx,
-                const PluginxxHost*,
-                std::string_view,
-                std::string_view payload
-            ) -> asio::awaitable<std::string> {
-                co_return co_await runCapabilityAsync(ctx, captured, payload);
-            }
-        );
-        if (!result.ok()) {
-            ctx.log.warn(
-                std::string{kPluginName} + ": cannot register capability `" + captured + "`: "
-                + (result.accepted() ? std::string{result.text()} : result.startError)
-            );
-        }
-    }
+    co_await registerCapabilitiesAsync(ctx);
     co_return;
 }
 
@@ -1002,7 +1039,9 @@ static void unmountEntry(
     return;
 }
 
-static void stopEntry(MediaxxPluginCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString*) {
+/// 停止工作线程并卸载库 (两端 stop 共用)
+template<typename Ctx>
+static void shutdownMediaxx(Ctx& ctx) {
     // 先让正在跑的 ffmpeg 停下, 否则 join 会一直等它
     if (ctx.library && ctx.library->fftoolsCancel != nullptr) {
         ctx.library->fftoolsCancel();
@@ -1014,6 +1053,10 @@ static void stopEntry(MediaxxPluginCtx& ctx, const PluginxxOperatorNotify* notif
     if (ctx.library) {
         ctx.library->unload();
     }
+}
+
+static void stopEntry(MediaxxPluginCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString*) {
+    shutdownMediaxx(ctx);
     if (notify) {
         notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
     }
@@ -1032,4 +1075,74 @@ AGENTXX_AGENT_PLUGIN_EXPORT(
     stopEntry,
     mountEntry,
     unmountEntry
+)
+
+// =====================================================================
+// client 侧入口: 只登记 8 条能力 (工具 / 路径权限 / 附件埋点留在 agent 侧)
+//
+// 与 agent 侧共用同一份动态库与同一套实例状态 / 应用逻辑:
+// - client 进程加载时同样读参数、加载 libmediaxx、起工作线程;
+// - 8 条能力登记在 client 主程序的能力表里 (进程级作用域, 调用方写短名
+//   `ffmpeg_path` / `execute_ffmpeg` …)。
+// =====================================================================
+
+namespace {
+
+static void mediaxxClientStart(
+    MediaxxClientCtx&             ctx,
+    const PluginxxOperatorNotify* notify,
+    PluginxxString*               error
+) {
+    if (!notify) {
+        if (error) {
+            PluginString::set(ctx.host, error, "agentxx_mediaxx client start: notify required");
+        }
+        return;
+    }
+    if (!ctx.iface.tasks || !ctx.iface.tasks->register_task) {
+        if (error) {
+            PluginString::set(
+                ctx.host,
+                error,
+                "agentxx_mediaxx client start: host has no pluginxx.tasks"
+            );
+        }
+        return;
+    }
+    auto later = finishLater(notify);
+    ctx.spawn([later](MediaxxClientCtx& c, OpCtl&) -> asio::awaitable<void> {
+        try {
+            co_await startSetupAsync(c);
+            later.ok();
+        } catch (const std::exception& e) {
+            later.failed(e.what());
+        }
+        co_return;
+    });
+    later.provider();
+    return;
+}
+
+static void mediaxxClientStop(
+    MediaxxClientCtx&             ctx,
+    const PluginxxOperatorNotify* notify,
+    PluginxxString*
+) {
+    shutdownMediaxx(ctx);
+    if (notify) {
+        notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    }
+    return;
+}
+
+} // namespace
+
+AGENTXX_CLIENT_PLUGIN_EXPORT(
+    MediaxxClientCtx,
+    "agentxx_mediaxx",
+    "1.0.0",
+    "libmediaxx media capabilities on the client side: ffmpeg/ffprobe (in-process calls, "
+    "paths), audio spectrum and chorus analysis, picture colour analysis",
+    mediaxxClientStart,
+    mediaxxClientStop
 )

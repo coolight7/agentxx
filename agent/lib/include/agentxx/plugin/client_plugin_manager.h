@@ -1362,6 +1362,13 @@ private:
     /// 声明客户端频道 (`cache: latest` / 未缓存; 在构造函数里调一次; 幂等)
     void declareClientChannels();
 
+    /// 声明官方能力 (`agentxx.*`, 清单见 `agentxx_capability_ids.h`; 在构造函数里调一次)
+    ///
+    /// 插件只能给官方能力登记实现行; client 主程序要先声明它们 (与 agent 侧
+    /// `PluginManager::declareAppCapabilities` 对称), 否则插件在 client 侧登记
+    /// `agentxx.system_usage` 这类官方能力会被拒 (`not_declared`)。
+    void declareAppCapabilities();
+
     /// 按频道名的形态补声明 (**幂等**; 已声明时保持原声明):
     /// - `agentxx.client.plugin.<插件名>.<事件>`: 属主是该插件, 两端都可发, 不缓存
     /// - `plugin.<插件名>.<名字>`: 属主是该插件, 只有属主可发, `cache: latest`

@@ -3,14 +3,14 @@ version: 1.0.0
 description: "libmediaxx media tools: bundled ffmpeg/ffprobe (in-process calls and executable paths), audio spectrum + chorus analysis, picture colour analysis, and attachment format preparation for the media.prepare / media.detect points (8 tools, matching capabilities)"
 entry: libagentxx_mediaxx.so
 depends:
-sides: [agent] # 只有 agent 端入口 (没有 client 入口)
+sides: [agent, client] # 双端插件: 工具只在 agent 侧, 8 条能力两端都登记
 interfaces:
   require:
     - agentxx.agent.core
     - agentxx.agent.tools
   optional:
     - agentxx.agent.permission
-    # 能力表 (声明实现行) 与配置表 (读 plugin.list[].args) 只在 agent 侧用到;
-    # 名字按清单惯例写 agentxx.agent.<表名>, client 侧按前缀跳过
+    # 能力表 (声明实现行) 与配置表 (读 plugin.list[].args) 两端都用 (通用表);
+    # 这里按清单惯例写 agentxx.agent.<表名>, client 侧按前缀跳过
     - agentxx.agent.capabilities
     - agentxx.agent.config
