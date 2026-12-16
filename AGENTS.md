@@ -183,7 +183,7 @@ ui / session / wire / self / timer / keybind）。增删接口表要同时改
 
 ### 3.7 FFI
 
-对外导出 27 个符号。每个能力 = 具名导出函数（结构体入参）+ 同名 op，两者走同一份
+对外导出 33 个符号。每个能力 = 具名导出函数（结构体入参）+ 同名 op，两者走同一份
 实现：具名函数便于生成带参数校验的 SDK，`agentxx_ffi_call({op,args,timeoutMs})` 给
 脚本与动态调用用。每个受理的 `reqId` 恰好一条应答，事件 payload 归回调所有
 （`agentxx_ffi_free` 释放）。新增能力两件一起做（头文件声明 + `ffi_symbols.map` +

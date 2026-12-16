@@ -4,7 +4,7 @@
 > The Chinese page is authoritative.
 
 
-> Implemented and verified by tests (`agentxx_test ffi_c_api`, 451 assertions)
+> Implemented and verified by tests (`agentxx_test ffi_c_api`, 625 assertions)
 > Related docs: [design](index.md) (Core Architecture) · [plugins.md](plugins.md) (Pure C ABI Plugin Paradigm)
 - When modifying FFI source code or design, this document must be updated. If the FFI interface changes, synchronously update the [exported bindings for other programming languages](/agent/ffi/) and [examples](/agent/example/ffi/).
 
@@ -18,7 +18,7 @@ persistence, HITL permissions / interruptions).
 
 Core specifications and goals:
 
-1. **Converged export surface**: only **27** C symbols (`agent/lib/ffi_symbols.map`
+1. **Converged export surface**: only **33** C symbols (`agent/lib/ffi_symbols.map`
    whitelist); every other C++ symbol is hidden. **Every capability is a named export plus
    an op of the same name**: the named function takes a struct (so binding generators can
    emit a strictly validated SDK), the op stays for scripts and dynamic calls, and both go
@@ -207,7 +207,7 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* any thread, idempotent */
 - An unknown `reqId` (already done / never issued) returns `OK` with "already completed" in
   `log`, so races do not have to treat an idempotent cancel as an error.
 
-### 4.3 Exported Symbol Inventory (27 symbols, see `agent/lib/ffi_symbols.map`)
+### 4.3 Exported Symbol Inventory (33 symbols, see `agent/lib/ffi_symbols.map`)
 
 | Group | Symbols | Notes |
 |-------|---------|-------|
@@ -220,8 +220,9 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* any thread, idempotent */
 | Named entries | `agentxx_ffi_cli_exec` / `agentxx_ffi_input_send` / `agentxx_ffi_host_tool_respond` | One symbol per capability, struct input, internally builds the same-named op (see 4.4) |
 | Logs | `agentxx_ffi_drain_logs` | Drain buffered logs `[{"level","message"},...]` |
 | Client plugin UI | `agentxx_ffi_client_ui_snapshot` / `_content` / `_request` / `_action` / `_command` / `_keybind` / `_tool_row` / `_region` / `_client_state` | Host-side plugin UI (see 4.13); structured inputs, JSON outputs |
+| Per-slot content channel | `agentxx_ffi_client_ui_activate` / `_deactivate` / `_update_scope` / `_set_selected` / `_set_route` / `_registrations` | Activate a slot from a mount point / change scope / selection / route / list candidates (submit + reply, see 4.13) |
 
-Version policy: `AGENTXX_FFI_API_VERSION` is **6**
+Version policy: `AGENTXX_FFI_API_VERSION` is **7**
 
 - 1 → 2: the text parameter of `agentxx_ffi_send_input` became input JSON (attachments)
 - 2 → 3: single-writer view history (wire v4), deltas addressed by message id
@@ -237,6 +238,13 @@ Version policy: `AGENTXX_FFI_API_VERSION` is **6**
   this release adds `agentxx_ffi_cli_exec` / `agentxx_ffi_input_send` /
   `agentxx_ffi_host_tool_respond` (surface 24 → 27) and a `typed_symbols` entry in
   `get_capabilities`'s `features`; the existing 24 symbols keep their semantics
+- 6 → 7: the client plugin UI gains a per-slot content channel (6 exports:
+  `agentxx_ffi_client_ui_activate` / `_deactivate` / `_update_scope` /
+  `_set_selected` / `_set_route` / `_registrations`), each with a same-named op
+  (`client_ui.*`); `EVT_CLIENT_PLUGIN` adds `slot_changed`; `content_updated` and the
+  entries of `_content` / `snapshot` add `hasContent` / `documentVersion` /
+  `hasAnimation` / `error` etc. (surface 27 → 33; the existing 27 symbols keep their
+  semantics and structs)
 
 Bindings should verify `agentxx_ffi_api_version() >= AGENTXX_FFI_API_VERSION` when loading.
 
@@ -250,6 +258,12 @@ named export; parameters correspond one to one and behaviour is identical.
 | `agentxx_ffi_cli_exec` | `cli.exec` | `AgentxxFFICliRequest{cmd, args_json, session_id, timeout_ms}` |
 | `agentxx_ffi_input_send` | `input.send` | `AgentxxFFIInputSend{text, model, delivery, attachments_json, timeout_ms}` |
 | `agentxx_ffi_host_tool_respond` | `hosttool.respond` | `AgentxxFFIHostToolResult{call_id, ok, result_json, error, timeout_ms}` |
+| `agentxx_ffi_client_ui_activate` | `client_ui.activate` | `AgentxxClientUiActivate{slot, ids_json, args_json, values_json, parent}` |
+| `agentxx_ffi_client_ui_deactivate` | `client_ui.deactivate` | input is an `int64_t handle` (not a struct) |
+| `agentxx_ffi_client_ui_update_scope` | `client_ui.update_scope` | `AgentxxClientUiScopeUpdate{handle, args_json, values_json}` |
+| `agentxx_ffi_client_ui_set_selected` | `client_ui.set_selected` | inputs are the two string views `slot` / `item_id` |
+| `agentxx_ffi_client_ui_set_route` | `client_ui.set_route` | inputs are the two string views `slot` / `route` |
+| `agentxx_ffi_client_ui_registrations` | `client_ui.registrations` | input is the single string view `slot` |
 
 Rule: `timeout_ms < 0` uses the op default, `0` means no limit, `> 0` is that many
 milliseconds. Other ops only have the generic entry for now; a new capability adds both
@@ -301,6 +315,12 @@ pass `sessionId` in `args`; `session.switch` is the exception).
 | `delta.set_batch` | `maxDelayMs` | local | – | `{maxDelayMs}`; `0` disables batching |
 | `language.get` | – | local | – | `{language}` |
 | `language.set` | `language` | local | – | `{language}` (normalized); posted to the server io to set the session language |
+| `client_ui.activate` | `slot` / `ids?` / `args?` / `values?` / `parent?` | local | – | `{handle,slot,valid,slotVersion,items[]}`; called once when a mount point is created; delivers the full item set this time and `slot_changed` afterwards (see 4.13) |
+| `client_ui.deactivate` | `handle` | local | – | `{slot}` (empty string for an unknown handle); calling it again for the same handle is safe |
+| `client_ui.update_scope` | `handle` / `args?` / `values?` | local | – | `{valid}`; a missing section keeps its previous value |
+| `client_ui.set_selected` | `slot` / `itemId` | local | – | `{slot,selected}` (`selected` is the resolved full content id, empty = nothing selected; `itemId` may be a short id) |
+| `client_ui.set_route` | `slot` / `route` | local | – | `{slot,route}` |
+| `client_ui.registrations` | `slot` | local | – | `{slot,items[]}`: registration candidates (listed even before generation) |
 
 Ops completed by `resp:*` / `ack` emit **only one `EVT_RESULT`**; they no longer emit a
 `EVT_MODEL_INFO`-style broadcast event. Broadcasts exist only for downlink messages with
@@ -332,7 +352,7 @@ heap block, released with `agentxx_ffi_free(payload)` after reading the body
 | `EVT_HOST_TOOL_CALL` | `{"callId","name","argsJson","sessionId","timeoutSec"}` | The server asks the host to run a registered host tool (see 4.8) |
 | `EVT_HOST_TOOL_CANCELED` | `{"callId","reason"}` | Host-tool call canceled (unanswered calls are reported on stop/destroy) |
 | `EVT_PLUGIN_DATA` | wire plugin_data JSON | Agent-side plugin event forwarding (`{topic,data}`) |
-| `EVT_CLIENT_PLUGIN` | `{kind, ...}` | Client plugin UI events (see 4.13): `plugins_loaded` / `content_registered` / `content_updated` / `content_removed` / `toast` / `overlay_open` / `overlay_updated` / `overlay_close` / `tool_render_updated` / `send_message` / `request_cancel` / `plugin_data` |
+| `EVT_CLIENT_PLUGIN` | `{kind, ...}` | Client plugin UI events (see 4.13): `plugins_loaded` / `content_registered` / `content_updated` / `content_removed` / `slot_changed` / `toast` / `overlay_open` / `overlay_updated` / `overlay_close` / `tool_render_updated` / `send_message` / `request_cancel` / `plugin_data` |
 
 ### 4.6 Configuration and Model JSON (`agentxx_ffi_create` parameters)
 
@@ -642,7 +662,7 @@ they declare. The TUI calls `ClientPluginManager` in-process and never uses this
 third-party hosts that draw their own UI do.
 
 **Why this group uses struct inputs**: the fields are fixed (action, tool-row request,
-region report). Exporting the structs and enums lets binding generators produce typed
+region report, slot activation). Exporting the structs and enums lets binding generators produce typed
 signatures: a wrong field name, a wrong enum value or a missing `struct_size` shows up at
 compile time or on the first call, while a JSON op only fails at runtime. Same direction as
 the named entries in 4.4 (structured inputs, JSON data).
@@ -653,8 +673,8 @@ arrays would drift from the library version, and content bodies are JSON anyway.
 
 | Function | Inputs | Output | Notes |
 |----------|--------|--------|-------|
-| `agentxx_ffi_client_ui_snapshot` | – | `{enabled,loaded,kind,animationLevel,capabilities,plugins[],skipped[],entries[],contents[],slots[],commands[],keybinds[]}` | whole registry; content bodies are not included |
-| `agentxx_ffi_client_ui_content` | `id` | `{found,id,shortId,slot,title,rev,hasResult,json,data}` | latest result of one content (full id or a unique short id) |
+| `agentxx_ffi_client_ui_snapshot` | – | `{enabled,loaded,kind,animationLevel,capabilities,plugins[],skipped[],entries[],contents[],slots[],commands[],keybinds[]}` | whole registry; content bodies are not included (each `contents[]` entry carries `seq` / `hasContent` / `documentVersion` / `hasAnimation` / `error`) |
+| `agentxx_ffi_client_ui_content` | `id` | `{found,id,shortId,slot,title,rev,hasResult,hasContent,documentVersion,hasAnimation,error,json,data}` | latest result of one content (full id or a unique short id); `json` is the evaluated text |
 | `agentxx_ffi_client_ui_request` | `id` / `force` | `{accepted}` | ask for one generation; the library dedupes per content, the result arrives as an event (`force` reserved) |
 | `agentxx_ffi_client_ui_action` | `AgentxxClientUiAction*` | `{handled,plugin}` | buttons / controls / submit rows; `ROUTE`/`NONE` belong to the host |
 | `agentxx_ffi_client_ui_command` | `name` / `args_json` | `{handled}` | `/` commands; a hit is not sent to the model |
@@ -662,8 +682,20 @@ arrays would drift from the library version, and content bodies are JSON anyway.
 | `agentxx_ffi_client_ui_tool_row` | `AgentxxClientUiToolRowRequest*` | `{matched,pending,isDecor,text}` or `{...,items[]}` | tool row header / body; cached by the library per (call, part) |
 | `agentxx_ffi_client_ui_region` | `id` / `width` / `height` / `visible` | – | feeds `agentxx.client.regions` and the timer visibility gate |
 | `agentxx_ffi_client_ui_client_state` | `conn_state` / `startup_progress` | – | feeds `agentxx.client.state` (`conn_state` accepts only `connecting` / `ready` / `reconnecting` / `stopped`; empty = `connecting`) |
+| `agentxx_ffi_client_ui_activate` | `AgentxxClientUiActivate*` | `{handle,slot,valid,slotVersion,items[]}` (reply) | activate a slot (called once when a mount point is created); delivers the full item set this time, `slot_changed` afterwards |
+| `agentxx_ffi_client_ui_deactivate` | `handle` | `{slot}` (reply) | deactivate (on teardown / destroy); calling it again for the same handle is safe |
+| `agentxx_ffi_client_ui_update_scope` | `AgentxxClientUiScopeUpdate*` | `{valid}` (reply) | change the two scope sections (a missing section keeps its previous value) |
+| `agentxx_ffi_client_ui_set_selected` | `slot` / `item_id` | `{slot,selected}` (reply) | selected content of an optional-style slot (`item_id` may be a short id, empty = nothing selected) |
+| `agentxx_ffi_client_ui_set_route` | `slot` / `route` | `{slot,route}` (reply) | current route of the page-background slot |
+| `agentxx_ffi_client_ui_registrations` | `slot` | `{slot,items[]}` (reply) | registration candidates of one slot (listed even before generation) |
 
-The two input structs (the other inputs are string views, as elsewhere):
+The last six are **submit + reply**: they return a `reqId` and the result arrives through
+`EVT_RESULT` (op names `client_ui.*`, same implementation as the 4.4 ops of the same name); an
+invalid argument returns an error code directly (it neither writes `out_req_id` nor sends a
+reply). The content runtime is only modified on the host's client io thread, so those calls
+cannot hand back a result synchronously.
+
+The input structs (the other inputs are string views, as elsewhere):
 
 ```c
 /* one action dispatch */
@@ -686,7 +718,55 @@ typedef struct AgentxxClientUiToolRowRequest {
     int32_t                 max_width;       /* 0 = unknown */
     AgentxxClientUiToolPart part;            /* SUMMARY=0 / BODY=1 */
 } AgentxxClientUiToolRowRequest;
+
+/* one slot activation */
+typedef struct AgentxxClientUiActivate {
+    uint32_t          struct_size;  /* = sizeof */
+    AgentxxStringView slot;         /* full slot name; a short name is completed from the host's slot catalogue */
+    AgentxxStringView ids_json;     /* only these full content ids (JSON string-array text; empty = everything in the slot) */
+    AgentxxStringView args_json;    /* scope args (JSON object text; may be empty) */
+    AgentxxStringView values_json;  /* scope values (JSON object text; may be empty) */
+    int64_t           parent;       /* outer handle when nesting (0 = top level; negative is invalid) */
+} AgentxxClientUiActivate;
+
+/* change the two scope sections of one activation (a missing section keeps its previous value) */
+typedef struct AgentxxClientUiScopeUpdate {
+    uint32_t          struct_size;  /* = sizeof */
+    int64_t           handle;       /* handle returned by activate (required, > 0) */
+    AgentxxStringView args_json;    /* new args (JSON object text; empty = keep the previous value) */
+    AgentxxStringView values_json;  /* new values (JSON object text; empty = keep the previous value) */
+} AgentxxClientUiScopeUpdate;
 ```
+
+**Per-slot content channel** (how a cross-process host uses the content runtime as a content
+source):
+
+- call `_activate` when a mount point is created: it delivers the full set of items currently
+  effective in that slot (`items[]`) plus a handle of its own; afterwards only `slot_changed`
+  events arrive (changed items plus removed ids) instead of asking the snapshot every time;
+- only activated slots push; several changes within one frame merge into one push
+  (`slotVersion` increments on every push);
+- `valid: false` on `_activate` means this activation cannot be used (nesting limit / cycle /
+  not nestable): the host draws its fallback and `items` is empty;
+- an item (the `items[]` of an activation result and of `slot_changed` share one shape; fields
+  are only ever added, readers ignore unknown keys):
+
+| Field | Meaning |
+|-------|---------|
+| `itemId` | full content id `plugin.<plugin id>.<short id>` |
+| `id` / `plugin` / `slot` | short id / plugin id / full slot name |
+| `title` / `subtitle` | title and one-line description (given at registration; omitted when empty) |
+| `order` / `seq` | sort order (smaller `order` first, same `order` by registration order) |
+| `rev` | result version: +1 per successful result (not on failure) |
+| `documentVersion` | document version: +1 whenever the evaluated document is replaced (never reused) |
+| `hasResult` / `hasContent` | whether a result exists / whether `json` holds valid content |
+| `json` | evaluated UI description text (`{"var": …}` / `$bind` / interpolation already resolved; omitted when there is no content) |
+| `data` | data accompanying the same result (only when present) |
+| `hasAnimation` | whether the document contains anything that changes over time (the renderer decides per-frame redraw from it) |
+| `error` | reason of the most recent failed generation (empty = no failure; on failure `json` is still the last successful one) |
+
+- registration candidates (the `items[]` of `_registrations`, listed even before generation):
+  `{itemId, id, plugin, slot, title?, subtitle?, routes?, order, seq, minIntervalMs, inputs[], rev, error?}`
 
 `EVT_CLIENT_PLUGIN` `kind` values:
 
@@ -694,8 +774,9 @@ typedef struct AgentxxClientUiToolRowRequest {
 |------|---------|--------------------|
 | `plugins_loaded` | `{count, plugins[], skipped[]}` | re-fetch `snapshot` (content registered in the start transaction is complete now) |
 | `content_registered` | `{slot,id,title}` | create a panel tab / remember the title |
-| `content_updated` | `{slot,id}` | re-fetch that content with `_content` and redraw |
+| `content_updated` | `{slot,id,fullId,rev,documentVersion,hasResult,hasContent,hasAnimation,error}` | re-fetch that content with `_content` and redraw |
 | `content_removed` | `{slot,id}` | drop the tab / the cached entry |
+| `slot_changed` | `{slot,slotVersion,items[],removed[]}` | pushed only for slots activated through `_activate`: replace the `items` by `itemId`, drop the ids in `removed`, redraw |
 | `toast` | `{text,level}` | show a hint (0 info / 1 warning / 2 error) |
 | `overlay_open` | `{plugin,kind,title,payload,extraJson}` | open an overlay (`kind`: 0 mermaid / 1 text / 2 diff / 3 custom) |
 | `overlay_updated` | `{plugin,payload,rev}` | replace the overlay payload in place (no rebuild; drop the update when `rev` is not newer than what is shown) |
@@ -723,8 +804,8 @@ Other rules:
   `snapshot`
 - **Regions and visibility**: report `visible:0` when a panel is hidden so timers declared
   with `pause_when_hidden` pause
-- **Error visibility**: a failed generation keeps the previous content (no snapshot push);
-  the reason is in `agentxx_ffi_drain_logs`
+- **Error visibility**: a failed generation keeps the previous content (no snapshot push); the
+  reason is in the item's `error` or in `agentxx_ffi_drain_logs`
 
 ## 5. Language Bindings & Examples
 
@@ -761,7 +842,7 @@ result is not possible** — all waiting happens in the host's own event loop.
 
 ## 6. Testing
 
-- `agent/test/test_ffi_c_api.cpp` (module `ffi_c_api`, 451 assertions): lifecycle + 17 cases
+- `agent/test/test_ffi_c_api.cpp` (module `ffi_c_api`, 625 assertions): lifecycle + 17 cases
   covering 20 concurrent calls, cancel with late replies, timeouts, ordering, calling from a
   callback, payload ownership, concurrent handles and headless; a built-in mock LLM server
   drives the full flow
