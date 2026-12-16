@@ -718,19 +718,26 @@ in [ffi.md](ffi.md) §4.13); it uses the main program's content runtime as a con
 keeps no content state machine of its own:
 
 - when a mount point is created call `agentxx_ffi_client_ui_activate` (per slot, with the scope
-  `args` / `values` and the content it cares about): it delivers the full set of items currently
-  effective in that slot, and afterwards only `slot_changed` deltas of
-  `AGENTXX_FFI_EVT_CLIENT_PLUGIN` arrive (changed items and removed ids); call `_deactivate` on
-  teardown; the two scope parts are readable in the evaluated document as well
-  (`scope:agentxx.slot.args` is the args object, `scope:agentxx.<name>` reads a `values` entry by
-  its key, a nested activation inherits the parent chain), the same as in the generate context;
+  `args` / `values` and the content it cares about): it delivers this mount point's own full set
+  of items (evaluated with its scope), and afterwards only `slot_changed` deltas of
+  `AGENTXX_FFI_EVT_CLIENT_PLUGIN` arrive (carrying `handle`, with changed items and removed
+  ids); call `_deactivate` on teardown; one slot can hold several mount points at once, each
+  with its own items and documents that do not overwrite each other; the two scope parts are
+  readable in the evaluated document as well (`scope:agentxx.slot.args` is the args object,
+  `scope:agentxx.<name>` reads a `values` entry by its key, a nested activation inherits the
+  parent chain), the same as in the generate context;
 - an item's `json` is already evaluated (`{"var": …}`, `$bind` and interpolation are resolved),
-  so the client only does parse → adapt → render; use `documentVersion` as the cache key,
-  `hasAnimation` for deciding per-frame redraws, and `error` for the reason of the most recent
-  failed generation (on failure `json` is still the last successful one);
+  so the client only does parse → adapt → render; use `documentVersion` as the cache key
+  (counted per handle), `hasAnimation` for deciding per-frame redraws, and `error` for the
+  reason of the most recent failed generation (on failure `json` is still the last successful
+  one);
+- there is only one generation result: a content is generated with the scope of the handle that
+  owns it (the last activated one whose `ids` is empty or contains it), while the document is
+  evaluated with each mount point's own scope; the `json` of `_content` / `snapshot` is the one
+  for the slot's current scope (the last activated handle);
 - use `_update_scope` when the scope changes, `_registrations` for the candidate list of an
   optional-style slot and `_set_selected` to switch it, and `_set_route` for the page-background
   route;
 - only activated slots push; positions that are not activated are not generated, evaluated or
-  pushed. The version grows monotonically per slot: after the last activation is released the
-  next activation of the same slot continues with a larger `slotVersion`.
+  pushed. `slotVersion` and items grow per handle: a new handle starts at 1, versions of
+  different handles are independent.

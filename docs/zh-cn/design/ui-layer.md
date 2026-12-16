@@ -610,14 +610,19 @@ auto renderable = pluginxx::ui::adaptDocument(bound, guiCapabilities(), &adaptRe
 它把主程序的内容运行时当内容来源用，客户端不维护内容状态机：
 
 - 挂载点创建时调 `agentxx_ffi_client_ui_activate`（按插槽，带上作用域 `args` / `values` 与只
-  关心的内容）：这次给这个插槽此刻生效的整份条目，之后只收 `AGENTXX_FFI_EVT_CLIENT_PLUGIN`
-  的 `slot_changed` 增量（变了的条目与删掉的条目）；销毁时 `_deactivate`；
+  关心的内容）：这次给这个挂载点自己的整份条目（按它的作用域求值），之后只收
+  `AGENTXX_FFI_EVT_CLIENT_PLUGIN` 的 `slot_changed` 增量（带 `handle`，变了的条目与删掉的
+  条目）；销毁时 `_deactivate`；同一个插槽可以同时挂多个挂载点，各自一份条目与文档，
+  互不覆盖；
   作用域两段在求值后的文档里也读得到（`scope:agentxx.slot.args` 是 args，`values` 里的
   `scope:agentxx.<名字>` 按原键取，嵌套激活沿父句柄链继承），与生成函数的上下文一致；
 - 条目的 `json` 已经求好值（`{"var": …}`、`$bind`、插值都换好），客户端只做
-  parse → adapt → 渲染；`documentVersion` 当缓存键，`hasAnimation` 决定要不要按帧重画，
-  `error` 是最近一次生成失败的原因（失败时 `json` 还是上一次成功那份）；
+  parse → adapt → 渲染；`documentVersion` 当缓存键（按句柄各算各的），`hasAnimation` 决定
+  要不要按帧重画，`error` 是最近一次生成失败的原因（失败时 `json` 还是上一次成功那份）；
+- 生成结果只有一份：内容按拥有它的句柄（最后激活、`ids` 为空或包含它的那个）的作用域
+  生成，求值成文档时每个挂载点用自己的作用域；`_content` / `snapshot` 的 `json` 是这个
+  插槽当前作用域（最后激活的句柄）那一份；
 - 作用域改了用 `_update_scope`，可选样式的候选列表用 `_registrations`、切换用
   `_set_selected`，页面背景路由用 `_set_route`；
-- 只有激活中的插槽才推送，没激活的位置不生成、不求值、不推。版本号按插槽单调递增，
-  取消最后一个激活后再激活同一插槽版本接着涨（`slotVersion`）。
+- 只有激活中的插槽才推送，没激活的位置不生成、不求值、不推。`slotVersion` 与条目按句柄
+  各自递增：新句柄从 1 开始，不同句柄的版本互不相干。

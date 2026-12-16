@@ -682,7 +682,7 @@ arrays would drift from the library version, and content bodies are JSON anyway.
 | `agentxx_ffi_client_ui_tool_row` | `AgentxxClientUiToolRowRequest*` | `{matched,pending,isDecor,text}` or `{...,items[]}` | tool row header / body; cached by the library per (call, part) |
 | `agentxx_ffi_client_ui_region` | `id` / `width` / `height` / `visible` | – | feeds `agentxx.client.regions` and the timer visibility gate |
 | `agentxx_ffi_client_ui_client_state` | `conn_state` / `startup_progress` | – | feeds `agentxx.client.state` (`conn_state` accepts only `connecting` / `ready` / `reconnecting` / `stopped`; empty = `connecting`) |
-| `agentxx_ffi_client_ui_activate` | `AgentxxClientUiActivate*` | `{handle,slot,valid,slotVersion,items[]}` (reply) | activate a slot (called once when a mount point is created); delivers the full item set this time, `slot_changed` afterwards |
+| `agentxx_ffi_client_ui_activate` | `AgentxxClientUiActivate*` | `{handle,slot,valid,slotVersion,items[]}` (reply) | activate a slot (called once when a mount point is created); delivers this mount point's own full item set (evaluated with its scope), that handle's `slot_changed` afterwards |
 | `agentxx_ffi_client_ui_deactivate` | `handle` | `{slot}` (reply) | deactivate (on teardown / destroy); calling it again for the same handle is safe |
 | `agentxx_ffi_client_ui_update_scope` | `AgentxxClientUiScopeUpdate*` | `{valid}` (reply) | change the two scope sections (a missing section keeps its previous value) |
 | `agentxx_ffi_client_ui_set_selected` | `slot` / `item_id` | `{slot,selected}` (reply) | selected content of an optional-style slot (`item_id` may be a short id, empty = nothing selected) |
@@ -741,15 +741,26 @@ typedef struct AgentxxClientUiScopeUpdate {
 **Per-slot content channel** (how a cross-process host uses the content runtime as a content
 source):
 
-- call `_activate` when a mount point is created: it delivers the full set of items currently
-  effective in that slot (`items[]`) plus a handle of its own; afterwards only `slot_changed`
-  events arrive (changed items plus removed ids) instead of asking the snapshot every time;
-- only activated slots push; several changes within one frame merge into one push
-  (`slotVersion` increments on every push). The version grows monotonically per slot: after the
-  last handle of a slot is deactivated and the slot is activated again, the version keeps
-  growing (it does not restart at 1), so the client can compare "newer than known" directly.
-  After a main program restart the version starts over at 1; the client clears its local cache
-  and activates again;
+- call `_activate` when a mount point is created: it delivers this mount point's own full set
+  of items (`items[]`) plus a handle of its own; afterwards only that handle's `slot_changed`
+  events arrive (carrying `handle`, with the changed items plus removed ids) instead of asking
+  the snapshot every time;
+- several mount points can be active in one slot at the same time (two `_activate` calls, two
+  handles): each one's items are evaluated with its own scope and do not overwrite each other;
+  deactivating one handle does not affect the others. After deactivation that handle number
+  receives no more events (a late event the client still holds is dropped by the client);
+- only activated slots push; several changes within one frame merge into one push.
+  `slotVersion` grows per handle (increments on every push, a new handle's activation result
+  starts at 1): the client compares "this handle's new version > the version it knows",
+  versions of different handles are never compared. After a main program restart versions and
+  handle numbers both start over; the client clears its local cache and activates again;
+- there is only one generation result: a content is generated with the scope of the handle that
+  owns it (the last activated handle whose `ids` is empty or contains it), while the document
+  is evaluated with each mount point's own scope. So when two mount points pass different
+  `args` / `values`, the generate function sees the owner's scope, but `{"var":"scope:…"}` in
+  the document resolves to each mount point's own value. The `json` of `_content` and of
+  `snapshot` is the document for the slot's current scope (the last activated handle); for a
+  mount point's own copy read its activation result and its `slot_changed` items;
 - the `args` and `values` passed to `_activate` / `_update_scope` are not just inputs of the
   generate function: the evaluated `json` sees them too: `{"var":"scope:agentxx.slot.args"}`
   reads the args object, `{"var":"scope:agentxx.<name>"}` reads a `values` entry by its key
@@ -767,7 +778,7 @@ source):
 | `title` / `subtitle` | title and one-line description (given at registration; omitted when empty) |
 | `order` / `seq` | sort order (smaller `order` first, same `order` by registration order) |
 | `rev` | result version: +1 per successful result (not on failure) |
-| `documentVersion` | document version: +1 whenever the evaluated document is replaced (never reused) |
+| `documentVersion` | document version: +1 whenever the evaluated document is replaced (never reused; counted per handle, so the same content can have different values in two mount points) |
 | `hasResult` / `hasContent` | whether a result exists / whether `json` holds valid content |
 | `json` | evaluated UI description text (`{"var": …}` / `$bind` / interpolation already resolved; omitted when there is no content) |
 | `data` | data accompanying the same result (only when present) |
@@ -785,7 +796,7 @@ source):
 | `content_registered` | `{slot,id,title}` | create a panel tab / remember the title |
 | `content_updated` | `{slot,id,fullId,rev,documentVersion,hasResult,hasContent,hasAnimation,error}` | re-fetch that content with `_content` and redraw |
 | `content_removed` | `{slot,id}` | drop the tab / the cached entry |
-| `slot_changed` | `{slot,slotVersion,items[],removed[]}` | pushed only for slots activated through `_activate`: replace the `items` by `itemId`, drop the ids in `removed`, redraw |
+| `slot_changed` | `{handle,slot,slotVersion,items[],removed[]}` | pushed only for mount points activated through `_activate`: `handle` is the handle receiving it (the version is its own too); replace the `items` by `itemId`, drop the ids in `removed`, redraw |
 | `toast` | `{text,level}` | show a hint (0 info / 1 warning / 2 error) |
 | `overlay_open` | `{plugin,kind,title,payload,extraJson}` | open an overlay (`kind`: 0 mermaid / 1 text / 2 diff / 3 custom) |
 | `overlay_updated` | `{plugin,payload,rev}` | replace the overlay payload in place (no rebuild; drop the update when `rev` is not newer than what is shown) |

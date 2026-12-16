@@ -629,7 +629,7 @@ TUI 在进程内直接调 `ClientPluginManager`, 不走这一组; 需要画界�
 | `agentxx_ffi_client_ui_tool_row` | `AgentxxClientUiToolRowRequest*` | `{matched,pending,isDecor,text}` 或 `{...,items[]}` | 工具行折叠头 / 展开体; 结果按 (调用, 部分) 由库缓存 |
 | `agentxx_ffi_client_ui_region` | `id` / `width` / `height` / `visible` | – | 上报展示区域, 喂 `agentxx.client.regions` 与定时器可见性门控 |
 | `agentxx_ffi_client_ui_client_state` | `conn_state` / `startup_progress` | – | 上报嵌入方程序连接状态, 喂 `agentxx.client.state` (`conn_state` 只认 `connecting` / `ready` / `reconnecting` / `stopped`, 空 = `connecting`) |
-| `agentxx_ffi_client_ui_activate` | `AgentxxClientUiActivate*` | `{handle,slot,valid,slotVersion,items[]}` (应答) | 激活一个插槽 (挂载点创建时调一次); 这次给整份条目, 之后只收 `slot_changed` |
+| `agentxx_ffi_client_ui_activate` | `AgentxxClientUiActivate*` | `{handle,slot,valid,slotVersion,items[]}` (应答) | 激活一个插槽 (挂载点创建时调一次); 这次给这个挂载点自己的整份条目 (按它的作用域求值), 之后只收这个句柄的 `slot_changed` |
 | `agentxx_ffi_client_ui_deactivate` | `handle` | `{slot}` (应答) | 取消激活 (结束 / 销毁时调); 同一句柄重复调用安全 |
 | `agentxx_ffi_client_ui_update_scope` | `AgentxxClientUiScopeUpdate*` | `{valid}` (应答) | 改作用域两段 (没给的段保留原值) |
 | `agentxx_ffi_client_ui_set_selected` | `slot` / `item_id` | `{slot,selected}` (应答) | 可选样式插槽当前选中的内容 (`item_id` 可给短名, 空 = 都不选) |
@@ -685,12 +685,21 @@ typedef struct AgentxxClientUiScopeUpdate {
 
 **按插槽的内容通道** (跨进程的界面把内容运行时当内容来源用):
 
-- 挂载点创建时调 `_activate`: 这次拿到这个插槽此刻生效的整份条目 (`items[]`) 与自己的句柄,
-  之后只收 `slot_changed` 事件 (只带变了的条目与删掉的条目), 不再每次去问快照;
-- 只有激活中的插槽才推送; 同一帧里的多次变化合成一次 (`slotVersion` 每次推送 +1)。
-  版本号按插槽单调递增: 最后一个句柄取消激活后再激活同一插槽, 版本接着涨 (不回到 1),
-  客户端直接用「新版本 > 已知版本」判断新旧。主程序重启后版本重新从 1 开始,
+- 挂载点创建时调 `_activate`: 这次拿到这个挂载点自己的整份条目 (`items[]`) 与自己的句柄,
+  之后只收这个句柄的 `slot_changed` 事件 (带 `handle`, 只带变了的条目与删掉的条目),
+  不再每次去问快照;
+- 同一个插槽同时挂多个挂载点 (两次 `_activate`, 两个句柄) 时, 各自的条目按各自的作用域求值,
+  互不覆盖; 一个句柄取消激活不影响别的句柄。取消激活之后这个句柄号不再收到事件
+  (客户端自己还拿着它迟到的事件就丢掉);
+- 只有激活中的插槽才推送; 同一帧里的多次变化合成一次。`slotVersion` 按句柄各自递增
+  (每次推送 +1, 新句柄的激活结果从 1 开始): 客户端按「这个句柄的新版本 > 它已知的版本」
+  判断新旧, 不同句柄的版本不用互相比。主程序重启后版本与句柄号都从头开始,
   客户端要清掉本地缓存重新激活;
+- 生成结果只有一份: 内容按「拥有它的句柄」的作用域生成 (最后激活、`ids` 为空或包含它的
+  那个句柄), 求值成文档时每个挂载点用自己的作用域。所以两个挂载点的 `args` / `values`
+  不同时, 生成函数看到的是拥有者那一份, 而文档里 `{"var":"scope:…"}` 各自解析成自己的值。
+  `_content` 与 `snapshot` 的 `json` 是这个插槽当前作用域 (最后激活的句柄) 的那一份文档;
+  要每个挂载点自己的那份, 读它的激活结果与 `slot_changed` 条目;
 - `_activate` / `_update_scope` 的 `args` 与 `values` 不只是生成函数的输入, 求值后的 `json` 里也读得到:
   文档写 `{"var":"scope:agentxx.slot.args"}` 拿到的是 args, `{"var":"scope:agentxx.<名字>"}`
   按原键取 `values` (嵌套激活沿父句柄链继承父级的 `values`; 内容自己的信息如
@@ -705,7 +714,7 @@ typedef struct AgentxxClientUiScopeUpdate {
 | `title` / `subtitle` | 标题与一行说明 (注册时给的; 空则不带) |
 | `order` / `seq` | 排序 (`order` 小的在前, 同 `order` 按注册顺序) |
 | `rev` | 结果版本: 每次成功结果 +1 (失败不增) |
-| `documentVersion` | 文档版本: 每换一份求值后的文档 +1 (版本不复用) |
+| `documentVersion` | 文档版本: 每换一份求值后的文档 +1 (版本不复用; 按句柄各算各的, 同一个内容在两个挂载点上可以不一样) |
 | `hasResult` / `hasContent` | 有没有成功结果 / `json` 是不是一份有效内容 |
 | `json` | 求值后的界面描述文本 (`{"var": …}` / `$bind` / 插值都已换好值; 没内容时不带) |
 | `data` | 同一次结果的附带数据 (有才带) |
@@ -723,7 +732,7 @@ typedef struct AgentxxClientUiScopeUpdate {
 | `content_registered` | `{slot,id,title}` | 建面板 tab / 记候选名 |
 | `content_updated` | `{slot,id,fullId,rev,documentVersion,hasResult,hasContent,hasAnimation,error}` | 调 `_content` 重取这一份内容并重绘 |
 | `content_removed` | `{slot,id}` | 摘 tab / 清缓存 |
-| `slot_changed` | `{slot,slotVersion,items[],removed[]}` | 只对经 `_activate` 激活的插槽推: 把 `items` 的条目按 `itemId` 换掉, 把 `removed` 的全名摘掉, 重绘 |
+| `slot_changed` | `{handle,slot,slotVersion,items[],removed[]}` | 只对经 `_activate` 激活的挂载点推: `handle` 是收这条事件的那个句柄 (版本也是它的), 把 `items` 的条目按 `itemId` 换掉, 把 `removed` 的全名摘掉, 重绘 |
 | `toast` | `{text,level}` | 弹提示 (0 info / 1 warning / 2 error) |
 | `overlay_open` | `{plugin,kind,title,payload,extraJson}` | 打开浮层 (`kind`: 0 mermaid / 1 text / 2 diff / 3 custom) |
 | `overlay_updated` | `{plugin,payload,rev}` | 就地换浮层内容 (不重建浮层; `rev` 不比已显示的大就丢掉这份) |
