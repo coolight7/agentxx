@@ -6848,6 +6848,147 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         mgrStream.reset();
     }
 
+    // ---- 35d. 作用域进文档 + 插槽版本号按位置单调 ----
+    //
+    // - `activate` / `update_scope` 给的 args 与 values 在文档里也读得到
+    //   (`scope:agentxx.slot.args` 与自定义 `scope:agentxx.<名字>`): 与生成上下文一致;
+    // - 最后一个句柄释放后再激活同一插槽, `slotVersion` 接着涨 (不回到 1), 否则客户端
+    //   会把新快照当成旧的丢掉。
+    {
+        auto mgrScope     = std::make_shared<agentxx::plugin::ClientPluginManager>(ex);
+        auto adapterScope = std::make_shared<MockPluginUiAdapter>();
+        mgrScope->setUiAdapter(adapterScope);
+        auto instScope = co_await mgrScope->loadNativeAsync(path);
+        XX_TEST_EXPECT_TRUE(instScope != nullptr);
+        if (instScope) {
+            auto scopeProbe = std::make_unique<UiDocProbe>();
+            scopeProbe->doc = R"JSON({"blocks":[)JSON"
+                R"JSON({"kind":"Text","text":{"var":"scope:agentxx.slot.args"}},)JSON"
+                R"JSON({"kind":"Text","text":{"var":"scope:agentxx.mine"}},)JSON"
+                R"JSON({"kind":"Text","text":{"var":"scope:agentxx.plugin"}}]})JSON";
+            const std::string id     = "scope_doc";
+            const std::string slot   = "panel";
+            const std::string deps   = "[]";
+            const std::string fullId = "plugin.example_plugin.scope_doc";
+            PluginxxUiContentSpec spec{};
+            spec.version     = 1;
+            spec.struct_size = sizeof(PluginxxUiContentSpec);
+            spec.id          = PluginxxStringView{id.data(), id.size()};
+            spec.slot        = PluginxxStringView{slot.data(), slot.size()};
+            spec.deps_json   = PluginxxStringView{deps.data(), deps.size()};
+            spec.generate    = &testFixedDocGenerate;
+            spec.user_data   = scopeProbe.get();
+            XX_TEST_EXPECT_EQ(
+                mgrScope->registerUiContent(instScope.get(), &spec),
+                PLUGINXX_RESULT_OK
+            );
+            // 增量里这个内容的求值文本里有某段文字吗 (从新到旧找)
+            const auto itemJsonContains = [&](const std::string& needle) {
+                const std::vector<std::string> deltas = adapterScope->slotDeltas();
+                for (auto it = deltas.rbegin(); it != deltas.rend(); ++it) {
+                    const utilxx_base::Json delta = utilxx_base::Json::parse(*it);
+                    const utilxx_base::Json items
+                        = delta.value("items", utilxx_base::Json::array());
+                    if (!items.is_array()) {
+                        continue;
+                    }
+                    for (const auto& item : items) {
+                        if (item.is_object() && item.value("itemId", std::string{}) == fullId
+                            && item.value("json", std::string{}).find(needle)
+                                   != std::string::npos) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            };
+            const auto latestSlotVersion = [&]() {
+                const std::vector<std::string> deltas = adapterScope->slotDeltas();
+                if (deltas.empty()) {
+                    return int64_t{0};
+                }
+                return utilxx_base::Json::parse(deltas.back()).value("slotVersion", int64_t{0});
+            };
+
+            // 激活时带上 args 与 values: 求值后的文档里两段都读得到
+            auto firstSink = std::make_shared<SlotOpSink>();
+            mgrScope->activateUiSlot(
+                slot,
+                {},
+                utilxx_base::Json{{"label", "from-args"}},
+                utilxx_base::Json{{"scope:agentxx.mine", "from-values"}},
+                0,
+                firstSink->fn()
+            );
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return firstSink->finished(); }, 3000));
+            const utilxx_base::Json firstActivation = firstSink->value();
+            XX_TEST_EXPECT_TRUE(firstActivation.value("valid", false));
+            const auto firstHandle = firstActivation.value("handle", int64_t{0});
+            XX_TEST_EXPECT_TRUE(firstHandle > 0);
+            const auto firstVersion = firstActivation.value("slotVersion", int64_t{0});
+            XX_TEST_EXPECT_TRUE(co_await waitUntil(
+                [&] { return itemJsonContains("from-args"); },
+                3000
+            ));
+            XX_TEST_EXPECT_TRUE(itemJsonContains("from-values"));
+            XX_TEST_EXPECT_TRUE(itemJsonContains("example_plugin"));
+
+            // 改作用域: 文档跟着变
+            const auto versionBeforeUpdate = latestSlotVersion();
+            auto       scopeSink            = std::make_shared<SlotOpSink>();
+            mgrScope->updateUiSlotScope(
+                static_cast<std::uint64_t>(firstHandle),
+                true,
+                utilxx_base::Json{{"label", "next-args"}},
+                false,
+                utilxx_base::Json::object(),
+                scopeSink->fn()
+            );
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return scopeSink->finished(); }, 3000));
+            XX_TEST_EXPECT_TRUE(scopeSink->value().value("valid", false));
+            XX_TEST_EXPECT_TRUE(co_await waitUntil(
+                [&] { return itemJsonContains("next-args"); },
+                3000
+            ));
+            XX_TEST_EXPECT_TRUE(latestSlotVersion() > versionBeforeUpdate);
+
+            // 取消最后一个句柄后再激活同一插槽: 版本接着涨 (不回到 1)
+            const auto versionBeforeDeactivate = latestSlotVersion();
+            auto       deactSink               = std::make_shared<SlotOpSink>();
+            mgrScope->deactivateUiSlot(static_cast<std::uint64_t>(firstHandle), deactSink->fn());
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return deactSink->finished(); }, 3000));
+            auto secondSink = std::make_shared<SlotOpSink>();
+            mgrScope->activateUiSlot(
+                slot,
+                {},
+                utilxx_base::Json::object(),
+                utilxx_base::Json::object(),
+                0,
+                secondSink->fn()
+            );
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return secondSink->finished(); }, 3000));
+            const utilxx_base::Json secondActivation = secondSink->value();
+            XX_TEST_EXPECT_TRUE(secondActivation.value("valid", false));
+            XX_TEST_EXPECT_TRUE(
+                secondActivation.value("slotVersion", int64_t{0}) > versionBeforeDeactivate
+            );
+            XX_TEST_EXPECT_TRUE(secondActivation.value("slotVersion", int64_t{0}) > firstVersion);
+            const auto secondHandle = secondActivation.value("handle", int64_t{0});
+            auto       lastSink     = std::make_shared<SlotOpSink>();
+            mgrScope->deactivateUiSlot(static_cast<std::uint64_t>(secondHandle), lastSink->fn());
+            XX_TEST_EXPECT_TRUE(co_await waitUntil([&] { return lastSink->finished(); }, 3000));
+
+            XX_TEST_EXPECT_EQ(
+                mgrScope->unregisterUiContent(instScope.get(), id),
+                PLUGINXX_RESULT_OK
+            );
+            XX_TEST_EXPECT_TRUE(
+                co_await mgrScope->unloadAsync("example_plugin", std::chrono::seconds{5})
+            );
+        }
+        mgrScope.reset();
+    }
+
     // ---- 36. 工具行内容: 注册一份内容 = 该工具名的行渲染 (按调用各生成一份) ----
     {
         // 前面的用例已经把 example_plugin 卸载了, 这里重新加载一份来做注册
