@@ -8,7 +8,7 @@
 - [x] 第 4 步：Dart「内容来源」接口 + Flutter 渲染与 `ContentHub` 解耦
 - [x] 第 5 步：musicxx 应用切到主程序内容，删 Dart 状态机
 - [x] 第 6 步：agentxx GUI 的内容通道（FFI）
-- [ ] 第 7 步：清理与文档
+- [x] 第 7 步：清理与文档
 
 ## 规划阶段
 
@@ -277,3 +277,51 @@ musicxx 应用 `9b052753`（子模块指针）、`d124227e`（渲染层改读主
 - `agentxx_test --log-level warn`（全量）：`passed=45495 failed=0`（上一轮全量 45357）。
 - 生成物：ffigen 在 `agent/ffi/dart` 下重新生成了 `lib/agentxx_ffi_bindings.dart`，diff 只有
   新增符号 / 结构体、版本常量与头文件注释的同步；生成物与 `ffigen.yaml` 一起提交。
+
+## 第 7 步：清理与文档
+
+提交：`cxx_pluginxx_ui` `7b69e67`；`agentxx` `e3c83c1e`（子模块）、`4c1a1425`（文档）；
+`mymusic` `db7744f1`（架构文档）。
+
+- `cxx_pluginxx_ui`（`7b69e67`，同一个子模块仓库；agentxx 的子模块指针在 `e3c83c1e` 跟上）：
+  - `docs/integration.md` §2.8：原来的「四步接入」（`SlotCatalogue` / `VariableReader` /
+    `ContentTransport` / `hub.*`）改成「主程序接入（三步）＋ 渲染器挂载（三步）」—— 运行时只有
+    一份（C++ `ContentRuntime`，主程序经 `ContentHost` 接），写给主程序的是
+    `ContentHost::Options::{slotOf, generate, schedulePump}`、`ContentVariableReader`、
+    `BroadcastContentVariables`、`notifyVariableChanged` / `pump` / `nextDueInMs`；渲染器挂载按
+    `PluginUiContentSource` 写；规则表、补充段与常见问题里的 `ContentHub` / `autoPump` /
+    `updatedAt` / `bytes` / `SlotScope` / `VariableReader` 说法一起改掉；最后一条补充改成
+    「内容运行时只有一份（C++）」（Dart 包只留渲染侧 + 内容来源接口；
+    `fixtures/content-runtime-basic.json` 归 `tests/test_runtime.cpp`）；§8 的 `ContentHub` 引用
+    也改成内容来源；
+  - `README.md`：Dart 包说明与「Dart 侧的运行时部分」表改成 `content_source.dart`
+    （去掉 `content_hub.dart` 与 `SlotCatalogue` 行）；
+  - `CHANGELOG.md` 的 0.2.0 顶部加一条「内容运行时只有一份（C++），Dart 删掉 ContentHub」；
+  - `include/pluginxx/ui/runtime.h` 的头注释去掉「与 Dart 的 ContentHub 同形同名」，改成
+    「只有这一份、夹具在 C++ 测试」；`include/pluginxx/ui/scope.h` 的取值顺序注释去掉 Dart 类名；
+  - `fixtures/content-runtime-basic.json` 的说明字段与 `tests/test_runtime.cpp` 的夹具用例名去掉
+    「与 Dart 共用 / 同一份」的说法（用例名改成「运行时夹具用例」）。
+  - 验证：用本轮的 `ui-build2` 重新构建 `cxx_pluginxx_ui_tests` 并运行：150 个用例，失败 0
+    （输出里有「运行时夹具用例」通过）。
+- `agentxx`：
+  - `docs/zh-cn/design/ui-layer.md` §8.5：开头一句改成「运行时只有这一份（`ContentRuntime`，
+    主程序经 `ContentHost` 用；界面进程只做解析、适配与渲染）」；「两端内容运行时的差异」整段
+    换成「内容运行时只有一份（C++）」＋公共面（`activate` / `Handle` / `updateScope` /
+    `registrationsOf` / `cachedEntryOf` / 观测计数）＋定时器与 `dispose()` ＋跨进程界面几段；
+    §2 的 `UISlot` 降级说明改「终端不画嵌套插槽」；新增 §12.6「内容从哪来：按插槽的内容通道
+    （FFI）」：GUI 客户端用 `_activate` / `slot_changed` / `_update_scope` / `_registrations` /
+    `_set_selected` / `_set_route`，`json` 已求值、`documentVersion` 当缓存键、`hasAnimation` /
+    `error` 怎么用；
+  - `docs/en/design/ui-layer.md` 同章节同步（§8.5 差异段改成「只有一份」、§12.6 新增、§2 的
+    `UISlot` 词句改掉）；
+  - 子模块指针升到 `7b69e67`（`e3c83c1e`）。
+- `musicxx` 应用（`mymusic` `db7744f1`）：`AGENTS.md`、`docs/architecture/08-extern-plugin.md`、
+  `docs/architecture/09-extern-plugin-integration.md`、`docs/architecture/12-ui-pages.md`、
+  `test/README.md` 里的 `ContentHub` / `_hub = null` / `_attachRenderSlotHub` / `ContentTransport_c`
+  / `entryOf` 说法改成内容来源（`PluginUiContentSource`、`HostPluginUiContentSource`、`itemOf`、
+  `activate(ids: …)`、`_source`、`_attachRenderSlotSource`），变量变化的说法按现在的内容运行时
+  写（`inputs` 变了请插件重新生成，只在界面里引用到的值变了只重新求值）。
+- `musicxx_extern_plugin`：检查了 `docs/plugin-ui.md` / `plugin-api.md` / `plugin-native-api.md`
+  与 `ui-slots.md` / `ui-variables.md`（`docs/history/` 除外）——没有说到 Dart 内容运行时的过期
+  说法，变量与候选的说明和现行为一致（相关生成物在步骤 3 / 5 已更新），本次不改；
+  它的 `cxx_pluginxx_ui` 子模块指针保持 `6601650`（库这一步只有文档与测试名，不改行为）。
