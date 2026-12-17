@@ -6,6 +6,7 @@
 #include "agentxx/agent/config_static.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/session_input_sink.h"
+#include "agentxx/agent/session_event_target.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/plugin/tool_registry.h"
 #include "agentxx/store/value_store.h"
@@ -1230,7 +1231,7 @@ void AsyncWorkManager::finishEntry(
         const std::vector<utilxx_base::Json> values{value};
         const auto contentText = creator->eventHub->contentText(evName, values);
         agentxx::events::EventDelivery delivery;
-        delivery.sessionId     = sessionId;
+        delivery.groupKey      = sessionId;
         delivery.text          = agentxx::events::renderEventText(synthetic, "value", contentText);
         delivery.source        = std::string{agentxx::agent::kInputSourceEventPrefix} + evName;
         delivery.delivery      = notifyDelivery;
@@ -1238,9 +1239,16 @@ void AsyncWorkManager::finishEntry(
         delivery.ref           = std::string{entryId};
         // 已跑完的事必须进上下文: 会话停在暂停态也要解除
         delivery.unpausePaused = true;
-        const auto result      = creator->eventHub->deliver(delivery, &deliveryReason);
-        deliveredToSession     = result == agentxx::events::DeliverResult::Queued
-                             || result == agentxx::events::DeliverResult::Deferred;
+        auto target            = agentxx::events::makeSessionEventTarget(creator, sessionId);
+        const auto outcome     = target.deliver
+                                     ? target.deliver(delivery)
+                                     : agentxx::events::EventDeliveryOutcome{};
+        deliveryReason         = outcome.reason;
+        deliveredToSession     = outcome.result == agentxx::events::DeliverResult::Queued
+                             || outcome.result == agentxx::events::DeliverResult::Deferred;
+        if (outcome.result == agentxx::events::DeliverResult::Dropped) {
+            XX_LOGW("[event_hub] event input dropped: {}", outcome.reason);
+        }
     }
 
     bool delivered = false;

@@ -86,8 +86,8 @@ struct EventDefineSpec {
     std::string owner;
     /// 一行说明 (`list` 与诊断展示; 插件声明时给模型看的说明也在这)
     std::string description;
-    /// 首次登记它的会话 (诊断)
-    std::string originSession;
+    /// 分组标签 (诊断; 不参与投递路由)
+    std::string groupKey;
     /// 保留多少个历史值供后注册的等待回放 (0 = 不保留; 单值事件恒为 1)
     size_t historyLimit = 8;
     /// 除创建者外, 还允许谁发布值 (默认 [PublishMask::None] = 只有创建者)
@@ -108,7 +108,7 @@ struct EventRecord {
     std::string  name;
     EventKind    kind  = EventKind::Stream;
     EventState   state = EventState::Open;
-    std::string  owner, description, originSession;
+    std::string  owner, description, groupKey;
     /// 最近的值 (受 `historyLimit` 限制)
     std::deque<EventValue> history;
     uint64_t               published          = 0;
@@ -133,8 +133,8 @@ struct EventWaitSpec {
     std::string mode = "first";
     /// `next-step` / `inject` / `next-turn` / `none` (仅留在 hub, 供 status 查)
     std::string delivery = "next-step";
-    /// 投递目标会话 (必填)
-    std::string originSession;
+    /// 分组标签: 查询 / 取消等待时按它过滤 (不参与投递路由; 目标由 [EventTarget] 给)
+    std::string groupKey;
     /// `tool` / `plugin:<名>` / `runtime`
     std::string owner;
     /// 投递文本里的说明 (给人看的一句话)
@@ -182,9 +182,10 @@ struct EventWait {
     std::string closeReason;
 };
 
-/// 一次投递的完整描述 (先渲染文本再交给会话, 便于测试直接断言文本)
+/// 一次投递的完整描述 (先渲染文本再交给目标, 便于测试直接断言文本)
 struct EventDelivery {
-    std::string sessionId, text, source, delivery;
+    /// 分组标签 (原 `originSession`, 诊断用; 不参与投递路由)
+    std::string groupKey, text, source, delivery;
     std::string waitId, eventName, mode, ref;
     /// 等待的归属标记 (`tool` / `plugin:<名>` / `runtime` / 框架自己的 `async_work`)
     /// - 诊断用: 写进日志与等待记录, 投递决策不看它
@@ -192,6 +193,22 @@ struct EventDelivery {
     bool        unpausePaused = false;
     /// 会话在跑一轮时直接丢弃 (插件触发器的 DROP_IF_BUSY 语义)
     bool        dropIfBusy = false;
+};
+
+/// 一条投递的结局 (目标回调返回; `reason` 进事件中心的统计与日志)
+struct EventDeliveryOutcome {
+    DeliverResult result = DeliverResult::Dropped;
+    std::string   reason;
+};
+
+/// 投递目标 (登记方提供)
+/// - 事件中心只负责把值渲染成 EventDelivery 并调用它, 不知道目标是谁
+/// - 回调里只捕获弱引用: 等待可能比登记方活得久
+struct EventTarget {
+    /// 满足 / 流结束 / 超时提示的投递 (`delivery != "none"` 的等待必填)
+    std::function<EventDeliveryOutcome(const EventDelivery&)> deliver;
+    /// 等待超时 (原 `ctx->metrics->noteEventWaitTimeout`); 可空
+    std::function<void()> onWaitTimeout;
 };
 
 /// 发布者类别: `plugin:<名>` 开头的归属是插件, `tool` 是模型侧工具调用, 其余算内置源
@@ -257,7 +274,7 @@ struct EventHubStats {
 /// - 事件名就是总线主题 (命名规则见 `agentxx/event/naming.h`):
 ///   内置源用 `agentxx.agent.event.*` 直接调 [publishValue] (不经总线),
 ///   插件往总线发 `plugin.<插件名>.*` 字符串即等于往事件中心发值 (`attachBus` 前缀订阅)
-/// - 等待满足后按投递决策表把值渲染成一条输入, 经 `SessionInputSink` 交回会话
+/// - 等待满足后把值渲染成 [EventDelivery] 交给登记方给的目标回调 (投递决策在目标回调里)
 /// - 生命周期事件发布回总线 (`agentxx.agent.hub.value` / `agentxx.agent.hub.ended`),
 ///   不在事件中心收值的段里, 因此不会被自己的前缀订阅再吃回去
 ///
@@ -272,7 +289,6 @@ public:
         size_t maxWaits              = 256;
         size_t valueHardBytes        = 1024 * 1024;
         size_t deliveryBacklogPerSession = 64;
-        bool   allowHeadlessTurn     = false;
         /// 所有事件记录保留的正文总字节上限
         /// - 超过时淘汰最旧的已结束记录 (没有已结束记录时淘汰最旧的一条)
         /// - 事件值只活在进程内存里: 没有等待者的值随记录淘汰一起释放
@@ -283,11 +299,6 @@ public:
         std::string deliveryDefault = "next-step";
     };
 
-    /// "跑一轮"回调 (由 BaseAgent 注入; 只在 `allowHeadlessTurn` 且没有驱动端时用)
-    /// - 末位参数是输入来源标记 (`event:<事件名>`), 与 `SessionPendingInput::source`
-    ///   同一套取值, 写进展示消息供界面区分事件输入与用户输入
-    using TurnRunner =
-        std::function<void(std::string sessionId, std::string text, std::string source)>;
     /// 默认配置 (构造函数默认实参)
     ///
     /// 不能在类体里直接写 `Config cfg = {}`: `Config` 带默认成员初始化器, 在自身类
@@ -295,11 +306,7 @@ public:
     /// 工厂给出, 默认实参只调用一个已声明的函数。
     static Config defaultConfig();
 
-    EventHub(
-        asio::any_io_executor                   ex,
-        std::weak_ptr<agentxx::agent::AgentContext> ctx,
-        Config                                  cfg = defaultConfig()
-    );
+    EventHub(asio::any_io_executor ex, Config cfg = defaultConfig());
     ~EventHub();
 
     EventHub(const EventHub&)            = delete;
@@ -313,9 +320,6 @@ public:
     Config& config() noexcept {
         return cfg_;
     }
-
-    /// 注入"跑一轮"回调 (BaseAgent::init)
-    void setTurnRunner(TurnRunner runner);
 
     /// 挂到 agent 总线上 (只用它发事件中心自己的强类型主题)
     ///
@@ -403,14 +407,17 @@ public:
     // 等待
     // -------------------------------------------------------------------
 
-    /// 登记等待; 已可满足 (回放/已结束) 时直接投递并返回 `Satisfied`
-    std::expected<EventWait, std::string> watch(EventWaitSpec spec);
+    /// 登记等待; `target` 是投递目标回调 (`delivery == "none"` 的等待可不给)
+    /// - 已可满足 (回放/已结束) 时直接投递并返回 `Satisfied`
+    std::expected<EventWait, std::string> watch(EventWaitSpec spec, EventTarget target = {});
 
     std::optional<EventWait> queryWait(std::string_view waitId) const;
-    std::vector<EventWait>   listWaits(std::string_view sessionId = {}, std::string_view event = {})
+    /// 列出等待; `groupKey` 非空时只列该分组标签的, `event` 非空时只列该事件的
+    std::vector<EventWait>   listWaits(std::string_view groupKey = {}, std::string_view event = {})
         const;
     bool                     cancelWait(std::string_view waitId, std::string_view reason = "Canceled");
-    size_t                   cancelWaitsOfSession(std::string_view sessionId, std::string_view reason);
+    /// 取消某个分组标签的等待 (`groupKey` 为空 = 全部)
+    size_t                   cancelWaitsOfGroup(std::string_view groupKey, std::string_view reason);
 
     // -------------------------------------------------------------------
     // 查询
@@ -418,7 +425,7 @@ public:
 
     std::optional<EventRecord> queryEvent(std::string_view name) const;
     Json                       listEventsJson(std::string_view prefix = {}) const;
-    Json                       listWaitsJson(std::string_view sessionId = {}) const;
+    Json                       listWaitsJson(std::string_view groupKey = {}) const;
     Json                       statsJson() const;
 
     const EventHubStats& stats() const noexcept {
@@ -528,11 +535,6 @@ public:
     static int64_t nowSteadyMs();
 
     // -------------------------------------------------------------------
-    // 投递 (公开: 供测试直接驱动决策表)
-    // -------------------------------------------------------------------
-
-    /// 按投递决策表把文本交给会话; 失败统一计数并记 WARN
-    DeliverResult deliver(const EventDelivery& d, std::string* reason = nullptr);
 
 private:
 
@@ -542,6 +544,8 @@ private:
 
     struct WaitEntry {
         EventWait     wait;
+        /// 投递目标回调 (登记方给; `delivery == "none"` 的等待为空)
+        EventTarget   target;
         int64_t       deadlineMs = 0; ///< 0 = 不限
         /// 合并窗口里的待投递值 (仅 `each` + `coalesce > 0`)
         std::vector<Json> coalesced;
@@ -562,9 +566,7 @@ private:
     asio::any_io_executor                       executor_;
     /// hub 线程 (构造时所在线程); 跨线程调用方据此判断能否直接执行
     std::thread::id                             hubThreadId_;
-    std::weak_ptr<agentxx::agent::AgentContext> ctx_;
     Config                                      cfg_;
-    TurnRunner                                  turnRunner_;
 
     std::map<std::string, RecordEntry, std::less<>> records_;
     /// 所有记录里保留的正文总字节数 (随 history 增删维护)
@@ -589,7 +591,7 @@ private:
     const RecordEntry* findRecord(std::string_view name) const;
 
     /// 建记录 (预算内); 已存在时返回已有项
-    RecordEntry* ensureRecord(std::string_view name, std::string_view owner, std::string_view sessionId);
+    RecordEntry* ensureRecord(std::string_view name, std::string_view owner, std::string_view groupKey);
 
     /// 把一个历史值还原成 Json (值就在记录里)
     const Json& resolveValue(const EventValue& value) const;
@@ -626,12 +628,6 @@ private:
     void scheduleTimer(std::string_view name);
     void fireTimer(std::string_view name);
     void cancelAllTimers();
-
-    /// 丢弃计数
-    DeliverResult drop(std::string_view reason);
-
-    /// 投递成功计数 (+ 关键指标 `events.delivered`)
-    void noteDelivered();
 
     /// 中止并清空全部等待 (closeAll 用)
     void cancelAllWaits(std::string_view reason);

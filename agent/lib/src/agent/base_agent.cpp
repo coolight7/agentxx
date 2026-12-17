@@ -539,9 +539,13 @@ asio::awaitable<void> BaseAgent::init() {
         .rollback =
             [this]() {
                 if (agentContext->eventHub) {
-                    agentContext->eventHub->closeAll("init-rollback");
+                    if (agentContext->eventHubOwned) {
+                        agentContext->eventHub->closeAll("init-rollback");
+                    }
                     agentContext->eventHub.reset();
+                    agentContext->eventHubOwned = false;
                 }
+                agentContext->eventHeadlessTurn = nullptr;
             },
     });
 
@@ -1150,54 +1154,63 @@ void BaseAgent::initEventBus() {
 }
 
 void BaseAgent::initEventHub(asio::any_io_executor executor) {
+    // 无驱动端 (嵌入方自己调 runTurnAsync) 时按配置决定是否由事件投递自己开一轮。
+    // 回调挂在上下文上: 事件中心不再持有 BaseAgent (弱引用捕获, 不延长寿命)。
+    std::weak_ptr<BaseAgent> weakSelf = weak_from_this();
+    agentContext->eventHeadlessTurn
+        = [weakSelf](std::string sessionId, std::string text, std::string source) {
+              auto self = weakSelf.lock();
+              if (!self || !self->agentContext || self->agentContext->isShuttingDown()) {
+                  return;
+              }
+              auto executor = self->agentContext->bus ? self->agentContext->bus->executor()
+                                                      : self->ioCtx->get_executor();
+              asio::co_spawn(
+                  executor,
+                  [self,
+                   sessionId = std::move(sessionId),
+                   text      = std::move(text),
+                   source    = std::move(source)]() -> asio::awaitable<void> {
+                      auto result
+                          = co_await self->runTurnAsync(sessionId, text, nullptr, {}, {}, source);
+                      XX_LOGD(
+                          "[event_hub] headless turn finished: session={} hasError={}",
+                          sessionId,
+                          result.hasError
+                      );
+                  },
+                  asio::detached
+              );
+          };
+
+    // 子代理沿用父/根已注入的事件中心: 共用同一张事件表, 只标记借用 (关停/回滚不关它)
+    if (agentContext->eventHub) {
+        agentContext->eventHubOwned = false;
+        XX_LOGD("[event_hub] reusing existing hub (borrowed)");
+        return;
+    }
+
     const auto&                       config = agentContext->agentConfig;
     agentxx::events::EventHub::Config hubConfig;
     if (config) {
         hubConfig.waitTimeoutDefault = std::chrono::milliseconds{config->eventWaitTimeoutMs};
-        hubConfig.allowHeadlessTurn  = config->eventAllowHeadlessTurn;
         if (!config->eventDelivery.empty()) {
             hubConfig.deliveryDefault = config->eventDelivery;
         }
     }
-    auto hub = std::make_shared<agentxx::events::EventHub>(executor, agentContext, hubConfig);
-    // 无驱动端 (嵌入方自己调 runTurnAsync) 时按配置决定是否由事件中心自己开一轮。
-    // 这里只登记回调, 是否真的调用由 hub 的 allowHeadlessTurn 与"有无 sink"决定。
-    std::weak_ptr<BaseAgent> weakSelf = weak_from_this();
-    hub->setTurnRunner([weakSelf](std::string sessionId, std::string text, std::string source) {
-        auto self = weakSelf.lock();
-        if (!self || !self->agentContext || self->agentContext->isShuttingDown()) {
-            return;
-        }
-        auto executor = self->agentContext->bus ? self->agentContext->bus->executor()
-                                                : self->ioCtx->get_executor();
-        asio::co_spawn(
-            executor,
-            [self,
-             sessionId = std::move(sessionId),
-             text      = std::move(text),
-             source    = std::move(source)]() -> asio::awaitable<void> {
-                auto result = co_await self->runTurnAsync(sessionId, text, nullptr, {}, {}, source);
-                XX_LOGD(
-                    "[event_hub] headless turn finished: session={} hasError={}",
-                    sessionId,
-                    result.hasError
-                );
-            },
-            asio::detached
-        );
-    });
+    auto hub = std::make_shared<agentxx::events::EventHub>(executor, hubConfig);
     hub->attachBus(agentContext->bus);
     // 值事件的通知面: 同名广播频道 (插件订阅它, 事件中心只管记录与投递)
     if (agentContext->pluginManager) {
         hub->attachBroadcasts(agentContext->pluginManager->broadcasts());
     }
-    agentContext->eventHub = std::move(hub);
+    agentContext->eventHub      = std::move(hub);
+    agentContext->eventHubOwned = true;
     XX_LOGD(
-        "[event_hub] ready: maxEvents={} maxWaits={} delivery={} allowHeadlessTurn={}",
+        "[event_hub] ready: maxEvents={} maxWaits={} delivery={}",
         hubConfig.maxEvents,
         hubConfig.maxWaits,
-        hubConfig.deliveryDefault,
-        hubConfig.allowHeadlessTurn
+        hubConfig.deliveryDefault
     );
 }
 
@@ -2227,7 +2240,7 @@ asio::awaitable<bool> BaseAgent::shutdownAsync(std::chrono::milliseconds timeout
             XX_LOGI("shutdown stage 1/4: cancel {} async work(s)", Canceled);
         }
     }
-    if (agentContext->eventHub) {
+    if (agentContext->eventHub && agentContext->eventHubOwned) {
         agentContext->eventHub->closeAll("shutdown");
     }
     XX_LOGI("shutdown stage 1/4: stop accepting new input");

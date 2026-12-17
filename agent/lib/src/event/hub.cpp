@@ -115,10 +115,9 @@ EventHub::Config EventHub::defaultConfig() {
     return Config{};
 }
 
-EventHub::EventHub(asio::any_io_executor ex, std::weak_ptr<agentxx::agent::AgentContext> ctx, Config cfg) :
+EventHub::EventHub(asio::any_io_executor ex, Config cfg) :
     executor_(std::move(ex)),
     hubThreadId_(std::this_thread::get_id()),
-    ctx_(std::move(ctx)),
     cfg_(std::move(cfg)) {}
 
 bool EventHub::isHubThread() const noexcept {
@@ -135,10 +134,6 @@ EventHub::~EventHub() {
     if (sweepTimer_) {
         sweepTimer_->cancel();
     }
-}
-
-void EventHub::setTurnRunner(TurnRunner runner) {
-    turnRunner_ = std::move(runner);
 }
 
 void EventHub::attachBus(const std::shared_ptr<agentxx::events::EventBus>& bus) {
@@ -236,7 +231,7 @@ const EventHub::RecordEntry* EventHub::findRecord(std::string_view name) const {
 }
 
 EventHub::RecordEntry*
-    EventHub::ensureRecord(std::string_view name, std::string_view owner, std::string_view sessionId) {
+    EventHub::ensureRecord(std::string_view name, std::string_view owner, std::string_view groupKey) {
     if (auto* found = findRecord(name)) {
         return found;
     }
@@ -270,7 +265,7 @@ EventHub::RecordEntry*
     entry.rec.kind          = EventKind::Stream;
     entry.rec.state         = EventState::Open;
     entry.rec.owner         = std::string{owner};
-    entry.rec.originSession = std::string{sessionId};
+    entry.rec.groupKey = std::string{groupKey};
     entry.rec.createdAtMs   = systemNowMs();
     entry.rec.updatedAtMs   = entry.rec.createdAtMs;
     auto& stored            = records_[std::string{name}];
@@ -420,7 +415,7 @@ bool EventHub::define(const EventDefineSpec& spec, std::string* err) {
         );
         return true;
     }
-    auto* created = ensureRecord(spec.name, ownerOfName(spec.name, spec.owner), spec.originSession);
+    auto* created = ensureRecord(spec.name, ownerOfName(spec.name, spec.owner), spec.groupKey);
     if (nullptr == created) {
         return fail(fmt::format(
             "too many events (limit {})",
@@ -954,7 +949,7 @@ void EventHub::flushWait(WaitEntry& entry, std::string_view status, bool resetVa
         }
     }
     EventDelivery delivery;
-    delivery.sessionId     = wait.spec.originSession;
+    delivery.groupKey      = wait.spec.groupKey;
     delivery.text          = renderEventText(wait, status, content, note);
     delivery.source        = std::string{agentxx::agent::kInputSourceEventPrefix}
                              + wait.spec.event;
@@ -967,8 +962,28 @@ void EventHub::flushWait(WaitEntry& entry, std::string_view status, bool resetVa
     delivery.unpausePaused = wait.spec.unpausePaused;
     delivery.dropIfBusy    = wait.spec.dropIfBusy;
 
-    std::string  reason;
-    const auto   result = deliver(delivery, &reason);
+    // 投递目标由登记方给的回调决定; delivery == "none" 的只查询等待没有回调
+    EventDeliveryOutcome outcome;
+    if (wait.spec.delivery == "none" || !entry.target.deliver) {
+        outcome = EventDeliveryOutcome{DeliverResult::Deferred, "delivery-none"};
+    } else {
+        outcome = entry.target.deliver(delivery);
+    }
+    const auto result = outcome.result;
+    const auto reason = outcome.reason;
+    switch (result) {
+        case DeliverResult::Queued:
+            ++stats_.delivered;
+            break;
+        case DeliverResult::Deferred:
+            ++stats_.deferred;
+            break;
+        case DeliverResult::Dropped:
+            ++stats_.dropped;
+            ++stats_.droppedByReason[reason.empty() ? std::string{"dropped"} : reason];
+            XX_LOGW("[event_hub] event input dropped: {}", reason);
+            break;
+    }
     ++wait.deliveries;
     if (result == DeliverResult::Dropped) {
         wait.closeReason = "dropped:" + reason;
@@ -1063,173 +1078,11 @@ void EventHub::trimRetainedBytes() {
     }
 }
 
-DeliverResult EventHub::drop(std::string_view reason) {
-    ++stats_.dropped;
-    ++stats_.droppedByReason[std::string{reason}];
-    if (auto ctx = ctx_.lock(); ctx && ctx->metrics) {
-        ctx->metrics->noteEventDropped();
-    }
-    XX_LOGW("[event_hub] event input dropped: {}", reason);
-    return DeliverResult::Dropped;
-}
-
-/// 投递成功结算 (计数 + 关键指标)
-void EventHub::noteDelivered() {
-    ++stats_.delivered;
-    if (auto ctx = ctx_.lock(); ctx && ctx->metrics) {
-        ctx->metrics->noteEventDelivered();
-    }
-}
-
-DeliverResult EventHub::deliver(const EventDelivery& d, std::string* reasonOut) {
-    auto setReason = [&](std::string_view r) {
-        if (reasonOut) {
-            *reasonOut = std::string{r};
-        }
-    };
-    if (closed_) {
-        setReason("closed");
-        return drop("closed");
-    }
-    auto ctx = ctx_.lock();
-    if (!ctx) {
-        setReason("no-context");
-        return drop("no-context");
-    }
-    if (ctx->isShuttingDown()) {
-        setReason("shutting-down");
-        return drop("shutting-down");
-    }
-    auto session = ctx->sessions ? ctx->sessions->get(d.sessionId) : nullptr;
-    if (!session) {
-        // 不自动新建会话: 乱发事件不应凭空造出会话
-        XX_LOGW(
-            "[event_hub] event `{}` input dropped: session `{}` not found",
-            d.eventName,
-            d.sessionId
-        );
-        setReason("no-session");
-        return drop("no-session");
-    }
-    if (!session->isIoThread()) {
-        // 防御: 正常路径都在 io 线程投递; 不在时 post 回 hub 线程再投
-        auto self = shared_from_this();
-        auto copy = d;
-        asio::post(executor_, [self, copy = std::move(copy)]() {
-            std::string ignored;
-            self->deliver(copy, &ignored);
-        });
-        setReason({});
-        noteDelivered();
-        return DeliverResult::Queued;
-    }
-    if (d.delivery == "none") {
-        // 只留在 hub, 供 status/list 查
-        setReason("delivery-none");
-        ++stats_.deferred;
-        return DeliverResult::Deferred;
-    }
-
-    auto sink      = session->inputSink.lock();
-    const bool busy = sink && sink->turnActive();
-
-    auto deliverNow = [&]() -> DeliverResult {
-        auto enqueuePending = [&](std::string_view mode) {
-            if (session->pendingInputCount("event:") >= cfg_.deliveryBacklogPerSession) {
-                return false;
-            }
-            agentxx::agent::SessionPendingInput input;
-            input.text        = d.text;
-            input.source      = d.source.empty()
-                                    ? (std::string{agentxx::agent::kInputSourceEventPrefix}
-                                       + d.eventName)
-                                    : d.source;
-            input.delivery    = std::string{mode};
-            input.createdAtMs = systemNowMs();
-            session->enqueuePendingInput(std::move(input));
-            return true;
-        };
-
-        const bool nextTurn = (d.delivery == agentxx::agent::InputDelivery::NextTurn);
-
-        if (d.dropIfBusy && busy) {
-            setReason("busy");
-            return drop("busy");
-        }
-
-        if (!busy) {
-            // 空闲: 有驱动端就开新一轮 (没有"下一次 modelcall"可言), 否则写待注入输入等
-            if (sink) {
-                // 后台任务结果 (`agentxx.agent.async.*`) 是"已经跑完的事"的产物, 必须进
-                // 上下文: 会话若因上一轮失败/取消停在暂停态, 也要解除暂停把它跑起来,
-                // 否则它只能躺在队列里等到用户下次发消息 (那时才被顺带取走)
-                const bool unpause = d.unpausePaused || isAsyncResultEvent(d.eventName);
-                if (sink->submitTurnInput(d.text, d.source, unpause)) {
-                    setReason({});
-                    noteDelivered();
-                    return DeliverResult::Queued;
-                }
-                setReason("sink-rejected");
-                return drop("sink-rejected");
-            }
-            if (cfg_.allowHeadlessTurn && turnRunner_) {
-                // 无驱动端自起一轮: 来源标记一并下去, 展示历史与有驱动端时一致
-                turnRunner_(
-                    d.sessionId,
-                    d.text,
-                    d.source.empty()
-                        ? (std::string{agentxx::agent::kInputSourceEventPrefix} + d.eventName)
-                        : d.source
-                );
-                setReason({});
-                noteDelivered();
-                return DeliverResult::Queued;
-            }
-            if (enqueuePending(agentxx::agent::InputDelivery::NextStep)) {
-                setReason("no-driver");
-                ++stats_.deferred;
-                return DeliverResult::Deferred;
-            }
-            setReason("backlog");
-            return drop("backlog");
-        }
-
-        // 轮次在跑
-        if (nextTurn) {
-            // 排队等这一轮跑完
-            if (sink && sink->submitTurnInput(d.text, d.source, d.unpausePaused)) {
-                setReason({});
-                noteDelivered();
-                return DeliverResult::Queued;
-            }
-            if (enqueuePending(agentxx::agent::InputDelivery::NextStep)) {
-                setReason({});
-                noteDelivered();
-                return DeliverResult::Queued;
-            }
-            setReason("backlog");
-            return drop("backlog");
-        }
-        // next-step 在下一次 modelcall 前插入上下文; inject 只进下一次请求
-        const auto mode = d.delivery == agentxx::agent::InputDelivery::Inject
-                              ? agentxx::agent::InputDelivery::Inject
-                              : agentxx::agent::InputDelivery::NextStep;
-        if (enqueuePending(mode)) {
-            setReason({});
-            noteDelivered();
-            return DeliverResult::Queued;
-        }
-        setReason("backlog");
-        return drop("backlog");
-    };
-    return deliverNow();
-}
-
 // ---------------------------------------------------------------------------
 // 等待
 // ---------------------------------------------------------------------------
 
-std::expected<EventWait, std::string> EventHub::watch(EventWaitSpec spec) {
+std::expected<EventWait, std::string> EventHub::watch(EventWaitSpec spec, EventTarget target) {
     if (closed_) {
         return std::unexpected{std::string{"event hub is closed"}};
     }
@@ -1250,8 +1103,8 @@ std::expected<EventWait, std::string> EventHub::watch(EventWaitSpec spec) {
             fmt::format("delivery must be next-step|inject|next-turn|none, got `{}`", spec.delivery)
         };
     }
-    if (spec.originSession.empty() && spec.delivery != "none") {
-        return std::unexpected{std::string{"originSession is empty"}};
+    if (spec.delivery != "none" && !target.deliver) {
+        return std::unexpected{std::string{"delivery target is empty"}};
     }
     if (waits_.size() >= cfg_.maxWaits) {
         return std::unexpected{fmt::format("too many waits (limit {})", cfg_.maxWaits)};
@@ -1269,7 +1122,7 @@ std::expected<EventWait, std::string> EventHub::watch(EventWaitSpec spec) {
         == ensureRecord(
             spec.event,
             ownerOfName(spec.event, spec.owner.empty() ? "watch" : spec.owner),
-            spec.originSession
+            spec.groupKey
         )) {
         return std::unexpected{fmt::format("too many events (limit {})", cfg_.maxEvents)};
     }
@@ -1281,6 +1134,7 @@ std::expected<EventWait, std::string> EventHub::watch(EventWaitSpec spec) {
     );
 
     WaitEntry entry;
+    entry.target          = std::move(target);
     entry.wait.waitId     = fmt::format("w-{}", ++waitSeq_);
     entry.wait.armedAtMs  = systemNowMs();
     entry.wait.state      = WaitState::Armed;
@@ -1359,10 +1213,10 @@ std::optional<EventWait> EventHub::queryWait(std::string_view waitId) const {
 }
 
 std::vector<EventWait>
-    EventHub::listWaits(std::string_view sessionId, std::string_view event) const {
+    EventHub::listWaits(std::string_view groupKey, std::string_view event) const {
     std::vector<EventWait> out;
     for (const auto& [_, entry] : waits_) {
-        if (!sessionId.empty() && entry.wait.spec.originSession != sessionId) {
+        if (!groupKey.empty() && entry.wait.spec.groupKey != groupKey) {
             continue;
         }
         if (!event.empty() && entry.wait.spec.event != event) {
@@ -1385,13 +1239,13 @@ bool EventHub::cancelWait(std::string_view waitId, std::string_view reason) {
     return true;
 }
 
-size_t EventHub::cancelWaitsOfSession(std::string_view sessionId, std::string_view reason) {
+size_t EventHub::cancelWaitsOfGroup(std::string_view groupKey, std::string_view reason) {
     size_t Canceled = 0;
     for (auto& [_, entry] : waits_) {
         if (entry.wait.state != WaitState::Armed) {
             continue;
         }
-        if (!sessionId.empty() && entry.wait.spec.originSession != sessionId) {
+        if (!groupKey.empty() && entry.wait.spec.groupKey != groupKey) {
             continue;
         }
         finishWait(entry, WaitState::Canceled, reason, true);
@@ -1461,10 +1315,10 @@ Json EventHub::listEventsJson(std::string_view prefix) const {
     return out;
 }
 
-Json EventHub::listWaitsJson(std::string_view sessionId) const {
+Json EventHub::listWaitsJson(std::string_view groupKey) const {
     Json list = Json::array();
     for (const auto& [waitId, entry] : waits_) {
-        if (!sessionId.empty() && entry.wait.spec.originSession != sessionId) {
+        if (!groupKey.empty() && entry.wait.spec.groupKey != groupKey) {
             continue;
         }
         Json item = Json::object();
@@ -1500,7 +1354,6 @@ Json EventHub::statsJson() const {
     out["values"]                = stats_.valueCount;
     out["eventsEvicted"]         = stats_.eventsEvicted;
     out["closed"]                = closed_;
-    out["allowHeadlessTurn"]     = cfg_.allowHeadlessTurn;
     Json reasons                 = Json::object();
     for (const auto& [reason, count] : stats_.droppedByReason) {
         reasons[reason] = count;
@@ -1686,8 +1539,8 @@ size_t EventHub::sweepExpired(int64_t steadyNowMs) {
             continue;
         }
         ++stats_.waitsTimedOut;
-        if (auto ctx = ctx_.lock(); ctx && ctx->metrics) {
-            ctx->metrics->noteEventWaitTimeout();
+        if (entry.target.onWaitTimeout) {
+            entry.target.onWaitTimeout();
         }
         if (entry.wait.spec.notifyOnTimeout) {
             entry.wait.values.clear();
@@ -1778,9 +1631,6 @@ asio::awaitable<EventWait>
                 if (it->second.wait.state == WaitState::Armed) {
                     // 工具自己会把"超时"文本作为结果返回, 因此不投递超时提示
                     ++stats_.waitsTimedOut;
-    if (auto ctx = ctx_.lock(); ctx && ctx->metrics) {
-        ctx->metrics->noteEventWaitTimeout();
-    }
                     finishWait(it->second, WaitState::TimedOut, "timeout", false);
                 }
                 auto result = it->second.wait;

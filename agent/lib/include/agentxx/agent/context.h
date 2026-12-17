@@ -965,7 +965,19 @@ public:
     /// - 由 BaseAgent::init 的 `event_hub` 步骤创建 (晚于 event_bus 与
     ///   middleware_context: 投递超长值时要经中间件上下文取会话 share store)
     /// - 订阅 agent 总线的 `plugin.` 前缀; 关闭时随 agent 一并清空
+    /// - 子代理沿用父/根的同一份 (host 注入): `eventHubOwned` 为 false
     std::shared_ptr<agentxx::events::EventHub> eventHub = nullptr;
+
+    /// `eventHub` 是否由本 agent 创建 (true = 关停/回滚时由本 agent 关闭)
+    /// - 子代理复制父上下文的事件中心时置 false: 共用父/根的事件表, 关停时不能关掉它
+    bool eventHubOwned = false;
+
+    /// 无驱动端时"自起一轮"的回调 (由 BaseAgent::initEventHub 注入)
+    /// - 事件投递目标回调遇到"会话没有驱动端且 `eventAllowHeadlessTurn`"时用它起轮
+    /// - 参数: 会话 id、投递文本、输入来源标记 (`event:<事件名>`, 与 SessionPendingInput::source 同一套取值)
+    /// - 弱引用捕获 BaseAgent, 不延长其寿命
+    std::function<void(std::string sessionId, std::string text, std::string source)>
+        eventHeadlessTurn;
 
     /// 共享存储入口 (作用域 + 命名空间 + id)
     /// - 由 BaseAgent::init 创建: 会话作用域写会话库, agent / 主程序作用域写
