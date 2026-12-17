@@ -1,5 +1,7 @@
 #pragma once
 
+/// 谨以此作迎接AI的到来
+
 #include "utilxx_base/json.h"
 
 #include <map>
