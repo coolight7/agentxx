@@ -533,11 +533,12 @@ public:
     /// (yaml `event.wait_timeout_ms`, 默认 0 = 不限)
     int64_t eventWaitTimeoutMs = 0;
 
-    /// 是否允许没有客户端时也把会话跑完 (yaml `event.allow_headless_turn`, 默认 false)
-    /// - 默认关闭: 没有人看结果时不应该烧额度
-    /// - 打开后不看输入来源: 用户输入、事件投递、后台任务结果都照跑, 具体表现为
-    ///   - 没有任何客户端连着时, 会话照常执行 (等待输入/工具结果照常推进)
-    ///   - 客户端断开超过宽限期也不取消正在跑的轮次, 让它自己跑完
+    /// 事件中心是否在没有驱动端时自己开一轮 (yaml `event.allow_headless_turn`, 默认 false)
+    /// - 默认关闭: 没有人看结果时不应该烧额度 (没有驱动端时只做延迟投递)
+    /// - 打开后不看输入来源: 用户输入、事件投递、后台任务结果都照跑
+    /// - 端点 (`SessionServerAgentIO`) 默认不因客户端断开而停止会话 (见
+    ///   `SessionServerAgentIO::Config::stopWhenAllClientsDisconnected`); 该开关打开时,
+    ///   即使端点打开了断线停止, 客户端断开超过宽限期也不取消正在跑的轮次
     /// - 权限询问这类必须人工回答的中断仍按自己的超时处理, 没人回答时该轮以失败结束
     bool eventAllowHeadlessTurn = false;
 

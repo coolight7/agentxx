@@ -45,8 +45,12 @@ public:
         bool agentServerPublic = false;
         /// 中断/权限等待客户端响应的超时; <=0 表示不限制 (无限等待用户响应)
         std::chrono::milliseconds interruptTimeout{0};
-        std::chrono::seconds      gracePeriod{30}; // 断线重挂等待期
-        size_t                    deltaBufferCap = 4096;
+        /// 全部客户端断开后是否停止运行 (默认关闭)
+        /// - false: 客户端断开不影响会话, 正在跑的轮次继续执行
+        /// - true: 全部客户端断开且轮次活动时按 `gracePeriod` 等待重连, 期满取消轮次
+        bool                 stopWhenAllClientsDisconnected = false;
+        std::chrono::seconds gracePeriod{30}; // stopWhenAllClientsDisconnected 打开时的断线重挂等待期
+        size_t               deltaBufferCap = 4096;
         /// 历史分页尾窗: 首次接入/切换会话时仅同步末尾 N 条 (0 = 全部, 默认)。
         /// 面向 TUI 客户端的 server 部署可开启 (客户端向上滚动时分页拉取
         /// 更早历史); 经 getOrCreateController 原样转给 SessionServerAgentIO

@@ -51,9 +51,11 @@ class Session;
 ///   - 单播: 客户端握手重放/初始化 (HelloAck/Replay)、历史分页请求 (WireGetViewMessages)、
 ///     会话列表 (WireListSessions)、模型查询等仅发回给发起请求的具体客户端 transport
 /// - 持有 delta 环形缓冲, 供重连时增量重放 (seq 连续则重放, 否则回退完整 Sync)
-/// - 多客户端断开与宽限期: 只要有至少一个客户端在线，就不会触发宽限期;
-///   仅当所有客户端均断开且轮次活动时才进入 gracePeriod 宽限期; 期间任意客户端接入即取消宽限期;
-///   `event.allow_headless_turn` 打开时不起宽限期也不取消轮次 (没有客户端也把会话跑完)
+/// - 运行不依赖客户端连接: 可以不接任何客户端单独构造后调用 run(); 客户端断开默认不影响会话
+///   (轮次继续执行, 挂起的中断保持等待, 重新接入的客户端经 hello 会重新收到询问)
+/// - 可选断线停止: `Config::stopWhenAllClientsDisconnected` 打开后, 仅在至少一个客户端在线时
+///   保持运行; 全部客户端断开且轮次活动时进入 gracePeriod 宽限期, 期间任意客户端接入即取消宽限期;
+///   `event.allow_headless_turn` 打开时仍不起宽限期也不取消轮次 (没有客户端也把会话跑完)
 /// - 线程模型: 所有成员状态 (clients_/deltaBuffer_/pending_/graceTimer_) 仅在 ex_ 线程访问，
 ///   无需锁保护; stop() 通过 asio::dispatch(ex_) 保证在 ex_ 线程执行清理
 class SessionServerAgentIO : public AgentIOBase,
@@ -65,7 +67,14 @@ public:
         std::string sessionId = "session";
         /// 中断/权限等待客户端响应的超时; <=0 表示不限制 (无限等待用户响应)
         std::chrono::milliseconds interruptTimeout = std::chrono::milliseconds{0};
+        /// 全部客户端断开后是否停止运行 (默认关闭)
+        /// - false: 客户端连接状态变化不影响会话: 全部客户端断开后正在跑的轮次继续执行,
+        ///   挂起的中断保持等待; 端点也可以不接任何客户端单独构造并运行
+        /// - true: 全部 UI 客户端断开且轮次活动时按 `gracePeriod` 等待重连, 期满仍无客户端
+        ///   则取消轮次并结束挂起的中断 (`event.allow_headless_turn` 打开时不取消)
+        bool stopWhenAllClientsDisconnected = false;
         /// 断线后保持运行中轮次的宽限期; <=0 表示断线立即取消轮次
+        /// - 仅在 `stopWhenAllClientsDisconnected` 打开时生效
         std::chrono::milliseconds gracePeriod = std::chrono::seconds{30};
         /// delta 环形缓冲容量 (按消息数)
         size_t deltaBufferCap = 4096;
@@ -91,7 +100,7 @@ public:
 
     /// 客户端端点角色
     /// - `Ui`: 界面/交互端点 (终端界面、远程客户端)。参与"还有没有存活的客户端"
-    ///   判断, 因而影响断线宽限期、断线取消轮次、中断过期通知与后台任务统计推送
+    ///   判断, 因而影响断线宽限期与断线取消轮次、中断过期通知与后台任务统计推送
     /// - `Control`: 控制面端点 (HTTP 命令面接入的那一个)。不参与上述判断:
     ///   它的接入与离开不应当改变界面的行为
     struct ClientOptions {
@@ -171,6 +180,8 @@ public:
     // ----- 生命周期 -----
 
     /// 驱动循环: 取输入 -> 执行对话轮次 -> 推送结果; 由 AgentServer 创建控制器时 co_spawn 一次
+    /// - 不要求先接入客户端: 没有 transport / 客户端时也能运行, 输入可经 onPeerMessage / submitTurnInput 送入,
+    ///   产出的事件没有人接收时直接丢弃
     asio::awaitable<void> run();
 
     /// 停止驱动循环 (关闭输入 channel/取消轮次/失败 pending)
@@ -185,8 +196,8 @@ public:
         const std::shared_ptr<AgentIOTransportBase>& sender = nullptr
     );
 
-    /// 传输断开时调用: 若指定 transport 则仅移除该客户端; 仅当无存活客户端且轮次进行中才启动 grace
-    /// 定时器
+    /// 传输断开时调用: 若指定 transport 则仅移除该客户端;
+    /// 仅在 `stopWhenAllClientsDisconnected` 打开、无存活客户端且轮次进行中时才启动 grace 定时器
     void onDisconnect(const std::shared_ptr<AgentIOTransportBase>& transport = nullptr);
 
     // ----- 查询 -----

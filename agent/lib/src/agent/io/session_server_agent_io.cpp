@@ -280,6 +280,7 @@ size_t SessionServerAgentIO::clientCount() const noexcept {
 
 bool SessionServerAgentIO::hasAliveClient() const noexcept {
     // 控制面端点不算: 它在命令执行完后才接入, 界面不在时不能因此阻止宽限期启动
+    // (也用于判断是否需要推送中断过期通知与后台任务统计)
     for (const auto& t : clients_) {
         if (!t || controlClients_.contains(t)) {
             continue;
@@ -584,6 +585,14 @@ asio::awaitable<utilxx_base::Json> SessionServerAgentIO::handleInterrupt(
     std::string_view interruptArgJson
 ) {
     auto timeout = config_.interruptTimeout;
+    if (!hasAliveClient() && timeout.count() <= 0) {
+        // 没有客户端且未设超时: 这次询问要等到客户端重新接入或端点停止/取消
+        XX_LOGW(
+            "[session_ctrl] interrupt requested with no connected client and no timeout; "
+            "it waits until a client reconnects or the endpoint stops (session={})",
+            config_.sessionId
+        );
+    }
 
     auto    ch   = std::make_shared<RespChannel>(ex_, 1);
     int64_t id   = nextReqId_++;
@@ -2590,7 +2599,10 @@ void SessionServerAgentIO::onDisconnect(const std::shared_ptr<AgentIOTransportBa
             transport_ = clients_.back();
         }
     }
-    if (!hasAliveClient() && turnActive_.load(std::memory_order_acquire)) {
+    // 客户端全部断开默认不影响会话 (轮次继续执行, 挂起的中断等重连后再应答);
+    // 只有显式打开 stopWhenAllClientsDisconnected 才按宽限期停止运行
+    if (config_.stopWhenAllClientsDisconnected && !hasAliveClient()
+        && turnActive_.load(std::memory_order_acquire)) {
         startGraceTimer();
     }
 }
@@ -3071,7 +3083,7 @@ void SessionServerAgentIO::stopImpl() {
     cancelGraceTimer();
     failAllPending();
     wakeChannel_->close();
-    // 待合并输入丢弃 (客户端已断开, 无需应答)
+    // 待合并输入丢弃 (端点已停止, 无需应答)
     collectPending_.clear();
     collectTimer_->cancel();
     // 后台任务段刷新定时器同样停掉 (回调会把快照推给已断开的客户端)
@@ -3955,6 +3967,10 @@ bool SessionServerAgentIO::agentConfigAllowsHeadlessTurn() const {
 }
 
 void SessionServerAgentIO::startGraceTimer() {
+    // 未打开"全部客户端断开后停止运行"时不进入宽限期 (调用方已有判断, 这里防御)
+    if (!config_.stopWhenAllClientsDisconnected) {
+        return;
+    }
     // 允许没有客户端时也跑完会话 (`event.allow_headless_turn`): 不起宽限定时器,
     // 也不取消正在跑的轮次 —— 输入来自用户还是事件都一样对待
     if (agentConfigAllowsHeadlessTurn()) {
@@ -4013,6 +4029,7 @@ void SessionServerAgentIO::failAllPending() {
     for (auto& [id, p] : pending_) {
         // 通知客户端该中断已过期 (停止/断线宽限期满/会话取消), 使客户端
         // 将对应未操作的中断消息标记为过期并结束等待
+        // - 没有存活客户端时跳过: 断开默认不结束会话, 重新接入的客户端会在 hello 时收到挂起的询问
         if (hasAliveClient()) {
             sendToPeer(WireInterruptExpired{id, config_.sessionId});
         }

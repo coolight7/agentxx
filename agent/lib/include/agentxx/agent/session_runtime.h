@@ -37,6 +37,10 @@ class AgentHost;
 /// 是否已经初始化"四点, 全部做成 [Config] 的字段。客户端端点仍按使用方各自实现
 /// (终端界面 / FFI 回调 / 插件通道回调), 本类只负责组织创建与关闭顺序。
 ///
+/// 客户端端点可以不给 (create 的 `clientIO` 为空): 此时只建服务端点并驱动会话,
+/// 不建传输对、不起客户端接收循环; 输入经 [sendInput] 等命令直接投递到服务端点,
+/// 服务端产出的消息没有人接收时丢弃。适用于不需要事件展示的独立会话运行。
+///
 /// 线程: [start] / [stop] 与各控制命令可在任意线程调用, 内部一律投递到对应
 /// io 线程, 不等待收尾; 要确认"确实关完了"就轮询 [running] 或订阅自己的
 /// 关闭通知 (见 [Config::onStopped])。
@@ -48,11 +52,15 @@ public:
         std::string sessionId;
 
         /// 客户端 transport 的执行器 (两端接起来的 client 一侧)
-        /// - 必填: 客户端端点的接收循环与会话命令都投递到它上面执行
+        /// - 有客户端端点时必填: 客户端端点的接收循环与会话命令都投递到它上面执行
+        /// - 没有客户端端点时忽略
         asio::any_io_executor clientExecutor;
 
         /// 中断/权限等待客户端应答的超时; <=0 表示不限制
         std::chrono::milliseconds interruptTimeout{0};
+
+        /// 全部客户端断开后是否停止运行 (默认关闭, 原样传给 [SessionServerAgentIO::Config])
+        bool stopWhenAllClientsDisconnected = false;
 
         /// delta 重放缓冲容量 (按条数)
         /// - 0 = 不保留重放 (没有重连需求的嵌入式调用方)
@@ -118,10 +126,11 @@ public:
         std::function<void()> onStopped;
     };
 
-    /// 创建两个端点 (建传输对、设 transport、建服务端点); 不启动任何协程
+    /// 创建端点 (有客户端端点时建传输对、设 transport; 并建服务端点); 不启动任何协程
     ///
     /// - `agent` 须已构造 (可以尚未 init, 见 [Config::skipInit])
-    /// - `clientIO` 是使用方自己的客户端端点, 本类只负责把它接到服务端点
+    /// - `clientIO` 是使用方自己的客户端端点, 本类只负责把它接到服务端点;
+    ///   为空时只构造服务端点, 会话单独运行
     ///
     /// `return` 创建失败 (参数不全) 返回空
     static std::shared_ptr<AgentSessionRuntime> create(
@@ -135,7 +144,7 @@ public:
     AgentSessionRuntime(const AgentSessionRuntime&)            = delete;
     AgentSessionRuntime& operator=(const AgentSessionRuntime&) = delete;
 
-    /// 启动 (幂等): 启动两个接收循环与 init/驱动主协程; 结果经端点事件体现
+    /// 启动 (幂等): 启动接收循环 (有客户端端点时) 与 init/驱动主协程; 结果经端点事件体现
     void start();
 
     /// 发起关闭 (不等待): 通知客户端端点 → 关 client 传输 → 停服务端点

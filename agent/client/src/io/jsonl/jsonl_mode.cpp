@@ -35,9 +35,6 @@ using agentxx::agent::SessionServerAgentIO;
 constexpr auto kDrainTimeout = std::chrono::seconds{300};
 /// 收到中断信号 (SIGINT/SIGTERM) 后的收尾时限: 用户已经要退出, 不等长轮次跑完
 constexpr auto kInterruptDrainTimeout = std::chrono::seconds{5};
-/// 断线宽限期取长值: 一次性运行没有"多客户端重连"场景, 输入结束后仍要让进行中的
-/// 轮次跑完 (默认 30 秒会把长时间轮次当成断线取消)
-constexpr auto kGracePeriod = std::chrono::hours{1};
 
 /// 等待一段时间 (轮询用; 被取消/出错时立即返回)
 asio::awaitable<void> sleepFor(asio::any_io_executor ex, std::chrono::milliseconds ms) {
@@ -81,8 +78,9 @@ asio::awaitable<void> runJsonlStdioAsync(
     auto transport = std::make_shared<JsonlAgentIOTransport>(ex, std::move(lineIo));
 
     SessionServerAgentIO::Config scCfg;
-    scCfg.sessionId   = sessionId;
-    scCfg.gracePeriod = kGracePeriod;
+    scCfg.sessionId = sessionId;
+    // 输入结束后仍要让进行中的轮次与排队输入跑完: 保持默认的断开不停止会话
+    // (stopWhenAllClientsDisconnected = false), 由下面的收尾流程显式 stop
     // 一次性运行没有"向上滚动加载更早历史"的界面: 首次同步直接给完整历史
     scCfg.initialSyncTailCount = 0;
     auto serverIO              = std::make_shared<SessionServerAgentIO>(ex, agent, scCfg);

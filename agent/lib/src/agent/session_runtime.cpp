@@ -35,7 +35,8 @@ std::shared_ptr<AgentSessionRuntime> AgentSessionRuntime::create(
     std::shared_ptr<AgentIOBase> clientIO,
     Config                       cfg
 ) {
-    if (!agent || !clientIO || !agent->ioCtx || !cfg.clientExecutor || cfg.sessionId.empty()) {
+    if (!agent || !agent->ioCtx || cfg.sessionId.empty()
+        || (clientIO && !cfg.clientExecutor)) {
         XX_LOGE(
             "[runtime] create: invalid arguments (agent={} clientIO={} ioCtx={} clientExecutor={} "
             "sessionId='{}')",
@@ -62,20 +63,23 @@ AgentSessionRuntime::AgentSessionRuntime(
     clientIO_(std::move(clientIO)) {
     const auto agentEx = agent_->ioCtx->get_executor();
 
-    // 进程内传输对: client 端交给客户端端点, 服务端交给会话驱动端点
-    auto [clientTrans, serverTrans]
-        = ChannelAgentIOTransport::makePair(cfg_.clientExecutor, agentEx);
-
-    clientIO_->setTransport(std::shared_ptr<AgentIOTransportBase>(std::move(clientTrans)));
-
     SessionServerAgentIO::Config scCfg;
-    scCfg.sessionId             = cfg_.sessionId;
-    scCfg.interruptTimeout      = cfg_.interruptTimeout;
-    scCfg.deltaBufferCap        = cfg_.deltaBufferCap;
-    scCfg.initialSyncTailCount  = cfg_.initialSyncTailCount;
-    scCfg.collectWindow         = cfg_.collectWindow;
-    serverIO_                   = std::make_shared<SessionServerAgentIO>(agentEx, agent_, scCfg);
-    serverIO_->setTransport(std::shared_ptr<AgentIOTransportBase>(std::move(serverTrans)));
+    scCfg.sessionId                       = cfg_.sessionId;
+    scCfg.interruptTimeout                = cfg_.interruptTimeout;
+    scCfg.stopWhenAllClientsDisconnected  = cfg_.stopWhenAllClientsDisconnected;
+    scCfg.deltaBufferCap                  = cfg_.deltaBufferCap;
+    scCfg.initialSyncTailCount            = cfg_.initialSyncTailCount;
+    scCfg.collectWindow                   = cfg_.collectWindow;
+    serverIO_ = std::make_shared<SessionServerAgentIO>(agentEx, agent_, scCfg);
+
+    if (clientIO_) {
+        // 进程内传输对: client 端交给客户端端点, 服务端交给会话驱动端点
+        auto [clientTrans, serverTrans]
+            = ChannelAgentIOTransport::makePair(cfg_.clientExecutor, agentEx);
+        clientIO_->setTransport(std::shared_ptr<AgentIOTransportBase>(std::move(clientTrans)));
+        serverIO_->setTransport(std::shared_ptr<AgentIOTransportBase>(std::move(serverTrans)));
+    }
+    // 没有客户端端点: 服务端点不接 transport, 单独构造即运行
 
     host_ = std::move(cfg_.host);
     // 容器是本次运行自建的时候（调用方没传 host）, 收尾时要自己等插件停完
@@ -91,7 +95,7 @@ void AgentSessionRuntime::start() {
     const auto agentEx = agent_->ioCtx->get_executor();
 
     // init 进度转发必须在 init 协程启动前注册, 否则前期步骤会丢
-    if (cfg_.forwardInitProgress && !cfg_.skipInit) {
+    if (cfg_.forwardInitProgress && !cfg_.skipInit && clientIO_) {
         if (auto ctx = agent_->getContext()) {
             auto clientIO   = clientIO_;
             ctx->initNotifier = [clientIO](std::string_view step) {
@@ -102,23 +106,25 @@ void AgentSessionRuntime::start() {
 
     // 客户端: 接收循环 + hello (先于 init 启动, 让 init 期间的查询不被排队;
     // 各类 wire 查询在 init 前处理都安全, 见本地直连模式的同段说明)
-    auto clientEx = cfg_.clientExecutor;
-    spawnOn(clientEx, [self = shared_from_this()]() -> asio::awaitable<void> {
-        co_await self->clientIO_->runTransportLoop();
-    });
-    asio::post(clientEx, [self = shared_from_this()]() {
-        self->clientIO_->sendToPeer(WireHello{
-            .sessionId   = self->cfg_.sessionId,
-            .token       = "",
-            .lastSeq     = self->cfg_.lastSeq,
-            .model       = "",
-            .language    = self->cfg_.language,
-            .historyTail = self->cfg_.historyTail,
+    if (clientIO_) {
+        auto clientEx = cfg_.clientExecutor;
+        spawnOn(clientEx, [self = shared_from_this()]() -> asio::awaitable<void> {
+            co_await self->clientIO_->runTransportLoop();
         });
-        if (self->cfg_.onTransportStarted) {
-            self->cfg_.onTransportStarted();
-        }
-    });
+        asio::post(clientEx, [self = shared_from_this()]() {
+            self->clientIO_->sendToPeer(WireHello{
+                .sessionId   = self->cfg_.sessionId,
+                .token       = "",
+                .lastSeq     = self->cfg_.lastSeq,
+                .model       = "",
+                .language    = self->cfg_.language,
+                .historyTail = self->cfg_.historyTail,
+            });
+            if (self->cfg_.onTransportStarted) {
+                self->cfg_.onTransportStarted();
+            }
+        });
+    }
 
     // 服务端: 接收循环先起 (hello 等请求不排队), 再跑 init → 就绪 → 驱动循环
     spawnOn(agentEx, [self = shared_from_this()]() -> asio::awaitable<void> {
@@ -212,10 +218,12 @@ asio::awaitable<void> AgentSessionRuntime::runMain() {
         ctx->controlPlane->start();
     }
     // 拉取启动信息须在 init 之后: init 前组件尚未加载, 拉到的清单是空的
-    if (cfg_.autoRequestComponents) {
-        clientIO_->requestAppendComponentInfo(cfg_.sessionId);
+    if (clientIO_) {
+        if (cfg_.autoRequestComponents) {
+            clientIO_->requestAppendComponentInfo(cfg_.sessionId);
+        }
+        clientIO_->onServerReady();
     }
-    clientIO_->onServerReady();
 
     // ---- 会话驱动循环 (取输入 → 跑一轮 → 推事件) ----
     co_await serverIO_->run();
@@ -273,36 +281,89 @@ void AgentSessionRuntime::sendInput(WireUserInput input) {
         // 服务端只在 requestId > 0 时回受理应答; 自动分配让调用方拿得到结果
         input.requestId = inputRequestId_.fetch_add(1, std::memory_order_relaxed) + 1;
     }
-    auto clientIO = clientIO_;
-    asio::post(cfg_.clientExecutor, [clientIO, input = std::move(input)]() mutable {
-        clientIO->sendToPeer(std::move(input));
+    if (clientIO_) {
+        auto clientIO = clientIO_;
+        asio::post(cfg_.clientExecutor, [clientIO, input = std::move(input)]() mutable {
+            clientIO->sendToPeer(std::move(input));
+        });
+        return;
+    }
+    // 没有客户端端点: 直接把消息交给服务端点处理
+    auto serverIO  = serverIO_;
+    auto agentIoEx = agent_ ? agent_->ioCtx->get_executor() : asio::any_io_executor{};
+    if (!serverIO || !agentIoEx) {
+        return;
+    }
+    asio::post(agentIoEx, [serverIO, input = std::move(input)]() mutable {
+        serverIO->onPeerMessage(WireMessage{std::move(input)});
     });
 }
 
 void AgentSessionRuntime::cancel() {
-    auto clientIO = clientIO_;
-    auto sid      = cfg_.sessionId;
-    asio::post(cfg_.clientExecutor, [clientIO, sid = std::move(sid)]() mutable {
-        clientIO->sendToPeer(WireCancel{std::move(sid)});
+    if (clientIO_) {
+        auto clientIO = clientIO_;
+        auto sid      = cfg_.sessionId;
+        asio::post(cfg_.clientExecutor, [clientIO, sid = std::move(sid)]() mutable {
+            clientIO->sendToPeer(WireCancel{std::move(sid)});
+        });
+        return;
+    }
+    auto serverIO  = serverIO_;
+    auto agentIoEx = agent_ ? agent_->ioCtx->get_executor() : asio::any_io_executor{};
+    if (!serverIO || !agentIoEx) {
+        return;
+    }
+    auto sid = cfg_.sessionId;
+    asio::post(agentIoEx, [serverIO, sid = std::move(sid)]() mutable {
+        serverIO->onPeerMessage(WireMessage{WireCancel{std::move(sid)}});
     });
 }
 
 void AgentSessionRuntime::selectModel(std::string modelName) {
-    auto clientIO = clientIO_;
-    auto sid      = cfg_.sessionId;
+    if (clientIO_) {
+        auto clientIO = clientIO_;
+        auto sid      = cfg_.sessionId;
+        asio::post(
+            cfg_.clientExecutor,
+            [clientIO, sid = std::move(sid), modelName = std::move(modelName)]() mutable {
+                clientIO->sendToPeer(WireSelectModel{std::move(sid), std::move(modelName)});
+            }
+        );
+        return;
+    }
+    auto serverIO  = serverIO_;
+    auto agentIoEx = agent_ ? agent_->ioCtx->get_executor() : asio::any_io_executor{};
+    if (!serverIO || !agentIoEx) {
+        return;
+    }
+    auto sid = cfg_.sessionId;
     asio::post(
-        cfg_.clientExecutor,
-        [clientIO, sid = std::move(sid), modelName = std::move(modelName)]() mutable {
-            clientIO->sendToPeer(WireSelectModel{std::move(sid), std::move(modelName)});
+        agentIoEx,
+        [serverIO, sid = std::move(sid), modelName = std::move(modelName)]() mutable {
+            serverIO->onPeerMessage(
+                WireMessage{WireSelectModel{std::move(sid), std::move(modelName)}}
+            );
         }
     );
 }
 
 void AgentSessionRuntime::requestContextMessages() {
-    auto clientIO = clientIO_;
-    auto sid      = cfg_.sessionId;
-    asio::post(cfg_.clientExecutor, [clientIO, sid = std::move(sid)]() mutable {
-        clientIO->sendToPeer(WireGetContext{std::move(sid)});
+    if (clientIO_) {
+        auto clientIO = clientIO_;
+        auto sid      = cfg_.sessionId;
+        asio::post(cfg_.clientExecutor, [clientIO, sid = std::move(sid)]() mutable {
+            clientIO->sendToPeer(WireGetContext{std::move(sid)});
+        });
+        return;
+    }
+    auto serverIO  = serverIO_;
+    auto agentIoEx = agent_ ? agent_->ioCtx->get_executor() : asio::any_io_executor{};
+    if (!serverIO || !agentIoEx) {
+        return;
+    }
+    auto sid = cfg_.sessionId;
+    asio::post(agentIoEx, [serverIO, sid = std::move(sid)]() mutable {
+        serverIO->onPeerMessage(WireMessage{WireGetContext{std::move(sid)}});
     });
 }
 

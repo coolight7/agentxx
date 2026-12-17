@@ -844,7 +844,7 @@ static YamlAppConfig parseYamlConfigNode(
     // 事件中心 (yaml `event` 块)
     // - 事件中心常驻, 没有 enable 开关
     // - wait_timeout_ms:     watch 的默认超时 (毫秒, 0 = 不限; 默认 0)
-    // - allow_headless_turn: 没有客户端时是否照常跑完会话 (默认 false)
+    // - allow_headless_turn: 没有驱动端时事件中心自己起一轮 (默认 false)
     // - delivery:            watch 的默认投递模式 (默认 next-step)
     const auto eventNode = mapChild(root, "event");
     if (isNodePresent(eventNode)) {
