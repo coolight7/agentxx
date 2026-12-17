@@ -162,9 +162,11 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
   `get_session_work_dir(host, agent, session_id)` (worktree 绑定优先, 为空回退默认会话工作目录; v3 之前挂在通用表 `pluginxx.config` 上); filesystem 插件
   改为每次 execute 按注入的 sessionId 动态解析 (原 entry 时静态缓存),
   execute_command 插件同语义 —— 会话绑定后两个插件的路径基准即时切换
-- **子代理继承**: AgentHost 派生子代理时继承父会话绑定 (子代理 config.workDir
-  预置为 worktree 路径 + `inheritedWorktreePath` 标记), 其 permission Ask 默认
-  规则/全部工具链自动落入同一 worktree
+- **子代理继承**: AgentHost 派生子代理时把父会话当前生效的工作目录写入子代理
+  配置 (worktree 绑定 > 会话工作目录覆写 > agent 配置的 work_dir; worktree
+  绑定时另带 `inheritedWorktreePath` 标记), 并继承父会话所在 agent 的运行时
+  权限状态 (记住的选择、完全授权、会话隔离边界), 其 permission Ask 默认
+  规则/全部工具链自动落入同一工作目录
 - **生命周期**: worktree 始终保留 (keep 策略), 不随会话结束删除; remove 操作
   经双层脏检查 (未提交变更/未跟踪文件/未合并提交, 无上游时回退统计分支全部提交),
   有工作成果时拒绝并提醒先 commit, 仅 force=true 可强制删除
@@ -416,7 +418,8 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
           parseSubagentBatchFromInterrupt), 经本 agent 的全局总线
           service.subagent 请求委派 (旧单发 ReqSubagentStart 已合并)
         - 其他中断 (权限询问等 HIL): 经会话总线 service.interrupt 请求,
-          超时统一取 IO 端点 interruptTimeout 配置; 根 agent 同时插入
+          超时取 IO 端点 interruptTimeout 配置 (子代理不共享父会话 IO 端点,
+          由派发方把父 IO 的超时值经 hooks.hilTimeout 传入); 根 agent 同时插入
           中断头 MessageTip
   → AgentHost::spawnBatch → spawnOneTask:
       → 每个任务派生"独立 agent" (独立 AgentContext / engine / SessionStore /
@@ -431,12 +434,20 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
           同样注册 (插件工具是 mount 时写进 per-agent ToolRegistry 的);
           `tools: []` / `toolExecutionDisabled` 的纯文本运行即使要求继承也跳过
           插件挂载 (挂了也用不上)
+      → 工作目录与权限继承: 子代理配置的 work_dir 取父会话当前生效的工作目录
+        (worktree 绑定 > 会话工作目录覆写 > agent 配置; 后台任务另用提交时的
+        快照 spec.workDir); 子代理 init 后把父代理权限中间件的运行时状态复制
+        过来 (注册过的规则历史、配置拒绝路径、默认动作、完全授权状态, 以及
+        父会话的 worktree 会话隔离边界; 见 PermissionMiddlewareHandle::
+        inheritRuntimeStateFrom)
       → 主程序强制嵌套深度 (maxDepth) 与并发预算 (maxConcurrentSubagents)
       → 子代理构造完成后, 主程序在其全局总线上 serve service.subagent
         (与根 agent 总线 attachRoot 挂接对称): 子代理作用域内的 "subagent"
         中断 (嵌套委派) 经本总线请求, 与根委派完全同路径 (扁平化,
         无逐级主程序函数直调)
-      → HIL 冒泡: 子代理会话继承父会话的 io 与总线 (权限/中断询问直达用户);
+      → HIL 冒泡: 子代理会话共享父会话总线 (不共享父会话 IO 端点: 展示历史增量
+        不带会话 id, 共享 IO 会把子代理的展示消息发给父会话的客户端); 权限/
+        中断询问经总线直达父会话 IO 端点, HIL 超时用父 IO 端点的配置;
         父会话从父 agent (parentAgentCtx) 的 SessionStore 查找, 嵌套时
         是上一级子代理而非根
       → 子代理由同一 AgentRunner 驱动中断循环 (无 checkpoint 持久化 /
