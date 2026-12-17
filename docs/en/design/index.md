@@ -296,7 +296,7 @@ Parent Agent LLM calls agentxx_subagent (single task = tasks array with 1 item, 
 - **Attachment type detection**: when the MIME is missing (unknown extension) the core asks `agentxx.agent.media.detect` once; a plugin reports the type and MIME from the content. Without a plugin the attachment is skipped as "cannot tell the file type".
 - **Automatic Reconnection**: Clients reconnect automatically with `lastSeq` for incremental Delta replay; reverts to full `Sync` if `seq` continuity is broken.
 - **History Pagination (viewMessages Tail-Window Sync)**: On long session recovery, the server initially syncs only a trailing window (`SessionServerAgentIO::Config::initialSyncTailCount`, local TUI mode = 100, remote configured via `AgentServer::Config`, 0 = full). `SyncPayload.fromIndex` specifies the window's starting absolute index, and `totalMessages` reports total session message count. When the client (TUI) scrolls up toward the top of the loaded window, it sends `GetViewMessages(beforeIndex, count)` to paginate older history, which the server returns via `ViewMessagesPage(startIndex, totalCount, messages)`. Only upward scrolling triggers a page; scrolling down is leaving the top. Wheel events are dropped while a request is in flight and for a short time (300 ms) after it finishes, because rows accumulated in those windows are measured against a list whose newly prepended area has no measured height yet, so replaying them would jump straight across the part that was just loaded. Since `viewMessages` is append-only, absolute indices are immutable and race-free. On the TUI side, prepended items invoke `LazyScrollable::notifyPrepended` for scroll anchoring (existing item layout caches/heights shift seamlessly, compensating view offsets by the prepended height so the visible viewport remains completely stable).
-- **Grace Period**: Keeps sessions executing during disconnections, preventing accidental cancellations of active turns.
+- **Grace Period**: By default a client disconnect does not affect the session (turns keep running). With `Config::stopWhenAllClientsDisconnected` turned on, all clients disconnected while a turn is active starts a `gracePeriod` wait for a reconnect; if no client is back when it expires, the turn is cancelled and pending interrupts fail.
 - **In-Process Direct Connection**: `ChannelAgentIOTransport` provides zero-serialization Channel transmission, directly linking client and agent in single-process mode.
 - **Transport Layer Abstraction**: `AgentIOTransportBase` offers a unified `connect/recv/send/close/alive` interface, hiding network transmission details.
 
@@ -996,7 +996,7 @@ User Input → TUIClientAgentIO / StdIOClientAgentIO
     → UI Rendering
 ```
 
-> The topology in both modes is identical (client endpoint + server endpoint + transport), differing only in transport implementation. **Mandatory Transport Policy**: All communication between endpoints must pass through a transport; direct connection without transport does not exist, except in headless `runTurnAsync(io=nullptr)` execution (where no IO implies no event output).
+> The topology in both modes is identical (client endpoint + server endpoint + transport), differing only in transport implementation. **Mandatory Transport Policy**: All communication between endpoints must pass through a transport; direct connection without transport does not exist, except in headless `runTurnAsync(io=nullptr)` execution (where no IO implies no event output). The server endpoint (`SessionServerAgentIO`) can also be constructed and run on its own without any client endpoint: it emits no events, input arrives through `onPeerMessage` / `submitTurnInput`, and a client disconnect does not stop the session by default (opt-in switch: `Config::stopWhenAllClientsDisconnected`).
 
 ### Core Design Patterns
 
@@ -1091,16 +1091,20 @@ AgentIOBase (Server Endpoint: SessionServerAgentIO)
     ├── sendToPeer()       → Overridden: new Delta events (with monotonic seq guard) are written
     │                          to replay buffer before transmission; replayed deltas skip buffer
     ├── onDelta/onSync     → Protected no-op implementations (satisfies pure virtual contract)
-    ├── getInput()         → Awaits client input from inputChannel_
-    ├── handleInterrupt()  → Sends InterruptRequest, awaiting client response (with timeout/expiration)
+    ├── getInput()         → Always returns nullopt (clients push input into the queue via onPeerMessage)
+    ├── handleInterrupt()  → Sends InterruptRequest, awaiting client response (timeout/expiration);
+    │                        with no client attached it waits for a reconnect / timeout / cancel
     ├── onPeerMessage()    → Overridden: processes Hello / UserInput / Cancel / SelectModel /
     │                          InterruptResponse / GetModel / GetAppendComponentInfo / GetContext /
     │                          ListSessions / SwitchSession / GetViewMessages /
     │                          ClearMessageQueue / RemoveQueueItem / InterruptAndRunNext /
     │                          ListDir / GetPermissionState / SetFullAuth / PluginDataUp
-    ├── run()              → Driver loop: fetch input → execute turn → push result
+    ├── run()              → Driver loop: fetch input → execute turn → push result;
+    │                        does not require a client to be attached first (can run standalone)
     ├── stop()             → Halts driver loop (closes channel / cancels turn / fails pending)
-    ├── onDisconnect()     → Triggers grace period timer on disconnect (cancels turn if grace expires)
+    ├── onDisconnect()     → Removes the disconnected client; starts the grace timer only when
+    │                        Config::stopWhenAllClientsDisconnected is on, no client is left
+    │                        and a turn is active
     ├── handleGetViewMessages() → History pagination: slices [before-count, before) by absolute index,
     │                              returning WireViewMessagesPage (append-only index is race-free;
     │                              mismatched session returns empty page, count=0 defaults to 100)
@@ -1346,7 +1350,8 @@ Client                              Server
   │                                   │ attached endpoints follow)
   │                                    │
   │ (Optional) Interrupt Expiration    │
-  │←── InterruptExpired ──────────────│ On timeout, grace expiry, or cancel, client
+  │←── InterruptExpired ──────────────│ On timeout, grace expiry (when the switch is on),
+  │                                   │ or cancel, client
   │                                   │ marks prompt as expired and ends waiting state
 ```
 
@@ -1815,11 +1820,11 @@ CodeAgent (Inherits BaseAgent)
   └── Middlewares: SubagentManager → Summarization → Permission → Skill → MemoryFile → LogPrint
       (planning/worktree exist as plugins + tools rather than middlewares)
 
-SessionServerAgentIO (Remote Session Driver)
+SessionServerAgentIO (Remote Session Driver; can run standalone)
   ├── AgentIOBase (Server-side endpoint)
   ├── BaseAgent.runTurnAsync()
-  ├── deltaBuf (Disconnection buffer) + grace timer
-  └── AgentIOTransportBase (Supplied from AgentServer)
+  ├── deltaBuf (Disconnection buffer) + grace timer (not started by a disconnect by default)
+  └── AgentIOTransportBase (Supplied from AgentServer; optional)
 
 Client (agentxx)
   ├── TUIClientAgentIO / StdIOClientAgentIO → AgentIOBase

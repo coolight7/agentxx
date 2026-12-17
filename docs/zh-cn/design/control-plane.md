@@ -319,8 +319,8 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 ```
 
 - `ControlClientAgentIO` 继承 `EmbeddedClientAgentIO`，自己维护"请求序号 → 应答"的等待表；
-- 角色 `Control` 不参与"还有没有存活的客户端"判断，因此控制面的接入与离开不会改变断线宽限期、
-  中断过期通知与后台任务统计推送；
+- 角色 `Control` 不参与"还有没有存活的客户端"判断，因此控制面的接入与离开不会改变断线停止
+  判断 (打开 `stopWhenAllClientsDisconnected` 时的宽限期)、中断过期通知与后台任务统计推送；
 - 共用消息：输入 `WireUserInput`（带 `requestId`，服务端回 `WireInputAck`）、模型信息、上下文、
   会话列表、重命名、压缩、权限状态、中断应答；
 - 事件（增量、轮次结果、中断）经事件回调转给 `/cli/stream` 的订阅者。

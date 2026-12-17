@@ -139,10 +139,11 @@ stateDiagram-v2
 - **轮末补入下一轮**：待注入输入只在模型调用开头被取用，落在最后一次模型调用之后的输入会在
   轮次结束时提升为下一轮输入（`BaseAgent::runTurnAsync` 的 `rolloverLeftoverNextStepInputs`），
   只在有驱动端时提升 —— 否则没人接，留在原处；
-- **没有客户端时也跑完会话 (`event.allow_headless_turn`, 默认关闭)**: 不看输入来源 ——
-  两种形态都由它控制: 没有任何驱动端时由 agent 自己起一轮 (嵌入方自己调 `runTurnAsync`
-  的场景), 有端点但客户端全断开时端点不取消正在跑的轮次 (见
-  [session_server_agent_io.h] 的宽限期说明)。默认关闭, 避免没人看结果时白烧额度。
+- **没有客户端时也跑完会话 (`event.allow_headless_turn`, 默认关闭)**: 只看有没有驱动端 ——
+  没有任何驱动端时由 agent 自己起一轮 (嵌入方自己调 `runTurnAsync` 的场景)。客户端的
+  断开默认不停止会话 (`SessionServerAgentIO::Config::stopWhenAllClientsDisconnected`
+  默认关闭); 该开关打开后, 本项为 true 时端点也不在宽限期满后取消正在跑的轮次 (见
+  [session_server_agent_io.h])。默认关闭, 避免没人看结果时白烧额度。
 - **`inject` 的来源标记**：注入内容只在本请求可见、不进权威上下文，所以其他非 `user` 来源的
   注入消息正文前会加一层 `[<来源>]` 前缀（让模型知道这段一次性内容的来历）；事件投递的
   正文首行已经是 `[Event] <名字>` + `[Info]`，自带来源，**不再额外加前缀**

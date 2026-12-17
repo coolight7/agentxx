@@ -535,7 +535,9 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
   不再要求滚动位置在底部 —— 用户上滚查看历史时也清理视口之前的更旧消息。
   清理同时把历史窗口起点右移 (HistoryWindow::noteTrimmedHead) —— 上滚到窗口顶部时
   仍按页拉回。历史分页前插与整体同步不触发清理; 只限条数不按字节
-- **Grace Period**: 断线后会话保持运行的宽限期，避免误取消进行中的轮次
+- **Grace Period**: 默认客户端断开不影响会话 (轮次继续执行); 打开
+  `Config::stopWhenAllClientsDisconnected` 后, 全部客户端断开且轮次活动时按 `gracePeriod`
+  等待重连, 期满仍无客户端则取消轮次并结束挂起的中断
 - **进程内直连**: ChannelAgentIOTransport 零序列化 Channel 传输，同进程内 client 与 agent 直连
 - **传输层抽象**: `AgentIOTransportBase` 提供统一的 `connect/recv/send/close/alive` 接口，对调用方隐藏传输细节
 
@@ -1487,9 +1489,11 @@ User Input → TUIClientAgentIO/StdIOClientAgentIO
 ```
 
 > 两种模式的结构完全一致 (client 端点 + server 端点 + transport), 仅 transport
-> 实现不同。**强制 transport**: 端点间通信必须经 transport, 不存在无 transport
-> 的直连模式; `runTurnAsync(io=nullptr)` 的 headless 场景除外
-> (无 io 即无事件输出)。
+> 实现不同。**强制 transport**: 两端点之间通信必须经 transport, 不存在无 transport
+> 的直连模式; `runTurnAsync(io=nullptr)` 的 headless 场景除外 (无 io 即无事件输出)。
+> server 端点 (`SessionServerAgentIO`) 可以不接任何 client 端点单独构造后运行:
+> 此时没有事件输出, 输入经 `onPeerMessage` / `submitTurnInput` 送入, 客户端断开默认不停止会话
+> (可选开关见 `Config::stopWhenAllClientsDisconnected`)。
 
 ### 核心设计模式
 
@@ -1630,16 +1634,19 @@ AgentIOBase (服务端端点: SessionServerAgentIO)
     │                          丢最旧 → 客户端按 seq 缺口回退完整 sync
     │                          (deltasSince 返回空)
     ├── onDelta/onSync     → protected 空实现 (server 不会从 client 收到, 满足纯虚约定)
-    ├── getInput()         → 从 inputChannel_ 等待客户端输入
-    ├── handleInterrupt()  → 发送 InterruptRequest，等待客户端响应 (超时/过期通知)
+    ├── getInput()         → 恒返回 nullopt (输入由客户端经 onPeerMessage 送入队列)
+    ├── handleInterrupt()  → 发送 InterruptRequest，等待客户端响应 (超时/过期通知);
+    │                         没有客户端时等待到重连 / 超时 / 取消
     ├── onPeerMessage()    → 覆写: 处理 Hello/UserInput/Cancel/SelectModel/InterruptResponse/
     │                          GetModel/GetAppendComponentInfo/GetContext/ListSessions/
     │                          SwitchSession/GetViewMessages/ClearMessageQueue/
     │                          RemoveQueueItem/InterruptAndRunNext/ListDir/
     │                          GetPermissionState/SetFullAuth/PluginDataUp 等
-    ├── run()              → 驱动循环: 取输入 → 执行轮次 → 推送结果
+    ├── run()              → 驱动循环: 取输入 → 执行轮次 → 推送结果;
+    │                          不要求先接入客户端 (单独构造后可直接运行)
     ├── stop()             → 停止驱动循环 (关闭输入 channel/取消轮次/fail pending)
-    ├── onDisconnect()     → 传输断开时启动 grace 定时器 (宽限期满且无连接则取消轮次)
+    ├── onDisconnect()     → 移除断开客户端; 仅 Config::stopWhenAllClientsDisconnected
+    │                          打开且无存活客户端、轮次活动时启动 grace 定时器
     ├── handleGetViewMessages() → 历史分页请求: 按绝对下标取段 [before-count, before)
     │                              (经 Session::collectViewRange: 内存窗口没有时回库读页)
     │                              回应 WireViewMessagesPage (append-only 下标恒定无竞态;
@@ -2035,7 +2042,7 @@ Client                              Server
   │──── SetFullAuth {fullAuth} ──────→│ 切换并广播新状态 (其它接入端点随之更新)
   │                                    │
   │ (可选) 中断过期通知
-  │←── InterruptExpired ──────────────│ 中断超时/断线宽限期满/会话取消时,
+  │←── InterruptExpired ──────────────│ 中断超时/断线宽限期满(开关打开时)/会话取消时,
   │                                   │ 客户端将对应中断消息标记为过期并结束等待
 ```
 
@@ -2122,7 +2129,8 @@ deps::DependencyContainer
 
 Agent 与插件涉及 io_context / 线程池 / 动态库, 释放顺序有隐式约定, 按以下顺序执行:
 
-1. 停止输入与轮次: 断开客户端 (或收到退出信号后取消当前轮次), 使会话驱动循环退出;
+1. 停止输入与轮次: 调用运行时/端点的 `stop()` (客户端退出或收到退出信号时也会取消当前轮次),
+   使会话驱动循环退出 (客户端断开本身默认不停会话);
 2. `co_await agent->shutdownAsync()`: 在 agent io 线程上执行插件 stop → lease 归零
    → destroy/dlclose 全流程 (失败仅记日志: 未完成的实例保持 CloseFailed 并保留
    上下文/动态库, 越权 dlclose 更危险); 必须在 io_context 停止之前完成, 否则
@@ -2574,11 +2582,11 @@ CodeAgent (继承 BaseAgent)
   └── 中间件: SubagentManager → Summarization → Permission → Skill → MemoryFile → LogPrint
       (planning/worktree 为插件+工具形态, 非中间件)
 
-SessionServerAgentIO (远程会话驱动)
+SessionServerAgentIO (远程会话驱动 / 可单独运行)
   ├── AgentIOBase (服务端端点)
   ├── BaseAgent.runTurnAsync()
-  ├── deltaBuf (断线缓冲) + grace timer
-  └── AgentIOTransportBase (从 AgentServer 传入)
+  ├── deltaBuf (断线缓冲) + grace timer (默认断线不启动)
+  └── AgentIOTransportBase (从 AgentServer 传入; 可没有)
 
 Client (agentxx)
   ├── TUIClientAgentIO / StdIOClientAgentIO → AgentIOBase

@@ -2805,6 +2805,10 @@ v3 起这些码不再作为入口返回值出现: 入口只表达"受理 / 未�
 `open_channel: conflict`); 受理阶段的参数形状错同步返回 `NULL` 并写 `error_out`。
 句柄 id (通道 / 触发器 / 定时器 / 任务) 与查询结果都经 `payload` 交回 (id 是十进制文本)。
 
+通道里的会话不由客户端断开驱动: 关通道 (`close_channel`)、摘根或插件回收时管理器先交
+`CLOSED` 事件, 再直接停掉通道的驱动壳 (`AgentSessionRuntime::stop`); 会话端点的
+断开停止开关在这里没有用到 (保持默认关闭)。
+
 **后台任务四成员 (v2)**:
 
 - `submit_async_work` 的参数是 `AgentxxPluginAsyncWorkSpec` (带 `struct_size`, 字段语义
