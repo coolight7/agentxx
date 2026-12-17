@@ -64,6 +64,11 @@ public:
         return value_;
     }
 
+    /// 直接访问存储（调用方必须已持 daSimMutex）
+    T& raw() {
+        return value_;
+    }
+
     operator T() const {
         return get();
     }
@@ -204,7 +209,9 @@ extern DaSimValue<std::string>       g_da_sim_response_content;
 extern DaSimValue<int>               g_da_sim_prompt_tokens;
 extern DaSimValue<int>               g_da_sim_completion_tokens;
 extern DaSimValue<utilxx_base::Json> g_da_sim_tool_calls;
-/// 最后一次收到的 /chat/completions 请求体 (供测试断言模型名/消息前缀)
+/// 按请求顺序取用的脚本化响应（每项可出现 `content` / `tool_calls`）；空时回退全局设置
+extern DaSimValue<std::vector<utilxx_base::Json>> g_da_sim_response_script;
+/// 最近一次收到的 /chat/completions 请求体 (供测试断言模型名/消息前缀)
 extern DaSimValue<utilxx_base::Json> g_da_sim_last_request;
 /// 按到达顺序记录所有 /chat/completions 请求 (供测试断言多次请求)
 extern DaSimValue<std::vector<utilxx_base::Json>> g_da_sim_requests;

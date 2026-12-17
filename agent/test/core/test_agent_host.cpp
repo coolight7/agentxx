@@ -4,8 +4,14 @@
 
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"
+#include "agentxx/agent/context.h"
+#include "agentxx/agent/io/agent_io.h"
+#include "agentxx/agent/io/view_replica.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/event/events.h"
+#include "agentxx/middlewares/interrupt_presets.h"
+#include "agentxx/middlewares/middleware.h"
+#include "agentxx/middlewares/permission.h"
 #include "agentxx/protocol/a2a_client.h"
 #include "agentxx/protocol/a2a_server.h"
 #include "asio/co_spawn.hpp"
@@ -20,9 +26,12 @@
 #include <atomic>
 #include <expected>
 #include <filesystem>
+#include <fstream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -1500,6 +1509,780 @@ asio::awaitable<void> test_host_spawn_inherit_env() {
     co_return;
 }
 
+// ---- 子代理: 权限 / 工作目录继承与展示消息归属 ----
+
+namespace {
+
+/// 在 agent 上下文里找权限中间件 (没挂载或还没初始化完返回空)
+agentxx::middleware::PermissionMiddlewareHandle*
+    hostPermissionHandle(const std::shared_ptr<agentxx::agent::AgentContext>& ctx) {
+    if (!ctx || !ctx->middlewareHandleContext) {
+        return nullptr;
+    }
+    for (auto& handle : ctx->middlewareHandleContext->handles) {
+        if (auto* permission
+            = dynamic_cast<agentxx::middleware::PermissionMiddlewareHandle*>(handle.get())) {
+            return permission;
+        }
+    }
+    return nullptr;
+}
+
+/// 脚本化模型响应项里的一次工具调用: 调用 id / 工具名 / 参数
+using HostScriptCall = std::tuple<std::string, std::string, utilxx_base::Json>;
+
+/// 脚本化模型响应项: 正文 + 若干工具调用
+utilxx_base::Json hostScriptCalls(std::string content, std::vector<HostScriptCall> calls) {
+    utilxx_base::Json tcs = utilxx_base::Json::array();
+    int               idx = 0;
+    for (auto& [id, name, args] : calls) {
+        utilxx_base::Json tc = utilxx_base::Json::object();
+        tc["index"]          = idx++;
+        tc["id"]             = id;
+        tc["type"]           = "function";
+        tc["function"]       = utilxx_base::Json{
+            {"name", std::move(name)},
+            {"arguments", args.dump()},
+        };
+        tcs.push_back(std::move(tc));
+    }
+    utilxx_base::Json item = utilxx_base::Json::object();
+    item["content"]        = std::move(content);
+    item["tool_calls"]     = std::move(tcs);
+    return item;
+}
+
+/// 脚本化模型响应项: 只有正文
+utilxx_base::Json hostScriptText(std::string content) {
+    return utilxx_base::Json{{"content", std::move(content)}};
+}
+
+/// 测试用会话端点: 记录收到的展示增量, 并自动应答权限/中断询问
+struct HostMockIO : agentxx::agent::AgentIOBase {
+    /// 权限询问次数
+    int permissionCalls = 0;
+    /// 其他 HIL 中断次数 (不含权限)
+    int interruptCalls = 0;
+    /// 为 true 时第一次权限询问回答"记住本次选择"
+    bool rememberFirstPermission = false;
+    /// 收到的展示增量 (与真实客户端入口一致)
+    std::vector<agentxx::agent::WireDelta> deltas;
+
+    void onDelta(const agentxx::agent::WireDelta& d) override {
+        deltas.push_back(d);
+    }
+
+    void sendToPeer(agentxx::agent::WireMessage msg) override {
+        if (const auto* d = std::get_if<agentxx::agent::WireDelta>(&msg)) {
+            deltas.push_back(*d);
+        }
+    }
+
+    void onSync(const agentxx::agent::WireSyncPayload&) override {}
+
+    asio::awaitable<std::optional<std::string>> getInput() override {
+        co_return std::nullopt;
+    }
+
+    asio::awaitable<utilxx_base::Json> handleInterrupt(
+        std::string_view,
+        std::string_view node,
+        std::string_view,
+        std::string_view
+    ) override {
+        if (node == "permission") {
+            ++permissionCalls;
+            const bool remember = rememberFirstPermission && permissionCalls == 1;
+            co_return agentxx::middleware::makeInterruptResult(
+                utilxx_base::Json{
+                    {"decision", "true"},
+                    {"remember", remember},
+                    {"fullAuth", false},
+                }
+            );
+        }
+        ++interruptCalls;
+        co_return agentxx::middleware::makeInterruptResult(utilxx_base::Json{{"allow", "true"}});
+    }
+};
+
+/// 把端点收到的展示增量依次应用到客户端副本 (与真实客户端同一套 ViewReplica)
+agentxx::agent::ViewReplica hostReplicaFromDeltas(
+    const std::vector<agentxx::agent::WireDelta>& deltas
+) {
+    agentxx::agent::ViewReplica replica;
+    for (const auto& delta : deltas) {
+        replica.applyDelta(delta);
+    }
+    return replica;
+}
+
+/// 展示增量的消息正文里是否出现过指定文本
+bool hostDeltasContainText(
+    const std::vector<agentxx::agent::WireDelta>& deltas,
+    std::string_view                              text
+) {
+    for (const auto& delta : deltas) {
+        if (delta.message && delta.message->text.find(text) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// 读取文件全文 (断言文件内容用)
+std::string hostReadFile(const std::filesystem::path& path) {
+    std::ifstream      ifs(path, std::ios::binary);
+    std::ostringstream ss;
+    ss << ifs.rdbuf();
+    return ss.str();
+}
+
+/// 主会话展示历史里指定工具调用的终态结果 (找不到/未完成返回空)
+std::string hostToolResultOf(
+    const std::shared_ptr<agentxx::agent::Session>& session,
+    std::string_view                                toolCallId
+) {
+    if (!session) {
+        return {};
+    }
+    for (const auto& vm : session->viewWindow()) {
+        if (vm.role == agentxx::agent::ViewMessage::Role::Tool && vm.tool
+            && vm.tool->toolCallId == toolCallId && vm.tool->toolFinished) {
+            return vm.tool->toolResult;
+        }
+    }
+    return {};
+}
+
+/// 客户端副本的行与主会话展示历史逐条一致 (id 与正文; 工具行同时比对结果)
+bool hostReplicaMatchesSession(
+    const agentxx::agent::ViewReplica&               replica,
+    const std::shared_ptr<agentxx::agent::Session>&  session
+) {
+    if (!session) {
+        return false;
+    }
+    const auto& window = session->viewWindow();
+    if (replica.rows().size() != window.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < window.size(); ++i) {
+        const auto& row = replica.rows()[i];
+        if (!row) {
+            return false;
+        }
+        if (row->id != window[i].id || row->text != window[i].text) {
+            return false;
+        }
+        if (window[i].tool) {
+            if (!row->tool || row->tool->toolResult != window[i].tool->toolResult
+                || row->tool->toolFinished != window[i].tool->toolFinished) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+/// 异步子代理遇到权限询问: 询问冒泡到父会话端点, 批准后子代理继续
+/// - 子代理会话只共享父会话总线 (不再共享父会话 IO 端点): 父端点收不到子代理的
+///   展示增量
+/// - 结果同时包含中断前正文与恢复后正文
+asio::awaitable<void> test_host_subagent_async_permission_resume() {
+    const std::string pluginDir = findPluginDirForHost("agentxx_filesystem");
+    if (pluginDir.empty()) {
+        TEST_INFO << "agentxx_filesystem plugin not found, skip" << std::endl;
+        co_return;
+    }
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const auto      base = fs::temp_directory_path(ec) / "agentxx_subagent_perm_resume";
+    fs::remove_all(base, ec);
+    const auto workDir = base / "wd";
+    fs::create_directories(workDir, ec);
+    const auto target = base / "outside" / "a.txt";
+
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    g_da_sim_response_content     = "SIM_CONTENT";
+    g_da_sim_tool_calls_remaining = -1;
+    g_da_sim_tool_calls           = utilxx_base::Json::array();
+    g_da_sim_requests.clear();
+
+    utilxx_base::Json writeArgs = utilxx_base::Json::object();
+    writeArgs["path"]           = target.string();
+    writeArgs["content"]        = "hello";
+    g_da_sim_response_script    = std::vector<utilxx_base::Json>{
+        hostScriptCalls("SUB_PRE", {{"call_w1", "agentxx_filesystem_write", writeArgs}}),
+        hostScriptText("SUB_FINAL"),
+    };
+
+    auto                              io = std::make_shared<asio::io_context>();
+    agentxx::agent::AgentHost::Config hostCfg;
+    hostCfg.ioCtx = io;
+    hostCfg.pluginList.push_back(agentxx::agent::PluginConfig{.path = pluginDir});
+    auto                                     host = agentxx::agent::AgentHost::create(hostCfg);
+    auto                                     mockIO = std::make_shared<HostMockIO>();
+    std::shared_ptr<agentxx::agent::Session> parentSession;
+    std::atomic<bool>                        finished{false};
+    std::string                              asyncState;
+    std::string                              asyncResult;
+    std::string                              asyncError;
+    asio::co_spawn(
+        *io,
+        keepAliveRun([&]() -> asio::awaitable<void> {
+            co_await host->loadPluginsAsync();
+            auto cfg                          = makeSimConfig(baseUrl);
+            cfg->permissionMode               = agentxx::agent::PermissionMode::Ask;
+            cfg->workDir                      = workDir.string();
+            cfg->toolcallRepeatCheckThreshold = 0;
+            cfg->enableAsyncWork              = true;
+            auto agent                        = host->createAgent(cfg);
+            co_await agent->init();
+            host->attachRoot(agent);
+            parentSession = agent->getContext()->getSession("parent-session");
+            parentSession->bus = std::make_shared<agentxx::events::EventBus>(
+                co_await asio::this_coro::executor
+            );
+            mockIO->registerOnBus(parentSession->bus);
+
+            agentxx::events::SubagentBatchItem item{
+                .subagentName = "subagent_task",
+                .systemPrompt = "You are a worker.",
+                .message      = "write file",
+                .resultId     = "call_async_perm",
+            };
+            item.inherit = agentxx::agent::SubagentInherit::full();
+            item.async   = true;
+            agentxx::events::ReqSubagentBatch req{
+                .parentAgentName = "root",
+                .parentSessionId = "parent-session",
+                .cancelToken     = nullptr,
+                .tasks           = {item},
+            };
+            auto batchResp = co_await agent->getContext()
+                                 ->bus
+                                 ->request<
+                                     agentxx::events::ReqSubagentBatch,
+                                     agentxx::events::RespSubagentBatch>(
+                                     agentxx::events::Topic::Subagent,
+                                     req,
+                                     std::chrono::seconds(30)
+                                 );
+            std::string asyncId
+                = batchResp.has_value() && !batchResp->results.empty()
+                      ? batchResp->results[0].asyncId
+                      : std::string{};
+            for (int i = 0; i < 300 && !asyncId.empty(); ++i) {
+                auto entry = host->asyncWorkJson(asyncId);
+                asyncState = entry.value("state", std::string{});
+                if (asyncState == "done" || asyncState == "failed" || asyncState == "canceled") {
+                    asyncResult = entry.value("result", std::string{});
+                    asyncError  = entry.value("error", std::string{});
+                    break;
+                }
+                asio::steady_timer timer(
+                    co_await asio::this_coro::executor,
+                    std::chrono::milliseconds{20}
+                );
+                co_await timer.async_wait(asio::use_awaitable);
+            }
+            finished = true;
+        }),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+
+    XX_TEST_EXPECT_EQ(asyncState, std::string{"done"});
+    XX_TEST_EXPECT_EQ(asyncError, std::string{});
+    XX_TEST_EXPECT_TRUE(asyncResult.find("SUB_PRE") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(asyncResult.find("SUB_FINAL") != std::string::npos);
+    XX_TEST_EXPECT_EQ(mockIO->permissionCalls, 1);
+    XX_TEST_EXPECT_EQ(mockIO->interruptCalls, 0);
+    // 父会话没跑过轮次: 父端点不应收到子代理的展示增量
+    XX_TEST_EXPECT_TRUE(mockIO->deltas.empty());
+    if (parentSession) {
+        XX_TEST_EXPECT_TRUE(parentSession->viewWindow().empty());
+    }
+    XX_TEST_EXPECT_TRUE(fs::exists(target, ec));
+
+    fs::remove_all(base, ec);
+    g_da_sim_response_script = std::vector<utilxx_base::Json>{};
+    co_return;
+}
+
+/// 前景子代理遇到权限询问: 询问冒泡到主会话端点, 批准后子代理继续
+/// - 主会话展示历史的工具行结果 = 子代理最终结果 (中断前正文 + 恢复后正文)
+/// - 主会话 LLM 上下文里的工具结果消息与展示一致
+/// - 子代理的正文不出现在主会话端点收到的展示增量里, 客户端副本与主会话展示一致
+asio::awaitable<void> test_host_subagent_foreground_permission_result() {
+    const std::string pluginDir = findPluginDirForHost("agentxx_filesystem");
+    if (pluginDir.empty()) {
+        TEST_INFO << "agentxx_filesystem plugin not found, skip" << std::endl;
+        co_return;
+    }
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const auto      base = fs::temp_directory_path(ec) / "agentxx_subagent_fg_perm";
+    fs::remove_all(base, ec);
+    const auto workDir = base / "wd";
+    fs::create_directories(workDir, ec);
+    const auto target = base / "outside" / "a.txt";
+
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    g_da_sim_response_content     = "SIM_CONTENT";
+    g_da_sim_tool_calls_remaining = -1;
+    g_da_sim_tool_calls           = utilxx_base::Json::array();
+    g_da_sim_requests.clear();
+
+    utilxx_base::Json writeArgs = utilxx_base::Json::object();
+    writeArgs["path"]           = target.string();
+    writeArgs["content"]        = "hello";
+    utilxx_base::Json subArgs   = utilxx_base::Json::object();
+    subArgs["subagent"]         = "subagent_task";
+    subArgs["system_prompt"]    = "You are a worker.";
+    subArgs["message"]          = "write file";
+    g_da_sim_response_script    = std::vector<utilxx_base::Json>{
+        hostScriptCalls("ROOT_PRE", {{"call_sub", "agentxx_subagent", subArgs}}),
+        hostScriptCalls("SUB_PRE", {{"call_w1", "agentxx_filesystem_write", writeArgs}}),
+        hostScriptText("SUB_FINAL"),
+        hostScriptText("ROOT_FINAL"),
+    };
+
+    auto                              io = std::make_shared<asio::io_context>();
+    agentxx::agent::AgentHost::Config hostCfg;
+    hostCfg.ioCtx = io;
+    hostCfg.pluginList.push_back(agentxx::agent::PluginConfig{.path = pluginDir});
+    auto                                     host   = agentxx::agent::AgentHost::create(hostCfg);
+    auto                                     mockIO = std::make_shared<HostMockIO>();
+    std::shared_ptr<agentxx::agent::Session> parentSession;
+    std::atomic<bool>                        finished{false};
+    bool                                     turnHasError = false;
+    asio::co_spawn(
+        *io,
+        keepAliveRun([&]() -> asio::awaitable<void> {
+            co_await host->loadPluginsAsync();
+            auto cfg                          = makeSimConfig(baseUrl);
+            cfg->permissionMode               = agentxx::agent::PermissionMode::Ask;
+            cfg->workDir                      = workDir.string();
+            cfg->toolcallRepeatCheckThreshold = 0;
+            auto agent                        = host->createAgent(cfg);
+            co_await agent->init();
+            host->attachRoot(agent);
+            parentSession = agent->getContext()->getSession("parent-session");
+            auto turn = co_await agent->runTurnAsync("parent-session", "delegate write", mockIO);
+            turnHasError = turn.hasError;
+            finished     = true;
+        }),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+
+    XX_TEST_EXPECT_FALSE(turnHasError);
+    XX_TEST_EXPECT_EQ(mockIO->permissionCalls, 1);
+    XX_TEST_EXPECT_EQ(mockIO->interruptCalls, 0);
+    XX_TEST_EXPECT_TRUE(fs::exists(target, ec));
+
+    const std::string expected = "SUB_PRESUB_FINAL";
+    XX_TEST_EXPECT_EQ(hostToolResultOf(parentSession, "call_sub"), expected);
+    if (parentSession) {
+        // 主会话 LLM 上下文: 工具结果消息 = 完整结果, 最后一条 assistant = ROOT_FINAL
+        bool hasToolResult = false;
+        for (const auto& m : parentSession->messages()) {
+            if (m.role == "tool" && m.tool_call_id == "call_sub") {
+                hasToolResult = m.content == expected;
+            }
+        }
+        XX_TEST_EXPECT_TRUE(hasToolResult);
+        const auto& msgs = parentSession->messages();
+        XX_TEST_EXPECT_FALSE(msgs.empty());
+        if (!msgs.empty()) {
+            XX_TEST_EXPECT_EQ(msgs.back().role, std::string{"assistant"});
+            XX_TEST_EXPECT_EQ(msgs.back().content, std::string{"ROOT_FINAL"});
+        }
+    }
+    // 子代理的正文不进主会话端点; 客户端副本与主会话展示历史一致
+    XX_TEST_EXPECT_FALSE(hostDeltasContainText(mockIO->deltas, "SUB_PRE"));
+    XX_TEST_EXPECT_FALSE(hostDeltasContainText(mockIO->deltas, "SUB_FINAL"));
+    auto replica = hostReplicaFromDeltas(mockIO->deltas);
+    XX_TEST_EXPECT_TRUE(hostReplicaMatchesSession(replica, parentSession));
+
+    fs::remove_all(base, ec);
+    g_da_sim_response_script = std::vector<utilxx_base::Json>{};
+    co_return;
+}
+
+/// 子代理继承主会话的运行时权限状态与工作目录:
+/// - 主会话权限询问里"记住本次选择"注册的规则, 子代理沿用 (不再询问)
+/// - 主会话的完全授权状态对子代理生效
+/// - 主会话的会话工作目录覆写成为子代理的生效工作目录: 子代理相对路径写在该目录,
+///   不落在 agent 配置的工作目录
+/// - 主会话的 worktree 会话隔离边界复制给子代理会话: 写主检出被拒, 写隔离允许目录放行
+asio::awaitable<void> test_host_subagent_inherit_permission_and_workdir() {
+    const std::string pluginDir = findPluginDirForHost("agentxx_filesystem");
+    if (pluginDir.empty()) {
+        TEST_INFO << "agentxx_filesystem plugin not found, skip" << std::endl;
+        co_return;
+    }
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const auto      base = fs::temp_directory_path(ec) / "agentxx_subagent_inherit_env";
+    fs::remove_all(base, ec);
+    const auto configWd  = base / "config_wd";
+    const auto sessionWd = base / "session_wd";
+    const auto outside   = base / "outside";
+    fs::create_directories(configWd, ec);
+    fs::create_directories(sessionWd, ec);
+    fs::create_directories(outside, ec);
+
+    auto writeArgs = [](const std::string& path, const std::string& content) {
+        utilxx_base::Json a = utilxx_base::Json::object();
+        a["path"]           = path;
+        a["content"]        = content;
+        // 写已存在的文件时必须显式声明可覆盖 (省略按 false 处理)
+        a["overwrite"]      = true;
+        return a;
+    };
+    auto subagentArgs = [](const std::string& message) {
+        utilxx_base::Json a = utilxx_base::Json::object();
+        a["subagent"]       = "subagent_task";
+        a["system_prompt"]  = "You are a worker.";
+        a["message"]        = message;
+        return a;
+    };
+
+    const std::string parentFile   = (outside / "parent.txt").string();
+    const std::string fullAuthFile = (outside / "fullauth.txt").string();
+    const std::string blockedFile  = (base / "blocked.txt").string();
+    const std::string insideFile   = (sessionWd / "inside.txt").string();
+
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    g_da_sim_response_content     = "SIM_CONTENT";
+    g_da_sim_tool_calls_remaining = -1;
+    g_da_sim_tool_calls           = utilxx_base::Json::array();
+    g_da_sim_requests.clear();
+    g_da_sim_response_script = std::vector<utilxx_base::Json>{
+        // 第一轮主会话: 写外部文件 -> 权限询问, 应答"记住本次选择"
+        hostScriptCalls(
+            "PARENT_ASK",
+            {{"call_p1", "agentxx_filesystem_write", writeArgs(parentFile, "P1")}}
+        ),
+        hostScriptText("PARENT_R1"),
+        // 第二轮主会话: 派生子代理, 子代理写相对路径 + 已记住的外部文件 (都不应再询问)
+        hostScriptCalls("ROOT_PRE", {{"call_sub1", "agentxx_subagent", subagentArgs("inherit rules")}}),
+        hostScriptCalls(
+            "SUB_PRE",
+            {
+                {"call_rel", "agentxx_filesystem_write", writeArgs("child.txt", "C")},
+                {"call_mem", "agentxx_filesystem_write", writeArgs(parentFile, "P2")},
+            }
+        ),
+        hostScriptText("SUB_OK1"),
+        hostScriptText("ROOT_R2"),
+        // 第三轮: 主会话完全授权后, 子代理写外部新文件也不询问
+        hostScriptCalls("ROOT_PRE", {{"call_sub2", "agentxx_subagent", subagentArgs("full auth")}}),
+        hostScriptCalls(
+            "SUB_FULL_PRE",
+            {{"call_fa", "agentxx_filesystem_write", writeArgs(fullAuthFile, "F")}}
+        ),
+        hostScriptText("SUB_OK2"),
+        hostScriptText("ROOT_R3"),
+        // 第四轮: 主会话 worktree 隔离, 子代理写主检出被拒, 写允许目录放行
+        hostScriptCalls("ROOT_PRE", {{"call_sub3", "agentxx_subagent", subagentArgs("isolation")}}),
+        hostScriptCalls(
+            "SUB_ISO_PRE",
+            {
+                {"call_blocked", "agentxx_filesystem_write", writeArgs(blockedFile, "B")},
+                {"call_inside", "agentxx_filesystem_write", writeArgs(insideFile, "I")},
+            }
+        ),
+        hostScriptText("SUB_OK3"),
+        hostScriptText("ROOT_R4"),
+    };
+
+    auto                              io = std::make_shared<asio::io_context>();
+    agentxx::agent::AgentHost::Config hostCfg;
+    hostCfg.ioCtx = io;
+    hostCfg.pluginList.push_back(agentxx::agent::PluginConfig{.path = pluginDir});
+    auto                                     host   = agentxx::agent::AgentHost::create(hostCfg);
+    auto                                     mockIO = std::make_shared<HostMockIO>();
+    std::shared_ptr<agentxx::agent::Session> parentSession;
+    std::atomic<bool>                        finished{false};
+    bool turn1Error = false;
+    bool turn2Error = false;
+    bool turn3Error = false;
+    bool turn4Error = false;
+    mockIO->rememberFirstPermission = true;
+    asio::co_spawn(
+        *io,
+        keepAliveRun([&]() -> asio::awaitable<void> {
+            co_await host->loadPluginsAsync();
+            auto cfg                          = makeSimConfig(baseUrl);
+            cfg->permissionMode               = agentxx::agent::PermissionMode::Ask;
+            cfg->workDir                      = configWd.string();
+            cfg->toolcallRepeatCheckThreshold = 0;
+            auto agent                        = host->createAgent(cfg);
+            co_await agent->init();
+            host->attachRoot(agent);
+            auto ctx      = agent->getContext();
+            parentSession = ctx->getSession("parent-session");
+            ctx->setSessionWorkDir("parent-session", sessionWd.string());
+
+            auto t1     = co_await agent->runTurnAsync("parent-session", "remember rule", mockIO);
+            turn1Error  = t1.hasError;
+            auto t2     = co_await agent->runTurnAsync("parent-session", "delegate inherit", mockIO);
+            turn2Error  = t2.hasError;
+
+            if (auto* perm = hostPermissionHandle(ctx)) {
+                perm->setFullAuthorized(true);
+            }
+            auto t3    = co_await agent->runTurnAsync("parent-session", "delegate full auth", mockIO);
+            turn3Error = t3.hasError;
+
+            if (auto* perm = hostPermissionHandle(ctx)) {
+                perm->setSessionIsolation(
+                    "parent-session",
+                    agentxx::middleware::SessionFsIsolation{
+                        .allowPath     = sessionWd.string(),
+                        .denyWritePath = base.string(),
+                    }
+                );
+            }
+            auto t4    = co_await agent->runTurnAsync("parent-session", "delegate isolation", mockIO);
+            turn4Error = t4.hasError;
+            finished   = true;
+        }),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+
+    XX_TEST_EXPECT_FALSE(turn1Error);
+    XX_TEST_EXPECT_FALSE(turn2Error);
+    XX_TEST_EXPECT_FALSE(turn3Error);
+    XX_TEST_EXPECT_FALSE(turn4Error);
+    // 只有第一轮主会话自己的写入问过一次 (选了"记住选择"); 三次子代理都没有再询问
+    XX_TEST_EXPECT_EQ(mockIO->permissionCalls, 1);
+    // 工作目录覆写: 子代理写相对路径落在会话工作目录, 不落在 agent 配置目录
+    XX_TEST_EXPECT_EQ(hostReadFile(sessionWd / "child.txt"), std::string{"C"});
+    XX_TEST_EXPECT_FALSE(fs::exists(configWd / "child.txt", ec));
+    // 记住的规则: 子代理写同一外部文件不再询问, 内容被覆盖
+    XX_TEST_EXPECT_EQ(hostReadFile(outside / "parent.txt"), std::string{"P2"});
+    // 完全授权状态: 子代理写外部新文件直接放行
+    XX_TEST_EXPECT_EQ(hostReadFile(outside / "fullauth.txt"), std::string{"F"});
+    // worktree 会话隔离: 写主检出被拒, 写允许目录放行
+    XX_TEST_EXPECT_FALSE(fs::exists(base / "blocked.txt", ec));
+    XX_TEST_EXPECT_EQ(hostReadFile(sessionWd / "inside.txt"), std::string{"I"});
+
+    XX_TEST_EXPECT_TRUE(
+        hostToolResultOf(parentSession, "call_sub1").find("SUB_OK1") != std::string::npos
+    );
+    XX_TEST_EXPECT_TRUE(
+        hostToolResultOf(parentSession, "call_sub2").find("SUB_OK2") != std::string::npos
+    );
+    XX_TEST_EXPECT_TRUE(
+        hostToolResultOf(parentSession, "call_sub3").find("SUB_OK3") != std::string::npos
+    );
+
+    fs::remove_all(base, ec);
+    g_da_sim_response_script = std::vector<utilxx_base::Json>{};
+    co_return;
+}
+
+/// 子代理里创建的后台任务: 结果投递给子代理会话
+/// - 结果在子代理下一次模型调用前注入上下文 (有事件输入消息)
+/// - 该展示消息只在子代理自己的会话里: 主会话端点收不到, 客户端副本
+///   (ViewReplica) 不会被同 id 的消息覆盖
+/// - 子代理的权限询问仍冒泡到主会话端点并恢复, 最终结果完整
+asio::awaitable<void> test_host_subagent_async_task_view_not_leaked() {
+    const std::string pluginDir = findPluginDirForHost("agentxx_filesystem");
+    if (pluginDir.empty()) {
+        TEST_INFO << "agentxx_filesystem plugin not found, skip" << std::endl;
+        co_return;
+    }
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const auto      base = fs::temp_directory_path(ec) / "agentxx_subagent_async_leak";
+    fs::remove_all(base, ec);
+    const auto workDir = base / "wd";
+    fs::create_directories(workDir, ec);
+    const auto target = base / "outside" / "leak.txt";
+
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    g_da_sim_response_content     = "SIM_CONTENT";
+    g_da_sim_tool_calls_remaining = -1;
+    g_da_sim_tool_calls           = utilxx_base::Json::array();
+    g_da_sim_requests.clear();
+
+    utilxx_base::Json storeArgs = utilxx_base::Json::object();
+    storeArgs["opt"]            = "new";
+    storeArgs["text"]           = "ASYNC_PAYLOAD";
+    utilxx_base::Json runArgs   = utilxx_base::Json::object();
+    runArgs["tool"]             = "agentxx_share_store";
+    runArgs["args"]             = storeArgs;
+    utilxx_base::Json writeArgs = utilxx_base::Json::object();
+    writeArgs["path"]           = target.string();
+    writeArgs["content"]        = "hello";
+    utilxx_base::Json subArgs   = utilxx_base::Json::object();
+    subArgs["subagent"]         = "subagent_task";
+    subArgs["system_prompt"]    = "You are a worker.";
+    subArgs["message"]          = "async then write";
+    g_da_sim_response_script    = std::vector<utilxx_base::Json>{
+        hostScriptCalls("ROOT_PRE", {{"call_sub", "agentxx_subagent", subArgs}}),
+        hostScriptCalls("SUB_STEP1", {{"call_async", "agentxx_async_run", runArgs}}),
+        hostScriptCalls("SUB_PRE", {{"call_write", "agentxx_filesystem_write", writeArgs}}),
+        hostScriptCalls("SUB_STEP2", {{"call_store", "agentxx_share_store", storeArgs}}),
+        hostScriptText("SUB_FINAL"),
+        hostScriptText("ROOT_FINAL"),
+    };
+
+    auto                              io = std::make_shared<asio::io_context>();
+    agentxx::agent::AgentHost::Config hostCfg;
+    hostCfg.ioCtx = io;
+    hostCfg.pluginList.push_back(agentxx::agent::PluginConfig{.path = pluginDir});
+    auto                                     host   = agentxx::agent::AgentHost::create(hostCfg);
+    auto                                     mockIO = std::make_shared<HostMockIO>();
+    std::shared_ptr<agentxx::agent::Session> parentSession;
+    std::atomic<bool>                        finished{false};
+    bool                                     turnHasError = false;
+    asio::co_spawn(
+        *io,
+        keepAliveRun([&]() -> asio::awaitable<void> {
+            co_await host->loadPluginsAsync();
+            auto cfg                          = makeSimConfig(baseUrl);
+            cfg->permissionMode               = agentxx::agent::PermissionMode::Ask;
+            cfg->workDir                      = workDir.string();
+            cfg->toolcallRepeatCheckThreshold = 0;
+            cfg->enableAsyncWork              = true;
+            auto agent                        = host->createAgent(cfg);
+            co_await agent->init();
+            host->attachRoot(agent);
+            parentSession = agent->getContext()->getSession("parent-session");
+            auto turn = co_await agent->runTurnAsync("parent-session", "delegate async", mockIO);
+            turnHasError = turn.hasError;
+            finished     = true;
+        }),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+
+    XX_TEST_EXPECT_FALSE(turnHasError);
+    XX_TEST_EXPECT_EQ(mockIO->permissionCalls, 1);
+
+    // 子代理上下文收到过后台任务结果 (证明待注入输入确实在子代理里落过展示历史)
+    bool subagentGotAsyncEvent = false;
+    for (const auto& req : daSimRequestsSnapshot()) {
+        const auto& msgs = req["messages"];
+        if (!msgs.is_array()) {
+            continue;
+        }
+        for (const auto& m : msgs) {
+            if (m.value("role", std::string{}) != "user") {
+                continue;
+            }
+            if (m.value("content", std::string{}).find("agentxx.agent.async.done")
+                != std::string::npos) {
+                subagentGotAsyncEvent = true;
+            }
+        }
+    }
+    XX_TEST_EXPECT_TRUE(subagentGotAsyncEvent);
+
+    // 主会话端点没有收到后台任务的展示消息; 主会话展示历史里也没有事件输入行
+    XX_TEST_EXPECT_FALSE(hostDeltasContainText(mockIO->deltas, "agentxx.agent.async.done"));
+    if (parentSession) {
+        for (const auto& vm : parentSession->viewWindow()) {
+            XX_TEST_EXPECT_FALSE(vm.role == agentxx::agent::ViewMessage::Role::Event);
+        }
+    }
+    // 子代理结果 = 中断前正文 + 恢复后正文, 主会话工具行写回同一结果
+    XX_TEST_EXPECT_TRUE(
+        hostToolResultOf(parentSession, "call_sub").find("SUB_PRE") != std::string::npos
+    );
+    XX_TEST_EXPECT_TRUE(
+        hostToolResultOf(parentSession, "call_sub").find("SUB_FINAL") != std::string::npos
+    );
+    // 客户端副本 (ViewReplica) 与主会话展示历史逐条一致: 没有被子代理的行覆盖
+    auto replica = hostReplicaFromDeltas(mockIO->deltas);
+    XX_TEST_EXPECT_TRUE(hostReplicaMatchesSession(replica, parentSession));
+    if (parentSession) {
+        XX_TEST_EXPECT_EQ(replica.rows().size(), parentSession->viewWindow().size());
+    }
+
+    fs::remove_all(base, ec);
+    g_da_sim_response_script = std::vector<utilxx_base::Json>{};
+    co_return;
+}
+
+/// 子代理的普通 HIL 中断 (非权限, 这里是重复调用确认) 经会话总线冒泡到主会话端点
+/// - 中断被应答后子代理继续执行, 结果完整
+/// - 子代理运行期间不向主会话端点发展示增量
+asio::awaitable<void> test_host_subagent_hil_bubble() {
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    g_da_sim_response_content     = "SIM_CONTENT";
+    g_da_sim_tool_calls_remaining = -1;
+    g_da_sim_tool_calls           = utilxx_base::Json::array();
+    g_da_sim_requests.clear();
+
+    utilxx_base::Json storeArgs = utilxx_base::Json::object();
+    storeArgs["opt"]            = "new";
+    storeArgs["text"]           = "hello";
+    utilxx_base::Json subArgs   = utilxx_base::Json::object();
+    subArgs["subagent"]         = "subagent_task";
+    subArgs["system_prompt"]    = "You are a worker.";
+    subArgs["message"]          = "save note";
+    g_da_sim_response_script    = std::vector<utilxx_base::Json>{
+        hostScriptCalls("ROOT_PRE", {{"call_sub", "agentxx_subagent", subArgs}}),
+        hostScriptCalls("SUB_PRE", {{"call_s1", "agentxx_share_store", storeArgs}}),
+        hostScriptText("SUB_FINAL"),
+        hostScriptText("ROOT_FINAL"),
+    };
+
+    auto                              io = std::make_shared<asio::io_context>();
+    agentxx::agent::AgentHost::Config hostCfg;
+    hostCfg.ioCtx = io;
+    auto                                     host   = agentxx::agent::AgentHost::create(hostCfg);
+    auto                                     mockIO = std::make_shared<HostMockIO>();
+    std::shared_ptr<agentxx::agent::Session> parentSession;
+    std::atomic<bool>                        finished{false};
+    bool                                     turnHasError = false;
+    asio::co_spawn(
+        *io,
+        keepAliveRun([&]() -> asio::awaitable<void> {
+            auto cfg                          = makeSimConfig(baseUrl);
+            cfg->permissionMode               = agentxx::agent::PermissionMode::Pass;
+            cfg->toolcallRepeatCheckThreshold = 1;
+            auto agent                        = host->createAgent(cfg);
+            co_await agent->init();
+            host->attachRoot(agent);
+            parentSession = agent->getContext()->getSession("parent-session");
+            auto turn = co_await agent->runTurnAsync("parent-session", "delegate", mockIO);
+            turnHasError = turn.hasError;
+            finished     = true;
+        }),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+
+    XX_TEST_EXPECT_FALSE(turnHasError);
+    XX_TEST_EXPECT_EQ(mockIO->interruptCalls, 1);
+    XX_TEST_EXPECT_EQ(mockIO->permissionCalls, 0);
+    const auto subResult = hostToolResultOf(parentSession, "call_sub");
+    XX_TEST_EXPECT_TRUE(subResult.find("SUB_PRE") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(subResult.find("SUB_FINAL") != std::string::npos);
+    XX_TEST_EXPECT_FALSE(hostDeltasContainText(mockIO->deltas, "SUB_PRE"));
+    XX_TEST_EXPECT_FALSE(hostDeltasContainText(mockIO->deltas, "SUB_FINAL"));
+
+    g_da_sim_response_script = std::vector<utilxx_base::Json>{};
+    co_return;
+}
+
 asio::awaitable<TestResult> run_agent_host_tests() {    g_host_passed = 0;
     g_host_failed = 0;
     try {
@@ -1509,6 +2292,11 @@ asio::awaitable<TestResult> run_agent_host_tests() {    g_host_passed = 0;
         co_await test_host_spawn_same_context();
         co_await test_host_spawn_tool_policy();
         co_await test_host_spawn_inherit_env();
+        co_await test_host_subagent_async_permission_resume();
+        co_await test_host_subagent_foreground_permission_result();
+        co_await test_host_subagent_inherit_permission_and_workdir();
+        co_await test_host_subagent_async_task_view_not_leaked();
+        co_await test_host_subagent_hil_bubble();
         co_await test_subagent_summarization_switch();
         co_await test_host_spawn_nested_delegation();
         co_await test_host_spawn_batch();

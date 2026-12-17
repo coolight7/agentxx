@@ -203,6 +203,8 @@ DaSimValue<std::string> g_da_sim_fail_body{std::string{}};
 /// - 供嵌套委派等"先工具后文本"的多请求序列测试; 由测试显式设置并在
 ///   结束时恢复 -1 (响应 handler 处理递减, 不自动重置)
 DaSimValue<int> g_da_sim_tool_calls_remaining{-1};
+/// 按请求顺序取用的脚本化响应（每项可出现 `content` / `tool_calls`）；空时回退全局设置
+DaSimValue<std::vector<utilxx_base::Json>> g_da_sim_response_script{};
 
 // 模拟前缀缓存 (见 test_agent.h 说明)
 DaSimValue<bool>   g_da_sim_prefix_cache_enabled{false};
@@ -355,6 +357,7 @@ DaSimServer startDaSimServer() {
                     int               completionTokens = 0;
                     bool              prefixCache      = false;
                     bool              hasToolCalls     = false;
+                    bool              scripted         = false;
                     utilxx_base::Json toolCalls;
                     std::string       content;
                     std::string       reasoning;
@@ -382,15 +385,32 @@ DaSimServer startDaSimServer() {
                     snap.content          = g_da_sim_response_content;
                     snap.reasoning        = g_da_sim_reasoning_content;
 
+                    // 脚本化响应优先: 按请求顺序取一项, 取完回退全局设置
+                    if (!g_da_sim_response_script.empty()) {
+                        auto& script = g_da_sim_response_script.raw();
+                        if (!script.empty()) {
+                            const auto item = std::move(script.front());
+                            script.erase(script.begin());
+                            snap.content = item.value("content", std::string{});
+                            if (item.contains("tool_calls")) {
+                                snap.toolCalls = item["tool_calls"];
+                            }
+                            snap.hasToolCalls = snap.toolCalls.is_array() && !snap.toolCalls.empty();
+                            snap.scripted     = true;
+                        }
+                    }
+
                     // tool_calls 次数控制: g_da_sim_tool_calls_remaining >= 0 时,
                     // 前 N 次请求返回 tool_calls, 之后返回纯文本 (供嵌套委派等
                     // 需要"先工具后文本"的多请求序列测试); 默认 -1 保持旧行为
-                    snap.hasToolCalls = !g_da_sim_tool_calls.empty();
-                    if (g_da_sim_tool_calls_remaining >= 0) {
-                        if (g_da_sim_tool_calls_remaining <= 0) {
-                            snap.hasToolCalls = false;
-                        } else {
-                            --g_da_sim_tool_calls_remaining;
+                    if (!snap.scripted) {
+                        snap.hasToolCalls = !g_da_sim_tool_calls.empty();
+                        if (g_da_sim_tool_calls_remaining >= 0) {
+                            if (g_da_sim_tool_calls_remaining <= 0) {
+                                snap.hasToolCalls = false;
+                            } else {
+                                --g_da_sim_tool_calls_remaining;
+                            }
                         }
                     }
                 }
@@ -523,7 +543,9 @@ DaSimServer startDaSimServer() {
                         auto d    = utilxx_base::Json::object();
                         d["role"] = "assistant";
                         if (hasToolCalls) {
-                            d["content"] = nullptr;
+                            d["content"] = (snap.scripted && !respContent.empty())
+                                                ? utilxx_base::Json("")
+                                                : utilxx_base::Json(nullptr);
                         } else {
                             d["content"] = "";
                         }
@@ -538,6 +560,12 @@ DaSimServer startDaSimServer() {
                     }
 
                     if (hasToolCalls) {
+                        if (snap.scripted && !respContent.empty()) {
+                            // 脚本化响应允许工具调用同时带正文（真实模型有引言）
+                            auto d       = utilxx_base::Json::object();
+                            d["content"] = respContent;
+                            append(d, "");
+                        }
                         auto d          = utilxx_base::Json::object();
                         d["tool_calls"] = snap.toolCalls;
                         append(d, "");
@@ -620,7 +648,10 @@ DaSimServer startDaSimServer() {
                         msg["reasoning_content"] = snap.reasoning;
                     }
                     if (hasToolCalls) {
-                        msg["content"]    = nullptr;
+                        // 脚本化响应允许工具调用同时带正文 (与流式路径一致)
+                        msg["content"] = (snap.scripted && !respContent.empty())
+                                             ? utilxx_base::Json(respContent)
+                                             : utilxx_base::Json(nullptr);
                         msg["tool_calls"] = snap.toolCalls;
                     } else {
                         msg["content"] = respContent;
