@@ -1235,6 +1235,7 @@ static asio::awaitable<void> test_session_controller_interrupt_timeout() {
 
 // ---------------------------------------------------------------------------
 // 7. SessionServerAgentIO: grace period 断线 -> 宽限期满失败挂起请求
+//    (需显式打开 stopWhenAllClientsDisconnected; 默认断线不停止会话见下一用例)
 // ---------------------------------------------------------------------------
 
 static asio::awaitable<void> test_session_controller_grace() {
@@ -1245,9 +1246,10 @@ static asio::awaitable<void> test_session_controller_grace() {
     auto serverT   = std::move(gracePair.second);
 
     SessionServerAgentIO::Config cfg;
-    cfg.sessionId        = "session";
-    cfg.gracePeriod      = std::chrono::milliseconds{200};
-    cfg.interruptTimeout = std::chrono::seconds{10};
+    cfg.sessionId                       = "session";
+    cfg.stopWhenAllClientsDisconnected  = true;
+    cfg.gracePeriod                     = std::chrono::milliseconds{200};
+    cfg.interruptTimeout                = std::chrono::seconds{10};
     auto sc              = std::make_shared<SessionServerAgentIO>(
         ex,
         std::weak_ptr<agentxx::agent::BaseAgent>{},
@@ -1278,6 +1280,78 @@ static asio::awaitable<void> test_session_controller_grace() {
     XX_TEST_EXPECT_TRUE(*done);
     // 显式关闭: 使挂起的 recv 完成, 避免挂起协程持有 transport 泄漏
     clientT->close();
+    sc->stop();
+    co_return;
+}
+
+// ---------------------------------------------------------------------------
+// 7b. SessionServerAgentIO: 默认 (stopWhenAllClientsDisconnected 关闭) 断线不停止会话
+//     - 全部客户端断开后挂起的中断保持等待, 宽限期过去也不取消
+//     - 迟到应答仍能结束本次等待
+// ---------------------------------------------------------------------------
+
+static asio::awaitable<void> test_session_controller_disconnect_keeps_running() {
+    auto ex = co_await asio::this_coro::executor;
+
+    auto gracePair = agentxx::agent::ChannelAgentIOTransport::makePair(ex, ex);
+    auto clientT   = std::move(gracePair.first);
+    auto serverT   = std::move(gracePair.second);
+
+    SessionServerAgentIO::Config cfg;
+    cfg.sessionId        = "session-keep-running";
+    cfg.gracePeriod      = std::chrono::milliseconds{50};
+    cfg.interruptTimeout = std::chrono::seconds{10};
+    XX_TEST_EXPECT_FALSE(cfg.stopWhenAllClientsDisconnected);
+
+    auto sc = std::make_shared<SessionServerAgentIO>(
+        ex,
+        std::weak_ptr<agentxx::agent::BaseAgent>{},
+        cfg
+    );
+    sc->setTransport(std::shared_ptr<agentxx::agent::AgentIOTransportBase>(std::move(serverT)));
+    sc->setTurnActiveForTest(true);
+
+    auto done = std::make_shared<bool>(false);
+    asio::co_spawn(
+        ex,
+        keepAliveRun([sc, done]() -> asio::awaitable<void> {
+            co_await sc->handleInterrupt("session-keep-running", "node", "val", "{}");
+            *done = true;
+            co_return;
+        }),
+        asio::detached
+    );
+
+    // 客户端收到询问请求后断开全部连接
+    auto reqMsg = co_await clientT->recv();
+    XX_TEST_EXPECT_TRUE(reqMsg.has_value());
+    int64_t reqId = 0;
+    if (reqMsg) {
+        auto* req = std::get_if<agentxx::agent::WireInterruptRequest>(&*reqMsg);
+        XX_TEST_EXPECT_TRUE(req != nullptr);
+        if (req) {
+            reqId = req->id;
+        }
+    }
+    // 模拟传输断开: 关服务端传输 (alive() 变 false) 再由连接方通知端点
+    sc->transport()->close();
+    sc->onDisconnect();
+    clientT->close();
+    XX_TEST_EXPECT_EQ(sc->clientCount(), size_t{0});
+    XX_TEST_EXPECT_FALSE(sc->hasAliveClient());
+
+    // 超过 gracePeriod 仍不结束: 默认断线不停止会话
+    co_await testSleep(ex, std::chrono::milliseconds{300});
+    XX_TEST_EXPECT_FALSE(*done);
+
+    // 迟到的应答仍能结束挂起的中断
+    sc->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireInterruptResponse{
+        .id     = reqId,
+        .result = utilxx_base::Json::array({"true"}),
+    }});
+    co_await testSleep(ex, std::chrono::milliseconds{50});
+    XX_TEST_EXPECT_TRUE(*done);
+
     sc->stop();
     co_return;
 }
@@ -2890,10 +2964,11 @@ static asio::awaitable<void> test_session_controller_one_to_many() {
     auto ex = co_await asio::this_coro::executor;
 
     SessionServerAgentIO::Config cfg;
-    cfg.sessionId        = "multi-client-session";
-    cfg.gracePeriod      = std::chrono::milliseconds{400};
-    cfg.interruptTimeout = std::chrono::seconds{10};
-    cfg.deltaBufferCap   = 100;
+    cfg.sessionId                       = "multi-client-session";
+    cfg.stopWhenAllClientsDisconnected  = true;
+    cfg.gracePeriod                     = std::chrono::milliseconds{400};
+    cfg.interruptTimeout                = std::chrono::seconds{10};
+    cfg.deltaBufferCap                  = 100;
 
     auto sc = std::make_shared<SessionServerAgentIO>(
         ex,
@@ -4855,6 +4930,9 @@ asio::awaitable<TestResult> run_remote_agent_tests() {
 
     std::cout << "  [remote] session controller grace period..." << std::endl;
     co_await test_session_controller_grace();
+
+    std::cout << "  [remote] session controller disconnect keeps running..." << std::endl;
+    co_await test_session_controller_disconnect_keeps_running();
 
     std::cout << "  [remote] session scope validation..." << std::endl;
     co_await test_session_scope_validation();

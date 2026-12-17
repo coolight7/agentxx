@@ -13,6 +13,7 @@
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/embedded_client_agent_io.h"
+#include "agentxx/agent/io/session_server_agent_io.h"
 #include "agentxx/agent/io/user_input_json.h"
 #include "agentxx/agent/session_runtime.h"
 #include "asio/executor_work_guard.hpp"
@@ -305,7 +306,8 @@ void testParseUserInputJson() {
 asio::awaitable<void> testRuntimeLifecycle() {
     auto ex = co_await asio::this_coro::executor;
 
-    // 1) 缺参数: 没有 agent / 没有客户端端点 / 没有执行器 / 没有会话 id 都创建失败
+    // 1) 缺参数: 没有 agent / 没有会话 id / 有客户端端点时缺执行器都创建失败;
+    //    客户端端点可以为空 (只构造服务端点单独运行)
     {
         auto                               agent = std::make_shared<agentxx::agent::CodeAgent>(makeRtConfig());
         auto                               io    = std::make_shared<RecordingClientIO>(ex);
@@ -313,13 +315,14 @@ asio::awaitable<void> testRuntimeLifecycle() {
         cfg.sessionId      = "rt-lack-args";
         cfg.clientExecutor = ex;
         XX_TEST_EXPECT_TRUE(AgentSessionRuntime::create(nullptr, io, cfg) == nullptr);
-        XX_TEST_EXPECT_TRUE(AgentSessionRuntime::create(agent, nullptr, cfg) == nullptr);
         auto noEx           = cfg;
         noEx.clientExecutor = asio::any_io_executor{};
         XX_TEST_EXPECT_TRUE(AgentSessionRuntime::create(agent, io, noEx) == nullptr);
         auto noSid = cfg;
         noSid.sessionId.clear();
         XX_TEST_EXPECT_TRUE(AgentSessionRuntime::create(agent, io, noSid) == nullptr);
+        // 没有客户端端点: 不要求 clientExecutor
+        XX_TEST_EXPECT_TRUE(AgentSessionRuntime::create(agent, nullptr, noEx) != nullptr);
     }
 
     // 2) 正常创建: start 幂等, init 完成后驱动循环起来, stop 后 running 归零
@@ -472,6 +475,152 @@ asio::awaitable<void> testRuntimeTurn() {
     harness.shutdown();
 }
 
+// ---------------------------------------------------------------------------
+// 没有客户端端点: 启动壳只构造服务端点并驱动会话
+// ---------------------------------------------------------------------------
+asio::awaitable<void> testRuntimeStandalone() {
+    auto ex = co_await asio::this_coro::executor;
+
+    auto agent = std::make_shared<agentxx::agent::CodeAgent>(makeRtConfig());
+    RuntimeHarness harness{agent};
+    co_await asio::co_spawn(
+        harness.executor(),
+        [agent]() -> asio::awaitable<void> {
+            co_await agent->init();
+        },
+        asio::use_awaitable
+    );
+    auto provider = std::make_shared<FakeProvider>();
+    provider->pushText("standalone reply");
+    FakeProvider::inject(*agent, kRtModelName, provider);
+
+    agent::AgentSessionRuntime::Config rtCfg;
+    rtCfg.sessionId             = "rt-standalone";
+    rtCfg.skipInit              = true;
+    rtCfg.autoRequestComponents = false;
+    // 不传 clientIO / clientExecutor: 只构造 agent-io 单独运行
+    auto runtime = AgentSessionRuntime::create(agent, nullptr, std::move(rtCfg));
+    XX_TEST_EXPECT_TRUE(runtime != nullptr);
+    if (!runtime) {
+        co_return;
+    }
+    XX_TEST_EXPECT_TRUE(runtime->clientIO() == nullptr);
+    runtime->start();
+    XX_TEST_EXPECT_TRUE(co_await waitUntil([&]() {
+        return runtime->running();
+    }));
+
+    auto parsed = agentxx::agent::parseUserInputJson(R"({"text":"你好"})");
+    XX_TEST_EXPECT_TRUE(parsed.has_value());
+    if (parsed) {
+        runtime->sendInput(std::move(*parsed));
+    }
+
+    std::string answer;
+    const auto  deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (answer.empty() && std::chrono::steady_clock::now() < deadline) {
+        co_await asio::co_spawn(
+            harness.executor(),
+            [agent, &answer]() -> asio::awaitable<void> {
+                answer = lastAssistantContent(
+                    agent->agentContext->sessions->get("rt-standalone")
+                );
+                co_return;
+            },
+            asio::use_awaitable
+        );
+        if (answer.empty()) {
+            asio::steady_timer t(ex);
+            t.expires_after(std::chrono::milliseconds{15});
+            utilxx_base::AsioErrorCode ec;
+            co_await t.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+        }
+    }
+    XX_TEST_EXPECT_EQ(answer, std::string{"standalone reply"});
+
+    runtime->stop();
+    XX_TEST_EXPECT_TRUE(co_await waitUntil([&]() {
+        return !runtime->running();
+    }));
+    co_await agent->shutdownAsync(std::chrono::seconds{10});
+    harness.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// 单独构造 SessionServerAgentIO (不设 transport / 不接任何 client 端点) 运行
+// ---------------------------------------------------------------------------
+asio::awaitable<void> testStandaloneSessionServerIO() {
+    auto ex = co_await asio::this_coro::executor;
+
+    auto agent = std::make_shared<agentxx::agent::CodeAgent>(makeRtConfig());
+    RuntimeHarness harness{agent};
+    co_await asio::co_spawn(
+        harness.executor(),
+        [agent]() -> asio::awaitable<void> {
+            co_await agent->init();
+        },
+        asio::use_awaitable
+    );
+    auto provider = std::make_shared<FakeProvider>();
+    provider->pushText("no client reply");
+    FakeProvider::inject(*agent, kRtModelName, provider);
+
+    agentxx::agent::SessionServerAgentIO::Config ioCfg;
+    ioCfg.sessionId = "rt-standalone-io";
+    auto serverIO   = std::make_shared<agentxx::agent::SessionServerAgentIO>(
+        harness.executor(),
+        agent,
+        ioCfg
+    );
+    XX_TEST_EXPECT_EQ(serverIO->clientCount(), size_t{0});
+    XX_TEST_EXPECT_FALSE(serverIO->hasAliveClient());
+
+    asio::co_spawn(
+        harness.executor(),
+        [serverIO]() -> asio::awaitable<void> {
+            co_await serverIO->run();
+        },
+        asio::detached
+    );
+    XX_TEST_EXPECT_TRUE(co_await waitUntil([&]() {
+        return serverIO->running();
+    }));
+
+    serverIO->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireUserInput{
+        .sessionId = "rt-standalone-io",
+        .text      = "你好",
+    }});
+
+    std::string answer;
+    const auto  deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (answer.empty() && std::chrono::steady_clock::now() < deadline) {
+        co_await asio::co_spawn(
+            harness.executor(),
+            [agent, &answer]() -> asio::awaitable<void> {
+                answer = lastAssistantContent(
+                    agent->agentContext->sessions->get("rt-standalone-io")
+                );
+                co_return;
+            },
+            asio::use_awaitable
+        );
+        if (answer.empty()) {
+            asio::steady_timer t(ex);
+            t.expires_after(std::chrono::milliseconds{15});
+            utilxx_base::AsioErrorCode ec;
+            co_await t.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+        }
+    }
+    XX_TEST_EXPECT_EQ(answer, std::string{"no client reply"});
+
+    serverIO->stop();
+    XX_TEST_EXPECT_TRUE(co_await waitUntil([&]() {
+        return !serverIO->running();
+    }));
+    co_await agent->shutdownAsync(std::chrono::seconds{10});
+    harness.shutdown();
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -481,6 +630,8 @@ asio::awaitable<TestResult> run_session_runtime_tests() {
     testParseUserInputJson();
     co_await testRuntimeLifecycle();
     co_await testRuntimeTurn();
+    co_await testRuntimeStandalone();
+    co_await testStandaloneSessionServerIO();
     co_return TestResult{g_srt_passed, g_srt_failed};
 }
 
