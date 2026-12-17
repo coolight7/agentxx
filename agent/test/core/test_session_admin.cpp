@@ -426,9 +426,105 @@ asio::awaitable<void> test_rename_without_persistence() {
     removeTempRoot(fx->root);
 }
 
+/// 用例: 多 client-io 同步 -- 重命名成功后除发起方应答外, 其余 client-io 也收到
+/// 一条 reqId=0 的成功结果; 失败不广播
+asio::awaitable<void> test_rename_broadcast_to_other_clients() {
+    auto fx = co_await makeFixture("sess-admin-multi");
+    auto ex = co_await asio::this_coro::executor;
+
+    // 先把会话写入磁盘 (改名要求会话已存在)
+    g_da_sim_response_content = "rename broadcast reply";
+    (void)co_await fx->agent->runTurnAsync("alpha", "first message", nullptr);
+    const bool persisted = co_await waitFor(
+        [&] {
+            return sessionExists(fx, "alpha");
+        },
+        std::chrono::seconds{5}
+    );
+    XX_TEST_EXPECT_TRUE(persisted);
+
+    // 第二个 client-io 接入同一个会话端点
+    auto pair2    = agentxx::agent::ChannelAgentIOTransport::makePair(ex, ex);
+    auto clientT2 = std::shared_ptr<agentxx::agent::ChannelAgentIOTransport>(std::move(pair2.first));
+    auto serverT2 = std::shared_ptr<agentxx::agent::AgentIOTransportBase>(std::move(pair2.second));
+    fx->endpoint->attachClient(serverT2);
+    auto recorder2 = std::make_shared<SaRecorder>();
+    asio::co_spawn(
+        ex,
+        keepAliveRun([clientT2, recorder2]() -> asio::awaitable<void> {
+            while (clientT2->alive()) {
+                auto msg = co_await clientT2->recv();
+                if (!msg) {
+                    break;
+                }
+                recorder2->handle(std::move(*msg));
+            }
+        }),
+        asio::detached
+    );
+    asio::co_spawn(
+        ex,
+        keepAliveRun([ep = fx->endpoint, serverT2]() -> asio::awaitable<void> {
+            co_await ep->runTransportLoop(serverT2);
+        }),
+        asio::detached
+    );
+
+    // 发起方带 reqId: 收到带同一个 reqId 的应答
+    fx->clientT->send(agentxx::agent::WireMessage{
+        agentxx::agent::WireRenameSession{
+                                       .sessionId = "alpha",
+                                       .title     = "多端同步会话",
+                                       .reqId     = 11,
+                                       }
+    });
+    co_await waitFor(
+        [&] {
+            return fx->recorder->renameCount() >= 1;
+        },
+        std::chrono::seconds{3}
+    );
+    auto own = fx->recorder->lastRename();
+    XX_TEST_EXPECT_HAS_VALUE(own);
+    if (own) {
+        XX_TEST_EXPECT_TRUE(own->ok);
+        XX_TEST_EXPECT_EQ(own->sessionId, std::string{"alpha"});
+        XX_TEST_EXPECT_EQ(own->title, std::string{"多端同步会话"});
+        XX_TEST_EXPECT_EQ(own->reqId, uint64_t{11});
+    }
+
+    // 另一端收到广播结果 (reqId=0)
+    co_await waitFor(
+        [&] {
+            return recorder2->renameCount() >= 1;
+        },
+        std::chrono::seconds{3}
+    );
+    auto notice = recorder2->lastRename();
+    XX_TEST_EXPECT_HAS_VALUE(notice);
+    if (notice) {
+        XX_TEST_EXPECT_TRUE(notice->ok);
+        XX_TEST_EXPECT_EQ(notice->sessionId, std::string{"alpha"});
+        XX_TEST_EXPECT_EQ(notice->title, std::string{"多端同步会话"});
+        XX_TEST_EXPECT_EQ(notice->reqId, uint64_t{0});
+    }
+
+    // 失败 (空标题) 不广播给其它客户端
+    const size_t otherCountBefore = recorder2->renameCount();
+    fx->clientT->send(agentxx::agent::WireMessage{
+        agentxx::agent::WireRenameSession{.sessionId = "alpha", .title = "   "}
+    });
+    co_await spin(std::chrono::milliseconds{100});
+    XX_TEST_EXPECT_EQ(recorder2->renameCount(), otherCountBefore);
+
+    clientT2->close();
+    removeTempRoot(fx->root);
+}
+
 asio::awaitable<TestResult> run_session_admin_tests() {
     co_await test_rename_and_search();
     co_await test_rename_without_persistence();
+    co_await test_rename_broadcast_to_other_clients();
     co_return TestResult{g_sa_passed, g_sa_failed};
 }
 

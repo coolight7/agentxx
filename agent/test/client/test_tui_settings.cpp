@@ -947,6 +947,128 @@ void test_tui_multimodal_capability_survives_session_sync() {
     }
 }
 
+/// 多 client-io 同步: 服务端主动通告的模型变更 (changed=true) 覆盖本地选择并
+/// 清掉尚未随输入发出的待应用选择; changed=false 的模型信息仍不覆盖本地选择
+void test_tui_model_change_broadcast_adopted() {
+    asio::io_context ioc;
+    auto             ex = ioc.get_executor();
+
+    auto tui       = std::make_shared<TUIClientAgentIO>(ex, "session-1", TUITheme::darkTheme());
+    auto transport = std::make_shared<MockTestTransport>();
+    tui->setTransport(transport);
+
+    // 1. 初始接入: 服务端给出默认模型
+    tui->onPeerMessage(agentxx::agent::WireMessage{
+        agentxx::agent::WireModelInfo{
+                                      .currentModel = "default-model",
+                                      .models       = {"default-model", "custom-model"},
+                                      }
+    });
+    XX_TEST_EXPECT_EQ(
+        tui->sharedState().readSnapshot()->cachedModelName,
+        std::string("default-model")
+    );
+
+    // 2. 本地选了模型还没发出去
+    tui->setPendingModel("custom-model");
+    XX_TEST_EXPECT_EQ(
+        tui->sharedState().readSnapshot()->pendingModel,
+        std::string("custom-model")
+    );
+
+    // 3. 另一个 client-io 改了模型: changed=true 的模型信息到达,
+    //    采用服务端当前模型, 待应用选择作废
+    agentxx::agent::WireModelInfo changed;
+    changed.currentModel = "remote-model";
+    changed.models       = {"default-model", "custom-model", "remote-model"};
+    changed.changed      = true;
+    tui->onPeerMessage(agentxx::agent::WireMessage{changed});
+    XX_TEST_EXPECT_EQ(
+        tui->sharedState().readSnapshot()->cachedModelName,
+        std::string("remote-model")
+    );
+    XX_TEST_EXPECT_TRUE(tui->sharedState().readSnapshot()->pendingModel.empty());
+
+    // 4. 普通模型信息 (changed=false) 不覆盖本地选择 (既有保留行为)
+    tui->setPendingModel("custom-model");
+    tui->onPeerMessage(agentxx::agent::WireMessage{
+        agentxx::agent::WireModelInfo{
+                                      .currentModel = "default-model",
+                                      .models       = {"default-model", "custom-model"},
+                                      }
+    });
+    XX_TEST_EXPECT_EQ(
+        tui->sharedState().readSnapshot()->cachedModelName,
+        std::string("custom-model")
+    );
+    XX_TEST_EXPECT_EQ(
+        tui->sharedState().readSnapshot()->pendingModel,
+        std::string("custom-model")
+    );
+
+    transport->close();
+}
+
+/// 多 client-io 同步: 另一个 client-io 切换了服务端会话 -> 同步载荷带新 sessionId,
+/// 本地会话 id 跟随切换, 旧会话的标题与待应用模型选择作废
+void test_tui_sync_follows_server_session_id() {
+    asio::io_context ioc;
+    auto             ex = ioc.get_executor();
+
+    auto tui       = std::make_shared<TestableTuiClientIO>(ex, "session-1", TUITheme::darkTheme());
+    auto transport = std::make_shared<MockTestTransport>();
+    tui->setTransport(transport);
+
+    // 先有模型信息与会话标题 (旧会话状态)
+    tui->onPeerMessage(agentxx::agent::WireMessage{
+        agentxx::agent::WireModelInfo{
+                                      .currentModel = "default-model",
+                                      .models       = {"default-model"},
+                                      }
+    });
+    tui->setPendingModel("default-model");
+    {
+        std::lock_guard<std::mutex> lock(tui->sharedState().mutex());
+        tui->sharedState().mutableState().sessionTitle = "旧会话标题";
+    }
+
+    // 服务端切到了 session-2 (另一端发起的切换): 同步载荷带新 sessionId
+    agentxx::agent::WireSyncPayload payload;
+    payload.sessionId     = "session-2";
+    payload.totalMessages = 1;
+    payload.messages.push_back(
+        agentxx::agent::ViewMessage::makeText(agentxx::agent::ViewMessage::Role::User, "hi")
+    );
+    tui->pushSync(payload);
+
+    XX_TEST_EXPECT_EQ(tui->currentSessionId(), std::string("session-2"));
+    {
+        auto snap = tui->sharedState().readSnapshot();
+        // 历史整体换成新会话的快照
+        XX_TEST_EXPECT_EQ(snap->messages().size(), size_t{1});
+        XX_TEST_EXPECT_EQ(snap->history.sessionId(), std::string("session-2"));
+        // 旧会话的标题与待应用模型选择作废 (新模型随 WireModelInfo changed=true 到达)
+        XX_TEST_EXPECT_TRUE(snap->sessionTitle.empty());
+        XX_TEST_EXPECT_TRUE(snap->pendingModel.empty());
+        // 当前模型名保留到服务端模型信息到达 (不被换成空)
+        XX_TEST_EXPECT_EQ(snap->cachedModelName, std::string("default-model"));
+    }
+
+    // 同一会话的后续同步不触发跟随 (sessionId 与本地一致)
+    agentxx::agent::WireSyncPayload same;
+    same.sessionId = "session-2";
+    tui->pushSync(same);
+    XX_TEST_EXPECT_EQ(tui->currentSessionId(), std::string("session-2"));
+    XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->history.sessionId(), std::string("session-2"));
+
+    // 老服务端 (载荷不带 sessionId): 本地会话 id 保持不变
+    agentxx::agent::WireSyncPayload legacy;
+    tui->pushSync(legacy);
+    XX_TEST_EXPECT_EQ(tui->currentSessionId(), std::string("session-2"));
+
+    transport->close();
+}
+
 // ---------------------------------------------------------------------------
 // 权限状态 (Info 侧边栏授权按钮): wire 同步 + 点击切换
 // ---------------------------------------------------------------------------
@@ -2302,6 +2424,8 @@ TestResult testTuiSettings() {
     test_model_selector_overlay_esc_and_confirm();
     test_tui_model_retention_on_wire_model_info_and_switch_session();
     test_tui_multimodal_capability_survives_session_sync();
+    test_tui_model_change_broadcast_adopted();
+    test_tui_sync_follows_server_session_id();
     test_tui_permission_state_sync_and_toggle();
     test_tui_info_footer_auth_button();
     test_tui_info_footer_update_notice();

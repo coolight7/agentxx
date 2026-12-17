@@ -4508,6 +4508,332 @@ static asio::awaitable<void> test_add_model_config_via_wire() {
 }
 
 // ---------------------------------------------------------------------------
+// 多 client-io 同步: 一个会话端点接入两个 client-io, 状态变更类操作
+// (选模型 / 增删模型 / 切换会话) 由 agent-io 执行后转发给所有 client-io;
+// 每个 client-io 在 hello 里声明的历史尾窗只影响它自己的同步窗口
+// ---------------------------------------------------------------------------
+
+static asio::awaitable<void> test_session_controller_multi_client_sync() {
+    auto ex = co_await asio::this_coro::executor;
+
+    // 增删模型会写 {dataDir}/agentxx-config.yaml: 用临时目录
+    const auto dataDir = tempAddModelDataDir();
+
+    // 最小 BaseAgent (不跑 init): 可用模型 + 模型注册表 (selectModel 要求已注册)
+    auto cfg             = std::make_shared<agentxx::agent::AgentConfig>();
+    cfg->dataDir         = dataDir.string();
+    cfg->model.baseUrl   = "http://127.0.0.1:1";
+    cfg->model.apiKey    = "EMPTY";
+    cfg->model.modelName = "model-a";
+    agentxx::agent::ModelConfig modelA;
+    modelA.name                     = "model-a";
+    modelA.modelName                = "model-a";
+    modelA.baseUrl                  = cfg->model.baseUrl;
+    modelA.apiKey                   = cfg->model.apiKey;
+    agentxx::agent::ModelConfig modelB;
+    modelB.name                     = "model-b";
+    modelB.modelName                = "model-b";
+    modelB.baseUrl                  = cfg->model.baseUrl;
+    modelB.apiKey                   = cfg->model.apiKey;
+    cfg->availableModels["model-a"] = modelA;
+    cfg->availableModels["model-b"] = modelB;
+    auto agent                      = std::make_shared<agentxx::agent::BaseAgent>(cfg);
+    agent->agentContext->modelRegistry
+        = std::make_shared<agentxx::agent::ModelProviderRegistry>();
+    agent->agentContext->modelRegistry->registerModel("model-a", modelA);
+    agent->agentContext->modelRegistry->registerModel("model-b", modelB);
+
+    // 切换目标会话: 预置 3 条展示历史 (两端声明的尾窗不同 -> 收到的条数不同)
+    auto target = agent->agentContext->getSession("target-session");
+    target->appendViewMessage(
+        agentxx::agent::ViewMessage::makeText(agentxx::agent::ViewMessage::Role::User, "m1")
+    );
+    target->appendViewMessage(
+        agentxx::agent::ViewMessage::makeText(agentxx::agent::ViewMessage::Role::User, "m2")
+    );
+    target->appendViewMessage(
+        agentxx::agent::ViewMessage::makeText(agentxx::agent::ViewMessage::Role::User, "m3")
+    );
+
+    SessionServerAgentIO::Config scCfg;
+    scCfg.sessionId = "multi-client-sync-session";
+    auto sc         = std::make_shared<SessionServerAgentIO>(ex, agent, scCfg);
+
+    // 两个 client-io 接入同一个会话端点
+    // 逐项取值而不是结构化绑定: GCC 在 -O3 下会把协程帧里的结构化绑定
+    // (`auto [a, b] = ...`) 误报为 -Wmaybe-uninitialized
+    auto pair1   = agentxx::agent::ChannelAgentIOTransport::makePair(ex, ex);
+    auto client1 = std::shared_ptr<agentxx::agent::AgentIOTransportBase>(std::move(pair1.first));
+    auto server1 = std::shared_ptr<agentxx::agent::AgentIOTransportBase>(std::move(pair1.second));
+    auto pair2   = agentxx::agent::ChannelAgentIOTransport::makePair(ex, ex);
+    auto client2 = std::shared_ptr<agentxx::agent::AgentIOTransportBase>(std::move(pair2.first));
+    auto server2 = std::shared_ptr<agentxx::agent::AgentIOTransportBase>(std::move(pair2.second));
+    sc->attachClient(server1);
+    sc->attachClient(server2);
+    XX_TEST_EXPECT_EQ(sc->clientCount(), size_t{2});
+    asio::co_spawn(
+        ex,
+        keepAliveRun([sc, server1]() -> asio::awaitable<void> {
+            co_await sc->runTransportLoop(server1);
+        }),
+        asio::detached
+    );
+    asio::co_spawn(
+        ex,
+        keepAliveRun([sc, server2]() -> asio::awaitable<void> {
+            co_await sc->runTransportLoop(server2);
+        }),
+        asio::detached
+    );
+
+    // 握手: 客户端 1 要完整同步 (historyTail=0), 客户端 2 只要末尾 1 条 (historyTail=1)
+    agentxx::agent::WireHello hello1{"multi-client-sync-session", "", 0, ""};
+    hello1.historyTail = 0;
+    agentxx::agent::WireHello hello2{"multi-client-sync-session", "", 0, ""};
+    hello2.historyTail = 1;
+    client1->send(agentxx::agent::WireMessage{hello1});
+    client2->send(agentxx::agent::WireMessage{hello2});
+
+    // 握手应答: 每个客户端各自收到 HelloAck, 随后一条上下文统计 (当前会话存在)
+    for (const auto& c : {client1, client2}) {
+        auto ackMsg = co_await c->recv();
+        XX_TEST_EXPECT_TRUE(ackMsg.has_value());
+        if (ackMsg) {
+            XX_TEST_EXPECT_TRUE(std::get_if<agentxx::agent::WireHelloAck>(&*ackMsg) != nullptr);
+        }
+        auto statsMsg = co_await c->recv();
+        XX_TEST_EXPECT_TRUE(statsMsg.has_value());
+        if (statsMsg) {
+            XX_TEST_EXPECT_TRUE(
+                std::get_if<agentxx::agent::WireContextStats>(&*statsMsg) != nullptr
+            );
+        }
+    }
+
+    // ---- 1. 客户端 1 选模型: 应答只回发起方; 模型变更广播给两个 client-io ----
+    client1->send(agentxx::agent::WireMessage{
+        agentxx::agent::WireSelectModel{"multi-client-sync-session", "model-b", 7}
+    });
+    {
+        auto ackMsg = co_await client1->recv();
+        XX_TEST_EXPECT_TRUE(ackMsg.has_value());
+        if (ackMsg) {
+            auto* ack = std::get_if<agentxx::agent::WireAck>(&*ackMsg);
+            XX_TEST_EXPECT_TRUE(ack != nullptr);
+            if (ack) {
+                XX_TEST_EXPECT_TRUE(ack->ok);
+                XX_TEST_EXPECT_EQ(ack->reqId, uint64_t{7});
+                XX_TEST_EXPECT_EQ(
+                    ack->data.value("model", std::string{}),
+                    std::string("model-b")
+                );
+            }
+        }
+        auto infoMsg = co_await client1->recv();
+        XX_TEST_EXPECT_TRUE(infoMsg.has_value());
+        if (infoMsg) {
+            auto* mi = std::get_if<agentxx::agent::WireModelInfo>(&*infoMsg);
+            XX_TEST_EXPECT_TRUE(mi != nullptr);
+            if (mi) {
+                XX_TEST_EXPECT_EQ(mi->currentModel, std::string("model-b"));
+                XX_TEST_EXPECT_TRUE(mi->changed);
+                XX_TEST_EXPECT_EQ(mi->reqId, uint64_t{0});
+            }
+        }
+    }
+    {
+        // 另一端没发请求, 也收到这次模型变更
+        auto infoMsg = co_await client2->recv();
+        XX_TEST_EXPECT_TRUE(infoMsg.has_value());
+        if (infoMsg) {
+            auto* mi = std::get_if<agentxx::agent::WireModelInfo>(&*infoMsg);
+            XX_TEST_EXPECT_TRUE(mi != nullptr);
+            if (mi) {
+                XX_TEST_EXPECT_EQ(mi->currentModel, std::string("model-b"));
+                XX_TEST_EXPECT_TRUE(mi->changed);
+            }
+        }
+    }
+    XX_TEST_EXPECT_EQ(
+        agent->getCurrentModelName("multi-client-sync-session"),
+        std::string("model-b")
+    );
+
+    // ---- 2. 客户端 1 新增模型: 发起方先收结果再收模型信息, 另一端也收到模型信息 ----
+    {
+        agentxx::agent::WireAddModel req;
+        req.sessionId = "multi-client-sync-session";
+        req.name      = "model-added";
+        req.modelType = "openai";
+        req.baseUrl   = "https://api.example.com/v1";
+        req.apiKey    = "sk-wire";
+        req.modelName = "gpt-wire";
+        req.reqId     = 8;
+        client1->send(agentxx::agent::WireMessage{req});
+
+        auto resMsg = co_await client1->recv();
+        XX_TEST_EXPECT_TRUE(resMsg.has_value());
+        if (resMsg) {
+            auto* r = std::get_if<agentxx::agent::WireAddModelResult>(&*resMsg);
+            XX_TEST_EXPECT_TRUE(r != nullptr);
+            if (r) {
+                XX_TEST_EXPECT_TRUE(r->ok);
+                XX_TEST_EXPECT_EQ(r->name, std::string("model-added"));
+                XX_TEST_EXPECT_EQ(r->reqId, uint64_t{8});
+            }
+        }
+        auto infoMsg = co_await client1->recv();
+        XX_TEST_EXPECT_TRUE(infoMsg.has_value());
+        if (infoMsg) {
+            auto* mi = std::get_if<agentxx::agent::WireModelInfo>(&*infoMsg);
+            XX_TEST_EXPECT_TRUE(mi != nullptr);
+            if (mi) {
+                XX_TEST_EXPECT_EQ(mi->currentModel, std::string("model-added"));
+                XX_TEST_EXPECT_TRUE(mi->changed);
+                XX_TEST_EXPECT_EQ(mi->models.size(), size_t{3});
+            }
+        }
+    }
+    {
+        auto infoMsg = co_await client2->recv();
+        XX_TEST_EXPECT_TRUE(infoMsg.has_value());
+        if (infoMsg) {
+            auto* mi = std::get_if<agentxx::agent::WireModelInfo>(&*infoMsg);
+            XX_TEST_EXPECT_TRUE(mi != nullptr);
+            if (mi) {
+                XX_TEST_EXPECT_EQ(mi->currentModel, std::string("model-added"));
+                XX_TEST_EXPECT_TRUE(mi->changed);
+                XX_TEST_EXPECT_EQ(mi->models.size(), size_t{3});
+            }
+        }
+    }
+
+    // ---- 3. 客户端 1 删除模型: 两端都收到更新后的模型信息 ----
+    {
+        agentxx::agent::WireRemoveModel req;
+        req.sessionId = "multi-client-sync-session";
+        req.name      = "model-b";
+        req.reqId     = 9;
+        client1->send(agentxx::agent::WireMessage{req});
+
+        auto resMsg = co_await client1->recv();
+        XX_TEST_EXPECT_TRUE(resMsg.has_value());
+        if (resMsg) {
+            auto* r = std::get_if<agentxx::agent::WireRemoveModelResult>(&*resMsg);
+            XX_TEST_EXPECT_TRUE(r != nullptr);
+            if (r) {
+                XX_TEST_EXPECT_TRUE(r->ok);
+                XX_TEST_EXPECT_EQ(r->name, std::string("model-b"));
+                XX_TEST_EXPECT_EQ(r->reqId, uint64_t{9});
+            }
+        }
+        auto infoMsg = co_await client1->recv();
+        XX_TEST_EXPECT_TRUE(infoMsg.has_value());
+        if (infoMsg) {
+            auto* mi = std::get_if<agentxx::agent::WireModelInfo>(&*infoMsg);
+            XX_TEST_EXPECT_TRUE(mi != nullptr);
+            if (mi) {
+                XX_TEST_EXPECT_EQ(mi->currentModel, std::string("model-added"));
+                XX_TEST_EXPECT_TRUE(mi->changed);
+                XX_TEST_EXPECT_EQ(mi->models.size(), size_t{2});
+            }
+        }
+    }
+    {
+        auto infoMsg = co_await client2->recv();
+        XX_TEST_EXPECT_TRUE(infoMsg.has_value());
+        if (infoMsg) {
+            auto* mi = std::get_if<agentxx::agent::WireModelInfo>(&*infoMsg);
+            XX_TEST_EXPECT_TRUE(mi != nullptr);
+            if (mi) {
+                XX_TEST_EXPECT_EQ(mi->currentModel, std::string("model-added"));
+                XX_TEST_EXPECT_TRUE(mi->changed);
+                XX_TEST_EXPECT_EQ(mi->models.size(), size_t{2});
+            }
+        }
+    }
+
+    // ---- 4. 客户端 2 切换会话: 两端都收到带新会话 id 的 Sync, 各自按自己的尾窗取条数 ----
+    client2->send(agentxx::agent::WireMessage{
+        agentxx::agent::WireSwitchSession{"target-session", 0}
+    });
+    {
+        auto syncMsg = co_await client1->recv();
+        XX_TEST_EXPECT_TRUE(syncMsg.has_value());
+        if (syncMsg) {
+            auto* sp = std::get_if<agentxx::agent::WireSyncPayload>(&*syncMsg);
+            XX_TEST_EXPECT_TRUE(sp != nullptr);
+            if (sp) {
+                XX_TEST_EXPECT_EQ(sp->sessionId, std::string("target-session"));
+                // 客户端 1 声明 historyTail=0: 完整同步 (3 条全给)
+                XX_TEST_EXPECT_EQ(sp->messages.size(), size_t{3});
+                XX_TEST_EXPECT_EQ(sp->fromIndex, uint64_t{0});
+            }
+        }
+        auto infoMsg = co_await client1->recv();
+        XX_TEST_EXPECT_TRUE(infoMsg.has_value());
+        if (infoMsg) {
+            auto* mi = std::get_if<agentxx::agent::WireModelInfo>(&*infoMsg);
+            XX_TEST_EXPECT_TRUE(mi != nullptr);
+            if (mi) {
+                XX_TEST_EXPECT_TRUE(mi->changed);
+            }
+        }
+        auto statsMsg = co_await client1->recv();
+        XX_TEST_EXPECT_TRUE(statsMsg.has_value());
+        if (statsMsg) {
+            XX_TEST_EXPECT_TRUE(
+                std::get_if<agentxx::agent::WireContextStats>(&*statsMsg) != nullptr
+            );
+        }
+    }
+    {
+        auto syncMsg = co_await client2->recv();
+        XX_TEST_EXPECT_TRUE(syncMsg.has_value());
+        if (syncMsg) {
+            auto* sp = std::get_if<agentxx::agent::WireSyncPayload>(&*syncMsg);
+            XX_TEST_EXPECT_TRUE(sp != nullptr);
+            if (sp) {
+                XX_TEST_EXPECT_EQ(sp->sessionId, std::string("target-session"));
+                // 客户端 2 在 hello 里声明过只要末尾 1 条: 按它自己的窗口下发
+                XX_TEST_EXPECT_EQ(sp->messages.size(), size_t{1});
+                XX_TEST_EXPECT_EQ(sp->fromIndex, uint64_t{2});
+            }
+        }
+        auto infoMsg = co_await client2->recv();
+        XX_TEST_EXPECT_TRUE(infoMsg.has_value());
+        if (infoMsg) {
+            auto* mi = std::get_if<agentxx::agent::WireModelInfo>(&*infoMsg);
+            XX_TEST_EXPECT_TRUE(mi != nullptr);
+            if (mi) {
+                XX_TEST_EXPECT_TRUE(mi->changed);
+            }
+        }
+        auto statsMsg = co_await client2->recv();
+        XX_TEST_EXPECT_TRUE(statsMsg.has_value());
+        if (statsMsg) {
+            XX_TEST_EXPECT_TRUE(
+                std::get_if<agentxx::agent::WireContextStats>(&*statsMsg) != nullptr
+            );
+        }
+    }
+    XX_TEST_EXPECT_EQ(std::string{sc->sessionId()}, std::string("target-session"));
+
+    // ---- 5. 断开的连接在下一次广播时被清掉 (不经 onDisconnect) ----
+    client1->close();
+    server1->close();
+    sc->switchSession("multi-client-sync-session");
+    XX_TEST_EXPECT_EQ(sc->clientCount(), size_t{1});
+    XX_TEST_EXPECT_TRUE(sc->hasAliveClient());
+
+    client2->close();
+    sc->stop();
+    std::error_code ec;
+    std::filesystem::remove_all(dataDir, ec);
+    co_return;
+}
+
+// ---------------------------------------------------------------------------
 // 会话 ID 校验: 端点只服务绑定的会话
 // - 请求携带的 sessionId 与绑定会话不一致 → 回 WireError(SessionMismatch), 不处理
 // - 空 sessionId (旧客户端未携带) 按绑定会话处理, 语义与拆分前一致
@@ -5009,6 +5335,9 @@ asio::awaitable<TestResult> run_remote_agent_tests() {
 
     std::cout << "  [remote] add model config via wire..." << std::endl;
     co_await test_add_model_config_via_wire();
+
+    std::cout << "  [remote] session controller multi client sync..." << std::endl;
+    co_await test_session_controller_multi_client_sync();
 
     std::cout << "  [remote] user input attachments..." << std::endl;
     co_await test_remote_user_input_attachments();
