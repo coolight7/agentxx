@@ -45,16 +45,16 @@ const char* permissionModeKey(PermissionMode mode) noexcept {
     return "ask";
 }
 
-const char* pluginSideKey(PluginSide side) noexcept {
-    switch (side) {
-        case PluginSide::Auto:
-            return "auto";
-        case PluginSide::Agent:
-            return "agent";
-        case PluginSide::Client:
-            return "client";
+/// 插件端集合 → 名字数组 (顺序固定 agent, client; 两端都允许时两个名字都列)
+utilxx_base::Json pluginSidesJson(const PluginSides& sides) {
+    utilxx_base::Json out = utilxx_base::Json::array();
+    if (sides.agent) {
+        out.push_back("agent");
     }
-    return "auto";
+    if (sides.client) {
+        out.push_back("client");
+    }
+    return out;
 }
 
 /// 单个模型的快照 (API key 只输出是否已设置, 不输出内容)
@@ -300,7 +300,7 @@ utilxx_base::Json buildConfigSnapshot(const AgentConfig& config) {
         utilxx_base::Json item = utilxx_base::Json::object();
         item["path"]           = pc.path;
         item["enabled"]        = pc.enabled;
-        item["sides"]          = pluginSideKey(pc.sides);
+        item["sides"]          = pluginSidesJson(pc.sides);
         item["config"]         = pc.configPath;
         item["args_keys"]      = utilxx_base::Json::array();
         if (pc.args.is_object()) {
@@ -630,11 +630,17 @@ std::vector<std::string> renderAssemblySnapshot(const utilxx_base::Json& snapsho
             for (const auto& key : p["args_keys"]) {
                 argv.push_back(key.get<std::string>());
             }
+            std::vector<std::string> sides;
+            if (p.contains("sides") && p["sides"].is_array()) {
+                for (const auto& item : p["sides"]) {
+                    sides.push_back(item.get<std::string>());
+                }
+            }
             add(fmt::format(
-                "  - {} [{}] sides={}{}",
+                "  - {} [{}] sides=[{}]{}",
                 p.value("path", std::string{}),
                 p.value("enabled", false) ? "enabled" : "disabled",
-                p.value("sides", std::string{}),
+                fmt::join(sides, ","),
                 argv.empty() ? std::string{} : fmt::format(" args=[{}]", fmt::join(argv, ", "))
             ));
         }

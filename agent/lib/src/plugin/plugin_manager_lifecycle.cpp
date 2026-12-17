@@ -1320,7 +1320,13 @@ asio::awaitable<void>
         if (!pc.enabled) {
             continue;
         }
-        if (pc.sides == agentxx::agent::PluginSide::Client) {
+        // 配置 `sides` 不含 agent 端: 本管理器只支持 agent 端, 交集为空 → 不加载
+        // (生效端 = 当前主程序支持的端 ∩ 插件清单声明的端 ∩ 配置声明的端)
+        if (!pc.sides.agent) {
+            XX_LOGI(
+                "Plugin `{}` skipped on agent side: config `sides` does not include agent",
+                pc.path
+            );
             continue;
         }
         SortItem it;

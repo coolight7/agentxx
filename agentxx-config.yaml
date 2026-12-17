@@ -367,6 +367,9 @@ memory:
 #         直接经内置注册表加载; 如 `builtin://agentxx_filesystem`);
 #         也可简写 `name: <name>` 等价于 `path: builtin://<name>` (仅内置)
 # - enabled: 是否启用 (默认 true; false 跳过加载)
+# - sides:  插件运行端列表 (取值 agent / client, 不区分大小写; 如 `sides: [agent]` 只在 agent 端挂载);
+#           不写 = 未声明, 两端都允许 (挂载所有端)。生效的端 = 当前主程序支持的端 ∩
+#           插件清单 plugin.yaml 声明的端 ∩ 这里声明的端。写成标量记警告并忽略
 # - args:    插件参数 json (整体传递给插件, 主程序不解析其字段语义;
 #            参数含义由插件自行定义)
 # - config:  插件配置文件所在目录或文件路径 (可指向文件或目录;

@@ -377,7 +377,7 @@ heap block, released with `agentxx_ffi_free(payload)` after reading the body
   "skills": ["..."],                  // skill directories
   "memoryFiles": ["..."],             // context files
   "mcpServers": {"ns": {"url": "...", "timeoutSec": 120}},
-  "plugins": [{"path":"...", "enabled":true, "sides":"agent|client|auto", "args":{}}],
+  "plugins": [{"path":"...", "enabled":true, "sides":["agent","client"], "args":{}}],
   "clientPlugins": false,            // let this library load client plugins and drive the UI
   "clientUi": {                       // client UI capabilities (immutable after load)
     "kind": "gui",                   // tui / gui
@@ -880,8 +880,11 @@ result is not possible** — all waiting happens in the host's own event loop.
   paths; when unset it falls back to the process `cwd`. Session-level worktree binding
   (`Session::WorktreeBinding`) and the multi-source fallback of
   `AgentContext::getSessionWorkDir` apply to FFI handles too
-- **Plugin sides**: `plugins[].sides` is `auto` (default, decided by the presence of the
-  `agentxx_client_plugin_create` export) / `agent` / `client` (FFI is usually `agent`)
+- **Plugin sides**: `plugins[].sides` is a list (`["agent"]` / `["client"]` /
+  `["agent", "client"]`); leaving it out means undeclared, so both sides are allowed. Only
+  the listed sides are mounted; the effective sides are the intersection of what the current
+  host supports, what the plugin manifest declares and what this config declares (the agent
+  side of an FFI runtime is usually `agent`)
 - **Call table**: `CallRegistry` keeps `reqId → (op, deadline)`; timeouts use **one shared
   `steady_timer`** plus an index sorted by deadline (not one timer per call), and `settle`
   uses a CAS so exactly one reply is produced (whoever arrives first wins)

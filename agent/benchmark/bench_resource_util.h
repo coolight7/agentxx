@@ -1064,7 +1064,6 @@ inline std::vector<agent::PluginConfig> bench5PluginConfigs() {
         agent::PluginConfig pc;
         pc.path    = resolveBenchPluginDir(name);
         pc.enabled = true;
-        pc.sides   = agent::PluginSide::Auto;
         out.push_back(std::move(pc));
     }
     return out;

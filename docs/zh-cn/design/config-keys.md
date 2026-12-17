@@ -75,7 +75,7 @@
 | `plugin.list[].path` | 两侧 | string (必填; 支持 builtin://<名字>) | 无 (缺 path/name 的条目被跳过) |
 | `plugin.list[].name` | 两侧 | string (内置插件简写, 等价 builtin://<name>) | 空 (缺 path 时按内置名补齐) |
 | `plugin.list[].enabled` | 两侧 | bool | true |
-| `plugin.list[].sides` | 两侧 | enum (auto | agent | client) | auto |
+| `plugin.list[].sides` | 两侧 | list<string> (agent | client; 只挂列出的端, 不写 = 两端都挂载) | 空 (两端都挂载) |
 | `plugin.list[].args` | 两侧 | map<string, any> (原样传给插件, 标量递归展开 ${VAR}) | 空 |
 | `plugin.list[].config` | 两侧 | string (插件配置文件/目录; 支持 ~ 与 ${VAR}) | 空 |
 | `plugin.mount.policy` | 服务端 | string (all/none/listed; 默认 all) | all |
@@ -528,7 +528,7 @@ plugin:
 plugin:
   list:
     - path: "builtin://agentxx_filesystem"
-      sides: agent
+      sides: [agent]
 ```
 
 ### `plugin.list[].args`

@@ -378,9 +378,9 @@
     {
       "path": "plugin.list[].sides",
       "owner": "both",
-      "type": "enum (auto | agent | client)",
-      "default": "auto",
-      "sample": "plugin:\n  list:\n    - path: \"builtin://agentxx_filesystem\"\n      sides: agent"
+      "type": "list<string> (agent | client; 只挂列出的端, 不写 = 两端都挂载)",
+      "default": "空 (两端都挂载)",
+      "sample": "plugin:\n  list:\n    - path: \"builtin://agentxx_filesystem\"\n      sides: [agent]"
     },
     {
       "path": "plugin.list[].args",

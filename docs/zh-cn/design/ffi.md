@@ -349,7 +349,7 @@ payload 均为 `AgentxxString*` JSON, **归回调所有**: 结构体与正文是
   "skills": ["..."],                  // 技能目录列表
   "memoryFiles": ["..."],             // 上下文文件列表
   "mcpServers": {"ns": {"url": "...", "timeoutSec": 120}},
-  "plugins": [{"path":"...", "enabled":true, "sides":"agent|client|auto", "args":{}}],
+  "plugins": [{"path":"...", "enabled":true, "sides":["agent","client"], "args":{}}],
   "clientPlugins": false,            // 是否让本库加载客户端插件并驱动界面 (缺省 false)
   "clientUi": {                       // 客户端界面能力 (加载后不可变)
     "kind": "gui",                   // tui / gui
@@ -805,9 +805,10 @@ await client.dispose();                                // destroy + 释放回调
 - **工作目录回退**: `config_json.workDir` 支持 `~`/`${VAR}` 展开与相对路径;
   未配置时回退进程 `cwd`; 会话级 worktree 绑定 (`Session::WorktreeBinding`) 与
   `AgentContext::getSessionWorkDir` 的多源回退对 FFI 句柄同样生效
-- **权限 sides**: `plugins[].sides` 取值 `auto` (默认, 按导出符号
-  `agentxx_client_plugin_create` 自动决定) / `agent` / `client`
-  (FFI 场景通常为 agent)
+- **插件端 sides**: `plugins[].sides` 是列表 (`["agent"]` / `["client"]` /
+  `["agent", "client"]`)，不写 = 未声明，两端都允许；只挂列出的那一端，
+  生效端 = 当前主程序支持的端 ∩ 插件清单声明的端 ∩ 本配置声明的端
+  (FFI 场景的 agent 端通常是 agent)
 - **调用表**: `CallRegistry` 记 `reqId → (op, 到期时刻)`; 超时靠**一个共享
   `steady_timer`** + 按到期时刻排序的索引 (不是每调用一条定时器);
   `settle` 用 CAS 保证"恰好一条应答", 谁先到谁赢

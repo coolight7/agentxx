@@ -455,6 +455,54 @@ void test_plugins_env_expand() {
     }
 }
 
+void test_plugins_sides_list() {
+    // 配置 `sides` 是列表 (agent / client): 只挂列出的那一端;
+    // 不写 = 未声明, 两端都允许。写成标量或写了不认识的取值: 忽略 (按未声明处理)
+    auto cfg = loadYaml(R"(plugin:
+  list:
+    - path: "/opt/p/none.so"
+    - path: "/opt/p/agent.so"
+      sides: [agent]
+    - path: "/opt/p/client.so"
+      sides: [client]
+    - path: "/opt/p/both.so"
+      sides: [Agent, CLIENT]
+    - path: "/opt/p/mixed.so"
+      sides: [agent, server]
+    - path: "/opt/p/unknown.so"
+      sides: [both]
+    - path: "/opt/p/scalar.so"
+      sides: agent
+)");
+    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{7});
+    if (cfg.plugins.size() == 7) {
+        // 不写 sides: 两端都允许
+        XX_TEST_EXPECT_TRUE(cfg.plugins[0].sides.all());
+        XX_TEST_EXPECT_TRUE(cfg.plugins[0].sides.agent);
+        XX_TEST_EXPECT_TRUE(cfg.plugins[0].sides.client);
+
+        // [agent]: 只 agent 端
+        XX_TEST_EXPECT_TRUE(cfg.plugins[1].sides.agentOnly());
+        XX_TEST_EXPECT_FALSE(cfg.plugins[1].sides.client);
+
+        // [client]: 只 client 端
+        XX_TEST_EXPECT_TRUE(cfg.plugins[2].sides.clientOnly());
+        XX_TEST_EXPECT_FALSE(cfg.plugins[2].sides.agent);
+
+        // 取值不区分大小写
+        XX_TEST_EXPECT_TRUE(cfg.plugins[3].sides.all());
+
+        // 认不出的值忽略, 认出的照样生效
+        XX_TEST_EXPECT_TRUE(cfg.plugins[4].sides.agentOnly());
+
+        // 一项都没认出 (没有 auto / both 这种写法): 按未声明处理
+        XX_TEST_EXPECT_TRUE(cfg.plugins[5].sides.all());
+
+        // 写成标量被忽略: 按未声明处理
+        XX_TEST_EXPECT_TRUE(cfg.plugins[6].sides.all());
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 模型连接池配置 (yaml `models[].max_concurrent_connections`, 默认 5)
 // ---------------------------------------------------------------------------
@@ -2640,6 +2688,7 @@ TestResult testConfigLoader() {
     test_plugins_parse_basic();
     test_plugins_missing_path_skipped();
     test_plugins_env_expand();
+    test_plugins_sides_list();
     test_model_max_concurrent_connections();
     test_model_request_reasoning_summary();
     test_model_multimodal_input();

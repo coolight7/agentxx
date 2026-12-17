@@ -321,9 +321,16 @@ AGENTXX_AGENT_PLUGIN_EXPORT(
    | Client plugin | `[client]` | `agentxx_client_plugin_*` | client side only; extends the TUI/CLI interface (status items, panels, Info sections and tool rows are slot content; plus commands and tool decors) |
    | Dual-sided plugin | `[agent, client]` | both sets | one instance per side; in a single process (tui local mode) these are two independent instances |
 
-   - **Loading rule**: the config entry `plugin.list[].sides` decides whether this side wants
-     the plugin (`auto` by default); when the manifest's `sides` does not include this side, the
-     loader skips the plugin without opening the library. Both conditions must hold.
+   - **Loading rule (effective sides = the intersection of three sets)**: whether a plugin
+     is mounted on a side is decided by the intersection of what the current host supports
+     (an agent host serves the agent side, a client host the client side), what the manifest's
+     `sides` declares (the exported entry symbols when the manifest does not say), and what
+     the config declares. The config `plugin.list[].sides` (same meaning as `plugins[].sides`
+     in the FFI `config_json`) is a list too: `[agent]` / `[client]` / `[agent, client]` mounts
+     only the listed sides; leaving it out means undeclared, i.e. both sides are allowed
+     (mount on every side). A scalar or an unknown value logs a warning and is ignored. When
+     the config or the manifest does not include this side, this side skips the plugin without
+     opening the library.
    - **Dual-sided plugins**: one shared library carries two entry sets, each side owns its own
      context and does its own registration — the agent side registers tools, permissions,
      prompts, points, subscriptions and capabilities in the agent entry (`start` / `mount`),

@@ -117,8 +117,10 @@ the **client** that only renders the UI. There is one rule:
 | both | `plugin.list` (with `sides` / `args` / `config`) | The same list; each process loads the entries its `sides` allow |
 
 The plugin's own `plugin.yaml` also carries a `sides` list (see [plugins.md](plugins.md) §7): it
-lists the sides the plugin itself serves. The config `sides` can only narrow the set; it cannot
-load a plugin on a side the manifest does not list.
+lists the sides the plugin itself serves. The config `plugin.list[].sides` is a list too (left
+out = both sides are allowed), and the effective sides are the intersection of what the current
+host supports, what the manifest declares and what the config declares: the config `sides` can
+only narrow the set; it cannot load a plugin on a side the manifest does not list.
 
 `.env` and `${VAR}` are expanded by each process from **its own** file (built-in variables
 `AGENTXX_WORK_DIR` / `AGENTXX_EXEC_DIR` are also computed per process), so the same key may resolve to

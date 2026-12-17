@@ -616,7 +616,7 @@ plugin:
   list:
     - path: "./plugins/agentxx_codegraph"  # Path to plugin shared library or directory (with plugin.yaml)
       enabled: true                        # Default true
-      sides: auto                          # auto|agent|client (for dual-sided plugins; auto detects via exports)
+      sides: [agent, client]              # Served-side list (agent / client; omitted = both sides; only listed sides are mounted)
       config: ""                           # Optional plugin configuration file or directory (supports ~ and ${VAR};
                                            # resolved to an absolute path and passed to the plugin via
                                            # get_plugin_config_path)

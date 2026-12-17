@@ -1718,8 +1718,7 @@ throw new Error("top-level rollback probe");
     }
 
     // ---- 29. A7 + C2: sides 过滤 + args 随配置直接传递 ----
-    // - sides=client 的配置项不在 agent 侧加载 (原实现漏过滤, agent 侧会
-    //   误加载纯 client 插件)
+    // - 配置只写 client (`sides: [client]`) 的条目不在 agent 侧加载
     // - args 经 loadConfiguredPlugins 直接传入实例 (原实现事后按路径推导名
     //   回查, manifest name 与目录名不一致时静默丢失)
     {
@@ -1731,14 +1730,14 @@ throw new Error("top-level rollback probe");
                {"custom_key", "custom_value"}
         };
 
-        // sides=client: agent 侧跳过
-        pc.sides = agentxx::agent::PluginSide::Client;
+        // 配置只写 client: agent 侧跳过 (配置声明的端不含 agent)
+        pc.sides = agentxx::agent::PluginSides{.agent = false, .client = true};
         cfgs.push_back(pc);
         co_await ctx->pluginManager->loadConfiguredPlugins(cfgs);
         XX_TEST_EXPECT_TRUE(ctx->pluginManager->find("example_plugin") == nullptr);
 
-        // sides=auto: 正常加载, args 随配置传入实例
-        pc.sides = agentxx::agent::PluginSide::Auto;
+        // 未声明 (默认: 两端都允许): 正常加载, args 随配置传入实例
+        pc.sides = agentxx::agent::PluginSides{};
         cfgs.clear();
         cfgs.push_back(pc);
         co_await ctx->pluginManager->loadConfiguredPlugins(cfgs);

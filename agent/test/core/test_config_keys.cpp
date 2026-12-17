@@ -170,17 +170,19 @@ KeyProbe pluginProbe(std::string_view path, F&& get) {
     };
 }
 
-/// 插件运行侧文本
-std::string pluginSideText(agentxx::agent::PluginSide side) {
-    switch (side) {
-        case agentxx::agent::PluginSide::Agent:
-            return "agent";
-        case agentxx::agent::PluginSide::Client:
-            return "client";
-        case agentxx::agent::PluginSide::Auto:
-        default:
-            return "auto";
+/// 插件运行端集合的文本 (列表形式: `agent` / `client`; 两端都允许时为空串)
+std::string pluginSidesText(const agentxx::agent::PluginSides& sides) {
+    std::string out;
+    if (sides.agent) {
+        out += "agent";
     }
+    if (sides.client) {
+        if (!out.empty()) {
+            out += ',';
+        }
+        out += "client";
+    }
+    return out;
 }
 
 /// MCP 超时 (毫秒)
@@ -953,17 +955,17 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
     );
     out.push_back(
         {"plugin.list[].sides",
-         "enum (auto | agent | client)",
-         "auto",
-         "plugin:\n  list:\n    - path: \"builtin://agentxx_filesystem\"\n      sides: agent\n",
+         "list<string> (agent | client; 只挂列出的端, 不写 = 两端都挂载)",
+         "空 (两端都挂载)",
+         "plugin:\n  list:\n    - path: \"builtin://agentxx_filesystem\"\n      sides: [agent]\n",
          kMinimalPluginYaml,
          false,
-         "auto",
+         "agent,client",
          "agent",
          pluginProbe(
              "builtin://agentxx_filesystem",
              [](const agentxx::agent::PluginConfig& p) {
-                 return pluginSideText(p.sides);
+                 return pluginSidesText(p.sides);
              }
          )}
     );

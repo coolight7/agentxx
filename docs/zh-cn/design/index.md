@@ -1032,7 +1032,7 @@ plugin:
   list:
     - path: "./plugins/agentxx_codegraph"  # 插件动态库路径 或 插件目录 (含 plugin.yaml 时按清单分派)
       enabled: true                        # 默认 true
-      sides: auto                          # auto|agent|client (双端插件用; 默认 auto 按导出符号自动决定)
+      sides: [agent, client]              # 运行端列表 (agent / client, 不写 = 两端都挂载; 只挂列出的端)
       config: ""                           # 插件配置文件路径或目录 (可选; 支持 ~ 与 ${VAR}, 相对路径按工作目录解析;
                                            # 主程序规范化为绝对路径后经 get_plugin_config_path 原样转给插件)
       args:                                # 插件参数 (主程序原样保存并整体传递, 字段语义由插件定义)

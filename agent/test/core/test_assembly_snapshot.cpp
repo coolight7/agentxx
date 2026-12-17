@@ -100,7 +100,9 @@ std::shared_ptr<agentxx::agent::AgentConfig> makeRichConfig() {
     agentxx::agent::PluginConfig pc;
     pc.path              = "builtin://agentxx_filesystem";
     pc.enabled           = true;
-    pc.sides             = agentxx::agent::PluginSide::Agent;
+    // 配置只写 agent 端 (覆盖快照里的 `sides` 数组输出)
+    pc.sides.agent       = true;
+    pc.sides.client      = false;
     pc.args              = utilxx_base::Json::object();
     pc.args["loadPaths"] = "/tmp/agentxx-work";
     cfg->plugins.push_back(std::move(pc));
@@ -187,8 +189,9 @@ TestResult testAssemblySnapshotConfig() {
         snapshot["plugin_declarations"][0].value("path", std::string{}),
         std::string{"builtin://agentxx_filesystem"}
     );
+    XX_TEST_EXPECT_EQ(snapshot["plugin_declarations"][0]["sides"].size(), size_t{1});
     XX_TEST_EXPECT_EQ(
-        snapshot["plugin_declarations"][0].value("sides", std::string{}),
+        snapshot["plugin_declarations"][0]["sides"][0].get<std::string>(),
         std::string{"agent"}
     );
     // 插件参数只输出键名 (参数可能含凭据)

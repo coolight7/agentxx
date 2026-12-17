@@ -192,15 +192,66 @@ struct McpServerConfig {
     }
 };
 
-/// 插件运行侧 (yaml `plugins` 条目 sides)
-/// - auto: 按导出符号自动决定 (client 侧: 有 agentxx_client_plugin_create 才加载)
-/// - agent: 仅 agent 侧加载 (client 侧跳过)
-/// - client: 仅 client 侧加载 (agent 侧跳过)
-enum class PluginSide : uint8_t {
-    Auto = 0,
-    Agent,
-    Client,
+/// 插件运行端集合 (配置 `plugin.list[].sides`、FFI / 创建配置的 `sides`)
+///
+/// 写成一个列表 (取值 `agent` / `client`, 不区分大小写), 只挂列出的那一端;
+/// 不写 = 未声明, 两端都允许 (挂载所有端)。
+///
+/// 生效的端 = 当前主程序支持的端 ∩ 插件清单声明的端 ∩ 这里声明的端:
+/// - 当前主程序支持的端: agent 插件管理器只管 agent 端, client 插件管理器只管 client 端;
+/// - 插件支持的端: 看 `plugin.yaml` 的 `sides` (清单不写时按导出的入口符号判断);
+/// - 配置声明的端: 本类型。两个允许位默认都是 true, 只有排除某一端才会缩小范围。
+struct PluginSides {
+    bool agent  = true; ///< 允许在 agent 侧挂载
+    bool client = true; ///< 允许在 client 侧挂载
+
+    /// 两端都允许 (未声明时的取值)
+    bool all() const {
+        return agent && client;
+    }
+
+    /// 只允许 agent 端
+    bool agentOnly() const {
+        return agent && !client;
+    }
+
+    /// 只允许 client 端
+    bool clientOnly() const {
+        return client && !agent;
+    }
 };
+
+/// 解释配置的 `sides` 列表 (取值 `agent` / `client`, 不区分大小写)
+///
+/// - 列出的端置位; 认不出的取值收集到 `unknown`, 由调用方记一条警告;
+/// - 一项都没认出来 (或列表为空): 两端都允许 (按未声明处理)
+///
+/// - `names`: 配置里写的取值列表
+/// - `unknown`: 可空; 不为空时清空后填入认不出的取值
+inline PluginSides
+    parsePluginSides(const std::vector<std::string>& names, std::vector<std::string>* unknown = nullptr) {
+    if (unknown != nullptr) {
+        unknown->clear();
+    }
+    PluginSides out;
+    bool        agent  = false;
+    bool        client = false;
+    for (const auto& raw : names) {
+        if (utilxx_base::isIgnoreCaseEqual(raw, "agent")) {
+            agent = true;
+        } else if (utilxx_base::isIgnoreCaseEqual(raw, "client")) {
+            client = true;
+        } else if (unknown != nullptr) {
+            unknown->push_back(raw);
+        }
+    }
+    // 一项都没认出: 未声明 (两端都允许), 不缩小范围
+    if (agent || client) {
+        out.agent  = agent;
+        out.client = client;
+    }
+    return out;
+}
 
 /// 插件挂载策略 (每个 agent 一份; yaml `plugin.mount`)
 /// - all: 把主程序已加载的插件全部挂到本 agent (默认, 与旧行为一致)
@@ -224,8 +275,8 @@ struct PluginConfig {
     /// 是否启用 (默认 true)
     bool enabled = true;
 
-    /// 插件运行侧 (默认 auto = 按导出符号自动决定)
-    PluginSide sides = PluginSide::Auto;
+    /// 插件运行端集合 (默认两端都允许 = 未声明; 见 [PluginSides])
+    PluginSides sides;
 
     /// 插件参数 (yaml `args`; 主程序原样保存并整体传递给插件,
     /// 不解析具体字段 —— 参数语义由插件自行定义)

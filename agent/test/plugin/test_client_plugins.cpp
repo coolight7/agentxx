@@ -1871,9 +1871,9 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
     }
 
     // ---- 9. loadConfiguredClientPlugins: sides 过滤 + args 传递 (client 侧对称) ----
-    // - sides=Agent 的配置项在 client 侧跳过 (属于 agent 侧)
-    // - sides=Auto: 加载 + args 随配置直接传入实例 (get_plugin_args 可读)
-    // - Auto 无 client 入口的纯 agent 插件静默跳过 (允许缺失, 不报错)
+    // - 配置只写 agent (`sides: [agent]`) 的条目在 client 侧跳过
+    // - 未声明 (两边都允许): 加载 + args 随配置直接传入实例 (get_plugin_args 可读)
+    // - 未声明的纯 agent 插件没有 client 入口时静默跳过 (允许缺失, 不报错)
     {
         std::vector<agentxx::agent::PluginConfig> cfgs;
         agentxx::agent::PluginConfig              pc;
@@ -1883,14 +1883,14 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
                {"client_key", "client_val"}
         };
 
-        // 9.1 sides=Agent: client 侧跳过
-        pc.sides = agentxx::agent::PluginSide::Agent;
+        // 9.1 配置只写 agent: client 侧跳过 (配置声明的端不含 client)
+        pc.sides = agentxx::agent::PluginSides{.agent = true, .client = false};
         cfgs.push_back(pc);
         co_await mgr->loadConfiguredClientPlugins(cfgs);
         XX_TEST_EXPECT_TRUE(mgr->find("example_plugin") == nullptr);
 
-        // 9.2 sides=Auto: 加载 + args 传递
-        pc.sides = agentxx::agent::PluginSide::Auto;
+        // 9.2 未声明 (默认: 两端都允许): 加载 + args 传递
+        pc.sides = agentxx::agent::PluginSides{};
         cfgs.clear();
         cfgs.push_back(pc);
         co_await mgr->loadConfiguredClientPlugins(cfgs);
@@ -1922,14 +1922,25 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
             XX_TEST_EXPECT_TRUE(mgr->find("example_plugin") == nullptr);
         }
 
-        // 9.3 sides=Client: 加载 (显式要求 client 入口, 缺失时须报错)
-        pc.sides = agentxx::agent::PluginSide::Client;
+        // 9.3 配置只写 client: 加载 (显式要求 client 入口, 缺失时须报错)
+        pc.sides = agentxx::agent::PluginSides{.agent = false, .client = true};
         cfgs.clear();
         cfgs.push_back(pc);
         co_await mgr->loadConfiguredClientPlugins(cfgs);
         auto instCfg2 = mgr->find("example_plugin");
         XX_TEST_EXPECT_TRUE(instCfg2 != nullptr);
         if (instCfg2) {
+            co_await mgr->unloadAsync("example_plugin");
+        }
+
+        // 9.4 两端都写: 与未声明同义, 照常加载
+        pc.sides = agentxx::agent::PluginSides{.agent = true, .client = true};
+        cfgs.clear();
+        cfgs.push_back(pc);
+        co_await mgr->loadConfiguredClientPlugins(cfgs);
+        auto instCfg3 = mgr->find("example_plugin");
+        XX_TEST_EXPECT_TRUE(instCfg3 != nullptr);
+        if (instCfg3) {
             co_await mgr->unloadAsync("example_plugin");
         }
     }

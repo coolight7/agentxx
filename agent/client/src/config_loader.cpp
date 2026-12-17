@@ -1061,7 +1061,7 @@ static YamlAppConfig parseYamlConfigNode(
     //   直接经内置注册表加载; 如 `builtin://agentxx_filesystem`);
     //   兼容 `name` 字段简写: `{name: foo}` 等价于 `{path:
     //   "builtin://foo"}` (仅当 path 缺省且 name 对应内置插件时)
-    // - enabled: 默认 true; sides: 运行侧 (auto/agent/client, 默认 auto)
+    // - enabled: 默认 true; sides: 运行端列表 (agent / client; 不写 = 两端都挂载)
     // - args: 插件参数 (整体传递给插件, 主程序不解析)
     // - config: 插件配置文件所在目录或文件路径 (可指向文件/目录;
     //   支持 `~`/`${VAR}`/相对路径, 由加载侧解析为绝对路径后原样转给插件)
@@ -1096,26 +1096,41 @@ static YamlAppConfig parseYamlConfigNode(
                 );
                 pc.enabled = val == "true";
             }
-            // sides: 插件运行侧 (auto/agent/client; 忽略大小写, 非法值警告回退 auto)
-            // - auto:   按导出符号自动决定 (client 侧: 有 agentxx_client_plugin_create 才加载)
-            // - agent:  仅 agent 侧加载 (client 侧跳过)
-            // - client: 仅 client 侧加载 (agent 侧跳过)
+            // sides: 插件运行端集合 (列表; 取值 agent / client, 不区分大小写)
+            // - 只挂列出的那一端; 不写 = 未声明, 两端都允许 (挂载所有端)
+            // - 生效端 = 当前主程序支持的端 ∩ 插件清单声明的端 ∩ 本配置声明的端
+            // - 写成标量或写了不认识的取值: 记警告并忽略 (按未声明处理)
             if (node["sides"]) {
-                auto val = resolveEnvVars(
-                    node["sides"].as<std::string>("auto"),
-                    dotEnvVars,
-                    overrideEnvVars
-                );
-                if (utilxx_base::isIgnoreCaseEqual(val, "agent")) {
-                    pc.sides = agent::PluginSide::Agent;
-                } else if (utilxx_base::isIgnoreCaseEqual(val, "client")) {
-                    pc.sides = agent::PluginSide::Client;
-                } else if (!utilxx_base::isIgnoreCaseEqual(val, "auto") && !utilxx_base::isIgnoreCaseEqual(val, "both")) {
+                if (!node["sides"].IsSequence()) {
                     XX_LOGW(
-                        R"_([Config] Warning: plugin `{}` invalid sides `{}`, fallback to auto)_",
-                        pc.path,
-                        val
+                        R"_([Config] Warning: plugin `{}` `sides` must be a list of `agent` / `client` (e.g. `sides: [agent]`), ignored; mount all sides)_",
+                        pc.path
                     );
+                } else {
+                    std::vector<std::string> names;
+                    for (const auto& item : node["sides"]) {
+                        if (!item.IsScalar()) {
+                            XX_LOGW(
+                                R"_([Config] Warning: plugin `{}` `sides` item must be `agent` or `client`, ignored)_",
+                                pc.path
+                            );
+                            continue;
+                        }
+                        names.push_back(resolveEnvVars(
+                            item.as<std::string>(""),
+                            dotEnvVars,
+                            overrideEnvVars
+                        ));
+                    }
+                    std::vector<std::string> unknown;
+                    pc.sides = agent::parsePluginSides(names, &unknown);
+                    for (const auto& bad : unknown) {
+                        XX_LOGW(
+                            R"_([Config] Warning: plugin `{}` invalid sides value `{}` (expected agent / client), ignored)_",
+                            pc.path,
+                            bad
+                        );
+                    }
                 }
             }
             if (node["args"]) {

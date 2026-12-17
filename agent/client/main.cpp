@@ -336,7 +336,7 @@ static std::string extractTokenFromUrl(std::string& url) {
 
 /// 应用运行侧共享的插件列表 (yaml `plugin.list`)
 /// - **两侧都用**: 同一个文件里写全部插件, 由条目的 `sides` 决定哪个进程去加载
-///   (`agent` = 服务端, `client` = 界面端, `auto` = 有对应入口就加载)
+///   (列表: `[agent]` = 只在服务端, `[client]` = 只在界面端; 不写 = 两端都加载)
 /// - 本函数只做路径规范化, 不判断运行侧 (过滤发生在两个插件管理器里)
 static void applyPluginListConfig(
     std::shared_ptr<agentxx::agent::AgentConfig>&            config,

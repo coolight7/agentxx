@@ -88,7 +88,6 @@ PluginsLoadPlan prepare5Plugins() {
         agent::PluginConfig pc;
         pc.path    = dir;
         pc.enabled = true;
-        pc.sides   = agent::PluginSide::Auto;
         plan.agentConfigs.push_back(pc);
         if (dir.rfind("builtin://", 0) != 0 || std::filesystem::exists(dir)) {
             ++plan.foundCount;
@@ -1194,7 +1193,7 @@ void benchResourceFfi() {
         neograph::json p;
         p["path"]    = resolveBenchPluginDir(name);
         p["enabled"] = true;
-        p["sides"]   = "auto";
+        p["sides"]   = neograph::json::array({"agent", "client"});
         pluginsArr.push_back(p);
     }
     cfgJson["plugins"] = pluginsArr;

@@ -53,16 +53,6 @@ agentxx::agent::PermissionMode permissionModeFromString(const std::string& s) {
     return agentxx::agent::PermissionMode::Ask;
 }
 
-agentxx::agent::PluginSide pluginSideFromString(const std::string& s) {
-    if (s == "agent") {
-        return agentxx::agent::PluginSide::Agent;
-    }
-    if (s == "client") {
-        return agentxx::agent::PluginSide::Client;
-    }
-    return agentxx::agent::PluginSide::Auto;
-}
-
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -236,6 +226,8 @@ bool FfiAgentRuntime::buildConfigs(
         }
 
         // 插件: [{"path","enabled","sides","args"}]
+        // - `sides`: 列表 (取值 agent / client); 不写 = 未声明, 两端都允许
+        // - 生效端 = 当前主程序支持的端 ∩ 插件清单声明的端 ∩ 本配置声明的端
         if (cfgJ.contains("plugins") && cfgJ["plugins"].is_array()) {
             for (const auto& item : cfgJ["plugins"]) {
                 if (!item.is_object()) {
@@ -244,7 +236,39 @@ bool FfiAgentRuntime::buildConfigs(
                 agentxx::agent::PluginConfig pc;
                 pc.path    = item.value("path", "");
                 pc.enabled = item.value("enabled", true);
-                pc.sides   = pluginSideFromString(item.value("sides", "auto"));
+                if (item.contains("sides")) {
+                    const auto& sidesNode = item["sides"];
+                    if (!sidesNode.is_array()) {
+                        XX_LOGW(
+                            "[ffi] config_json `plugins[].sides` of `{}` must be an array of "
+                            "`agent` / `client` (e.g. [\"agent\"]), ignored; mount all sides",
+                            pc.path
+                        );
+                    } else {
+                        std::vector<std::string> names;
+                        for (const auto& v : sidesNode) {
+                            if (v.is_string()) {
+                                names.push_back(v.get<std::string>());
+                            } else {
+                                XX_LOGW(
+                                    "[ffi] config_json `plugins[].sides` item of `{}` must be "
+                                    "`agent` or `client`, ignored",
+                                    pc.path
+                                );
+                            }
+                        }
+                        std::vector<std::string> unknown;
+                        pc.sides = agent::parsePluginSides(names, &unknown);
+                        for (const auto& bad : unknown) {
+                            XX_LOGW(
+                                "[ffi] config_json `plugins[].sides` of `{}` has unknown value "
+                                "`{}` (expected agent / client), ignored",
+                                pc.path,
+                                bad
+                            );
+                        }
+                    }
+                }
                 if (item.contains("args")) {
                     pc.args = item["args"];
                 }

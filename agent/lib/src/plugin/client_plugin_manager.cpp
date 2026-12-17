@@ -904,13 +904,15 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
 asio::awaitable<void>
     ClientPluginManager::loadConfiguredClientPlugins(const std::vector<PluginConfig>& plugins) {
     // 预解析各配置项 sides 过滤 + 依赖 (目录插件读 plugin.yaml depends)
-    // - sides == Agent: 跳过 (属于 agent 侧); enabled == false: 跳过
+    // - 配置 `sides` 不含 client 端 → 跳过 (属于 agent 端); enabled == false: 跳过
+    // - 生效端 = 当前主程序支持的端 (client) ∩ 插件清单声明的端 ∩ 配置声明的端
     // - cfg 指针指向入参 vector 元素, 生命周期覆盖本函数
     struct Item {
         std::string              path;
         std::string              name; ///< 空 = 无法推导 (不影响排序)
         std::vector<std::string> depends;
-        bool allowMissingEntry  = false; ///< sides==Auto: 无 client 入口静默跳过
+        /// 无 client 入口是否静默跳过: 配置没只写 client 时为真 (未声明 / 也写了 agent)
+        bool allowMissingEntry  = false;
         const PluginConfig* cfg = nullptr;
     };
 
@@ -922,13 +924,20 @@ asio::awaitable<void>
         if (!pc.enabled) {
             continue;
         }
-        if (pc.sides == agentxx::agent::PluginSide::Agent) {
-            continue; // 属于 agent 侧
+        if (!pc.sides.client) {
+            XX_LOGI(
+                "[client_plugin] `{}` skipped on client side: config `sides` does not include "
+                "client",
+                pc.path
+            );
+            continue; // 配置声明只在 agent 端挂载
         }
         Item it;
         it.path              = pc.path;
         it.cfg               = &pc;
-        it.allowMissingEntry = (pc.sides != agentxx::agent::PluginSide::Client);
+        // 配置只写 client 时, 库里缺 client 入口属于配置对不上 → 报错;
+        // 其他情况 (未声明 / 也写了 agent) 允许缺失, 按纯 agent 插件跳过
+        it.allowMissingEntry = !pc.sides.clientOnly();
         if (isBuiltinScheme(pc.path)) {
             it.name = parseBuiltinName(pc.path);
             // client 侧内置无依赖清单, 保持空依赖

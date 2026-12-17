@@ -720,8 +720,8 @@ public:
     /// 加载 client 插件动态库 (io 线程协程; dlopen 卸载到内部线程池执行)
     /// - cfg: 插件配置 (yaml `plugins` 条目; 传 args 给插件, 不解析字段语义);
     ///   为 nullptr 时 args 为空对象 (测试/直连路径)
-    /// - allowMissingEntry=true (sides==Auto): entry 符号缺失视为"纯 agent
-    ///   插件"跳过 (info 日志, 不报错); false (sides==Client/直连): 缺失报错
+    /// - allowMissingEntry=true (配置未只写 client): entry 符号缺失视为"纯 agent
+    ///   插件"跳过 (info 日志, 不报错); false (配置只写 client / 直连): 缺失报错
     /// - 探测与加载合并为一次 dlopen (避免探测 dlopen→close 后正式加载再
     ///   dlopen 的重复加载/卸载)
     /// - 返回插件实例; 加载失败返回 nullptr (错误记日志)
@@ -781,8 +781,8 @@ public:
     /// - 具体行为由 pluginxx::PluginHostLifecycle 提供 (disable → disableImpl)
 
     /// 加载配置中应于 client 侧生效的插件 (yaml `plugins` 段, 经 sides 过滤):
-    /// - sides == Client 或 sides == Auto: 尝试加载 (Auto 下无 client 入口则跳过)
-    /// - sides == Agent: 跳过 (属于 agent 侧)
+    /// - 配置 `sides` 含 client 端: 尝试加载 (未只写 client 时无 client 入口则跳过)
+    /// - 配置 `sides` 不含 client 端: 跳过 (属于 agent 端)
     /// - 按 manifest depends 拓扑排序加载 (依赖者排在被依赖者之后)
     asio::awaitable<void>
         loadConfiguredClientPlugins(const std::vector<agentxx::agent::PluginConfig>& plugins);
