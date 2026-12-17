@@ -390,6 +390,8 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
 ```
 
 - 仅当无进行中轮次时切换 (客户端前置拦截 + 服务端双重保护)
+- 同一端点接了多个 client-io 时, 切换后的 Sync 广播给所有 client-io 并带上 `sessionId`;
+  其它客户端据此把本地会话 id 跟到服务端绑定 (见远程通信的多个 client-io 一节)
 - 新会话历史由 SessionStore 从持久化恢复 (不存在时创建空会话)
 - 会话列表数据源: `{dataDir}/sqlite/sessions/` 目录扫描 + meta 表 (sessionId/title/lastActiveMs)
   + 目录文件大小 (`storeBytes`, 列表总计在 `totalBytes`): 界面显示占用, 供用户判断清理哪些
@@ -538,6 +540,20 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
 - **Grace Period**: 默认客户端断开不影响会话 (轮次继续执行); 打开
   `Config::stopWhenAllClientsDisconnected` 后, 全部客户端断开且轮次活动时按 `gracePeriod`
   等待重连, 期满仍无客户端则取消轮次并结束挂起的中断
+- **多个 client-io 接入同一会话端点 (1:N)**: `SessionServerAgentIO` 可以同时接入多个
+  client-io (界面 TUI/CLI、控制面、插件通道), 会话状态 (当前模型 / 会话绑定 / 消息队列 /
+  上下文统计) 只由它持有并修改, client-io 之间不直接通信; client-io 的操作都发给它执行,
+  再由它转发:
+  - 只回发起方: 带 `reqId` 的应答 (`WireAck` 与各类 `*Result`)、查询响应 (模型 / 上下文 /
+    会话列表 / 历史分页 / 目录 / 组件清单)
+  - 广播给所有 client-io: 实时增量 (`WireDelta`)、轮次结果、上下文统计、消息队列更新、
+    中断询问与结束、权限状态、模型变更 (`WireModelInfo.changed=true`: 选模型 / 增删模型 /
+    轮次携带模型 / 切换会话时下发, 客户端收到后采用 `currentModel` 并丢掉尚未随输入发出的
+    模型选择)、会话重命名结果 (发起方收带 `reqId` 的应答, 其余收 `reqId=0` 的成功结果)、
+    会话切换后的同步 (`WireSyncPayload.sessionId` 带新会话 id, 客户端据此跟随切换本地会话)
+  - 每个 client-io 在 `Hello` 里声明的 `historyTail` 按连接分别记录, 广播 Sync 时各自按
+    自己的窗口构建; 某条连接断开后, 它在本端点上的记录 (广播订阅 / 历史尾窗 / host tool)
+    随之清理
 - **进程内直连**: ChannelAgentIOTransport 零序列化 Channel 传输，同进程内 client 与 agent 直连
 - **传输层抽象**: `AgentIOTransportBase` 提供统一的 `connect/recv/send/close/alive` 接口，对调用方隐藏传输细节
 
@@ -2668,7 +2684,7 @@ EventBus (事件总线)
   `agentxx_ffi_call` 的 op 里, 见 [ffi.md](ffi.md))
 
 ### SyncPayload / MessageQueueItem
-- SyncPayload {fromIndex (窗口首条绝对下标), messages[], streaming (直播槽, 可选), totalMessages, deltaSeq, messageQueue[], lastViewSeq, incremental}
+- SyncPayload {fromIndex (窗口首条绝对下标), messages[], streaming (直播槽, 可选), totalMessages, deltaSeq, messageQueue[], lastViewSeq, incremental, sessionId (本快照所属会话; 客户端据此跟随服务端切换的会话, 空 = 旧对端未提供)}
   - 完整同步: fromIndex=0, totalMessages==messages.size()
   - 尾窗同步: fromIndex=窗口起始下标 (>0 表示上方还有更早消息), totalMessages=会话总消息数, 客户端按 WireGetViewMessages 分页拉取
   - deltaSeq: 快照序号 (= Session::deltaSeq, 即快照已包含 seq <= deltaSeq 的全部增量);

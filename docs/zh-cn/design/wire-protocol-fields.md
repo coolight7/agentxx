@@ -25,13 +25,13 @@
 | 7 | interrupt_response | `interrupt_response` | `type` string, `id` integer, `result` object{allow:string} |
 | 8 | interrupt_expired | `interrupt_expired` | `type` string, `id` integer, `sessionId` string |
 | 9 | delta | `delta` | `type` string, `seq` integer, `text` string, `msgId` string, `tool_name` string, `startTimeMs` integer, `durationMs` integer, `tps` number, `nodeName` string, `think` object{reasoning_tokens:integer, is_encrypted:boolean}, `message` object{role:string, text:string, startTimeMs:integer, durationMs:integer, tool:object{tool_name:string, tool_call_id:string, tool_result:string, tool_finished:boolean}}, `kind` string |
-| 10 | sync | `sync` | `fromIndex` integer, `deltaSeq` integer, `totalMessages` integer, `lastViewSeq` integer, `incremental` boolean, `messages` array<object{role:string, text:string, startTimeMs:integer, durationMs:integer, source:string, collapsed:boolean}>, `message_queue` array<object{id:string, text:string, createdAtMs:integer, model:string, delivery:string, recovered:boolean}>, `queue_state` string, `type` string |
+| 10 | sync | `sync` | `fromIndex` integer, `sessionId` string, `deltaSeq` integer, `totalMessages` integer, `lastViewSeq` integer, `incremental` boolean, `messages` array<object{role:string, text:string, startTimeMs:integer, durationMs:integer, source:string, collapsed:boolean}>, `message_queue` array<object{id:string, text:string, createdAtMs:integer, model:string, delivery:string, recovered:boolean}>, `queue_state` string, `type` string |
 | 11 | turn_result | `turn_result` | `type` string, `sessionId` string, `hasError` boolean, `interrupted` boolean, `errorMessage` string, `startTimeMs` integer, `durationMs` integer |
 | 12 | context_stats | `context_stats` | `type` string, `contextTokens` integer, `maxContextTokens` integer, `tps` number, `promptTokens` integer, `completionTokens` integer, `totalTokens` integer, `cachedPromptTokens` integer, `asyncWorks` array<object{id:string, kind:string, name:string, state:string, elapsedMs:integer, queueAhead:integer}> |
 | 13 | error | `error` | `type` string, `code` integer, `message` string |
 | 14 | log | `log` | `type` string, `level` integer, `message` string |
 | 15 | get_model | `get_model` | `type` string, `sessionId` string, `reqId` integer |
-| 16 | model_info | `model_info` | `type` string, `currentModel` string, `models` array<string>, `capabilities` array<object{name:string, image_input:boolean, audio_input:boolean, video_input:boolean}>, `reqId` integer |
+| 16 | model_info | `model_info` | `type` string, `currentModel` string, `changed` boolean, `models` array<string>, `capabilities` array<object{name:string, image_input:boolean, audio_input:boolean, video_input:boolean}>, `reqId` integer |
 | 17 | get_append_component_info | `get_append_component_info` | `type` string, `sessionId` string |
 | 18 | append_component_info | `append_component_info` | `type` string, `notifications` array<object{type:integer, name:string, success:boolean, errorMessage:string}> |
 | 19 | get_context | `get_context` | `type` string, `sessionId` string, `tail` integer, `reqId` integer |

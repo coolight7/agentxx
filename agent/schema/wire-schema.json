@@ -269,6 +269,7 @@
       "type": "sync",
       "fields": {
         "fromIndex": "integer",
+        "sessionId": "string",
         "deltaSeq": "integer",
         "totalMessages": "integer",
         "lastViewSeq": "integer",
@@ -280,6 +281,7 @@
       },
       "sample": {
         "fromIndex": 0,
+        "sessionId": "s1",
         "deltaSeq": 7,
         "totalMessages": 1,
         "lastViewSeq": 5,
@@ -427,6 +429,7 @@
       "fields": {
         "type": "string",
         "currentModel": "string",
+        "changed": "boolean",
         "models": "array<string>",
         "capabilities": "array<object{name:string, image_input:boolean, audio_input:boolean, video_input:boolean}>",
         "reqId": "integer"
@@ -434,6 +437,7 @@
       "sample": {
         "type": "model_info",
         "currentModel": "gpt-x",
+        "changed": true,
         "models": [
           "gpt-x",
           "claude-y"

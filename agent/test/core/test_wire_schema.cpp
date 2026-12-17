@@ -281,6 +281,7 @@ std::vector<WireSample> wireSamples() {
     // 11) 会话完整/增量同步快照
     {
         WireSyncPayload m;
+        m.sessionId     = "s1";
         m.fromIndex     = 0;
         m.messages      = {ViewMessage::makeText(ViewMessage::Role::Event, "[Event] chat.message")};
         // 事件输入的历史消息: 角色为 event (默认折叠), 另带来源标记
@@ -358,6 +359,7 @@ std::vector<WireSample> wireSamples() {
         WireModelInfo m;
         m.currentModel = "gpt-x";
         m.reqId        = 11;
+        m.changed      = true;
         m.models       = {"gpt-x", "claude-y"};
         m.capabilities.push_back(ModelCapabilityInfo{
             .name       = "gpt-x",
