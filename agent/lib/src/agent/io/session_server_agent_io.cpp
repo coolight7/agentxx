@@ -2705,7 +2705,7 @@ void SessionServerAgentIO::switchSession(std::string newThreadId) {
         newSession->inputSink = weak_from_this();
     }
 
-    // 回推新会话状态: Sync (历史消息, 按每个客户端的尾窗声明天构建;
+    // 回推新会话状态: Sync (历史消息, 按每个客户端的尾窗声明构建;
     // 载荷带 sessionId, 客户端据此跟随绑定会话) + 模型信息 + 上下文统计
     broadcastSync();
 
