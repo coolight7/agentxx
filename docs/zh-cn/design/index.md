@@ -203,9 +203,12 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 `agentxx::events::EventHub` 在总线之上补一层**有状态的记录 + 等待句柄 + 投递**：
 
 - 每个根一份事件中心（`AgentContext::eventHub`，`BaseAgent::init` 的 `event_hub` 步骤建），
-  跑在该 agent 的 io 线程；只订阅总线 `plugin.` 前缀（插件往总线发自己那一族的值就等于
-  往事件中心发值；内置源不走总线，直接 `publishValue`）—— 命名规则见
-  [events.md](events.md) 第 1 节与 [plugins.md](plugins.md) §21；
+  根与它的子代理共用这一份（子代理在 `init` 前继承父/根的 `eventHub`，只标记借用），
+  不同根各自一份、互相隔离；只订阅总线 `plugin.` 前缀（插件往总线发自己那一族的值就等于
+  往事件中心发值；内置源不走总线，直接 `publishValue`）—— `EventHub` 不保存 `AgentContext`，
+  等待登记时附带登记方给的目标回调 `EventTarget`，会话侧规则（找会话/忙闲/投递模式/起轮）
+  在 `makeSessionEventTarget`；命名规则见 [events.md](events.md) 第 1 节与
+  [plugins.md](plugins.md) §21；
 - 模型侧的工具族：`agentxx_async_run`（开始一条后台任务，`tool` + `args` + `notify` +
   `delayMs` / `queueTimeoutMs` / `runTimeoutMs`）、`agentxx_async_query` / `_await` /
   `_manager`（查 / 阻塞等 / 取消与改延时），以及只管发布侧的
@@ -235,8 +238,8 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 超时出队）、`runTimeoutMs`（起跑→结束，两种任务都算数）、`agentxx_async_await` 的
 `timeoutMs`（只结束这次等待）。等待与取消都是通知式的（`AsyncWake`），不再轮询。
 **结果回到会话只有一条路径**：任务收尾时 `AsyncWorkManager::finishEntry` 直接交给
-会话（复用 `EventHub::deliver` 的投递决策段，`source` 仍是
-`event:agentxx.agent.async.done`）；`agentxx_async_await` 在任务未结束时先挂一张
+会话（调用 `makeSessionEventTarget` 的投递回调，规则同 [events.md](events.md) 第 4 节，
+`source` 仍是 `event:agentxx.agent.async.done`）；`agentxx_async_await` 在任务未结束时先挂一张
 等待登记（`AsyncResultTicket`，与任务表同一把锁），收尾时正文交给等待方、本次不再投递；
 任务早已结束时 await 直接读任务表（再给一份是工具语义）。事件本身只做广播，
 不再负责会话投递。

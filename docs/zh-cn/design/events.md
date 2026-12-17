@@ -50,12 +50,14 @@ hub 通过组合使用总线：它**只订阅 `plugin.` 前缀**，因此**插�
 生产者：模型 agentxx_async_emit │ 插件（总线 plugin.<插件名>.*）│ 轮次/工具生命周期
         │ 子代理完成 │ 定时器
         ▼
-EventHub（每个根一份，跑在该 agent 的 io 线程）
+EventHub（每个根一份；根与它的子代理共用，跨根隔离）
   ├── EventRecord  名字 → {kind: single|stream, state, 历史值[<=N], summary}
-  └── EventWait    等待句柄 → {waitId=w-N, event, mode, originSession, delivery, values}
-        │ 值到达 → 匹配等待 → 满足条件（first / each / all）
+  └── EventWait    等待句柄 → {waitId=w-N, event, mode, groupKey, delivery, values}
+        │          （登记时附带登记方给的目标回调 EventTarget）
+        │ 值到达 → 匹配等待 → 满足条件（first / each / all）→ 渲染 EventDelivery
         ▼
-EventDelivery（渲染好的文本 + 目标会话 + 投递模式）
+EventTarget（登记方的回调；会话目标是 makeSessionEventTarget 生成的）
+        │ 会话侧规则：找会话、关停判断、忙/积压、投递模式、无驱动端起轮
         ▼
 SessionInputSink（当前驱动这个会话的端点实现）
   ├── 轮次在跑：Session::enqueuePendingInput（下一次模型调用前插入上下文）
@@ -66,9 +68,14 @@ SessionInputSink（当前驱动这个会话的端点实现）
 
 - **生产者**只管"有个事件叫 X，现在有一个值 v"（以及"这条流结束了"），不知道谁在等；
 - **等待者**只管"要 name=X 的值，要几个，到了送到哪个会话"，拿 `waitId` 可查可取消；
-- **投递者（hub）**是唯一知道"会话现在忙不忙"的地方，投递决策只在它这一处。
+  登记时一并给出目标回调 `EventTarget`（只捕获弱引用）；等待规格里的 `groupKey` 只是
+  分组标签，用来按组查询/取消，**不参与投递路由**；
+- **事件中心（hub）**只负责记录、匹配、渲染文本并统计回调返回的结果；不保存 `AgentContext`，
+  也不按 sessionId 找会话；
+- **会话目标回调**（`agentxx::events::makeSessionEventTarget(ctx, sessionId)`）是唯一知道
+  "会话现在忙不忙"的地方，投递决策只在它这一处（规则见第 4 节）。
 
-`SessionInputSink` 保证 **一个会话同一时刻只有一个驱动者**：hub 不自己
+`SessionInputSink` 保证 **一个会话同一时刻只有一个驱动者**：目标回调不自己
 `co_spawn` 一轮 `runTurnAsync`（那样会和端点的驱动循环同时改同一个 `Session`），
 而是把输入交回给驱动者排队。当前实现是服务端会话端点 `SessionServerAgentIO`，
 它把弱引用登记在 `Session::inputSink` 上，停止时清空。
@@ -97,7 +104,7 @@ stateDiagram-v2
     Armed --> Delivering: 满足条件（first 首值 / each 每条 / all 流结束或达上限）
     Delivering --> Satisfied: 投递成功（mode=first/all）
     Delivering --> Armed: 投递成功（mode=each）
-    Armed --> Cancelled: cancelWait / cancelWaitsOfSession / closeAll
+    Armed --> Cancelled: cancelWait / cancelWaitsOfGroup / closeAll
     Armed --> TimedOut: timeout 到点
     Satisfied --> [*]
     Cancelled --> [*]
@@ -117,7 +124,10 @@ stateDiagram-v2
 ## 4. 投递决策
 
 投递模式由等待的 `delivery` 决定（后台任务结果默认 `next-step`，来自 `agentxx_async_run` 的
-`notify`；插件的等待可用 `event.delivery` 作默认）：
+`notify`；插件的等待可用 `event.delivery` 作默认）。下表规则实现在会话目标回调
+`makeSessionEventTarget`（`agentxx/agent/session_event_target.h`）：事件中心只把
+`EventDelivery` 交给目标回调，并按回调返回的 `{result, reason}` 记 `stats_`
+（`delivered` / `deferred` / `dropped` + `droppedByReason`）：
 
 | 会话状态 | `next-step` | `inject` | `next-turn` | `none` |
 |---|---|---|---|---|
@@ -283,8 +293,8 @@ status: value
 `id` 是后台任务的 `asyncId`（`async-7`）。
 
 **结果怎么回到会话**：只有一条路径 —— 任务收尾时由 `AsyncWorkManager::finishEntry`
-直接交给会话（复用事件中心的投递决策段 `EventHub::deliver`）；事件 `agentxx.agent.async.done`
-仍然发布，但只是广播（给插件与外部订阅者），不再负责投递。
+直接交给会话（调用 `makeSessionEventTarget` 生成的投递回调，规则同第 4 节）；事件
+`agentxx.agent.async.done` 仍然发布，但只是广播（给插件与外部订阅者），不再负责投递。
 
 - `notify`（默认 `true`）：收尾时直接投递一条 `[Event] ... / [Content] ...` 输入，
   与旧行为同一形态（界面、协议、轮末提升的 source 前缀判断都不变）；
@@ -417,7 +427,11 @@ status: value
   **插件提交的任务不能用这条路**：投递用的是创建者会话的驱动端点，插件自己开的会话
   不属于创建者时报 `session not found` —— 那种场景由插件在 `on_event` 里自己投
   （参考 `agent/plugins/agentxx_chatbot/chatbot_task.cpp`）。
-- 子代理上下文**继承父事件中心**（嵌套沿用最外层），所以子代理 emit 的事件父会话能等；
+- **根与它的子代理共用一份事件中心**：`spawnOneTask` 在子代理 `init` 前把父/根的
+  `eventHub` 写入子上下文，`initEventHub` 发现已有 hub 只标记借用（`eventHubOwned=false`）
+  不新建、不覆盖；关停/回滚只关闭自己创建的 hub。于是子代理 `agentxx_async_emit` 发的值
+  父会话能等（嵌套沿用最外层那一份）；不同根（内置根与外部挂载根）各自一份，事件名与
+  记录按根隔离；
 - **中断策略**（`async_work.interrupt_policy`，单次提交可覆盖）：`bubble`（默认）把
   权限询问与 HIL 冒泡到创建者会话；创建者会话已销毁时按拒绝。`deny` / `allow` 不冒泡，
   改为在任务自己的会话总线上注册固定应答器 —— 权限询问一律拒绝/允许（不记住选择、
@@ -546,18 +560,23 @@ status: value
 
 ## 10. 线程与生命周期
 
-- 每个**根**一份 hub（内置根与每个外部挂载根各一份），事件名在根内唯一；
+- 每个**根**一份 hub（内置根与每个外部挂载根各一份），事件名在根内唯一；根与它的子代理
+  共用这一份（子代理上下文继承父/根的 `eventHub`，`eventHubOwned=false`）；
 - hub 状态只在它自己的 executor 线程上改；其他线程用 `postValue` / `postEnd`；
-- 投递时会话不在 io 线程时 post 回事件中心线程再投（防御路径）；
-- `BaseAgent` 关停：先取消本 agent 上的后台任务（`AgentHost::cancelAsyncWorks`），再 `hub.closeAll("shutdown")`
-  （取消全部等待与定时源，之后的投递一律丢弃并计数）；
+- 投递时会话不在 io 线程时 post 回所属 agent 的执行器再投（防御路径，
+  `makeSessionEventTarget` 里按 `host->ioCtx()` / `context->bus` 取）；
+- `BaseAgent` 关停：先取消本 agent 上的后台任务（`AgentHost::cancelAsyncWorks`），再在
+  `eventHubOwned` 为真时 `hub.closeAll("shutdown")`（取消全部等待与定时源，之后的投递
+  一律丢弃并计数）；借用父/根 hub 的子代理与关停回滚不关闭共享 hub；
 - 事件与等待**不持久化**（生产者都绑在进程上）；排队输入按"待确认"恢复的规则不变。
 - **值**的正文与记录同生命周期: 值就在记录里, 记录被预算淘汰时正文一起释放;
   投递到会话的文本超过阈值时已写入该会话的库, 那个句柄随会话库一起删除。
 
 相关代码：`agent/lib/include/agentxx/event/{naming,hub}.h`、
 `agent/lib/src/event/{hub,hub_text}.cpp`、`agent/lib/include/agentxx/tools/event.h`、
-`agent/lib/include/agentxx/agent/session_input_sink.h`。
+`agent/lib/include/agentxx/agent/session_input_sink.h`、
+`agent/lib/include/agentxx/agent/session_event_target.h`
+（`agent/lib/src/agent/session_event_target.cpp`）。
 
 ## 11. 诊断
 
