@@ -6,6 +6,7 @@
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/context.h"
+#include "agentxx/agent/session_event_target.h"
 #include "agentxx/agent/session_input_sink.h"
 #include "agentxx/event/events.h"
 #include "agentxx/event/hub.h"
@@ -113,6 +114,17 @@ struct SubagentFixture {
         return c && c->eventHub ? c->eventHub.get() : nullptr;
     }
 };
+
+/// 按夹具会话生成投递目标后登记等待
+std::expected<agentxx::events::EventWait, std::string> watchSubagent(
+    const std::shared_ptr<SubagentFixture>& fx,
+    agentxx::events::EventWaitSpec          spec
+) {
+    return fx->hub()->watch(
+        std::move(spec),
+        agentxx::events::makeSessionEventTarget(fx->agent->getContext(), fx->sessionId)
+    );
+}
 
 /// 驱动 io 直到 done 置位 (5ms 定时器保活, 见 test_agent_host.cpp)
 void pumpIoUntil(const std::shared_ptr<asio::io_context>& io, const std::atomic<bool>& done) {
@@ -326,11 +338,11 @@ asio::awaitable<void> test_async_result_wakes_session() {
     XX_TEST_EXPECT_TRUE(hub != nullptr);
 
     // 父会话自己盯这个事件: 子代理结果到达时被唤醒
-    auto watched = hub->watch(agentxx::events::EventWaitSpec{
+    auto watched = watchSubagent(fx, agentxx::events::EventWaitSpec{
         .event         = std::string{kAsyncDone},
         .mode          = "first",
         .delivery      = "next-step",
-        .originSession = fx->sessionId,
+        .groupKey = fx->sessionId,
         .owner         = "test",
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());
@@ -384,11 +396,11 @@ asio::awaitable<void> test_async_tool_result_text() {
 
     // 模型派发后会盯这个事件 (事件名固定), 结果到达时把会话叫醒
     auto* hub     = fx->hub();
-    auto  watched = hub->watch(agentxx::events::EventWaitSpec{
+    auto  watched = watchSubagent(fx, agentxx::events::EventWaitSpec{
          .event         = std::string{kAsyncDone},
          .mode          = "first",
          .delivery      = "next-step",
-         .originSession = fx->sessionId,
+         .groupKey = fx->sessionId,
          .owner         = "test",
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());
@@ -587,6 +599,144 @@ asio::awaitable<void> test_async_cancel() {
     co_return;
 }
 
+/// 7. 子代理内 `agentxx_async_emit` 发布的值, 父会话能等到
+/// - 子代理沿用根的一份事件中心 (父与子共一张事件表), 不另建 hub
+/// - 同时确认子代理节点的上下文拿到的就是这个共享 hub, 且不是它自己创建的
+asio::awaitable<void> test_subagent_emit_reaches_parent_watch() {
+    auto fx = std::make_shared<SubagentFixture>();
+    XX_TEST_EXPECT_TRUE(buildFixture(fx));
+    auto* hub = fx->hub();
+    XX_TEST_EXPECT_TRUE(hub != nullptr);
+
+    const std::string eventName = "agentxx.agent.event.child.ping";
+    // 事件先由父侧定义并允许模型工具发布 (子代理的 `agentxx_async_emit` 归属 `tool`)
+    {
+        agentxx::events::EventDefineSpec def;
+        def.name        = eventName;
+        def.owner       = "test";
+        def.publishMask = agentxx::events::PublishMask::Model;
+        std::string err;
+        XX_TEST_EXPECT_TRUE(hub->define(def, &err));
+    }
+    auto watched = watchSubagent(fx, agentxx::events::EventWaitSpec{
+        .event    = eventName,
+        .mode     = "first",
+        .delivery = "next-step",
+        .groupKey = fx->sessionId,
+        .owner    = "test",
+    });
+    XX_TEST_EXPECT_TRUE(watched.has_value());
+
+    // 子代理脚本: 先调工具发值, 再给最终回答
+    const Json emitCall = Json{
+        {"index", 0},
+        {"id", "call_child_emit"},
+        {"type", "function"},
+        {"function",
+                   Json{
+                       {"name", "agentxx_async_emit"},
+                       {"arguments",
+                        R"({"event":"agentxx.agent.event.child.ping","value":{"ok":true}})"},
+                   }},
+    };
+    g_da_sim_response_script = std::vector<Json>{
+        Json{{"content", ""}, {"tool_calls", Json::array({emitCall})}},
+        Json{{"content", "child done"}},
+    };
+    // 让子代理在跑完前停留一会儿: 期间才能从节点表看到它的上下文
+    g_da_sim_delay_ms = 80;
+
+    std::string asyncId;
+    bool        accepted = false;
+    runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
+        agentxx::events::ReqSubagentBatch req{
+            .parentAgentName = "root",
+            .parentSessionId = fx->sessionId,
+            .cancelToken     = nullptr,
+        };
+        req.tasks.push_back(asyncTask("emit-job"));
+        auto resp
+            = co_await fx->agent->getContext()
+                  ->bus
+                  ->request<agentxx::events::ReqSubagentBatch, agentxx::events::RespSubagentBatch>(
+                      agentxx::events::Topic::Subagent,
+                      std::move(req),
+                      std::chrono::seconds(30)
+                  );
+        if (resp.has_value() && !resp->results.empty()) {
+            accepted = resp->results[0].started;
+            asyncId   = resp->results[0].asyncId;
+        }
+        co_return accepted;
+    });
+    XX_TEST_EXPECT_TRUE(accepted);
+
+    // 父会话收到子代理发的值 (同一个 hub 的回调把它投给父会话)
+    bool           gotPing = false;
+    bool           childSharesHub = false;
+    bool           childBorrowed   = false;
+    runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
+        gotPing = co_await waitUntil([&] {
+            // 子代理在运行中: 从根节点下找到它, 确认它用的就是根这份 hub
+            auto nodes = fx->host->registry().childrenOf("root");
+            for (const auto& node : nodes) {
+                if (!node || !node->agent) {
+                    continue;
+                }
+                auto ctx = node->agent->getContext();
+                if (ctx) {
+                    childSharesHub = ctx->eventHub.get() == hub;
+                    childBorrowed  = !ctx->eventHubOwned;
+                }
+            }
+            for (const auto& text : fx->sink->texts) {
+                if (contains(text, "[Event] " + eventName)) {
+                    gotPing = true;
+                }
+            }
+            return gotPing;
+        });
+        co_return gotPing;
+    });
+    XX_TEST_EXPECT_TRUE(gotPing);
+    XX_TEST_EXPECT_TRUE(childSharesHub);
+    XX_TEST_EXPECT_TRUE(childBorrowed);
+    if (watched.has_value()) {
+        auto finishedWait = hub->queryWait(watched->waitId);
+        XX_TEST_EXPECT_TRUE(finishedWait.has_value());
+        if (finishedWait.has_value()) {
+            XX_TEST_EXPECT_TRUE(finishedWait->state == agentxx::events::WaitState::Satisfied);
+        }
+    }
+
+    // 等任务收尾再结束夹具 (不在任务未结束时拆 host)
+    bool done = false;
+    runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
+        done = co_await waitUntil([&] {
+            if (asyncId.empty()) {
+                return true;
+            }
+            const auto state = fx->host->asyncWorkJson(asyncId).value("state", std::string{});
+            return state == "done" || state == "failed" || state == "canceled";
+        }, 8000);
+        co_return done;
+    });
+    XX_TEST_EXPECT_TRUE(done);
+    XX_TEST_EXPECT_TRUE(contains(
+        fx->host->asyncWorkJson(asyncId).value("result", std::string{}),
+        "child done"
+    ));
+    XX_TEST_EXPECT_TRUE(hub->queryEvent(eventName).has_value());
+    if (auto rec = hub->queryEvent(eventName); rec.has_value()) {
+        XX_TEST_EXPECT_EQ(rec->published, uint64_t{1});
+    }
+    XX_TEST_EXPECT_FALSE(hub->closed());
+
+    g_da_sim_delay_ms        = 0;
+    g_da_sim_response_script = std::vector<Json>{};
+    co_return;
+}
+
 asio::awaitable<TestResult> run_event_subagent_tests() {
     TestResult result;
 
@@ -595,6 +745,7 @@ asio::awaitable<TestResult> run_event_subagent_tests() {
     co_await test_async_tool_result_text();
     co_await test_async_event_name_errors();
     co_await test_async_cancel();
+    co_await test_subagent_emit_reaches_parent_watch();
 
     result.passed = g_es_passed;
     result.failed = g_es_failed;

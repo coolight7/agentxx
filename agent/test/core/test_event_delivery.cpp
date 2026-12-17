@@ -6,6 +6,7 @@
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
+#include "agentxx/agent/session_event_target.h"
 #include "agentxx/agent/io/channel_io_transport.h"
 #include "agentxx/agent/io/session_server_agent_io.h"
 #include "agentxx/agent/io/wire_protocol.h"
@@ -99,6 +100,17 @@ struct DeliveryFixture {
         return agent && agent->agentContext ? agent->agentContext->eventHub.get() : nullptr;
     }
 };
+
+/// 按夹具会话生成投递目标后登记等待
+std::expected<agentxx::events::EventWait, std::string> watchFor(
+    const std::shared_ptr<DeliveryFixture>& fx,
+    agentxx::events::EventWaitSpec          spec
+) {
+    return fx->hub()->watch(
+        std::move(spec),
+        agentxx::events::makeSessionEventTarget(fx->agent->agentContext, fx->sessionId)
+    );
+}
 
 asio::awaitable<void> sleepFor(int64_t ms) {
     asio::steady_timer timer(co_await asio::this_coro::executor, std::chrono::milliseconds{ms});
@@ -285,11 +297,11 @@ asio::awaitable<void> test_delivery_idle_starts_turn() {
     auto hub = fx->hub();
     XX_TEST_EXPECT_TRUE(hub != nullptr);
 
-    auto watched = hub->watch(agentxx::events::EventWaitSpec{
+    auto watched = watchFor(fx, agentxx::events::EventWaitSpec{
         .event         = evName("chat.message"),
         .mode          = "first",
         .delivery      = "next-step",
-        .originSession = fx->sessionId,
+        .groupKey = fx->sessionId,
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());
     XX_TEST_EXPECT_TRUE(watched->state == agentxx::events::WaitState::Armed);
@@ -339,11 +351,11 @@ asio::awaitable<void> test_delivery_busy_steps() {
     auto hub = fx->hub();
     fx->endpoint->setTurnActiveForTest(true);
 
-    auto watched = hub->watch(agentxx::events::EventWaitSpec{
+    auto watched = watchFor(fx, agentxx::events::EventWaitSpec{
         .event         = evName("build.done"),
         .mode          = "first",
         .delivery      = "next-step",
-        .originSession = fx->sessionId,
+        .groupKey = fx->sessionId,
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());
     std::string err;
@@ -370,11 +382,11 @@ asio::awaitable<void> test_delivery_busy_inject() {
     auto hub = fx->hub();
     fx->endpoint->setTurnActiveForTest(true);
 
-    auto watched = hub->watch(agentxx::events::EventWaitSpec{
+    auto watched = watchFor(fx, agentxx::events::EventWaitSpec{
         .event         = evName("notice.item"),
         .mode          = "first",
         .delivery      = "inject",
-        .originSession = fx->sessionId,
+        .groupKey = fx->sessionId,
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());
     std::string err;
@@ -393,11 +405,11 @@ asio::awaitable<void> test_delivery_no_driver() {
     auto fx = co_await makeDeliveryFixture("ev-nodriver", /*startEndpoint=*/false);
     auto hub = fx->hub();
 
-    auto watched = hub->watch(agentxx::events::EventWaitSpec{
+    auto watched = watchFor(fx, agentxx::events::EventWaitSpec{
         .event         = evName("orphan.event"),
         .mode          = "first",
         .delivery      = "next-step",
-        .originSession = fx->sessionId,
+        .groupKey = fx->sessionId,
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());
     std::string err;
@@ -464,11 +476,11 @@ asio::awaitable<void> test_delivery_after_stop() {
     }));
 
     const auto deferredBefore = hub->stats().deferred;
-    auto       watched        = hub->watch(agentxx::events::EventWaitSpec{
+    auto       watched        = watchFor(fx, agentxx::events::EventWaitSpec{
         .event         = evName("after.stop"),
         .mode          = "first",
         .delivery      = "next-step",
-        .originSession = fx->sessionId,
+        .groupKey = fx->sessionId,
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());
     std::string err;
@@ -481,11 +493,11 @@ asio::awaitable<void> test_delivery_after_stop() {
 asio::awaitable<void> test_delivery_close_all() {
     auto fx = co_await makeDeliveryFixture("ev-close");
     auto hub = fx->hub();
-    auto watched = hub->watch(agentxx::events::EventWaitSpec{
+    auto watched = watchFor(fx, agentxx::events::EventWaitSpec{
         .event         = evName("closing.event"),
         .mode          = "first",
         .delivery      = "next-step",
-        .originSession = fx->sessionId,
+        .groupKey = fx->sessionId,
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());
 
@@ -529,11 +541,11 @@ asio::awaitable<void> test_delivery_async_result_resumes_paused_queue() {
     // 后台任务结果 (取消终态) 投递: 空闲 -> 解除暂停并开新一轮
     const std::string asyncDone{agentxx::events::naming::kAgentAsyncDoneEvent};
     XX_TEST_EXPECT_TRUE(
-        hub->watch(agentxx::events::EventWaitSpec{
+        watchFor(fx, agentxx::events::EventWaitSpec{
                        .event         = asyncDone,
                        .mode          = "first",
                        .delivery      = "next-step",
-                       .originSession = fx->sessionId,
+                       .groupKey = fx->sessionId,
                        .match         = Json{{"asyncId", "async-9"}},
                    })
             .has_value()

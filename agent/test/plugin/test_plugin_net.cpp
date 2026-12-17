@@ -61,7 +61,7 @@ asio::awaitable<Fixture> makeFixture() {
     f.ctx->bus = std::make_shared<agentxx::events::EventBus>(co_await asio::this_coro::executor);
     f.ctx->toolRegistry       = std::make_shared<agentxx::plugin::ToolRegistry>();
     f.ctx->eventHub
-        = std::make_shared<agentxx::events::EventHub>(co_await asio::this_coro::executor, f.ctx);
+        = std::make_shared<agentxx::events::EventHub>(co_await asio::this_coro::executor);
     f.mgr               = std::make_shared<agentxx::plugin::PluginManager>(f.ctx);
     f.ctx->pluginManager = f.mgr;
     f.mgr->setIoExecutor(co_await asio::this_coro::executor);

@@ -2283,6 +2283,56 @@ asio::awaitable<void> test_host_subagent_hil_bubble() {
     co_return;
 }
 
+/// 验证: 每个根一份事件中心 (跨根隔离)
+/// - 同一 AgentHost 上的两个根各自创建自己的 hub, 均标记为自有
+/// - 根与子代理共用一份 hub 的行为由 event_subagent 的 emit 用例覆盖
+asio::awaitable<void> test_host_root_event_hub_isolation() {
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    g_da_sim_response_content = "multi-root answer";
+    g_da_sim_tool_calls       = utilxx_base::Json::array();
+    g_da_sim_delay_ms         = 0;
+
+    auto io   = std::make_shared<asio::io_context>();
+    auto host = agentxx::agent::AgentHost::create({.ioCtx = io});
+
+    std::atomic<bool> finished{false};
+    std::shared_ptr<agentxx::agent::AgentContext> ctx1, ctx2;
+    asio::co_spawn(
+        *io,
+        keepAliveRun([&]() -> asio::awaitable<void> {
+            auto cfg1 = makeSimConfig(baseUrl);
+            cfg1->pluginMountPolicy = agentxx::agent::PluginMountPolicy::None;
+            auto root1 = std::make_shared<agentxx::agent::CodeAgent>(cfg1);
+            root1->getContext()->agentId = "root";
+            co_await root1->init();
+            host->attachRoot(root1);
+            ctx1 = root1->getContext();
+
+            auto cfg2 = makeSimConfig(baseUrl);
+            cfg2->pluginMountPolicy = agentxx::agent::PluginMountPolicy::None;
+            auto root2 = std::make_shared<agentxx::agent::CodeAgent>(cfg2);
+            co_await root2->init();
+            host->mountRoot(root2, {.owner = "other"});
+            ctx2 = root2->getContext();
+            finished = true;
+            co_return;
+        }),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+
+    XX_TEST_EXPECT_TRUE(ctx1 != nullptr && ctx2 != nullptr);
+    if (ctx1 && ctx2) {
+        XX_TEST_EXPECT_TRUE(ctx1->eventHub != nullptr);
+        XX_TEST_EXPECT_TRUE(ctx2->eventHub != nullptr);
+        XX_TEST_EXPECT_TRUE(ctx1->eventHub != ctx2->eventHub);
+        XX_TEST_EXPECT_TRUE(ctx1->eventHubOwned);
+        XX_TEST_EXPECT_TRUE(ctx2->eventHubOwned);
+    }
+    co_return;
+}
+
 asio::awaitable<TestResult> run_agent_host_tests() {    g_host_passed = 0;
     g_host_failed = 0;
     try {
@@ -2305,6 +2355,7 @@ asio::awaitable<TestResult> run_agent_host_tests() {    g_host_passed = 0;
         co_await test_host_multi_root();
         co_await test_host_session_claim();
         co_await test_host_shared_model_registry();
+        co_await test_host_root_event_hub_isolation();
     } catch (const std::exception& e) {
         TEST_FAIL << "agent_host suite exception: " << e.what() << std::endl;
         g_host_failed++;

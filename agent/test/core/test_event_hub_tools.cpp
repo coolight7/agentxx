@@ -70,7 +70,7 @@ asio::awaitable<std::shared_ptr<ToolFixture>> makeToolFixture() {
     fx->session = fx->ctx->sessions->getOrCreate(fx->sessionId);
     fx->sink    = std::make_shared<ToolFakeSink>();
     fx->session->inputSink = fx->sink;
-    fx->hub                = std::make_shared<agentxx::events::EventHub>(ex, fx->ctx);
+    fx->hub                = std::make_shared<agentxx::events::EventHub>(ex);
     fx->ctx->eventHub      = fx->hub;
     fx->tool               = std::make_unique<agentxx::tools::AsyncEmitTool>(fx->ctx);
     co_return fx;
@@ -103,7 +103,7 @@ std::string watchInHub(const std::shared_ptr<agentxx::events::EventHub>& hub,
     spec.event         = std::string{eventName};
     spec.mode          = std::string{mode};
     spec.delivery      = "none";
-    spec.originSession = "s1";
+    spec.groupKey = "s1";
     spec.owner         = "test";
     spec.replay        = false;
     auto wait          = hub->watch(std::move(spec));
