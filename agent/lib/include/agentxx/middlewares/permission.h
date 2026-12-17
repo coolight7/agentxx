@@ -9,6 +9,7 @@
 #include <neograph/neograph.h>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace agentxx {
 namespace middleware {
@@ -248,6 +249,20 @@ public:
 
     void setFilesystemPermission(std::string_view path, PermissionOperator op, size_t index);
 
+    /// 继承另一份权限中间件的运行时状态 (子代理派生时用: 父代理的权限中间件 →
+    /// 新子代理的权限中间件)
+    /// - 复制注册过的规则历史 (配置白名单/黑名单与"记住本次选择"注册的规则,
+    ///   按原注册顺序重放)、配置拒绝路径、未命中规则时的默认动作、完全授权状态
+    /// - 把 [parentSessionId] 的会话隔离边界复制给 [childSessionId]
+    ///   (子代理用自己的会话 id)
+    /// - 不复制已批准工具目标 (按 toolCallId 记录, 只属于原会话的执行) 与工具权限
+    ///   声明 (子代理自己挂载的插件会重新声明)
+    void inheritRuntimeStateFrom(
+        const PermissionMiddlewareHandle& parent,
+        std::string_view                  parentSessionId,
+        std::string_view                  childSessionId
+    );
+
     /// 添加配置文件显式拒绝的路径 (配置中的 permissionDenyPaths / blacklist;
     /// 无论后续是否完全授权, 始终保持拒绝且不询问)
     /// - 内部同时向 [configDenyPermission_] 以及常规 [filesystemPermission] 注册 READ/WRITE 的 DENY
@@ -329,6 +344,19 @@ public:
     void unregisterFromBus();
 
 private:
+
+    /// 注册过的文件系统规则 (按注册顺序保留; 派生权限相同的子代理时重放)
+    struct RuleRecord {
+        std::string        path; ///< 已规范化路径
+        PermissionOperator op   = PermissionOperator::ALLOW;
+        size_t             index = 0;
+    };
+
+    /// 经 [setFilesystemPermission] 注册的全部规则 (含"记住本次选择")
+    std::vector<RuleRecord> ruleHistory_;
+
+    /// 经 [addConfigDenyPath] 添加的配置拒绝路径 (已规范化)
+    std::vector<std::string> configDenyPaths_;
 
     /// 配置文件显式拒绝的路径路由 (优先判定, 无论是否完全授权均保持拒绝)
     XXRouter<PermissionOperator, 2> configDenyPermission_{};

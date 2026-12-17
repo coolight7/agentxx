@@ -2,10 +2,12 @@
 
 #include "agentxx/agent/agent_runner.h"
 #include "agentxx/agent/code_agent.h"
+#include "agentxx/agent/io/session_server_agent_io.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/event/event_stream.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/event/naming.h"
+#include "agentxx/middlewares/permission.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/protocol/a2a_client.h"
 #include "agentxx/protocol/provider_common.h"
@@ -27,6 +29,7 @@
 #include <cctype>
 #include <chrono>
 #include <filesystem>
+#include <optional>
 #include <set>
 #include <sstream>
 
@@ -34,6 +37,21 @@ namespace agentxx {
 namespace agent {
 
 namespace {
+
+/// 在 agent 上下文里找权限中间件 (未挂载或还没初始化完时返回空)
+agentxx::middleware::PermissionMiddlewareHandle*
+    findPermissionMiddleware(const std::shared_ptr<agentxx::agent::AgentContext>& ctx) {
+    if (!ctx || !ctx->middlewareHandleContext) {
+        return nullptr;
+    }
+    for (auto& handle : ctx->middlewareHandleContext->handles) {
+        if (auto* permission
+            = dynamic_cast<agentxx::middleware::PermissionMiddlewareHandle*>(handle.get())) {
+            return permission;
+        }
+    }
+    return nullptr;
+}
 
 /// 把后台任务的提交快照写成派生配置
 /// - 只在快照里写了的时候覆盖 (空 = 与现状子代理一致: 只有内置工具)
@@ -1126,17 +1144,24 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     /// 同上下文模式: 任务指定了 sessionId (子代理与父会话共享上下文前缀与模型)
     const bool sameContext = !task.sessionId.empty();
 
-    // ---- worktree 绑定继承 (worktree 模式) ----
-    // - 父会话已绑定 worktree 时, 子代理的工作目录预置为同一 worktree:
-    //   resolvedWorkDir()/permission Ask 默认放行规则/子进程 cwd 一并跟随,
-    //   无需子代理再了解绑定机制; inheritedWorktreePath 供提示词中间件注入
-    //   "继承隔离" 提醒 (避免子代理再创建嵌套 worktree 或改写主检出)
-    if (parentAgentCtx) {
-        auto parentSession = parentAgentCtx->sessions->get(parentSessionId);
+    // ---- 工作目录继承: 跟随父会话当前生效的工作目录 ----
+    // - 生效值 = worktree 绑定 > 会话工作目录覆写 > agent 配置的 work_dir
+    //   (见 AgentContext::getSessionWorkDir); 文件工具的相对路径解析、权限路径
+    //   规范化与子进程 cwd 都落在这里
+    // - 后台任务提交快照 (spec->workDir) 非空时由 applyAsyncWorkOverrides 在后面
+    //   覆盖: 创建者先销毁也能沿用提交时的工作目录
+    // - 嵌套委派时父上下文是上一级子代理, 沿用它自己的生效工作目录
+    if (auto workDirParent = parentAgentCtx ? parentAgentCtx : requestCtx; workDirParent) {
+        const auto effectiveWorkDir = workDirParent->getSessionWorkDir(parentSessionId);
+        if (!effectiveWorkDir.empty()) {
+            subCfg->workDir = effectiveWorkDir;
+        }
+        // worktree 绑定: 除工作目录外还记下继承标记, 提示词中间件据此注入
+        // "继承隔离" 提醒 (避免子代理再创建嵌套 worktree 或改写主检出)
+        auto parentSession
+            = workDirParent->sessions ? workDirParent->sessions->get(parentSessionId) : nullptr;
         if (parentSession && !parentSession->getWorktreeBinding().path.empty()) {
-            const auto& wb                = parentSession->getWorktreeBinding();
-            subCfg->workDir               = wb.path;
-            subCfg->inheritedWorktreePath = wb.path;
+            subCfg->inheritedWorktreePath = parentSession->getWorktreeBinding().path;
         }
     }
 
@@ -1370,6 +1395,25 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
         [&]() -> asio::awaitable<events::RespSubagentBatchItem> {
             co_await subagent->init();
 
+            // ---- 继承父会话所在 agent 的运行时权限状态 ----
+            // 子代理的权限中间件已在 init 里按父配置建好 (白黑名单 / 模式默认),
+            // 这里把运行期才有的状态补上: 完全授权、记住的选择、配置拒绝路径与
+            // worktree 会话隔离。
+            // - 父上下文存在才继承 (异步任务在创建者销毁后只剩配置快照)
+            // - 子会话 id 用子代理自己的 (同上下文模式与父会话相同)
+            if (auto permissionParent = parentAgentCtx ? parentAgentCtx : requestCtx;
+                permissionParent) {
+                auto* parentPermission = findPermissionMiddleware(permissionParent);
+                auto* childPermission  = findPermissionMiddleware(subCtx);
+                if (parentPermission != nullptr && childPermission != nullptr) {
+                    childPermission->inheritRuntimeStateFrom(
+                        *parentPermission,
+                        parentId,
+                        subagentSessionId
+                    );
+                }
+            }
+
             // 同上下文模式 + messages 原样转发: 初始上下文由调用方原样给出
             // (须含 system, 或为空时由 llm 节点按父 system prompt 补齐),
             // 不再插入子代理默认提示, 保证消息前缀与父会话一致
@@ -1378,9 +1422,11 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                 sysPrompt = "你是一个专门处理用户请求的辅助助手.";
             }
 
-            // HIL 冒泡: 子代理会话继承父会话的 io 与总线
-            // (PermissionMiddleware 的 INTERRUPT 询问经 session->bus 派发,
-            //  父 IO 已在该总线上注册 interrupt/permission 处理器)
+            // HIL 冒泡: 子代理会话共享父会话的总线 (不共享父会话的 IO 端点)
+            // - PermissionMiddleware 的 INTERRUPT 询问经 session->bus 派发,
+            //   父 IO 已在该总线上注册 interrupt/permission 处理器
+            // - 不共享 IO 端点: 展示历史增量不带会话 id, 共享后子代理的展示消息
+            //   (待注入输入落展示历史等) 会被发到父会话的客户端
             // - 父会话从 parentAgentCtx (父 agent 的 SessionStore) 查找:
             //   嵌套委派时父上下文是上一级子代理 (而非根), 保证任意深度
             //   的 HIL 都能找到正确的父会话链
@@ -1391,23 +1437,31 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                 pinSubagentModelName(subCtx, subSession, subagentName, subagentModelName);
             }
             // ---- HIL / 权限策略 (async work §3.7) ----
-            // - `bubble` (默认): 子会话继承父会话的 io 与总线, 询问冒泡到创建者会话
-            //   (父 IO 已在该总线上注册 interrupt/permission 处理器)
+            // - `bubble` (默认): 子会话共享父会话的总线, 询问冒泡到创建者会话
+            //   (父 IO 已在该总线上注册 interrupt/permission 处理器); HIL 超时取
+            //   父会话 IO 端点的配置, 由派生方传给 AgentRunner
             // - `deny` / `allow`: 不冒泡, 在本会话自己的总线上注册固定应答器
             // - `bubble` 但创建者会话已销毁: 无人可问, 按 `deny` 处理
             const auto interruptPolicy
                 = spec ? spec->interruptPolicy.value_or(AsyncInterruptPolicy::Bubble)
                        : AsyncInterruptPolicy::Bubble;
-            bool hilBubbled = false;
+            bool                                     hilBubbled = false;
+            std::optional<std::chrono::milliseconds> hilTimeout;
             if (!parentId.empty() && interruptPolicy == AsyncInterruptPolicy::Bubble) {
                 // 父上下文优先 (嵌套委派时是上一级子代理), 否则用发起请求那个根
                 auto parentCtx = parentAgentCtx ? parentAgentCtx : requestCtx;
                 if (parentCtx) {
                     auto parentSession = parentCtx->sessions->get(parentId);
                     if (parentSession) {
-                        subSession->io  = parentSession->io;
                         subSession->bus = parentSession->bus;
-                        hilBubbled      = true;
+                        // 父会话 IO 端点的中断等待超时 (子代理会话自己不再持有 IO)
+                        if (auto* serverIo
+                            = dynamic_cast<agentxx::agent::SessionServerAgentIO*>(
+                                parentSession->io.get()
+                            )) {
+                            hilTimeout = serverIo->interruptTimeout();
+                        }
+                        hilBubbled = true;
                         if (sameContext) {
                             // 同上下文模式: 强制使用父会话当前模型 (忽略 subagentModel),
                             // 与父会话相同模型 + 相同 session + 相同上下文前缀,
@@ -1553,10 +1607,10 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
 
             // 统一的 "运行 + 中断处理 + 恢复" 循环 (与根 agent 共用 AgentRunner):
             // - 语义与旧内联循环完全一致 (无 checkpoint 持久化 / 无 MessageTip /
-            //   HIL 超时统一取 IO 端点配置, 与根同策略)
+            //   HIL 超时取父会话 IO 端点配置 (冒泡时已取成 hilTimeout), 与根同策略)
             // - 嵌套委派: 经本子代理总线 (service.subagent 由 agent 节点容器 registerServer) 请求,
             //   与根委派完全同路径 (扁平化: 无 agent 节点容器函数直调)
-            // - HIL (权限询问等): 子代理会话继承父会话总线, 请求冒泡到父 IO
+            // - HIL (权限询问等): 子代理会话共享父会话总线, 请求冒泡到父 IO
             //   (弹窗/确认), 结果注入后 resume
             auto runnerOutcome = co_await AgentRunner{}.run(
                 subCtx,
@@ -1569,6 +1623,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                     .onInterruptTip = nullptr,
                     .onBeforeResume = nullptr,
                     .onRunResult    = nullptr,
+                    .hilTimeout     = hilTimeout,
                 }
             );
 
@@ -1715,9 +1770,14 @@ asio::awaitable<events::RespSubagentBatch> AgentHost::spawnBatch(
         spec.keepProvidedSystemMessage = task.keepProvidedSystemMessage;
         spec.inheritRequestTools      = task.inheritRequestTools;
         spec.toolExecutionDisabled    = task.toolExecutionDisabled;
-        spec.resultId                 = task.resultId;
+        spec.inherit                   = task.inherit;
+        spec.resultId                  = task.resultId;
         spec.eventName                = eventName;
         spec.baseConfig = parentAgentCtx ? parentAgentCtx->agentConfig : nullptr;
+        // 工作目录快照: 创建者销毁后仍沿用提交时父会话生效的工作目录
+        if (parentAgentCtx) {
+            spec.workDir = parentAgentCtx->getSessionWorkDir(req.parentSessionId);
+        }
 
         auto submitted = submitAsyncWork(std::move(spec), parentAgentCtx);
         if (!submitted.accepted) {

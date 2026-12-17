@@ -36,8 +36,10 @@ namespace agent {
 /// - 取消: cancelToken 传入, operation_aborted 按取消语义由调用方
 ///   (catchErrorAsync) 处理
 /// - 超时策略:
-///   - HIL 请求: 统一取 IO 端点 (SessionServerAgentIO::interruptTimeout) 配置,
-///     <=0 不限制 (避免 HIL 弹窗被总线默认 30s 超时提前截断)
+///   - HIL 请求: 调用方显式给定时用它 (子代理不共享父会话 IO, 由派发方传入
+///     父会话 IO 的超时值); 否则取会话 IO 端点 (SessionServerAgentIO::
+///     interruptTimeout) 配置; <=0 不限制 (避免 HIL 弹窗被总线默认 30s 超时
+///     提前截断)
 ///   - subagent 委派请求: 不限制超时 (子代理可能长时间运行)
 class AgentRunner {
 public:
@@ -61,6 +63,12 @@ public:
         /// 上下文由会话自行维护, 无需回写; 子代理: 空)
         std::function<void(neograph::graph::RunResult& result, std::string_view sessionId)>
             onRunResult;
+
+        /// HIL 请求等待超时 (毫秒; <= 0 不限制)
+        /// - 根 agent 不设: 由 AgentRunner 读会话 IO 端点配置
+        /// - 子代理设: 子代理会话不共享父会话 IO 端点 (那是父会话展示增量的出口),
+        ///   由派生方在冒泡时把父会话 IO 端的超时值传进来
+        std::optional<std::chrono::milliseconds> hilTimeout;
     };
 
     struct Outcome {

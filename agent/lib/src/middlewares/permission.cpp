@@ -6,6 +6,7 @@
 #include "asio/detached.hpp"
 #include "utilxx_base/json.h"
 #include "utilxx_base/string_util.h"
+#include <algorithm>
 #include <cctype>
 #include <filesystem>
 
@@ -156,11 +157,71 @@ void PermissionMiddlewareHandle::setFilesystemPermission(
     size_t             index
 ) {
     assert(index == 0 || index == 1);
+    const auto norm = normalizePermissionPath(path);
     filesystemPermission.add(
-        normalizePermissionPath(path),
+        norm,
         static_cast<int>(index),
         std::make_shared<PermissionOperator>(op)
     );
+    // 记录注册历史: 派生权限相同的子代理时按原顺序重放
+    // (后注册覆盖先注册的语义保持一致)
+    if (!norm.empty()) {
+        ruleHistory_.push_back(RuleRecord{.path = norm, .op = op, .index = index});
+    }
+}
+
+void PermissionMiddlewareHandle::inheritRuntimeStateFrom(
+    const PermissionMiddlewareHandle& parent,
+    std::string_view                  parentSessionId,
+    std::string_view                  childSessionId
+) {
+    // 规则历史: 按原注册顺序重放 (含配置规则与"记住本次选择"注册的规则);
+    // 同时记进自己的注册历史, 让嵌套委派的下一层能继续沿同一份规则继承
+    for (const auto& rule : parent.ruleHistory_) {
+        filesystemPermission.add(
+            rule.path,
+            static_cast<int>(rule.index),
+            std::make_shared<PermissionOperator>(rule.op)
+        );
+        ruleHistory_.push_back(rule);
+    }
+    // 配置拒绝路径: 同时补进拒绝表和常规规则表 (与 addConfigDenyPath 一致)
+    for (const auto& path : parent.configDenyPaths_) {
+        if (std::find(configDenyPaths_.begin(), configDenyPaths_.end(), path)
+            == configDenyPaths_.end()) {
+            configDenyPaths_.push_back(path);
+        }
+        configDenyPermission_.add(
+            path,
+            static_cast<int>(FilesystemPermissionREAD),
+            std::make_shared<PermissionOperator>(PermissionOperator::DENY)
+        );
+        configDenyPermission_.add(
+            path,
+            static_cast<int>(FilesystemPermissionWRITE),
+            std::make_shared<PermissionOperator>(PermissionOperator::DENY)
+        );
+        filesystemPermission.add(
+            path,
+            static_cast<int>(FilesystemPermissionREAD),
+            std::make_shared<PermissionOperator>(PermissionOperator::DENY)
+        );
+        filesystemPermission.add(
+            path,
+            static_cast<int>(FilesystemPermissionWRITE),
+            std::make_shared<PermissionOperator>(PermissionOperator::DENY)
+        );
+    }
+    // 未命中规则时的默认动作: 与父代理保持一致
+    noRuleOperator = parent.noRuleOperator;
+    // 完全授权状态: 直接赋值, 不走 setFullAuthorized (入口会向总线发布状态变更,
+    // 子代理的授权状态不由客户端界面观察)
+    fullAuthorized_ = parent.fullAuthorized_;
+    // worktree 会话隔离边界: 父会话的隔离复制给子会话 id
+    if (auto it = parent.sessionIsolations_.find(std::string{parentSessionId});
+        it != parent.sessionIsolations_.end()) {
+        sessionIsolations_.insert_or_assign(std::string{childSessionId}, it->second);
+    }
 }
 
 void PermissionMiddlewareHandle::addConfigDenyPath(std::string_view path) {
@@ -170,6 +231,11 @@ void PermissionMiddlewareHandle::addConfigDenyPath(std::string_view path) {
     const auto norm = normalizePermissionPath(path);
     if (norm.empty()) {
         return;
+    }
+    // 记录进配置拒绝路径表: 派生权限相同的子代理时补上 (保持不同于可被覆盖的规则)
+    if (std::find(configDenyPaths_.begin(), configDenyPaths_.end(), norm)
+        == configDenyPaths_.end()) {
+        configDenyPaths_.push_back(norm);
     }
     configDenyPermission_.add(
         norm,

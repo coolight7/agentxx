@@ -504,6 +504,9 @@ asio::awaitable<agentxx::util::ToolResult> AsyncRunTool::execute_async(const Jso
     spec.resultId         = callId;
     spec.owner            = "tool:agentxx_async_run";
     spec.baseConfig       = state.ctx->agentConfig;
+    // 工作目录快照: 创建者销毁后仍沿用提交时该会话生效的工作目录
+    // (worktree 绑定 > 会话覆写 > agent 配置)
+    spec.workDir = state.ctx->getSessionWorkDir(sessionId);
     // 结果默认主动回上下文: 轮次在跑就插在下一次模型调用前, 已结束就开新一轮
     spec.notifyDelivery = notify ? std::string{"next-step"} : std::string{};
     spec.name           = label;

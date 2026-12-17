@@ -77,10 +77,14 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
 
     Outcome outcome;
 
-    // HIL 请求超时: 优先取 IO 端点配置 (SessionServerAgentIO::interruptTimeout),
-    // 否则默认不限制 (<=0 表示不限制, 避免 HIL 弹窗被总线默认 30s 超时提前截断)
+    // HIL 请求超时: 调用方显式给定时用它 (子代理不共享父会话 IO, 由派生方
+    // 传入父会话 IO 的超时值); 否则取会话 IO 端点配置
+    // (SessionServerAgentIO::interruptTimeout); 默认不限制 (<=0 表示不限制,
+    // 避免 HIL 弹窗被总线默认 30s 超时提前截断)
     auto interruptTimeout = std::chrono::milliseconds{0};
-    if (session && session->io) {
+    if (hooks.hilTimeout.has_value()) {
+        interruptTimeout = *hooks.hilTimeout;
+    } else if (session && session->io) {
         if (auto* serverIo
             = dynamic_cast<agentxx::agent::SessionServerAgentIO*>(session->io.get())) {
             interruptTimeout = serverIo->interruptTimeout();
