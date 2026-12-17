@@ -44,12 +44,19 @@ class Session;
 ///         客户端 AgentIOBase → transport → SessionServerAgentIO → BaseAgent
 ///
 /// - 作为 AgentIOBase 被 BaseAgent 驱动; 驱动循环独立于连接存在
-/// - 一对多支持: 支持多个客户端 (多个 UI / TUI / CLI) 同时连接同一个会话控制器
-///   - 广播: 会话实时增量 (WireDelta)、轮次结果 (WireTurnResult)、上下文统计 (WireContextStats)、
-///     消息队列更新 (WireMessageQueueUpdate)、中断询问 (WireInterruptRequest)、
-///     中断结束 (WireInterruptExpired)、插件数据 (WirePluginData) 面向所有客户端广播
-///   - 单播: 客户端握手重放/初始化 (HelloAck/Replay)、历史分页请求 (WireGetViewMessages)、
-///     会话列表 (WireListSessions)、模型查询等仅发回给发起请求的具体客户端 transport
+/// - 一对多支持 (1:N): 多个 client-io (UI / TUI / CLI / 控制面 / 插件通道) 可以同时
+///   连接同一个会话控制器; 会话状态只由本端点持有, client-io 之间不直接通信,
+///   大部分 client-io 操作都发给本端点执行, 再由本端点转发给所有 client-io:
+///   - 广播 (发给所有 client-io): 会话实时增量 (WireDelta)、轮次结果 (WireTurnResult)、
+///     上下文统计 (WireContextStats)、消息队列更新 (WireMessageQueueUpdate)、
+///     中断询问 (WireInterruptRequest)、中断结束 (WireInterruptExpired)、
+///     插件数据 (WirePluginData)、权限状态 (WirePermissionState)、
+///     模型变更 (WireModelInfo changed=true)、会话重命名结果 (WireRenameSessionResult)、
+///     会话切换后的同步 (WireSyncPayload 带 sessionId)
+///   - 单播 (只回发起请求的 client-io): 握手应答/重放 (HelloAck/Replay)、输入受理应答
+///     (WireInputAck / WireAck)、历史分页 (WireViewMessagesPage)、会话列表 (WireSessionList)、
+///     模型/上下文/目录/组件清单查询、增删模型结果 (WireAddModelResult / WireRemoveModelResult)
+///   - 每个 client-io 各自的偏好 (如 hello 里的 historyTail) 按连接记录, 不互相影响
 /// - 持有 delta 环形缓冲, 供重连时增量重放 (seq 连续则重放, 否则回退完整 Sync)
 /// - 运行不依赖客户端连接: 可以不接任何客户端单独构造后调用 run(); 客户端断开默认不影响会话
 ///   (轮次继续执行, 挂起的中断保持等待, 重新接入的客户端经 hello 会重新收到询问)
@@ -152,6 +159,8 @@ public:
     );
 
     /// 定向发送消息给特定客户端
+    /// - [transport] 为空: 等同 broadcastToClients (面向所有客户端)
+    /// - [transport] 已断开: 丢弃这条消息 (应答不能漏给其他客户端), 记日志 Debug
     void sendToClient(const std::shared_ptr<AgentIOTransportBase>& transport, WireMessage msg);
 
     // ----- AgentIOBase: 主动发送 (覆写: 新产出的 WireDelta 先写入重放缓冲再广播给所有客户端) -----
@@ -240,7 +249,7 @@ public:
     void onAsyncWorksChanged() override;
 
     /// 展示历史被整段替换后重推一次同步 (插件接口表 `set_view_messages`)
-    /// - 尾部窗口大小与常规接入/切换会话一致 (`effectiveSyncTailCount`)
+    /// - 尾窗大小按每个客户端自己声明的 historyTail
     /// - 可从任意线程调用 (统一投递到本端点的执行器)
     void onViewMessagesReplaced() override;
 
@@ -313,7 +322,7 @@ private:
     WireSyncPayload buildIncrementalSync(std::vector<SequencedViewMessage> rows, uint64_t afterSeq);
     std::shared_ptr<Session> session();
 
-    /// 构建模型信息响应 (WireModelInfo): 当前会话模型名 + 可用模型列表 +
+    /// 构建模型信息快照 (WireModelInfo): 当前会话模型名 + 可用模型列表 +
     /// 各模型多模态能力
     /// - 能力 (image/audio/video 输入) 取自 agent 配置的 availableModels,
     ///   与具体会话无关; 客户端据此判断输入栏是否展示附件按钮
@@ -325,6 +334,14 @@ private:
     ///
     /// - `return` agent 已释放时返回除空模型名外全空的响应
     WireModelInfo buildModelInfo(std::string_view sessionId);
+
+    /// 广播模型信息给所有 client-io (模型选择 / 增删模型 / 轮次携带模型 / 切换会话)
+    /// - `changed=true` 表示服务端状态发生了变更, 客户端应采用 `currentModel`
+    ///   (其它 client-io 的操作已改变服务端模型)
+    void broadcastModelInfo(bool changed);
+
+    /// 按每个客户端自己声明的历史尾窗分别构建一份 Sync 并广播 (会话切换 / 整段替换历史)
+    void broadcastSync();
 
     /// 处理客户端新增模型配置请求 (WireAddModel)
     ///
@@ -339,7 +356,7 @@ private:
     ///
     /// - `args`:
     ///     - [req] 客户端提交的模型配置
-    ///     - [sender] 发起请求的客户端 transport (应答与模型信息只发回给它)
+    ///     - [sender] 发起请求的客户端 transport (应答只回给它; 模型信息广播给所有 client-io)
     void handleAddModel(
         const WireAddModel&                          req,
         const std::shared_ptr<AgentIOTransportBase>& sender
@@ -380,6 +397,10 @@ private:
 
     /// 向客户端推送当前上下文统计 (target 指定时仅发向该客户端; 为空时向所有客户端广播)
     void sendContextStats(const std::shared_ptr<AgentIOTransportBase>& target = nullptr);
+
+    /// 清理一条连接在本端点上的记录 (断线 / 停止时调用):
+    /// 退订广播、去掉 control 标记、清历史尾窗、注销该客户端注册的 host tool
+    void cleanupClientResources(const std::shared_ptr<AgentIOTransportBase>& client);
 
     /// 向客户端推送当前消息队列更新
     void sendMessageQueueUpdate();
@@ -498,6 +519,8 @@ private:
     /// 处理会话重命名 (WireRenameSession → WireRenameSessionResult)
     /// - 标题写入会话库 `meta.title` 并标记来源为用户; 空标题/会话不存在/无持久化
     ///   都回 ok=false + 可读原因 (客户端据此提示)
+    /// - 成功时发起方收到带 reqId 的应答, 其余 client-io 收到 reqId=0 的成功结果
+    ///   (会话列表标题跟着更新)
     void handleRenameSession(
         const WireRenameSession&                     req,
         const std::shared_ptr<AgentIOTransportBase>& sender = nullptr
@@ -652,13 +675,14 @@ private:
     std::vector<std::pair<WireMessage, std::shared_ptr<AgentIOTransportBase>>>
         stashedWhileSwitching_;
 
-    /// 客户端在 hello 里声明的展示历史尾窗条数 (见 [WireHello::historyTail])
-    /// - -1 = 未声明 (用 config_.initialSyncTailCount)
-    /// - 记住后每次 Sync/切换会话都用它 (客户端的能力/偏好不随同步次数变)
-    int32_t clientHistoryTail_ = -1;
+    /// 各客户端在 hello 里声明的展示历史尾窗条数 (见 [WireHello::historyTail])
+    /// - 按 transport 记录: 每个 client-io 的偏好独立, 不能互相影响
+    /// - 不在表里 = 未声明 (用 config_.initialSyncTailCount)
+    std::map<std::shared_ptr<AgentIOTransportBase>, int32_t, std::owner_less<>> clientHistoryTail_;
 
-    /// 本次同步应使用的尾窗条数 (0 = 完整同步)
-    size_t effectiveSyncTailCount() const noexcept;
+    /// 某客户端本次同步应使用的尾窗条数 (0 = 完整同步; transport 为空时用配置默认值)
+    size_t effectiveSyncTailCount(const std::shared_ptr<AgentIOTransportBase>& transport = nullptr)
+        const noexcept;
 
     // 服务端消息队列 (仅 ex_ 线程访问)
     std::deque<MessageQueueItem> messageQueue_;    uint64_t                     nextQueueItemId_ = 1;

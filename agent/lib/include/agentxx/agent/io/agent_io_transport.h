@@ -495,6 +495,10 @@ struct WireModelInfo {
     std::vector<ModelCapabilityInfo> capabilities; ///< 各模型的多模态能力清单
     /// 回显请求的 reqId (0 = 本应答不对应某个请求, 属于广播)
     uint64_t reqId = 0;
+    /// 是否为 agent-io 主动通告的模型变更 (切换模型/增删模型/切换会话/轮次携带模型)
+    /// - true: 客户端应采用 `currentModel` (其它 client-io 的操作已改变服务端状态)
+    /// - false: 查询应答或接入/切换时的状态快照, 客户端按自己的本地选择处理
+    bool changed = false;
 };
 
 /// 客户端请求会话启动信息 (Client -> Server): 拉取已加载的 MCP/Skill/Memory 列表

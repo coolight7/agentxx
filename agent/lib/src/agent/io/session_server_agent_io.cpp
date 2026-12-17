@@ -258,13 +258,33 @@ bool SessionServerAgentIO::isControlClient(
     return transport && controlClients_.contains(transport);
 }
 
+void SessionServerAgentIO::cleanupClientResources(
+    const std::shared_ptr<AgentIOTransportBase>& client
+) {
+    if (!client) {
+        return;
+    }
+    // 这条连接要的广播不再转发 (订阅令牌逐条退)
+    dropBroadcastWatch(client);
+    controlClients_.erase(client);
+    clientHistoryTail_.erase(client);
+    // 该连接注册的 host tool 随连接一起消失, 否则工具列表里留下调不通的名字
+    if (auto it = clientHostTools_.find(client); it != clientHostTools_.end()) {
+        if (auto agent = agent_.lock();
+            agent && agent->agentContext && agent->agentContext->toolRegistry) {
+            for (const auto& name : it->second) {
+                agent->agentContext->toolRegistry->unregisterTool(name);
+            }
+        }
+        clientHostTools_.erase(it);
+    }
+}
+
 void SessionServerAgentIO::detachClient(const std::shared_ptr<AgentIOTransportBase>& transport) {
     if (!transport) {
         return;
     }
-    // 这条连接要的广播不再转发（订阅令牌逐条退）
-    dropBroadcastWatch(transport);
-    controlClients_.erase(transport);
+    cleanupClientResources(transport);
     auto it = std::find(clients_.begin(), clients_.end(), transport);
     if (it != clients_.end()) {
         clients_.erase(it);
@@ -300,6 +320,8 @@ void SessionServerAgentIO::broadcastToClients(const WireMessage& msg) {
     for (auto it = clients_.begin(); it != clients_.end();) {
         auto& t = *it;
         if (!t || !t->alive()) {
+            // 断开的连接同时清掉它在本端点上的记录 (广播订阅 / 历史尾窗 / host tool)
+            cleanupClientResources(t);
             if (transport_ == t) {
                 transport_.reset();
             }
@@ -325,6 +347,7 @@ void SessionServerAgentIO::broadcastToClientsExcept(
     for (auto it = clients_.begin(); it != clients_.end();) {
         auto& t = *it;
         if (!t || !t->alive()) {
+            cleanupClientResources(t);
             if (transport_ == t) {
                 transport_.reset();
             }
@@ -345,10 +368,39 @@ void SessionServerAgentIO::sendToClient(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     WireMessage                                  msg
 ) {
-    if (transport && transport->alive()) {
-        transport->send(std::move(msg));
-    } else {
+    if (!transport) {
+        // 未指定接收方 = 面向所有客户端
         sendToPeer(std::move(msg));
+        return;
+    }
+    if (!transport->alive()) {
+        // 指定的连接已经断开: 这条消息是发给它的应答, 不能漏给其他客户端
+        XX_LOGD(
+            "[session_ctrl] drop message to disconnected client (session={})",
+            config_.sessionId
+        );
+        return;
+    }
+    transport->send(std::move(msg));
+}
+
+void SessionServerAgentIO::broadcastSync() {
+    // 每个客户端在 hello 里声明的历史尾窗可能不同: 逐条按各自窗口构建快照
+    for (auto it = clients_.begin(); it != clients_.end();) {
+        auto& t = *it;
+        if (!t || !t->alive()) {
+            cleanupClientResources(t);
+            if (transport_ == t) {
+                transport_.reset();
+            }
+            it = clients_.erase(it);
+            continue;
+        }
+        t->send(WireMessage{buildTailSync(effectiveSyncTailCount(t))});
+        ++it;
+    }
+    if (!transport_ && !clients_.empty()) {
+        transport_ = clients_.back();
     }
 }
 
@@ -1629,6 +1681,8 @@ void SessionServerAgentIO::onPeerMessage(
                 utilxx_base::Json data = utilxx_base::Json::object();
                 data["model"]          = target;
                 sendAck(sender, m.reqId, true, {}, {}, std::move(data));
+                // 模型选择是会话级状态: 其它已接入的 client-io 也要跟着更新
+                broadcastModelInfo(true);
             } else if constexpr (std::is_same_v<T, WireInterruptResponse>) {
                 const bool found = resolveInterrupt(m.id, std::move(m.result));
                 sendAck(
@@ -2348,10 +2402,19 @@ void SessionServerAgentIO::handleHello(
 
     auto sess = session();
 
-    // 客户端声明的展示历史尾窗条数: 记住后每次 Sync/切换会话都用它
-    // (-1 = 未声明, 保留服务端默认值 initialSyncTailCount)
+    // 客户端声明的展示历史尾窗条数: 按连接记住, 该客户端之后的 Sync/切换会话
+    // 都用它 (-1 = 未声明, 用服务端默认值 initialSyncTailCount, 已声明过的
+    // 连接沿用上次的值)
+    // - 没有 sender 的进程内调用 (直接调 handleHello) 不写入任何连接, 本次按
+    //   hello 里的值同步
+    size_t helloTail = config_.initialSyncTailCount;
     if (hello.historyTail >= 0) {
-        clientHistoryTail_ = hello.historyTail;
+        helloTail = static_cast<size_t>(hello.historyTail);
+        if (sender) {
+            clientHistoryTail_[sender] = hello.historyTail;
+        }
+    } else if (sender) {
+        helloTail = effectiveSyncTailCount(sender);
     }
 
     // 同步策略 (按代价从低到高, 先满足者胜出):
@@ -2416,7 +2479,7 @@ void SessionServerAgentIO::handleHello(
     if (!replaySync.has_value() && replayDeltas.empty()
         && (deltaBufferMissed || hello.lastSeq == 0)) {
         if (sess && sess->viewMessageCount() > 0) {
-            replaySync = buildTailSync(effectiveSyncTailCount());
+            replaySync = buildTailSync(helloTail);
         } else if (deltaBufferMissed) {
             replaySync = buildFullSync();
         }
@@ -2564,29 +2627,14 @@ void SessionServerAgentIO::handleHello(
 }
 
 void SessionServerAgentIO::onDisconnect(const std::shared_ptr<AgentIOTransportBase>& transport) {
-    auto cleanupClientTools = [this](const std::shared_ptr<AgentIOTransportBase>& client) {
-        if (!client) {
-            return;
-        }
-        auto it = clientHostTools_.find(client);
-        if (it != clientHostTools_.end()) {
-            if (auto agent = agent_.lock();
-                agent && agent->agentContext && agent->agentContext->toolRegistry) {
-                for (const auto& name : it->second) {
-                    agent->agentContext->toolRegistry->unregisterTool(name);
-                }
-            }
-            clientHostTools_.erase(it);
-        }
-    };
-
     if (transport) {
-        cleanupClientTools(transport);
+        // cleanupClientResources 由 detachClient 调用
+        // (退订广播 / 清历史尾窗 / 注销 host tool)
         detachClient(transport);
     } else {
         for (auto it = clients_.begin(); it != clients_.end();) {
             if (!(*it) || !(*it)->alive()) {
-                cleanupClientTools(*it);
+                cleanupClientResources(*it);
                 if (transport_ == *it) {
                     transport_.reset();
                 }
@@ -2612,9 +2660,8 @@ void SessionServerAgentIO::switchSession(std::string newThreadId) {
         // 空 id 非法; 同一会话无需切换 (历史已同步, 重复完整 Sync 反而闪烁)
         if (newThreadId == config_.sessionId) {
             // 仍回推一次 Sync 校准客户端 (本地状态异常时); 与首次接入一致
-            // 按尾窗配置分页, 客户端整体重置窗口后可再分页拉取更早历史
-            auto sync = buildTailSync(effectiveSyncTailCount());
-            sendToPeer(std::move(sync));
+            // 按各客户端的尾窗声明同步, 客户端整体重置窗口后可再分页拉取更早历史
+            broadcastSync();
             sendContextStats();
         }
         return;
@@ -2658,14 +2705,14 @@ void SessionServerAgentIO::switchSession(std::string newThreadId) {
         newSession->inputSink = weak_from_this();
     }
 
-    // 回推新会话状态: Sync (历史消息, 按尾窗配置分页) + 模型信息 + 上下文统计
-    auto sync = buildTailSync(effectiveSyncTailCount());
-    sendToPeer(std::move(sync));
+    // 回推新会话状态: Sync (历史消息, 按每个客户端的尾窗声明天构建;
+    // 载荷带 sessionId, 客户端据此跟随绑定会话) + 模型信息 + 上下文统计
+    broadcastSync();
 
     // 模型信息必须与客户端接入路径 (WireGetModel) 同构: 除当前模型名与可用
     // 模型列表外还要带上各模型的多模态能力 —— 客户端切换会话后收到的
     // WireModelInfo 若缺 capabilities, 其能力表将为空, 输入栏的附件按钮消失
-    sendToPeer(buildModelInfo(config_.sessionId));
+    broadcastModelInfo(true);
 
     sendContextStats();
 }
@@ -2939,6 +2986,16 @@ asio::awaitable<void> SessionServerAgentIO::run() {
 
         std::string turnModel = std::move(currentItem.model);
 
+        // 轮次携带的模型 (输入入队时指定的): 先切到会话上并广播给所有 client-io,
+        // 让各端看到的当前模型跟着变 (runTurnAsync 开头还会再选一次, 无副作用)
+        if (!turnModel.empty()) {
+            const std::string modelBefore = agent->getCurrentModelName(config_.sessionId);
+            agent->selectModel(config_.sessionId, turnModel);
+            if (agent->getCurrentModelName(config_.sessionId) != modelBefore) {
+                broadcastModelInfo(true);
+            }
+        }
+
         // catchErrorAsync: 取消类异常 (CanceledException/NodeInterrupt) 与普通异常
         // 一致转为错误消息通知客户端 (onRethrow), 避免异常逃逸 co_spawn 完成处理器;
         // 其余异常同样转为错误消息
@@ -3124,6 +3181,16 @@ void SessionServerAgentIO::stopImpl() {
         compactDoneSubId_ = 0;
     }
     pendingCompactAcks_.clear();
+    // 每条连接在本端点上的记录 (广播订阅 / 控制面标记 / 历史尾窗 / host tool) 一并清掉
+    for (auto& t : clients_) {
+        cleanupClientResources(t);
+    }
+    while (!broadcastWatch_.empty()) {
+        dropBroadcastWatch(broadcastWatch_.begin()->first);
+    }
+    controlClients_.clear();
+    clientHistoryTail_.clear();
+    clientHostTools_.clear();
     for (auto& t : clients_) {
         if (t) {
             t->close();
@@ -3173,6 +3240,8 @@ std::optional<std::vector<WireDelta>> SessionServerAgentIO::deltasSince(uint64_t
 
 WireSyncPayload SessionServerAgentIO::buildFullSync() {
     WireSyncPayload p;
+    // 快照所属会话: 客户端据此发现服务端已换会话并跟随切换
+    p.sessionId = config_.sessionId;
     p.fromIndex = 0;
     auto sess   = session();
     if (sess) {
@@ -3194,10 +3263,15 @@ WireSyncPayload SessionServerAgentIO::buildFullSync() {
     return p;
 }
 
-size_t SessionServerAgentIO::effectiveSyncTailCount() const noexcept {
-    // 客户端声明的优先 (-1 = 未声明); 负数一律当"未声明"处理
-    if (clientHistoryTail_ >= 0) {
-        return static_cast<size_t>(clientHistoryTail_);
+size_t SessionServerAgentIO::effectiveSyncTailCount(
+    const std::shared_ptr<AgentIOTransportBase>& transport
+) const noexcept {
+    // 该客户端声明的优先 (-1 = 未声明); 负数一律当"未声明"处理
+    if (transport) {
+        if (const auto it = clientHistoryTail_.find(transport);
+            it != clientHistoryTail_.end() && it->second >= 0) {
+            return static_cast<size_t>(it->second);
+        }
     }
     return config_.initialSyncTailCount;
 }
@@ -3207,7 +3281,8 @@ WireSyncPayload SessionServerAgentIO::buildTailSync(size_t tailCount) {
         return buildFullSync();
     }
     WireSyncPayload p;
-    auto            sess = session();
+    p.sessionId = config_.sessionId;
+    auto sess   = session();
     if (!sess) {
         p.messageQueue = std::vector<MessageQueueItem>(messageQueue_.begin(), messageQueue_.end());
         p.queueState   = std::string{sessionQueueStateText(queueState_)};
@@ -3240,6 +3315,7 @@ WireSyncPayload SessionServerAgentIO::buildIncrementalSync(
 ) {
     WireSyncPayload p;
     p.incremental = true;
+    p.sessionId   = config_.sessionId;
     auto sess     = session();
     if (!sess) {
         // 会话不可用 (已释放): 回退完整同步语义 (客户端整体重置)
@@ -3330,7 +3406,16 @@ void SessionServerAgentIO::handleRenameSession(
     XX_LOGI("[session_ctrl] session '{}' renamed to '{}'", sessionId, title);
     result.ok    = true;
     result.title = title;
+    // 其余已接入的 client-io 收到一条 reqId=0 的成功结果作广播通知
+    // (发起方先拿到带 reqId 的应答)
+    WireRenameSessionResult notice;
+    notice.sessionId = sessionId;
+    notice.title     = title;
+    notice.ok        = true;
     reply(std::move(result));
+    if (sender) {
+        broadcastToClientsExcept(sender, WireMessage{std::move(notice)});
+    }
 
     // 当前会话的标题缓存同步: 界面 (信息侧边栏) 从上下文统计里的标题显示
     // (改其他会话时本项不变)
@@ -3506,8 +3591,7 @@ void SessionServerAgentIO::onViewMessagesReplaced() {
         if (!io) {
             return;
         }
-        auto sync = io->buildTailSync(io->effectiveSyncTailCount());
-        io->sendToPeer(std::move(sync));
+        io->broadcastSync();
     });
 }
 
@@ -3594,6 +3678,14 @@ WireModelInfo SessionServerAgentIO::buildModelInfo(std::string_view sessionId) {
     return info;
 }
 
+void SessionServerAgentIO::broadcastModelInfo(bool changed) {
+    // 模型信息是会话级状态: 发送给所有已接入的 client-io
+    // (changed=true 时客户端采用 currentModel, 见 WireModelInfo::changed)
+    auto info    = buildModelInfo(config_.sessionId);
+    info.changed = changed;
+    sendToPeer(WireMessage{std::move(info)});
+}
+
 void SessionServerAgentIO::handleAddModel(
     const WireAddModel&                          req,
     const std::shared_ptr<AgentIOTransportBase>& sender
@@ -3642,8 +3734,8 @@ void SessionServerAgentIO::handleAddModel(
 
     result.ok = true;
     sendToClient(sender, std::move(result));
-    // 模型列表已变化: 回推模型信息刷新客户端弹窗列表 (其他客户端在其下次请求时刷新)
-    sendToClient(sender, buildModelInfo(req.sessionId));
+    // 模型列表已变化: 广播模型信息刷新所有客户端的弹窗列表 (发起方先收到应答)
+    broadcastModelInfo(true);
     XX_LOGI(
         "[model] added model '{}' (config: {}), session '{}' switched to it",
         mc.name,
@@ -3711,7 +3803,8 @@ void SessionServerAgentIO::handleRemoveModel(
 
     result.ok = true;
     sendToClient(sender, std::move(result));
-    sendToClient(sender, buildModelInfo(req.sessionId));
+    // 模型列表已变化: 广播模型信息刷新所有客户端的弹窗列表 (发起方先收到应答)
+    broadcastModelInfo(true);
     XX_LOGI(
         "[model] removed model '{}' from session '{}' (yaml: {}, config: {})",
         req.name,

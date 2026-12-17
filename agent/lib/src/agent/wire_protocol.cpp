@@ -109,7 +109,10 @@ utilxx_base::Json toJson(const WireGetModel& msg) {
 }
 
 utilxx_base::Json toJson(const WireModelInfo& msg) {
-    return withReqId(makeModelInfo(msg.currentModel, msg.models, msg.capabilities), msg);
+    return withReqId(
+        makeModelInfo(msg.currentModel, msg.models, msg.capabilities, msg.changed),
+        msg
+    );
 }
 
 utilxx_base::Json toJson(const WireGetAppendComponentInfo& msg) {
@@ -440,6 +443,7 @@ WireGetModel getModelFromJson(const utilxx_base::Json& j) {
 WireModelInfo modelInfoFromJson(const utilxx_base::Json& j) {
     WireModelInfo info;
     info.currentModel = j.value("currentModel", std::string{});
+    info.changed      = j.value("changed", false);
     if (j.contains("models") && j["models"].is_array()) {
         for (const auto& m : j["models"]) {
             if (m.is_string()) {

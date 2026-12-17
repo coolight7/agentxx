@@ -2084,10 +2084,16 @@ void TUIClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
                     if (!m.models.empty()) {
                         st.modelNames = m.models;
                     }
-                    // 仅当客户端尚未记录任何模型 (初始加载) 时才从服务端填充;
-                    // 若客户端已有选定模型 (无论是默认初始还是用户手动选择),
-                    // 不被服务端推送的模型信息覆盖 (避免弹窗打开/关闭或切换会话时自动变回默认模型)
-                    if (!m.currentModel.empty() && st.cachedModelName.empty()) {
+                    if (m.changed && !m.currentModel.empty()) {
+                        // 服务端主动通告的模型变更 (其它 client-io 选了模型 / 增删了模型 /
+                        // 轮次携带模型 / 切换了会话): 采用服务端当前模型,
+                        // 丢掉本地尚未随输入发出的选择
+                        st.cachedModelName = m.currentModel;
+                        st.pendingModel.clear();
+                    } else if (!m.currentModel.empty() && st.cachedModelName.empty()) {
+                        // 仅当客户端尚未记录任何模型 (初始加载) 时才从服务端填充;
+                        // 若客户端已有选定模型 (无论是默认初始还是用户手动选择),
+                        // 不被服务端推送的模型信息覆盖 (避免弹窗打开/关闭或切换会话时自动变回默认模型)
                         st.cachedModelName = m.currentModel;
                     }
                     for (const auto& cap : m.capabilities) {
@@ -3041,10 +3047,59 @@ void TUIClientAgentIO::onDelta(const agentxx::agent::WireDelta& delta) {
 // onSync (client 线程)
 // ---------------------------------------------------------------------------
 
+void TUIClientAgentIO::followServerSession(const std::string& newSessionId) {
+    XX_LOGI("[tui] follow server session switch: {} -> {}", currentSessionId(), newSessionId);
+    setCurrentSessionId(newSessionId);
+    // 组件共享上下文在 UI 线程读取: 经动作队列改
+    enqueueUiAction([this, newSessionId] {
+        ctx_.sessionId = newSessionId;
+    });
+    // 上一会话遗留的消息列表吸附/中断 UI 状态与分页屏遮作废
+    // (与 switchToSession 同一组清理; messageList_ 由 UI 线程独占)
+    if (messageList_) {
+        enqueueUiAction([this] {
+            if (messageList_) {
+                messageList_->setStickToBottom(true);
+                messageList_->clearInterruptUiState();
+                messageList_->setScrollSuspended(false);
+                resetHistoryScrollSuspension();
+            }
+        });
+    }
+    awaitingInterruptInput_.store(false, std::memory_order_release);
+    sharedState_.mutate([&](TUIRenderState& st) {
+        // 旧会话的窗口/队列镜像/上下文弹窗/标题作废 (随后到达的 Sync 会整体重建历史)
+        st.history.resetForSession(newSessionId);
+        st.queue.clear();
+        st.pendingInputs.clear();
+        st.contextMessages.reset();
+        st.showContextOverlay = false;
+        st.sessionTitle.clear();
+        // 服务端已换会话: 本地尚未随输入发出的模型选择不带过去,
+        // 新会话的当前模型随服务端广播的 WireModelInfo (changed=true) 到达
+        st.pendingModel.clear();
+    });
+    // WS 模式: 重连握手 sessionId 跟着改 (新会话 delta seq 独立编号)
+    if (transport_) {
+        transport_->updateReconnectSessionId(newSessionId);
+    }
+    // 通知事件接收器 (本函数已运行在 client io 线程)
+    emitEventSink([&](agentxx::agent::ClientEventSink& sink) {
+        sink.onSessionSwitched(newSessionId);
+    });
+}
+
 void TUIClientAgentIO::onSync(const agentxx::agent::WireSyncPayload& payload) {
+    // 服务端绑定的会话变了 (另一个 client-io 切换了会话): 跟着换本地会话 id 并清掉
+    // 旧会话的界面状态; 这份载荷属于新会话, 按完整同步处理
+    const bool sessionChanged
+        = !payload.sessionId.empty() && payload.sessionId != currentSessionId();
+    if (sessionChanged) {
+        followServerSession(payload.sessionId);
+    }
     // 增量补拉: 服务端只回补"客户端已持有序号之后"的消息,
     // 按 msg.id 去重后追加到本地历史尾部, 不重置本地窗口 (也不清空待输入等状态)
-    if (payload.incremental) {
+    if (payload.incremental && !sessionChanged) {
         onIncrementalSync(payload);
         return;
     }

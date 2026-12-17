@@ -489,6 +489,11 @@ struct WireSyncPayload {
     /// - 空 = 当前没有进行中的流
     /// - 不在 messages 里, 也不计入 fromIndex/totalMessages/lastViewSeq
     std::optional<ViewMessage> streaming;
+
+    /// 本份快照所属的会话 id (空 = 旧对端未提供)
+    /// - agent-io 挂多个 client-io 时共用一个会话绑定; 其它 client-io 切换会话后,
+    ///   客户端据此把自己的本地会话 id 跟到服务端绑定
+    std::string sessionId;
 };
 
 // ---------------------------------------------------------------------------

@@ -671,6 +671,10 @@ protected:
     void onInputAck(const agentxx::agent::WireInputAck& ack);
     /// 增量补拉: 追加服务端回补的展示消息 (按 msg.id 去重)
     void onIncrementalSync(const agentxx::agent::WireSyncPayload& payload);
+    /// 跟随服务端绑定会话的切换 (client 线程; 收到带另一个 sessionId 的 Sync 时调用):
+    /// - 更新本地 sessionId 与重连握手 sessionId, 作废旧会话的界面状态
+    /// - 通知事件接收器 onSessionSwitched; 不发 WireSwitchSession (服务端已切好)
+    void followServerSession(const std::string& newSessionId);
 
 private:
 

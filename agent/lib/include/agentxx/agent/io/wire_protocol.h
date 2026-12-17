@@ -462,6 +462,9 @@ inline MessageQueueItem messageQueueItemFromJson(const utilxx_base::Json& j) {
 inline utilxx_base::Json syncToJson(const WireSyncPayload& p) {
     utilxx_base::Json j = utilxx_base::Json::object();
     j["fromIndex"]      = p.fromIndex;
+    if (!p.sessionId.empty()) {
+        j["sessionId"] = p.sessionId;
+    }
     // 快照对应的服务端增量序号 (0 = 未提供): 客户端据此重置去重用的序号,
     // 避免服务端 seq 重新计数后客户端旧序号把新增量全部判为重复 (见结构体注释)
     j["deltaSeq"] = p.deltaSeq;
@@ -507,6 +510,7 @@ inline std::optional<WireSyncPayload> syncFromJson(const utilxx_base::Json& j) {
     p.totalMessages = j.value("totalMessages", uint64_t{0});
     p.deltaSeq      = j.value("deltaSeq", uint64_t{0});
     p.lastViewSeq   = j.value("lastViewSeq", uint64_t{0});
+    p.sessionId     = j.value("sessionId", std::string{});
     p.incremental   = j.value("incremental", false);
     auto msgs       = j.value("messages", utilxx_base::Json::array());
     if (msgs.is_array()) {
@@ -866,12 +870,16 @@ inline utilxx_base::Json makeGetModel(std::string_view sessionId) {
 inline utilxx_base::Json makeModelInfo(
     std::string_view                        currentModel,
     const std::vector<std::string>&         models,
-    const std::vector<ModelCapabilityInfo>& capabilities = {}
+    const std::vector<ModelCapabilityInfo>& capabilities = {},
+    bool                                    changed      = false
 ) {
     utilxx_base::Json j = {
         {"type",         MsgType::ModelInfo},
         {"currentModel", currentModel      },
     };
+    if (changed) {
+        j["changed"] = true;
+    }
     if (!models.empty()) {
         j["models"] = models;
     }

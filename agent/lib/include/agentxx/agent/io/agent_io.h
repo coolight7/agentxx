@@ -50,6 +50,15 @@ namespace agent {
 ///   - client 侧端点面对单个 server 端点 (或会话)
 ///   - server 侧端点 (SessionServerAgentIO) 支持连接多个 client-io (一对多 1:N),
 ///     使多个 UI (如终端 TUI/CLI、Web 界面等) 可同时连接查看并交互同一个 session
+///   - 多 client-io 下的数据归属与转发规则:
+///     - 会话状态 (当前模型/会话绑定/消息队列/上下文统计) 只由 server 端点持有并修改,
+///       client-io 之间不直接通信; client-io 的操作都发给它执行
+///     - 请求/应答只回发起方: 带 reqId 的应答、查询结果 (模型/上下文/会话列表/
+///       历史分页/目录/组件清单)、增删模型结果
+///     - 状态变更广播给所有 client-io: 实时增量、轮次结果、上下文统计、消息队列、
+///       中断询问与结束、权限状态、模型变更 (WireModelInfo changed=true)、
+///       会话重命名结果、会话切换后的同步 (WireSyncPayload 带 sessionId)
+///     - 每个 client-io 自己的偏好 (如 WireHello.historyTail) 按连接记录, 互不影响
 class AgentIOBase {
 public:
 
