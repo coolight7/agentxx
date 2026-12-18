@@ -341,7 +341,14 @@ void SessionRuntime::sendFocusState(
         auto store = (agent && agent->agentContext && agent->agentContext->sessions)
                          ? agent->agentContext->sessions->sessionStore
                          : nullptr;
-        if (store) {
+        if (focus.afterViewSeq == sess->lastViewSeq()) {
+            // 客户端已经是最新 (没有要补的差量): 回空增量保持增量语义,
+            // 客户端据此不整体替换历史; 没有会话库时也一样 (本来就不缺)
+            // - 声明了 delta 序号 (lastSeq) 的不回: 那种客户端按 delta 对齐
+            if (focus.lastSeq == 0) {
+                replaySync = buildIncrementalSync({}, focus.afterViewSeq);
+            }
+        } else if (store) {
             auto rows = store->loadViewMessagesAfter(sessionId_, focus.afterViewSeq);
             if (!rows.empty()) {
                 if (rows.size() <= kIncrementalReplayMaxMessages) {
