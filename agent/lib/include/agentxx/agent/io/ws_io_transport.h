@@ -19,7 +19,8 @@ namespace agent {
 /// 对调用方隐藏所有网络细节:
 /// - JSON 编解码: send(WireMessage) 内部序列化为 JSON 帧; recv() 内部反序列化
 /// - 心跳: 定时发送 ping, 保持连接活性
-/// - 重连 (客户端模式): 断线自动重连, 携带 lastSeq 供增量重放
+/// - 重连 (客户端模式): 断线自动重连并重新握手 (会话续传由客户端端点在重连后
+///   发 `session_focus` 带 `lastSeq` / `afterViewSeq`)
 /// - 握手: connect() 完成 hello/helloAck 鉴权
 ///
 /// 两种使用模式:
@@ -124,7 +125,7 @@ private:
 
     // 重连增量重放状态
     std::atomic<uint64_t> lastDeltaSeq_{0};
-    /// 已持有的展示历史序号 (由 Sync 快照更新, 重连时经 hello 回传)
+    /// 已持有的展示历史序号 (由 Sync 快照更新; 客户端端点重连后按它发 session_focus)
     std::atomic<uint64_t> lastViewSeq_{0};
     /// 首次 connect 时的协议版本与能力声明, 重连时复用
     /// (会话地址与同步参数在 `session_focus` 里, 由客户端端点在每次握手后重发)

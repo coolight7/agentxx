@@ -1311,7 +1311,7 @@ asio::awaitable<void>
     while (transport->alive()) {
         auto msg = co_await transport->recv();
         if (!msg.has_value()) {
-            if (!transport->alive()) {
+            if (!transport->alive() || !transport->inputEnded()) {
                 break;
             }
             // 输入结束但传输还能发送 (如 JSONL 的 stdin EOF): 连接继续留在连接表里,
@@ -1673,13 +1673,6 @@ void HostEndpoint::handleHello(
     if (versionCheck != WireProtocol::VersionCheck::Ok) {
         const std::string reason
             = WireProtocol::versionRejectReason(versionCheck, hello.protocolVersion);
-        XX_LOGW(
-            "[host_endpoint] hello rejected: client protocol version {} out of range [{}, {}] ({})",
-            hello.protocolVersion,
-            WireProtocol::kMinVersion,
-            WireProtocol::kVersion,
-            reason
-        );
         WireHelloAck reject;
         reject.ok              = false;
         reject.error           = reason;
@@ -1689,7 +1682,16 @@ void HostEndpoint::handleHello(
             WireConnectionStage::Unhandshaken,
             "hello rejected: protocol version out of range"
         );
+        // 先回应答再记日志: 连接上挂有日志转发时, 警告会作为 WireLog 抢先发出
+        // (日志经后台线程转发), 对端等的是 hello ack 却先收到日志
         sendToConnection(transport, WireMessage{std::move(reject)});
+        XX_LOGW(
+            "[host_endpoint] hello rejected: client protocol version {} out of range [{}, {}] ({})",
+            hello.protocolVersion,
+            WireProtocol::kMinVersion,
+            WireProtocol::kVersion,
+            reason
+        );
         return;
     }
 

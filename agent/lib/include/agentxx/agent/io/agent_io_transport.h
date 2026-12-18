@@ -946,6 +946,14 @@ public:
     /// 传输是否仍然存活
     virtual bool alive() const noexcept = 0;
 
+    /// 输入是否已结束 (recv 不会再给新消息, 但 send 仍能写出)
+    /// - 默认 false: recv 返回 nullopt 就是传输关闭/对端断开 (不可恢复)
+    /// - JSONL 这类"对端只关写入端"的传输覆写: 输入结束后连接继续保留,
+    ///   会话推送照常写出 (等 close 或 alive 变 false 再收掉)
+    virtual bool inputEnded() const noexcept {
+        return false;
+    }
+
     /// 连接阶段
     /// - 进程内 Channel 传输建立即可用, 默认返回 [WireConnectionStage::Ready]
     /// - WS 传输覆写为真实阶段 (握手/重连/关闭)

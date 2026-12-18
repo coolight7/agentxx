@@ -101,7 +101,7 @@ public:
     /// 输入是否已结束 (stdin EOF 或注入的读取器耗尽)
     /// - 一次性运行模式据此判断"不再有新输入", 开始等待轮次与队列收尾;
     ///   此时 [alive] 仍为 true, [send] 照常写出 (把结果给对端读完)
-    bool inputEnded() const noexcept {
+    bool inputEnded() const noexcept override {
         return inputEnded_.load(std::memory_order_acquire);
     }
 
