@@ -470,6 +470,8 @@ int FfiAgentRuntime::start(std::string& err) {
     };
 
     // 待完成调用表: 应答统一经 deliverResult (已在 client io 线程时同步发出)
+    // 请求号与连接上的其它请求 (focus / components 等) 共用一套号: 否则两边都从 1 起,
+    // 服务端对 focus 的应答会被结算到同号的 FFI 调用上
     auto weakSelf = std::weak_ptr<FfiAgentRuntime>{shared_from_this()};
     calls_        = std::make_shared<CallRegistry>(
         *clientIoCtx_,
@@ -477,6 +479,9 @@ int FfiAgentRuntime::start(std::string& err) {
             if (auto sp = weakSelf.lock()) {
                 sp->deliverResult(reqId, op, outcome);
             }
+        },
+        [clientIO = clientIO_]() {
+            return clientIO->nextReqId();
         }
     );
 
@@ -1022,6 +1027,21 @@ int FfiAgentRuntime::submitPrepared(
               CallOutcome outcome;
               outcome.ok     = true;
               outcome.result = std::move(result);
+              sp->calls_->settle(reqId, std::move(outcome));
+          };
+    // 本地 op 自己判定失败时用 (如 hosttool.respond 的 callId 不在待应答表里):
+    // 同样走一条 EVT_RESULT 应答, 不是同步错误
+    ctx.completeFailure
+        = [weakSelf, reqId](int32_t code, std::string errorName, std::string message) {
+              auto sp = weakSelf.lock();
+              if (!sp || !sp->calls_) {
+                  return;
+              }
+              CallOutcome outcome;
+              outcome.ok        = false;
+              outcome.code      = code;
+              outcome.errorName = std::move(errorName);
+              outcome.message   = std::move(message);
               sp->calls_->settle(reqId, std::move(outcome));
           };
 

@@ -152,7 +152,9 @@ bool FfiClientAgentIO::submitHostToolResponse(
     int32_t     isError,
     std::string resultJson
 ) {
-    pendingHostToolCalls_.erase(callId);
+    if (!consumePendingHostToolCall(callId)) {
+        return false;
+    }
     agent::WireReply reply;
     reply.reqId = static_cast<uint64_t>(callId);
     if (isError == 0) {
@@ -231,6 +233,21 @@ void FfiClientAgentIO::onContextStats(const agent::WireContextStats& stats) {
 }
 
 void FfiClientAgentIO::onServerReady() {
+    // 就绪信号来自 agent io 线程: 切到 client io 线程, 与状态推送按同一顺序处理.
+    // EVT_READY 等首次 model_list 到达后再发: 模型状态是服务端在 focus 之后推送的,
+    // 提前发会让嵌入方收到就绪后立刻调的 model.list 拿到空快照
+    auto self = shared_from_this();
+    postToClientThread([self]() {
+        self->serverReady_ = true;
+        self->maybeEmitReady();
+    });
+}
+
+void FfiClientAgentIO::maybeEmitReady() {
+    if (!serverReady_ || !modelListReceived_ || readyEmitted_) {
+        return;
+    }
+    readyEmitted_       = true;
     utilxx_base::Json j = utilxx_base::Json::object();
     j["sessionId"]      = sessionId();
     emitEvent(AGENTXX_FFI_EVT_READY, dump(j));
@@ -302,11 +319,13 @@ void FfiClientAgentIO::onPeerMessage(agent::WireMessage msg) {
                 j["interruptId"]    = m.id;
                 emitEvent(AGENTXX_FFI_EVT_INTERRUPT_EXPIRED, dump(j));
             } else if constexpr (std::is_same_v<T, agent::WireModelList>) {
-                models_ = m.models;
-                if (!wantsEvents()) {
-                    return;
+                models_            = m.models;
+                capabilities_      = m.capabilities;
+                modelListReceived_ = true;
+                if (wantsEvents()) {
+                    emitEvent(AGENTXX_FFI_EVT_MODEL_INFO, dump(agent::io::toJson(m)));
                 }
-                emitEvent(AGENTXX_FFI_EVT_MODEL_INFO, dump(agent::io::toJson(m)));
+                maybeEmitReady();
             } else if constexpr (std::is_same_v<T, agent::WireModelInfo>) {
                 currentModels_[m.sessionId] = m.currentModel;
                 if (!wantsEvents()) {
@@ -362,6 +381,22 @@ void FfiClientAgentIO::onPeerMessage(agent::WireMessage msg) {
 // ---------------------------------------------------------------------------
 // 内部
 // ---------------------------------------------------------------------------
+
+utilxx_base::Json FfiClientAgentIO::modelListSnapshot(const std::string& sessionId) const {
+    utilxx_base::Json models = utilxx_base::Json::array();
+    for (const auto& name : models_) {
+        models.push_back(name);
+    }
+    utilxx_base::Json caps = utilxx_base::Json::array();
+    for (const auto& c : capabilities_) {
+        caps.push_back(agent::io::modelCapabilityInfoToJson(c));
+    }
+    utilxx_base::Json out = utilxx_base::Json::object();
+    out["models"]         = std::move(models);
+    out["capabilities"]   = std::move(caps);
+    out["currentModel"]   = currentModel(sessionId);
+    return out;
+}
 
 std::string FfiClientAgentIO::currentModel(const std::string& sessionId) const {
     auto it = currentModels_.find(sessionId);

@@ -74,12 +74,28 @@ public:
     void failAllPendingInterrupts() override;
 
     /// 提交嵌入方程序工具调用应答 (client io 线程)
+    /// - 返回 false = 没有这个 callId 的待应答调用 (不发送)
     bool submitHostToolResponse(int64_t callId, int32_t isError, std::string resultJson);
+
+    /// 取出一条挂起的嵌入方工具调用 (client io 线程)
+    /// - 返回 false = 没有同 id 的待应答调用 (调用方按 call_not_found 处理)
+    bool consumePendingHostToolCall(int64_t callId) {
+        return pendingHostToolCalls_.erase(callId) > 0;
+    }
 
     /// 模型清单 (最近一次 model_list 推送)
     std::vector<std::string> models() const {
         return models_;
     }
+
+    /// 模型能力清单 (最近一次 model_list 推送)
+    std::vector<agent::ModelCapabilityInfo> capabilities() const {
+        return capabilities_;
+    }
+
+    /// 模型状态快照 (`model.list` 的结果: `{currentModel, models[], capabilities[]}`)
+    /// - 只能在 client io 线程调用 (状态就在那条线程上更新)
+    utilxx_base::Json modelListSnapshot(const std::string& sessionId) const;
 
     /// 会话当前模型 (最近一次 model_info 推送)
     std::string currentModel(const std::string& sessionId) const;
@@ -142,6 +158,9 @@ private:
     /// 应答分流: reqId > 0 交给运行期结算, 0 按广播处理
     void dispatchReply(uint64_t reqId, utilxx_base::Json json, bool ok, std::string reason, std::string message);
 
+    /// 就绪信号与初始模型状态都到了才发 EVT_READY (client io 线程)
+    void maybeEmitReady();
+
     static std::string dump(const utilxx_base::Json& j);
 
     /// 事件回调 (值拷贝, 保持有效)
@@ -152,8 +171,14 @@ private:
 
     /// 服务端推送的最近一份状态 (模型清单 / 各会话当前模型 / 权限状态)
     std::vector<std::string>              models_;
+    std::vector<agent::ModelCapabilityInfo> capabilities_;
     std::map<std::string, std::string>    currentModels_;
     std::optional<bool>                   fullAuth_;
+
+    /// 就绪与初始状态 (均在 client io 线程读写)
+    bool serverReady_       = false; ///< 运行期已报告服务端就绪
+    bool modelListReceived_ = false; ///< 首次 model_list 推送已到
+    bool readyEmitted_      = false; ///< EVT_READY 已发 (只发一次)
 };
 
 } // namespace ffi

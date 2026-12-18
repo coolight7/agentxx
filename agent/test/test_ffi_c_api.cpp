@@ -817,7 +817,8 @@ void testLifecycleAndConversation() {
     {
         auto reply = client.call("model.list");
         XX_TEST_EXPECT_TRUE(reply.submitted && reply.ok);
-        XX_TEST_EXPECT_EQ(reply.reqId, uint64_t{1});
+        // reqId 与连接上其它请求 (session_focus / components) 共用一套号, 不固定从 1 起
+        XX_TEST_EXPECT_TRUE(reply.reqId > 0);
         XX_TEST_EXPECT_EQ(
             reply.result.value("currentModel", std::string{}),
             std::string{"ffi-mock"}
@@ -1317,12 +1318,12 @@ void testOrdering() {
             client.call("model.remove", utilxx_base::Json{{"name", "ordered-model"}}).ok
         );
     }
-    // 7. 重名添加 (已删除则不会命中) —— 用主模型名验证 bad_config 路径
+    // 7. 重名添加 (已删除则不会命中) —— 用主模型名验证重名被拒
     {
         auto args  = utilxx_base::Json::parse(mock.modelJson());
         auto reply = client.call("model.add", args);
         XX_TEST_EXPECT_FALSE(reply.ok);
-        XX_TEST_EXPECT_EQ(reply.name, std::string{"bad_config"});
+        XX_TEST_EXPECT_EQ(reply.name, std::string{"invalid_args"});
         XX_TEST_EXPECT_EQ(reply.code, static_cast<int>(AGENTXX_FFI_ERR_CONFIG));
     }
 
@@ -1804,7 +1805,7 @@ void testFsAndPluginData() {
             utilxx_base::Json{{"topic", "not.a.client.topic"}, {"data", "{}"}}
         );
         XX_TEST_EXPECT_FALSE(reply.ok);
-        XX_TEST_EXPECT_EQ(reply.name, std::string{"bad_topic"});
+        XX_TEST_EXPECT_EQ(reply.name, std::string{"invalid_args"});
     }
     // 合法主题 (无订阅者也算已发布到总线)
     {
@@ -2085,11 +2086,11 @@ void testMultipleRuntimesConcurrent() {
     for (size_t i = 0; i < kRuntimeCount; ++i) {
         XX_TEST_EXPECT_TRUE(slots[i]->ready());
     }
-    // 每个句柄的 reqId 从 1 开始独立编号
+    // 每个句柄的 reqId 独立 (各自从自己的连接号段里取)
     for (size_t i = 0; i < kRuntimeCount; ++i) {
         auto reply = slots[i]->call("model.list");
         XX_TEST_EXPECT_TRUE(reply.ok);
-        XX_TEST_EXPECT_EQ(reply.reqId, uint64_t{1});
+        XX_TEST_EXPECT_TRUE(reply.reqId > 0);
     }
     // 并发发送输入并各自收到 TURN_END
     std::vector<std::thread> threads;

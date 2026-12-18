@@ -7,8 +7,10 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -60,10 +62,15 @@ public:
     /// 应答投递: `(reqId, op 名, 结局)`; op 名在表里查不到时为空串
     using EmitFn = std::function<void(uint64_t reqId, std::string_view op, const CallOutcome&)>;
 
-    /// - `args`:
+    /// 对外请求号分配: 返回本次调用的 reqId (> 0)。空 = 直接用记账里的内部号.
+    /// 给了就和连接上的其它请求共用一套号, 服务端按它回对应答
+    using ReqIdAllocFn = std::function<uint64_t()>;
+
+    /// - [args]:
     ///     - [ioCtx] 超时定时器与 [EmitFn] 的执行器 (运行期的 client io)
     ///     - [emit]  应答投递 (由运行期提供)
-    CallRegistry(asio::io_context& ioCtx, EmitFn emit);
+    ///     - [allocReqId] 对外请求号分配 (见 [ReqIdAllocFn])
+    CallRegistry(asio::io_context& ioCtx, EmitFn emit, ReqIdAllocFn allocReqId = {});
 
     ~CallRegistry();
 
@@ -106,7 +113,20 @@ private:
 
     /// 把一条已从记账里取出的请求按结局发出去
     /// - 失败且没给错误名时补 `rejected`; 没给失败码时按 op 定义补
-    void emitOutcome(const pluginxx::ffi::RequestEntry& entry, CallOutcome outcome);
+    void emitOutcome(
+        uint64_t                            reqId,
+        const pluginxx::ffi::RequestEntry&  entry,
+        CallOutcome                         outcome
+    );
+
+    /// 取对外号对应的内部号 (不删除); 没有时返回 nullopt
+    std::optional<int64_t> innerIdOf(uint64_t outerId) const;
+
+    /// 取内部号对应的对外号并删掉两边的对应 (结算时用); 没有对应时返回 0
+    uint64_t takeOuterId(int64_t innerId);
+
+    /// 删掉两边的对应关系 (撤销登记时用)
+    void forgetId(uint64_t outerId, int64_t innerId);
 
     /// 排定下一次超时检查 (任意线程; 内部 post 到 io 线程完成定时器操作)
     void reschedule();
@@ -122,9 +142,15 @@ private:
 
     asio::io_context& ioCtx_;
     EmitFn            emit_;
+    ReqIdAllocFn      allocReqId_;
 
     /// 待完成调用的记账 (reqId / 到期时刻 / 恰好一条结果)
     pluginxx::ffi::RequestRegistry registry_;
+
+    /// 对外请求号 ↔ 记账内部号 (两边都靠它在 settle 时还原需要投递的 reqId)
+    mutable std::mutex          idMutex_;
+    std::map<uint64_t, int64_t> outerToInner_;
+    std::map<int64_t, uint64_t> innerToOuter_;
 
     /// 保护两组操作互斥: "判定收尾 + 登记" 与 "置收尾标记 + 整表结算"
     std::mutex stopMutex_;

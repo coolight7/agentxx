@@ -11,9 +11,10 @@
 namespace agentxx {
 namespace ffi {
 
-CallRegistry::CallRegistry(asio::io_context& ioCtx, EmitFn emit) :
+CallRegistry::CallRegistry(asio::io_context& ioCtx, EmitFn emit, ReqIdAllocFn allocReqId) :
     ioCtx_(ioCtx),
     emit_(std::move(emit)),
+    allocReqId_(std::move(allocReqId)),
     timer_(std::make_shared<asio::steady_timer>(ioCtx_)) {}
 
 CallRegistry::~CallRegistry() {
@@ -33,7 +34,8 @@ int64_t CallRegistry::nowMs() {
 }
 
 uint64_t CallRegistry::begin(const FfiOpDef& def, int32_t timeoutMs) {
-    int64_t reqId = 0;
+    int64_t  innerId = 0;
+    uint64_t outerId = 0;
     {
         // 收尾已开始: 表已被 failAll 清过一次, 此后登记的条目既不会被它命中, 也不会
         // 排超时定时器 (onTimeout 看到 stopping_ 直接返回) —— 调用方会永远等不到应答。
@@ -43,24 +45,70 @@ uint64_t CallRegistry::begin(const FfiOpDef& def, int32_t timeoutMs) {
         if (stopping_.load(std::memory_order_acquire)) {
             return 0;
         }
-        reqId = registry_.begin(def.name, {}, timeoutMs, nowMs());
+        innerId = registry_.begin(def.name, {}, timeoutMs, nowMs());
+        // 对外请求号与连接上的其它请求共用一套号: 两套号都从 1 起时,
+        // 服务端对 focus / components 的应答会被误结算到同号的 FFI 调用上
+        outerId = allocReqId_ ? allocReqId_() : 0;
+        if (outerId == 0) {
+            outerId = static_cast<uint64_t>(innerId);
+        }
+        std::lock_guard<std::mutex> idLock(idMutex_);
+        outerToInner_.emplace(outerId, innerId);
+        innerToOuter_.emplace(innerId, outerId);
     }
     if (timeoutMs > 0) {
         reschedule();
     }
-    return static_cast<uint64_t>(reqId);
+    return outerId;
 }
 
 bool CallRegistry::isStopping() const {
     return stopping_.load(std::memory_order_acquire);
 }
 
-void CallRegistry::abort(uint64_t reqId) {
-    // 同步失败: 出表但不发应答
-    registry_.settle(static_cast<int64_t>(reqId));
+std::optional<int64_t> CallRegistry::innerIdOf(uint64_t outerId) const {
+    std::lock_guard<std::mutex> lock(idMutex_);
+    const auto                  it = outerToInner_.find(outerId);
+    if (it == outerToInner_.end()) {
+        return std::nullopt;
+    }
+    return it->second;
 }
 
-void CallRegistry::emitOutcome(const pluginxx::ffi::RequestEntry& entry, CallOutcome outcome) {
+uint64_t CallRegistry::takeOuterId(int64_t innerId) {
+    std::lock_guard<std::mutex> lock(idMutex_);
+    const auto                  it = innerToOuter_.find(innerId);
+    if (it == innerToOuter_.end()) {
+        return 0;
+    }
+    const uint64_t outerId = it->second;
+    innerToOuter_.erase(it);
+    outerToInner_.erase(outerId);
+    return outerId;
+}
+
+void CallRegistry::forgetId(uint64_t outerId, int64_t innerId) {
+    std::lock_guard<std::mutex> lock(idMutex_);
+    outerToInner_.erase(outerId);
+    innerToOuter_.erase(innerId);
+}
+
+void CallRegistry::abort(uint64_t reqId) {
+    // 同步失败: 出表但不发应答
+    const auto inner = innerIdOf(reqId);
+    if (!inner.has_value()) {
+        return;
+    }
+    if (registry_.settle(*inner)) {
+        forgetId(reqId, *inner);
+    }
+}
+
+void CallRegistry::emitOutcome(
+    uint64_t                           reqId,
+    const pluginxx::ffi::RequestEntry& entry,
+    CallOutcome                        outcome
+) {
     if (!outcome.ok) {
         if (outcome.errorName.empty()) {
             outcome.errorName = "rejected";
@@ -72,17 +120,22 @@ void CallRegistry::emitOutcome(const pluginxx::ffi::RequestEntry& entry, CallOut
         }
     }
     if (emit_) {
-        emit_(static_cast<uint64_t>(entry.id), entry.op, outcome);
+        emit_(reqId, entry.op, outcome);
     }
 }
 
 bool CallRegistry::settle(uint64_t reqId, CallOutcome outcome) {
-    pluginxx::ffi::RequestEntry entry;
-    if (!registry_.settle(static_cast<int64_t>(reqId), &entry)) {
+    const auto inner = innerIdOf(reqId);
+    if (!inner.has_value()) {
         return false;
     }
+    pluginxx::ffi::RequestEntry entry;
+    if (!registry_.settle(*inner, &entry)) {
+        return false;
+    }
+    forgetId(reqId, *inner);
     // 记账里只有一个线程能取出这条请求, 因此这里发出去的就是唯一的那条应答
-    emitOutcome(entry, std::move(outcome));
+    emitOutcome(reqId, entry, std::move(outcome));
     return true;
 }
 
@@ -94,7 +147,6 @@ bool CallRegistry::cancel(uint64_t reqId) {
     outcome.message   = "canceled by caller";
     return settle(reqId, std::move(outcome));
 }
-
 size_t CallRegistry::failAll(int32_t code, std::string_view errorName, std::string message) {
     std::vector<pluginxx::ffi::RequestEntry> pending;
     {
@@ -103,12 +155,16 @@ size_t CallRegistry::failAll(int32_t code, std::string_view errorName, std::stri
         pending = registry_.failAll();
     }
     for (const auto& entry : pending) {
+        uint64_t outerId = takeOuterId(entry.id);
+        if (outerId == 0) {
+            outerId = static_cast<uint64_t>(entry.id);
+        }
         CallOutcome outcome;
         outcome.ok        = false;
         outcome.code      = code;
         outcome.errorName = std::string{errorName};
         outcome.message   = message;
-        emitOutcome(entry, std::move(outcome));
+        emitOutcome(outerId, entry, std::move(outcome));
     }
     return pending.size();
 }
@@ -172,13 +228,17 @@ void CallRegistry::onTimeout() {
 void CallRegistry::checkExpired() {
     const auto expired = registry_.popExpired(nowMs());
     for (const auto& entry : expired) {
+        uint64_t outerId = takeOuterId(entry.id);
+        if (outerId == 0) {
+            outerId = static_cast<uint64_t>(entry.id);
+        }
         CallOutcome outcome;
         outcome.ok        = false;
         outcome.code      = AGENTXX_FFI_ERR_TIMEOUT;
         outcome.errorName = "timeout";
         outcome.message   = "call timed out before the server replied";
-        emitOutcome(entry, std::move(outcome));
-        XX_LOGD("[ffi] call #{} timed out", entry.id);
+        emitOutcome(outerId, entry, std::move(outcome));
+        XX_LOGD("[ffi] call #{} timed out", outerId);
     }
 }
 

@@ -9,6 +9,7 @@
 #include "utilxx_base/asio_error.h"
 #include "utilxx_base/json.h"
 #include "utilxx_base/log.h"
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -276,7 +277,8 @@ protected:
     void unregisterFromBus();
 
     std::string                              agentId_ = "root";
-    uint64_t                                 reqIdSeq_ = 0;
+    /// 请求序号: 连接上的请求共用这一套号 (定时器 / 界面 / FFI 调用), 可能跨线程分配
+    std::atomic<uint64_t>                    reqIdSeq_{0};
     std::shared_ptr<AgentIOTransportBase>    transport_;
     std::shared_ptr<ClientEventSink>         eventSink_;
     std::weak_ptr<agentxx::events::EventBus> registeredBus_;

@@ -228,21 +228,22 @@ int32_t opModelList(
     const CallContext&       ctx,
     std::string&             /*err*/
 ) {
-    // 模型清单与当前模型都是服务端推送 (model_list / model_info), 不再有查询请求:
-    // 直接回端点里存着的最近一份
-    utilxx_base::Json models = utilxx_base::Json::array();
-    if (ctx.clientIO) {
-        for (const auto& name : ctx.clientIO->models()) {
-            models.push_back(name);
+    // 模型状态是服务端推送 (model_list / model_info), 直接回端点里存着的最近一份;
+    // 快照在 client io 线程上读 (状态也在那条线程上更新, 不在调用线程上直接读)
+    auto client   = ctx.clientIO;
+    auto complete = ctx.completeLocal;
+    if (!client || ctx.clientIoCtx == nullptr) {
+        if (complete) {
+            complete(utilxx_base::Json::object());
         }
+        return 0;
     }
-    utilxx_base::Json result = utilxx_base::Json::object();
-    result["models"]         = std::move(models);
-    result["currentModel"]
-        = ctx.clientIO ? ctx.clientIO->currentModel(ctx.sessionId) : std::string{};
-    if (ctx.completeLocal) {
-        ctx.completeLocal(std::move(result));
-    }
+    const std::string sessionId = ctx.sessionId;
+    asio::post(*ctx.clientIoCtx, [client, complete = std::move(complete), sessionId]() mutable {
+        if (complete) {
+            complete(client->modelListSnapshot(sessionId));
+        }
+    });
     return 0;
 }
 
@@ -1087,10 +1088,32 @@ int32_t emitHostToolResult(
         reply.reason = std::string{agent::WireReplyReason::ToolFailed};
         reply.error  = std::move(errorText);
     }
-    ctx.send(std::move(reply));
-    if (ctx.completeLocal) {
-        ctx.completeLocal(utilxx_base::Json::object());
+    auto client   = ctx.clientIO;
+    auto complete = ctx.completeLocal;
+    auto failed   = ctx.completeFailure;
+    if (!client || ctx.clientIoCtx == nullptr) {
+        if (complete) {
+            complete(utilxx_base::Json::object());
+        }
+        return 0;
     }
+    asio::post(
+        *ctx.clientIoCtx,
+        [client, reply = std::move(reply), complete = std::move(complete), failed = std::move(failed)]() mutable {
+            // 只应答服务端真的发过、还没回话的 callId: 未知 id 回 call_not_found
+            // (以前只发一条没人接的 reply, FFI 调用却回成功)
+            if (!client->consumePendingHostToolCall(static_cast<int64_t>(reply.reqId))) {
+                if (failed) {
+                    failed(0, "call_not_found", "no pending host tool call for this callId");
+                }
+                return;
+            }
+            client->sendToPeer(agent::WireMessage{std::move(reply)});
+            if (complete) {
+                complete(utilxx_base::Json::object());
+            }
+        }
+    );
     return 0;
 }
 
