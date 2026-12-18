@@ -55,10 +55,11 @@ void SqliteDb::open(std::string_view path) {
         }
         throw std::runtime_error{"SqliteDb open(" + std::string{path} + "): " + err};
     }
+    // busy_timeout 先设: 并发打开同一库时, 下面的 journal_mode 切换可能遇到锁,
+    // 没有等待窗口就会直接报 "database is locked"
+    exec("PRAGMA busy_timeout=5000");
     // WAL: 读不阻塞写, 写不阻塞读; 适合会话消息频繁追加 + 连接级读取
     exec("PRAGMA journal_mode=WAL");
-    // busy_timeout: 多进程/多连接并发写时等待而非立即 SQLITE_BUSY
-    exec("PRAGMA busy_timeout=5000");
     // synchronous=NORMAL: WAL 模式下每次 commit fsync WAL 文件, 兼顾持久性与吞吐
     exec("PRAGMA synchronous=NORMAL");
 }
