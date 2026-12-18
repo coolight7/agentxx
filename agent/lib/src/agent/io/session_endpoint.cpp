@@ -1218,6 +1218,8 @@ void SessionRuntime::handleUserInput(
     }
 
     // `next-turn` (以及空闲时的 next-step): 进入消息队列
+    // - 空闲时解除暂停: 取消/失败留下的暂停只阻止积压消息自动继续, 用户此时主动
+    //   发的新输入是明确的新轮次要求; 不解除的话积压会一直停着
     const bool        startsNow = !turnActive && messageQueue_.empty();
     const std::string textCopy  = input.text;
     const std::string modelCopy = input.model;
@@ -1225,7 +1227,10 @@ void SessionRuntime::handleUserInput(
         std::move(input.text),
         std::move(input.model),
         std::move(input.attachments),
-        std::string{delivery}
+        std::string{delivery},
+        /*recovered=*/false,
+        /*source=*/{},
+        /*unpauseHalted=*/true
     );
     persistInputAdmitted(
         MessageQueueItem{
