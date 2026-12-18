@@ -8,63 +8,57 @@
 >
 > 相关文档: [index.md](index.md) · [配置与设置边界](configuration.md)
 
-协议版本: `5` · 消息类型数: 50
+协议版本: `6` · 消息类型数: 44
 
 字段类型按序列化后的 JSON 取值推导 (`array<T>` 表示数组, `object{...}` 展开一层
 字段); 省略的字段表示该字段可缺省 (取零值/默认值), 老对端不认识的新字段会被忽略。
 
 | # | 消息 | `type` | 字段 (JSON 类型) |
 |---:|---|---|---|
-| 0 | hello | `hello` | `type` string, `sessionId` string, `token` string, `lastSeq` integer, `historyTail` integer, `language` string, `afterViewSeq` integer, `protocolVersion` integer, `capabilities` array<string> |
-| 1 | hello_ack | `hello_ack` | `type` string, `ok` boolean, `sessionId` string, `models` array<string>, `protocolVersion` integer, `capabilities` array<string>, `deviceId` string, `workDir` string, `plugins` array<object{name:string, version:string, interfaces:array<string>}> |
-| 2 | user_input | `user_input` | `type` string, `sessionId` string, `text` string, `model` string, `delivery` string, `requestId` integer, `attachments` array<object{type:string, display_name:string, mime_type:string, path_or_url:string, data_url:string, size_bytes:integer}> |
-| 3 | input_ack | `input_ack` | `type` string, `status` string, `requestId` integer, `sessionId` string, `delivery` string, `reason` string, `detail` string, `itemId` string |
-| 4 | cancel | `cancel` | `type` string, `sessionId` string |
-| 5 | select_model | `select_model` | `type` string, `sessionId` string, `model` string, `reqId` integer |
-| 6 | interrupt_request | `interrupt_request` | `type` string, `id` integer, `sessionId` string, `node` string, `value` string, `argJson` string |
-| 7 | interrupt_response | `interrupt_response` | `type` string, `id` integer, `result` object{allow:string} |
-| 8 | interrupt_expired | `interrupt_expired` | `type` string, `id` integer, `sessionId` string |
-| 9 | delta | `delta` | `type` string, `seq` integer, `text` string, `msgId` string, `tool_name` string, `startTimeMs` integer, `durationMs` integer, `tps` number, `nodeName` string, `think` object{reasoning_tokens:integer, is_encrypted:boolean}, `message` object{role:string, text:string, startTimeMs:integer, durationMs:integer, tool:object{tool_name:string, tool_call_id:string, tool_result:string, tool_finished:boolean}}, `kind` string |
-| 10 | sync | `sync` | `fromIndex` integer, `sessionId` string, `deltaSeq` integer, `totalMessages` integer, `lastViewSeq` integer, `incremental` boolean, `messages` array<object{role:string, text:string, startTimeMs:integer, durationMs:integer, source:string, collapsed:boolean}>, `message_queue` array<object{id:string, text:string, createdAtMs:integer, model:string, delivery:string, recovered:boolean}>, `queue_state` string, `type` string |
-| 11 | turn_result | `turn_result` | `type` string, `sessionId` string, `hasError` boolean, `interrupted` boolean, `errorMessage` string, `startTimeMs` integer, `durationMs` integer |
-| 12 | context_stats | `context_stats` | `type` string, `contextTokens` integer, `maxContextTokens` integer, `tps` number, `promptTokens` integer, `completionTokens` integer, `totalTokens` integer, `cachedPromptTokens` integer, `asyncWorks` array<object{id:string, kind:string, name:string, state:string, elapsedMs:integer, queueAhead:integer}> |
-| 13 | error | `error` | `type` string, `code` integer, `message` string |
-| 14 | log | `log` | `type` string, `level` integer, `message` string |
-| 15 | get_model | `get_model` | `type` string, `sessionId` string, `reqId` integer |
-| 16 | model_info | `model_info` | `type` string, `currentModel` string, `changed` boolean, `models` array<string>, `capabilities` array<object{name:string, image_input:boolean, audio_input:boolean, video_input:boolean}>, `reqId` integer |
-| 17 | get_append_component_info | `get_append_component_info` | `type` string, `sessionId` string |
-| 18 | append_component_info | `append_component_info` | `type` string, `notifications` array<object{type:integer, name:string, success:boolean, errorMessage:string}> |
-| 19 | get_context | `get_context` | `type` string, `sessionId` string, `tail` integer, `reqId` integer |
-| 20 | compact_context | `compact_context` | `type` string, `sessionId` string |
-| 21 | context_messages | `context_messages` | `type` string, `messages` array<object{role:string, content:string}> |
-| 22 | list_sessions | `list_sessions` | `type` string, `beforeMs` integer, `beforeId` string, `limit` integer |
-| 23 | session_list | `session_list` | `type` string, `sessions` array<object{sessionId:string, lastActiveMs:integer, storeBytes:integer, title:string}>, `totalCount` integer, `hasMore` boolean, `totalBytes` integer, `error` string |
-| 24 | switch_session | `switch_session` | `type` string, `sessionId` string |
-| 25 | plugin_data | `plugin_data` | `type` string, `topic` string, `data` string |
-| 26 | plugin_data_up | `plugin_data_up` | `type` string, `topic` string, `data` string |
-| 27 | broadcast_watch | `broadcast_watch` | `type` string, `watch` array<string>, `unwatch` array<string> |
-| 28 | message_queue_update | `message_queue_update` | `type` string, `sessionId` string, `state` string, `items` array<object{id:string, text:string, createdAtMs:integer}> |
-| 29 | clear_message_queue | `clear_message_queue` | `type` string, `sessionId` string |
-| 30 | remove_queue_item | `remove_queue_item` | `type` string, `sessionId` string, `itemId` string |
-| 31 | interrupt_and_run_next | `interrupt_and_run_next` | `type` string, `sessionId` string |
-| 32 | get_view_messages | `get_view_messages` | `type` string, `sessionId` string, `beforeIndex` integer, `count` integer |
-| 33 | view_messages_page | `view_messages_page` | `type` string, `sessionId` string, `startIndex` integer, `totalCount` integer, `messages` array<object{role:string, text:string, startTimeMs:integer, durationMs:integer}> |
-| 34 | list_dir | `list_dir` | `type` string, `reqId` integer, `path` string, `allowedExtensions` array<string> |
-| 35 | list_dir_result | `list_dir_result` | `type` string, `reqId` integer, `ok` boolean, `currentDir` string, `parentDir` string, `entries` array<object{name:string, fullPath:string, isDir:boolean, supported:boolean, sizeBytes:integer, mediaType:integer}> |
-| 36 | get_permission_state | `get_permission_state` | `type` string |
-| 37 | set_full_auth | `set_full_auth` | `type` string, `fullAuth` boolean |
-| 38 | permission_state | `permission_state` | `type` string, `fullAuth` boolean |
-| 39 | add_model | `add_model` | `type` string, `sessionId` string, `name` string, `modelType` string, `baseUrl` string, `apiKey` string, `modelName` string, `apiPath` string, `modelContextMaxToken` integer, `maxConcurrentConnections` integer, `connectTimeoutSeconds` integer, `readChunkTimeoutSeconds` integer, `sslVerify` boolean, `sendThinking` boolean, `requestReasoningSummary` boolean, `imageInput` boolean, `extraApiConfig` object{k:integer}, `extraHeaders` object{H:string} |
-| 40 | add_model_result | `add_model_result` | `type` string, `ok` boolean, `name` string, `error` string |
-| 41 | rename_session | `rename_session` | `type` string, `sessionId` string, `title` string |
-| 42 | rename_session_result | `rename_session_result` | `type` string, `ok` boolean, `sessionId` string, `title` string |
-| 43 | remove_model | `remove_model` | `type` string, `sessionId` string, `name` string |
-| 44 | remove_model_result | `remove_model_result` | `type` string, `ok` boolean, `name` string |
-| 45 | host_tool_register | `host_tool_register` | `type` string, `sessionId` string, `tools` array<object{name:string, description:string, inputSchema:object, timeoutSec:integer, maxConcurrent:integer}> |
-| 46 | host_tool_unregister | `host_tool_unregister` | `type` string, `sessionId` string, `names` array<string> |
-| 47 | host_tool_call | `host_tool_call` | `type` string, `callId` integer, `sessionId` string, `name` string, `argsJson` string, `timeoutSec` integer |
-| 48 | host_tool_result | `host_tool_result` | `type` string, `callId` integer, `ok` boolean, `resultJson` string, `errorMessage` string, `reqId` integer |
-| 49 | ack | `ack` | `type` string, `ok` boolean, `reqId` integer, `reason` string, `error` string |
+| 0 | hello | `hello` | `type` string, `protocolVersion` integer, `token` string, `capabilities` array<string> |
+| 1 | hello_ack | `hello_ack` | `type` string, `ok` boolean, `protocolVersion` integer, `capabilities` array<string>, `deviceId` string, `plugins` array<object{name:string, version:string, interfaces:array<string>}>, `agents` array<object{agentId:string, name:string, primary:boolean}> |
+| 2 | reply | `reply` | `type` string, `reqId` integer, `ok` boolean, `reason` string, `error` string |
+| 3 | error | `error` | `type` string, `code` string, `message` string |
+| 4 | log | `log` | `type` string, `level` integer, `message` string |
+| 5 | broadcast_watch | `broadcast_watch` | `type` string, `watch` array<string>, `unwatch` array<string>, `reqId` integer |
+| 6 | broadcast_value | `broadcast_value` | `type` string, `topic` string, `data` string |
+| 7 | agent_list | `agent_list` | `type` string, `agents` array<object{agentId:string, name:string, primary:boolean}> |
+| 8 | session_focus | `session_focus` | `type` string, `agentId` string, `sessionId` string, `lastSeq` integer, `afterViewSeq` integer, `historyTail` integer, `language` string, `reqId` integer |
+| 9 | session_unfocus | `session_unfocus` | `type` string, `agentId` string, `sessionId` string, `reqId` integer |
+| 10 | list_sessions | `list_sessions` | `type` string, `agentId` string, `beforeMs` integer, `beforeId` string, `limit` integer, `keyword` string, `reqId` integer |
+| 11 | rename_session | `rename_session` | `type` string, `agentId` string, `sessionId` string, `title` string, `reqId` integer |
+| 12 | model_add | `model_add` | `type` string, `agentId` string, `sessionId` string, `name` string, `modelType` string, `baseUrl` string, `apiPath` string, `apiKey` string, `modelName` string, `modelContextMaxToken` integer, `maxConcurrentConnections` integer, `connectTimeoutSeconds` integer, `readChunkTimeoutSeconds` integer, `sslVerify` integer, `sendThinking` boolean, `requestReasoningSummary` boolean, `imageInput` boolean, `audioInput` boolean, `videoInput` boolean, `extraApiConfig` object{k:integer}, `extraHeaders` object{H:string}, `reqId` integer |
+| 13 | model_remove | `model_remove` | `type` string, `agentId` string, `sessionId` string, `name` string, `reqId` integer |
+| 14 | permission_set | `permission_set` | `type` string, `agentId` string, `fullAuth` boolean, `reqId` integer |
+| 15 | host_tool_register | `host_tool_register` | `type` string, `agentId` string, `tools` array<object{name:string, description:string, inputSchema:object, timeoutSec:integer, maxConcurrent:integer}>, `reqId` integer |
+| 16 | host_tool_unregister | `host_tool_unregister` | `type` string, `agentId` string, `names` array<string>, `reqId` integer |
+| 17 | host_tool_call | `host_tool_call` | `type` string, `agentId` string, `sessionId` string, `name` string, `argsJson` string, `timeoutSec` integer, `reqId` integer |
+| 18 | plugin_data_up | `plugin_data_up` | `type` string, `agentId` string, `topic` string, `data` string, `reqId` integer |
+| 19 | get_append_component_info | `get_append_component_info` | `type` string, `agentId` string, `reqId` integer |
+| 20 | model_list | `model_list` | `type` string, `agentId` string, `models` array<string>, `capabilities` array<object{name:string, image_input:boolean, audio_input:boolean, video_input:boolean}> |
+| 21 | permission_state | `permission_state` | `type` string, `agentId` string, `fullAuth` boolean |
+| 22 | plugin_data | `plugin_data` | `type` string, `agentId` string, `topic` string, `data` string |
+| 23 | user_input | `user_input` | `type` string, `agentId` string, `sessionId` string, `text` string, `model` string, `delivery` string, `attachments` array<object{type:string, display_name:string, mime_type:string, path_or_url:string, data_url:string, size_bytes:integer}>, `reqId` integer |
+| 24 | cancel | `cancel` | `type` string, `agentId` string, `sessionId` string, `reqId` integer |
+| 25 | select_model | `select_model` | `type` string, `agentId` string, `sessionId` string, `model` string, `reqId` integer |
+| 26 | interrupt_request | `interrupt_request` | `type` string, `agentId` string, `sessionId` string, `id` integer, `node` string, `value` string, `argJson` string |
+| 27 | interrupt_response | `interrupt_response` | `type` string, `agentId` string, `sessionId` string, `id` integer, `result` object{allow:string}, `reqId` integer |
+| 28 | interrupt_expired | `interrupt_expired` | `type` string, `agentId` string, `sessionId` string, `id` integer |
+| 29 | delta | `delta` | `type` string, `agentId` string, `sessionId` string, `seq` integer, `text` string, `msgId` string, `tool_name` string, `startTimeMs` integer, `durationMs` integer, `tps` number, `nodeName` string, `think` object{reasoning_tokens:integer, is_encrypted:boolean}, `message` object{role:string, text:string, startTimeMs:integer, durationMs:integer, tool:object{tool_name:string, tool_call_id:string, tool_result:string, tool_finished:boolean}}, `kind` string |
+| 30 | sync | `sync` | `fromIndex` integer, `agentId` string, `sessionId` string, `deltaSeq` integer, `totalMessages` integer, `lastViewSeq` integer, `incremental` boolean, `messages` array<object{role:string, text:string, startTimeMs:integer, durationMs:integer, source:string, collapsed:boolean}>, `message_queue` array<object{id:string, text:string, createdAtMs:integer, model:string, delivery:string, recovered:boolean}>, `queue_state` string, `type` string |
+| 31 | turn_result | `turn_result` | `type` string, `agentId` string, `sessionId` string, `hasError` boolean, `interrupted` boolean, `startTimeMs` integer, `durationMs` integer, `errorMessage` string |
+| 32 | context_stats | `context_stats` | `type` string, `agentId` string, `sessionId` string, `contextTokens` integer, `maxContextTokens` integer, `tps` number, `promptTokens` integer, `completionTokens` integer, `totalTokens` integer, `cachedPromptTokens` integer |
+| 33 | model_info | `model_info` | `type` string, `agentId` string, `sessionId` string, `currentModel` string |
+| 34 | queue_update | `queue_update` | `type` string, `agentId` string, `sessionId` string, `items` array<object{id:string, text:string, createdAtMs:integer}>, `state` string |
+| 35 | session_title | `session_title` | `type` string, `agentId` string, `sessionId` string, `title` string |
+| 36 | async_works | `async_works` | `type` string, `agentId` string, `sessionId` string, `items` array<object{id:string, kind:string, name:string, state:string, elapsedMs:integer, queueAhead:integer}> |
+| 37 | compact_context | `compact_context` | `type` string, `agentId` string, `sessionId` string, `reqId` integer |
+| 38 | get_context | `get_context` | `type` string, `agentId` string, `sessionId` string, `tail` integer, `reqId` integer |
+| 39 | clear_message_queue | `clear_message_queue` | `type` string, `agentId` string, `sessionId` string, `reqId` integer |
+| 40 | remove_queue_item | `remove_queue_item` | `type` string, `agentId` string, `sessionId` string, `itemId` string, `reqId` integer |
+| 41 | interrupt_and_run_next | `interrupt_and_run_next` | `type` string, `agentId` string, `sessionId` string, `reqId` integer |
+| 42 | get_view_messages | `get_view_messages` | `type` string, `agentId` string, `sessionId` string, `beforeIndex` integer, `count` integer, `reqId` integer |
+| 43 | list_dir | `list_dir` | `type` string, `agentId` string, `sessionId` string, `path` string, `allowedExtensions` array<string>, `reqId` integer |
 
 ## 说明
 
@@ -79,8 +73,11 @@
 - 文本增量的目标行就是 `msgId` 对应的那条: 通常是尾部流式项 (`stream_begin` 下发的 id);
   同一模型步骤里思考/正文交错时, 目标是该角色**已落定**的行 (客户端按 id 追加到那一行,
   不新开流式项), 见 [tui.md](tui.md) §2.19。
-- `error.code` 取值见 `WireErrorCode`: 0 internal / 1 invalid state / 2 session not
-  found / 3 session mismatch / 4 invalid args / 5 message not found; 未知码按 0 处理。
-- 连接阶段取值见 `WireConnectionStage`: unhandshaken / unbound / ready /
-  reconnecting / draining (未握手前只接受 `hello`)。
+- 请求必带 `reqId` 且必回一条 `reply` (同一个连接可以同时有多条未完成请求, 按
+  `reqId` 配对); 推送不带 `reqId`。
+- 地址: 会话级消息带 `agentId` + `sessionId`, agent 级带 `agentId`, 连接级不带地址。
+- `error.code` 取值见 `WireErrorCode`: not_handshaken / unknown_type / bad_frame /
+  internal (连接级错误); 请求失败走 `reply` 的 `reason` (取值见 `WireReplyReason`)。
+- 连接阶段取值见 `WireConnectionStage`: unhandshaken / ready / reconnecting /
+  draining (未握手前只接受 `hello`)。
 - 心跳 (`ping` / `pong`) 是裸 JSON, 不进入 `WireMessage` 变体。

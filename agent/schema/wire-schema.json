@@ -1,6 +1,6 @@
 {
-  "protocolVersion": 5,
-  "messageCount": 50,
+  "protocolVersion": 6,
+  "messageCount": 44,
   "note": "生成物, 请勿手工编辑; 重新生成: AGENTXX_UPDATE_WIRE_SCHEMA=1 agentxx_test wire_schema",
   "messages": [
     {
@@ -9,24 +9,14 @@
       "type": "hello",
       "fields": {
         "type": "string",
-        "sessionId": "string",
-        "token": "string",
-        "lastSeq": "integer",
-        "historyTail": "integer",
-        "language": "string",
-        "afterViewSeq": "integer",
         "protocolVersion": "integer",
+        "token": "string",
         "capabilities": "array<string>"
       },
       "sample": {
         "type": "hello",
-        "sessionId": "sess-中文-1",
+        "protocolVersion": 6,
         "token": "token-abc",
-        "lastSeq": 42,
-        "historyTail": 100,
-        "language": "zh-cn",
-        "afterViewSeq": 128,
-        "protocolVersion": 5,
         "capabilities": [
           "input.delivery",
           "ui.form"
@@ -40,31 +30,23 @@
       "fields": {
         "type": "string",
         "ok": "boolean",
-        "sessionId": "string",
-        "models": "array<string>",
         "protocolVersion": "integer",
         "capabilities": "array<string>",
         "deviceId": "string",
-        "workDir": "string",
-        "plugins": "array<object{name:string, version:string, interfaces:array<string>}>"
+        "plugins": "array<object{name:string, version:string, interfaces:array<string>}>",
+        "agents": "array<object{agentId:string, name:string, primary:boolean}>"
       },
       "sample": {
         "type": "hello_ack",
         "ok": true,
-        "sessionId": "sess-中文-1",
-        "models": [
-          "gpt-x",
-          "claude-y"
-        ],
-        "protocolVersion": 5,
+        "protocolVersion": 6,
         "capabilities": [
           "input.delivery",
-          "input.ack",
-          "queue.state",
-          "view.after_seq"
+          "queue.snapshot",
+          "view.after_seq",
+          "session.search"
         ],
         "deviceId": "device-42",
-        "workDir": "D:/work/项目",
         "plugins": [
           {
             "name": "agentxx_filesystem",
@@ -73,29 +55,486 @@
               "agentxx.agent.tools"
             ]
           }
+        ],
+        "agents": [
+          {
+            "agentId": "root",
+            "name": "主根",
+            "primary": true
+          }
         ]
       }
     },
     {
       "index": 2,
+      "name": "reply",
+      "type": "reply",
+      "fields": {
+        "type": "string",
+        "reqId": "integer",
+        "ok": "boolean",
+        "reason": "string",
+        "error": "string"
+      },
+      "sample": {
+        "type": "reply",
+        "reqId": 7,
+        "ok": false,
+        "reason": "model_not_found",
+        "error": "model 'x' is not registered"
+      }
+    },
+    {
+      "index": 3,
+      "name": "error",
+      "type": "error",
+      "fields": {
+        "type": "string",
+        "code": "string",
+        "message": "string"
+      },
+      "sample": {
+        "type": "error",
+        "code": "unknown_type",
+        "message": "unknown message type 'x'"
+      }
+    },
+    {
+      "index": 4,
+      "name": "log",
+      "type": "log",
+      "fields": {
+        "type": "string",
+        "level": "integer",
+        "message": "string"
+      },
+      "sample": {
+        "type": "log",
+        "level": 3,
+        "message": "警告: 写入失败"
+      }
+    },
+    {
+      "index": 5,
+      "name": "broadcast_watch",
+      "type": "broadcast_watch",
+      "fields": {
+        "type": "string",
+        "watch": "array<string>",
+        "unwatch": "array<string>",
+        "reqId": "integer"
+      },
+      "sample": {
+        "type": "broadcast_watch",
+        "watch": [
+          "plugin.agentxx_codegraph.status",
+          "agentxx.agent.host.server_plugins"
+        ],
+        "unwatch": [
+          "plugin.agentxx_chatbot.bots"
+        ],
+        "reqId": 9
+      }
+    },
+    {
+      "index": 6,
+      "name": "broadcast_value",
+      "type": "broadcast_value",
+      "fields": {
+        "type": "string",
+        "topic": "string",
+        "data": "string"
+      },
+      "sample": {
+        "type": "broadcast_value",
+        "topic": "agentxx.ui.theme",
+        "data": "dark"
+      }
+    },
+    {
+      "index": 7,
+      "name": "agent_list",
+      "type": "agent_list",
+      "fields": {
+        "type": "string",
+        "agents": "array<object{agentId:string, name:string, primary:boolean}>"
+      },
+      "sample": {
+        "type": "agent_list",
+        "agents": [
+          {
+            "agentId": "root",
+            "name": "主根",
+            "primary": true
+          }
+        ]
+      }
+    },
+    {
+      "index": 8,
+      "name": "session_focus",
+      "type": "session_focus",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "sessionId": "string",
+        "lastSeq": "integer",
+        "afterViewSeq": "integer",
+        "historyTail": "integer",
+        "language": "string",
+        "reqId": "integer"
+      },
+      "sample": {
+        "type": "session_focus",
+        "agentId": "root",
+        "sessionId": "s1",
+        "lastSeq": 42,
+        "afterViewSeq": 128,
+        "historyTail": 100,
+        "language": "zh-cn",
+        "reqId": 3
+      }
+    },
+    {
+      "index": 9,
+      "name": "session_unfocus",
+      "type": "session_unfocus",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "sessionId": "string",
+        "reqId": "integer"
+      },
+      "sample": {
+        "type": "session_unfocus",
+        "agentId": "root",
+        "sessionId": "s1",
+        "reqId": 4
+      }
+    },
+    {
+      "index": 10,
+      "name": "list_sessions",
+      "type": "list_sessions",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "beforeMs": "integer",
+        "beforeId": "string",
+        "limit": "integer",
+        "keyword": "string",
+        "reqId": "integer"
+      },
+      "sample": {
+        "type": "list_sessions",
+        "agentId": "root",
+        "beforeMs": 1700000000000,
+        "beforeId": "s10",
+        "limit": 20,
+        "keyword": "重构 计划",
+        "reqId": 5
+      }
+    },
+    {
+      "index": 11,
+      "name": "rename_session",
+      "type": "rename_session",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "sessionId": "string",
+        "title": "string",
+        "reqId": "integer"
+      },
+      "sample": {
+        "type": "rename_session",
+        "agentId": "root",
+        "sessionId": "s1",
+        "title": "重构会话标题",
+        "reqId": 6
+      }
+    },
+    {
+      "index": 12,
+      "name": "model_add",
+      "type": "model_add",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "sessionId": "string",
+        "name": "string",
+        "modelType": "string",
+        "baseUrl": "string",
+        "apiPath": "string",
+        "apiKey": "string",
+        "modelName": "string",
+        "modelContextMaxToken": "integer",
+        "maxConcurrentConnections": "integer",
+        "connectTimeoutSeconds": "integer",
+        "readChunkTimeoutSeconds": "integer",
+        "sslVerify": "integer",
+        "sendThinking": "boolean",
+        "requestReasoningSummary": "boolean",
+        "imageInput": "boolean",
+        "audioInput": "boolean",
+        "videoInput": "boolean",
+        "extraApiConfig": "object{k:integer}",
+        "extraHeaders": "object{H:string}",
+        "reqId": "integer"
+      },
+      "sample": {
+        "type": "model_add",
+        "agentId": "root",
+        "sessionId": "s1",
+        "name": "本机 ollama",
+        "modelType": "openai",
+        "baseUrl": "http://127.0.0.1:11434/v1",
+        "apiPath": "/chat/completions",
+        "apiKey": "EMPTY",
+        "modelName": "qwen3",
+        "modelContextMaxToken": 131072,
+        "maxConcurrentConnections": 3,
+        "connectTimeoutSeconds": 8,
+        "readChunkTimeoutSeconds": 30,
+        "sslVerify": 0,
+        "sendThinking": true,
+        "requestReasoningSummary": false,
+        "imageInput": true,
+        "audioInput": false,
+        "videoInput": false,
+        "extraApiConfig": {
+          "k": 1
+        },
+        "extraHeaders": {
+          "H": "v"
+        },
+        "reqId": 8
+      }
+    },
+    {
+      "index": 13,
+      "name": "model_remove",
+      "type": "model_remove",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "sessionId": "string",
+        "name": "string",
+        "reqId": "integer"
+      },
+      "sample": {
+        "type": "model_remove",
+        "agentId": "root",
+        "sessionId": "s1",
+        "name": "gpt-x",
+        "reqId": 9
+      }
+    },
+    {
+      "index": 14,
+      "name": "permission_set",
+      "type": "permission_set",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "fullAuth": "boolean",
+        "reqId": "integer"
+      },
+      "sample": {
+        "type": "permission_set",
+        "agentId": "root",
+        "fullAuth": true,
+        "reqId": 10
+      }
+    },
+    {
+      "index": 15,
+      "name": "host_tool_register",
+      "type": "host_tool_register",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "tools": "array<object{name:string, description:string, inputSchema:object, timeoutSec:integer, maxConcurrent:integer}>",
+        "reqId": "integer"
+      },
+      "sample": {
+        "type": "host_tool_register",
+        "agentId": "root",
+        "tools": [
+          {
+            "name": "lumen_open_file",
+            "description": "在编辑器里打开文件",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              }
+            },
+            "timeoutSec": 30,
+            "maxConcurrent": 2
+          }
+        ],
+        "reqId": 11
+      }
+    },
+    {
+      "index": 16,
+      "name": "host_tool_unregister",
+      "type": "host_tool_unregister",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "names": "array<string>",
+        "reqId": "integer"
+      },
+      "sample": {
+        "type": "host_tool_unregister",
+        "agentId": "root",
+        "names": [
+          "lumen_open_file"
+        ],
+        "reqId": 12
+      }
+    },
+    {
+      "index": 17,
+      "name": "host_tool_call",
+      "type": "host_tool_call",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "sessionId": "string",
+        "name": "string",
+        "argsJson": "string",
+        "timeoutSec": "integer",
+        "reqId": "integer"
+      },
+      "sample": {
+        "type": "host_tool_call",
+        "agentId": "root",
+        "sessionId": "s1",
+        "name": "lumen_open_file",
+        "argsJson": "{\"path\":\"/tmp/a.txt\"}",
+        "timeoutSec": 30,
+        "reqId": 7
+      }
+    },
+    {
+      "index": 18,
+      "name": "plugin_data_up",
+      "type": "plugin_data_up",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "topic": "string",
+        "data": "string",
+        "reqId": "integer"
+      },
+      "sample": {
+        "type": "plugin_data_up",
+        "agentId": "root",
+        "topic": "agentxx.client.host.client_interfaces",
+        "data": "{\"interfaces\":[\"ui\"]}",
+        "reqId": 13
+      }
+    },
+    {
+      "index": 19,
+      "name": "get_append_component_info",
+      "type": "get_append_component_info",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "reqId": "integer"
+      },
+      "sample": {
+        "type": "get_append_component_info",
+        "agentId": "root",
+        "reqId": 14
+      }
+    },
+    {
+      "index": 20,
+      "name": "model_list",
+      "type": "model_list",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "models": "array<string>",
+        "capabilities": "array<object{name:string, image_input:boolean, audio_input:boolean, video_input:boolean}>"
+      },
+      "sample": {
+        "type": "model_list",
+        "agentId": "root",
+        "models": [
+          "gpt-x",
+          "claude-y"
+        ],
+        "capabilities": [
+          {
+            "name": "gpt-x",
+            "image_input": true,
+            "audio_input": false,
+            "video_input": false
+          }
+        ]
+      }
+    },
+    {
+      "index": 21,
+      "name": "permission_state",
+      "type": "permission_state",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "fullAuth": "boolean"
+      },
+      "sample": {
+        "type": "permission_state",
+        "agentId": "root",
+        "fullAuth": true
+      }
+    },
+    {
+      "index": 22,
+      "name": "plugin_data",
+      "type": "plugin_data",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "topic": "string",
+        "data": "string"
+      },
+      "sample": {
+        "type": "plugin_data",
+        "agentId": "root",
+        "topic": "plugin.agentxx_codegraph.status",
+        "data": "{\"ok\":true}"
+      }
+    },
+    {
+      "index": 23,
       "name": "user_input",
       "type": "user_input",
       "fields": {
         "type": "string",
+        "agentId": "string",
         "sessionId": "string",
         "text": "string",
         "model": "string",
         "delivery": "string",
-        "requestId": "integer",
-        "attachments": "array<object{type:string, display_name:string, mime_type:string, path_or_url:string, data_url:string, size_bytes:integer}>"
+        "attachments": "array<object{type:string, display_name:string, mime_type:string, path_or_url:string, data_url:string, size_bytes:integer}>",
+        "reqId": "integer"
       },
       "sample": {
         "type": "user_input",
+        "agentId": "root",
         "sessionId": "s1",
         "text": "你好",
         "model": "gpt-x",
         "delivery": "next-step",
-        "requestId": 77,
         "attachments": [
           {
             "type": "image",
@@ -105,123 +544,117 @@
             "data_url": "data:image/png;base64,AAAA",
             "size_bytes": 1024
           }
-        ]
+        ],
+        "reqId": 77
       }
     },
     {
-      "index": 3,
-      "name": "input_ack",
-      "type": "input_ack",
-      "fields": {
-        "type": "string",
-        "status": "string",
-        "requestId": "integer",
-        "sessionId": "string",
-        "delivery": "string",
-        "reason": "string",
-        "detail": "string",
-        "itemId": "string"
-      },
-      "sample": {
-        "type": "input_ack",
-        "status": "queued",
-        "requestId": 77,
-        "sessionId": "s1",
-        "delivery": "next-turn",
-        "reason": "empty_content",
-        "detail": "输入为空",
-        "itemId": "i-9"
-      }
-    },
-    {
-      "index": 4,
+      "index": 24,
       "name": "cancel",
       "type": "cancel",
       "fields": {
         "type": "string",
-        "sessionId": "string"
+        "agentId": "string",
+        "sessionId": "string",
+        "reqId": "integer"
       },
       "sample": {
         "type": "cancel",
-        "sessionId": "s1"
+        "agentId": "root",
+        "sessionId": "s1",
+        "reqId": 15
       }
     },
     {
-      "index": 5,
+      "index": 25,
       "name": "select_model",
       "type": "select_model",
       "fields": {
         "type": "string",
+        "agentId": "string",
         "sessionId": "string",
         "model": "string",
         "reqId": "integer"
       },
       "sample": {
         "type": "select_model",
+        "agentId": "root",
         "sessionId": "s1",
         "model": "claude-y",
         "reqId": 7
       }
     },
     {
-      "index": 6,
+      "index": 26,
       "name": "interrupt_request",
       "type": "interrupt_request",
       "fields": {
         "type": "string",
-        "id": "integer",
+        "agentId": "string",
         "sessionId": "string",
+        "id": "integer",
         "node": "string",
         "value": "string",
         "argJson": "string"
       },
       "sample": {
         "type": "interrupt_request",
-        "id": 42,
+        "agentId": "root",
         "sessionId": "s1",
+        "id": 42,
         "node": "xx_Toolcall",
         "value": "repeat_toolcall",
         "argJson": "{\"tool_name\":\"x\"}"
       }
     },
     {
-      "index": 7,
+      "index": 27,
       "name": "interrupt_response",
       "type": "interrupt_response",
       "fields": {
         "type": "string",
+        "agentId": "string",
+        "sessionId": "string",
         "id": "integer",
-        "result": "object{allow:string}"
+        "result": "object{allow:string}",
+        "reqId": "integer"
       },
       "sample": {
         "type": "interrupt_response",
+        "agentId": "root",
+        "sessionId": "s1",
         "id": 42,
         "result": {
           "allow": "true"
-        }
+        },
+        "reqId": 16
       }
     },
     {
-      "index": 8,
+      "index": 28,
       "name": "interrupt_expired",
       "type": "interrupt_expired",
       "fields": {
         "type": "string",
-        "id": "integer",
-        "sessionId": "string"
+        "agentId": "string",
+        "sessionId": "string",
+        "id": "integer"
       },
       "sample": {
         "type": "interrupt_expired",
-        "id": 42,
-        "sessionId": "s1"
+        "agentId": "root",
+        "sessionId": "s1",
+        "id": 42
       }
     },
     {
-      "index": 9,
+      "index": 29,
       "name": "delta",
       "type": "delta",
       "fields": {
         "type": "string",
+        "agentId": "string",
+        "sessionId": "string",
         "seq": "integer",
         "text": "string",
         "msgId": "string",
@@ -236,6 +669,8 @@
       },
       "sample": {
         "type": "delta",
+        "agentId": "root",
+        "sessionId": "s1",
         "seq": 128,
         "text": "增量文本",
         "msgId": "m-12",
@@ -264,11 +699,12 @@
       }
     },
     {
-      "index": 10,
+      "index": 30,
       "name": "sync",
       "type": "sync",
       "fields": {
         "fromIndex": "integer",
+        "agentId": "string",
         "sessionId": "string",
         "deltaSeq": "integer",
         "totalMessages": "integer",
@@ -281,6 +717,7 @@
       },
       "sample": {
         "fromIndex": 0,
+        "agentId": "root",
         "sessionId": "s1",
         "deltaSeq": 7,
         "totalMessages": 1,
@@ -311,53 +748,133 @@
       }
     },
     {
-      "index": 11,
+      "index": 31,
       "name": "turn_result",
       "type": "turn_result",
       "fields": {
         "type": "string",
+        "agentId": "string",
         "sessionId": "string",
         "hasError": "boolean",
         "interrupted": "boolean",
-        "errorMessage": "string",
         "startTimeMs": "integer",
-        "durationMs": "integer"
+        "durationMs": "integer",
+        "errorMessage": "string"
       },
       "sample": {
         "type": "turn_result",
+        "agentId": "root",
         "sessionId": "s1",
         "hasError": true,
         "interrupted": false,
-        "errorMessage": "取消: 用户中止",
         "startTimeMs": 1700000000123,
-        "durationMs": 4567
+        "durationMs": 4567,
+        "errorMessage": "取消: 用户中止"
       }
     },
     {
-      "index": 12,
+      "index": 32,
       "name": "context_stats",
       "type": "context_stats",
       "fields": {
         "type": "string",
+        "agentId": "string",
+        "sessionId": "string",
         "contextTokens": "integer",
         "maxContextTokens": "integer",
         "tps": "number",
         "promptTokens": "integer",
         "completionTokens": "integer",
         "totalTokens": "integer",
-        "cachedPromptTokens": "integer",
-        "asyncWorks": "array<object{id:string, kind:string, name:string, state:string, elapsedMs:integer, queueAhead:integer}>"
+        "cachedPromptTokens": "integer"
       },
       "sample": {
         "type": "context_stats",
+        "agentId": "root",
+        "sessionId": "s1",
         "contextTokens": 123456,
         "maxContextTokens": 200000,
         "tps": 12.5,
         "promptTokens": 9000,
         "completionTokens": 1200,
         "totalTokens": 10200,
-        "cachedPromptTokens": 7200,
-        "asyncWorks": [
+        "cachedPromptTokens": 7200
+      }
+    },
+    {
+      "index": 33,
+      "name": "model_info",
+      "type": "model_info",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "sessionId": "string",
+        "currentModel": "string"
+      },
+      "sample": {
+        "type": "model_info",
+        "agentId": "root",
+        "sessionId": "s1",
+        "currentModel": "gpt-x"
+      }
+    },
+    {
+      "index": 34,
+      "name": "queue_update",
+      "type": "queue_update",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "sessionId": "string",
+        "items": "array<object{id:string, text:string, createdAtMs:integer}>",
+        "state": "string"
+      },
+      "sample": {
+        "type": "queue_update",
+        "agentId": "root",
+        "sessionId": "s1",
+        "items": [
+          {
+            "id": "q-1",
+            "text": "排队消息",
+            "createdAtMs": 1700000000999
+          }
+        ],
+        "state": "running"
+      }
+    },
+    {
+      "index": 35,
+      "name": "session_title",
+      "type": "session_title",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "sessionId": "string",
+        "title": "string"
+      },
+      "sample": {
+        "type": "session_title",
+        "agentId": "root",
+        "sessionId": "s1",
+        "title": "会话标题"
+      }
+    },
+    {
+      "index": 36,
+      "name": "async_works",
+      "type": "async_works",
+      "fields": {
+        "type": "string",
+        "agentId": "string",
+        "sessionId": "string",
+        "items": "array<object{id:string, kind:string, name:string, state:string, elapsedMs:integer, queueAhead:integer}>"
+      },
+      "sample": {
+        "type": "async_works",
+        "agentId": "root",
+        "sessionId": "s1",
+        "items": [
           {
             "id": "async-7",
             "kind": "agent",
@@ -368,7 +885,7 @@
           },
           {
             "id": "async-9",
-            "kind": "agent",
+            "kind": "tool",
             "name": "translate",
             "state": "queued",
             "elapsedMs": 0,
@@ -378,714 +895,137 @@
       }
     },
     {
-      "index": 13,
-      "name": "error",
-      "type": "error",
+      "index": 37,
+      "name": "compact_context",
+      "type": "compact_context",
       "fields": {
         "type": "string",
-        "code": "integer",
-        "message": "string"
-      },
-      "sample": {
-        "type": "error",
-        "code": 3,
-        "message": "request targets another session"
-      }
-    },
-    {
-      "index": 14,
-      "name": "log",
-      "type": "log",
-      "fields": {
-        "type": "string",
-        "level": "integer",
-        "message": "string"
-      },
-      "sample": {
-        "type": "log",
-        "level": 3,
-        "message": "警告: 写入失败"
-      }
-    },
-    {
-      "index": 15,
-      "name": "get_model",
-      "type": "get_model",
-      "fields": {
-        "type": "string",
+        "agentId": "string",
         "sessionId": "string",
         "reqId": "integer"
       },
       "sample": {
-        "type": "get_model",
+        "type": "compact_context",
+        "agentId": "root",
         "sessionId": "s1",
-        "reqId": 11
+        "reqId": 17
       }
     },
     {
-      "index": 16,
-      "name": "model_info",
-      "type": "model_info",
-      "fields": {
-        "type": "string",
-        "currentModel": "string",
-        "changed": "boolean",
-        "models": "array<string>",
-        "capabilities": "array<object{name:string, image_input:boolean, audio_input:boolean, video_input:boolean}>",
-        "reqId": "integer"
-      },
-      "sample": {
-        "type": "model_info",
-        "currentModel": "gpt-x",
-        "changed": true,
-        "models": [
-          "gpt-x",
-          "claude-y"
-        ],
-        "capabilities": [
-          {
-            "name": "gpt-x",
-            "image_input": true,
-            "audio_input": false,
-            "video_input": false
-          }
-        ],
-        "reqId": 11
-      }
-    },
-    {
-      "index": 17,
-      "name": "get_append_component_info",
-      "type": "get_append_component_info",
-      "fields": {
-        "type": "string",
-        "sessionId": "string"
-      },
-      "sample": {
-        "type": "get_append_component_info",
-        "sessionId": "s1"
-      }
-    },
-    {
-      "index": 18,
-      "name": "append_component_info",
-      "type": "append_component_info",
-      "fields": {
-        "type": "string",
-        "notifications": "array<object{type:integer, name:string, success:boolean, errorMessage:string}>"
-      },
-      "sample": {
-        "type": "append_component_info",
-        "notifications": [
-          {
-            "type": 3,
-            "name": "agentxx_filesystem",
-            "success": true,
-            "errorMessage": ""
-          },
-          {
-            "type": 0,
-            "name": "broken-mcp",
-            "success": false,
-            "errorMessage": "connect failed"
-          }
-        ]
-      }
-    },
-    {
-      "index": 19,
+      "index": 38,
       "name": "get_context",
       "type": "get_context",
       "fields": {
         "type": "string",
+        "agentId": "string",
         "sessionId": "string",
         "tail": "integer",
         "reqId": "integer"
       },
       "sample": {
         "type": "get_context",
+        "agentId": "root",
         "sessionId": "s1",
         "tail": 20,
         "reqId": 12
       }
     },
     {
-      "index": 20,
-      "name": "compact_context",
-      "type": "compact_context",
-      "fields": {
-        "type": "string",
-        "sessionId": "string"
-      },
-      "sample": {
-        "type": "compact_context",
-        "sessionId": "s1"
-      }
-    },
-    {
-      "index": 21,
-      "name": "context_messages",
-      "type": "context_messages",
-      "fields": {
-        "type": "string",
-        "messages": "array<object{role:string, content:string}>"
-      },
-      "sample": {
-        "type": "context_messages",
-        "messages": [
-          {
-            "role": "system",
-            "content": "sys"
-          },
-          {
-            "role": "user",
-            "content": "你好"
-          }
-        ]
-      }
-    },
-    {
-      "index": 22,
-      "name": "list_sessions",
-      "type": "list_sessions",
-      "fields": {
-        "type": "string",
-        "beforeMs": "integer",
-        "beforeId": "string",
-        "limit": "integer"
-      },
-      "sample": {
-        "type": "list_sessions",
-        "beforeMs": 1700000000000,
-        "beforeId": "s10",
-        "limit": 20
-      }
-    },
-    {
-      "index": 23,
-      "name": "session_list",
-      "type": "session_list",
-      "fields": {
-        "type": "string",
-        "sessions": "array<object{sessionId:string, lastActiveMs:integer, storeBytes:integer, title:string}>",
-        "totalCount": "integer",
-        "hasMore": "boolean",
-        "totalBytes": "integer",
-        "error": "string"
-      },
-      "sample": {
-        "type": "session_list",
-        "sessions": [
-          {
-            "sessionId": "s10",
-            "lastActiveMs": 1700000000000,
-            "storeBytes": 1048576,
-            "title": "会话标题"
-          }
-        ],
-        "totalCount": 3,
-        "hasMore": true,
-        "totalBytes": 2097152,
-        "error": "session store is broken"
-      }
-    },
-    {
-      "index": 24,
-      "name": "switch_session",
-      "type": "switch_session",
-      "fields": {
-        "type": "string",
-        "sessionId": "string"
-      },
-      "sample": {
-        "type": "switch_session",
-        "sessionId": "s10"
-      }
-    },
-    {
-      "index": 25,
-      "name": "plugin_data",
-      "type": "plugin_data",
-      "fields": {
-        "type": "string",
-        "topic": "string",
-        "data": "string"
-      },
-      "sample": {
-        "type": "plugin_data",
-        "topic": "plugin.agentxx_codegraph.status",
-        "data": "{\"ok\":true}"
-      }
-    },
-    {
-      "index": 26,
-      "name": "plugin_data_up",
-      "type": "plugin_data_up",
-      "fields": {
-        "type": "string",
-        "topic": "string",
-        "data": "string"
-      },
-      "sample": {
-        "type": "plugin_data_up",
-        "topic": "agentxx.client.host.client_interfaces",
-        "data": "{\"interfaces\":[\"ui\"]}"
-      }
-    },
-    {
-      "index": 27,
-      "name": "broadcast_watch",
-      "type": "broadcast_watch",
-      "fields": {
-        "type": "string",
-        "watch": "array<string>",
-        "unwatch": "array<string>"
-      },
-      "sample": {
-        "type": "broadcast_watch",
-        "watch": [
-          "plugin.agentxx_codegraph.status",
-          "agentxx.agent.host.server_plugins"
-        ],
-        "unwatch": [
-          "plugin.agentxx_chatbot.bots"
-        ]
-      }
-    },
-    {
-      "index": 28,
-      "name": "message_queue_update",
-      "type": "message_queue_update",
-      "fields": {
-        "type": "string",
-        "sessionId": "string",
-        "state": "string",
-        "items": "array<object{id:string, text:string, createdAtMs:integer}>"
-      },
-      "sample": {
-        "type": "message_queue_update",
-        "sessionId": "s1",
-        "state": "running",
-        "items": [
-          {
-            "id": "q-1",
-            "text": "排队消息",
-            "createdAtMs": 1700000000999
-          }
-        ]
-      }
-    },
-    {
-      "index": 29,
+      "index": 39,
       "name": "clear_message_queue",
       "type": "clear_message_queue",
       "fields": {
         "type": "string",
-        "sessionId": "string"
+        "agentId": "string",
+        "sessionId": "string",
+        "reqId": "integer"
       },
       "sample": {
         "type": "clear_message_queue",
-        "sessionId": "s1"
-      }
-    },
-    {
-      "index": 30,
-      "name": "remove_queue_item",
-      "type": "remove_queue_item",
-      "fields": {
-        "type": "string",
-        "sessionId": "string",
-        "itemId": "string"
-      },
-      "sample": {
-        "type": "remove_queue_item",
+        "agentId": "root",
         "sessionId": "s1",
-        "itemId": "q-1"
-      }
-    },
-    {
-      "index": 31,
-      "name": "interrupt_and_run_next",
-      "type": "interrupt_and_run_next",
-      "fields": {
-        "type": "string",
-        "sessionId": "string"
-      },
-      "sample": {
-        "type": "interrupt_and_run_next",
-        "sessionId": "s1"
-      }
-    },
-    {
-      "index": 32,
-      "name": "get_view_messages",
-      "type": "get_view_messages",
-      "fields": {
-        "type": "string",
-        "sessionId": "string",
-        "beforeIndex": "integer",
-        "count": "integer"
-      },
-      "sample": {
-        "type": "get_view_messages",
-        "sessionId": "s1",
-        "beforeIndex": 512,
-        "count": 100
-      }
-    },
-    {
-      "index": 33,
-      "name": "view_messages_page",
-      "type": "view_messages_page",
-      "fields": {
-        "type": "string",
-        "sessionId": "string",
-        "startIndex": "integer",
-        "totalCount": "integer",
-        "messages": "array<object{role:string, text:string, startTimeMs:integer, durationMs:integer}>"
-      },
-      "sample": {
-        "type": "view_messages_page",
-        "sessionId": "s1",
-        "startIndex": 412,
-        "totalCount": 512,
-        "messages": [
-          {
-            "role": "user",
-            "text": "hi",
-            "startTimeMs": 111,
-            "durationMs": 222
-          },
-          {
-            "role": "assistant",
-            "text": "hello",
-            "startTimeMs": 0,
-            "durationMs": 0
-          }
-        ]
-      }
-    },
-    {
-      "index": 34,
-      "name": "list_dir",
-      "type": "list_dir",
-      "fields": {
-        "type": "string",
-        "reqId": "integer",
-        "path": "string",
-        "allowedExtensions": "array<string>"
-      },
-      "sample": {
-        "type": "list_dir",
-        "reqId": 7,
-        "path": "D:/素材",
-        "allowedExtensions": [
-          "png",
-          "jpg"
-        ]
-      }
-    },
-    {
-      "index": 35,
-      "name": "list_dir_result",
-      "type": "list_dir_result",
-      "fields": {
-        "type": "string",
-        "reqId": "integer",
-        "ok": "boolean",
-        "currentDir": "string",
-        "parentDir": "string",
-        "entries": "array<object{name:string, fullPath:string, isDir:boolean, supported:boolean, sizeBytes:integer, mediaType:integer}>"
-      },
-      "sample": {
-        "type": "list_dir_result",
-        "reqId": 7,
-        "ok": true,
-        "currentDir": "D:/素材",
-        "parentDir": "D:/",
-        "entries": [
-          {
-            "name": "图.png",
-            "fullPath": "D:/素材/图.png",
-            "isDir": false,
-            "supported": true,
-            "sizeBytes": 1024,
-            "mediaType": 0
-          }
-        ]
-      }
-    },
-    {
-      "index": 36,
-      "name": "get_permission_state",
-      "type": "get_permission_state",
-      "fields": {
-        "type": "string"
-      },
-      "sample": {
-        "type": "get_permission_state"
-      }
-    },
-    {
-      "index": 37,
-      "name": "set_full_auth",
-      "type": "set_full_auth",
-      "fields": {
-        "type": "string",
-        "fullAuth": "boolean"
-      },
-      "sample": {
-        "type": "set_full_auth",
-        "fullAuth": true
-      }
-    },
-    {
-      "index": 38,
-      "name": "permission_state",
-      "type": "permission_state",
-      "fields": {
-        "type": "string",
-        "fullAuth": "boolean"
-      },
-      "sample": {
-        "type": "permission_state",
-        "fullAuth": true
-      }
-    },
-    {
-      "index": 39,
-      "name": "add_model",
-      "type": "add_model",
-      "fields": {
-        "type": "string",
-        "sessionId": "string",
-        "name": "string",
-        "modelType": "string",
-        "baseUrl": "string",
-        "apiKey": "string",
-        "modelName": "string",
-        "apiPath": "string",
-        "modelContextMaxToken": "integer",
-        "maxConcurrentConnections": "integer",
-        "connectTimeoutSeconds": "integer",
-        "readChunkTimeoutSeconds": "integer",
-        "sslVerify": "boolean",
-        "sendThinking": "boolean",
-        "requestReasoningSummary": "boolean",
-        "imageInput": "boolean",
-        "extraApiConfig": "object{k:integer}",
-        "extraHeaders": "object{H:string}"
-      },
-      "sample": {
-        "type": "add_model",
-        "sessionId": "s1",
-        "name": "本机 ollama",
-        "modelType": "openai",
-        "baseUrl": "http://127.0.0.1:11434/v1",
-        "apiKey": "EMPTY",
-        "modelName": "qwen3",
-        "apiPath": "/chat/completions",
-        "modelContextMaxToken": 131072,
-        "maxConcurrentConnections": 3,
-        "connectTimeoutSeconds": 8,
-        "readChunkTimeoutSeconds": 30,
-        "sslVerify": false,
-        "sendThinking": true,
-        "requestReasoningSummary": false,
-        "imageInput": true,
-        "extraApiConfig": {
-          "k": 1
-        },
-        "extraHeaders": {
-          "H": "v"
-        }
+        "reqId": 18
       }
     },
     {
       "index": 40,
-      "name": "add_model_result",
-      "type": "add_model_result",
+      "name": "remove_queue_item",
+      "type": "remove_queue_item",
       "fields": {
         "type": "string",
-        "ok": "boolean",
-        "name": "string",
-        "error": "string"
+        "agentId": "string",
+        "sessionId": "string",
+        "itemId": "string",
+        "reqId": "integer"
       },
       "sample": {
-        "type": "add_model_result",
-        "ok": false,
-        "name": "bad",
-        "error": "name duplicated"
+        "type": "remove_queue_item",
+        "agentId": "root",
+        "sessionId": "s1",
+        "itemId": "q-1",
+        "reqId": 19
       }
     },
     {
       "index": 41,
-      "name": "rename_session",
-      "type": "rename_session",
+      "name": "interrupt_and_run_next",
+      "type": "interrupt_and_run_next",
       "fields": {
         "type": "string",
+        "agentId": "string",
         "sessionId": "string",
-        "title": "string"
+        "reqId": "integer"
       },
       "sample": {
-        "type": "rename_session",
+        "type": "interrupt_and_run_next",
+        "agentId": "root",
         "sessionId": "s1",
-        "title": "重构会话标题"
+        "reqId": 20
       }
     },
     {
       "index": 42,
-      "name": "rename_session_result",
-      "type": "rename_session_result",
+      "name": "get_view_messages",
+      "type": "get_view_messages",
       "fields": {
         "type": "string",
-        "ok": "boolean",
+        "agentId": "string",
         "sessionId": "string",
-        "title": "string"
+        "beforeIndex": "integer",
+        "count": "integer",
+        "reqId": "integer"
       },
       "sample": {
-        "type": "rename_session_result",
-        "ok": true,
+        "type": "get_view_messages",
+        "agentId": "root",
         "sessionId": "s1",
-        "title": "重构会话标题"
+        "beforeIndex": 512,
+        "count": 100,
+        "reqId": 21
       }
     },
     {
       "index": 43,
-      "name": "remove_model",
-      "type": "remove_model",
+      "name": "list_dir",
+      "type": "list_dir",
       "fields": {
         "type": "string",
+        "agentId": "string",
         "sessionId": "string",
-        "name": "string"
-      },
-      "sample": {
-        "type": "remove_model",
-        "sessionId": "s1",
-        "name": "gpt-x"
-      }
-    },
-    {
-      "index": 44,
-      "name": "remove_model_result",
-      "type": "remove_model_result",
-      "fields": {
-        "type": "string",
-        "ok": "boolean",
-        "name": "string"
-      },
-      "sample": {
-        "type": "remove_model_result",
-        "ok": true,
-        "name": "gpt-x"
-      }
-    },
-    {
-      "index": 45,
-      "name": "host_tool_register",
-      "type": "host_tool_register",
-      "fields": {
-        "type": "string",
-        "sessionId": "string",
-        "tools": "array<object{name:string, description:string, inputSchema:object, timeoutSec:integer, maxConcurrent:integer}>"
-      },
-      "sample": {
-        "type": "host_tool_register",
-        "sessionId": "s1",
-        "tools": [
-          {
-            "name": "lumen_open_file",
-            "description": "在编辑器里打开文件",
-            "inputSchema": {
-              "type": "object",
-              "properties": {
-                "path": {
-                  "type": "string"
-                }
-              }
-            },
-            "timeoutSec": 30,
-            "maxConcurrent": 2
-          }
-        ]
-      }
-    },
-    {
-      "index": 46,
-      "name": "host_tool_unregister",
-      "type": "host_tool_unregister",
-      "fields": {
-        "type": "string",
-        "sessionId": "string",
-        "names": "array<string>"
-      },
-      "sample": {
-        "type": "host_tool_unregister",
-        "sessionId": "s1",
-        "names": [
-          "lumen_open_file"
-        ]
-      }
-    },
-    {
-      "index": 47,
-      "name": "host_tool_call",
-      "type": "host_tool_call",
-      "fields": {
-        "type": "string",
-        "callId": "integer",
-        "sessionId": "string",
-        "name": "string",
-        "argsJson": "string",
-        "timeoutSec": "integer"
-      },
-      "sample": {
-        "type": "host_tool_call",
-        "callId": 7,
-        "sessionId": "s1",
-        "name": "lumen_open_file",
-        "argsJson": "{\"path\":\"/tmp/a.txt\"}",
-        "timeoutSec": 30
-      }
-    },
-    {
-      "index": 48,
-      "name": "host_tool_result",
-      "type": "host_tool_result",
-      "fields": {
-        "type": "string",
-        "callId": "integer",
-        "ok": "boolean",
-        "resultJson": "string",
-        "errorMessage": "string",
+        "path": "string",
+        "allowedExtensions": "array<string>",
         "reqId": "integer"
       },
       "sample": {
-        "type": "host_tool_result",
-        "callId": 7,
-        "ok": true,
-        "resultJson": "{\"opened\":true}",
-        "errorMessage": "",
-        "reqId": 9
-      }
-    },
-    {
-      "index": 49,
-      "name": "ack",
-      "type": "ack",
-      "fields": {
-        "type": "string",
-        "ok": "boolean",
-        "reqId": "integer",
-        "reason": "string",
-        "error": "string"
-      },
-      "sample": {
-        "type": "ack",
-        "ok": false,
-        "reqId": 7,
-        "reason": "model_not_found",
-        "error": "model 'x' is not registered"
+        "type": "list_dir",
+        "agentId": "root",
+        "sessionId": "s1",
+        "path": "D:/素材",
+        "allowedExtensions": [
+          "png",
+          "jpg"
+        ],
+        "reqId": 7
       }
     }
   ]
