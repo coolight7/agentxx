@@ -1,12 +1,12 @@
 #include "agentxx-test/core/test_session_sync.h"
 #include "agentxx-test/core/test_agent.h" // 本地 LLM 模拟器 startDaSimServer/g_da_sim_*
+#include "agentxx-test/core/test_endpoint_fixture.h"
 #include "agentxx-test/test_coro_util.h"
 
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/channel_io_transport.h"
-#include "agentxx/agent/io/session_server_agent_io.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include <asio/co_spawn.hpp>
 #include <asio/detached.hpp>
@@ -83,45 +83,61 @@ struct Recorder {
 
 /// 测试夹具: 模拟器 + BaseAgent + 会话端点 + 客户端传输
 struct Fixture {
-    DaSimServer                                              sim;
-    std::shared_ptr<agentxx::agent::AgentConfig>             cfg;
-    std::shared_ptr<agentxx::agent::BaseAgent>               agent;
-    std::shared_ptr<agentxx::agent::SessionServerAgentIO>    endpoint;
-    std::shared_ptr<Recorder>                                recorder;
-    std::shared_ptr<agentxx::agent::ChannelAgentIOTransport> clientT;
-    std::string                                              sessionId;
+    DaSimServer                                           sim;
+    std::shared_ptr<agentxx::agent::AgentConfig>          cfg;
+    std::shared_ptr<agentxx::agent::BaseAgent>            agent;
+    std::shared_ptr<agentxx::test::EndpointFixture>       endpoint;
+    std::shared_ptr<Recorder>                             recorder;
+    std::shared_ptr<agentxx::agent::AgentIOTransportBase> clientT;
+    std::string                                           sessionId;
+    uint64_t                                              reqSeq = 0;
 
     ~Fixture() {
         if (clientT) {
             clientT->close();
         }
         if (endpoint) {
-            endpoint->stop();
+            endpoint->close();
         }
         sim.stop();
     }
 
     void sendInput(std::string text) {
         agentxx::agent::WireUserInput input;
+        input.agentId   = "root";
         input.sessionId = sessionId;
         input.text      = std::move(text);
+        input.reqId     = ++reqSeq;
         clientT->send(agentxx::agent::WireMessage{std::move(input)});
     }
 
-    /// 发送握手 (afterViewSeq = 客户端已持有的展示历史序号)
+    /// 关注会话 (afterViewSeq = 客户端已持有的展示历史序号; v6 里这些字段在
+    /// session_focus 上, hello 不带会话地址)
     void sendHello(uint64_t afterViewSeq, uint64_t lastSeq = 0) {
-        agentxx::agent::WireHello hello;
-        hello.sessionId    = sessionId;
-        hello.lastSeq      = lastSeq;
-        hello.afterViewSeq = afterViewSeq;
-        hello.language     = "en";
-        clientT->send(agentxx::agent::WireMessage{std::move(hello)});
+        if (!helloDone) {
+            helloDone = true;
+            agentxx::agent::WireHello hello;
+            hello.protocolVersion = agentxx::agent::WireProtocol::kVersion;
+            clientT->send(agentxx::agent::WireMessage{std::move(hello)});
+        }
+        agentxx::agent::WireSessionFocus focus;
+        focus.agentId      = "root";
+        focus.sessionId    = sessionId;
+        focus.reqId        = ++reqSeq;
+        focus.lastSeq      = lastSeq;
+        focus.afterViewSeq = afterViewSeq;
+        focus.historyTail  = tailCount;
+        focus.language     = "en";
+        clientT->send(agentxx::agent::WireMessage{std::move(focus)});
     }
 
     uint64_t lastViewSeq() {
         auto session = agent->agentContext->sessions->get(sessionId);
         return session ? session->lastViewSeq() : 0;
     }
+
+    bool     helloDone = false;
+    int32_t  tailCount = -1; ///< -1 = 用服务端默认值
 };
 
 asio::awaitable<bool> waitFor(std::function<bool()> cond, int timeoutMs = 8000, int pollMs = 15) {
@@ -186,19 +202,12 @@ asio::awaitable<std::shared_ptr<Fixture>>
 
     auto ex = co_await asio::this_coro::executor;
 
-    agentxx::agent::SessionServerAgentIO::Config scCfg;
-    scCfg.sessionId            = sessionId;
-    scCfg.initialSyncTailCount = tailCount;
-    fx->sessionId              = sessionId;
-    fx->endpoint = std::make_shared<agentxx::agent::SessionServerAgentIO>(ex, fx->agent, scCfg);
-
-    auto [clientOwn, serverT] = agentxx::agent::ChannelAgentIOTransport::makePair(ex, ex);
-    fx->endpoint->setTransport(
-        std::shared_ptr<agentxx::agent::AgentIOTransportBase>(std::move(serverT))
-    );
-
+    fx->sessionId = sessionId;
+    fx->tailCount = (tailCount > 0) ? static_cast<int32_t>(tailCount) : -1;
+    // host 端点 + 一条连接 (初始同步尾窗条数写进端点配置)
+    fx->endpoint = agentxx::test::EndpointFixture::create(fx->agent, 0, tailCount);
     fx->recorder = std::make_shared<Recorder>();
-    fx->clientT  = std::move(clientOwn);
+    fx->clientT  = fx->endpoint->client();
 
     asio::co_spawn(
         ex,
@@ -210,20 +219,6 @@ asio::awaitable<std::shared_ptr<Fixture>>
                 }
                 recorder->handle(std::move(*msg));
             }
-        }),
-        asio::detached
-    );
-    asio::co_spawn(
-        ex,
-        keepAliveRun([ep = fx->endpoint]() -> asio::awaitable<void> {
-            co_await ep->runTransportLoop();
-        }),
-        asio::detached
-    );
-    asio::co_spawn(
-        ex,
-        keepAliveRun([ep = fx->endpoint]() -> asio::awaitable<void> {
-            co_await ep->run();
         }),
         asio::detached
     );

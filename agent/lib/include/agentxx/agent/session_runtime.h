@@ -190,6 +190,8 @@ private:
 
     std::shared_ptr<BaseAgent>            agent_;
     std::shared_ptr<AgentIOBase>          clientIO_;
+    /// 进程内连接的服务端一侧 (建好连接时就在这里, 端点就绪后交给它服务)
+    std::shared_ptr<AgentIOTransportBase> serverTransport_;
     std::shared_ptr<asio::experimental::concurrent_channel<void(utilxx_base::AsioErrorCode, int)>>
         stopChannel_;
     std::shared_ptr<HostEndpoint>         endpoint_;

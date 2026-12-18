@@ -627,6 +627,10 @@ public:
              ) override;
     uint64_t requestCancel(std::string sessionId) override;
 
+    /// 提交新增模型配置 (发 model_add; 应答经 onReply 处理: 成功则立即用该模型)
+    /// - 返回值是本次请求的 reqId (0 = 没有 transport, 未发送)
+    uint64_t requestAddModel(const agentxx::agent::ModelConfig& mc);
+
     /// 记录待应用模型选择
     /// 随下一条发送的用户消息 (WireUserInput.model) 携带, BaseAgent 执行
     /// 新一轮会话时 (runTurnAsync 开头 selectModel) 自动切换。
@@ -786,7 +790,7 @@ private:
         ListDir,
     };
 
-    /// 一条等应答的请求 (除 reqId 外还要记住的东西)
+    /// 一条等应答的请求 (除 reqId 外还要记住的其它字段)
     struct PendingReply {
         PendingReplyKind kind = PendingReplyKind::Other;
         /// 请求针对的会话 (分页 / 改名 / 输入); 应答里不带会话 id, 靠它判断是否还是当前会话

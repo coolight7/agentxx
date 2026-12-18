@@ -822,6 +822,15 @@ public:
     /// 还有会话在跑轮次或有排队输入 (一次性运行收尾前等它们跑完)
     bool hasActiveWork() const;
 
+    /// 测试辅助: 取某个根的某个会话运行时 (没有则空)
+    std::shared_ptr<SessionRuntime>
+        findSessionRuntime(const std::string& agentId, const std::string& sessionId) const;
+
+    /// 测试辅助: 取某个根的分组对象 (没有则空)
+    std::shared_ptr<AgentEndpoint> findAgentEndpointForTest(const std::string& agentId) const {
+        return findAgentEndpoint(agentId);
+    }
+
     void broadcastAgentList();
 
 private:

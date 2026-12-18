@@ -1,5 +1,6 @@
 #include "agentxx-test/core/test_prompt_stability.h"
 #include "agentxx-test/core/test_agent.h" // 本地 LLM 模拟器 startDaSimServer/g_da_sim_*
+#include "agentxx-test/core/test_endpoint_fixture.h"
 #include "agentxx-test/test_coro_util.h"
 
 #include "agentxx/agent/assembly_snapshot.h"
@@ -8,7 +9,7 @@
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/channel_io_transport.h"
-#include "agentxx/agent/io/session_server_agent_io.h"
+#include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/prompt.h"
 #include "agentxx/agent/prompt_sources.h"
@@ -107,25 +108,28 @@ struct Fixture {
     DaSimServer                                              sim;
     std::shared_ptr<agentxx::agent::AgentConfig>             cfg;
     std::shared_ptr<agentxx::agent::CodeAgent>               agent;
-    std::shared_ptr<agentxx::agent::SessionServerAgentIO>    endpoint;
-    std::shared_ptr<agentxx::agent::ChannelAgentIOTransport> clientT;
+    std::shared_ptr<agentxx::test::EndpointFixture>          endpoint;
+    std::shared_ptr<agentxx::agent::AgentIOTransportBase>    clientT;
     std::string                                              sessionId;
     std::atomic<int>                                         turnResults{0};
+    uint64_t                                                 reqSeq = 0;
 
     ~Fixture() {
         if (clientT) {
             clientT->close();
         }
         if (endpoint) {
-            endpoint->stop();
+            endpoint->close();
         }
         sim.stop();
     }
 
     void sendInput(std::string text) {
         agentxx::agent::WireUserInput input;
+        input.agentId   = "root";
         input.sessionId = sessionId;
         input.text      = std::move(text);
+        input.reqId     = ++reqSeq;
         clientT->send(agentxx::agent::WireMessage{std::move(input)});
     }
 };
@@ -150,18 +154,11 @@ asio::awaitable<std::shared_ptr<Fixture>>
     fx->agent = std::make_shared<agentxx::agent::CodeAgent>(fx->cfg);
     co_await fx->agent->init();
 
-    auto ex = co_await asio::this_coro::executor;
-
-    agentxx::agent::SessionServerAgentIO::Config scCfg;
-    scCfg.sessionId = sessionId;
-    fx->sessionId   = sessionId;
-    fx->endpoint    = std::make_shared<agentxx::agent::SessionServerAgentIO>(ex, fx->agent, scCfg);
-
-    auto [clientOwn, serverT] = agentxx::agent::ChannelAgentIOTransport::makePair(ex, ex);
-    fx->endpoint->setTransport(
-        std::shared_ptr<agentxx::agent::AgentIOTransportBase>(std::move(serverT))
-    );
-    fx->clientT = std::move(clientOwn);
+    auto ex       = co_await asio::this_coro::executor;
+    fx->sessionId = sessionId;
+    // host 端点 + 一条连接 (hello + session_focus 由客户端发, 与真实客户端一致)
+    fx->endpoint  = agentxx::test::EndpointFixture::create(fx->agent);
+    fx->clientT   = fx->endpoint->client();
 
     asio::co_spawn(
         ex,
@@ -186,20 +183,18 @@ asio::awaitable<std::shared_ptr<Fixture>>
         ),
         asio::detached
     );
-    asio::co_spawn(
-        ex,
-        keepAliveRun([ep = fx->endpoint]() -> asio::awaitable<void> {
-            co_await ep->runTransportLoop();
-        }),
-        asio::detached
-    );
-    asio::co_spawn(
-        ex,
-        keepAliveRun([ep = fx->endpoint]() -> asio::awaitable<void> {
-            co_await ep->run();
-        }),
-        asio::detached
-    );
+    // 握手 + 关注会话 (尾窗 0 = 完整同步)
+    {
+        agentxx::agent::WireHello hello;
+        hello.protocolVersion = agentxx::agent::WireProtocol::kVersion;
+        fx->clientT->send(agentxx::agent::WireMessage{std::move(hello)});
+        agentxx::agent::WireSessionFocus focus;
+        focus.agentId     = "root";
+        focus.sessionId   = sessionId;
+        focus.reqId       = ++fx->reqSeq;
+        focus.historyTail = 0;
+        fx->clientT->send(agentxx::agent::WireMessage{std::move(focus)});
+    }
     co_return fx;
 }
 

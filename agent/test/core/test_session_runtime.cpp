@@ -9,11 +9,11 @@
 //   模型最终回答 (插件通道就按这条路走)
 #include "agentxx-test/core/test_session_runtime.h"
 #include "agentxx-test/core/fake_provider.h"
+#include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/embedded_client_agent_io.h"
-#include "agentxx/agent/io/session_server_agent_io.h"
 #include "agentxx/agent/io/user_input_json.h"
 #include "agentxx/agent/session_runtime.h"
 #include "asio/executor_work_guard.hpp"
@@ -283,7 +283,7 @@ void testParseUserInputJson() {
             XX_TEST_EXPECT_EQ(r->attachments.size(), size_t{1});
             // 会话与请求序号由调用方补 (解析函数不决定"这条输入属于谁")
             XX_TEST_EXPECT_TRUE(r->sessionId.empty());
-            XX_TEST_EXPECT_EQ(r->requestId, uint64_t{0});
+            XX_TEST_EXPECT_EQ(r->reqId, uint64_t{0});
         }
     }
 
@@ -344,11 +344,11 @@ asio::awaitable<void> testRuntimeLifecycle() {
         runtime->start(); // 幂等: 第二次不应再起一套协程
 
         const bool started = co_await waitUntil([&]() {
-            return runtime->running();
+            return runtime->running() && runtime->endpoint() != nullptr;
         });
         XX_TEST_EXPECT_TRUE(started);
         XX_TEST_EXPECT_FALSE(runtime->failed());
-        XX_TEST_EXPECT_TRUE(runtime->serverIO() != nullptr);
+        XX_TEST_EXPECT_TRUE(runtime->endpoint() != nullptr);
         XX_TEST_EXPECT_TRUE(runtime->host() != nullptr);
         XX_TEST_EXPECT_EQ(std::string{runtime->sessionId()}, std::string{"rt-lifecycle"});
 
@@ -506,8 +506,9 @@ asio::awaitable<void> testRuntimeStandalone() {
     }
     XX_TEST_EXPECT_TRUE(runtime->clientIO() == nullptr);
     runtime->start();
+    // 端点建出来之前投的输入会被丢掉: 等运行壳真正就绪
     XX_TEST_EXPECT_TRUE(co_await waitUntil([&]() {
-        return runtime->running();
+        return runtime->running() && runtime->endpoint() != nullptr;
     }));
 
     auto parsed = agentxx::agent::parseUserInputJson(R"({"text":"你好"})");
@@ -547,7 +548,7 @@ asio::awaitable<void> testRuntimeStandalone() {
 }
 
 // ---------------------------------------------------------------------------
-// 单独构造 SessionServerAgentIO (不设 transport / 不接任何 client 端点) 运行
+// 端点没有客户端连接: 输入经 submitLocalMessage 直接投递, 轮次照样跑完
 // ---------------------------------------------------------------------------
 asio::awaitable<void> testStandaloneSessionServerIO() {
     auto ex = co_await asio::this_coro::executor;
@@ -565,31 +566,20 @@ asio::awaitable<void> testStandaloneSessionServerIO() {
     provider->pushText("no client reply");
     FakeProvider::inject(*agent, kRtModelName, provider);
 
-    agentxx::agent::SessionServerAgentIO::Config ioCfg;
-    ioCfg.sessionId = "rt-standalone-io";
-    auto serverIO   = std::make_shared<agentxx::agent::SessionServerAgentIO>(
-        harness.executor(),
-        agent,
-        ioCfg
-    );
-    XX_TEST_EXPECT_EQ(serverIO->clientCount(), size_t{0});
-    XX_TEST_EXPECT_FALSE(serverIO->hasAliveClient());
+    // 只有服务端: host 端点不接任何连接
+    auto host = agentxx::agent::AgentHost::create({.ioCtx = agent->ioCtx});
+    host->attachRoot(agent);
+    auto endpoint = host->endpoint();
+    XX_TEST_EXPECT_TRUE(endpoint != nullptr);
+    XX_TEST_EXPECT_EQ(endpoint->connectionCount(), size_t{0});
+    XX_TEST_EXPECT_FALSE(endpoint->hasAliveUiConnection());
 
-    asio::co_spawn(
-        harness.executor(),
-        [serverIO]() -> asio::awaitable<void> {
-            co_await serverIO->run();
-        },
-        asio::detached
-    );
-    XX_TEST_EXPECT_TRUE(co_await waitUntil([&]() {
-        return serverIO->running();
-    }));
-
-    serverIO->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireUserInput{
-        .sessionId = "rt-standalone-io",
-        .text      = "你好",
-    }});
+    // 本地投递一条输入 (没有连接: 应答丢弃)
+    agentxx::agent::WireUserInput input;
+    input.agentId   = "root";
+    input.sessionId = "rt-standalone-io";
+    input.text      = "你好";
+    endpoint->submitLocalMessage(agentxx::agent::WireMessage{std::move(input)});
 
     std::string answer;
     const auto  deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
@@ -613,9 +603,9 @@ asio::awaitable<void> testStandaloneSessionServerIO() {
     }
     XX_TEST_EXPECT_EQ(answer, std::string{"no client reply"});
 
-    serverIO->stop();
+    endpoint->shutdownSessions();
     XX_TEST_EXPECT_TRUE(co_await waitUntil([&]() {
-        return !serverIO->running();
+        return !endpoint->hasActiveWork();
     }));
     co_await agent->shutdownAsync(std::chrono::seconds{10});
     harness.shutdown();

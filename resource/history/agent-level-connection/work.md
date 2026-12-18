@@ -159,3 +159,47 @@
   现在都返回 `reqId`，新的调用点要用返回值登记（否则应答被当成未登记，失败时只记日志）。
 - 应答里不带会话 id（`WireReply` 只有 `reqId`），所以分页/改名这类请求要把 `sessionId` 记在
   `PendingReply` 里，回来后据此判断是不是当前会话。
+
+## 测试转换进度 (本轮)
+
+已完成并编译通过 (除 `test_remote_agent.cpp` 外全部编译通过):
+
+- 新增 `agent/test/include/agentxx-test/core/test_endpoint_fixture.h`：`EndpointFixture`
+  (`create(agent, deltaBufferCap, initialSyncTailCount)`、`addConnection(role)` 多连接、
+  `hello()/focus(sessionId, historyTail, language, lastSeq, afterViewSeq)/unfocus()/sendInput()/cancel()`、
+  收件箱 `waitFor<T>(pred, ms)` / `countOf<T>()` / `waitUntil(cond)` / `sleepFor(ms)`)。
+- 已转换：`test_agent`、`test_cancel`、`test_event_delivery`、`test_input_delivery`、`test_jsonl_mode`、
+  `test_prompt_stability`、`test_session_admin`、`test_session_persistence`、`test_session_runtime`、
+  `test_session_sync`、`test_shutdown_stages`、`test_util_misc`、`test_wire_roundtrip`、
+  `test_wire_schema`、`test_async_work`、`test_tui_widget`、`test_tui_settings`、`test_jsonl_runner`。
+- `test_remote_agent.cpp` (进行中)：已删除 `test_remote_protocol_roundtrip`、
+  `test_session_controller_switch_session`、`test_session_switch_defers_target_requests`；
+  已按新协议改写 `test_session_controller_replay*`、`interrupt_timeout`、`grace`、
+  `disconnect_keeps_running`、`model_info_before_init`、`model_switch_with_next_input`、
+  `one_to_many`；加了 `twire::*` JSON 构造辅助与 `makeBareAgent()`。
+  **仍未改**：`test_view_messages_pagination`、`test_view_paging_with_store`、
+  `test_session_controller_message_queue`、`test_session_controller_queue_resume_after_abort`、
+  `test_add_model_config_via_wire`、`test_session_controller_multi_client_sync`、
+  `test_session_scope_validation`、4 个 `test_remote_user_input_attachment*`，
+  以及若干仍用旧协议字段的客户端测试 (hello 后的 `session_focus`、`WireReply` 应答等)。
+
+之后：`--quick test` 清零 -> `AGENTXX_UPDATE_WIRE_SCHEMA=1 agentxx_test wire_schema` 重新生成
+schema 与字段文档 -> 全量测试 -> 文档同步。
+
+## 测试转换进度 (第二轮)
+
+- `test_remote_agent.cpp` 全部改写完成: 多连接同步、地址校验、AgentServer 多连接、
+  分页、消息队列、附件用例都换成 host 端点 + 协议 v6。
+- `EndpointFixture` 现在自己推进 agent 的 io_context: `registerEndpointIo` /
+  `pumpEndpointIos` (用例线程跑 io_context, 所以会话绑定的 io 线程就是用例线程),
+  `send()` 之后立刻推进一次, `awaitPumping()` 用来等跑在 io_context 上的异步方法。
+  各测试文件的本地 `sleepFor` / `spin` / `testSleep` / `waitFor` 都改成等待时推进。
+- 库侧修复:
+  - `AgentSessionRuntime`: 进程内传输对在构造时建好 (客户端 hello/focus 才不会被丢);
+    没给容器时自建容器 (跳过 init 的路径也要挂根, 否则端点里没有根)。
+  - `ModelProviderRegistry::cachedProvider` / `takeProviderCacheFrom`:
+    `AgentHost::injectShared` 换共享注册表时把已注入的 provider 实例一并搬过去
+    (测试注入的假 provider 不再因换表失效)。
+- 已通过: `event_delivery`、`session_runtime`、`session_admin`、`cancel`。
+- 仍失败: `input_delivery` (5 项, 收件箱恢复相关; 另: 模块跑完后进程退出时卡住)、
+  `remote_agent` (30 项: 消息队列调度、会话视图分页、一对多广播、AgentServer 多连接)。

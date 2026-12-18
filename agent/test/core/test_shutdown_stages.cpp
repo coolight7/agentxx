@@ -9,13 +9,12 @@
 #include "agentxx-test/core/test_shutdown_stages.h"
 
 #include "agentxx-test/core/test_agent.h" // 本地 LLM 模拟器
+#include "agentxx-test/core/test_endpoint_fixture.h"
 #include "agentxx-test/test_coro_util.h"
 
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/context.h"
-#include "agentxx/agent/io/channel_io_transport.h"
-#include "agentxx/agent/io/session_server_agent_io.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/util/task_scope.h"
@@ -91,79 +90,29 @@ asio::awaitable<bool> waitFor(std::function<bool()> cond, int timeoutMs = 8000, 
     co_return cond();
 }
 
-/// 客户端侧记录器 (只关心应答与轮次结果)
-class AckRecorder {
-public:
-
-    struct Ack {
-        uint64_t    requestId = 0;
-        std::string status;
-        std::string reason;
-        std::string detail;
-    };
-
-    void handle(agentxx::agent::WireMessage msg) {
-        std::visit(
-            [this](auto&& m) {
-                using T = std::decay_t<decltype(m)>;
-                if constexpr (std::is_same_v<T, agentxx::agent::WireInputAck>) {
-                    std::lock_guard<std::mutex> lock(mu_);
-                    acks_.push_back(Ack{m.requestId, m.status, m.reason, m.detail});
-                } else if constexpr (std::is_same_v<T, agentxx::agent::WireTurnResult>) {
-                    turnResults_.fetch_add(1);
-                }
-            },
-            std::move(msg)
-        );
-    }
-
-    size_t ackCount() {
-        std::lock_guard<std::mutex> lock(mu_);
-        return acks_.size();
-    }
-
-    std::optional<Ack> ackAt(size_t index) {
-        std::lock_guard<std::mutex> lock(mu_);
-        return (index < acks_.size()) ? std::optional<Ack>{acks_[index]} : std::nullopt;
-    }
-
-    int turnResults() const {
-        return turnResults_.load();
-    }
-
-private:
-
-    std::mutex       mu_;
-    std::vector<Ack> acks_;
-    std::atomic<int> turnResults_{0};
-};
-
-/// 夹具: 模拟器 + CodeAgent + 会话端点 + 客户端传输
+/// 夹具: 模拟器 + CodeAgent + host 端点 + 一条客户端连接
 struct Fixture {
-    DaSimServer                                              sim;
-    std::shared_ptr<agentxx::agent::AgentConfig>             cfg;
-    std::shared_ptr<agentxx::agent::CodeAgent>               agent;
-    std::shared_ptr<agentxx::agent::SessionServerAgentIO>    endpoint;
-    std::shared_ptr<AckRecorder>                             recorder;
-    std::shared_ptr<agentxx::agent::ChannelAgentIOTransport> clientT;
-    std::string                                              sessionId;
+    DaSimServer                                  sim;
+    std::shared_ptr<agentxx::agent::AgentConfig> cfg;
+    std::shared_ptr<agentxx::agent::CodeAgent>   agent;
+    std::shared_ptr<EndpointFixture>             ep;
+    std::string                                  sessionId;
 
     ~Fixture() {
-        if (clientT) {
-            clientT->close();
-        }
-        if (endpoint) {
-            endpoint->stop();
+        if (ep) {
+            ep->close();
         }
         sim.stop();
     }
 
-    void send(std::string text, uint64_t requestId = 0) {
-        agentxx::agent::WireUserInput input;
-        input.sessionId = sessionId;
-        input.text      = std::move(text);
-        input.requestId = requestId;
-        clientT->send(agentxx::agent::WireMessage{std::move(input)});
+    /// 发一条用户输入 (reqId 自动分配)
+    uint64_t send(std::string text) {
+        return ep->sendInput(sessionId, std::move(text));
+    }
+
+    /// 已收到的轮次结束条数
+    size_t turnResults() {
+        return ep->countOf<agentxx::agent::WireTurnResult>();
     }
 };
 
@@ -190,48 +139,14 @@ asio::awaitable<std::shared_ptr<Fixture>>
     fx->agent = std::make_shared<agentxx::agent::CodeAgent>(fx->cfg);
     co_await fx->agent->init();
 
-    auto ex = co_await asio::this_coro::executor;
-
-    agentxx::agent::SessionServerAgentIO::Config scCfg;
-    scCfg.sessionId = sessionId;
-    fx->sessionId   = sessionId;
-    fx->endpoint    = std::make_shared<agentxx::agent::SessionServerAgentIO>(ex, fx->agent, scCfg);
-
-    auto [clientOwn, serverT] = agentxx::agent::ChannelAgentIOTransport::makePair(ex, ex);
-    fx->endpoint->setTransport(
-        std::shared_ptr<agentxx::agent::AgentIOTransportBase>(std::move(serverT))
-    );
-
-    fx->recorder = std::make_shared<AckRecorder>();
-    fx->clientT  = std::move(clientOwn);
-
-    asio::co_spawn(
-        ex,
-        keepAliveRun([clientT = fx->clientT, recorder = fx->recorder]() -> asio::awaitable<void> {
-            while (clientT->alive()) {
-                auto msg = co_await clientT->recv();
-                if (!msg) {
-                    break;
-                }
-                recorder->handle(std::move(*msg));
-            }
-        }),
-        asio::detached
-    );
-    asio::co_spawn(
-        ex,
-        keepAliveRun([ep = fx->endpoint]() -> asio::awaitable<void> {
-            co_await ep->runTransportLoop();
-        }),
-        asio::detached
-    );
-    asio::co_spawn(
-        ex,
-        keepAliveRun([ep = fx->endpoint]() -> asio::awaitable<void> {
-            co_await ep->run();
-        }),
-        asio::detached
-    );
+    fx->sessionId = sessionId;
+    fx->ep        = EndpointFixture::create(fx->agent);
+    fx->ep->hello();
+    fx->ep->focus(sessionId, /*historyTail=*/0);
+    // 等会话运行时建起来 (关注后才会被创建)
+    XX_TEST_EXPECT_TRUE(co_await fx->ep->waitUntil([&] {
+        return fx->ep->endpoint()->findSessionRuntime("root", sessionId) != nullptr;
+    }));
     co_return fx;
 }
 
@@ -340,10 +255,10 @@ asio::awaitable<void> test_stages_input_stop_and_flush() {
     auto       fx   = co_await makeFixture("shutdown-session", root);
 
     // 跑一轮, 让会话里有真实消息
-    fx->send("hello before shutdown", 1);
-    const bool gotTurn = co_await waitFor(
+    fx->send("hello before shutdown");
+    const bool gotTurn = co_await fx->ep->waitUntil(
         [&]() {
-            return fx->recorder->turnResults() > 0;
+            return fx->turnResults() > 0;
         },
         10000
     );
@@ -361,25 +276,27 @@ asio::awaitable<void> test_stages_input_stop_and_flush() {
     XX_TEST_EXPECT_TRUE(fx->agent->agentContext->isShuttingDown());
 
     // 关闭后新输入被拒 (rejected + server_stopped)
-    const size_t acksBefore = fx->recorder->ackCount();
-    fx->send("after shutdown", 2);
-    const bool gotAck = co_await waitFor(
-        [&]() {
-            return fx->recorder->ackCount() > acksBefore;
+    const uint64_t rejectedReqId = fx->send("after shutdown");
+    auto           ack           = co_await fx->ep->waitFor<agentxx::agent::WireReply>(
+        [rejectedReqId](const agentxx::agent::WireReply& r) {
+            return r.reqId == rejectedReqId;
         },
         3000
     );
-    XX_TEST_EXPECT_TRUE(gotAck);
-    auto ack = fx->recorder->ackAt(acksBefore);
     XX_TEST_EXPECT_HAS_VALUE(ack);
     if (ack.has_value()) {
-        XX_TEST_EXPECT_EQ(ack->status, std::string{"rejected"});
-        XX_TEST_EXPECT_EQ(ack->reason, std::string{"server_stopped"});
+        XX_TEST_EXPECT_FALSE(ack->ok);
+        auto data = agentxx::agent::io::replyDataUserInputFromJson(ack->data);
+        XX_TEST_EXPECT_EQ(data.status, std::string{agentxx::agent::InputStatus::Rejected});
+        XX_TEST_EXPECT_EQ(
+            data.reason,
+            std::string{agentxx::agent::InputRejectReason::ServerStopped}
+        );
     }
 
     // 刷盘: 用另一个 SessionStore 打开同一目录, 能读到关闭前写入的消息
-    fx->endpoint->stop();
-    fx->clientT->close();
+    fx->ep->endpoint()->shutdownSessions();
+    fx->ep->close();
     fx->agent.reset();
 
     auto store  = std::make_shared<agentxx::agent::SessionStore>(root + "/sqlite/sessions", false);
@@ -411,7 +328,7 @@ asio::awaitable<void> test_shutdown_does_not_wait_turn() {
         3000
     );
     XX_TEST_EXPECT_TRUE(requestArrived);
-    XX_TEST_EXPECT_EQ(fx->recorder->turnResults(), 0);
+    XX_TEST_EXPECT_EQ(fx->turnResults(), size_t{0});
 
     const auto begin  = std::chrono::steady_clock::now();
     const bool closed = co_await fx->agent->shutdownAsync(std::chrono::milliseconds{500});
@@ -422,12 +339,12 @@ asio::awaitable<void> test_shutdown_does_not_wait_turn() {
     XX_TEST_EXPECT_TRUE(closed);
     // 关闭不等轮次: 返回耗时明显小于模型延迟, 且此刻轮次还没有结果
     XX_TEST_EXPECT_TRUE(costMs < 900);
-    XX_TEST_EXPECT_EQ(fx->recorder->turnResults(), 0);
+    XX_TEST_EXPECT_EQ(fx->turnResults(), size_t{0});
 
     // 轮次随后自行结束 (关闭不取消它)
-    const bool turnFinished = co_await waitFor(
+    const bool turnFinished = co_await fx->ep->waitUntil(
         [&]() {
-            return fx->recorder->turnResults() > 0;
+            return fx->turnResults() > 0;
         },
         10000
     );

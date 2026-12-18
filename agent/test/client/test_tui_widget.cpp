@@ -1036,8 +1036,13 @@ void test_info_sidebar_session_title() {
         agentxx::agent::WireContextStats stats;
         stats.contextTokens    = 100;
         stats.maxContextTokens = 1000;
-        stats.sessionTitle     = "first user message";
         tui->onPeerMessage(agentxx::agent::WireMessage{stats});
+        // 标题是单独的推送 (v6: session_title)
+        tui->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireSessionTitle{
+            .agentId   = "root",
+            .sessionId = "session",
+            .title     = "first user message",
+        }});
         tui->refreshRenderContext();
 
         const auto text = renderScrollItems(tui->renderInfoSidebar(), 60, 12);
@@ -1099,21 +1104,26 @@ void test_info_sidebar_async_works() {
         stats.totalTokens        = 6000;
         stats.completionTokens   = 1000;
         stats.cachedPromptTokens = 4000;
-        stats.asyncWorks.push_back(agentxx::agent::WireAsyncWorkItem{
+        tui->onPeerMessage(agentxx::agent::WireMessage{stats});
+        // 后台任务清单是单独的推送 (v6: async_works)
+        agentxx::agent::WireAsyncWorks works;
+        works.agentId   = "root";
+        works.sessionId = "session";
+        works.items.push_back(agentxx::agent::WireAsyncWorkItem{
             .id        = "async-7",
             .kind      = "agent",
             .name      = "research",
             .state     = "running",
             .elapsedMs = 42000,
         });
-        stats.asyncWorks.push_back(agentxx::agent::WireAsyncWorkItem{
+        works.items.push_back(agentxx::agent::WireAsyncWorkItem{
             .id         = "async-9",
             .kind       = "agent",
             .name       = "translate",
             .state      = "queued",
             .queueAhead = 2,
         });
-        tui->onPeerMessage(agentxx::agent::WireMessage{stats});
+        tui->onPeerMessage(agentxx::agent::WireMessage{works});
         tui->refreshRenderContext();
 
         const auto items = tui->renderInfoSidebar();
@@ -1167,30 +1177,31 @@ void test_info_sidebar_async_works() {
 
     // 3) 任务结束后的推送 (三条终态): 覆盖为最新快照, 完成段用单字符标记区分结果
     {
-        agentxx::agent::WireContextStats stats;
-        stats.contextTokens = 1000;
-        stats.asyncWorks.push_back(agentxx::agent::WireAsyncWorkItem{
+        agentxx::agent::WireAsyncWorks works;
+        works.agentId   = "root";
+        works.sessionId = "session";
+        works.items.push_back(agentxx::agent::WireAsyncWorkItem{
             .id        = "async-7",
             .kind      = "agent",
             .name      = "research",
             .state     = "failed",
             .elapsedMs = 65000,
         });
-        stats.asyncWorks.push_back(agentxx::agent::WireAsyncWorkItem{
+        works.items.push_back(agentxx::agent::WireAsyncWorkItem{
             .id        = "async-8",
             .kind      = "tool",
             .name      = "grep",
             .state     = "done",
             .elapsedMs = 3000,
         });
-        stats.asyncWorks.push_back(agentxx::agent::WireAsyncWorkItem{
+        works.items.push_back(agentxx::agent::WireAsyncWorkItem{
             .id        = "async-9",
             .kind      = "agent",
             .name      = "translate",
             .state     = "canceled",
             .elapsedMs = 1000,
         });
-        tui->onPeerMessage(agentxx::agent::WireMessage{stats});
+        tui->onPeerMessage(agentxx::agent::WireMessage{works});
         tui->refreshRenderContext();
 
         const auto text = renderScrollItems(tui->renderInfoSidebar(), 60, 24);

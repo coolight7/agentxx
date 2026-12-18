@@ -2,11 +2,12 @@
 
 #include "agentxx-test/core/test_agent.h" // 本地 LLM 模拟器 startDaSimServer/g_da_sim_*
 #include "agentxx-test/test_coro_util.h"
+#include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
+#include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/io/jsonl_io_transport.h"
-#include "agentxx/agent/io/session_server_agent_io.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include <asio/co_spawn.hpp>
 #include <asio/detached.hpp>
@@ -41,8 +42,8 @@ namespace test {
 
 namespace {
 
+using agentxx::agent::HostEndpoint;
 using agentxx::agent::JsonlAgentIOTransport;
-using agentxx::agent::SessionServerAgentIO;
 using agentxx::agent::WireMessage;
 
 /// 内存行缓冲: 作为传输的读入行来源与输出行去处 (替代真实 stdin/stdout)
@@ -185,26 +186,57 @@ asio::awaitable<bool> waitFor(std::function<bool()> cond, int timeoutMs = 10000,
     co_return cond();
 }
 
-std::string helloLine(std::string_view sessionId) {
+std::string helloLine() {
     agentxx::agent::WireHello hello;
-    hello.sessionId       = std::string{sessionId};
-    hello.language        = "zh-cn";
     hello.protocolVersion = agentxx::agent::WireProtocol::kVersion;
     return agentxx::agent::io::jsonlEncodeMessage(WireMessage{std::move(hello)});
+}
+
+/// 关注会话行: 要哪个会话由对端在握手后用 session_focus 声明
+std::string focusLine(std::string_view sessionId, uint64_t reqId) {
+    agentxx::agent::WireSessionFocus focus;
+    focus.agentId     = "root";
+    focus.sessionId   = std::string{sessionId};
+    focus.reqId       = reqId;
+    focus.historyTail = 0;
+    focus.language    = "zh-cn";
+    return agentxx::agent::io::jsonlEncodeMessage(WireMessage{std::move(focus)});
 }
 
 std::string userInputLine(
     std::string_view sessionId,
     std::string_view text,
-    uint64_t         requestId,
+    uint64_t         reqId,
     std::string_view delivery = {}
 ) {
     agentxx::agent::WireUserInput input;
+    input.agentId   = "root";
     input.sessionId = std::string{sessionId};
     input.text      = std::string{text};
-    input.requestId = requestId;
+    input.reqId     = reqId;
     input.delivery  = std::string{delivery};
     return agentxx::agent::io::jsonlEncodeMessage(WireMessage{std::move(input)});
+}
+
+/// 按 reqId 找应答 (没有则空)
+std::optional<agentxx::agent::WireReply> findReply(const Collected& c, uint64_t reqId) {
+    for (const auto& m : c.messages) {
+        if (const auto* r = std::get_if<agentxx::agent::WireReply>(&m); r && r->reqId == reqId) {
+            return *r;
+        }
+    }
+    return std::nullopt;
+}
+
+/// 指定 reqId 的应答在输出序列里的位置; 未出现返回 -1
+int indexOfReply(const Collected& c, uint64_t reqId) {
+    for (size_t i = 0; i < c.messages.size(); ++i) {
+        if (const auto* r = std::get_if<agentxx::agent::WireReply>(&c.messages[i]);
+            r && r->reqId == reqId) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
 }
 
 } // namespace
@@ -225,7 +257,7 @@ TestResult testJsonlFraming() {
     };
 
     // 编码: 一条消息一行 (结尾恰好一个换行符, JSON 字符串内的换行已转义)
-    const auto line = encode(WireMessage{agentxx::agent::WireHello{.sessionId = "s1"}});
+    const auto line = encode(WireMessage{agentxx::agent::WireHello{.token = "s1"}});
     XX_TEST_EXPECT_TRUE(line.ends_with('\n'));
     XX_TEST_EXPECT_EQ(line.find('\n'), line.size() - 1);
     XX_TEST_EXPECT_TRUE(line.find("\"type\":\"hello\"") != std::string::npos);
@@ -238,7 +270,7 @@ TestResult testJsonlFraming() {
         if (frame.message.has_value()) {
             XX_TEST_EXPECT_TRUE(std::holds_alternative<agentxx::agent::WireHello>(*frame.message));
             const auto* hello = std::get_if<agentxx::agent::WireHello>(&*frame.message);
-            XX_TEST_EXPECT_EQ(hello->sessionId, std::string{"s1"});
+            XX_TEST_EXPECT_EQ(hello->token, std::string{"s1"});
         }
     }
 
@@ -302,12 +334,13 @@ TestResult testJsonlFraming() {
 
 namespace {
 
-/// 联调夹具: 本地 LLM 模拟器 + CodeAgent + 会话端点 + JSONL 传输 (注入内存行缓冲)
+/// 联调夹具: 本地 LLM 模拟器 + CodeAgent + host 端点 + JSONL 传输 (注入内存行缓冲)
 struct JsonlFixture {
     std::shared_ptr<DaSimServer>                 sim;
     std::shared_ptr<agentxx::agent::AgentConfig> cfg;
     std::shared_ptr<agentxx::agent::CodeAgent>   agent;
-    std::shared_ptr<SessionServerAgentIO>        endpoint;
+    std::shared_ptr<agentxx::agent::AgentHost>   host;
+    std::shared_ptr<HostEndpoint>                endpoint;
     std::shared_ptr<JsonlAgentIOTransport>       transport;
     std::shared_ptr<MemoryLines>                 lines;
     std::string                                  sessionId;
@@ -317,7 +350,7 @@ struct JsonlFixture {
             transport->close();
         }
         if (endpoint) {
-            endpoint->stop();
+            endpoint->shutdownSessions();
         }
         if (sim) {
             sim->stop();
@@ -325,7 +358,7 @@ struct JsonlFixture {
     }
 };
 
-/// 建立 "JSONL 传输 ↔ 会话端点 ↔ CodeAgent" 的联调夹具
+/// 建立 "JSONL 传输 ↔ host 端点 ↔ CodeAgent" 的联调夹具
 /// - 模拟器与 agent 都活到夹具析构 (用例结束时)
 /// - **输入行必须在创建夹具前填好**: 注入的读取器在缓冲为空时立即返回 false,
 ///   按 stdin EOF 处理 (与真实管道一致, EOF 之后不会再有输入)
@@ -355,23 +388,22 @@ asio::awaitable<std::shared_ptr<JsonlFixture>>
     fx->transport = std::make_shared<JsonlAgentIOTransport>(ex, fx->lines->lineIo());
     fx->sessionId = std::move(sessionId);
 
-    SessionServerAgentIO::Config scCfg;
-    scCfg.sessionId = fx->sessionId;
-    fx->endpoint    = std::make_shared<SessionServerAgentIO>(ex, fx->agent, scCfg);
-    fx->endpoint->setTransport(fx->transport);
+    // host 端点: 根 agent 挂成内置根 root, 一条连接跑在 JSONL 传输上
+    agentxx::agent::AgentHost::Config hostCfg;
+    hostCfg.ioCtx = fx->agent->ioCtx;
+    fx->host      = agentxx::agent::AgentHost::create(std::move(hostCfg));
+    fx->host->attachRoot(fx->agent);
+    agentxx::agent::EndpointConfig epCfg;
+    epCfg.initialSyncTailCount = 0;
+    fx->host->setEndpointConfig(epCfg);
+    fx->endpoint = fx->host->endpoint();
 
+    HostEndpoint::ServeOptions options;
+    options.role = agentxx::agent::ClientRole::Ui;
     asio::co_spawn(
         ex,
-        keepAliveRun([ep = fx->endpoint, tr = fx->transport]() -> asio::awaitable<void> {
-            co_await ep->runTransportLoop(tr);
-            co_return;
-        }),
-        asio::detached
-    );
-    asio::co_spawn(
-        ex,
-        keepAliveRun([ep = fx->endpoint]() -> asio::awaitable<void> {
-            co_await ep->run();
+        keepAliveRun([endpoint = fx->endpoint, tr = fx->transport, options]() -> asio::awaitable<void> {
+            co_await endpoint->serveTransport(tr, options);
             co_return;
         }),
         asio::detached
@@ -382,10 +414,11 @@ asio::awaitable<std::shared_ptr<JsonlFixture>>
 } // namespace
 
 asio::awaitable<void> testJsonlTransportWithAgent() {
-    // 输入: 握手 → 用户输入 → 一行非法 JSON → 一行空行 → 第二条用户输入
+    // 输入: 握手 → 关注会话 → 用户输入 → 一行非法 JSON → 一行空行 → 第二条用户输入
     // 全部预先填好 (读取器缓冲空即视为 stdin EOF, 与真实管道一致)
     auto lines = std::make_shared<MemoryLines>();
-    lines->pushLine(helloLine("jsonl-transport"));
+    lines->pushLine(helloLine());
+    lines->pushLine(focusLine("jsonl-transport", 1));
     lines->pushLine(userInputLine("jsonl-transport", "hello jsonl", 7));
     lines->pushLine(R"({"type":"user_input",)"); // 非法 JSON
     lines->pushLine("   ");                      // 空行 (跳过)
@@ -397,7 +430,7 @@ asio::awaitable<void> testJsonlTransportWithAgent() {
     // 第二条输入在第一条轮次进行中到达, 因此会走排队路径 (queued)
     g_da_sim_delay_ms = 400;
 
-    // 握手应答: 先到, 且带会话 id 与服务端能力声明
+    // 握手应答: 先到, 且带协议版本、能力声明与可寻址的根清单
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return countOfType<agentxx::agent::WireHelloAck>(collect(fx->lines)) > 0;
     }));
@@ -407,8 +440,15 @@ asio::awaitable<void> testJsonlTransportWithAgent() {
         XX_TEST_EXPECT_EQ(acks.size(), size_t{1});
         if (!acks.empty()) {
             XX_TEST_EXPECT_TRUE(acks[0].ok);
-            XX_TEST_EXPECT_EQ(acks[0].sessionId, std::string{"jsonl-transport"});
+            XX_TEST_EXPECT_EQ(acks[0].protocolVersion, agentxx::agent::WireProtocol::kVersion);
             XX_TEST_EXPECT_FALSE(acks[0].capabilities.empty());
+            bool hasRoot = false;
+            for (const auto& a : acks[0].agents) {
+                if (a.agentId == "root") {
+                    hasRoot = true;
+                }
+            }
+            XX_TEST_EXPECT_TRUE(hasRoot);
         }
         // 第一条输出行就是握手应答 (对端按序解析)
         XX_TEST_EXPECT_TRUE(!c.messages.empty());
@@ -416,23 +456,39 @@ asio::awaitable<void> testJsonlTransportWithAgent() {
         );
     }
 
-    // 输入受理应答: 空闲时状态为 started; 此时轮次尚未结束 (应答 ≠ 轮次完成)
+    // 关注应答: 回了 workDir 与标题 (对端据此确定会话目录)
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
-        return countOfType<agentxx::agent::WireInputAck>(collect(fx->lines)) > 0;
+        return findReply(collect(fx->lines), 1).has_value();
     }));
     {
-        auto c    = collect(fx->lines);
-        auto acks = allOfType<agentxx::agent::WireInputAck>(c);
-        XX_TEST_EXPECT_GE(acks.size(), size_t{1});
-        if (!acks.empty()) {
-            XX_TEST_EXPECT_EQ(acks[0].requestId, uint64_t{7});
-            XX_TEST_EXPECT_EQ(acks[0].status, std::string{agentxx::agent::InputStatus::Started});
+        auto c     = collect(fx->lines);
+        auto reply = findReply(c, 1);
+        XX_TEST_EXPECT_HAS_VALUE(reply);
+        if (reply) {
+            XX_TEST_EXPECT_TRUE(reply->ok);
+            auto focusData = agentxx::agent::io::replyDataFocusFromJson(reply->data);
+            XX_TEST_EXPECT_FALSE(focusData.workDir.empty());
+        }
+    }
+
+    // 输入受理应答: 空闲时状态为 started; 此时轮次尚未结束 (应答 ≠ 轮次完成)
+    XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
+        return findReply(collect(fx->lines), 7).has_value();
+    }));
+    {
+        auto c     = collect(fx->lines);
+        auto reply = findReply(c, 7);
+        XX_TEST_EXPECT_HAS_VALUE(reply);
+        if (reply) {
+            XX_TEST_EXPECT_TRUE(reply->ok);
+            auto data = agentxx::agent::io::replyDataUserInputFromJson(reply->data);
+            XX_TEST_EXPECT_EQ(data.status, std::string{agentxx::agent::InputStatus::Started});
         }
         // 应答已经收到时轮次结果还没有出现 (证明"响应不等于轮次完成")
         XX_TEST_EXPECT_EQ(countOfType<agentxx::agent::WireTurnResult>(c), size_t{0});
     }
 
-    // 非法行: 回一条 WireError(InvalidArgs) 后会话继续可用 (不中断)
+    // 非法行: 回一条 WireError(BadFrame) 后会话继续可用 (不中断)
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return countOfType<agentxx::agent::WireError>(collect(fx->lines)) > 0;
     }));
@@ -441,11 +497,11 @@ asio::awaitable<void> testJsonlTransportWithAgent() {
         auto errors = allOfType<agentxx::agent::WireError>(c);
         XX_TEST_EXPECT_EQ(errors.size(), size_t{1});
         if (!errors.empty()) {
-            XX_TEST_EXPECT_EQ(errors[0].code, agentxx::agent::WireErrorCode::InvalidArgs);
+            XX_TEST_EXPECT_EQ(errors[0].code, std::string{agentxx::agent::WireErrorCode::BadFrame});
             XX_TEST_EXPECT_TRUE(errors[0].message.find("invalid") != std::string::npos);
         }
-        // 空行与非法行都计入读入行数; 共 5 行 = 握手 + 两条输入 + 非法行 + 空行
-        XX_TEST_EXPECT_EQ(fx->transport->stats().linesRead, uint64_t{5});
+        // 空行与非法行都计入读入行数; 共 6 行 = 握手 + 关注 + 两条输入 + 非法行 + 空行
+        XX_TEST_EXPECT_EQ(fx->transport->stats().linesRead, uint64_t{6});
         XX_TEST_EXPECT_EQ(fx->transport->stats().invalidLines, uint64_t{1});
     }
 
@@ -462,17 +518,19 @@ asio::awaitable<void> testJsonlTransportWithAgent() {
             XX_TEST_EXPECT_FALSE(t.hasError);
             XX_TEST_EXPECT_FALSE(t.interrupted);
         }
-        auto acks = allOfType<agentxx::agent::WireInputAck>(c);
-        XX_TEST_EXPECT_EQ(acks.size(), size_t{2});
-        if (acks.size() >= 2) {
-            XX_TEST_EXPECT_EQ(acks[1].requestId, uint64_t{8});
+        auto reply8 = findReply(c, 8);
+        XX_TEST_EXPECT_HAS_VALUE(reply8);
+        if (reply8) {
+            XX_TEST_EXPECT_TRUE(reply8->ok);
             // 第二条输入在第一条轮次进行中到达 → 排队等待
-            XX_TEST_EXPECT_EQ(acks[1].status, std::string{agentxx::agent::InputStatus::Queued});
+            auto data = agentxx::agent::io::replyDataUserInputFromJson(reply8->data);
+            XX_TEST_EXPECT_EQ(data.status, std::string{agentxx::agent::InputStatus::Queued});
         }
-        // 轮次结果排在两条受理应答之后 (响应 ≠ 轮次完成)
-        const int ackIndex  = indexOf<agentxx::agent::WireInputAck>(c);
-        const int turnIndex = indexOf<agentxx::agent::WireTurnResult>(c);
-        XX_TEST_EXPECT_TRUE(turnIndex > ackIndex);
+        // 轮次结果排在受理应答之后 (响应 ≠ 轮次完成)
+        const int replyIndex = indexOfReply(c, 8);
+        const int turnIndex  = indexOf<agentxx::agent::WireTurnResult>(c);
+        XX_TEST_EXPECT_TRUE(replyIndex >= 0);
+        XX_TEST_EXPECT_TRUE(turnIndex > replyIndex);
 
         bool sawText = streamedText(c).find("jsonl-mode-response") != std::string::npos;
         XX_TEST_EXPECT_TRUE(sawText);
@@ -506,36 +564,47 @@ asio::awaitable<void> testJsonlTransportWithAgent() {
 // ---------------------------------------------------------------------------
 
 asio::awaitable<void> testJsonlRequiresHello() {
-    // 输入预先填好: ① 握手前的业务消息 ② 握手 ③ 握手后的业务消息
+    // 输入预先填好: ① 握手前的业务消息 ② 握手 ③ 关注会话 ④ 握手后的业务消息
     // (端点按序处理, 因此可以断言"拒绝排在受理之前")
     auto lines = std::make_shared<MemoryLines>();
     lines->pushLine(userInputLine("jsonl-hello", "too early", 1));
-    lines->pushLine(helloLine("jsonl-hello"));
-    lines->pushLine(userInputLine("jsonl-hello", "after hello", 2));
+    lines->pushLine(helloLine());
+    lines->pushLine(focusLine("jsonl-hello", 2));
+    lines->pushLine(userInputLine("jsonl-hello", "after hello", 3));
 
     auto fx = co_await makeJsonlFixture("jsonl-hello", lines);
 
-    // 握手前的业务消息被拒 (回 InvalidState), 且拒绝排在受理应答之前
+    // 握手前的业务消息被拒 (连接级错误 + 请求级失败应答), 且拒绝排在受理应答之前
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return countOfType<agentxx::agent::WireError>(collect(fx->lines)) > 0;
     }));
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
-        return countOfType<agentxx::agent::WireInputAck>(collect(fx->lines)) > 0;
+        return findReply(collect(fx->lines), 3).has_value();
     }));
     {
         auto c      = collect(fx->lines);
         auto errors = allOfType<agentxx::agent::WireError>(c);
         XX_TEST_EXPECT_EQ(errors.size(), size_t{1});
         if (!errors.empty()) {
-            XX_TEST_EXPECT_EQ(errors[0].code, agentxx::agent::WireErrorCode::InvalidState);
+            XX_TEST_EXPECT_EQ(errors[0].code, std::string{agentxx::agent::WireErrorCode::NotHandshaken});
         }
-        auto acks = allOfType<agentxx::agent::WireInputAck>(c);
-        XX_TEST_EXPECT_EQ(acks.size(), size_t{1});
-        if (!acks.empty()) {
-            XX_TEST_EXPECT_EQ(acks[0].requestId, uint64_t{2}); // 只有握手后的那条被受理
+        auto rejected = findReply(c, 1);
+        XX_TEST_EXPECT_HAS_VALUE(rejected);
+        if (rejected) {
+            XX_TEST_EXPECT_FALSE(rejected->ok);
+            XX_TEST_EXPECT_EQ(
+                rejected->reason,
+                std::string{agentxx::agent::WireReplyReason::InvalidState}
+            );
+        }
+        // 只有握手后的那条被受理
+        auto accepted = findReply(c, 3);
+        XX_TEST_EXPECT_HAS_VALUE(accepted);
+        if (accepted) {
+            XX_TEST_EXPECT_TRUE(accepted->ok);
         }
         XX_TEST_EXPECT_TRUE(
-            indexOf<agentxx::agent::WireError>(c) < indexOf<agentxx::agent::WireInputAck>(c)
+            indexOf<agentxx::agent::WireError>(c) < indexOfReply(c, 3)
         );
     }
     // 握手之后传输被推进到 ready

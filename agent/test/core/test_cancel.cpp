@@ -1,7 +1,7 @@
 #include "agentxx-test/core/test_agent.h"
 
 #include "agentxx/agent/code_agent.h"
-#include "agentxx/agent/io/session_server_agent_io.h"
+#include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/tools/tool.h"
 #include "agentxx/util/cancel_adapter.h"
 #include "agentxx/util/exception.h"
@@ -18,6 +18,7 @@
 #include "utilxx_base/log.h"
 
 #include "agentxx-test/core/test_cancel.h"
+#include "agentxx-test/core/test_endpoint_fixture.h"
 #include "agentxx-test/test_coro_util.h"
 #include <atomic>
 #include <chrono>
@@ -657,25 +658,47 @@ asio::awaitable<void> test_offload_cancel_token() {
 // ===========================================================================
 static asio::awaitable<void> test_cancel_queue_paused_backlog_resume() {
     auto                                         ex = co_await asio::this_coro::executor;
-    agentxx::agent::SessionServerAgentIO::Config cfg;
-    cfg.sessionId = "cancel-queue-paused-test";
-    auto sc       = std::make_shared<agentxx::agent::SessionServerAgentIO>(
+    agentxx::agent::SessionRuntime::Config       scfg;
+    // 造一个带根的最小 host: 只需要拿到 root 的 AgentEndpoint, 不启动驱动循环
+    auto cfg             = std::make_shared<agentxx::agent::AgentConfig>();
+    cfg->model.baseUrl   = "http://127.0.0.1:1";
+    cfg->model.apiKey    = "EMPTY";
+    cfg->model.modelName = "unused";
+    auto agent           = std::make_shared<agentxx::agent::BaseAgent>(cfg);
+    co_await agent->init();
+    auto fx      = agentxx::test::EndpointFixture::create(agent);
+    auto agentEp = fx->endpoint()->findAgentEndpointForTest("root");
+    XX_TEST_EXPECT_TRUE(agentEp != nullptr);
+    if (!agentEp) {
+        co_return;
+    }
+    auto sc = std::make_shared<agentxx::agent::SessionRuntime>(
         ex,
-        std::weak_ptr<agentxx::agent::BaseAgent>{},
-        cfg
+        agentEp,
+        "root",
+        "cancel-queue-paused-test",
+        scfg
     );
 
     // 1. 模拟轮次进行中: turnActive = true
     sc->setTurnActiveForTest(true);
 
     // 2. 在轮次进行中，推入积压消息 backlog 1 和 backlog 2
-    sc->onPeerMessage(agentxx::agent::WireUserInput{std::string(sc->sessionId()), "backlog 1", ""});
-    sc->onPeerMessage(agentxx::agent::WireUserInput{std::string(sc->sessionId()), "backlog 2", ""});
+    auto pushInput = [&](const char* text, uint64_t reqId) {
+        agentxx::agent::WireUserInput in;
+        in.agentId   = "root";
+        in.sessionId = "cancel-queue-paused-test";
+        in.text      = text;
+        in.reqId     = reqId;
+        sc->handleUserInput(nullptr, std::move(in), reqId);
+    };
+    pushInput("backlog 1", 1);
+    pushInput("backlog 2", 2);
     XX_TEST_EXPECT_EQ(sc->queueSizeForTest(), size_t{2});
     XX_TEST_EXPECT_FALSE(sc->isQueuePausedForTest());
 
-    // 3. 轮次进行中收到取消: 队列应被暂停 (queuePaused_ = true)
-    sc->onPeerMessage(agentxx::agent::WireCancel{std::string(sc->sessionId())});
+    // 3. 轮次进行中收到取消: 队列应被暂停 (queueState_ = Paused)
+    sc->handleCancel(nullptr, 3);
     XX_TEST_EXPECT_TRUE(sc->isQueuePausedForTest());
 
     // 4. 轮次结束，回到空闲态: turnActive = false
@@ -684,14 +707,13 @@ static asio::awaitable<void> test_cancel_queue_paused_backlog_resume() {
     XX_TEST_EXPECT_EQ(sc->queueSizeForTest(), size_t{2});
 
     // 5. 关键断言: 空闲态下队列有积压 (backlog 非空), 此时推入新用户输入
-    // 必须自动解除暂停 (queuePaused_ 变为 false), 唤醒 channel, 避免死锁
-    sc->onPeerMessage(
-        agentxx::agent::WireUserInput{std::string(sc->sessionId()), "new user input", ""}
-    );
+    // 必须自动解除暂停 (queueState_ 不再为 Paused), 避免死锁
+    pushInput("new user input", 4);
     XX_TEST_EXPECT_FALSE(sc->isQueuePausedForTest());
     XX_TEST_EXPECT_EQ(sc->queueSizeForTest(), size_t{3});
 
     sc->stop();
+    fx->close();
     co_return;
 }
 

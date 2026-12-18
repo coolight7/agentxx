@@ -2012,5 +2012,14 @@ bool HostEndpoint::hasActiveWork() const {
     }
     return false;
 }
+
+std::shared_ptr<SessionRuntime>
+    HostEndpoint::findSessionRuntime(const std::string& agentId, const std::string& sessionId) const {
+    auto ep = findAgentEndpoint(agentId);
+    if (!ep) {
+        return nullptr;
+    }
+    return ep->findSession(sessionId);
+}
 } // namespace agent
 } // namespace agentxx

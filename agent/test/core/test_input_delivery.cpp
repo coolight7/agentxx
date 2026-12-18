@@ -1,11 +1,11 @@
 #include "agentxx-test/core/test_input_delivery.h"
 #include "agentxx-test/core/test_agent.h" // 本地 LLM 模拟器 startDaSimServer/g_da_sim_*
+#include "agentxx-test/core/test_endpoint_fixture.h"
 #include "agentxx-test/test_coro_util.h"
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/channel_io_transport.h"
-#include "agentxx/agent/io/session_server_agent_io.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/store/value_store.h"
@@ -70,11 +70,15 @@ struct ClientRecorder {
         std::visit(
             [this](auto&& m) {
                 using T = std::decay_t<decltype(m)>;
-                if constexpr (std::is_same_v<T, agentxx::agent::WireInputAck>) {
-                    std::lock_guard<std::mutex> lock(mu);
-                    acks.push_back(
-                        Ack{m.requestId, m.status, m.reason, m.detail, m.itemId, m.delivery}
-                    );
+                if constexpr (std::is_same_v<T, agentxx::agent::WireReply>) {
+                    // 输入受理应答 (v6: 统一是 reply, data = {status, delivery, itemId, reason, detail})
+                    if (m.data.is_object() && m.data.contains("status")) {
+                        const auto d = agentxx::agent::io::replyDataUserInputFromJson(m.data);
+                        std::lock_guard<std::mutex> lock(mu);
+                        acks.push_back(
+                            Ack{m.reqId, d.status, d.reason, d.detail, d.itemId, d.delivery}
+                        );
+                    }
                 } else if constexpr (std::is_same_v<T, agentxx::agent::WireError>) {
                     std::lock_guard<std::mutex> lock(mu);
                     errors.push_back(m);
@@ -151,10 +155,12 @@ struct ClientRecorder {
 };
 
 /// 等待条件成立 (轮转 io 线程: 每 15ms 轮询一次, 不用阻塞 sleep)
+/// - 轮询期间推进夹具 agent 的 io_context: 端点与会话运行时都在它上面跑
 asio::awaitable<bool> waitFor(std::function<bool()> cond, int timeoutMs = 8000, int pollMs = 15) {
     auto ex       = co_await asio::this_coro::executor;
     auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{timeoutMs};
     while (std::chrono::steady_clock::now() < deadline) {
+        agentxx::test::pumpEndpointIos();
         if (cond()) {
             co_return true;
         }
@@ -167,41 +173,79 @@ asio::awaitable<bool> waitFor(std::function<bool()> cond, int timeoutMs = 8000, 
 }
 
 /// 非阻塞等待 (仅推进时间, 用于"某事件不应发生"的用例)
+/// - 等待期间推进夹具 agent 的 io_context: 端点与会话运行时都在它上面跑
 asio::awaitable<void> spin(std::chrono::milliseconds total) {
-    auto               ex = co_await asio::this_coro::executor;
-    asio::steady_timer t(ex);
-    t.expires_after(total);
-    utilxx_base::AsioErrorCode ec;
-    co_await t.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+    const auto deadline = std::chrono::steady_clock::now() + total;
+    while (std::chrono::steady_clock::now() < deadline) {
+        agentxx::test::pumpEndpointIos();
+        auto ex = co_await asio::this_coro::executor;
+        asio::steady_timer t(ex);
+        t.expires_after(std::chrono::milliseconds{1});
+        utilxx_base::AsioErrorCode ec;
+        co_await t.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+    }
 }
 
 /// 测试夹具: 本地 LLM 模拟器 + BaseAgent + 会话端点 + 客户端传输
 struct Fixture {
-    DaSimServer                                              sim;
-    std::shared_ptr<agentxx::agent::AgentConfig>             cfg;
-    std::shared_ptr<agentxx::agent::BaseAgent>               agent;
-    std::shared_ptr<agentxx::agent::SessionServerAgentIO>    endpoint;
-    std::shared_ptr<ClientRecorder>                          recorder;
-    std::shared_ptr<agentxx::agent::ChannelAgentIOTransport> clientT;
-    std::string                                              sessionId;
+    DaSimServer                                           sim;
+    std::shared_ptr<agentxx::agent::AgentConfig>          cfg;
+    std::shared_ptr<agentxx::agent::BaseAgent>            agent;
+    std::shared_ptr<agentxx::test::EndpointFixture>       endpoint;
+    std::shared_ptr<ClientRecorder>                       recorder;
+    std::shared_ptr<agentxx::agent::AgentIOTransportBase> clientT;
+    std::string                                           sessionId;
+    uint64_t                                              reqSeq = 0;
+    bool                                                  helloDone = false;
 
     ~Fixture() {
         if (clientT) {
             clientT->close();
         }
         if (endpoint) {
-            endpoint->stop();
+            endpoint->close();
         }
         sim.stop();
+    }
+
+    /// 发 hello + 关注会话 (只做一次 hello; 后续每次调用只重发 focus)
+    void handshake() {
+        if (!helloDone) {
+            helloDone = true;
+            agentxx::agent::WireHello hello;
+            hello.protocolVersion = agentxx::agent::WireProtocol::kVersion;
+            clientT->send(agentxx::agent::WireMessage{std::move(hello)});
+        }
+        agentxx::agent::WireSessionFocus focus;
+        focus.agentId     = "root";
+        focus.sessionId   = sessionId;
+        focus.reqId       = ++reqSeq;
+        focus.historyTail = 0;
+        clientT->send(agentxx::agent::WireMessage{std::move(focus)});
+    }
+
+    /// 该会话的运行时 (关注该会话之后才有)
+    std::shared_ptr<agentxx::agent::SessionRuntime> runtime() {
+        return endpoint->endpoint()->findSessionRuntime("root", sessionId);
+    }
+
+    /// 发 cancel (取消当前轮次)
+    void cancel() {
+        agentxx::agent::WireCancel c;
+        c.agentId   = "root";
+        c.sessionId = sessionId;
+        c.reqId     = ++reqSeq;
+        clientT->send(agentxx::agent::WireMessage{std::move(c)});
     }
 
     /// 发送用户输入 (投递模式/请求序号可选)
     void send(std::string text, std::string delivery = {}, uint64_t requestId = 0) {
         agentxx::agent::WireUserInput input;
+        input.agentId   = "root";
         input.sessionId = sessionId;
         input.text      = std::move(text);
         input.delivery  = std::move(delivery);
-        input.requestId = requestId;
+        input.reqId     = (requestId != 0) ? requestId : ++reqSeq;
         clientT->send(agentxx::agent::WireMessage{std::move(input)});
     }
 };
@@ -237,18 +281,10 @@ asio::awaitable<std::shared_ptr<Fixture>> makeFixture(
 
     auto ex = co_await asio::this_coro::executor;
 
-    agentxx::agent::SessionServerAgentIO::Config scCfg;
-    scCfg.sessionId = sessionId;
-    fx->sessionId   = sessionId;
-    fx->endpoint    = std::make_shared<agentxx::agent::SessionServerAgentIO>(ex, fx->agent, scCfg);
-
-    auto [clientOwn, serverT] = agentxx::agent::ChannelAgentIOTransport::makePair(ex, ex);
-    fx->endpoint->setTransport(
-        std::shared_ptr<agentxx::agent::AgentIOTransportBase>(std::move(serverT))
-    );
-
-    fx->recorder = std::make_shared<ClientRecorder>();
-    fx->clientT  = std::move(clientOwn);
+    fx->sessionId = sessionId;
+    fx->endpoint  = agentxx::test::EndpointFixture::create(fx->agent);
+    fx->recorder  = std::make_shared<ClientRecorder>();
+    fx->clientT   = fx->endpoint->client();
 
     // 传输对象与记录器均按值捕获 (分离协程可能比测试函数活得久)
     asio::co_spawn(
@@ -264,20 +300,12 @@ asio::awaitable<std::shared_ptr<Fixture>> makeFixture(
         }),
         asio::detached
     );
-    asio::co_spawn(
-        ex,
-        keepAliveRun([ep = fx->endpoint]() -> asio::awaitable<void> {
-            co_await ep->runTransportLoop();
-        }),
-        asio::detached
-    );
-    asio::co_spawn(
-        ex,
-        keepAliveRun([ep = fx->endpoint]() -> asio::awaitable<void> {
-            co_await ep->run();
-        }),
-        asio::detached
-    );
+    // 握手 + 关注会话 (之后服务端开始推该会话的消息)
+    fx->handshake();
+    // 关注会话后端点才建出该会话的运行时: 等它就绪再交给用例
+    co_await waitFor([&] {
+        return fx->runtime() != nullptr;
+    });
     co_return fx;
 }
 
@@ -431,25 +459,26 @@ asio::awaitable<void> test_input_ack_statuses() {
         );
     }
 
-    // ② 会话不匹配 → rejected + session_mismatch (另有 WireError 结构化错误)
+    // ② 带另一个会话地址的输入被路由到那个会话 (v6 按地址寻址, 没有"会话不匹配")
     {
         agentxx::agent::WireUserInput input;
+        input.agentId   = "root";
         input.sessionId = "other-session";
-        input.text      = "hello";
-        input.requestId = 2;
+        input.text      = "hello other";
+        input.reqId     = 2;
         fx->clientT->send(agentxx::agent::WireMessage{std::move(input)});
     }
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return fx->recorder->ackCount() >= 2;
     }));
     if (auto ack = fx->recorder->ack(1)) {
-        XX_TEST_EXPECT_EQ(ack->status, std::string{agentxx::agent::InputStatus::Rejected});
-        XX_TEST_EXPECT_EQ(
-            ack->reason,
-            std::string{agentxx::agent::InputRejectReason::SessionMismatch}
-        );
+        XX_TEST_EXPECT_EQ(ack->status, std::string{agentxx::agent::InputStatus::Started});
     }
-    XX_TEST_EXPECT_TRUE(fx->recorder->errorCount() >= 1);
+    // 输入落在 other-session 上, 当前关注的会话上下文里没有它
+    XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
+        return contextHasText(fx->agent, "other-session", "hello other");
+    }));
+    XX_TEST_EXPECT_FALSE(contextHasText(fx->agent, fx->sessionId, "hello other"));
 
     // ③ 未知投递模式 → rejected + bad_delivery
     fx->send("hello", "teleport", 3);
@@ -481,11 +510,24 @@ asio::awaitable<void> test_input_ack_statuses() {
         XX_TEST_EXPECT_EQ(ack->status, std::string{agentxx::agent::InputStatus::Queued});
     }
 
-    // ⑥ 旧客户端 (requestId == 0): 不应答, 行为保持旧语义
+    // ⑥ 不带请求序号 (reqId == 0): 照样受理并应答, 应答里的 reqId 是 0
+    //    (v6 每个请求都回一条 reply; 不带序号的客户端按 reqId 0 自行忽略)
     const size_t before = fx->recorder->ackCount();
-    fx->send("legacy input", std::string{agentxx::agent::InputDelivery::NextTurn}, 0);
-    co_await spin(std::chrono::milliseconds{120});
-    XX_TEST_EXPECT_EQ(fx->recorder->ackCount(), before);
+    {
+        agentxx::agent::WireUserInput input;
+        input.agentId   = "root";
+        input.sessionId = fx->sessionId;
+        input.text      = "legacy input";
+        input.delivery  = std::string{agentxx::agent::InputDelivery::NextTurn};
+        input.reqId     = 0;
+        fx->clientT->send(agentxx::agent::WireMessage{std::move(input)});
+    }
+    XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
+        return fx->recorder->ackCount() >= before + 1;
+    }));
+    if (auto ack = fx->recorder->ack(before)) {
+        XX_TEST_EXPECT_EQ(ack->requestId, uint64_t{0});
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -496,7 +538,7 @@ asio::awaitable<void> test_queue_state_machine() {
     auto fx = co_await makeFixture("state-test-session", {}, "state response");
 
     XX_TEST_EXPECT_EQ(
-        std::string{agentxx::agent::sessionQueueStateText(fx->endpoint->queueState())},
+        std::string{agentxx::agent::sessionQueueStateText(fx->runtime()->queueState())},
         std::string{"idle"}
     );
 
@@ -518,12 +560,12 @@ asio::awaitable<void> test_queue_state_machine() {
         XX_TEST_EXPECT_EQ(ack->status, std::string{agentxx::agent::InputStatus::Queued});
     }
 
-    fx->clientT->send(agentxx::agent::WireMessage{agentxx::agent::WireCancel{fx->sessionId}});
+    fx->cancel();
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
-        return fx->endpoint->queueState() == agentxx::agent::SessionQueueState::Paused;
+        return fx->runtime()->queueState() == agentxx::agent::SessionQueueState::Paused;
     }));
-    XX_TEST_EXPECT_TRUE(fx->endpoint->isQueuePausedForTest());
-    XX_TEST_EXPECT_TRUE(fx->endpoint->queueSizeForTest() >= 1);
+    XX_TEST_EXPECT_TRUE(fx->runtime()->isQueuePausedForTest());
+    XX_TEST_EXPECT_TRUE(fx->runtime()->queueSizeForTest() >= 1);
     // 队列状态经 WireMessageQueueUpdate 同步给客户端 (投递后需等接收方处理)
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return fx->recorder->lastQueueState() == "paused";
@@ -542,11 +584,11 @@ asio::awaitable<void> test_queue_state_machine() {
 
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return fx->recorder->turnResults.load() >= turnsBefore + 2
-               && fx->endpoint->queueSizeForTest() == 0;
+               && fx->runtime()->queueSizeForTest() == 0;
     }));
     // 消化完积压队列后回到 idle (失败时把实际状态与最近轮次错误一起打印, 便于定位)
     const auto stateText
-        = std::string{agentxx::agent::sessionQueueStateText(fx->endpoint->queueState())};
+        = std::string{agentxx::agent::sessionQueueStateText(fx->runtime()->queueState())};
     if (stateText != "idle") {
         XX_TEST_EXPECT_EQ(
             stateText + " | last_turn_error=" + fx->recorder->lastTurnError(),
@@ -834,9 +876,10 @@ asio::awaitable<void> test_durable_inbox_recovery() {
         auto fx = co_await makeFixture(sessionId, root, "inbox response");
         // 新端点从收件箱恢复: 置暂停不自动执行
         XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
-            return fx->endpoint->queueState() == agentxx::agent::SessionQueueState::Paused;
+            return fx->runtime() != nullptr
+                   && fx->runtime()->queueState() == agentxx::agent::SessionQueueState::Paused;
         }));
-        XX_TEST_EXPECT_TRUE(fx->endpoint->queueSizeForTest() >= 1);
+        XX_TEST_EXPECT_TRUE(fx->runtime()->queueSizeForTest() >= 1);
         XX_TEST_EXPECT_TRUE(fx->recorder->lastQueueRecovered());
         XX_TEST_EXPECT_EQ(fx->recorder->turnResults.load(), 0);
 
@@ -871,14 +914,23 @@ asio::awaitable<void> test_inbox_dropped_item_not_restored() {
         }));
         if (auto ack = fx->recorder->ack(1); ack && !ack->itemId.empty()) {
             fx->clientT->send(agentxx::agent::WireMessage{
-                agentxx::agent::WireRemoveQueueItem{fx->sessionId, ack->itemId}
+                agentxx::agent::WireRemoveQueueItem{
+                    .agentId   = "root",
+                    .sessionId = fx->sessionId,
+                    .itemId    = ack->itemId,
+                    .reqId     = ++fx->reqSeq,
+                }
             });
         }
         co_await spin(std::chrono::milliseconds{80});
         // 清空队列 (剩余条目一并作废)
-        fx->clientT->send(
-            agentxx::agent::WireMessage{agentxx::agent::WireClearMessageQueue{fx->sessionId}}
-        );
+        fx->clientT->send(agentxx::agent::WireMessage{
+            agentxx::agent::WireClearMessageQueue{
+                .agentId   = "root",
+                .sessionId = fx->sessionId,
+                .reqId     = ++fx->reqSeq,
+            }
+        });
         co_await spin(std::chrono::milliseconds{150});
 
         auto store = fx->agent->agentContext->sessions->sessionStore;
@@ -895,8 +947,10 @@ asio::awaitable<void> test_inbox_dropped_item_not_restored() {
     {
         auto fx = co_await makeFixture(sessionId, root, "drop response");
         co_await spin(std::chrono::milliseconds{300});
-        XX_TEST_EXPECT_EQ(fx->endpoint->queueSizeForTest(), size_t{0});
-        XX_TEST_EXPECT_TRUE(fx->endpoint->queueState() == agentxx::agent::SessionQueueState::Idle);
+        XX_TEST_EXPECT_EQ(fx->runtime()->queueSizeForTest(), size_t{0});
+        XX_TEST_EXPECT_TRUE(
+            fx->runtime()->queueState() == agentxx::agent::SessionQueueState::Idle
+        );
     }
 
     removeTempRoot(root);
@@ -904,142 +958,116 @@ asio::awaitable<void> test_inbox_dropped_item_not_restored() {
 
 /// 连接阶段校验与错误码
 ///
-/// - 未握手的传输不能发业务消息: 端点回 `WireError(InvalidState)` (而不是按正常
-///   流程处理或静默丢弃)
-/// - 收到 hello 后端点把该传输推进到 ready, 之后业务消息照常受理
-/// - 引用不存在的队列条目回 `WireError(MessageNotFound)`
+/// - 未握手的连接不能发业务消息: 端点回 `WireError(NotHandshaken)` 与请求级失败应答
+///   (而不是按正常流程处理或静默丢弃)
+/// - 收到 hello 后端点把该连接推进到 ready, 之后业务消息照常受理
+/// - 引用不存在的队列条目回 `WireReply` (reason=item_not_found)
 asio::awaitable<void> test_connection_stage_guard() {
-    /// 测试用传输: 阶段可控, 记录端点的阶段更新与发出的消息
-    class StageTransport : public agentxx::agent::AgentIOTransportBase {
-    public:
-
-        void send(agentxx::agent::WireMessage msg) override {
-            sent.push_back(std::move(msg));
-        }
-
-        asio::awaitable<std::optional<agentxx::agent::WireMessage>> recv() override {
-            co_return std::nullopt;
-        }
-
-        void close() override {}
-
-        bool alive() const noexcept override {
-            return true;
-        }
-
-        agentxx::agent::WireConnectionStage stage() const noexcept override {
-            return stage_;
-        }
-
-        void setStage(agentxx::agent::WireConnectionStage s, std::string_view /*reason*/) override {
-            stage_ = s;
-            ++setStageCalls;
-        }
-
-        /// 是否收到过指定错误码的 WireError
-        bool hasError(int code) const {
-            for (const auto& msg : sent) {
-                if (const auto* err = std::get_if<agentxx::agent::WireError>(&msg)) {
-                    if (err->code == code) {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
-
-        std::vector<agentxx::agent::WireMessage> sent;
-        int                                      setStageCalls = 0;
-        agentxx::agent::WireConnectionStage      stage_
-            = agentxx::agent::WireConnectionStage::Unhandshaken;
-    };
-
     auto fx = co_await makeFixture("stage_session", {}, "stage response");
 
-    auto t = std::make_shared<StageTransport>();
-    XX_TEST_EXPECT_TRUE(t->stage() == agentxx::agent::WireConnectionStage::Unhandshaken);
+    // 第二条连接: 自己控制发什么 (不自动握手)
+    auto peer = fx->endpoint->addConnection();
 
-    // 1) 未握手时发业务消息: 只回 InvalidState, 不进入业务处理
-    fx->endpoint->onPeerMessage(
-        agentxx::agent::WireMessage{
-            agentxx::agent::WireUserInput{.sessionId = "stage_session", .text = "too early"}
-    },
-        t
-    );
-    XX_TEST_EXPECT_TRUE(t->hasError(agentxx::agent::WireErrorCode::InvalidState));
-    XX_TEST_EXPECT_EQ(fx->endpoint->queueSizeForTest(), size_t{0});
-
-    // 2) hello 后端点把该传输推进到 ready (阶段由端点更新)
-    fx->endpoint->onPeerMessage(
-        agentxx::agent::WireMessage{
-            agentxx::agent::WireHello{.sessionId = "stage_session", .token = "t"}
-    },
-        t
-    );
-    XX_TEST_EXPECT_TRUE(t->stage() == agentxx::agent::WireConnectionStage::Ready);
-    XX_TEST_EXPECT_GE(t->setStageCalls, 1);
-
-    // 3) 握手后同一传输的业务消息被受理 (带 requestId: 应收到受理应答)
-    t->sent.clear();
-    fx->endpoint->onPeerMessage(
-        agentxx::agent::WireMessage{
-            agentxx::agent::WireUserInput{
-                                          .sessionId = "stage_session",
-                                          .text      = "accepted now",
-                                          .requestId = 7,
-                                          }
-    },
-        t
-    );
-    XX_TEST_EXPECT_FALSE(t->hasError(agentxx::agent::WireErrorCode::InvalidState));
-    bool sawAck = false;
-    for (const auto& msg : t->sent) {
-        if (const auto* ack = std::get_if<agentxx::agent::WireInputAck>(&msg)) {
-            if (ack->requestId == 7) {
-                sawAck = true;
-            }
-        }
-    }
-    XX_TEST_EXPECT_TRUE(sawAck);
-    co_await spin(std::chrono::milliseconds{200});
-
-    // 4) 删除不存在的队列条目: 明确回 MessageNotFound (不再静默成功)
-    fx->clientT->send(agentxx::agent::WireMessage{
-        agentxx::agent::WireRemoveQueueItem{
-                                            .sessionId = "stage_session",
-                                            .itemId    = "no-such-item",
-                                            }
-    });
-    for (int i = 0; i < 200; ++i) {
-        co_await spin(std::chrono::milliseconds{5});
-        bool found = false;
-        {
-            std::lock_guard<std::mutex> lock(fx->recorder->mu);
-            for (const auto& err : fx->recorder->errors) {
-                if (err.code == agentxx::agent::WireErrorCode::MessageNotFound) {
-                    found = true;
-                }
-            }
-        }
-        if (found) {
-            break;
-        }
-    }
-    bool foundNotFound = false;
+    // 1) 未握手时发业务消息: 连接级错误 + 请求级失败应答, 且不进入业务处理
     {
-        std::lock_guard<std::mutex> lock(fx->recorder->mu);
-        for (const auto& err : fx->recorder->errors) {
-            if (err.code == agentxx::agent::WireErrorCode::MessageNotFound) {
-                foundNotFound = true;
-            }
-        }
+        agentxx::agent::WireUserInput early;
+        early.agentId   = "root";
+        early.sessionId = "stage-session-2";
+        early.text      = "too early";
+        early.reqId     = 5;
+        peer->send(agentxx::agent::WireMessage{std::move(early)});
     }
-    XX_TEST_EXPECT_TRUE(foundNotFound);
+    auto err = co_await peer->waitFor<agentxx::agent::WireError>(
+        [](const agentxx::agent::WireError&) {
+            return true;
+        },
+        3000
+    );
+    XX_TEST_EXPECT_HAS_VALUE(err);
+    if (err) {
+        XX_TEST_EXPECT_EQ(err->code, std::string{agentxx::agent::WireErrorCode::NotHandshaken});
+    }
+    auto rejected = co_await peer->waitFor<agentxx::agent::WireReply>(
+        [](const agentxx::agent::WireReply& r) {
+            return r.reqId == 5;
+        },
+        3000
+    );
+    XX_TEST_EXPECT_HAS_VALUE(rejected);
+    if (rejected) {
+        XX_TEST_EXPECT_FALSE(rejected->ok);
+        XX_TEST_EXPECT_EQ(
+            rejected->reason,
+            std::string{agentxx::agent::WireReplyReason::InvalidState}
+        );
+    }
+    // 没有为这条被拒的输入建出会话运行时
+    XX_TEST_EXPECT_TRUE(
+        fx->endpoint->endpoint()->findSessionRuntime("root", "stage-session-2") == nullptr
+    );
+
+    // 2) hello 后连接被推进到 ready (握手应答先到)
+    peer->hello();
+    auto ack = co_await peer->waitFor<agentxx::agent::WireHelloAck>(
+        [](const agentxx::agent::WireHelloAck&) {
+            return true;
+        },
+        3000
+    );
+    XX_TEST_EXPECT_HAS_VALUE(ack);
+    if (ack) {
+        XX_TEST_EXPECT_TRUE(ack->ok);
+    }
+
+    // 3) 握手后同一连接的业务消息被受理 (应答带同一个 reqId)
+    {
+        agentxx::agent::WireUserInput late;
+        late.agentId   = "root";
+        late.sessionId = "stage_session";
+        late.text      = "accepted now";
+        late.reqId     = 7;
+        peer->send(agentxx::agent::WireMessage{std::move(late)});
+    }
+    auto accepted = co_await peer->waitFor<agentxx::agent::WireReply>(
+        [](const agentxx::agent::WireReply& r) {
+            return r.reqId == 7;
+        },
+        3000
+    );
+    XX_TEST_EXPECT_HAS_VALUE(accepted);
+    if (accepted) {
+        XX_TEST_EXPECT_TRUE(accepted->ok);
+        auto data = agentxx::agent::io::replyDataUserInputFromJson(accepted->data);
+        XX_TEST_EXPECT_EQ(data.status, std::string{agentxx::agent::InputStatus::Started});
+    }
+
+    // 4) 删除不存在的队列条目: 应答明确失败 (不再静默成功)
+    {
+        agentxx::agent::WireRemoveQueueItem rm;
+        rm.agentId   = "root";
+        rm.sessionId = "stage_session";
+        rm.itemId    = "no-such-item";
+        rm.reqId     = 8;
+        peer->send(agentxx::agent::WireMessage{std::move(rm)});
+    }
+    auto rmReply = co_await peer->waitFor<agentxx::agent::WireReply>(
+        [](const agentxx::agent::WireReply& r) {
+            return r.reqId == 8;
+        },
+        3000
+    );
+    XX_TEST_EXPECT_HAS_VALUE(rmReply);
+    if (rmReply) {
+        XX_TEST_EXPECT_FALSE(rmReply->ok);
+        XX_TEST_EXPECT_EQ(
+            rmReply->reason,
+            std::string{agentxx::agent::WireReplyReason::ItemNotFound}
+        );
+    }
 
     // 5) 阶段文本往返 (未知文本返回 nullopt, 由调用方处理)
     for (auto s :
          {agentxx::agent::WireConnectionStage::Unhandshaken,
-          agentxx::agent::WireConnectionStage::Unbound,
           agentxx::agent::WireConnectionStage::Ready,
           agentxx::agent::WireConnectionStage::Reconnecting,
           agentxx::agent::WireConnectionStage::Draining}) {

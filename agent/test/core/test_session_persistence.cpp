@@ -2,9 +2,10 @@
 #include "agentxx-test/core/test_agent.h"
 #include "agentxx-test/test_coro_util.h"
 
+#include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/context.h"
-#include "agentxx/agent/io/session_server_agent_io.h"
+#include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/middlewares/interrupt_presets.h"
 #include "agentxx/middlewares/middleware.h"
@@ -1232,7 +1233,6 @@ static asio::awaitable<void> testSessionPersistenceE2E() {
 
 static asio::awaitable<void> testTurnEndTipPersistenceRoundtrip() {
     using agentxx::agent::CodeAgent;
-    using agentxx::agent::SessionServerAgentIO;
 
     auto root = makeTempRoot();
     {
@@ -1259,15 +1259,23 @@ static asio::awaitable<void> testTurnEndTipPersistenceRoundtrip() {
             auto agent = std::make_shared<CodeAgent>(makeCfg());
             co_await agent->init();
 
-            SessionServerAgentIO::Config ioCfg;
-            ioCfg.sessionId = "turn-tip-thread";
-            auto serverIO   = std::make_shared<SessionServerAgentIO>(
+            // 会话运行时提供的 io 口 (不启动驱动循环: 本用例自己驱动一轮)
+            auto host = agentxx::agent::AgentHost::create(
+                {.ioCtx = agent->ioCtx}
+            );
+            host->attachRoot(agent);
+            auto agentEp = host->endpoint()->findAgentEndpointForTest("root");
+            XX_TEST_EXPECT_TRUE(agentEp != nullptr);
+            auto sessionIO = std::make_shared<agentxx::agent::SessionRuntime>(
                 agent->ioCtx->get_executor(),
-                agent,
-                std::move(ioCfg)
+                agentEp,
+                "root",
+                "turn-tip-thread",
+                agentxx::agent::SessionRuntime::Config{}
             );
 
-            auto result = co_await agent->runTurnAsync("turn-tip-thread", "Hello", serverIO);
+            auto result
+                = co_await agent->runTurnAsync("turn-tip-thread", "Hello", sessionIO->ioAdapter());
             XX_TEST_EXPECT_FALSE(result.hasError);
 
             auto sess = agent->agentContext->getSession("turn-tip-thread");

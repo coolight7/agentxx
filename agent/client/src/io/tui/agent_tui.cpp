@@ -1261,13 +1261,7 @@ void TUIClientAgentIO::openModelConfigForm() {
             return check.error();
         }
         pendingNewModel_ = mc.name;
-        auto add        = agentxx::agent::io::modelAddOfConfig(agentId(), currentSessionId(), mc);
-        add.reqId       = nextReqId();
-        notePendingReply(
-            add.reqId,
-            PendingReply{PendingReplyKind::AddModel, currentSessionId(), {}, mc.name}
-        );
-        sendToPeer(std::move(add));
+        (void)requestAddModel(mc);
         return {};
     });
     // 关闭 (保存成功或取消) 后回到模型选择弹窗: 重开在下一帧执行, 不在当前
@@ -2007,6 +2001,21 @@ uint64_t TUIClientAgentIO::requestCancel(std::string sessionId) {
         return 0;
     }
     return AgentIOBase::requestCancel(std::move(sessionId));
+}
+
+uint64_t TUIClientAgentIO::requestAddModel(const agentxx::agent::ModelConfig& mc) {
+    if (!transport_) {
+        return 0;
+    }
+    auto add  = agentxx::agent::io::modelAddOfConfig(agentId(), currentSessionId(), mc);
+    add.reqId = nextReqId();
+    const uint64_t reqId = add.reqId;
+    notePendingReply(
+        reqId,
+        PendingReply{PendingReplyKind::AddModel, currentSessionId(), {}, mc.name}
+    );
+    sendToPeer(std::move(add));
+    return reqId;
 }
 
 void TUIClientAgentIO::setPendingModel(std::string model) {
@@ -3287,8 +3296,8 @@ void TUIClientAgentIO::onModelList(const agentxx::agent::WireModelList& list) {
 }
 
 void TUIClientAgentIO::onModelInfo(const agentxx::agent::WireModelInfo& info) {
-    // 当前模型 (会话级推送): 服务端给出的就是该会话的权威值,
-    // 关注会话时与服务端切换模型后都会来一条
+    // 当前模型 (会话级推送): 服务端给出的就是该会话的当前值
+    // (关注会话时、切换模型后、其它连接改了模型后都会推一条)
     if (info.currentModel.empty()) {
         return;
     }

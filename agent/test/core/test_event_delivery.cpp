@@ -1,3 +1,4 @@
+#include "agentxx-test/core/test_endpoint_fixture.h"
 #include "agentxx-test/core/test_event_hub.h"
 #include "agentxx-test/core/test_agent.h" // 本地 LLM 模拟器 startDaSimServer/g_da_sim_*
 #include "agentxx-test/test_coro_util.h"
@@ -8,7 +9,6 @@
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/session_event_target.h"
 #include "agentxx/agent/io/channel_io_transport.h"
-#include "agentxx/agent/io/session_server_agent_io.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/util/observability.h"
@@ -44,60 +44,32 @@ using Json = utilxx_base::Json;
 
 namespace {
 
-/// 客户端侧只记录"轮次结束"与"队列状态", 用于等待时序
-struct DeliveryRecorder {
-    std::mutex                                       mu;
-    std::vector<agentxx::agent::WireTurnResult>      turns;
-    std::vector<agentxx::agent::WireMessageQueueUpdate> queues;
-
-    void handle(agentxx::agent::WireMessage msg) {
-        std::visit(
-            [this](auto&& m) {
-                using T = std::decay_t<decltype(m)>;
-                if constexpr (std::is_same_v<T, agentxx::agent::WireTurnResult>) {
-                    std::lock_guard<std::mutex> lock(mu);
-                    turns.push_back(m);
-                } else if constexpr (std::is_same_v<T, agentxx::agent::WireMessageQueueUpdate>) {
-                    std::lock_guard<std::mutex> lock(mu);
-                    queues.push_back(m);
-                }
-            },
-            std::move(msg)
-        );
-    }
-
-    int turnCount() {
-        std::lock_guard<std::mutex> lock(mu);
-        return static_cast<int>(turns.size());
-    }
-
-    std::string lastQueueState() {
-        std::lock_guard<std::mutex> lock(mu);
-        return queues.empty() ? std::string{} : queues.back().state;
-    }
-};
-
 struct DeliveryFixture {
-    DaSimServer                                              sim;
-    std::shared_ptr<agentxx::agent::AgentConfig>             cfg;
-    std::shared_ptr<agentxx::agent::BaseAgent>               agent;
-    std::shared_ptr<agentxx::agent::SessionServerAgentIO>    endpoint;
-    std::shared_ptr<DeliveryRecorder>                        recorder;
-    std::shared_ptr<agentxx::agent::ChannelAgentIOTransport> clientT;
-    std::string                                              sessionId;
+    DaSimServer                                  sim;
+    std::shared_ptr<agentxx::agent::AgentConfig> cfg;
+    std::shared_ptr<agentxx::agent::BaseAgent>   agent;
+    std::shared_ptr<EndpointFixture>             ep;
+    std::string                                  sessionId;
 
     ~DeliveryFixture() {
-        if (clientT) {
-            clientT->close();
-        }
-        if (endpoint) {
-            endpoint->stop();
+        if (ep) {
+            ep->close();
         }
         sim.stop();
     }
 
     agentxx::events::EventHub* hub() const {
         return agent && agent->agentContext ? agent->agentContext->eventHub.get() : nullptr;
+    }
+
+    /// 该会话的运行时 (关注该会话之后才有)
+    std::shared_ptr<agentxx::agent::SessionRuntime> runtime() const {
+        return ep ? ep->endpoint()->findSessionRuntime("root", sessionId) : nullptr;
+    }
+
+    /// 已收到的轮次结束条数
+    size_t turnCount() {
+        return ep->countOf<agentxx::agent::WireTurnResult>();
     }
 };
 
@@ -112,10 +84,15 @@ std::expected<agentxx::events::EventWait, std::string> watchFor(
     );
 }
 
+/// 等一段时间: 期间推进夹具 agent 的 io_context (端点与会话运行时都在它上面跑)
 asio::awaitable<void> sleepFor(int64_t ms) {
-    asio::steady_timer timer(co_await asio::this_coro::executor, std::chrono::milliseconds{ms});
-    AsioErrorCode      ec;
-    co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{ms};
+    while (std::chrono::steady_clock::now() < deadline) {
+        agentxx::test::pumpEndpointIos();
+        asio::steady_timer timer(co_await asio::this_coro::executor, std::chrono::milliseconds{1});
+        AsioErrorCode      ec;
+        co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+    }
 }
 
 asio::awaitable<bool> waitFor(std::function<bool()> cond, int64_t timeoutMs = 8000) {
@@ -235,52 +212,12 @@ asio::awaitable<std::shared_ptr<DeliveryFixture>> makeDeliveryFixture(
     auto session = fx->agent->agentContext->getSession(sessionId);
     XX_TEST_EXPECT_TRUE(session != nullptr);
 
-    auto ex = co_await asio::this_coro::executor;
-
-    agentxx::agent::SessionServerAgentIO::Config scCfg;
-    scCfg.sessionId = sessionId;
-    fx->sessionId   = sessionId;
-    fx->endpoint    = std::make_shared<agentxx::agent::SessionServerAgentIO>(ex, fx->agent, scCfg);
-
-    auto [clientOwn, serverT] = agentxx::agent::ChannelAgentIOTransport::makePair(ex, ex);
-    fx->endpoint->setTransport(
-        std::shared_ptr<agentxx::agent::AgentIOTransportBase>(std::move(serverT))
-    );
-
-    fx->recorder = std::make_shared<DeliveryRecorder>();
-    fx->clientT  = std::move(clientOwn);
-
-    asio::co_spawn(
-        ex,
-        keepAliveRun([clientT = fx->clientT, recorder = fx->recorder]() -> asio::awaitable<void> {
-            while (clientT->alive()) {
-                auto msg = co_await clientT->recv();
-                if (!msg) {
-                    break;
-                }
-                recorder->handle(std::move(*msg));
-            }
-        }),
-        asio::detached
-    );
-    asio::co_spawn(
-        ex,
-        keepAliveRun([ep = fx->endpoint]() -> asio::awaitable<void> {
-            co_await ep->runTransportLoop();
-        }),
-        asio::detached
-    );
+    fx->sessionId = sessionId;
+    fx->ep        = EndpointFixture::create(fx->agent);
+    fx->ep->hello();
     if (startEndpoint) {
-        asio::co_spawn(
-            ex,
-            keepAliveRun([ep = fx->endpoint]() -> asio::awaitable<void> {
-                co_await ep->run();
-            }),
-            asio::detached
-        );
-    }
-    // 等端点把 sink 登记到会话上 (run() 预热会话后才登记)
-    if (startEndpoint) {
+        fx->ep->focus(sessionId, /*historyTail=*/0);
+        // 等会话运行时把事件投递入口登记到会话上 (run() 预热会话之后才登记)
         co_await waitFor([&] {
             auto session = fx->agent->agentContext->sessions->get(sessionId);
             return session && !session->inputSink.expired();
@@ -309,7 +246,7 @@ asio::awaitable<void> test_delivery_idle_starts_turn() {
     XX_TEST_EXPECT_TRUE(hub->publishValue(evName("chat.message"), Json{{"text", "hi there"}}, &err));
     // 会话被唤醒并跑完一轮
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
-        return fx->recorder->turnCount() >= 1;
+        return fx->turnCount() >= 1;
     }));
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return contextHasText(fx->agent, fx->sessionId, "[Event] " + evName("chat.message"));
@@ -348,7 +285,9 @@ asio::awaitable<void> test_delivery_idle_starts_turn() {
 asio::awaitable<void> test_delivery_busy_steps() {
     auto fx = co_await makeDeliveryFixture("ev-busy");
     auto hub = fx->hub();
-    fx->endpoint->setTurnActiveForTest(true);
+    auto runtime = fx->runtime();
+    XX_TEST_EXPECT_TRUE(runtime != nullptr);
+    runtime->setTurnActiveForTest(true);
 
     auto watched = watchFor(fx, agentxx::events::EventWaitSpec{
         .event         = evName("build.done"),
@@ -361,7 +300,7 @@ asio::awaitable<void> test_delivery_busy_steps() {
 
     auto session = fx->agent->agentContext->sessions->get(fx->sessionId);
     XX_TEST_EXPECT_TRUE(session->pendingInputCount("event:") == 1);
-    XX_TEST_EXPECT_TRUE(fx->endpoint->queueSizeForTest() == 0);
+    XX_TEST_EXPECT_TRUE(runtime->queueSizeForTest() == 0);
     {
         auto inputs = session->takePendingInputs(agentxx::agent::InputDelivery::NextStep);
         XX_TEST_EXPECT_TRUE(inputs.size() == 1);
@@ -370,7 +309,7 @@ asio::awaitable<void> test_delivery_busy_steps() {
         );
         XX_TEST_EXPECT_TRUE(inputs.front().source == "event:" + evName("build.done"));
     }
-    fx->endpoint->setTurnActiveForTest(false);
+    runtime->setTurnActiveForTest(false);
     co_return;
 }
 
@@ -378,7 +317,9 @@ asio::awaitable<void> test_delivery_busy_steps() {
 asio::awaitable<void> test_delivery_busy_inject() {
     auto fx = co_await makeDeliveryFixture("ev-inject");
     auto hub = fx->hub();
-    fx->endpoint->setTurnActiveForTest(true);
+    auto runtime = fx->runtime();
+    XX_TEST_EXPECT_TRUE(runtime != nullptr);
+    runtime->setTurnActiveForTest(true);
 
     auto watched = watchFor(fx, agentxx::events::EventWaitSpec{
         .event         = evName("notice.item"),
@@ -393,7 +334,7 @@ asio::awaitable<void> test_delivery_busy_inject() {
     auto injects = session->takePendingInputs(agentxx::agent::InputDelivery::Inject);
     XX_TEST_EXPECT_TRUE(injects.size() == 1);
     XX_TEST_EXPECT_TRUE(contains(injects.front().text, "[Event] " + evName("notice.item")));
-    fx->endpoint->setTurnActiveForTest(false);
+    runtime->setTurnActiveForTest(false);
     co_return;
 }
 
@@ -430,10 +371,7 @@ asio::awaitable<void> test_delivery_rollover() {
     g_da_sim_delay_ms      = 400;
     const int reqBeforeTurn = g_da_sim_request_count.load();
 
-    agentxx::agent::WireUserInput input;
-    input.sessionId = fx->sessionId;
-    input.text      = "do the work";
-    fx->clientT->send(agentxx::agent::WireMessage{std::move(input)});
+    fx->ep->sendInput(fx->sessionId, "do the work");
 
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return g_da_sim_request_count.load() > reqBeforeTurn;
@@ -452,7 +390,7 @@ asio::awaitable<void> test_delivery_rollover() {
 
     // 两轮: 第一轮把残留提升, 第二轮把它作为 user 消息写入上下文
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
-        return fx->recorder->turnCount() >= 2;
+        return fx->turnCount() >= 2;
     }));
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return contextHasText(fx->agent, fx->sessionId, "[Event] late.arrival");
@@ -465,7 +403,9 @@ asio::awaitable<void> test_delivery_rollover() {
 asio::awaitable<void> test_delivery_after_stop() {
     auto fx = co_await makeDeliveryFixture("ev-stop");
     auto hub = fx->hub();
-    fx->endpoint->stop();
+    auto runtime = fx->runtime();
+    XX_TEST_EXPECT_TRUE(runtime != nullptr);
+    runtime->stop();
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         auto session = fx->agent->agentContext->sessions->get(fx->sessionId);
         return session && session->inputSink.expired();
@@ -517,20 +457,15 @@ asio::awaitable<void> test_delivery_async_result_resumes_paused_queue() {
 
     // 一轮失败: 驱动端轮末把队列置为暂停
     g_da_sim_fail_count = 100;
-    {
-        agentxx::agent::WireUserInput input;
-        input.sessionId = fx->sessionId;
-        input.text      = "make it fail";
-        fx->clientT->send(agentxx::agent::WireMessage{std::move(input)});
-    }
+    fx->ep->sendInput(fx->sessionId, "make it fail");
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
-        return fx->recorder->turnCount() >= 1;
+        return fx->turnCount() >= 1;
     }));
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
-        return fx->endpoint->isQueuePausedForTest();
+        return fx->runtime() != nullptr && fx->runtime()->isQueuePausedForTest();
     }));
     g_da_sim_fail_count = 0;
-    const int turnsBefore = fx->recorder->turnCount();
+    const size_t turnsBefore = fx->turnCount();
 
     // 后台任务结果 (取消终态) 投递: 空闲 -> 解除暂停并开新一轮
     const std::string asyncDone{agentxx::events::naming::kAgentAsyncDoneEvent};
@@ -554,7 +489,7 @@ asio::awaitable<void> test_delivery_async_result_resumes_paused_queue() {
     XX_TEST_EXPECT_TRUE(hub->publishValue(asyncDone, std::move(value), &err));
 
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
-        return fx->recorder->turnCount() > turnsBefore;
+        return fx->turnCount() > turnsBefore;
     }));
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return contextHasText(fx->agent, fx->sessionId, "[Event] " + asyncDone);
@@ -574,12 +509,7 @@ asio::awaitable<void> test_delivery_rollover_async_result_resumes() {
     // 第一轮: 响应慢一点, 留出"请求已发出"的窗口塞残留输入, 再取消本轮
     g_da_sim_delay_ms       = 600;
     const int reqBeforeTurn = g_da_sim_request_count.load();
-    {
-        agentxx::agent::WireUserInput input;
-        input.sessionId = fx->sessionId;
-        input.text      = "long running turn";
-        fx->clientT->send(agentxx::agent::WireMessage{std::move(input)});
-    }
+    fx->ep->sendInput(fx->sessionId, "long running turn");
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return g_da_sim_request_count.load() > reqBeforeTurn;
     }));
@@ -597,12 +527,12 @@ asio::awaitable<void> test_delivery_rollover_async_result_resumes() {
     XX_TEST_EXPECT_TRUE(session->pendingInputCount() == 1);
 
     // 取消本轮: 队列当场置暂停, 轮末收尾也按"失败/中断"走
-    fx->clientT->send(agentxx::agent::WireMessage{agentxx::agent::WireCancel{fx->sessionId}});
+    fx->ep->cancel(fx->sessionId);
     g_da_sim_delay_ms = 0;
 
     // 残留输入被提升并执行 (第二轮): 上下文里出现那条事件文本
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
-        return fx->recorder->turnCount() >= 2;
+        return fx->turnCount() >= 2;
     }));
     XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
         return contextHasText(fx->agent, fx->sessionId, "[Event] " + asyncDone);

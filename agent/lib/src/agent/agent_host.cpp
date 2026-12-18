@@ -619,12 +619,14 @@ void AgentHost::injectShared(std::shared_ptr<agentxx::agent::AgentContext> ctx) 
     }
     // 调用方自己建了 agent 并先 `init()` 再挂进来时, 那份是它自建的:
     // 把里面的模型并进共享表再换指针 (否则先 init 时认识的模型会白丢)
+    // - 已注入/已创建的 provider 实例也一并搬过去 (测试注入的假 provider 不该因换表失效)
     if (ctx->modelRegistry && ctx->modelRegistry != modelRegistry_) {
         for (const auto& name : ctx->modelRegistry->listModelNames()) {
             if (!modelRegistry_->hasModel(name)) {
                 modelRegistry_->registerModel(name, ctx->modelRegistry->getModelConfig(name));
             }
         }
+        modelRegistry_->takeProviderCacheFrom(*ctx->modelRegistry);
     }
     ctx->modelRegistry = modelRegistry_;
     // 插件管理器: 一律用容器这一份 (进程唯一)。

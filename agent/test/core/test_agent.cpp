@@ -1,8 +1,9 @@
 #include "agentxx-test/core/test_agent.h"
+#include "agentxx-test/core/test_endpoint_fixture.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/channel_io_transport.h"
-#include "agentxx/agent/io/session_server_agent_io.h"
+#include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/prompt.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/middlewares/middleware.h"
@@ -1976,40 +1977,37 @@ asio::awaitable<void> test_agent_build_system_prompt_and_wire_get_context() {
     XX_TEST_EXPECT_TRUE(prompt.find("You are a helpful coding assistant.") != std::string::npos);
     XX_TEST_EXPECT_TRUE(prompt.find("## Planning Guide") != std::string::npos);
 
-    // 2) 验证新会话下请求 WireGetContext 时, 服务端自动补充 systemPrompt
-    auto                                         ex = co_await asio::this_coro::executor;
-    agentxx::agent::SessionServerAgentIO::Config ioCfg;
-    ioCfg.sessionId = "sys_prompt_session";
-    auto serverIo   = std::make_shared<agentxx::agent::SessionServerAgentIO>(ex, agent, ioCfg);
+    // 2) 验证新会话下请求 get_context 时, 服务端自动补充 systemPrompt
+    auto fx = agentxx::test::EndpointFixture::create(agent);
+    fx->hello();
+    fx->focus("sys_prompt_session", 0);
 
-    // 创建虚拟客户端 IO 接入测试传输通道
-    auto tp      = agentxx::agent::ChannelAgentIOTransport::makePair(ex, ex);
-    auto clientT = std::move(tp.first);
-    auto serverT = std::move(tp.second);
-    serverIo->setTransport(std::move(serverT));
+    // 请求当前会话的 LLM 上下文 (请求带 reqId, 应答是 reply, data = {messages})
+    const uint64_t reqId = fx->nextReqId();
+    agentxx::agent::WireGetContext ctxReq;
+    ctxReq.agentId   = "root";
+    ctxReq.sessionId = "sys_prompt_session";
+    ctxReq.reqId     = reqId;
+    fx->send(agentxx::agent::WireMessage{std::move(ctxReq)});
 
-    // 发送 WireGetContext
-    serverIo->onPeerMessage(
-        agentxx::agent::WireMessage{agentxx::agent::WireGetContext{"sys_prompt_session"}}
+    auto reply = co_await fx->waitFor<agentxx::agent::WireReply>(
+        [reqId](const agentxx::agent::WireReply& r) {
+            return r.reqId == reqId;
+        }
     );
-
-    // 客户端等待接收 WireContextMessages 响应
-    auto resp = co_await clientT->recv();
-    XX_TEST_EXPECT_TRUE(resp.has_value());
-    if (resp.has_value()) {
-        XX_TEST_EXPECT_TRUE(std::holds_alternative<agentxx::agent::WireContextMessages>(*resp));
-        if (std::holds_alternative<agentxx::agent::WireContextMessages>(*resp)) {
-            const auto& m = std::get<agentxx::agent::WireContextMessages>(*resp);
-            XX_TEST_EXPECT_TRUE(m.messages.is_array());
-            XX_TEST_EXPECT_TRUE(!m.messages.empty());
-            if (!m.messages.empty()) {
-                const auto& first = m.messages.front();
-                XX_TEST_EXPECT_EQ(first.value("role", std::string{}), std::string{"system"});
-                XX_TEST_EXPECT_EQ(first.value("content", std::string{}), prompt);
-            }
+    XX_TEST_EXPECT_TRUE(reply.has_value());
+    if (reply.has_value()) {
+        XX_TEST_EXPECT_TRUE(reply->ok);
+        const auto data = agentxx::agent::io::replyDataContextMessagesFromJson(reply->data);
+        XX_TEST_EXPECT_TRUE(data.messages.is_array());
+        XX_TEST_EXPECT_TRUE(!data.messages.empty());
+        if (!data.messages.empty()) {
+            const auto& first = data.messages.front();
+            XX_TEST_EXPECT_EQ(first.value("role", std::string{}), std::string{"system"});
+            XX_TEST_EXPECT_EQ(first.value("content", std::string{}), prompt);
         }
     }
-    clientT->close();
+    fx->close();
 
     co_return;
 }
@@ -2207,68 +2205,63 @@ asio::awaitable<void> test_agent_permission_state_wire() {
     }
     XX_TEST_EXPECT_FALSE(permission->isFullAuthorized());
 
-    auto                                         ex = co_await asio::this_coro::executor;
-    agentxx::agent::SessionServerAgentIO::Config ioCfg;
-    ioCfg.sessionId = "perm_state_session";
-    auto serverIo   = std::make_shared<agentxx::agent::SessionServerAgentIO>(ex, agent, ioCfg);
+    auto fx = agentxx::test::EndpointFixture::create(agent);
+    fx->hello();
+    fx->focus("perm_state_session", 0);
 
-    auto tp      = agentxx::agent::ChannelAgentIOTransport::makePair(ex, ex);
-    auto clientT = std::move(tp.first);
-    auto serverT = std::move(tp.second);
-    serverIo->setTransport(std::move(serverT));
-
-    // 1) 查询: 未完全授权
-    serverIo->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireGetPermissionState{}});
-    auto resp = co_await clientT->recv();
-    XX_TEST_EXPECT_TRUE(resp.has_value());
-    if (resp.has_value()) {
-        auto* st = std::get_if<agentxx::agent::WirePermissionState>(&resp.value());
-        XX_TEST_EXPECT_TRUE(st != nullptr);
-        if (st != nullptr) {
-            XX_TEST_EXPECT_FALSE(st->fullAuth);
-        }
+    // 1) 关注会话后服务端补一次权限状态 (未完全授权)
+    auto st1 = co_await fx->waitFor<agentxx::agent::WirePermissionState>();
+    XX_TEST_EXPECT_TRUE(st1.has_value());
+    if (st1.has_value()) {
+        XX_TEST_EXPECT_FALSE(st1->fullAuth);
     }
 
     // 2) 切换为完全授权: 中间件状态置位, 客户端收到广播的新状态
-    serverIo->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireSetFullAuth{true}});
-    XX_TEST_EXPECT_TRUE(permission->isFullAuthorized());
-    auto resp2 = co_await clientT->recv();
-    XX_TEST_EXPECT_TRUE(resp2.has_value());
-    if (resp2.has_value()) {
-        auto* st = std::get_if<agentxx::agent::WirePermissionState>(&resp2.value());
-        XX_TEST_EXPECT_TRUE(st != nullptr);
-        if (st != nullptr) {
-            XX_TEST_EXPECT_TRUE(st->fullAuth);
-        }
+    {
+        agentxx::agent::WirePermissionSet set;
+        set.agentId  = "root";
+        set.fullAuth = true;
+        set.reqId    = fx->nextReqId();
+        fx->send(agentxx::agent::WireMessage{std::move(set)});
     }
+    XX_TEST_EXPECT_TRUE(co_await fx->waitUntil([&] {
+        return permission->isFullAuthorized();
+    }));
+    auto st2 = co_await fx->waitFor<agentxx::agent::WirePermissionState>(
+        [](const agentxx::agent::WirePermissionState& s) {
+            return s.fullAuth;
+        }
+    );
+    XX_TEST_EXPECT_TRUE(st2.has_value());
 
     // 3) 恢复询问态: 状态回落, 客户端同样收到广播
-    serverIo->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireSetFullAuth{false}});
-    XX_TEST_EXPECT_FALSE(permission->isFullAuthorized());
-    auto resp3 = co_await clientT->recv();
-    XX_TEST_EXPECT_TRUE(resp3.has_value());
-    if (resp3.has_value()) {
-        auto* st = std::get_if<agentxx::agent::WirePermissionState>(&resp3.value());
-        XX_TEST_EXPECT_TRUE(st != nullptr);
-        if (st != nullptr) {
-            XX_TEST_EXPECT_FALSE(st->fullAuth);
+    {
+        agentxx::agent::WirePermissionSet set;
+        set.agentId  = "root";
+        set.fullAuth = false;
+        set.reqId    = fx->nextReqId();
+        fx->send(agentxx::agent::WireMessage{std::move(set)});
+    }
+    XX_TEST_EXPECT_TRUE(co_await fx->waitUntil([&] {
+        return !permission->isFullAuthorized();
+    }));
+    auto st3 = co_await fx->waitFor<agentxx::agent::WirePermissionState>(
+        [](const agentxx::agent::WirePermissionState& s) {
+            return !s.fullAuth;
         }
+    );
+    XX_TEST_EXPECT_TRUE(st3.has_value());
+
+    // 4) 重新关注会话后服务端补发的状态与当前状态一致 (切换后不会拿到陈旧值)
+    fx->unfocus("perm_state_session");
+    fx->focus("perm_state_session", 0);
+    auto st4 = co_await fx->waitFor<agentxx::agent::WirePermissionState>();
+    XX_TEST_EXPECT_TRUE(st4.has_value());
+    if (st4.has_value()) {
+        XX_TEST_EXPECT_FALSE(st4->fullAuth);
     }
 
-    // 4) 再次查询与当前状态一致 (切换后查询不返回陈旧值)
-    serverIo->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireGetPermissionState{}});
-    auto resp4 = co_await clientT->recv();
-    XX_TEST_EXPECT_TRUE(resp4.has_value());
-    if (resp4.has_value()) {
-        auto* st = std::get_if<agentxx::agent::WirePermissionState>(&resp4.value());
-        XX_TEST_EXPECT_TRUE(st != nullptr);
-        if (st != nullptr) {
-            XX_TEST_EXPECT_FALSE(st->fullAuth);
-        }
-    }
-
-    clientT->close();
-    serverIo->stop();
+    fx->close();
 
     co_return;
 }

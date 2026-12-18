@@ -1056,7 +1056,10 @@ asio::awaitable<void> test_works_changed_notification() {
         }
         const auto stats
             = agentxx::agent::io::makeWireContextStats(ctx, fx->sessionId, *session->contextStats);
-        co_return !stats.asyncWorks.empty() && stats.asyncWorks.front().state == "running";
+        (void)stats;
+        // 后台任务清单是单独的推送 (v6: async_works), 不再挂在 context_stats 上
+        const auto works = agentxx::agent::io::makeWireAsyncWorks(ctx, fx->sessionId);
+        co_return !works.empty() && works.front().state == "running";
     }));
 
     // 排队中被取消: 也是一次状态变化 (这条没入过运行态, 终态推送只在这里发)

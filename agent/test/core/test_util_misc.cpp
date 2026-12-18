@@ -502,26 +502,30 @@ void test_wire_list_dir_protocol() {
     using namespace agentxx::agent;
     using namespace agentxx::agent::io;
 
-    // 1. WireListDir 序列化与反序列化
+    // 1. WireListDir 序列化与反序列化 (会话级: 带 agentId + sessionId + reqId)
     WireListDir req;
+    req.agentId           = "root";
+    req.sessionId         = "s1";
     req.reqId             = 42;
     req.path              = "/home/test/workspace";
     req.allowedExtensions = {".png", ".jpg", ".wav"};
 
     auto reqJson = toJson(req);
     XX_TEST_EXPECT_EQ(reqJson["type"].get<std::string>(), std::string(MsgType::ListDir));
+    XX_TEST_EXPECT_EQ(reqJson["agentId"].get<std::string>(), std::string("root"));
+    XX_TEST_EXPECT_EQ(reqJson["sessionId"].get<std::string>(), std::string("s1"));
     XX_TEST_EXPECT_EQ(reqJson["reqId"].get<uint64_t>(), uint64_t{42});
     XX_TEST_EXPECT_EQ(reqJson["path"].get<std::string>(), std::string("/home/test/workspace"));
 
+    // reqId 由 deserialize 在入口统一写回, 单个 fromJson 不读它 (见第 3 步的整包往返)
     auto deserReq = listDirFromJson(reqJson);
-    XX_TEST_EXPECT_EQ(deserReq.reqId, uint64_t{42});
+    XX_TEST_EXPECT_EQ(deserReq.agentId, std::string("root"));
+    XX_TEST_EXPECT_EQ(deserReq.sessionId, std::string("s1"));
     XX_TEST_EXPECT_EQ(deserReq.path, std::string("/home/test/workspace"));
     XX_TEST_EXPECT_EQ(deserReq.allowedExtensions.size(), size_t{3});
 
-    // 2. WireListDirResult 序列化与反序列化
-    WireListDirResult res;
-    res.reqId      = 42;
-    res.ok         = true;
+    // 2. 应答 data (WireDataListDir): 经 replyDataListDirToJson / FromJson 往返
+    WireDataListDir res;
     res.currentDir = "/home/test/workspace";
     res.parentDir  = "/home/test";
 
@@ -541,14 +545,11 @@ void test_wire_list_dir_protocol() {
     de2.mediaType = MediaType::Image;
     res.entries.push_back(std::move(de2));
 
-    auto resJson = toJson(res);
-    XX_TEST_EXPECT_EQ(resJson["type"].get<std::string>(), std::string(MsgType::ListDirResult));
-    XX_TEST_EXPECT_TRUE(resJson["ok"].get<bool>());
+    auto resJson = replyDataListDirToJson(res);
     XX_TEST_EXPECT_EQ(resJson["entries"].size(), size_t{2});
 
-    auto deserRes = listDirResultFromJson(resJson);
-    XX_TEST_EXPECT_EQ(deserRes.reqId, uint64_t{42});
-    XX_TEST_EXPECT_TRUE(deserRes.ok);
+    auto deserRes = replyDataListDirFromJson(resJson);
+    XX_TEST_EXPECT_EQ(deserRes.currentDir, std::string("/home/test/workspace"));
     XX_TEST_EXPECT_EQ(deserRes.entries.size(), size_t{2});
     XX_TEST_EXPECT_EQ(deserRes.entries[0].name, std::string("src"));
     XX_TEST_EXPECT_TRUE(deserRes.entries[0].isDir);
@@ -558,15 +559,15 @@ void test_wire_list_dir_protocol() {
     XX_TEST_EXPECT_EQ(deserRes.entries[1].mediaType, MediaType::Image);
 
     // 3. 顶层 serialize / deserialize 验证
-    WireMessage wireMsg  = res;
+    WireMessage wireMsg  = req;
     std::string text     = serialize(wireMsg);
     auto        deserMsg = deserialize(text);
     XX_TEST_EXPECT_TRUE(deserMsg.has_value());
-    auto* p = std::get_if<WireListDirResult>(&deserMsg.value());
+    auto* p = std::get_if<WireListDir>(&deserMsg.value());
     XX_TEST_EXPECT_TRUE(p != nullptr);
     if (p) {
         XX_TEST_EXPECT_EQ(p->reqId, uint64_t{42});
-        XX_TEST_EXPECT_EQ(p->entries.size(), size_t{2});
+        XX_TEST_EXPECT_EQ(p->allowedExtensions.size(), size_t{3});
     }
 }
 
@@ -574,50 +575,46 @@ void test_wire_permission_state_protocol() {
     using namespace agentxx::agent;
     using namespace agentxx::agent::io;
 
-    // 1. 查询请求 (无载荷): 序列化只带 type, 反序列化回到同一类型
+    // 1. 切换请求 (permission_set: agentId + fullAuth + reqId) 往返
     {
-        auto reqJson = toJson(WireGetPermissionState{});
-        XX_TEST_EXPECT_EQ(
-            reqJson["type"].get<std::string>(),
-            std::string(MsgType::GetPermissionState)
-        );
-        WireMessage wireMsg = WireGetPermissionState{};
-        auto        deser   = deserialize(serialize(wireMsg));
-        XX_TEST_EXPECT_TRUE(deser.has_value());
-        XX_TEST_EXPECT_TRUE(std::holds_alternative<WireGetPermissionState>(deser.value()));
-    }
-
-    // 2. 切换请求 (含 fullAuth) 往返
-    {
-        WireSetFullAuth setMsg;
+        WirePermissionSet setMsg;
+        setMsg.agentId  = "root";
         setMsg.fullAuth = true;
+        setMsg.reqId    = 5;
         auto setJson    = toJson(setMsg);
-        XX_TEST_EXPECT_EQ(setJson["type"].get<std::string>(), std::string(MsgType::SetFullAuth));
+        XX_TEST_EXPECT_EQ(setJson["type"].get<std::string>(), std::string(MsgType::PermissionSet));
+        XX_TEST_EXPECT_EQ(setJson["agentId"].get<std::string>(), std::string("root"));
         XX_TEST_EXPECT_TRUE(setJson["fullAuth"].get<bool>());
 
         WireMessage wireMsg = setMsg;
         auto        deser   = deserialize(serialize(wireMsg));
         XX_TEST_EXPECT_TRUE(deser.has_value());
-        auto* p = std::get_if<WireSetFullAuth>(&deser.value());
+        auto* p = std::get_if<WirePermissionSet>(&deser.value());
         XX_TEST_EXPECT_TRUE(p != nullptr);
         if (p) {
+            XX_TEST_EXPECT_EQ(p->agentId, std::string("root"));
             XX_TEST_EXPECT_TRUE(p->fullAuth);
+            XX_TEST_EXPECT_EQ(p->reqId, uint64_t{5});
         }
         // 字段缺失时按"授权"处理 (与结构体默认值一致)
-        auto missing = setFullAuthFromJson(utilxx_base::Json::parse(R"({"type":"set_full_auth"})"));
+        auto missing = permissionSetFromJson(utilxx_base::Json::parse(R"({"type":"permission_set"})"));
         XX_TEST_EXPECT_TRUE(missing.fullAuth);
     }
 
-    // 3. 状态响应 (含 fullAuth) 往返
+    // 2. 状态推送 (permission_state: agentId + fullAuth) 往返
     {
-        auto stateJson = toJson(WirePermissionState{true});
+        WirePermissionState state;
+        state.agentId  = "root";
+        state.fullAuth = true;
+        auto stateJson = toJson(state);
         XX_TEST_EXPECT_EQ(
             stateJson["type"].get<std::string>(),
             std::string(MsgType::PermissionState)
         );
+        XX_TEST_EXPECT_EQ(stateJson["agentId"].get<std::string>(), std::string("root"));
         XX_TEST_EXPECT_TRUE(stateJson["fullAuth"].get<bool>());
 
-        WireMessage wireMsg = WirePermissionState{false};
+        WireMessage wireMsg = WirePermissionState{.agentId = "root", .fullAuth = false};
         auto        deser   = deserialize(serialize(wireMsg));
         XX_TEST_EXPECT_TRUE(deser.has_value());
         auto* p = std::get_if<WirePermissionState>(&deser.value());
@@ -636,10 +633,12 @@ void test_wire_add_model_protocol() {
     using namespace agentxx::agent;
     using namespace agentxx::agent::io;
 
-    // 1. 新增模型请求: 关键字段往返 (含可选字段与默认取值)
+    // 1. 新增模型请求 (model_add: 带 agentId + sessionId + reqId): 关键字段往返
     {
-        WireAddModel req;
+        WireModelAdd req;
+        req.agentId                  = "root";
         req.sessionId                = "sess-1";
+        req.reqId                    = 6;
         req.name                     = "my-model";
         req.modelType                = "openai-responses";
         req.baseUrl                  = "https://api.example.com/v1";
@@ -658,19 +657,25 @@ void test_wire_add_model_protocol() {
         req.extraHeaders             = utilxx_base::Json::parse(R"({"X-Gateway":"gw1"})");
 
         auto reqJson = toJson(req);
-        XX_TEST_EXPECT_EQ(reqJson["type"].get<std::string>(), std::string(MsgType::AddModel));
+        XX_TEST_EXPECT_EQ(reqJson["type"].get<std::string>(), std::string(MsgType::ModelAdd));
+        XX_TEST_EXPECT_EQ(reqJson["agentId"].get<std::string>(), std::string("root"));
+        XX_TEST_EXPECT_EQ(reqJson["sessionId"].get<std::string>(), std::string("sess-1"));
+        XX_TEST_EXPECT_EQ(reqJson["reqId"].get<uint64_t>(), uint64_t{6});
         XX_TEST_EXPECT_EQ(reqJson["name"].get<std::string>(), std::string("my-model"));
         XX_TEST_EXPECT_TRUE(reqJson["sendThinking"].get<bool>());
         XX_TEST_EXPECT_FALSE(reqJson["requestReasoningSummary"].get<bool>());
-        XX_TEST_EXPECT_FALSE(reqJson["sslVerify"].get<bool>());
+        // sslVerify 是三态整数 (-1 未指定 / 0 不验证 / 1 验证), 不是布尔
+        XX_TEST_EXPECT_EQ(reqJson["sslVerify"].get<int64_t>(), int64_t{0});
 
         WireMessage wireMsg = req;
         auto        deser   = deserialize(serialize(wireMsg));
         XX_TEST_EXPECT_TRUE(deser.has_value());
-        auto* p = std::get_if<WireAddModel>(&deser.value());
+        auto* p = std::get_if<WireModelAdd>(&deser.value());
         XX_TEST_EXPECT_TRUE(p != nullptr);
         if (p) {
+            XX_TEST_EXPECT_EQ(p->agentId, std::string("root"));
             XX_TEST_EXPECT_EQ(p->sessionId, std::string("sess-1"));
+            XX_TEST_EXPECT_EQ(p->reqId, uint64_t{6});
             XX_TEST_EXPECT_EQ(p->name, std::string("my-model"));
             XX_TEST_EXPECT_EQ(p->modelType, std::string("openai-responses"));
             XX_TEST_EXPECT_EQ(p->baseUrl, std::string("https://api.example.com/v1"));
@@ -693,7 +698,7 @@ void test_wire_add_model_protocol() {
     // 2. 缺省字段: sslVerify 未指定 -> -1 (表示不写该项), 数值取默认
     {
         auto parsed
-            = addModelFromJson(utilxx_base::Json::parse(R"({"type":"add_model","name":"m"})"));
+            = modelAddFromJson(utilxx_base::Json::parse(R"({"type":"model_add","name":"m"})"));
         XX_TEST_EXPECT_EQ(parsed.sslVerify, int8_t{-1});
         XX_TEST_EXPECT_EQ(parsed.maxConcurrentConnections, uint64_t{5});
         XX_TEST_EXPECT_EQ(parsed.connectTimeoutSeconds, int32_t{16});
@@ -710,9 +715,11 @@ void test_wire_add_model_protocol() {
         mc.apiKey               = "k";
         mc.modelContextMaxToken = 1024;
         mc.extraHeaders["X-A"]  = "1";
-        auto wire               = addModelOfConfig("sess", mc);
+        auto wire               = modelAddOfConfig("root", "sess", mc);
+        XX_TEST_EXPECT_EQ(wire.agentId, std::string("root"));
+        XX_TEST_EXPECT_EQ(wire.sessionId, std::string("sess"));
         XX_TEST_EXPECT_EQ(wire.sslVerify, int8_t{-1});
-        auto back = addModelToConfig(wire);
+        auto back = modelConfigOfModelAdd(wire);
         XX_TEST_EXPECT_EQ(back.name, std::string("cfg-model"));
         XX_TEST_EXPECT_EQ(back.modelContextMaxToken, size_t{1024});
         XX_TEST_EXPECT_FALSE(back.sslVerify.has_value());
@@ -724,35 +731,30 @@ void test_wire_add_model_protocol() {
         noKey.apiKey.clear();
         noKey.baseUrl = "http://127.0.0.1:8080/v1";
         XX_TEST_EXPECT_EQ(
-            addModelToConfig(addModelOfConfig("s", noKey)).apiKey,
+            modelConfigOfModelAdd(modelAddOfConfig("root", "s", noKey)).apiKey,
             std::string("EMPTY")
         );
     }
 
-    // 4. 结果应答: 成功/失败往返
+    // 4. 结果应答 (model_add 的 reply.data = {name}) 往返
     {
-        WireAddModelResult ok;
-        ok.ok       = true;
+        WireDataName ok;
         ok.name     = "added-model";
-        auto okJson = toJson(ok);
-        XX_TEST_EXPECT_EQ(okJson["type"].get<std::string>(), std::string(MsgType::AddModelResult));
-        XX_TEST_EXPECT_TRUE(okJson["ok"].get<bool>());
-        XX_TEST_EXPECT_FALSE(okJson.contains("error"));
+        auto okJson = replyDataNameToJson(ok);
+        XX_TEST_EXPECT_EQ(okJson["name"].get<std::string>(), std::string("added-model"));
+        XX_TEST_EXPECT_EQ(replyDataNameFromJson(okJson).name, std::string("added-model"));
 
-        WireAddModelResult fail;
-        fail.ok             = false;
-        fail.name           = "bad-model";
-        fail.error          = "模型名称已存在: bad-model";
-        WireMessage failMsg = fail;
-        auto        deser   = deserialize(serialize(failMsg));
-        XX_TEST_EXPECT_TRUE(deser.has_value());
-        auto* p = std::get_if<WireAddModelResult>(&deser.value());
-        XX_TEST_EXPECT_TRUE(p != nullptr);
-        if (p) {
-            XX_TEST_EXPECT_FALSE(p->ok);
-            XX_TEST_EXPECT_EQ(p->name, std::string("bad-model"));
-            XX_TEST_EXPECT_EQ(p->error, std::string("模型名称已存在: bad-model"));
-        }
+        // 失败应答走 WireReply (ok=false + reason + error), 不写 data
+        WireReply fail;
+        fail.reqId  = 6;
+        fail.ok     = false;
+        fail.reason = std::string{WireReplyReason::InvalidArgs};
+        fail.error  = "模型名称已存在: bad-model";
+        auto failBack = replyFromJson(utilxx_base::Json::parse(serialize(WireMessage{fail})));
+        XX_TEST_EXPECT_FALSE(failBack.ok);
+        XX_TEST_EXPECT_EQ(failBack.reqId, uint64_t{6});
+        XX_TEST_EXPECT_EQ(failBack.reason, std::string{WireReplyReason::InvalidArgs});
+        XX_TEST_EXPECT_EQ(failBack.error, std::string("模型名称已存在: bad-model"));
     }
 }
 

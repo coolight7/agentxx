@@ -167,20 +167,55 @@ std::shared_ptr<agentxx::agent::CodeAgent>
     return std::make_shared<agentxx::agent::CodeAgent>(cfg);
 }
 
-std::string helloLine(std::string_view sessionId) {
+std::string helloLine(std::string_view /*sessionId*/) {
+    // v6: 连接属于 host, hello 不带会话地址; 会话在 hello 之后用 session_focus 声明
     agentxx::agent::WireHello hello;
-    hello.sessionId       = std::string{sessionId};
-    hello.language        = "zh-cn";
+    hello.token           = "";
     hello.protocolVersion = agentxx::agent::WireProtocol::kVersion;
     return agentxx::agent::io::jsonlEncodeMessage(WireMessage{std::move(hello)});
 }
 
+std::string sessionFocusLine(std::string_view sessionId) {
+    agentxx::agent::WireSessionFocus focus;
+    focus.agentId      = "root";
+    focus.sessionId    = std::string{sessionId};
+    focus.reqId        = 1;
+    focus.historyTail  = 0; // jsonl 没有滚动翻页界面: 完整同步
+    focus.language     = "zh-cn";
+    return agentxx::agent::io::jsonlEncodeMessage(WireMessage{std::move(focus)});
+}
+
 std::string userInputLine(std::string_view sessionId, std::string_view text, uint64_t requestId) {
     agentxx::agent::WireUserInput input;
+    input.agentId   = "root";
     input.sessionId = std::string{sessionId};
     input.text      = std::string{text};
-    input.requestId = requestId;
+    input.reqId     = requestId;
     return agentxx::agent::io::jsonlEncodeMessage(WireMessage{std::move(input)});
+}
+
+/// 输入受理应答 (v6: 统一是 WireReply, data = {status, delivery, itemId, reason, detail})
+size_t countInputReplies(const Collected& c) {
+    size_t n = 0;
+    for (const auto& m : c.messages) {
+        if (const auto* r = std::get_if<agentxx::agent::WireReply>(&m)) {
+            if (r->ok && r->data.is_object() && r->data.contains("status")) {
+                ++n;
+            }
+        }
+    }
+    return n;
+}
+
+int indexOfInputReply(const Collected& c) {
+    for (size_t i = 0; i < c.messages.size(); ++i) {
+        if (const auto* r = std::get_if<agentxx::agent::WireReply>(&c.messages[i])) {
+            if (r->ok && r->data.is_object() && r->data.contains("status")) {
+                return static_cast<int>(i);
+            }
+        }
+    }
+    return -1;
 }
 
 } // namespace
@@ -195,6 +230,7 @@ void testJsonlRunnerOneShot() {
 
     auto lines = std::make_shared<MemoryLines>();
     lines->pushLine(helloLine("jsonl-runner"));
+    lines->pushLine(sessionFocusLine("jsonl-runner"));
     lines->pushLine(userInputLine("jsonl-runner", "one shot input", 21));
     // 输入到此为止: 读取器返回 false (= stdin EOF), 之后不再有新输入
 
@@ -215,12 +251,12 @@ void testJsonlRunnerOneShot() {
 
     // 握手应答 / 受理应答 / 轮次结束各一条; 正文经 delta 流式送出
     XX_TEST_EXPECT_EQ(countOfType<agentxx::agent::WireHelloAck>(c), size_t{1});
-    XX_TEST_EXPECT_EQ(countOfType<agentxx::agent::WireInputAck>(c), size_t{1});
+    XX_TEST_EXPECT_EQ(countInputReplies(c), size_t{1});
     XX_TEST_EXPECT_EQ(countOfType<agentxx::agent::WireTurnResult>(c), size_t{1});
     XX_TEST_EXPECT_GE(countOfType<agentxx::agent::WireDelta>(c), size_t{1});
 
     // 顺序: 握手 → 受理应答 → 轮次结果 (响应不等于轮次完成)
-    const int ackIndex  = indexOf<agentxx::agent::WireInputAck>(c);
+    const int ackIndex  = indexOfInputReply(c);
     const int turnIndex = indexOf<agentxx::agent::WireTurnResult>(c);
     XX_TEST_EXPECT_EQ(indexOf<agentxx::agent::WireHelloAck>(c), 0);
     XX_TEST_EXPECT_TRUE(ackIndex > 0);
@@ -299,6 +335,7 @@ void testJsonlRunnerAttachesAgentHost() {
 
     auto lines = std::make_shared<MemoryLines>();
     lines->pushLine(helloLine("jsonl-host"));
+    lines->pushLine(sessionFocusLine("jsonl-host"));
     lines->pushLine(userInputLine("jsonl-host", "hello", 31));
 
     std::atomic<bool> hostAliveDuringTurn{false};

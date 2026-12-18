@@ -62,6 +62,15 @@ AgentSessionRuntime::AgentSessionRuntime(
     const auto agentEx = agent_->ioCtx->get_executor();
     stopChannel_       = std::make_shared<StopChannel>(agentEx, 4);
 
+    // 进程内传输对在构造时就建好: 客户端端点随后就会发 hello / session_focus,
+    // 那时容器与端点还没建 (要等 init 之后), 服务端一侧先存在这里
+    if (clientIO_) {
+        auto [clientTrans, serverTrans]
+            = ChannelAgentIOTransport::makePair(cfg_.clientExecutor, agentEx);
+        clientIO_->setTransport(std::shared_ptr<AgentIOTransportBase>(std::move(clientTrans)));
+        serverTransport_ = std::shared_ptr<AgentIOTransportBase>(std::move(serverTrans));
+    }
+
     host_     = cfg_.host;
     ownsHost_ = (host_ == nullptr);
 }
@@ -122,25 +131,24 @@ void AgentSessionRuntime::start() {
 
 asio::awaitable<void> AgentSessionRuntime::runMain() {
     auto agent = agent_;
-    if (auto ctx = agent->getContext(); ctx && ctx->agentConfig) {
-        host_ = host_;
+
+    // ---- agent 节点容器 (进程级: 共享 ioCtx / 线程池 / 事件总线) ----
+    // 调用方没给容器就自建一个: 端点挂在容器上, 跳过 init 的路径也需要它
+    const bool selfCreatedHost = (host_ == nullptr);
+    if (!host_) {
+        AgentHost::Config hostCfg;
+        hostCfg.ioCtx = agent->ioCtx;
+        if (!cfg_.skipInit && cfg_.loadPluginsInHost) {
+            if (auto ctx = agent->getContext(); ctx && ctx->agentConfig) {
+                hostCfg.pluginList   = ctx->agentConfig->plugins;
+                hostCfg.primaryAgent = ctx;
+            }
+        }
+        host_     = AgentHost::create(std::move(hostCfg));
+        ownsHost_ = true;
     }
 
     if (!cfg_.skipInit) {
-        // ---- agent 节点容器 (进程级: 共享 ioCtx / 线程池 / 事件总线) ----
-        if (!host_) {
-            AgentHost::Config hostCfg;
-            hostCfg.ioCtx = agent->ioCtx;
-            if (cfg_.loadPluginsInHost) {
-                if (auto ctx = agent->getContext(); ctx && ctx->agentConfig) {
-                    hostCfg.pluginList   = ctx->agentConfig->plugins;
-                    hostCfg.primaryAgent = ctx;
-                }
-            }
-            host_     = AgentHost::create(std::move(hostCfg));
-            ownsHost_ = true;
-        }
-
         // ---- 插件加载 (进程一份; 各 agent 只在 init 里挂载) ----
         if (cfg_.loadPluginsInHost && host_) {
             co_await host_->loadPluginsAsync();
@@ -176,6 +184,9 @@ asio::awaitable<void> AgentSessionRuntime::runMain() {
         if (host_) {
             host_->attachRoot(agent);
         }
+    } else if (selfCreatedHost && host_) {
+        // 跳过 init 时 agent 已经就绪, 自建的容器还没挂根
+        host_->attachRoot(agent);
     }
 
     if (host_) {
@@ -191,24 +202,20 @@ asio::awaitable<void> AgentSessionRuntime::runMain() {
         endpoint_ = host_->endpoint();
     }
 
-    // 进程内连接: 把服务端一侧交给 host 端点
-    if (clientIO_ && endpoint_ && host_) {
-        auto [clientTrans, serverTrans]
-            = ChannelAgentIOTransport::makePair(cfg_.clientExecutor, agent->ioCtx->get_executor());
-        clientIO_->setTransport(std::shared_ptr<AgentIOTransportBase>(std::move(clientTrans)));
+    // 进程内连接: 把服务端一侧交给 host 端点 (连接在构造时已建好)
+    if (endpoint_ && serverTransport_) {
         HostEndpoint::ServeOptions options;
         options.role             = ClientRole::Ui;
         options.interruptTimeout = cfg_.interruptTimeout;
         options.deltaBufferCap   = cfg_.deltaBufferCap;
-        auto transport = std::shared_ptr<AgentIOTransportBase>(std::move(serverTrans));
+        auto transport = std::move(serverTransport_);
+        serverTransport_.reset();
         spawnOn(
             agent->ioCtx->get_executor(),
             [endpoint = endpoint_, transport, options]() -> asio::awaitable<void> {
                 co_await endpoint->serveTransport(transport, options);
             }
         );
-    } else if (endpoint_ && cfg_.host == nullptr && ownsHost_) {
-        // 没有客户端端点: 只有会话运行时, 由控制面/命令驱动
     }
 
     // ---- 就绪 ----

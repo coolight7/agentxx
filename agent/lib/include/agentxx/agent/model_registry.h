@@ -46,6 +46,13 @@ public:
     /// - 同名 registerModel 会清除注入的实例 (下次 getProvider 重新创建)
     void setProvider(std::string_view name, std::shared_ptr<neograph::Provider> provider);
 
+    /// 已缓存的 Provider 实例 (只查缓存, 不按配置创建); 没有时返回空
+    std::shared_ptr<neograph::Provider> cachedProvider(std::string_view name) const;
+
+    /// 把另一份注册表里的 Provider 实例缓存搬过来 (同名覆盖), 搬完清空对方缓存
+    /// - 供容器把 agent 自建的注册表并进共享表时用: 注入的实例不该因换表丢失
+    void takeProviderCacheFrom(ModelProviderRegistry& other);
+
     /// 删除指定模型 (不能删除最后一个默认模型, 或删除后重设默认模型)
     /// - 返回 true 表示成功删除, false 表示模型不存在
     bool removeModel(std::string_view name);

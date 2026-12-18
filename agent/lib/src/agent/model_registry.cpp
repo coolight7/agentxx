@@ -96,6 +96,21 @@ void ModelProviderRegistry::setProvider(
     utilxx_base::insertOrAssignHeterogeneous(providerCache_, name, std::move(provider));
 }
 
+std::shared_ptr<neograph::Provider>
+    ModelProviderRegistry::cachedProvider(std::string_view name) const {
+    auto it = providerCache_.find(name);
+    return it == providerCache_.end() ? nullptr : it->second;
+}
+
+void ModelProviderRegistry::takeProviderCacheFrom(ModelProviderRegistry& other) {
+    for (auto& [name, provider] : other.providerCache_) {
+        if (provider) {
+            utilxx_base::insertOrAssignHeterogeneous(providerCache_, name, provider);
+        }
+    }
+    other.providerCache_.clear();
+}
+
 std::vector<std::string> ModelProviderRegistry::listModelNames() const {
     std::vector<std::string> names;
     names.reserve(models_.size());

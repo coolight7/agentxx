@@ -49,13 +49,15 @@ using agentxx::agent::MessageQueueItem;
 using agentxx::agent::ModelCapabilityInfo;
 using agentxx::agent::SessionInfo;
 using agentxx::agent::ViewMessage;
-using agentxx::agent::WireAddModel;
-using agentxx::agent::WireAddModelResult;
-using agentxx::agent::WireAppendComponentInfo;
+using agentxx::agent::WireAgentInfo;
+using agentxx::agent::WireAgentList;
+using agentxx::agent::WireAsyncWorkItem;
+using agentxx::agent::WireAsyncWorks;
+using agentxx::agent::WireBroadcastValue;
+using agentxx::agent::WireBroadcastWatch;
 using agentxx::agent::WireCancel;
 using agentxx::agent::WireClearMessageQueue;
 using agentxx::agent::WireCompactContext;
-using agentxx::agent::WireContextMessages;
 using agentxx::agent::WireContextStats;
 using agentxx::agent::WireDelta;
 using agentxx::agent::WireDirEntry;
@@ -63,49 +65,43 @@ using agentxx::agent::WireError;
 using agentxx::agent::WireErrorCode;
 using agentxx::agent::WireGetAppendComponentInfo;
 using agentxx::agent::WireGetContext;
-using agentxx::agent::WireGetModel;
-using agentxx::agent::WireGetPermissionState;
 using agentxx::agent::WireGetViewMessages;
 using agentxx::agent::WireHello;
 using agentxx::agent::WireHelloAck;
-using agentxx::agent::WireInputAck;
+using agentxx::agent::WireHostToolCall;
+using agentxx::agent::WireHostToolInfo;
+using agentxx::agent::WireHostToolRegister;
+using agentxx::agent::WireHostToolUnregister;
 using agentxx::agent::WireInterruptAndRunNext;
 using agentxx::agent::WireInterruptExpired;
 using agentxx::agent::WireInterruptRequest;
 using agentxx::agent::WireInterruptResponse;
 using agentxx::agent::WireListDir;
-using agentxx::agent::WireListDirResult;
 using agentxx::agent::WireListSessions;
 using agentxx::agent::WireLog;
 using agentxx::agent::WireMessage;
 using agentxx::agent::WireMessageQueueUpdate;
+using agentxx::agent::WireModelAdd;
 using agentxx::agent::WireModelInfo;
+using agentxx::agent::WireModelList;
+using agentxx::agent::WireModelRemove;
+using agentxx::agent::WirePermissionSet;
 using agentxx::agent::WirePermissionState;
 using agentxx::agent::WirePluginData;
 using agentxx::agent::WirePluginDataUp;
-using agentxx::agent::WireBroadcastWatch;
+using agentxx::agent::WirePluginInfo;
 using agentxx::agent::WireProtocol;
 using agentxx::agent::WireRemoveQueueItem;
 using agentxx::agent::WireRenameSession;
-using agentxx::agent::WireRenameSessionResult;
+using agentxx::agent::WireReply;
 using agentxx::agent::WireSelectModel;
-using agentxx::agent::WireSessionList;
-using agentxx::agent::WireSetFullAuth;
-using agentxx::agent::WireSwitchSession;
+using agentxx::agent::WireSessionFocus;
+using agentxx::agent::WireSessionTitle;
+using agentxx::agent::WireSessionUnfocus;
 using agentxx::agent::WireSyncPayload;
 using agentxx::agent::WireTurnResult;
 using agentxx::agent::WireUserInput;
-using agentxx::agent::WireViewMessagesPage;
 using agentxx::agent::io::serialize;
-// 模型删除与 host tool (追加在变体末尾)
-using agentxx::agent::WireAck;
-using agentxx::agent::WireHostToolCall;
-using agentxx::agent::WireHostToolInfo;
-using agentxx::agent::WireHostToolRegister;
-using agentxx::agent::WireHostToolResult;
-using agentxx::agent::WireHostToolUnregister;
-using agentxx::agent::WireRemoveModel;
-using agentxx::agent::WireRemoveModelResult;
 
 namespace {
 
@@ -159,15 +155,10 @@ std::vector<WireSample> wireSamples() {
     std::vector<WireSample> out;
     out.reserve(std::variant_size_v<WireMessage>);
 
-    // 1) 握手: 客户端 -> 服务端
+    // 1) 握手: 客户端 -> 服务端 (不带地址: 连接属于 host)
     {
         WireHello m;
-        m.sessionId       = "sess-中文-1";
         m.token           = "token-abc";
-        m.lastSeq         = 42;
-        m.language        = "zh-cn";
-        m.afterViewSeq    = 128;
-        m.historyTail     = 100;
         m.protocolVersion = WireProtocol::kVersion;
         m.capabilities    = {
             std::string{WireProtocol::kCapInputDelivery},
@@ -175,362 +166,110 @@ std::vector<WireSample> wireSamples() {
         };
         out.push_back({"hello", WireMessage{std::move(m)}});
     }
-    // 2) 握手: 服务端 -> 客户端
+    // 2) 握手: 服务端 -> 客户端 (根清单取 primary 的那个作为默认根)
     {
         WireHelloAck m;
         m.ok              = true;
-        m.sessionId       = "sess-中文-1";
-        m.models          = {"gpt-x", "claude-y"};
         m.deviceId        = "device-42";
-        m.workDir         = "D:/work/项目";
         m.protocolVersion = WireProtocol::kVersion;
         m.capabilities    = agentxx::agent::serverWireCapabilities();
-        m.plugins.push_back(WireHelloAck::PluginInfo{
+        m.plugins.push_back(WirePluginInfo{
             .name       = "agentxx_filesystem",
             .version    = "1.2.3",
             .interfaces = {"agentxx.agent.tools"},
         });
+        m.agents.push_back(WireAgentInfo{
+            .agentId = "root",
+            .name    = "主根",
+            .owner   = {},
+            .primary = true,
+        });
         out.push_back({"hello_ack", WireMessage{std::move(m)}});
     }
-    // 3) 用户输入
+    // 3) 统一应答 (每个请求恰好一条; 带数据的把数据放 data)
     {
-        WireUserInput m;
-        m.sessionId = "s1";
-        m.text      = "你好";
-        m.model     = "gpt-x";
-        m.delivery  = std::string{agentxx::agent::InputDelivery::NextStep};
-        m.requestId = 77;
-        m.attachments.push_back(agentxx::agent::MediaAttachment{
-            .type        = agentxx::agent::MediaType::Image,
-            .displayName = "photo.png",
-            .mimeType    = "image/png",
-            .pathOrUrl   = "/path/to/photo.png",
-            .dataUrl     = "data:image/png;base64,AAAA",
-            .sizeBytes   = 1024,
-        });
-        out.push_back({"user_input", WireMessage{std::move(m)}});
+        WireReply m;
+        m.reqId = 7;
+        m.ok    = false;
+        m.reason = std::string{agentxx::agent::WireReplyReason::ModelNotFound};
+        m.error  = "model 'x' is not registered";
+        out.push_back({"reply", WireMessage{std::move(m)}});
     }
-    // 4) 输入受理应答
-    {
-        WireInputAck m;
-        m.requestId = 77;
-        m.sessionId = "s1";
-        m.delivery  = std::string{agentxx::agent::InputDelivery::NextTurn};
-        m.status    = std::string{agentxx::agent::InputStatus::Queued};
-        m.reason    = std::string{agentxx::agent::InputRejectReason::EmptyContent};
-        m.detail    = "输入为空";
-        m.itemId    = "i-9";
-        out.push_back({"input_ack", WireMessage{std::move(m)}});
-    }
-    // 5) 取消
-    out.push_back({"cancel", WireMessage{WireCancel{.sessionId = "s1"}}});
-    // 6) 切换模型
-    out.push_back({
-        "select_model",
-        WireMessage{WireSelectModel{.sessionId = "s1", .model = "claude-y", .reqId = 7}}
-    });
-    // 7) 中断请求 (服务端 -> 客户端)
-    {
-        WireInterruptRequest m;
-        m.id        = 42;
-        m.sessionId = "s1";
-        m.node      = "xx_Toolcall";
-        m.value     = "repeat_toolcall";
-        m.argJson   = R"({"tool_name":"x"})";
-        out.push_back({"interrupt_request", WireMessage{std::move(m)}});
-    }
-    // 8) 中断应答
-    {
-        WireInterruptResponse m;
-        m.id     = 42;
-        m.result = utilxx_base::Json{
-            {"allow", "true"}
-        };
-        out.push_back({"interrupt_response", WireMessage{std::move(m)}});
-    }
-    // 9) 中断过期
-    out.push_back(
-        {"interrupt_expired", WireMessage{WireInterruptExpired{.id = 42, .sessionId = "s1"}}}
-    );
-    // 10) 会话增量: 整条消息更新 (工具行; 流式段/提示/占位提示的专用字段见文末说明)
-    {
-        auto tool             = ViewMessage::makeText(ViewMessage::Role::Tool, R"({"path":"a.txt"})");
-        tool.tool             = ViewMessage::ToolData{};
-        tool.tool->toolName   = "agentxx_filesystem_read";
-        tool.tool->toolCallId = "call_1";
-        tool.tool->toolResult = "文件内容";
-        tool.tool->toolFinished = true;
-
-        WireDelta m;
-        m.type        = WireDelta::Type::UpdateMessage;
-        m.seq         = 128;
-        m.msgId       = "m-12";
-        m.text        = "增量文本";
-        m.toolName    = "agentxx_filesystem_read";
-        m.nodeName    = "llm";
-        m.startTimeMs = 1700000000123LL;
-        m.durationMs  = 456;
-        m.tps         = 12.5;
-        m.think       = ViewMessage::ThinkData{
-            .reasoningTokens = 640,
-            .isEncrypted     = true,
-        };
-        m.message = std::make_shared<ViewMessage>(std::move(tool));
-        out.push_back({"delta", WireMessage{std::move(m)}});
-    }
-    // 11) 会话完整/增量同步快照
-    {
-        WireSyncPayload m;
-        m.sessionId     = "s1";
-        m.fromIndex     = 0;
-        m.messages      = {ViewMessage::makeText(ViewMessage::Role::Event, "[Event] chat.message")};
-        // 事件输入的历史消息: 角色为 event (默认折叠), 另带来源标记
-        // (展示端靠它显示事件名, 不必解析正文)
-        m.messages.front().source = "event:chat.message";
-        m.totalMessages = 1;
-        m.messageQueue.push_back(MessageQueueItem{
-            .id          = "q-1",
-            .text        = "排队消息",
-            .model       = "gpt-x",
-            .createdAtMs = 1700000000999LL,
-            .delivery    = std::string{agentxx::agent::InputDelivery::NextTurn},
-            .recovered   = true,
-        });
-        m.deltaSeq   = 7;
-        m.queueState = std::string{
-            agentxx::agent::sessionQueueStateText(agentxx::agent::SessionQueueState::Paused)
-        };
-        m.lastViewSeq = 5;
-        m.incremental = true;
-        out.push_back({"sync", WireMessage{std::move(m)}});
-    }
-    // 12) 轮次结果
-    {
-        WireTurnResult m;
-        m.sessionId    = "s1";
-        m.errorMessage = "取消: 用户中止";
-        m.startTimeMs  = 1700000000123LL;
-        m.durationMs   = 4567;
-        m.hasError     = true;
-        m.interrupted  = false;
-        out.push_back({"turn_result", WireMessage{std::move(m)}});
-    }
-    // 13) 上下文统计
-    {
-        agentxx::agent::WireContextStats m;
-        m.contextTokens      = 123456;
-        m.maxContextTokens   = 200000;
-        m.tps                = 12.5;
-        m.promptTokens       = 9000;
-        m.completionTokens   = 1200;
-        m.totalTokens        = 10200;
-        m.cachedPromptTokens = 7200;
-        // 后台任务 (界面 Info 侧边栏「后台任务」段): 带一条运行中 + 一条排队,
-        // 让 schema 里能看到 elapsedMs / queueAhead 两个可缺省字段
-        m.asyncWorks.push_back(agentxx::agent::WireAsyncWorkItem{
-            .id        = "async-7",
-            .kind      = "agent",
-            .name      = "research",
-            .state     = "running",
-            .elapsedMs = 42000,
-        });
-        m.asyncWorks.push_back(agentxx::agent::WireAsyncWorkItem{
-            .id         = "async-9",
-            .kind       = "agent",
-            .name       = "translate",
-            .state      = "queued",
-            .queueAhead = 2,
-        });
-        out.push_back({"context_stats", WireMessage{std::move(m)}});
-    }
-    // 14) 错误对象
+    // 4) 连接级错误
     {
         WireError m;
-        m.code    = WireErrorCode::SessionMismatch;
-        m.message = "request targets another session";
+        m.code    = std::string{WireErrorCode::UnknownType};
+        m.message = "unknown message type 'x'";
         out.push_back({"error", WireMessage{std::move(m)}});
     }
-    // 15) 日志
+    // 5) 日志
     out.push_back({"log", WireMessage{WireLog{.level = 3, .message = "警告: 写入失败"}}});
-    // 16) 请求模型列表
-    out.push_back({"get_model", WireMessage{WireGetModel{.sessionId = "s1", .reqId = 11}}});
-    // 17) 模型信息
-    {
-        WireModelInfo m;
-        m.currentModel = "gpt-x";
-        m.reqId        = 11;
-        m.changed      = true;
-        m.models       = {"gpt-x", "claude-y"};
-        m.capabilities.push_back(ModelCapabilityInfo{
-            .name       = "gpt-x",
-            .imageInput = true,
-            .audioInput = false,
-            .videoInput = false,
-        });
-        out.push_back({"model_info", WireMessage{std::move(m)}});
-    }
-    // 18) 请求组件加载信息
-    out.push_back(
-        {"get_append_component_info", WireMessage{WireGetAppendComponentInfo{.sessionId = "s1"}}}
-    );
-    // 19) 组件加载信息
-    {
-        WireAppendComponentInfo m;
-        m.notifications.push_back(AppendComponentNotification{
-            .name         = "agentxx_filesystem",
-            .errorMessage = "",
-            .type         = AppendComponentNotification::Type::Plugin,
-            .success      = true,
-        });
-        m.notifications.push_back(AppendComponentNotification{
-            .name         = "broken-mcp",
-            .errorMessage = "connect failed",
-            .type         = AppendComponentNotification::Type::Mcp,
-            .success      = false,
-        });
-        out.push_back({"append_component_info", WireMessage{std::move(m)}});
-    }
-    // 20) 请求上下文
-    out.push_back(
-        {"get_context", WireMessage{WireGetContext{.sessionId = "s1", .tail = 20, .reqId = 12}}}
-    );
-    // 21) 请求压缩
-    out.push_back({"compact_context", WireMessage{WireCompactContext{.sessionId = "s1"}}});
-    // 22) 上下文消息
-    {
-        WireContextMessages m;
-        m.messages = utilxx_base::Json::array({
-            utilxx_base::Json{{"role", "system"}, {"content", "sys"}   },
-            utilxx_base::Json{{"role", "user"},   {"content", "你好"}},
-        });
-        out.push_back({"context_messages", WireMessage{std::move(m)}});
-    }
-    // 23) 请求会话列表
-    {
-        WireListSessions m;
-        m.beforeMs = 1700000000000LL;
-        m.beforeId = "s10";
-        m.limit    = 20;
-        out.push_back({"list_sessions", WireMessage{std::move(m)}});
-    }
-    // 24) 会话列表
-    {
-        WireSessionList m;
-        m.totalCount = 3;
-        m.hasMore    = true;
-        m.totalBytes = 2 * 1024 * 1024;
-        m.error      = "session store is broken";
-        m.sessions.push_back(SessionInfo{
-            .sessionId    = "s10",
-            .title        = "会话标题",
-            .lastActiveMs = 1700000000000LL,
-            .storeBytes   = 1024 * 1024,
-        });
-        out.push_back({"session_list", WireMessage{std::move(m)}});
-    }
-    // 25) 切换会话
-    out.push_back({"switch_session", WireMessage{WireSwitchSession{.sessionId = "s10"}}});
-    // 26) 插件数据 (服务端 -> 客户端)
-    {
-        WirePluginData m;
-        m.topic = "plugin.agentxx_codegraph.status";
-        m.data  = R"({"ok":true})";
-        out.push_back({"plugin_data", WireMessage{std::move(m)}});
-    }
-    // 27) 插件数据 (客户端 -> 服务端)
-    {
-        WirePluginDataUp m;
-        m.topic = "agentxx.client.host.client_interfaces";
-        m.data  = R"({"interfaces":["ui"]})";
-        out.push_back({"plugin_data_up", WireMessage{std::move(m)}});
-    }
-    // 27b) 广播按需代理 (客户端 -> 服务端)
+    // 6) 进程级广播订阅 (请求)
     {
         WireBroadcastWatch m;
+        m.reqId   = 9;
         m.watch   = {"plugin.agentxx_codegraph.status", "agentxx.agent.host.server_plugins"};
         m.unwatch = {"plugin.agentxx_chatbot.bots"};
         out.push_back({"broadcast_watch", WireMessage{std::move(m)}});
     }
-    // 28) 消息队列更新
+    // 7) 进程级广播值 (推送)
     {
-        WireMessageQueueUpdate m;
+        WireBroadcastValue m;
+        m.topic = "agentxx.ui.theme";
+        m.data  = "dark";
+        out.push_back({"broadcast_value", WireMessage{std::move(m)}});
+    }
+    // 8) 根清单变化 (推送)
+    {
+        WireAgentList m;
+        m.agents.push_back(WireAgentInfo{
+            .agentId = "root",
+            .name    = "主根",
+            .owner   = {},
+            .primary = true,
+        });
+        out.push_back({"agent_list", WireMessage{std::move(m)}});
+    }
+    // 9) 关注会话 (请求; 回 reply.data = {workDir, title}, 随后推该会话的状态)
+    {
+        WireSessionFocus m;
+        m.agentId      = "root";
+        m.sessionId    = "s1";
+        m.reqId        = 3;
+        m.lastSeq      = 42;
+        m.afterViewSeq = 128;
+        m.historyTail  = 100;
+        m.language     = "zh-cn";
+        out.push_back({"session_focus", WireMessage{std::move(m)}});
+    }
+    // 10) 取消关注会话 (请求)
+    out.push_back(
+        {"session_unfocus", WireMessage{WireSessionUnfocus{.agentId = "root", .sessionId = "s1", .reqId = 4}}}
+    );
+    // 11) 请求会话列表 (agent 级)
+    {
+        WireListSessions m;
+        m.agentId  = "root";
+        m.beforeMs = 1700000000000LL;
+        m.beforeId = "s10";
+        m.limit    = 20;
+        m.keyword  = "重构 计划";
+        m.reqId    = 5;
+        out.push_back({"list_sessions", WireMessage{std::move(m)}});
+    }
+    // 12) 会话重命名 (请求; 回 reply.data = {title})
+    {
+        WireRenameSession m;
+        m.agentId   = "root";
         m.sessionId = "s1";
-        m.state     = std::string{
-            agentxx::agent::sessionQueueStateText(agentxx::agent::SessionQueueState::Running)
-        };
-        m.items.push_back(MessageQueueItem{
-            .id          = "q-1",
-            .text        = "排队消息",
-            .model       = "",
-            .createdAtMs = 1700000000999LL,
-            .delivery    = "",
-            .recovered   = false,
-        });
-        out.push_back({"message_queue_update", WireMessage{std::move(m)}});
+        m.title     = "重构会话标题";
+        m.reqId     = 6;
+        out.push_back({"rename_session", WireMessage{std::move(m)}});
     }
-    // 29) 清空队列
-    out.push_back({"clear_message_queue", WireMessage{WireClearMessageQueue{.sessionId = "s1"}}});
-    // 30) 删除队列条目
-    out.push_back(
-        {"remove_queue_item", WireMessage{WireRemoveQueueItem{.sessionId = "s1", .itemId = "q-1"}}}
-    );
-    // 31) 打断并执行队首
-    out.push_back(
-        {"interrupt_and_run_next", WireMessage{WireInterruptAndRunNext{.sessionId = "s1"}}}
-    );
-    // 32) 请求历史分页
+    // 13) 新增模型配置 (请求; 回 reply.data = {name})
     {
-        WireGetViewMessages m;
-        m.sessionId   = "s1";
-        m.beforeIndex = 512;
-        m.count       = 100;
-        out.push_back({"get_view_messages", WireMessage{std::move(m)}});
-    }
-    // 33) 历史分页结果
-    {
-        WireViewMessagesPage m;
-        m.sessionId  = "s1";
-        m.startIndex = 412;
-        m.totalCount = 512;
-        m.messages.push_back(ViewMessage::makeText(ViewMessage::Role::User, "hi", 111, 222));
-        m.messages.push_back(ViewMessage::makeText(ViewMessage::Role::Assistant, "hello"));
-        out.push_back({"view_messages_page", WireMessage{std::move(m)}});
-    }
-    // 34) 目录列举请求
-    {
-        WireListDir m;
-        m.reqId             = 7;
-        m.path              = "D:/素材";
-        m.allowedExtensions = {"png", "jpg"};
-        out.push_back({"list_dir", WireMessage{std::move(m)}});
-    }
-    // 35) 目录列举结果
-    {
-        WireListDirResult m;
-        m.reqId      = 7;
-        m.ok         = true;
-        m.currentDir = "D:/素材";
-        m.parentDir  = "D:/";
-        m.error      = "";
-        m.entries.push_back(WireDirEntry{
-            .name      = "图.png",
-            .fullPath  = "D:/素材/图.png",
-            .sizeBytes = 1024,
-            .isDir     = false,
-            .supported = true,
-            .mediaType = MediaType::Image,
-        });
-        out.push_back({"list_dir_result", WireMessage{std::move(m)}});
-    }
-    // 36) 请求权限状态
-    out.push_back({"get_permission_state", WireMessage{WireGetPermissionState{}}});
-    // 37) 设置完全授权
-    out.push_back({"set_full_auth", WireMessage{WireSetFullAuth{.fullAuth = true}}});
-    // 38) 权限状态
-    out.push_back({"permission_state", WireMessage{WirePermissionState{.fullAuth = true}}});
-    // 39) 新增模型配置
-    {
-        WireAddModel m;
+        WireModelAdd m;
+        m.agentId                  = "root";
         m.sessionId                = "s1";
         m.name                     = "本机 ollama";
         m.modelType                = "openai";
@@ -554,51 +293,26 @@ std::vector<WireSample> wireSamples() {
         m.extraHeaders = utilxx_base::Json{
             {"H", "v"}
         };
-        out.push_back({"add_model", WireMessage{std::move(m)}});
+        m.reqId = 8;
+        out.push_back({"model_add", WireMessage{std::move(m)}});
     }
-    // 40) 新增模型配置结果
+    // 14) 删除模型配置 (请求; 回 reply.data = {name})
     {
-        WireAddModelResult m;
-        m.ok    = false;
-        m.name  = "bad";
-        m.error = "name duplicated";
-        out.push_back({"add_model_result", WireMessage{std::move(m)}});
-    }
-    // 41) 会话重命名
-    {
-        WireRenameSession m;
-        m.sessionId = "s1";
-        m.title     = "重构会话标题";
-        out.push_back({"rename_session", WireMessage{std::move(m)}});
-    }
-    // 42) 会话重命名结果
-    {
-        WireRenameSessionResult m;
-        m.sessionId = "s1";
-        m.title     = "重构会话标题";
-        m.error     = "";
-        m.ok        = true;
-        out.push_back({"rename_session_result", WireMessage{std::move(m)}});
-    }
-    // 43) 删除模型配置 (追加在变体末尾)
-    {
-        WireRemoveModel m;
+        WireModelRemove m;
+        m.agentId   = "root";
         m.sessionId = "s1";
         m.name      = "gpt-x";
-        out.push_back({"remove_model", WireMessage{std::move(m)}});
+        m.reqId     = 9;
+        out.push_back({"model_remove", WireMessage{std::move(m)}});
     }
-    // 44) 删除模型配置结果
-    {
-        WireRemoveModelResult m;
-        m.name  = "gpt-x";
-        m.ok    = true;
-        m.error = "";
-        out.push_back({"remove_model_result", WireMessage{std::move(m)}});
-    }
-    // 45) 客户端注册主程序工具
+    // 15) 设置完全授权 (请求; 回 reply.data = {fullAuth}, 随后推 permission_state)
+    out.push_back(
+        {"permission_set", WireMessage{WirePermissionSet{.agentId = "root", .fullAuth = true, .reqId = 10}}}
+    );
+    // 16) 客户端注册主程序工具 (请求; 回 reply.data = {registered[], failed[]})
     {
         WireHostToolRegister m;
-        m.sessionId = "s1";
+        m.agentId = "root";
         m.tools.push_back(
             WireHostToolInfo{
                 .name          = "lumen_open_file",
@@ -611,43 +325,297 @@ std::vector<WireSample> wireSamples() {
                 .maxConcurrent = 2,
             }
         );
+        m.reqId = 11;
         out.push_back({"host_tool_register", WireMessage{std::move(m)}});
     }
-    // 46) 客户端注销主程序工具
+    // 17) 客户端注销主程序工具 (请求; 回 reply.data = {removed[]})
     {
         WireHostToolUnregister m;
-        m.sessionId = "s1";
-        m.names     = {"lumen_open_file"};
+        m.agentId = "root";
+        m.names   = {"lumen_open_file"};
+        m.reqId   = 12;
         out.push_back({"host_tool_unregister", WireMessage{std::move(m)}});
     }
-    // 47) 服务端请求客户端执行主程序工具
+    // 18) 服务端请求客户端执行主程序工具 (reqId 由服务端分配; 客户端回 reply)
     {
         WireHostToolCall m;
-        m.callId     = 7;
+        m.reqId      = 7;
+        m.agentId    = "root";
         m.sessionId  = "s1";
         m.name       = "lumen_open_file";
         m.argsJson   = R"({"path":"/tmp/a.txt"})";
         m.timeoutSec = 30;
         out.push_back({"host_tool_call", WireMessage{std::move(m)}});
     }
-    // 48) 客户端返回主程序工具执行结果
+    // 19) 插件事件上行 (请求; 回空 data 的 reply)
     {
-        WireHostToolResult m;
-        m.callId       = 7;
-        m.ok           = true;
-        m.resultJson   = R"({"opened":true})";
-        m.errorMessage = "";
-        m.reqId        = 9;
-        out.push_back({"host_tool_result", WireMessage{std::move(m)}});
+        WirePluginDataUp m;
+        m.agentId = "root";
+        m.topic   = "agentxx.client.host.client_interfaces";
+        m.data    = R"({"interfaces":["ui"]})";
+        m.reqId   = 13;
+        out.push_back({"plugin_data_up", WireMessage{std::move(m)}});
     }
-    // 49) 命令类请求的通用应答 (追加在变体末尾)
+    // 20) 请求会话启动信息 (请求; 回 reply.data = {notifications[]})
+    out.push_back(
+        {"get_append_component_info", WireMessage{WireGetAppendComponentInfo{.agentId = "root", .reqId = 14}}}
+    );
+    // 21) 模型清单 (推送; 关注该根第一个会话时发一次, 模型增删后广播)
     {
-        WireAck m;
-        m.reqId  = 7;
-        m.ok     = false;
-        m.reason = "model_not_found";
-        m.error  = "model 'x' is not registered";
-        out.push_back({"ack", WireMessage{std::move(m)}});
+        WireModelList m;
+        m.agentId = "root";
+        m.models  = {"gpt-x", "claude-y"};
+        m.capabilities.push_back(ModelCapabilityInfo{
+            .name       = "gpt-x",
+            .imageInput = true,
+            .audioInput = false,
+            .videoInput = false,
+        });
+        out.push_back({"model_list", WireMessage{std::move(m)}});
+    }
+    // 22) 权限状态 (推送)
+    out.push_back({"permission_state", WireMessage{WirePermissionState{.agentId = "root", .fullAuth = true}}});
+    // 23) 插件事件转发 (推送)
+    {
+        WirePluginData m;
+        m.agentId = "root";
+        m.topic   = "plugin.agentxx_codegraph.status";
+        m.data    = R"({"ok":true})";
+        out.push_back({"plugin_data", WireMessage{std::move(m)}});
+    }
+    // 24) 用户输入 (请求; 回 reply.data = {status, delivery, itemId, reason, detail})
+    {
+        WireUserInput m;
+        m.agentId   = "root";
+        m.sessionId = "s1";
+        m.text      = "你好";
+        m.model     = "gpt-x";
+        m.delivery  = std::string{agentxx::agent::InputDelivery::NextStep};
+        m.reqId     = 77;
+        m.attachments.push_back(agentxx::agent::MediaAttachment{
+            .type        = agentxx::agent::MediaType::Image,
+            .displayName = "photo.png",
+            .mimeType    = "image/png",
+            .pathOrUrl   = "/path/to/photo.png",
+            .dataUrl     = "data:image/png;base64,AAAA",
+            .sizeBytes   = 1024,
+        });
+        out.push_back({"user_input", WireMessage{std::move(m)}});
+    }
+    // 25) 取消当前轮次 (请求)
+    out.push_back({"cancel", WireMessage{WireCancel{.agentId = "root", .sessionId = "s1", .reqId = 15}}});
+    // 26) 切换模型 (请求; 回 reply.data = {model}, 变更后推 model_info)
+    out.push_back({
+        "select_model",
+        WireMessage{WireSelectModel{
+            .agentId   = "root",
+            .sessionId = "s1",
+            .model     = "claude-y",
+            .reqId     = 7,
+        }}
+    });
+    // 27) 中断请求 (推送)
+    {
+        WireInterruptRequest m;
+        m.agentId   = "root";
+        m.sessionId = "s1";
+        m.id        = 42;
+        m.node      = "xx_Toolcall";
+        m.value     = "repeat_toolcall";
+        m.argJson   = R"({"tool_name":"x"})";
+        out.push_back({"interrupt_request", WireMessage{std::move(m)}});
+    }
+    // 28) 中断应答 (请求)
+    {
+        WireInterruptResponse m;
+        m.agentId   = "root";
+        m.sessionId = "s1";
+        m.id        = 42;
+        m.result    = utilxx_base::Json{
+            {"allow", "true"}
+        };
+        m.reqId = 16;
+        out.push_back({"interrupt_response", WireMessage{std::move(m)}});
+    }
+    // 29) 中断过期 (推送)
+    out.push_back(
+        {"interrupt_expired", WireMessage{WireInterruptExpired{.agentId = "root", .sessionId = "s1", .id = 42}}}
+    );
+    // 30) 会话增量: 整条消息更新 (工具行; 流式段/提示/占位提示的专用字段见文末说明)
+    {
+        auto tool             = ViewMessage::makeText(ViewMessage::Role::Tool, R"({"path":"a.txt"})");
+        tool.tool             = ViewMessage::ToolData{};
+        tool.tool->toolName   = "agentxx_filesystem_read";
+        tool.tool->toolCallId = "call_1";
+        tool.tool->toolResult = "文件内容";
+        tool.tool->toolFinished = true;
+
+        WireDelta m;
+        m.type        = WireDelta::Type::UpdateMessage;
+        m.agentId     = "root";
+        m.sessionId   = "s1";
+        m.seq         = 128;
+        m.msgId       = "m-12";
+        m.text        = "增量文本";
+        m.toolName    = "agentxx_filesystem_read";
+        m.nodeName    = "llm";
+        m.startTimeMs = 1700000000123LL;
+        m.durationMs  = 456;
+        m.tps         = 12.5;
+        m.think       = ViewMessage::ThinkData{
+            .reasoningTokens = 640,
+            .isEncrypted     = true,
+        };
+        m.message = std::make_shared<ViewMessage>(std::move(tool));
+        out.push_back({"delta", WireMessage{std::move(m)}});
+    }
+    // 31) 会话完整/增量同步快照
+    {
+        WireSyncPayload m;
+        m.agentId       = "root";
+        m.sessionId     = "s1";
+        m.fromIndex     = 0;
+        m.messages      = {ViewMessage::makeText(ViewMessage::Role::Event, "[Event] chat.message")};
+        // 事件输入的历史消息: 角色为 event (默认折叠), 另带来源标记
+        // (展示端靠它显示事件名, 不必解析正文)
+        m.messages.front().source = "event:chat.message";
+        m.totalMessages = 1;
+        m.messageQueue.push_back(MessageQueueItem{
+            .id          = "q-1",
+            .text        = "排队消息",
+            .model       = "gpt-x",
+            .createdAtMs = 1700000000999LL,
+            .delivery    = std::string{agentxx::agent::InputDelivery::NextTurn},
+            .recovered   = true,
+        });
+        m.deltaSeq   = 7;
+        m.queueState = std::string{
+            agentxx::agent::sessionQueueStateText(agentxx::agent::SessionQueueState::Paused)
+        };
+        m.lastViewSeq = 5;
+        m.incremental = true;
+        out.push_back({"sync", WireMessage{std::move(m)}});
+    }
+    // 32) 轮次结果 (推送)
+    {
+        WireTurnResult m;
+        m.agentId      = "root";
+        m.sessionId    = "s1";
+        m.errorMessage = "取消: 用户中止";
+        m.startTimeMs  = 1700000000123LL;
+        m.durationMs   = 4567;
+        m.hasError     = true;
+        m.interrupted  = false;
+        out.push_back({"turn_result", WireMessage{std::move(m)}});
+    }
+    // 33) 上下文统计 (推送; 后台任务与标题已拆成独立推送)
+    {
+        WireContextStats m;
+        m.agentId            = "root";
+        m.sessionId          = "s1";
+        m.contextTokens      = 123456;
+        m.maxContextTokens   = 200000;
+        m.tps                = 12.5;
+        m.promptTokens       = 9000;
+        m.completionTokens   = 1200;
+        m.totalTokens        = 10200;
+        m.cachedPromptTokens = 7200;
+        out.push_back({"context_stats", WireMessage{std::move(m)}});
+    }
+    // 34) 当前模型 (推送)
+    {
+        WireModelInfo m;
+        m.agentId      = "root";
+        m.sessionId    = "s1";
+        m.currentModel = "gpt-x";
+        out.push_back({"model_info", WireMessage{std::move(m)}});
+    }
+    // 35) 消息队列更新 (推送)
+    {
+        WireMessageQueueUpdate m;
+        m.agentId   = "root";
+        m.sessionId = "s1";
+        m.state     = std::string{
+            agentxx::agent::sessionQueueStateText(agentxx::agent::SessionQueueState::Running)
+        };
+        m.items.push_back(MessageQueueItem{
+            .id          = "q-1",
+            .text        = "排队消息",
+            .model       = "",
+            .createdAtMs = 1700000000999LL,
+            .delivery    = "",
+            .recovered   = false,
+        });
+        out.push_back({"queue_update", WireMessage{std::move(m)}});
+    }
+    // 36) 会话标题变化 (推送)
+    {
+        WireSessionTitle m;
+        m.agentId   = "root";
+        m.sessionId = "s1";
+        m.title     = "会话标题";
+        out.push_back({"session_title", WireMessage{std::move(m)}});
+    }
+    // 37) 会话后台任务清单 (推送; 原来挂在 context_stats 上)
+    {
+        WireAsyncWorks m;
+        m.agentId   = "root";
+        m.sessionId = "s1";
+        m.items.push_back(WireAsyncWorkItem{
+            .id        = "async-7",
+            .kind      = "agent",
+            .name      = "research",
+            .state     = "running",
+            .elapsedMs = 42000,
+        });
+        m.items.push_back(WireAsyncWorkItem{
+            .id         = "async-9",
+            .kind       = "tool",
+            .name       = "translate",
+            .state      = "queued",
+            .queueAhead = 2,
+        });
+        out.push_back({"async_works", WireMessage{std::move(m)}});
+    }
+    // 38) 请求压缩上下文 (请求; 压缩完成后回空 data 的 reply)
+    out.push_back(
+        {"compact_context", WireMessage{WireCompactContext{.agentId = "root", .sessionId = "s1", .reqId = 17}}}
+    );
+    // 39) 请求上下文 (请求; 回 reply.data = {messages})
+    out.push_back(
+        {"get_context", WireMessage{WireGetContext{.agentId = "root", .sessionId = "s1", .tail = 20, .reqId = 12}}}
+    );
+    // 40) 清空队列 (请求)
+    out.push_back(
+        {"clear_message_queue", WireMessage{WireClearMessageQueue{.agentId = "root", .sessionId = "s1", .reqId = 18}}}
+    );
+    // 41) 删除队列条目 (请求)
+    out.push_back(
+        {"remove_queue_item", WireMessage{WireRemoveQueueItem{.agentId = "root", .sessionId = "s1", .itemId = "q-1", .reqId = 19}}}
+    );
+    // 42) 打断并执行队首 (请求)
+    out.push_back(
+        {"interrupt_and_run_next", WireMessage{WireInterruptAndRunNext{.agentId = "root", .sessionId = "s1", .reqId = 20}}}
+    );
+    // 43) 请求历史分页 (请求; 回 reply.data = {startIndex, totalCount, messages[]})
+    {
+        WireGetViewMessages m;
+        m.agentId     = "root";
+        m.sessionId   = "s1";
+        m.beforeIndex = 512;
+        m.count       = 100;
+        m.reqId       = 21;
+        out.push_back({"get_view_messages", WireMessage{std::move(m)}});
+    }
+    // 44) 目录列举请求 (回 reply.data = {currentDir, parentDir, entries[]})
+    {
+        WireListDir m;
+        m.agentId           = "root";
+        m.sessionId         = "s1";
+        m.reqId             = 7;
+        m.path              = "D:/素材";
+        m.allowedExtensions = {"png", "jpg"};
+        out.push_back({"list_dir", WireMessage{std::move(m)}});
     }
     return out;
 }
@@ -731,10 +699,13 @@ std::string buildSchemaDoc(const std::vector<WireSample>& samples) {
     out += "- 文本增量的目标行就是 `msgId` 对应的那条: 通常是尾部流式项 (`stream_begin` 下发的 id);\n";
     out += "  同一模型步骤里思考/正文交错时, 目标是该角色**已落定**的行 (客户端按 id 追加到那一行,\n";
     out += "  不新开流式项), 见 [tui.md](tui.md) §2.19。\n";
-    out += "- `error.code` 取值见 `WireErrorCode`: 0 internal / 1 invalid state / 2 session not\n";
-    out += "  found / 3 session mismatch / 4 invalid args / 5 message not found; 未知码按 0 处理。\n";
-    out += "- 连接阶段取值见 `WireConnectionStage`: unhandshaken / unbound / ready /\n";
-    out += "  reconnecting / draining (未握手前只接受 `hello`)。\n";
+    out += "- 请求必带 `reqId` 且必回一条 `reply` (同一个连接可以同时有多条未完成请求, 按\n";
+    out += "  `reqId` 配对); 推送不带 `reqId`。\n";
+    out += "- 地址: 会话级消息带 `agentId` + `sessionId`, agent 级带 `agentId`, 连接级不带地址。\n";
+    out += "- `error.code` 取值见 `WireErrorCode`: not_handshaken / unknown_type / bad_frame /\n";
+    out += "  internal (连接级错误); 请求失败走 `reply` 的 `reason` (取值见 `WireReplyReason`)。\n";
+    out += "- 连接阶段取值见 `WireConnectionStage`: unhandshaken / ready / reconnecting /\n";
+    out += "  draining (未握手前只接受 `hello`)。\n";
     out += "- 心跳 (`ping` / `pong`) 是裸 JSON, 不进入 `WireMessage` 变体。\n";
     return out;
 }
