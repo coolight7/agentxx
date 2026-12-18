@@ -99,6 +99,7 @@ public:
         size_t                            initialSyncTailCount = 0
     ) {
         auto self = std::shared_ptr<EndpointFixture>(new EndpointFixture());
+        self->owner_ = true;
         self->agent_ = std::move(agent);
         registerEndpointIo(self->agent_->ioCtx);
 
@@ -129,7 +130,33 @@ public:
     }
 
     ~EndpointFixture() {
+        if (owner_) {
+            stopSessionsAndDrain();
+        }
         close();
+    }
+
+    /// 停掉本夹具创建的全部会话运行时, 并推进 agent io_context 直到驱动循环退出
+    /// - 夹具销毁时调用: 否则遗留的会话运行时仍挂在 wake channel 上, 之后每轮
+    ///   pumpEndpointIos() 都要为它空等一个时间片, 同进程后续用例越来越慢
+    void stopSessionsAndDrain() {
+        if (!host_ || !endpoint_ || !agent_ || !agent_->ioCtx) {
+            return;
+        }
+        endpoint_->shutdownSessions();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+        for (;;) {
+            if (agent_->ioCtx->stopped()) {
+                agent_->ioCtx->restart();
+            }
+            agent_->ioCtx->run_for(std::chrono::milliseconds{1});
+            if (!endpoint_->hasRunningSessions()) {
+                break;
+            }
+            if (std::chrono::steady_clock::now() >= deadline) {
+                break;
+            }
+        }
     }
 
     EndpointFixture(const EndpointFixture&)            = delete;
@@ -473,6 +500,7 @@ private:
     std::deque<agent::WireMessage>               inbox_;
     uint64_t                                     reqSeq_          = 0;
     bool                                         receiverStarted_ = false;
+    bool                                         owner_           = false;
     bool                                         closed_          = false;
 };
 
