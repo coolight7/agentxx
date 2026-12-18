@@ -68,8 +68,11 @@ SessionInputSink（当前驱动这个会话的端点实现）
 
 - **生产者**只管"有个事件叫 X，现在有一个值 v"（以及"这条流结束了"），不知道谁在等；
 - **等待者**只管"要 name=X 的值，要几个，到了送到哪个会话"，拿 `waitId` 可查可取消；
-  登记时一并给出目标回调 `EventTarget`（只捕获弱引用）；等待规格里的 `groupKey` 只是
-  分组标签，用来按组查询/取消，**不参与投递路由**；
+  登记时一并给出目标回调 `EventTarget`（只捕获弱引用）；等待的分组标签 `groupKey`
+  （`EventWaitSpec::groupKey` 为空时用 `EventTarget::groupKey`）只用来按组查询/取消，
+  **不参与投递路由**。主程序 agent 约定 `session:<sessionId>`（`sessionGroupKey(sessionId)`，
+  `makeSessionEventTarget` 自动填）；插件可用 `plugin:<插件名>:<子分组>`，或沿用同一格式
+  管理自己的等待；
 - **事件中心（hub）**只负责记录、匹配、渲染文本并统计回调返回的结果；不保存 `AgentContext`，
   也不按 sessionId 找会话；
 - **会话目标回调**（`agentxx::events::makeSessionEventTarget(ctx, sessionId)`）是唯一知道
@@ -565,9 +568,10 @@ status: value
 - hub 状态只在它自己的 executor 线程上改；其他线程用 `postValue` / `postEnd`；
 - 投递时会话不在 io 线程时 post 回所属 agent 的执行器再投（防御路径，
   `makeSessionEventTarget` 里按 `host->ioCtx()` / `context->bus` 取）；
-- `BaseAgent` 关停：先取消本 agent 上的后台任务（`AgentHost::cancelAsyncWorks`），再在
-  `eventHubOwned` 为真时 `hub.closeAll("shutdown")`（取消全部等待与定时源，之后的投递
-  一律丢弃并计数）；借用父/根 hub 的子代理与关停回滚不关闭共享 hub；
+- `BaseAgent` 关停：先取消本 agent 上的后台任务（`AgentHost::cancelAsyncWorks`），自有
+  `eventHubOwned` 的 hub 直接 `closeAll("shutdown")`（取消全部等待与定时源，之后的投递
+  一律丢弃并计数）；借用父/根 hub 的根或子代理只按本上下文各会话的
+  `session:<sessionId>` 分组取消自己登记的等待，不关闭共享 hub；关停回滚不关闭共享 hub；
 - 事件与等待**不持久化**（生产者都绑在进程上）；排队输入按"待确认"恢复的规则不变。
 - **值**的正文与记录同生命周期: 值就在记录里, 记录被预算淘汰时正文一起释放;
   投递到会话的文本超过阈值时已写入该会话的库, 那个句柄随会话库一起删除。
@@ -622,7 +626,9 @@ status: value
 - 模型侧发布（`agentxx_async_emit`）：可以指向任意合法事件名（`agentxx.agent.event.*`、
   `agentxx.agent.async.*`、`plugin.<名>.*`），能不能发由该事件的 `publishMask` 决定（见 6.1）；
   模型**自建**事件仍限在 `agentxx.agent.event.*` 且不占框架保留子段
-  （`turn.` / `tool.` / `subagent.` / `timer.` / `host.`）；
+  （`turn.` / `tool.` / `subagent.` / `timer.` / `host.`）；等待的分组标签 `groupKey`
+  约定：主程序 agent 用 `session:<sessionId>`，插件可用 `plugin:<插件名>:<子分组>`
+  或沿用同一格式；`listWaits` / `cancelWaitsOfGroup` 按标签精确过滤，标签不参与投递路由；
 - 模型不再自己挂等待：后台任务结果由 `agentxx_async_run` 主动送回，要单拿一条用
   `agentxx_async_await {id}`；
 - 一段时间内仍保留的能力：`register_wait` 这类"把值投递成会话输入"的动作只由主程序内部

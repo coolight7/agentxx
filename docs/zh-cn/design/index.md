@@ -209,6 +209,9 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
   等待登记时附带登记方给的目标回调 `EventTarget`，会话侧规则（找会话/忙闲/投递模式/起轮）
   在 `makeSessionEventTarget`；命名规则见 [events.md](events.md) 第 1 节与
   [plugins.md](plugins.md) §21；
+- 等待分组标签 `groupKey` 不参与投递路由，只用于按组查询/取消：主程序 agent 约定
+  `session:<sessionId>`（`makeSessionEventTarget` 自动填，借用共享 hub 的 agent 关停时按它取消
+  自己会话的等待），插件可用 `plugin:<插件名>:<子分组>` 或沿用同一格式；
 - 模型侧的工具族：`agentxx_async_run`（开始一条后台任务，`tool` + `args` + `notify` +
   `delayMs` / `queueTimeoutMs` / `runTimeoutMs`）、`agentxx_async_query` / `_await` /
   `_manager`（查 / 阻塞等 / 取消与改延时），以及只管发布侧的
