@@ -59,6 +59,9 @@ AgentSessionRuntime::AgentSessionRuntime(
     cfg_(std::move(cfg)),
     agent_(std::move(agent)),
     clientIO_(std::move(clientIO)) {
+    if (!cfg_.agentId.empty()) {
+        agentId_ = cfg_.agentId;
+    }
     const auto agentEx = agent_->ioCtx->get_executor();
     stopChannel_       = std::make_shared<StopChannel>(agentEx, 4);
 
@@ -249,7 +252,7 @@ asio::awaitable<void> AgentSessionRuntime::runMain() {
         }
     }
     if (endpoint_) {
-        endpoint_->shutdownSessions();
+        endpoint_->shutdownSession(agentId_, cfg_.sessionId);
     }
     // 插件实例的 stop 事务派发在插件执行线程上: 自建的容器要等完再让它释放
     if (ownsHost_ && host_) {

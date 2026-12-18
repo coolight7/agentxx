@@ -38,8 +38,12 @@ class AgentSessionRuntime : public std::enable_shared_from_this<AgentSessionRunt
 public:
 
     struct Config {
-        /// 启动后自动关注的会话 id (会话地址的另一半是内置根 `root`)
+        /// 启动后自动关注的会话 id (会话地址的另一半是根 id, 见 [agentId])
         std::string sessionId;
+
+        /// 会话地址的根 id (默认内置根 `root`)
+        /// - 插件通道挂的根用挂载时分配的 id, 不是 `root`
+        std::string agentId = "root";
 
         /// 客户端 transport 的执行器 (两端接起来的 client 一侧)
         asio::any_io_executor clientExecutor;

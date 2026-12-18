@@ -621,6 +621,7 @@ int32_t PluginManager::runtimeStartChannel(
     channel.clientIO = clientIO;
 
     agent::AgentSessionRuntime::Config cfg;
+    cfg.agentId                = root.rootId;
     cfg.sessionId              = channel.sessionId;
     cfg.clientExecutor         = host->ioCtx()->get_executor();
     cfg.interruptTimeout       = channel.interruptTimeout;

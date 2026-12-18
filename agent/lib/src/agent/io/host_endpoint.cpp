@@ -2003,6 +2003,14 @@ void HostEndpoint::shutdownSessions() {
     }
 }
 
+void HostEndpoint::shutdownSession(const std::string& agentId, const std::string& sessionId) {
+    if (auto ep = findAgentEndpoint(agentId)) {
+        if (auto rt = ep->findSession(sessionId)) {
+            rt->stop();
+        }
+    }
+}
+
 void AgentEndpoint::stopSessions() {
     for (auto& [sid, rt] : sessions_) {
         if (rt) {
@@ -2021,10 +2029,30 @@ bool AgentEndpoint::hasActiveWork() const {
     return false;
 }
 
+bool AgentEndpoint::hasRunningSessions() const {
+    for (const auto& [sid, rt] : sessions_) {
+        (void)sid;
+        if (rt && rt->running()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool HostEndpoint::hasActiveWork() const {
     for (const auto& [agentId, ep] : agents_) {
         (void)agentId;
         if (ep && ep->hasActiveWork()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool HostEndpoint::hasRunningSessions() const {
+    for (const auto& [agentId, ep] : agents_) {
+        (void)agentId;
+        if (ep && ep->hasRunningSessions()) {
             return true;
         }
     }

@@ -509,6 +509,9 @@ public:
     /// 还有会话在跑轮次或有排队输入 (一次性运行收尾前等它们跑完)
     bool hasActiveWork() const;
 
+    /// 还有会话运行时的驱动循环没退出 (停止后等循环结束再释放)
+    bool hasRunningSessions() const;
+
     // ----- agent 级请求 (地址 agentId) -----
 
     void handleListSessions(
@@ -819,8 +822,14 @@ public:
     /// 停止全部会话运行时 (运行壳关闭时)
     void shutdownSessions();
 
+    /// 停止一个会话运行时 (运行壳关闭时: 只停本壳的会话, 不碰同容器的其它根)
+    void shutdownSession(const std::string& agentId, const std::string& sessionId);
+
     /// 还有会话在跑轮次或有排队输入 (一次性运行收尾前等它们跑完)
     bool hasActiveWork() const;
+
+    /// 还有会话运行时的驱动循环没退出 (停止后等循环结束再释放)
+    bool hasRunningSessions() const;
 
     /// 测试辅助: 取某个根的某个会话运行时 (没有则空)
     std::shared_ptr<SessionRuntime>
