@@ -103,13 +103,12 @@ struct HubFixture {
         }
     }
 
-    /// 测试用: 按 spec.groupKey 选会话生成投递目标, 再登记等待
+    /// 测试用: 以夹具会话为目标登记等待 (spec.groupKey 为空时由目标填 `session:<sessionId>`)
     std::expected<agentxx::events::EventWait, std::string>
         watch(agentxx::events::EventWaitSpec spec) {
-        auto key = spec.groupKey.empty() ? sessionId : spec.groupKey;
         return hub->watch(
             std::move(spec),
-            agentxx::events::makeSessionEventTarget(ctx, std::move(key))
+            agentxx::events::makeSessionEventTarget(ctx, sessionId)
         );
     }
 };
@@ -144,9 +143,14 @@ asio::awaitable<std::shared_ptr<HubFixture>> makeFixture(EventHub::Config cfg = 
 /// 直接向指定会话投递一条 (与事件中心等待投递走同一个目标回调; 不经等待)
 agentxx::events::EventDeliveryOutcome deliverToSession(
     const std::shared_ptr<HubFixture>&    fx,
-    const agentxx::events::EventDelivery& d
+    const agentxx::events::EventDelivery& d,
+    std::string_view                      sessionId = {}
 ) {
-    return agentxx::events::makeSessionEventTarget(fx->ctx, d.groupKey).deliver(d);
+    return agentxx::events::makeSessionEventTarget(
+               fx->ctx,
+               sessionId.empty() ? fx->sessionId : std::string{sessionId}
+    )
+        .deliver(d);
 }
 
 asio::awaitable<void> sleepMs(int64_t ms) {
@@ -343,7 +347,6 @@ asio::awaitable<void> test_hub_replay() {
     EventWaitSpec spec;
     spec.event         = ev("chat.msg");
     spec.mode          = "first";
-    spec.groupKey = fx->sessionId;
     auto wait          = fx->watch(spec);
     XX_TEST_EXPECT_TRUE(wait.has_value());
     XX_TEST_EXPECT_TRUE(wait->state == WaitState::Satisfied);
@@ -482,7 +485,6 @@ asio::awaitable<void> test_hub_long_content_passthrough() {
     EventWaitSpec spec;
     spec.event         = ev("big.done");
     spec.mode          = "first";
-    spec.groupKey = fx->sessionId;
     auto watched       = fx->watch(spec);
     XX_TEST_EXPECT_TRUE(watched.has_value());
     auto inputs = takeEventInputs(fx->session);
@@ -510,7 +512,6 @@ asio::awaitable<void> test_hub_mode_each() {
     EventWaitSpec spec;
     spec.event         = ev("chat.stream");
     spec.mode          = "each";
-    spec.groupKey = fx->sessionId;
     auto wait          = fx->watch(spec);
     XX_TEST_EXPECT_TRUE(wait.has_value());
     XX_TEST_EXPECT_TRUE(wait->state == WaitState::Armed);
@@ -547,7 +548,6 @@ asio::awaitable<void> test_hub_mode_all() {
     EventWaitSpec spec;
     spec.event         = ev("batch.done");
     spec.mode          = "all";
-    spec.groupKey = fx->sessionId;
     spec.maxItems      = 4;
     auto wait          = fx->watch(spec);
     XX_TEST_EXPECT_TRUE(wait->state == WaitState::Armed);
@@ -596,7 +596,6 @@ asio::awaitable<void> test_hub_watch_ended_event() {
     EventWaitSpec spec;
     spec.event         = ev("empty.stream");
     spec.mode          = "first";
-    spec.groupKey = fx->sessionId;
     spec.replay        = false;
     auto wait          = fx->watch(spec);
     XX_TEST_EXPECT_TRUE(wait->state == WaitState::Satisfied);
@@ -645,13 +644,11 @@ asio::awaitable<void> test_hub_budgets() {
 
     EventWaitSpec spec;
     spec.event         = ev("one.event");
-    spec.groupKey = fx->sessionId;
     spec.delivery      = "none";
     XX_TEST_EXPECT_TRUE(fx->watch(spec).has_value());
-    // maxWaits=2: 本会话 1 条 + s2 1 条 已达上限
-    auto secondSessionSpec          = spec;
-    secondSessionSpec.groupKey = "s2";
-    XX_TEST_EXPECT_TRUE(fx->watch(secondSessionSpec).has_value());
+    // maxWaits=2: 两条等待已达上限
+    auto secondWaitSpec             = spec;
+    XX_TEST_EXPECT_TRUE(fx->watch(secondWaitSpec).has_value());
     auto third = fx->watch(spec);
     XX_TEST_EXPECT_FALSE(third.has_value());
     XX_TEST_EXPECT_TRUE(contains(third.error(), "too many waits"));
@@ -666,7 +663,6 @@ asio::awaitable<void> test_hub_cancel_and_close() {
 
     EventWaitSpec spec;
     spec.event         = ev("cancel.me");
-    spec.groupKey = fx->sessionId;
     spec.delivery      = "none";
 
     auto w1 = fx->watch(spec);
@@ -677,7 +673,9 @@ asio::awaitable<void> test_hub_cancel_and_close() {
     XX_TEST_EXPECT_TRUE(hub.queryWait(w1->waitId)->state == WaitState::Canceled);
     // 已终态再取消: false
     XX_TEST_EXPECT_FALSE(hub.cancelWait(w1->waitId));
-    XX_TEST_EXPECT_TRUE(hub.cancelWaitsOfGroup(fx->sessionId, "test") == 1);
+    XX_TEST_EXPECT_TRUE(
+        hub.cancelWaitsOfGroup(agentxx::events::sessionGroupKey(fx->sessionId), "test") == 1
+    );
     XX_TEST_EXPECT_TRUE(hub.queryWait(w2->waitId)->state == WaitState::Canceled);
 
     auto w3 = fx->watch(spec);
@@ -700,7 +698,7 @@ asio::awaitable<void> test_hub_delivery_table() {
     // 空闲 + 有驱动端 + next-step → 提升为新一轮输入
     fx->sink->busy = false;
     EventDelivery idle;
-    idle.groupKey = fx->sessionId;
+    idle.groupKey = agentxx::events::sessionGroupKey(fx->sessionId);
     idle.text      = "[Event] x\n[Info]\nmode: first\nstatus: value\n[Content]\n1";
     idle.source    = "event:x";
     idle.delivery  = "next-step";
@@ -737,9 +735,9 @@ asio::awaitable<void> test_hub_delivery_table() {
 
     // 无会话 → 丢弃 (不新建会话)
     auto missing      = idle;
-    missing.groupKey = "no-such-session";
+    missing.groupKey = agentxx::events::sessionGroupKey("no-such-session");
     {
-        const auto out = deliverToSession(fx, missing);
+        const auto out = deliverToSession(fx, missing, "no-such-session");
         XX_TEST_EXPECT_TRUE(out.result == DeliverResult::Dropped);
         XX_TEST_EXPECT_TRUE(out.reason == "no-session");
     }
@@ -772,7 +770,7 @@ asio::awaitable<void> test_hub_backlog_limit() {
     fx->sink->busy                = true;
 
     EventDelivery delivery;
-    delivery.groupKey = fx->sessionId;
+    delivery.groupKey = agentxx::events::sessionGroupKey(fx->sessionId);
     delivery.text      = "[Event] flood\n[Info]\nmode: each\nstatus: value\n[Content]\n1";
     delivery.source    = "event:flood";
     delivery.delivery  = "next-step";
@@ -819,7 +817,6 @@ asio::awaitable<void> test_hub_await_once() {
     EventWaitSpec spec;
     spec.event         = ev("await.me");
     spec.mode          = "first";
-    spec.groupKey = fx->sessionId;
     spec.timeout       = std::chrono::milliseconds{2000};
     auto wait          = co_await hub.awaitOnce(spec, nullptr);
     XX_TEST_EXPECT_TRUE(wait.state == WaitState::Satisfied);
@@ -833,7 +830,6 @@ asio::awaitable<void> test_hub_await_once() {
     // 超时
     EventWaitSpec timeoutSpec;
     timeoutSpec.event         = ev("never.arrives");
-    timeoutSpec.groupKey = fx->sessionId;
     timeoutSpec.timeout       = std::chrono::milliseconds{120};
     const auto begin          = std::chrono::steady_clock::now();
     auto       timedOut       = co_await hub.awaitOnce(timeoutSpec, nullptr);
@@ -858,7 +854,6 @@ asio::awaitable<void> test_hub_await_once() {
     );
     EventWaitSpec cancelSpec;
     cancelSpec.event         = ev("cancel.me.out");
-    cancelSpec.groupKey = fx->sessionId;
     cancelSpec.timeout       = std::chrono::milliseconds{5000};
     bool Canceled            = false;
     try {
@@ -882,7 +877,6 @@ asio::awaitable<void> test_hub_timer_source() {
     // 定时源事件名: `agentxx.agent.event.timer.<名字>`
     spec.event         = ev("timer.tick");
     spec.mode          = "each";
-    spec.groupKey = fx->sessionId;
     auto wait          = fx->watch(spec);
     XX_TEST_EXPECT_TRUE(wait.has_value());
 
@@ -948,10 +942,14 @@ asio::awaitable<void> test_hub_queries() {
     EventWaitSpec waitSpec;
     waitSpec.event         = ev("q.event");
     waitSpec.mode          = "all";
-    waitSpec.groupKey = fx->sessionId;
     waitSpec.replay        = false;
     auto wait              = fx->watch(waitSpec);
     XX_TEST_EXPECT_TRUE(wait->state == WaitState::Armed);
+    // 等待规格未给 groupKey 时由目标自动填: 主程序约定 `session:<sessionId>`
+    XX_TEST_EXPECT_EQ(
+        wait->spec.groupKey,
+        agentxx::events::sessionGroupKey(fx->sessionId)
+    );
 
     {
         auto events = hub.listEventsJson();
@@ -961,11 +959,15 @@ asio::awaitable<void> test_hub_queries() {
         XX_TEST_EXPECT_TRUE(events["events"][0]["description"].get<std::string>() == "for queries");
     }
     {
-        auto waits = hub.listWaitsJson(fx->sessionId);
+        auto waits = hub.listWaitsJson(agentxx::events::sessionGroupKey(fx->sessionId));
         XX_TEST_EXPECT_TRUE(waits["count"].get<int>() == 1);
         XX_TEST_EXPECT_TRUE(waits["waits"][0]["event"].get<std::string>() == ev("q.event"));
         XX_TEST_EXPECT_TRUE(waits["waits"][0]["state"].get<std::string>() == "armed");
-        XX_TEST_EXPECT_TRUE(hub.listWaitsJson("other-session")["count"].get<int>() == 0);
+        XX_TEST_EXPECT_TRUE(
+            hub.listWaitsJson(agentxx::events::sessionGroupKey("other-session"))["count"]
+                .get<int>()
+            == 0
+        );
     }
     {
         auto stats = hub.statsJson();
@@ -1108,7 +1110,6 @@ asio::awaitable<void> test_hub_bus_bridge() {
         .event         = "plugin.demo.chat.ping",
         .mode          = "each",
         .delivery      = "next-step",
-        .groupKey = fx->sessionId,
         .replay        = false,
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());
@@ -1147,7 +1148,6 @@ asio::awaitable<void> test_hub_async_result_passthrough() {
             .event         = asyncDone,
             .mode          = "first",
             .delivery      = "next-step",
-            .groupKey = fx->sessionId,
             .match         = Json{{"asyncId", "async-1"}},
         });
         XX_TEST_EXPECT_TRUE(watched.has_value());
@@ -1170,7 +1170,6 @@ asio::awaitable<void> test_hub_async_result_passthrough() {
             .event         = asyncDone,
             .mode          = "first",
             .delivery      = "next-step",
-            .groupKey = fx->sessionId,
             .match         = Json{{"asyncId", "async-2"}},
         });
         XX_TEST_EXPECT_TRUE(watched.has_value());
@@ -1201,7 +1200,6 @@ asio::awaitable<void> test_hub_async_result_unpauses_idle_session() {
                                       .event         = ev("build.done"),
                                       .mode          = "first",
                                       .delivery      = "next-step",
-                                      .groupKey = fx->sessionId,
                                   })
                             .has_value());
     XX_TEST_EXPECT_TRUE(hub.publishValue(
@@ -1223,7 +1221,6 @@ asio::awaitable<void> test_hub_async_result_unpauses_idle_session() {
                                       .event         = asyncDone,
                                       .mode          = "first",
                                       .delivery      = "next-step",
-                                      .groupKey = fx->sessionId,
                                   })
                             .has_value());
     Json value       = Json::object();
@@ -1263,7 +1260,7 @@ asio::awaitable<void> test_hub_shared_hub_callbacks() {
             .event    = eventName,
             .mode     = "first",
             .delivery = "next-step",
-            .groupKey = "root-a",
+            .groupKey = "plugin:demo:root-a",
             .owner    = "test",
         },
         agentxx::events::makeSessionEventTarget(fx->ctx, fx->sessionId)
@@ -1273,17 +1270,17 @@ asio::awaitable<void> test_hub_shared_hub_callbacks() {
             .event    = eventName,
             .mode     = "first",
             .delivery = "next-step",
-            .groupKey = "root-b",
+            .groupKey = "plugin:demo:root-b",
             .owner    = "test",
         },
         agentxx::events::makeSessionEventTarget(ctx2, "s2")
     );
     XX_TEST_EXPECT_TRUE(w1.has_value() && w2.has_value());
-    XX_TEST_EXPECT_EQ(hub.listWaits("root-a").size(), size_t{1});
-    XX_TEST_EXPECT_EQ(hub.listWaits("root-b").size(), size_t{1});
+    XX_TEST_EXPECT_EQ(hub.listWaits("plugin:demo:root-a").size(), size_t{1});
+    XX_TEST_EXPECT_EQ(hub.listWaits("plugin:demo:root-b").size(), size_t{1});
     XX_TEST_EXPECT_EQ(hub.listWaits().size(), size_t{2});
-    if (w1.has_value() && !hub.listWaits("root-a").empty()) {
-        XX_TEST_EXPECT_EQ(hub.listWaits("root-a").front().waitId, w1->waitId);
+    if (w1.has_value() && !hub.listWaits("plugin:demo:root-a").empty()) {
+        XX_TEST_EXPECT_EQ(hub.listWaits("plugin:demo:root-a").front().waitId, w1->waitId);
     }
 
     // 一次发布同时满足两边: 回调把值投给各自的会话, hub 按回调返回记统计
@@ -1309,7 +1306,7 @@ asio::awaitable<void> test_hub_shared_hub_callbacks() {
         EventWaitSpec{
             .event    = cancelEvent,
             .delivery = "none",
-            .groupKey = "root-a",
+            .groupKey = "plugin:demo:root-a",
         },
         agentxx::events::makeSessionEventTarget(fx->ctx, fx->sessionId)
     );
@@ -1317,19 +1314,19 @@ asio::awaitable<void> test_hub_shared_hub_callbacks() {
         EventWaitSpec{
             .event    = cancelEvent,
             .delivery = "none",
-            .groupKey = "root-b",
+            .groupKey = "plugin:demo:root-b",
         },
         agentxx::events::makeSessionEventTarget(ctx2, "s2")
     );
     XX_TEST_EXPECT_TRUE(c1.has_value() && c2.has_value());
-    XX_TEST_EXPECT_EQ(hub.cancelWaitsOfGroup("root-a", "test"), size_t{1});
+    XX_TEST_EXPECT_EQ(hub.cancelWaitsOfGroup("plugin:demo:root-a", "test"), size_t{1});
     if (c1.has_value()) {
         XX_TEST_EXPECT_TRUE(hub.queryWait(c1->waitId)->state == WaitState::Canceled);
     }
     if (c2.has_value()) {
         XX_TEST_EXPECT_TRUE(hub.queryWait(c2->waitId)->state == WaitState::Armed);
     }
-    XX_TEST_EXPECT_EQ(hub.cancelWaitsOfGroup("root-b", "test"), size_t{1});
+    XX_TEST_EXPECT_EQ(hub.cancelWaitsOfGroup("plugin:demo:root-b", "test"), size_t{1});
 
     // 等待超时: 目标回调的 onWaitTimeout 记到对应上下文的指标
     fx->ctx->metrics->reset();
@@ -1337,7 +1334,7 @@ asio::awaitable<void> test_hub_shared_hub_callbacks() {
         EventWaitSpec{
             .event           = ev("shared.timeout"),
             .delivery        = "none",
-            .groupKey        = "root-a",
+            .groupKey        = "plugin:demo:root-a",
             .timeout         = std::chrono::milliseconds{1},
             .notifyOnTimeout = false,
         },

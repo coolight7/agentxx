@@ -342,7 +342,6 @@ asio::awaitable<void> test_async_result_wakes_session() {
         .event         = std::string{kAsyncDone},
         .mode          = "first",
         .delivery      = "next-step",
-        .groupKey = fx->sessionId,
         .owner         = "test",
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());
@@ -400,7 +399,6 @@ asio::awaitable<void> test_async_tool_result_text() {
          .event         = std::string{kAsyncDone},
          .mode          = "first",
          .delivery      = "next-step",
-         .groupKey = fx->sessionId,
          .owner         = "test",
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());
@@ -622,7 +620,6 @@ asio::awaitable<void> test_subagent_emit_reaches_parent_watch() {
         .event    = eventName,
         .mode     = "first",
         .delivery = "next-step",
-        .groupKey = fx->sessionId,
         .owner    = "test",
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());

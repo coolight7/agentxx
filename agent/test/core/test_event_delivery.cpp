@@ -301,7 +301,6 @@ asio::awaitable<void> test_delivery_idle_starts_turn() {
         .event         = evName("chat.message"),
         .mode          = "first",
         .delivery      = "next-step",
-        .groupKey = fx->sessionId,
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());
     XX_TEST_EXPECT_TRUE(watched->state == agentxx::events::WaitState::Armed);
@@ -355,7 +354,6 @@ asio::awaitable<void> test_delivery_busy_steps() {
         .event         = evName("build.done"),
         .mode          = "first",
         .delivery      = "next-step",
-        .groupKey = fx->sessionId,
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());
     std::string err;
@@ -386,7 +384,6 @@ asio::awaitable<void> test_delivery_busy_inject() {
         .event         = evName("notice.item"),
         .mode          = "first",
         .delivery      = "inject",
-        .groupKey = fx->sessionId,
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());
     std::string err;
@@ -409,7 +406,6 @@ asio::awaitable<void> test_delivery_no_driver() {
         .event         = evName("orphan.event"),
         .mode          = "first",
         .delivery      = "next-step",
-        .groupKey = fx->sessionId,
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());
     std::string err;
@@ -480,7 +476,6 @@ asio::awaitable<void> test_delivery_after_stop() {
         .event         = evName("after.stop"),
         .mode          = "first",
         .delivery      = "next-step",
-        .groupKey = fx->sessionId,
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());
     std::string err;
@@ -497,7 +492,6 @@ asio::awaitable<void> test_delivery_close_all() {
         .event         = evName("closing.event"),
         .mode          = "first",
         .delivery      = "next-step",
-        .groupKey = fx->sessionId,
     });
     XX_TEST_EXPECT_TRUE(watched.has_value());
 
@@ -545,7 +539,6 @@ asio::awaitable<void> test_delivery_async_result_resumes_paused_queue() {
                        .event         = asyncDone,
                        .mode          = "first",
                        .delivery      = "next-step",
-                       .groupKey = fx->sessionId,
                        .match         = Json{{"asyncId", "async-9"}},
                    })
             .has_value()

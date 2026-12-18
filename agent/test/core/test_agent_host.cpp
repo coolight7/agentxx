@@ -5,6 +5,7 @@
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/context.h"
+#include "agentxx/agent/session_event_target.h"
 #include "agentxx/agent/io/agent_io.h"
 #include "agentxx/agent/io/view_replica.h"
 #include "agentxx/agent/session_store.h"
@@ -2333,6 +2334,122 @@ asio::awaitable<void> test_host_root_event_hub_isolation() {
     co_return;
 }
 
+/// 验证: 借用共享事件中心的 agent 关停时按约定分组取消自己的等待
+/// - 主程序约定 groupKey = `session:<sessionId>`，目标创建时自动填；watch 未指定则采用
+/// - 关停借用者只取消自己会话分组的等待，不动根（hub 所有者）的等待，也不关闭共享 hub
+asio::awaitable<void> test_host_borrowed_hub_cancels_session_waits() {
+    auto sim     = startDaSimServer();
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(sim.port);
+    g_da_sim_response_content = "ok";
+    g_da_sim_tool_calls       = utilxx_base::Json::array();
+    g_da_sim_delay_ms         = 0;
+
+    auto io   = std::make_shared<asio::io_context>();
+    auto host = agentxx::agent::AgentHost::create({.ioCtx = io});
+
+    std::atomic<bool> finished{false};
+    std::string       childGroup;
+    std::string       rootGroup;
+    std::string       childWaitId;
+    std::string       rootWaitId;
+    bool              childBorrowed = false;
+    bool              rootOwned     = false;
+    bool              childCanceled = false;
+    bool              rootArmed     = false;
+    bool              hubAlive      = false;
+
+    asio::co_spawn(
+        *io,
+        keepAliveRun([&]() -> asio::awaitable<void> {
+            auto cfg1 = makeSimConfig(baseUrl);
+            cfg1->pluginMountPolicy = agentxx::agent::PluginMountPolicy::None;
+            auto root = host->createAgent(cfg1);
+            root->getContext()->agentId = "root";
+            co_await root->init();
+            host->attachRoot(root);
+
+            auto hub = root->getContext()->eventHub;
+            rootOwned = root->getContext()->eventHubOwned;
+
+            auto cfg2 = makeSimConfig(baseUrl);
+            cfg2->pluginMountPolicy = agentxx::agent::PluginMountPolicy::None;
+            auto child = host->createAgent(cfg2);
+            child->getContext()->agentId      = "child";
+            child->getContext()->eventHub     = hub; // spawnOneTask 注入父/根 hub 的同一位置
+            co_await child->init();
+            childBorrowed = !child->getContext()->eventHubOwned;
+
+            child->getContext()->getSession("child-s1");
+            root->getContext()->getSession("root-s1");
+
+            auto childTarget = agentxx::events::makeSessionEventTarget(
+                child->getContext(),
+                "child-s1"
+            );
+            auto rootTarget = agentxx::events::makeSessionEventTarget(
+                root->getContext(),
+                "root-s1"
+            );
+            childGroup = childTarget.groupKey;
+            rootGroup  = rootTarget.groupKey;
+
+            const std::string eventName = "agentxx.agent.event.borrow.wait";
+            auto childWait = hub->watch(
+                agentxx::events::EventWaitSpec{
+                    .event    = eventName,
+                    .delivery = "none",
+                    .owner    = "test",
+                },
+                std::move(childTarget)
+            );
+            auto rootWait = hub->watch(
+                agentxx::events::EventWaitSpec{
+                    .event    = eventName,
+                    .delivery = "none",
+                    .owner    = "test",
+                },
+                std::move(rootTarget)
+            );
+            if (childWait) {
+                childWaitId = childWait->waitId;
+            }
+            if (rootWait) {
+                rootWaitId = rootWait->waitId;
+            }
+
+            (void)co_await child->shutdownAsync(std::chrono::milliseconds{2000});
+            if (auto q = hub->queryWait(childWaitId); q) {
+                childCanceled = q->state == agentxx::events::WaitState::Canceled
+                                && q->closeReason == "shutdown";
+            }
+            if (auto q = hub->queryWait(rootWaitId); q) {
+                rootArmed = q->state == agentxx::events::WaitState::Armed;
+            }
+            hubAlive = !hub->closed();
+
+            if (!rootWaitId.empty()) {
+                hub->cancelWait(rootWaitId);
+            }
+            (void)co_await root->shutdownAsync(std::chrono::milliseconds{2000});
+            finished = true;
+            co_return;
+        }),
+        asio::detached
+    );
+    pumpIoUntil(io, finished);
+
+    XX_TEST_EXPECT_TRUE(rootOwned);
+    XX_TEST_EXPECT_TRUE(childBorrowed);
+    XX_TEST_EXPECT_EQ(childGroup, agentxx::events::sessionGroupKey("child-s1"));
+    XX_TEST_EXPECT_EQ(rootGroup, agentxx::events::sessionGroupKey("root-s1"));
+    XX_TEST_EXPECT_FALSE(childWaitId.empty());
+    XX_TEST_EXPECT_FALSE(rootWaitId.empty());
+    XX_TEST_EXPECT_TRUE(childCanceled);
+    XX_TEST_EXPECT_TRUE(rootArmed);
+    XX_TEST_EXPECT_TRUE(hubAlive);
+    co_return;
+}
+
 asio::awaitable<TestResult> run_agent_host_tests() {    g_host_passed = 0;
     g_host_failed = 0;
     try {
@@ -2356,6 +2473,7 @@ asio::awaitable<TestResult> run_agent_host_tests() {    g_host_passed = 0;
         co_await test_host_session_claim();
         co_await test_host_shared_model_registry();
         co_await test_host_root_event_hub_isolation();
+        co_await test_host_borrowed_hub_cancels_session_waits();
     } catch (const std::exception& e) {
         TEST_FAIL << "agent_host suite exception: " << e.what() << std::endl;
         g_host_failed++;

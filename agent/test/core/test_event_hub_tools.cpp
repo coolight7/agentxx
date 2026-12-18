@@ -103,7 +103,7 @@ std::string watchInHub(const std::shared_ptr<agentxx::events::EventHub>& hub,
     spec.event         = std::string{eventName};
     spec.mode          = std::string{mode};
     spec.delivery      = "none";
-    spec.groupKey = "s1";
+    spec.groupKey = "session:s1";
     spec.owner         = "test";
     spec.replay        = false;
     auto wait          = hub->watch(std::move(spec));
