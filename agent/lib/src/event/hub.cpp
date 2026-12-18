@@ -1106,6 +1106,10 @@ std::expected<EventWait, std::string> EventHub::watch(EventWaitSpec spec, EventT
     if (spec.delivery != "none" && !target.deliver) {
         return std::unexpected{std::string{"delivery target is empty"}};
     }
+    // 等待规格未指定分组时采用目标的分组（主程序约定 `session:<sessionId>`）
+    if (spec.groupKey.empty()) {
+        spec.groupKey = target.groupKey;
+    }
     if (waits_.size() >= cfg_.maxWaits) {
         return std::unexpected{fmt::format("too many waits (limit {})", cfg_.maxWaits)};
     }
@@ -1566,7 +1570,7 @@ size_t EventHub::sweepExpired(int64_t steadyNowMs) {
 }
 
 // ---------------------------------------------------------------------------
-// 阻塞等待 (agentxx_async_await / 插件登记等待后的取值路径)
+// 阻塞等待 (事件中心的便捷取值入口; `agentxx_async_await` 走任务表等待)
 // ---------------------------------------------------------------------------
 
 asio::awaitable<EventWait>

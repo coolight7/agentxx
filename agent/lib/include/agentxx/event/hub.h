@@ -86,7 +86,7 @@ struct EventDefineSpec {
     std::string owner;
     /// 一行说明 (`list` 与诊断展示; 插件声明时给模型看的说明也在这)
     std::string description;
-    /// 分组标签 (诊断; 不参与投递路由)
+    /// 分组标签 (诊断; 不参与投递路由; 主程序约定 `session:<sessionId>`)
     std::string groupKey;
     /// 保留多少个历史值供后注册的等待回放 (0 = 不保留; 单值事件恒为 1)
     size_t historyLimit = 8;
@@ -134,6 +134,9 @@ struct EventWaitSpec {
     /// `next-step` / `inject` / `next-turn` / `none` (仅留在 hub, 供 status 查)
     std::string delivery = "next-step";
     /// 分组标签: 查询 / 取消等待时按它过滤 (不参与投递路由; 目标由 [EventTarget] 给)
+    /// - 为空时采用 [EventTarget::groupKey]，watch 会把它补进返回的等待记录
+    /// - 主程序约定 `session:<sessionId>`（见 [sessionGroupKey]）；插件可用
+    ///   `plugin:<插件名>:<子分组>`，或沿用同一格式管理自己登记的等待
     std::string groupKey;
     /// `tool` / `plugin:<名>` / `runtime`
     std::string owner;
@@ -184,7 +187,7 @@ struct EventWait {
 
 /// 一次投递的完整描述 (先渲染文本再交给目标, 便于测试直接断言文本)
 struct EventDelivery {
-    /// 分组标签 (原 `originSession`, 诊断用; 不参与投递路由)
+    /// 分组标签 (原 `originSession`, 诊断用; 不参与投递路由; 取自等待规格或目标)
     std::string groupKey, text, source, delivery;
     std::string waitId, eventName, mode, ref;
     /// 等待的归属标记 (`tool` / `plugin:<名>` / `runtime` / 框架自己的 `async_work`)
@@ -201,10 +204,24 @@ struct EventDeliveryOutcome {
     std::string   reason;
 };
 
+/// 主程序 agent 登记事件等待的分组标签约定: `session:<sessionId>`
+/// - `makeSessionEventTarget` 自动写进 [EventTarget::groupKey]；watch 时
+///   [EventWaitSpec::groupKey] 为空则采用它
+/// - agent 关停借用共享事件中心时，按本上下文会话的该标签取消自己登记的等待
+/// - 插件可用 `plugin:<插件名>:<子分组>` 作自己的分组，或按同一格式归档和控制
+inline std::string sessionGroupKey(std::string_view sessionId) {
+    return "session:" + std::string{sessionId};
+}
+
 /// 投递目标 (登记方提供)
 /// - 事件中心只负责把值渲染成 EventDelivery 并调用它, 不知道目标是谁
 /// - 回调里只捕获弱引用: 等待可能比登记方活得久
 struct EventTarget {
+    /// 分组标签 (查询 / 取消等待时用; 不参与投递路由)
+    /// - 主程序 agent 约定 `session:<sessionId>`（`makeSessionEventTarget` 已填）
+    /// - 插件可用 `plugin:<插件名>:<子分组>`（或用 `session:<sessionId>` 追踪会话）
+    /// - watch 时 [EventWaitSpec::groupKey] 为空则采用这里；显式给了等待规格时以规格为准
+    std::string groupKey;
     /// 满足 / 流结束 / 超时提示的投递 (`delivery != "none"` 的等待必填)
     std::function<EventDeliveryOutcome(const EventDelivery&)> deliver;
     /// 等待超时 (原 `ctx->metrics->noteEventWaitTimeout`); 可空
@@ -408,6 +425,7 @@ public:
     // -------------------------------------------------------------------
 
     /// 登记等待; `target` 是投递目标回调 (`delivery == "none"` 的等待可不给)
+    /// - `spec.groupKey` 为空时用 `target.groupKey`（主程序约定 `session:<sessionId>`）
     /// - 已可满足 (回放/已结束) 时直接投递并返回 `Satisfied`
     std::expected<EventWait, std::string> watch(EventWaitSpec spec, EventTarget target = {});
 

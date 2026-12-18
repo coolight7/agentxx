@@ -2240,8 +2240,24 @@ asio::awaitable<bool> BaseAgent::shutdownAsync(std::chrono::milliseconds timeout
             XX_LOGI("shutdown stage 1/4: cancel {} async work(s)", Canceled);
         }
     }
-    if (agentContext->eventHub && agentContext->eventHubOwned) {
-        agentContext->eventHub->closeAll("shutdown");
+    if (agentContext->eventHub) {
+        if (agentContext->eventHubOwned) {
+            agentContext->eventHub->closeAll("shutdown");
+        } else if (agentContext->sessions) {
+            // 借用父/根的事件中心: 只取消本上下文各会话分组的等待
+            // (主程序约定 groupKey = session:<sessionId>, 见 EventTarget::groupKey)
+            size_t canceled = 0;
+            for (const auto& [sessionId, session] : agentContext->sessions->all()) {
+                (void)session;
+                canceled += agentContext->eventHub->cancelWaitsOfGroup(
+                    agentxx::events::sessionGroupKey(sessionId),
+                    "shutdown"
+                );
+            }
+            if (canceled > 0) {
+                XX_LOGI("shutdown stage 1/4: cancel {} event wait(s) in shared hub", canceled);
+            }
+        }
     }
     XX_LOGI("shutdown stage 1/4: stop accepting new input");
 

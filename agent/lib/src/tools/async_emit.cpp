@@ -184,7 +184,7 @@ asio::awaitable<agentxx::util::ToolResult>
         spec.name              = eventName;
         spec.kind              = EventKind::Stream;
         spec.owner             = std::string{kModelOwner};
-        spec.groupKey          = sessionId;
+        spec.groupKey          = agentxx::events::sessionGroupKey(sessionId);
         spec.description       = arguments.value("label", std::string{});
         spec.publishMask       = mask;
         std::string defineErr;

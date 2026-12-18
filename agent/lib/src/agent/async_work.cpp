@@ -1231,7 +1231,7 @@ void AsyncWorkManager::finishEntry(
         const std::vector<utilxx_base::Json> values{value};
         const auto contentText = creator->eventHub->contentText(evName, values);
         agentxx::events::EventDelivery delivery;
-        delivery.groupKey      = sessionId;
+        delivery.groupKey      = agentxx::events::sessionGroupKey(sessionId);
         delivery.text          = agentxx::events::renderEventText(synthetic, "value", contentText);
         delivery.source        = std::string{agentxx::agent::kInputSourceEventPrefix} + evName;
         delivery.delivery      = notifyDelivery;

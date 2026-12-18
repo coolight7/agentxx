@@ -34,6 +34,8 @@ bool isAsyncResultEvent(std::string_view eventName) {
 
 EventTarget makeSessionEventTarget(std::weak_ptr<agentxx::agent::AgentContext> ctx, std::string sessionId) {
     EventTarget target;
+    // 主程序 agent 的等待分组约定: 关停借用共享事件中心时按它取消自己会话的等待
+    target.groupKey = sessionGroupKey(sessionId);
     target.deliver = [ctx, sessionId = std::move(sessionId)](
                          const EventDelivery& d
                      ) -> EventDeliveryOutcome {
