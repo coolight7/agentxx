@@ -349,6 +349,8 @@ void SessionRuntime::sendFocusState(
                 replaySync = buildIncrementalSync({}, focus.afterViewSeq);
             }
         } else if (store) {
+            // 增量补拉前先刷展示历史: 刚定稿 (还在节流窗口) 的行不能丢
+            sess->flushViewMessages();
             auto rows = store->loadViewMessagesAfter(sessionId_, focus.afterViewSeq);
             if (!rows.empty()) {
                 if (rows.size() <= kIncrementalReplayMaxMessages) {
@@ -1926,6 +1928,8 @@ void SessionRuntime::startGraceTimer() {
         if (self->turnActive_.load(std::memory_order_acquire)) {
             self->setQueueState(SessionQueueState::Paused, "grace period expired");
             self->onCancel("grace_period_expired");
+            // 宽限期满: 挂起的中断询问一并结束 (否则调用方要等到自己超时)
+            self->failAllPending();
         }
     });
 }
