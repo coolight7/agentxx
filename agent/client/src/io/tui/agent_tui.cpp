@@ -556,13 +556,17 @@ void TUIClientAgentIO::start() {
         // 会话改名回调: 弹窗内确认改名后发送 WireRenameSession, 结果经
         // onSessionRenameResult 写回列表标题/提示
         ctx_.renameSession = [this](std::string sessionId, std::string title) {
-            requestRenameSession(std::move(sessionId), std::move(title));
+            const uint64_t reqId = requestRenameSession(sessionId, title);
+            notePendingReply(
+                reqId,
+                PendingReply{PendingReplyKind::RenameSession, sessionId, title}
+            );
         };
         ctx_.requestServerListDir
             = [this](
-                  std::string                                                   path,
-                  std::vector<std::string>                                      allowedExtensions,
-                  std::function<void(const agentxx::agent::WireListDirResult&)> callback
+                  std::string                                      path,
+                  std::vector<std::string>                         allowedExtensions,
+                  std::function<void(const ServerListDirResult&)> callback
               ) {
                   requestServerListDir(
                       std::move(path),
@@ -702,14 +706,14 @@ void TUIClientAgentIO::start() {
             auto overlay = std::make_shared<PendingInputsOverlay>(ctx_);
             overlay->onClear([this] {
                 if (transport_) {
-                    sendToPeer(agentxx::agent::WireClearMessageQueue{currentSessionId()});
+                    sendSessionRequest(agentxx::agent::WireClearMessageQueue{});
                 }
             });
             overlay->onDeleteItem([this](std::string itemId) {
                 if (transport_) {
-                    sendToPeer(
-                        agentxx::agent::WireRemoveQueueItem{currentSessionId(), std::move(itemId)}
-                    );
+                    agentxx::agent::WireRemoveQueueItem remove;
+                    remove.itemId = std::move(itemId);
+                    sendSessionRequest(std::move(remove));
                 }
             });
             overlay->onClose([this] {
@@ -721,7 +725,7 @@ void TUIClientAgentIO::start() {
         // 待发队列 [立即发送] → 中断当前轮次并让队列下一条立即执行
         inputCfg.onRunNextPending = [this] {
             if (transport_) {
-                sendToPeer(agentxx::agent::WireInterruptAndRunNext{currentSessionId()});
+                sendSessionRequest(agentxx::agent::WireInterruptAndRunNext{});
             }
             postRedraw();
         };
@@ -1134,6 +1138,15 @@ void TUIClientAgentIO::onServerReady() {
         // 启动完成: 清空进行中的启动步骤 (banner 切换到"启动完成 + 按键提示")
         st.startupProgress.clear();
     }
+    // 拉取启动信息 (MCP/Skill/Memory/插件清单): 服务端 init 完成之后才会齐全,
+    // 所以在这里请求一次 (应答经 onReply 按 reqId 配对)
+    if (transport_ && !componentsRequested_.exchange(true, std::memory_order_acq_rel)) {
+        const uint64_t reqId = requestAppendComponentInfo(currentSessionId());
+        notePendingReply(
+            reqId,
+            PendingReply{PendingReplyKind::AppendComponents, currentSessionId()}
+        );
+    }
     postRedraw();
     // 通知事件接收器: 服务端就绪 (基类默认实现)
     agentxx::agent::AgentIOBase::onServerReady();
@@ -1195,9 +1208,8 @@ void TUIClientAgentIO::openModelSelector() {
         postRedraw();
         return;
     }
-    if (transport_) {
-        sendToPeer(agentxx::agent::WireGetModel{currentSessionId()});
-    }
+    // 模型清单与当前模型由服务端在关注会话时推送 (model_list / model_info),
+    // 不需要客户端再单独请求
     // 弹窗自身会把选中项对齐到当前使用中的模型 (首次渲染时按 cachedModelName)
     auto overlay = std::make_shared<ModelSelectorOverlay>(ctx_);
     // 刚提交过新增模型时: 该模型已出现在列表里就选中它 (应答先到时
@@ -1208,12 +1220,12 @@ void TUIClientAgentIO::openModelSelector() {
         openModelConfigForm();
     });
     // 确认选择: 记录为待应用选择 (setPendingModel), 同时立即向服务端发送
-    // WireSelectModel 同步当前会话的模型设定。
+    // select_model 同步当前会话的模型设定。
     // 状态栏显示已由弹窗确认时更新 cachedModelName
     overlay->onConfirm([this](std::string model) {
         setPendingModel(model);
         if (transport_) {
-            sendToPeer(agentxx::agent::WireSelectModel{currentSessionId(), std::move(model)});
+            (void)requestSelectModel(currentSessionId(), std::move(model));
         }
     });
     overlay->onClose([this] {
@@ -1232,8 +1244,8 @@ void TUIClientAgentIO::openModelConfigForm() {
     }
     auto overlay = std::make_shared<ModelConfigOverlay>(ctx_);
     // 提交: 与 agent 侧同一套校验规则 (重名/类型/地址/数值范围) 先在本端拦一遍,
-    // 通过后发 WireAddModel —— 由 agent 侧写入到 {data_dir}/agentxx-config.yaml、
-    // 注册到模型列表并让当前会话立即切换使用; 结果经 WireAddModelResult 回来
+    // 通过后发 model_add —— 由 agent 侧写入到 {data_dir}/agentxx-config.yaml、
+    // 注册到模型列表并让当前会话立即切换使用; 结果经 reply 回来
     overlay->onSubmit([this](const agentxx::agent::ModelConfig& mc) -> std::string {
         if (!transport_) {
             return std::string{tr("model.form.errSend")};
@@ -1249,7 +1261,13 @@ void TUIClientAgentIO::openModelConfigForm() {
             return check.error();
         }
         pendingNewModel_ = mc.name;
-        sendToPeer(agentxx::agent::io::addModelOfConfig(currentSessionId(), mc));
+        auto add        = agentxx::agent::io::modelAddOfConfig(agentId(), currentSessionId(), mc);
+        add.reqId       = nextReqId();
+        notePendingReply(
+            add.reqId,
+            PendingReply{PendingReplyKind::AddModel, currentSessionId(), {}, mc.name}
+        );
+        sendToPeer(std::move(add));
         return {};
     });
     // 关闭 (保存成功或取消) 后回到模型选择弹窗: 重开在下一帧执行, 不在当前
@@ -1360,7 +1378,7 @@ void TUIClientAgentIO::openLogsMenu() {
     menu->onLlmContext([this] {
         modal_->popModal();
         if (transport_) {
-            sendToPeer(agentxx::agent::WireGetContext{currentSessionId()});
+            sendSessionRequest(agentxx::agent::WireGetContext{});
         }
         if (modal_ && !modal_->hasModal()) {
             auto overlay = std::make_shared<ContextOverlay>(ctx_);
@@ -1386,7 +1404,7 @@ void TUIClientAgentIO::openLogsMenu() {
 
         modal_->popModal();
         if (transport_) {
-            sendToPeer(agentxx::agent::WireCompactContext{currentSessionId()});
+            sendSessionRequest(agentxx::agent::WireCompactContext{});
         }
     });
     menu->onClearLogs([this] {
@@ -1868,9 +1886,13 @@ void TUIClientAgentIO::openSessionSelector() {
         XX_LOGI("[tui] new session: {}", newThreadId);
         switchToSession(newThreadId);
     });
-    // 会话改名: 发 WireRenameSession, 结果经 onSessionRenameResult 写回
+    // 会话改名: 发 rename_session, 结果经 onSessionRenameResult 写回
     overlay->onRename([this](std::string sessionId, std::string title) {
-        requestRenameSession(std::move(sessionId), std::move(title));
+        const uint64_t reqId = requestRenameSession(sessionId, title);
+        notePendingReply(
+            reqId,
+            PendingReply{PendingReplyKind::RenameSession, sessionId, title}
+        );
     });
     modal_->pushModal(overlay);
     postRedraw();
@@ -1915,13 +1937,14 @@ void TUIClientAgentIO::switchToSession(std::string newThreadId) {
     if (newThreadId.empty() || newThreadId == currentSessionId()) {
         return;
     }
-    XX_LOGI("[tui] switching session: {} -> {}", currentSessionId(), newThreadId);
+    const std::string oldThreadId = currentSessionId();
+    XX_LOGI("[tui] switching session: {} -> {}", oldThreadId, newThreadId);
     setCurrentSessionId(newThreadId);
     // 更新组件共享上下文: 状态栏/会话弹窗据此标记 current 会话
     ctx_.sessionId = newThreadId;
-    // 注意: TUI 不持有 Session (属于 server-io 线程), 切换后服务端回推
-    // 新会话的完整 Sync + WireModelInfo + WireContextStats (WireSwitchSession
-    // 处理路径), 客户端界面 (消息历史/模型名/上下文统计) 随之整体更新
+    // 注意: TUI 不持有 Session (属于 host 端点线程), 切换后服务端回推
+    // 新会话的尾窗同步 + 模型 + 上下文统计 (session_focus 处理路径),
+    // 客户端界面 (消息历史/模型名/上下文统计) 随之整体更新
     // 清理上一会话遗留的消息列表吸附/中断 UI 状态;
     // 消息历史由服务端回推的完整 Sync 整体替换 (onSync)
     if (messageList_) {
@@ -1950,13 +1973,17 @@ void TUIClientAgentIO::switchToSession(std::string newThreadId) {
             st.pendingModel = currentModel;
         }
     });
-    // WS 模式: 更新重连握手 sessionId 并复位增量重放状态 (新会话 delta seq 独立编号);
-    // Channel/进程内模式为 no-op
+    // 会话切换 = 取消关注旧会话 + 关注新会话 (一条连接看多个会话, 不重连);
+    // 新会话的尾窗条数与本地 TUI 首次关注时一致
     if (transport_) {
-        transport_->updateReconnectSessionId(newThreadId);
-        sendToPeer(agentxx::agent::WireSwitchSession{newThreadId});
+        (void)requestSessionUnfocus(oldThreadId);
+        (void)requestSessionFocus(
+            newThreadId,
+            static_cast<int32_t>(kHistoryPageSize),
+            TUISettings::instance().languageCode()
+        );
         if (!currentModel.empty()) {
-            sendToPeer(agentxx::agent::WireSelectModel{newThreadId, currentModel});
+            (void)requestSelectModel(newThreadId, currentModel);
         }
     }
     postRedraw();
@@ -1975,10 +2002,11 @@ void TUIClientAgentIO::switchToSession(std::string newThreadId) {
 // requestCancel / setPendingModel
 // ---------------------------------------------------------------------------
 
-void TUIClientAgentIO::requestCancel(std::string sessionId) {
-    if (transport_) {
-        sendToPeer(agentxx::agent::WireCancel{std::move(sessionId)});
+uint64_t TUIClientAgentIO::requestCancel(std::string sessionId) {
+    if (!transport_) {
+        return 0;
     }
+    return AgentIOBase::requestCancel(std::move(sessionId));
 }
 
 void TUIClientAgentIO::setPendingModel(std::string model) {
@@ -2013,22 +2041,47 @@ void TUIClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
         [this](auto&& m) {
             using T = std::decay_t<decltype(m)>;
             if constexpr (std::is_same_v<T, agentxx::agent::WireDelta>) {
+                if (!isCurrentSessionPush(m.sessionId)) {
+                    return;
+                }
                 // 通知事件接收器 (client 插件系统订阅 delta 事件)
                 emitEventSink([&](agentxx::agent::ClientEventSink& sink) {
                     sink.onDelta(m);
                 });
                 onDelta(m);
             } else if constexpr (std::is_same_v<T, agentxx::agent::WireSyncPayload>) {
+                if (!isCurrentSessionPush(m.sessionId)) {
+                    return;
+                }
                 onSync(m);
             } else if constexpr (std::is_same_v<T, agentxx::agent::WireTurnResult>) {
+                if (!isCurrentSessionPush(m.sessionId)) {
+                    return;
+                }
                 // 通知事件接收器 (client 插件系统订阅轮次结束事件)
                 emitEventSink([&](agentxx::agent::ClientEventSink& sink) {
                     sink.onTurnResult(m);
                 });
                 onTurnResult(m);
             } else if constexpr (std::is_same_v<T, agentxx::agent::WireContextStats>) {
+                if (!isCurrentSessionPush(m.sessionId)) {
+                    return;
+                }
                 onContextStats(m);
+            } else if constexpr (std::is_same_v<T, agentxx::agent::WireAsyncWorks>) {
+                if (!isCurrentSessionPush(m.sessionId)) {
+                    return;
+                }
+                onAsyncWorks(m);
+            } else if constexpr (std::is_same_v<T, agentxx::agent::WireSessionTitle>) {
+                if (!isCurrentSessionPush(m.sessionId)) {
+                    return;
+                }
+                onSessionTitle(m);
             } else if constexpr (std::is_same_v<T, agentxx::agent::WireInterruptRequest>) {
+                if (!isCurrentSessionPush(m.sessionId)) {
+                    return;
+                }
                 auto self = shared_from_this();
                 asio::co_spawn(
                     ex_,
@@ -2036,17 +2089,27 @@ void TUIClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
                         // 记录 wire id 供 handleInterrupt 使用 (同线程顺序执行);
                         // 过期通知 (WireInterruptExpired) 按该 id 匹配并终止等待
                         self->interruptWireId_ = req.id;
+                        const std::string agentId = self->agentId();
                         auto result            = co_await self->handleInterrupt(
                             req.sessionId,
                             req.node,
                             req.value,
                             req.argJson
                         );
-                        self->sendToPeer(agentxx::agent::WireInterruptResponse{req.id, result});
+                        self->sendToPeer(agentxx::agent::WireInterruptResponse{
+                            .agentId   = agentId,
+                            .sessionId = req.sessionId,
+                            .id        = req.id,
+                            .result    = std::move(result),
+                            .reqId     = self->nextReqId(),
+                        });
                     },
                     asio::detached
                 );
             } else if constexpr (std::is_same_v<T, agentxx::agent::WireInterruptExpired>) {
+                if (!isCurrentSessionPush(m.sessionId)) {
+                    return;
+                }
                 // server 通知中断已过期 (超时/会话取消): 将对应未操作的中断消息
                 // 标记为过期, 并关闭结果回传通道终止 handleInterrupt 的等待
                 // (其返回已收集的结果, 不再等待用户操作)
@@ -2077,42 +2140,15 @@ void TUIClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
                     static_cast<utilxx_base::LogLevel>(m.level),
                     m.message
                 );
+            } else if constexpr (std::is_same_v<T, agentxx::agent::WireModelList>) {
+                onModelList(m);
             } else if constexpr (std::is_same_v<T, agentxx::agent::WireModelInfo>) {
-                {
-                    std::lock_guard<std::mutex> lock(sharedState_.mutex());
-                    auto&                       st = sharedState_.mutableState();
-                    if (!m.models.empty()) {
-                        st.modelNames = m.models;
-                    }
-                    if (m.changed && !m.currentModel.empty()) {
-                        // 服务端主动通告的模型变更 (其它 client-io 选了模型 / 增删了模型 /
-                        // 轮次携带模型 / 切换了会话): 采用服务端当前模型,
-                        // 丢掉本地尚未随输入发出的选择
-                        st.cachedModelName = m.currentModel;
-                        st.pendingModel.clear();
-                    } else if (!m.currentModel.empty() && st.cachedModelName.empty()) {
-                        // 仅当客户端尚未记录任何模型 (初始加载) 时才从服务端填充;
-                        // 若客户端已有选定模型 (无论是默认初始还是用户手动选择),
-                        // 不被服务端推送的模型信息覆盖 (避免弹窗打开/关闭或切换会话时自动变回默认模型)
-                        st.cachedModelName = m.currentModel;
-                    }
-                    for (const auto& cap : m.capabilities) {
-                        st.modelCapabilities[cap.name] = cap;
-                    }
-                    st.modelInfoLoaded = true;
+                if (!isCurrentSessionPush(m.sessionId)) {
+                    return;
                 }
-                // 模型信息可能带来一个当前模型（首次加载）: 推给插件
-                publishModelNameValue();
-                postRedraw();
-            } else if constexpr (std::is_same_v<T, agentxx::agent::WireAppendComponentInfo>) {
-                {
-                    std::lock_guard<std::mutex> lock(sharedState_.mutex());
-                    auto&                       st = sharedState_.mutableState();
-                    for (const auto& notif : m.notifications) {
-                        st.appendComponents.push_back(notif);
-                    }
-                }
-                postRedraw();
+                onModelInfo(m);
+            } else if constexpr (std::is_same_v<T, agentxx::agent::WirePermissionState>) {
+                onPermissionState(m);
             } else if constexpr (std::is_same_v<T, agentxx::agent::WirePluginData>) {
                 // 插件事件转发 (WirePluginData): 原样通知事件接收器 (client
                 // 插件系统订阅跨端插件数据事件)。渲染由各插件的 client 侧
@@ -2123,83 +2159,23 @@ void TUIClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
                     sink.onPluginData(m);
                 });
                 postRedraw();
-            } else if constexpr (std::is_same_v<T, agentxx::agent::WireContextMessages>) {
-                {
-                    std::lock_guard<std::mutex> lock(sharedState_.mutex());
-                    auto&                       st = sharedState_.mutableState();
-                    st.contextMessages = std::make_shared<utilxx_base::Json>(std::move(m.messages));
-                    st.showContextOverlay = true;
-                }
-                // 打开上下文弹窗: 组件树由 UI 线程独占, 须投递到 UI 线程执行
-                enqueueUiAction([this]() {
-                    if (modal_ && !modal_->hasModal()) {
-                        auto overlay = std::make_shared<ContextOverlay>(ctx_);
-                        overlay->onClose([this] {
-                            modal_->popModal();
-                        });
-                        modal_->pushModal(overlay);
-                    }
-                });
-                postRedraw();
             } else if constexpr (std::is_same_v<T, agentxx::agent::WireHelloAck>) {
                 onHelloAck(m);
-            } else if constexpr (std::is_same_v<T, agentxx::agent::WireSessionList>) {
-                // 会话选择弹窗数据源: 分页响应写回/追加到已加载会话列表
-                onSessionListPage(m);
-            } else if constexpr (std::is_same_v<T, agentxx::agent::WireRenameSessionResult>) {
-                // 会话改名结果: 成功则就地更新本地列表标题, 失败提示原因
-                onSessionRenameResult(m);
+            } else if constexpr (std::is_same_v<T, agentxx::agent::WireAgentList>) {
+                // 根清单变化: 本端只用默认根 (取 primary 的那个); 根消失时记日志,
+                // 之后的请求会收到 agent_not_found 的应答
+                onAgentList(m);
+            } else if constexpr (std::is_same_v<T, agentxx::agent::WireError>) {
+                XX_LOGW("[tui] server error: {} ({})", m.message, m.code);
             } else if constexpr (std::is_same_v<T, agentxx::agent::WireMessageQueueUpdate>) {
+                if (!isCurrentSessionPush(m.sessionId)) {
+                    return;
+                }
                 onMessageQueueUpdate(m);
-            } else if constexpr (std::is_same_v<T, agentxx::agent::WireViewMessagesPage>) {
-                // 历史分页响应: 前插到已加载窗口上方 (向上滚动加载更早历史)
-                onViewMessagesPage(m);
-            } else if constexpr (std::is_same_v<T, agentxx::agent::WireListDirResult>) {
-                std::function<void(const agentxx::agent::WireListDirResult&)> cb;
-                {
-                    std::lock_guard<std::mutex> lock(listDirMutex_);
-                    auto                        it = pendingListDirCallbacks_.find(m.reqId);
-                    if (it != pendingListDirCallbacks_.end()) {
-                        cb = std::move(it->second);
-                        pendingListDirCallbacks_.erase(it);
-                    }
-                }
-                if (cb) {
-                    enqueueUiAction([cb = std::move(cb), resp = std::move(m)]() {
-                        cb(resp);
-                    });
-                }
-            } else if constexpr (std::is_same_v<T, agentxx::agent::WirePermissionState>) {
-                // 权限状态: 查询响应 / 切换后广播 / 服务端侧状态变更广播
-                // (用户在权限询问卡片勾选"完全授权所有权限"时也会收到)
-                std::lock_guard<std::mutex> lock(sharedState_.mutex());
-                auto&                       st = sharedState_.mutableState();
-                if (st.fullAuthorized != m.fullAuth) {
-                    st.fullAuthorized = m.fullAuth;
-                    postRedraw();
-                }
-            } else if constexpr (std::is_same_v<T, agentxx::agent::WireInputAck>) {
-                // 输入受理应答: 被拒绝时明确提示, 不再从 delta 猜测
-                onInputAck(m);
-            } else if constexpr (std::is_same_v<T, agentxx::agent::WireAddModelResult>) {
-                // 新增模型配置的应答: 成功时立即使用该模型 (状态栏 + 下一条消息携带;
-                // 与 WireSelectModel 同一机制), 失败时把 agent 侧的原因提示给用户
-                if (m.ok) {
-                    setPendingModel(m.name);
-                }
-                const bool        ok   = m.ok;
-                const std::string name = m.name;
-                const std::string err  = m.error;
-                // 提示与"待选中模型"清理属 UI 线程独占状态: 投递到 UI 线程执行
-                enqueueUiAction([this, ok, name, err] {
-                    pendingNewModel_.clear();
-                    if (ok) {
-                        showToast(trf("toast.modelAdded", name));
-                    } else {
-                        showToast(trf("toast.modelAddFailed", err));
-                    }
-                });
-                postRedraw();
+            } else if constexpr (std::is_same_v<T, agentxx::agent::WireReply>) {
+                // 所有请求的应答 (按 reqId 配对): 分页 / 会话列表 / 改名 / 输入 /
+                // 模型 / 目录 / 启动信息等
+                onReply(m);
             }
         },
         std::move(msg)
@@ -2229,14 +2205,17 @@ void TUIClientAgentIO::sendUserInputLocked(
     std::string pendingModel = std::move(st.pendingModel);
     st.pendingModel.clear();
     if (transport_) {
-        sendToPeer(agentxx::agent::WireUserInput{
-            currentSessionId(),
-            text,
-            std::move(pendingModel),
-            std::move(attachments),
-            std::string{agentxx::agent::InputDelivery::NextTurn},
-            ++nextInputRequestId_
-        });
+        const std::string sessionId = currentSessionId();
+        agentxx::agent::WireUserInput msg;
+        msg.agentId     = agentId();
+        msg.sessionId   = sessionId;
+        msg.text        = text;
+        msg.model       = std::move(pendingModel);
+        msg.attachments = std::move(attachments);
+        msg.delivery    = std::string{agentxx::agent::InputDelivery::NextTurn};
+        msg.reqId       = nextReqId();
+        notePendingReply(msg.reqId, PendingReply{PendingReplyKind::UserInput, sessionId});
+        sendToPeer(std::move(msg));
     } else {
         // 无 transport (遗留直连模式): 输入经本地 channel 送达, 无法携带
         // 模型选择, 已取走的 pendingModel 直接丢弃 (该模式下不切换模型)
@@ -2384,7 +2363,10 @@ void TUIClientAgentIO::applyLocalTrimCheck() {
 // viewMessages 为 append-only, 绝对下标恒定, 前插不影响既有下标。
 // ---------------------------------------------------------------------------
 
-void TUIClientAgentIO::onViewMessagesPage(const agentxx::agent::WireViewMessagesPage& page) {
+void TUIClientAgentIO::onViewMessagesPage(
+    const std::string&                         sessionId,
+    const agentxx::agent::WireDataViewMessages& page
+) {
     size_t prependedCount = 0;
     bool   anchored       = false;
     bool   applied        = false;
@@ -2393,7 +2375,7 @@ void TUIClientAgentIO::onViewMessagesPage(const agentxx::agent::WireViewMessages
         auto&                       st = sharedState_.mutableState();
         // 页响应判定集中在窗口模型 (迟到会话/空页/不连续页/重复响应)
         const auto outcome = st.history.applyPage(
-            page.sessionId,
+            sessionId,
             page.startIndex,
             page.messages.size(),
             page.totalCount
@@ -2401,7 +2383,7 @@ void TUIClientAgentIO::onViewMessagesPage(const agentxx::agent::WireViewMessages
         if (outcome == agentxx::client::HistoryWindow::PageOutcome::StaleSession) {
             XX_LOGW(
                 "[tui] drop stale history page (session {} != {})",
-                page.sessionId,
+                sessionId,
                 currentSessionId()
             );
         } else if (outcome == agentxx::client::HistoryWindow::PageOutcome::Empty) {
@@ -2457,7 +2439,10 @@ void TUIClientAgentIO::requestOlderHistory() {
     // "跳到新加载消息的开头")。页响应处理完后恢复 (见 onViewMessagesPage),
     // 响应丢了由看门狗放开 (见 onHistoryPageTimeout)
     suspendHistoryScroll();
-    requestViewMessagesPage(currentSessionId(), beforeIndex, kHistoryPageSize);
+    const std::string sessionId = currentSessionId();
+    const uint64_t    reqId
+        = requestViewMessagesPage(sessionId, beforeIndex, kHistoryPageSize);
+    notePendingReply(reqId, PendingReply{PendingReplyKind::ViewMessagesPage, sessionId});
 }
 
 void TUIClientAgentIO::suspendHistoryScroll() {
@@ -2516,22 +2501,29 @@ void TUIClientAgentIO::onHistoryPageTimeout() {
 
 void TUIClientAgentIO::onHelloAck(const agentxx::agent::WireHelloAck& ack) {
     serverDeviceId_     = ack.deviceId;
-    serverWorkDir_      = ack.workDir;
     ctx_.serverDeviceId = serverDeviceId_;
-    ctx_.serverWorkDir  = serverWorkDir_;
+    // 默认根: 取服务端标 primary 的那个 (缺省 root); 之后的请求都带它
+    std::string primaryId;
+    for (const auto& info : ack.agents) {
+        if (info.primary) {
+            primaryId = info.agentId;
+            break;
+        }
+    }
+    if (!primaryId.empty()) {
+        setAgentId(primaryId);
+    }
     XX_LOGI(
-        "[tui] hello ack: serverDeviceId={}, isServerDifferentDevice={}",
+        "[tui] hello ack: serverDeviceId={}, agent={}, isServerDifferentDevice={}",
         serverDeviceId_,
+        agentId(),
         ctx_.isServerDifferentDevice()
     );
-    // 权限状态: 握手后主动查询一次 (Info 侧边栏授权按钮初值; 服务端多数也会
-    // 随握手主动下发, 重复无害 —— 状态消息幂等)
-    sendToPeer(agentxx::agent::WireGetPermissionState{});
 }
 
 void TUIClientAgentIO::toggleFullAuth() {
     const bool next = !(ctx_.frameState && ctx_.frameState->fullAuthorized);
-    // 乐观更新本地界面: 按钮即刻切换 (服务端应用后经 WirePermissionState
+    // 乐观更新本地界面: 按钮即刻切换 (服务端应用后经 permission_state
     // 广播真实状态, 二者一致)
     {
         std::lock_guard<std::mutex> lock(sharedState_.mutex());
@@ -2539,7 +2531,11 @@ void TUIClientAgentIO::toggleFullAuth() {
         st.fullAuthorized              = next;
     }
     if (transport_) {
-        sendToPeer(agentxx::agent::WireSetFullAuth{.fullAuth = next});
+        agentxx::agent::WirePermissionSet set;
+        set.agentId  = agentId();
+        set.fullAuth = next;
+        set.reqId    = nextReqId();
+        sendToPeer(std::move(set));
     }
     uiToast(next ? std::string{tr("toast.fullAuthOn")} : std::string{tr("toast.fullAuthOff")}, 0);
     postRedraw();
@@ -2782,16 +2778,22 @@ void TUIClientAgentIO::openUpdateNotice(std::string latestTag, std::string url) 
 }
 
 void TUIClientAgentIO::requestServerListDir(
-    std::string                                                   path,
-    std::vector<std::string>                                      allowedExtensions,
-    std::function<void(const agentxx::agent::WireListDirResult&)> callback
+    std::string                                     path,
+    std::vector<std::string>                        allowedExtensions,
+    std::function<void(const ServerListDirResult&)> callback
 ) {
-    uint64_t reqId = ++nextListDirReqId_;
+    const uint64_t reqId = nextReqId();
     if (callback) {
         std::lock_guard<std::mutex> lock(listDirMutex_);
         pendingListDirCallbacks_[reqId] = std::move(callback);
     }
+    notePendingReply(
+        reqId,
+        PendingReply{PendingReplyKind::ListDir, currentSessionId()}
+    );
     sendToPeer(agentxx::agent::WireListDir{
+        .agentId           = agentId(),
+        .sessionId         = currentSessionId(),
         .reqId             = reqId,
         .path              = std::move(path),
         .allowedExtensions = std::move(allowedExtensions),
@@ -2806,11 +2808,14 @@ void TUIClientAgentIO::requestServerListDir(
 // ctx_.requestMoreSessions 触发), 避免会话很多时一次性加载/渲染全部。
 // ---------------------------------------------------------------------------
 
-void TUIClientAgentIO::onSessionListPage(const agentxx::agent::WireSessionList& resp) {
-    // 取数失败: 服务端在回帧里带原因 (sessions 为空)。不只当空列表处理,
+void TUIClientAgentIO::onSessionListPage(
+    const agentxx::agent::WireDataSessionList& resp,
+    std::string                                error
+) {
+    // 取数失败: 应答带原因 (sessions 为空)。不只当空列表处理,
     // 否则用户会以为"一个会话都没有"
-    if (!resp.error.empty()) {
-        uiToast(trf("toast.sessionListFailed", resp.error), 2);
+    if (!error.empty()) {
+        uiToast(trf("toast.sessionListFailed", error), 2);
     }
     {
         std::lock_guard<std::mutex> lock(sharedState_.mutex());
@@ -2818,7 +2823,7 @@ void TUIClientAgentIO::onSessionListPage(const agentxx::agent::WireSessionList& 
         // 加载标志复位 (无论本页是否可用, 请求生命周期已结束)
         st.sessionListLoadingMore = false;
         // 取数失败原因 (空 = 本页可用); 首页失败时上一次的旧列表不再可信
-        st.sessionListError = resp.error;
+        st.sessionListError = error;
         // 兼容: 响应无分页元数据 (totalCount==0 && !hasMore) 时视为
         // 完整列表, 直接替换本地列表
         const bool legacyFullList = (resp.totalCount == 0 && !resp.hasMore);
@@ -2869,32 +2874,44 @@ void TUIClientAgentIO::requestNextSessionListPage() {
         beforeMs = st.sessionList.back().lastActiveMs;
         beforeId = st.sessionList.back().sessionId;
     }
-    requestSessionListPage(beforeMs, std::move(beforeId), kSessionListPageSize);
+    const uint64_t reqId = requestSessionListPage(
+        beforeMs,
+        std::move(beforeId),
+        kSessionListPageSize
+    );
+    notePendingReply(
+        reqId,
+        PendingReply{PendingReplyKind::SessionList, currentSessionId()}
+    );
 }
 
-void TUIClientAgentIO::onSessionRenameResult(const agentxx::agent::WireRenameSessionResult& resp) {
+void TUIClientAgentIO::onSessionRenameResult(
+    const std::string& sessionId,
+    const std::string& title,
+    bool               ok,
+    const std::string& error
+) {
     {
         std::lock_guard<std::mutex> lock(sharedState_.mutex());
         auto&                       st = sharedState_.mutableState();
-        if (resp.ok) {
+        if (ok) {
             // 就地更新标题: 列表项与状态栏随下一帧刷新 (无需重新请求列表)
             for (auto& s : st.sessionList) {
-                if (s.sessionId == resp.sessionId) {
-                    s.title = resp.title;
+                if (s.sessionId == sessionId) {
+                    s.title = title;
                     break;
                 }
             }
             // 改的是当前会话: 信息侧边栏顶部的标题同步更新
-            // (服务端也会回推一次统计, 这里让界面先跟随, 不依赖对端实现)
-            if (resp.sessionId == currentSessionId()) {
-                st.sessionTitle = resp.title;
+            // (服务端也会回推一次标题, 这里让界面先跟随)
+            if (sessionId == currentSessionId()) {
+                st.sessionTitle = title;
             }
         }
     }
-    if (!resp.ok) {
+    if (!ok) {
         // 失败原因来自服务端 (空标题/会话不存在/无持久化), 直接提示给用户
-        const std::string msg
-            = resp.error.empty() ? std::string{tr("session.renameFailed")} : resp.error;
+        const std::string msg = error.empty() ? std::string{tr("session.renameFailed")} : error;
         enqueueUiAction([this, msg] {
             showToast(msg);
         });
@@ -3047,59 +3064,12 @@ void TUIClientAgentIO::onDelta(const agentxx::agent::WireDelta& delta) {
 // onSync (client 线程)
 // ---------------------------------------------------------------------------
 
-void TUIClientAgentIO::followServerSession(const std::string& newSessionId) {
-    XX_LOGI("[tui] follow server session switch: {} -> {}", currentSessionId(), newSessionId);
-    setCurrentSessionId(newSessionId);
-    // 组件共享上下文在 UI 线程读取: 经动作队列改
-    enqueueUiAction([this, newSessionId] {
-        ctx_.sessionId = newSessionId;
-    });
-    // 上一会话遗留的消息列表吸附/中断 UI 状态与分页屏遮作废
-    // (与 switchToSession 同一组清理; messageList_ 由 UI 线程独占)
-    if (messageList_) {
-        enqueueUiAction([this] {
-            if (messageList_) {
-                messageList_->setStickToBottom(true);
-                messageList_->clearInterruptUiState();
-                messageList_->setScrollSuspended(false);
-                resetHistoryScrollSuspension();
-            }
-        });
-    }
-    awaitingInterruptInput_.store(false, std::memory_order_release);
-    sharedState_.mutate([&](TUIRenderState& st) {
-        // 旧会话的窗口/队列镜像/上下文弹窗/标题作废 (随后到达的 Sync 会整体重建历史)
-        st.history.resetForSession(newSessionId);
-        st.queue.clear();
-        st.pendingInputs.clear();
-        st.contextMessages.reset();
-        st.showContextOverlay = false;
-        st.sessionTitle.clear();
-        // 服务端已换会话: 本地尚未随输入发出的模型选择不带过去,
-        // 新会话的当前模型随服务端广播的 WireModelInfo (changed=true) 到达
-        st.pendingModel.clear();
-    });
-    // WS 模式: 重连握手 sessionId 跟着改 (新会话 delta seq 独立编号)
-    if (transport_) {
-        transport_->updateReconnectSessionId(newSessionId);
-    }
-    // 通知事件接收器 (本函数已运行在 client io 线程)
-    emitEventSink([&](agentxx::agent::ClientEventSink& sink) {
-        sink.onSessionSwitched(newSessionId);
-    });
-}
-
 void TUIClientAgentIO::onSync(const agentxx::agent::WireSyncPayload& payload) {
-    // 服务端绑定的会话变了 (另一个 client-io 切换了会话): 跟着换本地会话 id 并清掉
-    // 旧会话的界面状态; 这份载荷属于新会话, 按完整同步处理
-    const bool sessionChanged
-        = !payload.sessionId.empty() && payload.sessionId != currentSessionId();
-    if (sessionChanged) {
-        followServerSession(payload.sessionId);
-    }
+    // 连接不再绑定会话: 本端只关注一个会话, 其他会话的同步在 onPeerMessage
+    // 已经按会话 id 丢弃; 这里不再有"跟随服务端切换会话"
     // 增量补拉: 服务端只回补"客户端已持有序号之后"的消息,
     // 按 msg.id 去重后追加到本地历史尾部, 不重置本地窗口 (也不清空待输入等状态)
-    if (payload.incremental && !sessionChanged) {
+    if (payload.incremental) {
         onIncrementalSync(payload);
         return;
     }
@@ -3265,7 +3235,7 @@ void TUIClientAgentIO::onTurnResult(const agentxx::agent::WireTurnResult& /*resu
     postRedraw();
 }
 
-void TUIClientAgentIO::onInputAck(const agentxx::agent::WireInputAck& ack) {
+void TUIClientAgentIO::onInputReply(const agentxx::agent::WireDataUserInput& ack) {
     // 输入受理应答: 界面不再从 delta 猜测投递结果
     // - rejected: 明确提示用户 (文本/原因由服务端给出)
     // - started/queued/steered: 正常路径 (排队状态由 MessageQueueUpdate 展示)
@@ -3280,10 +3250,9 @@ void TUIClientAgentIO::onInputAck(const agentxx::agent::WireInputAck& ack) {
 }
 
 void TUIClientAgentIO::onContextStats(const agentxx::agent::WireContextStats& stats) {
-    // 上下文统计写入 sharedState_ (而非 Session::contextStats —— TUI 不持有
-    // Session, 属于 server-io 线程); 状态栏/Info 侧边栏等组件从 frameState 读取。
-    // 会话切换后服务端推送新会话的 WireContextStats (#switchSession 路径),
-    // 显示自动跟随新会话
+    // 上下文统计写入 sharedState_ (TUI 不持有 Session, 它属于 host 端点线程);
+    // 状态栏/Info 侧边栏等组件从 frameState 读取。会话切换后服务端推送
+    // 新会话的 context_stats, 显示自动跟随新会话
     {
         std::lock_guard<std::mutex> lock(sharedState_.mutex());
         auto&                       st = sharedState_.mutableState();
@@ -3291,7 +3260,7 @@ void TUIClientAgentIO::onContextStats(const agentxx::agent::WireContextStats& st
         st.maxContextTokens            = stats.maxContextTokens;
         st.tps                         = stats.tps;
         // 会话累计用量 (Info 侧边栏 Context 段): 服务端每次推送都是"当前累计值",
-        // 直接覆盖; 老服务端不带这些字段时四个值恒为 0, 记为"无数据"
+        // 直接覆盖
         st.sessionPromptTokens       = stats.promptTokens;
         st.sessionCompletionTokens   = stats.completionTokens;
         st.sessionTotalTokens        = stats.totalTokens;
@@ -3299,17 +3268,73 @@ void TUIClientAgentIO::onContextStats(const agentxx::agent::WireContextStats& st
         st.sessionUsageKnown
             = (stats.promptTokens > 0 || stats.completionTokens > 0 || stats.totalTokens > 0
                || stats.cachedPromptTokens > 0);
-        // 当前会话标题: 服务端取不到标题时不带该字段 (空串), 此时保留已有显示
-        // (不清空 —— 流式期间的 tps 推送也走同一通道, 不该把标题抹掉)
-        if (!stats.sessionTitle.empty()) {
-            st.sessionTitle = stats.sessionTitle;
+    }
+    postRedraw();
+}
+
+void TUIClientAgentIO::onModelList(const agentxx::agent::WireModelList& list) {
+    // 模型清单 (agent 级推送): 关注该根第一个会话时来一次, 增删模型后重推
+    {
+        std::lock_guard<std::mutex> lock(sharedState_.mutex());
+        auto&                       st = sharedState_.mutableState();
+        st.modelNames                  = list.models;
+        for (const auto& cap : list.capabilities) {
+            st.modelCapabilities[cap.name] = cap;
         }
-        // 本会话创建的后台任务 (Info 侧边栏「后台任务」段): 每次推送都是当前快照,
-        // 直接覆盖 —— 任务表状态变化 (排队/起跑/终态) 后服务端会主动重推, 运行期间
-        // 每秒一次 (已跑时长跟着走); 完成后条目仍在表里, 照常带出供回看
+        st.modelInfoLoaded = true;
+    }
+    postRedraw();
+}
+
+void TUIClientAgentIO::onModelInfo(const agentxx::agent::WireModelInfo& info) {
+    // 当前模型 (会话级推送): 服务端给出的就是该会话的权威值,
+    // 关注会话时与服务端切换模型后都会来一条
+    if (info.currentModel.empty()) {
+        return;
+    }
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(sharedState_.mutex());
+        auto&                       st = sharedState_.mutableState();
+        if (st.cachedModelName != info.currentModel) {
+            st.cachedModelName = info.currentModel;
+            changed            = true;
+        }
+        // 本地尚未随输入发出的选择作废: 服务端已把当前模型定下来了
+        st.pendingModel.clear();
+    }
+    if (changed) {
+        publishModelNameValue();
+    }
+    postRedraw();
+}
+
+void TUIClientAgentIO::onPermissionState(const agentxx::agent::WirePermissionState& state) {
+    // 权限状态推送: 关注该根第一个会话时补一次, 切换后广播
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(sharedState_.mutex());
+        auto&                       st = sharedState_.mutableState();
+        if (st.fullAuthorized != state.fullAuth) {
+            st.fullAuthorized = state.fullAuth;
+            changed           = true;
+        }
+    }
+    if (changed) {
+        postRedraw();
+    }
+}
+
+void TUIClientAgentIO::onAsyncWorks(const agentxx::agent::WireAsyncWorks& works) {
+    // 本会话创建的后台任务 (Info 侧边栏「后台任务」段): 每次推送都是当前快照,
+    // 直接覆盖 —— 任务表状态变化 (排队/起跑/终态) 后服务端会主动重推, 运行期间
+    // 每秒一次 (已跑时长跟着走); 完成后条目仍在表里, 照常带出供回看
+    {
+        std::lock_guard<std::mutex> lock(sharedState_.mutex());
+        auto&                       st = sharedState_.mutableState();
         st.asyncWorks.clear();
-        st.asyncWorks.reserve(stats.asyncWorks.size());
-        for (const auto& work : stats.asyncWorks) {
+        st.asyncWorks.reserve(works.items.size());
+        for (const auto& work : works.items) {
             st.asyncWorks.push_back(TUIAsyncWorkItem{
                 .id         = work.id,
                 .kind       = work.kind,
@@ -3321,6 +3346,213 @@ void TUIClientAgentIO::onContextStats(const agentxx::agent::WireContextStats& st
         }
     }
     postRedraw();
+}
+
+void TUIClientAgentIO::onSessionTitle(const agentxx::agent::WireSessionTitle& title) {
+    // 会话标题变化 (改名 / 自动标题): 服务端取不到标题时不带该字段, 保留已有显示
+    if (title.title.empty()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(sharedState_.mutex());
+        auto&                       st = sharedState_.mutableState();
+        st.sessionTitle                = title.title;
+    }
+    postRedraw();
+}
+
+bool TUIClientAgentIO::isCurrentSessionPush(const std::string& sessionId) const {
+    // 连接不再绑定会话: 同一条连接只关注一个会话, 旧会话的迟到推送按会话 id 丢弃
+    if (sessionId.empty()) {
+        return true;
+    }
+    return sessionId == currentSessionId();
+}
+
+void TUIClientAgentIO::onAgentList(const agentxx::agent::WireAgentList& list) {
+    // 本端只用一个根: 当前根还在就不动; 不在了换成 primary 的那个
+    const std::string current = agentId();
+    std::string       primary;
+    bool              currentAlive = false;
+    for (const auto& info : list.agents) {
+        if (info.agentId == current) {
+            currentAlive = true;
+        }
+        if (info.primary) {
+            primary = info.agentId;
+        }
+    }
+    if (!currentAlive && !primary.empty()) {
+        XX_LOGW("[tui] agent '{}' is gone, switch to primary '{}'", current, primary);
+        setAgentId(primary);
+    }
+}
+
+void TUIClientAgentIO::notePendingReply(uint64_t reqId, PendingReply pending) {
+    if (reqId == 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(pendingReplyMutex_);
+    pendingReplies_[reqId] = std::move(pending);
+}
+
+std::optional<TUIClientAgentIO::PendingReply>
+    TUIClientAgentIO::takePendingReply(uint64_t reqId) {
+    std::lock_guard<std::mutex> lock(pendingReplyMutex_);
+    auto                        it = pendingReplies_.find(reqId);
+    if (it == pendingReplies_.end()) {
+        return std::nullopt;
+    }
+    auto pending = std::move(it->second);
+    pendingReplies_.erase(it);
+    return pending;
+}
+
+void TUIClientAgentIO::onReply(const agentxx::agent::WireReply& reply) {
+    auto pending = takePendingReply(reply.reqId);
+    if (!pending.has_value()) {
+        // 不是本端登记的请求:
+        // - 关注会话的应答 (data = {workDir, title}): 记下服务端工作目录
+        // - 其余 (选模型 / 取消 / 清队列) 不需要处理应答, 失败时只记日志
+        if (reply.ok && reply.data.is_object() && reply.data.contains("workDir")) {
+            const auto data     = agentxx::agent::io::replyDataFocusFromJson(reply.data);
+            serverWorkDir_      = data.workDir;
+            ctx_.serverWorkDir  = serverWorkDir_;
+            if (!data.title.empty()) {
+                std::lock_guard<std::mutex> lock(sharedState_.mutex());
+                sharedState_.mutableState().sessionTitle = data.title;
+            }
+            postRedraw();
+        } else if (!reply.ok) {
+            XX_LOGW(
+                "[tui] request {} failed: {} ({})",
+                reply.reqId,
+                reply.error,
+                reply.reason
+            );
+        }
+        return;
+    }
+    switch (pending->kind) {
+        case PendingReplyKind::AppendComponents: {
+            if (!reply.ok) {
+                XX_LOGW("[tui] get_append_component_info failed: {}", reply.error);
+                return;
+            }
+            const auto data
+                = agentxx::agent::io::replyDataAppendComponentsFromJson(reply.data);
+            {
+                std::lock_guard<std::mutex> lock(sharedState_.mutex());
+                auto&                       st = sharedState_.mutableState();
+                for (const auto& notif : data.notifications) {
+                    st.appendComponents.push_back(notif);
+                }
+            }
+            postRedraw();
+        } break;
+        case PendingReplyKind::ViewMessagesPage: {
+            if (!reply.ok) {
+                // 请求失败也要放开滚轮 (否则看门狗要等超时)
+                XX_LOGW("[tui] get_view_messages failed: {}", reply.error);
+                resumeHistoryScroll();
+                return;
+            }
+            onViewMessagesPage(
+                pending->sessionId,
+                agentxx::agent::io::replyDataViewMessagesFromJson(reply.data)
+            );
+        } break;
+        case PendingReplyKind::SessionList: {
+            if (!reply.ok) {
+                const std::string err
+                    = reply.error.empty() ? reply.reason : reply.error;
+                onSessionListPage(agentxx::agent::WireDataSessionList{}, err);
+                return;
+            }
+            onSessionListPage(
+                agentxx::agent::io::replyDataSessionListFromJson(reply.data),
+                {}
+            );
+        } break;
+        case PendingReplyKind::RenameSession: {
+            std::string title = pending->title;
+            if (reply.ok) {
+                const auto data = agentxx::agent::io::replyDataTitleFromJson(reply.data);
+                if (!data.title.empty()) {
+                    title = data.title;
+                }
+            }
+            onSessionRenameResult(pending->sessionId, title, reply.ok, reply.error);
+        } break;
+        case PendingReplyKind::UserInput: {
+            auto data = agentxx::agent::io::replyDataUserInputFromJson(reply.data);
+            if (!reply.ok) {
+                data.status = std::string{agentxx::agent::InputStatus::Rejected};
+                data.detail = reply.error;
+            }
+            onInputReply(data);
+        } break;
+        case PendingReplyKind::AddModel: {
+            const bool  ok   = reply.ok;
+            std::string name = pending->name;
+            if (ok) {
+                const auto data = agentxx::agent::io::replyDataNameFromJson(reply.data);
+                if (!data.name.empty()) {
+                    name = data.name;
+                }
+                // 新增成功: 立即使用该模型 (状态栏 + 下一条消息携带)
+                setPendingModel(name);
+            }
+            const std::string err = reply.error.empty() ? reply.reason : reply.error;
+            // 提示与"待选中模型"清理属 UI 线程独占状态: 投递到 UI 线程执行
+            enqueueUiAction([this, ok, name, err] {
+                pendingNewModel_.clear();
+                if (ok) {
+                    showToast(trf("toast.modelAdded", name));
+                } else {
+                    showToast(trf("toast.modelAddFailed", err));
+                }
+            });
+            postRedraw();
+        } break;
+        case PendingReplyKind::ListDir: {
+            ServerListDirResult res;
+            res.ok = reply.ok;
+            if (reply.ok) {
+                auto data      = agentxx::agent::io::replyDataListDirFromJson(reply.data);
+                res.currentDir = std::move(data.currentDir);
+                res.parentDir  = std::move(data.parentDir);
+                res.entries    = std::move(data.entries);
+            } else {
+                res.error = reply.error.empty() ? reply.reason : reply.error;
+            }
+            std::function<void(const ServerListDirResult&)> cb;
+            {
+                std::lock_guard<std::mutex> lock(listDirMutex_);
+                auto                        it = pendingListDirCallbacks_.find(reply.reqId);
+                if (it != pendingListDirCallbacks_.end()) {
+                    cb = std::move(it->second);
+                    pendingListDirCallbacks_.erase(it);
+                }
+            }
+            if (cb) {
+                enqueueUiAction([cb = std::move(cb), res = std::move(res)]() {
+                    cb(res);
+                });
+            }
+        } break;
+        case PendingReplyKind::Other:
+        default:
+            if (!reply.ok) {
+                XX_LOGW(
+                    "[tui] request {} failed: {} ({})",
+                    reply.reqId,
+                    reply.error,
+                    reply.reason
+                );
+            }
+            break;
+    }
 }
 
 // ---------------------------------------------------------------------------

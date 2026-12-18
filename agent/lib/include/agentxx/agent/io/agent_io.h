@@ -88,32 +88,46 @@ public:
     }
 
     /// 请求取消指定会话当前轮次 [client]
-    virtual void requestCancel(std::string sessionId);
+    /// - 返回值是本次请求的 `reqId` (应答按它配对; 不关心应答的调用方忽略即可)
+    virtual uint64_t requestCancel(std::string sessionId);
+
+    /// 关注一个会话 [client]: 服务端回 `reply.data = {workDir, title}`, 随后推该会话的状态
+    /// - `historyTail`: 展示历史尾窗条数 (-1 = 用服务端默认值, 0 = 完整同步, >0 = 只发末尾这么多条)
+    /// - `language`: 界面语言 (空 = `en`; 配置显式指定语言时服务端忽略它)
+    virtual uint64_t requestSessionFocus(
+        std::string sessionId,
+        int32_t     historyTail = -1,
+        std::string language    = {}
+    );
+
+    /// 取消关注一个会话 [client]: 服务端不再向本连接推该会话的消息
+    virtual uint64_t requestSessionUnfocus(std::string sessionId);
 
     /// 请求切换指定会话的模型 [client]
-    virtual void requestSelectModel(std::string sessionId, std::string model);
+    virtual uint64_t requestSelectModel(std::string sessionId, std::string model);
 
     /// 请求拉取会话启动信息 (MCP/Skill/Memory) [client]
-    /// - 客户端启动后调用一次; 服务端以 WireAppendComponentInfo 回应, 由 onPeerMessage 处理
-    virtual void requestAppendComponentInfo(std::string sessionId);
+    /// - 客户端启动后调用一次; 服务端以 `reply.data = {notifications[]}` 回应
+    virtual uint64_t requestAppendComponentInfo(std::string sessionId);
 
     /// 请求拉取 viewMessages 历史分页 [client]
     /// - 长会话恢复时服务端仅同步末尾窗口 (initialSyncTailCount), 客户端在
     ///   用户向上滚动到窗口顶部时分页拉取更早历史; 服务端以
-    ///   WireViewMessagesPage 回应 (绝对下标区间 [beforeIndex-count, beforeIndex))
+    ///   `reply.data = {startIndex, totalCount, messages[]}` 回应
+    ///   (绝对下标区间 [beforeIndex-count, beforeIndex))
     /// - beforeIndex == 0 表示"从末尾向前取 count 条"; count == 0 用服务端默认页大小
-    virtual void
+    virtual uint64_t
         requestViewMessagesPage(std::string sessionId, uint64_t beforeIndex, uint32_t count);
 
     /// 请求分页拉取持久化会话列表 [client] (会话选择弹窗数据源)
     /// - keyset 游标语义: 返回按最近活动时间降序排列中、排序位置严格位于游标
     ///   (beforeMs, beforeId) 之后的至多 count 条; beforeMs <= 0 表示从最新开始
     /// - 客户端先加载最新一页, 用户浏览到列表末尾时以上一页最后一条为游标续取,
-    ///   避免一次性加载全部会话; 服务端以 WireSessionList 回应 (携带
-    ///   totalCount/hasMore 分页元数据; 旧版服务端忽略分页参数返回完整列表)
+    ///   避免一次性加载全部会话; 服务端以 `reply.data = {sessions[], totalCount,
+    ///   hasMore, totalBytes}` 回应
     /// - `keyword` 非空时按关键词检索 (标题或正文子串): 服务端忽略
     ///   游标字段, 一次返回命中项 (含命中片段), 客户端按"检索结果"整体替换列表
-    virtual void requestSessionListPage(
+    virtual uint64_t requestSessionListPage(
         int64_t     beforeMs,
         std::string beforeId,
         uint32_t    count,
@@ -121,13 +135,15 @@ public:
     );
 
     /// 重命名会话 [client]
-    /// - 服务端把标题持久化到会话库并回 WireRenameSessionResult (成功/失败原因)
-    virtual void requestRenameSession(std::string sessionId, std::string title);
+    /// - 服务端把标题持久化到会话库, 以 `reply.data = {title}` 回应成功/失败原因
+    virtual uint64_t requestRenameSession(std::string sessionId, std::string title);
 
     /// 发送用户输入到对端 [client]
     /// - 是否首轮由服务端自行管理; 模型切换经 requestSelectModel
     /// - 发送后通知事件接收器 (ClientEventSink::onUserInput)
-    virtual void sendUserInput(std::string sessionId, std::string text);
+    /// - 应答的 `data = {status, delivery, itemId, reason?, detail?}` (被拒绝时
+    ///   `status = rejected`)
+    virtual uint64_t sendUserInput(std::string sessionId, std::string text);
 
     /// 服务端就绪通知 [client] (默认空实现, 客户端端点按需覆写):
     /// - 本地模式: server-io (SessionServerAgentIO) 的会话驱动循环启动前由

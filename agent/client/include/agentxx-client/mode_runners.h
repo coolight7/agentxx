@@ -8,6 +8,11 @@
 #include <vector>
 
 namespace agentxx {
+
+namespace agent {
+class AgentHost;
+} // namespace agent
+
 namespace client {
 
 /// 生成尽量唯一的会话 sessionId:
@@ -19,9 +24,19 @@ std::string generateUniqueSessionId();
 /// 内完成; 传入空列表 = 不加载 client 插件)
 using ClientPluginConfigs = std::vector<agent::PluginConfig>;
 
-void runLocalStdioUnified(std::shared_ptr<agent::CodeAgent> agent, ClientPluginConfigs plugins = {});
+/// 本地直连 (同一进程内 client + agent)
+/// - `host`: 进程的 agent 节点容器 (控制面与端点都挂在它上面; 由调用方先建好)
+void runLocalStdioUnified(
+    std::shared_ptr<agent::CodeAgent>  agent,
+    std::shared_ptr<agent::AgentHost>  host,
+    ClientPluginConfigs                plugins = {}
+);
 
-void runLocalTuiUnified(std::shared_ptr<agent::CodeAgent> agent, ClientPluginConfigs plugins = {});
+void runLocalTuiUnified(
+    std::shared_ptr<agent::CodeAgent>  agent,
+    std::shared_ptr<agent::AgentHost>  host,
+    ClientPluginConfigs                plugins = {}
+);
 
 void runRemoteStdio(
     std::string_view    url,

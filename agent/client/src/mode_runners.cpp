@@ -8,7 +8,7 @@
 #include "agentxx/agent/config_static.h"
 #include "agentxx/agent/io/agent_server.h"
 #include "agentxx/agent/io/channel_io_transport.h"
-#include "agentxx/agent/io/session_server_agent_io.h"
+#include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/io/ws_io_transport.h"
 #include "agentxx/agent/model_registry.h"
 #include "agentxx/agent/session_runtime.h"
@@ -181,12 +181,14 @@ static constexpr size_t kTuiInitialSyncTailCount = 100;
 static std::shared_ptr<agent::AgentSessionRuntime> setupLocalUnifiedDirect(
     asio::any_io_executor               clientEx,
     std::shared_ptr<agent::CodeAgent>   agent,
+    std::shared_ptr<agent::AgentHost>   host,
     std::shared_ptr<agent::AgentIOBase> clientIO,
     const std::string&                  sessionId
 ) {
     const bool isTui = dynamic_cast<TUIClientAgentIO*>(clientIO.get()) != nullptr;
 
     agent::AgentSessionRuntime::Config cfg;
+    cfg.host              = std::move(host);
     cfg.sessionId         = sessionId;
     cfg.clientExecutor    = clientEx;
     cfg.loadPluginsInHost = true; // 主程序代劳加载插件 (进程一份), 各 agent 只在 init 里挂载
@@ -202,12 +204,9 @@ static std::shared_ptr<agent::AgentSessionRuntime> setupLocalUnifiedDirect(
         cfg.language = TUISettings::instance().languageCode();
     }
     if (auto tui = dynamic_cast<TUIClientAgentIO*>(clientIO.get())) {
-        // 本地模式无上下文可解析默认模型, 必须显式请求一次: WireModelInfo 写回
-        // 状态栏模型名与弹窗列表 (init 前处理 WireGetModel 安全: 这时模型表可能还没建,
-        // 服务端按配置的 `model.use.*` 回退, 得到的就是 init 之后会用的那一个)
-        cfg.onTransportStarted = [tui, sessionId]() {
-            tui->sendToPeer(agent::WireGetModel{sessionId});
-        };
+        // 模型清单与当前模型由服务端在关注会话时推送 (model_list / model_info),
+        // 不需要客户端再单独请求
+        (void)tui;
     }
 
     auto runtime = agent::AgentSessionRuntime::create(agent, clientIO, std::move(cfg));
@@ -235,7 +234,11 @@ static void runLocalUnifiedMain(std::shared_ptr<agent::CodeAgent> agent, Coro co
 }
 
 static asio::awaitable<void>
-    runLocalStdioUnifiedAsync(std::shared_ptr<agent::CodeAgent> agent, ClientPluginConfigs plugins) {
+    runLocalStdioUnifiedAsync(
+        std::shared_ptr<agent::CodeAgent> agent,
+        std::shared_ptr<agent::AgentHost> host,
+        ClientPluginConfigs               plugins
+    ) {
     auto clientEx = co_await asio::this_coro::executor;
     auto io       = std::make_shared<StdIOClientAgentIO>();
     // 每次启动生成唯一会话 id, 避免多实例/多次启动共用 "session" 导致会话串扰
@@ -253,7 +256,7 @@ static asio::awaitable<void>
     co_await pluginMgr->loadConfiguredClientPlugins(plugins);
 
     XX_LOGI("======= Agentxx Client (stdio, in-process unified) =======");
-    auto runtime = setupLocalUnifiedDirect(clientEx, agent, io, sessionId);
+    auto runtime = setupLocalUnifiedDirect(clientEx, agent, std::move(host), io, sessionId);
     // CLI 输入循环: 从 stdin 读取并发送 (插件命令先拦截)
     std::cout << "\n>>> " << std::flush;
     for (;;) {
@@ -268,7 +271,7 @@ static asio::awaitable<void>
             std::cout << ">>> " << std::flush;
             continue;
         }
-        io->sendToPeer(agent::WireUserInput{sessionId, *input});
+        io->sendUserInput(sessionId, *input);
     }
     // 停止会话并等待驱动循环退出 (避免 io_context 析构时销毁其协程导致 use-after-free)
     if (runtime) {
@@ -283,12 +286,20 @@ static asio::awaitable<void>
     co_await pluginMgr->shutdownAsync();
 }
 
-void runLocalStdioUnified(std::shared_ptr<agent::CodeAgent> agent, ClientPluginConfigs plugins) {
-    runLocalUnifiedMain(agent, runLocalStdioUnifiedAsync(agent, std::move(plugins)));
+void runLocalStdioUnified(
+    std::shared_ptr<agent::CodeAgent> agent,
+    std::shared_ptr<agent::AgentHost> host,
+    ClientPluginConfigs               plugins
+) {
+    runLocalUnifiedMain(agent, runLocalStdioUnifiedAsync(agent, std::move(host), std::move(plugins)));
 }
 
 static asio::awaitable<void>
-    runLocalTuiUnifiedAsync(std::shared_ptr<agent::CodeAgent> agent, ClientPluginConfigs plugins) {
+    runLocalTuiUnifiedAsync(
+        std::shared_ptr<agent::CodeAgent> agent,
+        std::shared_ptr<agent::AgentHost> host,
+        ClientPluginConfigs               plugins
+    ) {
     auto clientEx = co_await asio::this_coro::executor;
     // 每次启动生成唯一会话 id, 避免多实例/多次启动共用 "session" 导致会话串扰
     const std::string sessionId = generateUniqueSessionId();
@@ -317,7 +328,7 @@ static asio::awaitable<void>
     tui->start();
     co_await pluginMgr->loadConfiguredClientPlugins(plugins);
 
-    auto runtime = setupLocalUnifiedDirect(clientEx, agent, tui, sessionId);
+    auto runtime = setupLocalUnifiedDirect(clientEx, agent, std::move(host), tui, sessionId);
 
     // TUI 模式下输入由 FTXUI 事件循环驱动 (sendUserInputLocked 经 transport 发送)
     // 此处等待 TUI 停止
@@ -343,8 +354,12 @@ static asio::awaitable<void>
     co_await pluginMgr->shutdownAsync();
 }
 
-void runLocalTuiUnified(std::shared_ptr<agent::CodeAgent> agent, ClientPluginConfigs plugins) {
-    runLocalUnifiedMain(agent, runLocalTuiUnifiedAsync(agent, std::move(plugins)));
+void runLocalTuiUnified(
+    std::shared_ptr<agent::CodeAgent> agent,
+    std::shared_ptr<agent::AgentHost> host,
+    ClientPluginConfigs               plugins
+) {
+    runLocalUnifiedMain(agent, runLocalTuiUnifiedAsync(agent, std::move(host), std::move(plugins)));
 }
 
 // ---------------------------------------------------------------------------
@@ -388,20 +403,13 @@ static asio::awaitable<void> runRemoteStdioAsync(
 
     XX_LOGI("======= Agentxx Remote Client (stdio, auto-reconnect) =======");
 
-    // 连接并握手
+    // 连接并握手 (v6: 连接属于 host, 会话在握手后用 session_focus 声明)
     agent::WireHello hello{
-        .sessionId = sessionId,
-        .token     = token,
-        .lastSeq   = 0,
-        .model     = "",
-        .language  = "en",
-        // 远程 CLI 没有滚动翻页界面: 声明 0 = 完整同步
-        .historyTail     = 0,
- // 协议版本与能力声明: 服务端据此决定是否下发补拉/应答等能力
+        .token           = token,
         .protocolVersion = agent::WireProtocol::kVersion,
         .capabilities
         = {std::string{agent::WireProtocol::kCapInputDelivery},
-           std::string{agent::WireProtocol::kCapInputAck},
+           std::string{agent::WireProtocol::kCapQueueSnapshot},
            std::string{agent::WireProtocol::kCapViewAfterSeq}},
     };
     bool ok = co_await transport->connect(hello);
@@ -418,6 +426,17 @@ static asio::awaitable<void> runRemoteStdioAsync(
 
     // 启动接收循环
     asio::co_spawn(ex, io->runTransportLoop(), asio::detached);
+
+    // 关注会话: 远程 CLI 没有滚动翻页界面, historyTail = 0 即完整同步
+    io->sendToPeer(agent::WireSessionFocus{
+        .agentId     = io->agentId(),
+        .sessionId   = sessionId,
+        .reqId       = io->nextReqId(),
+        .lastSeq     = 0,
+        .afterViewSeq = 0,
+        .historyTail = 0,
+        .language    = "en",
+    });
 
     // 客户端启动后拉取一次启动信息 (MCP/Skill/Memory)
     io->requestAppendComponentInfo(sessionId);
@@ -436,7 +455,7 @@ static asio::awaitable<void> runRemoteStdioAsync(
             std::cout << ">>> " << std::flush;
             continue;
         }
-        io->sendToPeer(agent::WireUserInput{sessionId, *input});
+        io->sendUserInput(sessionId, *input);
     }
     transport->close();
     co_await pluginMgr->shutdownAsync();
@@ -507,19 +526,11 @@ static asio::awaitable<void> runRemoteTuiAsync(
     // - 用户点击重试 → requestRetry() 置 Connecting 并唤醒 waitRetry 重新循环
     // - TUI 退出 (running_=false) 时流程尽快终止
     agent::WireHello hello{
-        .sessionId = sessionId,
-        .token     = token,
-        .lastSeq   = 0,
-        .model     = "",
-        .language  = TUISettings::instance().languageCode(),
-        // 远程 TUI 与本地 TUI 一致: 首屏只要末尾 N 条, 其余向上滚动时按页拉
-        .historyTail     = static_cast<int32_t>(kTuiInitialSyncTailCount),
- // 协议版本与能力声明: 版本高于服务端时握手会被明确拒绝
+        .token           = token,
         .protocolVersion = agent::WireProtocol::kVersion,
         .capabilities
         = {std::string{agent::WireProtocol::kCapInputDelivery},
-           std::string{agent::WireProtocol::kCapInputAck},
-           std::string{agent::WireProtocol::kCapQueueState},
+           std::string{agent::WireProtocol::kCapQueueSnapshot},
            std::string{agent::WireProtocol::kCapViewAfterSeq},
            std::string{agent::WireProtocol::kCapUiItems},
            std::string{agent::WireProtocol::kCapUiForm},
@@ -580,8 +591,16 @@ static asio::awaitable<void> runRemoteTuiAsync(
         io->setPendingModel(model);
     }
 
-    // 请求服务端当前模型信息, 待 onPeerMessage 收到 WireModelInfo 后更新显示
-    io->sendToPeer(agent::WireGetModel{sessionId});
+    // 关注会话: 远程 TUI 与本地 TUI 一致, 首屏只要末尾 N 条, 其余向上滚动时按页拉
+    io->sendToPeer(agent::WireSessionFocus{
+        .agentId      = io->agentId(),
+        .sessionId    = sessionId,
+        .reqId        = io->nextReqId(),
+        .lastSeq      = 0,
+        .afterViewSeq = 0,
+        .historyTail  = static_cast<int32_t>(kTuiInitialSyncTailCount),
+        .language     = TUISettings::instance().languageCode(),
+    });
 
     // 客户端启动后拉取一次启动信息 (MCP/Skill/Memory)
     io->requestAppendComponentInfo(sessionId);

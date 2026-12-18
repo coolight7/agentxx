@@ -72,73 +72,115 @@ void AgentIOBase::setAgentId(std::string agentId) {
     }
 }
 
-void AgentIOBase::requestCancel(std::string sessionId) {
-    sendToPeer(WireCancel{.agentId = agentId_, .sessionId = std::move(sessionId), .reqId = nextReqId()});
+uint64_t AgentIOBase::requestCancel(std::string sessionId) {
+    const uint64_t reqId = nextReqId();
+    sendToPeer(WireCancel{.agentId = agentId_, .sessionId = std::move(sessionId), .reqId = reqId});
+    return reqId;
 }
 
-void AgentIOBase::requestSelectModel(std::string sessionId, std::string model) {
+uint64_t AgentIOBase::requestSessionFocus(
+    std::string sessionId,
+    int32_t     historyTail,
+    std::string language
+) {
+    const uint64_t reqId = nextReqId();
+    sendToPeer(WireSessionFocus{
+        .agentId      = agentId_,
+        .sessionId    = std::move(sessionId),
+        .reqId        = reqId,
+        .lastSeq      = 0,
+        .afterViewSeq = 0,
+        .historyTail  = historyTail,
+        .language     = language.empty() ? std::string{"en"} : std::move(language),
+    });
+    return reqId;
+}
+
+uint64_t AgentIOBase::requestSessionUnfocus(std::string sessionId) {
+    const uint64_t reqId = nextReqId();
+    sendToPeer(WireSessionUnfocus{
+        .agentId   = agentId_,
+        .sessionId = std::move(sessionId),
+        .reqId     = reqId,
+    });
+    return reqId;
+}
+
+uint64_t AgentIOBase::requestSelectModel(std::string sessionId, std::string model) {
+    const uint64_t reqId = nextReqId();
     sendToPeer(WireSelectModel{
         .agentId   = agentId_,
         .sessionId = std::move(sessionId),
         .model     = std::move(model),
-        .reqId     = nextReqId(),
+        .reqId     = reqId,
     });
+    return reqId;
 }
 
-void AgentIOBase::requestAppendComponentInfo(std::string /*sessionId*/) {
-    sendToPeer(WireGetAppendComponentInfo{.agentId = agentId_, .reqId = nextReqId()});
+uint64_t AgentIOBase::requestAppendComponentInfo(std::string /*sessionId*/) {
+    const uint64_t reqId = nextReqId();
+    sendToPeer(WireGetAppendComponentInfo{.agentId = agentId_, .reqId = reqId});
+    return reqId;
 }
 
-void AgentIOBase::requestViewMessagesPage(
+uint64_t AgentIOBase::requestViewMessagesPage(
     std::string sessionId,
     uint64_t    beforeIndex,
     uint32_t    count
 ) {
+    const uint64_t reqId = nextReqId();
     sendToPeer(WireGetViewMessages{
         .agentId     = agentId_,
         .sessionId   = std::move(sessionId),
         .beforeIndex = beforeIndex,
         .count       = count,
-        .reqId       = nextReqId(),
+        .reqId       = reqId,
     });
+    return reqId;
 }
 
-void AgentIOBase::requestSessionListPage(
+uint64_t AgentIOBase::requestSessionListPage(
     int64_t     beforeMs,
     std::string beforeId,
     uint32_t    count,
     std::string keyword
 ) {
+    const uint64_t reqId = nextReqId();
     sendToPeer(WireListSessions{
         .agentId  = agentId_,
         .beforeMs = beforeMs,
         .beforeId = std::move(beforeId),
         .limit    = count,
         .keyword  = std::move(keyword),
-        .reqId    = nextReqId(),
+        .reqId    = reqId,
     });
+    return reqId;
 }
 
-void AgentIOBase::requestRenameSession(std::string sessionId, std::string title) {
+uint64_t AgentIOBase::requestRenameSession(std::string sessionId, std::string title) {
+    const uint64_t reqId = nextReqId();
     sendToPeer(WireRenameSession{
         .agentId   = agentId_,
         .sessionId = std::move(sessionId),
         .title     = std::move(title),
-        .reqId     = nextReqId(),
+        .reqId     = reqId,
     });
+    return reqId;
 }
 
-void AgentIOBase::sendUserInput(std::string sessionId, std::string text) {
+uint64_t AgentIOBase::sendUserInput(std::string sessionId, std::string text) {
     // 通知事件接收器 (client 插件系统订阅用户输入事件)
     emitEventSink([&](ClientEventSink& sink) {
         sink.onUserInput(sessionId, text);
     });
+    const uint64_t reqId = nextReqId();
     sendToPeer(WireUserInput{
         .agentId   = agentId_,
         .sessionId = std::move(sessionId),
         .text      = std::move(text),
-        .reqId     = nextReqId(),
+        .reqId     = reqId,
     });
+    return reqId;
 }
 void AgentIOBase::onServerReady() {
     // 基类默认实现通知事件接收器 (client 插件系统据此开始注册 UI/订阅事件)

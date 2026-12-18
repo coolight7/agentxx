@@ -12,6 +12,16 @@
 
 namespace agentxx::client {
 
+/// 服务端目录列举结果 (文件选择器用)
+/// - `ok=false` 时 `error` 是给人看的原因
+struct ServerListDirResult {
+    bool                                      ok = false;
+    std::string                               error;
+    std::string                               currentDir;
+    std::string                               parentDir;
+    std::vector<agentxx::agent::WireDirEntry> entries;
+};
+
 /// TUI 组件共享上下文 (类似 Flutter 的 BuildContext / InheritedWidget)
 ///
 /// 所有 TUI 组件通过此结构访问共享状态, 避免直接依赖 TUIClientAgentIO 全部接口。
@@ -49,9 +59,9 @@ struct TUICtx {
 
     /// 请求服务端列举目录 (跨设备附件选择; 线程安全, 回调由 UI 线程执行)
     std::function<void(
-        std::string                                                   path,
-        std::vector<std::string>                                      allowedExtensions,
-        std::function<void(const agentxx::agent::WireListDirResult&)> callback
+        std::string                                    path,
+        std::vector<std::string>                       allowedExtensions,
+        std::function<void(const ServerListDirResult&)> callback
     )>
         requestServerListDir;
 

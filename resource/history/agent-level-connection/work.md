@@ -2,7 +2,10 @@
 
 方案见 [plan.md](plan.md)（v4，2026-12-17）。按 plan §6 的 6 步实施。
 
-> **当前状态：第 1～3 步的骨架已写完，但整树尚未编译通过（见文末"停在哪里"）。**
+> **当前状态：库（libagentxx）与客户端（agentxx_client）已编译通过（`--quick lib` / `--quick client` 退出码 0）。**
+> 已完成：协议 v6、服务端端点、`AgentHost`/`AgentServer`/`AgentSessionRuntime`、控制面上移 host、
+> FFI、客户端（TUI / stdio / jsonl / 插件通道 / 模式入口）。
+> 未完成：测试夹具（仍用 `SessionServerAgentIO`）、schema 与字段文档重新生成、设计文档。
 > 已完成的部分在分支 `wip/agent-level-connection` 上，主分支不受影响。
 
 ## 进度总览
@@ -11,9 +14,9 @@
 |---|---|---|
 | 1 | 协议定稿：消息结构、`MsgType`、编解码 | **已写完**（`agent_io_transport.h`、`wire_protocol.{h,cpp}`、`conversation_types.h`）；schema 与字段文档未重新生成 |
 | 2 | 拆会话运行时：`SessionRuntime` + `SessionIOAdapter` | **已写完**（`session_endpoint.cpp`，随第 3 步一起） |
-| 3 | host 端点：`HostEndpoint` + `AgentEndpoint`、关注集合、路由 | **服务端已写完**（`host_endpoint.{h,cpp}`、`session_endpoint.cpp`）；`AgentHost` / `AgentServer` / `AgentSessionRuntime` 已改接；旧 `session_server_agent_io.{h,cpp}` 已删除 |
-| 4 | 客户端与运行形态：TUI、FFI、控制面、插件通道、jsonl | **未开始** |
-| 5 | 控制面上移 host | **未开始** |
+| 3 | host 端点：`HostEndpoint` + `AgentEndpoint`、关注集合、路由 | **已完成**（`host_endpoint.{h,cpp}`、`session_endpoint.cpp`）；`AgentHost` / `AgentServer` / `AgentSessionRuntime` 已改接；旧 `session_server_agent_io.{h,cpp}` 已删除 |
+| 4 | 客户端与运行形态：TUI、FFI、控制面、插件通道、jsonl | **已完成**（`agent/lib` 与 `agent/client` 均编译通过） |
+| 5 | 控制面上移 host | **已完成**（`ControlPlane::create(host, cfg)`、一条控制连接、`CommandCall.agentId`、`agent.list`） |
 | 6 | 清理与验证：测试、文档、生成物 | **未开始** |
 
 ## 已完成的内容（文件一级）
@@ -84,63 +87,75 @@
   控制面改取 `host->controlPlane()`；关闭走 `stopChannel_`，收尾调 `endpoint->shutdownSessions()`。
   `serverIO()` 已删除（改 `endpoint()`）。
 
+### 第 4 步：客户端与运行形态（`agent/client`）
+
+- `agent/lib/include/agentxx/agent/io/agent_io.h` + `agent_io.cpp`：请求方法改返回 `reqId`
+  （`requestCancel` / `requestSelectModel` / `requestAppendComponentInfo` /
+  `requestViewMessagesPage` / `requestSessionListPage` / `requestRenameSession` / `sendUserInput`），
+  调用方用它把应答配对；新增 `requestSessionFocus(sessionId, historyTail, language)` /
+  `requestSessionUnfocus(sessionId)`。
+- `agent/client/src/io/tui/agent_tui.{h,cpp}`：
+  - 等应答的请求表（`pendingReplies_`，按 `reqId` 存 `PendingReplyKind` + 会话/标题/模型名）；
+    `onReply` 按种类分发（启动信息 / 历史分页 / 会话列表 / 改名 / 输入 / 新增模型 / 列目录）。
+  - `onPeerMessage` 改成 v6：会话级推送按 `isCurrentSessionPush` 过滤；新增 `model_list` /
+    `model_info` / `permission_state` / `async_works` / `session_title` / `agent_list` / `reply`
+    处理；删掉 `WireInputAck` / `WireModelInfo.changed` / `WireContextMessages` 等旧分支。
+  - `switchToSession` 改发 `session_unfocus`（旧）+ `session_focus`（新，尾窗 100 条 + 界面语言），
+    不再重连、不换 transport；删 `followServerSession` 与重连换 sessionId 的逻辑。
+  - 启动信息（MCP/Skill/Memory/插件）改在 `onServerReady` 里由 TUI 自己请求一次（记 reqId），
+    这样本地与远程两条路径都能对上应答；`componentsRequested_` 防止重复请求。
+  - `onHelloAck` 从 `hello_ack.agents` 取 primary 根设给 `setAgentId`；`serverWorkDir` 改由
+    `session_focus` 的应答 `data.workDir` 写入。
+  - 其余请求（清队列 / 删队列项 / 中断并运行下一条 / 取上下文 / 压缩上下文 / 权限设置 /
+    列目录）都补上 `agentId` + `reqId`（`sendSessionRequest` 模板帮手）。
+- `agent/client/src/mode_runners.cpp`：本地统一入口多收一个 `host`；远程 stdio / TUI 在
+  `connect` 后用 `session_focus` 关注会话（TUI 尾窗 100 条、stdio 完整同步），删掉 hello 里的
+  sessionId / `WireGetModel`。
+- `agent/client/main.cpp`：三种形态都先建 `AgentHost`，`setupControlPlane(host, …)`；
+  server 形态先 `AgentServer(host, srvCfg)`，协程里 `loadPluginsAsync` → `init` → `attachRoot` →
+  `server->start` → 控制面接入并 `start()`。
+- `agent/client/src/io/jsonl/jsonl_mode.cpp`：直接建 `AgentHost` 并把 channel 交给
+  `host->endpoint()->serveTransport`，收尾等 `hasActiveWork()` 后再 `shutdownSessions()`。
+- `agent/client/src/io/stdio/agent_stdio.cpp`：启动信息的应答改从 `WireReply.data` 读
+  （`replyDataAppendComponentsFromJson`），其余消息委托基类。
+- `agent/client/src/io/tui/components/file_picker_overlay.cpp` + `tui_context.h`：列目录回调改用
+  `ServerListDirResult{ok, error, currentDir, parentDir, entries}`。
+- `agent/lib/src/agent/session_runtime.cpp`：`session_focus` / `get_append_component_info` 补真实
+  `reqId`（不再发 0）。
+- `agent/lib/include/agentxx/agent/io/host_endpoint.h` + `.cpp`：`AgentEndpoint::hasActiveWork()` /
+  `HostEndpoint::hasActiveWork()`（收尾前判有没有在跑的轮次）。
+
 ## 停在哪里
 
-**整树当前编译不通过。** 最后一次 `agent/script/windows_debug_build.bat --quick`：588 条编译错误，
-全部在**还没改的消费方文件**里（新协议把它们用的消息类型删掉/改了名），按错误数排序：
+**库与客户端都能编译通过**：`agent/script/windows_debug_build.bat --quick lib` 与 `--quick client`
+退出码 0（最后一次改的是 `agent_tui.cpp` 的 `onSessionListPage` 调用与 `agent_stdio.cpp` 的头文件）。
 
-| 文件 | 错误数 | 要做的改动 |
-|---|---|---|
-| `agent/lib/src/ffi/ffi_runtime.cpp` | 97 | 控制面/端点上移后的 FFI 运行时接入 |
-| `agent/lib/src/control/commands_session.cpp` | 85 | 命令按 `(agentId, sessionId)` 寻址、`reply` 解析 |
-| `agent/lib/src/ffi/ffi_client_io.cpp` | 82 | 客户端端点改 v6（关注集合、`reply` 分发） |
-| `agent/lib/src/control/commands_app.cpp` | 70 | 同上（app/session 命令） |
-| `agent/lib/src/ffi/ffi_ops.cpp` | 51 | `session.switch` 只改本地绑定、取 host 控制面 |
-| `agent/lib/src/control/control_client_io.cpp` | 43 | 一条控制连接（按 `(agentId, sessionId)` 存状态） |
-| `agent/lib/src/agent/io/ws_io_transport.cpp` | 36 | 客户端 hello 去掉 sessionId；去掉 `updateReconnectSessionId` |
-| `agent/lib/src/plugin/plugin_channel_agent_io.cpp` | 9 | 通道接 host 端点 |
-| `agent/lib/src/control/control_plane.cpp` | 3 | 上移 host、删 `sessions_` / `controlIoFor` / `resolver_` |
-| `agent/lib/src/agent/io/jsonl_io_transport.cpp` | 2 | 去掉 `WireErrorCode` 整数码 |
-| `agent/lib/src/agent/io/agent_io.cpp` | 2 | 客户端请求方法改 v6 构造 |
-| `agent/lib/include/agentxx/agent/io/ws_io_transport.h` | 2 | 去掉 `updateReconnectSessionId` |
+接下来（按顺序）：
 
-此外还没动但一定会报错的文件（本次构建尚未编到）：`agent/client/src/io/tui/agent_tui.{h,cpp}`、
-`agent/client/main.cpp`、`agent/client/src/mode_runners.cpp`、`agent/client/src/io/jsonl/jsonl_mode.cpp`、
-`agent/benchmark/bench_resource*.cpp`、`agent/lib/src/agent/{base_agent,agent_runner,async_work}.cpp`、
-`agent/lib/src/event/event_stream.cpp`、`agent/lib/src/middlewares/{permission,summarization}.cpp`、
-`agent/lib/include/agentxx/agent/context.h`（`controlPlane` 成员）、`plugin_manager_runtime.cpp` /
-`plugin_manager_vtable.cpp`，以及全部直接构造 `SessionServerAgentIO` 的测试模块（见下）。
-
-### 接续实施顺序（建议）
-
-1. 先把库（libagentxx）编过：`ws_io_transport`、`agent_io`、`plugin_channel_agent_io`、
-   `control_*`/`commands_*`、`ffi_*`、`event_stream`/`summarization`/`permission`/`base_agent`/
-   `agent_runner`/`async_work`/`context.h`。
-   - `context.h` 的 `AgentContext::controlPlane` 删除，改用 `host->controlPlane()`。
-   - `agent_runner.cpp:89`、`agent_host.cpp` 里取 `interruptTimeout()` 的 `dynamic_cast<SessionServerAgentIO*>`
-     改成调 `AgentIOBase::interruptTimeout()`（本次已加该虚函数）。
-2. 再编客户端：`agent_tui.{h,cpp}`（`onPeerMessage` 的 visit、`switchToSession` → `session_unfocus` +
-   `session_focus`、删 `followServerSession`）、`mode_runners.cpp`、`main.cpp`（启动顺序：先建 host、
-   `AgentServer(host, cfg)`、`setupControlPlane(host)`）、`jsonl_mode.cpp`、`benchmark`。
-3. 控制面上移 host（plan §5）：`ControlPlane::create(host, cfg)`、一条控制连接、`CommandCall.agentId`、
-   `agent.list` 新命令、删 `ui.switch`、插件命令注册到 host 控制面。
-4. 测试夹具改走新入口（原先直接 `std::make_shared<SessionServerAgentIO>(ex, agent, cfg)`）：
-   `test_remote_agent`（61 处）、`test_session_sync`、`test_input_delivery`、`test_session_admin`、
-   `test_session_persistence`、`test_session_runtime`、`test_shutdown_stages`、`test_agent`、`test_cancel`、
-   `test_event_delivery`、`test_jsonl_mode`、`test_prompt_stability`、`test_async_work`、
+1. **测试**：`--quick test` 现在会因为测试仍 include `session_server_agent_io.h` 而报错。要改的夹具：
+   `test_agent`、`test_cancel`、`test_event_delivery`、`test_input_delivery`、`test_jsonl_mode`、
+   `test_prompt_stability`、`test_remote_agent`（61 处）、`test_session_admin`、
+   `test_session_persistence`、`test_session_runtime`、`test_session_sync`、`test_shutdown_stages`、
    `test_wire_roundtrip`、`test_wire_schema`（示例按新协议重写）、`ffi_c_api`、`control_*`。
-5. 生成物与文档：`AGENTXX_UPDATE_WIRE_SCHEMA=1` 重新生成 `agent/schema/wire-schema.json` 与
-   `docs/zh-cn/design/wire-protocol-fields.md`；更新 `docs/zh-cn/design/index.md`（远程通信一节）、
-   `control-plane.md`、`plugins.md`、`ffi.md`、`tui.md` 及英文对应章节。
+   - 夹具统一走 `AgentHost` + `HostEndpoint::serveTransport`（或 `AgentSessionRuntime`），
+     不再 `std::make_shared<SessionServerAgentIO>(ex, agent, cfg)`。
+2. **生成物**：`AGENTXX_UPDATE_WIRE_SCHEMA=1` 重新生成 `agent/schema/wire-schema.json` 与
+   `docs/zh-cn/design/wire-protocol-fields.md`；`test_wire_schema` 的示例按新协议改写。
+3. **文档**：`docs/zh-cn/design/index.md`（远程通信一节）、`control-plane.md`、`plugins.md`、
+   `ffi.md`、`tui.md` 与英文对应章节；`AGENTS.md` 里提到的接口表数量等如有变化也要改。
+4. `agent/benchmark/bench_resource*.cpp` 若仍直接 `new SessionServerAgentIO` 也要改走新入口。
 
 ### 已知坑
 
 - 构建用**安装前缀**里的头文件（`agent/build/windows-debug/agentxx-project-install/include/...`）：
-  改了 `agent/lib/include` 之后要 `cmake --install`（或走完整构建），否则内层工程仍看到旧头文件
-  （这次日志里还出现了 `session_server_agent_io.h` 的旧安装副本）。
+  改了 `agent/lib/include` 之后要 `cmake --install`（或走完整构建），否则内层工程仍看到旧头文件。
 - `SessionRuntime` 的回复路径全部显式带 `sender`（发起连接）；`replyOk(sender, reqId, data)` /
-  `replyFail(sender, reqId, reason, error)`。加新的请求处理时不要漏传 `sender`。
+  `replyFail(sender, reqId, reason, error, data)`。加新的请求处理时不要漏传 `sender`。
 - `SessionIOAdapter::sendToPeer` 会给空地址补 `agentId` / `sessionId`，共享代码（`event_stream.cpp`、
   `summarization.cpp`）产出的 `context_stats` 不需要自己填地址。
 - `agentxx::agent::io::makeWireContextStats` 仍保留原签名（不再填 `asyncWorks`），
   `async_works` 由 `SessionRuntime` 单独推。
+- TUI 的应答配对：只有登记过 `notePendingReply` 的 `reqId` 才会进分发；`AgentIOBase` 的请求方法
+  现在都返回 `reqId`，新的调用点要用返回值登记（否则应答被当成未登记，失败时只记日志）。
+- 应答里不带会话 id（`WireReply` 只有 `reqId`），所以分页/改名这类请求要把 `sessionId` 记在
+  `PendingReply` 里，回来后据此判断是不是当前会话。

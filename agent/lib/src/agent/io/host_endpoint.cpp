@@ -1992,5 +1992,25 @@ void AgentEndpoint::stopSessions() {
         }
     }
 }
+
+bool AgentEndpoint::hasActiveWork() const {
+    for (const auto& [sid, rt] : sessions_) {
+        (void)sid;
+        if (rt && rt->turnActive()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool HostEndpoint::hasActiveWork() const {
+    for (const auto& [agentId, ep] : agents_) {
+        (void)agentId;
+        if (ep && ep->hasActiveWork()) {
+            return true;
+        }
+    }
+    return false;
+}
 } // namespace agent
 } // namespace agentxx

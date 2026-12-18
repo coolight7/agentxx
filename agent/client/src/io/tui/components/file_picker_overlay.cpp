@@ -153,7 +153,7 @@ void FilePickerOverlay::navigateToServer(std::string dirPath) {
     ctx_.requestServerListDir(
         dirPath,
         std::move(exts),
-        [this](const agentxx::agent::WireListDirResult& res) {
+        [this](const agentxx::client::ServerListDirResult& res) {
             serverTab_.loading = false;
             if (!res.ok) {
                 serverTab_.error = res.error.empty() ? "unknown error" : res.error;

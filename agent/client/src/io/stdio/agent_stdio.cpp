@@ -3,6 +3,7 @@
 #include "agentxx-client/io/stdio/stdin_reader.h"
 #include "agentxx-client/util/console_state.h"
 #include "agentxx/agent/conversation_types.h"
+#include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/util/exception.h"
 #include "asio/this_coro.hpp"
@@ -253,9 +254,15 @@ void StdIOClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
     // 同上: 控制台代码页可能被工具子进程改掉 (消息/提示均为 UTF-8 文本)
     (void)consoleStateGuard_.check();
     // 拦截启动信息响应: 整批统计 MCP/Skill/Memory, 其余消息委托基类分发
-    if (auto* info = std::get_if<agentxx::agent::WireAppendComponentInfo>(&msg)) {
+    if (auto* reply = std::get_if<agentxx::agent::WireReply>(&msg)) {
+        if (!reply->ok || !reply->data.is_object()
+            || !reply->data.contains("notifications")) {
+            agentxx::agent::AgentIOBase::onPeerMessage(std::move(msg));
+            return;
+        }
+        const auto info = agentxx::agent::io::replyDataAppendComponentsFromJson(reply->data);
         using Type = agentxx::agent::AppendComponentNotification::Type;
-        for (const auto& notif : info->notifications) {
+        for (const auto& notif : info.notifications) {
             switch (notif.type) {
                 case Type::Mcp:
                     ++g_mcpCount;

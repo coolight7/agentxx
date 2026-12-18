@@ -103,7 +103,7 @@ void AgentSessionRuntime::start() {
             self->clientIO_->sendToPeer(WireSessionFocus{
                 .agentId      = self->agentId_,
                 .sessionId    = self->cfg_.sessionId,
-                .reqId        = 0,
+                .reqId        = self->clientIO_->nextReqId(),
                 .lastSeq      = self->cfg_.lastSeq,
                 .afterViewSeq = 0,
                 .historyTail  = self->cfg_.historyTail,
@@ -227,7 +227,7 @@ asio::awaitable<void> AgentSessionRuntime::runMain() {
         if (cfg_.autoRequestComponents) {
             clientIO_->sendToPeer(WireGetAppendComponentInfo{
                 .agentId = agentId_,
-                .reqId   = 0,
+                .reqId   = clientIO_->nextReqId(),
             });
         }
         clientIO_->onServerReady();

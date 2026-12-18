@@ -221,13 +221,14 @@ static std::string resolveServerPassword(
 
 /// 建立控制面对象 (不启动: 启动在会话运行壳 / server 启动之后)
 static std::shared_ptr<agentxx::control::ControlPlane> setupControlPlane(
+    const std::shared_ptr<agentxx::agent::AgentHost>& host,
     const std::shared_ptr<agentxx::agent::CodeAgent>& agent,
     std::string_view                                  mode,
     std::string_view                                  listenHost,
     uint16_t                                          listenPort,
     std::string                                       password
 ) {
-    if (!agent || !agent->getContext()) {
+    if (!agent || !agent->getContext() || !host) {
         return nullptr;
     }
     agentxx::control::ControlPlane::Config cfg;
@@ -238,9 +239,8 @@ static std::shared_ptr<agentxx::control::ControlPlane> setupControlPlane(
     if (agent->getContext()->agentConfig) {
         cfg.dataDir = agent->getContext()->agentConfig->dataDir;
     }
-    auto plane = agentxx::control::ControlPlane::create(agent, std::move(cfg));
-    agent->getContext()->controlPlane = plane;
-    return plane;
+    // 控制面挂在 host 上 (连接与端点都在 host 那一侧)
+    return agentxx::control::ControlPlane::create(host, std::move(cfg));
 }
 
 /// 检查配置中是否存在可用 LLM 模型; 无可用模型时输出启动引导并返回 false- 用于无 agentxx-config.yaml / 配置中未配置有效模型的启动场景:
@@ -1309,70 +1309,55 @@ Options:
         // 空密码时由 AgentServer 自己生成一枚并写日志 (与旧行为一致)
         srvCfg.password         = agentPassword;
         srvCfg.agentServerPublic = yamlCfg.serverAgentPublic;
-        auto server              = std::make_shared<agentxx::agent::io::AgentServer>(agent, srvCfg);
+        // 主程序 (agent 节点容器): WS 服务与控制面都挂在它上面
+        auto host = agentxx::agent::AgentHost::create(
+            {.ioCtx = agent->ioCtx,
+             .pluginWorkerThreads
+             = agent->getContext()->agentConfig->pluginThreadPoolWorkers,
+             .pluginList    = agent->getContext()->agentConfig->plugins,
+             .primaryAgent = agent->getContext()}
+        );
+        auto server = std::make_shared<agentxx::agent::io::AgentServer>(host, srvCfg);
 
         // 本进程 identity: 端口在 `server->start()` 后才确定, 那里再回写
         auto registry     = startRuntimeIdentity(config, "server");
         agent->getContext()->runtimeRegistry = registry;
         auto controlPlane
-            = setupControlPlane(agent, "server", listenHost, listenPort, resolveServerPassword(agentPassword, yamlCfg));
-
-        // 主程序 (agent 节点容器) 句柄: 在 init 之后加载, 由信号协程持有到进程退出
-        // - 服务端必须有它: 上下文压缩与 subagent 委派都经 `service.subagent`
-        //   (缺它会退化到硬截断); 与 `AgentConfig::enableSubagent` 无关
-        auto hostHolder = std::make_shared<std::shared_ptr<agentxx::agent::AgentHost>>();
+            = setupControlPlane(host, agent, "server", listenHost, listenPort, resolveServerPassword(agentPassword, yamlCfg));
 
         asio::co_spawn(
             *agent->ioCtx,
-            [agent, server, hostHolder, controlPlane, listenHost]() -> asio::awaitable<void> {
+            [agent, server, host, controlPlane, listenHost]() -> asio::awaitable<void> {
                 // 插件管理器 (进程一份): 先加载插件再 init (init 内各 agent 自己挂载)
-                auto host = agentxx::agent::AgentHost::create(
-                    {.ioCtx = agent->ioCtx,
-                     .pluginWorkerThreads
-                     = agent->getContext()->agentConfig->pluginThreadPoolWorkers,
-                     .pluginList    = agent->getContext()->agentConfig->plugins,
-                     .primaryAgent = agent->getContext()}
-                );
                 co_await host->loadPluginsAsync();
                 if (auto pluginHost = host->pluginHost()) {
                     agent->getContext()->pluginManager      = pluginHost;
                     agent->getContext()->pluginManagerOwned = false; // 进程共享管理器
                 }
                 co_await agent->init();
-                *hostHolder = host;
                 host->attachRoot(agent);
                 server->start(co_await asio::this_coro::executor);
                 // 控制面与 `/agent` 共用一个 HTTP 服务 (不额外监听)
                 if (controlPlane && server->httpServer() != nullptr) {
                     controlPlane->attachHttpServer(*server->httpServer(), listenHost, server->port());
-                    controlPlane->setControllerResolver(
-                        [server](std::string_view sessionId)
-                            -> std::shared_ptr<agentxx::agent::SessionServerAgentIO> {
-                            return server->controllerFor(sessionId);
-                        }
-                    );
                     controlPlane->start();
                 }
                 co_return;
             },
             asio::detached
-        );        asio::co_spawn(
+        );
+        asio::co_spawn(
             *agent->ioCtx,
-            [agent, server, hostHolder]() -> asio::awaitable<void> {
+            [agent, server, host]() -> asio::awaitable<void> {
                 asio::signal_set           signals(*agent->ioCtx, SIGINT, SIGTERM);
                 utilxx_base::AsioErrorCode ec;
                 co_await signals.async_wait(asio::redirect_error(asio::use_awaitable, ec));
                 XX_LOGI("[agent_server] signal received, shutting down ({})...", ec.message());
                 server->stop();
-                if (*hostHolder) {
-                    // 插件实例的 stop 事务派发在插件执行线程上: 等完再放容器,
-                    // 否则实例按 CloseFailed 收尾并保留动态库/上下文
-                    if (auto pluginHost = (*hostHolder)->pluginHost()) {
-                        co_await pluginHost->shutdownAsync();
-                    }
-                    // 释放主程序 (节点容器总线的 handler 只持 weak_ptr,
-                    // 委派请求此后直接失败, 不会在关机阶段再启动子代理)
-                    hostHolder->reset();
+                // 插件实例的 stop 事务派发在插件执行线程上: 等完再放容器,
+                // 否则实例按 CloseFailed 收尾并保留动态库/上下文
+                if (auto pluginHost = host->pluginHost()) {
+                    co_await pluginHost->shutdownAsync();
                 }
                 agent->ioCtx->stop();
                 co_return;
@@ -1445,7 +1430,16 @@ Options:
         // 本进程 identity: 控制面在会话运行壳里启动时回写监听端口
         auto registry                        = startRuntimeIdentity(config, "tui");
         agent->getContext()->runtimeRegistry = registry;
+        // agent 节点容器: 控制面与连接端点都挂在它上面 (运行壳会复用它)
+        auto host = agentxx::agent::AgentHost::create(
+            {.ioCtx = agent->ioCtx,
+             .pluginWorkerThreads
+             = agent->getContext()->agentConfig->pluginThreadPoolWorkers,
+             .pluginList    = agent->getContext()->agentConfig->plugins,
+             .primaryAgent = agent->getContext()}
+        );
         setupControlPlane(
+            host,
             agent,
             "tui",
             srvHostExplicit ? srvHost : yamlCfg.serverHost,
@@ -1454,7 +1448,7 @@ Options:
         );
         // 双端插件: agent 侧经 BaseAgent::init 加载 (同 config->plugins),
         // client 侧经 runLocalTuiUnified 加载 (sides 过滤)
-        runLocalTuiUnified(agent, config->plugins);
+        runLocalTuiUnified(agent, host, config->plugins);
         registry->stop();
     } else {
         utilxx_base::LogDispatcher::instance().removeSink(defaultLogSink);
@@ -1465,14 +1459,22 @@ Options:
         auto agent = std::make_shared<agentxx::agent::CodeAgent>(config);
         auto registry                        = startRuntimeIdentity(config, "stdio");
         agent->getContext()->runtimeRegistry = registry;
+        auto host = agentxx::agent::AgentHost::create(
+            {.ioCtx = agent->ioCtx,
+             .pluginWorkerThreads
+             = agent->getContext()->agentConfig->pluginThreadPoolWorkers,
+             .pluginList    = agent->getContext()->agentConfig->plugins,
+             .primaryAgent = agent->getContext()}
+        );
         setupControlPlane(
+            host,
             agent,
             "stdio",
             srvHostExplicit ? srvHost : yamlCfg.serverHost,
             srvPortExplicit ? srvPort : 0,
             resolveServerPassword(agentPassword, yamlCfg)
         );
-        runLocalStdioUnified(agent, config->plugins);
+        runLocalStdioUnified(agent, host, config->plugins);
         registry->stop();
     }
     return 0;

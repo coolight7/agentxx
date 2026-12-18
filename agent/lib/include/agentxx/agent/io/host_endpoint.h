@@ -506,6 +506,9 @@ public:
     /// 停止全部会话运行时 (保留登记)
     void stopSessions();
 
+    /// 还有会话在跑轮次或有排队输入 (一次性运行收尾前等它们跑完)
+    bool hasActiveWork() const;
+
     // ----- agent 级请求 (地址 agentId) -----
 
     void handleListSessions(
@@ -815,6 +818,9 @@ public:
 
     /// 停止全部会话运行时 (运行壳关闭时)
     void shutdownSessions();
+
+    /// 还有会话在跑轮次或有排队输入 (一次性运行收尾前等它们跑完)
+    bool hasActiveWork() const;
 
     void broadcastAgentList();
 

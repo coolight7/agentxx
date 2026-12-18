@@ -2,8 +2,8 @@
 
 #include "agentxx-client/mode_runners.h"
 #include "agentxx/agent/agent_host.h"
+#include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/io/jsonl_io_transport.h"
-#include "agentxx/agent/io/session_server_agent_io.h"
 #include "agentxx/util/exception.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -29,7 +29,6 @@ namespace client {
 namespace {
 
 using agentxx::agent::JsonlAgentIOTransport;
-using agentxx::agent::SessionServerAgentIO;
 
 /// stdin EOF 后等待进行中轮次与排队输入跑完的时限
 constexpr auto kDrainTimeout = std::chrono::seconds{300};
@@ -77,26 +76,6 @@ asio::awaitable<void> runJsonlStdioAsync(
     // 传输: 读 stdin 行 / 写 stdout 行 (日志仍走日志系统 = stderr)
     auto transport = std::make_shared<JsonlAgentIOTransport>(ex, std::move(lineIo));
 
-    SessionServerAgentIO::Config scCfg;
-    scCfg.sessionId = sessionId;
-    // 输入结束后仍要让进行中的轮次与排队输入跑完: 保持默认的断开不停止会话
-    // (stopWhenAllClientsDisconnected = false), 由下面的收尾流程显式 stop
-    // 一次性运行没有"向上滚动加载更早历史"的界面: 首次同步直接给完整历史
-    scCfg.initialSyncTailCount = 0;
-    auto serverIO              = std::make_shared<SessionServerAgentIO>(ex, agent, scCfg);
-    serverIO->setTransport(transport);
-
-    // 接收循环先于 init 启动 (与非分离模式同一顺序): init (MCP/插件/组件加载) 可能
-    // 耗时数秒, 期间对端已经能握手, 并处理 hello/get_model 这类不依赖执行引擎的请求
-    asio::co_spawn(
-        ex,
-        [serverIO, transport]() -> asio::awaitable<void> {
-            co_await serverIO->runTransportLoop(transport);
-            co_return;
-        },
-        asio::detached
-    );
-
     // 中断信号: 只置标记, 由主流程按"输入结束"路径收尾 (短时限)
     auto signals = std::make_shared<asio::signal_set>(ex, SIGINT, SIGTERM);
     asio::co_spawn(
@@ -118,7 +97,7 @@ asio::awaitable<void> runJsonlStdioAsync(
     std::shared_ptr<agent::AgentHost> host = agent::AgentHost::create(
         {.ioCtx      = agent->ioCtx,
          .pluginList = agent->getContext()->agentConfig->plugins,
-                 .primaryAgent = agent->getContext()}
+         .primaryAgent = agent->getContext()}
     );
     co_await host->loadPluginsAsync();
     if (auto pluginHost = host->pluginHost()) {
@@ -133,20 +112,28 @@ asio::awaitable<void> runJsonlStdioAsync(
     // 主程序对象须活到会话结束, 故用局部 shared_ptr 持有
     host->attachRoot(agent);
 
+    // 端点配置: 一次性运行没有"向上滚动加载更早历史"的界面, 首次同步直接给完整历史
+    agent::EndpointConfig ep;
+    ep.initialSyncTailCount = 0;
+    host->setEndpointConfig(ep);
+    auto endpoint = host->endpoint();
+
+    // 连接: 对端在 hello 之后用 session_focus 声明它要的会话
+    agent::HostEndpoint::ServeOptions options;
+    options.role = agent::ClientRole::Ui;
+    asio::co_spawn(
+        ex,
+        [endpoint, transport, options]() -> asio::awaitable<void> {
+            co_await endpoint->serveTransport(transport, options);
+            co_return;
+        },
+        asio::detached
+    );
+
     XX_LOGI(
         "[jsonl] session `{}` ready: write one Wire message per line on stdin; "
         "turn completion is the `turn_result` line (an input ack only means accepted)",
         sessionId
-    );
-
-    // 会话驱动循环: 客户端输入 → 轮次 → 结果 (与 TUI/CLI 本地模式同一实现)
-    asio::co_spawn(
-        ex,
-        [serverIO]() -> asio::awaitable<void> {
-            co_await serverIO->run();
-            co_return;
-        },
-        asio::detached
     );
 
     // 等待输入结束: stdin EOF (对端关闭写入端) 或收到中断信号
@@ -159,7 +146,7 @@ asio::awaitable<void> runJsonlStdioAsync(
     const bool drained      = co_await waitFor(
         ex,
         [&]() {
-            return !serverIO->turnActive() && serverIO->queueSizeForTest() == 0;
+            return !endpoint->hasActiveWork();
         },
         drainTimeout
     );
@@ -172,14 +159,7 @@ asio::awaitable<void> runJsonlStdioAsync(
         );
     }
 
-    serverIO->stop();
-    (void)co_await waitFor(
-        ex,
-        [&]() {
-            return !serverIO->running();
-        },
-        std::chrono::seconds{5}
-    );
+    endpoint->shutdownSessions();
     // 停插件 + 刷盘 (与进程内模式一致; 不等待未完成的轮次, 取消语义维持现状)
     (void)co_await agent->shutdownAsync();
     // 插件实例的 stop 事务是派发到插件执行线程上跑的, 必须等完再放掉容器

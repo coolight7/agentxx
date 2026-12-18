@@ -625,7 +625,7 @@ public:
                  std::string_view interruptValue,
                  std::string_view interruptArgJson
              ) override;
-    void requestCancel(std::string sessionId) override;
+    uint64_t requestCancel(std::string sessionId) override;
 
     /// 记录待应用模型选择
     /// 随下一条发送的用户消息 (WireUserInput.model) 携带, BaseAgent 执行
@@ -668,13 +668,25 @@ protected:
     void onTurnResult(const agentxx::agent::WireTurnResult& result) override;
     void onContextStats(const agentxx::agent::WireContextStats& stats) override;
     /// 输入受理应答: 被拒绝时提示用户; 其余状态由队列展示承担
-    void onInputAck(const agentxx::agent::WireInputAck& ack);
+    void onInputReply(const agentxx::agent::WireDataUserInput& ack);
     /// 增量补拉: 追加服务端回补的展示消息 (按 msg.id 去重)
     void onIncrementalSync(const agentxx::agent::WireSyncPayload& payload);
-    /// 跟随服务端绑定会话的切换 (client 线程; 收到带另一个 sessionId 的 Sync 时调用):
-    /// - 更新本地 sessionId 与重连握手 sessionId, 作废旧会话的界面状态
-    /// - 通知事件接收器 onSessionSwitched; 不发 WireSwitchSession (服务端已切好)
-    void followServerSession(const std::string& newSessionId);
+
+    // ---- 推送处理 (client 线程; 只处理当前焦点会话的推送) ----
+    /// 模型清单推送 (agent 级): 关注该根第一个会话时来一次, 增删模型后重推
+    void onModelList(const agentxx::agent::WireModelList& list);
+    /// 当前模型推送 (会话级)
+    void onModelInfo(const agentxx::agent::WireModelInfo& info);
+    /// 权限状态推送 (agent 级)
+    void onPermissionState(const agentxx::agent::WirePermissionState& state);
+    /// 会话后台任务清单推送 (会话级)
+    void onAsyncWorks(const agentxx::agent::WireAsyncWorks& works);
+    /// 会话标题推送 (会话级)
+    void onSessionTitle(const agentxx::agent::WireSessionTitle& title);
+    /// 根清单推送 (host 级): 当前根不在了就换成 primary 的那个
+    void onAgentList(const agentxx::agent::WireAgentList& list);
+    /// 下行的会话级推送是否属于当前焦点会话 (旧会话的迟到推送丢弃)
+    bool isCurrentSessionPush(const std::string& sessionId) const;
 
 private:
 
@@ -699,7 +711,10 @@ private:
     /// 服务端页响应处理 (client 线程): 校验会话/连续性后前插到已加载窗口
     /// 上方, 更新窗口元数据; 组件锚定经 UI 动作队列投递 (LazyScrollable
     /// ::notifyPrepended 把锚点随索引平移, 视口内容零跳变)
-    void onViewMessagesPage(const agentxx::agent::WireViewMessagesPage& page);
+    void onViewMessagesPage(
+        const std::string&                         sessionId,
+        const agentxx::agent::WireDataViewMessages& page
+    );
     /// 请求更早历史 (ctx_.requestMoreHistory 入口; UI 线程触发):
     /// - 已有请求未返回时直接忽略 (historyLoading 去重); hasMoreHistory 边界判断
     /// - 页大小 kHistoryPageSize 与服务端的默认值一致
@@ -745,21 +760,77 @@ private:
 
     /// 请求服务端列举目录 (跨设备附件选择)
     void requestServerListDir(
-        std::string                                                   path,
-        std::vector<std::string>                                      allowedExtensions,
-        std::function<void(const agentxx::agent::WireListDirResult&)> callback
+        std::string                                     path,
+        std::vector<std::string>                        allowedExtensions,
+        std::function<void(const ServerListDirResult&)> callback
     );
+
+    /// 等应答的请求种类 (应答按 reqId 配对, 见 onReply)
+    enum class PendingReplyKind : uint8_t {
+        /// 不需要处理应答 (取消 / 选模型 / 清队列 等)
+        Other,
+        /// get_append_component_info -> reply.data = {notifications[]}
+        AppendComponents,
+        /// get_view_messages -> reply.data = {startIndex, totalCount, messages[]}
+        ViewMessagesPage,
+        /// list_sessions -> reply.data = {sessions[], totalCount, hasMore, totalBytes}
+        SessionList,
+        /// rename_session -> reply.data = {title}
+        RenameSession,
+        /// user_input -> reply.data = {status, delivery, itemId, reason, detail}
+        UserInput,
+        /// model_add -> reply.data = {name}
+        AddModel,
+        /// list_dir -> reply.data = {currentDir, parentDir, entries[]} (回调另存在
+        /// pendingListDirCallbacks_)
+        ListDir,
+    };
+
+    /// 一条等应答的请求 (除 reqId 外还要记住的东西)
+    struct PendingReply {
+        PendingReplyKind kind = PendingReplyKind::Other;
+        /// 请求针对的会话 (分页 / 改名 / 输入); 应答里不带会话 id, 靠它判断是否还是当前会话
+        std::string sessionId;
+        /// rename_session 的目标标题
+        std::string title;
+        /// model_add 的模型名
+        std::string name;
+    };
+
+    /// 记下一条请求的应答种类 (reqId 由 AgentIOBase 的请求方法返回)
+    void notePendingReply(uint64_t reqId, PendingReply pending);
+    /// 发一条会话级请求: 自动填 agentId + 当前焦点会话 + reqId
+    /// - 不关心应答的请求 (取消 / 清队列 / 取上下文 / 压缩 等) 用它,
+    ///   应答按未登记处理 (失败只记日志)
+    template <typename Msg>
+    void sendSessionRequest(Msg msg) {
+        msg.agentId   = agentId();
+        msg.sessionId = currentSessionId();
+        msg.reqId     = nextReqId();
+        sendToPeer(std::move(msg));
+    }
+    /// 取走一条请求的应答种类 (找不到 = 不是本端发出的请求, 丢弃)
+    std::optional<PendingReply> takePendingReply(uint64_t reqId);
+    /// 应答处理 (client 线程; 按 reqId 找到请求种类后分发)
+    void onReply(const agentxx::agent::WireReply& reply);
 
     /// 会话列表页响应处理 (client 线程): 首页/完整响应替换本地列表, 后续页追加,
     /// 更新 totalCount/hasMore 分页元数据 (旧版服务端完整响应按替换处理)
-    void onSessionListPage(const agentxx::agent::WireSessionList& resp);
+    /// - `error` 非空 = 取数失败的原因 (应答 ok=false)
+    void onSessionListPage(const agentxx::agent::WireDataSessionList& resp, std::string error);
     /// 请求下一页会话列表 (ctx_.requestMoreSessions 入口; UI 线程触发):
     /// - 已有请求未返回时直接忽略 (sessionListLoadingMore 去重); sessionListHasMore 边界判断
     /// - 游标取已加载列表最后一条的 (lastActiveMs, sessionId)
     void requestNextSessionListPage();
 
     /// 会话改名结果 (client 线程): 成功就地更新列表标题, 失败提示原因
-    void onSessionRenameResult(const agentxx::agent::WireRenameSessionResult& resp);
+    /// - `sessionId`/`title` 来自请求登记 (应答里不带会话 id)
+    void onSessionRenameResult(
+        const std::string& sessionId,
+        const std::string& title,
+        bool               ok,
+        const std::string& error
+    );
     /// 会话列表分页每页条数 (首屏一页即可覆盖弹窗可视区域数倍, 减少请求次数)
     static constexpr uint32_t kSessionListPageSize = 50;
 
@@ -802,9 +873,6 @@ private:
     /// 通知事件接收器: 用户输入已发送 (sendUserInputLocked 内部调用;
     /// 任意线程, 内部按需 post 到 client io 线程)
     void notifyUserInputSent(const std::string& sessionId, const std::string& text);
-
-    /// 输入请求序号: 每次发送用户输入自增, 用于关联受理应答
-    uint64_t nextInputRequestId_ = 0;
 
     /// client 插件管理器 (加载后不可变; uiRegistrySnapshot/hasCommand 线程安全)
     std::shared_ptr<agentxx::plugin::ClientPluginManager> pluginManager_;
@@ -854,6 +922,8 @@ private:
     std::thread                               uiThread_;
     std::atomic<bool>                         running_{false};
     std::atomic<bool>                         awaitingInterruptInput_{false};
+    /// 启动信息 (MCP/Skill/Memory/插件清单) 是否已请求过 (只请求一次)
+    std::atomic<bool>                         componentsRequested_{false};
 
     std::shared_ptr<LineChannel> inputChannel_;
     std::shared_ptr<TUILogSink>  logSink_;
@@ -865,9 +935,12 @@ private:
     std::string                  serverWorkDir_;
 
     std::mutex listDirMutex_;
-    uint64_t   nextListDirReqId_{0};
-    std::unordered_map<uint64_t, std::function<void(const agentxx::agent::WireListDirResult&)>>
+    std::unordered_map<uint64_t, std::function<void(const ServerListDirResult&)>>
         pendingListDirCallbacks_;
+
+    /// 等应答的请求表 (reqId -> 请求种类; UI 线程写、client 线程读, 两边都加锁)
+    std::mutex                                pendingReplyMutex_;
+    std::unordered_map<uint64_t, PendingReply> pendingReplies_;
 
     /// UI 线程组件 (start() 中创建, UI 线程独占)
     TUICtx                                ctx_;
