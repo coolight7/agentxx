@@ -353,10 +353,10 @@ private:
         std::string                  model,
         std::vector<MediaAttachment> attachments,
         std::string                  delivery,
-        bool                         recovered,
-        std::string                  source,
-        bool                         unpauseHalted,
-        bool                         resumeIfPaused
+        bool                         recovered      = false,
+        std::string                  source         = {},
+        bool                         unpauseHalted  = false,
+        bool                         resumeIfPaused = false
     );
     void interruptAndRunNext();
     void clearMessageQueue();
@@ -366,6 +366,9 @@ private:
         return queueState_ == SessionQueueState::Paused;
     }
     void flushCollectWindow();
+
+    /// 空数据应答 (ok=true): 回给发起请求的那条连接
+    void replyOkTo(const std::shared_ptr<AgentIOTransportBase>& sender, uint64_t reqId);
 
     /// 输入受理应答 (data: {status, delivery, itemId, reason?, detail?})
     void replyUserInput(
@@ -426,10 +429,11 @@ private:
 
     /// `collect` 静默合并窗口暂存 (仅 ex_ 线程)
     struct CollectEntry {
-        uint64_t                     reqId = 0;
-        std::string                  text;
-        std::string                  model;
-        std::vector<MediaAttachment> attachments;
+        std::shared_ptr<AgentIOTransportBase> sender; ///< 发起这条输入连接 (应答只回它)
+        uint64_t                              reqId = 0;
+        std::string                           text;
+        std::string                           model;
+        std::vector<MediaAttachment>          attachments;
     };
     std::vector<CollectEntry>           collectPending_;
     std::shared_ptr<asio::steady_timer> collectTimer_;
@@ -765,11 +769,13 @@ public:
         utilxx_base::Json                            data = {}
     );
     /// 统一应答 (ok=false)
+    /// - `data` 非空时随失败应答一起回 (如输入被拒时的结构化原因)
     void replyFail(
         const std::shared_ptr<AgentIOTransportBase>& transport,
         uint64_t                                     reqId,
         std::string_view                             reason,
-        std::string                                  error = {}
+        std::string                                  error = {},
+        utilxx_base::Json                            data  = {}
     );
 
     // ----- 内部: 供 AgentEndpoint / SessionRuntime 使用 -----

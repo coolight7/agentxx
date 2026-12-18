@@ -153,12 +153,28 @@ bool FfiClientAgentIO::submitHostToolResponse(
     std::string resultJson
 ) {
     pendingHostToolCalls_.erase(callId);
-    sendToPeer(agent::WireHostToolResult{
-        .callId       = callId,
-        .ok           = (isError == 0),
-        .resultJson   = (isError == 0 ? std::move(resultJson) : ""),
-        .errorMessage = (isError != 0 ? std::move(resultJson) : ""),
-    });
+    agent::WireReply reply;
+    reply.reqId = static_cast<uint64_t>(callId);
+    if (isError == 0) {
+        utilxx_base::Json result = utilxx_base::Json::object();
+        if (!resultJson.empty()) {
+            try {
+                result = utilxx_base::Json::parse(resultJson);
+            } catch (...) {
+                // 结果不是合法 JSON: 按字符串结果回传, 不让整条应答丢失
+                result = resultJson;
+            }
+        }
+        reply.ok   = true;
+        reply.data = agent::io::replyDataHostToolResultToJson(
+            agent::WireDataHostToolResult{.result = std::move(result)}
+        );
+    } else {
+        reply.ok     = false;
+        reply.reason = std::string{agent::WireReplyReason::ToolFailed};
+        reply.error  = std::move(resultJson);
+    }
+    sendToPeer(agent::WireMessage{std::move(reply)});
     return true;
 }
 
@@ -186,7 +202,7 @@ void FfiClientAgentIO::emitDeltaEvent(const agent::WireDelta& delta) {
     if (!wantsEvents()) {
         return;
     }
-    emitEvent(AGENTXX_FFI_EVT_DELTA, dump(agent::io::makeDeltaMsg(delta)));
+    emitEvent(AGENTXX_FFI_EVT_DELTA, dump(agent::io::toJson(delta)));
 }
 
 void FfiClientAgentIO::onSync(const agent::WireSyncPayload& payload) {
@@ -201,17 +217,7 @@ void FfiClientAgentIO::onTurnResult(const agent::WireTurnResult& result) {
     if (!wantsEvents()) {
         return;
     }
-    emitEvent(
-        AGENTXX_FFI_EVT_TURN_END,
-        dump(agent::io::makeTurnResult(
-            result.sessionId,
-            result.hasError,
-            result.errorMessage,
-            result.interrupted,
-            result.startTimeMs,
-            result.durationMs
-        ))
-    );
+    emitEvent(AGENTXX_FFI_EVT_TURN_END, dump(agent::io::toJson(result)));
 }
 
 void FfiClientAgentIO::onContextStats(const agent::WireContextStats& stats) {
@@ -221,7 +227,7 @@ void FfiClientAgentIO::onContextStats(const agent::WireContextStats& stats) {
     if (stats.contextTokens == 0 && stats.maxContextTokens == 0 && stats.tps <= 0.0) {
         return;
     }
-    emitEvent(AGENTXX_FFI_EVT_CONTEXT_STATS, dump(agent::io::makeContextStats(stats)));
+    emitEvent(AGENTXX_FFI_EVT_CONTEXT_STATS, dump(agent::io::toJson(stats)));
 }
 
 void FfiClientAgentIO::onServerReady() {
@@ -260,13 +266,21 @@ void FfiClientAgentIO::onPeerMessage(agent::WireMessage msg) {
     std::visit(
         [this](auto&& m) {
             using T = std::decay_t<decltype(m)>;
-            if constexpr (std::is_same_v<T, agent::WireInterruptRequest>) {
+            if constexpr (std::is_same_v<T, agent::WireReply>) {
+                // 所有请求的应答都是这一条: 成功取 data, 失败带 reason 与说明
+                utilxx_base::Json data = utilxx_base::Json::object();
+                if (!m.data.is_null()) {
+                    data = m.data;
+                }
+                dispatchReply(m.reqId, std::move(data), m.ok, m.reason, m.error);
+            } else if constexpr (std::is_same_v<T, agent::WireInterruptRequest>) {
                 int64_t id = m.id;
-                auto    ch = beginInterrupt(id);
+                auto    ch = beginInterrupt(m.agentId, m.sessionId, id);
 
                 // 事件: 完整中断信息
                 utilxx_base::Json j = utilxx_base::Json::object();
                 j["interruptId"]    = id;
+                j["agentId"]        = m.agentId;
                 j["sessionId"]      = m.sessionId;
                 j["node"]           = m.node;
                 j["value"]          = m.value;
@@ -287,110 +301,24 @@ void FfiClientAgentIO::onPeerMessage(agent::WireMessage msg) {
                 utilxx_base::Json j = utilxx_base::Json::object();
                 j["interruptId"]    = m.id;
                 emitEvent(AGENTXX_FFI_EVT_INTERRUPT_EXPIRED, dump(j));
-            } else if constexpr (std::is_same_v<T, agent::WireAck>) {
-                // 通用应答: result 取应答里的 data (与 op 表的"成功结果 = data"一致)
-                utilxx_base::Json data = utilxx_base::Json::object();
-                if (!m.data.is_null()) {
-                    data = m.data;
-                }
-                dispatchReply(m.reqId, std::move(data), m.ok, m.reason, m.error);
-            } else if constexpr (std::is_same_v<T, agent::WireModelInfo>) {
-                auto j = agent::io::toJson(m);
-                if (m.reqId != 0) {
-                    dispatchReply(m.reqId, stripEnvelope(j), true, {}, {});
-                } else {
-                    // 模型状态广播 (切换会话/增删模型后): 嵌入方据此刷新选择框
-                    emitEvent(AGENTXX_FFI_EVT_MODEL_INFO, dump(j));
-                }
-            } else if constexpr (std::is_same_v<T, agent::WireContextMessages>) {
-                auto j = agent::io::toJson(m);
-                dispatchReply(m.reqId, stripEnvelope(j), true, {}, {});
-            } else if constexpr (std::is_same_v<T, agent::WireSessionList>) {
-                auto j = agent::io::toJson(m);
-                dispatchReply(m.reqId, stripEnvelope(j), true, {}, {});
-            } else if constexpr (std::is_same_v<T, agent::WireViewMessagesPage>) {
-                auto j = agent::io::toJson(m);
-                dispatchReply(m.reqId, stripEnvelope(j), true, {}, {});
-            } else if constexpr (std::is_same_v<T, agent::WireAppendComponentInfo>) {
-                auto j = agent::io::toJson(m);
-                if (m.reqId != 0) {
-                    dispatchReply(m.reqId, stripEnvelope(j), true, {}, {});
-                } else {
-                    emitEvent(AGENTXX_FFI_EVT_COMPONENTS, dump(j));
-                }
-            } else if constexpr (std::is_same_v<T, agent::WirePermissionState>) {
-                auto j = agent::io::toJson(m);
-                if (m.reqId != 0) {
-                    dispatchReply(m.reqId, stripEnvelope(j), true, {}, {});
-                } else {
-                    utilxx_base::Json ev = utilxx_base::Json::object();
-                    ev["fullAuth"]       = m.fullAuth;
-                    emitEvent(AGENTXX_FFI_EVT_PERMISSION_STATE, dump(ev));
-                }
-            } else if constexpr (std::is_same_v<T, agent::WireAddModelResult>) {
-                auto j = agent::io::toJson(m);
-                if (m.reqId != 0) {
-                    if (m.ok) {
-                        dispatchReply(m.reqId, stripEnvelope(j), true, {}, {});
-                    } else {
-                        dispatchReply(m.reqId, {}, false, "bad_config", m.error);
-                    }
-                } else {
-                    XX_LOGD("[ffi] add_model_result without reqId ignored");
-                }
-            } else if constexpr (std::is_same_v<T, agent::WireRemoveModelResult>) {
-                auto j = agent::io::toJson(m);
-                if (m.reqId != 0) {
-                    if (m.ok) {
-                        dispatchReply(m.reqId, stripEnvelope(j), true, {}, {});
-                    } else {
-                        dispatchReply(m.reqId, {}, false, "bad_config", m.error);
-                    }
-                } else {
-                    XX_LOGD("[ffi] remove_model_result without reqId ignored");
-                }
-            } else if constexpr (std::is_same_v<T, agent::WireRenameSessionResult>) {
-                auto j = agent::io::toJson(m);
-                if (m.reqId != 0) {
-                    if (m.ok) {
-                        dispatchReply(m.reqId, stripEnvelope(j), true, {}, {});
-                    } else {
-                        dispatchReply(m.reqId, {}, false, "rejected", m.error);
-                    }
-                } else {
-                    XX_LOGD("[ffi] rename_session_result without reqId ignored");
-                }
-            } else if constexpr (std::is_same_v<T, agent::WireListDirResult>) {
-                auto j = agent::io::toJson(m);
-                if (m.reqId != 0) {
-                    if (m.ok) {
-                        dispatchReply(m.reqId, stripEnvelope(j), true, {}, {});
-                    } else {
-                        dispatchReply(m.reqId, {}, false, "rejected", m.error);
-                    }
-                } else {
-                    XX_LOGD("[ffi] list_dir_result without reqId ignored");
-                }
-            } else if constexpr (std::is_same_v<T, agent::WireInputAck>) {
-                // input.send 用自己的 reqId 当 requestId, 所以这里直接按 reqId 应答
-                auto j = agent::io::toJson(m);
-                if (m.requestId == 0) {
-                    XX_LOGD("[ffi] input_ack without requestId ignored");
+            } else if constexpr (std::is_same_v<T, agent::WireModelList>) {
+                models_ = m.models;
+                if (!wantsEvents()) {
                     return;
                 }
-                if (m.status == agent::InputStatus::Rejected) {
-                    const std::string reason
-                        = m.reason.empty() ? std::string{"rejected"} : m.reason;
-                    dispatchReply(
-                        m.requestId,
-                        {},
-                        false,
-                        reason,
-                        m.detail.empty() ? fmt::format("input rejected: {}", reason) : m.detail
-                    );
-                } else {
-                    dispatchReply(m.requestId, stripEnvelope(j), true, {}, {});
+                emitEvent(AGENTXX_FFI_EVT_MODEL_INFO, dump(agent::io::toJson(m)));
+            } else if constexpr (std::is_same_v<T, agent::WireModelInfo>) {
+                currentModels_[m.sessionId] = m.currentModel;
+                if (!wantsEvents()) {
+                    return;
                 }
+                emitEvent(AGENTXX_FFI_EVT_MODEL_INFO, dump(agent::io::toJson(m)));
+            } else if constexpr (std::is_same_v<T, agent::WirePermissionState>) {
+                fullAuth_            = m.fullAuth;
+                utilxx_base::Json ev = utilxx_base::Json::object();
+                ev["agentId"]        = m.agentId;
+                ev["fullAuth"]       = m.fullAuth;
+                emitEvent(AGENTXX_FFI_EVT_PERMISSION_STATE, dump(ev));
             } else if constexpr (std::is_same_v<T, agent::WireMessageQueueUpdate>) {
                 if (!wantsEvents()) {
                     return;
@@ -400,7 +328,7 @@ void FfiClientAgentIO::onPeerMessage(agent::WireMessage msg) {
                 if (!wantsEvents()) {
                     return;
                 }
-                emitEvent(AGENTXX_FFI_EVT_PLUGIN_DATA, dump(agent::io::makePluginData(m)));
+                emitEvent(AGENTXX_FFI_EVT_PLUGIN_DATA, dump(agent::io::toJson(m)));
             } else if constexpr (std::is_same_v<T, agent::WireError>) {
                 if (!wantsEvents()) {
                     return;
@@ -410,15 +338,16 @@ void FfiClientAgentIO::onPeerMessage(agent::WireMessage msg) {
                 j["message"]        = m.message;
                 emitEvent(AGENTXX_FFI_EVT_ERROR, dump(j));
             } else if constexpr (std::is_same_v<T, agent::WireHostToolCall>) {
-                pendingHostToolCalls_.insert(m.callId);
+                pendingHostToolCalls_.insert(static_cast<int64_t>(m.reqId));
                 if (!wantsEvents()) {
                     return;
                 }
                 utilxx_base::Json j = {
-                    {"callId",     m.callId    },
-                    {"name",       m.name      },
-                    {"argsJson",   m.argsJson  },
-                    {"sessionId",  m.sessionId },
+                    {"callId",     m.reqId    },
+                    {"name",       m.name     },
+                    {"argsJson",   m.argsJson },
+                    {"agentId",    m.agentId  },
+                    {"sessionId",  m.sessionId},
                     {"timeoutSec", m.timeoutSec},
                 };
                 emitEvent(AGENTXX_FFI_EVT_HOST_TOOL_CALL, dump(j));
@@ -433,6 +362,14 @@ void FfiClientAgentIO::onPeerMessage(agent::WireMessage msg) {
 // ---------------------------------------------------------------------------
 // 内部
 // ---------------------------------------------------------------------------
+
+std::string FfiClientAgentIO::currentModel(const std::string& sessionId) const {
+    auto it = currentModels_.find(sessionId);
+    if (it == currentModels_.end()) {
+        return {};
+    }
+    return it->second;
+}
 
 std::string FfiClientAgentIO::dump(const utilxx_base::Json& j) {
     return j.dump();

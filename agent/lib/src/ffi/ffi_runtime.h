@@ -296,11 +296,13 @@ private:
     /// 收尾完成后: 置 Stopped 并发 EVT_STOPPED (最后一个事件)
     void finishStop();
 
+    /// 会话地址的另一半 (内置根 id; 与运行壳一致)
+    const std::string& agentId() const {
+        return agentId_;
+    }
+
     /// 回收收尾线程 (已在收尾线程上时改为 detach, 避免自我 join)
     void joinFinishThreadIfNeeded();
-
-    /// 服务端点 (未启动时为空; 所有权在启动壳)
-    std::shared_ptr<agent::SessionServerAgentIO> serverIO() const;
 
     /// 应答投递 (client io 线程同步发, 其余线程 post 过去)
     void deliverResult(uint64_t reqId, std::string_view op, const CallOutcome& outcome);
@@ -324,6 +326,10 @@ private:
 
     // ---- 2. 依赖 io_context 的实体对象 (后声明，先析构) ----
     std::shared_ptr<agent::CodeAgent>           agent_;
+    /// agent 节点容器 (控制面与端点都挂在它上面; 运行壳启动时复用它)
+    std::shared_ptr<agent::AgentHost>           host_;
+    /// 默认根 id (会话地址的一半)
+    std::string                                 agentId_ = "root";
     /// 控制面 (命令表与端点; 不监听 HTTP)
     std::shared_ptr<control::ControlPlane>      controlPlane_;
     /// 统一启动壳 (两端点创建 / init 与驱动顺序 / 关闭顺序)

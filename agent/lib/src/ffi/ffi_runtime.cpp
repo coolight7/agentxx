@@ -5,7 +5,8 @@
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/config.h"
-#include "agentxx/agent/io/session_server_agent_io.h"
+#include "agentxx/agent/agent_host.h"
+#include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/session_runtime.h"
 #include "agentxx/control/control_plane.h"
@@ -374,17 +375,25 @@ bool FfiAgentRuntime::buildConfigs(
     }
     // 复用 CodeAgent 自带的 io_context 作为 Server-IO 线程执行器
     serverIoCtx_ = agent_->ioCtx;
+    // agent 节点容器: 控制面挂在它上面 (端点也在它上面), 运行壳启动时复用它
+    {
+        agent::AgentHost::Config hostCfg;
+        hostCfg.ioCtx = agent_->ioCtx;
+        if (agent_->agentContext) {
+            hostCfg.primaryAgent = agent_->agentContext;
+        }
+        host_ = agent::AgentHost::create(std::move(hostCfg));
+    }
     // 控制面: 只建命令表与端点 (不监听 HTTP、不广播、不注册链接), 供 `cli.exec` 使用
-    // - 必须建在会话运行壳启动之前: 壳里的 runMain 会把它跟会话控制器接起来并 start
-    if (agent_->agentContext) {
+    // - 必须建在会话运行壳启动之前: 壳里的 runMain 会把它跟 host 端点接起来并 start
+    if (agent_->agentContext && host_) {
         agentxx::control::ControlPlane::Config planeCfg;
         planeCfg.mode           = "ffi";
         planeCfg.enableHttp     = false;
         planeCfg.enableDiscovery = false;
         planeCfg.enableScheme   = false;
         planeCfg.dataDir        = config->dataDir;
-        controlPlane_           = agentxx::control::ControlPlane::create(agent_, std::move(planeCfg));
-        agent_->agentContext->controlPlane = controlPlane_;
+        controlPlane_           = agentxx::control::ControlPlane::create(host_, std::move(planeCfg));
     }
     return true;
 }
@@ -537,6 +546,7 @@ int FfiAgentRuntime::start(std::string& err) {
     //   start/挂载事务, 这里交给 agent 自己在 init 里加载, 与单 agent 模式同一路径)
     // - forwardInitProgress=false: 进度已经写进本类的日志环形缓冲
     agent::AgentSessionRuntime::Config rtCfg;
+    rtCfg.host                 = host_;
     rtCfg.sessionId            = sessionId_;
     rtCfg.clientExecutor       = clientIoCtx_->get_executor();
     rtCfg.interruptTimeout     = interruptTimeout_;
@@ -549,10 +559,6 @@ int FfiAgentRuntime::start(std::string& err) {
         std::lock_guard<std::mutex> lock(langMutex_);
         rtCfg.language = language_;
     }
-    rtCfg.onTransportStarted = [self = shared_from_this()]() {
-        // 握手后立即拉一次模型信息 (EVT_MODEL_INFO 写回嵌入方程序的模型选择 UI)
-        self->clientIO_->sendToPeer(agent::WireGetModel{self->currentSessionId()});
-    };
     rtCfg.onInitError = [self = shared_from_this()](std::string_view errmsg) {
         self->clientIO_->notifyError(
             AGENTXX_FFI_ERR_INIT,
@@ -592,10 +598,6 @@ int FfiAgentRuntime::start(std::string& err) {
     return AGENTXX_FFI_OK;
 }
 
-std::shared_ptr<agent::SessionServerAgentIO> FfiAgentRuntime::serverIO() const {
-    return runtime_ ? runtime_->serverIO() : nullptr;
-}
-
 void FfiAgentRuntime::stopInternal() {
     // 1) 通知端点收尾 (失败挂起中断 + 未完成调用按取消结算) 并关传输, 再停服务端点
     if (runtime_) {
@@ -627,14 +629,14 @@ void FfiAgentRuntime::stopInternal() {
         clientPlugins_->stop();
     }
 
-    // 3) 等待服务端点驱动循环退出 (最长 20s)
-    if (auto server = serverIO()) {
+    // 3) 等待会话运行壳退出 (最长 20s)
+    if (runtime_) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{20};
-        while (server->running() && std::chrono::steady_clock::now() < deadline) {
+        while (runtime_->running() && std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        if (server->running()) {
-            XX_LOGW("[ffi] stop: serverIO run loop did not exit within 20s, forcing stop");
+        if (runtime_->running()) {
+            XX_LOGW("[ffi] stop: server runtime did not exit within 20s, forcing stop");
         }
     }
 
@@ -1005,6 +1007,7 @@ int FfiAgentRuntime::submitPrepared(
     CallContext ctx;
     ctx.reqId       = reqId;
     ctx.def         = &def;
+    ctx.agentId     = agentId_;
     ctx.sessionId   = currentSessionId();
     ctx.clientIO    = clientIO_;
     ctx.clientIoCtx = clientIoCtx_.get();

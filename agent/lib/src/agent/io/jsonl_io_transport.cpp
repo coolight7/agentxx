@@ -214,7 +214,7 @@ void JsonlAgentIOTransport::reportInvalidLine(std::string_view reason) {
     invalidLines_.fetch_add(1, std::memory_order_relaxed);
     XX_LOGW("[jsonl] rejected input line: {}", reason);
     WireError err;
-    err.code    = WireErrorCode::InvalidArgs;
+    err.code    = std::string{WireErrorCode::BadFrame};
     err.message = std::string{reason};
     writeLine(io::jsonlEncodeMessage(WireMessage{std::move(err)}));
 }

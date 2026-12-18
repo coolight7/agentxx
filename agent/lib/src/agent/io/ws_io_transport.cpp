@@ -107,26 +107,14 @@ asio::awaitable<bool> WsAgentIOTransport::connect(const WireHello& hello) {
         co_return true;
     }
 
-    // 记录 sessionId 供重连时复用
-    helloSessionId_ = hello.sessionId;
-    helloLanguage_  = hello.language;
-    helloHistoryTail_ = hello.historyTail;
     // 协议版本与能力声明: 重连时沿用同一份声明
     helloProtocolVersion_ = hello.protocolVersion;
     helloCapabilities_    = hello.capabilities;
+    token_                = hello.token;
 
     // 客户端模式：发送 hello 并等待 helloAck
     // 注意：HelloAck 在此处被处理 (仅用于握手判断), 不会传递给 runTransportLoop 的调用方
-    auto helloJson = io::makeHello(
-        hello.sessionId,
-        hello.token,
-        hello.lastSeq,
-        hello.historyTail,
-        hello.language,
-        hello.afterViewSeq,
-        hello.protocolVersion,
-        hello.capabilities
-    );
+    auto helloJson = io::toJson(hello);
     writeQueue_->try_send(ErrorCode{}, helloJson.dump());
 
     // 等待 HelloAck; 超时或 channel 关闭时按连接失败处理
@@ -193,11 +181,7 @@ asio::awaitable<bool> WsAgentIOTransport::connect(const WireHello& hello) {
         connected_.store(false, std::memory_order_release);
         setStage(WireConnectionStage::Unhandshaken, "handshake rejected or timed out");
     } else if (connected_.load(std::memory_order_acquire)) {
-        // 握手完成: 有 sessionId 才是"可收发业务消息"; 还没绑定会话时为 unbound
-        setStage(
-            helloSessionId_.empty() ? WireConnectionStage::Unbound : WireConnectionStage::Ready,
-            "handshake completed"
-        );
+        setStage(WireConnectionStage::Ready, "handshake completed");
     }
 
     co_return connected_.load(std::memory_order_acquire);
@@ -209,27 +193,6 @@ void WsAgentIOTransport::close() {
     }
     setStage(WireConnectionStage::Draining, "transport closing");
     stopLoops();
-}
-
-void WsAgentIOTransport::updateReconnectSessionId(std::string newSessionId) {
-    if (!clientMode_) {
-        // 服务端模式不存在重连握手, 无需处理
-        return;
-    }
-    // helloSessionId_/lastDeltaSeq_/helloHistoryTail_ 仅由 ex_ 线程访问
-    // (connect() 与 readLoop 重连路径), 投递回 ex_ 线程更新避免数据竞争。
-    // 会话切换后新会话的 delta seq 独立编号, 旧的 seq 不再适用,
-    // 一并复位: 重连时 lastSeq=0 使服务端回退完整 Sync
-    auto self = shared_from_this();
-    asio::dispatch(ex_, [self, tid = std::move(newSessionId)]() {
-        if (self->stopped_.load(std::memory_order_acquire)) {
-            return;
-        }
-        self->helloSessionId_ = tid;
-        // 展示历史序号同属旧会话: 一并复位, 重连时不请求增量补拉
-        self->lastViewSeq_.store(0, std::memory_order_release);
-        self->lastDeltaSeq_.store(0, std::memory_order_release);
-    });
 }
 
 bool WsAgentIOTransport::alive() const noexcept {
@@ -389,11 +352,7 @@ asio::awaitable<void> WsAgentIOTransport::readLoop() {
                 lastHelloAck_ = *ack;
                 if (ack->ok) {
                     connected_.store(true, std::memory_order_release);
-                    setStage(
-                        helloSessionId_.empty() ? WireConnectionStage::Unbound
-                                                : WireConnectionStage::Ready,
-                        "hello ack received"
-                    );
+                    setStage(WireConnectionStage::Ready, "hello ack received");
                 } else {
                     // 服务端明确拒绝 (鉴权/版本): 未握手阶段保持, 等调用方决定关闭
                     setStage(WireConnectionStage::Unhandshaken, "hello rejected by server");
@@ -451,17 +410,13 @@ asio::awaitable<void> WsAgentIOTransport::readLoop() {
                 asio::detached
             );
 
-            // 重连后发送 hello (携带 token/sessionId/lastSeq 供鉴权与增量重放)
-            auto helloJson = io::makeHello(
-                helloSessionId_,
-                token_,
-                lastDeltaSeq_.load(std::memory_order_acquire),
-                helloHistoryTail_,
-                helloLanguage_,
-                lastViewSeq_.load(std::memory_order_acquire),
-                helloProtocolVersion_,
-                helloCapabilities_
-            );
+            // 重连后发送 hello (只带鉴权与版本/能力; 会话地址与同步参数在
+            // `session_focus` 里, 由客户端端点收到 hello_ack 后重发)
+            WireHello reconnectHello;
+            reconnectHello.token           = token_;
+            reconnectHello.protocolVersion = helloProtocolVersion_;
+            reconnectHello.capabilities    = helloCapabilities_;
+            auto helloJson                 = io::toJson(reconnectHello);
             writeQueue_->try_send(ErrorCode{}, helloJson.dump());
             reconnected = true;
             // 重连只恢复了传输: 会话内容仍靠随后的 Sync(完整/增量) 补齐,

@@ -8,7 +8,6 @@
 #include "agentxx/agent/assembly_snapshot.h"
 #include "agentxx/agent/checkpoint_store.h"
 #include "agentxx/agent/config_static.h"
-#include "agentxx/agent/io/session_server_agent_io.h"
 #include "agentxx/agent/session_input_sink.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/event/event_stream.h"

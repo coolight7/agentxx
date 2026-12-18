@@ -988,6 +988,10 @@ inline WireModelAdd
     return m;
 }
 
+/// FFI 参数对象 → 新增模型请求 (`model_add`)
+/// - 地址与 reqId 由调用方补 (本函数不填)
+WireModelAdd modelAddFromJson(const utilxx_base::Json& j);
+
 /// 线消息 → 模型配置 (服务端校验/注册/写盘前的取值; 空值按默认值补齐)
 inline ModelConfig modelConfigOfModelAdd(const WireModelAdd& m) {
     ModelConfig mc;
@@ -1155,6 +1159,22 @@ WireGetViewMessages getViewMessagesFromJson(const utilxx_base::Json& j);
 
 utilxx_base::Json toJson(const WireListDir& msg);
 WireListDir       listDirFromJson(const utilxx_base::Json& j);
+
+/// 心跳请求 (WS 传输内部用, 不进端点分发)
+inline utilxx_base::Json makePing(int64_t t) {
+    return utilxx_base::Json{
+        {"type", MsgType::Ping},
+        {"t",    t            },
+    };
+}
+
+/// 心跳应答 (对端回给 ping 的那一条)
+inline utilxx_base::Json makePong(int64_t t) {
+    return utilxx_base::Json{
+        {"type", MsgType::Pong},
+        {"t",    t            },
+    };
+}
 
 /// 取 JSON 帧的 type 字段 (缺失/非法返回空串)
 inline std::string msgType(const utilxx_base::Json& j) {

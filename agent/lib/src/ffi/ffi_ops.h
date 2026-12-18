@@ -20,10 +20,12 @@ class FfiClientAgentIO;
 
 /// 一次调用的执行上下文 (runtime 受理后填好交给 op 处理函数)
 struct CallContext {
-    /// 本次调用的 seq (wire 请求直接把它当 reqId/requestId 用)
+    /// 本次调用的 seq (wire 请求直接把它当 reqId 用)
     uint64_t reqId = 0;
     /// op 定义 (默认超时 / 失败码 / 名称)
     const struct FfiOpDef* def = nullptr;
+    /// 当前根 id (会话地址的一半; 默认内置根)
+    std::string agentId = "root";
     /// 当前绑定会话 (会话作用域由 FFI 自动填, 调用方不用写 sessionId)
     std::string sessionId;
     /// client 端点 (存活到本次调用结束; 收尾后为空)
@@ -39,9 +41,9 @@ struct CallContext {
 
 /// op 的完成方式 (决定应答从哪来)
 enum class FfiCompletion : uint8_t {
-    /// 等对应的 wire 应答 (typed 应答), 应答里的 reqId 与本调用的 reqId 相同
+    /// 等对应的 wire 应答 (`WireReply`, reqId 与本调用的 reqId 相同)
     TypedResponse = 0,
-    /// 等通用应答 `WireAck`
+    /// 同上 (保留给"没有专属数据"的 op; 应答里的 data 就是结果)
     Ack,
     /// 不进 wire: 处理函数当场给出结果
     Local,

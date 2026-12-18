@@ -74,6 +74,19 @@ public:
     /// - virtual: 服务端点 (SessionServerAgentIO) 覆写以对 WireDelta 追加缓冲等本地处理
     virtual void sendToPeer(WireMessage msg);
 
+    /// 默认根 id (客户端在 hello_ack.agents 里取 primary 的那个; 缺省 `root`)
+    /// - 各请求方法用它填消息的 `agentId`
+    void               setAgentId(std::string agentId);
+    const std::string& agentId() const noexcept {
+        return agentId_;
+    }
+
+    /// 分配一个请求序号 (请求必须带 reqId 且必有一条应答; 不关心应答的调用方
+    /// 用完丢弃即可, 应答会被应答分发器按 reqId 丢弃)
+    uint64_t nextReqId() noexcept {
+        return ++reqIdSeq_;
+    }
+
     /// 请求取消指定会话当前轮次 [client]
     virtual void requestCancel(std::string sessionId);
 
@@ -246,6 +259,8 @@ protected:
     /// 从已注册的总线上移除本 IO 的处理器 (若总线仍存活)
     void unregisterFromBus();
 
+    std::string                              agentId_ = "root";
+    uint64_t                                 reqIdSeq_ = 0;
     std::shared_ptr<AgentIOTransportBase>    transport_;
     std::shared_ptr<ClientEventSink>         eventSink_;
     std::weak_ptr<agentxx::events::EventBus> registeredBus_;

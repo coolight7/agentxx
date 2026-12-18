@@ -91,10 +91,14 @@ bool EmbeddedClientAgentIO::hasPendingInterrupt(int64_t interruptId) const {
 }
 
 std::shared_ptr<EmbeddedClientAgentIO::RespChannel>
-    EmbeddedClientAgentIO::beginInterrupt(int64_t id) {
+    EmbeddedClientAgentIO::beginInterrupt(std::string agentId, std::string sessionId, int64_t id) {
     // 容量 1: 上层重复应答被丢弃 (以首次为准)
-    auto ch      = std::make_shared<RespChannel>(ex_, 1);
-    pending_[id] = ch;
+    auto ch = std::make_shared<RespChannel>(ex_, 1);
+    pending_[id] = PendingInterrupt{
+        std::move(agentId),
+        std::move(sessionId),
+        ch
+    };
     setCurrentPendingInterrupt(id);
     return ch;
 }
@@ -115,7 +119,7 @@ bool EmbeddedClientAgentIO::submitInterruptResponse(
     if (it == pending_.end()) {
         return false;
     }
-    it->second->try_send(utilxx_base::AsioErrorCode{}, std::move(values));
+    it->second.ch->try_send(utilxx_base::AsioErrorCode{}, std::move(values));
     return true;
 }
 
@@ -124,16 +128,17 @@ void EmbeddedClientAgentIO::expireInterrupt(int64_t id) {
     currentPendingInterruptId_.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
     auto it = pending_.find(id);
     if (it != pending_.end()) {
-        it->second->close();
+        it->second.ch->close();
         pending_.erase(it);
     }
 }
 
 void EmbeddedClientAgentIO::failAllPendingInterrupts() {
     currentPendingInterruptId_.store(0, std::memory_order_release);
-    for (auto& [id, ch] : pending_) {
-        if (ch) {
-            ch->close();
+    for (auto& [id, entry] : pending_) {
+        (void)id;
+        if (entry.ch) {
+            entry.ch->close();
         }
     }
     pending_.clear();
@@ -159,9 +164,22 @@ asio::awaitable<void> EmbeddedClientAgentIO::awaitInterruptResponse(
     );
     int64_t expected = id;
     currentPendingInterruptId_.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
-    pending_.erase(id);
+    // 应答要带地址 (中断属于哪个会话): 先取出来再移除登记
+    std::string agentId;
+    std::string sessionId;
+    if (auto it = pending_.find(id); it != pending_.end()) {
+        agentId   = it->second.agentId;
+        sessionId = it->second.sessionId;
+        pending_.erase(it);
+    }
     if (gotResp) {
-        sendToPeer(agent::WireInterruptResponse{id, std::move(result)});
+        agent::WireInterruptResponse resp;
+        resp.agentId   = std::move(agentId);
+        resp.sessionId = std::move(sessionId);
+        resp.id        = id;
+        resp.result    = std::move(result);
+        resp.reqId     = nextReqId();
+        sendToPeer(agent::WireMessage{std::move(resp)});
     }
     co_return;
 }

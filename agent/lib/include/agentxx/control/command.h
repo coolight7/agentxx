@@ -83,6 +83,8 @@ struct CommandCall {
     std::string peer;
     /// 来源标记: `local` / `remote` / `deeplink` / `ffi` / `mcp` / `plugin.<插件 id>`
     std::string source = "local";
+    /// 本次命令使用的根 id (空 = 控制面的默认根, 即内置根)
+    std::string agentId;
     /// 本次命令使用的会话 id (空 = 控制面的默认会话)
     std::string sessionId;
     /// 远程令牌 id (审计用; 空 = 没用令牌)

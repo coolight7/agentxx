@@ -134,7 +134,9 @@ protected:
 
     /// 登记一条中断并返回等待用的应答通道
     /// - 调用方随后经 [awaitInterruptResponse] 挂起等待, 并在等待前把询问交给上层
-    std::shared_ptr<RespChannel> beginInterrupt(int64_t id);
+    /// - `agentId` / `sessionId` 是这条中断所属的会话 (应答时原样填回地址)
+    std::shared_ptr<RespChannel>
+        beginInterrupt(std::string agentId, std::string sessionId, int64_t id);
 
     /// 等待应答通道; 收到就回送 `WireInterruptResponse` (子类 co_spawn 调用)
     /// - 等待被关闭 (过期/停止) 时静默结束, 不回送响应
@@ -175,8 +177,13 @@ private:
     /// 当前挂起等待的中断 ID (0 表示无; 原子量, 跨线程无锁查询)
     std::atomic<int64_t> currentPendingInterruptId_{0};
 
-    /// 挂起的中断应答通道 (wire id → channel; 仅 client io 线程访问)
-    std::map<int64_t, std::shared_ptr<RespChannel>> pending_;
+    /// 挂起的中断应答通道 (wire id → 所属会话 + channel; 仅 client io 线程访问)
+    struct PendingInterrupt {
+        std::string                 agentId;
+        std::string                 sessionId;
+        std::shared_ptr<RespChannel> ch;
+    };
+    std::map<int64_t, PendingInterrupt> pending_;
 
     /// 合批窗口毫秒数 (<=0 = 关闭合批)
     int32_t deltaBatchMs_ = 0;

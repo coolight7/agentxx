@@ -168,6 +168,7 @@ int32_t opInputCancel(
     std::string&             /*err*/
 ) {
     agent::WireCancel cancel;
+    cancel.agentId   = ctx.agentId;
     cancel.sessionId = ctx.sessionId;
     cancel.reqId     = ctx.reqId;
     ctx.send(std::move(cancel));
@@ -181,6 +182,7 @@ int32_t opInputQueueClear(
     std::string&             /*err*/
 ) {
     agent::WireClearMessageQueue msg;
+    msg.agentId   = ctx.agentId;
     msg.sessionId = ctx.sessionId;
     msg.reqId     = ctx.reqId;
     ctx.send(std::move(msg));
@@ -198,6 +200,7 @@ int32_t opInputQueueRemove(
         return AGENTXX_FFI_ERR_INVALID;
     }
     agent::WireRemoveQueueItem msg;
+    msg.agentId   = ctx.agentId;
     msg.sessionId = ctx.sessionId;
     msg.itemId    = std::move(itemId);
     msg.reqId     = ctx.reqId;
@@ -212,6 +215,7 @@ int32_t opInputQueueRunNext(
     std::string&             /*err*/
 ) {
     agent::WireInterruptAndRunNext msg;
+    msg.agentId   = ctx.agentId;
     msg.sessionId = ctx.sessionId;
     msg.reqId     = ctx.reqId;
     ctx.send(std::move(msg));
@@ -224,10 +228,21 @@ int32_t opModelList(
     const CallContext&       ctx,
     std::string&             /*err*/
 ) {
-    agent::WireGetModel msg;
-    msg.sessionId = ctx.sessionId;
-    msg.reqId     = ctx.reqId;
-    ctx.send(std::move(msg));
+    // 模型清单与当前模型都是服务端推送 (model_list / model_info), 不再有查询请求:
+    // 直接回端点里存着的最近一份
+    utilxx_base::Json models = utilxx_base::Json::array();
+    if (ctx.clientIO) {
+        for (const auto& name : ctx.clientIO->models()) {
+            models.push_back(name);
+        }
+    }
+    utilxx_base::Json result = utilxx_base::Json::object();
+    result["models"]         = std::move(models);
+    result["currentModel"]
+        = ctx.clientIO ? ctx.clientIO->currentModel(ctx.sessionId) : std::string{};
+    if (ctx.completeLocal) {
+        ctx.completeLocal(std::move(result));
+    }
     return 0;
 }
 
@@ -243,6 +258,7 @@ int32_t opModelSelect(
         return AGENTXX_FFI_ERR_INVALID;
     }
     agent::WireSelectModel msg;
+    msg.agentId   = ctx.agentId;
     msg.sessionId = ctx.sessionId;
     msg.model     = std::move(name);
     msg.reqId     = ctx.reqId;
@@ -261,7 +277,8 @@ int32_t opModelAdd(
         err = "模型配置缺少必填字段 name";
         return AGENTXX_FFI_ERR_CONFIG;
     }
-    auto req      = agent::io::addModelFromJson(args);
+    auto req      = agent::io::modelAddFromJson(args);
+    req.agentId   = ctx.agentId;
     req.sessionId = ctx.sessionId;
     req.reqId     = ctx.reqId;
     ctx.send(std::move(req));
@@ -278,7 +295,8 @@ int32_t opModelRemove(
     if (!requiredString(args, "name", name, err)) {
         return AGENTXX_FFI_ERR_INVALID;
     }
-    agent::WireRemoveModel msg;
+    agent::WireModelRemove msg;
+    msg.agentId   = ctx.agentId;
     msg.sessionId = ctx.sessionId;
     msg.name      = std::move(name);
     msg.reqId     = ctx.reqId;
@@ -293,6 +311,7 @@ int32_t opSessionList(
     std::string&             err
 ) {
     agent::WireListSessions msg;
+    msg.agentId = ctx.agentId;
     int64_t                 beforeMs = 0;
     int64_t                 limit    = 50; // 默认一页 50 条 (结果限量)
     if (!optionalInt(args, "beforeMs", beforeMs, err)
@@ -322,13 +341,23 @@ int32_t opSessionSwitch(
     if (!requiredString(args, "sessionId", sessionId, err)) {
         return AGENTXX_FFI_ERR_INVALID;
     }
-    // 本地绑定随提交一起切到新会话 (与旧实现一致): 切换之后提交的调用按新会话
-    // 作用域处理。要确认切换真的生效, 就等这条应答再发下一条。
+    // 本地绑定随提交一起切到新会话: 切换之后提交的调用按新会话作用域处理。
+    // 服务端不再有"切换会话"请求: 把新会话加入关注集合 (旧会话先退订)
+    const std::string previous = rt.currentSessionId();
     rt.setSessionBinding(sessionId);
-    agent::WireSwitchSession msg;
-    msg.sessionId = std::move(sessionId);
-    msg.reqId     = ctx.reqId;
-    ctx.send(std::move(msg));
+    if (!previous.empty() && previous != sessionId) {
+        agent::WireSessionUnfocus unfocus;
+        unfocus.agentId   = ctx.agentId;
+        unfocus.sessionId = previous;
+        unfocus.reqId     = ctx.clientIO ? ctx.clientIO->nextReqId() : 0;
+        ctx.send(std::move(unfocus));
+    }
+    agent::WireSessionFocus focus;
+    focus.agentId     = ctx.agentId;
+    focus.sessionId   = std::move(sessionId);
+    focus.reqId       = ctx.reqId;
+    focus.historyTail = -1;
+    ctx.send(std::move(focus));
     return 0;
 }
 
@@ -343,6 +372,7 @@ int32_t opSessionRename(
         return AGENTXX_FFI_ERR_INVALID;
     }
     agent::WireRenameSession msg;
+    msg.agentId   = ctx.agentId;
     msg.sessionId = ctx.sessionId;
     msg.title     = std::move(title);
     msg.reqId     = ctx.reqId;
@@ -357,6 +387,7 @@ int32_t opSessionCompact(
     std::string&             /*err*/
 ) {
     agent::WireCompactContext msg;
+    msg.agentId   = ctx.agentId;
     msg.sessionId = ctx.sessionId;
     msg.reqId     = ctx.reqId; // 应答在压缩真的结束后发出
     ctx.send(std::move(msg));
@@ -378,6 +409,7 @@ int32_t opContextGet(
         return AGENTXX_FFI_ERR_INVALID;
     }
     agent::WireGetContext msg;
+    msg.agentId   = ctx.agentId;
     msg.sessionId = ctx.sessionId;
     msg.tail      = static_cast<uint32_t>(std::min<int64_t>(tail, INT32_MAX));
     msg.reqId     = ctx.reqId;
@@ -402,6 +434,7 @@ int32_t opContextViewPage(
         return AGENTXX_FFI_ERR_INVALID;
     }
     agent::WireGetViewMessages msg;
+    msg.agentId     = ctx.agentId;
     msg.sessionId   = ctx.sessionId;
     msg.beforeIndex = static_cast<uint64_t>(beforeIndex);
     msg.count       = static_cast<uint32_t>(std::min<int64_t>(count, INT32_MAX));
@@ -417,8 +450,8 @@ int32_t opComponentsGet(
     std::string&             /*err*/
 ) {
     agent::WireGetAppendComponentInfo msg;
-    msg.sessionId = ctx.sessionId;
-    msg.reqId     = ctx.reqId;
+    msg.agentId = ctx.agentId;
+    msg.reqId   = ctx.reqId;
     ctx.send(std::move(msg));
     return 0;
 }
@@ -429,9 +462,14 @@ int32_t opPermissionGetState(
     const CallContext&       ctx,
     std::string&             /*err*/
 ) {
-    agent::WireGetPermissionState msg;
-    msg.reqId = ctx.reqId;
-    ctx.send(std::move(msg));
+    // 权限状态是服务端推送 (permission_state): 直接回端点里存着的最近一份
+    utilxx_base::Json result = utilxx_base::Json::object();
+    const auto        state  = ctx.clientIO ? ctx.clientIO->fullAuth() : std::nullopt;
+    result["fullAuth"]       = state.value_or(false);
+    result["available"]      = state.has_value();
+    if (ctx.completeLocal) {
+        ctx.completeLocal(std::move(result));
+    }
     return 0;
 }
 
@@ -445,7 +483,8 @@ int32_t opPermissionSetFullAuth(
     if (!optionalBool(args, "fullAuth", fullAuth, err)) {
         return AGENTXX_FFI_ERR_INVALID;
     }
-    agent::WireSetFullAuth msg;
+    agent::WirePermissionSet msg;
+    msg.agentId  = ctx.agentId;
     msg.fullAuth = fullAuth;
     msg.reqId    = ctx.reqId;
     ctx.send(std::move(msg));
@@ -459,6 +498,8 @@ int32_t opFsListDir(
     std::string&             err
 ) {
     agent::WireListDir msg;
+    msg.agentId   = ctx.agentId;
+    msg.sessionId = ctx.sessionId;
     if (!optionalString(args, "path", msg.path, err)
         || !optionalStringArray(args, "allowedExtensions", msg.allowedExtensions, err)) {
         return AGENTXX_FFI_ERR_INVALID;
@@ -491,8 +532,10 @@ int32_t opInterruptRespond(
         return AGENTXX_FFI_ERR_INTERRUPT;
     }
     agent::WireInterruptResponse msg;
-    msg.id     = interruptId;
-    msg.result = utilxx_base::Json::object();
+    msg.agentId   = ctx.agentId;
+    msg.sessionId = ctx.sessionId;
+    msg.id        = interruptId;
+    msg.result    = utilxx_base::Json::object();
     msg.result["values"] = args["values"];
     msg.reqId            = ctx.reqId;
     ctx.send(std::move(msg));
@@ -510,8 +553,8 @@ int32_t opHostToolRegister(
         return AGENTXX_FFI_ERR_INVALID;
     }
     agent::WireHostToolRegister msg;
-    msg.sessionId = ctx.sessionId;
-    msg.reqId     = ctx.reqId;
+    msg.agentId = ctx.agentId;
+    msg.reqId   = ctx.reqId;
     for (const auto& item : args["tools"]) {
         if (!item.is_object()) {
             err = "参数 'tools' 的元素必须是对象";
@@ -574,9 +617,9 @@ int32_t opHostToolUnregister(
         return AGENTXX_FFI_ERR_INVALID;
     }
     agent::WireHostToolUnregister msg;
-    msg.sessionId = ctx.sessionId;
-    msg.names     = std::move(names);
-    msg.reqId     = ctx.reqId;
+    msg.agentId = ctx.agentId;
+    msg.names   = std::move(names);
+    msg.reqId   = ctx.reqId;
     ctx.send(std::move(msg));
     return 0;
 }
@@ -622,8 +665,9 @@ int32_t opPluginDataUp(
         return AGENTXX_FFI_ERR_INVALID;
     }
     agent::WirePluginDataUp msg;
-    msg.topic = std::move(topic);
-    msg.reqId = ctx.reqId;
+    msg.agentId = ctx.agentId;
+    msg.topic   = std::move(topic);
+    msg.reqId   = ctx.reqId;
     if (args.contains("data") && !args["data"].is_null()) {
         const auto& data = args["data"];
         msg.data         = data.is_string() ? data.get<std::string>() : data.dump();
@@ -1007,9 +1051,9 @@ int32_t opClientUiRegistrations(
 // ---------------------------------------------------------------------------
 
 int32_t emitUserInput(const CallContext& ctx, agent::WireUserInput input) {
+    input.agentId   = ctx.agentId;
     input.sessionId = ctx.sessionId;
-    // 受理应答按 requestId 回到本次调用 (reqId 直接当 wire requestId 用)
-    input.requestId = ctx.reqId;
+    input.reqId     = ctx.reqId;
     ctx.send(std::move(input));
     return 0;
 }
@@ -1021,16 +1065,32 @@ int32_t emitHostToolResult(
     std::string        resultText,
     std::string        errorText
 ) {
-    agent::WireHostToolResult msg;
-    msg.callId = callId;
-    msg.ok     = ok;
-    msg.reqId  = ctx.reqId;
+    // host tool 的应答是一条 `reply`: reqId 用服务端发 `host_tool_call` 时的 reqId
+    // (= FFI 事件里的 callId), 本次调用自己按本地完成结算
+    agent::WireReply reply;
+    reply.reqId = static_cast<uint64_t>(callId);
     if (ok) {
-        msg.resultJson = std::move(resultText);
+        utilxx_base::Json result = utilxx_base::Json::object();
+        if (!resultText.empty()) {
+            try {
+                result = utilxx_base::Json::parse(resultText);
+            } catch (...) {
+                result = std::move(resultText);
+            }
+        }
+        reply.ok   = true;
+        reply.data = agent::io::replyDataHostToolResultToJson(
+            agent::WireDataHostToolResult{.result = std::move(result)}
+        );
     } else {
-        msg.errorMessage = std::move(errorText);
+        reply.ok     = false;
+        reply.reason = std::string{agent::WireReplyReason::ToolFailed};
+        reply.error  = std::move(errorText);
     }
-    ctx.send(std::move(msg));
+    ctx.send(std::move(reply));
+    if (ctx.completeLocal) {
+        ctx.completeLocal(utilxx_base::Json::object());
+    }
     return 0;
 }
 
@@ -1059,7 +1119,8 @@ const std::vector<FfiOpDef>& opsDefinition() {
          AGENTXX_FFI_ERR_REJECTED,
          &opInputQueueRunNext},
         // ---- 模型 ----
-        {"model.list", FfiCompletion::TypedResponse, 10000, AGENTXX_FFI_ERR_REJECTED, &opModelList},
+        // 模型清单是服务端推送的 (model_list): 本地取最近一份
+        {"model.list", FfiCompletion::Local, 0, AGENTXX_FFI_ERR_REJECTED, &opModelList},
         {"model.select",
          FfiCompletion::Ack,
          10000,
@@ -1102,9 +1163,10 @@ const std::vector<FfiOpDef>& opsDefinition() {
          AGENTXX_FFI_ERR_REJECTED,
          &opComponentsGet},
         // ---- 权限 ----
+        // 权限状态是服务端推送的 (permission_state): 本地取最近一份
         {"permission.get_state",
-         FfiCompletion::TypedResponse,
-         10000,
+         FfiCompletion::Local,
+         0,
          AGENTXX_FFI_ERR_REJECTED,
          &opPermissionGetState},
         {"permission.set_full_auth",

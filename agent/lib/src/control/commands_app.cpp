@@ -154,7 +154,8 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdAppPing(CommandCall& call) {
     utilxx_base::Json data     = identityJson(identity, port());
     data["ready"]              = started_.load(std::memory_order_acquire);
     data["defaultSession"]     = defaultSessionId_;
-    data["sessionCount"]       = static_cast<int>(sessions_.size());
+    data["sessionCount"]
+        = static_cast<int>(control_ ? control_->focusedSessions().size() : 0);
     utilxx_base::Json lan      = utilxx_base::Json::object();
     lan["advertising"]         = discovery_ != nullptr && discovery_->advertising();
     lan["browseAvailable"]     = discovery_ != nullptr && discovery_->browseAvailable();
@@ -265,27 +266,17 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdModelList(CommandCall& call) {
     if (!target) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }
-    const uint64_t      reqId = target->io->nextRequestId();
-    agent::WireGetModel request;
-    request.sessionId = target->sessionId;
-    request.reqId     = reqId;
-    auto reply        = co_await target->io->request(agent::WireMessage{request}, reqId, 15000);
-    if (!reply.has_value()) {
-        co_return CommandOutcome::failure(CommandError::Timeout, "查询模型超时");
-    }
-    auto* info = std::get_if<agent::WireModelInfo>(&*reply);
-    if (info == nullptr) {
-        co_return CommandOutcome::failure(CommandError::Internal, "模型信息应答类型不符");
-    }
+    // 模型清单与当前模型都是服务端推送 (model_list / model_info): 关注会话时补一次
+    const auto current = control_->currentModelOf(target->agentId, target->sessionId);
     utilxx_base::Json models = utilxx_base::Json::array();
-    for (const auto& name : info->models) {
+    for (const auto& name : control_->modelsOf(target->agentId)) {
         utilxx_base::Json item = utilxx_base::Json::object();
         item["name"]           = name;
-        item["current"]        = name == info->currentModel;
+        item["current"]        = name == current;
         models.push_back(std::move(item));
     }
     utilxx_base::Json data = utilxx_base::Json::object();
-    data["current"]        = info->currentModel;
+    data["current"]        = current;
     data["models"]         = std::move(models);
     co_return CommandOutcome::success(std::move(data));
 }
@@ -299,19 +290,20 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdModelSelect(CommandCall& call) 
     if (!target) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }
-    const uint64_t         reqId = target->io->nextRequestId();
+    const uint64_t         reqId = control_->nextRequestId();
     agent::WireSelectModel request;
+    request.agentId   = target->agentId;
     request.sessionId = target->sessionId;
     request.model     = name;
     request.reqId     = reqId;
-    auto reply        = co_await target->io->request(agent::WireMessage{request}, reqId, 15000);
+    auto reply        = co_await control_->request(agent::WireMessage{request}, reqId, 15000);
     if (!reply.has_value()) {
         co_return CommandOutcome::failure(CommandError::Timeout, "切换模型超时");
     }
-    if (auto* ack = std::get_if<agent::WireAck>(&*reply); ack != nullptr && !ack->ok) {
+    if (!reply->ok) {
         co_return CommandOutcome::failure(
-            ack->reason.empty() ? std::string{CommandError::Internal} : ack->reason,
-            ack->error
+            reply->reason.empty() ? std::string{CommandError::Internal} : reply->reason,
+            reply->error
         );
     }
     utilxx_base::Json data = utilxx_base::Json::object();
@@ -328,8 +320,9 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdModelAdd(CommandCall& call) {
     if (!target) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }
-    const uint64_t      reqId = target->io->nextRequestId();
-    agent::WireAddModel request;
+    const uint64_t      reqId = control_->nextRequestId();
+    agent::WireModelAdd request;
+    request.agentId   = target->agentId;
     request.sessionId = target->sessionId;
     request.name      = name;
     request.modelType = argString(call.args, "modelType");
@@ -369,22 +362,19 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdModelAdd(CommandCall& call) {
     }
     request.reqId = reqId;
 
-    auto reply = co_await target->io->request(agent::WireMessage{request}, reqId, 20000);
+    auto reply = co_await control_->request(agent::WireMessage{request}, reqId, 20000);
     if (!reply.has_value()) {
         co_return CommandOutcome::failure(CommandError::Timeout, "新增模型超时");
     }
-    auto* result = std::get_if<agent::WireAddModelResult>(&*reply);
-    if (result == nullptr) {
-        co_return CommandOutcome::failure(CommandError::Internal, "新增模型应答类型不符");
-    }
-    if (!result->ok) {
+    if (!reply->ok) {
         co_return CommandOutcome::failure(
             CommandError::Internal,
-            result->error.empty() ? std::string{"新增模型失败"} : result->error
+            reply->error.empty() ? std::string{"新增模型失败"} : reply->error
         );
     }
-    utilxx_base::Json data = utilxx_base::Json::object();
-    data["name"]           = result->name.empty() ? name : result->name;
+    const auto        added = agent::io::replyDataNameFromJson(reply->data);
+    utilxx_base::Json data  = utilxx_base::Json::object();
+    data["name"]            = added.name.empty() ? name : added.name;
     co_return CommandOutcome::success(std::move(data));
 }
 
@@ -397,23 +387,20 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdModelRemove(CommandCall& call) 
     if (!target) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }
-    const uint64_t         reqId = target->io->nextRequestId();
-    agent::WireRemoveModel request;
+    const uint64_t         reqId = control_->nextRequestId();
+    agent::WireModelRemove request;
+    request.agentId   = target->agentId;
     request.sessionId = target->sessionId;
     request.name      = name;
     request.reqId     = reqId;
-    auto reply        = co_await target->io->request(agent::WireMessage{request}, reqId, 20000);
+    auto reply        = co_await control_->request(agent::WireMessage{request}, reqId, 20000);
     if (!reply.has_value()) {
         co_return CommandOutcome::failure(CommandError::Timeout, "删除模型超时");
     }
-    auto* result = std::get_if<agent::WireRemoveModelResult>(&*reply);
-    if (result == nullptr) {
-        co_return CommandOutcome::failure(CommandError::Internal, "删除模型应答类型不符");
-    }
-    if (!result->ok) {
+    if (!reply->ok) {
         co_return CommandOutcome::failure(
             CommandError::Internal,
-            result->error.empty() ? std::string{"删除模型失败"} : result->error
+            reply->error.empty() ? std::string{"删除模型失败"} : reply->error
         );
     }
     utilxx_base::Json data = utilxx_base::Json::object();
@@ -529,10 +516,13 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdAsyncList(CommandCall& call) {
     if (!target) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }
-    auto              stats = co_await target->io->waitContextStats(3000);
+    // 后台任务清单由服务端单独推送 (async_works): 等一会儿上下文统计
+    // (关注会话时一起补) 就为了拿到同一批次的清单
+    (void)co_await control_->waitContextStats(target->agentId, target->sessionId, 3000);
     utilxx_base::Json works = utilxx_base::Json::array();
-    if (stats.has_value()) {
-        for (const auto& work : stats->asyncWorks) {
+    if (auto snapshot = control_->lastAsyncWorks(target->agentId, target->sessionId);
+        snapshot.has_value()) {
+        for (const auto& work : snapshot->items) {
             utilxx_base::Json item = utilxx_base::Json::object();
             item["id"]             = work.id;
             item["kind"]           = work.kind;
@@ -1328,15 +1318,13 @@ void ControlPlane::registerBuiltinCommands() {
         &ControlPlane::cmdLanPeersRemove,
         kAll);
 
-    // ---- ui.* ----
-    add("ui.switch_session",
-        "让本机界面切到指定会话",
-        CommandSafety::Local,
-        params({
-            {"id", "string", true, "会话 id"}
-    }),
-        &ControlPlane::cmdUiSwitchSession,
-        CommandFace::Http | CommandFace::Plugin);
+    // ---- agent.* ----
+    add("agent.list",
+        "可寻址的根 (agent) 清单",
+        CommandSafety::RemoteSafe,
+        {},
+        &ControlPlane::cmdAgentList,
+        kAll);
 
     XX_LOGI("[control] {} builtin command(s) registered", commands_.size());
 }

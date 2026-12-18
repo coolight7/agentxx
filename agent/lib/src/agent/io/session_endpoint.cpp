@@ -6,6 +6,7 @@
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/context_stats_wire.h"
 #include "agentxx/agent/session_store.h"
+#include "agentxx/control/identity.h"
 #include "agentxx/event/events.h"
 #include "agentxx/util/exception.h"
 #include "asio/bind_cancellation_slot.hpp"
@@ -20,7 +21,7 @@
 #include "neograph/graph/cancel.h"
 #include "utilxx/async_offload.h"
 #include "utilxx_base/log.h"
-#include "utilxx_base/path_util.h"
+#include "utilxx_base/string_util.h"
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -342,14 +343,14 @@ void SessionRuntime::sendFocusState(
                          : nullptr;
         if (store) {
             auto rows = store->loadViewMessagesAfter(sessionId_, focus.afterViewSeq);
-            if (rows.has_value()) {
-                if (rows->size() <= kIncrementalReplayMaxMessages) {
-                    replaySync = buildIncrementalSync(std::move(rows.value()), focus.afterViewSeq);
+            if (!rows.empty()) {
+                if (rows.size() <= kIncrementalReplayMaxMessages) {
+                    replaySync = buildIncrementalSync(std::move(rows), focus.afterViewSeq);
                 } else {
                     XX_LOGD(
                         "[session] incremental replay too large ({} rows > {}), fall back to "
                         "full/tail sync (session={})",
-                        rows->size(),
+                        rows.size(),
                         kIncrementalReplayMaxMessages,
                         sessionId_
                     );
@@ -707,6 +708,7 @@ void SessionRuntime::clearMessageQueue() {
     // 待合并的 collect 输入一并丢弃: 必须应答, 否则对应客户端会一直等受理结果
     for (auto& entry : collectPending_) {
         replyUserInput(
+            entry.sender,
             entry.reqId,
             InputDelivery::Collect,
             InputStatus::Rejected,
@@ -783,6 +785,7 @@ void SessionRuntime::flushCollectWindow() {
 
     for (auto& entry : pending) {
         replyUserInput(
+            entry.sender,
             entry.reqId,
             InputDelivery::Collect,
             startsNow ? InputStatus::Started : InputStatus::Queued,
@@ -958,6 +961,19 @@ void SessionRuntime::recoverPendingInputs() {
 // 输入受理应答
 // ---------------------------------------------------------------------------
 
+void SessionRuntime::replyOkTo(
+    const std::shared_ptr<AgentIOTransportBase>& sender,
+    uint64_t                                     reqId
+) {
+    auto ep = agentEndpoint_.lock();
+    if (!ep) {
+        return;
+    }
+    if (auto hostEndpoint = ep->endpoint()) {
+        hostEndpoint->replyOk(sender, reqId);
+    }
+}
+
 void SessionRuntime::replyUserInput(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     uint64_t         reqId,
@@ -992,7 +1008,8 @@ void SessionRuntime::replyUserInput(
             sender,
             reqId,
             badArgs ? WireReplyReason::InvalidArgs : WireReplyReason::InvalidState,
-            std::string{detail}
+            std::string{detail},
+            std::move(j)
         );
         return;
     }
@@ -1024,7 +1041,7 @@ void SessionRuntime::handleUserInput(
     }
 
     auto reject = [&](std::string_view reason, std::string detail) {
-        replyUserInput(reqId, delivery, InputStatus::Rejected, reason, std::move(detail));
+        replyUserInput(sender, reqId, delivery, InputStatus::Rejected, reason, std::move(detail));
     };
 
     if (stopped_.load(std::memory_order_acquire)) {
@@ -1089,6 +1106,7 @@ void SessionRuntime::handleUserInput(
     // `collect`: 进入静默合并窗口 (窗口内同一客户端的连续输入合并为一条)
     if (delivery == InputDelivery::Collect && config_.collectWindow.count() > 0) {
         collectPending_.push_back(CollectEntry{
+            .sender      = sender,
             .reqId       = reqId,
             .text        = std::move(input.text),
             .model       = std::move(input.model),
@@ -1139,6 +1157,7 @@ void SessionRuntime::handleUserInput(
             inboxItem.id = itemId;
             persistInputAdmitted(inboxItem, reqId);
             replyUserInput(
+                sender,
                 reqId,
                 delivery,
                 turnActive ? InputStatus::Queued : InputStatus::Started,
@@ -1179,6 +1198,7 @@ void SessionRuntime::handleUserInput(
             sessionId_
         );
         replyUserInput(
+            sender,
             reqId,
             delivery,
             turnActive ? InputStatus::Steered : InputStatus::Queued,
@@ -1213,6 +1233,7 @@ void SessionRuntime::handleUserInput(
         reqId
     );
     replyUserInput(
+        sender,
         reqId,
         delivery,
         startsNow ? InputStatus::Started : InputStatus::Queued,
@@ -1392,7 +1413,7 @@ void SessionRuntime::handleCompactContext(
                     );
                     co_return;
                 },
-                [sid, self, reqId](std::string errmsg) -> asio::awaitable<void> {
+                [sid, self, reqId, sender](std::string errmsg) -> asio::awaitable<void> {
                     XX_LOGW("[session] compact publish failed (session={}): {}", sid, errmsg);
                     asio::post(self->ex_, [self, reqId, errmsg, sender] {
                         auto& queue = self->pendingCompactAcks_;
@@ -1861,7 +1882,7 @@ bool SessionRuntime::agentConfigAllowsHeadlessTurn() const {
     if (!agent || !agent->agentContext || !agent->agentContext->agentConfig) {
         return false;
     }
-    return agent->agentContext->agentConfig->event.allowHeadlessTurn;
+    return agent->agentContext->agentConfig->eventAllowHeadlessTurn;
 }
 
 void SessionRuntime::startGraceTimer() {

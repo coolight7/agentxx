@@ -1379,13 +1379,17 @@ void HostEndpoint::replyFail(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     uint64_t                                     reqId,
     std::string_view                             reason,
-    std::string                                  error
+    std::string                                  error,
+    utilxx_base::Json                            data
 ) {
     WireReply reply;
     reply.reqId  = reqId;
     reply.ok     = false;
     reply.reason = std::string{reason};
     reply.error  = std::move(error);
+    if (!data.is_null()) {
+        reply.data = std::move(data);
+    }
     sendToConnection(transport, WireMessage{std::move(reply)});
 }
 

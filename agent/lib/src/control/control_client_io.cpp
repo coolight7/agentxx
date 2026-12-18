@@ -1,84 +1,21 @@
 #include "agentxx/control/control_client_io.h"
 
-#include "agentxx/control/constants.h"
 #include "agentxx/util/exception.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
+#include "asio/redirect_error.hpp"
 #include "asio/steady_timer.hpp"
 #include "asio/use_awaitable.hpp"
 #include "utilxx_base/log.h"
-#include <type_traits>
 #include <utility>
 
 namespace agentxx {
 namespace control {
 
-namespace {
-
-/// 各应答消息里与请求相关的序号 (0 = 不带序号, 属于广播)
-template<typename T>
-uint64_t reqIdOf(const T&) {
-    return 0;
-}
-
-uint64_t reqIdOf(const agent::WireAck& m) {
-    return m.reqId;
-}
-uint64_t reqIdOf(const agent::WireModelInfo& m) {
-    return m.reqId;
-}
-uint64_t reqIdOf(const agent::WireContextMessages& m) {
-    return m.reqId;
-}
-uint64_t reqIdOf(const agent::WireSessionList& m) {
-    return m.reqId;
-}
-uint64_t reqIdOf(const agent::WireViewMessagesPage& m) {
-    return m.reqId;
-}
-uint64_t reqIdOf(const agent::WirePermissionState& m) {
-    return m.reqId;
-}
-uint64_t reqIdOf(const agent::WireAppendComponentInfo& m) {
-    return m.reqId;
-}
-uint64_t reqIdOf(const agent::WireAddModelResult& m) {
-    return m.reqId;
-}
-uint64_t reqIdOf(const agent::WireRemoveModelResult& m) {
-    return m.reqId;
-}
-uint64_t reqIdOf(const agent::WireRenameSessionResult& m) {
-    return m.reqId;
-}
-uint64_t reqIdOf(const agent::WireListDirResult& m) {
-    return m.reqId;
-}
-uint64_t reqIdOf(const agent::WireInputAck& m) {
-    // 输入受理应答按 requestId 关联 (WireUserInput 只有 requestId)
-    return m.requestId;
-}
-
-} // namespace
-
-uint64_t wireMessageReqId(const agent::WireMessage& msg) {
-    return std::visit(
-        [](const auto& m) -> uint64_t {
-            return reqIdOf(m);
-        },
-        msg
-    );
-}
-
 ControlClientAgentIO::ControlClientAgentIO(asio::any_io_executor ex) :
     agent::EmbeddedClientAgentIO(std::move(ex)) {
     // 控制面逐条转发增量, 不合批
     setDeltaBatch(0);
-    statsSignal_ = std::make_shared<
-        asio::experimental::concurrent_channel<void(utilxx_base::AsioErrorCode, int)>>(
-        ex_,
-        1
-    );
 }
 
 ControlClientAgentIO::~ControlClientAgentIO() {
@@ -88,9 +25,6 @@ ControlClientAgentIO::~ControlClientAgentIO() {
         }
     }
     pending_.clear();
-    if (statsSignal_) {
-        statsSignal_->close();
-    }
 }
 
 void ControlClientAgentIO::setEventHandler(EventHandler handler) {
@@ -109,23 +43,10 @@ uint64_t ControlClientAgentIO::nextRequestId() {
     return id;
 }
 
-std::optional<agent::WireContextStats> ControlClientAgentIO::lastContextStats() const {
-    return lastStats_;
-}
-
-std::optional<agent::WireTurnResult> ControlClientAgentIO::lastTurnResult() const {
-    return lastTurnResult_;
-}
-
-int64_t ControlClientAgentIO::currentPendingInterrupt() const {
-    return pendingInterruptId_.load(std::memory_order_acquire);
-}
-
-bool ControlClientAgentIO::respondInterrupt(int64_t id, utilxx_base::Json values) {
-    return submitInterruptResponse(id, std::move(values));
-}
-
-void ControlClientAgentIO::completeRequest(uint64_t reqId, std::optional<agent::WireMessage> reply) {
+void ControlClientAgentIO::completeRequest(
+    uint64_t                 reqId,
+    std::optional<agent::WireReply> reply
+) {
     auto it = pending_.find(reqId);
     if (it == pending_.end()) {
         return;
@@ -136,7 +57,7 @@ void ControlClientAgentIO::completeRequest(uint64_t reqId, std::optional<agent::
     pending_.erase(it);
 }
 
-asio::awaitable<std::optional<agent::WireMessage>> ControlClientAgentIO::request(
+asio::awaitable<std::optional<agent::WireReply>> ControlClientAgentIO::request(
     agent::WireMessage msg,
     uint64_t          reqId,
     int64_t           timeoutMs
@@ -144,7 +65,7 @@ asio::awaitable<std::optional<agent::WireMessage>> ControlClientAgentIO::request
     if (reqId == 0) {
         co_return std::nullopt;
     }
-    auto ch      = std::make_shared<RespChannel>(ex_, 1);
+    auto ch         = std::make_shared<ReplyChannel>(ex_, 1);
     pending_[reqId] = ch;
     sendToPeer(std::move(msg));
 
@@ -164,7 +85,7 @@ asio::awaitable<std::optional<agent::WireMessage>> ControlClientAgentIO::request
         });
     }
 
-    std::optional<agent::WireMessage> reply;
+    std::optional<agent::WireReply> reply;
     co_await agentxx::util::catchErrorAsync<bool>(
         [&]() -> asio::awaitable<bool> {
             reply = co_await ch->async_receive(asio::use_awaitable);
@@ -183,49 +104,268 @@ asio::awaitable<std::optional<agent::WireMessage>> ControlClientAgentIO::request
     co_return reply;
 }
 
-asio::awaitable<std::optional<agent::WireContextStats>>
-    ControlClientAgentIO::waitContextStats(int64_t timeoutMs) {
-    if (lastStats_.has_value()) {
-        co_return lastStats_;
+asio::awaitable<std::optional<agent::WireHelloAck>>
+    ControlClientAgentIO::handshake(const agent::WireHello& hello, int64_t timeoutMs) {
+    if (helloAck_.has_value()) {
+        co_return helloAck_;
     }
-    auto timer = std::make_shared<asio::steady_timer>(ex_);
-    if (timeoutMs > 0) {
-        timer->expires_after(std::chrono::milliseconds{timeoutMs});
-        timer->async_wait([weak = weak_from_this()](const utilxx_base::AsioErrorCode& ec) {
-            if (ec) {
-                return;
-            }
-            if (auto self = weak.lock(); self && self->statsSignal_) {
-                self->statsSignal_->try_send(utilxx_base::AsioErrorCode{}, 0);
-            }
-        });
+    if (!helloSent_) {
+        helloSent_ = true;
+        sendToPeer(agent::WireMessage{hello});
     }
-    if (statsSignal_) {
-        co_await agentxx::util::catchErrorAsync<bool>(
-            [&]() -> asio::awaitable<bool> {
-                co_await statsSignal_->async_receive(asio::use_awaitable);
-                co_return true;
-            },
-            [&](std::string) -> asio::awaitable<bool> {
-                co_return false;
-            }
-        );
+    // 轮询等待: 允许并发调用 (多个命令同时发起时只发一次 hello)
+    const auto deadline = timeoutMs > 0
+                              ? std::chrono::steady_clock::now()
+                                    + std::chrono::milliseconds{timeoutMs}
+                              : std::chrono::steady_clock::time_point::max();
+    for (;;) {
+        if (helloAck_.has_value()) {
+            co_return helloAck_;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            co_return std::nullopt;
+        }
+        asio::steady_timer timer(ex_);
+        timer.expires_after(std::chrono::milliseconds{25});
+        utilxx_base::AsioErrorCode ec;
+        co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+        if (ec) {
+            co_return std::nullopt;
+        }
     }
-    timer->cancel();
-    co_return lastStats_;
+}
+
+std::optional<agent::WireHelloAck> ControlClientAgentIO::helloAck() const {
+    return helloAck_;
+}
+
+asio::awaitable<std::optional<agent::WireDataFocus>> ControlClientAgentIO::focusSession(
+    const std::string& agentId,
+    const std::string& sessionId,
+    int64_t            timeoutMs
+) {
+    const uint64_t reqId = nextRequestId();
+    agent::WireSessionFocus req;
+    req.agentId     = agentId;
+    req.sessionId   = sessionId;
+    req.reqId       = reqId;
+    req.lastSeq     = 0;
+    req.afterViewSeq = 0;
+    // 控制面不需要历史窗口: 0 = 完整同步
+    req.historyTail = 0;
+    req.language    = "en";
+    auto reply      = co_await request(agent::WireMessage{req}, reqId, timeoutMs);
+    if (!reply.has_value() || !reply->ok) {
+        if (reply.has_value()) {
+            XX_LOGW(
+                "[control] session_focus {}/{} failed: {} ({})",
+                agentId,
+                sessionId,
+                reply->reason,
+                reply->error
+            );
+        }
+        co_return std::nullopt;
+    }
+    focused_.emplace(agentId, sessionId);
+    co_return agent::io::replyDataFocusFromJson(reply->data);
+}
+
+asio::awaitable<bool> ControlClientAgentIO::unfocusSession(
+    const std::string& agentId,
+    const std::string& sessionId,
+    int64_t            timeoutMs
+) {
+    const uint64_t reqId = nextRequestId();
+    agent::WireSessionUnfocus req;
+    req.agentId   = agentId;
+    req.sessionId = sessionId;
+    req.reqId     = reqId;
+    auto reply    = co_await request(agent::WireMessage{req}, reqId, timeoutMs);
+    focused_.erase({agentId, sessionId});
+    co_return reply.has_value() && reply->ok;
+}
+
+bool ControlClientAgentIO::isFocused(const std::string& agentId, const std::string& sessionId) const {
+    return focused_.contains({agentId, sessionId});
+}
+
+std::vector<std::pair<std::string, std::string>> ControlClientAgentIO::focusedSessions() const {
+    return {focused_.begin(), focused_.end()};
+}
+
+ControlClientAgentIO::SessionState&
+    ControlClientAgentIO::sessionState(const std::string& agentId, const std::string& sessionId) {
+    return sessions_[{agentId, sessionId}];
+}
+
+std::optional<agent::WireContextStats>
+    ControlClientAgentIO::lastContextStats(const std::string& agentId, const std::string& sessionId) const {
+    auto it = sessions_.find({agentId, sessionId});
+    if (it == sessions_.end()) {
+        return std::nullopt;
+    }
+    return it->second.lastStats;
+}
+
+std::optional<agent::WireMessageQueueUpdate> ControlClientAgentIO::lastQueueUpdate(
+    const std::string& agentId,
+    const std::string& sessionId
+) const {
+    auto it = sessions_.find({agentId, sessionId});
+    if (it == sessions_.end()) {
+        return std::nullopt;
+    }
+    return it->second.lastQueueUpdate;
+}
+
+std::optional<agent::WireTurnResult> ControlClientAgentIO::lastTurnResult(
+    const std::string& agentId,
+    const std::string& sessionId
+) const {
+    auto it = sessions_.find({agentId, sessionId});
+    if (it == sessions_.end()) {
+        return std::nullopt;
+    }
+    return it->second.lastTurnResult;
+}
+
+std::optional<agent::WireAsyncWorks> ControlClientAgentIO::lastAsyncWorks(
+    const std::string& agentId,
+    const std::string& sessionId
+) const {
+    auto it = sessions_.find({agentId, sessionId});
+    if (it == sessions_.end()) {
+        return std::nullopt;
+    }
+    return it->second.lastAsyncWorks;
+}
+
+asio::awaitable<std::optional<agent::WireContextStats>> ControlClientAgentIO::waitContextStats(
+    const std::string& agentId,
+    const std::string& sessionId,
+    int64_t            timeoutMs
+) {
+    const auto deadline = timeoutMs > 0
+                              ? std::chrono::steady_clock::now()
+                                    + std::chrono::milliseconds{timeoutMs}
+                              : std::chrono::steady_clock::time_point::max();
+    for (;;) {
+        if (auto stats = lastContextStats(agentId, sessionId); stats.has_value()) {
+            co_return stats;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            co_return std::nullopt;
+        }
+        asio::steady_timer timer(ex_);
+        timer.expires_after(std::chrono::milliseconds{25});
+        utilxx_base::AsioErrorCode ec;
+        co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+        if (ec) {
+            co_return std::nullopt;
+        }
+    }
+}
+
+std::vector<std::string> ControlClientAgentIO::modelsOf(const std::string& agentId) const {
+    auto it = models_.find(agentId);
+    if (it == models_.end()) {
+        return {};
+    }
+    return it->second;
+}
+
+std::string ControlClientAgentIO::currentModelOf(
+    const std::string& agentId,
+    const std::string& sessionId
+) const {
+    auto it = sessions_.find({agentId, sessionId});
+    if (it == sessions_.end()) {
+        return {};
+    }
+    return it->second.currentModel;
+}
+
+std::optional<bool> ControlClientAgentIO::fullAuthOf(const std::string& agentId) const {
+    auto it = fullAuth_.find(agentId);
+    if (it == fullAuth_.end()) {
+        return std::nullopt;
+    }
+    return it->second;
+}
+
+asio::awaitable<std::optional<bool>> ControlClientAgentIO::waitFullAuth(
+    const std::string& agentId,
+    int64_t            timeoutMs
+) {
+    const auto deadline = timeoutMs > 0
+                              ? std::chrono::steady_clock::now()
+                                    + std::chrono::milliseconds{timeoutMs}
+                              : std::chrono::steady_clock::time_point::max();
+    for (;;) {
+        if (auto state = fullAuthOf(agentId); state.has_value()) {
+            co_return state;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            co_return std::nullopt;
+        }
+        asio::steady_timer timer(ex_);
+        timer.expires_after(std::chrono::milliseconds{25});
+        utilxx_base::AsioErrorCode ec;
+        co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+        if (ec) {
+            co_return std::nullopt;
+        }
+    }
+}
+
+int64_t ControlClientAgentIO::pendingInterrupt(
+    const std::string& agentId,
+    const std::string& sessionId
+) const {
+    auto it = sessions_.find({agentId, sessionId});
+    if (it == sessions_.end()) {
+        return 0;
+    }
+    return it->second.pendingInterruptId;
+}
+
+bool ControlClientAgentIO::hasPendingInterrupt(
+    const std::string& agentId,
+    const std::string& sessionId,
+    int64_t            id
+) const {
+    return id > 0 && pendingInterrupt(agentId, sessionId) == id;
+}
+
+bool ControlClientAgentIO::respondInterrupt(
+    const std::string& agentId,
+    const std::string& sessionId,
+    int64_t            id,
+    utilxx_base::Json  values
+) {
+    if (!hasPendingInterrupt(agentId, sessionId, id)) {
+        return false;
+    }
+    sessionState(agentId, sessionId).pendingInterruptId = 0;
+    agent::WireInterruptResponse resp;
+    resp.agentId   = agentId;
+    resp.sessionId = sessionId;
+    resp.id        = id;
+    resp.result    = std::move(values);
+    resp.reqId     = nextRequestId();
+    sendToPeer(agent::WireMessage{std::move(resp)});
+    return true;
 }
 
 void ControlClientAgentIO::onContextStats(const agent::WireContextStats& stats) {
-    lastStats_ = stats;
-    if (statsSignal_) {
-        statsSignal_->try_send(utilxx_base::AsioErrorCode{}, 0);
-    }
+    sessionState(stats.agentId, stats.sessionId).lastStats = stats;
     dispatchEvent(agent::WireMessage{stats});
 }
 
 void ControlClientAgentIO::onTurnResult(const agent::WireTurnResult& result) {
     flushDeltaBatch();
-    lastTurnResult_ = result;
+    sessionState(result.agentId, result.sessionId).lastTurnResult = result;
     dispatchEvent(agent::WireMessage{result});
 }
 
@@ -253,79 +393,69 @@ void ControlClientAgentIO::onRuntimeStopping() {
     pending_.clear();
 }
 
-std::optional<agent::WireMessageQueueUpdate> ControlClientAgentIO::lastQueueUpdate() const {
-    std::lock_guard<std::mutex> lock(queueMutex_);
-    return lastQueueUpdate_;
-}
-
 void ControlClientAgentIO::onPeerMessage(agent::WireMessage msg) {
-    const uint64_t reqId = wireMessageReqId(msg);
-    if (reqId != 0 && pending_.contains(reqId)) {
-        completeRequest(reqId, std::move(msg));
+    if (auto* reply = std::get_if<agent::WireReply>(&msg)) {
+        if (reply->reqId != 0 && pending_.contains(reply->reqId)) {
+            completeRequest(reply->reqId, std::move(*reply));
+        }
+        // 没人等的应答 (如中断应答) 直接丢弃
         return;
     }
-
-    const bool isInterrupt = std::holds_alternative<agent::WireInterruptRequest>(msg);
-    if (isInterrupt) {
-        auto&        request = std::get<agent::WireInterruptRequest>(msg);
-        const int64_t id     = request.id;
-        pendingInterruptId_.store(id, std::memory_order_release);
-        auto          ch = beginInterrupt(id);
-        // 中断询问没有基类的分发回调, 这里直接交给事件订阅者; 其余消息由基类分发到
-        // onDelta / onTurnResult / onContextStats, 那些回调里发事件 (不能在这里重复发)
+    if (auto* ack = std::get_if<agent::WireHelloAck>(&msg)) {
+        helloAck_ = *ack;
+        if (ack->ok) {
+            agents_ = ack->agents;
+        }
+        return;
+    }
+    if (auto* list = std::get_if<agent::WireAgentList>(&msg)) {
+        agents_ = list->agents;
+        return;
+    }
+    if (auto* req = std::get_if<agent::WireInterruptRequest>(&msg)) {
+        sessionState(req->agentId, req->sessionId).pendingInterruptId = req->id;
+        // 中断询问没有基类的分发回调, 这里直接交给事件订阅者
         dispatchEvent(msg);
-        // 有订阅者就等它回话; 没有订阅者按超时拒绝, 避免一次远程命令把会话永久卡在询问上
-        const int64_t waitMs = hasEventHandler() ? 0 : kInterruptWaitMs;
-        auto          self   = shared_from_this();
-        asio::co_spawn(
-            ex_,
-            [self, id, ch, waitMs]() -> asio::awaitable<void> {
-                if (waitMs > 0) {
-                    auto timer = std::make_shared<asio::steady_timer>(self->ex_);
-                    timer->expires_after(std::chrono::milliseconds{waitMs});
-                    bool fired = co_await agentxx::util::catchErrorAsync<bool>(
-                        [&]() -> asio::awaitable<bool> {
-                            co_await timer->async_wait(asio::use_awaitable);
-                            co_return true;
-                        },
-                        [&](std::string) -> asio::awaitable<bool> {
-                            co_return false;
-                        }
-                    );
-                    if (fired) {
-                        // 空对象表示取消/拒绝 (与界面上关闭询问卡片同义)
-                        self->submitInterruptResponse(id, utilxx_base::Json::object());
-                        co_return;
-                    }
-                }
-                co_await self->awaitInterruptResponse(id, ch);
-            },
-            asio::detached
-        );
         return;
     }
-
+    if (auto* expired = std::get_if<agent::WireInterruptExpired>(&msg)) {
+        auto& state = sessionState(expired->agentId, expired->sessionId);
+        if (state.pendingInterruptId == expired->id) {
+            state.pendingInterruptId = 0;
+        }
+        dispatchEvent(msg);
+        return;
+    }
+    if (auto* queue = std::get_if<agent::WireMessageQueueUpdate>(&msg)) {
+        // 排队内容由服务端主动推送, 没有对应的请求消息: 留一份最近快照,
+        // `input.queue.list` 直接回它 (界面与命令行看到的是同一份)
+        sessionState(queue->agentId, queue->sessionId).lastQueueUpdate = *queue;
+        return;
+    }
+    if (auto* works = std::get_if<agent::WireAsyncWorks>(&msg)) {
+        sessionState(works->agentId, works->sessionId).lastAsyncWorks = *works;
+        return;
+    }
+    if (auto* models = std::get_if<agent::WireModelList>(&msg)) {
+        models_[models->agentId] = models->models;
+        return;
+    }
+    if (auto* permission = std::get_if<agent::WirePermissionState>(&msg)) {
+        fullAuth_[permission->agentId] = permission->fullAuth;
+        return;
+    }
+    if (auto* info = std::get_if<agent::WireModelInfo>(&msg)) {
+        sessionState(info->agentId, info->sessionId).currentModel = info->currentModel;
+        return;
+    }
+    if (std::holds_alternative<agent::WireSessionTitle>(msg)) {
+        // 标题变化只推给界面; 控制面取标题时按需读
+        return;
+    }
     if (std::holds_alternative<agent::WireSyncPayload>(msg)) {
         agent::EmbeddedClientAgentIO::onPeerMessage(std::move(msg));
         return;
     }
-    if (std::holds_alternative<agent::WireMessageQueueUpdate>(msg)) {
-        // 排队内容由服务端主动推送, 没有对应的请求消息: 留一份最近快照,
-        // `input.queue.list` 直接回它 (界面与命令行看到的是同一份)
-        {
-            std::lock_guard<std::mutex> lock(queueMutex_);
-            lastQueueUpdate_ = std::get<agent::WireMessageQueueUpdate>(msg);
-        }
-        return;
-    }
-    if (std::holds_alternative<agent::WireInterruptExpired>(msg)) {
-        auto& expired = std::get<agent::WireInterruptExpired>(msg);
-        expireInterrupt(expired.id);
-        // 过期通知同样没有基类的分发回调
-        dispatchEvent(msg);
-        return;
-    }
-
     agent::EmbeddedClientAgentIO::onPeerMessage(std::move(msg));
 }
 

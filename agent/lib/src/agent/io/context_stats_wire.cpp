@@ -109,14 +109,6 @@ std::vector<WireAsyncWorkItem>
 
 } // namespace
 
-WireContextStats makeWireContextStats(
-    const std::shared_ptr<AgentContext>& /*ctx*/,
-    std::string_view /*sessionId*/,
-    const ContextStats& stats
-) {
-    return toWireContextStats(stats);
-}
-
 std::vector<WireAsyncWorkItem>
     makeWireAsyncWorks(const std::shared_ptr<AgentContext>& ctx, std::string_view sessionId) {
     if (!ctx || sessionId.empty()) {

@@ -3,7 +3,6 @@
 
 #include "agentxx/agent/agent_runner.h"
 #include "agentxx/agent/code_agent.h"
-#include "agentxx/agent/io/session_server_agent_io.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/event/event_stream.h"
 #include "agentxx/event/hub.h"
@@ -1504,11 +1503,8 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                     if (parentSession) {
                         subSession->bus = parentSession->bus;
                         // 父会话 IO 端点的中断等待超时 (子代理会话自己不再持有 IO)
-                        if (auto* serverIo
-                            = dynamic_cast<agentxx::agent::SessionServerAgentIO*>(
-                                parentSession->io.get()
-                            )) {
-                            hilTimeout = serverIo->interruptTimeout();
+                        if (auto* parentIo = parentSession->io.get()) {
+                            hilTimeout = parentIo->interruptTimeout();
                         }
                         hilBubbled = true;
                         if (sameContext) {

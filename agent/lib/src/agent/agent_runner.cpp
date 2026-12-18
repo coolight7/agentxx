@@ -1,6 +1,6 @@
 #include "agentxx/agent/agent_runner.h"
 
-#include "agentxx/agent/io/session_server_agent_io.h"
+#include "agentxx/agent/io/agent_io.h"
 #include "agentxx/event/event_stream.h"
 #include "agentxx/tools/subagent.h"
 #include "agentxx/util/neograph_json_bridge.h"
@@ -79,16 +79,13 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
 
     // HIL 请求超时: 调用方显式给定时用它 (子代理不共享父会话 IO, 由派生方
     // 传入父会话 IO 的超时值); 否则取会话 IO 端点配置
-    // (SessionServerAgentIO::interruptTimeout); 默认不限制 (<=0 表示不限制,
+    // (AgentIOBase::interruptTimeout); 默认不限制 (<=0 表示不限制,
     // 避免 HIL 弹窗被总线默认 30s 超时提前截断)
     auto interruptTimeout = std::chrono::milliseconds{0};
     if (hooks.hilTimeout.has_value()) {
         interruptTimeout = *hooks.hilTimeout;
     } else if (session && session->io) {
-        if (auto* serverIo
-            = dynamic_cast<agentxx::agent::SessionServerAgentIO*>(session->io.get())) {
-            interruptTimeout = serverIo->interruptTimeout();
-        }
+        interruptTimeout = session->io->interruptTimeout();
     }
 
     std::optional<neograph::graph::RunResult> result;

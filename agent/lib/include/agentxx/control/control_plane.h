@@ -10,9 +10,9 @@
 /// 因此可以直接读写会话状态, 不加锁。代价是处理器里不能有阻塞调用: 文件、DNS、外部
 /// HTTP 一律用异步接口或投递到别的线程。
 ///
-/// 控制器解析: 命令落到会话时, 控制面当一个客户端端点接进已有的会话控制器
-/// ([SessionServerAgentIO])。已有控制器由所在形态注入 (`resolver`); 本进程没有那个
-/// 会话时, 控制面自己建一个 (与 `server` 形态按会话建控制器同一条路径)。
+/// 连接: 控制面在 host 端点 ([HostEndpoint]) 上开一条角色为 `Control` 的连接, 命令
+/// 落到哪个会话就把那个会话加入这条连接的关注集合 (session_focus), 之后所有请求都
+/// 走这条连接。会话运行时由 host 端点按需创建, 控制面不再自己建控制器。
 #pragma once
 
 #include "utilxx_base/asio_error.h"
@@ -43,8 +43,7 @@
 
 namespace agentxx {
 namespace agent {
-class BaseAgent;
-class SessionServerAgentIO;
+class AgentHost;
 class AgentContext;
 } // namespace agent
 
@@ -79,21 +78,14 @@ public:
         std::string dataDir;
     };
 
-    /// 按会话 id 取本进程已有的控制器; 返回空表示本进程没有那个会话
-    using ControllerResolver
-        = std::function<std::shared_ptr<agent::SessionServerAgentIO>(std::string_view)>;
-
     /// 创建 (不启动)
     static std::shared_ptr<ControlPlane>
-        create(std::shared_ptr<agent::BaseAgent> agent, Config config);
+        create(std::shared_ptr<agent::AgentHost> host, Config config);
 
     ~ControlPlane();
 
     ControlPlane(const ControlPlane&)            = delete;
     ControlPlane& operator=(const ControlPlane&) = delete;
-
-    /// 注入已有控制器的解析函数 (在各形态的 agent io 线程上调用一次)
-    void setControllerResolver(ControllerResolver resolver);
 
     /// 把路由挂到一个已有的 HTTP 服务上 (server 形态与 `/agent` 共用一个端口)
     /// - 须在服务开始接受请求之前调用 (同一 io 线程上同步完成)
@@ -166,9 +158,13 @@ public:
     /// 把一条事件推给订阅者 (own = 会话 id 过滤; 空 = 广播给全部)
     void publishStreamEvent(std::string_view event, std::string data, std::string_view session);
 
-    /// 取/建控制面端点 (命令执行时用); 找不到会话且无法创建时返回空
-    asio::awaitable<std::shared_ptr<ControlClientAgentIO>>
-        controlIoFor(std::string_view sessionId);
+    /// 控制面连接端点 (未启动时为空)
+    const std::shared_ptr<ControlClientAgentIO>& control() const {
+        return control_;
+    }
+
+    /// 可寻址的根清单 (来自 hello_ack 与 agent_list 推送)
+    const std::vector<agent::WireAgentInfo>& agents() const;
 
     /// 事件中心 (为空表示这个 agent 没有事件中心)
     std::shared_ptr<agent::AgentContext> agentContext() const;
@@ -200,7 +196,9 @@ public:
     asio::awaitable<CommandOutcome> cmdPermissionSetFullAuth(CommandCall& call);
     asio::awaitable<CommandOutcome> cmdInterruptList(CommandCall& call);
     asio::awaitable<CommandOutcome> cmdInterruptRespond(CommandCall& call);
-    asio::awaitable<CommandOutcome> cmdUiSwitchSession(CommandCall& call);
+
+    // ---------- agent.* ----------
+    asio::awaitable<CommandOutcome> cmdAgentList(CommandCall& call);
 
     // ---------- model.* ----------
     asio::awaitable<CommandOutcome> cmdModelList(CommandCall& call);
@@ -248,7 +246,7 @@ public:
 
 private:
 
-    ControlPlane(std::shared_ptr<agent::BaseAgent> agent, Config config);
+    ControlPlane(std::shared_ptr<agent::AgentHost> host, Config config);
 
     asio::any_io_executor executor() const;
 
@@ -258,16 +256,25 @@ private:
     /// 把路由挂到给定 HTTP 服务上 (自己建服务与挂到已有服务都走这里)
     void installRoutes(utilxx::HttpServer& server);
 
-    /// 控制面自己的控制器 (本进程没有该会话时创建)
-    std::shared_ptr<agent::SessionServerAgentIO> createController(std::string_view sessionId);
+    /// 建控制面连接: 进程内 channel 对接到 host 端点, 发 hello 并等 hello_ack
+    void startControlConnection();
+
+    /// 等控制面连接握手完成 (已经握手时立即返回 true)
+    asio::awaitable<bool> ensureControlReady();
+
+    /// 控制面端点收到的事件转给事件流订阅者
+    void forwardControlEvent(const agent::WireMessage& msg);
 
     /// 会话上下文 (command 处理用; 失败时直接给 `session_not_found`)
     struct SessionTarget {
-        std::string                           sessionId;
-        std::shared_ptr<ControlClientAgentIO> io;
+        std::string agentId;
+        std::string sessionId;
     };
     asio::awaitable<std::optional<SessionTarget>>
         resolveSession(const CommandCall& call, bool createIfEmpty = false);
+
+    /// 生效的根 id: 命令里指定的, 否则控制面的默认根 (内置根)
+    std::string effectiveAgentId(const CommandCall& call) const;
 
     /// 生效的会话 id: 命令里指定的, 否则控制面的默认会话
     std::string effectiveSessionId(const CommandCall& call) const;
@@ -324,7 +331,7 @@ private:
         std::string_view             extraHeaderValue = {}
     );
 
-    std::shared_ptr<agent::BaseAgent> agent_;
+    std::shared_ptr<agent::AgentHost> host_;
     Config                            config_;
 
     std::unique_ptr<utilxx::HttpServer> http_;
@@ -337,19 +344,10 @@ private:
     std::shared_ptr<Discovery>        discovery_;
     std::shared_ptr<McpBridge>        mcp_;
 
-    ControllerResolver resolver_;
-
-    /// 控制面端点 (按会话 id)
-    struct ControlSession {
-        std::shared_ptr<ControlClientAgentIO>     io;
-        std::shared_ptr<agent::AgentIOTransportBase> clientTransport;
-        std::shared_ptr<agent::AgentIOTransportBase> serverTransport;
-    };
-    std::map<std::string, std::shared_ptr<ControlSession>, std::less<>> sessions_;
-
-    /// 本进程自建的会话控制器 (本形态没有注入解析函数时用)
-    std::map<std::string, std::shared_ptr<agent::SessionServerAgentIO>, std::less<>>
-        ownControllers_;
+    /// 控制面连接 (一条连接服务全部根与全部会话)
+    std::shared_ptr<ControlClientAgentIO>        control_;
+    std::shared_ptr<agent::AgentIOTransportBase> clientTransport_;
+    std::shared_ptr<agent::AgentIOTransportBase> serverTransport_;
 
     /// 事件流订阅
     /// - 订阅表会被 HTTP 工作线程 (订阅/退订) 与 agent io 线程 (发布) 同时访问,
@@ -366,6 +364,8 @@ private:
     size_t                             nextStreamId_ = 1;
 
     std::string       defaultSessionId_;
+    /// 默认根 id (hello_ack 里的 primary; 未握手时为 `root`)
+    std::string       defaultAgentId_ = "root";
     /// 没有注册文件时的 runtime ID (FFI 形态): 应答里也要能标识自己
     std::string       fallbackRuntimeId_;
     std::atomic<bool> started_{false};

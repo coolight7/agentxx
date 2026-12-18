@@ -9,6 +9,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -75,6 +76,19 @@ public:
     /// 提交嵌入方程序工具调用应答 (client io 线程)
     bool submitHostToolResponse(int64_t callId, int32_t isError, std::string resultJson);
 
+    /// 模型清单 (最近一次 model_list 推送)
+    std::vector<std::string> models() const {
+        return models_;
+    }
+
+    /// 会话当前模型 (最近一次 model_info 推送)
+    std::string currentModel(const std::string& sessionId) const;
+
+    /// 权限状态 (最近一次 permission_state 推送; 没收到过为空)
+    std::optional<bool> fullAuth() const {
+        return fullAuth_;
+    }
+
     // -----------------------------------------------------------------------
     // 应答分流 (由运行层注入; 均在 client io 线程调用)
     // -----------------------------------------------------------------------
@@ -135,6 +149,11 @@ private:
 
     /// 已下发 EVT_HOST_TOOL_CALL 但嵌入方程序尚未应答的调用 id (用于停止时上报取消)
     std::set<int64_t> pendingHostToolCalls_;
+
+    /// 服务端推送的最近一份状态 (模型清单 / 各会话当前模型 / 权限状态)
+    std::vector<std::string>              models_;
+    std::map<std::string, std::string>    currentModels_;
+    std::optional<bool>                   fullAuth_;
 };
 
 } // namespace ffi

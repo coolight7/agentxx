@@ -276,7 +276,7 @@ void PluginChannelAgentIO::onPeerMessage(agent::WireMessage msg) {
             using T = std::decay_t<decltype(m)>;
             if constexpr (std::is_same_v<T, agent::WireInterruptRequest>) {
                 const int64_t id = m.id;
-                auto          ch = beginInterrupt(id);
+                auto          ch = beginInterrupt(m.agentId, m.sessionId, id);
                 pendingInterruptId_.store(id, std::memory_order_release);
 
                 utilxx_base::Json payload = utilxx_base::Json::object();
@@ -305,9 +305,18 @@ void PluginChannelAgentIO::onPeerMessage(agent::WireMessage msg) {
                 utilxx_base::Json payload = utilxx_base::Json::object();
                 payload["id"]             = m.id;
                 emit(AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT_EXPIRED, m.id, {}, &payload);
-            } else if constexpr (std::is_same_v<T, agent::WireInputAck>) {
-                utilxx_base::Json payload = agent::io::makeInputAck(m);
-                emit(AGENTXX_PLUGIN_CHANNEL_EVT_INPUT_ACK, 0, {}, &payload);
+            } else if constexpr (std::is_same_v<T, agent::WireReply>) {
+                // user_input 的应答 (data 里带 status/delivery/itemId): 转成受理事件
+                if (m.data.is_object() && m.data.contains("status")) {
+                    utilxx_base::Json payload = utilxx_base::Json::object();
+                    payload["status"]   = m.data.value("status", std::string{});
+                    payload["delivery"] = m.data.value("delivery", std::string{});
+                    payload["itemId"]   = m.data.value("itemId", std::string{});
+                    payload["reason"]   = m.data.value("reason", std::string{});
+                    payload["detail"]   = m.data.value("detail", std::string{});
+                    payload["ok"]       = m.ok;
+                    emit(AGENTXX_PLUGIN_CHANNEL_EVT_INPUT_ACK, 0, {}, &payload);
+                }
             } else if constexpr (std::is_same_v<T, agent::WireMessageQueueUpdate>) {
                 utilxx_base::Json payload = utilxx_base::Json::object();
                 payload["state"]          = m.state;

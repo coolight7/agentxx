@@ -66,16 +66,27 @@ void AgentIOBase::sendToPeer(WireMessage msg) {
 // 默认命令实现 (经 transport 发送)
 // ---------------------------------------------------------------------------
 
+void AgentIOBase::setAgentId(std::string agentId) {
+    if (!agentId.empty()) {
+        agentId_ = std::move(agentId);
+    }
+}
+
 void AgentIOBase::requestCancel(std::string sessionId) {
-    sendToPeer(WireCancel{std::move(sessionId)});
+    sendToPeer(WireCancel{.agentId = agentId_, .sessionId = std::move(sessionId), .reqId = nextReqId()});
 }
 
 void AgentIOBase::requestSelectModel(std::string sessionId, std::string model) {
-    sendToPeer(WireSelectModel{std::move(sessionId), std::move(model)});
+    sendToPeer(WireSelectModel{
+        .agentId   = agentId_,
+        .sessionId = std::move(sessionId),
+        .model     = std::move(model),
+        .reqId     = nextReqId(),
+    });
 }
 
-void AgentIOBase::requestAppendComponentInfo(std::string sessionId) {
-    sendToPeer(WireGetAppendComponentInfo{std::move(sessionId)});
+void AgentIOBase::requestAppendComponentInfo(std::string /*sessionId*/) {
+    sendToPeer(WireGetAppendComponentInfo{.agentId = agentId_, .reqId = nextReqId()});
 }
 
 void AgentIOBase::requestViewMessagesPage(
@@ -83,7 +94,13 @@ void AgentIOBase::requestViewMessagesPage(
     uint64_t    beforeIndex,
     uint32_t    count
 ) {
-    sendToPeer(WireGetViewMessages{std::move(sessionId), beforeIndex, count});
+    sendToPeer(WireGetViewMessages{
+        .agentId     = agentId_,
+        .sessionId   = std::move(sessionId),
+        .beforeIndex = beforeIndex,
+        .count       = count,
+        .reqId       = nextReqId(),
+    });
 }
 
 void AgentIOBase::requestSessionListPage(
@@ -92,11 +109,23 @@ void AgentIOBase::requestSessionListPage(
     uint32_t    count,
     std::string keyword
 ) {
-    sendToPeer(WireListSessions{beforeMs, std::move(beforeId), count, std::move(keyword)});
+    sendToPeer(WireListSessions{
+        .agentId  = agentId_,
+        .beforeMs = beforeMs,
+        .beforeId = std::move(beforeId),
+        .limit    = count,
+        .keyword  = std::move(keyword),
+        .reqId    = nextReqId(),
+    });
 }
 
 void AgentIOBase::requestRenameSession(std::string sessionId, std::string title) {
-    sendToPeer(WireRenameSession{std::move(sessionId), std::move(title)});
+    sendToPeer(WireRenameSession{
+        .agentId   = agentId_,
+        .sessionId = std::move(sessionId),
+        .title     = std::move(title),
+        .reqId     = nextReqId(),
+    });
 }
 
 void AgentIOBase::sendUserInput(std::string sessionId, std::string text) {
@@ -104,9 +133,13 @@ void AgentIOBase::sendUserInput(std::string sessionId, std::string text) {
     emitEventSink([&](ClientEventSink& sink) {
         sink.onUserInput(sessionId, text);
     });
-    sendToPeer(WireUserInput{std::move(sessionId), std::move(text)});
+    sendToPeer(WireUserInput{
+        .agentId   = agentId_,
+        .sessionId = std::move(sessionId),
+        .text      = std::move(text),
+        .reqId     = nextReqId(),
+    });
 }
-
 void AgentIOBase::onServerReady() {
     // 基类默认实现通知事件接收器 (client 插件系统据此开始注册 UI/订阅事件)
     emitEventSink([&](ClientEventSink& sink) {

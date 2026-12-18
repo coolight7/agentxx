@@ -1,10 +1,11 @@
 #include "agentxx/control/control_plane.h"
 
+#include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/config_static.h"
 #include "agentxx/agent/io/channel_io_transport.h"
-#include "agentxx/agent/io/session_server_agent_io.h"
+#include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/control/discovery.h"
 #include "agentxx/control/mcp_bridge.h"
@@ -107,14 +108,15 @@ std::string ageText(int64_t ageMs) {
 // 构造 / 生命周期
 // ---------------------------------------------------------------------------
 
-ControlPlane::ControlPlane(std::shared_ptr<agent::BaseAgent> agent, Config config) :
-    agent_(std::move(agent)),
+ControlPlane::ControlPlane(std::shared_ptr<agent::AgentHost> host, Config config) :
+    host_(std::move(host)),
     config_(std::move(config)) {
     auth_.setPassword(config_.password);
     peerStore_    = std::make_shared<PeerStore>(config_.dataDir);
     tokenStore_   = std::make_shared<RemoteTokenStore>();
-    if (!config_.dataDir.empty() && agent_ && agent_->agentContext
-        && agent_->agentContext->agentConfig) {
+    auto root     = host_ ? host_->rootAgent() : nullptr;
+    if (!config_.dataDir.empty() && root && root->agentContext
+        && root->agentContext->agentConfig) {
         const auto dbPath = agent::AgentConfigStatic::getGlobalSettingsDbPath(config_.dataDir);
         tokenStore_->attach(std::make_shared<agentxx::util::SettingsDb>(dbPath));
     }
@@ -127,27 +129,33 @@ ControlPlane::ControlPlane(std::shared_ptr<agent::BaseAgent> agent, Config confi
 ControlPlane::~ControlPlane() = default;
 
 std::shared_ptr<ControlPlane>
-    ControlPlane::create(std::shared_ptr<agent::BaseAgent> agent, Config config) {
-    auto plane = std::shared_ptr<ControlPlane>(new ControlPlane(std::move(agent), std::move(config)));
+    ControlPlane::create(std::shared_ptr<agent::AgentHost> host, Config config) {
+    auto plane = std::shared_ptr<ControlPlane>(new ControlPlane(std::move(host), std::move(config)));
     // 内置命令的处理器持本对象的弱引用, 必须在 shared_ptr 建好之后再注册:
     // 在构造函数里注册会拿到空的 weak_ptr, 每条命令都会回"控制面已关闭"
     plane->registerBuiltinCommands();
+    // 控制面挂在 host 上 (启动方与插件接口都从 host 取)
+    if (plane->host_) {
+        plane->host_->setControlPlane(plane);
+    }
+    if (auto ctx = plane->agentContext(); ctx) {
+        ctx->controlPlane = plane;
+    }
     return plane;
 }
 
 asio::any_io_executor ControlPlane::executor() const {
-    if (agent_ && agent_->ioCtx) {
-        return agent_->ioCtx->get_executor();
+    if (host_) {
+        if (auto io = host_->ioCtx()) {
+            return io->get_executor();
+        }
     }
     return asio::system_executor{};
 }
 
-void ControlPlane::setControllerResolver(ControllerResolver resolver) {
-    resolver_ = std::move(resolver);
-}
-
 std::shared_ptr<agent::AgentContext> ControlPlane::agentContext() const {
-    return agent_ ? agent_->agentContext : nullptr;
+    auto root = host_ ? host_->rootAgent() : nullptr;
+    return root ? root->agentContext : nullptr;
 }
 
 RuntimeIdentity ControlPlane::identity() const {
@@ -263,6 +271,9 @@ void ControlPlane::start() {
     }
 
     auth_.pruneRateLimit();
+
+    // 控制面连接: 进程内 channel 接到 host 端点 (握手在第一条命令前按需完成)
+    startControlConnection();
 }
 
 void ControlPlane::stop() {
@@ -270,8 +281,8 @@ void ControlPlane::stop() {
         || stopping_.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    // 断开"上下文 持有 控制面、控制面 持有 agent"的环:
-    // 两边都是 shared_ptr 时 agent 与控制面互相保活, 先释放控制面才能让 agent 正常销毁
+    // 断开"上下文 持有 控制面、控制面 持有 host"的环:
+    // 两边都是 shared_ptr 时 host 与控制面互相保活, 先释放控制面才能让 host 正常销毁
     // (FFI 反复创建/销毁句柄时最明显)
     // - 本函数执行期间自己至少被 keepAlive 持有, 不会提前析构
     auto keepAlive = weak_from_this().lock();
@@ -279,29 +290,27 @@ void ControlPlane::stop() {
     if (auto ctx = agentContext(); ctx && ctx->controlPlane.get() == this) {
         ctx->controlPlane.reset();
     }
+    if (host_) {
+        host_->setControlPlane(nullptr);
+    }
     if (discovery_) {
         discovery_->stop();
     }
     if (http_) {
         http_->stop();
     }
-    for (auto& [id, session] : sessions_) {
-        (void)id;
-        if (session && session->io) {
-            session->io->shutdown();
-            if (session->clientTransport) {
-                session->clientTransport->close();
-            }
-        }
+    if (control_) {
+        control_->shutdown();
     }
-    sessions_.clear();
-    for (auto& [id, ctrl] : ownControllers_) {
-        (void)id;
-        if (ctrl) {
-            ctrl->stop();
-        }
+    if (clientTransport_) {
+        clientTransport_->close();
     }
-    ownControllers_.clear();
+    if (serverTransport_) {
+        serverTransport_->close();
+    }
+    control_.reset();
+    clientTransport_.reset();
+    serverTransport_.reset();
     XX_LOGI("[control] control plane stopped");
 }
 
@@ -375,165 +384,165 @@ void ControlPlane::publishStreamEvent(
 }
 
 // ---------------------------------------------------------------------------
-// 会话端点
+// 控制面连接
 // ---------------------------------------------------------------------------
 
-std::shared_ptr<agent::SessionServerAgentIO>
-    ControlPlane::createController(std::string_view sessionId) {
-    if (!agent_ || !agent_->agentContext) {
-        return nullptr;
+void ControlPlane::startControlConnection() {
+    if (!host_ || control_) {
+        return;
     }
-    agent::SessionServerAgentIO::Config cfg;
-    cfg.sessionId = std::string{sessionId};
-    // 控制面端点不重放增量: 事件流断开后重连拿的是实时数据
-    cfg.deltaBufferCap = 0;
-    auto ex            = executor();
-    auto ctrl          = std::make_shared<agent::SessionServerAgentIO>(ex, agent_, cfg);
-    ownControllers_[std::string{sessionId}] = ctrl;
-    asio::co_spawn(
-        ex,
-        ctrl->run(),
-        [ctrl, sid = std::string{sessionId}](std::exception_ptr ep) {
-            if (ep) {
-                agentxx::util::catchError(
-                    [&]() {
-                        std::rethrow_exception(ep);
-                    },
-                    [&](std::string errmsg) {
-                        XX_LOGE("[control] controller '{}' error: {}", sid, errmsg);
-                    }
-                );
-            }
-        }
-    );
-    return ctrl;
-}
-
-asio::awaitable<std::shared_ptr<ControlClientAgentIO>>
-    ControlPlane::controlIoFor(std::string_view sessionId) {
-    const std::string sid{sessionId};
-    if (auto it = sessions_.find(sid); it != sessions_.end() && it->second && it->second->io) {
-        co_return it->second->io;
-    }
-
-    std::shared_ptr<agent::SessionServerAgentIO> controller;
-    if (resolver_) {
-        controller = resolver_(sid);
-    }
-    if (!controller) {
-        controller = createController(sid);
-    }
-    if (!controller) {
-        co_return nullptr;
-    }
-
-    auto ex          = executor();
-    auto pair        = agent::ChannelAgentIOTransport::makePair(ex, ex);
-    auto session     = std::make_shared<ControlSession>();
-    session->clientTransport = std::shared_ptr<agent::AgentIOTransportBase>(std::move(pair.first));
-    session->serverTransport = std::shared_ptr<agent::AgentIOTransportBase>(std::move(pair.second));
+    auto ex   = executor();
+    auto pair = agent::ChannelAgentIOTransport::makePair(ex, ex);
+    clientTransport_ = std::shared_ptr<agent::AgentIOTransportBase>(std::move(pair.first));
+    serverTransport_ = std::shared_ptr<agent::AgentIOTransportBase>(std::move(pair.second));
 
     auto io = std::make_shared<ControlClientAgentIO>(ex);
-    io->setSessionId(sid);
-    io->setClientThreadId(std::this_thread::get_id());
     io->setAgentThreadId(std::this_thread::get_id());
+    io->setClientThreadId(std::this_thread::get_id());
     io->initSelf(io);
-    io->setTransport(session->clientTransport);
-    session->io = io;
+    io->setTransport(clientTransport_);
+    control_ = io;
 
-    sessions_[sid] = session;
-
-    auto self = shared_from_this();
-    // 事件回调: 把增量 / 轮次结果 / 中断转给事件流订阅者
-    io->setEventHandler([weak = std::weak_ptr<ControlPlane>(self)](const agent::WireMessage& msg) {
-        auto plane = weak.lock();
-        if (!plane) {
-            return;
-        }
-        std::string session;
-        std::string event;
-        std::string data;
-        std::visit(
-            [&](const auto& m) {
-                using T = std::decay_t<decltype(m)>;
-                if constexpr (std::is_same_v<T, agent::WireDelta>) {
-                    event = "delta";
-                    data  = agent::io::makeDeltaMsg(m).dump();
-                } else if constexpr (std::is_same_v<T, agent::WireTurnResult>) {
-                    event   = "turn_result";
-                    session = m.sessionId;
-                    utilxx_base::Json j = utilxx_base::Json::object();
-                    j["session"]       = m.sessionId;
-                    j["hasError"]      = m.hasError;
-                    j["interrupted"]   = m.interrupted;
-                    j["startTimeMs"]   = m.startTimeMs;
-                    j["durationMs"]    = m.durationMs;
-                    j["errorMessage"]  = m.errorMessage;
-                    data               = j.dump();
-                } else if constexpr (std::is_same_v<T, agent::WireInterruptRequest>) {
-                    event   = "interrupt";
-                    session = m.sessionId;
-                    utilxx_base::Json j = utilxx_base::Json::object();
-                    j["id"]             = m.id;
-                    j["node"]           = m.node;
-                    j["value"]          = m.value;
-                    j["argJson"]        = m.argJson;
-                    data                = j.dump();
-                } else if constexpr (std::is_same_v<T, agent::WireInterruptExpired>) {
-                    event   = "interrupt_expired";
-                    session = m.sessionId;
-                    utilxx_base::Json j = utilxx_base::Json::object();
-                    j["id"]             = m.id;
-                    data                = j.dump();
-                } else if constexpr (std::is_same_v<T, agent::WireContextStats>) {
-                    event = "context_stats";
-                    utilxx_base::Json j = utilxx_base::Json::object();
-                    j["contextTokens"]    = m.contextTokens;
-                    j["maxContextTokens"] = m.maxContextTokens;
-                    data                  = j.dump();
-                } else {
-                    return;
-                }
-            },
-            msg
-        );
-        if (!event.empty()) {
-            plane->publishStreamEvent(event, std::move(data), session);
+    // 事件回调: 把增量 / 轮次结果 / 中断 / 上下文统计转给事件流订阅者
+    io->setEventHandler([weak = std::weak_ptr<ControlPlane>(shared_from_this())](
+                            const agent::WireMessage& msg) {
+        if (auto plane = weak.lock()) {
+            plane->forwardControlEvent(msg);
         }
     });
-    co_spawn(
+
+    // 服务端: 把这条连接交给 host 端点 (角色 Control: 不参与界面连接的存活判断)
+    auto endpoint = host_->endpoint();
+    if (!endpoint) {
+        XX_LOGW("[control] host endpoint is not available; control connection disabled");
+        return;
+    }
+    agent::HostEndpoint::ServeOptions options;
+    options.role = agent::ClientRole::Control;
+    asio::co_spawn(
+        ex,
+        [endpoint, transport = serverTransport_, options]() -> asio::awaitable<void> {
+            co_await endpoint->serveTransport(transport, options);
+        },
+        asio::detached
+    );
+    // 客户端: 收包循环
+    asio::co_spawn(
         ex,
         [io]() -> asio::awaitable<void> {
             co_await io->runTransportLoop();
         },
         asio::detached
     );
+}
 
-    controller->attachControlClient(session->serverTransport);
-    co_spawn(
-        ex,
-        [controller, serverTransport = session->serverTransport]() -> asio::awaitable<void> {
-            co_await controller->runTransportLoop(serverTransport);
-        },
-        asio::detached
-    );
-
-    // hello: 让服务端回一次完整同步、模型信息与上下文统计
+asio::awaitable<bool> ControlPlane::ensureControlReady() {
+    if (!control_) {
+        startControlConnection();
+    }
+    if (!control_) {
+        co_return false;
+    }
+    if (control_->helloAck().has_value()) {
+        co_return control_->helloAck()->ok;
+    }
     agent::WireHello hello;
-    hello.sessionId       = sid;
-    hello.historyTail     = 0; // 控制面不需要历史窗口
     hello.protocolVersion = agent::WireProtocol::kVersion;
     // 额外要一份队列快照: 没有它 `input.queue.list` 要等到第一次排队变化才有数据
     hello.capabilities = {std::string{agent::WireProtocol::kCapQueueSnapshot}};
-    std::vector<std::string> models;
-    if (auto ctx = agentContext(); ctx && ctx->agentConfig) {
-        for (const auto& [name, model] : ctx->agentConfig->availableModels) {
-            (void)model;
-            models.push_back(name);
+    auto ack           = co_await control_->handshake(hello, 10000);
+    if (!ack.has_value()) {
+        co_return false;
+    }
+    if (!ack->ok) {
+        XX_LOGW("[control] handshake rejected: {}", ack->error);
+        co_return false;
+    }
+    // 默认根: hello_ack 里 primary 的那一个
+    for (const auto& info : ack->agents) {
+        if (info.primary && !info.agentId.empty()) {
+            defaultAgentId_ = info.agentId;
+            break;
         }
     }
-    controller->handleHello(hello, std::move(models), session->serverTransport);
-    co_return io;
+    co_return true;
+}
+
+const std::vector<agent::WireAgentInfo>& ControlPlane::agents() const {
+    static const std::vector<agent::WireAgentInfo> kEmpty;
+    return control_ ? control_->agents() : kEmpty;
+}
+
+void ControlPlane::forwardControlEvent(const agent::WireMessage& msg) {
+    std::string session;
+    std::string event;
+    std::string data;
+    std::visit(
+        [&](const auto& m) {
+            using T = std::decay_t<decltype(m)>;
+            if constexpr (std::is_same_v<T, agent::WireDelta>) {
+                event = "delta";
+                data  = agent::io::toJson(m).dump();
+            } else if constexpr (std::is_same_v<T, agent::WireTurnResult>) {
+                event               = "turn_result";
+                session             = m.sessionId;
+                utilxx_base::Json j = utilxx_base::Json::object();
+                j["agentId"]        = m.agentId;
+                j["session"]        = m.sessionId;
+                j["hasError"]       = m.hasError;
+                j["interrupted"]    = m.interrupted;
+                j["startTimeMs"]    = m.startTimeMs;
+                j["durationMs"]     = m.durationMs;
+                j["errorMessage"]   = m.errorMessage;
+                data                = j.dump();
+            } else if constexpr (std::is_same_v<T, agent::WireInterruptRequest>) {
+                event               = "interrupt";
+                session             = m.sessionId;
+                utilxx_base::Json j = utilxx_base::Json::object();
+                j["agentId"]        = m.agentId;
+                j["session"]        = m.sessionId;
+                j["id"]             = m.id;
+                j["node"]           = m.node;
+                j["value"]          = m.value;
+                j["argJson"]        = m.argJson;
+                data                = j.dump();
+            } else if constexpr (std::is_same_v<T, agent::WireInterruptExpired>) {
+                event               = "interrupt_expired";
+                session             = m.sessionId;
+                utilxx_base::Json j = utilxx_base::Json::object();
+                j["agentId"]        = m.agentId;
+                j["session"]        = m.sessionId;
+                j["id"]             = m.id;
+                data                = j.dump();
+            } else if constexpr (std::is_same_v<T, agent::WireContextStats>) {
+                event               = "context_stats";
+                session             = m.sessionId;
+                utilxx_base::Json j = utilxx_base::Json::object();
+                j["agentId"]        = m.agentId;
+                j["session"]        = m.sessionId;
+                j["contextTokens"]  = m.contextTokens;
+                j["maxContextTokens"] = m.maxContextTokens;
+                data                  = j.dump();
+            } else {
+                return;
+            }
+        },
+        msg
+    );
+    if (!event.empty()) {
+        publishStreamEvent(event, std::move(data), session);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 会话上下文
+// ---------------------------------------------------------------------------
+
+std::string ControlPlane::effectiveAgentId(const CommandCall& call) const {
+    if (!call.agentId.empty()) {
+        return call.agentId;
+    }
+    return defaultAgentId_;
 }
 
 asio::awaitable<std::optional<ControlPlane::SessionTarget>>
@@ -549,11 +558,17 @@ asio::awaitable<std::optional<ControlPlane::SessionTarget>>
         setDefaultSessionId(sid);
         XX_LOGI("[control] no session selected yet; using new session {}", sid);
     }
-    auto io = co_await controlIoFor(sid);
-    if (!io) {
+    if (!co_await ensureControlReady()) {
         co_return std::nullopt;
     }
-    co_return SessionTarget{std::move(sid), std::move(io)};
+    const auto agentId = effectiveAgentId(call);
+    if (!control_->isFocused(agentId, sid)) {
+        auto focus = co_await control_->focusSession(agentId, sid, 15000);
+        if (!focus.has_value()) {
+            co_return std::nullopt;
+        }
+    }
+    co_return SessionTarget{agentId, std::move(sid)};
 }
 
 std::string ControlPlane::effectiveSessionId(const CommandCall& call) const {
