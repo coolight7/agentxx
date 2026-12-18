@@ -1,7 +1,7 @@
-# 计划：agent 级连接与会话解耦
+# 计划：AgentHost 级连接与会话解耦
 
-> 状态：方案分析 v2（2026-12-17 修订）。按答复确定第 2~5 题；第 1 题（连接粒度）在 §3.2 给出
-> AgentHost 级需求的分析，等看完后最终确认。行号以 2026-12-17 的工作区为准。
+> 状态：方案分析 v3（2026-12-17 二次修订）。第 1 题复议后改选 **AgentHost 级**连接（理由见 §3.1）；
+> 第 2~5 题已定（§7）。行号以 2026-12-17 的工作区为准。
 
 ## 1. 背景
 
@@ -15,7 +15,7 @@
   控制器（`getOrCreateController`，`agent_server.cpp:170`），两个控制器驱动同一个会话、各自广播。
 - 换会话必须换连接或移交连接。连接上保存的状态（广播订阅、client host tool、历史尾窗、控制面角色）要跟着
   搬，或者重建。搬的时候还得绕开“断开时清理每连接资源”的逻辑。
-- 很多本来属于 agent 级的操作放在了会话控制器上：模型配置增删（`handleAddModel` / `handleRemoveModel`）、
+- 很多本来属于 agent 级或进程级的操作放在了会话控制器上：模型配置增删（`handleAddModel` / `handleRemoveModel`）、
   完全授权状态、插件事件订阅、客户端 host tool 注册、后台任务统计、会话列表。接 N 个会话就有 N 份订阅、
   N 份内容相同的广播。
 - 本地模式也绑死一个会话：`AgentSessionRuntime`（`session_runtime.cpp:63-80`）建一个
@@ -23,9 +23,9 @@
   （`session_runtime.cpp:206-210`）；切到别的会话，控制面 `controlIoFor` 拿不到控制器就自己 `createController`
   （`control_plane.cpp:413-424`，存入 `ownControllers_`），于是又造出一个控制器。
 
-agentxx 最近有破坏性重构窗口，不需要兼容旧客户端与旧服务端。趁这次把连接粒度改成 agent 根级：连接属于一个
-根 agent，会话只是连接关注的对象（一条连接可以同时关注多个）。上面几类问题从结构上消失，以后客户端侧请求
-服务端安装/卸载/挂载插件这类动作也有位置可放。
+agentxx 最近有破坏性重构窗口，不需要兼容旧客户端与旧服务端。本任务把连接上移，连接与服务解耦：连接属于
+`AgentHost`（进程），会话只是连接关注的对象；地址里带 `agentId` 以区分同一个进程里的多个根 agent。
+（本任务的分析经过两版：v2 曾定在 agent 根级，v3 复议后改为 AgentHost 级，见 §3.1。）
 
 ## 2. 现状调查
 
@@ -44,7 +44,7 @@ agentxx 最近有破坏性重构窗口，不需要兼容旧客户端与旧服务
 
 ### 2.2 `SessionServerAgentIO` 里混在一起的两类状态
 
-**连接层**（应上移到 agent 级端点）：
+**连接层**（应上移到 host 级端点）：
 
 - `clients_`、`controlClients_`、`attachClient` / `detachClient` / `broadcastToClients` / `broadcastToClientsExcept` / `sendToClient`
 - 每连接的状态与资源：`clientHistoryTail_`（按 transport）、`broadcastWatch_`（`BroadcastWatchState{tokens, pending}`，退订令牌登记在共享的广播注册表）、`clientHostTools_`（工具注册在共享 `toolRegistry`，此处存名字表）、`pendingCompactAcks_`（按发送方）、`pendingHostToolCalls_`、`callHostToolAsync`（选一个客户端执行）
@@ -69,6 +69,9 @@ agentxx 最近有破坏性重构窗口，不需要兼容旧客户端与旧服务
   `insertMessageTip`（`:1703`）用 `!session->io` 判断是否无界面
 - `session->io` 是 `shared_ptr<AgentIOBase>`，跟着会话走
 
+另有两处直接 `dynamic_cast<SessionServerAgentIO*>(session->io.get())` 取 `interruptTimeout()`
+（`agent_runner.cpp:89`、`agent_host.cpp:1459` 子代理 HIL 超时），拆类后要改走接口方法。
+
 ### 2.4 线协议里有没有 sessionId（逐条核对 `agent_io_transport.h`）
 
 带 `sessionId` 的消息：`WireHello`、`WireHelloAck`、`WireUserInput`、`WireInputAck`、`WireCancel`、
@@ -87,288 +90,252 @@ agentxx 最近有破坏性重构窗口，不需要兼容旧客户端与旧服务
 
 协议版本当前是 `WireProtocol::kVersion = 5`、`kMinVersion = 5`（`agent_io_transport.h:117-125`）；能力协商常量
 在 `:174` 起（`kCapInputDelivery`、`kCapInputAck`、`kCapQueueState`、`kCapQueueSnapshot`、`kCapViewAfterSeq`、
-`kCapSessionSearch`、`kCapUiItems`、`kCapUiForm`、`kCapUiPanels`）。
+`kCapSessionSearch`、`kCapUiItems`、`kCapUiForm`、`kCapUiPanels`）。全协议没有 `agentId` 这个概念。
 
-`WireHello` 里与某个会话相关的字段：`sessionId`、`lastSeq`、`afterViewSeq`、`historyTail`、`language`（服务端用
-它写会话语言，`session_server_agent_io.cpp:2392`）；`model` 全仓库都是空串，`handleHello` 也不读。
+`WireHello` 里与某个会话相关的字段：`sessionId`、`lastSeq`、`afterViewSeq`、`historyTail`、`language`（服务端
+用它写会话语言，`session_server_agent_io.cpp:2392`）；`model` 全仓库都是空串，`handleHello` 也不读。
 `WireHelloAck` 里的会话级字段：`sessionId`、`workDir`（`getSessionWorkDir`）。
 
-### 2.5 AgentHost 上的进程级能力（§3.2 分析用）
+### 2.5 AgentHost 的进程级能力
 
 | 能力 | 位置 | 说明 |
 |---|---|---|
-| 多根 | `AgentHost::mountRoot` / `unmountRoot` / `roots()`、`maxRoots = 8` | 插件可以挂自己的根（`plugin_manager_runtime.cpp:360`）；每个根独立 `AgentConfig` / `SessionStore` / 事件中心（`docs/zh-cn/design/events.md` §10：每个根一份 hub）；今天只有主根建了 `AgentServer`（`main.cpp:1312`）与控制面（`main.cpp:1317`），插件挂出的根没有对外连接入口 |
-| 共享模型注册表 | `AgentHost::modelRegistry()`、`AgentContext::modelRegistry`（`context.h:995`） | 所有 agent 共用一份；`AddModel` / `RemoveModel` 改的就是它，所有根与子代理立即可见 |
-| 插件管理器 | `AgentHost::pluginHost()`、`AgentContext::pluginManager`（`context.h:1044`） | 进程一份，构造即建；各根在 `init` 时从它挂载（`pluginManagerOwned=false` 表示共享） |
-| 后台任务 | `AsyncWorkManager`：`asyncWorksJson(creatorAgentId, creatorSessionId, …)`、`cancelAsyncWork`、`cancelAsyncWorks`、`runningAsyncWork`、`queuedAsyncWork` | 按创建者 agent / 会话过滤；今天 TUI 后台任务段只看当前会话（`WireContextStats.asyncWorks`） |
-| 节点表与进度 | `AgentRegistry`（根与子代理节点 `AgentNode{agentId, name, parentAgentId, sessionId, depth, agent}`）、`AgentHost::publishProgress` → hostBus `agentxx.agent.host.progress`（`event_host.h:25`） | 全进程的 agent 节点与运行进度 |
-| 跨 agent 消息 | `AgentHost::sendMessage`（hostBus `agentxx.agent.host.message`）、`setMailbox`、`registerRemoteAgent`（A2A 客户端） | 按 agentId 在 agent 之间传消息 |
-| 存储根 / 会话占用 | `claimSessionStoreRoot`、`claimSession(storeRoot, sessionId, owner)` | 同一存储根只给一个 agent；同一会话只有一个驱动者；会话定位是（存储根, sessionId） |
-| 控制面与控制身份 | `AgentContext::controlPlane`（`context.h:1139`，按 agent）、`runtimeRegistry`（`context.h:1135`，进程注册文件）、`/cli` `/mcp` `/active` 路由挂在 `AgentServer` 的 HttpServer 上 | 控制面对象是每 agent 一个 |
-| 日志 | `LogDispatcher`（进程级）、`TransportLogSink`（把日志推给连接） | 日志天然是进程级 |
-| 进程信息 | `control/info.cpp:63-67` 的 `process{name, path, pid}`、`WireHelloAck.deviceId`（`utilxx::getDeviceId()`） | 进程级标识 |
+| 多根 | `AgentHost::mountRoot` / `unmountRoot` / `roots()`、`maxRoots = 8` | 插件可以挂自己的根（`plugin_manager_runtime.cpp:360`，agent 由 `host->createAgent(cfg)` 建，`:274`）；运行中随时挂载/卸载 |
+| 根的身份 | `MountSpec{agentId, owner, primary, registerSubagentService}`、`AgentContext::agentId` | 内置根固定 `root`；插件根默认 `ext:<owner>:<n>`，插件可显式指定（`rootId`）；`AgentNode{agentId, name, parentAgentId, sessionId, depth, agent}` |
+| 每根独立的数据 | `AgentContext`：`AgentConfig`（含 `availableModels`、`dataDir`）、`sessions`（`SessionStore`，存储根独占 `claimSessionStoreRoot`）、会话总线、事件中心（`events.md` §10：每个根一份 hub）、权限中间件、`controlPlane`（只有主根建过） | 会话以（存储根, sessionId）定位 |
+| 进程共享 | io 线程与线程池、`hostBus`（`agentxx.agent.host.progress` / `done` / `message` / `spawn`）、`ModelProviderRegistry`（`AgentContext::modelRegistry`，`context.h:995`）、`PluginManager`（`pluginHost()`，`context.h:1044`）、`AsyncWorkManager`（`asyncWorksJson(creatorAgentId, creatorSessionId, …)`、`cancelAsyncWork`、`runningAsyncWork`）、`LogDispatcher`、`utilxx::getDeviceId()` | `AddModel` / `RemoveModel` 写的是 agent 自己的 `availableModels` 并同时改共享 registry（`handleAddModel`，`session_server_agent_io.cpp:3689`） |
+| 所有根共用一条 io 线程 | `AgentHost::createAgent` 把新根的 ioCtx 换成容器的并把总线重建到容器执行器上（`agent_host.cpp:761` 起）；主根就是 host 的 ioCtx 来源（`AgentSessionRuntime::runMain`、`main.cpp:1329`）。`mountRoot` 目前不校验外部自建根的 ioCtx | host 级端点在一条 io 线程上跑，单线程无锁 |
+| 会话接口 | `AgentContext::getSession` / `getSessionAsync`（获取或创建，`context.h:1206`、`:1209`） | 任意 sessionId 都可按需建出会话 |
+| 根变化的通知 | 目前没有：`mountRoot` / `unmountRoot` 不改动任何外部对象 | host 端点要知道根挂载/卸载，得新增监听入口 |
+| 对外入口 | `AgentServer(agent, cfg)` 与 `ControlPlane::create(agent, cfg)` 都绑单个 agent；server 模式只给主根建（`main.cpp:1312`、`:1317`） | 插件挂出的根没有对外连接 |
 
 ## 3. 方案
 
-### 3.1 目标结构
+### 3.1 连接放在 AgentHost 级（复议）
 
-把“连接”和“会话运行时”拆成两层，连接归 agent 根，会话运行时按 sessionId 按需创建；一条连接维护一个
-关注集合（可以同时关注多个会话）：
+v2 曾按 agent 根级设计，依据是：现在没有跨根对外需求；数据都在 `AgentContext`；会话定位是（存储根, sessionId），
+host 级要处处带 `agentId`；host 级入口要新做。复议后改选 **AgentHost 级**：
+
+1. **协议这次本来就要破坏性改一次**（v6：hello 去掉会话绑定、新增 focus、多条消息补字段）。地址这次不带
+   `agentId`，以后为了多根就得再升 v7、把客户端、测试、文档再改一遍。这次一起做，多出来的只是给本就要改的
+   结构加一个字段，避免第二次不兼容变更。
+2. **多根已经在进程里了**：`mountRoot` 起步，插件挂根（`maxRoots = 8`），只是没有对外入口。host 级连接一次
+   接上，主根与插件根在同一个连接上可见、可用（`WireListAgents`）；agent 根级还得另做根的发现和每根的
+   入口分配（多端口或多路径）。
+3. **进程级的事实有位置可放**：进程共享的插件管理器（安装/卸载/启用/停用）、共享 `ModelProviderRegistry`、
+   `AsyncWorkManager` 的跨 agent 任务表、`AgentRegistry` 的根与子代理、hostBus 主题、进程身份与日志。放在
+   host 级连接上最直接；放在 agent 端点则每个根各做一份，还要经 hostBus 互相通知。
+4. **一个连接看所有根**：TUI / Web / FFI 一条连接就能看到所有根；嵌入方程序一个 `AgentHost` 下多根时只用
+   一套回调与连接。
+5. **成本增加有限**：最贵的一步是把 `SessionServerAgentIO` 拆成连接层 + 会话运行时（第 2 步），两种粒度都要
+   做。改 host 级多出来的是：地址多带 `agentId`；连接表从每会话端点挪到 host 端点；新增 `WireListAgents`；
+   根挂载/卸载要通知端点和客户端。所有根共用 host 的 io 线程（§2.5），host 端点单线程无锁，不引入锁。
+6. **数据归属不变**：权限中间件、会话表、会话总线、事件中心仍留在 `AgentContext`；host 端点只是按 `agentId`
+   找到每个根的分组对象（`AgentEndpoint`）再转发，不把数据搬上 host。
+
+结论：**连接、连接表、路由都在 `AgentHost` 级（`HostEndpoint`，每 host 一个）**，per-agent 状态放在 host 端点
+内部的 `AgentEndpoint` 里。
+
+### 3.2 目标结构
 
 ```
 client-io (TUI / CLI / 控制面 / FFI / 插件驱动通道)
     │  一条 transport（WS 或进程内 channel），连接周期 = 进程周期
     ▼
-AgentEndpoint（服务端，每个根 agent 一个，跑在 agent io 线程）
-    ├─ 连接表：transport → ConnectionState{role(Ui/Control/...), capabilities, language,
-    │           broadcastWatch, hostTools,
-    │           focus: map<sessionId, FocusState{historyTail, ...}>}
-    ├─ 路由 onPeerMessage(msg, sender)
-    │    - 连接级：hello / 关注与取消关注
-    │    - agent 级：会话列表 / 改名 / 模型列表与增删 / 权限状态 /
-    │      目录 / 插件事件 / host tool 注册 / 后台任务 / 日志
-    │    - 会话级：按 msg.sessionId 找或建 SessionRuntime 后转发（与是否关注无关）
-    ├─ 出站：会话消息只发给关注该会话的连接；agent 级变化广播给所有连接
-    └─ 每 agent 一份：权限中间件状态、插件事件订阅、host tool 表、模型配置
+HostEndpoint（每个 AgentHost 一个，host io 线程，单线程无锁）
+    ├─ connections_：transport → ConnectionState{
+    │     role, capabilities, language, broadcastWatch,
+    │     watch: map<SessionKey{agentId, sessionId}, FocusState{historyTail}>,
+    │     hostTools: map<agentId, set<名字>>
+    │  }
+    ├─ agents_：agentId → AgentEndpoint（每个根一份，host 内部对象，不持有连接）
+    │     ├─ sessions_：sessionId → SessionRuntime（按需创建）
+    │     ├─ 订阅：根总线上的 plugin. 事件、PermissionFullAuth、压缩完成
+    │     └─ agent 级处理：会话列表 / 改名 / 模型 / 权限 / host tool / 目录 / 组件清单
+    ├─ host 级处理：hello、列出根（WireListAgents）、日志、广播订阅、插件管理（预留）、
+    │               后台任务清单（预留）、进程信息
+    ├─ 路由：host 级直接处理；agent 级按 msg.agentId；会话级按 (msg.agentId, msg.sessionId)
+    ├─ 出站：publish(agentId, sessionId, msg) → 只发给 watch 含该会话的连接
+    │         publishAgent(agentId, msg)      → 发给所有连接（消息带 agentId）
+    │         publishHost(msg)                → 发给所有连接
+    └─ 根挂载/卸载：经 AgentHost 的通知入口更新 agents_，广播 WireAgentList，清掉该根的 watch 项
     ▲
-    │  publish(sessionId, WireMessage) / 中断与权限询问
+    │  SessionIOAdapter.sendToPeer(msg) → HostEndpoint.publish(agentId, sessionId, msg)
 SessionRuntime（每会话一个，按需创建，agent io 线程）
     ├─ run() 循环：队列 → agent->runTurnAsync(sessionId, …, io=SessionIOAdapter)
     ├─ messageQueue_ / queueState_ / collectPending_ / pending_ / deltaBuffer_ / 输入记录
     ├─ SessionInputSink（submitTurnInput / turnActive / onAsyncWorksChanged）
     ├─ 历史同步（full / tail / incremental）、contextStats、压缩、视图分页
-    └─ SessionIOAdapter（AgentIOBase 派生，endpoint 弱引用 + sessionId）：
-         sendToPeer(msg) → endpoint.publish(sessionId, msg)；registerOnBus 沿用
+    └─ SessionIOAdapter（AgentIOBase 派生，host 端点弱引用 + agentId + sessionId）：
+         sendToPeer(msg) → publish(agentId, sessionId, msg)；registerOnBus 沿用
 ```
 
-### 3.2 连接粒度：agent 根级还是 AgentHost 级
+`AgentHost` 新增：持有 `HostEndpoint`（`host->endpoint()`），root 挂载/卸载时通知端点
+（`AgentHost::setRootListener` 或等价入口）。`AgentServer`、`AgentSessionRuntime`、插件通道不再各建会话端点，
+只把 transport 交给 `host->endpoint()->serveTransport(transport)`。
 
-| 比较项 | agent 根级：每个根 `AgentContext` 一个端点 | AgentHost 级：进程一个端点 |
-|---|---|---|
-| 现有数据归属 | 一致：会话表、会话总线、事件中心、中间件、权限中间件、`controlPlane` 都在 `AgentContext`（`context.h`） | 不一致：Host 上是插件管理器、模型注册表、后台任务、根表与节点表 |
-| 会话地址 | `sessionId`（本根内） | 要 `(agentId, sessionId)`：会话定位是（存储根, sessionId），各根的存储根互相独立 |
-| 现有入口 | `AgentServer(agent, cfg)` 本身就是每 agent 一个（`main.cpp:1312`） | 没有现成的 host 入口，要新做按根分发的入口 |
-| 插件安装/卸载/挂载 | 经 `agentContext->host` 拿到共享 `PluginManager` 可以处理；挂载/卸载本来就是某个根的操作 | 安装/卸载最自然的位置；挂载/卸载仍要指到某个根 |
-| 多根 | 每个根各有一个端点，客户端要有办法找到每个根的入口 | 一条连接列全所有根、按 agentId 访问 |
+### 3.3 寻址：`agentId` + `sessionId`
 
-#### 3.2.1 会需要 Host 级连接的常见需求
+- 会话地址是二元组 **`(agentId, sessionId)`**；agent 级消息带 `agentId`；host 级消息不带。
+- `agentId` 取 `AgentHost::roots()` 里的 `MountedRoot::agentId`（内置根固定 `root`，插件根是插件指定的
+  `rootId` / `ext:<owner>:<n>`）。只有根可寻址；子代理（`AgentRegistry` 里的 `AgentNode`，父节点非空）不对外，
+  将来要监控时另加 host 级清单。
+- 新增 host 级消息：
+  - `WireListAgents{reqId}` → `WireAgentList{agents: [WireAgentInfo{agentId, name, primary, owner}], reqId}`。
+  - 根挂载/卸载（插件 `mount_root` / `unmount_root` 时常发生）后，host 端点向所有连接广播
+    `WireAgentList{reqId=0}`；客户端据此刷新 agent 列表。连接关注中的根被卸载时，watch 项一并清掉。
+  - 客户端连上后先发 `WireListAgents`，默认使用 `primary=true` 的根（TUI、FFI 等单根场景仍是它）。
+- 请求里的 `agentId` 找不到对应根时，`WireAck{ok=false, reason="agent_not_found", ...}`（`WireAck` 的
+  `reason` 注释里补上这个取值）。
+- `agentId` 必须由客户端填写，不设“默认 agent”。本轮客户端都是先 `WireListAgents` 再取 `primary` 填进去。
 
-逐条看“什么样的 agent 需求会要求从整个进程的角度连接”：
+### 3.4 消息归属与字段变化
 
-1. **一个进程对外服务多个根 agent**
-   - 现状：`AgentHost::mountRoot`（`agent_host.h`）已支持多根，插件会挂自己的根（`plugin_manager_runtime.cpp:360`），
-     `maxRoots = 8`；每个根有自己的 `AgentConfig`、`SessionStore`、事件中心。今天只有主根有 `AgentServer` 与
-     控制面，插件挂出的根没有任何对外入口。
-   - 需求形态：插件自带的根（例如“QQ 群助手”这一类）要在 TUI、Web 或 FFI 里显示会话时，客户端需要
-     “进程里有哪些根 → 每个根有哪些会话”，并能驱动任意根的会话。一条 host 级连接一次列全、按
-     `(agentId, sessionId)` 访问最直接。
-   - 用 agent 根级也能做：客户端要能拿到每个根的端点（不同端口 / 路径），再加一条“列出本进程所有根”的查询。
-     缺的是根的发现与入口分配，不是消息路由本身。
+**host 级（HostEndpoint 处理，不带 `agentId`）**
 
-2. **进程共享的模型与供应商配置**
-   - 现状：`ModelProviderRegistry` 在 Host 上（`agent_host.h`：所有 AgentNode 共用一份，运行时增删模型所有人
-     立即看到），`AgentContext::modelRegistry` 指向它（`context.h:995`）。供应商凭据、可用模型清单是进程设置。
-   - 需求形态：客户端改一条模型配置（比如加一个 provider 的 key）影响所有根、所有子代理。一个连接改了，别的
-     根端点下的连接也要知道。
-   - 用 agent 根级也能做：端点在处理时经 `agentContext->host` 改共享注册表，变更经 hostBus 通知其它根的端点
-     广播出去。这里需要的是“跨根通知”，不是“host 级连接”。
+`WireHello`、`WireHelloAck`、`WireListAgents` / `WireAgentList`（新）、`WireBroadcastWatch`、`WireLog`；
+预留（只定义位置，不实现）：`WirePluginList` / `WirePluginInstall` / `WirePluginUninstall` / `WirePluginMount` /
+`WirePluginUnmount`、后台任务清单与取消类消息、进程生命周期类消息。
 
-3. **进程共享的插件管理（本次已定：只预留，不实现）**
-   - 现状：`AgentHost::pluginHost()` 进程一份，构造即建；各根在 `init` 时从它挂载。
-   - 需求形态：安装/卸载/启用/禁用插件是进程级动作，影响所有根；挂载/卸载是某个根的动作。
-   - 以后实现时：安装/卸载放在 host 级最自然；当前（agent 根级）方案里端点在收到这类消息时经
-     `agentContext->host` 访问管理器，并在协议里预留位置（见 §3.4）。
+**agent 级（带 `agentId`，`AgentEndpoint` 处理）**
 
-4. **进程级后台任务与子代理总览**
-   - 现状：`AsyncWorkManager` 在 Host 上，`asyncWorksJson(creatorAgentId, creatorSessionId, …)` 支持按创建者
-     过滤；`AgentRegistry` 登记所有根与子代理节点；`publishProgress` 在 hostBus 发
-     `agentxx.agent.host.progress`（`event_host.h:25`）。
-   - 需求形态：一个“这个进程在跑哪些子代理 / 后台任务”的查看窗口，或按 `asyncId` 取消任意任务；今天的
-     TUI 后台任务段只看当前会话（`WireContextStats.asyncWorks`）。
-   - 用 agent 根级也能做：先由端点经 `agentContext->host` 暴露本根的节点与任务；跨根总览才需要 host 级。
+`WireListSessions` / `WireSessionList`、`WireRenameSession` / `WireRenameSessionResult`（另带 `sessionId`）、
+模型配置：`WireAddModel` / `WireRemoveModel` / `WireAddModelResult` / `WireRemoveModelResult`、新拆出的
+`WireModelList`（`models` + `capabilities`）、`WireGetPermissionState` / `WireSetFullAuth` / `WirePermissionState`、
+`WireHostToolRegister` / `WireHostToolUnregister` / `WireHostToolResult`、`WirePluginData` / `WirePluginDataUp`、
+`WireGetAppendComponentInfo` / `WireAppendComponentInfo`（组件清单是 agent 级，请求里的 sessionId 去掉）。
 
-5. **跨 agent 消息与 A2A 桥接**
-   - 现状：`AgentHost::sendMessage`（hostBus `agentxx.agent.host.message`）、`setMailbox`、
-     `registerRemoteAgent`（A2A 客户端）。
-   - 需求形态：外部的调度程序（或一个看板）按 agentId 给任意根的 agent 发消息，或查看/登记远程 agent。这是进程
-     角度，但今天没有对外协议，只有进程内调用。
+**会话级（带 `agentId` + `sessionId`，`SessionRuntime` 处理）**
 
-6. **进程身份、发现与生命周期**
-   - 现状：进程注册文件（`startRuntimeIdentity`）、`/active`、`/cli`、`/mcp`（控制面路由挂在 `AgentServer`
-     的 HttpServer 上）；`control/info.cpp:63-67` 的 `process{name, path, pid}`；`WireHelloAck.deviceId`。
-   - 需求形态：“这个进程托管了哪些根”“重载配置 / 重启 / 升级”这类管理动作只能从进程角度发起。今天没有这类
-     协议。
+`WireUserInput` / `WireInputAck`、`WireCancel`、`WireSelectModel`、`WireInterruptRequest` /
+`WireInterruptResponse` / `WireInterruptExpired`、`WireDelta`、`WireSyncPayload`、`WireTurnResult`、
+`WireContextStats`、`WireGetContext` / `WireContextMessages`、`WireCompactContext`、`WireGetViewMessages` /
+`WireViewMessagesPage`、`WireMessageQueueUpdate`、`WireClearMessageQueue`、`WireRemoveQueueItem`、
+`WireInterruptAndRunNext`、`WireGetModel`（当前模型）/ `WireModelInfo`、`WireListDir`（默认目录取会话的
+workDir）、`WireHostToolCall` / `WireHostToolResult`。
 
-7. **一个连接同时看多个根（看板 / FFI 嵌入方程序）**
-   - 需求形态：嵌入方程序在一个 `AgentHost` 下挂多个根，希望一条连接收到所有根的界面事件；或者一个看板在
-     一页里显示多个根的会话。
-   - 注意：第 2 题已定“一条连接可以同时关注多个会话”，只看**同一个根**的多个会话现在就能满足；跨根才需要
-     host 级。
+**连接与关注（带 `agentId` + `sessionId`）**
 
-8. **进程级日志与广播订阅**
-   - 现状：`LogDispatcher` 是进程级的，`TransportLogSink` 把日志推给每条连接；`WireLog` 本来就不带会话。
-   - 需求形态：一个连接看全部日志不需要 host 级（现在就是全量）；多根时日志仍归每条连接。广播值
-     （`WireBroadcastWatch`）属于 agent 级，不是进程级。
+`WireSessionFocus`（新）、`WireSessionUnfocus`（新）。
 
-#### 3.2.2 现状下为什么可以先不做 Host 级
+**字段变化清单**
 
-- **一个进程只有一个对外根**：server 模式只给主根建 `AgentServer`（`main.cpp:1312`）和控制面（`:1317`）；
-  FFI 每个 `FfiAgentRuntime` 只建一个 agent（`ffi_runtime.cpp:370`）；`AgentSessionRuntime` 也只接一个
-  agent。多根只在进程内由插件挂载，还没有任何外部入口，也就没有外部需求。
-- **数据归属都在 `AgentContext`**：会话表、会话总线、事件中心（每个根一份 hub）、中间件栈、权限中间件、
-  `controlPlane`、`runtimeRegistry` 都是每 agent 一份。做到 host 级，每条带 `sessionId` 的消息都要再带
-  `agentId`（或每条连接先选定 agent，那就退化成 agent 根级加一层分发）。
-- **会话定位不是全局唯一的**：会话以（存储根, sessionId）定位，存储根由 agent 独占
-  （`claimSessionStoreRoot`）；sessionId 虽是时间戳 + PID + 随机数生成，跨根仍不保证不重复。
-- **host 级入口要新做**：`AgentServer(agent, cfg)` 绑 agent，`ControlPlane` 绑 `agentContext->controlPlane`，
-  没有现成的“进程入口”可以复用。
-- **成本**：host 级要新增根发现、agent 选择、跨根广播与多根测试，工作量明显大于 agent 根级；而现在一个
-  这种需求都没有。
+- 删除 `WireSwitchSession`。
+- `WireHello`：删 `sessionId`、`lastSeq`、`afterViewSeq`、`historyTail`（挪到 `WireSessionFocus`）、删没人读的
+  `model`、`language` 挪到 `WireSessionFocus`；保留 `token`、`protocolVersion`、`capabilities`。
+- `WireHelloAck`：删 `sessionId`、`workDir`（随 focus 的同步给）、`models`（改用 `WireModelList`）；保留 `ok`、
+  `error`、`protocolVersion`、`capabilities`、`plugins`、`deviceId`。
+- 补 `sessionId`（原来没有的）：`WireDelta`、`WireContextStats`、`WireModelInfo`、`WireContextMessages`、
+  `WireAppendComponentInfo`、`WireInterruptResponse`（客户端从 `WireInterruptRequest.sessionId` 已知道是哪个
+  会话）。
+- 补 `agentId`：上面列出的全部 agent 级、会话级、关注类消息。
+- 模型消息拆开（一条连接可关注多个会话，不能把一份清单塞进每条 `WireModelInfo`）：
+  - `WireModelList{agentId, models, capabilities, reqId?}`：agent 级清单，客户端开始关注该根的会话时发一次，
+    模型增删后广播（`reqId=0`）。
+  - `WireModelInfo{agentId, sessionId, currentModel, changed, reqId}`：会话级当前模型。
+- `WireConnectionStage::Unbound`（“握手完成但尚未绑定会话”）的含义改成“已握手、未关注任何会话”，或者直接
+  去掉这一阶段：握手完成即可收发业务消息，关注与否不影响请求路由。
+- 协议版本 `kVersion` 与 `kMinVersion` 升到 6。
 
-#### 3.2.3 留出的对接点（以后要加 Host 级时怎么接）
+### 3.5 连接与会话：关注集合（focus）
 
-1. **连接入口与端点分离**：`AgentEndpoint::serveTransport(transport)` 是独立入口，谁都能把一条 transport
-   交给某个根的端点（`AgentServer`、本地运行壳、以后的 host 前置分发）。以后要做 host 级连接，可以由一个
-   前置层按 URL / hello 里的 `agentId` 选端点再交给 `serveTransport`，`SessionRuntime` 与消息处理不用改。
-2. **跨根事实走 hostBus**：模型注册表、插件集合、后台任务的变化是 host 级事实，端点经 hostBus 事件通知其它
-   端点，再由端点广播给自己的连接（现在控制器直接广播给自己那批连接的做法要改）。
-3. **会话地址集中处理**：`WireSessionFocus` 是一个结构体，将来需要 host 级寻址时加可选 `agentId` 字段
-   （或由前置层分发保持单根地址不变）。
-4. **进程级操作先放在端点**：插件安装/任务清单这类消息先由端点经 `agentContext->host` 处理，将来有 host 端点
-   时直接复用同一批处理函数。
+按第 2 题：**一条连接可以同时关注多个会话**（跨根也可以，0 到 N 个）。连接不绑定会话，也没有会话切换：
+`switchSession`、`stashWhileSwitching` 一整套删除，`acceptSessionScope`（sessionId 不匹配就拒绝）也不再需要。
 
-#### 3.2.4 决定
-
-- **暂定 agent 根级**（用户倾向；看完本节后最终确认是否不做 host 级）。
-- 依据：§3.2.1 列出的需求（多根对外、进程设置、插件安装、任务总览、A2A、进程生命周期、跨根看板）目前一个
-  都没有进入排期，其中多数用 agent 根级 + hostBus 跨根通知就能满足；host 级要处处带 `agentId`，成本与
-  收益不成比例。§3.2.3 的对接点保证以后要加时不推翻现在的结构。
-
-### 3.3 连接与会话：关注集合（focus）
-
-按第 2 题：**一条连接可以同时关注多个会话**（0 到 N 个）。连接不再绑定某一个会话，也没有会话切换：
-`switchSession`、`stashWhileSwitching` 一整套删除。
-
-- 连接状态里为每个被关注的会话记一条：
-  `FocusState{sessionId, historyTail}`（尾窗偏好按连接、按会话记，不再按 transport 只记一个）。
+- 连接状态里每个关注项：
+  `FocusState{historyTail}`，键是 `SessionKey{agentId, sessionId}`。尾窗偏好按连接、按会话记。
 - 两条新消息（替代 `WireSwitchSession`，也替代现在用 hello 做首次同步的流程）：
-  - `WireSessionFocus{sessionId, lastSeq, afterViewSeq, historyTail, language}`：把该会话加入关注集合
-    （已在集合里则按本次声明刷新）。服务端只向这条连接回该会话的状态：`WireSyncPayload{sessionId}`
-    （完整 / 尾窗 / 增量补拉 / delta 重放，规则沿用现在的 `handleHello`）、`WireModelInfo{sessionId}`
-    （当前模型）、`WireContextStats`（带 sessionId）、队列快照（对端声明 `kCapQueueSnapshot` 时）、该会话
-    未解决的中断 `WireInterruptRequest`、以及原来放在 `WireHelloAck` 里的会话级信息（`workDir` 等）。
-  - `WireSessionUnfocus{sessionId}`：从关注集合移除，不再收该会话的广播；无应答。
-- **关注只决定收哪些会话消息；请求按 `msg.sessionId` 路由，与是否关注无关**，应答（`WireAck` 等）只回
-  发起连接。因此服务端不再需要 `acceptSessionScope`（sessionId 不匹配就拒绝）、`stashWhileSwitching`，
-  任何时刻都能按 sessionId 找到或建出会话运行时。
+  - `WireSessionFocus{agentId, sessionId, lastSeq, afterViewSeq, historyTail, language}`：把该会话加入关注集合
+    （已在集合里则按本次声明刷新）。服务端先按需 `getSessionAsync` 加载会话，然后只向这条连接回该会话的
+    状态：`WireSyncPayload{agentId, sessionId}`（完整 / 尾窗 / 增量补拉 / delta 重放，规则沿用现在的
+    `handleHello`）、`WireModelInfo{agentId, sessionId}`（当前模型）、`WireModelList{agentId}`（还没发过时）、
+    `WireContextStats{agentId, sessionId}`、队列快照（对端声明 `kCapQueueSnapshot` 时）、该会话未解决的
+    `WireInterruptRequest{agentId, sessionId, …}`、以及原来放在 `WireHelloAck` 里的会话级信息（`workDir`）。
+  - `WireSessionUnfocus{agentId, sessionId}`：从关注集合移除，不再收该会话的广播；无应答。
+- **关注只决定收哪些会话消息；请求按 `(agentId, sessionId)` 路由，与是否关注无关**，应答（`WireAck` 等）只回
+  发起连接。任何时刻都能按 `(agentId, sessionId)` 找到或建出会话运行时。
 - 界面上的“切换会话” = 客户端发 `WireSessionUnfocus{旧}` + `WireSessionFocus{新}`。按第 3 题，
-  **不再有“一端切换、其它端跟着切”**：别的连接关注什么不受影响（上一任务的 `WireSyncPayload.sessionId`
-  与 TUI 的 `followServerSession` 一并删除）。
-- 多个连接可以关注同一个会话（上一任务的 1:N 转发保留在关注集合上：会话消息发给所有关注它的连接）；
-  同一个会话的多个关注者各自有自己的 `historyTail`。
-- TUI 同一时间只关注当前显示的会话；FFI、看板一类客户端可以同时关注多个。
-- 连接断开时清掉它的全部关注项与每连接状态（沿用 `cleanupClientResources` 的思路）。
+  **不再有“一端切换、其它端跟着切”**（上一任务的 `WireSyncPayload.sessionId` 与 TUI 的 `followServerSession`
+  一并删除）。
+- 多个连接可以关注同一个会话（上一任务的 1:N 转发保留在关注集合上：会话消息发给所有关注它的连接）。
+- agent 级广播（插件事件、权限状态、模型清单等）发给所有连接，消息里带 `agentId`，客户端按自己关心的根取用；
+  会话级广播只发关注该会话的连接；host 级广播发给所有连接。
+- 连接断开时清掉它的全部关注项与每连接状态（沿用 `cleanupClientResources` 的思路）；根被卸载时清掉所有连接
+  对它的关注项。
 - 会话运行时按需创建：有 focus、有请求、或输入/后台任务需要时创建；没有连接关注也会照常运行。
 
-### 3.4 消息归属
-
-**连接级（端点处理）**
-
-`WireHello`（只剩 `token`、`protocolVersion`、`capabilities`）、`WireSessionFocus`、
-`WireSessionUnfocus`、`WireBroadcastWatch`、`WireHostToolRegister` / `WireHostToolUnregister` /
-`WireHostToolResult`、`WirePluginData` / `WirePluginDataUp`、`WireLog`。
-
-**agent 级（端点处理）**
-
-`WireListSessions`、`WireRenameSession`、`WireListDir`、模型清单（`WireGetModel` 的清单部分、`WireAddModel` /
-`WireRemoveModel`、新拆出的 `WireModelList`）、`WireGetPermissionState` / `WireSetFullAuth` /
-`WirePermissionState`、`WireGetAppendComponentInfo`（MCP / Skill / Memory 清单；如果确认它随会话变化，改为
-会话级）。
-
-**会话级（`SessionRuntime` 处理）**
-
-`WireUserInput`、`WireCancel`、`WireInterruptAndRunNext`、`WireClearMessageQueue`、`WireRemoveQueueItem`、
-`WireSelectModel`、`WireGetModel` 的当前模型部分、`WireGetViewMessages`、`WireGetContext`、
-`WireCompactContext`、`WireInterruptResponse`（补 `sessionId`：客户端从 `WireInterruptRequest.sessionId`
-已能知道是哪个会话，端点按 `sessionId` 路由回对应运行时）、`WireMessageQueueUpdate`、`WireSyncPayload`、
-`WireDelta`、`WireTurnResult`、`WireContextStats`、`WireModelInfo`（会话当前模型）。
-
-**出站消息补 `sessionId`**：`WireDelta`、`WireContextStats`、`WireModelInfo`、`WireContextMessages`、
-`WireAppendComponentInfo`（后两条是应答，按 reqId 已能配对，补上便于统一）；上行补 `WireInterruptResponse`。
-
-**模型消息拆开**（因一条连接可关注多个会话）：`WireModelList{models, capabilities}` 是 agent 级清单，接入时和
-模型增删后广播；`WireModelInfo{sessionId, currentModel, changed, reqId}` 是会话级当前模型。这样多会话下不用
-每条 `WireModelInfo` 重复大清单。
-
-**`WireHello` / `WireHelloAck` 的字段变化**：
-
-- `WireHello` 删 `sessionId`、`lastSeq`、`afterViewSeq`、`historyTail`（都挪到 `WireSessionFocus`）、删没有
-  人读的 `model`；`language` 也挪到 `WireSessionFocus`（会话语言本来按会话存，
-  `AgentContext::setLanguage(language, sessionId)`，配置显式指定时不覆盖的规则不变）。
-- `WireHelloAck` 删 `sessionId`、`workDir`（改为随 focus 的同步下发）、`models`（改用 `WireModelList` 的
-  首条或仍在 ack 里带一份，二选一；建议挪到 `WireModelList`）；保留 `ok`、`error`、`protocolVersion`、
-  `capabilities`、`plugins`、`deviceId`。
-- 删 `WireSwitchSession`。
-- `WireConnectionStage::Unbound`（“握手完成但尚未绑定会话”）的含义改成“已握手、未关注任何会话”，或者
-  直接去掉这一阶段：握手完成即可收发业务消息，关注与否不影响请求路由。
-
-**以后插件动作的位置**（本次只预留，不实现）：`WirePluginList` / `WirePluginInstall` /
-`WirePluginUninstall` / `WirePluginMount` / `WirePluginUnmount` 一类消息，由端点经 `agentContext->host`
-访问共享 `PluginManager`（第 4 题）；如果以后是多根，安装/卸载要经 hostBus 通知各根端点，广播给所有连接的
-客户端（见 §3.2.3 第 2 条）。
-
-### 3.5 轮次输出适配
+### 3.6 轮次输出适配
 
 `runTurnAsync` 的 `io` 参数改为每会话的适配器 `SessionIOAdapter : AgentIOBase`：
 
-- `sendToPeer(msg)` → `endpoint.publish(sessionId, msg)`（`WireDelta` 同时写本会话 `deltaBuffer_`，由
-  `SessionRuntime` 负责）
+- `sendToPeer(msg)` → `endpoint->publish(agentId, sessionId, msg)`（`WireDelta` 同时写本会话 `deltaBuffer_`，
+  由 `SessionRuntime` 负责）
 - `registerOnBus(sessionBus)` 沿用 `AgentIOBase` 的实现：中断与权限的请求服务挂在会话总线上，回调转到
   `SessionRuntime::handleInterrupt`，它经端点向关注该会话的连接发 `WireInterruptRequest`，并在本会话 `pending_`
   里等应答
 - `getInput()` 服务端返回 `nullopt`
-- 效果：`Session::io` 不再指向一个既管连接又管会话的对象，`SessionRuntime` 也不再依赖 transport
+- `interruptTimeout()` 提为 `AgentIOBase` 的虚函数（默认 0），适配器覆写；`agent_runner.cpp:89` 与
+  `agent_host.cpp:1459` 的 `dynamic_cast<SessionServerAgentIO*>` 改成调这个方法
+- 效果：`Session::io` 不再指向一个既管连接又管会话的对象，`SessionRuntime` 也不依赖 transport
 
-### 3.6 各运行形态
+### 3.7 各运行形态
 
 | 形态 | 改造后 |
 |---|---|
-| server（WS） | `AgentServer` 建 agent 端点；`serveTransport` 不再查 `controllers_`：鉴权后 `endpoint.attachClient(transport)`、握手、`endpoint.runTransportLoop(transport)`；删 `controllers_` / `getOrCreateController` / `controllerFor` |
-| 本地 TUI / stdio | `AgentSessionRuntime` 改为“建 agent 端点 + 一条进程内 channel 连接 + 客户端端点”；不再 per-session 建 `serverIO_`；切会话 = unfocus + focus；控制面 resolver 删除，控制面直接连端点的控制连接 |
-| TUI（本地与远端） | `switchToSession` 改为发 `WireSessionUnfocus` + `WireSessionFocus`，不重连、不重设 `transport`；删 `followServerSession` 与“重连时换 sessionId”的逻辑；重连的 hello 不带会话 |
-| 控制面 | `ControlPlane` 去掉按 sid 建 `ControlClientAgentIO` + channel 对 + `createController` / `ownControllers_` / resolver；改为一条到端点的控制连接，命令用 `sessionId` 参数寻址；`ui.switch` 改为对该连接的关注会话操作或删除 |
-| FFI（第 5 题：统一走端点连接） | `FfiClientAgentIO` 经一条进程内 channel 接 agent 端点；不再用 `WireSwitchSession` 切会话，`opSessionSwitch` 改为只改本地默认会话绑定（`setSessionBinding`），调用请求按 `ctx.sessionId` 路由；一个 FFI runtime 可以同时关注多个会话，连接管理不再随会话切换重做 |
-| 插件驱动通道（第 5 题：统一走端点连接） | `PluginChannelAgentIO` 也接端点的一条连接（同一套 wire 协议与关注集合），插件通道按需关注自己的会话 |
+| server（WS） | `AgentServer` 持有 `AgentHost`（不再是 agent）；`serveTransport` 鉴权、挂日志 sink 后把 transport 交给 `host->endpoint()->serveTransport(transport)`；删 `controllers_` / `getOrCreateController` / `controllerFor`。`main.cpp` 的启动顺序调整：先建 host（`AgentHost::create` + `loadPluginsAsync`）再建 `AgentServer(host, cfg)`，`agent->init()`、`attachRoot` 后 `server->start` |
+| 本地 TUI / stdio | `AgentSessionRuntime` 改为 host 运行壳：建 host（或复用传入的）、`init`、`attachRoot`、控制面接入，然后建一条进程内 channel 接到 host 端点（`cfg.sessionId` 作为启动后自动 focus 的会话）；不再 per-session 建 `serverIO_`；切会话 = unfocus + focus |
+| TUI（本地与远端） | 握手后 `WireListAgents` 取主根；会话列表/改名/模型等请求带 `agentId`；`switchToSession` 改为发 `WireSessionUnfocus` + `WireSessionFocus`，不重连、不重设 `transport`；删 `followServerSession` 与“重连时换 sessionId”的逻辑 |
+| 控制面 | 去掉按 sid 的 `ControlClientAgentIO` + channel 对、`createController` / `ownControllers_` / `setControllerResolver` / `controlIoFor`；改成一条到 host 端点的控制连接（进程内 channel），命令带 `agentId`（单根时是 `root`）+ `sessionId`；`ui.switch` 改为 focus 操作或删除。`ControlPlane` 对象仍由主根创建（`ControlPlane::create(agent, cfg)` 不变），命令层对多个根的寻址留作后续 |
+| FFI（第 5 题：统一走端点连接） | `FfiClientAgentIO` 经一条进程内 channel 接 host 端点（agent 固定 `root`）；`opSessionSwitch` 只改本地默认会话绑定（`setSessionBinding`），请求按 `ctx.sessionId` 路由；可以同时关注多个会话；收尾等的 `serverIO()->running()` 改为运行壳/端点的运行状态 |
+| 插件驱动通道（第 5 题：统一走端点连接） | 每个 channel 一条连接接已存在的 host 端点（`AgentSessionRuntime` 不再新建会话端点），`agentId` 用插件的 `rootId`，关注 `channel.sessionId` |
+| JSONL / 基准测试 | 直接 `new SessionServerAgentIO` 的地方改走新的端点/会话运行时入口 |
 
-### 3.7 这样做得到什么
+**配置项归位**：原来按控制器传的参数，改为 host 端点配置（默认值）+ 每连接 / 每关注项参数。
 
-- **换会话不换连接**：连接上的状态（广播订阅、host tool 注册、控制面角色、每连接的关注项）一次建立一直
-  有效。`controllers_` 的 key 过期、同一会话两个控制器、接收循环归属、每连接状态的搬移、切换暂存这一整类
-  问题从结构上不再存在。
-- **一条连接看多个会话**：FFI 与需要监视多个会话的客户端不用为每个会话建一条连接；1:N 转发（多个连接
-  看同一会话）保留在关注集合上。
-- **agent 级动作有合适的位置**：模型增删、权限状态、插件事件、客户端工具注册、后台任务、会话列表，以及
-  以后预留的插件安装/卸载/挂载，都挂在端点；不会随会话数翻倍。
-- **本地模式与控制面用同一套**：`AgentSessionRuntime` 不再绑死一个会话，控制面不再为每个会话造一个客户端
-  端点和可能重复的控制器。
-- **多端语义清楚**：每个连接自己选关注哪些会话；不再有“一端切、全端跟着切”。
+- `deltaBufferCap`、`initialSyncTailCount`、`interruptTimeout`、`stopWhenAllClientsDisconnected`、`gracePeriod`、
+  `collectWindow` → host 端点配置；`attachClient` / `serveTransport` 可带每连接覆盖（插件通道的
+  `interruptTimeout`、`deltaBufferCap=0`）。
+- `historyTail`、`lastSeq`、`afterViewSeq`、`language` → 每关注项（`WireSessionFocus`）。
 
-### 3.8 实施顺序（草案）
+### 3.8 改动清单与实施顺序
 
-1. **协议定稿**：新增 `WireSessionFocus` / `WireSessionUnfocus`、`WireModelList`；给 `WireDelta`、
-   `WireContextStats`、`WireModelInfo`、`WireInterruptResponse` 等补 `sessionId`；`WireHello` 与
-   `WireHelloAck` 去掉会话级字段；删 `WireSwitchSession`；`WireProtocol::kVersion` 与 `kMinVersion` 升到 6；
-   重新生成 `agent/schema/wire-schema.json` 与 `docs/zh-cn/design/wire-protocol-fields.md`；改 `test_wire_schema`
-   示例。
+| 文件 | 改动 |
+|---|---|
+| `agent/lib/include/agentxx/agent/io/agent_io_transport.h`、`wire_protocol.{h,cpp}`、`conversation_types.h` | 消息结构（新消息、`agentId` / `sessionId` 字段、删 `WireSwitchSession`）、版本 6、JSON 编解码、`WireAck.reason` 取值 |
+| `session_server_agent_io.{h,cpp}`（4135 行） | 拆成 `HostEndpoint`（连接表、路由、host 级 handler）、`AgentEndpoint`（每根：agent 级 handler、订阅、`sessions_`）、`SessionRuntime`（会话运行时）、`SessionIOAdapter`；删 `switchSession` / `stashWhileSwitching` / `acceptSessionScope` / `clientHistoryTail_` / `clients_` 等连接层成员 |
+| `agent_server.{h,cpp}` | 持有 `AgentHost`；`serveTransport` 交给 host 端点；删 `controllers_` / `getOrCreateController` / `controllerFor` |
+| `agent_host.{h,cpp}` | 持有 `HostEndpoint`（对外 `endpoint()`）；根挂载/卸载通知（监听入口）；`mountRoot` 校验根与 host 同 ioCtx |
+| `session_runtime.{h,cpp}`（AgentSessionRuntime） | 改为 host 运行壳（host + 端点 + 一条连接）；`Config` 去掉会话专属项、保留启动 focus 的 `sessionId` |
+| `agent/lib/src/control/*`（`control_plane.cpp`、`commands_*.cpp`） | 一条控制连接；删 `controlIoFor` / `createController` / `ownControllers_` / `setControllerResolver`；命令带 `agentId`；`ui.switch` 调整 |
+| `agent/client/src/io/tui/agent_tui.{h,cpp}`、`mode_runners.cpp`、`main.cpp` | agent 列表与 focus；删 `followServerSession`；server 启动顺序 |
+| `agent/lib/src/ffi/ffi_runtime.{h,cpp}`、`ffi_ops.cpp` | 连接接 host 端点；`session.switch` 只改本地绑定；`serverIO()` 相关收尾逻辑 |
+| `agent/lib/src/plugin/plugin_channel_agent_io.*`、`plugin_manager_runtime.cpp` | 通道接到已存在的 host 端点；`runtimeOpenChannel` 的 `AgentSessionRuntime` 用法 |
+| `agent/lib/src/agent/agent_runner.cpp`、`agent_host.cpp`、`base_agent.h`、`session_input_sink.h`、`async_work.cpp` | `interruptTimeout()` 走接口；类名与注释里的 `SessionServerAgentIO` |
+| `agent/client/src/io/jsonl/jsonl_mode.cpp`、`agent/benchmark/bench_resource*.cpp` | 直接 `new SessionServerAgentIO` 改走新入口 |
+| 测试（`test_agent`、`test_cancel`、`test_event_delivery`、`test_input_delivery`、`test_jsonl_mode`、`test_prompt_stability`、`test_remote_agent`、`test_session_admin`、`test_session_persistence`、`test_session_sync`、`test_shutdown_stages`、`test_session_runtime`、`test_tui_settings`、`test_wire_schema`、`test_wire_roundtrip`、`ffi_c_api`、`control_*`） | 直接用 `SessionServerAgentIO` 的夹具改走新入口；断言的协议字段补 `agentId`；新增多根与多会话用例（§5） |
+| 文档与生成物 | `docs/zh-cn/design/index.md`（远程通信一节）、`control-plane.md`、`plugins.md`、`ffi.md` 与英文对应章节；`AGENTXX_UPDATE_WIRE_SCHEMA=1` 重新生成 `agent/schema/wire-schema.json`、`docs/zh-cn/design/wire-protocol-fields.md` |
+
+实施顺序（每步单独提交、可单独回退）：
+
+1. **协议定稿**：新增 / 修改的消息结构与版本号；重新生成 schema 与字段文档；改 `test_wire_schema` 示例。
 2. **拆会话运行时**：从 `SessionServerAgentIO` 拆出 `SessionRuntime` 与 `SessionIOAdapter`；这一步只改内部结构，
    行为不变，用现有测试确认。
-3. **agent 端点**：`AgentEndpoint`（连接表、关注集合、路由、广播、host tool / broadcast watch / 权限 / 插件
-   事件 / 模型配置）；`AgentServer::serveTransport` 改接端点；删 `controllers_` / `getOrCreateController`；
-   删 `acceptSessionScope` / `stashWhileSwitching` / `switchSession`。
-4. **客户端与运行形态**：TUI 改用 `WireSessionFocus` / `WireSessionUnfocus`、删 `followServerSession`；
-   `AgentSessionRuntime` 改为端点 + 单连接；`ControlPlane` 改单连接；FFI 与插件通道改用端点连接。
-5. **清理与验证**：删 `WireSwitchSession` 的剩余引用，重写受影响的测试与文档（`docs/zh-cn/design/index.md`
-   远程通信一节、`control-plane.md`、`plugins.md`、`ffi.md` 与英文对应章节）。
+3. **host 端点**：`HostEndpoint` + `AgentEndpoint`（连接表、关注集合、路由、host 级 handler、根挂载/卸载通知）；
+   `AgentHost` 持有端点；`AgentServer::serveTransport` 改接端点；删 `controllers_` / `getOrCreateController` /
+   `acceptSessionScope` / `stashWhileSwitching` / `switchSession`。
+4. **客户端与运行形态**：TUI、`AgentSessionRuntime`、`ControlPlane`、FFI、插件通道、jsonl 改走 host 端点。
+5. **清理与验证**：删旧类与旧消息的剩余引用；重写受影响的测试与文档；跑全量测试与生成物校验。
+
+### 3.9 收益与代价
+
+- **换会话不换连接**：连接上的状态（广播订阅、host tool 注册、历史尾窗、关注项）一次建立一直有效。
+  `controllers_` 的 key 过期、同一会话两个控制器、接收循环归属、每连接状态的搬移、切换暂存这一整类问题
+  从结构上不再存在。
+- **一个连接看所有根、多个会话**：TUI / Web / FFI 一条连接；1:N 转发（多个连接看同一会话）保留在关注
+  集合上。
+- **进程级的事有位置**：插件管理（预留）、模型清单、后台任务、agent 清单、进程身份、日志；以后加不用再改
+  连接层与协议版本。
+- **代价**：一次大拆分（4135 行 → 4 个类）、协议 v6 不兼容、十几处测试夹具要改；根挂载/卸载要新增通知入口。
 
 ## 4. 边界与兼容
 
@@ -376,23 +343,29 @@ SessionRuntime（每会话一个，按需创建，agent io 线程）
   （`WireProtocol::checkVersion`）。不保留 hello 带 sessionId 的旧路径，避免同时维护两条。
 - **持久化的数据不受影响**：会话输入记录（`SessionStore::addSessionInput`、`listSessionInputs` 等）本来就按
   `sessionId` 存；改的是 `SessionRuntime` 用自己持有的 `sessionId`，不涉及表结构。会话历史、展示历史同样不变。
-- **FFI**：`FfiClientAgentIO` 改走端点连接；`session.switch` 这类 op 只改本地默认绑定，不再向服务端发
+- **FFI**：`FfiClientAgentIO` 改走 host 端点连接；`session.switch` 只改本地默认绑定，不再向服务端发
   `WireSwitchSession`。对外导出的 33 个符号不变。`agent/ffi/dart/ffigen.yaml`、示例与
-  `docs/zh-cn/design/ffi.md` 里描述“按会话来连接/切会话”的地方同步改。
-- **控制面 HTTP 接口**：`ui.switch` 若删除或改语义，要同步 `docs/zh-cn/design/control-plane.md` 与测试。
-- **插件通道**：`PluginChannelAgentIO` 改走端点连接；插件侧通道事件的结构不变，只是内部改成标准 wire 协议。
-- **不做**：插件安装/卸载/挂载的实现（只在协议与端点层留位置）；`agent/third_party` 内不改。
+  `docs/zh-cn/design/ffi.md` 里描述“按会话连接 / 切会话”的地方同步改。
+- **控制面 HTTP 接口**：命令仍只有 `sessionId` 参数；本轮只服务主根（命令里的 `agentId` 先固定 `root`）。
+  多根命令寻址与 `ControlPlane` 对象上移 host 不在本轮。
+- **插件通道**：`PluginChannelAgentIO` 改走 host 端点连接；插件侧通道事件的结构不变，只是内部改成标准 wire 协议。
+- **本轮实现 / 本轮预留 / 本轮不做**：
+  - 实现：host 端点与 agent 分组、`agentId` 寻址、关注集合（可跨根）、`WireListAgents` 与根变化广播、
+    各运行形态接入。
+  - 预留（只定消息与位置，不实现）：插件安装/卸载/挂载、后台任务清单与取消、进程生命周期。
+  - 不做：子代理监控清单；`ControlPlane` 上移 host 与多根命令寻址；`agent/third_party` 内不改。
 
 ## 5. 验证
 
 - 构建：`agent/script/windows_debug_build.bat --quick`（开发中）、提交前完整构建；插件不涉及可跳过插件构建。
 - 测试（先 `--log-level warn`）：`remote_agent`、`session_admin`、`tui_settings`、`session_runtime`、
   `session_sync`、控制面的 `control_identity` / `control_info` / `control_uri` / `control_mcp`、
-  `wire_schema`、`wire_roundtrip`、`ffi_c_api`、`jsonl_mode`、`boundaries`、`config_keys`，最后全量
+  `wire_schema`、`wire_roundtrip`、`ffi_c_api`、`jsonl_mode`、`agent_host`、`boundaries`、`config_keys`，最后全量
   `agentxx_test`。
-- 需要新写的用例：一条连接同时关注两个会话（两边的增量都收到，不带混）、取消关注后不再收到该会话消息、
-  对一个没关注的会话发请求照常路由、两个连接看不同会话互不干扰、两个连接看同一会话都收到广播、连接断开后
-  会话运行不受影响、focus 后请求正常路由（不再需要暂存）、`WireHello` 不带 sessionId 的握手与拒绝旧版本、
+- 需要新写的用例：一条连接同时关注两个会话（同根、跨根各一组）；取消关注后不再收到该会话消息；对没关注的
+  会话发请求照常路由；两个连接看不同会话互不干扰；两个连接看同一会话都收到广播；连接断开后会话运行不受
+  影响；focus 后请求正常路由（不再需要暂存）；`WireHello` 不带 sessionId 的握手与拒绝旧版本；未知 `agentId`
+  回 `agent_not_found`；`WireListAgents` 列出主根与插件根；根挂载/卸载广播 `WireAgentList` 并清掉 watch；
   FFI 一条连接关注多个会话。
 - 生成物：`AGENTXX_UPDATE_WIRE_SCHEMA=1` 重新生成 `wire-schema.json` 与 `wire-protocol-fields.md`，确认
   `wire_schema` 通过。
@@ -400,32 +373,28 @@ SessionRuntime（每会话一个，按需创建，agent io 线程）
 ## 6. 风险
 
 1. **改动范围大**：`SessionServerAgentIO` 4135 行要按 2.2 拆开，握手、同步、中断、队列、模型、改名、权限、
-   插件事件、host tool 都要重新归类。
-2. **并发与所有权**：端点与各 `SessionRuntime` 同在 agent io 线程，不需要锁；但要理清 `shared_ptr` 的持有
-   关系与析构顺序（asio 对象须在 io_context 之前析构，见
-   `docs/zh-cn/design/implementation-notes.md` §5）。
-3. **多会话关注下客户端要分辨消息**：同一连接会混着收到多个会话的 `WireDelta` / `WireContextStats` 等，
-   所有会话级下行必须带 `sessionId`，客户端按它分流；TUI 只保持一个焦点会话，但客户端通用层（`AgentIOBase`
-   与 `EmbeddedClientAgentIO`）要处理“多条会话的消息同时到达”。
-4. **跨连接广播**：会话消息按关注集合分发，agent 级消息广播所有连接；后台任务完成、其它会话标题变化这类
-   不属于当前会话的通知走 agent 级事件（`WireContextStats` 只发关注该会话的连接）。
-5. **Host 能力经弱引用**：插件管理器在 Host 上，端点通过 `agentContext->host.lock()` 拿；要覆盖 Host 为空
-   （纯 agent 单测）时的降级行为；模型/插件等 host 级事实变化要经 hostBus 通知各端点（§3.2.3 第 2 条）。
-6. **测试与文档面积大**：`remote_agent`、`session_admin`、`tui_settings`、`session_runtime`、`control_*`、
-   `ffi_c_api`、`jsonl_mode` 都要改；设计文档要同步中英文两份。
-7. **回滚**：按 §3.8 分 5 步提交，每步可单独回退；第 5 步删除旧代码之后回滚成本最高，之前都可以回退到
-   “老路径还在”的状态。
+   插件事件、host tool 都要重新归类；按 §3.8 分 5 步提交，每步可单独回退（第 5 步删旧代码后回滚成本最高）。
+2. **根挂载/卸载**：插件可以在运行中挂载/卸载根（`mount_root` / `unmount_root`）。`AgentHost` 目前没有通知
+   入口，要新增；端点要处理根消失时的会话停止、watch 清理与客户端广播，不能留下指向已销毁 agent 的引用。
+3. **线程约定**：host 端点与各根共用 host io 线程才有“单线程无锁”的前提（§2.5）。`mountRoot` 不校验外部
+   自建根的 ioCtx，要加校验（或拒绝），否则跨线程访问端点状态会出问题。
+4. **多会话关注下客户端要分辨消息**：同一连接会混着收到多个根、多个会话的 `WireDelta` / `WireContextStats`
+   等，所有会话级下行必须带 `agentId` + `sessionId`，客户端按它分流；TUI 只保持一个焦点会话，但客户端通用层
+   （`AgentIOBase` 与 `EmbeddedClientAgentIO`）要处理“多个会话的消息同时到达”。
+5. **配置项归位**：原来按控制器传的 `deltaBufferCap`、`initialSyncTailCount`、`interruptTimeout` 等要改成
+   host 端点配置 + 每连接/每关注项参数；FFI、插件通道、基准测试里对这些值的预期要逐个核对。
+6. **Host 能力经弱引用**：插件管理器在 Host 上，端点通过 `agentContext->host.lock()` 拿；要覆盖 Host 为空
+   （纯 agent 单测）时的降级行为。
+7. **测试与文档面积大**：十几处测试夹具直接构造 `SessionServerAgentIO`；`remote_agent`、`session_admin`、
+   `tui_settings`、`session_runtime`、`control_*`、`ffi_c_api`、`jsonl_mode` 都要改；设计文档要同步中英文两份。
 
-## 7. 决定与剩余问题
+## 7. 决定
 
 已确定（2026-12-17 答复）：
 
-1. 连接粒度：**暂定 agent 根级**（用户倾向）；host 级需求分析见 §3.2，看完后最终确认是否不做 host 级。
-2. 一条连接**可以同时关注多个会话**（FFI 连接管理更合理）。
+1. 连接粒度：**AgentHost 级**（v3 复议后决定，理由见 §3.1）。连接、连接表、路由归 `HostEndpoint`；
+   per-agent 状态放在 host 端点内部的 `AgentEndpoint`；会话地址是 `(agentId, sessionId)`。
+2. 一条连接**可以同时关注多个会话**（跨根也可以）；请求按地址路由，与是否关注无关。
 3. **放弃**“一端切会话、其它端跟着切”：各连接各自决定关注哪些会话。
-4. 插件管理**只预留不实现**。
-5. FFI 与插件通道**都统一走端点连接**。
-
-剩余待确认：
-
-- 看完 §3.2 之后，是否仍按 agent 根级做、不做 AgentHost 级连接。
+4. 插件管理**只预留不实现**（消息与位置定义在 §3.4）。
+5. FFI 与插件通道**都统一走端点连接**（host 端点）。
