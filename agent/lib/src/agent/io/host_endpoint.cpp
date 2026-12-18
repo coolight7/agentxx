@@ -17,6 +17,10 @@
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/post.hpp"
+#include "asio/redirect_error.hpp"
+#include "asio/steady_timer.hpp"
+#include "asio/this_coro.hpp"
+#include "asio/use_awaitable.hpp"
 #include "fmt/format.h"
 #include "utilxx/async_offload.h"
 #include "utilxx/crypto.h"
@@ -1303,10 +1307,20 @@ asio::awaitable<void>
         dispatchMessage(transport, std::move(options.firstMessage.value()));
     }
 
+    const auto ex = co_await asio::this_coro::executor;
     while (transport->alive()) {
         auto msg = co_await transport->recv();
         if (!msg.has_value()) {
-            break;
+            if (!transport->alive()) {
+                break;
+            }
+            // 输入结束但传输还能发送 (如 JSONL 的 stdin EOF): 连接继续留在连接表里,
+            // 会话的推送照常写出去; 等传输真正关闭后再摘掉连接
+            asio::steady_timer timer(ex);
+            timer.expires_after(std::chrono::milliseconds{50});
+            utilxx_base::AsioErrorCode ec;
+            co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+            continue;
         }
         dispatchMessage(transport, std::move(msg.value()));
     }
@@ -1399,7 +1413,8 @@ void HostEndpoint::publishSession(
     WireMessage        msg
 ) {
     for (auto& [transport, state] : connections_) {
-        if (!transport || !transport->alive()) {
+        // 未握手的连接不收会话推送: 握手前协议只收发 hello
+        if (!transport || !transport->alive() || !state.handshaken) {
             continue;
         }
         const SessionKey key{agentId, sessionId};
@@ -1417,7 +1432,8 @@ void HostEndpoint::publishAgent(const std::string& agentId, WireMessage msg) {
 
 void HostEndpoint::publishHost(WireMessage msg) {
     for (auto& [transport, state] : connections_) {
-        if (!transport || !transport->alive()) {
+        // 未握手的连接不收广播: 握手前协议只收发 hello
+        if (!transport || !transport->alive() || !state.handshaken) {
             continue;
         }
         transport->send(msg);
@@ -1434,7 +1450,7 @@ void HostEndpoint::publishSessionSyncAll(const std::string& agentId, const std::
         return;
     }
     for (auto& [transport, state] : connections_) {
-        if (!transport || !transport->alive()) {
+        if (!transport || !transport->alive() || !state.handshaken) {
             continue;
         }
         const SessionKey key{agentId, sessionId};
