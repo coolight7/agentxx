@@ -880,7 +880,10 @@ asio::awaitable<void> test_durable_inbox_recovery() {
                    && fx->runtime()->queueState() == agentxx::agent::SessionQueueState::Paused;
         }));
         XX_TEST_EXPECT_TRUE(fx->runtime()->queueSizeForTest() >= 1);
-        XX_TEST_EXPECT_TRUE(fx->recorder->lastQueueRecovered());
+        // 队列推送是异步到达的: 等客户端收到带 recovered 标记的那一条 queue_update
+        XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
+            return fx->recorder->lastQueueRecovered();
+        }));
         XX_TEST_EXPECT_EQ(fx->recorder->turnResults.load(), 0);
 
         // 用户确认 (发送新输入) 后驱动器消化队列
