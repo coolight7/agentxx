@@ -92,6 +92,8 @@ asio::awaitable<bool> waitFor(std::function<bool()> cond, int timeoutMs = 8000, 
     auto ex       = co_await asio::this_coro::executor;
     auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{timeoutMs};
     while (std::chrono::steady_clock::now() < deadline) {
+        // 轮询期间推进夹具 agent 的 io_context (端点与会话运行时在它上面跑)
+        agentxx::test::pumpEndpointIos();
         if (cond()) {
             co_return true;
         }

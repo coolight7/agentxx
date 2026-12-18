@@ -137,6 +137,10 @@ public:
         if (client_) {
             client_->close();
         }
+        // 关闭后推进一次 agent io_context: 对端接收协程挂在它上面, 要跑起来才能收到
+        // "通道已关闭"并结束; 挂着的接收同时在用例 executor 上登记了未完成的异步操作,
+        // 不收尾会让用例的 io_context 析构时一直等它 (进程退出卡住)
+        pumpEndpointIos();
     }
 
     std::shared_ptr<agent::AgentIOTransportBase> client() const {

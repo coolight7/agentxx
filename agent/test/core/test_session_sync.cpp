@@ -144,6 +144,8 @@ asio::awaitable<bool> waitFor(std::function<bool()> cond, int timeoutMs = 8000, 
     auto ex       = co_await asio::this_coro::executor;
     auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{timeoutMs};
     while (std::chrono::steady_clock::now() < deadline) {
+        // 轮询期间推进夹具 agent 的 io_context (端点与会话运行时在它上面跑)
+        agentxx::test::pumpEndpointIos();
         if (cond()) {
             co_return true;
         }
@@ -205,7 +207,8 @@ asio::awaitable<std::shared_ptr<Fixture>>
     fx->sessionId = sessionId;
     fx->tailCount = (tailCount > 0) ? static_cast<int32_t>(tailCount) : -1;
     // host 端点 + 一条连接 (初始同步尾窗条数写进端点配置)
-    fx->endpoint = agentxx::test::EndpointFixture::create(fx->agent, 0, tailCount);
+    // delta 缓冲用默认容量: 本模块要验证 delta 序号有效时走重放而不是同步快照
+    fx->endpoint = agentxx::test::EndpointFixture::create(fx->agent, 4096, tailCount);
     fx->recorder = std::make_shared<Recorder>();
     fx->clientT  = fx->endpoint->client();
 
@@ -222,6 +225,11 @@ asio::awaitable<std::shared_ptr<Fixture>>
         }),
         asio::detached
     );
+    // 握手 + 关注会话 (之后客户端才能发输入; 空会话不发同步)
+    fx->sendHello(0);
+    co_await waitFor([&] {
+        return fx->endpoint->endpoint()->findSessionRuntime("root", sessionId) != nullptr;
+    });
     co_return fx;
 }
 
