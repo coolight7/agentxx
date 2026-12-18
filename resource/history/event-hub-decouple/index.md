@@ -15,7 +15,7 @@
 - `agent/lib/include/agentxx/agent/context.h`：`eventHeadlessTurn` 回调字段与 `eventHubOwned` 标记
 - `agent/lib/src/agent/base_agent.cpp`：`initEventHub` 复用已有 hub 时只标记借用；关停/回滚只关闭自有 hub；无驱动端起轮改挂上下文
 - `agent/lib/src/agent/async_work.cpp`：`finishEntry` 用 `makeSessionEventTarget(creator, sessionId)` 直接投递
-- `agent/lib/src/tools/async_emit.cpp`：`spec.groupKey = sessionId`
+- `agent/lib/src/tools/async_emit.cpp`：`spec.groupKey = sessionGroupKey(sessionId)`
 - 测试：`test_event_hub.cpp`、`test_event_hub_tools.cpp`、`test_event_delivery.cpp`、`test_event_subagent.cpp`、`test_agent_host.cpp`
 - 文档：`docs/zh-cn/design/events.md`、`docs/zh-cn/design/index.md`
 - 不做：跨进程事件、事件持久化、wire 协议与插件 C ABI 改动
@@ -25,9 +25,11 @@
 - 会话侧规则（找会话、关停、busy/`dropIfBusy`、`next-step|inject|next-turn`、待注入与积压上限、`unpausePaused`、无驱动端起轮、会话指标）在 `makeSessionEventTarget`，返回 `{DeliverResult, reason}` 给 hub 记 `stats_`
 - `originSession` 改名 `groupKey`，只作查询/取消的分组标签，不参与路由；`cancelWaitsOfSession` → `cancelWaitsOfGroup`
 - 共享按根：根 `BaseAgent::initEventHub` 建自己的 hub（`eventHubOwned=true`）；`spawnOneTask` 在子代理 `init` 前注入父/根的 `eventHub`，子代理只标记借用（`eventHubOwned=false`），关停/回滚不关闭共享 hub
+- 分组约定：主程序 agent 创建的 `EventTarget` 与等待用 `groupKey = session:<sessionId>`（`sessionGroupKey`，`makeSessionEventTarget` 自动填，`watch` 对空 `spec.groupKey` 自动采用）；插件可用 `plugin:<插件名>:<子分组>` 或同格式自行归档
+- 借用共享 hub 的 agent 关停时遍历本上下文会话，按 `session:<sessionId>` 调 `cancelWaitsOfGroup(..., "shutdown")` 取消自己的等待，不动根或其他根的等待
 - 历史结论：`ctx_` 自 `3e2f6c9a`（事件中心 P1 首版）就有，是把 `SessionsManager` 当唯一会话查表处的写法；子代理共享从 `c2b0a26c` 起被 `initEventHub` 覆盖，从未生效，也没有用例覆盖
 
 ## 已知取舍
 - `awaitOnce` 没有上下文来源，等待超时不再记 `KeyMetrics::noteEventWaitTimeout`；会话等待经 `EventTarget::onWaitTimeout` 仍记
 - 直接投递（`finishEntry`）只记会话上下文 `metrics`，不再写 hub 的 `stats_`
-- 借用 hub 的子代理关停时不主动取消自己登记的等待；收到值/超时时由回调按 `shutting-down` 等结果丢弃并计数
+- `session:<sessionId>` 分组下，同上下文模式的父子共享同一 sessionId 就会落在同一组，关停一方会取消该组等待；实际生产路径目前没有 watch 调用

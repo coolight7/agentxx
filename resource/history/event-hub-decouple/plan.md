@@ -62,22 +62,29 @@ struct EventDeliveryOutcome {
 
 /// 投递目标（登记方提供，只捕获弱引用）
 struct EventTarget {
+    /// 分组标签（查询 / 取消等待用；主程序约定 `session:<sessionId>`）
+    std::string groupKey;
     /// 满足 / 流结束 / 超时提示的投递（delivery != "none" 的等待必填）
     std::function<EventDeliveryOutcome(const EventDelivery&)> deliver;
     /// 等待超时（原 ctx->metrics->noteEventWaitTimeout），可空
     std::function<void()> onWaitTimeout;
 };
+/// 主程序 agent 的分组标签：`session:<sessionId>`
+std::string sessionGroupKey(std::string_view sessionId);
 ```
 
 - `EventHub(asio::any_io_executor ex, Config cfg = defaultConfig())`；删 `ctx_`、`turnRunner_`、
   `setTurnRunner`、`EventHub::deliver`、`Config::allowHeadlessTurn`。
 - `watch(EventWaitSpec spec, EventTarget target = {})`：`delivery != "none"` 时必须给 `deliver`
-  回调（错误文本 `delivery target is empty`）；`WaitEntry` 保存 `EventTarget`。
+  回调（错误文本 `delivery target is empty`）；`spec.groupKey` 为空时用 `target.groupKey`；
+  `WaitEntry` 保存 `EventTarget`。
 - `flushWait` 用等待规格与值渲染 `EventDelivery`，调用 `target.deliver`，按返回的 outcome 更新
   `stats_` 的 `delivered` / `deferred` / `dropped` / `droppedByReason`；`delivery == "none"`
   或没有回调时记为 `Deferred("delivery-none")`。`sweepExpired` 调 `target.onWaitTimeout`。
 - `originSession` 字段改名 `groupKey`（`EventDefineSpec` / `EventRecord` / `EventWaitSpec` /
-  `EventDelivery`）：只作为查询与取消的分组标签，不参与投递路由。
+  `EventDelivery`）：只作为查询与取消的分组标签，不参与投递路由。主程序约定
+  `session:<sessionId>`（`sessionGroupKey(sessionId)`）；插件可用 `plugin:<插件名>:<子分组>`
+  或沿用同一格式管理自己的等待。`makeSessionEventTarget` 把该标签写进 `EventTarget::groupKey`。
 - `cancelWaitsOfSession` 改名 `cancelWaitsOfGroup(groupKey, reason)`；`listWaits(groupKey, event)`、
   `listWaitsJson(groupKey)` 按 `groupKey` 过滤。
 - `EventDelivery.sessionId` 改名 `EventDelivery.groupKey`。
@@ -92,7 +99,7 @@ struct EventTarget {
   `context->bus` 再投）、`delivery == "none"`、`dropIfBusy`、空闲/运行中的投递方式、待注入
   队列与 `deliveryBacklogPerSession` 上限、`unpausePaused`、后台任务结果事件解除暂停、
   `eventAllowHeadlessTurn` 起轮；返回 `{DeliverResult, reason}`。`onWaitTimeout` 记
-  `context->metrics->noteEventWaitTimeout()`。
+  `context->metrics->noteEventWaitTimeout()`。`target.groupKey = sessionGroupKey(sessionId)`。
 - `AgentContext` 新增 `bool eventHubOwned = false` 与
   `std::function<void(std::string sessionId, std::string text, std::string source)> eventHeadlessTurn`。
 - `BaseAgent::initEventHub`：
@@ -100,14 +107,16 @@ struct EventTarget {
   - `agentContext->eventHub` 已存在（由 `spawnOneTask` 注入的父/根 hub）时只标记
     `eventHubOwned = false` 并返回，不新建、不重复 `attachBus` / `attachBroadcasts`；
   - 否则新建 hub、挂总线与广播、`eventHubOwned = true`。
-- `BaseAgent::init` 回滚只在 `eventHubOwned` 时 `closeAll("init-rollback")`；`shutdownAsync` 只在
-  `eventHubOwned` 时 `closeAll("shutdown")`。
+- `BaseAgent::init` 回滚只在 `eventHubOwned` 时 `closeAll("init-rollback")`；`shutdownAsync` 在
+  自有 hub 时 `closeAll("shutdown")`，借用共享 hub 时遍历本上下文 `sessions->all()`，按
+  `sessionGroupKey(sessionId)` 调 `cancelWaitsOfGroup(..., "shutdown")` 只取消自己的等待。
 - `AgentHost::spawnOneTask` 原有的 `subCtx->eventHub = parentAgentCtx->eventHub` 在子代理
   `init()` 之前执行，现在由 `initEventHub` 的复用分支真正生效：根与其子代理（含嵌套）共用
   根的一份 hub；不同根各自一份。
 - `AsyncWorkManager::finishEntry`：不再调 `hub->deliver`，改为
   `makeSessionEventTarget(creator, sessionId)` 的 `deliver` 直接投递；结果丢弃时记一条 WARN
-  （与原来 `EventHub::drop` 的日志对应）。`agentxx_async_emit` 里 `spec.groupKey = sessionId`。
+  （与原来 `EventHub::drop` 的日志对应）。`agentxx_async_emit` 里 `spec.groupKey = sessionGroupKey(sessionId)`，
+  `AsyncWorkManager::finishEntry` 的 `delivery.groupKey` 同样用约定格式。
 
 ## 4. 线程、生命周期与边界
 
@@ -115,8 +124,9 @@ struct EventTarget {
 - 共享后同一份 hub 的等待表混着多个会话/根的条目，`groupKey` 只用于查询与取消过滤。
 - 回调只捕获 `weak_ptr<AgentContext>`（`eventHeadlessTurn` 捕获 `weak_ptr<BaseAgent>`），不延长
   agent 与会话寿命。
-- 借用 hub 的根/子代理关停或回滚时不关闭共享 hub；其登记但未收尾的等待留在共享表里，等值或
-  超时时由目标回调返回 `no-context` / `shutting-down` / `closed`；根关停时由自有 hub 的
+- 借用 hub 的根/子代理关停或回滚时不关闭共享 hub；关停时按本上下文各会话的
+  `session:<sessionId>` 分组取消自己登记的等待；若这些等待未命中（如未持有会话记录），
+  等值或超时时仍由目标回调返回 `no-context` / `shutting-down` / `closed`；根关停时由自有 hub 的
   `closeAll("shutdown")` 统一取消。
 - 事件名记录按根隔离（每个根自己的 `records_`）；不再存在“主程序一张表、跨根同名合并”的语义。
 - 不做：跨进程事件、事件持久化、wire 协议与插件 C ABI 改动；hub 不加锁。
@@ -134,7 +144,9 @@ struct EventTarget {
      `onWaitTimeout` 记 `eventWaitTimeouts`；
   2. `test_event_subagent.cpp`：子代理模型调用 `agentxx_async_emit`，父会话等待收到值；同时
      检查运行中的子代理上下文用的是根的同一个 hub 且 `eventHubOwned=false`；
-  3. `test_agent_host.cpp`：同一 `AgentHost` 上的两个根各有自己的 hub 且都是自有。
+  3. `test_agent_host.cpp`：同一 `AgentHost` 上的两个根各有自己的 hub 且都是自有；
+     借用共享 hub 的子代理关停时只取消自己 `session:<sessionId>` 分组的等待，根的等待仍挂起；
+  4. `test_event_hub.cpp`：`watch` 未给 `spec.groupKey` 时自动填入目标的 `session:<sessionId>` 标签。
 - 文档同步：`docs/zh-cn/design/events.md`、`docs/zh-cn/design/index.md`。
 
 ## 6. 风险与已知差异
@@ -146,5 +158,5 @@ struct EventTarget {
   登记的会话等待仍由 `target.onWaitTimeout` 记指标。
 - 直接投递（`AsyncWorkManager::finishEntry`）不再经过 hub 的内部 `deliver`，相应统计只记到
   会话上下文的 `metrics`，不写 hub 的 `stats_.droppedByReason`；等待投递的统计仍由 hub 记录。
-- 借用 hub 的子代理关停不主动取消自己登记的等待（按 `groupKey` 取消需要组标签与 agent 的
-  稳定对应关系，当前不做）；这些等待到期/收到值时由回调按 `shutting-down` 丢弃并计数。
+- 分组标签约定为 `session:<sessionId>`；同一 sessionId 的父子上下文（同上下文模式）落在同一组，
+  关停其中一方会取消该组等待；插件使用自己的 `plugin:<插件名>:<子分组>` 或同一格式。
