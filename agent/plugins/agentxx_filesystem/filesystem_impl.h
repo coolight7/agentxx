@@ -857,7 +857,7 @@ constexpr size_t kReadMaxBytes = 256 * 1024;
     const auto sizeText = lines > 0 ? fmt::format("{} line(s) / {} bytes", lines, bytes)
                                     : fmt::format("{} bytes", bytes);
     throw std::invalid_argument{fmt::format(
-        R"_(Read result is too large for one call: {} (limit {} lines / {} bytes). Read it in parts with `offset`/`limit` (both counted in lines), or locate the wanted part with `agentxx_filesystem_grep`, or use bash instead.)_",
+        R"_(Read result is too large for one call: {} (limit {} lines / {} bytes). Read it in parts with `offset`/`limit` (both counted in lines), or locate the wanted part with `agentxx_filesystem_grep`. A single line longer than the limit can not be split by this tool: use `agentxx_execute_command` (e.g. `head -c`, `cut`, `split`) instead.)_",
         sizeText,
         kReadMaxLines,
         kReadMaxBytes
