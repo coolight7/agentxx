@@ -379,10 +379,10 @@ public:
 
     asio::awaitable<std::shared_ptr<PluginInstance>> loadNativeAsync(
         std::string                             path,
-        const agentxx::agent::PluginConfig*     cfg                 = nullptr,
-        bool                                    allowClientOnlySkip = false,
-        const plugin::PluginManifestResources&  resources           = {},
-        const plugin::PluginManifestInterfaces& interfaces          = {}
+        const agentxx::agent::PluginConfig*     cfg              = nullptr,
+        bool                                    skipMissingEntry = false,
+        const plugin::PluginManifestResources&  resources        = {},
+        const plugin::PluginManifestInterfaces& interfaces       = {}
     );
 
     asio::awaitable<std::shared_ptr<PluginInstance>> loadBuiltinAsync(
@@ -397,8 +397,8 @@ public:
 
     asio::awaitable<std::shared_ptr<PluginInstance>> loadPluginAsync(
         std::string                         path,
-        const agentxx::agent::PluginConfig* cfg                 = nullptr,
-        bool                                allowClientOnlySkip = false
+        const agentxx::agent::PluginConfig* cfg              = nullptr,
+        bool                                skipMissingEntry = false
     );
 
     /// 加载一个由运行器插件执行的形态 (`kind` 不是 `native`)

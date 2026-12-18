@@ -504,8 +504,8 @@ inline std::vector<std::filesystem::path>
 inline ToolResult fileListExecuteImpl(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn&     isCanceled = nullptr,
-    const PathFilterFn&      pathFilter  = nullptr
+    const IsCanceledFn&      isCanceled = nullptr,
+    const PathFilterFn&      pathFilter = nullptr
 ) {
     auto rawPath    = arguments.value("path", std::string{});
     auto targetPath = detail::wsAbs(workDir, rawPath);
@@ -857,7 +857,7 @@ constexpr size_t kReadMaxBytes = 256 * 1024;
     const auto sizeText = lines > 0 ? fmt::format("{} line(s) / {} bytes", lines, bytes)
                                     : fmt::format("{} bytes", bytes);
     throw std::invalid_argument{fmt::format(
-        R"_(Read result is too large for one call: {} (limit {} lines / {} bytes). Read it in parts with `offset`/`limit` (both counted in lines), or locate the wanted part with `agentxx_filesystem_grep`. A single line longer than the limit can not be split by this tool: use `agentxx_execute_command` (e.g. `head -c`, `cut`, `split`) instead.)_",
+        R"_(Read result is too large for one call: {} (limit {} lines / {} bytes). Read it in parts with `offset`/`limit` (both counted in lines), or locate the wanted part with `agentxx_filesystem_grep`, or use bash instead.)_",
         sizeText,
         kReadMaxLines,
         kReadMaxBytes
@@ -998,7 +998,7 @@ inline ToolResult fileReadExecuteImpl(
 inline ToolResult fileReadMediaExecuteImpl(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn&     isCanceled = nullptr
+    const IsCanceledFn&      isCanceled = nullptr
 ) {
     (void)isCanceled;
     auto rawPath = arguments.value("path", std::string{});
@@ -1230,7 +1230,8 @@ inline std::vector<EditSegment> parseEditSegments(const utilxx_base::Json& argum
     for (size_t i = 0; i < segments.size(); ++i) {
         const auto& seg = segments[i];
         if (seg.oldStr.empty()) {
-            throw std::invalid_argument{fmt::format(R"_(Arg `old_str` of edit #{} is empty)_", i + 1)
+            throw std::invalid_argument{
+                fmt::format(R"_(Arg `old_str` of edit #{} is empty)_", i + 1)
             };
         }
     }
@@ -1246,8 +1247,10 @@ inline std::vector<EditSegment> parseEditSegments(const utilxx_base::Json& argum
 /// - `args`:
 ///     - [segments] 待应用的替换段 (就地打上 unchanged 标记)
 ///     - [unchangedSegments] 输出: 未改动段的段号
-inline size_t
-    markUnchangedSegments(std::vector<EditSegment>& segments, std::vector<size_t>& unchangedSegments) {
+inline size_t markUnchangedSegments(
+    std::vector<EditSegment>& segments,
+    std::vector<size_t>&      unchangedSegments
+) {
     size_t appliedCount = 0;
     for (size_t i = 0; i < segments.size(); ++i) {
         auto& seg = segments[i];
@@ -1283,8 +1286,10 @@ inline std::string editUnchangedWarning(const std::vector<size_t>& unchangedSegm
 
 /// 生成 edit 结果文本: `success` 首行 + (可选) 未改动段警告行
 /// - `appliedCount == 0` 时仍为 `success` (调用本身合法), 由警告行说明没有实际修改
-inline std::string editResultText(size_t appliedCount, const std::vector<size_t>& unchangedSegments) {
-    std::string text = appliedCount > 0 ? std::string{"success"} : std::string{"success (no change)"};
+inline std::string
+    editResultText(size_t appliedCount, const std::vector<size_t>& unchangedSegments) {
+    std::string text
+        = appliedCount > 0 ? std::string{"success"} : std::string{"success (no change)"};
     if (auto warning = editUnchangedWarning(unchangedSegments); !warning.empty()) {
         text += "\n";
         text += warning;
@@ -1339,7 +1344,7 @@ inline ToolResult fileEditExecuteImpl(
     // 未改动段 (`old_str` 与 `new_str` 相同) 只给警告并跳过; 全部段都未改动时
     // 不读盘/不写盘, 直接返回带警告的成功结果
     std::vector<size_t> unchangedSegments;
-    const auto appliedCount = detail::markUnchangedSegments(segments, unchangedSegments);
+    const auto          appliedCount = detail::markUnchangedSegments(segments, unchangedSegments);
     if (appliedCount == 0) {
         return detail::okText(detail::editResultText(0, unchangedSegments));
     }
@@ -1414,8 +1419,8 @@ inline ToolResult fileEditExecuteImpl(
 inline ToolResult fileGlobExecuteImpl(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn&     isCanceled = nullptr,
-    const PathFilterFn&      pathFilter  = nullptr
+    const IsCanceledFn&      isCanceled = nullptr,
+    const PathFilterFn&      pathFilter = nullptr
 ) {
     auto file_patterns = arguments.value("file_patterns", std::vector<std::string>{});
     if (file_patterns.empty()) {
@@ -1600,8 +1605,8 @@ inline ToolResult fileGlobExecuteImpl(
 inline ToolResult fileGrepExecuteImpl(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn&     isCanceled = nullptr,
-    const PathFilterFn&      pathFilter  = nullptr
+    const IsCanceledFn&      isCanceled = nullptr,
+    const PathFilterFn&      pathFilter = nullptr
 ) {
     // 搜索模式参数 (两者均可省略, 但至少指定其一; 同时指定时结果为两者并集):
     // - text_patterns  : 纯文本字面量匹配 (同 grep -F, 不经正则解释)
@@ -2354,7 +2359,7 @@ inline std::string
 inline ToolResult fileMoveExecute(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn&     isCanceled = nullptr
+    const IsCanceledFn&      isCanceled = nullptr
 ) {
     (void)isCanceled;
     return detail::asErrorText([&] {
@@ -2365,7 +2370,7 @@ inline ToolResult fileMoveExecute(
 inline ToolResult fileCopyExecute(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn&     isCanceled = nullptr
+    const IsCanceledFn&      isCanceled = nullptr
 ) {
     (void)isCanceled;
     return detail::asErrorText([&] {
@@ -2376,7 +2381,7 @@ inline ToolResult fileCopyExecute(
 inline ToolResult fileRemoveExecute(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn&     isCanceled = nullptr
+    const IsCanceledFn&      isCanceled = nullptr
 ) {
     (void)isCanceled;
     return detail::asErrorText([&] {
@@ -2387,8 +2392,8 @@ inline ToolResult fileRemoveExecute(
 inline ToolResult fileListExecute(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn&     isCanceled = nullptr,
-    const PathFilterFn&      pathFilter  = nullptr
+    const IsCanceledFn&      isCanceled = nullptr,
+    const PathFilterFn&      pathFilter = nullptr
 ) {
     return detail::asErrorText([&] {
         return fileListExecuteImpl(arguments, workDir, isCanceled, pathFilter);
@@ -2398,7 +2403,7 @@ inline ToolResult fileListExecute(
 inline ToolResult fileReadExecute(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn&     isCanceled = nullptr
+    const IsCanceledFn&      isCanceled = nullptr
 ) {
     return detail::asErrorText([&] {
         return fileReadExecuteImpl(arguments, workDir, isCanceled);
@@ -2408,7 +2413,7 @@ inline ToolResult fileReadExecute(
 inline ToolResult fileReadMediaExecute(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn&     isCanceled = nullptr
+    const IsCanceledFn&      isCanceled = nullptr
 ) {
     return detail::asErrorText([&] {
         return fileReadMediaExecuteImpl(arguments, workDir, isCanceled);
@@ -2418,7 +2423,7 @@ inline ToolResult fileReadMediaExecute(
 inline ToolResult fileWriteExecute(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn&     isCanceled = nullptr
+    const IsCanceledFn&      isCanceled = nullptr
 ) {
     return detail::asErrorText([&] {
         return fileWriteExecuteImpl(arguments, workDir, isCanceled);
@@ -2428,7 +2433,7 @@ inline ToolResult fileWriteExecute(
 inline ToolResult fileEditExecute(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn&     isCanceled = nullptr
+    const IsCanceledFn&      isCanceled = nullptr
 ) {
     return detail::asErrorText([&] {
         return fileEditExecuteImpl(arguments, workDir, isCanceled);
@@ -2438,8 +2443,8 @@ inline ToolResult fileEditExecute(
 inline ToolResult fileGlobExecute(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn&     isCanceled = nullptr,
-    const PathFilterFn&      pathFilter  = nullptr
+    const IsCanceledFn&      isCanceled = nullptr,
+    const PathFilterFn&      pathFilter = nullptr
 ) {
     return detail::asErrorText([&] {
         return fileGlobExecuteImpl(arguments, workDir, isCanceled, pathFilter);
@@ -2449,8 +2454,8 @@ inline ToolResult fileGlobExecute(
 inline ToolResult fileGrepExecute(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn&     isCanceled = nullptr,
-    const PathFilterFn&      pathFilter  = nullptr
+    const IsCanceledFn&      isCanceled = nullptr,
+    const PathFilterFn&      pathFilter = nullptr
 ) {
     return detail::asErrorText([&] {
         return fileGrepExecuteImpl(arguments, workDir, isCanceled, pathFilter);
@@ -2706,7 +2711,7 @@ inline asio::awaitable<ToolResult>
         co_return detail::okText(detail::editResultText(0, unchangedSegments));
     }
 
-    auto            path      = utilxx_base::utf8ToPath(filepath);
+    auto path = utilxx_base::utf8ToPath(filepath);
     // 按规范化路径排队: 读-改-写整段相对其它写者原子
     auto            pathLease = co_await detail::lockPathAsync(filepath);
     std::error_code fsEc;

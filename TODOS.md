@@ -5,6 +5,8 @@
   - PluginTool 构造函数参数 `AgentxxPluginToolSpec spec`
   - PluginManager::qualifyEventTopic 不能放过 `client.*`，客户端插件事件也应当 plugin.client.*
 
+  - PluginTool 不保存 parametersJson_
+
 - 配置 languageExplicit 疑似无用
 
 - tui支持修改上下文

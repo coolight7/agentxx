@@ -166,15 +166,16 @@ std::vector<pluginxx::PluginxxKindSpec> buildAgentxxKindSpecs() {
 
 } // namespace
 
-PluginManager::PluginManager(std::weak_ptr<agentxx::agent::AgentContext> primaryAgent, size_t workerThreads) :
+PluginManager::PluginManager(
+    std::weak_ptr<agentxx::agent::AgentContext> primaryAgent,
+    size_t                                      workerThreads
+) :
     primaryAgent_(std::move(primaryAgent)) {
     // 通用表 (capabilities / broadcasts / scheduler / tasks 等) 需要主程序数据的入口
     // 经本类取数 (见 pluginxx/host/domain_services.h): 在任何 vtable 入口被调用之前注入。
     setDomainServices(this);
     // 插件形态表: 预置 `native` 与 `js` (后者只是位置, 由引擎插件接管)
-    setKindRegistry(
-        pluginxx::PluginxxKindRegistry(buildAgentxxKindSpecs(), PLUGINXX_API_VERSION)
-    );
+    setKindRegistry(pluginxx::PluginxxKindRegistry(buildAgentxxKindSpecs(), PLUGINXX_API_VERSION));
     // 内置广播频道: 插件加载 (start) 时就会订阅, 早于事件中心创建
     declareBuiltinBroadcasts();
     // 功能埋点: 能力声明 + 同名广播频道 (插件在 start 里就能登记实现行/订阅)
@@ -249,7 +250,7 @@ std::shared_ptr<PluginMount>
         return existing;
     }
     const std::string agentName = ctx->agentConfig ? ctx->agentConfig->agentName : std::string{};
-    auto mount = std::make_shared<PluginMount>(
+    auto              mount     = std::make_shared<PluginMount>(
         shared_from_this(),
         ctx,
         agentId,
@@ -305,20 +306,23 @@ asio::awaitable<std::shared_ptr<PluginMount>>
     // (否则每个 agent 建根一次 → 无限嵌套)
     struct MountDepthGuard {
         int& depth;
-        explicit MountDepthGuard(int& d) : depth(d) {
+
+        explicit MountDepthGuard(int& d) :
+            depth(d) {
             ++depth;
         }
+
         ~MountDepthGuard() {
             --depth;
         }
     } depthGuard{mountingDepth_};
 
-    const auto policy = ctx->agentConfig ? ctx->agentConfig->pluginMountPolicy
-                                         : agentxx::agent::PluginMountPolicy::All;
-    const auto& listed = ctx->agentConfig ? ctx->agentConfig->pluginMountList
-                                          : std::vector<std::string>{};
-    const auto& excluded = ctx->agentConfig ? ctx->agentConfig->pluginMountExclude
-                                            : std::vector<std::string>{};
+    const auto  policy = ctx->agentConfig ? ctx->agentConfig->pluginMountPolicy
+                                          : agentxx::agent::PluginMountPolicy::All;
+    const auto& listed
+        = ctx->agentConfig ? ctx->agentConfig->pluginMountList : std::vector<std::string>{};
+    const auto& excluded
+        = ctx->agentConfig ? ctx->agentConfig->pluginMountExclude : std::vector<std::string>{};
     for (const auto& [name, inst] : this->plugins_) {
         (void)name;
         if (!inst) {
@@ -333,7 +337,11 @@ asio::awaitable<std::shared_ptr<PluginMount>>
         }
         // 剔除名单两种策略都生效 (后台任务提交时用它把自己排除在外)
         if (std::find(excluded.begin(), excluded.end(), inst->name) != excluded.end()) {
-            XX_LOGD("agent '{}' skipped plugin '{}' (in the exclusion list)", mount->agentId(), inst->name);
+            XX_LOGD(
+                "agent '{}' skipped plugin '{}' (in the exclusion list)",
+                mount->agentId(),
+                inst->name
+            );
             continue;
         }
         co_await mount->mountOneAsync(inst);
@@ -423,24 +431,24 @@ std::shared_ptr<ToolRegistry> PluginManager::registry() const {
     return kEmpty;
 }
 
-PluginMount::RegistrationInventory
-    PluginManager::registrationInventory(const PluginInstance& inst) const {
+PluginMount::RegistrationInventory PluginManager::registrationInventory(const PluginInstance& inst
+) const {
     PluginMount::RegistrationInventory out;
     for (const auto& mount : mounts_) {
         if (!mount || mount->findEntry(&inst) == nullptr) {
             continue;
         }
-        const auto one = mount->registrationInventory(inst);
-        out.tools += one.tools;
-        out.permissionTools += one.permissionTools;
-        out.mcpNamespaces += one.mcpNamespaces;
-        out.eventSubscriptions += one.eventSubscriptions;
-        out.capabilities += one.capabilities;
-        out.promptKeys += one.promptKeys;
-        out.skillDirs += one.skillDirs;
-        out.memoryFiles += one.memoryFiles;
-        out.graphNodeTypes += one.graphNodeTypes;
-        out.ownsGraphDefinition = out.ownsGraphDefinition || one.ownsGraphDefinition;
+        const auto one           = mount->registrationInventory(inst);
+        out.tools               += one.tools;
+        out.permissionTools     += one.permissionTools;
+        out.mcpNamespaces       += one.mcpNamespaces;
+        out.eventSubscriptions  += one.eventSubscriptions;
+        out.capabilities        += one.capabilities;
+        out.promptKeys          += one.promptKeys;
+        out.skillDirs           += one.skillDirs;
+        out.memoryFiles         += one.memoryFiles;
+        out.graphNodeTypes      += one.graphNodeTypes;
+        out.ownsGraphDefinition  = out.ownsGraphDefinition || one.ownsGraphDefinition;
     }
     return out;
 }
@@ -513,9 +521,8 @@ std::string PluginManager::mountInfoJson(std::string_view agentId) {
 // 禁用/启用与挂载的关联 (框架完成 stop/start 后由本类补齐挂载动作)
 // =====================================================================
 
-asio::awaitable<void> PluginManager::detachInstanceFromMountsAsync(
-    const std::shared_ptr<PluginInstance>& inst
-) {
+asio::awaitable<void>
+    PluginManager::detachInstanceFromMountsAsync(const std::shared_ptr<PluginInstance>& inst) {
     if (!inst) {
         co_return;
     }
@@ -529,9 +536,8 @@ asio::awaitable<void> PluginManager::detachInstanceFromMountsAsync(
     co_return;
 }
 
-asio::awaitable<void> PluginManager::onInstanceDisabledAsync(
-    const std::shared_ptr<PluginInstance>& inst
-) {
+asio::awaitable<void>
+    PluginManager::onInstanceDisabledAsync(const std::shared_ptr<PluginInstance>& inst) {
     // 禁用 = 所有 agent 都不再挂这个插件: 逐个挂载拆掉 (调插件 unmount 释放
     // per-agent 状态), 实例本身不销毁、不卸载; 注册已由框架的
     // detachInstanceRegistrations 移除。
@@ -549,9 +555,8 @@ asio::awaitable<void> PluginManager::onInstanceDisabledAsync(
     co_return;
 }
 
-asio::awaitable<void> PluginManager::onInstanceUnloadingAsync(
-    const std::shared_ptr<PluginInstance>& inst
-) {
+asio::awaitable<void>
+    PluginManager::onInstanceUnloadingAsync(const std::shared_ptr<PluginInstance>& inst) {
     // 卸载: 实例马上要 destroy, 挂载记录必须先拆干净 —— 留在挂载上会变成
     // "实例已 Closed 但挂载记录还在", 之后谁再拆都只能报 `provider is closing`。
     // 解释执行的形态: 脚本先停 (此时实例还能被运行器代表), 再拆挂载。
@@ -560,9 +565,8 @@ asio::awaitable<void> PluginManager::onInstanceUnloadingAsync(
     co_return;
 }
 
-asio::awaitable<void> PluginManager::onInstanceEnabledAsync(
-    const std::shared_ptr<PluginInstance>& inst
-) {
+asio::awaitable<void>
+    PluginManager::onInstanceEnabledAsync(const std::shared_ptr<PluginInstance>& inst) {
     // 启用 = 重新挂到全部挂载 (agent 级注册都在插件的 mount 回调里)
     //
     // 只做"没挂就挂": 禁用时已经拆过挂载 (框架的 detachInstanceRegistrations →
@@ -950,7 +954,7 @@ std::string PluginManager::diagnosePluginPath(std::string_view path) const {
 asio::awaitable<std::shared_ptr<PluginInstance>> PluginManager::loadNativeAsync(
     std::string                             path,
     const agentxx::agent::PluginConfig*     cfg,
-    bool                                    allowClientOnlySkip,
+    bool                                    skipMissingEntry,
     const plugin::PluginManifestResources&  resources,
     const plugin::PluginManifestInterfaces& interfaces
 ) {
@@ -961,12 +965,12 @@ asio::awaitable<std::shared_ptr<PluginInstance>> PluginManager::loadNativeAsync(
     auto inst = co_await pluginxx::PluginHostLifecycle<PluginInstance>::loadNativeAsync(
         std::move(path),
         hasOptions ? &options : nullptr,
-        allowClientOnlySkip,
+        skipMissingEntry,
         resources,
         interfaces
     );
     notePluginLoaded(inst, begin);
-    if (!inst && !allowClientOnlySkip) {
+    if (!inst && !skipMissingEntry) {
         logLoadAdvice(*this, path);
     }
     co_return inst;
@@ -1005,7 +1009,7 @@ asio::awaitable<std::shared_ptr<PluginInstance>> PluginManager::loadBuiltinAsync
 asio::awaitable<std::shared_ptr<PluginInstance>> PluginManager::loadPluginAsync(
     std::string                         path,
     const agentxx::agent::PluginConfig* cfg,
-    bool                                allowClientOnlySkip
+    bool                                skipMissingEntry
 ) {
     const auto                  begin = std::chrono::steady_clock::now();
     pluginxx::PluginLoadOptions options;
@@ -1013,31 +1017,31 @@ asio::awaitable<std::shared_ptr<PluginInstance>> PluginManager::loadPluginAsync(
     toLoadOptions(cfg, options, hasOptions);
     const std::string pathForAdvice = path;
     // 端声明 (清单 `sides`): 只服务 client 的插件不在 agent 侧加载, 不必打开动态库
-    bool        declaredClientAlso  = false; // 清单同时声明了 client 端 (加载后核对入口)
-    bool        declaredAgentSide   = false; // 清单显式声明了 agent 端 (缺入口算错误)
-    std::string manifestLabel       = path;
+    bool declaredClientAlso   = false; // 清单同时声明了 client 端 (加载后核对入口)
+    bool declaredAgentSide    = false; // 清单显式声明了 agent 端 (缺入口算错误)
+    std::string manifestLabel = path;
     if (isBuiltinScheme(path)) {
-        const std::string        btName = parseBuiltinName(path);
-        std::string              dummyName, dummyEntry;
-        std::vector<std::string> depends, optionalDepends;
+        const std::string             btName = parseBuiltinName(path);
+        std::string                   dummyName, dummyEntry;
+        std::vector<std::string>      depends, optionalDepends;
         pluginxx::PluginManifestSides manifestSides;
         if (!btName.empty()
             && parseBuiltinManifest(
-                   btName,
-                   dummyName,
-                   dummyEntry,
-                   depends,
-                   optionalDepends,
-                   nullptr,
-                   nullptr,
-                   nullptr,
-                   nullptr,
-                   nullptr,
-                   nullptr,
-                   &manifestSides
-               )) {
-            manifestLabel                = btName;
-            const auto declaredSides     = parsePluginDeclaredSides(manifestSides, btName);
+                btName,
+                dummyName,
+                dummyEntry,
+                depends,
+                optionalDepends,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                &manifestSides
+            )) {
+            manifestLabel            = btName;
+            const auto declaredSides = parsePluginDeclaredSides(manifestSides, btName);
             if (declaredSides.declared && !declaredSides.agent) {
                 XX_LOGI(
                     "Plugin `{}` skipped on agent side: manifest `sides` does not include agent",
@@ -1052,8 +1056,8 @@ asio::awaitable<std::shared_ptr<PluginInstance>> PluginManager::loadPluginAsync(
     if (!isBuiltinScheme(path)) {
         std::error_code ec;
         if (std::filesystem::is_directory(utilxx_base::utf8ToPath(path), ec)) {
-            std::string name, entry, manifestKind;
-            std::vector<std::string> depends, optionalDepends;
+            std::string                   name, entry, manifestKind;
+            std::vector<std::string>      depends, optionalDepends;
             pluginxx::PluginManifestSides manifestSides;
             if (parsePluginManifest(
                     utilxx_base::utf8ToPath(path),
@@ -1069,9 +1073,8 @@ asio::awaitable<std::shared_ptr<PluginInstance>> PluginManager::loadPluginAsync(
                     nullptr,
                     &manifestSides
                 )) {
-                manifestLabel = name.empty() ? path : name;
-                const auto declaredSides
-                    = parsePluginDeclaredSides(manifestSides, manifestLabel);
+                manifestLabel            = name.empty() ? path : name;
+                const auto declaredSides = parsePluginDeclaredSides(manifestSides, manifestLabel);
                 if (declaredSides.declared && !declaredSides.agent) {
                     XX_LOGI(
                         "Plugin `{}` skipped on agent side: manifest `sides` does not include "
@@ -1084,7 +1087,7 @@ asio::awaitable<std::shared_ptr<PluginInstance>> PluginManager::loadPluginAsync(
                 declaredAgentSide  = declaredSides.declared && declaredSides.agent;
                 if (!manifestKind.empty() && manifestKind != "native") {
                     auto inst = co_await loadInterpretedAsync(path, manifestKind, cfg);
-                    if (!inst && !allowClientOnlySkip) {
+                    if (!inst && !skipMissingEntry) {
                         logLoadAdvice(*this, pathForAdvice);
                     }
                     if (inst && !mounts_.empty()) {
@@ -1102,8 +1105,8 @@ asio::awaitable<std::shared_ptr<PluginInstance>> PluginManager::loadPluginAsync(
     }
     // 清单显式声明了 agent 端时, 缺 agent 入口属于清单与库对不上: 按失败处理, 不当作
     // "另一端的插件"静默跳过
-    const bool allowSkipMissingEntry = allowClientOnlySkip && !declaredAgentSide;
-    auto inst = co_await pluginxx::PluginHostLifecycle<PluginInstance>::loadPluginAsync(
+    const bool allowSkipMissingEntry = skipMissingEntry && !declaredAgentSide;
+    auto       inst = co_await pluginxx::PluginHostLifecycle<PluginInstance>::loadPluginAsync(
         std::move(path),
         hasOptions ? &options : nullptr,
         allowSkipMissingEntry
@@ -1175,8 +1178,8 @@ void fillInstanceView(PluginManager::PluginListView& view, const PluginInstance&
 /// 把一个挂载上的计数并入清单行 (没有该挂载的记录 = 跳过)
 void mergeMountView(
     PluginManager::PluginListView& view,
-    const PluginMount&            mount,
-    const PluginInstance&         inst
+    const PluginMount&             mount,
+    const PluginInstance&          inst
 ) {
     const auto* entry = mount.findEntry(&inst);
     if (entry == nullptr) {
@@ -1188,15 +1191,15 @@ void mergeMountView(
             view.tools.push_back(name);
         }
     }
-    view.graphNodeCount += entry->graphNodes.size();
+    view.graphNodeCount      += entry->graphNodes.size();
     view.permissionToolCount += entry->permissionTools.size();
-    const auto inventory       = mount.registrationInventory(inst);
-    view.registrationTotal += inventory.total();
-    view.promptKeyCount += inventory.promptKeys;
-    view.skillDirCount += inventory.skillDirs;
-    view.memoryFileCount += inventory.memoryFiles;
-    view.mcpNamespaceCount += inventory.mcpNamespaces;
-    view.ownsGraphDefinition = view.ownsGraphDefinition || inventory.ownsGraphDefinition;
+    const auto inventory      = mount.registrationInventory(inst);
+    view.registrationTotal   += inventory.total();
+    view.promptKeyCount      += inventory.promptKeys;
+    view.skillDirCount       += inventory.skillDirs;
+    view.memoryFileCount     += inventory.memoryFiles;
+    view.mcpNamespaceCount   += inventory.mcpNamespaces;
+    view.ownsGraphDefinition  = view.ownsGraphDefinition || inventory.ownsGraphDefinition;
 }
 
 } // namespace
@@ -1222,7 +1225,8 @@ std::vector<PluginManager::PluginListView> PluginManager::list() const {
     return out;
 }
 
-std::vector<PluginManager::PluginListView> PluginManager::listForMount(const PluginMount& mount) const {
+std::vector<PluginManager::PluginListView> PluginManager::listForMount(const PluginMount& mount
+) const {
     std::vector<PluginListView> out;
     for (const auto& [name, inst] : plugins_) {
         (void)name;
@@ -1269,14 +1273,14 @@ std::string PluginManager::getPluginJson(const std::string& name) {
         return {};
     }
     utilxx_base::Json item;
-    item["name"]                = inst->name;
-    item["version"]             = inst->version;
-    item["description"]         = inst->description;
-    item["path"]                = inst->path;
-    item["config"]              = inst->configPath;
+    item["name"]        = inst->name;
+    item["version"]     = inst->version;
+    item["description"] = inst->description;
+    item["path"]        = inst->path;
+    item["config"]      = inst->configPath;
     // 插件数据目录 (`{data_dir}/plugins/data/{插件 id}/`; 没配 data_dir 时为空)
-    item["dataDir"]             = dataDirOfPlugin(*inst);
-    item["enabled"]             = inst->enabled.load();
+    item["dataDir"] = dataDirOfPlugin(*inst);
+    item["enabled"] = inst->enabled.load();
     // 工具按挂载汇总 (与 listPluginsJson 同一来源: 实例本身的只读视图不带工具)
     PluginListView view;
     fillInstanceView(view, *inst);
@@ -1414,7 +1418,7 @@ asio::awaitable<void>
         if (plugins_.count(it.name) > 0) {
             continue;
         }
-        co_await loadPluginAsync(it.path, it.cfg, /*allowClientOnlySkip=*/true);
+        co_await loadPluginAsync(it.path, it.cfg, /*skipMissingEntry=*/true);
     }
 }
 
