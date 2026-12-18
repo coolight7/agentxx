@@ -7,424 +7,145 @@ namespace agentxx {
 namespace agent {
 namespace io {
 
+namespace {
+
+/// 读字符串数组字段 (缺失/非数组 → 空)
+std::vector<WireAgentInfo> agentsFromJsonArray(const utilxx_base::Json& j, std::string_view key) {
+    std::vector<WireAgentInfo> out;
+    if (j.contains(key) && j[key].is_array()) {
+        for (const auto& item : j[key]) {
+            out.push_back(wireAgentInfoFromJson(item));
+        }
+    }
+    return out;
+}
+
+} // namespace
+
 // ---------------------------------------------------------------------------
-// 对称 toJson 实现
+// 连接级消息
 // ---------------------------------------------------------------------------
 
 utilxx_base::Json toJson(const WireHello& msg) {
-    return makeHello(
-        msg.sessionId,
-        msg.token,
-        msg.lastSeq,
-        msg.historyTail,
-        msg.language,
-        msg.afterViewSeq,
-        msg.protocolVersion,
-        msg.capabilities
-    );
+    utilxx_base::Json j = {
+        {"type",              MsgType::Hello},
+        {"protocolVersion",   msg.protocolVersion},
+    };
+    if (!msg.token.empty()) {
+        j["token"] = msg.token;
+    }
+    if (!msg.capabilities.empty()) {
+        j["capabilities"] = msg.capabilities;
+    }
+    return j;
 }
-
-utilxx_base::Json toJson(const WireHelloAck& msg) {
-    return makeHelloAck(
-        msg.ok,
-        msg.sessionId,
-        msg.models,
-        msg.plugins,
-        msg.deviceId,
-        msg.workDir,
-        msg.error,
-        msg.protocolVersion,
-        msg.capabilities
-    );
-}
-
-utilxx_base::Json toJson(const WireUserInput& msg) {
-    return makeUserInput(
-        msg.sessionId,
-        msg.text,
-        msg.model,
-        msg.attachments,
-        msg.delivery,
-        msg.requestId
-    );
-}
-
-utilxx_base::Json toJson(const WireInputAck& msg) {
-    return makeInputAck(msg);
-}
-
-utilxx_base::Json toJson(const WireCancel& msg) {
-    return withReqId(makeCancel(msg.sessionId), msg);
-}
-
-utilxx_base::Json toJson(const WireSelectModel& msg) {
-    return withReqId(makeSelectModel(msg.sessionId, msg.model), msg);
-}
-
-utilxx_base::Json toJson(const WireInterruptRequest& msg) {
-    return makeInterruptRequest(msg.id, msg.sessionId, msg.node, msg.value, msg.argJson);
-}
-
-utilxx_base::Json toJson(const WireInterruptResponse& msg) {
-    return withReqId(makeInterruptResponse(msg.id, msg.result), msg);
-}
-
-utilxx_base::Json toJson(const WireInterruptExpired& msg) {
-    return makeInterruptExpired(msg.id, msg.sessionId);
-}
-
-utilxx_base::Json toJson(const WireDelta& msg) {
-    return makeDeltaMsg(msg);
-}
-
-utilxx_base::Json toJson(const WireSyncPayload& msg) {
-    return makeSyncMsg(msg);
-}
-
-utilxx_base::Json toJson(const WireTurnResult& msg) {
-    return makeTurnResult(
-        msg.sessionId,
-        msg.hasError,
-        msg.errorMessage,
-        msg.interrupted,
-        msg.startTimeMs,
-        msg.durationMs
-    );
-}
-
-utilxx_base::Json toJson(const WireContextStats& msg) {
-    return makeContextStats(msg);
-}
-
-utilxx_base::Json toJson(const WireError& msg) {
-    return makeError(msg.code, msg.message);
-}
-
-utilxx_base::Json toJson(const WireLog& msg) {
-    return makeLog(msg.level, msg.message);
-}
-
-utilxx_base::Json toJson(const WireGetModel& msg) {
-    return withReqId(makeGetModel(msg.sessionId), msg);
-}
-
-utilxx_base::Json toJson(const WireModelInfo& msg) {
-    return withReqId(
-        makeModelInfo(msg.currentModel, msg.models, msg.capabilities, msg.changed),
-        msg
-    );
-}
-
-utilxx_base::Json toJson(const WireGetAppendComponentInfo& msg) {
-    return withReqId(makeGetAppendComponentInfo(msg.sessionId), msg);
-}
-
-utilxx_base::Json toJson(const WireAppendComponentInfo& msg) {
-    return withReqId(makeAppendComponentInfo(msg.notifications), msg);
-}
-
-utilxx_base::Json toJson(const WireGetContext& msg) {
-    return withReqId(makeGetContext(msg.sessionId, msg.tail), msg);
-}
-
-utilxx_base::Json toJson(const WireCompactContext& msg) {
-    return withReqId(makeCompactContext(msg.sessionId), msg);
-}
-
-utilxx_base::Json toJson(const WireContextMessages& msg) {
-    return withReqId(makeContextMessages(msg.messages), msg);
-}
-
-utilxx_base::Json toJson(const WireListSessions& msg) {
-    return withReqId(
-        makeListSessions(msg.beforeMs, msg.beforeId, msg.limit, msg.keyword),
-        msg
-    );
-}
-
-utilxx_base::Json toJson(const WireSessionList& msg) {
-    return withReqId(
-        makeSessionList(msg.sessions, msg.totalCount, msg.hasMore, msg.error, msg.totalBytes),
-        msg
-    );
-}
-
-utilxx_base::Json toJson(const WireSwitchSession& msg) {
-    return withReqId(makeSwitchSession(msg.sessionId), msg);
-}
-
-utilxx_base::Json toJson(const WirePluginData& msg) {
-    return makePluginData(msg);
-}
-
-utilxx_base::Json toJson(const WirePluginDataUp& msg) {
-    return withReqId(makePluginDataUp(msg), msg);
-}
-
-utilxx_base::Json toJson(const WireBroadcastWatch& msg) {
-    return makeBroadcastWatch(msg);
-}
-
-utilxx_base::Json toJson(const WireMessageQueueUpdate& msg) {
-    return makeMessageQueueUpdate(msg.sessionId, msg.items, msg.state);
-}
-
-utilxx_base::Json toJson(const WireClearMessageQueue& msg) {
-    return withReqId(makeClearMessageQueue(msg.sessionId), msg);
-}
-
-utilxx_base::Json toJson(const WireRemoveQueueItem& msg) {
-    return withReqId(makeRemoveQueueItem(msg.sessionId, msg.itemId), msg);
-}
-
-utilxx_base::Json toJson(const WireInterruptAndRunNext& msg) {
-    return withReqId(makeInterruptAndRunNext(msg.sessionId), msg);
-}
-
-utilxx_base::Json toJson(const WireGetViewMessages& msg) {
-    return withReqId(makeGetViewMessages(msg.sessionId, msg.beforeIndex, msg.count), msg);
-}
-
-utilxx_base::Json toJson(const WireViewMessagesPage& msg) {
-    return withReqId(
-        makeViewMessagesPage(msg.sessionId, msg.startIndex, msg.totalCount, msg.messages),
-        msg
-    );
-}
-
-utilxx_base::Json toJson(const WireListDir& msg) {
-    return makeListDir(msg.reqId, msg.path, msg.allowedExtensions);
-}
-
-utilxx_base::Json toJson(const WireListDirResult& msg) {
-    return makeListDirResult(
-        msg.reqId,
-        msg.ok,
-        msg.currentDir,
-        msg.parentDir,
-        msg.entries,
-        msg.error
-    );
-}
-
-utilxx_base::Json toJson(const WireGetPermissionState& msg) {
-    return withReqId(makeGetPermissionState(), msg);
-}
-
-utilxx_base::Json toJson(const WireSetFullAuth& msg) {
-    return withReqId(makeSetFullAuth(msg.fullAuth), msg);
-}
-
-utilxx_base::Json toJson(const WirePermissionState& msg) {
-    return withReqId(makePermissionState(msg.fullAuth), msg);
-}
-
-utilxx_base::Json toJson(const WireAddModel& msg) {
-    return withReqId(makeAddModelMsg(msg), msg);
-}
-
-utilxx_base::Json toJson(const WireAddModelResult& msg) {
-    return withReqId(makeAddModelResultMsg(msg), msg);
-}
-
-utilxx_base::Json toJson(const WireRenameSession& msg) {
-    return withReqId(makeRenameSession(msg.sessionId, msg.title), msg);
-}
-
-utilxx_base::Json toJson(const WireRenameSessionResult& msg) {
-    return withReqId(makeRenameSessionResult(msg), msg);
-}
-
-utilxx_base::Json toJson(const WireRemoveModel& msg) {
-    return withReqId(makeRemoveModelMsg(msg), msg);
-}
-
-utilxx_base::Json toJson(const WireRemoveModelResult& msg) {
-    return withReqId(makeRemoveModelResultMsg(msg), msg);
-}
-
-utilxx_base::Json toJson(const WireHostToolRegister& msg) {
-    return withReqId(makeHostToolRegisterMsg(msg), msg);
-}
-
-utilxx_base::Json toJson(const WireHostToolUnregister& msg) {
-    return withReqId(makeHostToolUnregisterMsg(msg), msg);
-}
-
-utilxx_base::Json toJson(const WireHostToolCall& msg) {
-    return makeHostToolCallMsg(msg);
-}
-
-utilxx_base::Json toJson(const WireHostToolResult& msg) {
-    return withReqId(makeHostToolResultMsg(msg), msg);
-}
-
-utilxx_base::Json toJson(const WireAck& msg) {
-    return makeAck(msg);
-}
-
-// ---------------------------------------------------------------------------
-// 对称 fromJson 实现
-// ---------------------------------------------------------------------------
 
 WireHello helloFromJson(const utilxx_base::Json& j) {
     WireHello hello;
-    hello.sessionId    = j.value("sessionId", std::string{});
-    hello.token        = j.value("token", std::string{});
-    hello.lastSeq      = j.value("lastSeq", uint64_t{0});
-    hello.language     = j.value("language", std::string{});
-    hello.afterViewSeq = j.value("afterViewSeq", uint64_t{0});
-    // 展示历史尾窗声明: 缺字段 = -1 (用服务端默认值)
-    hello.historyTail = static_cast<int32_t>(j.value("historyTail", int64_t{-1}));
-    // 协议版本: 老客户端缺字段 → 0 (最低兼容版本, 服务端不拒绝)
+    hello.token = j.value("token", std::string{});
+    // 协议版本: 缺字段 → 0 (低于最低版本, 服务端会明确拒绝)
     hello.protocolVersion = static_cast<int>(j.value("protocolVersion", int64_t{0}));
     hello.capabilities    = utilxx_base::jsonGetStringArray(j, "capabilities");
     return hello;
 }
 
+utilxx_base::Json toJson(const WireHelloAck& msg) {
+    utilxx_base::Json j = {
+        {"type",            MsgType::HelloAck},
+        {"ok",              msg.ok            },
+        {"protocolVersion", msg.protocolVersion},
+        {"capabilities",    msg.capabilities  },
+    };
+    if (!msg.ok && !msg.error.empty()) {
+        j["error"] = msg.error;
+    }
+    if (!msg.deviceId.empty()) {
+        j["deviceId"] = msg.deviceId;
+    }
+    if (!msg.plugins.empty()) {
+        utilxx_base::Json arr = utilxx_base::Json::array();
+        for (const auto& p : msg.plugins) {
+            arr.push_back(wirePluginInfoToJson(p));
+        }
+        j["plugins"] = std::move(arr);
+    }
+    if (!msg.agents.empty()) {
+        utilxx_base::Json arr = utilxx_base::Json::array();
+        for (const auto& a : msg.agents) {
+            arr.push_back(wireAgentInfoToJson(a));
+        }
+        j["agents"] = std::move(arr);
+    }
+    return j;
+}
+
 WireHelloAck helloAckFromJson(const utilxx_base::Json& j) {
     WireHelloAck ack;
-    ack.ok        = j.value("ok", false);
-    ack.sessionId = j.value("sessionId", std::string{});
-    if (j.contains("models") && j["models"].is_array()) {
-        for (const auto& m : j["models"]) {
-            if (m.is_string()) {
-                ack.models.push_back(m.get<std::string>());
-            }
-        }
-    }
-    if (j.contains("plugins") && j["plugins"].is_array()) {
-        for (const auto& p : j["plugins"]) {
-            if (!p.is_object() || !p.contains("name") || !p["name"].is_string()) {
-                continue;
-            }
-            WireHelloAck::PluginInfo info{.name = p["name"].get<std::string>()};
-            if (p.contains("version") && p["version"].is_string()) {
-                info.version = p["version"].get<std::string>();
-            }
-            if (p.contains("interfaces") && p["interfaces"].is_array()) {
-                for (const auto& n : p["interfaces"]) {
-                    if (n.is_string()) {
-                        info.interfaces.push_back(n.get<std::string>());
-                    }
-                }
-            }
-            ack.plugins.push_back(std::move(info));
-        }
-    }
+    ack.ok     = j.value("ok", false);
+    ack.error  = j.value("error", std::string{});
     ack.deviceId = j.value("deviceId", std::string{});
-    ack.workDir  = j.value("workDir", std::string{});
-    ack.error    = j.value("error", std::string{});
-    // 协议版本与能力声明: 老服务端缺字段 → 0 / 空列表,
-    // 客户端按"对端未声明"处理 (保守降级)
     ack.protocolVersion = static_cast<int>(j.value("protocolVersion", int64_t{0}));
     ack.capabilities    = utilxx_base::jsonGetStringArray(j, "capabilities");
+    if (j.contains("plugins") && j["plugins"].is_array()) {
+        for (const auto& p : j["plugins"]) {
+            ack.plugins.push_back(wirePluginInfoFromJson(p));
+        }
+    }
+    ack.agents = agentsFromJsonArray(j, "agents");
     return ack;
 }
 
-WireUserInput userInputFromJson(const utilxx_base::Json& j) {
-    WireUserInput input;
-    input.sessionId = j.value("sessionId", std::string{});
-    input.text      = j.value("text", std::string{});
-    input.model     = j.value("model", std::string{});
-    input.delivery  = j.value("delivery", std::string{});
-    input.requestId = j.value("requestId", uint64_t{0});
-    if (j.contains("attachments") && j["attachments"].is_array()) {
-        for (const auto& item : j["attachments"]) {
-            input.attachments.push_back(MediaAttachment::fromJson(item));
+utilxx_base::Json toJson(const WireReply& msg) {
+    utilxx_base::Json j = {
+        {"type",  MsgType::Reply},
+        {"reqId", msg.reqId     },
+        {"ok",    msg.ok        },
+    };
+    if (!msg.ok) {
+        j["reason"] = msg.reason.empty() ? std::string{WireReplyReason::Internal} : msg.reason;
+        if (!msg.error.empty()) {
+            j["error"] = msg.error;
         }
     }
-    return input;
-}
-
-WireInputAck inputAckMsgFromJson(const utilxx_base::Json& j) {
-    return inputAckFromJson(j);
-}
-
-WireCancel cancelFromJson(const utilxx_base::Json& j) {
-    WireCancel cancel;
-    cancel.sessionId = j.value("sessionId", std::string{});
-    return cancel;
-}
-
-WireSelectModel selectModelFromJson(const utilxx_base::Json& j) {
-    WireSelectModel sm;
-    sm.sessionId = j.value("sessionId", std::string{});
-    sm.model     = j.value("model", std::string{});
-    return sm;
-}
-
-WireInterruptRequest interruptRequestFromJson(const utilxx_base::Json& j) {
-    WireInterruptRequest req;
-    req.id        = j.value("id", int64_t{0});
-    req.sessionId = j.value("sessionId", std::string{});
-    req.node      = j.value("node", std::string{});
-    req.value     = j.value("value", std::string{});
-    req.argJson   = j.value("argJson", std::string{});
-    return req;
-}
-
-WireInterruptResponse interruptResponseFromJson(const utilxx_base::Json& j) {
-    WireInterruptResponse resp;
-    resp.id     = j.value("id", int64_t{0});
-    resp.result = j.value("result", utilxx_base::Json{});
-    return resp;
-}
-
-WireInterruptExpired interruptExpiredFromJson(const utilxx_base::Json& j) {
-    WireInterruptExpired expired;
-    expired.id        = j.value("id", int64_t{0});
-    expired.sessionId = j.value("sessionId", std::string{});
-    return expired;
-}
-
-WireTurnResult turnResultFromJson(const utilxx_base::Json& j) {
-    WireTurnResult res;
-    res.sessionId    = j.value("sessionId", std::string{});
-    res.hasError     = j.value("hasError", false);
-    res.errorMessage = j.value("errorMessage", std::string{});
-    res.interrupted  = j.value("interrupted", false);
-    res.startTimeMs  = j.value("startTimeMs", int64_t{0});
-    res.durationMs   = j.value("durationMs", int64_t{0});
-    return res;
-}
-
-WireContextStats contextStatsFromJson(const utilxx_base::Json& j) {
-    WireContextStats stats;
-    stats.contextTokens    = j.value("contextTokens", uint64_t{0});
-    stats.maxContextTokens = j.value("maxContextTokens", uint64_t{0});
-    stats.tps              = j.value("tps", 0.0);
-    // 会话累计用量 (老对端不带这些字段时按 0, 界面显示为无数据)
-    stats.promptTokens       = j.value("promptTokens", uint64_t{0});
-    stats.completionTokens   = j.value("completionTokens", uint64_t{0});
-    stats.totalTokens        = j.value("totalTokens", uint64_t{0});
-    stats.cachedPromptTokens = j.value("cachedPromptTokens", uint64_t{0});
-    // 会话标题: 老服务端不带该字段时为空串 (界面保留/不显示标题)
-    stats.sessionTitle = j.value("sessionTitle", std::string{});
-    // 后台任务 (老服务端不带该字段时为空数组, 界面显示"( 无 )")
-    if (const auto it = j.find("asyncWorks"); it != j.end() && it->is_array()) {
-        for (const auto& item : *it) {
-            WireAsyncWorkItem work;
-            work.id         = item.value("id", std::string{});
-            work.kind       = item.value("kind", std::string{});
-            work.name       = item.value("name", std::string{});
-            work.state      = item.value("state", std::string{});
-            work.elapsedMs  = item.value("elapsedMs", int64_t{0});
-            work.queueAhead = static_cast<int32_t>(item.value("queueAhead", int64_t{0}));
-            if (work.id.empty()) {
-                continue;
-            }
-            stats.asyncWorks.push_back(std::move(work));
-        }
+    if (!msg.data.is_null()) {
+        j["data"] = msg.data;
     }
-    return stats;
+    return j;
+}
+
+WireReply replyFromJson(const utilxx_base::Json& j) {
+    WireReply reply;
+    reply.reqId  = readReqId(j);
+    reply.ok     = j.value("ok", false);
+    reply.reason = j.value("reason", std::string{});
+    reply.error  = j.value("error", std::string{});
+    if (j.contains("data") && !j["data"].is_null()) {
+        reply.data = j["data"];
+    }
+    return reply;
+}
+
+utilxx_base::Json toJson(const WireError& msg) {
+    return utilxx_base::Json{
+        {"type",    MsgType::ErrorMsg},
+        {"code",    msg.code         },
+        {"message", msg.message      },
+    };
 }
 
 WireError errorFromJson(const utilxx_base::Json& j) {
     WireError err;
-    err.code    = j.value("code", 0);
+    err.code    = j.value("code", std::string{});
     err.message = j.value("message", std::string{});
     return err;
+}
+
+utilxx_base::Json toJson(const WireLog& msg) {
+    return utilxx_base::Json{
+        {"type",    MsgType::LogMsg},
+        {"level",   msg.level      },
+        {"message", msg.message    },
+    };
 }
 
 WireLog logFromJson(const utilxx_base::Json& j) {
@@ -434,94 +155,779 @@ WireLog logFromJson(const utilxx_base::Json& j) {
     return log;
 }
 
-WireGetModel getModelFromJson(const utilxx_base::Json& j) {
-    WireGetModel req;
-    req.sessionId = j.value("sessionId", std::string{});
+utilxx_base::Json toJson(const WireBroadcastWatch& msg) {
+    utilxx_base::Json j = {{"type", MsgType::BroadcastWatch}};
+    if (!msg.watch.empty()) {
+        j["watch"] = msg.watch;
+    }
+    if (!msg.unwatch.empty()) {
+        j["unwatch"] = msg.unwatch;
+    }
+    return withReqId(std::move(j), msg);
+}
+
+WireBroadcastWatch broadcastWatchFromJson(const utilxx_base::Json& j) {
+    WireBroadcastWatch w;
+    w.watch   = utilxx_base::jsonGetStringArray(j, "watch");
+    w.unwatch = utilxx_base::jsonGetStringArray(j, "unwatch");
+    return w;
+}
+
+utilxx_base::Json toJson(const WireBroadcastValue& msg) {
+    return utilxx_base::Json{
+        {"type",  MsgType::BroadcastValue},
+        {"topic", msg.topic              },
+        {"data",  msg.data               },
+    };
+}
+
+WireBroadcastValue broadcastValueFromJson(const utilxx_base::Json& j) {
+    WireBroadcastValue v;
+    v.topic = j.value("topic", std::string{});
+    v.data  = j.value("data", std::string{});
+    return v;
+}
+
+utilxx_base::Json toJson(const WireAgentList& msg) {
+    utilxx_base::Json arr = utilxx_base::Json::array();
+    for (const auto& a : msg.agents) {
+        arr.push_back(wireAgentInfoToJson(a));
+    }
+    return utilxx_base::Json{{"type", MsgType::AgentList}, {"agents", std::move(arr)}};
+}
+
+WireAgentList agentListFromJson(const utilxx_base::Json& j) {
+    WireAgentList list;
+    list.agents = agentsFromJsonArray(j, "agents");
+    return list;
+}
+
+// ---------------------------------------------------------------------------
+// 关注
+// ---------------------------------------------------------------------------
+
+utilxx_base::Json toJson(const WireSessionFocus& msg) {
+    utilxx_base::Json j = {{"type", MsgType::SessionFocus}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    if (msg.lastSeq > 0) {
+        j["lastSeq"] = msg.lastSeq;
+    }
+    if (msg.afterViewSeq > 0) {
+        j["afterViewSeq"] = msg.afterViewSeq;
+    }
+    if (msg.historyTail >= 0) {
+        j["historyTail"] = msg.historyTail;
+    }
+    if (!msg.language.empty()) {
+        j["language"] = msg.language;
+    }
+    return withReqId(std::move(j), msg);
+}
+
+WireSessionFocus sessionFocusFromJson(const utilxx_base::Json& j) {
+    WireSessionFocus f;
+    f.agentId      = readAgentId(j);
+    f.sessionId    = readSessionId(j);
+    f.lastSeq      = j.value("lastSeq", uint64_t{0});
+    f.afterViewSeq = j.value("afterViewSeq", uint64_t{0});
+    f.historyTail  = static_cast<int32_t>(j.value("historyTail", int64_t{-1}));
+    f.language     = j.value("language", std::string{});
+    return f;
+}
+
+utilxx_base::Json toJson(const WireSessionUnfocus& msg) {
+    utilxx_base::Json j = {{"type", MsgType::SessionUnfocus}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    return withReqId(std::move(j), msg);
+}
+
+WireSessionUnfocus sessionUnfocusFromJson(const utilxx_base::Json& j) {
+    WireSessionUnfocus f;
+    f.agentId   = readAgentId(j);
+    f.sessionId = readSessionId(j);
+    return f;
+}
+
+// ---------------------------------------------------------------------------
+// agent 级
+// ---------------------------------------------------------------------------
+
+utilxx_base::Json toJson(const WireListSessions& msg) {
+    utilxx_base::Json j = {{"type", MsgType::ListSessions}};
+    putAddr(j, msg.agentId, {});
+    if (msg.beforeMs > 0) {
+        j["beforeMs"] = msg.beforeMs;
+    }
+    if (!msg.beforeId.empty()) {
+        j["beforeId"] = msg.beforeId;
+    }
+    if (msg.limit != 0) {
+        j["limit"] = msg.limit;
+    }
+    if (!msg.keyword.empty()) {
+        j["keyword"] = msg.keyword;
+    }
+    return withReqId(std::move(j), msg);
+}
+
+WireListSessions listSessionsFromJson(const utilxx_base::Json& j) {
+    WireListSessions req;
+    req.agentId  = readAgentId(j);
+    req.beforeMs = j.value("beforeMs", int64_t{0});
+    req.beforeId = j.value("beforeId", std::string{});
+    req.limit    = static_cast<uint32_t>(j.value("limit", uint64_t{0}));
+    req.keyword  = j.value("keyword", std::string{});
     return req;
 }
 
-WireModelInfo modelInfoFromJson(const utilxx_base::Json& j) {
-    WireModelInfo info;
-    info.currentModel = j.value("currentModel", std::string{});
-    info.changed      = j.value("changed", false);
-    if (j.contains("models") && j["models"].is_array()) {
-        for (const auto& m : j["models"]) {
-            if (m.is_string()) {
-                info.models.push_back(m.get<std::string>());
-            }
+utilxx_base::Json toJson(const WireRenameSession& msg) {
+    utilxx_base::Json j = {{"type", MsgType::RenameSession}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    j["title"] = msg.title;
+    return withReqId(std::move(j), msg);
+}
+
+WireRenameSession renameSessionFromJson(const utilxx_base::Json& j) {
+    WireRenameSession req;
+    req.agentId   = readAgentId(j);
+    req.sessionId = readSessionId(j);
+    req.title     = j.value("title", std::string{});
+    return req;
+}
+
+utilxx_base::Json toJson(const WireModelAdd& msg) {
+    utilxx_base::Json j = {{"type", MsgType::ModelAdd}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    j["name"] = msg.name;
+    if (!msg.modelType.empty()) {
+        j["modelType"] = msg.modelType;
+    }
+    if (!msg.baseUrl.empty()) {
+        j["baseUrl"] = msg.baseUrl;
+    }
+    if (!msg.apiPath.empty()) {
+        j["apiPath"] = msg.apiPath;
+    }
+    if (!msg.apiKey.empty()) {
+        j["apiKey"] = msg.apiKey;
+    }
+    if (!msg.modelName.empty()) {
+        j["modelName"] = msg.modelName;
+    }
+    if (msg.modelContextMaxToken != 0) {
+        j["modelContextMaxToken"] = msg.modelContextMaxToken;
+    }
+    j["maxConcurrentConnections"] = msg.maxConcurrentConnections;
+    j["connectTimeoutSeconds"]    = msg.connectTimeoutSeconds;
+    j["readChunkTimeoutSeconds"]  = msg.readChunkTimeoutSeconds;
+    if (msg.sslVerify >= 0) {
+        j["sslVerify"] = msg.sslVerify;
+    }
+    j["sendThinking"]            = msg.sendThinking;
+    j["requestReasoningSummary"] = msg.requestReasoningSummary;
+    j["imageInput"]              = msg.imageInput;
+    j["audioInput"]              = msg.audioInput;
+    j["videoInput"]              = msg.videoInput;
+    if (msg.extraApiConfig.is_object() && !msg.extraApiConfig.empty()) {
+        j["extraApiConfig"] = msg.extraApiConfig;
+    }
+    if (msg.extraHeaders.is_object() && !msg.extraHeaders.empty()) {
+        j["extraHeaders"] = msg.extraHeaders;
+    }
+    return withReqId(std::move(j), msg);
+}
+
+WireModelAdd modelAddFromJson(const utilxx_base::Json& j) {
+    WireModelAdd m;
+    m.agentId   = readAgentId(j);
+    m.sessionId = readSessionId(j);
+    m.name      = j.value("name", std::string{});
+    m.modelType = j.value("modelType", std::string{});
+    m.baseUrl   = j.value("baseUrl", std::string{});
+    m.apiPath   = j.value("apiPath", std::string{});
+    m.apiKey    = j.value("apiKey", std::string{});
+    m.modelName = j.value("modelName", std::string{});
+    m.modelContextMaxToken
+        = static_cast<uint64_t>(j.value("modelContextMaxToken", uint64_t{0}));
+    m.maxConcurrentConnections
+        = static_cast<uint64_t>(j.value("maxConcurrentConnections", uint64_t{5}));
+    m.connectTimeoutSeconds
+        = static_cast<int32_t>(j.value("connectTimeoutSeconds", int64_t{16}));
+    m.readChunkTimeoutSeconds
+        = static_cast<int32_t>(j.value("readChunkTimeoutSeconds", int64_t{60}));
+    m.sslVerify = static_cast<int8_t>(j.value("sslVerify", int64_t{-1}));
+    m.sendThinking            = j.value("sendThinking", false);
+    m.requestReasoningSummary = j.value("requestReasoningSummary", true);
+    m.imageInput              = j.value("imageInput", false);
+    m.audioInput              = j.value("audioInput", false);
+    m.videoInput              = j.value("videoInput", false);
+    if (j.contains("extraApiConfig") && j["extraApiConfig"].is_object()) {
+        m.extraApiConfig = j["extraApiConfig"];
+    }
+    if (j.contains("extraHeaders") && j["extraHeaders"].is_object()) {
+        m.extraHeaders = j["extraHeaders"];
+    }
+    return m;
+}
+
+utilxx_base::Json toJson(const WireModelRemove& msg) {
+    utilxx_base::Json j = {{"type", MsgType::ModelRemove}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    j["name"] = msg.name;
+    return withReqId(std::move(j), msg);
+}
+
+WireModelRemove modelRemoveFromJson(const utilxx_base::Json& j) {
+    WireModelRemove m;
+    m.agentId   = readAgentId(j);
+    m.sessionId = readSessionId(j);
+    m.name      = j.value("name", std::string{});
+    return m;
+}
+
+utilxx_base::Json toJson(const WirePermissionSet& msg) {
+    utilxx_base::Json j = {{"type", MsgType::PermissionSet}};
+    putAddr(j, msg.agentId, {});
+    j["fullAuth"] = msg.fullAuth;
+    return withReqId(std::move(j), msg);
+}
+
+WirePermissionSet permissionSetFromJson(const utilxx_base::Json& j) {
+    WirePermissionSet p;
+    p.agentId  = readAgentId(j);
+    p.fullAuth = j.value("fullAuth", true);
+    return p;
+}
+
+utilxx_base::Json toJson(const WireHostToolRegister& msg) {
+    utilxx_base::Json arr = utilxx_base::Json::array();
+    for (const auto& t : msg.tools) {
+        arr.push_back(hostToolInfoToJson(t));
+    }
+    utilxx_base::Json j = {{"type", MsgType::HostToolRegister}};
+    putAddr(j, msg.agentId, {});
+    j["tools"] = std::move(arr);
+    return withReqId(std::move(j), msg);
+}
+
+WireHostToolRegister hostToolRegisterFromJson(const utilxx_base::Json& j) {
+    WireHostToolRegister req;
+    req.agentId = readAgentId(j);
+    if (j.contains("tools") && j["tools"].is_array()) {
+        for (const auto& t : j["tools"]) {
+            req.tools.push_back(hostToolInfoFromJson(t));
         }
     }
-    if (j.contains("capabilities") && j["capabilities"].is_array()) {
-        for (const auto& c : j["capabilities"]) {
-            ModelCapabilityInfo cap;
-            cap.name       = c.value("name", std::string{});
-            cap.imageInput = c.value("image_input", false);
-            cap.audioInput = c.value("audio_input", false);
-            cap.videoInput = c.value("video_input", false);
-            info.capabilities.push_back(std::move(cap));
-        }
+    return req;
+}
+
+utilxx_base::Json toJson(const WireHostToolUnregister& msg) {
+    utilxx_base::Json j = {{"type", MsgType::HostToolUnregister}};
+    putAddr(j, msg.agentId, {});
+    j["names"] = msg.names;
+    return withReqId(std::move(j), msg);
+}
+
+WireHostToolUnregister hostToolUnregisterFromJson(const utilxx_base::Json& j) {
+    WireHostToolUnregister req;
+    req.agentId = readAgentId(j);
+    req.names   = utilxx_base::jsonGetStringArray(j, "names");
+    return req;
+}
+
+utilxx_base::Json toJson(const WireHostToolCall& msg) {
+    utilxx_base::Json j = {{"type", MsgType::HostToolCall}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    j["name"]     = msg.name;
+    j["argsJson"] = msg.argsJson;
+    if (msg.timeoutSec != 0) {
+        j["timeoutSec"] = msg.timeoutSec;
     }
-    return info;
+    return withReqId(std::move(j), msg);
+}
+
+WireHostToolCall hostToolCallFromJson(const utilxx_base::Json& j) {
+    WireHostToolCall call;
+    call.agentId    = readAgentId(j);
+    call.sessionId  = readSessionId(j);
+    call.name       = j.value("name", std::string{});
+    call.argsJson   = j.value("argsJson", std::string{});
+    call.timeoutSec = static_cast<uint32_t>(j.value("timeoutSec", uint64_t{0}));
+    return call;
+}
+
+utilxx_base::Json toJson(const WirePluginDataUp& msg) {
+    utilxx_base::Json j = {{"type", MsgType::PluginDataUp}};
+    putAddr(j, msg.agentId, {});
+    j["topic"] = msg.topic;
+    j["data"]  = msg.data;
+    return withReqId(std::move(j), msg);
+}
+
+WirePluginDataUp pluginDataUpFromJson(const utilxx_base::Json& j) {
+    WirePluginDataUp p;
+    p.agentId = readAgentId(j);
+    p.topic   = j.value("topic", std::string{});
+    p.data    = j.value("data", std::string{});
+    return p;
+}
+
+utilxx_base::Json toJson(const WireGetAppendComponentInfo& msg) {
+    utilxx_base::Json j = {{"type", MsgType::GetAppendComponentInfo}};
+    putAddr(j, msg.agentId, {});
+    return withReqId(std::move(j), msg);
 }
 
 WireGetAppendComponentInfo getAppendComponentInfoFromJson(const utilxx_base::Json& j) {
     WireGetAppendComponentInfo req;
-    req.sessionId = j.value("sessionId", std::string{});
+    req.agentId = readAgentId(j);
     return req;
 }
 
-WireAppendComponentInfo appendComponentInfoMessageFromJson(const utilxx_base::Json& j) {
-    WireAppendComponentInfo info;
-    info.notifications = appendComponentInfoFromJson(j);
+utilxx_base::Json toJson(const WireModelList& msg) {
+    utilxx_base::Json caps = utilxx_base::Json::array();
+    for (const auto& c : msg.capabilities) {
+        caps.push_back(modelCapabilityInfoToJson(c));
+    }
+    utilxx_base::Json j = {{"type", MsgType::ModelList}};
+    putAddr(j, msg.agentId, {});
+    j["models"]       = msg.models;
+    j["capabilities"] = std::move(caps);
+    return j;
+}
+
+WireModelList modelListFromJson(const utilxx_base::Json& j) {
+    WireModelList list;
+    list.agentId = readAgentId(j);
+    list.models  = utilxx_base::jsonGetStringArray(j, "models");
+    if (j.contains("capabilities") && j["capabilities"].is_array()) {
+        for (const auto& c : j["capabilities"]) {
+            list.capabilities.push_back(modelCapabilityInfoFromJson(c));
+        }
+    }
+    return list;
+}
+
+utilxx_base::Json toJson(const WirePermissionState& msg) {
+    utilxx_base::Json j = {{"type", MsgType::PermissionState}};
+    putAddr(j, msg.agentId, {});
+    j["fullAuth"] = msg.fullAuth;
+    return j;
+}
+
+WirePermissionState permissionStateFromJson(const utilxx_base::Json& j) {
+    WirePermissionState state;
+    state.agentId  = readAgentId(j);
+    state.fullAuth = j.value("fullAuth", false);
+    return state;
+}
+
+utilxx_base::Json toJson(const WirePluginData& msg) {
+    utilxx_base::Json j = {{"type", MsgType::PluginData}};
+    putAddr(j, msg.agentId, {});
+    j["topic"] = msg.topic;
+    j["data"]  = msg.data;
+    return j;
+}
+
+WirePluginData pluginDataFromJson(const utilxx_base::Json& j) {
+    WirePluginData p;
+    p.agentId = readAgentId(j);
+    p.topic   = j.value("topic", std::string{});
+    p.data    = j.value("data", std::string{});
+    return p;
+}
+
+// ---------------------------------------------------------------------------
+// 会话级
+// ---------------------------------------------------------------------------
+
+utilxx_base::Json toJson(const WireUserInput& msg) {
+    utilxx_base::Json j = {{"type", MsgType::UserInput}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    j["text"] = msg.text;
+    if (!msg.model.empty()) {
+        j["model"] = msg.model;
+    }
+    if (!msg.delivery.empty()) {
+        j["delivery"] = msg.delivery;
+    }
+    if (!msg.attachments.empty()) {
+        utilxx_base::Json arr = utilxx_base::Json::array();
+        for (const auto& att : msg.attachments) {
+            arr.push_back(att.toJson());
+        }
+        j["attachments"] = std::move(arr);
+    }
+    return withReqId(std::move(j), msg);
+}
+
+WireUserInput userInputFromJson(const utilxx_base::Json& j) {
+    WireUserInput input;
+    input.agentId   = readAgentId(j);
+    input.sessionId = readSessionId(j);
+    input.text      = j.value("text", std::string{});
+    input.model     = j.value("model", std::string{});
+    input.delivery  = j.value("delivery", std::string{});
+    if (j.contains("attachments") && j["attachments"].is_array()) {
+        for (const auto& item : j["attachments"]) {
+            input.attachments.push_back(MediaAttachment::fromJson(item));
+        }
+    }
+    return input;
+}
+
+utilxx_base::Json toJson(const WireCancel& msg) {
+    utilxx_base::Json j = {{"type", MsgType::Cancel}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    return withReqId(std::move(j), msg);
+}
+
+WireCancel cancelFromJson(const utilxx_base::Json& j) {
+    WireCancel cancel;
+    cancel.agentId   = readAgentId(j);
+    cancel.sessionId = readSessionId(j);
+    return cancel;
+}
+
+utilxx_base::Json toJson(const WireSelectModel& msg) {
+    utilxx_base::Json j = {{"type", MsgType::SelectModel}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    j["model"] = msg.model;
+    return withReqId(std::move(j), msg);
+}
+
+WireSelectModel selectModelFromJson(const utilxx_base::Json& j) {
+    WireSelectModel sm;
+    sm.agentId   = readAgentId(j);
+    sm.sessionId = readSessionId(j);
+    sm.model     = j.value("model", std::string{});
+    return sm;
+}
+
+utilxx_base::Json toJson(const WireInterruptRequest& msg) {
+    utilxx_base::Json j = {{"type", MsgType::InterruptRequest}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    j["id"]      = msg.id;
+    j["node"]    = msg.node;
+    j["value"]   = msg.value;
+    j["argJson"] = msg.argJson;
+    return j;
+}
+
+WireInterruptRequest interruptRequestFromJson(const utilxx_base::Json& j) {
+    WireInterruptRequest req;
+    req.agentId   = readAgentId(j);
+    req.sessionId = readSessionId(j);
+    req.id        = j.value("id", int64_t{0});
+    req.node      = j.value("node", std::string{});
+    req.value     = j.value("value", std::string{});
+    req.argJson   = j.value("argJson", std::string{});
+    return req;
+}
+
+utilxx_base::Json toJson(const WireInterruptResponse& msg) {
+    utilxx_base::Json j = {{"type", MsgType::InterruptResponse}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    j["id"] = msg.id;
+    if (!msg.result.is_null()) {
+        j["result"] = msg.result;
+    }
+    return withReqId(std::move(j), msg);
+}
+
+WireInterruptResponse interruptResponseFromJson(const utilxx_base::Json& j) {
+    WireInterruptResponse resp;
+    resp.agentId   = readAgentId(j);
+    resp.sessionId = readSessionId(j);
+    resp.id        = j.value("id", int64_t{0});
+    if (j.contains("result")) {
+        resp.result = j["result"];
+    }
+    return resp;
+}
+
+utilxx_base::Json toJson(const WireInterruptExpired& msg) {
+    utilxx_base::Json j = {{"type", MsgType::InterruptExpired}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    j["id"] = msg.id;
+    return j;
+}
+
+WireInterruptExpired interruptExpiredFromJson(const utilxx_base::Json& j) {
+    WireInterruptExpired expired;
+    expired.agentId   = readAgentId(j);
+    expired.sessionId = readSessionId(j);
+    expired.id        = j.value("id", int64_t{0});
+    return expired;
+}
+
+utilxx_base::Json toJson(const WireDelta& msg) {
+    utilxx_base::Json j = deltaToJson(msg);
+    // 复用 deltaToJson 的字段, 但信封 type 固定为 "delta" (增量的 op 放在 kind)
+    j["type"] = MsgType::DeltaMsg;
+    j["kind"] = std::string(deltaTypeToString(msg.type));
+    return j;
+}
+
+std::optional<WireDelta> deltaMsgFromJson(const utilxx_base::Json& j) {
+    if (!j.is_object()) {
+        return std::nullopt;
+    }
+    auto patched    = j;
+    patched["type"] = j.value("kind", std::string{});
+    return deltaFromJson(patched);
+}
+
+utilxx_base::Json toJson(const WireSyncPayload& msg) {
+    utilxx_base::Json j = syncToJson(msg);
+    j["type"]            = MsgType::SyncMsg;
+    return j;
+}
+
+std::optional<WireSyncPayload> syncMsgFromJson(const utilxx_base::Json& j) {
+    return syncFromJson(j);
+}
+
+utilxx_base::Json toJson(const WireTurnResult& msg) {
+    utilxx_base::Json j = {{"type", MsgType::TurnResult}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    j["hasError"]     = msg.hasError;
+    j["interrupted"]  = msg.interrupted;
+    j["startTimeMs"]  = msg.startTimeMs;
+    j["durationMs"]   = msg.durationMs;
+    j["errorMessage"] = msg.errorMessage;
+    return j;
+}
+
+WireTurnResult turnResultFromJson(const utilxx_base::Json& j) {
+    WireTurnResult res;
+    res.agentId      = readAgentId(j);
+    res.sessionId    = readSessionId(j);
+    res.hasError     = j.value("hasError", false);
+    res.errorMessage = j.value("errorMessage", std::string{});
+    res.interrupted  = j.value("interrupted", false);
+    res.startTimeMs  = j.value("startTimeMs", int64_t{0});
+    res.durationMs   = j.value("durationMs", int64_t{0});
+    return res;
+}
+
+utilxx_base::Json toJson(const WireContextStats& msg) {
+    utilxx_base::Json j = {{"type", MsgType::ContextStats}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    j["contextTokens"]      = msg.contextTokens;
+    j["maxContextTokens"]   = msg.maxContextTokens;
+    j["tps"]                = msg.tps;
+    j["promptTokens"]       = msg.promptTokens;
+    j["completionTokens"]   = msg.completionTokens;
+    j["totalTokens"]        = msg.totalTokens;
+    j["cachedPromptTokens"] = msg.cachedPromptTokens;
+    return j;
+}
+
+WireContextStats contextStatsFromJson(const utilxx_base::Json& j) {
+    WireContextStats stats;
+    stats.agentId            = readAgentId(j);
+    stats.sessionId          = readSessionId(j);
+    stats.contextTokens      = j.value("contextTokens", uint64_t{0});
+    stats.maxContextTokens   = j.value("maxContextTokens", uint64_t{0});
+    stats.tps                = j.value("tps", 0.0);
+    stats.promptTokens       = j.value("promptTokens", uint64_t{0});
+    stats.completionTokens   = j.value("completionTokens", uint64_t{0});
+    stats.totalTokens        = j.value("totalTokens", uint64_t{0});
+    stats.cachedPromptTokens = j.value("cachedPromptTokens", uint64_t{0});
+    return stats;
+}
+
+utilxx_base::Json toJson(const WireModelInfo& msg) {
+    utilxx_base::Json j = {{"type", MsgType::ModelInfo}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    j["currentModel"] = msg.currentModel;
+    return j;
+}
+
+WireModelInfo modelInfoFromJson(const utilxx_base::Json& j) {
+    WireModelInfo info;
+    info.agentId      = readAgentId(j);
+    info.sessionId    = readSessionId(j);
+    info.currentModel = j.value("currentModel", std::string{});
     return info;
 }
 
-WireGetContext getContextFromJson(const utilxx_base::Json& j) {
-    WireGetContext req;
-    req.sessionId = j.value("sessionId", std::string{});
-    // 可选 tail (只取最近 N 条上下文; 缺字段 = 整份)
-    req.tail = static_cast<uint32_t>(j.value("tail", uint64_t{0}));
-    return req;
+utilxx_base::Json toJson(const WireMessageQueueUpdate& msg) {
+    utilxx_base::Json items = utilxx_base::Json::array();
+    for (const auto& item : msg.items) {
+        items.push_back(messageQueueItemToJson(item));
+    }
+    utilxx_base::Json j = {{"type", MsgType::MessageQueueUpdate}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    j["items"] = std::move(items);
+    j["state"] = msg.state;
+    return j;
+}
+
+WireMessageQueueUpdate messageQueueUpdateFromJson(const utilxx_base::Json& j) {
+    WireMessageQueueUpdate msg;
+    msg.agentId   = readAgentId(j);
+    msg.sessionId = readSessionId(j);
+    if (j.contains("items") && j["items"].is_array()) {
+        for (const auto& item : j["items"]) {
+            msg.items.push_back(messageQueueItemFromJson(item));
+        }
+    }
+    msg.state = j.value("state", std::string{});
+    return msg;
+}
+
+utilxx_base::Json toJson(const WireSessionTitle& msg) {
+    utilxx_base::Json j = {{"type", MsgType::SessionTitle}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    j["title"] = msg.title;
+    return j;
+}
+
+WireSessionTitle sessionTitleFromJson(const utilxx_base::Json& j) {
+    WireSessionTitle t;
+    t.agentId   = readAgentId(j);
+    t.sessionId = readSessionId(j);
+    t.title     = j.value("title", std::string{});
+    return t;
+}
+
+utilxx_base::Json toJson(const WireAsyncWorks& msg) {
+    utilxx_base::Json arr = utilxx_base::Json::array();
+    for (const auto& item : msg.items) {
+        arr.push_back(asyncWorkItemToJson(item));
+    }
+    utilxx_base::Json j = {{"type", MsgType::AsyncWorks}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    j["items"] = std::move(arr);
+    return j;
+}
+
+WireAsyncWorks asyncWorksFromJson(const utilxx_base::Json& j) {
+    WireAsyncWorks works;
+    works.agentId   = readAgentId(j);
+    works.sessionId = readSessionId(j);
+    if (j.contains("items") && j["items"].is_array()) {
+        for (const auto& item : j["items"]) {
+            works.items.push_back(asyncWorkItemFromJson(item));
+        }
+    }
+    return works;
+}
+
+utilxx_base::Json toJson(const WireCompactContext& msg) {
+    utilxx_base::Json j = {{"type", MsgType::CompactContext}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    return withReqId(std::move(j), msg);
 }
 
 WireCompactContext compactContextFromJson(const utilxx_base::Json& j) {
     WireCompactContext req;
-    req.sessionId = j.value("sessionId", std::string{});
+    req.agentId   = readAgentId(j);
+    req.sessionId = readSessionId(j);
     return req;
 }
 
-WireContextMessages contextMessagesFromJson(const utilxx_base::Json& j) {
-    WireContextMessages resp;
-    resp.messages = j.value("messages", utilxx_base::Json::array());
-    return resp;
+utilxx_base::Json toJson(const WireGetContext& msg) {
+    utilxx_base::Json j = {{"type", MsgType::GetContext}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    if (msg.tail != 0) {
+        j["tail"] = msg.tail;
+    }
+    return withReqId(std::move(j), msg);
 }
 
-WireRemoveModel removeModelMsgFromJson(const utilxx_base::Json& j) {
-    return removeModelFromJson(j);
+WireGetContext getContextFromJson(const utilxx_base::Json& j) {
+    WireGetContext req;
+    req.agentId   = readAgentId(j);
+    req.sessionId = readSessionId(j);
+    req.tail      = static_cast<uint32_t>(j.value("tail", uint64_t{0}));
+    return req;
 }
 
-WireRemoveModelResult removeModelResultMsgFromJson(const utilxx_base::Json& j) {
-    return removeModelResultFromJson(j);
+utilxx_base::Json toJson(const WireClearMessageQueue& msg) {
+    utilxx_base::Json j = {{"type", MsgType::ClearMessageQueue}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    return withReqId(std::move(j), msg);
 }
 
-WireHostToolRegister hostToolRegisterMsgFromJson(const utilxx_base::Json& j) {
-    return hostToolRegisterFromJson(j);
+WireClearMessageQueue clearMessageQueueFromJson(const utilxx_base::Json& j) {
+    WireClearMessageQueue req;
+    req.agentId   = readAgentId(j);
+    req.sessionId = readSessionId(j);
+    return req;
 }
 
-WireHostToolUnregister hostToolUnregisterMsgFromJson(const utilxx_base::Json& j) {
-    return hostToolUnregisterFromJson(j);
+utilxx_base::Json toJson(const WireRemoveQueueItem& msg) {
+    utilxx_base::Json j = {{"type", MsgType::RemoveQueueItem}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    j["itemId"] = msg.itemId;
+    return withReqId(std::move(j), msg);
 }
 
-WireHostToolCall hostToolCallMsgFromJson(const utilxx_base::Json& j) {
-    return hostToolCallFromJson(j);
+WireRemoveQueueItem removeQueueItemFromJson(const utilxx_base::Json& j) {
+    WireRemoveQueueItem req;
+    req.agentId   = readAgentId(j);
+    req.sessionId = readSessionId(j);
+    req.itemId    = j.value("itemId", std::string{});
+    return req;
 }
 
-WireHostToolResult hostToolResultMsgFromJson(const utilxx_base::Json& j) {
-    return hostToolResultFromJson(j);
+utilxx_base::Json toJson(const WireInterruptAndRunNext& msg) {
+    utilxx_base::Json j = {{"type", MsgType::InterruptAndRunNext}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    return withReqId(std::move(j), msg);
 }
 
-WireAck ackMsgFromJson(const utilxx_base::Json& j) {
-    return ackFromJson(j);
+WireInterruptAndRunNext interruptAndRunNextFromJson(const utilxx_base::Json& j) {
+    WireInterruptAndRunNext req;
+    req.agentId   = readAgentId(j);
+    req.sessionId = readSessionId(j);
+    return req;
+}
+
+utilxx_base::Json toJson(const WireGetViewMessages& msg) {
+    utilxx_base::Json j = {{"type", MsgType::GetViewMessages}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    if (msg.beforeIndex != 0) {
+        j["beforeIndex"] = msg.beforeIndex;
+    }
+    if (msg.count != 0) {
+        j["count"] = msg.count;
+    }
+    return withReqId(std::move(j), msg);
+}
+
+WireGetViewMessages getViewMessagesFromJson(const utilxx_base::Json& j) {
+    WireGetViewMessages req;
+    req.agentId     = readAgentId(j);
+    req.sessionId   = readSessionId(j);
+    req.beforeIndex = j.value("beforeIndex", uint64_t{0});
+    req.count       = static_cast<uint32_t>(j.value("count", uint64_t{0}));
+    return req;
+}
+
+utilxx_base::Json toJson(const WireListDir& msg) {
+    utilxx_base::Json j = {{"type", MsgType::ListDir}};
+    putAddr(j, msg.agentId, msg.sessionId);
+    if (!msg.path.empty()) {
+        j["path"] = msg.path;
+    }
+    if (!msg.allowedExtensions.empty()) {
+        j["allowedExtensions"] = msg.allowedExtensions;
+    }
+    return withReqId(std::move(j), msg);
+}
+
+WireListDir listDirFromJson(const utilxx_base::Json& j) {
+    WireListDir req;
+    req.agentId           = readAgentId(j);
+    req.sessionId         = readSessionId(j);
+    req.path              = j.value("path", std::string{});
+    req.allowedExtensions = utilxx_base::jsonGetStringArray(j, "allowedExtensions");
+    return req;
 }
 
 // ---------------------------------------------------------------------------
@@ -543,214 +949,191 @@ static const std::unordered_map<std::string_view, DeserializerFn>& getDeserializ
     static const std::unordered_map<std::string_view, DeserializerFn> s_map = {
         {MsgType::Hello,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return helloFromJson(j);
+             return WireMessage{helloFromJson(j)};
          }},
         {MsgType::HelloAck,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return helloAckFromJson(j);
+             return WireMessage{helloAckFromJson(j)};
+         }},
+        {MsgType::Reply,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{replyFromJson(j)};
+         }},
+        {MsgType::ErrorMsg,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{errorFromJson(j)};
+         }},
+        {MsgType::LogMsg,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{logFromJson(j)};
+         }},
+        {MsgType::BroadcastWatch,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{broadcastWatchFromJson(j)};
+         }},
+        {MsgType::BroadcastValue,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{broadcastValueFromJson(j)};
+         }},
+        {MsgType::AgentList,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{agentListFromJson(j)};
+         }},
+        {MsgType::SessionFocus,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{sessionFocusFromJson(j)};
+         }},
+        {MsgType::SessionUnfocus,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{sessionUnfocusFromJson(j)};
+         }},
+        {MsgType::ListSessions,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{listSessionsFromJson(j)};
+         }},
+        {MsgType::RenameSession,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{renameSessionFromJson(j)};
+         }},
+        {MsgType::ModelAdd,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{modelAddFromJson(j)};
+         }},
+        {MsgType::ModelRemove,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{modelRemoveFromJson(j)};
+         }},
+        {MsgType::PermissionSet,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{permissionSetFromJson(j)};
+         }},
+        {MsgType::HostToolRegister,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{hostToolRegisterFromJson(j)};
+         }},
+        {MsgType::HostToolUnregister,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{hostToolUnregisterFromJson(j)};
+         }},
+        {MsgType::HostToolCall,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{hostToolCallFromJson(j)};
+         }},
+        {MsgType::PluginDataUp,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{pluginDataUpFromJson(j)};
+         }},
+        {MsgType::GetAppendComponentInfo,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{getAppendComponentInfoFromJson(j)};
+         }},
+        {MsgType::ModelList,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{modelListFromJson(j)};
+         }},
+        {MsgType::PermissionState,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{permissionStateFromJson(j)};
+         }},
+        {MsgType::PluginData,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{pluginDataFromJson(j)};
          }},
         {MsgType::UserInput,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return userInputFromJson(j);
-         }},
-        {MsgType::InputAck,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return inputAckMsgFromJson(j);
+             return WireMessage{userInputFromJson(j)};
          }},
         {MsgType::Cancel,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return cancelFromJson(j);
+             return WireMessage{cancelFromJson(j)};
          }},
         {MsgType::SelectModel,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return selectModelFromJson(j);
+             return WireMessage{selectModelFromJson(j)};
          }},
         {MsgType::InterruptRequest,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return interruptRequestFromJson(j);
+             return WireMessage{interruptRequestFromJson(j)};
          }},
         {MsgType::InterruptResponse,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return interruptResponseFromJson(j);
+             return WireMessage{interruptResponseFromJson(j)};
          }},
         {MsgType::InterruptExpired,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return interruptExpiredFromJson(j);
+             return WireMessage{interruptExpiredFromJson(j)};
          }},
         {MsgType::DeltaMsg,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
              auto d = deltaMsgFromJson(j);
-             return d.has_value() ? std::optional<WireMessage>{std::move(d.value())} : std::nullopt;
+             return d.has_value() ? std::optional<WireMessage>{WireMessage{std::move(d.value())}}
+                                  : std::nullopt;
          }},
         {MsgType::SyncMsg,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
              auto s = syncMsgFromJson(j);
-             return s.has_value() ? std::optional<WireMessage>{std::move(s.value())} : std::nullopt;
+             return s.has_value() ? std::optional<WireMessage>{WireMessage{std::move(s.value())}}
+                                  : std::nullopt;
          }},
         {MsgType::TurnResult,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return turnResultFromJson(j);
+             return WireMessage{turnResultFromJson(j)};
          }},
         {MsgType::ContextStats,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return contextStatsFromJson(j);
-         }},
-        {MsgType::ErrorMsg,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return errorFromJson(j);
-         }},
-        {MsgType::LogMsg,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return logFromJson(j);
-         }},
-        {MsgType::GetModel,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return getModelFromJson(j);
+             return WireMessage{contextStatsFromJson(j)};
          }},
         {MsgType::ModelInfo,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return modelInfoFromJson(j);
-         }},
-        {MsgType::GetAppendComponentInfo,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return getAppendComponentInfoFromJson(j);
-         }},
-        {MsgType::AppendComponentInfo,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return appendComponentInfoMessageFromJson(j);
-         }},
-        {MsgType::GetContext,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return getContextFromJson(j);
-         }},
-        {MsgType::CompactContext,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return compactContextFromJson(j);
-         }},
-        {MsgType::ContextMessages,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return contextMessagesFromJson(j);
-         }},
-        {MsgType::ListSessions,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return listSessionsFromJson(j);
-         }},
-        {MsgType::SessionList,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return sessionListFromJson(j);
-         }},
-        {MsgType::SwitchSession,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return switchSessionFromJson(j);
-         }},
-        {MsgType::PluginData,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return pluginDataFromJson(j);
-         }},
-        {MsgType::PluginDataUp,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return pluginDataUpFromJson(j);
-         }},
-        {MsgType::BroadcastWatch,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return broadcastWatchFromJson(j);
+             return WireMessage{modelInfoFromJson(j)};
          }},
         {MsgType::MessageQueueUpdate,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return messageQueueUpdateFromJson(j);
+             return WireMessage{messageQueueUpdateFromJson(j)};
+         }},
+        {MsgType::SessionTitle,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{sessionTitleFromJson(j)};
+         }},
+        {MsgType::AsyncWorks,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{asyncWorksFromJson(j)};
+         }},
+        {MsgType::CompactContext,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{compactContextFromJson(j)};
+         }},
+        {MsgType::GetContext,
+         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
+             return WireMessage{getContextFromJson(j)};
          }},
         {MsgType::ClearMessageQueue,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return clearMessageQueueFromJson(j);
+             return WireMessage{clearMessageQueueFromJson(j)};
          }},
         {MsgType::RemoveQueueItem,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return removeQueueItemFromJson(j);
+             return WireMessage{removeQueueItemFromJson(j)};
          }},
         {MsgType::InterruptAndRunNext,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return interruptAndRunNextFromJson(j);
+             return WireMessage{interruptAndRunNextFromJson(j)};
          }},
         {MsgType::GetViewMessages,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return getViewMessagesFromJson(j);
-         }},
-        {MsgType::ViewMessagesPage,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             auto p = viewMessagesPageFromJson(j);
-             return p.has_value() ? std::optional<WireMessage>{std::move(p.value())} : std::nullopt;
+             return WireMessage{getViewMessagesFromJson(j)};
          }},
         {MsgType::ListDir,
          [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return listDirFromJson(j);
-         }},
-        {MsgType::ListDirResult,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return listDirResultFromJson(j);
-         }},
-        {MsgType::GetPermissionState,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return getPermissionStateFromJson(j);
-         }},
-        {MsgType::SetFullAuth,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return setFullAuthFromJson(j);
-         }},
-        {MsgType::PermissionState,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return permissionStateFromJson(j);
-         }},
-        {MsgType::AddModel,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return addModelFromJson(j);
-         }},
-        {MsgType::AddModelResult,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return addModelResultFromJson(j);
-         }},
-        {MsgType::RenameSession,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return renameSessionFromJson(j);
-         }},
-        {MsgType::RenameSessionResult,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return renameSessionResultFromJson(j);
-         }},
-        {MsgType::RemoveModel,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return removeModelMsgFromJson(j);
-         }},
-        {MsgType::RemoveModelResult,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return removeModelResultMsgFromJson(j);
-         }},
-        {MsgType::HostToolRegister,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return hostToolRegisterMsgFromJson(j);
-         }},
-        {MsgType::HostToolUnregister,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return hostToolUnregisterMsgFromJson(j);
-         }},
-        {MsgType::HostToolCall,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return hostToolCallMsgFromJson(j);
-         }},
-        {MsgType::HostToolResult,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return hostToolResultMsgFromJson(j);
-         }},
-        {MsgType::Ack,
-         [](const utilxx_base::Json& j) -> std::optional<WireMessage> {
-             return ackMsgFromJson(j);
+             return WireMessage{listDirFromJson(j)};
          }},
     };
     return s_map;
 }
 
 std::optional<WireMessage> deserialize(std::string_view jsonText) {
-    // 高频路径: 先经 JsonView 零拷贝路由 type (§4.3), 未知类型直接丢弃不物化;
-    // 命中后再完整解析一次走既有 fromJson (各消息体需完整 DOM, 物化一次不可避免)
+    // 高频路径: 先经 JsonView 零拷贝路由 type, 未知类型直接丢弃不物化;
+    // 命中后再完整解析一次走各消息的 fromJson
     utilxx_base::JsonView jv;
     try {
         jv = utilxx_base::JsonView::parse(jsonText);
@@ -779,7 +1162,7 @@ std::optional<WireMessage> deserialize(std::string_view jsonText) {
     if (it != map.end()) {
         auto msg = it->second(j);
         if (msg.has_value()) {
-            // 请求/应答相关性字段在入口统一写回: 各消息的 *FromJson 不必各自处理
+            // 请求/应答相关性字段在入口统一写回
             assignReqId(*msg, readReqId(j));
         }
         return msg;

@@ -337,6 +337,11 @@ struct WireDelta {
 
     // 成员按对齐/尺寸从大到小排列, 减少结构体内填充字节
 
+    /// 会话地址 (agentId = 根 id; sessionId = 该根下的会话 id)
+    /// - 一条连接可以同时关注多个根、多个会话, 客户端按这两个字段分流
+    std::string agentId;
+    std::string sessionId;
+
     /// token 文本 (TextToken/ThinkToken)、提示文本 (MessageUITip)
     std::string text;
 
@@ -490,9 +495,9 @@ struct WireSyncPayload {
     /// - 不在 messages 里, 也不计入 fromIndex/totalMessages/lastViewSeq
     std::optional<ViewMessage> streaming;
 
-    /// 本份快照所属的会话 id (空 = 旧对端未提供)
-    /// - agent-io 挂多个 client-io 时共用一个会话绑定; 其它 client-io 切换会话后,
-    ///   客户端据此把自己的本地会话 id 跟到服务端绑定
+    /// 本份快照的会话地址 (agentId = 根 id; sessionId = 该根下的会话 id)
+    /// - 一条连接可以同时关注多个会话, 客户端按这两个字段分流
+    std::string agentId;
     std::string sessionId;
 };
 

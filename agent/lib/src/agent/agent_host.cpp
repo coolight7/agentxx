@@ -1,4 +1,5 @@
 #include "agentxx/agent/agent_host.h"
+#include "agentxx/agent/io/host_endpoint.h"
 
 #include "agentxx/agent/agent_runner.h"
 #include "agentxx/agent/code_agent.h"
@@ -745,6 +746,12 @@ std::string AgentHost::mountRoot(std::shared_ptr<BaseAgent> agent, MountSpec spe
         rootAgent_ = agent;
     }
     roots_.push_back(std::move(mounted));
+    if (endpoint_) {
+        const std::string rootName
+            = (ctx->agentConfig && !ctx->agentConfig->agentName.empty()) ? ctx->agentConfig->agentName
+                                                                          : agentId;
+        endpoint_->onRootMounted(agent, agentId, rootName, spec.owner, spec.primary);
+    }
 
     XX_LOGI(
         "AgentHost: mounted root '{}' (owner='{}', primary={}, subagentService={}, roots={}/{})",
@@ -823,6 +830,9 @@ bool AgentHost::unmountRoot(std::string_view agentId) {
     // 同步打掉 agent 会留下"实例已关但挂载记录还在"的残局。
     if (!pending.empty()) {
         scheduleShutdownAsync(std::move(pending));
+    }
+    if (endpoint_) {
+        endpoint_->onRootUnmounted(id);
     }
     XX_LOGI("AgentHost: unmounted root '{}'", agentId);
     return true;
@@ -925,6 +935,45 @@ std::shared_ptr<BaseAgent> AgentHost::findRoot(std::string_view agentId) const {
 
 std::vector<MountedRoot> AgentHost::roots() const {
     return roots_;
+}
+// ===========================================================================
+// 连接端点与控制面 (host 级)
+// ===========================================================================
+
+void AgentHost::setEndpointConfig(EndpointConfig cfg) {
+    endpointConfig_ = std::make_shared<EndpointConfig>(cfg);
+    if (endpoint_) {
+        endpoint_->setConfig(*endpointConfig_);
+    }
+}
+
+std::shared_ptr<HostEndpoint> AgentHost::endpoint() {
+    if (endpoint_) {
+        return endpoint_;
+    }
+    EndpointConfig cfg = endpointConfig_ ? *endpointConfig_ : EndpointConfig{};
+    endpoint_          = HostEndpoint::create(shared_from_this(), cfg);
+    // 已挂载的根补登记 (端点晚于根挂载时创建)
+    for (const auto& root : roots_) {
+        if (!root.agent) {
+            continue;
+        }
+        std::string rootName = root.agentId;
+        if (auto ctx = root.agent->getContext(); ctx && ctx->agentConfig
+            && !ctx->agentConfig->agentName.empty()) {
+            rootName = ctx->agentConfig->agentName;
+        }
+        endpoint_->onRootMounted(root.agent, root.agentId, rootName, root.owner, root.primary);
+    }
+    return endpoint_;
+}
+
+void AgentHost::setControlPlane(std::shared_ptr<agentxx::control::ControlPlane> plane) {
+    controlPlane_ = std::move(plane);
+}
+
+std::shared_ptr<agentxx::control::ControlPlane> AgentHost::controlPlane() const {
+    return controlPlane_;
 }
 
 bool AgentHost::claimSession(

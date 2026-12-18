@@ -9,6 +9,7 @@
 #include "utilxx_base/asio_error.h"
 #include "utilxx_base/json.h"
 #include "utilxx_base/log.h"
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -129,6 +130,12 @@ public:
     /// - 客户端端点在此处理"还挂着的交互": 失败待应答的中断、冲刷增量合批、
     ///   通知上层不再有事件 —— 关掉 transport 之后这些动作都发不出去
     virtual void onRuntimeStopping() {}
+
+    /// 中断等待超时 (服务端会话端点覆写: 等待客户端应答的中断询问超时; <=0 = 不限)
+    /// - 默认 0: 不是会话驱动端点的实现不提供超时
+    virtual std::chrono::milliseconds interruptTimeout() const {
+        return std::chrono::milliseconds{0};
+    }
 
     /// 展示历史被整段替换后通知 [server] (默认空实现, 服务端端点按需覆写)
     /// - 插件接口表的 `set_view_messages` 改写展示历史后调用: 旧行已全部删掉重写,

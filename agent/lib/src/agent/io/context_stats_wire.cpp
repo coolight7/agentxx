@@ -110,23 +110,26 @@ std::vector<WireAsyncWorkItem>
 } // namespace
 
 WireContextStats makeWireContextStats(
-    const std::shared_ptr<AgentContext>& ctx,
-    std::string_view                     sessionId,
-    const ContextStats&                  stats
+    const std::shared_ptr<AgentContext>& /*ctx*/,
+    std::string_view /*sessionId*/,
+    const ContextStats& stats
 ) {
-    WireContextStats out = toWireContextStats(stats);
+    return toWireContextStats(stats);
+}
+
+std::vector<WireAsyncWorkItem>
+    makeWireAsyncWorks(const std::shared_ptr<AgentContext>& ctx, std::string_view sessionId) {
     if (!ctx || sessionId.empty()) {
-        return out;
+        return {};
     }
     auto host = ctx->host.lock();
     if (!host) {
-        return out;
+        return {};
     }
-    out.asyncWorks = asyncWorkItemsOf(
+    return asyncWorkItemsOf(
         host->asyncWorksJson({}, sessionId, /*includeFinished=*/true, kAsyncWorksFetch),
         kAsyncWorksInStats
     );
-    return out;
 }
 
 } // namespace io

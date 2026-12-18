@@ -12,7 +12,9 @@
 ## 状态
 
 - 方案分析 v4 完成（2026-12-17）：已定 AgentHost 级连接（§3）、协议整体重设计（§4）、控制面上移 host（§5）。
-  尚未改代码。
+- 实施进行中（分支 `wip/agent-level-connection`）：协议 v6、会话运行时拆分、host 端点与 agent 分组
+  （服务端）已写完；**整树尚未编译通过** —— 客户端（TUI / FFI / 控制面 / 插件通道 / jsonl）与测试还没改。
+  详细进度、改动文件与接续步骤见 [work.md](work.md)。
 
 ## 范围
 
@@ -46,6 +48,6 @@
 
 ## 结论
 
-- 方案分析 v4 完成，尚未改代码。完整设计见 plan.md：现状调查（§2）、连接与端点结构（§3）、协议 v6 与消息
-  目录（§4）、控制面上移 host（§5）、实施顺序与改动清单（§6）、边界与兼容（§7）、验证（§8）、风险（§9）。
-- 实施记录待开工后建 `work.md`。
+- 方案分析 v4 完成；实施进行中：协议 v6、会话运行时（`SessionRuntime` + `SessionIOAdapter`）、
+  host 端点（`HostEndpoint` + `AgentEndpoint`）、`AgentHost` / `AgentServer` / `AgentSessionRuntime` 已改完；
+  客户端、控制面上移与测试待做。完整设计见 plan.md，实施记录与接续步骤见 work.md。

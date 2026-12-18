@@ -28,7 +28,14 @@ namespace protocol {
 class A2aClient;
 } // namespace protocol
 
+namespace control {
+class ControlPlane;
+} // namespace control
+
 namespace agent {
+
+class HostEndpoint;
+struct EndpointConfig;
 
 /// 一个已挂到容器上的根 (内置根或外部挂载根)
 ///
@@ -402,6 +409,27 @@ public:
     /// 根 agent (内置根; 未注册为空)
     std::shared_ptr<BaseAgent> rootAgent() const;
 
+    /// 内置根 id (固定 `root`: 未挂载时客户端默认也指向它)
+    std::string primaryAgentId() const {
+        return "root";
+    }
+
+    // =====================================================================
+    // 连接端点与控制面 (host 级)
+    // =====================================================================
+
+    /// 连接端点 (每个 host 一个; 首次访问时按当前配置创建)
+    /// - 所有对外连接 (WS / 进程内通道 / 插件通道 / 控制面) 都接到它上面
+    std::shared_ptr<HostEndpoint> endpoint();
+
+    /// 端点配置 (创建端点前设置: 连接级与会话运行时的默认值)
+    void setEndpointConfig(EndpointConfig cfg);
+
+    /// 控制面 (进程一份; 由启动方创建后挂上)
+    void setControlPlane(std::shared_ptr<agentxx::control::ControlPlane> plane);
+    std::shared_ptr<agentxx::control::ControlPlane> controlPlane() const;
+
+
     /// 当前根数 (含内置根; 诊断用)
     size_t rootCount() const {
         return roots_.size();
@@ -524,6 +552,12 @@ private:
     /// 已占用的会话 (规范化 `存储根|sessionId` -> owner; 跨插件实例, 需锁)
     mutable std::mutex                                  sessionOccupancyMutex_;
     std::map<std::string, std::string, std::less<>> sessionOccupancy_;
+    /// 连接端点 (按需创建: 只有对外服务的进程才建)
+    std::shared_ptr<HostEndpoint> endpoint_;
+    /// 端点配置 (创建端点时用; 之后再改只影响新端点的默认值)
+    std::shared_ptr<EndpointConfig> endpointConfig_;
+    /// 控制面 (进程一份)
+    std::shared_ptr<agentxx::control::ControlPlane> controlPlane_;
 };
 
 } // namespace agent
