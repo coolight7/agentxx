@@ -1214,11 +1214,12 @@ void test_info_sidebar_async_works() {
         XX_TEST_EXPECT_TRUE(text.find("|- - async-9 translate 00:01") != std::string::npos);
     }
 
-    // 4) 空数组 (老服务端/没有任务): 回到 "( none )"
+    // 4) 空数组 (没有任务): 回到 "( none )"
     {
-        agentxx::agent::WireContextStats stats;
-        stats.contextTokens = 1000;
-        tui->onPeerMessage(agentxx::agent::WireMessage{stats});
+        agentxx::agent::WireAsyncWorks works;
+        works.agentId   = "root";
+        works.sessionId = "session";
+        tui->onPeerMessage(agentxx::agent::WireMessage{works});
         tui->refreshRenderContext();
         const auto text = renderScrollItems(tui->renderInfoSidebar(), 60, 24);
         XX_TEST_EXPECT_TRUE(text.find("( none )") != std::string::npos);
