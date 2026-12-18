@@ -14,6 +14,7 @@
 #include "agentxx/agent/io/wire_protocol.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
+#include "asio/post.hpp"
 #include "asio/redirect_error.hpp"
 #include "asio/steady_timer.hpp"
 #include "asio/use_awaitable.hpp"
@@ -78,6 +79,11 @@ inline void pumpEndpointIos() {
         }
     }
     for (auto& ctx : contexts) {
+        // 没有未完成工作的 io_context 会自动 stop(), 之后 run_for/poll_one 都直接
+        // 返回 (不再执行任何处理); 推进前先 restart, 否则后续投递的处理全被遗弃
+        if (ctx->stopped()) {
+            ctx->restart();
+        }
         ctx->run_for(std::chrono::milliseconds{1});
     }
 }
@@ -137,6 +143,13 @@ public:
         if (client_) {
             client_->close();
         }
+        // 关闭后把就绪的处理跑完: 对端接收协程挂在 agent io_context 上, 要跑完才能
+        // 看到"通道已关闭"并摘掉连接 (用例随后会立刻看连接数)
+        if (agent_ && agent_->ioCtx && agent_->ioCtx->stopped()) {
+            agent_->ioCtx->restart();
+        }
+        while (agent_ && agent_->ioCtx && agent_->ioCtx->poll_one() > 0) {
+        }
         // 关闭后推进一次 agent io_context: 对端接收协程挂在它上面, 要跑起来才能收到
         // "通道已关闭"并结束; 挂着的接收同时在用例 executor 上登记了未完成的异步操作,
         // 不收尾会让用例的 io_context 析构时一直等它 (进程退出卡住)
@@ -187,9 +200,14 @@ public:
     void send(agent::WireMessage msg) {
         startReceiver();
         client_->send(std::move(msg));
-        // 立刻推进一次 agent io_context: 服务端在它上面跑, 发完就查状态的用例
-        // (例如 focus 之后直接找会话运行时) 才能看到处理结果
-        pumpEndpointIos();
+        // 把这一条触发的处理跑完 (例如 focus 之后立刻找会话运行时的用例):
+        // 逐条取就绪的处理函数, 直到没有就绪的为止 (不用 run_for(1ms): 处理慢一点
+        // 就会在下一个处理函数跑之前返回, 后面立刻查状态会扑空)
+        if (agent_->ioCtx->stopped()) {
+            agent_->ioCtx->restart();
+        }
+        while (agent_->ioCtx->poll_one() > 0) {
+        }
     }
 
     /// 分配一个请求序号 (与真实客户端一样从 1 递增)
@@ -394,6 +412,11 @@ public:
         const auto ex       = co_await asio::this_coro::executor;
         for (;;) {
             pumpEndpointIos();
+            // 每轮都先让用例自己的 executor 跑一次排队回调: pumpEndpointIos() 在
+            // 系统定时器粒度下可能比这次等待还久, 如果在下面的期限判断直接返回,
+            // 整个 sleepFor 就不会交还控制权, 投到用例 executor 上的回调 (例如
+            // 插件运行时投回的完成动作) 会一直被压着不执行, 直到别处偶然让出
+            co_await asio::post(ex, asio::use_awaitable);
             if (std::chrono::steady_clock::now() >= deadline) {
                 co_return;
             }

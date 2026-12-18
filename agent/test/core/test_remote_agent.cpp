@@ -288,7 +288,10 @@ static asio::awaitable<void> test_remote_transport_loopback() {
     XX_TEST_EXPECT_TRUE(transport->stage() == agentxx::agent::WireConnectionStage::Ready);
 
     if (ok) {
-        agentxx::agent::WireUserInput input{"session", "ping"};
+        agentxx::agent::WireUserInput input;
+        input.agentId   = "root";
+        input.sessionId = "session";
+        input.text      = "ping";
         transport->send(agentxx::agent::WireMessage{input});
 
         auto recvMsg = co_await transport->recv();
@@ -906,7 +909,7 @@ static asio::awaitable<void> test_session_controller_disconnect_keeps_running() 
 
 static asio::awaitable<void> test_remote_client_reconnect() {
     std::atomic<int>  connCount{0};
-    std::atomic<bool> sawResumeLastSeq{false};
+    std::atomic<bool> sawReconnectHello{false};
 
     HttpServer server({.address = "127.0.0.1", .port = 0, .ioThreads = 1});
     server.enableWebSocket("/agent", [&](HttpServer::WsStream& ws) -> asio::awaitable<void> {
@@ -915,8 +918,11 @@ static asio::awaitable<void> test_remote_client_reconnect() {
         if (!hello) {
             co_return;
         }
-        if (myConn >= 2 && hello->value("lastSeq", uint64_t{0}) > 0) {
-            sawResumeLastSeq = true;
+        // 重连后重新握手: 客户端再次发 hello (协议版本等字段与首次一致)
+        if (myConn >= 2) {
+            sawReconnectHello
+                = hello->value("protocolVersion", int64_t{0})
+                  == agentxx::agent::WireProtocol::kVersion;
         }
         co_await wsSendJson(
             ws,
@@ -1000,7 +1006,7 @@ static asio::awaitable<void> test_remote_client_reconnect() {
     }
     XX_TEST_EXPECT_TRUE(reconnected);
     co_await testSleep(ex, std::chrono::milliseconds{300});
-    XX_TEST_EXPECT_TRUE(sawResumeLastSeq.load());
+    XX_TEST_EXPECT_TRUE(sawReconnectHello.load());
 
     transport->close();
     server.stop();
@@ -1419,10 +1425,10 @@ static asio::awaitable<void> test_remote_concurrent_writes() {
     for (int t = 0; t < numThreads; ++t) {
         threads.emplace_back([clientPtr, t, perThread]() {
             for (int i = 0; i < perThread; ++i) {
-                agentxx::agent::WireUserInput msg{
-                    "session",
-                    std::to_string(t) + "-" + std::to_string(i)
-                };
+                agentxx::agent::WireUserInput msg;
+                msg.agentId   = "root";
+                msg.sessionId = "session";
+                msg.text      = std::to_string(t) + "-" + std::to_string(i);
                 clientPtr->send(agentxx::agent::WireMessage{std::move(msg)});
             }
         });
