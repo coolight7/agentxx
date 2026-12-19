@@ -433,14 +433,11 @@ public:
     ///   "last_role": "...", "last_tool_calls": N, "last_tool_call_ids": ["..."]}
     inline static const std::string channel_messagesMeta{"xx_messagesMeta"};
 
-    /// 稳定附加段表 (来源 → 正文; 值类型 `std::map<std::string, std::string, std::less<>>`)
-    /// - **已退役**: 运行时提示词段落不再经 graphData 中转, 改由
-    ///   `agentxx::agent::PromptSourceRegistry` 按会话持有
-    ///   (见 `agent/lib/include/agentxx/agent/prompt_sources.h`);
-    ///   写入方 (记忆文件 / 技能清单) 改为登记来源, 读取方
-    ///   (`AgentContext::buildSystemPromptStable`) 改读注册表
-    /// - 不要在此重新引入段落通道: 段落不再参与 graphData 的"每轮清空"语义,
-    ///   否则又会出现"段落何时失效"的第二套规则
+    /// 上下文健康诊断信息 (值类型 `utilxx_base::Json`)
+    /// - 记录上次看到的消息条数与 system 提示词哈希, 用于发现条数缩减与提示词被改;
+    ///   写入方 `modelcall` 的消息修复路径 (每轮更新)
+    /// - 运行时提示词段落不再经 graphData 中转, 改由 `PromptSourceRegistry` 按会话持有
+    ///   (见 `agent/lib/include/agentxx/agent/prompt_sources.h`), 不要再在此加段落通道
     inline static const std::string graphDataKey_messageCheckInfo{"xx_messageCheckInfo"};
     inline static const std::string graphDataKey_tempLLMThinking{"xx_ModelCallWrap_tempLLMThinking"
     };

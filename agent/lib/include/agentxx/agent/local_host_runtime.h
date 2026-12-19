@@ -34,7 +34,7 @@ class AgentHost;
 /// 线程: [start] / [stop] 与各控制命令可在任意线程调用, 内部一律投递到对应
 /// io 线程, 不等待收尾; 要确认"确实关完了"就轮询 [running] 或订阅自己的
 /// 关闭通知 (见 [Config::onStopped])。
-class AgentSessionRuntime : public std::enable_shared_from_this<AgentSessionRuntime> {
+class LocalHostRuntime : public std::enable_shared_from_this<LocalHostRuntime> {
 public:
 
     struct Config {
@@ -101,16 +101,16 @@ public:
     };
 
     /// 创建运行壳 (建传输对、设 transport); 不启动任何协程
-    static std::shared_ptr<AgentSessionRuntime> create(
+    static std::shared_ptr<LocalHostRuntime> create(
         std::shared_ptr<BaseAgent>   agent,
         std::shared_ptr<AgentIOBase> clientIO,
         Config                       cfg
     );
 
-    ~AgentSessionRuntime();
+    ~LocalHostRuntime();
 
-    AgentSessionRuntime(const AgentSessionRuntime&)            = delete;
-    AgentSessionRuntime& operator=(const AgentSessionRuntime&) = delete;
+    LocalHostRuntime(const LocalHostRuntime&)            = delete;
+    LocalHostRuntime& operator=(const LocalHostRuntime&) = delete;
 
     /// 启动 (幂等): 启动接收循环、连接端点与 init/驱动主协程
     void start();
@@ -179,7 +179,7 @@ public:
 
 private:
 
-    AgentSessionRuntime(std::shared_ptr<BaseAgent> agent, std::shared_ptr<AgentIOBase> clientIO, Config cfg);
+    LocalHostRuntime(std::shared_ptr<BaseAgent> agent, std::shared_ptr<AgentIOBase> clientIO, Config cfg);
 
     using StopChannel
         = asio::experimental::concurrent_channel<void(utilxx_base::AsioErrorCode, int)>;

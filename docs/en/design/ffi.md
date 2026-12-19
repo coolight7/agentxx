@@ -84,7 +84,7 @@ Each `FfiAgentRuntime` instance is self-contained and strongly isolated:
 
 Assembly sequence (clientEx ↔ agentEx):
 
-1. `AgentSessionRuntime::create(agent_, clientIO_, cfg)` builds the in-process channel pair
+1. `LocalHostRuntime::create(agent_, clientIO_, cfg)` builds the in-process channel pair
    and binds the client-side transport to `clientIO_`; `start()` runs the steps below (the
    run shell drives them in order).
 2. **On the client thread**: `co_spawn(clientIO->runTransportLoop())` and send `hello` and
@@ -877,7 +877,7 @@ result is not possible** — all waiting happens in the host's own event loop.
 
 ## 7. Implementation Notes
 
-- **Direct channel**: the run shell `AgentSessionRuntime` builds the in-process channel pair
+- **Direct channel**: the run shell `LocalHostRuntime` builds the in-process channel pair
   (zero-serialization concurrent_channel) and hands the connection to the `HostEndpoint` of
   the `AgentHost`; `FfiClientAgentIO` is the client endpoint, fully isomorphic to the
   TUI/CLI transport abstraction

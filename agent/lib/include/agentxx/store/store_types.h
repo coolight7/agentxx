@@ -12,13 +12,11 @@ namespace store {
 
 /// 存储命名空间: 决定 id 空间与用途
 /// - 每个会话各有一份存储, 命名空间内的 id 在同一会话里从 1 开始编号
-/// - `Broadcast` 为以后广播值转存预留, 目前没有写入方
 enum class StoreNamespace : uint8_t {
     Tool = 0,  ///< `agentxx_share_store` 工具手动存储
     Call,      ///< 工具输出 (函数调用结果)
     Input,     ///< 用户输入 / 注入输入
     Event,     ///< 事件值 + 后台任务结果
-    Broadcast, ///< 预留: 广播频道的当前值
 };
 
 /// 一个条目的地址: 命名空间 + id
@@ -39,7 +37,7 @@ struct StoreRef {
     static std::expected<StoreRef, std::string> parse(std::string_view text);
 };
 
-/// 命名空间文本 (`tool` / `call` / `input` / `event` / `broadcast`)
+/// 命名空间文本 (`tool` / `call` / `input` / `event`)
 std::string_view toText(StoreNamespace ns);
 
 /// 解析命名空间文本; 无法识别返回 nullopt

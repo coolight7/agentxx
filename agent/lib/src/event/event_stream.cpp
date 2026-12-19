@@ -138,7 +138,7 @@ void EventBridge::operator()(const neograph::graph::GraphEvent& event) {
 
 void EventBridge::emitDelta(agentxx::agent::WireDelta delta) {
     // WireDelta 流序号: 会话级单调递增 (服务端增量重放缓冲依赖 seq 单调性)
-    // 统一经 Session::nextDeltaSeq 分配 (与 SessionServerAgentIO 的新产出
+    // 统一经 Session::nextDeltaSeq 分配 (与 SessionRuntime 的新产出
     // WireDelta 共用同一入口, 保证所有新 WireDelta 都携带有效 seq 入重放缓冲)
     delta.seq = session_->nextDeltaSeq();
     if (io_) {

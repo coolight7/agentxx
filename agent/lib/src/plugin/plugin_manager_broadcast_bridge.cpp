@@ -77,7 +77,7 @@ void PluginManager::mirrorBusValue(std::string_view topic, std::string_view payl
 
 void PluginManager::forwardBroadcastToBuses(std::string_view id, std::string_view payloadJson) {
     // 只有 `plugin.` 段要转发: 端点按这个前缀订阅总线 (见
-    // SessionServerAgentIO::subscribePluginEvents), 应用频道本来就发在总线上
+    // AgentEndpoint::subscribeAgentEvents), 应用频道本来就发在总线上
     if (id.empty() || !id.starts_with("plugin.")) {
         return;
     }

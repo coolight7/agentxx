@@ -11,7 +11,7 @@
 #include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/io/ws_io_transport.h"
 #include "agentxx/agent/model_registry.h"
-#include "agentxx/agent/session_runtime.h"
+#include "agentxx/agent/local_host_runtime.h"
 #include "agentxx/plugin/builtin_tool_renderers.h"
 #include "agentxx/plugin/client_plugin_manager.h"
 #include "agentxx/util/exception.h"
@@ -168,7 +168,7 @@ static asio::awaitable<void> shutdownAgentPlugins(std::shared_ptr<agent::CodeAge
 }
 
 // ---------------------------------------------------------------------------
-// Local unified DIRECT (ChannelAgentIOTransport 直连 TUI ↔ SessionServerAgentIO)
+// Local unified DIRECT (ChannelAgentIOTransport 直连 TUI ↔ HostEndpoint / SessionRuntime)
 // ---------------------------------------------------------------------------
 
 /// TUI 历史分页尾窗大小: 首次接入/切换会话时服务端仅同步末尾 N 条消息
@@ -177,8 +177,8 @@ static constexpr size_t kTuiInitialSyncTailCount = 100;
 
 /// 把客户端端点与 agent 接起来并启动会话 (两端经 Channel 直连, 无中间包装层)
 /// - 创建顺序 (建传输对 / 建服务端点 / init / 挂根 / 就绪 / 驱动循环 / hello) 全部
-///   在 [agent::AgentSessionRuntime] 里, 这里只给出本模式的差异参数
-static std::shared_ptr<agent::AgentSessionRuntime> setupLocalUnifiedDirect(
+///   在 [agent::LocalHostRuntime] 里, 这里只给出本模式的差异参数
+static std::shared_ptr<agent::LocalHostRuntime> setupLocalUnifiedDirect(
     asio::any_io_executor               clientEx,
     std::shared_ptr<agent::CodeAgent>   agent,
     std::shared_ptr<agent::AgentHost>   host,
@@ -187,7 +187,7 @@ static std::shared_ptr<agent::AgentSessionRuntime> setupLocalUnifiedDirect(
 ) {
     const bool isTui = dynamic_cast<TUIClientAgentIO*>(clientIO.get()) != nullptr;
 
-    agent::AgentSessionRuntime::Config cfg;
+    agent::LocalHostRuntime::Config cfg;
     cfg.host              = std::move(host);
     cfg.sessionId         = sessionId;
     cfg.clientExecutor    = clientEx;
@@ -209,7 +209,7 @@ static std::shared_ptr<agent::AgentSessionRuntime> setupLocalUnifiedDirect(
         (void)tui;
     }
 
-    auto runtime = agent::AgentSessionRuntime::create(agent, clientIO, std::move(cfg));
+    auto runtime = agent::LocalHostRuntime::create(agent, clientIO, std::move(cfg));
     if (runtime) {
         runtime->start();
     }

@@ -1791,7 +1791,7 @@ set BASE={临时目录}
 
 | 项 | 值 |
 |---|---|
-| 创建 | `AgentHost` + 5 插件 + `Channel` + `AgentSessionRuntime`(tail=100) + 真实 FTXUI TUI + 会话库开 (与 `resource_real_tui` 同一套) |
+| 创建 | `AgentHost` + 5 插件 + `Channel` + `LocalHostRuntime`(tail=100) + 真实 FTXUI TUI + 会话库开 (与 `resource_real_tui` 同一套) |
 | 每轮输入 | 8192 字节用户消息 (估算 2052 token) |
 | 每轮回复 | 600 字节 (估算 155 token), 切 48 个 SSE 帧, 帧间 1 ms |
 | 模型上限 | 300000 token → 达 75% (225000) 触发自动压缩 |

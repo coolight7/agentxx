@@ -15,7 +15,7 @@ namespace test {
 /// 工具白名单只影响该根 / 输入与轮次事件 / 同 sessionId 冲突 / 两个根互不串话 /
 /// 根卸载与通道关闭 / 禁用回收 / 根数预算 / 触发器三种策略与定时器 / 清单查询。
 ///
-/// 用的是真实容器 (`AgentHost`) + 真实 IO 线程 + 真实 `AgentSessionRuntime`,
+/// 用的是真实容器 (`AgentHost`) + 真实 IO 线程 + 真实 `LocalHostRuntime`,
 /// 只把"插件实例"换成手工构造的伪实例 (与 `plugin_runtime` 同一手法): 运行时表
 /// 只要求交给自己一个有效的主程序视图, 不需要动态库。
 asio::awaitable<TestResult> run_plugin_agent_runtime_tests();

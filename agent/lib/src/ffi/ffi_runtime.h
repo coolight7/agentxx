@@ -32,8 +32,7 @@ class ControlPlane;
 namespace agent {
 class CodeAgent;
 class AgentHost;
-class SessionServerAgentIO;
-class AgentSessionRuntime;
+class LocalHostRuntime;
 } // namespace agent
 
 namespace ffi {
@@ -56,7 +55,7 @@ inline std::string_view toSv(const AgentxxStringView* sv) {
 ///
 /// 线程结构 (独立 Client-IO 线程 + 独立 Server-IO 线程 + 可选的收尾线程):
 /// - Server-IO 线程 (serverThread_ 运行 serverIoCtx_):
-///   运行 CodeAgent / AgentHost / SessionServerAgentIO, 处理 ReAct 循环、工具调用、
+///   运行 CodeAgent / AgentHost / LocalHostRuntime (含 HostEndpoint 与会话运行时), 处理 ReAct 循环、工具调用、
 ///   LLM 流式请求、SessionStore (单线程读写保证安全)。
 /// - Client-IO 线程 (clientThread_ 运行 clientIoCtx_):
 ///   运行 FfiClientAgentIO (客户端端点), 处理 Wire 协议编解码、事件分发与嵌入方
@@ -333,7 +332,7 @@ private:
     /// 控制面 (命令表与端点; 不监听 HTTP)
     std::shared_ptr<control::ControlPlane>      controlPlane_;
     /// 统一启动壳 (两端点创建 / init 与驱动顺序 / 关闭顺序)
-    std::shared_ptr<agent::AgentSessionRuntime> runtime_;
+    std::shared_ptr<agent::LocalHostRuntime> runtime_;
     /// client 端点 (仅作为便捷引用; 所有权在 [runtime_])
     std::shared_ptr<FfiClientAgentIO> clientIO_;
     /// 待完成调用表 (客户端应答 / 取消 / 超时 / 收尾都经它结算)
@@ -356,7 +355,7 @@ private:
     /// 模型增删等 op 的默认超时 (毫秒): 要写 yaml 写入磁盘, 给得比查询宽
     // (op 表里各自声明, 这里不重复)
 
-    /// HIL 中断等待嵌入方程序应答超时 (SessionServerAgentIO 配置)
+    /// HIL 中断等待嵌入方程序应答超时 (EndpointConfig::interruptTimeout)
     std::chrono::milliseconds interruptTimeout_{0};
 
     // ---- 事件回调 (值拷贝) ----

@@ -155,7 +155,7 @@ stateDiagram-v2
 - **没有客户端时也跑完会话 (`event.allow_headless_turn`, 默认关闭)**: 只看有没有驱动端 ——
   没有任何驱动端时由 agent 自己起一轮 (嵌入方自己调 `runTurnAsync` 的场景)。客户端的
   断开默认不停止会话 (`EndpointConfig::stopWhenAllClientsDisconnected` 默认关闭,
-  由 `AgentServer::Config` / `AgentSessionRuntime::Config` 传入); 该开关打开后, 本项为 true
+  由 `AgentServer::Config` / `LocalHostRuntime::Config` 传入); 该开关打开后, 本项为 true
   时端点也不在宽限期满后取消正在跑的轮次 (见 [host_endpoint.h])。默认关闭, 避免没人看结果时
   白烧额度。
 - **`inject` 的来源标记**：注入内容只在本请求可见、不进权威上下文，所以其他非 `user` 来源的

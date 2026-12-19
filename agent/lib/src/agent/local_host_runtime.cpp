@@ -1,4 +1,4 @@
-#include "agentxx/agent/session_runtime.h"
+#include "agentxx/agent/local_host_runtime.h"
 
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/base_agent.h"
@@ -29,7 +29,7 @@ void spawnOn(asio::any_io_executor ex, Fn&& fn) {
 
 } // namespace
 
-std::shared_ptr<AgentSessionRuntime> AgentSessionRuntime::create(
+std::shared_ptr<LocalHostRuntime> LocalHostRuntime::create(
     std::shared_ptr<BaseAgent>   agent,
     std::shared_ptr<AgentIOBase> clientIO,
     Config                       cfg
@@ -46,12 +46,12 @@ std::shared_ptr<AgentSessionRuntime> AgentSessionRuntime::create(
         );
         return nullptr;
     }
-    return std::shared_ptr<AgentSessionRuntime>(
-        new AgentSessionRuntime(std::move(agent), std::move(clientIO), std::move(cfg))
+    return std::shared_ptr<LocalHostRuntime>(
+        new LocalHostRuntime(std::move(agent), std::move(clientIO), std::move(cfg))
     );
 }
 
-AgentSessionRuntime::AgentSessionRuntime(
+LocalHostRuntime::LocalHostRuntime(
     std::shared_ptr<BaseAgent>   agent,
     std::shared_ptr<AgentIOBase> clientIO,
     Config                       cfg
@@ -78,13 +78,13 @@ AgentSessionRuntime::AgentSessionRuntime(
     ownsHost_ = (host_ == nullptr);
 }
 
-AgentSessionRuntime::~AgentSessionRuntime() = default;
+LocalHostRuntime::~LocalHostRuntime() = default;
 
-std::shared_ptr<HostEndpoint> AgentSessionRuntime::endpoint() const {
+std::shared_ptr<HostEndpoint> LocalHostRuntime::endpoint() const {
     return endpoint_;
 }
 
-void AgentSessionRuntime::start() {
+void LocalHostRuntime::start() {
     if (started_.exchange(true)) {
         return;
     }
@@ -132,7 +132,7 @@ void AgentSessionRuntime::start() {
     });
 }
 
-asio::awaitable<void> AgentSessionRuntime::runMain() {
+asio::awaitable<void> LocalHostRuntime::runMain() {
     auto agent = agent_;
 
     // ---- agent 节点容器 (进程级: 共享 ioCtx / 线程池 / 事件总线) ----
@@ -263,7 +263,7 @@ asio::awaitable<void> AgentSessionRuntime::runMain() {
     finishMain();
 }
 
-void AgentSessionRuntime::finishMain() {
+void LocalHostRuntime::finishMain() {
     if (clientIO_) {
         clientIO_->onRuntimeStopping();
         if (auto t = clientIO_->transport()) {
@@ -276,7 +276,7 @@ void AgentSessionRuntime::finishMain() {
     }
 }
 
-void AgentSessionRuntime::stop() {
+void LocalHostRuntime::stop() {
     if (stopping_.exchange(true)) {
         return;
     }
@@ -297,11 +297,11 @@ void AgentSessionRuntime::stop() {
     }
 }
 
-bool AgentSessionRuntime::running() const {
+bool LocalHostRuntime::running() const {
     return started_.load(std::memory_order_acquire) && !finished_.load(std::memory_order_acquire);
 }
 
-void AgentSessionRuntime::sendInput(WireUserInput input) {
+void LocalHostRuntime::sendInput(WireUserInput input) {
     if (input.agentId.empty()) {
         input.agentId = agentId_;
     }
@@ -326,7 +326,7 @@ void AgentSessionRuntime::sendInput(WireUserInput input) {
     }
 }
 
-void AgentSessionRuntime::cancel() {
+void LocalHostRuntime::cancel() {
     if (clientIO_) {
         auto clientIO = clientIO_;
         auto aid      = agentId_;
@@ -346,7 +346,7 @@ void AgentSessionRuntime::cancel() {
     }
 }
 
-void AgentSessionRuntime::selectModel(std::string modelName) {
+void LocalHostRuntime::selectModel(std::string modelName) {
     if (clientIO_) {
         auto clientIO = clientIO_;
         auto aid      = agentId_;
@@ -379,7 +379,7 @@ void AgentSessionRuntime::selectModel(std::string modelName) {
     }
 }
 
-void AgentSessionRuntime::requestContextMessages() {
+void LocalHostRuntime::requestContextMessages() {
     if (clientIO_) {
         auto clientIO = clientIO_;
         auto aid      = agentId_;

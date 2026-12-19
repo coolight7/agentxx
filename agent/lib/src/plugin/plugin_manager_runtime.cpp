@@ -3,7 +3,7 @@
 /// 三层的职责分工 (与设计文档 §1 一致):
 /// - **根**: 挂到进程容器上的 agent, 各有一份 `AgentConfig` (提示词/工具白名单/插件挂载);
 ///   建根只能发生在 `start` 这类进程级时机 (在 `mount` 回调里建会被拒, 否则无限嵌套);
-/// - **通道**: 一个 `sessionId` 的驱动壳 —— 把 [AgentSessionRuntime] 的两端接起来,
+/// - **通道**: 一个 `sessionId` 的驱动壳 —— 把 [LocalHostRuntime] 的两端接起来,
 ///   把服务端事件翻成通道事件交给插件, 并把插件的输入/取消/应答转回 wire;
 /// - **触发器 / 定时器**: 把事件或时间转成通道输入 (实现见 plugin_manager_runtime_trigger.cpp)。
 ///
@@ -620,7 +620,7 @@ int32_t PluginManager::runtimeStartChannel(
     clientIO->initSelf(clientIO);
     channel.clientIO = clientIO;
 
-    agent::AgentSessionRuntime::Config cfg;
+    agent::LocalHostRuntime::Config cfg;
     cfg.agentId                = root.rootId;
     cfg.sessionId              = channel.sessionId;
     cfg.clientExecutor         = host->ioCtx()->get_executor();
@@ -671,7 +671,7 @@ int32_t PluginManager::runtimeStartChannel(
         clientIO->clearEventFn();
     };
 
-    auto runtime = agent::AgentSessionRuntime::create(root.agent, clientIO, std::move(cfg));
+    auto runtime = agent::LocalHostRuntime::create(root.agent, clientIO, std::move(cfg));
     if (!runtime) {
         err = "open_channel: 驱动壳创建失败 (参数不完整)";
         return AGENTXX_RESULT_ERR_FAILED;

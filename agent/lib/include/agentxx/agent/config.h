@@ -310,7 +310,7 @@ public:
 
     /// 会话使用的语言 (yaml `language`, 默认 "en", 不支持 auto)
     /// - 解析优先级: YAML 显式配置 > 客户端 hello 携带的界面语言 > 默认 "en"
-    ///   (见 [languageExplicit] 与 SessionServerAgentIO::handleHello)
+    ///   (见 [languageExplicit] 与 HostEndpoint::handleHello)
     std::string language = "en";
 
     /// `language` 是否由配置显式指定 (yaml / FFI 配置 JSON)
@@ -536,8 +536,8 @@ public:
     /// 事件中心是否在没有驱动端时自己开一轮 (yaml `event.allow_headless_turn`, 默认 false)
     /// - 默认关闭: 没有人看结果时不应该烧额度 (没有驱动端时只做延迟投递)
     /// - 打开后不看输入来源: 用户输入、事件投递、后台任务结果都照跑
-    /// - 端点 (`SessionServerAgentIO`) 默认不因客户端断开而停止会话 (见
-    ///   `SessionServerAgentIO::Config::stopWhenAllClientsDisconnected`); 该开关打开时,
+    /// - 端点 (`HostEndpoint`) 默认不因客户端断开而停止会话 (见
+    ///   `EndpointConfig::stopWhenAllClientsDisconnected`); 该开关打开时,
     ///   即使端点打开了断线停止, 客户端断开超过宽限期也不取消正在跑的轮次
     /// - 权限询问这类必须人工回答的中断仍按自己的超时处理, 没人回答时该轮以失败结束
     bool eventAllowHeadlessTurn = false;

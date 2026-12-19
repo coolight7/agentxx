@@ -461,7 +461,7 @@ struct EventClearSessionIsolation {
 ///
 /// 发布方: [PermissionMiddlewareHandle] (切换状态时; 来源可能是权限询问卡片的
 /// 勾选, 也可能是客户端 (TUI Info 侧边栏) 经 WireSetFullAuth 的切换请求)。
-/// 订阅方: 会话服务端点 (SessionServerAgentIO) —— 转发为 WirePermissionState
+/// 订阅方: 会话运行时 (SessionRuntime) —— 由 AgentEndpoint 转发为 WirePermissionState
 /// 广播给所有已连接客户端, 使多端界面同时更新。
 struct EventPermissionFullAuthChanged {
     bool fullAuth = false;
@@ -489,7 +489,7 @@ struct EventCompactContext {
 ///
 /// 发布方: [SummarizationMiddlewareHandle::compactSessionContext] —— **每条**退出路径都发
 /// (正常的 ok=true, 没有 agent 上下文/会话/上下文为空等提前退出发 ok=false)。
-/// 订阅方: 会话服务端点 (SessionServerAgentIO) —— 把排队中的 `compact_context`
+/// 订阅方: 会话运行时 (SessionRuntime) —— 把排队中的 `compact_context`
 /// 命令请求按会话 FIFO 逐个回 `WireAck`, 使调用方知道压缩真的结束了。
 struct EventCompactContextDone {
     std::string sessionId;

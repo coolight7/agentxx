@@ -55,8 +55,6 @@ std::string_view toText(StoreNamespace ns) {
             return "input";
         case StoreNamespace::Event:
             return "event";
-        case StoreNamespace::Broadcast:
-            return "broadcast";
     }
     return "tool";
 }
@@ -73,9 +71,6 @@ std::optional<StoreNamespace> parseNamespace(std::string_view text) {
     }
     if (text == "event") {
         return StoreNamespace::Event;
-    }
-    if (text == "broadcast") {
-        return StoreNamespace::Broadcast;
     }
     return std::nullopt;
 }

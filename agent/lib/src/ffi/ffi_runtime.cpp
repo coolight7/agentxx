@@ -8,7 +8,7 @@
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/io/wire_protocol.h"
-#include "agentxx/agent/session_runtime.h"
+#include "agentxx/agent/local_host_runtime.h"
 #include "agentxx/control/control_plane.h"
 #include "agentxx/util/exception.h"
 #include "asio/co_spawn.hpp"
@@ -550,7 +550,7 @@ int FfiAgentRuntime::start(std::string& err) {
     // - loadPluginsInHost=false: FFI 不让主程序代劳加载插件 (加载要 co_await 插件的
     //   start/挂载事务, 这里交给 agent 自己在 init 里加载, 与单 agent 模式同一路径)
     // - forwardInitProgress=false: 进度已经写进本类的日志环形缓冲
-    agent::AgentSessionRuntime::Config rtCfg;
+    agent::LocalHostRuntime::Config rtCfg;
     rtCfg.host                 = host_;
     rtCfg.sessionId            = sessionId_;
     rtCfg.clientExecutor       = clientIoCtx_->get_executor();
@@ -587,7 +587,7 @@ int FfiAgentRuntime::start(std::string& err) {
         );
     };
 
-    runtime_ = agent::AgentSessionRuntime::create(agent_, clientIO_, std::move(rtCfg));
+    runtime_ = agent::LocalHostRuntime::create(agent_, clientIO_, std::move(rtCfg));
     if (!runtime_) {
         err = "启动壳创建失败 (参数不完整)";
         state_.store(State::Failed, std::memory_order_release);

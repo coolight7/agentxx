@@ -619,7 +619,7 @@ public:
     std::string getModelName() const;
 
     /// 分配下一个 WireDelta 流序号 (仅 io 线程调用)
-    /// - 会话级单调递增; EventBridge 与 SessionServerAgentIO 共用此入口,
+    /// - 会话级单调递增; EventBridge 与 SessionRuntime 共用此入口,
     ///   保证所有新产出的 WireDelta 都分配 seq (重放缓冲依赖 seq 单调性,
     ///   未分配 seq (=0) 的 WireDelta 不会入缓冲, 断线重连增量重放会丢失)
     uint64_t nextDeltaSeq() {
@@ -1283,7 +1283,7 @@ public:
 
     /// 会话语言是否由配置显式指定 (yaml `language` / FFI 配置 JSON 的 language 键)
     /// - 为 true 时连接端点不再用客户端界面语言覆盖会话语言 (见
-    ///   SessionServerAgentIO::handleHello); 客户端界面语言是各端本机偏好,
+    ///   HostEndpoint::handleHello); 客户端界面语言是各端本机偏好,
     ///   会话语言是可分发配置, 两者互不覆盖
     bool isLanguageExplicit() const {
         return agentConfig && agentConfig->languageExplicit;

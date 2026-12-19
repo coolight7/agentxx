@@ -17,7 +17,11 @@
 - [x] 问题汇总、目标模块划分与 13 步重构建议（analysis.md §12、§13）
 - [x] 按模块读实现细节、整理重构计划（analysis.md §14、§15，plan.md）
 - [x] 确认实施口径并更新规划文档（plan.md §6、index.md）
-- [ ] 按 plan.md 分批实施重构（另行开始；本次不改产品代码）
+- [x] 按 plan.md 分批实施重构（见下方“实施记录”）
+  - [x] S1 命名与死代码
+  - [ ] S2 拆协议与事件头
+  - [ ] S3 剥底层的反向依赖
+  - [ ] S4–S13 待实施
 
 ## 阅读与整理记录
 
@@ -83,3 +87,42 @@
   对应测试与 `boundaries`；实施时同步更新对应设计文档与生成物。
 - 报告未逐行通读巨型实现文件（TUI 渲染、各插件实现、`openai_provider.cpp` 等），后续改到这些区域时
   在对应步骤里阅读，必要时补进 analysis.md。
+
+## 实施记录：按 plan.md 分批重构
+
+### S1 命名与死代码（2026-12-20）
+
+实际改动：
+
+- 本地运行壳 `AgentSessionRuntime` 改名 `LocalHostRuntime`：
+  - `agent/lib/include/agentxx/agent/session_runtime.h` → `local_host_runtime.h`
+  - `agent/lib/src/agent/session_runtime.cpp` → `local_host_runtime.cpp`
+  - 测试 `test_session_runtime.{h,cpp}` → `test_local_host_runtime.{h,cpp}`，模块名
+    `session_runtime` → `local_host_runtime`（`test.cpp`、`docs/zh-cn/design/test-modules.md`）
+  - 调用点：`plugin/runtime_state.h`、`ffi/ffi_runtime.*`、`plugin/plugin_manager_runtime.cpp`、
+    `client/src/mode_runners.cpp`、`benchmark/bench_resource*.cpp` 与设计文档（`docs/zh-cn`、`docs/en`）
+  - 每会话 `SessionRuntime` 保留原名（`agent/io/host_endpoint.h`）
+- 清理 `SessionServerAgentIO` 旧名注释 33 处（20 个文件）：按上下文换成现在的类型名
+  （`SessionRuntime` / `HostEndpoint` / `AgentEndpoint` / `SessionIOAdapter` / `EndpointConfig` /
+  `HostEndpoint::handleHello` / `SessionRuntime::onViewMessagesReplaced` / `AgentEndpoint::subscribeAgentEvents`），
+  含 `docs/zh-cn/design/roadmap.md` 的表述；代码里已无该名字。
+- `ffi/ffi_runtime.h`：删除已删类的死前向声明 `class SessionServerAgentIO;`，注释同步改
+  （`LocalHostRuntime` / `EndpointConfig::interruptTimeout`）。
+- 中间件状态键：`middleware.h:436-444` 的“稳定附加段表（已退役）”注释改写成
+  `graphDataKey_messageCheckInfo` 的实际用途（消息条数 / system 提示词哈希诊断，仍在使用，不能删）；
+  真正退役的段落通道不再有常量残留。
+- 清理“预留/未实现”项（逐项判断，只删无写入方/无读取方的）：
+  - 删除 `StoreNamespace::Broadcast`（无写入方、无读取方）：`store/store_types.{h,cpp}`、
+    `plugin/api/plugin_api.h` 与 `agent/session_store.h` 的 ns 取值说明同步去掉 `broadcast`。
+  - 保留并注明：`plugin_api.h` 的 `flags` 字段（插件接口表 ABI 布局，改它要同步四件套）、
+    `PointType::Notify`（`pointTypeKey` 仍映射对外字符串，归 S11 的 feature 整理一起处理）、
+    `plugin_paths.h` 的 installed 目录（只是路径约定）、`interrupt_ui.h` 的 `multiline` 字段
+    （界面描述层 JSON 字段，归 S11/S12）、`store_types` 之外的各类“占位提示 / 预留 id”注释
+    （都是现役逻辑的说明，不是死代码）。
+
+验证：
+
+- `windows_debug_build.bat --quick lib test client` 构建通过（改文件名后需手动 `cmake <nested_lib_build>`
+  让 GLOB_RECURSE 重新收集源文件；benchmark 单独编过 `agentxx_benchmark_repo`）。
+- `agentxx_test --log-level warn boundaries local_host_runtime`：boundaries 22 通过、
+  local_host_runtime 66 通过，合计 passed=88 failed=0。全量在批一结束（S3 后）一起跑。

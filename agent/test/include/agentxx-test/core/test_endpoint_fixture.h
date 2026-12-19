@@ -1,6 +1,6 @@
 #pragma once
 
-/// 测试用的 host 端点夹具 (替代原先直接 new SessionServerAgentIO 的写法)
+/// 测试用的 host 端点夹具 (HostEndpoint + AgentEndpoint + SessionRuntime)
 ///
 /// - 建一个 AgentHost, 把 agent 挂成内置根 `root`
 /// - 在一条进程内 channel 上服务一个连接, 客户端一侧由测试直接读写

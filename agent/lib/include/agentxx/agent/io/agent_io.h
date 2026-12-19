@@ -31,7 +31,7 @@ namespace agent {
 ///
 /// 连接方式 (强制 transport: 两端点之间必须经 transport 连接, 进程内用 Channel):
 ///
-///   BaseAgent ──进程内直调──▶ server 端点 (SessionServerAgentIO)
+///   BaseAgent ──进程内直调──▶ server 端点 (HostEndpoint / AgentEndpoint / SessionRuntime)
 ///            sendToPeer(事件)/        │ transport (Channel | WebSocket)
 ///            getInput/handleInterrupt ▼
 ///                                client 端点 (TUIClientAgentIO / StdIOClientAgentIO)
@@ -42,7 +42,7 @@ namespace agent {
 ///
 /// 子类:
 /// - TUIClientAgentIO / StdIOClientAgentIO: 客户端渲染端点
-/// - SessionServerAgentIO: 服务端会话驱动端点 (被 BaseAgent 驱动)
+/// - SessionRuntime: 服务端会话运行时 (被 BaseAgent 驱动; 由 AgentEndpoint 持有, 经 HostEndpoint 分发)
 ///
 /// 下文按接口角色标注:
 /// - [双向]   client/server 端点都可用/需实现
@@ -50,7 +50,7 @@ namespace agent {
 /// - [server] 仅服务端端点 (被 BaseAgent 驱动的一侧) 应当实现或使用
 /// - [client-io] 与 [server-io]:
 ///   - client 侧端点面对单个 server 端点 (或会话)
-///   - server 侧端点 (SessionServerAgentIO) 支持连接多个 client-io (一对多 1:N),
+///   - server 侧端点 (HostEndpoint / AgentEndpoint) 支持连接多个 client-io (一对多 1:N),
 ///     使多个 UI (如终端 TUI/CLI、Web 界面等) 可同时连接查看并交互同一个 session
 ///   - 多 client-io 下的数据归属与转发规则:
 ///     - 会话状态 (当前模型/会话绑定/消息队列/上下文统计) 只由 server 端点持有并修改,
@@ -72,7 +72,7 @@ public:
 
     /// 向对端发送消息 (经 transport)
     /// - 必须先 setTransport; 未设置时记录错误日志并丢弃
-    /// - virtual: 服务端点 (SessionServerAgentIO) 覆写以对 WireDelta 追加缓冲等本地处理
+    /// - virtual: 会话 IO 适配器 (SessionIOAdapter) 覆写以把消息交给所属的会话运行时
     virtual void sendToPeer(WireMessage msg);
 
     /// 默认根 id (客户端在 hello_ack.agents 里取 primary 的那个; 缺省 `root`)
@@ -147,8 +147,8 @@ public:
     virtual uint64_t sendUserInput(std::string sessionId, std::string text);
 
     /// 服务端就绪通知 [client] (默认空实现, 客户端端点按需覆写):
-    /// - 本地模式: server-io (SessionServerAgentIO) 的会话驱动循环启动前由
-    ///   mode_runners 调用, 表示 init() 等启动工作完成、可以开始处理用户输入
+    /// - 本地模式: 本地运行壳 (LocalHostRuntime) 在会话驱动循环启动前调用,
+    ///   表示 init() 等启动工作完成、可以开始处理用户输入
     /// - 远程模式: 连接握手完成后由连接协程调用
     /// 客户端 (TUI) 据此解除"启动中"输入限制并刷新待发送队列
     /// - 基类默认实现通知事件接收器 (ClientEventSink::onReady); 覆写方应调用
@@ -156,7 +156,7 @@ public:
     virtual void onServerReady();
 
     /// 运行壳即将关闭 [client] (默认空实现, 客户端端点按需覆写):
-    /// - 由启动壳 ([AgentSessionRuntime]) 在发起关闭时、关闭 transport 之前调用
+    /// - 由启动壳 ([LocalHostRuntime]) 在发起关闭时、关闭 transport 之前调用
     /// - 客户端端点在此处理"还挂着的交互": 失败待应答的中断、冲刷增量合批、
     ///   通知上层不再有事件 —— 关掉 transport 之后这些动作都发不出去
     virtual void onRuntimeStopping() {}
@@ -170,7 +170,7 @@ public:
     /// 展示历史被整段替换后通知 [server] (默认空实现, 服务端端点按需覆写)
     /// - 插件接口表的 `set_view_messages` 改写展示历史后调用: 旧行已全部删掉重写,
     ///   id 也重新分配过, 客户端副本没有可用的增量, 只能整段重建
-    /// - 实现见 [SessionServerAgentIO::onViewMessagesReplaced] (重推一次尾部同步)
+    /// - 实现见 [SessionRuntime::onViewMessagesReplaced] (重推一次尾部同步)
     virtual void onViewMessagesReplaced() {}
 
     /// 服务端启动进度通知 [client] (默认空实现, 客户端端点按需覆写):

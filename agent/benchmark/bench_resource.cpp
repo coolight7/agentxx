@@ -3,7 +3,7 @@
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/wire_protocol.h"
-#include "agentxx/agent/session_runtime.h"
+#include "agentxx/agent/local_host_runtime.h"
 #include "agentxx/ffi_api.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "asio/co_spawn.hpp"
@@ -191,7 +191,7 @@ void benchResourceStdio() {
     }
 
     // 进程内连接: 运行壳建 Channel 传输对、加载插件、init 并就绪 (与本地模式同一路径)
-    agent::AgentSessionRuntime::Config rtCfg;
+    agent::LocalHostRuntime::Config rtCfg;
     rtCfg.sessionId            = sessionId;
     rtCfg.clientExecutor       = clientEx;
     rtCfg.initialSyncTailCount = 0; // stdio: 完整同步
@@ -203,9 +203,9 @@ void benchResourceStdio() {
     rtCfg.onStopped = [&runtimeStopped]() {
         runtimeStopped.store(true);
     };
-    auto runtime = agent::AgentSessionRuntime::create(agent, io, std::move(rtCfg));
+    auto runtime = agent::LocalHostRuntime::create(agent, io, std::move(rtCfg));
     if (!runtime) {
-        std::cout << "  [resource][stdio] AgentSessionRuntime::create failed" << std::endl;
+        std::cout << "  [resource][stdio] LocalHostRuntime::create failed" << std::endl;
         return;
     }
     runtime->start();

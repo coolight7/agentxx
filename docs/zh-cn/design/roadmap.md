@@ -307,6 +307,6 @@
   `WireReply{reqId,ok,reason,error,data}`，删掉 `WireInputAck`/`WireAck`/`WireSessionList`/
   `WireSwitchSession` 等逐请求应答类型；会话关注改用 `session_focus`（带 `historyTail` /
   `afterViewSeq`）/ `session_unfocus`，模型列表按根走 `model_list`、模型信息按会话走
-  `model_info`；连接阶段去掉 `unbound`；`SessionServerAgentIO` 由 `HostEndpoint` /
-  `SessionRuntime` 取代；控制面挂到 `AgentHost`；FFI API 7（33 个导出符号）。
+  `model_info`；连接阶段去掉 `unbound`；原服务端会话端点拆为 `HostEndpoint` /
+  `AgentEndpoint` / `SessionRuntime`；控制面挂到 `AgentHost`；FFI API 7（33 个导出符号）。
   详见 `resource/history/agent-level-connection/`。

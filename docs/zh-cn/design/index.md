@@ -571,7 +571,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 - **历史分页 (viewMessages 尾窗同步)**: 长会话恢复时服务端仅同步末尾窗口, 条数取自
   `session_focus.historyTail` (远程 TUI 声明 100 = 本地 TUI 的 `kTuiInitialSyncTailCount`,
   远程 CLI 声明 0 = 完整同步; 未声明 (-1) 时用 `EndpointConfig::initialSyncTailCount`,
-  由 `AgentServer::Config` / `AgentSessionRuntime::Config` 传给 host 端点配置);
+  由 `AgentServer::Config` / `LocalHostRuntime::Config` 传给 host 端点配置);
   `sync.fromIndex` 携带窗口起始绝对下标、`sync.totalMessages` 携带会话总消息数。
   客户端 (TUI) 向上滚动接近窗口顶部时发送 `get_view_messages(beforeIndex, count)` 分页拉取更早历史,
   服务端以 `reply`（`data: {startIndex, totalCount, messages[]}`）回应; 分页只由上滚
@@ -595,7 +595,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   仍按页拉回。历史分页前插与整体同步不触发清理; 只限条数不按字节
 - **Grace Period**: 默认客户端断开不影响会话 (轮次继续执行); 打开
   `EndpointConfig::stopWhenAllClientsDisconnected`（由 `AgentServer::Config` /
-  `AgentSessionRuntime::Config` 的同名项传入）后, 全部界面连接 (角色 `Ui`, 控制面连接不算)
+  `LocalHostRuntime::Config` 的同名项传入）后, 全部界面连接 (角色 `Ui`, 控制面连接不算)
   断开且轮次活动时按 `gracePeriod` 等待重连, 期满仍无界面连接则取消轮次并结束挂起的中断
 - **多个 client-io 接入同一 host 端点 (1:N)**: `HostEndpoint` 可以同时接入多个 client-io
   (界面 TUI/CLI、控制面、插件通道、FFI), 但连接不再绑定会话: 连接表与每连接的关注集合
@@ -791,7 +791,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   - 启动连接状态 (banner 提示): TUI 启动后消息列表 banner 按连接状态显示 ——
     启动中 (Connecting, 输入进入待发送队列, 连接完成后自动发送) /
     连接失败 (Failed, 显示"连接失败 + [重试]"可点击按钮重新连接) / 已连接 (正常输入);
-    本地模式由 `AgentSessionRuntime` 启动到就绪时回调 `onServerReady` 置就绪,
+    本地模式由 `LocalHostRuntime` 启动到就绪时回调 `onServerReady` 置就绪,
     远程模式由 mode_runners 连接协程驱动 (ConnState 存于 TUIRenderState::connState)
   - 启动进度逐步展示: agent init() 各阶段 (模型注册表/中间件/加载 MCP server/RAG/
     加载插件(含运行环境检测: python/node 与 PowerShell 探测)等) 经

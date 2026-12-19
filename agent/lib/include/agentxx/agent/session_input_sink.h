@@ -11,7 +11,7 @@ namespace agent {
 /// 一轮 `runTurnAsync`, 否则两次轮次会同时改同一个 `Session` 的上下文。因此
 /// "往会话里塞一轮输入"统一经这个接口交回给当前驱动者排队。
 ///
-/// 实现方: `SessionServerAgentIO` (服务端会话端点)。端点把弱引用登记在
+/// 实现方: `SessionRuntime` (服务端会话运行时)。它把弱引用登记在
 /// `Session::inputSink` 上, 投递方 (事件中心) 经 `Session` 取一次。
 class SessionInputSink {
 public:

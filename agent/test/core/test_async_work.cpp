@@ -221,7 +221,7 @@ public:
     std::mutex        mutex;
 };
 
-/// 探针: 模拟"驱动会话的端点" (生产里是 SessionServerAgentIO), 只关心任务表变化通知
+/// 探针: 模拟"驱动会话的端点" (生产里是 SessionRuntime), 只关心任务表变化通知
 class AwProbeSink : public agentxx::agent::SessionInputSink {
 public:
 
@@ -1019,7 +1019,7 @@ asio::awaitable<void> test_works_changed_notification() {
     if (!ctx || !ctx->sessions) {
         co_return;
     }
-    // 端点登记为这个会话的驱动者 (生产里由 SessionServerAgentIO 在 run() 时挂上)
+    // 端点登记为这个会话的驱动者 (生产里由 SessionRuntime 在 run() 时挂上)
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         auto session = ctx->sessions->getOrCreate(fx->sessionId);
         if (!session) {

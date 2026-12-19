@@ -213,7 +213,7 @@ protected:
     /// - 按 AgentConfig 的 `event.*` 填预算与默认值
     /// - 注入"跑一轮"回调: 没有任何驱动端 (headless 嵌入方) 且 `event.allow_headless_turn`
     ///   时由事件中心自己开一轮 (否则只做延迟投递, 不烧额度); 该开关在端点打开
-    ///   `SessionServerAgentIO::Config::stopWhenAllClientsDisconnected` 时也阻止断线取消轮次
+    ///   `EndpointConfig::stopWhenAllClientsDisconnected` 时也阻止断线取消轮次
     /// - 注入后重启时经 shutdownAsync 的 closeAll 清空等待与定时器
     void initEventHub(asio::any_io_executor executor);
 

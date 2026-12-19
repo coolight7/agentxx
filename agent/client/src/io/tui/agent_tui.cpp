@@ -1109,7 +1109,7 @@ void TUIClientAgentIO::stop() {
 // 覆盖场景:
 // - 本地一体模式: TUI 启动后 agent 线程仍在 init() (MCP 连接等可能耗时数秒),
 //   期间 connState=Connecting, banner 显示"启动中", 用户输入进入待发送队列;
-//   SessionServerAgentIO 会话驱动循环启动前经 onServerReady() 置 Connected 并刷新队列
+//   LocalHostRuntime 会话驱动循环启动前经 onServerReady() 置 Connected 并刷新队列
 // - 远程模式: WS 连接握手期间 connState=Connecting; 连接失败置 Failed,
 //   banner 显示失败 + [重试] 按钮, 用户点击后 requestRetry() 唤醒连接协程重试
 // ---------------------------------------------------------------------------

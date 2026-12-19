@@ -109,7 +109,7 @@ path/to/agentxx_test string_util regex  # 只跑指定模块
 | `math_tools` | 异步 | 通用 |
 | `share_store` | 异步 | 通用 |
 | `session_persistence` | 异步 | 通用 |
-| `session_runtime` | 异步 | 通用 |
+| `local_host_runtime` | 异步 | 通用 |
 | `rag_search` | 异步 | 通用 |
 | `datetime` | 异步 | 通用 |
 | `filesystem` | 异步 | 通用 |

@@ -321,7 +321,7 @@ public:
     // ---- share store (session.db store 表) ----
 
     /// 读取条目; 不存在/打开失败返回 nullopt
-    /// - [ns] 为命名空间文本 (`tool` / `call` / `input` / `event` / `broadcast`);
+    /// - [ns] 为命名空间文本 (`tool` / `call` / `input` / `event`);
     ///   各命名空间的 id 各自从 1 开始编号
     std::optional<std::string>
         getShareStoreItem(std::string_view sessionId, std::string_view ns, size_t id);

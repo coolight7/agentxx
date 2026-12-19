@@ -18,7 +18,7 @@ void PermissionMiddlewareHandle::setFullAuthorized(bool authorized) noexcept {
         return;
     }
     fullAuthorized_ = authorized;
-    // 状态变更广播: 会话服务端点 (SessionServerAgentIO) 订阅本事件后向所有
+    // 状态变更广播: 会话运行时 (SessionRuntime) 订阅本事件后向所有
     // 已连接客户端广播 WirePermissionState, 使多端界面的授权按钮保持一致
     // - 来源两条: 权限询问卡片勾选"完全授权所有权限", 客户端 (TUI) 切换请求
     auto bus = registeredBus_.lock();

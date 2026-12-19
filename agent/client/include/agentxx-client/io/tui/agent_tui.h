@@ -723,7 +723,7 @@ private:
     /// - 已有请求未返回时直接忽略 (historyLoading 去重); hasMoreHistory 边界判断
     /// - 页大小 kHistoryPageSize 与服务端的默认值一致
     void requestOlderHistory();
-    /// 历史分页每页条数 (与服务端 SessionServerAgentIO 的默认值一致)
+    /// 历史分页每页条数 (与服务端 SessionRuntime 的默认值一致)
     static constexpr uint32_t kHistoryPageSize = 100;
 
     // ---- 历史分页期间的滚动屏蔽 ----

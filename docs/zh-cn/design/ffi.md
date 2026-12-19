@@ -73,7 +73,7 @@
 
 启动时序 (clientEx ↔ agentEx):
 
-1. `AgentSessionRuntime::create(agent_, clientIO_, cfg)` 建进程内 channel 对并给
+1. `LocalHostRuntime::create(agent_, clientIO_, cfg)` 建进程内 channel 对并给
    `clientIO_` 绑上客户端一侧的 transport；`start()` 里由运行壳统一组织下面几步
 2. **在 client 线程**: `co_spawn(clientIO->runTransportLoop())` 并发出 `hello` 与
    `session_focus{agentId:"root", sessionId, historyTail, language}`（服务端一侧
@@ -802,7 +802,7 @@ await client.dispose();                                // destroy + 释放回调
 
 ## 7. 实现细节补充
 
-- **Channel 直连**: 运行壳 `AgentSessionRuntime` 建进程内 channel 对 (零序列化
+- **Channel 直连**: 运行壳 `LocalHostRuntime` 建进程内 channel 对 (零序列化
   concurrent_channel), 连接交给 `AgentHost` 的 `HostEndpoint`; `FfiClientAgentIO` 为
   client 端点, 与 TUI/CLI 的 transport 抽象完全同构
 - **工作目录回退**: `config_json.workDir` 支持 `~`/`${VAR}` 展开与相对路径;

@@ -671,7 +671,7 @@ typedef struct AgentxxPluginSessionIface {
     uint32_t struct_size;
 
     /// 读取共享存储条目 (**异步**)
-    /// - `ns` 取值 `tool` / `call` / `input` / `event` / `broadcast` (空 = `tool`)
+    /// - `ns` 取值 `tool` / `call` / `input` / `event` (空 = `tool`)
     /// - 内容属于 `session_id` 这个会话; 同一个 id 在不同会话里是不同内容
     /// - 成功时 `payload` 是条目正文; 条目不存在时
     ///   `status = PLUGINXX_OPERATOR_FAILED` 并给出原因文本

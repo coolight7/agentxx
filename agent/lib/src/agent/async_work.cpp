@@ -107,7 +107,7 @@ int64_t steadyNowMs() {
 /// 通知创建者会话的端点: 任务表变了 (提交 / 起跑 / 终态)
 ///
 /// 后台任务队列的状态变化不会自己触发任何下发 —— 界面上看到的「后台任务」段是随
-/// 上下文统计来的, 只有端点 (SessionServerAgentIO) 能推。端点实现了
+/// 上下文统计来的, 只有会话运行时 (SessionRuntime) 能推。它实现了
 /// [SessionInputSink::onAsyncWorksChanged] 就会重发一次快照, 界面随之更新。
 ///
 /// - 投递到容器 io 线程执行: `SessionsManager` 与 `Session::inputSink` 都只在该线程

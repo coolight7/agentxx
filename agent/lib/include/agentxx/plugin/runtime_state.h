@@ -9,9 +9,9 @@
 /// 三条归属规则:
 /// - 每个对象都带 `owner` (插件实例名): 插件禁用/卸载时按它整批回收;
 /// - 根与通道用 `int64_t` / `std::string` 句柄寻址, 插件手里只有 id, 不传裸指针;
-/// - 通道记录持有 [AgentSessionRuntime] (两端点 + 驱动协程), 关通道就是停它。
+/// - 通道记录持有 [LocalHostRuntime] (两端点 + 驱动协程), 关通道就是停它。
 #include "agentxx/agent/config.h"
-#include "agentxx/agent/session_runtime.h"
+#include "agentxx/agent/local_host_runtime.h"
 #include "agentxx/plugin/api/plugin_api.h"
 #include "asio/steady_timer.hpp"
 #include "fmt/format.h"
@@ -100,7 +100,7 @@ struct RuntimeChannel {
     std::weak_ptr<PluginInstance> inst;
 
     /// 驱动壳 (根就绪后才建)
-    std::shared_ptr<agent::AgentSessionRuntime> runtime;
+    std::shared_ptr<agent::LocalHostRuntime> runtime;
     /// client 端点 (事件来源; 与 runtime 同生命周期)
     std::shared_ptr<PluginChannelAgentIO> clientIO;
 

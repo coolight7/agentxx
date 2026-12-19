@@ -3,11 +3,11 @@
 // 覆盖:
 // - `parseUserInputJson` 的 8 类边界 (它把 FFI 里的输入解析提出来, CLI/FFI/插件
 //   共用同一套规则, 改动会同时影响三方, 因此单独覆盖)
-// - `AgentSessionRuntime` 的创建: 缺参数拒绝、start 幂等、init 后驱动循环起得来、
+// - `LocalHostRuntime` 的创建: 缺参数拒绝、start 幂等、init 后驱动循环起得来、
 //   stop 后 running 归零、init 失败时上报并退出
 // - 已初始化 (skipInit) 的 agent: 投递一条输入 → 收到增量与轮次结束 → 会话末尾是
 //   模型最终回答 (插件通道就按这条路走)
-#include "agentxx-test/core/test_session_runtime.h"
+#include "agentxx-test/core/test_local_host_runtime.h"
 #include "agentxx-test/core/fake_provider.h"
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"
@@ -15,7 +15,7 @@
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/embedded_client_agent_io.h"
 #include "agentxx/agent/io/user_input_json.h"
-#include "agentxx/agent/session_runtime.h"
+#include "agentxx/agent/local_host_runtime.h"
 #include "asio/executor_work_guard.hpp"
 #include "asio/redirect_error.hpp"
 #include "asio/steady_timer.hpp"
@@ -47,7 +47,7 @@ namespace test {
 namespace {
 
 using agentxx::agent::AgentConfig;
-using agentxx::agent::AgentSessionRuntime;
+using agentxx::agent::LocalHostRuntime;
 using agentxx::agent::EmbeddedClientAgentIO;
 
 constexpr std::string_view kRtModelName = "test-rt-fake";
@@ -311,18 +311,18 @@ asio::awaitable<void> testRuntimeLifecycle() {
     {
         auto                               agent = std::make_shared<agentxx::agent::CodeAgent>(makeRtConfig());
         auto                               io    = std::make_shared<RecordingClientIO>(ex);
-        agent::AgentSessionRuntime::Config cfg;
+        agent::LocalHostRuntime::Config cfg;
         cfg.sessionId      = "rt-lack-args";
         cfg.clientExecutor = ex;
-        XX_TEST_EXPECT_TRUE(AgentSessionRuntime::create(nullptr, io, cfg) == nullptr);
+        XX_TEST_EXPECT_TRUE(LocalHostRuntime::create(nullptr, io, cfg) == nullptr);
         auto noEx           = cfg;
         noEx.clientExecutor = asio::any_io_executor{};
-        XX_TEST_EXPECT_TRUE(AgentSessionRuntime::create(agent, io, noEx) == nullptr);
+        XX_TEST_EXPECT_TRUE(LocalHostRuntime::create(agent, io, noEx) == nullptr);
         auto noSid = cfg;
         noSid.sessionId.clear();
-        XX_TEST_EXPECT_TRUE(AgentSessionRuntime::create(agent, io, noSid) == nullptr);
+        XX_TEST_EXPECT_TRUE(LocalHostRuntime::create(agent, io, noSid) == nullptr);
         // 没有客户端端点: 不要求 clientExecutor
-        XX_TEST_EXPECT_TRUE(AgentSessionRuntime::create(agent, nullptr, noEx) != nullptr);
+        XX_TEST_EXPECT_TRUE(LocalHostRuntime::create(agent, nullptr, noEx) != nullptr);
     }
 
     // 2) 正常创建: start 幂等, init 完成后驱动循环起来, stop 后 running 归零
@@ -332,10 +332,10 @@ asio::awaitable<void> testRuntimeLifecycle() {
         auto           io = std::make_shared<RecordingClientIO>(harness.executor());
         io->initSelf(io);
 
-        agent::AgentSessionRuntime::Config cfg;
+        agent::LocalHostRuntime::Config cfg;
         cfg.sessionId      = "rt-lifecycle";
         cfg.clientExecutor = harness.executor();
-        auto runtime       = AgentSessionRuntime::create(agent, io, cfg);
+        auto runtime       = LocalHostRuntime::create(agent, io, cfg);
         XX_TEST_EXPECT_TRUE(runtime != nullptr);
         if (!runtime) {
             co_return;
@@ -372,13 +372,13 @@ asio::awaitable<void> testRuntimeLifecycle() {
         io->initSelf(io);
 
         std::atomic<int>                   initErrors{0};
-        agent::AgentSessionRuntime::Config cfg;
+        agent::LocalHostRuntime::Config cfg;
         cfg.sessionId      = "rt-init-fail";
         cfg.clientExecutor = harness.executor();
         cfg.onInitError    = [&initErrors](std::string_view) {
             initErrors.fetch_add(1);
         };
-        auto runtime = AgentSessionRuntime::create(agent, io, std::move(cfg));
+        auto runtime = LocalHostRuntime::create(agent, io, std::move(cfg));
         XX_TEST_EXPECT_TRUE(runtime != nullptr);
         if (!runtime) {
             co_return;
@@ -422,12 +422,12 @@ asio::awaitable<void> testRuntimeTurn() {
     auto io = std::make_shared<RecordingClientIO>(harness.executor());
     io->initSelf(io);
 
-    agent::AgentSessionRuntime::Config rtCfg;
+    agent::LocalHostRuntime::Config rtCfg;
     rtCfg.sessionId             = "rt-turn";
     rtCfg.clientExecutor        = harness.executor();
     rtCfg.skipInit              = true; // 已初始化: 启动壳只驱动会话
     rtCfg.autoRequestComponents = false;
-    auto runtime                = AgentSessionRuntime::create(agent, io, std::move(rtCfg));
+    auto runtime                = LocalHostRuntime::create(agent, io, std::move(rtCfg));
     XX_TEST_EXPECT_TRUE(runtime != nullptr);
     if (!runtime) {
         co_return;
@@ -494,12 +494,12 @@ asio::awaitable<void> testRuntimeStandalone() {
     provider->pushText("standalone reply");
     FakeProvider::inject(*agent, kRtModelName, provider);
 
-    agent::AgentSessionRuntime::Config rtCfg;
+    agent::LocalHostRuntime::Config rtCfg;
     rtCfg.sessionId             = "rt-standalone";
     rtCfg.skipInit              = true;
     rtCfg.autoRequestComponents = false;
     // 不传 clientIO / clientExecutor: 只构造 agent-io 单独运行
-    auto runtime = AgentSessionRuntime::create(agent, nullptr, std::move(rtCfg));
+    auto runtime = LocalHostRuntime::create(agent, nullptr, std::move(rtCfg));
     XX_TEST_EXPECT_TRUE(runtime != nullptr);
     if (!runtime) {
         co_return;
@@ -616,7 +616,7 @@ asio::awaitable<void> testStandaloneSessionServerIO() {
 // ---------------------------------------------------------------------------
 // 入口
 // ---------------------------------------------------------------------------
-asio::awaitable<TestResult> run_session_runtime_tests() {
+asio::awaitable<TestResult> run_local_host_runtime_tests() {
     testParseUserInputJson();
     co_await testRuntimeLifecycle();
     co_await testRuntimeTurn();

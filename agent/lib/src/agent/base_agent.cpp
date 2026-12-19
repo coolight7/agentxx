@@ -1964,7 +1964,7 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
     }
 
     // 中断等待超时: 由 AgentRunner 内部统一解析 (取 IO 端点
-    // SessionServerAgentIO::interruptTimeout 配置, <=0 不限制)
+    // SessionRuntime::interruptTimeout 配置, <=0 不限制)
 
     // llm callback: 由 EventBridge 统一处理 GraphEvent -> 会话增量 WireDelta/历史/总线发布
     auto eventCallback = eventBridge->makeCallback();

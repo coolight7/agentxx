@@ -14,7 +14,7 @@
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/wire_protocol.h"
-#include "agentxx/agent/session_runtime.h"
+#include "agentxx/agent/local_host_runtime.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/util/observability.h"
 #include "asio/co_spawn.hpp"
@@ -540,7 +540,7 @@ void benchResourceRealTui() {
     }
 
     // 进程内连接: 运行壳建 Channel 传输对、加载插件、init 并就绪 (与本地模式同一路径)
-    agent::AgentSessionRuntime::Config rtCfg;
+    agent::LocalHostRuntime::Config rtCfg;
     rtCfg.sessionId            = sessionId;
     rtCfg.clientExecutor       = clientEx;
     rtCfg.initialSyncTailCount = 100; // TUI 尾窗 100 条 + 向上分页
@@ -554,9 +554,9 @@ void benchResourceRealTui() {
     rtCfg.onStopped = [&runtimeStopped]() {
         runtimeStopped.store(true);
     };
-    auto runtime = agent::AgentSessionRuntime::create(agent, tui, std::move(rtCfg));
+    auto runtime = agent::LocalHostRuntime::create(agent, tui, std::move(rtCfg));
     if (!runtime) {
-        std::cout << "  [resource][real_tui] AgentSessionRuntime::create failed" << std::endl;
+        std::cout << "  [resource][real_tui] LocalHostRuntime::create failed" << std::endl;
         return;
     }
     // 传输计数代理: 运行壳建好传输对后, 在客户端一侧再包一层计数
@@ -2348,7 +2348,7 @@ static void runLongCtxScenario(bool withTui) {
     }
 
     // 进程内连接: 运行壳接管容器 (host) 的插件加载、init、挂根与就绪
-    agent::AgentSessionRuntime::Config rtCfg;
+    agent::LocalHostRuntime::Config rtCfg;
     rtCfg.host                  = host;
     rtCfg.sessionId             = sessionId;
     rtCfg.clientExecutor        = clientEx;
@@ -2364,9 +2364,9 @@ static void runLongCtxScenario(bool withTui) {
     rtCfg.onStopped = [&runtimeStopped]() {
         runtimeStopped.store(true);
     };
-    auto runtime = agent::AgentSessionRuntime::create(agent, tui, std::move(rtCfg));
+    auto runtime = agent::LocalHostRuntime::create(agent, tui, std::move(rtCfg));
     if (!runtime) {
-        std::cout << "  [resource] AgentSessionRuntime::create failed" << std::endl;
+        std::cout << "  [resource] LocalHostRuntime::create failed" << std::endl;
         return;
     }
     // 传输计数代理: 运行壳建好传输对后, 在客户端一侧再包一层计数
