@@ -6,7 +6,7 @@
 > 已完成：协议 v6、服务端端点、`AgentHost`/`AgentServer`/`AgentSessionRuntime`、控制面上移 host、
 > FFI、客户端（TUI / stdio / jsonl / 插件通道 / 模式入口）、测试与基准迁移、schema 与字段文档、
 > 中英文设计文档。分支 `wip/agent-level-connection`，主分支不受影响。
-> 遗留：`HostEndpoint` ↔ `AgentHost` 引用环泄漏未修（见文末「遗留事项」）。
+> 引用环（`HostEndpoint` ↔ `AgentHost`）已修，见文末「引用环修复」。
 
 ## 进度总览
 
@@ -259,11 +259,43 @@ schema 与字段文档 -> 全量测试 -> 文档同步。
 - 全量 `agentxx_test`：首跑 45439 通过 / 1 失败（即上述 `testCallFromCallback` 竞争）；修复后复跑
   `Total: passed=45440 failed=0`（退出码 0）。
 
+## 引用环修复（2026-12-19 收尾）
+
+`AgentHost::endpoint_`（`shared_ptr<HostEndpoint>`）与 `HostEndpoint::host_`（`shared_ptr<AgentHost>`）
+互相强持有，`AgentHost` 释放后端点不析构，端点里的事件订阅也留在总线上。改动：
+
+- `HostEndpoint::host_`、`AgentEndpoint::endpoint_` 改为 `weak_ptr`，`host()` / `endpoint()` 返回
+  `lock()` 的结果；用到它们的地方都改成先 `lock()` 再判空（创建会话、列出/改名会话、模型增删、
+  权限设置、host tool 注册/注销、路由失败回错、断开清理、hello 里的主程序事件、广播订阅等）。
+- `AgentEndpoint::subscribeAgentEvents` 的转发回调改为弱引用 `HostEndpoint`：订阅留在总线上时
+  不再保活端点。
+- `HostEndpoint` 新增 `ioCtx_`（`shared_ptr<asio::io_context>`，在 `create` 里取自容器），`ex_` 由
+  它取执行器：端点可能被连接协程持有到容器释放之后，执行器所在的 io_context 必须比端点活得久。
+- `AgentEndpoint::getOrCreateSession` 的驱动协程改为强持有 `SessionRuntime`（`[runtime]` 包一层
+  `co_await runtime->run()`）：端点释放后协程收尾期间运行时对象仍然有效。
+- 新增 `AgentEndpoint::~AgentEndpoint()`：析构时对本根所有会话运行时调 `stop()`。
+- `SessionRuntime::run()` 空闲等待处发现所属 `AgentEndpoint` 已释放就退出循环（`break`），不再
+  一直等 `wakeChannel_`。
+- `agent/test/core/test_agent_host.cpp` 新增 `test_host_endpoint_ownership`：`host.reset()` 后
+  `weakHost` 立即过期而端点、根分组仍在；离开作用域后三者全部过期。
+
+环打破后，原来被环掩盖的两处释放错误也一起修掉（测试里偶发 ASan 用后释放）：
+
+- 端点释放时驱动协程仍持有 `SessionRuntime` 强引用（上面的包装协程 + 析构里 `stop()`）。
+- `HostEndpoint` 释放后 `ex_` 指向的 io_context 已销毁（上面的 `ioCtx_` 强引用）。
+
+### 验证
+
+- 构建：`--quick lib` / `--quick test` / `--quick client` / `--quick all` 均退出码 0。
+- 循环复跑：`input_delivery` 8 次（每次 145/0，修复前约 1/4 次 ASan 用后释放）、`jsonl_mode`
+  8 次（每次 78/0，修复前偶发 `io_context::basic_executor_type::execute` 用后释放）。
+- 模块组合：`boundaries` 22、`ffi_c_api` 625、`event_delivery` 65、`agent_host` 271、
+  `session_runtime` 66、`remote_agent` 368、`input_delivery` 145、`session_admin` 55、
+  `session_sync` 38、`jsonl_mode` 78，合计 1733 项，failed=0。
+- 全量：`agentxx_test --log-level warn` 通过 `Total: passed=45448 failed=0`（退出码 0；改动前
+  45440，多出的 8 项是 `test_host_endpoint_ownership` 的断言）。
+
 ## 遗留事项
 
-- **`HostEndpoint` ↔ `AgentHost` 引用环（未修）**：`AgentHost::endpoint_`（`shared_ptr<HostEndpoint>`）与
-  `HostEndpoint::host_`（`shared_ptr<AgentHost>`）互相持有，`AgentHost` 释放后两者都不析构
-  （每个 host 一份，进程退出前不释放）。修法要选一边改成 `weak_ptr`（端点的处理函数多处直接用
-  `host_`，改弱引用要逐处加锁检查）或调整两者归属，本次没动，留作后续。
 - 代码注释里还有少量旧类名 / 旧协议描述（`SessionServerAgentIO` 等），不影响构建与测试，后续修改时一并改。
 - benchmark 只验证了编译链接，没有运行。

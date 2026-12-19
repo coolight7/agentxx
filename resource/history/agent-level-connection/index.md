@@ -14,8 +14,10 @@
 - 已完成（2026-12-19，分支 `wip/agent-level-connection`）：协议 v6、会话运行时拆分、host 端点与
   agent 分组、客户端（TUI / stdio / FFI / 控制面 / 插件通道 / jsonl）、控制面上移 host、测试与基准迁移、
   schema 与字段文档重新生成、中英文设计文档同步。
-- 编译通过（`--quick lib` / `test` / `client` / `all`，基准单独编过），全量测试通过；遗留
-  `HostEndpoint` ↔ `AgentHost` 引用环泄漏未修。实施记录、验证结果与遗留见 [work.md](work.md)。
+- 编译通过（`--quick lib` / `test` / `client` / `all`，基准单独编过），全量测试通过。
+- 收尾修复（2026-12-19）：打断 `AgentHost::endpoint_` 与 `HostEndpoint::host_` 的引用环
+  （反向引用改弱引用），端点自己持有 `io_context` 强引用，修正端点释放后驱动协程与会话运行时的
+  存活关系；新增 `test_host_endpoint_ownership`。实施记录、验证结果与遗留见 [work.md](work.md)。
 
 ## 范围
 
@@ -63,6 +65,8 @@
     `lastDeltaSeq` / `lastViewSeq` 重新 `session_focus`；自动标题变化推 `session_title`。
   - 测试夹具走 `EndpointFixture`（`HostEndpoint` 多连接）与 `AgentSessionRuntime`；全量测试通过；
     基准迁移到 `AgentSessionRuntime`（编过，未跑）。
-- 遗留：`HostEndpoint::host_` 与 `AgentHost::endpoint_` 互相用 `shared_ptr` 持有形成引用环，
-  host 销毁后两者不析构（每 host 一份，进程退出前不释放）；修法需一侧改弱引用，留作后续。
+- 存活关系（已修）：`AgentHost::endpoint_` 强持有 `HostEndpoint`，`HostEndpoint::agents_` 强持有
+  `AgentEndpoint`；反向的 `HostEndpoint::host_`、`AgentEndpoint::endpoint_` 改为 `weak_ptr`，
+  端点自己持有 `io_context` 强引用；容器释放后端点与根分组一起释放。
+- 未做的遗留：代码注释里还有少量旧类名 / 旧协议描述；benchmark 只编过没跑（见 work.md）。
 - 完整设计见 [plan.md](plan.md)，实施过程、测试结果与遗留见 [work.md](work.md)。
