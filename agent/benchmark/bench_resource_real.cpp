@@ -13,9 +13,8 @@
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
-#include "agentxx/agent/io/channel_io_transport.h"
-#include "agentxx/agent/io/session_server_agent_io.h"
 #include "agentxx/agent/io/wire_protocol.h"
+#include "agentxx/agent/session_runtime.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/util/observability.h"
 #include "asio/co_spawn.hpp"
@@ -317,9 +316,15 @@ inline std::shared_ptr<HeadlessWsDriver> startHeadlessWsClient(
     asio::co_spawn(
         ex,
         [drv, token = std::string{token}, connected]() -> asio::awaitable<void> {
-            agent::WireHello hello{drv->sessionId, token, 0, "", "en"};
+            agent::WireHello hello{
+                .token           = token,
+                .protocolVersion = agent::WireProtocol::kVersion,
+                .capabilities    = {},
+            };
             bool             ok = co_await drv->transport->connect(hello);
             if (ok) {
+                // 连接不绑定会话: 握手后关注本端要用的会话
+                (void)drv->io->requestSessionFocus(drv->sessionId, 100, "en");
                 connected->store(true);
                 co_await drv->io->runTransportLoop();
             }
@@ -534,63 +539,30 @@ void benchResourceRealTui() {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
 
-    // Channel 直连 (与真实本地模式一致)
-    auto agentEx = agent->ioCtx->get_executor();
-
-    auto [clientTransport, serverTransport]
-        = agent::ChannelAgentIOTransport::makePair(clientEx, agentEx);
-    auto countingClient = std::make_shared<CountingTransport>(
-        std::shared_ptr<agent::AgentIOTransportBase>(std::move(clientTransport))
-    );
-    auto countingServer = std::make_shared<CountingTransport>(
-        std::shared_ptr<agent::AgentIOTransportBase>(std::move(serverTransport))
-    );
-    tui->setTransport(countingClient);
-
-    agent::SessionServerAgentIO::Config scCfg;
-    scCfg.sessionId            = sessionId;
-    scCfg.initialSyncTailCount = 100; // TUI 尾窗 100 条 + 向上分页
-    auto serverIO = std::make_shared<agent::SessionServerAgentIO>(agentEx, agent, scCfg);
-    serverIO->setTransport(countingServer);
-
+    // 进程内连接: 运行壳建 Channel 传输对、加载插件、init 并就绪 (与本地模式同一路径)
+    agent::AgentSessionRuntime::Config rtCfg;
+    rtCfg.sessionId            = sessionId;
+    rtCfg.clientExecutor       = clientEx;
+    rtCfg.initialSyncTailCount = 100; // TUI 尾窗 100 条 + 向上分页
+    rtCfg.historyTail          = 100;
+    rtCfg.language             = "en";
     std::atomic<bool> serverReady{false};
-    if (auto ctx = agent->agentContext) {
-        // 弱引用: 进度回调由 agent io 线程调用, 而 agent 比 client 端点 (及其
-        // clientCtx) 活得久。强持有会让 TUI 与它的 channel transport 活到
-        // io_context 销毁之后 —— channel 析构要访问所属 io_context 的 service,
-        // 晚于销毁即访问已释放内存 (Linux 上表现为收尾偶发卡死或 glibc mutex 断言 abort)
-        std::weak_ptr<agentxx::client::TUIClientAgentIO> tuiWeak = tui;
-        ctx->initNotifier = [tuiWeak](std::string_view step) {
-            if (auto client = tuiWeak.lock()) {
-                client->onServerProgress(step);
-            }
-        };
+    std::atomic<bool> runtimeStopped{false};
+    rtCfg.onServerReady = [&serverReady]() {
+        serverReady.store(true);
+    };
+    rtCfg.onStopped = [&runtimeStopped]() {
+        runtimeStopped.store(true);
+    };
+    auto runtime = agent::AgentSessionRuntime::create(agent, tui, std::move(rtCfg));
+    if (!runtime) {
+        std::cout << "  [resource][real_tui] AgentSessionRuntime::create failed" << std::endl;
+        return;
     }
-    asio::co_spawn(
-        *agent->ioCtx,
-        [serverIO]() -> asio::awaitable<void> {
-            co_await serverIO->runTransportLoop();
-        },
-        asio::detached
-    );
-    asio::co_spawn(
-        *agent->ioCtx,
-        [&]() -> asio::awaitable<void> {
-            co_await agent->init();
-            tui->requestAppendComponentInfo(sessionId);
-            tui->onServerReady();
-            serverReady.store(true);
-            co_await serverIO->run();
-        },
-        asio::detached
-    );
-    asio::co_spawn(
-        clientEx,
-        [tui]() -> asio::awaitable<void> {
-            co_await tui->runTransportLoop();
-        },
-        asio::detached
-    );
+    // 传输计数代理: 运行壳建好传输对后, 在客户端一侧再包一层计数
+    auto countingClient = std::make_shared<CountingTransport>(tui->transport());
+    tui->setTransport(countingClient);
+    runtime->start();
 
     // 启动 client 线程运行 clientCtx (work guard 已在创建 clientCtx 时持有)
     std::thread clientThread([&clientCtx]() {
@@ -621,8 +593,8 @@ void benchResourceRealTui() {
         }
     };
 
-    tui->sendToPeer(agent::WireHello{sessionId, "", 0, "", "en"});
-    tui->sendToPeer(agent::WireGetModel{sessionId});
+    // 运行壳启动时已发 hello + session_focus (模型信息与上下文统计随之推送);
+    // 等初始同步到达
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     // ---------------- P0a: 启动完成 (未开始对话) ----------------
@@ -644,7 +616,7 @@ void benchResourceRealTui() {
     }
 
     // 首轮预热 (真实走 LLM + 工具 + 流式渲染)
-    tui->sendToPeer(agent::WireUserInput{sessionId, "hello"});
+    tui->sendUserInput(sessionId, "hello");
     for (int i = 0; i < 50; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         bool idle = false;
@@ -761,7 +733,7 @@ void benchResourceRealTui() {
     // - 服务端仅同步末尾 initialSyncTailCount 条; 更早历史由客户端按
     //   historyWindowStart 逐页拉取 (benchmark 此处复刻 TUI 里 requestOlderHistory 的做法)
     auto syncAndPullHistory = [&](int pages) {
-        tui->sendToPeer(agent::WireHello{sessionId, "", 0, "", "en"});
+        (void)tui->requestSessionFocus(sessionId, 100, "en");
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
         for (int p = 0; p < pages; ++p) {
             uint64_t start = 0;
@@ -771,7 +743,7 @@ void benchResourceRealTui() {
             if (start == 0) {
                 break; // 窗口已到顶
             }
-            tui->sendToPeer(agent::WireGetViewMessages{sessionId, start, 100});
+            (void)tui->requestViewMessagesPage(sessionId, start, 100);
             std::this_thread::sleep_for(std::chrono::milliseconds(120));
         }
     };
@@ -940,7 +912,10 @@ void benchResourceRealTui() {
         static_cast<double>(capture.capturedBytes()) / (1024.0 * 1024.0)
     );
 
-    serverIO->stop();
+    runtime->stop();
+    for (int i = 0; i < 500 && !runtimeStopped.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     clientWork.reset();
     clientCtx.stop();
     if (clientThread.joinable()) {
@@ -958,8 +933,7 @@ void benchResourceRealTui() {
     tui.reset();
     pluginMgr.reset();
     countingClient.reset();
-    countingServer.reset();
-    serverIO.reset();
+    runtime.reset();
     std::error_code ec;
     std::filesystem::remove_all(tmpDir, ec);
 #endif
@@ -1077,7 +1051,11 @@ void benchResourceServerOnly() {
     // 预热一轮
     {
         size_t startTurn = sim.turnCounter->load();
-        drv->io->sendToPeer(agent::WireUserInput{drv->sessionId, "hello"});
+        drv->io->sendToPeer(agent::WireUserInput{
+            .agentId   = "root",
+            .sessionId = drv->sessionId,
+            .text      = "hello",
+        });
         for (int w = 0; w < 300; ++w) {
             if (sim.turnCounter->load() > startTurn) {
                 break;
@@ -1098,7 +1076,11 @@ void benchResourceServerOnly() {
                 "RES-BENCH user turn {:06d} | The quick brown fox jumps over the lazy dog. 请列出当前目录并读取 README 前 40 行。 #FIXED-9f3a",
                 i + 1
             );
-            drv->io->sendToPeer(agent::WireUserInput{drv->sessionId, userText});
+            drv->io->sendToPeer(agent::WireUserInput{
+                .agentId   = "root",
+                .sessionId = drv->sessionId,
+                .text      = userText,
+            });
             size_t target = startTurn + (i - from) + 1;
             bool   ok     = false;
             for (int w = 0; w < 300; ++w) {
@@ -2365,69 +2347,32 @@ static void runLongCtxScenario(bool withTui) {
         dumpPhaseBreakdown(console, "client_endpoint_ready");
     }
 
-    auto agentEx = agent->ioCtx->get_executor();
-
-    auto [clientTransport, serverTransport]
-        = agent::ChannelAgentIOTransport::makePair(clientEx, agentEx);
-    auto countingClient = std::make_shared<CountingTransport>(
-        std::shared_ptr<agent::AgentIOTransportBase>(std::move(clientTransport))
-    );
-    auto countingServer = std::make_shared<CountingTransport>(
-        std::shared_ptr<agent::AgentIOTransportBase>(std::move(serverTransport))
-    );
-    tui->setTransport(countingClient);
-
-    agent::SessionServerAgentIO::Config scCfg;
-    scCfg.sessionId            = sessionId;
-    scCfg.initialSyncTailCount = 100;
-    auto serverIO = std::make_shared<agent::SessionServerAgentIO>(agentEx, agent, scCfg);
-    serverIO->setTransport(countingServer);
-
+    // 进程内连接: 运行壳接管容器 (host) 的插件加载、init、挂根与就绪
+    agent::AgentSessionRuntime::Config rtCfg;
+    rtCfg.host                  = host;
+    rtCfg.sessionId             = sessionId;
+    rtCfg.clientExecutor        = clientEx;
+    rtCfg.initialSyncTailCount  = 100;
+    rtCfg.historyTail           = 100;
+    rtCfg.language              = "en";
+    rtCfg.autoRequestComponents = withTui; // 仅界面形态需要组件面板数据
     std::atomic<bool> serverReady{false};
-    if (auto ctx = agent->agentContext) {
-        // 弱引用: 同 benchResourceRealTui —— 端点不能由 agent 上下文强持有,
-        // 否则 channel 会在 clientCtx 销毁后才析构 (访问已释放的 asio service)
-        std::weak_ptr<agentxx::client::TUIClientAgentIO> tuiWeak = tui;
-        ctx->initNotifier = [tuiWeak](std::string_view step) {
-            if (auto client = tuiWeak.lock()) {
-                client->onServerProgress(step);
-            }
-        };
+    std::atomic<bool> runtimeStopped{false};
+    rtCfg.onServerReady = [&serverReady]() {
+        serverReady.store(true);
+    };
+    rtCfg.onStopped = [&runtimeStopped]() {
+        runtimeStopped.store(true);
+    };
+    auto runtime = agent::AgentSessionRuntime::create(agent, tui, std::move(rtCfg));
+    if (!runtime) {
+        std::cout << "  [resource] AgentSessionRuntime::create failed" << std::endl;
+        return;
     }
-    asio::co_spawn(
-        *agent->ioCtx,
-        [serverIO]() -> asio::awaitable<void> {
-            co_await serverIO->runTransportLoop();
-        },
-        asio::detached
-    );
-    asio::co_spawn(
-        *agent->ioCtx,
-        [&]() -> asio::awaitable<void> {
-            co_await host->loadPluginsAsync();
-            if (auto ctx = agent->agentContext; ctx && host->pluginHost()) {
-                ctx->pluginManager      = host->pluginHost();
-                ctx->pluginManagerOwned = false; // 进程共享管理器
-            }
-            co_await agent->init();
-            host->attachRoot(agent);
-            if (withTui) {
-                // 仅界面形态需要组件面板数据; server 形态没地方展示它
-                tui->requestAppendComponentInfo(sessionId);
-            }
-            tui->onServerReady();
-            serverReady.store(true);
-            co_await serverIO->run();
-        },
-        asio::detached
-    );
-    asio::co_spawn(
-        clientEx,
-        [tui]() -> asio::awaitable<void> {
-            co_await tui->runTransportLoop();
-        },
-        asio::detached
-    );
+    // 传输计数代理: 运行壳建好传输对后, 在客户端一侧再包一层计数
+    auto countingClient = std::make_shared<CountingTransport>(tui->transport());
+    tui->setTransport(countingClient);
+    runtime->start();
 
     std::thread clientThread([&clientCtx]() {
         clientCtx.run();
@@ -2441,8 +2386,8 @@ static void runLongCtxScenario(bool withTui) {
     );
     dumpPhaseBreakdown(console, "agent_init_done");
 
-    tui->sendToPeer(agent::WireHello{sessionId, "", 0, "", "en"});
-    tui->sendToPeer(agent::WireGetModel{sessionId});
+    // 运行壳启动时已发 hello + session_focus (模型信息与上下文统计随之推送);
+    // 等初始同步到达
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     // ---- 会话状态读取 (必须在 agent io 线程) ----
@@ -2484,8 +2429,12 @@ static void runLongCtxScenario(bool withTui) {
                 snap.idle              = (sess->activity == agent::SessionActivity::Idle);
             }
             // 队列/轮次状态在 io 线程上读 (messageQueue_ 只允许 io 线程访问)
-            snap.queueSize  = serverIO->queueSizeForTest();
-            snap.turnActive = serverIO->turnActive();
+            if (auto ep = runtime->endpoint()) {
+                if (auto rt = ep->findSessionRuntime("root", sessionId)) {
+                    snap.queueSize  = rt->queueSizeForTest();
+                    snap.turnActive = rt->turnActive();
+                }
+            }
             if (auto m = agent->agentContext->metrics) {
                 snap.turnsStarted   = m->turns();
                 snap.turnsEnded     = m->turnsCompleted() + m->turnsFailed() + m->turnsCanceled()
@@ -2582,6 +2531,7 @@ static void runLongCtxScenario(bool withTui) {
             text.append(msgBytes - text.size(), 'x');
         }
         agent::WireUserInput input{
+            .agentId   = "root",
             .sessionId = sessionId,
             .text      = std::move(text),
         };
@@ -2661,7 +2611,7 @@ static void runLongCtxScenario(bool withTui) {
     // ---- 预热轮 (真实走流式) ----
     {
         auto before = readSession();
-        tui->sendToPeer(agent::WireUserInput{sessionId, "hello"});
+        tui->sendUserInput(sessionId, "hello");
         if (!waitBurstIdle(before, roundTimeoutMs)) {
             console << fmt::format("  {} 预热轮超时, 继续\n", tag);
         }
@@ -2894,7 +2844,7 @@ static void runLongCtxScenario(bool withTui) {
                 // (注入的历史没有经 wire 下发, 不重新同步的话客户端还拿着注入前的窗口)
                 if (resyncAfterSeed) {
                     const auto resyncStart = std::chrono::steady_clock::now();
-                    tui->sendToPeer(agent::WireHello{sessionId, "", 0, "", "en", 0, 100});
+                    (void)tui->requestSessionFocus(sessionId, 100, "en");
                     // 等客户端消息数稳定 (尾部同步 + 本地窗口裁剪完成)
                     size_t lastCount = std::numeric_limits<size_t>::max();
                     for (int i = 0; i < 200; ++i) {
@@ -3206,7 +3156,10 @@ static void runLongCtxScenario(bool withTui) {
     capture.restore();
     std::cout << console.str();
 
-    serverIO->stop();
+    runtime->stop();
+    for (int i = 0; i < 500 && !runtimeStopped.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     clientWork.reset();
     clientCtx.stop();
     if (clientThread.joinable()) {
@@ -3227,8 +3180,7 @@ static void runLongCtxScenario(bool withTui) {
     tui.reset();
     pluginMgr.reset();
     countingClient.reset();
-    countingServer.reset();
-    serverIO.reset();
+    runtime.reset();
     host.reset();
     agent.reset();
     sim.stop();

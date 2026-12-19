@@ -2,9 +2,8 @@
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
-#include "agentxx/agent/io/channel_io_transport.h"
-#include "agentxx/agent/io/session_server_agent_io.h"
 #include "agentxx/agent/io/wire_protocol.h"
+#include "agentxx/agent/session_runtime.h"
 #include "agentxx/ffi_api.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "asio/co_spawn.hpp"
@@ -191,60 +190,25 @@ void benchResourceStdio() {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
 
-    // 加载 Channel 直连
-    auto agentEx = agent->ioCtx->get_executor();
-    auto [clientTransport, serverTransport]
-        = agent::ChannelAgentIOTransport::makePair(clientEx, agentEx);
-    io->setTransport(std::shared_ptr<agent::AgentIOTransportBase>(std::move(clientTransport)));
-
-    agent::SessionServerAgentIO::Config scCfg;
-    scCfg.sessionId            = sessionId;
-    scCfg.initialSyncTailCount = 0; // stdio: 完整同步
-    auto serverIO = std::make_shared<agent::SessionServerAgentIO>(agentEx, agent, scCfg);
-    serverIO->setTransport(std::shared_ptr<agent::AgentIOTransportBase>(std::move(serverTransport))
-    );
-
+    // 进程内连接: 运行壳建 Channel 传输对、加载插件、init 并就绪 (与本地模式同一路径)
+    agent::AgentSessionRuntime::Config rtCfg;
+    rtCfg.sessionId            = sessionId;
+    rtCfg.clientExecutor       = clientEx;
+    rtCfg.initialSyncTailCount = 0; // stdio: 完整同步
     std::atomic<bool> serverReady{false};
-    if (auto ctx = agent->agentContext) {
-        // 弱引用: 进度回调由 agent io 线程调用, 而 agent 比 client 端点 (及其
-        // clientCtx) 活得久。强持有会让端点和它的 channel transport 活到
-        // io_context 销毁之后 —— channel 析构要访问所属 io_context 的 service,
-        // 晚于销毁即访问已释放内存 (Linux 上表现为收尾偶发卡死或 glibc mutex 断言 abort)
-        std::weak_ptr<agentxx::client::StdIOClientAgentIO> ioWeak = io;
-        ctx->initNotifier = [ioWeak](std::string_view step) {
-            if (auto client = ioWeak.lock()) {
-                client->onServerProgress(step);
-            }
-        };
+    std::atomic<bool> runtimeStopped{false};
+    rtCfg.onServerReady = [&serverReady]() {
+        serverReady.store(true);
+    };
+    rtCfg.onStopped = [&runtimeStopped]() {
+        runtimeStopped.store(true);
+    };
+    auto runtime = agent::AgentSessionRuntime::create(agent, io, std::move(rtCfg));
+    if (!runtime) {
+        std::cout << "  [resource][stdio] AgentSessionRuntime::create failed" << std::endl;
+        return;
     }
-
-    asio::co_spawn(
-        *agent->ioCtx,
-        [serverIO]() -> asio::awaitable<void> {
-            co_await serverIO->runTransportLoop();
-        },
-        asio::detached
-    );
-
-    asio::co_spawn(
-        *agent->ioCtx,
-        [&]() -> asio::awaitable<void> {
-            co_await agent->init();
-            io->requestAppendComponentInfo(sessionId);
-            io->onServerReady();
-            serverReady.store(true);
-            co_await serverIO->run();
-        },
-        asio::detached
-    );
-
-    asio::co_spawn(
-        clientEx,
-        [io]() -> asio::awaitable<void> {
-            co_await io->runTransportLoop();
-        },
-        asio::detached
-    );
+    runtime->start();
 
     // 启动 client 线程运行 clientCtx (work guard 已在创建时持有)
     std::thread clientThread([&clientCtx]() {
@@ -257,15 +221,14 @@ void benchResourceStdio() {
     }
     phaseTracker.mark("agent_init_done", "agent init + 5 插件加载完成");
 
-    // 发送 hello 建立初始同步
-    io->sendToPeer(agent::WireHello{sessionId, "", 0, ""});
+    // 运行壳启动时已发 hello + session_focus; 等初始同步完成
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     // 首轮短 turn 预热
     std::atomic<bool> turnDone{false};
     auto              origSink = io->eventSink();
     // 监听 turnEnd 事件
-    io->sendToPeer(agent::WireUserInput{sessionId, "hello"});
+    io->sendUserInput(sessionId, "hello");
     // 等待首轮执行完毕
     for (int i = 0; i < 50; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -372,7 +335,7 @@ void benchResourceStdio() {
     }
 
     // stdio 完整 Sync
-    io->sendToPeer(agent::WireHello{sessionId, "", 0, ""});
+    (void)io->requestSessionFocus(sessionId, /*historyTail=*/0, "en");
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     double busyCpu1 = cpuEnd(busyWin1);
     phaseTracker.mark("ctx100k_ready", "已注入 ~100K token 历史并完成同步");
@@ -449,7 +412,7 @@ void benchResourceStdio() {
     }
 
     // stdio 完整 Sync
-    io->sendToPeer(agent::WireHello{sessionId, "", 0, ""});
+    (void)io->requestSessionFocus(sessionId, /*historyTail=*/0, "en");
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     double busyCpu2 = cpuEnd(busyWin2);
     phaseTracker.mark("ctx200k_ready", "已注入 ~200K token 历史并完成同步");
@@ -520,7 +483,7 @@ void benchResourceStdio() {
                 msg.append(roundBytes - msg.size(), 'x');
             }
             const auto t0 = std::chrono::steady_clock::now();
-            io->sendToPeer(agent::WireUserInput{sessionId, msg});
+            io->sendUserInput(sessionId, msg);
             const size_t wantTurns = turnsBefore + r + 1;
             for (int i = 0; i < 4000; ++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -580,12 +543,16 @@ void benchResourceStdio() {
     reporter.attachPhases(res0.mode, res0.side, phaseTracker.samples());
 
     // 优雅退出
-    serverIO->stop();
+    runtime->stop();
+    for (int i = 0; i < 500 && !runtimeStopped.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     clientWork.reset();
     clientCtx.stop();
     if (clientThread.joinable()) {
         clientThread.join();
     }
+    runtime.reset();
     agentWork.reset();
     agent->ioCtx->stop();
     if (agentThread.joinable()) {
