@@ -10,7 +10,7 @@
 
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/plugin/tool_registry.h"

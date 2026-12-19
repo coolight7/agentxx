@@ -1,7 +1,7 @@
 #pragma once
 
 #include "agentxx/agent/context.h"
-#include "agentxx/agent/io/agent_io_transport.h"
+#include "agentxx/agent/io/wire_messages.h"
 #include <algorithm>
 #include <memory>
 #include <string_view>

@@ -8,7 +8,7 @@
 /// - 后台接收协程把收到的消息放进收件箱, 测试用 take / waitFor 取
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/base_agent.h"
-#include "agentxx/agent/io/agent_io_transport.h"
+#include "agentxx/agent/io/transport.h"
 #include "agentxx/agent/io/channel_io_transport.h"
 #include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/io/wire_protocol.h"

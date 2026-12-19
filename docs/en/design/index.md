@@ -1537,6 +1537,8 @@ agent/
 │   │   │   │                     #   src/agent/prompt.cpp, with session placeholders
 │   │   │   │                     #   ${work_dir}/${temp_dir}/${session_id})
 │   │   │   ├── training.h        # EvolutionTrainingAgent evolutionary training (mutate/evaluate/optimize/convergence checks)
+│   │   │   ├── stream/             # Streaming event projection
+│   │   │   │   └── event_bridge.h  # EventBridge (GraphEvent -> WireDelta / view history / bus events)
 │   │   │   └── io/               # Remote Communication
 │   │   │       ├── agent_server.h    # AgentServer (WS server with token authentication; serveTransport for in-process reuse)
 │   │   │       ├── host_endpoint.h   # HostEndpoint (host-level connection endpoint: connections / focus set / routing) +
@@ -1546,14 +1548,16 @@ agent/
 │   │   │       ├── wire_protocol.h   # Wire Protocol message types and serialization
 │   │   │       ├── agent_io.h        # AgentIOBase endpoint base class (client/server operational contract)
 │   │   │       ├── client_event_sink.h # Client event sink (forwards endpoint events to client plugin system)
-│   │   │       ├── agent_io_transport.h # Transport layer abstract base class (connect/recv/send/close/alive)
+│   │   │       ├── wire_messages.h   # Wire protocol data structures (WireMessage and Wire* messages)
+│   │   │       ├── transport.h       # Transport layer abstract base class (connect/recv/send/close/alive)
+│   │   │       ├── model_wire.h      # ModelConfig <-> WireModelAdd conversion (only for callers that need it)
 │   │   │       ├── channel_io_transport.h # In-process Channel transport (zero-copy / zero-serialization)
 │   │   │       └── ws_io_transport.h  # WebSocket transport (JSON codec / heartbeats / reconnection)
 │   │   ├── deps/                 # Dependency Injection
 │   │   │   └── injector.h        # DependencyContainer (factory / singleton / named registrations)
 │   │   ├── event/                # Strongly-typed Event System
 │   │   │   ├── events.h          # Event type definitions (Topic namespace / Event structs)
-│   │   │   ├── event_stream.h    # EventBus / EventStream / RequestResponseStream
+│   │   │   ├── event_bus.h       # EventBus / EventStream / RequestResponseStream / TimerEventStream
 │   │   │   └── event_host.h      # HostBus event types (agent.spawn/message/progress/done)
 │   │   ├── nodes/                # Graph Nodes
 │   │   │   ├── wrap_handle.h     # WrapHandleBaseNode stacked middleware base class

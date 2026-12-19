@@ -1,7 +1,7 @@
 #include "agentxx/agent/agent_runner.h"
 
 #include "agentxx/agent/io/agent_io.h"
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/tools/subagent.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "utilxx_base/log.h"

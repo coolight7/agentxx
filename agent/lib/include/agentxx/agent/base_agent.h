@@ -6,7 +6,7 @@
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/agent_io.h"
 #include "agentxx/agent/model_registry.h"
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/nodes/agentcall.h"

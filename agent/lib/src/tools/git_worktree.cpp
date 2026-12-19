@@ -2,7 +2,7 @@
 #include "agentxx/util/cancel_adapter.h"
 #include "agentxx/util/neograph_json_bridge.h"
 
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
 #include "utilxx/async_offload.h"
 #include "agentxx/tools/worktree.h"

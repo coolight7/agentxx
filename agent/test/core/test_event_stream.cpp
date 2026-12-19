@@ -1,5 +1,5 @@
 #include "agentxx-test/core/test_event_stream.h"
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/io_context.hpp"

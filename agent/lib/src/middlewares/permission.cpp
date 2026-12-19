@@ -1,6 +1,6 @@
 #include "agentxx/middlewares/permission.h"
 
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"

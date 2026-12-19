@@ -16,6 +16,7 @@
 #include "agentxx-client/util/open_url.h"
 #include "agentxx/agent/config_static.h"
 #include "agentxx/agent/config_writer.h"
+#include "agentxx/agent/io/model_wire.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/model_registry.h"
 #include "agentxx/middlewares/middleware.h"

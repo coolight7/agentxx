@@ -25,7 +25,7 @@
 #include "agentxx-test/core/test_summarization.h"
 
 #include "agentxx/agent/model_registry.h"
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/middlewares/summarization.h"
 #include "agentxx/store/value_store.h"

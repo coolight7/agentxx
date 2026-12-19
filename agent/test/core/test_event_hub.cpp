@@ -4,7 +4,7 @@
 #include "agentxx/agent/session_event_target.h"
 #include "agentxx/agent/session_input_sink.h"
 #include "agentxx/agent/session_store.h"
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/event/naming.h"
 #include "agentxx/middlewares/middleware.h"

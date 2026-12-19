@@ -9,7 +9,7 @@
 #include "agentxx-test/core/test_wire_roundtrip.h"
 
 #include "agentxx/agent/conversation_types.h"
-#include "agentxx/agent/io/agent_io_transport.h"
+#include "agentxx/agent/io/wire_messages.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/io/ws_io_transport.h"
 #include <string>

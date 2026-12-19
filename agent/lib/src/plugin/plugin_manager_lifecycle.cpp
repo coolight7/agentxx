@@ -16,7 +16,7 @@
 #include "agentxx/agent/config_static.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/resource_applier.h"
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/feature/registry.h"
 #include "agentxx/middlewares/permission.h"
 #include "agentxx/plugin/plugin_framework.h"

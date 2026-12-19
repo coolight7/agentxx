@@ -4,7 +4,7 @@
 #include "agentxx/agent/agent_runner.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/session_store.h"
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/event/naming.h"
 #include "agentxx/middlewares/permission.h"

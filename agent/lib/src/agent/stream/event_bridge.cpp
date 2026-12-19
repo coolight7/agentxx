@@ -1,14 +1,17 @@
-#include "agentxx/event/event_stream.h"
-#include "agentxx/util/invisible_text.h"
-#include "agentxx/util/neograph_json_bridge.h"
-#include "agentxx/util/tool_args_fix.h"
+#include "agentxx/agent/stream/event_bridge.h"
 
-#include "agentxx/agent/io/agent_io_transport.h"
+#include "agentxx/agent/context.h"
+#include "agentxx/agent/io/agent_io.h"
+#include "agentxx/agent/io/wire_messages.h"
 #include "agentxx/agent/io/context_stats_wire.h"
+#include "agentxx/event/events.h"
 #include "agentxx/middlewares/summarization.h"
 #include "agentxx/plugin/tool_registry.h"
 #include "agentxx/protocol/provider_common.h"
+#include "agentxx/util/invisible_text.h"
+#include "agentxx/util/neograph_json_bridge.h"
 #include "agentxx/util/task_scope.h"
+#include "agentxx/util/tool_args_fix.h"
 #include "fmt/format.h"
 #include "utilxx_base/container_util.h"
 #include "utilxx_base/log.h"
@@ -70,19 +73,9 @@ bool defaultCollapsedOf(ViewMessage::Role role) noexcept {
 
 } // namespace
 
-EventStreamInterface::EventStreamInterface(
-    std::string_view      in_name,
-    const std::type_info& elementType
-) :
-    name(in_name),
-    elementType_(elementType) {}
-
-EventBus::EventBus(asio::any_io_executor executor) :
-    executor_(executor) {}
-
-bool EventBus::remove(std::string_view topic) {
-    return utilxx_base::eraseHeterogeneous(streams_, topic);
-}
+// ---------------------------------------------------------------------------
+// EventBridge: GraphEvent -> 会话增量 WireDelta + EventBus 发布
+// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // EventBridge: GraphEvent -> 会话增量 WireDelta + EventBus 发布

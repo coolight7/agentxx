@@ -4,11 +4,11 @@
 
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/io/agent_io.h"
-#include "agentxx/agent/io/agent_io_transport.h"
+#include "agentxx/agent/io/wire_messages.h"
 #include "agentxx/agent/io/context_stats_wire.h"
 #include "agentxx/agent/model_registry.h"
 #include "agentxx/agent/prompt_sources.h"
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
 #include "agentxx/tools/subagent.h"
 #include "agentxx/util/exception.h"

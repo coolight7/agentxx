@@ -1,6 +1,6 @@
 #pragma once
 
-#include "agentxx/agent/io/agent_io_transport.h"
+#include "agentxx/agent/io/wire_messages.h"
 #include "agentxx/tools/tool.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "neograph/types.h"

@@ -1376,7 +1376,7 @@ void checkDocumentedPaths(const fs::path& root, Violations& v) {
 ///   - `client/include/.../tui/model/*.h` 与 `client/src/io/tui/model/*.cpp`
 ///     不得包含 ftxui/*、agentxx-client/io/tui/agent_tui.h、components/、
 ///     agentxx/agent/io/(端点与 wire 之外的实现)、插件管理器实现等;
-///   - 允许的类型来源: 标准库 + `agentxx/agent/io/agent_io_transport.h` 一类的
+///   - 允许的类型来源: 标准库 + `agentxx/agent/io/wire_messages.h` 一类的
 ///     **协议数据结构** (模型要镜像 wire 上的队列/消息) + 描述层。
 ///
 /// 目录为空同样判失败 (抽取被挪走/改名后规则不能静默失效)。

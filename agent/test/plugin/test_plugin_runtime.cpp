@@ -3,7 +3,7 @@
 
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/session_store.h"
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/plugin/plugin_graph_node.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/plugin/plugin_paths.h"

@@ -7,7 +7,7 @@
 #include <neograph/types.h>
 // 原 lib 内置工具已迁移至 agentxx_filesystem 插件 (同名同行为); 测试直测
 // 插件同一实现 (filesystem_impl.h), 保证插件行为与测试覆盖一致
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/plugin/tool_result_frame.h"

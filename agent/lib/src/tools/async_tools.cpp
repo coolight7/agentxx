@@ -4,7 +4,7 @@
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/async_work.h"
 #include "agentxx/agent/context.h"
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/plugin/tool_registry.h"

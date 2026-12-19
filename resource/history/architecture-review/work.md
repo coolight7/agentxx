@@ -19,7 +19,7 @@
 - [x] 确认实施口径并更新规划文档（plan.md §6、index.md）
 - [x] 按 plan.md 分批实施重构（见下方“实施记录”）
   - [x] S1 命名与死代码
-  - [ ] S2 拆协议与事件头
+  - [x] S2 拆协议与事件头
   - [ ] S3 剥底层的反向依赖
   - [ ] S4–S13 待实施
 
@@ -126,3 +126,49 @@
   让 GLOB_RECURSE 重新收集源文件；benchmark 单独编过 `agentxx_benchmark_repo`）。
 - `agentxx_test --log-level warn boundaries local_host_runtime`：boundaries 22 通过、
   local_host_runtime 66 通过，合计 passed=88 failed=0。全量在批一结束（S3 后）一起跑。
+
+### S2 拆协议与事件头（2026-12-20）
+
+实际改动：
+
+- `event/event_stream.{h,cpp}` 拆为：
+  - `event/event_bus.{h,cpp}`：`EventStreamInterface` / `EventStream<T>` /
+    `RequestResponseStream<Req,Resp>` / `TimerEventStream<T>` / `EventBus`（含
+    `namespace event = events` 别名）。头文件不再 include `agent/context.h`、`agent/io/agent_io.h`、
+    `middlewares/middleware.h`，只留通用依赖（`util/exception.h`、asio、`utilxx/async_offload.h`、
+    `utilxx_base/{container_util,asio_error,log}.h`）。
+  - `agent/stream/event_bridge.{h,cpp}`：`EventBridge`（GraphEvent -> WireDelta / 展示历史 /
+    总线发布 / tps）。头只 include `conversation_types.h` + `event_bus.h` + neograph 类型，
+    `AgentContext` / `AgentIOBase` / `Session` 用前向声明；实现文件带齐它真正用到的头。
+- 43 个 include `event_stream.h` 的文件改成 `event_bus.h`；`base_agent.cpp` 与
+  `test_event_bridge.cpp` 加 `agent/stream/event_bridge.h`。`test_event_bridge.cpp` 补
+  `io/agent_io.h`、`io/wire_messages.h`；`nodes/agentcall.cpp` 补 `event/events.h`；
+  `test_subagent_bus.cpp` 补 `middlewares/middleware.h`（之前靠 event_stream.h 的传递包含）。
+- `event/hub.cpp`：删掉多余的三条 include（`agent/agent_host.h`、`agent/context.h`、
+  `agent/session_input_sink.h`），只引公共投递词汇头。
+- 投递词汇搬到公共头：新建 `include/agentxx/base/input_types.h`（`kInputSourceEventPrefix`、
+  `eventNameOfInputSource`、`InputDelivery`，定义在 `agentxx::base`），`agentxx::agent` 里保留
+  using 别名以兼容现有引用；`conversation_types.h` 改为 include 它并删除本地定义；`hub.cpp`
+  改用 `agentxx::base::...`。`docs/zh-cn/design/events.md` 同步。
+- `agent/io/agent_io_transport.h`（878 行）拆为：
+  - `io/wire_messages.h`（910 行）：全部 `Wire*` 数据结构 + `WireMessage` variant +
+    `WireConnectionStage` 及其文本转换；
+  - `io/transport.h`（85 行）：`AgentIOTransportBase`。
+  21 个包含者按用途换成 `wire_messages.h`（纯数据结构）或 `transport.h`（传输实现/端点）。
+  `test_boundaries.cpp` 的说明注释同步为 `wire_messages.h`。
+- `wire_protocol.h` 不再 include `agent/config.h`：`modelAddOfConfig` /
+  `modelConfigOfModelAdd` 移到新头 `io/model_wire.h`（只包含需要的调用方：`host_endpoint.cpp`、
+  `agent_tui.cpp`、`test_util_misc.cpp`）。
+- 文档：`docs/{zh-cn,en}/design/index.md` 的代码结构树补 `stream/event_bridge.h`、
+  `wire_messages.h` / `transport.h` / `model_wire.h`，`event_stream.h` 改 `event_bus.h`；
+  `benchmark.md`、`tui.md` 的 `event_stream.cpp` 路径改 `agent/stream/event_bridge.cpp`；
+  `roadmap.md` 的 `agent_io_transport.h` 改 `wire_messages.h`；`plugins.md` 的 `event_stream`
+  改 `EventBridge`。
+
+验证：
+
+- `--quick lib test client` 构建通过，benchmark 单独编过。
+- `agentxx_test --log-level warn boundaries wire_schema wire_roundtrip event_stream event_bridge
+  event_hub input_delivery local_host_runtime`：boundaries 22、wire_roundtrip 368、
+  wire_schema 1127、event_stream 34、event_hub 310、event_bridge 248、local_host_runtime 66、
+  input_delivery 145 全部通过，合计 passed=2320 failed=0。

@@ -2270,6 +2270,8 @@ agent/
 │   │   │   ├── prompt.h          # AgentPrompt / ToolPrompt 声明 (提示词文本在 src/agent/prompt.cpp,
 │   │   │   │                     #   含会话级占位符 ${work_dir}/${temp_dir}/${session_id})
 │   │   │   ├── training.h        # EvolutionTrainingAgent 进化训练 (变异/评估/优化/收敛检测)
+│   │   │   ├── stream/             # 流式事件投影
+│   │   │   │   └── event_bridge.h  # EventBridge (GraphEvent -> WireDelta / 展示历史 / 总线事件)
 │   │   │   └── io/               # 远程通信
 │   │   │       ├── agent_server.h    # AgentServer (WS 服务, token 鉴权; serveTransport 交 host 端点)
 │   │   │       ├── host_endpoint.h   # HostEndpoint (连接表/关注集合/路由) + AgentEndpoint (每根) +
@@ -2278,14 +2280,16 @@ agent/
 │   │   │       ├── wire_protocol.h   # Wire Protocol 消息类型与序列化
 │   │   │       ├── agent_io.h        # AgentIOBase 端点基类 (client/server 操作约定)
 │   │   │       ├── client_event_sink.h # 客户端事件接收器 (向 client 插件系统转发端点事件)
-│   │   │       ├── agent_io_transport.h # 传输层抽象基类 (connect/recv/send/close/alive)
+│   │   │       ├── wire_messages.h   # Wire 协议数据结构 (WireMessage 及各 Wire* 消息)
+│   │   │       ├── transport.h       # 传输层抽象基类 (connect/recv/send/close/alive)
+│   │   │       ├── model_wire.h      # ModelConfig <-> WireModelAdd 转换 (只给需要的调用方)
 │   │   │       ├── channel_io_transport.h # 进程内 Channel 传输 (零序列化)
 │   │   │       └── ws_io_transport.h  # WebSocket 传输 (JSON 编解码/心跳/重连)
 │   │   ├── deps/                 # 依赖注入
 │   │   │   └── injector.h        # DependencyContainer (工厂/单例/有名称注册)
 │   │   ├── event/                # 强类型事件系统
 │   │   │   ├── events.h          # 事件类型定义 (Topic 命名空间 / Event structs)
-│   │   │   ├── event_stream.h    # EventBus / EventStream / RequestResponseStream
+│   │   │   ├── event_bus.h       # EventBus / EventStream / RequestResponseStream / TimerEventStream
 │   │   │   └── event_host.h      # HostBus 事件类型 (agent.spawn/message/progress/done)
 │   │   ├── nodes/                # Graph 节点
 │   │   │   ├── wrap_handle.h     # WrapHandleBaseNode 栈式中间件基类

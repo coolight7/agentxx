@@ -128,7 +128,7 @@
 | PRO-5 | 连接阶段与错误分类 | 已实施 | `WireConnectionStage`（unhandshaken/ready/reconnecting/draining）+ 传输 `stage()/setStage()` + WS 流转 + 未握手拒绝业务消息（`reply.reason = invalid_state` + `WireErrorCode::NotHandshaken`）；请求失败走 `WireReply.reason`（`WireReplyReason`），连接级错误走 `WireError`；模块 `input_delivery`、`remote_agent` |
 | PRO-7 | 会话 ID 校验统一化 | 已实施 | `HostEndpoint` 按地址 `(agentId, sessionId)` 统一校验与路由（根不存在回 `reply.reason = agent_not_found`，会话级请求缺 `sessionId` 回 `invalid_args`，未关注会话按需建出）；`remote_agent` 的 `session scope validation` 用例 |
 | PRO-8 | stdio JSONL 一次性运行 | 已实施 | `agent/lib/{include/agentxx/agent/io,src/agent/io}/jsonl_io_transport.*`（`JsonlAgentIOTransport` + `jsonlEncodeMessage`/`jsonlDecodeLine`）+ `agent/client/src/io/jsonl/jsonl_mode.cpp`（`agentxx jsonl`）；模块 `jsonl_mode`、`jsonl_runner`；见 [index.md](index.md) §命令行使用 "JSONL 模式" |
-| PRO-11 | 统一错误对象与 wire 错误码 | 部分实施 | `WireErrorCode`（`agent_io_transport.h`，未知码按 `Internal`）+ 会话校验/错误应答已用；工具与节点边界的统一错误对象待补 |
+| PRO-11 | 统一错误对象与 wire 错误码 | 部分实施 | `WireErrorCode`（`wire_messages.h`，未知码按 `Internal`）+ 会话校验/错误应答已用；工具与节点边界的统一错误对象待补 |
 | PRO-2 / PRO-6 / PRO-9 / PRO-10 / PRO-12 | 幂等键 / durable after 游标 / daemon / 开放 SDK / 结果状态元数据 | 不做（6 并入 STO-4） | 已支持常驻 server、同进程合并启动、FFI |
 
 ## 11. 插件与扩展机制

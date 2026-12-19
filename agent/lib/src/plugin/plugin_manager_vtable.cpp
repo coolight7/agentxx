@@ -4,7 +4,7 @@
 #include "agentxx/agent/config_static.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/agent_io.h"
-#include "agentxx/agent/io/agent_io_transport.h"
+#include "agentxx/agent/io/wire_messages.h"
 #include "agentxx/agent/resource_applier.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/control/command.h"

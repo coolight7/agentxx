@@ -8,7 +8,7 @@
 #include "agentxx/util/tool_args_fix.h"
 #include "agentxx/util/tool_result.h"
 
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/middlewares/interrupt_presets.h"

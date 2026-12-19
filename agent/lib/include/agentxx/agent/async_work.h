@@ -2,7 +2,7 @@
 
 #include "agentxx/agent/async_wake.h"
 #include "agentxx/event/events.h"
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/store/store_types.h"
 #include "asio/awaitable.hpp"
 #include "asio/steady_timer.hpp"

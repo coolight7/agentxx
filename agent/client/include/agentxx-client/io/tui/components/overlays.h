@@ -7,7 +7,7 @@
 #include "agentxx-client/io/tui/ui_components.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/conversation_types.h"
-#include "agentxx/agent/io/agent_io_transport.h"
+#include "agentxx/agent/io/wire_messages.h"
 #include "ftxui/component/component_base.hpp"
 #include "ftxui/component/event.hpp"
 #include "ftxui/dom/elements.hpp"

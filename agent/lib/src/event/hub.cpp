@@ -1,9 +1,8 @@
 #include "agentxx/event/hub.h"
 
-#include "agentxx/agent/agent_host.h"
-#include "agentxx/agent/context.h"
-#include "agentxx/agent/session_input_sink.h"
-#include "agentxx/event/event_stream.h"
+#include "agentxx/base/input_types.h"
+#include "agentxx/event/event_bus.h"
+#include "agentxx/event/events.h"
 #include "agentxx/event/naming.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/observability.h"
@@ -951,7 +950,7 @@ void EventHub::flushWait(WaitEntry& entry, std::string_view status, bool resetVa
     EventDelivery delivery;
     delivery.groupKey      = wait.spec.groupKey;
     delivery.text          = renderEventText(wait, status, content, note);
-    delivery.source        = std::string{agentxx::agent::kInputSourceEventPrefix}
+    delivery.source        = std::string{agentxx::base::kInputSourceEventPrefix}
                              + wait.spec.event;
     delivery.delivery      = wait.spec.delivery;
     delivery.waitId        = wait.waitId;
@@ -1098,7 +1097,7 @@ std::expected<EventWait, std::string> EventHub::watch(EventWaitSpec spec, EventT
     if (spec.delivery.empty()) {
         spec.delivery = cfg_.deliveryDefault;
     }
-    if (spec.delivery != "none" && !agentxx::agent::InputDelivery::known(spec.delivery)) {
+    if (spec.delivery != "none" && !agentxx::base::InputDelivery::known(spec.delivery)) {
         return std::unexpected{
             fmt::format("delivery must be next-step|inject|next-turn|none, got `{}`", spec.delivery)
         };

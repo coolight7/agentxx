@@ -1,7 +1,7 @@
 #include "agentxx-test/core/test_interrupt_bus.h"
 #include "agentxx-client/io/stdio/agent_stdio.h"
 #include "agentxx/agent/context.h"
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
 #include "agentxx/middlewares/interrupt_presets.h"
 #include "agentxx/middlewares/middleware.h"

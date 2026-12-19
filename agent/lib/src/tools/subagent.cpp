@@ -1,7 +1,7 @@
 #include "agentxx/tools/subagent.h"
 #include "agentxx/util/neograph_json_bridge.h"
 
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
 #include "agentxx/util/exception.h"
 #include "fmt/format.h"

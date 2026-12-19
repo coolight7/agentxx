@@ -1,7 +1,7 @@
 #pragma once
 
 #include "agentxx/agent/conversation_types.h"
-#include "agentxx/agent/io/agent_io_transport.h"
+#include "agentxx/agent/io/transport.h"
 #include "agentxx/agent/io/client_event_sink.h"
 #include "asio/awaitable.hpp"
 #include "asio/this_coro.hpp"

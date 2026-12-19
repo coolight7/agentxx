@@ -1,6 +1,7 @@
 #include "agentxx/nodes/agentcall.h"
 
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
+#include "agentxx/event/events.h"
 #include "utilxx_base/json.h"
 
 namespace agentxx {

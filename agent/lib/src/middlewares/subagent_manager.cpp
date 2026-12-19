@@ -1,6 +1,6 @@
 #include "agentxx/middlewares/subagent_manager.h"
 
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "fmt/format.h"
 #include "utilxx_base/log.h"
 #include <memory>

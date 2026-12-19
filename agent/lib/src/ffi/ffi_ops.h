@@ -1,6 +1,6 @@
 #pragma once
 
-#include "agentxx/agent/io/agent_io_transport.h"
+#include "agentxx/agent/io/wire_messages.h"
 #include "asio/io_context.hpp"
 #include "utilxx_base/json.h"
 #include <cstdint>

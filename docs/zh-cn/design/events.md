@@ -272,7 +272,8 @@ status: value
 - `ViewMessage::source` 与 `WireDelta::source`（TurnStart 用）取值 `event:<事件名>`；
   用户自己输入时为空字符串
 - 写入口：`BaseAgent::runTurnAsync(..., inputSource)` → 展示消息 + TurnStart 增量；
-  常量与前缀解析在 `conversation_types.h`（`kInputSourceEventPrefix` / `eventNameOfInputSource`），
+  常量与前缀解析在 `agent/lib/include/agentxx/base/input_types.h`（`kInputSourceEventPrefix` /
+  `eventNameOfInputSource`，与 `InputDelivery` 同一份投递词汇），
   投递方与展示方共用一份，不各记一套字符串
 - 客户端只拿它做展示（折叠头 `+ [事件] <事件名> · <内容预览>`，i18n 键 `msg.eventPrefix`），
   **不解析正文**（唯一例外是折叠预览按固定分段标记 `[Content]` 取一行）；空值不写进 JSON

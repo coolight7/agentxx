@@ -941,7 +941,7 @@ agent 线程插入会话历史的展示条目: 轮次统计、错误/取消提�
 一次模型调用里, 上游可能把思考与正文分成**多段交替**送出 (思考 → 正文 → 思考 → 正文,
 gpt-oss / harmony 形态的模型以及部分网关转发的 `reasoning_content` 就是这样)。
 
-**归组只在一处决定: agent 端 `EventBridge`** (`agent/lib/src/event/event_stream.cpp`):
+**归组只在一处决定: agent 端 `EventBridge`** (`agent/lib/src/agent/stream/event_bridge.cpp`):
 
 - **按模型步骤归组**: 一次模型调用 (一个模型节点) 里思考/正文**各至多一条行**。类型切回
   已出现过的角色时, 文字并回那条行 (追加到已定稿的行上, 只下发该 id 的 token 增量), 不新起一段。

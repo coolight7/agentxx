@@ -1330,7 +1330,7 @@ token 估算与压缩改走功能埋点; `104d5c79`: 启用重复调用检查), 
 `5679ca51`、`4f9d0d90` / `fc66f870` 修分离协程捕获的变量生命周期), 45 个文件
 +1265/-432。其中**运行时库只有 6 个文件**: `agent/lib/include/agentxx/util/task_scope.h`、
 `agent/lib/src/util/task_scope.cpp`、`agent/lib/src/agent/agent_host.cpp`、
-`agent/lib/src/event/event_stream.cpp`、`agent/lib/src/nodes/toolcall.cpp`、
+`agent/lib/src/agent/stream/event_bridge.cpp`、`agent/lib/src/nodes/toolcall.cpp`、
 `agent/plugins/agentxx_javascript_engine/*`, 合计 +39/-14 行, 且都是把协程里按引用
 捕获的临时量改成按值捕获 —— 不改数据结构, 预期无内存变化, 本节实测确认。
 

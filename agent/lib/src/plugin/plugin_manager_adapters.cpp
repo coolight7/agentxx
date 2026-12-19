@@ -5,7 +5,7 @@
 #include "agentxx/util/tool_result.h"
 
 #include "agentxx/agent/resource_applier.h"
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/feature/registry.h"
 #include "agentxx/middlewares/permission.h"

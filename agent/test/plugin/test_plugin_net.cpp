@@ -13,7 +13,7 @@
 #include "agentxx-test/plugin/plugin_thread_fixture.h"
 
 #include "agentxx/agent/context.h"
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/plugin/api/agent_plugin_kit.h"

@@ -14,7 +14,7 @@
 
 #include "agentxx/agent/prompt_sources.h"
 #include "agentxx/agent/resource_applier.h"
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "agentxx/middlewares/memory_file.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/middlewares/skill.h"

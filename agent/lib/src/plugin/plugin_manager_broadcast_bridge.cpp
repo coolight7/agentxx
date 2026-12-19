@@ -21,7 +21,7 @@
 #include "agentxx/plugin/plugin_manager.h"
 
 #include "agentxx/agent/context.h"
-#include "agentxx/event/event_stream.h"
+#include "agentxx/event/event_bus.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "utilxx_base/log.h"

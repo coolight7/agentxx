@@ -1,7 +1,8 @@
 #include "agentxx-test/core/test_util_misc.h"
 
 #include "agentxx-client/io/tui/framework/tui_context.h"
-#include "agentxx/agent/io/agent_io_transport.h"
+#include "agentxx/agent/io/model_wire.h"
+#include "agentxx/agent/io/wire_messages.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/util/exception.h"
 #include "utilxx/crypto.h"
