@@ -32,7 +32,7 @@
 #include "agentxx/plugin/builtin_tool_renderers.h"
 #include "agentxx/plugin/client_plugin_manager.h"
 #include "agentxx/plugin/plugin_sides.h"
-#include "agentxx/util/diagnostics.h"
+#include "agentxx/agent/diagnostics.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/executor_work_guard.hpp"

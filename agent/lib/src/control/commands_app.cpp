@@ -14,7 +14,7 @@
 #include "agentxx/event/hub.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/tools/tool.h"
-#include "agentxx/util/diagnostics.h"
+#include "agentxx/agent/diagnostics.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/name_match.h"
 #include "agentxx/util/neograph_json_bridge.h"

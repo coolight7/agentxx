@@ -27,7 +27,7 @@
 #include "agentxx/tools/async_tools.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/observability.h"
-#include "agentxx/util/share_store_offload.h"
+#include "agentxx/agent/share_store_offload.h"
 #include "agentxx/util/task_scope.h"
 #include "agentxx/util/tool_args_fix.h"
 #include "asio/co_spawn.hpp"

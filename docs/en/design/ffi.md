@@ -901,7 +901,7 @@ result is not possible** — all waiting happens in the host's own event loop.
   and no second map is needed
 - **HIL input descriptor**: `EVT_INTERRUPT_REQ.argJson` is a serialized `InterruptHandleArg`
   (`{name,arg,resultId,ui}`); `ui` is the mandatory interrupt UI descriptor (schema in
-  `agent/middlewares/interrupt_ui.h`), rendering guide in 4.7
+  `agentxx/ui_desc/interrupt_ui.h`), rendering guide in 4.7
 - **Cross-CRT heap**: every `AgentxxString` out-parameter and every event payload comes from
   `agentxx_ffi_malloc` and is released with `agentxx_ffi_string_free`;
   `agentxx_ffi_strdup_n` is the single copy helper (an empty view, `NULL` or `size == 0`,

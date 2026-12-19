@@ -1,7 +1,7 @@
 #include "agentxx-test/core/test_interrupt_ui.h"
 
-#include "agentxx/middlewares/interrupt_presets.h"
-#include "agentxx/middlewares/interrupt_ui.h"
+#include "agentxx/ui_desc/interrupt_presets.h"
+#include "agentxx/ui_desc/interrupt_ui.h"
 #include "agentxx/middlewares/middleware.h"
 #include "utilxx_base/json.h"
 

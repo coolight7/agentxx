@@ -1,7 +1,7 @@
 #pragma once
 
 #include "agentxx/agent/context.h"
-#include "agentxx/middlewares/interrupt_ui.h"
+#include "agentxx/ui_desc/interrupt_ui.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "asio/io_context.hpp"
 #include "fmt/format.h"

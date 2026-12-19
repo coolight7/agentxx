@@ -1,6 +1,6 @@
 #pragma once
 
-#include "agentxx/middlewares/interrupt_ui.h"
+#include "agentxx/ui_desc/interrupt_ui.h"
 #include "pluginxx/ui.h"
 #include "utilxx_base/json.h"
 #include <string>

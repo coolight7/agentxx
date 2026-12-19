@@ -1,4 +1,4 @@
-#include "agentxx/util/diagnostics.h"
+#include "agentxx/agent/diagnostics.h"
 
 #include "agentxx/agent/assembly_snapshot.h"
 #include "agentxx/agent/agent_host.h"

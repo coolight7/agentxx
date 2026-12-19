@@ -138,7 +138,7 @@ Stacked middleware architecture intercepting execution before and after Graph no
 
 | Middleware | Function |
 |---|---|
-| **PermissionMiddleware** | Tool execution authorization via EventBus requesting user decisions (HITL). Filesystem rules use longest-prefix matching with `*` wildcard support: rules on `/data/projects` apply to all nested children with fallback to parent chain rules (see `XXRouter::get`'s `prefix_fallback`). Default behavior governed by YAML `permission.mode` (Ask = ALLOW in workDir + INTERRUPT elsewhere / AllAsk = all INTERRUPT / Pass = all ALLOW / Deny = all DENY). Whitelists always allow; blacklists always deny (blacklists take priority on collision); `noRuleOperator` provides final fallback. Clients can select "remember this choice": the permission card is rendered from a declarative UI descriptor (see [interrupt_ui.h](/agent/lib/include/agentxx/middlewares/interrupt_ui.h) and the preset template `preset::permissionCard`); the checkbox value is returned as `values.remember` in the interrupt result and the permission handler registers the path rule on the agent side (the client holds no permission semantics). |
+| **PermissionMiddleware** | Tool execution authorization via EventBus requesting user decisions (HITL). Filesystem rules use longest-prefix matching with `*` wildcard support: rules on `/data/projects` apply to all nested children with fallback to parent chain rules (see `XXRouter::get`'s `prefix_fallback`). Default behavior governed by YAML `permission.mode` (Ask = ALLOW in workDir + INTERRUPT elsewhere / AllAsk = all INTERRUPT / Pass = all ALLOW / Deny = all DENY). Whitelists always allow; blacklists always deny (blacklists take priority on collision); `noRuleOperator` provides final fallback. Clients can select "remember this choice": the permission card is rendered from a declarative UI descriptor (see [interrupt_ui.h](/agent/lib/include/agentxx/ui_desc/interrupt_ui.h) and the preset template `preset::permissionCard`); the checkbox value is returned as `values.remember` in the interrupt result and the permission handler registers the path rule on the agent side (the client holds no permission semantics). |
 | **SkillMiddleware** | Progressive discovery and loading of skill definitions (`SKILL.md`). |
 | **MemoryFileMiddleware** | Reads and caches context memory files; content is appended to the end of the system message (stable prefix, so upstream KV/prefix caching can hit it). |
 | **SummarizationMiddleware** | Token tracking and automatic context compaction, preventing model window overflow. |
@@ -343,10 +343,10 @@ Parent Agent LLM calls agentxx_subagent (single task = tasks array with 1 item, 
   - Automatic folding/expansion of Thinking and Tool blocks (expanded while executing, folded upon completion; a Thinking stream the user manually expanded stays expanded when committed).
   - Interactive click-to-fold/expand: Clicking finalized messages toggles `msg.collapsed`; clicking the tail Thinking block during active streaming toggles the shared override state (`TUIRenderState::streamThinkOverride`, cycling: unset follows TailThinkingMode / folded / expanded). The override is scoped to the current stream: a manually expanded thinking stream stays expanded once committed (`pushCurrentTokenLocked` derives `msg.collapsed` from it, so the end of thinking no longer folds it back), and it resets to -1 on commit / new stream start so the next thinking round follows the configured default (it lives in the shared state because the commit happens on the client thread and has to read the UI thread's click). Hit areas are mapped from the previous frame's `visibleBoxes` (`collapsibleBoxes_` + `collapsibleIsStream_`).
   - Real-time streaming token rendering with Copy-on-Write (COW) semantics, preventing O(n²) string accumulation.
-  - Declarative interrupt-prompt rendering (generic mechanism; the TUI holds no specialization for any prompt type, including permission): the agent side declares the header segments and an **ordered block list** in `InterruptHandleArg.ui` (schema: [interrupt_ui.h](/agent/lib/include/agentxx/middlewares/interrupt_ui.h)); the client `InterruptView` implements rendering, height estimation, hit areas, interaction and result assembly:
+  - Declarative interrupt-prompt rendering (generic mechanism; the TUI holds no specialization for any prompt type, including permission): the agent side declares the header segments and an **ordered block list** in `InterruptHandleArg.ui` (schema: [interrupt_ui.h](/agent/lib/include/agentxx/ui_desc/interrupt_ui.h)); the client `InterruptView` implements rendering, height estimation, hit areas, interaction and result assembly:
     - **One interrupt request = one message = one form**: the descriptor may contain multiple control blocks and the user submits all values at once; the descriptor is **self-contained** (no other message fields are read by the client).
     - **Content blocks compose freely** (custom rendering): `text` (style/indent/hard-wrap) / `markdown` (rich text rendered with the client markdown renderer; line-based front-ends print the source) / `diff` / `separator` / `gap`; the reserved `custom` block (component + props) renders its `fallback` text until client-side component renderers exist.
-    - **Control blocks declare their interaction form** (`control`): `buttons` (option buttons; `commitOnPick` submits on click) / `select` (vertical single-choice list) / `checkbox` / `text` / `number` (`integer`/`min`/`max`/`step`). Validation failures show a tip under that control and block submission; the keyboard acts on the most recently clicked control. **There is no "parameter type" (bool/int/enum…) concept in the protocol** — producers that want a "typed inputs + confirm" form generate the descriptor with the preset templates ([interrupt_presets.h](/agent/lib/include/agentxx/middlewares/interrupt_presets.h): `preset::inputForm` / `permissionCard` / `confirmCard`).
+    - **Control blocks declare their interaction form** (`control`): `buttons` (option buttons; `commitOnPick` submits on click) / `select` (vertical single-choice list) / `checkbox` / `text` / `number` (`integer`/`min`/`max`/`step`). Validation failures show a tip under that control and block submission; the keyboard acts on the most recently clicked control. **There is no "parameter type" (bool/int/enum…) concept in the protocol** — producers that want a "typed inputs + confirm" form generate the descriptor with the preset templates ([interrupt_presets.h](/agent/lib/include/agentxx/ui_desc/interrupt_presets.h): `preset::inputForm` / `permissionCard` / `confirmCard`).
     - The result is **always an object** `{"values": {"<control id>": value}}` (checkbox=bool / number=number / buttons & select=raw option value / text=string); an empty object means "not answered"/cancelled. Permission's "remember this choice" is a checkbox control (id `remember`); the **rule is registered agent-side** (the permission handler consumes `values.remember`), the client holds no permission semantics.
     - The descriptor is **required** for client HIL interrupts (producers build it with presets or hand-assembled blocks); interrupts handled by the host through the bus and never rendered by a client (e.g. subagent delegation) may keep it empty. A missing/invalid descriptor is a contract error (diagnostic line, non-interactive); unknown block kinds are ignored/degraded (forward compatible); **no backward compatibility is retained**.
     - Hit areas are keyed by **block index** + control id + sub index; rendering and estimation are single-sourced: one layout pass (row model) yields both the elements and the row count, avoiding layout/estimate drift (see [interrupt_view.h](/agent/client/include/agentxx-client/io/tui/components/interrupt_view.h)); content blocks share one implementation with the plugin tool-decor items ([ui_components.h](/agent/client/include/agentxx-client/io/tui/ui_components.h)).
@@ -1513,6 +1513,11 @@ agent/
 │   │   ├── agentxx.h             # Umbrella library header
 │   │   ├── ffi_api.h             # FFI pure C ABI export contract (sole cross-language stable interface; see ffi.md)
 │   │   ├── version.h             # Version constant (agentxx::kVersion; used by --version and the TUI update check)
+│   │   ├── base/                 # Shared base types (only depend on utilxx_base, not on agent)
+│   │   │   ├── input_types.h     # InputDelivery / kInputSourceEventPrefix (input delivery vocabulary)
+│   │   │   ├── data_paths.h      # dataDir / sqlite / sessions path resolution
+│   │   │   ├── media_attachment.h # Media attachment data structures
+│   │   │   └── subagent_inherit.h # SubagentInherit (subagent inheritance switches)
 │   │   ├── agent/                # Agent Core
 │   │   │   ├── base_agent.h      # BaseAgent base class (core infrastructure + ReAct loop + session execution)
 │   │   │   ├── code_agent.h      # CodeAgent (inherits BaseAgent, programming tools/middlewares)
@@ -1537,6 +1542,8 @@ agent/
 │   │   │   │                     #   src/agent/prompt.cpp, with session placeholders
 │   │   │   │                     #   ${work_dir}/${temp_dir}/${session_id})
 │   │   │   ├── training.h        # EvolutionTrainingAgent evolutionary training (mutate/evaluate/optimize/convergence checks)
+│   │   │   ├── diagnostics.h     # Diagnostics export (AgentHost/Context/SessionStore summary)
+│   │   │   ├── share_store_offload.h # Offload of over-long single texts to share_store
 │   │   │   ├── stream/             # Streaming event projection
 │   │   │   │   └── event_bridge.h  # EventBridge (GraphEvent -> WireDelta / view history / bus events)
 │   │   │   └── io/               # Remote Communication
@@ -1604,6 +1611,9 @@ agent/
 │   │   │   ├── provider_common.h # Shared helpers for LLM providers / model-call node
 │   │   │   │                     #   (unique tool_call id, empty-response check)
 │   │   │   └── protocol_base.h   # Protocol base class
+│   │   ├── ui_desc/              # Shared UI description (interrupt forms; only depends on pluginxx::ui)
+│   │   │   ├── interrupt_ui.h    # Interrupt descriptor blocks / controls / result contract
+│   │   │   └── interrupt_presets.h # Preset templates (permissionCard / inputForm / confirmCard)
 │   │   ├── ui/                  # (removed) the descriptor layer moved into the standalone
 │   │   │   │                     #   cxx_pluginxx_ui library (agent/third_party/, namespace pluginxx::ui;
 │   │   │   │                     #   see docs/zh-cn/design/ui-layer.md for integration and the GUI guide)
@@ -1611,9 +1621,6 @@ agent/
 │   │       ├── exception.h       # Exception classification & unified catching (neograph cancel/interrupt semantics + utilxx_base::catchError*)
 │   │       ├── neograph_json_bridge.h # utilxx_base::Json <-> neograph::json bridge
 │   │       ├── cancel_adapter.h  # neograph::graph::CancelToken -> utilxx::CancelToken adapter
-│   │       ├── share_store_offload.h # Offload of over-long single texts to share_store
-│   │       │                     #   (queued input paging and toolcall output compaction share
-│   │       │                     #    the same threshold rules and hint format)
 │   │       ├── sqlite.h          # Lightweight RAII sqlite3 wrapper (SqliteDb/Stmt, WAL + busy_timeout)
 │   │       └── settings_db.h     # Global settings KV store ({dataDir}/sqlite/global.db)
 │   │       (note: all other general utilities were split into the standalone projects under

@@ -5,7 +5,7 @@
 #include "agentxx/agent/session_store.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/util/neograph_json_bridge.h"
-#include "agentxx/util/share_store_offload.h"
+#include "agentxx/agent/share_store_offload.h"
 #include "fmt/format.h"
 #include "utilxx_base/log.h"
 #include <chrono>

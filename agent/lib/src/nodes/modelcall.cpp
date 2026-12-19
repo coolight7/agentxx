@@ -1,7 +1,7 @@
 #include "agentxx/nodes/modelcall.h"
 
 #include "agentxx/agent/conversation_types.h"
-#include "agentxx/agent/media_attachment.h"
+#include "agentxx/base/media_attachment.h"
 #include "agentxx/agent/model_registry.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/nodes/llm_error.h"

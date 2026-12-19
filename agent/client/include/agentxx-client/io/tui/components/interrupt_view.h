@@ -3,7 +3,7 @@
 #include "agentxx-client/io/tui/framework/tui_context.h"
 #include "agentxx-client/io/tui/framework/tui_state.h"
 #include "agentxx-client/io/tui/ui_components.h"
-#include "agentxx/middlewares/interrupt_ui.h"
+#include "agentxx/ui_desc/interrupt_ui.h"
 #include "ftxui/component/event.hpp"
 #include "ftxui/component/mouse.hpp"
 #include "ftxui/dom/elements.hpp"
@@ -22,7 +22,7 @@ namespace client {
 ///
 /// 设计目标: 中断询问的形态完全由**声明的 UI 描述**决定
 /// (TUIMessage::InterruptData::ui, schema 见
-/// [interrupt_ui.h](/agent/lib/include/agentxx/middlewares/interrupt_ui.h)),
+/// [interrupt_ui.h](/agent/lib/include/agentxx/ui_desc/interrupt_ui.h)),
 /// 本类不含任何具体工具/节点 (含 permission) 的分支 —— 权限卡片、普通询问、
 /// 后续新增的询问形态都走同一套渲染与交互实现:
 /// - 描述 = 有序块列表 ([middleware::InterruptUi::blocks]): **全部块都交给共享

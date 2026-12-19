@@ -1,6 +1,6 @@
 #pragma once
 
-#include "agentxx/agent/subagent_inherit.h"
+#include "agentxx/base/subagent_inherit.h"
 #include "agentxx/util/tool_result.h"
 #include "neograph/graph/cancel.h"
 #include "utilxx_base/json.h"

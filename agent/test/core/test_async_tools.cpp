@@ -12,7 +12,7 @@
 #include "agentxx/plugin/tool_registry.h"
 #include "agentxx/tools/async_tools.h"
 #include "agentxx/tools/tool.h"
-#include "agentxx/util/share_store_offload.h"
+#include "agentxx/agent/share_store_offload.h"
 #include "agentxx/util/tool_result.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"

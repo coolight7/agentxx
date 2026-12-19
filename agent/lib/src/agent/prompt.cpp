@@ -36,7 +36,7 @@ std::string_view orUnknown(const std::string& value) {
 ///   nodes/modelcall.cpp (失败/取消回退消息、消息修复、空消息占位)
 /// - `[Error: ...]` / `[Canceled]` / `[Interrupt]`: nodes/toolcall.cpp (执行层唯一的
 ///   结果格式化处 —— 只有失败被套上 `[Error...]`, 其余标记仅为结构占位)
-/// - `[Store: ...]`: util/share_store_offload.cpp (工具输出与超长用户输入共用)
+/// - `[Store: ...]`: agent/share_store_offload.cpp (工具输出与超长用户输入共用)
 /// - `[Please describe previous conversation]` / `[Previous conversation]:` /
 ///   `[Earlier conversation was truncated ...]`: middlewares/summarization.cpp
 /// - `<dynamic_context source="...">`: nodes/modelcall.cpp (动态提示词段)

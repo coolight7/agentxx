@@ -1,7 +1,7 @@
 #pragma once
 
 namespace agentxx {
-namespace agent {
+namespace base {
 
 /// 子代理从父配置继承哪些"重量级"资源
 ///
@@ -53,5 +53,12 @@ struct SubagentInherit {
     }
 };
 
-}; // namespace agent
-}; // namespace agentxx
+} // namespace base
+
+namespace agent {
+
+// 兼容旧引用位置
+using base::SubagentInherit;
+
+} // namespace agent
+} // namespace agentxx

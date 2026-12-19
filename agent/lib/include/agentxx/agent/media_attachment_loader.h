@@ -5,7 +5,7 @@
 /// 与 MIME 原样发送。
 #pragma once
 
-#include "agentxx/agent/media_attachment.h"
+#include "agentxx/base/media_attachment.h"
 #include "fmt/format.h"
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"

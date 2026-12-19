@@ -180,7 +180,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 
 | 中间件 | 功能 |
 |--------|------|
-| **PermissionMiddleware** | 工具调用权限控制，经事件总线向用户请求授权 (HIL)。**工具权限限制由工具来源方声明**: 插件在注册工具后经 `agentxx_agent_permission` 接口表声明 (作用域 读/写、目标参数名、目标类型 路径/文本/无, 见 [plugins.md](plugins.md) §8)，未声明的工具不参与权限判定 (直接放行)；中间件内不再硬编码任何工具名。文件系统权限按最长前缀匹配文件夹规则，支持 `*` 通配符：`/data/projects` 的规则对其下任意子路径生效，且父链规则可回退 (见 `XXRouter::get` 的 `prefix_fallback`)。默认规则由 yaml `permission.mode` 决定 (Ask=工作目录内 ALLOW + 其余 INTERRUPT / AllAsk=全部 INTERRUPT / Pass=全部 ALLOW / Deny=全部 DENY)，白名单 (whitelist) 始终放行、黑名单 (blacklist) 始终拒绝 (同路径黑名单优先)，未命中任何规则时由 `noRuleOperator` 回退。客户端可"记住本次选择"：权限询问卡片由声明式 UI 描述渲染 (见 [interrupt_ui.h](/agent/lib/include/agentxx/middlewares/interrupt_ui.h) 与预设模板 `preset::permissionCard`)，勾选值经中断结果 `values.remember` 回传，IO 端点据此在应答 (`RespPermission.remember`) 中带回用户意图，由权限中间件注册路径规则 (后续直接放行/拒绝不再询问；客户端与端点都不参与权限语义，规则表归中间件所有)。记住目录时该规则自动覆盖其全部子目录与文件 (同一最长前缀匹配语义)，读、写各自一套规则互不影响 |
+| **PermissionMiddleware** | 工具调用权限控制，经事件总线向用户请求授权 (HIL)。**工具权限限制由工具来源方声明**: 插件在注册工具后经 `agentxx_agent_permission` 接口表声明 (作用域 读/写、目标参数名、目标类型 路径/文本/无, 见 [plugins.md](plugins.md) §8)，未声明的工具不参与权限判定 (直接放行)；中间件内不再硬编码任何工具名。文件系统权限按最长前缀匹配文件夹规则，支持 `*` 通配符：`/data/projects` 的规则对其下任意子路径生效，且父链规则可回退 (见 `XXRouter::get` 的 `prefix_fallback`)。默认规则由 yaml `permission.mode` 决定 (Ask=工作目录内 ALLOW + 其余 INTERRUPT / AllAsk=全部 INTERRUPT / Pass=全部 ALLOW / Deny=全部 DENY)，白名单 (whitelist) 始终放行、黑名单 (blacklist) 始终拒绝 (同路径黑名单优先)，未命中任何规则时由 `noRuleOperator` 回退。客户端可"记住本次选择"：权限询问卡片由声明式 UI 描述渲染 (见 [interrupt_ui.h](/agent/lib/include/agentxx/ui_desc/interrupt_ui.h) 与预设模板 `preset::permissionCard`)，勾选值经中断结果 `values.remember` 回传，IO 端点据此在应答 (`RespPermission.remember`) 中带回用户意图，由权限中间件注册路径规则 (后续直接放行/拒绝不再询问；客户端与端点都不参与权限语义，规则表归中间件所有)。记住目录时该规则自动覆盖其全部子目录与文件 (同一最长前缀匹配语义)，读、写各自一套规则互不影响 |
 | **SkillMiddleware** | 技能文件 (SKILL.md) 的渐进式发现与加载 |
 | **MemoryFileMiddleware** | 上下文文件 (Memory) 读取与缓存，内容拼接到 system 消息末尾（稳定前缀，可被上游 KV/前缀缓存命中） |
 | **SummarizationMiddleware** | 上下文 token 统计与自动压缩，防止超出模型上下文窗口 |
@@ -378,7 +378,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
   父会话按同一个句柄就能读到
 - **生命周期**: 随会话库一起删除; 事件值与任务结果在投递 / 查询到某个会话时才写入该会话
 - **写入方**: `agentxx::util::offloadShareStoreIfOversized` / `offloadToolResultIfOversized`
-  (`agent/lib/include/agentxx/util/share_store_offload.h`), 提示文本里带句柄
+  (`agent/lib/include/agentxx/agent/share_store_offload.h`), 提示文本里带句柄
 - **事件与后台任务**: 事件值先留在进程内存 (有字节预算), 投递时再写接收会话的 `event`
   命名空间; 后台任务结果留在任务项里, 投递 / 查询时写入请求方会话 (见 [events.md](events.md))
 
@@ -706,7 +706,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   - 文件编辑 diff 对比渲染
   - 中断询问的**声明式 UI 描述**渲染 (通用机制, TUI 不含任何具体询问类型
     ——含权限询问——的特化分支): agent 侧在 `InterruptHandleArg.ui`
-    (schema 见 [interrupt_ui.h](/agent/lib/include/agentxx/middlewares/interrupt_ui.h))
+    (schema 见 [interrupt_ui.h](/agent/lib/include/agentxx/ui_desc/interrupt_ui.h))
     声明头行分段与**有序块列表**, 客户端 `InterruptView` 统一负责渲染/高度估算/
     命中区域/交互/结果生成:
     - **一条中断请求 = 一条消息 = 一份表单**: 描述可含多个控件块, 用户一次提交
@@ -720,7 +720,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
       `text` / `number` (`integer`/`min`/`max`/`step`); 校验失败在该控件下方提示
       并阻止提交; 键盘作用于最近点击的控件 (焦点由点击切换)。**协议内没有
       "参数类型" (bool/int/enum...) 概念** —— 需要"若干类型化输入 + 确认"形态时由
-      生产者用预设模板 ([interrupt_presets.h](/agent/lib/include/agentxx/middlewares/interrupt_presets.h):
+      生产者用预设模板 ([interrupt_presets.h](/agent/lib/include/agentxx/ui_desc/interrupt_presets.h):
       `preset::inputForm`/`permissionCard`/`confirmCard`) 生成描述
     - 结果**恒为对象形态** `{"values": {"<控件 id>": 值}}` (复选框=布尔/数值控件=
       数值/按钮与列表=候选项原始值/文本=字符串); 空对象 = 未应答/取消。权限询问的
@@ -2246,6 +2246,11 @@ agent/
 │   │   ├── agentxx.h             # 库总入口头文件
 │   │   ├── ffi_api.h             # FFI 纯 C ABI 导出约定 (唯一跨语言稳定接口, 见 ffi.md)
 │   │   ├── version.h             # 版本常量 (agentxx::kVersion; `--version` 与 TUI 更新检查使用)
+│   │   ├── base/                 # 公共基础类型 (只依赖 utilxx_base, 不依赖 agent)
+│   │   │   ├── input_types.h     # InputDelivery / kInputSourceEventPrefix (输入投递词汇)
+│   │   │   ├── data_paths.h      # dataDir / sqlite / sessions 路径解析
+│   │   │   ├── media_attachment.h # 媒体附件数据结构
+│   │   │   └── subagent_inherit.h # SubagentInherit (子代理继承开关)
 │   │   ├── agent/                # Agent 核心
 │   │   │   ├── base_agent.h      # BaseAgent 基类 (核心基础设施 + ReAct 循环 + 会话执行)
 │   │   │   ├── code_agent.h      # CodeAgent (继承 BaseAgent, 编程工具/中间件)
@@ -2270,6 +2275,9 @@ agent/
 │   │   │   ├── prompt.h          # AgentPrompt / ToolPrompt 声明 (提示词文本在 src/agent/prompt.cpp,
 │   │   │   │                     #   含会话级占位符 ${work_dir}/${temp_dir}/${session_id})
 │   │   │   ├── training.h        # EvolutionTrainingAgent 进化训练 (变异/评估/优化/收敛检测)
+│   │   │   ├── diagnostics.h     # 诊断包导出 (AgentHost/Context/SessionStore 汇总)
+│   │   │   ├── share_store_offload.h # 单条文本过长时经 share store 卸载
+│   │   │   │                     #   (队列输入分页与 toolcall 输出压缩共用同一套判定/提示)
 │   │   │   ├── stream/             # 流式事件投影
 │   │   │   │   └── event_bridge.h  # EventBridge (GraphEvent -> WireDelta / 展示历史 / 总线事件)
 │   │   │   └── io/               # 远程通信
@@ -2357,12 +2365,13 @@ agent/
 │   │   │   ├── provider_common.h # 各 LLM Provider 与模型调用节点共用 helper
 │   │   │   │                     #   (唯一 tool_call id 生成 / 空响应判定)
 │   │   │   └── protocol_base.h   # 协议基类
+│   │   ├── ui_desc/              # 公共界面描述 (中断表单, 只依赖 pluginxx::ui)
+│   │   │   ├── interrupt_ui.h    # 中断描述块 / 控件 / 提交结果约定
+│   │   │   └── interrupt_presets.h # 预置模板 (permissionCard / inputForm / confirmCard)
 │   │   ├── util/                 # 工具类 —— 图引擎/主程序耦合件 + 主程序专用数据库工具
 │   │       ├── exception.h       # 异常分类与统一捕获 (neograph 取消/中断语义 + utilxx_base::catchError*)
 │   │       ├── neograph_json_bridge.h # utilxx_base::Json <-> neograph::json 桥接
 │   │       ├── cancel_adapter.h  # neograph::graph::CancelToken -> utilxx::CancelToken 适配器
-│   │       ├── share_store_offload.h # 单条文本过长时经 share store 卸载
-│   │       │                     #   (队列输入分页与 toolcall 输出压缩共用同一套判定/提示)
 │   │       ├── sqlite.h          # 轻量 RAII sqlite3 封装 (SqliteDb/Stmt, WAL + busy_timeout)
 │   │       └── settings_db.h     # 全局设置 KV 库 ({dataDir}/sqlite/global.db)
 │   │       (说明: 其余通用工具已拆为独立工程, 见下方 third_party/ 与"基础库"小节;

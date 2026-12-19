@@ -9,8 +9,8 @@
 // - 显示列宽辅助 (终端渲染与文本降级共用同一套算法)
 #include "agentxx-test/core/test_ui_items.h"
 
-#include "agentxx/middlewares/interrupt_presets.h"
-#include "agentxx/middlewares/interrupt_ui.h"
+#include "agentxx/ui_desc/interrupt_presets.h"
+#include "agentxx/ui_desc/interrupt_ui.h"
 #include "pluginxx/ui.h"
 #include <string>
 #include <string_view>

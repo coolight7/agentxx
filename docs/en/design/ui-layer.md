@@ -32,7 +32,7 @@ reused as-is (see the GUI integration section at the end).
 | Plugin SDK | `agent/lib/include/agentxx/plugin/api/plugin_kit.h` + `client_plugin_kit.h` | business helpers (shared / agent side / client side) + `agentxx::ui` (description layer) + `agentxx::ui::kit` (extension kit) + submit entry points |
 | Extension kit (generated) | `agent/lib/include/agentxx/plugin/api/agentxx_ui_kit.g.h`, `agent/js/agentxx_ui_kit.js` | agentxx spacing rules and common combinations (defined in `agent/schema/agentxx-ui-kit.def.json`) |
 | TUI rendering | `agent/client/{include,src}/agentxx-client/io/tui/ui_components.*` | Handles the **adapted** model; `measureItem` shares the rendering code |
-| Interrupt bridge | `agent/lib/include/agentxx/middlewares/interrupt_ui.h` | Interrupt description blocks ↔ component items (maps domain terms to description terms) |
+| Interrupt bridge | `agent/lib/include/agentxx/ui_desc/interrupt_ui.h` | Interrupt description blocks ↔ component items (maps domain terms to description terms) |
 | Capability reporting | `agent/client/include/agentxx-client/io/tui/tui_plugin_adapter.h` | `uiCapabilitiesJson()` → `ui` section of the client state snapshot |
 
 Library CMake targets: `cxx_pluginxx_ui` (headers only) and `cxx_pluginxx_ui_static`

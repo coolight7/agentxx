@@ -11,7 +11,7 @@
 #include "agentxx/agent/io/view_replica.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/event/events.h"
-#include "agentxx/middlewares/interrupt_presets.h"
+#include "agentxx/ui_desc/interrupt_presets.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/middlewares/permission.h"
 #include "agentxx/protocol/a2a_client.h"

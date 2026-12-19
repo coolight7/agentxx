@@ -7,7 +7,7 @@
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/session_store.h"
-#include "agentxx/middlewares/interrupt_presets.h"
+#include "agentxx/ui_desc/interrupt_presets.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/store/value_store.h"
 #include "agentxx/util/sqlite.h"

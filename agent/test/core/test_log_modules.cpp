@@ -5,7 +5,7 @@
 /// 模块名或前缀单独设置最低级别; 本模块验证解析与过滤语义。
 #include "agentxx-test/core/test_log_modules.h"
 
-#include "agentxx/util/diagnostics.h"
+#include "agentxx/agent/diagnostics.h"
 #include "utilxx_base/log.h"
 #include <string>
 #include <string_view>

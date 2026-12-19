@@ -15,7 +15,7 @@
 #include "agentxx/util/name_match.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "agentxx/util/observability.h"
-#include "agentxx/util/share_store_offload.h"
+#include "agentxx/agent/share_store_offload.h"
 #include "agentxx/util/tool_args_fix.h"
 #include "agentxx/util/tool_result.h"
 #include "asio/co_spawn.hpp"

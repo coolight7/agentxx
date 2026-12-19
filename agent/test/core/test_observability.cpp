@@ -13,7 +13,7 @@
 #include "agentxx/agent/session_store.h"
 #include "agentxx/feature/points.h"
 #include "agentxx/feature/registry.h"
-#include "agentxx/util/diagnostics.h"
+#include "agentxx/agent/diagnostics.h"
 #include "agentxx/util/observability.h"
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"

@@ -7,8 +7,8 @@
 #include "agentxx-client/io/tui/framework/tui_settings.h"
 #include "agentxx-client/io/tui/framework/tui_state.h"
 #include "agentxx-client/io/tui/tui_theme.h"
-#include "agentxx/middlewares/interrupt_presets.h"
-#include "agentxx/middlewares/interrupt_ui.h"
+#include "agentxx/ui_desc/interrupt_presets.h"
+#include "agentxx/ui_desc/interrupt_ui.h"
 #include "agentxx/middlewares/middleware.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -44,7 +44,7 @@ using namespace agentxx::client;
 // 测试夹具: 消息列表内嵌中断表单 (Role::Interrupt) 的通用渲染与交互
 //
 // 中断形态完全由消息携带的 UI 描述 (`InterruptData::ui`, schema 见
-// agentxx/middlewares/interrupt_ui.h) 决定: 描述 = 有序块列表, 内容块
+// agentxx/ui_desc/interrupt_ui.h) 决定: 描述 = 有序块列表, 内容块
 // (text/markdown/diff/separator/gap) 与控件块 (control: buttons/select/text/
 // number/checkbox) 混排 + 提交行 (submit)。本文件按描述数据构造消息, 断言
 // 通用渲染/交互/结果生成 (客户端不含任何 permission 特化分支)。

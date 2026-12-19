@@ -1,6 +1,6 @@
 #include "agentxx/util/settings_db.h"
 
-#include "agentxx/agent/config_static.h"
+#include "agentxx/base/data_paths.h"
 #include "agentxx/util/exception.h"
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"
@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS setting (
 
 SettingsDb::SettingsDb(std::string dbPath) :
     dbPath_(
-        dbPath.empty() ? agentxx::agent::AgentConfigStatic::getGlobalSettingsDbPath("")
+        dbPath.empty() ? agentxx::base::getGlobalSettingsDbPath("")
                        : std::move(dbPath)
     ) {}
 

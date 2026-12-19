@@ -11,7 +11,7 @@
 #include "agentxx/plugin/client_plugin_manager.h" // ClientToolDecor 完整定义 (头文件中仅前置声明)
 #include "agentxx/util/exception.h"
 #include "agentxx/util/invisible_text.h"
-#include "agentxx/util/share_store_offload.h"
+#include "agentxx/agent/share_store_offload.h"
 #include "ftxui/component/event.hpp"
 #include "ftxui/dom/elements.hpp"
 #include "ftxui/screen/terminal.hpp"

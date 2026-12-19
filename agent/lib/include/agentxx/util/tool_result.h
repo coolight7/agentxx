@@ -25,7 +25,7 @@
 /// 正文绝不进 JSON —— 它可能是本地代码页的原始字节。
 #pragma once
 
-#include "agentxx/agent/media_attachment.h"
+#include "agentxx/base/media_attachment.h"
 #include "utilxx_base/json.h"
 #include <string>
 #include <string_view>

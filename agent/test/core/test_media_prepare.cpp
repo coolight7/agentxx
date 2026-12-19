@@ -9,7 +9,7 @@
 #include "agentxx-test/core/test_media_prepare.h"
 
 #include "agentxx/agent/attachment_prepare.h"
-#include "agentxx/agent/media_attachment.h"
+#include "agentxx/base/media_attachment.h"
 #include "agentxx/feature/points_media.h"
 #include "agentxx/feature/registry.h"
 #include "fmt/format.h"

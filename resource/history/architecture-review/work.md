@@ -20,7 +20,7 @@
 - [x] 按 plan.md 分批实施重构（见下方“实施记录”）
   - [x] S1 命名与死代码
   - [x] S2 拆协议与事件头
-  - [ ] S3 剥底层的反向依赖
+  - [x] S3 剥底层的反向依赖
   - [ ] S4–S13 待实施
 
 ## 阅读与整理记录
@@ -172,3 +172,40 @@
   event_hub input_delivery local_host_runtime`：boundaries 22、wire_roundtrip 368、
   wire_schema 1127、event_stream 34、event_hub 310、event_bridge 248、local_host_runtime 66、
   input_delivery 145 全部通过，合计 passed=2320 failed=0。
+
+### S3 剥底层的反向依赖（2026-12-20）
+
+实际改动（全部是搬家 + 改路径，不改行为）：
+
+- `util/diagnostics.h` / `src/util/diagnostics.cpp` → `agent/diagnostics.h` /
+  `src/agent/diagnostics.cpp`（它汇总 `AgentHost` / `AgentContext` / `SessionStore` /
+  `AssemblySnapshot`，不再放在 util）。
+- `util/share_store_offload.h` / `src/util/share_store_offload.cpp` → `agent/share_store_offload.h` /
+  `src/agent/share_store_offload.cpp`（依赖 `AgentConfig` 与 `AgentContext`，归 core 层）。
+- `agent/media_attachment.h` → `base/media_attachment.h`（公共数据类型；`conversation_types.h`、
+  `tool_result.h`、`feature/points_media.h`、`media_attachment_loader.h` 等改为包含新路径）。
+- `middlewares/interrupt_ui.{h,cpp}` / `middlewares/interrupt_presets.{h,cpp}` → 新模块
+  `ui_desc/interrupt_ui.{h,cpp}` / `ui_desc/interrupt_presets.{h,cpp}`（只依赖 `pluginxx/ui.h`
+  与 utilxx_base；客户端与测试改路径）。
+- `agent/subagent_inherit.h` → `base/subagent_inherit.h`（纯数据；`agentxx::agent` 里保留
+  using 别名）——顺带去掉 `event/events.h → agent` 的最后一条类型依赖。
+- `util/settings_db.cpp` 与 `config_static.h`：新建 `base/data_paths.h`，把 `AgentConfigStatic`
+  里的路径解析（`agentxxDataDirPath` / `kDefaultDataDirKey` / `systemDataDir` / `getUserHomeDir` /
+  `defaultDataDir` / `getDataDir` / `getSqliteDir` / `getSessionsDir` / `getGlobalSettingsDbPath`）
+  移到 `agentxx::base`，`AgentConfigStatic` 保留同签名转发；`settings_db.cpp` 只包含
+  `base/data_paths.h` 并调用 `base::getGlobalSettingsDbPath`，`util` 不再依赖 `agent`。
+- 文档：`docs/{zh-cn,en}/design/index.md` 代码结构树补 `base/`（input_types / data_paths /
+  media_attachment / subagent_inherit）、`ui_desc/`（interrupt_ui / interrupt_presets）、
+  `agent/` 下的 `diagnostics.h` / `share_store_offload.h` 并从 util 树移除；`ffi.md`、
+  `plugins.md`、`ui-layer.md`、`events.md` 的路径同步（已由批量替换完成）。
+
+依赖方向复查（只统计 `#include "agentxx/<模块>/..."`）：`util` 已无任何指向 agentxx 其它模块的
+include；`event` 指向 `agent` 的 include 已清零（只剩 base/store/util 与 `base/input_types.h`）。
+
+验证：
+
+- 改文件名后手动 `cmake <nested_lib_build>` 重新收集源文件；`--quick lib test client` 构建通过，
+  benchmark 单独编过。
+- 全量 `agentxx_test --log-level warn`：**Total: passed=45448 failed=0**（与基线一致，含
+  boundaries 22、settings_db 73、storage_consistency 203、interrupt_ui 338、media_prepare 48、
+  share_store 77、wire_schema 1127 等）。

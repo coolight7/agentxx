@@ -26,7 +26,7 @@
 | 插件 SDK | `agent/lib/include/agentxx/plugin/api/plugin_kit.h` + `client_plugin_kit.h` | 业务 helper（通用 / agent 侧 / client 侧三个头）+ `agentxx::ui`（描述层）+ `agentxx::ui::kit`（扩展 kit）+ 提交入口 |
 | 扩展 kit（生成物） | `agent/lib/include/agentxx/plugin/api/agentxx_ui_kit.g.h`、`agent/js/agentxx_ui_kit.js` | agentxx 的留白规则与常用组合（定义在 `agent/schema/agentxx-ui-kit.def.json`） |
 | TUI 渲染 | `agent/client/{include,src}/agentxx-client/io/tui/ui_components.*` | 处理**适配后**的模型；`measureItem` 与渲染同源 |
-| 中断桥接 | `agent/lib/include/agentxx/middlewares/interrupt_ui.h` | 中断描述块 ↔ 组件项（域内词汇与描述层词汇的映射） |
+| 中断桥接 | `agent/lib/include/agentxx/ui_desc/interrupt_ui.h` | 中断描述块 ↔ 组件项（域内词汇与描述层词汇的映射） |
 | 能力上报 | `agent/client/include/agentxx-client/io/tui/tui_plugin_adapter.h` | `uiCapabilitiesJson()` → 客户端状态快照 `ui` 段 |
 
 库的 CMake 目标：`cxx_pluginxx_ui`（只有头）与 `cxx_pluginxx_ui_static`（解析/适配/纯文本实现）。

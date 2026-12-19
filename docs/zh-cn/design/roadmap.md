@@ -59,7 +59,7 @@
 | STO-4 | `view_message.seq` + `session_focus.afterViewSeq` 增量补拉 | 已实施（限定范围） | `session_store.cpp`（显式序号 + `loadViewMessagesAfter`）、`session_endpoint.cpp`（增量补拉策略）；模块 `session_sync` |
 | STO-5 | 持久化语义分级（`persistNow` / `persistThrottled`） | 已实施 | `Session::persistNow` / `persistThrottled`（用户输入/工具结算/压缩完成/轮次终态立即写入磁盘）；模块 `persist_semantics` |
 | STO-9 | 持久化降级可见（首次写失败推 `MessageTip`） | 已实施（限定范围） | `SessionStore::lastWriteError` + 会话持久化回调；模块 `persist_semantics` |
-| STO-13 | 会话导出与取证包 | 已实施（并入 OBS-4） | `util/diagnostics.*` 的 session 段（可选含消息正文，默认只有计数与用量）+ CLI `--dump-diagnostics`；模块 `observability` |
+| STO-13 | 会话导出与取证包 | 已实施（并入 OBS-4） | `agent/diagnostics.*` 的 session 段（可选含消息正文，默认只有计数与用量）+ CLI `--dump-diagnostics`；模块 `observability` |
 | STO-3 / STO-6 / STO-7 / STO-10 | 事件序列表 / turn-attempt 表 / 启动清账 / 大写入不阻塞 io 线程 | 不做 | 读模型已足够；`viewMessages` 可直接返回记录 |
 
 ## 5. 工具系统
@@ -161,7 +161,7 @@
 |---|---|---|---|
 | RET-1a | 会话搜索/改名的协议与 TUI 入口 | 已实施（TUI 检索入口已移除） | `list_sessions.keyword`、`rename_session`（`reply.data = {title}`）、`SessionInfo.snippet`；TUI 会话弹窗保留 `Ctrl+R` 改名（检索行已删除，关键词检索能力仍在协议与存储层）；模块 `session_admin`、`tui_surface` |
 | OBS-3 | 关键指标（首 token / 轮次耗时 / 压缩次数等） | 已实施 | `util/observability.*`（`KeyMetrics`：轮次终态/TTFT/轮次耗时/模型调用与用量（含缓存读+写）/工具四终态/压缩前后 token）+ 加载快照 `metrics` 段；模块 `observability`、`fake_provider` |
-| OBS-4 | 诊断包导出 | 已实施 | `util/diagnostics.*`（`buildDiagnosticsText` + `redactSecrets` + 日志环形捕获：只保留最近 512 行，与 TUI `TUILogSink`、FFI 日志环同上限）+ CLI `--dump-diagnostics`；模块 `observability` |
+| OBS-4 | 诊断包导出 | 已实施 | `agent/diagnostics.*`（`buildDiagnosticsText` + `redactSecrets` + 日志环形捕获：只保留最近 512 行，与 TUI `TUILogSink`、FFI 日志环同上限）+ CLI `--dump-diagnostics`；模块 `observability` |
 | OBS-5 | 模块级日志开关 | 已实施 | `utilxx_base/log.h`（`LogEntry::module` + `logModuleOf` + `LogDispatcher::setModuleLevel/clearModuleLevels` + `applyLogModuleLevelSpec`）、主程序插件日志记为 `plugin.<名字>`（`pluginxx/host/tables_impl.h`）、CLI `AGENTXX_LOG_MODULES=前缀=级别,...`；模块 `log_modules`；见 [index.md](index.md) §按模块调日志级别 |
 | RET-1b / RET-2 / RET-3 / RET-4 / RET-5 / OBS-1 / OBS-2 | FTS5 索引 / 标题元数据独立 / 附件校验元数据 / 结构化定位符 / opId / `get_diagnostics` / telemetry 边界 | 不做（RET-2 已并入 STO-12、OBS-2 保留为设计约束） | 逐会话子串扫描够用；share_store 已有行定位提示 |
 

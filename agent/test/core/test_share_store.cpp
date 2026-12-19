@@ -6,7 +6,7 @@
 #include "agentxx/store/value_store.h"
 #include "agentxx/tools/share_store.h"
 #include "agentxx/util/neograph_json_bridge.h"
-#include "agentxx/util/share_store_offload.h"
+#include "agentxx/agent/share_store_offload.h"
 #include "fmt/format.h"
 #include "utilxx_base/json.h"
 #include <algorithm>

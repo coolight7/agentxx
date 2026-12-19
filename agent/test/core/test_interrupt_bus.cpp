@@ -3,7 +3,7 @@
 #include "agentxx/agent/context.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
-#include "agentxx/middlewares/interrupt_presets.h"
+#include "agentxx/ui_desc/interrupt_presets.h"
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/middlewares/permission.h"
 #include "agentxx/tools/tool.h"

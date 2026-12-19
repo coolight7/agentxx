@@ -5,7 +5,7 @@
 /// 没有插件给值时按扩展名判断的类型与 MIME 原样发送。
 #pragma once
 
-#include "agentxx/agent/media_attachment.h"
+#include "agentxx/base/media_attachment.h"
 #include "agentxx/feature/points_media.h"
 #include "asio/awaitable.hpp"
 #include "asio/thread_pool.hpp"

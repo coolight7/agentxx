@@ -1437,7 +1437,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
 
 5. **items 渲染与中断内容的复用边界 (重构后)**：
    - **同一份描述层**：插件的 `items` (面板/Info 段/工具装饰/overlay) 与中断描述
-     的内容块 (`agent/lib/include/agentxx/middlewares/interrupt_ui.h`) 都是
+     的内容块 (`agent/lib/include/agentxx/ui_desc/interrupt_ui.h`) 都是
      `cxx_pluginxx_ui` 的组件项（`pluginxx::ui::Item`），在 TUI 侧共用同一套渲染实现
      ([ui_components.h](/agent/client/include/agentxx-client/io/tui/ui_components.h)，
      渲染产出"行模型"，渲染与高度估算同源）；`color` 取色 / 按钮配色 / `Diff` 渲染
@@ -1446,7 +1446,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
      中断的 `__submit`/`__cancel` 是域内约定（见 9.2）。
    - **中断描述由生产者用预设模板生成** (权限卡片 `preset::permissionCard` /
      类型化输入表单 `preset::inputForm` / 确认卡片 `preset::confirmCard`,
-     见 [interrupt_presets.h](/agent/lib/include/agentxx/middlewares/interrupt_presets.h));
+     见 [interrupt_presets.h](/agent/lib/include/agentxx/ui_desc/interrupt_presets.h));
      `itemOf` / `blockOf` 负责中断的域内词汇 (`text`/`markdown`/`diff`/`separator`/`gap`/
      `control`/`submit`) 与描述层组件 (PascalCase) 的互转。
      **暂不支持插件自带的中断 UI**。

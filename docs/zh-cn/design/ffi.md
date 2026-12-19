@@ -823,7 +823,7 @@ await client.dispose();                                // destroy + 释放回调
   不需要第二张映射表
 - **HIL 输入描述**: `EVT_INTERRUPT_REQ` 的 `argJson` 为 `InterruptHandleArg`
   序列化 (`{name,arg,resultId,ui}`); `ui` 为必填的中断 UI 描述
-  (schema 见 `agent/middlewares/interrupt_ui.h`), 渲染指引见 4.7
+  (schema 见 `agentxx/ui_desc/interrupt_ui.h`), 渲染指引见 4.7
 - **跨 CRT 堆**: 所有 `AgentxxString` 出参与事件 payload 均经 `agentxx_ffi_malloc`
   分配, 用后 `agentxx_ffi_string_free`; `agentxx_ffi_strdup_n` 为统一拷贝入口
   (空视图 `NULL` / `size == 0` 统一为空输出, 不分配内存)

@@ -17,7 +17,7 @@
 /// - 结果三种: `use` (原样用) / `replace` (换成本地路径或 http 地址) / `drop` (不投递)。
 #pragma once
 
-#include "agentxx/agent/media_attachment.h"
+#include "agentxx/base/media_attachment.h"
 #include "agentxx/feature/feature.h"
 #include <cstdint>
 #include <string>

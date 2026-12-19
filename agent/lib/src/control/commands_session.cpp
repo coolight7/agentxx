@@ -4,7 +4,7 @@
 /// 不复制业务判断: 参数封装、等结果、整理结构, 仅此而已。
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/wire_protocol.h"
-#include "agentxx/agent/media_attachment.h"
+#include "agentxx/base/media_attachment.h"
 #include "agentxx/control/control_plane.h"
 #include "agentxx/control/identity.h"
 #include "agentxx/util/exception.h"

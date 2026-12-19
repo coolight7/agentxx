@@ -12,7 +12,7 @@
 #include "agentxx/control/mdns.h"
 #include "agentxx/control/net_peer.h"
 #include "agentxx/control/peer_store.h"
-#include "agentxx/util/diagnostics.h"
+#include "agentxx/agent/diagnostics.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/settings_db.h"
 #include "agentxx/version.h"

@@ -10,7 +10,7 @@
 #include "agentxx/middlewares/middleware.h"
 #include "agentxx/store/value_store.h"
 #include "agentxx/util/observability.h"
-#include "agentxx/util/share_store_offload.h"
+#include "agentxx/agent/share_store_offload.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/redirect_error.hpp"

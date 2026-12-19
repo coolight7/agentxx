@@ -24,7 +24,7 @@
 ///   `secrets` 列表 (按字面替换); 请求摘要基于**原始**请求体计算, 不受脱敏影响。
 ///
 /// 只用于测试: 不进生产代码, 也不进 lib。
-#include "agentxx/util/diagnostics.h" // redactSecrets
+#include "agentxx/agent/diagnostics.h" // redactSecrets
 #include "utilxx/http_client.h"
 #include "utilxx/http_server.h"
 #include "utilxx_base/hash.h"

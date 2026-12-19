@@ -1,4 +1,4 @@
-#include "agentxx/middlewares/interrupt_ui.h"
+#include "agentxx/ui_desc/interrupt_ui.h"
 
 #include "fmt/format.h"
 #include "pluginxx/ui.h"

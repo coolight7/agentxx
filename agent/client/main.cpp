@@ -19,7 +19,7 @@
 #include "agentxx/control/uri_scheme.h"
 #include "agentxx/plugin/client_ui_content.h"
 #include "agentxx/protocol/acp_server.h"
-#include "agentxx/util/diagnostics.h"
+#include "agentxx/agent/diagnostics.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/settings_db.h"
 #include "agentxx/version.h"
