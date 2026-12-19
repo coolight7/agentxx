@@ -145,10 +145,16 @@ void print_result(int value) {
     }
 
     // 数据/文档类文件: 抽出与代码符号同名的节点 (markdown 标题 → function,
-    // json 键 → variable), 用于校验搜索结果里代码文件排在前面
+    // json 键 → variable), 用于校验搜索结果里代码文件排在前面。
+    // 夹具里放一行 "1、中文编号条目", 用来覆盖 tree-sitter-markdown 的 scanner:
+    // 它曾把码点直接传给 isdigit(lexer->lookahead), 行首数字后紧跟中文时码点
+    // 大于 255, MSVC 调试运行库会在 isctype.cpp 断言 c >= -1 && c <= 255 并打印到
+    // 终端。见 codegraph-cpp/CMakeLists.txt 里对该 scanner 的修正。
     {
         std::ofstream f(docs_dir / "notes.md");
         f << R"(# add
+
+1、中文编号条目
 
 add 是示例符号 (文档文件, 搜索结果里应排在代码文件之后)。
 )";
