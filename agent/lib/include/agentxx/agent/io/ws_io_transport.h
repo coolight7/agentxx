@@ -82,6 +82,16 @@ public:
     /// 更新连接阶段 (握手完成/被拒/重连/关闭时调用; 阶段变化记 Info 日志)
     void setStage(WireConnectionStage stage, std::string_view reason) override;
 
+    /// 已收到的最大 delta 序号 (重连后 session_focus.lastSeq 用)
+    uint64_t lastDeltaSeq() const noexcept override {
+        return lastDeltaSeq_.load(std::memory_order_acquire);
+    }
+
+    /// 已持有的展示历史序号 (重连后 session_focus.afterViewSeq 用)
+    uint64_t lastViewSeq() const noexcept override {
+        return lastViewSeq_.load(std::memory_order_acquire);
+    }
+
     // ----- 序列化工具 (供 ServerWsIOTransport 复用) -----
 
     /// WireMessage -> JSON 文本帧

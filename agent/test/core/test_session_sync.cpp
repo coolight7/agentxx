@@ -47,9 +47,10 @@ namespace {
 /// 客户端收到的消息记录 (由测试协程从传输层读入)
 struct Recorder {
     std::mutex                                   mu;
-    std::vector<agentxx::agent::WireSyncPayload> syncs;
-    std::vector<agentxx::agent::WireHelloAck>    acks;
-    std::atomic<int>                             turnResults{0};
+    std::vector<agentxx::agent::WireSyncPayload>   syncs;
+    std::vector<agentxx::agent::WireHelloAck>      acks;
+    std::vector<agentxx::agent::WireSessionTitle>  titles;
+    std::atomic<int>                               turnResults{0};
 
     void handle(agentxx::agent::WireMessage msg) {
         std::visit(
@@ -61,6 +62,9 @@ struct Recorder {
                 } else if constexpr (std::is_same_v<T, agentxx::agent::WireHelloAck>) {
                     std::lock_guard<std::mutex> lock(mu);
                     acks.push_back(m);
+                } else if constexpr (std::is_same_v<T, agentxx::agent::WireSessionTitle>) {
+                    std::lock_guard<std::mutex> lock(mu);
+                    titles.push_back(m);
                 } else if constexpr (std::is_same_v<T, agentxx::agent::WireTurnResult>) {
                     turnResults.fetch_add(1);
                 }
@@ -78,6 +82,18 @@ struct Recorder {
         std::lock_guard<std::mutex> lock(mu);
         return index < syncs.size() ? std::optional<agentxx::agent::WireSyncPayload>{syncs[index]}
                                     : std::nullopt;
+    }
+
+    size_t titleCount() {
+        std::lock_guard<std::mutex> lock(mu);
+        return titles.size();
+    }
+
+    std::optional<agentxx::agent::WireSessionTitle> title(size_t index) {
+        std::lock_guard<std::mutex> lock(mu);
+        return index < titles.size()
+                   ? std::optional<agentxx::agent::WireSessionTitle>{titles[index]}
+                   : std::nullopt;
     }
 };
 
@@ -389,12 +405,61 @@ asio::awaitable<void> test_incremental_after_restart() {
     removeTempRoot(root);
 }
 
+// ---------------------------------------------------------------------------
+// 4. 自动标题推送: 首条输入后的预览标题变化才推 session_title, 重复不变不推
+// ---------------------------------------------------------------------------
+
+asio::awaitable<void> test_auto_title_push() {
+    const auto root = makeTempRoot();
+    auto       fx   = co_await makeFixture("sync-auto-title", root);
+
+    // 首轮对话: 首条用户消息写入时生成自动标题, 轮次结束时随统计一起推
+    co_await runOneTurn(fx, "自动标题第一行\n第二行");
+    XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
+        return fx->recorder->titleCount() >= 1;
+    }));
+    if (auto title = fx->recorder->title(0)) {
+        XX_TEST_EXPECT_EQ(title->agentId, std::string{"root"});
+        XX_TEST_EXPECT_EQ(title->sessionId, std::string{"sync-auto-title"});
+        XX_TEST_EXPECT_EQ(title->title, std::string{"自动标题第一行"});
+    }
+
+    // 标题没变: 后续轮次不再重复推 (列表长度保持 1)
+    co_await runOneTurn(fx, "第二轮不改标题");
+    co_await waitFor([] {
+        return false;
+    }, 400);
+    XX_TEST_EXPECT_EQ(fx->recorder->titleCount(), size_t{1});
+
+    // 改名推新标题; publishTitle 同步更新已推值, 之后回合不会把旧标题再推一遍
+    fx->clientT->send(agentxx::agent::WireMessage{agentxx::agent::WireRenameSession{
+        .agentId   = "root",
+        .sessionId = "sync-auto-title",
+        .title     = "改名后的标题",
+        .reqId     = ++fx->reqSeq,
+    }});
+    XX_TEST_EXPECT_TRUE(co_await waitFor([&] {
+        return fx->recorder->titleCount() >= 2;
+    }));
+    if (auto title = fx->recorder->title(1)) {
+        XX_TEST_EXPECT_EQ(title->title, std::string{"改名后的标题"});
+    }
+    co_await runOneTurn(fx, "改名后再跑一轮");
+    co_await waitFor([] {
+        return false;
+    }, 400);
+    XX_TEST_EXPECT_EQ(fx->recorder->titleCount(), size_t{2});
+
+    removeTempRoot(root);
+}
+
 } // namespace
 
 asio::awaitable<TestResult> run_session_sync_tests() {
     co_await test_incremental_replay();
     co_await test_incremental_requires_store();
     co_await test_incremental_after_restart();
+    co_await test_auto_title_push();
     co_return TestResult{g_sy_passed, g_sy_failed};
 }
 

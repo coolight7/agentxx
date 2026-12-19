@@ -965,6 +965,19 @@ public:
     /// - 由端点在对端握手完成、版本被拒、关闭时调用; WS 实现记录并打日志
     /// - 线程安全: 可从任意线程调用
     virtual void setStage(WireConnectionStage /*stage*/, std::string_view /*reason*/) {}
+
+    /// 已收到的最大 delta 序号 (0 = 尚未收到)
+    /// - 客户端端点重连后据此填 `session_focus.lastSeq`, 服务端只重放其后的增量
+    /// - 默认 0: 进程内/JSONL 传输不会重连
+    virtual uint64_t lastDeltaSeq() const noexcept {
+        return 0;
+    }
+
+    /// 已持有的展示历史序号 (0 = 尚未收到快照)
+    /// - 客户端端点重连后据此填 `session_focus.afterViewSeq`, 只补拉该序号之后的消息
+    virtual uint64_t lastViewSeq() const noexcept {
+        return 0;
+    }
 };
 
 } // namespace agent

@@ -33,6 +33,8 @@ private:
     bool                           isThinking_ = false;
     /// 当前会话 sessionId (mode_runners 加载时设置; 插件代发消息用)
     std::string sessionId_;
+    /// 已经收到过 hello_ack (再次收到 = 传输层自动重连后的重新握手)
+    bool        helloAckSeen_ = false;
     /// 当前流式消息 id (空 = 没有在打印的流)
     /// - 行式输出没有消息列表: 只靠它做"同一段只打一次"的判定
     std::string streamId_;

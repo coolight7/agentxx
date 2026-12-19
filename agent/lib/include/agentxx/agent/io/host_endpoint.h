@@ -415,6 +415,9 @@ private:
     std::string                  sessionId_;
     Config                       config_;
 
+    /// 最近一次推给客户端的会话标题 (自动标题变化时据此只推一次; 改名也会更新)
+    std::string lastPublishedTitle_;
+
     /// 交给 BaseAgent 的 io 口 (第一次用到时创建)
     std::shared_ptr<SessionIOAdapter> ioAdapter_;
 

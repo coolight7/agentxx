@@ -230,6 +230,13 @@ void SessionRuntime::sendContextStats() {
             }
         }
     }
+    // 自动标题 (首条输入后的预览标题) 没有对应的请求: 在这里发现变化就推给
+    // 关注该会话的连接 (改名经 publishTitle 已经同步更新 lastPublishedTitle_)
+    if (!sess->contextStats->title.empty()
+        && sess->contextStats->title != lastPublishedTitle_) {
+        std::string title = sess->contextStats->title;
+        publishTitle(title);
+    }
     auto agent = this->agent();
     WireContextStats stats = io::makeWireContextStats(
         (agent && agent->agentContext) ? agent->agentContext : nullptr,
@@ -458,6 +465,7 @@ void SessionRuntime::publishTitle(const std::string& title) {
     if (auto sess = session(); sess && sess->contextStats) {
         sess->contextStats->title = title;
     }
+    lastPublishedTitle_ = title;
     publish(WireSessionTitle{
         .agentId   = agentId_,
         .sessionId = sessionId_,

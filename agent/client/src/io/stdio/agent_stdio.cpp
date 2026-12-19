@@ -253,6 +253,26 @@ void StdIOClientAgentIO::onSync(const agentxx::agent::WireSyncPayload& payload) 
 void StdIOClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
     // 同上: 控制台代码页可能被工具子进程改掉 (消息/提示均为 UTF-8 文本)
     (void)consoleStateGuard_.check();
+    // 传输层内部重连后会再收到 hello_ack: 新连接在服务端眼里是新的, 旧连接的
+    // 关注集合已随断开清掉, 这里重新关注会话 (带上次的序号续传)。
+    // 首次 hello_ack 不重发: 本地模式由运行壳发了 focus, 远程模式由连接协程发。
+    if (auto* ack = std::get_if<agentxx::agent::WireHelloAck>(&msg)) {
+        if (ack->ok && helloAckSeen_ && transport_ && !sessionId_.empty()) {
+            agentxx::agent::WireSessionFocus focus;
+            focus.agentId      = agentId();
+            focus.sessionId    = sessionId_;
+            focus.reqId        = nextReqId();
+            focus.lastSeq      = transport_->lastDeltaSeq();
+            focus.afterViewSeq = transport_->lastViewSeq();
+            focus.historyTail  = 0; // 命令行无滚动翻页: 完整同步
+            focus.language     = "en";
+            XX_LOGI("[stdio] hello ack after reconnect: refocus session {}", sessionId_);
+            sendToPeer(std::move(focus));
+        }
+        if (ack->ok) {
+            helloAckSeen_ = true;
+        }
+    }
     // 拦截启动信息响应: 整批统计 MCP/Skill/Memory, 其余消息委托基类分发
     if (auto* reply = std::get_if<agentxx::agent::WireReply>(&msg)) {
         if (!reply->ok || !reply->data.is_object()

@@ -937,6 +937,8 @@ private:
     std::string                  clientDeviceId_;
     std::string                  serverDeviceId_;
     std::string                  serverWorkDir_;
+    /// 已经收到过 hello_ack (再次收到 = 传输层自动重连后的重新握手)
+    bool                         helloAckSeen_ = false;
 
     std::mutex listDirMutex_;
     std::unordered_map<uint64_t, std::function<void(const ServerListDirResult&)>>

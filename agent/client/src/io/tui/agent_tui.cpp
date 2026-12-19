@@ -1960,7 +1960,7 @@ void TUIClientAgentIO::switchToSession(std::string newThreadId) {
         st.pendingInputs.clear();
         st.contextMessages.reset();
         st.showContextOverlay = false;
-        // 新会话标题随服务端回推的 WireContextStats 到达; 先清空避免显示旧标题
+        // 新会话标题随 session_focus 的 reply.data 到达; 先清空避免显示旧标题
         st.sessionTitle.clear();
         currentModel = st.cachedModelName;
         if (!currentModel.empty()) {
@@ -2522,6 +2522,30 @@ void TUIClientAgentIO::onHelloAck(const agentxx::agent::WireHelloAck& ack) {
     if (!primaryId.empty()) {
         setAgentId(primaryId);
     }
+    // 传输层内部重连后会再收到 hello_ack: 新连接在服务端眼里是新的, 旧连接的
+    // 关注集合已随断开清掉, 这里重新关注当前会话 (带上次的序号续传)。
+    // 首次 hello_ack 不重发: 本地模式由运行壳发了 focus, 远程模式由连接协程发。
+    if (helloAckSeen_ && transport_) {
+        const std::string sessionId = currentSessionId();
+        if (!sessionId.empty()) {
+            agentxx::agent::WireSessionFocus focus;
+            focus.agentId      = agentId();
+            focus.sessionId    = sessionId;
+            focus.reqId        = nextReqId();
+            focus.lastSeq      = transport_->lastDeltaSeq();
+            focus.afterViewSeq = transport_->lastViewSeq();
+            focus.historyTail  = static_cast<int32_t>(kHistoryPageSize);
+            focus.language     = TUISettings::instance().languageCode();
+            XX_LOGI(
+                "[tui] hello ack after reconnect: refocus session {} (lastSeq={}, afterViewSeq={})",
+                sessionId,
+                focus.lastSeq,
+                focus.afterViewSeq
+            );
+            sendToPeer(std::move(focus));
+        }
+    }
+    helloAckSeen_ = true;
     XX_LOGI(
         "[tui] hello ack: serverDeviceId={}, agent={}, isServerDifferentDevice={}",
         serverDeviceId_,
