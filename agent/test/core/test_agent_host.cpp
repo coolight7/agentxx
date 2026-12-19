@@ -7,6 +7,7 @@
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/session_event_target.h"
 #include "agentxx/agent/io/agent_io.h"
+#include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/io/view_replica.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/event/events.h"
@@ -2450,10 +2451,44 @@ asio::awaitable<void> test_host_borrowed_hub_cancels_session_waits() {
     co_return;
 }
 
-asio::awaitable<TestResult> run_agent_host_tests() {    g_host_passed = 0;
+/// 验证: 容器与端点不互相保活
+///
+/// `AgentHost::endpoint_` 持有端点、`HostEndpoint::agents_` 持有根分组; 反向引用都是弱引用,
+/// 容器释放后端点与根分组随之释放 (任一反向引用是强引用就形成环, 三者到进程退出才释放)。
+asio::awaitable<void> test_host_endpoint_ownership() {
+    auto io = std::make_shared<asio::io_context>();
+
+    std::weak_ptr<agentxx::agent::AgentHost>     weakHost;
+    std::weak_ptr<agentxx::agent::HostEndpoint>  weakEndpoint;
+    std::weak_ptr<agentxx::agent::AgentEndpoint> weakAgentEndpoint;
+    {
+        auto host     = agentxx::agent::AgentHost::create({.ioCtx = io});
+        weakHost      = host;
+        auto endpoint = host->endpoint();
+        weakEndpoint  = endpoint;
+        auto agentEndpoint = endpoint->getOrCreateAgentEndpoint("root");
+        weakAgentEndpoint  = agentEndpoint;
+        XX_TEST_EXPECT_TRUE(endpoint->host() != nullptr);
+        XX_TEST_EXPECT_TRUE(agentEndpoint->endpoint() != nullptr);
+
+        // 端点还拿着时容器也能释放: 端点不保活容器
+        host.reset();
+        XX_TEST_EXPECT_TRUE(weakHost.expired());
+        XX_TEST_EXPECT_FALSE(weakEndpoint.expired());
+        XX_TEST_EXPECT_FALSE(weakAgentEndpoint.expired());
+    }
+    XX_TEST_EXPECT_TRUE(weakHost.expired());
+    XX_TEST_EXPECT_TRUE(weakEndpoint.expired());
+    XX_TEST_EXPECT_TRUE(weakAgentEndpoint.expired());
+    co_return;
+}
+
+asio::awaitable<TestResult> run_agent_host_tests() {
+    g_host_passed = 0;
     g_host_failed = 0;
     try {
         co_await test_host_registry();
+        co_await test_host_endpoint_ownership();
         co_await test_host_store_root_conflict();
         co_await test_host_spawn_e2e();
         co_await test_host_spawn_same_context();

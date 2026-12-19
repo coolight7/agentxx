@@ -2027,6 +2027,10 @@ asio::awaitable<void> SessionRuntime::run() {
 
         if (isQueueHalted() || messageQueue_.empty()) {
             turnActive_.store(false, std::memory_order_release);
+            // 端点已释放: 不会再有人关注本会话, 退出驱动循环
+            if (!agentEndpoint_.lock()) {
+                break;
+            }
             auto [ec, val]
                 = co_await wakeChannel_->async_receive(asio::as_tuple(asio::use_awaitable));
             if (ec || stopped_.load(std::memory_order_acquire)) {

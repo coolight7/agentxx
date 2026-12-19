@@ -6,6 +6,7 @@
 #include "asio/any_io_executor.hpp"
 #include "asio/awaitable.hpp"
 #include "asio/experimental/concurrent_channel.hpp"
+#include "asio/io_context.hpp"
 #include "asio/steady_timer.hpp"
 #include "utilxx_base/asio_error.h"
 #include "utilxx_base/json.h"
@@ -484,12 +485,15 @@ public:
 
     AgentEndpoint(std::shared_ptr<HostEndpoint> endpoint, std::string agentId);
 
+    ~AgentEndpoint();
+
     const std::string& agentId() const noexcept {
         return agentId_;
     }
 
+    /// 所在的 host 端点 (端点已释放时为空)
     std::shared_ptr<HostEndpoint> endpoint() const {
-        return endpoint_;
+        return endpoint_.lock();
     }
 
     /// 绑定根 agent (挂载时调用; 卸载时传空)
@@ -610,9 +614,11 @@ private:
     agentxx::middleware::PermissionMiddlewareHandle* permissionMiddleware() const;
     void publishAgent(WireMessage msg);
 
-    std::shared_ptr<HostEndpoint> endpoint_;
-    std::string                   agentId_;
-    std::weak_ptr<BaseAgent>      agent_;
+    /// 只弱引用端点: HostEndpoint::agents_ 持有本对象, 强引用会形成环
+    /// (容器释放后端点与根分组都析构不了)
+    std::weak_ptr<HostEndpoint> endpoint_;
+    std::string                 agentId_;
+    std::weak_ptr<BaseAgent>    agent_;
     std::map<std::string, std::shared_ptr<SessionRuntime>, std::less<>> sessions_;
 
     bool   busSubscribed_     = false;
@@ -707,8 +713,9 @@ public:
         return ex_;
     }
 
+    /// 所在的 AgentHost (容器已释放时为空)
     std::shared_ptr<AgentHost> host() const {
-        return host_;
+        return host_.lock();
     }
 
     // ----- 连接 -----
@@ -890,9 +897,14 @@ private:
         std::string                                  message
     );
 
-    std::shared_ptr<AgentHost> host_;
-    EndpointConfig             config_;
-    asio::any_io_executor      ex_;
+    /// 执行器所属的 io_context: 强引用保证它比端点活得久
+    /// (端点可能被连接协程持有到容器释放之后, 执行器不能悬空)
+    std::shared_ptr<asio::io_context> ioCtx_;
+    /// 只弱引用容器: AgentHost::endpoint_ 持有本对象, 强引用会形成环
+    /// (容器释放后端点析构不了)
+    std::weak_ptr<AgentHost> host_;
+    EndpointConfig           config_;
+    asio::any_io_executor    ex_;
 
     /// 连接表
     std::map<std::shared_ptr<AgentIOTransportBase>, ConnectionState, std::owner_less<>>

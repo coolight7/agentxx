@@ -162,6 +162,16 @@ AgentEndpoint::AgentEndpoint(std::shared_ptr<HostEndpoint> endpoint, std::string
     endpoint_(std::move(endpoint)),
     agentId_(std::move(agentId)) {}
 
+AgentEndpoint::~AgentEndpoint() {
+    // 先请求停止本根的会话运行时: 驱动协程持有运行时的强引用, 端点先销毁也不会让它失效
+    for (auto& [sid, rt] : sessions_) {
+        (void)sid;
+        if (rt) {
+            rt->stop();
+        }
+    }
+}
+
 void AgentEndpoint::setAgent(std::shared_ptr<BaseAgent> agent) {
     agent_ = agent;
     if (agent) {
@@ -188,7 +198,7 @@ std::shared_ptr<SessionRuntime> AgentEndpoint::getOrCreateSession(const std::str
     if (auto it = sessions_.find(sessionId); it != sessions_.end()) {
         return it->second;
     }
-    auto hostEndpoint = endpoint_;
+    auto hostEndpoint = endpoint_.lock();
     if (!hostEndpoint) {
         return nullptr;
     }
@@ -209,10 +219,13 @@ std::shared_ptr<SessionRuntime> AgentEndpoint::getOrCreateSession(const std::str
     );
     sessions_.emplace(sessionId, runtime);
     // 会话运行时: 预热会话历史并开始驱动循环 (没有连接关注也照常运行)
+    // - 驱动协程持有运行时的强引用: 端点先释放时协程仍在收尾, 运行时对象不会提前析构
     auto ex = hostEndpoint->executor();
     asio::co_spawn(
         ex,
-        runtime->run(),
+        [runtime]() -> asio::awaitable<void> {
+            co_await runtime->run();
+        },
         [weak = std::weak_ptr<SessionRuntime>{runtime}, sessionId](std::exception_ptr ep) {
             if (ep) {
                 agentxx::util::catchError(
@@ -280,7 +293,7 @@ void AgentEndpoint::shutdown() {
 }
 
 void AgentEndpoint::publishAgent(WireMessage msg) {
-    if (auto ep = endpoint_) {
+    if (auto ep = endpoint_.lock()) {
         ep->publishAgent(agentId_, std::move(msg));
     }
 }
@@ -328,7 +341,7 @@ void AgentEndpoint::subscribePermissionEvents(
                       if (!sp) {
                           co_return;
                       }
-                      auto hostEndpoint = sp->endpoint_;
+                      auto hostEndpoint = sp->endpoint_.lock();
                       if (!hostEndpoint) {
                           co_return;
                       }
@@ -356,14 +369,16 @@ void AgentEndpoint::subscribeAgentEvents() {
     }
     auto bus  = a->agentContext->bus;
     auto self = shared_from_this();
-    auto hostEndpoint = endpoint_;
+    auto hostEndpoint = endpoint_.lock();
     if (!hostEndpoint) {
         return;
     }
     // 订阅需要下发给客户端的主题, 原样转发为 plugin_data:
     // - `plugin.` 段: agent 侧插件发布的事件
     // - `agentxx.agent.host.` 段: 主程序约定事件
-    auto forward = [weakSelf = std::weak_ptr<AgentEndpoint>{self}, hostEndpoint](
+    // 订阅长时间留在总线上: 只捕获弱引用, 不让总线保活端点
+    auto forward = [weakSelf = std::weak_ptr<AgentEndpoint>{self},
+                    weakHost = std::weak_ptr<HostEndpoint>{hostEndpoint}](
                        std::string_view topic,
                        const std::any&  payload
                    ) {
@@ -374,11 +389,15 @@ void AgentEndpoint::subscribeAgentEvents() {
         if (payload.type() != typeid(std::string)) {
             return;
         }
+        auto host = weakHost.lock();
+        if (!host) {
+            return;
+        }
         WirePluginData wpd;
         wpd.agentId = sp->agentId_;
         wpd.topic   = std::string{topic};
         wpd.data    = std::any_cast<const std::string&>(payload);
-        asio::post(hostEndpoint->executor(), [sp, w = std::move(wpd)]() mutable {
+        asio::post(host->executor(), [sp, w = std::move(wpd)]() mutable {
             sp->publishAgent(std::move(w));
         });
     };
@@ -400,7 +419,7 @@ void AgentEndpoint::sendAgentState(const std::shared_ptr<AgentIOTransportBase>& 
     sendModelList(transport);
     if (hasPermissionMiddleware()) {
         auto state = permissionStateSnapshot();
-        if (auto ep = endpoint_; ep && transport) {
+        if (auto ep = endpoint_.lock(); ep && transport) {
             ep->sendToConnection(transport, WireMessage{state});
         }
     }
@@ -422,7 +441,7 @@ void AgentEndpoint::sendModelList(const std::shared_ptr<AgentIOTransportBase>& t
         }
     }
     if (transport) {
-        if (auto ep = endpoint_) {
+        if (auto ep = endpoint_.lock()) {
             ep->sendToConnection(transport, WireMessage{std::move(list)});
         }
         return;
@@ -439,7 +458,7 @@ void AgentEndpoint::handleListSessions(
     const WireListSessions&                      req,
     uint64_t                                     reqId
 ) {
-    auto ep   = endpoint_;
+    auto ep   = endpoint_.lock();
     auto self = shared_from_this();
     if (!ep) {
         return;
@@ -506,7 +525,7 @@ void AgentEndpoint::handleRenameSession(
     const WireRenameSession&                     req,
     uint64_t                                     reqId
 ) {
-    auto ep = endpoint_;
+    auto ep = endpoint_.lock();
     if (!ep) {
         return;
     }
@@ -560,7 +579,7 @@ void AgentEndpoint::handleModelAdd(
     const WireModelAdd&                          req,
     uint64_t                                     reqId
 ) {
-    auto ep = endpoint_;
+    auto ep = endpoint_.lock();
     if (!ep) {
         return;
     }
@@ -609,7 +628,7 @@ void AgentEndpoint::handleModelRemove(
     const WireModelRemove&                       req,
     uint64_t                                     reqId
 ) {
-    auto ep = endpoint_;
+    auto ep = endpoint_.lock();
     if (!ep) {
         return;
     }
@@ -676,7 +695,7 @@ void AgentEndpoint::handlePermissionSet(
     const WirePermissionSet&                     req,
     uint64_t                                     reqId
 ) {
-    auto ep = endpoint_;
+    auto ep = endpoint_.lock();
     if (!ep) {
         return;
     }
@@ -706,7 +725,7 @@ void AgentEndpoint::handleHostToolRegister(
     const WireHostToolRegister&                  req,
     uint64_t                                     reqId
 ) {
-    auto ep = endpoint_;
+    auto ep = endpoint_.lock();
     if (!ep) {
         return;
     }
@@ -766,7 +785,7 @@ void AgentEndpoint::handleHostToolUnregister(
     const WireHostToolUnregister&                req,
     uint64_t                                     reqId
 ) {
-    auto ep = endpoint_;
+    auto ep = endpoint_.lock();
     if (!ep) {
         return;
     }
@@ -803,7 +822,7 @@ void AgentEndpoint::handleGetAppendComponentInfo(
     const WireGetAppendComponentInfo&            /*req*/,
     uint64_t                                     reqId
 ) {
-    auto ep = endpoint_;
+    auto ep = endpoint_.lock();
     if (!ep) {
         return;
     }
@@ -828,7 +847,7 @@ void AgentEndpoint::handlePluginDataUp(
     const WirePluginDataUp&                      req,
     uint64_t                                     reqId
 ) {
-    auto ep = endpoint_;
+    auto ep = endpoint_.lock();
     if (!ep) {
         return;
     }
@@ -936,7 +955,7 @@ void AgentEndpoint::routeSessionMessage(
                     }
                 }();
                 if (sessionId.empty()) {
-                    if (auto ep = endpoint_) {
+                    if (auto ep = endpoint_.lock()) {
                         ep->replyFail(
                             sender,
                             reqId,
@@ -948,7 +967,7 @@ void AgentEndpoint::routeSessionMessage(
                 }
                 auto runtime = getOrCreateSession(sessionId);
                 if (!runtime) {
-                    if (auto ep = endpoint_) {
+                    if (auto ep = endpoint_.lock()) {
                         ep->replyFail(
                             sender,
                             reqId,
@@ -981,7 +1000,7 @@ void AgentEndpoint::routeSessionMessage(
                 } else if constexpr (std::is_same_v<T, WireListDir>) {
                     runtime->handleListDir(sender, m, reqId);
                 } else {
-                    if (auto ep = endpoint_) {
+                    if (auto ep = endpoint_.lock()) {
                         ep->replyFail(
                             sender,
                             reqId,
@@ -1029,7 +1048,7 @@ asio::awaitable<std::string> AgentEndpoint::callHostToolAsync(
     const utilxx_base::Json& args,
     uint32_t                 timeoutSec
 ) {
-    auto ep = endpoint_;
+    auto ep = endpoint_.lock();
     if (!ep) {
         throw std::runtime_error("host endpoint is not available");
     }
@@ -1123,11 +1142,12 @@ void AgentEndpoint::notifyNoUiConnections() {
 std::shared_ptr<HostEndpoint>
     HostEndpoint::create(std::shared_ptr<AgentHost> host, EndpointConfig config) {
     auto endpoint = std::shared_ptr<HostEndpoint>(new HostEndpoint(std::move(host), config));
-    endpoint->ex_ = endpoint->host_ ? endpoint->host_->ioCtx()->get_executor()
-                                    : asio::any_io_executor{};
+    auto hostPtr  = endpoint->host_.lock();
+    endpoint->ioCtx_ = hostPtr ? hostPtr->ioCtx() : nullptr;
+    endpoint->ex_ = endpoint->ioCtx_ ? endpoint->ioCtx_->get_executor() : asio::any_io_executor{};
     // 广播声明回调: 客户端的 broadcast_watch 可能先于插件声明到达
-    if (endpoint->host_) {
-        if (auto pluginHost = endpoint->host_->pluginHost()) {
+    if (hostPtr) {
+        if (auto pluginHost = hostPtr->pluginHost()) {
             if (auto registry = pluginHost->broadcasts()) {
                 std::weak_ptr<HostEndpoint> weakEndpoint = endpoint;
                 registry->setDeclareCallback([weakEndpoint](std::string_view id) {
@@ -1214,8 +1234,10 @@ std::shared_ptr<AgentEndpoint> HostEndpoint::getOrCreateAgentEndpoint(const std:
     }
     auto ep = std::make_shared<AgentEndpoint>(shared_from_this(), agentId);
     agents_.emplace(agentId, ep);
-    if (auto a = host_ ? host_->findRoot(agentId) : nullptr) {
-        ep->setAgent(a);
+    if (auto host = host_.lock()) {
+        if (auto a = host->findRoot(agentId)) {
+            ep->setAgent(a);
+        }
     }
     return ep;
 }
@@ -1339,8 +1361,9 @@ void HostEndpoint::onDisconnect(const std::shared_ptr<AgentIOTransportBase>& tra
         return;
     }
     // 该连接注册的 host tool 随连接一起消失
+    auto host = host_.lock();
     for (const auto& [agentId, names] : it->second.hostTools) {
-        if (auto a = host_ ? host_->findRoot(agentId) : nullptr) {
+        if (auto a = host ? host->findRoot(agentId) : nullptr) {
             if (a && a->agentContext && a->agentContext->toolRegistry) {
                 for (const auto& name : names) {
                     a->agentContext->toolRegistry->unregisterTool(name);
@@ -1712,8 +1735,8 @@ void HostEndpoint::handleHello(
     sendToConnection(transport, WireMessage{std::move(ack)});
 
     // 主程序约定事件: server_plugins 与 client_attached
-    if (host_) {
-        if (auto bus = host_->hostBus()) {
+    if (auto host = host_.lock()) {
+        if (auto bus = host->hostBus()) {
             utilxx_base::Json pluginInfos = utilxx_base::Json::array();
             for (const auto& p : ack.plugins) {
                 pluginInfos.push_back(io::wirePluginInfoToJson(p));
@@ -1730,10 +1753,11 @@ void HostEndpoint::handleHello(
 
 std::vector<WirePluginInfo> HostEndpoint::loadedPluginInfos() const {
     std::vector<WirePluginInfo> out;
-    if (!host_) {
+    auto                        host = host_.lock();
+    if (!host) {
         return out;
     }
-    auto pluginHost = host_->pluginHost();
+    auto pluginHost = host->pluginHost();
     if (!pluginHost) {
         return out;
     }
@@ -1830,7 +1854,8 @@ void HostEndpoint::handleBroadcastWatch(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     const WireBroadcastWatch&                    req
 ) {
-    auto pluginHost = host_ ? host_->pluginHost() : nullptr;
+    auto host       = host_.lock();
+    auto pluginHost = host ? host->pluginHost() : nullptr;
     if (!pluginHost) {
         XX_LOGD("[host_endpoint] broadcast_watch ignored: no plugin manager");
         replyOk(transport, req.reqId);
@@ -1906,7 +1931,8 @@ void HostEndpoint::handleBroadcastWatch(
 }
 
 void HostEndpoint::handleBroadcastDeclared(std::string_view id) {
-    auto pluginHost = host_ ? host_->pluginHost() : nullptr;
+    auto host       = host_.lock();
+    auto pluginHost = host ? host->pluginHost() : nullptr;
     if (!pluginHost) {
         return;
     }
@@ -1957,7 +1983,8 @@ void HostEndpoint::dropBroadcastWatch(const std::shared_ptr<AgentIOTransportBase
         return;
     }
     auto& state = connIt->second.broadcastWatch;
-    if (auto pluginHost = host_ ? host_->pluginHost() : nullptr) {
+    auto host = host_.lock();
+    if (auto pluginHost = host ? host->pluginHost() : nullptr) {
         if (auto registry = pluginHost->broadcasts()) {
             for (const auto& [id, token] : state.tokens) {
                 registry->unsubscribe(id, token);
