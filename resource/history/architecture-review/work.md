@@ -15,7 +15,8 @@
 - [x] 通读并记录：客户端（TUI / CLI / stdio / jsonl / 训练）（analysis.md §10）
 - [x] 通读并记录：插件实现与测试 / 构建（analysis.md §11）
 - [x] 汇总问题清单、重构步骤，核对并整理分析报告（analysis.md §12–§14、plan.md）
-- [ ] 按 plan.md 分批实施重构（本轮不做；等确认选项后另建任务或续做）
+- [x] 按 plan.md 分批实施重构（本轮不做；等确认选项后另建任务或续做）
+- [x] 第二轮：按模块细读实现代码并更新分析报告（analysis.md 第二版 §15，已修订前文条目）
 
 ## 2026-12-19 第一轮：骨架与全局地图
 
@@ -39,6 +40,27 @@
 - 回答“`~SessionRuntime` 的问题是否需要修”：写入 analysis.md §2.3（编号 L-1），结论是结构上需要修，
   但应放在重构里连同会话运行时 owner 与 io_context 存活规则一起改（plan S7），不单加守卫。
 - 目前未改任何产品代码。
+
+## 2026-12-19 第三轮：按模块细读实现并更新报告（第二版）
+
+- 核心：读 `base_agent.cpp` 的 `InitStep` 清单与 `runTurnAsync` 全流程、`agent_host.cpp` 的 `create` /
+  `injectShared` / `spawnOneTask` 分段、`context.cpp` 的 `Session` 实现与 `SessionsManager::getOrCreate(Async)`。
+- IO：读 `host_endpoint.cpp` 的 `dispatchMessage` / `handleHello` 与 `session_endpoint.cpp` 的函数表，
+  记下 `SessionRuntime` 的大函数与 `SessionIOAdapter` 的接口。
+- 事件：核实 `hub.cpp` 不再用 `AgentHost` / `AgentContext`（只用到 `conversation_types.h` 的两个定义，
+  三条 include 多余）；统计 `EventBridge` 的实现分布。
+- 插件 / 控制面 / FFI / 协议：列 `src/plugin` 全部文件行数（无 `plugin_manager.cpp`）、
+  `plugin_manager_vtable.cpp` 的模板与表分组；列 `commands_app.cpp` / `commands_session.cpp` / `control_routes.cpp`
+  的函数表；列 `ffi_runtime.cpp` 的 `buildConfigs` 与 `ffi_ops.cpp` 的 37 个 op；读 `provider_common.h` 的
+  声明；看 `plugin_manager_runtime.cpp:623-690` 的通道创建。
+- 客户端 / 插件样例 / 测试：读 `main.cpp` 静态函数表、`mode_runners.cpp` 函数表、`config_loader.cpp`
+  函数表、`jsonl_mode.cpp` 开头、`stdio` 头；列客户端 include 明细（发现 `overlays.cpp` 包含
+  `plugin/plugin_manager.h`、`message_list.cpp` 包含 `share_store_offload.h`）；读 `agentxx_planning`
+  插件样例与 `plugins/CMakeLists.txt`；读 `test_boundaries.cpp` 规则 1–3 的实现（17 条规则）。
+- 根据细读修订了前文结论：`boundaries` 已有 17 条规则（含 client / 插件 / lib 外边界）；
+  `AgentSessionRuntime` 已被 FFI / 插件通道 / 本地模式 / benchmark 共用（只有 jsonl 自建）；
+  `BaseAgent::init` 已有 `InitStep` 清单；`event/hub.cpp` 的 agent include 是多余的；
+  插件实现没有 `plugin_manager.cpp`；新增 L-2（`initNotifier` 强捕获/裸捕获）。报告追加 §15。
 
 ## 遗留事项
 

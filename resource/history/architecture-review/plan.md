@@ -21,9 +21,10 @@
 完整内容在 [analysis.md](analysis.md)。下面只列重构会碰到的结构性事实：
 
 - 依赖方向：`event/event_stream.h` 同时放通用 `EventBus` 与 agent 专用的 `EventBridge`；
-  `event/hub.cpp` 依赖 `AgentHost` / `AgentContext` / `SessionInputSink`；`util/diagnostics.cpp`
-  依赖 `AgentHost` / `Context` / `SessionStore`；`plugin_manager_vtable.cpp` 依赖 `control/*`；
-  `control_plane.cpp` / `commands_*.cpp` 依赖 `context.h` / `wire_protocol.h`（analysis.md §1.2）。
+  `event/hub.cpp` 留着三条多余的 agent 头（实际只用到 `conversation_types.h` 的投递词汇）；
+  `util/diagnostics.cpp` 依赖 `AgentHost` / `Context` / `SessionStore`；`plugin_manager_vtable.cpp`
+  依赖 `control/*`；`control_plane.cpp` / `commands_*.cpp` 依赖 `context.h` / `wire_protocol.h`
+  （analysis.md §1.2）。
 - 核心对象：`AgentHost`（480 行头 / 2032 行 cpp）有容器、共享设施、插件管理器、异步任务门面、
   子代理派生、会话占用表、跨 agent 消息、端点、控制面；`AgentContext` 30+ 公开字段；
   `Session` 混合展示历史窗口 / 持久化节流 / LLM 上下文 / 直播槽 / 待注入输入 / worktree / 语言 /
@@ -36,7 +37,12 @@
 - 生命周期：`SessionRuntime` 的驱动协程挂起时通过等待队列强持有自己，`~SessionRuntime()` 又会调
   `stopImpl()` 触碰 asio 对象；如果 io_context 先销毁再释放运行时，就是访问已销毁的 asio 服务
   （analysis.md §2.3，编号 L-1）。端点与容器间已用弱引用和 `HostEndpoint::ioCtx_` 打了补丁，但
-  “谁比 io_context 活得久”仍靠注释与约定（I-5）。
+  “谁比 io_context 活得久”仍靠注释与约定（I-5）。另外 `AgentContext::initNotifier` 的两处赋值违反
+  了注释要求的弱引用约定：`session_runtime.cpp:97` 强捕获 `clientIO`，`ffi_runtime.cpp:468` 裸捕获
+  `this`，且初始化后没有清空（analysis.md §15.1，编号 L-2）。
+- 边界与构建：`boundaries` 已有 17 条规则（client 依赖、插件 SDK 依赖、lib 不依赖 client、渲染层与
+  客户端模型层边界、接口表四件套、用词、平台宏等），但 lib 子目录之间没有依赖方向检查；
+  `agent/lib/CMakeLists.txt` 用 `GLOB_RECURSE` 收源，库内部只有一个大目标。
 
 ## 3. 方案
 
@@ -48,7 +54,7 @@
 | 步骤 | 改什么 | 验证 |
 |---|---|---|
 | S1 命名与死代码 | 每会话 `SessionRuntime` 改名（建议 `SessionHost`，待确认）；`AgentSessionRuntime` 改名（建议 `LocalHostRuntime`）；清理 `SessionServerAgentIO` 旧名注释与 `ffi_runtime.h` 死前向声明；删除已退役的 `graphDataKey_messageCheckInfo` 等；逐项处理“预留/未实现”里不再需要的项（清单另列） | 构建 + `boundaries` + 全量 |
-| S2 拆协议与事件头 | `event/event_stream.h` 拆为 `event_bus.h`（只放 `EventStream` / `RequestResponseStream` / `TimerEventStream` / `EventBus`）+ `agent/stream/event_bridge.{h,cpp}`（`EventBridge`）；`event/hub.*` 与 `agent` 解耦（用回调/接口注入替代 include `agent_host.h` / `context.h` / `session_input_sink.h`）；`agent_io_transport.h` 拆为 `wire_messages.h`（纯 Wire 结构）+ `transport.h`（`AgentIOTransportBase`）；wire 编解码不再 include `config.h`（模型配置 <-> Wire 的转换移到使用侧） | 构建 + `wire_schema` + 全量 |
+| S2 拆协议与事件头 | `event/event_stream.h` 拆为 `event_bus.h`（只放 `EventStream` / `RequestResponseStream` / `TimerEventStream` / `EventBus`）+ `agent/stream/event_bridge.{h,cpp}`（`EventBridge`）；删除 `event/hub.cpp` 里多余的三条 agent include，把 `InputDelivery` / `kInputSourceEventPrefix` 移到公共类型头；`agent_io_transport.h` 拆为 `wire_messages.h`（纯 Wire 结构）+ `transport.h`（`AgentIOTransportBase`）；wire 编解码不再 include `config.h`（模型配置 <-> Wire 的转换移到使用侧） | 构建 + `wire_schema` + 全量 |
 | S3 剥底层的反向依赖 | `util/diagnostics.cpp` 移到 `agent/diagnostics`（或 `host/`）；`util/share_store_offload.*` 移到 `core/`；`media_attachment.h` 移到公共类型模块（如 `base/`）；`interrupt_ui.h` / `interrupt_presets.h` 移到公共界面描述模块（只依赖 base）；`util/settings_db.cpp` 与 `config_static.h` 的依赖整理 | 构建 + 全量 |
 
 ### 批二：拆核心对象（行为不变，调用点随改）
@@ -59,11 +65,11 @@
 | S5 拆 `Session` | 拆 `ViewHistory`（窗口 + 淘汰 + 持久化队列与 hooks）、`LlmContext`（messages + 消息 id + JSON 缓存 + 节流写入）、`SessionMeta`（语言 / 模型名 / worktree / 取消令牌 / deltaSeq）；`Session` 变薄或由 `SessionsManager` 组合以上成员 | `session_persistence`、`session_sync`、`session_admin`、`wire_schema`、全量 |
 | S6 拆每会话运行时 | 拆 `SessionRuntime` 为：`SessionInbox`（消息队列 + collect 窗口 + 待注入输入）、`DeltaReplayBuffer` + `SyncBuilder`（重放与同步载荷）、`InterruptBroker`（pending / 超时 / 压缩应答）、`GraceTimer`、`InputLedger`（输入记录持久化）；`HostEndpoint` / `AgentEndpoint` 与它经接口交互，减少 `friend` | `input_delivery`、`session_sync`、`session_admin`、`remote_agent`、`cancel` |
 
-### 批三：生命周期收尾（对应 L-1、I-5）
+### 批三：生命周期收尾（对应 L-1、L-2、I-5）
 
 | 步骤 | 改什么 | 验证 |
 |---|---|---|
-| S7 会话运行时与 io_context 的存活关系 | `SessionRuntime`（改名后）由 owner（`AgentEndpoint`）显式持有；驱动协程挂起时不强持有运行时（协程帧只拿弱引用，运行时在局部强引用里跑一轮，等待前释放；channel / 定时器由 owner 的驱动器对象持有）**或** owner 析构前 `stop()` 全部会话后 `ioCtx_->restart(); ioCtx_->poll();` 直到无残留处理器；`~SessionRuntime` 不再调 `stopImpl()`；把“asio 对象先于 io_context 析构”写成注释与断言，并记入 `docs/zh-cn/design/implementation-notes.md` §5 | ASan 下循环跑 `input_delivery`、`jsonl_mode` 各 8 次 + 全量 |
+| S7 会话运行时与 io_context 的存活关系 | `SessionRuntime`（改名后）由 owner（`AgentEndpoint`）显式持有；驱动协程挂起时不强持有运行时（协程帧只拿弱引用，运行时在局部强引用里跑一轮，等待前释放；channel / 定时器由 owner 的驱动器对象持有）**或** owner 析构前 `stop()` 全部会话后 `ioCtx_->restart(); ioCtx_->poll();` 直到无残留处理器；`~SessionRuntime` 不再调 `stopImpl()`；顺手修 L-2：`session_runtime.cpp:97` 的 `initNotifier` 强捕获 `clientIO`、`ffi_runtime.cpp:468` 的裸捕获 `this` 改弱引用并在关闭时清空；把“asio 对象先于 io_context 析构”写成注释与断言，并记入 `docs/zh-cn/design/implementation-notes.md` §5 | ASan 下循环跑 `input_delivery`、`jsonl_mode` 各 8 次 + 全量 |
 
 ### 批四：控制面、插件、配置
 
@@ -79,7 +85,7 @@
 |---|---|---|
 | S11 中间件状态与节点 | `MiddlewareContext::graphData` 的字符串键 + `std::any` 改为类型化槽（per-session 状态类或 typed key），清掉已退役的键；`WrapHandleBaseNode` 与中间件链的依赖抽出来，减少节点对插件/协议头的依赖 | `summarization`、`permission`、`agent`、`cancel`、全量 |
 | S12 客户端 | `TUIClientAgentIO` 拆为“客户端端点 / 请求应答”与“界面状态与动作分发”，插件 UI 适配独立；`overlays` / `ui_components` 按功能拆分；`config_loader.cpp` 按 yaml 段拆分；客户端只 include 库的公开类型头 | `tui_widget`、`tui_settings`、`tui_scroll`、`jsonl_runner`、`config_loader`、`stdio` |
-| S13 构建约束 | `boundaries` 测试加依赖方向检查（禁用 include 方向列表），避免重构后反弹；评估把库按子目录拆成多个 OBJECT 目标、把 `file(GLOB_RECURSE)` 改成显式源列表（或至少加注释说明 + 守卫） | `boundaries`、全量 |
+| S13 构建约束 | 在现有规则 1–3（只覆盖 client / 插件 / lib 整体边界）之上，给 `boundaries` 加 lib 子目录依赖方向检查（禁用 include 方向列表），避免重构后反弹；评估把库按子目录拆成多个 OBJECT 目标、把 `file(GLOB_RECURSE)` 改成显式源列表（或至少加注释说明 + 守卫） | `boundaries`、全量 |
 
 ### 3.1 步骤依赖与默认顺序
 

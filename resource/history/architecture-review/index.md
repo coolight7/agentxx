@@ -10,8 +10,9 @@
 
 ## 状态
 
-- 已完成分析与规划（2026-12-19）：分析报告见 [analysis.md](analysis.md)，重构计划见 [plan.md](plan.md)，
-  阅读进度见 [work.md](work.md)。本轮不改产品代码；重构按 plan.md 分批进行。
+- 已完成分析与规划（2026-12-19）：分析报告见 [analysis.md](analysis.md)（已做第二轮分模块细读，当前为
+  第二版），重构计划见 [plan.md](plan.md)，阅读进度见 [work.md](work.md)。本轮不改产品代码；
+  重构按 plan.md 分批进行。
 
 ## 范围
 
@@ -36,7 +37,8 @@
 - 主要发现：
   - 依赖方向不单向：`event`、`util`、`plugin`、`control` 都反向依赖 `agent`；`event_stream.h` 把通用
     `EventBus` 与 agent 专用的 `EventBridge` 放一起，`AgentContext` 头把节点/中间件/插件/协议/功能埋点
-    带进每个包含者；库内部没有目标/依赖检查。
+    带进每个包含者；`boundaries` 17 条规则已覆盖 client / 插件 / lib 整体边界与渲染层，但缺 lib
+    子目录之间的依赖方向检查，库源也是一个 GLOB 大目标。
   - 六大类职责过载：`AgentHost`（容器 + 共享设施 + 异步任务门面 + 子代理 + 会话占用 + 消息 + 端点 +
     控制面）、`AgentContext`（30+ 公开字段的服务定位器）、`Session`（7 项状态）、每会话
     `SessionRuntime`（输入队列/同步重放/中断/宽限/输入持久化/后台任务刷新，约 2.1k 行实现）、
@@ -49,6 +51,13 @@
   - 生命周期（L-1）：每会话 `SessionRuntime` 的驱动协程挂起时强持有自己，`~SessionRuntime()` 又调
     `stopImpl()` 触碰 channel / 定时器；io_context 先销毁再释放运行时就会访问已销毁的 asio 服务。
     需要修，但应在重构里连同 owner / io_context 存活规则一起改（plan S7），不单加守卫。
+  - 生命周期（L-2）：`AgentContext::initNotifier` 注释要求只捕获 client 端点弱引用，但
+    `session_runtime.cpp:97` 强捕获 `clientIO`、`ffi_runtime.cpp:468` 裸捕获 `this`，且初始化后未清空；
+    一起放入 S7。
+  - 第二轮细读修订：`boundaries` 有 17 条规则（含 client / 插件 / lib 反向依赖），缺的是 lib 子目录
+    方向检查；`AgentSessionRuntime` 已被 FFI / 插件通道 / 本地模式 / benchmark 共用（只有 jsonl 自己
+    启一套）；`BaseAgent::init` 已有 `InitStep` 清单（问题是步骤 lambda 全内联在 620 行函数体里）；
+    `event/hub.cpp` 三条 agent 头是多余 include；插件实现没有 `plugin_manager.cpp`。详见 analysis.md §15。
   - 清理面：`SessionServerAgentIO` 旧名注释 29 处 / 18 文件；`TODO/FIXME/HACK/XXX` 77 处；“预留/未实现”
     227 处 / 81 文件；“兼容/旧版本/遗留”措辞 105 处 / 40 文件。
 - 重构建议与 13 步计划见 analysis.md §13 与 plan.md §3；待用户确认的选项（改名、是否拆成独立对象、
