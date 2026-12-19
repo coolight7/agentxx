@@ -27,11 +27,11 @@
 
 | 编号 | 内容 | 状态 | 代码位置 / 验收 |
 |---|---|---|---|
-| LOOP-1 | 持久化收件箱（两段状态） | 已实施 | 会话库 `session_input` 表（schema v2）+ `SessionServerAgentIO::recoverPendingInputs`；模块 `input_delivery` |
+| LOOP-1 | 持久化收件箱（两段状态） | 已实施 | 会话库 `session_input` 表（schema v2）+ `SessionRuntime::recoverPendingInputs`；模块 `input_delivery` |
 | LOOP-2 | `next-step` / `next-turn` / `inject` | 已实施 | `wire_protocol.h`（`delivery`）、`context.h`（待注入输入）、`nodes/session_context.cpp`（`drainPendingSessionInputs`）、`nodes/modelcall.cpp`；模块 `input_delivery` |
-| LOOP-3 | 投递结果显式化 | 已实施 | `WireInputAck` + `InputStatus` / `InputRejectReason`；TUI 应答提示；模块 `input_delivery`、`wire_roundtrip` |
+| LOOP-3 | 投递结果显式化 | 已实施 | `reply` 的 `data`（`status` / `delivery` / `itemId` / `reason` / `detail`）+ `InputStatus` / `InputRejectReason`；TUI 应答提示；模块 `input_delivery`、`wire_roundtrip` |
 | LOOP-4 | QueueState 状态机 | 已实施 | `SessionQueueState`（`idle/running/paused/draining`）+ 队列同步携带状态；模块 `input_delivery` |
-| LOOP-11 | `collect` 合并投递 | 已实施 | `SessionServerAgentIO::Config::collectWindow` + `flushCollectWindow`；模块 `input_delivery` |
+| LOOP-11 | `collect` 合并投递 | 已实施 | `EndpointConfig::collectWindow` + `flushCollectWindow`；模块 `input_delivery` |
 | LOOP-5 / LOOP-6 / LOOP-7 / LOOP-8 / LOOP-9 / LOOP-10 | 幂等键 / 轮次表 / 请求抢占 / 步骤快照 / 优雅取消 / 失败结构化留痕 | 不做 | 现有中断+插入+重跑、view 消息记录与错误提示已覆盖需求 |
 
 ## 3. 上下文、提示词、技能与记忆
@@ -55,8 +55,8 @@
 | STO-8 | 用量记录 | 已实施 | `session_store`（`usage` 表）+ `nodes/modelcall.cpp`；模块 `usage_ledger` |
 | STO-11 | settings_db 乐观版本 | 已实施 | `util/settings_db.*`；模块 `settings_db` |
 | STO-12 | 会话标题与检索（存储层） | 已实施 | `session_store`（`sessionTitle` / `setSessionTitle` / `searchSessions`）；模块 `session_schema` |
-| STO-12b | 标题/检索的协议与 TUI 入口（RET-1a） | 已实施（TUI 检索入口已移除） | `WireListSessions.keyword` + `WireRenameSession`/`WireRenameSessionResult` + `SessionInfo.snippet`；端点 `handleRenameSession` / `listSessionsFor`；TUI 会话弹窗保留 `Ctrl+R` 改名（弹窗检索行已删除，关键词检索能力仍在协议与存储层）；模块 `session_admin`、`wire_roundtrip`、`tui_surface` |
-| STO-4 | `view_message.seq` + `hello.afterSeq` 增量补拉 | 已实施（限定范围） | `session_store.cpp`（显式序号 + `loadViewMessagesAfter`）、`session_server_agent_io.cpp`（增量补拉策略）；模块 `session_sync` |
+| STO-12b | 标题/检索的协议与 TUI 入口（RET-1a） | 已实施（TUI 检索入口已移除） | `list_sessions.keyword` + `rename_session`（`reply.data = {title}`）+ `SessionInfo.snippet`；端点 `handleRenameSession` / `listSessionsFor`；TUI 会话弹窗保留 `Ctrl+R` 改名（弹窗检索行已删除，关键词检索能力仍在协议与存储层）；模块 `session_admin`、`wire_roundtrip`、`tui_surface` |
+| STO-4 | `view_message.seq` + `session_focus.afterViewSeq` 增量补拉 | 已实施（限定范围） | `session_store.cpp`（显式序号 + `loadViewMessagesAfter`）、`session_endpoint.cpp`（增量补拉策略）；模块 `session_sync` |
 | STO-5 | 持久化语义分级（`persistNow` / `persistThrottled`） | 已实施 | `Session::persistNow` / `persistThrottled`（用户输入/工具结算/压缩完成/轮次终态立即写入磁盘）；模块 `persist_semantics` |
 | STO-9 | 持久化降级可见（首次写失败推 `MessageTip`） | 已实施（限定范围） | `SessionStore::lastWriteError` + 会话持久化回调；模块 `persist_semantics` |
 | STO-13 | 会话导出与取证包 | 已实施（并入 OBS-4） | `util/diagnostics.*` 的 session 段（可选含消息正文，默认只有计数与用量）+ CLI `--dump-diagnostics`；模块 `observability` |
@@ -125,8 +125,8 @@
 | PRO-1 | 消息往返测试 | 已实施 | 模块 `wire_roundtrip`（全消息类型往返 + 幂等 + 未知字段/类型兼容）；`remote_agent` 亦有协议往返段 |
 | PRO-3 | 协议版本与能力握手 | 已实施 | `WireProtocol` 常量 + `WireHello/WireHelloAck` 的版本与能力字段；服务端版本检查（不静默降级）、客户端重连声明与拒绝处理；模块 `wire_roundtrip` / `remote_agent` |
 | PRO-4 | 生成 `wire-schema.json` 与字段文档 | 已实施 | 模块 `wire_schema`（每条消息一个示例 → 生成 `agent/schema/wire-schema.json` + [wire-protocol-fields.md](wire-protocol-fields.md)，逐字节比对做新鲜度校验，`AGENTXX_UPDATE_WIRE_SCHEMA=1` 一条命令更新） |
-| PRO-5 | 连接阶段与错误分类 | 已实施 | `WireConnectionStage`（unhandshaken/unbound/ready/reconnecting/draining）+ 传输 `stage()/setStage()` + WS 流转 + 端点未握手拒绝业务消息（`InvalidState`）+ `WireErrorCode::MessageNotFound`；模块 `input_delivery`、`remote_agent` |
-| PRO-7 | 会话 ID 校验统一化 | 已实施 | `SessionServerAgentIO::acceptSessionScope`（入口统一校验，不匹配回 `WireError`）；`remote_agent` 的 `session scope validation` 用例 |
+| PRO-5 | 连接阶段与错误分类 | 已实施 | `WireConnectionStage`（unhandshaken/ready/reconnecting/draining）+ 传输 `stage()/setStage()` + WS 流转 + 未握手拒绝业务消息（`reply.reason = invalid_state` + `WireErrorCode::NotHandshaken`）；请求失败走 `WireReply.reason`（`WireReplyReason`），连接级错误走 `WireError`；模块 `input_delivery`、`remote_agent` |
+| PRO-7 | 会话 ID 校验统一化 | 已实施 | `HostEndpoint` 按地址 `(agentId, sessionId)` 统一校验与路由（根不存在回 `reply.reason = agent_not_found`，会话级请求缺 `sessionId` 回 `invalid_args`，未关注会话按需建出）；`remote_agent` 的 `session scope validation` 用例 |
 | PRO-8 | stdio JSONL 一次性运行 | 已实施 | `agent/lib/{include/agentxx/agent/io,src/agent/io}/jsonl_io_transport.*`（`JsonlAgentIOTransport` + `jsonlEncodeMessage`/`jsonlDecodeLine`）+ `agent/client/src/io/jsonl/jsonl_mode.cpp`（`agentxx jsonl`）；模块 `jsonl_mode`、`jsonl_runner`；见 [index.md](index.md) §命令行使用 "JSONL 模式" |
 | PRO-11 | 统一错误对象与 wire 错误码 | 部分实施 | `WireErrorCode`（`agent_io_transport.h`，未知码按 `Internal`）+ 会话校验/错误应答已用；工具与节点边界的统一错误对象待补 |
 | PRO-2 / PRO-6 / PRO-9 / PRO-10 / PRO-12 | 幂等键 / durable after 游标 / daemon / 开放 SDK / 结果状态元数据 | 不做（6 并入 STO-4） | 已支持常驻 server、同进程合并启动、FFI |
@@ -159,7 +159,7 @@
 
 | 编号 | 内容 | 状态 | 代码位置 / 验收 |
 |---|---|---|---|
-| RET-1a | 会话搜索/改名的协议与 TUI 入口 | 已实施（TUI 检索入口已移除） | `WireListSessions.keyword`、`WireRenameSession`/`WireRenameSessionResult`、`SessionInfo.snippet`；TUI 会话弹窗保留 `Ctrl+R` 改名（检索行已删除，关键词检索能力仍在协议与存储层）；模块 `session_admin`、`tui_surface` |
+| RET-1a | 会话搜索/改名的协议与 TUI 入口 | 已实施（TUI 检索入口已移除） | `list_sessions.keyword`、`rename_session`（`reply.data = {title}`）、`SessionInfo.snippet`；TUI 会话弹窗保留 `Ctrl+R` 改名（检索行已删除，关键词检索能力仍在协议与存储层）；模块 `session_admin`、`tui_surface` |
 | OBS-3 | 关键指标（首 token / 轮次耗时 / 压缩次数等） | 已实施 | `util/observability.*`（`KeyMetrics`：轮次终态/TTFT/轮次耗时/模型调用与用量（含缓存读+写）/工具四终态/压缩前后 token）+ 加载快照 `metrics` 段；模块 `observability`、`fake_provider` |
 | OBS-4 | 诊断包导出 | 已实施 | `util/diagnostics.*`（`buildDiagnosticsText` + `redactSecrets` + 日志环形捕获：只保留最近 512 行，与 TUI `TUILogSink`、FFI 日志环同上限）+ CLI `--dump-diagnostics`；模块 `observability` |
 | OBS-5 | 模块级日志开关 | 已实施 | `utilxx_base/log.h`（`LogEntry::module` + `logModuleOf` + `LogDispatcher::setModuleLevel/clearModuleLevels` + `applyLogModuleLevelSpec`）、主程序插件日志记为 `plugin.<名字>`（`pluginxx/host/tables_impl.h`）、CLI `AGENTXX_LOG_MODULES=前缀=级别,...`；模块 `log_modules`；见 [index.md](index.md) §按模块调日志级别 |
@@ -216,7 +216,7 @@
   新增测试夹具 `agentxx-test/core/fake_provider.h` 与测试模块 `fake_provider`。
 - 2026-10-07：PRO-4（Wire 协议字段清单生成物 `agent/schema/wire-schema.json` +
   [wire-protocol-fields.md](wire-protocol-fields.md)，模块 `wire_schema` 做新鲜度校验）、
-  PRO-5（连接阶段 `WireConnectionStage` 与 `MessageNotFound`/`InvalidState` 错误分类）与
+  PRO-5（连接阶段 `WireConnectionStage` 与 `WireReplyReason` / `WireErrorCode` 错误分类）与
   TST-2（schema 与实现一致性）标记为已实施。
 - 2026-10-07：RET-1a / STO-12b（会话检索与改名的协议、端点与 TUI 入口）标记为已实施：
   `WireListSessions.keyword`、`WireRenameSession` / `WireRenameSessionResult`、
@@ -227,7 +227,7 @@
   `plugins.md` §8 澄清通用表查询 IID）与 TST-7 部分实施（边界检查含接口表数量）。
 - 2026-10-08：PRO-8（stdio JSONL 一次性运行）标记为已实施：传输
   `JsonlAgentIOTransport`（一行一条 Wire 消息、stdin EOF 只结束输入不关闭输出、非法行回
-  `WireError(InvalidArgs)` 不中断会话）+ `agentxx jsonl` 运行模式（读 stdin 行、写 stdout
+  `WireError(BadFrame)` 不中断会话）+ `agentxx jsonl` 运行模式（读 stdin 行、写 stdout
   协议行、日志走 stderr、EOF 后等轮次跑完自动收尾）；新增测试模块 `jsonl_mode`、`jsonl_runner`。
 - 2026-10-08：LLM-8（Anthropic 缓存断点与缓存用量）标记为已实施：`ModelConfig::cacheControl`
   （yaml `cache_control`，默认关闭）+ `AnthropicProvider::applyCacheBreakpoints`（系统提示 /
@@ -302,3 +302,11 @@
   `AgentxxPluginAsyncWorkSpec` 尾部追加 `delay_ms` / `queue_timeout_ms`（SDK
   `AsyncWorkOptions::delayMs` / `queueTimeoutMs`，旧插件填短结构体时读不到 = 不限）；
   主程序与插件源码里的原始字符串统一写成 `R"_(...)_"`（避免正文出现 `)"` 时提前结束）。
+- 2026-12-19 (协议 v6 / 主程序级连接): 端点拆成 `HostEndpoint`（一条连接，按
+  `(agentId, sessionId)` 寻址）+ `AgentEndpoint` + `SessionRuntime`；所有请求应答统一为
+  `WireReply{reqId,ok,reason,error,data}`，删掉 `WireInputAck`/`WireAck`/`WireSessionList`/
+  `WireSwitchSession` 等逐请求应答类型；会话关注改用 `session_focus`（带 `historyTail` /
+  `afterViewSeq`）/ `session_unfocus`，模型列表按根走 `model_list`、模型信息按会话走
+  `model_info`；连接阶段去掉 `unbound`；`SessionServerAgentIO` 由 `HostEndpoint` /
+  `SessionRuntime` 取代；控制面挂到 `AgentHost`；FFI API 7（33 个导出符号）。
+  详见 `resource/history/agent-level-connection/`。

@@ -1791,7 +1791,7 @@ set BASE={临时目录}
 
 | 项 | 值 |
 |---|---|
-| 创建 | `AgentHost` + 5 插件 + `Channel` + `SessionServerAgentIO(tail=100)` + 真实 FTXUI TUI + 会话库开 (与 `resource_real_tui` 同一套) |
+| 创建 | `AgentHost` + 5 插件 + `Channel` + `AgentSessionRuntime`(tail=100) + 真实 FTXUI TUI + 会话库开 (与 `resource_real_tui` 同一套) |
 | 每轮输入 | 8192 字节用户消息 (估算 2052 token) |
 | 每轮回复 | 600 字节 (估算 155 token), 切 48 个 SSE 帧, 帧间 1 ms |
 | 模型上限 | 300000 token → 达 75% (225000) 触发自动压缩 |
@@ -2461,7 +2461,7 @@ RSS 的构成 (以 2 GB 档 49.39 为例):
 | ≥ 1 MB | 1 | 2.68 | 完整请求体缓冲 (512K token 的请求) |
 
 - **4~16 KB 档是最大的一块 (6.10 MB)**: 同一批 8 KB 消息在进程里存在多份 —— 展示窗口
-  303 条 2.59 MB、协议端点 (客户端副本) 103 条 0.85 MB、`SessionServerAgentIO` 的重放缓冲
+  303 条 2.59 MB、协议端点 (客户端副本) 103 条 0.85 MB、`SessionRuntime` 的重放缓冲
   收下全部 244 轮的增量 (用户消息每条 8 KB, 据此推算约 2 MB; 单条 op ≤ 64 KB 才入缓冲),
   再加 SQLite 页缓存。后两项是按代码与条数推算, 没有单独的统计行。
 - **大块只在压缩之后出现**: 最大块随请求体大小变化 —— 100K 档 0.53 MB、200K 档 0.79 MB、
@@ -2515,9 +2515,9 @@ RSS 的构成 (以 2 GB 档 49.39 为例):
 
 | # | 位置 | 现状 | 改法 | 预估收益 | 风险 |
 |---|---|---|---|---|---|
-| 1 | `Session::llmMessagesJsonCache_` (`agent/lib/src/agent/context.cpp:754`)、`plugin_manager_runtime.cpp:947`、`WireGetContext` (`session_server_agent_io.cpp:1509`) | 插件查上下文、界面打开上下文面板后, 整段 DOM 一直缓存到下次消息变更 | 插件接口改用 `llmMessagesJsonText()` (逐字节一致); 上下文面板只按请求的 tail 构造并且不长期缓存 | 100K/200K/512K token 时少 0.4 / 0.8 / ~2 MB | 低 |
+| 1 | `Session::llmMessagesJsonCache_` (`agent/lib/src/agent/context.cpp:754`)、`plugin_manager_runtime.cpp:947`、`WireGetContext` (`session_endpoint.cpp` 的 `handleGetContext`) | 插件查上下文、界面打开上下文面板后, 整段 DOM 一直缓存到下次消息变更 | 插件接口改用 `llmMessagesJsonText()` (逐字节一致); 上下文面板只按请求的 tail 构造并且不长期缓存 | 100K/200K/512K token 时少 0.4 / 0.8 / ~2 MB | 低 |
 | 2 | `middlewares/summarization.cpp:541` | 压缩时先把整份消息复制成 `reqMsgs`, 再转 neograph DOM, 再深拷贝成 `utilxx_base::Json` | 从 `messages_` 逐条 append 到目标数组, 末尾追加压缩指令; 去掉副本与中间 DOM | 压缩轮峰值少 4~5 MB, 预留同步下降 | 中 (要保证 JSON 逐字节一致, 否则上游前缀缓存失效) |
-| 3 | `SessionServerAgentIO::deltaBuffer_` (`session_server_agent_io.h:70`) | 只按条数 (4096) 限, 单条 op ≤ 64 KB; 本场景保留约 2 MB | 不改 (字节上限已记入 roadmap PRO-13, 本次实测作为何时要做的参考) | — | — |
+| 3 | `SessionRuntime::deltaBuffer_` (`host_endpoint.h`) | 只按条数 (4096) 限, 单条 op ≤ 64 KB; 本场景保留约 2 MB | 不改 (字节上限已记入 roadmap PRO-13, 本次实测作为何时要做的参考) | — | — |
 | 4 | `Session::viewWindow_` (`session_store.h` 的 `view_window_messages`, 默认 400 条) | 按条数限: 8 KB/条时 2.6 MB, 工具输出 100 KB/条时可到几十 MB | 增加字节上限, 与条数取先到者 | 大消息会话的常驻可控 | 低 |
 | 5 | SQLite 页缓存 (`agent/lib/src/util/sqlite.cpp:59`) + `kMaxOpenSessionDbs = 32` | 默认 2 MB/连接, 32 个会话同时打开最多约 64 MB | 服务器形态把 `PRAGMA cache_size` 设小 (如 −512) 或降低并发连接数 | 多会话服务器每会话省约 1.5 MB | 低 (只影响回读速度) |
 | 6 | 请求体缓冲 | 完整请求体 (512K token 约 2 MB) 一次拼成字符串, 缓冲涨上去不缩 | 发送完成后对超阈值 (如 256 KB) 的缓冲做 shrink | 稳态少 0.6~3 MB (其中一部分是基准里的 mock 服务端) | 低 |

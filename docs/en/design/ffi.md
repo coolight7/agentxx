@@ -1,6 +1,6 @@
 # libagentxx FFI C API Export Layer
 
-> Translation base: docs/zh-cn/design/ffi.md (2026-12-01).
+> Translation base: docs/zh-cn/design/ffi.md (2026-12-19).
 > The Chinese page is authoritative.
 
 
@@ -41,10 +41,11 @@ Core specifications and goals:
    the callback releases it with `agentxx_ffi_free(payload)`. Because the struct itself
    lives in that block, the callback may forward the payload to its own thread / event loop
    (Dart `NativeCallable.listener`, Node threadsafe function, a Python queue, ...).
-5. **Client-parity design**: the FFI layer implements a custom `AgentIOBase` client endpoint
-   (`FfiClientAgentIO`) talking to `SessionServerAgentIO` (driven by `BaseAgent`) over an
-   in-process `ChannelAgentIOTransport` — **isomorphic** to the TUI/CLI client, zero changes
-   to the agent core.
+5. **Client-parity design**: the FFI layer implements a custom client endpoint
+   (`FfiClientAgentIO`, derived from `EmbeddedClientAgentIO`) which connects through the
+   in-process `ChannelAgentIOTransport` to the `HostEndpoint` of the `AgentHost` (one
+   connection, focusing the default session) — **isomorphic** to the TUI/CLI client, zero
+   changes to the agent core.
 
 ## 2. Overall Architecture & Thread Topology
 
@@ -71,7 +72,7 @@ Each `FfiAgentRuntime` instance is self-contained and strongly isolated:
 │                │                            │  x-thread)    │
 │  ┌─────────────▼────────────────────────────▼─────────────┐ │
 │  │ Server-IO Thread (dedicated serverIoCtx_)              │ │
-│  │ SessionServerAgentIO + CodeAgent + AgentHost           │ │
+│  │ AgentHost + HostEndpoint + SessionRuntime + CodeAgent  │ │
 │  │ - ReAct loop / LLM streaming / Tool calls / SQLite DB  │ │
 │  └────────────────────────────────────────────────────────┘ │
 │                                                             │
@@ -83,16 +84,20 @@ Each `FfiAgentRuntime` instance is self-contained and strongly isolated:
 
 Assembly sequence (clientEx ↔ agentEx):
 
-1. `ChannelAgentIOTransport::makePair(clientEx, agentEx)` → `setTransport` on both endpoints.
-2. **On the server thread**: `co_spawn(serverIO->runTransportLoop())` first, so client
-   requests during init (`WireHello` / `WireGetModel`) are consumed instead of queued.
-3. **On the server thread**: `co_spawn(runAgentMain)`: `init()` → `AgentHost::create` +
-   `attachRoot` (sub-agent delegation) → cross-thread component info request → ready
-   (`EVT_READY`) → `serverIO->run()`.
-4. **On the client thread**: `co_spawn(clientIO->runTransportLoop())`: event dispatch → C
-   callbacks.
-5. `sendToPeer(WireHello)` triggers the tail-window sync (`syncTailCount`) / incremental
-   replay; `WireGetModel` prefetches model info (`EVT_MODEL_INFO`).
+1. `AgentSessionRuntime::create(agent_, clientIO_, cfg)` builds the in-process channel pair
+   and binds the client-side transport to `clientIO_`; `start()` runs the steps below (the
+   run shell drives them in order).
+2. **On the client thread**: `co_spawn(clientIO->runTransportLoop())` and send `hello` and
+   `session_focus{agentId:"root", sessionId, historyTail, language}` (the server-side
+   transport already exists, so messages during init are not lost).
+3. **On the server thread**: `AgentHost::create` (reusing the passed host) → `agent->init()`
+   → `attachRoot` (sub-agent delegation) → `host->endpoint()->serveTransport` attaches the
+   connection → `onServerReady` (`EVT_READY`).
+4. The `session_focus` reply carries `workDir` / `title`, then the server pushes `sync`
+   (tail window `syncTailCount`) / `model_list` / `model_info` / `permission_state` /
+   `context_stats` etc. for the focused session (`EVT_SYNC` / `EVT_MODEL_INFO` /
+   `EVT_PERMISSION_STATE` ...); startup component info is requested once automatically by
+   the run shell (`autoRequestComponents`) → `EVT_COMPONENTS`.
 
 Stop sequence (`stopInternal`, runs on the finish thread):
 
@@ -100,7 +105,7 @@ Stop sequence (`stopInternal`, runs on the finish thread):
    server endpoint
 2. Client-io barrier (within 5s): settle every still-pending call as `canceled` — those
    replies must precede `EVT_STOPPED`
-3. Wait for `serverIO->running() == false` (up to 20s)
+3. Wait for `runtime_->running() == false` (up to 20s)
 4. Remove the log sink → `agent_->shutdownAsync` (plugin shutdown, 25s) → stop + join the
    server io thread
 5. Stop + join the client io thread
@@ -281,50 +286,49 @@ milliseconds. Other ops only have the generic entry for now; a new capability ad
 Validation and delivery functions are shared by both entries (`buildUserInput` /
 `emitUserInput` / `emitHostToolResult`), so the two paths cannot diverge.
 
-"Completion" column: `ack` = server-side generic acknowledgment; `resp:<type>` = the matching
-wire response; `local` = never touches the wire. "Default timeout" applies when the request
+"Completion" column: `reply` = the server's uniform acknowledgment (`WireReply`, result in
+`data`); `local` = never touches the wire. "Default timeout" applies when the request
 omits `timeoutMs` (`0` = no limit). The session scope is filled in by the FFI layer (do not
 pass `sessionId` in `args`; `session.switch` is the exception).
 
 | op | args | Completion | Default timeout | result / notes |
 |---|---|---|---|---|
-| `input.send` | `text` / `attachments` / `model` / `delivery` | `input_ack` | 10s | `{status, delivery, itemId?}`; `status=rejected` → `ok:false`, `error.name=<InputRejectReason>` |
-| `input.cancel` | – | ack | 10s | Accepted cancel request (`WireCancel` only sets the flag) |
-| `input.queue.clear` | – | ack | 10s | – |
-| `input.queue.remove` | `itemId` | ack | 10s | Unknown item → `ok:false, error.name:"item_not_found"` |
-| `input.queue.run_next` | – | ack | 10s | Interrupt the current turn and start the next queued input |
-| `model.list` | – | resp:`model_info` | 10s | `{currentModel, models[], capabilities[]}` |
-| `model.select` | `name` (empty = keep current) | ack | 10s | result `{model}`: the effective model name; unknown name → `error.name:"model_not_found"` |
-| `model.add` | model config object (same fields as `create`'s `model_json`) | resp:`add_model_result` | 30s | Failure `code=-4` (it writes the yaml config) |
-| `model.remove` | `name` | resp:`remove_model_result` | 30s | Removing the current model is rejected |
-| `session.list` | `beforeMs?` / `beforeId?` / `limit?` (default 50) / `keyword?` | resp:`session_list` | 10s | `{sessions[], totalCount, hasMore, totalBytes, error?}`; each entry also carries `storeBytes` (bytes used on disk by that session directory), so the host can show storage usage and decide what to delete; when the fetch fails (broken store / unreadable dir) `sessions` is empty and `error` carries the reason — **a reply always arrives**, and a failure is never reported as "no sessions" |
-| `session.switch` | `sessionId` | ack | 60s | Acknowledged once the switch is **submitted** (result `{sessionId}`); the history `EVT_SYNC` / `EVT_MODEL_INFO` / `EVT_CONTEXT_STATS` were sent before it |
-| `session.rename` | `title` | resp:`rename_session_result` | 10s | Empty title rejected |
-| `session.compact` | – | ack | 0 (no limit) | Acknowledged **after** compaction really finished (result `{ok}`) |
-| `context.get` | `tail?` (last N messages only) | resp:`context_messages` | 10s | `{messages[]}`; without `tail` the whole context is returned |
-| `context.view_page` | `beforeIndex?` / `count?` | resp:`view_messages_page` | 10s | `{startIndex, totalCount, messages[]}` |
-| `components.get` | – | resp:`append_component_info` | 10s | `{notifications[]}`; still fetched automatically at startup (→ `EVT_COMPONENTS`) |
-| `permission.get_state` | – | resp:`permission_state` | 10s | `{fullAuth}` |
-| `permission.set_full_auth` | `fullAuth` | resp:`permission_state` | 10s | The reply carries the **effective** state; without a permission middleware → `error.name:"rejected"` |
-| `fs.list_dir` | `path?` / `allowedExtensions?` | resp:`list_dir_result` | 30s | For cross-device attachment picking |
-| `interrupt.respond` | `interruptId` / `values` (object) | ack | 10s | Unknown/answered/expired interrupt → synchronous `code=-6`; server-side "not found" → `error.name:"interrupt_not_found"` |
-| `hosttool.register` | `tools[]` (same entries as `tool_register`) | ack | 10s | result `{registered[], failed[{name,error}]}` |
-| `hosttool.unregister` | `names[]` (or a single `name`) | ack | 10s | result `{removed[]}` |
-| `hosttool.respond` | `callId` / `ok` / `result` or `error` | ack | 10s | Unknown callId → `error.name:"call_not_found"` |
-| `plugin.data_up` | `topic` / `data` | ack | 10s | Acknowledged once published to the agent bus |
-| `delta.set_batch` | `maxDelayMs` | local | – | `{maxDelayMs}`; `0` disables batching |
-| `language.get` | – | local | – | `{language}` |
-| `language.set` | `language` | local | – | `{language}` (normalized); posted to the server io to set the session language |
-| `client_ui.activate` | `slot` / `ids?` / `args?` / `values?` / `parent?` | local | – | `{handle,slot,valid,slotVersion,items[]}`; called once when a mount point is created; delivers the full item set this time and `slot_changed` afterwards (see 4.13) |
-| `client_ui.deactivate` | `handle` | local | – | `{slot}` (empty string for an unknown handle); calling it again for the same handle is safe |
-| `client_ui.update_scope` | `handle` / `args?` / `values?` | local | – | `{valid}`; a missing section keeps its previous value |
-| `client_ui.set_selected` | `slot` / `itemId` | local | – | `{slot,selected}` (`selected` is the resolved full content id, empty = nothing selected; `itemId` may be a short id) |
-| `client_ui.set_route` | `slot` / `route` | local | – | `{slot,route}` |
-| `client_ui.registrations` | `slot` | local | – | `{slot,items[]}`: registration candidates (listed even before generation) |
+| `input.send` | `text` / `attachments` / `model` / `delivery` | `reply` | 10s | `{status, delivery, itemId?, reason?, detail?}`; `status=rejected` → `ok:false`, `error.name=<InputRejectReason>` |
+| `input.cancel` | – | `reply` | 10s | A reply means the server handled the cancel request (`cancel` only sets the flag) |
+| `input.queue.clear` | – | `reply` | 10s | – |
+| `input.queue.remove` | `itemId` | `reply` | 10s | Unknown item → `ok:false, error.name:"item_not_found"` |
+| `input.queue.run_next` | – | `reply` | 10s | Interrupt the current turn and start the next queued input |
+| `model.list` | – | `local` | – | `{currentModel, models[], capabilities[]}`; read from the `model_list` / `model_info` pushes cached in the endpoint |
+| `model.select` | `name` (empty = keep current) | `reply` | 10s | result `{model}`: the effective model name; unknown name → `error.name:"model_not_found"` |
+| `model.add` | model config object (same fields as `create`'s `model_json`) | `reply` | 30s | result `{name}`; failure `code=-4` (it writes the yaml config) |
+| `model.remove` | `name` | `reply` | 30s | result `{name}`; removing the current model is rejected |
+| `session.list` | `beforeMs?` / `beforeId?` / `limit?` (default 50) / `keyword?` | `reply` | 10s | `{sessions[], totalCount, hasMore, totalBytes, error?}`; each entry also carries `storeBytes` (bytes used on disk by that session directory), so the host can show storage usage and decide what to delete; when the fetch fails (broken store / unreadable dir) `sessions` is empty and `error` carries the reason — **a reply always arrives**, and a failure is never reported as "no sessions" |
+| `session.switch` | `sessionId` | `reply` | 60s | Switches the local default session binding: `session_unfocus`(old) then `session_focus`(new); the reply is sent after the focus is **committed** (result `{workDir, title}`); the history `EVT_SYNC` / `EVT_MODEL_INFO` / `EVT_CONTEXT_STATS` were sent before it |
+| `session.rename` | `title` | `reply` | 10s | result `{title}`; empty title rejected |
+| `session.compact` | – | `reply` | 0 (no limit) | Acknowledged **after** compaction really finished |
+| `context.get` | `tail?` (last N messages only) | `reply` | 10s | `{messages[]}`; without `tail` the whole context is returned |
+| `context.view_page` | `beforeIndex?` / `count?` | `reply` | 10s | `{startIndex, totalCount, messages[]}` |
+| `components.get` | – | `reply` | 10s | `{notifications[]}`; still fetched automatically at startup (→ `EVT_COMPONENTS`) |
+| `permission.get_state` | – | `local` | – | `{fullAuth, available}`; read from the `permission_state` push cached in the endpoint |
+| `permission.set_full_auth` | `fullAuth` | `reply` | 10s | result `{fullAuth}` is the **effective** state; missing permission middleware → `error.name:"no_permission_middleware"` |
+| `fs.list_dir` | `path?` / `allowedExtensions?` | `reply` | 30s | `{currentDir, parentDir, entries[]}`; for cross-device attachment picking |
+| `interrupt.respond` | `interruptId` / `values` (object) | `reply` | 10s | Unknown/answered/expired interrupt → synchronous `code=-6`; server-side "not found" → `error.name:"interrupt_not_found"` |
+| `hosttool.register` | `tools[]` (same entries as `tool_register`) | `reply` | 10s | result `{registered[], failed[{name,error}]}` |
+| `hosttool.unregister` | `names[]` (or a single `name`) | `reply` | 10s | result `{removed[]}` |
+| `hosttool.respond` | `callId` / `ok` / `result` or `error` | `reply` (sends `WireReply` locally) | 10s | Unknown callId → `error.name:"call_not_found"` |
+| `plugin.data_up` | `topic` / `data` | `reply` | 10s | A reply means it was published to the agent bus |
+| `delta.set_batch` | `maxDelayMs` | `local` | – | `{maxDelayMs}`; `0` disables batching |
+| `language.get` | – | `local` | – | `{language}` |
+| `language.set` | `language` | `local` | – | `{language}` (normalized); posted to the host io to set the session language |
+| `cli.exec` | `cmd` / `args?` / `sessionId?` | `local` | – | Control-plane command result, same envelope as the CLI (`{ok,cmd,runtimeId,elapsedMs,data|error}`); a failing command is still an `ok:true` reply |
+| `client_ui.activate` | `slot` / `ids?` / `args?` / `values?` / `parent?` | `local` | – | `{handle,slot,valid,slotVersion,items[]}`; called once when a mount point is created; later changes go through `slot_changed` (see 4.13) |
+| `client_ui.deactivate` | `handle` | `local` | – | `{slot}` (empty string for an unknown handle); calling it again for the same handle is safe |
+| `client_ui.update_scope` | `handle` / `args?` / `values?` | `local` | – | `{valid}`; a missing section keeps its previous value |
+| `client_ui.set_selected` | `slot` / `itemId` | `local` | – | `{slot,selected}` (`selected` is the resolved full content id, empty = nothing selected; `itemId` may be a short id) |
+| `client_ui.set_route` | `slot` / `route` | `local` | – | `{slot,route}` |
+| `client_ui.registrations` | `slot` | `local` | – | `{slot,items[]}`: registration candidates (listed even before generation) |
 
-Ops completed by `resp:*` / `ack` emit **only one `EVT_RESULT`**; they no longer emit a
-`EVT_MODEL_INFO`-style broadcast event. Broadcasts exist only for downlink messages with
-`reqId == 0` (other clients' requests, server-initiated pushes).
+Ops completed by `reply` / `local` emit **only one `EVT_RESULT`**; server pushes still arrive under their own event types (`EVT_MODEL_INFO` / `EVT_PERMISSION_STATE`, ...).
 
 ### 4.5 Event Types (`AgentxxFFIEventType`)
 
@@ -342,11 +346,11 @@ heap block, released with `agentxx_ffi_free(payload)` after reading the body
 | `EVT_DELTA` | wire delta JSON | Streaming delta: message-level ops (stream_begin/text_token/thinking_token/insert_message/update_message/stream_end, all carrying `msgId`) plus UI-state ops; a tool call is an ordinary history row |
 | `EVT_DELTA_TEXT_BATCH` | `{"msgId","kind","text"}` | Batched text/thinking delta (only with `delta.set_batch(>0)`) |
 | `EVT_TURN_END` | wire turn_result JSON | Turn finished (`hasError` reports async errors) |
-| `EVT_CONTEXT_STATS` | wire context_stats JSON | Context token stats + session totals (`promptTokens`/`completionTokens`/`totalTokens`/`cachedPromptTokens`) + session title (`sessionTitle`) |
-| `EVT_MODEL_INFO` | wire model_info JSON | Model-state **broadcast** (after a session switch or model add/remove); its `capabilities` describe per-model multimodal input |
+| `EVT_CONTEXT_STATS` | wire context_stats JSON | Context token stats + session totals (`promptTokens`/`completionTokens`/`totalTokens`/`cachedPromptTokens`) |
+| `EVT_MODEL_INFO` | wire `model_list` or `model_info` JSON | Model state pushes: both `model_list` (per root: `models[]` + each model's multimodal `capabilities[]`) and `model_info` (per session: `currentModel`) arrive through this event; tell them apart by the JSON `type` |
 | `EVT_COMPONENTS` | wire append_component_info JSON | Startup components (MCP/Skill/Memory/plugins) |
 | `EVT_MESSAGE_QUEUE` | wire message_queue_update JSON | Pending-input queue changes `{sessionId, items[], state?}` |
-| `EVT_PERMISSION_STATE` | `{"fullAuth"}` | Full-authorization **broadcast** |
+| `EVT_PERMISSION_STATE` | `{"agentId","fullAuth"}` | Full-authorization state **broadcast** |
 | `EVT_INTERRUPT_REQ` | `{"interruptId","sessionId","node","value","argJson"}` | HIL interrupt; `argJson` is a serialized `InterruptHandleArg` (`{name,arg,resultId,ui}`), rendering guide in 4.7 |
 | `EVT_INTERRUPT_EXPIRED` | `{"interruptId"}` | Interrupt expired/canceled, cannot be answered anymore |
 | `EVT_HOST_TOOL_CALL` | `{"callId","name","argsJson","sessionId","timeoutSec"}` | The server asks the host to run a registered host tool (see 4.8) |
@@ -873,9 +877,10 @@ result is not possible** — all waiting happens in the host's own event loop.
 
 ## 7. Implementation Notes
 
-- **Direct channel**: the FFI layer reuses `ChannelAgentIOTransport::makePair` (zero
-  serialization concurrent_channel), not WS; `SessionServerAgentIO` is the server endpoint and
-  `FfiClientAgentIO` the client endpoint, exactly like the TUI/CLI transports
+- **Direct channel**: the run shell `AgentSessionRuntime` builds the in-process channel pair
+  (zero-serialization concurrent_channel) and hands the connection to the `HostEndpoint` of
+  the `AgentHost`; `FfiClientAgentIO` is the client endpoint, fully isomorphic to the
+  TUI/CLI transport abstraction
 - **Working directory fallback**: `config_json.workDir` expands `~` / `${VAR}` and relative
   paths; when unset it falls back to the process `cwd`. Session-level worktree binding
   (`Session::WorktreeBinding`) and the multi-source fallback of
@@ -891,8 +896,9 @@ result is not possible** — all waiting happens in the host's own event loop.
 - **Reply delivery**: already on the client io thread (server reply / timeout / teardown) it is
   emitted inline; other threads (`call_cancel`, local ops) `asio::post` it — this is why
   "cancel/teardown replies precede `EVT_STOPPED`" needs no extra synchronization
-- **`input.send` uses its FFI reqId as the wire `requestId`**, so the server's `input_ack` is
-  matched directly and no second map is needed
+- **`input.send` uses its FFI reqId as the wire `reqId`**, so the server's `reply`
+  (`data` carries `status` / `delivery` / `itemId` / `reason` / `detail`) is matched directly
+  and no second map is needed
 - **HIL input descriptor**: `EVT_INTERRUPT_REQ.argJson` is a serialized `InterruptHandleArg`
   (`{name,arg,resultId,ui}`); `ui` is the mandatory interrupt UI descriptor (schema in
   `agent/middlewares/interrupt_ui.h`), rendering guide in 4.7

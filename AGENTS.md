@@ -96,8 +96,9 @@ schema 与生成物都一样。原因与写法见 [writing-style.md](docs/zh-cn/
   事件中心、功能埋点、统计数据。
 - `AgentHost`（`agentxx/agent/agent_host.h`）：进程级管理对象，持有插件管理器、模型注册表、
   后台任务管理器，并管理多个根 agent。
-- `SessionServerAgentIO`（`agentxx/agent/io/session_server_agent_io.h`）：服务端端点，
-  被 `BaseAgent` 驱动，负责 delta 缓冲与重连重放。
+- `HostEndpoint` / `AgentEndpoint` / `SessionRuntime`（`agentxx/agent/io/host_endpoint.h`）：服务端端点，
+  挂在 `AgentHost` 上；一条连接按 `(agentId, sessionId)` 寻址，`SessionRuntime` 按会话负责 delta
+  缓冲、关注状态与重连重放。
 - `EventHub`（`agentxx/event/hub.h`）：事件中心；`AsyncWorkManager`
   （`agentxx/agent/async_work.h`）：后台任务。
 - `AgentIOBase`（`agentxx/agent/io/agent_io.h`）：端点基类；client / server 两个端点经

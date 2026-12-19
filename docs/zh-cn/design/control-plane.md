@@ -13,7 +13,7 @@
 
 - 一个进程一个 runtime ID，可以在同机多开时被逐个找到；
 - 一张命令表，五个出口（HTTP、MCP、FFI、插件、深链接）共用同一份实现；
-- 命令落到已有的会话控制器上，不复制会话逻辑；
+- 命令经 host 端点落到会话运行时上，不复制会话逻辑；
 - 本机来源免密，远程来源要密码或令牌；
 - 局域网里能被 musicxx / lumenxx 的设备列表看到（只声明身份，不提供控制入口）。
 
@@ -309,35 +309,40 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 控制面不自己驱动会话：一个会话同一时刻只能有一个驱动循环（见 [events.md](events.md)），
 控制面重复驱动会和界面端点互相覆盖。
 
-做法是把控制面当成一个**客户端端点**接进已有的会话控制器：
+做法是把控制面当成一个**客户端端点**接到 host 端点（见 [index.md](index.md) 的远程通信一节）：
 
 ```
 命令 ──▶ ControlPlane ──▶ ControlClientAgentIO (角色 Control)
-                                  │  ChannelAgentIOTransport
+                                  │  ChannelAgentIOTransport (进程内)
                                   ▼
-                        SessionServerAgentIO (已有控制器)
+                        HostEndpoint (host 级连接端点)
+                                  ├─ AgentEndpoint (每根)
+                                  └─ SessionRuntime (每会话, 按需创建)
 ```
 
-- `ControlClientAgentIO` 继承 `EmbeddedClientAgentIO`，自己维护"请求序号 → 应答"的等待表；
-- 角色 `Control` 不参与"还有没有存活的客户端"判断，因此控制面的接入与离开不会改变断线停止
+- `ControlClientAgentIO` 继承 `EmbeddedClientAgentIO`，自己维护"请求序号 → `WireReply`"的等待表
+  （`request(msg, reqId, timeoutMs)`）；握手、关注集合与会话/根的最近状态（上下文统计、队列、
+  轮次结果、后台任务、当前模型、权限、挂起的中断）都按 `(agentId, sessionId)` 分开存在这条连接上；
+- 一条控制连接服务全部根与全部会话：命令按 `(agentId, sessionId)` 寻址，缺省 `agentId` 取
+  `hello_ack.agents` 里 `primary=true` 的根（内置根 `root`），缺省 `sessionId` 取控制面的默认会话；
+- 命令首次涉及某个会话时，控制面把该会话加入这条连接的关注集合（发 `session_focus` 并等应答），
+  之后会话的推送（`sync`、`context_stats`、`queue_update`、`interrupt_request` 等）才会到达；
+  请求本身按地址路由，与是否关注无关；
+- 角色 `Control` 不参与"还有没有存活的界面连接"判断，因此控制面的接入与离开不会改变断线停止
   判断 (打开 `stopWhenAllClientsDisconnected` 时的宽限期)、中断过期通知与后台任务统计推送；
-- 共用消息：输入 `WireUserInput`（带 `requestId`，服务端回 `WireInputAck`）、模型信息、上下文、
-  会话列表、重命名、压缩、权限状态、中断应答；
-- 事件（增量、轮次结果、中断）经事件回调转给 `/cli/stream` 的订阅者。
+- 会话运行时由 host 端点按需创建（`session.new` 之后第一次输入、第一次关注或查询走这条路）；
+- 事件（增量、轮次结果、中断）经 `ControlClientAgentIO` 的事件回调转给 `/cli/stream` 的订阅者。
 
-控制器从哪来：
-
-- `tui` / `stdio`：运行壳把自己的 `SessionServerAgentIO` 交给控制面（解析函数按会话 id 返回）；
-- `server`：`AgentServer::controllerFor()`，与 `/agent` 的远程客户端共用同一批控制器；
-- 本进程没有那个会话：控制面按会话 id 自己建一个控制器（`session.new` 之后第一次输入走这条路）。
+控制面实例挂在 host 上（`ControlPlane::create(host, cfg)` 经 `AgentHost::setControlPlane` 登记，
+`AgentHost::controlPlane()` 取回）；各形态不再各自传控制器解析函数。
 
 ## 8. 三种形态
 
 | 形态 | HTTP 监听 | 身份 | 控制面来源 |
 |---|---|---|---|
-| `tui` | 自建，端口 0 = 随机 | 有 | 运行壳启动，复用界面会话控制器 |
+| `tui` | 自建，端口 0 = 随机 | 有 | 建 host 后 `ControlPlane::create(host, cfg)`；运行壳启动它 |
 | `stdio` | 自建，端口随机 | 有 | 同上 |
-| `server` | 与 `/agent` 共用端口（默认 7007） | 有 | `server` 启动后挂到同一个 HTTP 服务上 |
+| `server` | 与 `/agent` 共用端口（默认 7007） | 有 | 同一个 host 的 `controlPlane()`；`attachHttpServer` 挂到 `/agent` 的 HTTP 服务上 |
 | `jsonl` / `acp` / `train` | 不开 | 无 | 不开：这些形态本身就是别人驱动的协议端 |
 | `cli` | 不开 | 无 | 客户端，连别人的控制面 |
 
@@ -351,7 +356,8 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 
 - 同一个 HTTP 服务（`server` 形态）；
 - 同一套本机地址判定（`control/net_peer.h`）；
-- 同一批会话控制器。
+- 同一个 host 端点：`/agent` 的连接与控制面的连接都在 `HostEndpoint` 上（各自一条连接），
+  按 `(agentId, sessionId)` 落到同一个 `SessionRuntime`。
 
 区别：
 
@@ -363,11 +369,12 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 
 ## 10. 线程与生命周期
 
-- 控制面在 agent 的 io 线程上运行：HTTP 处理器、命令执行、事件分发都在那条线程，因此可以直接
+- 控制面在 host 的 io 线程上运行：HTTP 处理器、命令执行、事件分发都在那条线程，因此可以直接
   读写会话状态，不加锁；处理器里不能有阻塞调用（文件、DNS、外部 HTTP 一律异步）。
-- 启动顺序：`agent->init()` → 注册控制器解析 → `ControlPlane::start()`（监听 / 写端口 / 广播）
-  → 通知界面就绪。启动早于 `init()` 会因为组件还没加载而拿不到模型与会话。
-- 关闭顺序：会话驱动循环结束 → `ControlPlane::stop()`（停广播、停监听、关端点）→ 注销注册文件。
+- 启动顺序：建 host（或复用传入的）→ 加载插件 → `agent->init()` → 挂根（`attachRoot`，端点
+  收到根清单）→ `ControlPlane::start()`（监听 / 写端口 / 广播 / 建控制面连接）→ 通知界面就绪。
+  启动早于 `init()` 会因为组件还没加载而拿不到模型与会话。
+- 关闭顺序：控制面 `stop()`（停广播、停监听、关控制面连接）→ 会话运行时停止 → 注销注册文件。
 - 控制面端点协程持有自己的 `shared_ptr`，`stop()` 后不会访问已释放对象。
 
 ## 11. 配置

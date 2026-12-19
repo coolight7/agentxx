@@ -1427,7 +1427,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
    - 折叠头那行 (`title` / `summary`) 是一行文本，不支持绑定；要随值变化的内容放进
      展开体。同一份 `toolCallId` 只能有一份装饰生效 (先注册的那份)，插件卸载时自动移除。
    - **只覆盖本进程内实时发生的调用**：重启客户端恢复会话、重连、切换会话时，历史 `Tool` 消息由
-     `WireSyncPayload`/`WireViewMessagesPage` 回放，此时没有任何 delta 事件与装饰推送 ——
+     `WireSyncPayload` / `get_view_messages` 应答回放，此时没有任何 delta 事件与装饰推送 ——
      这类消息的特化渲染必须由**类型级渲染器**从消息自带的参数/结果推导
      (见第 1 条; `agentxx_planning` 因此同时注册类型级渲染器与实时装饰, 两条路径共用同一内容构建函数)。
 4. **优先级与降级路径**：
@@ -2902,7 +2902,7 @@ v3 起这些码不再作为入口返回值出现: 入口只表达"受理 / 未�
 | `GEN_STATUS` | — | `phase` (waiting/tool_call/done) / `toolName` |
 | `TURN_END` | **本轮最后一个非空正文段** | `hasError` / `errorMessage` / `interrupted` / `startTimeMs` / `durationMs` / `tps` / `fullText` |
 | `CONTEXT_STATS` | — | `contextTokens` / `maxContextTokens` / `tps` / `usage{...}` |
-| `INPUT_ACK` | — | 输入受理应答 (同 wire 形态) |
+| `INPUT_ACK` | — | 输入受理结果：`status` / `delivery` / `itemId` / `reason` / `detail` / `ok`（即 `reply` 的 `data`） |
 | `QUEUE_STATE` | — | `state` / `items[{id,text,createdAtMs}]` |
 | `INTERRUPT` | — | `id` / `node` / `value` / `argJson` (带 `interrupt_id`) |
 | `INTERRUPT_EXPIRED` | — | `id` |
@@ -3132,7 +3132,7 @@ v4 起这 7 个成员都是**异步操作约定**（见 §8.0）：返回 `Plugi
 | client 主程序 → agent | `agentxx.client.host.*` (如 `agentxx.client.host.client_interfaces`) |
 | client 端插件 → agent | `agentxx.client.plugin.<插件名>.<事件>` |
 
-线上结构 `WirePluginData{topic,data}` / `WirePluginDataUp{topic,data}` (线协议 v3),
+线上结构 `WirePluginData{topic,data}` / `WirePluginDataUp{topic,data}` (线协议 v6),
 客户端插件事件回调载荷也是 `{topic,data}`; 订阅方按主题全名认领自己关心的那几条。
 
 注意 `agentxx.client.*` 只在**总线**上用, 不是事件中心的值事件: 事件中心只收内置

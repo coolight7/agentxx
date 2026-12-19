@@ -63,7 +63,7 @@ A single-target decision (`PermissionMiddlewareHandle::explainTarget`) runs in t
 2. **explicit configuration deny** (`permission.blacklist` / `permissionDenyPaths`): always denied and
    never asked, even with full authorization;
 3. **full authorization** (checked on the permission card, or toggled by the client via
-   `WireSetFullAuth`): allowed;
+   `permission_set`): allowed;
 4. **rule table match**: longest prefix match (`permission.whitelist`, remembered choices, working
    directory rules);
 5. **fallback**: `noRuleOperator` (decided by `permission.mode`: `ask`/`all_ask` → ask, `pass` →

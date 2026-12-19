@@ -34,9 +34,9 @@
    堆内存 (结构体 + JSON 正文), 回调取完正文后用 `agentxx_ffi_free(payload)` 释放;
    结构体本身也位于同一块内存上, 因此回调可以安全地投递到自己的线程/事件循环
    (Dart `NativeCallable.listener`、Node threadsafe function、Python queue 等)。
-5. **交互参考 client**: FFI 层实现一个自定义 `AgentIOBase` client 端点
-   (`FfiClientAgentIO`), 经进程内 `ChannelAgentIOTransport` 与
-   `SessionServerAgentIO` (由 BaseAgent 驱动) 通信 —— 与 TUI/CLI client
+5. **交互参考 client**: FFI 层实现一个自定义 client 端点 (`FfiClientAgentIO`,
+   派生自 `EmbeddedClientAgentIO`), 经进程内 `ChannelAgentIOTransport` 接到
+   `AgentHost` 的 `HostEndpoint`（一条连接、关注默认会话）—— 与 TUI/CLI client
    **完全同构**, agent 核心零改动。
 
 ## 2. 总体架构与线程结构
@@ -62,7 +62,7 @@
 │                │ ChannelAgentIOTransport    │ (进程内跨线程)│
 │  ┌─────────────▼────────────────────────────▼─────────────┐ │
 │  │ Server-IO 线程 (专属 serverIoCtx_)                     │ │
-│  │ SessionServerAgentIO + CodeAgent + AgentHost           │ │
+│  │ AgentHost + HostEndpoint + SessionRuntime + CodeAgent  │ │
 │  │ - ReAct 循环 / LLM 流式拉取 / 工具调用 / SQLite 会话存储 │ │
 │  └────────────────────────────────────────────────────────┘ │
 │                                                             │
@@ -73,21 +73,25 @@
 
 启动时序 (clientEx ↔ agentEx):
 
-1. `ChannelAgentIOTransport::makePair(clientEx, agentEx)` → 双端点 `setTransport`
-2. **在 server 线程**: 先 `co_spawn(serverIO->runTransportLoop())`: init 期间客户端
-   请求 (`WireHello` / `WireGetModel`) 有处理方, 不排队积压
-3. **在 server 线程**: `co_spawn(runAgentMain)`: `init()` → `AgentHost::create` +
-   `attachRoot` (子代理委派) → 跨线程请求组件信息 → 就绪 (`EVT_READY`) → `serverIO->run()`
-4. **在 client 线程**: `co_spawn(clientIO->runTransportLoop())`: 事件分发 → C 回调
-5. `sendToPeer(WireHello)` 触发尾窗同步 (`syncTailCount`) / 增量重放;
-   `WireGetModel` 预取模型信息 (`EVT_MODEL_INFO`)
+1. `AgentSessionRuntime::create(agent_, clientIO_, cfg)` 建进程内 channel 对并给
+   `clientIO_` 绑上客户端一侧的 transport；`start()` 里由运行壳统一组织下面几步
+2. **在 client 线程**: `co_spawn(clientIO->runTransportLoop())` 并发出 `hello` 与
+   `session_focus{agentId:"root", sessionId, historyTail, language}`（服务端一侧
+   transport 已建好, init 期间的消息不会丢）
+3. **在 server 线程**: `AgentHost::create`（复用传入的 host）→ `agent->init()` →
+   `attachRoot`（子代理委派）→ `host->endpoint()->serveTransport` 接入连接 →
+   `onServerReady`（`EVT_READY`）
+4. `session_focus` 的应答带 `workDir` / `title`, 随后服务端按关注推送 `sync`
+   （尾窗 `syncTailCount`）/ `model_list` / `model_info` / `permission_state` /
+   `context_stats` 等（`EVT_SYNC` / `EVT_MODEL_INFO` / `EVT_PERMISSION_STATE` …）；
+   启动组件信息由运行壳（配置 `autoRequestComponents`）自动拉一次 → `EVT_COMPONENTS`
 
 停止时序 (`stopInternal`, 收尾线程执行):
 
 1. `runtime_->stop()`: 失败挂起中断 + 冲刷合批 + 关传输 + 停服务端点
 2. client io 屏障 (5s 内): 把仍在等待的调用按 `canceled` 收尾
    —— 这些应答一定排在 `EVT_STOPPED` 之前
-3. 等 `serverIO->running()==false` (最长 20s)
+3. 等 `runtime_->running()==false` (最长 20s)
 4. 摘日志 sink → `agent_->shutdownAsync` (插件关闭, 25s) → 停 server io + join
 5. 停 client io + join
 6. 显式释放 `clientIO_` / `runtime_` / `agent_` / `calls_`, 确保 channel 先于
@@ -255,50 +259,49 @@ agentxx_ffi_call_cancel(agent, reqId, &log);   /* 任意线程, 幂等 */
 两个入口共用的校验与投递函数只有一份 (`buildUserInput` / `emitUserInput` /
 emitHostToolResult`), 不会出现两边行为不一致。
 
-"完成"列: `ack` = 服务端通用确认; `resp:<类型>` = 对应 wire 应答; `本地` = 不进 wire。
+"完成"列: `reply` = 服务端的统一应答 (`WireReply`, 结果在 `data` 里); `本地` = 不进 wire。
 "默认超时"是该 op 未给 `timeoutMs` 时的取值 (`0` = 不限)。会话作用域由 FFI 自动填
 (args 里不写 `sessionId`, 一律用当前会话; `session.switch` 例外)。
 
 | op | args | 完成 | 默认超时 | result / 说明 |
 |---|---|---|---|---|
-| `input.send` | `text` / `attachments` / `model` / `delivery` | `input_ack` | 10s | `{status, delivery, itemId?}`; `status=rejected` → `ok:false`, `error.name=<InputRejectReason>` |
-| `input.cancel` | – | ack | 10s | 应答表示服务端已处理该取消请求 (`WireCancel` 只置取消标记) |
-| `input.queue.clear` | – | ack | 10s | – |
-| `input.queue.remove` | `itemId` | ack | 10s | 条目不存在 → `ok:false, error.name:"item_not_found"` |
-| `input.queue.run_next` | – | ack | 10s | 中断当前轮次并开始队列里的下一条 |
-| `model.list` | – | resp:`model_info` | 10s | `{currentModel, models[], capabilities[]}` |
-| `model.select` | `name` (空 = 沿用当前) | ack | 10s | result `{model}`: 生效后的模型名; 名字不在注册表 → `error.name:"model_not_found"` |
-| `model.add` | 模型配置对象 (同 `create` 的 `model_json`) | resp:`add_model_result` | 30s | 失败 `code=-4` (要写 yaml 文件) |
-| `model.remove` | `name` | resp:`remove_model_result` | 30s | 删除当前模型被拒 |
-| `session.list` | `beforeMs?` / `beforeId?` / `limit?` (默认 50) / `keyword?` | resp:`session_list` | 10s | `{sessions[], totalCount, hasMore, totalBytes, error?}`; 每条还带 `storeBytes` (该会话目录占用的字节数), 嵌入方据此显示存储占用并决定删除哪些; 取数出错 (库损坏/目录读不了) 时 `sessions` 为空且 `error` 带原因 —— **不会没有应答**, 也不会把失败当成“没有会话” |
-| `session.switch` | `sessionId` | ack | 60s | 在切换**提交后**应答 (result `{sessionId}`); 历史 `EVT_SYNC` / `EVT_MODEL_INFO` / `EVT_CONTEXT_STATS` 已先于它发出 |
-| `session.rename` | `title` | resp:`rename_session_result` | 10s | 空标题被拒 |
-| `session.compact` | – | ack | 0 (不限) | 压缩**完成后**应答 (result `{ok}`) |
-| `context.get` | `tail?` (只取最近 N 条) | resp:`context_messages` | 10s | `{messages[]}`; 不给 `tail` 为整份上下文 |
-| `context.view_page` | `beforeIndex?` / `count?` | resp:`view_messages_page` | 10s | `{startIndex, totalCount, messages[]}` |
-| `components.get` | – | resp:`append_component_info` | 10s | `{notifications[]}`; 启动时仍会自动拉一次 (→ `EVT_COMPONENTS`) |
-| `permission.get_state` | – | resp:`permission_state` | 10s | `{fullAuth}` |
-| `permission.set_full_auth` | `fullAuth` | resp:`permission_state` | 10s | 应答里是**生效后**的状态; 权限中间件缺失 → `error.name:"rejected"` |
-| `fs.list_dir` | `path?` / `allowedExtensions?` | resp:`list_dir_result` | 30s | 跨设备附件选择用 |
-| `interrupt.respond` | `interruptId` / `values` (对象) | ack | 10s | 中断不存在/已应答/已过期 → 同步失败 `code=-6`; 服务端也说没有 → `error.name:"interrupt_not_found"` |
-| `hosttool.register` | `tools[]` (同 `tool_register` 的条目) | ack | 10s | result `{registered[], failed[{name,error}]}` |
-| `hosttool.unregister` | `names[]` (或单个 `name`) | ack | 10s | result `{removed[]}` |
-| `hosttool.respond` | `callId` / `ok` / `result` 或 `error` | ack | 10s | callId 未知 → `error.name:"call_not_found"` |
-| `plugin.data_up` | `topic` / `data` | ack | 10s | 应答表示已发布到 agent 总线 |
+| `input.send` | `text` / `attachments` / `model` / `delivery` | `reply` | 10s | `{status, delivery, itemId?, reason?, detail?}`; `status=rejected` → `ok:false`, `error.name=<InputRejectReason>` |
+| `input.cancel` | – | `reply` | 10s | 应答表示服务端已处理该取消请求 (`cancel` 只置取消标记) |
+| `input.queue.clear` | – | `reply` | 10s | – |
+| `input.queue.remove` | `itemId` | `reply` | 10s | 条目不存在 → `ok:false, error.name:"item_not_found"` |
+| `input.queue.run_next` | – | `reply` | 10s | 中断当前轮次并开始队列里的下一条 |
+| `model.list` | – | 本地 | – | `{currentModel, models[], capabilities[]}`; 取端点里缓存的 `model_list` / `model_info` 推送 |
+| `model.select` | `name` (空 = 沿用当前) | `reply` | 10s | result `{model}`: 生效后的模型名; 名字不在注册表 → `error.name:"model_not_found"` |
+| `model.add` | 模型配置对象 (同 `create` 的 `model_json`) | `reply` | 30s | result `{name}`; 失败 `code=-4` (要写 yaml 文件) |
+| `model.remove` | `name` | `reply` | 30s | result `{name}`; 删除当前模型被拒 |
+| `session.list` | `beforeMs?` / `beforeId?` / `limit?` (默认 50) / `keyword?` | `reply` | 10s | `{sessions[], totalCount, hasMore, totalBytes, error?}`; 每条还带 `storeBytes` (该会话目录占用的字节数), 嵌入方据此显示存储占用并决定删除哪些; 取数出错 (库损坏/目录读不了) 时 `sessions` 为空且 `error` 带原因 —— **不会没有应答**, 也不会把失败当成“没有会话” |
+| `session.switch` | `sessionId` | `reply` | 60s | 切本地默认会话绑定 + 先 `session_unfocus`(旧) 再 `session_focus`(新); 在关注**提交后**应答 (result `{workDir, title}`); 历史 `EVT_SYNC` / `EVT_MODEL_INFO` / `EVT_CONTEXT_STATS` 已先于它发出 |
+| `session.rename` | `title` | `reply` | 10s | result `{title}`; 空标题被拒 |
+| `session.compact` | – | `reply` | 0 (不限) | 压缩**完成后**应答 |
+| `context.get` | `tail?` (只取最近 N 条) | `reply` | 10s | `{messages[]}`; 不给 `tail` 为整份上下文 |
+| `context.view_page` | `beforeIndex?` / `count?` | `reply` | 10s | `{startIndex, totalCount, messages[]}` |
+| `components.get` | – | `reply` | 10s | `{notifications[]}`; 启动时仍会自动拉一次 (→ `EVT_COMPONENTS`) |
+| `permission.get_state` | – | 本地 | – | `{fullAuth, available}`; 取端点里缓存的 `permission_state` 推送 |
+| `permission.set_full_auth` | `fullAuth` | `reply` | 10s | result `{fullAuth}` 是**生效后**的状态; 权限中间件缺失 → `error.name:"no_permission_middleware"` |
+| `fs.list_dir` | `path?` / `allowedExtensions?` | `reply` | 30s | `{currentDir, parentDir, entries[]}`; 跨设备附件选择用 |
+| `interrupt.respond` | `interruptId` / `values` (对象) | `reply` | 10s | 中断不存在/已应答/已过期 → 同步失败 `code=-6`; 服务端也说没有 → `error.name:"interrupt_not_found"` |
+| `hosttool.register` | `tools[]` (同 `tool_register` 的条目) | `reply` | 10s | result `{registered[], failed[{name,error}]}` |
+| `hosttool.unregister` | `names[]` (或单个 `name`) | `reply` | 10s | result `{removed[]}` |
+| `hosttool.respond` | `callId` / `ok` / `result` 或 `error` | `reply` (本地发 `WireReply`) | 10s | callId 未知 → `error.name:"call_not_found"` |
+| `plugin.data_up` | `topic` / `data` | `reply` | 10s | 应答表示已发布到 agent 总线 |
 | `delta.set_batch` | `maxDelayMs` | 本地 | – | `{maxDelayMs}`; `0` 关闭合批 |
 | `language.get` | – | 本地 | – | `{language}` |
-| `language.set` | `language` | 本地 | – | `{language}` (规范化后); 投递到 server io 设会话语言 |
+| `language.set` | `language` | 本地 | – | `{language}` (规范化后); 投递到 host io 设会话语言 |
 | `cli.exec` | `cmd` / `args?` / `sessionId?` | 本地 | – | 控制面命令结果, 与命令行同一信封（`{ok,cmd,runtimeId,elapsedMs,data\|error}`）；命令本身失败也是 `ok:true` 的应答 |
-| `client_ui.activate` | `slot` / `ids?` / `args?` / `values?` / `parent?` | 本地 | – | `{handle,slot,valid,slotVersion,items[]}`; 挂载点创建时调一次, 这次给整份条目, 之后的变化走 `slot_changed` (见 4.13) |
+| `client_ui.activate` | `slot` / `ids?` / `args?` / `values?` / `parent?` | 本地 | – | `{handle,slot,valid,slotVersion,items[]}`; 挂载点创建时调一次, 之后的变化走 `slot_changed` (见 4.13) |
 | `client_ui.deactivate` | `handle` | 本地 | – | `{slot}` (句柄未知时为空串); 同一句柄重复调用安全 |
 | `client_ui.update_scope` | `handle` / `args?` / `values?` | 本地 | – | `{valid}`; 没给的段保留原值 |
 | `client_ui.set_selected` | `slot` / `itemId` | 本地 | – | `{slot,selected}` (`selected` 是解析后的内容全名, 空 = 都不选; `itemId` 可给短名) |
 | `client_ui.set_route` | `slot` / `route` | 本地 | – | `{slot,route}` |
 | `client_ui.registrations` | `slot` | 本地 | – | `{slot,items[]}`: 注册候选 (还没生成也能列出来) |
 
-`resp:*` / `ack` 类 op 的应答**只发一条 `EVT_RESULT`**, 不再另外发 `EVT_MODEL_INFO`
-之类的广播事件; 只有 `reqId == 0` 的下行应答 (TUI 等其它客户端的请求、服务端主动
-广播) 才走广播事件。
+`reply` / `本地` 类 op 的应答**只发一条 `EVT_RESULT`**; 服务端推送仍按各自的事件类型
+到达 (`EVT_MODEL_INFO` / `EVT_PERMISSION_STATE` 等)。
 
 ### 4.5 事件类型 (`AgentxxFFIEventType`)
 
@@ -315,11 +318,11 @@ payload 均为 `AgentxxString*` JSON, **归回调所有**: 结构体与正文是
 | `EVT_DELTA` | wire delta JSON | 流式增量: 消息级 op (stream_begin/text_token/thinking_token/insert_message/update_message/stream_end, 均带 `msgId`) + 界面状态类 op; 工具就是普通历史行 |
 | `EVT_DELTA_TEXT_BATCH` | `{"msgId","kind","text"}` | 合批后的文本/思考增量 (`delta.set_batch(>0)` 时才产出) |
 | `EVT_TURN_END` | wire turn_result JSON | 轮次结束 (`hasError` 报告异步错误) |
-| `EVT_CONTEXT_STATS` | wire context_stats JSON | 上下文 token 统计 + 会话累计用量 (`promptTokens`/`completionTokens`/`totalTokens`/`cachedPromptTokens`) + 会话标题 (`sessionTitle`) |
-| `EVT_MODEL_INFO` | wire model_info JSON | 模型状态**广播** (切换会话/增删模型后); 广播的 `capabilities` 给出各模型多模态输入能力 |
+| `EVT_CONTEXT_STATS` | wire context_stats JSON | 上下文 token 统计 + 会话累计用量 (`promptTokens`/`completionTokens`/`totalTokens`/`cachedPromptTokens`) |
+| `EVT_MODEL_INFO` | wire `model_list` 或 `model_info` JSON | 模型状态推送: `model_list` (按根: `models[]` + 各模型多模态输入能力 `capabilities[]`) 与 `model_info` (按会话: `currentModel`) 都从这条事件到达, 按 JSON 里的 `type` 区分 |
 | `EVT_COMPONENTS` | wire append_component_info JSON | 启动组件 (MCP/Skill/Memory/插件) 加载信息 |
 | `EVT_MESSAGE_QUEUE` | wire message_queue_update JSON | 待发队列变化 `{sessionId, items[], state?}` |
-| `EVT_PERMISSION_STATE` | `{"fullAuth"}` | 完全授权状态**广播** |
+| `EVT_PERMISSION_STATE` | `{"agentId","fullAuth"}` | 完全授权状态**广播** |
 | `EVT_INTERRUPT_REQ` | `{"interruptId","sessionId","node","value","argJson"}` | HIL 中断询问; `argJson` 为 `InterruptHandleArg` (`{name,arg,resultId,ui}`), 渲染指引见 4.7 |
 | `EVT_INTERRUPT_EXPIRED` | `{"interruptId"}` | 中断已过期/取消, 不再可应答 |
 | `EVT_HOST_TOOL_CALL` | `{"callId","name","argsJson","sessionId","timeoutSec"}` | 服务端请求嵌入方程序执行已注册的嵌入方工具 (见 4.8) |
@@ -799,9 +802,9 @@ await client.dispose();                                // destroy + 释放回调
 
 ## 7. 实现细节补充
 
-- **Channel 直连**: FFI 层复用 `ChannelAgentIOTransport::makePair` (零序列化
-  concurrent_channel), 非 WS; `SessionServerAgentIO` 视为服务端端点,
-  `FfiClientAgentIO` 为 client 端点, 二者完全同构于 TUI/CLI 的 transport 抽象
+- **Channel 直连**: 运行壳 `AgentSessionRuntime` 建进程内 channel 对 (零序列化
+  concurrent_channel), 连接交给 `AgentHost` 的 `HostEndpoint`; `FfiClientAgentIO` 为
+  client 端点, 与 TUI/CLI 的 transport 抽象完全同构
 - **工作目录回退**: `config_json.workDir` 支持 `~`/`${VAR}` 展开与相对路径;
   未配置时回退进程 `cwd`; 会话级 worktree 绑定 (`Session::WorktreeBinding`) 与
   `AgentContext::getSessionWorkDir` 的多源回退对 FFI 句柄同样生效
@@ -815,8 +818,9 @@ await client.dispose();                                // destroy + 释放回调
 - **应答投递**: 已在 client io 线程 (服务端应答 / 超时 / 收尾) 就地发;
   其余线程 (`call_cancel` / 本地 op) `asio::post` 过去 —— 这样"取消/收尾产生的
   应答排在 `EVT_STOPPED` 之前"不需要额外同步
-- **`input.send` 的 wire `requestId` 直接用 FFI 自己的 reqId**, 服务端 `input_ack`
-  按它匹配, 不需要第二张映射表
+- **`input.send` 的 wire `reqId` 直接用 FFI 自己的 reqId**, 服务端回的 `reply`
+  (`data` 里有 `status` / `delivery` / `itemId` / `reason` / `detail`) 按它匹配,
+  不需要第二张映射表
 - **HIL 输入描述**: `EVT_INTERRUPT_REQ` 的 `argJson` 为 `InterruptHandleArg`
   序列化 (`{name,arg,resultId,ui}`); `ui` 为必填的中断 UI 描述
   (schema 见 `agent/middlewares/interrupt_ui.h`), 渲染指引见 4.7

@@ -58,7 +58,7 @@ Agentxx 是一个使用 C++23 实现的 AI Agent 框架，编译器启用 C++26/
 ### 核心对话能力
 
 - **多轮对话**: 支持完整的多轮对话管理，维护展示历史 (库里的历史按 append-only 追加, 会话内存只常驻尾部窗口) 和会话 LLM 上下文 (可压缩的调用上下文) 双消息集
-  - **会话是 LLM 上下文的唯一权威**: 上下文以 typed 形式 (`std::vector<neograph::ChatMessage>`) 存在会话里, 带单调递增版本号 `messagesVersion`; Json 形态 (`Session::llmMessagesJson()`) 只在持久化 / `WireGetContext` / 插件查询等边界按需惰性生成
+  - **会话是 LLM 上下文的唯一权威**: 上下文以 typed 形式 (`std::vector<neograph::ChatMessage>`) 存在会话里, 带单调递增版本号 `messagesVersion`; Json 形态 (`Session::llmMessagesJson()`) 只在持久化 / `get_context` / 插件查询等边界按需惰性生成
   - **图状态不再持有上下文**: neograph 执行图里没有 `messages` 通道, `state.serialize()` (每 super-step checkpoint、VALUES 事件、插件 stateJson) 的载荷与上下文大小无关; 需要上下文内容或要改写上下文的插件经会话接口表 `agentxx_agent_session` (IID `agent_session3`) 的 `get_llm_messages` / `append_llm_messages` 一类成员读写, 图状态里的只读通道 `xx_messagesMeta` 只给条数/版本/末尾消息摘要
   - 上下文变更只经 `Session::appendMessages` / `replaceMessages` / `truncateMessages` 单一入口 (节点与中间件经 `agentxx/nodes/session_context.h` 的入口调用), 不再有"图状态写通道 + 轮末整体覆盖对账"的双份拷贝
   - ReAct 循环路由由 `llm` 节点按"本轮是否有 tool_calls"返回 `Command.goto_node` (tools / agent_end) 给出, 不再依赖读上下文的条件边; 节点级 `xx_autoRoute=false` 可关闭, 交由图定义/自定义路由节点接管
@@ -217,7 +217,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
   `_manager`（查 / 阻塞等 / 取消与改延时），以及只管发布侧的
   `agentxx_async_emit`（`value` / `end`）；`notify` 默认 `true` —— 提交时就替会话登记一条
   `next-step` 等待，值到达时空闲开新一轮、在跑则插到下一次模型调用前；
-- “往会话塞一轮输入”统一经 `SessionInputSink`（由 `SessionServerAgentIO` 实现，
+- “往会话塞一轮输入”统一经 `SessionInputSink`（由会话运行时 `SessionRuntime` 实现，
   弱引用登记在 `Session::inputSink`），保证一个会话同一时刻只有一个驱动者；
 - 内置事件源：`agentxx.agent.event.turn.start` / `.turn.end` / `.tool.end.<工具名>` /
   `.timer.<名字>`，只在有人等时发布；
@@ -384,28 +384,30 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 
 #### 会话切换 (TUI 会话选择弹窗)
 
+连接属于进程 (host 端点), 不绑定会话; 一条连接可以同时关注多个会话 (可跨根),
+切换会话 = 客户端换一个关注对象, 不重连、不换 transport:
+
 ```
-TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O 交给 blockingPool)
-  → 服务端回 WireSessionList (持久化会话列表, 按最近活动时间降序)
-  → 用户确认 → WireSwitchSession(newSessionId)
-  → SessionServerAgentIO::switchSession:
-      重绑定 config_.sessionId → 清空 delta 重放缓冲 (新会话 seq 独立编号)
-      → 重置 firstTurn_ (首条输入走 resume_if_exists=true 恢复路径)
-      → 回推新会话 Sync (按客户端声明的 historyTail 尾窗分页; 0=完整同步)
-        + WireModelInfo + WireContextStats
-  → 客户端 (TUI) 更新本地 sessionId 绑定; WS 模式同时
-    transport->updateReconnectSessionId() (复位重连握手的 sessionId/lastSeq/historyTail)
+TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I/O 交给线程池)
+  → 服务端回 reply (data = {sessions[], totalCount, hasMore, totalBytes}; 按最近活动时间降序)
+  → 用户确认 → session_unfocus{旧会话} + session_focus{新会话, historyTail, language}
+  → HostEndpoint::handleSessionFocus → AgentEndpoint::getOrCreateSession (按需建会话运行时)
+      → 先回 reply (data = {workDir, title})
+      → 再只向这条连接推该会话的状态: sync (按 historyTail 尾窗分页; 0=完整同步)
+        + model_info + context_stats + async_works + queue_update (能力允许时)
+        + 未解决的中断询问; 该根首次被本连接关注时再补 model_list + permission_state
+  → 客户端 (TUI) 更新本地当前会话 id; 消息历史/模型名/上下文统计随推送整体更新
 ```
 
-- 仅当无进行中轮次时切换 (客户端前置拦截 + 服务端双重保护)
-- 同一端点接了多个 client-io 时, 切换后的 Sync 广播给所有 client-io 并带上 `sessionId`;
-  其它客户端据此把本地会话 id 跟到服务端绑定 (见远程通信的多个 client-io 一节)
+- 仅当无进行中轮次时切换 (客户端前置拦截)
+- 不再有“一端切换会话、其它端跟着切”: 各连接各自决定关注哪些会话, 服务端不广播会话切换后的
+  同步, 也没有会话绑定可跟随 (旧 `WireSyncPayload.sessionId`、`followServerSession` 已删除)
 - 新会话历史由 SessionStore 从持久化恢复 (不存在时创建空会话)
 - 会话列表数据源: `{dataDir}/sqlite/sessions/` 目录扫描 + meta 表 (sessionId/title/lastActiveMs)
   + 目录文件大小 (`storeBytes`, 列表总计在 `totalBytes`): 界面显示占用, 供用户判断清理哪些
-- 回推的 WireModelInfo 与客户端接入时的 WireGetModel 响应同构 (含各模型多模态能力
-  `capabilities`): 客户端据此判断输入框右侧 [ @︎ ] 按钮是否展示; 客户端侧
-  模型能力表与会话无关 (来自 agent 配置), 跨 Sync 保留不清空
+- 模型清单一律由服务端按根推送 `model_list` (含各模型多模态能力 `capabilities`), 会话当前模型
+  由 `model_info` 推送: 客户端据此判断输入框右侧 [ @︎ ] 按钮是否展示; 客户端侧模型能力表
+  与会话无关 (来自 agent 配置), 跨 Sync 保留不清空
 
 #### Subagent 执行流程 (NodeInterrupt → 总线派发 → 主程序派生独立 agent)
 
@@ -489,34 +491,67 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
 
 ### 远程通信
 
-- **WebSocket 服务**: AgentServer 提供 WS 服务，支持 token 鉴权
-- **Wire Protocol**: 双向 JSON 消息协议。**完整消息类型与字段表以
-  [wire-protocol-fields.md](wire-protocol-fields.md) 为准** (生成物, 由测试模块
-  `wire_schema` 逐字节校验); 这里只举典型: Hello/HelloAck/UserInput/Delta/Sync/
-  TurnResult/ContextStats/InterruptRequest/InterruptResponse/GetViewMessages/
-  ListSessions/SessionList/PluginData/PluginDataUp
-  排队消息管理: 执行中排队由服务端按会话维护并经 MessageQueueUpdate 同步,
-  客户端可删除单条 (RemoveQueueItem) / 清空队列 (ClearMessageQueue) /
-  打断当前轮次立即执行队列首条 (InterruptAndRunNext); 插件事件经
-  PluginData (agent→client 下行) / PluginDataUp (client→agent 上行) 原样转发;
-  服务端状态查询与切换类消息:
-  - ListDir / ListDirResult: 列举服务端目录 (跨设备附件选择的数据源;
-    目录扫描交给线程池, 路径一律以 UTF-8 在两端传递)
-  - GetPermissionState / SetFullAuth / PermissionState: 查询与切换"完全授权所有权限"
-    (状态源在服务端权限中间件, 客户端只持镜像; 切换后服务端向全部接入端点广播新状态)
-  - GetModel / ModelInfo、RemoveModel / RemoveModelResult、AddModel / AddModelResult:
-    查询当前模型、删除与新增模型配置 (新增走 `{data_dir}/agentxx-config.yaml` 写入磁盘)
-  - RenameSession / RenameSessionResult: 会话改名 (会话弹窗 `Ctrl+R`)
-- **客户端注册工具 (反向调用)**: 客户端经 HostToolRegister / HostToolUnregister
-  在服务端注册/注销本机工具 (名称/描述/JSON Schema/超时), 模型调用该工具时服务端发
-  HostToolCall 给客户端, 客户端执行后回 HostToolResult; 服务端侧以 `HostTool`
-  (继承 XXToolBase, 见 `agentxx/tools/host_tool.h`) 接入统一工具调度。FFI 外部注册
-  工具走同一套结构 (见 [ffi.md](ffi.md))
-- **上行多模态附件**: `UserInput.attachments` 携带附件列表 (字段见
+- **WebSocket 服务**: `AgentServer` 提供 WS 服务，支持 token 鉴权；鉴权通过后把连接交给
+  `host->endpoint()->serveTransport(transport)`（进程内连接走同一入口）
+- **连接属于进程 (`HostEndpoint`)**: 每个 `AgentHost` 一个 `HostEndpoint`（host io 线程，
+  单线程无锁），连接不绑定会话；每个根在端点里有一个 `AgentEndpoint`（根挂载/卸载时创建/移除），
+  每个会话一个按需创建的 `SessionRuntime`（队列、轮次驱动、delta 重放缓冲、展示历史同步、
+  中断等待、输入记录、压缩应答、后台任务快照）。数据归属不变：权限中间件、会话表、会话总线、
+  事件中心仍留在 `AgentContext`
+- **寻址**: 会话地址是 `(agentId, sessionId)`，agent 级消息带 `agentId`，连接级消息不带地址。
+  `agentId` 取自 `AgentHost::roots()` 的 `MountedRoot::agentId`（内置根固定 `root`，插件根用
+  插件指定的 `rootId`）；只有根可寻址，子代理不对外。客户端从 `hello_ack.agents` 取
+  `primary=true` 的根作为默认根；根挂载/卸载/改名后向全部连接广播 `agent_list`
+- **关注集合 (`session_focus` / `session_unfocus`)**: 一条连接可以同时关注多个会话（可跨根）。
+  `session_focus{agentId, sessionId, lastSeq, afterViewSeq, historyTail, language}` 把该会话
+  加入关注集合（已在集合里则刷新）：先回 `reply`（`data: {workDir, title}`），再只向这条连接
+  推该会话的状态——`sync`（完整 / 尾窗 / 增量补拉 / delta 重放）、`model_info`、`context_stats`、
+  `async_works`、`queue_update`（能力允许时）、未解决的 `interrupt_request`；这是该根第一个被
+  本连接关注的会话时再补 `model_list` 与 `permission_state`。关注只决定收哪些会话消息；请求按
+  地址路由，与是否关注无关（应答只回发起连接）。`session_unfocus` 把会话移出关注集合，之后
+  不再收该会话的推送
+- **Wire Protocol (v6)**: 双向 JSON 消息协议。**完整消息类型与字段表以
+  [wire-protocol-fields.md](wire-protocol-fields.md) 为准**（生成物，由测试模块 `wire_schema`
+  逐字节校验）。约定：`{"type": "<类型>", "reqId"?, "agentId"?, "sessionId"?, ...payload}`；
+  请求必带 `reqId` 且必回一条 `reply{reqId, ok, reason?, error?, data?}`（失败原因取
+  `WireReplyReason`，如 `agent_not_found` / `invalid_args` / `invalid_state` / `io_error`；
+  连接级错误走 `error{code, message}`），推送不带 `reqId`。消息目录：
+  - 连接级：`hello` / `hello_ack` / `reply` / `error` / `log` / `broadcast_watch` /
+    `broadcast_value` / `agent_list`
+  - 关注：`session_focus` / `session_unfocus`
+  - agent 级：`list_sessions` / `rename_session` / `model_add` / `model_remove` /
+    `permission_set` / `host_tool_register` / `host_tool_unregister` /
+    `get_append_component_info` / `plugin_data_up`；下行推送 `model_list` / `permission_state` /
+    `plugin_data`
+  - 会话级：`user_input` / `cancel` / `select_model` / `interrupt_response` /
+    `interrupt_and_run_next` / `clear_message_queue` / `remove_queue_item` / `get_context` /
+    `compact_context` / `get_view_messages` / `list_dir`；下行推送 `delta` / `sync` /
+    `turn_result` / `context_stats` / `model_info` / `queue_update` / `interrupt_request` /
+    `interrupt_expired` / `session_title` / `async_works`；服务端发起的请求 `host_tool_call`
+  - 排队消息管理: 执行中排队由服务端按会话维护并经 `queue_update` 同步, 客户端可删除单条
+    (`remove_queue_item`) / 清空队列 (`clear_message_queue`) / 打断当前轮次立即执行队列首条
+    (`interrupt_and_run_next`); 插件事件经 `plugin_data` (agent→client 下行) /
+    `plugin_data_up` (client→agent 上行) 原样转发
+  - 带数据的应答统一放 `reply.data`（编解码见 `replyData*ToJson` / `replyData*FromJson`）：
+    `session_focus` 回 `{workDir, title}`；`select_model` 回 `{model}`；`user_input` 回
+    `{status, delivery, itemId?, reason?, detail?}`（`status=rejected` 时 `ok=false`，`reason` 取
+    `InputRejectReason`）；`list_sessions` 回 `{sessions[], totalCount, hasMore, totalBytes}`；
+    `rename_session` 回 `{title}`；`model_add` / `model_remove` 回 `{name}`；`permission_set` 回
+    `{fullAuth}`；`host_tool_register` 回 `{registered[], failed[]}`；`host_tool_unregister` 回
+    `{removed[]}`；`get_append_component_info` 回 `{notifications[]}`；`get_context` 回
+    `{messages[]}`；`get_view_messages` 回 `{startIndex, totalCount, messages[]}`；`list_dir` 回
+    `{currentDir, parentDir, entries[]}`
+- **客户端注册工具 (反向调用)**: 客户端经 `host_tool_register` / `host_tool_unregister`
+  在服务端注册/注销本机工具 (名称/描述/JSON Schema/超时), 模型调用该工具时服务端从注册了该
+  工具的连接里选一条发 `host_tool_call{agentId, sessionId, name, argsJson, timeoutSec, reqId}`,
+  客户端执行后回 `reply{reqId, ok, data: {result}}` 或 `ok=false`（`reason=tool_failed`）;
+  服务端侧以 `HostTool` (继承 XXToolBase, 见 `agentxx/tools/host_tool.h`) 接入统一工具调度。
+  FFI 外部注册工具走同一套结构 (见 [ffi.md](ffi.md))
+- **上行多模态附件**: `user_input.attachments` 携带附件列表 (字段见
   [wire-protocol-fields.md](wire-protocol-fields.md)); 服务端受理前校验大小
-  (图片 10MB / 音频 25MB / 视频 50MB) 与条数 (单条 ≤5), 超限回
-  `InputAck{status:"rejected", reason:"attachment_too_large"|"too_many_attachments"}`
-  并附一条 `Error{code:4}`; 附件的 `dataUrl` 直接可用, 只给 `pathOrUrl` 时由服务端
+  (图片 10MB / 音频 25MB / 视频 50MB) 与条数 (单条 ≤5), 超限回 `reply`（`ok=false`,
+  `data.status="rejected"`, `data.reason="attachment_too_large"|"too_many_attachments"`,
+  `reason` 归 `invalid_args`）; 附件的 `dataUrl` 直接可用, 只给 `pathOrUrl` 时由服务端
   自行读取编码 (跨设备选服务端文件的情形)
 - **附件格式处理交给插件**: 本体只做三件事: 读本地文件转 Base64、按模型开关
   (`image_input` 一类) 过滤、把没投递的附件与原因写进模型看到的正文。格式判断与转换由
@@ -526,16 +561,20 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
   历史会话里的旧格式附件不再自动修复
 - **附件类型识别**: MIME 为空 (后缀认不出) 时问一次 `agentxx.agent.media.detect`,
   插件按内容给出类型与 MIME; 没插件时该附件按“无法判断文件类型”跳过
-- **断线重连**: 客户端自动重连，携带 lastSeq 供增量 Delta 重放，seq 不连续时回退完整 Sync;
-  客户端记录的序号高于服务端当前 seq (服务端进程重启/会话重建后 seq 从 0 重新计数) 时同样回退完整 Sync,
-  SyncPayload.deltaSeq 携带快照序号 (快照已含 seq <= deltaSeq 的全部增量), 客户端据此重置去重序号
+- **断线重连**: 客户端自动重连; 传输层重连后重发 `hello`（只带鉴权与版本/能力），会话续传
+  由客户端端点在收到 `hello_ack` 后重发 `session_focus` 完成：`lastSeq` 供增量 delta 重放
+  （seq 不连续、`lastSeq` 早于重放缓冲、或客户端记录的序号高于服务端当前 seq（服务端进程重启/
+  会话重建后 seq 从 0 重新计数）时回退完整 `sync`），`afterViewSeq` 供展示历史增量补拉；
+  `sync.deltaSeq` 携带快照序号（快照已含 seq <= deltaSeq 的全部增量），客户端据此重置去重序号。
+  新连接在端点眼里是一条新连接——旧连接的关注集合、广播订阅与 host tool 注册随断开清掉，
+  所以重连后要重新关注会话
 - **历史分页 (viewMessages 尾窗同步)**: 长会话恢复时服务端仅同步末尾窗口, 条数取自
-  客户端 Hello 的 `historyTail` (远程 TUI 声明 100 = 本地 TUI 的 `kTuiInitialSyncTailCount`,
-  远程 CLI 声明 0 = 完整同步; 未声明时用 `SessionServerAgentIO::Config::initialSyncTailCount`,
-  远程经 AgentServer::Config 原样转发); SyncPayload.fromIndex 携带窗口
-  起始绝对下标、totalMessages 携带会话总消息数。客户端 (TUI) 向上滚动接近
-  窗口顶部时发送 GetViewMessages(beforeIndex, count) 分页拉取更早历史, 服务端
-  以 ViewMessagesPage(startIndex, totalCount, messages) 回应; 分页只由上滚
+  `session_focus.historyTail` (远程 TUI 声明 100 = 本地 TUI 的 `kTuiInitialSyncTailCount`,
+  远程 CLI 声明 0 = 完整同步; 未声明 (-1) 时用 `EndpointConfig::initialSyncTailCount`,
+  由 `AgentServer::Config` / `AgentSessionRuntime::Config` 传给 host 端点配置);
+  `sync.fromIndex` 携带窗口起始绝对下标、`sync.totalMessages` 携带会话总消息数。
+  客户端 (TUI) 向上滚动接近窗口顶部时发送 `get_view_messages(beforeIndex, count)` 分页拉取更早历史,
+  服务端以 `reply`（`data: {startIndex, totalCount, messages[]}`）回应; 分页只由上滚
   触发 (下滚是在离开顶部), 且请求在飞与请求结束后的短时间 (300ms) 内滚轮一律
   丢弃: 这两段时间里攒的行数按"新增区高度尚未补齐"的列表算, 落实下来会一路
   穿过刚加载出来的那一段。展示历史为
@@ -555,22 +594,22 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
   清理同时把历史窗口起点右移 (HistoryWindow::noteTrimmedHead) —— 上滚到窗口顶部时
   仍按页拉回。历史分页前插与整体同步不触发清理; 只限条数不按字节
 - **Grace Period**: 默认客户端断开不影响会话 (轮次继续执行); 打开
-  `Config::stopWhenAllClientsDisconnected` 后, 全部客户端断开且轮次活动时按 `gracePeriod`
-  等待重连, 期满仍无客户端则取消轮次并结束挂起的中断
-- **多个 client-io 接入同一会话端点 (1:N)**: `SessionServerAgentIO` 可以同时接入多个
-  client-io (界面 TUI/CLI、控制面、插件通道), 会话状态 (当前模型 / 会话绑定 / 消息队列 /
-  上下文统计) 只由它持有并修改, client-io 之间不直接通信; client-io 的操作都发给它执行,
-  再由它转发:
-  - 只回发起方: 带 `reqId` 的应答 (`WireAck` 与各类 `*Result`)、查询响应 (模型 / 上下文 /
-    会话列表 / 历史分页 / 目录 / 组件清单)
-  - 广播给所有 client-io: 实时增量 (`WireDelta`)、轮次结果、上下文统计、消息队列更新、
-    中断询问与结束、权限状态、模型变更 (`WireModelInfo.changed=true`: 选模型 / 增删模型 /
-    轮次携带模型 / 切换会话时下发, 客户端收到后采用 `currentModel` 并丢掉尚未随输入发出的
-    模型选择)、会话重命名结果 (发起方收带 `reqId` 的应答, 其余收 `reqId=0` 的成功结果)、
-    会话切换后的同步 (`WireSyncPayload.sessionId` 带新会话 id, 客户端据此跟随切换本地会话)
-  - 每个 client-io 在 `Hello` 里声明的 `historyTail` 按连接分别记录, 广播 Sync 时各自按
-    自己的窗口构建; 某条连接断开后, 它在本端点上的记录 (广播订阅 / 历史尾窗 / host tool)
-    随之清理
+  `EndpointConfig::stopWhenAllClientsDisconnected`（由 `AgentServer::Config` /
+  `AgentSessionRuntime::Config` 的同名项传入）后, 全部界面连接 (角色 `Ui`, 控制面连接不算)
+  断开且轮次活动时按 `gracePeriod` 等待重连, 期满仍无界面连接则取消轮次并结束挂起的中断
+- **多个 client-io 接入同一 host 端点 (1:N)**: `HostEndpoint` 可以同时接入多个 client-io
+  (界面 TUI/CLI、控制面、插件通道、FFI), 但连接不再绑定会话: 连接表与每连接的关注集合
+  (`agentId` + `sessionId` → 历史尾窗)、广播订阅、host tool 注册都在 host 端点里按连接记录;
+  会话状态 (消息队列 / 当前模型 / 上下文统计 / 中断等待) 由该会话的 `SessionRuntime` 持有并修改,
+  client-io 之间不直接通信:
+  - 只回发起方: 所有请求的 `reply` (按 `reqId` 配对; 调用方自己分配 `reqId`, 同一连接可以同时有
+    多条未完成请求)
+  - 发给定会话的关注者: 实时增量 (`delta`)、`sync`、轮次结果 (`turn_result`)、`context_stats`、
+    `queue_update`、中断询问与过期、`model_info`、`session_title`、`async_works`
+  - 发给所有连接: agent 级推送 (`model_list` / `permission_state` / `plugin_data`)、根清单
+    `agent_list`、连接级 `broadcast_value`
+  - 每个连接分别在 `session_focus` 里声明自己的 `historyTail`; 某条连接断开后, 它在本端点上的
+    记录 (关注项 / 广播订阅 / host tool) 随之清理
 - **进程内直连**: ChannelAgentIOTransport 零序列化 Channel 传输，同进程内 client 与 agent 直连
 - **传输层抽象**: `AgentIOTransportBase` 提供统一的 `connect/recv/send/close/alive` 接口，对调用方隐藏传输细节
 
@@ -656,13 +695,14 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
       [用户附带了图片/音频/视频] 纯文本标签
     - **跨设备 (远程模式且 client 与 server 设备不同)**: 弹窗顶部多出
       「本地 / 服务端」两个标签页 (Tab 键或点击切换; 同设备时不渲染标签页,
-      不占用点击区域), 服务端页经 WireListDir/WireListDirResult 列举
-      **服务端**目录 (路径在两端一律 UTF-8; 扫描在服务端线程池执行,
-      不阻塞 agent io 线程; 初始目录为服务端会话工作目录, 由 HelloAck 携带);
+      不占用点击区域), 服务端页经 `list_dir` 请求列举 **服务端**目录
+      (应答 `reply.data = {currentDir, parentDir, entries[]}`; 路径在两端一律 UTF-8;
+      扫描在服务端线程池执行, 不阻塞 agent io 线程; 初始目录为服务端会话工作目录,
+      由 `session_focus` 的应答 `data.workDir` 给出);
       选中服务端文件时附件**只带 pathOrUrl 不带 base64**, 不经客户端搬运,
       由服务端读取并编码后送入 Provider (附件大小上限同样在服务端校验);
-      设备判定: 内置直连模式必然同设备, 远程模式比对 HelloAck 的
-      serverDeviceId (32 位 MD5) 与客户端自身 deviceId
+      设备判定: 内置直连模式必然同设备, 远程模式比对 hello_ack 的
+      deviceId (32 位 MD5) 与客户端自身 deviceId
   - 文件编辑 diff 对比渲染
   - 中断询问的**声明式 UI 描述**渲染 (通用机制, TUI 不含任何具体询问类型
     ——含权限询问——的特化分支): agent 侧在 `InterruptHandleArg.ui`
@@ -721,8 +761,9 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
     外框见 [surface.h](/agent/client/include/agentxx-client/io/tui/surface.h)
     (`TuiSurfaceStyle` + `tuiSurfacePopup`/`tuiSurfaceFrame`),
     配色定义见 [tui_theme.h](/agent/client/include/agentxx-client/io/tui/tui_theme.h)
-  - 会话选择弹窗 (F3): 列出持久化会话 (WireListSessions, keyset 游标分页按最近活动降序),
-    确认后经 WireSwitchSession 切换, 服务端回推新会话 Sync (尾窗分页)/模型/上下文统计;
+  - 会话选择弹窗 (F3): 列出持久化会话 (`list_sessions`, keyset 游标分页按最近活动降序),
+    确认后发 `session_unfocus` + `session_focus` 关注新会话, 服务端回推新会话 sync (尾窗分页)/
+    model_info/context_stats;
     每项的副标题是最近活动时间 + 占用大小 (`storeBytes`), 便于发现体积大的会话;
     当前会话在列表里高亮 (名称行标注 `( 当前 )` 并用强调色加粗, 选中时按选中配色),
     首页到达后自动把选中项落到当前会话上 (用户尚未自己移动选择时)
@@ -747,12 +788,12 @@ TUI [F3] 打开会话选择弹窗 → WireListSessions (服务端把阻塞 I/O �
     在底部时清理视口上方未被显示的头部消息 (数据 + 渲染缓存 + 命中区下标同步平移,
     并右移历史窗口起点, 上滚可再按页拉回); 前插与整体同步不触发, 见
     [tui.md](tui.md) §3.5
-  - 启动连接状态 (banner 提示): TUI 启动后消息列表 banner 按 server-io
-    连接状态显示 —— 启动中 (Connecting, 输入进入待发送队列, 连接完成后自动发送) /
+  - 启动连接状态 (banner 提示): TUI 启动后消息列表 banner 按连接状态显示 ——
+    启动中 (Connecting, 输入进入待发送队列, 连接完成后自动发送) /
     连接失败 (Failed, 显示"连接失败 + [重试]"可点击按钮重新连接) / 已连接 (正常输入);
-    本地模式由 SessionServerAgentIO 驱动循环启动前回调 onServerReady 置就绪,
+    本地模式由 `AgentSessionRuntime` 启动到就绪时回调 `onServerReady` 置就绪,
     远程模式由 mode_runners 连接协程驱动 (ConnState 存于 TUIRenderState::connState)
-  - 启动进度逐步展示: server-io init() 各阶段 (模型注册表/中间件/加载 MCP server/RAG/
+  - 启动进度逐步展示: agent init() 各阶段 (模型注册表/中间件/加载 MCP server/RAG/
     加载插件(含运行环境检测: python/node 与 PowerShell 探测)等) 经
     AgentContext::ThreadSafeInitNotifier (互斥锁保证线程安全)
     → AgentIOBase::onServerProgress 上报, "启动中"banner 同步显示当前执行的操作,
@@ -1312,13 +1353,13 @@ agentxx train --config agentxx-config.yaml
 
 ### JSONL 模式 (脚本驱动)
 
-`jsonl` 模式与 `server` 模式共用同一套 Wire 协议与同一份会话驱动实现, 只把传输换成
+`jsonl` 模式与 `server` 模式共用同一套 Wire 协议与同一份端点和会话运行时, 只把传输换成
 stdin/stdout 的逐行 JSON, 让外部脚本或其它语言的进程直接驱动一个会话 (无需 WebSocket,
 也无需写 C++ 客户端):
 
 ```
-stdin  : 一行一条 client → server 消息 (hello / user_input / cancel / select_model ...)
-stdout : 一行一条 server → client 消息 (hello_ack / input_ack / delta / turn_result ...)
+stdin  : 一行一条 client → server 消息 (hello / session_focus / user_input / cancel / select_model ...)
+stdout : 一行一条 server → client 消息 (hello_ack / reply / delta / turn_result ...)
 stderr : 日志与诊断 (不混进 stdout, 保证 stdout 可逐行解析)
 ```
 
@@ -1327,27 +1368,34 @@ stderr : 日志与诊断 (不混进 stdout, 保证 stdout 可逐行解析)
 
 约定:
 
-- **会话 id 可以省略**: 空 `sessionId` 按"当前绑定会话"处理。若填写, 必须与
-  `hello_ack.sessionId` 一致 (端点开机时已绑定一个自动生成的会话; 与之一致即可),
-  否则请求按 `session_mismatch` 拒绝
-- **响应不等于轮次完成**: `input_ack` 只表示输入已受理 (`started` / `queued` /
-  `steered`), 轮次结束以 `turn_result` 为准 (`hasError` / `interrupted` /
+- **地址由对端填写**: 消息带 `agentId`（内置根 `root`）与 `sessionId`（任意字符串；第一次
+  `session_focus` 时服务端按需建出会话运行时）。握手后先发
+  `session_focus{agentId, sessionId, historyTail: 0}` 关注要用的会话（`historyTail: 0` = 完整同步）,
+  服务端回 `reply`（`data` 带 `workDir` / `title`）并推该会话的 `sync` 等状态
+- **响应不等于轮次完成**: `user_input` 的应答（`reply`，`data.status` = `started` / `queued` /
+  `steered` 等）只表示输入已受理, 轮次结束以 `turn_result` 为准 (`hasError` / `interrupted` /
   `errorMessage`); 进程退出码只表示"是否正常跑完", 不表示轮次结果
-- **一次性运行**: stdin EOF 后不再受理新输入, 但会等待进行中的轮次与排队输入跑完
-  (默认最多 300 秒) 再退出; 收到 `SIGINT`/`SIGTERM` 时同样收尾, 但等待时限很短
+- **一次性运行**: stdin EOF 后不再受理新输入, 但连接保留（进行中的轮次与排队输入的推送照常写出），
+  等它们跑完 (默认最多 300 秒) 再退出; 收到 `SIGINT`/`SIGTERM` 时同样收尾, 但等待时限很短
   (5 秒, 不等长轮次跑完)
-- 非法行不会中断会话: 本端回一条 `{"type":"error","code":4,...}` 后继续读下一行;
-  空行忽略
-- **支持携带多模态附件 (attachments)**: `user_input` 可携带附件列表 (每个附件包含 `kind`/`type`: image|audio|video, `name`/`display_name`, `mimeType`/`mime_type`, `size`/`size_bytes`, `dataUrl`/`data_url` 或 `path`/`path_or_url`)。服务端受理前校验: 超过大小限制 (图片 10MB, 音频 25MB, 视频 50MB) 以 `attachment_too_large` 拒绝, 单条消息超过 5 个附件以 `too_many_attachments` 拒绝 (同时回一条 `error` 消息, code = 4)
-- 连接阶段与 WS 一致: 未握手前只接受 `hello` (其余请求按 `invalid_state` 拒绝)
+- 非法行不会中断会话: 本端回一条 `{"type":"error","code":"bad_frame","message":...}`
+  后继续读下一行; 空行忽略
+- **支持携带多模态附件 (attachments)**: `user_input` 可携带附件列表 (每个附件包含 `type`:
+  image|audio|video, `display_name`, `mime_type`, `size_bytes`, `data_url` 或 `path_or_url`)。
+  服务端受理前校验: 超过大小限制 (图片 10MB, 音频 25MB, 视频 50MB) 以 `attachment_too_large`
+  拒绝, 单条消息超过 5 个附件以 `too_many_attachments` 拒绝（应答 `reply` 的 `ok=false`,
+  `data.status="rejected"`, `data.reason` 为上述原因）
+- 连接阶段与 WS 一致: 未握手前只接受 `hello`（其余带 `reqId` 的请求回 `reply`
+  `reason="invalid_state"`, 并推一条 `error{code:"not_handshaken"}`）
 
 最小示例:
 
 ```bash
 printf '%s\n' '{"type":"hello"}' \
-              '{"type":"user_input","text":"你好","requestId":1}' \
+              '{"type":"session_focus","agentId":"root","sessionId":"s1","historyTail":0,"reqId":1}' \
+              '{"type":"user_input","agentId":"root","sessionId":"s1","text":"你好","reqId":2}' \
   | agentxx jsonl --config agentxx-config.yaml \
-  | jq -c 'select(.type=="input_ack" or .type=="turn_result")'
+  | jq -c 'select(.type=="reply" or .type=="turn_result")'
 ```
 
 实现位置: 传输层 `agent/lib/{include/agentxx/agent/io,src/agent/io}/jsonl_io_transport.*`
@@ -1416,8 +1464,9 @@ agent.ioCtx->run();
 ├─────────────────────────────────────────────────────────────────┤
 │                        Agent 层                                 │
 │  ┌─────────────────────────────────────────────────────────┐    │
-│  │  AgentServer (WS 服务) / SessionServerAgentIO (会话驱动)    │    │
-│  │  SessionServerAgentIO: delta 缓冲/重连重放/grace period    │    │
+│  │  AgentServer (WS 服务) / HostEndpoint (host 级连接端点)    │    │
+│  │  HostEndpoint: 连接表/关注集合/路由 ─ AgentEndpoint (每根)  │    │
+│  │  SessionRuntime (每会话): 队列/delta 缓冲/重放/grace period │    │
 │  └──────────────────────┬──────────────────────────────────┘    │
 │                         │                                       │
 │  ┌──────────────────────▼──────────────────────────────────┐    │
@@ -1486,16 +1535,18 @@ agent.ioCtx->run();
 
 ```
 User Input → TUIClientAgentIO/StdIOClientAgentIO
-    → AgentIOBase.sendUserInput()
+    → AgentIOBase.sendUserInput() (WireUserInput 带 agentId + sessionId + reqId)
     → ChannelAgentIOTransport::send() (client 端, 零序列化)
     → ChannelAgentIOTransport::recv() (server 端)
-    → SessionServerAgentIO.onPeerMessage()
-    → SessionServerAgentIO.run() → BaseAgent.runTurnAsync()
+    → HostEndpoint::serveTransport → dispatchMessage (按地址路由)
+    → AgentEndpoint::routeSessionMessage → SessionRuntime::handleUserInput
+    → SessionRuntime::run() → BaseAgent.runTurnAsync(…, io = SessionIOAdapter)
         → GraphEngine (ReAct Loop)
             → ModelCallWrapNode → OpenAI/Anthropic Provider → LLM API
             → ToolcallWrapNode → Tools (filesystem/command/web/...)
         → Delta 事件流
-    → SessionServerAgentIO.sendToPeer() (新 delta 写入重放缓冲后转发)
+    → SessionIOAdapter::sendToPeer() → SessionRuntime::publishFromSession()
+        (新 delta 写入重放缓冲后交 HostEndpoint::publishSession 只发关注该会话的连接)
     → ChannelAgentIOTransport::send() (server 端)
     → ChannelAgentIOTransport::recv() (client 端)
     → TUIClientAgentIO/StdIOClientAgentIO.onPeerMessage() → onDelta() (protected 被动回调)
@@ -1509,11 +1560,10 @@ User Input → TUIClientAgentIO/StdIOClientAgentIO
     → AgentIOBase.sendUserInput()
     → WsAgentIOTransport::send() (client, JSON 序列化)
     → WebSocket 网络传输
-    → AgentServer.handleWs()
-    → WsAgentIOTransport::recv() (server, JSON 反序列化)
-    → SessionServerAgentIO.onPeerMessage()
-    → ... (同上)
-    → SessionServerAgentIO.sendToPeer() (新 delta 写入重放缓冲后转发)
+    → AgentServer.handleWs() → serveTransport (鉴权后交给 host 端点)
+    → HostEndpoint::serveTransport (WsAgentIOTransport, JSON 反序列化)
+    → dispatchMessage → AgentEndpoint → SessionRuntime (同上)
+    → HostEndpoint::publishSession (新 delta 写入重放缓冲后转发)
     → WsAgentIOTransport::send() (server, JSON 序列化)
     → WebSocket 网络传输
     → WsAgentIOTransport::recv() (client, JSON 反序列化)
@@ -1521,12 +1571,13 @@ User Input → TUIClientAgentIO/StdIOClientAgentIO
     → UI 渲染
 ```
 
-> 两种模式的结构完全一致 (client 端点 + server 端点 + transport), 仅 transport
-> 实现不同。**强制 transport**: 两端点之间通信必须经 transport, 不存在无 transport
-> 的直连模式; `runTurnAsync(io=nullptr)` 的 headless 场景除外 (无 io 即无事件输出)。
-> server 端点 (`SessionServerAgentIO`) 可以不接任何 client 端点单独构造后运行:
-> 此时没有事件输出, 输入经 `onPeerMessage` / `submitTurnInput` 送入, 客户端断开默认不停止会话
-> (可选开关见 `Config::stopWhenAllClientsDisconnected`)。
+> 两种模式的结构完全一致 (client 端点 + `HostEndpoint`/`AgentEndpoint`/`SessionRuntime` +
+> transport), 仅 transport 实现不同。**强制 transport**: 两端点之间通信必须经 transport,
+> 不存在无 transport 的直连模式; `runTurnAsync(io=nullptr)` 的 headless 场景除外 (无 io 即无
+> 事件输出)。`HostEndpoint` 可以一条客户端连接都没有 (本地运行壳不建客户端端点时经
+> `submitLocalMessage` 本地投递): 此时没有事件输出, 输入经会话运行时的 `submitTurnInput` /
+> 本地投递送入, 客户端断开默认不停止会话 (可选开关见
+> `EndpointConfig::stopWhenAllClientsDisconnected`)。
 
 ### 核心设计模式
 
@@ -1627,7 +1678,7 @@ catch `neograph::graph::CancelledException` → 完成必要收尾 → rethrow�
 
 #### 3. AgentIOBase 端点模型 + Transport 层
 
-Client 和 Server 都继承 `AgentIOBase`，通过 `AgentIOTransportBase` 传输层通信。
+Client 和 Server 两端点都继承 `AgentIOBase`，通过 `AgentIOTransportBase` 传输层通信。
 两端点之间为对称消息传递: **发送经 `sendToPeer()` (唯一出站口), 接收经
 `runTransportLoop()` → `onPeerMessage()` 分发到 protected 被动回调**。
 接口按角色标注: [双向] / [client] / [server]：
@@ -1636,14 +1687,17 @@ Client 和 Server 都继承 `AgentIOBase`，通过 `AgentIOTransportBase` 传输
 AgentIOBase (公共约定)
     ├── sendToPeer() [双向]        → 发送 WireMessage 到对端 (virtual, 唯一出站口;
     │                                 须已设置 transport, 否则记错误日志并丢弃)
-    ├── requestCancel() [client]   → 请求取消
-    ├── requestSelectModel() [client] → 切换模型
+    ├── nextReqId() [client]       → 分配请求序号 (请求带 reqId 且必有一条 reply)
+    ├── requestCancel() [client]   → 请求取消 (返回 reqId)
+    ├── requestSessionFocus() / requestSessionUnfocus() [client] → 关注 / 取消关注一个会话
+    ├── requestSelectModel() [client] → 请求切换会话模型
     ├── requestAppendComponentInfo() [client] → 拉取启动信息 (Plugin/MCP/Skill/Memory)
+    ├── requestViewMessagesPage() / requestSessionListPage() / requestRenameSession() [client]
     ├── sendUserInput() [client]   → 发送用户输入
-    ├── getInput() [双向]          → 提供用户输入 (server 侧被 BaseAgent 驱动循环拉取,
-    │                                 client 侧被本端输入循环调用)
-    ├── handleInterrupt() [双向]   → HIL 交互 (server 侧经会话总线被 BaseAgent 调用,
-    │                                 client 侧收到 WireInterruptRequest 后调用)
+    ├── getInput() [双向]          → 提供用户输入 (client 侧被本端输入循环调用;
+    │                                 会话运行时恒返回 nullopt, 输入由 host 端点路由进来)
+    ├── handleInterrupt() [双向]   → HIL 交互 (会话输出口经会话总线被 BaseAgent 调用,
+    │                                 client 侧收到 interrupt_request 后调用)
     ├── registerOnBus() [server]   → 与会话级 EventBus 绑定 (注册 interrupt/permission handler)
     ├── setTransport()/runTransportLoop() [双向] → transport 加载与接收循环
     └── (protected)
@@ -1653,39 +1707,44 @@ AgentIOBase (公共约定)
         ├── onTurnResult() [client] ← 轮次结束通知
         └── onContextStats() [client] ← 上下文统计更新
 
-AgentIOBase (客户端端点: TUIClientAgentIO / StdIOClientAgentIO)
+AgentIOBase (客户端端点: TUIClientAgentIO / StdIOClientAgentIO / EmbeddedClientAgentIO)
     ├── onDelta/onSync/onTurnResult/onContextStats (protected) ← 收对端事件 → 渲染
     ├── getInput()         → 从 stdin/FTXUI 读输入
     ├── handleInterrupt()  → 在消息列表内联渲染中断表单并等待提交/取消
     │                        (TUI: Role::Interrupt 消息 + InterruptView; CLI: 逐项问答)
-    └── onPeerMessage()    → 覆写: 额外处理 InterruptRequest/Log/ModelInfo 等
+    └── onPeerMessage()    → 覆写: 额外处理 interrupt_request / log / model_list /
+                              model_info / permission_state / session_title / async_works /
+                              reply / hello_ack 等
 
-AgentIOBase (服务端端点: SessionServerAgentIO)
-    ├── sendToPeer()       → 覆写: 新产出的 Delta (seq 单调守卫) 先写入重放缓冲再转发,
-    │                          重放 delta (seq <= 缓冲尾) 不重复入缓冲
-    │                          缓冲按条数上限裁剪 (deltaBufferCap=4096), 超限
-    │                          丢最旧 → 客户端按 seq 缺口回退完整 sync
-    │                          (deltasSince 返回空)
-    ├── onDelta/onSync     → protected 空实现 (server 不会从 client 收到, 满足纯虚约定)
-    ├── getInput()         → 恒返回 nullopt (输入由客户端经 onPeerMessage 送入队列)
-    ├── handleInterrupt()  → 发送 InterruptRequest，等待客户端响应 (超时/过期通知);
-    │                         没有客户端时等待到重连 / 超时 / 取消
-    ├── onPeerMessage()    → 覆写: 处理 Hello/UserInput/Cancel/SelectModel/InterruptResponse/
-    │                          GetModel/GetAppendComponentInfo/GetContext/ListSessions/
-    │                          SwitchSession/GetViewMessages/ClearMessageQueue/
-    │                          RemoveQueueItem/InterruptAndRunNext/ListDir/
-    │                          GetPermissionState/SetFullAuth/PluginDataUp 等
-    ├── run()              → 驱动循环: 取输入 → 执行轮次 → 推送结果;
-    │                          不要求先接入客户端 (单独构造后可直接运行)
-    ├── stop()             → 停止驱动循环 (关闭输入 channel/取消轮次/fail pending)
-    ├── onDisconnect()     → 移除断开客户端; 仅 Config::stopWhenAllClientsDisconnected
-    │                          打开且无存活客户端、轮次活动时启动 grace 定时器
-    ├── handleGetViewMessages() → 历史分页请求: 按绝对下标取段 [before-count, before)
-    │                              (经 Session::collectViewRange: 内存窗口没有时回库读页)
-    │                              回应 WireViewMessagesPage (append-only 下标恒定无竞态;
-    │                              页读不全/会话不匹配回空页, count=0 用默认页大小 100)
-    └── switchSession()    → 会话切换: 重绑定 sessionId, 清空 delta 缓冲, 重置 firstTurn_,
-                             回推新会话 Sync (按客户端声明的 historyTail 尾窗分页) + 模型信息 + 上下文统计
+SessionRuntime + SessionIOAdapter (会话运行时与交给 BaseAgent 的轮次输出口)
+    ├── SessionIOAdapter::sendToPeer() → SessionRuntime::publishFromSession():
+    │      新产出的 Delta (seq 单调守卫) 先写入重放缓冲再交 HostEndpoint::publishSession
+    │      (只发关注该会话的连接); 重放 delta (seq <= 缓冲尾) 不重复入缓冲;
+    │      缓冲按条数上限裁剪 (deltaBufferCap=4096), 超限丢最旧 → 客户端按 seq 缺口回退完整 sync
+    ├── onDelta/onSync (SessionIOAdapter) → protected 空实现 (server 不会从 client 收到)
+    ├── getInput() (SessionIOAdapter) → 恒返回 nullopt (输入由 HostEndpoint 路由进 SessionRuntime 队列)
+    ├── handleInterrupt() → 发 interrupt_request 给关注该会话的连接并等应答 (超时/过期通知);
+    │                        没有连接时等待到重连 / 超时 / 取消
+    ├── SessionRuntime::run() → 驱动循环: 取输入 → 执行轮次 → 推送结果
+    ├── SessionRuntime::stop() → 停止驱动循环 (关闭输入 channel/取消轮次/fail pending)
+    └── SessionRuntime::handleGetViewMessages() → 历史分页请求: 按绝对下标取段 [before-count, before)
+           (经 Session::collectViewRange: 内存窗口没有时回库读页), 回 reply.data =
+           {startIndex, totalCount, messages[]} (append-only 下标恒定无竞态; 页读不全 /
+           会话不匹配回空页, count=0 用默认页大小 100)
+
+HostEndpoint / AgentEndpoint (服务端连接与路由; 每个 AgentHost 一个端点)
+    ├── connections_ → 每连接状态: role (Ui / Control), capabilities, 关注集合
+    │                    SessionKey{agentId, sessionId} → FocusState{historyTail},
+    │                    广播订阅, host tool 注册
+    ├── agents_ → agentId → AgentEndpoint (sessions_ / agent 级处理 / 订阅)
+    ├── dispatchMessage(): hello / broadcast_watch / reply 在 host 级处理;
+    │      agent 级按 agentId 找 AgentEndpoint; 会话级按 (agentId, sessionId) 转 SessionRuntime
+    ├── 出站: publishSession (只发关注该会话的连接) / publishAgent / publishHost
+    ├── replyOk / replyFail → 统一 WireReply (按请求 reqId 只回发起连接)
+    ├── 根挂载/卸载 → 更新 agents_, 广播 agent_list, 清掉该根的全部关注项
+    └── AgentEndpoint::routeSessionMessage() → 按 sessionId 找到/建出 SessionRuntime 再转发;
+           handleListSessions / RenameSession / ModelAdd / ModelRemove / PermissionSet /
+           HostToolRegister / HostToolUnregister / GetAppendComponentInfo / PluginDataUp
 
 AgentIOTransportBase (传输层抽象)
     ├── connect(hello)     → 建立连接并发送握手
@@ -1695,9 +1754,9 @@ AgentIOTransportBase (传输层抽象)
     └── alive()            → 传输是否存活
 ```
 
-事件产出路径: `BaseAgent` 进程内直调其驱动的端点 (server 端点) ——
-增量事件经 `io->sendToPeer(Delta)` 推送 (server 端点缓冲并经 transport 转发
-client), 上下文统计经 `io->sendToPeer(WireContextStats)`; BaseAgent 不关心
+事件产出路径: `BaseAgent` 进程内直调其轮次输出口 (`SessionIOAdapter`) ——
+增量事件经 `io->sendToPeer(delta)` 推送 (会话运行时缓冲后经 host 端点转发
+关注该会话的 client), 上下文统计经 `io->sendToPeer(context_stats)`; BaseAgent 不关心
 transport 细节。`runTurnAsync(io=nullptr)` 为 headless 模式, 不产出事件。
 
 ##### EventBridge: GraphEvent → 会话增量 Delta + EventBus 适配层
@@ -1738,7 +1797,7 @@ neograph GraphEngine (run_stream_async)
                 │     └── ERROR          → publishError (总线, 不产 Delta,
                 │                         由 WireTurnResult 统一报告)
                 └── emitDelta: 分配会话级单调递增 seq (统一经
-                       Session::nextDeltaSeq, EventBridge 与 SessionServerAgentIO
+                       Session::nextDeltaSeq, EventBridge 与 SessionRuntime
                        的新产出 Delta 共用入口)
                                后经 io->sendToPeer 发送; io 为空 (headless) 时丢弃
 ```
@@ -1985,98 +2044,100 @@ LLM 请求路径上没有总时长上限, 只有三个期限 (都在 `utilxx::Re
   ├── writeLoop():    writeQueue (concurrent_channel, cap=4096) → ws send
   ├── readLoop():     ws recv → 反序列化 → recvQueue (concurrent_channel, cap=256)
   │                     → recv() 处理; 断线后进入自动重连循环:
-  │                       重连 → 重建 writeQueue → 发送 Hello(lastSeq, historyTail)
-  │                       → 服务端增量重放 (seq 不连续时回退完整 Sync)
+  │                       重连 → 重建 writeQueue → 重发 hello (只带鉴权与版本/能力;
+  │                       会话地址与同步参数在 session_focus 里, 由客户端端点收到
+  │                       hello_ack 后重发)
   ├── heartbeatLoop(): 每 heartbeatInterval 发送 Ping
   └── Delta 去重: 收到 delta 时更新 lastDeltaSeq_, 重放重复投递的
       seq <= last 直接丢弃, 避免 UI 重复渲染
-      收到 Sync 时按 SyncPayload.deltaSeq **覆盖**记录的序号 (快照已含
+      收到 sync 时按 sync.deltaSeq **覆盖**记录的序号 (快照已含
       seq <= deltaSeq 的全部增量): 服务端重启/会话重建后 seq 从 0 重新
       计数, 若保留旧序号 (如 100) 会把新增量全部判为重复而丢弃 ——
       表现为重连成功、历史快照也拿到了, 但界面再也不刷新
 ```
 
 - 写/读队列均为有界 concurrent_channel, `try_send` 失败即丢弃; 队列关闭使挂起的 async_receive 抛异常, 循环自然退出
-- HelloAck 在 connect() 握手阶段被处理, 不进入 runTransportLoop 的消息流
+- hello_ack 在 connect() 握手阶段被处理, 不进入 runTransportLoop 的消息流; 内部自动重连后的 hello_ack 会进入接收流, 客户端端点据此重新关注会话
 - 服务端模式 (AgentServer 注入已建立的 WsClient): 不发送 hello, 不重连,
-  握手由 AgentServer::serveTransport 完成
+  握手由 host 端点 (`HostEndpoint::serveTransport` 读到 hello) 完成
+
+握手与地址: `hello` / `hello_ack` 是连接级 (不带地址); 会话地址 `(agentId, sessionId)`
+由 `session_focus` 与各会话级消息携带。下面是一条连接上的典型顺序:
 
 ```
-Client                              Server
+Client                              Server (HostEndpoint / AgentEndpoint / SessionRuntime)
   │                                    │
-  │──── Hello (thread, token, seq,    │
-  │      historyTail, model) ────────→│
-  │                                    │ 验证 token
-  │                                    │ 查找/创建 SessionServerAgentIO
-  │←── HelloAck (ok, models, hash) ───│
+  │──── hello {token, protocolVersion, capabilities} ────────→│ 验证 token / 版本
+  │←── hello_ack {ok, protocolVersion, capabilities, deviceId, plugins, agents[]} ──│
   │                                    │
-  │──── UserInput (text) ────────────→│
+  │──── session_focus {agentId, sessionId, historyTail, lastSeq, afterViewSeq, language, reqId=1} →│
+  │←── reply {reqId=1, ok, data:{workDir, title}} ──│
+  │←── sync {fromIndex, totalMessages, deltaSeq, …} ─│ 完整/尾窗同步
+  │←── model_list / model_info / permission_state / context_stats / async_works / queue_update …
+  │                                    │
+  │──── user_input {agentId, sessionId, text, reqId=2} ──→│ SessionRuntime::handleUserInput
+  │←── reply {reqId=2, ok, data:{status:"started", delivery}} ──│ 受理应答 (不表示轮次结束)
   │                                    │ runTurnAsync()
-  │←── Delta (stream_begin, seq=1) ───│ 段开始 (角色 + 思考元数据 + id)
-  │←── Delta (text_token, seq=2) ─────│
-  │←── Delta (text_token, seq=3) ─────│
-  │←── Delta (insert_message, seq=4) ─│ 段定稿成行 (同一 id)
-  │←── Delta (insert_message, seq=5) ─│ 工具行 (未完成)
-  │←── Delta (update_message, seq=6) ─│ 工具结果写回 (整条)
-  │←── TurnResult ───────────────────│
+  │←── delta (stream_begin, seq=1) ────│ 段开始 (角色 + 思考元数据 + id)
+  │←── delta (text_token, seq=2) ──────│
+  │←── delta (text_token, seq=3) ──────│
+  │←── delta (insert_message, seq=4) ─│ 段定稿成行 (同一 id)
+  │←── delta (insert_message, seq=5) ─│ 工具行 (未完成)
+  │←── delta (update_message, seq=6) ─│ 工具结果写回 (整条)
+  │←── context_stats ─────────────────│ token 用量推送 (含流式期间窗口平均 tps)
+  │←── turn_result ───────────────────│ 轮次结束
   │                                    │
-  │  [连接断开]                         │ 启动 grace 定时器
+  │  [连接断开]                         │ 连接从连接表摘掉 (关注集合/广播订阅/host tool 随连接清理);
+  │                                    │ 全部界面连接都断开且开了 stopWhenAllClientsDisconnected 时启动 grace 定时器
   │                                    │
-  │──── Hello (seq=3, historyTail) ──→│ 增量重放 seq>3 的 delta
-  │←── HelloAck + Delta replay ───────│ seq 不连续时回退完整 Sync;
-  │                                    │ 客户端序号 > 服务端当前 seq
-  │                                    │ (进程重启) 同样回退完整 Sync,
-  │                                    │ 客户端按 Sync.deltaSeq 重置记录的序号
+  │──── hello ────────────────────────→│ 重新握手 (新连接, 尚无关注项)
+  │←── hello_ack ──────────────────────│
+  │──── session_focus {…, lastSeq=3, afterViewSeq, historyTail} ──→│ 重新关注
+  │←── reply + sync / delta 重放 ──────│ lastSeq 在缓冲里: 增量重放 seq>lastSeq 的 delta;
+  │                                    │ afterViewSeq 可补拉展示历史增量;
+  │                                    │ seq 不连续 / 缓冲里没有 / 服务端重启 (seq 从 0) 回退完整 sync;
+  │                                    │ 客户端按 sync.deltaSeq 重置记录的去重序号
   │                                    │
-  │──── Cancel ──────────────────────→│ 取消当前轮次
+  │──── cancel {…, reqId} ────────────→│ 取消当前轮次 → reply
+  │──── select_model {model, reqId} ──→│ 切换会话模型 → reply (data:{model}) + 推 model_info
   │                                    │
-  │──── SelectModel (model) ─────────→│ 切换会话模型
+  │←── model_list {models[], capabilities[]} ─│ 按根推送 (选模型/增删模型后重推; 首次关注该根时补)
+  │←── model_info {currentModel} ──────│ 按会话推送 (当前模型变更时)
+  │←── permission_state {fullAuth} ────│ 按根推送 (状态变更广播; 首次关注该根时补)
+  │──── permission_set {fullAuth, reqId} →│ 切换并广播新状态 → reply (data:{fullAuth})
   │                                    │
-  │──── GetModel ────────────────────→│ 查询当前模型信息
-  │←── ModelInfo ─────────────────────│
+  │──── get_append_component_info {agentId, reqId} →│ 查询 Plugin/MCP/Skill/Memory 组件加载信息
+  │←── reply {data:{notifications[]}} ─│
   │                                    │
-  │──── GetAppendComponentInfo ──────→│ 查询 Plugin/MCP/Skill/Memory 组件加载信息
-  │←── AppendComponentInfo ───────────│
-  │                                    │
-  │──── GetContext ──────────────────→│ 查询当前会话上下文 (llmMessagesJson)
-  │←── ContextMessages ───────────────│
+  │──── get_context {agentId, sessionId, tail?, reqId} →│ 查询当前会话上下文
+  │←── reply {data:{messages[]}} ──────│
   │                                    │
   │ (可选) 日志转发
-  │←── Log (level, message) ─────────│ 服务端日志实时推送
-  │                                    │
-  │ (可选) 上下文统计
-  │←── ContextStats ──────────────────│ token 用量推送 (含流式期间窗口平均 tps)
+  │←── log (level, message) ──────────│ 服务端日志实时推送
   │                                    │
   │ 无上行权限规则消息: "记住本次选择" 随    │
   │ 中断结果 values.remember 回传,         │
   │ 规则由服务端权限处理器注册              │
   │                                    │
   │ (可选) 会话选择弹窗 (TUI F3)
-  │──── ListSessions ─────────────────│ 列举持久化会话 (阻塞 I/O 交给线程池)
-  │←── SessionList ───────────────────│
-  │──── SwitchSession (sessionId) ───│ 切换会话绑定: 清空 delta 缓冲,
-  │                                   │ 回推新会话 Sync (尾窗分页) + 模型信息 + 上下文统计
-  │                                   │ (切换期间发给目标会话的请求先暂存, 提交绑定后按到达顺序处理)
+  │──── list_sessions {beforeMs, beforeId, limit, keyword, reqId} →│ 列举持久化会话 (阻塞 I/O 交给线程池)
+  │←── reply {data:{sessions[], totalCount, hasMore, totalBytes}} ─│
+  │──── session_unfocus{旧} + session_focus{新, historyTail, language} →│ 换关注对象 (不重连)
+  │←── reply {data:{workDir, title}} + sync / model_info / context_stats … │
   │                                    │
   │ (可选) 历史分页 (TUI 向上滚动到窗口顶部)
-  │──── GetViewMessages (before, n) ──│ 切片 [max(0,before-n), before) 回应
-  │←── ViewMessagesPage ──────────────│ (startIndex/totalCount/messages);
-  │                                   │ 客户端前插 + 滚动锚定, 视口内容稳定
+  │──── get_view_messages {beforeIndex, count, reqId} →│ 切片 [max(0,before-count), before)
+  │←── reply {data:{startIndex, totalCount, messages[]}} ─│ 客户端前插 + 滚动锚定, 视口内容稳定
   │                                    │
   │ (可选) 跨设备附件选择 (client 与 server 不同设备时, 文件选择弹窗多出"服务端"标签页)
-  │──── ListDir (path, 允许扩展名) ──→│ 服务端目录扫描 (线程池执行, UTF-8 路径);
-  │←── ListDirResult ─────────────────│ 只回目录与媒体文件, 条目带 supported (当前模型是否支持)
-  │                                   │ 选中服务端文件时附件只带 pathOrUrl (不含 base64),
-  │                                   │ 由服务端自行读取并编码 (不经客户端搬运)
-  │                                    │
-  │ (可选) 完全授权状态 (Info 侧边栏授权按钮)
-  │──── GetPermissionState ──────────→│ 查询当前状态 (握手 HelloAck 也带初值)
-  │←── PermissionState {fullAuth} ────│
-  │──── SetFullAuth {fullAuth} ──────→│ 切换并广播新状态 (其它接入端点随之更新)
+  │──── list_dir {path, allowedExtensions, reqId} →│ 服务端目录扫描 (线程池执行, UTF-8 路径);
+  │←── reply {data:{currentDir, parentDir, entries[]}} ─│ 只回目录与媒体文件, 条目带 supported
+  │                                    │ 选中服务端文件时附件只带 pathOrUrl (不含 base64),
+  │                                    │ 由服务端自行读取并编码 (不经客户端搬运)
   │                                    │
   │ (可选) 中断过期通知
-  │←── InterruptExpired ──────────────│ 中断超时/断线宽限期满(开关打开时)/会话取消时,
-  │                                   │ 客户端将对应中断消息标记为过期并结束等待
+  │←── interrupt_expired {agentId, sessionId, id} ─│ 中断超时/断线宽限期满(开关打开时)/会话取消时,
+  │                                    │ 客户端将对应中断消息标记为过期并结束等待
 ```
 
 ### 内存占用与分配器调整
@@ -2210,9 +2271,10 @@ agent/
 │   │   │   │                     #   含会话级占位符 ${work_dir}/${temp_dir}/${session_id})
 │   │   │   ├── training.h        # EvolutionTrainingAgent 进化训练 (变异/评估/优化/收敛检测)
 │   │   │   └── io/               # 远程通信
-│   │   │       ├── agent_server.h    # AgentServer (WS 服务, token 鉴权; serveTransport 供进程内复用)
-│   │   │       ├── session_server_agent_io.h # SessionServerAgentIO (会话驱动, delta 缓冲/重放, grace,
-│   │   │       │                          #   服务端消息队列, 插件事件转发 WirePluginData)
+│   │   │       ├── agent_server.h    # AgentServer (WS 服务, token 鉴权; serveTransport 交 host 端点)
+│   │   │       ├── host_endpoint.h   # HostEndpoint (连接表/关注集合/路由) + AgentEndpoint (每根) +
+│   │   │       │                     #   SessionRuntime (每会话: 队列/delta 缓冲/重放/grace/中断/压缩) +
+│   │   │       │                     #   SessionIOAdapter (交给 BaseAgent 的轮次 io 口)
 │   │   │       ├── wire_protocol.h   # Wire Protocol 消息类型与序列化
 │   │   │       ├── agent_io.h        # AgentIOBase 端点基类 (client/server 操作约定)
 │   │   │       ├── client_event_sink.h # 客户端事件接收器 (向 client 插件系统转发端点事件)
@@ -2421,7 +2483,7 @@ agent/
 │       │   ├── test_graph_data.h              # graphData <-> Json/state 通道序列化测试 (中断 checkpoint 丢值回归)
 │       │   ├── test_memgrowth.h               # 多轮内存增长测试 (泄漏检测)
 │       │   ├── test_session_persistence.h     # 会话 SQLite 持久化测试 (消息/上下文/share store 写入数据库与重启恢复)
-│       │   ├── test_remote_agent.h            # 远程 Agent (WS 传输 / SessionServerAgentIO) 测试
+│       │   ├── test_remote_agent.h            # 远程 Agent (WS 传输 / host 端点) 测试
 │       │   ├── test_mcp.h                     # MCP 协议测试 (多版本/HTTP/stdio)
 │       │   ├── test_a2a.h                     # A2A 协议测试
 │       │   ├── test_acp.h                     # ACP 协议测试
@@ -2615,11 +2677,14 @@ CodeAgent (继承 BaseAgent)
   └── 中间件: SubagentManager → Summarization → Permission → Skill → MemoryFile → LogPrint
       (planning/worktree 为插件+工具形态, 非中间件)
 
-SessionServerAgentIO (远程会话驱动 / 可单独运行)
-  ├── AgentIOBase (服务端端点)
-  ├── BaseAgent.runTurnAsync()
-  ├── deltaBuf (断线缓冲) + grace timer (默认断线不启动)
-  └── AgentIOTransportBase (从 AgentServer 传入; 可没有)
+HostEndpoint (每个 AgentHost 一个; host io 线程单线程无锁)
+  ├── connections_ (transport → 角色 / 能力 / 关注集合 / 广播订阅 / host tool)
+  ├── agents_ → AgentEndpoint (每根: sessions_ / agent 级处理 / 订阅)
+  │     └── SessionRuntime (每会话, 按需创建; BaseAgent.runTurnAsync 经 SessionIOAdapter)
+  │           ├── deltaBuffer_ (断线缓冲, 按条数上限) + grace timer (默认断线不启动)
+  │           └── 队列 / 输入记录 / 中断等待 / 压缩 / 展示历史同步 / 后台任务快照
+  ├── AgentServer → serveTransport (WS 连接或进程内 channel)
+  └── ControlPlane → ControlClientAgentIO (角色 Control 的连接)
 
 Client (agentxx)
   ├── TUIClientAgentIO / StdIOClientAgentIO → AgentIOBase
@@ -2652,7 +2717,7 @@ EventBus (事件总线)
 ### Delta (流式增量事件, 统一 seq)
 - Type: 消息级 6 个 stream_begin / text_token / thinking_token / insert_message / update_message / stream_end;
   界面状态类 6 个 turn_start / turn_end / node_start / node_end / message_tip / gen_status
-- 字段: seq (会话级单调递增, EventBridge 与 SessionServerAgentIO 共用 `Session::nextDeltaSeq` 分配),
+- 字段: seq (会话级单调递增, EventBridge 与 SessionRuntime 共用 `Session::nextDeltaSeq` 分配),
   msgId (消息级 op 一律按 id 寻址), text (流式段追加的文本 / 提示正文), message (insert/update 时
   携带完整 ViewMessage), streamRole + think (stream_begin 时: 段角色与思考元数据),
   nodeName/startTimeMs/durationMs (节点与轮次计时), tps (turn_end 轮级平均速度),
@@ -2690,33 +2755,35 @@ EventBus (事件总线)
 - **不可见的行** (只有空白/零宽占位符) 在 agent 定稿处与客户端副本两处都过滤
 - **内存只常驻尾部窗口**: 会话库里的展示历史是完整的 append-only 表, 会话对象只留最近
   `session.view_window_messages` 条 (默认 400, 0 = 全部常驻) 供写入/写回/增量补拉使用;
-  这个窗口与"同步给客户端的尾窗"是两个独立的量 (后者由 Hello 的 `historyTail` 决定)
+  这个窗口与"同步给客户端的尾窗"是两个独立的量 (后者由 `session_focus` 的 `historyTail` 决定)
   - 绝对下标 = `seq - 1`, 与库主键一一对应; 窗口记 `viewWindowBase()` 与总条数
     `viewMessageCount()`, "窗口内第 i 条"的绝对下标恒为 `base + i`
   - 超过上限时成批删掉头部 (每次至少 cap/4), **只释放内存, 库里一行不删**;
     淘汰后写回 (`updateViewMessage`) 命中不到行时只写库
   - 没有会话库时不淘汰 (内存是唯一副本, 淘汰等于永久丢历史)
-- 旧版本兼容: 不做 —— wire 协议 `kVersion`/`kMinVersion` 同抬到 5 (Hello 的 `historyTail`
-  取代链式哈希做尾窗声明), FFI API 抬到 4 (提交 + 应答; 导出面 15 个符号, 业务能力全在
-  `agentxx_ffi_call` 的 op 里, 见 [ffi.md](ffi.md))
+- 旧版本兼容: 不做 —— wire 协议 `kVersion`/`kMinVersion` 同抬到 6 (连接上移 host 级、
+  地址带 `agentId`、应答统一为 `reply`、`historyTail` 由 `session_focus` 声明),
+  FFI API 当前为 7 (提交 + 应答; 导出面 33 个符号, 业务能力走具名导出函数与同名 op,
+  见 [ffi.md](ffi.md))
 
 ### SyncPayload / MessageQueueItem
-- SyncPayload {fromIndex (窗口首条绝对下标), messages[], streaming (直播槽, 可选), totalMessages, deltaSeq, messageQueue[], lastViewSeq, incremental, sessionId (本快照所属会话; 客户端据此跟随服务端切换的会话, 空 = 旧对端未提供)}
+- SyncPayload {fromIndex (窗口首条绝对下标), messages[], streaming (直播槽, 可选), totalMessages, deltaSeq, messageQueue[], queueState, lastViewSeq, incremental, agentId, sessionId}
   - 完整同步: fromIndex=0, totalMessages==messages.size()
-  - 尾窗同步: fromIndex=窗口起始下标 (>0 表示上方还有更早消息), totalMessages=会话总消息数, 客户端按 WireGetViewMessages 分页拉取
+  - 尾窗同步: fromIndex=窗口起始下标 (>0 表示上方还有更早消息), totalMessages=会话总消息数, 客户端按 `get_view_messages` 分页拉取
   - deltaSeq: 快照序号 (= Session::deltaSeq, 即快照已包含 seq <= deltaSeq 的全部增量);
     客户端据此**覆盖**去重序号 —— 服务端进程重启/会话重建后 seq 从 0 重新计数,
     客户端若保留旧序号 (如 100) 会把之后 seq=1,2,... 的增量全部判为重复丢弃
     (表现为重连成功但界面永不刷新); 0 表示未提供 (客户端按 0 处理, 放行后续增量)
+  - agentId / sessionId: 本份快照的会话地址 (一条连接可同时关注多个会话, 客户端据此分流)
 - MessageQueueItem {id, text, model (待应用模型, 空=默认), createdAtMs}
-- Hello 的 `historyTail`: 客户端声明"恢复会话时要多少条尾窗" (0 = 完整同步, -1 = 未声明,
-  由服务端 `initialSyncTailCount` 决定)。协议 v5 之前这里放的是链式哈希, 已删除 ——
-  一致性由"绝对下标 = `seq - 1`"天然保证
+- `session_focus.historyTail`: 客户端声明"恢复会话时要多少条尾窗" (0 = 完整同步, -1 = 未声明,
+  由服务端 `initialSyncTailCount` 决定; 协议 v5 之前这里放的是链式哈希, 已删除 ——
+  一致性由"绝对下标 = `seq - 1`"天然保证)
 
 ### Wire 协议分页语义
-- ListSessions: keyset 游标 {beforeMs, beforeId, limit} 按 lastActiveMs 降序分页; 服务端回 WireSessionList {sessions[], totalCount, hasMore}
-- GetViewMessages: {beforeIndex, count} 请求 [max(0,before-count), before) 区间; 服务端回 WireViewMessagesPage {startIndex, totalCount, messages[]} (append-only 下标恒定, 无竞态)
-- GetContext 等同步查询: 阻塞等待服务端响应 (最长 10s, 同一句柄同一时刻仅允许一个未完成的请求)
+- `list_sessions`: keyset 游标 {beforeMs, beforeId, limit, keyword?} 按 lastActiveMs 降序分页; 服务端回 `reply.data = {sessions[], totalCount, hasMore, totalBytes}`
+- `get_view_messages`: {beforeIndex, count} 请求 [max(0,before-count), before) 区间; 服务端回 `reply.data = {startIndex, totalCount, messages[]}` (append-only 下标恒定, 无竞态)
+- `get_context` 等同步查询: 阻塞等待服务端 `reply` (最长 10s, 同一句柄同一时刻仅允许一个未完成的请求)
 
 ---
 
@@ -2724,7 +2791,7 @@ EventBus (事件总线)
 
 - COM 风格接口表查询: 核心 vtable 冻结 (alloc/free + query_interface; 原先放 strdup 的位置已移出 vtable, 改为基于 alloc 的头文件内联 `pluginxx_strdup`), 能力按 IID 字符串查询独立接口表 (每张表四件套: IID + `struct_size` + `version`/`_VERSION` + `_MIN_VERSION` + `_BASELINE_SIZE`; 判定 = `version >= MIN_VERSION` 且 `struct_size >= BASELINE_SIZE`); 插件级要求 `api_version >= PLUGINXX_MIN_API_VERSION`
 - Agent 侧 19 张接口表: 9 张通用表 (`agentxx.*`: log / json / config / plugins / broadcasts / capabilities / scheduler / tasks / cancel, 另有不计入的 `agentxx_plugin_net`) + 10 张业务表 (`agentxx.agent.*`: tools / control / permission / session / model / prompt / resources / graph / mount / runtime); 会话消息 (展示历史与 LLM 上下文各五个成员) 在 `session` 表里, 原来的 `context` 表已并入并删除; 命令表 (`control`) 让插件注册与调用控制面命令
-- Client 侧 16 张接口表: 10 张通用表 (与 agent 侧同一套: log / json / config / plugins / broadcasts / capabilities / scheduler / tasks / cancel / net) + 6 张自有表 (`agentxx.client.*`: ui / session / wire / self / timer / keybind; 详见 client_plugin_api.h)。客户端事件走广播频道, 不再有 `events` / `json` / `log` 三张表
+- Client 侧 17 张接口表: 9 张通用表 (与 agent 侧同一套: log / json / config / plugins / broadcasts / capabilities / scheduler / tasks / cancel) + 1 张网络表 `agentxx_plugin_net` (两侧都提供) + 7 张业务表 (共享的声明式界面表 `agentxx.ui` 加 `agentxx.client.*` 六张: ui / session / wire / self / timer / keybind; 详见 client_plugin_api.h)。客户端事件走广播频道, 不再有 `events` / `json` / `log` 三张表
 - 附加成员与结构体规则: 表成员只能追加在表尾 (基线不变 + `ifaceHas` 判定), 重排/改签名/删成员要换 IID; 跨边界结构体 (spec/input) 统一带 `struct_size` (填充方填长度, 读取方 `specSizeOk`/`specHas` 判定) —— 见 plugins.md §17
 - 现代 SDK (plugin_kit.h): 
   - `AGENTXX_AGENT_PLUGIN_EXPORT` / `AGENTXX_CLIENT_PLUGIN_EXPORT` 声明式导出宏, 自动包裹 C ABI 异常守卫与实例上下文生命周期

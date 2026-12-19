@@ -403,13 +403,15 @@ Info tab 内容区 (`renderInfoSidebar()`, 见
 
 - 标题来自会话库的 `meta.title`: 首条用户消息的单行预览 (自动标题) 或用户改名
   (`sessionTitlePreview` 是两处共用的截断规则)。
-- 下发通道与 Context 段相同 (`WireContextStats.sessionTitle`, 空串时不发):
-  会话加载时从库里恢复进 `ContextStats::title` (`LoadedSession::title`), 自动标题在
-  首条用户消息写入磁盘时同步 (`onAppendViewMessage` 回调), 用户改名在
-  `handleRenameSession` 里写入并补发一次统计。
-- 客户端 `onContextStats` **只接受非空标题** —— 流式期间每秒一次的 tps 推送、
-  老服务端都不带这个字段, 不能把已显示的标题抹掉; 切换会话时先清空, 避免
-  短暂显示上一个会话的标题。
+- 下发通道:
+  - 关注会话的应答 `reply` 带 `data.title` (`session_focus` 的应答, 客户端在 `onReply` 里写入);
+  - 之后标题变化走 `session_title` 推送 (按会话, 只发关注该会话的连接; 改名与自动标题
+    都会推, 空串不发);
+  - 会话加载时从库里恢复进 `ContextStats::title` (`LoadedSession::title`), 自动标题在
+    首条用户消息写入磁盘时同步 (`onAppendViewMessage` 回调), 用户改名在
+    `handleRenameSession` 里写入并推 `session_title`。
+- 客户端 `onSessionTitle` **只接受非空标题**; 切换会话时先清空, 避免短暂显示上一个
+  会话的标题。
 - 尚未有标题 (全新会话还没发过消息 / 服务端未提供) 时显示 `( 未命名 )`
   (`info.sessionUntitled`), 不留空白首行。
 
@@ -451,7 +453,7 @@ Context
   `sessionPromptTokens`/`sessionCompletionTokens`/`sessionTotalTokens`/
   `sessionCachedPromptTokens` + `sessionUsageKnown`。推送时机与上下文占用相同:
   模型节点结束 (`EventBridge::handleNodeEnd`)、流式期间的 tps 定时推送、
-  握手/切换会话 (`SessionServerAgentIO::sendContextStats`)、压缩完成。
+  关注会话时 (`SessionRuntime::sendFocusState` 推一次)、压缩完成。
 - agent 侧的累计值由 `Session::contextStats->usage` (`SessionUsageTotals`) 持有,
   与用量记录 (`SessionStore` 的 `usage` 表) 在**同一处结算** (见
   [modelcall.cpp](/agent/lib/src/nodes/modelcall.cpp) 的 `recordUsage`), 因此界面数字与
@@ -478,10 +480,9 @@ Context
 |- x async-3 worker 00:02
 ```
 
-- 数据通道 `WireContextStats.asyncWorks` (追加字段, 不改消息类型; 老服务端不带时为空数组,
-  界面显示 `( 无 )`): 最多 10 条, 服务端所有统计推送点都经
-  `io::makeWireContextStats` 生成 (置 `asyncWorks`, 取 `AgentHost` 任务表里"本会话创建的"
-  条目); 挑选顺序为 **运行 → 排队 → 完成** (完成按结束时间倒序), 已完成的 linger 条目
+- 数据通道 `async_works` (独立消息, 按会话推; 字段 `items[]`): 最多 10 条, 服务端取
+  `AgentHost` 任务表里"本会话创建的"条目 (`SessionRuntime::asyncWorksSnapshot()`);
+  挑选顺序为 **运行 → 排队 → 完成** (完成按结束时间倒序), 已完成的 linger 条目
   不会把运行中的挤掉;
 - 条目字段 `{id, kind, name, state, elapsedMs, queueAhead}`: `state` 为
   `queued` / `running` / `done` / `failed` / `canceled`; 状态由**分组**表达, 条目前不带
@@ -519,9 +520,9 @@ Info tab 底部三行: 工作目录行、`Agentxx <版本> · 连接方式` 行,
   - 非完全授权: `[ 询问授权 ]` (`info.authAsk`) —— 点击切换为完全授权;
   - 完全授权: `[ 完全授权 ]` (`info.authFull`) —— 点击恢复询问。
 - 状态本身属于 **agent 侧**权限中间件 (`PermissionMiddlewareHandle::isFullAuthorized`),
-  客户端只持有镜像: 握手 (`WireHelloAck`) 与握手后主动查询 (`WireGetPermissionState`)
-  取初值, 服务端状态变更经 `WirePermissionState` 广播 (含用户在权限询问卡片勾选
-  "完全授权所有权限"), 点击切换经 `WireSetFullAuth` 请求 (本地先乐观更新, 服务端
+  客户端只持有镜像: 首次关注该根时服务端随状态推 `permission_state` (`{agentId, fullAuth}`)
+  取初值, 之后状态变更经 `permission_state` 广播 (含用户在权限询问卡片勾选
+  "完全授权所有权限"), 点击切换经 `permission_set` 请求 (本地先乐观更新, 服务端
   广播回来校准)。
 - 按钮的可点区域登记到 shell 级命中表 (`shellHits_`), 点击经 `handleShellHit` →
   `toggleFullAuth()` 处理; 未渲染该行 (Info tab 未激活) 时不会占用点击区域 (见 §2.3)。
@@ -590,8 +591,9 @@ Info tab 底部三行: 工作目录行、`Agentxx <版本> · 连接方式` 行,
   选中的文件由客户端读取、按大小预检并 Base64 编码为 Data URL 挂到附件托盘。
 - **跨设备** (远程模式且 `ctx_.isServerDifferentDevice()` 为真): 顶部多出「本地 / 服务端」
   两个标签页 (Tab 键或点击切换), 两个标签页各自持有目录、选中项、加载中与错误状态;
-  服务端页经 `ctx_.requestServerListDir` 请求列举 (WireListDir → 服务端线程池扫描目录 →
-  WireListDirResult), 初始目录为服务端会话工作目录 (由 HelloAck 携带)。选中服务端文件时
+  服务端页经 `ctx_.requestServerListDir` 请求列举 (`list_dir` → 服务端线程池扫描目录 →
+  `reply.data = {currentDir, parentDir, entries[]}`), 初始目录为服务端会话工作目录
+  (由 `session_focus` 应答的 `data.workDir` 给出)。选中服务端文件时
   只构造 `pathOrUrl` 附件 (`dataUrl` 留空), 由服务端自行读取并编码, 大文件不经客户端中转。
 - 命中登记仍走 `UiHitMap`: 标签页按钮只在跨设备时渲染并登记 (同设备下不会被误点);
   条目命中 id 带标签页归属 (`item/local/<i>` / `item/server/<i>`), 两个标签页的同名条目
@@ -627,7 +629,8 @@ Info tab 底部三行: 工作目录行、`Agentxx <版本> · 连接方式` 行,
 
 ### 2.12 添加模型配置 (选择模型弹窗 → 表单 → 线消息 → 服务端写入磁盘)
 
-模型列表来自服务端 (`WireModelInfo`), 模型本身是服务端配置 (`model.list`), 因此
+模型列表来自服务端 (`model_list` 推送, 含各模型能力), 会话当前模型来自 `model_info` 推送,
+模型本身是服务端配置 (`model.list`), 因此
 "添加模型" 由 **界面收集输入 + 服务端写入磁盘并注册** 两段组成, 界面侧不写任何配置文件。
 
 - 入口: **选择模型弹窗 (F2 / 状态栏模型名) 顶部固定条目「+ 添加模型配置」**
@@ -652,8 +655,8 @@ Info tab 底部三行: 工作目录行、`Agentxx <版本> · 连接方式` 行,
     `ModelConfigOverlay::configOfValues` 完成, 失败时把错误文本显示在表单底部并保持打开;
   - 取值 → `agentxx::agent::ModelConfig` 由 `configOfValues` 负责 (空 API Key 统一为
     `EMPTY`, `ssl_verify` 三态映射为 `std::nullopt`/`true`/`false`)。
-- 提交路径: `WireAddModel` (客户端 → 服务端, 见 wire_protocol.h) →
-  `SessionServerAgentIO::handleAddModel`:
+- 提交路径: `model_add` (客户端 → 服务端, `WireModelAdd`, 见 wire_protocol.h) →
+  `AgentEndpoint::handleModelAdd`:
   1. 校验 (`agentxx::agent::validateNewModelConfig`, 与客户端同一份规则 → 重名/类型/
      地址/数值范围);
   2. 写入 `{data_dir}/agentxx-config.yaml` 的 `model.list`
@@ -662,7 +665,8 @@ Info tab 底部三行: 工作目录行、`Agentxx <版本> · 连接方式` 行,
   3. 注册到 `ModelProviderRegistry` 与 `AgentConfig::availableModels`
      (立即出现在模型列表里, 可切换; 无需重启);
   4. 先把配置写入磁盘再注册: 写盘失败则不注册, 避免"本次能用、重启后消失"的半生效状态;
-  5. 应答 `WireAddModelResult` (失败带原因文本) + 回推 `WireModelInfo` 刷新列表。
+  5. 应答 `reply`（成功 `data = {name}`, 失败带 `reason`/`error`）+ 按根重推 `model_list`
+     刷新列表（当前模型变化时另推 `model_info`）。
 - 保存成功即生效: 应答成功时客户端 `setPendingModel`(状态栏显示新模型, 下一条消息携带);
   重新打开的列表会选中它 (应答先到时按 `cachedModelName`, 后到时按
   `ModelSelectorOverlay::selectModelAfterLoad`)。失败时 toast 显示服务端原因,

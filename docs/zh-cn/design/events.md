@@ -79,8 +79,8 @@ SessionInputSink（当前驱动这个会话的端点实现）
   "会话现在忙不忙"的地方，投递决策只在它这一处（规则见第 4 节）。
 
 `SessionInputSink` 保证 **一个会话同一时刻只有一个驱动者**：目标回调不自己
-`co_spawn` 一轮 `runTurnAsync`（那样会和端点的驱动循环同时改同一个 `Session`），
-而是把输入交回给驱动者排队。当前实现是服务端会话端点 `SessionServerAgentIO`，
+`co_spawn` 一轮 `runTurnAsync`（那样会和会话运行时的驱动循环同时改同一个 `Session`），
+而是把输入交回给驱动者排队。当前实现是会话运行时 `SessionRuntime`（`host_endpoint.h`），
 它把弱引用登记在 `Session::inputSink` 上，停止时清空。
 
 ## 3. 状态机
@@ -154,9 +154,10 @@ stateDiagram-v2
   只在有驱动端时提升 —— 否则没人接，留在原处；
 - **没有客户端时也跑完会话 (`event.allow_headless_turn`, 默认关闭)**: 只看有没有驱动端 ——
   没有任何驱动端时由 agent 自己起一轮 (嵌入方自己调 `runTurnAsync` 的场景)。客户端的
-  断开默认不停止会话 (`SessionServerAgentIO::Config::stopWhenAllClientsDisconnected`
-  默认关闭); 该开关打开后, 本项为 true 时端点也不在宽限期满后取消正在跑的轮次 (见
-  [session_server_agent_io.h])。默认关闭, 避免没人看结果时白烧额度。
+  断开默认不停止会话 (`EndpointConfig::stopWhenAllClientsDisconnected` 默认关闭,
+  由 `AgentServer::Config` / `AgentSessionRuntime::Config` 传入); 该开关打开后, 本项为 true
+  时端点也不在宽限期满后取消正在跑的轮次 (见 [host_endpoint.h])。默认关闭, 避免没人看结果时
+  白烧额度。
 - **`inject` 的来源标记**：注入内容只在本请求可见、不进权威上下文，所以其他非 `user` 来源的
   注入消息正文前会加一层 `[<来源>]` 前缀（让模型知道这段一次性内容的来历）；事件投递的
   正文首行已经是 `[Event] <名字>` + `[Info]`，自带来源，**不再额外加前缀**
