@@ -11,10 +11,11 @@
 
 ## 状态
 
-- 方案分析 v4 完成（2026-12-17）：已定 AgentHost 级连接（§3）、协议整体重设计（§4）、控制面上移 host（§5）。
-- 实施进行中（分支 `wip/agent-level-connection`）：协议 v6、会话运行时拆分、host 端点与 agent 分组
-  （服务端）已写完；**整树尚未编译通过** —— 客户端（TUI / FFI / 控制面 / 插件通道 / jsonl）与测试还没改。
-  详细进度、改动文件与接续步骤见 [work.md](work.md)。
+- 已完成（2026-12-19，分支 `wip/agent-level-connection`）：协议 v6、会话运行时拆分、host 端点与
+  agent 分组、客户端（TUI / stdio / FFI / 控制面 / 插件通道 / jsonl）、控制面上移 host、测试与基准迁移、
+  schema 与字段文档重新生成、中英文设计文档同步。
+- 编译通过（`--quick lib` / `test` / `client` / `all`，基准单独编过），全量测试通过；遗留
+  `HostEndpoint` ↔ `AgentHost` 引用环泄漏未修。实施记录、验证结果与遗留见 [work.md](work.md)。
 
 ## 范围
 
@@ -48,6 +49,20 @@
 
 ## 结论
 
-- 方案分析 v4 完成；实施进行中：协议 v6、会话运行时（`SessionRuntime` + `SessionIOAdapter`）、
-  host 端点（`HostEndpoint` + `AgentEndpoint`）、`AgentHost` / `AgentServer` / `AgentSessionRuntime` 已改完；
-  客户端、控制面上移与测试待做。完整设计见 plan.md，实施记录与接续步骤见 work.md。
+- 按 plan v4 全部实施完成：
+  - 连接上移 host：`AgentHost` 持有 `HostEndpoint`，每个根一个 `AgentEndpoint`，每个会话一个
+    `SessionRuntime` + `SessionIOAdapter`；连接可跨根同时关注多个会话，地址 `(agentId, sessionId)`；
+    删掉 `SessionServerAgentIO` 与 `AgentServer::controllers_`。
+  - 协议 v6：`WireReply` 统一应答（`reqId`、`ok`、`reason`、`error`、`data`），推送独立；
+    `session_focus` / `session_unfocus`、`model_list` / `model_info` / `permission_state` /
+    `session_title` / `async_works` 等消息分工明确；`WireProtocol::kVersion = kMinVersion = 6`；
+    schema 与字段文档由生成器重新产出。
+  - 控制面上移 host：`ControlPlane::create(host, cfg)`、一条控制连接、`CommandCall.agentId`、
+    `agent.list`、删除 `ui.switch`。
+  - 客户端与运行形态：TUI / stdio / jsonl / FFI / 插件通道都改走 host 端点与 v6；断线重连后用
+    `lastDeltaSeq` / `lastViewSeq` 重新 `session_focus`；自动标题变化推 `session_title`。
+  - 测试夹具走 `EndpointFixture`（`HostEndpoint` 多连接）与 `AgentSessionRuntime`；全量测试通过；
+    基准迁移到 `AgentSessionRuntime`（编过，未跑）。
+- 遗留：`HostEndpoint::host_` 与 `AgentHost::endpoint_` 互相用 `shared_ptr` 持有形成引用环，
+  host 销毁后两者不析构（每 host 一份，进程退出前不释放）；修法需一侧改弱引用，留作后续。
+- 完整设计见 [plan.md](plan.md)，实施过程、测试结果与遗留见 [work.md](work.md)。

@@ -2,11 +2,11 @@
 
 方案见 [plan.md](plan.md)（v4，2026-12-17）。按 plan §6 的 6 步实施。
 
-> **当前状态：库（libagentxx）与客户端（agentxx_client）已编译通过（`--quick lib` / `--quick client` 退出码 0）。**
+> **当前状态（2026-12-19）：全部完成。**
 > 已完成：协议 v6、服务端端点、`AgentHost`/`AgentServer`/`AgentSessionRuntime`、控制面上移 host、
-> FFI、客户端（TUI / stdio / jsonl / 插件通道 / 模式入口）。
-> 未完成：测试夹具（仍用 `SessionServerAgentIO`）、schema 与字段文档重新生成、设计文档。
-> 已完成的部分在分支 `wip/agent-level-connection` 上，主分支不受影响。
+> FFI、客户端（TUI / stdio / jsonl / 插件通道 / 模式入口）、测试与基准迁移、schema 与字段文档、
+> 中英文设计文档。分支 `wip/agent-level-connection`，主分支不受影响。
+> 遗留：`HostEndpoint` ↔ `AgentHost` 引用环泄漏未修（见文末「遗留事项」）。
 
 ## 进度总览
 
@@ -17,7 +17,7 @@
 | 3 | host 端点：`HostEndpoint` + `AgentEndpoint`、关注集合、路由 | **已完成**（`host_endpoint.{h,cpp}`、`session_endpoint.cpp`）；`AgentHost` / `AgentServer` / `AgentSessionRuntime` 已改接；旧 `session_server_agent_io.{h,cpp}` 已删除 |
 | 4 | 客户端与运行形态：TUI、FFI、控制面、插件通道、jsonl | **已完成**（`agent/lib` 与 `agent/client` 均编译通过） |
 | 5 | 控制面上移 host | **已完成**（`ControlPlane::create(host, cfg)`、一条控制连接、`CommandCall.agentId`、`agent.list`） |
-| 6 | 清理与验证：测试、文档、生成物 | **未开始** |
+| 6 | 清理与验证：测试、文档、生成物 | **已完成**（全量测试通过，中英文文档同步，schema 与字段文档已重新生成） |
 
 ## 已完成的内容（文件一级）
 
@@ -203,3 +203,67 @@ schema 与字段文档 -> 全量测试 -> 文档同步。
 - 已通过: `event_delivery`、`session_runtime`、`session_admin`、`cancel`。
 - 仍失败: `input_delivery` (5 项, 收件箱恢复相关; 另: 模块跑完后进程退出时卡住)、
   `remote_agent` (30 项: 消息队列调度、会话视图分页、一对多广播、AgentServer 多连接)。
+
+## 测试与收尾（第三轮，2026-12-19）
+
+第二轮剩下的失败项全部清掉：会话调度（空闲时用户新输入解除暂停、宽限期满结束挂起询问、增量补拉前刷写
+展示历史）、端点行为（客户端历史已是最新时回空增量、输入结束后保留连接、拒绝握手先回应答、JSONL 输入结束后保留连接、未握手连接不收推送）、FFI（调用请求号与连接共用、补齐 `model.list` 能力、`call_not_found`）、
+端点夹具（补 io_context 重启与等待让出、关闭时推进 io_context）。相关提交：
+
+- `3c8fcf2c 协议: agent-io 控制协议 v6 与服务端 host 端点改写（未编译通过）`
+- `00d4fee2 协议: 控制面上移 host、FFI 与客户端端点改 v6（库编译通过）`
+- `2806ecdc 客户端: TUI/stdio/jsonl 改走 host 端点与协议 v6（库与客户端编译通过）`
+- `aaa8815b 测试: 会话端点测试改走 host 端点与协议 v6`
+- 后续行为修复：`3b648f74`、`bf91d01e`、`1429347d`、`93dd0c6a`、`34945429`、`d3e73274`、`bd2b40f7`
+- 测试夹具与字段：`8d5d6230`、`4cf796a3`、`cfc05e60`、`80fc2bf3`、`d67c31f6`
+- 生成物：`03748f80 协议: 按 v6 重新生成 wire-schema 与字段文档`
+- 收尾：`638c67c7 会话: 运行壳按根 id 寻址, 关闭只停本壳会话`（`AgentSessionRuntime::Config::agentId`，
+  插件通道挂的根按 `root.rootId` 传；`HostEndpoint::shutdownSession` 只停本壳会话；
+  `hasRunningSessions` 给收尾等待用）、`4be40b58 测试: 夹具销毁时停掉会话运行时并等驱动循环退出`、
+  `4675b1ae 存储: 打开 sqlite 库先设 busy_timeout, 避免并发打开报锁`
+
+### 收尾修复（上一轮未提交，本轮已提交）
+
+- **重连后重新关注会话**：
+  - `AgentIOTransportBase` 新增 `lastDeltaSeq()` / `lastViewSeq()`（默认 0：进程内 / JSONL 不重连）；
+    `WsAgentIOTransport` 覆写，读自己记录的原子计数。
+  - `TUIClientAgentIO::onHelloAck` 与 `StdIOClientAgentIO::onPeerMessage`：第一次收到成功的
+    `WireHelloAck` 只记 `helloAckSeen_`（首次关注由运行壳或连接协程发）；再次收到（传输层自动重连后）
+    用当前会话、`lastDeltaSeq()`、`lastViewSeq()` 发 `session_focus`（TUI 尾窗 100、带界面语言；
+    stdio 尾窗 0、语言 `en`）。
+- **自动标题变化推送**：`SessionRuntime::sendContextStats` 发现 `contextStats->title` 与
+  `lastPublishedTitle_` 不同就 `publishTitle`；`publishTitle` 同步更新 `lastPublishedTitle_`
+  （改名推新标题后，下一轮不会把旧标题再推一遍）。
+  `test_session_sync.cpp` 新增 `test_auto_title_push`（首轮推自动标题、第二轮不重复、
+  改名推一次、再跑一轮仍不重复）。
+- **基准迁移**：`bench_resource.cpp`、`bench_resource_real.cpp` 改走 `AgentSessionRuntime`
+  （`Config` + `start()`/`stop()` + `onStopped`）与 v6（`WireHello{token, protocolVersion, capabilities}`、
+  `requestSessionFocus`、`requestViewMessagesPage`、`findSessionRuntime` 取队列与轮次状态）；
+  已编过并链接，未实际运行基准。
+- **文档**：`docs/zh-cn/design/{index,control-plane,events,ffi,tui,roadmap,benchmark,plugins,security}.md`、
+  `docs/en/design/{index,ffi,plugins,security}.md`、`AGENTS.md` 同步到 v6 协议、host 级连接、控制面上移
+  与 `session_focus`；`boundaries` 规则 15（用词检查）通过。
+
+- **测试竞争修复**：全量首跑时 `ffi_c_api` 的 `testCallFromCallback` 偶发失败（`cancelRc` 仍为 -999）：
+  `ready()` 只看事件是否已入记录表，此时事件线程还没执行 `onAnyEvent` 回调；改为等回调把两项结果都写完再断言
+  （`fdd03654`）。`ffi_c_api` 单独重跑 3 次均 625/0。
+
+### 验证结果
+
+- 构建：`--quick lib` / `--quick test` / `--quick client` / `--quick all` 退出码 0；
+  基准用 `-DAGENTXX_BUILD_BENCHMARK=ON` 单独编过（配置随后改回 OFF）。
+- 测试（`agentxx_test --log-level warn`）：`boundaries` 22、`wire_schema` 1127、`ffi_c_api` 625、
+  `tui_widget` 217、`jsonl_runner` 18、`event_delivery` 65、`session_runtime` 66、`input_delivery` 145、
+  `session_admin` 55、`session_sync` 38、`jsonl_mode` 78、`remote_agent` 368，均 failed=0（关键模块
+  合计 2802 项）。
+- 全量 `agentxx_test`：首跑 45439 通过 / 1 失败（即上述 `testCallFromCallback` 竞争）；修复后复跑
+  `Total: passed=45440 failed=0`（退出码 0）。
+
+## 遗留事项
+
+- **`HostEndpoint` ↔ `AgentHost` 引用环（未修）**：`AgentHost::endpoint_`（`shared_ptr<HostEndpoint>`）与
+  `HostEndpoint::host_`（`shared_ptr<AgentHost>`）互相持有，`AgentHost` 释放后两者都不析构
+  （每个 host 一份，进程退出前不释放）。修法要选一边改成 `weak_ptr`（端点的处理函数多处直接用
+  `host_`，改弱引用要逐处加锁检查）或调整两者归属，本次没动，留作后续。
+- 代码注释里还有少量旧类名 / 旧协议描述（`SessionServerAgentIO` 等），不影响构建与测试，后续修改时一并改。
+- benchmark 只验证了编译链接，没有运行。
