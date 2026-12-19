@@ -2235,7 +2235,7 @@ asio::awaitable<bool> BaseAgent::shutdownAsync(std::chrono::milliseconds timeout
     // 再关闭事件中心 (关闭后投递一律丢弃并计数)
     // - 事件记录不持久化, 生产者都绑在进程上
     if (auto host = agentContext->host.lock(); host) {
-        const auto Canceled = host->cancelAsyncWorks(agentContext);
+        const auto Canceled = host->asyncWork().cancelByCreator(agentContext);
         if (Canceled > 0) {
             XX_LOGI("shutdown stage 1/4: cancel {} async work(s)", Canceled);
         }

@@ -530,7 +530,7 @@ utilxx_base::Json buildRuntimeSnapshot(const AgentContext& ctx) {
     // - 队列/额度是容器级的, 这里只看"我提交的那些"; 排版与诊断包都读这一段
     if (auto host = ctx.host.lock(); host) {
         const auto& cfg     = *ctx.agentConfig;
-        const auto  entries = host->asyncWorksJson(ctx.agentId, {}, true, 20);
+        const auto  entries = host->asyncWork().listJson(ctx.agentId, {}, true, 20);
         size_t      running = 0;
         size_t      queued  = 0;
         if (entries.is_array()) {

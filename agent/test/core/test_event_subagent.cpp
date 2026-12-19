@@ -319,12 +319,12 @@ asio::awaitable<void> test_async_dispatch_returns_immediately() {
     XX_TEST_EXPECT_FALSE(value.value("canceled", true));
     XX_TEST_EXPECT_EQ(value.value("content", std::string{}), std::string{"async child result"});
     // 任务表里能按 asyncId 查回来, 且 asyncId 就是该任务的 sessionId (一个值, 不另造)
-    const auto ledger = fx->host->asyncWorkJson(asyncId);
+    const auto ledger = fx->host->asyncWork().entryJson(asyncId);
     XX_TEST_EXPECT_EQ(ledger.value("state", std::string{}), std::string{"done"});
     XX_TEST_EXPECT_EQ(ledger.value("name", std::string{}), std::string{"subagent_task"});
     XX_TEST_EXPECT_TRUE(ledger.value("delivered", false));
     // 任务收尾后不再处于运行态
-    XX_TEST_EXPECT_EQ(fx->host->runningAsyncWork(), size_t{0});
+    XX_TEST_EXPECT_EQ(fx->host->asyncWork().runningCount(), size_t{0});
 
     g_da_sim_delay_ms = 0;
     co_return;
@@ -571,10 +571,10 @@ asio::awaitable<void> test_async_cancel() {
         co_return started;
     });
     XX_TEST_EXPECT_TRUE(started);
-    XX_TEST_EXPECT_EQ(fx->host->runningAsyncWork(), size_t{1});
+    XX_TEST_EXPECT_EQ(fx->host->asyncWork().runningCount(), size_t{1});
 
     // agent 关停路径: 按父上下文取消 (不误伤容器里别的根)
-    XX_TEST_EXPECT_EQ(fx->host->cancelAsyncWorks(fx->agent->getContext()), size_t{1});
+    XX_TEST_EXPECT_EQ(fx->host->asyncWork().cancelByCreator(fx->agent->getContext()), size_t{1});
 
     // 取消后仍要发布终态 (否则父会话只能等到超时)
     bool ok = false;
@@ -591,7 +591,7 @@ asio::awaitable<void> test_async_cancel() {
         const auto& value = rec->history.front().value;
         XX_TEST_EXPECT_TRUE(value.value("canceled", false) || value.value("hasError", false));
     }
-    XX_TEST_EXPECT_EQ(fx->host->runningAsyncWork(), size_t{0});
+    XX_TEST_EXPECT_EQ(fx->host->asyncWork().runningCount(), size_t{0});
 
     g_da_sim_delay_ms = 0;
     co_return;
@@ -713,14 +713,14 @@ asio::awaitable<void> test_subagent_emit_reaches_parent_watch() {
             if (asyncId.empty()) {
                 return true;
             }
-            const auto state = fx->host->asyncWorkJson(asyncId).value("state", std::string{});
+            const auto state = fx->host->asyncWork().entryJson(asyncId).value("state", std::string{});
             return state == "done" || state == "failed" || state == "canceled";
         }, 8000);
         co_return done;
     });
     XX_TEST_EXPECT_TRUE(done);
     XX_TEST_EXPECT_TRUE(contains(
-        fx->host->asyncWorkJson(asyncId).value("result", std::string{}),
+        fx->host->asyncWork().entryJson(asyncId).value("result", std::string{}),
         "child done"
     ));
     XX_TEST_EXPECT_TRUE(hub->queryEvent(eventName).has_value());

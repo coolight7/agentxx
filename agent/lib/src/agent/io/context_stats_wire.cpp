@@ -42,7 +42,7 @@ int asyncWorkStateRank(std::string_view state) {
 /// 开始, 已结束 = 结束 - 开始), 任务表里不存"时长"避免每次写回。
 ///
 /// - `args`:
-///     - [works] `AgentHost::asyncWorksJson` 返回的数组
+///     - [works] `AsyncWorkService::listJson` 返回的数组
 ///     - [limit] 最多取几条 (界面限制 10 条, 避免侧边栏被挤满)
 ///
 /// - `return` 可直接放进 `WireContextStats::asyncWorks` 的条目 (运行/排队在前)
@@ -119,7 +119,7 @@ std::vector<WireAsyncWorkItem>
         return {};
     }
     return asyncWorkItemsOf(
-        host->asyncWorksJson({}, sessionId, /*includeFinished=*/true, kAsyncWorksFetch),
+        host->asyncWork().listJson({}, sessionId, /*includeFinished=*/true, kAsyncWorksFetch),
         kAsyncWorksInStats
     );
 }

@@ -640,7 +640,7 @@ AsyncWorkSubmitResult
 
         // 会话写入磁盘: 同一存储根 + 会话 id 只能有一个驱动者 (有冲突就拒绝, 早失败)
         if (!spec.sessionStoreRoot.empty()
-            && !host->claimSession(
+            && !host->sessionClaims().claim(
                 spec.sessionStoreRoot,
                 entry.asyncId,
                 fmt::format("async_work:{}", entry.asyncId)
@@ -704,7 +704,7 @@ AsyncWorkSubmitResult
     // 推进队列 (容器 io 线程); 提交方不等待
     // - 投递体持有容器强引用: 容器 (含本管理器) 在任务排空之前不会被释放, `this` 始终有效
     asio::post(host->ioCtx()->get_executor(), [host, key = spec.queueKey]() {
-        host->asyncWork_->pump(key);
+        host->asyncWork().manager().pump(key);
     });
 
     // 界面: 新任务入队 (排队数变了, 同一队列里其他人的"前面还有几个"也变了)
@@ -822,7 +822,7 @@ void AsyncWorkManager::pump(std::string_view queueKey) {
         asio::co_spawn(
             host->ioCtx()->get_executor(),
             [host, id = std::move(launch.id)]() -> asio::awaitable<void> {
-                co_await host->asyncWork_->runner(std::move(host), id);
+                co_await host->asyncWork().manager().runner(std::move(host), id);
             },
             asio::detached
         );
@@ -890,10 +890,10 @@ void AsyncWorkManager::armDeadlineTimer() {
             return; // 被重排或管理器停止取消
         }
         auto host = weakHost.lock();
-        if (!host || !host->asyncWork_) {
+        if (!host) {
             return;
         }
-        host->asyncWork_->onDeadlineTimerFired();
+        host->asyncWork().manager().onDeadlineTimerFired();
     });
 }
 
@@ -944,7 +944,7 @@ bool AsyncWorkManager::startNow(std::string_view asyncId) {
         XX_LOGI("[async_work] {} start now (delay cleared)", asyncId);
     }
     asio::post(host->ioCtx()->get_executor(), [host, key = std::move(queueKey)]() {
-        host->asyncWork_->pump(key);
+        host->asyncWork().manager().pump(key);
     });
     // 界面: 延时信息没了 / 可能已经从排队变成运行
     postAsyncWorksChanged(host, creator, sessionId);
@@ -1306,7 +1306,7 @@ void AsyncWorkManager::finishEntry(
     // 会话存储占用: 提交时就 claim, 排队期终态也要释放
     // (否则同一存储根的下一个任务会被报 "session store ... is busy")
     if (releaseClaim && !sessionStoreRoot.empty()) {
-        host->releaseSession(
+        host->sessionClaims().release(
             sessionStoreRoot,
             std::string{entryId},
             fmt::format("async_work:{}", entryId)
@@ -1336,7 +1336,7 @@ void AsyncWorkManager::finishEntry(
     if (!queueKey.empty()) {
         auto ex = host->ioCtx()->get_executor();
         asio::post(ex, [host, key = std::move(queueKey)]() {
-            host->asyncWork_->pump(key);
+            host->asyncWork().manager().pump(key);
         });
     }
 
@@ -1463,7 +1463,7 @@ bool AsyncWorkManager::setDelay(std::string_view asyncId, int64_t delayMs) {
     }
     XX_LOGI("[async_work] {} delay set to {}ms", asyncId, delayMs);
     asio::post(host->ioCtx()->get_executor(), [host, key = std::move(queueKey)]() {
-        host->asyncWork_->pump(key);
+        host->asyncWork().manager().pump(key);
     });
     postAsyncWorksChanged(host, creator, sessionId);
     return true;

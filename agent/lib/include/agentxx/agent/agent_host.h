@@ -1,8 +1,10 @@
 #pragma once
 
-#include "agentxx/agent/async_work.h"
+#include "agentxx/agent/async_work_service.h"
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/config.h"
+#include "agentxx/agent/host_messaging.h"
+#include "agentxx/agent/session_claims.h"
 #include "agentxx/event/event_host.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/store/value_store.h"
@@ -24,10 +26,6 @@ class EventBus;
 } // namespace agentxx::events
 
 namespace agentxx {
-namespace protocol {
-class A2aClient;
-} // namespace protocol
-
 namespace control {
 class ControlPlane;
 } // namespace control
@@ -165,6 +163,18 @@ public:
     ///   `mountAgentAsync` 挂载 (见 `BaseAgent::init` 的 `plugin_mount` 步骤)
     std::shared_ptr<agentxx::plugin::PluginManager> pluginHost() const;
 
+    /// 后台任务服务 (提交 / 取消 / 查询; 进程一份)
+    AsyncWorkService&       asyncWork();
+    const AsyncWorkService& asyncWork() const;
+
+    /// 会话存储占用登记 (存储根独占与会话独占; 进程一份)
+    SessionClaims&       sessionClaims();
+    const SessionClaims& sessionClaims() const;
+
+    /// 跨 agent 消息路由 (本地 mailbox / 远程 A2A 桥接; 进程一份)
+    HostMessaging&       messaging();
+    const HostMessaging& messaging() const;
+
     /// 加载插件加载表 (拓扑排序 + 依赖 + 内置/外置 + create + start)
     /// - 必须在 agent `init` 之前完成: 插件只加载一次, 各 agent 只挂载
     /// - 重复调用无副作用; 列表为空时直接返回
@@ -238,9 +248,6 @@ public:
         std::shared_ptr<AgentContext>   parentAgentCtx = nullptr
     );
 
-    /// 还在跑的异步任务数 (诊断/测试用)
-    size_t runningAsyncWork() const;
-
     /// 进程共享的模型注册表 (所有 AgentNode 共用一份)
     ///
     /// - 容器创建时还是空的, 首个 agent `init` 时从它的 `availableModels` 填; 之后
@@ -248,95 +255,6 @@ public:
     /// - 运行时 `AddModel` / `RemoveModel` 改的是这一份, 所有人设根/子代理都能立即看到
     /// - `agentContext->modelRegistry` 指向的就是它 (未挂容器的独立 BaseAgent 仍自建一份)
     std::shared_ptr<agentxx::agent::ModelProviderRegistry> modelRegistry() const;
-
-    /// 排队中的异步任务数 (`queueKey` 为空 = 全部)
-    size_t queuedAsyncWork(std::string_view queueKey = {}) const;
-
-    // =====================================================================
-    // 异步任务 (async work): 进程级后台执行单元
-    // =====================================================================
-    //
-    // 一次任务 = 一次后台执行 (`kind` = agent / tool), 提交即可, 结果统一走
-    // 事件中心的 `agentxx.agent.async.done`。每队列 (默认按创建者) 一条 FIFO +
-    // 额度, **不限制排队条数 / 嵌套深度 / 全局并发**。
-
-    /// 提交一个后台任务 (任何线程; 内部投递到容器 io 线程)
-    /// - 只有"未启用"与"参数非法"会被拒; 不会因额度/排队条数被拒
-    AsyncWorkSubmitResult
-        submitAsyncWork(AsyncWorkSpec spec, std::shared_ptr<AgentContext> creator = nullptr);
-
-    /// 取消单条 (运行中 → 置取消令牌; 排队中 → 直接出队)
-    /// - `claimResult` 为真时接管结果: 收尾不再把结果投递给创建者会话 (工具侧取消时用)
-    bool cancelAsyncWork(std::string_view asyncId, bool claimResult = false);
-
-    /// 抹掉一条排队中任务的剩余延时, 让它立即进入排队起跑
-    /// - 只对排队中 (`queued`) 的条目有效; 运行中/终态/不存在返回 false
-    /// - 原本就没延时也返回 true (语义是"让它现在就能跑")
-    bool startAsyncWorkNow(std::string_view asyncId);
-
-    /// 调整一条排队中任务的起跑延时 (`delayMs` = 0 即移除延时)
-    /// - 只对排队中 (`queued`) 的条目有效; 返回 false 表示不存在或不在排队中
-    /// - 排队超时的计时起点跟着延时重算
-    bool setAsyncWorkDelay(std::string_view asyncId, int64_t delayMs);
-
-    /// 等一条后台任务进入终态 ([agentxx_async_await] 用)
-    /// - 只负责等: 任务到了就返回, 超时/取消也返回; 正文由调用方读任务表
-    /// - 等待期间在条目上登记一次等待: 任务收尾时有人接了正文, 本次不再自动投递
-    asio::awaitable<AsyncWorkManager::WaitOutcome> waitAsyncWorkResult(
-        std::string_view                               asyncId,
-        int64_t                                        timeoutMs,
-        std::shared_ptr<neograph::graph::CancelToken>  token
-    );
-
-    /// 一条后台任务自己的取消令牌 (不属于该会话或任务不存在时为空)
-    /// - 在后台任务里执行的工具用它, 使工具只随任务被取消
-    std::shared_ptr<neograph::graph::CancelToken>
-        asyncWorkCancelToken(std::string_view asyncId, std::string_view creatorSessionId) const;
-
-    /// 按创建者批量取消 (`creator` 为空 = 全部)
-    size_t cancelAsyncWorks(const std::shared_ptr<AgentContext>& creator = nullptr);
-
-    /// 按创建者会话批量取消
-    size_t cancelAsyncWorksOfSession(std::string_view creatorSessionId);
-
-    /// 按归属标记批量取消 (`owner` 由提交方填, 插件用 `plugin:<实例名>`)
-    /// - 插件禁用/卸载时按它回收自己提交的任务 (只置取消令牌, 终态照常记录)
-    size_t cancelAsyncWorksOfOwner(std::string_view owner);
-
-    /// 单条任务 JSON (不存在 = 空对象)
-    utilxx_base::Json asyncWorkJson(std::string_view asyncId) const;
-
-    /// 任务清单 JSON (`creatorAgentId`/`creatorSessionId` 为空 = 不过滤)
-    utilxx_base::Json asyncWorksJson(
-        std::string_view creatorAgentId   = {},
-        std::string_view creatorSessionId = {},
-        bool             includeFinished  = true,
-        size_t           limit            = 20
-    ) const;
-
-    /// 关停: 取消全部在跑与排队项 (`return` 处理条数)
-    size_t shutdownAsyncWorks(std::string_view reason);
-
-    /// 跨 agent 消息 (hostBus agent.message RR)
-    /// - 目标 agent 需注册 mailbox 或注册为远程 agent (A2A 桥接);
-    ///   否则返回明确的 not-implemented 错误
-    asio::awaitable<events::RespHostMessage> sendMessage(events::ReqHostMessage req);
-
-    /// 注册 agent 消息信箱 (扩展点: 持久会话 agent / 远程 A2A 桥接挂接)
-    using Mailbox
-        = std::function<asio::awaitable<events::RespHostMessage>(const events::ReqHostMessage&)>;
-    void setMailbox(std::string_view agentId, Mailbox mailbox);
-
-    /// 注册远程 agent (A2A 桥接): sendMessage 目标不在本地 mailbox 时,
-    /// 经 A2A 协议 (SendMessage + GetTask 轮询) 转发并等待终态
-    /// - 本地 agent 与远程 agent 在消息面完全同构 (agent.message RR 统一路由)
-    void registerRemoteAgent(
-        std::string_view                              agentId,
-        std::shared_ptr<agentxx::protocol::A2aClient> client
-    );
-
-    /// 注销远程 agent
-    void unregisterRemoteAgent(std::string_view agentId);
 
     /// 移除 agent 节点 (递归移除其全部子节点), 释放独立 AgentContext
     ///
@@ -353,53 +271,6 @@ public:
         std::string_view          agentId,
         std::chrono::milliseconds timeout = std::chrono::seconds{30}
     );
-
-    /// 当前运行中的子代理数量 (含后台任务里的 agent; 等价 [runningAsyncWork])
-    size_t runningSubagents() const;
-
-    // =====================================================================
-    // 会话存储根占用 (同一份磁盘会话只能由一个 agent 写)
-    // =====================================================================
-    //
-    // 会话以 (存储根, sessionId) 定位: 不同存储根可以同名, 同一存储根必须独占
-    // (进程内的会话写租约是可重入的, 重复登记不会报错, 只会静默串数据)。因此 agent
-    // 开始用某个存储根前先登记, 有冲突就拒绝, 早失败而不是等写库时才发现。
-
-    /// 登记一个 agent 对规范化会话存储根独占
-    /// - 路径先规范化 (绝对路径 + 消解符号链接; Windows 统一小写) 再比较;
-    /// - agent 没有会话存储 (子代理默认) 或路径为空: 直接通过 (不占用);
-    /// - 同一存储根已属于别的 agent: 记 ERROR 并返回 false (调用方应拒绝该 agent)
-    bool claimSessionStoreRoot(agentxx::agent::AgentContext& ctx, std::string_view agentId);
-
-    /// 释放某个 agent 的会话存储根占用 (agent 关闭时)
-    void releaseSessionStoreRoot(std::string_view agentId);
-
-    /// 已被占用的会话存储根 (规范化路径 -> agentId; 诊断用)
-    utilxx_base::Json sessionStoreOwnersJson() const;
-
-    // =====================================================================
-    // 会话占用 (同一份磁盘会话只能有一个驱动者)
-    // =====================================================================
-    //
-    // 会话以 (存储根, sessionId) 定位。上面那个登记表按**存储根**独占, 防的是
-    // "两个 agent 开同一份目录"; 这里再按 **(存储根, sessionId)** 独占, 防的是
-    // "两个通道同时驱动同一个会话" —— 进程内的会话写租约是可重入的, 両者会静默互盖。
-    //
-    // 占用表挂在进程唯一的 AgentHost 上 (不能按插件实例建): 不同插件实例之间同样要互斥。
-
-    /// 占用一个会话, 成功返回 true
-    /// - `owner` 只用于日志/诊断 (写清是哪个调用方占的)
-    /// - 同一个 owner 重复占同一会话视为成功 (幂等)
-    /// - 任意线程可调用 (内部加锁)
-    bool claimSession(std::string_view storeRoot, std::string_view sessionId, std::string_view owner);
-
-    /// 释放一个会话
-    /// - 只有占用者本人能释放 (不一致时拒绝并记警告)
-    void
-        releaseSession(std::string_view storeRoot, std::string_view sessionId, std::string_view owner);
-
-    /// 当前被占用的会话 (规范化 `存储根|sessionId` -> owner; 诊断用)
-    utilxx_base::Json sessionOccupancyJson() const;
 
     /// 根数上限 (诊断与预算判定用; 含内置根)
     size_t maxRoots() const {
@@ -501,11 +372,6 @@ private:
         std::shared_ptr<AgentContext>                 parentAgentCtx = nullptr,
         const AsyncWorkSpec*                          spec           = nullptr
     );
-    /// 经 A2A 协议向远程 agent 发送消息并等待终态 (轮询 GetTask)
-    asio::awaitable<events::RespHostMessage> sendViaA2a(
-        std::shared_ptr<agentxx::protocol::A2aClient> client,
-        const events::ReqHostMessage&                 req
-    );
     std::string nextAgentId();
     void        publishProgress(
                std::string_view agentId,
@@ -537,21 +403,16 @@ private:
     std::vector<MountedRoot> roots_;
     /// 内置根 (便于频繁读取不搜表)
     std::shared_ptr<BaseAgent> rootAgent_;
-    std::map<std::string, Mailbox, std::less<>> mailboxes_;
-    /// 远程 agent (A2A 桥接): agentId -> A2A 客户端
-    std::map<std::string, std::shared_ptr<agentxx::protocol::A2aClient>, std::less<>> remoteAgents_;
+    /// 跨 agent 消息路由 (本地 mailbox / 远程 A2A 桥接)
+    HostMessaging messaging_;
     /// agent id 自增序号 (单线程协作式调度, 无需原子)
     uint64_t agentIdSeq_ = 0;
     /// 挂载根自增序号 (生成 `ext:<owner>:<n>`)
     uint64_t rootSeq_ = 0;
-    /// 异步任务管理器 (进程级: 队列/额度/任务表)
-    /// - 声明在 roots_ 之前: 成员逆序析构, agent 先释放再关管理器
-    std::unique_ptr<AsyncWorkManager> asyncWork_;
-    /// 已占用的会话存储根 (规范化路径 -> agentId)
-    std::map<std::string, std::string, std::less<>> storeRoots_;
-    /// 已占用的会话 (规范化 `存储根|sessionId` -> owner; 跨插件实例, 需锁)
-    mutable std::mutex                                  sessionOccupancyMutex_;
-    std::map<std::string, std::string, std::less<>> sessionOccupancy_;
+    /// 后台任务服务 (进程一份: 持有 AsyncWorkManager 的队列/额度/任务表)
+    std::unique_ptr<AsyncWorkService> asyncWork_;
+    /// 会话存储占用登记 (存储根独占与会话独占; 跨插件实例, 会话表需锁)
+    SessionClaims sessionClaims_;
     /// 连接端点 (按需创建: 只有对外服务的进程才建)
     std::shared_ptr<HostEndpoint> endpoint_;
     /// 端点配置 (创建端点时用; 之后再改只影响新端点的默认值)

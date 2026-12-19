@@ -28,7 +28,7 @@ std::shared_ptr<neograph::graph::CancelToken> getSessionCancelToken(
     if (auto host = agentCtx->host.lock(); host) {
         const auto asyncId = args.value(std::string{kAsyncWorkIdArg}, std::string{});
         if (!asyncId.empty()) {
-            if (auto token = host->asyncWorkCancelToken(asyncId, sessionId)) {
+            if (auto token = host->asyncWork().cancelTokenFor(asyncId, sessionId)) {
                 return token;
             }
         }

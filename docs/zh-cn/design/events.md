@@ -382,7 +382,7 @@ status: value
 ```text
 父会话 toolcall: agentxx_async_run {tool:"agentxx_subagent", args:{subagent:"task", message:"..."}}
   或:          agentxx_async_run {tool:"agentxx_execute_bash_command", args:{command:"...", timeout:0}}
-  -> AgentHost::submitAsyncWork 立即受理: 入队, 返回 {started:true, asyncId:"async-7"}
+  -> AsyncWorkService::submit 立即受理: 入队, 返回 {started:true, asyncId:"async-7"}
   -> 工具结果文本: Async started, id=async-7 / tool=<工具名> (子代理任务给 subagent=<名字>)
      后续还有通知/时限说明 (结果默认自己回来, 也可 query/await/manager)
   -> 队列 (默认按创建者) 有名额时后台跑; 失败/取消同样发布
@@ -409,7 +409,7 @@ status: value
   `delayRemainingMs`（还在延时中才带）。`agentxx_async_query` 的列表项用开头字符区分：
   `-` 是普通排队、`*` 是还在延时里（后面再跟 `delay=<剩余> left`），一眼看出“为什么它还没跑”。
   `agentxx_async_manager {opt:"delay", id:["async-7"], delayMs}` 改延时（`0` = 去掉），
-  `AgentHost::startAsyncWorkNow`（内部 API，模型侧不暴露）直接抹掉剩余延时让它即时起跑；
+  `AsyncWorkService::startNow`（内部 API，模型侧不暴露）直接抹掉剩余延时让它即时起跑；
   排队中取消仍直接出队；
 - **`asyncId` 就是任务 agent 的 sessionId**（一个值，不另造；`kind=tool` 的任务没有 agent，
   `asyncId` 仍然是它自己的会话 id，只是不派生 agent）；
@@ -419,7 +419,7 @@ status: value
   `cancel` 会同时**接管结果**（`claimResult`）：取消说明在工具结果里逐条给出，收尾时不再
   往会话插一条 `[Event]` 消息（广播事件照发）。
   插件侧另有 `agentxx_agent_runtime` 的 `cancel_async_work`，agent 关停走
-  `AgentHost::cancelAsyncWorks(ctx)`：排队中的直接出队并立即发终态，运行中的置取消令牌；
+  `AsyncWorkService::cancelByCreator(ctx)`：排队中的直接出队并立即发终态，运行中的置取消令牌；
   被取消同样发终态，等待方不会挂到超时（机制见 8.2）；
 - **查询**：`agentxx_async_query {group}` / `{id}`；没开 `notify` 或错过投递时靠它拿结果；
 - **结果怎么回到会话**：`agentxx_async_run` 的 `notify`（默认 `true`）在任务收尾时
@@ -570,7 +570,7 @@ status: value
 - hub 状态只在它自己的 executor 线程上改；其他线程用 `postValue` / `postEnd`；
 - 投递时会话不在 io 线程时 post 回所属 agent 的执行器再投（防御路径，
   `makeSessionEventTarget` 里按 `host->ioCtx()` / `context->bus` 取）；
-- `BaseAgent` 关停：先取消本 agent 上的后台任务（`AgentHost::cancelAsyncWorks`），自有
+- `BaseAgent` 关停：先取消本 agent 上的后台任务（`AsyncWorkService::cancelByCreator`），自有
   `eventHubOwned` 的 hub 直接 `closeAll("shutdown")`（取消全部等待与定时源，之后的投递
   一律丢弃并计数）；借用父/根 hub 的根或子代理只按本上下文各会话的
   `session:<sessionId>` 分组取消自己登记的等待，不关闭共享 hub；关停回滚不关闭共享 hub；

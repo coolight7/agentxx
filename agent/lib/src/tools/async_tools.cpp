@@ -299,7 +299,7 @@ Json requireOwnedEntry(
     std::string_view                                  asyncId,
     std::string_view                                  sessionId
 ) {
-    auto entry = host->asyncWorkJson(asyncId);
+    auto entry = host->asyncWork().entryJson(asyncId);
     if (!entry.is_object() || entry.empty()) {
         throw std::invalid_argument{fmt::format(
             "Background task not found: {} (the task table keeps entries for the life of the "
@@ -563,7 +563,7 @@ asio::awaitable<agentxx::util::ToolResult> AsyncRunTool::execute_async(const Jso
     spec.queueTimeout = std::chrono::milliseconds{queueTimeoutMs};
     spec.runTimeout   = std::chrono::milliseconds{runTimeoutMs};
 
-    auto submitted = state.host->submitAsyncWork(std::move(spec), state.ctx);
+    auto submitted = state.host->asyncWork().submit(std::move(spec), state.ctx);
     if (!submitted.accepted) {
         throw std::runtime_error{fmt::format("background task rejected: {}", submitted.error)};
     }
@@ -693,7 +693,7 @@ asio::awaitable<agentxx::util::ToolResult> AsyncQueryTool::execute_async(const J
     }
 
     // 本会话的任务 (含已结束的): 任务表按会话过滤, 状态过滤在本工具里做
-    auto items = state.host->asyncWorksJson({}, state.sessionId, /*includeFinished=*/true, 200);
+    auto items = state.host->asyncWork().listJson({}, state.sessionId, /*includeFinished=*/true, 200);
     co_return agentxx::util::ToolResult::ok(renderTaskList(group, items));
 }
 
@@ -788,7 +788,7 @@ asio::awaitable<agentxx::util::ToolResult> AsyncAwaitTool::execute_async(const J
     // 等它进入终态: 等待期间在任务表条目上登记一次等待; 任务收尾时有人接了正文,
     // 本次的自动通知就不再插入会话 (运行中调用时正文只出现一份)
     auto token   = getSessionCancelToken(state.ctx, args);
-    auto outcome = co_await state.host->waitAsyncWorkResult(asyncId, timeoutMs, std::move(token));
+    auto outcome = co_await state.host->asyncWork().waitTerminal(asyncId, timeoutMs, std::move(token));
 
     // 醒来后统一读任务表: 正文、错误、取消状态都只有这一份来源
     entry = requireOwnedEntry(state.host, asyncId, state.sessionId);
@@ -942,7 +942,7 @@ asio::awaitable<agentxx::util::ToolResult> AsyncManagerTool::execute_async(const
         }
         if (opt == "cancel") {
             // 接管结果: 取消说明已经在本工具结果里逐条给出, 不再往会话插一条事件消息
-            if (!state.host->cancelAsyncWork(asyncId, /*claimResult=*/true)) {
+            if (!state.host->asyncWork().cancel(asyncId, /*claimResult=*/true)) {
                 lines.push_back(fmt::format("- {}: cancel request failed", asyncId));
                 continue;
             }
@@ -964,7 +964,7 @@ asio::awaitable<agentxx::util::ToolResult> AsyncManagerTool::execute_async(const
             ));
             continue;
         }
-        if (!state.host->setAsyncWorkDelay(asyncId, delayMs)) {
+        if (!state.host->asyncWork().setDelay(asyncId, delayMs)) {
             lines.push_back(fmt::format("- {}: delay change failed", asyncId));
             continue;
         }

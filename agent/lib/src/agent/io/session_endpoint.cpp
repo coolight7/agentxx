@@ -1863,7 +1863,7 @@ bool SessionRuntime::hasActiveAsyncWorks() const {
         return false;
     }
     const auto works
-        = host->asyncWorksJson({}, sessionId_, /*includeFinished=*/false, 50);
+        = host->asyncWork().listJson({}, sessionId_, /*includeFinished=*/false, 50);
     for (const auto& item : works) {
         if (item.value("state", std::string{}) == "running") {
             return true;

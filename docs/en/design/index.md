@@ -143,7 +143,7 @@ Stacked middleware architecture intercepting execution before and after Graph no
 | **MemoryFileMiddleware** | Reads and caches context memory files; content is appended to the end of the system message (stable prefix, so upstream KV/prefix caching can hit it). |
 | **SummarizationMiddleware** | Token tracking and automatic context compaction, preventing model window overflow. |
 | **SubagentManagerMiddleware** | Subagent delegation management: owns the `SubAgentManagerTool` singleton (`agentxx_subagent`), injecting it for models per YAML `subagent.enable`; the `service.subagent.execute` bus service stays registered (for internal paths like context compaction). |
-| **AgentHost** | Process-level agent host: Registers root agent and subagents as equal peers (`AgentNode`), spawning independent agents for subagent execution, serving `service.subagent` on both root and child global buses (flattening nested and root delegations into identical paths), routing inter-agent messages via `HostBus`, owning the async-work manager (`async_work.h`: per-queue FIFO + quota; no global or nesting-depth limit), and handling lifecycle cleanup. |
+| **AgentHost** | Process-level agent host: Registers root agent and subagents as equal peers (`AgentNode`), spawning independent agents for subagent execution, serving `service.subagent` on both root and child global buses (flattening nested and root delegations into identical paths), routing inter-agent messages via `HostBus`, and handling lifecycle cleanup. It holds three process-wide services: `AsyncWorkService` (`async_work_service.h`, owns `AsyncWorkManager` in `async_work.h`: per-queue FIFO + quota; no global or nesting-depth limit), `SessionClaims` (`session_claims.h`: session store root and per-session exclusivity) and `HostMessaging` (`host_messaging.h`: local mailboxes and the A2A bridge). |
 | **EventBridge** | Translates internal GraphEngine events into strongly-typed EventBus events. |
 | **LogPrint** | Debug logging middleware (conditionally compiled, log levels controlled by configuration). |
 
@@ -295,7 +295,7 @@ Parent Agent LLM calls agentxx_subagent (single task = tasks array with 1 item, 
 - Shared resume key generation: `(tool_call_id + "_") + (result_id | task_index)` is centralized in `makeSubagentResumeKey` / `buildSubagentResumeValues`, eliminating collisions during concurrent multi-task runs.
 - Subagent tool injection and bus registration are decoupled from context compaction (which invokes `service.subagent.execute` directly).
 - Cleans up interrupt args in `graphData` once resolved, preventing redundant processing.
-- Cross-agent messaging (`agent.message`): Routed via local mailboxes or forwarded to remote agents via A2A bridge (`registerRemoteAgent`).
+- Cross-agent messaging (`agent.message`): Routed via local mailboxes or forwarded to remote agents via A2A bridge (`HostMessaging::registerRemoteAgent`).
 
 ### Remote Communication
 
@@ -1522,7 +1522,10 @@ agent/
 │   │   │   ├── base_agent.h      # BaseAgent base class (core infrastructure + ReAct loop + session execution)
 │   │   │   ├── code_agent.h      # CodeAgent (inherits BaseAgent, programming tools/middlewares)
 │   │   │   ├── agent_host.h      # AgentHost process-level host (primary agent & subagents register/derive/reclaim peer-to-peer)
-│   │   │   │                     #   AgentNode / AgentRegistry / spawnBatch / HostBus / A2A bridging
+│   │   │   │                     #   AgentNode / AgentRegistry / spawnBatch / HostBus / endpoint and control-plane anchors
+│   │   │   ├── async_work_service.h # AsyncWorkService (background-task service: owns AsyncWorkManager queues/quota/task table)
+│   │   │   ├── session_claims.h  # SessionClaims (session store root exclusivity and per-session occupancy)
+│   │   │   ├── host_messaging.h  # HostMessaging (cross-agent messages: local mailbox / A2A bridge)
 │   │   │   ├── agent_runner.h    # AgentRunner unified "engine run + interrupt handle + resume" loop (shared by primary & subagents)
 │   │   │   ├── resource_applier.h # Applies and freezes plugin session resources (Skill/Memory/MCP)
 │   │   │   ├── config.h          # AgentConfig / ModelConfig configuration

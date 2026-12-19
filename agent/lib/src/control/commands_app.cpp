@@ -547,7 +547,7 @@ asio::awaitable<CommandOutcome> ControlPlane::cmdAsyncCancel(CommandCall& call) 
     if (!host) {
         co_return CommandOutcome::failure(CommandError::Unsupported, "本进程没有后台任务管理器");
     }
-    if (!host->cancelAsyncWork(id)) {
+    if (!host->asyncWork().cancel(id)) {
         co_return CommandOutcome::failure(CommandError::InvalidArgs, "任务不存在或已结束", "id");
     }
     co_return CommandOutcome::success(utilxx_base::Json::object());

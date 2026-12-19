@@ -224,15 +224,15 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 - 后台任务的结果统一发 `agentxx.agent.async.done`（唯一落在 `agentxx.agent.event.` 段外的
   内置值事件），值里用 `asyncId` 区分是哪一条。
 
-后台任务由 `agentxx::agent::AsyncWorkManager`（`AgentHost` 持有，见
-`agent/lib/include/agentxx/agent/async_work.h`）管：任务表 + 每队列 FIFO + 额度
+后台任务由 `agentxx::agent::AsyncWorkManager`（`AgentHost` 的 `AsyncWorkService` 持有，见
+`agent/lib/include/agentxx/agent/async_work_service.h` 与 `async_work.h`）管：任务表 + 每队列 FIFO + 额度
 （`async_work.max_concurrent`，默认 3，队列 = 创建者 agentId），不设排队条数/嵌套深度/
 全局上限。`agentxx_async_run {tool:"agentxx_subagent", args:{subagent, message, ...}}`
 把子代理放后台（参数与直接调用完全一致；`agentxx_subagent` 自己已回到同步语义），
 返回 `{started:true, asyncId}`，后台跑完/失败/取消都发终态；
 `asyncId` 就是任务 agent 的 `sessionId`。取消与改延时经 `agentxx_async_manager`
 （`opt` = `cancel` / `delay`，`id` 可以是数组），agent 关停走
-`AgentHost::cancelAsyncWorks`。
+`AsyncWorkService::cancelByCreator`。
 
 `kind` 两种：`agent`（起一个 agent 跑任务）与 `tool`（把**一次工具调用**放到后台，
 工具在创建者的**工具注册表**里查（插件与动态注册的工具）、参数原样转交，权限在提交时
@@ -486,7 +486,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
 - 中断处理完成后清理 graphData 中的 interrupt args (避免同轮再次中断时
   重复处理已完成的任务)
 - 跨 agent 消息 (agent.message): 本地 mailbox 路由 (持久会话 agent 扩展点),
-  或经 A2A 桥接转发远程 agent (registerRemoteAgent); 未注册目标返回明确的
+  或经 A2A 桥接转发远程 agent (HostMessaging::registerRemoteAgent); 未注册目标返回明确的
   not-implemented 错误
 
 ### 远程通信
@@ -1964,7 +1964,7 @@ AgentContext
   `service.subagent`, 缺主程序时会报 `no server registered` 并退化为硬截断
 - 返回值必须由调用方持有到会话结束 (总线 handler 只持 `weak_ptr`)
 - **会话存储根独占**: agent 开始用某个存储根前先登记
-  (`AgentHost::claimSessionStoreRoot`), 路径规范化后相同即冲突 (同一份磁盘会话只能由
+  (`SessionClaims::claimStoreRoot`), 路径规范化后相同即冲突 (同一份磁盘会话只能由
   一个 agent 写), 记 ERROR 并拒绝该 agent, 不等写库时才发现; 子代理默认没有会话存储
   (不占用), agent 关闭时释放
 - **加载快照分两段**: `plugins` 是进程角度 (每插件挂载数 / 挂载到哪些 agent / 清单资源 /
@@ -2255,7 +2255,10 @@ agent/
 │   │   │   ├── base_agent.h      # BaseAgent 基类 (核心基础设施 + ReAct 循环 + 会话执行)
 │   │   │   ├── code_agent.h      # CodeAgent (继承 BaseAgent, 编程工具/中间件)
 │   │   │   ├── agent_host.h      # AgentHost 进程级主程序 (主 agent 与子代理平等注册/派生/回收)
-│   │   │   │                     #   AgentNode / AgentRegistry / spawnBatch / HostBus / A2A 桥接
+│   │   │   │                     #   AgentNode / AgentRegistry / spawnBatch / HostBus / 端点与控制面挂点
+│   │   │   ├── async_work_service.h # AsyncWorkService (后台任务服务: 持有 AsyncWorkManager 的队列/额度/任务表)
+│   │   │   ├── session_claims.h  # SessionClaims (会话存储根独占与会话独占)
+│   │   │   ├── host_messaging.h  # HostMessaging (跨 agent 消息: 本地 mailbox / A2A 桥接)
 │   │   │   ├── agent_runner.h    # AgentRunner 统一 "引擎运行+中断处理+恢复" 循环 (主 agent 与子代理共用)
 │   │   │   ├── resource_applier.h # 插件会话资源 (Skill/Memory/MCP) 声明应用与冻结
 │   │   │   ├── config.h          # AgentConfig / ModelConfig 配置

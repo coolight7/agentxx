@@ -102,7 +102,7 @@ struct AsyncWorkSpec {
     std::string queueKey;
 
     /// 归属标记 (日志/诊断用; 插件提交时填 `plugin:<实例名>`)
-    /// - 插件禁用/卸载按它整批取消 (`AgentHost::cancelAsyncWorksOfOwner`)
+    /// - 插件禁用/卸载按它整批取消 (`AsyncWorkService::cancelByOwner`)
     /// - 模型工具提交的任务为空 (归属看 creatorAgentId / creatorSessionId)
     std::string owner;
 
@@ -166,7 +166,7 @@ struct AsyncWorkSpec {
     /// 起跑延时 (毫秒; <= 0 = 不延时)
     /// - 到点之前任务**一直算排队中** (`queued`), 只是不会被 `pump` 取出执行;
     ///   它也不挡后面排队的任务 —— 延时项留在队列里被跳过, 名额让给能跑的
-    /// - 剩余延时可被 `AgentHost::startAsyncWorkNow` 提前抹掉 (模型侧用
+    /// - 剩余延时可被 `AsyncWorkService::startNow` 提前抹掉 (模型侧用
     ///   `agentxx_async_manager {opt:"delay", delayMs:0}`)
     std::chrono::milliseconds delay{0};
 

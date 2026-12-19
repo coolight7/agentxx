@@ -255,30 +255,30 @@ asio::awaitable<void> test_quota_and_fifo() {
     runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         auto ctx = fx->ctx();
         for (int i = 0; i < 4; ++i) {
-            auto r = fx->host->submitAsyncWork(makeSpec(fx, "worker"), ctx);
+            auto r = fx->host->asyncWork().submit(makeSpec(fx, "worker"), ctx);
             allAccepted &= r.accepted;
             ids.push_back(r.asyncId);
         }
         // 等前两个起跑, 后两个仍在排队
         co_return co_await waitUntil([&] {
-            return fx->host->runningAsyncWork() == 2 && fx->host->queuedAsyncWork() == 2;
+            return fx->host->asyncWork().runningCount() == 2 && fx->host->asyncWork().queuedCount() == 2;
         });
     });
     XX_TEST_EXPECT_TRUE(allAccepted);
     XX_TEST_EXPECT_EQ(ids.size(), size_t{4});
-    XX_TEST_EXPECT_EQ(fx->host->queuedAsyncWork("root"), size_t{2});
+    XX_TEST_EXPECT_EQ(fx->host->asyncWork().queuedCount("root"), size_t{2});
 
     // 全部跑完
     const bool done = runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_return co_await waitUntil([&] {
-            return fx->host->runningAsyncWork() == 0 && fx->host->queuedAsyncWork() == 0
-                   && fx->host->asyncWorksJson().size() == 4;
+            return fx->host->asyncWork().runningCount() == 0 && fx->host->asyncWork().queuedCount() == 0
+                   && fx->host->asyncWork().listJson().size() == 4;
         });
     });
     XX_TEST_EXPECT_TRUE(done);
 
     // FIFO: 起跑时刻按 asyncId 递增 (asyncId 按提交顺序分配)
-    const auto list = fx->host->asyncWorksJson({}, {}, true, 50);
+    const auto list = fx->host->asyncWork().listJson({}, {}, true, 50);
     XX_TEST_EXPECT_EQ(list.size(), size_t{4});
     int64_t prevStart = -1;
     int     ordered   = 0;
@@ -307,7 +307,7 @@ asio::awaitable<void> test_quota_and_fifo() {
 }
 
 /// 2b. 起跑延时: `delayMs` 期间一直是排队中, 且不挡后面能跑的任务;
-///     `startAsyncWorkNow` 能抹掉剩余延时
+///     `startNow` 能抹掉剩余延时
 asio::awaitable<void> test_delay_and_start_now() {
     auto fx = std::make_shared<AwFixture>();
     XX_TEST_EXPECT_TRUE(buildFixture(fx, /*maxConcurrent=*/1));
@@ -323,8 +323,8 @@ asio::awaitable<void> test_delay_and_start_now() {
         auto ctx          = fx->ctx();
         auto delayedSpec  = makeSpec(fx, "delayed-task");
         delayedSpec.delay = std::chrono::milliseconds{30000};
-        auto delayed      = fx->host->submitAsyncWork(std::move(delayedSpec), ctx);
-        auto plain        = fx->host->submitAsyncWork(makeSpec(fx, "plain-task"), ctx);
+        auto delayed      = fx->host->asyncWork().submit(std::move(delayedSpec), ctx);
+        auto plain        = fx->host->asyncWork().submit(makeSpec(fx, "plain-task"), ctx);
         accepted          = delayed.accepted && plain.accepted && delayed.delayMs == 30000;
         delayedId         = delayed.asyncId;
         plainId           = plain.asyncId;
@@ -333,18 +333,18 @@ asio::awaitable<void> test_delay_and_start_now() {
         }
         // 延时项不占名额: 普通任务先跑 (额度 1 也不被挡住)
         plainRanFirst = co_await waitUntil([&] {
-            return fx->host->asyncWorkJson(plainId).value("state", std::string{}) == "done";
+            return fx->host->asyncWork().entryJson(plainId).value("state", std::string{}) == "done";
         }, 30000);
         // 此刻延时项仍在排队中
-        const auto entry = fx->host->asyncWorkJson(delayedId);
+        const auto entry = fx->host->asyncWork().entryJson(delayedId);
         stateKeptQueued  = entry.value("state", std::string{}) == "queued"
                           && entry.value("delayMs", int64_t{0}) == 30000
                           && entry.value("delayRemainingMs", int64_t{0}) > 0
-                          && fx->host->queuedAsyncWork() == 1;
+                          && fx->host->asyncWork().queuedCount() == 1;
         // 抹掉剩余延时: 立即起跑并完成
-        startedNow = fx->host->startAsyncWorkNow(delayedId);
+        startedNow = fx->host->asyncWork().startNow(delayedId);
         co_return co_await waitUntil([&] {
-            return fx->host->asyncWorkJson(delayedId).value("state", std::string{}) == "done";
+            return fx->host->asyncWork().entryJson(delayedId).value("state", std::string{}) == "done";
         }, 30000);
     });
 
@@ -353,11 +353,11 @@ asio::awaitable<void> test_delay_and_start_now() {
     XX_TEST_EXPECT_TRUE(stateKeptQueued);
     XX_TEST_EXPECT_TRUE(startedNow);
     XX_TEST_EXPECT_EQ(
-        fx->host->asyncWorkJson(delayedId).value("state", std::string{}),
+        fx->host->asyncWork().entryJson(delayedId).value("state", std::string{}),
         std::string{"done"}
     );
     // 已终态的任务不能再"提前开始"
-    XX_TEST_EXPECT_FALSE(fx->host->startAsyncWorkNow(delayedId));
+    XX_TEST_EXPECT_FALSE(fx->host->asyncWork().startNow(delayedId));
     co_return;
 }
 
@@ -375,21 +375,21 @@ asio::awaitable<void> test_queues_independent() {
     bool ok = false;
     ok = runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         auto ctx = fx->ctx();
-        auto a   = fx->host->submitAsyncWork(makeSpec(fx, "qa-task", "qa", queueCfg), ctx);
-        auto b   = fx->host->submitAsyncWork(makeSpec(fx, "qb-task", "qb", queueCfg), ctx);
+        auto a   = fx->host->asyncWork().submit(makeSpec(fx, "qa-task", "qa", queueCfg), ctx);
+        auto b   = fx->host->asyncWork().submit(makeSpec(fx, "qb-task", "qb", queueCfg), ctx);
         if (!a.accepted || !b.accepted) {
             co_return false;
         }
         // 两个都在跑 = 队列之间不互相挡
         co_return co_await waitUntil([&] {
-            return fx->host->runningAsyncWork() == 2 && fx->host->queuedAsyncWork() == 0;
+            return fx->host->asyncWork().runningCount() == 2 && fx->host->asyncWork().queuedCount() == 0;
         });
     });
     XX_TEST_EXPECT_TRUE(ok);
 
     const bool finished = runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_return co_await waitUntil([&] {
-            return fx->host->runningAsyncWork() == 0 && fx->host->asyncWorksJson().size() == 2;
+            return fx->host->asyncWork().runningCount() == 0 && fx->host->asyncWork().listJson().size() == 2;
         });
     });
     XX_TEST_EXPECT_TRUE(finished);
@@ -410,28 +410,28 @@ asio::awaitable<void> test_unbounded_queue() {
         auto   ctx = fx->ctx();
         size_t okCount = 0;
         for (int i = 0; i < 200; ++i) {
-            auto r = fx->host->submitAsyncWork(makeSpec(fx, "bulk"), ctx);
+            auto r = fx->host->asyncWork().submit(makeSpec(fx, "bulk"), ctx);
             if (r.accepted) {
                 ++okCount;
             }
         }
         accepted = okCount == 200;
         co_return co_await waitUntil([&] {
-            return fx->host->runningAsyncWork() == 1 && fx->host->queuedAsyncWork() == 199;
+            return fx->host->asyncWork().runningCount() == 1 && fx->host->asyncWork().queuedCount() == 199;
         });
     });
     XX_TEST_EXPECT_TRUE(accepted);
-    XX_TEST_EXPECT_EQ(fx->host->queuedAsyncWork(), size_t{199});
-    XX_TEST_EXPECT_EQ(fx->host->asyncWorksJson({}, {}, true, 500).size(), size_t{200});
+    XX_TEST_EXPECT_EQ(fx->host->asyncWork().queuedCount(), size_t{199});
+    XX_TEST_EXPECT_EQ(fx->host->asyncWork().listJson({}, {}, true, 500).size(), size_t{200});
 
     // 按创建者整批取消 (agent 关停路径)
-    const size_t canceled = fx->host->cancelAsyncWorks(fx->ctx());
+    const size_t canceled = fx->host->asyncWork().cancelByCreator(fx->ctx());
     XX_TEST_EXPECT_EQ(canceled, size_t{200});
-    XX_TEST_EXPECT_EQ(fx->host->queuedAsyncWork(), size_t{0});
+    XX_TEST_EXPECT_EQ(fx->host->asyncWork().queuedCount(), size_t{0});
 
     const bool cleared = runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_return co_await waitUntil([&] {
-            return fx->host->runningAsyncWork() == 0;
+            return fx->host->asyncWork().runningCount() == 0;
         });
     });
     XX_TEST_EXPECT_TRUE(cleared);
@@ -450,29 +450,29 @@ asio::awaitable<void> test_no_linger_sweep() {
     bool firstDone = false;
     runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         auto ctx = fx->ctx();
-        auto r   = fx->host->submitAsyncWork(makeSpec(fx, "one-shot", {}, cfg), ctx);
+        auto r   = fx->host->asyncWork().submit(makeSpec(fx, "one-shot", {}, cfg), ctx);
         if (!r.accepted) {
             co_return false;
         }
         firstDone = co_await waitUntil([&] {
-            const auto ledger = fx->host->asyncWorkJson(r.asyncId);
+            const auto ledger = fx->host->asyncWork().entryJson(r.asyncId);
             return ledger.value("state", std::string{}) == "done";
         });
         co_return firstDone;
     });
     XX_TEST_EXPECT_TRUE(firstDone);
-    XX_TEST_EXPECT_EQ(fx->host->asyncWorksJson().size(), size_t{1});
+    XX_TEST_EXPECT_EQ(fx->host->asyncWork().listJson().size(), size_t{1});
 
     // 再提交一条: 已收尾的旧条目不会被清掉
     bool secondSubmitted = false;
     runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         auto ctx = fx->ctx();
-        auto r   = fx->host->submitAsyncWork(makeSpec(fx, "next-one", {}, cfg), ctx);
+        auto r   = fx->host->asyncWork().submit(makeSpec(fx, "next-one", {}, cfg), ctx);
         secondSubmitted = r.accepted;
         co_return true;
     });
     XX_TEST_EXPECT_TRUE(secondSubmitted);
-    XX_TEST_EXPECT_EQ(fx->host->asyncWorksJson().size(), size_t{2});
+    XX_TEST_EXPECT_EQ(fx->host->asyncWork().listJson().size(), size_t{2});
     co_return;
 }
 
@@ -485,19 +485,19 @@ asio::awaitable<void> test_session_id_is_async_id() {
 
     std::string asyncId;
     runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
-        auto r = fx->host->submitAsyncWork(makeSpec(fx, "sessionprobe"), fx->ctx());
+        auto r = fx->host->asyncWork().submit(makeSpec(fx, "sessionprobe"), fx->ctx());
         if (!r.accepted) {
             co_return false;
         }
         asyncId = r.asyncId;
         co_return co_await waitUntil([&] {
-            return fx->host->asyncWorkJson(asyncId).value("state", std::string{}) == "running";
+            return fx->host->asyncWork().entryJson(asyncId).value("state", std::string{}) == "running";
         });
     });
     XX_TEST_EXPECT_FALSE(asyncId.empty());
 
     // 运行期节点: agentId 与 sessionId 都在任务表/节点里
-    const auto ledger  = fx->host->asyncWorkJson(asyncId);
+    const auto ledger  = fx->host->asyncWork().entryJson(asyncId);
     const auto agentId = ledger.value("agentId", std::string{});
     XX_TEST_EXPECT_EQ(ledger.value("state", std::string{}), std::string{"running"});
     if (!agentId.empty()) {
@@ -511,7 +511,7 @@ asio::awaitable<void> test_session_id_is_async_id() {
 
     runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_return co_await waitUntil([&] {
-            return fx->host->runningAsyncWork() == 0;
+            return fx->host->asyncWork().runningCount() == 0;
         });
     });
     g_da_sim_delay_ms = 0;
@@ -528,39 +528,39 @@ asio::awaitable<void> test_cancel_queued_and_running() {
     std::string runningId;
     std::string queuedId;
     runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
-        auto a = fx->host->submitAsyncWork(makeSpec(fx, "first"), fx->ctx());
-        auto b = fx->host->submitAsyncWork(makeSpec(fx, "second"), fx->ctx());
+        auto a = fx->host->asyncWork().submit(makeSpec(fx, "first"), fx->ctx());
+        auto b = fx->host->asyncWork().submit(makeSpec(fx, "second"), fx->ctx());
         if (!a.accepted || !b.accepted) {
             co_return false;
         }
         runningId = a.asyncId;
         queuedId  = b.asyncId;
         co_return co_await waitUntil([&] {
-            return fx->host->asyncWorkJson(runningId).value("state", std::string{})
+            return fx->host->asyncWork().entryJson(runningId).value("state", std::string{})
                        == "running"
-                   && fx->host->queuedAsyncWork() == 1;
+                   && fx->host->asyncWork().queuedCount() == 1;
         });
     });
 
     // 排队中的: 直接出队并按取消收尾
-    XX_TEST_EXPECT_TRUE(fx->host->cancelAsyncWork(queuedId));
+    XX_TEST_EXPECT_TRUE(fx->host->asyncWork().cancel(queuedId));
     XX_TEST_EXPECT_EQ(
-        fx->host->asyncWorkJson(queuedId).value("state", std::string{}),
+        fx->host->asyncWork().entryJson(queuedId).value("state", std::string{}),
         std::string{"canceled"}
     );
     // 运行中的: 置取消令牌, 收尾后仍是 canceled
-    XX_TEST_EXPECT_TRUE(fx->host->cancelAsyncWork(runningId));
+    XX_TEST_EXPECT_TRUE(fx->host->asyncWork().cancel(runningId));
 
     const bool settled = runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_return co_await waitUntil([&] {
-            return fx->host->runningAsyncWork() == 0
-                   && fx->host->asyncWorkJson(runningId).value("state", std::string{})
+            return fx->host->asyncWork().runningCount() == 0
+                   && fx->host->asyncWork().entryJson(runningId).value("state", std::string{})
                           == "canceled";
         });
     });
     XX_TEST_EXPECT_TRUE(settled);
     // 不存在的 id 返回 false
-    XX_TEST_EXPECT_FALSE(fx->host->cancelAsyncWork("async-9999"));
+    XX_TEST_EXPECT_FALSE(fx->host->asyncWork().cancel("async-9999"));
 
     g_da_sim_delay_ms = 0;
     co_return;
@@ -585,18 +585,18 @@ asio::awaitable<void> test_tool_kind_runs() {
     // 工具任务不需要 message: 不写也算受理
     XX_TEST_EXPECT_TRUE(spec.message.empty());
 
-    auto submitted = fx->host->submitAsyncWork(std::move(spec), ctx);
+    auto submitted = fx->host->asyncWork().submit(std::move(spec), ctx);
     XX_TEST_EXPECT_TRUE(submitted.accepted);
 
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_return co_await waitUntil([&] {
             const auto state
-                = fx->host->asyncWorkJson(submitted.asyncId).value("state", std::string{});
+                = fx->host->asyncWork().entryJson(submitted.asyncId).value("state", std::string{});
             return state == "done" || state == "failed" || state == "canceled";
         });
     }));
 
-    const auto entry = fx->host->asyncWorkJson(submitted.asyncId);
+    const auto entry = fx->host->asyncWork().entryJson(submitted.asyncId);
     XX_TEST_EXPECT_EQ(entry.value("state", std::string{}), std::string{"done"});
     XX_TEST_EXPECT_EQ(entry.value("kind", std::string{}), std::string{"tool"});
     XX_TEST_EXPECT_EQ(entry.value("name", std::string{}), std::string{"sleepy"});
@@ -625,7 +625,7 @@ asio::awaitable<void> test_tool_kind_failures() {
     // 缺 toolName: 直接拒
     agentxx::agent::AsyncWorkSpec noName;
     noName.kind = agentxx::agent::AsyncWorkKind::Tool;
-    auto r1     = fx->host->submitAsyncWork(std::move(noName), ctx);
+    auto r1     = fx->host->asyncWork().submit(std::move(noName), ctx);
     XX_TEST_EXPECT_FALSE(r1.accepted);
     XX_TEST_EXPECT_TRUE(r1.error.find("toolName") != std::string::npos);
 
@@ -634,7 +634,7 @@ asio::awaitable<void> test_tool_kind_failures() {
     noCtx.kind       = agentxx::agent::AsyncWorkKind::Tool;
     noCtx.toolName   = "aw_test_sleep";
     noCtx.baseConfig = fx->cfg;
-    auto r2          = fx->host->submitAsyncWork(std::move(noCtx), nullptr);
+    auto r2          = fx->host->asyncWork().submit(std::move(noCtx), nullptr);
     XX_TEST_EXPECT_FALSE(r2.accepted);
     XX_TEST_EXPECT_TRUE(r2.error.find("creator") != std::string::npos);
 
@@ -644,7 +644,7 @@ asio::awaitable<void> test_tool_kind_failures() {
     unknown.toolName         = "aw_no_such_tool";
     unknown.creatorSessionId = fx->sessionId;
     unknown.baseConfig       = fx->cfg;
-    auto r3                  = fx->host->submitAsyncWork(std::move(unknown), ctx);
+    auto r3                  = fx->host->asyncWork().submit(std::move(unknown), ctx);
     XX_TEST_EXPECT_TRUE(r3.accepted);
 
     // 工具自己返回失败: 任务表按 failed 记, 正文进 error
@@ -654,24 +654,24 @@ asio::awaitable<void> test_tool_kind_failures() {
     failing.toolArgs         = Json{{"fail", true}};
     failing.creatorSessionId = fx->sessionId;
     failing.baseConfig       = fx->cfg;
-    auto r4                  = fx->host->submitAsyncWork(std::move(failing), ctx);
+    auto r4                  = fx->host->asyncWork().submit(std::move(failing), ctx);
     XX_TEST_EXPECT_TRUE(r4.accepted);
 
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         auto settled = [&](const std::string& id) {
-            const auto state = fx->host->asyncWorkJson(id).value("state", std::string{});
+            const auto state = fx->host->asyncWork().entryJson(id).value("state", std::string{});
             return state == "done" || state == "failed" || state == "canceled";
         };
         co_return co_await waitUntil([&] { return settled(r3.asyncId) && settled(r4.asyncId); });
     }));
 
-    const auto missing = fx->host->asyncWorkJson(r3.asyncId);
+    const auto missing = fx->host->asyncWork().entryJson(r3.asyncId);
     XX_TEST_EXPECT_EQ(missing.value("state", std::string{}), std::string{"failed"});
     XX_TEST_EXPECT_TRUE(
         missing.value("error", std::string{}).find("not found") != std::string::npos
     );
 
-    const auto failed = fx->host->asyncWorkJson(r4.asyncId);
+    const auto failed = fx->host->asyncWork().entryJson(r4.asyncId);
     XX_TEST_EXPECT_EQ(failed.value("state", std::string{}), std::string{"failed"});
     XX_TEST_EXPECT_TRUE(
         failed.value("error", std::string{}).find("tool said no") != std::string::npos
@@ -680,7 +680,7 @@ asio::awaitable<void> test_tool_kind_failures() {
     // message 为空时仍要拒 (agent 任务那条规则不能被放宽)
     auto bad = makeSpec(fx, "no-message");
     bad.message.clear();
-    auto rejected = fx->host->submitAsyncWork(std::move(bad), ctx);
+    auto rejected = fx->host->asyncWork().submit(std::move(bad), ctx);
     XX_TEST_EXPECT_FALSE(rejected.accepted);
     XX_TEST_EXPECT_TRUE(rejected.error.find("message") != std::string::npos);
     co_return;
@@ -701,27 +701,27 @@ asio::awaitable<void> test_tool_kind_cancel() {
     spec.toolArgs         = Json{{"sleepMs", 3000}};
     spec.creatorSessionId = fx->sessionId;
     spec.baseConfig       = fx->cfg;
-    auto submitted        = fx->host->submitAsyncWork(std::move(spec), ctx);
+    auto submitted        = fx->host->asyncWork().submit(std::move(spec), ctx);
     XX_TEST_EXPECT_TRUE(submitted.accepted);
 
     // 等它真的跑起来再取消 (排队中取消是出队, 走的是另一条分支)
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_return co_await waitUntil([&] {
-            return fx->host->asyncWorkJson(submitted.asyncId).value("state", std::string{})
+            return fx->host->asyncWork().entryJson(submitted.asyncId).value("state", std::string{})
                    == "running";
         });
     }));
-    XX_TEST_EXPECT_TRUE(fx->host->cancelAsyncWork(submitted.asyncId));
+    XX_TEST_EXPECT_TRUE(fx->host->asyncWork().cancel(submitted.asyncId));
 
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_return co_await waitUntil([&] {
-            return fx->host->asyncWorkJson(submitted.asyncId).value("state", std::string{})
+            return fx->host->asyncWork().entryJson(submitted.asyncId).value("state", std::string{})
                    == "canceled";
         });
     }));
-    const auto entry = fx->host->asyncWorkJson(submitted.asyncId);
+    const auto entry = fx->host->asyncWork().entryJson(submitted.asyncId);
     XX_TEST_EXPECT_TRUE(entry.value("canceled", false));
-    XX_TEST_EXPECT_EQ(fx->host->runningAsyncWork(), size_t{0});
+    XX_TEST_EXPECT_EQ(fx->host->asyncWork().runningCount(), size_t{0});
     co_return;
 }
 
@@ -732,44 +732,44 @@ asio::awaitable<void> test_interrupt_policy_from_config() {
 
     // 配置 deny: 不指定策略的任务解析为 deny
     fx->cfg->asyncWorkInterruptPolicy = "deny";
-    auto fromConfig                   = fx->host->submitAsyncWork(makeSpec(fx, "deny-default"), fx->ctx());
+    auto fromConfig                   = fx->host->asyncWork().submit(makeSpec(fx, "deny-default"), fx->ctx());
     XX_TEST_EXPECT_TRUE(fromConfig.accepted);
     XX_TEST_EXPECT_EQ(
-        fx->host->asyncWorkJson(fromConfig.asyncId).value("interruptPolicy", std::string{}),
+        fx->host->asyncWork().entryJson(fromConfig.asyncId).value("interruptPolicy", std::string{}),
         std::string{"deny"}
     );
 
     // 单次提交显式给 allow: 覆盖配置
     auto explicitSpec            = makeSpec(fx, "allow-explicit");
     explicitSpec.interruptPolicy = agentxx::agent::AsyncInterruptPolicy::Allow;
-    auto explicitRes             = fx->host->submitAsyncWork(std::move(explicitSpec), fx->ctx());
+    auto explicitRes             = fx->host->asyncWork().submit(std::move(explicitSpec), fx->ctx());
     XX_TEST_EXPECT_TRUE(explicitRes.accepted);
     XX_TEST_EXPECT_EQ(
-        fx->host->asyncWorkJson(explicitRes.asyncId).value("interruptPolicy", std::string{}),
+        fx->host->asyncWork().entryJson(explicitRes.asyncId).value("interruptPolicy", std::string{}),
         std::string{"allow"}
     );
 
     // 配置改成 allow: 后续未指定的任务跟随
     fx->cfg->asyncWorkInterruptPolicy = "allow";
-    auto cfgAllow                     = fx->host->submitAsyncWork(makeSpec(fx, "allow-default"), fx->ctx());
+    auto cfgAllow                     = fx->host->asyncWork().submit(makeSpec(fx, "allow-default"), fx->ctx());
     XX_TEST_EXPECT_TRUE(cfgAllow.accepted);
     XX_TEST_EXPECT_EQ(
-        fx->host->asyncWorkJson(cfgAllow.asyncId).value("interruptPolicy", std::string{}),
+        fx->host->asyncWork().entryJson(cfgAllow.asyncId).value("interruptPolicy", std::string{}),
         std::string{"allow"}
     );
 
     // 配置里的非法取值: 按默认 bubble (加载期已校验, 这里只保证回退不崩)
     fx->cfg->asyncWorkInterruptPolicy = "bogus";
-    auto cfgBogus                     = fx->host->submitAsyncWork(makeSpec(fx, "bogus-default"), fx->ctx());
+    auto cfgBogus                     = fx->host->asyncWork().submit(makeSpec(fx, "bogus-default"), fx->ctx());
     XX_TEST_EXPECT_TRUE(cfgBogus.accepted);
     XX_TEST_EXPECT_EQ(
-        fx->host->asyncWorkJson(cfgBogus.asyncId).value("interruptPolicy", std::string{}),
+        fx->host->asyncWork().entryJson(cfgBogus.asyncId).value("interruptPolicy", std::string{}),
         std::string{"bubble"}
     );
 
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_return co_await waitUntil([&] {
-            return fx->host->runningAsyncWork() == 0 && fx->host->queuedAsyncWork() == 0;
+            return fx->host->asyncWork().runningCount() == 0 && fx->host->asyncWork().queuedCount() == 0;
         });
     }));
     co_return;
@@ -913,7 +913,7 @@ asio::awaitable<void> test_session_store_claim() {
         auto spec            = makeSpec(fx, "store-no-dir");
         spec.sessionStore    = true;
         spec.sessionStoreDir.clear();
-        auto rejected        = fx->host->submitAsyncWork(std::move(spec), fx->ctx());
+        auto rejected        = fx->host->asyncWork().submit(std::move(spec), fx->ctx());
         XX_TEST_EXPECT_FALSE(rejected.accepted);
         XX_TEST_EXPECT_TRUE(rejected.error.find("store") != std::string::npos);
     }
@@ -935,14 +935,14 @@ asio::awaitable<void> test_session_store_claim() {
         auto spec            = makeSpec(fx, "store-job");
         spec.sessionStore    = true;
         spec.sessionStoreDir = root;
-        auto r               = fx->host->submitAsyncWork(std::move(spec), fx->ctx());
+        auto r               = fx->host->asyncWork().submit(std::move(spec), fx->ctx());
         asyncId              = r.asyncId;
         co_return r.accepted && !r.asyncId.empty();
     }));
     XX_TEST_EXPECT_FALSE(asyncId.empty());
 
     const auto ownsSession = [&] {
-        const auto occ = fx->host->sessionOccupancyJson();
+        const auto occ = fx->host->sessionClaims().occupancyJson();
         for (const auto& [key, value] : occ.items()) {
             if (key.find(asyncId) != std::string::npos) {
                 return value.is_string()
@@ -956,12 +956,12 @@ asio::awaitable<void> test_session_store_claim() {
     // 等任务结束: 占用释放 (磁盘上的会话目录保留, 供事后回看)
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_return co_await waitUntil([&] {
-            return fx->host->runningAsyncWork() == 0 && fx->host->queuedAsyncWork() == 0;
+            return fx->host->asyncWork().runningCount() == 0 && fx->host->asyncWork().queuedCount() == 0;
         });
     }));
     XX_TEST_EXPECT_FALSE(ownsSession());
     XX_TEST_EXPECT_EQ(
-        fx->host->asyncWorkJson(asyncId).value("state", std::string{}),
+        fx->host->asyncWork().entryJson(asyncId).value("state", std::string{}),
         std::string{"done"}
     );
 
@@ -981,7 +981,7 @@ asio::awaitable<void> test_creator_gone_still_runs() {
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         auto spec             = makeSpec(fx, "orphan-job", {}, snapshot);
         spec.creatorSessionId = "gone-session";
-        auto r                = fx->host->submitAsyncWork(std::move(spec), nullptr);
+        auto r                = fx->host->asyncWork().submit(std::move(spec), nullptr);
         asyncId               = r.asyncId;
         co_return r.accepted;
     }));
@@ -990,11 +990,11 @@ asio::awaitable<void> test_creator_gone_still_runs() {
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_return co_await waitUntil([&] {
             const auto state
-                = fx->host->asyncWorkJson(asyncId).value("state", std::string{});
+                = fx->host->asyncWork().entryJson(asyncId).value("state", std::string{});
             return state == "done" || state == "failed" || state == "canceled";
         });
     }));
-    const auto entry = fx->host->asyncWorkJson(asyncId);
+    const auto entry = fx->host->asyncWork().entryJson(asyncId);
     XX_TEST_EXPECT_EQ(entry.value("state", std::string{}), std::string{"done"});
     XX_TEST_EXPECT_FALSE(entry.value("delivered", true));
     XX_TEST_EXPECT_TRUE(entry.value("result", std::string{}).find("async work result") != std::string::npos);
@@ -1035,14 +1035,14 @@ asio::awaitable<void> test_works_changed_notification() {
     std::vector<std::string> ids;
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         for (int i = 0; i < 2; ++i) {
-            auto r = fx->host->submitAsyncWork(makeSpec(fx, "notify-job"), ctx);
+            auto r = fx->host->asyncWork().submit(makeSpec(fx, "notify-job"), ctx);
             if (!r.accepted) {
                 co_return false;
             }
             ids.push_back(r.asyncId);
         }
         co_return co_await waitUntil([&] {
-            return fx->host->runningAsyncWork() == 1 && fx->host->queuedAsyncWork() == 1
+            return fx->host->asyncWork().runningCount() == 1 && fx->host->asyncWork().queuedCount() == 1
                    && sink->notifications.load() > 0;
         });
     }));
@@ -1064,7 +1064,7 @@ asio::awaitable<void> test_works_changed_notification() {
 
     // 排队中被取消: 也是一次状态变化 (这条没入过运行态, 终态推送只在这里发)
     const int beforeCancel = sink->notifications.load();
-    XX_TEST_EXPECT_TRUE(fx->host->cancelAsyncWork(ids[1]));
+    XX_TEST_EXPECT_TRUE(fx->host->asyncWork().cancel(ids[1]));
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_return co_await waitUntil(
             [&] {
@@ -1078,7 +1078,7 @@ asio::awaitable<void> test_works_changed_notification() {
     XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
         co_return co_await waitUntil(
             [&] {
-                return fx->host->runningAsyncWork() == 0 && fx->host->queuedAsyncWork() == 0
+                return fx->host->asyncWork().runningCount() == 0 && fx->host->asyncWork().queuedCount() == 0
                        && sink->notifications.load() >= 4;
             },
             8000
@@ -1093,13 +1093,13 @@ asio::awaitable<void> test_works_changed_notification() {
         }
         session->inputSink.reset();
         const int before = sink->notifications.load();
-        auto      r      = fx->host->submitAsyncWork(makeSpec(fx, "silent-job"), ctx);
+        auto      r      = fx->host->asyncWork().submit(makeSpec(fx, "silent-job"), ctx);
         if (!r.accepted) {
             co_return false;
         }
         const bool idle = co_await waitUntil(
             [&] {
-                return fx->host->runningAsyncWork() == 0 && fx->host->queuedAsyncWork() == 0;
+                return fx->host->asyncWork().runningCount() == 0 && fx->host->asyncWork().queuedCount() == 0;
             },
             8000
         );

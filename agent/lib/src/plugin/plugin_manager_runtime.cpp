@@ -517,7 +517,7 @@ int32_t PluginManager::runtimeOpenChannel(
     // 恰恰是按 agent 各自存放的, 不同根同名本来就可以共存。
     if (auto host = runtimeHost()) {
         const std::string ownerTag = fmt::format("plugin:{}#{}", inst->name, channel->channelId);
-        if (!host->claimSession(root->sessionKey(), channel->sessionId, ownerTag)) {
+        if (!host->sessionClaims().claim(root->sessionKey(), channel->sessionId, ownerTag)) {
             err = fmt::format(
                 "open_channel: 会话 '{}' 已被别的通道驱动 (存储根 '{}')",
                 channel->sessionId,
@@ -548,7 +548,7 @@ int32_t PluginManager::runtimeOpenChannel(
     if (rc != AGENTXX_RESULT_OK) {
         // 启动失败: 释放会话占用与记录, 不留下半成品
         if (auto host = runtimeHost()) {
-            host->releaseSession(
+            host->sessionClaims().release(
                 root->sessionKey(),
                 channel->sessionId,
                 fmt::format("plugin:{}#{}", inst->name, channel->channelId)
@@ -728,7 +728,7 @@ void PluginManager::runtimeCloseChannelNow(RuntimeChannel& channel, std::string_
     // 会话占用释放: 之后同 sessionId 可以再开一个通道
     if (auto sessionHost = runtimeHost()) {
         if (auto* sessionRoot = runtimeRootOf(nullptr, channel.rootId); sessionRoot != nullptr) {
-            sessionHost->releaseSession(
+            sessionHost->sessionClaims().release(
                 sessionRoot->sessionKey(),
                 channel.sessionId,
                 fmt::format("plugin:{}#{}", channel.owner, channel.channelId)
@@ -1060,7 +1060,7 @@ void PluginManager::releaseRuntimeOfOwner(std::string_view owner) {
     // 后台任务: 先置取消令牌 (排队中直接出队, 运行中的终态照常记录)
     // - 必须在释放根之前做: 任务挂在根上, 根没了就找不到执行体
     if (auto host = runtimeHost(); host && !owner.empty()) {
-        const auto count = host->cancelAsyncWorksOfOwner(fmt::format("plugin:{}", owner));
+        const auto count = host->asyncWork().cancelByOwner(fmt::format("plugin:{}", owner));
         if (count > 0) {
             XX_LOGI("[runtime] canceled {} background task(s) of `{}`", count, owner);
         }
@@ -1169,7 +1169,7 @@ PluginManager::AsyncSubmitOutcome
                   }
               };
     }
-    auto res = host->submitAsyncWork(std::move(work), ctx);
+    auto res = host->asyncWork().submit(std::move(work), ctx);
     if (!res.accepted) {
         out.code  = AGENTXX_RESULT_ERR_ARG;
         out.error = res.error;
@@ -1195,14 +1195,14 @@ int32_t PluginManager::runtimeCancelAsyncWork(PluginInstance* inst, std::string_
         return AGENTXX_RESULT_ERR_UNSUPPORTED;
     }
     // 只能取消本实例提交的: 别人的任务不允许跨插件干预
-    const auto entry = host->asyncWorkJson(asyncId);
+    const auto entry = host->asyncWork().entryJson(asyncId);
     if (entry.is_object() && entry.size() == 0) {
         return AGENTXX_RESULT_ERR_NOT_FOUND;
     }
     if (entry.value("owner", std::string{}) != fmt::format("plugin:{}", inst->name)) {
         return AGENTXX_RESULT_ERR_ARG;
     }
-    return host->cancelAsyncWork(asyncId) ? AGENTXX_RESULT_OK
+    return host->asyncWork().cancel(asyncId) ? AGENTXX_RESULT_OK
                                           : AGENTXX_RESULT_ERR_STATE;
 }
 
@@ -1214,7 +1214,7 @@ std::string PluginManager::runtimeGetAsyncWork(PluginInstance* inst, std::string
     if (!host) {
         return {};
     }
-    const auto entry = host->asyncWorkJson(asyncId);
+    const auto entry = host->asyncWork().entryJson(asyncId);
     if (!entry.is_object() || entry.size() == 0) {
         return {};
     }
@@ -1232,7 +1232,7 @@ std::string PluginManager::runtimeListAsyncWork(PluginInstance* inst, std::strin
     if (!host) {
         return {};
     }
-    const auto all = host->asyncWorksJson({}, sessionId, true, 100);
+    const auto all = host->asyncWork().listJson({}, sessionId, true, 100);
     if (!all.is_array()) {
         return {};
     }

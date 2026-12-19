@@ -1,0 +1,153 @@
+#include "agentxx/agent/session_claims.h"
+
+#include "agentxx/agent/context.h"
+#include "agentxx/agent/session_store.h"
+#include "utilxx_base/log.h"
+#include "utilxx_base/string_util.h"
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+
+namespace agentxx {
+namespace agent {
+
+namespace {
+
+/// 规范化会话存储根 (比较用): 绝对路径 + 消解符号链接; Windows 统一小写
+std::string normalizeStoreRoot(std::string_view root) {
+    namespace fs = std::filesystem;
+    if (root.empty()) {
+        return {};
+    }
+    std::error_code ec;
+    fs::path        path = utilxx_base::utf8ToPath(std::string{root});
+    fs::path        abs  = fs::absolute(path, ec);
+    if (ec) {
+        abs = path;
+    }
+    ec.clear();
+    fs::path canon = fs::weakly_canonical(abs, ec);
+    if (ec) {
+        canon = abs.lexically_normal();
+    }
+    std::string out = utilxx_base::pathToUtf8Generic(canon);
+    // 去掉末尾分隔符: `weakly_canonical` 会保留输入里的结尾分隔符,
+    // 否则 `.../a` 与 `.../a/` 会变成两个不同的键
+    while (out.size() > 1 && (out.back() == '/' || out.back() == '\\')) {
+        out.pop_back();
+    }
+#if XX_IS_WIN_D
+    // Windows 路径不区分大小写: 统一小写后再比较
+    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+#endif
+    return out;
+}
+
+} // namespace
+
+bool SessionClaims::claimStoreRoot(AgentContext& ctx, std::string_view agentId) {
+    if (!ctx.sessions || !ctx.sessions->sessionStore) {
+        // 没有会话存储 (子代理默认): 不占用存储根, 也就不用比较
+        return true;
+    }
+    const std::string root = normalizeStoreRoot(ctx.sessions->sessionStore->rootDir());
+    if (root.empty()) {
+        return true;
+    }
+    const std::string id{agentId.empty() ? std::string_view{"root"} : agentId};
+    auto              it = storeRoots_.find(root);
+    if (it != storeRoots_.end() && it->second != id) {
+        XX_LOGE(
+            "session store root '{}' is already open by agent '{}', rejecting agent '{}' opening the same store root "
+            "(one on-disk session store can only be written by one agent)",
+            root,
+            it->second,
+            id
+        );
+        return false;
+    }
+    storeRoots_[root] = id;
+    return true;
+}
+
+void SessionClaims::releaseStoreRoot(std::string_view agentId) {
+    std::erase_if(storeRoots_, [agentId](const auto& item) {
+        return item.second == agentId;
+    });
+}
+
+utilxx_base::Json SessionClaims::storeOwnersJson() const {
+    utilxx_base::Json out = utilxx_base::Json::object();
+    for (const auto& [root, agentId] : storeRoots_) {
+        out[root] = agentId;
+    }
+    return out;
+}
+
+bool SessionClaims::claim(
+    std::string_view storeRoot,
+    std::string_view sessionId,
+    std::string_view owner
+) {
+    if (sessionId.empty()) {
+        return false;
+    }
+    const std::string key = normalizeStoreRoot(storeRoot) + "|" + std::string{sessionId};
+    std::lock_guard<std::mutex> lock(sessionMutex_);
+    auto                        it = sessionOccupancy_.find(key);
+    if (it != sessionOccupancy_.end()) {
+        if (it->second == owner) {
+            return true; // 同一归属者重复占用: 幂等
+        }
+        XX_LOGE(
+            "SessionClaims::claim: session '{}' (store root '{}') is already owned by '{}', refusing '{}' driving the same session",
+            sessionId,
+            storeRoot,
+            it->second,
+            owner
+        );
+        return false;
+    }
+    sessionOccupancy_.emplace(key, std::string{owner});
+    return true;
+}
+
+void SessionClaims::release(
+    std::string_view storeRoot,
+    std::string_view sessionId,
+    std::string_view owner
+) {
+    if (sessionId.empty()) {
+        return;
+    }
+    const std::string           key = normalizeStoreRoot(storeRoot) + "|" + std::string{sessionId};
+    std::lock_guard<std::mutex> lock(sessionMutex_);
+    auto                        it = sessionOccupancy_.find(key);
+    if (it == sessionOccupancy_.end()) {
+        return;
+    }
+    if (it->second != owner) {
+        XX_LOGW(
+            "SessionClaims::release: session '{}' belongs to '{}', refusing release by '{}' (guards against releasing someone else's session)",
+            sessionId,
+            it->second,
+            owner
+        );
+        return;
+    }
+    sessionOccupancy_.erase(it);
+}
+
+utilxx_base::Json SessionClaims::occupancyJson() const {
+    utilxx_base::Json out = utilxx_base::Json::object();
+    std::lock_guard<std::mutex> lock(sessionMutex_);
+    for (const auto& [key, owner] : sessionOccupancy_) {
+        out[key] = owner;
+    }
+    return out;
+}
+
+} // namespace agent
+} // namespace agentxx

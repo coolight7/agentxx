@@ -479,7 +479,7 @@ std::string buildDiagnosticsText(
         }
         // 会话存储根占用 (同一份磁盘会话只能由一个 agent 写)
         if (auto host = ctx.host.lock(); host != nullptr) {
-            const auto owners = host->sessionStoreOwnersJson();
+            const auto owners = host->sessionClaims().storeOwnersJson();
             lines.push_back("");
             lines.push_back("## session store roots");
             if (owners.empty()) {

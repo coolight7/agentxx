@@ -2,14 +2,16 @@
 #include "agentxx/agent/io/host_endpoint.h"
 
 #include "agentxx/agent/agent_runner.h"
+#include "agentxx/agent/async_work_service.h"
 #include "agentxx/agent/code_agent.h"
+#include "agentxx/agent/host_messaging.h"
+#include "agentxx/agent/session_claims.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/event/naming.h"
 #include "agentxx/middlewares/permission.h"
 #include "agentxx/plugin/plugin_manager.h"
-#include "agentxx/protocol/a2a_client.h"
 #include "agentxx/protocol/provider_common.h"
 #include "agentxx/tools/subagent.h"
 #include "agentxx/util/exception.h"
@@ -26,9 +28,7 @@
 #include "utilxx_base/string_util.h"
 #include <algorithm>
 #include <cassert>
-#include <cctype>
 #include <chrono>
-#include <filesystem>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -285,7 +285,7 @@ void AgentRegistry::clear() {
 std::shared_ptr<AgentHost> AgentHost::create(Config cfg) {
     std::shared_ptr<AgentHost> host(new AgentHost(std::move(cfg)));
     // 异步任务管理器 (进程一份): 队列/额度/任务表都挂在它上面
-    host->asyncWork_ = std::make_unique<AsyncWorkManager>(host);
+    host->asyncWork_ = AsyncWorkService::create(host);
     // agent 节点容器总线: 派生与跨 agent 消息服务
     std::weak_ptr<AgentHost> self = host;
 
@@ -360,7 +360,7 @@ std::shared_ptr<AgentHost> AgentHost::create(Config cfg) {
                         .errorMessage = "AgentHost no longer available",
                     };
                 }
-                co_return co_await ptr->sendMessage(req);
+                co_return co_await ptr->messaging().sendMessage(req);
             }
         );
 
@@ -406,6 +406,30 @@ std::shared_ptr<agentxx::plugin::PluginManager> AgentHost::pluginHost() const {
     return pluginHost_;
 }
 
+AsyncWorkService& AgentHost::asyncWork() {
+    return *asyncWork_;
+}
+
+const AsyncWorkService& AgentHost::asyncWork() const {
+    return *asyncWork_;
+}
+
+SessionClaims& AgentHost::sessionClaims() {
+    return sessionClaims_;
+}
+
+const SessionClaims& AgentHost::sessionClaims() const {
+    return sessionClaims_;
+}
+
+HostMessaging& AgentHost::messaging() {
+    return messaging_;
+}
+
+const HostMessaging& AgentHost::messaging() const {
+    return messaging_;
+}
+
 asio::awaitable<void> AgentHost::loadPluginsAsync() {
     if (pluginsLoaded_) {
         co_return; // 幂等: 插件只加载一次
@@ -424,169 +448,12 @@ asio::awaitable<void> AgentHost::loadPluginsAsync() {
     co_return;
 }
 
-size_t AgentHost::runningSubagents() const {
-    return runningAsyncWork();
-}
-
-size_t AgentHost::runningAsyncWork() const {
-    return asyncWork_ ? asyncWork_->runningCount() : 0;
-}
-
 std::shared_ptr<agentxx::agent::ModelProviderRegistry> AgentHost::modelRegistry() const {
     return modelRegistry_;
 }
 
-size_t AgentHost::queuedAsyncWork(std::string_view queueKey) const {
-    return asyncWork_ ? asyncWork_->queuedCount(queueKey) : 0;
-}
-
-AsyncWorkSubmitResult
-    AgentHost::submitAsyncWork(AsyncWorkSpec spec, std::shared_ptr<AgentContext> creator) {
-    if (!asyncWork_) {
-        AsyncWorkSubmitResult out;
-        out.error = "async work is not available (host not created through create())";
-        return out;
-    }
-    return asyncWork_->submit(std::move(spec), std::move(creator));
-}
-
-bool AgentHost::cancelAsyncWork(std::string_view asyncId, bool claimResult) {
-    return asyncWork_ ? asyncWork_->cancel(asyncId, claimResult) : false;
-}
-
-bool AgentHost::startAsyncWorkNow(std::string_view asyncId) {
-    return asyncWork_ ? asyncWork_->startNow(asyncId) : false;
-}
-
-bool AgentHost::setAsyncWorkDelay(std::string_view asyncId, int64_t delayMs) {
-    return asyncWork_ ? asyncWork_->setDelay(asyncId, delayMs) : false;
-}
-
-asio::awaitable<AsyncWorkManager::WaitOutcome> AgentHost::waitAsyncWorkResult(
-    std::string_view                              asyncId,
-    int64_t                                       timeoutMs,
-    std::shared_ptr<neograph::graph::CancelToken> token
-) {
-    if (!asyncWork_) {
-        co_return AsyncWorkManager::WaitOutcome::AlreadyTerminal;
-    }
-    co_return co_await asyncWork_->waitTerminal(asyncId, timeoutMs, std::move(token));
-}
-
-std::shared_ptr<neograph::graph::CancelToken>
-    AgentHost::asyncWorkCancelToken(std::string_view asyncId, std::string_view creatorSessionId) const {
-    return asyncWork_ ? asyncWork_->cancelTokenFor(asyncId, creatorSessionId) : nullptr;
-}
-
-size_t AgentHost::cancelAsyncWorks(const std::shared_ptr<AgentContext>& creator) {
-    return asyncWork_ ? asyncWork_->cancelByCreator(creator) : 0;
-}
-
-size_t AgentHost::cancelAsyncWorksOfSession(std::string_view creatorSessionId) {
-    return asyncWork_ ? asyncWork_->cancelBySession(creatorSessionId) : 0;
-}
-
-size_t AgentHost::cancelAsyncWorksOfOwner(std::string_view owner) {
-    return asyncWork_ ? asyncWork_->cancelByOwner(owner) : 0;
-}
-
-utilxx_base::Json AgentHost::asyncWorkJson(std::string_view asyncId) const {
-    return asyncWork_ ? asyncWork_->entryJson(asyncId) : utilxx_base::Json::object();
-}
-
-utilxx_base::Json AgentHost::asyncWorksJson(
-    std::string_view creatorAgentId,
-    std::string_view creatorSessionId,
-    bool             includeFinished,
-    size_t           limit
-) const {
-    if (!asyncWork_) {
-        return utilxx_base::Json::array();
-    }
-    return asyncWork_->listJson(creatorAgentId, creatorSessionId, includeFinished, limit);
-}
-
-size_t AgentHost::shutdownAsyncWorks(std::string_view reason) {
-    return asyncWork_ ? asyncWork_->shutdown(reason) : 0;
-}
-
 std::shared_ptr<BaseAgent> AgentHost::rootAgent() const {
     return rootAgent_;
-}
-
-namespace {
-
-/// 规范化会话存储根 (比较用): 绝对路径 + 消解符号链接; Windows 统一小写
-std::string normalizeStoreRoot(std::string_view root) {
-    namespace fs = std::filesystem;
-    if (root.empty()) {
-        return {};
-    }
-    std::error_code ec;
-    fs::path        path = utilxx_base::utf8ToPath(std::string{root});
-    fs::path        abs  = fs::absolute(path, ec);
-    if (ec) {
-        abs = path;
-    }
-    ec.clear();
-    fs::path canon = fs::weakly_canonical(abs, ec);
-    if (ec) {
-        canon = abs.lexically_normal();
-    }
-    std::string out = utilxx_base::pathToUtf8Generic(canon);
-    // 去掉末尾分隔符: `weakly_canonical` 会保留输入里的结尾分隔符,
-    // 否则 `.../a` 与 `.../a/` 会变成两个不同的键
-    while (out.size() > 1 && (out.back() == '/' || out.back() == '\\')) {
-        out.pop_back();
-    }
-#if XX_IS_WIN_D
-    // Windows 路径不区分大小写: 统一小写后再比较
-    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-#endif
-    return out;
-}
-
-} // namespace
-
-bool AgentHost::claimSessionStoreRoot(AgentContext& ctx, std::string_view agentId) {
-    if (!ctx.sessions || !ctx.sessions->sessionStore) {
-        // 没有会话存储 (子代理默认): 不占用存储根, 也就不用比较
-        return true;
-    }
-    const std::string root = normalizeStoreRoot(ctx.sessions->sessionStore->rootDir());
-    if (root.empty()) {
-        return true;
-    }
-    const std::string id{agentId.empty() ? std::string_view{"root"} : agentId};
-    auto              it = storeRoots_.find(root);
-    if (it != storeRoots_.end() && it->second != id) {
-        XX_LOGE(
-            "session store root '{}' is already open by agent '{}', rejecting agent '{}' opening the same store root "
-            "(one on-disk session store can only be written by one agent)",
-            root,
-            it->second,
-            id
-        );
-        return false;
-    }
-    storeRoots_[root] = id;
-    return true;
-}
-
-void AgentHost::releaseSessionStoreRoot(std::string_view agentId) {
-    std::erase_if(storeRoots_, [agentId](const auto& item) {
-        return item.second == agentId;
-    });
-}
-
-utilxx_base::Json AgentHost::sessionStoreOwnersJson() const {
-    utilxx_base::Json out = utilxx_base::Json::object();
-    for (const auto& [root, agentId] : storeRoots_) {
-        out[root] = agentId;
-    }
-    return out;
 }
 
 void AgentHost::attachRoot(std::shared_ptr<BaseAgent> rootAgent) {
@@ -717,7 +584,7 @@ std::string AgentHost::mountRoot(std::shared_ptr<BaseAgent> agent, MountSpec spe
     ctx->agentId = agentId;
 
     // ---- 会话存储根: 同一份磁盘会话只能由一个 agent 写 ----
-    if (!claimSessionStoreRoot(*ctx, agentId)) {
+    if (!sessionClaims_.claimStoreRoot(*ctx, agentId)) {
         XX_LOGE("AgentHost::mountRoot: refusing to mount '{}' (session store root already taken by another agent)", agentId);
         return {};
     }
@@ -824,7 +691,7 @@ bool AgentHost::unmountRoot(std::string_view agentId) {
         rootAgent_.reset();
     }
     auto pending = detachNodeForClose(id);
-    releaseSessionStoreRoot(id);
+    sessionClaims_.releaseStoreRoot(id);
     // 真正的销毁要等该 agent 的插件 stop 与 session 写入磁盘 (agent->shutdownAsync), 只能是
     // 协程: 投递到容器 io 线程保活执行, 不在当前调用栈同步做 —— 插件在自己的 stop 里
     // 卸根时, 实例还挂在该根的挂载上 (实例未进入 Closed, 插件 unmount 回调还能跑),
@@ -975,69 +842,6 @@ void AgentHost::setControlPlane(std::shared_ptr<agentxx::control::ControlPlane> 
 
 std::shared_ptr<agentxx::control::ControlPlane> AgentHost::controlPlane() const {
     return controlPlane_;
-}
-
-bool AgentHost::claimSession(
-    std::string_view storeRoot,
-    std::string_view sessionId,
-    std::string_view owner
-) {
-    if (sessionId.empty()) {
-        return false;
-    }
-    const std::string key = normalizeStoreRoot(storeRoot) + "|" + std::string{sessionId};
-    std::lock_guard<std::mutex> lock(sessionOccupancyMutex_);
-    auto                        it = sessionOccupancy_.find(key);
-    if (it != sessionOccupancy_.end()) {
-        if (it->second == owner) {
-            return true; // 同一归属者重复占用: 幂等
-        }
-        XX_LOGE(
-            "AgentHost::claimSession: session '{}' (store root '{}') is already owned by '{}', refusing '{}' driving the same session",
-            sessionId,
-            storeRoot,
-            it->second,
-            owner
-        );
-        return false;
-    }
-    sessionOccupancy_.emplace(key, std::string{owner});
-    return true;
-}
-
-void AgentHost::releaseSession(
-    std::string_view storeRoot,
-    std::string_view sessionId,
-    std::string_view owner
-) {
-    if (sessionId.empty()) {
-        return;
-    }
-    const std::string           key = normalizeStoreRoot(storeRoot) + "|" + std::string{sessionId};
-    std::lock_guard<std::mutex> lock(sessionOccupancyMutex_);
-    auto                        it = sessionOccupancy_.find(key);
-    if (it == sessionOccupancy_.end()) {
-        return;
-    }
-    if (it->second != owner) {
-        XX_LOGW(
-            "AgentHost::releaseSession: session '{}' belongs to '{}', refusing release by '{}' (guards against releasing someone else's session)",
-            sessionId,
-            it->second,
-            owner
-        );
-        return;
-    }
-    sessionOccupancy_.erase(it);
-}
-
-utilxx_base::Json AgentHost::sessionOccupancyJson() const {
-    utilxx_base::Json out = utilxx_base::Json::object();
-    std::lock_guard<std::mutex> lock(sessionOccupancyMutex_);
-    for (const auto& [key, owner] : sessionOccupancy_) {
-        out[key] = owner;
-    }
-    return out;
 }
 
 std::shared_ptr<BaseAgent> AgentHost::createAgentInstance(std::shared_ptr<AgentConfig> config) {
@@ -1395,7 +1199,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     const auto parentId = std::string{parentSessionId};
     // 会话存储根独占: 子代理默认没有会话存储 (直接通过); 调用方自己开了存储时
     // 同一存储根已被别的 agent 占用就拒绝派生 (否则写库时才会静默串数据)
-    if (!claimSessionStoreRoot(*subCtx, agentId)) {
+    if (!sessionClaims_.claimStoreRoot(*subCtx, agentId)) {
         co_return events::RespSubagentBatchItem{
             .resultId     = task.resultId,
             .hasError     = true,
@@ -1826,7 +1630,7 @@ asio::awaitable<events::RespSubagentBatch> AgentHost::spawnBatch(
             spec.workDir = parentAgentCtx->getSessionWorkDir(req.parentSessionId);
         }
 
-        auto submitted = submitAsyncWork(std::move(spec), parentAgentCtx);
+        auto submitted = asyncWork_->submit(std::move(spec), parentAgentCtx);
         if (!submitted.accepted) {
             (*results)[i] = ItemResult{
                 .resultId     = task.resultId,
@@ -1931,112 +1735,6 @@ asio::awaitable<events::RespSubagentBatch> AgentHost::spawnBatch(
     co_return batchResp;
 }
 
-asio::awaitable<events::RespHostMessage> AgentHost::sendMessage(events::ReqHostMessage req) {
-    // 本地 mailbox 路由 (扩展点: 持久会话 agent 挂接)
-    auto it = mailboxes_.find(req.toAgentId);
-    if (it != mailboxes_.end()) {
-        co_return co_await it->second(req);
-    }
-    // 远程 agent 路由 (A2A 桥接): 本地与远程 agent 在消息面完全同构
-    auto rit = remoteAgents_.find(req.toAgentId);
-    if (rit != remoteAgents_.end()) {
-        co_return co_await sendViaA2a(rit->second, req);
-    }
-    co_return events::RespHostMessage{
-        .hasError     = true,
-        .errorMessage = fmt::format(
-            "Agent `{}` has no mailbox and is not registered as a remote agent: "
-            "passive message injection requires a persistent agent session",
-            req.toAgentId
-        ),
-    };
-}
-
-void AgentHost::registerRemoteAgent(
-    std::string_view                              agentId,
-    std::shared_ptr<agentxx::protocol::A2aClient> client
-) {
-    if (client) {
-        utilxx_base::insertOrAssignHeterogeneous(remoteAgents_, agentId, std::move(client));
-    } else {
-        utilxx_base::eraseHeterogeneous(remoteAgents_, agentId); // 异构删除免拷贝
-    }
-}
-
-void AgentHost::unregisterRemoteAgent(std::string_view agentId) {
-    utilxx_base::eraseHeterogeneous(remoteAgents_, agentId);
-}
-
-asio::awaitable<events::RespHostMessage> AgentHost::sendViaA2a(
-    std::shared_ptr<agentxx::protocol::A2aClient> client,
-    const events::ReqHostMessage&                 req
-) {
-    // 1) SendMessage → 服务端创建 task
-    auto sendResult = co_await client->sendMessage(req.message);
-    if (!sendResult.has_value()) {
-        co_return events::RespHostMessage{
-            .hasError     = true,
-            .errorMessage = fmt::format("A2A SendMessage failed: {}", sendResult.error()),
-        };
-    }
-    auto taskId = agentxx::protocol::A2aClient::extractTaskId(sendResult.value());
-    if (taskId.empty()) {
-        co_return events::RespHostMessage{
-            .hasError     = true,
-            .errorMessage = "A2A SendMessage returned no task id",
-        };
-    }
-
-    // 2) 轮询 GetTask 至终态 (500ms 间隔; 总超时 60s; 取消令牌同步生效)
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (req.cancelToken && req.cancelToken->is_cancelled()) {
-            co_return events::RespHostMessage{
-                .hasError     = true,
-                .errorMessage = fmt::format("A2A message to task `{}` Canceled", taskId),
-            };
-        }
-        auto taskResult = co_await client->getTask(taskId);
-        if (!taskResult.has_value()) {
-            co_return events::RespHostMessage{
-                .hasError     = true,
-                .errorMessage = fmt::format("A2A GetTask failed: {}", taskResult.error()),
-            };
-        }
-        const auto& task  = taskResult.value();
-        auto        state = agentxx::protocol::A2aClient::extractTaskState(task);
-        if (state == "TASK_STATE_COMPLETED") {
-            co_return events::RespHostMessage{
-                .content = agentxx::protocol::A2aClient::extractArtifactText(task),
-            };
-        }
-        if (state == "TASK_STATE_FAILED" || state == "TASK_STATE_CANCELED"
-            || state == "TASK_STATE_REJECTED") {
-            co_return events::RespHostMessage{
-                .hasError     = true,
-                .errorMessage = fmt::format("A2A task `{}` ended with state {}", taskId, state),
-            };
-        }
-        // 等待轮询间隔 (io 线程协作式挂起, 不阻塞事件循环)
-        asio::steady_timer timer(co_await asio::this_coro::executor);
-        timer.expires_after(std::chrono::milliseconds(500));
-        co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
-    }
-
-    co_return events::RespHostMessage{
-        .hasError     = true,
-        .errorMessage = fmt::format("A2A task `{}` timed out after 60s", taskId),
-    };
-}
-
-void AgentHost::setMailbox(std::string_view agentId, Mailbox mailbox) {
-    if (mailbox) {
-        utilxx_base::insertOrAssignHeterogeneous(mailboxes_, agentId, std::move(mailbox));
-    } else {
-        utilxx_base::eraseHeterogeneous(mailboxes_, agentId); // 异构删除免拷贝
-    }
-}
-
 asio::awaitable<bool>
     AgentHost::destroyAgentAsync(std::string_view agentId, std::chrono::milliseconds timeout) {
     // 子节点必须先于父节点关闭, 这样依赖/会话回调不会看到已经销毁的父上下文
@@ -2057,7 +1755,7 @@ asio::awaitable<bool>
     unregisterSubagentService(agentId);
     registry_.remove(agentId);
     node->agent.reset();
-    releaseSessionStoreRoot(agentId);
+    sessionClaims_.releaseStoreRoot(agentId);
     // 若是根, 把它从根表里摘掉 (调用方显式销毁就尊重它)
     if (rootAgent_ && rootAgent_->getContext() && rootAgent_->getContext()->agentId == agentId) {
         rootAgent_.reset();

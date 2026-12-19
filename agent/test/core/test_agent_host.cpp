@@ -202,7 +202,7 @@ asio::awaitable<void> test_host_spawn_e2e() {
     // 子代理节点已回收 (仅剩 root 节点)
     XX_TEST_EXPECT_EQ(host->registry().size(), 1u);
     XX_TEST_EXPECT_TRUE(host->registry().contains("root"));
-    XX_TEST_EXPECT_EQ(host->runningSubagents(), 0u);
+    XX_TEST_EXPECT_EQ(host->asyncWork().runningCount(), 0u);
     // 进度与结束事件
     XX_TEST_EXPECT_TRUE(progressCount.load() > 0);
     XX_TEST_EXPECT_EQ(doneCount.load(), 1);
@@ -403,7 +403,7 @@ asio::awaitable<void> test_host_spawn_same_context() {
     }
 
     // ⑤ 回收: 子代理节点已清理 (含同上下文共享父线程场景, 不残留深度记录)
-    XX_TEST_EXPECT_EQ(host->runningSubagents(), 0u);
+    XX_TEST_EXPECT_EQ(host->asyncWork().runningCount(), 0u);
     XX_TEST_EXPECT_EQ(host->registry().size(), 1u);
 
     co_return;
@@ -542,7 +542,7 @@ asio::awaitable<void> test_host_spawn_tool_policy() {
     }
 
     // 回收
-    XX_TEST_EXPECT_EQ(host->runningSubagents(), 0u);
+    XX_TEST_EXPECT_EQ(host->asyncWork().runningCount(), 0u);
     XX_TEST_EXPECT_EQ(host->registry().size(), 1u);
 
     co_return;
@@ -595,7 +595,7 @@ asio::awaitable<void> test_subagent_summarization_switch() {
 ///   节点容器函数直调)
 /// - B 纯文本回复 → 结果沿 B → A → 根逐级 resume 写回
 /// - 嵌套深度仅作展示; 级联取消经 req.parentSessionId / req.cancelToken 生效
-/// - 全部节点回收 (registry 仅剩 root, runningSubagents == 0)
+/// - 全部节点回收 (registry 仅剩 root, runningCount == 0)
 /// - 本用例关掉后台任务 (`async_work.enable=false`): 要测的是“委派同步等结果”
 ///   的嵌套调用; 开着时子代理会直接提交后台任务并在本轮结束前不等它
 asio::awaitable<void> test_host_spawn_nested_delegation() {
@@ -681,7 +681,7 @@ asio::awaitable<void> test_host_spawn_nested_delegation() {
     // ③ 节点回收: 嵌套的 A/B 均已随运行结束回收
     XX_TEST_EXPECT_EQ(host->registry().size(), 1u);
     XX_TEST_EXPECT_TRUE(host->registry().contains("root"));
-    XX_TEST_EXPECT_EQ(host->runningSubagents(), 0u);
+    XX_TEST_EXPECT_EQ(host->asyncWork().runningCount(), 0u);
 
     g_da_sim_tool_calls_remaining = -1;
     co_return;
@@ -765,7 +765,7 @@ asio::awaitable<void> test_host_spawn_batch() {
     for (const auto& body : subagentRequests) {
         XX_TEST_EXPECT_EQ(body.value("model", std::string{}), std::string{"test-sim"});
     }
-    XX_TEST_EXPECT_EQ(host->runningSubagents(), 0u);
+    XX_TEST_EXPECT_EQ(host->asyncWork().runningCount(), 0u);
     XX_TEST_EXPECT_EQ(host->registry().size(), 1u);
 
     co_return;
@@ -778,7 +778,7 @@ asio::awaitable<void> test_host_mailbox_message() {
     hostCfg.ioCtx = io;
     auto host     = agentxx::agent::AgentHost::create(hostCfg);
 
-    host->setMailbox(
+    host->messaging().setMailbox(
         "worker",
         [](const agentxx::events::ReqHostMessage& req
         ) -> asio::awaitable<agentxx::events::RespHostMessage> {
@@ -889,7 +889,7 @@ asio::awaitable<void> test_host_remote_a2a() {
             auto rootAgent = std::make_shared<agentxx::agent::CodeAgent>(cfg);
             co_await rootAgent->init();
             host->attachRoot(rootAgent);
-            host->registerRemoteAgent("remote-worker", client);
+            host->messaging().registerRemoteAgent("remote-worker", client);
 
             resp = co_await host->hostBus()
                        ->request<agentxx::events::ReqHostMessage, agentxx::events::RespHostMessage>(
@@ -962,27 +962,27 @@ asio::awaitable<void> test_host_store_root_conflict() {
     auto ctxSub  = makeCtxWithStore(rootATrailing);
 
     // 第一个 agent 占用成功并登记
-    XX_TEST_EXPECT_TRUE(host->claimSessionStoreRoot(*ctxRoot, "root"));
-    XX_TEST_EXPECT_EQ(host->sessionStoreOwnersJson().size(), size_t{1});
+    XX_TEST_EXPECT_TRUE(host->sessionClaims().claimStoreRoot(*ctxRoot, "root"));
+    XX_TEST_EXPECT_EQ(host->sessionClaims().storeOwnersJson().size(), size_t{1});
     // 同一存储根给别的 agent: 拒绝 (相对/绝对写法规范化后相同也算冲突)
-    XX_TEST_EXPECT_FALSE(host->claimSessionStoreRoot(*ctxSub, "agent_2"));
-    XX_TEST_EXPECT_EQ(host->sessionStoreOwnersJson().size(), size_t{1});
+    XX_TEST_EXPECT_FALSE(host->sessionClaims().claimStoreRoot(*ctxSub, "agent_2"));
+    XX_TEST_EXPECT_EQ(host->sessionClaims().storeOwnersJson().size(), size_t{1});
     // 同一 agent 重复占用 = 幂等
-    XX_TEST_EXPECT_TRUE(host->claimSessionStoreRoot(*ctxRoot, "root"));
+    XX_TEST_EXPECT_TRUE(host->sessionClaims().claimStoreRoot(*ctxRoot, "root"));
     // 没有会话存储的 agent: 不占用, 直接通过
     {
         auto bare = std::make_shared<agentxx::agent::AgentContext>();
-        XX_TEST_EXPECT_TRUE(host->claimSessionStoreRoot(*bare, "agent_3"));
+        XX_TEST_EXPECT_TRUE(host->sessionClaims().claimStoreRoot(*bare, "agent_3"));
     }
     // 不同存储根: 各自可用
     auto ctxOther = makeCtxWithStore(rootB);
-    XX_TEST_EXPECT_TRUE(host->claimSessionStoreRoot(*ctxOther, "agent_4"));
-    XX_TEST_EXPECT_EQ(host->sessionStoreOwnersJson().size(), size_t{2});
+    XX_TEST_EXPECT_TRUE(host->sessionClaims().claimStoreRoot(*ctxOther, "agent_4"));
+    XX_TEST_EXPECT_EQ(host->sessionClaims().storeOwnersJson().size(), size_t{2});
     // 释放后另一 agent 可以用同一存储根
-    host->releaseSessionStoreRoot("root");
-    XX_TEST_EXPECT_EQ(host->sessionStoreOwnersJson().size(), size_t{1});
-    XX_TEST_EXPECT_TRUE(host->claimSessionStoreRoot(*ctxSub, "agent_2"));
-    XX_TEST_EXPECT_EQ(host->sessionStoreOwnersJson().size(), size_t{2});
+    host->sessionClaims().releaseStoreRoot("root");
+    XX_TEST_EXPECT_EQ(host->sessionClaims().storeOwnersJson().size(), size_t{1});
+    XX_TEST_EXPECT_TRUE(host->sessionClaims().claimStoreRoot(*ctxSub, "agent_2"));
+    XX_TEST_EXPECT_EQ(host->sessionClaims().storeOwnersJson().size(), size_t{2});
     fs::remove_all(base, ec);
     co_return;
 }
@@ -1151,7 +1151,7 @@ asio::awaitable<void> test_host_multi_root() {
     }
     // 子代理运行完已回收 (只剩三个根)
     XX_TEST_EXPECT_EQ(host->registry().size(), size_t{3});
-    XX_TEST_EXPECT_EQ(host->runningSubagents(), size_t{0});
+    XX_TEST_EXPECT_EQ(host->asyncWork().runningCount(), size_t{0});
 
     // ---- 内置根不可卸载; 未知 id 也不可 ----
     XX_TEST_EXPECT_FALSE(host->unmountRoot(primaryId));
@@ -1179,31 +1179,31 @@ asio::awaitable<void> test_host_session_claim() {
     auto host = agentxx::agent::AgentHost::create({.ioCtx = io});
 
     // ---- 同存储根 + 同名会话: 第二个被拒 ----
-    XX_TEST_EXPECT_TRUE(host->claimSession("D:/sessions", "qq_group_1", "plugin:qq"));
-    XX_TEST_EXPECT_FALSE(host->claimSession("D:/sessions", "qq_group_1", "plugin:wx"));
+    XX_TEST_EXPECT_TRUE(host->sessionClaims().claim("D:/sessions", "qq_group_1", "plugin:qq"));
+    XX_TEST_EXPECT_FALSE(host->sessionClaims().claim("D:/sessions", "qq_group_1", "plugin:wx"));
     // 同一归属者重复占用 = 幂等
-    XX_TEST_EXPECT_TRUE(host->claimSession("D:/sessions", "qq_group_1", "plugin:qq"));
-    XX_TEST_EXPECT_EQ(host->sessionOccupancyJson().size(), size_t{1});
+    XX_TEST_EXPECT_TRUE(host->sessionClaims().claim("D:/sessions", "qq_group_1", "plugin:qq"));
+    XX_TEST_EXPECT_EQ(host->sessionClaims().occupancyJson().size(), size_t{1});
 
     // ---- 不同存储根 + 同名会话: 两份, 都成功 ----
-    XX_TEST_EXPECT_TRUE(host->claimSession("D:/sessions_b", "qq_group_1", "plugin:wx"));
-    XX_TEST_EXPECT_EQ(host->sessionOccupancyJson().size(), size_t{2});
+    XX_TEST_EXPECT_TRUE(host->sessionClaims().claim("D:/sessions_b", "qq_group_1", "plugin:wx"));
+    XX_TEST_EXPECT_EQ(host->sessionClaims().occupancyJson().size(), size_t{2});
 
     // ---- 不同会话名: 都成功 ----
-    XX_TEST_EXPECT_TRUE(host->claimSession("D:/sessions", "qq_group_2", "plugin:qq"));
-    XX_TEST_EXPECT_EQ(host->sessionOccupancyJson().size(), size_t{3});
+    XX_TEST_EXPECT_TRUE(host->sessionClaims().claim("D:/sessions", "qq_group_2", "plugin:qq"));
+    XX_TEST_EXPECT_EQ(host->sessionClaims().occupancyJson().size(), size_t{3});
 
     // ---- 空会话 id: 拒绢 ----
-    XX_TEST_EXPECT_FALSE(host->claimSession("D:/sessions", "", "plugin:qq"));
+    XX_TEST_EXPECT_FALSE(host->sessionClaims().claim("D:/sessions", "", "plugin:qq"));
 
     // ---- 只有占用者能释放 ----
-    host->releaseSession("D:/sessions", "qq_group_1", "plugin:wx");
-    XX_TEST_EXPECT_EQ(host->sessionOccupancyJson().size(), size_t{3}); // 没被误释放
-    host->releaseSession("D:/sessions", "qq_group_1", "plugin:qq");
-    XX_TEST_EXPECT_EQ(host->sessionOccupancyJson().size(), size_t{2});
+    host->sessionClaims().release("D:/sessions", "qq_group_1", "plugin:wx");
+    XX_TEST_EXPECT_EQ(host->sessionClaims().occupancyJson().size(), size_t{3}); // 没被误释放
+    host->sessionClaims().release("D:/sessions", "qq_group_1", "plugin:qq");
+    XX_TEST_EXPECT_EQ(host->sessionClaims().occupancyJson().size(), size_t{2});
     // 释放后可被另一个占用
-    XX_TEST_EXPECT_TRUE(host->claimSession("D:/sessions", "qq_group_1", "plugin:wx"));
-    XX_TEST_EXPECT_EQ(host->sessionOccupancyJson().size(), size_t{3});
+    XX_TEST_EXPECT_TRUE(host->sessionClaims().claim("D:/sessions", "qq_group_1", "plugin:wx"));
+    XX_TEST_EXPECT_EQ(host->sessionClaims().occupancyJson().size(), size_t{3});
     co_return;
 }
 
@@ -1506,7 +1506,7 @@ asio::awaitable<void> test_host_spawn_inherit_env() {
         XX_TEST_EXPECT_TRUE(hasTool(plain, "agentxx_share_store"));
     }
 
-    XX_TEST_EXPECT_EQ(host->runningSubagents(), 0u);
+    XX_TEST_EXPECT_EQ(host->asyncWork().runningCount(), 0u);
     XX_TEST_EXPECT_EQ(host->registry().size(), 1u);
     co_return;
 }
@@ -1779,7 +1779,7 @@ asio::awaitable<void> test_host_subagent_async_permission_resume() {
                       ? batchResp->results[0].asyncId
                       : std::string{};
             for (int i = 0; i < 300 && !asyncId.empty(); ++i) {
-                auto entry = host->asyncWorkJson(asyncId);
+                auto entry = host->asyncWork().entryJson(asyncId);
                 asyncState = entry.value("state", std::string{});
                 if (asyncState == "done" || asyncState == "failed" || asyncState == "canceled") {
                     asyncResult = entry.value("result", std::string{});

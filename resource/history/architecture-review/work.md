@@ -21,7 +21,8 @@
   - [x] S1 命名与死代码
   - [x] S2 拆协议与事件头
   - [x] S3 剥底层的反向依赖
-  - [ ] S4–S13 待实施
+  - [x] S4 拆 AgentHost
+  - [ ] S5–S13 待实施
 
 ## 阅读与整理记录
 
@@ -209,3 +210,50 @@ include；`event` 指向 `agent` 的 include 已清零（只剩 base/store/util 
 - 全量 `agentxx_test --log-level warn`：**Total: passed=45448 failed=0**（与基线一致，含
   boundaries 22、settings_db 73、storage_consistency 203、interrupt_ui 338、media_prepare 48、
   share_store 77、wire_schema 1127 等）。
+
+### S4 拆 AgentHost（2026-12-20）
+
+实际改动：
+
+- 新服务类（都是进程一份，挂在 `AgentHost` 上，经访问器取用）：
+  - `agent/async_work_service.{h,cpp}`：`AsyncWorkService` 持有 `std::unique_ptr<AsyncWorkManager>`，
+    给 `submit` / `cancel` / `startNow` / `setDelay` / `waitTerminal` / `cancelTokenFor` /
+    `cancelByCreator` / `cancelBySession` / `cancelByOwner` / `entryJson` / `listJson` /
+    `shutdown` / `runningCount` / `queuedCount`；`create(host)` 负责建管理器，
+    `manager()` 是私有访问（`friend class AsyncWorkManager`），只给管理器内部的
+    `pump` / `runner` / 定时器回调取用。
+  - `agent/session_claims.{h,cpp}`：`SessionClaims` 收拢两张占用表（`claimStoreRoot` /
+    `releaseStoreRoot` / `storeOwnersJson` 与 `claim` / `release` / `occupancyJson`）和会话表的锁，
+    `normalizeStoreRoot` 从 `agent_host.cpp` 的匿名命名空间移入。
+  - `agent/host_messaging.{h,cpp}`：`HostMessaging` 收拢 mailbox 表、远程 A2A 客户端表与
+    `sendMessage` / `setMailbox` / `registerRemoteAgent` / `unregisterRemoteAgent` / `sendViaA2a`；
+    `Mailbox` 类型定义随它走。
+- `AgentHost` 头（约 -210 行）与实现删除 15 个转发方法及三组会话占用/跨 agent 消息方法，
+  新增访问器 `asyncWork()` / `sessionClaims()` / `messaging()`（各带 const 重载）；
+  `create()` 里 `host->asyncWork_ = AsyncWorkService::create(host)`，`agent.message` 的 RR 处理器
+  改为 `ptr->messaging().sendMessage(req)`；`mountRoot` / `unmountRoot` / `spawnOneTask` /
+  `destroyAgentAsync` / `spawnBatch` 改为调 `sessionClaims_` 与 `asyncWork_`。
+  `runningSubagents()` 与其等价的 `runningAsyncWork()` 一起去掉（测试改断言
+  `asyncWork().runningCount()`）。
+- `AsyncWorkManager`（`src/agent/async_work.cpp`）内部调度改经
+  `host->asyncWork().manager().pump/runner/onDeadlineTimerFired`，会话占用改经
+  `host->sessionClaims().claim/release`；`armDeadlineTimer` 的回调只判 `!host`。
+- 调用点（9 个 lib 文件 + 4 个测试文件）按 `->方法(` 机械替换为新访问器链：
+  `assembly_snapshot.cpp`、`base_agent.cpp`、`io/context_stats_wire.cpp`、
+  `io/session_endpoint.cpp`、`control/commands_app.cpp`、`plugin/plugin_manager_runtime.cpp`、
+  `tools/async_tools.cpp`、`tools/tool.cpp`、`agent/diagnostics.cpp`，测试
+  `test_agent_host.cpp`、`test_async_tools.cpp`、`test_async_work.cpp`、`test_event_subagent.cpp`；
+  `async_work.h` 与 `context_stats_wire.cpp` 的相关注释同步改为新入口名。
+- 文档：`docs/{zh-cn,en}/design/index.md` 代码结构树补 `async_work_service.h` /
+  `session_claims.h` / `host_messaging.h` 并改写 `AgentHost` 说明与 `registerRemoteAgent`、
+  `cancelAsyncWorks`、`claimSessionStoreRoot` 的归属；`docs/zh-cn/design/events.md` 的
+  `submitAsyncWork` / `startAsyncWorkNow` / `cancelAsyncWorks` 改 `AsyncWorkService::*`；
+  `docs/zh-cn/design/plugins.md` 的 `claimSessionStoreRoot` / `claimSession` 改 `SessionClaims::*`。
+
+验证：
+
+- 新增源文件后重新 `cmake <nested_lib_build>`；`--quick lib test`、`--quick client` 构建通过，
+  benchmark 单独编过。
+- `agentxx_test --log-level warn boundaries agent_host async_work remote_agent ffi_c_api`：
+  boundaries 22、agent_host 271、async_work 136、remote_agent 368、ffi_c_api 625 全部通过，
+  合计 passed=1422 failed=0。
