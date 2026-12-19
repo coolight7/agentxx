@@ -22,7 +22,8 @@
   - [x] S2 拆协议与事件头
   - [x] S3 剥底层的反向依赖
   - [x] S4 拆 AgentHost
-  - [ ] S5–S13 待实施
+  - [x] S5 拆 Session
+  - [ ] S6–S13 待实施
 
 ## 阅读与整理记录
 
@@ -257,3 +258,54 @@ include；`event` 指向 `agent` 的 include 已清零（只剩 base/store/util 
 - `agentxx_test --log-level warn boundaries agent_host async_work remote_agent ffi_c_api`：
   boundaries 22、agent_host 271、async_work 136、remote_agent 368、ffi_c_api 625 全部通过，
   合计 passed=1422 failed=0。
+
+### S5 拆 Session（2026-12-20）
+
+实际改动：
+
+- 把 `Session` 的状态拆成三个部件（都继承 `IoThreadBound`，只允许 io 线程读写）：
+  - `agent/view_history.{h,cpp}`：`ViewHistory` 负责展示历史尾部窗口（`window` /
+    `windowBase` / `windowCap` / `messageCount` / `messageAt` / `messageById` / `collectRange`）、
+    窗口淘汰、持久化队列（`append` / `update` / `replaceAll` / `flushPendingWrites` /
+    `flushThrottled`）、直播槽（`streamingView` 与 `beginStreaming` / `appendStreamingText` /
+    `mergeStreamingThink` / `finalizeStreaming` / `clearStreaming`）、恢复
+    （`restore` / `restoreWindow` / `lastViewSeq`）以及析构时的待写入队列处理。
+  - `agent/llm_context.{h,cpp}`：`LlmContext` 负责 LLM 上下文消息与消息 id
+    （`messages` / `messagesVersion` / `messageIdAt` / `append` / `replace` / `setSystem` /
+    `replaceFromJson` / `truncate` / `appendWithIds` / `replaceWithIds` / `updateByIds`）、
+    Json 与 Json 文本镜像缓存（`json` / `jsonText` / `jsonWithIds`）与节流写入
+    （`save` / `requestSaveThrottled` / `appendSettledJson`）。
+  - `agent/session_meta.h`：`SessionMeta` 收拢语言 / 模型名 / worktree 绑定 / 取消令牌 /
+    `deltaSeq`（`nextDeltaSeq`）/ 稳定前缀指纹与变化次数；`WorktreeBinding` 也移到这个头。
+- 公共小件：
+  - `agent/io_thread_bound.h`：`IoThreadBound`（`bindIoThread` / `isIoThread` /
+    `assertIoThread`），原来是 `Session` 的成员实现。
+  - `agent/persist_throttle.h`：`kPersistThrottleMs`（3000）与 `persistClockMs()`。
+  - `agent/session_store_hooks.{h,cpp}`：`SessionStoreHooks`、`normalizeToolViewArgsIn`、
+    `makeSessionStoreHooks` 从 `context.h` / `context.cpp` 移入。
+- `Session`（`agent/context.h`）保留全部旧公开方法作为薄转发门面，新增 `viewHistory()` /
+  `llmContext()` / `meta()` 访问器；`Session::bindIoThread()` 把三个部件一并绑定；
+  `setStoreHooks` 把 `onSaveLlmMessages` 交给 `LlmContext`、其余四个回调交给 `ViewHistory`；
+  `persistNow` / `persistThrottled` 按部件是否有钩子分流。
+- `SessionsManager` 新增私有 `restoreSessionFrom(...)`（接收拆开的恢复数据，不引入
+  `session_store.h` 到头文件），`getOrCreate` / `getOrCreateAsync` 共用它。
+- 外部直接访问旧字段的调用点改走访问器：`io/session_endpoint.cpp`（`meta().deltaSeq`、
+  `viewHistory().streamingView`）、`stream/event_bridge.cpp`、`nodes/session_context.cpp`、
+  `plugin/plugin_manager_vtable.cpp`。
+- 文档：`docs/{zh-cn,en}/design/index.md` 代码结构树补 `view_history.h` / `llm_context.h` /
+  `session_meta.h` / `session_store_hooks.h` / `io_thread_bound.h` / `persist_throttle.h`，
+  Session 说明改为“聚合门面 + 三个部件”，`Session::streamingView` / `Session::deltaSeq` /
+  `Session::WorktreeBinding` / `Session::kPersistThrottleMs` 等旧写法同步；
+  `docs/zh-cn/design/{tui,plugins,ffi}.md` 与 `docs/en/design/ffi.md` 同步。
+
+验证：
+
+- `--quick lib test`、`--quick client` 构建通过，benchmark 单独编过。
+- `agentxx_test --log-level warn boundaries persist_semantics session_persistence session_sync
+  session_admin wire_schema`：boundaries 22、persist_semantics 35、wire_schema 1127、
+  session_persistence 749、session_admin 55、session_sync 38 全部通过，合计 passed=2026 failed=0。
+- 另跑相关模块：`assembly_snapshot`、`settings_db`、`session_schema`、`storage_consistency`、
+  `toolcall_args`、`view_replica`、`event_bridge`、`interrupt_bus`、`agent_host`、
+  `local_host_runtime`、`remote_agent`、`input_delivery`、`prompt_cache_prefix`、`summarization`、
+  `agent`、`usage_ledger` 全部通过，合计 passed=2965 failed=0。
+- 全量留到本批结束（S13 后）一并跑。

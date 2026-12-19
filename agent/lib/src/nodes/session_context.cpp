@@ -281,7 +281,7 @@ PendingInjections drainPendingSessionInputs(
         for (const auto& input : steps) {
             // 展示历史用完整原文 (与队列输入一致: 只压缩模型看到的那份)
             appendUserViewMessage(session, input);
-            markSessionInputPromoted(ctx, sessionId, input.id, session->deltaSeq);
+            markSessionInputPromoted(ctx, sessionId, input.id, session->meta().deltaSeq);
         }
         out.promotedSteps = steps.size();
         XX_LOGI(
@@ -304,7 +304,7 @@ PendingInjections drainPendingSessionInputs(
             msg.content = fmt::format("[{}] {}", input.source, msg.content);
         }
         out.requestScoped.push_back(std::move(msg));
-        markSessionInputPromoted(ctx, sessionId, input.id, session->deltaSeq);
+        markSessionInputPromoted(ctx, sessionId, input.id, session->meta().deltaSeq);
     }
     if (!injects.empty()) {
         XX_LOGI(

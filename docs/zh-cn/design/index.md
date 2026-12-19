@@ -147,7 +147,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 
 - **工具操作**: `create` (创建+绑定) / `info` (列表+当前绑定) / `status`
   (未提交变更与未合并提交摘要) / `remove` (删除; 默认保留策略下唯一删除入口)
-- **创建即绑定**: create 成功即写入 `Session::WorktreeBinding`
+- **创建即绑定**: create 成功即写入 `WorktreeBinding` (`session_meta.h`)
   (`{repoRoot}/.agentxx/agent/worktrees/{name}`, 分支 `agentxx/wt-{name}`,
   基于 base_ref 参数默认当前 HEAD), 该会话后续所有相对路径解析基准、
   命令执行子进程初始目录自动切换到 worktree —— 正确行为是平台默认行为而非依赖模型自觉;
@@ -254,6 +254,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 ### 多会话与并发
 
 - **Session 隔离**: 每个 sessionId 独立的 Session (graph ctx 字段名为 thread_id, 两者同值)，包含 IO、EventBus、ContextStats、CancelToken、模型选择、消息历史
+  - Session 是聚合门面: 展示历史在 `ViewHistory` (`view_history.h`)、LLM 上下文在 `LlmContext` (`llm_context.h`)、元数据 (取消令牌/模型名/语言/worktree/deltaSeq) 在 `SessionMeta` (`session_meta.h`); 旧访问方法保留并转发到对应部件 (`viewHistory()` / `llmContext()` / `meta()`)
 - **SessionsManager**: 会话管理器，按 sessionId 取/建 Session (仅 agent io_context 线程访问，无需锁保护); `SessionStore` 特指其挂接的 SQLite 持久化实例
 - **单检查点存储**: engine 使用 `InMemorySingleCheckpointStore` (SingleCheckpointStore 策略基类,
   模板方法 save = saveImpl 持久化最新 + evictImpl 淘汰历史)。agentxx 只依赖
@@ -264,7 +265,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
   (注: 目前仅 ExecutingTool/Idle 被 LogPrint 中间件实际写入, Streaming/WaitingInput
   为预留; UI 活动状态实际经 Delta 事件流完成)
 - **展示历史尾部窗口**: 会话对象里只常驻最近 N 条展示消息 (`session.view_window_messages`, 默认 400, 0 = 全部常驻), 更早的行留在会话库、按绝对下标 (`seq - 1`) 回库读取; 客户端的分页语义不变 (见 "展示历史 (viewMessages) 与客户端副本")。没有会话库时不淘汰 (内存是唯一副本)
-- **线程绑定 (单线程读写)**: Session 通过 `bindIoThread()` 绑定 io 线程，`assertIoThread()` 强制校验可变状态 (展示历史窗口/上下文消息) 仅在 io 线程读写；client/UI 不直接读取，需要时由 io 线程拷贝后经 Wire 消息 (Sync/Delta) 传输，因此无需快照/锁同步
+- **线程绑定 (单线程读写)**: Session 与三个部件都继承 `IoThreadBound` (`io_thread_bound.h`): `bindIoThread()` 绑定 io 线程, `assertIoThread()` 强制校验可变状态仅在 io 线程读写 (Session::bindIoThread 把三个部件一并绑定)；client/UI 不直接读取，需要时由 io 线程拷贝后经 Wire 消息 (Sync/Delta) 传输，因此无需快照/锁同步
 - **取消/切模型**: UI 线程的取消/切模型操作通过 Wire 消息 (WireCancel/WireSelectModel) 发往 agent 线程处理，避免跨线程竞争
 - **异步互斥锁**: `AsyncMutex` 基于 asio concurrent_channel 实现协程安全的互斥，不会阻塞线程，适用于协程跨越 co_await 临界区
 
@@ -315,11 +316,11 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
     (Json → typed 转换一次), 同时带回窗口首条绝对下标与历史总条数;
     恢复 msgIdCounter 保证新消息 id 不冲突 —— 只读尾窗时行数不等于总条数,
     msgIdCounter / 总条数都由 `SELECT COUNT(*), MAX(seq)` 取;
-    并绑定 `SessionStoreHooks` (std::function 回调, context.h 不依赖 sqlite 头)
+    并绑定 `SessionStoreHooks` (std::function 回调, 定义在 `session_store_hooks.h`, 不依赖 sqlite 头)
   - `Session::appendViewMessage` / `updateViewMessage`: 追加/写回经节流器写入数据库
     (消息 + 计数事务提交; update 按 msg.id 更新对应行, 如 tool 结果写回
     toolFinished/toolResult/collapsed, 保证重启恢复的历史与内存状态一致)
-  - **持久化节流** (`Session::kPersistThrottleMs` = 3s): 首次触发立即写入磁盘,
+  - **持久化节流** (`kPersistThrottleMs` = 3s, 见 `agent/persist_throttle.h`): 首次触发立即写入磁盘,
     窗口内的后续触发合并 (view 压入待写入磁盘的操作队列保持 append/update 顺序回放;
     llm 仅更新内存), 等下次触发或轮末强制补存时统一写回。目的: 进程在轮次中途
     被杀/崩溃/自杀 (如 agent 执行 taskkill 清理自身) 时, 已结算的消息最多丢失
@@ -331,7 +332,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
       窗口内每条消息在内存中存在两份 (实测注入 200K token 历史时多占约 1 MB)
     - 窗口淘汰**只在待写入磁盘队列为空时**进行 (队列非空就置 `viewEvictPending_`, flush 之后再试):
       队列里的绝对下标因此总能取到行, 也不会出现"窗口里删了、库里还没写"
-    - `Session::restoreWindow` 整体替换窗口前先清空队列 (旧下标失效)
+    - `ViewHistory::restoreWindow` 整体替换窗口前先清空队列 (旧下标失效)
   - `EventBridge::handleChannelWrite`: LLM 上下文增量的结算挂点 —— 节点把
     assistant 回复 / tool 结果写入会话上下文后, 发出与旧 messages 通道写入同形的
     事件 (`{"channel":"messages","value":[...]}`), EventBridge 据此展开 view 消息
@@ -1887,20 +1888,19 @@ AgentContext
     ├── promptSources        (PromptSourceRegistry: 提示词段落来源与刷新, 按需读盘)
     ├── host                 (主程序引用, attachRoot/派生时注入)
     └── sessions (SessionsManager)
-         ├── "session_1" → Session
+         ├── "session_1" → Session (聚合门面)
          │     ├── io                    (AgentIOBase)
          │     ├── bus                   (会话级事件总线)
          │     ├── contextStats          (std::atomic 字段, 跨线程安全)
          │     ├── activity              (Activity)
-         │     ├── 展示历史尾部窗口 (仅 io 线程读写; 更早的按页回库, client 经 Wire 拷贝传输)
-         │     ├── deltaSeq              (普通 uint64_t, 仅 io 线程递增; EventBridge 分配)
-         │     ├── cancelToken           (仅 io 线程读写)
-         │     └── modelName             (仅 io 线程读写, 经 Wire 切换)
+         │     ├── viewHistory()         (ViewHistory: 展示历史尾部窗口/淘汰/持久化队列/直播槽)
+         │     ├── llmContext()          (LlmContext: 上下文消息 + 消息 id + JSON 缓存 + 节流写入)
+         │     └── meta()                (SessionMeta: deltaSeq/cancelToken/modelName/language/worktree)
          └── "session_2" → Session
                └── ...
 
 线程安全策略:
-  - io 线程: 读写展示历史窗口/上下文消息/deltaSeq (assertIoThread 强制校验)
+  - io 线程: 读写 Session 的三个部件 ViewHistory / LlmContext / SessionMeta (assertIoThread 强制校验)
   - client/UI: 不直接读取, 由 io 线程拷贝后经 Wire 消息 (Sync/Delta) 传输
   - 取消/切模型: 经 Wire 消息发往 agent 线程处理
   - SessionsManager: 仅在 agent io_context 线程访问, 无需锁
@@ -2264,7 +2264,13 @@ agent/
 │   │   │   ├── config.h          # AgentConfig / ModelConfig 配置
 │   │   │   ├── config_static.h   # 静态路径配置 + 全局运行开关 (enableBenchmark)
 │   │   │   ├── context.h         # AgentContext / Session / SessionsManager / ContextStats
-│   │   │   │                     #   Session: 线程绑定 (展示历史窗口/上下文消息单线程读写)
+│   │   │   │                     #   Session: 聚合门面, 状态转发到 ViewHistory / LlmContext / SessionMeta
+│   │   │   ├── view_history.h    # ViewHistory: 展示历史尾部窗口 + 淘汰 + 持久化队列 + 直播槽
+│   │   │   ├── llm_context.h     # LlmContext: LLM 上下文消息 + 消息 id + JSON 缓存 + 节流写入
+│   │   │   ├── session_meta.h    # SessionMeta: 语言/模型名/worktree/取消令牌/deltaSeq/稳定前缀指纹
+│   │   │   ├── session_store_hooks.h # SessionStoreHooks (会话持久化回调) + makeSessionStoreHooks
+│   │   │   ├── io_thread_bound.h # IoThreadBound (状态单线程约束: bindIoThread/isIoThread/assertIoThread)
+│   │   │   ├── persist_throttle.h # kPersistThrottleMs / persistClockMs (持久化节流窗口)
 │   │   │   ├── checkpoint_store.h # 单检查点存储: SingleCheckpointStore 策略基类 +
 │   │   │   │                     #   InMemorySingleCheckpointStore (每 thread 仅最新,
 │   │   │   │                     #   save 时自动淘汰历史, O(super-steps) -> O(threads))
@@ -2757,7 +2763,7 @@ EventBus (事件总线)
   - 一条行只有一个正文槽, 所以"思考 + 正文"仍是两条行 (思考行在前、正文行在后); 与
     "一个 assistant 消息 = reasoning_content + content"的 LLM 上下文一一对应
   - 先正文后思考的罕见顺序按到达顺序落行 (思考行会排在正文行之后), 文字与历史一致, 只是块顺序不同
-- **直播槽**: `Session::streamingView` 单独存正在输出的那一段 (不进 viewMessages,
+- **直播槽**: `ViewHistory::streamingView` 单独存正在输出的那一段 (不进 viewMessages,
   不占持久化序号、不写入磁盘、不参与分页); 定稿时用预留 id 走正常 `appendViewMessage`, 所以重连补拉/
   分页语义零改动; `WireSyncPayload.streaming` 把直播槽一并下发, 中途接入的客户端不会丢半截内容
   - 交错返回时直播槽可能是正文行, 而思考的后一段直接追加到已定稿的思考行 (客户端按 id 追加)
@@ -2786,7 +2792,7 @@ EventBus (事件总线)
 - SyncPayload {fromIndex (窗口首条绝对下标), messages[], streaming (直播槽, 可选), totalMessages, deltaSeq, messageQueue[], queueState, lastViewSeq, incremental, agentId, sessionId}
   - 完整同步: fromIndex=0, totalMessages==messages.size()
   - 尾窗同步: fromIndex=窗口起始下标 (>0 表示上方还有更早消息), totalMessages=会话总消息数, 客户端按 `get_view_messages` 分页拉取
-  - deltaSeq: 快照序号 (= Session::deltaSeq, 即快照已包含 seq <= deltaSeq 的全部增量);
+  - deltaSeq: 快照序号 (= SessionMeta::deltaSeq, 即快照已包含 seq <= deltaSeq 的全部增量);
     客户端据此**覆盖**去重序号 —— 服务端进程重启/会话重建后 seq 从 0 重新计数,
     客户端若保留旧序号 (如 100) 会把之后 seq=1,2,... 的增量全部判为重复丢弃
     (表现为重连成功但界面永不刷新); 0 表示未提供 (客户端按 0 处理, 放行后续增量)
@@ -2827,7 +2833,7 @@ EventBus (事件总线)
 ## 附录 C: 会话工作目录多源回退 (AgentContext::getSessionWorkDir)
 
 回退链 (优先级从高到低):
-1. Session::WorktreeBinding.path (worktree 模式已绑定)
+1. WorktreeBinding.path (worktree 模式已绑定)
 2. AgentContext::sessionWorkDirs_[sessionId] (会话级覆写, 如 ACP session/new 携带的客户端 cwd, mutex 保护任意线程注入)
 3. AgentConfig::resolvedWorkDir() (yaml work_dir / 进程 cwd)
 - 调用方统一经 getSessionWorkDir(sessionId) 取值, 不直接读进程 cwd / workDir

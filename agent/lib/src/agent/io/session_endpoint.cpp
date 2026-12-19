@@ -519,9 +519,9 @@ WireSyncPayload SessionRuntime::buildFullSync() {
         if (total > 0) {
             (void)sess->collectViewRange(0, total, p.messages);
         }
-        p.deltaSeq    = sess->deltaSeq;
+        p.deltaSeq    = sess->meta().deltaSeq;
         p.lastViewSeq = sess->lastViewSeq();
-        p.streaming   = sess->streamingView;
+        p.streaming   = sess->viewHistory().streamingView;
     }
     p.messageQueue = std::vector<MessageQueueItem>(messageQueue_.begin(), messageQueue_.end());
     p.queueState   = std::string{sessionQueueStateText(queueState_)};
@@ -550,9 +550,9 @@ WireSyncPayload SessionRuntime::buildTailSync(size_t tailCount) {
             p.messages.clear();
         }
     }
-    p.deltaSeq     = sess->deltaSeq;
+    p.deltaSeq     = sess->meta().deltaSeq;
     p.lastViewSeq  = sess->lastViewSeq();
-    p.streaming    = sess->streamingView;
+    p.streaming    = sess->viewHistory().streamingView;
     p.messageQueue = std::vector<MessageQueueItem>(messageQueue_.begin(), messageQueue_.end());
     p.queueState   = std::string{sessionQueueStateText(queueState_)};
     return p;
@@ -587,7 +587,7 @@ WireSyncPayload SessionRuntime::buildIncrementalSync(
         p.messages.push_back(std::move(row.message));
     }
     p.totalMessages = total;
-    p.deltaSeq      = sess->deltaSeq;
+    p.deltaSeq      = sess->meta().deltaSeq;
     p.lastViewSeq   = sess->lastViewSeq();
     p.messageQueue  = std::vector<MessageQueueItem>(messageQueue_.begin(), messageQueue_.end());
     p.queueState    = std::string{sessionQueueStateText(queueState_)};
@@ -863,7 +863,7 @@ void SessionRuntime::persistInputAdmitted(const MessageQueueItem& item, uint64_t
     }
     record.payload     = utilxx_base::Json(payload).dump();
     auto sess          = session();
-    record.admittedSeq = sess ? static_cast<int64_t>(sess->deltaSeq) : 0;
+    record.admittedSeq = sess ? static_cast<int64_t>(sess->meta().deltaSeq) : 0;
     store->addSessionInput(sessionId_, record);
     XX_LOGD(
         "[session] inbox admitted input {} (session={}, delivery={})",
@@ -2052,7 +2052,7 @@ asio::awaitable<void> SessionRuntime::run() {
         persistInputStatus(
             currentItem.id,
             SessionStore::SessionInputStatus::Promoted,
-            session() ? session()->deltaSeq : 0
+            session() ? session()->meta().deltaSeq : 0
         );
 
         auto agent = this->agent();

@@ -806,7 +806,7 @@ await client.dispose();                                // destroy + 释放回调
   concurrent_channel), 连接交给 `AgentHost` 的 `HostEndpoint`; `FfiClientAgentIO` 为
   client 端点, 与 TUI/CLI 的 transport 抽象完全同构
 - **工作目录回退**: `config_json.workDir` 支持 `~`/`${VAR}` 展开与相对路径;
-  未配置时回退进程 `cwd`; 会话级 worktree 绑定 (`Session::WorktreeBinding`) 与
+  未配置时回退进程 `cwd`; 会话级 worktree 绑定 (`WorktreeBinding`) 与
   `AgentContext::getSessionWorkDir` 的多源回退对 FFI 句柄同样生效
 - **插件端 sides**: `plugins[].sides` 是列表 (`["agent"]` / `["client"]` /
   `["agent", "client"]`)，不写 = 未声明，两端都允许；只挂列出的那一端，

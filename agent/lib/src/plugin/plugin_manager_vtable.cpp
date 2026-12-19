@@ -4150,7 +4150,7 @@ std::string
     if (!session) {
         throw TableOpError(fmt::format("set_view_messages: session '{}' not found", sid));
     }
-    if (session->streamingView.has_value()) {
+    if (session->viewHistory().streamingView.has_value()) {
         throw TableOpError(
             "set_view_messages: a streaming segment is still open, retry when the turn finishes"
         );

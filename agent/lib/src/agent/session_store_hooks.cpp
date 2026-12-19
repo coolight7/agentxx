@@ -1,0 +1,131 @@
+#include "agentxx/agent/session_store_hooks.h"
+
+#include "agentxx/agent/context.h"
+#include "agentxx/agent/io/agent_io.h"
+#include "agentxx/agent/session_store.h"
+#include "utilxx_base/log.h"
+#include <fmt/format.h>
+
+namespace agentxx {
+namespace agent {
+
+namespace {
+
+/// 持久化写入失败时提示一次
+///
+/// - 仅在"同一失败原因尚未提示过"时推送一条 `WireDelta::MessageUITip`
+///   (客户端插入提示消息), 避免每次写失败都刷屏
+/// - 提示走增量通道而不改写会话历史: 该函数由持久化回调内部调用, 若再往
+///   历史里追加消息会与持久化回调相互递归
+/// - io 线程调用 (与 Session 写入同一线程)
+void reportPersistFailure(
+    const std::shared_ptr<Session>&      session,
+    const std::shared_ptr<SessionStore>& store
+) {
+    if (!session || !store) {
+        return;
+    }
+    const auto err = store->lastWriteError();
+    if (err.empty() || err == session->lastPersistWarning()) {
+        return;
+    }
+    session->setLastPersistWarning(err);
+    XX_LOGW("Session: persistence degraded ({}): {}", session->lastPersistWarning(), err);
+    if (!session->io) {
+        return;
+    }
+    auto delta = WireDelta{
+        .text    = fmt::format("Persistence degraded: {} (changes may not be saved)", err),
+        .type    = WireDelta::Type::MessageUITip,
+        .tipType = WireDelta::TipType::Warning,
+    };
+    delta.seq = session->nextDeltaSeq();
+    session->io->sendToPeer(std::move(delta));
+}
+
+} // namespace
+
+void normalizeToolViewArgsIn(
+    const std::function<std::string(std::string_view, std::string_view)>& normalizer,
+    std::vector<ViewMessage>&                                            rows
+) {
+    if (!normalizer) {
+        return;
+    }
+    for (auto& row : rows) {
+        if (row.role != ViewMessage::Role::Tool || !row.tool || row.text.empty()) {
+            continue;
+        }
+        auto fixed = normalizer(std::string_view{row.tool->toolName}, std::string_view{row.text});
+        if (fixed != row.text) {
+            row.text = std::move(fixed);
+        }
+    }
+}
+
+SessionStoreHooks makeSessionStoreHooks(
+    const std::shared_ptr<SessionStore>& store,
+    std::string                          sessionId,
+    const std::shared_ptr<Session>&      session,
+    std::function<std::string(std::string_view, std::string_view)> toolArgsNormalizer
+) {
+    std::weak_ptr<Session> weakSession = session;
+    return SessionStoreHooks{
+        .onAppendViewMessage =
+            [store,
+             sessionId,
+             weakSession](const ViewMessage& msg, uint64_t counter, uint64_t seq) {
+                store->appendViewMessage(sessionId, msg, counter, seq);
+                // 自动标题 (首条用户消息预览) 上一步已随消息写入会话库: 同步到会话统计,
+                // 使界面 (信息侧边栏) 无需等下次从库里取就能显示标题
+                // (已有标题时不覆盖: 改名优先, 且缓存已非空)
+                // 事件投递的输入同样算作输入消息, 否则事件开头的会话永远没有标题
+                if ((msg.role == ViewMessage::Role::User
+                     || msg.role == ViewMessage::Role::Event)
+                    && !msg.text.empty()) {
+                    if (auto sessionPtr = weakSession.lock();
+                        sessionPtr && sessionPtr->contextStats
+                        && sessionPtr->contextStats->title.empty()) {
+                        auto title = sessionTitlePreview(msg.text);
+                        if (!title.empty()) {
+                            sessionPtr->contextStats->title = std::move(title);
+                        }
+                    }
+                }
+                reportPersistFailure(weakSession.lock(), store);
+            },
+        .onUpdateViewMessage =
+            [store, sessionId, weakSession](const ViewMessage& msg) {
+                store->updateViewMessage(sessionId, msg);
+                reportPersistFailure(weakSession.lock(), store);
+            },
+        .onLoadViewPage =
+            [store, sessionId, toolArgsNormalizer = std::move(toolArgsNormalizer)](
+                uint64_t start,
+                uint32_t count
+            ) {
+                auto page = store->loadViewMessagesPage(sessionId, start, count);
+                // 分页读出的工具行与恢复尾窗同一处理: 更早的历史也按当前工具 schema
+                // 修正参数类型 (库内旧行是模型原文)
+                normalizeToolViewArgsIn(toolArgsNormalizer, page);
+                return page;
+            },
+        .onSaveLlmMessages =
+            [store, sessionId, weakSession](std::string_view msgsText) {
+                store->saveLlmMessages(sessionId, msgsText);
+                reportPersistFailure(weakSession.lock(), store);
+            },
+        .onRewriteViewMessages =
+            [store, sessionId, weakSession](
+                const std::vector<ViewMessage>& msgs,
+                uint64_t                        msgIdCounter,
+                uint64_t                        viewSeqCounter
+            ) {
+                store->rewriteViewMessages(sessionId, msgs, msgIdCounter, viewSeqCounter);
+                reportPersistFailure(weakSession.lock(), store);
+            },
+    };
+}
+
+} // namespace agent
+} // namespace agentxx

@@ -1,155 +1,18 @@
 #include "agentxx/agent/context.h"
-#include "agentxx/agent/io/agent_io.h"
 #include "agentxx/agent/model_registry.h"
 #include "agentxx/agent/session_store.h"
-#include "agentxx/middlewares/middleware.h"
 #include "agentxx/plugin/plugin_manager.h"
-#include "agentxx/tools/subagent.h"
-#include "agentxx/util/neograph_json_bridge.h"
-#include "agentxx/util/observability.h"
-#include "neograph/graph/registry.h"
 #include "utilxx/async_offload.h"
 #include "utilxx_base/container_util.h"
 #include "utilxx_base/log.h"
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
-#include <fmt/format.h>
-#include <fmt/ranges.h>
-#include <optional>
 
 namespace agentxx {
 namespace agent {
 
 namespace {
-
-/// 当前 steady 时钟毫秒数 (节流时间戳用, 单调不受系统时钟调整影响)
-int64_t steadyNowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::steady_clock::now().time_since_epoch()
-    )
-        .count();
-}
-
-/// 持久化写入失败时提示一次
-///
-/// - 仅在"同一失败原因尚未提示过"时推送一条 `WireDelta::MessageUITip`
-///   (客户端插入提示消息), 避免每次写失败都刷屏
-/// - 提示走增量通道而不改写会话历史: 该函数由持久化回调内部调用, 若再往
-///   历史里追加消息会与持久化回调相互递归
-/// - io 线程调用 (与 Session 写入同一线程)
-void reportPersistFailure(
-    const std::shared_ptr<Session>&      session,
-    const std::shared_ptr<SessionStore>& store
-) {
-    if (!session || !store) {
-        return;
-    }
-    const auto err = store->lastWriteError();
-    if (err.empty() || err == session->lastPersistWarning()) {
-        return;
-    }
-    session->setLastPersistWarning(err);
-    XX_LOGW("Session: persistence degraded ({}): {}", session->lastPersistWarning(), err);
-    if (!session->io) {
-        return;
-    }
-    auto delta = WireDelta{
-        .text    = fmt::format("Persistence degraded: {} (changes may not be saved)", err),
-        .type    = WireDelta::Type::MessageUITip,
-        .tipType = WireDelta::TipType::Warning,
-    };
-    delta.seq = session->nextDeltaSeq();
-    session->io->sendToPeer(std::move(delta));
-}
-
-/// 工具行参数自愈 (展示历史加载/分页时使用): 只处理 Tool 角色且有参数的行
-/// - 回调由 BaseAgent 注入 (按工具 schema 修正参数类型), 未注入/无 schema/无变化时
-///   行保持原样
-void normalizeToolViewArgsIn(
-    const std::function<std::string(std::string_view, std::string_view)>& normalizer,
-    std::vector<ViewMessage>&                                            rows
-) {
-    if (!normalizer) {
-        return;
-    }
-    for (auto& row : rows) {
-        if (row.role != ViewMessage::Role::Tool || !row.tool || row.text.empty()) {
-            continue;
-        }
-        auto fixed = normalizer(std::string_view{row.tool->toolName}, std::string_view{row.text});
-        if (fixed != row.text) {
-            row.text = std::move(fixed);
-        }
-    }
-}
-
-/// 创建会话持久化回调 (每次写入后检查写失败并提示一次)
-/// - 捕获 sessionId 副本, 回调生命周期随 session, 无悬垂风险;
-///   session 用 weak_ptr 避免回调与 session 互相持有
-SessionStoreHooks makeSessionStoreHooks(
-    const std::shared_ptr<SessionStore>& store,
-    std::string                          sessionId,
-    const std::shared_ptr<Session>&      session,
-    std::function<std::string(std::string_view, std::string_view)> toolArgsNormalizer
-) {
-    std::weak_ptr<Session> weakSession = session;
-    return SessionStoreHooks{
-        .onAppendViewMessage =
-            [store,
-             sessionId,
-             weakSession](const ViewMessage& msg, uint64_t counter, uint64_t seq) {
-                store->appendViewMessage(sessionId, msg, counter, seq);
-                // 自动标题 (首条用户消息预览) 上一步已随消息写入会话库: 同步到会话统计,
-                // 使界面 (信息侧边栏) 无需等下次从库里取就能显示标题
-                // (已有标题时不覆盖: 改名优先, 且缓存已非空)
-                // 事件投递的输入同样算作输入消息, 否则事件开头的会话永远没有标题
-                if ((msg.role == ViewMessage::Role::User
-                     || msg.role == ViewMessage::Role::Event)
-                    && !msg.text.empty()) {
-                    if (auto sessionPtr = weakSession.lock();
-                        sessionPtr && sessionPtr->contextStats
-                        && sessionPtr->contextStats->title.empty()) {
-                        auto title = sessionTitlePreview(msg.text);
-                        if (!title.empty()) {
-                            sessionPtr->contextStats->title = std::move(title);
-                        }
-                    }
-                }
-                reportPersistFailure(weakSession.lock(), store);
-            },
-        .onUpdateViewMessage =
-            [store, sessionId, weakSession](const ViewMessage& msg) {
-                store->updateViewMessage(sessionId, msg);
-                reportPersistFailure(weakSession.lock(), store);
-            },
-        .onLoadViewPage =
-            [store, sessionId, toolArgsNormalizer = std::move(toolArgsNormalizer)](
-                uint64_t start,
-                uint32_t count
-            ) {
-                auto page = store->loadViewMessagesPage(sessionId, start, count);
-                // 分页读出的工具行与恢复尾窗同一处理: 更早的历史也按当前工具 schema
-                // 修正参数类型 (库内旧行是模型原文)
-                normalizeToolViewArgsIn(toolArgsNormalizer, page);
-                return page;
-            },
-        .onSaveLlmMessages =
-            [store, sessionId, weakSession](std::string_view msgsText) {
-                store->saveLlmMessages(sessionId, msgsText);
-                reportPersistFailure(weakSession.lock(), store);
-            },
-        .onRewriteViewMessages =
-            [store, sessionId, weakSession](
-                const std::vector<ViewMessage>& msgs,
-                uint64_t                        msgIdCounter,
-                uint64_t                        viewSeqCounter
-            ) {
-                store->rewriteViewMessages(sessionId, msgs, msgIdCounter, viewSeqCounter);
-                reportPersistFailure(weakSession.lock(), store);
-            },
-    };
-}
 
 /// 拼接提示词段 (空段跳过; 段间用一个空行分隔)
 void appendPromptSegment(std::string& combined, const std::string& segment) {
@@ -165,22 +28,6 @@ void appendPromptSegment(std::string& combined, const std::string& segment) {
         }
     }
     combined += segment;
-}
-
-/// Json 边界形态 -> typed 上下文 (逐条 ChatMessage JSON 反序列化)
-std::vector<neograph::ChatMessage> messagesFromJson(const utilxx_base::Json& msgs) {
-    std::vector<neograph::ChatMessage> typed;
-    if (!msgs.is_array()) {
-        return typed;
-    }
-    typed.reserve(msgs.size());
-    for (const auto& item : msgs) {
-        neograph::ChatMessage msg;
-        auto                  neoItem = agentxx::util::toNeographJson(item);
-        neograph::from_json(neoItem, msg);
-        typed.push_back(std::move(msg));
-    }
-    return typed;
 }
 
 } // namespace
@@ -231,718 +78,41 @@ AgentContext::~AgentContext() {
     }
 }
 
-Session::~Session() {
-    // 析构线程安全守卫:
-    // - pendingViewOps_ 与 hooks_ 严格约定仅在 bound io 线程访问
-    // - 若 Session 在非 io 线程析构 (如 SessionsManager::remove 或 AgentHost::destroyAgent
-    //   在其他线程释放最后引用), 禁止跨线程触发 SQLite 写入数据库或并发读写 pendingViewOps_;
-    //   此时主程序/进程正在拆卸, 直接丢弃待写入磁盘的操作并记录警告
-    if (isIoThread()) {
-        flushPendingViewOps();
-    } else {
-        if (!pendingViewOps_.empty()) {
-            XX_LOGW(
-                "Session destructor called off io thread; discarding {} pending view ops",
-                pendingViewOps_.size()
-            );
-            pendingViewOps_.clear();
-        }
-    }
-}
-
-std::string Session::appendViewMessage(ViewMessage msg, std::string_view reuseId) {
-    // 强制校验: 展示历史窗口/msgIdCounter_ 仅允许 io 线程写入
-    assertIoThread();
-
-    std::string id;
-    if (reuseId.empty()) {
-        id = fmt::format("msg_{:06d}", ++msgIdCounter_);
-    } else {
-        // 定稿路径: 沿用直播槽预留的 id (计数器在 beginStreamingView 已推进)
-        id = std::string{reuseId};
-    }
-    msg.id = id;
-    // 展示历史持久化序号: 会话内单调递增, 与库里 view_message.seq 一致
-    // (绝对展示下标 = seq - 1)
-    const auto viewSeq = ++viewSeqCounter_;
-    viewWindow_.push_back(std::move(msg));
-    // 维护 msgId → 绝对下标索引 (updateViewMessage 的 O(1) 定位用)
-    msgIndex_.insert_or_assign(id, viewSeq - 1);
-    // 持久化 (节流, 尽力而为): 压入待写入磁盘队列 — 首次立即写入数据库, 节流窗口内合并,
-    // 待下次触发或轮末 flushViewMessages() 补存 (消息 + 追加后计数同事务)
-    if (hooks_.onAppendViewMessage) {
-        enqueueViewPersist(PendingViewOp{
-            .isAppend = true,
-            .absIndex = viewSeq - 1,
-            .counter  = msgIdCounter_,
-            .seq      = viewSeq,
-        });
-    }
-    // 窗口淘汰 (只在待写入磁盘队列为空时真正删除, 见 maybeEvictViewWindow)
-    maybeEvictViewWindow();
-    return id;
-}
-
-std::string Session::beginStreamingView(ViewMessage skeleton) {
-    assertIoThread();
-    // 预留 id (不推 viewSeqCounter_: 那段还没进历史)
-    const auto id = fmt::format("msg_{:06d}", ++msgIdCounter_);
-    skeleton.id   = id;
-    streamingView = std::move(skeleton);
-    return id;
-}
-
-void Session::appendStreamingText(std::string_view text) {
-    assertIoThread();
-    if (!streamingView.has_value() || text.empty()) {
-        return;
-    }
-    streamingView->text.append(text);
-}
-
-void Session::mergeStreamingThink(const ViewMessage::ThinkData& data) {
-    assertIoThread();
-    if (!streamingView.has_value()) {
-        return;
-    }
-    if (!streamingView->think.has_value()) {
-        streamingView->think = data;
-        return;
-    }
-    auto& think         = *streamingView->think;
-    think.isEncrypted   = think.isEncrypted || data.isEncrypted;
-    think.reasoningTokens = std::max(think.reasoningTokens, data.reasoningTokens);
-}
-
-std::string Session::finalizeStreamingView(ViewMessage finalMsg) {
-    assertIoThread();
-    if (!streamingView.has_value()) {
-        return appendViewMessage(std::move(finalMsg));
-    }
-    const auto id = streamingView->id;
-    streamingView.reset();
-    finalMsg.id = id;
-    return appendViewMessage(std::move(finalMsg), id);
-}
-
-void Session::updateViewMessage(ViewMessage msg) {
-    // 强制校验: 展示历史窗口/msgIdCounter_ 仅允许 io 线程写入
-    assertIoThread();
-
-    if (msg.id.empty()) {
-        XX_LOGW("Session::updateViewMessage: empty msg id, skipped");
-        return;
-    }
-    // 定位同 id 消息: 先走 msgId 索引 (O(1)); 索引缺失或指向的消息已变
-    // 则回退线性扫描并修复索引 (窗口/索引仅本类维护, 回退属防御)
-    const auto absIndex = absoluteIndexOfId(msg.id);
-    if (absIndex.has_value()) {
-        viewWindow_[*absIndex - viewWindowBase_] = std::move(msg);
-        // 持久化 (节流, 尽力而为): 覆盖库内对应行, 供重启恢复
-        if (hooks_.onUpdateViewMessage) {
-            enqueueViewPersist(PendingViewOp{
-                .isAppend = false,
-                .absIndex = *absIndex,
-                .counter  = 0,
-            });
-        }
-        return;
-    }
-    // 已淘汰 (不在内存窗口): 只写库, 不改内存
-    // - 调用方持有的是淘汰前读到的副本, 不能据此重建整行;
-    //   客户端的显示以定稿的整条 upsert 为准
-    XX_LOGD("Session::updateViewMessage: msg id {} is outside the window, write to store only", msg.id);
-    if (hooks_.onUpdateViewMessage) {
-        hooks_.onUpdateViewMessage(msg);
-    }
-}
-
-std::vector<std::string> Session::replaceViewMessages(std::vector<ViewMessage> msgs) {
-    assertIoThread();
-    std::vector<std::string> ids;
-    // 直播槽非空 = 正在输出一段未定稿的内容: 覆写会让定稿那段接错位置, 调用方应先拒绝
-    if (streamingView.has_value()) {
-        XX_LOGW("Session::replaceViewMessages ignored: a streaming segment is still open");
-        return ids;
-    }
-    // 待写入磁盘的操作按绝对下标引用旧窗口, 替换后下标全变: 直接丢弃 (与 restoreWindow 同)
-    pendingViewOps_.clear();
-    viewEvictPending_ = false;
-
-    viewWindow_.clear();
-    viewWindowBase_ = 0;
-    viewSeqCounter_ = 0;
-    msgIndex_.clear();
-    viewWindow_.reserve(msgs.size());
-    msgIndex_.reserve(msgs.size());
-    ids.reserve(msgs.size());
-    // id 与序号全部重新分配: 旧行已被删掉, 复用旧 id 只会让客户端副本对不上
-    for (auto& msg : msgs) {
-        msg.id = fmt::format("msg_{:06d}", ++msgIdCounter_);
-        const auto viewSeq = ++viewSeqCounter_;
-        msgIndex_.insert_or_assign(msg.id, viewSeq - 1);
-        ids.push_back(msg.id);
-        viewWindow_.push_back(std::move(msg));
-    }
-    if (hooks_.onRewriteViewMessages) {
-        hooks_.onRewriteViewMessages(viewWindow_, msgIdCounter_, viewSeqCounter_);
-    }
-    // 一次性写入后仍按窗口上限淘汰 (行已在库里, 删内存不丢数据)
-    maybeEvictViewWindow();
-    return ids;
-}
+Session::~Session() = default;
 
 void Session::setStoreHooks(SessionStoreHooks hooks) {
     assertIoThread();
-    hooks_ = std::move(hooks);
-}
-
-void Session::restore(
-    std::vector<ViewMessage> messages,
-    uint64_t                 msgIdCounter,
-    uint64_t                 lastViewSeq
-) {
-    const auto total
-        = std::max<uint64_t>(lastViewSeq, static_cast<uint64_t>(messages.size()));
-    restoreWindow(std::move(messages), 0, total, msgIdCounter);
-}
-
-void Session::restoreWindow(
-    std::vector<ViewMessage> messages,
-    uint64_t                 base,
-    uint64_t                 total,
-    uint64_t                 msgIdCounter
-) {
-    assertIoThread();
-
-    // 整体替换窗口前丢弃待写入磁盘队列: 队列按绝对下标引用消息, 替换后
-    // 旧下标不再有效; 恢复发生在会话加载阶段, 此时不应有未写入磁盘增量
-    pendingViewOps_.clear();
-    viewEvictPending_ = false;
-
-    // 进程重启/切会话后没有半截行: 直播槽一并清空
-    streamingView.reset();
-
-    viewWindow_     = std::move(messages);
-    viewWindowBase_ = base;
-    msgIdCounter_   = msgIdCounter;
-    // 总数: 库内记录的优先; 老数据无记录时按"窗口首条下标 + 窗口条数"推算,
-    // 保证后续追加的序号严格大于已存在的历史 (重连增量补拉不会漏消息)
-    viewSeqCounter_ = std::max<uint64_t>(total, base + viewWindow_.size());
-    // 重建 msgId → 绝对下标索引 (只含窗口内的 id)
-    msgIndex_.clear();
-    msgIndex_.reserve(viewWindow_.size());
-    for (size_t i = 0; i < viewWindow_.size(); ++i) {
-        if (false == viewWindow_[i].id.empty()) {
-            msgIndex_.insert_or_assign(viewWindow_[i].id, base + i);
-        }
-    }
-}
-
-std::optional<uint64_t> Session::absoluteIndexOfId(std::string_view id) const {
-    if (id.empty()) {
-        return std::nullopt;
-    }
-    const auto windowEnd = viewWindowBase_ + viewWindow_.size();
-    // 异构查找未开 (std::hash<std::string> 不是透明哈希): 一次 string 构造换 O(1) 定位
-    const std::string key{id};
-    if (auto idxIt = msgIndex_.find(key); idxIt != msgIndex_.end()) {
-        const auto absIndex = idxIt->second;
-        if (absIndex >= viewWindowBase_ && absIndex < windowEnd
-            && viewWindow_[static_cast<size_t>(absIndex - viewWindowBase_)].id == id) {
-            return absIndex;
-        }
-    }
-    // 索引缺失/不一致: 线性扫描窗口并修复索引 (旧下标可能因淘汰而失效)
-    for (size_t i = 0; i < viewWindow_.size(); ++i) {
-        if (viewWindow_[i].id == id) {
-            msgIndex_.insert_or_assign(key, viewWindowBase_ + i);
-            return viewWindowBase_ + i;
-        }
-    }
-    return std::nullopt;
-}
-
-const ViewMessage* Session::viewMessageAt(uint64_t absIndex) const {
-    if (absIndex < viewWindowBase_) {
-        return nullptr;
-    }
-    const auto offset = absIndex - viewWindowBase_;
-    if (offset >= viewWindow_.size()) {
-        return nullptr;
-    }
-    return &viewWindow_[static_cast<size_t>(offset)];
-}
-
-const ViewMessage* Session::viewMessageById(std::string_view id) const {
-    const auto absIndex = absoluteIndexOfId(id);
-    return absIndex.has_value() ? viewMessageAt(*absIndex) : nullptr;
-}
-
-bool Session::collectViewRange(uint64_t start, uint64_t end, std::vector<ViewMessage>& out) {
-    assertIoThread();
-    out.clear();
-    if (end > viewSeqCounter_) {
-        end = viewSeqCounter_;
-    }
-    if (start >= end) {
-        return true;
-    }
-    const auto memBase = viewWindowBase_;
-    const auto memEnd  = viewWindowBase_ + viewWindow_.size();
-    if (start < memBase) {
-        // 前半段不在内存: 回库读 (页区间与 seq 一一对应)
-        const uint64_t headEnd = std::min(end, memBase);
-        const uint64_t want    = headEnd - start;
-        std::vector<ViewMessage> page;
-        if (hooks_.onLoadViewPage) {
-            page = hooks_.onLoadViewPage(start, static_cast<uint32_t>(want));
-            if (auto m = metrics_.lock(); m) {
-                m->noteViewPageRead(true);
-            }
-        }
-        if (page.size() != want) {
-            // 库不可用/短页: 不能把不连续的内容当成合法页返回 (客户端会按
-            // startIndex 对账), 直接回空页由调用方降级
-            XX_LOGW(
-                "Session::collectViewRange: page [{}, {}) from store is incomplete ({} of {}); "
-                "older history unavailable",
-                start,
-                headEnd,
-                page.size(),
-                want
-            );
-            if (auto m = metrics_.lock(); m) {
-                m->noteViewCollectPartial();
-            }
-            return false;
-        }
-        out = std::move(page);
-    } else if (auto m = metrics_.lock(); m) {
-        // 整段命中内存 (尾窗/追加快照的常规路径)
-        m->noteViewPageRead(false);
-    }
-    // 内存覆盖的部分 (窗口比库新: tool 结果写回只在内存里)
-    const uint64_t from = std::max(start, memBase);
-    if (from < end && from < memEnd) {
-        const uint64_t to = std::min(end, memEnd);
-        out.insert(
-            out.end(),
-            viewWindow_.begin() + static_cast<ptrdiff_t>(from - memBase),
-            viewWindow_.begin() + static_cast<ptrdiff_t>(to - memBase)
-        );
-    }
-    return true;
-}
-
-void Session::maybeEvictViewWindow() {
-    assertIoThread();
-    if (viewWindowCap_ == 0 || viewWindow_.size() <= viewWindowCap_) {
-        viewEvictPending_ = false;
-        return;
-    }
-    // 待写入磁盘队列按下标引用内存: 队列非空时不删, 等 flush 后再试
-    // (既不在 io 线程强做批量写库, 也不会出现"窗口里删了、库里还没写")
-    if (!pendingViewOps_.empty()) {
-        viewEvictPending_ = true;
-        return;
-    }
-    viewEvictPending_ = false;
-    // 成批删除: 至少清到 cap 以下, 且一次至少删 cap/4 条 —— 逐条 erase(begin())
-    // 在长会话里是 O(n) 搬移, 分批后摊还成本可忽略
-    const size_t batch = std::max<size_t>(viewWindowCap_ / 4, 1);
-    size_t       drop  = viewWindow_.size() - viewWindowCap_;
-    drop               = std::max(drop, batch);
-    drop               = std::min(drop, viewWindow_.size());
-    if (drop == 0) {
-        return;
-    }
-    for (size_t i = 0; i < drop; ++i) {
-        if (!viewWindow_[i].id.empty()) {
-            msgIndex_.erase(viewWindow_[i].id);
-        }
-    }
-    viewWindow_.erase(
-        viewWindow_.begin(),
-        viewWindow_.begin() + static_cast<ptrdiff_t>(drop)
-    );
-    viewWindowBase_ += drop;
-    if (auto m = metrics_.lock(); m) {
-        m->noteViewEvict(drop);
-    }
-    XX_LOGD(
-        "Session: view window evicted {} message(s), window=[{}, {}) cap={}",
-        drop,
-        viewWindowBase_,
-        viewWindowBase_ + viewWindow_.size(),
-        viewWindowCap_
-    );
-}
-
-void Session::saveLlmMessages() {
-    assertIoThread();
-    if (hooks_.onSaveLlmMessages) {
-        hooks_.onSaveLlmMessages(llmMessagesJsonText());
-        // 记录写入磁盘时刻供节流判定 (轮末权威保存同样刷新窗口)
-        llmLastSaveMs_ = steadyNowMs();
-    }
-}
-
-void Session::markMessagesChanged() {
-    ++messagesVersion_;
-    llmMessagesJsonDirty_     = true;
-    llmMessagesJsonTextDirty_ = true;
-}
-
-std::string Session::nextLlmMessageId() {
-    return fmt::format("llm_{:06d}", ++llmMsgIdCounter_);
-}
-
-const std::string& Session::messageIdAt(size_t index) const {
-    static const std::string kEmpty;
-    if (index >= messageIds_.size()) {
-        return kEmpty;
-    }
-    return messageIds_[index];
-}
-
-void Session::appendMessages(std::vector<neograph::ChatMessage> msgs, bool persistThrottled) {
-    assertIoThread();
-    if (msgs.empty()) {
-        return;
-    }
-    // id 与消息同寿命: 先给新消息分配 id 再搬进上下文 (两段长度恒等)
-    messageIds_.reserve(messageIds_.size() + msgs.size());
-    for (size_t i = 0; i < msgs.size(); ++i) {
-        messageIds_.push_back(nextLlmMessageId());
-    }
-    messages_.insert(
-        messages_.end(),
-        std::make_move_iterator(msgs.begin()),
-        std::make_move_iterator(msgs.end())
-    );
-    markMessagesChanged();
-    if (persistThrottled) {
-        requestSaveLlmMessages();
-    }
-}
-
-void Session::replaceMessages(std::vector<neograph::ChatMessage> msgs, bool persistThrottled) {
-    assertIoThread();
-    messages_ = std::move(msgs);
-    // 整段替换后按新布局重新分配 id (老 id 指向的内容已不存在)
-    messageIds_.clear();
-    messageIds_.reserve(messages_.size());
-    for (size_t i = 0; i < messages_.size(); ++i) {
-        messageIds_.push_back(nextLlmMessageId());
-    }
-    markMessagesChanged();
-    if (persistThrottled) {
-        requestSaveLlmMessages();
-    }
-}
-
-void Session::replaceMessagesFromJson(const utilxx_base::Json& msgs) {
-    assertIoThread();
-    replaceMessages(messagesFromJson(msgs), false);
-}
-
-void Session::appendSettledLlmMessages(const utilxx_base::Json& settledMsgs) {
-    assertIoThread();
-    appendMessages(messagesFromJson(settledMsgs));
-}
-
-void Session::setSystemMessage(neograph::ChatMessage msg, bool persistThrottled) {
-    assertIoThread();
-    if (!messages_.empty() && messages_.front().role == "system") {
-        // 内容相同 (每轮重建的系统提示词大多数时候不变) 就不动版本号,
-        // 避免无谓的缓存失效与写入磁盘
-        if (messages_.front().content == msg.content) {
-            return;
-        }
-        messages_.front() = std::move(msg);
-        // 就地改内容: id 跟着这一行不变 (插件持有的 id 仍然有效)
-    } else {
-        messages_.insert(messages_.begin(), std::move(msg));
-        messageIds_.insert(messageIds_.begin(), nextLlmMessageId());
-    }
-    markMessagesChanged();
-    if (persistThrottled) {
-        requestSaveLlmMessages();
-    }
-}
-
-void Session::truncateMessages(size_t count, bool persistThrottled) {
-    assertIoThread();
-    if (count >= messages_.size()) {
-        return;
-    }
-    messages_.resize(count);
-    if (messageIds_.size() > count) {
-        messageIds_.resize(count);
-    }
-    markMessagesChanged();
-    if (persistThrottled) {
-        requestSaveLlmMessages();
-    }
-}
-
-std::vector<std::string> Session::appendMessagesWithIds(std::vector<neograph::ChatMessage> msgs) {
-    assertIoThread();
-    std::vector<std::string> ids;
-    if (msgs.empty()) {
-        return ids;
-    }
-    ids.reserve(msgs.size());
-    for (size_t i = 0; i < msgs.size(); ++i) {
-        ids.push_back(nextLlmMessageId());
-    }
-    messageIds_.insert(messageIds_.end(), ids.begin(), ids.end());
-    messages_.insert(
-        messages_.end(),
-        std::make_move_iterator(msgs.begin()),
-        std::make_move_iterator(msgs.end())
-    );
-    markMessagesChanged();
-    requestSaveLlmMessages();
-    return ids;
-}
-
-std::vector<std::string> Session::replaceMessagesWithIds(std::vector<neograph::ChatMessage> msgs) {
-    assertIoThread();
-    messages_ = std::move(msgs);
-    messageIds_.clear();
-    messageIds_.reserve(messages_.size());
-    for (size_t i = 0; i < messages_.size(); ++i) {
-        messageIds_.push_back(nextLlmMessageId());
-    }
-    markMessagesChanged();
-    requestSaveLlmMessages();
-    return messageIds_;
-}
-
-Session::LlmMessageUpdateResult Session::updateMessagesByIds(
-    std::vector<std::pair<std::string, neograph::ChatMessage>> updates
-) {
-    assertIoThread();
-    LlmMessageUpdateResult result;
-    if (updates.empty()) {
-        return result;
-    }
-    for (auto& [id, message] : updates) {
-        if (id.empty()) {
-            result.missing.emplace_back();
-            continue;
-        }
-        const auto it = std::find(messageIds_.begin(), messageIds_.end(), id);
-        if (it == messageIds_.end()) {
-            result.missing.push_back(id);
-            continue;
-        }
-        const auto index = static_cast<size_t>(std::distance(messageIds_.begin(), it));
-        messages_[index] = std::move(message);
-        // id 跟着这一行不变 (同一条消息换了内容, 插件可以再按同一个 id 改回来)
-        ++result.updated;
-    }
-    if (result.updated > 0) {
-        markMessagesChanged();
-        requestSaveLlmMessages();
-    }
-    return result;
-}
-
-const utilxx_base::Json& Session::llmMessagesJson() const {
-    assertIoThread();
-    if (llmMessagesJsonDirty_) {
-        // 逐条转图边界 JSON 再转业务 JSON: 复用 neograph 的 ChatMessage 序列化,
-        // 保证与写入数据库/传输的历史形态完全一致
-        neograph::json arr = neograph::json::array();
-        for (const auto& m : messages_) {
-            neograph::json one;
-            neograph::to_json(one, m);
-            arr.push_back(std::move(one));
-        }
-        llmMessagesJsonCache_ = agentxx::util::fromNeographJson(arr);
-        llmMessagesJsonDirty_ = false;
-    }
-    return llmMessagesJsonCache_;
-}
-
-const std::string& Session::llmMessagesJsonText() const {
-    assertIoThread();
-    if (llmMessagesJsonTextDirty_) {
-        // 逐条消息序列化后单独 dump 再拼成数组: 与"先构造整段数组 DOM 再 dump"
-        // 的输出逐字节一致 (JSON 数组就是 `[` + 元素以 `,` 连接 + `]`),
-        // 但不需要在内存里同时持有整段数组 DOM
-        std::string& out = llmMessagesJsonTextCache_;
-        out.clear();
-        if (messages_.empty()) {
-            out = "[]";
-        } else {
-            out.push_back('[');
-            for (size_t i = 0; i < messages_.size(); ++i) {
-                if (i > 0) {
-                    out.push_back(',');
-                }
-                // 每条消息一个临时 json: 只保留单条消息的转换结果, 不构造整段数组
-                neograph::json one;
-                neograph::to_json(one, messages_[i]);
-                out += agentxx::util::fromNeographJson(one).dump();
-            }
-            out.push_back(']');
-        }
-        llmMessagesJsonTextDirty_ = false;
-    }
-    return llmMessagesJsonTextCache_;
-}
-
-std::string Session::llmMessagesJsonWithIds() const {
-    assertIoThread();
-    std::string out;
-    if (messages_.empty()) {
-        return "[]";
-    }
-    out.push_back('[');
-    for (size_t i = 0; i < messages_.size(); ++i) {
-        if (i > 0) {
-            out.push_back(',');
-        }
-        neograph::json one;
-        neograph::to_json(one, messages_[i]);
-        auto j = agentxx::util::fromNeographJson(one);
-        if (!j.is_object()) {
-            j = utilxx_base::Json::object();
-        }
-        j["id"] = messageIdAt(i);
-        out += j.dump();
-    }
-    out.push_back(']');
-    return out;
-}
-
-void Session::requestSaveLlmMessages() {
-    assertIoThread();
-    if (!hooks_.onSaveLlmMessages) {
-        return;
-    }
-    const auto nowMs = steadyNowMs();
-    if (llmLastSaveMs_ == 0 || nowMs - llmLastSaveMs_ >= kPersistThrottleMs) {
-        // 首次触发 / 距上次写入磁盘已超窗口: 立即保存
-        saveLlmMessages();
-    }
-    // 窗口内: 仅更新内存 (llm 内容本身在 llmMessages 中, 无需单独排队),
-    // 待下次结算触发或轮末 saveLlmMessages() 统一写入磁盘
-}
-
-void Session::flushViewMessages() {
-    assertIoThread();
-    flushPendingViewOps();
+    llmContext_.setSaveHook(std::move(hooks.onSaveLlmMessages));
+    viewHistory_.setStoreHooks(std::move(hooks));
 }
 
 void Session::persistNow(std::string_view reason) {
     assertIoThread();
-    if (!hooks_.onSaveLlmMessages && !hooks_.onAppendViewMessage && !hooks_.onUpdateViewMessage) {
+    if (!llmContext_.hasSaveHook() && !viewHistory_.hasStoreHooks()) {
         // 内存模式 (未启用持久化): 无写入磁盘内容, 也不产生日志噪音
         return;
     }
     // 空会话不写入磁盘: 只连接/切换过、还没产生任何消息的会话写入磁盘会建出空的会话库,
     // 会话列表里随后多出一条无内容条目; 第一条消息写入时 (appendViewMessage /
     // saveLlmMessages) 才建立会话库。进程退出时的整体刷盘也走本入口
-    if (viewWindow_.empty() && messages_.empty() && pendingViewOps_.empty()) {
+    if (viewHistory_.empty() && llmContext_.empty()) {
         return;
     }
     XX_LOGD("Session: persist now ({})", reason);
-    saveLlmMessages();
-    flushViewMessages();
+    llmContext_.save();
+    viewHistory_.flushPendingWrites();
 }
 
 void Session::persistThrottled(std::string_view reason) {
     assertIoThread();
-    if (!hooks_.onSaveLlmMessages) {
+    if (!llmContext_.hasSaveHook()) {
         return;
     }
     XX_LOGT("Session: persist throttled ({})", reason);
     // 上下文按既有节流窗口 (首次/超窗口立即写)
-    requestSaveLlmMessages();
+    llmContext_.requestSaveThrottled();
     // 展示历史: 追加时已入待写入磁盘队列, 这里只在窗口外补一次刷出
-    if (!pendingViewOps_.empty() && viewLastPersistMs_ != 0
-        && steadyNowMs() - viewLastPersistMs_ >= kPersistThrottleMs) {
-        flushPendingViewOps();
-    }
-}
-
-void Session::enqueueViewPersist(PendingViewOp op) {
-    // 同一条行的连续覆盖只留一条: PendingViewOp 只记绝对下标, 回放时读的是行
-    // 当前内容, 中间状态没有写入数据库价值 (流式文本反复追加到同一条行时会调用很多次)
-    if (false == op.isAppend) {
-        for (const auto& pending : pendingViewOps_) {
-            if (false == pending.isAppend && pending.absIndex == op.absIndex) {
-                return;
-            }
-        }
-    }
-    pendingViewOps_.push_back(std::move(op));
-    const auto nowMs = steadyNowMs();
-    if (viewLastPersistMs_ == 0 || nowMs - viewLastPersistMs_ >= kPersistThrottleMs) {
-        // 首次触发 / 距上次写入磁盘已超窗口: 立即回放全部待写入磁盘的操作 (含本条)
-        flushPendingViewOps();
-    }
-}
-
-void Session::flushPendingViewOps() {
-    if (pendingViewOps_.empty()) {
-        return;
-    }
-    const auto windowEnd = viewWindowBase_ + viewWindow_.size();
-    for (const auto& op : pendingViewOps_) {
-        // 绝对下标越界防御: restore 整体替换窗口时会先清空队列, 且淘汰只在队列
-        // 为空时发生, 正常路径不会命中; 此处先做一次判断, 避免异常路径把错误数据写库
-        if (op.absIndex < viewWindowBase_ || op.absIndex >= windowEnd) {
-            XX_LOGW(
-                "Session::flushPendingViewOps: stale view index {} (window=[{}, {}))",
-                op.absIndex,
-                viewWindowBase_,
-                windowEnd
-            );
-            continue;
-        }
-        const auto& msg = viewWindow_[static_cast<size_t>(op.absIndex - viewWindowBase_)];
-        if (op.isAppend) {
-            if (hooks_.onAppendViewMessage) {
-                hooks_.onAppendViewMessage(msg, op.counter, op.seq);
-            }
-        } else {
-            if (hooks_.onUpdateViewMessage) {
-                hooks_.onUpdateViewMessage(msg);
-            }
-        }
-    }
-    pendingViewOps_.clear();
-    viewLastPersistMs_ = steadyNowMs();
-    // 队列表清空了: 之前因"待写入磁盘不为空"而推迟的淘汰现在可以做
-    if (viewEvictPending_) {
-        maybeEvictViewWindow();
-    }
-}
-
-void Session::setCancelToken(std::shared_ptr<neograph::graph::CancelToken> token) {
-    assertIoThread();
-    cancelToken_ = std::move(token);
-}
-
-std::shared_ptr<neograph::graph::CancelToken> Session::getCancelToken() {
-    assertIoThread();
-    return cancelToken_;
-}
-
-void Session::setModelName(std::string_view name) {
-    assertIoThread();
-    modelName_ = name;
-}
-
-std::string Session::getModelName() const {
-    assertIoThread();
-    return modelName_;
+    viewHistory_.flushThrottled();
 }
 
 void Session::enqueuePendingInput(SessionPendingInput input) {
@@ -978,37 +148,60 @@ static SessionUsageTotals usageTotalsOf(const SessionStore::UsageSummary& summar
     return out;
 }
 
+void SessionsManager::restoreSessionFrom(
+    const std::shared_ptr<Session>&      session,
+    std::string_view                     sessionId,
+    const std::shared_ptr<SessionStore>& store,
+    std::vector<ViewMessage>             viewMessages,
+    uint64_t                             viewWindowBase,
+    uint64_t                             lastViewSeq,
+    uint64_t                             msgIdCounter,
+    const utilxx_base::Json&             llmMessages,
+    const SessionUsageTotals&            usage,
+    const std::string&                   title
+) const {
+    // 恢复的工具行参数按当前工具 schema 修正 (库里存的是模型原文)
+    normalizeToolViewArgs(viewMessages);
+    session->setViewWindowCap(viewWindowMessages);
+    session->restoreWindow(
+        std::move(viewMessages),
+        viewWindowBase,
+        lastViewSeq,
+        msgIdCounter
+    );
+    session->replaceMessagesFromJson(llmMessages);
+    session->setStoreHooks(
+        makeSessionStoreHooks(store, std::string{sessionId}, session, toolArgsNormalizer)
+    );
+    // 累计用量与标题从会话库恢复: 界面显示"本会话已消耗多少 token"与标题跨进程重启连续
+    if (session->contextStats) {
+        session->contextStats->usage = usage;
+        session->contextStats->title = title;
+    }
+}
+
 std::shared_ptr<Session> SessionsManager::getOrCreate(std::string_view sessionId) {
     auto it = sessions_.find(sessionId);
     if (it != sessions_.end()) {
         return it->second;
     }
-    auto session = std::make_shared<Session>();
-    // 拷贝到局部: 供 lambda 按值捕获 (成员无法直接捕获)
+    auto session    = std::make_shared<Session>();
     auto localStore = this->sessionStore;
     if (localStore) {
         // 从 SQLite 恢复该 session 的展示历史尾窗/LLM 上下文, 并绑定持久化回调
         auto loaded = localStore->loadSession(sessionId, viewTailCount());
-        // 恢复的工具行参数按当前工具 schema 修正 (库里存的是模型原文)
-        normalizeToolViewArgs(loaded.viewMessages);
-        session->setViewWindowCap(viewWindowMessages);
-        session->restoreWindow(
+        restoreSessionFrom(
+            session,
+            sessionId,
+            localStore,
             std::move(loaded.viewMessages),
             loaded.viewWindowBase,
             loaded.lastViewSeq,
-            loaded.msgIdCounter
+            loaded.msgIdCounter,
+            loaded.llmMessages,
+            usageTotalsOf(loaded.usage),
+            loaded.title
         );
-        session->replaceMessagesFromJson(loaded.llmMessages);
-        session->setStoreHooks(
-            makeSessionStoreHooks(localStore, std::string{sessionId}, session, toolArgsNormalizer)
-        );
-        // 累计用量同样从用量记录恢复 (之后每次模型调用累加, 见 nodes/modelcall.cpp):
-        // 界面显示"本会话已消耗多少 token"跨进程重启连续
-        if (session->contextStats) {
-            session->contextStats->usage = usageTotalsOf(loaded.usage);
-            // 会话标题一并恢复: 界面 (信息侧边栏) 启动即有标题可显示
-            session->contextStats->title = loaded.title;
-        }
     }
     session->setMetrics(metrics);
     utilxx_base::insertHeterogeneous(sessions_, std::string{sessionId}, session);
@@ -1046,30 +239,23 @@ asio::awaitable<std::shared_ptr<Session>>
 
     auto session = std::make_shared<Session>();
     if (localStore) {
-        session->setViewWindowCap(viewWindowMessages);
-        // 恢复的工具行参数按当前工具 schema 修正 (与 getOrCreate 同一处理)
-        normalizeToolViewArgs(loaded.viewMessages);
-        session->restoreWindow(
+        restoreSessionFrom(
+            session,
+            sessionId,
+            localStore,
             std::move(loaded.viewMessages),
             loaded.viewWindowBase,
             loaded.lastViewSeq,
-            loaded.msgIdCounter
+            loaded.msgIdCounter,
+            loaded.llmMessages,
+            usageTotalsOf(loaded.usage),
+            loaded.title
         );
-        session->replaceMessagesFromJson(loaded.llmMessages);
-        session->setStoreHooks(
-            makeSessionStoreHooks(localStore, std::string{sessionId}, session, toolArgsNormalizer)
-        );
-        // 累计用量从用量记录恢复 (与 getOrCreate 同一处理)
-        if (session->contextStats) {
-            session->contextStats->usage = usageTotalsOf(loaded.usage);
-            session->contextStats->title = loaded.title;
-        }
     }
     session->setMetrics(metrics);
     utilxx_base::insertHeterogeneous(sessions_, std::string{sessionId}, session);
     co_return session;
 }
-
 std::shared_ptr<Session> SessionsManager::get(std::string_view sessionId) {
     auto it = sessions_.find(sessionId);
     return it == sessions_.end() ? nullptr : it->second;

@@ -947,7 +947,7 @@ gpt-oss / harmony 形态的模型以及部分网关转发的 `reasoning_content`
   已出现过的角色时, 文字并回那条行 (追加到已定稿的行上, 只下发该 id 的 token 增量), 不新起一段。
   一条行只有一个正文槽, 所以"思考 + 正文"仍是两条行 (思考在前、正文在后), 与
   "一个 assistant 消息 = reasoning_content + content"的 LLM 上下文对得上。
-- 正在输出的那一段存在会话的**直播槽** (`Session::streamingView`): 不进 viewMessages、
+- 正在输出的那一段存在会话的**直播槽** (`ViewHistory::streamingView`, 经 `Session::viewHistory()` 访问): 不进 viewMessages、
   不占持久化序号、不写入磁盘、不参与分页; 定稿 (`flushOpenStream`) 时用预留
   的 id 走正常 `appendViewMessage`, 并发一条 `insert_message` 让客户端把流式项合并成行。
 - 客户端副本 (`ViewReplica`) 的 token 追加按 id 定位: 直播槽 id 优先, 否则找已落定的同 id

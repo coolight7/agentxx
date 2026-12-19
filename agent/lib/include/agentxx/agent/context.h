@@ -2,7 +2,11 @@
 
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/conversation_types.h"
+#include "agentxx/agent/llm_context.h"
 #include "agentxx/agent/prompt_sources.h"
+#include "agentxx/agent/session_meta.h"
+#include "agentxx/agent/session_store_hooks.h"
+#include "agentxx/agent/view_history.h"
 #include "agentxx/feature/points_media.h"
 #include "agentxx/plugin/session_cancel_snapshot.h"
 #include "asio/awaitable.hpp"
@@ -10,7 +14,6 @@
 #include "utilxx_base/log.h"
 #include <algorithm>
 #include <atomic>
-#include <cassert>
 #include <chrono>
 #include <functional>
 #include <map>
@@ -20,7 +23,6 @@
 #include <neograph/types.h>
 #include <string>
 #include <thread>
-#include <unordered_map>
 #include <vector>
 
 namespace agentxx::events {
@@ -88,52 +90,6 @@ class SessionInputSink;
 /// [resource_applier.h](/agent/lib/include/agentxx/agent/resource_applier.h))
 class AgentResourceApplier;
 
-/// 会话绑定的 git worktree (worktree 模式; 由 agentxx_git_worktree 工具维护)
-/// - 绑定后该会话的相对路径基准、权限隔离边界均切换到 worktree
-/// - 底层 git 操作封装见 [worktree.h](/agent/lib/include/agentxx/tools/worktree.h),
-///   工具实现见 [git_worktree.h](/agent/lib/include/agentxx/tools/git_worktree.h)
-struct WorktreeBinding {
-    /// worktree 名称 (目录名与自动分支名来源)
-    std::string name;
-    /// worktree 绝对路径 ({repoRoot}/.agentxx/agent/worktrees/{name})
-    std::string path;
-    /// 关联分支名 (agentxx/wt-{name})
-    std::string branch;
-    /// 主检出仓库根绝对路径
-    std::string repoRoot;
-};
-
-/// 会话持久化回调 (由 SessionsManager 创建 Session 时注入, 解耦 sqlite 依赖)
-/// - 所有回调仅做"尽力而为"持久化, 内部已捕获异常并记录日志, 不中断主流程
-struct SessionStoreHooks {
-    /// 追加展示历史消息后调用 (msg 已含分配 id; msgIdCounter 为追加后计数,
-    /// 供重启恢复时延续 id 分配; seq 为该消息的持久化序号, 见
-    /// [Session::lastViewSeq], 供重连增量补拉)
-    std::function<void(const ViewMessage&, uint64_t msgIdCounter, uint64_t seq)>
-        onAppendViewMessage;
-
-    /// 更新一条已持久化历史消息后调用 (msg 已含分配 id; 如 tool 结果写回)
-    std::function<void(const ViewMessage&)> onUpdateViewMessage;
-
-    /// 读取展示历史页 `[start, start + count)` (绝对下标区间)
-    /// - 由会话在"请求的范围超出内存窗口"时调用 (窗口化后更早的页只能回库取)
-    /// - 实现见 [SessionStore::loadViewMessagesPage]; 无会话库时为空 (不淘汰)
-    std::function<std::vector<ViewMessage>(uint64_t start, uint32_t count)> onLoadViewPage;
-
-    /// 保存 LLM 上下文消息 (每轮对话结束时调用)
-    /// - 传入的是已序列化的 JSON 数组**文本**, 不是 DOM: 写入磁盘只需要文本,
-    ///   会话侧直接给出文本可以少构造一份与上下文等大的 DOM
-    std::function<void(std::string_view)> onSaveLlmMessages;
-
-    /// 整段替换展示历史后调用 (插件接口表 `set_view_messages`)
-    /// - 消息已含分配 id; `msgIdCounter` / `viewSeqCounter` 为替换后的计数,
-    ///   与追加路径同意义 (供重启恢复延续 id 分配与增量补拉)
-    /// - 实现应删掉会话库里的旧行再按传入顺序写回 (一次事务)
-    std::function<
-        void(const std::vector<ViewMessage>&, uint64_t msgIdCounter, uint64_t viewSeqCounter)>
-        onRewriteViewMessages;
-};
-
 /// 本会话已消耗的 token 累计量 (供 UI 显示; 与上下文占用不是一回事)
 ///
 /// - 与 [ContextStats::contextTokens] 的区别: 后者是"当前装了多少" (随压缩回落),
@@ -197,27 +153,17 @@ enum class SessionActivity : uint8_t {
 /// 单个会话的独立状态 (按 sessionId 区分)
 /// - 设计目标：单线程/多协程交错执行多会话，会话间状态彼此隔离
 /// - io/bus/contextStats 在 agent 线程 (io_context) 上访问，无需额外同步
-/// - 展示历史窗口/messages(上下文)/cancelToken/modelName 仅在 ioContext 线程读写,
-///   通过 bindIoThread() 绑定 io 线程, assertIoThread() 强制校验。
+/// - 展示历史 / LLM 上下文 / 元数据分别在 [ViewHistory] / [LlmContext] /
+///   [SessionMeta] 里; Session 是它们的聚合门面, 查询与写入转发到对应部件
+/// - 仅 ioContext 线程读写, 通过 bindIoThread() 绑定 io 线程, assertIoThread() 强制校验。
 ///   client/UI 不直接读取, 需要时由 io 线程拷贝后经 Wire 消息 (Sync/WireDelta) 传输,
 ///   因此无需快照/锁同步
-/// - 展示历史只常驻**尾部窗口** (见 [viewWindow]); 更早的页按需从会话库读
-///   (窗口化后内存不再随历史长度线性增长)
-/// - deltaSeq              (普通 uint64_t, 仅 io 线程递增; EventBridge 分配)
-/// - contextStats          (std::atomic 字段, 跨线程安全)
 /// - UI 线程的取消/切模型操作通过 Wire 消息 (WireCancel/WireSelectModel) 发往 agent 线程处理
-class Session {
+class Session : public IoThreadBound {
 public:
 
     Session() = default;
     ~Session();
-    // 成员按对齐/尺寸从大到小排列, 减少结构体内填充字节
-
-    /// 进行中的流式消息 (直播槽)
-    /// - 不在展示历史里: 不占持久化序号、不写入磁盘、不参与分页
-    /// - 至多一条; 只用于把半截内容发给中途接入的客户端 (WireSyncPayload::streaming)
-    /// - 定稿 (finalizeStreamingView) 时才用预留 id 走正常 appendViewMessage
-    std::optional<ViewMessage> streamingView;
 
     /// 本会话的 IO
     std::shared_ptr<AgentIOBase> io = nullptr;
@@ -233,313 +179,271 @@ public:
     /// 本会话的上下文统计
     std::shared_ptr<ContextStats> contextStats = std::make_shared<ContextStats>();
 
-    /// LLM 上下文消息 (可压缩/裁剪, 仅用于调用 LLM API)
-    /// - 本会话是上下文的唯一权威: 图状态通道不再持有上下文, 节点直接经
-    ///   下面的读写接口访问
-    /// - 所有变更经 appendMessages / replaceMessages / truncateMessages 单一入口,
-    ///   保证 messagesVersion 单调递增 (中断/异常快照与回滚依赖该版本号)
-    /// - 仅 ioContext 线程访问 (与展示历史窗口同一约束)
-
-    /// WireDelta 流序号 (单调递增; 仅 io 线程读写)
-    /// - 由 EventBridge / Session::nextDeltaSeq 统一分配, 服务端增量重放缓冲
-    ///   依赖 seq 单调性; 除重放路径外, 新产出的 WireDelta 必须经 nextDeltaSeq 分配
-    uint64_t deltaSeq = 0;
-
     /// 当前活动状态 (io 通过此字段知道状态变化)
     SessionActivity activity = SessionActivity::Idle;
 
     // -------------------------------------------------------------------
-    // 线程绑定: 强制展示历史窗口/上下文消息只在 io 线程写入
+    // 状态部件 (实现见各自头文件)
+    // -------------------------------------------------------------------
+
+    /// 展示历史 (尾部窗口 + 分页 + 持久化队列 + 直播槽)
+    ViewHistory& viewHistory() noexcept {
+        return viewHistory_;
+    }
+    const ViewHistory& viewHistory() const noexcept {
+        return viewHistory_;
+    }
+
+    /// LLM 上下文 (messages + 消息 id + JSON 缓存 + 节流写入)
+    LlmContext& llmContext() noexcept {
+        return llmContext_;
+    }
+    const LlmContext& llmContext() const noexcept {
+        return llmContext_;
+    }
+
+    /// 会话元数据 (语言 / 模型名 / worktree / 取消令牌 / deltaSeq / 稳定前缀指纹)
+    SessionMeta& meta() noexcept {
+        return meta_;
+    }
+    const SessionMeta& meta() const noexcept {
+        return meta_;
+    }
+
+    // -------------------------------------------------------------------
+    // 线程绑定
     // -------------------------------------------------------------------
 
     /// 绑定 io 线程 (在 BaseAgent::runTurnAsync 首次使用时调用)
-    /// - 仅首次调用生效, 后续调用为 no-op
+    /// - 仅首次调用生效; 三个状态部件一并绑定
+    /// - `isIoThread()` / `assertIoThread()` 沿用 IoThreadBound 的实现
     void bindIoThread() {
-        auto expected = std::thread::id{};
-        ioThreadId_.compare_exchange_strong(expected, std::this_thread::get_id());
-    }
-
-    /// 判断当前线程是否为已绑定的 io 线程
-    /// - 未绑定时 (ioThreadId_ == default) 返回 true, 允许初始化阶段/单线程使用
-    bool isIoThread() const noexcept {
-        auto bound = ioThreadId_.load(std::memory_order_relaxed);
-        return bound == std::thread::id{} || bound == std::this_thread::get_id();
-    }
-
-    /// 断言当前线程为已绑定的 io 线程
-    /// - 未绑定时 (ioThreadId_ == default) 不触发, 允许初始化阶段使用
-    /// - 已绑定后, 非 io 线程调用在 Debug 下 assert 失败, Release 下记录错误并返回
-    void assertIoThread() const {
-        auto bound = ioThreadId_.load(std::memory_order_relaxed);
-        if (bound == std::thread::id{} || bound == std::this_thread::get_id()) {
-            return;
-        }
-#ifndef NDEBUG
-        assert(false && "Session: mutable state must only be accessed on the bound io thread");
-#else
-        XX_LOGE(
-            "Session: mutable state accessed off io thread (bound={}, current={})",
-            bound == std::thread::id{} ? std::string{"unbound"} : std::string{"bound"},
-            std::this_thread::get_id() == std::thread::id{} ? std::string{"unknown"}
-                                                            : std::string{"other"}
-        );
-#endif
+        IoThreadBound::bindIoThread();
+        viewHistory_.bindIoThread();
+        llmContext_.bindIoThread();
+        meta_.bindIoThread();
     }
 
     // -------------------------------------------------------------------
-    // 展示历史 (尾部窗口 + 绝对下标; 仅 io 线程)
-    //
-    // 绝对下标 absIndex = 持久化序号 seq - 1: view_message 表不删行、seq 由会话
-    // 单调分配, 两者永远一致, 所以不需要额外的"展示下标"列。
-    // 内存里只保留尾部 [viewWindowBase_, viewWindowBase_ + viewWindow_.size()),
-    // 该区间的右端恒等于总数 (最新一条总在内存); 更早的页从会话库读。
+    // 展示历史 (转发到 [ViewHistory])
     // -------------------------------------------------------------------
 
     /// 内存里的展示历史窗口 (只读借用; **不是**完整历史)
-    /// - 需要完整历史时用 [collectViewRange]; 只需要"最近几条"时直接遍历这里
-    /// - 仅 io 线程访问 (与其它可变状态同一约束, 此处不重复断言)
     const std::vector<ViewMessage>& viewWindow() const noexcept {
-        return viewWindow_;
+        return viewHistory_.window();
     }
 
     /// 窗口首条的绝对下标 (= 首条消息的 seq - 1)
     size_t viewWindowBase() const noexcept {
-        return viewWindowBase_;
+        return static_cast<size_t>(viewHistory_.windowBase());
     }
 
     /// 窗口条数上限 (0 = 不淘汰, 内存模式)
     size_t viewWindowCap() const noexcept {
-        return viewWindowCap_;
+        return viewHistory_.windowCap();
     }
 
-    /// 展示历史**总条数** (绝对下标空间大小; 不是窗口条数)
+    /// 展示历史总条数 (绝对下标空间大小; 不是窗口条数)
     size_t viewMessageCount() const {
-        assertIoThread();
-        return viewSeqCounter_;
+        return viewHistory_.messageCount();
     }
 
     /// 按绝对下标取窗口内的消息; 不在内存 (已淘汰或超范围) 时返回 nullptr
-    /// - 仅 io 线程调用; 返回的指针在同一窗口区间内稳定 (写入会重新分配请勿跨调用持有)
-    const ViewMessage* viewMessageAt(uint64_t absIndex) const;
+    const ViewMessage* viewMessageAt(uint64_t absIndex) const {
+        return viewHistory_.messageAt(absIndex);
+    }
 
     /// 按消息 id 取窗口内的消息; 不在窗口内返回 nullptr
-    const ViewMessage* viewMessageById(std::string_view id) const;
+    const ViewMessage* viewMessageById(std::string_view id) const {
+        return viewHistory_.messageById(id);
+    }
 
     /// 取 [start, end) 区间 (绝对下标): 内存优先、缺口回库读
-    /// - `return` false 表示有一段读不到 (无会话库/读失败); 此时 `out` 为空,
-    ///   调用方应按"没有更早历史"降级 (不要把短页当成合法的连续页)
-    bool collectViewRange(uint64_t start, uint64_t end, std::vector<ViewMessage>& out);
+    bool collectViewRange(uint64_t start, uint64_t end, std::vector<ViewMessage>& out) {
+        return viewHistory_.collectRange(start, end, out);
+    }
 
     /// 设置窗口条数上限 (0 = 不淘汰)
-    /// - 由 SessionsManager 在会话创建/恢复前写入; 运行期不再改变
     void setViewWindowCap(size_t cap) noexcept {
-        viewWindowCap_ = cap;
+        viewHistory_.setWindowCap(cap);
     }
 
     /// 注入关键指标 (可选; 分页/淘汰计数写进同一份)
     void setMetrics(std::weak_ptr<agentxx::util::KeyMetrics> metrics) noexcept {
-        metrics_ = std::move(metrics);
+        viewHistory_.setMetrics(std::move(metrics));
     }
-
-    // -------------------------------------------------------------------
-    // LLM 上下文消息 (会话为唯一权威; 仅 io 线程)
-    // -------------------------------------------------------------------
-
-    /// 读取当前 LLM 上下文 (typed 权威)
-    /// - 只读借用: 仅在本次调用/direct 语句内使用, 不得跨 co_await 持有
-    ///   (期间可能有 appendMessages/replaceMessages 使引用失效)
-    const std::vector<neograph::ChatMessage>& messages() const {
-        assertIoThread();
-        return messages_;
-    }
-
-    /// 上下文版本号 (每次变更 +1, 单调递增)
-    /// - 供中断/异常路径记录 O(1) 快照 (版本 + 条数), 回滚时按条数截断
-    /// - 仅 ioContext 线程调用 (与 messages() 同一约束, assertIoThread 强制校验)
-    uint64_t messagesVersion() const noexcept {
-        assertIoThread();
-        return messagesVersion_;
-    }
-
-    /// 上下文条数
-    /// - **可在任意线程读** (与同族其它访问器不同): 插件接口表的会话查询
-    ///   (agentxx.agent.session 的 count_llm_messages) 与诊断导出会在非 io 线程调用;
-    ///   并发写入期间读到的是近似值 (可能比实际少一两条), 只用于展示/估算,
-    ///   不要据此做写入决策
-    size_t messagesCount() const noexcept {
-        return messages_.size();
-    }
-
-    /// 单条上下文消息的 id (与 messages() 同下标)
-    /// - 插件接口表按它定位要更新的消息 (`update_llm_messages`); 会话内唯一,
-    ///   消息还在原位置时不变
-    /// - 只在进程内稳定: 不写入数据库, 重启/重新加载后按加载顺序重新分配
-    /// - 仅 io 线程调用
-    const std::string& messageIdAt(size_t index) const;
-
-    /// 追加消息到上下文末尾 (assistant 回复 / tool 结果 / 补充提示)
-    /// - persistThrottled=true 时请求一次节流写入磁盘 (进程中途被杀最多丢一个窗口)
-    void appendMessages(std::vector<neograph::ChatMessage> msgs, bool persistThrottled = true);
-
-    /// 整体替换上下文 (压缩回写 / 会话播种 / 恢复)
-    void replaceMessages(std::vector<neograph::ChatMessage> msgs, bool persistThrottled = true);
-
-    /// 设置/替换首条 system 消息 (每轮重建系统提示词的快路径)
-    /// - 首条已是 system: 就地改内容 (不搬整个上下文); 否则插到开头
-    /// - 内容未变化时什么都不做 (版本号不递增, 写入磁盘缓存不失效)
-    /// - 只在 io 线程调用 (与其它上下文写入接口一致)
-    ///
-    /// - `args`:
-    ///     - [msg] 新的 system 消息 (role 应为 "system"; 其余字段保留旧的/new 的均可)
-    ///     - [persistThrottled] 是否请求一次节流写入磁盘 (系统提示词属派生内容, 通常 false)
-    void setSystemMessage(neograph::ChatMessage msg, bool persistThrottled = false);
-
-    /// 用 Json 形态整体替换上下文 (sqlite 加载 / Wire 边界形态)
-    void replaceMessagesFromJson(const utilxx_base::Json& msgs);
-
-    /// 截断上下文到 [count] 条 (快照回滚用; count >= 当前条数时不变更)
-    void truncateMessages(size_t count, bool persistThrottled = true);
-
-    /// 取 Json 形态的上下文 (惰性生成并缓存)
-    /// - 供 WireGetContext / 子代理播种 / 插件查询等边界形态使用;
-    ///   返回引用在下一次上下文变更前有效
-    const utilxx_base::Json& llmMessagesJson() const;
-
-    /// 取上下文 JSON 数组的**文本**形态 (惰性生成并缓存)
-    ///
-    /// - 与 `llmMessagesJson().dump()` 逐字节一致 (逐条消息 `to_json` 后单独 dump,
-    ///   与整段 dump 的输出相同), 但**不构造整段数组 DOM**
-    /// - 写入磁盘路径专用: 长会话下每轮都要把整段上下文写库, 走 DOM 形态会在每轮同时
-    ///   留下"整段 DOM + 整段文本"两份与上下文等大的临时内存, 并把整段 DOM 长期
-    ///   缓存; 文本形态只保留一份文本
-    /// - 返回引用在下一次上下文变更前有效
-    const std::string& llmMessagesJsonText() const;
-
-    /// 取上下文 JSON 数组文本, 每条消息附带 `id` 字段 (插件接口表 `get_llm_messages`)
-    /// - 内容与 [llmMessagesJsonText] 相同, 只是每条多一个 `id` (= [messageIdAt])
-    /// - 不缓存: 只有插件查询走这条路径, 频次远低于写入磁盘
-    std::string llmMessagesJsonWithIds() const;
-
-    /// 追加上下文消息并返回分配的 id (插件接口表 `append_llm_messages`)
-    /// - 写入磁盘节流与 [appendMessages] 一致
-    /// - `return` 与入参同序的 id
-    std::vector<std::string> appendMessagesWithIds(std::vector<neograph::ChatMessage> msgs);
-
-    /// 整体替换上下文并返回分配的 id (插件接口表 `set_llm_messages`)
-    /// - 语义与 [replaceMessages] 一致, 所有消息重新分配 id
-    std::vector<std::string> replaceMessagesWithIds(std::vector<neograph::ChatMessage> msgs);
-
-    /// 按 id 更新上下文消息的结果 (插件接口表 `update_llm_messages`)
-    struct LlmMessageUpdateResult {
-        size_t                   updated = 0; ///< 命中的条数
-        std::vector<std::string> missing;     ///< 找不到的 id (顺序与输入一致)
-    };
-
-    /// 按 id 逐条替换上下文消息 (插件接口表 `update_llm_messages`)
-    /// - 找不到的 id 不算失败, 记在 `missing` 里: 插件可能持有压缩前的旧 id
-    /// - 有命中时递增上下文版本号并按既有节流写入磁盘
-    LlmMessageUpdateResult
-        updateMessagesByIds(std::vector<std::pair<std::string, neograph::ChatMessage>> updates);
-    // -------------------------------------------------------------------
-    // io 线程专用写入接口
-    // -------------------------------------------------------------------
 
     /// 向展示历史追加一条消息 (入窗口 + 压持久化队列) 并返回分配的 msgId
-    /// - 必须在 ioContext 线程内调用 (assertIoThread 强制校验)
-    /// - 已绑定持久化回调时按节流规则写入数据库 (失败仅记日志)
-    /// - `reuseId` 非空时沿用它 (定稿路径复用直播槽预留的 id, 否则客户端那条
-    ///   流式项无法并到正式行); 此时不推进 msgIdCounter_
-    /// - 追加后可能触发窗口淘汰 (仅当待写入磁盘队列为空时)
-    std::string appendViewMessage(ViewMessage msg, std::string_view reuseId = {});
+    std::string appendViewMessage(ViewMessage msg, std::string_view reuseId = {}) {
+        return viewHistory_.append(std::move(msg), reuseId);
+    }
 
     /// 更新一条已存在的历史消息 (按 msg.id 定位)
-    /// - 必须在 ioContext 线程内调用 (assertIoThread 强制校验)
-    /// - 已绑定持久化回调时按节流规则更新库内对应行 (失败仅记日志)
-    /// - 已在窗口外 (被淘汰) 时**不改内存、直接写库**: 调用方持有的副本可能
-    ///   已过期, 不能据此重建整行; 客户端最终以定稿的整条 upsert 为准
-    void updateViewMessage(ViewMessage msg);
+    void updateViewMessage(ViewMessage msg) {
+        viewHistory_.update(std::move(msg));
+    }
 
     /// 整段替换展示历史 (插件接口表 `set_view_messages`)
-    /// - 丢弃待写入磁盘队列与直播槽, 重置窗口/计数器/索引, 逐条重新分配 id 与序号,
-    ///   再经 [SessionStoreHooks::onRewriteViewMessages] 一次写库
-    /// - 直播槽非空 (= 正在输出一段未定稿的内容) 时调用方应先拒绝: 覆盖会让
-    ///   定稿的那一段接错位置; 本函数遇到该情况只记日志并返回空
-    /// - `return` 与入参同序的 id (未写入时为空)
-    std::vector<std::string> replaceViewMessages(std::vector<ViewMessage> msgs);
+    std::vector<std::string> replaceViewMessages(std::vector<ViewMessage> msgs) {
+        return viewHistory_.replaceAll(std::move(msgs));
+    }
 
-    // -------------------------------------------------------------------
-    // 直播槽 (进行中的流式消息; 仅 io 线程)
-    //
-    // 一次角色切换之间连续输出的文本 = 一段; 段开始时占一个 id、边流边写进槽里,
-    // 段结束时定稿成正式行 (可见) 或直接丢弃 (整段视觉为空)。
-    // 槽里的内容从不进展示历史 / 持久化队列。
-    // -------------------------------------------------------------------
-
-    /// 开始一段流式消息: 分配 msgId (复用 msgIdCounter_, 不推进 viewSeqCounter_)
-    /// - `skeleton` 带 role/startTimeMs/think, 正文从空开始
-    /// - 已有打开的另一段时直接覆盖 (调用方负责先定稿上一段)
-    /// - `return` 本段的消息 id
-    std::string beginStreamingView(ViewMessage skeleton);
+    /// 开始一段流式消息 (直播槽); 返回本段预留的消息 id
+    std::string beginStreamingView(ViewMessage skeleton) {
+        return viewHistory_.beginStreaming(std::move(skeleton));
+    }
 
     /// 往直播槽追加正文/思考文本 (无槽时忽略)
-    void appendStreamingText(std::string_view text);
+    void appendStreamingText(std::string_view text) {
+        viewHistory_.appendStreamingText(text);
+    }
 
     /// 合并思考元数据 (加密标记取或, reasoning_tokens 取大)
-    void mergeStreamingThink(const ViewMessage::ThinkData& data);
+    void mergeStreamingThink(const ViewMessage::ThinkData& data) {
+        viewHistory_.mergeStreamingThink(data);
+    }
 
-    /// 定稿: 用预留 id 走正常 appendViewMessage (序号/写入磁盘/分页照旧)
-    /// - `finalMsg` 的 id 被直播槽的 id 覆盖; 无槽时按普通追加处理
-    /// - `return` 写入数据库后的消息 id
-    std::string finalizeStreamingView(ViewMessage finalMsg);
+    /// 定稿直播槽: 用预留 id 走正常追加
+    std::string finalizeStreamingView(ViewMessage finalMsg) {
+        return viewHistory_.finalizeStreaming(std::move(finalMsg));
+    }
 
-    /// 放弃直播槽 (整段视觉为空): 不写历史, 由调用方发 stream_end 让客户端丢弃流式项
+    /// 放弃直播槽 (整段视觉为空): 不写历史
     void clearStreamingView() {
-        assertIoThread();
-        streamingView.reset();
+        viewHistory_.clearStreaming();
     }
 
     /// 绑定持久化回调 (由 SessionsManager 创建 Session 时注入; 测试可不绑定)
+    /// - 展示历史回调交给 [ViewHistory], 上下文保存回调交给 [LlmContext]
     void setStoreHooks(SessionStoreHooks hooks);
 
     /// 从持久化状态恢复: 加载尾部窗口 + 总数 + msgIdCounter
-    /// - 不触发持久化回调 (恢复本身不产生新的写入)
-    /// - [lastViewSeq] 为历史总条数 (库内最大展示消息序号), 供重连增量补拉
-    ///   继续编号; 0 = 老数据未记录 (按窗口条数起算)
-    /// - 等价于 `restoreWindow(messages, /*base=*/0, max(lastViewSeq, size), msgIdCounter)`,
-    ///   供测试与内存模式使用
-    void
-        restore(std::vector<ViewMessage> messages, uint64_t msgIdCounter, uint64_t lastViewSeq = 0);
+    void restore(
+        std::vector<ViewMessage> messages,
+        uint64_t                 msgIdCounter,
+        uint64_t                 lastViewSeq = 0
+    ) {
+        viewHistory_.restore(std::move(messages), msgIdCounter, lastViewSeq);
+    }
 
     /// 从持久化状态恢复尾部窗口 (窗口化加载路径)
-    /// - `base` 为窗口首条的绝对下标, `total` 为历史总条数
-    /// - 整体替换前先清空待写入磁盘队列 (旧下标失效); 加载阶段不应有未写入磁盘增量
     void restoreWindow(
         std::vector<ViewMessage> messages,
         uint64_t                 base,
         uint64_t                 total,
         uint64_t                 msgIdCounter
-    );
+    ) {
+        viewHistory_.restoreWindow(std::move(messages), base, total, msgIdCounter);
+    }
 
-    /// 展示历史持久化序号 (单调递增, 每条消息一个)
-    /// - 与 deltaSeq (WireDelta 流序号) 相互独立: 本序号标识"持久化历史里的第几条"
-    /// - 同时就是历史**总条数**: `absIndex = lastViewSeq() - 1` 是最后一条的绝对下标
-    /// - 客户端在 Sync 里记录它, 重连时经 WriteHello.afterViewSeq 请求增量补拉
+    /// 展示历史持久化序号 (= 历史总条数)
     uint64_t lastViewSeq() const {
-        assertIoThread();
-        return viewSeqCounter_;
+        return viewHistory_.lastViewSeq();
+    }
+
+    /// 立即补存节流窗口内未写入磁盘的 viewMessages 操作 (轮末统一调用)
+    void flushViewMessages() {
+        viewHistory_.flushPendingWrites();
+    }
+
+    // -------------------------------------------------------------------
+    // LLM 上下文 (转发到 [LlmContext]; 会话为唯一权威)
+    // -------------------------------------------------------------------
+
+    /// 读取当前 LLM 上下文 (typed 权威)
+    const std::vector<neograph::ChatMessage>& messages() const {
+        return llmContext_.messages();
+    }
+
+    /// 上下文版本号 (每次变更 +1, 单调递增)
+    uint64_t messagesVersion() const noexcept {
+        return llmContext_.messagesVersion();
+    }
+
+    /// 上下文条数
+    /// - 可在任意线程读: 插件接口表的会话查询与诊断导出会在非 io 线程调用
+    size_t messagesCount() const noexcept {
+        return llmContext_.messagesCount();
+    }
+
+    /// 单条上下文消息的 id (与 messages() 同下标)
+    const std::string& messageIdAt(size_t index) const {
+        return llmContext_.messageIdAt(index);
+    }
+
+    /// 追加消息到上下文末尾
+    void appendMessages(std::vector<neograph::ChatMessage> msgs, bool persistThrottled = true) {
+        llmContext_.append(std::move(msgs), persistThrottled);
+    }
+
+    /// 整体替换上下文 (压缩回写 / 会话播种 / 恢复)
+    void replaceMessages(std::vector<neograph::ChatMessage> msgs, bool persistThrottled = true) {
+        llmContext_.replace(std::move(msgs), persistThrottled);
+    }
+
+    /// 设置/替换首条 system 消息
+    void setSystemMessage(neograph::ChatMessage msg, bool persistThrottled = false) {
+        llmContext_.setSystem(std::move(msg), persistThrottled);
+    }
+
+    /// 用 Json 形态整体替换上下文 (sqlite 加载 / Wire 边界形态)
+    void replaceMessagesFromJson(const utilxx_base::Json& msgs) {
+        llmContext_.replaceFromJson(msgs);
+    }
+
+    /// 截断上下文到 [count] 条 (快照回滚用)
+    void truncateMessages(size_t count, bool persistThrottled = true) {
+        llmContext_.truncate(count, persistThrottled);
+    }
+
+    /// 取 Json 形态的上下文 (惰性生成并缓存)
+    const utilxx_base::Json& llmMessagesJson() const {
+        return llmContext_.json();
+    }
+
+    /// 取上下文 JSON 数组的文本形态 (惰性生成并缓存; 写入磁盘路径专用)
+    const std::string& llmMessagesJsonText() const {
+        return llmContext_.jsonText();
+    }
+
+    /// 取上下文 JSON 数组文本, 每条附带 `id` 字段 (插件接口表 `get_llm_messages`)
+    std::string llmMessagesJsonWithIds() const {
+        return llmContext_.jsonWithIds();
+    }
+
+    /// 追加上下文消息并返回分配的 id (插件接口表 `append_llm_messages`)
+    std::vector<std::string> appendMessagesWithIds(std::vector<neograph::ChatMessage> msgs) {
+        return llmContext_.appendWithIds(std::move(msgs));
+    }
+
+    /// 整体替换上下文并返回分配的 id (插件接口表 `set_llm_messages`)
+    std::vector<std::string> replaceMessagesWithIds(std::vector<neograph::ChatMessage> msgs) {
+        return llmContext_.replaceWithIds(std::move(msgs));
+    }
+
+    /// 按 id 更新上下文消息的结果 (插件接口表 `update_llm_messages`)
+    using LlmMessageUpdateResult = LlmContext::MessageUpdateResult;
+
+    /// 按 id 逐条替换上下文消息 (插件接口表 `update_llm_messages`)
+    LlmMessageUpdateResult
+        updateMessagesByIds(std::vector<std::pair<std::string, neograph::ChatMessage>> updates) {
+        return llmContext_.updateByIds(std::move(updates));
     }
 
     /// 持久化 LLM 上下文消息 (每轮对话结束时由 BaseAgent 调用)
-    /// - 未绑定回调时为 no-op
-    void saveLlmMessages();
+    void saveLlmMessages() {
+        llmContext_.save();
+    }
 
-    /// 追加一批 Json 形态的已结算消息 (边界形态入口; 等价于 appendMessages + 节流写入磁盘)
-    void appendSettledLlmMessages(const utilxx_base::Json& settledMsgs);
+    /// 追加一批 Json 形态的已结算消息 (边界形态入口)
+    void appendSettledLlmMessages(const utilxx_base::Json& settledMsgs) {
+        llmContext_.appendSettledJson(settledMsgs);
+    }
 
     /// 请求节流保存当前上下文 (首次触发立即写入磁盘, 窗口内合并)
-    /// - 由消息写入方 (节点/中间件) 经 EventBridge 触发: 进程在轮次中途被杀/崩溃
-    ///   时, 已结算的上下文最多丢失一个节流窗口 (kPersistThrottleMs) 而非整轮
-    void requestSaveLlmMessages();
+    void requestSaveLlmMessages() {
+        llmContext_.requestSaveThrottled();
+    }
 
     /// 最近一次已提示的持久化失败原因 (空 = 尚未提示过)
     /// - 同一原因只提示一次, 避免每次写入失败都刷屏
@@ -555,43 +459,7 @@ public:
     }
 
     // -------------------------------------------------------------------
-    // 稳定提示前缀指纹 (仅 io 线程)
-    //
-    // 请求加载时对"稳定段" (system 消息 + 工具 schema) 取指纹: 连续请求中它不变,
-    // provider 的前缀缓存才有效。变化时计数并记日志, 供排查"缓存命中率突然下降"。
-    // -------------------------------------------------------------------
-
-    /// 记录本次请求的稳定段指纹
-    /// - `return` 是否与上一次不同 (true = 前缀变化, 缓存前缀失效)
-    bool noteStablePrefixHash(uint64_t hash) {
-        assertIoThread();
-        const bool changed = stablePrefixHash_ != 0 && stablePrefixHash_ != hash;
-        if (changed) {
-            ++stablePrefixChanges_;
-        }
-        stablePrefixHash_ = hash;
-        return changed;
-    }
-
-    /// 最近一次请求的稳定段指纹 (0 = 尚未取过)
-    uint64_t stablePrefixHash() const {
-        assertIoThread();
-        return stablePrefixHash_;
-    }
-
-    /// 稳定段变化次数 (诊断/测试)
-    uint64_t stablePrefixChanges() const {
-        assertIoThread();
-        return stablePrefixChanges_;
-    }
-
-    // -------------------------------------------------------------------
-    // 持久化语义分级 (仅 io 线程)
-    //
-    // - persistNow: 用户输入 / 工具结算 / 压缩完成 / 轮次终态等"事实"立即写入磁盘
-    // - persistThrottled: 展示历史与统计保持节流 (默认路径)
-    // 两者都记录原因 (Debug/Trace 日志), 便于排查"磁盘写入从哪里来"
-    // 未启用持久化 (内存模式) 时为 no-op, 不产生日志噪音。
+    // 持久化 (两个部件一起; 仅 io 线程)
     // -------------------------------------------------------------------
 
     /// 立即写入磁盘: LLM 上下文 + 待写入磁盘的展示历史操作 (失败由持久化降级提示负责)
@@ -600,31 +468,60 @@ public:
     /// 节流写入磁盘: 展示历史按既有窗口压队, LLM 上下文超窗口时立即保存
     void persistThrottled(std::string_view reason);
 
-    /// 立即补存节流窗口内未写入磁盘的 viewMessages 操作 (轮末统一调用)
-    /// - 保证正常结束的轮次其 view 消息全部写入数据库, 与旧有逐条即时写入磁盘语义保持一致;
-    ///   仅进程异常退出时才可能丢失窗口内 (<3s) 的尾部消息
-    void flushViewMessages();
+    // -------------------------------------------------------------------
+    // 会话元数据 (转发到 [SessionMeta])
+    // -------------------------------------------------------------------
 
-    /// 设置本会话当前轮次的取消令牌 (仅 io 线程)
-    void setCancelToken(std::shared_ptr<neograph::graph::CancelToken> token);
+    void setCancelToken(std::shared_ptr<neograph::graph::CancelToken> token) {
+        meta_.setCancelToken(std::move(token));
+    }
 
-    /// 获取本会话当前轮次的取消令牌 (仅 io 线程)
-    std::shared_ptr<neograph::graph::CancelToken> getCancelToken();
+    std::shared_ptr<neograph::graph::CancelToken> getCancelToken() {
+        return meta_.getCancelToken();
+    }
 
-    /// 设置本会话选择的模型名 (仅 io 线程)
-    /// - 为空表示使用 ModelProviderRegistry 的默认模型
-    void setModelName(std::string_view name);
+    void setModelName(std::string_view name) {
+        meta_.setModelName(name);
+    }
 
-    /// 获取本会话选择的模型名 (仅 io 线程)
-    std::string getModelName() const;
+    std::string getModelName() const {
+        return meta_.getModelName();
+    }
 
-    /// 分配下一个 WireDelta 流序号 (仅 io 线程调用)
-    /// - 会话级单调递增; EventBridge 与 SessionRuntime 共用此入口,
-    ///   保证所有新产出的 WireDelta 都分配 seq (重放缓冲依赖 seq 单调性,
-    ///   未分配 seq (=0) 的 WireDelta 不会入缓冲, 断线重连增量重放会丢失)
+    void setWorktreeBinding(WorktreeBinding binding) {
+        meta_.setWorktreeBinding(std::move(binding));
+    }
+
+    void clearWorktreeBinding() {
+        meta_.clearWorktreeBinding();
+    }
+
+    const WorktreeBinding& getWorktreeBinding() const {
+        return meta_.getWorktreeBinding();
+    }
+
+    void setLanguage(std::string_view lang) {
+        meta_.setLanguage(lang);
+    }
+
+    std::string getLanguage() const {
+        return meta_.getLanguage();
+    }
+
     uint64_t nextDeltaSeq() {
-        assertIoThread();
-        return ++deltaSeq;
+        return meta_.nextDeltaSeq();
+    }
+
+    bool noteStablePrefixHash(uint64_t hash) {
+        return meta_.noteStablePrefixHash(hash);
+    }
+
+    uint64_t stablePrefixHash() const {
+        return meta_.stablePrefixHash();
+    }
+
+    uint64_t stablePrefixChanges() const {
+        return meta_.stablePrefixChanges();
     }
 
     // -------------------------------------------------------------------
@@ -659,167 +556,19 @@ public:
         ));
     }
 
-    // -------------------------------------------------------------------
-    // worktree 绑定 (worktree 模式; 仅 io 线程读写)
-    // - path 非空表示已绑定: 该会话的相对路径解析基准/权限隔离边界切换到 worktree
-    // -------------------------------------------------------------------
-
-    /// 设置会话绑定的 worktree (仅 io 线程)
-    void setWorktreeBinding(WorktreeBinding binding) {
-        assertIoThread();
-        worktreeBinding_ = std::move(binding);
-    }
-
-    /// 清除绑定 (如删除当前 worktree 后; 仅 io 线程)
-    void clearWorktreeBinding() {
-        assertIoThread();
-        worktreeBinding_ = {};
-    }
-
-    /// 获取当前绑定 (仅 io 线程; path 为空 = 未绑定)
-    const WorktreeBinding& getWorktreeBinding() const {
-        assertIoThread();
-        return worktreeBinding_;
-    }
-
-    /// 设置本会话使用的语言 (仅 io 线程; 不支持 auto, 空或 auto 回退 "en")
-    void setLanguage(std::string_view lang) {
-        assertIoThread();
-        language_ = normalizeLanguage(lang);
-    }
-
-    /// 获取本会话使用的语言 (仅 io 线程, 为空表示未单独设置)
-    std::string getLanguage() const {
-        assertIoThread();
-        return language_;
-    }
-
 private:
-
-    /// 待写入磁盘的展示历史操作 (保持 append/update 混合顺序, 回放即重放写序列)
-    /// - 只记**绝对下标** (窗口基准会移动, 绝对下标才稳定), 不持有消息副本:
-    ///   节流窗口内可能有成百上千条消息待写入磁盘, 逐条深拷贝会让消息在内存中存在
-    ///   两份 (实测注入 200K token 历史时多占 1.4 MB)
-    /// - 回放时按当下内容写入数据库: 同一消息在窗口内被多次更新只写最新内容, 最终
-    ///   写入数据库结果与逐条拷贝一致 (append 先于其 update 入队)
-    struct PendingViewOp {
-        bool     isAppend = false;
-        uint64_t absIndex = 0; ///< 该条消息的绝对下标 (= seq - 1)
-        uint64_t counter  = 0; ///< isAppend 时的 msgIdCounter (与消息同事务提交)
-        uint64_t seq      = 0; ///< isAppend 时的展示历史持久化序号 (见 [lastViewSeq])
-    };
-
-    /// 持久化回调 (可选; 为空时不写入数据库, 也不淘汰窗口)
-    SessionStoreHooks hooks_;
-
-    /// worktree 绑定 (仅 io 线程读写; path 为空 = 未绑定)
-    WorktreeBinding worktreeBinding_;
-
-    /// 窗口内消息 id → 绝对下标索引 (仅 ioContext 线程读写)
-    /// - 供 updateViewMessage 的 O(1) 定位: tool 结果写回按 msgId 更新消息,
-    ///   长会话 (数千条) + 大量工具调用时, 每条结果都线性重扫一遍历史开销明显
-    /// - 只含窗口内的 id (淘汰时同步移除, 内存随之下降); 索引未命中或与窗口
-    ///   不一致时回退线性扫描并修复索引 (防御其他直接改动)
-    /// - mutable: 只读查询路径 (viewMessageById) 命中索引不一致时也会修它
-    mutable std::unordered_map<std::string, uint64_t, std::hash<std::string>, std::equal_to<>>
-        msgIndex_;
-
-    /// 上下文 Json 镜像 (惰性生成: 仅边界形态需要时构造, 避免每次写入都深拷贝)
-    mutable utilxx_base::Json llmMessagesJsonCache_ = utilxx_base::Json::array();
-    /// 上下文 Json 数组文本镜像 (惰性生成; 写入磁盘路径专用, 与上者内容一致但更省内存)
-    mutable std::string llmMessagesJsonTextCache_;
-    std::string         modelName_;
-    std::string         language_;
-    /// 最近一次已提示的持久化失败原因 (去重)
-    std::string lastPersistWarning_;
-
-    /// 稳定提示前缀指纹与变化次数 (仅 io 线程)
-    uint64_t stablePrefixHash_    = 0;
-    uint64_t stablePrefixChanges_ = 0;
-
-    // -------------------------------------------------------------------
-    // LLM 上下文 (唯一权威; 仅 io 线程)
-    // -------------------------------------------------------------------
-
-    /// 上下文消息 (typed 权威存储)
-    std::vector<neograph::ChatMessage> messages_;
-
-    /// 上下文消息 id (与 messages_ 一一对应, 插件接口表按它定位更新)
-    /// - 只能在维护 messages_ 的同一处改 (append/replace/truncate/setSystem)
-    std::vector<std::string> messageIds_;
-
-    /// 上下文消息 id 计数器 (`llm_000001` 递增; 不写入数据库)
-    uint64_t llmMsgIdCounter_ = 0;
-
-    /// 分配一个新的上下文消息 id
-    std::string nextLlmMessageId();
-
     /// 待注入输入 (next-step / inject; 仅 io 线程)
     std::vector<SessionPendingInput> pendingInputs_;
 
-    /// 展示历史尾部窗口 (仅保留尾部若干条; 窗口内绝对下标连续)
-    /// - 不变量: `viewWindowBase_ + viewWindow_.size() == viewSeqCounter_`
-    ///   (最新一条总在内存, 所以尾窗/追加快照永远不需要读库)
-    std::vector<ViewMessage> viewWindow_;
+    /// 最近一次已提示的持久化失败原因 (去重)
+    std::string lastPersistWarning_;
 
-    std::vector<PendingViewOp> pendingViewOps_;
-
-    /// 标记上下文已变更: 版本号递增 + Json 镜像失效
-    void markMessagesChanged();
-
-    /// 标记: 有淘汰待做 (待写入磁盘队列非空时不能删内存, 否则队列里的下标失效)
-    bool viewEvictPending_ = false;
-
-    /// 窗口淘汰检查 (仅删除已写入数据库的部分; 内存模式 cap==0 时不做任何事)
-    void maybeEvictViewWindow();
-
-    std::shared_ptr<neograph::graph::CancelToken> cancelToken_  = nullptr;
-    uint64_t                                      msgIdCounter_ = 0;
-
-    /// 展示历史持久化序号计数 (每次 appendViewMessage 递增; = 历史总条数)
-    uint64_t viewSeqCounter_ = 0;
-
-    /// 上下文版本号 (每次变更 +1)
-    uint64_t messagesVersion_ = 0;
-
-    /// 窗口首条的绝对下标 (= 窗口内首条消息的 seq - 1)
-    uint64_t viewWindowBase_ = 0;
-
-    /// 窗口条数上限 (0 = 不淘汰; 内存模式或没有会话库时恒为 0)
-    size_t viewWindowCap_ = 0;
-
-    /// 关键指标 (弱引用; 为空时不计数)
-    std::weak_ptr<agentxx::util::KeyMetrics> metrics_;
-
-    // -------------------------------------------------------------------
-    // 持久化节流 (仅 io 线程访问)
-    // - 规则: 首次触发立即写入磁盘; 距上次写入磁盘 < kPersistThrottleMs 的后续触发
-    //   合并 (view 压入待写入磁盘队列 / llm 仅更新内存), 待下次触发或轮末强制
-    //   补存。进程异常退出最多丢失一个窗口内的增量
-    // -------------------------------------------------------------------
-
-    /// 节流窗口 (毫秒)
-    static constexpr int64_t kPersistThrottleMs = 3000;
-
-    /// 上次 viewMessages 实际写入磁盘时刻 (steady ms; 0 = 本进程内尚未落过)
-    int64_t viewLastPersistMs_ = 0;
-    /// 上次 llm 上下文实际写入磁盘时刻 (steady ms; 0 = 本进程内尚未落过)
-    int64_t llmLastSaveMs_ = 0;
-
-    /// 绑定的 io 线程 id (std::thread::id{} 表示未绑定)
-    std::atomic<std::thread::id> ioThreadId_{std::thread::id{}};
-    mutable bool                 llmMessagesJsonDirty_ = true;
-    /// 文本镜像的脏标记 (与 Json 镜像独立维护: 两条路径各自惰性生成)
-    mutable bool llmMessagesJsonTextDirty_ = true;
-
-    /// 压入一条待写入磁盘 view 操作并按节流规则决定是否立即刷出
-    void enqueueViewPersist(PendingViewOp op);
-    /// 回放并清空待写入磁盘队列 (更新节流时间戳)
-    void flushPendingViewOps();
-
-    /// 窗口内某条消息的绝对下标; 不在窗口 (已淘汰) 时为空
-    /// - 走 [msgIndex_]; 索引缺失或失效时线性扫描窗口并修复索引 (防御)
-    std::optional<uint64_t> absoluteIndexOfId(std::string_view id) const;
+    /// 展示历史 (尾部窗口 + 持久化队列 + 直播槽)
+    ViewHistory viewHistory_;
+    /// LLM 上下文 (messages + 消息 id + JSON 缓存 + 节流写入)
+    LlmContext llmContext_;
+    /// 会话元数据 (语言 / 模型名 / worktree / 取消令牌 / deltaSeq / 稳定前缀指纹)
+    SessionMeta meta_;
 };
 
 /// 会话存储: 按 sessionId 取/建 Session
@@ -879,6 +628,21 @@ private:
 
     /// 就地修正展示历史里工具行的参数文本 (无回调/无 schema/无变化时行保持原样)
     void normalizeToolViewArgs(std::vector<ViewMessage>& rows) const;
+
+    /// 用会话库加载结果恢复会话 (展示历史窗口 / LLM 上下文 / 持久化回调 / 用量与标题)
+    /// - 加载结果逐项传入: 会话库类型不在本头文件引入 (避免把头文件依赖拉宽)
+    void restoreSessionFrom(
+        const std::shared_ptr<Session>&      session,
+        std::string_view                     sessionId,
+        const std::shared_ptr<SessionStore>& store,
+        std::vector<ViewMessage>             viewMessages,
+        uint64_t                             viewWindowBase,
+        uint64_t                             lastViewSeq,
+        uint64_t                             msgIdCounter,
+        const utilxx_base::Json&             llmMessages,
+        const SessionUsageTotals&            usage,
+        const std::string&                   title
+    ) const;
 
     /// 本次加载的展示历史尾窗条数 (0 = 全量)
     size_t viewTailCount() const noexcept {

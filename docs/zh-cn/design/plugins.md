@@ -635,8 +635,8 @@ MCP 面的取舍 (工具越多模型越容易选错):
 
 | 消息 | 存在哪里 | 形态 |
 |------|----------|------|
-| 展示历史 (view messages) | `Session::viewWindow_` + 会话库 `view_message` 表 | `ViewMessage` JSON: `id` / `role` (user/assistant/thinking/system/tool/tip/interrupt/event) / `text` / `startTimeMs` / `durationMs` / `collapsed` / `source` + 角色专属子结构 (`tool` / `tip` / `think` / `interrupt` / `attachments`) |
-| LLM 上下文 (llm messages) | `Session::messages_` + 会话库 `llm_context` 表 | `ChatMessage` JSON: `role` (user/assistant/tool/system) / `content` / `tool_calls` / `tool_call_id` / `tool_name` / `tool_status` / `image_urls` / `audio_urls` / `video_urls` / `reasoning_content` / `extra` 等 |
+| 展示历史 (view messages) | `ViewHistory::viewWindow_` + 会话库 `view_message` 表 | `ViewMessage` JSON: `id` / `role` (user/assistant/thinking/system/tool/tip/interrupt/event) / `text` / `startTimeMs` / `durationMs` / `collapsed` / `source` + 角色专属子结构 (`tool` / `tip` / `think` / `interrupt` / `attachments`) |
+| LLM 上下文 (llm messages) | `LlmContext::messages_` + 会话库 `llm_context` 表 | `ChatMessage` JSON: `role` (user/assistant/tool/system) / `content` / `tool_calls` / `tool_call_id` / `tool_name` / `tool_status` / `image_urls` / `audio_urls` / `video_urls` / `reasoning_content` / `extra` 等 |
 
 两组各有五个成员 (全部是异步操作约定, 见 §8.0; `session_id` 必须是已加载的会话):
 
@@ -665,7 +665,7 @@ MCP 面的取舍 (工具越多模型越容易选错):
 - **写 LLM 上下文 = 直接改会话**: 主程序不做结构校验 (tool_calls 与 tool 结果是否配对、是否
   以 system 开头由插件自己负责); 下一轮模型调用就能看到。写入不会刷新图状态里的只读影子通道
   `xx_messagesMeta`, 下一轮节点写入时自然刷新。
-- **流式输出中不能整段替换**: `set_view_messages` 在会话还有未定稿的流式段 (`streamingView`
+- **流式输出中不能整段替换**: `set_view_messages` 在会话还有未定稿的流式段 (`ViewHistory::streamingView`
   非空) 时按失败交回, 等本轮结束再写。
 
 ### 8.1.3 共享存储 (`get_share_store` / `add_share_store`)

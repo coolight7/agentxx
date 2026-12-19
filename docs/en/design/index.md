@@ -125,7 +125,7 @@ Tool Characteristics:
 Enabling registers the `agentxx_git_worktree` tool (`agentxx::tools::GitWorktreeTool`). Design goal: Multiple agent sessions started within the same repository directory develop in isolated worktrees simultaneously without mutual interference (inspired by Claude Code `--worktree` / `EnterWorktree` layered isolation design).
 
 - **Tool Operations**: `create` (create + bind) / `info` (list + current binding) / `status` (uncommitted changes & unmerged commits summary) / `remove` (delete; the sole deletion entry under the default retention policy).
-- **Bind on Creation**: A successful `create` writes directly to `Session::WorktreeBinding` (`{repoRoot}/.agentxx/agent/worktrees/{name}`, branch `agentxx/wt-{name}`, based on `base_ref` defaulting to current HEAD). All subsequent relative path resolutions and child process working directories for the session automatically switch to the worktree—ensuring correct behavior is platform-enforced rather than model-dependent. Simultaneously appends `.agentxx/` to `.git/info/exclude` (effective locally without polluting tracked files).
+- **Bind on Creation**: A successful `create` writes directly to `WorktreeBinding` (`session_meta.h`; `{repoRoot}/.agentxx/agent/worktrees/{name}`, branch `agentxx/wt-{name}`, based on `base_ref` defaulting to current HEAD). All subsequent relative path resolutions and child process working directories for the session automatically switch to the worktree—ensuring correct behavior is platform-enforced rather than model-dependent. Simultaneously appends `.agentxx/` to `.git/info/exclude` (effective locally without polluting tracked files).
 - **Permission Boundary Enforcement** (Code-level constraint): Binds per-session isolation (`SessionFsIsolation`) into `PermissionMiddleware`: write operations in the main checkout tree are DENIED (reads remain unrestricted), with isolation taking precedence over whitelists and mode defaults. Filesystem tool relative paths resolve against the worktree via `normalizePermissionPath(path, sessionId)`, ensuring stable path-permission synchronization.
 - **Plugin Chain Propagation**: The `agentxx_agent_session` interface table (IID `agentxx_agent_session3`)'s `get_session_work_dir(host, agent, session_id)` prioritizes worktree bindings (empty falls back to the default session workdir); before v3 it lived on the framework table `pluginxx.config`. Filesystem and execute_command plugins resolve paths dynamically per invocation using injected session IDs rather than static initialization caches.
 - **Subagent Inheritance**: When `AgentHost` derives subagents, they inherit parent session worktree bindings (subagent `config.workDir` is preset to the worktree path with `inheritedWorktreePath` flag set). Permission Ask default rules and all toolchains automatically target the inherited worktree.
@@ -158,11 +158,12 @@ Stacked middleware architecture intercepting execution before and after Graph no
 ### Multi-Session & Concurrency
 
 - **Session Isolation**: Each `sessionId` maintains an isolated `Session` (mapped to `thread_id` in Graph context), encapsulating IO, EventBus, ContextStats, CancelToken, model selection, and message history.
+  - `Session` is an aggregation facade: presentation history lives in `ViewHistory` (`view_history.h`), LLM context in `LlmContext` (`llm_context.h`), metadata (cancel token / model name / language / worktree / deltaSeq) in `SessionMeta` (`session_meta.h`); the old accessors remain and forward to those parts (`viewHistory()` / `llmContext()` / `meta()`).
 - **SessionsManager**: Manages sessions by `sessionId` (accessed exclusively by the agent `io_context` thread, lock-free); `SessionStore` specifically refers to the attached SQLite persistence backend.
 - **Single Checkpoint Storage**: Engine utilizes `InMemorySingleCheckpointStore` (inheriting from `SingleCheckpointStore` strategy base class, with template method `save = saveImpl` persisting latest and `evictImpl` pruning history). Agentxx relies only on `load_latest` checkpoints and attached pending writes for resume/interrupt recovery, eschewing forks or historical travel (`get_state_history`). Retaining only the latest checkpoint per thread drops storage overhead from O(super-steps) to O(threads) with zero turn-end pruning needed.
 - **Activity States**: `Idle`, `Streaming`, `ExecutingTool`, `WaitingInput` (currently `ExecutingTool` and `Idle` are logged by `LogPrint`, while `Streaming` and `WaitingInput` are reserved; client activity awareness is driven via Delta event streams).
 - **Chained Hashing**: `viewMessages` consistency is verified using FNV-1a chained hashes.
-- **Thread Binding (Single-Thread Read/Write)**: Sessions bind to the IO thread via `bindIoThread()`; `assertIoThread()` enforces that mutable state (`viewMessages`, `llmMessages`, `chainHash`) is accessed solely on the IO thread. Clients and UI never read this memory directly, receiving wire-transferred copies (Sync / Delta) instead, obviating snapshot locks.
+- **Thread Binding (Single-Thread Read/Write)**: `Session` and its three parts inherit `IoThreadBound` (`io_thread_bound.h`): `bindIoThread()` binds the IO thread and `assertIoThread()` enforces that mutable state is accessed solely on it (`Session::bindIoThread` binds all three parts as well). Clients and UI never read this memory directly, receiving wire-transferred copies (Sync / Delta) instead, obviating snapshot locks.
 - **Cancellation & Model Switching**: Client-initiated cancellations and model switches are dispatched to the agent thread via Wire messages (`WireCancel`, `WireSelectModel`), preventing cross-thread race conditions.
 - **Asynchronous Mutex**: `AsyncMutex` provides coroutine-aware mutual exclusion using asio `concurrent_channel`, suspending without thread blocking across `co_await` boundaries.
 
@@ -181,7 +182,7 @@ Stacked middleware architecture intercepting execution before and after Graph no
 - Integration Points:
   - `SessionsManager::getOrCreate`: Recovers `viewMessages`/`llmMessages`, rebuilds chained hashes, restores `msgIdCounter`, and binds `SessionStoreHooks` (`std::function` callbacks decoupled from SQLite headers).
   - `Session::appendViewMessage` / `updateViewMessage`: Appends and write-backs are persisted via a throttler (messages + counter committed transactionally; updates modify matching rows by `msg.id`, such as `toolFinished`/`toolResult`/`collapsed`, keeping on-disk history aligned with memory).
-  - **Persistence Throttling** (`Session::kPersistThrottleMs` = 3s): First trigger flushes immediately; subsequent triggers within the window are coalesced (view operations are queued in order, while LLM context updates memory only), converging on the next trigger or turn end. If a process is terminated mid-turn (e.g. killed via taskkill), at most one throttling window (<3s) of settled messages is lost, avoiding empty LLM context anomalies.
+  - **Persistence Throttling** (`kPersistThrottleMs` = 3s, see `agent/persist_throttle.h`): First trigger flushes immediately; subsequent triggers within the window are coalesced (view operations are queued in order, while LLM context updates memory only), converging on the next trigger or turn end. If a process is terminated mid-turn (e.g. killed via taskkill), at most one throttling window (<3s) of settled messages is lost, avoiding empty LLM context anomalies.
   - `EventBridge::handleChannelWrite`: Channel writes signify settled LLM context batches (completed assistant turns / tool outputs, rather than streaming tokens), appended via `Session::appendSettledLlmMessages` and triggering throttled persistence.
   - `BaseAgent::runTurnAsync`: Persists authoritative final `llmMessages` at turn end and flushes unwritten `viewMessages`.
   - `AgentContext::store` (`ValueStore`): the single read/write entry for the shared store, see "Shared Store and Handles" below.
@@ -1281,20 +1282,19 @@ AgentContext
     ├── modelRegistry        (Model registry)
     ├── host                 (Host reference injected during attachRoot or spawning)
     └── sessions (SessionsManager)
-         ├── "session_1" → Session
+         ├── "session_1" → Session (aggregation facade)
          │     ├── io                    (AgentIOBase)
          │     ├── bus                   (Session-level event bus)
          │     ├── contextStats          (std::atomic fields, cross-thread safe)
          │     ├── activity              (Activity)
-         │     ├── viewMessages + chainHash (IO thread exclusive read/write; client receives wire copies)
-         │     ├── deltaSeq              (Standard uint64_t, incremented only on IO thread)
-         │     ├── cancelToken           (IO thread exclusive)
-         │     └── modelName             (IO thread exclusive, switched via Wire)
+         │     ├── viewHistory()         (ViewHistory: tail window / eviction / persist queue / live slot)
+         │     ├── llmContext()          (LlmContext: context messages + message ids + JSON cache + throttled save)
+         │     └── meta()                (SessionMeta: deltaSeq / cancelToken / modelName / language / worktree)
          └── "session_2" → Session
                └── ...
 
 Thread-Safety Policy:
-  - IO Thread: Reads and writes viewMessages / llmMessages / chainHash / deltaSeq (assertIoThread enforced).
+  - IO Thread: Reads and writes the three Session parts ViewHistory / LlmContext / SessionMeta (assertIoThread enforced).
   - Client / UI: Never reads internal memory directly, receiving wire copies (Sync / Delta).
   - Cancellation & Model Switching: Dispatched via Wire messages to the agent thread.
   - SessionsManager: Accessed strictly on the agent io_context thread, requiring no locks.
@@ -1531,7 +1531,13 @@ agent/
 │   │   │   ├── config.h          # AgentConfig / ModelConfig configuration
 │   │   │   ├── config_static.h   # Static paths configuration
 │   │   │   ├── context.h         # AgentContext / Session / SessionsManager / ContextStats
-│   │   │   │                     #   Session: thread-bound (viewMessages / chainHash read/write on single thread)
+│   │   │   │                     #   Session: aggregation facade forwarding to ViewHistory / LlmContext / SessionMeta
+│   │   │   ├── view_history.h    # ViewHistory: presentation history tail window + eviction + persist queue + live slot
+│   │   │   ├── llm_context.h     # LlmContext: LLM context messages + message ids + JSON cache + throttled save
+│   │   │   ├── session_meta.h    # SessionMeta: language/modelName/worktree/cancel token/deltaSeq/stable prefix hash
+│   │   │   ├── session_store_hooks.h # SessionStoreHooks (session persistence callbacks) + makeSessionStoreHooks
+│   │   │   ├── io_thread_bound.h # IoThreadBound (single-thread state guard: bindIoThread/isIoThread/assertIoThread)
+│   │   │   ├── persist_throttle.h # kPersistThrottleMs / persistClockMs (persistence throttle window)
 │   │   │   ├── checkpoint_store.h # Single checkpoint store: SingleCheckpointStore policy base class +
 │   │   │   │                     #   InMemorySingleCheckpointStore (only newest per thread, auto-prunes history on save: O(super-steps) -> O(threads))
 │   │   │   ├── conversation_types.h # Delta (NodeStart/End/seq/timing) / SyncPayload /
@@ -1942,7 +1948,7 @@ EventBus (Event Bus)
 ### View History (viewMessages) and the Client Copy
 - **The agent is the single writer**: `EventBridge` decides when a segment starts/ends, how long it took, the default collapsed state and the message id; a client (`ViewReplica`) only appends text by id, upserts a whole row, or drops the streaming item.
 - **One segment per row**: think → text → think becomes three rows (a role switch ends the previous segment), so the undecided segment is always at the list tail and a client never needs to append into a middle row.
-- **Live slot**: `Session::streamingView` holds the segment being produced (not in `viewMessages`, not part of the chain hash, no persistence sequence, not paginated). Finalizing goes through the normal `appendViewMessage` with the reserved id, and `WireSyncPayload.streaming` ships the slot to a client that attaches mid-stream.
+- **Live slot**: `ViewHistory::streamingView` holds the segment being produced (not in `viewMessages`, not part of the chain hash, no persistence sequence, not paginated). Finalizing goes through the normal `appendViewMessage` with the reserved id, and `WireSyncPayload.streaming` ships the slot to a client that attaches mid-stream.
 - **Finalization check**: a `messages` write replaces the single segment's row by id when the text/duration/thinking metadata differ (no delta when the text matches), and merges metadata only for multi-segment steps.
 - **Cancel/error**: the half-produced text is still finalized into a row and persisted (the view history then holds one more message than the LLM context).
 - Invisible rows (whitespace / zero-width placeholders only) are filtered both on the agent side and in the client copy.
@@ -1984,7 +1990,7 @@ EventBus (Event Bus)
 ## Appendix C: Session Working Directory Multi-Source Fallback (AgentContext::getSessionWorkDir)
 
 Fallback precedence (highest to lowest):
-1. `Session::WorktreeBinding.path` (Worktree mode active and bound).
+1. `WorktreeBinding.path` (Worktree mode active and bound).
 2. `AgentContext::sessionWorkDirs_[sessionId]` (Session-level override, e.g. client cwd passed in ACP `session/new`, thread-safe via mutex).
 3. `AgentConfig::resolvedWorkDir()` (YAML `work_dir` / process cwd).
 - Callers uniformly retrieve paths via `getSessionWorkDir(sessionId)` rather than querying process `cwd` or `workDir` directly.

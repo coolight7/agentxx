@@ -883,7 +883,7 @@ result is not possible** — all waiting happens in the host's own event loop.
   TUI/CLI transport abstraction
 - **Working directory fallback**: `config_json.workDir` expands `~` / `${VAR}` and relative
   paths; when unset it falls back to the process `cwd`. Session-level worktree binding
-  (`Session::WorktreeBinding`) and the multi-source fallback of
+  (`WorktreeBinding`) and the multi-source fallback of
   `AgentContext::getSessionWorkDir` apply to FFI handles too
 - **Plugin sides**: `plugins[].sides` is a list (`["agent"]` / `["client"]` /
   `["agent", "client"]`); leaving it out means undeclared, so both sides are allowed. Only

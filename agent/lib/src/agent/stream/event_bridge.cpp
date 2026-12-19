@@ -371,8 +371,8 @@ void EventBridge::flushOpenStream() {
                                                       : ViewMessage::Role::Assistant;
     ViewMessage row;
     row.role = role;
-    if (session_->streamingView.has_value()) {
-        auto& slot      = *session_->streamingView;
+    if (session_->viewHistory().streamingView.has_value()) {
+        auto& slot      = *session_->viewHistory().streamingView;
         row.text        = std::move(slot.text);
         row.think       = slot.think;
         row.startTimeMs = slot.startTimeMs > 0 ? slot.startTimeMs : openStartMs_;
@@ -764,7 +764,7 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
     // 节点对该批消息 (assistant 回复 / tool 结果) 定稿时发出本事件, 此时消息
     // 已写入会话上下文 (会话为唯一权威)。这里只需按节流窗口请求一次写入磁盘,
     // 使进程在轮次中途被杀/崩溃时已结算的上下文最多丢一个节流窗口
-    // (Session::kPersistThrottleMs), 而非整轮。
+    // (kPersistThrottleMs), 而非整轮。
     // - 上下文写入 (含系统提示词更新 / 压缩回写) 不产生本事件, 因此不会重复写入磁盘
     // - 分级: 工具结算立即写入磁盘 (结果体积大且是后续推理的输入),
     //   纯模型输出保持节流 (窗口内合并, 轮末权威保存作为保证)
