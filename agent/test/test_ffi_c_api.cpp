@@ -1373,6 +1373,14 @@ void testCallFromCallback() {
 
     XX_TEST_EXPECT_EQ(client.start(), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(client.ready(20000));
+    // ready() 只保证 EVT_READY 已记进事件列表: 此刻回调可能还在事件线程上跑,
+    // 等回调把两项调用结果都写完再断言
+    const auto callbackDeadline
+        = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    while ((innerRc.load() == -999 || cancelRc.load() == -999)
+           && std::chrono::steady_clock::now() < callbackDeadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
     XX_TEST_EXPECT_EQ(innerRc.load(), static_cast<int>(AGENTXX_FFI_OK));
     XX_TEST_EXPECT_EQ(cancelRc.load(), static_cast<int>(AGENTXX_FFI_OK));
     // 回调内的调用不该把回调卡住: 整个启动远小于旧的 10s 超时
