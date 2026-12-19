@@ -10,27 +10,34 @@
 
 ## 状态
 
-- 已完成分析与规划（2026-12-19）：分析报告见 [analysis.md](analysis.md)（已做第二轮分模块细读，当前为
-  第二版），重构计划见 [plan.md](plan.md)，阅读进度见 [work.md](work.md)。本轮不改产品代码；
-  重构按 plan.md 分批进行。
+- 分析与规划已完成（2026-12-19）：分析报告见 [analysis.md](analysis.md)，重构计划见 [plan.md](plan.md)，
+  实施记录见 [work.md](work.md)。实施口径已与用户确认，重构尚未开始；本次不改产品代码，按 plan.md
+  分批实施。
 
 ## 范围
 
 - `agent/lib`（include + src）、`agent/client`、`agent/plugins`、`agent/ffi`、`agent/test`、`agent/schema`
   与构建脚本的模块划分。
-- 本轮只做分析、规划与报告整理，不改动产品代码。重构按 plan.md 的步骤另行实施。
+- 本次只做分析、规划与报告整理，不改动产品代码。重构按 plan.md 的步骤另行实施。
 - 不做：`agent/third_party` 内的上游代码；性能基准实测。
 
 ## 关键决策
 
 - 分析报告单独放在 `analysis.md`（history 约定的三文件之外，任务要求）；`plan.md` 记录重构步骤，
-  `work.md` 记录阅读进度与每次更新的范围。
+  `work.md` 记录阅读与实施的进展。
 - 报告按“现状 → 问题 → 建议”组织，每条问题带文件与函数定位或在 analysis.md §1.2 的依赖统计表里
   编号（C/I/E/P/F/T/U/K/N/D/L/B 各组），§12 汇总。
 - 受代码量限制，阅读以头文件接口、关键实现、依赖统计与文档为主，巨型实现文件未逐行通读；
   这一点在 analysis.md 开头写明，结论以职责与边界为主。
 - 重构顺序定为：先改名/删死代码/拆头文件（S1–S3），再拆核心对象（S4–S6），再修生命周期（S7），
   然后控制面/插件/配置（S8–S10），最后中间件状态/客户端/构建（S11–S13）。每步单独提交并验证。
+- 已确认的实施口径（2026-12-19）：
+  - 允许修改类名，需要时也可整理代码文件与目录结构。每会话 `SessionRuntime` 保留原名，本地运行壳
+    `AgentSessionRuntime` 改名 `LocalHostRuntime`（文件随改 `local_host_runtime.{h,cpp}`）。
+  - `AgentHost` 可以拆成独立对象（S4：`AsyncWorkService`、`SessionClaims`、`HostMessaging`）。
+  - 可以在 `boundaries` 里加 lib 子目录之间的依赖方向检查（比现有规则更严格）。
+  - client 插件管理器不移出 `libagentxx`：FFI 运行时需要由库加载和管理 client 插件，只在库内单独
+    放进 `plugin/client/` 子目录，目录上分清两端。
 
 ## 结论
 
@@ -54,13 +61,14 @@
   - 生命周期（L-2）：`AgentContext::initNotifier` 注释要求只捕获 client 端点弱引用，但
     `session_runtime.cpp:97` 强捕获 `clientIO`、`ffi_runtime.cpp:468` 裸捕获 `this`，且初始化后未清空；
     一起放入 S7。
-  - 第二轮细读修订：`boundaries` 有 17 条规则（含 client / 插件 / lib 反向依赖），缺的是 lib 子目录
-    方向检查；`AgentSessionRuntime` 已被 FFI / 插件通道 / 本地模式 / benchmark 共用（只有 jsonl 自己
-    启一套）；`BaseAgent::init` 已有 `InitStep` 清单（问题是步骤 lambda 全内联在 620 行函数体里）；
-    `event/hub.cpp` 三条 agent 头是多余 include；插件实现没有 `plugin_manager.cpp`。详见 analysis.md §15。
+  - 按模块读实现时确认的细节：`boundaries` 有 17 条规则（含 client / 插件 / lib 反向依赖），缺的是
+    lib 子目录方向检查；`AgentSessionRuntime` 已被 FFI / 插件通道 / 本地模式 / benchmark 共用（只有
+    jsonl 自己启一套）；`BaseAgent::init` 已有 `InitStep` 清单（问题是步骤 lambda 全内联在 620 行函数体
+    里）；`event/hub.cpp` 三条 agent 头是多余 include；插件实现没有 `plugin_manager.cpp`。详见
+    analysis.md §14。
   - 清理面：`SessionServerAgentIO` 旧名注释 29 处 / 18 文件；`TODO/FIXME/HACK/XXX` 77 处；“预留/未实现”
     227 处 / 81 文件；“兼容/旧版本/遗留”措辞 105 处 / 40 文件。
-- 重构建议与 13 步计划见 analysis.md §13 与 plan.md §3；待用户确认的选项（改名、是否拆成独立对象、
-  是否拆库目标、是否移出 client 插件管理器、从哪批开始）见 plan.md §6。
+- 重构建议与 13 步计划见 analysis.md §13 与 plan.md §3；确认后的实施口径见上文“关键决策”，风险见
+  plan.md §6。
 - 遗留事项：本次不实施重构；分析报告里“巨型实现文件未逐行通读”的说明保持有效；重构完成后需同步
   更新 `docs/zh-cn/design/`（index / tui / plugins / ffi / control-plane / ui-layer）与 `AGENTS.md`。

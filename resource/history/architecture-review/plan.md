@@ -39,7 +39,7 @@
   （analysis.md §2.3，编号 L-1）。端点与容器间已用弱引用和 `HostEndpoint::ioCtx_` 打了补丁，但
   “谁比 io_context 活得久”仍靠注释与约定（I-5）。另外 `AgentContext::initNotifier` 的两处赋值违反
   了注释要求的弱引用约定：`session_runtime.cpp:97` 强捕获 `clientIO`，`ffi_runtime.cpp:468` 裸捕获
-  `this`，且初始化后没有清空（analysis.md §15.1，编号 L-2）。
+  `this`，且初始化后没有清空（analysis.md §14.1，编号 L-2）。
 - 边界与构建：`boundaries` 已有 17 条规则（client 依赖、插件 SDK 依赖、lib 不依赖 client、渲染层与
   客户端模型层边界、接口表四件套、用词、平台宏等），但 lib 子目录之间没有依赖方向检查；
   `agent/lib/CMakeLists.txt` 用 `GLOB_RECURSE` 收源，库内部只有一个大目标。
@@ -53,7 +53,7 @@
 
 | 步骤 | 改什么 | 验证 |
 |---|---|---|
-| S1 命名与死代码 | 每会话 `SessionRuntime` 改名（建议 `SessionHost`，待确认）；`AgentSessionRuntime` 改名（建议 `LocalHostRuntime`）；清理 `SessionServerAgentIO` 旧名注释与 `ffi_runtime.h` 死前向声明；删除已退役的 `graphDataKey_messageCheckInfo` 等；逐项处理“预留/未实现”里不再需要的项（清单另列） | 构建 + `boundaries` + 全量 |
+| S1 命名与死代码 | 本地运行壳 `AgentSessionRuntime` 改名 `LocalHostRuntime`（文件改 `local_host_runtime.{h,cpp}`），每会话 `SessionRuntime` 保留原名；清理 `SessionServerAgentIO` 旧名注释与 `ffi_runtime.h` 死前向声明；删除已退役的 `graphDataKey_messageCheckInfo` 等；逐项处理“预留/未实现”里不再需要的项（清单另列） | 构建 + `boundaries` + 全量 |
 | S2 拆协议与事件头 | `event/event_stream.h` 拆为 `event_bus.h`（只放 `EventStream` / `RequestResponseStream` / `TimerEventStream` / `EventBus`）+ `agent/stream/event_bridge.{h,cpp}`（`EventBridge`）；删除 `event/hub.cpp` 里多余的三条 agent include，把 `InputDelivery` / `kInputSourceEventPrefix` 移到公共类型头；`agent_io_transport.h` 拆为 `wire_messages.h`（纯 Wire 结构）+ `transport.h`（`AgentIOTransportBase`）；wire 编解码不再 include `config.h`（模型配置 <-> Wire 的转换移到使用侧） | 构建 + `wire_schema` + 全量 |
 | S3 剥底层的反向依赖 | `util/diagnostics.cpp` 移到 `agent/diagnostics`（或 `host/`）；`util/share_store_offload.*` 移到 `core/`；`media_attachment.h` 移到公共类型模块（如 `base/`）；`interrupt_ui.h` / `interrupt_presets.h` 移到公共界面描述模块（只依赖 base）；`util/settings_db.cpp` 与 `config_static.h` 的依赖整理 | 构建 + 全量 |
 
@@ -69,14 +69,14 @@
 
 | 步骤 | 改什么 | 验证 |
 |---|---|---|
-| S7 会话运行时与 io_context 的存活关系 | `SessionRuntime`（改名后）由 owner（`AgentEndpoint`）显式持有；驱动协程挂起时不强持有运行时（协程帧只拿弱引用，运行时在局部强引用里跑一轮，等待前释放；channel / 定时器由 owner 的驱动器对象持有）**或** owner 析构前 `stop()` 全部会话后 `ioCtx_->restart(); ioCtx_->poll();` 直到无残留处理器；`~SessionRuntime` 不再调 `stopImpl()`；顺手修 L-2：`session_runtime.cpp:97` 的 `initNotifier` 强捕获 `clientIO`、`ffi_runtime.cpp:468` 的裸捕获 `this` 改弱引用并在关闭时清空；把“asio 对象先于 io_context 析构”写成注释与断言，并记入 `docs/zh-cn/design/implementation-notes.md` §5 | ASan 下循环跑 `input_delivery`、`jsonl_mode` 各 8 次 + 全量 |
+| S7 会话运行时与 io_context 的存活关系 | `SessionRuntime` 由 owner（`AgentEndpoint`）显式持有；驱动协程挂起时不强持有运行时（协程帧只拿弱引用，运行时在局部强引用里跑一轮，等待前释放；channel / 定时器由 owner 的驱动器对象持有）**或** owner 析构前 `stop()` 全部会话后 `ioCtx_->restart(); ioCtx_->poll();` 直到无残留处理器；`~SessionRuntime` 不再调 `stopImpl()`；同时修 L-2：`session_runtime.cpp:97` 的 `initNotifier` 强捕获 `clientIO`、`ffi_runtime.cpp:468` 的裸捕获 `this` 改弱引用并在关闭时清空；把“asio 对象先于 io_context 析构”写成注释与断言，并记入 `docs/zh-cn/design/implementation-notes.md` §5 | ASan 下循环跑 `input_delivery`、`jsonl_mode` 各 8 次 + 全量 |
 
 ### 批四：控制面、插件、配置
 
 | 步骤 | 改什么 | 验证 |
 |---|---|---|
 | S8 控制面分拆与去回环 | 把 `ControlPlane` 拆为：命令实现（纯业务，直接调用 host / 会话服务接口，不再把命令编成 `Wire*` 发给本进程）、HTTP 路由与 SSE、鉴权与令牌、发现（mDNS）、设备存储、深链接、URI scheme、MCP 桥；`waitTurnResult` 的 100ms 轮询改成事件/等待票据；远程客户端仍走 Wire 协议 | `command_tools`、`remote_agent`、`control_*`、`ffi_c_api`、`jsonl_runner` |
-| S9 插件模块整理 | `client_plugin_*` 与界面描述层运行时移出 `plugin/`（新建 `plugin_client/` 或在 `client` 侧建库目标），目录上分清端；`plugin_channel_agent_io.*` 移到 `agent/io/`；`plugin_manager_vtable.cpp` 按接口表拆成多个文件；去掉 `plugin → control` 头文件依赖（插件命令注册改经宿主端口/回调）；`PluginMount::Entry` 按注册类别拆子结构；审查 `agent_plugin_kit.h` / `client_plugin_kit.h` 的体量与拆分可行性 | `plugins`、`client_plugins`、`plugin_runtime`、`boundaries` |
+| S9 插件模块整理 | `client_plugin_*` 与界面描述层运行时在库内归到 `plugin/client/` 子目录（保留在 `libagentxx`：FFI 运行时需要由库加载和管理 client 插件），目录上分清两端；`plugin_channel_agent_io.*` 移到 `agent/io/`；`plugin_manager_vtable.cpp` 按接口表拆成多个文件；去掉 `plugin → control` 头文件依赖（插件命令注册改经宿主端口/回调）；`PluginMount::Entry` 按注册类别拆子结构；审查 `agent_plugin_kit.h` / `client_plugin_kit.h` 的体量与拆分可行性 | `plugins`、`client_plugins`、`plugin_runtime`、`boundaries` |
 | S10 配置与数据模型拆分 | `AgentConfig` 拆为 `AgentSettings`（可序列化）与 `SubagentOverrides`（瞬时字段）；`ModelConfig` 拆为连接配置 / 请求选项 / 能力位（或明确分组）；`AsyncWorkSpec` 与 `events::SubagentBatchItem` 合并为一份子代理任务参数；`AsyncWorkEntry` 拆展示视图与内部条目 | `config_loader`、`ffi`、`agent_host`、`async_tools`、`agent`、全量 |
 
 ### 批五：中间件状态、客户端与构建
@@ -85,7 +85,7 @@
 |---|---|---|
 | S11 中间件状态与节点 | `MiddlewareContext::graphData` 的字符串键 + `std::any` 改为类型化槽（per-session 状态类或 typed key），清掉已退役的键；`WrapHandleBaseNode` 与中间件链的依赖抽出来，减少节点对插件/协议头的依赖 | `summarization`、`permission`、`agent`、`cancel`、全量 |
 | S12 客户端 | `TUIClientAgentIO` 拆为“客户端端点 / 请求应答”与“界面状态与动作分发”，插件 UI 适配独立；`overlays` / `ui_components` 按功能拆分；`config_loader.cpp` 按 yaml 段拆分；客户端只 include 库的公开类型头 | `tui_widget`、`tui_settings`、`tui_scroll`、`jsonl_runner`、`config_loader`、`stdio` |
-| S13 构建约束 | 在现有规则 1–3（只覆盖 client / 插件 / lib 整体边界）之上，给 `boundaries` 加 lib 子目录依赖方向检查（禁用 include 方向列表），避免重构后反弹；评估把库按子目录拆成多个 OBJECT 目标、把 `file(GLOB_RECURSE)` 改成显式源列表（或至少加注释说明 + 守卫） | `boundaries`、全量 |
+| S13 构建约束 | 在现有规则 1–3（只覆盖 client / 插件 / lib 整体边界）之上，给 `boundaries` 加 lib 子目录依赖方向检查（禁用 include 方向列表），避免重构后反弹；按子目录拆 OBJECT 目标、把 `file(GLOB_RECURSE)` 改成显式源列表，视需要一起做 | `boundaries`、全量 |
 
 ### 3.1 步骤依赖与默认顺序
 
@@ -127,7 +127,7 @@ S1 → S2 → S3 → S4 → S5 → S6 → S7 → S8 → S9 → S10 → S11 → S
 - 文档与用词：`boundaries` 规则 15（停用词检查）通过；新改的注释与文档按
   `docs/zh-cn/design/writing-style.md` 写。
 
-## 6. 风险与待确认
+## 6. 风险与已确认决策
 
 - 风险：
   - 拆类时容易把“隐式约定”（谁在 io 线程调、谁拥有谁、谁负责清空）搬漏；每步拆完先在测试与
@@ -140,11 +140,11 @@ S1 → S2 → S3 → S4 → S5 → S6 → S7 → S8 → S9 → S10 → S11 → S
   - S10 改配置模型会影响 `config_loader`、FFI 配置 JSON、测试快照，需要分批迁移。
   - S12 改 TUI 结构改动面大，优先只把连接/端点与界面状态分开，其它大文件拆分视时间安排。
 - 回滚：每一步单独提交，出问题按提交回滚该步，回滚后重跑该模块测试与全量。
-- 待确认选项（不影响分析报告成立，实施前确认即可）：
-  1. 改名：每会话 `SessionRuntime` → `SessionHost`（或 `SessionWorker`）？`AgentSessionRuntime` →
-     `LocalHostRuntime`（或 `HostRuntime`）？
-  2. `AgentHost` 是否拆成独立对象（S4），还是保留门面方法、内部换实现即可？
-  3. 库是否按目录拆多个 OBJECT / 独立目标，还是只用 `boundaries` 检查依赖方向（S13）？
-  4. 是否在本轮就把 client 插件管理器移出 `libagentxx`（S9 的 `plugin_client/` 或 `client` 侧库），
-     还是先移到独立目录仍在同一库？
-  5. 实施从哪一批开始（建议 S1→S3）。
+- 已确认决策（2026-12-19）：
+  1. 允许改类名，需要时也可以整理代码文件与目录结构：本地运行壳 `AgentSessionRuntime` 改名
+     `LocalHostRuntime`（文件改 `local_host_runtime.{h,cpp}`），每会话 `SessionRuntime` 保留原名。
+  2. `AgentHost` 拆成独立对象（S4：`AsyncWorkService`、`SessionClaims`、`HostMessaging`）。
+  3. `boundaries` 可以加 lib 子目录依赖方向检查；按目录拆分编译目标视需要一起做（S13）。
+  4. client 插件管理器不移出 `libagentxx`（FFI 调用时由库加载和管理 client 插件），库内归到
+     `plugin/client/` 子目录（S9）。
+  5. 按 S1 → S13 的默认顺序从批一开始实施。
