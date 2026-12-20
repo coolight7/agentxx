@@ -314,7 +314,7 @@ static asio::awaitable<std::vector<neograph::ChatMessage>> runModelcall(
         ctx->middlewareHandleContext->setGraphDataItemValue(
             sessionId,
             agentxx::middleware::MiddlewareContext::graphDataKey_LLMTokenUsage,
-            utilxx_base::Json(*apiTokenUsage)
+            *apiTokenUsage
         );
     } else {
         ctx->middlewareHandleContext->removeGraphDataItem(

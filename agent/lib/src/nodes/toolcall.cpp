@@ -12,8 +12,9 @@
 #include "agentxx/event/events.h"
 #include "agentxx/event/hub.h"
 #include "agentxx/ui_desc/interrupt_presets.h"
+#include "agentxx/agent/tool_access.h"
 #include "agentxx/nodes/session_context.h"
-#include "agentxx/plugin/tool_registry.h"
+#include "agentxx/middlewares/middleware.h"
 #include "agentxx/tools/tool.h"
 #include "asio/as_tuple.hpp"
 #include "asio/bind_cancellation_slot.hpp"
@@ -630,9 +631,9 @@ asio::awaitable<bool> ToolcallWrapNode::prepareToolCall(
     //   `Read_File` 也能找到 `read_file`)
     out.tool = findStaticTool(tools_, tc.name);
     if (nullptr == out.tool) {
-        auto pluginTool = (agentCtxPtr && agentCtxPtr->toolRegistry)
-                              ? agentCtxPtr->toolRegistry->find(tc.name)
-                              : nullptr;
+        auto pluginTool = agentCtxPtr
+                              ? agentxx::agent::findDynamicTool(*agentCtxPtr, tc.name)
+                              : std::shared_ptr<agentxx::tools::XXToolBase>{};
         if (!pluginTool) {
             out.shortCircuit = formattedShortCircuit(
                 agentxx::util::ToolResult::fail(fmt::format("tool not found: {}", tc.name))

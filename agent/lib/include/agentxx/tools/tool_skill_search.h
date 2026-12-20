@@ -47,10 +47,6 @@ If neither tools nor skills are suitable, output `{{"tool": [], "skill": []}}`.
 Remember: Output ONLY valid JSON, nothing else before or after.
 
 )_"};
-    inline static constexpr auto graphDataKey_loadedTools
-        = std::string_view{"toolSkillSearch_loadedTools"};
-    inline static constexpr auto graphDataKey_loadedSkills
-        = std::string_view{"toolSkillSearch_loadedSkills"};
 
     struct DelayToolInfo {
         std::string name;

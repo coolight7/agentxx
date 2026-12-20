@@ -1,14 +1,15 @@
 #include "agentxx/nodes/modelcall.h"
 
+#include "agentxx/agent/context.h"
 #include "agentxx/agent/conversation_types.h"
+#include "agentxx/agent/tool_access.h"
 #include "agentxx/base/media_attachment.h"
 #include "agentxx/agent/model_registry.h"
 #include "agentxx/agent/session_store.h"
+#include "agentxx/middlewares/middleware.h"
 #include "agentxx/nodes/llm_error.h"
 #include "agentxx/nodes/provider_call_scope.h"
 #include "agentxx/nodes/session_context.h"
-#include "agentxx/plugin/tool_registry.h"
-#include "agentxx/protocol/openai_provider.h"
 #include "agentxx/protocol/provider_common.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/observability.h"
@@ -373,10 +374,10 @@ asio::awaitable<neograph::ChatCompletion> ModelCallWrapNode::onReceiveToken(
     }
 
     // 记录 token使用量
-    ctxPtr->setGraphDataItemValue<int>(
+    ctxPtr->setGraphDataItemValue(
         input.ctx.thread_id,
         agentxx::middleware::MiddlewareContext::graphDataKey_LLMTokenUsage,
-        completion.usage.total_tokens
+        static_cast<size_t>(std::max(0, completion.usage.total_tokens))
     );
     // 补充用量 (缓存读/写): 取出即置空, 不把记账字段带进会话消息
     const auto usageDetail = agentxx::protocol::takeUsageDetail(completion);
@@ -435,8 +436,8 @@ neograph::CompletionParams ModelCallWrapNode::build_params(std::string_view sess
         // 动态插件工具: 追加到 LLM 侧工具 schema (热插拔工具对模型可见的关键)
         // - 插件工具注册后, 下一轮 modelcall 即随请求发送给 LLM
         // - 插件工具卸载后, 定义从列表消失, 模型不再选择调用
-        if (ctxPtr && ctxPtr->toolRegistry) {
-            ctxPtr->toolRegistry->appendDefinitions(tool_defs);
+        if (ctxPtr) {
+            agentxx::agent::appendDynamicToolDefinitions(*ctxPtr, tool_defs);
         }
     }
 

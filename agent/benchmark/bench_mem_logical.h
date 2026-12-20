@@ -174,7 +174,7 @@ inline std::vector<LogicalMemRow> collectAgentLogicalMem(
 
     // ---- 中间件状态 (graph data) ----
     if (ctx->middlewareHandleContext) {
-        size_t graphSessionCount = ctx->middlewareHandleContext->graphData.size();
+        size_t graphSessionCount = ctx->middlewareHandleContext->graphDataSessionCount();
         rows.push_back(
             {"agent.middleware.graph_data",
              0,

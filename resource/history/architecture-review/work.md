@@ -28,7 +28,8 @@
   - [x] S8 控制面分拆与去回环
   - [x] S9 插件模块整理
   - [x] S10 配置与数据模型拆分
-  - [ ] S11–S13 待实施
+  - [x] S11 中间件状态与节点
+  - [ ] S12–S13 待实施
 
 ## 阅读与整理记录
 
@@ -634,3 +635,57 @@ kit 头审查结论（未拆，仅记录）：
   passed=4033 failed=0。
 - `boundaries`：passed=22 failed=0；改动文件 UTF-8 无 BOM + LF，`git diff --check` 无输出。
 - 全量留到本批结束（S13 后）一并跑。
+
+### S11 中间件状态与节点（2026-12-20）
+
+实际改动：
+
+- 图状态临时数据 (graphData) 改为类型化键：
+  - `middlewares/middleware.h` 新增 `template<typename T> struct MiddlewareGraphDataKey {
+    std::string_view name; }`；12 个 `graphDataKey_*` 从 `const std::string` 改为
+    `constexpr MiddlewareGraphDataKey<T>`，T 即该键的值类型（`Json` / `std::string` /
+    `size_t` / `std::vector<InterruptHandleArg>`）；
+  - 四个访问器（`getGraphDataItemValue` / `setGraphDataItemValue` / `modifyGraphDataItemValue` /
+    `removeGraphDataItem`）改为从键推导 T：调用方不再手写模板参数与字符串键，值类型与键不符
+    直接编译失败；
+  - `graphData` 成员改为私有，另留三个会话级方法 `hasSessionGraphData` /
+    `clearSessionGraphData` / `graphDataSessionCount`；按名字删一条的入口收成私有的
+    `removeGraphDataItemByName`；
+  - 调用点同步：`agent_runner.cpp` 的中断参数直接读 `std::vector<InterruptHandleArg>`
+    （原来先读 Json 再 `listFromJson`）；`summarization.cpp` / `modelcall.cpp` 的 token 用量、
+    压缩失败计数、挂起提示 id 去掉 Json 判型；测试 `test_graph_data.cpp` /
+    `test_subagent_bus.cpp` / `test_summarization.cpp` 与 benchmark 的 `bench_mem_logical.h`
+    同步；
+  - 删掉 `tools/tool_skill_search.h` 里既没有写方也没有读方的两个键
+    （`graphDataKey_loadedTools` / `graphDataKey_loadedSkills`）。
+- 中间件链与节点解耦：
+  - 新头 `middlewares/middleware_handle.h`：`BaseMiddlewareHandleInterface` /
+    `BaseMiddlewareHandle` / `MiddlewareWrapHandle` / `MiddlewareHooks` / `BaseMiddlewareState`
+    与两个节点回调类型从 `middleware.h` 移入（`middleware.h` 仍 include 它，既有包含不用改）；
+  - 新头 `middlewares/middleware_chain.h`：`snapshotMiddlewareHandles(weak_ptr<AgentContext>)`，
+    `WrapHandleBaseNode` 只经它取 handle 快照；`nodes/wrap_handle.h` 的包含从
+    middleware.h / neograph_json_bridge.h / string_util.h / sstream / variant / cstdlib 收到
+    middleware_chain.h + exception.h + asio + fmt + log + neograph；
+  - 新模块 `agent/tool_access.{h,cpp}`：`appendDynamicToolDefinitions` / `findDynamicTool`
+    两个入口，`nodes/modelcall.cpp` 不再 include `plugin/tool_registry.h` 与
+    `protocol/openai_provider.h`，`nodes/toolcall.cpp` 不再 include `plugin/tool_registry.h`；
+  - 节点实现文件现在只 include agent / middlewares / tools/tool.h / protocol/provider_common.h /
+    event / ui_desc。
+- 文档：`docs/{zh-cn,en}/design/index.md` 的代码结构树补 `middleware_handle.h` /
+  `middleware_chain.h` / `agent/tool_access.h`，`middleware.h` 的说明改成"中间件上下文 +
+  图状态临时数据（类型化键）"。
+
+与 plan 的差异：
+
+- 没有拆"per-session 状态类"，采用 typed key：值仍存 `std::any`（图状态恢复要先读成 Json，
+  按 T 转换的路径不变），类型正确性由键在编译期固定。
+- 节点只剩 `protocol/provider_common.h` 一个协议头（`takeUsageDetail` 等模型用量 helper）。
+
+验证：
+
+- `--quick lib test` 构建通过；`agentxx_test --log-level warn boundaries summarization
+  permission agent cancel graph_data message_supplement subagent_bus subagent_tool`：
+  boundaries 22、graph_data 24、subagent_bus 19、subagent_tool 143、permission 45、cancel 46、
+  message_supplement 95、summarization 485、agent 217，合计 passed=1096 failed=0。
+- 注：测试可执行文件要从 `agent/build/windows-debug/exec` 目录跑（在仓库根目录跑会读到仓库根的
+  `agentxx-config.yaml` 并卡在加载上）。

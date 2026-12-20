@@ -1,7 +1,9 @@
 #include "agentxx/nodes/agentcall.h"
 
+#include "agentxx/agent/context.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/event/events.h"
+#include "agentxx/middlewares/middleware.h"
 #include "utilxx_base/json.h"
 
 namespace agentxx {
@@ -19,7 +21,7 @@ asio::awaitable<void> AgentStartCallWrapNode::onNodeStart(neograph::graph::NodeI
         auto ptr = agentContext.lock();
         if (ptr) {
             if (ptr->middlewareHandleContext) {
-                ptr->middlewareHandleContext->graphData[in.ctx.thread_id].clear();
+                ptr->middlewareHandleContext->clearSessionGraphData(in.ctx.thread_id);
             }
             if (ptr->bus) {
                 utilxx_base::Json j;
@@ -70,14 +72,6 @@ asio::awaitable<void> AgentEndCallWrapNode::onNodeEnd(
     const neograph::graph::NodeInput& in,
     neograph::graph::NodeOutput&      result
 ) {
-    // {
-    //     // 清理单次执行的临时数据
-    //     auto ptr = agentContext.lock();
-    //     auto it  = ptr->middlewareHandleContext->graphData.find(in.ctx.thread_id);
-    //     if (it != ptr->middlewareHandleContext->graphData.end()) {
-    //         ptr->middlewareHandleContext->graphData.erase(it);
-    //     }
-    // }
     co_return;
 }
 

@@ -132,13 +132,12 @@ asio::awaitable<AgentRunner::Outcome> AgentRunner::run(
 
         auto resumeValues = utilxx_base::Json{};
 
-        // 从 [graphDataKey_interruptArgs] 提取中断参数
-        const auto interruptArglist = agentxx::middleware::InterruptHandleArg::listFromJson(
-            ctx->middlewareHandleContext->getGraphDataItemValue<utilxx_base::Json>(
+        // 中断参数由 requestInterrupt 按类型写进 graphData (键的类型即值类型)
+        const auto interruptArglist
+            = ctx->middlewareHandleContext->getGraphDataItemValue(
                 sessionId,
                 agentxx::middleware::MiddlewareContext::graphDataKey_interruptArgs
-            )
-        );
+            );
         size_t argIndex = 0;
         for (const auto& interruptArg : interruptArglist) {
             ++argIndex;

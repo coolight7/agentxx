@@ -845,14 +845,11 @@ asio::awaitable<void>
     // toolcall / userInput 等消息
     size_t apiTokenUsage = 0;
     {
-        const auto& apiTokenUsageJson
-            = agentCtxPtr->middlewareHandleContext->getGraphDataItemValue<utilxx_base::Json>(
+        apiTokenUsage
+            = agentCtxPtr->middlewareHandleContext->getGraphDataItemValue<size_t>(
                 in.ctx.thread_id,
                 agentxx::middleware::MiddlewareContext::graphDataKey_LLMTokenUsage
             );
-        if (apiTokenUsageJson.is_number_integer()) {
-            apiTokenUsage = apiTokenUsageJson.get<size_t>();
-        }
     }
 
     // 预算计算经功能埋点取 token 数: 插件提供的 tokenizer 在这里可见
@@ -888,25 +885,19 @@ asio::awaitable<void>
         // 复位计数会让再下一次触发升级成又一次真实的 LLM 压缩, 这里保持计数不变
         size_t lastSummarizedMsgCount = 0;
         {
-            const auto& countJson
-                = agentCtxPtr->middlewareHandleContext->getGraphDataItemValue<utilxx_base::Json>(
+            lastSummarizedMsgCount
+                = agentCtxPtr->middlewareHandleContext->getGraphDataItemValue<size_t>(
                     sessionId,
                     agentxx::middleware::MiddlewareContext::graphDataKey_summarizationLastMsgCount
                 );
-            if (countJson.is_number_integer()) {
-                lastSummarizedMsgCount = countJson.get<size_t>();
-            }
         }
         size_t currentFailCount = 0;
         {
-            const auto& fcJson
-                = agentCtxPtr->middlewareHandleContext->getGraphDataItemValue<utilxx_base::Json>(
+            currentFailCount
+                = agentCtxPtr->middlewareHandleContext->getGraphDataItemValue<size_t>(
                     sessionId,
                     agentxx::middleware::MiddlewareContext::graphDataKey_summarizationFailCount
                 );
-            if (fcJson.is_number_integer()) {
-                currentFailCount = fcJson.get<size_t>();
-            }
         }
         const bool coolDownActive
             = (currentFailCount == 0 && lastSummarizedMsgCount > 0

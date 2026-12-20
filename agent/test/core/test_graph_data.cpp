@@ -104,8 +104,10 @@ TestResult testGraphData() {
 
         // 注意: 提示词段落已不再走 graphData 通道 (改由 PromptSourceRegistry 持有,
         // 见 agentxx/agent/prompt_sources.h), 这里用普通通道验证 map 值的往返
-        const std::string probeMapKey{"xx_testSectionMap"};
-        source->setGraphDataItemValue<SectionMap>(
+        // 类型化键: 键名决定值类型, 存取方法的模板参数由键推导
+        const auto probeMapKey
+            = agentxx::middleware::MiddlewareGraphDataKey<SectionMap>{"xx_testSectionMap"};
+        source->setGraphDataItemValue(
             sessionId,
             probeMapKey,
             SectionMap{
@@ -114,8 +116,9 @@ TestResult testGraphData() {
         }
         );
         // 两个字符串通道同形 (不同值), 一并覆盖往返
-        const std::string probeMapKeyB{"xx_testSectionMapB"};
-        source->setGraphDataItemValue<SectionMap>(
+        const auto probeMapKeyB
+            = agentxx::middleware::MiddlewareGraphDataKey<SectionMap>{"xx_testSectionMapB"};
+        source->setGraphDataItemValue(
             sessionId,
             probeMapKeyB,
             SectionMap{
@@ -123,19 +126,19 @@ TestResult testGraphData() {
                 {"skills", "SS"}
         }
         );
-        source->setGraphDataItemValue<std::string>(
+        source->setGraphDataItemValue(
             sessionId,
             MiddlewareContext::graphDataKey_interruptNode,
-            "llm"
+            std::string{"llm"}
         );
-        source->setGraphDataItemValue<size_t>(
+        source->setGraphDataItemValue(
             sessionId,
             MiddlewareContext::graphDataKey_summarizationFailCount,
             size_t{2}
         );
         auto interruptValue     = utilxx_base::Json::object();
         interruptValue["tasks"] = 1;
-        source->setGraphDataItemValue<utilxx_base::Json>(
+        source->setGraphDataItemValue(
             sessionId,
             MiddlewareContext::graphDataKey_interruptValue,
             interruptValue
@@ -147,13 +150,13 @@ TestResult testGraphData() {
             = agentxx::util::fromNeographJson(source->getGraphDataToState(state, sessionId));
 
         // map 值必须落成对象: 落成 null 即 checkpoint 丢值 (未覆盖类型的退化行为)
-        const auto& savedSections = savedSnapshot[probeMapKey];
+        const auto& savedSections = savedSnapshot[probeMapKey.name];
         XX_TEST_EXPECT_TRUE(savedSections.is_object());
         XX_TEST_EXPECT_EQ(savedSections.size(), (size_t)2);
         XX_TEST_EXPECT_EQ(stringAt(savedSections, "memory"), std::string("M"));
 
         // 同形的第二个 map 通道同样完整写入磁盘
-        const auto& savedStable = savedSnapshot[probeMapKeyB];
+        const auto& savedStable = savedSnapshot[probeMapKeyB.name];
         XX_TEST_EXPECT_TRUE(savedStable.is_object());
         XX_TEST_EXPECT_EQ(stringAt(savedStable, "memory"), std::string("SM"));
 
@@ -162,26 +165,23 @@ TestResult testGraphData() {
         target->setGraphDataFromState(savedSnapshot, sessionId);
 
         const auto& restoredSections
-            = target->getGraphDataItemValue<SectionMap>(sessionId, probeMapKey);
+            = target->getGraphDataItemValue(sessionId, probeMapKey);
         XX_TEST_EXPECT_EQ(restoredSections.size(), (size_t)2);
         XX_TEST_EXPECT_EQ(sectionAt(restoredSections, "memory"), std::string("M"));
         XX_TEST_EXPECT_EQ(sectionAt(restoredSections, "skills"), std::string("S"));
 
         const auto& restoredStable
-            = target->getGraphDataItemValue<SectionMap>(sessionId, probeMapKeyB);
+            = target->getGraphDataItemValue(sessionId, probeMapKeyB);
         XX_TEST_EXPECT_EQ(restoredStable.size(), (size_t)2);
         XX_TEST_EXPECT_EQ(sectionAt(restoredStable, "skills"), std::string("SS"));
 
         // 其余常用类型同样往返完整
         XX_TEST_EXPECT_EQ(
-            target->getGraphDataItemValue<std::string>(
-                sessionId,
-                MiddlewareContext::graphDataKey_interruptNode
-            ),
+            target->getGraphDataItemValue(sessionId, MiddlewareContext::graphDataKey_interruptNode),
             std::string("llm")
         );
         XX_TEST_EXPECT_EQ(
-            target->getGraphDataItemValue<size_t>(
+            target->getGraphDataItemValue(
                 sessionId,
                 MiddlewareContext::graphDataKey_summarizationFailCount
             ),
@@ -189,10 +189,7 @@ TestResult testGraphData() {
         );
         XX_TEST_EXPECT_EQ(
             target
-                ->getGraphDataItemValue<utilxx_base::Json>(
-                    sessionId,
-                    MiddlewareContext::graphDataKey_interruptValue
-                )
+                ->getGraphDataItemValue(sessionId, MiddlewareContext::graphDataKey_interruptValue)
                 .value("tasks", 0),
             1
         );

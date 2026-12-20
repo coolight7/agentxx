@@ -1,5 +1,6 @@
 #pragma once
 
+#include "agentxx/middlewares/middleware_handle.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/ui_desc/interrupt_ui.h"
 #include "agentxx/util/neograph_json_bridge.h"
@@ -31,347 +32,6 @@ class XXToolWrap;
 } // namespace tools
 
 namespace middleware {
-
-using onGraphNodeBeforeCallFunc
-    = std::function<asio::awaitable<void>(neograph::graph::NodeInput& in)>;
-using onGraphNodeAfterCallFunc = std::function<asio::awaitable<
-    void>(const neograph::graph::NodeInput& in, neograph::graph::NodeOutput& result)>;
-
-class MiddlewareContext;
-class InterruptHandleArg;
-
-class BaseMiddlewareState {
-public:
-
-    BaseMiddlewareState() {}
-
-    virtual ~BaseMiddlewareState() {}
-};
-
-template<typename T>
-concept BaseMiddlewareStateType
-    = std::same_as<T, BaseMiddlewareState> || std::derived_from<T, BaseMiddlewareState>;
-
-/// 接口类型
-/// - 主要用于接收多种泛型参数, 见
-/// [MiddlewareContext::handles]，handles
-///   需要接收多种不同继承后的模版类型
-///   BaseMiddlewareHandle<BaseMiddlewareStateType>，当 state
-///   被继承时编译会失败，因此拉出 [BaseMiddlewareHandleInterface] 无 state
-///   模版参数作为基本类型
-class BaseMiddlewareHandleInterface {
-protected:
-public:
-
-    /// 谨慎存储/修改 middleware 中的变量，
-    /// 这里放 agent 中所有会话共享的状态, 单会话变量应该放 state 内
-
-    /// 名称
-    std::string                                 name;
-    std::weak_ptr<agentxx::agent::AgentContext> agentContext;
-    /// 是否已禁用 (禁用后 WrapHandleBaseNode 遍历跳过, 不执行任何回调)
-    /// - 供插件热卸载/禁用使用: 运行中置位安全 (len 已缓存), 轮末由
-    ///   PluginManager::flushPendingCleanup 从 handles 移除
-    /// - 普通中间件不使用, 保持 false
-    bool disabled = false;
-    /// 会被添加移动到 agent 中，完成后此处留空数组
-    std::vector<std::unique_ptr<agentxx::tools::XXToolBase>> toolcalls{};
-    /// 每个 [Middleware] 全局共享，按会话ID 取值 <sessionId, state>
-    std::map<std::string, std::shared_ptr<BaseMiddlewareState>, std::less<>> states{};
-
-    BaseMiddlewareHandleInterface(
-        std::string_view                            in_name,
-        std::weak_ptr<agentxx::agent::AgentContext> in_agentContext
-    );
-
-    /// ================ warp call ================
-    virtual asio::awaitable<void> onAgentcallStartFunc(neograph::graph::NodeInput& in) = 0;
-
-    virtual asio::awaitable<void> onAgentcallEndFunc(
-        const neograph::graph::NodeInput& in,
-        neograph::graph::NodeOutput&      result
-    ) = 0;
-
-    virtual asio::awaitable<void> onModelcallStartFunc(neograph::graph::NodeInput& in) = 0;
-
-    virtual asio::awaitable<void> onModelcallRunFunc(neograph::graph::NodeInput& in) = 0;
-
-    virtual asio::awaitable<void> onModelcallEndFunc(
-        const neograph::graph::NodeInput& in,
-        neograph::graph::NodeOutput&      result
-    ) = 0;
-
-    virtual asio::awaitable<void> onToolcallStartFunc(neograph::graph::NodeInput& in) = 0;
-
-    virtual asio::awaitable<void>
-        onToolcallEndFunc(const neograph::graph::NodeInput& in, neograph::graph::NodeOutput& result)
-        = 0;
-
-    virtual ~BaseMiddlewareHandleInterface();
-
-    static utilxx_base::Json getLastMessageJson(const neograph::graph::NodeInput& in);
-
-    static std::optional<neograph::ChatMessage> getLastMessage(const neograph::graph::NodeInput& in
-    );
-
-    /// 取消息列表中最后一条 (未使用图状态; 上下文以会话为权威后供节点使用)
-    static std::optional<neograph::ChatMessage>
-        getLastMessage(const std::vector<neograph::ChatMessage>& messages);
-
-    static const neograph::ChatMessage*
-        getLastAssistantToolcallMessage(std::vector<neograph::ChatMessage>& messages);
-
-    static const neograph::ChatMessage*
-        getLastToolcallResultMessage(std::vector<neograph::ChatMessage>& messages);
-
-    static void printMessage(const neograph::ChatMessage& msg, size_t index = 1);
-
-    static void printMessages(
-        const std::vector<neograph::ChatMessage>& messages,
-        bool                                      printSystemMsg = true
-    );
-};
-
-template<BaseMiddlewareStateType T>
-class BaseMiddlewareHandle : public BaseMiddlewareHandleInterface {
-protected:
-public:
-
-    BaseMiddlewareHandle(
-        std::string_view                            in_name,
-        std::weak_ptr<agentxx::agent::AgentContext> in_agentContext
-    ) :
-        BaseMiddlewareHandleInterface(in_name, in_agentContext) {}
-
-    // 如果想添加 system msg，应当在 [onAgentcallStartFunc] 等一轮只执行一次的节点中处理
-    // 否则会被重复添加多次
-    asio::awaitable<void> onAgentcallStartFunc(neograph::graph::NodeInput& in) override {
-        co_return;
-    }
-
-    asio::awaitable<void> onAgentcallEndFunc(
-        const neograph::graph::NodeInput& in,
-        neograph::graph::NodeOutput&      result
-    ) override {
-        co_return;
-    }
-
-    asio::awaitable<void> onModelcallStartFunc(neograph::graph::NodeInput& in) override {
-        co_return;
-    }
-
-    asio::awaitable<void> onModelcallRunFunc(neograph::graph::NodeInput& in) override {
-        co_return;
-    }
-
-    asio::awaitable<void> onModelcallEndFunc(
-        const neograph::graph::NodeInput& in,
-        neograph::graph::NodeOutput&      result
-    ) override {
-        co_return;
-    }
-
-    asio::awaitable<void> onToolcallStartFunc(neograph::graph::NodeInput& in) override {
-        co_return;
-    }
-
-    asio::awaitable<void> onToolcallEndFunc(
-        const neograph::graph::NodeInput& in,
-        neograph::graph::NodeOutput&      result
-    ) override {
-        co_return;
-    }
-
-    /// ================ state ================
-    virtual asio::awaitable<void> stateReadBlock(const std::function<asio::awaitable<void>()>& func
-    ) {
-        if (nullptr != func) {
-            co_await func();
-        }
-    }
-
-    virtual asio::awaitable<void> stateWriteBlock(const std::function<asio::awaitable<void>()>& func
-    ) {
-        if (nullptr != func) {
-            co_await func();
-        }
-    }
-
-    /// 延迟加载 state
-    /// - 设计上预留给"线程很多时按需从磁盘加载"的场景
-    /// - **当前实现不做跳进程持久化**: 恒为新建空 state, 中间件状态只存内存
-    ///   (`Session` 的上下文与展示历史才有写入磁盘, 见 index.md 的持久化小节)
-    virtual asio::awaitable<std::shared_ptr<T>> loadStateItem(std::string_view sessionId) {
-        auto ptr = std::make_shared<T>();
-        utilxx_base::insertOrAssignHeterogeneous(states, sessionId, ptr);
-        co_return ptr;
-    }
-
-    virtual asio::awaitable<std::shared_ptr<T>> getStateItem(std::string_view sessionId) {
-        {
-            auto it = states.find(sessionId);
-            if (it != states.end()) {
-                co_return (std::static_pointer_cast<T>(it->second));
-            }
-        }
-        co_return co_await loadStateItem(sessionId);
-    }
-
-    /// 卸出/保留 state
-    /// - `offload = true` 表示"想先存盘再卸出内存", 但**当前没有磁盘存储**:
-    ///   这个接口目前没有调用者, 将来的存储实现必须在这里真正写盘, 否则
-    ///   默认参数会直接丢掉内存里的状态
-    virtual asio::awaitable<void> saveStateItem(std::string_view sessionId, bool offload = true) {
-        std::shared_ptr<agentxx::middleware::BaseMiddlewareState> oldEntity = nullptr;
-        bool                                                      doSave    = false;
-        if (offload) {
-            {
-                auto it = states.find(sessionId);
-                if (it != states.end()) {
-                    doSave    = true;
-                    oldEntity = states.erase(it)->second;
-                }
-            }
-        } else {
-            auto it = states.find(sessionId);
-            if (it != states.end()) {
-                doSave    = true;
-                oldEntity = it->second;
-            }
-        }
-        if (doSave && nullptr != oldEntity) {
-            // 预留: 将来接入磁盘存储时在这里写入 oldEntity (当前无存储实现)
-        }
-        co_return;
-    }
-
-    virtual bool containsItem(std::string_view sessionId) {
-        return states.contains(sessionId);
-    }
-};
-
-/// 中间件生命周期拦截回调集合
-/// - 采用聚合体设计, 未指定的阶段天然默认为 nullptr
-/// - 支持 C++20 指定初始化器 (Designated Initializers)
-struct MiddlewareHooks {
-    onGraphNodeBeforeCallFunc onAgentcallStart = nullptr;
-    onGraphNodeAfterCallFunc  onAgentcallEnd   = nullptr;
-    onGraphNodeBeforeCallFunc onModelcallStart = nullptr;
-    onGraphNodeBeforeCallFunc onModelcallRun   = nullptr;
-    onGraphNodeAfterCallFunc  onModelcallEnd   = nullptr;
-    onGraphNodeBeforeCallFunc onToolcallStart  = nullptr;
-    onGraphNodeAfterCallFunc  onToolcallEnd    = nullptr;
-};
-
-template<BaseMiddlewareStateType T>
-class MiddlewareWrapHandle : public BaseMiddlewareHandle<T> {
-public:
-
-    onGraphNodeBeforeCallFunc onAgentcallStart;
-    onGraphNodeAfterCallFunc  onAgentcallEnd;
-    onGraphNodeBeforeCallFunc onModelcallStart;
-    onGraphNodeBeforeCallFunc onModelcallRun;
-    onGraphNodeAfterCallFunc  onModelcallEnd;
-    onGraphNodeBeforeCallFunc onToolcallStart;
-    onGraphNodeAfterCallFunc  onToolcallEnd;
-
-    MiddlewareWrapHandle(
-        std::string_view                            in_name,
-        std::weak_ptr<agentxx::agent::AgentContext> in_agentContext,
-        MiddlewareHooks                             in_hooks = {}
-    ) :
-        BaseMiddlewareHandle<T>(in_name, in_agentContext),
-        onAgentcallStart(std::move(in_hooks.onAgentcallStart)),
-        onAgentcallEnd(std::move(in_hooks.onAgentcallEnd)),
-        onModelcallStart(std::move(in_hooks.onModelcallStart)),
-        onModelcallRun(std::move(in_hooks.onModelcallRun)),
-        onModelcallEnd(std::move(in_hooks.onModelcallEnd)),
-        onToolcallStart(std::move(in_hooks.onToolcallStart)),
-        onToolcallEnd(std::move(in_hooks.onToolcallEnd)) {}
-
-    MiddlewareWrapHandle(
-        std::string_view                            in_name,
-        std::weak_ptr<agentxx::agent::AgentContext> in_agentContext,
-        const onGraphNodeBeforeCallFunc&            in_onAgentcallStart,
-        const onGraphNodeAfterCallFunc&             in_onAgentcallEnd,
-        const onGraphNodeBeforeCallFunc&            in_onModelcallStart,
-        const onGraphNodeBeforeCallFunc&            in_onModelcallRun,
-        const onGraphNodeAfterCallFunc&             in_onModelcallEnd,
-        const onGraphNodeBeforeCallFunc&            in_onToolcallStart,
-        const onGraphNodeAfterCallFunc&             in_onToolcallEnd
-    ) :
-        MiddlewareWrapHandle(
-            in_name,
-            in_agentContext,
-            MiddlewareHooks{
-                .onAgentcallStart = in_onAgentcallStart,
-                .onAgentcallEnd   = in_onAgentcallEnd,
-                .onModelcallStart = in_onModelcallStart,
-                .onModelcallRun   = in_onModelcallRun,
-                .onModelcallEnd   = in_onModelcallEnd,
-                .onToolcallStart  = in_onToolcallStart,
-                .onToolcallEnd    = in_onToolcallEnd,
-            }
-        ) {}
-
-    asio::awaitable<void> onAgentcallStartFunc(neograph::graph::NodeInput& in) override {
-        if (nullptr != onAgentcallStart) {
-            co_await onAgentcallStart(in);
-        }
-        co_return;
-    }
-
-    asio::awaitable<void> onAgentcallEndFunc(
-        const neograph::graph::NodeInput& in,
-        neograph::graph::NodeOutput&      result
-    ) override {
-        if (nullptr != onAgentcallEnd) {
-            co_await onAgentcallEnd(in, result);
-        }
-        co_return;
-    }
-
-    asio::awaitable<void> onModelcallStartFunc(neograph::graph::NodeInput& in) override {
-        if (nullptr != onModelcallStart) {
-            co_await onModelcallStart(in);
-        }
-        co_return;
-    }
-
-    asio::awaitable<void> onModelcallRunFunc(neograph::graph::NodeInput& in) override {
-        if (nullptr != onModelcallRun) {
-            co_await onModelcallRun(in);
-        }
-        co_return;
-    }
-
-    asio::awaitable<void> onModelcallEndFunc(
-        const neograph::graph::NodeInput& in,
-        neograph::graph::NodeOutput&      result
-    ) override {
-        if (nullptr != onModelcallEnd) {
-            co_await onModelcallEnd(in, result);
-        }
-        co_return;
-    }
-
-    asio::awaitable<void> onToolcallStartFunc(neograph::graph::NodeInput& in) override {
-        if (nullptr != onToolcallStart) {
-            co_await onToolcallStart(in);
-        }
-        co_return;
-    }
-
-    asio::awaitable<void> onToolcallEndFunc(
-        const neograph::graph::NodeInput& in,
-        neograph::graph::NodeOutput&      result
-    ) override {
-        if (nullptr != onToolcallEnd) {
-            co_await onToolcallEnd(in, result);
-        }
-        co_return;
-    }
-};
 
 class SummarizationToolHandle {
 public:
@@ -417,6 +77,16 @@ public:
     static utilxx_base::Json listToJson(const std::vector<InterruptHandleArg>& data);
 };
 
+/// graphData 的类型化键: `name` 是写入图状态检查点的字符串键, `T` 是值类型
+/// - 读写函数的模板参数由键推导, 同一个键的类型在编译期固定
+///   (不再手写模板参数与字符串, 写错类型直接编译失败)
+/// - 底层仍按字符串键存 std::any: 图状态恢复先把值读成 Json, 读取时按 T 转换
+///   (见 [MiddlewareContext::ensureAnyType])
+template<typename T>
+struct MiddlewareGraphDataKey {
+    std::string_view name;
+};
+
 class MiddlewareContext {
 public:
 
@@ -438,10 +108,15 @@ public:
     ///   写入方 `modelcall` 的消息修复路径 (每轮更新)
     /// - 运行时提示词段落不再经 graphData 中转, 改由 `PromptSourceRegistry` 按会话持有
     ///   (见 `agent/lib/include/agentxx/agent/prompt_sources.h`), 不要再在此加段落通道
-    inline static const std::string graphDataKey_messageCheckInfo{"xx_messageCheckInfo"};
-    inline static const std::string graphDataKey_tempLLMThinking{"xx_ModelCallWrap_tempLLMThinking"
+    inline static constexpr MiddlewareGraphDataKey<utilxx_base::Json> graphDataKey_messageCheckInfo{
+        "xx_messageCheckInfo"
     };
-    inline static const std::string graphDataKey_tempLLMContent{"xx_ModelCallWrap_tempLLMContent"};
+    inline static constexpr MiddlewareGraphDataKey<std::string> graphDataKey_tempLLMThinking{
+        "xx_ModelCallWrap_tempLLMThinking"
+    };
+    inline static constexpr MiddlewareGraphDataKey<std::string> graphDataKey_tempLLMContent{
+        "xx_ModelCallWrap_tempLLMContent"
+    };
     /// 上一次模型调用回报的 token 用量, 同时是"开始下一次请求会带多大上下文"的判断依据
     /// - 写入: `modelcall` 每次**成功**调用写 `usage.total_tokens`; 上下文压缩 (自动/手动)
     ///   写完会话后改写为压缩后的 token 数
@@ -449,36 +124,43 @@ public:
     ///   中断恢复都不会刷新它 —— 不修改会让同一轮内的后续尝试继续按压缩前的旧值判断,
     ///   反复触发压缩
     /// - 读取: `SummarizationMiddlewareHandle::onModelcallRunFunc`
-    inline static const std::string graphDataKey_LLMTokenUsage{"xx_ModelCallWrap_LLMTokenUsage"};
+    inline static constexpr MiddlewareGraphDataKey<size_t> graphDataKey_LLMTokenUsage{
+        "xx_ModelCallWrap_LLMTokenUsage"
+    };
     /// LLM 压缩 (summarization) 连续失败计数
     /// - 每次 agent 轮执行清理; 同一轮内重试/多轮 modelcall 累积,
     ///   达到上限 (或超限严重) 时触发硬截断回退
-    inline static const std::string graphDataKey_summarizationFailCount{"xx_summarizationFailCount"
+    inline static constexpr MiddlewareGraphDataKey<size_t> graphDataKey_summarizationFailCount{
+        "xx_summarizationFailCount"
     };
     /// 上次成功压缩后的消息数量
     /// - 用于自动压缩冷却: 若上次压缩后消息条数增长不足且当前仍超过上限, 避免反复派生
     /// subagent 做无效压缩
-    inline static const std::string graphDataKey_summarizationLastMsgCount{
+    inline static constexpr MiddlewareGraphDataKey<size_t> graphDataKey_summarizationLastMsgCount{
         "xx_summarizationLastMsgCount"
     };
     /// 本次压缩挂起中的提示消息 id ("Summarizing LLM Context..." 的 viewMessage id)
     /// - 自动压缩经 NodeInterrupt 派生压缩子代理, resume 后压缩中间件从头重新执行,
     ///   需据该 id 复用首次创建的提示消息 (更新而非再追加), 避免每次压缩遗留重复提示
     /// - 压缩完成 (摘要结果写回提示消息) 时清除
-    inline static const std::string graphDataKey_summarizationTipMsgId{"xx_summarizationTipMsgId"};
-    inline static const std::string graphDataKey_interruptArgs{"xx_interruptArgs"};
-    inline static const std::string graphDataKey_interruptResult{"xx_interruptResult"};
-    /// 中断发生的节点名 (供程序重启恢复中断时复用)
-    inline static const std::string graphDataKey_interruptNode{"xx_interruptNode"};
-    /// 中断携带的值 (供程序重启恢复中断时复用)
-    inline static const std::string graphDataKey_interruptValue{"xx_interruptValue"};
-    inline static const std::string graphDataKey_interruptToolcallCache{"xx_interruptToolcallCache"
+    inline static constexpr MiddlewareGraphDataKey<std::string> graphDataKey_summarizationTipMsgId{
+        "xx_summarizationTipMsgId"
     };
-
-    /// <sessionId, itemData>
-    /// [会话独立] 每次执行的临时数据，在 [AgentStartCall] 时刷新，在
-    /// [AgentEndCall] 时清理
-    std::map<std::string, std::map<std::string, std::any, std::less<>>, std::less<>> graphData{};
+    inline static constexpr MiddlewareGraphDataKey<std::vector<InterruptHandleArg>>
+        graphDataKey_interruptArgs{"xx_interruptArgs"};
+    inline static constexpr MiddlewareGraphDataKey<utilxx_base::Json> graphDataKey_interruptResult{
+        "xx_interruptResult"
+    };
+    /// 中断发生的节点名 (供程序重启恢复中断时复用)
+    inline static constexpr MiddlewareGraphDataKey<std::string> graphDataKey_interruptNode{
+        "xx_interruptNode"
+    };
+    /// 中断携带的值 (供程序重启恢复中断时复用)
+    inline static constexpr MiddlewareGraphDataKey<utilxx_base::Json> graphDataKey_interruptValue{
+        "xx_interruptValue"
+    };
+    inline static constexpr MiddlewareGraphDataKey<utilxx_base::Json>
+        graphDataKey_interruptToolcallCache{"xx_interruptToolcallCache"};
 
     /// 用基类声明类型，以便支持插入不同子类
     /// - 中间的指针是必要的，直接写 std::vector<BaseMiddlewareHandleInterface>
@@ -596,8 +278,6 @@ public:
         }
     }
 
-    void removeGraphDataItem(std::string_view sessionId, std::string_view key);
-
     /// 清理指定 thread 的全部中间件状态 (graphData 与各 handle states)
     /// - 供一次性会话 (subagent、headless run) 结束后的资源回收, 防止按 thread 累积泄漏
     ///   (Session 由 SessionStore::remove 另行移除)
@@ -605,13 +285,16 @@ public:
     /// - 须由 agent io 线程调用 (与状态读写同一线程)
     void cleanupSession(std::string_view sessionId);
 
+    /// ---- 图状态临时数据 (graphData) 的类型化访问 ----
+    /// [会话独立], 在 [AgentStartCall] 时刷新; 键用 [MiddlewareGraphDataKey]
+
     template<typename T>
-    T& getGraphDataItemValue(std::string_view sessionId, std::string_view key) {
+    T& getGraphDataItemValue(std::string_view sessionId, const MiddlewareGraphDataKey<T>& key) {
         auto& itemGraphData = utilxx_base::getOrCreateHeterogeneous(graphData, sessionId);
-        auto  it            = itemGraphData.find(key);
+        auto  it            = itemGraphData.find(key.name);
         if (it == itemGraphData.end()) {
             auto [insertIt, _]
-                = utilxx_base::insertHeterogeneous(itemGraphData, std::string{key}, T{});
+                = utilxx_base::insertHeterogeneous(itemGraphData, std::string{key.name}, T{});
             it = insertIt;
         } else {
             ensureAnyType<T>(it->second);
@@ -620,28 +303,47 @@ public:
     }
 
     template<typename T>
-    void setGraphDataItemValue(std::string_view sessionId, std::string_view key, T value) {
+    void setGraphDataItemValue(
+        std::string_view                 sessionId,
+        const MiddlewareGraphDataKey<T>& key,
+        T                                value
+    ) {
         auto& itemGraphData = utilxx_base::getOrCreateHeterogeneous(graphData, sessionId);
-        utilxx_base::insertOrAssignHeterogeneous(itemGraphData, key, std::move(value));
+        utilxx_base::insertOrAssignHeterogeneous(itemGraphData, std::string{key.name}, std::move(value));
     }
 
     template<typename T>
     void modifyGraphDataItemValue(
-        std::string_view          sessionId,
-        std::string_view          key,
-        std::function<void(T&)>&& modify
+        std::string_view                 sessionId,
+        const MiddlewareGraphDataKey<T>& key,
+        std::function<void(T&)>&&        modify
     ) {
         auto& itemGraphData = utilxx_base::getOrCreateHeterogeneous(graphData, sessionId);
-        auto  it            = itemGraphData.find(key);
+        auto  it            = itemGraphData.find(key.name);
         if (it == itemGraphData.end()) {
             auto value = T{};
             modify(value);
-            utilxx_base::insertHeterogeneous(itemGraphData, std::string{key}, std::move(value));
+            utilxx_base::insertHeterogeneous(itemGraphData, std::string{key.name}, std::move(value));
         } else {
             ensureAnyType<T>(it->second);
             modify(std::any_cast<T&>((it->second)));
         }
     }
+
+    template<typename T>
+    void removeGraphDataItem(std::string_view sessionId, const MiddlewareGraphDataKey<T>& key) {
+        removeGraphDataItemByName(sessionId, key.name);
+    }
+
+    /// 该会话是否有 graphData 条目 (会话级资源检查 / 恢复判定)
+    bool hasSessionGraphData(std::string_view sessionId) const;
+
+    /// 清掉该会话的全部 graphData 条目 (AgentStartCall 每轮开始调; 不清 handle states)
+    /// - 会话条目本身保留 (即使清空): 之后的 [hasSessionGraphData] 仍为真
+    void clearSessionGraphData(std::string_view sessionId);
+
+    /// 当前保留 graphData 的会话数 (内存统计)
+    size_t graphDataSessionCount() const;
 
     /// 一般用于捕获到 NodeInterrupt 后重新抛出，而不能作为首次抛出使用
     /// - 上下文无需在此保存: LLM 上下文由会话持有 (唯一权威), 不随图状态回滚,
@@ -663,6 +365,15 @@ public:
 
     void setGraphDataFromState(utilxx_base::Json j, std::string_view sessionId);
 
+private:
+
+    /// 按名字删一条 graphData (不关心值类型; 类型化入口见 [removeGraphDataItem])
+    void removeGraphDataItemByName(std::string_view sessionId, std::string_view key);
+
+    /// <sessionId, itemData> [会话独立] 每次执行的临时数据
+    /// - 只能用上面的类型化访问器读写 (键是 [MiddlewareGraphDataKey])
+    /// - 图状态恢复 (setGraphDataFromState) 先把每条写成 Json, 读取时按键的 T 转换
+    std::map<std::string, std::map<std::string, std::any, std::less<>>, std::less<>> graphData{};
 };
 
 } // namespace middleware

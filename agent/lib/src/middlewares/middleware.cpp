@@ -1,4 +1,6 @@
 #include "agentxx/middlewares/middleware.h"
+#include "agentxx/middlewares/middleware_chain.h"
+#include "agentxx/agent/context.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/tools/tool.h"
 #include "agentxx/util/neograph_json_bridge.h"
@@ -259,7 +261,10 @@ utilxx_base::Json MiddlewareContext::anyToJson(const std::any& val) {
     return nullptr;
 }
 
-void MiddlewareContext::removeGraphDataItem(std::string_view sessionId, std::string_view key) {
+void MiddlewareContext::removeGraphDataItemByName(
+    std::string_view sessionId,
+    std::string_view key
+) {
     auto it = graphData.find(sessionId);
     if (graphData.end() != it) {
         auto resultIt = it->second.find(key);
@@ -267,6 +272,29 @@ void MiddlewareContext::removeGraphDataItem(std::string_view sessionId, std::str
             it->second.erase(resultIt);
         }
     }
+}
+
+bool MiddlewareContext::hasSessionGraphData(std::string_view sessionId) const {
+    return graphData.find(sessionId) != graphData.end();
+}
+
+void MiddlewareContext::clearSessionGraphData(std::string_view sessionId) {
+    // 与会话里其他索引一致: 异质查找取已有条目, 没有则建一条空表
+    // (clear 后条目仍在: [hasSessionGraphData] 仍为真, 与旧 graphData[id].clear() 一致)
+    utilxx_base::getOrCreateHeterogeneous(graphData, sessionId).clear();
+}
+
+size_t MiddlewareContext::graphDataSessionCount() const {
+    return graphData.size();
+}
+
+std::vector<std::shared_ptr<BaseMiddlewareHandleInterface>>
+    snapshotMiddlewareHandles(const std::weak_ptr<agentxx::agent::AgentContext>& agentContext) {
+    auto ctx = agentContext.lock();
+    if (!ctx || !ctx->middlewareHandleContext) {
+        return {};
+    }
+    return ctx->middlewareHandleContext->handles;
 }
 
 void MiddlewareContext::cleanupSession(std::string_view sessionId) {

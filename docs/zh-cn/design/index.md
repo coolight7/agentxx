@@ -2293,6 +2293,8 @@ agent/
 │   │   │   ├── diagnostics.h     # 诊断包导出 (AgentHost/Context/SessionStore 汇总)
 │   │   │   ├── share_store_offload.h # 单条文本过长时经 share store 卸载
 │   │   │   │                     #   (队列输入分页与 toolcall 输出压缩共用同一套判定/提示)
+│   │   │   ├── tool_access.h     # 动态工具表的两个入口 (节点用: appendDynamicToolDefinitions / findDynamicTool)
+│   │   │   │                     #   节点不直接包含插件工具注册表的头
 │   │   │   ├── stream/             # 流式事件投影
 │   │   │   │   └── event_bridge.h  # EventBridge (GraphEvent -> WireDelta / 展示历史 / 总线事件)
 │   │   │   └── io/               # 远程通信
@@ -2370,7 +2372,10 @@ agent/
 │   │   │   ├── plugin_graph_node.h # PluginGraphNode (插件自定义图节点, 统一 Operation 完成协议)
 │   │   │   └── tool_registry.h   # 动态插件工具查表 (shared_ptr 保活, 静态工具名冲突检测)
 │   │   ├── middlewares/          # 中间件
-│   │   │   ├── middleware.h      # BaseMiddlewareHandle / MiddlewareContext / State 基类
+│   │   │   ├── middleware.h      # MiddlewareContext (中间件上下文 + 图状态临时数据) / State 基类
+│   │   │   │                     #   图状态临时数据键为 MiddlewareGraphDataKey<T>: 键名即存储名, 值类型由键推导
+│   │   │   ├── middleware_handle.h # BaseMiddlewareHandleInterface / BaseMiddlewareHandle / MiddlewareWrapHandle / MiddlewareHooks
+│   │   │   ├── middleware_chain.h # snapshotMiddlewareHandles (节点取 handle 快照的入口, 不带出上下文完整头)
 │   │   │   ├── permission.h      # PermissionMiddleware (工具权限 HIL)
 │   │   │   ├── skill.h           # SkillMiddleware (技能发现与加载)
 │   │   │   ├── memory_file.h     # MemoryFileMiddleware (上下文文件注入)

@@ -1730,7 +1730,7 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
     selectModel(sessionId, modelName);
 
     bool resumeInterrupt = false;
-    if (false == agentContext->middlewareHandleContext->graphData.contains(sessionId)) {
+    if (false == agentContext->middlewareHandleContext->hasSessionGraphData(sessionId)) {
         auto data = agentxx::util::fromNeographJson(
             engine->get_state(std::string{sessionId}).value_or(neograph::json{})
         );

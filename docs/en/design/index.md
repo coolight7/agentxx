@@ -1555,6 +1555,8 @@ agent/
 │   │   │   ├── training.h        # EvolutionTrainingAgent evolutionary training (mutate/evaluate/optimize/convergence checks)
 │   │   │   ├── diagnostics.h     # Diagnostics export (AgentHost/Context/SessionStore summary)
 │   │   │   ├── share_store_offload.h # Offload of over-long single texts to share_store
+│   │   │   ├── tool_access.h     # The two dynamic tool table entry points for nodes
+│   │   │   │                     #   (appendDynamicToolDefinitions / findDynamicTool); nodes do not include the plugin tool registry
 │   │   │   ├── stream/             # Streaming event projection
 │   │   │   │   └── event_bridge.h  # EventBridge (GraphEvent -> WireDelta / view history / bus events)
 │   │   │   └── io/               # Remote Communication
@@ -1611,7 +1613,10 @@ agent/
 │   │   │   │   └── builtin_tool_renderers.h # Built-in tool renderers (client-side display)
 │   │   │   └── tool_registry.h   # Dynamic plugin tool lookup table (shared_ptr keepalive, static tool name conflict detection)
 │   │   ├── middlewares/          # Middlewares
-│   │   │   ├── middleware.h      # BaseMiddlewareHandle / MiddlewareContext / State base classes
+│   │   │   ├── middleware.h      # MiddlewareContext (middleware context + graph state scratch data) / State base class
+│   │   │   │                     #   scratch data keys are MiddlewareGraphDataKey<T>: the key name is the storage name, the value type comes from the key
+│   │   │   ├── middleware_handle.h # BaseMiddlewareHandleInterface / BaseMiddlewareHandle / MiddlewareWrapHandle / MiddlewareHooks
+│   │   │   ├── middleware_chain.h # snapshotMiddlewareHandles (how nodes take the handle snapshot without the full context header)
 │   │   │   ├── permission.h      # PermissionMiddleware (tool invocation permission HITL)
 │   │   │   ├── skill.h           # SkillMiddleware (skill discovery and execution)
 │   │   │   ├── memory_file.h     # MemoryFileMiddleware (context memory files injection)

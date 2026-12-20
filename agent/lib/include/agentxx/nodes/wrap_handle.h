@@ -1,20 +1,16 @@
 #pragma once
 
-#include "agentxx/middlewares/middleware.h"
+#include "agentxx/middlewares/middleware_chain.h"
 #include "agentxx/util/exception.h"
-#include "agentxx/util/neograph_json_bridge.h"
 #include "asio/io_context.hpp"
 #include "fmt/format.h"
-#include "utilxx_base/string_util.h"
-#include <cstdlib>
+#include "utilxx_base/log.h"
+#include <exception>
 #include <functional>
-#include <neograph/llm/rate_limited_provider.h>
-#include <neograph/llm/schema_provider.h>
+#include <memory>
 #include <neograph/neograph.h>
-#include <sstream>
 #include <string>
 #include <string_view>
-#include <variant>
 #include <vector>
 
 namespace asio = ::boost::asio;
@@ -164,12 +160,11 @@ public:
         bool                        errorRethrow = false;
         neograph::graph::NodeOutput out;
 
-        auto agentCtxPtr = agentContext.lock();
         // 拷一份 handle 列表作为本轮快照: `co_await onHandleStart` 期间插件可能被禁用/
         // 卸载而把中间件从列表里摸掉, 按实时列表缓存长度再取下标会越界。
         // 快照同时保证 start/baseRun/end 三段配对一致: 被摸掉的中间件已持有
         // shared_ptr, 它仍会正常走完 end。
-        auto       handles = agentCtxPtr->middlewareHandleContext->handles;
+        auto       handles = agentxx::middleware::snapshotMiddlewareHandles(agentContext);
         const auto len     = handles.size();
         // 已实际执行 onHandleStart 的下标记录: end 阶段按此回放, 不依赖
         // 当前 disabled 位 —— 运行中插件禁用 (置 disabled) 不会破坏 start/end
