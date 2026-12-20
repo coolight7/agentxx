@@ -934,3 +934,4 @@ kit 头审查结论（未拆，仅记录）：
   boundaries 24、ui_items 117、ui_snapshot 22、tui_form 83、tui_input 125、tui_widget 217、
   tui_tool_header 179、tui_context_overlay 98、tui_sidebar 45、tui_theme 22、tui_ui_items 334、
   tui_interrupt 303、jsonl_runner 18，合计 passed=1587 failed=0。
+- 本批（S12-4 ~ S12-7）之后全量 `agentxx_test --log-level warn`：**Total: passed=45590 failed=0**。
