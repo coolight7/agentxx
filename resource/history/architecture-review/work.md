@@ -29,8 +29,9 @@
   - [x] S9 插件模块整理
   - [x] S10 配置与数据模型拆分
   - [x] S11 中间件状态与节点
-  - [x] S12 客户端（已做：按职责拆源文件、插件界面适配状态独立；未做：overlays / ui_components /
-        config_loader 拆分与客户端 include 清理）
+  - [x] S12 客户端（已做：按职责拆源文件、插件界面适配状态独立、overlays 按弹窗类别拆文件、
+        配置底层 yaml/.env 辅助分文件；未做：ui_components 拆分、parseYamlConfigNode 按段拆、
+        客户端 include 清理）
   - [x] S13 lib 子模块依赖方向检查
 
 ## 阅读与整理记录
@@ -94,9 +95,9 @@
 ## 遗留事项
 
 - 按 plan.md 分批实施重构（S1–S13）：S1–S13 都已实施或部分实施（见下方实施记录与进度表）；
-  S12 剩下的几项见 “S12 客户端” 一节的“未做”：`overlays.cpp` / `ui_components.cpp` 按功能拆分、
-  `config_loader.cpp` 按 yaml 段拆分、客户端只 include 库的公开类型头，以及把插件 UI 适配的成员函数
-  搬进独立类（当前只把状态独立成 `TuiPluginUiState`）。
+  S12 剩下的几项见 “S12 客户端” 一节的“未做”：`ui_components.cpp` 按功能拆分、
+  `parseYamlConfigNode` 按 yaml 段拆成函数、客户端只 include 库的公开类型头，以及把插件 UI 适配的
+  成员函数搬进独立类（当前只把状态独立成 `TuiPluginUiState`）。
 - 全量 `agentxx_test --log-level warn` 结果记在 S12 一节的验证里。
 - 报告未逐行通读巨型实现文件（TUI 渲染、各插件实现、`openai_provider.cpp` 等），后续改到这些区域时
   在对应步骤里阅读，必要时补进 analysis.md。
@@ -805,3 +806,29 @@ kit 头审查结论（未拆，仅记录）：
   tui_settings tui_scroll tui_form tui_input tui_tool_header ui_items ui_snapshot`：
   boundaries 24、ui_items 117、tui_settings 579、tui_input 125、tui_scroll 1061、tui_form 83、
   tui_tool_header 179、tui_widget 217、ui_snapshot 22，合计 passed=2407 failed=0。
+
+#### S12-4 config_loader 的 .env / yaml 底层辅助分文件
+
+`agent/client/src/config_loader.cpp` 里 `static` 的底层辅助搬到新文件 `config_loader_yaml.cpp`，
+声明放内部头 `config_loader_yaml.h`，都在 `agentxx::client::cfg_detail` 命名空间里
+（`config_loader.cpp` 用 `using namespace` 引入，调用点未改）：
+
+- 移走的函数：`openFileForRead`、`loadYamlFile`、`parseEnvLine`、`resolveBuiltinEnvVar`、
+  `parseFullNumber`（模板函数，`inline` 定义放在头里）、`yamlToJsonResolveEnv`、`yamlToJson`、
+  `isNodePresent`、`mapChild`、`nodeScalarText`、`nodeFingerprint`；
+- 同一组里 `kSectionItemsKey` / `kSectionOverwriteKey` / `kSectionModeKey` / `kSectionRemoveKey` /
+  `kSectionUseKey` 一起移进 `cfg_detail`（之前只有本文件用）；
+- 公开接口（`loadDotEnv` / `loadOverrideEnv` / `setBuiltinEnvVar` / `resolveEnvVars`）、
+  `parseYamlConfigNode`、列表段合并、分层加载与模型辅助函数留在 `config_loader.cpp`。
+
+与 plan 的差异：plan 写“`config_loader.cpp` 按 yaml 段拆分”。这一步只把 .env 与 yaml 的底层
+辅助（读文件、内置变量、YAML 转 JSON、只读节点访问）分出去；`parseYamlConfigNode`（约 870 行、
+按 `model` / `mcp` / `skill` / `server` / `event` / `session` / `async_work` / `permission` /
+`plugin` 等段顺序解析）仍是 `config_loader.cpp` 里的一个函数，下一条（S12-5）再按段拆成函数。
+
+验证：
+
+- `cmake --build <nested_client>` 与 `cmake --build <nested_test>` 通过（无警告、无链接错误）；
+- `agentxx_test --log-level warn config_loader config_validation config_keys boundaries`：
+  config_loader 456、config_validation 54、config_keys 211、boundaries 24，合计 passed=745 failed=0。
+- 文档：`docs/{zh-cn,en}/design/index.md` 的客户端源文件树补 `config_loader_yaml.h/.cpp` 一行。

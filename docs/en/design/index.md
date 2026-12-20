@@ -1704,7 +1704,8 @@ agent/
 │   │   └── util/                 # Client utilities (util.h helpers / clipboard.h clipboard / open_url.h open-in-browser)
 │   └── src/                      # Source files
 │       ├── main.cpp
-│       ├── config_loader.cpp
+│       ├── config_loader.cpp      # Layered config loading / yaml section merge / yaml root to YamlAppConfig
+│       ├── config_loader_yaml.h, config_loader_yaml.cpp # .env and yaml low-level helpers (file read, built-in ${VAR}, YAML to JSON, read-only node access)
 │       ├── mode_runners.cpp
 │       ├── io/
 │       │   ├── stdio/agent_stdio.cpp, stdin_reader.cpp

@@ -2477,7 +2477,8 @@ agent/
 │   │   └── util/                 # 客户端工具 (util.h 通用小工具 / clipboard.h 剪贴板 / open_url.h 打开浏览器)
 │   └── src/                      # 实现文件
 │       ├── main.cpp
-│       ├── config_loader.cpp
+│       ├── config_loader.cpp      # 分层配置加载 / yaml 段合并 / yaml 根节点转 YamlAppConfig
+│       ├── config_loader_yaml.h, config_loader_yaml.cpp # .env 与 yaml 底层辅助 (文件读取, 内置 ${VAR}, YAML 转 JSON, 只读节点访问)
 │       ├── mode_runners.cpp
 │       ├── update_check.cpp     # 更新检查实现
 │       ├── io/
