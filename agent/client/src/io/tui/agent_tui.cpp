@@ -69,6 +69,18 @@ TUIClientAgentIO::TUIClientAgentIO(
     ex_(ex),
     inputChannel_(std::make_shared<LineChannel>(ex, 64)),
     logSink_(std::make_shared<TUILogSink>()) {
+    // 插件界面适配: 它需要的能力以 lambda 传入 (适配器不认识 TUIClientAgentIO)
+    pluginUiAdapter_ = std::make_shared<TuiPluginUiAdapter>(
+        TuiPluginUiHost{
+            [this] { return pluginManager_; },
+            [this] { return sidebar_; },
+            [this]() -> const TUITheme& { return theme_; },
+            [this] { postRedraw(); },
+            [this] { return ex_; },
+            [this] { return running(); },
+        },
+        pluginUi_
+    );
     clientDeviceId_ = utilxx::getDeviceId();
     // 注意: TUI 是纯 client 端点, 不持有 AgentContext/Session (属于 server-io
     // 线程); 模型名/上下文统计等所有 agent 侧信息均经 Wire 消息 (WireModelInfo /
@@ -78,6 +90,19 @@ TUIClientAgentIO::TUIClientAgentIO(
 
 TUIClientAgentIO::~TUIClientAgentIO() {
     stop();
+}
+
+void TUIClientAgentIO::refreshRenderContext() {
+    ctx_.state      = &sharedState_;
+    ctx_.frameState = sharedState_.readSnapshot();
+    if (ctx_.frameState) {
+        // client 插件 UI 注册表快照 (命令/快捷键/动作绑定/工具消息装饰; 渲染期无锁读)
+        ctx_.frameState->pluginRegistry
+            = pluginManager_ ? pluginManager_->uiRegistrySnapshot() : nullptr;
+        // 声明式界面快照 (状态栏 / 面板 / Info 段落的内容)
+        ctx_.frameState->uiContent
+            = pluginManager_ ? pluginManager_->uiContentSnapshot() : nullptr;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -367,7 +392,7 @@ void TUIClientAgentIO::start() {
             ctx_.refreshFrameSize();
             // 插件展示区域可见性上报 (面板/Info 段落: 供 is_visible 与"不可见时
             // 暂停的定时器"门控; 管理器按值变化去重, 无变化时零开销)
-            reportSidebarRegionVisibility();
+            pluginUiAdapter_->reportSidebarRegionVisibility();
             // 命中表: 每帧重建 (渲染期登记, 仅存本帧真正渲染出来的可点项;
             // 缩放/滚动/伸缩/隐藏导致坐标与可见性每帧变动)
             shellHits_.beginFrame();
@@ -478,7 +503,7 @@ void TUIClientAgentIO::start() {
                         return true;
                     }
                     // 插件注册的本地渲染器与通用动作派发, 见 [ClientPluginManager]
-                    if (handleSidebarRegionClick(mouse)) {
+                    if (pluginUiAdapter_->handleSidebarRegionClick(mouse)) {
                         return true;
                     }
                     // 其余主界面按钮由各组件自身在组件树中处理
@@ -503,7 +528,8 @@ void TUIClientAgentIO::start() {
             }
             // 侧边栏表单焦点 (面板/Info 段落内的控件): 有焦点时输入先进入表单,
             // 避免字符被输入栏抢走; 未处理再走全局快捷键与输入栏
-            if (pluginUi_.formFocusedOwner.size() > 0 && handleSidebarFormKey(event)) {
+            if (pluginUi_.formFocusedOwner.size() > 0
+                && pluginUiAdapter_->handleSidebarFormKey(event)) {
                 return true;
             }
             if (event == Event::F2) {
@@ -618,7 +644,7 @@ void TUIClientAgentIO::start() {
     // - 结果经 applyUpdateCheckResult 记录到共享状态并在 Info 侧边栏底部提示
     startUpdateCheck();
     // 加载动画的逐帧重绘
-    startUiAnimationTicker();
+    pluginUiAdapter_->startUiAnimationTicker();
 }
 
 TUIClientAgentIO::FrameStats TUIClientAgentIO::frameStats() const {

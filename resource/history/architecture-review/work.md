@@ -29,9 +29,9 @@
   - [x] S9 插件模块整理
   - [x] S10 配置与数据模型拆分
   - [x] S11 中间件状态与节点
-  - [x] S12 客户端（已做：按职责拆源文件、插件界面适配状态独立、overlays 按弹窗类别拆文件、
-        config_loader 底层辅助与各 yaml 段解析分文件、ui_components 按功能拆文件、
-        客户端改 include 窄类型头；未做：插件 UI 适配的成员函数搬进独立类）
+  - [x] S12 客户端（按职责拆源文件、插件界面适配独立成 TuiPluginUiAdapter、overlays 按弹窗类别
+        拆文件、config_loader 底层辅助与各 yaml 段解析分文件、ui_components 按功能拆文件、
+        客户端改 include 窄类型头）
   - [x] S13 lib 子模块依赖方向检查
 
 ## 阅读与整理记录
@@ -94,9 +94,9 @@
 
 ## 遗留事项
 
-- 按 plan.md 分批实施重构（S1–S13）：S1–S13 都已实施或部分实施（见下方实施记录与进度表）；
-  S12 剩下的几项见 “S12 客户端” 一节的“未做”：把插件 UI 适配的成员函数搬进独立类
-  （当前只把状态独立成 `TuiPluginUiState`）。
+- 按 plan.md 分批实施重构（S1–S13）：S1–S13 都已按 plan 实施完（见下方实施记录与进度表）；
+  与 plan 有出入的地方（如插件界面适配是否拆成独立类、`config_loader` 的分文件粒度）记在
+  各步骤末尾的“与 plan 的差异”。
 - 全量 `agentxx_test --log-level warn` 结果记在 S12 一节的验证里。
 - 报告未逐行通读巨型实现文件（TUI 渲染、各插件实现、`openai_provider.cpp` 等），后续改到这些区域时
   在对应步骤里阅读，必要时补进 analysis.md。
@@ -935,3 +935,43 @@ kit 头审查结论（未拆，仅记录）：
   tui_tool_header 179、tui_context_overlay 98、tui_sidebar 45、tui_theme 22、tui_ui_items 334、
   tui_interrupt 303、jsonl_runner 18，合计 passed=1587 failed=0。
 - 本批（S12-4 ~ S12-7）之后全量 `agentxx_test --log-level warn`：**Total: passed=45590 failed=0**。
+
+#### S12-8 插件界面适配独立成 TuiPluginUiAdapter
+
+`agent_tui_plugin_ui.cpp` 里挂在 `TUIClientAgentIO` 上的 15 个插件界面适配成员函数搬进独立类
+`TuiPluginUiAdapter`（状态 `TuiPluginUiState` 仍由 `TUIClientAgentIO` 持有，构造时按引用传入）：
+
+| 内容 | 位置 |
+|---|---|
+| `TuiPluginUiAdapter` 声明 + `TuiPluginUiHost`（6 个函数对象：管理器 / 侧边栏 / 主题 / 重绘 / 执行器 / 运行标志） | `agent/client/include/agentxx-client/io/tui/tui_plugin_ui_adapter.h` |
+| 实现（15 个函数从 `agent_tui_plugin_ui.cpp` 移过来，函数体只把 `pluginManager_` / `sidebar_` / `theme_` / `postRedraw()` / `pluginUi_` 换成 `host_.xxx()` 与 `state_`） | `agent/client/src/io/tui/tui_plugin_ui_adapter.cpp`（原 `agent_tui_plugin_ui.cpp` 删除） |
+| `refreshRenderContext`（帧快照 + 插件注册表快照，属于帧循环） | 移到 `agent_tui.cpp` |
+| `TUIClientAgentIO::pluginUi_` + `pluginUiAdapter_`（`std::shared_ptr<TuiPluginUiAdapter>`） | `agent_tui.h`；构造函数里用 lambda 填好 `TuiPluginUiHost` |
+
+- 移走的函数：`reportSidebarRegionVisibility` / `syncPluginPanelSlotMount` / `reportOverlayVisible` /
+  `addPluginPanelTab` / `removePluginPanelTab` / `pluginContentRender` / `renderPluginPanel` /
+  `collapseExpanded` / `formFor` / `submitSidebarForm` / `cancelSidebarForm` /
+  `handleSidebarFormKey` / `handleSidebarRegionClick` / `startUiAnimationTicker` / `hasUiAnimation`；
+- `TUIClientAgentIO` 上只留 `addPluginPanelTab` / `removePluginPanelTab` / `renderPluginPanel` 三个
+  转给适配器的内联方法（协议适配器 `tui_plugin_adapter.h` 与测试直接调用它们）；
+- 其它调用点改走 `pluginUiAdapter_->xxx()`（`agent_tui.cpp` 的帧循环与事件、`tui_sidebar_content.cpp`
+  的 Info 段落渲染、`agent_tui_ui_actions.cpp` 的 overlay 可见性上报）；
+- `agent_tui_ui_actions.cpp` 的 `openOverlay` / `updateOverlay` / `closeOverlay` 仍是界面动作，
+  继续读写 `pluginUi_.overlayComponent` / `overlayOwnerPlugin` / `overlayRev`；
+- 侧边栏内置 tab 常量提到 `components/sidebar.h`（`kSidebarInfoTabId` / `kSidebarLogsTabId`），
+  `TUIClientAgentIO::kInfoTabId` / `kLogTabId` 改成它的 `std::string_view` 别名（适配器不再包含
+  `agent_tui.h`）；
+- 文档与注释：`docs/{zh-cn,en}/design/index.md` 的 include / src 目录树换掉 `agent_tui_plugin_ui.cpp`
+  并补 `tui_plugin_ui_adapter.h/.cpp`；`agent_tui_endpoint.cpp` / `agent_tui_ui_actions.cpp` /
+  `agent_tui_internal.h` / `tui_plugin_ui_state.h` / `tui_sidebar_content.cpp` 里提到旧文件名的注释同步改。
+
+验证：
+
+- `cmake --build <nested_client>` 与 `<nested_test>` 通过；
+- `agentxx_test --log-level warn boundaries tui_form tui_widget tui_input tui_interrupt tui_sidebar
+  tui_context_overlay ui_items ui_snapshot tui_tool_header tui_theme tui_ui_items jsonl_runner`：
+  boundaries 24、ui_items 117、ui_snapshot 22、tui_form 83、tui_input 125、tui_widget 217、
+  tui_tool_header 179、tui_context_overlay 98、tui_sidebar 45、tui_theme 22、tui_ui_items 334、
+  tui_interrupt 303、jsonl_runner 18，合计 passed=1587 failed=0；
+- `agentxx_test --log-level warn tui_settings tui_scroll client_plugins config_loader`：
+  tui_settings 579、tui_scroll 1061、client_plugins 1405、config_loader 456，合计 passed=3501 failed=0。

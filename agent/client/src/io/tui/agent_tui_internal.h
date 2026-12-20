@@ -14,8 +14,8 @@ namespace agentxx::client {
 /// TUI 客户端端点内部的小工具 (只给 agent_tui*.cpp 用)
 ///
 /// 原来是 agent_tui.cpp 里的匿名命名空间; 按职责把成员函数拆到多个源文件后
-/// (`agent_tui_endpoint.cpp` / `agent_tui_ui_actions.cpp` / `agent_tui_plugin_ui.cpp` /
-/// `agent_tui_update.cpp`), 这些工具要给几个文件共用, 因此提到内部头里
+/// (`agent_tui_endpoint.cpp` / `agent_tui_ui_actions.cpp` / `agent_tui_update.cpp` /
+/// `tui_plugin_ui_adapter.cpp`), 这些工具要给几个文件共用, 因此提到内部头里
 namespace tui_detail {
 
 /// 本地行 id: 客户端自造的行统一带 `local_` 前缀 (agent 的消息级 op 永不命中它们)

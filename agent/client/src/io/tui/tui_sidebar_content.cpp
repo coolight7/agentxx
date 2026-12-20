@@ -154,8 +154,8 @@ std::vector<ScrollItem> TUIClientAgentIO::renderInfoSidebar() {
     // - 段落在 Append 之后按注册顺序展示 (标题 + 内容块)
     // - 内容为空时跳过, 避免仅显示孤立标题
     // - 含可点内容的子项登记可命中区域 (owner=段落 id), 点击经
-    //   [handleSidebarRegionClick] 定位后派发 (滚动容器内不用 reflect 判定)
-    // - 渲染结果按段落缓存 ([pluginContentRender]): 段落内容与输入没变时复用上次
+    //   [TuiPluginUiAdapter::handleSidebarRegionClick] 定位后派发 (滚动容器内不用 reflect 判定)
+    // - 渲染结果按段落缓存 ([TuiPluginUiAdapter::pluginContentRender]): 段落内容与输入没变时复用上次
     //   的元素, 每帧不重新解析描述、不重建元素 (面板/Info 段落同一个入口)
     if (auto mgr = pluginManager_) {
         auto reg = mgr->uiRegistrySnapshot();
@@ -164,7 +164,7 @@ std::vector<ScrollItem> TUIClientAgentIO::renderInfoSidebar() {
             = mgr->uiContentSnapshot();
         if (reg && uiSnap) {
             for (const auto& content : uiSnap->contentsOn(agentxx::plugin::kClientUiSlotInfo)) {
-                const auto& render = pluginContentRender(*content, avail, reg.get());
+                const auto& render = pluginUiAdapter_->pluginContentRender(*content, avail, reg.get());
                 if (render.items.empty()) {
                     continue;
                 }

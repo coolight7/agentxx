@@ -2445,6 +2445,7 @@ agent/
 │   │   │   └── tui/
 │   │   │       ├── agent_tui.h   # TUIClientAgentIO (FTXUI 终端 UI, 接收/显示/排队/权限/日志)
 │   │   │       ├── tui_plugin_ui_state.h # TuiPluginUiState (插件界面适配的状态: 折叠态/内容缓存/表单/面板与 overlay)
+│   │   │       ├── tui_plugin_ui_adapter.h # TuiPluginUiAdapter (插件界面适配: 内容渲染/表单/侧边栏面板/overlay 可见性/动画重绘; 外部能力经 TuiPluginUiHost 传入)
 │   │   │       ├── tui_plugin_adapter.h # TUI 插件适配器 (UI 注册表/命令管线/client 事件转发)
 │   │   │       ├── scrollable.h  # Scrollable (一次性构建的可滚动容器, 侧边栏等短列表用)
 │   │   │       ├── lazy_scrollable.h # LazyScrollable (懒构建+LRU有界缓存+视口局部渲染)
@@ -2490,7 +2491,7 @@ agent/
 │       │       ├── agent_tui.cpp        # 线程与组件树生命周期 (构造/析构, start/stop, 帧统计)
 │       │       ├── agent_tui_endpoint.cpp # 客户端端点与请求应答 (协议收发, 请求登记与应答配对, 分页/输入/连接重试)
 │       │       ├── agent_tui_ui_actions.cpp # 界面状态与动作分发 (弹窗/菜单/侧边栏 tab/语言/toast/重绘)
-│       │       ├── agent_tui_plugin_ui.cpp # 插件 UI 适配 (内容渲染缓存, 表单状态与提交, 面板与可见性)
+│       │       ├── tui_plugin_ui_adapter.cpp # 插件界面适配 TuiPluginUiAdapter (内容渲染缓存, 表单状态与提交, 面板与可见性)
 │       │       ├── agent_tui_update.cpp  # 更新检查的界面部分 (结果展示与弹窗)
 │       │       ├── agent_tui_internal.h  # 上面几个文件共用的小工具 (本地行 id / 消息折叠 / 动画常量)
 │       │       ├── markdown_block.cpp, plugin_ui_items.cpp

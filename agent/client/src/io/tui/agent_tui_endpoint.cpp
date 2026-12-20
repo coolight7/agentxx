@@ -62,8 +62,9 @@ using namespace agentxx::client::tui_detail;
 // - 请求登记与应答配对: notePendingReply / takePendingReply / onReply
 // - 会话与历史请求: 分页拉取 / 改名 / 目录列举 / 输入发送与队列状态
 // - 连接状态与重试: setConnState / onServerReady / waitRetry / requestRetry
-// 界面状态与动作分发在 agent_tui_ui_actions.cpp, 插件 UI 在 agent_tui_plugin_ui.cpp,
-// 更新检查在 agent_tui_update.cpp, 线程与组件树生命周期在 agent_tui.cpp
+// 界面状态与动作分发在 agent_tui_ui_actions.cpp, 插件界面适配在
+// tui_plugin_ui_adapter.cpp, 更新检查在 agent_tui_update.cpp,
+// 线程与组件树生命周期在 agent_tui.cpp
 
 void TUIClientAgentIO::sendPluginUserInput(std::string text) {
     if (text.empty()) {

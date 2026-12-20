@@ -18,7 +18,7 @@ class CustomOverlay;
 ///
 /// 从 TUIClientAgentIO 里单独拿出来: 插件声明式内容 (面板 / Info 段落 / overlay) 的
 /// 渲染缓存、折叠展开态、表单控件状态都放这里, 和界面自己的状态 (弹窗、侧边栏 tab、
-/// 语言) 分开。读写它的成员函数在 agent_tui_plugin_ui.cpp。
+/// 语言) 分开。读写它的函数在 tui_plugin_ui_adapter.cpp ([TuiPluginUiAdapter])。
 struct TuiPluginUiState {
     /// 折叠分组展开状态表 (键 = 归属 id + ":" + 组件 id)
     ///
@@ -65,7 +65,7 @@ struct TuiPluginUiState {
     /// 当前拥有键盘焦点的表单归属 id (空 = 无焦点; 有焦点时字符键进入该表单)
     std::string formFocusedOwner;
 
-    /// 面板位置是否已挂上 (见 `TUIClientAgentIO::syncPluginPanelSlotMount`)
+    /// 面板位置是否已挂上 (见 `TuiPluginUiAdapter::syncPluginPanelSlotMount`)
     bool panelSlotMounted = false;
 
     /// 当前通用 overlay 的发起插件 (CUSTOM 内按钮与 close 的来源记录用;

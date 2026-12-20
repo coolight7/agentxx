@@ -1674,6 +1674,7 @@ agent/
 │   │   │   └── tui/
 │   │   │       ├── agent_tui.h   # TUIClientAgentIO (FTXUI terminal UI: reception/rendering/queues/permissions/logging)
 │   │   │       ├── tui_plugin_ui_state.h # TuiPluginUiState (plugin UI adaptation state: collapse states/content cache/forms/panels and overlay)
+│   │   │       ├── tui_plugin_ui_adapter.h # TuiPluginUiAdapter (plugin UI adaptation: content render/forms/sidebar panels/overlay visibility/animation ticker; host abilities via TuiPluginUiHost)
 │   │   │       ├── tui_plugin_adapter.h # TUI plugin adapter (UI registry / command pipeline / client event forwarding)
 │   │   │       ├── scrollable.h  # Scrollable (fully-constructed scrollable container for short lists such as sidebars)
 │   │   │       ├── lazy_scrollable.h # LazyScrollable (lazy construction + bounded LRU cache + viewport partial rendering)
@@ -1716,7 +1717,7 @@ agent/
 │       │       ├── agent_tui.cpp        # Threads and component tree lifecycle (ctor/dtor, start/stop, frame stats)
 │       │       ├── agent_tui_endpoint.cpp # Client endpoint and request/reply (protocol, reply pairing, paging/input/retry)
 │       │       ├── agent_tui_ui_actions.cpp # UI state and action dispatch (modals/menus/sidebar tabs/language/toast/redraw)
-│       │       ├── agent_tui_plugin_ui.cpp # Plugin UI adaptation (content render cache, form state and submit, panels)
+│       │       ├── tui_plugin_ui_adapter.cpp # Plugin UI adapter TuiPluginUiAdapter (content render cache, form state and submit, panels/visibility)
 │       │       ├── agent_tui_update.cpp  # Update check UI (result display and notice)
 │       │       ├── agent_tui_internal.h  # Small helpers shared by the files above (local row id / folding / animation tick)
 │       │       ├── tui_theme.cpp

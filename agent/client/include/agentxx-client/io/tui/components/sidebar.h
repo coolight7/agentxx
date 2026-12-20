@@ -12,6 +12,10 @@
 
 namespace agentxx::client {
 
+/// 内置常驻侧边栏 tab 的固定 id (Info / Logs; 对应侧边栏顶部的常驻标签)
+inline constexpr std::string_view kSidebarInfoTabId = "xx_info";
+inline constexpr std::string_view kSidebarLogsTabId = "xx_logs";
+
 /// 右侧边栏组件: 横向布局 = [当前高亮 tab 内容] | [tabs 竖向可滚动列表] + 左侧拖拽手柄
 ///
 /// - 左侧内容区: 当前激活 tab 的可滚动内容 + 底部 footer; 无激活 tab 时不渲染

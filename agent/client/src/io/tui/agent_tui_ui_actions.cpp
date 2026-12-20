@@ -56,8 +56,8 @@ using namespace ftxui;
 using namespace agentxx::client::tui_detail;
 
 // 界面状态与动作分发 (UI 线程): 弹窗/菜单的开关、侧边栏 tab、语言切换、
-// toast 与重绘投递; 协议与请求应答在 agent_tui_endpoint.cpp, 插件 UI 在
-// agent_tui_plugin_ui.cpp, 线程与组件树生命周期在 agent_tui.cpp
+// toast 与重绘投递; 协议与请求应答在 agent_tui_endpoint.cpp, 插件界面适配在
+// tui_plugin_ui_adapter.cpp, 线程与组件树生命周期在 agent_tui.cpp
 
 Element TUIClientAgentIO::applyToastOverlay(Element content) {
     // 无提示: 原样返回 (不产生任何额外元素, 不影响布局)
@@ -544,7 +544,7 @@ void TUIClientAgentIO::openOverlay(
             pluginUi_.overlayComponent.reset();
             // Esc/底栏关闭同样要撤销 overlay 区域的可见性 (插件定时器据此恢复暂停)
             pluginUi_.overlayOwnerPlugin.clear();
-            reportOverlayVisible(false);
+            pluginUiAdapter_->reportOverlayVisible(false);
             // 回传一次：管理器据此删掉登记，后续广播不再写这个已关闭的弹窗
             if (auto mgr = pluginManager_) {
                 mgr->notifyOverlayDismissed(owner);
@@ -564,7 +564,7 @@ void TUIClientAgentIO::openOverlay(
     pluginUi_.overlayRev = 1;
     modal_->pushModal(std::move(overlay));
     // overlay 已上屏: 关联区域视为可见 (插件可据 `is_visible` 决定是否刷新内容)
-    reportOverlayVisible(true);
+    pluginUiAdapter_->reportOverlayVisible(true);
     postRedraw();
 }
 
@@ -597,7 +597,7 @@ void TUIClientAgentIO::closeOverlay() {
     }
     pluginUi_.overlayComponent.reset();
     pluginUi_.overlayOwnerPlugin.clear();
-    reportOverlayVisible(false);
+    pluginUiAdapter_->reportOverlayVisible(false);
     postRedraw();
 }
 
