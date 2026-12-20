@@ -4,6 +4,7 @@
 #include "agentxx/agent/async_work.h"
 #include "agentxx/plugin/api/agent_plugin_kit.h"
 #include "agentxx/plugin/api/plugin_api.h"
+#include "agentxx/plugin/builtin_plugins.h"
 #include "agentxx/plugin/net_service.h"
 #include "agentxx/plugin/plugin_framework.h"
 #include "agentxx/plugin/plugin_interfaces.h"
@@ -49,10 +50,8 @@ class PluginMount;
 class PluginTool;
 struct GraphTypeSlot;
 
-/* ==================== 内置插件清单 (跨 TU 导出声明, 保持 C 链接) ==================== */
-/// - 由 agent/plugins/builtin_plugins.cpp.in 编译时收集内置插件列表, 并添加实现函数
-const PluginxxBuiltinInfo*     get_builtin_plugins(uint64_t* count);
-const PluginxxBuiltinManifest* get_builtin_manifests(uint64_t* count);
+/// 内置插件清单 (get_builtin_plugins / get_builtin_manifests) 见
+/// [builtin_plugins.h] (单独成头, 客户端只看清单时不用包含本文件)
 
 /// 一个已加载的插件实例 (进程一份)
 ///

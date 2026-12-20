@@ -2,7 +2,7 @@
 
 #include "agentxx-client/io/tui/model/history_window.h"
 #include "agentxx-client/io/tui/model/queue_mirror.h"
-#include "agentxx/agent/context.h"
+#include "agentxx/agent/conversation_types.h"
 #include "agentxx/agent/io/wire_messages.h"
 #include "agentxx/agent/io/view_replica.h"
 #include "agentxx/plugin/client/client_plugin_manager.h"

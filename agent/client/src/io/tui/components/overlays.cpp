@@ -6,8 +6,6 @@
 #include "agentxx-client/io/tui/surface.h"
 #include "agentxx-client/io/tui/text_layout.h"
 #include "agentxx/agent/config_static.h"
-#include "agentxx/plugin/api/plugin_api.h"
-#include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/util/exception.h"
 #include "ftxui/component/component.hpp"
 #include "ftxui/dom/elements.hpp"

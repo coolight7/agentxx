@@ -15,7 +15,6 @@
 #include "agentxx-client/io/tui/ui_components.h"
 #include "agentxx-client/update_check.h"
 #include "agentxx-client/util/console_state.h"
-#include "agentxx/agent/context.h"
 #include "agentxx/agent/io/agent_io.h"
 #include "agentxx/plugin/client/client_plugin_manager.h"
 #include "agentxx/version.h"

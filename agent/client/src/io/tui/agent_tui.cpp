@@ -19,8 +19,6 @@
 #include "agentxx/agent/io/model_wire.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/model_registry.h"
-#include "agentxx/middlewares/middleware.h"
-#include "agentxx/middlewares/permission.h"
 #include "agentxx/util/exception.h"
 #include "pluginxx/ui/value.h"
 #include "asio/as_tuple.hpp"
