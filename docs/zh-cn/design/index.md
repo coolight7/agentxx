@@ -496,8 +496,9 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   `host->endpoint()->serveTransport(transport)`（进程内连接走同一入口）
 - **连接属于进程 (`HostEndpoint`)**: 每个 `AgentHost` 一个 `HostEndpoint`（host io 线程，
   单线程无锁），连接不绑定会话；每个根在端点里有一个 `AgentEndpoint`（根挂载/卸载时创建/移除），
-  每个会话一个按需创建的 `SessionRuntime`（队列、轮次驱动、delta 重放缓冲、展示历史同步、
-  中断等待、输入记录、压缩应答、后台任务快照）。数据归属不变：权限中间件、会话表、会话总线、
+  每个会话一个按需创建的 `SessionRuntime`（轮次驱动、发布与关注状态；队列在 `SessionInbox`、
+  delta 重放在 `DeltaReplayBuffer`、同步载荷在 `sync_builder`、中断与压缩应答在
+  `InterruptBroker`、断线宽限在 `GraceTimer`、输入记录在 `InputLedger`，见 `agent/io/` 下的同名头）。数据归属不变：权限中间件、会话表、会话总线、
   事件中心仍留在 `AgentContext`
 - **寻址**: 会话地址是 `(agentId, sessionId)`，agent 级消息带 `agentId`，连接级消息不带地址。
   `agentId` 取自 `AgentHost::roots()` 的 `MountedRoot::agentId`（内置根固定 `root`，插件根用
@@ -2292,8 +2293,14 @@ agent/
 │   │   │   └── io/               # 远程通信
 │   │   │       ├── agent_server.h    # AgentServer (WS 服务, token 鉴权; serveTransport 交 host 端点)
 │   │   │       ├── host_endpoint.h   # HostEndpoint (连接表/关注集合/路由) + AgentEndpoint (每根) +
-│   │   │       │                     #   SessionRuntime (每会话: 队列/delta 缓冲/重放/grace/中断/压缩) +
+│   │   │       │                     #   SessionRuntime (每会话: 轮次驱动/发布/关注状态, 部件见下) +
 │   │   │       │                     #   SessionIOAdapter (交给 BaseAgent 的轮次 io 口)
+│   │   │       ├── session_inbox.h   # SessionInbox (消息队列/队列状态/collect 合并) + PendingInputQueue (待注入输入)
+│   │   │       ├── delta_replay_buffer.h # DeltaReplayBuffer (按 seq 追加的增量重放缓冲)
+│   │   │       ├── sync_builder.h    # sync_builder (完整 / 尾窗 / 增量补拉的同步载荷构建)
+│   │   │       ├── interrupt_broker.h # InterruptBroker (中断询问 pending/超时 + 压缩应答)
+│   │   │       ├── grace_timer.h     # GraceTimer (断线宽限定时器)
+│   │   │       ├── input_ledger.h    # InputLedger (输入记录持久化: session_input 表)
 │   │   │       ├── wire_protocol.h   # Wire Protocol 消息类型与序列化
 │   │   │       ├── agent_io.h        # AgentIOBase 端点基类 (client/server 操作约定)
 │   │   │       ├── client_event_sink.h # 客户端事件接收器 (向 client 插件系统转发端点事件)
@@ -2703,8 +2710,11 @@ HostEndpoint (每个 AgentHost 一个; host io 线程单线程无锁)
   ├── connections_ (transport → 角色 / 能力 / 关注集合 / 广播订阅 / host tool)
   ├── agents_ → AgentEndpoint (每根: sessions_ / agent 级处理 / 订阅)
   │     └── SessionRuntime (每会话, 按需创建; BaseAgent.runTurnAsync 经 SessionIOAdapter)
-  │           ├── deltaBuffer_ (断线缓冲, 按条数上限) + grace timer (默认断线不启动)
-  │           └── 队列 / 输入记录 / 中断等待 / 压缩 / 展示历史同步 / 后台任务快照
+  │           ├── inbox_ (SessionInbox: 消息队列 / 队列状态 / collect 合并窗口)
+  │           ├── deltaBuffer_ (DeltaReplayBuffer: 断线缓冲, 按条数上限)
+  │           ├── interruptBroker_ (中断询问 pending/超时 + 压缩应答)
+  │           ├── graceTimer_ (断线宽限定时器) / ledger_ (InputLedger: 输入记录持久化)
+  │           └── 发布 / 展示历史同步 / 后台任务快照
   ├── AgentServer → serveTransport (WS 连接或进程内 channel)
   └── ControlPlane → ControlClientAgentIO (角色 Control 的连接)
 

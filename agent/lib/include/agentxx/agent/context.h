@@ -2,6 +2,7 @@
 
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/conversation_types.h"
+#include "agentxx/agent/io/session_inbox.h"
 #include "agentxx/agent/llm_context.h"
 #include "agentxx/agent/prompt_sources.h"
 #include "agentxx/agent/session_meta.h"
@@ -544,21 +545,12 @@ public:
     /// - `sourcePrefix` 非空时只数来源匹配的条目 (事件投递用 `event:` 统计背压)
     size_t pendingInputCount(std::string_view sourcePrefix = {}) const {
         assertIoThread();
-        if (sourcePrefix.empty()) {
-            return pendingInputs_.size();
-        }
-        return static_cast<size_t>(std::count_if(
-            pendingInputs_.begin(),
-            pendingInputs_.end(),
-            [&](const SessionPendingInput& input) {
-                return std::string_view{input.source}.starts_with(sourcePrefix);
-            }
-        ));
+        return pendingInputs_.count(sourcePrefix);
     }
 
 private:
-    /// 待注入输入 (next-step / inject; 仅 io 线程)
-    std::vector<SessionPendingInput> pendingInputs_;
+    /// 待注入输入 (next-step / inject; 仅 io 线程; 实现见 session_inbox.h)
+    PendingInputQueue pendingInputs_;
 
     /// 最近一次已提示的持久化失败原因 (去重)
     std::string lastPersistWarning_;

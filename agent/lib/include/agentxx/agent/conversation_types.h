@@ -422,7 +422,7 @@ struct WireSyncPayload {
     uint64_t                      totalMessages = 0;
     std::vector<MessageQueueItem> messageQueue;
 
-    /// 本快照对应的服务端增量序号 (Session::deltaSeq):
+    /// 本快照对应的服务端增量序号 (SessionMeta::deltaSeq):
     /// 快照已包含 seq <= deltaSeq 的全部增量, 客户端据此重置去重用的序号。
     /// - 服务端进程重启/会话重建后 seq 从 0 重新计数, 客户端若保留旧序号
     ///   (如 5000) 则会把新会话的 seq=1,2,... 全部判为重复并丢弃 (界面不再刷新)
@@ -443,7 +443,7 @@ struct WireSyncPayload {
     /// - false (默认): 全部或尾窗快照, 客户端整体替换本地历史
     bool incremental = false;
 
-    /// 进行中的流式消息 (直播槽 Session::streamingView): 完整/尾窗同步时携带,
+    /// 进行中的流式消息 (直播槽 Session::viewHistory().streamingView): 完整/尾窗同步时携带,
     /// 供"中途接入"的客户端补上这半截内容
     /// - 空 = 当前没有进行中的流
     /// - 不在 messages 里, 也不计入 fromIndex/totalMessages/lastViewSeq

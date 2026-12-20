@@ -43,21 +43,6 @@ constexpr int64_t kAsyncWorksChangeDelayMs = 100;
 /// - 界面上的"已跑时长"由服务端当场算, 不续推就会停在最后一次推送的值
 constexpr int64_t kAsyncWorksTickMs = 1000;
 
-/// 单个消息级 op 进重放缓冲的字节上限 (超过则只发布, 不入缓冲)
-constexpr size_t kDeltaBufferMaxMsgBytes = 64 * 1024;
-
-/// 粗略估算一个 op 的载荷字节 (只用于判断要不要进重放缓冲)
-bool deltaTooLargeForReplay(const WireDelta& delta) {
-    size_t bytes = delta.text.size() + delta.msgId.size();
-    if (delta.message) {
-        bytes += delta.message->text.size();
-        if (delta.message->tool) {
-            bytes += delta.message->tool->toolResult.size();
-        }
-    }
-    return bytes > kDeltaBufferMaxMsgBytes;
-}
-
 /// 给消息补上会话地址 (agentId + sessionId 为空时填)
 void stampSessionAddress(WireMessage& msg, const std::string& agentId, const std::string& sessionId) {
     std::visit(
@@ -142,6 +127,30 @@ SessionRuntime::SessionRuntime(
     agentId_(std::move(agentId)),
     sessionId_(std::move(sessionId)),
     config_(config),
+    deltaBuffer_(config_.deltaBufferCap),
+    inbox_(sessionId_, config_.collectWindow, *this),
+    interruptBroker_(InterruptBroker::Port{
+        .ex      = ex_,
+        .agentId = agentId_,
+        .sessionId   = sessionId_,
+        .timeout     = config_.interruptTimeout,
+        .publish     = [this](WireMessage msg) {
+            publish(std::move(msg));
+        },
+        .hasAliveUiClient = [this]() -> bool {
+            auto ep   = agentEndpoint_.lock();
+            auto host = ep ? ep->endpoint() : nullptr;
+            return host && host->hasAliveUiConnection();
+        },
+        .cancelToken = [this]() -> std::shared_ptr<neograph::graph::CancelToken> {
+            auto sess = session();
+            return sess ? sess->getCancelToken() : nullptr;
+        },
+    }),
+    graceTimer_(ex_, [this]() {
+        onGraceExpired();
+    }),
+    ledger_(sessionId_),
     collectTimer_(std::make_shared<asio::steady_timer>(ex_)),
     wakeChannel_(std::make_shared<WakeChannel>(ex_, 64)),
     asyncWorksStatsTimer_(std::make_shared<asio::steady_timer>(ex_)) {}
@@ -170,6 +179,21 @@ std::shared_ptr<Session> SessionRuntime::session() {
     return agent->agentContext->sessions->get(sessionId_);
 }
 
+std::shared_ptr<SessionStore> SessionRuntime::sessionStore() const {
+    auto agent = this->agent();
+    if (agent && agent->agentContext && agent->agentContext->sessions) {
+        return agent->agentContext->sessions->sessionStore;
+    }
+    return nullptr;
+}
+
+SyncQueueSnapshot SessionRuntime::queueSnapshot() const {
+    return SyncQueueSnapshot{
+        .items = inbox_.itemsSnapshot(),
+        .state = inbox_.state(),
+    };
+}
+
 // ---------------------------------------------------------------------------
 // 发布
 // ---------------------------------------------------------------------------
@@ -186,33 +210,30 @@ void SessionRuntime::publish(WireMessage msg) {
 
 void SessionRuntime::publishFromSession(WireMessage msg) {
     // 新产出的 delta 写入重放缓冲, 供关注者按 seq 增量重放。
-    // 以 seq 单调性区分两类 delta:
-    // - 新 delta: seq 严格大于缓冲尾 seq → 入缓冲
-    // - 重放 delta: seq <= 缓冲尾 seq → 不重复入缓冲
+    // 以 seq 单调性区分两类 delta: 新 delta (seq 严格大于缓冲尾) 入缓冲,
+    // 重放路径重新发布的旧 seq 不重复入缓冲
     if (const auto* d = std::get_if<WireDelta>(&msg)) {
-        if (deltaTooLargeForReplay(*d)) {
-            XX_LOGD(
-                "[session] skip replay buffer for large delta (kind={}, seq={}, session={})",
-                static_cast<int>(d->type),
-                d->seq,
-                sessionId_
-            );
-        } else if (deltaBuffer_.empty() || d->seq > deltaBuffer_.back().seq) {
-            deltaBuffer_.push_back(*d);
-            while (deltaBuffer_.size() > config_.deltaBufferCap) {
-                deltaBuffer_.pop_front();
-            }
-        }
+        deltaBuffer_.push(*d, sessionId_);
     }
     publish(std::move(msg));
+}
+
+void SessionRuntime::wakeDriver() {
+    if (wakeChannel_) {
+        wakeChannel_->try_send(ErrorCode{}, 1);
+    }
+}
+
+void SessionRuntime::notifyQueueChanged() {
+    sendMessageQueueUpdate();
 }
 
 void SessionRuntime::sendMessageQueueUpdate() {
     publish(WireMessageQueueUpdate{
         .agentId   = agentId_,
         .sessionId = sessionId_,
-        .items     = std::vector<MessageQueueItem>(messageQueue_.begin(), messageQueue_.end()),
-        .state     = std::string{sessionQueueStateText(queueState_)},
+        .items     = inbox_.itemsSnapshot(),
+        .state     = std::string{sessionQueueStateText(inbox_.state())},
     });
 }
 
@@ -334,7 +355,7 @@ void SessionRuntime::sendFocusState(
     // ② 增量补拉: 给出已持有的展示历史序号时只补差量
     // ③ 完整/尾窗同步: 首次关注或序列不匹配时的回退
     if (focus.lastSeq > 0) {
-        auto deltas = deltasSince(focus.lastSeq);
+        auto deltas = deltaBuffer_.since(focus.lastSeq, sessionId_);
         if (deltas.has_value()) {
             replayDeltas = std::move(deltas.value());
         } else {
@@ -353,7 +374,14 @@ void SessionRuntime::sendFocusState(
             // 客户端据此不整体替换历史; 没有会话库时也一样 (本来就不缺)
             // - 声明了 delta 序号 (lastSeq) 的不回: 那种客户端按 delta 对齐
             if (focus.lastSeq == 0) {
-                replaySync = buildIncrementalSync({}, focus.afterViewSeq);
+                replaySync = sync_builder::buildIncrementalSync(
+                    agentId_,
+                    sessionId_,
+                    sess,
+                    queueSnapshot(),
+                    {},
+                    focus.afterViewSeq
+                );
             }
         } else if (store) {
             // 增量补拉前先刷展示历史: 刚定稿 (还在节流窗口) 的行不能丢
@@ -361,7 +389,14 @@ void SessionRuntime::sendFocusState(
             auto rows = store->loadViewMessagesAfter(sessionId_, focus.afterViewSeq);
             if (!rows.empty()) {
                 if (rows.size() <= kIncrementalReplayMaxMessages) {
-                    replaySync = buildIncrementalSync(std::move(rows), focus.afterViewSeq);
+                    replaySync = sync_builder::buildIncrementalSync(
+                        agentId_,
+                        sessionId_,
+                        sess,
+                        queueSnapshot(),
+                        std::move(rows),
+                        focus.afterViewSeq
+                    );
                 } else {
                     XX_LOGD(
                         "[session] incremental replay too large ({} rows > {}), fall back to "
@@ -378,9 +413,20 @@ void SessionRuntime::sendFocusState(
     if (!replaySync.has_value() && replayDeltas.empty()
         && (deltaBufferMissed || focus.lastSeq == 0)) {
         if (sess && sess->viewMessageCount() > 0) {
-            replaySync = buildTailSync(helloTail);
+            replaySync = sync_builder::buildTailSync(
+                agentId_,
+                sessionId_,
+                sess,
+                queueSnapshot(),
+                helloTail
+            );
         } else if (deltaBufferMissed) {
-            replaySync = buildFullSync();
+            replaySync = sync_builder::buildFullSync(
+                agentId_,
+                sessionId_,
+                sess,
+                queueSnapshot()
+            );
         }
     }
 
@@ -427,8 +473,8 @@ void SessionRuntime::sendFocusState(
         send(WireMessageQueueUpdate{
             .agentId   = agentId_,
             .sessionId = sessionId_,
-            .items     = std::vector<MessageQueueItem>(messageQueue_.begin(), messageQueue_.end()),
-            .state     = std::string{sessionQueueStateText(queueState_)},
+            .items     = inbox_.itemsSnapshot(),
+            .state     = std::string{sessionQueueStateText(inbox_.state())},
         });
     }
 
@@ -436,15 +482,8 @@ void SessionRuntime::sendFocusState(
         ep->sendAgentState(transport);
     }
 
-    for (const auto& [id, p] : pending_) {
-        send(WireInterruptRequest{
-            .agentId   = agentId_,
-            .sessionId = sessionId_,
-            .id        = id,
-            .node      = p.node,
-            .value     = p.value,
-            .argJson   = p.argJson,
-        });
+    for (const auto& req : interruptBroker_.pendingRequests()) {
+        send(req);
     }
 }
 
@@ -474,202 +513,8 @@ void SessionRuntime::publishTitle(const std::string& title) {
 }
 
 // ---------------------------------------------------------------------------
-// 同步构建
+// 消息队列与输入投递
 // ---------------------------------------------------------------------------
-
-std::optional<std::vector<WireDelta>> SessionRuntime::deltasSince(uint64_t seq) {
-    if (deltaBuffer_.empty()) {
-        return std::nullopt;
-    }
-    uint64_t oldest = deltaBuffer_.front().seq;
-    uint64_t newest = deltaBuffer_.back().seq;
-    if (seq + 1 < oldest) {
-        return std::nullopt;
-    }
-    // 客户端序号超过服务端当前 seq: 服务端进程重启/会话重建后 seq 从 0 重新计数,
-    // 按增量续传只能得到空列表, 故回退完整同步
-    if (seq > newest) {
-        XX_LOGI(
-            "[session] delta seq regressed (client={}, server={}), fallback to full sync "
-            "(session={})",
-            seq,
-            newest,
-            sessionId_
-        );
-        return std::nullopt;
-    }
-    std::vector<WireDelta> out;
-    for (const auto& d : deltaBuffer_) {
-        if (d.seq > seq) {
-            out.push_back(d);
-        }
-    }
-    return out;
-}
-
-WireSyncPayload SessionRuntime::buildFullSync() {
-    WireSyncPayload p;
-    p.agentId   = agentId_;
-    p.sessionId = sessionId_;
-    p.fromIndex = 0;
-    auto sess   = session();
-    if (sess) {
-        const auto total = static_cast<uint64_t>(sess->viewMessageCount());
-        p.totalMessages  = total;
-        if (total > 0) {
-            (void)sess->collectViewRange(0, total, p.messages);
-        }
-        p.deltaSeq    = sess->meta().deltaSeq;
-        p.lastViewSeq = sess->lastViewSeq();
-        p.streaming   = sess->viewHistory().streamingView;
-    }
-    p.messageQueue = std::vector<MessageQueueItem>(messageQueue_.begin(), messageQueue_.end());
-    p.queueState   = std::string{sessionQueueStateText(queueState_)};
-    return p;
-}
-
-WireSyncPayload SessionRuntime::buildTailSync(size_t tailCount) {
-    if (tailCount == 0) {
-        return buildFullSync();
-    }
-    WireSyncPayload p;
-    p.agentId   = agentId_;
-    p.sessionId = sessionId_;
-    auto sess   = session();
-    if (!sess) {
-        p.messageQueue = std::vector<MessageQueueItem>(messageQueue_.begin(), messageQueue_.end());
-        p.queueState   = std::string{sessionQueueStateText(queueState_)};
-        return p;
-    }
-    const uint64_t total = sess->viewMessageCount();
-    const uint64_t start = (total > tailCount) ? (total - tailCount) : 0;
-    p.fromIndex          = start;
-    p.totalMessages      = total;
-    if (total > start) {
-        if (!sess->collectViewRange(start, total, p.messages)) {
-            p.messages.clear();
-        }
-    }
-    p.deltaSeq     = sess->meta().deltaSeq;
-    p.lastViewSeq  = sess->lastViewSeq();
-    p.streaming    = sess->viewHistory().streamingView;
-    p.messageQueue = std::vector<MessageQueueItem>(messageQueue_.begin(), messageQueue_.end());
-    p.queueState   = std::string{sessionQueueStateText(queueState_)};
-    return p;
-}
-
-WireSyncPayload SessionRuntime::buildIncrementalSync(
-    std::vector<SequencedViewMessage> rows,
-    uint64_t                          afterSeq
-) {
-    WireSyncPayload p;
-    p.incremental = true;
-    p.agentId     = agentId_;
-    p.sessionId   = sessionId_;
-    auto sess     = session();
-    if (!sess) {
-        return buildFullSync();
-    }
-    for (const auto& row : rows) {
-        if (row.message.id.empty()) {
-            XX_LOGD(
-                "[session] incremental replay unavailable: message without id (seq={}, session={})",
-                row.seq,
-                sessionId_
-            );
-            return buildFullSync();
-        }
-    }
-    const uint64_t total = sess->viewMessageCount();
-    p.fromIndex          = rows.empty() ? total : (rows.front().seq - 1);
-    p.messages.reserve(rows.size());
-    for (auto& row : rows) {
-        p.messages.push_back(std::move(row.message));
-    }
-    p.totalMessages = total;
-    p.deltaSeq      = sess->meta().deltaSeq;
-    p.lastViewSeq   = sess->lastViewSeq();
-    p.messageQueue  = std::vector<MessageQueueItem>(messageQueue_.begin(), messageQueue_.end());
-    p.queueState    = std::string{sessionQueueStateText(queueState_)};
-    XX_LOGD(
-        "[session] incremental replay {} message(s) after seq {} (fromIndex={}, session={})",
-        p.messages.size(),
-        afterSeq,
-        p.fromIndex,
-        sessionId_
-    );
-    return p;
-}
-
-// ---------------------------------------------------------------------------
-// 消息队列
-// ---------------------------------------------------------------------------
-
-void SessionRuntime::setQueueState(SessionQueueState state, std::string_view reason) {
-    if (queueState_ == state) {
-        return;
-    }
-    XX_LOGD(
-        "[session] queue state {} -> {} ({}; session={})",
-        sessionQueueStateText(queueState_),
-        sessionQueueStateText(state),
-        reason,
-        sessionId_
-    );
-    queueState_ = state;
-}
-
-std::string SessionRuntime::pushMessageQueueItem(
-    std::string                  text,
-    std::string                  model,
-    std::vector<MediaAttachment> attachments,
-    std::string                  delivery,
-    bool                         recovered,
-    std::string                  source,
-    bool                         unpauseHalted,
-    bool                         resumeIfPaused
-) {
-    if (text.empty() && attachments.empty()) {
-        return {};
-    }
-    const auto nowMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                                std::chrono::system_clock::now().time_since_epoch()
-    )
-                                                .count());
-    MessageQueueItem item;
-    item.id              = fmt::format("q-{}", nextQueueItemId_++);
-    item.text            = std::move(text);
-    item.model           = std::move(model);
-    item.attachments     = std::move(attachments);
-    item.createdAtMs     = nowMs;
-    item.delivery        = std::move(delivery);
-    item.recovered       = recovered;
-    item.source          = std::move(source);
-    item.resumeRequested = resumeIfPaused;
-
-    const bool isIdle    = !turnActive_.load(std::memory_order_acquire);
-    const bool wasEmpty  = messageQueue_.empty();
-    const bool wasHalted = isQueueHalted();
-
-    const std::string itemId = item.id;
-    messageQueue_.push_back(std::move(item));
-
-    if (isIdle) {
-        if (wasHalted && unpauseHalted) {
-            setQueueState(
-                wasEmpty ? SessionQueueState::Idle : SessionQueueState::Draining,
-                "user input"
-            );
-        }
-        wakeChannel_->try_send(ErrorCode{}, 1);
-        if (!wasEmpty) {
-            sendMessageQueueUpdate();
-        }
-    } else {
-        sendMessageQueueUpdate();
-    }
-    return itemId;
-}
 
 bool SessionRuntime::submitTurnInput(
     std::string_view text,
@@ -679,7 +524,7 @@ bool SessionRuntime::submitTurnInput(
     if (stopped_.load(std::memory_order_acquire) || text.empty()) {
         return false;
     }
-    const auto itemId = pushMessageQueueItem(
+    const auto itemId = inbox_.pushMessageQueueItem(
         std::string{text},
         "",
         {},
@@ -702,120 +547,20 @@ bool SessionRuntime::submitTurnInput(
 }
 
 void SessionRuntime::interruptAndRunNext() {
-    if (messageQueue_.empty()) {
+    if (inbox_.empty()) {
         return;
-    }
-    setQueueState(
-        turnActive_.load(std::memory_order_acquire) ? SessionQueueState::Draining
-                                                    : SessionQueueState::Idle,
-        "interrupt and run next"
-    );
-    if (turnActive_.load(std::memory_order_acquire)) {
-        pendingInsert_ = true;
-        onCancel("interrupt_and_run_next");
-    } else {
-        wakeChannel_->try_send(ErrorCode{}, 1);
-    }
-}
-
-void SessionRuntime::clearMessageQueue() {
-    for (const auto& item : messageQueue_) {
-        persistInputStatus(item.id, SessionStore::SessionInputStatus::Dropped);
-    }
-    // 待合并的 collect 输入一并丢弃: 必须应答, 否则对应客户端会一直等受理结果
-    for (auto& entry : collectPending_) {
-        replyUserInput(
-            entry.sender,
-            entry.reqId,
-            InputDelivery::Collect,
-            InputStatus::Rejected,
-            InputRejectReason::QueueCleared,
-            "message queue cleared before the input was submitted"
-        );
-    }
-    collectPending_.clear();
-    messageQueue_.clear();
-    sendMessageQueueUpdate();
-}
-
-bool SessionRuntime::removeQueueItem(std::string_view itemId) {
-    auto it = std::find_if(
-        messageQueue_.begin(),
-        messageQueue_.end(),
-        [&](const MessageQueueItem& item) {
-            return item.id == itemId;
-        }
-    );
-    if (it == messageQueue_.end()) {
-        return false;
-    }
-    persistInputStatus(itemId, SessionStore::SessionInputStatus::Dropped);
-    messageQueue_.erase(it);
-    sendMessageQueueUpdate();
-    return true;
-}
-
-void SessionRuntime::flushCollectWindow() {
-    if (collectPending_.empty()) {
-        return;
-    }
-    auto pending = std::move(collectPending_);
-    collectPending_.clear();
-
-    std::string                  mergedText;
-    std::string                  mergedModel;
-    std::vector<MediaAttachment> mergedAttachments;
-    for (auto& entry : pending) {
-        if (!mergedText.empty()) {
-            mergedText += "\n";
-        }
-        mergedText += entry.text;
-        if (!entry.model.empty()) {
-            mergedModel = entry.model;
-        }
-        for (auto& att : entry.attachments) {
-            mergedAttachments.push_back(std::move(att));
-        }
     }
     const bool turnActive = turnActive_.load(std::memory_order_acquire);
-    const bool startsNow  = !turnActive && messageQueue_.empty();
-    const std::string mergedTextCopy = mergedText;
-
-    const auto itemId = pushMessageQueueItem(
-        std::move(mergedText),
-        std::move(mergedModel),
-        std::move(mergedAttachments),
-        std::string{InputDelivery::NextTurn}
+    inbox_.setState(
+        turnActive ? SessionQueueState::Draining : SessionQueueState::Idle,
+        "interrupt and run next"
     );
-    persistInputAdmitted(
-        MessageQueueItem{
-            .id          = itemId,
-            .text        = mergedTextCopy,
-            .model       = {},
-            .attachments = {},
-            .createdAtMs = 0,
-            .delivery    = std::string{InputDelivery::NextTurn},
-            .recovered   = false,
-        },
-        pending.empty() ? 0 : pending.front().reqId
-    );
-
-    for (auto& entry : pending) {
-        replyUserInput(
-            entry.sender,
-            entry.reqId,
-            InputDelivery::Collect,
-            startsNow ? InputStatus::Started : InputStatus::Queued,
-            {},
-            fmt::format("merged with {} other collected input(s)", pending.size() - 1),
-            itemId
-        );
+    if (turnActive) {
+        inbox_.requestPendingInsert();
+        onCancel("interrupt_and_run_next");
+    } else {
+        wakeDriver();
     }
-    XX_LOGI(
-        "[session] collected {} input(s) merged into one turn (session={})",
-        pending.size(),
-        sessionId_
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -823,53 +568,20 @@ void SessionRuntime::flushCollectWindow() {
 // ---------------------------------------------------------------------------
 
 void SessionRuntime::persistInputAdmitted(const MessageQueueItem& item, uint64_t reqId) {
-    if (!item.id.empty()) {
-        locallyAdmittedInputs_.insert(item.id);
-    }
-    auto agent = this->agent();
-    if (!agent || !agent->agentContext || !agent->agentContext->sessions
-        || !agent->agentContext->sessions->sessionStore || item.id.empty()) {
-        XX_LOGD("[session] inbox disabled for input {} (persistence off or invalid id)", item.id);
-        return;
-    }
-    auto                             store = agent->agentContext->sessions->sessionStore;
-    SessionStore::SessionInputRecord record;
-    record.id       = item.id;
-    record.delivery = item.delivery;
-    record.status   = std::string{SessionStore::SessionInputStatus::Admitted};
-    record.createdMs
-        = item.createdAtMs > 0
-              ? item.createdAtMs
-              : static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                         std::chrono::system_clock::now().time_since_epoch()
-              )
-                                         .count());
-    utilxx_base::Json payload{
-        {"text",     item.text    },
-        {"model",    item.model   },
-        {"delivery", item.delivery},
-    };
-    if (reqId != 0) {
-        payload["requestId"] = reqId;
-    }
-    if (!item.attachments.empty()) {
-        utilxx_base::Json arr = utilxx_base::Json::array();
-        for (const auto& att : item.attachments) {
-            auto meta = att;
-            meta.dataUrl.clear();
-            arr.push_back(meta.toJson());
-        }
-        payload["attachments"] = std::move(arr);
-    }
-    record.payload     = utilxx_base::Json(payload).dump();
-    auto sess          = session();
-    record.admittedSeq = sess ? static_cast<int64_t>(sess->meta().deltaSeq) : 0;
-    store->addSessionInput(sessionId_, record);
-    XX_LOGD(
-        "[session] inbox admitted input {} (session={}, delivery={})",
-        record.id,
-        sessionId_,
-        record.delivery
+    auto sess = session();
+    ledger_.persistAdmitted(
+        sessionStore(),
+        item,
+        reqId,
+        sess ? static_cast<int64_t>(sess->meta().deltaSeq) : 0
+    );
+}
+
+void SessionRuntime::persistInputDropped(std::string_view id) {
+    ledger_.persistStatus(
+        sessionStore(),
+        id,
+        SessionStore::SessionInputStatus::Dropped
     );
 }
 
@@ -878,97 +590,26 @@ void SessionRuntime::persistInputStatus(
     std::string_view status,
     uint64_t         promotedSeq
 ) {
-    if (id.empty()) {
-        return;
-    }
-    auto agent = this->agent();
-    if (!agent || !agent->agentContext || !agent->agentContext->sessions
-        || !agent->agentContext->sessions->sessionStore) {
-        return;
-    }
-    auto store = agent->agentContext->sessions->sessionStore;
-    if (status == SessionStore::SessionInputStatus::Promoted) {
-        store->markSessionInputPromoted(sessionId_, id, promotedSeq);
-    } else {
-        store->setSessionInputStatus(sessionId_, id, status);
-    }
+    ledger_.persistStatus(sessionStore(), id, status, promotedSeq);
 }
 
 void SessionRuntime::recoverPendingInputs() {
-    auto agent = this->agent();
-    if (!agent || !agent->agentContext || !agent->agentContext->sessions
-        || !agent->agentContext->sessions->sessionStore) {
+    auto store = sessionStore();
+    if (!store) {
         return;
     }
-    auto store = agent->agentContext->sessions->sessionStore;
-    auto rows  = store->listSessionInputs(sessionId_, SessionStore::SessionInputStatus::Admitted);
-    if (rows.empty()) {
+    auto items = ledger_.loadPending(store, inbox_.itemIds());
+    if (items.empty()) {
         return;
     }
-    size_t recoveredCount = 0;
-    for (auto& row : rows) {
-        if (locallyAdmittedInputs_.count(row.id) != 0) {
-            continue;
-        }
-        {
-            const bool queued = std::any_of(
-                messageQueue_.begin(),
-                messageQueue_.end(),
-                [&](const MessageQueueItem& it) {
-                    return it.id == row.id;
-                }
-            );
-            if (queued) {
-                continue;
-            }
-        }
-        MessageQueueItem item;
-        item.id        = row.id;
-        item.delivery  = row.delivery.empty() ? std::string{InputDelivery::NextTurn} : row.delivery;
-        item.recovered = true;
-        item.createdAtMs = row.createdMs;
-        agentxx::util::catchError<bool>(
-            [&]() -> bool {
-                auto payload = utilxx_base::Json::parse(row.payload);
-                item.text    = payload.value("text", std::string{});
-                item.model   = payload.value("model", std::string{});
-                if (payload.contains("attachments") && payload["attachments"].is_array()) {
-                    for (const auto& att : payload["attachments"]) {
-                        item.attachments.push_back(MediaAttachment::fromJson(att));
-                    }
-                }
-                return true;
-            },
-            [&](std::string errmsg) -> bool {
-                XX_LOGW(
-                    "[session] recovered input {} payload unreadable ({}): {}",
-                    row.id,
-                    sessionId_,
-                    errmsg
-                );
-                return false;
-            }
-        );
-        if (item.text.empty() && item.attachments.empty()) {
-            store->setSessionInputStatus(
-                sessionId_,
-                row.id,
-                SessionStore::SessionInputStatus::Dropped
-            );
-            continue;
-        }
-        messageQueue_.push_back(std::move(item));
-        ++recoveredCount;
+    for (auto& item : items) {
+        inbox_.appendRecovered(std::move(item));
     }
-    locallyAdmittedInputs_.clear();
-    if (recoveredCount == 0) {
-        return;
-    }
-    setQueueState(SessionQueueState::Paused, "recovered pending inputs");
+    inbox_.setState(SessionQueueState::Paused, "recovered pending inputs");
     XX_LOGW(
         "[session] recovered {} pending input(s) after restart; queue paused until user confirms "
         "(session={})",
-        recoveredCount,
+        items.size(),
         sessionId_
     );
     sendMessageQueueUpdate();
@@ -1121,8 +762,8 @@ void SessionRuntime::handleUserInput(
     cancelGraceTimer();
 
     // `collect`: 进入静默合并窗口 (窗口内同一客户端的连续输入合并为一条)
-    if (delivery == InputDelivery::Collect && config_.collectWindow.count() > 0) {
-        collectPending_.push_back(CollectEntry{
+    if (delivery == InputDelivery::Collect && inbox_.collectEnabled()) {
+        inbox_.addCollectEntry(SessionInbox::CollectEntry{
             .sender      = sender,
             .reqId       = reqId,
             .text        = std::move(input.text),
@@ -1130,16 +771,16 @@ void SessionRuntime::handleUserInput(
             .attachments = std::move(input.attachments),
         });
         if (collectTimer_) {
-            collectTimer_->expires_after(config_.collectWindow);
+            collectTimer_->expires_after(inbox_.collectWindow());
             collectTimer_->async_wait([self = shared_from_this()](ErrorCode ec) {
                 if (!ec) {
-                    self->flushCollectWindow();
+                    self->inbox_.flushCollectWindow();
                 }
             });
         }
         XX_LOGD(
             "[session] input collected ({} pending, session={})",
-            collectPending_.size(),
+            inbox_.collectPendingCount(),
             sessionId_
         );
         return;
@@ -1165,7 +806,7 @@ void SessionRuntime::handleUserInput(
             inboxItem.model       = input.model;
             inboxItem.attachments = input.attachments;
             inboxItem.delivery    = std::string{InputDelivery::NextTurn};
-            const auto itemId     = pushMessageQueueItem(
+            const auto itemId     = inbox_.pushMessageQueueItem(
                 std::move(input.text),
                 std::move(input.model),
                 std::move(input.attachments),
@@ -1186,7 +827,7 @@ void SessionRuntime::handleUserInput(
         }
 
         SessionPendingInput pending;
-        pending.id       = fmt::format("i-{}", nextInboxId_++);
+        pending.id       = inbox_.allocatePendingInputId();
         pending.text     = std::move(input.text);
         pending.model    = std::move(input.model);
         pending.source   = "user";
@@ -1230,10 +871,10 @@ void SessionRuntime::handleUserInput(
     // `next-turn` (以及空闲时的 next-step): 进入消息队列
     // - 空闲时解除暂停: 取消/失败留下的暂停只阻止积压消息自动继续, 用户此时主动
     //   发的新输入是明确的新轮次要求; 不解除的话积压会一直停着
-    const bool        startsNow = !turnActive && messageQueue_.empty();
+    const bool        startsNow = !turnActive && inbox_.empty();
     const std::string textCopy  = input.text;
     const std::string modelCopy = input.model;
-    const auto        itemId    = pushMessageQueueItem(
+    const auto        itemId    = inbox_.pushMessageQueueItem(
         std::move(input.text),
         std::move(input.model),
         std::move(input.attachments),
@@ -1275,7 +916,7 @@ void SessionRuntime::handleCancel(
 ) {
     // 仅在轮次进行中时暂停队列: 空闲时收到取消不应置位暂停
     if (turnActive_.load(std::memory_order_acquire)) {
-        setQueueState(SessionQueueState::Paused, "cancel");
+        inbox_.setState(SessionQueueState::Paused, "cancel");
     }
     onCancel("wire_cancel");
     replyOkTo(sender, reqId);
@@ -1335,7 +976,7 @@ void SessionRuntime::handleInterruptResponse(
     const WireInterruptResponse&                 req,
     uint64_t                                     reqId
 ) {
-    const bool found = resolveInterrupt(req.id, utilxx_base::Json{req.result});
+    const bool found = interruptBroker_.resolve(req.id, utilxx_base::Json{req.result});
     auto       ep    = agentEndpoint_.lock();
     auto       host  = ep ? ep->endpoint() : nullptr;
     if (!host) {
@@ -1420,13 +1061,13 @@ void SessionRuntime::handleCompactContext(
         return;
     }
     // 应答只能等压缩真的结束 (订阅 SummarizationCompactDone): 按 FIFO 逐个应答
-    pendingCompactAcks_.push_back(PendingCompactAck{reqId, sender});
-    auto bus   = agent->agentContext->bus;
-    auto sid   = sessionId_;
-    auto self  = shared_from_this();
+    interruptBroker_.addCompactAck(reqId, sender);
+    auto bus  = agent->agentContext->bus;
+    auto sid  = sessionId_;
+    auto self = shared_from_this();
     asio::co_spawn(
         bus->executor(),
-        [bus, sid, self, reqId, sender]() -> asio::awaitable<void> {
+        [bus, sid, self, reqId]() -> asio::awaitable<void> {
             co_await agentxx::util::catchErrorAsync(
                 [bus, sid]() -> asio::awaitable<void> {
                     co_await bus->publish<events::EventCompactContext>(
@@ -1435,27 +1076,19 @@ void SessionRuntime::handleCompactContext(
                     );
                     co_return;
                 },
-                [sid, self, reqId, sender](std::string errmsg) -> asio::awaitable<void> {
+                [sid, self, reqId](std::string errmsg) -> asio::awaitable<void> {
                     XX_LOGW("[session] compact publish failed (session={}): {}", sid, errmsg);
-                    asio::post(self->ex_, [self, reqId, errmsg, sender] {
-                        auto& queue = self->pendingCompactAcks_;
-                        auto  pos   = std::find_if(
-                            queue.begin(),
-                            queue.end(),
-                            [reqId](const PendingCompactAck& ack) {
-                                return ack.reqId == reqId;
-                            }
-                        );
-                        if (pos == queue.end()) {
+                    asio::post(self->ex_, [self, reqId, errmsg] {
+                        auto ack = self->interruptBroker_.takeCompactAck(reqId);
+                        if (!ack.has_value()) {
                             return; // 已被完成事件应答
                         }
-                        queue.erase(pos);
                         auto ep2   = self->agentEndpoint_.lock();
                         auto host2 = ep2 ? ep2->endpoint() : nullptr;
                         if (host2) {
                             host2->replyFail(
-                                sender,
-                                reqId,
+                                ack->sender,
+                                ack->reqId,
                                 WireReplyReason::Internal,
                                 fmt::format("compact publish failed: {}", errmsg)
                             );
@@ -1506,7 +1139,7 @@ void SessionRuntime::handleClearMessageQueue(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     uint64_t                                     reqId
 ) {
-    clearMessageQueue();
+    inbox_.clearAll();
     replyOkTo(sender, reqId);
 }
 
@@ -1515,7 +1148,7 @@ void SessionRuntime::handleRemoveQueueItem(
     const WireRemoveQueueItem&                   req,
     uint64_t                                     reqId
 ) {
-    const bool removed = removeQueueItem(req.itemId);
+    const bool removed = inbox_.removeItem(req.itemId);
     auto       ep      = agentEndpoint_.lock();
     auto       host    = ep ? ep->endpoint() : nullptr;
     if (!host) {
@@ -1677,130 +1310,7 @@ asio::awaitable<utilxx_base::Json> SessionRuntime::handleInterrupt(
     std::string_view interruptValue,
     std::string_view interruptArgJson
 ) {
-    const auto timeout = config_.interruptTimeout;
-    auto       ep      = agentEndpoint_.lock();
-    auto       host    = ep ? ep->endpoint() : nullptr;
-    if (!host || !host->hasAliveUiConnection()) {
-        // 没有界面连接且未设超时: 这次询问要等到客户端重新接入或端点停止/取消
-        if (timeout.count() <= 0) {
-            XX_LOGW(
-                "[session] interrupt requested with no connected ui client and no timeout; "
-                "it waits until a client reconnects or the runtime stops (session={})",
-                sessionId_
-            );
-        }
-    }
-
-    auto    ch   = std::make_shared<RespChannel>(ex_, 1);
-    int64_t id   = nextReqId_++;
-    pending_[id] = PendingInterrupt{
-        ch,
-        std::string{interruptNode},
-        std::string{interruptValue},
-        std::string{interruptArgJson}
-    };
-
-    publish(WireInterruptRequest{
-        .agentId   = agentId_,
-        .sessionId = sessionId_,
-        .id        = id,
-        .node      = std::string{interruptNode},
-        .value     = std::string{interruptValue},
-        .argJson   = std::string{interruptArgJson},
-    });
-
-    utilxx_base::Json result      = utilxx_base::Json::array();
-    bool              gotResponse = false;
-    bool              canceled    = false;
-    auto              sessForCancel = session();
-    std::shared_ptr<neograph::graph::CancelToken> waitOp;
-    if (sessForCancel) {
-        if (auto sessToken = sessForCancel->getCancelToken()) {
-            waitOp = sessToken->fork();
-            static_cast<void>(waitOp->bind_executor(ex_));
-            if (waitOp->is_cancelled()) {
-                canceled = true;
-            }
-        }
-    }
-    if (!canceled) {
-        co_await agentxx::util::catchErrorAsync<bool>(
-            [&]() -> asio::awaitable<bool> {
-                if (timeout.count() > 0) {
-                    if (waitOp) {
-                        result = co_await ch->async_receive(asio::bind_cancellation_slot(
-                            waitOp->slot(),
-                            asio::cancel_after(timeout, asio::use_awaitable)
-                        ));
-                    } else {
-                        result = co_await ch->async_receive(
-                            asio::cancel_after(timeout, asio::use_awaitable)
-                        );
-                    }
-                } else {
-                    if (waitOp) {
-                        result = co_await ch->async_receive(
-                            asio::bind_cancellation_slot(waitOp->slot(), asio::use_awaitable)
-                        );
-                    } else {
-                        result = co_await ch->async_receive(asio::use_awaitable);
-                    }
-                }
-                gotResponse = true;
-                co_return true;
-            },
-            [&](std::string errmsg) -> asio::awaitable<bool> {
-                if (waitOp && waitOp->is_cancelled()) {
-                    canceled = true;
-                    co_return false;
-                }
-                XX_LOGW("[session] interrupt #{} ended early: {}", id, errmsg);
-                co_return false;
-            },
-            nullptr,
-            waitOp
-        );
-    }
-    pending_.erase(id);
-    if (canceled) {
-        co_return utilxx_base::Json{
-            {"__Canceled__", true}
-        };
-    }
-    if (!gotResponse) {
-        // 超时/异常结束 (用户未响应): 通知客户端该中断已过期
-        if (host && host->hasAliveUiConnection()) {
-            publish(WireInterruptExpired{
-                .agentId   = agentId_,
-                .sessionId = sessionId_,
-                .id        = id,
-            });
-        }
-    }
-    co_return result;
-}
-
-bool SessionRuntime::resolveInterrupt(int64_t id, utilxx_base::Json result) {
-    auto it = pending_.find(id);
-    if (it == pending_.end()) {
-        return false;
-    }
-    it->second.ch->try_send(ErrorCode{}, std::move(result));
-    // 该中断已被某一客户端处理解决, 通知所有关注者此中断已结束
-    publish(WireInterruptExpired{
-        .agentId   = agentId_,
-        .sessionId = sessionId_,
-        .id        = id,
-    });
-    return true;
-}
-
-void SessionRuntime::failAllPending() {
-    // 端点停止: 把还在等的中断全部结束掉, 避免 BaseAgent 的协程一直卡在等待上
-    for (auto& [id, p] : pending_) {
-        p.ch->try_send(ErrorCode{}, utilxx_base::Json::array());
-    }
-    pending_.clear();
+    co_return co_await interruptBroker_.ask(interruptNode, interruptValue, interruptArgJson);
 }
 
 void SessionRuntime::onCancel(std::string_view reason) {
@@ -1908,7 +1418,7 @@ bool SessionRuntime::agentConfigAllowsHeadlessTurn() const {
 }
 
 void SessionRuntime::startGraceTimer() {
-    if (graceTimer_ || stopped_.load(std::memory_order_acquire)) {
+    if (graceTimer_.armed() || stopped_.load(std::memory_order_acquire)) {
         return;
     }
     if (!config_.stopWhenAllClientsDisconnected) {
@@ -1917,36 +1427,29 @@ void SessionRuntime::startGraceTimer() {
     if (agentConfigAllowsHeadlessTurn()) {
         return;
     }
-    auto self = shared_from_this();
-    graceTimer_ = std::make_shared<asio::steady_timer>(ex_);
-    graceTimer_->expires_after(config_.gracePeriod);
-    graceTimer_->async_wait([self](ErrorCode ec) {
-        if (ec) {
-            return;
-        }
-        auto ep   = self->agentEndpoint_.lock();
-        auto host = ep ? ep->endpoint() : nullptr;
-        if (host && host->hasAliveUiConnection()) {
-            return; // 宽限期内有客户端接入
-        }
-        XX_LOGW(
-            "[session] no client reconnected within grace period; canceling turn (session={})",
-            self->sessionId_
-        );
-        if (self->turnActive_.load(std::memory_order_acquire)) {
-            self->setQueueState(SessionQueueState::Paused, "grace period expired");
-            self->onCancel("grace_period_expired");
-            // 宽限期满: 挂起的中断询问一并结束 (否则调用方要等到自己超时)
-            self->failAllPending();
-        }
-    });
+    graceTimer_.start(config_.gracePeriod);
+}
+
+void SessionRuntime::onGraceExpired() {
+    auto ep   = agentEndpoint_.lock();
+    auto host = ep ? ep->endpoint() : nullptr;
+    if (host && host->hasAliveUiConnection()) {
+        return; // 宽限期内有客户端接入
+    }
+    XX_LOGW(
+        "[session] no client reconnected within grace period; canceling turn (session={})",
+        sessionId_
+    );
+    if (turnActive_.load(std::memory_order_acquire)) {
+        inbox_.setState(SessionQueueState::Paused, "grace period expired");
+        onCancel("grace_period_expired");
+        // 宽限期满: 挂起的中断询问一并结束 (否则调用方要等到自己超时)
+        interruptBroker_.failAllPending();
+    }
 }
 
 void SessionRuntime::cancelGraceTimer() {
-    auto t = std::move(graceTimer_);
-    if (t) {
-        t->cancel();
-    }
+    graceTimer_.cancel();
 }
 
 // ---------------------------------------------------------------------------
@@ -1979,22 +1482,21 @@ void SessionRuntime::subscribeSessionEvents() {
                               if (sid != sp->sessionId_) {
                                   return;
                               }
-                              if (sp->pendingCompactAcks_.empty()) {
+                              auto pending = sp->interruptBroker_.popCompactAck();
+                              if (!pending.has_value()) {
                                   return;
                               }
-                              auto pending = sp->pendingCompactAcks_.front();
-                              sp->pendingCompactAcks_.pop_front();
                               auto ep   = sp->agentEndpoint_.lock();
                               auto host = ep ? ep->endpoint() : nullptr;
                               if (!host) {
                                   return;
                               }
                               if (ok) {
-                                  host->replyOk(pending.sender, pending.reqId);
+                                  host->replyOk(pending->sender, pending->reqId);
                               } else {
                                   host->replyFail(
-                                      pending.sender,
-                                      pending.reqId,
+                                      pending->sender,
+                                      pending->reqId,
                                       WireReplyReason::Internal,
                                       "context compaction did not complete"
                                   );
@@ -2020,12 +1522,11 @@ asio::awaitable<void> SessionRuntime::run() {
         sess->inputSink = weak_from_this();
     }
     while (!stopped_.load(std::memory_order_acquire)) {
-        if (pendingInsert_) {
-            pendingInsert_ = false;
-            setQueueState(SessionQueueState::Draining, "insert after interrupt");
+        if (inbox_.takePendingInsert()) {
+            inbox_.setState(SessionQueueState::Draining, "insert after interrupt");
         }
 
-        if (isQueueHalted() || messageQueue_.empty()) {
+        if (inbox_.isHalted() || inbox_.empty()) {
             turnActive_.store(false, std::memory_order_release);
             // 端点已释放: 不会再有人关注本会话, 退出驱动循环
             if (!agentEndpoint_.lock()) {
@@ -2039,14 +1540,13 @@ asio::awaitable<void> SessionRuntime::run() {
             continue;
         }
 
-        auto currentItem = std::move(messageQueue_.front());
-        messageQueue_.pop_front();
+        auto currentItem = inbox_.popFront();
         sendMessageQueueUpdate();
 
         turnActive_.store(true, std::memory_order_release);
-        setQueueState(
-            queueState_ == SessionQueueState::Draining ? SessionQueueState::Draining
-                                                       : SessionQueueState::Running,
+        inbox_.setState(
+            inbox_.state() == SessionQueueState::Draining ? SessionQueueState::Draining
+                                                          : SessionQueueState::Running,
             "turn started"
         );
         persistInputStatus(
@@ -2153,24 +1653,18 @@ asio::awaitable<void> SessionRuntime::run() {
 
         // 仅当正常执行成功一轮后, 才继续自动发送消息队列中的消息
         if (!turnResult.hasError && !turnResult.interrupted) {
-            setQueueState(
-                messageQueue_.empty() ? SessionQueueState::Idle : SessionQueueState::Running,
+            inbox_.setState(
+                inbox_.empty() ? SessionQueueState::Idle : SessionQueueState::Running,
                 "turn completed"
             );
-        } else if (std::any_of(
-                       messageQueue_.begin(),
-                       messageQueue_.end(),
-                       [](const MessageQueueItem& item) {
-                           return item.resumeRequested;
-                       }
-                   )) {
-            setQueueState(
-                messageQueue_.empty() ? SessionQueueState::Idle : SessionQueueState::Running,
+        } else if (inbox_.hasResumeRequested()) {
+            inbox_.setState(
+                inbox_.empty() ? SessionQueueState::Idle : SessionQueueState::Running,
                 "event input asked to resume"
             );
         } else {
-            setQueueState(SessionQueueState::Paused, "turn failed or interrupted");
-            if (!messageQueue_.empty()) {
+            inbox_.setState(SessionQueueState::Paused, "turn failed or interrupted");
+            if (!inbox_.empty()) {
                 sendMessageQueueUpdate();
             }
         }
@@ -2205,11 +1699,11 @@ void SessionRuntime::stopImpl() {
         }
     }
     cancelGraceTimer();
-    failAllPending();
+    interruptBroker_.failAllPending();
     if (wakeChannel_) {
         wakeChannel_->close();
     }
-    collectPending_.clear();
+    inbox_.clearCollectEntries();
     if (collectTimer_) {
         collectTimer_->cancel();
     }
@@ -2226,8 +1720,7 @@ void SessionRuntime::stopImpl() {
         }
         compactDoneSubId_ = 0;
     }
-    auto pendingAcks = std::move(pendingCompactAcks_);
-    pendingCompactAcks_.clear();
+    auto pendingAcks = interruptBroker_.takeAllCompactAcks();
     if (auto ep = agentEndpoint_.lock()) {
         auto host = ep->endpoint();
         if (host) {
@@ -2258,7 +1751,13 @@ void SessionRuntime::sendSyncTo(
     }
     host->sendToConnection(
         transport,
-        WireMessage{buildTailSync(effectiveSyncTailCount(historyTail))}
+        WireMessage{sync_builder::buildTailSync(
+            agentId_,
+            sessionId_,
+            session(),
+            queueSnapshot(),
+            effectiveSyncTailCount(historyTail)
+        )}
     );
 }
 

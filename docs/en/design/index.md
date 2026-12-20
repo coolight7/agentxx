@@ -301,7 +301,7 @@ Parent Agent LLM calls agentxx_subagent (single task = tasks array with 1 item, 
 ### Remote Communication
 
 - **WebSocket Service**: `AgentServer` provides WebSocket services with token authentication; after the token is accepted the connection is handed to `host->endpoint()->serveTransport(transport)` (in-process connections take the same path).
-- **Connections belong to the process (`HostEndpoint`)**: every `AgentHost` has one `HostEndpoint` (host io thread, single-threaded, lock-free); a connection is not bound to a session. Each root has an `AgentEndpoint` (created/removed when the root is mounted/unmounted); each session gets a `SessionRuntime` created on demand (message queue, turn driver, delta replay buffer, view history sync, interrupt waits, input records, compact acks, background work snapshot). Data ownership is unchanged: permission middleware, session tables, session bus and event hub stay in `AgentContext`.
+- **Connections belong to the process (`HostEndpoint`)**: every `AgentHost` has one `HostEndpoint` (host io thread, single-threaded, lock-free); a connection is not bound to a session. Each root has an `AgentEndpoint` (created/removed when the root is mounted/unmounted); each session gets a `SessionRuntime` created on demand (turn driver, publishing and focus state; its parts live in `SessionInbox` for the message queue and collect window, `DeltaReplayBuffer` for delta replay, `sync_builder` for sync payloads, `InterruptBroker` for interrupts and compact acks, `GraceTimer` for the disconnect grace period and `InputLedger` for input records). Data ownership is unchanged: permission middleware, session tables, session bus and event hub stay in `AgentContext`.
 - **Addressing**: a session address is `(agentId, sessionId)`; agent-level messages carry `agentId`, connection-level messages carry no address. `agentId` comes from `MountedRoot::agentId` in `AgentHost::roots()` (the built-in root is `root`, plugin roots use the `rootId` given by the plugin); only roots are addressable, subagents are internal. The client takes the root with `primary=true` from `hello_ack.agents` as its default root; mounting, unmounting or renaming a root broadcasts `agent_list` to every connection.
 - **Focus set (`session_focus` / `session_unfocus`)**: one connection can focus several sessions at once (across roots). `session_focus{agentId, sessionId, lastSeq, afterViewSeq, historyTail, language}` adds the session to the focus set (or refreshes its parameters): it replies `reply` (`data: {workDir, title}`) first, then pushes this session's state to that connection only — `sync` (full / tail window / incremental backfill / delta replay), `model_info`, `context_stats`, `async_works`, `queue_update` (when the capability is declared) and unresolved `interrupt_request`s; when this is the first session of the root that this connection focuses, `model_list` and `permission_state` are sent as well. Focus only decides which session messages are received; requests are routed by address regardless of focus (the reply goes to the requesting connection). `session_unfocus` removes the session from the focus set; its pushes stop.
 - **Wire Protocol (v6)**: bidirectional JSON message protocol. **The full message catalogue and field table live in [wire-protocol-fields.md](../../zh-cn/design/wire-protocol-fields.md)** (generated; the `wire_schema` test compares it byte for byte). Conventions: `{"type": "<type>", "reqId"?, "agentId"?, "sessionId"?, ...payload}`; every request carries a `reqId` and always gets exactly one `reply{reqId, ok, reason?, error?, data?}` (failure reasons come from `WireReplyReason`, e.g. `agent_not_found` / `invalid_args` / `invalid_state` / `io_error`; connection-level errors use `error{code, message}`); pushes carry no `reqId`. Message groups:
@@ -1558,8 +1558,14 @@ agent/
 │   │   │   └── io/               # Remote Communication
 │   │   │       ├── agent_server.h    # AgentServer (WS server with token authentication; serveTransport for in-process reuse)
 │   │   │       ├── host_endpoint.h   # HostEndpoint (host-level connection endpoint: connections / focus set / routing) +
-│   │   │       │                    #   AgentEndpoint (per root) + SessionRuntime (per session: queue, delta buffer /
-│   │   │       │                    #   replay, grace timer, plugin event forwarding via WirePluginData)
+│   │   │       │                    #   AgentEndpoint (per root) + SessionRuntime (per session: turn driver, publishing,
+│   │   │       │                    #   focus state; its parts are listed below) + SessionIOAdapter (turn io port for BaseAgent)
+│   │   │       ├── session_inbox.h   # SessionInbox (message queue / queue state / collect merge) + PendingInputQueue
+│   │   │       ├── delta_replay_buffer.h # DeltaReplayBuffer (monotonic delta replay buffer)
+│   │   │       ├── sync_builder.h    # sync_builder (full / tail / incremental sync payloads)
+│   │   │       ├── interrupt_broker.h # InterruptBroker (pending interrupts / timeout + compact acks)
+│   │   │       ├── grace_timer.h     # GraceTimer (disconnect grace timer)
+│   │   │       ├── input_ledger.h    # InputLedger (input record persistence: session_input table)
 │   │   │       ├── local_host_runtime.h # LocalHostRuntime (local run shell: host + channel connection + lifecycle)
 │   │   │       ├── wire_protocol.h   # Wire Protocol message types and serialization
 │   │   │       ├── agent_io.h        # AgentIOBase endpoint base class (client/server operational contract)
@@ -1905,7 +1911,11 @@ CodeAgent (Inherits BaseAgent)
 
 HostEndpoint / AgentEndpoint / SessionRuntime (Remote session endpoint; one endpoint per AgentHost)
   ├── HostEndpoint: connection table / focus set / routing; AgentEndpoint: per root
-  ├── SessionRuntime: per session (queue, turn driver, delta buffer / replay, grace timer)
+  ├── SessionRuntime: per session (turn driver, publishing, focus state)
+  │     ├── inbox_ (SessionInbox: message queue / queue state / collect merge window)
+  │     ├── deltaBuffer_ (DeltaReplayBuffer: replay ring, capped by message count)
+  │     ├── interruptBroker_ (pending interrupts / timeout + compact acks)
+  │     └── graceTimer_ (disconnect grace timer) / ledger_ (InputLedger: input record persistence)
   ├── BaseAgent.runTurnAsync() (through SessionIOAdapter)
   └── AgentIOTransportBase (Supplied from AgentServer or the local runtime; optional)
 

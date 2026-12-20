@@ -23,7 +23,8 @@
   - [x] S3 剥底层的反向依赖
   - [x] S4 拆 AgentHost
   - [x] S5 拆 Session
-  - [ ] S6–S13 待实施
+  - [x] S6 拆每会话运行时
+  - [ ] S7–S13 待实施
 
 ## 阅读与整理记录
 
@@ -308,4 +309,57 @@ include；`event` 指向 `agent` 的 include 已清零（只剩 base/store/util 
   `toolcall_args`、`view_replica`、`event_bridge`、`interrupt_bus`、`agent_host`、
   `local_host_runtime`、`remote_agent`、`input_delivery`、`prompt_cache_prefix`、`summarization`、
   `agent`、`usage_ledger` 全部通过，合计 passed=2965 failed=0。
+- 全量留到本批结束（S13 后）一并跑。
+
+### S6 拆每会话运行时（2026-12-20）
+
+实际改动：
+
+- 从 `SessionRuntime`（`io/host_endpoint.h` / `src/agent/io/session_endpoint.cpp`）拆出五个部件，
+  各自头文件在 `agent/lib/include/agentxx/agent/io/`、实现在 `src/agent/io/`：
+  - `session_inbox.{h,cpp}`：`SessionInbox`（消息队列、条目 id `q-N`、队列状态 `SessionQueueState`、
+    中断后待插入标记、collect 静默合并窗口与合并入队逻辑、待注入输入 id `i-N`）+
+    `SessionInboxHost`（收件箱回调接口：唤醒驱动、推送队列快照、写输入记录、回应答）+
+    `PendingInputQueue`（会话待注入输入队列，原 `Session::pendingInputs_` 的登记/取走/计数）。
+  - `delta_replay_buffer.{h,cpp}`：`DeltaReplayBuffer`（按 seq 单调追加的环形缓冲、单条过大跳过、
+    `since(seq)` 重放取值与序号倒退日志）。
+  - `sync_builder.{h,cpp}`：`SyncQueueSnapshot` + `sync_builder::buildFullSync` /
+    `buildTailSync` / `buildIncrementalSync`（完整 / 尾窗 / 增量同步载荷）。
+  - `interrupt_broker.{h,cpp}`：`InterruptBroker`（中断询问的 pending 表、通道、超时/取消等待、
+    `resolve` / `failAllPending` / `pendingRequests`；压缩应答 FIFO：`addCompactAck` /
+    `popCompactAck` / `takeCompactAck` / `takeAllCompactAcks`）。
+  - `grace_timer.{h,cpp}`：`GraceTimer`（断线宽限定时器 `start` / `cancel` / `armed`）。
+  - `input_ledger.{h,cpp}`：`InputLedger`（写入已受理输入 `session_input` 记录、状态更新、
+    重启恢复 `loadPending`、本地已受理集合）。
+- `SessionRuntime`：改为继承 `SessionInboxHost`（私有），构造时组装五个部件；保留轮次驱动
+  `run` / `stop`、发布 `publish` / `publishFromSession`、`sendFocusState`、`handle*` 请求、
+  后台任务段推送与订阅；原来直接持有 queue / deltaBuffer / pending_ / pendingCompactAcks_ /
+  graceTimer_ / locallyAdmittedInputs_ 的成员与函数全部改为调用部件。测试辅助
+  `isQueuePausedForTest` / `queueState` / `queueSizeForTest` 转发到 `inbox_`。
+- `Session`（`context.h` / `context.cpp`）：`pendingInputs_` 从 `std::vector<SessionPendingInput>`
+  改为 `PendingInputQueue`，三个旧方法保持签名转发。
+- 减少 friend：删 `SessionRuntime` 里 `friend class SessionIOAdapter`（`SessionIOAdapter` 只调用
+  公开方法）与 `HostEndpoint` 的 `friend class SessionRuntime`（会话运行时只走端点公开接口）；
+  `HostEndpoint` 仍保留 `friend class AgentEndpoint`（它直接访问连接表 `connections_`）。
+- 注释同步：`conversation_types.h` 的 `WireSyncPayload` 字段注释改为 `SessionMeta::deltaSeq` /
+  `Session::viewHistory().streamingView`。
+- 文档：`docs/{zh-cn,en}/design/index.md` 的 io/ 代码结构树补 6 个新头文件，`SessionRuntime`
+  的说明与结构图改为列出五个部件。
+
+与 plan 文字的差异：
+- plan 写“`SessionInbox`（消息队列 + collect 窗口 + 待注入输入）”。实际把待注入输入队列做成
+  同文件里的 `PendingInputQueue`，由 `Session` 持有（`Session::enqueuePendingInput` /
+  `takePendingInputs` / `pendingInputCount` 在没有会话运行时的场景也会被节点与测试调用）；
+  `SessionInbox` 仍负责给待注入输入分配 id（`i-N`），与原 `nextInboxId_` 一致。
+
+验证：
+
+- 新增源文件后重新 `cmake <nested_lib_build>`；`--quick lib test`、`--quick client` 构建通过，
+  benchmark 单独编过。
+- `agentxx_test --log-level warn boundaries input_delivery session_sync session_admin remote_agent
+  cancel event_delivery session_persistence wire_schema`：boundaries 22、wire_schema 1127、
+  event_delivery 65、session_persistence 749、remote_agent 368、input_delivery 145、
+  session_admin 55、session_sync 38、cancel 46，合计 passed=2615 failed=0。
+- 纯注释改动后的复跑（`boundaries input_delivery session_sync session_admin remote_agent cancel
+  event_delivery`）：合计 passed=739 failed=0。
 - 全量留到本批结束（S13 后）一并跑。

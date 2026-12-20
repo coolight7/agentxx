@@ -117,25 +117,12 @@ void Session::persistThrottled(std::string_view reason) {
 
 void Session::enqueuePendingInput(SessionPendingInput input) {
     assertIoThread();
-    if (input.delivery.empty()) {
-        input.delivery = std::string{InputDelivery::NextTurn};
-    }
-    pendingInputs_.push_back(std::move(input));
+    pendingInputs_.enqueue(std::move(input));
 }
 
 std::vector<SessionPendingInput> Session::takePendingInputs(std::string_view delivery) {
     assertIoThread();
-    std::vector<SessionPendingInput> out;
-    auto                             it = pendingInputs_.begin();
-    while (it != pendingInputs_.end()) {
-        if (it->delivery == delivery) {
-            out.push_back(std::move(*it));
-            it = pendingInputs_.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    return out;
+    return pendingInputs_.take(delivery);
 }
 
 /// 用量记录聚合 → 会话累计用量 (界面展示"已消耗 token"用)

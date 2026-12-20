@@ -1,6 +1,12 @@
 #pragma once
 
 #include "agentxx/agent/io/agent_io.h"
+#include "agentxx/agent/io/delta_replay_buffer.h"
+#include "agentxx/agent/io/grace_timer.h"
+#include "agentxx/agent/io/input_ledger.h"
+#include "agentxx/agent/io/interrupt_broker.h"
+#include "agentxx/agent/io/session_inbox.h"
+#include "agentxx/agent/io/sync_builder.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/session_input_sink.h"
 #include "asio/any_io_executor.hpp"
@@ -38,6 +44,7 @@ namespace agent {
 
 class BaseAgent;
 class Session;
+class SessionStore;
 class AgentHost;
 class HostEndpoint;
 class AgentEndpoint;
@@ -136,7 +143,8 @@ private:
 // ---------------------------------------------------------------------------
 
 class SessionRuntime : public agentxx::agent::SessionInputSink,
-                       public std::enable_shared_from_this<SessionRuntime> {
+                       public std::enable_shared_from_this<SessionRuntime>,
+                       private SessionInboxHost {
 public:
 
     struct Config {
@@ -274,7 +282,7 @@ public:
     // ----- SessionInputSink -----
 
     bool turnActive() const noexcept override {
-        return turnActive_.load(std::memory_order_acquire) || !messageQueue_.empty();
+        return turnActive_.load(std::memory_order_acquire) || !inbox_.empty();
     }
 
     bool submitTurnInput(std::string_view text, std::string_view source, bool unpausePaused)
@@ -304,29 +312,38 @@ public:
         turnActive_.store(v, std::memory_order_release);
     }
     bool isQueuePausedForTest() const noexcept {
-        return queueState_ == SessionQueueState::Paused;
+        return inbox_.isHalted();
     }
     SessionQueueState queueState() const noexcept {
-        return queueState_;
+        return inbox_.state();
     }
     size_t queueSizeForTest() const noexcept {
-        return messageQueue_.size();
+        return inbox_.size();
     }
 
 private:
 
-    friend class SessionIOAdapter;
+    // ----- SessionInboxHost (收件箱回调) -----
 
-    using ErrorCode    = utilxx_base::AsioErrorCode;
-    using RespChannel  = asio::experimental::concurrent_channel<void(ErrorCode, utilxx_base::Json)>;
-    using WakeChannel  = asio::experimental::concurrent_channel<void(ErrorCode, int)>;
+    bool isTurnActive() const override {
+        return turnActive_.load(std::memory_order_acquire);
+    }
+    void wakeDriver() override;
+    void notifyQueueChanged() override;
+    void persistInputAdmitted(const MessageQueueItem& item, uint64_t reqId) override;
+    void persistInputDropped(std::string_view id) override;
+    void replyUserInput(
+        const std::shared_ptr<AgentIOTransportBase>& sender,
+        uint64_t                                     reqId,
+        std::string_view                             delivery,
+        std::string_view                             status,
+        std::string_view                             reason        = {},
+        std::string                                  detail        = {},
+        std::string_view                             itemId        = {}
+    ) override;
 
-    struct PendingInterrupt {
-        std::shared_ptr<RespChannel> ch;
-        std::string                  node;
-        std::string                  value;
-        std::string                  argJson;
-    };
+    using ErrorCode = utilxx_base::AsioErrorCode;
+    using WakeChannel = asio::experimental::concurrent_channel<void(ErrorCode, int)>;
 
     // ----- 发布 -----
 
@@ -338,65 +355,33 @@ private:
 
     // ----- 同步与历史 -----
 
-    std::optional<std::vector<WireDelta>> deltasSince(uint64_t seq);
-    WireSyncPayload                       buildFullSync();
-    WireSyncPayload                       buildTailSync(size_t tailCount);
-    WireSyncPayload
-        buildIncrementalSync(std::vector<SequencedViewMessage> rows, uint64_t afterSeq);
     size_t effectiveSyncTailCount(int32_t historyTail) const noexcept;
-    std::shared_ptr<Session> session();
-    std::shared_ptr<BaseAgent> agent() const;
+    std::shared_ptr<Session>      session();
+    std::shared_ptr<SessionStore> sessionStore() const;
+    std::shared_ptr<BaseAgent>    agent() const;
+    SyncQueueSnapshot             queueSnapshot() const;
 
     // ----- 输入与队列 -----
 
-    std::string pushMessageQueueItem(
-        std::string                  text,
-        std::string                  model,
-        std::vector<MediaAttachment> attachments,
-        std::string                  delivery,
-        bool                         recovered      = false,
-        std::string                  source         = {},
-        bool                         unpauseHalted  = false,
-        bool                         resumeIfPaused = false
-    );
     void interruptAndRunNext();
-    void clearMessageQueue();
-    bool removeQueueItem(std::string_view itemId);
-    void setQueueState(SessionQueueState state, std::string_view reason);
-    bool isQueueHalted() const noexcept {
-        return queueState_ == SessionQueueState::Paused;
-    }
-    void flushCollectWindow();
+    void onCancel(std::string_view reason = "unspecified");
 
     /// 空数据应答 (ok=true): 回给发起请求的那条连接
     void replyOkTo(const std::shared_ptr<AgentIOTransportBase>& sender, uint64_t reqId);
 
-    /// 输入受理应答 (data: {status, delivery, itemId, reason?, detail?})
-    void replyUserInput(
-        const std::shared_ptr<AgentIOTransportBase>& sender,
-        uint64_t         reqId,
-        std::string_view delivery,
-        std::string_view status,
-        std::string_view reason = {},
-        std::string      detail = {},
-        std::string_view itemId = {}
-    );
-
     // ----- 持久化输入记录 -----
 
-    void persistInputAdmitted(const MessageQueueItem& item, uint64_t reqId);
-    void persistInputStatus(std::string_view id, std::string_view status, uint64_t promotedSeq = 0);
+    void persistInputStatus(
+        std::string_view id,
+        std::string_view status,
+        uint64_t         promotedSeq = 0
+    );
     void recoverPendingInputs();
-
-    // ----- 中断 -----
-
-    bool resolveInterrupt(int64_t id, utilxx_base::Json result);
-    void failAllPending();
-    void onCancel(std::string_view reason = "unspecified");
 
     // ----- 结束与宽限 -----
 
     void stopImpl();
+    void onGraceExpired();
     void startGraceTimer();
     void cancelGraceTimer();
     bool agentConfigAllowsHeadlessTurn() const;
@@ -422,50 +407,31 @@ private:
     /// 交给 BaseAgent 的 io 口 (第一次用到时创建)
     std::shared_ptr<SessionIOAdapter> ioAdapter_;
 
-    // delta 环形缓冲 (仅 ex_ 线程访问)
-    std::deque<WireDelta> deltaBuffer_;
+    // 五个协作部件 (实现见各自头文件; 全部只在 ex_ 线程访问)
 
-    // 服务端消息队列 (仅 ex_ 线程访问)
-    std::deque<MessageQueueItem> messageQueue_;
-    uint64_t                     nextQueueItemId_ = 1;
-    SessionQueueState            queueState_       = SessionQueueState::Idle;
-    bool                         pendingInsert_    = false;
+    /// delta 重放缓冲 (按 seq 单调追加)
+    DeltaReplayBuffer deltaBuffer_;
+    /// 消息队列 + 队列状态 + collect 静默合并窗口 + 待注入输入 id
+    SessionInbox inbox_;
+    /// 中断询问与压缩应答
+    InterruptBroker interruptBroker_;
+    /// 断线宽限定时器
+    GraceTimer graceTimer_;
+    /// 输入记录持久化 (session_input 表)
+    InputLedger ledger_;
 
-    /// `collect` 静默合并窗口暂存 (仅 ex_ 线程)
-    struct CollectEntry {
-        std::shared_ptr<AgentIOTransportBase> sender; ///< 发起这条输入连接 (应答只回它)
-        uint64_t                              reqId = 0;
-        std::string                           text;
-        std::string                           model;
-        std::vector<MediaAttachment>          attachments;
-    };
-    std::vector<CollectEntry>           collectPending_;
+    // collect 静默合并窗口定时器 (由 SessionRuntime 持有, 到期刷 inbox_)
     std::shared_ptr<asio::steady_timer> collectTimer_;
-    uint64_t                            nextInboxId_ = 1;
-    std::set<std::string, std::less<>>  locallyAdmittedInputs_;
 
     // 唤醒 channel
     std::shared_ptr<WakeChannel> wakeChannel_;
 
-    // pending interrupt (仅 ex_ 线程访问)
-    std::map<int64_t, PendingInterrupt> pending_;
-    int64_t                             nextReqId_ = 1;
-
-    // grace 定时器
-    std::shared_ptr<asio::steady_timer> graceTimer_;
-
-    // 后台任务段刷新定时器
+    // grace / 后台任务段刷新定时器 (后台任务推送留在本类)
     std::shared_ptr<asio::steady_timer> asyncWorksStatsTimer_;
     bool                                asyncWorksStatsPending_ = false;
 
-    /// 等压缩完成的应答 (按会话 FIFO: 同一会话可能连续提交多次压缩)
-    struct PendingCompactAck {
-        uint64_t                              reqId = 0;
-        std::shared_ptr<AgentIOTransportBase> sender;
-    };
-    std::deque<PendingCompactAck> pendingCompactAcks_;
-    bool                          sessionSubscribed_ = false;
-    size_t                        compactDoneSubId_  = 0;
+    bool sessionSubscribed_ = false;
+    size_t compactDoneSubId_ = 0;
 
     std::atomic<bool> running_{false};
     std::atomic<bool> turnActive_{false};
@@ -649,7 +615,6 @@ private:
 
 class HostEndpoint : public std::enable_shared_from_this<HostEndpoint> {
     friend class AgentEndpoint;
-    friend class SessionRuntime;
 
 public:
 
