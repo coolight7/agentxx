@@ -1,0 +1,582 @@
+#include "agentxx-client/io/tui/ui_components.h"
+#include "ui_components_internal.h"
+
+#include "agentxx-client/io/tui/framework/owned_reflect.h"
+#include "agentxx-client/io/tui/framework/tui_i18n.h"
+#include "agentxx-client/io/tui/markdown_block.h"
+#include "agentxx-client/io/tui/text_layout.h"
+#include "agentxx-client/io/tui/ui_value_runtime.h"
+#include "fmt/format.h"
+#include "ftxui/screen/terminal.hpp"
+#include "markdown/state_diagram.hpp"
+#include "utilxx/diff_util.h"
+#include "utilxx_base/log.h"
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <functional>
+#include <limits>
+#include <string>
+#include <tuple>
+#include <utility>
+
+using namespace ftxui;
+
+namespace agentxx {
+namespace client {
+namespace ui_detail {
+
+// ---------------------------------------------------------------------------
+// 交互控件与表单
+// ---------------------------------------------------------------------------
+
+std::string controlEditText(const Item& item, const UiFormState* form) {
+    if (form != nullptr) {
+        if (const auto* state = form->find(item.id);
+            state != nullptr && state->initialized && state->edited) {
+            return state->editText;
+        }
+    }
+    const Json value = jsonOf(item.valueJson);
+    if (value.is_string()) {
+        return value.get<std::string>();
+    }
+    if (value.is_number()) {
+        return numText(value.get<double>());
+    }
+    if (value.is_boolean()) {
+        return value.get<bool>() ? "true" : "false";
+    }
+    return {};
+}
+
+int controlSelected(const Item& item, const UiFormState* form) {
+    if (form != nullptr) {
+        if (const auto* state = form->find(item.id); state != nullptr && state->initialized) {
+            return state->selected;
+        }
+    }
+    return optionIndex(item.options, item.valueJson);
+}
+
+bool controlChecked(const Item& item, const UiFormState* form) {
+    if (form != nullptr) {
+        if (const auto* state = form->find(item.id); state != nullptr && state->initialized) {
+            return state->checked;
+        }
+    }
+    const Json value = jsonOf(item.valueJson);
+    return value.is_boolean() && value.get<bool>();
+}
+
+int inputFieldWidth(std::string_view value) {
+    return std::max(4, pluginxx::ui::displayWidth(value) + 2);
+}
+
+std::string maskedText(std::string_view text) {
+    size_t count = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        // 非 UTF-8 继续字节 (0b10xxxxxx) 不计入字符数
+        if ((static_cast<unsigned char>(text[i]) & 0xC0U) != 0x80U) {
+            ++count;
+        }
+    }
+    std::string out;
+    out.reserve(count * 3U); // "•" 在 UTF-8 里是 3 字节
+    for (size_t i = 0; i < count; ++i) {
+        out += "•";
+    }
+    return out;
+}
+
+Element inputFieldRow(
+    const std::string& value,
+    const std::string& placeholder,
+    const Item&        item,
+    const UiRenderCtx& ctx
+) {
+    const auto&        theme = *ctx.theme;
+    const bool         empty = value.empty();
+    const std::string& shown = empty ? placeholder : value;
+    Element            el
+        = text(" " + shown + " ") | color(empty ? theme.hintColor : theme.inputTextColor) | xflex;
+    if (ctx.form != nullptr && ctx.form->focusedId == item.id) {
+        el = el | bold | underlined;
+    }
+    return hbox({std::move(el)}) | bgcolor(theme.inputBgColor);
+}
+
+Element inputStepButton(std::string_view label, const TUITheme& theme) {
+    return text(label) | bgcolor(theme.buttonBgColor) | color(theme.buttonTextColor);
+}
+
+void addControlRegion(
+    std::vector<UiHitRegion>& regions,
+    const UiRenderCtx&        ctx,
+    const Item&               item,
+    int                       x,
+    int                       y,
+    int                       w,
+    int                       sub
+) {
+    UiHitRegion region;
+    region.kind    = UiHitRegionKind::Form;
+    region.x       = x;
+    region.y       = y;
+    region.w       = w;
+    region.h       = 1;
+    region.id      = item.id;
+    region.sub     = sub;
+    region.plugin  = ctx.plugin;
+    region.ownerId = ctx.ownerId;
+    regions.push_back(std::move(region));
+}
+
+const Item* findControl(const std::vector<Item>& items, std::string_view id) {
+    for (const auto& item : items) {
+        if (item.kind == "Control" && item.id == id) {
+            return &item;
+        }
+        if (!item.children.empty()) {
+            if (const auto* hit = findControl(item.children, id); hit != nullptr) {
+                return hit;
+            }
+        }
+    }
+    return nullptr;
+}
+
+std::string defaultEditText(const Item& item) {
+    return controlEditText(item, nullptr);
+}
+
+double parseNumber(const std::string& text, bool integer, double fallback) {
+    if (text.empty()) {
+        return fallback;
+    }
+    char*  end = nullptr;
+    double v   = std::strtod(text.c_str(), &end);
+    if (end == nullptr || *end != '\0') {
+        return fallback;
+    }
+    return integer ? std::round(v) : v;
+}
+
+void popCodePoint(std::string& text) {
+    if (text.empty()) {
+        return;
+    }
+    size_t i = text.size();
+    while (i > 0 && (static_cast<unsigned char>(text[i - 1]) & 0xC0) == 0x80) {
+        --i;
+    }
+    if (i > 0) {
+        --i;
+    }
+    text.erase(i);
+}
+
+bool validateNumber(const Item& item, UiFormControlState& state) {
+    const std::string text = state.edited ? state.editText : defaultEditText(item);
+    if (text.empty()) {
+        state.tip = tr("ui.invalidNumber");
+        return false;
+    }
+    char*  end = nullptr;
+    double v   = std::strtod(text.c_str(), &end);
+    if (end == nullptr || *end != '\0') {
+        state.tip = item.integer ? std::string{tr("ui.invalidInteger")}
+                                 : std::string{tr("ui.invalidNumber")};
+        return false;
+    }
+    if (item.integer && std::fabs(v - std::round(v)) > 1e-9) {
+        state.tip = std::string{tr("ui.invalidInteger")};
+        return false;
+    }
+    if (item.hasMin && v < item.minValue) {
+        state.tip = trf("ui.outOfRange", numText(item.minValue));
+        return false;
+    }
+    if (item.hasMax && v > item.maxValue) {
+        state.tip = trf("ui.outOfRange", numText(item.maxValue));
+        return false;
+    }
+    state.tip.clear();
+    return true;
+}
+
+double stepOf(const Item& item) {
+    return (item.hasStep && item.step > 0.0) ? item.step : 1.0;
+}
+
+} // namespace ui_detail
+
+using namespace agentxx::client::ui_detail;
+
+// ---------------------------------------------------------------------------
+// 表单状态
+// ---------------------------------------------------------------------------
+
+void initFormState(UiFormState& form, const std::vector<pluginxx::ui::Item>& items) {
+    for (const auto& item : items) {
+        if (item.kind == "Control" && !item.id.empty()) {
+            auto& state = form.ensure(item.id);
+            if (!state.initialized) {
+                state.initialized = true;
+                state.selected    = optionIndex(item.options, item.valueJson);
+                const Json value  = jsonOf(item.valueJson);
+                state.checked     = value.is_boolean() && value.get<bool>();
+                state.editText    = controlEditText(item, nullptr);
+                state.edited      = false;
+            }
+        }
+        if (!item.children.empty()) {
+            initFormState(form, item.children);
+        }
+    }
+}
+
+std::vector<std::string> collectControlIds(const std::vector<pluginxx::ui::Item>& items) {
+    std::vector<std::string> out;
+    for (const auto& item : items) {
+        if (item.kind == "Control" && !item.id.empty()) {
+            out.push_back(item.id);
+        }
+        if (!item.children.empty()) {
+            auto sub = collectControlIds(item.children);
+            out.insert(out.end(), sub.begin(), sub.end());
+        }
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// 表单交互
+// ---------------------------------------------------------------------------
+
+UiFormAction handleFormControlHit(
+    const std::vector<pluginxx::ui::Item>& items,
+    UiFormState&                           form,
+    std::string_view                       controlId,
+    int                                    sub,
+    const UiRenderCtx&                     ctx
+) {
+    const pluginxx::ui::Item* item = findControl(items, controlId);
+    if (item == nullptr || item->id.empty()) {
+        return UiFormAction::None;
+    }
+    auto& state = form.ensure(item->id);
+    if (!state.initialized) {
+        UiFormState tmp;
+        initFormState(tmp, items);
+        if (const auto* init = tmp.find(item->id); init != nullptr) {
+            state = *init;
+        } else {
+            state.initialized = true;
+        }
+    }
+    form.focusedId = item->id;
+    state.tip.clear();
+
+    if (item->control == "checkbox" || item->control == "switch") {
+        state.checked = !state.checked;
+        ++form.version;
+        return UiFormAction::Changed;
+    }
+    if (item->control == "buttons" || item->control == "select") {
+        if (sub < 0 || sub >= static_cast<int>(item->options.size())) {
+            return UiFormAction::None;
+        }
+        state.selected = sub;
+        ++form.version;
+        // "点击即提交"属中断表单的域内约定 (描述层只表达"值变化即派发")
+        const bool commitOnPick = (ctx.commitOnPick != nullptr) && ctx.commitOnPick(item->id);
+        return commitOnPick ? UiFormAction::Submit : UiFormAction::Changed;
+    }
+    if (item->control == "number") {
+        if (sub == 2) {
+            // 聚焦输入框 (首次聚焦时把缺省值填入编辑文本)
+            if (!state.edited) {
+                state.editText = defaultEditText(*item);
+            }
+            ++form.version;
+            return UiFormAction::Changed;
+        }
+        const double step = stepOf(*item);
+        const double base = parseNumber(
+            state.edited ? state.editText : defaultEditText(*item),
+            item->integer,
+            0.0
+        );
+        double v = base + ((sub == 1) ? step : -step);
+        if (item->hasMin) {
+            v = std::max(v, item->minValue);
+        }
+        if (item->hasMax) {
+            v = std::min(v, item->maxValue);
+        }
+        state.editText = numText(v);
+        state.edited   = true;
+        ++form.version;
+        return UiFormAction::Changed;
+    }
+    if (item->control == "text" || item->control == "password") {
+        if (!state.edited) {
+            state.editText = defaultEditText(*item);
+        }
+        ++form.version;
+        return UiFormAction::Changed;
+    }
+    return UiFormAction::None;
+}
+
+UiFormAction handleFormSubmitHit(std::string_view actionId) {
+    if (actionId == kFormSubmitActionId) {
+        return UiFormAction::Submit;
+    }
+    if (actionId == kFormCancelActionId) {
+        return UiFormAction::Cancel;
+    }
+    return UiFormAction::None;
+}
+
+bool handleFormKeyInput(
+    const std::vector<pluginxx::ui::Item>& items,
+    UiFormState&                           form,
+    const ftxui::Event&                    event
+) {
+    const auto ids = collectControlIds(items);
+    if (ids.empty()) {
+        return false;
+    }
+    // Escape: 释放焦点
+    if (event == ftxui::Event::Escape) {
+        if (form.focusedId.empty()) {
+            return false;
+        }
+        form.focusedId.clear();
+        ++form.version;
+        return true;
+    }
+    // Tab / Shift+Tab: 在控件间移动焦点
+    if (event == ftxui::Event::Tab || event == ftxui::Event::TabReverse) {
+        const bool forward = (event == ftxui::Event::Tab);
+        int        current = -1;
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (ids[i] == form.focusedId) {
+                current = static_cast<int>(i);
+                break;
+            }
+        }
+        const int n    = static_cast<int>(ids.size());
+        int       next = forward ? (current + 1) % n : ((current <= 0 ? n : current) - 1);
+        form.focusedId = ids[static_cast<size_t>(std::max(0, next))];
+        if (auto& state = form.ensure(form.focusedId); !state.initialized) {
+            UiFormState tmp;
+            initFormState(tmp, items);
+            if (const auto* init = tmp.find(form.focusedId); init != nullptr) {
+                state = *init;
+            }
+        }
+        ++form.version;
+        return true;
+    }
+    if (form.focusedId.empty()) {
+        return false;
+    }
+    const pluginxx::ui::Item* item = findControl(items, form.focusedId);
+    if (item == nullptr) {
+        return false;
+    }
+    auto& state = form.ensure(item->id);
+    if (!state.initialized) {
+        state.initialized = true;
+        state.editText    = defaultEditText(*item);
+    }
+
+    // 非输入类控件: 方向键/空格改变选中状态 (与中断表单同一套键盘语义)
+    if (item->control == "buttons") {
+        if (event == ftxui::Event::ArrowLeft || event == ftxui::Event::ArrowRight) {
+            const int n = static_cast<int>(item->options.size());
+            if (n > 0) {
+                const int dir  = (event == ftxui::Event::ArrowRight) ? 1 : n - 1;
+                state.selected = (state.selected + dir) % n;
+            }
+            state.tip.clear();
+            ++form.version;
+            return true;
+        }
+        return false;
+    }
+    if (item->control == "select") {
+        if (event == ftxui::Event::ArrowUp || event == ftxui::Event::ArrowDown) {
+            const int n     = static_cast<int>(item->options.size());
+            const int delta = (event == ftxui::Event::ArrowUp) ? -1 : 1;
+            state.selected  = std::clamp(state.selected + delta, 0, std::max(0, n - 1));
+            state.tip.clear();
+            ++form.version;
+            return true;
+        }
+        return false;
+    }
+    if (item->control == "checkbox" || item->control == "switch") {
+        if (event.is_character() && event.character() == " ") {
+            state.checked = !state.checked;
+            state.tip.clear();
+            ++form.version;
+            return true;
+        }
+        return false;
+    }
+    // 输入类控件 (text / number / password)
+    if (item->control != "text" && item->control != "number" && item->control != "password") {
+        return false;
+    }
+    if (item->control == "number"
+        && (event == ftxui::Event::ArrowUp || event == ftxui::Event::ArrowDown)) {
+        const double step = stepOf(*item);
+        const double base = parseNumber(
+            state.edited ? state.editText : defaultEditText(*item),
+            item->integer,
+            0.0
+        );
+        double v = base + ((event == ftxui::Event::ArrowUp) ? step : -step);
+        if (item->hasMin) {
+            v = std::max(v, item->minValue);
+        }
+        if (item->hasMax) {
+            v = std::min(v, item->maxValue);
+        }
+        state.editText = numText(v);
+        state.edited   = true;
+        state.tip.clear();
+        ++form.version;
+        return true;
+    }
+    // 单行输入框无光标定位: 左右方向键处理掉, 避免落到其他组件 (如滚动)
+    if (event == ftxui::Event::ArrowLeft || event == ftxui::Event::ArrowRight) {
+        return true;
+    }
+    if (event.is_character()) {
+        const std::string ch = event.character();
+        if (item->control == "number") {
+            // 数值框只接受数字与一个小数点/负号
+            for (char c : ch) {
+                const bool ok = std::isdigit(static_cast<unsigned char>(c)) != 0 || c == '.'
+                                || c == '-' || c == '+';
+                if (!ok) {
+                    return true; // 处理但忽略
+                }
+            }
+        }
+        if (!state.edited) {
+            // 首次输入: 替换缺省值 (与"点击输入框后直接输入"的语义一致)
+            state.editText.clear();
+            state.edited = true;
+        }
+        state.editText += ch;
+        state.tip.clear();
+        ++form.version;
+        return true;
+    }
+    if (event == ftxui::Event::Backspace) {
+        state.edited = true;
+        popCodePoint(state.editText);
+        state.tip.clear();
+        ++form.version;
+        return true;
+    }
+    if (event == ftxui::Event::Delete) {
+        state.editText.clear();
+        state.edited = true;
+        state.tip.clear();
+        ++form.version;
+        return true;
+    }
+    return false;
+}
+
+bool validateForm(const std::vector<pluginxx::ui::Item>& items, UiFormState& form) {
+    bool ok = true;
+    for (const auto& item : items) {
+        if (item.kind == "Control" && !item.id.empty()) {
+            auto& state = form.ensure(item.id);
+            if (!state.initialized) {
+                state.initialized = true;
+                state.editText    = defaultEditText(item);
+                state.selected    = optionIndex(item.options, item.valueJson);
+                const Json value  = jsonOf(item.valueJson);
+                state.checked     = value.is_boolean() && value.get<bool>();
+            }
+            if (item.control == "number") {
+                if (!validateNumber(item, state)) {
+                    ok = false;
+                }
+            } else if ((item.control == "buttons" || item.control == "select")
+                       && item.options.empty()) {
+                // 无候选项: 该控件的值无法确定, 拒绝提交并提示 (与渲染诊断行一致)
+                state.tip = std::string{tr("ui.noOptions")};
+                ok        = false;
+            }
+        }
+        if (!item.children.empty() && !validateForm(item.children, form)) {
+            ok = false;
+        }
+    }
+    ++form.version;
+    return ok;
+}
+
+utilxx_base::Json formValues(const std::vector<pluginxx::ui::Item>& items, UiFormState& form) {
+    utilxx_base::Json values = utilxx_base::Json::object();
+    /// 递归收集控件值到同一层对象 (容器内的控件与顶层控件平级)
+    std::function<void(const std::vector<pluginxx::ui::Item>&)> collect
+        = [&](const std::vector<pluginxx::ui::Item>& list) {
+              for (const auto& item : list) {
+                  if (item.kind == "Control" && !item.id.empty()) {
+                      auto& state = form.ensure(item.id);
+                      if (!state.initialized) {
+                          initFormState(form, {item});
+                      }
+                      if (item.control == "checkbox" || item.control == "switch") {
+                          values[item.id] = state.checked;
+                      } else if (item.control == "buttons" || item.control == "select") {
+                          const int idx = std::clamp(
+                              state.selected,
+                              0,
+                              std::max(0, static_cast<int>(item.options.size()) - 1)
+                          );
+                          if (!item.options.empty()) {
+                              values[item.id]
+                                  = jsonOf(item.options[static_cast<size_t>(idx)].valueJson);
+                          }
+                      } else if (item.control == "number") {
+                          const std::string text
+                              = state.edited ? state.editText : defaultEditText(item);
+                          const double v = parseNumber(text, item.integer, 0.0);
+                          // 整数控件写整数 (与声明一致), 浮点控件保留小数
+                          if (item.integer) {
+                              values[item.id] = utilxx_base::Json(static_cast<int64_t>(v));
+                          } else {
+                              values[item.id] = utilxx_base::Json(v);
+                          }
+                      } else if (item.control == "text" || item.control == "password") {
+                          values[item.id] = state.edited ? state.editText : defaultEditText(item);
+                      }
+                      // 未知控件形态不参与结果 (渲染为不可交互的诊断行)
+                  }
+                  if (!item.children.empty()) {
+                      collect(item.children);
+                  }
+              }
+          };
+    collect(items);
+    utilxx_base::Json out = utilxx_base::Json::object();
+    out["values"]         = std::move(values);
+    return out;
+}
+
+} // namespace client
+} // namespace agentxx

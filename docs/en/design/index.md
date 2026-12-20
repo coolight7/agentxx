@@ -1599,6 +1599,7 @@ agent/
 │   │   │   │   ├── plugin_kit.h      # C++ SDK header-only (PluginBase/Task/awaiters/tool/hook/capability/spawn under namespace agentxx::plugin; includes interface table aggregation & sync tool adapters)
 │   │   │   │   └── plugin_guard.h    # Exception boundary handling header-only for C ABI (namespace agentxx::plugin)
 │   │   │   ├── op_driver.h       # Async operation driver (AgentxxOpNotify Done protocol)
+│   │   │   ├── builtin_plugins.h # Exported built-in plugin table (get_builtin_plugins / get_builtin_manifests; query-only header, no plugin_manager.h)
 │   │   │   ├── plugin_manager.h  # PluginManager lifecycle (load/enable/disable/unload) /
 │   │   │   │                     #   PluginTool (C callback -> thread pool offload execution) /
 │   │   │   │                     #   PluginHookDispatchHandle (host-wide single dispatcher, 7 hooks) /
@@ -1616,6 +1617,7 @@ agent/
 │   │   ├── middlewares/          # Middlewares
 │   │   │   ├── middleware.h      # MiddlewareContext (middleware context + graph state scratch data) / State base class
 │   │   │   │                     #   scratch data keys are MiddlewareGraphDataKey<T>: the key name is the storage name, the value type comes from the key
+│   │   │   ├── interrupt_handle_arg.h # InterruptHandleArg (interrupt arg + interrupt UI description; parsed by clients without middleware.h)
 │   │   │   ├── middleware_handle.h # BaseMiddlewareHandleInterface / BaseMiddlewareHandle / MiddlewareWrapHandle / MiddlewareHooks
 │   │   │   ├── middleware_chain.h # snapshotMiddlewareHandles (how nodes take the handle snapshot without the full context header)
 │   │   │   ├── permission.h      # PermissionMiddleware (tool invocation permission HITL)
@@ -1723,7 +1725,11 @@ agent/
 │       │       ├── markdown_block.cpp, plugin_ui_items.cpp
 │       │       ├── tui_theme.cpp, tui_settings.cpp, tui_i18n.cpp
 │       │       ├── text_layout.cpp          # Text layout (wrapping / line estimation)
-│       │       ├── ui_components.cpp        # Single renderer of component descriptors (render/measure/hit regions)
+│       │       ├── ui_components.cpp        # Single renderer entry of component descriptors (capabilities/adapt/render+measure entry, main dispatch and list block)
+│       │       ├── ui_components_base.cpp   # Base helpers (sizes, text, wrapping, row model, spinner)
+│       │       ├── ui_components_blocks.cpp # Block renderers (diff / diagram / button / table / key-value / tree / progress / sparkline)
+│       │       ├── ui_components_form.cpp   # Interactive controls and forms (control rows, form init/hit/key input/values)
+│       │       ├── ui_components_internal.h # Internal parts shared by the files above (ui_detail namespace)
 │       │       ├── tui_sidebar_content.cpp # Sidebar content (Log / Info / Planning)
 │       │       ├── tui_log_sink.cpp        # TUI log sink
 │       │       ├── framework/              # TUI framework implementation (ui_action_list/tui_settings/...)

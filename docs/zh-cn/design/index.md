@@ -2356,6 +2356,7 @@ agent/
 │   │   │   │                     #    host/{loader,manifest,abi_util,capability_registry,capability_chain,
 │   │   │   │                     #          broadcast_registry,domain_services,host_core,tables_impl,lifecycle}.h)
 │   │   │   ├── plugin_interfaces.h # 接口协商 (三层协商的声明/校验) + 接口名目录 (plugin_interfaces)
+│   │   │   ├── builtin_plugins.h # 内置插件清单导出声明 (get_builtin_plugins / get_builtin_manifests; 只看清单时不用带 plugin_manager.h)
 │   │   │   ├── plugin_manager.h  # PluginManager 业务部分 (工具/权限/图/提示词/资源/功能埋点) /
 │   │   │   │                     #   PluginTool (C 回调→线程池卸载执行) /
 │   │   │   │                     #   PluginHookDispatchHandle (挂载级单派发器, 7 个通知型功能埋点);
@@ -2375,6 +2376,7 @@ agent/
 │   │   ├── middlewares/          # 中间件
 │   │   │   ├── middleware.h      # MiddlewareContext (中间件上下文 + 图状态临时数据) / State 基类
 │   │   │   │                     #   图状态临时数据键为 MiddlewareGraphDataKey<T>: 键名即存储名, 值类型由键推导
+│   │   │   ├── interrupt_handle_arg.h # InterruptHandleArg (中断参数 + 中断 UI 描述; 客户端只解析它, 不用带 middleware.h)
 │   │   │   ├── middleware_handle.h # BaseMiddlewareHandleInterface / BaseMiddlewareHandle / MiddlewareWrapHandle / MiddlewareHooks
 │   │   │   ├── middleware_chain.h # snapshotMiddlewareHandles (节点取 handle 快照的入口, 不带出上下文完整头)
 │   │   │   ├── permission.h      # PermissionMiddleware (工具权限 HIL)
@@ -2496,7 +2498,11 @@ agent/
 │       │       ├── scrollable.cpp
 │       │       ├── lazy_scrollable.cpp  # LazyScrollable 懒构建渲染实现
 │       │       ├── text_layout.cpp      # 文本布局 (折行/行数估算)
-│       │       ├── ui_components.cpp    # 组件描述唯一渲染实现 (渲染/测量/行内命中)
+│       │       ├── ui_components.cpp    # 组件描述唯一渲染入口 (能力段/适配/对外渲染测量入口, 主渲染分发与列表块)
+│       │       ├── ui_components_base.cpp # 基础换算 (尺寸, 文案, 文本折行, 行模型, 加载动画)
+│       │       ├── ui_components_blocks.cpp # 块渲染 (diff / 图表 / 按钮 / 表格 / 键值 / 树 / 进度 / 迷你图)
+│       │       ├── ui_components_form.cpp # 交互控件与表单 (控件渲染, 表单初始化/命中/键盘输入/取值)
+│       │       ├── ui_components_internal.h # 上面几个文件共用的内部件 (ui_detail 命名空间)
 │       │       ├── tui_sidebar_content.cpp # 侧边栏内容 (日志/信息/Planning)
 │       │       ├── tui_log_sink.cpp        # TUI 日志接收器
 │       │       ├── framework/              # TUI 框架层实现 (ui_action_list/tui_settings/...)

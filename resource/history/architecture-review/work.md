@@ -30,7 +30,8 @@
   - [x] S10 配置与数据模型拆分
   - [x] S11 中间件状态与节点
   - [x] S12 客户端（已做：按职责拆源文件、插件界面适配状态独立、overlays 按弹窗类别拆文件、
-        config_loader 底层辅助与各 yaml 段解析分文件；未做：ui_components 拆分、客户端 include 清理）
+        config_loader 底层辅助与各 yaml 段解析分文件、ui_components 按功能拆文件、
+        客户端改 include 窄类型头；未做：插件 UI 适配的成员函数搬进独立类）
   - [x] S13 lib 子模块依赖方向检查
 
 ## 阅读与整理记录
@@ -94,8 +95,7 @@
 ## 遗留事项
 
 - 按 plan.md 分批实施重构（S1–S13）：S1–S13 都已实施或部分实施（见下方实施记录与进度表）；
-  S12 剩下的几项见 “S12 客户端” 一节的“未做”：`ui_components.cpp` 按功能拆分、
-  客户端只 include 库的公开类型头，以及把插件 UI 适配的成员函数搬进独立类
+  S12 剩下的几项见 “S12 客户端” 一节的“未做”：把插件 UI 适配的成员函数搬进独立类
   （当前只把状态独立成 `TuiPluginUiState`）。
 - 全量 `agentxx_test --log-level warn` 结果记在 S12 一节的验证里。
 - 报告未逐行通读巨型实现文件（TUI 渲染、各插件实现、`openai_provider.cpp` 等），后续改到这些区域时
@@ -870,3 +870,67 @@ kit 头审查结论（未拆，仅记录）：
 - `cmake --build <nested_client>` 与 `cmake --build <nested_test>` 通过（无警告、无链接错误）；
 - `agentxx_test --log-level warn config_loader config_validation config_keys boundaries`：
   config_loader 456、config_validation 54、config_keys 211、boundaries 24，合计 passed=745 failed=0。
+
+#### S12-6 客户端改 include 窄类型头
+
+客户端原来直接 include 库的重量级模块头（`agent/context.h`、`middlewares/middleware.h`、
+`middlewares/permission.h`、`plugin/plugin_manager.h`）；这一步把库里的类型拆成单独的窄头，
+客户端只 include 它用到的那一份：
+
+- 新增 `agent/lib/include/agentxx/middlewares/interrupt_handle_arg.h`：
+  `InterruptHandleArg`（中断参数 + 中断 UI 描述）从 `middleware.h` 移到这里，`middleware.h`
+  include 它；客户端读中断参数只带这份头 + `ui_desc/interrupt_ui.h`（`makeInterruptResult` /
+  `interruptUiPlainText` 本来就在这个头里）；
+- 新增 `agent/lib/include/agentxx/plugin/builtin_plugins.h`：`get_builtin_plugins` /
+  `get_builtin_manifests` 的声明移到这里，`plugin_manager.h` include 它；`overlays_settings.cpp`
+  操作内置插件清单只带这份头；
+- 客户端 include 替换：
+  - `tui_context.h`：`agent/context.h` → `agent/io/wire_messages.h`（只用到 `WireDirEntry`）；
+  - `tui_state.h`：`agent/context.h` → `agent/conversation_types.h`（`ViewMessage` 等）；
+  - `agent_tui.h`：去掉 `agent/context.h`（需要的类型经上面的头带入）；
+  - `agent_stdio.cpp`、`agent_tui_endpoint.cpp`：`middlewares/middleware.h` → 上面两个窄头；
+  - `agent_tui.cpp` / `agent_tui_plugin_ui.cpp` / `agent_tui_ui_actions.cpp` /
+    `agent_tui_update.cpp`：去掉 `middlewares/middleware.h` 与 `middlewares/permission.h`（没用到）；
+  - `overlays.cpp` / `overlays_model.cpp` / `overlays_panels.cpp`：去掉 `plugin/plugin_manager.h`
+    与 `plugin/api/plugin_api.h`；`overlays_settings.cpp` 换成 `plugin/builtin_plugins.h`；
+- 文档：`docs/{zh-cn,en}/design/index.md` 的 lib 目录树补两个新头。
+
+仍 include 的库头是公开类型头：`agent/config_static.h`（`AgentConfigStatic` 取数据/工作目录）、
+`agent/config.h` / `conversation_types.h`、`agent/io/wire_messages.h` / `agent_io.h`、`agent/model_registry.h`。
+
+验证：
+
+- `agent/script/windows_debug_build.bat --quick lib` 通过（新头安装到 install 前缀）；
+- `cmake --build <nested_client>` 与 `<nested_test>` 通过；
+- `agentxx_test --log-level warn boundaries config_keys config_loader tui_widget tui_settings tui_scroll
+  tui_form tui_input tui_tool_header ui_items ui_snapshot jsonl_runner`：首跑 `tui_scroll` 的
+  1 个案（`scrollOffset` 期望 307 得到 306，忽略时间窗内的滚轮判定，与 include 无关）失败，
+  单独重跑 `tui_scroll` passed=1061 failed=0；其余模块合计 passed=3091 failed=0。
+
+#### S12-7 ui_components.cpp 按功能拆文件
+
+`agent/client/src/io/tui/ui_components.cpp`（3145 行）拆成四个文件 + 内部头，函数体只换位置
+（只有移进 `ui_detail` 命名空间与去掉定义处的默认参数两件事，代码一字未改）：
+
+| 文件 | 行数 | 内容 |
+|---|---|---|
+| `ui_components.cpp` | 约 1630 | 对外入口：能力段 `tuiUiCapabilities`、`adaptItems` / `adaptItem`、`renderItems` / `renderItem` / `renderItemJson`、`measureItem(s)`、`itemColor`、`resolveText`、`itemFromInterruptBlock`；主渲染分发 `renderItemRows` 与列表块（`renderListBlock` / `listButtonRows` / `resolveListLayout`）、文本加按钮合并 |
+| `ui_components_base.cpp` | 约 240 | 基础换算：`spaces` / `contentWidth` / `numText` / `jsonText` / `jsonOf` / `optionIndex`、`colsOf` / `rowsOf` / `gapCols`、`tuiSpinnerFrame` / `SpinnerGlyphNode` / `spinnerGlyph`、`insetsOf` / `textOf`、`stackRows` / `textLines` |
+| `ui_components_blocks.cpp` | 约 690 | 块渲染：`diffBlockLines`、`buildDiagram`、按钮（`buttonRoleOf` / `buttonCaption` / `buttonWidth` / `buttonElement`）、`actionIdOf`、`layoutColumnWidths` / `cellPadded`、`renderTable` / `renderKeyValue` / `renderTree`、`bucketize` / `renderSparkline` / `renderProgress` |
+| `ui_components_form.cpp` | 约 580 | 交互控件与表单：控件渲染助手（`controlEditText` / `controlSelected` / `controlChecked` / `inputFieldWidth` / `maskedText` / `inputFieldRow` / `inputStepButton` / `addControlRegion`）、表单查找与数值助手（`findControl` / `defaultEditText` / `parseNumber` / `popCodePoint` / `validateNumber` / `stepOf`）、对外表单入口（`initFormState` / `collectControlIds` / `handleFormControlHit` / `handleFormSubmitHit` / `handleFormKeyInput` / `validateForm` / `formValues`） |
+
+- 新内部头 `agent/client/src/io/tui/ui_components_internal.h`（`agentxx::client::ui_detail`）：
+  `Insets` / `Row` / `Rows` 与上面 base/blocks/form 三组函数的声明（文档注释跟声明走），
+  以及 `using` 类型别名（`Item` / `Edges` / `SizeValue` / `TextValue` / `Json` / `Element`）；
+- 四个 cpp 都在 `namespace client` 里 `using namespace agentxx::client::ui_detail;`，
+  所以调用点未改；对外入口仍留在 `namespace agentxx::client`（声明在 `ui_components.h`）；
+- 原来在匿名命名空间里的 `Row` / `Insets` 移到 `ui_detail`（别的头里没有同名类型）。
+
+验证：
+
+- `cmake --build <nested_client>` 与 `<nested_test>` 通过；
+- `agentxx_test --log-level warn boundaries ui_items ui_snapshot tui_form tui_input tui_widget
+  tui_tool_header tui_context_overlay tui_sidebar tui_theme tui_ui_items tui_interrupt jsonl_runner`：
+  boundaries 24、ui_items 117、ui_snapshot 22、tui_form 83、tui_input 125、tui_widget 217、
+  tui_tool_header 179、tui_context_overlay 98、tui_sidebar 45、tui_theme 22、tui_ui_items 334、
+  tui_interrupt 303、jsonl_runner 18，合计 passed=1587 failed=0。
