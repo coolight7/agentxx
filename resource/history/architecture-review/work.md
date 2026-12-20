@@ -689,3 +689,87 @@ kit 头审查结论（未拆，仅记录）：
   message_supplement 95、summarization 485、agent 217，合计 passed=1096 failed=0。
 - 注：测试可执行文件要从 `agent/build/windows-debug/exec` 目录跑（在仓库根目录跑会读到仓库根的
   `agentxx-config.yaml` 并卡在加载上）。
+
+### S13 lib 子模块依赖方向检查（2026-12-20）
+
+实际改动：
+
+- `boundaries` 新增规则 18「lib 子模块依赖方向」：
+  - `kLibModuleRules` 列出每个子模块允许引用的其它子模块；`base` / `ui_desc` / `store` 不引用
+    任何其它子模块，`util` 只引用 `base`，`event` 引用 base/store/util，`feature` 引用
+    base/event/util，`tools` / `nodes` / `protocol` / `middlewares` / `plugin` / `control` / `ffi`
+    列各自允许集合，`agent` 可引用其余全部；
+  - 模块名按文件所在目录取（`include/agentxx/<模块>/` 与 `src/<模块>/`，根下的单文件头不计）；
+    只统计 `agentxx/<模块>/...` 形式的 include；
+  - 两处报错：表里没登记的子模块（新增子模块要在清单里写明它能依赖谁），以及表里没允许的方向。
+- 断掉两条反向依赖（去掉后 `store` 不再依赖 agent，`feature` 不再依赖 agent）：
+  - 新增 `store/share_store_backend.h`：`ShareStoreBackend` 四个纯虚方法（`getShareStoreItem` /
+    `updateShareStoreItem` / `addShareStoreItem` / `shareStoreLastId`）；`SessionStore` 继承它并给
+    这四个方法加 `override`；`ValueStore` 的成员与构造参数改 `std::shared_ptr<ShareStoreBackend>`
+    （调用点不用改：`shared_ptr<SessionStore>` 直接转换），`value_store.cpp` 不再包含会话库头；
+  - 新增 `base/runtime_flags.h`：`devMode` 变量本体（`base::devMode`），`AgentConfigStatic::devMode`
+    改成引用它的 `inline static bool&`（赋值与读取写法不变），`feature.cpp` / `registry.cpp` 改读
+    `base::devMode`；
+  - 删掉 `feature.cpp` / `registry.cpp` 对 `agent/config_static.h` 的 include。
+- 文档：`docs/{zh-cn,en}/design/index.md` 代码结构树补 `base/runtime_flags.h`。
+
+未做（plan 里"视需要一起做"的部分）：`agent/lib/CMakeLists.txt` 已是
+`file(GLOB_RECURSE ... CONFIGURE_DEPENDS)`（新增源文件自动纳入），MSVC 侧也已由
+`agentxx_split_object_sources` 按固定块数拆 OBJECT 目标，改显式源列表与按子目录拆目标收益不大，
+本批不做。
+
+验证：
+
+- `--quick lib test client` 构建通过（拆分 client 源文件后 GLOB 自动重配重新收集源文件）。
+- `agentxx_test --log-level warn boundaries storage_consistency share_store session_persistence
+  feature_points config_keys settings_db`：boundaries 24（含规则 18 与扫描量下限）、
+  storage_consistency 203、share_store 77、session_persistence 749、feature_points 129、
+  config_keys 211、settings_db 73，合计 passed=1466 failed=0。
+
+### S12 客户端（2026-12-20）
+
+#### S12-1 按职责拆 TUI 客户端端点的源文件
+
+`agent/client/src/io/tui/agent_tui.cpp`（3542 行、102 个成员函数）按职责拆成五个文件，
+成员函数只在文件间移动（函数体一字未改）：
+
+| 文件 | 行数 | 内容 |
+|---|---|---|
+| `agent_tui.cpp` | 约 700 | 线程与组件树生命周期：构造/析构、`start` / `stop`、帧统计、复制选中文本 |
+| `agent_tui_endpoint.cpp` | 约 1700 | 客户端端点与请求应答：`onPeerMessage` / `onDelta` / `onSync` 与各类推送、`notePendingReply` / `takePendingReply` / `onReply`、分页拉取、输入发送与队列状态、连接状态与重试、`handleInterrupt` / `getInput` |
+| `agent_tui_ui_actions.cpp` | 约 800 | 界面状态与动作分发：打开各类弹窗/菜单、侧边栏 tab、语言切换、toast、`postRedraw` |
+| `agent_tui_plugin_ui.cpp` | 约 500 | 插件 UI 适配：内容渲染缓存、插件表单状态与提交、侧边栏区域点击与折叠态、面板增删与可见性上报、加载动画 |
+| `agent_tui_update.cpp` | 约 250 | 更新检查的界面部分：结果展示与提示弹窗 |
+
+- 原文件匿名命名空间里的小工具（`nextLocalRowId` / `foldLongUserMessage` /
+  `foldLongUserMessages` 与 `kUpdateCheckDelay` / `kUiAnimationTick`）提到内部头
+  `agent_tui_internal.h` 的 `tui_detail` 命名空间，供上面几个文件共用；
+- 原文件里若干带理由的段注释（连接状态、本地消息条数上限、历史分页、会话列表分页、增量补拉、
+  handleInterrupt、更新检查）随对应函数放回各新文件。
+
+#### S12-2 插件界面适配的状态独立成 TuiPluginUiState
+
+- 新增 `agent/client/include/agentxx-client/io/tui/tui_plugin_ui_state.h`：
+  `struct TuiPluginUiState` 收拢插件界面适配用的状态（折叠展开态 `collapseStates`、内容渲染缓存
+  `contentCache`、每帧值标记与帧序号、界面版本 `contentVersion`、插件表单 `forms` 与
+  `formFocusedOwner`、面板挂载标志、通用 overlay 的来源/组件/版本）；
+  `PluginFormData` 变成 `TuiPluginUiState::FormData`；
+- `TUIClientAgentIO` 里原来的 11 个成员换成 `TuiPluginUiState pluginUi_;`，读写点改走
+  `pluginUi_.xxx`（`agent_tui.h` 与 `agent_tui_plugin_ui.cpp` / `agent_tui_ui_actions.cpp` /
+  `agent_tui.cpp`）；`touchUiContentVersion()` 改为 `++pluginUi_.contentVersion`。
+
+与 plan 的差异 / 未做：
+
+- plan 写“`TUIClientAgentIO` 拆为‘客户端端点 / 请求应答’与‘界面状态与动作分发’，插件 UI 适配独立”。
+  目前做到：源文件按这三块 + 更新检查分开；插件界面适配的状态独立成 `TuiPluginUiState`（成员函数仍
+  是 `TUIClientAgentIO` 的成员，在 `agent_tui_plugin_ui.cpp`）。**没做**的是把成员函数搬进独立类
+  （需要一个宿主接口，跨线程投递与组件访问都要穿过去），以及 `overlays` / `ui_components` 按功能
+  拆分与 `config_loader.cpp` 按 yaml 段拆分 —— 这几项改动面大、当次预算不够，留待下一批。
+- 客户端 include 清理（只 include 库的公开类型头）未做：现在仍 include `agent/context.h`
+  （`input_bar.h` / `tui_state.h` / `overlays.h`）与 `middlewares/middleware.h`（`agent_stdio.cpp`）。
+
+验证：
+
+- `tui_widget` 217、`tui_settings` 579、`tui_input` 125、`tui_scroll` 1061、`tui_form` 83、
+  `tui_tool_header` 179、`ui_items` 117、`ui_snapshot` 22、`jsonl_runner` 18、`config_loader` 456，
+  合计 passed=2857 failed=0（S12-1 之后）；S12-2 之后复跑同一组与 `boundaries`。

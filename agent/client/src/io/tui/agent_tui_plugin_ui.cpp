@@ -86,10 +86,10 @@ void TUIClientAgentIO::reportSidebarRegionVisibility() {
 }
 
 void TUIClientAgentIO::syncPluginPanelSlotMount(bool mounted) {
-    if (pluginPanelSlotMounted_ == mounted) {
+    if (pluginUi_.panelSlotMounted == mounted) {
         return;
     }
-    pluginPanelSlotMounted_ = mounted;
+    pluginUi_.panelSlotMounted = mounted;
     auto mgr                = pluginManager_;
     if (!mgr) {
         return;
@@ -141,8 +141,8 @@ void TUIClientAgentIO::removePluginPanelTab(const std::string& id) {
     }
     sidebar_->removeTab(id);
     // 内容已不存在: 连同它的渲染缓存一起释放 (元素与 markdown 渲染器)
-    uiContentCache_.erase(std::string{agentxx::plugin::kClientUiSlotPanel} + "|" + id);
-    pluginContentFrameValues_.erase(std::string{agentxx::plugin::kClientUiSlotPanel} + "|" + id);
+    pluginUi_.contentCache.erase(std::string{agentxx::plugin::kClientUiSlotPanel} + "|" + id);
+    pluginUi_.frameValues.erase(std::string{agentxx::plugin::kClientUiSlotPanel} + "|" + id);
     postRedraw();
 }
 
@@ -160,26 +160,26 @@ const UiContentRender& TUIClientAgentIO::pluginContentRender(
     // 同一份输入是同一个文档版本（不用指针，地址会被新文档重用）
     inputs.documentVersion = content.documentVersion;
     inputs.width       = width;
-    inputs.uiVersion   = uiContentVersion_;
+    inputs.uiVersion   = pluginUi_.contentVersion;
     inputs.registry    = registry;
     // 表单状态版本要在判定缓存前读: 用户改了控件值/勾选/选中项或焦点移动,
     // 下一帧就要按新状态重建 (控件值由主程序维护, 内容版本不会因此变化)
-    const auto formIt  = pluginForms_.find(content.id);
-    inputs.formVersion = (formIt == pluginForms_.end()) ? 0 : formIt->second.state.version;
+    const auto formIt  = pluginUi_.forms.find(content.id);
+    inputs.formVersion = (formIt == pluginUi_.forms.end()) ? 0 : formIt->second.state.version;
     // 有每帧值的内容每帧重建一次: 否则值定格在构建时的那一帧
-    const auto framesIt = pluginContentFrameValues_.find(contentKey);
-    if (framesIt != pluginContentFrameValues_.end() && framesIt->second) {
-        inputs.frame = ++pluginContentFrameSerial_;
+    const auto framesIt = pluginUi_.frameValues.find(contentKey);
+    if (framesIt != pluginUi_.frameValues.end() && framesIt->second) {
+        inputs.frame = ++pluginUi_.frameSerial;
     }
 
-    return uiContentCache_.get(contentKey, inputs, [&](UiContentRender& out) {
+    return pluginUi_.contentCache.get(contentKey, inputs, [&](UiContentRender& out) {
         // 表单状态: 按最新描述初始化并保留用户已编辑的值 (含控件状态清理)
         static const std::vector<pluginxx::ui::Item> kNoBlocks;
         const std::vector<pluginxx::ui::Item>& blocks
             = content.document ? content.document->blocks : kNoBlocks;
         auto& form = formFor(content.id, content.plugin, blocks);
         // 记下这份内容要不要每帧重建 (下一次求缓存键时用)
-        pluginContentFrameValues_[contentKey] = pluginxx::ui::hasPerFrameValues(form.items);
+        pluginUi_.frameValues[contentKey] = pluginxx::ui::hasPerFrameValues(form.items);
 
         agentxx::client::UiRenderCtx rc;
         rc.theme            = &theme_;
@@ -253,21 +253,21 @@ bool TUIClientAgentIO::collapseExpanded(
     bool               defaultValue
 ) {
     const std::string key = ownerId + ":" + id;
-    auto              it  = collapseStates_.find(key);
-    if (it != collapseStates_.end()) {
+    auto              it  = pluginUi_.collapseStates.find(key);
+    if (it != pluginUi_.collapseStates.end()) {
         return it->second;
     }
     // 首次渲染时按描述缺省值登记 (点击切换后以登记值为准)
-    collapseStates_.emplace(key, defaultValue);
+    pluginUi_.collapseStates.emplace(key, defaultValue);
     return defaultValue;
 }
 
-TUIClientAgentIO::PluginFormData& TUIClientAgentIO::formFor(
+TuiPluginUiState::FormData& TUIClientAgentIO::formFor(
     const std::string&              ownerId,
     const std::string&              plugin,
     std::vector<pluginxx::ui::Item> items
 ) {
-    auto& data  = pluginForms_[ownerId];
+    auto& data  = pluginUi_.forms[ownerId];
     data.plugin = plugin;
     data.items  = std::move(items);
     // 按描述补齐控件状态 (已初始化的控件保留用户输入)
@@ -286,8 +286,8 @@ TUIClientAgentIO::PluginFormData& TUIClientAgentIO::formFor(
 }
 
 bool TUIClientAgentIO::submitSidebarForm(const std::string& ownerId, const std::string& plugin) {
-    auto it = pluginForms_.find(ownerId);
-    if (it == pluginForms_.end()) {
+    auto it = pluginUi_.forms.find(ownerId);
+    if (it == pluginUi_.forms.end()) {
         return false;
     }
     auto& form = it->second;
@@ -326,27 +326,27 @@ bool TUIClientAgentIO::cancelSidebarForm(const std::string& ownerId, const std::
 }
 
 bool TUIClientAgentIO::handleSidebarFormKey(const ftxui::Event& event) {
-    if (formFocusedOwner_.empty()) {
+    if (pluginUi_.formFocusedOwner.empty()) {
         return false;
     }
-    auto it = pluginForms_.find(formFocusedOwner_);
-    if (it == pluginForms_.end() || it->second.state.focusedId.empty()) {
-        formFocusedOwner_.clear();
+    auto it = pluginUi_.forms.find(pluginUi_.formFocusedOwner);
+    if (it == pluginUi_.forms.end() || it->second.state.focusedId.empty()) {
+        pluginUi_.formFocusedOwner.clear();
         return false;
     }
     auto& form = it->second;
     // 回车: 焦点在控件上时视为提交整份表单
     if (event == Event::Return) {
-        const std::string owner  = formFocusedOwner_;
+        const std::string owner  = pluginUi_.formFocusedOwner;
         const std::string plugin = form.plugin;
-        formFocusedOwner_.clear();
+        pluginUi_.formFocusedOwner.clear();
         submitSidebarForm(owner, plugin);
         postRedraw();
         return true;
     }
     if (agentxx::client::handleFormKeyInput(form.items, form.state, event)) {
         if (form.state.focusedId.empty()) {
-            formFocusedOwner_.clear();
+            pluginUi_.formFocusedOwner.clear();
         }
         postRedraw();
         return true;
@@ -379,9 +379,9 @@ bool TUIClientAgentIO::handleSidebarRegionClick(const ftxui::Mouse& mouse) {
     if (region->kind == UiHitRegionKind::Collapse) {
         // 折叠标题: 翻转主程序维护的展开状态, 下一帧按新状态渲染
         const std::string key = region->ownerId + ":" + region->id;
-        auto              it  = collapseStates_.find(key);
-        const bool        cur = (it == collapseStates_.end()) ? true : it->second;
-        collapseStates_[key]  = !cur;
+        auto              it  = pluginUi_.collapseStates.find(key);
+        const bool        cur = (it == pluginUi_.collapseStates.end()) ? true : it->second;
+        pluginUi_.collapseStates[key]  = !cur;
         // 展开状态是插件内容渲染的一项输入 (内容版本与表单版本都不会变)
         touchUiContentVersion();
         postRedraw();
@@ -397,8 +397,8 @@ bool TUIClientAgentIO::handleSidebarRegionClick(const ftxui::Mouse& mouse) {
         return true;
     }
     // 表单控件与提交行: 状态由主程序维护, 结果经动作通道回传
-    auto formIt = pluginForms_.find(region->ownerId);
-    if (formIt == pluginForms_.end()) {
+    auto formIt = pluginUi_.forms.find(region->ownerId);
+    if (formIt == pluginUi_.forms.end()) {
         return false;
     }
     auto& form = formIt->second;
@@ -412,7 +412,7 @@ bool TUIClientAgentIO::handleSidebarRegionClick(const ftxui::Mouse& mouse) {
         if (action == agentxx::client::UiFormAction::None) {
             return false;
         }
-        formFocusedOwner_ = region->ownerId;
+        pluginUi_.formFocusedOwner = region->ownerId;
         if (action == agentxx::client::UiFormAction::Submit) {
             // 点击即提交 (commitOnPick): 先校验再回传
             submitSidebarForm(region->ownerId, region->plugin);
@@ -422,7 +422,7 @@ bool TUIClientAgentIO::handleSidebarRegionClick(const ftxui::Mouse& mouse) {
     }
     if (region->kind == UiHitRegionKind::FormSubmit) {
         const auto action = agentxx::client::handleFormSubmitHit(region->id);
-        formFocusedOwner_.clear();
+        pluginUi_.formFocusedOwner.clear();
         if (action == agentxx::client::UiFormAction::Submit) {
             submitSidebarForm(region->ownerId, region->plugin);
         } else if (action == agentxx::client::UiFormAction::Cancel) {

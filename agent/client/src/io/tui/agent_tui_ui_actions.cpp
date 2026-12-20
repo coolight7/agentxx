@@ -543,9 +543,9 @@ void TUIClientAgentIO::openOverlay(
         owner,
         [this, owner] {
             modal_->popModal();
-            overlayComponent_.reset();
+            pluginUi_.overlayComponent.reset();
             // Esc/底栏关闭同样要撤销 overlay 区域的可见性 (插件定时器据此恢复暂停)
-            overlayOwnerPlugin_.clear();
+            pluginUi_.overlayOwnerPlugin.clear();
             reportOverlayVisible(false);
             // 回传一次：管理器据此删掉登记，后续广播不再写这个已关闭的弹窗
             if (auto mgr = pluginManager_) {
@@ -560,10 +560,10 @@ void TUIClientAgentIO::openOverlay(
     if (modal_->hasModal()) {
         modal_->popModal();
     }
-    overlayOwnerPlugin_ = owner;
-    overlayComponent_   = std::dynamic_pointer_cast<agentxx::client::CustomOverlay>(overlay);
+    pluginUi_.overlayOwnerPlugin = owner;
+    pluginUi_.overlayComponent   = std::dynamic_pointer_cast<agentxx::client::CustomOverlay>(overlay);
     // 打开时的那份内容是第一个版本 (与 ClientPluginManager 侧一致)
-    overlayRev_ = 1;
+    pluginUi_.overlayRev = 1;
     modal_->pushModal(std::move(overlay));
     // overlay 已上屏: 关联区域视为可见 (插件可据 `is_visible` 决定是否刷新内容)
     reportOverlayVisible(true);
@@ -572,8 +572,8 @@ void TUIClientAgentIO::openOverlay(
 
 void TUIClientAgentIO::updateOverlay(std::string plugin, std::string payload, uint64_t rev) {
     // UI 线程调用 (适配器经 postToUi 投递)
-    auto overlay = overlayComponent_.lock();
-    const bool onScreen = overlay && overlayOwnerPlugin_ == plugin;
+    auto overlay = pluginUi_.overlayComponent.lock();
+    const bool onScreen = overlay && pluginUi_.overlayOwnerPlugin == plugin;
     if (!onScreen) {
         // 弹窗已经不在屏幕上：不要凭空打开一个新的，只把"已关闭"回传一次
         if (auto mgr = pluginManager_) {
@@ -582,10 +582,10 @@ void TUIClientAgentIO::updateOverlay(std::string plugin, std::string payload, ui
         return;
     }
     // 投递到 UI 线程的过程中可能已经上屏了更新的内容: 晚到的旧内容直接丢掉
-    if (rev <= overlayRev_) {
+    if (rev <= pluginUi_.overlayRev) {
         return;
     }
-    overlayRev_ = rev;
+    pluginUi_.overlayRev = rev;
     overlay->setDocument(agentxx::client::overlayBlocksOf(payload));
     postRedraw();
 }
@@ -593,12 +593,12 @@ void TUIClientAgentIO::updateOverlay(std::string plugin, std::string payload, ui
 void TUIClientAgentIO::closeOverlay() {
     // UI 线程调用 (适配器经 postToUi 投递)
     // 只关自己的弹窗：插件关自己的 overlay 时不能把设置页这类核心弹窗一起关掉
-    auto overlay = overlayComponent_.lock();
+    auto overlay = pluginUi_.overlayComponent.lock();
     if (overlay && modal_ && modal_->activeModal() == overlay) {
         modal_->popModal();
     }
-    overlayComponent_.reset();
-    overlayOwnerPlugin_.clear();
+    pluginUi_.overlayComponent.reset();
+    pluginUi_.overlayOwnerPlugin.clear();
     reportOverlayVisible(false);
     postRedraw();
 }

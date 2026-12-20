@@ -2442,6 +2442,7 @@ agent/
 │   │   │   │   └── stdin_reader.h # 异步 stdin 读取器
 │   │   │   └── tui/
 │   │   │       ├── agent_tui.h   # TUIClientAgentIO (FTXUI 终端 UI, 接收/显示/排队/权限/日志)
+│   │   │       ├── tui_plugin_ui_state.h # TuiPluginUiState (插件界面适配的状态: 折叠态/内容缓存/表单/面板与 overlay)
 │   │   │       ├── tui_plugin_adapter.h # TUI 插件适配器 (UI 注册表/命令管线/client 事件转发)
 │   │   │       ├── scrollable.h  # Scrollable (一次性构建的可滚动容器, 侧边栏等短列表用)
 │   │   │       ├── lazy_scrollable.h # LazyScrollable (懒构建+LRU有界缓存+视口局部渲染)

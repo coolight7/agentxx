@@ -2,6 +2,7 @@
 
 #include "agentxx-client/config_loader.h"
 #include "agentxx-client/io/tui/content_cache.h"
+#include "agentxx-client/io/tui/tui_plugin_ui_state.h"
 #include "agentxx-client/io/tui/framework/modal_container.h"
 #include "agentxx-client/io/tui/framework/tui_context.h"
 #include "agentxx-client/io/tui/framework/tui_settings.h"
@@ -338,7 +339,7 @@ public:
     /// - 输入变化: 解析描述 → 按最新描述刷新表单状态 ([formFor]) → 建元素 →
     ///   上报可用尺寸 (插件据 `agentxx.client.ui_layout` 事件重排内容)
     /// - 缓存键见 [UiContentKey]: 内容版本 / 文档版本 / 可用宽度 / 表单状态版本 /
-    ///   界面版本 ([uiContentVersion_]) / 注册表快照
+    ///   界面版本 ([TuiPluginUiState::contentVersion]) / 注册表快照
     ///
     /// 返回的引用在下一次同一份内容重建前有效。
     const UiContentRender& pluginContentRender(
@@ -352,7 +353,7 @@ public:
     /// 这三类输入会让插件内容的渲染结果变化, 但内容版本 (插件推送) 与表单版本
     /// 都不会变, 因此要单独记一个版本让内容缓存失效。
     void touchUiContentVersion() {
-        ++uiContentVersion_;
+        ++pluginUi_.contentVersion;
     }
 
     /// 渲染 Info 栏内容 (UI 线程; 内置段落 + 插件 Info 段落)
@@ -504,53 +505,14 @@ public:
     /// - 键 = 归属 id + ":" + 组件 id; 未记录时写入描述缺省值并返回它
     bool collapseExpanded(const std::string& ownerId, const std::string& id, bool defaultValue);
 
-    /// 折叠分组展开状态表 (UI 线程独占; 键 = 归属 id + ":" + 组件 id)
-    ///
-    /// 这里是**唯一**的展开状态来源: 翻转后必须调用 [touchUiContentVersion],
-    /// 否则插件内容的渲染缓存不会失效, 界面看起来"点了没反应"。
-    std::map<std::string, bool, std::less<>> collapseStates_;
-
-    /// 侧边栏内容 (插件面板 / Info 段落) 的渲染缓存
-    ///
-    /// 每份内容按 [UiContentKey] 缓存一次渲染产物 (子项元素 + markdown 渲染器),
-    /// 输入没变时每帧直接复用: 元素指针不变, 滚动容器的高度缓存也随之保持有效。
-    /// 缓存项持有元素与渲染器, 元素生命周期与缓存项一致。
-    UiContentCache uiContentCache_;
-
-    /// 内容里有没有每帧值 (内容键 → 上次构建时发现的标记)
-    ///
-    /// 有每帧值的内容不能一直复用上一次的元素，否则值定格在第一帧；缓存键里带上
-    /// 帧序号 ([pluginContentFrameSerial_]) 让它每帧重建。没有每帧值的内容仍然复用，
-    /// 加载动画不靠重建 (见 `SpinnerGlyphNode` 绘制阶段取帧)。
-    std::map<std::string, bool> pluginContentFrameValues_;
-
-    /// 每帧值的帧序号 (有每帧值的内容每帧 +1, 让缓存键变化)
-    uint64_t pluginContentFrameSerial_ = 0;
-
-    /// 界面版本 (见 [touchUiContentVersion]): 主题 / 语言 / 折叠展开状态变化时 +1
-    uint64_t uiContentVersion_ = 0;
-
-    /// 插件表单 (面板 / Info 段落 / overlay 的控件): 归属 id → 状态 + 最近一次描述
-    ///
-    /// 控件值、勾选态、选中项与校验提示都由主程序维护 (UI 线程独占), 插件只收到
-    /// 提交结果 (`{"values":{控件 id: 值}}` 经动作通道回传), 不进入 UI 线程。
-    struct PluginFormData {
-        /// 归属插件名 (动作派发需要)
-        std::string                     plugin;
-        agentxx::client::UiFormState    state;
-        std::vector<pluginxx::ui::Item> items;
-    };
-
-    /// 归属 id → 表单数据 (键 = 面板 id / Info 段落 id)
-    std::map<std::string, PluginFormData, std::less<>> pluginForms_;
-
-    /// 当前拥有键盘焦点的表单归属 id (空 = 无焦点; 有焦点时字符键进入该表单)
-    std::string formFocusedOwner_;
+    /// 插件界面适配的状态 (UI 线程独占): 折叠态 / 内容渲染缓存 / 表单 / 面板与 overlay
+    /// - 字段含义见 [TuiPluginUiState]; 读写这些状态的成员函数在 agent_tui_plugin_ui.cpp
+    TuiPluginUiState pluginUi_;
 
     /// 取/刷新某归属的表单数据 (按最新描述初始化控件, 保留用户已编辑的值)
     /// - 返回映射内引用 (调用方直接修改状态; 键不存在时创建)
     /// - 控件状态变化后调用方应 [`postRedraw`] 触发重绘
-    PluginFormData& formFor(
+    TuiPluginUiState::FormData& formFor(
         const std::string&              ownerId,
         const std::string&              plugin,
         std::vector<pluginxx::ui::Item> items
@@ -881,8 +843,6 @@ private:
     /// client 插件管理器 (加载后不可变; uiRegistrySnapshot/hasCommand 线程安全)
     std::shared_ptr<agentxx::plugin::ClientPluginManager> pluginManager_;
 
-    /// 面板位置是否已挂上 (UI 线程独占; 见 syncPluginPanelSlotMount)
-    bool pluginPanelSlotMounted_ = false;
 
     /// F12: 切换日志窗口 tab
     void toggleLogWindow();
@@ -1070,18 +1030,6 @@ private:
     /// 打开 Logs 侧边栏底部 [Menu] 菜单弹窗 (LLM 上下文 / 压缩上下文 / 清空日志)
     void openLogsMenu();
 
-    /// 当前通用 overlay 的发起插件 (CUSTOM 内按钮与 close 的来源记录用;
-    /// 单模态 last-wins, 仅记日志与来源, 不做强互斥)
-    std::string overlayOwnerPlugin_;
-
-    /// 当前通用 overlay 组件 (只为"就地更新"判断弹窗是否还在屏幕上)
-    ///
-    /// UI 线程独占。弹窗被 Esc 关闭或被别的弹窗顶掉后，这里自然变空；
-    /// 更新路径发现不一致就不再写内容，而是回传一次"已经关掉了"。
-    std::weak_ptr<agentxx::client::CustomOverlay> overlayComponent_;
-
-    /// 当前通用 overlay 已显示的结果版本 (UI 线程独占; 打开时重新从 1 算起)
-    uint64_t overlayRev_ = 0;
 
     static constexpr const char* kLogTabId            = "xx_logs";
     static constexpr const char* kInfoTabId           = "xx_info";

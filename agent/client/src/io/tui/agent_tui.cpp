@@ -505,7 +505,7 @@ void TUIClientAgentIO::start() {
             }
             // 侧边栏表单焦点 (面板/Info 段落内的控件): 有焦点时输入先进入表单,
             // 避免字符被输入栏抢走; 未处理再走全局快捷键与输入栏
-            if (formFocusedOwner_.size() > 0 && handleSidebarFormKey(event)) {
+            if (pluginUi_.formFocusedOwner.size() > 0 && handleSidebarFormKey(event)) {
                 return true;
             }
             if (event == Event::F2) {

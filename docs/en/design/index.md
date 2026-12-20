@@ -1671,6 +1671,7 @@ agent/
 │   │   │   │   └── stdin_reader.h # Asynchronous stdin reader
 │   │   │   └── tui/
 │   │   │       ├── agent_tui.h   # TUIClientAgentIO (FTXUI terminal UI: reception/rendering/queues/permissions/logging)
+│   │   │       ├── tui_plugin_ui_state.h # TuiPluginUiState (plugin UI adaptation state: collapse states/content cache/forms/panels and overlay)
 │   │   │       ├── tui_plugin_adapter.h # TUI plugin adapter (UI registry / command pipeline / client event forwarding)
 │   │   │       ├── scrollable.h  # Scrollable (fully-constructed scrollable container for short lists such as sidebars)
 │   │   │       ├── lazy_scrollable.h # LazyScrollable (lazy construction + bounded LRU cache + viewport partial rendering)
