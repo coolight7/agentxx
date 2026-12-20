@@ -15,7 +15,7 @@
 #include "agentxx-client/io/tui/framework/tui_state.h"
 #include "agentxx-client/io/tui/tui_theme.h"
 #include "agentxx-test/test_framework.h"
-#include "agentxx/plugin/builtin_tool_renderers.h"
+#include "agentxx/plugin/client/builtin_tool_renderers.h"
 #include "agentxx_filesystem/agentxx_fs_plugin.h"
 #include "asio/io_context.hpp"
 #include "ftxui/dom/elements.hpp"
@@ -550,7 +550,7 @@ std::shared_ptr<agentxx::plugin::ClientUiRegistry> makeTestToolRegistry() {
     addTestRow(reg, "agentxx_planning", "agentxx_planning", "Plan", textRow(planningCollapsed), textRow(planningExpanded));
 
     // 主程序内置工具 (lib 内置实现, 没有对应插件): 主程序自身注册的渲染器
-    // - 见 agentxx/plugin/builtin_tool_renderers.h (只给显示名 + 折叠内容)
+    // - 见 agentxx/plugin/client/builtin_tool_renderers.h (只给显示名 + 折叠内容)
     addTestRow(reg, std::string{agentxx::plugin::kBuiltinRendererOwner}, "agentxx_share_store", "Store", agentxx::plugin::builtinShareStoreSummary, nullptr);
     addTestRow(reg, std::string{agentxx::plugin::kBuiltinRendererOwner}, "agentxx_subagent", "Subagent", agentxx::plugin::builtinSubagentSummary, nullptr);
     // 后台任务族 (运行中也要有内容, 不能只剩 "正在调用工具...")
@@ -1767,7 +1767,7 @@ void testTuiToolHeaderDuration() {
 
 // 主程序内置工具 (lib 内置实现: agentxx_share_store / agentxx_subagent) 头部特化渲染:
 // 显示名 + 一行摘要 (插件渲染器之外的"主程序内置渲染器"路径, 见
-// agentxx/plugin/builtin_tool_renderers.h)。展开体不受影响 (仍为参数/结果)。
+// agentxx/plugin/client/builtin_tool_renderers.h)。展开体不受影响 (仍为参数/结果)。
 void testTuiToolHeaderBuiltin() {
     ToolHeaderFixture f;
 

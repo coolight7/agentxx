@@ -6,7 +6,7 @@
 #include "agentxx-client/io/tui/framework/tui_settings.h"
 #include "agentxx-client/update_check.h"
 #include "agentxx/agent/io/channel_io_transport.h"
-#include "agentxx/plugin/client_plugin_manager.h"
+#include "agentxx/plugin/client/client_plugin_manager.h"
 #include "agentxx/util/settings_db.h"
 #include "ftxui/component/event.hpp"
 #include "ftxui/screen/screen.hpp"

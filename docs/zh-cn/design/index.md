@@ -2306,6 +2306,7 @@ agent/
 │   │   │       ├── wire_protocol.h   # Wire Protocol 消息类型与序列化
 │   │   │       ├── agent_io.h        # AgentIOBase 端点基类 (client/server 操作约定)
 │   │   │       ├── client_event_sink.h # 客户端事件接收器 (向 client 插件系统转发端点事件)
+│   │   │       ├── plugin_channel_agent_io.h # 插件通道的 client 端点 (服务端事件转成通道事件回调)
 │   │   │       ├── wire_messages.h   # Wire 协议数据结构 (WireMessage 及各 Wire* 消息)
 │   │   │       ├── transport.h       # 传输层抽象基类 (connect/recv/send/close/alive)
 │   │   │       ├── model_wire.h      # ModelConfig <-> WireModelAdd 转换 (只给需要的调用方)
@@ -2325,6 +2326,8 @@ agent/
 │   │   ├── plugin/               # 插件系统 (热插拔原生 C++ 插件, 纯 C ABI, API v1 —— 冻结核心 vtable + 19 张 agent 接口表 + 17 张 client 接口表)
 │   │   │   │                     #   插件框架 (C ABI 约定 / SDK 核心 / 主程序运行时 / 加载 / 清单解析) 已拆为
 │   │   │   │                     #   agent/third_party/cxx_pluginxx (命名空间 pluginxx); 本目录只保留主程序业务实现
+│   │   │   │                     #   接口表实现按表拆在 src/plugin/plugin_vtable_<表>.cpp, plugin_manager_vtable.cpp 只做分发;
+│   │   │   │                     #   plugin/client/ 下的 client 侧管理器与界面描述层运行时仍在 libagentxx (FFI 运行时需要)
 │   │   │   ├── api/              # 插件 API 头 (插件/主程序共用 C ABI 约定 + 插件 SDK; 主程序侧引用也走 api/ 前缀)
 │   │   │   │   ├── plugin_api.h      # umbrella: 包含 pluginxx/api/{abi,tables}.h + agent 业务表
 │   │   │   │   │                     #   (tools/permission/session/model/prompt/resources/graph)
@@ -2353,10 +2356,15 @@ agent/
 │   │   │   │                     #   十张通用表的状态与方法继承自 pluginxx::PluginHostCore,
 │   │   │   │                     #   加载/启停/禁用启用/卸载/级联继承自 pluginxx::PluginHostLifecycle
 │   │   │   │                     #   (业务数据经 pluginxx::DomainServices + 生命周期扩展点提供)
-│   │   │   ├── client_plugin_manager.h # ClientPluginManager (client 侧加载/UI 注册表/命令管线;
-│   │   │   │                     #   卸载与启停继承 pluginxx::PluginHostLifecycle, 加载为 client 特有实现)
+│   │   │   ├── plugin_command_port.h # 插件命令接口表 (agentxx.agent.control) 的转交端口:
+│   │   │   │                     #   控制面实现并装到 PluginManager 上, 插件模块不直接依赖控制面头
+│   │   │   ├── client/           # client 侧插件管理器与界面描述层运行时 (保留在 libagentxx: FFI 运行时由库加载和管理 client 插件)
+│   │   │   │   ├── client_plugin_manager.h # ClientPluginManager (client 侧加载/UI 注册表/命令管线;
+│   │   │   │   │                     #   卸载与启停继承 pluginxx::PluginHostLifecycle, 加载为 client 特有实现)
+│   │   │   │   ├── client_ui_content.h # 声明式界面内容运行时 (installAgentxxUiDefinition 等)
+│   │   │   │   ├── ui_variables.h # 界面变量作用域 (pluginxx::ui::ScopeBuilder 的三段名字)
+│   │   │   │   └── builtin_tool_renderers.h # 内置工具渲染器 (客户端专用展示)
 │   │   │   ├── plugin_graph_node.h # PluginGraphNode (插件自定义图节点, 统一 Operation 完成协议)
-│   │   │   ├── builtin_tool_renderers.h # 内置工具渲染器 (客户端专用展示)
 │   │   │   └── tool_registry.h   # 动态插件工具查表 (shared_ptr 保活, 静态工具名冲突检测)
 │   │   ├── middlewares/          # 中间件
 │   │   │   ├── middleware.h      # BaseMiddlewareHandle / MiddlewareContext / State 基类

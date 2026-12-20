@@ -1,6 +1,6 @@
 #include "agentxx-test/core/test_boundaries.h"
 
-#include "agentxx/plugin/client_plugin_manager.h"
+#include "agentxx/plugin/client/client_plugin_manager.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/plugin/api/agentxx_ui_blocks.g.h"
 #include "pluginxx/ui/gen/blocks.g.h"
@@ -321,7 +321,7 @@ void checkRenderLayerIncludes(const fs::path& root, Violations& v) {
     static const std::string_view kForbidden[] = {
         "agentxx-client/io/tui/agent_tui.h", // TUI 端点 (连接/会话状态/事件循环)
         "agentxx-client/io/tui/components/", // 具体界面部件 (持有会话镜像与端点)
-        "agentxx/plugin/client_plugin_manager.h", // 插件管理器实现 (加载/生命周期)
+        "agentxx/plugin/client/client_plugin_manager.h", // 插件管理器实现 (加载/生命周期)
         "agentxx/agent/io/",                      // 端点 / transport / wire
         "agentxx/agent/session",                  // 会话与持久化
         "agentxx/agent/agent_host.h",             // 主程序与子代理派生
@@ -1403,7 +1403,7 @@ void checkModelLayerIncludes(const fs::path& root, Violations& v) {
         "agentxx-client/io/tui/ui_components.h",       // 渲染层
         "agentxx-client/io/tui/surface.h",
         "agentxx-client/plugin_ui_items.h",
-        "agentxx/plugin/client_plugin_manager.h", // 插件管理器实现
+        "agentxx/plugin/client/client_plugin_manager.h", // 插件管理器实现
         "agentxx/agent/agent_host.h",             // 主程序与子代理派生
         "utilxx/http_client.h",                   // 网络
         "utilxx/ws_client.h",

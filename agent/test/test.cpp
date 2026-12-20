@@ -121,7 +121,7 @@
 #include "agentxx-test/test_toolcall_args.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
-#include "agentxx/plugin/client_ui_content.h"
+#include "agentxx/plugin/client/client_ui_content.h"
 #include "asio/awaitable.hpp"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"

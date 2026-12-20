@@ -11,7 +11,7 @@
 #include <string_view>
 
 namespace agentxx {
-namespace plugin {
+namespace agent {
 
 /// 插件通道的 client 端点: 把服务端产出的事件翻成通道事件回调
 ///
@@ -22,7 +22,7 @@ namespace plugin {
 ///
 /// 线程约定: 与基类一致, 全部状态只在 client io 线程读写。插件通道的 client 侧就用
 /// 主程序 io 执行器 (与根的 agent 侧同一个), 因此回调也在主程序 io 线程上执行。
-class PluginChannelAgentIO : public agent::EmbeddedClientAgentIO,
+class PluginChannelAgentIO : public EmbeddedClientAgentIO,
                              public std::enable_shared_from_this<PluginChannelAgentIO> {
 public:
 
@@ -94,15 +94,15 @@ protected:
     ) override;
 
     /// 逐条增量 (正文/思考/工具生命周期/生成阶段/提示)
-    void emitDeltaEvent(const agent::WireDelta& delta) override;
+    void emitDeltaEvent(const WireDelta& delta) override;
 
-    void onTurnResult(const agent::WireTurnResult& result) override;
+    void onTurnResult(const WireTurnResult& result) override;
 
-    void onContextStats(const agent::WireContextStats& stats) override;
+    void onContextStats(const WireContextStats& stats) override;
 
     void onServerReady() override;
 
-    void onPeerMessage(agent::WireMessage msg) override;
+    void onPeerMessage(WireMessage msg) override;
 
 private:
 
@@ -123,5 +123,5 @@ private:
     double      lastTps_ = 0.0;
 };
 
-} // namespace plugin
+} // namespace agent
 } // namespace agentxx

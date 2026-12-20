@@ -1,7 +1,7 @@
 #pragma once
 
 #include "agentxx-client/io/tui/agent_tui.h"
-#include "agentxx/plugin/client_plugin_manager.h"
+#include "agentxx/plugin/client/client_plugin_manager.h"
 #include "utilxx_base/json.h"
 #include <memory>
 #include <string>

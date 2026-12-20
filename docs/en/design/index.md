@@ -1570,6 +1570,7 @@ agent/
 │   │   │       ├── wire_protocol.h   # Wire Protocol message types and serialization
 │   │   │       ├── agent_io.h        # AgentIOBase endpoint base class (client/server operational contract)
 │   │   │       ├── client_event_sink.h # Client event sink (forwards endpoint events to client plugin system)
+│   │   │       ├── plugin_channel_agent_io.h # Client endpoint of a plugin channel (turns server events into channel callbacks)
 │   │   │       ├── wire_messages.h   # Wire protocol data structures (WireMessage and Wire* messages)
 │   │   │       ├── transport.h       # Transport layer abstract base class (connect/recv/send/close/alive)
 │   │   │       ├── model_wire.h      # ModelConfig <-> WireModelAdd conversion (only for callers that need it)
@@ -1599,7 +1600,13 @@ agent/
 │   │   │   │                     #   CapabilityRegistry / NativeLoader (dlopen <-> LoadLibraryW)
 │   │   │   ├── plugin_manager_base.h # Common base class for plugin managers (shared by agent/client: instance base, IO posting, waiting, memory management pair)
 │   │   │   ├── plugin_common.h   # Host-side common plugin utilities
-│   │   │   ├── client_plugin_manager.h # ClientPluginManager (client-side loading, UI registry, command pipeline)
+│   │   │   ├── plugin_command_port.h # Hand-off port of the plugin command table (agentxx.agent.control):
+│   │   │   │                     #   implemented by the control plane and installed on PluginManager; the plugin module does not include control headers
+│   │   │   ├── client/           # Client-side plugin manager and UI description runtime (stays in libagentxx: the FFI runtime loads and drives client plugins)
+│   │   │   │   ├── client_plugin_manager.h # ClientPluginManager (client-side loading, UI registry, command pipeline)
+│   │   │   │   ├── client_ui_content.h # Declarative UI content runtime (installAgentxxUiDefinition etc.)
+│   │   │   │   ├── ui_variables.h # UI variable scopes (the three scope names built with pluginxx::ui::ScopeBuilder)
+│   │   │   │   └── builtin_tool_renderers.h # Built-in tool renderers (client-side display)
 │   │   │   └── tool_registry.h   # Dynamic plugin tool lookup table (shared_ptr keepalive, static tool name conflict detection)
 │   │   ├── middlewares/          # Middlewares
 │   │   │   ├── middleware.h      # BaseMiddlewareHandle / MiddlewareContext / State base classes

@@ -3,7 +3,7 @@
 #include "agentxx-client/io/tui/framework/tui_state.h"
 #include "agentxx-client/io/tui/tui_theme.h"
 #include "agentxx/agent/context.h"
-#include "agentxx/plugin/client_plugin_manager.h"
+#include "agentxx/plugin/client/client_plugin_manager.h"
 #include "ftxui/screen/terminal.hpp"
 #include <atomic>
 #include <functional>

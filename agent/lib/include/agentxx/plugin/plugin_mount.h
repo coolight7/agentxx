@@ -119,45 +119,72 @@ public:
 
     /// 一个插件实例在本挂载上的记录
     ///
-    /// - `mountUserData` / `pluginMounted` / `resourcesFrozen` 是插件 `mount` 回调的
-    ///   产物与状态;
-    /// - 其余是撤销记录: 注册时逐条追加, 拆挂载时按 §"撤销顺序" 逐类撤销
-    ///   (事件订阅 → MCP → memory → skill → 图定义 → 图节点类型 → 提示词 →
-    ///   功能埋点实现 → 功能埋点声明 → 工具权限 → 工具)。
+    /// 按登记类别分成几组子结构, 撤销时按同样顺序逐类清理 (§"撤销顺序": 事件订阅
+    /// → MCP → memory → skill → 图定义 → 图节点类型 → 提示词 → 功能埋点实现
+    /// → 功能埋点声明 → 工具权限 → 工具):
+    /// - 实例引用与 [MountState] 是挂载状态 (插件 `mount` 回调的产物);
+    /// - 工具、权限、提示词、图的子结构是撤销记录: 注册时逐条追加, 拆挂载时整组清掉。
     struct Entry {
-        std::shared_ptr<PluginInstance> inst;
-        /// 插件 `mount` 返回的 per-agent 状态 (卸载时原样交回)
-        void* mountUserData = nullptr;
-        /// 插件 `mount` 是否已成功 (没有 mount 入口 = true)
-        bool pluginMounted = false;
-        /// 插件 `mount` 正在执行 (并发重复调用时后到者直接返回成功, 不重复回调)
-        bool mountInFlight = false;
-        /// 插件 `unmount` 回调还欠着 (禁用时同步拆记录, 回调稍后在 IO 线程补)
-        bool unmountPending = false;
-        /// 资源声明是否已冻结: 挂载期间允许登记 skill/memory/mcp, 挂载收尾冻结
-        bool resourcesFrozen = false;
-        /// 本挂载的插件配置 JSON (加载表 args 与 `plugin.mount[].args` 的合并结果)
-        std::string configJson;
-
-        /// 本挂载上注册的工具名 (含对象, 保活执行中的调用)
-        std::vector<std::string>                 tools;
-        std::vector<std::shared_ptr<PluginTool>> toolObjects;
-        /// 本挂载上声明的工具权限 (按工具名)
-        std::vector<std::string> permissionTools;
-        /// 本挂载占用的提示词键 (`system` / `append:<key>` / `tool:<名>`)
-        std::vector<std::string> promptKeys;
-        /// 本挂载注册的自定义图节点类型
-        struct GraphNodeRegistration {
-            std::string                       type;
-            AgentxxPluginGraphNodeRunStartFn  run_start  = nullptr;
-            AgentxxPluginGraphNodeRunCancelFn run_cancel = nullptr;
-            void*                             user_data  = nullptr;
-            std::string                       config_schema_json;
-            std::shared_ptr<GraphTypeSlot>    slot;
+        /// 挂载状态: 插件 `mount` / `unmount` 回调的进度与 per-agent 状态
+        struct MountState {
+            /// 插件 `mount` 返回的 per-agent 状态 (卸载时原样交回)
+            void* mountUserData = nullptr;
+            /// 插件 `mount` 是否已成功 (没有 mount 入口 = true)
+            bool pluginMounted = false;
+            /// 插件 `mount` 正在执行 (并发重复调用时后到者直接返回成功, 不重复回调)
+            bool mountInFlight = false;
+            /// 插件 `unmount` 回调还欠着 (禁用时同步拆记录, 回调稍后在 IO 线程补)
+            bool unmountPending = false;
+            /// 资源声明是否已冻结: 挂载期间允许登记 skill/memory/mcp, 挂载收尾冻结
+            bool resourcesFrozen = false;
+            /// 本挂载的插件配置 JSON (加载表 args 与 `plugin.mount[].args` 的合并结果)
+            std::string configJson;
         };
-        std::vector<GraphNodeRegistration> graphNodes;
-        /// 是否占用本 agent 的执行图定义 (独占 slot)
-        bool ownsGraphDefinition = false;
+
+        /// 本挂载上注册的工具 (对象保活执行中的调用)
+        struct ToolRecords {
+            std::vector<std::string>                 names;
+            std::vector<std::shared_ptr<PluginTool>> objects;
+        };
+
+        /// 本挂载上声明的工具权限 (按工具名)
+        struct PermissionRecords {
+            std::vector<std::string> tools;
+        };
+
+        /// 本挂载占用的提示词键 (`system` / `append:<key>` / `tool:<名>`)
+        struct PromptRecords {
+            std::vector<std::string> keys;
+        };
+
+        /// 本挂载注册的自定义图节点类型与图定义占用
+        struct GraphRecords {
+            /// 一个自定义图节点类型的注册项
+            struct NodeRegistration {
+                std::string                       type;
+                AgentxxPluginGraphNodeRunStartFn  run_start  = nullptr;
+                AgentxxPluginGraphNodeRunCancelFn run_cancel = nullptr;
+                void*                             user_data  = nullptr;
+                std::string                       config_schema_json;
+                std::shared_ptr<GraphTypeSlot>    slot;
+            };
+
+            std::vector<NodeRegistration> nodes;
+            /// 是否占用本 agent 的执行图定义 (独占 slot)
+            bool ownsDefinition = false;
+        };
+
+        std::shared_ptr<PluginInstance> inst;
+        /// 挂载状态 (回调进度 / per-agent 状态 / 配置)
+        MountState mount;
+        /// 工具注册记录
+        ToolRecords tools;
+        /// 工具权限声明记录
+        PermissionRecords permissions;
+        /// 提示词占用记录
+        PromptRecords prompt;
+        /// 图节点类型与图定义占用记录
+        GraphRecords graph;
     };
 
     PluginMount(

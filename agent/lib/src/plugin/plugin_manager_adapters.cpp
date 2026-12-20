@@ -276,8 +276,8 @@ int PluginMount::registerTool(PluginInstance* inst, const AgentxxPluginToolSpec*
     if (!toolRegistry()->registerTool(toolName, tool)) {
         return AGENTXX_RESULT_ERR_CONFLICT;
     }
-    entryOf(inst).tools.push_back(toolName);
-    entryOf(inst).toolObjects.push_back(tool);
+    entryOf(inst).tools.names.push_back(toolName);
+    entryOf(inst).tools.objects.push_back(tool);
     XX_LOGI("Plugin `{}` registered tool `{}`", inst->name, toolName);
     return AGENTXX_RESULT_OK;
 }
@@ -287,24 +287,24 @@ int PluginMount::unregisterTool(PluginInstance* inst, PluginxxStringView name) {
         return AGENTXX_RESULT_ERR_ARG;
     }
     std::string toolName = svToStr(name);
-    auto        it = std::find(entryOf(inst).tools.begin(), entryOf(inst).tools.end(), toolName);
-    if (it == entryOf(inst).tools.end()) {
+    auto        it = std::find(entryOf(inst).tools.names.begin(), entryOf(inst).tools.names.end(), toolName);
+    if (it == entryOf(inst).tools.names.end()) {
         XX_LOGW("Plugin `{}` unregister tool `{}` not owned by this plugin", inst->name, toolName);
         return AGENTXX_RESULT_ERR_NOT_OWNER;
     }
-    entryOf(inst).tools.erase(it);
+    entryOf(inst).tools.names.erase(it);
     toolRegistry()->unregisterTool(toolName);
     // 工具注销后其权限声明一并撤销: 避免残留声明影响后续同名工具
     unregisterToolPermission(inst, toolName);
-    entryOf(inst).toolObjects.erase(
+    entryOf(inst).tools.objects.erase(
         std::remove_if(
-            entryOf(inst).toolObjects.begin(),
-            entryOf(inst).toolObjects.end(),
+            entryOf(inst).tools.objects.begin(),
+            entryOf(inst).tools.objects.end(),
             [&toolName](const std::shared_ptr<PluginTool>& t) {
                 return t->get_definition().name == toolName;
             }
         ),
-        entryOf(inst).toolObjects.end()
+        entryOf(inst).tools.objects.end()
     );
     XX_LOGI("Plugin `{}` unregistered tool `{}`", inst->name, toolName);
     return AGENTXX_RESULT_OK;
@@ -336,8 +336,8 @@ int PluginMount::registerToolPermission(
     }
     std::string toolName{spec->tool_name.data, spec->tool_name.size};
     // 只接受本实例注册过的工具: 防止插件为其他插件/内置工具声明权限
-    if (std::find(entryOf(inst).tools.begin(), entryOf(inst).tools.end(), toolName)
-        == entryOf(inst).tools.end()) {
+    if (std::find(entryOf(inst).tools.names.begin(), entryOf(inst).tools.names.end(), toolName)
+        == entryOf(inst).tools.names.end()) {
         XX_LOGW(
             "Plugin `{}` register tool permission rejected: tool `{}` not owned by this plugin",
             inst->name,
@@ -400,12 +400,12 @@ int PluginMount::registerToolPermission(
     }
     permission->registerToolPermission(toolName, std::move(decl));
     if (std::find(
-            entryOf(inst).permissionTools.begin(),
-            entryOf(inst).permissionTools.end(),
+            entryOf(inst).permissions.tools.begin(),
+            entryOf(inst).permissions.tools.end(),
             toolName
         )
-        == entryOf(inst).permissionTools.end()) {
-        entryOf(inst).permissionTools.push_back(toolName);
+        == entryOf(inst).permissions.tools.end()) {
+        entryOf(inst).permissions.tools.push_back(toolName);
     }
     XX_LOGI("Plugin `{}` registered tool permission for `{}`", inst->name, toolName);
     return AGENTXX_RESULT_OK;
@@ -417,14 +417,14 @@ int PluginMount::unregisterToolPermission(PluginInstance* inst, PluginxxStringVi
     }
     std::string name = svToStr(toolName);
     auto        it   = std::find(
-        entryOf(inst).permissionTools.begin(),
-        entryOf(inst).permissionTools.end(),
+        entryOf(inst).permissions.tools.begin(),
+        entryOf(inst).permissions.tools.end(),
         name
     );
-    if (it == entryOf(inst).permissionTools.end()) {
+    if (it == entryOf(inst).permissions.tools.end()) {
         return AGENTXX_RESULT_ERR_NOT_FOUND;
     }
-    entryOf(inst).permissionTools.erase(it);
+    entryOf(inst).permissions.tools.erase(it);
     // 中间件未加载时无声明可撤销 (禁用/卸载阶段始终调用本函数做收尾)
     if (auto* permission = permissionMiddleware()) {
         permission->unregisterToolPermission(name);
@@ -542,17 +542,17 @@ int PluginMount::registerGraphNodeType(
     }
     // 记录注册 (卸载/禁用时清理; 注册表本身无法删除类型, 清理仅移出实例表,
     // 已编译 engine 不受影响 —— 节点工厂持有 weak_ptr, 实例释放后创建即失败)
-    entryOf(inst).graphNodes.erase(
+    entryOf(inst).graph.nodes.erase(
         std::remove_if(
-            entryOf(inst).graphNodes.begin(),
-            entryOf(inst).graphNodes.end(),
-            [&type](const Entry::GraphNodeRegistration& r) {
+            entryOf(inst).graph.nodes.begin(),
+            entryOf(inst).graph.nodes.end(),
+            [&type](const Entry::GraphRecords::NodeRegistration& r) {
                 return r.type == type;
             }
         ),
-        entryOf(inst).graphNodes.end()
+        entryOf(inst).graph.nodes.end()
     );
-    entryOf(inst).graphNodes.push_back(Entry::GraphNodeRegistration{
+    entryOf(inst).graph.nodes.push_back(Entry::GraphRecords::NodeRegistration{
         type,
         spec->run_start,
         spec->run_cancel,
@@ -562,7 +562,7 @@ int PluginMount::registerGraphNodeType(
             : std::string{},
         slot,
     });
-    auto&                          registration = entryOf(inst).graphNodes.back();
+    auto&                          registration = entryOf(inst).graph.nodes.back();
     AgentxxPluginGraphNodeTypeSpec slotSpec{};
     slotSpec.type = agentxx::plugin::PluginStringView::from(
         registration.type.data(),
@@ -615,13 +615,13 @@ int PluginMount::unregisterGraphNodeType(PluginInstance* inst, PluginxxStringVie
     }
     std::string typeStr = svToStr(type);
     auto        it      = std::find_if(
-        entryOf(inst).graphNodes.begin(),
-        entryOf(inst).graphNodes.end(),
-        [&typeStr](const Entry::GraphNodeRegistration& r) {
+        entryOf(inst).graph.nodes.begin(),
+        entryOf(inst).graph.nodes.end(),
+        [&typeStr](const Entry::GraphRecords::NodeRegistration& r) {
             return r.type == typeStr;
         }
     );
-    if (it == entryOf(inst).graphNodes.end()) {
+    if (it == entryOf(inst).graph.nodes.end()) {
         XX_LOGW(
             "Plugin `{}` unregister graph node type `{}` not owned by this plugin",
             inst->name,
@@ -632,7 +632,7 @@ int PluginMount::unregisterGraphNodeType(PluginInstance* inst, PluginxxStringVie
     if (it->slot) {
         it->slot->invalidate(inst);
     }
-    entryOf(inst).graphNodes.erase(it);
+    entryOf(inst).graph.nodes.erase(it);
     // GraphRegistry 无删除 API: 仅移出实例注册表; 若引擎尚未编译 (插件加载
     // 阶段) 而类型已被替换/删除, 图编译引用该类型将失败 → 主程序回退默认图
     XX_LOGI("Plugin `{}` unregistered graph node type `{}`", inst->name, typeStr);
@@ -679,7 +679,7 @@ int PluginMount::setGraphJson(PluginInstance* inst, PluginxxStringView graph_jso
             graphDefinitionBase_              = ctx->graphDefinitionJson.dump();
             graphDefinitionBaseCaptured_      = true;
             graphDefinitionOwner_             = inst->name;
-            entryOf(inst).ownsGraphDefinition = true;
+            entryOf(inst).graph.ownsDefinition = true;
         }
         ctx->graphDefinitionJson = agentxx::util::toNeographJson(j);
         XX_LOGI(
@@ -713,7 +713,7 @@ void PluginMount::releaseGraphDefinitionSlot(PluginInstance* inst) {
     }
     graphDefinitionOwner_.clear();
     if (auto* entry = findEntry(inst); entry != nullptr) {
-        entry->ownsGraphDefinition = false;
+        entry->graph.ownsDefinition = false;
     }
     graphDefinitionBase_.clear();
     graphDefinitionBaseCaptured_ = false;
@@ -729,15 +729,15 @@ PluginMount::RegistrationInventory PluginMount::registrationInventory(const Plug
     if (entry == nullptr) {
         return out;
     }
-    for (const auto& name : entry->tools) {
+    for (const auto& name : entry->tools.names) {
         if (toolRegistry() && toolRegistry()->contains(name)) {
             ++out.tools;
         }
     }
-    out.permissionTools    = entry->permissionTools.size();
+    out.permissionTools    = entry->permissions.tools.size();
     out.eventSubscriptions = inst.subscriptions.size();
 
-    for (const auto& graph : entry->graphNodes) {
+    for (const auto& graph : entry->graph.nodes) {
         if (graph.slot && graph.slot->snapshot().active) {
             ++out.graphNodeTypes;
         }

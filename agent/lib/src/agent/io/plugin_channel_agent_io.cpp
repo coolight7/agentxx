@@ -1,4 +1,4 @@
-#include "plugin_channel_agent_io.h"
+#include "agentxx/agent/io/plugin_channel_agent_io.h"
 
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/util/exception.h"
@@ -9,10 +9,10 @@
 #include <utility>
 
 namespace agentxx {
-namespace plugin {
+namespace agent {
 
 PluginChannelAgentIO::PluginChannelAgentIO(asio::any_io_executor ex, int64_t channelId) :
-    agent::EmbeddedClientAgentIO(std::move(ex)),
+    EmbeddedClientAgentIO(std::move(ex)),
     channelId_(channelId) {}
 
 // ---------------------------------------------------------------------------
@@ -109,9 +109,9 @@ void PluginChannelAgentIO::emitDeltaText(
     );
 }
 
-void PluginChannelAgentIO::emitDeltaEvent(const agent::WireDelta& delta) {
-    using T = agent::WireDelta::Type;
-    using R = agent::ViewMessage::Role;
+void PluginChannelAgentIO::emitDeltaEvent(const WireDelta& delta) {
+    using T = WireDelta::Type;
+    using R = ViewMessage::Role;
     switch (delta.type) {
         // 历史行 (整条下发): 插件侧的 TURN_START / TOOL_START / TOOL_END 从这里派生,
         // 不再有专门的 tool_start/tool_end 增量
@@ -195,7 +195,7 @@ void PluginChannelAgentIO::emitDeltaEvent(const agent::WireDelta& delta) {
         }
         case T::GenStatus: {
             utilxx_base::Json payload = utilxx_base::Json::object();
-            payload["phase"]          = std::string{agent::io::genPhaseToString(delta.genPhase)};
+            payload["phase"]          = std::string{io::genPhaseToString(delta.genPhase)};
             payload["toolName"]       = delta.toolName;
             emit(AGENTXX_PLUGIN_CHANNEL_EVT_GEN_STATUS, 0, {}, &payload);
             break;
@@ -203,10 +203,10 @@ void PluginChannelAgentIO::emitDeltaEvent(const agent::WireDelta& delta) {
         case T::MessageUITip: {
             utilxx_base::Json payload = utilxx_base::Json::object();
             switch (delta.tipType) {
-                case agent::WireDelta::TipType::Warning:
+                case WireDelta::TipType::Warning:
                     payload["level"] = "warning";
                     break;
-                case agent::WireDelta::TipType::Error:
+                case WireDelta::TipType::Error:
                     payload["level"] = "error";
                     break;
                 default:
@@ -227,7 +227,7 @@ void PluginChannelAgentIO::emitDeltaEvent(const agent::WireDelta& delta) {
     }
 }
 
-void PluginChannelAgentIO::onTurnResult(const agent::WireTurnResult& result) {
+void PluginChannelAgentIO::onTurnResult(const WireTurnResult& result) {
     // 先把积压的正文交出去, 再交本轮结束 (顺序对插件有意义)
     flushDeltaBatch();
     if (!segmentText_.empty()) {
@@ -251,7 +251,7 @@ void PluginChannelAgentIO::onTurnResult(const agent::WireTurnResult& result) {
     lastSegment_.clear();
 }
 
-void PluginChannelAgentIO::onContextStats(const agent::WireContextStats& stats) {
+void PluginChannelAgentIO::onContextStats(const WireContextStats& stats) {
     utilxx_base::Json payload = utilxx_base::Json::object();
     payload["contextTokens"]    = stats.contextTokens;
     payload["maxContextTokens"] = stats.maxContextTokens;
@@ -270,11 +270,11 @@ void PluginChannelAgentIO::onServerReady() {
     // 就绪事件由管理器发 (它知道根 id 与模型名): 这里不重复发
 }
 
-void PluginChannelAgentIO::onPeerMessage(agent::WireMessage msg) {
+void PluginChannelAgentIO::onPeerMessage(WireMessage msg) {
     std::visit(
         [this](auto&& m) {
             using T = std::decay_t<decltype(m)>;
-            if constexpr (std::is_same_v<T, agent::WireInterruptRequest>) {
+            if constexpr (std::is_same_v<T, WireInterruptRequest>) {
                 const int64_t id = m.id;
                 auto          ch = beginInterrupt(m.agentId, m.sessionId, id);
                 pendingInterruptId_.store(id, std::memory_order_release);
@@ -294,7 +294,7 @@ void PluginChannelAgentIO::onPeerMessage(agent::WireMessage msg) {
                     },
                     asio::detached
                 );
-            } else if constexpr (std::is_same_v<T, agent::WireInterruptExpired>) {
+            } else if constexpr (std::is_same_v<T, WireInterruptExpired>) {
                 expireInterrupt(m.id);
                 int64_t expected = m.id;
                 pendingInterruptId_.compare_exchange_strong(
@@ -305,7 +305,7 @@ void PluginChannelAgentIO::onPeerMessage(agent::WireMessage msg) {
                 utilxx_base::Json payload = utilxx_base::Json::object();
                 payload["id"]             = m.id;
                 emit(AGENTXX_PLUGIN_CHANNEL_EVT_INTERRUPT_EXPIRED, m.id, {}, &payload);
-            } else if constexpr (std::is_same_v<T, agent::WireReply>) {
+            } else if constexpr (std::is_same_v<T, WireReply>) {
                 // user_input 的应答 (data 里带 status/delivery/itemId): 转成受理事件
                 if (m.data.is_object() && m.data.contains("status")) {
                     utilxx_base::Json payload = utilxx_base::Json::object();
@@ -317,7 +317,7 @@ void PluginChannelAgentIO::onPeerMessage(agent::WireMessage msg) {
                     payload["ok"]       = m.ok;
                     emit(AGENTXX_PLUGIN_CHANNEL_EVT_INPUT_ACK, 0, {}, &payload);
                 }
-            } else if constexpr (std::is_same_v<T, agent::WireMessageQueueUpdate>) {
+            } else if constexpr (std::is_same_v<T, WireMessageQueueUpdate>) {
                 utilxx_base::Json payload = utilxx_base::Json::object();
                 payload["state"]          = m.state;
                 utilxx_base::Json items   = utilxx_base::Json::array();
@@ -331,12 +331,12 @@ void PluginChannelAgentIO::onPeerMessage(agent::WireMessage msg) {
                 payload["items"] = std::move(items);
                 emit(AGENTXX_PLUGIN_CHANNEL_EVT_QUEUE_STATE, 0, {}, &payload);
             } else {
-                agent::AgentIOBase::onPeerMessage(agent::WireMessage{std::move(m)});
+                AgentIOBase::onPeerMessage(WireMessage{std::move(m)});
             }
         },
         std::move(msg)
     );
 }
 
-} // namespace plugin
+} // namespace agent
 } // namespace agentxx

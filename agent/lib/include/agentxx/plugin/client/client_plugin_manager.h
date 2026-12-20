@@ -6,11 +6,11 @@
 // 主程序侧 vtable/管理器实现使用 SDK 提供的跨边界字符串工具 (PluginStringView /
 // PluginString); 该头后续会拆为 pluginxx/kit/kit.h (通用部分) + 本头的业务 helper
 #include "agentxx/plugin/api/client_plugin_kit.h"
-#include "agentxx/plugin/client_ui_content.h"
+#include "agentxx/plugin/client/client_ui_content.h"
 #include "agentxx/plugin/net_service.h"
 #include "agentxx/plugin/plugin_framework.h"
 #include "agentxx/plugin/plugin_interfaces.h"
-#include "agentxx/plugin/ui_variables.h"
+#include "agentxx/plugin/client/ui_variables.h"
 
 #include "asio/any_io_executor.hpp"
 #include "asio/awaitable.hpp"

@@ -92,7 +92,7 @@ bool PluginMount::acceptsRegistration(const PluginInstance* inst) {
 bool PluginMount::resourcesFrozen(const PluginInstance* inst) const {
     const auto* entry = findEntry(inst);
     // 没挂在本 agent 上的实例: 视为冻结 (拒绝登记), 调用点返回失败
-    return entry == nullptr ? true : entry->resourcesFrozen;
+    return entry == nullptr ? true : entry->mount.resourcesFrozen;
 }
 
 // =====================================================================
@@ -144,7 +144,7 @@ PluginMount::Entry& PluginMount::entryOf(PluginInstance* inst) {
 size_t PluginMount::mountedCount() const {
     return static_cast<size_t>(
         std::count_if(entries_.begin(), entries_.end(), [](const Entry& entry) {
-            return entry.pluginMounted;
+            return entry.mount.pluginMounted;
         })
     );
 }
@@ -159,7 +159,7 @@ bool PluginMount::mountedElsewhere(const PluginInstance* inst) const {
             continue;
         }
         const auto* entry = other->findEntry(inst);
-        if (entry != nullptr && entry->pluginMounted) {
+        if (entry != nullptr && entry->mount.pluginMounted) {
             return true;
         }
     }
@@ -169,7 +169,7 @@ bool PluginMount::mountedElsewhere(const PluginInstance* inst) const {
 std::vector<std::string> PluginMount::mountedNames() const {
     std::vector<std::string> out;
     for (const auto& entry : entries_) {
-        if (entry.inst && entry.pluginMounted) {
+        if (entry.inst && entry.mount.pluginMounted) {
             out.push_back(entry.inst->name);
         }
     }
@@ -202,15 +202,15 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
         co_return false;
     }
     if (auto* existing = findEntry(inst.get()); existing != nullptr) {
-        if (existing->pluginMounted) {
+        if (existing->mount.pluginMounted) {
             co_return true; // 幂等: 已经挂好
         }
-        if (existing->mountInFlight) {
+        if (existing->mount.mountInFlight) {
             // 同一个根被并发调用了两次 (根 init 的 plugin_mount 与运行时挂载驱动):
             // 后到者不重复回调插件 —— 前一次会把它做完
             co_return true;
         }
-        if (existing->unmountPending) {
+        if (existing->mount.unmountPending) {
             // 上次禁用只摘了注册, 插件的 unmount 回调还欠着 (禁用后立刻启用时, 禁用
             // 事务会主动作废): 先把欠的 unmount 补上再重新挂载, 否则旧挂载状态会丢,
             // 插件的 per-agent 状态再也拿不到释放的机会。
@@ -232,12 +232,12 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
 
     // 记录先建出来: 挂载期间的注册都要往它上面记账 (entryOf 同时登记反向引用)
     auto* entry            = &entryOf(inst.get());
-    entry->mountUserData   = nullptr;
-    entry->pluginMounted   = false;
-    entry->mountInFlight   = true;
-    entry->unmountPending  = false;
-    entry->resourcesFrozen = false;
-    entry->configJson      = inst->args.dump();
+    entry->mount.mountUserData   = nullptr;
+    entry->mount.pluginMounted   = false;
+    entry->mount.mountInFlight   = true;
+    entry->mount.unmountPending  = false;
+    entry->mount.resourcesFrozen = false;
+    entry->mount.configJson      = inst->args.dump();
     // 挂载级参数覆盖 (yaml `plugin.mount[].args`, 键 = 插件名): 与加载表 args 合并
     if (ctx->agentConfig && ctx->agentConfig->pluginMountArgs.is_object()
         && ctx->agentConfig->pluginMountArgs.contains(inst->name)) {
@@ -248,7 +248,7 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
             for (const auto& [key, value] : overrideArgs.items()) {
                 merged[key] = value;
             }
-            entry->configJson = merged.dump();
+            entry->mount.configJson = merged.dump();
         }
     }
 
@@ -258,9 +258,9 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
 
     if (!inst->mountFn) {
         // 无挂载入口 = 本插件无 agent 侧能力; 清单资源仍然按挂载应用
-        entry->pluginMounted   = true;
-        entry->mountInFlight   = false;
-        entry->resourcesFrozen = true;
+        entry->mount.pluginMounted   = true;
+        entry->mount.mountInFlight   = false;
+        entry->mount.resourcesFrozen = true;
         co_return true;
     }
 
@@ -276,7 +276,7 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
     spec.work_dir    = PluginStringView::from(workDir);
     spec.language    = PluginStringView::from(language);
     spec.model_json  = PluginStringView::from(modelJson);
-    spec.config_json = PluginStringView::from(entry->configJson);
+    spec.config_json = PluginStringView::from(entry->mount.configJson);
     spec.mount_seq   = mountSeq_;
 
     std::string mountError;
@@ -301,9 +301,9 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
         XX_LOGE("agent '{}' failed to mount plugin `{}`: {}", agentId_, inst->name, mountError);
         if (auto* failed = findEntry(inst.get()); failed != nullptr) {
             revokeEntry(*failed);
-            failed->mountUserData   = nullptr;
-            failed->pluginMounted   = false;
-            failed->resourcesFrozen = false; // 允许重新挂载时再次声明
+            failed->mount.mountUserData   = nullptr;
+            failed->mount.pluginMounted   = false;
+            failed->mount.resourcesFrozen = false; // 允许重新挂载时再次声明
         }
         std::erase_if(entries_, [&inst](const Entry& item) {
             return item.inst.get() == inst.get();
@@ -317,13 +317,13 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
                 host->unregisterCapability(inst.get(), cap.name, {});
             }
         }
-        entry->mountInFlight = false;
+        entry->mount.mountInFlight = false;
         co_return false;
     }
-    entry->mountUserData   = mountResult;
-    entry->pluginMounted   = true;
-    entry->mountInFlight   = false;
-    entry->resourcesFrozen = true; // 挂载收尾: 资源声明固定 (运行时注册会被拒)
+    entry->mount.mountUserData   = mountResult;
+    entry->mount.pluginMounted   = true;
+    entry->mount.mountInFlight   = false;
+    entry->mount.resourcesFrozen = true; // 挂载收尾: 资源声明固定 (运行时注册会被拒)
     // 挂载期间实例被请求关闭: 立刻拆掉, 否则注册会在关闭流程之后残留
     if (inst->lifetime && inst->lifetime->closeRequested()) {
         co_await unmountOneAsync(inst);
@@ -340,7 +340,7 @@ asio::awaitable<void> PluginMount::unmountOneAsync(std::shared_ptr<PluginInstanc
     auto* entry = findEntry(inst.get());
     // 禁用时已同步拆掉记录 (pluginMounted=false), 但插件 unmount 回调还欠着
     // (它需要 await, 只能在 IO 线程补): 两种状态都要走进来。
-    if (entry == nullptr || (!entry->pluginMounted && !entry->unmountPending)) {
+    if (entry == nullptr || (!entry->mount.pluginMounted && !entry->mount.unmountPending)) {
         co_return;
     }
     auto host = host_.lock();
@@ -349,13 +349,13 @@ asio::awaitable<void> PluginMount::unmountOneAsync(std::shared_ptr<PluginInstanc
     }
     // 拆挂载后该 agent 上的资源声明也一并撤销; 重新挂载时插件会再次声明
     const bool callUnmount = inst->unmountFn != nullptr;
-    entry->resourcesFrozen = false;
-    entry->unmountPending  = false;
-    entry->pluginMounted   = false;
+    entry->mount.resourcesFrozen = false;
+    entry->mount.unmountPending  = false;
+    entry->mount.pluginMounted   = false;
     if (callUnmount) {
         std::string unmountError;
         auto        instPtr = inst;
-        void*       mountUd = entry->mountUserData;
+        void*       mountUd = entry->mount.mountUserData;
         const bool  ok      = co_await pluginxx::awaitPluginLifecycleVoid(
             host->runtime(),
             instPtr,
@@ -432,40 +432,40 @@ void PluginMount::revokeEntry(Entry& entry) {
     }
 
     // ③ 执行图定义: 恢复占用前的定义 ("回到内置")
-    if (entry.ownsGraphDefinition) {
+    if (entry.graph.ownsDefinition) {
         releaseGraphDefinitionSlot(inst.get());
-        entry.ownsGraphDefinition = false;
+        entry.graph.ownsDefinition = false;
     }
 
     // ④ 图节点类型: 登记项失活 (类型名保留在注册表里, 不会再创建实例)
-    for (const auto& graph : entry.graphNodes) {
+    for (const auto& graph : entry.graph.nodes) {
         if (graph.slot) {
             graph.slot->invalidate(inst.get());
         }
     }
-    entry.graphNodes.clear();
+    entry.graph.nodes.clear();
 
     // ⑤ 提示词: 删除本实例的贡献并重新合成 (不写回旧值, 不顶掉别的实例)
     removePromptContributions(inst->name);
-    entry.promptKeys.clear();
+    entry.prompt.keys.clear();
 
     // ⑥ 工具权限声明: 工具不再可调用, 声明无需保留
     if (auto* permission = permissionMiddleware(); permission != nullptr) {
-        for (const auto& name : entry.permissionTools) {
+        for (const auto& name : entry.permissions.tools) {
             permission->unregisterToolPermission(name);
         }
     }
-    entry.permissionTools.clear();
+    entry.permissions.tools.clear();
 
     // ⑧ 工具: 从注册表移除; 工具对象移入回收站, 保活仍在执行中的调用
-    for (const auto& name : entry.tools) {
+    for (const auto& name : entry.tools.names) {
         toolRegistry()->unregisterTool(name);
     }
-    entry.tools.clear();
-    for (auto& tool : entry.toolObjects) {
+    entry.tools.names.clear();
+    for (auto& tool : entry.tools.objects) {
         retiredTools_.push_back(std::move(tool));
     }
-    entry.toolObjects.clear();
+    entry.tools.objects.clear();
 }
 
 void PluginMount::detachInstance(PluginInstance* inst) {
@@ -480,9 +480,9 @@ void PluginMount::detachInstance(PluginInstance* inst) {
     // 禁用 = 拆挂载 (设计: disable → 全部挂载 unmount; enable → 重新 mount):
     // 注册同步摘干净, 插件 unmount 回调记为欠着, 由 [unmountOneAsync] 在 IO 线程补。
     // entry 本身保留 —— 回调还要用它上面的 `mountUserData`。
-    entry->pluginMounted   = false;
-    entry->unmountPending  = inst->unmountFn != nullptr;
-    entry->resourcesFrozen = false;
+    entry->mount.pluginMounted   = false;
+    entry->mount.unmountPending  = inst->unmountFn != nullptr;
+    entry->mount.resourcesFrozen = false;
 }
 
 void PluginMount::clearInstanceRecords(PluginInstance* inst) {
@@ -490,21 +490,21 @@ void PluginMount::clearInstanceRecords(PluginInstance* inst) {
         return;
     }
     if (auto* entry = findEntry(inst); entry != nullptr) {
-        entry->tools.clear();
-        entry->toolObjects.clear();
-        entry->permissionTools.clear();
-        entry->graphNodes.clear();
-        entry->promptKeys.clear();
+        entry->tools.names.clear();
+        entry->tools.objects.clear();
+        entry->permissions.tools.clear();
+        entry->graph.nodes.clear();
+        entry->prompt.keys.clear();
     }
 }
 
 void PluginMount::releaseInstanceInstances(PluginInstance& inst) {
     if (auto* entry = findEntry(&inst); entry != nullptr) {
-        for (auto& tool : entry->toolObjects) {
+        for (auto& tool : entry->tools.objects) {
             retiredTools_.push_back(std::move(tool));
         }
-        entry->toolObjects.clear();
-        entry->tools.clear();
+        entry->tools.objects.clear();
+        entry->tools.names.clear();
     }
 }
 

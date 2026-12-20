@@ -602,6 +602,11 @@ MCP、FFI `cli.exec`、深链接、插件 `call_command`) 共用一份定义。
 | `unregister_command` | `name` (全名或短名) | 空 |
 | `call_command` | `AgentxxPluginCommandRequest` | CLI 信封 JSON |
 
+实现分工: 三个成员在 `agent/lib/src/plugin/plugin_vtable_control.cpp` 只做参数形状校验,
+命令表操作经 `PluginCommandPort` (`agentxx/plugin/plugin_command_port.h`) 转交控制面
+(`agent/lib/src/control/plugin_control_port.cpp`); 控制面在 `ControlPlane::create` 时把端口
+装到 `PluginManager` 上, `stop` 时取下, 插件模块不直接 include 控制面头文件。
+
 注册规则:
 
 - 只允许根 agent 在 `mount` 回调里注册; 在 `start` 里注册回 `ERR_NO_AGENT` 且不产生副作用;
@@ -1402,7 +1407,7 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
    - 少数工具由 **lib 内置实现**提供、没有对应插件 (当前为 `agentxx_share_store` 会话共享存储
      与 `agentxx_subagent` 子代理委派)，其工具行同样登记成 `agentxx.client.tool` 上的
      声明项 + 内容：`agentxx::plugin::registerBuiltinToolRows(mgr)`
-     (见 [builtin_tool_renderers.h](/agent/lib/include/agentxx/plugin/builtin_tool_renderers.h))，
+     (见 [builtin_tool_renderers.h](/agent/lib/include/agentxx/plugin/client/builtin_tool_renderers.h))，
      内部走 `ClientPluginManager::registerBuiltinToolContent` (归属名固定为 `agentxx.core`)。
    - 与插件内容的区别只在"谁来算": 内置工具行的内容是一个普通函数, 在 client io 线程同步跑完;
      插件内容跑生成函数 (插件执行线程, 异步约定)。两者共用同一张渲染表与同一个按 (调用,
@@ -2008,7 +2013,7 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 > capability 返回 `int`、tool 返回普通值、跨边界传 STL 参数必须编译失败）。
 >
 > 插件框架定向探针：`AGENTXX_ENABLE_SANITIZER=ON`（默认开启，与 ASan/UBSan 同一开关）
-> 且**非 Release 配置**（`XX_IS_RELEASE_D=0`）时，对 `lib/src/plugin/*.cpp` 与
+> 且**非 Release 配置**（`XX_IS_RELEASE_D=0`）时，对 `lib/src/plugin/*.cpp`、`lib/src/plugin/client/*.cpp` 与
 > `test/plugin/*.cpp` 追加 `-fsanitize=undefined`
 > （运行库经顶层非 Release 的 sanitizer 链接参数注入），不重编第三方依赖；用于 `PluginManager`/
 > `ClientPluginManager` 与 header-only 的 Operation/InstanceLifetime 运行时的未定义行为验证。

@@ -12,6 +12,7 @@
 #include "agentxx/control/mdns.h"
 #include "agentxx/control/net_peer.h"
 #include "agentxx/control/peer_store.h"
+#include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/settings_db.h"
 #include "agentxx/version.h"
@@ -23,6 +24,7 @@
 #include "utilxx/http_server.h"
 #include "utilxx_base/log.h"
 #include "command_handlers.h"
+#include "plugin_control_port.h"
 #include <algorithm>
 #include <chrono>
 #include <set>
@@ -78,7 +80,14 @@ ControlPlane::ControlPlane(std::shared_ptr<agent::AgentHost> host, Config config
     fallbackRuntimeId_ = generateRuntimeId();
 }
 
-ControlPlane::~ControlPlane() = default;
+ControlPlane::~ControlPlane() {
+    // 未显式 stop 就销毁时也要把插件命令端口摘掉 (stop 里已经摘过则是空操作)
+    if (host_) {
+        if (auto pluginHost = host_->pluginHost()) {
+            pluginHost->setCommandPort(nullptr);
+        }
+    }
+}
 
 std::shared_ptr<ControlPlane>
     ControlPlane::create(std::shared_ptr<agent::AgentHost> host, Config config) {
@@ -94,6 +103,12 @@ std::shared_ptr<ControlPlane>
     }
     if (auto ctx = plane->agentContext(); ctx) {
         ctx->controlPlane = plane;
+    }
+    // 插件命令接口表经这个端口接到命令表 (插件模块不直接 include 控制面头)
+    if (plane->host_) {
+        if (auto pluginHost = plane->host_->pluginHost()) {
+            pluginHost->setCommandPort(createPluginControlPort());
+        }
     }
     return plane;
 }
@@ -269,6 +284,9 @@ void ControlPlane::stop() {
     }
     if (host_) {
         host_->setControlPlane(nullptr);
+        if (auto pluginHost = host_->pluginHost()) {
+            pluginHost->setCommandPort(nullptr);
+        }
     }
     if (discovery_) {
         discovery_->stop();

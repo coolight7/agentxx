@@ -16,9 +16,9 @@
 /// 参数形态: 工具展示行的参数文本在写入展示历史前已按工具 schema 修正过
 /// (见 agentxx::util::autoFixedToolArgsJson, 与执行前同一份实现), 所以这里按
 /// schema 声明的类型直接读, 不需要再做 string/array、单对象/对象数组一类的兼容判断。
-#include "agentxx/plugin/builtin_tool_renderers.h"
+#include "agentxx/plugin/client/builtin_tool_renderers.h"
 
-#include "agentxx/plugin/client_plugin_manager.h"
+#include "agentxx/plugin/client/client_plugin_manager.h"
 #include "agentxx/plugin/plugin_framework.h"
 #include "agentxx/plugin/plugin_interfaces.h"
 

@@ -3,8 +3,8 @@
 #include "ffi_client_io.h"
 #include "ffi_runtime.h"
 
-#include "agentxx/plugin/builtin_tool_renderers.h"
-#include "agentxx/plugin/client_plugin_manager.h"
+#include "agentxx/plugin/client/builtin_tool_renderers.h"
+#include "agentxx/plugin/client/client_plugin_manager.h"
 
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"

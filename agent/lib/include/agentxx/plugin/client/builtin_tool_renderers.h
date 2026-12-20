@@ -1,6 +1,6 @@
 #pragma once
 
-#include "agentxx/plugin/client_plugin_manager.h"
+#include "agentxx/plugin/client/client_plugin_manager.h"
 
 #include <string>
 

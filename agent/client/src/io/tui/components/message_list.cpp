@@ -8,7 +8,7 @@
 #include "agentxx-client/io/tui/text_layout.h"
 #include "agentxx-client/io/tui/ui_components.h"
 #include "agentxx/event/text_sections.h"
-#include "agentxx/plugin/client_plugin_manager.h" // ClientToolDecor 完整定义 (头文件中仅前置声明)
+#include "agentxx/plugin/client/client_plugin_manager.h" // ClientToolDecor 完整定义 (头文件中仅前置声明)
 #include "agentxx/util/exception.h"
 #include "agentxx/util/invisible_text.h"
 #include "agentxx/agent/share_store_offload.h"

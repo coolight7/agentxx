@@ -1,4 +1,4 @@
-#include "agentxx/plugin/ui_variables.h"
+#include "agentxx/plugin/client/ui_variables.h"
 
 #include "utilxx_base/log.h"
 

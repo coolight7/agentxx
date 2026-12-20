@@ -8,7 +8,7 @@
 /// - 插件回调 (动作/定时器/快捷键/渲染器/命令/广播) 经 `dispatchToPlugin` 投到**插件
 ///   执行线程** (`agentxx-client-plugin`, 首次加载插件时自动起); 结果可立即交回或稍后交回
 /// - UI 线程从不直接调用插件代码: 命令/点击经 postCommandInvocation / 派发投递
-#include "agentxx/plugin/client_plugin_manager.h"
+#include "agentxx/plugin/client/client_plugin_manager.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "client_plugin_ui_binding.h"
 #include "client_ui_surface.h"

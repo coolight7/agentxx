@@ -13,7 +13,7 @@
 #ifndef AGENTXX_PLUGIN_CLIENT_PLUGIN_UI_BINDING_H
 #define AGENTXX_PLUGIN_CLIENT_PLUGIN_UI_BINDING_H
 
-#include "agentxx/plugin/ui_variables.h"
+#include "agentxx/plugin/client/ui_variables.h"
 
 #include "pluginxx/ui/item.h"
 #include "pluginxx/ui/parse.h"

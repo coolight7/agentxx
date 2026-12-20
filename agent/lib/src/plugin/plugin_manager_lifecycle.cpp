@@ -81,7 +81,7 @@ bool PluginInstance::anyMounted() const {
         if (mount == nullptr) {
             continue;
         }
-        if (const auto* entry = mount->findEntry(this); entry != nullptr && entry->pluginMounted) {
+        if (const auto* entry = mount->findEntry(this); entry != nullptr && entry->mount.pluginMounted) {
             return true;
         }
     }
@@ -96,7 +96,7 @@ std::vector<std::string> PluginInstance::allToolNames() const {
             continue;
         }
         if (const auto* entry = mount->findEntry(this); entry != nullptr) {
-            out.insert(out.end(), entry->tools.begin(), entry->tools.end());
+            out.insert(out.end(), entry->tools.names.begin(), entry->tools.names.end());
         }
     }
     return out;
@@ -110,7 +110,7 @@ std::vector<std::shared_ptr<PluginTool>> PluginInstance::allToolObjects() const 
             continue;
         }
         if (const auto* entry = mount->findEntry(this); entry != nullptr) {
-            out.insert(out.end(), entry->toolObjects.begin(), entry->toolObjects.end());
+            out.insert(out.end(), entry->tools.objects.begin(), entry->tools.objects.end());
         }
     }
     return out;
@@ -124,7 +124,7 @@ std::vector<std::shared_ptr<GraphTypeSlot>> PluginInstance::allGraphSlots() cons
             continue;
         }
         if (const auto* entry = mount->findEntry(this); entry != nullptr) {
-            for (const auto& graph : entry->graphNodes) {
+            for (const auto& graph : entry->graph.nodes) {
                 out.push_back(graph.slot);
             }
         }
@@ -1186,13 +1186,13 @@ void mergeMountView(
         return;
     }
     view.mountedAgents.push_back(mount.agentId());
-    for (const auto& name : entry->tools) {
+    for (const auto& name : entry->tools.names) {
         if (std::find(view.tools.begin(), view.tools.end(), name) == view.tools.end()) {
             view.tools.push_back(name);
         }
     }
-    view.graphNodeCount      += entry->graphNodes.size();
-    view.permissionToolCount += entry->permissionTools.size();
+    view.graphNodeCount      += entry->graph.nodes.size();
+    view.permissionToolCount += entry->permissions.tools.size();
     const auto inventory      = mount.registrationInventory(inst);
     view.registrationTotal   += inventory.total();
     view.promptKeyCount      += inventory.promptKeys;

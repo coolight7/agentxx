@@ -7,7 +7,7 @@
 ///
 /// 线程约定: 除 [postToWorkerThread] 外都在 client io 线程执行 (通用表入口先投递);
 /// 广播注册表内部有锁, 因此 UI 线程直接发布也不会与插件侧订阅冲突。
-#include "agentxx/plugin/client_plugin_manager.h"
+#include "agentxx/plugin/client/client_plugin_manager.h"
 #include "agentxx/plugin/plugin_paths.h"
 
 #include "agentxx/event/naming.h"

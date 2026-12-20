@@ -383,6 +383,12 @@ provided on both sides), is not counted in those 19.
 | `agentxx_agent_runtime` | 2 | Session runtime (a plugin mounts its own root and drives sessions): `mount_root/unmount_root` + `open_channel/close_channel` (one channel per session id) + `send_input/cancel/select_model/respond_interrupt` + `get_channel_state/get_context_messages/list_runtime` + `register_trigger/unregister_trigger/emit_event/register_timer/unregister_timer`. v2 appended four background-task members (`submit/cancel/get/list_async_work`, baseline kept, gate with `ifaceHas`). See §19 of the Chinese doc. |
 | `agentxx_agent_control` | 1 | Command table: `register_command` (registers a command under `plugin.<plugin id>.<short name>`; the body runs either in the plugin thread via `execute` or through a capability/broadcast via `target_json`) + `unregister_command` (own commands only) + `call_command` (any command, builtin or from another plugin; source is recorded as `plugin.<plugin id>`, nesting limit 8, re-entering itself returns `permission_denied`). Plugins declare `remote_safe` / `local`, the http/mcp/ffi/plugin outlets and `mcp_tool` (a separate MCP tool only when it is set and the command is `remote_safe`). See §8.1.2 of the Chinese doc. |
 
+Implementation split: the three members live in `agent/lib/src/plugin/plugin_vtable_control.cpp` and
+only validate argument shapes; command-table operations go through `PluginCommandPort`
+(`agentxx/plugin/plugin_command_port.h`), implemented by the control plane
+(`agent/lib/src/control/plugin_control_port.cpp`), installed on `PluginManager` in
+`ControlPlane::create` and removed in `stop`. The plugin module does not include control-plane headers.
+
 ### 8.2 Generic tables (`agentxx.*`, 9)
 
 Declared and implemented by the plugin framework (C ABI entry in `pluginxx/host/tables_impl.h`

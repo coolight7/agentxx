@@ -113,7 +113,7 @@
 - 生成物 `agent/lib/include/agentxx/plugin/api/agentxx_ui_blocks.g.h`（由
   `agent/script/gen_ui_kit.ps1` 产出，改定义后重跑那个脚本）；
 - 进程启动时装一次：`agentxx::plugin::installAgentxxUiDefinition()`（声明在
-  `agentxx/plugin/client_ui_content.h`），`agent/client/main.cpp` 与用例入口都调它。
+  `agentxx/plugin/client/client_ui_content.h`），`agent/client/main.cpp` 与用例入口都调它。
   **没装时这五个取值会被当成未知色退回 `normal`**，渲染层的 `uiRoleColor()` 就取不到角色色；
   没装时 `agentxx.Diff` / `agentxx.Diagram` 也不认识（插件写了会按未知块降级到 `fallback`）；
 - 颜色合不合法只由定义决定（库的 `fieldColor()` 先查基础表，再查已装的定义），渲染层只按
@@ -570,7 +570,7 @@ auto renderable = pluginxx::ui::adaptDocument(bound, guiCapabilities(), &adaptRe
 - 广播表怎么给：文档 `broadcasts`（名字 → 广播 id）逐项取当前值，作用域经
   `scope:agentxx.*` / `args` / `data` 取（这份界面的信息与插件给的常量数据）；
   主程序侧的实现是 `resolveUiDocument` / `resolveUiBlocks`
-  （`agent/lib/src/plugin/client_plugin_ui_binding.h`），四个界面共用；
+  （`agent/lib/src/plugin/client/client_plugin_ui_binding.h`），四个界面共用；
 - 不要在自己这边再写"我不支持谁"的判断；失败/降级原因写日志；
 - 开发期可以调 `lintWithCaps(items, caps)` 做检查（u 值不是格整数倍、固定宽度与 flex 混用、
   `percent` 出现在高度无界的父容器里…）。

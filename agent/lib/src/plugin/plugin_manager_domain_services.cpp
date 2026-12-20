@@ -15,6 +15,7 @@
 #include "agentxx/event/naming.h"
 #include "agentxx/plugin/api/agentxx_broadcast_ids.h"
 #include "agentxx/plugin/plugin_mount.h"
+#include "agentxx/plugin/plugin_command_port.h"
 #include "agentxx/plugin/plugin_paths.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -244,6 +245,20 @@ void PluginManager::setWorkerThreadPool(std::shared_ptr<asio::thread_pool> pool)
     workerPool_ = std::move(pool);
 }
 
+// =====================================================================
+// 插件命令端口 (控制面装入)
+// =====================================================================
+
+void PluginManager::setCommandPort(std::shared_ptr<PluginCommandPort> port) {
+    std::lock_guard<std::mutex> lock(commandPortMutex_);
+    commandPort_ = std::move(port);
+}
+
+std::shared_ptr<PluginCommandPort> PluginManager::commandPort() const {
+    std::lock_guard<std::mutex> lock(commandPortMutex_);
+    return commandPort_;
+}
+
 /// 备用线程池: 只在池被显式清空时创建 (正常路径由构造函数建好)
 void PluginManager::ensureWorkerPool() {
     if (workerPool_) {
@@ -424,7 +439,7 @@ std::string PluginManager::getModelConfigJson() {
 // =====================================================================
 // 这三项都是主程序业务概念 (会话、轮次取消、工具提示词), 不属于插件框架的
 // 通用能力, 因此由 agentxx 自己的接口表对外提供:
-// - 会话工作目录 / 取消查询 -> agentxx.agent.session (见 plugin_manager_vtable.cpp)
+// - 会话工作目录 / 取消查询 -> agentxx.agent.session (见 plugin_vtable_session.cpp)
 // - 工具提示词 -> agentxx.agent.prompt
 
 std::string PluginManager::sessionWorkDir(const PluginxxScopeRef* agent, std::string_view sessionId) {
@@ -537,6 +552,20 @@ std::string PluginManager::pluginsJson() {
 
 std::string PluginManager::pluginJson(std::string_view name) {
     return getPluginJson(std::string{name});
+}
+
+std::string PluginManager::getPluginArgsJson(PluginInstance* inst) {
+    if (!inst) {
+        return "{}";
+    }
+    return inst->args.is_object() ? inst->args.dump() : "{}";
+}
+
+std::string PluginManager::getPluginConfigPath(PluginInstance* inst) {
+    if (!inst) {
+        return {};
+    }
+    return inst->configPath;
 }
 
 } // namespace plugin

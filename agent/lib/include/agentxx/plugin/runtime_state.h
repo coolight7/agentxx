@@ -27,12 +27,12 @@ namespace agent {
 
 class BaseAgent;
 class AgentHost;
+class PluginChannelAgentIO;
 
 } // namespace agent
 
 namespace plugin {
 
-class PluginChannelAgentIO;
 class PluginInstance;
 
 /// 一个挂载的根 (插件自己的 agent)
@@ -102,7 +102,7 @@ struct RuntimeChannel {
     /// 驱动壳 (根就绪后才建)
     std::shared_ptr<agent::LocalHostRuntime> runtime;
     /// client 端点 (事件来源; 与 runtime 同生命周期)
-    std::shared_ptr<PluginChannelAgentIO> clientIO;
+    std::shared_ptr<agent::PluginChannelAgentIO> clientIO;
 
     /// 是否已就绪 (收到 EVENT_READY 之前为 false)
     bool ready = false;

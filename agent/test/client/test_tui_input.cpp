@@ -6,7 +6,7 @@
 #include "agentxx-client/io/tui/framework/tui_state.h"
 #include "agentxx-client/io/tui/tui_keybind.h"
 #include "agentxx-client/io/tui/tui_theme.h"
-#include "agentxx/plugin/client_plugin_manager.h"
+#include "agentxx/plugin/client/client_plugin_manager.h"
 #include "ftxui/component/animation.hpp"
 #include "ftxui/component/event.hpp"
 #include "ftxui/component/mouse.hpp"

@@ -144,7 +144,7 @@ its client definition:
 - generated header `agent/lib/include/agentxx/plugin/api/agentxx_ui_blocks.g.h` (produced by
   `agent/script/gen_ui_kit.ps1`; rerun that script after changing the definition);
 - installed once at process start: `agentxx::plugin::installAgentxxUiDefinition()` (declared in
-  `agentxx/plugin/client_ui_content.h`), called from `agent/client/main.cpp` and the test entry.
+  `agentxx/plugin/client/client_ui_content.h`), called from `agent/client/main.cpp` and the test entry.
   **Without it those five values are unknown and fall back to `normal`**, so `uiRoleColor()`
   in the renderer cannot pick a role color, and `agentxx.Diff` / `agentxx.Diagram` are unknown too
   (a plugin that emits them gets the `fallback` path);

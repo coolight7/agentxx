@@ -26,7 +26,8 @@
   - [x] S6 拆每会话运行时
   - [x] S7 会话运行时与 io_context 的存活关系
   - [x] S8 控制面分拆与去回环
-  - [ ] S9–S13 待实施
+  - [x] S9 插件模块整理
+  - [ ] S10–S13 待实施
 
 ## 阅读与整理记录
 
@@ -462,4 +463,84 @@ include；`event` 指向 `agent` 的 include 已清零（只剩 base/store/util 
   = passed=1461 failed=0（plan 里写的 `command_tools` 实际模块名是 `command`，另跑 80 passed）。
 - 回归：`agent_host 271、local_host_runtime 66、command 80、input_delivery 145、session_admin 55、
   session_sync 38、cancel 46、agent 217`，合计 passed=918 failed=0。
+- 全量留到本批结束（S13 后）一并跑。
+
+### S9 插件模块整理（2026-12-20）
+
+实际改动：
+
+- client 侧插件与界面描述层运行时迁到 `plugin/client/`（仍在 libagentxx 内）：
+  - 公共头 `agent/lib/include/agentxx/plugin/client/`：`client_plugin_manager.h`、
+    `client_ui_content.h`、`ui_variables.h`、`builtin_tool_renderers.h`；
+  - 源文件 `agent/lib/src/plugin/client/`：`client_plugin_manager.cpp`、
+    `client_plugin_manager_domain_services.cpp`、`client_plugin_manager_net.cpp`、
+    `client_plugin_kind.cpp`、`client_plugin_ui_binding.{h,cpp}`、`client_plugin_ui_content.cpp`、
+    `client_ui_surface.{h,cpp}`、`ui_variables.cpp`、`builtin_tool_renderers.cpp`；
+  - `net_service.*`、`plugin_sides.*`、`plugin_paths.*` 两端共用，留在 `plugin/`；
+  - 所有引用 include 同步（client 头/源、lib、benchmark、test、ffi）；`test_boundaries.cpp`
+    的两份禁用头清单改成新路径；`lib/CMakeLists.txt` 的插件框架探针 glob 改为
+    `src/plugin/*.cpp` + `src/plugin/client/*.cpp`。
+- `plugin_channel_agent_io.{h,cpp}` 从 `plugin/` 移到 `agent/io/`（头文件
+  `agentxx/agent/io/plugin_channel_agent_io.h`），命名空间由 `agentxx::plugin` 改为
+  `agentxx::agent`，类声明去掉 `agent::` 限定；`runtime_state.h` 字段改为
+  `std::shared_ptr<agent::PluginChannelAgentIO>`，`plugin_manager_runtime.cpp` 同步。
+- 去掉 `plugin → control` 的头文件依赖（插件模块内不再 include 任何 control 头）：
+  - 新增 `agentxx/plugin/plugin_command_port.h`：`PluginCommandRequest`、
+    `PluginCommandCallStart`（`Started` / `Failed` / `InvalidRequest`）、
+    `PluginCommandPort`（`registerCommand` / `unregisterCommand` / `callCommand`）；
+    `PluginManager` 新增 `setCommandPort` / `commandPort`（互斥量保护）；
+  - 新增 `src/control/plugin_control_port.{h,cpp}`：`createPluginControlPort()` 把原
+    `plugin_manager_vtable.cpp` 里 `agentxx.agent.control` 表的实现整段搬过来（命令规格构造、
+    参数解析、命令表增删、`CommandCall` 构造与 `ControlPlane::runCommandEnvelope` 调用）；
+    `ControlPlane::create` 把它装到插件管理器，`stop` / 析构时取下；
+  - `plugin_vtable_control.cpp` 只做参数形状校验并转交 `commandPort()`，实际结果由端口返回的
+    `run` 协程产出（沿用原来的 `pluginFailure` 与错误信封）。
+- `plugin_manager_vtable.cpp`（4325 行）按接口表拆分：
+  - `plugin_vtable_common.h`（259 行）：`enterHost` / `scopeOk` / `mountIn` / `noAgent` /
+    `mountCall` / `asyncTableCall` / `ScopeRefKeep` / `asyncScopedTableCall` / `asyncQueryCall` /
+    `takePluginString` / `mountOfOrThrow` 与 11 个 `vtableXxxIface()` 声明；
+  - 11 个接口表文件 `plugin_vtable_{tools,permission,mount,session,graph,prompt,model,resources,runtime,net,control}.cpp`，各带上对应的 `vtableXxxIface()`；
+  - 挂载表的一部分实现（资源、提示词、会话消息与共享存储）按领域拆成
+    `plugin_mount_{resources,prompt,session}.cpp`；
+  - 原文件只剩 `xx_query_interface` 分发、`xx_alloc` / `xx_free`、`hostVtable()` 与表查询的胶水。
+- `PluginMount::Entry` 按注册类别拆子结构：`MountState mount`、`ToolRecords tools`、
+  `PermissionRecords permissions`、`PromptRecords prompt`、`GraphRecords graph`（含
+  `GraphRecords::NodeRegistration`）；访问点同步（`plugin_mount.cpp`、
+  `plugin_manager_adapters.cpp`、`plugin_manager_lifecycle.cpp`）。
+- 文档：`docs/{zh-cn,en}/design/index.md` 代码结构树（plugin 的 `client/` 子目录与 vtable 拆分、
+  `plugin_command_port.h`、`io/plugin_channel_agent_io.h`）；`docs/{zh-cn,en}/design/plugins.md`
+  的 agent_control 实现分工（表 → `PluginCommandPort` → `control/plugin_control_port.cpp`）与
+  探针 glob 说明；`docs/zh-cn/design/ui-layer.md` 的 `client_plugin_ui_binding.h` 路径；
+  `agent_plugin_kit.h` 注释里引用的 `plugin_manager_vtable.cpp` 改为分拆后的文件名。
+
+kit 头审查结论（未拆，仅记录）：
+
+- `agentxx/plugin/api/agent_plugin_kit.h` 约 3960 行 / 174 KB，`client_plugin_kit.h` 约 1600 行 /
+  74 KB，都是 header-only 单入口 SDK（各自 include `plugin_kit.h`，client 另加
+  `client_plugin_api.h` 与 `agentxx_ui_kit.g.h`），主体是模板与 inline 辅助；
+- 可拆成伞头 + 分类子头（插件 include 路径不变），但风险在 include 顺序与单文件校验的假设；
+  本批不动，后续若拆按接口表分文件并保持伞头内容不变。
+
+与 plan 的差异：
+
+- plan 写 `client_plugin_*` 与界面描述层运行时归到 `plugin/client/`；实际 `net_service.*`、
+  `plugin_sides.*`、`plugin_paths.*` 两端共用，留在 `plugin/`。
+- `PluginMount::Entry` 按注册类别拆了嵌套子结构，但仍是一个 `Entry` 类型（未抽成独立类型别名）。
+- 去掉 `plugin → control` 依赖用“端口接口 + 注入”的方式：端口实现放 `src/control/`，
+  插件管理器与 vtable 不再 include 控制面头文件。
+
+验证：
+
+- 增删源文件后重新 `cmake` 配置嵌套 lib / test 目录；`--quick lib`、`--quick test`、
+  `--quick client` 构建通过。
+- `agentxx_test --log-level warn boundaries plugins client_plugins plugin_runtime`：
+  passed=3023 failed=0。
+- `plugin_agent_runtime plugin_cleanup plugin_feature plugin_point plugin_net plugin_broadcast
+  plugin_dispatch plugin_executor plugin_resources plugin_host_mount plugin_multi_mount
+  plugin_multi_instance plugin_sdk plugin_bridge control_commands control_identity control_info
+  control_uri control_mcp ffi_c_api jsonl_runner remote_agent config_keys test_modules`：
+  passed=3630 failed=0。
+- `tui_settings tui_input tui_form tui_tool_header ui_items ui_kit ui_capabilities ui_snapshot`：
+  passed=1314 failed=0。
+- 改动文件全部 UTF-8 无 BOM + LF，`git diff --check` 无输出。
 - 全量留到本批结束（S13 后）一并跑。

@@ -4027,7 +4027,7 @@ inline asio::awaitable<std::vector<PathDecision>> checkPathDecisionsAsync(
     std::string              sessionId,
     std::vector<std::string> paths
 ) {
-    // 单次批量上限与主程序一致 (见 plugin_manager_vtable.cpp); 超出由调用方分批
+    // 单次批量上限与主程序一致 (见 plugin_vtable_permission.cpp); 超出由调用方分批
     constexpr size_t kMaxBatch = 16384;
     if (!ctx.host || !ctx.iface.permission || !ctx.iface.permission->check_paths || paths.empty()
         || paths.size() > kMaxBatch) {

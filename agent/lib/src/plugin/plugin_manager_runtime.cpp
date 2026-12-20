@@ -30,7 +30,7 @@
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"
 
-#include "plugin_channel_agent_io.h"
+#include "agentxx/agent/io/plugin_channel_agent_io.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -589,7 +589,7 @@ int32_t PluginManager::runtimeStartChannel(
 
     // client 端点: 事件翻成通道事件; 存活由驱动壳持有
     auto channelId = channel.channelId;
-    auto clientIO  = std::make_shared<PluginChannelAgentIO>(host->ioCtx()->get_executor(), channelId);
+    auto clientIO  = std::make_shared<agent::PluginChannelAgentIO>(host->ioCtx()->get_executor(), channelId);
     clientIO->setSessionId(channel.sessionId);
     // 正文按时间窗合批: 逐 token 回调对插件 (往往要 push 到聊天平台) 太密
     clientIO->setDeltaBatch(60);

@@ -15,7 +15,7 @@
 ///   复用 computeLineDiff + side-by-side/统一双样式, 避免双份实现)
 /// - parsePluginDiffPayload: diff overlay 的 payload 解析 (单段/多段)
 #include "agentxx-client/io/tui/tui_theme.h"
-#include "agentxx/plugin/client_plugin_manager.h"
+#include "agentxx/plugin/client/client_plugin_manager.h"
 #include "ftxui/dom/elements.hpp"
 #include "utilxx/diff_util.h"
 #include "utilxx_base/json.h"

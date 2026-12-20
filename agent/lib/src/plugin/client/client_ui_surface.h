@@ -16,7 +16,7 @@
 #ifndef AGENTXX_PLUGIN_CLIENT_UI_SURFACE_H
 #define AGENTXX_PLUGIN_CLIENT_UI_SURFACE_H
 
-#include "agentxx/plugin/ui_variables.h"
+#include "agentxx/plugin/client/ui_variables.h"
 
 #include "pluginxx/ui/value.h"
 #include "utilxx_base/json.h"

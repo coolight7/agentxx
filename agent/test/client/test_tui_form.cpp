@@ -16,7 +16,7 @@
 #include "agentxx-client/io/tui/framework/tui_context.h"
 #include "agentxx-client/io/tui/tui_theme.h"
 #include "agentxx-client/io/tui/ui_components.h"
-#include "agentxx/plugin/client_plugin_manager.h"
+#include "agentxx/plugin/client/client_plugin_manager.h"
 #include "asio/io_context.hpp"
 #include "ftxui/component/event.hpp"
 #include "ftxui/dom/elements.hpp"

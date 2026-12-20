@@ -42,6 +42,7 @@ class EventBus;
 
 namespace plugin {
 
+class PluginCommandPort;
 class PluginInstance;
 class PluginManager;
 class PluginMount;
@@ -606,6 +607,18 @@ public:
     /// 把一个函数投递到本管理器的 io 线程 (没有 io 线程时就地执行)
     void postToPluginIo(std::function<void()> fn);
 
+    // =====================================================================
+    // 插件命令接口表的端口 (`agentxx.agent.control`)
+    // =====================================================================
+
+    /// 装入控制面的命令端口 (控制面创建时登记; 传空 = 摘掉)
+    ///
+    /// 插件模块不直接依赖控制面: control 表的三个入口都经该端口转交。
+    void setCommandPort(std::shared_ptr<PluginCommandPort> port);
+
+    /// 当前命令端口 (空 = 本进程没有控制面)
+    std::shared_ptr<PluginCommandPort> commandPort() const;
+
     /// 把一条网络事件发给插件 (频道 `plugin.<插件 id>.net`; 必须在本管理器 io 线程调)
     void publishNetEvent(std::string_view owner, std::string_view payloadJson);
 
@@ -773,7 +786,7 @@ private:
     asio::awaitable<void> detachInstanceFromMountsAsync(const std::shared_ptr<PluginInstance>& inst
     );
 
-    // 运行时入口由 vtable 层调用 (plugin_manager_vtable.cpp 里的 xx_runtime_*):
+    // 运行时入口由 vtable 层调用 (plugin_vtable_runtime.cpp 里的 xx_runtime_*):
     // 它们是自由函数, 因此这一段开放为 public, 但只对本文件所在库有意义 ——
     // 插件拿不到 PluginManager 类型 (跨边界只有 C ABI)。
     friend class PluginInstance;
@@ -1004,6 +1017,10 @@ private:
     /// 网络服务 (懒创建; 与 [netMutex_] 一起使用)
     std::shared_ptr<PluginNetService> netService_;
     std::mutex                        netMutex_;
+
+    /// 控制面的插件命令端口 (与 [commandPortMutex_] 一起使用)
+    mutable std::mutex                 commandPortMutex_;
+    std::shared_ptr<PluginCommandPort> commandPort_;
 
     /// 保证 [workerPool_] 可用 (未注入/原有池不可用时的备用池; 只创建一次)
     void ensureWorkerPool();

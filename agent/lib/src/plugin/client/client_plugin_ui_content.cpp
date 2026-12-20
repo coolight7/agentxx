@@ -1,10 +1,10 @@
-#include "agentxx/plugin/client_plugin_manager.h"
+#include "agentxx/plugin/client/client_plugin_manager.h"
 
 #include "client_plugin_ui_binding.h"
 
 #include "agentxx/plugin/api/agentxx_ui_blocks.g.h"
 #include "agentxx/plugin/api/client_plugin_api.h"
-#include "agentxx/plugin/client_ui_content.h"
+#include "agentxx/plugin/client/client_ui_content.h"
 #include "asio/post.hpp"
 #include "pluginxx/api/ui.h"
 #include "pluginxx/host/table_op.h"

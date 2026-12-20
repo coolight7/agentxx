@@ -5,7 +5,7 @@
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/wire_messages.h"
 #include "agentxx/agent/io/view_replica.h"
-#include "agentxx/plugin/client_plugin_manager.h"
+#include "agentxx/plugin/client/client_plugin_manager.h"
 #include "asio/experimental/concurrent_channel.hpp"
 #include "neograph/api.h"
 #include "neograph/define.h"

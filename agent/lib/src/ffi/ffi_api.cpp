@@ -14,7 +14,7 @@
 /// JSON → `FfiAgentRuntime::call`), 与通用入口走同一份实现, 两边的语义不会分叉。
 #include "agentxx/ffi_api.h"
 #include "agentxx/agent/io/user_input_json.h"
-#include "agentxx/plugin/client_ui_content.h"
+#include "agentxx/plugin/client/client_ui_content.h"
 #include "agentxx/version.h"
 #include "ffi_client_plugin.h"
 #include "ffi_ops.h"

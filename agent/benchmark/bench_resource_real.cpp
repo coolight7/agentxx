@@ -53,7 +53,7 @@
 #include "agentxx-client/io/tui/tui_plugin_adapter.h"
 #include "agentxx-client/io/tui/tui_theme.h"
 #include "agentxx/agent/io/ws_io_transport.h"
-#include "agentxx/plugin/client_plugin_manager.h"
+#include "agentxx/plugin/client/client_plugin_manager.h"
 #endif
 
 #if XX_IS_WIN_D

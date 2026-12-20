@@ -4,7 +4,7 @@
 /// - 网络事件发到 `plugin.<插件 id>.net` 频道 (主程序以插件身份代发), 插件订阅即可;
 /// - 插件禁用/卸载时 [ClientPluginManager::netShutdownPlugin] 收掉它的服务、连接与
 ///   未完成请求, 未完成的按"已取消"结算。
-#include "agentxx/plugin/client_plugin_manager.h"
+#include "agentxx/plugin/client/client_plugin_manager.h"
 
 #include "utilxx/net_hub.h"
 

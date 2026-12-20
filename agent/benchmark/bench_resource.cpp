@@ -44,7 +44,7 @@
 #ifdef AGENTXX_BUILD_CLIENT
 #include "agentxx-client/io/stdio/agent_stdio.h"
 #include "agentxx-client/io/stdio/cli_plugin_adapter.h"
-#include "agentxx/plugin/client_plugin_manager.h"
+#include "agentxx/plugin/client/client_plugin_manager.h"
 #endif
 
 #if XX_IS_WIN_D

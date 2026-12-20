@@ -17,7 +17,7 @@
 #include "agentxx/control/control_plane.h"
 #include "agentxx/control/identity.h"
 #include "agentxx/control/uri_scheme.h"
-#include "agentxx/plugin/client_ui_content.h"
+#include "agentxx/plugin/client/client_ui_content.h"
 #include "agentxx/protocol/acp_server.h"
 #include "agentxx/agent/diagnostics.h"
 #include "agentxx/util/exception.h"
