@@ -2253,6 +2253,7 @@ agent/
 │   │   ├── base/                 # 公共基础类型 (只依赖 utilxx_base, 不依赖 agent)
 │   │   │   ├── input_types.h     # InputDelivery / kInputSourceEventPrefix (输入投递词汇)
 │   │   │   ├── data_paths.h      # dataDir / sqlite / sessions 路径解析
+│   │   │   ├── runtime_flags.h   # devMode (功能埋点与配置两侧都读的进程级开关; 不让 feature 反向依赖 agent)
 │   │   │   ├── media_attachment.h # 媒体附件数据结构
 │   │   │   ├── subagent_inherit.h # SubagentInherit (子代理继承开关)
 │   │   │   └── subagent_task.h    # SubagentTask (委派请求与后台任务共用的子代理任务参数)

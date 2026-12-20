@@ -8,7 +8,7 @@
 /// 因此这里没有任何锁; 插件侧入口经主程序投递 (见 plugin_manager_feature.cpp)。
 #include "agentxx/feature/feature.h"
 
-#include "agentxx/agent/config_static.h"
+#include "agentxx/base/runtime_flags.h"
 #include "fmt/format.h"
 #include "utilxx/async_offload.h"
 #include "utilxx_base/json.h"
@@ -332,13 +332,13 @@ std::vector<const PointBase::ImplEntry*> PointBase::orderedPluginImpls() const {
 // ==================== 统计 (只在开发者模式下累加) ====================
 
 void PointBase::noteAsk() noexcept {
-    if (agentxx::agent::AgentConfigStatic::devMode) {
+    if (agentxx::base::devMode) {
         ++stats_.asks;
     }
 }
 
 void PointBase::noteCall() noexcept {
-    if (agentxx::agent::AgentConfigStatic::devMode) {
+    if (agentxx::base::devMode) {
         ++stats_.calls;
     }
 }
@@ -349,7 +349,7 @@ void PointBase::noteOutcome(
     std::string_view caller,
     int64_t          ms
 ) noexcept {
-    if (!agentxx::agent::AgentConfigStatic::devMode) {
+    if (!agentxx::base::devMode) {
         return;
     }
     if (!ok) {
@@ -371,7 +371,7 @@ std::string PointBase::buildCallJson(const ImplEntry& entry, const ChainEnv& env
     call["viaCall"]        = env.viaCall;
     call["identity"]       = env.identity;
     call["sessionId"]      = env.sessionId;
-    if (agentxx::agent::AgentConfigStatic::devMode) {
+    if (agentxx::base::devMode) {
         // 开发者模式才带实现归属 (便于实现侧日志自认; 正常模式下载荷保持最小)
         call["owner"] = entry.owner;
     }
@@ -608,7 +608,7 @@ ResolvedValue
             && (cache_.mode() == CacheMode::Latest || !req.identity.empty())) {
             cache_.store(req.identity, outcome.valueJson, outcome.by);
         }
-        if (agentxx::agent::AgentConfigStatic::devMode) {
+        if (agentxx::base::devMode) {
             XX_LOGI(
                 "feature point call: {} <- {}: {} ({} ms) ok{}",
                 id_,
@@ -951,7 +951,7 @@ utilxx_base::Json PointBase::listJson() const {
     json["impls"] = std::move(impls);
 
     // 统计只在开发者模式下收集; 关闭时清单只给"当前状态"
-    if (agentxx::agent::AgentConfigStatic::devMode) {
+    if (agentxx::base::devMode) {
         utilxx_base::Json stat = utilxx_base::Json::object();
         stat["asks"]           = static_cast<int64_t>(stats_.asks);
         stat["calls"]          = static_cast<int64_t>(stats_.calls);

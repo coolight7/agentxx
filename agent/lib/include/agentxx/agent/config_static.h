@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agentxx/base/data_paths.h"
+#include "agentxx/base/runtime_flags.h"
 #include "agentxx/util/exception.h"
 #include "fmt/format.h"
 #include <atomic>
@@ -43,14 +44,13 @@ public:
     }
 
     /// 开发者模式开关 (进程级全局标记, 默认关闭; 启动期读取配置后冻结)
-    /// - 开启时才收集各种"记录数据": 功能埋点调用统计 (asks/calls/errors/lastBy...)、
-    ///   通知派发记录、功能埋点成功调用的一行 info 日志
-    /// - **只控制记录数据的收集, 不改变任何行为** (实现链 / 值缓存策略 / 超时 /
-    ///   日志级别都不受影响)
-    /// - 关闭时热路径只多一次只读布尔判断, 不分配统计结构、不保留历史
+    /// - 变量本体在 `agentxx/base/runtime_flags.h` 的 `base::devMode`: 功能埋点 (feature)
+    ///   也读它, 但 feature 不依赖 agent; 这里引用同一个变量, 赋值与读取用法不变
+    /// - 开启时才收集“记录数据”: 功能埋点调用统计 / 通知派发记录 / 埋点成功调用的一行日志
+    /// - **只控制记录数据的收集, 不改变任何行为** (实现链 / 值缓存策略 / 超时 / 日志级别都不受影响)
     /// - 与 benchmark 标记同一做法: 配置里声明 (yaml `dev_mode` / FFI `devMode` /
-    ///   命令行 `--dev`), 启动时镜像到本标记, 库内热路径只读它
-    inline static bool devMode = false;
+    ///   命令行 `--dev`), 启动时写到本变量, 库内热路径只读它
+    inline static bool& devMode = base::devMode;
 
     /// 默认数据根目录名 (置于用户主目录下); 路径解析实现见 `agentxx/base/data_paths.h`
     inline static constexpr std::string_view agentxxDataDirPath = base::agentxxDataDirPath;

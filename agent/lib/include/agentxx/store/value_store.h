@@ -1,5 +1,6 @@
 #pragma once
 
+#include "agentxx/store/share_store_backend.h"
 #include "agentxx/store/store_types.h"
 
 #include <cstdint>
@@ -10,12 +11,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-
-namespace agentxx {
-namespace agent {
-class SessionStore;
-}
-} // namespace agentxx
 
 namespace agentxx {
 namespace store {
@@ -62,11 +57,11 @@ inline constexpr size_t kMemoryStoreMaxBytes = 32 * 1024 * 1024;
 ///   "没有转存"继续; 不退回内存, 否则同一个 id 可能对应两份内容
 class ValueStore {
 public:
-    /// - [sessionStore] 会话库 (可为空 = 用进程内副本)
+    /// - [sessionStore] 数据库后端 (可为空 = 用进程内副本), 一般是会话库 (SessionStore)
     /// - [pinnedSessionId] 固定使用的会话 id (空 = 用调用方传入的)
     explicit ValueStore(
-        std::shared_ptr<agentxx::agent::SessionStore> sessionStore,
-        std::string                                   pinnedSessionId = {}
+        std::shared_ptr<ShareStoreBackend> sessionStore,
+        std::string                        pinnedSessionId = {}
     );
 
     /// 读取条目; 条目不存在返回 nullopt
@@ -97,9 +92,9 @@ private:
     /// 进程内副本里这个 (会话, 命名空间) 的键
     static std::string memoryKey(std::string_view sessionId, StoreNamespace ns);
 
-    std::shared_ptr<agentxx::agent::SessionStore> sessionStore_;
-    std::shared_ptr<MemoryStore>                  memory_;
-    std::string                                   pinnedSessionId_;
+    std::shared_ptr<ShareStoreBackend> sessionStore_;
+    std::shared_ptr<MemoryStore>       memory_;
+    std::string                        pinnedSessionId_;
 };
 
 } // namespace store

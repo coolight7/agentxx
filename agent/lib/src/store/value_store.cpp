@@ -1,7 +1,5 @@
 #include "agentxx/store/value_store.h"
 
-#include "agentxx/agent/session_store.h"
-
 namespace agentxx {
 namespace store {
 
@@ -27,8 +25,8 @@ void trimMemoryLocked(MemoryStore& memory) {
 } // namespace
 
 ValueStore::ValueStore(
-    std::shared_ptr<agentxx::agent::SessionStore> sessionStore,
-    std::string                                   pinnedSessionId
+    std::shared_ptr<ShareStoreBackend> sessionStore,
+    std::string                        pinnedSessionId
 ) :
     sessionStore_(std::move(sessionStore)),
     memory_(std::make_shared<MemoryStore>()),

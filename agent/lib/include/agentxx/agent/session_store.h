@@ -2,6 +2,7 @@
 
 #include "agentxx/agent/conversation_types.h"
 #include "agentxx/agent/writer_lease.h"
+#include "agentxx/store/share_store_backend.h"
 #include "agentxx/util/sqlite.h"
 #include "utilxx_base/json.h"
 #include <map>
@@ -54,7 +55,10 @@ std::string sessionTitlePreview(std::string_view text, size_t max = 60);
 ///
 /// 线程安全: 内部互斥锁保护所有 DB 访问; 常规使用下调用发生在 agent io 线程
 /// (Session 绑定线程 / 工具执行), 锁仅在多线程并发访问时生效, 开销可忽略
-class SessionStore {
+///
+/// 同时实现 store::ShareStoreBackend: 共享存储 (ValueStore) 经它读写 `store` 表,
+/// store 模块不反过来依赖会话库
+class SessionStore : public agentxx::store::ShareStoreBackend {
 public:
 
     /// 当前支持的最新 schema 版本 (新增结构变更时递增并追加迁移步骤)
@@ -324,7 +328,7 @@ public:
     /// - [ns] 为命名空间文本 (`tool` / `call` / `input` / `event`);
     ///   各命名空间的 id 各自从 1 开始编号
     std::optional<std::string>
-        getShareStoreItem(std::string_view sessionId, std::string_view ns, size_t id);
+        getShareStoreItem(std::string_view sessionId, std::string_view ns, size_t id) override;
 
     /// 覆盖/新增指定 id 条目
     void setShareStoreItem(
@@ -341,16 +345,17 @@ public:
         std::string_view ns,
         size_t           id,
         std::string_view value
-    );
+    ) override;
 
     /// 插入新条目并返回分配的 id (该命名空间现有最大 id + 1, 单调递增且重启后延续,
     /// 与显式 set 的高位 id 不冲突); 失败返回 0
-    size_t addShareStoreItem(std::string_view sessionId, std::string_view ns, std::string_view value);
+    size_t addShareStoreItem(std::string_view sessionId, std::string_view ns, std::string_view value)
+        override;
 
     /// 已分配 id 的最大值 (空存储/目录不存在/读取失败返回 0)
     /// - 只查 max(id) 不读内容: 供 share store 恢复内存中的自增 id 计数,
     ///   避免把全部条目内容读进内存 (内容在取值时按 id 单独读取)
-    size_t shareStoreLastId(std::string_view sessionId, std::string_view ns);
+    size_t shareStoreLastId(std::string_view sessionId, std::string_view ns) override;
 
     /// 当前根目录 (测试可校验路径)
     const std::string& rootDir() const noexcept {

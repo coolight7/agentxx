@@ -244,6 +244,129 @@ void checkLibIncludes(const fs::path& root, Violations& v, size_t& scanned) {
     }
 }
 
+/// lib 子模块之间允许的引用方向 (规则 18 的清单)
+///
+/// - [module]: 子模块名 (`agent/lib/include/agentxx/<名>/` 与 `agent/lib/src/<名>/`)
+/// - [allows]: 允许引用的其它子模块, 空格分隔 (空 = 不引用任何其它子模块)
+struct LibModuleRule {
+    std::string_view module;
+    std::string_view allows;
+};
+
+/// 清单按当前依赖写定, 用来挡住重构后反弹出来的反向引用
+/// - 去掉某条边要同时改代码与这张表; 只改表不算
+/// - `feature` / `tools` / `middlewares` / `nodes` / `plugin` 仍有指向 agent 的边
+///   (要读 AgentContext / 配置开关), 其余方向都已收敛到"只依赖下面一层或并列"
+/// - 新增子模块时要在这里登记, 否则规则直接报违规 (不静默放行)
+constexpr LibModuleRule kLibModuleRules[] = {
+    {"base",        ""                                                                     },
+    {"ui_desc",     ""                                                                     },
+    {"deps",        ""                                                                     },
+    {"util",        "base"                                                                 },
+    {"store",       ""                                                                     },
+    {"event",       "base store util"                                                      },
+    {"feature",     "base event util"                                                      },
+    {"tools",       "agent event middlewares plugin store util"                            },
+    {"nodes",       "agent base event middlewares protocol tools ui_desc util"             },
+    {"protocol",    "agent tools util"                                                     },
+    {"middlewares", "agent event feature nodes tools ui_desc util"                         },
+    {"plugin",      "agent event feature middlewares store tools util"                     },
+    {"control",     "agent base event plugin tools util"                                   },
+    {"ffi",         "agent control plugin util"                                            },
+    {"agent",       "base control event feature middlewares nodes plugin protocol store "
+                    "tools ui_desc util"                                                   },
+};
+
+/// 规则 18: lib 子模块之间的引用方向 —— 只允许 [kLibModuleRules] 表里的方向
+///
+/// - 模块按文件所在目录取: `include/agentxx/<模块>/...` 与 `src/<模块>/...`
+///   (根下的单文件头如 `agentxx/version.h` 不属于任何模块, 不计)
+/// - 只统计 `agentxx/<模块>/...` 形式的 include; 第三方头 (asio / neograph /
+///   utilxx_base ...) 与本模块自己的头不算
+/// - 两处都会报错: 表里没登记的模块, 以及表里没允许的方向
+void checkLibModuleDirections(const fs::path& root, Violations& v, size_t& scanned) {
+    auto ruleOf = [](std::string_view module) -> const LibModuleRule* {
+        for (const auto& rule : kLibModuleRules) {
+            if (rule.module == module) {
+                return &rule;
+            }
+        }
+        return nullptr;
+    };
+    auto allowsOf = [](const LibModuleRule& rule, std::string_view target) {
+        std::string_view rest = rule.allows;
+        while (!rest.empty()) {
+            const auto space = rest.find(' ');
+            const auto item  = rest.substr(0, space);
+            if (item == target) {
+                return true;
+            }
+            rest = (space == std::string_view::npos) ? std::string_view{}
+                                                     : rest.substr(space + 1);
+        }
+        return false;
+    };
+    /// 取 include 路径里的子模块名; 不属于任何子模块时返回空
+    auto moduleOfInclude = [](std::string_view inc) -> std::string_view {
+        constexpr std::string_view kPrefix{"agentxx/"};
+        if (inc.rfind(kPrefix, 0) != 0) {
+            return {};
+        }
+        const auto rest  = inc.substr(kPrefix.size());
+        const auto slash = rest.find('/');
+        if (slash == std::string_view::npos) {
+            return {};
+        }
+        return rest.substr(0, slash);
+    };
+
+    std::vector<fs::path> files;
+    collectSources(root / "lib", files);
+
+    for (const auto& f : files) {
+        const auto rel = f.lexically_relative(root / "lib").generic_string();
+        std::string module;
+        if (rel.rfind("include/agentxx/", 0) == 0) {
+            const auto rest  = rel.substr(std::string_view{"include/agentxx/"}.size());
+            const auto slash = rest.find('/');
+            if (slash != std::string::npos) {
+                module = rest.substr(0, slash);
+            }
+        } else if (rel.rfind("src/", 0) == 0) {
+            const auto rest  = rel.substr(std::string_view{"src/"}.size());
+            const auto slash = rest.find('/');
+            if (slash != std::string::npos) {
+                module = rest.substr(0, slash);
+            }
+        }
+        if (module.empty()) {
+            continue; // 根下的单文件头 / 源文件, 不属于任何子模块
+        }
+        ++scanned;
+        const auto* rule = ruleOf(module);
+        if (rule == nullptr) {
+            v.push_back(
+                "lib/" + rel + ": 子模块 `" + module
+                + "` 没有登记在 kLibModuleRules (新增子模块要在清单里写明它能依赖谁)"
+            );
+            continue;
+        }
+        for (const auto& inc : readIncludes(f)) {
+            const auto target = moduleOfInclude(inc.path);
+            if (target.empty() || target == module) {
+                continue;
+            }
+            if (!allowsOf(*rule, target)) {
+                v.push_back(
+                    toGeneric(f.lexically_relative(root)) + ":" + std::to_string(inc.line)
+                    + ": lib 子模块 `" + module + "` 引用了 `" + std::string{target}
+                    + "` (允许的方向见 kLibModuleRules, 不要把反向依赖加回来)"
+                );
+            }
+        }
+    }
+}
+
 /// 规则 4: 插件导出白名单 —— 插件动态库导出仍是入口白名单 (构建配置侧)
 /// - ELF: -fvisibility=hidden + version script (global 白名单 + `local: *`)
 /// - Mach-O: -exported_symbols_list
@@ -1803,6 +1926,7 @@ constexpr BoundaryRule kRuleTable[] = {
     {"称呼与用词"          }, // 15
     {"插件表调用形态"      }, // 16
     {"平台宏"            }, // 17
+    {"lib 子模块依赖方向"  }, // 18
 };
 
 /// 规则的报告标签 (形如 `规则 9: 接口表四件套`)
@@ -1876,6 +2000,10 @@ TestResult testBoundaries() {
     size_t     scannedPlatform = 0;
     checkPlatformMacros(root, platformViolations, scannedPlatform);
 
+    Violations libModuleViolations;
+    size_t     scannedLibModule = 0;
+    checkLibModuleDirections(root, libModuleViolations, scannedLibModule);
+
     // 扫描量下限: 防止目录改名/收集逻辑失效导致"零文件全通过"的假通过
     // (数值留出余量, 目录增删几十个文件不应触发失败)
     XX_TEST_EXPECT_GE(scannedClient, size_t{40});
@@ -1883,9 +2011,11 @@ TestResult testBoundaries() {
     XX_TEST_EXPECT_GE(scannedLib, size_t{100});
 
     // 规则表与调用顺序必须一一对应: 数量不符或编号重复时本模块失败
-    XX_TEST_EXPECT_EQ(std::size(kRuleTable), size_t{17});
+    XX_TEST_EXPECT_EQ(std::size(kRuleTable), size_t{18});
     // 规则 17 的扫描量下限同上: 收集目录都打不开时会变成"零文件全通过"
     XX_TEST_EXPECT_GE(scannedPlatform, size_t{300});
+    // 规则 18 的扫描量下限: lib 子模块下的源文件数
+    XX_TEST_EXPECT_GE(scannedLibModule, size_t{100});
 
     // 报告标签带规则编号 (编号来自 kRuleTable 顺序, 不再手写)
     reportViolations(ruleLabel(1), clientViolations);
@@ -1905,6 +2035,7 @@ TestResult testBoundaries() {
     reportViolations(ruleLabel(15), termViolations);
     reportViolations(ruleLabel(16), shapeViolations);
     reportViolations(ruleLabel(17), platformViolations);
+    reportViolations(ruleLabel(18), libModuleViolations);
 
     TEST_INFO << "boundaries: scanned client=" << scannedClient << " plugin=" << scannedPlugin
               << " lib=" << scannedLib << " files" << std::endl;

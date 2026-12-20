@@ -1516,6 +1516,7 @@ agent/
 │   │   ├── base/                 # Shared base types (only depend on utilxx_base, not on agent)
 │   │   │   ├── input_types.h     # InputDelivery / kInputSourceEventPrefix (input delivery vocabulary)
 │   │   │   ├── data_paths.h      # dataDir / sqlite / sessions path resolution
+│   │   │   ├── runtime_flags.h   # devMode (process-wide switch read by both feature points and config; keeps feature from depending on agent)
 │   │   │   ├── media_attachment.h # Media attachment data structures
 │   │   │   ├── subagent_inherit.h # SubagentInherit (subagent inheritance switches)
 │   │   │   └── subagent_task.h    # SubagentTask (subagent task params shared by delegation requests and background tasks)

@@ -1,7 +1,7 @@
 /// agentxx 功能埋点注册表实现 (点表 / 清单 / 插件面入口)
 #include "agentxx/feature/registry.h"
 
-#include "agentxx/agent/config_static.h"
+#include "agentxx/base/runtime_flags.h"
 #include "agentxx/event/naming.h"
 #include "utilxx_base/log.h"
 #include <algorithm>
@@ -26,7 +26,7 @@ Registry::Registry() = default;
 Registry::~Registry() = default;
 
 bool Registry::devMode() noexcept {
-    return agentxx::agent::AgentConfigStatic::devMode;
+    return agentxx::base::devMode;
 }
 
 PointBase& Registry::addPoint(std::unique_ptr<PointBase> point) {
