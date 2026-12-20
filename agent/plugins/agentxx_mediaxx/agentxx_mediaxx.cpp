@@ -2,8 +2,6 @@
 ///
 /// 插件随自己分发三个文件 (`bin/` 下): `ffmpeg.exe`、`ffprobe.exe`、`libmediaxx.dll`。
 /// 提供:
-/// - 工具 `mediaxx_ffmpeg_path` / `mediaxx_ffprobe_path`: 两个可执行文件的绝对路径
-///   (需要独立进程、进度输出时交给命令工具跑);
 /// - 工具 `mediaxx_execute_ffmpeg` / `mediaxx_execute_ffprobe` / `mediaxx_cancel_ffmpeg`:
 ///   进程内调用 libmediaxx 的命令行入口, 取消走库自己的 fftools 取消;
 /// - 工具 `mediaxx_audio_visualization` / `mediaxx_analyse_audio_chorus` /
@@ -24,8 +22,8 @@
 #include "agentxx/plugin/api/client_plugin_kit.h"
 #include "utilxx_base/json.h"
 
-#include "mediaxx_config.h"
 #include "mediaxx_attachment.h"
+#include "mediaxx_config.h"
 #include "mediaxx_library.h"
 #include "mediaxx_ops.h"
 #include "mediaxx_paths.h"
@@ -42,14 +40,12 @@ namespace {
 
 constexpr std::string_view kPluginName = "agentxx_mediaxx";
 
-constexpr std::string_view kToolFfmpegPath    = "mediaxx_ffmpeg_path";
-constexpr std::string_view kToolFfprobePath   = "mediaxx_ffprobe_path";
-constexpr std::string_view kToolExecuteFfmpeg = "mediaxx_execute_ffmpeg";
+constexpr std::string_view kToolExecuteFfmpeg  = "mediaxx_execute_ffmpeg";
 constexpr std::string_view kToolExecuteFfprobe = "mediaxx_execute_ffprobe";
-constexpr std::string_view kToolCancel        = "mediaxx_cancel_ffmpeg";
-constexpr std::string_view kToolVisualization = "mediaxx_audio_visualization";
-constexpr std::string_view kToolChorus        = "mediaxx_analyse_audio_chorus";
-constexpr std::string_view kToolPictureColor  = "mediaxx_analyse_picture_color";
+constexpr std::string_view kToolCancel         = "mediaxx_cancel_ffmpeg";
+constexpr std::string_view kToolVisualization  = "mediaxx_audio_visualization";
+constexpr std::string_view kToolChorus         = "mediaxx_analyse_audio_chorus";
+constexpr std::string_view kToolPictureColor   = "mediaxx_analyse_picture_color";
 
 // 能力用短名: 主程序按 `plugin.<插件 id>.<短名>` 补全并自行声明
 constexpr std::string_view kCapFfmpegPath     = "ffmpeg_path";
@@ -146,20 +142,22 @@ constexpr std::string_view kChorusConfigDepict
 
 /// 插件实例状态 (多实例约定: 状态只放这里; agent / client 两端各有一份)
 struct MediaxxInstance {
-    std::mutex                                      configMutex;
-    agentxx_mediaxx::MediaxxConfig                  config;
-    std::string                                     pluginPath;
-    std::string                                     dataDir;
-    agentxx_mediaxx::MediaxxLocation                location;
+    std::mutex                                       configMutex;
+    agentxx_mediaxx::MediaxxConfig                   config;
+    std::string                                      pluginPath;
+    std::string                                      dataDir;
+    agentxx_mediaxx::MediaxxLocation                 location;
     std::unique_ptr<agentxx_mediaxx::MediaxxLibrary> library;
     std::unique_ptr<agentxx_mediaxx::MediaxxWorker>  worker;
 };
 
 /// agent 侧上下文: 除状态外还提供工具 / 权限 / 埋点注册
-struct MediaxxPluginCtx : public PluginBase, public MediaxxInstance {};
+struct MediaxxPluginCtx : public PluginBase,
+                          public MediaxxInstance {};
 
 /// client 侧上下文: 只登记能力 (工具与埋点留在 agent 侧)
-struct MediaxxClientCtx : public ClientPluginBase, public MediaxxInstance {};
+struct MediaxxClientCtx : public ClientPluginBase,
+                          public MediaxxInstance {};
 
 namespace mx = agentxx_mediaxx;
 
@@ -254,7 +252,9 @@ ToolResult toToolResult(const mx::MediaxxOutcome& outcome) {
     if (outcome.ok || outcome.commandFailed) {
         return ToolResult::ok(outcome.text);
     }
-    return ToolResult::fail(outcome.text.empty() ? std::string{"mediaxx call failed"} : outcome.text);
+    return ToolResult::fail(
+        outcome.text.empty() ? std::string{"mediaxx call failed"} : outcome.text
+    );
 }
 
 /// 调用结果 -> 能力结果 (能力只返回文本, 失败也走 JSON)
@@ -265,18 +265,18 @@ std::string toCapabilityResult(const mx::MediaxxOutcome& outcome) {
     utilxx_base::Json json = utilxx_base::Json::object();
     json["ok"]             = false;
     json["canceled"]       = outcome.canceled;
-    json["error"]          = outcome.text.empty() ? std::string{"mediaxx call failed"} : outcome.text;
+    json["error"] = outcome.text.empty() ? std::string{"mediaxx call failed"} : outcome.text;
     return json.dump();
 }
 
 /// 把任务交给排队线程并等结果 (在调用方线程上阻塞)
 template<typename Ctx>
 mx::MediaxxOutcome runQueued(
-    Ctx&                                 ctx,
-    mx::MediaxxJobKind                   kind,
-    std::function<mx::MediaxxOutcome()>  work,
-    const PluginxxCancelToken*           token,
-    int                                  pollMs
+    Ctx&                                ctx,
+    mx::MediaxxJobKind                  kind,
+    std::function<mx::MediaxxOutcome()> work,
+    const PluginxxCancelToken*          token,
+    int                                 pollMs
 ) {
     auto* worker = ctx.worker.get();
     if (worker == nullptr) {
@@ -289,7 +289,9 @@ mx::MediaxxOutcome runQueued(
     mx::MediaxxLibrary* library = ctx.library.get();
     return mx::MediaxxWorker::waitFor(
         job,
-        [token]() { return pluginxx_cancel_is_requested(token) != 0; },
+        [token]() {
+            return pluginxx_cancel_is_requested(token) != 0;
+        },
         pollMs,
         [library]() {
             if (library != nullptr && library->fftoolsCancel != nullptr) {
@@ -309,9 +311,9 @@ std::string resolveAgainst(std::string_view path, std::string_view baseDir) {
 
 /// 解析 `execute_ffmpeg` / `execute_ffprobe` 的参数
 mx::FftoolsRequest parseFftoolsRequest(
-    std::string_view     argsJson,
+    std::string_view         argsJson,
     const mx::MediaxxConfig& config,
-    std::string&         error
+    std::string&             error
 ) {
     mx::FftoolsRequest request;
     ArgReader          reader(argsJson);
@@ -346,7 +348,9 @@ ToolResult runFftoolsTool(
     const auto          outcome = runQueued(
         ctx,
         ffmpeg ? mx::MediaxxJobKind::Ffmpeg : mx::MediaxxJobKind::Ffprobe,
-        [library, request, ffmpeg]() { return mx::runFftools(*library, ffmpeg, request); },
+        [library, request, ffmpeg]() {
+            return mx::runFftools(*library, ffmpeg, request);
+        },
         token,
         config.cancelPollMs
     );
@@ -371,7 +375,7 @@ ToolResult runVisualizationTool(
         return ToolResult::fail("file is required");
     }
     mx::VisualizationRequest request;
-    request.file = resolveAgainst(*file, workDir);
+    request.file               = resolveAgainst(*file, workDir);
     request.maxDurationSeconds = reader.value<int>("max_duration_seconds", 0);
 
     auto outputDir = reader.value<std::string>("output_dir", "");
@@ -393,7 +397,9 @@ ToolResult runVisualizationTool(
     const auto          outcome = runQueued(
         ctx,
         mx::MediaxxJobKind::Other,
-        [library, request]() { return mx::runAudioVisualization(*library, request); },
+        [library, request]() {
+            return mx::runAudioVisualization(*library, request);
+        },
         token,
         config.cancelPollMs
     );
@@ -412,12 +418,12 @@ ToolResult runChorusTool(
     if (!libraryError.empty()) {
         return ToolResult::fail(libraryError);
     }
-    ArgReader reader(argsJson);
-    mx::ChorusRequest       request;
-    request.audioFile       = resolveAgainst(reader.value<std::string>("audio", ""), workDir);
-    request.spectrumFile    = resolveAgainst(reader.value<std::string>("spectrums_file", ""), workDir);
-    request.waveformFile    = resolveAgainst(reader.value<std::string>("waveform_file", ""), workDir);
-    request.durationMs      = reader.value<long long>("duration_ms", 0);
+    ArgReader         reader(argsJson);
+    mx::ChorusRequest request;
+    request.audioFile    = resolveAgainst(reader.value<std::string>("audio", ""), workDir);
+    request.spectrumFile = resolveAgainst(reader.value<std::string>("spectrums_file", ""), workDir);
+    request.waveformFile = resolveAgainst(reader.value<std::string>("waveform_file", ""), workDir);
+    request.durationMs   = reader.value<long long>("duration_ms", 0);
     request.maxDurationSeconds = reader.value<int>("max_duration_seconds", 0);
     if (auto chorusConfig = reader.get<utilxx_base::Json>("config"); chorusConfig.has_value()) {
         request.configJson = chorusConfig->dump();
@@ -430,7 +436,9 @@ ToolResult runChorusTool(
     const auto          outcome = runQueued(
         ctx,
         mx::MediaxxJobKind::Other,
-        [library, request]() { return mx::runAudioChorus(*library, request); },
+        [library, request]() {
+            return mx::runAudioChorus(*library, request);
+        },
         token,
         config.cancelPollMs
     );
@@ -459,7 +467,9 @@ ToolResult runPictureColorTool(
     const auto          outcome = runQueued(
         ctx,
         mx::MediaxxJobKind::Other,
-        [library, path]() { return mx::runPictureColor(*library, path); },
+        [library, path]() {
+            return mx::runPictureColor(*library, path);
+        },
         token,
         config.cancelPollMs
     );
@@ -474,22 +484,21 @@ ToolResult runCancelTool(MediaxxPluginCtx& ctx) {
     if (!libraryError.empty()) {
         return ToolResult::fail(libraryError);
     }
-    mx::MediaxxLibrary* library  = ctx.library.get();
-    mx::MediaxxWorker*  worker   = ctx.worker.get();
-    const bool          running  = worker != nullptr && worker->fftoolsRunning();
-    const auto          queued   = worker != nullptr ? worker->pending() : size_t{0};
+    mx::MediaxxLibrary* library = ctx.library.get();
+    mx::MediaxxWorker*  worker  = ctx.worker.get();
+    const bool          running = worker != nullptr && worker->fftoolsRunning();
+    const auto          queued  = worker != nullptr ? worker->pending() : size_t{0};
     if (library->fftoolsCancel != nullptr) {
         library->fftoolsCancel();
     }
-    utilxx_base::Json json = utilxx_base::Json::object();
-    json["ok"]               = true;
-    json["fftoolsRunning"]   = running;
-    json["queuedJobs"]       = static_cast<int64_t>(queued);
-    json["cancelRequested"]  = true;
-    json["note"]             = running
-                                   ? std::string{"cancel requested for the running call"}
-                                   : std::string{"nothing was running; the request is dropped when the "
-                                          "next call starts"};
+    utilxx_base::Json json  = utilxx_base::Json::object();
+    json["ok"]              = true;
+    json["fftoolsRunning"]  = running;
+    json["queuedJobs"]      = static_cast<int64_t>(queued);
+    json["cancelRequested"] = true;
+    json["note"]            = running ? std::string{"cancel requested for the running call"}
+                                      : std::string{"nothing was running; the request is dropped when the "
+                                                    "next call starts"};
     return ToolResult::ok(json.dump());
 }
 
@@ -514,7 +523,7 @@ asio::awaitable<std::string>
     if (name == kCapCancel) {
         // 取消要在别的线程上做才有意义: 直接调库 (库自己保证线程安全)
         mx::MediaxxLibrary* library = ctx.library.get();
-        const bool running = ctx.worker != nullptr && ctx.worker->fftoolsRunning();
+        const bool          running = ctx.worker != nullptr && ctx.worker->fftoolsRunning();
         if (library->fftoolsCancel != nullptr) {
             library->fftoolsCancel();
         }
@@ -524,7 +533,7 @@ asio::awaitable<std::string>
         co_return json.dump();
     }
 
-    ArgReader        reader(payload);
+    ArgReader           reader(payload);
     mx::MediaxxLibrary* library = ctx.library.get();
     if (name == kCapExecuteFfmpeg || name == kCapExecuteFfprobe) {
         std::string        error;
@@ -536,18 +545,17 @@ asio::awaitable<std::string>
             co_return json.dump();
         }
         const bool ffmpeg  = name == kCapExecuteFfmpeg;
-        const auto outcome = co_await offloadAsync(
-            ctx,
-            [&ctx, library, request, ffmpeg]() {
-                return runQueued(
-                    ctx,
-                    ffmpeg ? mx::MediaxxJobKind::Ffmpeg : mx::MediaxxJobKind::Ffprobe,
-                    [library, request, ffmpeg]() { return mx::runFftools(*library, ffmpeg, request); },
-                    nullptr,
-                    snapshotConfig(ctx).cancelPollMs
-                );
-            }
-        );
+        const auto outcome = co_await offloadAsync(ctx, [&ctx, library, request, ffmpeg]() {
+            return runQueued(
+                ctx,
+                ffmpeg ? mx::MediaxxJobKind::Ffmpeg : mx::MediaxxJobKind::Ffprobe,
+                [library, request, ffmpeg]() {
+                    return mx::runFftools(*library, ffmpeg, request);
+                },
+                nullptr,
+                snapshotConfig(ctx).cancelPollMs
+            );
+        });
         co_return toCapabilityResult(outcome);
     }
     if (name == kCapVisualization) {
@@ -561,11 +569,8 @@ asio::awaitable<std::string>
         mx::VisualizationRequest request;
         request.file               = resolveAgainst(*file, {});
         request.maxDurationSeconds = reader.value<int>("max_duration_seconds", 0);
-        auto outputDir = reader.value<std::string>("output_dir", "");
-        request.outputDir = resolveAgainst(
-            outputDir.empty() ? config.outputDir : outputDir,
-            {}
-        );
+        auto outputDir             = reader.value<std::string>("output_dir", "");
+        request.outputDir = resolveAgainst(outputDir.empty() ? config.outputDir : outputDir, {});
         if (request.outputDir.empty()) {
             request.outputDir = mx::defaultVisualizationDir(ctx.dataDir);
         }
@@ -579,7 +584,9 @@ asio::awaitable<std::string>
             return runQueued(
                 ctx,
                 mx::MediaxxJobKind::Other,
-                [library, request]() { return mx::runAudioVisualization(*library, request); },
+                [library, request]() {
+                    return mx::runAudioVisualization(*library, request);
+                },
                 nullptr,
                 snapshotConfig(ctx).cancelPollMs
             );
@@ -588,10 +595,10 @@ asio::awaitable<std::string>
     }
     if (name == kCapChorus) {
         mx::ChorusRequest request;
-        request.audioFile      = resolveAgainst(reader.value<std::string>("audio", ""), {});
-        request.spectrumFile   = resolveAgainst(reader.value<std::string>("spectrums_file", ""), {});
-        request.waveformFile   = resolveAgainst(reader.value<std::string>("waveform_file", ""), {});
-        request.durationMs     = reader.value<long long>("duration_ms", 0);
+        request.audioFile    = resolveAgainst(reader.value<std::string>("audio", ""), {});
+        request.spectrumFile = resolveAgainst(reader.value<std::string>("spectrums_file", ""), {});
+        request.waveformFile = resolveAgainst(reader.value<std::string>("waveform_file", ""), {});
+        request.durationMs   = reader.value<long long>("duration_ms", 0);
         request.maxDurationSeconds = reader.value<int>("max_duration_seconds", 0);
         if (auto chorusConfig = reader.get<utilxx_base::Json>("config"); chorusConfig.has_value()) {
             request.configJson = chorusConfig->dump();
@@ -606,7 +613,9 @@ asio::awaitable<std::string>
             return runQueued(
                 ctx,
                 mx::MediaxxJobKind::Other,
-                [library, request]() { return mx::runAudioChorus(*library, request); },
+                [library, request]() {
+                    return mx::runAudioChorus(*library, request);
+                },
                 nullptr,
                 snapshotConfig(ctx).cancelPollMs
             );
@@ -621,12 +630,14 @@ asio::awaitable<std::string>
             json["error"]          = "file is required";
             co_return json.dump();
         }
-        const std::string path = resolveAgainst(*file, {});
+        const std::string path    = resolveAgainst(*file, {});
         const auto        outcome = co_await offloadAsync(ctx, [&ctx, library, path]() {
             return runQueued(
                 ctx,
                 mx::MediaxxJobKind::Other,
-                [library, path]() { return mx::runPictureColor(*library, path); },
+                [library, path]() {
+                    return mx::runPictureColor(*library, path);
+                },
                 nullptr,
                 snapshotConfig(ctx).cancelPollMs
             );
@@ -661,19 +672,15 @@ asio::awaitable<void> registerCapabilitiesAsync(Ctx& ctx) {
         auto              result = co_await capabilityAsync(
             ctx,
             name,
-            [captured](
-                Ctx& c,
-                const PluginxxHost*,
-                std::string_view,
-                std::string_view payload
-            ) -> asio::awaitable<std::string> {
+            [captured](Ctx& c, const PluginxxHost*, std::string_view, std::string_view payload)
+                -> asio::awaitable<std::string> {
                 co_return co_await runCapabilityAsync(c, captured, payload);
             }
         );
         if (!result.ok()) {
             ctx.log.warn(
-                std::string{kPluginName} + ": cannot register capability `" + captured + "`: "
-                + (result.accepted() ? std::string{result.text()} : result.startError)
+                std::string{kPluginName} + ": cannot register capability `" + captured
+                + "`: " + (result.accepted() ? std::string{result.text()} : result.startError)
             );
         }
     }
@@ -684,8 +691,8 @@ asio::awaitable<void> registerCapabilitiesAsync(Ctx& ctx) {
 /// (两端同形: client 侧复用同一套库与工作线程, 只是不注册工具 / 权限 / 埋点)
 template<typename Ctx>
 static asio::awaitable<void> startSetupAsync(Ctx& ctx) {
-    std::string rawArgs = co_await ctx.argsJsonAsync();
-    std::string parseError;
+    std::string       rawArgs = co_await ctx.argsJsonAsync();
+    std::string       parseError;
     mx::MediaxxConfig config = mx::parseConfig(rawArgs, parseError);
     if (!parseError.empty()) {
         ctx.log.warn(std::string{kPluginName} + ": " + parseError + "; using defaults");
@@ -707,14 +714,12 @@ static asio::awaitable<void> startSetupAsync(Ctx& ctx) {
     } else if (!ctx.library->load(ctx.location.libraryPath, libraryError)) {
         ctx.log.warn(std::string{kPluginName} + ": " + libraryError);
     } else {
-        ctx.log.info(
-            std::string{kPluginName} + ": loaded " + ctx.library->path()
-        );
+        ctx.log.info(std::string{kPluginName} + ": loaded " + ctx.library->path());
     }
     if (!ctx.location.ffmpegPath.empty() || !ctx.location.ffprobePath.empty()) {
         ctx.log.info(
-            std::string{kPluginName} + ": ffmpeg=" + ctx.location.ffmpegPath + ", ffprobe="
-            + ctx.location.ffprobePath
+            std::string{kPluginName} + ": ffmpeg=" + ctx.location.ffmpegPath
+            + ", ffprobe=" + ctx.location.ffprobePath
         );
     }
 
@@ -735,46 +740,16 @@ static asio::awaitable<void> mountSetupAsync(
     std::shared_ptr<mx::MediaxxConfig> config
 ) {
     const std::string emptySchema = ToolSchemaBuilder{}.build();
-
-    // ---- 可执行文件路径 ----
-    co_await toolAsync(
-        ctx,
-        ref,
-        kToolFfmpegPath,
-        kFfmpegPathDepict,
-        emptySchema,
-        [](MediaxxPluginCtx&              c,
-           std::string_view,
-           std::string_view,
-           std::string_view,
-           const PluginxxCancelToken*) -> asio::awaitable<ToolResult> {
-            co_return pathToolResult(c, true);
-        }
-    );
-    co_await toolAsync(
-        ctx,
-        ref,
-        kToolFfprobePath,
-        kFfprobePathDepict,
-        emptySchema,
-        [](MediaxxPluginCtx&              c,
-           std::string_view,
-           std::string_view,
-           std::string_view,
-           const PluginxxCancelToken*) -> asio::awaitable<ToolResult> {
-            co_return pathToolResult(c, false);
-        }
-    );
-
     // ---- 进程内 ffmpeg / ffprobe ----
-    const std::string executeSchema = ToolSchemaBuilder{}
-                                          .array("args", kArgsArgDepict, "string", /*required=*/true)
-                                          .integer(
-                                              "max_output_chars",
-                                              kMaxOutputDepict,
-                                              /*required=*/false
-                                          )
-                                          .build();
+    const std::string executeSchema
+        = ToolSchemaBuilder{}
+              .array("args", kArgsArgDepict, "string", /*required=*/true)
+              .integer(
+                  "max_output_chars",
+                  kMaxOutputDepict,
+                  /*required=*/false
+              )
+              .build();
     co_await toolAsync(
         ctx,
         ref,
@@ -783,12 +758,14 @@ static asio::awaitable<void> mountSetupAsync(
         executeSchema,
         onWorkerAsync(
             [config](
-                MediaxxPluginCtx&          c,
-                std::string_view           argsJson,
+                MediaxxPluginCtx& c,
+                std::string_view  argsJson,
                 std::string_view,
                 std::string_view,
                 const PluginxxCancelToken* token
-            ) -> ToolResult { return runFftoolsTool(c, *config, true, argsJson, token); }
+            ) -> ToolResult {
+                return runFftoolsTool(c, *config, true, argsJson, token);
+            }
         )
     );
     co_await toolAsync(
@@ -799,12 +776,14 @@ static asio::awaitable<void> mountSetupAsync(
         executeSchema,
         onWorkerAsync(
             [config](
-                MediaxxPluginCtx&          c,
-                std::string_view           argsJson,
+                MediaxxPluginCtx& c,
+                std::string_view  argsJson,
                 std::string_view,
                 std::string_view,
                 const PluginxxCancelToken* token
-            ) -> ToolResult { return runFftoolsTool(c, *config, false, argsJson, token); }
+            ) -> ToolResult {
+                return runFftoolsTool(c, *config, false, argsJson, token);
+            }
         )
     );
     co_await toolAsync(
@@ -814,8 +793,13 @@ static asio::awaitable<void> mountSetupAsync(
         kCancelDepict,
         emptySchema,
         onWorkerAsync(
-            [](MediaxxPluginCtx& c, std::string_view, std::string_view, std::string_view,
-               const PluginxxCancelToken*) -> ToolResult { return runCancelTool(c); }
+            [](MediaxxPluginCtx& c,
+               std::string_view,
+               std::string_view,
+               std::string_view,
+               const PluginxxCancelToken*) -> ToolResult {
+                return runCancelTool(c);
+            }
         )
     );
 
@@ -834,12 +818,14 @@ static asio::awaitable<void> mountSetupAsync(
         visualizationSchema,
         onWorkerAsync(
             [config](
-                MediaxxPluginCtx&          c,
-                std::string_view           argsJson,
+                MediaxxPluginCtx& c,
+                std::string_view  argsJson,
                 std::string_view,
                 std::string_view           workDir,
                 const PluginxxCancelToken* token
-            ) -> ToolResult { return runVisualizationTool(c, *config, argsJson, workDir, token); }
+            ) -> ToolResult {
+                return runVisualizationTool(c, *config, argsJson, workDir, token);
+            }
         )
     );
 
@@ -860,12 +846,14 @@ static asio::awaitable<void> mountSetupAsync(
         chorusSchema,
         onWorkerAsync(
             [config](
-                MediaxxPluginCtx&          c,
-                std::string_view           argsJson,
+                MediaxxPluginCtx& c,
+                std::string_view  argsJson,
                 std::string_view,
                 std::string_view           workDir,
                 const PluginxxCancelToken* token
-            ) -> ToolResult { return runChorusTool(c, *config, argsJson, workDir, token); }
+            ) -> ToolResult {
+                return runChorusTool(c, *config, argsJson, workDir, token);
+            }
         )
     );
 
@@ -879,12 +867,14 @@ static asio::awaitable<void> mountSetupAsync(
         pictureSchema,
         onWorkerAsync(
             [config](
-                MediaxxPluginCtx&          c,
-                std::string_view           argsJson,
+                MediaxxPluginCtx& c,
+                std::string_view  argsJson,
                 std::string_view,
                 std::string_view           workDir,
                 const PluginxxCancelToken* token
-            ) -> ToolResult { return runPictureColorTool(c, *config, argsJson, workDir, token); }
+            ) -> ToolResult {
+                return runPictureColorTool(c, *config, argsJson, workDir, token);
+            }
         )
     );
 
@@ -895,10 +885,11 @@ static asio::awaitable<void> mountSetupAsync(
         std::string_view tool;
         std::string_view arg;
     };
+
     constexpr PermissionDecl readPermissions[] = {
-        {kToolVisualization, "file"},
-        {kToolChorus, "audio"},
-        {kToolPictureColor, "file"},
+        {kToolVisualization, "file" },
+        {kToolChorus,        "audio"},
+        {kToolPictureColor,  "file" },
     };
     for (const auto& decl : readPermissions) {
         auto permission = co_await registerReadPathPermissionAsync(ctx, ref, decl.tool, decl.arg);
@@ -921,10 +912,8 @@ static asio::awaitable<void> mountSetupAsync(
         ctx,
         ref,
         agentxx::plugin::points::MediaPrepare,
-        [config, ref](
-            MediaxxPluginCtx& c,
-            std::string_view  payload
-        ) -> asio::awaitable<std::string> {
+        [config,
+         ref](MediaxxPluginCtx& c, std::string_view payload) -> asio::awaitable<std::string> {
             const std::string copy = std::string{payload};
             // 先问会话临时目录 (目录按会话 id 分): 没拿到就退回插件数据目录
             const std::string sid     = mx::sessionIdOfPayload(copy);
@@ -957,11 +946,8 @@ static asio::awaitable<void> mountSetupAsync(
     co_return;
 }
 
-static void startEntry(
-    MediaxxPluginCtx&             ctx,
-    const PluginxxOperatorNotify* notify,
-    PluginxxString*               error
-) {
+static void
+    startEntry(MediaxxPluginCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString* error) {
     if (!notify) {
         if (error) {
             PluginString::set(ctx.host, error, "agentxx_mediaxx start: notify required");
@@ -1027,12 +1013,8 @@ static void* mountEntry(
     return later.provider();
 }
 
-static void unmountEntry(
-    MediaxxPluginCtx&,
-    void*,
-    const PluginxxOperatorNotify* notify,
-    PluginxxString*
-) {
+static void
+    unmountEntry(MediaxxPluginCtx&, void*, const PluginxxOperatorNotify* notify, PluginxxString*) {
     if (notify) {
         notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
     }
@@ -1055,7 +1037,8 @@ static void shutdownMediaxx(Ctx& ctx) {
     }
 }
 
-static void stopEntry(MediaxxPluginCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString*) {
+static void
+    stopEntry(MediaxxPluginCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString*) {
     shutdownMediaxx(ctx);
     if (notify) {
         notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
@@ -1123,11 +1106,8 @@ static void mediaxxClientStart(
     return;
 }
 
-static void mediaxxClientStop(
-    MediaxxClientCtx&             ctx,
-    const PluginxxOperatorNotify* notify,
-    PluginxxString*
-) {
+static void
+    mediaxxClientStop(MediaxxClientCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString*) {
     shutdownMediaxx(ctx);
     if (notify) {
         notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);

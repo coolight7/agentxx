@@ -1959,9 +1959,7 @@ MediaType 只有 image/audio/video），而是把本地路径写进输入 ——
 - **随插件分发的文件**：`{exec}/plugins/agentxx_mediaxx/bin/` 下的 `ffmpeg.exe`、`ffprobe.exe`、
   `libmediaxx.dll`（构建从 `resource/ffmpeg/` 拷，`-DAGENTXX_MEDIAXX_BIN_DIR=<目录>` 可换）。
   两个可执行文件的导入表里有 `libmediaxx.dll`，三者必须同目录；少了任何一个就跳过编译该插件。
-- **工具 8 个**：
-  - `mediaxx_ffmpeg_path` / `mediaxx_ffprobe_path`：可执行文件的绝对路径（要在独立进程里跑、
-    要进度输出时交给命令工具用）；
+- **工具 6 个**：
   - `mediaxx_execute_ffmpeg` / `mediaxx_execute_ffprobe`：进程内调 `mediaxx_execute_ffmpeg` /
     `mediaxx_execute_ffprobe`；参数是 JSON 字符串数组（不含程序名，首项以 `-` 开头时库会补），
     结果 JSON 给 `ok` / `statusCode` / `status` / `stdout` / `stderr`，单路默认保留 30000 字符
