@@ -975,3 +975,4 @@ kit 头审查结论（未拆，仅记录）：
   tui_interrupt 303、jsonl_runner 18，合计 passed=1587 failed=0；
 - `agentxx_test --log-level warn tui_settings tui_scroll client_plugins config_loader`：
   tui_settings 579、tui_scroll 1061、client_plugins 1405、config_loader 456，合计 passed=3501 failed=0。
+- S12-8 之后全量 `agentxx_test --log-level warn`：**Total: passed=45590 failed=0**。
