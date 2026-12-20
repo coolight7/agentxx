@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <chrono>
 #include <set>
+#include <thread>
 
 namespace agentxx {
 namespace agent {
@@ -1171,7 +1172,11 @@ HostEndpoint::HostEndpoint(std::shared_ptr<AgentHost> host, EndpointConfig confi
     host_(std::move(host)),
     config_(config) {}
 
-HostEndpoint::~HostEndpoint() = default;
+HostEndpoint::~HostEndpoint() {
+    // 会话运行时的 asio 对象 (channel / 定时器) 必须比 io_context 先析构:
+    // 释放前把驱动循环与它们的取消处理器都跑完 (ioCtx_ 还在, 所以 io_context 仍存活)
+    shutdownSessionsAndDrain();
+}
 
 bool HostEndpoint::hasAliveUiConnection() const noexcept {
     for (const auto& [transport, state] : connections_) {
@@ -2027,6 +2032,35 @@ void HostEndpoint::shutdownSessions() {
     for (auto& [agentId, ep] : agents_) {
         if (ep) {
             ep->stopSessions();
+        }
+    }
+}
+
+void HostEndpoint::shutdownSessionsAndDrain(std::chrono::milliseconds timeout) {
+    shutdownSessions();
+    if (!ioCtx_) {
+        return;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        if (ioCtx_->stopped()) {
+            ioCtx_->restart();
+        }
+        const bool ran = ioCtx_->poll_one() > 0;
+        // 驱动循环已退出 (running_ == false) 且没有别的就绪处理器: 会话运行时的
+        // channel 接收协程与定时器取消回调也都跑完了, 不会再持有引用到 io_context 析构
+        if (!hasRunningSessions() && !ran) {
+            break;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            XX_LOGW(
+                "[host_endpoint] session runtimes did not stop within {} ms",
+                timeout.count()
+            );
+            break;
+        }
+        if (!ran) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
         }
     }
 }

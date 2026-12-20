@@ -88,9 +88,17 @@ a glibc assertion abort (`pthread_mutex_lock.c:94: Assertion 'mutex->__data.__ow
 On Windows it usually just reads stale memory that looks unlocked. Rules:
 
 - Do not let a client endpoint be owned strongly by an object that outlives its io_context; use
-  `weak_ptr` in callbacks such as `AgentContext::initNotifier`.
+  `weak_ptr` in callbacks such as `AgentContext::initNotifier` (`LocalHostRuntime` and the FFI
+  runtime capture only a weak reference and clear the notifier in `finishMain` / `stopInternal`);
 - Tear down explicitly in the order "both transport ends → endpoints → io_context"; do not rely on
-  local variable destruction order.
+  local variable destruction order;
+- The asio objects of a `SessionRuntime` (`wakeChannel_` / timers / interrupt reply channels) must
+  also die before the io_context: the driver coroutine frame holds the runtime strongly, so
+  `HostEndpoint::~HostEndpoint()` calls `shutdownSessions()` and then `shutdownSessionsAndDrain()`
+  (restart a stopped io_context, keep calling `poll_one()` until no session driver loop is running
+  and no handler is ready, up to 5 seconds), ensuring the last runtime reference is released while
+  the io_context is still alive; `~SessionRuntime()` only asserts `running_ == false` and no longer
+  calls `stopImpl()`;
 - Existing precedent: `mode_runners.cpp` calls `runtime->stop()`, waits for the driver loop to exit,
   and only then returns.
 

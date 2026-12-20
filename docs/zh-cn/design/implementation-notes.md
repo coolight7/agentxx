@@ -76,8 +76,15 @@ Linux 上的现象是收尾偶发卡死（线程停在 channel 的 mutex 上）�
 往往只是静默读到"看似未加锁"的旧内存。做法：
 
 - client 端点不要被比它 io_context 更长寿的对象强持有 —— `AgentContext::initNotifier`
-  这类回调里用 `weak_ptr`；
+  这类回调里用 `weak_ptr`（`LocalHostRuntime` 与 FFI 运行时注册时都只捕获弱引用，并在
+  `finishMain` / `stopInternal` 清空）；
 - 收尾按"两端传输 → 端点 → io_context"顺序显式释放，不依赖局部变量析构顺序；
+- 会话运行时 `SessionRuntime` 的 asio 对象（`wakeChannel_` / 定时器 / 中断应答 channel）
+  也要在 io_context 之前析构：驱动协程帧强持有运行时，所以 `HostEndpoint::~HostEndpoint()`
+  先 `shutdownSessions()` 再 `shutdownSessionsAndDrain()`（io_context 已停时先 `restart()`，
+  再反复 `poll_one()`，直到没有运行中的会话驱动循环且没有就绪处理器，最多等 5 秒），
+  保证最后一个运行时引用在 io_context 存活时释放；`~SessionRuntime()` 只断言
+  `running_ == false`，不再调 `stopImpl()`；
 - 产品侧先例：`mode_runners.cpp` 先 `runtime->stop()` 并等驱动循环退出再返回。
 
 ## 6. Windows 控制台状态

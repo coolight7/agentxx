@@ -800,6 +800,15 @@ public:
     /// 停止一个会话运行时 (运行壳关闭时: 只停本壳的会话, 不碰同容器的其它根)
     void shutdownSession(const std::string& agentId, const std::string& sessionId);
 
+    /// 停止全部会话运行时, 并把 io_context 推进到驱动循环与已取消的会话处理器都跑完
+    ///
+    /// - 释放 io_context 之前调用: 驱动协程帧强持有会话运行时, 不等它退出就销毁
+    ///   io_context, 最后一个引用会在 io_context 析构过程中释放, 那时会话运行时的
+    ///   channel / 定时器所属的 asio 服务可能已经没了
+    /// - 调用方所在的 io_context 若已停止, 会先 restart 再 poll (最多等 timeout)
+    /// - HostEndpoint 析构时自动调一次 (自己的 ioCtx_ 强引用保证 io_context 仍存活)
+    void shutdownSessionsAndDrain(std::chrono::milliseconds timeout = std::chrono::seconds{5});
+
     /// 还有会话在跑轮次或有排队输入 (一次性运行收尾前等它们跑完)
     bool hasActiveWork() const;
 

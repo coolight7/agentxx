@@ -93,9 +93,14 @@ void LocalHostRuntime::start() {
     // init 进度转发必须在 init 协程启动前注册, 否则前期步骤会丢
     if (cfg_.forwardInitProgress && !cfg_.skipInit && clientIO_) {
         if (auto ctx = agent_->getContext()) {
-            auto clientIO   = clientIO_;
-            ctx->initNotifier = [clientIO](std::string_view step) {
-                clientIO->onServerProgress(step);
+            // 弱引用客户端端点: initNotifier 挂在 agent 上下文上, 可能比客户端
+            // io_context 活得久 (注释见 AgentContext::initNotifier 与
+            // docs/zh-cn/design/implementation-notes.md §5)
+            std::weak_ptr<AgentIOBase> weakClientIO = clientIO_;
+            ctx->initNotifier = [weakClientIO](std::string_view step) {
+                if (auto clientIO = weakClientIO.lock()) {
+                    clientIO->onServerProgress(step);
+                }
             };
         }
     }
@@ -264,6 +269,12 @@ asio::awaitable<void> LocalHostRuntime::runMain() {
 }
 
 void LocalHostRuntime::finishMain() {
+    // 启动进度回调已无用: 清掉 (它只持弱引用, 但留着只是多余的注册)
+    if (agent_) {
+        if (auto ctx = agent_->getContext()) {
+            ctx->initNotifier = std::function<void(std::string_view)>{};
+        }
+    }
     if (clientIO_) {
         clientIO_->onRuntimeStopping();
         if (auto t = clientIO_->transport()) {

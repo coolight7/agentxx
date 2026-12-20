@@ -24,7 +24,8 @@
   - [x] S4 拆 AgentHost
   - [x] S5 拆 Session
   - [x] S6 拆每会话运行时
-  - [ ] S7–S13 待实施
+  - [x] S7 会话运行时与 io_context 的存活关系
+  - [ ] S8–S13 待实施
 
 ## 阅读与整理记录
 
@@ -362,4 +363,36 @@ include；`event` 指向 `agent` 的 include 已清零（只剩 base/store/util 
   session_admin 55、session_sync 38、cancel 46，合计 passed=2615 failed=0。
 - 纯注释改动后的复跑（`boundaries input_delivery session_sync session_admin remote_agent cancel
   event_delivery`）：合计 passed=739 failed=0。
+- 全量留到本批结束（S13 后）一并跑。
+
+### S7 会话运行时与 io_context 的存活关系（2026-12-20）
+
+实际改动（L-1 采用 plan 的第二选：owner 同步收尾）：
+
+- `HostEndpoint::~HostEndpoint()` 不再默认析构：先 `shutdownSessions()` 再
+  `shutdownSessionsAndDrain(timeout=5s)`（新增公开方法，声明在 `io/host_endpoint.h`）。
+  `shutdownSessionsAndDrain` 在 `ioCtx_` 已停时先 `restart()`，反复 `poll_one()`，直到
+  `hasRunningSessions()` 为假且本轮没有就绪处理器（否则睡 1ms 再试），超时记警告退出。
+  因为 `HostEndpoint::ioCtx_` 强引用保证 io_context 比端点活得久，会话运行时（驱动协程帧强持有）
+  的最后一个引用一定在 io_context 存活时释放。
+- `SessionRuntime::~SessionRuntime()` 不再调用 `stopImpl()`，只检查 `running_`：仍在跑时记
+  `XX_LOGE` 并 `assert(!running_)`。注释写明收尾由 owner 负责（asio 对象必须先于 io_context 析构）。
+- L-2：
+  - `local_host_runtime.cpp` 的 `initNotifier` 改为弱引用捕获 `weak_ptr<AgentIOBase>`（lock 后
+    `onServerProgress`），`finishMain()` 清空 `ctx->initNotifier`。
+  - `ffi_runtime.cpp` 的 `initNotifier` 改为弱引用捕获 `weak_ptr<FfiAgentRuntime>`，
+    `stopInternal()` 与析构的显式释放段清空 `initNotifier`（析构自动收尾走 `stopInternal`）。
+- 文档：`docs/{zh-cn,en}/design/implementation-notes.md` §5 补“会话运行时 asio 对象先于
+  io_context 析构”的做法与 initNotifier 弱引用/清空。
+
+验证：
+
+- `--quick lib test`、`--quick client` 构建通过，benchmark 单独编过。
+- `agentxx_test --log-level warn boundaries local_host_runtime input_delivery jsonl_mode
+  remote_agent shutdown_stages ffi_c_api session_persistence cancel event_delivery agent_host`：
+  boundaries 22、ffi_c_api 625、event_delivery 65、agent_host 271、session_persistence 749、
+  local_host_runtime 66、remote_agent 368、input_delivery 145、shutdown_stages 19、cancel 46、
+  jsonl_mode 78，合计 passed=2454 failed=0。
+- 循环 8 次 `input_delivery jsonl_mode`：每次 passed=223 failed=0（8 次均 exit=0）。
+  本机 Windows debug 构建未开 ASan（Windows 构建脚本无 ASan 配置）；ASan 循环待 Linux/CI 环境补跑。
 - 全量留到本批结束（S13 后）一并跑。

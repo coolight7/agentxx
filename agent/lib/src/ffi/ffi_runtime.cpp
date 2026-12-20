@@ -423,6 +423,9 @@ FfiAgentRuntime::~FfiAgentRuntime() {
     }
 
     // 显式释放所有持有 transport/channel 的对象, 确保它们在 ioCtx 析构前完成清理
+    if (agent_ && agent_->agentContext) {
+        agent_->agentContext->initNotifier = std::function<void(std::string_view)>{};
+    }
     clientIO_.reset();
     runtime_.reset();
     agent_.reset();
@@ -465,8 +468,13 @@ int FfiAgentRuntime::start(std::string& err) {
     clientIO_->initSelf(clientIO_);
 
     // 启动进度 → 日志环形缓冲 (FFI 不用端点进度通道, 自己接管)
-    agent_->agentContext->initNotifier = [this](std::string_view step) {
-        pushLogItem(LogItem{2, fmt::format("[startup] {}", step)});
+    // 弱引用: initNotifier 挂在 agent 上下文上, 不能强持有本对象 (注释见
+    // AgentContext::initNotifier 与 docs/zh-cn/design/implementation-notes.md §5)
+    auto weakSelfForInit = std::weak_ptr<FfiAgentRuntime>{shared_from_this()};
+    agent_->agentContext->initNotifier = [weakSelfForInit](std::string_view step) {
+        if (auto sp = weakSelfForInit.lock()) {
+            sp->pushLogItem(LogItem{2, fmt::format("[startup] {}", step)});
+        }
     };
 
     // 待完成调用表: 应答统一经 deliverResult (已在 client io 线程时同步发出)
@@ -604,6 +612,11 @@ int FfiAgentRuntime::start(std::string& err) {
 }
 
 void FfiAgentRuntime::stopInternal() {
+    // 0) 启动进度回调清掉: 它注册在 agent 上下文上, 不随本对象生命周期自动消失
+    if (agent_ && agent_->agentContext) {
+        agent_->agentContext->initNotifier = std::function<void(std::string_view)>{};
+    }
+
     // 1) 通知端点收尾 (失败挂起中断 + 未完成调用按取消结算) 并关传输, 再停服务端点
     if (runtime_) {
         runtime_->stop();

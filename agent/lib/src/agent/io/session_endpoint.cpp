@@ -23,6 +23,7 @@
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 #include <filesystem>
 #include <set>
@@ -156,7 +157,18 @@ SessionRuntime::SessionRuntime(
     asyncWorksStatsTimer_(std::make_shared<asio::steady_timer>(ex_)) {}
 
 SessionRuntime::~SessionRuntime() {
-    stopImpl();
+    // 析构本身不再调用 stopImpl(): 它可能发生在所属 io_context 的析构过程中
+    // (驱动协程帧是最后一个强引用时), 那时 channel / 定时器的 asio 服务已经释放,
+    // close/cancel 会访问已释放内存。收尾由 owner 负责: 先 stop() 并把 io_context
+    // 推进到驱动循环退出, 再释放运行时 (见 HostEndpoint::shutdownSessionsAndDrain
+    // 与 docs/zh-cn/design/implementation-notes.md §5)
+    if (running_.load(std::memory_order_acquire)) {
+        XX_LOGE(
+            "[session] SessionRuntime destroyed before its driver loop exited (session={})",
+            sessionId_
+        );
+    }
+    assert(!running_.load(std::memory_order_acquire));
 }
 
 std::shared_ptr<SessionIOAdapter> SessionRuntime::ioAdapter() {
