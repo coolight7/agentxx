@@ -1727,6 +1727,11 @@ agent/
 │       │       ├── framework/              # TUI framework implementation (ui_action_list/tui_settings/...)
 │       │       └── components/             # Render components implementation: message_list / sidebar / overlays /
 │       │                                   #   file_picker_overlay / input_bar / status_bar / interrupt_view / spinner
+│       │                                   #   dialogs are split by category: overlays.cpp (generic text/diff/custom +
+│       │                                   #   mermaid, with the shared helper overlays_internal.h), overlays_model.cpp
+│       │                                   #   (model/session selectors), overlays_settings.cpp (settings/menus/update
+│       │                                   #   notice/keybinds/about/failed components), overlays_panels.cpp (pending
+│       │                                   #   inputs/context)
 │       ├── train/train.cpp        # Training implementation
 │       └── util/                  # util.cpp / clipboard.cpp / open_url.cpp
 │

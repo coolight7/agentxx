@@ -781,3 +781,27 @@ kit 头审查结论（未拆，仅记录）：
   passed=2881 failed=0。
 - 批五结束全量 `agentxx_test --log-level warn`：**Total: passed=45590 failed=0**
   （本批开始前基线 45448；新增的是 boundaries 规则 18 带来的断言）。
+
+#### S12-3 overlays.cpp 按弹窗类别拆文件
+
+`agent/client/src/io/tui/components/overlays.cpp`（3285 行）拆成四个文件，成员函数只在文件间
+移动（函数体未改）：
+
+| 文件 | 行数 | 内容 |
+|---|---|---|
+| `overlays.cpp` | 约 750 | 通用 overlay（Text / Diff / Custom，插件 `open_overlay` 驱动）与 MermaidDiagramOverlay |
+| `overlays_model.cpp` | 约 1120 | 模型与会话选择弹窗：ModelSelectorOverlay / ModelConfigOverlay / SessionSelectorOverlay |
+| `overlays_settings.cpp` | 约 1020 | 设置与说明类弹窗：SettingsOverlay / LogMenuOverlay / UpdateNoticeOverlay / KeybindListOverlay / AboutOverlay / FailedComponentsOverlay |
+| `overlays_panels.cpp` | 约 530 | PendingInputsOverlay / ContextOverlay |
+
+- 各段自己的匿名命名空间助手跟着段落走；唯一被两段共用的是 `overlayScrollByKey`，提到
+  `components/overlays_internal.h` 的 `overlay_detail` 命名空间（`inline`，形参写 `ftxui::Event`，
+  因为头里没有 `using namespace ftxui`），四个文件各自 `using namespace ...::overlay_detail`。
+- 文档：`docs/{zh-cn,en}/design/index.md` 的客户端组件树补这组文件的说明。
+
+验证：
+
+- `cmake --build <nested_client>` 通过；`agentxx_test --log-level warn boundaries tui_widget
+  tui_settings tui_scroll tui_form tui_input tui_tool_header ui_items ui_snapshot`：
+  boundaries 24、ui_items 117、tui_settings 579、tui_input 125、tui_scroll 1061、tui_form 83、
+  tui_tool_header 179、tui_widget 217、ui_snapshot 22，合计 passed=2407 failed=0。

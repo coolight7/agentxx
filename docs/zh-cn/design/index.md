@@ -2501,6 +2501,10 @@ agent/
 │       │       └── components/             # 渲染组件实现: message_list / sidebar / overlays /
 │       │                                   #   file_picker_overlay / input_bar / status_bar /
 │       │                                   #   interrupt_view / spinner
+│       │                                   #   弹窗按类别分文件: overlays.cpp (通用 text/diff/custom + mermaid, 带
+│       │                                   #   共用小函数 overlays_internal.h), overlays_model.cpp (模型/会话选择),
+│       │                                   #   overlays_settings.cpp (设置/菜单/更新提示/快捷键/关于/失败组件),
+│       │                                   #   overlays_panels.cpp (待发队列/上下文)
 │       ├── train/train.cpp        # 训练实现
 │       └── util/                  # util.cpp / clipboard.cpp / open_url.cpp
 │
