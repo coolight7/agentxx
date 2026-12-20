@@ -95,14 +95,46 @@ struct AuthDecision {
     AuthResult  result;
 };
 
+/// 本机/令牌的鉴权结论与凭据来源
+struct PeerAuth {
+    bool        local = false;
+    std::string peer;
+    std::string credential;
+};
+
+/// 统一写 JSON 响应
+void writeJsonResponse(
+    utilxx::HttpServer::Response& resp,
+    int                          status,
+    const utilxx_base::Json&     body,
+    std::string_view             extraHeaderName  = {},
+    std::string_view             extraHeaderValue = {}
+);
+
+/// 解析一次请求的凭据与来源
+PeerAuth parsePeerAuth(const utilxx::HttpServer::Request& req, std::string_view peer);
+
+/// HTTP 兜底处理: 按路径与方法分发 (`/active`、`/help`、`/cli`、`/cli/ping`、
+/// `/cli/list`、`/auth/token`)
+///
+/// 用兜底而不是逐个注册路由的原因: 处理函数需要拿到对端地址 (本机免密与审计),
+/// 而普通路由处理函数的签名里没有它。
+asio::awaitable<void> handleFallback(
+    ControlPlane&                 plane,
+    utilxx::HttpServer::Request&  req,
+    utilxx::HttpServer::Response& resp,
+    std::string_view              path,
+    std::string_view              peer
+);
+
 } // namespace
 
 // ---------------------------------------------------------------------------
 // 路由安装
 // ---------------------------------------------------------------------------
 
-void ControlPlane::installRoutes(utilxx::HttpServer& server) {
-    auto self = weak_from_this();
+void installControlRoutes(ControlPlane& plane, utilxx::HttpServer& server) {
+    auto self = plane.weak_from_this();
     // 事件流: GET + SSE
     server.addSseRoute(
         std::string{kRouteCliStream},
@@ -110,8 +142,8 @@ void ControlPlane::installRoutes(utilxx::HttpServer& server) {
             utilxx::HttpServer::Request&                   req,
             std::shared_ptr<utilxx::HttpServer::SseWriter> writer
         ) -> asio::awaitable<void> {
-            if (auto plane = self.lock()) {
-                co_await plane->handleStream(req, std::move(writer));
+            if (auto sp = self.lock()) {
+                co_await sp->eventStream().serve(req, std::move(writer), sp->auth(), sp->runtimeId());
             }
             co_return;
         }
@@ -124,8 +156,8 @@ void ControlPlane::installRoutes(utilxx::HttpServer& server) {
             std::string_view              path,
             std::string_view              peer
         ) -> asio::awaitable<void> {
-            if (auto plane = self.lock()) {
-                co_await plane->handleFallback(req, resp, path, peer);
+            if (auto sp = self.lock()) {
+                co_await handleFallback(*sp, req, resp, path, peer);
             } else {
                 resp.result(http::status::service_unavailable);
                 resp.body() = "control plane is gone";
@@ -136,7 +168,9 @@ void ControlPlane::installRoutes(utilxx::HttpServer& server) {
     );
 }
 
-void ControlPlane::writeJsonResponse(
+namespace {
+
+void writeJsonResponse(
     utilxx::HttpServer::Response& resp,
     int                           status,
     const utilxx_base::Json&      body,
@@ -156,10 +190,7 @@ void ControlPlane::writeJsonResponse(
 // 鉴权
 // ---------------------------------------------------------------------------
 
-ControlPlane::PeerAuth ControlPlane::parsePeerAuth(
-    const utilxx::HttpServer::Request& req,
-    std::string_view                   peer
-) const {
+PeerAuth parsePeerAuth(const utilxx::HttpServer::Request& req, std::string_view peer) {
     PeerAuth auth;
     auth.peer  = std::string{peer};
     auth.local = isLocalPeer(peer);
@@ -192,7 +223,8 @@ ControlPlane::PeerAuth ControlPlane::parsePeerAuth(
 // 兜底处理器
 // ---------------------------------------------------------------------------
 
-asio::awaitable<void> ControlPlane::handleFallback(
+asio::awaitable<void> handleFallback(
+    ControlPlane&                 plane,
     utilxx::HttpServer::Request&  req,
     utilxx::HttpServer::Response& resp,
     std::string_view              path,
@@ -207,12 +239,12 @@ asio::awaitable<void> ControlPlane::handleFallback(
             writeJsonResponse(resp, 405, utilxx_base::Json{{"error", "method_not_allowed"}});
             co_return;
         }
-        const auto identity = this->identity();
+        const auto identity = plane.identity();
         utilxx_base::Json data = utilxx_base::Json::object();
         data["clientId"]      = identity.runtimeId;
         data["appType"]       = identity.appTypeId;
         data["version"]       = identity.controlProtocol;
-        data["httpPort"]      = static_cast<int>(port());
+        data["httpPort"]      = static_cast<int>(plane.port());
         data["uid"]           = -1;
         data["name"]          = identity.displayName;
         data["viewName"]      = identity.displayName;
@@ -221,7 +253,7 @@ asio::awaitable<void> ControlPlane::handleFallback(
         data["acceptRemoteCtrl"] = 2;
         data["runtimeId"]        = identity.runtimeId;
         data["deviceId"]         = identity.deviceId;
-        data["mode"]             = config_.mode;
+        data["mode"]             = plane.config().mode;
         data["app"]              = std::string{kAppName};
         data["appVersion"]       = identity.appVersion;
         data["startedAtMs"]      = identity.startedAtMs;
@@ -244,7 +276,7 @@ asio::awaitable<void> ControlPlane::handleFallback(
             co_return;
         }
         const auto inputs
-            = makeInfoInputs(identity(), static_cast<int>(port()), currentExecutablePath(), config_.mode);
+            = makeInfoInputs(plane.identity(), static_cast<int>(plane.port()), currentExecutablePath(), plane.config().mode);
         writeJsonResponse(resp, 200, buildInfoJson(inputs));
         co_return;
     }
@@ -261,12 +293,12 @@ asio::awaitable<void> ControlPlane::handleFallback(
         }
         HelpInputs inputs;
         inputs.info = makeInfoInputs(
-            identity(),
-            static_cast<int>(port()),
+            plane.identity(),
+            static_cast<int>(plane.port()),
             currentExecutablePath(),
-            config_.mode
+            plane.config().mode
         );
-        inputs.commands = &commands_;
+        inputs.commands = &plane.commands();
 
         std::string topic{queryParam(req.target(), "topic")};
         std::transform(topic.begin(), topic.end(), topic.begin(), [](unsigned char ch) {
@@ -314,7 +346,7 @@ asio::awaitable<void> ControlPlane::handleFallback(
     authRequest.credential = peerAuth.credential;
     authRequest.allowAsk   = false; // 界面上的询问卡片另列任务
     authRequest.safety     = CommandSafety::RemoteSafe;
-    const auto authResult  = auth_.authorize(authRequest);
+    const auto authResult  = plane.auth().authorize(authRequest);
     if (!authResult.ok) {
         utilxx_base::Json body = utilxx_base::Json::object();
         body["ok"]             = false;
@@ -335,7 +367,7 @@ asio::awaitable<void> ControlPlane::handleFallback(
     const std::string rateKey = peerAuth.local ? "local" : peerAuth.peer;
     const int         rateLimit
         = path == kRouteMcp ? kCliRateLimitPerMinute * 4 : kCliRateLimitPerMinute;
-    if (!auth_.allowRateLimited(rateKey, rateLimit)) {
+    if (!plane.auth().allowRateLimited(rateKey, rateLimit)) {
         resp.set("Retry-After", "1");
         writeJsonResponse(resp, 429, utilxx_base::Json{{"error", "rate_limited"}});
         co_return;
@@ -354,7 +386,7 @@ asio::awaitable<void> ControlPlane::handleFallback(
         call.source     = peerAuth.local ? std::string{"local"} : std::string{"remote"};
         call.tokenId    = authResult.tokenId;
         call.tokenScope = authResult.scope;
-        const auto        outcome = co_await runCommand("app.ping", std::move(call));
+        const auto        outcome = co_await plane.runCommand("app.ping", std::move(call));
         utilxx_base::Json body    = outcome.data.is_object()
                                         ? std::move(outcome.data)
                                         : utilxx_base::Json::object();
@@ -381,11 +413,11 @@ asio::awaitable<void> ControlPlane::handleFallback(
             200,
             buildCliDescription(
                 makeCliDescriptionInputs(
-                    identity(),
-                    static_cast<int>(port()),
-                    started_.load(std::memory_order_acquire)
+                    plane.identity(),
+                    static_cast<int>(plane.port()),
+                    plane.started()
                 ),
-                commands_
+                plane.commands()
             )
         );
         co_return;
@@ -408,7 +440,7 @@ asio::awaitable<void> ControlPlane::handleFallback(
             co_return;
         }
         utilxx_base::Json data = utilxx_base::Json::object();
-        data["token"]          = auth_.localToken();
+        data["token"]          = plane.auth().localToken();
         data["peer"]           = "local";
         utilxx_base::Json body = utilxx_base::Json::object();
         body["ok"]             = true;
@@ -445,7 +477,7 @@ asio::awaitable<void> ControlPlane::handleFallback(
         if (payload.is_array()) {
             utilxx_base::Json replies = utilxx_base::Json::array();
             for (const auto& one : payload) {
-                auto reply = co_await mcp_->handle(*this, one, call);
+                auto reply = co_await plane.mcpBridge()->handle(plane, one, call);
                 if (!reply.is_null()) {
                     replies.push_back(std::move(reply));
                 }
@@ -453,7 +485,7 @@ asio::awaitable<void> ControlPlane::handleFallback(
             writeJsonResponse(resp, 200, replies);
             co_return;
         }
-        auto reply = co_await mcp_->handle(*this, payload, call);
+        auto reply = co_await plane.mcpBridge()->handle(plane, payload, call);
         if (reply.is_null()) {
             // 通知不需要应答: 回 202 表示已受理
             resp.result(http::status::accepted);
@@ -481,11 +513,11 @@ asio::awaitable<void> ControlPlane::handleFallback(
                     200,
                     buildCliDescription(
                         makeCliDescriptionInputs(
-                            identity(),
-                            static_cast<int>(port()),
-                            started_.load(std::memory_order_acquire)
+                            plane.identity(),
+                            static_cast<int>(plane.port()),
+                            plane.started()
                         ),
-                        commands_
+                        plane.commands()
                     )
                 );
                 co_return;
@@ -538,7 +570,7 @@ asio::awaitable<void> ControlPlane::handleFallback(
         }
 
         uint64_t                  httpStatus = 200;
-        auto                      envelope   = co_await runCommandEnvelope(
+        auto                      envelope   = co_await plane.runCommandEnvelope(
             std::move(request.cmd),
             std::move(call),
             &httpStatus
@@ -551,150 +583,7 @@ asio::awaitable<void> ControlPlane::handleFallback(
     co_return;
 }
 
-// ---------------------------------------------------------------------------
-// 事件流
-// ---------------------------------------------------------------------------
-
-asio::awaitable<void> ControlPlane::handleStream(
-    utilxx::HttpServer::Request&                   req,
-    std::shared_ptr<utilxx::HttpServer::SseWriter> writer
-) {
-    if (!writer) {
-        co_return;
-    }
-    // SSE 路由拿不到对端地址, 因此这里必须凭据有效 (本机命令行从注册文件带令牌)
-    AuthRequest authRequest;
-    authRequest.local      = false;
-    authRequest.credential = queryParam(req.target(), "password");
-    if (authRequest.credential.empty()) {
-        authRequest.credential = queryParam(req.target(), "token");
-    }
-    if (authRequest.credential.empty()) {
-        const auto authorization = headerOf(req, "Authorization");
-        constexpr std::string_view kBearer = "Bearer ";
-        if (authorization.size() > kBearer.size() && authorization.starts_with(kBearer)) {
-            authRequest.credential = std::string{authorization.substr(kBearer.size())};
-        }
-    }
-    if (authRequest.credential.empty()) {
-        authRequest.credential = std::string{headerOf(req, "X-Agentxx-Password")};
-    }
-    authRequest.allowAsk = false;
-    const auto authResult = auth_.authorize(authRequest);
-    if (!authResult.ok) {
-        utilxx_base::Json body = utilxx_base::Json::object();
-        body["ok"]             = false;
-        body["error"]          = utilxx_base::Json::object();
-        body["error"]["code"]  = "need_token";
-        body["error"]["message"] = "事件流必须带凭据";
-        co_await writer->writeResponse(
-            http::status::unauthorized,
-            "application/json; charset=utf-8",
-            body.dump()
-        );
-        co_return;
-    }
-
-    std::set<std::string> types;
-    if (auto typesText = queryParam(req.target(), "types"); !typesText.empty()) {
-        size_t pos = 0;
-        while (pos <= typesText.size()) {
-            auto comma = typesText.find(',', pos);
-            auto item  = typesText.substr(
-                pos,
-                comma == std::string::npos ? std::string::npos : comma - pos
-            );
-            if (!item.empty()) {
-                types.insert(item);
-            }
-            if (comma == std::string::npos) {
-                break;
-            }
-            pos = comma + 1;
-        }
-    }
-    const auto sessionFilter = queryParam(req.target(), "session");
-    const auto until         = queryParam(req.target(), "until");
-    int64_t    maxMs         = 0;
-    if (auto timeoutText = queryParam(req.target(), "timeoutMs"); !timeoutText.empty()) {
-        try {
-            maxMs = std::stoll(timeoutText);
-        } catch (...) {
-            maxMs = 0;
-        }
-    }
-
-    using Queue = asio::experimental::concurrent_channel<
-        void(utilxx_base::AsioErrorCode, std::pair<std::string, std::string>)>;
-    auto queue = std::make_shared<Queue>(co_await asio::this_coro::executor, 1024);
-    const size_t subscription = subscribeStream(sessionFilter, types, queue);
-    if (subscription == 0) {
-        co_await writer->close();
-        co_return;
-    }
-
-    utilxx_base::Json ready = utilxx_base::Json::object();
-    ready["runtimeId"]      = runtimeId();
-    ready["session"]        = sessionFilter;
-    ready["seq"]            = 0;
-    if (!co_await writer->writeEvent("ready", ready.dump())) {
-        unsubscribeStream(subscription);
-        co_return;
-    }
-
-    const auto startMs = std::chrono::steady_clock::now();
-    auto       ex      = co_await asio::this_coro::executor;
-    bool       closing = false;
-    while (!closing) {
-        auto received = co_await agentxx::util::catchErrorAsync<
-            std::optional<std::pair<std::string, std::string>>>(
-            [&]() -> asio::awaitable<std::optional<std::pair<std::string, std::string>>> {
-                asio::steady_timer timer(ex);
-                timer.expires_after(std::chrono::milliseconds{kStreamHeartbeatMs});
-                timer.async_wait([queue](const utilxx_base::AsioErrorCode& ec) {
-                    if (ec) {
-                        return;
-                    }
-                    queue->try_send(
-                        utilxx_base::AsioErrorCode{},
-                        std::pair<std::string, std::string>{"heartbeat", "{}"}
-                    );
-                });
-                auto value = co_await queue->async_receive(asio::use_awaitable);
-                timer.cancel();
-                co_return value;
-            },
-            [&](std::string) -> asio::awaitable<
-                std::optional<std::pair<std::string, std::string>>> {
-                co_return std::nullopt;
-            }
-        );
-        if (!received.has_value()) {
-            break;
-        }
-        const auto& [event, data] = *received;
-        if (!co_await writer->writeEvent(event, data)) {
-            break;
-        }
-        if (until == "turn_end" && event == "turn_result") {
-            break;
-        }
-        if (event == "heartbeat") {
-            if (maxMs > 0) {
-                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                         std::chrono::steady_clock::now() - startMs
-                )
-                                         .count();
-                if (elapsed >= maxMs) {
-                    break;
-                }
-            }
-        }
-    }
-    unsubscribeStream(subscription);
-    co_await writer->close();
-    co_return;
-}
+} // namespace
 
 } // namespace control
 } // namespace agentxx

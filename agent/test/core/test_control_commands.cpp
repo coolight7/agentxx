@@ -1,0 +1,792 @@
+/// 控制面命令直连测试: 命令实现直接调用 host 端点与会话运行时, 不经连接
+///
+/// 覆盖:
+/// - app.ping / app.commands / agent.list / tool.list / event.read / 未知命令与缺参
+/// - session.new / current / select / context / stats, 会话库开启后的 list / rename
+/// - input.send 等本轮结束取回助手正文; 不等待时的队列查看 / 删除 / 清空 / 取消
+/// - permission.* / interrupt.* / async.*
+/// - model.list / select / add / remove (写临时数据目录)
+/// - 事件流订阅者收到经 host 端点观察者转来的轮次结果
+#include "agentxx-test/core/test_control_commands.h"
+
+#include "agentxx-test/core/fake_provider.h"
+#include "agentxx-test/core/test_endpoint_fixture.h"
+#include "agentxx/agent/agent_host.h"
+#include "agentxx/agent/base_agent.h"
+#include "agentxx/agent/config.h"
+#include "agentxx/agent/config_writer.h"
+#include "agentxx/agent/context.h"
+#include "agentxx/agent/io/host_endpoint.h"
+#include "agentxx/agent/model_registry.h"
+#include "agentxx/control/command.h"
+#include "agentxx/control/control_plane.h"
+#include "agentxx/control/control_stream.h"
+#include "agentxx/control/json_util.h"
+#include "asio/awaitable.hpp"
+#include "asio/co_spawn.hpp"
+#include "asio/detached.hpp"
+#include "asio/this_coro.hpp"
+#include "fmt/format.h"
+#include "utilxx_base/json.h"
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <thread>
+#include <utility>
+
+namespace {
+// 本模块测试计数器 (仅本编译单元可见; 不经头文件 extern 导出)
+int g_cc_passed = 0;
+int g_cc_failed = 0;
+} // namespace
+
+// 断言计数宏覆盖: 将 test_framework.h 的 XX_TEST_EXPECT_* 映射到本模块计数器
+#define XX_TEST_PASSED g_cc_passed
+#define XX_TEST_FAILED g_cc_failed
+
+namespace agentxx {
+namespace test {
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr std::string_view kModelName = "ctrl-test-model";
+
+/// 生成唯一临时目录 (模型配置与会话库写入这里)
+std::string makeTempDir() {
+    auto dir = fs::temp_directory_path()
+               / fmt::format(
+                   "agentxx_control_cmd_test_{}",
+                   std::chrono::steady_clock::now().time_since_epoch().count()
+               );
+    fs::create_directories(dir);
+    return dir.string();
+}
+
+std::string readWholeFile(const fs::path& path) {
+    std::ifstream ifs(path, std::ios::binary);
+    return std::string{std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>()};
+}
+
+/// 测试夹具: BaseAgent + 假 provider + host 端点 + 控制面 (不监听 HTTP)
+struct ControlFixture {
+    std::shared_ptr<agentxx::agent::BaseAgent>      agent;
+    std::shared_ptr<agentxx::test::EndpointFixture> endpoint;
+    std::shared_ptr<agentxx::control::ControlPlane> plane;
+    std::shared_ptr<agentxx::test::FakeProvider>    provider;
+    std::string                                     dataDir;
+};
+
+/// 关闭控制面与端点并按逆序释放 (数据目录含打开过的文件时先放对象再删目录)
+void dropFixture(std::shared_ptr<ControlFixture>& fx) {
+    if (!fx) {
+        return;
+    }
+    if (fx->plane) {
+        fx->plane->stop();
+    }
+    fx->plane.reset();
+    if (fx->endpoint) {
+        fx->endpoint->close();
+    }
+    fx->endpoint.reset();
+    fx->provider.reset();
+    fx->agent.reset();
+    if (!fx->dataDir.empty()) {
+        std::error_code ec;
+        for (int attempt = 0; attempt < 20; ++attempt) {
+            fs::remove_all(fx->dataDir, ec);
+            if (!ec) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{50});
+        }
+    }
+    fx.reset();
+}
+
+/// 建夹具: `withStore` 为真时给临时数据目录并开启会话库与模型配置文件
+asio::awaitable<std::shared_ptr<ControlFixture>> makeFixture(bool withStore) {
+    auto fx = std::make_shared<ControlFixture>();
+    if (withStore) {
+        fx->dataDir = makeTempDir();
+    }
+    auto cfg                 = std::make_shared<agentxx::agent::AgentConfig>();
+    cfg->model.baseUrl       = "http://127.0.0.1:1";
+    cfg->model.apiKey        = "EMPTY";
+    cfg->model.modelName     = std::string{kModelName};
+    cfg->prompt.systemPrompt = "You are a helpful assistant.";
+    cfg->llmMaxRetry         = 0;
+    if (withStore) {
+        cfg->dataDir            = fx->dataDir;
+        cfg->enableSessionStore = true;
+    }
+    agentxx::agent::ModelConfig entry = cfg->model;
+    entry.name                        = std::string{kModelName};
+    cfg->availableModels[std::string{kModelName}] = entry;
+
+    fx->agent = std::make_shared<agentxx::agent::BaseAgent>(cfg);
+    co_await fx->agent->init();
+    fx->provider = std::make_shared<agentxx::test::FakeProvider>();
+    agentxx::test::FakeProvider::inject(*fx->agent, kModelName, fx->provider);
+    fx->endpoint = agentxx::test::EndpointFixture::create(fx->agent);
+
+    agentxx::control::ControlPlane::Config planeCfg;
+    planeCfg.mode            = "tui";
+    planeCfg.enableHttp      = false;
+    planeCfg.enableDiscovery = false;
+    planeCfg.enableScheme    = false;
+    planeCfg.dataDir         = fx->dataDir;
+    fx->plane = agentxx::control::ControlPlane::create(fx->endpoint->host(), planeCfg);
+    fx->plane->start();
+    co_return fx;
+}
+
+/// 在 agent io 线程上跑一条命令: 用例协程靠推进 agent io_context 等它结束
+asio::awaitable<agentxx::control::CommandOutcome> runControlCommandOn(
+    const std::shared_ptr<ControlFixture>& fx,
+    std::string                            name,
+    utilxx_base::Json                      args,
+    std::string                            sessionId
+) {
+    struct State {
+        std::optional<agentxx::control::CommandOutcome> outcome;
+        std::atomic<bool>                              done{false};
+    };
+    auto state = std::make_shared<State>();
+    auto plane = fx->plane;
+    asio::co_spawn(
+        fx->agent->ioCtx->get_executor(),
+        [plane,
+         name      = std::move(name),
+         args      = std::move(args),
+         sessionId = std::move(sessionId),
+         state]() -> asio::awaitable<void> {
+            try {
+                agentxx::control::CommandCall call;
+                call.face      = agentxx::control::CommandFace::Http;
+                call.fromLocal = true;
+                call.source    = "local";
+                call.sessionId = sessionId;
+                call.args      = args;
+                state->outcome = co_await plane->runCommand(name, std::move(call));
+            } catch (const std::exception& e) {
+                state->outcome = agentxx::control::CommandOutcome::failure(
+                    agentxx::control::CommandError::Internal,
+                    e.what()
+                );
+            }
+            state->done.store(true, std::memory_order_release);
+        },
+        asio::detached
+    );
+    const bool done = co_await fx->endpoint->waitUntil(
+        [state]() {
+            return state->done.load(std::memory_order_acquire);
+        },
+        20000
+    );
+    if (!done || !state->outcome.has_value()) {
+        co_return agentxx::control::CommandOutcome::failure(
+            agentxx::control::CommandError::Timeout,
+            "control command did not finish in time"
+        );
+    }
+    co_return std::move(*state->outcome);
+}
+
+asio::awaitable<agentxx::control::CommandOutcome> runControlCommand(
+    const std::shared_ptr<ControlFixture>& fx,
+    std::string                            name,
+    utilxx_base::Json                      args      = utilxx_base::Json::object(),
+    std::string                            sessionId = {}
+) {
+    co_return co_await runControlCommandOn(
+        fx,
+        std::move(name),
+        std::move(args),
+        std::move(sessionId)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// app.* / agent.list / tool.list / event.read
+// ---------------------------------------------------------------------------
+asio::awaitable<void> testBasicCommands() {
+    auto fx = co_await makeFixture(false);
+
+    auto ping = co_await runControlCommand(fx, "app.ping");
+    XX_TEST_EXPECT_TRUE(ping.ok);
+    XX_TEST_EXPECT_TRUE(ping.data.value("ready", false));
+    XX_TEST_EXPECT_EQ(ping.data.value("sessionCount", -1), 0);
+    const auto lan = ping.data.value("lan", utilxx_base::Json::object());
+    XX_TEST_EXPECT_FALSE(lan.value("advertising", true));
+    XX_TEST_EXPECT_FALSE(lan.value("browseAvailable", true));
+
+    auto cmds = co_await runControlCommand(fx, "app.commands");
+    XX_TEST_EXPECT_TRUE(cmds.ok);
+    bool hasSessionList = false;
+    if (cmds.data.contains("commands") && cmds.data["commands"].is_array()) {
+        for (const auto& item : cmds.data["commands"]) {
+            if (item.is_object() && item.value("name", std::string{}) == "session.list") {
+                hasSessionList = true;
+            }
+        }
+    }
+    XX_TEST_EXPECT_TRUE(hasSessionList);
+
+    auto agents = co_await runControlCommand(fx, "agent.list");
+    XX_TEST_EXPECT_TRUE(agents.ok);
+    XX_TEST_EXPECT_EQ(agents.data.value("default", std::string{}), std::string{"root"});
+    bool hasRoot = false;
+    if (agents.data.contains("agents") && agents.data["agents"].is_array()) {
+        for (const auto& item : agents.data["agents"]) {
+            if (item.is_object() && item.value("agentId", std::string{}) == "root") {
+                hasRoot = true;
+                XX_TEST_EXPECT_TRUE(item.value("primary", false));
+            }
+        }
+    }
+    XX_TEST_EXPECT_TRUE(hasRoot);
+
+    auto tools = co_await runControlCommand(fx, "tool.list");
+    XX_TEST_EXPECT_TRUE(tools.ok);
+    XX_TEST_EXPECT_TRUE(tools.data.contains("tools") && tools.data["tools"].is_array());
+
+    auto events = co_await runControlCommand(fx, "event.read");
+    XX_TEST_EXPECT_TRUE(events.ok);
+    const auto eventList = events.data.value("events", utilxx_base::Json::object());
+    XX_TEST_EXPECT_TRUE(eventList.is_object());
+    XX_TEST_EXPECT_TRUE(eventList.contains("events") && eventList["events"].is_array());
+
+    // 未知命令与缺必填参数
+    auto unknown = co_await runControlCommand(fx, "no.such.command");
+    XX_TEST_EXPECT_FALSE(unknown.ok);
+    XX_TEST_EXPECT_EQ(unknown.code, std::string{agentxx::control::CommandError::UnknownCmd});
+
+    auto missing
+        = co_await runControlCommand(fx, "model.select", utilxx_base::Json::object(), "any-session");
+    XX_TEST_EXPECT_FALSE(missing.ok);
+    XX_TEST_EXPECT_EQ(missing.code, std::string{agentxx::control::CommandError::InvalidArgs});
+
+    dropFixture(fx);
+    co_return;
+}
+
+// ---------------------------------------------------------------------------
+// session.new / current / select / context / stats 与 input.send
+// ---------------------------------------------------------------------------
+asio::awaitable<void> testSessionAndInput() {
+    auto fx = co_await makeFixture(false);
+
+    auto created = co_await runControlCommand(fx, "session.new");
+    XX_TEST_EXPECT_TRUE(created.ok);
+    const auto sessionId = created.data.value("id", std::string{});
+    XX_TEST_EXPECT_TRUE(sessionId.starts_with("sess-"));
+    XX_TEST_EXPECT_EQ(fx->plane->defaultSessionId(), sessionId);
+
+    auto current = co_await runControlCommand(fx, "session.current");
+    XX_TEST_EXPECT_TRUE(current.ok);
+    XX_TEST_EXPECT_EQ(current.data.value("id", std::string{}), sessionId);
+    XX_TEST_EXPECT_EQ(current.data.value("agentId", std::string{}), std::string{"root"});
+
+    // 默认等待本轮结束: 应答里带本轮结果与助手正文 (取自已生成的展示历史)
+    fx->provider->pushText("control reply one");
+    auto sent = co_await runControlCommand(fx, "input.send", {{"text", "你好"}});
+    XX_TEST_EXPECT_TRUE(sent.ok);
+    XX_TEST_EXPECT_EQ(sent.data.value("session", std::string{}), sessionId);
+    XX_TEST_EXPECT_EQ(sent.data.value("ack", std::string{}), std::string{"started"});
+    XX_TEST_EXPECT_EQ(
+        sent.data.value("message", std::string{}),
+        std::string{"control reply one"}
+    );
+    const auto turn = sent.data.value("turn", utilxx_base::Json::object());
+    XX_TEST_EXPECT_FALSE(turn.value("hasError", true));
+
+    auto context = co_await runControlCommand(fx, "session.context", {}, sessionId);
+    XX_TEST_EXPECT_TRUE(context.ok);
+    XX_TEST_EXPECT_TRUE(context.data.contains("messages"));
+    bool sawAssistant = false;
+    if (context.data.contains("messages") && context.data["messages"].is_array()) {
+        XX_TEST_EXPECT_GE(context.data["messages"].size(), size_t{2});
+        for (const auto& item : context.data["messages"]) {
+            if (item.is_object() && item.value("role", std::string{}) == "assistant") {
+                sawAssistant = true;
+            }
+        }
+    }
+    XX_TEST_EXPECT_TRUE(sawAssistant);
+
+    auto tail = co_await runControlCommand(fx, "session.context", {{"limit", 1}}, sessionId);
+    XX_TEST_EXPECT_TRUE(tail.ok);
+    XX_TEST_EXPECT_EQ(tail.data["messages"].size(), size_t{1});
+
+    auto stats = co_await runControlCommand(fx, "session.stats", {}, sessionId);
+    XX_TEST_EXPECT_TRUE(stats.ok);
+    XX_TEST_EXPECT_EQ(stats.data.value("session", std::string{}), sessionId);
+    XX_TEST_EXPECT_TRUE(stats.data.contains("available"));
+
+    // 没有选中会话时, 需要会话的命令回 session_not_found
+    fx->plane->setDefaultSessionId("");
+    auto none = co_await runControlCommand(fx, "session.stats");
+    XX_TEST_EXPECT_FALSE(none.ok);
+    XX_TEST_EXPECT_EQ(none.code, std::string{agentxx::control::CommandError::SessionNotFound});
+
+    // session.select 切默认会话; 缺 id 拒绝
+    auto another         = co_await runControlCommand(fx, "session.new");
+    const auto anotherId = another.data.value("id", std::string{});
+    XX_TEST_EXPECT_FALSE(anotherId == sessionId);
+    auto selected = co_await runControlCommand(fx, "session.select", {{"id", sessionId}});
+    XX_TEST_EXPECT_TRUE(selected.ok);
+    XX_TEST_EXPECT_EQ(fx->plane->defaultSessionId(), sessionId);
+    auto noId = co_await runControlCommand(fx, "session.select");
+    XX_TEST_EXPECT_FALSE(noId.ok);
+    XX_TEST_EXPECT_EQ(noId.code, std::string{agentxx::control::CommandError::InvalidArgs});
+
+    // 空内容: 命令参数入口放行, 处理函数回 invalid_args
+    auto empty = co_await runControlCommand(fx, "input.send", {{"text", ""}}, sessionId);
+    XX_TEST_EXPECT_FALSE(empty.ok);
+    XX_TEST_EXPECT_EQ(empty.code, std::string{agentxx::control::CommandError::InvalidArgs});
+
+    // 未知投递模式: 会话运行时拒绝, 原因作为错误码透出
+    auto badDelivery = co_await runControlCommand(
+        fx,
+        "input.send",
+        {{"text", "hi"}, {"delivery", "bogus"}, {"wait", false}},
+        sessionId
+    );
+    XX_TEST_EXPECT_FALSE(badDelivery.ok);
+    XX_TEST_EXPECT_EQ(badDelivery.code, std::string{"bad_delivery"});
+
+    dropFixture(fx);
+    co_return;
+}
+
+// ---------------------------------------------------------------------------
+// 队列: 运行中的轮次后面排队, 查看 / 删除 / 清空 / 取消
+// ---------------------------------------------------------------------------
+asio::awaitable<void> testQueueAndCancel() {
+    auto fx = co_await makeFixture(false);
+    auto created = co_await runControlCommand(fx, "session.new");
+    const auto sessionId = created.data.value("id", std::string{});
+    XX_TEST_EXPECT_TRUE(!sessionId.empty());
+
+    // 第一条输入立即开始 (喂给假 provider 延迟 3 秒, 留出排队与操作的时间)
+    fx->provider->pushText("slow reply", 3000);
+    fx->provider->pushText("queued reply");
+    auto first = co_await runControlCommand(
+        fx,
+        "input.send",
+        {{"text", "first"}, {"wait", false}},
+        sessionId
+    );
+    XX_TEST_EXPECT_TRUE(first.ok);
+    XX_TEST_EXPECT_EQ(first.data.value("ack", std::string{}), std::string{"started"});
+
+    auto runtime = fx->endpoint->endpoint()->findSessionRuntime("root", sessionId);
+    XX_TEST_EXPECT_TRUE(runtime != nullptr);
+    if (!runtime) {
+        dropFixture(fx);
+        co_return;
+    }
+
+    // 等驱动循环真正进入运行状态再发第二条
+    const bool running = co_await fx->endpoint->waitUntil(
+        [runtime]() {
+            return runtime->queueUpdateSnapshot().state == "running";
+        },
+        8000
+    );
+    XX_TEST_EXPECT_TRUE(running);
+
+    auto second = co_await runControlCommand(
+        fx,
+        "input.send",
+        {{"text", "second"}, {"wait", false}},
+        sessionId
+    );
+    XX_TEST_EXPECT_TRUE(second.ok);
+    XX_TEST_EXPECT_EQ(second.data.value("ack", std::string{}), std::string{"queued"});
+    const auto itemId = second.data.value("itemId", std::string{});
+    XX_TEST_EXPECT_TRUE(!itemId.empty());
+
+    auto queue = co_await runControlCommand(fx, "input.queue.list", {}, sessionId);
+    XX_TEST_EXPECT_TRUE(queue.ok);
+    XX_TEST_EXPECT_TRUE(queue.data.value("available", false));
+    XX_TEST_EXPECT_EQ(queue.data.value("state", std::string{}), std::string{"running"});
+    bool sawItem = false;
+    for (const auto& item : queue.data["items"]) {
+        if (item.is_object() && item.value("id", std::string{}) == itemId) {
+            sawItem = true;
+            XX_TEST_EXPECT_EQ(item.value("text", std::string{}), std::string{"second"});
+        }
+    }
+    XX_TEST_EXPECT_TRUE(sawItem);
+
+    // 删除排队项: 成功一次, 同一 id 再删失败
+    auto removed
+        = co_await runControlCommand(fx, "input.queue.remove", {{"itemId", itemId}}, sessionId);
+    XX_TEST_EXPECT_TRUE(removed.ok);
+    auto removedAgain
+        = co_await runControlCommand(fx, "input.queue.remove", {{"itemId", itemId}}, sessionId);
+    XX_TEST_EXPECT_FALSE(removedAgain.ok);
+    XX_TEST_EXPECT_EQ(removedAgain.code, std::string{agentxx::control::CommandError::Internal});
+
+    auto missingItem
+        = co_await runControlCommand(fx, "input.queue.remove", utilxx_base::Json::object(), sessionId);
+    XX_TEST_EXPECT_FALSE(missingItem.ok);
+    XX_TEST_EXPECT_EQ(
+        missingItem.code,
+        std::string{agentxx::control::CommandError::InvalidArgs}
+    );
+
+    // 再排一条后清空
+    auto third = co_await runControlCommand(
+        fx,
+        "input.send",
+        {{"text", "third"}, {"wait", false}},
+        sessionId
+    );
+    XX_TEST_EXPECT_TRUE(third.ok);
+    auto cleared = co_await runControlCommand(fx, "input.queue.clear", {}, sessionId);
+    XX_TEST_EXPECT_TRUE(cleared.ok);
+    auto afterClear = co_await runControlCommand(fx, "input.queue.list", {}, sessionId);
+    XX_TEST_EXPECT_TRUE(afterClear.ok);
+    XX_TEST_EXPECT_EQ(afterClear.data["items"].size(), size_t{0});
+
+    // 取消当前轮次; 队列状态离开运行中
+    auto canceled = co_await runControlCommand(fx, "input.cancel", {}, sessionId);
+    XX_TEST_EXPECT_TRUE(canceled.ok);
+    const bool settled = co_await fx->endpoint->waitUntil(
+        [runtime]() {
+            const auto state = runtime->queueUpdateSnapshot().state;
+            return state != "running" && state != "draining";
+        },
+        8000
+    );
+    XX_TEST_EXPECT_TRUE(settled);
+
+    // 空队列时打断并运行下一条是安全的空操作
+    auto runNext = co_await runControlCommand(fx, "input.queue.run_next", {}, sessionId);
+    XX_TEST_EXPECT_TRUE(runNext.ok);
+
+    // 会话运行时持有 agent io_context 的 executor: 先放掉再拆夹具
+    runtime.reset();
+    dropFixture(fx);
+    co_return;
+}
+
+// ---------------------------------------------------------------------------
+// permission.* / interrupt.* / async.*
+// ---------------------------------------------------------------------------
+asio::awaitable<void> testPermissionInterruptAsync() {
+    auto fx            = co_await makeFixture(false);
+    const auto session = std::string{"ctrl-misc-session"};
+
+    auto perm = co_await runControlCommand(fx, "permission.get_state", {}, session);
+    XX_TEST_EXPECT_TRUE(perm.ok);
+    XX_TEST_EXPECT_TRUE(perm.data.value("available", false));
+    XX_TEST_EXPECT_FALSE(perm.data.value("fullAuth", true));
+
+    // 切换为完全授权后再查状态
+    auto setFull
+        = co_await runControlCommand(fx, "permission.set_full_auth", {{"enable", true}}, session);
+    XX_TEST_EXPECT_TRUE(setFull.ok);
+    XX_TEST_EXPECT_TRUE(setFull.data.value("fullAuth", false));
+    auto afterSet = co_await runControlCommand(fx, "permission.get_state", {}, session);
+    XX_TEST_EXPECT_TRUE(afterSet.ok);
+    XX_TEST_EXPECT_TRUE(afterSet.data.value("fullAuth", false));
+
+    // 再切回来
+    auto clearFull
+        = co_await runControlCommand(fx, "permission.set_full_auth", {{"enable", false}}, session);
+    XX_TEST_EXPECT_TRUE(clearFull.ok);
+    XX_TEST_EXPECT_FALSE(clearFull.data.value("fullAuth", true));
+    auto afterClear = co_await runControlCommand(fx, "permission.get_state", {}, session);
+    XX_TEST_EXPECT_TRUE(afterClear.ok);
+    XX_TEST_EXPECT_FALSE(afterClear.data.value("fullAuth", true));
+
+    auto interrupts = co_await runControlCommand(fx, "interrupt.list", {}, session);
+    XX_TEST_EXPECT_TRUE(interrupts.ok);
+    XX_TEST_EXPECT_TRUE(
+        interrupts.data.contains("interrupts") && interrupts.data["interrupts"].is_array()
+    );
+    XX_TEST_EXPECT_EQ(interrupts.data["interrupts"].size(), size_t{0});
+
+    // 没有待答询问: 回答不存在的 id 回 invalid_args
+    auto respond = co_await runControlCommand(fx, "interrupt.respond", {{"id", 7}}, session);
+    XX_TEST_EXPECT_FALSE(respond.ok);
+    XX_TEST_EXPECT_EQ(respond.code, std::string{agentxx::control::CommandError::InvalidArgs});
+    auto respondNoId
+        = co_await runControlCommand(fx, "interrupt.respond", utilxx_base::Json::object(), session);
+    XX_TEST_EXPECT_FALSE(respondNoId.ok);
+    XX_TEST_EXPECT_EQ(
+        respondNoId.code,
+        std::string{agentxx::control::CommandError::InvalidArgs}
+    );
+
+    auto works = co_await runControlCommand(fx, "async.list", {}, session);
+    XX_TEST_EXPECT_TRUE(works.ok);
+    XX_TEST_EXPECT_TRUE(works.data.contains("tasks") && works.data["tasks"].is_array());
+
+    auto cancelUnknown
+        = co_await runControlCommand(fx, "async.cancel", {{"id", "no-such-task"}}, session);
+    XX_TEST_EXPECT_FALSE(cancelUnknown.ok);
+    XX_TEST_EXPECT_EQ(
+        cancelUnknown.code,
+        std::string{agentxx::control::CommandError::InvalidArgs}
+    );
+
+    dropFixture(fx);
+    co_return;
+}
+
+// ---------------------------------------------------------------------------
+// model.list / select / add / remove
+// ---------------------------------------------------------------------------
+asio::awaitable<void> testModelCommands() {
+    auto fx                  = co_await makeFixture(true);
+    const auto session       = std::string{"ctrl-model-session"};
+
+    auto list = co_await runControlCommand(fx, "model.list", {}, session);
+    XX_TEST_EXPECT_TRUE(list.ok);
+    XX_TEST_EXPECT_EQ(list.data.value("current", std::string{}), std::string{kModelName});
+    bool foundBuiltin = false;
+    for (const auto& item : list.data["models"]) {
+        if (item.is_object() && item.value("name", std::string{}) == std::string{kModelName}) {
+            foundBuiltin = true;
+            XX_TEST_EXPECT_TRUE(item.value("current", false));
+        }
+    }
+    XX_TEST_EXPECT_TRUE(foundBuiltin);
+
+    auto badSelect
+        = co_await runControlCommand(fx, "model.select", {{"name", "no-such-model"}}, session);
+    XX_TEST_EXPECT_FALSE(badSelect.ok);
+    XX_TEST_EXPECT_EQ(badSelect.code, std::string{"model_not_found"});
+
+    utilxx_base::Json addArgs = utilxx_base::Json::object();
+    addArgs["name"]           = "ctrl-added";
+    addArgs["modelType"]      = "openai";
+    addArgs["baseUrl"]        = "https://api.example.com/v1";
+    addArgs["apiKey"]         = "sk-control-test";
+    addArgs["modelName"]      = "gpt-control";
+    addArgs["imageInput"]     = true;
+    auto added                = co_await runControlCommand(fx, "model.add", addArgs, session);
+    XX_TEST_EXPECT_TRUE(added.ok);
+    XX_TEST_EXPECT_EQ(added.data.value("name", std::string{}), std::string{"ctrl-added"});
+    XX_TEST_EXPECT_TRUE(
+        fx->agent->agentContext->agentConfig->availableModels.contains("ctrl-added")
+    );
+    XX_TEST_EXPECT_TRUE(fx->agent->agentContext->modelRegistry->hasModel("ctrl-added"));
+    XX_TEST_EXPECT_EQ(fx->agent->getCurrentModelName(session), std::string{"ctrl-added"});
+    const auto configPath = fs::path(agentxx::agent::modelConfigYamlPath(fx->dataDir));
+    XX_TEST_EXPECT_TRUE(fs::exists(configPath));
+    XX_TEST_EXPECT_TRUE(readWholeFile(configPath).find("ctrl-added") != std::string::npos);
+
+    // 重名拒绝
+    auto duplicated = co_await runControlCommand(fx, "model.add", addArgs, session);
+    XX_TEST_EXPECT_FALSE(duplicated.ok);
+
+    // 当前会话正在使用的模型不能删
+    auto removeBusy
+        = co_await runControlCommand(fx, "model.remove", {{"name", "ctrl-added"}}, session);
+    XX_TEST_EXPECT_FALSE(removeBusy.ok);
+    XX_TEST_EXPECT_TRUE(
+        fx->agent->agentContext->agentConfig->availableModels.contains("ctrl-added")
+    );
+
+    // 切回原模型后再删
+    auto selectBack = co_await runControlCommand(
+        fx,
+        "model.select",
+        {{"name", std::string{kModelName}}},
+        session
+    );
+    XX_TEST_EXPECT_TRUE(selectBack.ok);
+    auto removed
+        = co_await runControlCommand(fx, "model.remove", {{"name", "ctrl-added"}}, session);
+    XX_TEST_EXPECT_TRUE(removed.ok);
+    XX_TEST_EXPECT_FALSE(
+        fx->agent->agentContext->agentConfig->availableModels.contains("ctrl-added")
+    );
+    XX_TEST_EXPECT_FALSE(fx->agent->agentContext->modelRegistry->hasModel("ctrl-added"));
+
+    // 再删同一个名字失败; 缺必填字段由命令表拦下
+    auto removeMissing
+        = co_await runControlCommand(fx, "model.remove", {{"name", "ctrl-added"}}, session);
+    XX_TEST_EXPECT_FALSE(removeMissing.ok);
+    auto addMissingName = co_await runControlCommand(
+        fx,
+        "model.add",
+        utilxx_base::Json::object(),
+        session
+    );
+    XX_TEST_EXPECT_FALSE(addMissingName.ok);
+    XX_TEST_EXPECT_EQ(
+        addMissingName.code,
+        std::string{agentxx::control::CommandError::InvalidArgs}
+    );
+
+    dropFixture(fx);
+    co_return;
+}
+
+// ---------------------------------------------------------------------------
+// 会话库开启后的 session.list / rename
+// ---------------------------------------------------------------------------
+asio::awaitable<void> testSessionStoreCommands() {
+    auto fx                         = co_await makeFixture(true);
+    const auto sessionId            = std::string{"ctrl-store-session"};
+    fx->provider->pushText("stored answer");
+    auto sent = co_await runControlCommand(fx, "input.send", {{"text", "store me"}}, sessionId);
+    XX_TEST_EXPECT_TRUE(sent.ok);
+
+    // 会话在轮末写入会话库, 列表里最终能看到
+    bool listed = false;
+    for (int attempt = 0; attempt < 80 && !listed; ++attempt) {
+        auto list = co_await runControlCommand(fx, "session.list", {{"limit", 20}});
+        if (list.ok && list.data.contains("sessions") && list.data["sessions"].is_array()) {
+            for (const auto& item : list.data["sessions"]) {
+                if (item.is_object() && item.value("id", std::string{}) == sessionId) {
+                    listed = true;
+                }
+            }
+        }
+        if (!listed) {
+            co_await fx->endpoint->sleepFor(std::chrono::milliseconds{50});
+        }
+    }
+    XX_TEST_EXPECT_TRUE(listed);
+
+    // 切到该会话后列表里 current 标在它上面
+    auto selected = co_await runControlCommand(fx, "session.select", {{"id", sessionId}});
+    XX_TEST_EXPECT_TRUE(selected.ok);
+    auto list = co_await runControlCommand(fx, "session.list", {{"limit", 20}});
+    XX_TEST_EXPECT_TRUE(list.ok);
+    bool currentFlag = false;
+    if (list.data.contains("sessions") && list.data["sessions"].is_array()) {
+        for (const auto& item : list.data["sessions"]) {
+            if (item.is_object() && item.value("id", std::string{}) == sessionId) {
+                currentFlag = item.value("current", false);
+            }
+        }
+    }
+    XX_TEST_EXPECT_TRUE(currentFlag);
+
+    // 重命名: 缺标题先拒绝, 之后列表读回新标题
+    auto noTitle
+        = co_await runControlCommand(fx, "session.rename", utilxx_base::Json::object(), sessionId);
+    XX_TEST_EXPECT_FALSE(noTitle.ok);
+    XX_TEST_EXPECT_EQ(noTitle.code, std::string{agentxx::control::CommandError::InvalidArgs});
+    auto renamed
+        = co_await runControlCommand(fx, "session.rename", {{"title", "控制面会话"}}, sessionId);
+    XX_TEST_EXPECT_TRUE(renamed.ok);
+    auto listAfter = co_await runControlCommand(fx, "session.list", {{"limit", 20}});
+    XX_TEST_EXPECT_TRUE(listAfter.ok);
+    bool titleUpdated = false;
+    if (listAfter.data.contains("sessions") && listAfter.data["sessions"].is_array()) {
+        for (const auto& item : listAfter.data["sessions"]) {
+            if (item.is_object() && item.value("id", std::string{}) == sessionId
+                && item.value("title", std::string{}) == "控制面会话") {
+                titleUpdated = true;
+            }
+        }
+    }
+    XX_TEST_EXPECT_TRUE(titleUpdated);
+
+    dropFixture(fx);
+    co_return;
+}
+
+// ---------------------------------------------------------------------------
+// 事件流: host 端点的会话事件观察者 -> 控制面事件流订阅者
+// ---------------------------------------------------------------------------
+asio::awaitable<void> testEventStreamObserver() {
+    auto fx              = co_await makeFixture(false);
+    const auto sessionId = std::string{"ctrl-stream-session"};
+
+    auto queue = std::make_shared<agentxx::control::ControlEventStream::Queue>(
+        fx->agent->ioCtx->get_executor(),
+        16
+    );
+    const size_t subscription = fx->plane->eventStream().subscribe(
+        sessionId,
+        std::set<std::string>{"turn_result"},
+        queue
+    );
+    XX_TEST_EXPECT_TRUE(subscription != 0);
+    XX_TEST_EXPECT_TRUE(fx->plane->eventStream().hasSubscriber());
+
+    fx->provider->pushText("streamed reply");
+    auto sent = co_await runControlCommand(
+        fx,
+        "input.send",
+        {{"text", "stream me"}, {"wait", false}},
+        sessionId
+    );
+    XX_TEST_EXPECT_TRUE(sent.ok);
+
+    std::string eventName;
+    std::string payload;
+    const bool  received = co_await fx->endpoint->waitUntil(
+        [&]() {
+            if (!eventName.empty()) {
+                return true;
+            }
+            queue->try_receive(
+                [&](const utilxx_base::AsioErrorCode& ec,
+                    std::pair<std::string, std::string> value) {
+                    if (!ec) {
+                        eventName = std::move(value.first);
+                        payload   = std::move(value.second);
+                    }
+                }
+            );
+            return !eventName.empty();
+        },
+        10000
+    );
+    XX_TEST_EXPECT_TRUE(received);
+    XX_TEST_EXPECT_EQ(eventName, std::string{"turn_result"});
+    const auto parsed = agentxx::control::parseJsonSafe(payload);
+    XX_TEST_EXPECT_TRUE(parsed.is_object());
+    if (parsed.is_object()) {
+        XX_TEST_EXPECT_EQ(parsed.value("session", std::string{}), sessionId);
+        XX_TEST_EXPECT_FALSE(parsed.value("hasError", true));
+    }
+
+    // 退订后不再有订阅者
+    fx->plane->eventStream().unsubscribe(subscription);
+    XX_TEST_EXPECT_FALSE(fx->plane->eventStream().hasSubscriber());
+
+    // 队列持有 agent io_context 的 executor: 先放掉再拆夹具
+    queue.reset();
+    dropFixture(fx);
+    co_return;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// 入口
+// ---------------------------------------------------------------------------
+asio::awaitable<TestResult> run_control_command_tests() {
+    co_await testBasicCommands();
+    co_await testSessionAndInput();
+    co_await testQueueAndCancel();
+    co_await testPermissionInterruptAsync();
+    co_await testModelCommands();
+    co_await testSessionStoreCommands();
+    co_await testEventStreamObserver();
+    co_return TestResult{g_cc_passed, g_cc_failed};
+}
+
+} // namespace test
+} // namespace agentxx

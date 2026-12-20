@@ -597,10 +597,12 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   仍按页拉回。历史分页前插与整体同步不触发清理; 只限条数不按字节
 - **Grace Period**: 默认客户端断开不影响会话 (轮次继续执行); 打开
   `EndpointConfig::stopWhenAllClientsDisconnected`（由 `AgentServer::Config` /
-  `LocalHostRuntime::Config` 的同名项传入）后, 全部界面连接 (角色 `Ui`, 控制面连接不算)
-  断开且轮次活动时按 `gracePeriod` 等待重连, 期满仍无界面连接则取消轮次并结束挂起的中断
+  `LocalHostRuntime::Config` 的同名项传入）后, 全部界面连接 (角色 `Ui`; 控制面不建连接,
+  不参与这个判断) 断开且轮次活动时按 `gracePeriod` 等待重连, 期满仍无界面连接则取消轮次并
+  结束挂起的中断
 - **多个 client-io 接入同一 host 端点 (1:N)**: `HostEndpoint` 可以同时接入多个 client-io
-  (界面 TUI/CLI、控制面、插件通道、FFI), 但连接不再绑定会话: 连接表与每连接的关注集合
+  (界面 TUI/CLI、插件通道、FFI 等; 控制面直接调用 host 端点, 不建连接), 但连接不再绑定会话:
+  连接表与每连接的关注集合
   (`agentId` + `sessionId` → 历史尾窗)、广播订阅、host tool 注册都在 host 端点里按连接记录;
   会话状态 (消息队列 / 当前模型 / 上下文统计 / 中断等待) 由该会话的 `SessionRuntime` 持有并修改,
   client-io 之间不直接通信:
@@ -2716,7 +2718,7 @@ HostEndpoint (每个 AgentHost 一个; host io 线程单线程无锁)
   │           ├── graceTimer_ (断线宽限定时器) / ledger_ (InputLedger: 输入记录持久化)
   │           └── 发布 / 展示历史同步 / 后台任务快照
   ├── AgentServer → serveTransport (WS 连接或进程内 channel)
-  └── ControlPlane → ControlClientAgentIO (角色 Control 的连接)
+  └── ControlPlane (命令实现直连 AgentEndpoint / SessionRuntime; 会话事件经观察者回调)
 
 Client (agentxx)
   ├── TUIClientAgentIO / StdIOClientAgentIO → AgentIOBase

@@ -230,7 +230,7 @@ asio::awaitable<void> LocalHostRuntime::runMain() {
     if (cfg_.onServerReady) {
         cfg_.onServerReady();
     }
-    // 控制面: host 级 (一条控制连接)
+    // 控制面: host 级 (命令直接调用 host 端点, 不建连接)
     if (host_) {
         if (auto plane = host_->controlPlane()) {
             plane->setDefaultSessionId(cfg_.sessionId);

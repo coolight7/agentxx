@@ -309,29 +309,38 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 控制面不自己驱动会话：一个会话同一时刻只能有一个驱动循环（见 [events.md](events.md)），
 控制面重复驱动会和界面端点互相覆盖。
 
-做法是把控制面当成一个**客户端端点**接到 host 端点（见 [index.md](index.md) 的远程通信一节）：
+命令实现直接调用 host 端点与会话运行时的服务方法，不再把命令编成 Wire 请求绕本进程一圈：
 
 ```
-命令 ──▶ ControlPlane ──▶ ControlClientAgentIO (角色 Control)
-                                  │  ChannelAgentIOTransport (进程内)
-                                  ▼
-                        HostEndpoint (host 级连接端点)
-                                  ├─ AgentEndpoint (每根)
-                                  └─ SessionRuntime (每会话, 按需创建)
+命令 ──▶ ControlCommands (commands_*.cpp) ──▶ HostEndpoint / AgentEndpoint / SessionRuntime
+                                                        └─ 会话事件经观察回调转给事件流订阅者
 ```
 
-- `ControlClientAgentIO` 继承 `EmbeddedClientAgentIO`，自己维护"请求序号 → `WireReply`"的等待表
-  （`request(msg, reqId, timeoutMs)`）；握手、关注集合与会话/根的最近状态（上下文统计、队列、
-  轮次结果、后台任务、当前模型、权限、挂起的中断）都按 `(agentId, sessionId)` 分开存在这条连接上；
-- 一条控制连接服务全部根与全部会话：命令按 `(agentId, sessionId)` 寻址，缺省 `agentId` 取
-  `hello_ack.agents` 里 `primary=true` 的根（内置根 `root`），缺省 `sessionId` 取控制面的默认会话；
-- 命令首次涉及某个会话时，控制面把该会话加入这条连接的关注集合（发 `session_focus` 并等应答），
-  之后会话的推送（`sync`、`context_stats`、`queue_update`、`interrupt_request` 等）才会到达；
-  请求本身按地址路由，与是否关注无关；
-- 角色 `Control` 不参与"还有没有存活的界面连接"判断，因此控制面的接入与离开不会改变断线停止
-  判断 (打开 `stopWhenAllClientsDisconnected` 时的宽限期)、中断过期通知与后台任务统计推送；
-- 会话运行时由 host 端点按需创建（`session.new` 之后第一次输入、第一次关注或查询走这条路）；
-- 事件（增量、轮次结果、中断）经 `ControlClientAgentIO` 的事件回调转给 `/cli/stream` 的订阅者。
+- 命令实现集中在 `ControlCommands`（声明在 `control/command_handlers.h`；`commands_common.cpp`
+  定位默认根与会话，`commands_session.cpp` 是会话 / 输入 / 权限 / 中断，`commands_app.cpp` 是
+  `app.*` / `model.*` / `tool.*` / `async.*` / `event.*`，`commands_lan.cpp` 是局域网相关），
+  只做参数转换与结果整理，业务判断仍在端点与会话运行时里；内置命令表在 `builtin_commands.cpp`；
+- `ControlPlane` 保留命令表、参数检查、安全级别、令牌范围、审计与 `runCommand` /
+  `runCommandEnvelope`；HTTP 路由与事件流在 `control_routes.*` / `control_stream.*`；鉴权、发现、
+  设备存储、深链接、链接注册与 MCP 桥各有自己的文件；
+- `SessionRuntime` 提供直接服务方法：`submitUserInput` / `waitTurnResult` / `compactContext` /
+  `contextMessages` / `contextStatsSnapshot` / `queueUpdateSnapshot` / `cancelTurn` /
+  `interruptAndRunNext` / `clearMessageQueue` / `removeQueueItem` / `lastAssistantText` /
+  `pendingInterrupts` / `respondInterrupt` / `selectModel`，失败结果用 `ServiceResult`
+  （`agent/io/service_result.h`，`reason` 取 `WireReplyReason::*`）返回；
+- 直接调用不等连接应答：输入受理与压缩结束经会话运行时上的本地等待项（`LocalReplyTicket`），
+  本轮结束经轮次等待队列（`turnWaiters_`）在本轮结果发布时唤醒，不再每 100 毫秒轮询；
+- `AgentEndpoint` 提供 agent 级直接服务（`listSessions` / `renameSession` / `addModel` /
+  `removeModel` / `setFullAuthorized` / `modelListSnapshot` / `currentModelOf` /
+  `hasPermissionMiddleware` / `permissionStateSnapshot`），`HostEndpoint` 提供 `agentInfos` /
+  `sessionCount` 与会话事件观察者（`addSessionEventObserver` / `removeSessionEventObserver`）；
+- 命令按 `(agentId, sessionId)` 寻址：缺省 `agentId` 取 host 端点里 `primary=true` 的根
+  （内置根 `root`），缺省 `sessionId` 取控制面的默认会话；会话运行时由 host 端点按需创建
+  （`session.new` 之后的第一次输入或第一次查询走这条路）；
+- 会话事件（增量、轮次结果、中断询问与过期、上下文统计）由 host 端点在每次会话推送时调用观察者
+  回调，控制面据此转给 `/cli/stream` 的订阅者，不经任何连接；
+- 控制面不建连接，因此不参与"还有没有存活的界面连接"的判断（打开
+  `stopWhenAllClientsDisconnected` 时的宽限期、中断过期通知与后台任务统计推送都不受影响）。
 
 控制面实例挂在 host 上（`ControlPlane::create(host, cfg)` 经 `AgentHost::setControlPlane` 登记，
 `AgentHost::controlPlane()` 取回）；各形态不再各自传控制器解析函数。
@@ -356,8 +365,9 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 
 - 同一个 HTTP 服务（`server` 形态）；
 - 同一套本机地址判定（`control/net_peer.h`）；
-- 同一个 host 端点：`/agent` 的连接与控制面的连接都在 `HostEndpoint` 上（各自一条连接），
-  按 `(agentId, sessionId)` 落到同一个 `SessionRuntime`。
+- 同一个 host 端点与会话运行时：`/agent` 的连接在 `HostEndpoint` 上，控制面直接调用同一个
+  `HostEndpoint` / `AgentEndpoint` / `SessionRuntime`（不建连接），两边按 `(agentId, sessionId)`
+  落到同一个会话运行时。
 
 区别：
 
@@ -372,10 +382,11 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 - 控制面在 host 的 io 线程上运行：HTTP 处理器、命令执行、事件分发都在那条线程，因此可以直接
   读写会话状态，不加锁；处理器里不能有阻塞调用（文件、DNS、外部 HTTP 一律异步）。
 - 启动顺序：建 host（或复用传入的）→ 加载插件 → `agent->init()` → 挂根（`attachRoot`，端点
-  收到根清单）→ `ControlPlane::start()`（监听 / 写端口 / 广播 / 建控制面连接）→ 通知界面就绪。
+  收到根清单）→ `ControlPlane::start()`（监听 / 写端口 / 广播 / 订阅会话事件）→ 通知界面就绪。
   启动早于 `init()` 会因为组件还没加载而拿不到模型与会话。
-- 关闭顺序：控制面 `stop()`（停广播、停监听、关控制面连接）→ 会话运行时停止 → 注销注册文件。
-- 控制面端点协程持有自己的 `shared_ptr`，`stop()` 后不会访问已释放对象。
+- 关闭顺序：控制面 `stop()`（停广播、停监听、退订会话事件）→ 会话运行时停止 → 注销注册文件。
+- 直接调用与 host 端点、会话运行时在同一条线程上执行，不加锁；等待中的直接调用在会话运行时停止
+  时收到失败结果（`failAllLocalReplies` 与关闭 `turnWaiters_`），不会一直挂着。
 
 ## 11. 配置
 

@@ -21,6 +21,7 @@
 #include "agentxx-test/core/test_config_keys.h"
 #include "agentxx-test/core/test_config_validation.h"
 #include "agentxx-test/core/test_control_mcp.h"
+#include "agentxx-test/core/test_control_commands.h"
 #include "agentxx-test/core/test_control_identity.h"
 #include "agentxx-test/core/test_control_info.h"
 #include "agentxx-test/core/test_control_uri.h"
@@ -595,6 +596,7 @@ int main(int argn, char** argv) {
                 co_await run("chatbot_media_io", agentxx::test::testChatbotMediaIo);
                 co_await run("network_timeout", agentxx::test::run_network_timeout_tests);
                 co_await run("websocket", agentxx::test::run_websocket_tests);
+                co_await run("control_commands", agentxx::test::run_control_command_tests);
                 co_await run("remote_agent", agentxx::test::run_remote_agent_tests);
                 co_await run("mcp", agentxx::test::run_mcp_tests);
                 co_await run("acp", agentxx::test::run_acp_tests);

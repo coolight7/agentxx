@@ -25,7 +25,8 @@
   - [x] S5 拆 Session
   - [x] S6 拆每会话运行时
   - [x] S7 会话运行时与 io_context 的存活关系
-  - [ ] S8–S13 待实施
+  - [x] S8 控制面分拆与去回环
+  - [ ] S9–S13 待实施
 
 ## 阅读与整理记录
 
@@ -395,4 +396,70 @@ include；`event` 指向 `agent` 的 include 已清零（只剩 base/store/util 
   jsonl_mode 78，合计 passed=2454 failed=0。
 - 循环 8 次 `input_delivery jsonl_mode`：每次 passed=223 failed=0（8 次均 exit=0）。
   本机 Windows debug 构建未开 ASan（Windows 构建脚本无 ASan 配置）；ASan 循环待 Linux/CI 环境补跑。
+- 全量留到本批结束（S13 后）一并跑。
+
+### S8 控制面分拆与去回环（2026-12-20）
+
+实际改动：
+
+- 宿主侧直接服务接口（命令不再编 `Wire*` 绕本进程）：
+  - 新增 `agent/lib/include/agentxx/agent/io/service_result.h`（`ServiceResult{ok, reason, error, data}`，
+    `reason` 取 `WireReplyReason::*`）；
+  - `SessionRuntime` 新增直接服务方法 `submitUserInput` / `waitTurnResult` / `compactContext` /
+    `contextMessages` / `contextStatsSnapshot` / `queueUpdateSnapshot` / `cancelTurn` /
+    `interruptAndRunNext`（由私有转公开）/ `clearMessageQueue` / `removeQueueItem` /
+    `lastAssistantText` / `pendingInterrupts` / `respondInterrupt` / `selectModel`；本机应答经
+    `LocalReplyTicket`（`localReplies_`，编号带高位标记）与 `waitLocalReply` 等待，轮次结束经
+    `turnWaiters_` 在 `publishFromSession` 收到 `WireTurnResult` 时唤醒（不再 100ms 轮询）；
+    `stopImpl` 关闭并唤醒 `turnWaiters_`、`failAllLocalReplies`；`completeRequest` 统一回本机等待
+    或连接 `WireReply`；
+  - `AgentEndpoint` 新增 `listSessions` / `renameSession` / `addModel` / `removeModel` /
+    `setFullAuthorized` / `modelListSnapshot` / `currentModelOf` / `hasPermissionMiddleware` /
+    `permissionStateSnapshot` / `sessionCount`；原有 `handle*` 变薄成调用直接方法再回 Wire 应答；
+  - `HostEndpoint` 新增 `sessionCount`、`addSessionEventObserver` / `removeSessionEventObserver`
+    （`publishSession` 开头调用观察者，传 `(agentId, sessionId, msg)`）。
+- 控制面拆分：
+  - 新增 `control/control_stream.{h,cpp}`（`ControlEventStream`：订阅表 + `/cli/stream` SSE，
+    订阅/退订加锁、发布先筛队列再锁外 `try_send`、`hasSubscriber` 走原子计数）；
+  - 新增 `control/control_routes.h`，`control_routes.cpp` 改为自由函数 + `installControlRoutes`；
+  - `ControlPlane` 只保留命令表 / `runCommand` / `runCommandEnvelope` / 审计 / 默认会话 / 生命周期；
+    `ControlPlane::start()` 在 host 端点登记会话事件观察者（弱引用），`stop()` 摘除；
+  - 新增 `control/command_handlers.h`（`ControlCommands` 声明）、`control/command_util.h`、
+    `commands_common.cpp`（默认根与会话定位）、`builtin_commands.cpp`（内置命令表）、
+    `commands_lan.cpp`；`commands_session.cpp` / `commands_app.cpp` 改为 `ControlCommands` 实现，
+    直接调用上面列出的接口；
+  - 删除 `control_client_io.{h,cpp}`（控制面不再建连接；`ClientRole::Control` 与
+    `isControlConnection` 保留，判断逻辑不变）。
+- 测试：新增 `agent/test/core/test_control_commands.cpp`（模块 `control_commands`，140 个断言）：
+  `app.*` / `agent.list` / `tool.list` / `event.read`；`session.new/current/select/context/stats`
+  （含无默认会话与无运行时）；`input.send`（`wait=true` 取回轮次结果与助手正文、空内容、非法投递）；
+  队列 `list/remove/clear/run_next` 与 `input.cancel`；`permission.*` / `interrupt.*` / `async.*`；
+  `model.list/select/add/remove`（写临时数据目录）；会话库开启后的 `session.list` / `rename`；
+  事件流观察者收到 `turn_result`。重新生成 `docs/zh-cn/design/test-modules.md`（模块总数 152）。
+- 文档：`docs/zh-cn/design/control-plane.md` §7（改为直接调用 + 等待登记 + 观察者）、§9、§10；
+  `docs/zh-cn/design/index.md`（存活连接判定、client-io 清单、架构图）；
+  `docs/en/design/index.md` 对应两条；`host_endpoint.h` / `local_host_runtime.cpp` 注释。
+
+与 plan 的差异 / 保留项：
+
+- `waitTurnResult` 用等待队列（`turnWaiters_`），不经过 `LocalReplyTicket`；`LocalReplyTicket`
+  只用于输入受理与压缩应答；
+- `input.queue.list` 的 `available` 恒为 `true`（原来靠连接快照判断可用性）；
+- `session.stats` 直接读会话的 `contextStats`（`contextStatsSnapshot`），不再等 3 秒上下文统计；
+- `session.list` 仍只传 `limit` / `beforeMs`（与改前一致，`keyword` / `beforeId` 未接）；
+- `ClientRole::Control` / `isControlConnection` 与 `hasAliveUiConnection` 的排除逻辑保留（不再有
+  控制面连接，行为等价）；
+- 命令执行仍在 agent io 线程：HTTP/MCP/FFI 等处理器调用 `runCommand`，直接方法都在同一线程。
+
+验证：
+
+- `--quick lib`、`--quick test`、`--quick client` 构建通过。
+- `agentxx_test --log-level warn boundaries test_modules control_identity control_info control_uri
+  control_mcp control_commands`：boundaries 22、control_identity 59、control_info 98、control_uri 80、
+  control_mcp 51、test_modules 5、control_commands 140，合计 passed=455 failed=0。
+- `agentxx_test --log-level warn boundaries control_identity control_info control_uri control_mcp
+  control_commands ffi_c_api jsonl_runner remote_agent`：22 + 59 + 98 + 80 + 51 + 140 + 625 + 18 + 368
+  = passed=1461 failed=0（plan 里写的 `command_tools` 实际模块名是 `command`，另跑 80 passed）。
+- 回归：`agent_host 271、local_host_runtime 66、command 80、input_delivery 145、session_admin 55、
+  session_sync 38、cancel 46、agent 217`，合计 passed=918 failed=0。
 - 全量留到本批结束（S13 后）一并跑。

@@ -154,6 +154,26 @@ uint64_t wireReqIdOf(const WireMessage& msg) {
     );
 }
 
+/// 按直接服务调用的结果回一条应答 (不要了消息体的请求经它转发)
+void replyServiceResult(
+    HostEndpoint&                                host,
+    const std::shared_ptr<AgentIOTransportBase>& sender,
+    uint64_t                                     reqId,
+    ServiceResult                                result
+) {
+    if (result.ok) {
+        host.replyOk(sender, reqId, std::move(result.data));
+    } else {
+        host.replyFail(
+            sender,
+            reqId,
+            result.reason,
+            std::move(result.error),
+            std::move(result.data)
+        );
+    }
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -427,7 +447,7 @@ void AgentEndpoint::sendAgentState(const std::shared_ptr<AgentIOTransportBase>& 
     }
 }
 
-void AgentEndpoint::sendModelList(const std::shared_ptr<AgentIOTransportBase>& transport) {
+WireModelList AgentEndpoint::modelListSnapshot() const {
     WireModelList list;
     list.agentId = agentId_;
     auto a       = agent();
@@ -442,6 +462,16 @@ void AgentEndpoint::sendModelList(const std::shared_ptr<AgentIOTransportBase>& t
             });
         }
     }
+    return list;
+}
+
+std::string AgentEndpoint::currentModelOf(const std::string& sessionId) const {
+    auto a = agent();
+    return a ? a->getCurrentModelName(sessionId) : std::string{};
+}
+
+void AgentEndpoint::sendModelList(const std::shared_ptr<AgentIOTransportBase>& transport) {
+    auto list = modelListSnapshot();
     if (transport) {
         if (auto ep = endpoint_.lock()) {
             ep->sendToConnection(transport, WireMessage{std::move(list)});
@@ -455,70 +485,134 @@ void AgentEndpoint::sendModelList(const std::shared_ptr<AgentIOTransportBase>& t
 // AgentEndpoint: agent 级请求
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// AgentEndpoint: 直接服务接口 (控制面命令用)
+// ---------------------------------------------------------------------------
+
+asio::awaitable<ServiceResult> AgentEndpoint::listSessions(
+    const std::string& keyword,
+    int64_t            beforeMs,
+    const std::string& beforeId,
+    uint32_t           limit
+) {
+    auto a = agent();
+    if (!a || !a->agentContext) {
+        co_return ServiceResult::failure(WireReplyReason::InvalidState, "agent is not available");
+    }
+    if (!a->agentContext->sessions || !a->agentContext->sessions->sessionStore) {
+        // 会话持久化没开: 确实没有可列出的会话, 不算取数失败
+        co_return ServiceResult::success(io::replyDataSessionListToJson(WireDataSessionList{}));
+    }
+    auto             sessionStore = a->agentContext->sessions->sessionStore;
+    WireListSessions req;
+    req.agentId        = agentId_;
+    req.beforeMs       = beforeMs;
+    req.beforeId       = beforeId;
+    req.limit          = limit;
+    req.keyword        = keyword;
+    bool               ok = false;
+    WireDataSessionList data;
+    std::string        errmsg;
+    co_await agentxx::util::catchErrorAsync(
+        [&]() -> asio::awaitable<void> {
+            if (a->agentContext->threadPool) {
+                data = co_await utilxx::offloadAsync<WireDataSessionList>(
+                    *a->agentContext->threadPool,
+                    [sessionStore, req]() -> asio::awaitable<WireDataSessionList> {
+                        co_return listSessionsFor(req, *sessionStore);
+                    }
+                );
+            } else {
+                data = listSessionsFor(req, *sessionStore);
+            }
+            ok = true;
+            co_return;
+        },
+        [&](std::string err) -> asio::awaitable<void> {
+            XX_LOGW(
+                "[agent_endpoint] list sessions failed (limit={} keyword='{}'): {}",
+                req.limit,
+                req.keyword,
+                err
+            );
+            errmsg = std::move(err);
+            co_return;
+        }
+    );
+    if (!ok) {
+        co_return ServiceResult::failure(WireReplyReason::IoError, std::move(errmsg));
+    }
+    co_return ServiceResult::success(io::replyDataSessionListToJson(data));
+}
+
 void AgentEndpoint::handleListSessions(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireListSessions&                      req,
     uint64_t                                     reqId
 ) {
-    auto ep   = endpoint_.lock();
-    auto self = shared_from_this();
+    auto ep = endpoint_.lock();
     if (!ep) {
         return;
     }
-    auto a = agent();
-    if (!a || !a->agentContext) {
-        ep->replyFail(sender, reqId, WireReplyReason::InvalidState, "agent is not available");
-        return;
-    }
-    if (!a->agentContext->sessions || !a->agentContext->sessions->sessionStore) {
-        // 会话持久化没开: 确实没有可列出的会话, 不算取数失败
-        ep->replyOk(
-            sender,
-            reqId,
-            io::replyDataSessionListToJson(WireDataSessionList{})
-        );
-        return;
-    }
-    auto sessionStore = a->agentContext->sessions->sessionStore;
+    auto self = shared_from_this();
     asio::co_spawn(
         ep->executor(),
-        [self, sessionStore, a, req, reqId, sender, ep]() -> asio::awaitable<void> {
-            bool               ok = false;
-            WireDataSessionList data;
-            std::string        errmsg;
-            co_await agentxx::util::catchErrorAsync(
-                [&]() -> asio::awaitable<void> {
-                    if (a->agentContext->threadPool) {
-                        data = co_await utilxx::offloadAsync<WireDataSessionList>(
-                            *a->agentContext->threadPool,
-                            [sessionStore, req]() -> asio::awaitable<WireDataSessionList> {
-                                co_return listSessionsFor(req, *sessionStore);
-                            }
-                        );
-                    } else {
-                        data = listSessionsFor(req, *sessionStore);
-                    }
-                    ok = true;
-                    co_return;
-                },
-                [&](std::string err) -> asio::awaitable<void> {
-                    XX_LOGW(
-                        "[agent_endpoint] list sessions failed (limit={} keyword='{}'): {}",
-                        req.limit,
-                        req.keyword,
-                        err
-                    );
-                    errmsg = std::move(err);
-                    co_return;
-                }
-            );
-            if (ok) {
-                ep->replyOk(sender, reqId, io::replyDataSessionListToJson(data));
-            } else {
-                ep->replyFail(sender, reqId, WireReplyReason::IoError, errmsg);
-            }
+        [self, req, reqId, sender, ep]() -> asio::awaitable<void> {
+            auto result
+                = co_await self->listSessions(req.keyword, req.beforeMs, req.beforeId, req.limit);
+            replyServiceResult(*ep, sender, reqId, std::move(result));
+            co_return;
         },
         asio::detached
+    );
+}
+
+ServiceResult AgentEndpoint::renameSession(
+    const std::string& sessionId,
+    const std::string& title
+) {
+    const std::string normalized = normalizeSessionTitle(title);
+    if (normalized.empty()) {
+        return ServiceResult::failure(
+            WireReplyReason::InvalidArgs,
+            "session title must not be empty"
+        );
+    }
+    auto a     = agent();
+    auto store = (a && a->agentContext && a->agentContext->sessions)
+                     ? a->agentContext->sessions->sessionStore
+                     : nullptr;
+    if (!store) {
+        return ServiceResult::failure(
+            WireReplyReason::Unsupported,
+            "session store is not available (persistence disabled)"
+        );
+    }
+    if (!store->sessionDataDirExists(sessionId)) {
+        return ServiceResult::failure(
+            WireReplyReason::InvalidArgs,
+            fmt::format("session '{}' does not exist", sessionId)
+        );
+    }
+    if (!store->setSessionTitle(sessionId, normalized)) {
+        return ServiceResult::failure(
+            WireReplyReason::IoError,
+            "failed to persist the session title"
+        );
+    }
+    XX_LOGI("[agent_endpoint] session '{}' renamed to '{}'", sessionId, normalized);
+    // 标题变化推送: 关注该会话的连接都更新
+    if (auto rt = findSession(sessionId)) {
+        rt->publishTitle(normalized);
+    } else {
+        publishAgent(WireSessionTitle{
+            .agentId   = agentId_,
+            .sessionId = sessionId,
+            .title     = normalized,
+        });
+    }
+    return ServiceResult::success(
+        io::replyDataTitleToJson(WireDataTitle{.title = normalized})
     );
 }
 
@@ -531,49 +625,41 @@ void AgentEndpoint::handleRenameSession(
     if (!ep) {
         return;
     }
-    const std::string title = normalizeSessionTitle(req.title);
-    if (title.empty()) {
-        ep->replyFail(sender, reqId, WireReplyReason::InvalidArgs, "session title must not be empty");
-        return;
+    replyServiceResult(*ep, sender, reqId, renameSession(req.sessionId, req.title));
+}
+
+ServiceResult AgentEndpoint::addModel(const ModelConfig& mc, const std::string& sessionId) {
+    auto a = agent();
+    if (!a || !a->agentContext || !a->agentContext->agentConfig) {
+        return ServiceResult::failure(WireReplyReason::InvalidState, "agent is not ready");
     }
-    auto a     = agent();
-    auto store = (a && a->agentContext && a->agentContext->sessions)
-                     ? a->agentContext->sessions->sessionStore
-                     : nullptr;
-    if (!store) {
-        ep->replyFail(
-            sender,
-            reqId,
-            WireReplyReason::Unsupported,
-            "session store is not available (persistence disabled)"
-        );
-        return;
+    auto                               cfg = a->agentContext->agentConfig;
+    std::set<std::string, std::less<>> existing;
+    for (const auto& entry : cfg->availableModels) {
+        existing.insert(entry.first);
     }
-    if (!store->sessionDataDirExists(req.sessionId)) {
-        ep->replyFail(
-            sender,
-            reqId,
-            WireReplyReason::InvalidArgs,
-            fmt::format("session '{}' does not exist", req.sessionId)
-        );
-        return;
+    if (auto check = validateNewModelConfig(mc, existing); !check.has_value()) {
+        return ServiceResult::failure(WireReplyReason::InvalidArgs, check.error());
     }
-    if (!store->setSessionTitle(req.sessionId, title)) {
-        ep->replyFail(sender, reqId, WireReplyReason::IoError, "failed to persist the session title");
-        return;
+    // 先写入磁盘再注册: 写盘失败时不注册, 避免"本次可用、重启后消失"的半生效状态
+    const std::string configPath = modelConfigYamlPath(cfg->dataDir);
+    if (auto written = appendModelConfigToYamlFile(configPath, mc); !written.has_value()) {
+        XX_LOGE("[model] add model '{}' failed: {}", mc.name, written.error());
+        return ServiceResult::failure(WireReplyReason::IoError, written.error());
     }
-    XX_LOGI("[agent_endpoint] session '{}' renamed to '{}'", req.sessionId, title);
-    ep->replyOk(sender, reqId, io::replyDataTitleToJson(WireDataTitle{.title = title}));
-    // 标题变化推送: 关注该会话的连接都更新
-    if (auto rt = findSession(req.sessionId)) {
-        rt->publishTitle(title);
-    } else {
-        publishAgent(WireSessionTitle{
-            .agentId   = agentId_,
-            .sessionId = req.sessionId,
-            .title     = title,
-        });
+    cfg->availableModels[mc.name] = mc;
+    if (a->agentContext->modelRegistry) {
+        a->agentContext->modelRegistry->registerModel(mc.name, mc);
     }
+    if (!sessionId.empty()) {
+        a->selectModel(sessionId, mc.name);
+        if (auto rt = findSession(sessionId)) {
+            rt->handleModelChanged();
+        }
+    }
+    sendModelList();
+    XX_LOGI("[model] added model '{}' (config: {})", mc.name, configPath);
+    return ServiceResult::success(io::replyDataNameToJson(WireDataName{.name = mc.name}));
 }
 
 void AgentEndpoint::handleModelAdd(
@@ -585,44 +671,61 @@ void AgentEndpoint::handleModelAdd(
     if (!ep) {
         return;
     }
+    replyServiceResult(
+        *ep,
+        sender,
+        reqId,
+        addModel(io::modelConfigOfModelAdd(req), req.sessionId)
+    );
+}
+
+ServiceResult AgentEndpoint::removeModel(const std::string& name, const std::string& sessionId) {
     auto a = agent();
     if (!a || !a->agentContext || !a->agentContext->agentConfig) {
-        ep->replyFail(sender, reqId, WireReplyReason::InvalidState, "agent is not ready");
-        return;
+        return ServiceResult::failure(WireReplyReason::InvalidState, "agent is not ready");
     }
-    auto              cfg = a->agentContext->agentConfig;
-    const ModelConfig mc  = io::modelConfigOfModelAdd(req);
-
-    std::set<std::string, std::less<>> existing;
-    for (const auto& entry : cfg->availableModels) {
-        existing.insert(entry.first);
+    auto cfg = a->agentContext->agentConfig;
+    if (!cfg->availableModels.contains(name)) {
+        return ServiceResult::failure(
+            WireReplyReason::ModelNotFound,
+            fmt::format("模型不存在: {}", name)
+        );
     }
-    if (auto check = validateNewModelConfig(mc, existing); !check.has_value()) {
-        ep->replyFail(sender, reqId, WireReplyReason::InvalidArgs, check.error());
-        return;
+    // 不能删除当前正在使用的模型 (含会话级选择与配置默认模型两种情况)
+    const std::string curModel
+        = sessionId.empty() ? std::string{} : a->getCurrentModelName(sessionId);
+    if (curModel == name || cfg->currentModelName == name
+        || (!cfg->model.name.empty() && cfg->model.name == name)) {
+        return ServiceResult::failure(
+            WireReplyReason::ModelInUse,
+            fmt::format("无法删除当前正在使用的模型: {}", name)
+        );
     }
-
-    // 先写入磁盘再注册: 写盘失败时不注册, 避免"本次可用、重启后消失"的半生效状态
     const std::string configPath = modelConfigYamlPath(cfg->dataDir);
-    if (auto written = appendModelConfigToYamlFile(configPath, mc); !written.has_value()) {
-        XX_LOGE("[model] add model '{}' failed: {}", mc.name, written.error());
-        ep->replyFail(sender, reqId, WireReplyReason::IoError, written.error());
-        return;
+    auto              removed    = removeModelConfigFromYamlFile(configPath, name);
+    if (!removed.has_value()) {
+        XX_LOGE("[model] remove model '{}' failed: {}", name, removed.error());
+        return ServiceResult::failure(WireReplyReason::IoError, removed.error());
     }
-
-    cfg->availableModels[mc.name] = mc;
+    if (!removed.value()) {
+        XX_LOGD(
+            "[model] model '{}' not in yaml config ({}), removing runtime registration only",
+            name,
+            configPath
+        );
+    }
+    cfg->availableModels.erase(name);
     if (a->agentContext->modelRegistry) {
-        a->agentContext->modelRegistry->registerModel(mc.name, mc);
+        a->agentContext->modelRegistry->removeModel(name);
     }
-    if (!req.sessionId.empty()) {
-        a->selectModel(req.sessionId, mc.name);
-        if (auto rt = findSession(req.sessionId)) {
-            rt->handleModelChanged();
-        }
-    }
-    ep->replyOk(sender, reqId, io::replyDataNameToJson(WireDataName{.name = mc.name}));
     sendModelList();
-    XX_LOGI("[model] added model '{}' (config: {})", mc.name, configPath);
+    XX_LOGI(
+        "[model] removed model '{}' (yaml: {}, config: {})",
+        name,
+        removed.value() ? "updated" : "unchanged",
+        configPath
+    );
+    return ServiceResult::success(io::replyDataNameToJson(WireDataName{.name = name}));
 }
 
 void AgentEndpoint::handleModelRemove(
@@ -634,61 +737,22 @@ void AgentEndpoint::handleModelRemove(
     if (!ep) {
         return;
     }
-    auto a = agent();
-    if (!a || !a->agentContext || !a->agentContext->agentConfig) {
-        ep->replyFail(sender, reqId, WireReplyReason::InvalidState, "agent is not ready");
-        return;
-    }
-    auto cfg = a->agentContext->agentConfig;
-    if (!cfg->availableModels.contains(req.name)) {
-        ep->replyFail(
-            sender,
-            reqId,
-            WireReplyReason::ModelNotFound,
-            fmt::format("模型不存在: {}", req.name)
-        );
-        return;
-    }
-    // 不能删除当前正在使用的模型 (含会话级选择与配置默认模型两种情况)
-    const std::string curModel
-        = req.sessionId.empty() ? std::string{} : a->getCurrentModelName(req.sessionId);
-    if (curModel == req.name || cfg->currentModelName == req.name
-        || (!cfg->model.name.empty() && cfg->model.name == req.name)) {
-        ep->replyFail(
-            sender,
-            reqId,
-            WireReplyReason::ModelInUse,
-            fmt::format("无法删除当前正在使用的模型: {}", req.name)
-        );
-        return;
-    }
+    replyServiceResult(*ep, sender, reqId, removeModel(req.name, req.sessionId));
+}
 
-    const std::string configPath = modelConfigYamlPath(cfg->dataDir);
-    auto              removed    = removeModelConfigFromYamlFile(configPath, req.name);
-    if (!removed.has_value()) {
-        XX_LOGE("[model] remove model '{}' failed: {}", req.name, removed.error());
-        ep->replyFail(sender, reqId, WireReplyReason::IoError, removed.error());
-        return;
-    }
-    if (!removed.value()) {
-        XX_LOGD(
-            "[model] model '{}' not in yaml config ({}), removing runtime registration only",
-            req.name,
-            configPath
+ServiceResult AgentEndpoint::setFullAuthorized(bool fullAuth) {
+    auto* permission = permissionMiddleware();
+    if (permission == nullptr) {
+        XX_LOGW("[agent_endpoint] permission_set ignored: permission middleware not assembled");
+        return ServiceResult::failure(
+            WireReplyReason::NoPermissionMiddleware,
+            "permission middleware is not assembled"
         );
     }
-
-    cfg->availableModels.erase(req.name);
-    if (a->agentContext->modelRegistry) {
-        a->agentContext->modelRegistry->removeModel(req.name);
-    }
-    ep->replyOk(sender, reqId, io::replyDataNameToJson(WireDataName{.name = req.name}));
-    sendModelList();
-    XX_LOGI(
-        "[model] removed model '{}' (yaml: {}, config: {})",
-        req.name,
-        removed.value() ? "updated" : "unchanged",
-        configPath
+    permission->setFullAuthorized(fullAuth);
+    XX_LOGI("[agent_endpoint] full authorization set to {}", fullAuth ? "true" : "false");
+    return ServiceResult::success(
+        io::replyDataPermissionToJson(WireDataPermission{.fullAuth = fullAuth})
     );
 }
 
@@ -701,24 +765,7 @@ void AgentEndpoint::handlePermissionSet(
     if (!ep) {
         return;
     }
-    auto* permission = permissionMiddleware();
-    if (permission == nullptr) {
-        XX_LOGW("[agent_endpoint] permission_set ignored: permission middleware not assembled");
-        ep->replyFail(
-            sender,
-            reqId,
-            WireReplyReason::NoPermissionMiddleware,
-            "permission middleware is not assembled"
-        );
-        return;
-    }
-    permission->setFullAuthorized(req.fullAuth);
-    XX_LOGI("[agent_endpoint] full authorization set to {}", req.fullAuth ? "true" : "false");
-    ep->replyOk(
-        sender,
-        reqId,
-        io::replyDataPermissionToJson(WireDataPermission{.fullAuth = req.fullAuth})
-    );
+    replyServiceResult(*ep, sender, reqId, setFullAuthorized(req.fullAuth));
     // 状态变更事件也会广播 (含本根的其他连接), 这里只保证发起方先拿到应答
 }
 
@@ -1303,6 +1350,36 @@ std::vector<WireAgentInfo> HostEndpoint::agentInfos() const {
     return out;
 }
 
+size_t HostEndpoint::sessionCount() const {
+    size_t total = 0;
+    for (const auto& [agentId, ep] : agents_) {
+        (void)agentId;
+        if (ep) {
+            total += ep->sessionCount();
+        }
+    }
+    return total;
+}
+
+size_t HostEndpoint::addSessionEventObserver(SessionEventObserver observer) {
+    if (!observer) {
+        return 0;
+    }
+    const size_t id = nextSessionObserverId_++;
+    if (nextSessionObserverId_ == 0) {
+        nextSessionObserverId_ = 1;
+    }
+    sessionObservers_.emplace(id, std::move(observer));
+    return id;
+}
+
+void HostEndpoint::removeSessionEventObserver(size_t id) {
+    if (id == 0) {
+        return;
+    }
+    sessionObservers_.erase(id);
+}
+
 void HostEndpoint::broadcastAgentList() {
     WireAgentList list;
     list.agents = agentInfos();
@@ -1441,6 +1518,13 @@ void HostEndpoint::publishSession(
     const std::string& sessionId,
     WireMessage        msg
 ) {
+    // 会话事件观察者 (控制面事件流): 不经连接, 每条会话推送都能看到
+    for (const auto& [id, observer] : sessionObservers_) {
+        (void)id;
+        if (observer) {
+            observer(agentId, sessionId, msg);
+        }
+    }
     for (auto& [transport, state] : connections_) {
         // 未握手的连接不收会话推送: 握手前协议只收发 hello
         if (!transport || !transport->alive() || !state.handshaken) {

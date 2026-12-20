@@ -6,6 +6,7 @@
 #include "agentxx/agent/io/input_ledger.h"
 #include "agentxx/agent/io/interrupt_broker.h"
 #include "agentxx/agent/io/session_inbox.h"
+#include "agentxx/agent/io/service_result.h"
 #include "agentxx/agent/io/sync_builder.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/session_input_sink.h"
@@ -19,6 +20,7 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -43,6 +45,7 @@ class PermissionMiddlewareHandle;
 namespace agent {
 
 class BaseAgent;
+class ModelConfig;
 class Session;
 class SessionStore;
 class AgentHost;
@@ -70,7 +73,7 @@ struct SessionKey {
 enum class ClientRole : uint8_t {
     /// 界面/交互端点 (终端界面、远程客户端): 参与"还有没有存活的界面连接"判断
     Ui = 0,
-    /// 控制面端点 (命令面接入的那一个): 不参与上述判断
+    /// 控制面/命令面角色 (不参与上述判断)
     Control = 1,
 };
 
@@ -279,6 +282,62 @@ public:
     /// 会话标题 (读会话库/内存会话; 空 = 未命名)
     std::string currentTitle();
 
+    // ----- 直接服务接口 (控制面命令用; 直接调用, 不经连接与线协议) -----
+
+    /// 提交一条用户输入并等受理结果
+    /// - 返回值的 `data` 与 `user_input` 应答数据相同 (见 `WireDataUserInput`);
+    ///   collect 投递在合并窗口到期后才返回
+    /// - 被拒绝时 `ok=false`, `reason` 按参数/状态错误分类, `error` 是说明文字
+    asio::awaitable<ServiceResult> submitUserInput(
+        std::string                  text,
+        std::string                  model,
+        std::string                  delivery,
+        std::vector<MediaAttachment> attachments
+    );
+
+    /// 等一轮轮次结果
+    /// - 只认 `startTimeMs == 0` 或 `startTimeMs >= afterStartMs` 的结果, 早于它的
+    ///   上一轮结果不算
+    /// - `timeoutMs` <= 0 表示不限; 超时或运行时停止时返回空
+    asio::awaitable<std::optional<WireTurnResult>>
+        waitTurnResult(int64_t afterStartMs, int64_t timeoutMs);
+
+    /// 发起一次上下文压缩并等它结束
+    asio::awaitable<ServiceResult> compactContext();
+
+    /// 会话的 LLM 上下文消息 (补齐 systemPrompt; `tail` > 0 只回最后这么多条)
+    utilxx_base::Json contextMessages(uint32_t tail);
+
+    /// 当前上下文统计 (会话还没有统计时为空)
+    std::optional<WireContextStats> contextStatsSnapshot();
+
+    /// 消息队列快照 (排队项与队列状态)
+    WireMessageQueueUpdate queueUpdateSnapshot() const;
+
+    /// 取消当前轮次: 仅在轮次进行中时暂停队列
+    void cancelTurn();
+
+    /// 打断当前轮次并立即执行队首 (队列为空时不做)
+    void interruptAndRunNext();
+
+    /// 清空消息队列 (含待合并的 collect 输入, 逐条回拒绝)
+    void clearMessageQueue();
+
+    /// 删除一条排队输入; 找不到返回 false
+    bool removeQueueItem(std::string_view itemId);
+
+    /// 会话最近一条助手消息的正文 (没有时为空)
+    std::string lastAssistantText();
+
+    /// 等待应答的中断询问 (按 id 升序)
+    std::vector<WireInterruptRequest> pendingInterrupts() const;
+
+    /// 提交中断应答; 没有这条询问时返回 false
+    bool respondInterrupt(int64_t id, utilxx_base::Json values);
+
+    /// 切换会话模型; 成功时 `data` 为 `{model}` (见 `WireDataModel`)
+    ServiceResult selectModel(std::string_view model);
+
     // ----- SessionInputSink -----
 
     bool turnActive() const noexcept override {
@@ -344,6 +403,37 @@ private:
 
     using ErrorCode = utilxx_base::AsioErrorCode;
     using WakeChannel = asio::experimental::concurrent_channel<void(ErrorCode, int)>;
+    /// 直接调用方的应答通道 (控制面命令直接调用时用)
+    using LocalReplyChannel = asio::experimental::concurrent_channel<void(ErrorCode, ServiceResult)>;
+    /// 等一轮轮次结束的等待信号 (true = 有新结果, false = 超时)
+    using TurnWaiter = asio::experimental::concurrent_channel<void(ErrorCode, bool)>;
+
+    // ----- 直接调用的应答 -----
+
+    /// 一个本地等待项 (控制面直接调用时等结果用)
+    struct LocalReplyTicket {
+        uint64_t                           id = 0;
+        std::shared_ptr<LocalReplyChannel> channel;
+    };
+
+    /// 登记一个本地等待项
+    LocalReplyTicket openLocalReply();
+
+    /// 完成一个本地等待项 (已完成或不存在时忽略)
+    void completeLocalReply(uint64_t id, ServiceResult result);
+
+    /// 等一个本地等待项的结果
+    asio::awaitable<ServiceResult> waitLocalReply(const LocalReplyTicket& ticket);
+
+    /// 失败全部未完成的本地等待项 (运行时停止)
+    void failAllLocalReplies(std::string_view error);
+
+    /// 回一次请求结果: sender 为空时交给本地等待项, 否则回 WireReply 给发起连接
+    void completeRequest(
+        const std::shared_ptr<AgentIOTransportBase>& sender,
+        uint64_t                                     reqId,
+        ServiceResult                                result
+    );
 
     // ----- 发布 -----
 
@@ -363,11 +453,7 @@ private:
 
     // ----- 输入与队列 -----
 
-    void interruptAndRunNext();
     void onCancel(std::string_view reason = "unspecified");
-
-    /// 空数据应答 (ok=true): 回给发起请求的那条连接
-    void replyOkTo(const std::shared_ptr<AgentIOTransportBase>& sender, uint64_t reqId);
 
     // ----- 持久化输入记录 -----
 
@@ -394,6 +480,8 @@ private:
     // ----- 订阅 (压缩完成) -----
 
     void subscribeSessionEvents();
+    /// 发起一次压缩: 在总线发布压缩请求 (发布失败时移除等待项并回失败)
+    void publishCompactRequest(uint64_t reqId);
 
     asio::any_io_executor        ex_;
     std::weak_ptr<AgentEndpoint> agentEndpoint_;
@@ -429,6 +517,13 @@ private:
     // grace / 后台任务段刷新定时器 (后台任务推送留在本类)
     std::shared_ptr<asio::steady_timer> asyncWorksStatsTimer_;
     bool                                asyncWorksStatsPending_ = false;
+
+    /// 本地等待项 (控制面直接调用的应答等待; 编号 -> 通道)
+    std::map<uint64_t, std::shared_ptr<LocalReplyChannel>> localReplies_;
+    uint64_t                                               nextLocalReplyId_ = 1;
+    /// 最近一次轮次结果 (直接调用等本轮结束时读)
+    std::optional<WireTurnResult>            lastTurnResult_;
+    std::vector<std::shared_ptr<TurnWaiter>> turnWaiters_;
 
     bool sessionSubscribed_ = false;
     size_t compactDoneSubId_ = 0;
@@ -484,6 +579,39 @@ public:
 
     /// 还有会话运行时的驱动循环没退出 (停止后等循环结束再释放)
     bool hasRunningSessions() const;
+
+    // ----- 直接服务接口 (控制面命令用; 直接调用, 不经连接与线协议) -----
+
+    /// 持久化会话列表 (分页/关键词检索; 有线程池时在其上查库)
+    asio::awaitable<ServiceResult> listSessions(
+        const std::string& keyword,
+        int64_t            beforeMs,
+        const std::string& beforeId,
+        uint32_t           limit
+    );
+
+    /// 重命名会话 (写会话库并推送标题变化)
+    ServiceResult renameSession(const std::string& sessionId, const std::string& title);
+
+    /// 新增模型配置: 校验、写入模型配置文件并注册; `sessionId` 非空时同时切到新模型
+    ServiceResult addModel(const ModelConfig& mc, const std::string& sessionId);
+
+    /// 删除模型配置: 写配置文件并注销; 正在使用的模型不允许删除
+    ServiceResult removeModel(const std::string& name, const std::string& sessionId);
+
+    /// 设置完全授权状态; 没有权限中间件时失败
+    ServiceResult setFullAuthorized(bool fullAuth);
+
+    /// 模型清单快照
+    WireModelList modelListSnapshot() const;
+
+    /// 会话当前模型名 (没有根或会话时为空)
+    std::string currentModelOf(const std::string& sessionId) const;
+
+    /// 已创建的会话运行时个数
+    size_t sessionCount() const noexcept {
+        return sessions_.size();
+    }
 
     // ----- agent 级请求 (地址 agentId) -----
 
@@ -694,7 +822,7 @@ public:
         return connections_.size();
     }
 
-    /// 是否存在存活的界面连接 (控制面连接不算)
+    /// 是否存在存活的界面连接 (Control 角色不算)
     bool hasAliveUiConnection() const noexcept;
 
     /// 取连接的覆盖参数 (超时/缓冲容量)
@@ -722,6 +850,25 @@ public:
 
     /// 全部根的清单 (给 hello_ack / agent_list)
     std::vector<WireAgentInfo> agentInfos() const;
+
+    /// 已创建的会话运行时总数 (全部根)
+    size_t sessionCount() const;
+
+    // ----- 会话事件观察者 -----
+
+    /// 会话事件的观察者: 每条会话级推送都会调用一次 (控制面事件流用)
+    /// - 在端点 io 线程上调用; 参数为会话地址与被推送的消息
+    using SessionEventObserver = std::function<void(
+        const std::string& agentId,
+        const std::string& sessionId,
+        const WireMessage& msg
+    )>;
+
+    /// 注册会话事件观察者, 返回编号 (0 = 失败)
+    size_t addSessionEventObserver(SessionEventObserver observer);
+
+    /// 注销会话事件观察者
+    void removeSessionEventObserver(size_t id);
 
     // ----- 出站 -----
 
@@ -889,6 +1036,9 @@ private:
     std::map<std::string, WireAgentInfo, std::less<>> agentInfos_;
     /// host_tool_call 应答路由: 服务端分配的 reqId -> 目标根
     std::map<int64_t, std::string, std::less<>> pendingHostToolAgent_;
+    /// 会话事件观察者 (编号 -> 回调; 控制面事件流用)
+    std::map<size_t, SessionEventObserver> sessionObservers_;
+    size_t                                 nextSessionObserverId_ = 1;
 };
 
 } // namespace agent
