@@ -29,7 +29,9 @@
   - [x] S9 插件模块整理
   - [x] S10 配置与数据模型拆分
   - [x] S11 中间件状态与节点
-  - [ ] S12–S13 待实施
+  - [x] S12 客户端（已做：按职责拆源文件、插件界面适配状态独立；未做：overlays / ui_components /
+        config_loader 拆分与客户端 include 清理）
+  - [x] S13 lib 子模块依赖方向检查
 
 ## 阅读与整理记录
 
@@ -91,8 +93,11 @@
 
 ## 遗留事项
 
-- 按 plan.md 分批实施重构（S1–S13）：从批一（改名、删死代码、拆头文件）开始，每步单独提交并运行
-  对应测试与 `boundaries`；实施时同步更新对应设计文档与生成物。
+- 按 plan.md 分批实施重构（S1–S13）：S1–S13 都已实施或部分实施（见下方实施记录与进度表）；
+  S12 剩下的几项见 “S12 客户端” 一节的“未做”：`overlays.cpp` / `ui_components.cpp` 按功能拆分、
+  `config_loader.cpp` 按 yaml 段拆分、客户端只 include 库的公开类型头，以及把插件 UI 适配的成员函数
+  搬进独立类（当前只把状态独立成 `TuiPluginUiState`）。
+- 全量 `agentxx_test --log-level warn` 结果记在 S12 一节的验证里。
 - 报告未逐行通读巨型实现文件（TUI 渲染、各插件实现、`openai_provider.cpp` 等），后续改到这些区域时
   在对应步骤里阅读，必要时补进 analysis.md。
 
@@ -772,4 +777,7 @@ kit 头审查结论（未拆，仅记录）：
 
 - `tui_widget` 217、`tui_settings` 579、`tui_input` 125、`tui_scroll` 1061、`tui_form` 83、
   `tui_tool_header` 179、`ui_items` 117、`ui_snapshot` 22、`jsonl_runner` 18、`config_loader` 456，
-  合计 passed=2857 failed=0（S12-1 之后）；S12-2 之后复跑同一组与 `boundaries`。
+  合计 passed=2857 failed=0（S12-1 之后）；S12-2 之后复跑同一组加 `boundaries`：
+  passed=2881 failed=0。
+- 批五结束全量 `agentxx_test --log-level warn`：**Total: passed=45590 failed=0**
+  （本批开始前基线 45448；新增的是 boundaries 规则 18 带来的断言）。
