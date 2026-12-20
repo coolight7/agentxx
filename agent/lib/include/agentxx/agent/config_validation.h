@@ -49,17 +49,17 @@ struct ConfigValidationReport {
 /// 配置结构/语义校验 (不访问文件系统)
 /// - 模型必填与当前模型可解析、路径字段形态 (绝对路径)、权限组合、取值范围与夹取提示、
 ///   重复/空字段
-ConfigValidationReport validateAgentConfig(const AgentConfig& config);
+ConfigValidationReport validateAgentConfig(const AgentSettings& config);
 
 /// 检查路径是否存在、是否可写 (访问文件系统, 只做 stat/建目录探测)
 /// - skill/memory/rag 路径不存在 → Warning (不阻断, 启动时记为加载失败)
 /// - 插件配置引用的文件/目录不存在 → Warning (启动时跳过该插件)
 /// - 持久化开启时 dataDir / session root 不可用 → Fatal
 /// - 未配置 dataDir (内存模式) → Warning (明确"重启后不保留")
-ConfigValidationReport validateConfigPaths(const AgentConfig& config);
+ConfigValidationReport validateConfigPaths(const AgentSettings& config);
 
 /// 结构校验 + 路径校验 (启动加载侧统一调用)
-ConfigValidationReport validateAgentConfigWithPaths(const AgentConfig& config);
+ConfigValidationReport validateAgentConfigWithPaths(const AgentSettings& config);
 
 } // namespace agent
 } // namespace agentxx

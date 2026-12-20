@@ -164,7 +164,7 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
   execute_command 插件同语义 —— 会话绑定后两个插件的路径基准即时切换
 - **子代理继承**: AgentHost 派生子代理时把父会话当前生效的工作目录写入子代理
   配置 (worktree 绑定 > 会话工作目录覆写 > agent 配置的 work_dir; worktree
-  绑定时另带 `inheritedWorktreePath` 标记), 并继承父会话所在 agent 的运行时
+  绑定时另带 `overrides.inheritedWorktreePath` 标记), 并继承父会话所在 agent 的运行时
   权限状态 (记住的选择、完全授权、会话隔离边界), 其 permission Ask 默认
   规则/全部工具链自动落入同一工作目录
 - **生命周期**: worktree 始终保留 (keep 策略), 不随会话结束删除; remove 操作
@@ -1938,7 +1938,8 @@ AgentContext
 资源变更触发刷新。这样 system 前缀在一轮之内永远是稳定的, 上游的前缀缓存不会被无谓打断。
 
 **压缩请求的前缀复用**: 压缩子代理按父会话已缓存的请求前缀发请求
-(子配置的 `keepProvidedSystemMessage` / `requestToolsOverride` / `toolExecutionDisabled`):
+(子配置的瞬时覆写 `overrides.keepProvidedSystemMessage` / `overrides.requestToolsOverride` /
+`overrides.toolExecutionDisabled`):
 保留调用方给的 system 消息不重建、工具定义原样继承父会话上一次请求、不执行任何工具
 (模型仍返回 `tool_calls` 时忽略)。于是"工具定义 + system + 历史消息前缀"与父请求
 逐字节相同, provider 的前缀缓存可以直接命中 (实测见 [benchmark.md](benchmark.md) 第 18 节);
@@ -2253,7 +2254,8 @@ agent/
 │   │   │   ├── input_types.h     # InputDelivery / kInputSourceEventPrefix (输入投递词汇)
 │   │   │   ├── data_paths.h      # dataDir / sqlite / sessions 路径解析
 │   │   │   ├── media_attachment.h # 媒体附件数据结构
-│   │   │   └── subagent_inherit.h # SubagentInherit (子代理继承开关)
+│   │   │   ├── subagent_inherit.h # SubagentInherit (子代理继承开关)
+│   │   │   └── subagent_task.h    # SubagentTask (委派请求与后台任务共用的子代理任务参数)
 │   │   ├── agent/                # Agent 核心
 │   │   │   ├── base_agent.h      # BaseAgent 基类 (核心基础设施 + ReAct 循环 + 会话执行)
 │   │   │   ├── code_agent.h      # CodeAgent (继承 BaseAgent, 编程工具/中间件)
@@ -2264,7 +2266,8 @@ agent/
 │   │   │   ├── host_messaging.h  # HostMessaging (跨 agent 消息: 本地 mailbox / A2A 桥接)
 │   │   │   ├── agent_runner.h    # AgentRunner 统一 "引擎运行+中断处理+恢复" 循环 (主 agent 与子代理共用)
 │   │   │   ├── resource_applier.h # 插件会话资源 (Skill/Memory/MCP) 声明应用与冻结
-│   │   │   ├── config.h          # AgentConfig / ModelConfig 配置
+│   │   │   ├── config.h          # AgentConfig (AgentSettings + SubagentOverrides)
+│   │   │   │                     #   / ModelConfig (ModelConnectionConfig + ModelRequestOptions + ModelCapabilities)
 │   │   │   ├── config_static.h   # 静态路径配置 + 全局运行开关 (enableBenchmark)
 │   │   │   ├── context.h         # AgentContext / Session / SessionsManager / ContextStats
 │   │   │   │                     #   Session: 聚合门面, 状态转发到 ViewHistory / LlmContext / SessionMeta
@@ -2701,7 +2704,9 @@ BaseAgent (基类)
   │     ├── sessions->sessionStore (SessionStore, SQLite 持久化; 可空)
   │     ├── ModelProviderRegistry (容器共享: 所有 AgentNode 一份, 见下)
   │     └── EventBus
-  └── AgentConfig → ModelConfig / AgentPrompt
+  └── AgentConfig (可序列化 AgentSettings + 子代理瞬时覆写 SubagentOverrides)
+        ├── ModelConfig = ModelConnectionConfig + ModelRequestOptions + ModelCapabilities
+        └── AgentPrompt
 
 AgentHost 进程级共享设施 (由容器注入给每个 AgentNode)
   ├── io_context (根与容器同一条线程)

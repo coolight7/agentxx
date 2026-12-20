@@ -65,7 +65,7 @@ void test_events_structs_defaultconstruct() {
     {
         ReqSubagentBatch r{};
         r.tasks.push_back(SubagentBatchItem{});
-        r.tasks[0].subagentName = "research";
+        r.tasks[0].name = "research";
         r.tasks[0].message      = "find foo";
         r.tasks[0].resultId     = "call_2";
         RespSubagentBatch resp{};

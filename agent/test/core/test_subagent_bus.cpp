@@ -42,14 +42,14 @@ asio::awaitable<void> test_subagent_bus_request_response() {
            size_t                          corrId) -> asio::awaitable<events::RespSubagentBatch> {
             XX_TEST_EXPECT_TRUE(corrId > 0);
             XX_TEST_EXPECT_EQ(req.tasks.size(), size_t{1});
-            XX_TEST_EXPECT_EQ(req.tasks[0].subagentName, std::string{"research"});
+            XX_TEST_EXPECT_EQ(req.tasks[0].name, std::string{"research"});
             XX_TEST_EXPECT_EQ(req.tasks[0].message, std::string{"find foo"});
             XX_TEST_EXPECT_EQ(req.tasks[0].resultId, std::string{"call_1"});
             co_return events::RespSubagentBatch{
                 .results = {
                     events::RespSubagentBatchItem{
                         .resultId = "call_1",
-                        .content  = fmt::format("result_for_{}", req.tasks[0].subagentName),
+                        .content  = fmt::format("result_for_{}", req.tasks[0].name),
                     },
                 },
             };
@@ -63,7 +63,7 @@ asio::awaitable<void> test_subagent_bus_request_response() {
         .cancelToken     = nullptr,
         .tasks           = {
             events::SubagentBatchItem{
-                .subagentName = "research",
+                .name = "research",
                 .systemPrompt = "",
                 .message      = "find foo",
                 .resultId     = "call_1",
@@ -162,7 +162,7 @@ asio::awaitable<void> test_subagent_bus_timeout() {
         .cancelToken     = nullptr,
         .tasks           = {
             events::SubagentBatchItem{
-                .subagentName = "x",
+                .name = "x",
                 .systemPrompt = "",
                 .message      = "m",
                 .resultId     = "r",

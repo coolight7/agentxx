@@ -399,6 +399,12 @@ status: value
   带过滤的等待也不随事件结束收尾（别人的任务结束不代表我那条有结果）；
 - **结果值形状**：`{asyncId, kind, name, content, hasError, canceled, errorMessage,
   creatorSessionId, startedAtMs, finishedAtMs}`（单一标识 `asyncId`）；
+- **任务参数只有一份定义**：委派请求 `events::SubagentBatchItem` 就是
+  `agentxx::base::SubagentTask`（带 `async` 标记是否后台提交）；后台任务提交的
+  `AsyncWorkSpec` 继承同一结构，只再加归属 / 队列 / 时限 / 回调与 `kind=tool` 的
+  工具名与参数。任务条目把展示字段（`AsyncWorkView`：状态 / 名字 / 结果正文 …）与
+  内部状态（`AsyncWorkInternal`：提交快照 / 取消令牌 / 唤醒器 / 等待登记 …）分开，
+  查询与界面只读展示部分；
 - **排队与额度**：每队列（默认 = 创建者 agentId）一条 FIFO，额度
   `async_work.max_concurrent`（默认 3）；不设排队条数上限、不设嵌套深度上限、
   也没有全局并发上限；

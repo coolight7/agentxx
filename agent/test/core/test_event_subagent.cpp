@@ -226,7 +226,7 @@ constexpr std::string_view kAsyncDone = "agentxx.agent.async.done";
 /// 构造一个异步任务 (目标 subagent 名固定为内置 `subagent_task`)
 agentxx::events::SubagentBatchItem asyncTask(std::string resultId, std::string eventName = {}) {
     agentxx::events::SubagentBatchItem task;
-    task.subagentName = "subagent_task";
+    task.name = "subagent_task";
     task.systemPrompt = "You are a worker.";
     task.message      = "do the async work";
     task.resultId     = std::move(resultId);

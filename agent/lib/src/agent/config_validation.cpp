@@ -135,7 +135,7 @@ void ConfigValidationReport::setSource(std::string_view source) {
     }
 }
 
-ConfigValidationReport validateAgentConfig(const AgentConfig& config) {
+ConfigValidationReport validateAgentConfig(const AgentSettings& config) {
     ConfigValidationReport report;
 
     // ---- 模型 ----
@@ -426,7 +426,7 @@ ConfigValidationReport validateAgentConfig(const AgentConfig& config) {
     return report;
 }
 
-ConfigValidationReport validateConfigPaths(const AgentConfig& config) {
+ConfigValidationReport validateConfigPaths(const AgentSettings& config) {
     ConfigValidationReport report;
 
     // ---- 会话根目录 / 数据目录 (仅在要求持久化时视为致命) ----
@@ -544,7 +544,7 @@ ConfigValidationReport validateConfigPaths(const AgentConfig& config) {
     return report;
 }
 
-ConfigValidationReport validateAgentConfigWithPaths(const AgentConfig& config) {
+ConfigValidationReport validateAgentConfigWithPaths(const AgentSettings& config) {
     auto report = validateAgentConfig(config);
     auto paths  = validateConfigPaths(config);
     report.issues.insert(

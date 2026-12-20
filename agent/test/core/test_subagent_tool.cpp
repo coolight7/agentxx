@@ -733,7 +733,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             XX_TEST_EXPECT_EQ(batch.parentSessionId, std::string{"parent-thread"});
             XX_TEST_EXPECT_EQ(batch.tasks.size(), size_t{1});
             const auto& t = batch.tasks[0];
-            XX_TEST_EXPECT_EQ(t.subagentName, std::string{"researcher"});
+            XX_TEST_EXPECT_EQ(t.name, std::string{"researcher"});
             XX_TEST_EXPECT_EQ(t.systemPrompt, std::string{"be brief"});
             XX_TEST_EXPECT_EQ(t.message, std::string{"find foo"});
             XX_TEST_EXPECT_TRUE(t.messages.has_value());
@@ -771,7 +771,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             auto batch
                 = agentxx::tools::parseSubagentBatchFromInterrupt(handleArg, "p", "t", nullptr);
             XX_TEST_EXPECT_EQ(batch.tasks.size(), size_t{3});
-            XX_TEST_EXPECT_EQ(batch.tasks[0].subagentName, std::string{"a"});
+            XX_TEST_EXPECT_EQ(batch.tasks[0].name, std::string{"a"});
             XX_TEST_EXPECT_EQ(batch.tasks[2].resultId, std::string{"x3"});
             // 可选字段缺省: 不设置 (nullopt)
             XX_TEST_EXPECT_FALSE(batch.tasks[0].messages.has_value());
@@ -796,7 +796,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
                 = agentxx::tools::parseSubagentBatchFromInterrupt(handleArg, "p", "t", nullptr);
             XX_TEST_EXPECT_EQ(batch.tasks.size(), size_t{1});
             const auto& t = batch.tasks[0];
-            XX_TEST_EXPECT_EQ(t.subagentName, std::string{"old-style"});
+            XX_TEST_EXPECT_EQ(t.name, std::string{"old-style"});
             XX_TEST_EXPECT_EQ(t.systemPrompt, std::string{"old-sp"});
             XX_TEST_EXPECT_EQ(t.message, std::string{"old-msg"});
             XX_TEST_EXPECT_TRUE(t.enableSummarization.has_value());
@@ -814,7 +814,7 @@ asio::awaitable<TestResult> run_subagent_tool_tests() {
             auto batch
                 = agentxx::tools::parseSubagentBatchFromInterrupt(handleArg, "p", "t", nullptr);
             XX_TEST_EXPECT_EQ(batch.tasks.size(), size_t{1});
-            XX_TEST_EXPECT_EQ(batch.tasks[0].subagentName, std::string{""});
+            XX_TEST_EXPECT_EQ(batch.tasks[0].name, std::string{""});
             XX_TEST_EXPECT_EQ(batch.tasks[0].message, std::string{""});
             XX_TEST_EXPECT_EQ(batch.tasks[0].resultId, std::string{""});
         }

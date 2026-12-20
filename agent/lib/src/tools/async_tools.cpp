@@ -523,7 +523,8 @@ asio::awaitable<agentxx::util::ToolResult> AsyncRunTool::execute_async(const Jso
         if (toolArgs.contains("messages") && toolArgs["messages"].is_array()) {
             spec.messages = toolArgs["messages"];
         }
-        if (spec.message.empty() && !spec.messages.is_array()) {
+        if (spec.message.empty()
+            && !(spec.messages.has_value() && spec.messages->is_array())) {
             throw std::invalid_argument{
                 "Arg `args.message` (or `args.messages`) is required for `agentxx_subagent`"
             };

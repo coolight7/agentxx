@@ -302,7 +302,7 @@ asio::awaitable<void> run_prefix_body(
                .parentSessionId = sessionId,
         };
         autoReq.tasks.push_back(agentxx::events::SubagentBatchItem{
-            .subagentName        = "subagent_task",
+            .name        = "subagent_task",
             .message             = "auto path usage accounting",
             .sessionId           = sessionId,
             .tools               = utilxx_base::Json::array(),

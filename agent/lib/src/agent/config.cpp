@@ -11,25 +11,25 @@ namespace agent {
 
 const ModelConfig ModelConfig::defaultModelConfig{};
 
-bool ModelConfig::isValid() const {
+bool ModelConnectionConfig::isValid() const {
     // - 指定了自定义 api（可能不需要验证 api key），或是指定了 apk key （baseUrl 取官方 api）
     // 都可以使用
     return !baseUrl.empty() || apiKey != "EMPTY";
 }
 
-bool ModelConfig::isOpenaiApi() const {
+bool ModelConnectionConfig::isOpenaiApi() const {
     return type == "openai";
 }
 
-bool ModelConfig::isOpenaiResponseApi() const {
+bool ModelConnectionConfig::isOpenaiResponseApi() const {
     return type == "openai-responses";
 }
 
-const ModelConfig& AgentConfig::getSubagentModel() const {
+const ModelConfig& AgentSettings::getSubagentModel() const {
     return subagentModel.has_value() ? subagentModel.value() : model;
 }
 
-std::string AgentConfig::defaultModelName() const {
+std::string AgentSettings::defaultModelName() const {
     if (!availableModels.empty()) {
         // `model.use.default` 指定且存在
         if (!currentModelName.empty() && availableModels.contains(currentModelName)) {
@@ -46,7 +46,7 @@ std::string AgentConfig::defaultModelName() const {
     return model.modelName;
 }
 
-std::string AgentConfig::resolvedWorkDir() const noexcept {
+std::string AgentSettings::resolvedWorkDir() const noexcept {
     // workDir 非空时原样返回 (client/FFI 加载侧已把相对路径按进程 cwd 解析为绝对路径);
     // 为空时回退进程当前工作目录, 与历史行为完全一致
     if (!workDir.empty()) {
@@ -55,7 +55,7 @@ std::string AgentConfig::resolvedWorkDir() const noexcept {
     return AgentConfigStatic::getCurrentWorkPath();
 }
 
-std::expected<void, std::string> AgentConfig::validate() const {
+std::expected<void, std::string> AgentSettings::validate() const {
     // 校验规则只有一份实现 (validateAgentConfig, 见 config_validation.h);
     // 本函数返回其中的致命问题 (旧调用方语义: 只关心能否启动)
     const auto report = agentxx::agent::validateAgentConfig(*this);

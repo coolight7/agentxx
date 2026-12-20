@@ -202,8 +202,8 @@ asio::awaitable<agentxx::util::ToolResult>
     if (binding != nullptr) {
         knownRepoRoot = binding->repoRoot;
         effectiveDir  = binding->path;
-    } else if (!config->inheritedWorktreePath.empty()) {
-        effectiveDir = config->inheritedWorktreePath;
+    } else if (!config->overrides.inheritedWorktreePath.empty()) {
+        effectiveDir = config->overrides.inheritedWorktreePath;
     } else {
         // 统一经会话级入口解析 (worktree 绑定 > 会话工作目录覆写 >
         // AgentConfig::workDir / 进程 cwd), 不直接依赖进程 cwd
@@ -273,8 +273,8 @@ asio::awaitable<agentxx::util::ToolResult>
                         {"path",   binding->path  },
                         {"branch", binding->branch},
                     };
-                } else if (!config->inheritedWorktreePath.empty()) {
-                    out["inherited"] = config->inheritedWorktreePath;
+                } else if (!config->overrides.inheritedWorktreePath.empty()) {
+                    out["inherited"] = config->overrides.inheritedWorktreePath;
                 } else {
                     out["current"] = nullptr;
                     out["hint"]

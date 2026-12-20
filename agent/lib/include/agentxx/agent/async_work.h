@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agentxx/agent/async_wake.h"
+#include "agentxx/base/subagent_task.h"
 #include "agentxx/event/events.h"
 #include "agentxx/event/event_bus.h"
 #include "agentxx/store/store_types.h"
@@ -87,7 +88,13 @@ using AsyncWorkEventFn = std::function<void(AsyncWorkEventPhase, const utilxx_ba
 /// 提交参数: 自包含, 提交后不再回读创建者 (快照在手)
 ///
 /// 派生配置清单默认全空 (= 现状子代理: 只有内置工具), 要什么就列什么。
-struct AsyncWorkSpec {
+/// 子代理任务参数 (名字 / 提示词 / 消息 / 工具策略 / 继承 / 结果标识 / 事件名)
+/// 继承自 [SubagentTask], 与委派请求 `events::SubagentBatchItem` 共用同一份字段定义;
+/// 这里只加后台任务自己的归属 / 队列 / 时限 / 回调 / 工具任务参数。
+struct AsyncWorkSpec : SubagentTask {
+    /// 名字默认 `async` (任务表的显示名; 模型工具提交时会被换成子代理名或工具名)
+    AsyncWorkSpec() { name = "async"; }
+
     AsyncWorkKind kind = AsyncWorkKind::Agent;
 
     /// 任务 id (`async-<n>`; 由管理器分配, 同时是该任务 agent 的 sessionId)
@@ -106,26 +113,11 @@ struct AsyncWorkSpec {
     /// - 模型工具提交的任务为空 (归属看 creatorAgentId / creatorSessionId)
     std::string owner;
 
-    /// 身份与任务
-    std::string         name = "async";
-    std::string         systemPrompt;
-    std::string         message;
-    utilxx_base::Json   messages; ///< 结构化上下文 (数组; 非空时优先于 message)
-    /// 同上下文模式: 子代理直接运行在这个 session (内部直调用法, 模型侧不暴露)
-    std::string         sameContextSessionId;
-    /// 上下文压缩开关 (空 = 继承派生配置)
-    std::optional<bool> enableSummarization;
     /// 模型名; 空 = 创建者的 subagent 模型
-    std::string                      model;
-    std::optional<utilxx_base::Json> tools; ///< 空=默认 / []=无 / ["*"]=继承创建者 / 名单
-
-    /// 从创建者配置继承哪些重量级资源 (插件/MCP/Skill/Memory/RAG)
-    /// - 缺省全关 = 现状轻量任务 (只有内置工具)
-    /// - `agentxx_subagent` 经后台任务提交时写 full(): 与创建者同一套工具
-    /// - 与 `plugins` / `mcpServers` 等显式清单可共存: 显式清单在继承之后叠加
-    SubagentInherit inherit{};
+    std::string model;
 
     /// 显式挂载清单 (空 = 不挂, 与现状子代理一致)
+    /// - 与继承来的 [SubagentTask::inherit] 可共存: 显式清单在继承之后叠加
     std::optional<utilxx_base::Json> plugins; ///< 与 yaml `plugin.mount` 同构
     std::vector<std::string>         mcpServers;
     std::vector<std::string>         skills;
@@ -177,11 +169,6 @@ struct AsyncWorkSpec {
     /// 任务事件回调 (空 = 不回调): 排队/起跑/终态各一次
     AsyncWorkEventFn onEvent;
 
-    /// 同上下文模式与工具执行策略 (与 `events::SubagentBatchItem` 同义)
-    bool keepProvidedSystemMessage = false;
-    bool inheritRequestTools       = false;
-    bool toolExecutionDisabled     = false;
-
     /// ---- 以下两项只在 `kind == Tool` 时使用 ----
     ///
     /// 要后台执行的工具名, 在**创建者**身上按名字查, 两个来源都算:
@@ -194,16 +181,8 @@ struct AsyncWorkSpec {
     std::string       toolName;
     utilxx_base::Json toolArgs = utilxx_base::Json::object();
 
-    /// 任务结果标识 (写回到父 toolcall 的 tool_call_id; 仅日志与任务表用)
-    std::string resultId;
-
-    /// 以下三项由提交入口按 `AgentConfig` 填入 (调用方可不管)
+    /// 以下一项由提交入口按 `AgentConfig` 填入 (调用方可不管)
     size_t maxConcurrent = 3; ///< 本队列的并发额度
-
-    /// 结果事件名
-    /// - 空 = 固定名 `agentxx.agent.async.done` (单一事件名, 靠值里的 `asyncId` 区分)
-    /// - 内部直调路径可显式指定 (P3 之前的旧路径); 模型侧不暴露
-    std::string eventName;
 
     /// 派生基准配置 (提交入口填: 创建者 `AgentContext::agentConfig` 的强引用)
     /// - 持有它即保证"创建者已销毁也能派生"; 为空时退回创建者上下文取
@@ -241,8 +220,8 @@ struct AsyncWorkSubmitResult {
     std::string    error; ///< accepted=false 时的原因
 };
 
-/// 任务条目 (任务表: 查询与界面展示用; 不含上下文正文)
-struct AsyncWorkEntry {
+/// 任务条目的展示视图 (查询、列表与界面显示用; 不含调度与运行期对象)
+struct AsyncWorkView {
     std::string    asyncId;
     AsyncWorkKind  kind  = AsyncWorkKind::Agent;
     AsyncWorkState state = AsyncWorkState::Queued;
@@ -275,26 +254,35 @@ struct AsyncWorkEntry {
     size_t         resultBytes = 0;
     /// 提交序号 (单调递增; 列表按它倒序, 最近提交的排在前面)
     uint64_t       seq = 0;
+};
+
+/// 任务条目的内部状态 (调度、运行与收尾用; 查询与展示不读)
+struct AsyncWorkInternal {
     /// 正在等这条任务终态的调用 (等待只在内存里, 终态时就清空)
     std::vector<std::weak_ptr<AsyncResultTicket>> waiters;
     /// 结果已被调用方接管: 收尾时不自动投递到创建者会话
     /// - 工具侧主动取消时置位 (`cancel` 的 `claimResult`), 与"有等待登记"同一效果
     bool sessionDeliverySuppressed = false;
 
-    /// ---- 下列为管理器内部字段 (查询与展示不使用) ----
-
     AsyncWorkSpec                                 spec;
     std::shared_ptr<neograph::graph::CancelToken> token;
     std::weak_ptr<AgentContext>                   creatorCtx;
     /// 创建者的关键指标 (提交时取得; 任务收尾时记账)
     std::shared_ptr<agentxx::util::KeyMetrics> metrics;
-    size_t                                        maxConcurrent   = 3;
+    size_t                                     maxConcurrent   = 3;
     /// 起跑到期时刻 (steady 毫秒; 0 = 不延时; 到期后 `pump` 才会取出执行它)
-    int64_t                                       delayUntilSteadyMs = 0;
+    int64_t                                    delayUntilSteadyMs = 0;
     /// 排队超时到期时刻 (steady 毫秒; 0 = 不限制; 到点仍未起跑按失败收尾)
-    int64_t                                       queueDeadlineSteadyMs = 0;
+    int64_t                                    queueDeadlineSteadyMs = 0;
     /// 运行期唤醒器 (起跑时创建; 完成/取消/到期都经它叫醒等待方)
-    std::shared_ptr<AsyncWake>                    wake;
+    std::shared_ptr<AsyncWake>                 wake;
+};
+
+/// 任务条目 (任务表: 查询与界面展示用; 不含上下文正文)
+/// - 展示字段继承自 [AsyncWorkView], 可直接写 `entry.state` / `entry.name`
+/// - 调度与运行期对象在 [internal] (`entry.internal.spec` 等), 展示代码不读
+struct AsyncWorkEntry : AsyncWorkView {
+    AsyncWorkInternal internal;
 };
 
 /// 异步任务管理器 (进程一份, 挂在 [AgentHost] 上)

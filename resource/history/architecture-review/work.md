@@ -27,7 +27,8 @@
   - [x] S7 会话运行时与 io_context 的存活关系
   - [x] S8 控制面分拆与去回环
   - [x] S9 插件模块整理
-  - [ ] S10–S13 待实施
+  - [x] S10 配置与数据模型拆分
+  - [ ] S11–S13 待实施
 
 ## 阅读与整理记录
 
@@ -543,4 +544,93 @@ kit 头审查结论（未拆，仅记录）：
 - `tui_settings tui_input tui_form tui_tool_header ui_items ui_kit ui_capabilities ui_snapshot`：
   passed=1314 failed=0。
 - 改动文件全部 UTF-8 无 BOM + LF，`git diff --check` 无输出。
+- 全量留到本批结束（S13 后）一并跑。
+
+### S10 配置与数据模型拆分（2026-12-20）
+
+实际改动：
+
+- `AgentConfig` 拆成可序列化设置与子代理瞬时覆写（`config.h` / `config.cpp` / `config_validation.*`）：
+  - 新增 `struct SubagentOverrides`：`keepProvidedSystemMessage`、`requestToolsOverride`、
+    `toolExecutionDisabled`、`inheritedWorktreePath`、`pluginMountExclude`（原来与 yaml
+    配置同处一个类的瞬时字段）；
+  - 原 `AgentConfig` 的可序列化字段与 `getSubagentModel` / `defaultModelName` /
+    `resolvedWorkDir` / `validate` 移到 `class AgentSettings`；
+  - `class AgentConfig : public AgentSettings` 只新增 `SubagentOverrides overrides;`
+    （用继承保持 `config->model` / `config->workDir` 等既有写法不变）；
+  - `validateAgentConfig` / `validateConfigPaths` / `validateAgentConfigWithPaths`
+    参数改为 `const AgentSettings&`；
+  - 删掉从不被读取的 `AgentConfig::currentSystemName` 及 `client/src/util/util.cpp`
+    里的唯一赋值（顺带去掉那里的 `utilxx_base/system.h` include）。
+  - 访问瞬时字段的调用点改走 `overrides.`：`agent_host.cpp`（`applyAsyncWorkOverrides` +
+    `spawnOneTask`）、`nodes/modelcall.cpp`、`plugin_manager_lifecycle.cpp`、
+    `tools/git_worktree.cpp`。
+- `ModelConfig` 拆成三组（`config.h` / `config.cpp`）：
+  - `ModelConnectionConfig`：name / type / baseUrl / apiKey / modelName /
+    anthropicVersion / apiPath / extraHeaders / maxConcurrentConnections /
+    connectTimeoutSeconds / readChunkTimeoutSeconds / sslVerify，带 `isValid` /
+    `isOpenaiApi` / `isOpenaiResponseApi`；
+  - `ModelRequestOptions`：extraConfig / outputIdleTimeoutSeconds / sendThinking /
+    requestReasoningSummary / cacheControl；
+  - `ModelCapabilities`：modelContextMaxToken / imageInput / audioInput / videoInput，
+    带 `hasMultimodalInput`；
+  - `class ModelConfig` 继承这三个数据分组并保留 `defaultModelConfig`，字段名不变。
+- 子代理任务参数合并为一份（新增 `agentxx/base/subagent_task.h`）：
+  - `struct base::SubagentTask`：`name`（原 `subagentName`）/ systemPrompt / message /
+    messages(`optional<Json>`) / sessionId / tools / enableSummarization /
+    keepProvidedSystemMessage / inheritRequestTools / toolExecutionDisabled / inherit /
+    resultId / async / eventName；顺序沿用原 `SubagentBatchItem`，既有指定初始化写法不用改；
+  - `events::SubagentBatchItem` 改为 `using SubagentBatchItem = agentxx::base::SubagentTask;`，
+    `events.h` 改 include 新头；
+  - `AsyncWorkSpec` 改为 `: SubagentTask`，只保留自己的字段（kind / asyncId / 归属 /
+    model / 显式清单 / 会话存储 / 时限 / notifyDelivery / onEvent / toolName / toolArgs /
+    maxConcurrent / baseConfig）；默认构造函数把 `name` 置 `"async"`；
+    `sameContextSessionId` 删除（改用继承来的 `sessionId`）；
+  - `taskOfSpec` 退化成 `static_cast<SubagentTask&>(task) = spec;`；`agent_host.cpp`
+    提交快照改成 `static_cast<SubagentTask&>(spec) = task;` 再填身份/基准配置；
+    `spawnOneTask` 形参改为 `const SubagentTask&`；
+  - `messages` 由 `Json` 改为 `optional<Json>`，`submit` 与 `async_tools.cpp` 的空消息
+    校验改成 `has_value() && ->is_array()`；
+  - 工具与测试里的 `.subagentName` 改为 `.name`（`tools/subagent.cpp`、
+    `middlewares/summarization.cpp`、6 个测试文件）。
+- `AsyncWorkEntry` 拆展示视图与内部状态（`async_work.h` / `async_work.cpp`）：
+  - `struct AsyncWorkView`：asyncId / kind / state / queueKey / creatorAgentId /
+    creatorSessionId / owner / agentId / name / model / 时间戳 / delayMs /
+    queueTimeoutMs / runTimeoutMs / error / hasError / canceled / delivered /
+    resultText / resultPreview / resultBytes / seq；
+  - `struct AsyncWorkInternal`：waiters / sessionDeliverySuppressed / spec / token /
+    creatorCtx / metrics / maxConcurrent / delayUntilSteadyMs / queueDeadlineSteadyMs / wake；
+  - `struct AsyncWorkEntry : AsyncWorkView { AsyncWorkInternal internal; };`，
+    `async_work.cpp` 里内部字段统一 `entry.internal.xxx`；提交与改延时处的排队超时
+    计算顺带拆成小分支（避开超长三目）。
+- 文档：`docs/{zh-cn,en}/design/index.md`（base/ 树补 `subagent_task.h`、config.h 注释、
+  AgentConfig 结构图、`inheritedWorktreePath` 标明在 `overrides`）；
+  `docs/zh-cn/design/index.md` 压缩前缀那段的字段名改为 `overrides.*`；
+  `docs/zh-cn/design/events.md` §8 补“任务参数只有一份定义 / 任务条目展示与内部拆开”要点。
+
+与 plan 的差异 / 说明：
+
+- 配置拆分用“`AgentConfig : public AgentSettings` + `SubagentOverrides overrides` 成员”
+  与“`ModelConfig` 继承三个分组结构”实现：字段定义确实分成了独立类型，同时
+  `config->model` / `mc.baseUrl` 等上千处访问与配置文件键都不用改；若要改成组合式访问
+  （`config.settings.model`），再做一次机械迁移。
+- `events::SubagentBatchItem` 直接是 `SubagentTask` 的别名（不再有自己的字段）；`async`
+  标记放进 `SubagentTask`（后台任务侧不用它）。
+- analysis.md 提到的“FFI buildConfigs 当第四处配置翻译点统一”不在 plan S10 的四项里，
+  本步未合并（FFI 仍自行解析 JSON 填 `AgentConfig`，`config_loader` 在 client 侧）。
+
+验证：
+
+- `--quick lib` / `--quick test` / `--quick client` 构建通过；benchmark 嵌套工程
+  `cmake --build agent/build/windows-debug/agentxx_benchmark_repo-prefix/src/agentxx_benchmark_repo-build
+  --config Debug` 通过。
+- `agentxx_test --log-level warn config_keys config_validation config_loader assembly_snapshot`：
+  passed=759 failed=0。
+- `agentxx_test --log-level warn agent_host async_tools async_work event_subagent events
+  prompt_cache_prefix subagent_bus subagent_tool summarization`：passed=1370 failed=0。
+- `agentxx_test --log-level warn config_keys config_validation config_loader assembly_snapshot
+  agent_host async_tools async_work subagent_bus subagent_tool event_subagent events
+  prompt_cache_prefix summarization ffi_c_api agent plugin_runtime plugin_agent_runtime`：
+  passed=4033 failed=0。
+- `boundaries`：passed=22 failed=0；改动文件 UTF-8 无 BOM + LF，`git diff --check` 无输出。
 - 全量留到本批结束（S13 后）一并跑。

@@ -171,7 +171,7 @@ asio::awaitable<void> test_host_spawn_e2e() {
                 .cancelToken     = nullptr,
                 .tasks           = {
                     agentxx::events::SubagentBatchItem{
-                        .subagentName = "subagent_task",
+                        .name = "subagent_task",
                         .systemPrompt = "You are a worker.",
                         .message      = "do the thing",
                         .resultId     = "call_1",
@@ -277,7 +277,7 @@ asio::awaitable<void> test_host_spawn_same_context() {
                 .cancelToken     = nullptr,
                 .tasks           = {
                     agentxx::events::SubagentBatchItem{
-                        .subagentName = "subagent_task",
+                        .name = "subagent_task",
                         .systemPrompt = "",
                         .message      = "",
                         // 结构化消息原样转发 (可含 system, 原样转发)
@@ -304,7 +304,7 @@ asio::awaitable<void> test_host_spawn_same_context() {
                 .cancelToken     = nullptr,
                 .tasks           = {
                     agentxx::events::SubagentBatchItem{
-                        .subagentName        = "subagent_task",
+                        .name        = "subagent_task",
                         .systemPrompt        = "You are a worker.",
                         .message             = "plain task",
                         .messages            = std::nullopt,
@@ -445,7 +445,7 @@ asio::awaitable<void> test_host_spawn_tool_policy() {
                     .cancelToken     = nullptr,
                     .tasks           = {
                         agentxx::events::SubagentBatchItem{
-                            .subagentName        = "subagent_task",
+                            .name        = "subagent_task",
                             .systemPrompt        = "You are a worker.",
                             .message             = "do " + tag,
                             .messages            = std::nullopt,
@@ -648,7 +648,7 @@ asio::awaitable<void> test_host_spawn_nested_delegation() {
                 .cancelToken     = nullptr,
                 .tasks           = {
                     agentxx::events::SubagentBatchItem{
-                        .subagentName = "subagent_task",
+                        .name = "subagent_task",
                         .systemPrompt = "You are a worker.",
                         .message      = "root task",
                         .resultId     = "call_root",
@@ -721,13 +721,13 @@ asio::awaitable<void> test_host_spawn_batch() {
                 .cancelToken     = nullptr,
                 .tasks           = {
                     agentxx::events::SubagentBatchItem{
-                        .subagentName = "subagent_task",
+                        .name = "subagent_task",
                         .systemPrompt = "",
                         .message      = "task 1",
                         .resultId     = "r1",
                     },
                     agentxx::events::SubagentBatchItem{
-                        .subagentName = "subagent_task",
+                        .name = "subagent_task",
                         .systemPrompt = "",
                         .message      = "task 2",
                         .resultId     = "r2",
@@ -993,7 +993,7 @@ asio::awaitable<void> test_host_store_root_conflict() {
 /// 协程帧里为这种临时量建变量时会报内部错误 (gimple_add_tmp_var)。
 agentxx::events::ReqSubagentBatch makeQqBatchRequest(std::string_view rootId) {
     agentxx::events::SubagentBatchItem item;
-    item.subagentName = "qq_worker";
+    item.name = "qq_worker";
     item.systemPrompt = "You are a QQ worker.";
     item.message      = "do it";
     item.resultId     = "c1";
@@ -1445,7 +1445,7 @@ asio::awaitable<void> test_host_spawn_inherit_env() {
                                 std::string                      tag) -> asio::awaitable<void> {
                 // [workaround] 聚合提取为具名变量, 绕过 g++ 16.1 ICE
                 agentxx::events::SubagentBatchItem item{
-                    .subagentName = "subagent_task",
+                    .name = "subagent_task",
                     .systemPrompt = "You are a worker.",
                     .message      = "do " + tag,
                     .resultId     = "call_" + tag,
@@ -1752,7 +1752,7 @@ asio::awaitable<void> test_host_subagent_async_permission_resume() {
             mockIO->registerOnBus(parentSession->bus);
 
             agentxx::events::SubagentBatchItem item{
-                .subagentName = "subagent_task",
+                .name = "subagent_task",
                 .systemPrompt = "You are a worker.",
                 .message      = "write file",
                 .resultId     = "call_async_perm",

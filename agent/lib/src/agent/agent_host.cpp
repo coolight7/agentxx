@@ -99,11 +99,11 @@ void applyAsyncWorkOverrides(
             }
         }
         // 剔除名单: `All` / `Listed` 都生效; 提交方用它保证自己不会再被挂到任务 agent 上
-        subCfg.pluginMountExclude.clear();
+        subCfg.overrides.pluginMountExclude.clear();
         if (mount.contains("exclude") && mount["exclude"].is_array()) {
             for (const auto& item : mount["exclude"]) {
                 if (item.is_string() && !item.get<std::string>().empty()) {
-                    subCfg.pluginMountExclude.push_back(item.get<std::string>());
+                    subCfg.overrides.pluginMountExclude.push_back(item.get<std::string>());
                 }
             }
         }
@@ -324,7 +324,7 @@ std::shared_ptr<AgentHost> AgentHost::create(Config cfg) {
                     .cancelToken     = req.cancelToken,
                     .tasks           = {
                         events::SubagentBatchItem{
-                            .subagentName = req.name,
+                            .name = req.name,
                             .systemPrompt = req.systemPrompt,
                             .message      = req.message,
                             .resultId     = "",
@@ -931,7 +931,7 @@ void AgentHost::publishProgress(
 }
 
 asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
-    const events::SubagentBatchItem&              task,
+    const SubagentTask&                           task,
     std::string_view                              parentSessionId,
     std::shared_ptr<neograph::graph::CancelToken> cancelToken,
     std::shared_ptr<AgentContext>                 parentAgentCtx,
@@ -946,7 +946,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
         };
     }
 
-    const auto& subagentName = task.subagentName;
+    const auto& subagentName = task.name;
 
     // ---- 独立 agent 构造 (与根 agent 平等) ----
     // 父配置取**发起请求那一个根**的: 多根时子代理的工具继承/记账/提示词
@@ -1015,7 +1015,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
         auto parentSession
             = workDirParent->sessions ? workDirParent->sessions->get(parentSessionId) : nullptr;
         if (parentSession && !parentSession->getWorktreeBinding().path.empty()) {
-            subCfg->inheritedWorktreePath = parentSession->getWorktreeBinding().path;
+            subCfg->overrides.inheritedWorktreePath = parentSession->getWorktreeBinding().path;
         }
     }
 
@@ -1029,9 +1029,9 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
             subCfg->toolWhitelist.clear();
             if (task.tools->empty()) {
                 // []: 无工具 (纯文本回答)
-                subCfg->requestToolsOverride
+                subCfg->overrides.requestToolsOverride
                     = std::make_shared<const std::vector<neograph::ChatTool>>();
-                subCfg->toolExecutionDisabled = true;
+                subCfg->overrides.toolExecutionDisabled = true;
                 XX_LOGD("spawnOneTask `{}`: tool policy = none", subagentName);
             } else if (task.tools->size() == 1 && (*task.tools)[0].is_string()
                        && (*task.tools)[0].get<std::string>() == "*") {
@@ -1091,8 +1091,8 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     // - inheritRequestTools: 继承父会话上一次请求的工具定义 (请求前缀一致)
     // - toolExecutionDisabled: 本次运行不执行任何工具 (工具定义只用于保持前缀一致)
     if (sameContext) {
-        subCfg->keepProvidedSystemMessage = task.keepProvidedSystemMessage;
-        subCfg->toolExecutionDisabled     = task.toolExecutionDisabled;
+        subCfg->overrides.keepProvidedSystemMessage = task.keepProvidedSystemMessage;
+        subCfg->overrides.toolExecutionDisabled     = task.toolExecutionDisabled;
 
         if (task.inheritRequestTools) {
             // 父会话上一次请求的工具定义 (父上下文优先, 嵌套委派时是上一级子代理)
@@ -1106,11 +1106,11 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
                 // 继承时父工具定义必须原样出现在请求里 (数量/顺序/内容逐字节一致),
                 // 因此不再按白名单过滤: 子代理本来也不执行工具
                 subCfg->toolWhitelist.clear();
-                subCfg->requestToolsOverride = std::move(parentTools);
+                subCfg->overrides.requestToolsOverride = std::move(parentTools);
                 XX_LOGD(
                     "spawnOneTask `{}`: inherit request tools ({} definitions)",
                     subagentName,
-                    subCfg->requestToolsOverride->size()
+                    subCfg->overrides.requestToolsOverride->size()
                 );
             } else {
                 // 捕获不到 (进程刚启动 / 没有历史请求): 退回旧行为, 不承诺命中
@@ -1123,7 +1123,7 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     }
     // `tools: []` 的"不执行工具"不能被同上下文开关覆盖 (上面赋值来自任务参数)
     if (noToolsRequested) {
-        subCfg->toolExecutionDisabled = true;
+        subCfg->overrides.toolExecutionDisabled = true;
     }
 
     auto subagent = createAgentInstance(std::move(subCfg));
@@ -1606,25 +1606,13 @@ asio::awaitable<events::RespSubagentBatch> AgentHost::spawnBatch(
                 continue;
             }
         }
-        // 提交快照: 身份/任务/工具/前缀字段 + 派生基准配置 (创建者销毁后仍可跑)
+        // 提交快照: 任务参数整份带走 (与委派请求同一份 [SubagentTask]) + 身份/基准配置
         AsyncWorkSpec spec;
-        spec.kind                     = AsyncWorkKind::Agent;
-        spec.creatorAgentId           = parentAgentCtx ? parentAgentCtx->agentId : std::string{};
-        spec.creatorSessionId         = req.parentSessionId;
-        spec.name                     = task.subagentName;
-        spec.systemPrompt             = task.systemPrompt;
-        spec.message                  = task.message;
-        spec.messages                 = task.messages.value_or(utilxx_base::Json{});
-        spec.sameContextSessionId     = task.sessionId;
-        spec.enableSummarization      = task.enableSummarization;
-        spec.tools                    = task.tools;
-        spec.keepProvidedSystemMessage = task.keepProvidedSystemMessage;
-        spec.inheritRequestTools      = task.inheritRequestTools;
-        spec.toolExecutionDisabled    = task.toolExecutionDisabled;
-        spec.inherit                   = task.inherit;
-        spec.resultId                  = task.resultId;
-        spec.eventName                = eventName;
-        spec.baseConfig = parentAgentCtx ? parentAgentCtx->agentConfig : nullptr;
+        static_cast<SubagentTask&>(spec) = task;
+        spec.kind             = AsyncWorkKind::Agent;
+        spec.creatorAgentId   = parentAgentCtx ? parentAgentCtx->agentId : std::string{};
+        spec.creatorSessionId = req.parentSessionId;
+        spec.baseConfig       = parentAgentCtx ? parentAgentCtx->agentConfig : nullptr;
         // 工作目录快照: 创建者销毁后仍沿用提交时父会话生效的工作目录
         if (parentAgentCtx) {
             spec.workDir = parentAgentCtx->getSessionWorkDir(req.parentSessionId);
@@ -1647,7 +1635,7 @@ asio::awaitable<events::RespSubagentBatch> AgentHost::spawnBatch(
             .started   = true,
             .asyncId   = submitted.asyncId,
             .eventName = eventName.empty() ? std::string{"agentxx.agent.async.done"} : eventName,
-            .subagent  = task.subagentName,
+            .subagent  = task.name,
         };
     }
     if (waitIndexes.empty()) {

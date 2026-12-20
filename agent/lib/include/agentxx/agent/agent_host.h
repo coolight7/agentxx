@@ -364,9 +364,10 @@ private:
     /// - HIL 类中断 (权限询问等) 经子代理会话总线冒泡到父 IO:
     ///   parentAgentCtx 指定父 agent 上下文 (从该上下文的 SessionStore
     ///   查找父会话), 嵌套时是上一级子代理而非根
+    /// - task 为子代理任务参数 (与后台任务提交共用 [SubagentTask])
     /// - spec 非空时按异步任务的提交快照派生 (基准配置来自快照, 创建者销毁后仍可跑)
     asio::awaitable<events::RespSubagentBatchItem> spawnOneTask(
-        const events::SubagentBatchItem&              task,
+        const SubagentTask&                           task,
         std::string_view                              parentSessionId,
         std::shared_ptr<neograph::graph::CancelToken> cancelToken,
         std::shared_ptr<AgentContext>                 parentAgentCtx = nullptr,

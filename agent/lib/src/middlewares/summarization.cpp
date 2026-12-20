@@ -621,7 +621,7 @@ asio::awaitable<std::string> SummarizationMiddlewareHandle::doSummarizeWithLLM(
                 = agentCtxPtr->agentConfig ? agentCtxPtr->agentConfig->agentName : std::string{};
             batchReq.parentSessionId = std::string{sessionId};
             batchReq.tasks.push_back(events::SubagentBatchItem{
-                .subagentName = "subagent_task",
+                .name = "subagent_task",
                 .messages = reqMsgsJson, // 结构化原样转发 (含压缩指令), 无文本转录
                 .sessionId           = std::string{sessionId},
                 .tools               = utilxx_base::Json::array(), // []: 无工具

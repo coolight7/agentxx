@@ -128,7 +128,7 @@ Enabling registers the `agentxx_git_worktree` tool (`agentxx::tools::GitWorktree
 - **Bind on Creation**: A successful `create` writes directly to `WorktreeBinding` (`session_meta.h`; `{repoRoot}/.agentxx/agent/worktrees/{name}`, branch `agentxx/wt-{name}`, based on `base_ref` defaulting to current HEAD). All subsequent relative path resolutions and child process working directories for the session automatically switch to the worktree—ensuring correct behavior is platform-enforced rather than model-dependent. Simultaneously appends `.agentxx/` to `.git/info/exclude` (effective locally without polluting tracked files).
 - **Permission Boundary Enforcement** (Code-level constraint): Binds per-session isolation (`SessionFsIsolation`) into `PermissionMiddleware`: write operations in the main checkout tree are DENIED (reads remain unrestricted), with isolation taking precedence over whitelists and mode defaults. Filesystem tool relative paths resolve against the worktree via `normalizePermissionPath(path, sessionId)`, ensuring stable path-permission synchronization.
 - **Plugin Chain Propagation**: The `agentxx_agent_session` interface table (IID `agentxx_agent_session3`)'s `get_session_work_dir(host, agent, session_id)` prioritizes worktree bindings (empty falls back to the default session workdir); before v3 it lived on the framework table `pluginxx.config`. Filesystem and execute_command plugins resolve paths dynamically per invocation using injected session IDs rather than static initialization caches.
-- **Subagent Inheritance**: When `AgentHost` derives subagents, they inherit parent session worktree bindings (subagent `config.workDir` is preset to the worktree path with `inheritedWorktreePath` flag set). Permission Ask default rules and all toolchains automatically target the inherited worktree.
+- **Subagent Inheritance**: When `AgentHost` derives subagents, they inherit parent session worktree bindings (subagent `config.workDir` is preset to the worktree path with the `overrides.inheritedWorktreePath` flag set). Permission Ask default rules and all toolchains automatically target the inherited worktree.
 - **Lifecycle Management**: Worktrees are preserved under a keep policy and do not auto-delete on session termination. Deletion via `remove` runs dual-layer safety checks (uncommitted changes, untracked files, unmerged commits); if work artifacts exist, deletion is rejected with instructions to commit first, requiring `force=true` to override.
 - Git underlying encapsulation: See `agent/lib/include/agentxx/tools/worktree.h` (direct argv execution bypassing shells, terminating entire process group on timeout; tested in `worktree`). Requires `AGENTXX_ENABLE_BOOST_PROCESS=ON`.
 
@@ -1517,7 +1517,8 @@ agent/
 │   │   │   ├── input_types.h     # InputDelivery / kInputSourceEventPrefix (input delivery vocabulary)
 │   │   │   ├── data_paths.h      # dataDir / sqlite / sessions path resolution
 │   │   │   ├── media_attachment.h # Media attachment data structures
-│   │   │   └── subagent_inherit.h # SubagentInherit (subagent inheritance switches)
+│   │   │   ├── subagent_inherit.h # SubagentInherit (subagent inheritance switches)
+│   │   │   └── subagent_task.h    # SubagentTask (subagent task params shared by delegation requests and background tasks)
 │   │   ├── agent/                # Agent Core
 │   │   │   ├── base_agent.h      # BaseAgent base class (core infrastructure + ReAct loop + session execution)
 │   │   │   ├── code_agent.h      # CodeAgent (inherits BaseAgent, programming tools/middlewares)
@@ -1528,7 +1529,8 @@ agent/
 │   │   │   ├── host_messaging.h  # HostMessaging (cross-agent messages: local mailbox / A2A bridge)
 │   │   │   ├── agent_runner.h    # AgentRunner unified "engine run + interrupt handle + resume" loop (shared by primary & subagents)
 │   │   │   ├── resource_applier.h # Applies and freezes plugin session resources (Skill/Memory/MCP)
-│   │   │   ├── config.h          # AgentConfig / ModelConfig configuration
+│   │   │   ├── config.h          # AgentConfig (AgentSettings + SubagentOverrides)
+│   │   │   │                     #   / ModelConfig (ModelConnectionConfig + ModelRequestOptions + ModelCapabilities)
 │   │   │   ├── config_static.h   # Static paths configuration
 │   │   │   ├── context.h         # AgentContext / Session / SessionsManager / ContextStats
 │   │   │   │                     #   Session: aggregation facade forwarding to ViewHistory / LlmContext / SessionMeta
@@ -1907,7 +1909,9 @@ BaseAgent (Base Class)
   │     ├── sessions->sessionStore (SessionStore, SQLite persistence; nullable)
   │     ├── ModelProviderRegistry
   │     └── EventBus
-  └── AgentConfig → ModelConfig / AgentPrompt
+  └── AgentConfig (serializable AgentSettings + transient subagent overrides SubagentOverrides)
+        ├── ModelConfig = ModelConnectionConfig + ModelRequestOptions + ModelCapabilities
+        └── AgentPrompt
 
 CodeAgent (Inherits BaseAgent)
   ├── Tools: lib only retains share_store / subagent / git_worktree (+ lazy-loading wiring);

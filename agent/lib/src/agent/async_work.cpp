@@ -206,24 +206,10 @@ void fireAsyncWorkEvent(
     );
 }
 
-/// 从 spec 构造派生任务 (身份/工具/前缀字段)
+/// 从 spec 切出子代理任务参数 (两者共用 [SubagentTask] 这一份字段定义)
 events::SubagentBatchItem taskOfSpec(const AsyncWorkSpec& spec) {
     events::SubagentBatchItem task;
-    task.subagentName             = spec.name;
-    task.systemPrompt             = spec.systemPrompt;
-    task.message                  = spec.message;
-    if (spec.messages.is_array()) {
-        task.messages = spec.messages;
-    }
-    task.sessionId                 = spec.sameContextSessionId;
-    if (spec.tools.has_value()) {
-        task.tools = spec.tools;
-    }
-    task.enableSummarization       = spec.enableSummarization;
-    task.keepProvidedSystemMessage = spec.keepProvidedSystemMessage;
-    task.inheritRequestTools       = spec.inheritRequestTools;
-    task.toolExecutionDisabled     = spec.toolExecutionDisabled;
-    task.resultId                  = spec.resultId;
+    static_cast<SubagentTask&>(task) = spec;
     return task;
 }
 
@@ -511,8 +497,8 @@ AsyncWorkManager::~AsyncWorkManager() {
     // AgentHost 释放期间, 容器 io 线程可能已经停了
     size_t canceled = 0;
     for (auto& [id, entry] : entries) {
-        if (entry.token && !entry.token->is_cancelled()) {
-            entry.token->cancel();
+        if (entry.internal.token && !entry.internal.token->is_cancelled()) {
+            entry.internal.token->cancel();
             ++canceled;
         }
     }
@@ -534,7 +520,8 @@ AsyncWorkSubmitResult
             out.error = "kind `tool` needs the creator context (tool registry)";
             return out;
         }
-    } else if (spec.message.empty() && !spec.messages.is_array()) {
+    } else if (spec.message.empty()
+               && !(spec.messages.has_value() && spec.messages->is_array())) {
         out.error = "message is empty (need `message` or `messages`)";
         return out;
     }
@@ -619,24 +606,26 @@ AsyncWorkSubmitResult
         entry.name             = spec.name;
         entry.model            = spec.model;
         entry.createdAtMs      = systemNowMs();
-        entry.maxConcurrent    = std::max<size_t>(1, spec.maxConcurrent);
+        entry.internal.maxConcurrent      = std::max<size_t>(1, spec.maxConcurrent);
         // 起跑延时: 到点之前一直是排队中 (pump 跳过它)
-        const auto delayMs       = std::max<int64_t>(0, spec.delay.count());
-        entry.delayMs            = delayMs;
-        entry.delayUntilSteadyMs = delayMs > 0 ? steadyNowMs() + delayMs : 0;
+        const auto delayMs                = std::max<int64_t>(0, spec.delay.count());
+        entry.delayMs                     = delayMs;
+        entry.internal.delayUntilSteadyMs = delayMs > 0 ? steadyNowMs() + delayMs : 0;
         // 排队超时 / 运行超时: 计时起点分别是"延时结束那一刻"与"起跑那一刻"
         entry.queueTimeoutMs = std::max<int64_t>(0, spec.queueTimeout.count());
         entry.runTimeoutMs   = std::max<int64_t>(0, spec.runTimeout.count());
-        entry.queueDeadlineSteadyMs
-            = entry.queueTimeoutMs > 0
-                  ? (entry.delayUntilSteadyMs > 0 ? entry.delayUntilSteadyMs : steadyNowMs())
-                        + entry.queueTimeoutMs
-                  : 0;
-        entry.token            = std::make_shared<neograph::graph::CancelToken>();
-        entry.creatorCtx       = creator;
-        entry.metrics          = creator ? creator->metrics : nullptr;
-        spec.asyncId           = entry.asyncId;
-        entry.spec             = spec;
+        entry.internal.queueDeadlineSteadyMs = 0;
+        if (entry.queueTimeoutMs > 0) {
+            const auto startMs = entry.internal.delayUntilSteadyMs > 0
+                                     ? entry.internal.delayUntilSteadyMs
+                                     : steadyNowMs();
+            entry.internal.queueDeadlineSteadyMs = startMs + entry.queueTimeoutMs;
+        }
+        entry.internal.token      = std::make_shared<neograph::graph::CancelToken>();
+        entry.internal.creatorCtx = creator;
+        entry.internal.metrics    = creator ? creator->metrics : nullptr;
+        spec.asyncId              = entry.asyncId;
+        entry.internal.spec       = spec;
 
         // 会话写入磁盘: 同一存储根 + 会话 id 只能有一个驱动者 (有冲突就拒绝, 早失败)
         if (!spec.sessionStoreRoot.empty()
@@ -749,38 +738,39 @@ void AsyncWorkManager::pump(std::string_view queueKey) {
                 continue;
             }
             auto& entry = eit->second;
-            if (entry.queueDeadlineSteadyMs != 0 && now >= entry.queueDeadlineSteadyMs) {
+            if (entry.internal.queueDeadlineSteadyMs != 0
+                && now >= entry.internal.queueDeadlineSteadyMs) {
                 // 排队超时: 移出队列, 锁外按失败收尾 (含结果事件)
                 queueTimeouts.push_back(queuedId);
                 queueTimeoutLimits.push_back(entry.queueTimeoutMs);
                 queue.erase(queue.begin() + static_cast<std::ptrdiff_t>(index));
                 continue;
             }
-            if (entry.delayUntilSteadyMs > now) {
+            if (entry.internal.delayUntilSteadyMs > now) {
                 // 延时未到: 留在队列里等唤醒, 名额让给后面能跑的
                 ++index;
                 continue;
             }
-            const size_t quota = std::max<size_t>(1, entry.maxConcurrent);
+            const size_t quota = std::max<size_t>(1, entry.internal.maxConcurrent);
             if (running >= quota) {
                 break; // 队列满额: 等某个任务收尾时再推
             }
             Launch launch;
             launch.id        = queuedId;
-            launch.cb        = entry.spec.onEvent;
+            launch.cb        = entry.internal.spec.onEvent;
             launch.payload   = utilxx_base::Json{
                 {"asyncId", queuedId          },
                 {"kind",    toString(entry.kind)},
                 {"name",    entry.name       },
             };
-            launch.creator   = entry.creatorCtx.lock();
+            launch.creator   = entry.internal.creatorCtx.lock();
             launch.sessionId = entry.creatorSessionId;
             launches.push_back(std::move(launch));
 
             ++running;
             entry.state             = AsyncWorkState::Running;
             entry.startedAtMs       = systemNowMs();
-            entry.delayUntilSteadyMs = 0;
+            entry.internal.delayUntilSteadyMs = 0;
             queue.erase(queue.begin() + static_cast<std::ptrdiff_t>(index));
         }
         if (running == 0) {
@@ -861,8 +851,8 @@ void AsyncWorkManager::armDeadlineTimer() {
                     earliest = when;
                 }
             };
-            mark(entry.delayUntilSteadyMs);
-            mark(entry.queueDeadlineSteadyMs);
+            mark(entry.internal.delayUntilSteadyMs);
+            mark(entry.internal.queueDeadlineSteadyMs);
         }
     }
     if (earliest == 0) {
@@ -927,14 +917,14 @@ bool AsyncWorkManager::startNow(std::string_view asyncId) {
         }
         auto& entry = it->second;
         queued      = true;
-        changed     = entry.delayUntilSteadyMs != 0;
-        entry.delayUntilSteadyMs = 0;
+        changed     = entry.internal.delayUntilSteadyMs != 0;
+        entry.internal.delayUntilSteadyMs = 0;
         // 剩余延时被抹掉: 排队超时的计时起点重新从"现在"算
-        entry.queueDeadlineSteadyMs
+        entry.internal.queueDeadlineSteadyMs
             = entry.queueTimeoutMs > 0 ? steadyNowMs() + entry.queueTimeoutMs : 0;
-        queueKey                 = entry.queueKey;
-        creator                  = entry.creatorCtx.lock();
-        sessionId                = entry.creatorSessionId;
+        queueKey  = entry.queueKey;
+        creator   = entry.internal.creatorCtx.lock();
+        sessionId = entry.creatorSessionId;
     }
     auto host = host_.lock();
     if (!host) {
@@ -965,9 +955,9 @@ asio::awaitable<void>
         if (it == entries_.end()) {
             co_return;
         }
-        spec    = it->second.spec;
-        token   = it->second.token;
-        creator = it->second.creatorCtx.lock();
+        spec    = it->second.internal.spec;
+        token   = it->second.internal.token;
+        creator = it->second.internal.creatorCtx.lock();
     }
     // 完成 / 取消 / 到期都经同一个唤醒器叫醒等待方
     // (工具任务用它取代旧的 50 ms 轮询; 取消请求走 [cancel] → `wake->signal()`)
@@ -975,7 +965,7 @@ asio::awaitable<void>
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (auto it = entries_.find(entryId); it != entries_.end()) {
-            it->second.wake = wake;
+            it->second.internal.wake = wake;
         }
     }
     const auto startedAtMs = systemNowMs();
@@ -1134,16 +1124,16 @@ void AsyncWorkManager::finishEntry(
         name             = entry.name;
         queueKey         = entry.queueKey;
         sessionId        = entry.creatorSessionId;
-        eventName        = entry.spec.eventName;
-        notifyDelivery   = entry.spec.notifyDelivery;
-        sessionStoreRoot = entry.spec.sessionStoreRoot;
-        creator          = entry.creatorCtx.lock();
-        onEvent          = entry.spec.onEvent;
-        metrics          = entry.metrics;
-        resultClaimed    = entry.sessionDeliverySuppressed;
-        entry.wake.reset();
+        eventName        = entry.internal.spec.eventName;
+        notifyDelivery   = entry.internal.spec.notifyDelivery;
+        sessionStoreRoot = entry.internal.spec.sessionStoreRoot;
+        creator          = entry.internal.creatorCtx.lock();
+        onEvent          = entry.internal.spec.onEvent;
+        metrics          = entry.internal.metrics;
+        resultClaimed    = entry.internal.sessionDeliverySuppressed;
+        entry.internal.wake.reset();
         // 正在等终态的调用: 取走等待登记 (锁外叫醒它们), 本次不再自动投递
-        waiters.swap(entry.waiters);
+        waiters.swap(entry.internal.waiters);
         if (entry.state == AsyncWorkState::Queued) {
             // 排队中终止: 从队列移除 (取消 / 排队超时都走这里)
             if (auto qit = queues_.find(queueKey); qit != queues_.end()) {
@@ -1156,7 +1146,7 @@ void AsyncWorkManager::finishEntry(
                     queues_.erase(qit);
                 }
             }
-            entry.delayUntilSteadyMs = 0;
+            entry.internal.delayUntilSteadyMs = 0;
         } else {
             // 运行中终止: 归还队列名额 (否则后续任务永远起不来)
             if (auto rit = runningPerQueue_.find(queueKey); rit != runningPerQueue_.end()) {
@@ -1393,15 +1383,15 @@ bool AsyncWorkManager::cancel(std::string_view asyncId, bool claimResult) {
         }
         auto& e = it->second;
         // 接管结果: 与"有等待登记"同一效果 (收尾时不投递给会话)
-        e.sessionDeliverySuppressed = e.sessionDeliverySuppressed || claimResult;
+        e.internal.sessionDeliverySuppressed = e.internal.sessionDeliverySuppressed || claimResult;
         if (e.state == AsyncWorkState::Queued) {
             dequeued         = true;
-            canceledCreator  = e.creatorCtx.lock();
+            canceledCreator  = e.internal.creatorCtx.lock();
             canceledSessionId = e.creatorSessionId;
         } else if (e.state == AsyncWorkState::Running) {
-            wake = e.wake;
-            if (e.token && !e.token->is_cancelled()) {
-                e.token->cancel();
+            wake = e.internal.wake;
+            if (e.internal.token && !e.internal.token->is_cancelled()) {
+                e.internal.token->cancel();
             }
             canceledRunning = true;
         } else {
@@ -1446,15 +1436,17 @@ bool AsyncWorkManager::setDelay(std::string_view asyncId, int64_t delayMs) {
         auto&      entry = it->second;
         const auto now   = steadyNowMs();
         entry.delayMs    = std::max<int64_t>(0, delayMs);
-        entry.delayUntilSteadyMs = entry.delayMs > 0 ? now + entry.delayMs : 0;
+        entry.internal.delayUntilSteadyMs = entry.delayMs > 0 ? now + entry.delayMs : 0;
         // 排队超时的计时起点跟着延时重算 (延时本来就不算排队时间)
-        entry.queueDeadlineSteadyMs
-            = entry.queueTimeoutMs > 0
-                  ? (entry.delayUntilSteadyMs > 0 ? entry.delayUntilSteadyMs : now)
-                        + entry.queueTimeoutMs
-                  : 0;
+        entry.internal.queueDeadlineSteadyMs = 0;
+        if (entry.queueTimeoutMs > 0) {
+            const auto startMs = entry.internal.delayUntilSteadyMs > 0
+                                     ? entry.internal.delayUntilSteadyMs
+                                     : now;
+            entry.internal.queueDeadlineSteadyMs = startMs + entry.queueTimeoutMs;
+        }
         queueKey  = entry.queueKey;
-        creator   = entry.creatorCtx.lock();
+        creator   = entry.internal.creatorCtx.lock();
         sessionId = entry.creatorSessionId;
     }
     auto host = host_.lock();
@@ -1478,7 +1470,7 @@ size_t AsyncWorkManager::cancelByCreator(const std::shared_ptr<AgentContext>& cr
                 continue;
             }
             if (creator) {
-                auto ctx = entry.creatorCtx.lock();
+                auto ctx = entry.internal.creatorCtx.lock();
                 if (!ctx || ctx != creator) {
                     continue;
                 }
@@ -1581,7 +1573,9 @@ utilxx_base::Json AsyncWorkManager::entryJson(std::string_view asyncId) const {
                       {"resultBytes",      e.resultBytes      },
                       // 中断策略属于提交快照, 诊断/测试用它确认"从配置解析到了什么"
                       {"interruptPolicy",
-                       toString(e.spec.interruptPolicy.value_or(AsyncInterruptPolicy::Bubble))},
+                       toString(
+                           e.internal.spec.interruptPolicy.value_or(AsyncInterruptPolicy::Bubble)
+                       )},
         };
         if (!e.error.empty()) {
             out["error"] = e.error;
@@ -1597,13 +1591,16 @@ utilxx_base::Json AsyncWorkManager::entryJson(std::string_view asyncId) const {
         if (e.runTimeoutMs > 0) {
             out["runTimeoutMs"] = e.runTimeoutMs;
         }
-        if (e.state == AsyncWorkState::Queued && e.delayUntilSteadyMs > 0) {
-            const auto now        = steadyNowMs();
-            out["delayRemainingMs"] = e.delayUntilSteadyMs > now ? e.delayUntilSteadyMs - now : 0;
+        if (e.state == AsyncWorkState::Queued && e.internal.delayUntilSteadyMs > 0) {
+            const auto now          = steadyNowMs();
+            out["delayRemainingMs"]
+                = e.internal.delayUntilSteadyMs > now ? e.internal.delayUntilSteadyMs - now : 0;
         }
-        if (e.state == AsyncWorkState::Queued && e.queueDeadlineSteadyMs != 0) {
-            const auto now        = steadyNowMs();
-            out["queueRemainingMs"] = e.queueDeadlineSteadyMs > now ? e.queueDeadlineSteadyMs - now : 0;
+        if (e.state == AsyncWorkState::Queued && e.internal.queueDeadlineSteadyMs != 0) {
+            const auto now          = steadyNowMs();
+            out["queueRemainingMs"]
+                = e.internal.queueDeadlineSteadyMs > now ? e.internal.queueDeadlineSteadyMs - now
+                                                         : 0;
         }
         // 结果正文就在任务项里 (正文只有一份来源), 锁外拷贝交给调用方
         // - 超长正文由工具层的压缩统一处理 (工具声明了 autoSummaryOutput 时
@@ -1627,7 +1624,7 @@ std::shared_ptr<neograph::graph::CancelToken> AsyncWorkManager::cancelTokenFor(
     if (it == entries_.end() || it->second.creatorSessionId != creatorSessionId) {
         return nullptr;
     }
-    return it->second.token;
+    return it->second.internal.token;
 }
 
 asio::awaitable<AsyncWorkManager::WaitOutcome> AsyncWorkManager::waitTerminal(
@@ -1649,7 +1646,7 @@ asio::awaitable<AsyncWorkManager::WaitOutcome> AsyncWorkManager::waitTerminal(
             // 已经结束: 调用方直接去读任务表
             co_return WaitOutcome::AlreadyTerminal;
         }
-        it->second.waiters.push_back(ticket);
+        it->second.internal.waiters.push_back(ticket);
     }
 
     /// 离开时摘掉等待登记 (已终态时已被管理器取走, 摘不到也没关系)
@@ -1695,7 +1692,7 @@ void AsyncWorkManager::removeWaiter(
     if (it == entries_.end()) {
         return;
     }
-    auto& waiters = it->second.waiters;
+    auto& waiters = it->second.internal.waiters;
     waiters.erase(
         std::remove_if(
             waiters.begin(),
@@ -1772,15 +1769,17 @@ utilxx_base::Json AsyncWorkManager::listJson(
             if (e.delayMs > 0) {
                 item["delayMs"] = e.delayMs;
             }
-            if (e.delayUntilSteadyMs > 0) {
+            if (e.internal.delayUntilSteadyMs > 0) {
                 const auto now = steadyNowMs();
                 item["delayRemainingMs"]
-                    = e.delayUntilSteadyMs > now ? e.delayUntilSteadyMs - now : 0;
+                    = e.internal.delayUntilSteadyMs > now ? e.internal.delayUntilSteadyMs - now : 0;
             }
-            if (e.queueDeadlineSteadyMs != 0) {
+            if (e.internal.queueDeadlineSteadyMs != 0) {
                 const auto now = steadyNowMs();
                 item["queueRemainingMs"]
-                    = e.queueDeadlineSteadyMs > now ? e.queueDeadlineSteadyMs - now : 0;
+                    = e.internal.queueDeadlineSteadyMs > now
+                          ? e.internal.queueDeadlineSteadyMs - now
+                          : 0;
             }
         }
         arr.push_back(std::move(item));

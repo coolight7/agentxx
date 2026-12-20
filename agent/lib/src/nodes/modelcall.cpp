@@ -423,9 +423,9 @@ neograph::CompletionParams ModelCallWrapNode::build_params(std::string_view sess
     //   工具本身在本次运行内不执行 (见 toolExecutionDisabled)
     std::vector<neograph::ChatTool> tool_defs;
     const bool                      inheritRequestTools
-        = ctxPtr && ctxPtr->agentConfig && ctxPtr->agentConfig->requestToolsOverride;
+        = ctxPtr && ctxPtr->agentConfig && ctxPtr->agentConfig->overrides.requestToolsOverride;
     if (inheritRequestTools) {
-        tool_defs = *ctxPtr->agentConfig->requestToolsOverride;
+        tool_defs = *ctxPtr->agentConfig->overrides.requestToolsOverride;
     } else {
         tool_defs.reserve(tools_.size());
         for (auto* tool : tools_) {
@@ -665,9 +665,9 @@ neograph::CompletionParams ModelCallWrapNode::build_params(std::string_view sess
             toolsHash,
             params.tools.size(),
             headHash,
-            (ctxPtr && ctxPtr->agentConfig && ctxPtr->agentConfig->requestToolsOverride) ? "yes"
+            (ctxPtr && ctxPtr->agentConfig && ctxPtr->agentConfig->overrides.requestToolsOverride) ? "yes"
                                                                                          : "no",
-            (ctxPtr && ctxPtr->agentConfig && ctxPtr->agentConfig->toolExecutionDisabled) ? "yes"
+            (ctxPtr && ctxPtr->agentConfig && ctxPtr->agentConfig->overrides.toolExecutionDisabled) ? "yes"
                                                                                           : "no",
             msgDigests
         );
@@ -732,7 +732,7 @@ asio::awaitable<neograph::graph::NodeOutput>
     bool                               toolDisabledRedirect = false;
     if (hasToolCalls) {
         if (auto ctxPtr = agentContext.lock();
-            ctxPtr && ctxPtr->agentConfig && ctxPtr->agentConfig->toolExecutionDisabled) {
+            ctxPtr && ctxPtr->agentConfig && ctxPtr->agentConfig->overrides.toolExecutionDisabled) {
             toolDisabledRedirect = true;
             XX_LOGD(
                 "[modelcall] {} tool_call(s) rejected: tool execution disabled for this run",
@@ -1234,7 +1234,7 @@ asio::awaitable<void> ModelCallWrapNode::baseRun(
         // - 子代理自己的配置里没有记忆文件/技能目录, 重建会缺运行时段落,
         //   system 内部就不一致, 后面整段对话都命中不了
         const bool keepProvidedSystem = haveSystemMsg && agentCtxPtr && agentCtxPtr->agentConfig
-                                        && agentCtxPtr->agentConfig->keepProvidedSystemMessage;
+                                        && agentCtxPtr->agentConfig->overrides.keepProvidedSystemMessage;
         if (agentCtxPtr && !keepProvidedSystem) {
             // 稳定段 (systemPrompt + 静态附加段 + 运行时稳定附加段: 记忆文件/技能清单)
             // 随 system 消息下发, 属于稳定前缀; 动态段由 build_params 作为请求末尾的

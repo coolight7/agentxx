@@ -46,18 +46,10 @@ enum class PermissionMode : int {
     Deny   = 3,
 };
 
-/// 模型连接配置
+/// 模型连接配置 (端点、密钥、协议与连接超时)
 /// - 用于主模型和 subagent 模型的统一描述
-/// - 同时作为 OpenAIProvider / AnthropicProvider 的配置
-class ModelConfig {
-public:
-
-    static const ModelConfig defaultModelConfig;
-    // 成员按对齐/尺寸从大到小排列, 减少结构体内填充字节
-
-    /// 扩展 LLM Api 请求参数，合并到请求 body
-    utilxx_base::Json extraConfig;
-
+/// - 同时作为 OpenAIProvider / AnthropicProvider 的连接配置
+struct ModelConnectionConfig {
     /// 模型标识名称（来自配置文件 key）
     std::string name;
 
@@ -91,11 +83,6 @@ public:
     ///   超过上限的并发请求排队等待空闲连接 (见 HttpClient::RequestConfig)
     size_t maxConcurrentConnections = 5;
 
-    /// 模型支持的最大上下文 token 数
-    /// - 0 表示未指定, 此时上下文压缩中间件使用其默认值
-    ///   [agentxx::middleware::SummarizationMiddlewareHandle::defaultModelSupportMaxToken]
-    size_t modelContextMaxToken = 0;
-
     /// 建立Http连接的超时时间 (秒)
     /// - 该时限是 DNS 解析 + TCP 连接 + TLS 握手的**总预算** (各阶段共用)
     /// - 默认 30: 需要覆盖系统自己的 SYN 超时 (Windows 为 21 秒), 否则丢一个 SYN
@@ -106,6 +93,20 @@ public:
     /// 接收Api响应数据分段时，分段间隔的超时时间
     int readChunkTimeoutSeconds = 60;
 
+    /// 当 api 为 HTTPS 连接时，是否验证 SSL 证书
+    std::optional<bool> sslVerify = std::nullopt;
+
+    bool isValid() const;
+
+    bool isOpenaiApi() const;
+    bool isOpenaiResponseApi() const;
+};
+
+/// 模型请求选项 (请求体参数与流式响应行为)
+struct ModelRequestOptions {
+    /// 扩展 LLM Api 请求参数，合并到请求 body
+    utilxx_base::Json extraConfig;
+
     /// 流式响应的"无有效输出"上限 (秒, yaml `output_idle_timeout`; 0 = 关闭)
     ///
     /// 块间超时按"这次读有没有收到字节"重置, 上游/网关用保活心跳 (SSE 注释 `: ping`、
@@ -113,9 +114,6 @@ public:
     /// 产出的请求会一直挂在 llm 节点上, 既不超时也不重试。本上限只把"解析出正文/思考/
     /// 工具参数分片"算作进展, 超过它就中断本次请求并交由重试流程处理。
     int outputIdleTimeoutSeconds = 600;
-
-    /// 当 api 为 HTTPS 连接时，是否验证 SSL 证书
-    std::optional<bool> sslVerify = std::nullopt;
 
     /// 是否在发送 LLM 请求时携带 thinking 内容
     bool sendThinking = false;
@@ -131,6 +129,24 @@ public:
     /// - 也可通过 extra_api_config 显式指定 `include` 数组覆盖 (优先于本开关)
     bool requestReasoningSummary = true;
 
+    /// 是否在请求体里加 prompt 缓存断点 (yaml `cache_control`, 默认关闭)
+    /// - 仅 Anthropic 协议生效 (`type: anthropic`): 在**稳定前缀**末尾加
+    ///   `cache_control: {type: "ephemeral"}` 断点 (系统提示 / 工具定义 /
+    ///   最后一条正文消息), 让上游把这些内容缓存下来, 后续请求命中缓存
+    ///   (账单里体现为 cache read, 成本与延迟都更低)
+    /// - 默认关闭的原因: 部分 Anthropic 兼容网关不认识 `cache_control` 字段,
+    ///   打开后可能被拒; 确认服务端支持时再按模型打开
+    /// - OpenAI 侧不需要该开关: 前缀缓存由上游自动根据稳定前缀生效
+    bool cacheControl = false;
+};
+
+/// 模型能力位 (上下文上限与多模态输入)
+struct ModelCapabilities {
+    /// 模型支持的最大上下文 token 数
+    /// - 0 表示未指定, 此时上下文压缩中间件使用其默认值
+    ///   [agentxx::middleware::SummarizationMiddlewareHandle::defaultModelSupportMaxToken]
+    size_t modelContextMaxToken = 0;
+
     /// 是否支持图像输入 (多模态)
     ///
     /// - 客户端据它决定是否展示附件入口 (三者任一为真才显示按钮);
@@ -143,25 +159,23 @@ public:
     /// 是否支持视频输入 (多模态; 服务端过滤同 [imageInput])
     bool videoInput = false;
 
-    /// 是否在请求体里加 prompt 缓存断点 (yaml `cache_control`, 默认关闭)
-    /// - 仅 Anthropic 协议生效 (`type: anthropic`): 在**稳定前缀**末尾加
-    ///   `cache_control: {type: "ephemeral"}` 断点 (系统提示 / 工具定义 /
-    ///   最后一条正文消息), 让上游把这些内容缓存下来, 后续请求命中缓存
-    ///   (账单里体现为 cache read, 成本与延迟都更低)
-    /// - 默认关闭的原因: 部分 Anthropic 兼容网关不认识 `cache_control` 字段,
-    ///   打开后可能被拒; 确认服务端支持时再按模型打开
-    /// - OpenAI 侧不需要该开关: 前缀缓存由上游自动根据稳定前缀生效
-    bool cacheControl = false;
-
     /// 是否支持任何一种多模态输入
     bool hasMultimodalInput() const noexcept {
         return imageInput || audioInput || videoInput;
     }
+};
 
-    bool isValid() const;
+/// 模型配置: 连接配置 + 请求选项 + 能力位
+/// - 三组用基类组合, 字段名保持原样 (调用方与配置文件都不用改):
+///   `mc.baseUrl` 来自 [ModelConnectionConfig], `mc.sendThinking` 来自
+///   [ModelRequestOptions], `mc.imageInput` 来自 [ModelCapabilities]
+/// - 只关心连接的一方可直接接收 [ModelConnectionConfig]
+class ModelConfig : public ModelConnectionConfig,
+                    public ModelRequestOptions,
+                    public ModelCapabilities {
+public:
 
-    bool isOpenaiApi() const;
-    bool isOpenaiResponseApi() const;
+    static const ModelConfig defaultModelConfig;
 };
 
 /// MCP 服务器配置 (yaml `mcp` 列表项; key 为命名空间)
@@ -291,7 +305,48 @@ struct PluginConfig {
     std::string configPath;
 };
 
-class AgentConfig {
+/// 子代理一次性运行的瞬时覆写 (不来自配置、不写盘)
+///
+/// 由 AgentHost 派生任务或同上下文运行时填入; 与可序列化设置分开存放,
+/// 配置加载、校验与写回只读 [AgentSettings]
+struct SubagentOverrides {
+    /// 保留调用方给的首条 system 消息 (不按本 agent 的提示词重建)
+    /// - 用于"复用父会话可缓存前缀"的场合 (上下文压缩): 子代理按自己的配置重建
+    ///   system 时缺少运行时段落 (记忆文件/技能清单), 请求前缀在 system 内部就不一致,
+    ///   后面整段对话都命中不了缓存
+    bool keepProvidedSystemMessage = false;
+
+    /// 继承父会话上一次请求的工具定义 (只用于保持请求前缀一致)
+    /// - 子代理自身可能没有工具 (压缩子代理 tools=[]), 但请求里必须带上与父会话
+    ///   完全相同的工具定义, provider 的前缀缓存才会命中
+    /// - 保持为空表示"用本 agent 自己的工具定义"; 捕获不到 (如进程刚启动、没有历史
+    ///   请求) 时也保持为空, 此时不承诺命中
+    std::shared_ptr<const std::vector<neograph::ChatTool>> requestToolsOverride = nullptr;
+
+    /// 本次运行不执行任何工具
+    /// - 工具定义仍在请求里 (前缀一致), 但不会调用任何工具
+    /// - 模型若仍返回 tool_calls, 先写回一条"本次不可调用工具"的工具结果并继续一轮,
+    ///   让它改用正文回答; 不设次数上限, 每次都如实回"不可调用", 由模型自己停止调用
+    /// - 注意: 不再额外发送 `tool_choice` (各网关兼容性差, 且会改变请求体导致
+    ///   前缀缓存不命中); 需要时用模型配置的 `extra_api_config` 显式指定
+    bool toolExecutionDisabled = false;
+
+    /// 子代理继承的父会话 worktree 路径 (提示词展示与权限规则注册依据)
+    /// - 实际路径解析基准经 workDir 预置为同一值, 使子代理全部工具链自动落入 worktree
+    std::string inheritedWorktreePath;
+
+    /// 挂载时剔除的插件名 (运行时注入, 不是 yaml 配置项)
+    /// - 在 `All` 与 `Listed` 两种策略下都生效 (剔除后名单为空时退化成 `None`)
+    /// - 目前只有后台任务提交快照用它: 插件提交任务时要保证自己不会再被挂到任务
+    ///   的 agent 上 (例如 chatbot 的后台任务不该拿到 `chatbot_*` 工具)
+    std::vector<std::string> pluginMountExclude{};
+};
+
+/// 可序列化的 agent 设置 (yaml / FFI 配置 JSON 的字段集合)
+///
+/// 配置加载 (config_loader / FFI buildConfigs)、校验 (validateAgentConfig) 与
+/// 写回都只面对这部分; 每次运行才有的临时覆写在 [SubagentOverrides] (见 [AgentConfig])
+class AgentSettings {
 public:
 
     // 成员按对齐/尺寸从大到小排列, 减少结构体内填充字节
@@ -326,16 +381,9 @@ public:
     /// - 关闭时清单里没有 `stat` 段, 热路径只多一次只读布尔判断
     bool devMode = false;
 
-    /// 子代理继承的父会话 worktree 路径 (非配置项, 由 AgentHost 派生时填充)
-    /// - 仅作提示词展示与权限规则注册依据; 实际路径解析基准经 workDir 字段
-    ///   预置为同一值, 使子代理全部工具链自动落入 worktree
-    std::string inheritedWorktreePath;
-
     /// 当前选中的模型显示名称
     /// - 应为 [availableModels] 的 key; 为空时使用 [model]
     std::string currentModelName;
-
-    std::string currentSystemName;
 
     /// 统一数据根目录 (全局设置/会话/codegraph 索引等数据的存放根)
     /// - 为空表示不持久化: 全局设置/会话/codegraph 等数据仅存内存,
@@ -424,12 +472,6 @@ public:
     /// - 与加载表里的 args 合并后交给插件的 `mount` 回调 (挂载级配置)
     utilxx_base::Json pluginMountArgs{};
 
-    /// 挂载时剔除的插件名 (运行时注入, 不是 yaml 配置项)
-    /// - 在 `All` 与 `Listed` 两种策略下都生效 (剔除后名单为空时退化成 `None`)
-    /// - 目前只有后台任务提交快照用它: 插件提交任务时要保证自己不会再被挂到任务
-    ///   的 agent 上 (例如 chatbot 的后台任务不该拿到 `chatbot_*` 工具)
-    std::vector<std::string> pluginMountExclude{};
-
     /// 同上下文子代理的共享存储: 不再经配置桥接 —— 子代理直接继承父级的
     /// `AgentContext::store` (见 `AgentHost::spawnOneTask`), 读写同一份 id 空间
     /// (旧字段 `sharedShareStoreContext` 已删除)
@@ -482,32 +524,6 @@ public:
     /// - CodeAgent 启动时按模式注册文件系统读写默认规则:
     ///   Ask=工作目录内允许+其他询问 / AllAsk=全部询问 / Pass=全部放行 / Deny=全部拒绝
     PermissionMode permissionMode = PermissionMode::Ask;
-
-    // -------------------------------------------------------------------
-    // 子代理专用的瞬时字段 (不参与配置序列化, 由 AgentHost::spawnOneTask 按
-    // 任务的"同上下文"要求填写; 进程内一次性运行, 不写入磁盘也不对外暴露)
-    // -------------------------------------------------------------------
-
-    /// 保留调用方给的首条 system 消息 (不按本 agent 的提示词重建)
-    /// - 用于"复用父会话可缓存前缀"的场合 (上下文压缩): 子代理按自己的配置重建
-    ///   system 时缺少运行时段落 (记忆文件/技能清单), 请求前缀在 system 内部就不一致,
-    ///   后面整段对话都命中不了缓存
-    bool keepProvidedSystemMessage = false;
-
-    /// 继承父会话上一次请求的工具定义 (只用于保持请求前缀一致)
-    /// - 子代理自身可能没有工具 (压缩子代理 tools=[]), 但请求里必须带上与父会话
-    ///   完全相同的工具定义, provider 的前缀缓存才会命中
-    /// - 保持为空表示"用本 agent 自己的工具定义"; 捕获不到 (如进程刚启动、没有历史
-    ///   请求) 时也保持为空, 此时不承诺命中
-    std::shared_ptr<const std::vector<neograph::ChatTool>> requestToolsOverride = nullptr;
-
-    /// 本次运行不执行任何工具
-    /// - 工具定义仍在请求里 (前缀一致), 但不会调用任何工具
-    /// - 模型若仍返回 tool_calls, 先写回一条"本次不可调用工具"的工具结果并继续一轮,
-    ///   让它改用正文回答; 不设次数上限, 每次都如实回"不可调用", 由模型自己停止调用
-    /// - 注意: 不再额外发送 `tool_choice` (各网关兼容性差, 且会改变请求体导致
-    ///   前缀缓存不命中); 需要时用模型配置的 `extra_api_config` 显式指定
-    bool toolExecutionDisabled = false;
 
     /// 上下文压缩 (summarization) 中间件开关 (默认 true)
     /// - 子代理默认继承父配置; summarization 发起的压缩子代理显式关闭,
@@ -619,6 +635,14 @@ public:
     ///   (调用方对空串的默认语义与原 getCurrentWorkPath 一致, 如 permission
     ///   Ask 模式获取失败时不注册默认放行规则)
     std::string resolvedWorkDir() const noexcept;
+};
+
+/// agent 配置: 可序列化设置 (继承 [AgentSettings]) + 子代理临时覆写 ([overrides])
+/// - 设置字段沿用原成员名 (通过继承直接访问: `config->model` / `config->workDir`)
+/// - `overrides` 只放每次运行才有的覆写, 不来自配置也没写回磁盘
+class AgentConfig : public AgentSettings {
+public:
+    SubagentOverrides overrides;
 };
 
 } // namespace agent

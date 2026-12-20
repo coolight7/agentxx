@@ -322,7 +322,7 @@ asio::awaitable<std::shared_ptr<PluginMount>>
     const auto& listed
         = ctx->agentConfig ? ctx->agentConfig->pluginMountList : std::vector<std::string>{};
     const auto& excluded
-        = ctx->agentConfig ? ctx->agentConfig->pluginMountExclude : std::vector<std::string>{};
+        = ctx->agentConfig ? ctx->agentConfig->overrides.pluginMountExclude : std::vector<std::string>{};
     for (const auto& [name, inst] : this->plugins_) {
         (void)name;
         if (!inst) {

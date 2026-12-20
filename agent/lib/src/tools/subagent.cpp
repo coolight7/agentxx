@@ -68,7 +68,7 @@ events::ReqSubagentBatch parseSubagentBatchFromInterrupt(
         // 统一批量语义: {tasks: [...]} 数组, 每项一个子代理任务 (并行运行)
         for (const auto& t : arg["tasks"]) {
             batchReq.tasks.push_back(events::SubagentBatchItem{
-                .subagentName = t.value("subagent", std::string{}),
+                .name = t.value("subagent", std::string{}),
                 .systemPrompt = t.value("system_prompt", std::string{}),
                 .message      = t.value("message", std::string{}),
                 // 结构化消息原样转发 (同上下文模式): 中断参数携带完整消息前缀
@@ -102,7 +102,7 @@ events::ReqSubagentBatch parseSubagentBatchFromInterrupt(
     } else {
         // 单发参数格式兼容: 直接含 subagent 字段时包装为 1 个 task
         batchReq.tasks.push_back(events::SubagentBatchItem{
-            .subagentName = arg.value("subagent", std::string{}),
+            .name = arg.value("subagent", std::string{}),
             .systemPrompt = arg.value("system_prompt", std::string{}),
             .message      = arg.value("message", std::string{}),
             .messages     = (arg.contains("messages") && arg["messages"].is_array())
