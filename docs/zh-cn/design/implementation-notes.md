@@ -155,7 +155,7 @@ LLM 请求失败**一律重试**，一轮请求的停止条件只有两个：取
 
 ## 10. 测试辅助约定
 
-- 少数模块读源码自检（`config_keys` 扫 `client/src/config_loader.cpp`、`boundaries` 查
+- 少数模块读源码自检（`config_keys` 扫 `client/src/config_loader*.cpp`、`boundaries` 查
   分层规则）：源码根目录经构建期宏 `AGENTXX_TEST_SOURCE_ROOT` 传入（解析见
   `test_framework.h` 的 `sourceRootDir` / `sourceFilePath`），**不能**用 `__FILE__` 推导 ——
   ccache 规范化（`CCACHE_BASEDIR`）会把编译器收到的路径改成相对路径，`boundaries` 会静默

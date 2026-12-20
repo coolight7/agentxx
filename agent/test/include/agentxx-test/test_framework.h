@@ -81,7 +81,7 @@ inline std::optional<std::filesystem::path> executableDir() {
 }
 
 /// agent 源码根目录 (含 `lib`/`client`/`plugins`/`test`), 供需要读源码的模块自检
-/// (config_keys 扫 `client/src/config_loader.cpp` 的键名, boundaries 查分层规则)
+/// (config_keys 扫 `client/src/config_loader*.cpp` 的键名, boundaries 查分层规则)
 ///
 /// 解析按顺序取第一个通过目录特征校验的候选:
 /// 1. `AGENTXX_TEST_SOURCE_ROOT` —— 构建期写入的绝对路径 (最可靠);

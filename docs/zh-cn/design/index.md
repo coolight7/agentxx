@@ -2479,6 +2479,7 @@ agent/
 │       ├── main.cpp
 │       ├── config_loader.cpp      # 分层配置加载 / yaml 段合并 / yaml 根节点转 YamlAppConfig
 │       ├── config_loader_yaml.h, config_loader_yaml.cpp # .env 与 yaml 底层辅助 (文件读取, 内置 ${VAR}, YAML 转 JSON, 只读节点访问)
+│       ├── config_loader_sections.h, config_loader_sections.cpp # yaml 各配置段解析 (model / mcp / skill+memory / 顶层选项 / server / event / session / async_work / dev_mode / permission / plugin)
 │       ├── mode_runners.cpp
 │       ├── update_check.cpp     # 更新检查实现
 │       ├── io/

@@ -31,7 +31,7 @@ and errors are printed; `[FAIL]` is independent of the log level.
 Test conventions that are easy to get wrong:
 
 - A few modules read source files to check themselves (`config_keys` scans
-  `client/src/config_loader.cpp`, `boundaries` checks layering rules). The source root is provided
+  `client/src/config_loader*.cpp`, `boundaries` checks layering rules). The source root is provided
   through the build-time macro `AGENTXX_TEST_SOURCE_ROOT` (resolved by `sourceRootDir` /
   `sourceFilePath` in `test_framework.h`). Do **not** derive it from `__FILE__`: ccache
   normalization rewrites the compiler's path into a relative one, which makes `boundaries` skip

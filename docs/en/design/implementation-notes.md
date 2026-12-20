@@ -185,7 +185,7 @@ When the cooldown branch triggers, only skip; do not reset `summarizationLastMsg
 ## 10. Test Helpers
 
 - A few modules read source files to check themselves (`config_keys` scans keys in
-  `client/src/config_loader.cpp`, `boundaries` checks layering rules). The source root is provided
+  `client/src/config_loader*.cpp`, `boundaries` checks layering rules). The source root is provided
   through the build-time macro `AGENTXX_TEST_SOURCE_ROOT` (resolved by `sourceRootDir` /
   `sourceFilePath` in `test_framework.h`). Do **not** derive it from `__FILE__`: ccache
   normalization (`CCACHE_BASEDIR`) rewrites the path the compiler sees into a relative one, which

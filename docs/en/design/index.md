@@ -1706,6 +1706,7 @@ agent/
 │       ├── main.cpp
 │       ├── config_loader.cpp      # Layered config loading / yaml section merge / yaml root to YamlAppConfig
 │       ├── config_loader_yaml.h, config_loader_yaml.cpp # .env and yaml low-level helpers (file read, built-in ${VAR}, YAML to JSON, read-only node access)
+│       ├── config_loader_sections.h, config_loader_sections.cpp # per-section yaml parsing (model / mcp / skill+memory / top-level options / server / event / session / async_work / dev_mode / permission / plugin)
 │       ├── mode_runners.cpp
 │       ├── io/
 │       │   ├── stdio/agent_stdio.cpp, stdin_reader.cpp

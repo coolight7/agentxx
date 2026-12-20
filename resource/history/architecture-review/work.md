@@ -30,8 +30,7 @@
   - [x] S10 配置与数据模型拆分
   - [x] S11 中间件状态与节点
   - [x] S12 客户端（已做：按职责拆源文件、插件界面适配状态独立、overlays 按弹窗类别拆文件、
-        配置底层 yaml/.env 辅助分文件；未做：ui_components 拆分、parseYamlConfigNode 按段拆、
-        客户端 include 清理）
+        config_loader 底层辅助与各 yaml 段解析分文件；未做：ui_components 拆分、客户端 include 清理）
   - [x] S13 lib 子模块依赖方向检查
 
 ## 阅读与整理记录
@@ -96,8 +95,8 @@
 
 - 按 plan.md 分批实施重构（S1–S13）：S1–S13 都已实施或部分实施（见下方实施记录与进度表）；
   S12 剩下的几项见 “S12 客户端” 一节的“未做”：`ui_components.cpp` 按功能拆分、
-  `parseYamlConfigNode` 按 yaml 段拆成函数、客户端只 include 库的公开类型头，以及把插件 UI 适配的
-  成员函数搬进独立类（当前只把状态独立成 `TuiPluginUiState`）。
+  客户端只 include 库的公开类型头，以及把插件 UI 适配的成员函数搬进独立类
+  （当前只把状态独立成 `TuiPluginUiState`）。
 - 全量 `agentxx_test --log-level warn` 结果记在 S12 一节的验证里。
 - 报告未逐行通读巨型实现文件（TUI 渲染、各插件实现、`openai_provider.cpp` 等），后续改到这些区域时
   在对应步骤里阅读，必要时补进 analysis.md。
@@ -832,3 +831,42 @@ kit 头审查结论（未拆，仅记录）：
 - `agentxx_test --log-level warn config_loader config_validation config_keys boundaries`：
   config_loader 456、config_validation 54、config_keys 211、boundaries 24，合计 passed=745 failed=0。
 - 文档：`docs/{zh-cn,en}/design/index.md` 的客户端源文件树补 `config_loader_yaml.h/.cpp` 一行。
+
+#### S12-5 parseYamlConfigNode 按 yaml 段拆成函数
+
+`config_loader.cpp` 里约 870 行的 `parseYamlConfigNode` 把各段解析块提到新文件
+`config_loader_sections.cpp`（声明在内部头 `config_loader_sections.h`，命名空间
+`agentxx::client::cfg_sections`）；函数体仍是原代码（只换了个外层函数，缩进未改）：
+
+| 函数 | 对应 yaml 段 |
+|---|---|
+| `parseModelSection` | `model.list` 条目与 `model.use` 用途模型名 |
+| `parseMcpSection` | `mcp.list` 服务器条目 |
+| `parsePathListSections` | `skill.list` / `memory.list` 路径列表 |
+| `parseBasicOptions` | 顶层 `data_dir` / `work_dir` / `language` / `subagent` / `worktree` |
+| `parseServerSection` | `server` 监听地址与 `/agent` 凭据 |
+| `parseEventSection` | `event` 事件中心默认值 |
+| `parseSessionSection` | `session` 展示历史常驻条数 |
+| `parseAsyncWorkSection` | `async_work` 后台任务设置 |
+| `parseDevModeOption` | 顶层 `dev_mode` |
+| `parsePermissionSection` | `permission` 模式与白名单/黑名单 |
+| `parsePluginSections` | `plugin.list` 条目、`thread_pool_workers` 与 `plugin.mount` |
+
+- 签名统一为 `(YamlAppConfig& cfg, const YAML::Node& root, const EnvVarMap& dotEnvVars,
+  const EnvVarMap& overrideEnvVars)`（`EnvVarMap` = `std::map<std::string, std::string>`）；
+  `config_loader.cpp` 的 `parseYamlConfigNode` 现在只按固定顺序调用这 11 个函数；
+- 新文件 `using namespace agentxx::client::cfg_detail;` 取 yaml 底层辅助（`mapChild` /
+  `isNodePresent` / `parseFullNumber` / `yamlToJson*` 与 `kSection*` 常量）；
+- 测试：`test_config_keys.cpp` 的源码扫描原来只读 `config_loader.cpp`，现在扫
+  `config_loader.cpp` / `config_loader_sections.cpp` / `config_loader_yaml.h` 三个文件（否则只能扫到
+  7 个键，下限断言 `>= 30` 失败）；`test_config_keys.h`、`test/CMakeLists.txt`、
+  `test_framework.h` 与 `docs/{zh-cn,en}/{develop,design/implementation-notes}.md` 里“扫
+  config_loader.cpp”的注释同步改为 `config_loader*.cpp`；
+- 文档：`docs/{zh-cn,en}/design/index.md` 的客户端源文件树补
+  `config_loader_sections.h/.cpp` 一行。
+
+验证：
+
+- `cmake --build <nested_client>` 与 `cmake --build <nested_test>` 通过（无警告、无链接错误）；
+- `agentxx_test --log-level warn config_loader config_validation config_keys boundaries`：
+  config_loader 456、config_validation 54、config_keys 211、boundaries 24，合计 passed=745 failed=0。

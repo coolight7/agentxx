@@ -26,7 +26,7 @@ path/to/agentxx_test test_modules` 重新生成）。client 侧模块需要 `AGE
 
 几个容易出问题的测试约定：
 
-- 少数模块读源码自检（`config_keys` 扫 `client/src/config_loader.cpp`、`boundaries` 查分层规则）：
+- 少数模块读源码自检（`config_keys` 扫 `client/src/config_loader*.cpp`、`boundaries` 查分层规则）：
   源码根目录经构建期宏 `AGENTXX_TEST_SOURCE_ROOT` 传入（解析见 `test_framework.h` 的
   `sourceRootDir` / `sourceFilePath`），**不能**用 `__FILE__` 推导 —— ccache 规范化会把编译器
   收到的路径改成相对路径，导致 `boundaries` 静默跳过、`config_keys` 扫到 0 个键。

@@ -1,13 +1,14 @@
 /// 配置键目录与新鲜度校验
 ///
-/// 背景: yaml 配置的键只有 `client/src/config_loader.cpp` 一处权威实现, 用户/运维
+/// 背景: yaml 配置的键只有 `client/src/config_loader*.cpp` 一处权威实现, 用户/运维
 /// 没有可读的键清单, 键名改动也没有检查。C++ 没有反射, 因此这里用"表 + 真实加载校验
 /// + 源码扫描"三件套保证目录不会出现差异:
 ///
 /// 1. **表** (`configKeyEntries()`): 每个键登记 键路径 / 类型 / 默认值 / 样例 yaml /
 ///    观测函数; 校验时先按默认 (空配置或给定 base 层) 加载一次比对默认值, 再把样例
 ///    作为覆盖层加载一次比对样例值 —— 键被改名、默认值被改、解析失效都会失败;
-/// 2. **源码扫描**: 从 `config_loader.cpp` 里扫出 `["键名"]` / `mapChild(..., "键")` /
+/// 2. **源码扫描**: 从 `config_loader.cpp` / `config_loader_sections.cpp` /
+///    `config_loader_yaml.h` 里扫出 `["键名"]` / `mapChild(..., "键")` /
 ///    `useValue("键")` / 段常量 (`list` / `overwrite` / `mode` / `remove` / `use`) 的键名
 ///    集合, 要求每个名字都能在目录里找到 (新增键必须登记), 并检查扫描量下限 (规则失效
 ///    时不能"零命中全通过");
@@ -1281,7 +1282,7 @@ void verifyEntry(const ConfigKeyEntry& entry, const fs::path& root, size_t index
 // 源码扫描: 加载器里被解析的键名必须都在目录里登记
 // ---------------------------------------------------------------------------
 
-/// 从 config_loader.cpp 扫出被解析的 yaml 键名
+/// 从 config_loader*.cpp / config_loader_yaml.h 扫出被解析的 yaml 键名
 /// - `["键名"]` (节点下标) / `mapChild(..., "键名")` / `useValue("键名")`
 /// - 段常量 `kSection* = "键名"` 的定义值 (list / overwrite / mode / remove / use)
 /// - 跳过整行注释, 避免把注释里的示例当键
@@ -1447,14 +1448,23 @@ TestResult testConfigKeys() {
     // 源码扫描: 加载器解析的键名必须都在目录里
     // 路径经 [agentxx::test::sourceFilePath] 解析 (构建期宏优先): 不能直接由
     // `__FILE__` 推导, 构建脚本打开的 ccache 规范化 (CCACHE_BASEDIR) 会让它变相对路径
-    const auto            loaderPath = sourceFilePath("client/src/config_loader.cpp");
+    // 解析键的源码分布在三个文件: 主流程与段合并 / 各 yaml 段解析 / yaml 底层辅助 (段常量)
+    const char* const loaderFiles[] = {
+        "client/src/config_loader.cpp",
+        "client/src/config_loader_sections.cpp",
+        "client/src/config_loader_yaml.h",
+    };
     std::set<std::string> scanned;
-    if (loaderPath.empty() || !fs::exists(loaderPath)) {
-        TEST_FAIL << "config_keys: 读不到源码文件 client/src/config_loader.cpp (源码根目录="
-                  << utilxx_base::pathToUtf8Generic(sourceRootDir())
-                  << "); 检查构建是否传入 AGENTXX_TEST_SOURCE_ROOT" << std::endl;
-    } else {
-        scanned = scanLoaderKeys(utilxx_base::pathToUtf8Generic(loaderPath));
+    for (const auto* loaderFile : loaderFiles) {
+        const auto loaderPath = sourceFilePath(loaderFile);
+        if (loaderPath.empty() || !fs::exists(loaderPath)) {
+            TEST_FAIL << "config_keys: 读不到源码文件 " << loaderFile << " (源码根目录="
+                      << utilxx_base::pathToUtf8Generic(sourceRootDir())
+                      << "); 检查构建是否传入 AGENTXX_TEST_SOURCE_ROOT" << std::endl;
+            continue;
+        }
+        auto keys = scanLoaderKeys(utilxx_base::pathToUtf8Generic(loaderPath));
+        scanned.insert(keys.begin(), keys.end());
     }
     const auto catalog = catalogKeyNames(entries);
     XX_TEST_EXPECT_GE(scanned.size(), size_t{30}); // 规则失效 (扫不到内容) 也要失败
@@ -1468,7 +1478,7 @@ TestResult testConfigKeys() {
         XX_TEST_PASSED++;
     } else {
         XX_TEST_FAILED++;
-        TEST_FAIL << "config_loader.cpp parses key(s) not registered in config_keys: ";
+        TEST_FAIL << "config_loader*.cpp parses key(s) not registered in config_keys: ";
         for (size_t i = 0; i < missing.size(); ++i) {
             TEST_FAIL << (i == 0 ? "" : ", ") << "`" << missing[i] << "`";
         }

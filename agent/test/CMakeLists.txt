@@ -219,7 +219,7 @@ target_compile_definitions(agentxx_test PRIVATE
 )
 
 # agent 源码根目录 (含 lib/client/plugins/test): 少数测试要读源码本身做自检
-# (config_keys 扫 config_loader.cpp 的键名, boundaries 查分层规则)。
+# (config_keys 扫 config_loader*.cpp 与 config_loader_yaml.h 的键名, boundaries 查分层规则)。
 # 不能用 `__FILE__` 推导: 构建脚本打开的 ccache 规范化 (CCACHE_BASEDIR) 会把编译器
 # 收到的源文件路径改写成相对路径, `__FILE__` 跟着变成相对路径, 从任意工作目录都
 # 推不出源码树。故构建期把绝对路径写成宏传进去 (见 test_framework.h 的 sourceRootDir)
