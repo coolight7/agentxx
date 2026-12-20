@@ -2481,7 +2481,12 @@ agent/
 │       ├── io/
 │       │   ├── stdio/agent_stdio.cpp, stdin_reader.cpp
 │       │   └── tui/
-│       │       ├── agent_tui.cpp
+│       │       ├── agent_tui.cpp        # 线程与组件树生命周期 (构造/析构, start/stop, 帧统计)
+│       │       ├── agent_tui_endpoint.cpp # 客户端端点与请求应答 (协议收发, 请求登记与应答配对, 分页/输入/连接重试)
+│       │       ├── agent_tui_ui_actions.cpp # 界面状态与动作分发 (弹窗/菜单/侧边栏 tab/语言/toast/重绘)
+│       │       ├── agent_tui_plugin_ui.cpp # 插件 UI 适配 (内容渲染缓存, 表单状态与提交, 面板与可见性)
+│       │       ├── agent_tui_update.cpp  # 更新检查的界面部分 (结果展示与弹窗)
+│       │       ├── agent_tui_internal.h  # 上面几个文件共用的小工具 (本地行 id / 消息折叠 / 动画常量)
 │       │       ├── markdown_block.cpp, plugin_ui_items.cpp
 │       │       ├── tui_theme.cpp, tui_settings.cpp, tui_i18n.cpp
 │       │       ├── scrollable.cpp

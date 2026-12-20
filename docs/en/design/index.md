@@ -1707,7 +1707,12 @@ agent/
 │       ├── io/
 │       │   ├── stdio/agent_stdio.cpp, stdin_reader.cpp
 │       │   └── tui/
-│       │       ├── agent_tui.cpp
+│       │       ├── agent_tui.cpp        # Threads and component tree lifecycle (ctor/dtor, start/stop, frame stats)
+│       │       ├── agent_tui_endpoint.cpp # Client endpoint and request/reply (protocol, reply pairing, paging/input/retry)
+│       │       ├── agent_tui_ui_actions.cpp # UI state and action dispatch (modals/menus/sidebar tabs/language/toast/redraw)
+│       │       ├── agent_tui_plugin_ui.cpp # Plugin UI adaptation (content render cache, form state and submit, panels)
+│       │       ├── agent_tui_update.cpp  # Update check UI (result display and notice)
+│       │       ├── agent_tui_internal.h  # Small helpers shared by the files above (local row id / folding / animation tick)
 │       │       ├── tui_theme.cpp
 │       │       ├── scrollable.cpp
 │       │       ├── lazy_scrollable.cpp  # LazyScrollable virtual rendering implementation
