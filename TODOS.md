@@ -43,6 +43,7 @@
 - 部分插件更名
 - js kit 迁移到 js runtime
 - 插件测试迁移到各自的文件夹内
+- client 端反向注入tool到agent端，调用时转发
 
 - SVG/HTML绘制支持
 - 透视UI，虚拟现实/玻璃显示(车挡风玻璃、眼镜)
