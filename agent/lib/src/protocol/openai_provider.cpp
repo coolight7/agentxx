@@ -1134,6 +1134,11 @@ asio::awaitable<neograph::ChatCompletion>
     // 非流式 tool_calls 缺失 id 时同样补齐 call_N (与流式路径一致)
     fillMissingToolCallIds(completion);
 
+    // 上游没给 finish_reason: 按有没有工具调用补上结束原因 (ChatCompletion 默认值是 "unknown")
+    if (completion.stop_reason.empty() || completion.stop_reason == "unknown") {
+        completion.stop_reason = completion.message.tool_calls.empty() ? "end_turn" : "tool_use";
+    }
+
     // 空响应视为生成失败, 抛异常交由 modelcall 重试流程处理 (与流式路径行为一致)
     if (isEmptyResponse(completion)) {
         throw std::runtime_error(fmt::format(
@@ -1216,8 +1221,9 @@ asio::awaitable<neograph::ChatCompletion>
     );
 
     // Responses API 错误可能以 200 + status="failed"/顶层 error 对象的形式返回
+    std::string respStatus;
     if (respJson.is_object()) {
-        auto respStatus = jsonStrField(respJson, "status");
+        respStatus = jsonStrField(respJson, "status");
         if (respStatus == "failed"
             || (respJson.contains("error") && !respJson["error"].is_null())) {
             throw std::runtime_error(
@@ -1310,7 +1316,12 @@ asio::awaitable<neograph::ChatCompletion>
         extractThinkTags(completion.message.content, completion.message.reasoning_content);
     }
 
-    completion.stop_reason = hasToolCall ? "tool_use" : "end_turn";
+    if (respStatus == "incomplete") {
+        // 输出达到 max_output_tokens 被截断: 与 finish_reason=length 一样按 max_tokens 上报
+        completion.stop_reason = "max_tokens";
+    } else {
+        completion.stop_reason = hasToolCall ? "tool_use" : "end_turn";
+    }
 
     // 空响应视为生成失败, 抛异常交由 modelcall 重试流程处理 (与流式路径行为一致)
     if (isEmptyResponse(completion)) {
@@ -1538,6 +1549,10 @@ asio::awaitable<neograph::ChatCompletion> OpenAIProvider::doStream(
         }
         completion.message.tool_calls.push_back(std::move(tc));
     }
+    // 上游发了 [DONE] 却没带 finish_reason: 按有没有工具调用补上结束原因
+    if (completion.stop_reason.empty() || completion.stop_reason == "unknown") {
+        completion.stop_reason = completion.message.tool_calls.empty() ? "end_turn" : "tool_use";
+    }
 
     // 流正常结束但无任何有效输出: 视为本次生成失败, 抛异常交由 modelcall
     // 重试流程处理 (UI 警告提示 + 自动重试), 避免空 assistant 消息静默结束本轮会话
@@ -1728,7 +1743,10 @@ asio::awaitable<neograph::ChatCompletion> OpenAIProvider::doStreamResponses(
         }
         completion.message.tool_calls.push_back(std::move(tc));
     }
-    completion.stop_reason = tcMap.empty() ? "end_turn" : "tool_use";
+    // response.incomplete 已在解析事件时把 stop_reason 设为 max_tokens: 不覆盖它
+    if (completion.stop_reason.empty() || completion.stop_reason == "unknown") {
+        completion.stop_reason = tcMap.empty() ? "end_turn" : "tool_use";
+    }
 
     // 流正常结束但无任何有效输出: 视为本次生成失败, 抛异常交由 modelcall
     // 重试流程处理 (UI 警告提示 + 自动重试), 避免空 assistant 消息静默结束本轮会话
@@ -2191,6 +2209,10 @@ bool OpenAIProvider::processResponsesSseLine(
     // 结束标记: response.completed; response.incomplete 表示输出被 max_output_tokens
     // 截断, 同样代表流正常结束 (内容已送达完毕), 视为结束避免误报 truncated
     if (type == "response.completed" || type == "response.incomplete") {
+        if (type == "response.incomplete") {
+            // 与 finish_reason=length 一样按 max_tokens 上报
+            completion.stop_reason = "max_tokens";
+        }
         return true;
     }
 

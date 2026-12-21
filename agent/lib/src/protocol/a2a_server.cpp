@@ -98,7 +98,12 @@ json A2aServer::agentCard() const {
     json interfaces = json::array();
     {
         json iface;
-        iface["url"] = fmt::format("http://localhost:{}{}", port(), config_.a2aEndpoint);
+        // Agent Card 的地址取监听地址 (通配地址不能直接给客户端用)
+        std::string host = config_.httpConfig.address;
+        if (host.empty() || host == "0.0.0.0" || host == "::") {
+            host = "localhost";
+        }
+        iface["url"]             = fmt::format("http://{}:{}{}", host, port(), config_.a2aEndpoint);
         iface["protocolBinding"] = "JSONRPC";
         iface["protocolVersion"] = kA2aVersion;
         interfaces.push_back(std::move(iface));
@@ -398,12 +403,16 @@ json A2aServer::handleGetTask(const json& id, const json& params) {
     {
         // 工作线程可能在同时改 state / history / artifacts: 取一致快照
         std::lock_guard<std::mutex> taskLock(task->mutex);
+        json status = {
+            {"state", taskStateToString(task->state)},
+            {"timestamp", task->updatedAt               }
+        };
+        if (!task->statusMessage.is_null()) {
+            status["message"] = task->statusMessage;
+        }
         result["id"]        = task->id;
         result["contextId"] = task->contextId;
-        result["status"]    = json{
-               {"state",     taskStateToString(task->state)},
-               {"timestamp", task->updatedAt               }
-        };
+        result["status"]    = std::move(status);
         result["artifacts"] = task->artifacts;
         result["metadata"]  = task->metadata;
         if (historyLength > 0 && !task->history.empty()) {
@@ -425,6 +434,7 @@ json A2aServer::handleListTasks(const json& id, const json& params) {
     auto contextId    = params.value("contextId", std::string{});
     auto statusFilter = params.value("status", std::string{});
     auto pageSize     = params.value("pageSize", 50);
+    auto pageToken    = params.value("pageToken", std::string{});
     if (pageSize < 1) {
         pageSize = 1;
     }
@@ -432,10 +442,11 @@ json A2aServer::handleListTasks(const json& id, const json& params) {
         pageSize = 100;
     }
 
-    std::vector<json> taskList;
+    std::vector<json> matched;
     {
         std::lock_guard<std::mutex> lock(tasksMutex_);
-        for (const auto& [tid, task] : tasks_) {
+        for (const auto& entry : tasks_) {
+            const auto& task = entry.second;
             std::lock_guard<std::mutex> taskLock(task->mutex);
             if (!contextId.empty() && task->contextId != contextId) {
                 continue;
@@ -447,21 +458,34 @@ json A2aServer::handleListTasks(const json& id, const json& params) {
             t["id"]        = task->id;
             t["contextId"] = task->contextId;
             t["status"]    = json{
-                   {"state",     taskStateToString(task->state)},
+                   {"state", taskStateToString(task->state)},
                    {"timestamp", task->updatedAt               }
             };
-            taskList.push_back(std::move(t));
+            matched.push_back(std::move(t));
         }
     }
 
-    int  totalSize = static_cast<int>(taskList.size());
-    json tasksArr  = json::array();
-    for (auto& t : taskList) {
-        tasksArr.push_back(std::move(t));
+    // tasks_ 按任务 id 升序: 上一页最后一个 id 之后的从下一页开始
+    const int totalSize = static_cast<int>(matched.size());
+    size_t    start     = 0;
+    if (!pageToken.empty()) {
+        while (start < matched.size()
+               && matched[start]["id"].get<std::string>() <= pageToken) {
+            ++start;
+        }
+    }
+    const size_t take = std::min(matched.size() - start, static_cast<size_t>(pageSize));
+    json         tasksArr = json::array();
+    for (size_t i = start; i < start + take; ++i) {
+        tasksArr.push_back(std::move(matched[i]));
+    }
+    std::string nextPageToken;
+    if (start + take < matched.size() && !tasksArr.empty()) {
+        nextPageToken = tasksArr.back()["id"].get<std::string>();
     }
     json result;
     result["tasks"]         = std::move(tasksArr);
-    result["nextPageToken"] = "";
+    result["nextPageToken"] = std::move(nextPageToken);
     result["pageSize"]      = pageSize;
     result["totalSize"]     = totalSize;
 
@@ -746,10 +770,8 @@ void A2aServer::updateTaskState(
     it->second->state     = state;
     it->second->updatedAt = currentTimestamp();
     if (!statusMsg.is_null()) {
-        json status;
-        status["state"]     = taskStateToString(state);
-        status["message"]   = statusMsg;
-        status["timestamp"] = it->second->updatedAt;
+        // 失败原因等可读说明写进任务记录, GetTask 时带出
+        it->second->statusMessage = statusMsg;
     }
 }
 

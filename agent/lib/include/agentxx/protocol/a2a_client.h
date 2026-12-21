@@ -61,9 +61,13 @@ public:
     asio::awaitable<std::expected<json, std::string>>
         getTask(std::string_view taskId, int historyLength = 0);
 
-    /// 列出任务 ([contextId]/[status] 过滤, [pageSize] 分页)
-    asio::awaitable<std::expected<json, std::string>>
-        listTasks(std::string_view contextId = "", std::string_view status = "", int pageSize = 50);
+    /// 列出任务 ([contextId]/[status] 过滤, [pageSize] 分页, [pageToken] 上一页返回的游标)
+    asio::awaitable<std::expected<json, std::string>> listTasks(
+        std::string_view contextId = "",
+        std::string_view status    = "",
+        int              pageSize  = 50,
+        std::string_view pageToken = {}
+    );
 
     /// 取消任务
     asio::awaitable<std::expected<json, std::string>> cancelTask(std::string_view taskId);

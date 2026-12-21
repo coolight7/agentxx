@@ -197,6 +197,8 @@ private:
         json                               metadata  = json::object();
         std::string                        createdAt;
         std::string                        updatedAt;
+        /// 失败等终态的可读原因 (无原因时为 null)
+        json                               statusMessage = nullptr;
         std::shared_ptr<std::atomic<bool>> cancelFlag;
     };
 

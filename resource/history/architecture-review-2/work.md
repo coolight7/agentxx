@@ -258,3 +258,40 @@
   E-10（导出宏类型检查）、V-1 / V-6 / V-7 / V-8 / V-9（`ClientPluginManager` 拆分、界面缓存比较、
   每消息解析登记表 JSON、句柄只增不减）、Q-7、R-12、T-1、U-5（插件内函数级静态状态与多实例
   规则）。
+
+### 第 4 批：协议与 provider、控制面、FFI
+
+- provider 结束原因（G-9）：Responses 非流式 `status=="incomplete"` 映射为 `max_tokens`，
+  其余按有没有工具调用给 `tool_use` / `end_turn`；Responses 流式解析 `response.incomplete`
+  时置 `max_tokens`，收尾不再覆盖已有结束原因；Chat 非流式、Chat 流式收到 `[DONE]`、
+  Responses 流式收尾处，上游没给结束原因时按有没有工具调用补 `end_turn` / `tool_use`
+  （`neograph::ChatCompletion::stop_reason` 默认值是 `"unknown"`，一并当作未给）。
+- MCP 协议细节（G-12 部分、G-14）：`parseSseEvents` 接受冒号后有无空格的 `event:` / `data:`，
+  多行 `data` 用换行连接（`SseEvent` 与 `parseSseEvents` 移到 public 供测试）；
+  `initialize()` 两种传输都发 `notifications/initialized`。
+- A2A 接口补全（G-11 部分）：`ListTasks` 真正按 `pageSize` 截断、以 `pageToken` 为上一页
+  最后一个任务 id 续页、`nextPageToken` 只在还有下一页时给值，`totalSize` 为全部匹配数；
+  `updateTaskState` 把可读原因写进 `TaskRecord::statusMessage`，`GetTask` 的 `status` 在非
+  null 时带 `message`；`agentCard()` 的地址取 `httpConfig.address`（空或通配地址回退
+  `localhost`）；`A2aClient::listTasks` 增加 `pageToken` 参数。
+- 控制面（H-5 部分）：`ControlEventStream::serve` 的鉴权凭据除 `X-Agentxx-Password` 外也读
+  `X-Agentxx-Token` 与 `Token`，与路由层一致。
+- FFI（I-6、I-10）：`opModelList` 与 `emitHostToolResult` 在没有 client io 上下文时回
+  `AGENTXX_FFI_ERR_STATE` 和明确原因，不再回成功空对象；删除无调用者的
+  `FfiClientAgentIO::submitHostToolResponse`，头文件注释改成实际行为（`reqId == 0` 只记
+  调试日志后丢弃）。
+- 回归测试：`test_openai_provider.cpp` 补 Responses 流式 `incomplete` 的 `max_tokens` 断言，
+  新增 `test_stop_reason_incomplete_and_missing`（Responses 非流式截断、Chat 非流式与流式
+  缺 `finish_reason`）；`test_mcp.cpp` 新增 `test_mcp_client_sse_parse_unit`（两种空格写法与
+  多行 data）；`test_a2a.cpp` 新增 `test_a2a_list_tasks_pagination`（3 条任务按 2 条分页续页），
+  `test_a2a_send_message_creates_task` 在任务失败时检查 `status.message`。
+- 验证：`windows_debug_build.bat --quick` 通过；`agentxx_test --log-level warn -f ffi_c_api mcp
+  a2a openai_provider boundaries control_identity control_info control_uri control_mcp
+  control_commands` 全绿（2243 通过，含 boundaries 24 条规则）。
+- 未完成（转入后续批次或另开任务）：G-1 / G-2 / G-4（A2A 与 ACP 的线程约定与轮次中取消、
+  `McpClient` 循环引用与 stdio 写线程）、G-5 / G-7（JSON-RPC 封装与两个 provider 的 HTTP /
+  流式收尾合并）、G-10（ACP 通知与字符串 id 响应）、G-11 其余（`SendStreamingMessage`
+  同走同步路径、`Config::taskTimeout` 未接）、G-12 其余（两份 HTTP 请求流程合并、SSE 端点
+  发现的 `catch (...)`、`sendRawNotification` 丢弃响应）、G-13（非流式请求取消）、
+  H-1 / H-2 / H-3 / H-4 / H-6 / H-7 / H-8 / H-9 / H-10 / H-11 / H-12 / H-13 / H-14 与 H-5
+  其余（解析与 HTTP 小工具合并）、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 / I-12 / I-13。

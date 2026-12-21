@@ -3433,6 +3433,8 @@ void test_responses_sse_incomplete_done() {
     );
     XX_TEST_EXPECT_TRUE(done);
     XX_TEST_EXPECT_EQ(content, "Partial");
+    // incomplete 按 max_tokens 上报 (与 finish_reason=length 一致)
+    XX_TEST_EXPECT_EQ(completion.stop_reason, std::string{"max_tokens"});
 }
 
 asio::awaitable<void> test_max_tokens_sent(MockOpenAIServer& mock, uint16_t port) {
@@ -3515,6 +3517,97 @@ asio::awaitable<void> test_stop_reason_mapping(MockOpenAIServer& mock, uint16_t 
     } catch (const std::exception& e) {
         XX_TEST_FAILED++;
         TEST_FAIL << "stop_reason(stop) failed: " << e.what() << std::endl;
+    }
+}
+
+asio::awaitable<void> test_stop_reason_incomplete_and_missing(
+    MockOpenAIServer& mock,
+    uint16_t          port
+) {
+    std::string baseUrl = "http://127.0.0.1:" + std::to_string(port);
+
+    // Responses API 非流式: status=incomplete → max_tokens
+    {
+        mock.mode = MockMode::ResponsesNormal;
+        auto resp = mock.makeResponsesResponse("partial");
+        resp["status"]                        = "incomplete";
+        resp["incomplete_details"]            = utilxx_base::Json::object();
+        resp["incomplete_details"]["reason"] = "max_output_tokens";
+        mock.customResponse                   = resp;
+
+        auto provider = server::OpenAIProvider::create(makeCodexCfg(baseUrl));
+        neograph::CompletionParams params;
+        params.model    = "gpt-5-codex";
+        params.messages = {
+            neograph::ChatMessage{.role = "user", .content = "hi"}
+        };
+        try {
+            auto result = co_await provider->invoke(params, nullptr);
+            XX_TEST_EXPECT_EQ(result.stop_reason, std::string{"max_tokens"});
+        } catch (const std::exception& e) {
+            XX_TEST_FAILED++;
+            TEST_FAIL << "responses incomplete stop_reason failed: " << e.what() << std::endl;
+        }
+    }
+
+    // Chat Completions 非流式: 没带 finish_reason → 没工具调用按 end_turn
+    {
+        mock.mode = MockMode::Normal;
+        utilxx_base::Json msg = utilxx_base::Json::object();
+        msg["role"]           = "assistant";
+        msg["content"]        = "plain";
+        utilxx_base::Json choice = utilxx_base::Json::object();
+        choice["index"]         = 0;
+        choice["message"]       = std::move(msg);
+        utilxx_base::Json resp = utilxx_base::Json::object();
+        resp["id"]             = "chatcmpl_missing_finish";
+        resp["choices"]        = utilxx_base::Json::array();
+        resp["choices"].push_back(std::move(choice));
+        mock.customResponse = std::move(resp);
+
+        auto provider = server::OpenAIProvider::create(makeOaiCfg("sk-test", baseUrl));
+        neograph::CompletionParams params;
+        params.model    = "gpt-4o-mini";
+        params.messages = {
+            neograph::ChatMessage{.role = "user", .content = "hi"}
+        };
+        try {
+            auto result = co_await provider->invoke(params, nullptr);
+            XX_TEST_EXPECT_EQ(result.stop_reason, std::string{"end_turn"});
+        } catch (const std::exception& e) {
+            XX_TEST_FAILED++;
+            TEST_FAIL << "missing finish_reason stop_reason failed: " << e.what() << std::endl;
+        }
+    }
+
+    // Chat Completions 流式: 收到 [DONE] 但没发 finish_reason → 按无工具调用补 end_turn
+    {
+        mock.mode = MockMode::Streaming;
+        mock.sseChunks.clear();
+        mock.sseChunks.push_back(MockOpenAIServer::sseData(
+            R"({"choices":[{"index":0,"delta":{"content":"hi"}}]})"
+        ));
+        mock.sseChunks.push_back(MockOpenAIServer::sseDone());
+
+        auto provider = server::OpenAIProvider::create(makeOaiCfg("sk-test", baseUrl));
+        neograph::CompletionParams params;
+        params.model    = "gpt-4o-mini";
+        params.messages = {
+            neograph::ChatMessage{.role = "user", .content = "hi"}
+        };
+        std::string accumulated;
+        neograph::StreamCallback onChunk = [&](const std::string& chunk) {
+            accumulated += chunk;
+        };
+        try {
+            auto result = co_await provider->invoke(params, onChunk);
+            XX_TEST_EXPECT_EQ(result.stop_reason, std::string{"end_turn"});
+            XX_TEST_EXPECT_EQ(accumulated, std::string{"hi"});
+        } catch (const std::exception& e) {
+            XX_TEST_FAILED++;
+            TEST_FAIL << "stream missing finish_reason stop_reason failed: " << e.what()
+                      << std::endl;
+        }
     }
 }
 
@@ -5692,6 +5785,7 @@ asio::awaitable<TestResult> run_openai_provider_tests() {
     co_await test_max_tokens_sent(*mock, port);
     co_await test_max_completion_tokens_sent(*mock, port);
     co_await test_stop_reason_mapping(*mock, port);
+    co_await test_stop_reason_incomplete_and_missing(*mock, port);
     co_await test_custom_api_path(*mock, port);
     co_await test_send_temperature_disabled(*mock, port);
     co_await test_extra_headers_sent(*mock, port);

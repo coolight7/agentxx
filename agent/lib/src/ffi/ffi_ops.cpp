@@ -233,8 +233,13 @@ int32_t opModelList(
     auto client   = ctx.clientIO;
     auto complete = ctx.completeLocal;
     if (!client || ctx.clientIoCtx == nullptr) {
-        if (complete) {
-            complete(utilxx_base::Json::object());
+        // 没有 client io 上下文时不能回空对象: 得明确告诉调用方未完成
+        if (ctx.completeFailure) {
+            ctx.completeFailure(
+                AGENTXX_FFI_ERR_STATE,
+                "state",
+                "model.list needs a running client io context"
+            );
         }
         return 0;
     }
@@ -1092,8 +1097,13 @@ int32_t emitHostToolResult(
     auto complete = ctx.completeLocal;
     auto failed   = ctx.completeFailure;
     if (!client || ctx.clientIoCtx == nullptr) {
-        if (complete) {
-            complete(utilxx_base::Json::object());
+        // 没有 client io 上下文时不能回成功空对象: 得明确回失败并说清原因
+        if (failed) {
+            failed(
+                AGENTXX_FFI_ERR_STATE,
+                "state",
+                "hosttool.respond needs a running client io context"
+            );
         }
         return 0;
     }

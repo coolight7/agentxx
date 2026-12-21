@@ -188,6 +188,19 @@ public:
         createTool(McpToolDefinition def, std::weak_ptr<agentxx::agent::AgentContext> ctx);
 
     // -----------------------------------------------------------------------
+    // SSE 事件解析 (公开供测试)
+    // -----------------------------------------------------------------------
+
+    /// SSE 一条事件 (类型与数据)
+    struct SseEvent {
+        std::string event;
+        std::string data;
+    };
+
+    /// 将 SSE 文本解析为 (事件类型, 数据) 列表
+    static std::vector<SseEvent> parseSseEvents(std::string_view body);
+
+    // -----------------------------------------------------------------------
     // 内部: JSON-RPC 请求/响应
     // -----------------------------------------------------------------------
 
@@ -261,14 +274,6 @@ private:
 
     /// 由服务器 URL 构造 SSE 端点 URL (末尾追加 /sse)
     static std::string buildSseUrl(std::string_view serverUrl);
-
-    struct SseEvent {
-        std::string event;
-        std::string data;
-    };
-
-    /// 将 SSE 文本解析为 (事件类型, 数据) 列表
-    static std::vector<SseEvent> parseSseEvents(std::string_view body);
 
     /// 从 URL query 中按 key 取值
     static std::string getQueryParam(std::string_view query, std::string_view key);

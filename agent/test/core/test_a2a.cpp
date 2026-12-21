@@ -520,6 +520,10 @@ static asio::awaitable<void> test_a2a_send_message_creates_task() {
             XX_TEST_EXPECT_EQ(task["id"].get<std::string>(), taskId);
             XX_TEST_EXPECT_TRUE(task.contains("contextId"));
             XX_TEST_EXPECT_TRUE(task.contains("status"));
+            // 失败任务带上可读原因
+            if (A2aClient::extractTaskState(task) == "TASK_STATE_FAILED") {
+                XX_TEST_EXPECT_TRUE(task["status"].contains("message"));
+            }
         }
     }
 
@@ -631,6 +635,56 @@ static asio::awaitable<void> test_a2a_list_tasks_filters() {
         XX_TEST_EXPECT_TRUE(result.has_value());
         if (result.has_value()) {
             XX_TEST_EXPECT_TRUE(result.value()["totalSize"].get<int>() >= 1);
+        }
+    }
+
+    co_await server.stop();
+    serverThread.join();
+    co_return;
+}
+
+// ---------------------------------------------------------------------------
+// 测试: ListTasks 分页 (pageSize 截断 + nextPageToken)
+// ---------------------------------------------------------------------------
+
+static asio::awaitable<void> test_a2a_list_tasks_pagination() {
+    A2aServer::Config cfg;
+    cfg.httpConfig.address = "127.0.0.1";
+    cfg.httpConfig.port    = 0;
+
+    A2aServer   server(nullptr, std::move(cfg));
+    std::thread serverThread;
+    auto        port = startServerThread(server, serverThread);
+
+    auto              baseUrl = "http://127.0.0.1:" + std::to_string(port);
+    A2aClient::Config clientCfg;
+    clientCfg.baseUrl = baseUrl;
+    A2aClient client(std::move(clientCfg));
+
+    for (int i = 0; i < 3; ++i) {
+        auto sendResult = co_await client.sendMessage("page task");
+        XX_TEST_EXPECT_TRUE(sendResult.has_value());
+    }
+    co_await asio::steady_timer(co_await asio::this_coro::executor, std::chrono::milliseconds(200))
+        .async_wait(asio::use_awaitable);
+
+    std::string token;
+    {
+        auto page1 = co_await client.listTasks("", "", 2);
+        XX_TEST_EXPECT_TRUE(page1.has_value());
+        if (page1.has_value()) {
+            XX_TEST_EXPECT_EQ(page1.value()["tasks"].size(), size_t{2});
+            XX_TEST_EXPECT_EQ(page1.value()["totalSize"].get<int>(), 3);
+            token = page1.value()["nextPageToken"].get<std::string>();
+            XX_TEST_EXPECT_FALSE(token.empty());
+        }
+    }
+    if (!token.empty()) {
+        auto page2 = co_await client.listTasks("", "", 2, token);
+        XX_TEST_EXPECT_TRUE(page2.has_value());
+        if (page2.has_value()) {
+            XX_TEST_EXPECT_EQ(page2.value()["tasks"].size(), size_t{1});
+            XX_TEST_EXPECT_TRUE(page2.value()["nextPageToken"].get<std::string>().empty());
         }
     }
 
@@ -803,6 +857,7 @@ asio::awaitable<TestResult> run_a2a_tests() {
     co_await test_a2a_send_message_creates_task();
     co_await test_a2a_cancel_terminal_task();
     co_await test_a2a_list_tasks_filters();
+    co_await test_a2a_list_tasks_pagination();
     co_await test_a2a_send_to_terminal_task();
     co_await test_a2a_get_task_history();
 

@@ -141,6 +141,13 @@ asio::awaitable<void> ControlEventStream::serve(
     if (authRequest.credential.empty()) {
         authRequest.credential = std::string{headerOf(req, "X-Agentxx-Password")};
     }
+    // 与路由层同一套凭据位置: X-Agentxx-Token / Token 也要认
+    if (authRequest.credential.empty()) {
+        authRequest.credential = std::string{headerOf(req, "X-Agentxx-Token")};
+    }
+    if (authRequest.credential.empty()) {
+        authRequest.credential = std::string{headerOf(req, "Token")};
+    }
     authRequest.allowAsk = false;
     const auto authResult = auth.authorize(authRequest);
     if (!authResult.ok) {

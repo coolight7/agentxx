@@ -147,39 +147,6 @@ void FfiClientAgentIO::failAllPendingInterrupts() {
     pendingHostToolCalls_.clear();
 }
 
-bool FfiClientAgentIO::submitHostToolResponse(
-    int64_t     callId,
-    int32_t     isError,
-    std::string resultJson
-) {
-    if (!consumePendingHostToolCall(callId)) {
-        return false;
-    }
-    agent::WireReply reply;
-    reply.reqId = static_cast<uint64_t>(callId);
-    if (isError == 0) {
-        utilxx_base::Json result = utilxx_base::Json::object();
-        if (!resultJson.empty()) {
-            try {
-                result = utilxx_base::Json::parse(resultJson);
-            } catch (...) {
-                // 结果不是合法 JSON: 按字符串结果回传, 不让整条应答丢失
-                result = resultJson;
-            }
-        }
-        reply.ok   = true;
-        reply.data = agent::io::replyDataHostToolResultToJson(
-            agent::WireDataHostToolResult{.result = std::move(result)}
-        );
-    } else {
-        reply.ok     = false;
-        reply.reason = std::string{agent::WireReplyReason::ToolFailed};
-        reply.error  = std::move(resultJson);
-    }
-    sendToPeer(agent::WireMessage{std::move(reply)});
-    return true;
-}
-
 // ---------------------------------------------------------------------------
 // 被动接收回调
 // ---------------------------------------------------------------------------

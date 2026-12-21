@@ -4060,9 +4060,30 @@ asio::awaitable<void> test_mcp_client_stdio_bad_command() {
     co_await client->close();
 }
 
+/// SSE 解析: 冒号后有没有空格都要认 (规范允许 `data:{...}`)
+void test_mcp_client_sse_parse_unit() {
+    const std::string body = "event: endpoint\n"
+                             "data: {\"a\":1}\n"
+                             "\n"
+                             "event:message\n"
+                             "data:{\"b\":2}\n"
+                             "data: second line\n"
+                             "\n";
+    auto              events = McpClient::parseSseEvents(body);
+    XX_TEST_EXPECT_EQ(events.size(), size_t{2});
+    if (events.size() == 2) {
+        XX_TEST_EXPECT_EQ(events[0].event, std::string{"endpoint"});
+        XX_TEST_EXPECT_EQ(events[0].data, std::string{"{\"a\":1}"});
+        XX_TEST_EXPECT_EQ(events[1].event, std::string{"message"});
+        XX_TEST_EXPECT_EQ(events[1].data, std::string{"{\"b\":2}\nsecond line"});
+    }
+}
+
 asio::awaitable<TestResult> run_mcp_tests() {
     std::cout << "  [mcp] version_negotiation_unit..." << std::endl;
     test_mcp_version_negotiation_unit();
+    std::cout << "  [mcp] client_sse_parse_unit..." << std::endl;
+    test_mcp_client_sse_parse_unit();
     std::cout << "  [mcp] server_unit..." << std::endl;
     test_mcp_server_unit();
     std::cout << "  [mcp] server_integration..." << std::endl;

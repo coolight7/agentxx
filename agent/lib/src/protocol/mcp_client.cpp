@@ -831,9 +831,8 @@ asio::awaitable<std::expected<McpClient::InitializeResult, std::string>> McpClie
     info.protocolVersion = std::move(negotiated);
     negotiatedVersion_   = info.protocolVersion;
 
-    if (!config_.isStdio()) {
-        co_await sendRawNotification("notifications/initialized", json::object());
-    }
+    // 两种传输都要发: 严格按规范等待握手完成通知的 stdio 服务端会一直等
+    co_await sendRawNotification("notifications/initialized", json::object());
 
     serverInfo_ = info;
     initialized_.store(true);
@@ -1300,13 +1299,22 @@ std::vector<McpClient::SseEvent> McpClient::parseSseEvents(std::string_view body
                 curEvent.clear();
                 curData.clear();
             }
-        } else if (line.starts_with("event: ")) {
-            curEvent = line.substr(7);
-        } else if (line.starts_with("data: ")) {
+        } else if (line.starts_with("event:")) {
+            // 规范允许冒号后没有空格 (`event:xxx`)
+            std::string_view value = std::string_view{line}.substr(6);
+            if (!value.empty() && value.front() == ' ') {
+                value.remove_prefix(1);
+            }
+            curEvent = std::string{value};
+        } else if (line.starts_with("data:")) {
+            std::string_view value = std::string_view{line}.substr(5);
+            if (!value.empty() && value.front() == ' ') {
+                value.remove_prefix(1);
+            }
             if (!curData.empty()) {
                 curData += "\n";
             }
-            curData += line.substr(6);
+            curData += value;
         }
     }
     if (!curEvent.empty() || !curData.empty()) {

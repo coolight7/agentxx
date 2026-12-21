@@ -31,8 +31,8 @@ void emitOwnedEvent(const AgentxxFFICallbacks& cb, int32_t type, std::string jso
 ///
 /// 应答分流 (提交 + 应答模型):
 /// - 应答里 `reqId > 0`: 交给运行期按 reqId 结算对应调用 (不另发广播事件)
-/// - 应答里 `reqId == 0`: 属于广播 (别的客户端的请求结果、服务端主动推送),
-///   按类型发成 EVT_MODEL_INFO / EVT_PERMISSION_STATE / EVT_COMPONENTS 等
+/// - 应答里 `reqId == 0`: 不是应答 (别的客户端的请求结果 / 服务端主动广播),
+///   只记一条调试日志后丢弃; 模型与权限等状态走各自的 wire 消息
 /// - 其余不认识的类型委托基类处理
 ///
 /// 线程约定 (独立 client io 线程):
@@ -72,10 +72,6 @@ public:
     /// 失败全部挂起中断 (client io 线程调用; 停止或析构时清理)
     /// - 在基类清理之上, 额外为尚未应答的嵌入方程序工具调用上报取消事件
     void failAllPendingInterrupts() override;
-
-    /// 提交嵌入方程序工具调用应答 (client io 线程)
-    /// - 返回 false = 没有这个 callId 的待应答调用 (不发送)
-    bool submitHostToolResponse(int64_t callId, int32_t isError, std::string resultJson);
 
     /// 取出一条挂起的嵌入方工具调用 (client io 线程)
     /// - 返回 false = 没有同 id 的待应答调用 (调用方按 call_not_found 处理)

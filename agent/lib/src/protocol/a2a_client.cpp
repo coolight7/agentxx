@@ -58,8 +58,12 @@ asio::awaitable<std::expected<json, std::string>>
     co_return co_await rpcCall("GetTask", std::move(params));
 }
 
-asio::awaitable<std::expected<json, std::string>>
-    A2aClient::listTasks(std::string_view contextId, std::string_view status, int pageSize) {
+asio::awaitable<std::expected<json, std::string>> A2aClient::listTasks(
+    std::string_view contextId,
+    std::string_view status,
+    int              pageSize,
+    std::string_view pageToken
+) {
     json params;
     if (!contextId.empty()) {
         params["contextId"] = contextId;
@@ -68,6 +72,9 @@ asio::awaitable<std::expected<json, std::string>>
         params["status"] = status;
     }
     params["pageSize"] = pageSize;
+    if (!pageToken.empty()) {
+        params["pageToken"] = pageToken;
+    }
     co_return co_await rpcCall("ListTasks", std::move(params));
 }
 
