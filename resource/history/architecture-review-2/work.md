@@ -107,7 +107,7 @@
 - T22_other_plugins（32 文件 / 13241 行）：完成（逐行通读；子代理被占，由主代理自行通读）。要点：选区监听用函数级 static（instancePtr / seq）破坏多实例规则、netCallWait 副本第三份（无超时无取消）、五份共享插件头几乎相同且 PluginCtx 未用、math_impl.h 1500 行两段巨型 if-else 且三元两分支都求值、planning 1365 行单文件双端带死字段/死分支、rag 的 URL 拼接与响应未校验且 ragUnmount 直接 delete 状态、system_monitor Windows 适配器枚举空指针风险与 JSON 往返、选区监听剪贴板/键盘副作用与工具结果自相矛盾、插件入口 spec/notify 判空不一致；已写入 `analysis.md` §21 T-1…T-12。
 - T23_benchmark（14 文件 / 11567 行）：完成（逐行通读；子代理被占，由主代理自行通读）。要点：长上下文场景单函数约 1030 行且 `withTui` 布尔贯穿；4 处提前返回时有 joinable 线程会 `std::terminate`；FFI 符号表手写 17 个与 map 33 个不对齐、缺符号只跳过；插件/可执行路径写死 `linux-release|linux-debug`；`getCalibratedCounts` 等函数级 static 缓存与 reporter 单例；两份 mock LLM 按请求体子串判定；`BenchReporter` 手写 JSON（读取用 `utilxx_base::Json`）；Windows 堆探针自写 `HeapSummaryRaw` 布局 + `HeapWalk` 循环内分配影响 `GetLastError`；采样点重复扫会话库；`StdoutCapture` 重定向 fd 1；子进程聚合失败只记文本且退出码 0；场景清单三处维护；`runBench` 0 迭代越界；已写入 `analysis.md` §22 U-1…U-13。
 - T07_plugin_headers_client（29 文件 / 14443 行）：完成（逐行通读；子代理被占，由主代理自行通读）。要点：`ClientPluginManager` 一类承担七块职责（实现分散 7500 余行）；`ReplySlot` / `ToolContentDoneState` / `KindCallBridge` 三套裸 new/delete 回调句柄，插件先 `done` 后返回非 OK 会二次 `ReplySlot::onDone(raw, …)` 与 io 线程删除竞态；`runLoaderTask` 线程池任务无异常保护且异常时完成通知丢失；`invokeKindCapability` 跨线程写状态/取消定时器、`KindCallBridge` 泄漏；`parseKindAnswer` 把非 JSON 当成功且卸载前清 `kindLoaded`；`loadNativeAsync` 470 行失败出口重复 8 次清理；`publishUiContentSnapshot` 手工维护 5 份缓存比较 15 个字段；`onPluginData` / `onDelta` 高频路径解析登记表 JSON 并全量扫描；定时器/快捷键句柄与工具行绑定只增不减；`entry.id` 死三元与 `resolveUiContentJson` 未定义声明；`sendUserInputToPeer` 丢弃 `sessionId`；内置工具行渲染器硬编码 7 个 lib 工具字段；已写入 `analysis.md` §23 V-1…V-13。
-- T25_build_schema（30 文件 / 7753 行）：完成（逐行通读；子代理被占，由主代理自行通读；另读 `agent/lib/CMakeLists.txt` 497 行）。要点：12 个平台构建脚本逐段复制同一套流程（VERSION 块 8 份、ccache 6 份、环境检查 4 份，`-DAGENTXX_*` 开关各出现 8~11 处）；`linux_temp_test_run.sh` 用未定义 `$abi`、不算 `-DBOOST_ROOT` 且运行不存在的 `test_temp`；依赖下载（Boost/OpenSSL/ragel/llvm-mingw/Boost-for-Android）无校验和且版本分散（Windows ragel 6.10 放进 7.0.4 目录）；`AGENTXX_DEPS_FORCE=1` 只删标记而 `agxxdeps_done` 不看标记，对 Boost/OpenSSL 不生效；`prepare_windows_deps.ps1` 提权安装 `ExitCode` 可能为空；`check_plugin_exports.sh` 只做白名单不查必需入口、`nm` 失败静默通过；`gate.sh` / `gate.ps1` 检查项不一致、`--build` 不 install 不编插件；Windows 环境探测与 VS 发现三份实现；`build_plugins.sh/.ps1` 目标探测、锁、统计方式各异；`libbuild.sh` OpenSSL 下载块重复、ragel 路径靠 stdout 末行、NDK 路径写死 `linux-x86_64`；多数 .sh 无 `set -e`；生成脚本依赖 dart/子模块无检查、JS kit 版本常量与模板展开限制；已写入 `analysis.md` §24 W-1…W-14。
+- T25_build_schema（30 文件 / 7753 行）：完成（逐行通读；子代理被占，由主代理自行通读；另读 `agent/lib/CMakeLists.txt` 497 行）。要点：11 个平台构建脚本与 2 个依赖脚本逐段复制同一套流程（VERSION 块 8 份、ccache 6 份、环境检查 4 份，`-DAGENTXX_*` 开关各出现 8~11 处）；`linux_temp_test_run.sh` 用未定义 `$abi`、不算 `-DBOOST_ROOT` 且运行不存在的 `test_temp`；依赖下载（Boost/OpenSSL/ragel/llvm-mingw/Boost-for-Android）无校验和且版本分散（Windows ragel 6.10 放进 7.0.4 目录）；`AGENTXX_DEPS_FORCE=1` 只删标记而 `agxxdeps_done` 不看标记，对 Boost/OpenSSL 不生效；`prepare_windows_deps.ps1` 提权安装 `ExitCode` 可能为空；`check_plugin_exports.sh` 只做白名单不查必需入口、`nm` 失败静默通过；`gate.sh` / `gate.ps1` 检查项不一致、`--build` 不 install 不编插件；Windows 环境探测与 VS 发现三份实现；`build_plugins.sh/.ps1` 目标探测、锁、统计方式各异；`libbuild.sh` OpenSSL 下载块重复、ragel 路径靠 stdout 末行、NDK 路径写死 `linux-x86_64`；多数 .sh 无 `set -e`；生成脚本依赖 dart/子模块无检查、JS kit 版本常量与模板展开限制；已写入 `analysis.md` §24 W-1…W-14。
 - T24_test_infra（163 文件 / 8015 行）：完成（结构级抽看，不逐文件通读）。要点：测试程序由 `test.cpp` 线性注册 152 个模块（同步 76、异步 65、runCtx 11），名字/函数/文件三处手写，`test_modules` 用文本正则解析 `test.cpp` 生成模块文档；测试目标直接把 chatbot / paddle ocr 逻辑与整个 `client/src` 编进同一可执行文件，并以 `../plugins/` 作 include 根；夹具（`test_agent.h` 实为本地 LLM 模拟器、`http_recorder.h` 648 行全 inline、`test_endpoint_fixture.h`、`fake_provider.h`、`schema_artifact.h`）与模块声明头混放且依赖全局状态（全局 `ioCtx`、登记表 static、`g_failFast`、全局模拟器）；`test_boundaries.cpp` 2046 行 18 条规则，四条接口表规则共用 `ifaceViolations` 导致重复报告，源码根缺失时整体 skip 计 0 失败，停用词表与扫描下限写死在源码；多条路径在环境不全时静默 skip 且无汇总。**覆盖缺口**：`agent/test/{core,plugin,client}` 等 160 个测试用例 cpp 约 154,197 行（`XX_TEST_EXPECT_` 约 2 万处）不在任何分组清单内，只做统计与抽看；已写入 `analysis.md` §25 X-1…X-11。
 - 主代理另读了 `agent_host.h`、`context.h`（类声明段）、`base_agent.h`、`async_work.h`、
   `session_store.h`（前 240 行）、`plugin_manager.h`（类声明段）、`agent_host.cpp` 的
@@ -122,6 +122,21 @@
 - 未改产品代码；用词检查（停用词表）已对 `index.md` / `analysis.md` / `plan.md` / `work.md` 扫过并修正。
 - 遗留：`agent/test` 160 个测试用例 `.cpp`（约 154,197 行）不在任何分组清单内，已记为 X-1，
   补读列入 `plan.md` 第 8 批。
+
+### 报告整理与核对
+
+- 复核统计数字并重算：981 个代码文件 / 421,073 行，产品代码 249,746 行（§0 原写 982 / 42 万 / 26 万）；
+  §1.1 表按同一规则重算（`agent/lib/src/agent` 51 / 28,954、`src/plugin` 47 / 21,132、
+  `agent/client` 106 / 37,455、`agent/plugins` 170 / 74,458、`agent/test` 322 / 159,760 等），
+  表头补上计数规则；§1.7 的 benchmark 文件数改为 14 个代码文件（按实际大小列出前几个文件）。
+- 说明性补充：§0 的“逐文件通读”与“覆盖度”两段反映 T24 结构级、测试用例 cpp 未分组；
+  §0.1 补章节与分组对照；§2 标题下说明该节只含 2.1 / 2.2（建议与风险写在每条问题里）；
+  §2.1 首条改成与其它节一致的“逐行通读完成”写法并附报告路径；§24.1 去掉“覆盖表要求”措辞。
+- 覆盖表：图例改成实际使用的「逐行」/「结构级」，删掉插入锚点 `<!-- MORE -->`，表下补两条
+  说明（T24 用例 cpp、补读的构建文件）。
+- 核对结果：360 条编号连续且无重复；全文无重复长行；`plan.md` / `index.md` / `work.md` 引用的
+  编号都能在 `analysis.md` 找到；用词扫描 0 命中；4 个文件 UTF-8 无 BOM、LF。
+- 未改产品代码；整理后单独提交文档改动。
 
 ### 发现记录
 

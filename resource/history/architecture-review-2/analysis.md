@@ -2,46 +2,56 @@
 
 ## 0. 方法与覆盖度
 
-- 代码规模（本次盘点，排除 `agent/third_party` 与 `agent/build`）：`agent/lib`、`agent/client`、
-  `agent/plugins`、`agent/benchmark`、`agent/ffi`、`agent/test` 等约 982 个代码文件、42 万行，
-  其中产品代码（lib + client + plugins）约 26 万行。
+- 代码规模（整理时复核，排除 `agent/third_party` 与 `agent/build`，代码扩展名
+  `.h/.hpp/.cpp/.cc/.c/.cxx`）：`agent/lib`、`agent/client`、`agent/plugins`、`agent/benchmark`、
+  `agent/test` 共 981 个代码文件、421,073 行，其中产品代码（lib + client + plugins）249,746 行
+  （约 25 万行）；另含 `agent/script`、`agent/schema`、`agent/js`、`agent/tool` 与 `agent/ffi` 的
+  脚本与描述文件。
 - 分析方式三路并行：
   1. 机械统计：模块行数、include 依赖统计、最长函数（启发式括号匹配）、重复代码窗口
      （14 行规范化后的相同窗口）、静态/全局状态、`std::cout` 使用点、TODO / 兼容类措辞计数、头文件重量。
      统计脚本在会话临时目录（不随仓库提交），结果摘录在 §1。
-  2. 逐文件通读：按 25 个模块组（T01–T25，见 §0.1）把每个文件全文读完，产出分模块报告
-     （结构与问题清单，附 `file:line`）；组内规模 4.8k–19.4k 行。
+  2. 逐文件通读：按 25 个模块组（T01–T25，见 §0.1）读源码并写分模块报告（结构与问题清单，附
+     `file:line`）；其中 T01–T23、T25 共 24 组逐文件读完（组内规模 7.7k–19.4k 行），T24 为
+     结构级抽看。
   3. 主代理复核：核心头文件（`context.h`、`agent_host.h`、`base_agent.h`、`async_work.h`、
      `plugin_manager.h`、`host_endpoint.h` 等）与关键实现片段亲自阅读，并核对分模块报告里的
      关键结论。
-- 覆盖度：见 §0.1 的表（每组的文件数、行数与完成状态）；未逐行读到的文件在表中如实标注。
-  机械统计覆盖全部文件。测试代码（约 16 万行）不逐文件通读，只做结构盘点（§1.7）与
+- 覆盖度：见 §0.1 与文末覆盖表（每组的文件数、行数与完成状态）；未逐行读到的文件在表中如实
+  标注。机械统计覆盖全部文件。测试目录里 161 个声明头、`test.cpp`、`test_boundaries.cpp` 属 T24；
+  160 个测试用例 `.cpp`（154,197 行）不在任何分组清单内，只做结构盘点（§1.7、§25 X-1）与
   各模块报告里的关联测试核对。
 
 ### 0.1 通读分组与完成情况
 
-（见文末“覆盖表”）
+- 分组的文件数、行数与完成状态见文末“覆盖表”。各组对应的章节（按写作顺序，不按 T 编号）：
+  §2 = T01 + T02、§3 = T04、§4 = T05、§5 = T03、§6 = T06、§7 = T08、§8 = T09、§9 = T10、
+  §10 = T11、§11 = T12、§12 = T13、§13 = T14、§14 = T15、§15 = T16、§16 = T17、§17 = T18、
+  §18 = T19、§19 = T20、§20 = T21、§21 = T22、§22 = T23、§23 = T07、§24 = T25、§25 = T24。
+- 测试用例源码（`agent/test/{core,plugin,client}/*.cpp` 等 160 个文件、154,197 行）不在任何分组
+  清单内，只做了统计与抽看，见 §25 X-1。
 
 ## 1. 全代码盘点
 
 ### 1.1 规模分布
 
-计数范围：`.h/.hpp/.cpp/.cc/.c/.cxx` 与脚本/配置；不含 `third_party`、`build`。
+计数范围：代码扩展名 `.h/.hpp/.cpp/.cc/.c/.cxx`，不含 `third_party`、`build`；行数按换行符计
+（末行无换行补 1）。下面数字在整理时重新统计过一遍。
 
 | 范围 | 文件数 | 行数 | 说明 |
 |---|---:|---:|---|
 | `agent/lib/include/agentxx/agent` | 62 | 13,178 | 含 `io/` 5,326、`stream/` 261 |
-| `agent/lib/src/agent` | 33 | 20,122 | 含 `io/` 7,773、`stream/` 1,059 |
+| `agent/lib/src/agent` | 51 | 28,954 | 含 `io/` 7,773、`stream/` 1,059 |
 | `agent/lib/include/agentxx/plugin` | 33 | 15,605 | 含 `api/` 10,171、`client/` 2,406 |
-| `agent/lib/src/plugin` | 11+ | 21,132 | 含 `client/` 9,009 |
+| `agent/lib/src/plugin` | 47 | 21,132 | 含 `client/` 9,009 |
 | `agent/lib/include/agentxx/protocol` + `src/protocol` | 9 + 7 | 2,933 + 9,703 | 两份 provider（openai / anthropic）、MCP client/server、A2A、ACP |
 | `agent/lib/include/agentxx/control` + `src/control` | 20 + 27 | 1,841 + 8,218 | 控制面命令、HTTP 路由、发现、鉴权、深链接 |
-| `agent/lib/src/ffi` + `ffi_api.h` + `agent/ffi` | — | 6,497 + 776 + ~2,600 | 33 个 FFI 符号、Dart 绑定与协议包 |
-| `agent/lib` 其余（event / feature / ui_desc / util / store / middlewares / nodes / tools / base） | — | ~36,000 | 支撑与执行层 |
-| `agent/client` | 88 | 37,455 | 其中 TUI 约 31k（components 9.4k、顶层 12k、framework/model 8k） |
-| `agent/plugins` | 约 230 | 74,535 | chatbot 16.8k、javascript_engine 11.5k、paddle_ocr 6.3k、ggml 7.9k、filesystem 4.3k、codegraph 4.1k、mediaxx 3.6k |
+| `agent/lib/src/ffi` + `ffi_api.h` + `agent/ffi` | 11 + 1 + 13 | 6,497 + 776 + ~2,600 | 33 个 FFI 符号、Dart 绑定与协议包（`.dart_tool` 缓存不计） |
+| `agent/lib` 其余（event / feature / ui_desc / util / store / middlewares / nodes / tools / base 等） | 101 | ~29,000 | 支撑与执行层 |
+| `agent/client` | 106 | 37,455 | `include/agentxx-client` 8.9k、`src/io/tui` 20.4k（含 components 9.4k） |
+| `agent/plugins` | 170 | 74,458 | chatbot 16.8k、javascript_engine 11.5k、paddle_ocr 6.3k、ggml 7.9k、filesystem 4.3k、codegraph 4.1k、mediaxx 3.6k |
 | `agent/benchmark` | 14 | 11,567 | 5 组基准 + 内存探针 |
-| `agent/test` | 约 250 | 159,760 | 46000+ 条断言（最近一次全量 passed=45590） |
+| `agent/test` | 322 | 159,760 | 160 个用例 cpp（154,197 行）+ 161 个声明头 + 1 个 C17 翻译单元；断言 46000+ 条（最近一次全量 passed=45590） |
 
 （后续章节按模块展开。）
 
@@ -159,15 +169,18 @@
 - `agent/lib/CMakeLists.txt`：`file(GLOB_RECURSE agentxx_SOURCES "src/*.cpp" ...)` 仍是一个 GLOB；
   源文件经 `agentxx_split_object_sources` 切成每块 8 个文件的 OBJECT 目标（MSVC 并行）。
 - `agent/plugins/CMakeLists.txt` 内置插件默认合并进 `libagentxx`；单独构建插件用 `build_plugins.*`。
-- `agent/benchmark`：12 个头/源（`bench_resource*.cpp` 203KB 源码、`bench_mem_probe.h` 62KB 等）。
+- `agent/benchmark`：14 个代码文件（`bench_resource_real.cpp` 130KB、`bench_resource.cpp` 71KB、`bench_util.h` 62KB、`bench_mem_probe.h` 60KB 等）。
 
 （§2 起按模块给出“现状 → 问题 → 建议”，按模块分组编号，汇总见文末。）
 
 ## 2. 核心 agent 层（T01 头文件 / T02 实现）
 
+本节只有 2.1 现状与 2.2 问题清单：T01 / T02 的“重构建议”与“疑似缺陷与风险”写在每条问题里
+（每条含建议与级别），没有单列 2.3–2.5 子节。
+
 ### 2.1 现状
 
-- T01（头文件 47 文件 / 8519 行，全读）与 T02（实现 16 文件 / 11426 行，见覆盖表）是本层的依据。
+- T01 组（47 文件 / 8519 行）与 T02 组（16 文件 / 11426 行）逐行通读完成（报告在临时目录 `review/T01_agent_headers.md`、`review/T02_agent_runtime.md`），本节合写。
 - 结构：`BaseAgent`（`init` / `runTurnAsync` / 若干 run 助手）→ `AgentRunner` → 图引擎；
   `AgentContext` 是每个 agent 一份的共享上下文；`AgentHost` 是进程级容器（`roots_`、`registry_`、
   `asyncWork_`、`sessionClaims_`、`messaging_`、`pluginHost_`、`endpoint_`、`controlPlane_`）。
@@ -3461,7 +3474,7 @@ DGL 脚本改用参数文件或完整转义，面板序列化用同一份 schema
 
 ### 24.1 现状
 
-- T25 组（30 文件 / 7753 行）逐行通读完成（报告在临时目录 `review/T25_build_schema.md`；子代理被占用，由主代理自行通读）。另读 `agent/lib/CMakeLists.txt`（497 行，不在本组清单，覆盖表要求）。
+- T25 组（30 文件 / 7753 行）逐行通读完成（报告在临时目录 `review/T25_build_schema.md`；子代理被占用，由主代理自行通读）。另读 `agent/lib/CMakeLists.txt`（497 行，不在本组清单）。
 - schema 与生成物：`ids.def.json`（能力 1、通知点 7、取值点 5、广播 13、前缀 1）、`config-keys.json`（67 键：server 57 / both 7 / none 3，none 为废弃旧键）、`wire-schema.json`（protocolVersion 6，44 条消息）、`agentxx-ui-kit.def.json`（9 个组件）、`agentxx-ui-blocks.def.json`（2 个块 + color 枚举 5 个会话角色色）、`agent/js/agentxx_ui_kit.js`（生成物，模板 JSON 单行）。
 - 生成入口：`gen_ids.ps1` → `agent/tool/gen_ids.dart`（写 3 份 id 头）；`gen_ui_kit.ps1` → 子模块 `cxx_pluginxx_ui/tools/gen_ui_kit.ps1`（写 kit 头、JS、两份设计文档）。
 - 构建：11 个平台脚本加 `deps/libbuild.sh` / `deps/prepare_windows_deps.ps1`；每个脚本自己准备 Boost/OpenSSL/ragel、拼 `cmake -D...`、build/install、strip 或复制运行库、打包。
@@ -3614,13 +3627,11 @@ OpenSSL 源码“下载 + 解压 + 改名”约 30 行在 `:208-240` 与 `:425-4
 - `fake_provider.h` 依赖 `neograph::Provider` 与 `agentxx::protocol::setUsageDetail`；`http_recorder.h` 依赖 `utilxx::HttpServer/HttpClient` 与 `diagnostics.h` 的 `redactSecrets`。
 - 测试目标链接已安装的 `libagentxx` 静态库与 `exec/plugins` 下的插件动态库，构建/安装布局变化会影响测试运行。
 
-<!-- MORE -->
-
 ## 覆盖表
 
 分组来自机械分组（全部源码 / 头文件 / 脚本，不含 `agent/third_party` 与构建目录）。
-「逐行」= 子代理按 `review/INSTRUCTIONS.md` 逐文件读完并写了报告（报告在会话临时目录 `review/<组名>.md`）；
-「结构」= 只看了机械摘要（函数列表、依赖、行数）；「主代理」= 主代理直接读了关键文件 / 段落。
+「逐行」= 该组每个文件全文读完并写了报告（报告在会话临时目录 `review/<组名>.md`，由子代理或
+主代理完成，见说明列）；「结构级」= 抽看关键文件与统计，不逐文件通读。
 
 | 组 | 范围 | 文件 / 行数 | 状态 | 说明 |
 |---|---|---|---|---|
@@ -3649,5 +3660,11 @@ OpenSSL 源码“下载 + 解压 + 改名”约 30 行在 `:208-240` 与 `:425-4
 | T23_benchmark | benchmark | 14 / 11567 | 逐行 | 完成；要点见 §22 U-1…U-13 |
 | T24_test_infra | 测试基础设施与模块（163 文件） | 163 / 8015 | 结构级 | 完成；要点见 §25 X-1…X-11（160 个测试用例 cpp 约 154k 行未分组，见 X-1） |
 | T25_build_schema | 构建 / schema / 脚本 | 30 / 7753 | 逐行 | 完成；要点见 §24 W-1…W-14（另读 `agent/lib/CMakeLists.txt`） |
+
+补充：
+
+- T24 的 160 个测试用例 `.cpp`（154,197 行）不在任何分组清单内，只做统计与抽看，见 §25 X-1。
+- 构建与说明文件（`agent/lib/CMakeLists.txt`、`agent/test/CMakeLists.txt`、`agent/test/AGENTS.md`）
+  不在分组清单内，由主代理补读，相关结论见 §1.7 与 §24.4。
 
 
