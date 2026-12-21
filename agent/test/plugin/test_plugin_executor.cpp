@@ -22,6 +22,8 @@
 #include "agentxx/plugin/api/client_plugin_kit.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/plugin/tool_registry.h"
+#include "agentxx-test/plugin/test_table_op.h"
+#include "asio/post.hpp"
 #include "asio/steady_timer.hpp"
 #include "asio/this_coro.hpp"
 #include "asio/use_awaitable.hpp"
@@ -522,6 +524,46 @@ asio::awaitable<void> test_operation_on_plugin_thread() {
 }
 
 // =====================================================================
+// 4b. 同步表等待助手在插件执行线程上立即失败 (不能在那里等自己的回调)
+// =====================================================================
+asio::awaitable<void> test_table_op_wait_rejects_plugin_thread() {
+    auto thread = std::make_shared<pluginxx::PluginExecutorThread>();
+    if (!thread->start("agentxx-test-table-op")) {
+        XX_TEST_EXPECT_TRUE(false);
+        co_return;
+    }
+    std::mutex              mutex;
+    std::condition_variable cv;
+    bool                    done         = false;
+    bool                    startCalled  = false;
+    std::string             startError;
+    asio::post(thread->executor(), [&] {
+        auto result = agentxx::test::tableOpWait(
+            static_cast<const PluginxxHost*>(nullptr),
+            static_cast<const PluginxxCancelIface*>(nullptr),
+            static_cast<const PluginxxSchedulerIface*>(nullptr),
+            [&startCalled](PluginxxOperatorCallback, void*, PluginxxString*)
+                -> PluginxxOperatorHandle* {
+                startCalled = true;
+                return nullptr;
+            }
+        );
+        std::lock_guard lock(mutex);
+        startError = result.startError;
+        done       = true;
+        cv.notify_all();
+    });
+    std::unique_lock lock(mutex);
+    const bool         finished
+        = cv.wait_for(lock, std::chrono::seconds{5}, [&] { return done; });
+    lock.unlock();
+    thread->stop();
+    XX_TEST_EXPECT_TRUE(finished);
+    XX_TEST_EXPECT_FALSE(startCalled);
+    XX_TEST_EXPECT_TRUE(startError.find("plugin executor thread") != std::string::npos);
+}
+
+// =====================================================================
 // 5. 生命周期入口 (start/stop/mount/unmount 的公共入口)
 // =====================================================================
 asio::awaitable<void> test_lifecycle_on_plugin_thread() {
@@ -769,6 +811,7 @@ asio::awaitable<TestResult> run_plugin_executor_tests() {
     co_await test_lease_and_drop_after_close();
     co_await test_callback_budget();
     co_await test_operation_on_plugin_thread();
+    co_await test_table_op_wait_rejects_plugin_thread();
     co_await test_lifecycle_on_plugin_thread();
     co_await test_driver_ticket_on_plugin_thread();
     co_await test_broadcast_handler_on_plugin_thread();

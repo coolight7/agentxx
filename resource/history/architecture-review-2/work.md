@@ -411,3 +411,26 @@
   stdout 结果协议与其余重复块、W-11 中 `gate.sh` / `check_sdk_negative_compile.sh` 维持
   逐项记录不加 `-e`，以及在干净构建目录跑一次完整构建、W-12 的生成入口合并与界面 kit
   一致性测试、W-13（JS kit 版本常量与展开器在子模块生成器侧）。
+
+### 第 8 批：测试基础设施
+
+- 同步表等待助手（X-11）：`test_table_op.h` 新增当前线程识别（Windows 看
+  `GetThreadDescription`，POSIX 比较 `pthread_getname_np` 与进程名；插件执行线程由
+  `PluginExecutorThread` 命名）；`tableOpWait` 在插件执行线程上立即返回失败并说明改用
+  `tableOpSubmit`，不再干等 15 秒超时。`test_plugin_executor.cpp` 新增回归用例验证在该线程上
+  不调用起始函数、返回明确错误。
+- 边界检查（X-6 部分、X-7）：四条接口表规则改成各自独立的违规列表与报告，违规不再重复打印
+  四遍；源码根目录未找到时记失败并返回非零失败数，不再按跳过报通过。
+- 验证：`windows_debug_build.bat --quick` 通过；`agentxx_test --log-level warn -f
+  config_loader config_keys boundaries plugin_executor` 全绿（1365 通过）；再跑
+  `plugin_runtime plugin_sdk plugin_bridge plugins plugin_cleanup plugin_feature plugin_point
+  plugin_net plugin_broadcast plugin_dispatch plugin_executor plugin_resources
+  plugin_host_mount plugin_multi_mount client_plugins` 全绿（4679 通过；第一次合并运行中
+  `plugin_runtime` 出现过一次 `leaseCount` 为 1 的失败，随后单独与合并重跑均通过）；
+  `boundaries` 24 条规则通过。
+- 未完成（转入后续批次或另开任务）：X-1（约 15.4 万行测试用例源码的通读报告）、X-2（模块
+  注册表单数据化并生成注册代码与 `test-modules.md`）、X-3（测试目标减少直接编译 client/
+  插件源码，改为链接产物）、X-4（夹具移到 `fixtures/`、`test_agent.h` 拆出模拟器）、
+  X-5（夹具按作用域创建销毁，去掉全局登记表与共享 `ioCtx`）、X-6 其余（全部规则表驱动）、
+  X-8（停用词表与豁免路径移到 schema 配置）、X-9（`TestResult` 增加 skipped、输出跳过清单
+  与 gate 白名单）、X-10（`HttpFixture` 装置格式版本迁移）。

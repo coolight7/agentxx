@@ -18,9 +18,28 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <utility>
+
+#if XX_IS_WIN_D
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif XX_IS_LINUX_D || XX_IS_MACOS_D || XX_IS_IOS_D
+#include <pthread.h>
+#if XX_IS_LINUX_D
+#include <errno.h>
+#else
+#include <cstdlib>
+#endif
+#endif
 
 namespace agentxx {
 namespace test {
@@ -45,6 +64,44 @@ struct TableCallWait {
     pluginxx::detail::TableOpResult result;
 };
 
+/// 当前线程是不是插件执行线程
+///
+/// 生产代码的插件执行线程由 `PluginExecutorThread` 创建并通过 `setCurrentThreadName`
+/// 命名; 主程序线程与未命名的测试 io 线程沿用进程名。这里只比较线程名,
+/// 不依赖生产库内部标记, 以便测试辅助头保持独立。
+inline bool isPluginExecutorThread() noexcept {
+#if XX_IS_WIN_D
+    PWSTR desc = nullptr;
+    if (FAILED(::GetThreadDescription(::GetCurrentThread(), &desc)) || !desc) {
+        return false;
+    }
+    const bool named = desc[0] != L'\0';
+    ::LocalFree(desc);
+    return named;
+#elif XX_IS_LINUX_D || XX_IS_MACOS_D || XX_IS_IOS_D
+    char name[64] = {};
+    if (::pthread_getname_np(::pthread_self(), name, sizeof(name)) != 0 || name[0] == '\0') {
+        return false;
+    }
+#if XX_IS_LINUX_D
+    const char* program = program_invocation_short_name;
+#else
+    const char* program = ::getprogname();
+#endif
+    if (!program || program[0] == '\0') {
+        return true;
+    }
+    // setCurrentThreadName 会把名字截到 15 字节 (pthread 上限), 与进程名前缀对齐比较.
+    size_t len = 0;
+    while (program[len] != '\0' && len < 15) {
+        ++len;
+    }
+    return std::strlen(name) != len || std::memcmp(name, program, len) != 0;
+#else
+    return false;
+#endif
+}
+
 } // namespace detail
 
 /// 提交一次表调用并等它完成
@@ -59,6 +116,12 @@ pluginxx::detail::TableOpResult tableOpWait(
     StartFn&&                     start,
     std::chrono::milliseconds     timeout = std::chrono::seconds{15}
 ) {
+    if (detail::isPluginExecutorThread()) {
+        pluginxx::detail::TableOpResult r;
+        r.startError = "test: tableOpWait called on the plugin executor thread; "
+                       "use tableOpSubmit (the completion callback would wait on itself)";
+        return r;
+    }
     auto state = std::make_shared<detail::TableCallWait>();
     detail::TableCallCtx ctx;
     ctx.host            = host;

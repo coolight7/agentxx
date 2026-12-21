@@ -1944,10 +1944,11 @@ std::string ruleLabel(size_t index) {
 TestResult testBoundaries() {
     const auto root = agentSourceRoot();
     if (root.empty()) {
-        TEST_SKIP << "boundaries: agent 源码根目录未找到 (检查构建是否传入 "
-                     "AGENTXX_TEST_SOURCE_ROOT), 跳过"
+        XX_TEST_FAILED++;
+        TEST_FAIL << "boundaries: agent 源码根目录未找到 (检查构建是否传入 "
+                     "AGENTXX_TEST_SOURCE_ROOT), 边界规则没有执行"
                   << std::endl;
-        return TestResult{0, 0};
+        return TestResult{g_bd_passed, g_bd_failed};
     }
     TEST_INFO << "boundaries: agent 源码根 = " << toGeneric(root) << std::endl;
 
@@ -1972,11 +1973,14 @@ TestResult testBoundaries() {
     Violations renderViolations;
     checkRenderLayerIncludes(root, renderViolations);
 
-    Violations ifaceViolations;
-    checkInterfaceTableCount(root, ifaceViolations);
-    checkInterfaceTableNames(root, ifaceViolations);
-    checkInterfaceTableQuadruple(root, ifaceViolations);
-    checkInterfaceTableLayout(root, ifaceViolations);
+    Violations ifaceCountViolations;
+    Violations ifaceNameViolations;
+    Violations ifaceQuadrupleViolations;
+    Violations ifaceLayoutViolations;
+    checkInterfaceTableCount(root, ifaceCountViolations);
+    checkInterfaceTableNames(root, ifaceNameViolations);
+    checkInterfaceTableQuadruple(root, ifaceQuadrupleViolations);
+    checkInterfaceTableLayout(root, ifaceLayoutViolations);
 
     Violations uiBlockViolations;
     checkTuiBlockNames(root, uiBlockViolations);
@@ -2024,10 +2028,10 @@ TestResult testBoundaries() {
     reportViolations(ruleLabel(4), exportViolations);
     reportViolations(ruleLabel(5), exportRawViolations);
     reportViolations(ruleLabel(6), renderViolations);
-    reportViolations(ruleLabel(7), ifaceViolations);
-    reportViolations(ruleLabel(8), ifaceViolations);
-    reportViolations(ruleLabel(9), ifaceViolations);
-    reportViolations(ruleLabel(10), ifaceViolations);
+    reportViolations(ruleLabel(7), ifaceCountViolations);
+    reportViolations(ruleLabel(8), ifaceNameViolations);
+    reportViolations(ruleLabel(9), ifaceQuadrupleViolations);
+    reportViolations(ruleLabel(10), ifaceLayoutViolations);
     reportViolations(ruleLabel(11), uiBlockViolations);
     reportViolations(ruleLabel(12), docPathViolations);
     reportViolations(ruleLabel(13), modelViolations);
