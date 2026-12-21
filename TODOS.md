@@ -56,3 +56,13 @@
 - exec_command 可以通过在多条命令中穿插 echo === xxx === 隔开输出
 
 ## 问题
+- subagent 的权限似乎没有冒泡到主程序，但tui有中断状态提示
+- subagent 并发引发错误
+
+[E] session store root
+'c:/users/24650/appdata/roaming/ag
+is already open by agent
+'agent_57', rejecting agent
+'agent_59' opening the same store
+root (one on-disk session store
+can only be written by one agent)
