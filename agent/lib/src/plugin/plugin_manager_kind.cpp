@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <mutex>
 #include <utility>
 
 namespace agentxx {
@@ -26,10 +27,10 @@ namespace {
 /// 运行器的回答经能力完成回调回来 (IO 线程), 这里用定时器把等待方唤醒: 回调只写状态 +
 /// 取消定时器, 所以等待方与回调在同一个线程上也不会互相等待。
 struct KindProviderCall {
-    bool                                done = false;
-    bool                                ok   = false;
-    std::string                         text;
-    std::unique_ptr<asio::steady_timer> wake;
+    std::mutex  mutex;
+    bool        done = false;
+    bool        ok   = false;
+    std::string text;
 };
 
 /// 能力完成回调的持有者: 把框架回调转发给调用方给的闭包
@@ -111,15 +112,23 @@ asio::awaitable<std::pair<bool, std::string>> PluginManager::invokeKindCapabilit
     if (!ioExecutor()) {
         co_return std::make_pair(false, std::string{"plugin host has no IO executor"});
     }
-    auto state     = std::make_shared<KindProviderCall>();
-    state->wake    = std::make_unique<asio::steady_timer>(ioExecutor());
-    auto bridge    = new KindCallBridge{[state](int32_t rc, const std::string& text) {
-        state->done = true;
-        state->ok   = rc == PLUGINXX_RESULT_OK;
-        state->text = text;
-        // 唤醒等待方: 还没在等的时候取消失败只说明没有等待项
+    auto state  = std::make_shared<KindProviderCall>();
+    auto wake   = std::make_shared<asio::steady_timer>(ioExecutor());
+    auto bridge = new KindCallBridge{[state, wake, ex = ioExecutor()](int32_t rc, const std::string& text) {
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->done = true;
+            state->ok   = rc == PLUGINXX_RESULT_OK;
+            state->text = text;
+        }
+        // 唤醒等待方: 定时器操作投递回所属执行器 (回调可能来自运行器线程)
         try {
-            state->wake->cancel();
+            asio::post(ex, [wake] {
+                try {
+                    wake->cancel();
+                } catch (...) {
+                }
+            });
         } catch (...) {
         }
     }};
@@ -152,11 +161,24 @@ asio::awaitable<std::pair<bool, std::string>> PluginManager::invokeKindCapabilit
     if (callErr.data) {
         pluginxx::hostMemoryFree(callErr.data);
     }
-    if (!state->done) {
-        state->wake->expires_after(std::chrono::milliseconds{timeoutMs});
-        co_await state->wake->async_wait(asio::as_tuple(asio::use_awaitable));
+    bool        done = false;
+    bool        ok   = false;
+    std::string text;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        done = state->done;
     }
-    if (!state->done) {
+    if (!done) {
+        wake->expires_after(std::chrono::milliseconds{timeoutMs});
+        co_await wake->async_wait(asio::as_tuple(asio::use_awaitable));
+    }
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        done = state->done;
+        ok   = state->ok;
+        text = state->text;
+    }
+    if (!done) {
         co_return std::make_pair(
             false,
             fmt::format(
@@ -166,14 +188,13 @@ asio::awaitable<std::pair<bool, std::string>> PluginManager::invokeKindCapabilit
             )
         );
     }
-    if (!state->ok) {
+    if (!ok) {
         co_return std::make_pair(
             false,
-            state->text.empty() ? fmt::format("the runner call `{}` failed", capability)
-                                : state->text
+            text.empty() ? fmt::format("the runner call `{}` failed", capability) : text
         );
     }
-    const KindAnswer answer = parseKindAnswer(state->text);
+    const KindAnswer answer = parseKindAnswer(text);
     co_return std::make_pair(answer.ok, answer.reason);
 }
 

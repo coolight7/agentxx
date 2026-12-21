@@ -186,6 +186,9 @@ public:
 private:
 
     struct TaskRecord {
+        /// 任务字段在工作线程与 HTTP 处理线程间共享: 读写字段前先持本锁
+        /// (锁序: tasksMutex_ → TaskRecord::mutex)
+        mutable std::mutex                 mutex;
         std::string                        id;
         std::string                        contextId;
         A2aTaskState                       state     = A2aTaskState::Submitted;

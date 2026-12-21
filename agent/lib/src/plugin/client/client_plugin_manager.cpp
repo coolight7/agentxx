@@ -41,7 +41,9 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <mutex>
 #include <thread>
+#include <unordered_map>
 
 #if XX_IS_WIN_D
 #ifndef WIN32_LEAN_AND_MEAN
@@ -1268,7 +1270,7 @@ namespace {
 ///
 /// 生命周期: 由第一次 `done` 自己释放 (每个请求一对象, 不常驻)。插件既不 `done`
 /// 也不返回就是违约, 对象会留下一个 (与框架对违约的处理一致: 只记日志, 不崩溃)。
-class ReplySlot {
+class ReplySlot : public std::enable_shared_from_this<ReplySlot> {
 public:
 
     /// 收尾回调: `status` + 结果正文 (晚到路径下正文已拷成自有字符串)
@@ -1278,6 +1280,19 @@ public:
         mgr_(std::move(mgr)),
         label_(std::move(label)),
         finalize_(std::move(fn)) {}
+
+    /// 创建并登记一个回调槽; 登记表持有引用, 直到回调或失败路径把它取走
+    static ReplySlot* create(
+        std::weak_ptr<ClientPluginManager> mgr,
+        std::string                        label,
+        Finalize                           fn
+    ) {
+        auto slot = std::make_shared<ReplySlot>(std::move(mgr), std::move(label), std::move(fn));
+        ReplySlot* raw = slot.get();
+        std::lock_guard<std::mutex> lock(tableMutex());
+        table()[raw] = std::move(slot);
+        return raw;
+    }
 
     /// 交给插件的完成通知 (`done` 保证恰好一次)
     PluginxxOperatorNotify notify() {
@@ -1289,42 +1304,63 @@ public:
         int32_t                   status,
         const PluginxxStringView* payload
     ) {
-        auto* slot = static_cast<ReplySlot*>(ud);
-        if (slot == nullptr) {
+        auto slot = take(ud);
+        if (!slot) {
+            XX_LOGW("[client_plugin] completion for an unknown or repeated reply slot ignored");
             return;
         }
-        if (slot->claimed_.exchange(true, std::memory_order_acq_rel)) {
-            XX_LOGW("[client_plugin] `{}`: repeated completion ignored", slot->label_);
-            return;
+        slot->deliver(status, payload);
+    }
+
+private:
+
+    /// 从登记表取走槽 (重复完成 / 迟到完成取不到, 不访问原对象)
+    static std::shared_ptr<ReplySlot> take(void* ud) {
+        if (ud == nullptr) {
+            return nullptr;
         }
+        std::lock_guard<std::mutex> lock(tableMutex());
+        auto                        it = table().find(ud);
+        if (it == table().end()) {
+            return nullptr;
+        }
+        auto slot = std::move(it->second);
+        table().erase(it);
+        return slot;
+    }
+
+    static std::mutex& tableMutex() {
+        static std::mutex mutex;
+        return mutex;
+    }
+
+    static std::unordered_map<const void*, std::shared_ptr<ReplySlot>>& table() {
+        static std::unordered_map<const void*, std::shared_ptr<ReplySlot>> slots;
+        return slots;
+    }
+
+    void deliver(int32_t status, const PluginxxStringView* payload) {
         std::string text;
         if (payload != nullptr && payload->data != nullptr) {
             text.assign(payload->data, static_cast<size_t>(payload->size));
         }
-        auto mgr = slot->mgr_.lock();
+        auto mgr = mgr_.lock();
         if (!mgr) {
-            delete slot;
             return;
         }
         if (mgr->isIoThread()) {
-            slot->finish(status, text);
-            delete slot;
+            finish(status, text);
             return;
         }
         // 插件从自己的线程完成: 收尾统一回到 client IO 线程 (界面状态归它)
-        ReplySlot* raw = slot;
         try {
-            mgr->postToIo([raw, status, text = std::move(text)]() {
-                raw->finish(status, text);
-                delete raw;
+            mgr->postToIo([self = shared_from_this(), status, text = std::move(text)]() mutable {
+                self->finish(status, text);
             });
         } catch (const std::exception& e) {
-            XX_LOGW("[client_plugin] `{}` completion dropped: {}", raw->label_, e.what());
-            delete raw;
+            XX_LOGW("[client_plugin] `{}` completion dropped: {}", label_, e.what());
         }
     }
-
-private:
 
     void finish(int32_t status, std::string_view text) {
         try {
@@ -1339,7 +1375,6 @@ private:
     std::weak_ptr<ClientPluginManager>   mgr_;
     std::string                          label_;
     Finalize                             finalize_;
-    std::atomic<bool>                    claimed_{false};
 };
 
 } // namespace
@@ -1600,13 +1635,12 @@ void ClientPluginManager::performToolRender(
         }
     };
 
-    auto slot = std::make_unique<ReplySlot>(
+    ReplySlot* raw = ReplySlot::create(
         weak_from_this(),
         std::string{"client.ui.tool_render:"} + toolName,
         std::move(finish)
     );
-    auto       notify = slot->notify();
-    ReplySlot* raw    = slot.release();
+    auto notify = static_cast<ReplySlot*>(raw)->notify();
 
     // 主程序内置工具行: 内容当场在 io 线程算完 (不跑插件代码、不投递)
     if (!isPluginContent) {
@@ -1729,14 +1763,13 @@ void ClientPluginManager::invokeCommand(const std::string& name, const std::stri
         dispatchCommandAction(std::string{text});
     };
 
-    auto slot = std::make_unique<ReplySlot>(
+    ReplySlot* raw = ReplySlot::create(
         weak_from_this(),
         std::string{"client.ui.command:"} + name,
         std::move(finish)
     );
-    auto                notify = slot->notify();
-    auto                owner  = inst->self.lock();
-    ReplySlot*          raw    = slot.release();
+    auto notify = static_cast<ReplySlot*>(raw)->notify();
+    auto owner  = inst->self.lock();
     if (!owner) {
         ReplySlot::onDone(raw, PLUGINXX_OPERATOR_FAILED, nullptr);
         return;

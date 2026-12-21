@@ -56,7 +56,7 @@ struct QqGatewayHooks {
 };
 
 /// 网关连接
-class QqGateway {
+class QqGateway : public std::enable_shared_from_this<QqGateway> {
 public:
 
     QqGateway(asio::any_io_executor ex, QqApi& api, const ChatbotNet* net);
@@ -138,6 +138,8 @@ private:
     /// 网络事件订阅句柄 (`stop` 里退订)
     /// - 句柄在主程序 io 线程经订阅回调写入, 插件 io 线程读, 所以用原子量
     std::atomic<PluginxxSubscription*>  netSub_{nullptr};
+    /// 网络事件回调的登记句柄 (不透明整数; 回调靠它查 weak_ptr)
+    void*                              netEventTarget_ = nullptr;
     std::string                    sessionId_;
     int64_t                        sequence_      = 0;
     int64_t                        heartbeatMs_   = 30000;

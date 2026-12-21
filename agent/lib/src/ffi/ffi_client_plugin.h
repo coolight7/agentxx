@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -179,10 +180,8 @@ public:
         return options_;
     }
 
-    /// 管理器 (未启用时为空)
-    std::shared_ptr<plugin::ClientPluginManager> manager() const {
-        return manager_;
-    }
+    /// 管理器 (未启用时为空; 任意线程读取, 内部加锁)
+    std::shared_ptr<plugin::ClientPluginManager> manager() const;
 
 private:
 
@@ -195,6 +194,9 @@ private:
     /// 加载协程 (client io 线程): 注入适配器 / 会话 / 数据目录 → 注册内置工具行 → 加载插件
     asio::awaitable<void> loadAsync();
 
+    /// 替换管理器 (与 [manager] 使用同一把锁)
+    void setManager(std::shared_ptr<plugin::ClientPluginManager> mgr);
+
     /// 内容全名: 先按全名精确匹配, 否则按短名唯一命中 (找不到 / 有歧义返回空)
     std::string fullIdOf(std::string_view id) const;
 
@@ -205,7 +207,8 @@ private:
     std::weak_ptr<FfiClientAgentIO> io_;
     FfiClientPluginOptions          options_;
 
-    /// 管理器 (options.enabled 为 false 时不创建)
+    /// 管理器 (options.enabled 为 false 时不创建); 跨线程读写由 managerMutex_ 保护
+    mutable std::mutex                           managerMutex_;
     std::shared_ptr<plugin::ClientPluginManager> manager_;
     /// 加载协程是否已经跑完 (诊断; 只在 client io 线程写)
     std::atomic<bool> loaded_{false};

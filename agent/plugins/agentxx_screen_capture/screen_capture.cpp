@@ -17,6 +17,7 @@ using Microsoft::WRL::ComPtr;
 
 #include "screen_capture.h"
 #include <atomic>
+#include <mutex>
 #include <thread>
 
 namespace agentxx_screen_capture_plugin {
@@ -44,8 +45,9 @@ public:
     }
 
     std::vector<ScreenFrame> captureAllScreens() {
-        std::vector<ScreenFrame> frames;
-        int                      screenCount = getScreenCount();
+        std::lock_guard<std::recursive_mutex> lock(captureMutex_);
+        std::vector<ScreenFrame>              frames;
+        int                                   screenCount = getScreenCount();
 
         for (int i = 0; i < screenCount; ++i) {
             auto frame = captureScreen(i);
@@ -58,7 +60,8 @@ public:
     }
 
     ScreenFrame captureMouseScreen() {
-        POINT cursorPos;
+        std::lock_guard<std::recursive_mutex> lock(captureMutex_);
+        POINT                                 cursorPos;
         if (!GetCursorPos(&cursorPos)) {
             XX_LOGE("ScreenCapture: GetCursorPos failed");
             return {};
@@ -93,7 +96,8 @@ public:
     }
 
     ScreenFrame captureScreen(int screenIndex) {
-        int screenCount = getScreenCount();
+        std::lock_guard<std::recursive_mutex> lock(captureMutex_);
+        int                                   screenCount = getScreenCount();
         if (screenIndex < 0 || screenIndex >= screenCount) {
             XX_LOGE("ScreenCapture: invalid screen index {}", screenIndex);
             return {};
@@ -789,10 +793,12 @@ private:
         return result;
     }
 
-    std::atomic<bool>   running_;
-    std::thread         stream_thread_;
-    int                 frame_rate_;
-    ScreenFrameListener listener_;
+    std::atomic<bool>       running_;
+    std::thread             stream_thread_;
+    int                     frame_rate_;
+    ScreenFrameListener     listener_;
+    /// 截屏工具与流式线程共用 GDI / DXGI 对象: 捕获入口串行执行
+    std::recursive_mutex    captureMutex_;
 
     bool                        dxgiAvailable_ = false;
     ComPtr<ID3D11Device>        d3dDevice_;

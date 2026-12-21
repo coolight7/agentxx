@@ -5,6 +5,7 @@
 #include "ftxui/dom/elements.hpp"
 #include "ftxui/screen/color.hpp"
 #include <memory>
+#include <vector>
 
 namespace agentxx::client {
 
@@ -56,19 +57,17 @@ public:
 
     /// 打开模态 (替换当前模态; 同一时刻仅一个模态)
     void pushModal(ftxui::Component modal) {
-        if (activeModal_) {
-            activeModal_->Detach();
-        }
+        retireActiveModal();
         activeModal_ = std::move(modal);
         Add(activeModal_);
     }
 
     /// 关闭当前模态
+    ///
+    /// 被关闭的模态先放到延迟释放表: 关闭动作可能正在它的回调/事件处理里执行,
+    /// 立即析构会把正在执行的闭包一起销毁。下一个事件/渲染开始时统一释放。
     void popModal() {
-        if (activeModal_) {
-            activeModal_->Detach();
-            activeModal_ = nullptr;
-        }
+        retireActiveModal();
     }
 
     bool hasModal() const {
@@ -76,6 +75,7 @@ public:
     }
 
     ftxui::Element OnRender() override {
+        retiredModals_.clear();
         if (activeModal_) {
             // 模态打开: 主界面被全屏蒙版完整遮挡, 不渲染 (省掉整棵树每帧的
             // 构建与布局开销 —— 消息列表懒布局是渲染成本的大头);
@@ -86,6 +86,7 @@ public:
     }
 
     bool OnEvent(ftxui::Event event) override {
+        retiredModals_.clear();
         if (activeModal_) {
             // 局部持有引用: 模态可能在自身 OnEvent 回调中 popModal()/pushModal() 替换自己,
             // 导致 activeModal_ 释放、正在执行的回调闭包随模态一起析构 (use-after-free)。
@@ -112,9 +113,19 @@ public:
 
 private:
 
-    ftxui::Component main_;
-    ftxui::Component activeModal_;
-    ftxui::Color     bgColor_ = ftxui::Color::Default;
+    void retireActiveModal() {
+        if (!activeModal_) {
+            return;
+        }
+        activeModal_->Detach();
+        retiredModals_.push_back(std::move(activeModal_));
+        activeModal_ = nullptr;
+    }
+
+    ftxui::Component               main_;
+    ftxui::Component               activeModal_;
+    std::vector<ftxui::Component>  retiredModals_;
+    ftxui::Color                   bgColor_ = ftxui::Color::Default;
 };
 
 } // namespace agentxx::client

@@ -65,6 +65,12 @@ struct TUICtx {
     )>
         requestServerListDir;
 
+    /// 把阻塞工作投递到界面线程之外执行 (未设置时就地执行)
+    std::function<void(std::function<void()>)> postBackgroundTask;
+
+    /// 把回调送回界面线程执行 (未设置时就地执行)
+    std::function<void(std::function<void()>)> postUiTask;
+
     /// 屏幕上方 Toast 提示 (UI 线程独占调用)
     std::function<void(std::string)> showToast;
 

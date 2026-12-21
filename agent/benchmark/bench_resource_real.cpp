@@ -71,6 +71,21 @@ namespace bench {
 
 namespace {
 
+/// 线程退出守卫: 提前返回时先停止 io_context / 释放 work guard 再 join
+struct ThreadExitGuard {
+    std::thread*          thread = nullptr;
+    std::function<void()> beforeJoin;
+
+    ~ThreadExitGuard() {
+        if (thread != nullptr && thread->joinable()) {
+            if (beforeJoin) {
+                beforeJoin();
+            }
+            thread->join();
+        }
+    }
+};
+
 // ---------------------------------------------------------------------------
 // 标准输出捕获 (真实 TUI 会把界面绘制到 fd 1, 需要隔离并统计渲染字节)
 // ---------------------------------------------------------------------------
@@ -489,6 +504,10 @@ void benchResourceRealTui() {
     std::thread agentThread([agent]() {
         agent->ioCtx->run();
     });
+    ThreadExitGuard agentThreadGuard{&agentThread, [&agentWork, &agent]() {
+        agentWork.reset();
+        agent->ioCtx->stop();
+    }};
     phaseTracker.mark("agent_constructed", "CodeAgent + io_context 线程已创建");
 
     asio::io_context clientCtx;
@@ -557,6 +576,8 @@ void benchResourceRealTui() {
     auto runtime = agent::LocalHostRuntime::create(agent, tui, std::move(rtCfg));
     if (!runtime) {
         std::cout << "  [resource][real_tui] LocalHostRuntime::create failed" << std::endl;
+        tui->stop();
+        capture.restore();
         return;
     }
     // 传输计数代理: 运行壳建好传输对后, 在客户端一侧再包一层计数
@@ -568,6 +589,10 @@ void benchResourceRealTui() {
     std::thread clientThread([&clientCtx]() {
         clientCtx.run();
     });
+    ThreadExitGuard clientThreadGuard{&clientThread, [&clientWork, &clientCtx]() {
+        clientWork.reset();
+        clientCtx.stop();
+    }};
     while (!serverReady.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
@@ -1518,6 +1543,10 @@ void benchResourcePluginAttrib() {
     std::thread agentThread([agent]() {
         agent->ioCtx->run();
     });
+    ThreadExitGuard agentThreadGuard{&agentThread, [&agentWork, &agent]() {
+        agentWork.reset();
+        agent->ioCtx->stop();
+    }};
 
     std::atomic<bool> initDone{false};
     asio::co_spawn(
@@ -2281,6 +2310,10 @@ static void runLongCtxScenario(bool withTui) {
     std::thread agentThread([agent]() {
         agent->ioCtx->run();
     });
+    ThreadExitGuard agentThreadGuard{&agentThread, [&agentWork, &agent]() {
+        agentWork.reset();
+        agent->ioCtx->stop();
+    }};
     phaseTracker.mark("agent_constructed", "CodeAgent + io_context 线程已创建");
     dumpPhaseBreakdown(std::cout, "agent_constructed");
 
@@ -2367,6 +2400,10 @@ static void runLongCtxScenario(bool withTui) {
     auto runtime = agent::LocalHostRuntime::create(agent, tui, std::move(rtCfg));
     if (!runtime) {
         std::cout << "  [resource] LocalHostRuntime::create failed" << std::endl;
+        if (withTui) {
+            tui->stop();
+        }
+        capture.restore();
         return;
     }
     // 传输计数代理: 运行壳建好传输对后, 在客户端一侧再包一层计数
@@ -2377,6 +2414,10 @@ static void runLongCtxScenario(bool withTui) {
     std::thread clientThread([&clientCtx]() {
         clientCtx.run();
     });
+    ThreadExitGuard clientThreadGuard{&clientThread, [&clientWork, &clientCtx]() {
+        clientWork.reset();
+        clientCtx.stop();
+    }};
     while (!serverReady.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
@@ -2682,6 +2723,27 @@ static void runLongCtxScenario(bool withTui) {
         tui->stop();
         capture.restore();
         std::cout << console.str();
+        // 与正常收尾同一顺序: 先停运行壳与两端 io 线程, 再释放绑定它们的对象
+        runtime->stop();
+        for (int i = 0; i < 500 && !runtimeStopped.load(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        clientWork.reset();
+        clientCtx.stop();
+        if (clientThread.joinable()) {
+            clientThread.join();
+        }
+        agentWork.reset();
+        agent->ioCtx->stop();
+        if (agentThread.joinable()) {
+            agentThread.join();
+        }
+        tui.reset();
+        pluginMgr.reset();
+        countingClient.reset();
+        runtime.reset();
+        std::error_code ec;
+        std::filesystem::remove_all(tmpDir, ec);
         return;
     }
 

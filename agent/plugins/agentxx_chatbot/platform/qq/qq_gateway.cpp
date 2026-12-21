@@ -8,6 +8,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
 
 namespace agentxx {
 namespace chatbot {
@@ -23,6 +27,48 @@ constexpr int64_t kIntentsGroupAndC2c = 1LL << 25;
 
 /// 握手超时 (网络表默认 8 秒, 平台偶有慢节点, 留足余量)
 constexpr int32_t kHandshakeTimeoutMs = 20000;
+
+/// 网络事件回调登记表: 回调只拿不透明 id, 靠 weak_ptr 找回网关
+/// (主程序 io 线程触发回调时, 网关可能已在插件 io 线程销毁)
+struct NetEventTargets {
+    std::mutex                                        mutex;
+    uint64_t                                          next = 1;
+    std::unordered_map<uint64_t, std::weak_ptr<QqGateway>> targets;
+
+    void* add(const std::shared_ptr<QqGateway>& gateway) {
+        std::lock_guard<std::mutex> lock(mutex);
+        const uint64_t              id = next++;
+        targets[id]                    = gateway;
+        return reinterpret_cast<void*>(static_cast<uintptr_t>(id));
+    }
+
+    std::shared_ptr<QqGateway> lockOf(void* ud) {
+        if (ud == nullptr) {
+            return nullptr;
+        }
+        const uint64_t id = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ud));
+        std::lock_guard<std::mutex> lock(mutex);
+        auto                        it = targets.find(id);
+        if (it == targets.end()) {
+            return nullptr;
+        }
+        return it->second.lock();
+    }
+
+    void remove(void* ud) {
+        if (ud == nullptr) {
+            return;
+        }
+        const uint64_t id = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ud));
+        std::lock_guard<std::mutex> lock(mutex);
+        targets.erase(id);
+    }
+};
+
+NetEventTargets& netEventTargets() {
+    static NetEventTargets targets;
+    return targets;
+}
 
 int64_t steadyNowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -64,10 +110,17 @@ void QqGateway::subscribeNetEvents() {
         return;
     }
     // 订阅不在本线程等表调用: 句柄在主程序 io 线程经回调交回
+    // - 事件回调只收到不透明 id, 实际对象从 weak_ptr 取, 不传递裸 this
+    // - 订阅回调同样拍 weak_ptr, 对象销毁后到达的回调不会访问旧对象
+    netEventTarget_ = netEventTargets().add(shared_from_this());
     const bool submitted = net_->subscribeEvents(
         &QqGateway::onNetEvent,
-        this,
-        [this](PluginxxSubscription* sub) {
+        netEventTarget_,
+        [weak = weak_from_this()](PluginxxSubscription* sub) {
+            auto self = weak.lock();
+            if (!self) {
+                return;
+            }
             if (sub == nullptr) {
                 XX_LOGW(
                     "[{}] failed to subscribe to network events (the gateway gets no connect/message events; check whether the host provides the broadcast table)",
@@ -75,12 +128,12 @@ void QqGateway::subscribeNetEvents() {
                 );
                 return;
             }
-            netSub_.store(sub);
+            self->netSub_.store(sub);
             // 句柄到得太晚 (网关已停): 立刻退订, 不留下收不到回收的订阅
-            if (stopped_.load()) {
-                netSub_.store(nullptr);
-                if (net_ != nullptr) {
-                    net_->unsubscribeEvents(sub);
+            if (self->stopped_.load()) {
+                self->netSub_.store(nullptr);
+                if (self->net_ != nullptr) {
+                    self->net_->unsubscribeEvents(sub);
                 }
             }
         }
@@ -94,15 +147,19 @@ void QqGateway::subscribeNetEvents() {
 }
 
 void QqGateway::onNetEvent(const PluginxxStringView* payload, void* ud) {
-    auto* self = static_cast<QqGateway*>(ud);
-    if (self == nullptr || payload == nullptr || payload->data == nullptr || payload->size <= 0) {
+    auto self = netEventTargets().lockOf(ud);
+    if (!self || payload == nullptr || payload->data == nullptr || payload->size <= 0) {
         return;
     }
     // 回调在主程序 io 线程: 网关状态只能在插件 io 线程上改
+    // 任务持有 shared_ptr: 即使对象随后停止/销毁, 排队任务也能安全进入并变空操作
     auto text = std::make_shared<std::string>(payload->data, static_cast<size_t>(payload->size));
-    asio::post(self->ex_, [self, text]() {
-        self->handleNetEvent(*text);
-    });
+    try {
+        asio::post(self->ex_, [self = std::move(self), text]() {
+            self->handleNetEvent(*text);
+        });
+    } catch (...) {
+    }
 }
 
 void QqGateway::handleNetEvent(const std::string& payload) {
@@ -183,11 +240,15 @@ void QqGateway::stop() {
         // 定时器带着 io 的 executor: 插件 io 线程停后不能再留着它
         reconnectTimer_.reset();
     }
-    // 先退订: 之后不会再有网络事件进到本对象 (已经在路上的由 stopped_ 挡掉)
+    // 先退订: 之后不会再有网络事件进到本对象 (已经在路上的靠 weak_ptr 判失效)
     if (auto* sub = netSub_.exchange(nullptr); sub != nullptr) {
         if (net_ != nullptr) {
             net_->unsubscribeEvents(sub);
         }
+    }
+    if (netEventTarget_ != nullptr) {
+        netEventTargets().remove(netEventTarget_);
+        netEventTarget_ = nullptr;
     }
     closeSocket();
     online_ = false;

@@ -74,6 +74,21 @@ namespace {
 // 插件加载辅助: 构建 5 常用插件配置并校验
 // ---------------------------------------------------------------------------
 
+/// 线程退出守卫: 提前返回时先停止 io_context / 释放 work guard 再 join
+struct ThreadExitGuard {
+    std::thread*          thread = nullptr;
+    std::function<void()> beforeJoin;
+
+    ~ThreadExitGuard() {
+        if (thread != nullptr && thread->joinable()) {
+            if (beforeJoin) {
+                beforeJoin();
+            }
+            thread->join();
+        }
+    }
+};
+
 struct PluginsLoadPlan {
     std::vector<agent::PluginConfig> agentConfigs;
     size_t                           foundCount = 0;
@@ -155,6 +170,10 @@ void benchResourceStdio() {
     std::thread agentThread([agent]() {
         agent->ioCtx->run();
     });
+    ThreadExitGuard agentThreadGuard{&agentThread, [&agentWork, &agent]() {
+        agentWork.reset();
+        agent->ioCtx->stop();
+    }};
     phaseTracker.mark("agent_constructed", "CodeAgent + io_context 线程已创建");
 
     asio::io_context clientCtx;
@@ -214,6 +233,10 @@ void benchResourceStdio() {
     std::thread clientThread([&clientCtx]() {
         clientCtx.run();
     });
+    ThreadExitGuard clientThreadGuard{&clientThread, [&clientWork, &clientCtx]() {
+        clientWork.reset();
+        clientCtx.stop();
+    }};
 
     // 等待 serverReady
     while (!serverReady.load()) {

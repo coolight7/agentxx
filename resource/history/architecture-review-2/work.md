@@ -145,3 +145,37 @@
   `async_work.cpp:563-600` 把所有后台任务的存储根定为 `{创建者会话目录}/agent`，
   而 `SessionClaims::claimStoreRoot`（`session_claims.cpp:50`）按存储根独占。
   记为 `analysis.md` A-17。
+
+## 2026-12-22
+
+### 第 1 批：跨线程与生命周期（高风险正确性）
+
+- 插件回调句柄（V-2）：`ReplySlot` 改成 `shared_ptr` + 登记表自持有，完成通知与失败路径都先从
+  登记表取走对象再执行；重复/迟到回调只记日志，不再访问已释放对象。`ToolContentDoneState`
+  改成共享登记表，生成函数抛异常或同步完成时不再重复 delete。
+- 插件加载线程（V-3）：agent / client 两侧 `runLoaderTask` 捕获工作体异常并保证完成通知一定会投递，
+  异常文本按“错误串”返回给加载协程。
+- 能力调用回调（V-4）：agent / client 两侧 `invokeKindCapability` 的等待状态加锁，回调只写状态并把
+  定时器取消投递回 io 执行器，不在运行器线程碰 asio 定时器。
+- 插件挂载（F-1、F-2）：`PluginMount::entries_` 改 `std::deque` 保持稳定地址；`mountOneAsync`
+  的配置文本拷进协程帧、`co_await` 后重新查记录，不再写已删除记录或持有跨挂起点的 `Entry*`。
+- chatbot（P-1、P-2）：`runOnIoBlocking` 的挂载结果/账号对象/关闭计数改共享持有者按值捕获；
+  `QqGateway` 改 `shared_ptr` 管理，网络事件回调只拿不透明登记 id 并用 `weak_ptr` 取对象，
+  排队任务与订阅回调都不再捕裸 `this`。
+- 媒体与网络（R-2、R-5、R-8）：`OrtModel` 加 `unloadLocked` 避免持锁重入；截屏捕获入口用
+  递归互斥量串行；websearch `netCallWait` 增加超时、超时调用网络取消，等待状态改堆上持有者，
+  回调晚到不会悬空。
+- 协议与 FFI（G-3、I-2）：A2A `TaskRecord` 自带互斥量，读取/取消/列表/清理都取一致快照；
+  `FfiClientPluginService::manager_` 改加锁访问器，构造/停止/查询不再并发读写同一 `shared_ptr`。
+- TUI（M-6、M-7、O-3、O-7）：`FilePickerOverlay` 目录扫描与本地文件读取/Base64 放后台
+  执行器，ui 回调经 `postUiTask` 回 UI 线程，异步回调统一持 `weak_ptr`；`ModalContainer`
+  关闭的弹窗先放延迟释放表；toast 定时器改在 client io 执行器上创建、回调持弱引用。
+- 其他：`SessionEventTarget` 跨线程重试限两次，超限丢弃；`runInternalAsync` 去掉吞异常的
+  空 catch 并记日志；benchmark 增加线程退出守卫，提前返回时先停 io_context/work guard 再 join，
+  长上下文 token 估算异常分支补完整收尾。
+- 验证：`windows_debug_build.bat --quick` 通过；`agentxx_test --log-level warn -f plugin_runtime
+  plugin_sdk client_plugins feature_points a2a websearch`（2698 通过）与
+  `tui_input`（125 通过）全绿。`boundaries` 与全量测试在后续统一跑。
+- 未完成（转入后续批次）：A-43（`AsyncWorkManager` 等待守卫改弱引用/自有生命周期，需管理器改
+  共享所有权）、A-46（`spawnBatch` 写出向量的形式化同步核验）、P-6（chatbot 面板 driver 拉取式
+  发布）、M-6 的初始构造目录扫描仍是同步（首次打开文件选择器时目录扫描仍在 UI 线程）。

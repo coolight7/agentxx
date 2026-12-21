@@ -1516,9 +1516,9 @@ asio::awaitable<bool> chatbotStartBody(
     // ---- 3. 挂人设根 ----
     // 顺序: 先在插件 io 线程上初始化调度对象 (不涉及主程序), 再在主程序 io 线程上挂根。
     {
-        std::string mountError;
-        bool        mountOk = false;
-        ctx.runOnIoBlocking([&]() {
+        // 超时后排队的工作可能晚于本函数执行: 结果写到共享对象, 不捕局部量引用
+        auto mountOk = std::make_shared<std::atomic<bool>>(false);
+        ctx.runOnIoBlocking([&ctx, ex, mountOk]() {
             ctx.router.build(ctx.config, ctx.config.behavior.maxChatsPerPersona, {});
             ctx.outbound.init(
                 ex,
@@ -1542,9 +1542,9 @@ asio::awaitable<bool> chatbotStartBody(
                     return platform != nullptr ? platform->caps() : ac::PlatformCaps{};
                 }
             );
-            mountOk = true;
+            mountOk->store(true, std::memory_order_release);
         });
-        if (!mountOk) {
+        if (!mountOk->load(std::memory_order_acquire)) {
             errorOut = "start: 插件 io 线程启动失败";
             ctx.stopIo();
             co_return false;
@@ -1576,14 +1576,22 @@ asio::awaitable<bool> chatbotStartBody(
             = [&ctx, accountId = account.id](ac::PlatformState state, std::string reason) {
                   ctx.engine.onPlatformState(accountId, state, reason);
               };
-        std::string accountId = account.id;
-        ctx.runOnIoBlocking([&]() {
-            auto* raw               = runtime.get();
-            ctx.accounts[accountId] = std::move(runtime);
-            if (!raw->platform->start(account, raw->sink)) {
-                ctx.log.warn(
-                    fmt::format("账号 '{}' 启动失败 (插件继续运行, 其它账号不受影响)", accountId)
-                );
+        // 排队任务拿共享持有者: 等待超时后调用方局部量失效也不影响它
+        struct PendingAccount {
+            std::string                  accountId;
+            std::unique_ptr<AccountRuntime> runtime;
+        };
+        auto pending = std::make_shared<PendingAccount>(
+            PendingAccount{account.id, std::move(runtime)}
+        );
+        ctx.runOnIoBlocking([&ctx, pending]() {
+            auto* raw                = pending->runtime.get();
+            ctx.accounts[pending->accountId] = std::move(pending->runtime);
+            if (!raw->platform->start(*raw->config, raw->sink)) {
+                ctx.log.warn(fmt::format(
+                    "账号 '{}' 启动失败 (插件继续运行, 其它账号不受影响)",
+                    pending->accountId
+                ));
             }
         });
     }
@@ -1821,10 +1829,10 @@ asio::awaitable<void> chatbotStopBody(
             // 任务记录清空: 未完成的任务由主程序按 owner 回收, 这里只丢业务字段
             c.tasks.clear();
         });
-        // 2. 关全部通道
-        size_t closed = 0;
-        c.runOnIoBlocking([&c, &closed]() {
-            closed = c.router.releaseAll("plugin_stopped");
+        // 2. 关全部通道 (结果写共享对象: 排队任务可能晚于本协程帧执行)
+        auto closed = std::make_shared<size_t>(0);
+        c.runOnIoBlocking([&c, closed]() {
+            *closed = c.router.releaseAll("plugin_stopped");
         });
         // 3. 卸根 (逆序; 异步完成)
         std::map<std::string, std::string, std::less<>> roots;
@@ -1845,7 +1853,11 @@ asio::awaitable<void> chatbotStopBody(
             std::lock_guard lock(c.accountsMutex);
             c.accounts.clear();
         }
-        c.log.info(fmt::format("已停止 (关闭 {} 个通道, 卸载 {} 个人设根)", closed, roots.size()));
+        c.log.info(fmt::format(
+            "已停止 (关闭 {} 个通道, 卸载 {} 个人设根)",
+            *closed,
+            roots.size()
+        ));
     }
     // 幂等: 上面已停过 (未启动时也走到这里, io 为空则直接返回)
     c.stopIo();

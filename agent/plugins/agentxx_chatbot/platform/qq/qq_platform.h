@@ -87,7 +87,7 @@ private:
     PlatformEventSink*     sink_ = nullptr;
     mutable std::mutex     mutex_;
     std::unique_ptr<QqApi>           api_;
-    std::unique_ptr<QqGateway>       gateway_;
+    std::shared_ptr<QqGateway>       gateway_;
     std::unique_ptr<QqMediaUploader> uploader_;
     PlatformState          state_ = PlatformState::Connecting;
     std::string            stateReason_;

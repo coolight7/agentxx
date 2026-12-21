@@ -44,6 +44,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
@@ -600,7 +601,7 @@ private:
     uint64_t                                    mountSeq_ = 0;
 
     /// 本挂载的实例记录 (按挂载顺序; `Entry::inst` 是强引用)
-    std::vector<Entry> entries_;
+    std::deque<Entry> entries_;
 
     /// 回收站: 拆挂载后仍需保活到本轮结束的工具对象 (执行中的调用)
     std::vector<std::shared_ptr<PluginTool>> retiredTools_;

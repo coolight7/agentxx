@@ -326,11 +326,21 @@ asio::awaitable<std::string> PluginManager::runLoaderTask(std::function<std::str
         std::chrono::steady_clock::time_point::max()
     );
     const bool posted = postToWorkerThread([result, fn, timer, ex]() {
-        *result = fn();
+        // 工作体的异常不能穿透线程池任务 (否则线程终止且等待方永不返回)
+        try {
+            *result = fn();
+        } catch (const std::exception& e) {
+            *result = e.what()[0] != '\0' ? e.what() : "plugin load task threw";
+        } catch (...) {
+            *result = "plugin load task threw an unknown exception";
+        }
         // 完成后回到 IO 线程: 只做一次 cancel, 不在这里执行任何插件代码
-        asio::post(ex, [timer] {
-            timer->cancel();
-        });
+        try {
+            asio::post(ex, [timer] {
+                timer->cancel();
+            });
+        } catch (...) {
+        }
     });
     if (!posted) {
         // 没有可用线程池: 退回调用线程执行 (与框架默认行为一致)

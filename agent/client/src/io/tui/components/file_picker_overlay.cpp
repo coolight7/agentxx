@@ -52,28 +52,52 @@ FilePickerOverlay::FilePickerOverlay(
     }
 }
 
-void FilePickerOverlay::navigateToLocal(std::string dirPath) {
-    localTab_.currentDir    = dirPath;
-    localTab_.selectedIndex = 0;
-    localTab_.entries.clear();
+namespace {
 
+bool pickerIsMediaFile(std::string_view ext) {
+    static const std::set<std::string_view> allMedia = {
+        ".png",  ".jpg", ".jpeg", ".webp", ".gif", ".bmp",  ".wav",  ".mp3",
+        ".ogg",  ".m4a", ".aac",  ".flac", ".mp4", ".mov", ".webm", ".mkv",
+    };
+    return allMedia.count(ext) > 0;
+}
+
+agentxx::agent::MediaType pickerGuessMediaType(const std::string& ext) {
+    static const std::set<std::string> imageExts
+        = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"};
+    static const std::set<std::string> audioExts
+        = {".wav", ".mp3", ".ogg", ".m4a", ".aac", ".flac"};
+    if (imageExts.count(ext)) {
+        return agentxx::agent::MediaType::Image;
+    }
+    if (audioExts.count(ext)) {
+        return agentxx::agent::MediaType::Audio;
+    }
+    return agentxx::agent::MediaType::Video;
+}
+
+} // namespace
+
+FilePickerOverlay::LocalScanResult
+    FilePickerOverlay::scanLocalDir(const std::string& dirPath, std::string parentName) {
+    LocalScanResult result;
     // 界面与线上传递的路径均为 UTF-8: 与文件系统交互前经 [utf8ToPath] 转换
     // (Windows 下 std::filesystem 的窄字符串构造按本地代码页解释, 中文路径会失败)
     std::error_code ec;
     auto            canonical = std::filesystem::canonical(utilxx_base::utf8ToPath(dirPath), ec);
     if (ec) {
-        XX_LOGW("[FilePicker] cannot canonical {}: {}", dirPath, ec.message());
-        return;
+        result.error = fmt::format("cannot canonical {}: {}", dirPath, ec.message());
+        return result;
     }
-    localTab_.currentDir = utilxx_base::pathToUtf8Generic(canonical);
+    result.canonicalDir = utilxx_base::pathToUtf8Generic(canonical);
 
     // 上级目录
     if (canonical.has_parent_path() && canonical.parent_path() != canonical) {
         DirEntry parentEntry;
-        parentEntry.name     = std::string(TuiI18n::instance().t("picker.parent"));
+        parentEntry.name     = std::move(parentName);
         parentEntry.fullPath = utilxx_base::pathToUtf8Generic(canonical.parent_path());
         parentEntry.isDir    = true;
-        localTab_.entries.push_back(std::move(parentEntry));
+        result.entries.push_back(std::move(parentEntry));
     }
 
     // 遍历当前目录
@@ -82,8 +106,9 @@ void FilePickerOverlay::navigateToLocal(std::string dirPath) {
 
     auto iter = std::filesystem::directory_iterator(canonical, ec);
     if (ec) {
-        XX_LOGW("[FilePicker] cannot list {}: {}", localTab_.currentDir, ec.message());
-        return;
+        result.error = fmt::format("cannot list {}: {}", result.canonicalDir, ec.message());
+        result.entries.clear();
+        return result;
     }
     for (const auto& entry : iter) {
         std::error_code ec2;
@@ -113,7 +138,7 @@ void FilePickerOverlay::navigateToLocal(std::string dirPath) {
             de.isDir     = false;
             de.sizeBytes = std::filesystem::file_size(entry.path(), ec2);
             de.mediaType = *mt;
-            de.supported = isSupportedMedia(ext);
+            de.supported = pickerIsMediaFile(ext);
             files.push_back(std::move(de));
         }
     }
@@ -127,11 +152,65 @@ void FilePickerOverlay::navigateToLocal(std::string dirPath) {
     });
 
     for (auto& d : dirs) {
-        localTab_.entries.push_back(std::move(d));
+        result.entries.push_back(std::move(d));
     }
     for (auto& f : files) {
-        localTab_.entries.push_back(std::move(f));
+        result.entries.push_back(std::move(f));
     }
+    result.ok = true;
+    return result;
+}
+
+void FilePickerOverlay::applyLocalScan(LocalScanResult result) {
+    localTab_.loading = false;
+    localTab_.selectedIndex = 0;
+    if (!result.ok) {
+        // 扫描失败: 保持原目录, 清空列表并显示错误行
+        XX_LOGW("[FilePicker] {}", result.error);
+        localTab_.error = result.error;
+        localTab_.entries.clear();
+    } else {
+        localTab_.error.clear();
+        localTab_.currentDir = std::move(result.canonicalDir);
+        localTab_.entries      = std::move(result.entries);
+    }
+    if (ctx_.postRedraw) {
+        ctx_.postRedraw();
+    }
+}
+
+void FilePickerOverlay::navigateToLocal(std::string dirPath) {
+    localTab_.selectedIndex = 0;
+    localTab_.entries.clear();
+    localTab_.error.clear();
+
+    const std::string parentName(TuiI18n::instance().t("picker.parent"));
+    const uint64_t    generation = ++navigationGeneration_;
+    auto              weak       = weak_from_this();
+    if (ctx_.postBackgroundTask && !weak.expired()) {
+        localTab_.loading = true;
+        ctx_.postBackgroundTask([weak, generation, dirPath, parentName]() {
+            auto result = std::make_shared<LocalScanResult>(scanLocalDir(dirPath, parentName));
+            auto self   = weak.lock();
+            if (!self) {
+                return;
+            }
+            auto apply = [weak, generation, result]() {
+                auto keep = weak.lock();
+                if (!keep || keep->navigationGeneration_ != generation) {
+                    return;
+                }
+                keep->applyLocalScan(std::move(*result));
+            };
+            if (self->ctx_.postUiTask) {
+                self->ctx_.postUiTask(std::move(apply));
+            } else {
+                apply();
+            }
+        });
+        return;
+    }
+    applyLocalScan(scanLocalDir(dirPath, parentName));
 }
 
 void FilePickerOverlay::navigateToServer(std::string dirPath) {
@@ -153,24 +232,30 @@ void FilePickerOverlay::navigateToServer(std::string dirPath) {
     ctx_.requestServerListDir(
         dirPath,
         std::move(exts),
-        [this](const agentxx::client::ServerListDirResult& res) {
-            serverTab_.loading = false;
-            if (!res.ok) {
-                serverTab_.error = res.error.empty() ? "unknown error" : res.error;
-                ctx_.postRedraw();
+        [weak = weak_from_this()](const agentxx::client::ServerListDirResult& res) {
+            // 响应回来前弹窗可能已被替换/关闭: 用 weak_ptr 判活, 不访问已析构对象
+            auto self = weak.lock();
+            if (!self) {
                 return;
             }
-            serverTab_.currentDir    = res.currentDir;
-            serverTab_.selectedIndex = 0;
-            serverTab_.entries.clear();
+            auto& serverTab = self->serverTab_;
+            serverTab.loading = false;
+            if (!res.ok) {
+                serverTab.error = res.error.empty() ? "unknown error" : res.error;
+                self->ctx_.postRedraw();
+                return;
+            }
+            serverTab.currentDir    = res.currentDir;
+            serverTab.selectedIndex = 0;
+            serverTab.entries.clear();
 
             // 若有上级目录, 添加上级目录条目
             if (!res.parentDir.empty()) {
                 DirEntry parentEntry;
-                parentEntry.name     = std::string(TuiI18n::instance().t("picker.parent"));
+                parentEntry.name = std::string(TuiI18n::instance().t("picker.parent"));
                 parentEntry.fullPath = res.parentDir;
                 parentEntry.isDir    = true;
-                serverTab_.entries.push_back(std::move(parentEntry));
+                serverTab.entries.push_back(std::move(parentEntry));
             }
 
             for (const auto& e : res.entries) {
@@ -181,9 +266,9 @@ void FilePickerOverlay::navigateToServer(std::string dirPath) {
                 de.supported = e.supported;
                 de.sizeBytes = e.sizeBytes;
                 de.mediaType = e.mediaType;
-                serverTab_.entries.push_back(std::move(de));
+                serverTab.entries.push_back(std::move(de));
             }
-            ctx_.postRedraw();
+            self->ctx_.postRedraw();
         }
     );
 }
@@ -240,6 +325,91 @@ agentxx::agent::MediaType FilePickerOverlay::guessMediaType(const std::string& e
     return agentxx::agent::MediaType::Video;
 }
 
+FilePickerOverlay::LocalFileResult FilePickerOverlay::readLocalMedia(const DirEntry& entry) {
+    LocalFileResult result;
+    result.selectedPath = entry.fullPath;
+    std::error_code ec;
+    auto            filePath = utilxx_base::utf8ToPath(entry.fullPath);
+    auto            fileSize = std::filesystem::file_size(filePath, ec);
+    if (ec) {
+        result.error  = LocalFileResult::Error::StatFailed;
+        result.detail = ec.message();
+        return result;
+    }
+    auto ext  = utilxx_base::toLower(utilxx_base::pathToUtf8Generic(filePath.extension()));
+    auto mime = agentxx::agent::mimeTypeFromExtension(ext);
+    if (mime.empty()) {
+        result.error = LocalFileResult::Error::BadType;
+        return result;
+    }
+    result.fileSize = fileSize;
+    result.maxSize  = agentxx::agent::maxBytesForMediaType(entry.mediaType);
+    if (fileSize > result.maxSize) {
+        result.error = LocalFileResult::Error::TooLarge;
+        return result;
+    }
+    std::ifstream ifs(filePath, std::ios::binary);
+    if (!ifs) {
+        result.error = LocalFileResult::Error::OpenFailed;
+        return result;
+    }
+    std::string fileData(
+        (std::istreambuf_iterator<char>(ifs)),
+        std::istreambuf_iterator<char>()
+    );
+    ifs.close();
+
+    agentxx::agent::MediaAttachment att;
+    att.type        = entry.mediaType;
+    att.displayName = entry.name;
+    att.mimeType    = std::string(mime);
+    att.pathOrUrl   = entry.fullPath;
+    att.dataUrl     = fmt::format("data:{};base64,{}", mime, utilxx_base::base64Encode(fileData));
+    att.sizeBytes   = fileSize;
+    result.attachment    = std::move(att);
+    result.hasAttachment = true;
+    return result;
+}
+
+void FilePickerOverlay::applyLocalSelection(LocalFileResult result) {
+    switch (result.error) {
+        case LocalFileResult::Error::None:
+            break;
+        case LocalFileResult::Error::StatFailed:
+            if (ctx_.showToast) {
+                ctx_.showToast(trf("toast.attachReadFail", result.detail));
+            }
+            return;
+        case LocalFileResult::Error::BadType:
+            if (ctx_.showToast) {
+                ctx_.showToast(std::string(TuiI18n::instance().t("toast.attachBadType")));
+            }
+            return;
+        case LocalFileResult::Error::TooLarge:
+            if (ctx_.showToast) {
+                ctx_.showToast(trf(
+                    "toast.attachTooLarge",
+                    fmt::format("{:.1f} MB", static_cast<double>(result.fileSize) / (1024.0 * 1024.0)),
+                    fmt::format("{:.0f} MB", static_cast<double>(result.maxSize) / (1024.0 * 1024.0))
+                ));
+            }
+            return;
+        case LocalFileResult::Error::OpenFailed:
+            if (ctx_.showToast) {
+                ctx_.showToast(std::string(TuiI18n::instance().t("toast.attachOpenFail")));
+            }
+            return;
+    }
+    if (onSelectAttachment_) {
+        onSelectAttachment_(std::move(result.attachment));
+    } else if (onSelectFile_) {
+        onSelectFile_(std::move(result.selectedPath));
+    }
+    if (onClose_) {
+        onClose_();
+    }
+}
+
 void FilePickerOverlay::confirmSelection() {
     auto& curTab = (activeTab_ == PickerTab::Local) ? localTab_ : serverTab_;
     if (curTab.selectedIndex < 0
@@ -263,63 +433,33 @@ void FilePickerOverlay::confirmSelection() {
 
     // 选中支持的媒体文件
     if (activeTab_ == PickerTab::Local) {
-        // 本地附件: 预检大小、读取并 Base64 编码为 Data URL
-        // (路径字符串为 UTF-8, 访问文件系统前经 [utf8ToPath] 转换)
-        std::error_code ec;
-        auto            filePath = utilxx_base::utf8ToPath(entry.fullPath);
-        auto            fileSize = std::filesystem::file_size(filePath, ec);
-        if (ec) {
-            if (ctx_.showToast) {
-                ctx_.showToast(trf("toast.attachReadFail", ec.message()));
-            }
+        // 本地附件: 文件读取与 Base64 编码放界面线程之外做
+        auto weak = weak_from_this();
+        if (ctx_.postBackgroundTask && !weak.expired()) {
+            const DirEntry entryCopy = entry;
+            ctx_.postBackgroundTask([weak, entryCopy]() {
+                auto result = std::make_shared<LocalFileResult>(readLocalMedia(entryCopy));
+                auto self   = weak.lock();
+                if (!self) {
+                    return;
+                }
+                auto apply = [weak, result]() {
+                    auto keep = weak.lock();
+                    if (!keep) {
+                        return;
+                    }
+                    keep->applyLocalSelection(std::move(*result));
+                };
+                if (self->ctx_.postUiTask) {
+                    self->ctx_.postUiTask(std::move(apply));
+                } else {
+                    apply();
+                }
+            });
             return;
         }
-        auto ext  = utilxx_base::toLower(utilxx_base::pathToUtf8Generic(filePath.extension()));
-        auto mime = agentxx::agent::mimeTypeFromExtension(ext);
-        if (mime.empty()) {
-            if (ctx_.showToast) {
-                ctx_.showToast(std::string(TuiI18n::instance().t("toast.attachBadType")));
-            }
-            return;
-        }
-        uint64_t maxSize = agentxx::agent::maxBytesForMediaType(entry.mediaType);
-        if (fileSize > maxSize) {
-            if (ctx_.showToast) {
-                ctx_.showToast(
-                    trf("toast.attachTooLarge",
-                        fmt::format("{:.1f} MB", static_cast<double>(fileSize) / (1024.0 * 1024.0)),
-                        fmt::format("{:.0f} MB", static_cast<double>(maxSize) / (1024.0 * 1024.0)))
-                );
-            }
-            return;
-        }
-
-        std::ifstream ifs(filePath, std::ios::binary);
-        if (!ifs) {
-            if (ctx_.showToast) {
-                ctx_.showToast(std::string(TuiI18n::instance().t("toast.attachOpenFail")));
-            }
-            return;
-        }
-        std::string fileData(
-            (std::istreambuf_iterator<char>(ifs)),
-            std::istreambuf_iterator<char>()
-        );
-        ifs.close();
-
-        agentxx::agent::MediaAttachment att;
-        att.type        = entry.mediaType;
-        att.displayName = entry.name;
-        att.mimeType    = std::string(mime);
-        att.pathOrUrl   = entry.fullPath;
-        att.dataUrl   = fmt::format("data:{};base64,{}", mime, utilxx_base::base64Encode(fileData));
-        att.sizeBytes = fileSize;
-
-        if (onSelectAttachment_) {
-            onSelectAttachment_(std::move(att));
-        } else if (onSelectFile_) {
-            onSelectFile_(entry.fullPath);
-        }
+        applyLocalSelection(readLocalMedia(entry));
+        return;
     } else {
         // 服务端附件: 直接构造服务端路径附件 (dataUrl 留空, 服务端自主加载并转 Base64)
         auto ext = utilxx_base::toLower(

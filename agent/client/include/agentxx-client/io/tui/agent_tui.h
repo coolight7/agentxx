@@ -886,9 +886,6 @@ private:
     std::string pendingNewModel_;
     /// toast 显示起始时刻 (渲染时据此判断是否超过 kToastDuration)
     std::chrono::steady_clock::time_point toastShownAt_;
-    /// toast 超时定时器 (client io_context 上): 超时后仅触发重绘,
-    /// 由 UI 线程渲染时清除状态; stop() 时 cancel 避免挂起等待
-    std::shared_ptr<asio::steady_timer> toastTimer_;
     /// toast 显示时长
     static constexpr std::chrono::seconds kToastDuration{3};
 

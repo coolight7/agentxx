@@ -25,6 +25,7 @@
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/io_context.hpp"
+#include "asio/post.hpp"
 #include "asio/steady_timer.hpp"
 #include "asio/use_awaitable.hpp"
 #include "fmt/format.h"
@@ -190,6 +191,30 @@ void TUIClientAgentIO::start() {
               };
         ctx_.showToast = [this](std::string msg) {
             showToast(std::move(msg));
+        };
+        // 界面线程之外的阻塞工作 (目录扫描 / 附件读取): 投到 client io 线程执行,
+        // 完成回调经 enqueueUiAction 回到界面线程
+        auto weakSelf = weak_from_this();
+        ctx_.postBackgroundTask = [weakSelf, ex = ex_](std::function<void()> fn) {
+            if (!fn) {
+                return;
+            }
+            auto task = std::make_shared<std::function<void()>>(std::move(fn));
+            try {
+                asio::post(ex, [weakSelf, task]() {
+                    if (!weakSelf.lock()) {
+                        return;
+                    }
+                    try {
+                        (*task)();
+                    } catch (...) {
+                    }
+                });
+            } catch (...) {
+            }
+        };
+        ctx_.postUiTask = [this](std::function<void()> fn) {
+            enqueueUiAction(std::move(fn));
         };
         ctx_.theme          = &theme_;
         ctx_.sessionId      = currentSessionId();
@@ -706,12 +731,7 @@ void TUIClientAgentIO::stop() {
     if (uiThread_.joinable()) {
         uiThread_.join();
     }
-    // 取消 toast 超时定时器: 避免退出后残留挂起等待触发 use-after-free
-    // (回调捕获 this; cancel 后回调以 operation_aborted 返回, 不访问 this)
-    if (toastTimer_) {
-        toastTimer_->cancel();
-    }
-    // 同理取消历史分页看门狗 (回调持弱引用, cancel 只是不留下无意义的等待)
+    // 历史分页看门狗 (回调持弱引用, cancel 只是不留下无意义的等待)
     if (historyPageTimer_) {
         historyPageTimer_->cancel();
         historyPageTimer_.reset();

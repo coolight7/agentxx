@@ -129,7 +129,7 @@ bool QqPlatform::start(const AccountConfig& cfg, PlatformEventSink& sink) {
             }
         }
         uploader_ = std::make_unique<QqMediaUploader>(*api_, cfg.id);
-        gateway_  = std::make_unique<QqGateway>(ex_, *api_, net_);
+        gateway_  = std::make_shared<QqGateway>(ex_, *api_, net_);
     }
 
     QqGatewayHooks hooks;

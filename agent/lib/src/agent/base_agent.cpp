@@ -2392,7 +2392,8 @@ asio::awaitable<BaseAgent::SimpleRunResult> BaseAgent::runInternalAsync(
                         oss += ch.data;
                     }
                 }
-            } catch (...) {
+            } catch (const std::exception& e) {
+                XX_LOGW("[agent] stream chunk parse failed: {}", e.what());
             }
         }
         if (callback) {

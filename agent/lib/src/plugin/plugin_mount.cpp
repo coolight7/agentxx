@@ -267,6 +267,8 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
     const std::string workDir   = ctx->getSessionBaseWorkDir(std::string{});
     const std::string language  = ctx->agentConfig ? ctx->agentConfig->language : std::string{};
     const std::string modelJson = host->getModelConfigJson();
+    // 配置文本拷贝到本协程帧: 等待挂载回调期间条目可能被其它协程移出表
+    const std::string mountConfig = entry->mount.configJson;
 
     AgentxxPluginAgentMountSpec spec{};
     spec.struct_size = sizeof(AgentxxPluginAgentMountSpec);
@@ -276,7 +278,7 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
     spec.work_dir    = PluginStringView::from(workDir);
     spec.language    = PluginStringView::from(language);
     spec.model_json  = PluginStringView::from(modelJson);
-    spec.config_json = PluginStringView::from(entry->mount.configJson);
+    spec.config_json = PluginStringView::from(mountConfig);
     spec.mount_seq   = mountSeq_;
 
     std::string mountError;
@@ -303,6 +305,7 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
             revokeEntry(*failed);
             failed->mount.mountUserData   = nullptr;
             failed->mount.pluginMounted   = false;
+            failed->mount.mountInFlight   = false;
             failed->mount.resourcesFrozen = false; // 允许重新挂载时再次声明
         }
         std::erase_if(entries_, [&inst](const Entry& item) {
@@ -317,13 +320,31 @@ asio::awaitable<bool> PluginMount::mountOneAsync(std::shared_ptr<PluginInstance>
                 host->unregisterCapability(inst.get(), cap.name, {});
             }
         }
-        entry->mount.mountInFlight = false;
         co_return false;
     }
-    entry->mount.mountUserData   = mountResult;
-    entry->mount.pluginMounted   = true;
-    entry->mount.mountInFlight   = false;
-    entry->mount.resourcesFrozen = true; // 挂载收尾: 资源声明固定 (运行时注册会被拒)
+    // 等待期间记录可能被其它协程摘掉: 重新查找, 不持有跨挂起点的旧指针
+    auto* live = findEntry(inst.get());
+    if (live == nullptr) {
+        XX_LOGW("agent '{}' plugin `{}` mount record disappeared while mounting", agentId_, inst->name);
+        if (inst->unmountFn && mountResult != nullptr) {
+            std::string rollbackError;
+            co_await pluginxx::awaitPluginLifecycleVoid(
+                host->runtime(),
+                inst,
+                [inst, mountResult](
+                    const PluginxxOperatorNotify* notify,
+                    PluginxxString*               err
+                ) { inst->unmountFn(inst->pluginCtx, mountResult, notify, err); },
+                "plugin mount rollback",
+                rollbackError
+            );
+        }
+        co_return false;
+    }
+    live->mount.mountUserData   = mountResult;
+    live->mount.pluginMounted   = true;
+    live->mount.mountInFlight   = false;
+    live->mount.resourcesFrozen = true; // 挂载收尾: 资源声明固定 (运行时注册会被拒)
     // 挂载期间实例被请求关闭: 立刻拆掉, 否则注册会在关闭流程之后残留
     if (inst->lifetime && inst->lifetime->closeRequested()) {
         co_await unmountOneAsync(inst);

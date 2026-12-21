@@ -25,6 +25,7 @@
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/io_context.hpp"
+#include "asio/post.hpp"
 #include "asio/steady_timer.hpp"
 #include "asio/use_awaitable.hpp"
 #include "fmt/format.h"
@@ -126,19 +127,27 @@ void TUIClientAgentIO::showToast(std::string text) {
     // 设置文本与起始时刻, 由渲染帧检查超时并清除 (见 start() 主渲染器)
     toastText_    = std::move(text);
     toastShownAt_ = std::chrono::steady_clock::now();
-    if (!toastTimer_) {
-        toastTimer_ = std::make_shared<asio::steady_timer>(ex_);
+    // 定时器只在 client io 执行器上创建与等待 (不跨线程碰 asio 对象);
+    // 超时只触发一次重绘, 清除由 UI 线程下一帧渲染检查 toastShownAt_ 完成
+    auto weak = weak_from_this();
+    try {
+        asio::post(ex_, [weak]() {
+            auto self = weak.lock();
+            if (!self) {
+                return;
+            }
+            auto timer = std::make_shared<asio::steady_timer>(self->ex_, kToastDuration);
+            timer->async_wait([weak, timer](utilxx_base::AsioErrorCode ec) {
+                if (ec) {
+                    return;
+                }
+                if (auto keep = weak.lock()) {
+                    keep->postRedraw();
+                }
+            });
+        });
+    } catch (...) {
     }
-    // 取消上一次挂起的等待 (连续提示时以最后一次为准重新计时)
-    toastTimer_->cancel();
-    toastTimer_->expires_after(kToastDuration);
-    // 回调仅触发重绘, 不写 UI 状态 (toastText_ 为 UI 线程独占, 无锁);
-    // 超时清除由 UI 线程下一帧渲染时执行, 避免跨线程数据竞争
-    toastTimer_->async_wait([this](utilxx_base::AsioErrorCode ec) {
-        if (!ec) {
-            postRedraw();
-        }
-    });
 }
 
 void TUIClientAgentIO::uiToast(std::string text, int level) {

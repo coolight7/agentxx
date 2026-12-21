@@ -1010,7 +1010,8 @@ utilxx_base::Json overlayBlocksOf(std::string_view payload);
 /// - 确认选中文件后调用 onSelectFile 回调, 外部完成预检、Base64 编码并挂载到托盘
 /// - 命中区域经 UiHitMap 登记: 仅当前 tab 真正渲染出来的按钮/条目才会命中
 ///   (跨设备标签页按钮仅跨设备时渲染, 因此同设备下不会被误点)
-class FilePickerOverlay : public ftxui::ComponentBase {
+class FilePickerOverlay : public ftxui::ComponentBase,
+                           public std::enable_shared_from_this<FilePickerOverlay> {
 public:
 
     FilePickerOverlay(
@@ -1068,6 +1069,38 @@ private:
         std::string           error;
     };
 
+    /// 目录扫描结果 (在后台线程生成, 回 UI 线程应用)
+    struct LocalScanResult {
+        bool                  ok = false;
+        std::string           error;
+        std::string           canonicalDir;
+        std::vector<DirEntry> entries;
+    };
+
+    /// 本地文件读取结果 (错误分类回到 UI 线程后再翻译成提示文案)
+    struct LocalFileResult {
+        enum class Error {
+            None,
+            StatFailed,
+            BadType,
+            TooLarge,
+            OpenFailed,
+        };
+
+        Error                                    error = Error::None;
+        std::string                              detail;
+        uint64_t                                 fileSize = 0;
+        uint64_t                                 maxSize  = 0;
+        std::string                              selectedPath;
+        agentxx::agent::MediaAttachment          attachment;
+        bool                                     hasAttachment = false;
+    };
+
+    static LocalScanResult scanLocalDir(const std::string& dirPath, std::string parentName);
+    void                   applyLocalScan(LocalScanResult result);
+    static LocalFileResult readLocalMedia(const DirEntry& entry);
+    void                   applyLocalSelection(LocalFileResult result);
+
     void                      navigateToLocal(std::string dirPath);
     void                      navigateToServer(std::string dirPath);
     void                      switchTab(PickerTab tab);
@@ -1079,6 +1112,9 @@ private:
     /// 当前生效的 tab 状态
     TabState&       currentTab();
     const TabState& currentTab() const;
+
+    /// 导航代次: 后台扫描回来时据此丢弃旧结果
+    uint64_t navigationGeneration_ = 0;
 
     /// 条目命中 id (含 tab 归属与条目下标, 避免两个 tab 的条目 id 冲突)
     static std::string itemHitId(PickerTab tab, size_t index);

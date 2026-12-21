@@ -44,10 +44,20 @@ asio::awaitable<std::string> ClientPluginManager::runLoaderTask(std::function<st
         std::chrono::steady_clock::time_point::max()
     );
     const bool posted = postToWorkerThread([result, fn, timer, ex]() {
-        *result = fn();
-        asio::post(ex, [timer] {
-            timer->cancel();
-        });
+        // 工作体的异常不能穿透线程池任务 (否则线程终止且等待方永不返回)
+        try {
+            *result = fn();
+        } catch (const std::exception& e) {
+            *result = e.what()[0] != '\0' ? e.what() : "plugin load task threw";
+        } catch (...) {
+            *result = "plugin load task threw an unknown exception";
+        }
+        try {
+            asio::post(ex, [timer] {
+                timer->cancel();
+            });
+        } catch (...) {
+        }
     });
     if (!posted) {
         // 没有可用线程池: 退回调用线程执行 (与框架默认行为一致)

@@ -6,7 +6,9 @@
 #include "agentxx/event/naming.h"
 #include "agentxx/util/observability.h"
 #include "asio/post.hpp"
+#include <atomic>
 #include <chrono>
+#include <memory>
 #include <string_view>
 #include <utility>
 
@@ -32,11 +34,17 @@ bool isAsyncResultEvent(std::string_view eventName) {
 
 } // namespace
 
-EventTarget makeSessionEventTarget(std::weak_ptr<agentxx::agent::AgentContext> ctx, std::string sessionId) {
+namespace {
+
+EventTarget makeSessionEventTargetImpl(
+    std::weak_ptr<agentxx::agent::AgentContext> ctx,
+    std::string                                 sessionId,
+    std::shared_ptr<std::atomic<int>>           retryCount
+) {
     EventTarget target;
     // 主程序 agent 的等待分组约定: 关停借用共享事件中心时按它取消自己会话的等待
     target.groupKey = sessionGroupKey(sessionId);
-    target.deliver = [ctx, sessionId = std::move(sessionId)](
+    target.deliver = [ctx, sessionId = std::move(sessionId), retryCount](
                          const EventDelivery& d
                      ) -> EventDeliveryOutcome {
         auto context = ctx.lock();
@@ -80,18 +88,27 @@ EventTarget makeSessionEventTarget(std::weak_ptr<agentxx::agent::AgentContext> c
                 ex = context->bus->executor();
             }
             if (ex) {
-                std::weak_ptr<agentxx::agent::AgentContext> weakCtx = ctx;
-                asio::post(
-                    ex,
-                    [weakCtx, sessionIdCopy = sessionId, d]() {
-                        auto retry = makeSessionEventTarget(weakCtx, sessionIdCopy);
-                        if (retry.deliver) {
-                            (void)retry.deliver(d);
+                // 最多重试两次: 投递到的执行器可能不是会话绑定的那条线程,
+                // 一直自投递会形成无限循环 (每次都会重新排队)
+                if (retryCount->fetch_add(1, std::memory_order_acq_rel) < 2) {
+                    std::weak_ptr<agentxx::agent::AgentContext> weakCtx = ctx;
+                    asio::post(
+                        ex,
+                        [weakCtx, sessionIdCopy = sessionId, d, retryCount]() {
+                            auto retry = makeSessionEventTargetImpl(
+                                weakCtx,
+                                sessionIdCopy,
+                                retryCount
+                            );
+                            if (retry.deliver) {
+                                (void)retry.deliver(d);
+                            }
                         }
-                    }
-                );
-                return okOut(DeliverResult::Queued);
+                    );
+                    return okOut(DeliverResult::Queued);
+                }
             }
+            return dropOut("wrong-thread");
         }
         if (d.delivery == "none") {
             // 只留在事件中心, 供 status/list 查
@@ -185,6 +202,16 @@ EventTarget makeSessionEventTarget(std::weak_ptr<agentxx::agent::AgentContext> c
         }
     };
     return target;
+}
+
+} // namespace
+
+EventTarget makeSessionEventTarget(std::weak_ptr<agentxx::agent::AgentContext> ctx, std::string sessionId) {
+    return makeSessionEventTargetImpl(
+        std::move(ctx),
+        std::move(sessionId),
+        std::make_shared<std::atomic<int>>(0)
+    );
 }
 
 } // namespace events

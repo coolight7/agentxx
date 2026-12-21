@@ -158,6 +158,24 @@ struct OrtModel::Impl {
     std::vector<std::string> outputs;
     std::string              modelPath;
     std::mutex               mutex;
+
+    /// 释放会话与内存 (调用方已持有 mutex)
+    void unloadLocked() {
+        const OrtApi* api = ortApi();
+        if (api != nullptr) {
+            if (session != nullptr) {
+                api->ReleaseSession(session);
+                session = nullptr;
+            }
+            if (memory != nullptr) {
+                api->ReleaseMemoryInfo(memory);
+                memory = nullptr;
+            }
+        }
+        inputs.clear();
+        outputs.clear();
+        modelPath.clear();
+    }
 };
 
 OrtModel::OrtModel()
@@ -240,20 +258,7 @@ TensorDtype OrtModel::inputType(size_t index) const {
 
 void OrtModel::unload() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    const OrtApi*               api = ortApi();
-    if (api != nullptr) {
-        if (impl_->session != nullptr) {
-            api->ReleaseSession(impl_->session);
-            impl_->session = nullptr;
-        }
-        if (impl_->memory != nullptr) {
-            api->ReleaseMemoryInfo(impl_->memory);
-            impl_->memory = nullptr;
-        }
-    }
-    impl_->inputs.clear();
-    impl_->outputs.clear();
-    impl_->modelPath.clear();
+    impl_->unloadLocked();
 }
 
 bool OrtModel::load(const std::string& modelPath, std::string& error) {
@@ -271,6 +276,9 @@ bool OrtModel::load(const std::string& modelPath, std::string& error) {
     if (env == nullptr) {
         error = envError;
         return false;
+    }
+    if (impl_->session != nullptr) {
+        impl_->unloadLocked();
     }
 
     OrtSessionOptions* options = nullptr;
@@ -295,7 +303,7 @@ bool OrtModel::load(const std::string& modelPath, std::string& error) {
     OrtMemoryInfo* memory = nullptr;
     status = api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &memory);
     if (!okStatus(api, status, error, "CreateCpuMemoryInfo failed")) {
-        unload();
+        impl_->unloadLocked();
         return false;
     }
     impl_->memory = memory;
@@ -332,7 +340,7 @@ bool OrtModel::load(const std::string& modelPath, std::string& error) {
     impl_->modelPath = modelPath;
     if (impl_->inputs.empty()) {
         error = "model has no inputs: " + modelPath;
-        unload();
+        impl_->unloadLocked();
         return false;
     }
     return true;

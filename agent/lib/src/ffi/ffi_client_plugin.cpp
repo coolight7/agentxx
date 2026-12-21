@@ -236,17 +236,27 @@ FfiClientPluginService::FfiClientPluginService(
         return; // 回退开关: 不建管理器, 全部入口给"空结果"
     }
     try {
-        manager_ = std::make_shared<plugin::ClientPluginManager>(ex_, options_.workerThreads);
+        setManager(std::make_shared<plugin::ClientPluginManager>(ex_, options_.workerThreads));
     } catch (const std::exception& e) {
         XX_LOGE("[ffi] client plugin manager create failed: {}", e.what());
-        manager_.reset();
+        setManager(nullptr);
     }
 }
 
 FfiClientPluginService::~FfiClientPluginService() {
     // 正常路径下 stop() 已经卸载完并把管理器交回 client io 线程释放;
     // 走到这里还有引用说明没启动成功, 直接释放即可 (没有任何插件回调在跑)
-    manager_.reset();
+    setManager(nullptr);
+}
+
+std::shared_ptr<plugin::ClientPluginManager> FfiClientPluginService::manager() const {
+    std::lock_guard<std::mutex> lock(managerMutex_);
+    return manager_;
+}
+
+void FfiClientPluginService::setManager(std::shared_ptr<plugin::ClientPluginManager> mgr) {
+    std::lock_guard<std::mutex> lock(managerMutex_);
+    manager_ = std::move(mgr);
 }
 
 std::shared_ptr<FfiClientPluginService> FfiClientPluginService::create(
@@ -264,7 +274,7 @@ std::shared_ptr<FfiClientPluginService> FfiClientPluginService::create(
 // ---------------------------------------------------------------------------
 
 void FfiClientPluginService::start() {
-    if (!manager_) {
+    if (!manager()) {
         return;
     }
     auto self = shared_from_this();
@@ -278,7 +288,7 @@ void FfiClientPluginService::start() {
 }
 
 asio::awaitable<void> FfiClientPluginService::loadAsync() {
-    auto mgr = manager_;
+    auto mgr = manager();
     if (!mgr) {
         co_return;
     }
@@ -330,7 +340,7 @@ asio::awaitable<void> FfiClientPluginService::loadAsync() {
 }
 
 void FfiClientPluginService::stop() {
-    auto mgr = manager_;
+    auto mgr = manager();
     if (!mgr) {
         return;
     }
@@ -354,11 +364,11 @@ void FfiClientPluginService::stop() {
     }
     // 管理器交回 client io 线程释放 (实例表与插件线程都在那条线上拆)
     asio::post(ex_, [mgr]() {});
-    manager_.reset();
+    setManager(nullptr);
 }
 
 void FfiClientPluginService::setSessionId(std::string sessionId) {
-    auto mgr = manager_;
+    auto mgr = manager();
     if (!mgr) {
         return;
     }
@@ -366,7 +376,7 @@ void FfiClientPluginService::setSessionId(std::string sessionId) {
 }
 
 void FfiClientPluginService::setLanguage(std::string language) {
-    auto mgr = manager_;
+    auto mgr = manager();
     if (!mgr) {
         return;
     }
@@ -388,7 +398,7 @@ void FfiClientPluginService::emitEvent(std::string_view kind, std::string payloa
 // ---------------------------------------------------------------------------
 
 std::string FfiClientPluginService::fullIdOf(std::string_view id) const {
-    auto mgr = manager_;
+    auto mgr = manager();
     if (!mgr || id.empty()) {
         return {};
     }
@@ -434,7 +444,7 @@ std::string FfiClientPluginService::snapshotJson() const {
     Json commands = Json::array();
     Json keybinds = Json::array();
 
-    if (auto mgr = manager_) {
+    if (auto mgr = manager()) {
         for (const auto& item : mgr->list()) {
             plugins.push_back(
                 Json{
@@ -531,7 +541,7 @@ std::string FfiClientPluginService::snapshotJson() const {
 std::string FfiClientPluginService::contentJson(std::string_view id) const {
     Json out     = Json::object();
     out["found"] = false;
-    auto mgr     = manager_;
+    auto mgr     = manager();
     if (!mgr) {
         return out.dump();
     }
@@ -567,7 +577,7 @@ std::string FfiClientPluginService::contentJson(std::string_view id) const {
 }
 
 bool FfiClientPluginService::requestContent(std::string_view id) {
-    auto mgr = manager_;
+    auto mgr = manager();
     if (!mgr) {
         return false;
     }
@@ -590,7 +600,7 @@ int32_t FfiClientPluginService::dispatchAction(
         return AGENTXX_FFI_OK; // ROUTE / NONE 由嵌入方程序自己处理
     }
     // 未启用客户端插件: 回空结果 (与 ffi_api.h 的约定一致, 不做参数校验)
-    auto mgr = manager_;
+    auto mgr = manager();
     if (!mgr) {
         return AGENTXX_FFI_OK;
     }
@@ -673,7 +683,7 @@ int32_t FfiClientPluginService::dispatchAction(
 int32_t
     FfiClientPluginService::invokeCommand(std::string_view name, std::string_view argsJson, bool& handledOut) {
     handledOut = false;
-    auto mgr   = manager_;
+    auto mgr   = manager();
     if (!mgr || name.empty()) {
         return AGENTXX_FFI_OK;
     }
@@ -700,7 +710,7 @@ int32_t
 }
 
 bool FfiClientPluginService::dispatchKeybind(std::string_view keys) {
-    auto mgr = manager_;
+    auto mgr = manager();
     if (!mgr || keys.empty()) {
         return false;
     }
@@ -720,7 +730,7 @@ std::string FfiClientPluginService::toolRowJson(const AgentxxClientUiToolRowRequ
     out["pending"] = false;
     out["isDecor"] = false;
 
-    auto mgr = manager_;
+    auto mgr = manager();
     if (!mgr) {
         return out.dump();
     }
@@ -813,7 +823,7 @@ void FfiClientPluginService::reportRegion(
     int              height,
     bool             visible
 ) {
-    auto mgr = manager_;
+    auto mgr = manager();
     if (!mgr || id.empty()) {
         return;
     }
@@ -826,7 +836,7 @@ void FfiClientPluginService::reportClientState(
     std::string_view connState,
     std::string_view progress
 ) {
-    auto mgr = manager_;
+    auto mgr = manager();
     if (!mgr) {
         return;
     }
@@ -852,7 +862,7 @@ void FfiClientPluginService::activateUiSlot(
     int64_t                                parent,
     std::function<void(utilxx_base::Json)> done
 ) {
-    auto mgr = manager_;
+    auto mgr = manager();
     if (!mgr) {
         if (done) {
             done(
@@ -879,7 +889,7 @@ void FfiClientPluginService::deactivateUiSlot(
     int64_t                                handle,
     std::function<void(utilxx_base::Json)> done
 ) {
-    auto mgr = manager_;
+    auto mgr = manager();
     if (!mgr) {
         if (done) {
             done(Json{{"slot", ""}});
@@ -897,7 +907,7 @@ void FfiClientPluginService::updateUiSlotScope(
     utilxx_base::Json                      values,
     std::function<void(utilxx_base::Json)> done
 ) {
-    auto mgr = manager_;
+    auto mgr = manager();
     if (!mgr) {
         if (done) {
             done(Json{{"valid", false}});
@@ -919,7 +929,7 @@ void FfiClientPluginService::setUiSlotSelected(
     std::string                            itemId,
     std::function<void(utilxx_base::Json)> done
 ) {
-    auto mgr = manager_;
+    auto mgr = manager();
     if (!mgr) {
         if (done) {
             done(Json{{"slot", slot}, {"selected", itemId}});
@@ -934,7 +944,7 @@ void FfiClientPluginService::setUiSlotRoute(
     std::string                            route,
     std::function<void(utilxx_base::Json)> done
 ) {
-    auto mgr = manager_;
+    auto mgr = manager();
     if (!mgr) {
         if (done) {
             done(Json{{"slot", slot}, {"route", route}});
@@ -948,7 +958,7 @@ void FfiClientPluginService::listUiSlotRegistrations(
     std::string                            slot,
     std::function<void(utilxx_base::Json)> done
 ) {
-    auto mgr = manager_;
+    auto mgr = manager();
     if (!mgr) {
         if (done) {
             done(Json{{"slot", slot}, {"items", Json::array()}});

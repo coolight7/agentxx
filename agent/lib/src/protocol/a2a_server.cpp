@@ -328,7 +328,12 @@ json A2aServer::handleSendMessage(const json& id, const json& params) {
                 return makeTaskNotFound(id, taskId);
             }
             task = it->second;
-            if (isTerminalState(task->state)) {
+            bool terminal = false;
+            {
+                std::lock_guard<std::mutex> taskLock(task->mutex);
+                terminal = isTerminalState(task->state);
+            }
+            if (terminal) {
                 return makeUnsupportedOperation(
                     id,
                     "Cannot send message to task in terminal state"
@@ -354,7 +359,10 @@ json A2aServer::handleSendMessage(const json& id, const json& params) {
         userMsg["messageId"] = generateId();
         userMsg["role"]      = "ROLE_USER";
         userMsg["parts"]     = json::array({makeTextPart(text)});
-        task->history.push_back(std::move(userMsg));
+        {
+            std::lock_guard<std::mutex> taskLock(task->mutex);
+            task->history.push_back(std::move(userMsg));
+        }
     }
 
     updateTaskState(taskId, A2aTaskState::Working);
@@ -366,6 +374,7 @@ json A2aServer::handleSendMessage(const json& id, const json& params) {
         std::lock_guard<std::mutex> lock(tasksMutex_);
         auto                        it = tasks_.find(taskId);
         if (it != tasks_.end()) {
+            std::lock_guard<std::mutex> taskLock(it->second->mutex);
             result["task"] = makeTask(it->second->id, it->second->contextId, it->second->state);
         }
     }
@@ -386,24 +395,27 @@ json A2aServer::handleGetTask(const json& id, const json& params) {
     auto historyLength = params.value("historyLength", 0);
 
     json result;
-    result["id"]        = task->id;
-    result["contextId"] = task->contextId;
-    result["status"]    = json{
-           {"state",     taskStateToString(task->state)},
-           {"timestamp", task->updatedAt               }
-    };
-    result["artifacts"] = task->artifacts;
-    result["metadata"]  = task->metadata;
-
-    if (historyLength > 0 && !task->history.empty()) {
-        json hist  = json::array();
-        auto start = task->history.size() > static_cast<size_t>(historyLength)
-                         ? task->history.size() - historyLength
-                         : 0;
-        for (size_t i = start; i < task->history.size(); ++i) {
-            hist.push_back(task->history[i]);
+    {
+        // 工作线程可能在同时改 state / history / artifacts: 取一致快照
+        std::lock_guard<std::mutex> taskLock(task->mutex);
+        result["id"]        = task->id;
+        result["contextId"] = task->contextId;
+        result["status"]    = json{
+               {"state",     taskStateToString(task->state)},
+               {"timestamp", task->updatedAt               }
+        };
+        result["artifacts"] = task->artifacts;
+        result["metadata"]  = task->metadata;
+        if (historyLength > 0 && !task->history.empty()) {
+            json hist  = json::array();
+            auto start = task->history.size() > static_cast<size_t>(historyLength)
+                             ? task->history.size() - historyLength
+                             : 0;
+            for (size_t i = start; i < task->history.size(); ++i) {
+                hist.push_back(task->history[i]);
+            }
+            result["history"] = std::move(hist);
         }
-        result["history"] = std::move(hist);
     }
 
     return jsonRpcResult(id, std::move(result));
@@ -424,6 +436,7 @@ json A2aServer::handleListTasks(const json& id, const json& params) {
     {
         std::lock_guard<std::mutex> lock(tasksMutex_);
         for (const auto& [tid, task] : tasks_) {
+            std::lock_guard<std::mutex> taskLock(task->mutex);
             if (!contextId.empty() && task->contextId != contextId) {
                 continue;
             }
@@ -471,7 +484,21 @@ json A2aServer::handleCancelTask(const json& id, const json& params) {
         task = it->second;
     }
 
-    if (isTerminalState(task->state)) {
+    std::string taskContextId;
+    bool        terminal = false;
+    {
+        std::lock_guard<std::mutex> taskLock(task->mutex);
+        terminal     = isTerminalState(task->state);
+        taskContextId = task->contextId;
+        if (!terminal) {
+            if (task->cancelFlag) {
+                task->cancelFlag->store(true, std::memory_order_release);
+            }
+            task->state     = A2aTaskState::Canceled;
+            task->updatedAt = currentTimestamp();
+        }
+    }
+    if (terminal) {
         return jsonRpcError(
             id,
             kA2aTaskNotCancelable,
@@ -479,12 +506,7 @@ json A2aServer::handleCancelTask(const json& id, const json& params) {
         );
     }
 
-    if (task->cancelFlag) {
-        task->cancelFlag->store(true, std::memory_order_release);
-    }
-    updateTaskState(taskId, A2aTaskState::Canceled);
-
-    return jsonRpcResult(id, makeTask(task->id, task->contextId, A2aTaskState::Canceled));
+    return jsonRpcResult(id, makeTask(taskId, taskContextId, A2aTaskState::Canceled));
 }
 
 // ---------------------------------------------------------------------------
@@ -606,6 +628,7 @@ void A2aServer::executeTask(std::string_view taskId, std::string_view userInput)
             std::lock_guard<std::mutex> lock(tasksMutex_);
             auto                        it = tasks_.find(taskId);
             if (it != tasks_.end()) {
+                std::lock_guard<std::mutex> taskLock(it->second->mutex);
                 json agentMsg;
                 agentMsg["messageId"] = generateId();
                 agentMsg["role"]      = "ROLE_AGENT";
@@ -719,6 +742,7 @@ void A2aServer::updateTaskState(
     if (it == tasks_.end()) {
         return;
     }
+    std::lock_guard<std::mutex> taskLock(it->second->mutex);
     it->second->state     = state;
     it->second->updatedAt = currentTimestamp();
     if (!statusMsg.is_null()) {
@@ -735,7 +759,12 @@ void A2aServer::pruneOldTasks() {
     }
     auto excess = tasks_.size() - config_.maxTasks;
     for (auto it = tasks_.begin(); it != tasks_.end() && excess > 0;) {
-        if (isTerminalState(it->second->state)) {
+        bool terminal = false;
+        {
+            std::lock_guard<std::mutex> taskLock(it->second->mutex);
+            terminal = isTerminalState(it->second->state);
+        }
+        if (terminal) {
             it = tasks_.erase(it);
             --excess;
         } else {

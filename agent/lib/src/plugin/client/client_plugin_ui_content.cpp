@@ -21,6 +21,9 @@
 #include <algorithm>
 #include <atomic>
 #include <exception>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -136,6 +139,38 @@ struct ToolContentDoneState {
     PluginxxOperatorNotify             outer{};
     std::shared_ptr<std::atomic<bool>> called = std::make_shared<std::atomic<bool>>(false);
 };
+
+std::mutex& toolContentStateMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::unordered_map<const void*, std::shared_ptr<ToolContentDoneState>>& toolContentStates() {
+    static std::unordered_map<const void*, std::shared_ptr<ToolContentDoneState>> states;
+    return states;
+}
+
+std::shared_ptr<ToolContentDoneState> takeToolContentState(void* ud) {
+    if (ud == nullptr) {
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(toolContentStateMutex());
+    auto                        it = toolContentStates().find(ud);
+    if (it == toolContentStates().end()) {
+        return nullptr;
+    }
+    auto state = std::move(it->second);
+    toolContentStates().erase(it);
+    return state;
+}
+
+void releaseToolContentState(const ToolContentDoneState* key) {
+    if (key == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(toolContentStateMutex());
+    toolContentStates().erase(key);
+}
 
 /// 生成函数不可用的失败原因在共享库 (`pluginxx::ui::kUiGeneratorUnavailable`)：
 /// 插件停用中 / 内容刚被撤销时用它结束运行时的那次请求，不算生成失败。
@@ -2103,10 +2138,14 @@ int32_t ClientPluginManager::toolContentRender(
     scope.summary    = summary;
     const std::string contextJson = binding->manager->toolUiContextJson(*binding, scope);
 
-    auto*                   state = new ToolContentDoneState();
-    state->outer                  = *notify;
+    auto                    state  = std::make_shared<ToolContentDoneState>();
+    state->outer                   = *notify;
     auto                    called = state->called;
-    PluginxxOperatorNotify  forward{&ClientPluginManager::toolContentDone, state};
+    {
+        std::lock_guard<std::mutex> lock(toolContentStateMutex());
+        toolContentStates()[state.get()] = state;
+    }
+    PluginxxOperatorNotify  forward{&ClientPluginManager::toolContentDone, state.get()};
     const PluginxxStringView ctxView{contextJson.data(), static_cast<uint64_t>(contextJson.size())};
     PluginxxString          error{nullptr, 0};
     try {
@@ -2114,13 +2153,13 @@ int32_t ClientPluginManager::toolContentRender(
     } catch (const std::exception& e) {
         pluginxx::setTableOpError(error_out, e.what());
         if (!called->load(std::memory_order_acquire)) {
-            delete state;
+            releaseToolContentState(state.get());
         }
         return AGENTXX_RESULT_ERR_INTERNAL;
     } catch (...) {
         pluginxx::setTableOpError(error_out, "the generate function threw");
         if (!called->load(std::memory_order_acquire)) {
-            delete state;
+            releaseToolContentState(state.get());
         }
         return AGENTXX_RESULT_ERR_INTERNAL;
     }
@@ -2129,7 +2168,7 @@ int32_t ClientPluginManager::toolContentRender(
         pluginxx::hostMemoryFree(error.data);
         pluginxx::setTableOpError(error_out, reason);
         if (!called->load(std::memory_order_acquire)) {
-            delete state;
+            releaseToolContentState(state.get());
         }
         return AGENTXX_RESULT_ERR_INTERNAL;
     }
@@ -2141,7 +2180,7 @@ void PLUGINXX_CALL ClientPluginManager::toolContentDone(
     int32_t                   status,
     const PluginxxStringView* payload
 ) {
-    std::unique_ptr<ToolContentDoneState> state{static_cast<ToolContentDoneState*>(user_data)};
+    auto state = takeToolContentState(user_data);
     if (!state) {
         return;
     }
