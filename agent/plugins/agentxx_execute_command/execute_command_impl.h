@@ -148,17 +148,29 @@ inline std::string truncateWithStoreFormat(
     }
     auto [targetIndex, lineCount, lastLineIndex]
         = utilxx_base::findIndexAndLastLineIndexByUtf8Length(s, maxLen);
+    // 只有确实写进了 share_store 才带 ID 提示
+    auto storeHint = [storeId](const std::string& detail, bool full = false) {
+        if (storeId >= 0) {
+            return full ? fmt::format(
+                              "[Store: Use the `agentxx_share_store` tool to fetch the full content by ID {}. {}]",
+                              storeId,
+                              detail
+                          )
+                        : fmt::format(
+                              "[Store: Use the `agentxx_share_store` tool to fetch the content by ID `{}`. {}]",
+                              storeId,
+                              detail
+                          );
+        }
+        return fmt::format("[Store: output truncated; full text was not saved. {}]", detail);
+    };
     if (targetIndex == 0) {
         // 极端情况 (如非法 UTF-8 导致 0) 回退按字节截断，避免返回空
         const size_t cut        = std::min(s.size(), maxLen);
         const size_t totalLines = utilxx_base::countLines(s);
         return fmt::format(
             "{}\n{}",
-            fmt::format(
-                "[Store: Use the `agentxx_share_store` tool to fetch the content by ID `{}`. Total {} lines.]",
-                storeId,
-                totalLines
-            ),
+            storeHint(fmt::format("Total {} lines.", totalLines)),
             std::string_view{s.data(), cut}
         );
     }
@@ -167,28 +179,22 @@ inline std::string truncateWithStoreFormat(
         // 行边界截断可行: 显示 [1, lineCount], 隐藏 [lineCount+1, total]
         return fmt::format(
             "{}\n{}...",
-            fmt::format(
-                "[Store: Use the `agentxx_share_store` tool to fetch the content by ID `{}`. Total {} lines, show [1, {}], hide [{}, {}].]",
-                storeId,
+            storeHint(fmt::format(
+                "Total {} lines, show [1, {}], hide [{}, {}].",
                 totalLineCount,
                 lineCount,
                 lineCount + 1,
                 totalLineCount
-            ),
+            )),
             std::string_view{s}.substr(0, lastLineIndex)
         );
-    } else {
-        // 无法按行截断 (如单行超长): 按字符截断
-        return fmt::format(
-            "{}\n{}...",
-            fmt::format(
-                "[Store: Use the `agentxx_share_store` tool to fetch the full content by ID {}. Total {} lines.]",
-                storeId,
-                totalLineCount
-            ),
-            std::string_view{s}.substr(0, targetIndex)
-        );
     }
+    // 无法按行截断 (如单行超长): 按字符截断
+    return fmt::format(
+        "{}\n{}...",
+        storeHint(fmt::format("Total {} lines.", totalLineCount), /*full=*/true),
+        std::string_view{s}.substr(0, targetIndex)
+    );
 }
 
 inline std::string truncateStdOut(const std::string& s, long long storeId = -1) {
@@ -1081,9 +1087,7 @@ inline asio::awaitable<ToolResult> bashExecuteAsync(
     std::unordered_map<boost::process::environment::key, boost::process::environment::value>
         procEnv;
     for (const auto& kv : boost::process::environment::current()) {
-        if (kv.key().string() != "SECRET") {
-            procEnv[kv.key()] = kv.value();
-        }
+        procEnv[kv.key()] = kv.value();
     }
     // 执行环境预设 (输出编码 / PWD / NO_COLOR / TERM / PAGER / locale;
     // PWD 取值 = 命令运行目录, 与下面的 process_start_dir 同一判定)
@@ -1160,14 +1164,18 @@ inline asio::awaitable<ToolResult> windowsExecuteAsync(
         effectiveSessionKey = arguments["sessionId"].get<std::string>();
     }
 
+    if ((cancelRegistry && !effectiveSessionKey.empty()
+         && cancelRegistry->isCanceled(effectiveSessionKey))
+        || (isCanceled && isCanceled())) {
+        co_return ToolResult::canceled("Command canceled before execution.");
+    }
+
     auto                ex = co_await asio::this_coro::executor;
     asio::readable_pipe outpip{ex}, errpip{ex};
     std::unordered_map<boost::process::environment::key, boost::process::environment::value>
         procEnv;
     for (const auto& kv : boost::process::environment::current()) {
-        if (kv.key().string() != "SECRET") {
-            procEnv[kv.key()] = kv.value();
-        }
+        procEnv[kv.key()] = kv.value();
     }
     // 执行环境预设 (与 bashExecuteAsync 同一份策略; PWD = 命令运行目录)
     // 运行目录可由 `cwd` 参数覆盖会话工作目录 (已校验存在)

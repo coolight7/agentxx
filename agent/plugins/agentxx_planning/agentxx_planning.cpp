@@ -510,6 +510,9 @@ static asio::awaitable<void>
                         3,
                         fmt::format("agentxx_planning: persist planning failed tid={}", tid)
                     );
+                    throw std::runtime_error{
+                        "Failed to persist planning file (check plugin data directory)"
+                    };
                 }
 
                 // 通用接口: 持久化到插件数据目录的 plans/ + 事件发布 (主程序/客户端通用处理)
@@ -677,9 +680,6 @@ struct ClientCtx : agentxx::plugin::ClientPluginBase {
     std::string                 last_plan_json;    ///< 最近一次规划内容缓存 (Info 段落)
     /// Info 栏段落 "Plan" (插槽 `info` 上的内容; 主程序不支持时保持 NULL)
     std::shared_ptr<agentxx::plugin::Content> section;
-    /// 进行中 planning 工具调用的参数缓存 (tool_call_id → arguments JSON;
-    /// 工具行插入时缓存, 完成后移除)
-    std::map<std::string, std::string> pending_args;
     /// 通用交互动作控制器 (action_id → handler; dispatch 经 ud 恢复本实例)
     agentxx::plugin::kit::ActionController actions;
     /// 工具行句柄 (生成函数的状态; 重新注册时旧的留在这里:
@@ -974,7 +974,6 @@ static utilxx_base::Json buildPlanningExpandedItems(const agentxx::plugin::ToolR
 
 /// 清理本插件全部装饰 (会话切换时调用)
 static void clearToolDecors(ClientCtx& ctx) {
-    ctx.pending_args.clear();
     if (!ctx.ui || !ctx.ui->update_tool_decor || !ctx.host) {
         return;
     }
@@ -1031,7 +1030,7 @@ static void PLUGINXX_CALL on_client_plan(const PluginxxStringView* payload_json,
 
 /// 流式增量频道 (`agentxx.client.delta`): planning 工具行的插入/更新 → 工具消息装饰
 /// (实时调用路径; 历史回溯由类型级渲染器覆盖, 见 buildPlanningToolRender)
-/// - insert_message (工具行未完成): 缓存参数并推送装饰 —— write 推完整内容
+/// - insert_message (工具行未完成): 推送装饰 —— write 推完整内容
 ///   (折叠头 Plan · todos 摘要 + 展开体 状态图/todos/notes), read 推占位
 /// - update_message (工具行已完成): 用行上的结果重建装饰 (read 展示已保存规划)
 static void PLUGINXX_CALL on_client_delta(const PluginxxStringView* payload_json, void* ud) {
@@ -1045,18 +1044,17 @@ static void PLUGINXX_CALL on_client_delta(const PluginxxStringView* payload_json
             return;
         }
         const std::string_view raw{payload_json->data, static_cast<size_t>(payload_json->size)};
-        // 快速预过滤: 只关心整条消息的插入/更新 (deltaToJson 字段序固定 type 在前)
-        if (raw.find("\"insert_message\"") == std::string_view::npos
-            && raw.find("\"update_message\"") == std::string_view::npos) {
-            return;
-        }
-        if (raw.find("\"agentxx_planning\"") == std::string_view::npos) {
-            return;
-        }
-        utilxx_base::Json d;
+        utilxx_base::Json      d;
         try {
             d = utilxx_base::Json::parse(raw);
         } catch (...) {
+            return;
+        }
+        if (!d.is_object()) {
+            return;
+        }
+        const auto type = d.value("type", std::string{});
+        if (type != "insert_message" && type != "update_message") {
             return;
         }
         if (!d.contains("message") || !d["message"].is_object()) {
@@ -1083,7 +1081,6 @@ static void PLUGINXX_CALL on_client_delta(const PluginxxStringView* payload_json
             return;
         }
         if (!finished) {
-            ctx->pending_args[callId] = argsStr;
             pushToolDecor(*ctx, callId, readPlaceholder ? makeReadingPlaceholderPlan() : plan);
             return;
         }
@@ -1091,7 +1088,6 @@ static void PLUGINXX_CALL on_client_delta(const PluginxxStringView* payload_json
         if (!readPlaceholder) {
             pushToolDecor(*ctx, callId, plan);
         }
-        ctx->pending_args.erase(callId);
     });
 }
 
@@ -1192,7 +1188,7 @@ static asio::awaitable<void> registerPlanningUi(ClientCtx& ctx) {
 /// client 侧注册事务 (start 的实际内容): 动作绑定 + client 事件订阅。
 /// 界面内容 (Info 段落 + 工具行) 是异步注册 (各要等两条表调用),
 /// 由 create 那一侧另起一条协程, 见 [registerPlanningUi]。
-static int planningClientSetup(ClientCtx* ctx) {
+static void planningClientSetup(ClientCtx* ctx) {
     const PluginxxHost* host = ctx->host;
 
     // 通用交互绑定 (方案 A fallback: target_id="" 本实例默认绑定, 一次永久生效):
@@ -1280,7 +1276,7 @@ static int planningClientSetup(ClientCtx* ctx) {
             = agentxx::plugin::PluginStringView::fromCstr("agentxx_planning client plugin loaded");
         ctx->iface.log->log(host, 2, &loadedSv);
     }
-    return 0;
+    return;
 }
 
 extern "C" PLUGINXX_EXPORT void PLUGINXX_CALL agentxx_client_plugin_create(
@@ -1299,18 +1295,8 @@ extern "C" PLUGINXX_EXPORT void PLUGINXX_CALL agentxx_client_plugin_create(
             ctx.ui = ctx.iface.clientUi;
             return {};
         },
-        [](ClientCtx& c, const PluginxxOperatorNotify* n, PluginxxString* e) {
-            if (planningClientSetup(&c) != 0) {
-                agentxx::plugin::PluginString::set(
-                    c.host,
-                    e,
-                    "agentxx_planning client start: registration failed"
-                );
-                if (n && n->done) {
-                    n->done(n->host_ud, PLUGINXX_OPERATOR_FAILED, nullptr);
-                }
-                return;
-            }
+        [](ClientCtx& c, const PluginxxOperatorNotify* n, PluginxxString* /*e*/) {
+            planningClientSetup(&c);
             if (!n || !n->done) {
                 return;
             }

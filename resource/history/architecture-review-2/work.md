@@ -342,3 +342,21 @@
   与扩展名表）、N-1（`renderItemRows` 拆分）、N-2（Markdown / Diff 行数估算）、N-8（渲染层
   补适配）、N-12 其余（加载动画帧表复用）、O-1 / O-2 / O-3 / O-4 / O-5 / O-7 / O-8 / O-9 /
   O-10 / O-11 / O-12。
+
+### 第 6 批：插件群与 benchmark
+
+- planning 插件（T-5 部分）：`on_client_delta` 先解析 JSON 再按 `type` 与 `tool_name` 字段
+  判断，不再靠整条文本子串预过滤；删掉只写不读的 `pending_args` 缓存；`planningClientSetup`
+  改为无返回值，去掉永远不会失败的启动分支；写盘失败时记录日志并抛错，由工具层报失败。
+- execute_command 插件（S-13）：截断提示只在 `storeId >= 0`（确实写入 share_store）时带
+  ID，否则明确写“全文未保存”；环境变量复制不再跳过名为 `SECRET` 的变量；
+  `windowsExecuteAsync` 启动子进程前补取消判断。
+- benchmark（U-13）：`runBench` 与 `runBenchWithSetup` 在 `iterations == 0` 时直接返回
+  全零结果，不再访问空数组。
+- 验证：`build_plugins.ps1 agentxx_planning agentxx_execute_command` 通过（2/2）；
+  `windows_debug_build.bat --quick` 通过；`agentxx_test --log-level warn -f command plugins`
+  全绿（832 通过）；benchmark 目标单独重编通过；`boundaries` 24 条规则通过。
+- 未完成（转入后续批次或另开任务）：chatbot（P-1…P-14）、JS 引擎与 ggml（Q-1…Q-15）、
+  媒体与输入（R-1…R-15）、文件系统与 command / codegraph 其余（S-1…S-7、S-9…S-12、
+  S-14、S-15 与 S-13 的启动前置公共抽取）、其他插件（T-1…T-4、T-6…T-12 与 T-5 其余）、
+  benchmark（U-1…U-12）。

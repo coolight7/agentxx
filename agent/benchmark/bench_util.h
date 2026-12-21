@@ -1410,6 +1410,10 @@ private:
 
 template<typename Fn>
 BenchResult runBench(const std::string& name, size_t iterations, Fn&& fn) {
+    if (iterations == 0) {
+        // 0 迭代没有样本: 不访问 durations[0], 也不写进报告
+        return BenchResult{name, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    }
     std::vector<double> durations;
     durations.reserve(iterations);
 
@@ -1461,6 +1465,9 @@ BenchResult runBench(const std::string& name, size_t iterations, Fn&& fn) {
 template<typename SetupFn, typename Fn>
 BenchResult
     runBenchWithSetup(const std::string& name, size_t iterations, SetupFn&& setup, Fn&& fn) {
+    if (iterations == 0) {
+        return BenchResult{name, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    }
     std::vector<double> durations;
     durations.reserve(iterations);
 
