@@ -1,0 +1,132 @@
+# 进度与实施记录
+
+## 2026-12-21
+
+### 盘点与准备
+
+- 统计全部代码文件与行数：982 文件 / 421,150 行（含 test）；产品代码（lib + client + plugins）约 26 万行。
+- 关键词、include、最长函数、重复代码窗口、静态变量、`std::cout` 的机械统计已跑完（脚本在会话临时目录，
+  结果摘录写进 `analysis.md` §1）。
+- 建立任务文件：`index.md` / `analysis.md` / `plan.md` / `work.md`。
+
+### 通读分组
+
+- 按模块把全部代码划成 25 组（T01–T25，4.8k–19.4k 行/组），清单与文件行数在临时目录
+  `review/T*.list`；`review/INSTRUCTIONS.md` 是通读要求；每组报告写 `review/<任务ID>.md`。
+
+### 通读进展
+
+- T01_agent_headers（47 文件 / 8519 行）：完成。报告要点：`SessionStore` 七类职责、
+  `AgentContext` 30+ 公开字段、`SessionStoreHooks` 与 `ViewHooks` 重复、
+  `deps/injector.h` 死代码、`SessionMeta` 混装且 `deltaSeq` 可写、
+  `base/` 头文件兼容 using 等。已写入 `analysis.md` §2 的 A-1…A-20。
+- T02_agent_runtime（16 文件 / 11426 行）：完成（逐行通读）。要点：三个超长函数（`BaseAgent::init` /
+  `runTurnAsync` / `AgentHost::spawnOneTask`）、取消判定靠错误文案子串、`SessionStore`
+  写失败标记整个库一份、`finishEntry` 兼收尾与投递、队列额度取自候选条目、共享设施四处注入、
+  子代理配置派生另写一套解析、两套目录写入占用、`SessionEventTarget` 重试可能自循环等；
+  已写入 `analysis.md` §2 A-21…A-50。
+- T04_agent_io_core（25 文件 / 9555 行）：完成（逐行通读）。要点：host tool 调用号每个 agent 各自
+  分配、回话转给所有 agent 会撞号；`handleListDir` 没有根目录限制；停止的会话运行时仍留在表里；
+  压缩应答两套配对；展示历史增量有第二个生成点；`host_endpoint.h` 一个头放 4 套类型；
+  已写入 `analysis.md` §3 B-8…B-18、§3.3–§3.5。
+- T05_io_rest_middlewares（35 文件 / 10332 行）：完成（逐行通读）。要点：自动与手动压缩重复且判定
+  分叉、`SessionInbox` 合并输入写数据库丢字段、传输满时静默丢消息、`EventBridge` 兼写入与发布、
+  中间件图数据分派手写三处、权限批准集合无上限、权限/中断取消应答三种表示；已写入 `analysis.md`
+  §4 C-1…C-13。
+- T03_agent_config_data（16 文件 / 8696 行）：完成（逐行通读）。要点：训练直接改共享 agent 配置
+  不恢复、提示词来源刷新失败不重试、`wire_protocol.cpp` 手写 50 对编解码、诊断包“最近 50 条”
+  取成最早 50 条、assembly 快照 420 行拼接且两个计数恒为 0、YAML 扫描两套实现与先删后改名、
+  `resource_applier` 两组同构实现且共享状态无锁、`apiKey` 判据两处相反；已写入 `analysis.md`
+  §5 D-1…D-15。
+- T06_plugin_api（15 文件 / 10171 行）：完成（逐行通读）。要点：client 同步入口每次重查 17 张表、
+  异步 lambda 按引用捕协程局部对象、路径权限查询失败/超限退化为空数组（跳过过滤）、广播声明
+  字符串拼 JSON、4242 行 header-only 套件大量重复样板、`ToolRow`/`Content` 裸指针 `user_data`
+  无注销入口、`ownerTag` 为 `string_view`；已写入 `analysis.md` §6 E-1…E-11。
+- T08_plugin_impl（36 文件 / 12123 行）：完成（逐行通读）。要点：`mountOneAsync` 失败后还写已删除
+  记录（悬空写）、裸 `Entry*` 跨 `co_await`、提示词贡献只留最后一次、共享存储空串与不存在无法
+  区分、`submit_async_work` 缺 `guardVtableCall`、函数内静态空 `ToolRegistry` 跨实例共享、
+  插件数据目录名大小写撞车；已写入 `analysis.md` §7 F-1…F-13。
+- T09_protocol（16 文件 / 12636 行）：完成（逐行通读）。要点：A2A 与 ACP 对 BaseAgent 线程假设
+  相反、取消不能打断运行中的轮次、A2A 任务记录跨线程读写无同步、`McpClient` 循环引用与阻塞写、
+  JSON-RPC 封装重复四份、provider HTTP/流式收尾整体复制、Responses 路径忽略截断、
+  ACP HTTP 通知发不出且字符串 id 对不上、A2A 多个接口不生效；已写入 `analysis.md` §8 G-1…G-14。
+- T10_control（47 文件 / 10059 行）：完成（逐行通读）。要点：插件命令按本机来源执行且嵌套写死
+  为 1、命令表无锁而插件 mount 回调可能并发改表、`ControlPlane` 职责过载、错误码/参数检查三份
+  手写、SSE 用另一套凭据读取、插件命令等待无超时且异常报成取消、`RemoteConfirm` 档不可用、
+  会话 id 两个来源三个名字、`Discovery` 混做三事、`uri_scheme` 启动自动注册；已写入 `analysis.md`
+  §9 H-1…H-14。
+- T11_ffi（21 文件 / 9855 行）：完成（逐行通读）。要点：FFI 配置与 YAML 两套键名映射、
+  `manager_` 跨线程拷贝与重置无同步、客户端插件收尾固定等待 25s、禁用与创建失败不可区分、
+  界面快照每次全量重建、缺上下文时 op 静默返回成功空对象、Dart wire 客户端断线处理、
+  `ffi_api.cpp` 1329 行样板重复、ffigen 写死本机路径且无一致性检查；已写入 `analysis.md`
+  §10 I-1…I-13。
+- T12_support_modules（43 文件 / 13203 行）：完成（逐行通读）。要点：插件层结果归属只写
+  `"plugin"` 或留空、`ImplSpec::CancelFn` 从未调用、`countTokens` 身份串漏掉 `tool.id` 与附件、
+  in-flight 等待方在清表时收不到唤醒、`TaskScope::spawn` 完成处理会重抛控制流异常、
+  `SettingsDb::ensureOpen` 失败后保留半开连接、三套布尔文本规则不一致；已写入 `analysis.md`
+  §11 J-1…J-13。
+- T13_nodes_tools（31 文件 / 9396 行）：完成（逐行通读）。要点：`git worktree remove` 仓库根与会话
+  绑定时不一致必然失败、subagent 的 `session_id`/`sessionId` 两个方向都出错、`execTool` 是无人
+  调用的第二套入口、`runToolBatch` 取消分支丢状态且子协程持 `this`、后台任务工具权限检查无应答
+  时放行、`modelcall.cpp` 四个 250 行以上函数、工具开关用字符串挂在 `extra`、`XXToolBase::execute`
+  自建 `io_context`；已写入 `analysis.md` §12 K-1…K-14。
+- T14_client_core（32 文件 / 9245 行）：完成（逐行通读）。要点：`main()` 约 700 行且各模式启动
+  重复、YAML 布尔/数字解析各写一套且规则不一致、两个配置的读取入口无生产调用、TUI 模式可能覆盖
+  显式 `language`、stdio 收到 EOF 不等轮次、顶层协程 `asio::detached` 无异常处理、Windows 控制台
+  修复失败仍报 `repaired`、训练模式超参硬编码且结束不 `shutdownAsync`；已写入 `analysis.md`
+  §13 L-1…L-14。
+- T15_tui_components（21 文件 / 12027 行）：完成（逐行通读）。要点：`overlays.h` 一个头 17 个弹窗、
+  弹窗几何与滚动键多处复制且行为漂移、中断描述每次调用重解析 JSON、`InterruptView` 可写静态返回值、
+  渲染回调里重建数据写成员、文件选择弹窗在 UI 线程同步遍历目录并做整文件 Base64、异步回调捕裸
+  `this`、弹窗关闭时机不统一、折叠状态按消息下标保存；已写入 `analysis.md` §14 M-1…M-12。
+- T16_tui_render_ui（34 文件 / 8842 行）：完成（逐行通读）。要点：`renderItemRows` 单函数 620 行、
+  行数有真实渲染与估算两个来源、表单控件状态初始化抄四份且字段不一致、数值校验接受 `inf`/`nan`、
+  折叠键用已翻译文本拼接、每帧按 warn 打适配报告、每键入一个字符重收控件 id、`validateForm`
+  无条件推进 `form.version`；已写入 `analysis.md` §15 N-1…N-12。
+- T17_tui_agent（19 文件 / 7341 行）：完成（逐行通读）。要点：界面主类职责过多且 `start()` 约
+  480 行、`onSync` 手工保留 8 个字段 `onReply` 有猜测分支、弹窗回调中 `popModal()` 析构自身、
+  插件内容缓存键含裸指针失效靠手动版本、应答表无超时与断线清理、日志缓存重置分散、`showToast`
+  跨线程操作定时器、头文件互相包含；已写入 `analysis.md` §16 O-1…O-12。
+- T18_chatbot（42 文件 / 16779 行）：完成（逐行通读）。要点：`runOnIoBlocking` 以引用捕调用方
+  局部量超时后悬空、QQ 网关把裸 `this` 排进主程序 io 线程、附件下载阻塞插件 io 线程且无上限、
+  `resolveChat` 缺跨人设检查、`evictLru` 不按人设过滤、面板快照经 driver 裸指针发布、出站失败
+  不通知等待方、会话状态只增不删；已写入 `analysis.md` §17 P-1…P-14。
+- T19_js_ggml（27 文件 / 19375 行）：完成（逐行通读，含 11462 行 JS 引擎）。要点：JS 引擎单文件
+  单类三个巨型 switch 约 140 个桥方法分支、异步 start lambda 捕局部视图/指针、`JS_GetPropertyStr`
+  与 Promise 引用泄漏、`ModelPool` 线程约定与实现不一致、自引用闭包每次调用漏向量、`JsReply`
+  指针放入 JS number 可重复结算、ggml 日志回调整进程级全局、配置解析与 JSON 转义缺失；已写入
+  `analysis.md` §18 Q-1…Q-15。
+- T20_media_input（59 文件 / 14327 行）：完成（逐行通读，分 5 次续跑）。要点：computer_use 的
+  schema（actions）与执行体（commands）命令枚举完全不匹配导致工具不可用、`OrtModel::load` 持锁再调
+  `unload` 加载失败即死锁、mediaxx 工具与能力两份参数构造且能力侧传 `nullptr` 取消 token、媒体库
+  取消是进程级会跨实例互相打断、screen_capture 截图与流式线程无锁共用 GDI/DXGI 对象、websearch
+  网络等待无超时也不响应取消、模型搜索的读块超时被默认值覆盖、mediaxx 只登记读权限而
+  visualization 的 output_dir 可写任意目录、插件里存在可变全局与函数级 static（g_convertSeq /
+  OrtEnv）、OCR 表格与版面分支丢文字绕过选项；已写入 `analysis.md` §19 R-1…R-15。
+- T21_fs_cmd_codegraph（11 文件 / 10813 行）：完成（逐行通读，分 3 次续跑）。要点：路径锁只覆盖 write/edit 而 move/copy/remove 绕开、overwrite 先删目标再执行失败丢数据、edit 临时文件 rename 丢权限位与硬链接、取消语义 list 与 glob/grep 不统一、路径锁 1ms 轮询无超时且用函数内 static、grep 与 edit 无体量上限、同步与协程执行体整段重复；codegraph 结果文本引用的 index 工具不存在、文件监视路径未接通且接通会 terminate、两套 ignore 规则；execute_command 截断文本给假 store ID、复制环境跳过 SECRET、Windows 探测忽略超时且提示词写在源码里；已写入 `analysis.md` §20 S-1…S-15。
+- T22_other_plugins（32 文件 / 13241 行）：完成（逐行通读；子代理被占，由主代理自行通读）。要点：选区监听用函数级 static（instancePtr / seq）破坏多实例规则、netCallWait 副本第三份（无超时无取消）、五份共享插件头几乎相同且 PluginCtx 未用、math_impl.h 1500 行两段巨型 if-else 且三元两分支都求值、planning 1365 行单文件双端带死字段/死分支、rag 的 URL 拼接与响应未校验且 ragUnmount 直接 delete 状态、system_monitor Windows 适配器枚举空指针风险与 JSON 往返、选区监听剪贴板/键盘副作用与工具结果自相矛盾、插件入口 spec/notify 判空不一致；已写入 `analysis.md` §21 T-1…T-12。
+- T23_benchmark（14 文件 / 11567 行）：完成（逐行通读；子代理被占，由主代理自行通读）。要点：长上下文场景单函数约 1030 行且 `withTui` 布尔贯穿；4 处提前返回时有 joinable 线程会 `std::terminate`；FFI 符号表手写 17 个与 map 33 个不对齐、缺符号只跳过；插件/可执行路径写死 `linux-release|linux-debug`；`getCalibratedCounts` 等函数级 static 缓存与 reporter 单例；两份 mock LLM 按请求体子串判定；`BenchReporter` 手写 JSON（读取用 `utilxx_base::Json`）；Windows 堆探针自写 `HeapSummaryRaw` 布局 + `HeapWalk` 循环内分配影响 `GetLastError`；采样点重复扫会话库；`StdoutCapture` 重定向 fd 1；子进程聚合失败只记文本且退出码 0；场景清单三处维护；`runBench` 0 迭代越界；已写入 `analysis.md` §22 U-1…U-13。
+- T07_plugin_headers_client（29 文件 / 14443 行）：完成（逐行通读；子代理被占，由主代理自行通读）。要点：`ClientPluginManager` 一类承担七块职责（实现分散 7500 余行）；`ReplySlot` / `ToolContentDoneState` / `KindCallBridge` 三套裸 new/delete 回调句柄，插件先 `done` 后返回非 OK 会二次 `ReplySlot::onDone(raw, …)` 与 io 线程删除竞态；`runLoaderTask` 线程池任务无异常保护且异常时完成通知丢失；`invokeKindCapability` 跨线程写状态/取消定时器、`KindCallBridge` 泄漏；`parseKindAnswer` 把非 JSON 当成功且卸载前清 `kindLoaded`；`loadNativeAsync` 470 行失败出口重复 8 次清理；`publishUiContentSnapshot` 手工维护 5 份缓存比较 15 个字段；`onPluginData` / `onDelta` 高频路径解析登记表 JSON 并全量扫描；定时器/快捷键句柄与工具行绑定只增不减；`entry.id` 死三元与 `resolveUiContentJson` 未定义声明；`sendUserInputToPeer` 丢弃 `sessionId`；内置工具行渲染器硬编码 7 个 lib 工具字段；已写入 `analysis.md` §23 V-1…V-13。
+- T25_build_schema（30 文件 / 7753 行）：完成（逐行通读；子代理被占，由主代理自行通读；另读 `agent/lib/CMakeLists.txt` 497 行）。要点：12 个平台构建脚本逐段复制同一套流程（VERSION 块 8 份、ccache 6 份、环境检查 4 份，`-DAGENTXX_*` 开关各出现 8~11 处）；`linux_temp_test_run.sh` 用未定义 `$abi`、不算 `-DBOOST_ROOT` 且运行不存在的 `test_temp`；依赖下载（Boost/OpenSSL/ragel/llvm-mingw/Boost-for-Android）无校验和且版本分散（Windows ragel 6.10 放进 7.0.4 目录）；`AGENTXX_DEPS_FORCE=1` 只删标记而 `agxxdeps_done` 不看标记，对 Boost/OpenSSL 不生效；`prepare_windows_deps.ps1` 提权安装 `ExitCode` 可能为空；`check_plugin_exports.sh` 只做白名单不查必需入口、`nm` 失败静默通过；`gate.sh` / `gate.ps1` 检查项不一致、`--build` 不 install 不编插件；Windows 环境探测与 VS 发现三份实现；`build_plugins.sh/.ps1` 目标探测、锁、统计方式各异；`libbuild.sh` OpenSSL 下载块重复、ragel 路径靠 stdout 末行、NDK 路径写死 `linux-x86_64`；多数 .sh 无 `set -e`；生成脚本依赖 dart/子模块无检查、JS kit 版本常量与模板展开限制；已写入 `analysis.md` §24 W-1…W-14。
+- T24_test_infra（163 文件 / 8015 行）：完成（结构级抽看，不逐文件通读）。要点：测试程序由 `test.cpp` 线性注册 152 个模块（同步 76、异步 65、runCtx 11），名字/函数/文件三处手写，`test_modules` 用文本正则解析 `test.cpp` 生成模块文档；测试目标直接把 chatbot / paddle ocr 逻辑与整个 `client/src` 编进同一可执行文件，并以 `../plugins/` 作 include 根；夹具（`test_agent.h` 实为本地 LLM 模拟器、`http_recorder.h` 648 行全 inline、`test_endpoint_fixture.h`、`fake_provider.h`、`schema_artifact.h`）与模块声明头混放且依赖全局状态（全局 `ioCtx`、登记表 static、`g_failFast`、全局模拟器）；`test_boundaries.cpp` 2046 行 18 条规则，四条接口表规则共用 `ifaceViolations` 导致重复报告，源码根缺失时整体 skip 计 0 失败，停用词表与扫描下限写死在源码；多条路径在环境不全时静默 skip 且无汇总。**覆盖缺口**：`agent/test/{core,plugin,client}` 等 160 个测试用例 cpp 约 154,197 行（`XX_TEST_EXPECT_` 约 2 万处）不在任何分组清单内，只做统计与抽看；已写入 `analysis.md` §25 X-1…X-11。
+- 主代理另读了 `agent_host.h`、`context.h`（类声明段）、`base_agent.h`、`async_work.h`、
+  `session_store.h`（前 240 行）、`plugin_manager.h`（类声明段）、`agent_host.cpp` 的
+  `spawnOneTask` / `makeSubagentConfig`、`session_claims.cpp`（全文）、`base_agent.cpp` 构造函数段、
+  `host_endpoint.h`（类声明段）、`session_endpoint.cpp` 的 `handleUserInput` 等段落。
+
+### 收尾
+
+- 全部 25 组完成：T01–T23、T25 逐行通读（T07、T22、T23、T25 由主代理自行通读），T24 结构级抽看；
+  `analysis.md` 写入 §2–§25（A-1…X-11 共 360 条），覆盖表全部填齐。
+- `plan.md` 写入下一轮重构计划（8 个批次、边界与兼容、验证、风险）；`index.md` 状态改为已完成。
+- 未改产品代码；用词检查（停用词表）已对 `index.md` / `analysis.md` / `plan.md` / `work.md` 扫过并修正。
+- 遗留：`agent/test` 160 个测试用例 `.cpp`（约 154,197 行）不在任何分组清单内，已记为 X-1，
+  补读列入 `plan.md` 第 8 批。
+
+### 发现记录
+
+- 实测发现：同一创建者会话并发提交两个 `async_run` 子代理时，第二个子代理在派生阶段被拒
+  （`AgentHost: session store root already opened by another agent`）——原因是
+  `async_work.cpp:563-600` 把所有后台任务的存储根定为 `{创建者会话目录}/agent`，
+  而 `SessionClaims::claimStoreRoot`（`session_claims.cpp:50`）按存储根独占。
+  记为 `analysis.md` A-17。
