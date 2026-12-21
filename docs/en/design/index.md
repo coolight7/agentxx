@@ -1410,11 +1410,12 @@ default**; `AGENTXX_MIMALLOC_LINK=STATIC|SHARED`, STATIC by default):
   - Why it is off by default: it keeps freed memory in its own page queue (lazy return). With long
     contexts that serialize and render the whole context every turn, resident memory is 2-4 times that
     of the system allocator (commit 5-6 times; measured on Windows release, see
-    [benchmark.md](../../zh-cn/design/benchmark.md) sections 10 and 12). Five TUI long-session sizes
+    [benchmark/2026-09-26_88fee6e0-linux-windows.md](../../zh-cn/design/benchmark/2026-09-26_88fee6e0-linux-windows.md) section 10
+    and [benchmark/2026-09-28_c957b504-windows.md](../../zh-cn/design/benchmark/2026-09-28_c957b504-windows.md) section 12). Five TUI long-session sizes
     (20M-2G accumulated content) show the same direction: default settings cost +22-31 MB RSS,
     x4.4-6.2 commit and +31-33 MB peak; runtime tuning (`MIMALLOC_PURGE_DELAY=0` plus
     `MIMALLOC_PAGE_COMMIT_ON_DEMAND=1`) brings the 2 GB case down to +1.5 MB, but the peak is still
-    +11-13 MB (section 20.9 of the same page).
+    +11-13 MB (section 20.9 of [benchmark/2026-11-28_tui-longctx-gb.md](../../zh-cn/design/benchmark/2026-11-28_tui-longctx-gb.md)).
   - It only applies to **final programs** (`agentxx` / `agentxx_test` / `agentxx_benchmark`). The
     wiring lives in `agent/cmake/agentxx_mimalloc.cmake` (the allocator is the third-party
     [mimalloc](https://github.com/microsoft/mimalloc), sources in `agent/third_party/mimalloc`).
@@ -1448,7 +1449,7 @@ default**; `AGENTXX_MIMALLOC_LINK=STATIC|SHARED`, STATIC by default):
   - Measured (Release, same machine and scenario, against a tuned glibc): slightly higher resident
     memory (200K context server +5.5-6.6 MB, startup +0.4 MB) and clearly lower CPU (real server,
     705 turns: user 2280→1670 ms, sys 1120→370 ms, wall 3611→2700 ms). See "mimalloc measurements" in
-    [benchmark.md](../../zh-cn/design/benchmark.md) (section 9 Linux, section 10 Windows long context,
+    [benchmark/2026-09-26_88fee6e0-linux-windows.md](../../zh-cn/design/benchmark/2026-09-26_88fee6e0-linux-windows.md) (section 9 Linux, section 10 Windows long context,
     the latter being the reason for turning it off by default).
   - To confirm it really took over, the startup log prints `[Allocator] mimalloc <major.minor.patch>`
     (only when enabled, see `agent/client/main.cpp`); at runtime `MIMALLOC_SHOW_STATS=1` shows the
@@ -1476,7 +1477,7 @@ default**; `AGENTXX_MIMALLOC_LINK=STATIC|SHARED`, STATIC by default):
 - **Replay buffer limit on the server**: trimmed by count only (`deltaBufferCap` = 4096), dropping the
   oldest on overflow (a byte limit is not implemented, see [roadmap.md](../../zh-cn/design/roadmap.md)).
 - Before/after benchmark data (RSS/VmSize/size) is in
-  [benchmark.md](../../zh-cn/design/benchmark.md) section 8.
+  [benchmark/2026-09_memory-volume.md](../../zh-cn/design/benchmark/2026-09_memory-volume.md) section 8.
 
 ---
 

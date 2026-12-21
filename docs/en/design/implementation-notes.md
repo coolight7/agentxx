@@ -11,7 +11,7 @@ With MSVC and whole-program LTO, an outer coroutine frame adds the size of every
 coroutine frame again (the inner frames are still allocated separately), so an MB-sized frame
 doubles along the call chain. Measured: the 2.5 MB frame of `AgentRunner::run` is roughly the two
 inner engine frames (825 KB + 1.66 MB) plus its own, while only the first 64 KB of the frame is used
-densely (the scanning script is in [benchmark.md](../../zh-cn/design/benchmark.md) section 13).
+densely (the scanning script is in [benchmark/2026-09-28_c957b504-windows.md](../../zh-cn/design/benchmark/2026-09-28_c957b504-windows.md) section 13).
 
 Break inlining where needed when writing "heavy" coroutines:
 

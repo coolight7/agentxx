@@ -36,7 +36,7 @@
 | [design/config-keys.md](design/config-keys.md) | 配置键目录（生成物） |
 | [design/wire-protocol-fields.md](design/wire-protocol-fields.md) | Wire 协议字段清单（生成物） |
 | [design/security.md](design/security.md) | 安全责任与边界 |
-| [design/benchmark.md](design/benchmark.md) | 资源与性能基准：方法、数据、结论 |
+| [design/benchmark.md](design/benchmark.md) | 资源与性能基准：采集指标、场景清单、最新实测（历史数据在 `design/benchmark/`） |
 | [design/implementation-notes.md](design/implementation-notes.md) | 实现注意事项：协程帧、闭包生命周期、SSE 收尾、控制台状态等 |
 | [design/roadmap.md](design/roadmap.md) | 实施状态清单 |
 

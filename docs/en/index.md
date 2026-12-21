@@ -42,7 +42,7 @@ These pages have no English version yet. They are the authoritative source for t
 |---|---|
 | [../zh-cn/design/events.md](../zh-cn/design/events.md) | Event hub, waits and delivery, background work |
 | [../zh-cn/design/tui.md](../zh-cn/design/tui.md) | TUI rendering, message list, sidebar, forms, themes |
-| [../zh-cn/design/benchmark.md](../zh-cn/design/benchmark.md) | Resource and performance benchmarks |
+| [../zh-cn/design/benchmark.md](../zh-cn/design/benchmark.md) | Resource and performance benchmarks (history files under `../zh-cn/design/benchmark/`) |
 | [../zh-cn/design/roadmap.md](../zh-cn/design/roadmap.md) | Implementation status |
 | [../zh-cn/build/macos.md](../zh-cn/build/macos.md) | macOS build |
 | [../zh-cn/design/agentxx-ui-kit.md](../zh-cn/design/agentxx-ui-kit.md) | Generated UI kit (generated file) |

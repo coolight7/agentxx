@@ -7,7 +7,7 @@
 MSVC + 全程序 LTO 下，外层协程帧会把每个被 `co_await` 的内层协程帧尺寸再加一遍
 （内层帧本身仍单独分配），MB 级帧沿调用链翻倍。实测 `AgentRunner::run` 的 2.5 MB 帧
 ≈ 内层引擎两个协程帧（825 KB + 1.66 MB）+ 自身，而帧里只有前 64 KB 是密集使用的
-（扫描脚本见 [benchmark.md](benchmark.md) 第 13 节）。
+（扫描脚本见 [benchmark/2026-09-28_c957b504-windows.md](benchmark/2026-09-28_c957b504-windows.md) 第 13 节）。
 
 写"重"协程时按需打断内联：
 

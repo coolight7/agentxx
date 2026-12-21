@@ -893,6 +893,8 @@ AGENTXX_LOG_MODULES="plugin.=warn,plugin.agentxx_codegraph=debug" agentxx tui
 | **CpuGpuMonitor** | CPU/内存/GPU 使用率查询 (插件 `agentxx_system_monitor`, Windows 经 PDH/DXGI、Linux/Android 解析 `/proc`+sysfs、macOS 经 mach `host_statistics` + IOKit `IOAccelerator`; 工具 + 周期采集 + client 侧渲染; 能力 `agentxx.system_usage` 给出当前系统负担快照 —— CPU/GPU 占用、内存与显存的占用率与**可用量/总量**) |
 | **CodeGraphManager** | 代码索引与符号分析 (基于 codegraph-cpp; 已拆分为插件 `agentxx_codegraph`): 索引范围由插件参数配置 (yaml `plugin.list` 段该插件条目的 `args`，字段语义由插件定义)：`paths` 加载路径列表 (可多个目录，未配置时按 `load_cwd` 默认索引当前工作目录)、`ignore_paths` 忽略路径 (支持 `*` 通配符)、`use_gitignore` 默认忽略 `.gitignore` 规则与 `.gitmodules` 子模块目录；遍历按目录剪枝 (忽略目录整棵子树不进入)，文件监听增量索引应用同一套过滤；sqlite 数据库存于 `<插件数据目录>/sqlite/codegraph/<折叠路径>/index.db`（即 `{data_dir}/plugins/data/agentxx_codegraph/sqlite/codegraph/...`，深层折叠 + 单段截断控制长度，路径前缀匹配复用；插件数据目录由主程序加载实例时建好，未配置 `data_dir` 时插件自动跳过、索引不写入磁盘） |
 
+
+
 ---
 
 ## 使用方法
@@ -1929,12 +1931,12 @@ AgentContext
 `overrides.toolExecutionDisabled`):
 保留调用方给的 system 消息不重建、工具定义原样继承父会话上一次请求、不执行任何工具
 (模型仍返回 `tool_calls` 时忽略)。于是"工具定义 + system + 历史消息前缀"与父请求
-逐字节相同, provider 的前缀缓存可以直接命中 (实测见 [benchmark.md](benchmark.md) 第 18 节);
+逐字节相同, provider 的前缀缓存可以直接命中 (实测见 [benchmark/2026-10-17_prefix-cache.md](benchmark/2026-10-17_prefix-cache.md) 第 18 节);
 压缩写回后标记来源脏, 下一轮请求前再刷新。
 
 这三项开关必须经**中断参数**完整传递 (自动压缩走
 `SubAgentManagerTool` → 中断参数 → `AgentRunner` → `AgentHost`): 工具侧漏解析会让子代理
-退回自己的工具集与 system, 前缀从工具段就不一致 (曾经发生过, 见 benchmark.md 18.4);
+退回自己的工具集与 system, 前缀从工具段就不一致 (曾经发生过, 见 [benchmark/2026-10-17_prefix-cache.md](benchmark/2026-10-17_prefix-cache.md) 18.4);
 压缩载荷也不要附带清理 —— 裁剪阈值别加余量、别清理 thinking
 (`send_thinking` 打开时每条 assistant 的 `reasoning_content` 都进请求体),
 否则一次无谓的改动就让整段前缀失效。
@@ -1972,7 +1974,7 @@ AgentContext
 模型调用 (`modelcall.cpp` 的 `recordUsage`) 优先记到该目标:
 
 - 用量记录 (`usage` 表) 与会话累计用量都落在用户看得见的父会话上 (压缩子代理的 prompt/cached
-  因此可查, 见 benchmark.md 第 18.4 节)
+  因此可查, 见 [benchmark/2026-10-17_prefix-cache.md](benchmark/2026-10-17_prefix-cache.md) 第 18.4 节)
 - 嵌套委派沿用最外层已确定的目标, 一次调用只记一笔 (不重复计数)
 
 #### 8. LLM 流式请求的超时与收尾 (2026-11)
@@ -2137,11 +2139,11 @@ Client                              Server (HostEndpoint / AgentEndpoint / Sessi
   **默认 OFF**; `AGENTXX_MIMALLOC_LINK=STATIC|SHARED`, 默认 STATIC):
   - 默认关闭的原因: 它把释放的内存留在自己的页队列里 (惰性归还), 在"每轮都要
     序列化/渲染整段上下文"的长上下文形态下, 常驻内存是系统分配器的 2~4 倍
-    (提交量 5~6 倍; Windows release 实测见 [benchmark.md](benchmark.md)
-    第 10、12 节)。TUI 长会话 5 档 (20M~2G 累计内容) 复测同向: 默认参数 RSS
+    (提交量 5~6 倍; Windows release 实测见 [benchmark/2026-09-26_88fee6e0-linux-windows.md](benchmark/2026-09-26_88fee6e0-linux-windows.md)
+    第 10 节与 [benchmark/2026-09-28_c957b504-windows.md](benchmark/2026-09-28_c957b504-windows.md) 第 12 节)。TUI 长会话 5 档 (20M~2G 累计内容) 复测同向: 默认参数 RSS
     +22~31 MB、提交 ×4.4~6.2、峰值 +31~33 MB; 运行期调参
     (`MIMALLOC_PURGE_DELAY=0` + `MIMALLOC_PAGE_COMMIT_ON_DEMAND=1`) 后 2 GB 档只高
-    1.5 MB, 但峰值仍高 11~13 MB (见同文件 §20.9)
+    1.5 MB, 但峰值仍高 11~13 MB (见 [benchmark/2026-11-28_tui-longctx-gb.md](benchmark/2026-11-28_tui-longctx-gb.md) §20.9)
   - 作用范围只有**最终程序** (`agentxx` / `agentxx_test` / `agentxx_benchmark`),
     接入逻辑集中在 `agent/cmake/agentxx_mimalloc.cmake` (分配器为第三方依赖
     [mimalloc](https://github.com/microsoft/mimalloc), 源码在 `agent/third_party/mimalloc`):
@@ -2173,7 +2175,7 @@ Client                              Server (HostEndpoint / AgentEndpoint / Sessi
   - 实测 (Release, 同机同场景, 对比调优后的 glibc): 常驻内存略升 (200K 上下文
     服务端 +5.5~6.6 MB, 启动 +0.4 MB), CPU 明显下降 (真实 server 驱动 705 轮:
     user 2280→1670 ms, sys 1120→370 ms, wall 3611→2700 ms); 详见
-    [benchmark.md](benchmark.md) 的"内存分配器 mimalloc 实测" (第 9 节 Linux,
+    [benchmark/2026-09-26_88fee6e0-linux-windows.md](benchmark/2026-09-26_88fee6e0-linux-windows.md) 的"内存分配器 mimalloc 实测" (第 9 节 Linux,
     第 10 节 Windows 长上下文 —— 后者是默认改为关闭的依据)
   - 接入是否真正生效可这样确认: 启动日志会打印 `[Allocator] mimalloc <主.次.修订>`
     (见 `agent/client/main.cpp`, 只在启用时输出), 运行期可用 `MIMALLOC_SHOW_STATS=1`
@@ -2197,7 +2199,7 @@ Client                              Server (HostEndpoint / AgentEndpoint / Sessi
 - **会话消息持久化队列不持有消息副本**: 见上文"持久化节流" (`PendingViewOp.index`)
 - **服务端重连重放缓冲上限**: 只按条数 (`deltaBufferCap`=4096) 裁剪, 超限丢最旧
   (字节上限未实现, 见 [roadmap.md](roadmap.md))
-- 优化前后的基准数据 (RSS/VmSize/体积) 见 [benchmark.md](benchmark.md) 第 8 节
+- 优化前后的基准数据 (RSS/VmSize/体积) 见 [benchmark/2026-09_memory-volume.md](benchmark/2026-09_memory-volume.md) 第 8 节
 
 ### 关闭顺序 (资源释放)
 

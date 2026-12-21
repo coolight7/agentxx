@@ -183,7 +183,7 @@ mimalloc / 框架侧系统分配器"并存, 任何跨模块传递并释放的指
   动态库 (进程外注入, 非本项目自包含分发方式), 故构建系统在 macOS/iOS 直接关闭
   该功能 (顶层 `CMakeLists.txt` 自动 `AGENTXX_ENABLE_MIMALLOC=OFF`)。
 - macOS Release 构建因此使用系统分配器 (libmalloc), 内存/CPU 实测对比见
-  [benchmark.md 第 9 节](../design/benchmark.md) (数据来自 Linux)。
+  [benchmark/2026-09-26_88fee6e0-linux-windows.md 第 9 节](../design/benchmark/2026-09-26_88fee6e0-linux-windows.md) (数据来自 Linux)。
 
 ## Debug 构建加速
 

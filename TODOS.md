@@ -66,3 +66,5 @@ is already open by agent
 'agent_59' opening the same store
 root (one on-disk session store
 can only be written by one agent)
+
+- "^#{1,3} "、"^#+" Grep tool 索引结果不对
