@@ -304,10 +304,10 @@ TestResult testUiSnapshots() {
         XX_EXPECT_SNAPSHOT("tree_expanded", res, 40, 8);
     }
     {
-        // 主程序维护折叠状态: 键为节点路径 (见 UI 折叠约定)
+        // 主程序维护折叠状态: 键为节点兄弟下标路径 (见 UI 折叠约定)
         auto ctx             = ctxFor(40);
         ctx.collapseExpanded = [](const std::string& id, bool defaultValue) {
-            return (id.find("src") != std::string::npos) ? false : defaultValue;
+            return (id == "0/") ? false : defaultValue;
         };
         auto res = renderJson(treeJson, ctx);
         XX_EXPECT_SNAPSHOT("tree_collapsed", res, 40, 8);

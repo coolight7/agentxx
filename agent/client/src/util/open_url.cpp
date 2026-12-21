@@ -20,13 +20,34 @@
 
 namespace agentxx::client {
 
+namespace {
+
+/// 忽略 ASCII 大小写比较前缀 (协议名大小写不敏感)
+bool startsWithIgnoreCase(std::string_view text, std::string_view prefix) {
+    if (text.size() < prefix.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < prefix.size(); ++i) {
+        char a = text[i];
+        if (a >= 'A' && a <= 'Z') {
+            a = static_cast<char>(a - 'A' + 'a');
+        }
+        if (a != prefix[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
 bool isOpenableUrl(std::string_view url) {
     // 协议: 只允许 http/https (网页链接; 其它协议不交给系统默认程序打开),
     // 且协议之后必须还有内容 (拒绝 "https://" 这类空地址)
     std::size_t prefixLen = 0;
-    if (url.size() > 7 && url.compare(0, 7, "http://") == 0) {
+    if (url.size() > 7 && startsWithIgnoreCase(url, "http://")) {
         prefixLen = 7;
-    } else if (url.size() > 8 && url.compare(0, 8, "https://") == 0) {
+    } else if (url.size() > 8 && startsWithIgnoreCase(url, "https://")) {
         prefixLen = 8;
     } else {
         return false;

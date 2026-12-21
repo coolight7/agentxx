@@ -29,6 +29,8 @@ struct ConsoleStateFix {
     bool needResync = false;
     /// 修复前的输出代码页 (代码页被改动时有效; 诊断日志用)
     unsigned int previousOutputCodePage = 0;
+    /// 修复前的输入代码页 (输入代码页被改动时有效)
+    unsigned int previousInputCodePage = 0;
     /// 本次是否改写了控制台模式
     bool modeRepaired = false;
 };

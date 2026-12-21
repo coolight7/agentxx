@@ -411,9 +411,9 @@ Row renderTable(const Item& item, const UiRenderCtx& ctx) {
 Row renderKeyValue(const Item& item, const UiRenderCtx& ctx) {
     const auto& theme = *ctx.theme;
     const int   avail = std::max(1, contentWidth(ctx));
-    int         keyW  = item.keyWidth.isValue()     ? colsOf(item.keyWidth, avail, true)
-                        : item.keyWidth.isPercent() ? colsOf(item.keyWidth, avail, true)
-                                                    : 0;
+    const bool  keyWidthSet
+        = item.keyWidth.isValue() || item.keyWidth.isPercent();
+    int         keyW  = keyWidthSet ? colsOf(item.keyWidth, avail, true) : 0;
     if (keyW <= 0) {
         for (const auto& p : item.pairs) {
             keyW = std::max(keyW, pluginxx::ui::displayWidth(textOf(p.key, ctx)));
@@ -457,8 +457,8 @@ Row renderTree(const Item& item, const UiRenderCtx& ctx) {
                 const auto&       node  = nodes[i];
                 const bool        last  = (i + 1 == nodes.size());
                 const std::string label = textOf(node.label, ctx);
-                // 节点路径 (折叠状态键; 结尾带 '/' 便于与 id 型键区分)
-                const std::string nodePath = path + label + "/";
+                // 节点键用兄弟下标路径, 不用显示文本: 切语言或同级同名节点不影响展开状态
+                const std::string nodePath = path + std::to_string(i) + "/";
                 const bool foldable = !node.children.empty() && ctx.collapseExpanded != nullptr;
                 const bool expanded = !foldable || ctx.collapseExpanded(nodePath, true);
 

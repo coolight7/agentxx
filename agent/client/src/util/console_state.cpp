@@ -42,13 +42,19 @@ ConsoleStateFix ConsoleStateGuard::check() {
 
     // 代码页: TUI 输出的是 UTF-8 字节, 被外部改过就改回
     if (outCp != CP_UTF8) {
-        fix.repaired               = true;
         fix.previousOutputCodePage = outCp;
-        fix.needResync             = ::SetConsoleOutputCP(CP_UTF8) != 0;
+        if (::SetConsoleOutputCP(CP_UTF8) != 0) {
+            fix.repaired   = true;
+            fix.needResync = true;
+        }
     }
-    if (::GetConsoleCP() != CP_UTF8 && ::SetConsoleCP(CP_UTF8) != 0) {
-        fix.repaired   = true;
-        fix.needResync = true;
+    const UINT inCp = ::GetConsoleCP();
+    if (inCp != CP_UTF8) {
+        fix.previousInputCodePage = inCp;
+        if (::SetConsoleCP(CP_UTF8) != 0) {
+            fix.repaired   = true;
+            fix.needResync = true;
+        }
     }
 
     // 输出模式: 缺 VT 处理位时补回 (只加这一个位, 其它位是终端自己的状态, 不去改)

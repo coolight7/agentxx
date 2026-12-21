@@ -146,7 +146,7 @@ void InterruptView::setActiveMsg(size_t msgIndex) {
     // 激活时确保表单状态已按描述初始化 (首次编辑前 edited=false)
     ctx_.state->mutate([&](TUIRenderState& st) {
         if (msgIndex < st.messages().size() && isWaiting(*st.messages()[msgIndex])) {
-            uiStateFor(*st.messages()[msgIndex]);
+            (void)uiStateFor(*st.messages()[msgIndex]);
         }
     });
     ctx_.postRedraw();
@@ -241,28 +241,29 @@ std::string InterruptView::firstControlId(const std::vector<pluginxx::ui::Item>&
     return {};
 }
 
-InterruptView::FormState& InterruptView::uiStateFor(const TUIMessage& msg) {
+InterruptView::FormState* InterruptView::uiStateFor(const TUIMessage& msg) {
     int64_t wireId = 0;
     if (!requestIdOf(msg, wireId)) {
-        // 非中断消息不应请求表单状态 (调用方按角色分支, 不会走到)
-        static FormState fallback;
-        return fallback;
+        return nullptr;
     }
     auto [it, inserted] = states_.try_emplace(wireId);
     if (!inserted) {
-        return it->second;
+        return &it->second;
     }
     // 惰性初始化: 按描述填充各控件状态 (key = 控件 id), 首个控件为键盘焦点
     auto&      state = it->second;
     const auto items = plainItems(formItems(resolveUi(msg)));
     initFormState(state, items);
     state.focusedId = firstControlId(items);
-    return state;
+    return &state;
 }
 
-InterruptView::FormState& InterruptView::mutateUiState(const TUIMessage& msg) {
-    auto& state = uiStateFor(msg);
-    ++state.version; // 驱动消息列表缓存失效 (高度/滚动重估)
+InterruptView::FormState* InterruptView::mutateUiState(const TUIMessage& msg) {
+    auto* state = uiStateFor(msg);
+    if (state == nullptr) {
+        return nullptr;
+    }
+    ++state->version; // 驱动消息列表缓存失效 (高度/滚动重估)
     return state;
 }
 
@@ -290,7 +291,8 @@ InterruptView::FormState InterruptView::formState(size_t msgIndex) {
     if (!requestIdOf(msg, wireId)) {
         return {};
     }
-    return uiStateFor(msg); // 惰性初始化 (描述声明的默认值)
+    auto* state = uiStateFor(msg); // 惰性初始化 (描述声明的默认值)
+    return state != nullptr ? *state : FormState{};
 }
 
 // ---------------------------------------------------------------------------
@@ -783,9 +785,12 @@ Element InterruptView::build(
     }
 
     // 等待用户操作: 头行 + 描述全部内容块 + 控件 + 提交行 (与旧实现一致, 多了标记列)
-    auto&          state = uiStateFor(msg);
+    auto* state = uiStateFor(msg);
+    if (state == nullptr) {
+        return text("");
+    }
     UiRenderResult layout;
-    layoutForm(msg, msgIndex, &state, maxWidth, true, layout);
+    layoutForm(msg, msgIndex, state, maxWidth, true, layout);
     // markdown 渲染器生命周期交回调用方 (Element 内部容器/链接 Box 指向它)
     for (auto& builder : layout.builders) {
         mdBuilders.push_back(std::move(builder));
@@ -948,7 +953,10 @@ bool InterruptView::handleClick(const Mouse& mouse, const Box& areaBox) {
             }
 
             // 控件命中: 语义 (选中/翻转/步进/聚焦) 由共享表单层处理
-            auto&      state = uiStateFor(msg);
+            auto* state = uiStateFor(msg);
+            if (state == nullptr) {
+                return;
+            }
             const auto items = plainItems(formItems(ui));
             // "点击候选项即提交整份表单"属中断层的域内约定 (描述层只表达"值变化即派发"):
             // 共享表单层按上下文回调询问该控件是否点击即提交
@@ -962,11 +970,11 @@ bool InterruptView::handleClick(const Mouse& mouse, const Box& areaBox) {
                 return false;
             };
             const UiFormAction action
-                = handleFormControlHit(items, state, h.controlId, h.sub, pickCtx);
+                = handleFormControlHit(items, *state, h.controlId, h.sub, pickCtx);
             if (action == UiFormAction::None) {
                 return;
             }
-            ++state.version; // 状态变化 → 消息列表缓存失效与高度重估
+            ++state->version; // 状态变化 → 消息列表缓存失效与高度重估
             act = (action == UiFormAction::Submit) ? Act::Confirm : Act::StateChanged;
         });
 
@@ -1031,22 +1039,25 @@ bool InterruptView::handleKey(Event event) {
         if (items.empty()) {
             return; // 无控件: 键盘不参与 (回车/Esc 已在上方处理)
         }
-        auto& state = uiStateFor(msg);
+        auto* state = uiStateFor(msg);
+        if (state == nullptr) {
+            return;
+        }
         // 描述变化时补齐新声明的控件 (已初始化的控件保留用户编辑的值)
-        initFormState(state, items);
+        initFormState(*state, items);
         // 无焦点或焦点已失效 (控件被描述移除): 回到首个控件
         // (中断表单始终有一个焦点控件, 键盘输入总有去处)
         const bool focusValid
-            = !state.focusedId.empty()
+            = !state->focusedId.empty()
               && std::any_of(items.begin(), items.end(), [&](const pluginxx::ui::Item& it) {
-                     return it.kind == "Control" && it.id == state.focusedId;
+                     return it.kind == "Control" && it.id == state->focusedId;
                  });
         if (!focusValid) {
-            state.focusedId = firstControlId(items);
+            state->focusedId = firstControlId(items);
         }
         // 控件语义 (选中/翻转/步进/文本编辑/焦点移动) 由共享表单层处理
-        if (handleFormKeyInput(items, state, event)) {
-            ++state.version; // 状态变化 → 消息列表缓存失效与高度重估
+        if (handleFormKeyInput(items, *state, event)) {
+            ++state->version; // 状态变化 → 消息列表缓存失效与高度重估
             act = Act::Handled;
         }
     });
@@ -1089,14 +1100,17 @@ void InterruptView::confirm(size_t msgIndex) {
         }
         const auto ui    = resolveUi(src);
         const auto items = plainItems(formItems(ui));
-        auto& state = mutateUiState(src); // 校验提示/提交结果影响渲染 → 递增版本
+        auto*      state = mutateUiState(src); // 校验提示/提交结果影响渲染 → 递增版本
+        if (state == nullptr) {
+            return;
+        }
 
         // 校验 (数值范围/整数约束/候选项缺失) 与取值都走共享表单层
-        if (!validateForm(items, state)) {
+        if (!validateForm(items, *state)) {
             needRedraw = true;
             return; // 校验失败: 提示保留在各控件下方, 不提交
         }
-        auto              formState = formValues(items, state);
+        auto              formState = formValues(items, *state);
         utilxx_base::Json values    = (formState.is_object() && formState.contains("values")
                                     && formState["values"].is_object())
                                           ? formState["values"]

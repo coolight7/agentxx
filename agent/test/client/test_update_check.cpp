@@ -94,11 +94,23 @@ void test_parse_version_tag() {
         XX_TEST_EXPECT_EQ((*onePart)[2], 0);
     }
 
-    // 预发布/构建后缀不参与比较
+    // 预发布/构建元数据后缀不参与比较
     auto pre = parseVersionTag("v1.2.3-rc1");
     XX_TEST_EXPECT_TRUE(pre.has_value());
     if (pre) {
         XX_TEST_EXPECT_EQ((*pre)[2], 3);
+    }
+    // 构建元数据 (+build) 也截断, 不能当作版本号的一段
+    auto build = parseVersionTag("v1.2.3+build.5");
+    XX_TEST_EXPECT_TRUE(build.has_value());
+    if (build) {
+        XX_TEST_EXPECT_EQ((*build)[0], 1);
+        XX_TEST_EXPECT_EQ((*build)[2], 3);
+    }
+    auto preBuild = parseVersionTag("1.2.3-rc1+meta");
+    XX_TEST_EXPECT_TRUE(preBuild.has_value());
+    if (preBuild) {
+        XX_TEST_EXPECT_EQ((*preBuild)[2], 3);
     }
 
     // 首尾空白 (HTTP 头值可能带 \r\n)
@@ -197,6 +209,9 @@ void test_openable_url_validation() {
     XX_TEST_EXPECT_TRUE(isOpenableUrl("https://github.com/x/y#/tree/main?q=a%20b"));
     // 非 ASCII (UTF-8) 字节按原样交给系统
     XX_TEST_EXPECT_TRUE(isOpenableUrl("https://github.com/x/发布/v1.0.0"));
+    // 协议名大小写不敏感
+    XX_TEST_EXPECT_TRUE(isOpenableUrl("HTTPS://github.com/x/y"));
+    XX_TEST_EXPECT_TRUE(isOpenableUrl("Http://127.0.0.1/x"));
 
     // 协议: 只允许 http/https
     XX_TEST_EXPECT_FALSE(isOpenableUrl(""));

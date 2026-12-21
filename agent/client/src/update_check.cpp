@@ -64,6 +64,19 @@ void fillHasUpdate(UpdateCheckResult& result) {
     result.hasUpdate = compareVersion(result.latestVersion.value(), current.value()) > 0;
 }
 
+/// 填入最新版本并标记结果 (302 与 JSON 两条成功路径共用)
+/// - 版本标签不可解析时写 `error` 并返回 false
+bool finishReleaseVersion(UpdateCheckResult& result) {
+    result.latestVersion = parseVersionTag(result.latestTag);
+    if (!result.latestVersion.has_value()) {
+        result.error = "unrecognized version tag: " + result.latestTag;
+        return false;
+    }
+    result.ok = true;
+    fillHasUpdate(result);
+    return true;
+}
+
 } // namespace
 
 std::optional<VersionTriple> parseVersionTag(std::string_view tag) noexcept {
@@ -71,8 +84,8 @@ std::optional<VersionTriple> parseVersionTag(std::string_view tag) noexcept {
     if (!tag.empty() && (tag.front() == 'v' || tag.front() == 'V')) {
         tag.remove_prefix(1);
     }
-    // 预发布/构建元数据后缀不参与比较
-    if (const auto cut = tag.find('-'); cut != std::string_view::npos) {
+    // 预发布/构建元数据后缀不参与比较 (两者都以遇到的先一个为准截断)
+    if (const auto cut = tag.find_first_of("-+"); cut != std::string_view::npos) {
         tag = tag.substr(0, cut);
     }
     if (tag.empty()) {
@@ -153,13 +166,7 @@ asio::awaitable<UpdateCheckResult> checkLatestRelease(std::string_view url) {
             result.error = "unrecognized release location: " + result.url;
             co_return result;
         }
-        result.latestVersion = parseVersionTag(result.latestTag);
-        if (!result.latestVersion.has_value()) {
-            result.error = "unrecognized version tag: " + result.latestTag;
-            co_return result;
-        }
-        result.ok = true;
-        fillHasUpdate(result);
+        finishReleaseVersion(result);
         co_return result;
     }
 
@@ -177,13 +184,7 @@ asio::awaitable<UpdateCheckResult> checkLatestRelease(std::string_view url) {
         if (result.url.empty()) {
             result.url = std::string{kReleasesUrl};
         }
-        result.latestVersion = parseVersionTag(result.latestTag);
-        if (!result.latestVersion.has_value()) {
-            result.error = "unrecognized version tag: " + result.latestTag;
-            co_return result;
-        }
-        result.ok = true;
-        fillHasUpdate(result);
+        finishReleaseVersion(result);
         co_return result;
     }
 

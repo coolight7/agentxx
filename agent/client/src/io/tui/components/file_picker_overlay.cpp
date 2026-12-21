@@ -285,44 +285,12 @@ void FilePickerOverlay::switchTab(PickerTab tab) {
 }
 
 bool FilePickerOverlay::isMediaFile(const std::string& ext) const {
-    static const std::set<std::string> allMedia = {
-        ".png",
-        ".jpg",
-        ".jpeg",
-        ".webp",
-        ".gif",
-        ".bmp",
-        ".wav",
-        ".mp3",
-        ".ogg",
-        ".m4a",
-        ".aac",
-        ".flac",
-        ".mp4",
-        ".mov",
-        ".webm",
-        ".mkv",
-    };
-    return allMedia.count(ext) > 0;
+    return agentxx::agent::mediaTypeFromExtension(std::string_view{ext}).has_value();
 }
 
 bool FilePickerOverlay::isSupportedMedia(const std::string& ext) const {
     // 不再按模型能力拦截: 模型收不收、要不要转格式由 agent 与插件决定
     return isMediaFile(ext);
-}
-
-agentxx::agent::MediaType FilePickerOverlay::guessMediaType(const std::string& ext) const {
-    static const std::set<std::string> imageExts
-        = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"};
-    static const std::set<std::string> audioExts
-        = {".wav", ".mp3", ".ogg", ".m4a", ".aac", ".flac"};
-    if (imageExts.count(ext)) {
-        return agentxx::agent::MediaType::Image;
-    }
-    if (audioExts.count(ext)) {
-        return agentxx::agent::MediaType::Audio;
-    }
-    return agentxx::agent::MediaType::Video;
 }
 
 FilePickerOverlay::LocalFileResult FilePickerOverlay::readLocalMedia(const DirEntry& entry) {

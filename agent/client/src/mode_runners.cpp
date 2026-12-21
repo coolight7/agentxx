@@ -203,11 +203,6 @@ static std::shared_ptr<agent::LocalHostRuntime> setupLocalUnifiedDirect(
         // 客户端界面语言: hello 带它与会话语言一致 (配置已显式指定语言时不生效)
         cfg.language = TUISettings::instance().languageCode();
     }
-    if (auto tui = dynamic_cast<TUIClientAgentIO*>(clientIO.get())) {
-        // 模型清单与当前模型由服务端在关注会话时推送 (model_list / model_info),
-        // 不需要客户端再单独请求
-        (void)tui;
-    }
 
     auto runtime = agent::LocalHostRuntime::create(agent, clientIO, std::move(cfg));
     if (runtime) {
@@ -215,6 +210,23 @@ static std::shared_ptr<agent::LocalHostRuntime> setupLocalUnifiedDirect(
     }
     return runtime;
 }
+
+/// 顶层协程入口包装: asio::detached 会丢弃异常, 这里记录后结束
+/// - 普通错误与取消/中断都会写日志, 进程不因未捕获异常被终止
+template<typename Coro>
+static asio::awaitable<void> guardedTopLevel(Coro coro, const char* tag) {
+    co_await agentxx::util::catchErrorAsync<void>(
+        [coro = std::move(coro)]() mutable -> asio::awaitable<void> {
+            co_await std::move(coro);
+        },
+        [tag](std::string err) -> asio::awaitable<void> {
+            XX_LOGE("[client] {} failed: {}", tag, err);
+            co_return;
+        },
+        [tag](std::string err) { XX_LOGW("[client] {} stopped: {}", tag, err); }
+    );
+}
+
 template<typename Coro>
 static void runLocalUnifiedMain(std::shared_ptr<agent::CodeAgent> agent, Coro coro) {
     auto        work = asio::make_work_guard(*agent->ioCtx);
@@ -223,7 +235,11 @@ static void runLocalUnifiedMain(std::shared_ptr<agent::CodeAgent> agent, Coro co
     });
 
     asio::io_context clientCtx;
-    asio::co_spawn(clientCtx, std::move(coro), asio::detached);
+    asio::co_spawn(
+        clientCtx,
+        guardedTopLevel(std::move(coro), "local client"),
+        asio::detached
+    );
     clientCtx.run();
 
     work.reset();
@@ -372,7 +388,8 @@ static asio::awaitable<void> runRemoteStdioAsync(
     std::string         model,
     ClientPluginConfigs plugins,
     size_t              workerThreads,
-    std::string         dataDir
+    std::string         dataDir,
+    std::string         language
 ) {
     auto ex = co_await asio::this_coro::executor;
     auto io = std::make_shared<StdIOClientAgentIO>();
@@ -425,7 +442,11 @@ static asio::awaitable<void> runRemoteStdioAsync(
     }
 
     // 启动接收循环
-    asio::co_spawn(ex, io->runTransportLoop(), asio::detached);
+    asio::co_spawn(
+        ex,
+        guardedTopLevel(io->runTransportLoop(), "transport loop"),
+        asio::detached
+    );
 
     // 关注会话: 远程 CLI 没有滚动翻页界面, historyTail = 0 即完整同步
     io->sendToPeer(agent::WireSessionFocus{
@@ -435,7 +456,7 @@ static asio::awaitable<void> runRemoteStdioAsync(
         .lastSeq     = 0,
         .afterViewSeq = 0,
         .historyTail = 0,
-        .language    = "en",
+        .language    = language.empty() ? std::string{"en"} : std::move(language),
     });
 
     // 客户端启动后拉取一次启动信息 (MCP/Skill/Memory)
@@ -467,18 +488,23 @@ void runRemoteStdio(
     std::string_view    model,
     ClientPluginConfigs plugins,
     size_t              workerThreads,
-    std::string         dataDir
+    std::string         dataDir,
+    std::string         language
 ) {
     asio::io_context ctx;
     asio::co_spawn(
         ctx,
-        runRemoteStdioAsync(
-            std::string{url},
-            std::string{token},
-            std::string{model},
-            std::move(plugins),
-            workerThreads,
-            std::move(dataDir)
+        guardedTopLevel(
+            runRemoteStdioAsync(
+                std::string{url},
+                std::string{token},
+                std::string{model},
+                std::move(plugins),
+                workerThreads,
+                std::move(dataDir),
+                std::move(language)
+            ),
+            "remote stdio"
         ),
         asio::detached
     );
@@ -606,7 +632,11 @@ static asio::awaitable<void> runRemoteTuiAsync(
     io->requestAppendComponentInfo(sessionId);
 
     // 启动接收循环
-    asio::co_spawn(ex, io->runTransportLoop(), asio::detached);
+    asio::co_spawn(
+        ex,
+        guardedTopLevel(io->runTransportLoop(), "transport loop"),
+        asio::detached
+    );
 
     // 等待 TUI 退出
     while (io->running()) {
@@ -630,13 +660,16 @@ void runRemoteTui(
     asio::io_context ctx;
     asio::co_spawn(
         ctx,
-        runRemoteTuiAsync(
-            std::string{url},
-            std::string{token},
-            std::string{model},
-            std::move(plugins),
-            workerThreads,
-            std::move(dataDir)
+        guardedTopLevel(
+            runRemoteTuiAsync(
+                std::string{url},
+                std::string{token},
+                std::string{model},
+                std::move(plugins),
+                workerThreads,
+                std::move(dataDir)
+            ),
+            "remote tui"
         ),
         asio::detached
     );

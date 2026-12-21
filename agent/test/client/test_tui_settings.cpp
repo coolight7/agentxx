@@ -555,6 +555,7 @@ void test_log_sink_ring_limits() {
     // 清空后可重新从空环开始收集
     sink->clear();
     XX_TEST_EXPECT_EQ(sink->lineCount(), size_t{0});
+    XX_TEST_EXPECT_EQ(sink->poppedCount(), uint64_t{0});
     sink->enqueue(makeEntry(utilxx_base::LogLevel::Info, "after-clear"));
     sink->pump();
     {

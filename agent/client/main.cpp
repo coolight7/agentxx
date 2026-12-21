@@ -1273,8 +1273,11 @@ Options:
             agentxx::agent::AgentConfigStatic::getGlobalSettingsDbPath(globalDbDir)
         );
         TUISettings::instance().attachDb(std::move(settingsDb));
-        // 本地会话 Agent 语言默认同步为 TUI 设置项恢复出的实际生效语言 ("zh-cn" 或 "en")
-        config->language = TUISettings::instance().languageCode();
+        // 本地会话 Agent 语言默认同步为 TUI 设置项恢复出的实际生效语言 ("zh-cn" 或 "en");
+        // yaml 显式配了 language 时以配置为准
+        if (!config->languageExplicit) {
+            config->language = TUISettings::instance().languageCode();
+        }
     }
 
     // ======================== CodeAgent Websocket Server 服务模式 ========================
@@ -1400,7 +1403,8 @@ Options:
                 remoteModel,
                 config->plugins,
                 config->pluginThreadPoolWorkers,
-                config->dataDir
+                config->dataDir,
+                config->language
             );
         }
         return 0;

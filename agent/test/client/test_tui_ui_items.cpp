@@ -403,9 +403,9 @@ TestResult testTuiUiItems() {
         // 树: 主程序管理折叠 (提供折叠状态查询时, 有子节点的行可点击展开/收起)
         auto ctx             = ctxFor(40);
         ctx.collapseExpanded = [](const std::string& id, bool /*defaultValue*/) {
-            // 路径键: 从根到该节点的路径 (如 "src/io/")
-            XX_TEST_EXPECT_TRUE(id == "src/" || id == "src/io/");
-            return id != "src/"; // 收起 src, 展开其余
+            // 节点键: 从根到该节点的兄弟下标路径 (如 "0/"、"0/1/")
+            XX_TEST_EXPECT_TRUE(id == "0/" || id == "0/1/");
+            return id != "0/"; // 收起 src, 展开其余
         };
         auto res = renderJson(
             R"([{"kind":"Tree","nodes":[
@@ -420,8 +420,8 @@ TestResult testTuiUiItems() {
         XX_TEST_EXPECT_FALSE(screenHas(text, "a.cpp"));
         XX_TEST_EXPECT_EQ(measuredLines(res), size_t{1});
 
-        // 整行登记折叠区域 (键 = 节点路径; 点击切换展开状态)
-        const auto* region = findRegion(res, "src/");
+        // 整行登记折叠区域 (键 = 节点下标路径; 点击切换展开状态)
+        const auto* region = findRegion(res, "0/");
         XX_TEST_EXPECT_TRUE(region != nullptr);
         if (region != nullptr) {
             XX_TEST_EXPECT_EQ(region->kind, UiHitRegionKind::Collapse);
@@ -444,7 +444,7 @@ TestResult testTuiUiItems() {
         XX_TEST_EXPECT_TRUE(screenHas(text2, "main.cpp"));
         XX_TEST_EXPECT_TRUE(screenHas(text2, "a.cpp"));
         XX_TEST_EXPECT_EQ(measuredLines(res2), size_t{4});
-        XX_TEST_EXPECT_TRUE(findRegion(res2, "src/io/") != nullptr);
+        XX_TEST_EXPECT_TRUE(findRegion(res2, "0/1/") != nullptr);
 
         // 无折叠状态查询时保持全展开 (行式前端/不关心折叠的调用方行为不变)
         auto res3 = renderJson(

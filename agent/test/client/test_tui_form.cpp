@@ -350,6 +350,54 @@ void test_form_nested_controls() {
     XX_TEST_EXPECT_TRUE(values["values"].contains("inner"));
 }
 
+/// 数值控件拒绝 inf / nan, 避免范围比较全部放行后把非有限值提交给插件
+void test_form_number_rejects_nonfinite() {
+    auto                         items = formItems(R"([
+        {"kind":"Control","control":"number","id":"num","label":"Num","value":1}
+    ])");
+    agentxx::client::UiFormState form;
+    agentxx::client::initFormState(form, items);
+
+    for (const char* text : {"nan", "inf", "-inf", "1e999"}) {
+        form.ensure("num").editText = text;
+        form.ensure("num").edited   = true;
+        XX_TEST_EXPECT_FALSE(agentxx::client::validateForm(items, form));
+        XX_TEST_EXPECT_FALSE(form.ensure("num").tip.empty());
+    }
+
+    form.ensure("num").editText = "2.5";
+    XX_TEST_EXPECT_TRUE(agentxx::client::validateForm(items, form));
+    XX_TEST_EXPECT_TRUE(form.ensure("num").tip.empty());
+    auto values = agentxx::client::formValues(items, form);
+    XX_TEST_EXPECT_EQ(values["values"]["num"].get<double>(), 2.5);
+}
+
+/// validateForm 状态不变时不递增 version (避免每次校验让内容缓存失效)
+void test_form_validate_version_stable() {
+    auto                         items = formItems(R"([
+        {"kind":"Control","control":"number","id":"num","label":"Num","value":5,"min":1,"max":9}
+    ])");
+    agentxx::client::UiFormState form;
+    agentxx::client::initFormState(form, items);
+    form.version = 7;
+
+    XX_TEST_EXPECT_TRUE(agentxx::client::validateForm(items, form));
+    XX_TEST_EXPECT_EQ(form.version, uint64_t{7});
+
+    form.ensure("num").editText = "99";
+    form.ensure("num").edited   = true;
+    XX_TEST_EXPECT_FALSE(agentxx::client::validateForm(items, form));
+    XX_TEST_EXPECT_EQ(form.version, uint64_t{8});
+
+    // 同样的错误再来一次: 提示文本没变, 版本不动
+    XX_TEST_EXPECT_FALSE(agentxx::client::validateForm(items, form));
+    XX_TEST_EXPECT_EQ(form.version, uint64_t{8});
+
+    form.ensure("num").editText = "6";
+    XX_TEST_EXPECT_TRUE(agentxx::client::validateForm(items, form));
+    XX_TEST_EXPECT_EQ(form.version, uint64_t{9});
+}
+
 // ---------------------------------------------------------------------------
 // 2) overlay 接入点: 表单提交经动作通道回传
 // ---------------------------------------------------------------------------
@@ -565,6 +613,8 @@ TestResult testTuiForm() {
     test_form_validate_and_values();
     test_form_validate_missing_options();
     test_form_nested_controls();
+    test_form_number_rejects_nonfinite();
+    test_form_validate_version_stable();
     test_overlay_form_submit_through_action_channel();
     test_panel_form_registers_hit_regions();
 

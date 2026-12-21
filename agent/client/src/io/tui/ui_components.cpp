@@ -160,13 +160,17 @@ Rows fallbackRows(
 
 /// 相邻的 Text 与 Button 渲染成同一行 (返回空表示不能合并, 调用方按普通顺序渲染)
 ///
-/// 触发条件: 两项分别是 Text 与 Button, 且各自都只产出一行。
+/// 触发条件: 两项分别是 Text 与 Button, 各自都只产出一行, 且 Text 左对齐。
+/// 居中/靠右对齐的 Text 会先补空白到可用宽度, 按钮位置无法再用文本宽度推算。
 std::optional<std::pair<Element, std::vector<UiHitRegion>>> renderTextWithButton(
     const Item&        textItem,
     const Item&        buttonItem,
     const UiRenderCtx& ctx,
     UiRenderResult&    out
 ) {
+    if (!textItem.align.empty() && textItem.align != "start") {
+        return std::nullopt;
+    }
     UiRenderResult left;
     renderItem(textItem, ctx, left);
     if (left.rows.size() != 1) {
@@ -1187,7 +1191,6 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
         if (blockPad.empty()) {
             blockPad.left  = border ? 1 : 0;
             blockPad.right = border ? 1 : 0;
-            blockPad.top   = border ? 0 : 0;
         }
         const Insets margin = insetsOf(item.margin);
         const int    frame  = (border ? 2 : 0) + blockPad.left + blockPad.right + insetCols * 2;
@@ -1373,17 +1376,17 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
             });
             std::vector<UiHitRegion> regions;
             if (interactive && !disabled && !item.id.empty()) {
-                addControlRegion(regions, ctx, item, 0, 0, kStepW, 0);
+                addControlRegion(regions, ctx, item, 0, 0, kStepW, kControlSubDec);
                 if (rowW > kStepW * 2) {
                     // 宽度可知: "+" 贴右边界, 值区域延伸到 "+" 之前
                     // (顺序在 "+" 之后登记: 命中查询取第一个匹配项)
-                    addControlRegion(regions, ctx, item, rowW - kStepW, 0, kStepW, 1);
-                    addControlRegion(regions, ctx, item, kStepW, 0, 0, 2);
+                    addControlRegion(regions, ctx, item, rowW - kStepW, 0, kStepW, kControlSubInc);
+                    addControlRegion(regions, ctx, item, kStepW, 0, 0, kControlSubEdit);
                 } else {
                     // 宽度未知 (不限宽渲染): 按内容宽度估算
                     const int valueW = inputFieldWidth(value.empty() ? help : value);
-                    addControlRegion(regions, ctx, item, kStepW, 0, valueW, 2);
-                    addControlRegion(regions, ctx, item, kStepW + valueW, 0, kStepW, 1);
+                    addControlRegion(regions, ctx, item, kStepW, 0, valueW, kControlSubEdit);
+                    addControlRegion(regions, ctx, item, kStepW + valueW, 0, kStepW, kControlSubInc);
                 }
             }
             pushControl(std::move(el), 1, std::move(regions));
@@ -1521,7 +1524,7 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
     pluginxx::ui::AdaptReport report;
     auto                      out = pluginxx::ui::adaptBlocks(items, tuiUiCapabilities(), &report);
     for (const auto& note : report.notes) {
-        XX_LOGW("[tui] ui adapt: {}", note);
+        XX_LOGD("[tui] ui adapt: {}", note);
     }
     return out;
 }
@@ -1530,7 +1533,7 @@ pluginxx::ui::Item adaptItem(const pluginxx::ui::Item& item) {
     pluginxx::ui::AdaptReport report;
     auto                      out = pluginxx::ui::adaptItem(item, tuiUiCapabilities(), &report);
     for (const auto& note : report.notes) {
-        XX_LOGW("[tui] ui adapt: {}", note);
+        XX_LOGD("[tui] ui adapt: {}", note);
     }
     return out.empty() ? pluginxx::ui::build::text("") : out.front();
 }

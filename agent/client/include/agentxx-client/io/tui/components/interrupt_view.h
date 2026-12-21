@@ -302,10 +302,10 @@ private:
     /// 首个控件 id (无控件返回空串)
     static std::string firstControlId(const std::vector<pluginxx::ui::Item>& items);
 
-    /// 表单状态 (惰性创建并按描述初始化; 首个控件为键盘焦点)
-    FormState& uiStateFor(const TUIMessage& msg);
-    /// 修改表单状态 (version 递增, 使消息列表缓存失效)
-    FormState& mutateUiState(const TUIMessage& msg);
+    /// 表单状态 (惰性创建并按描述初始化; 首个控件为键盘焦点; 非中断消息返回 nullptr)
+    FormState* uiStateFor(const TUIMessage& msg);
+    /// 修改表单状态 (version 递增, 使消息列表缓存失效; 非中断消息返回 nullptr)
+    FormState* mutateUiState(const TUIMessage& msg);
 
     /// 取消息的表单状态 (不创建; 不存在返回 nullptr) —— 估算路径使用
     const FormState* stateOf(const TUIMessage& msg) const;

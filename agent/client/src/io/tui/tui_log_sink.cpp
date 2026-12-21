@@ -40,6 +40,8 @@ std::vector<TUILogSink::Line> TUILogSink::snapshot() const {
 
 void TUILogSink::clear() {
     lines_.clear();
+    // 行数与淘汰计数一起归零, 避免空界面按旧计数判定为"无需重建"
+    poppedCount_ = 0;
 }
 
 } // namespace agentxx::client

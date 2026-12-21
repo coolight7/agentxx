@@ -1107,7 +1107,6 @@ private:
     void                      confirmSelection();
     bool                      isMediaFile(const std::string& ext) const;
     bool                      isSupportedMedia(const std::string& ext) const;
-    agentxx::agent::MediaType guessMediaType(const std::string& ext) const;
 
     /// 当前生效的 tab 状态
     TabState&       currentTab();

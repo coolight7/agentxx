@@ -295,3 +295,50 @@
   发现的 `catch (...)`、`sendRawNotification` 丢弃响应）、G-13（非流式请求取消）、
   H-1 / H-2 / H-3 / H-4 / H-6 / H-7 / H-8 / H-9 / H-10 / H-11 / H-12 / H-13 / H-14 与 H-5
   其余（解析与 HTTP 小工具合并）、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
+
+### 第 5 批：客户端与 TUI
+
+- 表单状态与校验（N-3、N-4、N-6）：`ui_components_form.cpp` 新增 `initControlState`，五处
+  各写一遍的控件初始化（含临时整树初始化再取值）统一调用它；`parseFiniteNumber` 统一拒绝空串、
+  非数字、`inf`、`nan`，`parseNumber` 与 `validateNumber` 共用；`validateForm` 只在初始化了
+  控件或提示文本变化时递增 `form.version`。
+- 表单交互（N-9、N-11）：数值控件的命中子序号提成 `kControlSubDec` / `kControlSubInc` /
+  `kControlSubEdit`，未知子序号或越界候选项直接返回 None 且不改焦点；`handleFormKeyInput`
+  只在 Tab / Shift+Tab 时收集控件 id，其余按键不再每键遍历整棵树并分配 id 列表。
+- 渲染（N-5、N-7、N-10、N-12 部分）：树的折叠键从“父路径 + 已翻译标签”改为兄弟下标路径
+  （如 `0/1/`），切语言或同级同名节点不再影响展开状态；适配报告日志从 warn 降为 debug；
+  Text 与 Button 合并在 Text 非左对齐时放弃（对齐补白使按钮位置无法按文本宽度推算）；
+  删除 `blockPad.top` 的空赋值与 `renderKeyValue` 的等值三元。
+- `InterruptView`（M-4 部分）：`uiStateFor` / `mutateUiState` 不再返回函数内可写静态对象，
+  改为指针返回（非中断消息返回 nullptr），各调用点补判空。
+- 弹窗与日志（M-12 部分、O-6、L-12）：删除无调用的 `FilePickerOverlay::guessMediaType`，
+  `isMediaFile` 改用 agent 侧的 `mediaTypeFromExtension`；`TUILogSink::clear` 同时把
+  `poppedCount_` 归零；`ConsoleStateGuard::check` 只在代码页写回成功时置 `repaired`，并记录
+  输入代码页 `previousInputCodePage`。
+- 启动与工具（L-4、L-6、L-10、L-11、L-13 部分）：main 的 TUI 语言同步只在未显式配置
+  `language` 时覆盖；`runRemoteStdio` 增加语言参数，hello / focus 用实际语言而不是写死 `en`；
+  顶层协程与传输接收循环统一经 `guardedTopLevel`（`catchErrorAsync`）记录异常，删掉
+  `setupLocalUnifiedDirect` 的空 `dynamic_cast` 分支；`parseVersionTag` 同时截断 `+` 构建
+  元数据，两条发布结果路径共用 `finishReleaseVersion`；删除无调用的
+  `makeSubAgentConfig`；`isOpenableUrl` 的协议名比较改为忽略大小写。
+- 回归测试：`test_tui_form.cpp` 新增 `test_form_number_rejects_nonfinite` 与
+  `test_form_validate_version_stable`；`test_update_check.cpp` 补 `+build` 标签与大写协议；
+  `test_console_state.cpp` 补 `previousInputCodePage`；`test_tui_settings.cpp` 补清空日志后
+  淘汰计数归零；`test_tui_ui_items.cpp` / `test_ui_snapshot.cpp` 与
+  `snapshots/ui/tree_collapsed.hits.snap` 同步树折叠键改为下标路径。
+- 验证：`windows_debug_build.bat --quick` 通过；`agentxx_test --log-level warn -f
+  config_loader banner_art tui_settings update_check tui_input tui_interrupt tui_scroll
+  tui_lazy_view tui_sidebar tui_context_overlay tui_form tui_stream tui_surface console_state
+  tui_theme tui_tool_header tui_ui_items tui_widget ui_snapshot tui_model jsonl_runner
+  ui_capabilities sessionId mermaid_state markdown_block ftxui_text markdown_flow boundaries`
+  全绿（24675 通过）；收尾后再跑 `update_check tui_form tui_interrupt tui_ui_items ui_snapshot
+  console_state tui_settings boundaries local_host_runtime remote_agent` 全绿（1905 通过）。
+- 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
+  L-2（YAML 布尔与数字解析统一）、L-3（未用配置加载入口与默认值集中）、L-5（stdio EOF 后等
+  进行中的轮次）、L-7（CLI 参数解析与每请求 io_context）、L-8（模式启动与握手构造去重）、
+  L-9（stdio 全局状态收进实例）、L-13 其余（打开链接的 detach 线程与剪贴板判断终端）、
+  L-14（训练模式）、M-1 / M-2 / M-3 / M-5 / M-6 / M-7 / M-8 / M-9 / M-10 / M-11 与 M-4
+  剩余（confirm 后的表单状态仍由 releaseInterruptChannel 回收）、M-12 其余（测试辅助入口
+  与扩展名表）、N-1（`renderItemRows` 拆分）、N-2（Markdown / Diff 行数估算）、N-8（渲染层
+  补适配）、N-12 其余（加载动画帧表复用）、O-1 / O-2 / O-3 / O-4 / O-5 / O-7 / O-8 / O-9 /
+  O-10 / O-11 / O-12。

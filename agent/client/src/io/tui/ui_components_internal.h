@@ -189,7 +189,8 @@ Row renderKeyValue(const Item& item, const UiRenderCtx& ctx);
 
 /// 层级列表 (连接线 + 缩进; 节点可点则登记整行区域)
 ///
-/// 折叠态由**主程序**维护 (键 = 从根到该节点的路径, 如 `src/io/`): 提供
+/// 折叠态由**主程序**维护 (键 = 从根到该节点的兄弟下标路径, 如 `0/1/`; 不用显示
+/// 文本, 切换语言或同级同名节点不会影响展开状态): 提供
 /// [UiRenderCtx::collapseExpanded] 时, 有子节点的行可点击展开/收起 (行首标记
 /// `-`/`+`), 收起后子树不渲染且不占点击区域; 未提供时按全展开渲染 (行式前端与
 /// 不关心折叠的调用方行为不变)。
@@ -210,6 +211,11 @@ Row renderProgress(const Item& item, const UiRenderCtx& ctx);
 // ---------------------------------------------------------------------------
 // 交互控件与表单
 // ---------------------------------------------------------------------------
+/// 数值控件命中区域的 sub: 减 / 加 / 输入区
+inline constexpr int kControlSubDec  = 0;
+inline constexpr int kControlSubInc  = 1;
+inline constexpr int kControlSubEdit = 2;
+
 /// 控件编辑文本 (表单状态已初始化时优先, 否则取描述缺省值)
 std::string controlEditText(const Item& item, const UiFormState* form);
 

@@ -44,7 +44,8 @@ void runRemoteStdio(
     std::string_view    model,
     ClientPluginConfigs plugins       = {},
     size_t              workerThreads = 0,
-    std::string         dataDir       = {}
+    std::string         dataDir       = {},
+    std::string         language      = {}
 );
 
 void runRemoteTui(

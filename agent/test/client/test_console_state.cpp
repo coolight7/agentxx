@@ -131,6 +131,7 @@ TestResult testConsoleState() {
         XX_TEST_EXPECT_TRUE(fix.repaired);
         XX_TEST_EXPECT_TRUE(fix.needResync);
         XX_TEST_EXPECT_EQ(fix.previousOutputCodePage, 936u);
+        XX_TEST_EXPECT_EQ(fix.previousInputCodePage, 936u);
         XX_TEST_EXPECT_TRUE(::GetConsoleOutputCP() == CP_UTF8);
         XX_TEST_EXPECT_TRUE(::GetConsoleCP() == CP_UTF8);
 
