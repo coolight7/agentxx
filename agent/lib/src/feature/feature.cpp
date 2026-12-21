@@ -9,6 +9,8 @@
 #include "agentxx/feature/feature.h"
 
 #include "agentxx/base/runtime_flags.h"
+#include "asio/cancellation_type.hpp"
+#include "asio/this_coro.hpp"
 #include "fmt/format.h"
 #include "utilxx/async_offload.h"
 #include "utilxx_base/json.h"
@@ -193,7 +195,18 @@ void PointBase::resetState() {
     clearDisabled();
     cache_.clear();
     activeCallers_.clear();
+    // 还没完成的 in-flight 项不能直接丢掉: 先发布失败结果并唤醒等待方,
+    // 否则等待协程会一直挂着, 等待方留下的定时器也收不到取消
+    auto pending = std::move(inFlight_);
     inFlight_.clear();
+    ChainOutcome canceled;
+    canceled.error   = CallError::Failed;
+    canceled.message = fmt::format("功能埋点 `{}` 的状态被重置, 本次计算已取消", id_);
+    for (auto& [identity, slot] : pending) {
+        if (slot && !slot->done) {
+            publishInFlight(identity, slot, canceled);
+        }
+    }
 }
 
 size_t PointBase::cacheSize() const noexcept {
@@ -407,18 +420,53 @@ asio::awaitable<std::optional<ChainOutcome>>
     const auto timeout  = std::chrono::milliseconds{effectiveMs};
     auto       callJson = buildCallJson(entry, env);
 
+    // 取消通知: 实现登记的取消函数经这份状态由超时 / 调用方放弃 / 协程销毁触发,
+    // 同一份状态挂在 ChainEnv 上, 调用方超时时也能找到当前正在跑的这条实现
+    auto cancelState = env.activeCancel ? env.activeCancel : std::make_shared<ImplCancelState>();
+    cancelState->fn       = entry.cancel;
+    cancelState->notified = false;
+    /// 离开本次实现时摘掉取消函数: 后面的超时不再通知已经跑完的实现
+    struct CancelScope {
+        ImplCancelState* state = nullptr;
+
+        ~CancelScope() {
+            if (state != nullptr) {
+                state->fn = nullptr;
+            }
+        }
+    } cancelScope{cancelState.get()};
+
+    auto work = [this, &entry, callJson = std::move(callJson), cancelState]() mutable
+        -> asio::awaitable<std::optional<std::string>> {
+        /// 工作协程没走到返回就被销毁 (超时 / 调用方放弃) 时通知实现停止
+        struct NotifyGuard {
+            std::shared_ptr<ImplCancelState> state;
+
+            ~NotifyGuard() {
+                state->notify();
+            }
+        } guard{cancelState};
+        auto result = co_await invokeImpl(entry, std::move(callJson));
+        // 实现可能是被取消唤醒后按"没意见"收尾的: 这时仍要通知它停止;
+        // 只有正常返回才直接摘掉取消函数
+        if ((co_await asio::this_coro::cancellation_state).cancelled()
+            != asio::cancellation_type::none) {
+            cancelState->notify();
+        }
+        cancelState->fn = nullptr;
+        co_return result;
+    };
+
     std::optional<std::string> answer;
     if (timeout.count() > 0) {
         // 到点取消当次实现, 并按"没意见"继续问链上的下一个实现
-        const std::string pointId  = id_;
-        const std::string owner    = entry.owner;
-        const ImplEntry&  entryRef = entry;
-        answer                     = co_await utilxx::asyncWithTimeout<std::optional<std::string>>(
-            [this, &entryRef, callJson]() mutable -> asio::awaitable<std::optional<std::string>> {
-                co_return co_await invokeImpl(entryRef, std::move(callJson));
-            },
+        const std::string pointId = id_;
+        const std::string owner   = entry.owner;
+        answer                    = co_await utilxx::asyncWithTimeout<std::optional<std::string>>(
+            std::move(work),
             timeout,
-            [&pointId, &owner, effectiveMs]() -> std::optional<std::string> {
+            [&pointId, &owner, effectiveMs, cancelState]() -> std::optional<std::string> {
+                cancelState->notify();
                 XX_LOGW(
                     "feature point `{}`: implementation `{}` did not finish within {} ms, canceled and continuing with no opinion",
                     pointId,
@@ -429,7 +477,7 @@ asio::awaitable<std::optional<ChainOutcome>>
             }
         );
     } else {
-        answer = co_await invokeImpl(entry, std::move(callJson));
+        answer = co_await work();
     }
     if (!answer.has_value()) {
         co_return std::nullopt; // 没意见
@@ -544,7 +592,9 @@ asio::awaitable<ChainOutcome> PointBase::runPluginLayer(const ChainEnv& env) {
         if (auto it = json.find("disable"); it != json.end() && it->is_boolean() && it->get<bool>()) {
             out.disabled = true;
             out.error    = CallError::Disabled;
-            out.message  = fmt::format("功能埋点 `{}` 被插件实现置空", id_);
+            // 写清楚是插件层给的置空 (不写的话调用方记下的置空标记是空的)
+            out.by      = "plugin";
+            out.message = fmt::format("功能埋点 `{}` 被插件实现置空", id_);
             co_return out;
         }
         if (auto it = json.find("value"); it != json.end()) {
@@ -790,10 +840,20 @@ asio::awaitable<ResolvedValue> PointBase::runResolve(ResolveRequest req) {
 
     if (!initiator) {
         // 搭顺风车: 等发起方完成 (调用方给了 timeoutMs 时到点返回 failed)
-        auto waitDone = [&slot]() -> asio::awaitable<bool> {
+        auto waitDone = [slot]() -> asio::awaitable<bool> {
             auto ex    = co_await asio::this_coro::executor;
             auto timer = std::make_shared<asio::steady_timer>(ex);
             slot->waiters.push_back(timer);
+            /// 等待方退出 (超时取消或发起方完成) 时把自己从等待者列表里摘掉
+            struct WaiterGuard {
+                InFlight*                           slot = nullptr;
+                std::shared_ptr<asio::steady_timer> timer;
+
+                ~WaiterGuard() {
+                    auto& waiters = slot->waiters;
+                    waiters.erase(std::remove(waiters.begin(), waiters.end(), timer), waiters.end());
+                }
+            } guard{slot.get(), timer};
             timer->expires_at((std::chrono::steady_clock::time_point::max)());
             boost::system::error_code ec;
             co_await timer->async_wait(asio::redirect_error(asio::use_awaitable, ec));
@@ -849,6 +909,9 @@ asio::awaitable<ResolvedValue> PointBase::runResolve(ResolveRequest req) {
     env.caller       = req.caller;
     env.sessionId    = req.sessionId;
     env.viaCall      = req.viaCall;
+    // 调用方 timeoutMs 到点时经它通知当前正在等的那条实现停止
+    env.activeCancel = std::make_shared<ImplCancelState>();
+    const auto activeCancel = env.activeCancel;
 
     ChainOutcome outcome;
     if (req.timeout.count() > 0) {
@@ -860,7 +923,8 @@ asio::awaitable<ResolvedValue> PointBase::runResolve(ResolveRequest req) {
                 co_return co_await runChain(env);
             },
             tmo,
-            [&pointId, tmo]() -> ChainOutcome {
+            [&pointId, tmo, activeCancel]() -> ChainOutcome {
+                activeCancel->notify();
                 ChainOutcome o;
                 o.error   = CallError::Failed;
                 o.message = fmt::format("timeout after {}ms", tmo.count());

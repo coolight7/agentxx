@@ -9,9 +9,40 @@
 #include "agentxx/feature/registry.h"
 #include "agentxx/util/exception.h"
 #include "fmt/format.h"
+#include <charconv>
 
 namespace agentxx {
 namespace feature {
+
+namespace {
+
+/// 一条消息里影响 token 计数的全部输入 (文本片段与多媒体附件数量)
+/// - 估算与身份串共用这一份遍历: 以后加字段只改这里, 不会只加一边
+/// - 注意: 只要某项变化会改变估算结果, 就必须经这里报出来
+///   (否则按身份缓存的 token 数会命中旧值)
+template<typename TextFn, typename MediaFn>
+void visitMessageTokenInputs(
+    const neograph::ChatMessage& msg,
+    bool                         countThinking,
+    TextFn&&                     onText,
+    MediaFn&&                    onMedia
+) {
+    onText(msg.role);
+    onText(msg.content);
+    if (countThinking) {
+        onText(msg.reasoning_content);
+    }
+    for (const auto& tool : msg.tool_calls) {
+        onText(tool.id);
+        onText(tool.name);
+        onText(tool.arguments);
+    }
+    onMedia(msg.image_urls.size());
+    onMedia(msg.audio_urls.size());
+    onMedia(msg.video_urls.size());
+}
+
+} // namespace
 
 // ==================== TokenEstimator ====================
 
@@ -53,18 +84,18 @@ size_t TokenEstimator::estimateMessages(
 ) const {
     size_t count = 0;
     for (const auto& item : messages) {
-        count += static_cast<size_t>(extraTokensPerMessage) + estimateText(item.role)
-                 + estimateText(item.content);
-        if (countThinking) {
-            count += estimateText(item.reasoning_content);
-        }
-        for (const auto& tool : item.tool_calls) {
-            count += estimateText(tool.id) + estimateText(tool.name) + estimateText(tool.arguments);
-        }
-        count += static_cast<size_t>(tokensPerImage * static_cast<double>(item.image_urls.size()));
-        // 音视频附件同样按图片 token 估算 (各家 API 对多媒体计费粒度不一, 粗略按图片计)
-        count += static_cast<size_t>(tokensPerImage * static_cast<double>(item.audio_urls.size()));
-        count += static_cast<size_t>(tokensPerImage * static_cast<double>(item.video_urls.size()));
+        count += static_cast<size_t>(extraTokensPerMessage);
+        visitMessageTokenInputs(
+            item,
+            countThinking,
+            [this, &count](std::string_view text) {
+                count += estimateText(text);
+            },
+            [this, &count](size_t attachmentCount) {
+                // 音视频附件同样按图片 token 估算 (各家 API 对多媒体计费粒度不一, 粗略按图片计)
+                count += static_cast<size_t>(tokensPerImage * static_cast<double>(attachmentCount));
+            }
+        );
     }
     return count;
 }
@@ -73,24 +104,32 @@ std::string TokenEstimator::identityOf(const CountTokensRequest& req) const {
     // 身份串: model | kind | fnv1a64(输入指纹)
     // - 增量哈希 (不拼接临时大字符串): 整段上下文的消息可能有几百 KB,
     //   拼接后再哈希会多一次大分配
+    // - 指纹覆盖所有影响估算的字段 (与 estimateMessages 共用 visitMessageTokenInputs):
+    //   tool.id / thinking 正文 / 多媒体附件数量变了, 身份串也跟着变
     const std::string kind
         = req.kind.empty() ? (req.messages.empty() ? "text" : "messages") : req.kind;
     uint64_t hash = utilxx_base::hash::kFnv1a64OffsetBasis;
     if (!req.messages.empty()) {
         for (const auto& msg : req.messages) {
-            hash = utilxx_base::hash::fnv1a64(msg.role, hash);
-            hash = utilxx_base::hash::fnv1a64("\x1f", hash);
-            hash = utilxx_base::hash::fnv1a64(msg.content, hash);
+            visitMessageTokenInputs(
+                msg,
+                req.countThinking,
+                [&hash](std::string_view text) {
+                    hash = utilxx_base::hash::fnv1a64(text, hash);
+                    hash = utilxx_base::hash::fnv1a64("\x1f", hash);
+                },
+                [&hash](size_t attachmentCount) {
+                    char       buf[24];
+                    const auto res = std::to_chars(buf, buf + sizeof(buf), attachmentCount);
+                    hash           = utilxx_base::hash::fnv1a64("media:", hash);
+                    hash           = utilxx_base::hash::fnv1a64(
+                        std::string_view{buf, static_cast<size_t>(res.ptr - buf)},
+                        hash
+                    );
+                    hash = utilxx_base::hash::fnv1a64("\x1f", hash);
+                }
+            );
             hash = utilxx_base::hash::fnv1a64("\x1e", hash);
-            for (const auto& tool : msg.tool_calls) {
-                hash = utilxx_base::hash::fnv1a64(tool.name, hash);
-                hash = utilxx_base::hash::fnv1a64("\x1d", hash);
-                hash = utilxx_base::hash::fnv1a64(tool.arguments, hash);
-                hash = utilxx_base::hash::fnv1a64("\x1e", hash);
-            }
-        }
-        if (req.countThinking) {
-            hash = utilxx_base::hash::fnv1a64("\x1f?thinking", hash);
         }
     } else {
         hash = utilxx_base::hash::fnv1a64(req.text, hash);

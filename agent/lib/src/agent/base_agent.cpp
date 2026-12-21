@@ -2458,10 +2458,10 @@ asio::awaitable<BaseAgent::SimpleRunResult> BaseAgent::runStreamTurnAsync(
     const std::vector<neograph::ChatMessage>& messages,
     std::string_view                          modelName
 ) {
-    static std::atomic<uint64_t> runStreamSeq{0};
-    const auto                   ts = std::chrono::steady_clock::now().time_since_epoch().count();
-    const auto sessionId            = fmt::format("subagent_{}_{}", ts, runStreamSeq.fetch_add(1));
-    auto       r                    = co_await runInternalAsync(
+    // 序号用本 agent 的成员: 同一进程里多个 agent 各自独立编号
+    const auto ts        = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto sessionId = fmt::format("subagent_{}_{}", ts, ++runStreamSeq_);
+    auto       r         = co_await runInternalAsync(
         sessionId,
         std::vector<neograph::ChatMessage>(messages),
         nullptr,

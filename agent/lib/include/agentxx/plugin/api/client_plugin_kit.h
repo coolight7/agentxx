@@ -131,18 +131,8 @@ inline std::string depsJsonOf(const std::vector<std::string>& deps) {
 }
 
 /// `{"名字": "广播 id"}` → id 数组 (框架的 `deps_json` 只放 id)
-inline std::string depsJsonOfTable(const utilxx_base::Json& table) {
-    std::vector<std::string> ids;
-    if (table.is_object()) {
-        for (const auto& [name, id] : table.items()) {
-            (void)name;
-            if (id.is_string() && !id.get<std::string>().empty()) {
-                ids.push_back(id.get<std::string>());
-            }
-        }
-    }
-    return depsJsonOf(ids);
-}
+/// - 去重规则与 [inputIdsOfTable] 同步 (两处都由 `inputIdsOfTable` 转换)
+inline std::string depsJsonOfTable(const utilxx_base::Json& table);
 
 /// `{"名字": "广播 id"}` → 名字 → id 的映射拆两半
 ///
@@ -170,6 +160,11 @@ inline std::vector<std::string> inputIdsOfTable(const utilxx_base::Json& table) 
         }
     }
     return ids;
+}
+
+/// `{"名字": "广播 id"}` → id 数组 (框架的 `deps_json` 只放 id)
+inline std::string depsJsonOfTable(const utilxx_base::Json& table) {
+    return depsJsonOf(inputIdsOfTable(table));
 }
 
 /// JSON 对象文本 → Json（空串或非法文本给空对象）
@@ -1500,10 +1495,12 @@ public:
 
         TimerHandle(
             const PluginxxHost*                    h,
+            const AgentxxClientTimerIface*         table,
             AgentxxTimer*                          t,
             std::shared_ptr<std::function<void()>> fn
         ) :
             host_(h),
+            table_(table),
             timer_(t),
             fn_(std::move(fn)) {}
 
@@ -1515,15 +1512,10 @@ public:
         }
 
         void reset() {
-            if (host_ && timer_ && host_->vtable && host_->vtable->query_interface) {
-                PluginxxStringView iid = PluginStringView::from(AGENTXX_IFACE_CLIENT_TIMER);
-                if (auto* table = static_cast<const AgentxxClientTimerIface*>(
-                        host_->vtable->query_interface(host_, &iid)
-                    );
-                    table && table->cancel_timer) {
-                    // 只提交, 不等结果 (在 io 线程上也是内联的)
-                    table->cancel_timer(host_, timer_, nullptr, nullptr, nullptr);
-                }
+            // 用构造时拿到的表指针, 不再按字符串 IID 重新查表
+            if (host_ && timer_ && table_ && table_->cancel_timer) {
+                // 只提交, 不等结果 (在 io 线程上也是内联的)
+                table_->cancel_timer(host_, timer_, nullptr, nullptr, nullptr);
             }
             timer_ = nullptr;
             fn_.reset();
@@ -1539,8 +1531,9 @@ public:
 
     private:
 
-        const PluginxxHost*                    host_  = nullptr;
-        AgentxxTimer*                          timer_ = nullptr;
+        const PluginxxHost*            host_  = nullptr;
+        const AgentxxClientTimerIface* table_ = nullptr;
+        AgentxxTimer*                  timer_ = nullptr;
         std::shared_ptr<std::function<void()>> fn_;
     };
 
@@ -1580,7 +1573,12 @@ public:
         if (!timer) {
             co_return nullptr;
         }
-        co_return std::make_shared<TimerHandle>(host, timer, std::move(holder));
+        co_return std::make_shared<TimerHandle>(
+            host,
+            iface.timer,
+            timer,
+            std::move(holder)
+        );
     }
 
     /// 关联展示区域当前是否可见 (**协程形态**; 老主程序无该表返回 false)
@@ -1608,10 +1606,12 @@ public:
 
         KeybindHandle(
             const PluginxxHost*                    h,
+            const AgentxxClientKeybindIface*       table,
             AgentxxKeybind*                        b,
             std::shared_ptr<std::function<void()>> fn
         ) :
             host_(h),
+            table_(table),
             bind_(b),
             fn_(std::move(fn)) {}
 
@@ -1623,14 +1623,9 @@ public:
         }
 
         void reset() {
-            if (host_ && bind_ && host_->vtable && host_->vtable->query_interface) {
-                PluginxxStringView iid = PluginStringView::from(AGENTXX_IFACE_CLIENT_KEYBIND);
-                if (auto* table = static_cast<const AgentxxClientKeybindIface*>(
-                        host_->vtable->query_interface(host_, &iid)
-                    );
-                    table && table->unregister_keybind) {
-                    table->unregister_keybind(host_, bind_, nullptr, nullptr, nullptr);
-                }
+            // 用构造时拿到的表指针, 不再按字符串 IID 重新查表
+            if (host_ && bind_ && table_ && table_->unregister_keybind) {
+                table_->unregister_keybind(host_, bind_, nullptr, nullptr, nullptr);
             }
             bind_ = nullptr;
             fn_.reset();
@@ -1642,8 +1637,9 @@ public:
 
     private:
 
-        const PluginxxHost*                    host_ = nullptr;
-        AgentxxKeybind*                        bind_ = nullptr;
+        const PluginxxHost*              host_  = nullptr;
+        const AgentxxClientKeybindIface* table_ = nullptr;
+        AgentxxKeybind*                  bind_  = nullptr;
         std::shared_ptr<std::function<void()>> fn_;
     };
 
@@ -1681,7 +1677,12 @@ public:
         if (!bind) {
             co_return nullptr;
         }
-        co_return std::make_shared<KeybindHandle>(host, bind, std::move(holder));
+        co_return std::make_shared<KeybindHandle>(
+            host,
+            iface.keybind,
+            bind,
+            std::move(holder)
+        );
     }
 
     /// 当前已注册的快捷键列表 JSON (**协程形态**; 老主程序返回 "[]")

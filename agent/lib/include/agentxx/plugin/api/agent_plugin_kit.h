@@ -2438,7 +2438,8 @@ inline asio::awaitable<ToolResult> callToolResultAsync(
         throw CanceledException(r.text().empty() ? "call_tool canceled" : std::string{r.text()});
     }
     if (r.status != PLUGINXX_OPERATOR_OK) {
-        co_return ToolResult::fromParts(std::string{r.text()}, ToolStatus::Failed, {});
+        // 失败同样带出元数据 (附件等不应在失败时丢掉)
+        co_return ToolResult::fromParts(std::string{r.text()}, ToolStatus::Failed, std::move(*meta));
     }
     co_return ToolResult::fromParts(std::string{r.text()}, ToolStatus::Ok, std::move(*meta));
 }
@@ -2831,10 +2832,13 @@ inline asio::awaitable<pluginxx::TableOpResult> declarePluginBroadcastAsync(
                 || !ctx.iface.broadcasts->declare_broadcast) {
                 return nullptr;
             }
-            const std::string decl = "{\"id\":\"" + text + "\",\"cache\":\""
-                                     + (cache ? "latest" : "none") + "\",\"publish\":\""
-                                     + (anyone ? "anyone" : "owner") + "\"}";
-            auto declSv = PluginStringView::from(decl.data(), decl.size());
+            // 用 JSON 对象拼声明: id 里有引号等字符也能正确转义
+            utilxx_base::Json decl = utilxx_base::Json::object();
+            decl["id"]             = text;
+            decl["cache"]          = cache ? "latest" : "none";
+            decl["publish"]        = anyone ? "anyone" : "owner";
+            const std::string declText = decl.dump();
+            auto              declSv   = PluginStringView::from(declText.data(), declText.size());
             return ctx.iface.broadcasts->declare_broadcast(ctx.host, &declSv, cb, ud, err);
         }
     );
@@ -2947,7 +2951,8 @@ struct PointImplOptions {
     /// 自报的最大耗时 (毫秒; 0 = 用功能埋点声明里的值)
     int32_t timeoutMs = 0;
     /// 同一实例内区分多个处理器 (可空)
-    std::string_view ownerTag{};
+    /// - 自己持有文本: 登记完成前调用方传的临时字符串销毁也不影响
+    std::string ownerTag;
 };
 
 /// 规范化实现行的回答: 已带 `value` / `disable` 的原样返回, 其它按整份当值
@@ -4011,6 +4016,9 @@ enum class PathDecision : int32_t {
     Ask   = AGENTXX_PLUGIN_PERMISSION_DECISION_ASK,   ///< 未获批准 (本查询不询问)
 };
 
+/// 单次路径权限查询的条数上限 (与主程序一致)
+inline constexpr size_t kPathDecisionMaxBatch = 16384;
+
 /* ---- 路径权限查询的协程形态 (asio) ----
  *
  * 阻塞体不能做表调用 (表调用只有协程形态), 所以模式类工具与写复核都要写成
@@ -4028,9 +4036,8 @@ inline asio::awaitable<std::vector<PathDecision>> checkPathDecisionsAsync(
     std::vector<std::string> paths
 ) {
     // 单次批量上限与主程序一致 (见 plugin_vtable_permission.cpp); 超出由调用方分批
-    constexpr size_t kMaxBatch = 16384;
     if (!ctx.host || !ctx.iface.permission || !ctx.iface.permission->check_paths || paths.empty()
-        || paths.size() > kMaxBatch) {
+        || paths.size() > kPathDecisionMaxBatch) {
         co_return std::vector<PathDecision>{};
     }
     const size_t expected = paths.size();
@@ -4100,6 +4107,10 @@ inline asio::awaitable<std::vector<uint8_t>> filterPathPermissionsAsync(
     }
     if (batchSize == 0) {
         batchSize = 512;
+    }
+    // 调用方给的批量超过单次查询上限时按上限分批, 以免每批都被主程序拒掉
+    if (batchSize > kPathDecisionMaxBatch) {
+        batchSize = kPathDecisionMaxBatch;
     }
     std::vector<uint8_t>                     allowed(paths.size(), 0);
     std::unordered_map<std::string, uint8_t> queried;

@@ -155,6 +155,21 @@ struct ImplSpec {
     CancelFn    cancel;
 };
 
+/// 当前正在等的那条实现的取消通知状态 (点内部使用)
+/// - 由 [PointBase::runOneImpl] 填入当前实现; 每个实现开始时重置
+/// - 单条实现的超时、调用方超时或调用协程被销毁时都经它通知实现, 只通知第一次
+struct ImplCancelState {
+    ImplSpec::CancelFn fn;
+    bool               notified = false;
+
+    void notify() {
+        if (fn && !notified) {
+            notified = true;
+            fn();
+        }
+    }
+};
+
 /// 一次调用在各层之间传递的上下文 (点内部使用)
 struct ChainEnv {
     std::string requestJson; ///< 应用点解析后的规范请求 (插件点为空对象)
@@ -166,6 +181,8 @@ struct ChainEnv {
     /// 强类型请求的借用指针 (`ProvidePoint` 自己设置与读取; 核心实现据此跳过 JSON)
     /// - 指向调用方传进来的请求对象, 生命周期覆盖本次 await
     const void* typedRequest = nullptr;
+    /// 当前实现的取消通知 (由 `runOneImpl` 维护; 空 = 调用方超时不通知实现)
+    std::shared_ptr<ImplCancelState> activeCancel;
 };
 
 /// 实现链的结果 (点内部使用; 值一律是 JSON 文本)

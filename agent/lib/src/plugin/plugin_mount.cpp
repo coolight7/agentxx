@@ -60,8 +60,9 @@ std::shared_ptr<ToolRegistry> PluginMount::toolRegistry() const {
     if (auto ctx = agent_.lock(); ctx && ctx->toolRegistry) {
         return ctx->toolRegistry;
     }
-    static const std::shared_ptr<ToolRegistry> kEmpty = std::make_shared<ToolRegistry>();
-    return kEmpty;
+    // 上下文已失效: 每次给一个新的空注册表 (不能用函数内静态对象,
+    // 否则所有挂载共享同一份可变注册表, 撤销时会写到别人的表)
+    return std::make_shared<ToolRegistry>();
 }
 
 agentxx::middleware::PermissionMiddlewareHandle* PluginMount::permissionMiddleware() {

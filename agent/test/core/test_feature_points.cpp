@@ -1022,6 +1022,241 @@ asio::awaitable<void> test_sync_path_matches_point() {
     co_return;
 }
 
+// ==================== 取消通知 / 重置唤醒 / 身份串字段 ====================
+
+/// 实现登记的取消函数: 单条实现超时与调用方超时都要通知到, 而且只通知一次
+asio::awaitable<void> test_cancel_fn_notified() {
+    // ① 点声明的 implTimeoutMs 到点: 取消函数立即收到通知
+    {
+        Registry     registry;
+        PointOptions opts;
+        opts.title         = "取消通知";
+        opts.cache         = agentxx::feature::CacheMode::None;
+        opts.implTimeoutMs = 40;
+        auto& point
+            = makePingPoint(registry, "test.cancel.impl_timeout", std::move(opts));
+
+        auto cancelCalls = std::make_shared<std::atomic<int>>(0);
+        auto spec        = plainImpl(
+            "plugin:cancel",
+            0,
+            [](std::string) -> asio::awaitable<std::optional<std::string>> {
+                co_await sleepMs(5000);
+                co_return std::string{R"({"value":1})"};
+            }
+        );
+        spec.cancel = [cancelCalls]() {
+            cancelCalls->fetch_add(1);
+        };
+        registry.addImpl("test.cancel.impl_timeout", std::move(spec));
+        point.addCoreImpl(
+            "core:test:fallback",
+            0,
+            [](const PingRequest&,
+               const agentxx::feature::ImplContext&) -> asio::awaitable<std::optional<PingValue>> {
+                co_return PingValue{1};
+            }
+        );
+
+        auto r = co_await point.ask(PingRequest{"k"});
+        XX_TEST_EXPECT_TRUE(r.ok());
+        XX_TEST_EXPECT_EQ(cancelCalls->load(), 1);
+        // 被取消的实现在后台收尾时不会重复通知
+        co_await sleepMs(20);
+        XX_TEST_EXPECT_EQ(cancelCalls->load(), 1);
+    }
+
+    // ② 调用方 timeoutMs 到点: 当前正在跑的实现也收到取消通知
+    {
+        Registry     registry;
+        PointOptions opts;
+        opts.title    = "调用方超时取消实现";
+        opts.cache    = agentxx::feature::CacheMode::None;
+        opts.callable = true;
+        auto& point
+            = makePingPoint(registry, "test.cancel.caller_timeout", std::move(opts));
+
+        auto cancelCalls = std::make_shared<std::atomic<int>>(0);
+        auto spec        = plainImpl(
+            "plugin:cancel",
+            0,
+            [](std::string) -> asio::awaitable<std::optional<std::string>> {
+                co_await sleepMs(5000);
+                co_return std::string{R"({"value":1})"};
+            }
+        );
+        spec.cancel = [cancelCalls]() {
+            cancelCalls->fetch_add(1);
+        };
+        registry.addImpl("test.cancel.caller_timeout", std::move(spec));
+
+        auto rc = co_await point.call(
+            PingRequest{"k"},
+            CallOptions{.caller = "plugin:x", .timeout = std::chrono::milliseconds{40}}
+        );
+        XX_TEST_EXPECT_EQ(static_cast<int>(rc.error), static_cast<int>(CallError::Failed));
+        XX_TEST_EXPECT_EQ(cancelCalls->load(), 1);
+        co_await sleepMs(20);
+        XX_TEST_EXPECT_EQ(cancelCalls->load(), 1);
+    }
+    co_return;
+}
+
+/// 重置点状态时: 还没完成的 in-flight 等待方要拿到失败结果, 不能一直挂着
+asio::awaitable<void> test_inflight_reset_wakes_waiters() {
+    struct ResettablePoint : ProvidePoint<PingRequest, PingValue> {
+        using ProvidePoint<PingRequest, PingValue>::ProvidePoint;
+
+        void resetForTest() {
+            resetState();
+        }
+    };
+
+    PointOptions opts;
+    opts.title     = "in-flight 重置";
+    opts.cache     = agentxx::feature::CacheMode::None;
+    ResettablePoint point("test.inflight.reset", opts, [](const PingRequest& req) {
+        return req.key;
+    });
+
+    auto ex      = co_await asio::this_coro::executor;
+    auto release = std::make_shared<asio::steady_timer>(ex);
+    release->expires_at((std::chrono::steady_clock::time_point::max)());
+
+    ImplSpec spec;
+    spec.owner = "plugin:hold";
+    spec.fn    = [release](std::string) -> asio::awaitable<std::optional<std::string>> {
+        boost::system::error_code ec;
+        co_await release->async_wait(asio::redirect_error(asio::use_awaitable, ec));
+        co_return std::string{R"({"value":9})"};
+    };
+    point.addImpl(std::move(spec));
+
+    auto initiatorDone  = std::make_shared<std::atomic<bool>>(false);
+    auto initiatorValue = std::make_shared<std::atomic<int>>(-1);
+    auto waiterDone     = std::make_shared<std::atomic<bool>>(false);
+    auto waiterError    = std::make_shared<std::atomic<int>>(-1);
+    auto waiterMessage  = std::make_shared<std::string>();
+
+    asio::co_spawn(
+        ex,
+        [&point, initiatorDone, initiatorValue]() -> asio::awaitable<void> {
+            auto r          = co_await point.ask(PingRequest{"same"});
+            *initiatorValue = (r.ok() && r.value.has_value()) ? r.value->value : -1;
+            initiatorDone->store(true);
+        },
+        asio::detached
+    );
+    asio::co_spawn(
+        ex,
+        [&point, waiterDone, waiterError, waiterMessage]() -> asio::awaitable<void> {
+            auto r         = co_await point.ask(PingRequest{"same"});
+            *waiterError   = static_cast<int>(r.error);
+            *waiterMessage = r.message;
+            waiterDone->store(true);
+        },
+        asio::detached
+    );
+
+    // 等发起方进入实现、等待方挂到同一个 in-flight 项上
+    co_await sleepMs(30);
+    XX_TEST_EXPECT_FALSE(initiatorDone->load());
+    XX_TEST_EXPECT_FALSE(waiterDone->load());
+
+    point.resetForTest();
+
+    for (int i = 0; i < 200 && !waiterDone->load(); ++i) {
+        co_await sleepMs(1);
+    }
+    XX_TEST_EXPECT_TRUE(waiterDone->load());
+    XX_TEST_EXPECT_EQ(waiterError->load(), static_cast<int>(CallError::Failed));
+    XX_TEST_EXPECT_TRUE(waiterMessage->find("状态被重置") != std::string::npos);
+
+    // 发起方还在实现里: 放行后仍能正常拿到值
+    XX_TEST_EXPECT_FALSE(initiatorDone->load());
+    release->cancel();
+    for (int i = 0; i < 200 && !initiatorDone->load(); ++i) {
+        co_await sleepMs(1);
+    }
+    XX_TEST_EXPECT_TRUE(initiatorDone->load());
+    XX_TEST_EXPECT_EQ(initiatorValue->load(), 9);
+    co_return;
+}
+
+/// countTokens 的身份串要覆盖会影响估算结果的所有字段
+asio::awaitable<void> test_count_tokens_identity_fields() {
+    agentxx::feature::TokenEstimator    estimator;
+    agentxx::feature::CountTokensRequest base;
+    base.model = "m1";
+
+    neograph::ChatMessage msg;
+    msg.role    = "assistant";
+    msg.content = "same text";
+    neograph::ToolCall call;
+    call.id        = "call_1";
+    call.name      = "tool_a";
+    call.arguments = "{}";
+    msg.tool_calls.push_back(call);
+    base.messages.push_back(msg);
+
+    const auto baseIdentity = estimator.identityOf(base);
+    XX_TEST_EXPECT_EQ(estimator.identityOf(base), baseIdentity);
+
+    // 只换 tool.id
+    {
+        auto changed                         = base;
+        changed.messages[0].tool_calls[0].id = "call_2";
+        XX_TEST_EXPECT_TRUE(estimator.identityOf(changed) != baseIdentity);
+    }
+    // 只加图片 / 音频 / 视频附件
+    {
+        auto changed = base;
+        changed.messages[0].image_urls.push_back("data:image/png;base64,AAAA");
+        XX_TEST_EXPECT_TRUE(estimator.identityOf(changed) != baseIdentity);
+    }
+    {
+        auto changed = base;
+        changed.messages[0].audio_urls.push_back("data:audio/wav;base64,AAAA");
+        XX_TEST_EXPECT_TRUE(estimator.identityOf(changed) != baseIdentity);
+    }
+    {
+        auto changed = base;
+        changed.messages[0].video_urls.push_back("data:video/mp4;base64,AAAA");
+        XX_TEST_EXPECT_TRUE(estimator.identityOf(changed) != baseIdentity);
+    }
+    // 开启 thinking 计数后, reasoning_content 不同身份也不同
+    {
+        auto one                          = base;
+        one.countThinking                 = true;
+        one.messages[0].reasoning_content = "thinking one";
+        auto two                          = one;
+        two.messages[0].reasoning_content = "thinking two";
+        XX_TEST_EXPECT_TRUE(estimator.identityOf(one) != estimator.identityOf(two));
+    }
+    co_return;
+}
+
+/// 插件层回答置空: 置空标记不能是空的 (记下是插件层置空的)
+asio::awaitable<void> test_plugin_layer_disable_owner() {
+    Registry     registry;
+    PointOptions opts;
+    opts.title = "插件层置空";
+    registry.setPluginEmitter(
+        [](std::string_view, std::string_view) -> asio::awaitable<std::optional<std::string>> {
+            co_return std::string{R"({"disable":true})"};
+        }
+    );
+    registry.setPluginImplProbe([](std::string_view) {
+        return true;
+    });
+    auto& point
+        = registry.provideJson("agentxx.agent.test.plugin_disable", std::move(opts), "host:test");
+    auto r = co_await point.ask("{}");
+    XX_TEST_EXPECT_EQ(static_cast<int>(r.error), static_cast<int>(CallError::Disabled));
+    XX_TEST_EXPECT_EQ(point.disabledBy(), std::string{"plugin"});
+    co_return;
+}
+
 } // namespace
 
 asio::awaitable<TestResult> run_feature_points_tests() {
@@ -1039,6 +1274,10 @@ asio::awaitable<TestResult> run_feature_points_tests() {
         co_await test_plugin_points();
         co_await test_bad_args_shape();
         co_await test_sync_path_matches_point();
+        co_await test_cancel_fn_notified();
+        co_await test_inflight_reset_wakes_waiters();
+        co_await test_count_tokens_identity_fields();
+        co_await test_plugin_layer_disable_owner();
     } catch (const std::exception& e) {
         TEST_FAIL << "feature_points suite exception: " << e.what() << std::endl;
         g_fp_failed++;

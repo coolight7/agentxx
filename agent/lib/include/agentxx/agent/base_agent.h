@@ -250,6 +250,9 @@ private:
     /// 执行图定义备用存储 (agentContext 为空时使用; 正常情况下
     /// graphDefinitionJson 存于 AgentContext 供插件读写)
     neograph::json graphDefinitionJson_ = neograph::json::object();
+
+    /// 流式单轮会话的序号 (只在 agent io 线程上递增, 用成员不用函数内静态)
+    uint64_t runStreamSeq_ = 0;
 };
 
 } // namespace agent

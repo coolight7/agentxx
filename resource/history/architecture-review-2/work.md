@@ -221,3 +221,40 @@
   （`AsyncWorkManager` 拆分）、B-3 / B-4 / B-14（端点按职责拆分、消息分改编译期表）、
   C-1 / C-6 / C-7（自动与手动压缩合并、`EventBridge` 拆分、图数据值分派改成表）、C-3 的
   两套待处理输入结构合并、C-4 的发送背压（目前是限频日志与计数，未向上层返回错误）。
+
+### 第 3 批：插件框架与插件管理器
+
+- 实现取消通知（J-2）：`ChainEnv` 增加当前实现的取消状态（`ImplCancelState`，只在第一次通知）；
+  `runOneImpl` 把实现的取消函数放进这份状态，单条实现超时、调用方 `timeoutMs` 到点、协程被
+  销毁三条路径都会调用它；实现被取消唤醒后仍会按“没意见”收尾，这时也会补一次取消通知。
+- in-flight 重置与等待清理（J-4）：`resetState` 先把 in-flight 表移出，对还没完成的项发布失败
+  结果并唤醒等待方，不再直接丢掉；等待方的等待协程退出时把自己留的定时器从等待者列表移除，
+  并把 `slot` 按值捕获，避免外层协程先结束导致引用悬空。
+- countTokens 身份串（J-3）：`points_context.cpp` 新增 `visitMessageTokenInputs`，估算与身份串
+  共用一份字段遍历；身份串补齐 `tool.id`、thinking 正文（`countThinking` 时）与图片/音频/视频
+  附件数量。
+- 插件层置空归属（J-1 部分）：`runPluginLayer` 的 `disable` 分支也写 `by = "plugin"`，
+  `disabledBy` 不再为空；按真实插件名清除缓存/置空仍需 `cxx_pluginxx` 返回产出方，未做。
+- 接口头整理：`PointImplOptions::ownerTag` 改为自己持有 `std::string`（E-8）；路径权限查询
+  的单批上限提成常量 `kPathDecisionMaxBatch`，`filterPathPermissionsAsync` 把超过上限的
+  `batchSize` 裁剪到上限内（E-3）；`callToolResultAsync` 失败分支保留元数据（E-4）；广播声明
+  改用 JSON 对象拼装（E-5 部分）；`depsJsonOfTable` 改走 `inputIdsOfTable`，两处去重规则一致
+  （E-11）；`TimerHandle` / `KeybindHandle` 构造时记下表指针，析构不再按 IID 重新查表
+  （E-9）。
+- 函数内静态对象（F-8）：`PluginMount::toolRegistry` 与 `PluginManager::registry` 在上下文
+  失效时每次返回新的空注册表，不再共用函数内静态对象。
+- 会话序号（A-48）：`BaseAgent::runStreamTurnAsync` 的序号改成员 `runStreamSeq_`，去掉函数级
+  static；与 `AgentHost` 的会话命名合并暂未做。
+- 回归测试（`test_feature_points.cpp`）：单条实现超时与调用方超时的取消通知各一次、重置
+  状态唤醒 in-flight 等待方、countTokens 身份串对 tool.id / 三类附件 / thinking 正文敏感、
+  插件层置空记录 `disabledBy`。
+- 验证：`windows_debug_build.bat --quick` 通过；`agentxx_test --log-level warn -f feature_points
+  plugin_runtime plugin_sdk plugin_feature plugin_point plugin_broadcast plugin_net plugin_resources
+  plugin_host_mount plugin_multi_mount plugin_cleanup plugin_dispatch plugin_bridge client_plugins
+  boundaries`（3425 通过，含 24 条规则）全绿。
+- 未完成（转入后续批次或另开任务）：J-1 真实插件归属（需 `cxx_pluginxx` 暴露产出方）、
+  E-2（异步入口 lambda 引用捕获协程帧局部变量）、E-5 的其余部分（发布前每次声明、网络请求头
+  解析失败静默丢弃）、E-6（接口头公共包装提取）、E-7（`ToolRow` / `Content` 缺少注销入口）、
+  E-10（导出宏类型检查）、V-1 / V-6 / V-7 / V-8 / V-9（`ClientPluginManager` 拆分、界面缓存比较、
+  每消息解析登记表 JSON、句柄只增不减）、Q-7、R-12、T-1、U-5（插件内函数级静态状态与多实例
+  规则）。
