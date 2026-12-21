@@ -59,11 +59,11 @@ The same rule applies to FFI: an explicit `language` in the configuration JSON c
   `remove` drops base entries by identity;
 - All other keys are scalar overrides or maps merged key by key; `.env` variables with the same name
   take the overlay value;
-- Old keys (`models` / `plugins` / `use_model`, ...) are reported and ignored; see the configuration
-  chapter of [index.md](index.md).
+- Removed old keys (`models` / `plugins` / `use_model`) are no longer accepted: they are reported as
+  unknown top-level keys and ignored; see the configuration chapter of [index.md](index.md).
 
 **Never modify user files**: during loading, structural problems only produce warnings and in-memory
-adaptation (old section names are reported, invalid values fall back to defaults). The loader does
+adaptation (unknown keys are reported, invalid values fall back to defaults). The loader does
 not write a version number, does not migrate, does not rewrite the source file and does not create a
 copy.
 

@@ -616,21 +616,20 @@ static YAML::Node
     return out;
 }
 
-/// 旧段名/旧位置提示 (models → model.list, plugins → plugin.list, use_model → model.use)
-static void warnLegacySectionKeys(const YAML::Node& root) {
-    if (!isNodePresent(root) || !root.IsMap()) {
-        return;
+/// 顶层配置段是否仍是受支持的键 (旧键 models/plugins/use_model 已删除)
+static bool isKnownTopLevelKey(std::string_view key) {
+    static constexpr std::string_view kKnown[] = {
+        "model",      "plugin", "mcp",        "skill",  "memory",
+        "permission", "data_dir", "work_dir", "language", "subagent",
+        "worktree",   "server", "event",      "session", "async_work",
+        "dev_mode",
+    };
+    for (const auto known : kKnown) {
+        if (key == known) {
+            return true;
+        }
     }
-    if (isNodePresent(mapChild(root, "models"))) {
-        XX_LOGW("[Config] Warning: legacy key `models` ignored (renamed): use `model.list`; "
-                "`use_model` also moved to `model.use`");
-    }
-    if (isNodePresent(mapChild(root, "plugins"))) {
-        XX_LOGW("[Config] Warning: legacy key `plugins` ignored (renamed): use `plugin.list`");
-    }
-    if (isNodePresent(mapChild(root, "use_model"))) {
-        XX_LOGW("[Config] Warning: legacy key `use_model` ignored (moved): use `model.use`");
-    }
+    return false;
 }
 
 /// 顶层键合并分派 (base 为底, overlay 覆盖)
@@ -640,8 +639,15 @@ static YAML::Node
         return mergeModelSection(base, overlay);
     }
     if (key == "plugin") {
-        // 列表段 (`list`) + 挂载策略 (`mount`): 后者按通用规则逐键合并
-        auto merged = mergeListSectionNode(base, overlay, {"path"}, true, "plugin");
+        // 列表段 (`list`) + 挂载策略 (`mount`) / 工作池线程数: 后两者按通用规则逐键合并
+        auto merged = mergeListSectionNode(
+            base,
+            overlay,
+            {"path"},
+            true,
+            "plugin",
+            {"mount", "thread_pool_workers"}
+        );
         if (!merged.IsMap()) {
             merged = YAML::Node{YAML::NodeType::Map};
         }
@@ -649,6 +655,13 @@ static YAML::Node
             = mergeGenericNode(mapChild(base, "mount"), mapChild(overlay, "mount"));
         if (isNodePresent(mergedMount)) {
             merged["mount"] = mergedMount;
+        }
+        const auto mergedWorkers = mergeGenericNode(
+            mapChild(base, "thread_pool_workers"),
+            mapChild(overlay, "thread_pool_workers")
+        );
+        if (isNodePresent(mergedWorkers)) {
+            merged["thread_pool_workers"] = mergedWorkers;
         }
         return merged;
     }
@@ -671,9 +684,6 @@ static YAML::Node
 /// - 列表段统一为 `{list: [...]}` (model 段另含 `use`), `overwrite` 策略不再保留
 /// - 未识别的顶层键按通用规则合并 (标量覆盖 / 映射逐键合并 / 列表覆盖)
 static YAML::Node mergeConfigRoots(const YAML::Node& base, const YAML::Node& overlay) {
-    warnLegacySectionKeys(base);
-    warnLegacySectionKeys(overlay);
-
     std::vector<std::string> keys;
     auto                     collectKeys = [&keys](const YAML::Node& node) {
         if (!isNodePresent(node) || !node.IsMap()) {
@@ -691,8 +701,9 @@ static YAML::Node mergeConfigRoots(const YAML::Node& base, const YAML::Node& ove
 
     YAML::Node out{YAML::NodeType::Map};
     for (const auto& key : keys) {
-        if (key == "models" || key == "plugins" || key == "use_model") {
-            continue; // 旧键: 已记迁移提示, 忽略
+        if (!isKnownTopLevelKey(key)) {
+            XX_LOGW("[Config] Warning: unknown top-level key `{}`, ignored", key);
+            continue;
         }
         auto merged = mergeTopLevelNode(key, mapChild(base, key), mapChild(overlay, key));
         if (isNodePresent(merged)) {

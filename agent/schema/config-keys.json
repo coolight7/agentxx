@@ -2,7 +2,7 @@
   "version": 1,
   "note": "生成物, 请勿手工编辑; 重新生成: AGENTXX_UPDATE_CONFIG_KEYS=1 agentxx_test config_keys",
   "source": "agent/client/src/config_loader.cpp",
-  "count": 67,
+  "count": 66,
   "keys": [
     {
       "path": "data_dir",
@@ -411,6 +411,20 @@
       "sample": "plugin:\n  mount:\n    policy: listed\n    list: [example_plugin]"
     },
     {
+      "path": "plugin.mount.plugins[]",
+      "owner": "server",
+      "type": "list<{name, args}> (挂载策略映射写法里的插件条目)",
+      "default": "空",
+      "sample": "plugin:\n  mount:\n    policy: listed\n    plugins:\n      - name: example_plugin\n        args:\n          k: v"
+    },
+    {
+      "path": "plugin.thread_pool_workers",
+      "owner": "server",
+      "type": "int (>0)",
+      "default": "3",
+      "sample": "plugin:\n  thread_pool_workers: 2"
+    },
+    {
       "path": "mcp.list[].namespace",
       "owner": "server",
       "type": "string (必填; 命名空间)",
@@ -451,27 +465,6 @@
       "type": "map<string, string> (HTTP 请求头; 支持 ${VAR} 展开)",
       "default": "空 (不附加自定义请求头)",
       "sample": "mcp:\n  list:\n    - namespace: \"tools\"\n      url: \"http://127.0.0.1:9/sse\"\n      headers:\n        Authorization: \"Bearer token\""
-    },
-    {
-      "path": "models",
-      "owner": "none",
-      "type": "已废弃 (改名为 `model.list`)",
-      "default": "不生效 (整段忽略)",
-      "sample": "models:\n  - name: legacy\n    type: \"openai\""
-    },
-    {
-      "path": "plugins",
-      "owner": "none",
-      "type": "已废弃 (改名为 `plugin.list`)",
-      "default": "不生效 (整段忽略)",
-      "sample": "plugins:\n  - path: \"builtin://agentxx_filesystem\""
-    },
-    {
-      "path": "use_model",
-      "owner": "none",
-      "type": "已废弃 (移到 `model.use`)",
-      "default": "不生效 (整段忽略)",
-      "sample": "use_model:\n  default: legacy-model"
     }
   ]
 }

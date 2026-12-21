@@ -48,10 +48,32 @@ Write-Output "[gate] build dir : $BuildDir"
 
 # ---------------- 1. 构建 ----------------
 if ($Build) {
-    Write-Output "[gate] building agentxx_test ..."
-    & cmake --build $testBuildDir --config Debug --target agentxx_test --parallel 8
+    $buildParallel = if ($env:AGENTXX_BUILD_PARALLEL) {
+        [int] $env:AGENTXX_BUILD_PARALLEL
+    } elseif ($env:NUMBER_OF_PROCESSORS) {
+        [int] $env:NUMBER_OF_PROCESSORS
+    } else {
+        4
+    }
+    Write-Output "[gate] building agentxx_test (top-level target + install) ..."
+    & cmake --build $BuildDir --config Debug --target agentxx_test_repo --parallel $buildParallel
     if ($LASTEXITCODE -ne 0) {
-        Record-Result "build" "fail" "cmake --build agentxx_test"
+        Record-Result "build" "fail" "cmake --build agentxx_test_repo"
+        Write-Output "`n===== gate summary ====="
+        $summary | ForEach-Object { Write-Output $_ }
+        exit 1
+    }
+    & cmake --install $BuildDir --config Debug
+    if ($LASTEXITCODE -ne 0) {
+        Record-Result "build" "fail" "cmake --install"
+        Write-Output "`n===== gate summary ====="
+        $summary | ForEach-Object { Write-Output $_ }
+        exit 1
+    }
+    Write-Output "[gate] building plugin targets ..."
+    & pwsh -NoProfile -File (Join-Path $scriptDir "build_plugins.ps1") -BuildDir $BuildDir -Config Debug
+    if ($LASTEXITCODE -ne 0) {
+        Record-Result "build" "fail" "build_plugins.ps1"
         Write-Output "`n===== gate summary ====="
         $summary | ForEach-Object { Write-Output $_ }
         exit 1
@@ -62,18 +84,22 @@ if ($Build) {
 }
 
 # ---------------- 2. id 头与声明一致 ----------------
-Write-Output "[gate] checking generated id headers ..."
-Push-Location $repoRoot
-try {
-    & dart run agent/tool/gen_ids.dart --check
-    if ($LASTEXITCODE -eq 0) {
-        Record-Result "id headers" "ok" "agent/schema/ids.def.json"
-    } else {
-        Record-Result "id headers" "fail" "run agent/script/gen_ids.ps1 and commit"
+if (-not (Get-Command dart -ErrorAction SilentlyContinue)) {
+    Record-Result "id headers" "fail" "dart not available"
+} else {
+    Write-Output "[gate] checking generated id headers ..."
+    Push-Location $repoRoot
+    try {
+        & dart run agent/tool/gen_ids.dart --check
+        if ($LASTEXITCODE -eq 0) {
+            Record-Result "id headers" "ok" "agent/schema/ids.def.json"
+        } else {
+            Record-Result "id headers" "fail" "run agent/script/gen_ids.ps1 and commit"
+        }
     }
-}
-finally {
-    Pop-Location
+    finally {
+        Pop-Location
+    }
 }
 
 # ---------------- 3. 单元测试 (fail-fast) ----------------

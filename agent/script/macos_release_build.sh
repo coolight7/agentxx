@@ -1,5 +1,7 @@
 #!/bin/bash
 
+set -euo pipefail
+
 script_dir=$(cd "$(dirname "$0")" && pwd)
 src_dir="$script_dir/../"
 build_dir="$script_dir/../build/macos-release"
@@ -65,10 +67,10 @@ if command -v ccache >/dev/null 2>&1; then
     export CCACHE_BASEDIR="${CCACHE_BASEDIR:-$(cd "$src_dir" && pwd)}"
 fi
 
-if [[ -z "${BOOST_ROOT}" && -d "$src_dir/third_party/boost-macos-build-release/" ]]; then
+if [[ -z "${BOOST_ROOT:-}" && -d "$src_dir/third_party/boost-macos-build-release/" ]]; then
     BOOST_ROOT=$(cd "$src_dir/third_party/boost-macos-build-release/" && pwd)
 fi
-if [[ -z "${OPENSSL_ROOT_DIR}" && -d "$src_dir/third_party/OpenSSL-macos-build/" ]]; then
+if [[ -z "${OPENSSL_ROOT_DIR:-}" && -d "$src_dir/third_party/OpenSSL-macos-build/" ]]; then
     OPENSSL_ROOT_DIR=$(cd "$src_dir/third_party/OpenSSL-macos-build/" && pwd)
 fi
 
@@ -184,9 +186,15 @@ fi
 _strip_resign() {
     local _f="$1"
     [[ -f "$_f" ]] || return 0
-    strip -S -x "$_f" 2>/dev/null || true
+    strip -S -x "$_f" || {
+        echo "ERROR: strip 失败: $_f"
+        return 1
+    }
     if command -v codesign >/dev/null 2>&1; then
-        codesign --force --sign - "$_f" >/dev/null 2>&1 || true
+        codesign --force --sign - "$_f" || {
+            echo "ERROR: codesign 失败: $_f"
+            return 1
+        }
     fi
 }
 if [[ "${AGENTXX_SKIP_STRIP:-0}" != "1" ]]; then

@@ -11,7 +11,16 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+if (-not (Get-Command dart -ErrorAction SilentlyContinue)) {
+    Write-Error '找不到 dart 命令; 请先安装 Dart SDK 并加入 PATH 再重新生成 id 头.'
+    exit 2
+}
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$genScript = Join-Path $root 'agent/tool/gen_ids.dart'
+if (-not (Test-Path -LiteralPath $genScript)) {
+    Write-Error "找不到生成器: $genScript"
+    exit 2
+}
 Push-Location $root
 try {
     $args = @('run', 'agent/tool/gen_ids.dart')

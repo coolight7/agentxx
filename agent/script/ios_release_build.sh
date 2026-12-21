@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 # iOS arm64 release 交叉编译 (在 macOS 上使用 Xcode 的 iPhoneOS SDK)
 #
 # 产出: {build}/exec 下的 libagentxx.dylib、libagentxx_static.a 与 plugins/ 下各插件
@@ -159,7 +160,10 @@ fi
 if [[ "${AGENTXX_SKIP_STRIP:-0}" != "1" ]]; then
     echo "[strip] strip release artifacts"
     while IFS= read -r _f; do
-        strip -S -x "$_f" 2>/dev/null || true
+        strip -S -x "$_f" || {
+            echo "ERROR: strip 失败: $_f"
+            exit 1
+        }
     done < <(find "$build_dir/exec/" -type f \( -name "*.dylib" -o -name "*.so" \) 2>/dev/null)
     unset _f
 fi

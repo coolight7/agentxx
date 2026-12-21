@@ -9,6 +9,8 @@
 #   third_party/OpenSSL-android-build/<abi>
 # 跳过自动构建 (缺失时报错): AGENTXX_SKIP_AUTO_DEPS=1 ./cross_android_release_build.sh
 # 手动指定已构建产物: BOOST_ROOT=... OPENSSL_ROOT_DIR=... ./cross_android_release_build.sh
+set -euo pipefail
+
 script_dir=$(cd "$(dirname "$0")" && pwd)
 src_dir="$script_dir/../"
 build_dir="$script_dir/../build/android-release"
@@ -57,6 +59,7 @@ if [ ! -f "$NDK_ROOT/build/cmake/android.toolchain.cmake" ]; then
     echo "  期望路径: $NDK_ROOT/build/cmake/android.toolchain.cmake"
     exit 1
 fi
+NDK_PREBUILT=$(agxxdeps_ndk_prebuilt_dir "$NDK_ROOT") || exit 1
 
 # 需要 ragel 时: android 默认 hyperscan OFF, 无需 ragel (保持 OFF)
 
@@ -64,20 +67,26 @@ for abi in "${abi_list[@]}"; do
     abi_build_dir="$build_dir/$abi"
     # 目标 ABI
     ANDROID_ABI="$abi"
-    # 最低 API 级别
-    ANDROID_PLATFORM="${ANDROID_PLATFORM:-android-21}"
+    # 最低 API 级别: AGENTXX_ANDROID_API 与 ANDROID_PLATFORM 只有一份选择
+    if [[ -n "${AGENTXX_ANDROID_API:-}" ]]; then
+        ANDROID_PLATFORM="android-${AGENTXX_ANDROID_API}"
+    else
+        ANDROID_PLATFORM="${ANDROID_PLATFORM:-android-21}"
+        AGENTXX_ANDROID_API="${ANDROID_PLATFORM#android-}"
+    fi
+    export AGENTXX_ANDROID_API
     # NDK 工具链文件
     TOOLCHAIN_FILE="$NDK_ROOT/build/cmake/android.toolchain.cmake"
 
     # ===== 前置: 自动交叉构建该 ABI 的 Boost / OpenSSL =====
     if [[ "${AGENTXX_SKIP_AUTO_DEPS:-0}" != "1" ]]; then
         # 未显式指定 BOOST_ROOT 且该 ABI 无预构建产物时, 自动交叉编译 Boost
-        if [[ -z "${BOOST_ROOT:-}" && ! -f "$src_dir/third_party/boost-android-build-release/$abi/include/boost/version.hpp" ]]; then
+        if [[ -z "${BOOST_ROOT:-}" && ( ! -f "$src_dir/third_party/boost-android-build-release/$abi/include/boost/version.hpp" || "${AGENTXX_DEPS_FORCE:-0}" == "1" ) ]]; then
             agxxdeps_ensure_boost_android "$NDK_ROOT" \
                 "$src_dir/third_party/boost-android-build-release" "$abi" "release" || exit 1
         fi
         # 未显式指定 OPENSSL_ROOT_DIR 且该 ABI 无预构建产物时, 自动交叉编译 OpenSSL
-        if [[ -z "${OPENSSL_ROOT_DIR:-}" && ! -f "$src_dir/third_party/OpenSSL-android-build/$abi/include/openssl/opensslv.h" ]]; then
+        if [[ -z "${OPENSSL_ROOT_DIR:-}" && ( ! -f "$src_dir/third_party/OpenSSL-android-build/$abi/include/openssl/opensslv.h" || "${AGENTXX_DEPS_FORCE:-0}" == "1" ) ]]; then
             agxxdeps_ensure_openssl_android "$NDK_ROOT" \
                 "$src_dir/third_party/OpenSSL-android-build" "$abi" || exit 1
         fi
@@ -136,7 +145,7 @@ for abi in "${abi_list[@]}"; do
     # - AGENTXX_ENABLE_HYPERSCAN 在安卓未配置交叉编译依赖, 保持关闭 (插件会自动跳过对应条件链接)
     # - AGENTXX_ENABLE_PLUGIN_CODEGRAPH 开启 codegraph 插件 (顶层自动构建其依赖 codegraph-cpp/sqlite3)
     # 注意: 下方 cmake 参数使用续行符, 注释不能插入续行中间
-    cmake -B "$abi_build_dir" -S "$src_dir" \
+    if ! cmake -B "$abi_build_dir" -S "$src_dir" \
         -DAGENTXX_VERSION="${AGENTXX_VERSION}" \
         -DCMAKE_SYSTEM_NAME="Android" \
         -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
@@ -151,24 +160,18 @@ for abi in "${abi_list[@]}"; do
         -DAGENTXX_BUILD_TEST=OFF \
         -DAGENTXX_ENABLE_HYPERSCAN=OFF \
         -DAGENTXX_ENABLE_BOOST_PROCESS=ON \
-        -G Ninja
-
-    if [[ $? -ne 0 ]]; then
+        -G Ninja; then
         echo "cmake config failed!"
         exit 1
     fi
 
     echo "[build] parallel jobs: ${AGENTXX_BUILD_PARALLEL}"
-    cmake --build "$abi_build_dir" --config Release --parallel "${AGENTXX_BUILD_PARALLEL}"
-
-    if [[ $? -ne 0 ]]; then
+    if ! cmake --build "$abi_build_dir" --config Release --parallel "${AGENTXX_BUILD_PARALLEL}"; then
         echo "cmake build failed!"
         exit 1
     fi
 
-    cmake --install "$abi_build_dir" --config Release
-
-    if [[ $? -ne 0 ]]; then
+    if ! cmake --install "$abi_build_dir" --config Release; then
         echo "cmake install failed!"
         exit 1
     fi
@@ -191,16 +194,19 @@ for abi in "${abi_list[@]}"; do
         _cxx_shared=""
         if [[ -n "$_ndk_triple" && -n "$_ndk_api" ]]; then
             # libc++_shared.so 按 API 分级存放，优先精确 API，回退任意同 triple 版本
-            _cand="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$_ndk_triple/$_ndk_api/libc++_shared.so"
+            _cand="$NDK_PREBUILT/sysroot/usr/lib/$_ndk_triple/$_ndk_api/libc++_shared.so"
             if [[ -f "$_cand" ]]; then
                 _cxx_shared="$_cand"
             else
-                _cxx_shared=$(find "$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$_ndk_triple" -maxdepth 2 -name "libc++_shared.so" 2>/dev/null | sort -V | tail -n1)
+                _cxx_shared=$(find "$NDK_PREBUILT/sysroot/usr/lib/$_ndk_triple" -maxdepth 2 -name "libc++_shared.so" 2>/dev/null | sort -V | tail -n1 || true)
             fi
         fi
         if [[ -n "$_cxx_shared" && -f "$_cxx_shared" ]]; then
             echo "[runtime] bundle libc++_shared.so -> $abi_build_dir/exec/ ($_cxx_shared)"
-            cp -v "$_cxx_shared" "$abi_build_dir/exec/" || true
+            cp -v "$_cxx_shared" "$abi_build_dir/exec/" || {
+                echo "ERROR: 复制 libc++_shared.so 失败: $_cxx_shared"
+                exit 1
+            }
         else
             echo "WARNING: libc++_shared.so not found for $ANDROID_ABI (triple=$_ndk_triple api=$_ndk_api)"
         fi
@@ -208,14 +214,17 @@ for abi in "${abi_list[@]}"; do
     fi
 
     # 对 exec 目录下所有产物动态库进行 strip
-    find "$abi_build_dir/exec" -type f -name "*.so" -exec "$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded {} +
+    find "$abi_build_dir/exec" -type f -name "*.so" -exec "$NDK_PREBUILT/bin/llvm-strip" --strip-unneeded {} +
 
     # 可执行文件: NDK 工具链默认给所有配置加 -g, 不 strip 时体积会大一个量级
     # (与 script/linux_release_build.sh 对 agentxx 的处理一致);
     # 未编译的可执行文件 (如 AGENTXX_BUILD_TEST=OFF 时的 agentxx_test) 自动跳过
     for _exe in agentxx agentxx_test agentxx_benchmark; do
         if [[ -f "$abi_build_dir/exec/$_exe" ]]; then
-            "$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-all "$abi_build_dir/exec/$_exe" || true
+            "$NDK_PREBUILT/bin/llvm-strip" --strip-all "$abi_build_dir/exec/$_exe" || {
+                echo "ERROR: strip 失败: $_exe"
+                exit 1
+            }
             ls -lh "$abi_build_dir/exec/$_exe"
         fi
     done

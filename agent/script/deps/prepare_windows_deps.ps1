@@ -50,20 +50,23 @@ function Download-File {
     }
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
     $wc = New-Object System.Net.WebClient
-    $attempt = 0
-    while ($true) {
-        $attempt++
-        try {
-            Write-Info "download $Url (attempt $attempt)"
-            $wc.DownloadFile($Url, $Dest)
-            break
-        } catch {
-            if ($attempt -ge 3) { throw "download failed after 3 attempts: $($_.Exception.Message)" }
-            Write-Warn "download attempt $attempt failed: $($_.Exception.Message), retrying ..."
-            Start-Sleep -Seconds 3
+    try {
+        $attempt = 0
+        while ($true) {
+            $attempt++
+            try {
+                Write-Info "download $Url (attempt $attempt)"
+                $wc.DownloadFile($Url, $Dest)
+                break
+            } catch {
+                if ($attempt -ge 3) { throw "download failed after 3 attempts: $($_.Exception.Message)" }
+                Write-Warn "download attempt $attempt failed: $($_.Exception.Message), retrying ..."
+                Start-Sleep -Seconds 3
+            }
         }
+    } finally {
+        $wc.Dispose()
     }
-    $wc.Dispose()
     if ($Sha) {
         $h = (Get-FileHash -Algorithm SHA256 $Dest).Hash.ToLower()
         if ($h -ne $Sha.ToLower()) { Write-Err "sha256 mismatch: $Dest"; throw "sha256 mismatch" }
@@ -121,9 +124,10 @@ function Ensure-Boost {
     $variant = if ($Mode -eq "Debug") { "debug" } else { "release" }
     $install  = Join-Path $SrcDir "boost-windows-build-$variant"
     $boostSrc = Join-Path $SrcDir "boost"
+    $force    = $env:AGENTXX_DEPS_FORCE -eq "1"
     # Reuse existing artifacts (user prebuilt / previous success); a partial
-    # install missing key files triggers a rebuild.
-    if ((Test-Path "$install\include\boost\version.hpp") -and
+    # install missing key files triggers a rebuild. FORCE skips reuse.
+    if (-not $force -and (Test-Path "$install\include\boost\version.hpp") -and
         (Test-Path "$install\lib\libboost_filesystem.lib")) {
         Write-Info "Boost($variant) artifacts exist, reuse: $install"
         return
@@ -209,7 +213,8 @@ function Ensure-OpenSSL {
     $haveInclude = Test-Path "$install\include\openssl\opensslv.h"
     $haveLib = (Test-Path "$install\lib\libssl.lib") -or
                (Test-Path "$install\lib\VC\x64\MD\libssl_static.lib")
-    if ($haveInclude -and $haveLib) {
+    $force = $env:AGENTXX_DEPS_FORCE -eq "1"
+    if (-not $force -and $haveInclude -and $haveLib) {
         Write-Info "OpenSSL artifacts exist, reuse: $install"
         return
     }
@@ -284,7 +289,10 @@ function Ensure-OpenSSL {
             throw "elevated OpenSSL install failed/cancelled: $($_.Exception.Message)"
         }
     }
-    if ($p.ExitCode -ne 0) { throw "OpenSSL installer failed with exit code $($p.ExitCode)" }
+    # RunAs 启动的进程有时拿不到 ExitCode (空值不能当成非 0); 安装成败以实际产物为准.
+    if ($null -ne $p -and $null -ne $p.ExitCode -and $p.ExitCode -ne 0) {
+        throw "OpenSSL installer failed with exit code $($p.ExitCode)"
+    }
     if (-not (Test-Path "$install\include\openssl\opensslv.h")) {
         throw "OpenSSL install artifacts missing: $install (installer ran but layout unexpected?)"
     }
@@ -297,13 +305,16 @@ function Ensure-OpenSSL {
 # PolarGoose.Ragel 6.10; sha256 pinned by winget upstream):
 #   https://github.com/PolarGoose/Ragel-for-Windows/releases/download/ragel-6.10/Ragel.zip
 function Ensure-Ragel {
-    $ver = if ($env:AGENTXX_RAGEL_VERSION) { $env:AGENTXX_RAGEL_VERSION } else { "7.0.4" }
+    $ver = if ($env:AGENTXX_RAGEL_VERSION) { $env:AGENTXX_RAGEL_VERSION } else { "6.10" }
     $toolsDir = Join-Path $SrcDir "tools"
     $ragelDir  = Join-Path $toolsDir "ragel-$ver"
     $ragelExe  = Join-Path $ragelDir "bin\ragel.exe"
-    if (Test-Path $ragelExe) {
+    if ($env:AGENTXX_DEPS_FORCE -ne "1" -and (Test-Path $ragelExe)) {
         Write-Info "ragel artifacts exist, reuse: $ragelExe"
         return
+    }
+    if ($ver -ne "6.10") {
+        throw "Windows 只有 ragel 6.10 的预编译包; 请将 AGENTXX_RAGEL_VERSION 设为 6.10, 或手动准备 $ragelExe"
     }
     $sysRagel = Get-Command ragel -ErrorAction SilentlyContinue
     if ($sysRagel -and $env:AGENTXX_DEPS_FORCE -ne "1") {
@@ -311,7 +322,7 @@ function Ensure-Ragel {
         return
     }
     # self-stage ragel.exe from the winget-pinned prebuilt zip
-    $zipUrl = "https://github.com/PolarGoose/Ragel-for-Windows/releases/download/ragel-6.10/Ragel.zip"
+    $zipUrl = "https://github.com/PolarGoose/Ragel-for-Windows/releases/download/ragel-$ver/Ragel.zip"
     $zipSha = "35A3690BADCEF862A209096140437CB81E0A9DF257078E3C42D9203042F3902C"
     $tmpZip = Join-Path $toolsDir "_ragel.zip"
     try {

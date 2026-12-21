@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 # macOS x86_64 (Intel) release 交叉编译 —— 在 Apple Silicon 上产出 x86_64 产物
 #
 # 本机就是 Intel 时请直接用 macos_release_build.sh (本脚本会转交给它)。
@@ -171,9 +172,15 @@ fi
 _strip_resign() {
     local _f="$1"
     [[ -f "$_f" ]] || return 0
-    strip -S -x "$_f" 2>/dev/null || true
+    strip -S -x "$_f" || {
+        echo "ERROR: strip 失败: $_f"
+        return 1
+    }
     if command -v codesign >/dev/null 2>&1; then
-        codesign --force --sign - "$_f" >/dev/null 2>&1 || true
+        codesign --force --sign - "$_f" || {
+            echo "ERROR: codesign 失败: $_f"
+            return 1
+        }
     fi
 }
 if [[ "${AGENTXX_SKIP_STRIP:-0}" != "1" ]]; then

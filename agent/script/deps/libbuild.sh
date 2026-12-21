@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 # =============================================================================
 # agentxx 依赖库自构建公共函数库 (Hermetic deps)
 # -----------------------------------------------------------------------------
@@ -18,11 +19,12 @@
 #   - 失败即 echo 错误并 return 非 0 (调用方需 set -e 或自行检查)。
 #   - 完成判定只看关键产物文件是否存在 (兼容用户手动预构建的目录);
 #     每次成功构建后会写独立 "完成标记" 文件 (third_party/.deps-<tag>) 供排查,
-#     判定本身不依赖它。
+#     判定本身不依赖它; AGENTXX_DEPS_FORCE=1 时复用判定一律不成立, 强制重建。
 #   - 环境变量 (可由用户/CI 覆盖):
 #       AGENTXX_DEPS_DIR      依赖源码根 (默认 {src_dir}/third_party)
 #       AGENTXX_BUILD_PARALLEL 并行任务数
-#       AGENTXX_DEPS_FORCE    =1 时强制重建 (boost/openssl 忽略复用)
+#       AGENTXX_DEPS_FORCE    =1 时强制重建 (忽略所有复用分支)
+#       AGENTXX_ANDROID_API   Android 目标 API 级别 (默认 21, 与 ANDROID_PLATFORM 统一)
 # =============================================================================
 
 # 仅允许被 source
@@ -49,11 +51,15 @@ agxxdeps_mark() {
 }
 
 # 判定一个依赖是否已构建完成。
-# 规则: 关键产物文件存在即视为完成 (兼容用户手动预构建、无标记文件的目录)。
-# 用法: agxxdeps_done <tag> <dir> [关键文件...] (所有关键文件存在才 true)
+# 规则: 关键产物文件存在即视为完成 (兼容用户手动预构建、无标记文件的目录);
+# AGENTXX_DEPS_FORCE=1 时禁止复用, 让调用方进入重新构建分支。
+# 用法: agxxdeps_done <dir> [关键文件...] (所有关键文件存在才 true)
 agxxdeps_done() {
-    local _tag="$1" _dir="$2"
-    shift 2
+    if [[ "${AGENTXX_DEPS_FORCE:-0}" == "1" ]]; then
+        return 1
+    fi
+    local _dir="$1"
+    shift 1
     [[ -d "$_dir" ]] || return 1
     local f
     for f in "$@"; do
@@ -119,7 +125,7 @@ agxxdeps_ensure_boost() {
     if [[ "${AGENTXX_DEPS_FORCE:-0}" == "1" ]]; then
         rm -f "$(agxxdeps_mark "$tag")"
     fi
-    if agxxdeps_done "$tag" "$install_dir" "$install_dir/include/boost/version.hpp" \
+    if agxxdeps_done "$install_dir" "$install_dir/include/boost/version.hpp" \
             "$install_dir/lib/libboost_filesystem.a"; then
         agxxdeps_info "Boost($variant) 已构建, 跳过: $install_dir"
         return 0
@@ -160,12 +166,20 @@ agxxdeps_ensure_boost() {
         (cd "$boost_src" && ./b2 install --layout=system --prefix="$install_dir" \
             cflags=-fPIC cxxflags=-fPIC link=static runtime-link=shared \
             runtime-debugging=on address-model=64 variant=debug \
-            -j"$agxxdeps_parallel") || return 1
+            -j"$agxxdeps_parallel") || {
+                unset CXXFLAGS CFLAGS
+                agxxdeps_error "Boost($variant) 构建失败"
+                return 1
+            }
     else
         (cd "$boost_src" && ./b2 install --layout=system --prefix="$install_dir" \
             cflags=-fPIC cxxflags=-fPIC link=static runtime-link=shared \
             runtime-debugging=off address-model=64 variant=release \
-            -j"$agxxdeps_parallel") || return 1
+            -j"$agxxdeps_parallel") || {
+                unset CXXFLAGS CFLAGS
+                agxxdeps_error "Boost($variant) 构建失败"
+                return 1
+            }
     fi
     unset CXXFLAGS CFLAGS
 
@@ -179,34 +193,24 @@ agxxdeps_ensure_boost() {
     return 0
 }
 
-# ===== OpenSSL (构建机 Linux/macOS) =====
-# 用法: agxxdeps_ensure_openssl <install_dir> <tag> [host]
-#   host: linux (默认) | macos, 决定 Configure 目标与 rpath 写法
-# 依赖: 源码目录 {agxxdeps_src_dir}/openssl-4.0.1 (或 openssl*, 自动探测)
-agxxdeps_ensure_openssl() {
-    local install_dir="$1" tag="$2" host="${3:-linux}"
-    local ossl_src=""
-    # 兼容目录名: openssl-4.0.1 / openssl* / OpenSSL*
+# ===== OpenSSL 源码定位 / 下载 (构建机与 Android 共用) =====
+# 找到已有源码目录 (优先已配置过的, 其次只需有 Configure) 或下载 openssl-4.0.1。
+# 结果写入全局 agxxdeps_openssl_src, 调用方不要自行再拼下载/解压。
+agxxdeps_resolve_openssl_source() {
+    local cand found=""
     for cand in "$agxxdeps_src_dir/openssl-4.0.1" "$agxxdeps_src_dir"/openssl* "$agxxdeps_src_dir"/OpenSSL*; do
         if [[ -f "$cand/Configure" && -f "$cand/Makefile" ]]; then
-            ossl_src="$cand"; break
+            found="$cand"; break
         fi
     done
-    if [[ -z "$ossl_src" ]]; then
+    if [[ -z "$found" ]]; then
         for cand in "$agxxdeps_src_dir/openssl-4.0.1" "$agxxdeps_src_dir"/openssl* "$agxxdeps_src_dir"/OpenSSL*; do
             if [[ -f "$cand/Configure" ]]; then
-                ossl_src="$cand"; break
+                found="$cand"; break
             fi
         done
     fi
-    if [[ "${AGENTXX_DEPS_FORCE:-0}" == "1" ]]; then
-        rm -f "$(agxxdeps_mark "$tag")"
-    fi
-    if agxxdeps_done "$tag" "$install_dir" "$install_dir/include/openssl/opensslv.h"; then
-        agxxdeps_info "OpenSSL 已构建, 跳过: $install_dir"
-        return 0
-    fi
-    if [[ -z "$ossl_src" || ! -f "$ossl_src/Configure" ]]; then
+    if [[ -z "$found" ]]; then
         agxxdeps_warn "OpenSSL 源码不存在: $agxxdeps_src_dir/openssl-4.0.1, 尝试自动下载 ..."
         local tmp_arc="$agxxdeps_src_dir/tools/_openssl-4.0.1.tar.gz"
         mkdir -p "$agxxdeps_src_dir/tools"
@@ -217,17 +221,41 @@ agxxdeps_ensure_openssl() {
         mkdir -p "$agxxdeps_src_dir/tools/_ossl_extract"
         agxxdeps_extract "$tmp_arc" "$agxxdeps_src_dir/tools/_ossl_extract" || return 1
         # github archive 解压目录名为 <repo>-<tag> (openssl-openssl-4.0.1)
-        local _extracted=""
-        _extracted=$(find "$agxxdeps_src_dir/tools/_ossl_extract" -maxdepth 1 -type d -name "openssl-*" | head -n1)
-        if [[ -z "$_extracted" ]]; then
+        local extracted=""
+        extracted=$(find "$agxxdeps_src_dir/tools/_ossl_extract" -maxdepth 1 -type d -name "openssl-*" | head -n1)
+        if [[ -z "$extracted" ]]; then
             agxxdeps_error "OpenSSL 解压目录名异常"
             return 1
         fi
         rm -rf "$agxxdeps_src_dir/openssl-4.0.1"
-        mv "$_extracted" "$agxxdeps_src_dir/openssl-4.0.1"
+        mv "$extracted" "$agxxdeps_src_dir/openssl-4.0.1"
         rm -rf "$agxxdeps_src_dir/tools/_ossl_extract" "$tmp_arc"
-        ossl_src="$agxxdeps_src_dir/openssl-4.0.1"
+        found="$agxxdeps_src_dir/openssl-4.0.1"
     fi
+    if [[ -z "$found" || ! -f "$found/Configure" ]]; then
+        agxxdeps_error "OpenSSL 源码目录异常: $agxxdeps_src_dir/openssl-4.0.1"
+        return 1
+    fi
+    agxxdeps_openssl_src="$found"
+    return 0
+}
+
+# ===== OpenSSL (构建机 Linux/macOS) =====
+# 用法: agxxdeps_ensure_openssl <install_dir> <tag> [host]
+#   host: linux (默认) | macos, 决定 Configure 目标与 rpath 写法
+# 依赖: 源码目录 {agxxdeps_src_dir}/openssl-4.0.1 (或 openssl*, 自动探测)
+agxxdeps_ensure_openssl() {
+    local install_dir="$1" tag="$2" host="${3:-linux}"
+    if [[ "${AGENTXX_DEPS_FORCE:-0}" == "1" ]]; then
+        rm -f "$(agxxdeps_mark "$tag")"
+    fi
+    if agxxdeps_done "$install_dir" "$install_dir/include/openssl/opensslv.h"; then
+        agxxdeps_info "OpenSSL 已构建, 跳过: $install_dir"
+        return 0
+    fi
+    local ossl_src=""
+    agxxdeps_resolve_openssl_source || return 1
+    ossl_src="$agxxdeps_openssl_src"
     agxxdeps_info "=============================================="
     agxxdeps_info "开始自编译 OpenSSL (${host})"
     agxxdeps_info "  源码: $ossl_src"
@@ -273,8 +301,8 @@ agxxdeps_ensure_ragel() {
     local ver="${AGENTXX_RAGEL_VERSION:-7.0.4}"
     local install_dir="$agxxdeps_src_dir/tools/ragel-$ver"
     local install_bin="$install_dir/bin/ragel"
-    # 1) 本地自建产物优先
-    if [[ -x "$install_bin" ]]; then
+    # 1) 本地自建产物优先 (FORCE 时跳过, 进入重建)
+    if [[ "${AGENTXX_DEPS_FORCE:-0}" != "1" && -x "$install_bin" ]]; then
         agxxdeps_info "ragel 自建产物已存在, 跳过: $install_bin"
         echo "$install_dir/bin"
         return 0
@@ -308,6 +336,7 @@ agxxdeps_ensure_ragel() {
     # 源码树可能为 ragel-$ver/ 或 ragel-$ver/ragel/ (github archive 布局)
     [[ -d "$src" ]] || src="$work/ragel-$ver/ragel"
     [[ -f "$src/configure" ]] || src="$work/ragel-$ver"
+    local rc=0
     (
         cd "$src" || exit 1
         # 官方 tar.gz 自带 configure; github archive 需要 autoreconf
@@ -318,7 +347,7 @@ agxxdeps_ensure_ragel() {
         ./configure --prefix="$install_dir" || exit 1
         make -j"$agxxdeps_parallel" || exit 1
         make install || exit 1
-    ); local rc=$?
+    ) || rc=$?
     rm -rf "$work"
     if [[ $rc -ne 0 || ! -x "$install_bin" ]]; then
         if command -v ragel >/dev/null 2>&1; then
@@ -334,6 +363,32 @@ agxxdeps_ensure_ragel() {
 }
 
 # ===== Android NDK 路径探测 =====
+# 输出当前主机构建目录: <ndk>/toolchains/llvm/prebuilt/<host>; 找不到返回 1
+# 优先按 uname 选 <os>-<arch>, macOS arm64 上 NDK 只有 x86_64 时回退.
+agxxdeps_ndk_prebuilt_dir() {
+    local ndk="$1" prebuilt="$1/toolchains/llvm/prebuilt"
+    local host_os host_arch cand
+    case "$(uname -s)" in
+        Linux) host_os=linux ;;
+        Darwin) host_os=darwin ;;
+        MINGW*|MSYS*|CYGWIN*) host_os=windows ;;
+        *) host_os=$(uname -s | tr '[:upper:]' '[:lower:]') ;;
+    esac
+    case "$(uname -m)" in
+        x86_64|amd64|AMD64) host_arch=x86_64 ;;
+        aarch64|arm64|ARM64) host_arch=aarch64 ;;
+        *) host_arch=$(uname -m) ;;
+    esac
+    for cand in "$prebuilt/${host_os}-${host_arch}" "$prebuilt/${host_os}-x86_64"; do
+        if [[ -d "$cand/bin" ]]; then
+            echo "$cand"
+            return 0
+        fi
+    done
+    agxxdeps_error "找不到 NDK 工具链目录: $prebuilt (host=${host_os}-${host_arch})"
+    return 1
+}
+
 # 用法: agxxdeps_ndk_root; 成功时输出 NDK 路径
 agxxdeps_ndk_root() {
     local ndk="$ANDROID_NDK_ROOT"
@@ -357,7 +412,7 @@ agxxdeps_ensure_boost_android() {
     if [[ "${AGENTXX_DEPS_FORCE:-0}" == "1" ]]; then
         rm -f "$(agxxdeps_mark "$tag")"
     fi
-    if agxxdeps_done "$tag" "$install_dir/$abi" \
+    if agxxdeps_done "$install_dir/$abi" \
             "$install_dir/$abi/include/boost/version.hpp" \
             "$install_dir/$abi/lib/libboost_filesystem.a"; then
         agxxdeps_info "Boost-Android($variant/$abi) 已构建, 跳过"
@@ -381,12 +436,13 @@ agxxdeps_ensure_boost_android() {
     export CFLAGS="-fPIC"
     # --clean: 清掉脚本缓存, 保证每次全新 (boost 源码目录由脚本管理)
     # 注意: 脚本内部会下载/解压 boost_1_92_0 并 patch (首次较慢)
+    local android_api="${AGENTXX_ANDROID_API:-21}"
     (cd "$bfa" && ./build-android.sh "$ndk" \
         --boost=1.92.0 \
         --toolchain=llvm \
         --layout=system \
         --arch="$abi" \
-        --target-version=21 \
+        --target-version="$android_api" \
         --prefix="$install_dir") || {
             unset CXXFLAGS CFLAGS
             agxxdeps_error "Boost-Android 构建失败 ($variant/$abi)"
@@ -409,42 +465,17 @@ agxxdeps_ensure_boost_android() {
 agxxdeps_ensure_openssl_android() {
     local ndk="$1" install_dir="$2" abi="$3"
     local tag="openssl-android"
-    local ossl_src=""
-    for cand in "$agxxdeps_src_dir/openssl-4.0.1" "$agxxdeps_src_dir"/openssl* "$agxxdeps_src_dir"/OpenSSL*; do
-        if [[ -f "$cand/Configure" ]]; then
-            ossl_src="$cand"; break
-        fi
-    done
     if [[ "${AGENTXX_DEPS_FORCE:-0}" == "1" ]]; then
         rm -f "$(agxxdeps_mark "$tag")"
     fi
-    if agxxdeps_done "$tag" "$install_dir/$abi" \
+    if agxxdeps_done "$install_dir/$abi" \
             "$install_dir/$abi/include/openssl/opensslv.h"; then
         agxxdeps_info "OpenSSL-Android($abi) 已构建, 跳过"
         return 0
     fi
-    if [[ -z "$ossl_src" || ! -f "$ossl_src/Configure" ]]; then
-        agxxdeps_warn "OpenSSL 源码不存在: $agxxdeps_src_dir/openssl-4.0.1, 尝试自动下载 ..."
-        local tmp_arc="$agxxdeps_src_dir/tools/_openssl-4.0.1.tar.gz"
-        mkdir -p "$agxxdeps_src_dir/tools"
-        agxxdeps_download "https://github.com/openssl/openssl/archive/refs/tags/openssl-4.0.1.tar.gz" "$tmp_arc" || {
-            agxxdeps_error "OpenSSL 源码下载失败, 请手动下载解压到: $agxxdeps_src_dir/openssl-4.0.1"
-            return 1; }
-        rm -rf "$agxxdeps_src_dir/tools/_ossl_extract"
-        mkdir -p "$agxxdeps_src_dir/tools/_ossl_extract"
-        agxxdeps_extract "$tmp_arc" "$agxxdeps_src_dir/tools/_ossl_extract" || return 1
-        # github archive 解压目录名为 <repo>-<tag> (openssl-openssl-4.0.1)
-        local _extracted=""
-        _extracted=$(find "$agxxdeps_src_dir/tools/_ossl_extract" -maxdepth 1 -type d -name "openssl-*" | head -n1)
-        if [[ -z "$_extracted" ]]; then
-            agxxdeps_error "OpenSSL 解压目录名异常"
-            return 1
-        fi
-        rm -rf "$agxxdeps_src_dir/openssl-4.0.1"
-        mv "$_extracted" "$agxxdeps_src_dir/openssl-4.0.1"
-        rm -rf "$agxxdeps_src_dir/tools/_ossl_extract" "$tmp_arc"
-        ossl_src="$agxxdeps_src_dir/openssl-4.0.1"
-    fi
+    local ossl_src=""
+    agxxdeps_resolve_openssl_source || return 1
+    ossl_src="$agxxdeps_openssl_src"
     agxxdeps_info "=============================================="
     agxxdeps_info "开始自编译 OpenSSL for Android ($abi)"
     agxxdeps_info "  NDK: $ndk"
@@ -454,9 +485,10 @@ agxxdeps_ensure_openssl_android() {
 
     # 与 docs/zh-cn/build/android.md 一致的构建方式:
     # openssl 的 android-* 目标自行读取 ANDROID_NDK_ROOT 并推导 clang 前缀
-    local ndk_bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+    local ndk_prebuilt=""
+    ndk_prebuilt=$(agxxdeps_ndk_prebuilt_dir "$ndk") || return 1
     export ANDROID_NDK_ROOT="$ndk"
-    export PATH="$ndk_bin:$PATH"
+    export PATH="$ndk_prebuilt/bin:$PATH"
     local target="$abi"
     case "$abi" in
         arm64-v8a)   target="android-arm64" ;;
@@ -467,10 +499,11 @@ agxxdeps_ensure_openssl_android() {
     esac
 
     (cd "$ossl_src" && make distclean >/dev/null 2>&1 || true)
+    local android_api="${AGENTXX_ANDROID_API:-21}"
     (cd "$ossl_src" && \
         ./Configure "$target" -fpic no-shared no-apps no-docs no-tests no-ocsp \
             --prefix="$install_dir/$abi" --openssldir="$install_dir/$abi" \
-            '-Wl,-rpath,$(LIBRPATH)' -D__ANDROID_API__=21 \
+            '-Wl,-rpath,$(LIBRPATH)' -D__ANDROID_API__="$android_api" \
         && make -j"$agxxdeps_parallel" \
         && make install) || {
             agxxdeps_error "OpenSSL-Android($abi) 构建失败, 源码目录: $ossl_src"

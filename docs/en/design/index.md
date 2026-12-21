@@ -733,8 +733,8 @@ plugin:
 - `remove` applies in both modes (also to entries of this layer's own `list`); unmatched
   entries produce a warning. Policies come from the overlay only.
 - Clear an inherited list: `overwrite: {mode: replace}` without `list`.
-- The old keys `models` / `plugins` / `use_model` are deprecated: use
-  `model.list` / `plugin.list` / `model.use`; they are warned about and ignored.
+- The old keys `models` / `plugins` / `use_model` have been removed: use
+  `model.list` / `plugin.list` / `model.use`; they are reported as unknown top-level keys and ignored.
 - Other sections: scalars are overridden by the overlay, mappings merge key by key,
   and lists inside mappings replace wholesale.
 

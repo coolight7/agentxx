@@ -73,9 +73,23 @@ echo "[gate] build dir : ${build_dir}"
 
 # ---------------- 1. 构建 ----------------
 if [ "${do_build}" = "1" ]; then
-    echo "[gate] building agentxx_test ..."
-    if ! cmake --build "${test_build_dir}" --target agentxx_test --parallel "$(nproc 2>/dev/null || echo 4)"; then
-        record "build" "fail" "cmake --build agentxx_test"
+    echo "[gate] building agentxx_test (top-level target + install) ..."
+    build_parallel="${AGENTXX_BUILD_PARALLEL:-$(nproc 2>/dev/null || echo 4)}"
+    if ! cmake --build "${build_dir}" --config Debug --target agentxx_test_repo --parallel "${build_parallel}"; then
+        record "build" "fail" "cmake --build agentxx_test_repo"
+        printf '\n===== gate summary =====\n'
+        printf '%s\n' "${summary[@]}"
+        exit 1
+    fi
+    if ! cmake --install "${build_dir}" --config Debug; then
+        record "build" "fail" "cmake --install"
+        printf '\n===== gate summary =====\n'
+        printf '%s\n' "${summary[@]}"
+        exit 1
+    fi
+    echo "[gate] building plugin targets ..."
+    if ! "${script_dir}/build_plugins.sh" --build-dir "${build_dir}" --config Debug; then
+        record "build" "fail" "build_plugins.sh"
         printf '\n===== gate summary =====\n'
         printf '%s\n' "${summary[@]}"
         exit 1
@@ -85,7 +99,19 @@ else
     record "build" "skip" "use --build"
 fi
 
-# ---------------- 2/3. 单元测试 + 边界 (fail-fast) ----------------
+# ---------------- 2. id 头与声明一致 ----------------
+if command -v dart >/dev/null 2>&1; then
+    echo "[gate] checking generated id headers ..."
+    if (cd "${repo_root}" && dart run agent/tool/gen_ids.dart --check); then
+        record "id headers" "ok" "agent/schema/ids.def.json"
+    else
+        record "id headers" "fail" "run agent/script/gen_ids.ps1 and commit"
+    fi
+else
+    record "id headers" "fail" "dart not available"
+fi
+
+# ---------------- 3/4. 单元测试 + 边界 (fail-fast) ----------------
 if [ ! -x "${test_exe}" ]; then
     record "unit tests" "fail" "missing ${test_exe}"
 else
@@ -104,7 +130,7 @@ else
     fi
 fi
 
-# ---------------- 4. 插件导出符号白名单 ----------------
+# ---------------- 5. 插件导出符号白名单 ----------------
 if [ -d "${plugins_dir}" ]; then
     echo "[gate] checking plugin export whitelist ..."
     if "${script_dir}/check_plugin_exports.sh" "${plugins_dir}"; then
@@ -121,7 +147,7 @@ else
     record "plugin exports" "skip" "no plugin dir at ${plugins_dir}"
 fi
 
-# ---------------- 5. SDK 反例编译 ----------------
+# ---------------- 6. SDK 反例编译 ----------------
 if [ -f "${test_build_dir}/compile_commands.json" ] && command -v python3 >/dev/null 2>&1; then
     echo "[gate] checking SDK negative compile samples ..."
     if "${script_dir}/check_sdk_negative_compile.sh" "${test_build_dir}"; then
@@ -133,7 +159,7 @@ else
     record "sdk negative compile" "skip" "no compile_commands.json (set CMAKE_EXPORT_COMPILE_COMMANDS) or python3"
 fi
 
-# ---------------- 6. 基准 (可选) ----------------
+# ---------------- 7. 基准 (可选) ----------------
 if [ "${do_bench}" = "1" ]; then
     bench_exe="${build_dir}/exec/agentxx_benchmark"
     if [ -x "${bench_exe}" ]; then

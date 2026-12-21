@@ -169,6 +169,8 @@ $exitCode  = 0
 $runStart  = Get-Date
 $total     = $selected.Count
 $index     = 0
+$okCount   = 0
+$ranCount  = 0
 # 逐个目标编 vs 一次传全部目标:
 # - 一次传全部 (默认, "全部插件"场景): cmake 把它们交给构建系统并行, 总耗时最短;
 #   代价是失败时不点名具体目标 (用 outputs 里的 "(未重新链接)" 定位)
@@ -181,6 +183,7 @@ try {
     if ($usePerTarget) {
         foreach ($name in $selected) {
             $index++
+            $ranCount++
             $cmakeArgs = @('--build', $libBuild, '--config', $Config, '--target', $name)
             if ($Jobs -gt 0) {
                 $cmakeArgs += @('--parallel', $Jobs)
@@ -201,12 +204,14 @@ try {
                     break
                 }
             } else {
+                $okCount++
                 Write-Output ("[build_plugins] ({0}/{1}) {2} ok ({3:N1}s)" -f `
                         $index, $total, $name, $sw.Elapsed.TotalSeconds)
             }
         }
     } else {
         $singleCall = $true
+        $ranCount = $total
         $cmakeArgs  = @('--build', $libBuild, '--config', $Config, '--target') + $selected
         if ($Jobs -gt 0) {
             $cmakeArgs += @('--parallel', $Jobs)
@@ -220,6 +225,7 @@ try {
             $exitCode = $rc
             Write-Output ("[build_plugins] build FAILED (exit {0}, {1:N1}s)" -f $rc, $sw.Elapsed.TotalSeconds)
         } else {
+            $okCount = $total
             Write-Output ("[build_plugins] all targets ok ({0:N1}s)" -f $sw.Elapsed.TotalSeconds)
         }
     }
@@ -254,16 +260,16 @@ if (Test-Path -LiteralPath $execPlugins) {
     }
 }
 
+$notRunCount = $total - $ranCount
 if ($failed.Count -gt 0) {
     Write-Output ("[build_plugins] failed targets: {0}" -f ($failed -join ', '))
 } elseif ($singleCall -and $exitCode -ne 0) {
     Write-Output '[build_plugins] build failed: 看 outputs 里标了 "(未重新链接)" 的目标定位未编成的插件'
 }
-$okCount = if ($singleCall) {
-    if ($exitCode -eq 0) { $total } else { 0 }
-} else {
-    $total - $failed.Count
+if ($notRunCount -gt 0) {
+    $notRunNames = @($selected | Select-Object -Skip $ranCount)
+    Write-Output ("[build_plugins] not run targets: {0}" -f ($notRunNames -join ', '))
 }
-Write-Output ("[build_plugins] done in {0:N1}s ({1}/{2} targets ok)" -f `
-        $swTotal.Elapsed.TotalSeconds, $okCount, $total)
+Write-Output ("[build_plugins] done in {0:N1}s ({1}/{2} ok, {3} failed, {4} not run)" -f `
+        $swTotal.Elapsed.TotalSeconds, $okCount, $total, $failed.Count, $notRunCount)
 exit $exitCode

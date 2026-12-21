@@ -1,5 +1,7 @@
 #!/bin/bash
 
+set -euo pipefail
+
 script_dir=$(cd "$(dirname "$0")" && pwd)
 src_dir="$script_dir/../"
 build_dir="$script_dir/../build/linux-release"
@@ -52,10 +54,10 @@ AGENTXX_BUILD_PARALLEL="${AGENTXX_BUILD_PARALLEL:-$(nproc)}"
 # libbuild.sh 使用同一并行数 (必须在 env check 之后定义, 依赖检查需快进)
 agxxdeps_parallel="$AGENTXX_BUILD_PARALLEL"
 
-if [[ -z "${BOOST_ROOT}" && -d "$src_dir/third_party/boost-linux-build-release/" ]]; then
+if [[ -z "${BOOST_ROOT:-}" && -d "$src_dir/third_party/boost-linux-build-release/" ]]; then
     BOOST_ROOT=$(cd "$src_dir/third_party/boost-linux-build-release/" && pwd)
 fi
-if [[ -z "${OPENSSL_ROOT_DIR}" && -d "$src_dir/third_party/OpenSSL-linux-build/" ]]; then
+if [[ -z "${OPENSSL_ROOT_DIR:-}" && -d "$src_dir/third_party/OpenSSL-linux-build/" ]]; then
     OPENSSL_ROOT_DIR=$(cd "$src_dir/third_party/OpenSSL-linux-build/" && pwd)
 fi
 
@@ -171,7 +173,10 @@ if [[ "${AGENTXX_SKIP_BUNDLE_RUNTIME:-0}" != "1" ]]; then
             _p=$("$CXX_BIN" -print-file-name="$_lib" 2>/dev/null)
         fi
         if [[ "$_p" == /* && -f "$_p" ]]; then
-            cp -L -v "$_p" "$EXEC_DIR/" || true
+            cp -L -v "$_p" "$EXEC_DIR/" || {
+                echo "ERROR: 复制 C++ 运行时失败: $_p"
+                exit 1
+            }
         fi
         unset _p
     done
@@ -198,7 +203,10 @@ if [[ "${AGENTXX_SKIP_BUNDLE_RUNTIME:-0}" != "1" ]]; then
                 if [[ ! -f "$EXEC_DIR/$_name" ]]; then
                     if [[ "$_src" == /* && -f "$_src" ]]; then
                         echo "[runtime] extra dep: $_name <- $_src"
-                        cp -L -v "$_src" "$EXEC_DIR/" || true
+                        cp -L -v "$_src" "$EXEC_DIR/" || {
+                            echo "ERROR: 复制额外依赖失败: $_src"
+                            exit 1
+                        }
                     else
                         echo "WARNING: no absolute path for dep $_name of $_f (may need manual copy)"
                     fi

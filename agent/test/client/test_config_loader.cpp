@@ -2192,8 +2192,8 @@ void test_permission_whitelist_without_blacklist() {
     XX_TEST_EXPECT_TRUE(cfg.permissionDenyPaths.empty());
 }
 
-void test_section_legacy_keys_ignored() {
-    // 旧段名/旧位置 (models / plugins / use_model): 记迁移提示后忽略
+void test_removed_legacy_keys_ignored() {
+    // 旧段名/旧位置 (models / plugins / use_model) 已从配置键目录删除: 按未知顶层键告警并忽略
     auto cfg = loadYaml(R"(models:
   - name: m1
     base_url: https://x.example.com
@@ -2735,7 +2735,7 @@ TestResult testConfigLoader() {
     test_section_container_single_layer();
     test_section_model_list_and_use();
     test_section_permission_overwrite();
-    test_section_legacy_keys_ignored();
+    test_removed_legacy_keys_ignored();
     test_config_writer_creates_file();
     test_config_writer_appends_inside_existing_list();
     test_config_writer_appends_section_when_missing();

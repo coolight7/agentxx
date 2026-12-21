@@ -86,7 +86,6 @@ std::string boolText(bool v) {
 /// - `client`: 只做界面渲染的进程 (远程 `--agent`); 目前没有这样的 yaml 键 ——
 ///   界面偏好走设置库 (`tui.*`), 列在这里是为了将来新增键时不必改渲染
 /// - `both`: 两侧各自读**自己那份**文件 (插件列表再按条目的 `sides` 分流)
-/// - `none`: 已废弃, 加载时只记警告不生效
 ///
 /// 默认按服务端处理 —— 新增键若确实只有界面进程读, 必须在这里显式列出。
 /// 判定规则与完整清单见 docs/zh-cn/design/configuration.md 的"配置归属"一节
@@ -98,7 +97,6 @@ struct KeyOwner {
 KeyOwner keyOwnerOf(std::string_view keyPath) {
     static constexpr KeyOwner server{"server", "服务端"};
     static constexpr KeyOwner both{"both", "两侧"};
-    static constexpr KeyOwner none{"none", "— (不生效)"};
     // 数据目录两侧都要用: 服务端存会话库/索引, 界面进程只存界面偏好 (global.db)
     if (keyPath == "data_dir") {
         return both;
@@ -106,9 +104,6 @@ KeyOwner keyOwnerOf(std::string_view keyPath) {
     // 插件列表是同一份, 两侧各自按 `sides` 决定加载哪些
     if (keyPath.starts_with("plugin.list[]")) {
         return both;
-    }
-    if (keyPath == "models" || keyPath == "plugins" || keyPath == "use_model") {
-        return none;
     }
     return server;
 }
@@ -1041,6 +1036,49 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
              return joined;
          }}
     );
+    out.push_back(
+        {"plugin.mount.plugins[]",
+         "list<{name, args}> (挂载策略映射写法里的插件条目)",
+         "空",
+         "plugin:\n  mount:\n    policy: listed\n    plugins:\n      - name: example_plugin\n"
+         "        args:\n          k: v\n",
+         kMinimalPluginYaml,
+         false,
+         "<empty>",
+         "example_plugin={\"k\":\"v\"}",
+         [](const YamlAppConfig& cfg) {
+             if (cfg.pluginMountList.empty()) {
+                 return std::string{"<empty>"};
+             }
+             std::string joined;
+             for (const auto& name : cfg.pluginMountList) {
+                 if (!joined.empty()) {
+                     joined += ',';
+                 }
+                 joined += name;
+                 if (cfg.pluginMountArgs.is_object() && cfg.pluginMountArgs.contains(name)) {
+                     const auto& args = cfg.pluginMountArgs[name];
+                     if (!args.is_null()) {
+                         joined += "=" + args.dump();
+                     }
+                 }
+             }
+             return joined;
+         }}
+    );
+    out.push_back(
+        {"plugin.thread_pool_workers",
+         "int (>0)",
+         "3",
+         "plugin:\n  thread_pool_workers: 2\n",
+         "",
+         false,
+         "3",
+         "2",
+         [](const YamlAppConfig& cfg) {
+             return std::to_string(cfg.pluginThreadPoolWorkers);
+         }}
+    );
 
     // ---- mcp 段 ----
     out.push_back(
@@ -1152,52 +1190,6 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
                  return text;
              }
          )}
-    );
-
-    // ---- 已废弃的旧键 (识别但不生效, 只记一次迁移提示) ----
-    out.push_back(
-        {"models",
-         "已废弃 (改名为 `model.list`)",
-         "不生效 (整段忽略)",
-         "models:\n  - name: legacy\n    type: \"openai\"\n",
-         "",
-         false,
-         "",
-         "",
-         [](const YamlAppConfig& cfg) {
-             std::vector<std::string> names;
-             for (const auto& [name, mc] : cfg.models) {
-                 names.push_back(name);
-             }
-             std::sort(names.begin(), names.end());
-             return joinList(names, ",");
-         }}
-    );
-    out.push_back(
-        {"plugins",
-         "已废弃 (改名为 `plugin.list`)",
-         "不生效 (整段忽略)",
-         "plugins:\n  - path: \"builtin://agentxx_filesystem\"\n",
-         "",
-         false,
-         "0",
-         "0",
-         [](const YamlAppConfig& cfg) {
-             return std::to_string(cfg.plugins.size());
-         }}
-    );
-    out.push_back(
-        {"use_model",
-         "已废弃 (移到 `model.use`)",
-         "不生效 (整段忽略)",
-         "use_model:\n  default: legacy-model\n",
-         "",
-         false,
-         "",
-         "",
-         [](const YamlAppConfig& cfg) {
-             return cfg.useModelDefault;
-         }}
     );
 
     return out;
@@ -1414,8 +1406,8 @@ std::string buildKeysDoc(const std::vector<ConfigKeyEntry>& entries) {
     out += "- `overwrite` 只在**上层** (overlay) 生效: `mode: merge` (默认, 继承并叠加 base)\n";
     out += "  或 `replace` (整段只用本层); `remove` 按身份剔除 base 项 (model 按 name,\n";
     out += "  plugin 按 path/name, mcp 按 namespace, 名单与路径列表按字符串本身)。\n";
-    out += "- 已废弃的旧键 (不再生效, 只记一次迁移提示): `models` -> `model.list`,\n";
-    out += "  `plugins` -> `plugin.list`, `use_model` -> `model.use`。\n";
+    out += "- 旧键 `models` / `plugins` / `use_model` 已删除, 按未知顶层键告警并忽略;\n";
+    out += "  改用 `model.list` / `plugin.list` / `model.use`。\n";
     out += "- 键值都支持 `${VAR}` 展开 (查找顺序: 程序内置变量 > `--env` > `.env` >\n";
     out += "  系统环境变量); 路径类键的 `~` 展开与相对路径绝对化由加载侧完成。\n";
     return out;

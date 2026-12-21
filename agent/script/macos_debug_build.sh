@@ -1,5 +1,7 @@
 #!/bin/bash
 
+set -euo pipefail
+
 script_dir=$(cd "$(dirname "$0")" && pwd)
 src_dir="$script_dir/../"
 build_dir="$script_dir/../build/macos-debug"

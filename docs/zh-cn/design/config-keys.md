@@ -18,7 +18,7 @@
 
 > 相关文档: [index.md](index.md) · [配置与设置边界](configuration.md)
 
-键数: 67
+键数: 66
 
 | 键路径 | 归属 | 类型 | 默认值 |
 |---|---|---|---|
@@ -80,15 +80,14 @@
 | `plugin.list[].config` | 两侧 | string (插件配置文件/目录; 支持 ~ 与 ${VAR}) | 空 |
 | `plugin.mount.policy` | 服务端 | string (all/none/listed; 默认 all) | all |
 | `plugin.mount.list[]` | 服务端 | string (policy=listed 时挂的插件名) | 空 |
+| `plugin.mount.plugins[]` | 服务端 | list<{name, args}> (挂载策略映射写法里的插件条目) | 空 |
+| `plugin.thread_pool_workers` | 服务端 | int (>0) | 3 |
 | `mcp.list[].namespace` | 服务端 | string (必填; 命名空间) | 无 (缺 namespace/url 的条目被跳过) |
 | `mcp.list[].url` | 服务端 | string | 空 (缺 url 的条目被跳过) |
 | `mcp.list[].command` | 服务端 | string (stdio 传输的子进程命令; 与 url 二选一) | 空 (只有 url 时走 HTTP 传输) |
 | `mcp.list[].args` | 服务端 | list<string> (stdio 传输的子进程参数; 逐项传给子进程, 不用自己加引号) | 空 |
 | `mcp.list[].timeout` | 服务端 | int (秒; 0 = 不限制) | 120 (秒) |
 | `mcp.list[].headers` | 服务端 | map<string, string> (HTTP 请求头; 支持 ${VAR} 展开) | 空 (不附加自定义请求头) |
-| `models` | — (不生效) | 已废弃 (改名为 `model.list`) | 不生效 (整段忽略) |
-| `plugins` | — (不生效) | 已废弃 (改名为 `plugin.list`) | 不生效 (整段忽略) |
-| `use_model` | — (不生效) | 已废弃 (移到 `model.use`) | 不生效 (整段忽略) |
 
 ## 样例
 
@@ -568,6 +567,25 @@ plugin:
     list: [example_plugin]
 ```
 
+### `plugin.mount.plugins[]`
+
+```yaml
+plugin:
+  mount:
+    policy: listed
+    plugins:
+      - name: example_plugin
+        args:
+          k: v
+```
+
+### `plugin.thread_pool_workers`
+
+```yaml
+plugin:
+  thread_pool_workers: 2
+```
+
 ### `mcp.list[].namespace`
 
 ```yaml
@@ -629,28 +647,6 @@ mcp:
         Authorization: "Bearer token"
 ```
 
-### `models`
-
-```yaml
-models:
-  - name: legacy
-    type: "openai"
-```
-
-### `plugins`
-
-```yaml
-plugins:
-  - path: "builtin://agentxx_filesystem"
-```
-
-### `use_model`
-
-```yaml
-use_model:
-  default: legacy-model
-```
-
 ## 说明
 
 - 列表段 (`model` / `plugin` / `mcp` / `skill` / `memory` / `permission.whitelist` /
@@ -659,7 +655,7 @@ use_model:
 - `overwrite` 只在**上层** (overlay) 生效: `mode: merge` (默认, 继承并叠加 base)
   或 `replace` (整段只用本层); `remove` 按身份剔除 base 项 (model 按 name,
   plugin 按 path/name, mcp 按 namespace, 名单与路径列表按字符串本身)。
-- 已废弃的旧键 (不再生效, 只记一次迁移提示): `models` -> `model.list`,
-  `plugins` -> `plugin.list`, `use_model` -> `model.use`。
+- 旧键 `models` / `plugins` / `use_model` 已删除, 按未知顶层键告警并忽略;
+  改用 `model.list` / `plugin.list` / `model.use`。
 - 键值都支持 `${VAR}` 展开 (查找顺序: 程序内置变量 > `--env` > `.env` >
   系统环境变量); 路径类键的 `~` 展开与相对路径绝对化由加载侧完成。

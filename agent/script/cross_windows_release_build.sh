@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 # Linux 交叉编译 Windows x64 (MinGW-w64) Release 构建 — 全本地化 (Hermetic)
 # - 构建机: Linux x86_64 (WSL 亦可)
 # - 目标: Windows x64 (PE64, MinGW-w64 / UCRT)
@@ -153,7 +154,7 @@ ensure_toolchain() {
 
     if [[ "$dl_ok" != "1" || ! -f "$tmp_tarball" ]]; then
         echo "ERROR: 工具链下载失败"
-        echo "  请检查网络/代理 (http_proxy=$http_proxy) 或手动下载:"
+        echo "  请检查网络/代理 (http_proxy=${http_proxy:-}) 或手动下载:"
         echo "    $LLVM_MINGW_URL"
         echo "    $LLVM_MINGW_URL_MSVC"
         return 1
@@ -811,26 +812,17 @@ fi
 
 # ===== Strip (MinGW PE) =====
 echo "[strip] using $MINGW_STRIP"
-if [[ -f "$build_dir/exec/agentxx.exe" ]]; then
-    "$MINGW_STRIP" --strip-all "$build_dir/exec/agentxx.exe" || true
-fi
-if [[ -f "$build_dir/exec/agentxx" ]]; then
-    "$MINGW_STRIP" --strip-all "$build_dir/exec/agentxx" || true
-fi
-if [[ -f "$build_dir/exec/agentxx_benchmark.exe" ]]; then
-    "$MINGW_STRIP" --strip-all "$build_dir/exec/agentxx_benchmark.exe" || true
-fi
-if [[ -f "$build_dir/exec/agentxx_benchmark" ]]; then
-    "$MINGW_STRIP" --strip-all "$build_dir/exec/agentxx_benchmark" || true
-fi
-if [[ -f "$build_dir/exec/agentxx_test.exe" ]]; then
-    "$MINGW_STRIP" --strip-all "$build_dir/exec/agentxx_test.exe" || true
-fi
-if [[ -f "$build_dir/exec/agentxx_test" ]]; then
-    "$MINGW_STRIP" --strip-all "$build_dir/exec/agentxx_test" || true
-fi
+for _exe in agentxx.exe agentxx agentxx_benchmark.exe agentxx_benchmark agentxx_test.exe agentxx_test; do
+    if [[ -f "$build_dir/exec/$_exe" ]]; then
+        "$MINGW_STRIP" --strip-all "$build_dir/exec/$_exe" || {
+            echo "ERROR: strip 失败: $_exe"
+            exit 1
+        }
+    fi
+done
+unset _exe
 if [[ -d "$build_dir/exec" ]]; then
-    find "$build_dir/exec" -type f \( -name "*.dll" -o -name "*.so" \) -exec "$MINGW_STRIP" --strip-unneeded {} \; 2>/dev/null || true
+    find "$build_dir/exec" -type f \( -name "*.dll" -o -name "*.so" \) -exec "$MINGW_STRIP" --strip-unneeded {} \;
 fi
 
 # ===== 复制 MinGW 运行时 DLL (Windows 上直接运行所需) =====
@@ -855,7 +847,10 @@ if [[ "${AGENTXX_SKIP_BUNDLE_RUNTIME:-0}" != "1" && -n "${toolchain_dir:-}" ]]; 
         [[ -f "$build_dir/exec/$_dll" ]] && continue
         for _d in "${_rt_search_dirs[@]}"; do
             if [[ -f "$_d/$_dll" ]]; then
-                cp -v "$_d/$_dll" "$build_dir/exec/" || true
+                cp -v "$_d/$_dll" "$build_dir/exec/" || {
+                    echo "ERROR: 复制运行时 $_dll 失败"
+                    exit 1
+                }
                 break
             fi
         done
@@ -871,7 +866,7 @@ if [[ "${AGENTXX_SKIP_BUNDLE_RUNTIME:-0}" != "1" && -n "${toolchain_dir:-}" ]]; 
         _objdump="x86_64-w64-mingw32-objdump"
     fi
     if [[ -n "$_objdump" && -f "$build_dir/exec/agentxx.exe" ]]; then
-        _need_dlls=$("$_objdump" -p "$build_dir/exec/agentxx.exe" 2>/dev/null | grep -i "DLL Name" | awk '{print $NF}')
+        _need_dlls=$("$_objdump" -p "$build_dir/exec/agentxx.exe" 2>/dev/null | grep -i "DLL Name" | awk '{print $NF}' || true)
         for _dll in $_need_dlls; do
             case "$_dll" in
                 KERNEL32.dll|USER32.dll|ADVAPI32.dll|SHELL32.dll|WS2_32.dll|MSWSOCK.dll|WINMM.dll|OLE32.dll|OLEAUT32.dll|GDI32.dll|CRYPT32.dll|BCRYPT.dll|NCRYPT.dll|SCHANNEL.dll|SECUR32.dll|IPHLPAPI.dll|DNSAPI.dll|WINHTTP.dll|WTSAPI32.dll|USERENV.dll|VERSION.dll|SHLWAPI.dll|COMDLG32.dll|COMCTL32.dll|IMM32.dll|SETUPAPI.dll|CFGMGR32.dll|POWRPROF.dll|NTDLL.dll|MSVCRT.dll|UCRTBASE.dll|API-MS-Win-*.dll|api-ms-win-*.dll) continue ;;
@@ -880,7 +875,10 @@ if [[ "${AGENTXX_SKIP_BUNDLE_RUNTIME:-0}" != "1" && -n "${toolchain_dir:-}" ]]; 
                 for _d in "${_rt_search_dirs[@]}"; do
                     if [[ -f "$_d/$_dll" ]]; then
                         echo "[runtime] 按需补拷: $_dll"
-                        cp -v "$_d/$_dll" "$build_dir/exec/" || true
+                        cp -v "$_d/$_dll" "$build_dir/exec/" || {
+                            echo "ERROR: 复制运行时 $_dll 失败"
+                            exit 1
+                        }
                         break
                     fi
                 done

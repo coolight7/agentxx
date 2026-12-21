@@ -180,6 +180,8 @@ exit_code=0
 overall_start=$(date +%s)
 total=${#targets[@]}
 index=0
+ok_count=0
+ran_count=0
 # 逐个目标 vs 一次传全部: 见头部注释
 use_per_target=0
 if ((per_target || keep_going || targets_given)); then
@@ -195,7 +197,9 @@ if ((use_per_target == 0)); then
     fi
     echo "[build_plugins] building ${total} targets in one cmake call ..."
     target_start=$(date +%s)
+    ran_count=${total}
     if cmake "${cmake_args[@]}"; then
+        ok_count=${total}
         echo "[build_plugins] all targets ok ($(($(date +%s) - target_start))s)"
     else
         exit_code=$?
@@ -204,6 +208,7 @@ if ((use_per_target == 0)); then
 else
     for name in "${targets[@]}"; do
         index=$((index + 1))
+        ran_count=$((ran_count + 1))
         cmake_args=(--build "${lib_build}" --config "${config}" --target "${name}")
         if ((jobs > 0)); then
             cmake_args+=(--parallel "${jobs}")
@@ -211,6 +216,7 @@ else
         echo "[build_plugins] (${index}/${total}) ${name} ..."
         target_start=$(date +%s)
         if cmake "${cmake_args[@]}"; then
+            ok_count=$((ok_count + 1))
             echo "[build_plugins] (${index}/${total}) ${name} ok ($(($(date +%s) - target_start))s)"
         else
             rc=$?
@@ -258,15 +264,14 @@ if [[ -d "${exec_plugins}" ]]; then
     done
 fi
 
+not_run=$((total - ran_count))
 if ((${#failed[@]} > 0)); then
     echo "[build_plugins] failed targets: ${failed[*]}"
 elif ((single_call && exit_code != 0)); then
     echo "[build_plugins] build failed: 看 outputs 里标了 \"(未重新链接)\" 的目标定位未编成的插件"
 fi
-if ((single_call)); then
-    if ((exit_code == 0)); then ok_count=${total}; else ok_count=0; fi
-else
-    ok_count=$((total - ${#failed[@]}))
+if ((not_run > 0)); then
+    echo "[build_plugins] not run targets: ${targets[*]:ran_count}"
 fi
-echo "[build_plugins] done in $(( $(date +%s) - overall_start ))s (${ok_count}/${total} targets ok)"
+echo "[build_plugins] done in $(( $(date +%s) - overall_start ))s (${ok_count}/${total} ok, ${#failed[@]} failed, ${not_run} not run)"
 exit "${exit_code}"

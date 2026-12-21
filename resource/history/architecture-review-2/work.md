@@ -360,3 +360,54 @@
   媒体与输入（R-1…R-15）、文件系统与 command / codegraph 其余（S-1…S-7、S-9…S-12、
   S-14、S-15 与 S-13 的启动前置公共抽取）、其他插件（T-1…T-4、T-6…T-12 与 T-5 其余）、
   benchmark（U-1…U-12）。
+
+### 第 7 批：构建 / schema / 脚本
+
+- 删除失效脚本（W-2）：删掉 `agent/script/linux_temp_test_run.sh`（未定义 `$abi`、目标不存在，
+  且仓库无引用）。
+- 依赖脚本（W-4、W-5、W-10 部分）：`libbuild.sh` 的 `agxxdeps_done` 在
+  `AGENTXX_DEPS_FORCE=1` 时一律不复用，ragel 自建产物也跳过复用；Boost 构建失败先清
+  `CXXFLAGS`/`CFLAGS` 再返回；OpenSSL 源码探测/下载抽成 `agxxdeps_resolve_openssl_source`，
+  Linux 与 Android 共用；NDK 主机目录改由 `uname` 推导（macOS arm64 回退 `darwin-x86_64`），
+  `cross_android_release_build.sh` 使用同一目录；Android API 级别由 `AGENTXX_ANDROID_API` /
+  `ANDROID_PLATFORM` 统一传入 Boost 与 OpenSSL。`prepare_windows_deps.ps1` 的 `Download-File`
+  用 `try/finally` 释放 `WebClient`；提权安装只在 `ExitCode` 非空时检查，最终以产物是否存在为准；
+  Boost/OpenSSL 支持强制重建；Windows ragel 默认版本与目录改为 6.10（不再把 6.10 放进 7.0.4
+  目录），非 6.10 覆盖在没有本地成品时报错。
+- 插件导出检查（W-6）：`check_plugin_exports.sh` 默认目录按脚本位置与平台推导；`nm` 两次都失败
+  记为该库失败；每个库必须完整导出一套 agent 或 client 的五个生命周期入口，仍检查白名单；
+  macOS 的 Mach-O 符号去掉前导下划线后比较；失败库数不再因同一库多条错误重复增加。
+- 检查入口（W-7 部分、W-9 部分）：`gate.sh` 与 `gate.ps1` 都跑 `dart run agent/tool/gen_ids.dart
+  --check`（缺 dart 记失败）；`--build` / `-Build` 改为构建顶层 `agentxx_test_repo`、
+  `cmake --install`，再调用 `build_plugins.sh/.ps1` 构建插件；并行数读取
+  `AGENTXX_BUILD_PARALLEL`（PowerShell 另回退 `NUMBER_OF_PROCESSORS`）。`build_plugins.sh/.ps1`
+  统计改为分别记录成功数、失败数与未执行目标并列出未执行目标，不再把未执行算成功。
+- 生成与版本（W-12 部分、W-14）：`gen_ids.ps1` 先检查 `dart` 与生成器文件存在；
+  `bump_version.sh` 校验三段版本号（可带预发布/构建后缀），根 `VERSION` 只在其已存在时同步，
+  提交提示改为 `构建: 更新版本到 <版本>`。
+- 构建脚本失败处理（W-11 部分）：`linux_debug_build.sh`、`linux_release_build.sh`、
+  `macos_debug_build.sh`、`macos_release_build.sh`、`macos_x64_release_build.sh`、
+  `ios_release_build.sh`、`cross_android_release_build.sh`、`cross_windows_release_build.sh`、
+  `deps/libbuild.sh`、`build_plugins.sh`、`check_plugin_exports.sh`、`bump_version.sh` 设为
+  `set -euo pipefail`；`linux_release_build.sh` 与 `cross_windows_release_build.sh` 的运行时复制、
+  `ios_release_build.sh` / `cross_windows_release_build.sh` / `macos*_release_build.sh` 的 strip
+  与重新签名失败改为报错退出。
+- 配置键目录（W-7 的旧键删除）：`config_loader` 不再识别 `models` / `plugins` / `use_model`，
+  顶层未知键统一记警告并忽略（旧键现在按未知顶层键处理）；`plugin` 段合并保留
+  `mount` 与 `thread_pool_workers`；`config_keys` 删除三个旧键条目，补登记
+  `plugin.mount.plugins[]` 与 `plugin.thread_pool_workers`；重新生成 `config-keys.json` 与
+  `docs/zh-cn/design/config-keys.md`（66 键）；更新中英文 `configuration.md` / `index.md`。
+- 验证：`windows_debug_build.bat --quick` 通过；`agentxx_test --log-level warn -f config_loader
+  config_keys plugin_executor boundaries` 全绿（1365 通过）；`gate.ps1 -Modules
+  "config_loader,config_keys"` 全绿；重新生成配置键产物后 `config_keys` 208 通过；
+  `gen_ids.ps1 -Check` 通过；PowerShell 脚本语法解析通过；`bash -n` 检查全部 `.sh` 通过；
+  `check_plugin_exports.sh` 用临时合成 `.so` 验证缺入口/多导出/正常库三种情况；
+  `libbuild.sh` 用临时目录验证复用判定、FORCE 拒绝复用与 NDK 主机目录推导；
+  `bump_version.sh` 无参数与非法版本行为通过；`git diff --check` 与改动文件 `w/lf` 通过。
+- 未完成（转入后续批次或另开任务）：W-1（公共构建参数/预设，11 个脚本统一参数生成）、
+  W-3（依赖清单、校验和与固定提交，llvm-mingw 与 Boost-for-Android 等）、W-5 的
+  `Get-OpenSSL-Meta` 异常吞掉、W-7 的完整共用检查清单与各平台实际跑 `gate --build`、
+  W-8（Windows 环境判断与 VS 发现模块化）、W-9 的目标发现与锁单一实现、W-10 的 ragel
+  stdout 结果协议与其余重复块、W-11 中 `gate.sh` / `check_sdk_negative_compile.sh` 维持
+  逐项记录不加 `-e`，以及在干净构建目录跑一次完整构建、W-12 的生成入口合并与界面 kit
+  一致性测试、W-13（JS kit 版本常量与展开器在子模块生成器侧）。

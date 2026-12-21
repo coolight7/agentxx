@@ -1218,6 +1218,8 @@ permission:
   未匹配到任何条目时记警告
 - 策略只由 overlay 层生效 (base 作为底层没有继承对象, 其 `overwrite` 忽略)
 - 清空 base 的某个列表段: `overwrite: {mode: replace}` + 不写 `list`
+- 旧键 `models` / `plugins` / `use_model` 已删除: 改用 `model.list` / `plugin.list` /
+  `model.use`; 它们会按未知顶层键告警并忽略。
 
 **其他配置段的合并规则** (base 为底, overlay 覆盖; 仅 overlay 出现的键才覆盖 base):
 
