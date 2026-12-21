@@ -58,7 +58,15 @@ void WsAgentIOTransport::send(WireMessage msg) {
     }
     auto text = serialize(msg);
     if (!writeQueue_ || !writeQueue_->try_send(ErrorCode{}, std::move(text))) {
-        // 写队列满或已关闭
+        // 写队列满或已关闭: 消息已丢弃, 记计数并限频报警 (不再静默)
+        const auto dropped = sendDropCount_.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (dropped == 1 || dropped % 256 == 0) {
+            XX_LOGW(
+                "[ws_transport] send queue unavailable (cap={}), dropped {} message(s)",
+                config_.writeQueueCap,
+                dropped
+            );
+        }
     }
 }
 

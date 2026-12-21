@@ -355,6 +355,38 @@ asio::awaitable<void> test_shutdown_does_not_wait_turn() {
     co_return;
 }
 
+/// 用例 3: 停掉的会话运行时移出登记表, 再次输入会重新建一个
+/// (修复前 getOrCreateSession 仍返回已停止的运行时, 之后输入一直回 server_stopped)
+asio::awaitable<void> test_stopped_session_recreated() {
+    auto fx     = co_await makeFixture("stopped-session");
+    auto hostEp = fx->ep->endpoint();
+    auto rt1    = hostEp->findSessionRuntime("root", "stopped-session");
+    XX_TEST_EXPECT_TRUE(rt1 != nullptr);
+
+    hostEp->shutdownSession("root", "stopped-session");
+    XX_TEST_EXPECT_TRUE(hostEp->findSessionRuntime("root", "stopped-session") == nullptr);
+
+    const auto reqId = fx->send("after session stop");
+    auto       ack   = co_await fx->ep->waitFor<agentxx::agent::WireReply>(
+        [reqId](const agentxx::agent::WireReply& r) {
+            return r.reqId == reqId;
+        },
+        3000
+    );
+    XX_TEST_EXPECT_HAS_VALUE(ack);
+    if (ack.has_value()) {
+        XX_TEST_EXPECT_TRUE(ack->ok);
+    }
+    auto rt2 = hostEp->findSessionRuntime("root", "stopped-session");
+    XX_TEST_EXPECT_TRUE(rt2 != nullptr && rt2 != rt1);
+
+    const bool gotTurn = co_await waitFor([&] {
+        return fx->turnResults() > 0;
+    });
+    XX_TEST_EXPECT_TRUE(gotTurn);
+    co_return;
+}
+
 } // namespace
 
 asio::awaitable<TestResult> run_shutdown_stage_tests() {
@@ -363,6 +395,7 @@ asio::awaitable<TestResult> run_shutdown_stage_tests() {
 
     co_await test_stages_input_stop_and_flush();
     co_await test_shutdown_does_not_wait_turn();
+    co_await test_stopped_session_recreated();
 
     co_return TestResult{g_sd_passed - passedBefore, g_sd_failed - failedBefore};
 }

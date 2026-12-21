@@ -179,3 +179,45 @@
 - 未完成（转入后续批次）：A-43（`AsyncWorkManager` 等待守卫改弱引用/自有生命周期，需管理器改
   共享所有权）、A-46（`spawnBatch` 写出向量的形式化同步核验）、P-6（chatbot 面板 driver 拉取式
   发布）、M-6 的初始构造目录扫描仍是同步（首次打开文件选择器时目录扫描仍在 UI 线程）。
+
+### 第 2 批：运行核心与 IO 层正确性整理
+
+- 存储占用按会话（A-17、A-19-5）：`SessionClaims::claimStoreRoot` 增加会话范围参数，子代理只占
+  `(存储根, sessionId)`；整根占用与任意会话占用仍互斥；占用表加锁。`AgentHost::spawnOneTask`
+  先算出会话 id 再登记，同一创建者会话并发两个写盘后台任务都能派生并跑完。
+- 取消判定（A-35）：`BaseAgent::TurnResult` 增加 `canceled`，取消分支直接置位；轮次结束的
+  reason 与关键指标不再按错误文案里是否包含 "Canceled" 判断。
+- 队列并发额度（A-37）：`AsyncWorkManager` 按队列记录额度（同队列多条配置取较小值），
+  `pump` 只读队列额度；去掉条目内的额度字段；排队与运行都清空时删除额度登记。
+- 端点配置去重（B-1）：`SessionRuntime::Config` 改为 `EndpointConfig` 的别名，建会话时直接
+  复制端点配置，不再手抄六个字段。
+- host tool 调用号（B-8）：调用号由 `HostEndpoint` 统一分配，`pendingHostToolAgent_` 记录调用号
+  所属根；回话按调用号只转给对应根，不再遍历全部根；调用期间保住 `AgentEndpoint` 对象，收尾
+  同时清两边的挂起登记。未新加单独用例（现有测试无 host tool 调用路径）。
+- 会话运行时停止即移出登记（B-10）：`AgentEndpoint` 新增 `stopSession`；`stopSessions`、
+  `shutdown` 把停掉的运行时移出 `sessions_` 并放进退役列表供收尾等待驱动循环退出；
+  `getOrCreateSession` 遇到已停止条目会新建运行时；`HostEndpoint::shutdownSession` 改调
+  `stopSession`。
+- collect 合并写库（C-3）：`SessionInbox::flushCollectWindow` 写受理记录时改用刚入队的完整
+  条目，保留合并后的模型与附件（重启恢复后不再丢字段）。
+- 重放缓冲与发送满（C-4）：`DeltaReplayBuffer` 记下因超过单条上限未入缓冲的最大 seq，起点
+  早于它时 `since` 返回空，让调用方回退完整同步；`WsAgentIOTransport`、
+  `ChannelAgentIOTransport` 发送失败时按 256 条限频记警告日志并计数。
+- `SessionStore` 写失败按会话（A-21）：新增 `lastWriteError(sessionId)` 与按会话的失败记录，
+  写失败记到当前会话，成功打开时只清该会话；持久化回调按当前会话取错误，别的会话写失败不再
+  让本会话提示“持久化降级”。
+- 删除 `deps/injector.h`（A-9），同步删掉中英文 `design/index.md` 的依赖注入章节、架构图块、
+  目录树条目与目录链接。
+- 回归测试：并发写盘后台任务与混合额度同队列（`test_async_work.cpp`）、停止会话后再输入重建
+  运行时（`test_shutdown_stages.cpp`）、collect 合并写库字段（`test_input_delivery.cpp`）、
+  重放缓冲超大项缺口（`test_remote_agent.cpp`）、按会话读写错误（`test_session_schema.cpp`）。
+- 验证：`windows_debug_build.bat --quick` 通过；`agentxx_test --log-level warn -f async_work
+  shutdown_stages input_delivery session_schema agent_host persist_semantics`（753 通过）、
+  `remote_agent cancel`（419 通过）、`async_work shutdown_stages remote_agent boundaries`
+  （569 通过，含 24 条规则）全绿。
+- 未完成（转入后续批次或另开任务）：A-1 / A-22（`SessionStore` 按职责拆分与样板合并）、
+  A-5 / A-6（两套持久化回调合并、节流写盘共用）、A-36（`finishEntry` 拆出结果投递）、
+  A-38 / A-39 / A-40（共享设施注入集中、子代理配置派生共用、父子关系默认值）、A-49
+  （`AsyncWorkManager` 拆分）、B-3 / B-4 / B-14（端点按职责拆分、消息分改编译期表）、
+  C-1 / C-6 / C-7（自动与手动压缩合并、`EventBridge` 拆分、图数据值分派改成表）、C-3 的
+  两套待处理输入结构合并、C-4 的发送背压（目前是限频日志与计数，未向上层返回错误）。

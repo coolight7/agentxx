@@ -20,12 +20,13 @@ namespace {
 /// - io 线程调用 (与 Session 写入同一线程)
 void reportPersistFailure(
     const std::shared_ptr<Session>&      session,
-    const std::shared_ptr<SessionStore>& store
+    const std::shared_ptr<SessionStore>& store,
+    std::string_view                     sessionId
 ) {
     if (!session || !store) {
         return;
     }
-    const auto err = store->lastWriteError();
+    const auto err = store->lastWriteError(sessionId);
     if (err.empty() || err == session->lastPersistWarning()) {
         return;
     }
@@ -92,12 +93,12 @@ SessionStoreHooks makeSessionStoreHooks(
                         }
                     }
                 }
-                reportPersistFailure(weakSession.lock(), store);
+                reportPersistFailure(weakSession.lock(), store, sessionId);
             },
         .onUpdateViewMessage =
             [store, sessionId, weakSession](const ViewMessage& msg) {
                 store->updateViewMessage(sessionId, msg);
-                reportPersistFailure(weakSession.lock(), store);
+                reportPersistFailure(weakSession.lock(), store, sessionId);
             },
         .onLoadViewPage =
             [store, sessionId, toolArgsNormalizer = std::move(toolArgsNormalizer)](
@@ -113,7 +114,7 @@ SessionStoreHooks makeSessionStoreHooks(
         .onSaveLlmMessages =
             [store, sessionId, weakSession](std::string_view msgsText) {
                 store->saveLlmMessages(sessionId, msgsText);
-                reportPersistFailure(weakSession.lock(), store);
+                reportPersistFailure(weakSession.lock(), store, sessionId);
             },
         .onRewriteViewMessages =
             [store, sessionId, weakSession](
@@ -122,7 +123,7 @@ SessionStoreHooks makeSessionStoreHooks(
                 uint64_t                        viewSeqCounter
             ) {
                 store->rewriteViewMessages(sessionId, msgs, msgIdCounter, viewSeqCounter);
-                reportPersistFailure(weakSession.lock(), store);
+                reportPersistFailure(weakSession.lock(), store, sessionId);
             },
     };
 }

@@ -267,7 +267,7 @@ void SessionStore::updateViewMessage(std::string_view sessionId, const ViewMessa
                 errmsg
             );
             // 记录写失败原因 (只记根因, 见 appendViewMessage 处注释)
-            lastWriteError_ = errmsg;
+            noteWriteError(sessionId, errmsg);
             return false;
         }
     );
@@ -370,7 +370,7 @@ void SessionStore::rewriteViewMessages(
                 errmsg
             );
             // 记录写失败原因 (只记根因, 见 appendViewMessage 处注释)
-            lastWriteError_ = errmsg;
+            noteWriteError(sessionId, errmsg);
             return false;
         }
     );
@@ -421,7 +421,7 @@ SessionStore::SessionDbs& SessionStore::dbs(std::string_view sessionId) {
     fs::create_directories(dir, ec);
     if (ec) {
         auto reason     = fmt::format("create dir {} failed: {}", dir.string(), ec.message());
-        lastWriteError_ = reason;
+        noteWriteError(sessionId, reason);
         throw std::runtime_error{"SessionStore: " + reason};
     }
 
@@ -440,7 +440,7 @@ SessionStore::SessionDbs& SessionStore::dbs(std::string_view sessionId) {
         entry.dbs->writerLease = SessionWriterLease::acquire(dir, &leaseErr);
         if (!entry.dbs->writerLease) {
             auto reason     = fmt::format("session dir is busy: {}", leaseErr);
-            lastWriteError_ = reason;
+            noteWriteError(sessionId, reason);
             XX_LOGE("SessionStore: {} ({})", reason, sessionId);
             throw std::runtime_error{"SessionStore: " + reason};
         }
@@ -452,12 +452,13 @@ SessionStore::SessionDbs& SessionStore::dbs(std::string_view sessionId) {
         ensureSchema(entry.dbs->sessionDb, dbFile);
     } catch (...) {
         // 迁移失败/库版本过高: 释放已获取的连接与租约, 记录原因
-        lastWriteError_ = fmt::format("open session db {} failed (see log)", dbFile);
+        noteWriteError(sessionId, fmt::format("open session db {} failed (see log)", dbFile));
         entry.dbs->sessionDb.close();
         entry.dbs->writerLease.reset();
         throw;
     }
     lastWriteError_.clear();
+    sessionWriteErrors_.erase(std::string{sessionId});
     entry.lastUseSeq = ++dbsUseSeq_;
     auto [insertIt, _]
         = utilxx_base::insertHeterogeneous(dbs_, std::string{sessionId}, std::move(entry));
@@ -466,9 +467,20 @@ SessionStore::SessionDbs& SessionStore::dbs(std::string_view sessionId) {
     return *insertIt->second.dbs;
 }
 
-std::string SessionStore::lastWriteError() const {
+void SessionStore::noteWriteError(std::string_view sessionId, std::string error) {
+    lastWriteError_ = error;
+    if (!sessionId.empty()) {
+        sessionWriteErrors_[std::string{sessionId}] = std::move(error);
+    }
+}
+
+std::string SessionStore::lastWriteError(std::string_view sessionId) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return lastWriteError_;
+    if (sessionId.empty()) {
+        return lastWriteError_;
+    }
+    auto it = sessionWriteErrors_.find(std::string{sessionId});
+    return it == sessionWriteErrors_.end() ? std::string{} : it->second;
 }
 
 void SessionStore::evictLruDbs() {
@@ -1308,7 +1320,7 @@ void SessionStore::appendViewMessage(
             // 记录写失败原因 (会话侧据此提示"消息未写入磁盘")
             // - 只记根因 (不含操作名): 同一次故障下"追加消息"与"保存上下文"两条
             //   写路径的失败原因一致, 会话侧的提示去重才能合并成一条
-            lastWriteError_ = errmsg;
+            noteWriteError(sessionId, errmsg);
             return false;
         }
     );
@@ -1357,7 +1369,7 @@ void SessionStore::saveLlmMessages(std::string_view sessionId, std::string_view 
         [&](std::string errmsg) -> bool {
             XX_LOGE("SessionStore: saveLlmMessages({}) failed: {}", sessionId, errmsg);
             // 记录写失败原因 (只记根因, 见 appendViewMessage 处注释)
-            lastWriteError_ = errmsg;
+            noteWriteError(sessionId, errmsg);
             return false;
         }
     );

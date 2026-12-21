@@ -3,6 +3,7 @@
 #include "agentxx/util/exception.h"
 #include "asio/use_awaitable.hpp"
 #include "utilxx_base/asio_error.h"
+#include "utilxx_base/log.h"
 
 namespace agentxx {
 namespace agent {
@@ -38,7 +39,16 @@ void ChannelAgentIOTransport::send(WireMessage msg) {
     if (closed_.load(std::memory_order_acquire)) {
         return;
     }
-    outgoing_->try_send(utilxx_base::AsioErrorCode{}, std::move(msg));
+    if (!outgoing_->try_send(utilxx_base::AsioErrorCode{}, std::move(msg))) {
+        // channel 满或已关闭: 消息已丢弃, 记计数并限频报警 (不再静默)
+        const auto dropped = sendDropCount_.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (dropped == 1 || dropped % 256 == 0) {
+            XX_LOGW(
+                "[channel_transport] send channel unavailable, dropped {} message(s)",
+                dropped
+            );
+        }
+    }
 }
 
 asio::awaitable<std::optional<WireMessage>> ChannelAgentIOTransport::recv() {

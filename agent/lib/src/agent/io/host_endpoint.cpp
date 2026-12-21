@@ -218,20 +218,21 @@ std::shared_ptr<BaseAgent> AgentEndpoint::agent() const {
 
 std::shared_ptr<SessionRuntime> AgentEndpoint::getOrCreateSession(const std::string& sessionId) {
     if (auto it = sessions_.find(sessionId); it != sessions_.end()) {
-        return it->second;
+        if (it->second && !it->second->stopped()) {
+            return it->second;
+        }
+        // 已停止的运行时不能再用: 移出登记表 (驱动循环可能还没退出, 先留在退役列表)
+        if (it->second) {
+            retiredSessions_.push_back(std::move(it->second));
+        }
+        sessions_.erase(it);
     }
     auto hostEndpoint = endpoint_.lock();
     if (!hostEndpoint) {
         return nullptr;
     }
     const auto& cfg = hostEndpoint->config();
-    SessionRuntime::Config sc;
-    sc.interruptTimeout               = cfg.interruptTimeout;
-    sc.stopWhenAllClientsDisconnected = cfg.stopWhenAllClientsDisconnected;
-    sc.gracePeriod                    = cfg.gracePeriod;
-    sc.deltaBufferCap                 = cfg.deltaBufferCap;
-    sc.initialSyncTailCount           = cfg.initialSyncTailCount;
-    sc.collectWindow                  = cfg.collectWindow;
+    SessionRuntime::Config sc = cfg;
     auto runtime = std::make_shared<SessionRuntime>(
         hostEndpoint->executor(),
         weak_from_this(),
@@ -277,8 +278,10 @@ void AgentEndpoint::shutdown() {
     auto runtimes = std::move(sessions_);
     sessions_.clear();
     for (auto& [sid, rt] : runtimes) {
+        (void)sid;
         if (rt) {
             rt->stop();
+            retiredSessions_.push_back(std::move(rt));
         }
     }
     // 退订总线
@@ -1097,7 +1100,9 @@ asio::awaitable<std::string> AgentEndpoint::callHostToolAsync(
     const utilxx_base::Json& args,
     uint32_t                 timeoutSec
 ) {
-    auto ep = endpoint_.lock();
+    // 调用期间保住本端点: 对端连接可能先断开, 协程收尾还要清挂起项
+    auto self = shared_from_this();
+    auto ep   = endpoint_.lock();
     if (!ep) {
         throw std::runtime_error("host endpoint is not available");
     }
@@ -1122,9 +1127,11 @@ asio::awaitable<std::string> AgentEndpoint::callHostToolAsync(
         );
     }
 
-    const int64_t callId          = nextHostToolCallId_++;
+    const int64_t callId          = ep->nextHostToolCallId_++;
     auto          ch              = std::make_shared<HostToolRespChannel>(ep->executor(), 1);
     pendingHostToolCalls_[callId] = PendingHostToolCall{ch, std::string{name}};
+    // 调用号在端点范围内唯一: 回话按它定位到发起根, 不会再转给所有根
+    ep->pendingHostToolAgent_[callId] = agentId_;
 
     WireHostToolCall call;
     call.reqId      = static_cast<uint64_t>(callId);
@@ -1149,18 +1156,23 @@ asio::awaitable<std::string> AgentEndpoint::callHostToolAsync(
         });
     }
 
+    // 收尾时清掉本根挂起项与端点侧的路由登记 (正常返回、超时、取消都会执行)
     struct ScopeGuard {
-        std::map<int64_t, PendingHostToolCall>& map;
-        int64_t                                 id;
-        std::shared_ptr<asio::steady_timer>     t;
-
+        std::function<void()> fn;
         ~ScopeGuard() {
-            map.erase(id);
-            if (t) {
-                t->cancel();
+            if (fn) {
+                fn();
             }
         }
-    } guard{pendingHostToolCalls_, callId, timer};
+    } guard{[self, callId, timer, weakHost = std::weak_ptr<HostEndpoint>{ep}]() {
+        self->pendingHostToolCalls_.erase(callId);
+        if (auto hostEndpoint = weakHost.lock()) {
+            hostEndpoint->pendingHostToolAgent_.erase(callId);
+        }
+        if (timer) {
+            timer->cancel();
+        }
+    }};
 
     utilxx_base::AsioErrorCode ec;
     WireReply                  res;
@@ -1915,10 +1927,12 @@ void HostEndpoint::handleHostToolReply(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     const WireReply&                             reply
 ) {
-    for (auto& [agentId, ep] : agents_) {
-        if (ep) {
-            ep->handleHostToolReply(transport, reply);
-        }
+    auto it = pendingHostToolAgent_.find(static_cast<int64_t>(reply.reqId));
+    if (it == pendingHostToolAgent_.end()) {
+        return;
+    }
+    if (auto ep = findAgentEndpoint(it->second)) {
+        ep->handleHostToolReply(transport, reply);
     }
 }
 
@@ -2151,16 +2165,31 @@ void HostEndpoint::shutdownSessionsAndDrain(std::chrono::milliseconds timeout) {
 
 void HostEndpoint::shutdownSession(const std::string& agentId, const std::string& sessionId) {
     if (auto ep = findAgentEndpoint(agentId)) {
-        if (auto rt = ep->findSession(sessionId)) {
-            rt->stop();
-        }
+        ep->stopSession(sessionId);
+    }
+}
+
+void AgentEndpoint::stopSession(const std::string& sessionId) {
+    auto it = sessions_.find(sessionId);
+    if (it == sessions_.end()) {
+        return;
+    }
+    auto runtime = std::move(it->second);
+    sessions_.erase(it);
+    if (runtime) {
+        runtime->stop();
+        retiredSessions_.push_back(std::move(runtime));
     }
 }
 
 void AgentEndpoint::stopSessions() {
-    for (auto& [sid, rt] : sessions_) {
+    auto runtimes = std::move(sessions_);
+    sessions_.clear();
+    for (auto& [sid, rt] : runtimes) {
+        (void)sid;
         if (rt) {
             rt->stop();
+            retiredSessions_.push_back(std::move(rt));
         }
     }
 }
@@ -2176,8 +2205,17 @@ bool AgentEndpoint::hasActiveWork() const {
 }
 
 bool AgentEndpoint::hasRunningSessions() const {
+    // 退役列表在驱动循环退出后收缩
+    std::erase_if(retiredSessions_, [](const std::shared_ptr<SessionRuntime>& rt) {
+        return !rt || !rt->running();
+    });
     for (const auto& [sid, rt] : sessions_) {
         (void)sid;
+        if (rt && rt->running()) {
+            return true;
+        }
+    }
+    for (const auto& rt : retiredSessions_) {
         if (rt && rt->running()) {
             return true;
         }

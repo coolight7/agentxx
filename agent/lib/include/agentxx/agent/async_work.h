@@ -269,7 +269,6 @@ struct AsyncWorkInternal {
     std::weak_ptr<AgentContext>                   creatorCtx;
     /// 创建者的关键指标 (提交时取得; 任务收尾时记账)
     std::shared_ptr<agentxx::util::KeyMetrics> metrics;
-    size_t                                     maxConcurrent   = 3;
     /// 起跑到期时刻 (steady 毫秒; 0 = 不延时; 到期后 `pump` 才会取出执行它)
     int64_t                                    delayUntilSteadyMs = 0;
     /// 排队超时到期时刻 (steady 毫秒; 0 = 不限制; 到点仍未起跑按失败收尾)
@@ -429,6 +428,8 @@ private:
     std::map<std::string, std::vector<std::string>, std::less<>> queues_;
     /// 每队列运行中的条数
     std::map<std::string, size_t, std::less<>> runningPerQueue_;
+    /// 每队列的并发额度 (提交时按配置确定; 同队列已有额度时取较小值)
+    std::map<std::string, size_t, std::less<>> queueQuota_;
     uint64_t                                   seq_ = 0;
 
     /// ---- 以下两项只在容器 io 线程访问 (pump 的调用点都是 post 过来的) ----

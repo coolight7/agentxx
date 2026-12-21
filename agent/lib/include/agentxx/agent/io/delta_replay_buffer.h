@@ -21,18 +21,21 @@ public:
     explicit DeltaReplayBuffer(size_t capacity = 4096);
 
     /// 新产出的 delta 入缓冲
-    /// - 单条载荷超过上限时只记日志跳过 (该条仍然照常发给在线连接)
+    /// - 单条载荷超过上限时不入缓冲 (该条仍然照常发给在线连接), 并记下这个缺口序号;
+    ///   之后按更早的序号重放会返回空, 由调用方回退完整同步
     /// - 只接收 seq 严格大于缓冲尾的 delta: 重放路径重新发布的旧 seq 不重复入缓冲
     /// - `sessionId` 仅用于日志
     void push(const WireDelta& delta, std::string_view sessionId);
 
     /// 取 `seq` 之后的所有 delta
-    /// - 缓冲为空 / `seq` 过旧 (其后缀已不在缓冲内) / `seq` 倒退 (大于缓冲尾) 时返回空
+    /// - 缓冲为空 / `seq` 过旧 (其后缀已不在缓冲内) / `seq` 倒退 (大于缓冲尾) /
+    ///   起点早于某条未入缓冲的超大消息时返回空
     /// - 序号倒退说明服务端进程重启或会话重建过 (seq 从 0 重新计数), 会记一条日志
     std::optional<std::vector<WireDelta>> since(uint64_t seq, std::string_view sessionId) const;
 
     void clear() {
         buffer_.clear();
+        skippedSeq_ = 0;
     }
 
     size_t size() const noexcept {
@@ -49,6 +52,8 @@ public:
 private:
     std::deque<WireDelta> buffer_;
     size_t                capacity_ = 4096;
+    /// 因超过单条上限没有入缓冲的最大 seq (0 = 没有缺口)
+    uint64_t              skippedSeq_ = 0;
 };
 
 } // namespace agent

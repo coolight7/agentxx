@@ -1110,6 +1110,102 @@ asio::awaitable<void> test_works_changed_notification() {
     co_return;
 }
 
+/// 10b. 同一创建者会话并发两个写盘后台任务: 各自占用自己的会话, 都能跑完
+asio::awaitable<void> test_session_store_concurrent_subagents() {
+    auto fx = std::make_shared<AwFixture>();
+    XX_TEST_EXPECT_TRUE(buildFixture(fx, /*maxConcurrent=*/2));
+
+#if XX_IS_WIN_D
+    const long pid = static_cast<long>(::GetCurrentProcessId());
+#else
+    const long pid = static_cast<long>(::getpid());
+#endif
+    const auto baseDir = std::filesystem::temp_directory_path()
+                         / fmt::format("agentxx_aw_store_conc_{}", static_cast<uint64_t>(pid));
+    std::error_code ec;
+    std::filesystem::remove_all(baseDir, ec);
+    const std::string root = (baseDir / "agent").string();
+
+    g_da_sim_delay_ms = 200;
+
+    std::string idA;
+    std::string idB;
+    XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
+        auto specA             = makeSpec(fx, "store-conc-a");
+        specA.sessionStore     = true;
+        specA.sessionStoreDir  = root;
+        auto specB             = makeSpec(fx, "store-conc-b");
+        specB.sessionStore     = true;
+        specB.sessionStoreDir  = root;
+        auto a                 = fx->host->asyncWork().submit(std::move(specA), fx->ctx());
+        auto b                 = fx->host->asyncWork().submit(std::move(specB), fx->ctx());
+        idA                    = a.asyncId;
+        idB                    = b.asyncId;
+        co_return a.accepted && b.accepted && !idA.empty() && !idB.empty() && idA != idB;
+    }));
+    XX_TEST_EXPECT_FALSE(idA.empty());
+    XX_TEST_EXPECT_FALSE(idB.empty());
+
+    XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
+        co_return co_await waitUntil([&] {
+            const auto stateA = fx->host->asyncWork().entryJson(idA).value("state", std::string{});
+            const auto stateB = fx->host->asyncWork().entryJson(idB).value("state", std::string{});
+            return (stateA == "done" || stateA == "failed" || stateA == "canceled")
+                   && (stateB == "done" || stateB == "failed" || stateB == "canceled");
+        });
+    }));
+    XX_TEST_EXPECT_EQ(
+        fx->host->asyncWork().entryJson(idA).value("state", std::string{}),
+        std::string{"done"}
+    );
+    XX_TEST_EXPECT_EQ(
+        fx->host->asyncWork().entryJson(idB).value("state", std::string{}),
+        std::string{"done"}
+    );
+
+    g_da_sim_delay_ms = 0;
+    std::filesystem::remove_all(baseDir, ec);
+    co_return;
+}
+
+/// 10c. 同一队列混合不同额度: 一律按队列登记的较小额度放行
+asio::awaitable<void> test_queue_quota_shared() {
+    auto fx = std::make_shared<AwFixture>();
+    XX_TEST_EXPECT_TRUE(buildFixture(fx, /*maxConcurrent=*/1));
+
+    auto wideCfg = std::make_shared<agentxx::agent::AgentConfig>(*fx->cfg);
+    wideCfg->asyncWorkMaxConcurrent = 4;
+
+    g_da_sim_delay_ms = 300;
+
+    bool ok = false;
+    ok = runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
+        auto ctx   = fx->ctx();
+        auto first = fx->host->asyncWork().submit(makeSpec(fx, "quota-first"), ctx);
+        // 同队列第二条带的配置额度更大: 队列额度仍是第一条登记的 1
+        auto second = fx->host->asyncWork().submit(makeSpec(fx, "quota-second", {}, wideCfg), ctx);
+        if (!first.accepted || !second.accepted) {
+            co_return false;
+        }
+        co_return co_await waitUntil([&] {
+            return fx->host->asyncWork().runningCount() == 1
+                   && fx->host->asyncWork().queuedCount() == 1;
+        }, 3000);
+    });
+    XX_TEST_EXPECT_TRUE(ok);
+
+    XX_TEST_EXPECT_TRUE(runOnIo(fx->io, [&]() -> asio::awaitable<bool> {
+        co_return co_await waitUntil([&] {
+            return fx->host->asyncWork().runningCount() == 0
+                   && fx->host->asyncWork().queuedCount() == 0
+                   && fx->host->asyncWork().listJson().size() == 2;
+        });
+    }));
+
+    g_da_sim_delay_ms = 0;
+    co_return;
+}
+
 asio::awaitable<TestResult> run_async_work_tests() {
     TestResult result;
 
@@ -1126,6 +1222,8 @@ asio::awaitable<TestResult> run_async_work_tests() {
     co_await test_interrupt_policy_from_config();
     co_await test_interrupt_responders();
     co_await test_session_store_claim();
+    co_await test_session_store_concurrent_subagents();
+    co_await test_queue_quota_shared();
     co_await test_creator_gone_still_runs();
     co_await test_works_changed_notification();
 

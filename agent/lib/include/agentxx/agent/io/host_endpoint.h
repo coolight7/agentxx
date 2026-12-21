@@ -150,14 +150,8 @@ class SessionRuntime : public agentxx::agent::SessionInputSink,
                        private SessionInboxHost {
 public:
 
-    struct Config {
-        std::chrono::milliseconds interruptTimeout = std::chrono::milliseconds{0};
-        bool                      stopWhenAllClientsDisconnected = false;
-        std::chrono::milliseconds gracePeriod = std::chrono::seconds{30};
-        size_t                    deltaBufferCap = 4096;
-        size_t                    initialSyncTailCount = 0;
-        std::chrono::milliseconds collectWindow = std::chrono::milliseconds{400};
-    };
+    /// 每会话运行时沿用端点配置 (超时 / 宽限期 / 缓冲容量 / 合并窗口)
+    using Config = EndpointConfig;
 
     SessionRuntime(
         asio::any_io_executor    ex,
@@ -571,8 +565,12 @@ public:
     /// 根被卸载: 停止并移除全部会话运行时与订阅
     void shutdown();
 
-    /// 停止全部会话运行时 (保留登记)
+    /// 停止全部会话运行时并从登记表移除
+    /// - 还没退出的驱动循环经退役列表保留, 供收尾等待 (`hasRunningSessions`)
     void stopSessions();
+
+    /// 停止一个会话运行时并从登记表移除 (下一次取会话会新建)
+    void stopSession(const std::string& sessionId);
 
     /// 还有会话在跑轮次或有排队输入 (一次性运行收尾前等它们跑完)
     bool hasActiveWork() const;
@@ -714,6 +712,8 @@ private:
     std::string                 agentId_;
     std::weak_ptr<BaseAgent>    agent_;
     std::map<std::string, std::shared_ptr<SessionRuntime>, std::less<>> sessions_;
+    /// 已停止但驱动循环可能还没退出的运行时 (收尾等待与计数用; 退出后自动清掉)
+    mutable std::vector<std::shared_ptr<SessionRuntime>> retiredSessions_;
 
     bool   busSubscribed_     = false;
     size_t pluginSubId_       = 0;
@@ -730,7 +730,6 @@ private:
         std::string                          name;
     };
     std::map<int64_t, PendingHostToolCall> pendingHostToolCalls_;
-    int64_t                                nextHostToolCallId_ = 1;
 };
 
 // ---------------------------------------------------------------------------
@@ -1034,8 +1033,10 @@ private:
     std::map<std::string, std::shared_ptr<AgentEndpoint>, std::less<>> agents_;
     /// 根清单快照 (挂载时填, 卸载时删)
     std::map<std::string, WireAgentInfo, std::less<>> agentInfos_;
-    /// host_tool_call 应答路由: 服务端分配的 reqId -> 目标根
+    /// host_tool_call 应答路由: 服务端统一分配的 reqId -> 目标根
     std::map<int64_t, std::string, std::less<>> pendingHostToolAgent_;
+    /// host_tool_call 调用号 (全部根共用, 回话按调用号定位到发起根)
+    int64_t                                    nextHostToolCallId_ = 1;
     /// 会话事件观察者 (编号 -> 回调; 控制面事件流用)
     std::map<size_t, SessionEventObserver> sessionObservers_;
     size_t                                 nextSessionObserverId_ = 1;

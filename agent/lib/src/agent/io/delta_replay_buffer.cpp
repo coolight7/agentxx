@@ -35,6 +35,10 @@ void DeltaReplayBuffer::setCapacity(size_t capacity) noexcept {
 
 void DeltaReplayBuffer::push(const WireDelta& delta, std::string_view sessionId) {
     if (deltaTooLargeForReplay(delta)) {
+        // 记下缺口: 客户端只从更早的序号重放时, 缓冲里会缺这一条
+        if (delta.seq > 0 && delta.seq > skippedSeq_) {
+            skippedSeq_ = delta.seq;
+        }
         XX_LOGD(
             "[session] skip replay buffer for large delta (kind={}, seq={}, session={})",
             static_cast<int>(delta.type),
@@ -54,6 +58,17 @@ void DeltaReplayBuffer::push(const WireDelta& delta, std::string_view sessionId)
 std::optional<std::vector<WireDelta>>
     DeltaReplayBuffer::since(uint64_t seq, std::string_view sessionId) const {
     if (buffer_.empty()) {
+        return std::nullopt;
+    }
+    // 有超大消息没进缓冲: 客户端起点在它之前时增量重放会缺这一条, 回退完整同步
+    if (skippedSeq_ != 0 && seq < skippedSeq_) {
+        XX_LOGI(
+            "[session] replay crosses an oversized delta (client={}, skipped={}), fallback "
+            "to full sync (session={})",
+            seq,
+            skippedSeq_,
+            sessionId
+        );
         return std::nullopt;
     }
     const uint64_t oldest = buffer_.front().seq;

@@ -14,7 +14,8 @@ class AgentContext;
 /// 会话存储占用登记 (进程一份, 挂在 [AgentHost] 上)
 ///
 /// 会话以 (存储根, sessionId) 定位, 这里有两张独占表:
-/// - **存储根独占** (按 agentId): 同一份磁盘会话只能由一个 agent 写;
+/// - **存储占用** (按 agentId; 可占整个存储根, 也可只占其中一个会话):
+///   同一份磁盘会话只能由一个 agent 写;
 /// - **会话独占** (按 (存储根, sessionId)): 同一份磁盘会话只能有一个驱动者。
 ///
 /// 进程内的会话写租约是可重入的, 重复登记不会报错, 只会静默串数据。因此开始
@@ -25,19 +26,25 @@ class AgentContext;
 class SessionClaims {
 public:
     // =====================================================================
-    // 会话存储根占用 (同一份磁盘会话只能由一个 agent 写)
+    // 会话存储占用 (同一份磁盘会话只能由一个 agent 写)
     // =====================================================================
 
-    /// 登记一个 agent 对规范化会话存储根独占
+    /// 登记一个 agent 对会话存储的独占
+    /// - `sessionId` 非空: 只占 (存储根, sessionId) 这一份会话 (子代理只运行一个会话)
+    /// - `sessionId` 为空: 占整个存储根 (根 agent 会陆续打开多个会话)
     /// - 路径先规范化 (绝对路径 + 消解符号链接; Windows 统一小写) 再比较;
     /// - agent 没有会话存储 (子代理默认) 或路径为空: 直接通过 (不占用);
-    /// - 同一存储根已属于别的 agent: 记 ERROR 并返回 false (调用方应拒绝该 agent)
-    bool claimStoreRoot(AgentContext& ctx, std::string_view agentId);
+    /// - 与别的 agent 已占的范围冲突: 记 ERROR 并返回 false (调用方应拒绝该 agent)
+    bool claimStoreRoot(
+        AgentContext&    ctx,
+        std::string_view agentId,
+        std::string_view sessionId = {}
+    );
 
     /// 释放某个 agent 的会话存储根占用 (agent 关闭时)
     void releaseStoreRoot(std::string_view agentId);
 
-    /// 已被占用的会话存储根 (规范化路径 -> agentId; 诊断用)
+    /// 已被占用的会话存储 (规范化根路径 / `根|sessionId` -> agentId; 诊断用)
     utilxx_base::Json storeOwnersJson() const;
 
     // =====================================================================
@@ -58,8 +65,11 @@ public:
     utilxx_base::Json occupancyJson() const;
 
 private:
-    /// 已占用的会话存储根 (规范化路径 -> agentId)
-    std::map<std::string, std::string, std::less<>> storeRoots_;
+    /// 已占用的会话存储 (规范化根路径 -> (会话范围 -> agentId))
+    /// - 会话范围为空：整个存储根；非空：只占这一个会话
+    /// - 任意线程可调用 (内部加锁)
+    std::map<std::string, std::map<std::string, std::string, std::less<>>, std::less<>> storeRoots_;
+    mutable std::mutex                                                          storeMutex_;
     /// 已占用的会话 (规范化 `存储根|sessionId` -> owner; 跨插件实例, 需锁)
     mutable std::mutex                                  sessionMutex_;
     std::map<std::string, std::string, std::less<>>      sessionOccupancy_;

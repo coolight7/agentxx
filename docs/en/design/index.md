@@ -24,7 +24,6 @@
     - [Client UI](#client-ui)
     - [Training System](#training-system)
     - [Extension Capabilities](#extension-capabilities)
-    - [Dependency Injection](#dependency-injection)
 - [Usage Guide](#usage-guide)
     - [Compilation](#compilation)
     - [Running Tests](#running-tests)
@@ -36,7 +35,6 @@
     - [Data Flow](#data-flow)
     - [Core Design Patterns](#core-design-patterns)
     - [Connection & Reconnection Mechanism](#connection--reconnection-mechanism)
-    - [Dependency Injection Container](#dependency-injection-container)
 - [Code Structure](#code-structure)
     - [Key Dependencies](#key-dependencies)
 - [Appendix A: Core Data Models (conversation_types.h)](#appendix-a-core-data-models-conversation_typesh)
@@ -457,13 +455,6 @@ The following capabilities have been decoupled from the core library into standa
 | **TextSelectionMonitor** | System-wide text selection event listener (plugin `agentxx_text_selection_monitor`, Windows UI Automation only). |
 | **CpuGpuMonitor** | CPU, RAM, and GPU utilization inspection (plugin `agentxx_system_monitor`: PDH/DXGI on Windows, `/proc` + sysfs on Linux/Android, mach `host_statistics` + IOKit `IOAccelerator` on macOS; tool + periodic sampling + client rendering; capability `agentxx.system_usage` returns the current system load - CPU/GPU usage plus memory and VRAM usage with total and available amounts). |
 | **CodeGraphManager** | Code indexing and symbol analysis based on `codegraph-cpp` (plugin `agentxx_codegraph`): Indexing scope configured via plugin args in YAML `plugins` (`paths` directory list, defaulting to current working directory if empty; `ignore_paths` with wildcard support; `use_gitignore` respecting `.gitignore` rules, `.gitmodules`, and `.git`). Traversal prunes ignored subtrees immediately, and filesystem watchers apply identical filters. SQLite indices reside at `{dataDir}/sqlite/codegraph/<hashed_path>/index.db`; skipped if `dataDir` is unconfigured. |
-
-### Dependency Injection
-
-- **DependencyContainer**: Lightweight DI container supporting registration and resolution by type and name.
-- **Factory Methods**: Supports factory function registrations returning `std::any`.
-- **Singleton Management**: Defaults to lazy initialization, resolving circular dependency risks.
-- **Named Registrations**: Supports multiple named dependencies under the same type.
 
 ---
 
@@ -983,10 +974,6 @@ agent.ioCtx->run();
 │  │  McpServer | A2aServer | StdioAcpServer                          │  │
 │  └──────────────────────────────────────────────────────────────────┘  │
 │                                                                        │
-│  ┌──────────────────────────────────────────────────────────────────┐  │
-│  │                     Dependency Injection                         │  │
-│  │  deps::DependencyContainer (Factory / Singleton / Named Registry)│  │
-│  └──────────────────────────────────────────────────────────────────┘  │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -1491,17 +1478,6 @@ default**; `AGENTXX_MIMALLOC_LINK=STATIC|SHARED`, STATIC by default):
 - Before/after benchmark data (RSS/VmSize/size) is in
   [benchmark.md](../../zh-cn/design/benchmark.md) section 8.
 
-### Dependency Injection Container
-
-```
-deps::DependencyContainer
-    ├── registerSingleton<T>(factory)       → Registers default singleton
-    ├── registerNamedSingleton<T>(name, fn) → Registers named singleton
-    ├── resolve<T>()                        → Resolves default instance
-    ├── resolveNamed<T>(name)               → Resolves named instance
-    └── hasType<T>()                        → Checks type existence
-```
-
 ---
 
 ## Code Structure
@@ -1581,8 +1557,6 @@ agent/
 │   │   │       ├── model_wire.h      # ModelConfig <-> WireModelAdd conversion (only for callers that need it)
 │   │   │       ├── channel_io_transport.h # In-process Channel transport (zero-copy / zero-serialization)
 │   │   │       └── ws_io_transport.h  # WebSocket transport (JSON codec / heartbeats / reconnection)
-│   │   ├── deps/                 # Dependency Injection
-│   │   │   └── injector.h        # DependencyContainer (factory / singleton / named registrations)
 │   │   ├── event/                # Strongly-typed Event System
 │   │   │   ├── events.h          # Event type definitions (Topic namespace / Event structs)
 │   │   │   ├── event_bus.h       # EventBus / EventStream / RequestResponseStream / TimerEventStream

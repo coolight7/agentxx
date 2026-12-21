@@ -47,7 +47,11 @@ std::string normalizeStoreRoot(std::string_view root) {
 
 } // namespace
 
-bool SessionClaims::claimStoreRoot(AgentContext& ctx, std::string_view agentId) {
+bool SessionClaims::claimStoreRoot(
+    AgentContext&    ctx,
+    std::string_view agentId,
+    std::string_view sessionId
+) {
     if (!ctx.sessions || !ctx.sessions->sessionStore) {
         // 没有会话存储 (子代理默认): 不占用存储根, 也就不用比较
         return true;
@@ -57,31 +61,52 @@ bool SessionClaims::claimStoreRoot(AgentContext& ctx, std::string_view agentId) 
         return true;
     }
     const std::string id{agentId.empty() ? std::string_view{"root"} : agentId};
-    auto              it = storeRoots_.find(root);
-    if (it != storeRoots_.end() && it->second != id) {
-        XX_LOGE(
-            "session store root '{}' is already open by agent '{}', rejecting agent '{}' opening the same store root "
-            "(one on-disk session store can only be written by one agent)",
-            root,
-            it->second,
-            id
-        );
-        return false;
+    const std::string scope{sessionId};
+    std::lock_guard<std::mutex> lock(storeMutex_);
+    auto&                       scopes = storeRoots_[root];
+    // 整根占用与任何会话占用都冲突 (根 agent 会陆续打开根下的任意会话)
+    for (const auto& [scopeKey, owner] : scopes) {
+        if (owner == id) {
+            continue;
+        }
+        if (scopeKey.empty() || scope.empty() || scopeKey == scope) {
+            XX_LOGE(
+                "session store root '{}' (session '{}') is already open by agent '{}', rejecting "
+                "agent '{}' opening the same store (one on-disk session can only be written by "
+                "one agent)",
+                root,
+                scopeKey.empty() ? std::string_view{"<whole root>"} : std::string_view{scopeKey},
+                owner,
+                id
+            );
+            return false;
+        }
     }
-    storeRoots_[root] = id;
+    scopes[scope] = id;
     return true;
 }
 
 void SessionClaims::releaseStoreRoot(std::string_view agentId) {
-    std::erase_if(storeRoots_, [agentId](const auto& item) {
-        return item.second == agentId;
-    });
+    std::lock_guard<std::mutex> lock(storeMutex_);
+    for (auto it = storeRoots_.begin(); it != storeRoots_.end();) {
+        std::erase_if(it->second, [agentId](const auto& item) {
+            return item.second == agentId;
+        });
+        if (it->second.empty()) {
+            it = storeRoots_.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 utilxx_base::Json SessionClaims::storeOwnersJson() const {
     utilxx_base::Json out = utilxx_base::Json::object();
-    for (const auto& [root, agentId] : storeRoots_) {
-        out[root] = agentId;
+    std::lock_guard<std::mutex> lock(storeMutex_);
+    for (const auto& [root, scopes] : storeRoots_) {
+        for (const auto& [scope, agentId] : scopes) {
+            out[scope.empty() ? root : root + "|" + scope] = agentId;
+        }
     }
     return out;
 }

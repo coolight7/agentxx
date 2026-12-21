@@ -150,6 +150,8 @@ private:
 
     std::atomic<bool> stopped_{false};
     std::atomic<bool> connected_{false};
+    /// 发送队列满或已关闭时丢弃的消息条数 (限频记日志; 诊断用)
+    std::atomic<uint64_t> sendDropCount_{0};
     /// 连接阶段: 端点可能从其它线程读取/设置, 用原子保存枚举底层类型
     std::atomic<uint8_t> stage_{static_cast<uint8_t>(WireConnectionStage::Unhandshaken)};
 };

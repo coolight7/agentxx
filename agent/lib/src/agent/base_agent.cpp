@@ -2058,6 +2058,7 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
         [&](std::string& errmsg) -> std::optional<bool> {
             XX_LOGI("Agent Session Canceled: {}", errmsg);
             turnResult.hasError     = true;
+            turnResult.canceled     = true;
             turnResult.errorMessage = "Canceled by user";
             // 取消提示: agent 线程插入会话历史并通知 UI
             insertMessageTip("[Cancel Request]", ViewMessage::TipLevel::Info);
@@ -2131,8 +2132,7 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
     {
         std::string closeReason
             = turnResult.hasError
-                  ? (turnResult.errorMessage.find("Canceled") != std::string::npos ? "Canceled"
-                                                                                   : "failed")
+                  ? (turnResult.canceled ? "Canceled" : "failed")
                   : (turnResult.interrupted ? "interrupted" : "completed");
         auto turnEndValue = utilxx_base::Json{
             {"sessionId",   std::string{sessionId}},
@@ -2192,9 +2192,8 @@ asio::awaitable<BaseAgent::TurnResult> BaseAgent::runTurnAsync(
         using agentxx::util::KeyMetrics;
         KeyMetrics::TurnOutcome outcome = KeyMetrics::TurnOutcome::Completed;
         if (turnResult.hasError) {
-            outcome = (turnResult.errorMessage.find("Canceled") != std::string::npos)
-                          ? KeyMetrics::TurnOutcome::Canceled
-                          : KeyMetrics::TurnOutcome::Failed;
+            outcome = turnResult.canceled ? KeyMetrics::TurnOutcome::Canceled
+                                          : KeyMetrics::TurnOutcome::Failed;
         } else if (turnResult.interrupted) {
             outcome = KeyMetrics::TurnOutcome::Interrupted;
         }

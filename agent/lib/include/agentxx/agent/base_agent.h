@@ -56,6 +56,8 @@ public:
         std::string errorMessage;
         bool        hasError    = false;
         bool        interrupted = false;
+        /// 本轮因取消而结束 (errorMessage 只是给界面看的文案, 判定不看它)
+        bool        canceled    = false;
     };
 
     /// 选择指定会话 modelcall 使用的模型 (运行时切换, 按 sessionId 隔离)

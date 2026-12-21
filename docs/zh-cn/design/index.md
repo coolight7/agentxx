@@ -17,7 +17,6 @@
     - [客户端 UI](#客户端-ui)
     - [训练系统](#训练系统)
     - [扩展能力](#扩展能力)
-    - [依赖注入](#依赖注入)
 - [使用方法](#使用方法)
     - [编译](#编译)
     - [运行测试](#运行测试)
@@ -31,7 +30,6 @@
     - [核心设计模式](#核心设计模式)
     - [连接与重连机制](#连接与重连机制)
     - [内存占用与分配器调整](#内存占用与分配器调整)
-    - [依赖注入容器](#依赖注入容器)
 - [代码结构](#代码结构)
     - [文件编码与换行](#文件编码与换行)
     - [关键依赖关系](#关键依赖关系)
@@ -895,13 +893,6 @@ AGENTXX_LOG_MODULES="plugin.=warn,plugin.agentxx_codegraph=debug" agentxx tui
 | **CpuGpuMonitor** | CPU/内存/GPU 使用率查询 (插件 `agentxx_system_monitor`, Windows 经 PDH/DXGI、Linux/Android 解析 `/proc`+sysfs、macOS 经 mach `host_statistics` + IOKit `IOAccelerator`; 工具 + 周期采集 + client 侧渲染; 能力 `agentxx.system_usage` 给出当前系统负担快照 —— CPU/GPU 占用、内存与显存的占用率与**可用量/总量**) |
 | **CodeGraphManager** | 代码索引与符号分析 (基于 codegraph-cpp; 已拆分为插件 `agentxx_codegraph`): 索引范围由插件参数配置 (yaml `plugin.list` 段该插件条目的 `args`，字段语义由插件定义)：`paths` 加载路径列表 (可多个目录，未配置时按 `load_cwd` 默认索引当前工作目录)、`ignore_paths` 忽略路径 (支持 `*` 通配符)、`use_gitignore` 默认忽略 `.gitignore` 规则与 `.gitmodules` 子模块目录；遍历按目录剪枝 (忽略目录整棵子树不进入)，文件监听增量索引应用同一套过滤；sqlite 数据库存于 `<插件数据目录>/sqlite/codegraph/<折叠路径>/index.db`（即 `{data_dir}/plugins/data/agentxx_codegraph/sqlite/codegraph/...`，深层折叠 + 单段截断控制长度，路径前缀匹配复用；插件数据目录由主程序加载实例时建好，未配置 `data_dir` 时插件自动跳过、索引不写入磁盘） |
 
-### 依赖注入
-
-- **DependencyContainer**: 轻量级 DI 容器，支持按类型和名称注册/解析依赖
-- **工厂方法**: 支持工厂函数注册 (返回 `std::any`)
-- **单例管理**: 默认延迟初始化，避免循环依赖
-- **有名称注册**: 支持同名不同类型的依赖项
-
 ---
 
 ## 使用方法
@@ -1526,10 +1517,6 @@ agent.ioCtx->run();
 │  │  McpServer | A2aServer | StdioAcpServer                  │    │
 │  └──────────────────────────────────────────────────────────┘    │
 │                                                                  │
-│  ┌──────────────────────────────────────────────────────────┐    │
-│  │              Dependency Injection                         │    │
-│  │  deps::DependencyContainer (工厂/单例/有名称注册)         │    │
-│  └──────────────────────────────────────────────────────────┘    │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -2212,18 +2199,7 @@ Client                              Server (HostEndpoint / AgentEndpoint / Sessi
   (字节上限未实现, 见 [roadmap.md](roadmap.md))
 - 优化前后的基准数据 (RSS/VmSize/体积) 见 [benchmark.md](benchmark.md) 第 8 节
 
-### 依赖注入容器
-
-```
-deps::DependencyContainer
-    ├── registerSingleton<T>(factory)       → 注册单例 (默认无名称)
-    ├── registerNamedSingleton<T>(name, fn) → 注册有名称单例
-    ├── resolve<T>()                        → 解析默认实例
-    ├── resolveNamed<T>(name)               → 解析有名称实例
-    └── hasType<T>()                        → 检查是否存在
-```
-
-#### 关闭顺序 (资源释放)
+### 关闭顺序 (资源释放)
 
 Agent 与插件涉及 io_context / 线程池 / 动态库, 释放顺序有隐式约定, 按以下顺序执行:
 
@@ -2318,8 +2294,6 @@ agent/
 │   │   │       ├── model_wire.h      # ModelConfig <-> WireModelAdd 转换 (只给需要的调用方)
 │   │   │       ├── channel_io_transport.h # 进程内 Channel 传输 (零序列化)
 │   │   │       └── ws_io_transport.h  # WebSocket 传输 (JSON 编解码/心跳/重连)
-│   │   ├── deps/                 # 依赖注入
-│   │   │   └── injector.h        # DependencyContainer (工厂/单例/有名称注册)
 │   │   ├── event/                # 强类型事件系统
 │   │   │   ├── events.h          # 事件类型定义 (Topic 命名空间 / Event structs)
 │   │   │   ├── event_bus.h       # EventBus / EventStream / RequestResponseStream / TimerEventStream

@@ -45,6 +45,8 @@ private:
     std::shared_ptr<Chan> outgoing_;
     std::shared_ptr<Chan> incoming_;
     std::atomic<bool>     closed_{false};
+    /// 发送 channel 满或已关闭时丢弃的消息条数 (限频记日志; 诊断用)
+    std::atomic<uint64_t> sendDropCount_{0};
 };
 
 } // namespace agent

@@ -1197,9 +1197,18 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     const auto agentId  = nextAgentId();
     subCtx->agentId     = agentId;
     const auto parentId = std::string{parentSessionId};
-    // 会话存储根独占: 子代理默认没有会话存储 (直接通过); 调用方自己开了存储时
-    // 同一存储根已被别的 agent 占用就拒绝派生 (否则写库时才会静默串数据)
-    if (!sessionClaims_.claimStoreRoot(*subCtx, agentId)) {
+    // 同上下文模式: 子代理直接运行在指定 session (与父会话同 session),
+    // 共享上下文前缀; 异步任务直接用 asyncId 作 session 名 (一个值, 不另造);
+    // 其余默认模式使用独立 subagent 线程 id (上下文隔离)
+    const auto subagentSessionId
+        = sameContext ? std::string{task.sessionId}
+                      : (spec != nullptr && !spec->asyncId.empty()
+                             ? spec->asyncId
+                             : fmt::format("subagent_{}_{}_{}", subagentName, agentId, agentIdSeq_));
+    // 会话存储独占: 子代理默认没有会话存储 (直接通过); 调用方自己开了存储时
+    // 同一个 (存储根, 会话) 已被别的 agent 占用就拒绝派生 (否则写库时会静默串数据)
+    // - 只占本子代理自己的会话: 同一存储根下并发的多个异步任务各有各的会话
+    if (!sessionClaims_.claimStoreRoot(*subCtx, agentId, subagentSessionId)) {
         co_return events::RespSubagentBatchItem{
             .resultId     = task.resultId,
             .hasError     = true,
@@ -1210,14 +1219,6 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
             ),
         };
     }
-    // 同上下文模式: 子代理直接运行在指定 session (与父会话同 session),
-    // 共享上下文前缀; 异步任务直接用 asyncId 作 session 名 (一个值, 不另造);
-    // 其余默认模式使用独立 subagent 线程 id (上下文隔离)
-    const auto subagentSessionId
-        = sameContext ? std::string{task.sessionId}
-                      : (spec != nullptr && !spec->asyncId.empty()
-                             ? spec->asyncId
-                             : fmt::format("subagent_{}_{}_{}", subagentName, agentId, agentIdSeq_));
 
     // 注册节点 (平等成员; 父为创建者节点)
     auto node           = std::make_shared<AgentNode>();

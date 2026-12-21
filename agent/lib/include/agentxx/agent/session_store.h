@@ -377,7 +377,10 @@ public:
     /// 写连接不可用时 (会话目录被其它进程写了、库版本高于本程序支持、目录/文件
     /// 无法创建) 写操作会失败并在此留下原因; 写库本身已记录错误日志, 本接口供
     /// 主程序在诊断或界面上给出明确提示 (而不是让用户以为消息已保存)。
-    std::string lastWriteError() const;
+    /// 最近一次写路径失败原因 (空 = 无失败; 见 [lastWriteError])
+    /// - `sessionId` 非空: 只返回这个会话最近一次写失败原因
+    /// - 空: 返回整个存储最近一次写失败原因
+    std::string lastWriteError(std::string_view sessionId = {}) const;
 
     /// 将 sessionId 清洗为安全目录名 (非法字符替换/超长截断/保留名规避,
     /// 发生改写时附加哈希尾缀保证唯一性); 静态方法便于测试
@@ -447,11 +450,16 @@ private:
     /// 读取会话 meta 中单个键 (只读临时连接, 不取写租约; 无数据返回空串)
     std::string readMetaValue(std::string_view sessionId, std::string_view key) const;
 
+    /// 记录某会话最近一次写失败原因 (调用方已持有 mutex_)
+    void noteWriteError(std::string_view sessionId, std::string error);
+
     std::string rootDir_;
     /// 是否启用跨进程写租约 (见构造函数说明)
     bool enableWriterLease_ = true;
     /// 最近一次写路径失败原因 (空 = 无失败; 见 [lastWriteError])
     std::string        lastWriteError_;
+    /// 每个会话最近一次写失败原因 (写成功或重新打开时清掉该会话的记录)
+    std::map<std::string, std::string, std::less<>> sessionWriteErrors_;
     mutable std::mutex mutex_;
     /// key: 原始 sessionId (未清洗, 清洗仅用于目录名)
     std::map<std::string, DbsEntry, std::less<>> dbs_;

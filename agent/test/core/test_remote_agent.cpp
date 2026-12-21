@@ -8,6 +8,7 @@
 #include "agentxx/agent/io/agent_io.h"
 #include "agentxx/agent/io/agent_server.h"
 #include "agentxx/agent/io/channel_io_transport.h"
+#include "agentxx/agent/io/delta_replay_buffer.h"
 #include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/io/ws_io_transport.h"
@@ -3960,6 +3961,45 @@ static asio::awaitable<void> test_remote_user_input_attachment_to_llm() {
     co_return;
 }
 
+/// 增量重放缓冲: 超大消息没进缓冲时记下缺口, 更早的起点回退完整同步
+static asio::awaitable<void> test_delta_replay_oversized_gap() {
+    using agentxx::agent::DeltaReplayBuffer;
+    using agentxx::agent::WireDelta;
+    DeltaReplayBuffer buf(8);
+
+    WireDelta first;
+    first.type = WireDelta::Type::InsertMessage;
+    first.seq  = 1;
+    first.text = "first";
+    buf.push(first, "s");
+
+    WireDelta big;
+    big.type = WireDelta::Type::InsertMessage;
+    big.seq  = 2;
+    big.text = std::string(70 * 1024, 'x');
+    buf.push(big, "s");
+
+    WireDelta last;
+    last.type = WireDelta::Type::InsertMessage;
+    last.seq  = 3;
+    last.text = "last";
+    buf.push(last, "s");
+
+    // 起点早于缺口: 重放会缺 seq 2, 返回空让调用方走完整同步
+    XX_TEST_EXPECT_FALSE(buf.since(0, "s").has_value());
+    XX_TEST_EXPECT_FALSE(buf.since(1, "s").has_value());
+    // 客户端已收到 seq 2: 从它之后补发
+    auto replayed = buf.since(2, "s");
+    XX_TEST_EXPECT_TRUE(replayed.has_value());
+    if (replayed) {
+        XX_TEST_EXPECT_EQ(replayed->size(), size_t{1});
+        if (!replayed->empty()) {
+            XX_TEST_EXPECT_EQ(replayed->front().seq, uint64_t{3});
+        }
+    }
+    co_return;
+}
+
 asio::awaitable<TestResult> run_remote_agent_tests() {
     std::cout << "  [remote] transport loopback..." << std::endl;
     co_await test_remote_transport_loopback();
@@ -3975,6 +4015,9 @@ asio::awaitable<TestResult> run_remote_agent_tests() {
 
     std::cout << "  [remote] session controller seq regression fallback..." << std::endl;
     co_await test_session_controller_seq_regression_fallback();
+
+    std::cout << "  [remote] delta replay oversized gap..." << std::endl;
+    co_await test_delta_replay_oversized_gap();
 
     std::cout << "  [remote] session controller interrupt timeout..." << std::endl;
     co_await test_session_controller_interrupt_timeout();

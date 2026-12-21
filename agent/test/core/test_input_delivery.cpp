@@ -6,6 +6,7 @@
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/channel_io_transport.h"
+#include "agentxx/agent/io/session_inbox.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/store/value_store.h"
@@ -742,6 +743,86 @@ asio::awaitable<void> test_collect_merging() {
     XX_TEST_EXPECT_TRUE(dumped.find("part three") != std::string::npos);
 }
 
+/// 5b. collect 合并写受理记录: 模型与附件与队列项一致 (重启恢复不丢)
+asio::awaitable<void> test_collect_persist_full_fields() {
+    struct FakeHost final : agentxx::agent::SessionInboxHost {
+        bool turnActive = false;
+        int  queueNotified = 0;
+        int  replies       = 0;
+        std::optional<agentxx::agent::MessageQueueItem> persisted;
+
+        bool isTurnActive() const override {
+            return turnActive;
+        }
+        void wakeDriver() override {}
+        void notifyQueueChanged() override {
+            ++queueNotified;
+        }
+        void persistInputAdmitted(
+            const agentxx::agent::MessageQueueItem& item,
+            uint64_t /*reqId*/
+        ) override {
+            persisted = item;
+        }
+        void persistInputDropped(std::string_view /*id*/) override {}
+        void replyUserInput(
+            const std::shared_ptr<agentxx::agent::AgentIOTransportBase>& /*sender*/,
+            uint64_t /*reqId*/,
+            std::string_view /*delivery*/,
+            std::string_view /*status*/,
+            std::string_view /*reason*/,
+            std::string /*detail*/,
+            std::string_view /*itemId*/
+        ) override {
+            ++replies;
+        }
+    };
+
+    FakeHost host;
+    agentxx::agent::SessionInbox inbox(
+        "persist-session",
+        std::chrono::milliseconds{10},
+        host
+    );
+    agentxx::agent::SessionInbox::CollectEntry first;
+    first.text    = "part one";
+    first.model   = "model-one";
+    first.reqId   = 1;
+    agentxx::agent::SessionInbox::CollectEntry second;
+    second.text   = "part two";
+    second.model  = "model-two";
+    second.reqId  = 2;
+    agentxx::agent::MediaAttachment att;
+    att.type        = agentxx::agent::MediaType::Image;
+    att.displayName = "a.png";
+    att.mimeType    = "image/png";
+    att.pathOrUrl   = "/tmp/a.png";
+    second.attachments.push_back(att);
+
+    inbox.addCollectEntry(std::move(first));
+    inbox.addCollectEntry(std::move(second));
+    inbox.flushCollectWindow();
+
+    XX_TEST_EXPECT_EQ(host.replies, 2);
+    XX_TEST_EXPECT_TRUE(host.persisted.has_value());
+    if (host.persisted) {
+        XX_TEST_EXPECT_EQ(host.persisted->text, std::string{"part one\npart two"});
+        XX_TEST_EXPECT_EQ(host.persisted->model, std::string{"model-two"});
+        XX_TEST_EXPECT_EQ(
+            host.persisted->delivery,
+            std::string{agentxx::agent::InputDelivery::NextTurn}
+        );
+        XX_TEST_EXPECT_EQ(host.persisted->attachments.size(), size_t{1});
+        if (!host.persisted->attachments.empty()) {
+            XX_TEST_EXPECT_EQ(
+                host.persisted->attachments[0].pathOrUrl,
+                std::string{"/tmp/a.png"}
+            );
+        }
+    }
+    co_return;
+}
+
 // ---------------------------------------------------------------------------
 // 6. 收件箱存储层: 写入/查询/状态流转
 // ---------------------------------------------------------------------------
@@ -1276,6 +1357,7 @@ asio::awaitable<TestResult> run_input_delivery_tests() {
     co_await test_inject_only_in_request();
     co_await test_event_inject_has_no_source_prefix();
     co_await test_collect_merging();
+    co_await test_collect_persist_full_fields();
     co_await test_inbox_store_api();
     co_await test_durable_inbox_recovery();
     co_await test_inbox_dropped_item_not_restored();

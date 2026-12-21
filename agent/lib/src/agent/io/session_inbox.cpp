@@ -197,7 +197,6 @@ void SessionInbox::flushCollectWindow() {
     }
     const bool        turnActive     = host_.isTurnActive();
     const bool        startsNow      = !turnActive && items_.empty();
-    const std::string mergedTextCopy = mergedText;
 
     const auto itemId = pushMessageQueueItem(
         std::move(mergedText),
@@ -205,18 +204,14 @@ void SessionInbox::flushCollectWindow() {
         std::move(mergedAttachments),
         std::string{InputDelivery::NextTurn}
     );
-    host_.persistInputAdmitted(
-        MessageQueueItem{
-            .id          = itemId,
-            .text        = mergedTextCopy,
-            .model       = {},
-            .attachments = {},
-            .createdAtMs = 0,
-            .delivery    = std::string{InputDelivery::NextTurn},
-            .recovered   = false,
-        },
-        pending.empty() ? 0 : pending.front().reqId
-    );
+    if (!itemId.empty() && !items_.empty() && items_.back().id == itemId) {
+        // 写数据库用刚入队的完整条目: 合并时选定的模型与附件要跟队列项一致,
+        // 否则重启恢复后的待确认输入会丢模型选择与附件
+        host_.persistInputAdmitted(
+            items_.back(),
+            pending.empty() ? 0 : pending.front().reqId
+        );
+    }
 
     for (auto& entry : pending) {
         host_.replyUserInput(

@@ -492,6 +492,7 @@ AsyncWorkManager::~AsyncWorkManager() {
         entries.swap(entries_);
         queues_.clear();
         runningPerQueue_.clear();
+        queueQuota_.clear();
     }
     // 只置取消令牌 (任务收尾时照常记账), 不在这里等它们结束: 析构发生在
     // AgentHost 释放期间, 容器 io 线程可能已经停了
@@ -606,7 +607,6 @@ AsyncWorkSubmitResult
         entry.name             = spec.name;
         entry.model            = spec.model;
         entry.createdAtMs      = systemNowMs();
-        entry.internal.maxConcurrent      = std::max<size_t>(1, spec.maxConcurrent);
         // 起跑延时: 到点之前一直是排队中 (pump 跳过它)
         const auto delayMs                = std::max<int64_t>(0, spec.delay.count());
         entry.delayMs                     = delayMs;
@@ -645,8 +645,17 @@ AsyncWorkSubmitResult
         out.accepted   = true;
         out.asyncId    = entry.asyncId;
         out.state      = AsyncWorkState::Queued;
-        out.queueAhead = queues_[spec.queueKey].size();
+        const auto queueIt = queues_.find(spec.queueKey);
+        out.queueAhead = queueIt == queues_.end() ? 0 : queueIt->second.size();
         out.delayMs    = delayMs;
+
+        // 队列并发额度由队列自己保存: 同一队列混合不同配置时取较小的上限,
+        // 否则准入结果取决于遍历到哪条候选
+        const size_t quota = std::max<size_t>(1, spec.maxConcurrent);
+        auto [quotaIt, inserted] = queueQuota_.try_emplace(spec.queueKey, quota);
+        if (!inserted) {
+            quotaIt->second = std::min(quotaIt->second, quota);
+        }
 
         queues_[spec.queueKey].push_back(entry.asyncId);
         entries_.insert_or_assign(entry.asyncId, std::move(entry));
@@ -728,6 +737,11 @@ void AsyncWorkManager::pump(std::string_view queueKey) {
         const auto now     = steadyNowMs();
         auto       rit     = runningPerQueue_.find(queueKey);
         size_t     running = rit == runningPerQueue_.end() ? 0 : rit->second;
+        // 额度只看队列登记的值 (与具体是哪条候选无关)
+        const auto quotaIt = queueQuota_.find(std::string{queueKey});
+        const size_t quota = quotaIt != queueQuota_.end()
+                                 ? std::max<size_t>(1, quotaIt->second)
+                                 : size_t{1};
         size_t     index   = 0;
         while (index < queue.size()) {
             const std::string& queuedId = queue[index];
@@ -751,7 +765,6 @@ void AsyncWorkManager::pump(std::string_view queueKey) {
                 ++index;
                 continue;
             }
-            const size_t quota = std::max<size_t>(1, entry.internal.maxConcurrent);
             if (running >= quota) {
                 break; // 队列满额: 等某个任务收尾时再推
             }
@@ -781,6 +794,10 @@ void AsyncWorkManager::pump(std::string_view queueKey) {
         auto qit2 = queues_.find(queueKey);
         if (qit2 != queues_.end() && qit2->second.empty()) {
             queues_.erase(qit2);
+        }
+        if (!queues_.contains(std::string{queueKey})
+            && !runningPerQueue_.contains(std::string{queueKey})) {
+            queueQuota_.erase(std::string{queueKey});
         }
     }
     for (size_t i = 0; i < queueTimeouts.size(); ++i) {
@@ -1161,6 +1178,15 @@ void AsyncWorkManager::finishEntry(
         entry.state         = canceled ? AsyncWorkState::Canceled
                                        : (hasError ? AsyncWorkState::Failed
                                                    : AsyncWorkState::Finished);
+        // 队列里既没有排队的也没有在跑的条目时, 额度登记一并清掉
+        const std::string queueKeyStr{queueKey};
+        const bool        hasQueued = [&] {
+            auto qit = queues_.find(queueKeyStr);
+            return qit != queues_.end() && !qit->second.empty();
+        }();
+        if (!hasQueued && !runningPerQueue_.contains(queueKeyStr)) {
+            queueQuota_.erase(queueKeyStr);
+        }
         entry.finishedAtMs  = finishedAtMs;
         entry.agentId       = std::move(agentId);
         entry.hasError      = hasError;

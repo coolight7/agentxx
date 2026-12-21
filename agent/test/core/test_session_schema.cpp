@@ -359,6 +359,9 @@ TestResult testSessionSchema() {
         XX_TEST_EXPECT_FALSE(store.lastWriteError().empty());
         store.saveLlmMessages("s-future", "[]");
         XX_TEST_EXPECT_FALSE(store.lastWriteError().empty());
+        // 写失败按会话记录: 别的会话不受这个失败影响
+        XX_TEST_EXPECT_FALSE(store.lastWriteError("s-future").empty());
+        XX_TEST_EXPECT_TRUE(store.lastWriteError("s-other").empty());
         XX_TEST_EXPECT_EQ(countRows(dbFuture, "llm_context"), int64_t{0});
     }
     XX_TEST_EXPECT_EQ(readSchemaVersionAt(dbFuture), 99);
