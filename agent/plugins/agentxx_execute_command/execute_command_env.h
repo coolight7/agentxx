@@ -426,20 +426,14 @@ inline std::string consoleEncodingSection(const ExecEnvInfo& env) {
         return {};
     }
     return fmt::format(
-        "\n\n## Native tool output encoding\n"
-        "Native Windows tools (net, tasklist, ipconfig ...) print text in the system code page "
-        "(this machine: OEM {} / ANSI {}), not UTF-8, and this tool does not convert mixed "
-        "output for you (guessing would corrupt normal text).\n"
-        "- Garbled output? Switch the console decoding at the very start of the command:\n"
-        "  `[Console]::OutputEncoding=[Text.Encoding]::GetEncoding([int]$env:AGENTXX_EXEC_OEM_CODEPAGE); "
-        "net share`\n"
-        "- Or keep PowerShell decoding out of the way: let the tool write into a file at cmd "
-        "level, then read that file back with an explicit encoding:\n"
-        "  `cmd /c \"net share > %TEMP%\\ns.txt 2>&1\"; "
-        "[IO.File]::ReadAllText(\"$env:TEMP\\ns.txt\", "
-        "[Text.Encoding]::GetEncoding([int]$env:AGENTXX_EXEC_OEM_CODEPAGE))`\n"
-        "- `$env:AGENTXX_EXEC_ANSI_CODEPAGE` holds the ANSI code page (try it if the OEM one "
-        "still looks wrong); `chcp` alone does not change how PowerShell decodes child output.\n",
+        R"_(## Native tool output encoding
+Native Windows tools (net, tasklist, ipconfig ...) print text in the system code page (this machine: OEM {} / ANSI {}), not UTF-8, and this tool does not convert mixed output for you (guessing would corrupt normal text).
+- Garbled output? Switch the console decoding at the very start of the command:
+  `[Console]::OutputEncoding=[Text.Encoding]::GetEncoding([int]$env:AGENTXX_EXEC_OEM_CODEPAGE); net share`
+- Or keep PowerShell decoding out of the way: let the tool write into a file at cmd level, then read that file back with an explicit encoding:
+  `cmd /c \"net share > %TEMP%\\ns.txt 2>&1\"; [IO.File]::ReadAllText(\"$env:TEMP\\ns.txt\", [Text.Encoding]::GetEncoding([int]$env:AGENTXX_EXEC_OEM_CODEPAGE))`
+- `$env:AGENTXX_EXEC_ANSI_CODEPAGE` holds the ANSI code page (try it if the OEM one still looks wrong); `chcp` alone does not change how PowerShell decodes child output.
+)_",
         pages.oem,
         pages.ansi
     );
