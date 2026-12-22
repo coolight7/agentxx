@@ -535,22 +535,19 @@ public:
     // -------------------------------------------------------------------
 
     /// 登记一条待注入输入 (保持登记顺序; 不唤醒会话, 不进入消息队列)
-    void enqueuePendingInput(SessionPendingInput input);
+    void enqueuePendingInput(MessageQueueItem input);
 
     /// 取走并清空指定投递模式的待注入输入
     /// - `return` 按登记顺序返回; 无匹配时为空
-    std::vector<SessionPendingInput> takePendingInputs(std::string_view delivery);
+    std::vector<MessageQueueItem> takePendingInputs(std::string_view delivery);
 
     /// 待注入输入条数 (诊断/测试)
     /// - `sourcePrefix` 非空时只数来源匹配的条目 (事件投递用 `event:` 统计背压)
-    size_t pendingInputCount(std::string_view sourcePrefix = {}) const {
-        assertIoThread();
-        return pendingInputs_.count(sourcePrefix);
-    }
+    size_t pendingInputCount(std::string_view sourcePrefix = {}) const;
 
 private:
-    /// 待注入输入 (next-step / inject; 仅 io 线程; 实现见 session_inbox.h)
-    PendingInputQueue pendingInputs_;
+    /// 待注入输入 (next-step / inject; 仅 io 线程; 与消息队列同一种条目类型)
+    std::vector<MessageQueueItem> pendingInputs_;
 
     /// 最近一次已提示的持久化失败原因 (去重)
     std::string lastPersistWarning_;

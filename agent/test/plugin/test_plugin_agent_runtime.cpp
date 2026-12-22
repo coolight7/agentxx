@@ -428,9 +428,16 @@ asio::awaitable<void> runBody(
     hostCfg.maxRoots = 2; ///< 本模块只给插件根留两个位置 (预算用例要够用)
     // 主上下文交给容器: 容器在 create 里就把它挂上, 插件 start 建根时需要
     hostCfg.primaryAgent = primaryCtx;
-    hostCfg.agentFactory = [mgr](std::shared_ptr<agentxx::agent::AgentConfig> cfg)
-        -> std::shared_ptr<agentxx::agent::BaseAgent> {
-        auto agent = std::make_shared<agentxx::agent::CodeAgent>(std::move(cfg));
+    hostCfg.agentFactory = [mgr](
+                              std::shared_ptr<agentxx::agent::AgentConfig> cfg,
+                              std::shared_ptr<asio::io_context>            ioCtx,
+                              std::shared_ptr<agentxx::events::EventBus>   bus
+                          ) -> std::shared_ptr<agentxx::agent::BaseAgent> {
+        auto agent = std::make_shared<agentxx::agent::CodeAgent>(
+            std::move(cfg),
+            std::move(ioCtx),
+            std::move(bus)
+        );
         auto ctx   = agent->getContext();
         if (ctx) {
             ctx->pluginManager      = mgr;

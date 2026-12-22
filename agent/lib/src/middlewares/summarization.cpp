@@ -866,309 +866,18 @@ asio::awaitable<void>
 
     // ---- 超过 75% 上限时自动压缩 ----
     if (tokenUsage >= modelContextMaxToken * 0.75) {
-        const auto startTime = std::chrono::steady_clock::now();
-        const auto startTimeMs
-            = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                       std::chrono::system_clock::now().time_since_epoch()
-            )
-                                       .count());
-        const auto oldTokens = tokenUsage;
-
-        // 确定性压缩 (toolcall 去重/探索折叠 + 噪音清理)
-        // - 从这里开始需要就地改写: 拷一份会话上下文再改, 最后整体写回
-        auto messages = std::vector<neograph::ChatMessage>{session->messages()};
-        doSummarizeToolcall(messages);
-        cleanNoiseMessages(messages);
-
-        // 冷却检查: 上次压缩后消息增长不足 (<= 2 条), 说明普通 LLM 摘要已经降不下来,
-        // 本次不做任何改写 (不追加提示消息 / 不重写会话 / 不复位计数)。
-        // 复位计数会让再下一次触发升级成又一次真实的 LLM 压缩, 这里保持计数不变
-        size_t lastSummarizedMsgCount = 0;
-        {
-            lastSummarizedMsgCount
-                = agentCtxPtr->middlewareHandleContext->getGraphDataItemValue<size_t>(
-                    sessionId,
-                    agentxx::middleware::MiddlewareContext::graphDataKey_summarizationLastMsgCount
-                );
-        }
-        size_t currentFailCount = 0;
-        {
-            currentFailCount
-                = agentCtxPtr->middlewareHandleContext->getGraphDataItemValue<size_t>(
-                    sessionId,
-                    agentxx::middleware::MiddlewareContext::graphDataKey_summarizationFailCount
-                );
-        }
-        const bool coolDownActive
-            = (currentFailCount == 0 && lastSummarizedMsgCount > 0
-               && messages.size() <= lastSummarizedMsgCount + 2);
-        if (coolDownActive) {
-            XX_LOGD(
-                "SummarizationMiddlewareHandle: too few new messages after the last compaction ({} <= {} + 2), in cooldown, skipping this compaction",
-                messages.size(),
-                lastSummarizedMsgCount
-            );
-            co_return;
-        }
-
-        // 1. 触发压缩时，先发送一条 viewMessage 提示 "正在压缩上下文"
-        // - 自动压缩经 NodeInterrupt 中断父轮次派生压缩子代理, resume 后本函数
-        //   从头重新执行 (压缩请求命中中断结果缓存, 不再派生): 第二次执行必须
-        //   复用首次创建的提示消息 (更新而非追加), 否则每次压缩都会遗留一条
-        //   永远停留在 "Summarizing LLM Context..." 的重复提示消息
-        agentxx::agent::ViewMessage vm = agentxx::agent::ViewMessage::makeText(
-            agentxx::agent::ViewMessage::Role::Tip,
-            "Summarizing LLM Context...",
-            startTimeMs
-        );
-        vm.tip->tipLevel = agentxx::agent::ViewMessage::TipLevel::Info;
-        // 运行中标记: 界面在折叠标记处显示加载动画, 结束更新时清除
-        vm.tip->running = true;
-        vm.collapsed    = true;
-        if (session) {
-            const std::string pendingTipId
-                = agentCtxPtr->middlewareHandleContext->getGraphDataItemValue<std::string>(
-                    sessionId,
-                    agentxx::middleware::MiddlewareContext::graphDataKey_summarizationTipMsgId
-                );
-            if (pendingTipId.empty()) {
-                vm.id = session->appendViewMessage(vm);
-                agentCtxPtr->middlewareHandleContext->setGraphDataItemValue<std::string>(
-                    sessionId,
-                    agentxx::middleware::MiddlewareContext::graphDataKey_summarizationTipMsgId,
-                    vm.id
-                );
-                if (session->io) {
-                    session->io->sendToPeer(agentxx::agent::WireDelta{
-                        .seq     = session->nextDeltaSeq(),
-                        .message = std::make_shared<agentxx::agent::ViewMessage>(vm),
-                        .type    = agentxx::agent::WireDelta::Type::InsertMessage,
-                    });
-                }
-            } else {
-                // 续跑 (中断恢复后重新执行): 复用首次的提示消息
-                vm.id = pendingTipId;
-                session->updateViewMessage(vm);
-                if (session->io) {
-                    session->io->sendToPeer(agentxx::agent::WireDelta{
-                        .seq     = session->nextDeltaSeq(),
-                        .message = std::make_shared<agentxx::agent::ViewMessage>(vm),
-                        .type    = agentxx::agent::WireDelta::Type::UpdateMessage,
-                    });
-                }
-            }
-        }
-
-        // LLM 同上下文压缩
-        const size_t systemCount = (!messages.empty() && messages[0].role == "system") ? 1 : 0;
-
-        std::vector<neograph::ChatMessage> compressedMessages;
-        bool                               compacted = false;
-        // 本次 LLM 压缩得到的摘要正文 (提示消息里一并展示); 未压缩或硬截断兜底时为空
-        std::string compactionSummary;
-        if (messages.size() > systemCount) {
-            // 同上下文压缩请求: 当前完整上下文 (system + 全部消息) + 末尾压缩指令。
-            // 最近的消息也交给模型: 由它在摘要里写清末尾要点 (进行中的动作, 最近一次
-            // 工具调用的结果, 下一步), 因此压缩后不再原样保留最近消息
-            auto toSummarize = messages;
-
-            // 压缩前清洗消息中的多模态 data URL (Base64) 替换为纯文本标签
-            // TODO: 替换前存储为文件，记录路径
-            downgradeMultimodalUrlsToText(toSummarize);
-            // 不清理 thinking: 模型配置 send_thinking 打开时请求体里每条 assistant
-            // 都带 `reasoning_content`, 只清一部分会让压缩请求与父会话刚发出的请求
-            // 不再逐字节相同, 上游前缀缓存从第一条 assistant 起全部失效
-            // (实测命中从 23235 掉到只剩 system + 工具段的 6784)
-
-            /// llm 压缩 (同上下文 subagent, 中断后由 Session 派生并 resume)
-            /// - 经功能埋点取摘要文本: 插件 / FFI 主程序的实现可在这里替换核心压缩;
-            ///   调度 (提示消息 / 写回 / 回退) 仍在本中间件
-            auto summary = co_await summarizeViaPoint(sessionId, toSummarize, /*direct=*/false);
-
-            enum class ReplaceAction {
-                None,
-                Compact,
-                HardTruncate
-            };
-            ReplaceAction action = ReplaceAction::None;
-            if (!summary.empty()) {
-                action            = ReplaceAction::Compact;
-                compactionSummary = summary;
-                // 压缩成功: 重置失败计数
-                agentCtxPtr->middlewareHandleContext->setGraphDataItemValue<size_t>(
-                    sessionId,
-                    agentxx::middleware::MiddlewareContext::graphDataKey_summarizationFailCount,
-                    size_t{0}
-                );
-            } else {
-                // 压缩失败: 计数 (同一轮内重试/多轮 modelcall 累积);
-                // 连续失败 >= 2 次或超限严重 (>= 95%) 时硬截断回退
-                size_t failCount
-                    = agentCtxPtr->middlewareHandleContext->getGraphDataItemValue<size_t>(
-                          sessionId,
-                          agentxx::middleware::MiddlewareContext::
-                              graphDataKey_summarizationFailCount
-                      )
-                      + 1;
-                agentCtxPtr->middlewareHandleContext->setGraphDataItemValue<size_t>(
-                    sessionId,
-                    agentxx::middleware::MiddlewareContext::graphDataKey_summarizationFailCount,
-                    failCount
-                );
-                if (failCount >= 2 || tokenUsage >= modelContextMaxToken * 0.95) {
-                    action = ReplaceAction::HardTruncate;
-                }
-                XX_LOGD(
-                    "SummarizationMiddlewareHandle: llm compaction failed (count {}), {}",
-                    failCount,
-                    (action == ReplaceAction::HardTruncate) ? "falling back to hard truncation" : "keeping the original messages for retry"
-                );
-            }
-
-            if (action == ReplaceAction::Compact) {
-                compacted = true;
-                if (systemCount > 0) {
-                    // 系统消息
-                    compressedMessages.push_back(messages[0]);
-                }
-                // 追加压缩后的信息
-                // system | user | assistant
-                // - 不再追加最近消息: 末尾的消息已交给 subagent, 要点写在摘要里;
-                //   追加会让刚压下去的上下文立刻被最近消息重新填满
-                // - 之前压缩后的上下文开头提示写 `[Please compact context to save space]`，
-                // 容易误导模型以为当前会话也是上下文不足
-                compressedMessages.push_back(neograph::ChatMessage{
-                    .role    = "user",
-                    .content = "[Please describe previous conversation]",
-                    .flags
-                    = neograph::MessageFlag::AutoInserted | neograph::MessageFlag::Summarized,
-                });
-                compressedMessages.push_back(neograph::ChatMessage{
-                    .role    = "assistant",
-                    .content = fmt::format("[Previous conversation]: \n{}", summary),
-                    .flags
-                    = neograph::MessageFlag::AutoInserted | neograph::MessageFlag::Summarized,
-                });
-            } else if (action == ReplaceAction::HardTruncate) {
-                compressedMessages = hardTruncate(messages, systemCount, modelContextMaxToken);
-            } else {
-                compressedMessages = messages;
-            }
-        } else {
-            compressedMessages = messages;
-        }
-
-        // ---- 回退: 压缩后仍超限 (>= 95%) → 降级硬截断, 保证请求能发出 ----
-        // 场景: system 本身很大, 或摘要本身很长, 压缩结果仍 >= 95% 上限;
-        // 硬截断 (system + 截断说明 + 最近消息 30% 预算 + 单条二分截断) 是最后回退
-        // - 与触发判定用同一个取数入口 (功能埋点), 避免两条规则混用
-        const size_t compressedTokens
-            = co_await countTokensViaPoint(sessionId, compressedMessages, enableCountThinking);
-        if (compressedTokens >= modelContextMaxToken * 0.95) {
-            XX_LOGW(
-                "SummarizationMiddlewareHandle: still over the limit after compaction ({}/{}), falling back to hard truncation",
-                compressedTokens,
-                modelContextMaxToken
-            );
-            compressedMessages = hardTruncate(messages, systemCount, modelContextMaxToken);
-        }
-
-        // ---- 压缩结果写回会话上下文 (唯一权威) ----
-        // 压缩结果直接替换会话上下文: 图状态不再持有上下文, 无需再写通道;
-        // 同时请求一次节流写入磁盘 —— 进程在压缩后到轮末之间退出 (崩溃/被强制结束) 时,
-        // 写入数据库的已是压缩后的上下文, 重启后不会因上下文重新超限而反复压缩
-        const size_t compressedCount = compressedMessages.size();
-        const auto   newTokens       = countTokens({}, compressedMessages, enableCountThinking);
-        session->replaceMessages(std::move(compressedMessages));
-        agentxx::nodes::updateMessagesMeta(agentCtxPtr, in.state, in.ctx.thread_id);
-        // 压缩完成属"事实"变更: 立即写入磁盘, 不等轮末节流窗口
-        session->persistNow("compaction");
-        // 压缩换掉了整份请求载荷: 上一次成功调用回报的 token 用量已经不再描述当前上下文。
-        // 不更新的话, 本轮的后续尝试 (失败重试 / 中断恢复后重新执行本函数) 仍读到压缩前的
-        // 旧值, 会判定"仍超过 75%"而再压一遍 —— 这里写成压缩后的实测值;
-        // 下一次成功调用由 modelcall 用上游回报的真实用量覆盖
-        agentCtxPtr->middlewareHandleContext->setGraphDataItemValue<size_t>(
+        const auto outcome = co_await runCompaction(
             sessionId,
-            agentxx::middleware::MiddlewareContext::graphDataKey_LLMTokenUsage,
-            newTokens
-        );
-
-        // 压缩完成: 后续请求的上下文已经改变, 这也是唯一值得改写提示词注入内容的
-        // 时机 —— 只标记, 不读盘 (实际重取在下一个 model call 的 start 回调里)。
-        // 内容没变时段落不动 (代价为零); 变了也只付一次 system 前缀重建, 而压缩后
-        // 上下文已经很短, 这是最便宜的时机
-        if (agentCtxPtr->promptSources) {
-            agentCtxPtr->promptSources->markDirty(
-                sessionId,
-                agentxx::agent::PromptRefreshReason::AfterCompaction
-            );
-        }
-        if (agentCtxPtr->metrics) {
-            agentCtxPtr->metrics->noteCompaction(
-                static_cast<int64_t>(oldTokens),
-                static_cast<int64_t>(newTokens)
-            );
-        }
-
-        if (compacted) {
-            // 成功压缩: 记录本次压缩后的消息条数, 供后续轮次做冷却判断
-            agentCtxPtr->middlewareHandleContext->setGraphDataItemValue<size_t>(
-                sessionId,
-                agentxx::middleware::MiddlewareContext::graphDataKey_summarizationLastMsgCount,
-                compressedCount
-            );
-        } else {
-            // 未做 LLM 压缩或失败/硬截断: 复位冷却基准
-            agentCtxPtr->middlewareHandleContext->setGraphDataItemValue<size_t>(
-                sessionId,
-                agentxx::middleware::MiddlewareContext::graphDataKey_summarizationLastMsgCount,
-                size_t{0}
-            );
-        }
-
-        // 更新刚刚的 viewMessage 为
-        //     "压缩上下文 {旧}->{新}/{最大} · {耗时}"
-        // 后面空行分隔一段 "[Result]" 与摘要正文 (本次压缩写回上下文的提示词内容);
-        // 空行是 markdown 的段落分隔符, 展开渲染时 "[Result]" 才能单独成行
-        const auto durationMs
-            = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                       std::chrono::steady_clock::now() - startTime
-            )
-                                       .count());
-        vm.text = fmt::format(
-            "Summarized LLM Context {}->{}/{} · {}",
-            oldTokens,
-            newTokens,
+            CompactionMode::Auto,
+            &in.state,
             modelContextMaxToken,
-            utilxx_base::formatDurationMilliseconds(durationMs)
+            enableCountThinking,
+            tokenUsage,
+            "compaction"
         );
-        if (!compactionSummary.empty()) {
-            // 摘要正文也留在提示消息里: 展开这条提示就能看到本次压缩写回的上下文内容
-            // (只有真正做了 LLM 压缩才有; 硬截断兜底不追加)
-            // - "[Result]" 前后各一个空行: 展开态按 markdown 渲染时它是独立一段
-            //   (相邻单换行会被合并成空格, 标记会跑到结果行末尾)
-            vm.text += fmt::format("\n\n[Result]\n\n{}", compactionSummary);
-        }
-        vm.tip->running = false; // 压缩结束: 撤下加载动画
-        vm.durationMs   = durationMs;
-        if (session) {
-            session->updateViewMessage(vm);
-            if (session->io) {
-                session->io->sendToPeer(agentxx::agent::WireDelta{
-                    .seq     = session->nextDeltaSeq(),
-                    .message = std::make_shared<agentxx::agent::ViewMessage>(vm),
-                    .type    = agentxx::agent::WireDelta::Type::UpdateMessage,
-                });
-            }
-            if (session->contextStats) {
-                session->contextStats->contextTokens    = newTokens;
-                session->contextStats->maxContextTokens = modelContextMaxToken;
-            }
-            // 本次压缩结束: 清除挂起提示标记 (下次压缩重新追加提示消息)
-            agentCtxPtr->middlewareHandleContext->removeGraphDataItem(
-                sessionId,
-                agentxx::middleware::MiddlewareContext::graphDataKey_summarizationTipMsgId
-            );
+        if (!outcome.ran) {
+            // 冷却跳过: 本次不做任何改写, 也不输出下方统计日志
+            co_return;
         }
     }
 
@@ -1190,6 +899,351 @@ asio::awaitable<void>
     }
 
     co_return;
+}
+
+asio::awaitable<SummarizationMiddlewareHandle::CompactionOutcome>
+    SummarizationMiddlewareHandle::runCompaction(
+        std::string_view             sessionId,
+        CompactionMode               mode,
+        neograph::graph::GraphState* state,
+        size_t                       modelContextMaxToken,
+        bool                         enableCountThinking,
+        size_t                       oldTokens,
+        const std::string&           persistReason
+    ) {
+    CompactionOutcome out;
+    out.oldTokens = oldTokens;
+    out.maxTokens = modelContextMaxToken;
+
+    auto agentCtxPtr = agentContext.lock();
+    if (nullptr == agentCtxPtr) {
+        co_return out;
+    }
+    auto session = agentCtxPtr->sessions->getOrCreate(sessionId);
+    if (!session || session->messages().empty()) {
+        co_return out;
+    }
+    const auto startTime = std::chrono::steady_clock::now();
+    const auto startTimeMs
+        = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::system_clock::now().time_since_epoch()
+        )
+                                   .count());
+
+    // 确定性压缩 (toolcall 去重/探索折叠 + 噪音清理): 在副本上就地改写
+    auto messages = std::vector<neograph::ChatMessage>{session->messages()};
+    doSummarizeToolcall(messages);
+    cleanNoiseMessages(messages);
+
+    if (mode == CompactionMode::Auto) {
+        // 冷却检查: 上次压缩后消息增长不足 (<= 2 条), 说明普通 LLM 摘要已经降不下来,
+        // 本次不做任何改写 (不追加提示消息 / 不重写会话 / 不复位计数)。
+        // 复位计数会让再下一次触发升级成又一次真实的 LLM 压缩, 这里保持计数不变
+        const size_t lastSummarizedMsgCount
+            = agentCtxPtr->middlewareHandleContext->getGraphDataItemValue<size_t>(
+                sessionId,
+                agentxx::middleware::MiddlewareContext::graphDataKey_summarizationLastMsgCount
+            );
+        const size_t currentFailCount
+            = agentCtxPtr->middlewareHandleContext->getGraphDataItemValue<size_t>(
+                sessionId,
+                agentxx::middleware::MiddlewareContext::graphDataKey_summarizationFailCount
+            );
+        const bool coolDownActive
+            = (currentFailCount == 0 && lastSummarizedMsgCount > 0
+               && messages.size() <= lastSummarizedMsgCount + 2);
+        if (coolDownActive) {
+            XX_LOGD(
+                "SummarizationMiddlewareHandle: too few new messages after the last compaction ({} <= {} + 2), in cooldown, skipping this compaction",
+                messages.size(),
+                lastSummarizedMsgCount
+            );
+            co_return out;
+        }
+    }
+    out.ran = true;
+
+    // ---- 1. 触发压缩时先发一条提示消息 "正在压缩上下文" ----
+    // - 自动压缩经 NodeInterrupt 中断父轮次派生压缩子代理, resume 后本函数
+    //   从头重新执行 (压缩请求命中中断结果缓存, 不再派生): 第二次执行必须
+    //   复用首次创建的提示消息 (更新而非追加), 否则每次压缩都会遗留一条
+    //   永远停留在 "Summarizing LLM Context..." 的重复提示消息
+    // - 手动压缩每次新追加一条
+    agentxx::agent::ViewMessage vm = agentxx::agent::ViewMessage::makeText(
+        agentxx::agent::ViewMessage::Role::Tip,
+        "Summarizing LLM Context...",
+        startTimeMs
+    );
+    vm.tip->tipLevel = agentxx::agent::ViewMessage::TipLevel::Info;
+    // 运行中标记: 界面在折叠标记处显示加载动画, 结束更新时清除
+    vm.tip->running = true;
+    vm.collapsed    = true;
+    if (mode == CompactionMode::Auto) {
+        const std::string pendingTipId
+            = agentCtxPtr->middlewareHandleContext->getGraphDataItemValue<std::string>(
+                sessionId,
+                agentxx::middleware::MiddlewareContext::graphDataKey_summarizationTipMsgId
+            );
+        if (pendingTipId.empty()) {
+            vm.id = session->appendViewMessage(vm);
+            agentCtxPtr->middlewareHandleContext->setGraphDataItemValue<std::string>(
+                sessionId,
+                agentxx::middleware::MiddlewareContext::graphDataKey_summarizationTipMsgId,
+                vm.id
+            );
+            if (session->io) {
+                session->io->sendToPeer(agentxx::agent::WireDelta{
+                    .seq     = session->nextDeltaSeq(),
+                    .message = std::make_shared<agentxx::agent::ViewMessage>(vm),
+                    .type    = agentxx::agent::WireDelta::Type::InsertMessage,
+                });
+            }
+        } else {
+            // 续跑 (中断恢复后重新执行): 复用首次的提示消息
+            vm.id = pendingTipId;
+            session->updateViewMessage(vm);
+            if (session->io) {
+                session->io->sendToPeer(agentxx::agent::WireDelta{
+                    .seq     = session->nextDeltaSeq(),
+                    .message = std::make_shared<agentxx::agent::ViewMessage>(vm),
+                    .type    = agentxx::agent::WireDelta::Type::UpdateMessage,
+                });
+            }
+        }
+    } else {
+        vm.id = session->appendViewMessage(vm);
+        if (session->io) {
+            session->io->sendToPeer(agentxx::agent::WireDelta{
+                .seq     = session->nextDeltaSeq(),
+                .message = std::make_shared<agentxx::agent::ViewMessage>(vm),
+                .type    = agentxx::agent::WireDelta::Type::InsertMessage,
+            });
+        }
+    }
+
+    // ---- 2. LLM 同上下文压缩 ----
+    const size_t systemCount = (!messages.empty() && messages[0].role == "system") ? 1 : 0;
+
+    std::vector<neograph::ChatMessage> compressedMessages;
+    bool                               compacted = false;
+    // 本次 LLM 压缩得到的摘要正文 (提示消息里一并展示); 未压缩或硬截断兜底时为空
+    std::string compactionSummary;
+    if (messages.size() > systemCount) {
+        // 同上下文压缩请求: 当前完整上下文 (system + 全部消息) + 末尾压缩指令。
+        // 最近的消息也交给模型: 由它在摘要里写清末尾要点 (进行中的动作, 最近一次
+        // 工具调用的结果, 下一步), 因此压缩后不再原样保留最近消息
+        auto toSummarize = messages;
+
+        // 压缩前清洗消息中的多模态 data URL (Base64) 替换为纯文本标签
+        // TODO: 替换前存储为文件，记录路径
+        downgradeMultimodalUrlsToText(toSummarize);
+        // 不清理 thinking: 模型配置 send_thinking 打开时请求体里每条 assistant
+        // 都带 `reasoning_content`, 只清一部分会让压缩请求与父会话刚发出的请求
+        // 不再逐字节相同, 上游前缀缓存从第一条 assistant 起全部失效
+        // (实测命中从 23235 掉到只剩 system + 工具段的 6784)
+
+        /// llm 压缩 (同上下文 subagent, 中断后由 Session 派生并 resume)
+        /// - 经功能埋点取摘要文本: 插件 / FFI 主程序的实现可在这里替换核心压缩;
+        ///   调度 (提示消息 / 写回 / 回退) 仍在本中间件
+        /// - 手动压缩在 agent 空闲时触发 (无 AgentRunner 中断循环), 走直派模式
+        const bool direct = (mode == CompactionMode::Manual);
+        auto       summary = co_await summarizeViaPoint(sessionId, toSummarize, direct);
+
+        enum class ReplaceAction {
+            None,
+            Compact,
+            HardTruncate
+        };
+        ReplaceAction action = ReplaceAction::None;
+        if (!summary.empty()) {
+            action            = ReplaceAction::Compact;
+            compactionSummary = summary;
+            if (mode == CompactionMode::Auto) {
+                // 压缩成功: 重置失败计数
+                agentCtxPtr->middlewareHandleContext->setGraphDataItemValue<size_t>(
+                    sessionId,
+                    agentxx::middleware::MiddlewareContext::graphDataKey_summarizationFailCount,
+                    size_t{0}
+                );
+            }
+        } else if (mode == CompactionMode::Auto) {
+            // 自动压缩失败: 计数 (同一轮内重试/多轮 modelcall 累积);
+            // 连续失败 >= 2 次或超限严重 (>= 95%) 时硬截断回退, 否则保留原消息等下次重试
+            size_t failCount
+                = agentCtxPtr->middlewareHandleContext->getGraphDataItemValue<size_t>(
+                      sessionId,
+                      agentxx::middleware::MiddlewareContext::graphDataKey_summarizationFailCount
+                  )
+                  + 1;
+            agentCtxPtr->middlewareHandleContext->setGraphDataItemValue<size_t>(
+                sessionId,
+                agentxx::middleware::MiddlewareContext::graphDataKey_summarizationFailCount,
+                failCount
+            );
+            if (failCount >= 2 || oldTokens >= modelContextMaxToken * 0.95) {
+                action = ReplaceAction::HardTruncate;
+            }
+            XX_LOGD(
+                "SummarizationMiddlewareHandle: llm compaction failed (count {}), {}",
+                failCount,
+                (action == ReplaceAction::HardTruncate) ? "falling back to hard truncation" : "keeping the original messages for retry"
+            );
+        } else {
+            // 手动压缩失败: 直接硬截断回退 (调用方不在轮次内, 没有重试机会)
+            action = ReplaceAction::HardTruncate;
+        }
+
+        if (action == ReplaceAction::Compact) {
+            compacted = true;
+            if (systemCount > 0) {
+                // 系统消息
+                compressedMessages.push_back(messages[0]);
+            }
+            // 追加压缩后的信息
+            // system | user | assistant
+            // - 不再追加最近消息: 末尾的消息已交给 subagent, 要点写在摘要里;
+            //   追加会让刚压下去的上下文立刻被最近消息重新填满
+            // - 之前压缩后的上下文开头提示写 `[Please compact context to save space]`，
+            //   容易误导模型以为当前会话也是上下文不足
+            compressedMessages.push_back(neograph::ChatMessage{
+                .role    = "user",
+                .content = "[Please describe previous conversation]",
+                .flags
+                = neograph::MessageFlag::AutoInserted | neograph::MessageFlag::Summarized,
+            });
+            compressedMessages.push_back(neograph::ChatMessage{
+                .role    = "assistant",
+                .content = fmt::format("[Previous conversation]: \n{}", summary),
+                .flags
+                = neograph::MessageFlag::AutoInserted | neograph::MessageFlag::Summarized,
+            });
+        } else if (action == ReplaceAction::HardTruncate) {
+            compressedMessages = hardTruncate(messages, systemCount, modelContextMaxToken);
+        } else {
+            compressedMessages = messages;
+        }
+    } else {
+        compressedMessages = messages;
+    }
+
+    // ---- 3. 回退: 压缩后仍超限 (>= 95%) → 降级硬截断, 保证请求能发出 ----
+    // 场景: system 本身很大, 或摘要本身很长, 压缩结果仍 >= 95% 上限;
+    // 硬截断 (system + 截断说明 + 最近消息 30% 预算 + 单条二分截断) 是最后回退
+    // - 与触发判定用同一个取数入口 (功能埋点), 避免两条规则混用
+    const size_t compressedTokens
+        = co_await countTokensViaPoint(sessionId, compressedMessages, enableCountThinking);
+    if (compressedTokens >= modelContextMaxToken * 0.95) {
+        XX_LOGW(
+            "SummarizationMiddlewareHandle: still over the limit after compaction ({}/{}), falling back to hard truncation",
+            compressedTokens,
+            modelContextMaxToken
+        );
+        compressedMessages = hardTruncate(messages, systemCount, modelContextMaxToken);
+    }
+
+    // ---- 4. 写回会话上下文 (唯一权威) ----
+    // 压缩结果直接替换会话上下文: 图状态不再持有上下文, 无需再写通道;
+    // 同时立即写入磁盘 —— 进程在压缩后到轮末之间退出 (崩溃/被强制结束) 时,
+    // 写入数据库的已是压缩后的上下文, 重启后不会因上下文重新超限而反复压缩
+    const size_t compressedCount = compressedMessages.size();
+    const auto   newTokens
+        = co_await countTokensViaPoint(sessionId, compressedMessages, enableCountThinking);
+    out.compacted = compacted;
+    out.newTokens = newTokens;
+    session->replaceMessages(std::move(compressedMessages));
+    if (state != nullptr) {
+        agentxx::nodes::updateMessagesMeta(agentCtxPtr, *state, sessionId);
+    }
+    session->persistNow(persistReason);
+    // 压缩换掉了整份请求载荷: 上一次成功调用回报的 token 用量已经不再描述当前上下文。
+    // 不更新的话, 本轮的后续尝试 (失败重试 / 中断恢复后重新执行本函数) 仍读到压缩前的
+    // 旧值, 会判定"仍超过 75%"而再压一遍 —— 这里写成压缩后的实测值;
+    // 下一次成功调用由 modelcall 用上游回报的真实用量覆盖
+    agentCtxPtr->middlewareHandleContext->setGraphDataItemValue<size_t>(
+        sessionId,
+        agentxx::middleware::MiddlewareContext::graphDataKey_LLMTokenUsage,
+        newTokens
+    );
+
+    // 压缩完成: 后续请求的上下文已经改变, 这也是唯一值得改写提示词注入内容的
+    // 时机 —— 只标记, 不读盘 (实际重取在下一个 model call 的 start 回调里)。
+    // 内容没变时段落不动 (代价为零); 变了也只付一次 system 前缀重建, 而压缩后
+    // 上下文已经很短, 这是最便宜的时机
+    if (agentCtxPtr->promptSources) {
+        agentCtxPtr->promptSources->markDirty(
+            sessionId,
+            agentxx::agent::PromptRefreshReason::AfterCompaction
+        );
+    }
+    if (agentCtxPtr->metrics) {
+        agentCtxPtr->metrics->noteCompaction(
+            static_cast<int64_t>(oldTokens),
+            static_cast<int64_t>(newTokens)
+        );
+    }
+
+    if (mode == CompactionMode::Auto) {
+        if (compacted) {
+            // 成功压缩: 记录本次压缩后的消息条数, 供后续轮次做冷却判断
+            agentCtxPtr->middlewareHandleContext->setGraphDataItemValue<size_t>(
+                sessionId,
+                agentxx::middleware::MiddlewareContext::graphDataKey_summarizationLastMsgCount,
+                compressedCount
+            );
+        } else {
+            // 未做 LLM 压缩或失败/硬截断: 复位冷却基准
+            agentCtxPtr->middlewareHandleContext->setGraphDataItemValue<size_t>(
+                sessionId,
+                agentxx::middleware::MiddlewareContext::graphDataKey_summarizationLastMsgCount,
+                size_t{0}
+            );
+        }
+    }
+
+    // ---- 5. 更新提示消息 ----
+    // "压缩上下文 {旧}->{新}/{最大} · {耗时}"
+    // 后面空行分隔一段 "[Result]" 与摘要正文 (本次压缩写回上下文的提示词内容);
+    // 空行是 markdown 的段落分隔符, 展开渲染时 "[Result]" 才能单独成行
+    const auto durationMs
+        = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - startTime
+        )
+                                   .count());
+    vm.text = fmt::format(
+        "Summarized LLM Context {}->{}/{} · {}",
+        oldTokens,
+        newTokens,
+        modelContextMaxToken,
+        utilxx_base::formatDurationMilliseconds(durationMs)
+    );
+    if (!compactionSummary.empty()) {
+        // 摘要正文也留在提示消息里: 展开这条提示就能看到本次压缩写回的上下文内容
+        // (只有真正做了 LLM 压缩才有; 硬截断兜底不追加)
+        // - "[Result]" 前后各一个空行: 展开态按 markdown 渲染时它是独立一段
+        //   (相邻单换行会被合并成空格, 标记会跑到结果行末尾)
+        vm.text += fmt::format("\n\n[Result]\n\n{}", compactionSummary);
+    }
+    vm.tip->running = false; // 压缩结束: 撤下加载动画
+    vm.durationMs   = durationMs;
+    session->updateViewMessage(vm);
+    if (session->contextStats) {
+        session->contextStats->contextTokens    = newTokens;
+        session->contextStats->maxContextTokens = modelContextMaxToken;
+    }
+    if (session->io) {
+        session->io->sendToPeer(agentxx::agent::WireDelta{
+            .seq     = session->nextDeltaSeq(),
+            .message = std::make_shared<agentxx::agent::ViewMessage>(vm),
+            .type    = agentxx::agent::WireDelta::Type::UpdateMessage,
+        });
+    }
+    // 本次压缩结束: 清除挂起提示标记 (下次压缩重新追加提示消息)
+    agentCtxPtr->middlewareHandleContext->removeGraphDataItem(
+        sessionId,
+        agentxx::middleware::MiddlewareContext::graphDataKey_summarizationTipMsgId
+    );
+
+    co_return out;
 }
 
 asio::awaitable<bool>
@@ -1221,7 +1275,7 @@ asio::awaitable<bool>
     }
 
     // 手动压缩: 上下文取自会话 (唯一权威)
-    auto messages = session->messages();
+    const auto& messages = session->messages();
     if (messages.empty()) {
         co_await notifyDone(false);
         co_return false;
@@ -1236,153 +1290,35 @@ asio::awaitable<bool>
         }
         enableCountThinking = currentModelConfig.sendThinking;
     }
-
-    const auto startTime = std::chrono::steady_clock::now();
-    const auto startTimeMs
-        = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                   std::chrono::system_clock::now().time_since_epoch()
-        )
-                                   .count());
-    const auto oldTokens = co_await countTokensViaPoint(sessionId, messages, enableCountThinking);
-
-    // 1. 触发压缩时，先发送一条 viewMessage 提示 "正在压缩上下文"
-    agentxx::agent::ViewMessage vm = agentxx::agent::ViewMessage::makeText(
-        agentxx::agent::ViewMessage::Role::Tip,
-        "Summarizing LLM Context...",
-        startTimeMs
-    );
-    vm.tip->tipLevel = agentxx::agent::ViewMessage::TipLevel::Info;
-    // 运行中标记: 界面在折叠标记处显示加载动画, 结束更新时清除
-    vm.tip->running = true;
-    vm.collapsed    = true;
-    vm.id           = session->appendViewMessage(vm);
-    if (session->io) {
-        session->io->sendToPeer(agentxx::agent::WireDelta{
-            .seq     = session->nextDeltaSeq(),
-            .message = std::make_shared<agentxx::agent::ViewMessage>(vm),
-            .type    = agentxx::agent::WireDelta::Type::InsertMessage,
-        });
-    }
-
-    // 2. 确定性压缩 (toolcall 去重/探索折叠 + 噪音清理)
-    doSummarizeToolcall(messages);
-    cleanNoiseMessages(messages);
-
-    // 3. LLM 同上下文总结压缩
-    const size_t systemCount = (!messages.empty() && messages[0].role == "system") ? 1 : 0;
-
-    std::vector<neograph::ChatMessage> compressedMessages;
-    // 本次 LLM 压缩得到的摘要正文 (提示消息里一并展示); 硬截断兜底时为空
-    std::string compactionSummary;
-    if (messages.size() > systemCount) {
-        // 同上下文压缩请求: 当前完整上下文 (system + 全部消息) + 末尾压缩指令;
-        // 最近的消息也交给模型判断, 因此压缩后不再原样保留最近消息
-        auto toSummarize = messages;
-
-        // 压缩前清洗消息中的多模态 data URL (Base64) 降级为纯文本标签
-        downgradeMultimodalUrlsToText(toSummarize);
-        // 不清理 thinking (同自动压缩: 会让请求前缀与父会话不一致)
-
-        // 手动压缩在 agent 空闲时触发 (无 AgentRunner 中断循环), 不能走
-        // NodeInterrupt 中断委派 (无人处理会逃逸 detached 被吞), 直派模式
-        // (经功能埋点取摘要文本: 调度仍在本中间件)
-        auto summary = co_await summarizeViaPoint(sessionId, toSummarize, /*direct=*/true);
-        if (!summary.empty()) {
-            compactionSummary = summary;
-            if (systemCount > 0) {
-                compressedMessages.push_back(messages[0]);
-            }
-            // system | user | assistant (不追加最近消息, 同自动压缩)
-            compressedMessages.push_back(neograph::ChatMessage{
-                .role    = "user",
-                .content = "[Please describe previous conversation]",
-                .flags   = neograph::MessageFlag::AutoInserted | neograph::MessageFlag::Summarized,
-            });
-            compressedMessages.push_back(neograph::ChatMessage{
-                .role    = "assistant",
-                .content = fmt::format("[Previous conversation]: \n{}", summary),
-                .flags   = neograph::MessageFlag::AutoInserted | neograph::MessageFlag::Summarized,
-            });
-        } else {
-            compressedMessages = hardTruncate(messages, systemCount, modelContextMaxToken);
-        }
-    } else {
-        compressedMessages = messages;
-    }
-
-    // ---- 回退: 压缩后仍超限 (>= 95%) → 降级硬截断, 保证请求能发出 ----
-    // (与 onModelcallRunFunc 相同语义; 手动压缩也保证结果不超限)
-    if (countTokens({}, compressedMessages, enableCountThinking) >= modelContextMaxToken * 0.95) {
-        XX_LOGW(
-            "SummarizationMiddlewareHandle: still over the limit after manual compaction ({}/{}), falling back to hard truncation",
-            countTokens({}, compressedMessages, enableCountThinking),
-            modelContextMaxToken
-        );
-        compressedMessages = hardTruncate(messages, systemCount, modelContextMaxToken);
-    }
-
-    const auto newTokens
-        = co_await countTokensViaPoint(sessionId, compressedMessages, enableCountThinking);
-    session->replaceMessages(std::move(compressedMessages));
-    // 手动压缩在轮次外执行: 立即写入磁盘 (无轮末权威保存作为保证)
-    session->persistNow("manual-compaction");
-    // 同自动压缩: 改写 token 用量, 否则压缩后的第一轮请求仍按压缩前的旧值判断, 会立刻再压一次
-    agentCtxPtr->middlewareHandleContext->setGraphDataItemValue<size_t>(
+    const auto oldTokens = co_await countTokensViaPoint(
         sessionId,
-        agentxx::middleware::MiddlewareContext::graphDataKey_LLMTokenUsage,
-        newTokens
+        messages,
+        enableCountThinking
     );
-    // 压缩完成: 标记提示词来源需要重取 (只置位, 下一次 model call 的 start 回调读盘)
-    if (agentCtxPtr->promptSources) {
-        agentCtxPtr->promptSources->markDirty(
-            sessionId,
-            agentxx::agent::PromptRefreshReason::AfterCompaction
-        );
-    }
-    if (agentCtxPtr->metrics) {
-        agentCtxPtr->metrics->noteCompaction(
-            static_cast<int64_t>(oldTokens),
-            static_cast<int64_t>(newTokens)
-        );
-    }
-    const auto durationMs
-        = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                   std::chrono::steady_clock::now() - startTime
-        )
-                                   .count());
-    vm.text = fmt::format(
-        "Summarized LLM Context {}->{}/{} · {}",
-        oldTokens,
-        newTokens,
+
+    // 与自动压缩共用一条流程: 只在保存原因与提示消息处理上有区别
+    const auto outcome = co_await runCompaction(
+        sessionId,
+        CompactionMode::Manual,
+        nullptr,
         modelContextMaxToken,
-        utilxx_base::formatDurationMilliseconds(durationMs)
+        enableCountThinking,
+        oldTokens,
+        "manual-compaction"
     );
-    if (!compactionSummary.empty()) {
-        // 同自动压缩: 空行分隔的 "[Result]" + 摘要正文, 展开提示即可看到本次压缩写回的内容
-        vm.text += fmt::format("\n\n[Result]\n\n{}", compactionSummary);
+    if (!outcome.ran) {
+        co_await notifyDone(false);
+        co_return false;
     }
-    vm.tip->running = false; // 压缩结束: 撤下加载动画
-    vm.durationMs   = durationMs;
-    session->updateViewMessage(vm);
-    if (session->contextStats) {
-        session->contextStats->contextTokens    = newTokens;
-        session->contextStats->maxContextTokens = modelContextMaxToken;
-    }
-    if (session->io) {
-        session->io->sendToPeer(agentxx::agent::WireDelta{
-            .seq     = session->nextDeltaSeq(),
-            .message = std::make_shared<agentxx::agent::ViewMessage>(vm),
-            .type    = agentxx::agent::WireDelta::Type::UpdateMessage,
-        });
-        // 压缩后占用回落, 推送更新 (累计用量一并下发, 界面上的已消耗 token 不回退;
-        // 后台任务段同样带上, 否则这次推送会把侧边栏那一段清空)
-        if (session->contextStats) {
-            session->io->sendToPeer(agentxx::agent::io::makeWireContextStats(
-                agentCtxPtr,
-                sessionId,
-                *session->contextStats
-            ));
-        }
+
+    // 压缩后占用回落, 推送更新 (累计用量一并下发, 界面上的已消耗 token 不回退;
+    // 后台任务段同样带上, 否则这次推送会把侧边栏那一段清空)
+    if (session->io && session->contextStats) {
+        session->io->sendToPeer(agentxx::agent::io::makeWireContextStats(
+            agentCtxPtr,
+            sessionId,
+            *session->contextStats
+        ));
     }
 
     co_await notifyDone(true);

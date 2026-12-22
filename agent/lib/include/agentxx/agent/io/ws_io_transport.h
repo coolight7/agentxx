@@ -61,7 +61,7 @@ public:
 
     // ----- AgentIOTransportBase -----
 
-    void send(WireMessage msg) override;
+    TransportSendStatus send(WireMessage msg) override;
 
     asio::awaitable<std::optional<WireMessage>> recv() override;
 

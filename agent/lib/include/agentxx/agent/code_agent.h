@@ -23,7 +23,11 @@ namespace agent {
 class CodeAgent : public BaseAgent {
 public:
 
-    CodeAgent(std::shared_ptr<agentxx::agent::AgentConfig> in_config);
+    CodeAgent(
+        std::shared_ptr<agentxx::agent::AgentConfig> in_config,
+        std::shared_ptr<asio::io_context>            in_ioCtx = nullptr,
+        std::shared_ptr<agentxx::events::EventBus>   in_bus   = nullptr
+    );
 
     ~CodeAgent() override;
 

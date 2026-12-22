@@ -1,6 +1,8 @@
 #include "agentxx/agent/async_work.h"
 
 #include "agentxx/agent/async_wake.h"
+#include "agentxx/agent/async_work_delivery.h"
+#include "agentxx/agent/async_work_view.h"
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/config_static.h"
@@ -73,12 +75,6 @@ void installAsyncInterruptResponders(
 }
 
 namespace {
-
-/// 结果事件名 (单一事件名, 靠值里的 `asyncId` 区分是哪一条任务)
-constexpr std::string_view kAsyncDoneEvent = agentxx::events::naming::kAgentAsyncDoneEvent;
-
-/// 结果事件与任务表的归属标记 (`plugin.` 之外的自有标记, 只用于日志/诊断)
-constexpr std::string_view kAsyncOwner = agentxx::events::naming::kAgentAsyncNotifyOwner;
 
 /// 等终态时每次分片等待的上限 (毫秒)
 /// - 取消令牌只有轮询接口 (`is_cancelled`), 分片让取消最多晚这么久被看到;
@@ -1098,19 +1094,7 @@ void AsyncWorkManager::finishEntry(
 
     // ---- 结果正文留在任务项里 ----
     // - 投递 / 查询到某个会话时才写入那个会话的存储 (句柄只有接收方能读)
-    // - 这里先做预览与字节数, 取任务表锁前算完
-    {
-        // 已经收过尾: 幂等 (完成回调可能被重复调用)
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto                        it = entries_.find(entryId);
-        if (it == entries_.end()) {
-            return;
-        }
-        if (it->second.state != AsyncWorkState::Queued
-            && it->second.state != AsyncWorkState::Running) {
-            return;
-        }
-    }
+    // - 预览与字节数在取锁前算完
     const size_t      resultBytes   = content.size();
     const std::string resultPreview = previewOfText(content);
 
@@ -1127,6 +1111,8 @@ void AsyncWorkManager::finishEntry(
     std::shared_ptr<AgentContext>              creator;
     AsyncWorkEventFn                           onEvent;
     std::shared_ptr<agentxx::util::KeyMetrics> metrics;
+
+    // ---- 终态写入: 任务表 + 队列/名额 + 等待方登记一次锁内换完 ----
     {
         std::lock_guard<std::mutex> lock(mutex_);
         auto                        it = entries_.find(entryId);
@@ -1197,95 +1183,25 @@ void AsyncWorkManager::finishEntry(
         entry.resultBytes   = resultBytes;
     }
 
-    // ---- 叫醒等终态的调用 ----
-    // 它们醒来后自己读任务表 (正文只有一份来源); 有人接了正文时本次不再自动投递。
-    // 排队中取消/超时的任务同样叫醒: 否则等待方只能挂到自己的超时
-    size_t woken = 0;
-    for (auto& weak : waiters) {
-        if (auto ticket = weak.lock()) {
-            ticket->ready.store(true, std::memory_order_release);
-            ticket->wake->signal();
-            ++woken;
-        }
-    }
-
-    // ---- 结果事件: 纯广播 (插件 / 外部订阅者) ----
-    // 不再承担"把结果交给会话"的职责 (那个直接在下面做)
-    // - 正文就放在事件值里 (工具结果已按工具自己的声明裁剪过)
-    // - 监视该事件的会话/插件拿到的是同一份文本; 事件层不裁剪也不转存, 投递进会话后
-    //   由输入队列按 `userInputSummaryLimitLength` 处理; 事件记录本身受
-    //   `EventHub::Config::maxRetainedBytes` 限制
-    const std::string evName = eventName.empty() ? std::string{kAsyncDoneEvent} : eventName;
-    auto              value  = utilxx_base::Json{
-        {"asyncId",          entryId     },
-        {"kind",             toString(kind)},
-        {"name",             name          },
-        {"resultBytes",      resultBytes   },
-        {"hasError",         hasError      },
-        {"canceled",         canceled      },
-        {"errorMessage",     error         },
-        {"creatorSessionId", sessionId     },
-        {"startedAtMs",      startedAtMs   },
-        {"finishedAtMs",     finishedAtMs  },
-    };
-    value["content"] = content;
-
-    // ---- 结果回到创建者会话 (`notify_delivery`) ----
-    // 没有等待方时直接交给会话端点: 文本与旧的事件输入同一形态
-    // (`[Event] ... / [Info] ... / [Content] ...`), 界面与协议零改动
-    bool        deliveredToSession = false;
-    std::string deliveryReason;
-    if (woken == 0 && !resultClaimed && !notifyDelivery.empty() && creator
-        && creator->eventHub) {
-        agentxx::events::EventWait synthetic;
-        synthetic.spec.event = evName;
-        synthetic.spec.mode  = "first";
-        synthetic.spec.ref   = std::string{entryId};
-        // 这里不是事件等待 (直接投递): `[Info]` 的 wait 行给 `-`, 不再编一个不存在的 id
-        synthetic.waitId = "-";
-        // 投递用全文: 事件层不裁剪, 进场后由会话输入队列按阈值转存
-        const std::vector<utilxx_base::Json> values{value};
-        const auto contentText = creator->eventHub->contentText(evName, values);
-        agentxx::events::EventDelivery delivery;
-        delivery.groupKey      = agentxx::events::sessionGroupKey(sessionId);
-        delivery.text          = agentxx::events::renderEventText(synthetic, "value", contentText);
-        delivery.source        = std::string{agentxx::agent::kInputSourceEventPrefix} + evName;
-        delivery.delivery      = notifyDelivery;
-        delivery.eventName     = evName;
-        delivery.ref           = std::string{entryId};
-        // 已跑完的事必须进上下文: 会话停在暂停态也要解除
-        delivery.unpausePaused = true;
-        auto target            = agentxx::events::makeSessionEventTarget(creator, sessionId);
-        const auto outcome     = target.deliver
-                                     ? target.deliver(delivery)
-                                     : agentxx::events::EventDeliveryOutcome{};
-        deliveryReason         = outcome.reason;
-        deliveredToSession     = outcome.result == agentxx::events::DeliverResult::Queued
-                             || outcome.result == agentxx::events::DeliverResult::Deferred;
-        if (outcome.result == agentxx::events::DeliverResult::Dropped) {
-            XX_LOGW("[event_hub] event input dropped: {}", outcome.reason);
-        }
-    }
-
-    bool delivered = false;
-    if (creator && creator->eventHub) {
-        creator->eventHub->postValue(evName, std::move(value), kAsyncOwner);
-        creator->eventHub->postEnd(
-            evName,
-            utilxx_base::Json{
-                {"asyncId",  entryId              },
-                {"ok",       !hasError && !canceled},
-                {"hasError", hasError             },
-                {"canceled", canceled             },
-            },
-            kAsyncOwner
-        );
-        delivered = true;
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (auto it = entries_.find(entryId); it != entries_.end()) {
-            it->second.delivered = true;
-        }
-    }
+    // ---- 叫醒等待方 + 结果事件 + 写会话 / 只广播 ----
+    const auto delivery = deliverAsyncWorkResult(AsyncWorkDeliveryInput{
+        .entryId        = std::string{entryId},
+        .kind           = kind,
+        .name           = name,
+        .sessionId      = sessionId,
+        .eventName      = eventName,
+        .notifyDelivery = notifyDelivery,
+        .hasError       = hasError,
+        .canceled       = canceled,
+        .error          = error,
+        .content        = std::move(content),
+        .startedAtMs    = startedAtMs,
+        .finishedAtMs   = finishedAtMs,
+        .resultBytes    = resultBytes,
+        .resultClaimed  = resultClaimed,
+        .creator        = creator,
+        .waiters        = std::move(waiters),
+    });
 
     if (metrics) {
         metrics->noteAsyncWorkFinished(hasError, canceled, finishedAtMs - startedAtMs);
@@ -1297,24 +1213,26 @@ void AsyncWorkManager::finishEntry(
         toString(canceled ? AsyncWorkState::Canceled
                           : (hasError ? AsyncWorkState::Failed : AsyncWorkState::Finished)),
         hasError,
-        delivered,
-        deliveredToSession,
-        woken,
+        delivery.delivered,
+        delivery.deliveredToSession,
+        delivery.woken,
         resultClaimed,
         finishedAtMs - startedAtMs
     );
-    if (!delivered) {
+    if (!delivery.delivered) {
         XX_LOGW(
             "[async_work] {} finished but the creator has no event hub, result kept in the "
             "task table only (creatorSession={})",
             entryId,
             sessionId
         );
-    } else if (!notifyDelivery.empty() && woken == 0 && !deliveredToSession) {
+    } else if (!notifyDelivery.empty() && delivery.woken == 0
+               && !delivery.deliveredToSession) {
         XX_LOGW(
             "[async_work] {} result not put into the session ({}; creatorSession={})",
             entryId,
-            deliveryReason.empty() ? std::string{"not delivered"} : deliveryReason,
+            delivery.deliveryReason.empty() ? std::string{"not delivered"}
+                                            : delivery.deliveryReason,
             sessionId
         );
     }
@@ -1356,12 +1274,19 @@ void AsyncWorkManager::finishEntry(
         });
     }
 
-    // 过旧的任务连同结果正文一起清掉 (任务表没有别的回收路径)
-    pruneFinishedEntries();
+    // 结果事件已发布标记 + 过旧任务清理 (同一把锁)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (delivery.delivered) {
+            if (auto it = entries_.find(entryId); it != entries_.end()) {
+                it->second.delivered = true;
+            }
+        }
+        pruneFinishedEntriesLocked();
+    }
 }
 
-void AsyncWorkManager::pruneFinishedEntries() {
-    std::lock_guard<std::mutex> lock(mutex_);
+void AsyncWorkManager::pruneFinishedEntriesLocked() {
     std::vector<std::pair<uint64_t, std::string>> finished;
     size_t                                        totalBytes = 0;
     for (const auto& item : entries_) {
@@ -1570,72 +1495,12 @@ size_t AsyncWorkManager::cancelByOwner(std::string_view owner) {
 }
 
 utilxx_base::Json AsyncWorkManager::entryJson(std::string_view asyncId) const {
-    utilxx_base::Json out = utilxx_base::Json::object();
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto                        it = entries_.find(asyncId);
-        if (it == entries_.end()) {
-            return out;
-        }
-        const auto& e = it->second;
-        out           = utilxx_base::Json{
-                      {"asyncId",          e.asyncId          },
-                      {"kind",             toString(e.kind)   },
-                      {"name",             e.name             },
-                      {"state",            toString(e.state)  },
-                      {"queueKey",         e.queueKey         },
-                      {"creatorAgentId",   e.creatorAgentId   },
-                      {"creatorSessionId", e.creatorSessionId },
-                      {"owner",            e.owner            },
-                      {"agentId",          e.agentId          },
-                      {"model",            e.model            },
-                      {"createdAtMs",      e.createdAtMs      },
-                      {"startedAtMs",      e.startedAtMs      },
-                      {"finishedAtMs",     e.finishedAtMs     },
-                      {"hasError",         e.hasError         },
-                      {"canceled",         e.canceled         },
-                      {"delivered",        e.delivered        },
-                      {"resultPreview",    e.resultPreview    },
-                      {"resultBytes",      e.resultBytes      },
-                      // 中断策略属于提交快照, 诊断/测试用它确认"从配置解析到了什么"
-                      {"interruptPolicy",
-                       toString(
-                           e.internal.spec.interruptPolicy.value_or(AsyncInterruptPolicy::Bubble)
-                       )},
-        };
-        if (!e.error.empty()) {
-            out["error"] = e.error;
-        }
-        // 起跑延时与两个超时: `delayMs`/`xxTimeoutMs` 是提交时的原值,
-        // `delayRemainingMs` 是此刻还剩多少延时
-        if (e.delayMs > 0) {
-            out["delayMs"] = e.delayMs;
-        }
-        if (e.queueTimeoutMs > 0) {
-            out["queueTimeoutMs"] = e.queueTimeoutMs;
-        }
-        if (e.runTimeoutMs > 0) {
-            out["runTimeoutMs"] = e.runTimeoutMs;
-        }
-        if (e.state == AsyncWorkState::Queued && e.internal.delayUntilSteadyMs > 0) {
-            const auto now          = steadyNowMs();
-            out["delayRemainingMs"]
-                = e.internal.delayUntilSteadyMs > now ? e.internal.delayUntilSteadyMs - now : 0;
-        }
-        if (e.state == AsyncWorkState::Queued && e.internal.queueDeadlineSteadyMs != 0) {
-            const auto now          = steadyNowMs();
-            out["queueRemainingMs"]
-                = e.internal.queueDeadlineSteadyMs > now ? e.internal.queueDeadlineSteadyMs - now
-                                                         : 0;
-        }
-        // 结果正文就在任务项里 (正文只有一份来源), 锁外拷贝交给调用方
-        // - 超长正文由工具层的压缩统一处理 (工具声明了 autoSummaryOutput 时
-        //   写入接收会话的存储)
-        if (!e.resultText.empty()) {
-            out["result"] = e.resultText;
-        }
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto                        it = entries_.find(asyncId);
+    if (it == entries_.end()) {
+        return utilxx_base::Json::object();
     }
-    return out;
+    return asyncWorkEntryToJson(it->second, steadyNowMs());
 }
 
 std::shared_ptr<neograph::graph::CancelToken> AsyncWorkManager::cancelTokenFor(
@@ -1780,23 +1645,13 @@ utilxx_base::Json AsyncWorkManager::listJson(
     std::sort(hits.begin(), hits.end(), [](const AsyncWorkEntry* a, const AsyncWorkEntry* b) {
         return a->seq < b->seq;
     });
-    auto arr = utilxx_base::Json::array();
+    const auto now = steadyNowMs();
+    auto       arr = utilxx_base::Json::array();
     for (const auto* entryPtr : hits) {
-        const auto& e     = *entryPtr;
-        auto        item  = utilxx_base::Json{
-            {"asyncId",      e.asyncId         },
-            {"kind",         toString(e.kind)  },
-            {"name",         e.name            },
-            {"state",        toString(e.state) },
-            {"owner",        e.owner           },
-            {"startedAtMs",  e.startedAtMs     },
-            {"finishedAtMs", e.finishedAtMs    },
-            {"hasError",     e.hasError        },
-            {"canceled",     e.canceled        },
-        };
+        const auto& e = *entryPtr;
+        // 排队位置: 同一队列里在它前面的条数 (给模型看"还要等几个")
+        int64_t ahead = 0;
         if (e.state == AsyncWorkState::Queued) {
-            // 排队位置: 同一队列里在它前面的条数 (给模型看"还要等几个")
-            int64_t ahead = 0;
             if (auto qit = queues_.find(e.queueKey); qit != queues_.end()) {
                 for (const auto& queuedId : qit->second) {
                     if (queuedId == e.asyncId) {
@@ -1805,24 +1660,8 @@ utilxx_base::Json AsyncWorkManager::listJson(
                     ++ahead;
                 }
             }
-            item["queueAhead"] = ahead;
-            if (e.delayMs > 0) {
-                item["delayMs"] = e.delayMs;
-            }
-            if (e.internal.delayUntilSteadyMs > 0) {
-                const auto now = steadyNowMs();
-                item["delayRemainingMs"]
-                    = e.internal.delayUntilSteadyMs > now ? e.internal.delayUntilSteadyMs - now : 0;
-            }
-            if (e.internal.queueDeadlineSteadyMs != 0) {
-                const auto now = steadyNowMs();
-                item["queueRemainingMs"]
-                    = e.internal.queueDeadlineSteadyMs > now
-                          ? e.internal.queueDeadlineSteadyMs - now
-                          : 0;
-            }
         }
-        arr.push_back(std::move(item));
+        arr.push_back(asyncWorkListEntryToJson(e, ahead, now));
     }
     return arr;
 }

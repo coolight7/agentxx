@@ -377,7 +377,7 @@ asio::awaitable<void> test_delivery_rollover() {
         return g_da_sim_request_count.load() > reqBeforeTurn;
     }));
 
-    agentxx::agent::SessionPendingInput leftover;
+    agentxx::agent::MessageQueueItem leftover;
     leftover.text        = "[Event] late.arrival\n[Info]\nmode: first\nstatus: value\n[Content]\n1";
     leftover.source      = "event:late.arrival";
     leftover.delivery    = std::string{agentxx::agent::InputDelivery::NextStep};
@@ -516,7 +516,7 @@ asio::awaitable<void> test_delivery_rollover_async_result_resumes() {
 
     // 请求已发出后再塞残留输入: 本轮不会再有 modelcall, 只能靠轮末补入下一轮提升
     const std::string asyncDone{agentxx::events::naming::kAgentAsyncDoneEvent};
-    agentxx::agent::SessionPendingInput leftover;
+    agentxx::agent::MessageQueueItem leftover;
     leftover.text = "[Event] " + asyncDone
                     + "\n[Info]\nmode: first\nwait: w-1\nstatus: value\n[Content]\n"
                       "{\"asyncId\":\"async-1\",\"kind\":\"tool\",\"canceled\":true}";

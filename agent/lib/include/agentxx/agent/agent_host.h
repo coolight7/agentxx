@@ -137,8 +137,14 @@ public:
         /// 进程内根数上限 (含内置根; 超出时 [mountRoot] 返回空)
         size_t maxRoots = 8;
         /// agent 构造工厂 (默认 CodeAgent; 可注入自定义 BaseAgent 子类)
-        std::function<std::shared_ptr<BaseAgent>(std::shared_ptr<AgentConfig>)> agentFactory
-            = nullptr;
+        /// - 参数: 配置 / 容器 io_context / 建在它上面的事件总线 (根在构造时就带上,
+        ///   不事后替换)
+        std::function<std::shared_ptr<BaseAgent>(
+            std::shared_ptr<AgentConfig>,
+            std::shared_ptr<asio::io_context>,
+            std::shared_ptr<agentxx::events::EventBus>
+        )>
+            agentFactory = nullptr;
         /// 插件加载表 (进程一份: 主程序在 [loadPluginsAsync] 里 create/start 各一次)
         std::vector<agentxx::agent::PluginConfig> pluginList{};
         /// 主 agent 上下文 (主程序级配置来源: 总线 / 语言 / 模型 / 工作目录)
@@ -310,7 +316,11 @@ private:
 
     explicit AgentHost(Config cfg);
 
-    std::shared_ptr<BaseAgent> createAgentInstance(std::shared_ptr<AgentConfig> config);
+    std::shared_ptr<BaseAgent> createAgentInstance(
+        std::shared_ptr<AgentConfig>               config,
+        std::shared_ptr<asio::io_context>          ioCtx = nullptr,
+        std::shared_ptr<agentxx::events::EventBus> bus   = nullptr
+    );
     /// 从父配置派生子代理配置
     ///
     /// - 缺省 (`inherit` 全关) = 轻量子代理: 不重复建连 MCP / 不挂插件 /
@@ -374,6 +384,8 @@ private:
         const AsyncWorkSpec*                          spec           = nullptr
     );
     std::string nextAgentId();
+    /// 容器主根 (内置根) 的 agentId; 没有主根时为空
+    std::string primaryRootAgentId() const;
     void        publishProgress(
                std::string_view agentId,
                std::string_view parentAgentId,

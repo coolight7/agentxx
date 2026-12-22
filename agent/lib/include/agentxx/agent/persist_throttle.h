@@ -20,5 +20,30 @@ inline int64_t persistClockMs() {
         .count();
 }
 
+/// 节流写盘状态 (展示历史与 LLM 上下文各持一个)
+/// - 首次触发立即写出; 距上次写出不足一个窗口的后续触发合并,
+///   等下一次触发或调用方强制保存时再写出
+class ThrottledPersist {
+public:
+    /// 本次触发是否应立即写出 (从未写出, 或距上次写出已满一个窗口)
+    bool due() const noexcept {
+        return lastMs_ == 0 || persistClockMs() - lastMs_ >= kPersistThrottleMs;
+    }
+
+    /// 距上次写出是否已满一个窗口 (从未写出时返回 false)
+    bool windowElapsed() const noexcept {
+        return lastMs_ != 0 && persistClockMs() - lastMs_ >= kPersistThrottleMs;
+    }
+
+    /// 记一次实际写出并重新计时 (立即保存与强制保存后调用)
+    void markSaved() noexcept {
+        lastMs_ = persistClockMs();
+    }
+
+private:
+    /// 上次实际写出的单调时钟毫秒数 (0 = 本进程内尚未写出)
+    int64_t lastMs_ = 0;
+};
+
 } // namespace agent
 } // namespace agentxx

@@ -32,7 +32,7 @@ public:
         pair<std::unique_ptr<ChannelAgentIOTransport>, std::unique_ptr<ChannelAgentIOTransport>>
         makePair(asio::any_io_executor clientEx, asio::any_io_executor serverEx, size_t cap = 4096);
 
-    void send(WireMessage msg) override;
+    TransportSendStatus send(WireMessage msg) override;
 
     asio::awaitable<std::optional<WireMessage>> recv() override;
 

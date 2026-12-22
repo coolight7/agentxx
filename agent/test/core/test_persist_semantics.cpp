@@ -76,7 +76,7 @@ public:
     std::vector<agentxx::agent::WireDelta> deltas;
 
     /// 提示经 [sendToPeer] 发出 (WireDelta::MessageUITip): 直接记录, 不做传输
-    void sendToPeer(agentxx::agent::WireMessage msg) override {
+    bool sendToPeer(agentxx::agent::WireMessage msg) override {
         std::visit(
             [this](auto&& m) {
                 using T = std::decay_t<decltype(m)>;
@@ -86,6 +86,7 @@ public:
             },
             std::move(msg)
         );
+        return true;
     }
 
     void onDelta(const agentxx::agent::WireDelta& delta) override {

@@ -7,6 +7,8 @@
 #include "utilxx_base/container_util.h"
 #include <algorithm>
 #include <charconv>
+#include <map>
+#include <typeindex>
 
 agentxx::middleware::BaseMiddlewareHandleInterface::BaseMiddlewareHandleInterface(
     std::string_view                            in_name,
@@ -182,82 +184,71 @@ utilxx_base::Json InterruptHandleArg::listToJson(const std::vector<InterruptHand
     return relist;
 }
 
+namespace {
+
+using GraphValueCodec = agentxx::middleware::detail::GraphValueCodec;
+
+template<typename T>
+constexpr GraphValueCodec graphValueCodecFor() {
+    return GraphValueCodec{
+        &agentxx::middleware::detail::GraphValueErased<T>::toJsonAny,
+        &agentxx::middleware::detail::GraphValueErased<T>::fromJsonAny,
+    };
+}
+
+/// graphData 值类型转换表 (新增类型时在这里登记一份; 转换本体在 GraphValueTraits)
+const std::map<std::type_index, GraphValueCodec>& graphValueCodecTable() {
+    static const std::map<std::type_index, GraphValueCodec> table{
+        {std::type_index(typeid(utilxx_base::Json)), graphValueCodecFor<utilxx_base::Json>()},
+        {std::type_index(typeid(neograph::json)), graphValueCodecFor<neograph::json>()},
+        {std::type_index(typeid(std::nullptr_t)), graphValueCodecFor<std::nullptr_t>()},
+        {std::type_index(typeid(bool)), graphValueCodecFor<bool>()},
+        {std::type_index(typeid(int)), graphValueCodecFor<int>()},
+        {std::type_index(typeid(int64_t)), graphValueCodecFor<int64_t>()},
+        {std::type_index(typeid(uint64_t)), graphValueCodecFor<uint64_t>()},
+        {std::type_index(typeid(size_t)), graphValueCodecFor<size_t>()},
+        {std::type_index(typeid(float)), graphValueCodecFor<float>()},
+        {std::type_index(typeid(double)), graphValueCodecFor<double>()},
+        {std::type_index(typeid(std::string)), graphValueCodecFor<std::string>()},
+        {std::type_index(typeid(const char*)), graphValueCodecFor<const char*>()},
+        {std::type_index(typeid(std::string_view)), graphValueCodecFor<std::string_view>()},
+        {std::type_index(typeid(std::vector<std::string>)),
+         graphValueCodecFor<std::vector<std::string>>()},
+        {std::type_index(typeid(std::map<std::string, std::string, std::less<>>)),
+         graphValueCodecFor<std::map<std::string, std::string, std::less<>>>()},
+        {std::type_index(typeid(std::vector<neograph::ChatMessage>)),
+         graphValueCodecFor<std::vector<neograph::ChatMessage>>()},
+        {std::type_index(typeid(std::vector<InterruptHandleArg>)),
+         graphValueCodecFor<std::vector<InterruptHandleArg>>()},
+    };
+    return table;
+}
+
+} // namespace
+
+namespace detail {
+
+const GraphValueCodec* graphValueCodec(const std::type_info& type) {
+    const auto& table = graphValueCodecTable();
+    auto        it    = table.find(std::type_index(type));
+    return it == table.end() ? nullptr : &it->second;
+}
+
+} // namespace detail
+
 utilxx_base::Json MiddlewareContext::anyToJson(const std::any& val) {
     if (!val.has_value()) {
         return nullptr;
     }
-    auto& t = val.type();
-    if (t == typeid(utilxx_base::Json)) {
-        return std::any_cast<utilxx_base::Json>(val);
-    }
-    // 兼容: 历史路径可能仍存入 neograph::json (如未迁移的调用点),
-    // 经桥接转为业务 Json, 避免 checkpoint 写入磁盘丢值
-    if (t == typeid(neograph::json)) {
-        return agentxx::util::fromNeographJson(std::any_cast<neograph::json>(val));
-    }
-    if (t == typeid(std::nullptr_t)) {
-        return nullptr;
-    }
-    if (t == typeid(bool)) {
-        return std::any_cast<bool>(val);
-    }
-    if (t == typeid(int)) {
-        return std::any_cast<int>(val);
-    }
-    if (t == typeid(int64_t)) {
-        return std::any_cast<int64_t>(val);
-    }
-    if (t == typeid(uint64_t)) {
-        return std::any_cast<uint64_t>(val);
-    }
-    if (t == typeid(size_t)) {
-        return static_cast<uint64_t>(std::any_cast<size_t>(val));
-    }
-    if (t == typeid(float)) {
-        return static_cast<double>(std::any_cast<float>(val));
-    }
-    if (t == typeid(double)) {
-        return std::any_cast<double>(val);
-    }
-    if (t == typeid(std::string)) {
-        return std::any_cast<std::string>(val);
-    }
-    if (t == typeid(const char*)) {
-        return std::string(std::any_cast<const char*>(val));
-    }
-    if (t == typeid(std::string_view)) {
-        return std::string(std::any_cast<std::string_view>(val));
-    }
-    if (t == typeid(std::vector<std::string>)) {
-        return std::any_cast<const std::vector<std::string>&>(val);
-    }
-    // 来源键 → 文本 的动态段表 (xx_appendSystemMessage; 与 jsonToValue 的同名分支对称):
-    // 缺失时中断序列化 graphData 到 state checkpoint 会把该键写成 null, 重启恢复后丢段
-    if (t == typeid(std::map<std::string, std::string, std::less<>>)) {
-        auto& sections = std::any_cast<const std::map<std::string, std::string, std::less<>>&>(val);
-        auto  saved    = utilxx_base::Json::object();
-        for (const auto& [key, text] : sections) {
-            saved[key] = text;
-        }
-        return saved;
-    }
-    if (t == typeid(std::vector<neograph::ChatMessage>)) {
-        auto& msgs = std::any_cast<const std::vector<neograph::ChatMessage>&>(val);
-        auto  arr  = utilxx_base::Json::array();
-        for (const auto& msg : msgs) {
-            neograph::json nj;
-            neograph::to_json(nj, msg);
-            arr.push_back(agentxx::util::fromNeographJson(nj));
-        }
-        return arr;
-    }
-    if (t == typeid(std::vector<InterruptHandleArg>)) {
-        return InterruptHandleArg::listToJson(
-            std::any_cast<const std::vector<InterruptHandleArg>&>(val)
-        );
+    if (const auto* codec = detail::graphValueCodec(val.type());
+        codec != nullptr && codec->toJson != nullptr) {
+        return codec->toJson(val);
     }
     // 未覆盖类型: 记录错误并返回 null，避免静默丢值导致 checkpoint 恢复丢失
-    XX_LOGE("MiddlewareContext::anyToJson: unsupported type `{}`, checkpoint value lost", t.name());
+    XX_LOGE(
+        "MiddlewareContext::anyToJson: unsupported type `{}`, checkpoint value lost",
+        val.type().name()
+    );
     return nullptr;
 }
 

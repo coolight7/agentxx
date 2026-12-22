@@ -688,7 +688,7 @@ asio::awaitable<void> test_event_inject_has_no_source_prefix() {
     if (!session) {
         co_return;
     }
-    agentxx::agent::SessionPendingInput input;
+    agentxx::agent::MessageQueueItem input;
     input.text        = "[Event] chat.message\n[Info]\nmode: first\nstatus: value\n[Content]\nhi";
     input.source      = std::string{agentxx::agent::kInputSourceEventPrefix} + "chat.message";
     input.delivery    = std::string{agentxx::agent::InputDelivery::Inject};

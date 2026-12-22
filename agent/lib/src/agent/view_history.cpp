@@ -170,12 +170,7 @@ std::vector<std::string> ViewHistory::replaceAll(std::vector<ViewMessage> msgs) 
 
 void ViewHistory::setStoreHooks(SessionStoreHooks hooks) {
     assertIoThread();
-    hooks_ = ViewHooks{
-        .onAppendViewMessage   = std::move(hooks.onAppendViewMessage),
-        .onUpdateViewMessage   = std::move(hooks.onUpdateViewMessage),
-        .onLoadViewPage        = std::move(hooks.onLoadViewPage),
-        .onRewriteViewMessages = std::move(hooks.onRewriteViewMessages),
-    };
+    hooks_ = std::move(hooks);
 }
 
 void ViewHistory::restore(
@@ -371,8 +366,7 @@ void ViewHistory::enqueueViewPersist(PendingViewOp op) {
         }
     }
     pendingViewOps_.push_back(std::move(op));
-    const auto nowMs = persistClockMs();
-    if (viewLastPersistMs_ == 0 || nowMs - viewLastPersistMs_ >= kPersistThrottleMs) {
+    if (persist_.due()) {
         // 首次触发 / 距上次写入磁盘已超窗口: 立即回放全部待写入磁盘的操作 (含本条)
         flushPendingViewOps();
     }
@@ -407,7 +401,7 @@ void ViewHistory::flushPendingViewOps() {
         }
     }
     pendingViewOps_.clear();
-    viewLastPersistMs_ = persistClockMs();
+    persist_.markSaved();
     // 队列表清空了: 之前因"待写入磁盘不为空"而推迟的淘汰现在可以做
     if (viewEvictPending_) {
         maybeEvictViewWindow();
@@ -421,8 +415,7 @@ void ViewHistory::flushPendingWrites() {
 
 void ViewHistory::flushThrottled() {
     assertIoThread();
-    if (!pendingViewOps_.empty() && viewLastPersistMs_ != 0
-        && persistClockMs() - viewLastPersistMs_ >= kPersistThrottleMs) {
+    if (!pendingViewOps_.empty() && persist_.windowElapsed()) {
         flushPendingViewOps();
     }
 }

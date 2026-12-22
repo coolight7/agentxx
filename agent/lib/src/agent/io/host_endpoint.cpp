@@ -47,6 +47,128 @@ constexpr auto kUplinkWarnCooldown = std::chrono::seconds{30};
 constexpr std::string_view kEvtClientAttached = agentxx::events::Topic::HostClientAttached;
 constexpr std::string_view kEvtServerPlugins  = agentxx::events::Topic::HostServerPlugins;
 
+/// 线消息在 HostEndpoint 收包入口的分流级别
+/// - Host / Agent / Session 由 HostEndpoint 按表分发; Ignore 是客户端不该发的下行消息
+/// - 新增 WireMessage 成员时必须补一条 WireRouteOf 特化, 否则下方 static_assert 失败
+enum class WireRoute : uint8_t { Host, Agent, Session, Ignore };
+
+template<typename T>
+struct WireRouteOf;
+
+#define AGENTXX_WIRE_ROUTE(T, R) \
+    template<>                   \
+    struct WireRouteOf<T> {      \
+        static constexpr WireRoute value = WireRoute::R; \
+    }
+
+AGENTXX_WIRE_ROUTE(WireHello, Host);
+AGENTXX_WIRE_ROUTE(WireReply, Host);
+AGENTXX_WIRE_ROUTE(WireBroadcastWatch, Host);
+AGENTXX_WIRE_ROUTE(WireSessionFocus, Host);
+AGENTXX_WIRE_ROUTE(WireSessionUnfocus, Host);
+
+AGENTXX_WIRE_ROUTE(WireListSessions, Agent);
+AGENTXX_WIRE_ROUTE(WireRenameSession, Agent);
+AGENTXX_WIRE_ROUTE(WireModelAdd, Agent);
+AGENTXX_WIRE_ROUTE(WireModelRemove, Agent);
+AGENTXX_WIRE_ROUTE(WirePermissionSet, Agent);
+AGENTXX_WIRE_ROUTE(WireHostToolRegister, Agent);
+AGENTXX_WIRE_ROUTE(WireHostToolUnregister, Agent);
+AGENTXX_WIRE_ROUTE(WirePluginDataUp, Agent);
+AGENTXX_WIRE_ROUTE(WireGetAppendComponentInfo, Agent);
+
+AGENTXX_WIRE_ROUTE(WireUserInput, Session);
+AGENTXX_WIRE_ROUTE(WireCancel, Session);
+AGENTXX_WIRE_ROUTE(WireSelectModel, Session);
+AGENTXX_WIRE_ROUTE(WireInterruptResponse, Session);
+AGENTXX_WIRE_ROUTE(WireInterruptAndRunNext, Session);
+AGENTXX_WIRE_ROUTE(WireClearMessageQueue, Session);
+AGENTXX_WIRE_ROUTE(WireRemoveQueueItem, Session);
+AGENTXX_WIRE_ROUTE(WireGetContext, Session);
+AGENTXX_WIRE_ROUTE(WireCompactContext, Session);
+AGENTXX_WIRE_ROUTE(WireGetViewMessages, Session);
+AGENTXX_WIRE_ROUTE(WireListDir, Session);
+
+AGENTXX_WIRE_ROUTE(WireHelloAck, Ignore);
+AGENTXX_WIRE_ROUTE(WireError, Ignore);
+AGENTXX_WIRE_ROUTE(WireLog, Ignore);
+AGENTXX_WIRE_ROUTE(WireBroadcastValue, Ignore);
+AGENTXX_WIRE_ROUTE(WireAgentList, Ignore);
+AGENTXX_WIRE_ROUTE(WireHostToolCall, Ignore);
+AGENTXX_WIRE_ROUTE(WireModelList, Ignore);
+AGENTXX_WIRE_ROUTE(WirePermissionState, Ignore);
+AGENTXX_WIRE_ROUTE(WirePluginData, Ignore);
+AGENTXX_WIRE_ROUTE(WireInterruptRequest, Ignore);
+AGENTXX_WIRE_ROUTE(WireInterruptExpired, Ignore);
+AGENTXX_WIRE_ROUTE(WireDelta, Ignore);
+AGENTXX_WIRE_ROUTE(WireSyncPayload, Ignore);
+AGENTXX_WIRE_ROUTE(WireTurnResult, Ignore);
+AGENTXX_WIRE_ROUTE(WireContextStats, Ignore);
+AGENTXX_WIRE_ROUTE(WireModelInfo, Ignore);
+AGENTXX_WIRE_ROUTE(WireMessageQueueUpdate, Ignore);
+AGENTXX_WIRE_ROUTE(WireSessionTitle, Ignore);
+AGENTXX_WIRE_ROUTE(WireAsyncWorks, Ignore);
+
+#undef AGENTXX_WIRE_ROUTE
+
+/// 每条路由下各有哪类消息由哪些处理分支接住 (增删业务消息时这几个列表一起改)
+template<typename T>
+constexpr bool isHostWireHandler() {
+    return std::is_same_v<T, WireHello> || std::is_same_v<T, WireReply>
+           || std::is_same_v<T, WireBroadcastWatch> || std::is_same_v<T, WireSessionFocus>
+           || std::is_same_v<T, WireSessionUnfocus>;
+}
+
+template<typename T>
+constexpr bool isAgentWireHandler() {
+    return std::is_same_v<T, WireListSessions> || std::is_same_v<T, WireRenameSession>
+           || std::is_same_v<T, WireModelAdd> || std::is_same_v<T, WireModelRemove>
+           || std::is_same_v<T, WirePermissionSet> || std::is_same_v<T, WireHostToolRegister>
+           || std::is_same_v<T, WireHostToolUnregister>
+           || std::is_same_v<T, WireGetAppendComponentInfo>
+           || std::is_same_v<T, WirePluginDataUp>;
+}
+
+template<typename T>
+constexpr bool isSessionWireHandler() {
+    return std::is_same_v<T, WireUserInput> || std::is_same_v<T, WireCancel>
+           || std::is_same_v<T, WireSelectModel> || std::is_same_v<T, WireInterruptResponse>
+           || std::is_same_v<T, WireInterruptAndRunNext>
+           || std::is_same_v<T, WireClearMessageQueue>
+           || std::is_same_v<T, WireRemoveQueueItem> || std::is_same_v<T, WireGetContext>
+           || std::is_same_v<T, WireCompactContext>
+           || std::is_same_v<T, WireGetViewMessages> || std::is_same_v<T, WireListDir>;
+}
+
+template<typename T>
+inline constexpr bool kHasWireRoute = requires { WireRouteOf<T>::value; };
+
+template<size_t I>
+constexpr bool wireRouteCovered() {
+    using T = std::variant_alternative_t<I, WireMessage>;
+    if constexpr (!kHasWireRoute<T>) {
+        return false;
+    } else if constexpr (WireRouteOf<T>::value == WireRoute::Host) {
+        return isHostWireHandler<T>();
+    } else if constexpr (WireRouteOf<T>::value == WireRoute::Agent) {
+        return isAgentWireHandler<T>();
+    } else if constexpr (WireRouteOf<T>::value == WireRoute::Session) {
+        return isSessionWireHandler<T>();
+    } else {
+        return true;
+    }
+}
+
+template<size_t... I>
+constexpr bool allWireRoutesCovered(std::index_sequence<I...>) {
+    return (wireRouteCovered<I>() && ...);
+}
+
+static_assert(
+    allWireRoutesCovered(std::make_index_sequence<std::variant_size_v<WireMessage>>{}),
+    "WireMessage route table/handler coverage: add a route and handler for new message types"
+);
+
 /// 会话标题规范化: 去首尾空白、换行/制表符折叠为空格、限长
 std::string normalizeSessionTitle(std::string_view raw) {
     static constexpr size_t kMaxTitleChars = 120;
@@ -995,17 +1117,11 @@ void AgentEndpoint::routeSessionMessage(
     std::visit(
         [&](auto&& m) {
             using T = std::decay_t<decltype(m)>;
-            if constexpr (std::is_same_v<T, WireSessionTitle>
-                          || std::is_same_v<T, WireDelta>) {
+            // 路由表与上面的 static_assert 保证 Session 路由的类型都在下面有分支
+            if constexpr (WireRouteOf<T>::value != WireRoute::Session) {
                 return;
             } else {
-                const std::string sessionId = [&]() -> std::string {
-                    if constexpr (requires { m.sessionId; }) {
-                        return m.sessionId;
-                    } else {
-                        return {};
-                    }
-                }();
+                const std::string sessionId = m.sessionId;
                 if (sessionId.empty()) {
                     if (auto ep = endpoint_.lock()) {
                         ep->replyFail(
@@ -1479,18 +1595,18 @@ void HostEndpoint::onDisconnect(const std::shared_ptr<AgentIOTransportBase>& tra
     }
 }
 
-void HostEndpoint::sendToConnection(
+bool HostEndpoint::sendToConnection(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     WireMessage                                  msg
 ) {
     if (!transport) {
-        return;
+        return false;
     }
     if (!transport->alive()) {
         XX_LOGD("[host_endpoint] drop message to disconnected connection");
-        return;
+        return false;
     }
-    transport->send(std::move(msg));
+    return transport->send(std::move(msg)) == TransportSendStatus::Sent;
 }
 
 void HostEndpoint::replyOk(
@@ -1525,7 +1641,7 @@ void HostEndpoint::replyFail(
     sendToConnection(transport, WireMessage{std::move(reply)});
 }
 
-void HostEndpoint::publishSession(
+bool HostEndpoint::publishSession(
     const std::string& agentId,
     const std::string& sessionId,
     WireMessage        msg
@@ -1537,6 +1653,7 @@ void HostEndpoint::publishSession(
             observer(agentId, sessionId, msg);
         }
     }
+    bool allAccepted = true;
     for (auto& [transport, state] : connections_) {
         // 未握手的连接不收会话推送: 握手前协议只收发 hello
         if (!transport || !transport->alive() || !state.handshaken) {
@@ -1546,23 +1663,30 @@ void HostEndpoint::publishSession(
         if (state.focus.find(key) == state.focus.end()) {
             continue;
         }
-        transport->send(msg);
+        if (transport->send(msg) != TransportSendStatus::Sent) {
+            allAccepted = false;
+        }
     }
+    return allAccepted;
 }
 
-void HostEndpoint::publishAgent(const std::string& agentId, WireMessage msg) {
+bool HostEndpoint::publishAgent(const std::string& agentId, WireMessage msg) {
     (void)agentId;
-    publishHost(std::move(msg));
+    return publishHost(std::move(msg));
 }
 
-void HostEndpoint::publishHost(WireMessage msg) {
+bool HostEndpoint::publishHost(WireMessage msg) {
+    bool allAccepted = true;
     for (auto& [transport, state] : connections_) {
         // 未握手的连接不收广播: 握手前协议只收发 hello
         if (!transport || !transport->alive() || !state.handshaken) {
             continue;
         }
-        transport->send(msg);
+        if (transport->send(msg) != TransportSendStatus::Sent) {
+            allAccepted = false;
+        }
     }
+    return allAccepted;
 }
 
 void HostEndpoint::publishSessionSyncAll(const std::string& agentId, const std::string& sessionId) {
@@ -1702,22 +1826,20 @@ void HostEndpoint::dispatchMessage(
     std::visit(
         [&](auto&& m) {
             using T = std::decay_t<decltype(m)>;
-            if constexpr (std::is_same_v<T, WireHello>) {
-                handleHello(transport, m);
-            } else if constexpr (std::is_same_v<T, WireBroadcastWatch>) {
-                handleBroadcastWatch(transport, m);
-            } else if constexpr (std::is_same_v<T, WireSessionFocus>) {
-                handleSessionFocus(transport, m);
-            } else if constexpr (std::is_same_v<T, WireSessionUnfocus>) {
-                handleSessionUnfocus(transport, m);
+            if constexpr (WireRouteOf<T>::value == WireRoute::Host) {
+                // WireReply 已在上方提前接走
+                if constexpr (std::is_same_v<T, WireHello>) {
+                    handleHello(transport, m);
+                } else if constexpr (std::is_same_v<T, WireBroadcastWatch>) {
+                    handleBroadcastWatch(transport, m);
+                } else if constexpr (std::is_same_v<T, WireSessionFocus>) {
+                    handleSessionFocus(transport, m);
+                } else if constexpr (std::is_same_v<T, WireSessionUnfocus>) {
+                    handleSessionUnfocus(transport, m);
+                }
             } else if constexpr (
-                std::is_same_v<T, WireListSessions> || std::is_same_v<T, WireRenameSession>
-                || std::is_same_v<T, WireModelAdd> || std::is_same_v<T, WireModelRemove>
-                || std::is_same_v<T, WirePermissionSet>
-                || std::is_same_v<T, WireHostToolRegister>
-                || std::is_same_v<T, WireHostToolUnregister>
-                || std::is_same_v<T, WireGetAppendComponentInfo>
-                || std::is_same_v<T, WirePluginDataUp>
+                WireRouteOf<T>::value == WireRoute::Agent
+                || WireRouteOf<T>::value == WireRoute::Session
             ) {
                 const std::string agentId = m.agentId;
                 const uint64_t    reqId   = m.reqId;
@@ -1731,7 +1853,9 @@ void HostEndpoint::dispatchMessage(
                     );
                     return;
                 }
-                if constexpr (std::is_same_v<T, WireListSessions>) {
+                if constexpr (WireRouteOf<T>::value == WireRoute::Session) {
+                    ep->routeSessionMessage(transport, WireMessage{std::forward<T>(m)}, reqId);
+                } else if constexpr (std::is_same_v<T, WireListSessions>) {
                     ep->handleListSessions(transport, m, reqId);
                 } else if constexpr (std::is_same_v<T, WireRenameSession>) {
                     ep->handleRenameSession(transport, m, reqId);
@@ -1750,30 +1874,6 @@ void HostEndpoint::dispatchMessage(
                 } else if constexpr (std::is_same_v<T, WirePluginDataUp>) {
                     ep->handlePluginDataUp(transport, m, reqId);
                 }
-            } else if constexpr (
-                std::is_same_v<T, WireUserInput> || std::is_same_v<T, WireCancel>
-                || std::is_same_v<T, WireSelectModel>
-                || std::is_same_v<T, WireInterruptResponse>
-                || std::is_same_v<T, WireInterruptAndRunNext>
-                || std::is_same_v<T, WireClearMessageQueue>
-                || std::is_same_v<T, WireRemoveQueueItem>
-                || std::is_same_v<T, WireGetContext>
-                || std::is_same_v<T, WireCompactContext>
-                || std::is_same_v<T, WireGetViewMessages> || std::is_same_v<T, WireListDir>
-            ) {
-                const std::string agentId = m.agentId;
-                const uint64_t    reqId   = m.reqId;
-                auto              ep      = agentId.empty() ? nullptr : findAgentEndpoint(agentId);
-                if (!ep) {
-                    replyFail(
-                        transport,
-                        reqId,
-                        WireReplyReason::AgentNotFound,
-                        fmt::format("agent '{}' is not mounted", agentId)
-                    );
-                    return;
-                }
-                ep->routeSessionMessage(transport, WireMessage{std::forward<T>(m)}, reqId);
             } else {
                 // 客户端不该发的下行消息: 记日志丢弃
                 XX_LOGD("[host_endpoint] ignore unexpected message from client");

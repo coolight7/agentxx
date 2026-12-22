@@ -13,6 +13,7 @@
 #include <any>
 #include <cstdlib>
 #include <functional>
+#include <map>
 #include <memory>
 #include <neograph/llm/rate_limited_provider.h>
 #include <neograph/llm/schema_provider.h>
@@ -22,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <typeinfo>
 #include <vector>
 
 namespace asio = ::boost::asio;
@@ -61,6 +63,230 @@ template<typename T>
 struct MiddlewareGraphDataKey {
     std::string_view name;
 };
+
+/// graphData 值类型的双向转换 (每个受支持类型一份特化)
+/// - 新增类型: 写一份 GraphValueTraits 特化, 并加入 middleware.cpp 的转换表
+/// - 序列化 (anyToJson) 与恢复 (jsonToValue / ensureAnyType) 都经这份实现
+///   与按 typeid 登记的表, 不再在各处分别列一遍类型分支
+template<typename T>
+struct GraphValueTraits;
+
+template<>
+struct GraphValueTraits<utilxx_base::Json> {
+    static utilxx_base::Json toJson(const utilxx_base::Json& v) {
+        return v;
+    }
+    static utilxx_base::Json fromJson(const utilxx_base::Json& j) {
+        return j;
+    }
+};
+
+template<>
+struct GraphValueTraits<neograph::json> {
+    static utilxx_base::Json toJson(const neograph::json& v) {
+        return agentxx::util::fromNeographJson(v);
+    }
+    static neograph::json fromJson(const utilxx_base::Json& j) {
+        return agentxx::util::toNeographJson(j);
+    }
+};
+
+template<>
+struct GraphValueTraits<std::nullptr_t> {
+    static utilxx_base::Json toJson(std::nullptr_t) {
+        return nullptr;
+    }
+    static std::nullptr_t fromJson(const utilxx_base::Json&) {
+        return nullptr;
+    }
+};
+
+template<>
+struct GraphValueTraits<bool> {
+    static utilxx_base::Json toJson(bool v) {
+        return v;
+    }
+    static bool fromJson(const utilxx_base::Json& j) {
+        return j.is_boolean() ? j.get<bool>() : false;
+    }
+};
+
+template<>
+struct GraphValueTraits<int> {
+    static utilxx_base::Json toJson(int v) {
+        return v;
+    }
+    static int fromJson(const utilxx_base::Json& j) {
+        return j.is_number_integer() ? j.get<int>() : 0;
+    }
+};
+
+template<>
+struct GraphValueTraits<int64_t> {
+    static utilxx_base::Json toJson(int64_t v) {
+        return v;
+    }
+    static int64_t fromJson(const utilxx_base::Json& j) {
+        return j.is_number_integer() ? j.get<int64_t>() : 0;
+    }
+};
+
+template<>
+struct GraphValueTraits<uint64_t> {
+    static utilxx_base::Json toJson(uint64_t v) {
+        return v;
+    }
+    static uint64_t fromJson(const utilxx_base::Json& j) {
+        return j.is_number_integer() ? j.get<uint64_t>() : 0;
+    }
+};
+
+template<>
+struct GraphValueTraits<float> {
+    static utilxx_base::Json toJson(float v) {
+        return static_cast<double>(v);
+    }
+    static float fromJson(const utilxx_base::Json& j) {
+        return j.is_number() ? static_cast<float>(j.get<double>()) : 0.0F;
+    }
+};
+
+template<>
+struct GraphValueTraits<double> {
+    static utilxx_base::Json toJson(double v) {
+        return v;
+    }
+    static double fromJson(const utilxx_base::Json& j) {
+        return j.is_number() ? j.get<double>() : 0.0;
+    }
+};
+
+template<>
+struct GraphValueTraits<std::string> {
+    static utilxx_base::Json toJson(const std::string& v) {
+        return v;
+    }
+    static std::string fromJson(const utilxx_base::Json& j) {
+        if (j.is_string()) {
+            return j.get<std::string>();
+        }
+        if (j.is_number()) {
+            return j.dump();
+        }
+        return {};
+    }
+};
+
+template<>
+struct GraphValueTraits<const char*> {
+    static utilxx_base::Json toJson(const char* v) {
+        return v != nullptr ? std::string{v} : std::string{};
+    }
+    static const char* fromJson(const utilxx_base::Json&) {
+        return "";
+    }
+};
+
+template<>
+struct GraphValueTraits<std::string_view> {
+    static utilxx_base::Json toJson(std::string_view v) {
+        return std::string{v};
+    }
+    static std::string_view fromJson(const utilxx_base::Json&) {
+        return {};
+    }
+};
+
+template<>
+struct GraphValueTraits<std::vector<std::string>> {
+    static utilxx_base::Json toJson(const std::vector<std::string>& v) {
+        return v;
+    }
+    static std::vector<std::string> fromJson(const utilxx_base::Json& j) {
+        return j.is_array() ? j.get<std::vector<std::string>>() : std::vector<std::string>{};
+    }
+};
+
+template<>
+struct GraphValueTraits<std::map<std::string, std::string, std::less<>>> {
+    using Map = std::map<std::string, std::string, std::less<>>;
+    static utilxx_base::Json toJson(const Map& sections) {
+        auto saved = utilxx_base::Json::object();
+        for (const auto& [key, text] : sections) {
+            saved[key] = text;
+        }
+        return saved;
+    }
+    static Map fromJson(const utilxx_base::Json& j) {
+        Map out;
+        if (j.is_object()) {
+            for (const auto& item : j.items()) {
+                if (item.second.is_string()) {
+                    out[item.first] = item.second.get<std::string>();
+                }
+            }
+        }
+        return out;
+    }
+};
+
+template<>
+struct GraphValueTraits<std::vector<neograph::ChatMessage>> {
+    static utilxx_base::Json toJson(const std::vector<neograph::ChatMessage>& msgs) {
+        auto arr = utilxx_base::Json::array();
+        for (const auto& msg : msgs) {
+            neograph::json nj;
+            neograph::to_json(nj, msg);
+            arr.push_back(agentxx::util::fromNeographJson(nj));
+        }
+        return arr;
+    }
+    static std::vector<neograph::ChatMessage> fromJson(const utilxx_base::Json& j) {
+        std::vector<neograph::ChatMessage> msgs;
+        if (j.is_array()) {
+            for (const auto& item : j) {
+                neograph::ChatMessage msg;
+                neograph::from_json(agentxx::util::toNeographJson(item), msg);
+                msgs.push_back(std::move(msg));
+            }
+        }
+        return msgs;
+    }
+};
+
+template<>
+struct GraphValueTraits<std::vector<InterruptHandleArg>> {
+    static utilxx_base::Json toJson(const std::vector<InterruptHandleArg>& msgs) {
+        return InterruptHandleArg::listToJson(msgs);
+    }
+    static std::vector<InterruptHandleArg> fromJson(const utilxx_base::Json& j) {
+        return j.is_array() ? InterruptHandleArg::listFromJson(j)
+                            : std::vector<InterruptHandleArg>{};
+    }
+};
+
+namespace detail {
+
+/// 一个值类型的序列化 / 恢复入口 (按 typeid 登记)
+struct GraphValueCodec {
+    utilxx_base::Json (*toJson)(const std::any&) = nullptr;
+    std::any (*fromJson)(const utilxx_base::Json&) = nullptr;
+};
+
+template<typename T>
+struct GraphValueErased {
+    static utilxx_base::Json toJsonAny(const std::any& val) {
+        return GraphValueTraits<T>::toJson(std::any_cast<T>(val));
+    }
+    static std::any fromJsonAny(const utilxx_base::Json& j) {
+        return std::any(GraphValueTraits<T>::fromJson(j));
+    }
+};
+
+/// 按 typeid 查 graphData 值类型转换表 (未登记返回 nullptr)
+const GraphValueCodec* graphValueCodec(const std::type_info& type);
+
+} // namespace detail
 
 class MiddlewareContext {
 public:
@@ -150,79 +376,7 @@ public:
     /// 将 utilxx_base::Json 转为 T（用于从 state 恢复后按需转换）
     template<typename T>
     static T jsonToValue(const utilxx_base::Json& j) {
-        if constexpr (std::is_same_v<T, utilxx_base::Json>) {
-            return j;
-        } else if constexpr (std::is_same_v<T, std::string>) {
-            if (j.is_string()) {
-                return j.get<std::string>();
-            }
-            if (j.is_number()) {
-                return j.dump();
-            }
-            return {};
-        } else if constexpr (std::is_same_v<T, bool>) {
-            if (j.is_boolean()) {
-                return j.get<bool>();
-            }
-            return {};
-        } else if constexpr (std::is_same_v<T, int>) {
-            if (j.is_number_integer()) {
-                return j.get<int>();
-            }
-            return {};
-        } else if constexpr (std::is_same_v<T, int64_t>) {
-            if (j.is_number_integer()) {
-                return j.get<int64_t>();
-            }
-            return {};
-        } else if constexpr (std::is_same_v<T, size_t>) {
-            if (j.is_number_integer()) {
-                return j.get<size_t>();
-            }
-            return {};
-        } else if constexpr (std::is_same_v<T, double>) {
-            if (j.is_number()) {
-                return j.get<double>();
-            }
-            return {};
-        } else if constexpr (std::is_same_v<T, std::vector<std::string>>) {
-            if (j.is_array()) {
-                return j.get<std::vector<std::string>>();
-            }
-            return {};
-        } else if constexpr (std::is_same_v<T, std::map<std::string, std::string, std::less<>>>) {
-            // 来源键 → 文本 的动态段表 (记忆文件 / 技能清单等片段)
-            std::map<std::string, std::string, std::less<>> out;
-            if (j.is_object()) {
-                for (const auto& item : j.items()) {
-                    if (item.second.is_string()) {
-                        out[item.first] = item.second.get<std::string>();
-                    }
-                }
-            }
-            return out;
-        } else if constexpr (std::is_same_v<T, std::vector<neograph::ChatMessage>>) {
-            std::vector<neograph::ChatMessage> msgs;
-            if (j.is_array()) {
-                for (const auto& item : j) {
-                    neograph::ChatMessage msg;
-                    // item 为 utilxx_base::Json: 经桥接转回 neograph::json 再反序列化
-                    // (middleware.h 不直引 bridge 头, 此处经 dump/parse 文本中转,
-                    //  graphData 恢复为低频路径, 开销可忽略)
-                    neograph::from_json(neograph::json::parse(item.dump()), msg);
-                    msgs.push_back(std::move(msg));
-                }
-            }
-            return msgs;
-        } else if constexpr (std::is_same_v<T, std::vector<InterruptHandleArg>>) {
-            std::vector<InterruptHandleArg> msgs;
-            if (j.is_array()) {
-                msgs = InterruptHandleArg::listFromJson(j);
-            }
-            return msgs;
-        } else {
-            static_assert(sizeof(T) == 0, "jsonToValue: unsupported type T");
-        }
+        return GraphValueTraits<T>::fromJson(j);
     }
 
     /// 确保 std::any 中的值类型为 T，支持双向自动转换:

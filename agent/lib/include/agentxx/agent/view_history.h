@@ -2,6 +2,7 @@
 
 #include "agentxx/agent/conversation_types.h"
 #include "agentxx/agent/io_thread_bound.h"
+#include "agentxx/agent/persist_throttle.h"
 #include "agentxx/agent/session_store_hooks.h"
 #include <cstdint>
 #include <functional>
@@ -223,16 +224,6 @@ private:
         uint64_t seq      = 0; ///< isAppend 时的展示历史持久化序号 (见 [lastViewSeq])
     };
 
-    /// 持久化回调 (可选; 为空时不写入数据库, 也不淘汰窗口)
-    struct ViewHooks {
-        std::function<void(const ViewMessage&, uint64_t, uint64_t)> onAppendViewMessage;
-        std::function<void(const ViewMessage&)>                     onUpdateViewMessage;
-        std::function<std::vector<ViewMessage>(uint64_t, uint32_t)> onLoadViewPage;
-        std::function<
-            void(const std::vector<ViewMessage>&, uint64_t msgIdCounter, uint64_t viewSeqCounter)>
-            onRewriteViewMessages;
-    };
-
     /// 窗口内某条消息的绝对下标; 不在窗口 (已淘汰) 时为空
     /// - 走 [msgIndex_]; 索引缺失或失效时线性扫描窗口并修复索引 (防御)
     std::optional<uint64_t> absoluteIndexOfId(std::string_view id) const;
@@ -246,7 +237,8 @@ private:
     /// 回放并清空待写入磁盘队列 (更新节流时间戳)
     void flushPendingViewOps();
 
-    ViewHooks hooks_;
+    /// 持久化回调 (与会话共用同一份 SessionStoreHooks; 本类只用其中四个)
+    SessionStoreHooks hooks_;
 
     /// 窗口内消息 id → 绝对下标索引 (仅 ioContext 线程读写)
     /// - 供 update 的 O(1) 定位: tool 结果写回按 msgId 更新消息,
@@ -282,8 +274,8 @@ private:
     /// 关键指标 (弱引用; 为空时不计数)
     std::weak_ptr<agentxx::util::KeyMetrics> metrics_;
 
-    /// 上次展示历史实际写入磁盘时刻 (steady ms; 0 = 本进程内尚未写过)
-    int64_t viewLastPersistMs_ = 0;
+    /// 节流写盘状态 (与 LLM 上下文共用同一套判定)
+    ThrottledPersist persist_;
 };
 
 } // namespace agent

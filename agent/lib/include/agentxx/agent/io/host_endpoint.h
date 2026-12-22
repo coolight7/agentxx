@@ -110,7 +110,7 @@ public:
 
     SessionIOAdapter(asio::any_io_executor ex, std::weak_ptr<SessionRuntime> runtime);
 
-    void sendToPeer(WireMessage msg) override;
+    bool sendToPeer(WireMessage msg) override;
 
     asio::awaitable<std::optional<std::string>> getInput() override;
 
@@ -348,7 +348,8 @@ public:
     // ----- 供 BaseAgent 输出与中断使用 (经 SessionIOAdapter) -----
 
     /// 会话产出的一条消息 (delta / 上下文统计 / 轮次结果 ...): 记录重放缓冲后发布
-    void publishFromSession(WireMessage msg);
+    /// - 返回 false = 至少一条关注连接未受理 (发送队列满或已关闭)
+    bool publishFromSession(WireMessage msg);
 
     asio::awaitable<utilxx_base::Json> handleInterrupt(
         std::string_view interruptNode,
@@ -431,7 +432,8 @@ private:
 
     // ----- 发布 -----
 
-    void publish(WireMessage msg);
+    /// 返回 false = 至少一个接收方未受理 (发送队列满或已关闭)
+    bool publish(WireMessage msg);
     void sendContextStats();
     void sendMessageQueueUpdate();
     void publishModelInfo();
@@ -872,17 +874,19 @@ public:
     // ----- 出站 -----
 
     /// 会话级推送: 只发给关注该会话的连接
-    void publishSession(const std::string& agentId, const std::string& sessionId, WireMessage msg);
-    /// agent 级推送: 发给所有连接
-    void publishAgent(const std::string& agentId, WireMessage msg);
-    /// host 级推送: 发给所有连接
-    void publishHost(WireMessage msg);
+    /// - 返回 false = 至少一条连接未受理
+    bool publishSession(const std::string& agentId, const std::string& sessionId, WireMessage msg);
+    /// agent 级推送: 发给所有连接 (返回 false = 至少一条连接未受理)
+    bool publishAgent(const std::string& agentId, WireMessage msg);
+    /// host 级推送: 发给所有连接 (返回 false = 至少一条连接未受理)
+    bool publishHost(WireMessage msg);
 
     /// 该会话的关注者重推一次同步 (展示历史被整段替换后)
     void publishSessionSyncAll(const std::string& agentId, const std::string& sessionId);
 
     /// 定向发送 (应答只回发起连接)
-    void sendToConnection(
+    /// - 返回 false = 连接不可用或发送队列满 / 已关闭
+    bool sendToConnection(
         const std::shared_ptr<AgentIOTransportBase>& transport,
         WireMessage                                  msg
     );

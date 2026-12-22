@@ -191,9 +191,9 @@ public:
     }
 
     /// 延迟加载 state
-    /// - 设计上预留给"线程很多时按需从磁盘加载"的场景
-    /// - **当前实现不做跳进程持久化**: 恒为新建空 state, 中间件状态只存内存
+    /// - 中间件状态**只存内存**: 这里恒为新建空 state, 不做跳进程持久化
     ///   (`Session` 的上下文与展示历史才有写入磁盘, 见 index.md 的持久化小节)
+    /// - 会话结束时由 `MiddlewareContext::cleanupSession` 统一清理各 handle 的 state
     virtual asio::awaitable<std::shared_ptr<T>> loadStateItem(std::string_view sessionId) {
         auto ptr = std::make_shared<T>();
         utilxx_base::insertOrAssignHeterogeneous(states, sessionId, ptr);
@@ -208,34 +208,6 @@ public:
             }
         }
         co_return co_await loadStateItem(sessionId);
-    }
-
-    /// 卸出/保留 state
-    /// - `offload = true` 表示"想先存盘再卸出内存", 但**当前没有磁盘存储**:
-    ///   这个接口目前没有调用者, 将来的存储实现必须在这里真正写盘, 否则
-    ///   默认参数会直接丢掉内存里的状态
-    virtual asio::awaitable<void> saveStateItem(std::string_view sessionId, bool offload = true) {
-        std::shared_ptr<agentxx::middleware::BaseMiddlewareState> oldEntity = nullptr;
-        bool                                                      doSave    = false;
-        if (offload) {
-            {
-                auto it = states.find(sessionId);
-                if (it != states.end()) {
-                    doSave    = true;
-                    oldEntity = states.erase(it)->second;
-                }
-            }
-        } else {
-            auto it = states.find(sessionId);
-            if (it != states.end()) {
-                doSave    = true;
-                oldEntity = it->second;
-            }
-        }
-        if (doSave && nullptr != oldEntity) {
-            // 预留: 将来接入磁盘存储时在这里写入 oldEntity (当前无存储实现)
-        }
-        co_return;
     }
 
     virtual bool containsItem(std::string_view sessionId) {

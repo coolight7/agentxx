@@ -105,7 +105,7 @@ void Session::persistNow(std::string_view reason) {
 
 void Session::persistThrottled(std::string_view reason) {
     assertIoThread();
-    if (!llmContext_.hasSaveHook()) {
+    if (!llmContext_.hasSaveHook() && !viewHistory_.hasStoreHooks()) {
         return;
     }
     XX_LOGT("Session: persist throttled ({})", reason);
@@ -115,14 +115,41 @@ void Session::persistThrottled(std::string_view reason) {
     viewHistory_.flushThrottled();
 }
 
-void Session::enqueuePendingInput(SessionPendingInput input) {
+void Session::enqueuePendingInput(MessageQueueItem input) {
     assertIoThread();
-    pendingInputs_.enqueue(std::move(input));
+    if (input.delivery.empty()) {
+        input.delivery = std::string{InputDelivery::NextTurn};
+    }
+    pendingInputs_.push_back(std::move(input));
 }
 
-std::vector<SessionPendingInput> Session::takePendingInputs(std::string_view delivery) {
+std::vector<MessageQueueItem> Session::takePendingInputs(std::string_view delivery) {
     assertIoThread();
-    return pendingInputs_.take(delivery);
+    std::vector<MessageQueueItem> out;
+    auto                             it = pendingInputs_.begin();
+    while (it != pendingInputs_.end()) {
+        if (it->delivery == delivery) {
+            out.push_back(std::move(*it));
+            it = pendingInputs_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return out;
+}
+
+size_t Session::pendingInputCount(std::string_view sourcePrefix) const {
+    assertIoThread();
+    if (sourcePrefix.empty()) {
+        return pendingInputs_.size();
+    }
+    return static_cast<size_t>(std::count_if(
+        pendingInputs_.begin(),
+        pendingInputs_.end(),
+        [&](const MessageQueueItem& input) {
+            return std::string_view{input.source}.starts_with(sourcePrefix);
+        }
+    ));
 }
 
 /// 用量记录聚合 → 会话累计用量 (界面展示"已消耗 token"用)

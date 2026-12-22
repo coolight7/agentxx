@@ -37,8 +37,12 @@
 namespace agentxx {
 namespace agent {
 
-CodeAgent::CodeAgent(std::shared_ptr<agentxx::agent::AgentConfig> in_config) :
-    BaseAgent(std::move(in_config)) {}
+CodeAgent::CodeAgent(
+    std::shared_ptr<agentxx::agent::AgentConfig> in_config,
+    std::shared_ptr<asio::io_context>            in_ioCtx,
+    std::shared_ptr<agentxx::events::EventBus>   in_bus
+) :
+    BaseAgent(std::move(in_config), std::move(in_ioCtx), std::move(in_bus)) {}
 
 CodeAgent::~CodeAgent() = default;
 

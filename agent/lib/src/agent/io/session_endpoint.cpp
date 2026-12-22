@@ -75,13 +75,13 @@ SessionIOAdapter::SessionIOAdapter(asio::any_io_executor ex, std::weak_ptr<Sessi
     ex_(std::move(ex)),
     runtime_(std::move(runtime)) {}
 
-void SessionIOAdapter::sendToPeer(WireMessage msg) {
+bool SessionIOAdapter::sendToPeer(WireMessage msg) {
     auto rt = runtime_.lock();
     if (!rt) {
-        return;
+        return false;
     }
     stampSessionAddress(msg, rt->agentId(), rt->sessionId());
-    rt->publishFromSession(std::move(msg));
+    return rt->publishFromSession(std::move(msg));
 }
 
 asio::awaitable<std::optional<std::string>> SessionIOAdapter::getInput() {
@@ -212,17 +212,18 @@ SyncQueueSnapshot SessionRuntime::queueSnapshot() const {
 // 发布
 // ---------------------------------------------------------------------------
 
-void SessionRuntime::publish(WireMessage msg) {
+bool SessionRuntime::publish(WireMessage msg) {
     auto ep = agentEndpoint_.lock();
     if (!ep) {
-        return;
+        return false;
     }
     if (auto host = ep->endpoint()) {
-        host->publishSession(agentId_, sessionId_, std::move(msg));
+        return host->publishSession(agentId_, sessionId_, std::move(msg));
     }
+    return false;
 }
 
-void SessionRuntime::publishFromSession(WireMessage msg) {
+bool SessionRuntime::publishFromSession(WireMessage msg) {
     // 新产出的 delta 写入重放缓冲, 供关注者按 seq 增量重放。
     // 以 seq 单调性区分两类 delta: 新 delta (seq 严格大于缓冲尾) 入缓冲,
     // 重放路径重新发布的旧 seq 不重复入缓冲
@@ -238,7 +239,7 @@ void SessionRuntime::publishFromSession(WireMessage msg) {
             }
         }
     }
-    publish(std::move(msg));
+    return publish(std::move(msg));
 }
 
 void SessionRuntime::wakeDriver() {
@@ -924,29 +925,20 @@ void SessionRuntime::handleUserInput(
             return;
         }
 
-        SessionPendingInput pending;
-        pending.id       = inbox_.allocatePendingInputId();
-        pending.text     = std::move(input.text);
-        pending.model    = std::move(input.model);
-        pending.source   = "user";
-        pending.delivery = std::string{delivery};
+        MessageQueueItem pending;
+        pending.id          = inbox_.allocatePendingInputId();
+        pending.text        = std::move(input.text);
+        pending.model       = std::move(input.model);
+        pending.source      = "user";
+        pending.delivery    = std::string{delivery};
         pending.createdAtMs
             = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                        std::chrono::system_clock::now().time_since_epoch()
             )
                                        .count());
-        MessageQueueItem inboxItem{
-            .id          = pending.id,
-            .text        = pending.text,
-            .model       = pending.model,
-            .attachments = {},
-            .createdAtMs = pending.createdAtMs,
-            .delivery    = pending.delivery,
-            .recovered   = false,
-        };
         const auto pendingId = pending.id;
+        persistInputAdmitted(pending, reqId);
         sess->enqueuePendingInput(std::move(pending));
-        persistInputAdmitted(inboxItem, reqId);
         XX_LOGI(
             "[session] input steered as {} (turn_active={}, session={})",
             delivery,
@@ -969,10 +961,8 @@ void SessionRuntime::handleUserInput(
     // `next-turn` (以及空闲时的 next-step): 进入消息队列
     // - 空闲时解除暂停: 取消/失败留下的暂停只阻止积压消息自动继续, 用户此时主动
     //   发的新输入是明确的新轮次要求; 不解除的话积压会一直停着
-    const bool        startsNow = !turnActive && inbox_.empty();
-    const std::string textCopy  = input.text;
-    const std::string modelCopy = input.model;
-    const auto        itemId    = inbox_.pushMessageQueueItem(
+    const bool startsNow = !turnActive && inbox_.empty();
+    const auto itemId    = inbox_.pushMessageQueueItem(
         std::move(input.text),
         std::move(input.model),
         std::move(input.attachments),
@@ -981,18 +971,10 @@ void SessionRuntime::handleUserInput(
         /*source=*/{},
         /*unpauseHalted=*/true
     );
-    persistInputAdmitted(
-        MessageQueueItem{
-            .id          = itemId,
-            .text        = textCopy,
-            .model       = modelCopy,
-            .attachments = {},
-            .createdAtMs = 0,
-            .delivery    = std::string{delivery},
-            .recovered   = false,
-        },
-        reqId
-    );
+    if (!itemId.empty() && !inbox_.empty() && inbox_.items().back().id == itemId) {
+        // 写库直接用刚入队的完整条目: 模型、附件与创建时间都跟队列项一致
+        persistInputAdmitted(inbox_.items().back(), reqId);
+    }
     replyUserInput(
         sender,
         reqId,

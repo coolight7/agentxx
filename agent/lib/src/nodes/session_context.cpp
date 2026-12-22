@@ -165,7 +165,7 @@ void markSessionInputPromoted(
 std::string contextTextForInjectedInput(
     const std::shared_ptr<agentxx::agent::AgentContext>& ctx,
     std::string_view                                     sessionId,
-    const agentxx::agent::SessionPendingInput&           input
+    const agentxx::agent::MessageQueueItem&              input
 ) {
     if (!ctx || !ctx->agentConfig || 0 == ctx->agentConfig->userInputSummaryLimitLength) {
         return input.text;
@@ -194,8 +194,8 @@ std::string contextTextForInjectedInput(
 /// 构造一条来源化的 user 消息 (来源写入 extra, 供诊断/审计读取)
 /// - [content] 进入上下文/请求的正文 (过长时已分页, 见 [contextTextForInjectedInput])
 neograph::ChatMessage makeInjectedUserMessage(
-    const agentxx::agent::SessionPendingInput& input,
-    std::string_view                           content
+    const agentxx::agent::MessageQueueItem& input,
+    std::string_view                        content
 ) {
     utilxx_base::Json j{
         {"role",    "user" },
@@ -220,7 +220,7 @@ neograph::ChatMessage makeInjectedUserMessage(
 ///   其余用 Role::User (见 ViewMessage::roleOfInputSource)
 void appendUserViewMessage(
     const std::shared_ptr<agentxx::agent::Session>& session,
-    const agentxx::agent::SessionPendingInput&      input
+    const agentxx::agent::MessageQueueItem&         input
 ) {
     if (!session) {
         return;

@@ -35,12 +35,12 @@ std::pair<std::unique_ptr<ChannelAgentIOTransport>, std::unique_ptr<ChannelAgent
     return {std::move(clientEnd), std::move(serverEnd)};
 }
 
-void ChannelAgentIOTransport::send(WireMessage msg) {
+TransportSendStatus ChannelAgentIOTransport::send(WireMessage msg) {
     if (closed_.load(std::memory_order_acquire)) {
-        return;
+        return TransportSendStatus::Closed;
     }
     if (!outgoing_->try_send(utilxx_base::AsioErrorCode{}, std::move(msg))) {
-        // channel 满或已关闭: 消息已丢弃, 记计数并限频报警 (不再静默)
+        // channel 满或已关闭: 消息未发送, 记计数并限频报警, 同时把结果交给调用方
         const auto dropped = sendDropCount_.fetch_add(1, std::memory_order_relaxed) + 1;
         if (dropped == 1 || dropped % 256 == 0) {
             XX_LOGW(
@@ -48,7 +48,9 @@ void ChannelAgentIOTransport::send(WireMessage msg) {
                 dropped
             );
         }
+        return TransportSendStatus::QueueFull;
     }
+    return TransportSendStatus::Sent;
 }
 
 asio::awaitable<std::optional<WireMessage>> ChannelAgentIOTransport::recv() {

@@ -46,14 +46,15 @@ public:
     std::vector<agentxx::agent::WireDelta>        deltas;
     std::vector<agentxx::agent::WireContextStats> stats;
 
-    void sendToPeer(agentxx::agent::WireMessage msg) override {
+    bool sendToPeer(agentxx::agent::WireMessage msg) override {
         if (auto* d = std::get_if<agentxx::agent::WireDelta>(&msg)) {
             deltas.push_back(*d);
         } else if (auto* s = std::get_if<agentxx::agent::WireContextStats>(&msg)) {
             stats.push_back(*s);
         } else {
-            agentxx::agent::AgentIOBase::sendToPeer(std::move(msg));
+            return agentxx::agent::AgentIOBase::sendToPeer(std::move(msg));
         }
+        return true;
     }
 
     void onDelta(const agentxx::agent::WireDelta& delta) override {

@@ -49,7 +49,7 @@ asio::awaitable<void> AgentIOBase::runTransportLoop() {
     }
 }
 
-void AgentIOBase::sendToPeer(WireMessage msg) {
+bool AgentIOBase::sendToPeer(WireMessage msg) {
     if (!transport_) {
         // 端点间通信强制要求 transport; 走到这里说明加载遗漏 (如未 setTransport),
         // 记录错误便于定位, 避免静默丢消息
@@ -57,9 +57,9 @@ void AgentIOBase::sendToPeer(WireMessage msg) {
             "[io] sendToPeer without transport, message dropped (variant index {})",
             msg.index()
         );
-        return;
+        return false;
     }
-    transport_->send(std::move(msg));
+    return transport_->send(std::move(msg)) == TransportSendStatus::Sent;
 }
 
 // ---------------------------------------------------------------------------

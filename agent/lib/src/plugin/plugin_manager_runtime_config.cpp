@@ -16,6 +16,7 @@
 ///   agent 写"的约定一致。
 #include "agentxx/plugin/plugin_manager.h"
 
+#include "agentxx/agent/config_fragments.h"
 #include "agentxx/agent/config_static.h"
 #include "agentxx/util/exception.h"
 #include "fmt/format.h"
@@ -88,32 +89,10 @@ bool applyMountPolicy(
         err = fmt::format("mount_plugins 不是合法 JSON: {}", e.what());
         return false;
     }
-    if (!j.is_object()) {
-        err = "mount_plugins 必须是对象 {\"mode\":...,\"list\":[...],\"args\":{...}}";
+    std::string reason;
+    if (!agentxx::agent::applyPluginMountJson(cfg, j, /*strict=*/true, &reason)) {
+        err = fmt::format("mount_plugins {}", reason);
         return false;
-    }
-    const std::string mode = j.value("mode", std::string{"none"});
-    if (mode == "none") {
-        cfg.pluginMountPolicy = agentxx::agent::PluginMountPolicy::None;
-    } else if (mode == "all") {
-        cfg.pluginMountPolicy = agentxx::agent::PluginMountPolicy::All;
-    } else if (mode == "listed") {
-        cfg.pluginMountPolicy = agentxx::agent::PluginMountPolicy::Listed;
-        cfg.pluginMountList   = stringArrayOf(j, "list");
-        if (cfg.pluginMountList.empty()) {
-            err = "mount_plugins.mode=listed 时必须给非空 list";
-            return false;
-        }
-    } else {
-        err = fmt::format("mount_plugins.mode 取值非法: '{}' (只支持 none/all/listed)", mode);
-        return false;
-    }
-    if (j.contains("args")) {
-        if (!j["args"].is_object()) {
-            err = "mount_plugins.args 必须是对象 (键 = 插件名)";
-            return false;
-        }
-        cfg.pluginMountArgs = j["args"];
     }
     return true;
 }

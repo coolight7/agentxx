@@ -412,9 +412,9 @@ struct CountingTransport : agent::AgentIOTransportBase {
     explicit CountingTransport(std::shared_ptr<agent::AgentIOTransportBase> in) :
         inner(std::move(in)) {}
 
-    void send(agent::WireMessage msg) override {
+    agent::TransportSendStatus send(agent::WireMessage msg) override {
         sends->fetch_add(1);
-        inner->send(std::move(msg));
+        return inner->send(std::move(msg));
     }
 
     asio::awaitable<std::optional<agent::WireMessage>> recv() override {

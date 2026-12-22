@@ -47,7 +47,13 @@ public:
     /// - 非 const 引用 (插件可注册节点类型; 与 AgentContext::graphRegistry 同对象)
     std::shared_ptr<neograph::graph::GraphRegistry> graphRegistry = nullptr;
 
-    BaseAgent(std::shared_ptr<agentxx::agent::AgentConfig> in_config);
+    /// - `in_ioCtx` / `in_bus`: 外部统一给的调度器与事件总线 (容器挂根时用);
+    ///   为空时自建。总线就在传入的这条 io_context 上, 之后不再替换
+    BaseAgent(
+        std::shared_ptr<agentxx::agent::AgentConfig> in_config,
+        std::shared_ptr<asio::io_context>            in_ioCtx = nullptr,
+        std::shared_ptr<agentxx::events::EventBus>   in_bus   = nullptr
+    );
 
     asio::awaitable<void> init();
 

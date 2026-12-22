@@ -219,12 +219,13 @@ void JsonlAgentIOTransport::reportInvalidLine(std::string_view reason) {
     writeLine(io::jsonlEncodeMessage(WireMessage{std::move(err)}));
 }
 
-void JsonlAgentIOTransport::send(WireMessage msg) {
+TransportSendStatus JsonlAgentIOTransport::send(WireMessage msg) {
     if (closed_.load(std::memory_order_acquire)) {
         XX_LOGD("[jsonl] send dropped: transport closed");
-        return;
+        return TransportSendStatus::Closed;
     }
-    writeLine(io::jsonlEncodeMessage(msg));
+    return writeLine(io::jsonlEncodeMessage(msg)) ? TransportSendStatus::Sent
+                                                  : TransportSendStatus::Closed;
 }
 
 asio::awaitable<std::optional<WireMessage>> JsonlAgentIOTransport::recv() {

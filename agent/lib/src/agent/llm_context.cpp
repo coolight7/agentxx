@@ -267,7 +267,7 @@ void LlmContext::save() {
     if (onSave_) {
         onSave_(jsonText());
         // 记录写入磁盘时刻供节流判定 (轮末权威保存同样刷新窗口)
-        llmLastSaveMs_ = persistClockMs();
+        persist_.markSaved();
     }
 }
 
@@ -276,8 +276,7 @@ void LlmContext::requestSaveThrottled() {
     if (!onSave_) {
         return;
     }
-    const auto nowMs = persistClockMs();
-    if (llmLastSaveMs_ == 0 || nowMs - llmLastSaveMs_ >= kPersistThrottleMs) {
+    if (persist_.due()) {
         // 首次触发 / 距上次写入磁盘已超窗口: 立即保存
         save();
     }

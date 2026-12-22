@@ -1801,8 +1801,12 @@ neograph GraphEngine (run_stream_async)
 - 生命周期: `makeCallback()` 经 `shared_from_this` 持有, 回调期间本对象存活;
   AgentContext 以 weak_ptr 持有, 总线发布前 lock 检查
 - 新增 GraphEvent 处理只需扩展本类, 无需修改 BaseAgent
+- 状态拆成三个小对象: 步骤段行表 (`StepRowTable` / `ToolRowMap`,
+  `stream/event_bridge_rows.h`)、tps 统计 (`EventBridgeTps`,
+  `stream/event_bridge_tps.h`)、总线事件发布器 (`EventBridgePublisher`,
+  `stream/event_bridge_publisher.h`); `EventBridge` 只做事件分派与增量下发
 
-**tps (token/s) 生成速度统计** (EventBridge 内置双级统计):
+**tps (token/s) 生成速度统计** (EventBridge 持有一个 `EventBridgeTps`, 双级统计):
 - 流级 (窗口推送): 每次 ModelCall 流开始 (节点开始后首个 token) 计时, 每
   `tpsPushIntervalSec_` (默认 1s) 推送一次**最近窗口**内的平均速度 (窗口内
   token 增量 / 窗口时长, 而非自流开始以来的累计平均, 反映当前实际速度)
@@ -2051,7 +2055,7 @@ LLM 请求路径上没有总时长上限, 只有三个期限 (都在 `utilxx::Re
       表现为重连成功、历史快照也拿到了, 但界面再也不刷新
 ```
 
-- 写/读队列均为有界 concurrent_channel, `try_send` 失败即丢弃; 队列关闭使挂起的 async_receive 抛异常, 循环自然退出
+- 写/读队列均为有界 concurrent_channel: `send` 返回 `TransportSendStatus` (`Sent` / `QueueFull` / `Closed`)，队列满或已关闭时记计数并限频告警，同时把未受理结果交给上层 (`AgentIOBase::sendToPeer` / 端点发布函数返回 false)；队列关闭使挂起的 async_receive 抛异常, 循环自然退出
 - hello_ack 在 connect() 握手阶段被处理, 不进入 runTransportLoop 的消息流; 内部自动重连后的 hello_ack 会进入接收流, 客户端端点据此重新关注会话
 - 服务端模式 (AgentServer 注入已建立的 WsClient): 不发送 hello, 不重连,
   握手由 host 端点 (`HostEndpoint::serveTransport` 读到 hello) 完成
@@ -2277,13 +2281,16 @@ agent/
 │   │   │   ├── tool_access.h     # 动态工具表的两个入口 (节点用: appendDynamicToolDefinitions / findDynamicTool)
 │   │   │   │                     #   节点不直接包含插件工具注册表的头
 │   │   │   ├── stream/             # 流式事件投影
-│   │   │   │   └── event_bridge.h  # EventBridge (GraphEvent -> WireDelta / 展示历史 / 总线事件)
+│   │   │   │   ├── event_bridge.h  # EventBridge (GraphEvent -> WireDelta / 展示历史 / 总线事件)
+│   │   │   │   ├── event_bridge_rows.h  # 步骤段行表 / 工具行映射
+│   │   │   │   ├── event_bridge_tps.h  # tps 统计 (流级窗口 + 轮级平均)
+│   │   │   │   └── event_bridge_publisher.h  # 总线事件发布器
 │   │   │   └── io/               # 远程通信
 │   │   │       ├── agent_server.h    # AgentServer (WS 服务, token 鉴权; serveTransport 交 host 端点)
 │   │   │       ├── host_endpoint.h   # HostEndpoint (连接表/关注集合/路由) + AgentEndpoint (每根) +
 │   │   │       │                     #   SessionRuntime (每会话: 轮次驱动/发布/关注状态, 部件见下) +
 │   │   │       │                     #   SessionIOAdapter (交给 BaseAgent 的轮次 io 口)
-│   │   │       ├── session_inbox.h   # SessionInbox (消息队列/队列状态/collect 合并) + PendingInputQueue (待注入输入)
+│   │   │       ├── session_inbox.h   # SessionInbox (消息队列/队列状态/collect 合并)
 │   │   │       ├── delta_replay_buffer.h # DeltaReplayBuffer (按 seq 追加的增量重放缓冲)
 │   │   │       ├── sync_builder.h    # sync_builder (完整 / 尾窗 / 增量补拉的同步载荷构建)
 │   │   │       ├── interrupt_broker.h # InterruptBroker (中断询问 pending/超时 + 压缩应答)

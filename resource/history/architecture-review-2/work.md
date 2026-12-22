@@ -234,12 +234,61 @@
   shutdown_stages input_delivery session_schema agent_host persist_semantics`（753 通过）、
   `remote_agent cancel`（419 通过）、`async_work shutdown_stages remote_agent boundaries`
   （569 通过，含 24 条规则）全绿。
+- 后续补齐（2026-12-22）：
+  - 待处理输入类型统一（C-3 剩项）：删除 `SessionPendingInput` 与 `PendingInputQueue`，
+    `Session::enqueuePendingInput` / `takePendingInputs` / `pendingInputCount` 改用
+    `MessageQueueItem`；`handleUserInput` 的 next-turn 分支用队列里的完整条目写受理记录，
+    steer 分支先持久化完整条目再入待注入表；重启恢复后模型与附件不再丢。
+    `session_context.cpp` 与 `session_event_target.cpp` 也改用 `MessageQueueItem`。
+  - 发送背压显式结果（C-4 剩项）：`TransportSendStatus{Sent, QueueFull, Closed}`；
+    Channel / WS / JSONL 三种传输的 `send` 返回状态；`AgentIOBase::sendToPeer`、
+    `SessionIOAdapter`、`SessionRuntime::publish*`、`HostEndpoint::publish*` / `sendToConnection`
+    均改 `bool`；传输满或关闭时上层能拿到 false。回归：`test_remote_agent.cpp` 新增
+    `test_channel_transport_send_status`（cap=1 时 Sent / QueueFull / Closed 与 `sendToPeer` 返回 false）。
+  - 图数据值分派表（C-7）：`middleware.h` 用 `GraphValueTraits<T>` 特化统一 JSON 与值互转；
+    `middleware.cpp` 改成 `type_index → GraphValueCodec` 注册表，`anyToJson` / `jsonToValue` /
+    `ensureAnyType` 走同一份规则；删除未使用的 `saveStateItem`，`loadStateItem` 注释写明
+    状态只存内存。
+  - 编译期消息路由表（B-14）：`host_endpoint.cpp` 为全部 44 个 `WireMessage` 成员登记
+    `WireRouteOf<T>`（Host / Agent / Session / Ignore），`dispatchMessage` 与 `routeSessionMessage`
+    按路由分派；`static_assert` 检查每个变体有路由且路由下的类型都在处理清单里，
+    新增消息漏配会编译失败。
+  - 持久化回调与节流写盘共用（A-5 / A-6）：`ViewHistory` 直接持有 `SessionStoreHooks`
+    （删掉 `ViewHistory::ViewHooks` 与逐个转接）；`persist_throttle.h` 新增 `ThrottledPersist`
+    （`due()` / `windowElapsed()` / `markSaved()`），`LlmContext` 与 `ViewHistory` 各持一个；
+    `Session::persistThrottled` 在只有 view hooks 时也会刷历史。
+  - 结果投递与任务 JSON 视图拆出（A-36 / A-49）：新增 `AsyncWorkDelivery`
+    （`async_work_delivery.h/.cpp`：叫醒等待方 / 写创建者会话 / 只广播），`finishEntry`
+    只取一次锁完成终态、名额归还与等待登记摘除，再交给投递器；新增 `async_work_view.h/.cpp`
+    负责任务 JSON 视图，`entryJson` / `listJson` 只做过滤与查询；`pruneFinishedEntriesLocked`
+    与 delivered 标记合并到一次加锁。
+  - 共享设施注入与子代理配置（A-38 / A-39 / A-40）：`BaseAgent` / `CodeAgent` 构造函数
+    增加可选 `ioCtx` 与 `EventBus`，`AgentHost` 工厂签名带上两者；`createAgent` 不再事后
+    替换根的 ioCtx / 事件总线；`injectShared` 成为唯一注入入口（`create` 的主上下文、
+    `mountRoot`、`spawnOneTask` 都调它）；新增 `config_fragments.h/.cpp`
+    （`pluginMountPolicyFromText` / `applyPluginMountJson` / `parseMcpServerEntry`），
+    `applyAsyncWorkOverrides` 与 `plugin_manager_runtime_config.cpp`、客户端
+    `config_loader_sections.cpp` 共用同一套解析；子代理 `parentAgentId` 取创建者节点或
+    主根 id，不再写死 `"root"`，结果事件名改用 `kAgentAsyncDoneEvent`。
+  - 压缩流程合并（C-1）：`summarization.cpp` 抽出 `runCompaction(sessionId, mode, state, …)`，
+    自动（`onModelcallRunFunc`）与手动（`compactSessionContext`）只保留触发条件、提示消息复用 /
+    保存原因的差别；判超限与取压缩后 token 统一走 `countTokensViaPoint`，冷却与失败
+    计数只在自动路径存在。
+  - `EventBridge` 拆分（C-6）：步骤段行表与工具行映射（`event_bridge_rows.h`：
+    `StepRowTable` / `ToolRowMap`）、tps 统计（`EventBridgeTps`）、总线事件发布器
+    （`EventBridgePublisher`）各自独立，`EventBridge` 只做事件分派与增量下发；同步更新中英文
+    `design/index.md`。
+  - 回归与验证：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn -f`
+    跑 `graph_data input_delivery event_delivery boundaries`、`remote_agent agent_host
+    event_bridge websocket jsonl_mode`、`session_sync agent permission wire_roundtrip
+    wire_schema tui_settings session_schema`、`persist_semantics session_sync view_replica
+    session_schema`、`async_work async_tools agent_host event_subagent boundaries`、
+    `summarization session_sync agent`、`event_bridge tui_stream view_replica session_sync
+    input_delivery`、`plugin_agent_runtime plugin_example_runtime config_loader config_keys …`
+    均全绿；`boundaries` 24 条规则全绿。
 - 未完成（转入后续批次或另开任务）：A-1 / A-22（`SessionStore` 按职责拆分与样板合并）、
-  A-5 / A-6（两套持久化回调合并、节流写盘共用）、A-36（`finishEntry` 拆出结果投递）、
-  A-38 / A-39 / A-40（共享设施注入集中、子代理配置派生共用、父子关系默认值）、A-49
-  （`AsyncWorkManager` 拆分）、B-3 / B-4 / B-14（端点按职责拆分、消息分改编译期表）、
-  C-1 / C-6 / C-7（自动与手动压缩合并、`EventBridge` 拆分、图数据值分派改成表）、C-3 的
-  两套待处理输入结构合并、C-4 的发送背压（目前是限频日志与计数，未向上层返回错误）。
+  B-3 / B-4（`AgentEndpoint` / `HostEndpoint` 按连接表 / 关注集合 / 广播订阅 / 出站分发拆成员
+  对象）。
 
 ### 第 3 批：插件框架与插件管理器
 

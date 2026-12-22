@@ -20,6 +20,14 @@ namespace agent {
 // - 语义: 至多一个 outstanding recv + 一个 outstanding send
 // ---------------------------------------------------------------------------
 
+/// 传输发送结果: 发送队列有界, 满或已关闭时把结果明确交给调用方
+/// - 消息未发送时调用方 (及上层端点) 可以据此计数/报错或断开连接
+enum class TransportSendStatus : uint8_t {
+    Sent = 0,  ///< 已受理 (入队 / 写出)
+    QueueFull, ///< 发送队列已满, 消息未发送
+    Closed,    ///< 传输已关闭 / 已停止, 消息未发送
+};
+
 class AgentIOTransportBase {
 public:
 
@@ -28,7 +36,8 @@ public:
     /// 发送结构化消息到对端
     /// - Channel: 直接 move 到 channel (零拷贝)
     /// - WS: 内部序列化为 JSON 帧发送
-    virtual void send(WireMessage msg) = 0;
+    /// - 返回未发送的原因 (见 [TransportSendStatus]); 调用方可自行决定上报/降级
+    virtual TransportSendStatus send(WireMessage msg) = 0;
 
     /// 接收对端发来的下一条消息 (协程阻塞直到有消息)
     /// - 返回 nullopt 表示传输已关闭/对端断开 (不可恢复)

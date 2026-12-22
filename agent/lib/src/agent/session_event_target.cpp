@@ -127,7 +127,7 @@ EventTarget makeSessionEventTargetImpl(
             if (session->pendingInputCount("event:") >= backlogLimit) {
                 return false;
             }
-            agentxx::agent::SessionPendingInput input;
+            agentxx::agent::MessageQueueItem input;
             input.text        = d.text;
             input.source      = d.source.empty()
                                     ? (std::string{agentxx::agent::kInputSourceEventPrefix}

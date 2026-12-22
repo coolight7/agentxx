@@ -1,6 +1,9 @@
 #pragma once
 
 #include "agentxx/agent/conversation_types.h"
+#include "agentxx/agent/stream/event_bridge_publisher.h"
+#include "agentxx/agent/stream/event_bridge_rows.h"
+#include "agentxx/agent/stream/event_bridge_tps.h"
 #include "agentxx/event/event_bus.h"
 #include "neograph/graph/types.h"
 #include "neograph/types.h"
@@ -69,12 +72,12 @@ public:
 
     /// 设置 tps 推送间隔 (秒); 默认 1 秒 (流式开始 1 秒后即开始显示), 测试可调小以缩短等待
     void setTpsPushInterval(double seconds) {
-        tpsPushIntervalSec_ = seconds;
+        tps_.setPushInterval(seconds);
     }
 
     /// 当前 tps 推送间隔 (秒); 见 [setTpsPushInterval]
     double tpsPushInterval() const {
-        return tpsPushIntervalSec_;
+        return tps_.pushInterval();
     }
 
     /// 记录一轮会话开始: 重置轮级 tps 统计
@@ -115,16 +118,6 @@ private:
         None,
         Think,
         Assistant,
-    };
-
-    /// 本步骤内已定稿的段行 (按定稿顺序;
-    /// 供定稿对账判断"本步骤内该角色有几段")
-    /// - 正常情况下思考/正文各至多一条: 上游把思考与正文交替送出时 (思考 → 正文 →
-    ///   思考 → 正文), 切回已出现过的角色会把文本并回这一条, 不新起一段
-    struct StepRow {
-        agentxx::agent::ViewMessage::Role role = agentxx::agent::ViewMessage::Role::Assistant;
-        /// 行的消息 id (展示历史窗口化后不再记下标: 淘汰会让下标失效)
-        std::string msgId;
     };
 
     /// 本步骤内某角色已定稿的行
@@ -196,11 +189,6 @@ private:
     /// - `return`: 清零前确实有速度 (调用方据此补推一次统计, 让界面不再显示旧值)
     bool settleCurrentStream();
 
-    /// 发布总线事件: LLM_TOKEN -> EventModelToken (无订阅者时跳过, 避免无效协程创建)
-    void publishModelToken(const std::string& token, std::string_view kind);
-    /// 发布总线事件: ERROR -> EventError (无订阅者时跳过)
-    void publishError(std::string message, std::string where);
-
     std::string                                  agentName_;
     std::string                                  sessionId_;
     std::weak_ptr<agentxx::agent::AgentContext>  ctx_;
@@ -224,37 +212,15 @@ private:
 
     /// 本步骤内已定稿的流式段行 (NODE_START 清空); 定稿对账用它判断
     /// "该角色在这一步里有几段"
-    std::vector<StepRow> stepRows_;
+    StepRowTable stepRows_;
 
     /// toolCallId → 工具行的 msgId 映射 (加速 tool 结果写回定位)
-    /// - assistant(tool_calls) 消息登记, tool 结果按 id 找行, 避免每结果
-    ///   从历史末尾线性回扫 O(n²); 未命中时回扫补充 (如历史来自更早轮次)
-    /// - 记 id 而不是下标: 展示历史窗口会淘汰旧行, 下标会整体前移
-    std::unordered_map<std::string, std::string> toolCallMsgIds_;
+    ToolRowMap toolCallMsgIds_;
 
-    /// tps (token/s) 统计: 从每次 ModelCall 流式开始 (节点开始后首个 token) 计时,
-    /// 累计估算 token 数, 每 [tpsPushIntervalSec_] 秒推送一次到对端 (WireContextStats.tps)
-    /// - 推送方式为"最近一个窗口 (推送间隔) 内的平均生成速度":
-    ///   窗口内 token 增量 / 窗口时长, 而非自流开始以来的累计平均
-    ///   (长时间流的速度波动不会被早期数据平滑掉, 反映当前实际生成速度)
-    /// - 新流开始判定: handleLLMToken 进入时 lastChatChunkType_ == TYPE_UNKNOWN
-    ///   (handleNodeStart/handleNodeEnd/handleError 都会重置该标记)
-    /// - 仅在 io 线程访问, 无需同步
-    std::chrono::steady_clock::time_point tpsStartTime_{};
-    double                                tpsTokenCount_ = 0.0; ///< 当前流累计估算 token 数
-    std::string                           tpsPendingText_{};    ///< 批量估算待折算文本
-    double                                tpsLastPushSec_ = 0.0; ///< 上次推送时的累计秒数
-    double tpsLastPushToken_   = 0.0; ///< 上次推送时的累计 token 数
-    /// 推送间隔 (秒): 1 秒使界面在刚开始流式时 (1 秒后) 就能显示生成速度,
-    /// 而不是等整段生成结束或更长的固定周期; 窗口=该间隔, 速度反映最近 1 秒
-    double tpsPushIntervalSec_ = 1.0;
-
-    /// 轮级 tps (token/s) 统计: 一轮会话内所有 ModelCall 的累计估算 token 与
-    /// 累计流式耗时 (仅计 LLM 流式期间, 不含 tool 执行等间隔)
-    /// - handleTurnStart 重置; 每个流结束 (settleCurrentStream) 累加;
-    ///   takeTurnTps 取平均值并重置
-    double turnTpsTokenCount_  = 0.0; ///< 本轮累计估算 token 数
-    double turnTpsDurationSec_ = 0.0; ///< 本轮累计流式耗时 (秒)
+    /// tps (token/s) 统计 (流级窗口 + 轮级平均)
+    EventBridgeTps tps_;
+    /// 总线事件发布器 (token / 错误)
+    EventBridgePublisher publisher_;
 };
 
 } // namespace events

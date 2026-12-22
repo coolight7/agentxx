@@ -71,9 +71,10 @@ public:
     // -----------------------------------------------------------------------
 
     /// 向对端发送消息 (经 transport)
-    /// - 必须先 setTransport; 未设置时记录错误日志并丢弃
+    /// - 必须先 setTransport; 未设置时记录错误日志并返回 false
+    /// - 返回 false = 未发送 (未设置传输, 或传输队列满 / 已关闭)
     /// - virtual: 会话 IO 适配器 (SessionIOAdapter) 覆写以把消息交给所属的会话运行时
-    virtual void sendToPeer(WireMessage msg);
+    virtual bool sendToPeer(WireMessage msg);
 
     /// 默认根 id (客户端在 hello_ack.agents 里取 primary 的那个; 缺省 `root`)
     /// - 各请求方法用它填消息的 `agentId`

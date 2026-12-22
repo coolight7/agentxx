@@ -2,6 +2,7 @@
 
 #include "config_loader_yaml.h"
 
+#include "agentxx/agent/config_fragments.h"
 #include "agentxx/agent/conversation_types.h"
 #include "utilxx_base/string_util.h"
 #include <algorithm>
@@ -926,12 +927,8 @@ void parsePluginSections(
                     dotEnvVars,
                     overrideEnvVars
                 );
-                if (utilxx_base::isIgnoreCaseEqual(val, "none")) {
-                    cfg.pluginMountPolicy = agent::PluginMountPolicy::None;
-                } else if (utilxx_base::isIgnoreCaseEqual(val, "listed")) {
-                    cfg.pluginMountPolicy = agent::PluginMountPolicy::Listed;
-                } else if (utilxx_base::isIgnoreCaseEqual(val, "all")) {
-                    cfg.pluginMountPolicy = agent::PluginMountPolicy::All;
+                if (const auto policy = agent::pluginMountPolicyFromText(val); policy.has_value()) {
+                    cfg.pluginMountPolicy = *policy;
                 } else {
                     XX_LOGW(
                         R"_([Config] Warning: plugin.mount invalid policy `{}`, fallback to all)_",

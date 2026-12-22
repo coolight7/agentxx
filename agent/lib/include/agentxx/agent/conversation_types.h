@@ -386,22 +386,10 @@ struct MessageQueueItem {
     bool resumeRequested = false;
 };
 
-/// 会话内待注入的输入 (next-step / inject)
-///
-/// 与 MessageQueueItem 的区别: 排队条目等待"下一个轮次", 本结构等待"下一个
-/// 安全的 modelcall 边界", 因此不进入消息队列, 也不唤醒会话。
-struct SessionPendingInput {
-    std::string id;    ///< 条目标识 (与持久化收件箱 session_input.id 对应; 可空)
-    std::string text;  ///< 文本内容
-    std::string model; ///< 本条输入指定的待应用模型 (空 = 默认/当前)
-    /// 来源 (要求"记录来源"): "user" = 用户, 其余为插件名/内部来源
-    std::string source = "user";
-    /// 投递模式 (InputDelivery::NextStep / Inject)
-    std::string delivery;
-    /// 附件 (next-step/inject 不接受附件: 带附件时按 next-turn 排队)
-    std::vector<MediaAttachment> attachments;
-    int64_t                      createdAtMs = 0;
-};
+/// 会话内待注入的输入 (next-step / inject) 复用 [MessageQueueItem] 这一种待处理输入类型
+/// - 排队条目等待"下一个轮次", 待注入输入等待"下一个安全的 modelcall 边界"
+/// - 待注入输入存在 [Session] 自己身上 (不随会话运行时停止而丢), 不进入消息队列
+/// - 字段使用约定: 只用到 id / text / model / source / delivery / attachments / createdAtMs
 
 /// 带持久化序号的展示历史消息
 /// - `seq` 为该消息在会话库 `view_message.seq` 中的序号 (会话内单调递增)

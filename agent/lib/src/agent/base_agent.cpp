@@ -59,10 +59,17 @@ namespace agent {
 
 namespace fs = std::filesystem;
 
-BaseAgent::BaseAgent(std::shared_ptr<agentxx::agent::AgentConfig> in_config) {
-    ioCtx                     = std::make_shared<asio::io_context>();
+BaseAgent::BaseAgent(
+    std::shared_ptr<agentxx::agent::AgentConfig> in_config,
+    std::shared_ptr<asio::io_context>            in_ioCtx,
+    std::shared_ptr<agentxx::events::EventBus>   in_bus
+) {
+    ioCtx = in_ioCtx ? std::move(in_ioCtx) : std::make_shared<asio::io_context>();
     agentContext              = std::make_shared<AgentContext>();
     agentContext->agentConfig = in_config;
+    if (in_bus) {
+        agentContext->bus = std::move(in_bus);
+    }
     assert(nullptr != in_config);
     assert(in_config->model.isValid());
 

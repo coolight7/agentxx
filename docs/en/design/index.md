@@ -1196,8 +1196,9 @@ NeoGraph GraphEngine (run_stream_async)
 - Stateful: Tracks active chunk types (content/thinking transitions) and node start timestamps.
 - Lifetime: `makeCallback()` captures `shared_from_this()`; `AgentContext` holds a `weak_ptr`, locking prior to bus publishing.
 - New GraphEvent types can be supported purely by extending `EventBridge` without modifying `BaseAgent`.
+- State is split into three small objects: step row table (`StepRowTable` / `ToolRowMap`, `stream/event_bridge_rows.h`), TPS statistics (`EventBridgeTps`, `stream/event_bridge_tps.h`) and the bus publisher (`EventBridgePublisher`, `stream/event_bridge_publisher.h`); `EventBridge` only dispatches events and sends deltas.
 
-**TPS (Token/s) Generation Rate Tracking** (Dual-level statistics in EventBridge):
+**TPS (Token/s) Generation Rate Tracking** (`EventBridge` owns an `EventBridgeTps`; dual-level statistics):
 - Stream Level (Windowed Pushing): Timed from the start of each ModelCall stream (first token after node start), pushing the average rate of the **most recent window** every `tpsPushIntervalSec_` (default 1s) (tokens in window / window duration, reflecting real-time speed rather than cumulative average).
 - The current rate lives in `ContextStats::tps` (the single source for the UI): a window without new tokens keeps the previous value, and it is cleared only when the stream ends (node end / error / next turn). Every other stats push (per-second background-task refresh, tool results, compression, rename) carries that value, so the status bar speed does not blink during a model call.
 - Turn Level (TurnEnd Reporting): Cumulative estimated tokens across all ModelCalls in a turn divided by cumulative streaming duration, embedded in the TurnEnd Delta and rendered in turn summary banners.
@@ -1312,7 +1313,7 @@ Client (WsAgentIOTransport)
       and the snapshot arrives, yet the screen never refreshes again
 ```
 
-- Write and read queues use bounded `concurrent_channel` buffers; `try_send` drops messages when saturated. Closing channels causes pending `async_receive` calls to throw exceptions, terminating loops cleanly.
+- Write and read queues use bounded `concurrent_channel` buffers: `send` returns `TransportSendStatus` (`Sent` / `QueueFull` / `Closed`), counts and rate-limits a warning when full or closed, and reports the failure to callers (`AgentIOBase::sendToPeer` and endpoint publish helpers return false). Closing channels causes pending `async_receive` calls to throw exceptions, terminating loops cleanly.
 - `hello_ack` is consumed during the `connect()` handshake and does not enter the `runTransportLoop` message stream; the `hello_ack` that arrives after an internal auto-reconnect does enter the stream, and the client endpoint refocuses the session from it.
 - Server mode (WsClient injected by AgentServer): does not send `hello` or initiate reconnects; the handshake is completed by the host endpoint (`HostEndpoint::serveTransport` reads `hello`).
 
@@ -1536,13 +1537,16 @@ agent/
 │   │   │   ├── tool_access.h     # The two dynamic tool table entry points for nodes
 │   │   │   │                     #   (appendDynamicToolDefinitions / findDynamicTool); nodes do not include the plugin tool registry
 │   │   │   ├── stream/             # Streaming event projection
-│   │   │   │   └── event_bridge.h  # EventBridge (GraphEvent -> WireDelta / view history / bus events)
+│   │   │   │   ├── event_bridge.h  # EventBridge (GraphEvent -> WireDelta / view history / bus events)
+│   │   │   │   ├── event_bridge_rows.h  # step row table / tool row map
+│   │   │   │   ├── event_bridge_tps.h  # TPS statistics (window + turn average)
+│   │   │   │   └── event_bridge_publisher.h  # bus event publisher
 │   │   │   └── io/               # Remote Communication
 │   │   │       ├── agent_server.h    # AgentServer (WS server with token authentication; serveTransport for in-process reuse)
 │   │   │       ├── host_endpoint.h   # HostEndpoint (host-level connection endpoint: connections / focus set / routing) +
 │   │   │       │                    #   AgentEndpoint (per root) + SessionRuntime (per session: turn driver, publishing,
 │   │   │       │                    #   focus state; its parts are listed below) + SessionIOAdapter (turn io port for BaseAgent)
-│   │   │       ├── session_inbox.h   # SessionInbox (message queue / queue state / collect merge) + PendingInputQueue
+│   │   │       ├── session_inbox.h   # SessionInbox (message queue / queue state / collect merge)
 │   │   │       ├── delta_replay_buffer.h # DeltaReplayBuffer (monotonic delta replay buffer)
 │   │   │       ├── sync_builder.h    # sync_builder (full / tail / incremental sync payloads)
 │   │   │       ├── interrupt_broker.h # InterruptBroker (pending interrupts / timeout + compact acks)

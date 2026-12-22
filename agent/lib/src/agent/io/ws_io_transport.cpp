@@ -52,13 +52,13 @@ WsAgentIOTransport::~WsAgentIOTransport() {
 // AgentIOTransportBase
 // ---------------------------------------------------------------------------
 
-void WsAgentIOTransport::send(WireMessage msg) {
-    if (stopped_.load(std::memory_order_acquire)) {
-        return;
+TransportSendStatus WsAgentIOTransport::send(WireMessage msg) {
+    if (stopped_.load(std::memory_order_acquire) || !writeQueue_) {
+        return TransportSendStatus::Closed;
     }
     auto text = serialize(msg);
-    if (!writeQueue_ || !writeQueue_->try_send(ErrorCode{}, std::move(text))) {
-        // 写队列满或已关闭: 消息已丢弃, 记计数并限频报警 (不再静默)
+    if (!writeQueue_->try_send(ErrorCode{}, std::move(text))) {
+        // 写队列满或已关闭: 消息未发送, 记计数并限频报警, 同时把结果交给调用方
         const auto dropped = sendDropCount_.fetch_add(1, std::memory_order_relaxed) + 1;
         if (dropped == 1 || dropped % 256 == 0) {
             XX_LOGW(
@@ -67,7 +67,9 @@ void WsAgentIOTransport::send(WireMessage msg) {
                 dropped
             );
         }
+        return TransportSendStatus::QueueFull;
     }
+    return TransportSendStatus::Sent;
 }
 
 asio::awaitable<std::optional<WireMessage>> WsAgentIOTransport::recv() {

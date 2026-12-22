@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agentxx/agent/io_thread_bound.h"
+#include "agentxx/agent/persist_throttle.h"
 #include "utilxx_base/json.h"
 #include <cstdint>
 #include <functional>
@@ -191,8 +192,8 @@ private:
     /// 上下文版本号 (每次变更 +1)
     uint64_t messagesVersion_ = 0;
 
-    /// 上次 LLM 上下文实际写入磁盘时刻 (steady ms; 0 = 本进程内尚未写过)
-    int64_t llmLastSaveMs_ = 0;
+    /// 节流写盘状态 (首次/超窗口立即保存, 窗口内合并)
+    ThrottledPersist persist_;
 
     mutable bool llmMessagesJsonDirty_     = true;
     /// 文本镜像的脏标记 (与 Json 镜像独立维护: 两条路径各自惰性生成)

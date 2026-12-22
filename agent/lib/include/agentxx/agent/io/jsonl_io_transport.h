@@ -90,7 +90,7 @@ public:
     JsonlAgentIOTransport(asio::any_io_executor ex, LineIo io = {});
     ~JsonlAgentIOTransport() override;
 
-    void send(WireMessage msg) override;
+    TransportSendStatus send(WireMessage msg) override;
 
     asio::awaitable<std::optional<WireMessage>> recv() override;
 

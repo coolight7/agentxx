@@ -4,6 +4,7 @@
 #include "agentxx/agent/agent_runner.h"
 #include "agentxx/agent/async_work_service.h"
 #include "agentxx/agent/code_agent.h"
+#include "agentxx/agent/config_fragments.h"
 #include "agentxx/agent/host_messaging.h"
 #include "agentxx/agent/session_claims.h"
 #include "agentxx/agent/session_store.h"
@@ -79,36 +80,11 @@ void applyAsyncWorkOverrides(
         subCfg.languageExplicit = true;
     }
 
-    // 插件挂载 (与 yaml `plugin.mount` 同构)
-    if (spec.plugins.has_value() && spec.plugins->is_object()) {
-        const auto& mount = *spec.plugins;
-        const auto  mode  = mount.value("mode", std::string{"none"});
-        if (mode == "all") {
-            subCfg.pluginMountPolicy = PluginMountPolicy::All;
-        } else if (mode == "listed" || mode == "list") {
-            subCfg.pluginMountPolicy = PluginMountPolicy::Listed;
-        } else {
-            subCfg.pluginMountPolicy = PluginMountPolicy::None;
-        }
-        subCfg.pluginMountList.clear();
-        if (mount.contains("list") && mount["list"].is_array()) {
-            for (const auto& item : mount["list"]) {
-                if (item.is_string() && !item.get<std::string>().empty()) {
-                    subCfg.pluginMountList.push_back(item.get<std::string>());
-                }
-            }
-        }
-        // 剔除名单: `All` / `Listed` 都生效; 提交方用它保证自己不会再被挂到任务 agent 上
-        subCfg.overrides.pluginMountExclude.clear();
-        if (mount.contains("exclude") && mount["exclude"].is_array()) {
-            for (const auto& item : mount["exclude"]) {
-                if (item.is_string() && !item.get<std::string>().empty()) {
-                    subCfg.overrides.pluginMountExclude.push_back(item.get<std::string>());
-                }
-            }
-        }
-        if (mount.contains("args") && mount["args"].is_object()) {
-            subCfg.pluginMountArgs = mount["args"];
+    // 插件挂载 (与 yaml `plugin.mount` 同构; 解析规则与运行期插件配置共用一份)
+    if (spec.plugins.has_value()) {
+        std::string err;
+        if (!applyPluginMountJson(subCfg, *spec.plugins, /*strict=*/false, &err)) {
+            XX_LOGW("async work: invalid plugin mount ({}), ignored", err);
         }
     }
 
@@ -119,32 +95,12 @@ void applyAsyncWorkOverrides(
             if (raw.empty()) {
                 continue;
             }
-            std::string ns;
-            std::string url = raw;
-            if (const auto eq = raw.find('='); eq != std::string::npos && eq > 0) {
-                ns  = raw.substr(0, eq);
-                url = raw.substr(eq + 1);
-            } else {
-                // 从 url 尾巴推一个可用命名空间 (工具名前缀要能过名字校验)
-                auto tail = raw;
-                if (const auto schemeEnd = tail.find("//"); schemeEnd != std::string::npos) {
-                    tail = tail.substr(schemeEnd + 2);
-                }
-                while (!tail.empty() && tail.back() == '/') {
-                    tail.pop_back();
-                }
-                for (const char ch : tail) {
-                    const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
-                                    || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
-                    ns.push_back(ok ? ch : '_');
-                }
-            }
-            if (ns.empty() || url.empty()) {
+            std::string     ns;
+            McpServerConfig server;
+            if (!parseMcpServerEntry(raw, ns, server)) {
                 XX_LOGW("async work: invalid mcp server entry `{}`, skipped", raw);
                 continue;
             }
-            McpServerConfig server;
-            server.url           = url;
             subCfg.mcpServerUrls[ns] = std::move(server);
         }
     }
@@ -289,19 +245,12 @@ std::shared_ptr<AgentHost> AgentHost::create(Config cfg) {
     // agent 节点容器总线: 派生与跨 agent 消息服务
     std::weak_ptr<AgentHost> self = host;
 
-    // 主 agent 上下文先挂上容器与共享线程池 (不等到 attachRoot):
+    // 主 agent 上下文先挂上容器共享设施 (不等到 attachRoot):
     // 插件在 `start` 里就会建自己的根 (`agentxx.agent.runtime` 的 mount_root),
-    // 而 start 发生在 attachRoot 之前 —— 容器引用只在 attachRoot 的 injectShared
-    // 里给的话, 那时插件已经因为"本进程没有 agent 容器"被拒。
-    // 两处赋值同一个值, 后到的 injectShared 不产生变化。
+    // 而 start 发生在 attachRoot 之前 —— 等挂载时才注入的话, 那时插件已经因为
+    // "本进程没有 agent 容器"被拒。与挂载时走同一个 injectShared, 重复调用无变化。
     if (auto primary = host->cfg_.primaryAgent.lock(); primary != nullptr) {
-        primary->host       = self;
-        primary->threadPool = host->threadPool();
-        // 模型注册表同样提前给: 插件 `start` 里挂的根也可能要查模型
-        if (!host->modelRegistry_) {
-            host->modelRegistry_ = std::make_shared<agentxx::agent::ModelProviderRegistry>();
-        }
-        primary->modelRegistry = host->modelRegistry_;
+        host->injectShared(primary);
     }
 
     // agent.spawn (RR): 任意调用方经 agent 节点容器总线派生独立子代理
@@ -634,23 +583,16 @@ std::string AgentHost::mountRoot(std::shared_ptr<BaseAgent> agent, MountSpec spe
 }
 
 std::shared_ptr<BaseAgent> AgentHost::createAgent(std::shared_ptr<AgentConfig> config) {
-    auto agent = createAgentInstance(std::move(config));
+    // 根与容器共用同一条 IO 线程: ioCtx 与建在它上面的事件总线在构造时就交给 BaseAgent,
+    // 不事后替换 (替换总线会把构造期已经挂上的订阅丢掉)。
+    // - 子代理不需要这样: 它的引擎在调用方 executor 上直跑, 自建 io_context 即可
+    auto agent = createAgentInstance(
+        std::move(config),
+        ioCtx_,
+        std::make_shared<agentxx::events::EventBus>(ioCtx_->get_executor())
+    );
     if (!agent) {
         return nullptr;
-    }
-    // 根与容器共用同一条 IO 线程
-    //
-    // `BaseAgent` 构造时会自建一个 io_context, 那条线程只有人主动 run() 才会动。
-    // 子代理无所谓 (它的引擎在调用方 executor 上直跑), 但根不是: 会话驱动循环、
-    // 事件总线、通道的收发协程全在这条线程上, 没有线程 run 就永远卡住。
-    // 因此这里把新建根的 ioCtx 换成容器这一条, 并把总线重建到同一执行器上
-    // (构造期建的总线挂在旧执行器上; 此刻还没有任何订阅, 重建是安全的)。
-    if (agent->ioCtx.get() != ioCtx_.get()) {
-        agent->ioCtx = ioCtx_;
-        if (agent->agentContext) {
-            agent->agentContext->bus
-                = std::make_shared<agentxx::events::EventBus>(ioCtx_->get_executor());
-        }
     }
     // 共享基础设施在这里就注好: 调用方通常先 `init()` 再 `mountRoot()`, 等挂载时才注入
     // 的话 `init` 会先自建一份 (模型注册表就是这样——晚注入等于白建一份 provider 缓存)。
@@ -844,12 +786,16 @@ std::shared_ptr<agentxx::control::ControlPlane> AgentHost::controlPlane() const 
     return controlPlane_;
 }
 
-std::shared_ptr<BaseAgent> AgentHost::createAgentInstance(std::shared_ptr<AgentConfig> config) {
+std::shared_ptr<BaseAgent> AgentHost::createAgentInstance(
+    std::shared_ptr<AgentConfig>               config,
+    std::shared_ptr<asio::io_context>          ioCtx,
+    std::shared_ptr<agentxx::events::EventBus> bus
+) {
     if (cfg_.agentFactory) {
-        return cfg_.agentFactory(std::move(config));
+        return cfg_.agentFactory(std::move(config), std::move(ioCtx), std::move(bus));
     }
     // 默认: CodeAgent (轻量子代理配置下仅创建廉价内置工具, 不重复建连)
-    return std::make_shared<CodeAgent>(std::move(config));
+    return std::make_shared<CodeAgent>(std::move(config), std::move(ioCtx), std::move(bus));
 }
 
 std::shared_ptr<AgentConfig> AgentHost::makeSubagentConfig(
@@ -899,6 +845,15 @@ std::shared_ptr<AgentConfig> AgentHost::makeSubagentConfig(
 
 std::string AgentHost::nextAgentId() {
     return fmt::format("agent_{}", ++agentIdSeq_);
+}
+
+std::string AgentHost::primaryRootAgentId() const {
+    for (const auto& item : roots_) {
+        if (item.primary) {
+            return item.agentId;
+        }
+    }
+    return {};
 }
 
 void AgentHost::publishProgress(
@@ -1142,21 +1097,8 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
             .errorMessage = "AgentHost: subagent context is null",
         };
     }
-    /// 注入共享基础设施与 agent 节点容器引用
-    subCtx->threadPool = threadPool();
-    subCtx->host       = weak_from_this();
-    // 模型注册表: 与所有 AgentNode 共一份 (provider 与连接池复用, 模型清单一致)
-    // - 子代理原本每个都新建 registry: 同一模型会有 N 份 provider 实例
-    if (!modelRegistry_) {
-        modelRegistry_ = std::make_shared<agentxx::agent::ModelProviderRegistry>();
-    }
-    subCtx->modelRegistry = modelRegistry_;
-    // 插件管理器: 子代理按自己的挂载策略走 (默认 None = 不挂载任何插件)
-    if (pluginHost_ && !subCtx->pluginManager
-        && subCtx->agentConfig->pluginMountPolicy != PluginMountPolicy::None) {
-        subCtx->pluginManager      = pluginHost_;
-        subCtx->pluginManagerOwned = false; // 进程共享管理器: 不随子代理析构卸载
-    }
+    // 共享基础设施 (线程池 / 容器引用 / 模型注册表 / 插件管理器): 与根走同一个入口
+    injectShared(subCtx);
 
     // 事件中心: 子代理与父代理看同一张事件表 (主↔子协作靠事件名约定)
     // - 只在父上下文有事件中心且子代理还没有时注入: 嵌套委派沿用最外层那一份
@@ -1221,12 +1163,22 @@ asio::awaitable<events::RespSubagentBatchItem> AgentHost::spawnOneTask(
     }
 
     // 注册节点 (平等成员; 父为创建者节点)
+    // - 拿不到创建者节点时退回主根; 都没有就留空 (不写死 "root":
+    //   自动 id 的根是 `ext:<owner>:<n>`, 写死会挂到不存在的父上)
+    std::string parentAgentId;
+    if (spec != nullptr && !spec->creatorAgentId.empty()
+        && registry_.contains(spec->creatorAgentId)) {
+        parentAgentId = spec->creatorAgentId;
+    } else if (parentAgentCtx && !parentAgentCtx->agentId.empty()
+               && registry_.contains(parentAgentCtx->agentId)) {
+        parentAgentId = parentAgentCtx->agentId;
+    } else {
+        parentAgentId = primaryRootAgentId();
+    }
     auto node           = std::make_shared<AgentNode>();
     node->agentId       = agentId;
     node->name          = std::string{subagentName};
-    node->parentAgentId = (spec != nullptr && !spec->creatorAgentId.empty())
-                              ? spec->creatorAgentId
-                              : std::string{"root"};
+    node->parentAgentId = std::move(parentAgentId);
     node->sessionId     = subagentSessionId;
     node->depth         = 0;
     node->agent         = subagent;
@@ -1635,7 +1587,9 @@ asio::awaitable<events::RespSubagentBatch> AgentHost::spawnBatch(
             .resultId  = task.resultId,
             .started   = true,
             .asyncId   = submitted.asyncId,
-            .eventName = eventName.empty() ? std::string{"agentxx.agent.async.done"} : eventName,
+            .eventName = eventName.empty()
+                             ? std::string{agentxx::events::naming::kAgentAsyncDoneEvent}
+                             : eventName,
             .subagent  = task.name,
         };
     }

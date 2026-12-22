@@ -197,25 +197,8 @@ private:
     std::vector<CollectEntry>    collectPending_;
 };
 
-/// 会话的待注入输入队列 (next-step / inject; 仅 io 线程)
-///
-/// 与消息队列 (SessionInbox) 的区别: 这里登记的输入不唤醒会话、不占队列, 等
-/// 下一个安全的 modelcall 边界由节点取走 (见 base_agent.cpp 与
-/// nodes/session_context.cpp)。由 Session 持有 (不随运行时停止而丢)。
-class PendingInputQueue {
-public:
-    /// 登记一条输入 (delivery 为空时填 next-turn); 保持登记顺序
-    void enqueue(SessionPendingInput input);
-
-    /// 取走并清空指定投递模式的输入 (按登记顺序返回)
-    std::vector<SessionPendingInput> take(std::string_view delivery);
-
-    /// 条数; `sourcePrefix` 非空时只数来源匹配的 (事件投递背压统计用 `event:`)
-    size_t count(std::string_view sourcePrefix = {}) const;
-
-private:
-    std::vector<SessionPendingInput> inputs_;
-};
+/// 会话的待注入输入 (next-step / inject) 现与消息队列共用 [MessageQueueItem];
+/// 保存与取用见 [Session] 的 enqueuePendingInput / takePendingInputs。
 
 } // namespace agent
 } // namespace agentxx

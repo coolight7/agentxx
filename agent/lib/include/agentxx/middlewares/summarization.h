@@ -191,6 +191,33 @@ public:
         size_t                                    maxToken
     ) const;
 
+    /// 压缩的触发来源: 自动触发参与冷却计数并复用上次提示消息, 手动每次新加
+    enum class CompactionMode : uint8_t { Auto = 0, Manual = 1 };
+
+    /// 一次压缩流程跑完后的结果摘要
+    struct CompactionOutcome {
+        bool   ran       = false; ///< 是否真的执行了压缩 (冷却跳过时为 false)
+        bool   compacted = false; ///< 是否得到 LLM 摘要 (否则是原消息或硬截断)
+        size_t oldTokens = 0;     ///< 压缩前 token 数
+        size_t newTokens = 0;     ///< 压缩后 token 数
+        size_t maxTokens = 0;     ///< 模型上下文上限
+    };
+
+    /// 自动与手动压缩共用的一条流程
+    /// - 确定性压缩 → LLM 摘要 → 硬截断回退 → 写回会话 → 更新 token 用量与提示消息
+    /// - `state`: 自动路径用于刷新图状态里的上下文影子通道; 手动路径为空
+    /// - `oldTokens`: 触发判定用的压缩前 token 数 (自动路径优先用上游回报值)
+    /// - `persistReason`: 立即写入磁盘时记的原因
+    asio::awaitable<CompactionOutcome> runCompaction(
+        std::string_view             sessionId,
+        CompactionMode               mode,
+        neograph::graph::GraphState* state,
+        size_t                       modelContextMaxToken,
+        bool                         enableCountThinking,
+        size_t                       oldTokens,
+        const std::string&           persistReason
+    );
+
     /// 手动压缩指定会话的上下文 (供客户端 Summy Context 按钮直接触发)
     asio::awaitable<bool> compactSessionContext(std::string_view sessionId);
 

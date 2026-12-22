@@ -1574,10 +1574,11 @@ struct HostMockIO : agentxx::agent::AgentIOBase {
         deltas.push_back(d);
     }
 
-    void sendToPeer(agentxx::agent::WireMessage msg) override {
+    bool sendToPeer(agentxx::agent::WireMessage msg) override {
         if (const auto* d = std::get_if<agentxx::agent::WireDelta>(&msg)) {
             deltas.push_back(*d);
         }
+        return true;
     }
 
     void onSync(const agentxx::agent::WireSyncPayload&) override {}

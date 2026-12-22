@@ -94,7 +94,10 @@ EventBridge::EventBridge(
     ctx_(std::move(ctx)),
     session_(std::move(session)),
     io_(std::move(io)),
-    origCb_(std::move(origCb)) {}
+    origCb_(std::move(origCb)),
+    publisher_(agentName_, sessionId_, ctx_) {
+    tps_.setCounter([this](std::string_view text) { return countTokens(text); });
+}
 
 void EventBridge::operator()(const neograph::graph::GraphEvent& event) {
     // 先转发原始回调
@@ -152,10 +155,7 @@ void EventBridge::handleLLMToken(const neograph::graph::GraphEvent& event) {
 
     // tps 统计: 新 ModelCall 流开始 (节点开始/结束后的首个 token) 时重置计时与计数
     if (lastChatChunkType_ == neograph::ChatStreamChunk::TYPE_UNKNOWN) {
-        tpsStartTime_     = std::chrono::steady_clock::now();
-        tpsTokenCount_    = 0.0;
-        tpsLastPushSec_   = 0.0;
-        tpsLastPushToken_ = 0.0;
+        tps_.beginStream();
     }
 
     if (event.data.is_string()) {
@@ -195,28 +195,17 @@ void EventBridge::handleLLMToken(const neograph::graph::GraphEvent& event) {
 
     // 累计估算 token 数: 批量估算 (每16 token推送窗口再估, 减少 countTokens 遍历)
     // 此处累加文本, 推送时统一经 countTokens 折算 token, 与 summarization 保持一致
-    tpsPendingText_ += token;
-    // 每 16 token (约 64 字节) 或窗口到期再做一次 countTokens 批量折算
-    constexpr size_t kBatchChars = 64;
-    if (tpsPendingText_.size() >= kBatchChars) {
-        tpsTokenCount_ += countTokens(tpsPendingText_);
-        tpsPendingText_.clear();
-    }
+    tps_.noteText(token);
     // 定时推送一次平均速度 (token/s) - push 时会把 pending 一并结算
     pushTpsIfDue();
 
     // 总线发布
-    publishModelToken(token, kind);
+    publisher_.publishModelToken(token, kind);
 }
 
-const EventBridge::StepRow* EventBridge::findStepRow(ViewMessage::Role role) const {
+const StepRow* EventBridge::findStepRow(ViewMessage::Role role) const {
     // 只看本步骤的行: stepRows_ 在 NODE_START 清空, 上一模型调用的行不会命中
-    for (auto it = stepRows_.rbegin(); it != stepRows_.rend(); ++it) {
-        if (it->role == role) {
-            return &*it;
-        }
-    }
-    return nullptr;
+    return stepRows_.findLast(role);
 }
 
 void EventBridge::routeStreamText(std::string_view text, bool thinking) {
@@ -389,7 +378,7 @@ void EventBridge::flushOpenStream() {
     if (row.hasVisibleContent()) {
         // 定稿成正式行 (取消/出错的半截内容走同一路径: 用户看到过就进历史)
         const auto rowId = commitStreamRow(std::move(row), true);
-        stepRows_.push_back(StepRow{role, rowId});
+        stepRows_.add(role, rowId);
         return;
     }
     // 整段视觉为空 (模型只输出了零宽占位符之类): 不进历史, 让客户端丢掉流式项
@@ -531,7 +520,7 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
                                         const std::optional<ViewMessage::ThinkData>&
                                             meta) {
                 std::vector<const StepRow*> segs;
-                for (const auto& row : stepRows_) {
+                for (const auto& row : stepRows_.rows()) {
                     if (row.role == segRole) {
                         segs.push_back(&row);
                     }
@@ -651,9 +640,7 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
                     m.id               = msgId;
                     // 登记 toolCallId → 工具行的 msgId, 供 tool 结果写回定位
                     // (按 id 而非下标: 展示历史窗口会淘汰, 下标会变)
-                    if (!toolCallId.empty()) {
-                        toolCallMsgIds_[toolCallId] = msgId;
-                    }
+                    toolCallMsgIds_.set(toolCallId, msgId);
                     // 工具行就是普通历史行: 整条 insert_message (未完成状态)
                     emitDelta(WireDelta{
                         .message = std::make_shared<ViewMessage>(std::move(m)),
@@ -695,8 +682,8 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
             // - 优先按 msgId 定位 (本轮已登记)
             // - 未命中时在内存窗口里回扫补充 (如历史来自更早轮次/恢复中断场景)
             const ViewMessage* source = nullptr;
-            if (auto idIt = toolCallMsgIds_.find(toolCallId); idIt != toolCallMsgIds_.end()) {
-                source = session_->viewMessageById(idIt->second);
+            if (const auto* msgId = toolCallMsgIds_.find(toolCallId); msgId != nullptr) {
+                source = session_->viewMessageById(*msgId);
             }
             if (source == nullptr) {
                 const auto& window = session_->viewWindow();
@@ -785,17 +772,10 @@ void EventBridge::handleChannelWrite(const neograph::graph::GraphEvent& event) {
 }
 
 void EventBridge::handleTurnStart() {
-    // 重置轮级 tps 统计 (上一轮残留: 流已结算, 计数归零)
-    turnTpsTokenCount_  = 0.0;
-    turnTpsDurationSec_ = 0.0;
+    // 重置轮级与流级 tps 统计
+    tps_.startTurn();
     // 换轮即无未定稿的段 (正常已在轮末收尾)
     finishTurn();
-    // 重置流级统计 (防御: 上轮异常结束可能未结算)
-    tpsStartTime_  = {};
-    tpsTokenCount_ = 0.0;
-    tpsPendingText_.clear();
-    tpsLastPushSec_   = 0.0;
-    tpsLastPushToken_ = 0.0;
     // 换轮时也不再有当前速度 (上一轮的流已结算)
     if (session_ && session_->contextStats) {
         session_->contextStats->tps = 0.0;
@@ -806,52 +786,12 @@ void EventBridge::handleTurnStart() {
 }
 
 bool EventBridge::settleCurrentStream() {
-    // 模型调用流结束了: 界面上的速度清零 (无论本流有没有产生速度)
-    bool hadTps = false;
-    if (session_->contextStats) {
-        hadTps                       = session_->contextStats->tps > 0.0;
-        session_->contextStats->tps = 0.0;
-    }
-    // 结算 pending 文本
-    if (!tpsPendingText_.empty()) {
-        tpsTokenCount_ += countTokens(tpsPendingText_);
-        tpsPendingText_.clear();
-    }
-    // 无进行中的流 (当前流无 token 输出) 时跳过
-    if (tpsTokenCount_ <= 0.0) {
-        return hadTps;
-    }
-    // 将当前流的累计估算 token 与流式耗时累加到轮级统计
-    // (耗时仅计 LLM 流式期间, 从首个 token 到节点结束)
-    const auto elapsedSec
-        = std::chrono::duration<double>(std::chrono::steady_clock::now() - tpsStartTime_).count();
-    turnTpsTokenCount_ += tpsTokenCount_;
-    if (elapsedSec > 0.0) {
-        turnTpsDurationSec_ += elapsedSec;
-    }
-    // 重置流级计数 (下一个流重新开始计时)
-    tpsStartTime_  = {};
-    tpsTokenCount_ = 0.0;
-    tpsPendingText_.clear();
-    tpsLastPushSec_   = 0.0;
-    tpsLastPushToken_ = 0.0;
-    return hadTps;
+    auto* stats = (session_ && session_->contextStats) ? session_->contextStats.get() : nullptr;
+    return tps_.settle(stats);
 }
 
 double EventBridge::takeTurnTps() {
-    // 结算可能仍在进行中的流 (异常/取消路径可能未触发节点结束)
-    settleCurrentStream();
-    // 无 LLM 流式输出时返回 0 (如纯工具错误轮)
-    if (turnTpsDurationSec_ <= 0.0) {
-        turnTpsTokenCount_  = 0.0;
-        turnTpsDurationSec_ = 0.0;
-        return 0.0;
-    }
-    const double tps = turnTpsTokenCount_ / turnTpsDurationSec_;
-    // 取走后重置, 下一轮重新统计
-    turnTpsTokenCount_  = 0.0;
-    turnTpsDurationSec_ = 0.0;
-    return tps;
+    return tps_.takeTurnTps();
 }
 
 void EventBridge::handleNodeStart(const neograph::graph::GraphEvent& event) {
@@ -919,7 +859,7 @@ void EventBridge::handleError(const neograph::graph::GraphEvent& event) {
     }
     lastChatChunkType_ = neograph::ChatStreamChunk::TYPE_UNKNOWN;
     auto msg           = event.data.is_string() ? event.data.get<std::string>() : event.data.dump();
-    publishError(std::move(msg), event.node_name);
+    publisher_.publishError(std::move(msg), event.node_name);
 }
 
 double EventBridge::countTokens(std::string_view text) {
@@ -953,30 +893,14 @@ void EventBridge::pushTpsIfDue() {
     if (!io_ || !session_->contextStats) {
         return;
     }
-    const auto nowSec
-        = std::chrono::duration<double>(std::chrono::steady_clock::now() - tpsStartTime_).count();
-    // 每 [tpsPushIntervalSec_] 秒更新一次平均速度; 流式期间 token 持续到达, 越界即推送
-    if (nowSec - tpsLastPushSec_ < tpsPushIntervalSec_) {
+    double windowTps = 0.0;
+    if (!tps_.pollWindow(windowTps)) {
         return;
     }
-    // 结算 pending 文本再计算窗口 tps
-    if (!tpsPendingText_.empty()) {
-        tpsTokenCount_ += countTokens(tpsPendingText_);
-        tpsPendingText_.clear();
-    }
-    // 最近一个窗口 (推送周期) 内的平均生成速度:
-    // 窗口内 token 增量 / 窗口实际时长, 而非自流开始以来的累计平均
-    // (累计平均会被早期慢速段平滑, 无法反映当前实际速度)
-    const double windowSec = nowSec - tpsLastPushSec_;
-    const double tps       = (windowSec > 0.0 && tpsTokenCount_ > tpsLastPushToken_)
-                                 ? (tpsTokenCount_ - tpsLastPushToken_) / windowSec
-                                 : 0.0;
-    tpsLastPushSec_        = nowSec;
-    tpsLastPushToken_      = tpsTokenCount_;
     // 写回会话统计 (界面速度的唯一来源): 窗口内没有新 token 时保留上一次的值 ——
     // 模型停顿一下不该让状态栏的速度消失, 流结束时由 settleCurrentStream 清零
-    if (tps > 0.0 && session_->contextStats) {
-        session_->contextStats->tps = tps;
+    if (windowTps > 0.0) {
+        session_->contextStats->tps = windowTps;
     }
     // 统一下发: 除占用/用量/速度外还带上后台任务段 (界面按整份覆盖, 缺了就显示成空)
     io_->sendToPeer(agentxx::agent::io::makeWireContextStats(
@@ -984,75 +908,6 @@ void EventBridge::pushTpsIfDue() {
         sessionId_,
         *session_->contextStats
     ));
-}
-
-void EventBridge::publishModelToken(const std::string& token, std::string_view kind) {
-    auto ctxPtr = ctx_.lock();
-    if (!ctxPtr || !ctxPtr->bus) {
-        return; // 无 bus, 跳过
-    }
-    auto  busPtr = ctxPtr->bus;
-    auto& bus    = *busPtr;
-    // 无订阅者时跳过: 避免每个 token 创建一次无处理者的协程
-    // (ModelToken topic 当前无生产订阅者, 该检查使热路径零开销)
-    if (false
-        == bus.hasListeners<agentxx::events::EventModelToken>(agentxx::events::Topic::ModelToken)) {
-        return;
-    }
-    auto task = [busPtr,
-                 agentName = agentName_,
-                 sessionId = sessionId_,
-                 token, // 捕获副本, 协程生命周期独立于本对象
-                 kind = std::string{kind}]() -> asio::awaitable<void> {
-        co_await busPtr->publish<agentxx::events::EventModelToken>(
-            agentxx::events::Topic::ModelToken,
-            agentxx::events::EventModelToken{
-                .agentName = agentName,
-                .sessionId = sessionId,
-                .token     = token,
-                .kind      = kind,
-            }
-        );
-    };
-    // 后台任务登记: 有登记表时由它统一在关闭阶段取消并等待结束
-    if (ctxPtr->taskScope) {
-        ctxPtr->taskScope->spawn("event-publish", std::move(task));
-        return;
-    }
-    asio::co_spawn(bus.executor(), std::move(task), asio::detached);
-}
-
-void EventBridge::publishError(std::string message, std::string where) {
-    auto ctxPtr = ctx_.lock();
-    if (!ctxPtr || !ctxPtr->bus) {
-        return; // 无 bus, 跳过
-    }
-    auto  busPtr = ctxPtr->bus;
-    auto& bus    = *busPtr;
-    // 无订阅者时跳过 (与 ModelToken 一致, 避免无效协程创建)
-    if (false == bus.hasListeners<agentxx::events::EventError>(agentxx::events::Topic::Error)) {
-        return;
-    }
-    auto task = [busPtr,
-                 agentName = agentName_,
-                 sessionId = sessionId_,
-                 message   = std::move(message),
-                 where     = std::move(where)]() -> asio::awaitable<void> {
-        co_await busPtr->publish<agentxx::events::EventError>(
-            agentxx::events::Topic::Error,
-            agentxx::events::EventError{
-                .agentName = agentName,
-                .sessionId = sessionId,
-                .message   = message,
-                .where     = where,
-            }
-        );
-    };
-    if (ctxPtr->taskScope) {
-        ctxPtr->taskScope->spawn("event-publish", std::move(task));
-        return;
-    }
-    asio::co_spawn(bus.executor(), std::move(task), asio::detached);
 }
 
 } // namespace events

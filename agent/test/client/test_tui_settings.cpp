@@ -770,8 +770,9 @@ public:
     std::vector<agentxx::agent::WireMessage> sentMessages;
     bool                                     isAlive = true;
 
-    void send(agentxx::agent::WireMessage msg) override {
+    agentxx::agent::TransportSendStatus send(agentxx::agent::WireMessage msg) override {
         sentMessages.push_back(std::move(msg));
+        return agentxx::agent::TransportSendStatus::Sent;
     }
 
     asio::awaitable<std::optional<agentxx::agent::WireMessage>> recv() override {

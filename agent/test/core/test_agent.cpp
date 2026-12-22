@@ -63,7 +63,7 @@ public:
     std::atomic<int>                       syncCount{0};
     bool                                   failGetInput = false;
 
-    void sendToPeer(agentxx::agent::WireMessage msg) override {
+    bool sendToPeer(agentxx::agent::WireMessage msg) override {
         std::visit(
             [this](auto&& m) {
                 using T = std::decay_t<decltype(m)>;
@@ -76,6 +76,7 @@ public:
             },
             std::move(msg)
         );
+        return true;
     }
 
     // 被动接收回调: 测试中不会被调用 (无对端消息), 空实现满足纯虚约定
@@ -109,7 +110,9 @@ public:
     std::string      lastTarget;
     std::string      lastUiDescText;
 
-    void sendToPeer(agentxx::agent::WireMessage /*msg*/) override {}
+    bool sendToPeer(agentxx::agent::WireMessage /*msg*/) override {
+        return true;
+    }
 
     void onDelta(const agentxx::agent::WireDelta& /*delta*/) override {}
 

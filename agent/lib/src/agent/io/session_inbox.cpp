@@ -231,43 +231,5 @@ void SessionInbox::flushCollectWindow() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// PendingInputQueue
-// ---------------------------------------------------------------------------
-
-void PendingInputQueue::enqueue(SessionPendingInput input) {
-    if (input.delivery.empty()) {
-        input.delivery = std::string{InputDelivery::NextTurn};
-    }
-    inputs_.push_back(std::move(input));
-}
-
-std::vector<SessionPendingInput> PendingInputQueue::take(std::string_view delivery) {
-    std::vector<SessionPendingInput> out;
-    auto                             it = inputs_.begin();
-    while (it != inputs_.end()) {
-        if (it->delivery == delivery) {
-            out.push_back(std::move(*it));
-            it = inputs_.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    return out;
-}
-
-size_t PendingInputQueue::count(std::string_view sourcePrefix) const {
-    if (sourcePrefix.empty()) {
-        return inputs_.size();
-    }
-    return static_cast<size_t>(std::count_if(
-        inputs_.begin(),
-        inputs_.end(),
-        [&](const SessionPendingInput& input) {
-            return std::string_view{input.source}.starts_with(sourcePrefix);
-        }
-    ));
-}
-
 } // namespace agent
 } // namespace agentxx

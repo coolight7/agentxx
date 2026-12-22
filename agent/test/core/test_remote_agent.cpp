@@ -1053,6 +1053,73 @@ static asio::awaitable<void> test_channel_transport_loopback() {
 }
 
 // ---------------------------------------------------------------------------
+// 9a. 发送背压: 传输 send 与 sendToPeer 返回明确结果
+// ---------------------------------------------------------------------------
+
+static asio::awaitable<void> test_channel_transport_send_status() {
+    auto  ex      = co_await asio::this_coro::executor;
+    auto  pair    = agentxx::agent::ChannelAgentIOTransport::makePair(ex, ex, 1);
+    auto& clientT = *pair.first;
+    auto& serverT = *pair.second;
+
+    auto cancelMsg = [] {
+        return agentxx::agent::WireMessage{
+            agentxx::agent::WireCancel{.agentId = "root", .sessionId = "session"}
+        };
+    };
+
+    // cap=1: 第一条入队成功, 第二条队列已满 → QueueFull
+    XX_TEST_EXPECT_TRUE(
+        clientT.send(cancelMsg()) == agentxx::agent::TransportSendStatus::Sent
+    );
+    XX_TEST_EXPECT_TRUE(
+        clientT.send(cancelMsg()) == agentxx::agent::TransportSendStatus::QueueFull
+    );
+
+    // 取走第一条后又能发送; 接收端读到的仍是第一条
+    auto r1 = co_await serverT.recv();
+    XX_TEST_EXPECT_TRUE(r1.has_value());
+    if (r1) {
+        XX_TEST_EXPECT_TRUE(std::holds_alternative<agentxx::agent::WireCancel>(*r1));
+    }
+    XX_TEST_EXPECT_TRUE(
+        clientT.send(cancelMsg()) == agentxx::agent::TransportSendStatus::Sent
+    );
+
+    // 关闭后发送返回 Closed
+    clientT.close();
+    XX_TEST_EXPECT_TRUE(
+        clientT.send(cancelMsg()) == agentxx::agent::TransportSendStatus::Closed
+    );
+
+    // AgentIOBase::sendToPeer 把传输状态转成 bool; 未设传输也返回 false
+    auto io = std::make_shared<TestIO>();
+    XX_TEST_EXPECT_FALSE(io->sendToPeer(agentxx::agent::WireCancel{
+        .agentId = "root", .sessionId = "session"
+    }));
+    auto  pair2 = agentxx::agent::ChannelAgentIOTransport::makePair(ex, ex, 1);
+    auto& ioEnd = *pair2.first;
+    auto& peer  = *pair2.second;
+    io->setTransport(std::shared_ptr<agentxx::agent::AgentIOTransportBase>(std::move(pair2.first)));
+    XX_TEST_EXPECT_TRUE(io->sendToPeer(agentxx::agent::WireCancel{
+        .agentId = "root", .sessionId = "session"
+    }));
+    XX_TEST_EXPECT_FALSE(io->sendToPeer(agentxx::agent::WireCancel{
+        .agentId = "root", .sessionId = "session"
+    }));
+    auto r2 = co_await peer.recv();
+    XX_TEST_EXPECT_TRUE(r2.has_value());
+    XX_TEST_EXPECT_TRUE(io->sendToPeer(agentxx::agent::WireCancel{
+        .agentId = "root", .sessionId = "session"
+    }));
+
+    ioEnd.close();
+    peer.close();
+    serverT.close();
+    co_return;
+}
+
+// ---------------------------------------------------------------------------
 // 9b. runTransportLoop 绑定局部 transport (连接替换安全):
 // 服务端同一 sessionId 新连接替换旧连接 (AgentServer::serveTransport 中
 // setTransport + close 旧 transport) 时, 旧接收循环应随旧 transport 关闭而退出,
@@ -4036,6 +4103,7 @@ asio::awaitable<TestResult> run_remote_agent_tests() {
 
     std::cout << "  [remote] channel transport loopback..." << std::endl;
     co_await test_channel_transport_loopback();
+    co_await test_channel_transport_send_status();
 
     std::cout << "  [remote] run transport loop replace transport..." << std::endl;
     co_await test_run_transport_loop_replace_transport();
