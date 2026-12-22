@@ -117,15 +117,13 @@ void LocalHostRuntime::start() {
                 .protocolVersion = WireProtocol::kVersion,
                 .capabilities    = {},
             });
-            self->clientIO_->sendToPeer(WireSessionFocus{
-                .agentId      = self->agentId_,
-                .sessionId    = self->cfg_.sessionId,
-                .reqId        = self->clientIO_->nextReqId(),
-                .lastSeq      = self->cfg_.lastSeq,
-                .afterViewSeq = 0,
-                .historyTail  = self->cfg_.historyTail,
-                .language     = self->cfg_.language,
-            });
+            (void)self->clientIO_->requestSessionFocus(
+                self->cfg_.sessionId,
+                self->cfg_.historyTail,
+                self->cfg_.language,
+                self->cfg_.lastSeq,
+                0
+            );
             if (self->cfg_.onTransportStarted) {
                 self->cfg_.onTransportStarted();
             }

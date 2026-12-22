@@ -81,15 +81,17 @@ uint64_t AgentIOBase::requestCancel(std::string sessionId) {
 uint64_t AgentIOBase::requestSessionFocus(
     std::string sessionId,
     int32_t     historyTail,
-    std::string language
+    std::string language,
+    uint64_t    lastSeq,
+    uint64_t    afterViewSeq
 ) {
     const uint64_t reqId = nextReqId();
     sendToPeer(WireSessionFocus{
         .agentId      = agentId_,
         .sessionId    = std::move(sessionId),
         .reqId        = reqId,
-        .lastSeq      = 0,
-        .afterViewSeq = 0,
+        .lastSeq      = lastSeq,
+        .afterViewSeq = afterViewSeq,
         .historyTail  = historyTail,
         .language     = language.empty() ? std::string{"en"} : std::move(language),
     });

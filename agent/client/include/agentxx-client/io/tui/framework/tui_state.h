@@ -123,6 +123,38 @@ enum class ConnState : uint8_t {
     Failed,
 };
 
+/// 跨同步保留的状态 (作为 [TUIRenderState] 的基类)
+///
+/// 这些字段与会话内容无关: 模型清单与多模态能力、插件启动通知、连接状态、
+/// 启动进度。收到完整 Sync 时新快照只拷这一段 (整体赋值), 之后新增字段
+/// 也不用回到 onSync 补一条拷贝。
+struct TUISyncKeptState {
+    /// 当前进行中的 agent 启动步骤 (如 "加载 MCP server: xxx"); 由
+    /// onServerProgress (agent 线程 → sharedState) 更新, Connecting 期间
+    /// banner 逐步展示; 启动完成 (onServerReady) 后清空
+    std::string startupProgress;
+
+    std::string cachedModelName;
+
+    std::vector<std::string> modelNames;
+
+    std::vector<agentxx::agent::AppendComponentNotification> appendComponents;
+
+    /// 上下文消息快照 (弹窗展示用); 为 null 表示尚未获取
+    std::shared_ptr<utilxx_base::Json> contextMessages;
+
+    /// 各模型多模态能力 (WireModelInfo 填充)
+    std::map<std::string, agentxx::agent::ModelCapabilityInfo> modelCapabilities;
+
+    /// agent-io 连接状态 (默认 Connecting: TUI 启动后、服务就绪前输入受限,
+    /// banner 显示"启动中"; 连接建立后由 mode_runners 置 Connected)
+    ConnState connState = ConnState::Connecting;
+    /// 是否已收到服务端模型信息响应 (WireModelInfo):
+    /// - false: 模型列表数据尚未加载 (弹窗应显示 loading)
+    /// - true:  已收到响应 (若列表仍为空则说明确实无可用模型)
+    bool modelInfoLoaded = false;
+};
+
 /// 跨线程共享的渲染状态 (COW 语义)
 ///
 /// 所有被 client 线程 (onDelta/onSync) 和 UI 线程 (渲染/事件) 并发访问的数据
@@ -136,7 +168,7 @@ enum class ConnState : uint8_t {
 /// - contextMessages 为 shared_ptr<json>: utilxx_base::Json 拷贝是深拷贝
 ///   (yyjson_mut_val_mut_copy 全树复制), 若放在 COW 整份拷贝内,
 ///   每 token 都会复制整个上下文 JSON; 指针化后 COW 拷贝仅 O(1)
-struct TUIRenderState {
+struct TUIRenderState : TUISyncKeptState {
     // 成员按对齐/尺寸从大到小排列, 减少结构体内填充字节
 
     /// 待发送队列的展示列表 (由 [queue] 镜像 + 界面展开态派生)
@@ -149,19 +181,12 @@ struct TUIRenderState {
     /// 新版本发布页 URL (availableUpdateTag 非空时有效; 点击提示行复制该链接)
     std::string availableUpdateUrl;
 
-    /// 当前进行中的 agent 启动步骤 (如 "加载 MCP server: xxx"); 由
-    /// onServerProgress (agent 线程 → sharedState) 更新, Connecting 期间
-    /// banner 逐步展示; 启动完成 (onServerReady) 后清空
-    std::string startupProgress;
-
     std::string currentNodeName;
 
     /// 是否还有未加载的更早历史 (窗口上方非空; 判定在 [HistoryWindow] 内)
     bool hasMoreHistory() const noexcept {
         return history.hasMore();
     }
-
-    std::string cachedModelName;
 
     /// 待应用模型选择:
     /// 模型选择弹窗确认后写入, 随下一次发送的用户消息 (WireUserInput.model)
@@ -183,8 +208,6 @@ struct TUIRenderState {
         return replica.stream();
     }
 
-    std::vector<std::string> modelNames;
-
     /// 持久化会话列表 (会话选择弹窗数据源, WireSessionList 响应填充)
     /// - 分页加载: 打开弹窗时先请求最新一页 (keyset 游标), 用户浏览到末尾时
     ///   以上一条为游标续取; sessionList 始终保持按最近活动时间降序的已加载区间
@@ -192,7 +215,6 @@ struct TUIRenderState {
     ///   loading); true = 已收到响应 (列表为空则确实无持久化会话)
     std::vector<agentxx::agent::SessionInfo> sessionList;
 
-    std::vector<agentxx::agent::AppendComponentNotification> appendComponents;
     /// client 插件 UI 注册表快照 (工具消息装饰等; 每帧开头由主渲染器从
     /// ClientPluginManager 拉取, 渲染/事件期间无锁读取; 无插件管理器时为空)
     /// - 测试可直接经 mutate 注入假注册表, 驱动装饰渲染路径
@@ -202,12 +224,6 @@ struct TUIRenderState {
     ///   都在管理器里写进同一套注册表)
     /// - 测试可直接经 mutate 注入假快照, 驱动内容渲染路径
     std::shared_ptr<const agentxx::plugin::ClientUiSnapshot> uiContent;
-
-    /// 上下文消息快照 (弹窗展示用); 为 null 表示尚未获取
-    std::shared_ptr<utilxx_base::Json> contextMessages;
-
-    /// 各模型多模态能力 (WireModelInfo 填充)
-    std::map<std::string, agentxx::agent::ModelCapabilityInfo> modelCapabilities;
 
     // ---- 历史分页窗口状态 (服务端 viewMessages 尾窗同步 + 分页拉取) ----
     /// 历史分页窗口 (上下边界/未完成的请求/序号连续性都在模型内,
@@ -277,14 +293,6 @@ struct TUIRenderState {
     /// - genToolName: 正在接收的工具调用对应的工具名 (可能为空: 工具名尚未到达)
     agentxx::agent::WireDelta::GenPhase genPhase = agentxx::agent::WireDelta::GenPhase::Done;
     std::string                         genToolName;
-
-    /// agent-io 连接状态 (默认 Connecting: TUI 启动后、服务就绪前输入受限,
-    /// banner 显示"启动中"; 连接建立后由 mode_runners 置 Connected)
-    ConnState connState = ConnState::Connecting;
-    /// 是否已收到服务端模型信息响应 (WireModelInfo):
-    /// - false: 模型列表数据尚未加载 (弹窗应显示 loading)
-    /// - true:  已收到响应 (若列表仍为空则说明确实无可用模型)
-    bool modelInfoLoaded = false;
 
     bool sessionListLoaded  = false;
     /// 会话列表取数失败的原因 (WireSessionList.error; 空 = 列表可用)

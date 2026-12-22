@@ -705,6 +705,24 @@ void TUIClientAgentIO::onHistoryPageTimeout() {
     postRedraw();
 }
 
+uint64_t TUIClientAgentIO::requestSessionFocus(
+    std::string sessionId,
+    int32_t     historyTail,
+    std::string language,
+    uint64_t    lastSeq,
+    uint64_t    afterViewSeq
+) {
+    const uint64_t reqId = AgentIOBase::requestSessionFocus(
+        sessionId,
+        historyTail,
+        std::move(language),
+        lastSeq,
+        afterViewSeq
+    );
+    notePendingReply(reqId, PendingReply{PendingReplyKind::Focus, std::move(sessionId)});
+    return reqId;
+}
+
 void TUIClientAgentIO::onHelloAck(const agentxx::agent::WireHelloAck& ack) {
     serverDeviceId_     = ack.deviceId;
     ctx_.serverDeviceId = serverDeviceId_;
@@ -725,21 +743,19 @@ void TUIClientAgentIO::onHelloAck(const agentxx::agent::WireHelloAck& ack) {
     if (helloAckSeen_ && transport_) {
         const std::string sessionId = currentSessionId();
         if (!sessionId.empty()) {
-            agentxx::agent::WireSessionFocus focus;
-            focus.agentId      = agentId();
-            focus.sessionId    = sessionId;
-            focus.reqId        = nextReqId();
-            focus.lastSeq      = transport_->lastDeltaSeq();
-            focus.afterViewSeq = transport_->lastViewSeq();
-            focus.historyTail  = static_cast<int32_t>(kHistoryPageSize);
-            focus.language     = TUISettings::instance().languageCode();
             XX_LOGI(
                 "[tui] hello ack after reconnect: refocus session {} (lastSeq={}, afterViewSeq={})",
                 sessionId,
-                focus.lastSeq,
-                focus.afterViewSeq
+                transport_->lastDeltaSeq(),
+                transport_->lastViewSeq()
             );
-            sendToPeer(std::move(focus));
+            (void)requestSessionFocus(
+                sessionId,
+                static_cast<int32_t>(kHistoryPageSize),
+                TUISettings::instance().languageCode(),
+                transport_->lastDeltaSeq(),
+                transport_->lastViewSeq()
+            );
         }
     }
     helloAckSeen_ = true;
@@ -1045,26 +1061,13 @@ void TUIClientAgentIO::onSync(const agentxx::agent::WireSyncPayload& payload) {
         // 如果先 lock_guard 再调 mutate() 会对同一非递归 mutex 二次加锁,
         // 造成客户端线程死锁 (TUI 启动握手即触发, 界面冻结)
         sharedState_.mutate([&](TUIRenderState& cur) {
-            auto st              = std::make_shared<TUIRenderState>();
-            auto prev            = sharedState_.snapshot();
-            st->cachedModelName  = prev->cachedModelName;
-            st->modelNames       = prev->modelNames;
-            st->appendComponents = prev->appendComponents;
-            st->contextMessages  = prev->contextMessages;
-            st->isStreaming      = false;
-            // 模型能力表 (多模态输入支持) 与会话无关, 来自 agent 配置的
-            // availableModels, 不随 Sync 重置: 切换会话时服务端先回推 Sync
-            // 再回推 WireModelInfo, 若此处清空, 重置后能力表为空 ->
-            // 输入栏的附件按钮消失 (直到客户端再次拉取模型信息才恢复)
-            st->modelCapabilities = prev->modelCapabilities;
-            // 模型列表加载标志同理: 已收到过服务端模型信息就不应退回"加载中"
-            st->modelInfoLoaded = prev->modelInfoLoaded;
-            // 连接状态不随 Sync 重置: 握手后服务端回推完整 Sync 时若被重置回
-            // Connecting (默认值), banner 会错误地回到"启动中"
-            st->connState = prev->connState;
-            // 启动进度不随 Sync 重置: 本地模式下握手后 init 仍在进行,
-            // 期间服务端回推的早期 Sync 不应清空正在展示的启动步骤
-            st->startupProgress = prev->startupProgress;
+            auto st   = std::make_shared<TUIRenderState>();
+            auto prev = sharedState_.snapshot();
+            // 与会话内容无关的状态 (模型清单与模态能力、插件启动通知、连接状态、
+            // 启动进度) 整体沿用上一份: 完整 Sync 只替换会话内容
+            static_cast<TUISyncKeptState&>(*st)
+                = static_cast<const TUISyncKeptState&>(*prev);
+            st->isStreaming = false;
 
             // 消息队列同步 (服务端排队消息镜像)
             st->pendingInputs.clear();
@@ -1407,6 +1410,9 @@ void TUIClientAgentIO::failPendingReply(
     const std::string&  error
 ) {
     switch (pending.kind) {
+        case PendingReplyKind::Focus:
+            XX_LOGW("[tui] session_focus {} failed: {}", pending.sessionId, error);
+            break;
         case PendingReplyKind::AppendComponents:
             XX_LOGW("[tui] get_append_component_info failed: {}", error);
             break;
@@ -1498,19 +1504,9 @@ std::optional<TUIClientAgentIO::PendingReply>
 void TUIClientAgentIO::onReply(const agentxx::agent::WireReply& reply) {
     auto pending = takePendingReply(reply.reqId);
     if (!pending.has_value()) {
-        // 不是本端登记的请求:
-        // - 关注会话的应答 (data = {workDir, title}): 记下服务端工作目录
-        // - 其余 (选模型 / 取消 / 清队列) 不需要处理应答, 失败时只记日志
-        if (reply.ok && reply.data.is_object() && reply.data.contains("workDir")) {
-            const auto data     = agentxx::agent::io::replyDataFocusFromJson(reply.data);
-            serverWorkDir_      = data.workDir;
-            ctx_.serverWorkDir  = serverWorkDir_;
-            if (!data.title.empty()) {
-                std::lock_guard<std::mutex> lock(sharedState_.mutex());
-                sharedState_.mutableState().sessionTitle = data.title;
-            }
-            postRedraw();
-        } else if (!reply.ok) {
+        // 不是本端登记的请求: 关注会话以外的请求 (取消 / 选模型 / 清队列 等)
+        // 不需要处理应答, 失败时只记日志
+        if (!reply.ok) {
             XX_LOGW(
                 "[tui] request {} failed: {} ({})",
                 reply.reqId,
@@ -1521,6 +1517,29 @@ void TUIClientAgentIO::onReply(const agentxx::agent::WireReply& reply) {
         return;
     }
     switch (pending->kind) {
+        case PendingReplyKind::Focus: {
+            if (!reply.ok) {
+                XX_LOGW(
+                    "[tui] session_focus {} failed: {}",
+                    pending->sessionId,
+                    reply.error
+                );
+                return;
+            }
+            // 应答带的是请求时那个会话的工作目录与标题: 已经又切过会话的迟到应答
+            // 不往当前会话上盖
+            if (pending->sessionId != currentSessionId()) {
+                return;
+            }
+            const auto data    = agentxx::agent::io::replyDataFocusFromJson(reply.data);
+            serverWorkDir_     = data.workDir;
+            ctx_.serverWorkDir = serverWorkDir_;
+            if (!data.title.empty()) {
+                std::lock_guard<std::mutex> lock(sharedState_.mutex());
+                sharedState_.mutableState().sessionTitle = data.title;
+            }
+            postRedraw();
+        } break;
         case PendingReplyKind::AppendComponents: {
             if (!reply.ok) {
                 XX_LOGW("[tui] get_append_component_info failed: {}", reply.error);

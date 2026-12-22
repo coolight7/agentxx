@@ -411,7 +411,9 @@ Info tab 内容区 (`renderInfoSidebar()`, 见
 - 标题来自会话库的 `meta.title`: 首条用户消息的单行预览 (自动标题) 或用户改名
   (`sessionTitlePreview` 是两处共用的截断规则)。
 - 下发通道:
-  - 关注会话的应答 `reply` 带 `data.title` (`session_focus` 的应答, 客户端在 `onReply` 里写入);
+  - 关注会话的应答 `reply` 带 `data.title` (`session_focus` 的应答; 客户端在
+    `requestSessionFocus` 里登记待应答条目, `onReply` 按 reqId 命中后写入, 已切走
+    会话的迟到应答丢弃);
   - 之后标题变化走 `session_title` 推送 (按会话, 只发关注该会话的连接; 改名与自动标题
     都会推, 空串不发);
   - 会话加载时从库里恢复进 `ContextStats::title` (`LoadedSession::title`), 自动标题在

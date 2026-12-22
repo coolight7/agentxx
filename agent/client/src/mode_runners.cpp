@@ -288,24 +288,6 @@ static agent::WireHello makeClientHello(std::string_view token, bool withUi) {
     return hello;
 }
 
-/// 关注会话消息 (远程 stdio / TUI 共用: 序号与已看位置都从 0 起, 尾窗与语言由调用方给)
-static agent::WireSessionFocus makeSessionFocus(
-    agent::AgentIOBase& io,
-    std::string         sessionId,
-    int32_t             historyTail,
-    std::string         language
-) {
-    return agent::WireSessionFocus{
-        .agentId      = io.agentId(),
-        .sessionId    = std::move(sessionId),
-        .reqId        = io.nextReqId(),
-        .lastSeq      = 0,
-        .afterViewSeq = 0,
-        .historyTail  = historyTail,
-        .language     = std::move(language),
-    };
-}
-
 /// 一次性运行壳: 在独立 io_context 上跑一个顶层协程并等它结束
 /// - 异常由 guardedTopLevel 记日志, 不会静默丢弃
 template<typename Coro>
@@ -542,12 +524,11 @@ static asio::awaitable<void> runRemoteStdioAsync(
     );
 
     // 关注会话: 远程 CLI 没有滚动翻页界面, historyTail = 0 即完整同步
-    io->sendToPeer(makeSessionFocus(
-        *io,
+    (void)io->requestSessionFocus(
         sessionId,
         0,
         language.empty() ? std::string{"en"} : std::move(language)
-    ));
+    );
 
     // 客户端启动后拉取一次启动信息 (MCP/Skill/Memory)
     io->requestAppendComponentInfo(sessionId);
@@ -709,12 +690,11 @@ static asio::awaitable<void> runRemoteTuiAsync(
     }
 
     // 关注会话: 远程 TUI 与本地 TUI 一致, 首屏只要末尾 N 条, 其余向上滚动时按页拉
-    io->sendToPeer(makeSessionFocus(
-        *io,
+    (void)io->requestSessionFocus(
         sessionId,
         static_cast<int32_t>(kTuiInitialSyncTailCount),
         TUISettings::instance().languageCode()
-    ));
+    );
 
     // 客户端启动后拉取一次启动信息 (MCP/Skill/Memory)
     io->requestAppendComponentInfo(sessionId);

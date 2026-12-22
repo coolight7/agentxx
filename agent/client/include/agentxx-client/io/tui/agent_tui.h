@@ -523,6 +523,15 @@ public:
              ) override;
     uint64_t requestCancel(std::string sessionId) override;
 
+    /// 关注会话 (覆盖基类: 同时登记待应答条目, 应答的 {workDir, title} 按 reqId 配对)
+    uint64_t requestSessionFocus(
+        std::string sessionId,
+        int32_t     historyTail = -1,
+        std::string language    = {},
+        uint64_t    lastSeq      = 0,
+        uint64_t    afterViewSeq = 0
+    ) override;
+
     /// 提交新增模型配置 (发 model_add; 应答经 onReply 处理: 成功则立即用该模型)
     /// - 返回值是本次请求的 reqId (0 = 没有 transport, 未发送)
     uint64_t requestAddModel(const agentxx::agent::ModelConfig& mc);
@@ -671,6 +680,8 @@ protected:
     enum class PendingReplyKind : uint8_t {
         /// 不需要处理应答 (取消 / 选模型 / 清队列 等)
         Other,
+        /// session_focus -> reply.data = {workDir, title}
+        Focus,
         /// get_append_component_info -> reply.data = {notifications[]}
         AppendComponents,
         /// get_view_messages -> reply.data = {startIndex, totalCount, messages[]}

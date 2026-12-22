@@ -2519,6 +2519,133 @@ void test_tui_pending_request_timeout_and_disconnect() {
     XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->sessionListError, std::string("keep2"));
 }
 
+/// 关注会话应答按登记表配对: 不再凭 data 里有没有 workDir 猜应答种类
+///
+/// - 本端 requestSessionFocus 登记的请求, 应答按 reqId 命中并写入会话标题
+/// - 没登记过的 reqId 即使带 workDir/title 也丢弃
+/// - 已切到别的会话后, 旧会话的迟到关注应答不覆盖当前会话标题
+void test_tui_focus_reply_matched_by_reqid() {
+    asio::io_context ioc;
+    auto             ex  = ioc.get_executor();
+    auto             tui = std::make_shared<TUIClientAgentIO>(ex, "session-1", TUITheme::darkTheme());
+    auto             transport = std::make_shared<MockTestTransport>();
+    tui->setTransport(transport);
+
+    // 1. 关注当前会话: 请求带分配的 reqId 与尾窗/语言参数
+    transport->sentMessages.clear();
+    const uint64_t focusReq1 = tui->requestSessionFocus("session-1", 10, "zh-cn");
+    XX_TEST_EXPECT_TRUE(focusReq1 != 0);
+    bool sawFocus = false;
+    for (const auto& msg : transport->sentMessages) {
+        if (auto* f = std::get_if<agentxx::agent::WireSessionFocus>(&msg)) {
+            sawFocus = true;
+            XX_TEST_EXPECT_EQ(f->reqId, focusReq1);
+            XX_TEST_EXPECT_EQ(f->sessionId, std::string("session-1"));
+            XX_TEST_EXPECT_EQ(f->historyTail, 10);
+            XX_TEST_EXPECT_EQ(f->language, std::string("zh-cn"));
+        }
+    }
+    XX_TEST_EXPECT_TRUE(sawFocus);
+
+    // 2. 应答命中: 写入会话标题
+    tui->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireReply{
+        .reqId = focusReq1,
+        .ok    = true,
+        .data  = agentxx::agent::io::replyDataFocusToJson(agentxx::agent::WireDataFocus{
+            .workDir = "/srv/work",
+            .title   = "会话一",
+        }),
+    }});
+    XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->sessionTitle, std::string("会话一"));
+
+    // 3. 没登记的 reqId: 即使 data 里有 workDir 与 title 也不动当前会话
+    tui->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireReply{
+        .reqId = 999999,
+        .ok    = true,
+        .data  = agentxx::agent::io::replyDataFocusToJson(agentxx::agent::WireDataFocus{
+            .workDir = "/other",
+            .title   = "猜出来的",
+        }),
+    }});
+    XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->sessionTitle, std::string("会话一"));
+
+    // 4. 切换到别的会话后, 旧会话的迟到关注应答不覆盖当前会话标题
+    const uint64_t staleFocus = tui->requestSessionFocus("session-2");
+    tui->switchToSession("session-3");
+    XX_TEST_EXPECT_EQ(tui->currentSessionId(), std::string("session-3"));
+    XX_TEST_EXPECT_TRUE(tui->sharedState().readSnapshot()->sessionTitle.empty());
+    tui->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireReply{
+        .reqId = staleFocus,
+        .ok    = true,
+        .data  = agentxx::agent::io::replyDataFocusToJson(agentxx::agent::WireDataFocus{
+            .workDir = "/old",
+            .title   = "旧会话",
+        }),
+    }});
+    XX_TEST_EXPECT_TRUE(tui->sharedState().readSnapshot()->sessionTitle.empty());
+
+    // 5. 当前会话自己的关注应答命中: 写入标题
+    uint64_t focusReq3 = 0;
+    for (const auto& msg : transport->sentMessages) {
+        if (auto* f = std::get_if<agentxx::agent::WireSessionFocus>(&msg)) {
+            if (f->sessionId == "session-3") {
+                focusReq3 = f->reqId;
+            }
+        }
+    }
+    XX_TEST_EXPECT_TRUE(focusReq3 != 0);
+    tui->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireReply{
+        .reqId = focusReq3,
+        .ok    = true,
+        .data  = agentxx::agent::io::replyDataFocusToJson(agentxx::agent::WireDataFocus{
+            .workDir = "/srv/work3",
+            .title   = "会话三",
+        }),
+    }});
+    XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->sessionTitle, std::string("会话三"));
+}
+
+/// 完整 Sync 只替换会话内容: 与会话无关的状态整体沿用
+void test_tui_sync_keeps_session_independent_state() {
+    asio::io_context ioc;
+    auto             ex  = ioc.get_executor();
+    auto             tui = std::make_shared<TestableTuiClientIO>(ex, "session-1", TUITheme::darkTheme());
+    tui->setConnState(ConnState::Connected);
+    tui->onServerProgress("加载 MCP server: demo");
+    tui->onPeerMessage(agentxx::agent::WireMessage{agentxx::agent::WireModelList{
+        .agentId = "root",
+        .models  = {"m1"},
+    }});
+    tui->sharedState().mutate([](TUIRenderState& st) {
+        st.cachedModelName = "m1";
+        st.contextMessages = std::make_shared<utilxx_base::Json>(utilxx_base::Json::object());
+        st.appendComponents.push_back(agentxx::agent::AppendComponentNotification{
+            .name    = "demo-mcp",
+            .type    = agentxx::agent::AppendComponentNotification::Type::Mcp,
+            .success = true,
+        });
+    });
+
+    agentxx::agent::WireSyncPayload payload;
+    payload.messages.push_back(
+        agentxx::agent::ViewMessage::makeText(agentxx::agent::ViewMessage::Role::User, "hi")
+    );
+    tui->pushSync(payload);
+    {
+        auto snap = tui->sharedState().readSnapshot();
+        // 会话内容换成 Sync 里的
+        XX_TEST_EXPECT_EQ(snap->messages().size(), size_t{1});
+        // 其余字段跨 Sync 保留
+        XX_TEST_EXPECT_EQ(snap->cachedModelName, std::string("m1"));
+        XX_TEST_EXPECT_EQ(snap->modelNames.size(), size_t{1});
+        XX_TEST_EXPECT_TRUE(snap->modelInfoLoaded);
+        XX_TEST_EXPECT_EQ(snap->appendComponents.size(), size_t{1});
+        XX_TEST_EXPECT_TRUE(snap->contextMessages != nullptr);
+        XX_TEST_EXPECT_TRUE(snap->connState == ConnState::Connected);
+        XX_TEST_EXPECT_EQ(snap->startupProgress, std::string("加载 MCP server: demo"));
+    }
+}
+
 TestResult testTuiSettings() {
     g_tui_settings_passed = 0;
     g_tui_settings_failed = 0;
@@ -2571,6 +2698,8 @@ TestResult testTuiSettings() {
     test_model_config_form_row_band();
     test_tui_add_model_result_switches_model();
     test_tui_pending_request_timeout_and_disconnect();
+    test_tui_focus_reply_matched_by_reqid();
+    test_tui_sync_keeps_session_independent_state();
 
     return TestResult{g_tui_settings_passed, g_tui_settings_failed};
 }

@@ -96,10 +96,13 @@ public:
     /// 关注一个会话 [client]: 服务端回 `reply.data = {workDir, title}`, 随后推该会话的状态
     /// - `historyTail`: 展示历史尾窗条数 (-1 = 用服务端默认值, 0 = 完整同步, >0 = 只发末尾这么多条)
     /// - `language`: 界面语言 (空 = `en`; 配置显式指定语言时服务端忽略它)
+    /// - `lastSeq` / `afterViewSeq`: 重连后续收的序号 (首次关注传 0)
     virtual uint64_t requestSessionFocus(
         std::string sessionId,
         int32_t     historyTail = -1,
-        std::string language    = {}
+        std::string language    = {},
+        uint64_t    lastSeq      = 0,
+        uint64_t    afterViewSeq = 0
     );
 
     /// 取消关注一个会话 [client]: 服务端不再向本连接推该会话的消息

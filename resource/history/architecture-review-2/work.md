@@ -1192,10 +1192,27 @@
   tui_interrupt tui_scroll tui_lazy_view tui_form tui_widget tui_model tui_theme ui_snapshot
   tui_ui_items tui_tool_header` 全绿（9391 通过）；`tui_stream client_plugins` 全绿
   （1613 通过）。
+- 同步保留字段与关注应答配对（O-2）：`TUIRenderState` 拆出基类 `TUISyncKeptState`
+  （启动进度、当前模型名、模型清单、插件启动通知、上下文消息、模型能力表、连接状态、
+  模型清单已加载），`onSync` 收到完整同步时只整段赋值这一段，不再逐字段抄 8 项。
+  `AgentIOBase::requestSessionFocus` 增加 `lastSeq` / `afterViewSeq` 参数（重连续收用）；
+  `TUIClientAgentIO` 覆盖它并登记 `PendingReplyKind::Focus`（带会话 id），`onHelloAck`
+  重连重关注、`mode_runners` 两处关注、`LocalHostRuntime::start` 初始关注都改调它；
+  `onReply` 去掉按 `data.contains("workDir")` 猜应答的分支，改为 `Focus` 分支处理
+  （`!ok` 记日志；应答里的会话不是当前会话时丢弃；命中时写入服务端工作目录与标题）；
+  `failPendingReply` 增加 `Focus` 分支。删除 `mode_runners.cpp` 的 `makeSessionFocus`。
+  测试：`test_tui_settings` 新增 `test_tui_focus_reply_matched_by_reqid`（请求字段、
+  登记应答命中、未登记 reqId 不处理、旧会话迟到应答不覆盖、当前会话应答写入标题）与
+  `test_tui_sync_keeps_session_independent_state`（完整 Sync 后模型/通知/上下文/连接
+  状态/启动进度保留）；`docs/zh-cn/design/tui.md` 会话标题段同步。
+- 验证（O-2）：`windows_debug_build.bat --quick test` 通过；`agentxx_test --log-level warn
+  -f tui_settings tui_surface tui_input tui_sidebar tui_scroll tui_stream jsonl_runner`
+  全绿（4257 通过）；`boundaries client_plugins tui_interrupt tui_lazy_view tui_model
+  tui_widget` 全绿（5989 通过）。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
   L-3（未用配置加载入口与默认值集中）、M-1 / M-2 /
-  M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1 / O-2 /
-  O-4 / O-8。（M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完。）
+  M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1 / O-4 /
+  O-8。（M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完；O-2 本次完成。）
 
 ### 第 6 批：插件群与 benchmark
 
