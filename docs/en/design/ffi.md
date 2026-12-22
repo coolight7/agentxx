@@ -906,3 +906,9 @@ result is not possible** — all waiting happens in the host's own event loop.
   `agentxx_ffi_malloc` and is released with `agentxx_ffi_string_free`;
   `agentxx_ffi_strdup_n` is the single copy helper (an empty view, `NULL` or `size == 0`,
   yields an empty output without allocating)
+- **Export source files**: `ffi_api.cpp` holds memory / version / lifecycle / call and the
+  local synchronous queries; `ffi_client_ui_api.cpp` holds the 15 `agentxx_ffi_client_ui_*`
+  exports. Both share the inline helpers in `ffi_api_internal.h` (clearing `out` with
+  `clearOut` / `beginOutCall`, `checkHandle`, `beginRequestCall`, and turning error codes
+  into `log` with `ffiFail` / `ffiFinish`). The common preamble of each export is written
+  once; the validation order (handle, state, arguments) stays the same in every function

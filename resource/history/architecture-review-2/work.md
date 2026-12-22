@@ -849,8 +849,30 @@
     改成 `Map<String, Object?>` 并注明是任意 JSON 对象；`WireDelta.fromJson` 的两套键名兼容
     集中到 `_dualKey` 一处并注明原因。
   - 验证：`dart pub get --offline` 后 `dart analyze`（dart_wire）无问题。
+- FFI 导出源拆分与样板收拢（I-8）：
+  - 新增 `agent/lib/src/ffi/ffi_api_internal.h`：两块导出源共用的 inline 辅助
+    （`cxxErrText`、`svText`、`fillString`、`ffiFail`、`ffiOk`、`ffiFinish`、`ffiOkWithInfo`、
+    `callbacksValid`、`inputStructValid<T>`、`clearOut`、`checkHandle`、`beginOutCall`、
+    `beginRequestCall`）与句柄实体 `struct AgentxxFFIAgent` 的定义（从 `ffi_api.cpp` 挪出，头文件
+    仍是前置声明）。
+  - `agentxx_ffi_client_ui_*` 的 15 个导出移到新文件 `agent/lib/src/ffi/ffi_client_ui_api.cpp`，
+    连同它们专用的小工具（`clientUiService`、`clientUiUsable`、`beginClientUiOutCall`、
+    `connStateValid`、`uiActionArgError`、`dispatchResultJson`、`parseObjectText`、
+    `parseStringArrayText`）；`ffi_api.cpp` 从 1344 行降到 520 行，不再 include
+    `ffi_client_plugin.h`，只留内存 / 版本 / 生命周期 / 调用与本地同步查询。
+  - 导出函数开头的重复段落改用内部辅助：`start` / `stop` / `call_cancel` / `call` / `cli_exec` /
+    `input_send` / `host_tool_respond` 与 6 个插槽激活导出改用 `checkHandle`、
+    `beginRequestCall`；`drain_logs` 用 `beginOutCall`；`get_capabilities` 用 `clearOut`（不检查
+    句柄：空句柄也要给同一份清单）；客户端界面里 `snapshot` / `content` / `request` / `command`
+    用 `beginClientUiOutCall`（清 out、查句柄、查停止状态），`action` / `keybind` / `tool_row`
+    用 `beginOutCall` 后保留各自的入参校验顺序。检查顺序（句柄 → 状态 → 入参）与失败时的错误
+    码、log 文案都不变。
+  - 导出符号集合不变（33 个，`ffi_symbols.map` 与 `ffi_api.h` 未改）；同步
+    `docs/zh-cn/design/ffi.md` §7 与 `docs/en/design/ffi.md` §7 的源文件划分说明。
+  - 回归：`windows_debug_build.bat --quick all` 通过；`ffi_c_api`（624 通过 3 失败，仍是
+    `testHilInterrupt` 的 3 条已记未决问题）、`boundaries`（25）全绿。
 - 未完成（转入后续批次或另开任务）：
-  I-1 / I-8。
+  I-1。
 
 ### 第 5 批：客户端与 TUI
 

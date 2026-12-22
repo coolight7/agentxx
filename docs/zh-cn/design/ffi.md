@@ -833,6 +833,11 @@ await client.dispose();                                // destroy + 释放回调
 - **跨 CRT 堆**: 所有 `AgentxxString` 出参与事件 payload 均经 `agentxx_ffi_malloc`
   分配, 用后 `agentxx_ffi_string_free`; `agentxx_ffi_strdup_n` 为统一拷贝入口
   (空视图 `NULL` / `size == 0` 统一为空输出, 不分配内存)
+- **导出源文件划分**: `ffi_api.cpp` 放内存 / 版本 / 生命周期 / 调用与本地同步查询,
+  `ffi_client_ui_api.cpp` 放 `agentxx_ffi_client_ui_*` 的 15 个导出, 两块共用
+  `ffi_api_internal.h` 的 inline 辅助 (出参清空 `clearOut` / `beginOutCall`、句柄检查
+  `checkHandle`、`beginRequestCall`、错误码转 `log` 的 `ffiFail` / `ffiFinish` 等);
+  导出函数开头只写一次, 校验顺序 (句柄、状态、入参) 在各函数里保持原样
 
 ---
 
