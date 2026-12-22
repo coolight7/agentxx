@@ -11,6 +11,8 @@
 #include "agentxx/plugin/client/client_plugin_manager.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "client_plugin_ui_binding.h"
+#include "client_plugin_services.h"
+#include "client_ui_content_controller.h"
 #include "client_ui_surface.h"
 #include "pluginxx/host/kind_registry.h"
 #include "pluginxx/host/table_op.h"
@@ -265,43 +267,6 @@ std::string normalizeKeybindSpec(std::string_view keys) {
     return out;
 }
 
-namespace {
-
-// ==================== 工具 ====================
-/// 解析 action 动作 JSON: {"action": "send"|"toast"|"none", ...}
-/// 返回 true 表示 action 字段可识别 (含 none); false 表示非法/空
-bool parseCommandAction(const std::string& jsonText, std::string& action) {
-    action.clear();
-    if (jsonText.empty() || jsonText == "{}") {
-        return false; // 空结果 = 已处理完毕, 无动作
-    }
-    try {
-        auto j = utilxx_base::Json::parse(jsonText);
-        if (!j.is_object()) {
-            return false;
-        }
-        action = j.value("action", "");
-        if (action.empty()) {
-            return false;
-        }
-        if (action != "send" && action != "toast" && action != "none") {
-            XX_LOGW("[client_plugin] unknown command action `{}`", action);
-            return false;
-        }
-        return true;
-    } catch (const std::exception& e) {
-        XX_LOGE(
-            "[client_plugin] invalid command action json: {} (input {} bytes: {})",
-            e.what(),
-            jsonText.size(),
-            jsonText.substr(0, 120)
-        );
-        return false;
-    }
-}
-
-} // namespace
-
 // =====================================================================
 // ClientPluginInstance
 // =====================================================================
@@ -370,6 +335,14 @@ std::vector<pluginxx::PluginxxKindSpec> buildClientKindSpecs() {
 ClientPluginManager::ClientPluginManager(asio::any_io_executor ex, size_t workerThreads) :
     pluginxx::PluginHostLifecycle<ClientPluginInstance>(std::move(ex)),
     uiRegistry_(std::make_shared<const ClientUiRegistry>()) {
+    // 声明式界面控制器与各业务服务先建好: 构造期间就会用到 (区域广播初值、注册表快照等)
+    content_    = std::make_unique<ClientUiContentController>(*this);
+    net_        = std::make_unique<ClientNetService>(*this);
+    commands_   = std::make_unique<ClientCommandService>(*this);
+    timers_     = std::make_unique<ClientTimerService>(*this);
+    keybinds_   = std::make_unique<ClientKeybindService>(*this);
+    overlay_    = std::make_unique<ClientOverlayService>(*this);
+    toolRender_ = std::make_unique<ClientToolRenderService>(*this);
     // 通用表 (log/json/config/plugins/broadcasts/...) 需要主程序数据时经这里取
     // (必须在任何 vtable 入口被调用之前注入)
     setDomainServices(this);
@@ -377,9 +350,8 @@ ClientPluginManager::ClientPluginManager(asio::any_io_executor ex, size_t worker
     setKindRegistry(
         pluginxx::PluginxxKindRegistry(buildClientKindSpecs(), AGENTXX_CLIENT_PLUGIN_API_VERSION)
     );
-    // 声明式界面: 插槽目录与初始快照 (界面线程随时可以读)
-    uiSlotCatalog_ = buildClientUiSlotCatalog();
-    publishUiContentSnapshot();
+    // 声明式界面: 插槽目录在内容控制器构造时已建好, 这里先发一次初始快照 (界面线程随时可以读)
+    content_->publishUiContentSnapshot();
     // 广播频道的订阅数: 订阅变化回调维护一份计数 (订阅 / 退订 / 删频道都会回调),
     // 增量与插件数据到达这些高频路径直接查它, 不必每条都解析登记表 JSON
     broadcastSubscribers_ = std::make_shared<BroadcastSubscriberCounts>();
@@ -1291,596 +1263,6 @@ void ClientPluginManager::setRegistryGeneration(
     uiRegistry_ = std::move(reg);
 }
 
-namespace {
-
-/// 回答型回调 (工具折叠/展开内容、命令 execute) 的一次性完成通知
-///
-/// 这些回调不是表成员, 但同样走 `PluginxxOperatorNotify*` 约定: 插件返回 0 表示已受理,
-/// 内容经 `done(status, payload)` 恰好一次交回。本对象负责
-/// - **恰好一次**: 重复 `done` 只生效第一次;
-/// - **快路径**: 插件在回调里立即 `done` 时 (常态) 就在本次调用栈上收尾,
-///   与改造前同步出参一样当帧拿到内容;
-/// - **晚到路径**: 插件从自己的线程 `done` 时投递回 client IO 线程再收尾。
-///
-/// 生命周期: 由第一次 `done` 自己释放 (每个请求一对象, 不常驻)。插件既不 `done`
-/// 也不返回就是违约, 对象会留下一个 (与框架对违约的处理一致: 只记日志, 不崩溃)。
-class ReplySlot : public std::enable_shared_from_this<ReplySlot> {
-public:
-
-    /// 收尾回调: `status` + 结果正文 (晚到路径下正文已拷成自有字符串)
-    using Finalize = std::function<void(int32_t, std::string_view)>;
-
-    ReplySlot(std::weak_ptr<ClientPluginManager> mgr, std::string label, Finalize fn) :
-        mgr_(std::move(mgr)),
-        label_(std::move(label)),
-        finalize_(std::move(fn)) {}
-
-    /// 创建并登记一个回调槽; 登记表持有引用, 直到回调或失败路径把它取走
-    static ReplySlot* create(
-        std::weak_ptr<ClientPluginManager> mgr,
-        std::string                        label,
-        Finalize                           fn
-    ) {
-        auto slot = std::make_shared<ReplySlot>(std::move(mgr), std::move(label), std::move(fn));
-        ReplySlot* raw = slot.get();
-        std::lock_guard<std::mutex> lock(tableMutex());
-        table()[raw] = std::move(slot);
-        return raw;
-    }
-
-    /// 交给插件的完成通知 (`done` 保证恰好一次)
-    PluginxxOperatorNotify notify() {
-        return PluginxxOperatorNotify{&ReplySlot::onDone, this};
-    }
-
-    static void PLUGINXX_CALL onDone(
-        void*                     ud,
-        int32_t                   status,
-        const PluginxxStringView* payload
-    ) {
-        auto slot = take(ud);
-        if (!slot) {
-            XX_LOGW("[client_plugin] completion for an unknown or repeated reply slot ignored");
-            return;
-        }
-        slot->deliver(status, payload);
-    }
-
-private:
-
-    /// 从登记表取走槽 (重复完成 / 迟到完成取不到, 不访问原对象)
-    static std::shared_ptr<ReplySlot> take(void* ud) {
-        if (ud == nullptr) {
-            return nullptr;
-        }
-        std::lock_guard<std::mutex> lock(tableMutex());
-        auto                        it = table().find(ud);
-        if (it == table().end()) {
-            return nullptr;
-        }
-        auto slot = std::move(it->second);
-        table().erase(it);
-        return slot;
-    }
-
-    static std::mutex& tableMutex() {
-        static std::mutex mutex;
-        return mutex;
-    }
-
-    static std::unordered_map<const void*, std::shared_ptr<ReplySlot>>& table() {
-        static std::unordered_map<const void*, std::shared_ptr<ReplySlot>> slots;
-        return slots;
-    }
-
-    void deliver(int32_t status, const PluginxxStringView* payload) {
-        std::string text;
-        if (payload != nullptr && payload->data != nullptr) {
-            text.assign(payload->data, static_cast<size_t>(payload->size));
-        }
-        auto mgr = mgr_.lock();
-        if (!mgr) {
-            return;
-        }
-        if (mgr->isIoThread()) {
-            finish(status, text);
-            return;
-        }
-        // 插件从自己的线程完成: 收尾统一回到 client IO 线程 (界面状态归它)
-        try {
-            mgr->postToIo([self = shared_from_this(), status, text = std::move(text)]() mutable {
-                self->finish(status, text);
-            });
-        } catch (const std::exception& e) {
-            XX_LOGW("[client_plugin] `{}` completion dropped: {}", label_, e.what());
-        }
-    }
-
-    void finish(int32_t status, std::string_view text) {
-        try {
-            finalize_(status, text);
-        } catch (const std::exception& e) {
-            XX_LOGW("[client_plugin] `{}` completion handler threw: {}", label_, e.what());
-        } catch (...) {
-            XX_LOGW("[client_plugin] `{}` completion handler threw", label_);
-        }
-    }
-
-    std::weak_ptr<ClientPluginManager>   mgr_;
-    std::string                          label_;
-    Finalize                             finalize_;
-};
-
-} // namespace
-
-bool ClientPluginManager::toolRenderInFlight(std::string_view key, uint64_t inputHash) const {
-    return toolRenderCache_ && toolRenderCache_->inFlight(std::string{key}, inputHash);
-}
-
-std::shared_ptr<const ClientToolRenderEntry>
-    ClientPluginManager::requestToolRender(const ClientToolRenderRequest& req) {
-    if (req.toolName.empty()) {
-        return nullptr;
-    }
-    const std::string key = ClientToolRenderRequest::keyFor(req.toolCallId, req.toolName, req.part);
-    const uint64_t    input = req.inputHash();
-    if (auto cached = toolRenderCache_->lookup(key, input)) {
-        return cached;
-    }
-    if (!toolRenderCache_->beginRequest(key, input)) {
-        // 已有同键同输入特征的请求在执行, 本次只回退通用渲染
-        return nullptr;
-    }
-    // 未命中: 拷贝输入后投递到 client io 线程执行 renderer (UI 线程不进入插件代码)。
-    // UI 线程与 io 线程是同一线程时 postToIo 会内联执行, 此时结果已在缓存里,
-    // 直接再查一次即可返回, 不必等下一帧。
-    auto self = shared_from_this();
-    try {
-        postToIo([self, req, key, input]() mutable {
-            self->performToolRender(std::move(req), std::move(key), input);
-        });
-    } catch (const std::exception& e) {
-        XX_LOGW("[client_plugin] tool render request dropped: {}", e.what());
-        toolRenderCache_->endRequest(key, input);
-        return nullptr;
-    }
-    return toolRenderCache_->lookup(key, input);
-}
-
-/// 在 client io 线程执行自定义渲染器并把结果拷成主程序语义快照。
-/// - 按请求的 `part` 只调对应部分的回调 (折叠内容不触发展开体渲染)
-/// - 渲染器已移除/失效/实例禁用 → 写入未命中条目 (UI 回退默认渲染)
-/// - 插件回调没给内容 / 已移除 / 实例禁用 → 写入未命中条目并清掉“进行中”标记,
-///   避免每帧重复请求
-/// - 插件回调可能当场完成 (常形), 也可能稍后才 `done`: 两种路径最终都走同一个
-///   收尾函数 (写缓存 + 通知 UI 重绘)
-namespace {
-
-/// 工具行结果的两种形态
-///
-/// - 插件生成结果按内容约定交回 `{"json": <界面文档>, "data": <任意>}`（裸文档也接受）；
-/// - 主程序内置工具行给的是纯文本（折叠头）或块数组文本（展开体）。
-///
-/// 收尾时统一按界面文档求值一次：静态生成器也能写 `broadcasts` 与 `$bind`，
-/// 求值结果与这份文档读到的广播一起进缓存。
-struct ToolRowPayload {
-    utilxx_base::Json doc;   ///< 界面文档（null = 不是文档，按 `plain` 处理）
-    utilxx_base::Json data;  ///< 生成结果里的 `data`（进 `local.data`）
-    std::string       plain; ///< 纯文本（折叠头）
-};
-
-ToolRowPayload parseToolRowPayload(std::string_view text) {
-    ToolRowPayload out;
-    if (text.empty()) {
-        return out;
-    }
-    utilxx_base::Json parsed;
-    try {
-        parsed = utilxx_base::Json::parse(std::string{text});
-    } catch (...) {
-        out.plain = std::string{text};
-        return out;
-    }
-    if (parsed.is_object() && parsed.contains("json")) {
-        out.doc = parsed["json"];
-        if (const auto it = parsed.find("data"); it != parsed.end()) {
-            out.data = *it;
-        }
-        return out;
-    }
-    if (parsed.is_array() || (parsed.is_object() && parsed.contains("blocks"))) {
-        out.doc = std::move(parsed);
-        return out;
-    }
-    out.plain = std::string{text};
-    return out;
-}
-
-/// 库给出的引用集 → 管理器的依赖集（后者多一个生成输入集合）
-UiBindTopics toUiTopics(pluginxx::ui::ValueRefs collected) {
-    UiBindTopics out;
-    out.all  = std::move(collected.all);
-    out.live = std::move(collected.live);
-    return out;
-}
-
-} // namespace
-
-void ClientPluginManager::performToolRender(
-    ClientToolRenderRequest req,
-    std::string             key,
-    uint64_t                inputHash
-) {
-    // 请求对象供收尾求值使用（工具行文档里的绑定要读 `args.tool`）：用共享指针传递，
-    // 避免在两处各拷一份大段参数与结果文本
-    auto reqPtr = std::make_shared<const ClientToolRenderRequest>(std::move(req));
-
-    ClientToolRenderEntry entry;
-    entry.key        = key;
-    entry.inputHash  = inputHash;
-    entry.toolCallId = reqPtr->toolCallId;
-    entry.toolName   = reqPtr->toolName;
-
-    /// 本次没有自定义内容: 写一条未命中条目并清掉“进行中”标记
-    /// (不清标记的话该键再也不会重新渲染)
-    const auto storeUnmatched = [this, &entry, &key, inputHash]() {
-        toolRenderCache_->store(std::move(entry));
-        toolRenderCache_->endRequest(key, inputHash);
-    };
-
-    std::shared_ptr<const ClientUiRegistry> snapshot;
-    {
-        std::lock_guard<std::mutex> lock(uiMutex_);
-        snapshot = uiRegistry_;
-    }
-    // 快照强引用保活: hit 指向快照内的注册记录, 后续插件回调期间不得失效
-    // 查找顺序与 [renderClientToolCollapsed/Expanded] 一致: 插件内容优先,
-    // 未命中再取主程序内置工具行
-    const bool wantCollapsedFlag = (reqPtr->part == ClientToolRenderPart::Collapsed);
-    const ClientToolRenderReg* hit              = nullptr;
-    const auto                 usable           = [wantCollapsedFlag](const ClientToolRenderReg& r) {
-        return r.binding != nullptr
-               && (wantCollapsedFlag ? r.binding->hasSummary() : r.binding->hasBody());
-    };
-    for (const auto& r : snapshot->toolRenderers) {
-        if (r.toolName == reqPtr->toolName && usable(r) && r.binding->generate != nullptr) {
-            hit = &r;
-            break;
-        }
-    }
-    if (!hit) {
-        for (const auto& r : snapshot->toolRenderers) {
-            if (r.toolName == reqPtr->toolName && usable(r)) {
-                hit = &r;
-                break;
-            }
-        }
-    }
-    if (!hit) {
-        storeUnmatched();
-        return;
-    }
-    entry.plugin = hit->plugin;
-
-    // 插件内容才有实例与租约; 内置工具行归主程序自己, 不随插件禁用/卸载失效
-    const bool isPluginContent = (hit->binding->generate != nullptr);
-    std::shared_ptr<ClientPluginInstance> owner;
-    if (isPluginContent) {
-        if (!hit->binding->lease
-            || !hit->binding->lease->alive.load(std::memory_order_acquire)) {
-            storeUnmatched();
-            return;
-        }
-        owner = hit->binding->lease->instance.lock();
-        if (!owner || !owner->enabled || !owner->lifetime || !owner->lifetime->acceptsOperations()) {
-            storeUnmatched();
-            return;
-        }
-    }
-
-    ClientToolRenderInput input{};
-    input.toolCallId = reqPtr->toolCallId;
-    input.toolName   = reqPtr->toolName;
-    input.argsJson   = reqPtr->argsJson;
-    input.resultText = reqPtr->resultText;
-    input.finished   = reqPtr->isFinished;
-    input.error      = reqPtr->isError;
-    input.maxWidth   = reqPtr->maxWidth;
-    input.summary    = wantCollapsedFlag;
-
-    const std::string& toolCallId    = reqPtr->toolCallId;
-    const std::string& toolName      = reqPtr->toolName;
-    const bool         wantCollapsed = wantCollapsedFlag;
-    const std::string  pluginName    = hit->plugin;
-
-    /// 实例仍可执行 (租约有效 + 启用中 + 生命周期允许)
-    const auto ownerReady = [&hit, &owner]() {
-        return hit->binding && hit->binding->lease
-               && hit->binding->lease->alive.load(std::memory_order_acquire) && owner
-               && owner->enabled && owner->lifetime && owner->lifetime->acceptsOperations();
-    };
-    if (isPluginContent && !ownerReady()) {
-        storeUnmatched();
-        return;
-    }
-
-    /// 收尾: 把结果拷成主程序文本/JSON 写入缓存并通知 UI 重绘
-    ///
-    /// 文档形态的结果先按 `args.tool` 与文档 `broadcasts` 求值一次（没有绑定时
-    /// 与原文一致），同时记下它读到的广播：某条广播变化时这条缓存失效，
-    /// 界面下一帧重新请插件生成。
-    auto finish = [this,
-                   entry = std::move(entry),
-                   key,
-                   inputHash,
-                   toolCallId,
-                   toolName,
-                   wantCollapsed,
-                   pluginName,
-                   reqPtr](int32_t status, std::string_view text) mutable {
-        if (status == PLUGINXX_OPERATOR_OK && !text.empty()) {
-            ToolRowPayload payload = parseToolRowPayload(text);
-            if (!payload.doc.is_null()) {
-                const std::string docText = payload.doc.dump();
-                entry.topics              = toUiTopics(ui::refsOfDocument(docText));
-                const utilxx_base::Json resolved = ui::resolveUiDocument(
-                    uiVariables(),
-                    docText,
-                    UiScope::tool(
-                        pluginName,
-                        toolCallId,
-                        wantCollapsed ? "summary" : "body",
-                        toolLocalJson(
-                            reqPtr->toolName,
-                            reqPtr->argsJson,
-                            reqPtr->resultText,
-                            reqPtr->isFinished,
-                            reqPtr->isError,
-                            reqPtr->maxWidth
-                        ),
-                        payload.data
-                    ),
-                    {},
-                    "tool row"
-                );
-                if (wantCollapsed) {
-                    // 折叠头只要一行
-                    std::string plain = pluginxx::ui::plainTextJson(resolved);
-                    if (const auto nl = plain.find('\n'); nl != std::string::npos) {
-                        plain.resize(nl);
-                    }
-                    entry.text    = std::move(plain);
-                    entry.matched = !entry.text.empty();
-                } else {
-                    entry.items   = pluginxx::ui::blocksOf(resolved);
-                    entry.matched = entry.items.is_array() && !entry.items.empty();
-                }
-            } else if (wantCollapsed) {
-                entry.text    = payload.plain;
-                entry.matched = !entry.text.empty();
-            }
-        }
-        toolRenderCache_->store(std::move(entry));
-        toolRenderCache_->endRequest(key, inputHash);
-        // 新条目可能读了一批新广播，失效的条目则少了一批
-        rebuildWatchDemand();
-        if (uiAdapter_) {
-            uiAdapter_->onToolRenderUpdated(toolCallId, toolName);
-        }
-    };
-
-    ReplySlot* raw = ReplySlot::create(
-        weak_from_this(),
-        std::string{"client.ui.tool_render:"} + toolName,
-        std::move(finish)
-    );
-    auto notify = static_cast<ReplySlot*>(raw)->notify();
-
-    // 主程序内置工具行: 内容当场在 io 线程算完 (不跑插件代码、不投递)
-    if (!isPluginContent) {
-        const ClientToolContentBinding* binding = hit->binding.get();
-        std::string                     text;
-        try {
-            const auto& fn = wantCollapsed ? binding->row.summary : binding->row.body;
-            if (fn) {
-                text = fn(input);
-            }
-        } catch (const std::exception& e) {
-            XX_LOGW("[client_plugin] tool row `{}` threw: {}", toolName, e.what());
-        } catch (...) {
-            XX_LOGW("[client_plugin] tool row `{}` threw", toolName);
-        }
-        const PluginxxStringView view{text.data(), static_cast<uint64_t>(text.size())};
-        ReplySlot::onDone(raw, PLUGINXX_OPERATOR_OK, &view);
-        return;
-    }
-
-    // 插件内容: 生成函数投到插件执行器 (异步约定, 结果经 notify 交回)
-    //
-    // `hit` 指向当前注册表快照, 不能跨投递持有 (快照可能被替换释放):
-    // 只捕内容绑定 (shared_ptr 保证存活) 与回调入参。
-    auto       binding   = hit->binding;
-    const bool queued    = pluginxx::dispatchToPlugin(
-        owner,
-        "client tool render " + toolName,
-        [binding, reqPtr, notify, owner, raw, toolCallId, toolName, wantCollapsed]() mutable {
-            ClientToolRenderInput view;
-            view.toolCallId = toolCallId;
-            view.toolName   = toolName;
-            view.argsJson   = reqPtr->argsJson;
-            view.resultText = reqPtr->resultText;
-            view.finished   = reqPtr->isFinished;
-            view.error      = reqPtr->isError;
-            view.maxWidth   = reqPtr->maxWidth;
-            view.summary    = wantCollapsed;
-            PluginxxString err{nullptr, 0};
-            int32_t        rc = AGENTXX_RESULT_ERR_INTERNAL;
-            try {
-                rc = ClientPluginManager::toolContentRender(
-                    binding.get(),
-                    &view,
-                    &notify,
-                    &err,
-                    wantCollapsed
-                );
-            } catch (const std::exception& e) {
-                XX_LOGW("[client_plugin] tool content `{}` threw: {}", toolName, e.what());
-            } catch (...) {
-                XX_LOGW("[client_plugin] tool content `{}` threw", toolName);
-            }
-            if (err.data) {
-                XX_LOGW(
-                    "[client_plugin] tool content `{}` not accepted: {}",
-                    toolName,
-                    std::string{err.data, static_cast<size_t>(err.size)}
-                );
-                if (auto hostView = owner->hostView(); hostView != nullptr) {
-                    agentxx::plugin::PluginString::free(hostView, &err);
-                }
-            }
-            if (rc != PLUGINXX_RESULT_OK) {
-                // 未受理: 按“没有自定义内容”收尾
-                ReplySlot::onDone(raw, PLUGINXX_OPERATOR_FAILED, nullptr);
-            }
-        },
-        pluginxx::PluginDispatchOptions{.allowClosing = true, .measure = false}
-    );
-    if (!queued) {
-        ReplySlot::onDone(raw, PLUGINXX_OPERATOR_FAILED, nullptr);
-    }
-}
-
-bool ClientPluginManager::hasCommand(std::string_view name) const {
-    std::lock_guard<std::mutex> lock(uiMutex_);
-    for (const auto& c : uiRegistry_->commands) {
-        if (c.name == name) {
-            return true;
-        }
-    }
-    return false;
-}
-
-void ClientPluginManager::postCommandInvocation(std::string name, std::string argsJson) {
-    auto self = shared_from_this();
-    postToIo([self, name = std::move(name), args = std::move(argsJson)]() mutable {
-        self->invokeCommand(name, args);
-    });
-}
-
-void ClientPluginManager::invokeCommand(const std::string& name, const std::string& argsJson) {
-    // 查表 (io 线程)
-    const ClientCommand*                  cmd = nullptr;
-    std::shared_ptr<ClientPluginInstance> inst;
-    {
-        std::lock_guard<std::mutex> lock(uiMutex_);
-        for (const auto& c : uiRegistry_->commands) {
-            if (c.name == name) {
-                cmd  = &c;
-                inst = find(c.plugin);
-                break;
-            }
-        }
-    }
-    if (!cmd || !cmd->execute || !inst || !inst->enabled) {
-        XX_LOGW("[client_plugin] command `{}` not found or plugin disabled", name);
-        return;
-    }
-
-    /// 收尾: 解析动作 JSON 并分发到 UI 适配器 (可能稍后才到)
-    auto finish = [this](int32_t status, std::string_view text) {
-        if (status != PLUGINXX_OPERATOR_OK) {
-            if (!text.empty()) {
-                XX_LOGW("[client_plugin] command failed: {}", text);
-            }
-            return;
-        }
-        dispatchCommandAction(std::string{text});
-    };
-
-    ReplySlot* raw = ReplySlot::create(
-        weak_from_this(),
-        std::string{"client.ui.command:"} + name,
-        std::move(finish)
-    );
-    auto notify = static_cast<ReplySlot*>(raw)->notify();
-    auto owner  = inst->self.lock();
-    if (!owner) {
-        ReplySlot::onDone(raw, PLUGINXX_OPERATOR_FAILED, nullptr);
-        return;
-    }
-    // 插件回调只能在它的执行器上跑: 受理结论 (rc/err) 也在那里得出
-    //
-    // `cmd` 指向当前注册表快照, 不能跨投递持有 (快照可能被替换释放): 只捕回调与它的
-    // userData (与 [renderTool] 同一规则)。
-    AgentxxClientCommandExecuteFn execute = cmd->execute;
-    void*                          cmdUd   = cmd->ud;
-    const bool                     queued  = pluginxx::dispatchToPlugin(
-        owner,
-        "client command " + name,
-        [execute, cmdUd, name, argsJson, notify, owner, raw]() mutable {
-            auto           argsSv = agentxx::plugin::PluginStringView::from(argsJson);
-            PluginxxString err{nullptr, 0};
-            int32_t        rc = AGENTXX_RESULT_ERR_INTERNAL;
-            try {
-                rc = execute(cmdUd, &argsSv, &notify, &err);
-            } catch (const std::exception& e) {
-                XX_LOGW("[client_plugin] command `{}` execute threw: {}", name, e.what());
-            } catch (...) {
-                XX_LOGW("[client_plugin] command `{}` execute threw unknown exception", name);
-            }
-            if (err.data) {
-                XX_LOGW(
-                    "[client_plugin] command `{}` not accepted: {}",
-                    name,
-                    std::string{err.data, static_cast<size_t>(err.size)}
-                );
-                if (auto hostView = owner->hostView(); hostView != nullptr) {
-                    agentxx::plugin::PluginString::free(hostView, &err);
-                }
-            }
-            if (rc != 0) {
-                // 未受理: 本次命令什么也不做 (旧实现的“输出留空”)
-                ReplySlot::onDone(raw, PLUGINXX_OPERATOR_FAILED, nullptr);
-            }
-        },
-        pluginxx::PluginDispatchOptions{.allowClosing = true, .measure = false}
-    );
-    if (!queued) {
-        ReplySlot::onDone(raw, PLUGINXX_OPERATOR_FAILED, nullptr);
-    }
-}
-
-void ClientPluginManager::dispatchCommandAction(const std::string& actionJson) {
-    if (!uiAdapter_) {
-        return;
-    }
-    std::string action;
-    if (!parseCommandAction(actionJson, action)) {
-        return; // 空/非法 = 已处理完毕
-    }
-    if (action == "none") {
-        return;
-    }
-    if (action == "toast") {
-        try {
-            auto j = utilxx_base::Json::parse(actionJson);
-            uiAdapter_->onToast(j.value("text", ""), j.value("level", 0));
-        } catch (...) {
-            uiAdapter_->onToast("(plugin toast)", 0);
-        }
-        return;
-    }
-    if (action == "send") {
-        try {
-            auto j = utilxx_base::Json::parse(actionJson);
-            uiAdapter_->sendPluginMessage(j.value("text", ""));
-        } catch (const std::exception& e) {
-            XX_LOGE("[client_plugin] invalid send action: {}", e.what());
-        }
-        return;
-    }
-}
-
 // ==================== 会话上下文 ====================
 
 std::string ClientPluginManager::clientStateJson() const {
@@ -2021,7 +1403,7 @@ void ClientPluginManager::onTurnResult(const agentxx::agent::WireTurnResult& res
 void ClientPluginManager::onSessionSwitched(std::string_view sessionId) {
     sessionId_ = std::string{sessionId};
     // 会话切换后旧的按 tool_call_id 语义结果不再有效, 整体失效 (UI 回退通用渲染)
-    toolRenderCache_->clear();
+    toolRenderCache()->clear();
     utilxx_base::Json j = utilxx_base::Json::object();
     j["sessionId"]      = sessionId_;
     publishClientChannel(broadcasts::ClientSessionSwitch, j.dump());
@@ -2109,26 +1491,17 @@ void ClientPluginManager::detachDomainRegistrations(ClientPluginInstance* inst) 
         return;
     }
     // 声明式界面: 声明项 / 内容 / 自建插槽跟着实例走 (重新启用时由 start 事务重新声明)
-    detachUiContent(inst->name);
+    content_->detachUiContent(inst->name);
     // 通用 overlay 的登记也跟着实例：停用 / 卸载后不再有广播能写进那个弹窗
-    if (uiOverlay_ && uiOverlay_->plugin == inst->name) {
-        uiOverlay_.reset();
-        uiOverlayAnimation_.store(false, std::memory_order_relaxed);
+    if (overlay_->detachInstance(inst->name)) {
         rebuildWatchDemand();
     }
     // 网络资源跟着实例: 服务、连接与未完成请求一起收掉 (未完成按"已取消"结算)
     netShutdownPlugin(inst->name);
     // 定时器全部取消 (运行时资源; enable 后由插件 start 事务重新注册)
-    for (auto& [id, timer] : inst->timers) {
-        (void)id;
-        if (timer) {
-            timer->alive = false;
-            timer->timer.cancel();
-        }
-    }
-    inst->timers.clear();
+    timers_->detachInstance(*inst);
     // 语义渲染缓存同步失效: 禁用/卸载后 UI 只读缓存, 未重算即回退通用渲染
-    toolRenderCache_->invalidatePlugin(inst->name);
+    toolRender_->detachInstance(inst->name);
 
     {
         std::lock_guard<std::mutex> lock(uiMutex_);
@@ -3615,402 +2988,6 @@ const PluginxxHostVtable* ClientPluginManager::hostVtable() {
 // ClientPluginManager 内部实现 (vtable 强类型入口)
 // =====================================================================
 
-int ClientPluginManager::updateToolDecor(
-    ClientPluginInstance* inst,
-    PluginxxStringView    tool_call_id,
-    PluginxxStringView    decor_json
-) {
-    if (!inst) {
-        return AGENTXX_RESULT_ERR_STATE;
-    }
-    const std::string tid  = svToStr(tool_call_id);
-    const std::string json = svToStr(decor_json);
-    if (!acceptUiJsonSize(json, "update_tool_decor", inst->name)) {
-        return AGENTXX_RESULT_ERR_LIMIT;
-    }
-
-    // 删除语义: decor_json 空串 (tid 空 = 本插件全部)
-    if (json.empty()) {
-        {
-            std::lock_guard<std::mutex> lock(uiMutex_);
-            auto                        cur = std::make_shared<ClientUiRegistry>(*uiRegistry_);
-            auto&                       vec = cur->toolDecors;
-            vec.erase(
-                std::remove_if(
-                    vec.begin(),
-                    vec.end(),
-                    [&](const auto& d) {
-                        return d.plugin == inst->name && (tid.empty() || d.toolCallId == tid);
-                    }
-                ),
-                vec.end()
-            );
-            uiRegistry_ = std::move(cur);
-        }
-        auto& regs = inst->toolDecorRegs;
-        regs.erase(
-            std::remove_if(
-                regs.begin(),
-                regs.end(),
-                [&](const auto& d) {
-                    return tid.empty() || d.toolCallId == tid;
-                }
-            ),
-            regs.end()
-        );
-        // 退掉的装饰不再需要它读的广播
-        rebuildWatchDemand();
-        return AGENTXX_RESULT_OK;
-    }
-
-    // 更新/插入
-    ClientToolDecor decor;
-    try {
-        auto j = utilxx_base::Json::parse(json);
-        if (!j.is_object()) {
-            return AGENTXX_RESULT_ERR_JSON;
-        }
-        if (tid.empty()) {
-            return AGENTXX_RESULT_ERR_ARG; ///< 更新必须指明 tool_call_id (删除才允许空 = 全部)
-        }
-        decor.plugin      = inst->name;
-        decor.toolCallId  = tid;
-        decor.title = j.value("title", j.value("displayName", std::string{}));
-        decor.summary     = j.value("summary", std::string{});
-        if (j.contains("items") && j["items"].is_array()) {
-            decor.rawItems = j["items"];
-        }
-        // 绑定用的广播表与这份装饰自己的数据 (都可选)
-        decor.broadcasts = ui::broadcastsOf(j, "tool decor");
-        decor.data       = pluginxx::ui::dataOf(j);
-    } catch (...) {
-        return AGENTXX_RESULT_ERR_JSON; ///< JSON 非法
-    }
-
-    // 记下这份装饰读哪些广播, 再按当前值求值一次（原文留着, 广播命中时重算）
-    decor.topics = toUiTopics(ui::refsOfBlocks(decor.rawItems, decor.broadcasts));
-    decor.items  = ui::evaluateUiSurfaceBlocks(
-                      uiVariables(),
-                      decor.rawItems,
-                      decor.broadcasts,
-                      UiScope::decor(inst->name, tid, decor.data),
-                      "tool decor"
-    )
-                      .resolved;
-
-    bool replaced = false;
-    {
-        std::lock_guard<std::mutex> lock(uiMutex_);
-        auto                        cur = std::make_shared<ClientUiRegistry>(*uiRegistry_);
-        decor.rev                       = toolDecorVersionSeq_++;
-        for (auto& d : cur->toolDecors) {
-            if (d.plugin == inst->name && d.toolCallId == tid) {
-                d.title       = decor.title;
-                d.summary     = decor.summary;
-                d.rawItems    = decor.rawItems;
-                d.items       = decor.items;
-                d.broadcasts  = decor.broadcasts;
-                d.data        = decor.data;
-                d.topics      = decor.topics;
-                d.rev         = decor.rev;
-                replaced      = true;
-                break;
-            }
-        }
-        if (!replaced) {
-            cur->toolDecors.push_back(decor);
-        }
-        uiRegistry_ = std::move(cur);
-    }
-    // 实例注册信息同步 (disable/enable 恢复用); 无 adapter 信号 —— 装饰随
-    // 按正常帧率渲染 (工具消息本身的变化已驱动重绘)
-    bool regReplaced = false;
-    auto& regs       = inst->toolDecorRegs;
-    for (auto& d : regs) {
-        if (d.toolCallId == tid) {
-            d = decor;
-            regReplaced = true;
-            break;
-        }
-    }
-    if (!regReplaced) {
-        regs.push_back(decor);
-    }
-    // 装饰也读广播: 新登记的名字要远端给当前值
-    rebuildWatchDemand();
-    return AGENTXX_RESULT_OK;
-}
-
-int ClientPluginManager::registerCommand(
-    ClientPluginInstance*        inst,
-    PluginxxStringView           name,
-    PluginxxStringView           description,
-    AgentxxClientCommandExecuteFn exec,
-    void*                        ud
-) {
-    if (!inst || !exec || agentxx::plugin::PluginStringView::empty(name)) {
-        return AGENTXX_RESULT_ERR_ARG;
-    }
-    if (!acceptsRegistration(inst)) {
-        XX_LOGW("[client_plugin] `{}` registerCommand rejected: closing or disabled", inst->name);
-        return AGENTXX_RESULT_ERR_STATE;
-    }
-    std::string nameStr = svToStr(name);
-    std::string descStr = svToStr(description);
-    // 命令输入管线接口 (agentxx.client.command): 无命令输入面的主程序拒绝注册 ——
-    // 与其他 register_* 的接口限制行为一致
-    if (!hostSupportedInterfaces().contains(std::string{plugin_interfaces::ClientCommand})) {
-        XX_LOGW(
-            "[client_plugin] command `{}` rejected: interface agentxx.client.command unsupported",
-            nameStr
-        );
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
-    }
-    {
-        std::lock_guard<std::mutex> lock(uiMutex_);
-        for (const auto& c : uiRegistry_->commands) {
-            if (c.name == nameStr) {
-                XX_LOGW("[client_plugin] command `{}` already registered", nameStr);
-                return AGENTXX_RESULT_ERR_CONFLICT;
-            }
-        }
-    }
-    ClientCommand reg;
-    reg.plugin      = inst->name;
-    reg.name        = nameStr;
-    reg.description = descStr;
-    reg.execute     = exec;
-    reg.ud          = ud;
-    {
-        std::lock_guard<std::mutex> lock(uiMutex_);
-        auto                        cur = std::make_shared<ClientUiRegistry>(*uiRegistry_);
-        cur->commands.push_back(reg);
-        uiRegistry_ = std::move(cur);
-    }
-    inst->commandRegs.push_back(std::move(reg));
-    return AGENTXX_RESULT_OK;
-}
-
-int ClientPluginManager::unregisterCommand(ClientPluginInstance* inst, PluginxxStringView name) {
-    if (!inst || agentxx::plugin::PluginStringView::empty(name)) {
-        return AGENTXX_RESULT_ERR_ARG;
-    }
-    std::string nameStr = svToStr(name);
-    {
-        std::lock_guard<std::mutex> lock(uiMutex_);
-        auto                        cur = std::make_shared<ClientUiRegistry>(*uiRegistry_);
-        auto&                       vec = cur->commands;
-        for (auto it = vec.begin(); it != vec.end(); ++it) {
-            if (it->name == nameStr && it->plugin == inst->name) {
-                vec.erase(it);
-                break;
-            }
-        }
-        uiRegistry_ = std::move(cur);
-    }
-    auto& regs = inst->commandRegs;
-    regs.erase(
-        std::remove_if(
-            regs.begin(),
-            regs.end(),
-            [&](const auto& c) {
-                return c.name == nameStr && c.plugin == inst->name;
-            }
-        ),
-        regs.end()
-    );
-    return AGENTXX_RESULT_OK;
-}
-
-// ==================== 定时器 (agentxx.client.timer) ====================
-
-namespace {
-
-/// 定时器间隔下限 (更小值按此限制, 避免插件把 io 线程打满)
-constexpr int32_t kTimerMinIntervalMs = 50;
-/// 单实例定时器数量上限
-constexpr size_t kTimerMaxPerInstance = 8;
-/// 单实例快捷键数量上限
-constexpr size_t kKeybindMaxPerInstance = 16;
-
-/// 等待一次到期 → 触发 (fireTimerTick) → 周期定时器续期
-///
-/// 说明: 定时器生命周期由 [ClientTimerImpl::alive] 控制; 取消后即使有尚未返回的等待
-/// 也会在回调里立即返回 (asio 的 cancel 只是让等待以 operation_aborted 提前结束)。
-void armTimer(
-    const std::weak_ptr<ClientPluginManager>& mgr,
-    const std::shared_ptr<ClientTimerImpl>&   timer
-);
-
-/// 触发一次定时器 (仅 io 线程)
-void fireTimerTick(
-    const std::shared_ptr<ClientPluginManager>& mgr,
-    const std::shared_ptr<ClientTimerImpl>&     timer
-) {
-    if (!timer->alive || !timer->cb) {
-        return;
-    }
-    auto inst = timer->inst.lock();
-    if (!inst) {
-        timer->alive = false;
-        return;
-    }
-    // 门控: 关联区域不可见时跳过本次回调并顺延 (计时继续; 可见后自然恢复)
-    // - 一次性定时器在暂停期间不消耗 (区域可见后的下一次到时触发)
-    // - 周期定时器在暂停期间不减计数 (触发次数上限只统计真正回调的次数)
-    const bool hidden
-        = timer->pauseHidden && !timer->ownerId.empty() && !mgr->isRegionVisible(timer->ownerId);
-    // 同帧合并: 续期后已过去两个及以上周期说明 io 线程被占住 (回调积压), 本次
-    // 到期与后续到期落在同一批事件里 —— 只回调一次, 丢弃已错过的周期, 避免插件
-    // 被"追赶式"连续回调打满 (周期定时器才有意义; 一次性定时器照常触发)
-    // 注意: 只用"续期时刻到现在"判定, 回调自身耗时导致的下一次到期不算迟到
-    const bool stale = timer->repeatMode && timer->armedAt.time_since_epoch().count() != 0
-                       && std::chrono::duration_cast<std::chrono::milliseconds>(
-                              std::chrono::steady_clock::now() - timer->armedAt
-                          )
-                                  .count()
-                              >= 2 * static_cast<int64_t>(timer->intervalMs);
-    // 回调还在插件执行线程上跑 (耗时超过 interval): 本次到期直接跳过, 不排队追补 ——
-    // 否则回调一返回就会连续补跑积压的那几次 (插件被自己的回调打满)
-    const bool busy = timer->inFlight->load(std::memory_order_acquire);
-    const bool usable = inst->enabled && inst->lifetime && inst->lifetime->acceptsOperations();
-    if (stale || busy) {
-        ++timer->dropped;
-    }
-    if (usable && !hidden && !stale && !busy) {
-        // 插件回调在它的执行器上跑 (周期/次数记账仍在本线程, 与回调耗时无关)
-        auto inFlight = timer->inFlight;
-        inFlight->store(true, std::memory_order_release);
-        if (!pluginxx::dispatchToPlugin(
-                inst,
-                "client timer",
-                [cb = timer->cb, ud = timer->ud, inFlight] {
-                    // 不论回调怎么结束都要放开标志, 否则这个定时器会一直停在"跳过"
-                    struct Clear {
-                        std::shared_ptr<std::atomic<bool>> flag;
-                        ~Clear() {
-                            flag->store(false, std::memory_order_release);
-                        }
-                    } clear{inFlight};
-                    cb(ud);
-                },
-                pluginxx::PluginDispatchOptions{.allowClosing = true, .measure = false}
-            )) {
-            inFlight->store(false, std::memory_order_release);
-            XX_LOGD("[client_plugin] timer callback dropped (instance closing)");
-        }
-        // 次数递减: 一次性定时器触发后结束, 周期定时器按 repeat 上限限制
-        if (timer->repeatMode) {
-            if (timer->repeat > 0) {
-                --timer->repeat;
-            }
-            if (timer->repeat <= 0) {
-                timer->alive = false;
-            }
-        } else {
-            timer->alive = false;
-        }
-    }
-    if (!timer->alive) {
-        // 结束（一次性触发完 / 周期次数用完）就从实例表里移出：句柄是编号，旧句柄
-        // 按编号查不到任何定时器，不需要留着对象占住地址
-        inst->timers.erase(timer->handleId);
-        return;
-    }
-    armTimer(mgr, timer);
-}
-
-void armTimer(
-    const std::weak_ptr<ClientPluginManager>& mgr,
-    const std::shared_ptr<ClientTimerImpl>&   timer
-) {
-    if (!timer || !timer->alive) {
-        return;
-    }
-    timer->armedAt = std::chrono::steady_clock::now();
-    timer->timer.expires_after(std::chrono::milliseconds{std::max<int32_t>(1, timer->intervalMs)});
-    timer->timer.async_wait([mgr, timer](const utilxx_base::AsioErrorCode& ec) {
-        if (ec || !timer->alive) {
-            return; // 已取消 (operation_aborted) 或实例关闭: 静默结束
-        }
-        auto manager = mgr.lock();
-        if (!manager) {
-            return;
-        }
-        fireTimerTick(manager, timer);
-    });
-}
-
-} // namespace
-
-AgentxxTimer*
-    ClientPluginManager::setTimer(ClientPluginInstance* inst, const AgentxxTimerSpec* spec) {
-    if (!inst || !spec || !spec->on_timer || spec->version != 1
-        || !agentxx::plugin::specSizeOk<AgentxxTimerSpec>(spec->struct_size)) {
-        return nullptr;
-    }
-    if (!acceptsRegistration(inst)) {
-        XX_LOGW("[client_plugin] `{}` set_timer rejected: closing or disabled", inst->name);
-        return nullptr;
-    }
-    if (!animationEnabled_.load(std::memory_order_relaxed)) {
-        // 动画等级 Disabled: 拒绝注册 (插件据此降级为静态展示)
-        XX_LOGD("[client_plugin] `{}` set_timer rejected: animation disabled", inst->name);
-        return nullptr;
-    }
-    // 能力门控: 与其它 register_* 入口一致 (主程序未声明定时器能力时拒绝)
-    if (!hostSupportedInterfaces().contains(std::string{plugin_interfaces::ClientTimer})) {
-        XX_LOGW(
-            "[client_plugin] `{}` set_timer rejected: interface agentxx.client.timer unsupported",
-            inst->name
-        );
-        return nullptr;
-    }
-    // 表内只有还活着的定时器（结束 / 取消即移出），个数就是当前占用
-    if (inst->timers.size() >= kTimerMaxPerInstance) {
-        XX_LOGW(
-            "[client_plugin] `{}` set_timer rejected: too many timers ({})",
-            inst->name,
-            inst->timers.size()
-        );
-        return nullptr;
-    }
-    const auto& executor = ioExecutor();
-    if (!executor) {
-        return nullptr;
-    }
-    auto impl         = std::make_shared<ClientTimerImpl>(executor);
-    impl->inst        = inst->self;
-    impl->ownerId     = svToStr(spec->owner_id);
-    impl->intervalMs  = std::max<int32_t>(kTimerMinIntervalMs, spec->interval_ms);
-    impl->repeatMode  = spec->repeat > 0;
-    impl->repeat      = spec->repeat;
-    impl->pauseHidden = spec->pause_when_hidden != 0;
-    impl->cb          = spec->on_timer;
-    impl->ud          = spec->user_data;
-    impl->handleId    = ++nextClientHandleId_;
-    inst->timers.emplace(impl->handleId, impl);
-    armTimer(weak_from_this(), impl);
-    return handleFromClientId<AgentxxTimer>(impl->handleId);
-}
-
-void ClientPluginManager::cancelTimer(ClientPluginInstance* inst, AgentxxTimer* timer) {
-    if (!inst || !timer) {
-        return;
-    }
-    // 句柄值就是编号：只接受仍在本实例表内的编号（重复取消 / 跨实例 / 已结束的忽略）
-    const auto it = inst->timers.find(clientIdOfHandle(timer));
-    if (it == inst->timers.end()) {
-        return;
-    }
-    const auto impl = std::move(it->second);
-    inst->timers.erase(it);
-    if (impl) {
-        impl->alive = false;
-        impl->timer.cancel();
-    }
-}
-
 bool acceptUiJsonSize(std::string_view json, std::string_view what, std::string_view plugin) {
     if (json.size() <= kUiJsonMaxBytes) {
         return true;
@@ -4023,204 +3000,6 @@ bool acceptUiJsonSize(std::string_view json, std::string_view what, std::string_
         kUiJsonMaxBytes
     );
     return false;
-}
-
-bool ClientPluginManager::isRegionVisible(std::string_view ownerId) const {
-    if (ownerId.empty()) {
-        return false;
-    }
-    std::lock_guard<std::mutex> lock(regionMutex_);
-    auto                        it = regionVisibility_.find(ownerId);
-    return (it == regionVisibility_.end()) ? false : it->second;
-}
-
-void ClientPluginManager::reportRegionVisible(const std::string& id, bool visible) {
-    if (id.empty()) {
-        return;
-    }
-    {
-        std::lock_guard<std::mutex> lock(regionMutex_);
-        auto [it, inserted] = regionVisibility_.try_emplace(id, visible);
-        if (!inserted && it->second == visible) {
-            return; // 值未变化: 不产生任何开销
-        }
-        it->second = visible;
-    }
-    publishRegionBroadcast();
-}
-
-std::map<std::string, bool, std::less<>> ClientPluginManager::regionVisibility() const {
-    std::lock_guard<std::mutex> lock(regionMutex_);
-    return regionVisibility_;
-}
-
-// ==================== 全局快捷键 (agentxx.client.keybind) ====================
-
-AgentxxKeybind* ClientPluginManager::registerKeybind(
-    ClientPluginInstance*     inst,
-    const AgentxxKeybindSpec* spec
-) {
-    if (!inst || !spec || !spec->on_keybind || spec->version != 1
-        || !agentxx::plugin::specSizeOk<AgentxxKeybindSpec>(spec->struct_size)) {
-        return nullptr;
-    }
-    if (!acceptsRegistration(inst)) {
-        XX_LOGW("[client_plugin] `{}` register_keybind rejected: closing or disabled", inst->name);
-        return nullptr;
-    }
-    const std::string rawKeys = svToStr(spec->keys);
-    const std::string keys    = normalizeKeybindSpec(rawKeys);
-    if (keys.empty()) {
-        XX_LOGW(
-            "[client_plugin] `{}` register_keybind rejected: invalid keys `{}`",
-            inst->name,
-            rawKeys
-        );
-        return nullptr;
-    }
-    // 能力门控: 与其它 register_* 入口一致 (主程序未声明快捷键能力时拒绝)
-    if (!hostSupportedInterfaces().contains(std::string{plugin_interfaces::ClientKeybind})) {
-        XX_LOGW(
-            "[client_plugin] `{}` register_keybind rejected: interface agentxx.client.keybind unsupported",
-            inst->name
-        );
-        return nullptr;
-    }
-    if (inst->keybindRegs.size() >= kKeybindMaxPerInstance) {
-        XX_LOGW("[client_plugin] `{}` register_keybind rejected: too many keybinds", inst->name);
-        return nullptr;
-    }
-    ClientKeybind reg;
-    reg.plugin      = inst->name;
-    reg.keys        = keys;
-    reg.description = svToStr(spec->description);
-    reg.handler     = spec->on_keybind;
-    reg.ud          = spec->user_data;
-    {
-        std::lock_guard<std::mutex> lock(uiMutex_);
-        for (const auto& k : uiRegistry_->keybinds) {
-            if (k.keys == keys) {
-                XX_LOGW("[client_plugin] keybind `{}` rejected: occupied by `{}`", keys, k.plugin);
-                // 记录冲突 (供设置弹窗展示"为什么这个快捷键没生效"): 只针对跨插件
-                // 占用, 同插件重复注册同一键位属插件自身行为, 不入表
-                if (k.plugin != inst->name) {
-                    const bool recorded = std::any_of(
-                        uiRegistry_->keybindConflicts.begin(),
-                        uiRegistry_->keybindConflicts.end(),
-                        [&](const ClientKeybindConflict& c) {
-                            return c.keys == keys && c.plugin == inst->name;
-                        }
-                    );
-                    if (!recorded) {
-                        auto cur = std::make_shared<ClientUiRegistry>(*uiRegistry_);
-                        cur->keybindConflicts.push_back(
-                            ClientKeybindConflict{keys, inst->name, k.plugin}
-                        );
-                        uiRegistry_ = std::move(cur);
-                    }
-                }
-                return nullptr;
-            }
-        }
-        auto cur = std::make_shared<ClientUiRegistry>(*uiRegistry_);
-        cur->keybinds.push_back(reg);
-        uiRegistry_ = std::move(cur);
-    }
-    inst->keybindRegs.push_back(std::move(reg));
-
-    const std::uint64_t handle = ++nextClientHandleId_;
-    inst->keybindHandles.emplace(handle, keys);
-    return handleFromClientId<AgentxxKeybind>(handle);
-}
-
-void ClientPluginManager::unregisterKeybind(ClientPluginInstance* inst, AgentxxKeybind* bind) {
-    if (!inst || !bind) {
-        return;
-    }
-    // 句柄值就是编号：只接受仍在本实例表内的编号（跨实例 / 已注销 / 已被移除的忽略）
-    const auto hit = inst->keybindHandles.find(clientIdOfHandle(bind));
-    if (hit == inst->keybindHandles.end()) {
-        return;
-    }
-    const std::string keys = hit->second;
-    inst->keybindHandles.erase(hit);
-    {
-        std::lock_guard<std::mutex> lock(uiMutex_);
-        auto                        cur = std::make_shared<ClientUiRegistry>(*uiRegistry_);
-        std::erase_if(cur->keybinds, [&](const ClientKeybind& k) {
-            return k.plugin == inst->name && k.keys == keys;
-        });
-        // 键位空出后相关冲突不再成立 (请求方下次注册可以成功);
-        // 请求方自己注销时其记录一并作废
-        std::erase_if(cur->keybindConflicts, [&](const ClientKeybindConflict& c) {
-            return c.keys == keys || c.plugin == inst->name;
-        });
-        uiRegistry_ = std::move(cur);
-    }
-    std::erase_if(inst->keybindRegs, [&](const ClientKeybind& k) {
-        return k.plugin == inst->name && k.keys == keys;
-    });
-}
-
-bool ClientPluginManager::hasKeybind(std::string_view keys) const {
-    if (keys.empty()) {
-        return false;
-    }
-    std::lock_guard<std::mutex> lock(uiMutex_);
-    for (const auto& k : uiRegistry_->keybinds) {
-        if (k.keys == keys) {
-            return true;
-        }
-    }
-    return false;
-}
-
-std::vector<ClientKeybind> ClientPluginManager::keybinds() const {
-    std::lock_guard<std::mutex> lock(uiMutex_);
-    auto                        out = uiRegistry_->keybinds;
-    std::sort(out.begin(), out.end(), [](const ClientKeybind& a, const ClientKeybind& b) {
-        if (a.keys != b.keys) {
-            return a.keys < b.keys;
-        }
-        return a.plugin < b.plugin;
-    });
-    return out;
-}
-
-void ClientPluginManager::postKeybindInvocation(std::string keys) {
-    auto self = shared_from_this();
-    postToIo([self, keys = std::move(keys)]() mutable {
-        ClientKeybind                         hit;
-        bool                                  found = false;
-        std::shared_ptr<ClientPluginInstance> inst;
-        {
-            std::lock_guard<std::mutex> lock(self->uiMutex_);
-            for (const auto& k : self->uiRegistry_->keybinds) {
-                if (k.keys == keys) {
-                    hit   = k;
-                    inst  = self->find(k.plugin);
-                    found = true;
-                    break;
-                }
-            }
-        }
-        if (!found || !hit.handler || !inst || !inst->enabled) {
-            XX_LOGD("[client_plugin] keybind `{}` not dispatched (unregistered or disabled)", keys);
-            return;
-        }
-        auto instKeep = inst;
-        // 插件回调在它的执行器上跑 (按键事件本身已在这条 io 线程上完成查表与代次校验)
-        if (!pluginxx::dispatchToPlugin(
-                instKeep,
-                "client keybind " + keys,
-                [handler = hit.handler, ud = hit.ud] {
-                    handler(ud);
-                },
-                pluginxx::PluginDispatchOptions{.allowClosing = true, .measure = false}
-            )) {
-            XX_LOGD("[client_plugin] keybind `{}` not dispatched (instance closing)", keys);
-        }
-    });
 }
 
 std::string ClientPluginManager::getOwnInfoJson(ClientPluginInstance* inst) {
@@ -4502,119 +3281,83 @@ void ClientPluginManager::dispatchAction(
     });
 }
 
-int ClientPluginManager::openOverlay(ClientPluginInstance* inst, const AgentxxOverlaySpec* spec) {
-    if (!inst || !spec || spec->version != 1
-        || !agentxx::plugin::specSizeOk<AgentxxOverlaySpec>(spec->struct_size)) {
-        return AGENTXX_RESULT_ERR_ARG;
-    }
-    if (!acceptsRegistration(inst)) {
-        XX_LOGW("[client_plugin] `{}` openOverlay rejected: closing or disabled", inst->name);
-        return AGENTXX_RESULT_ERR_ARG;
-    }
-    if (spec->kind < AGENTXX_OVERLAY_MERMAID || spec->kind > AGENTXX_OVERLAY_CUSTOM) {
-        return AGENTXX_RESULT_ERR_ARG;
-    }
-    if (!hostSupportedInterfaces().contains(std::string{plugin_interfaces::ClientOverlay})) {
-        XX_LOGW(
-            "[client_plugin] open_overlay rejected: interface agentxx.client.overlay unsupported"
-        );
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
-    }
-    if (!uiAdapter_) {
-        return AGENTXX_RESULT_ERR_UNSUPPORTED;
-    }
-    const std::string title   = svToStr(spec->title);
-    const std::string payload = svToStr(spec->payload);
-    const std::string options = agentxx::plugin::PluginStringView::empty(&spec->options_json)
-                                    ? std::string{"{}"}
-                                    : svToStr(spec->options_json);
-    if (!acceptUiJsonSize(payload, "open_overlay payload", inst->name)
-        || !acceptUiJsonSize(options, "open_overlay options_json", inst->name)) {
-        return AGENTXX_RESULT_ERR_ARG;
-    }
-
-    // 非 CUSTOM 类型的 payload 不是块树，不支持绑定
-    if (spec->kind != AGENTXX_OVERLAY_CUSTOM) {
-        uiOverlay_.reset();
-        uiOverlayAnimation_.store(false, std::memory_order_relaxed);
-        rebuildWatchDemand();
-        uiAdapter_->onOverlayOpen(inst->name, spec->kind, title, payload, options);
-        return AGENTXX_RESULT_OK;
-    }
-
-    // CUSTOM：payload 是界面文档，先按当前广播值求值一次再交出去
-    const utilxx_base::Json parsed = parseJsonOrNull(payload);
-    if (!parsed.is_object() && !parsed.is_array()) {
-        XX_LOGW("[client_plugin] `{}` open_overlay: payload is not a JSON object/array", inst->name);
-        return AGENTXX_RESULT_ERR_JSON;
-    }
-    UiOverlaySurface surface;
-    surface.plugin      = inst->name;
-    surface.rawPayload  = payload;
-    surface.kind        = spec->kind;
-    surface.optionsJson = options;
-    surface.data        = pluginxx::ui::dataOf(parsed);
-    surface.title       = title;
-    if (surface.title.empty()) {
-        // 规格没给标题时用文档里的（`{"title": …}`）
-        surface.title = pluginxx::ui::parseDocument(parsed).title.resolve();
-    }
-    surface.topics = ui::refsOfDocument(surface.rawPayload);
-    // 打开时的那份内容就是第一个版本
-    ui::ClientUiSurfaceValue first = ui::evaluateUiSurfaceDocument(
-        uiVariables(),
-        surface.rawPayload,
-        UiScope::overlay(surface.plugin, surface.title, surface.data),
-        "overlay"
-    );
-    surface.resolved     = std::move(first.resolved);
-    surface.hasAnimation = first.hasAnimation;
-    surface.rev          = 1;
-    const std::string finalTitle = surface.title;
-    uiOverlayAnimation_.store(surface.hasAnimation, std::memory_order_relaxed);
-    // 依赖换了一批: 旧登记已随 `uiOverlay_` 替换消失, 需求集合全量重算
-    uiOverlay_ = std::move(surface);
-    rebuildWatchDemand();
-    // 拷贝字符串后直调 adapter (TUI 实现内部 postToUi, 不阻塞插件)
-    uiAdapter_->onOverlayOpen(inst->name, spec->kind, finalTitle, first.text, options);
-    return AGENTXX_RESULT_OK;
-}
-
-void ClientPluginManager::closeOverlay(ClientPluginInstance* inst) {
-    if (!inst || !uiAdapter_) {
-        return;
-    }
-    // 只清自己的登记：别的插件打开的弹窗不归本插件管
-    if (uiOverlay_ && uiOverlay_->plugin == inst->name) {
-        uiOverlay_.reset();
-        uiOverlayAnimation_.store(false, std::memory_order_relaxed);
-        rebuildWatchDemand();
-    }
-    uiAdapter_->onOverlayClose(inst->name);
-}
-
-void ClientPluginManager::notifyOverlayDismissed(std::string_view plugin) {
-    if (plugin.empty()) {
-        return;
-    }
-    auto        self = shared_from_this();
-    std::string name{plugin};
-    postToIo([self, name = std::move(name)]() {
-        if (!self->uiOverlay_ || self->uiOverlay_->plugin != name) {
-            return;
-        }
-        XX_LOGD("[client_plugin] `{}` overlay closed by the client, dropping its bindings", name);
-        self->uiOverlay_.reset();
-        self->uiOverlayAnimation_.store(false, std::memory_order_relaxed);
-        self->rebuildWatchDemand();
-    });
-}
-
 const UiVariableReader& ClientPluginManager::uiVariables() {
     if (!uiVariableReader_) {
         uiVariableReader_ = std::make_shared<BroadcastVariableReader>(broadcasts());
     }
     return *uiVariableReader_;
+}
+
+void ClientPluginManager::rebuildWatchDemand() {
+    // 四种界面读到的广播并成一张表: overlay / 内容（含生成输入） / 装饰 / 工具行
+    auto appendUnique = [](std::vector<std::string>&       into,
+                           const std::vector<std::string>& from) {
+        for (const auto& id : from) {
+            if (!id.empty() && std::find(into.begin(), into.end(), id) == into.end()) {
+                into.push_back(id);
+            }
+        }
+    };
+    std::vector<std::string> topics;
+    overlay_->appendTopics(topics);
+    content_->appendWatchTopics(topics);
+    {
+        std::lock_guard<std::mutex> lock(uiMutex_);
+        for (const auto& decor : uiRegistry_->toolDecors) {
+            appendUnique(topics, decor.topics.all);
+        }
+    }
+    if (toolRenderCache()) {
+        toolRenderCache()->appendTopics(topics);
+    }
+    watchDesired_.clear();
+    for (auto& id : topics) {
+        watchDesired_.insert(std::move(id));
+    }
+    syncBroadcastWatch();
+}
+
+void ClientPluginManager::syncBroadcastWatch() {
+    if (!uiAdapter_) {
+        return;
+    }
+    auto                     registry = broadcasts();
+    std::vector<std::string> watch;
+    std::vector<std::string> unwatch;
+    for (const auto& id : watchDesired_) {
+        if (watchSent_.contains(id)) {
+            continue;
+        }
+        // 本端自己发的（client 族）不向远端要
+        if (id.rfind("agentxx.client.", 0) == 0) {
+            continue;
+        }
+        // 本端已有值（插件自己发的 / 刚收到的）不重复订阅
+        std::string value;
+        if (registry && registry->declares(id) && registry->read(id, &value)) {
+            continue;
+        }
+        watch.push_back(id);
+    }
+    for (auto it = watchSent_.begin(); it != watchSent_.end();) {
+        if (!watchDesired_.contains(*it)) {
+            unwatch.push_back(*it);
+            it = watchSent_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (const auto& id : watch) {
+        watchSent_.insert(id);
+    }
+    if (!watch.empty() || !unwatch.empty()) {
+        uiAdapter_->watchBroadcasts(watch, unwatch);
+    }
+}
+
+void ClientPluginManager::resendBroadcastWatch() {
+    watchSent_.clear();
+    syncBroadcastWatch();
 }
 
 void ClientPluginManager::onBroadcastChanged(std::string_view id) {
@@ -4626,193 +3369,14 @@ void ClientPluginManager::onBroadcastChanged(std::string_view id) {
     if (!watchDesired_.contains(id)) {
         return;
     }
-    if (uiOverlay_) {
-        const auto& live = uiOverlay_->topics.live;
-        if (std::find(live.begin(), live.end(), id) != live.end()) {
-            refreshOverlay();
-        }
+    if (overlay_->hasLiveTopic(id)) {
+        overlay_->refreshOverlay();
     }
     // 工具装饰：命中就直接重算（快照类，不调插件）；工具行：让缓存失效（生成类）
-    refreshToolDecor(id);
-    refreshToolRows(id);
-    if (!uiHost_ || uiContent_.contents().empty()) {
-        return;
-    }
-    // 内容: 交给运行时通知值变化 —— 它自己记着哪些内容引用到这个值，
-    // 引用到的（含生成要读的输入）由它标脏、通知挂载点并按需再请求插件生成
-    auto before       = uiContentSnapshot();
-    uiPendingSlots_.clear();
-    uiValueNotifying_ = true;
-    uiHost_->notifyVariableChanged(id);
-    uiValueNotifying_ = false;
-    if (uiPendingSlots_.empty()) {
-        return;
-    }
-    // 先按当前值重算全部内容, 只通知“内容真的变了”的那几张
-    // （比较对象是快照本身: 值变了但求值结果相同也算没变）
-    const std::set<std::string, std::less<>> pending = std::move(uiPendingSlots_);
-    uiPendingSlots_.clear();
-    publishUiContentSnapshot();
-    auto after = uiContentSnapshot();
-    if (!uiAdapter_ || !after) {
-        return;
-    }
-    for (const auto& slot : pending) {
-        for (const ClientUiContentView* view : after->contentsOn(slot)) {
-            // 按全名配对（短名在不同插件间可能重名）
-            const ClientUiContentView* previous
-                = before ? before->contentByFullIdOf(view->fullId) : nullptr;
-            if (previous != nullptr && previous->json == view->json) {
-                continue;
-            }
-            uiAdapter_->onContentUpdated(slot, view->id);
-        }
-    }
-}
-
-void ClientPluginManager::refreshOverlay() {
-    if (!uiOverlay_ || !uiAdapter_) {
-        return;
-    }
-    UiOverlaySurface&      surface = *uiOverlay_;
-    ui::ClientUiSurfaceValue next   = ui::evaluateUiSurfaceDocument(
-        uiVariables(),
-        surface.rawPayload,
-        UiScope::overlay(surface.plugin, surface.title, surface.data),
-        "overlay"
-    );
-    // 值没变就不打扰界面（比较对象是快照本身，不参与下次求值）
-    if (!ui::commitUiSurfaceValue(next, surface.resolved, &surface.hasAnimation)) {
-        return;
-    }
-    uiOverlayAnimation_.store(surface.hasAnimation, std::memory_order_relaxed);
-    ++surface.rev;
-    uiAdapter_->onOverlayUpdated(surface.plugin, next.text, surface.rev);
-}
-
-void ClientPluginManager::refreshToolDecor(std::string_view id) {
-    // 先看有没有命中，没命中就不复制注册表
-    {
-        std::lock_guard<std::mutex> lock(uiMutex_);
-        const auto                  hit = std::find_if(
-            uiRegistry_->toolDecors.begin(),
-            uiRegistry_->toolDecors.end(),
-            [id](const ClientToolDecor& d) { return topicsContain(d.topics.live, id); }
-        );
-        if (hit == uiRegistry_->toolDecors.end()) {
-            return;
-        }
-    }
-
-    std::vector<std::string> updated;
-    {
-        std::lock_guard<std::mutex> lock(uiMutex_);
-        auto                        cur = std::make_shared<ClientUiRegistry>(*uiRegistry_);
-        for (auto& decor : cur->toolDecors) {
-            if (!topicsContain(decor.topics.live, id)) {
-                continue;
-            }
-            // 用插件给的原文重算，不拿上次结果当输入
-            ui::ClientUiSurfaceValue next = ui::evaluateUiSurfaceBlocks(
-                uiVariables(),
-                decor.rawItems,
-                decor.broadcasts,
-                UiScope::decor(decor.plugin, decor.toolCallId, decor.data),
-                "tool decor"
-            );
-            if (!ui::commitUiSurfaceValue(next, decor.items)) {
-                continue; // 值变了但这份装饰的显示结果没变
-            }
-            decor.rev = toolDecorVersionSeq_++;
-            updated.push_back(decor.toolCallId);
-        }
-        uiRegistry_ = std::move(cur);
-    }
-    if (updated.empty() || !uiAdapter_) {
-        return;
-    }
-    for (const auto& toolCallId : updated) {
-        uiAdapter_->onToolDecorUpdated(toolCallId);
-    }
-}
-
-void ClientPluginManager::refreshToolRows(std::string_view id) {
-    if (!toolRenderCache_) {
-        return;
-    }
-    auto dropped = toolRenderCache_->invalidateTopic(id);
-    if (dropped.empty()) {
-        return;
-    }
-    // 条目没了，它读的广播也不再需要远端代理
-    rebuildWatchDemand();
-    if (!uiAdapter_) {
-        return;
-    }
-    for (const auto& [toolCallId, toolName] : dropped) {
-        uiAdapter_->onToolRenderUpdated(toolCallId, toolName);
-    }
-}
-
-void ClientPluginManager::reportRegionSize(const std::string& id, int width, int height) {
-    if (id.empty() || width <= 0) {
-        return;
-    }
-    // 值未变化时直接返回 (布局每帧都会上报, 只有变化才通知插件)
-    {
-        std::lock_guard<std::mutex> lock(regionMutex_);
-        auto&                       entry = regionSizes_[id];
-        entry.id                          = id;
-        if (entry.width == width && entry.height == height) {
-            return;
-        }
-        entry.width  = width;
-        entry.height = height;
-    }
-    // 区域尺寸快照先投回 io 线程 (注册表状态只在 io 线程上读写), 由 io 侧的发布路径
-    // 再派发到插件执行线程通知订阅者，同时作为 `agentxx.client.regions` 的新值
-    publishRegionBroadcast();
-}
-
-void ClientPluginManager::publishRegionBroadcast() {
-    auto executor = ioExecutor();
-    if (!executor) {
-        return;
-    }
-    const std::string text = regionBroadcastJson();
-    auto              self = shared_from_this();
-    asio::post(executor, [self, text]() {
-        self->publishClientChannel(broadcasts::ClientRegions, text);
-    });
-}
-
-std::string ClientPluginManager::regionBroadcastJson() const {
-    auto payload = utilxx_base::Json::object();
-    auto regions = utilxx_base::Json::array();
-    {
-        std::lock_guard<std::mutex> lock(regionMutex_);
-        for (const auto& [id, size] : regionSizes_) {
-            auto item        = utilxx_base::Json::object();
-            item["id"]      = id;
-            item["w"]       = size.width;
-            item["h"]       = size.height;
-            const auto it    = regionVisibility_.find(id);
-            item["visible"] = it != regionVisibility_.end() && it->second;
-            regions.push_back(std::move(item));
-        }
-    }
-    payload["regions"] = std::move(regions);
-    return payload.dump();
-}
-
-std::vector<ClientRegionSize> ClientPluginManager::regionSizes() const {
-    std::lock_guard<std::mutex>   lock(regionMutex_);
-    std::vector<ClientRegionSize> out;
-    out.reserve(regionSizes_.size());
-    for (const auto& entry : regionSizes_) {
-        out.push_back(entry.second);
-    }
-    return out;
+    toolRender_->refreshToolDecor(id);
+    toolRender_->refreshToolRows(id);
+    // 内容: 交给运行时通知值变化 (它自己记着哪些内容引用到这个值)
+    content_->notifyBroadcastChanged(id);
 }
 
 namespace {

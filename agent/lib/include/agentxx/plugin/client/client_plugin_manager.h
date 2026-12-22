@@ -45,6 +45,13 @@ namespace agentxx {
 namespace plugin {
 
 class ClientPluginManager;
+class ClientCommandService;
+class ClientKeybindService;
+class ClientNetService;
+class ClientOverlayService;
+class ClientTimerService;
+class ClientToolRenderService;
+class ClientUiContentController;
 class PluginUiAdapter;
 class ClientPluginInstance;
 
@@ -815,9 +822,7 @@ public:
     /// 工具语义渲染缓存 (任意线程可读; 内部短锁)。UI 线程只读其中的主程序拷贝,
     /// 自定义 renderer 的插件回调在插件执行线程上跑 (默认 = client io 线程,
     /// 见 [startPluginThread])。
-    std::shared_ptr<ClientToolRenderCache> toolRenderCache() const {
-        return toolRenderCache_;
-    }
+    std::shared_ptr<ClientToolRenderCache> toolRenderCache() const;
 
     // ==================== 声明式界面 (io 线程写, 界面线程读快照) ====================
     //
@@ -1067,9 +1072,7 @@ public:
     void notifyOverlayDismissed(std::string_view plugin);
 
     /// 当前 overlay 里有没有正在跑的加载动画（任意线程；弹窗里的 `Spinner` 会动）
-    bool uiOverlayHasAnimation() const {
-        return uiOverlayAnimation_.load(std::memory_order_relaxed);
-    }
+    bool uiOverlayHasAnimation() const;
 
     // ==================== 展示区域尺寸 (任意线程) ====================
     //
@@ -1195,13 +1198,9 @@ public:
 
     /// 动画等级门控 (加载方在启动与设置变化时调用; 默认 true = 允许定时器)
     /// - false: 新的 `set_timer` 一律失败 (插件据返回值降级为静态展示)
-    void setAnimationEnabled(bool enabled) {
-        animationEnabled_.store(enabled, std::memory_order_relaxed);
-    }
+    void setAnimationEnabled(bool enabled);
 
-    bool animationEnabled() const {
-        return animationEnabled_.load(std::memory_order_relaxed);
-    }
+    bool animationEnabled() const;
 
     // ==================== 全局快捷键 (`agentxx.client.keybind`) ====================
 
@@ -1352,6 +1351,13 @@ protected:
 private:
 
     friend class ClientPluginInstance;
+    friend class ClientNetService;
+    friend class ClientCommandService;
+    friend class ClientTimerService;
+    friend class ClientKeybindService;
+    friend class ClientOverlayService;
+    friend class ClientToolRenderService;
+    friend class ClientUiContentController;
 
     /// 插件执行线程 (所有 client 插件回调在这条线上串行执行)
     ///
@@ -1383,33 +1389,9 @@ private:
     /// 用于跨进程频道 (另一端声明, 本进程看不到) 与主程序代发的网络事件。
     void ensureClientChannelDeclared(std::string_view id);
 
-    /// 命令动作解析与分发 (io 线程; execute 已返回):
-    /// {"action":"send","text"} → adapter->sendPluginMessage
-    /// {"action":"toast","text","level"} → adapter->onToast
-    /// {"action":"none"}/{}/非法 → 记日志
-    void dispatchCommandAction(const std::string& actionJson);
-
-    /// 执行一次工具语义渲染 (仅 client io 线程; 见 [requestToolRender]):
-    /// 从当前注册表取自定义渲染器 (插件注册项优先, 未命中再查主程序内置项),
-    /// 插件渲染器需复查 lease/实例状态后代次, 持 lease 调用插件回调;
-    /// 主程序内置渲染器 (无插件归属) 直接调用。按请求的 `part` 只调对应部分的
-    /// 回调, 结果到达 (回调内立即完成或稍后) 时拷成主程序文本/JSON 写入缓存
-    /// 并通知 UI 重绘。
-    void performToolRender(ClientToolRenderRequest req, std::string key, uint64_t inputHash);
-
     /// 登记/清除插件实例代次 (io 线程; 供 UI 点击携带与复查; 见
     /// [ClientUiRegistry::instanceGenerations])
     void setRegistryGeneration(std::string_view plugin, uint64_t generation, bool present);
-
-    /// 重建声明式界面快照 (io 线程; 注册表改动后调一次)
-    void publishUiContentSnapshot();
-
-    /// 重建快照的三部分：声明项 / 内容 / 插件声明的插槽（由 [publishUiContentSnapshot] 依次调）
-    ///
-    /// 每部分只重建版本戳变了的条目，没变的复用上次发布的对象。
-    void buildUiSnapshotEntries(ClientUiSnapshot& snapshot);
-    void buildUiSnapshotContents(ClientUiSnapshot& snapshot);
-    void buildUiSnapshotSlots(ClientUiSnapshot& snapshot);
 
     /// 按变量 id 取当前值的读取器（懒创建；广播登记表唯一来源）
     const UiVariableReader& uiVariables();
@@ -1420,38 +1402,8 @@ private:
     /// （它自己记着哪些内容引用到这个值）；工具装饰与工具行看各自登记的集合。
     void onBroadcastChanged(std::string_view id);
 
-    /// 重算当前 overlay，结果与上次不同才通知界面
-    void refreshOverlay();
-
-    /// 工具装饰：命中 `live` 的重算，结果变了才换版本号并通知界面（io 线程）
-    void refreshToolDecor(std::string_view id);
-
-    /// 工具行：命中 `live` 的缓存条目失效，界面下一帧重新请插件生成（io 线程）
-    void refreshToolRows(std::string_view id);
-
-    /// 当前 overlay 登记（io 线程；界面线程读动画标记）
-    std::optional<UiOverlaySurface> uiOverlay_;
-
-    /// overlay 里的加载动画标记（io 线程写，界面线程读）
-    std::atomic<bool> uiOverlayAnimation_{false};
-
     /// 变量读取器（懒创建）
     std::shared_ptr<UiVariableReader> uiVariableReader_;
-
-    /// 一份内容的依赖集（只填远端需求：`all`；`live` / `input` 由内容运行时自己管）
-    using ContentTopics = UiBindTopics;
-
-    /// 重新算一份内容的依赖集（结果或声明变了时调；io 线程）
-    void refreshContentTopics(pluginxx::host::UiContent& content);
-
-    /// 丢掉一份内容的依赖集（内容撤销时调; 同时退回远端需求）
-    void forgetContentTopics(std::string_view fullId);
-
-    /// 每份内容要向内端要的广播（全名 → 集合；与 `uiContent_.contents()` 同步增删）
-    std::map<std::string, ContentTopics, std::less<>> contentTopics_;
-
-    /// 生成上下文：声明的广播当前值 + `local`（名字键由 kit 换回来）
-    std::string clientUiContextJson(const pluginxx::host::UiContent& content);
 
     /// 工具行生成上下文：`local.tool` = 这次调用的数据 + 声明的广播当前值
     std::string toolUiContextJson(
@@ -1478,9 +1430,6 @@ private:
     /// 开关、装饰写入、工具行结果入缓存），逐处维护计数容易漏减，扫描一遍更稳。
     /// 界面数量不多（内容几十份、装饰与工具行条目各几十），代价可以忽略。
     void rebuildWatchDemand();
-
-    /// 把内容运行时订阅的值并进远端需求名单（实现在 `client_plugin_ui_content.cpp`）
-    void appendRuntimeWatchDemand(std::vector<std::string>& topics) const;
 
     /// 按需求集合与已请求集合的差集通知端点 (io 线程)
     ///
@@ -1523,139 +1472,6 @@ private:
     /// 已经请求过远端的名字（与 `watchDesired_` 求差集用）
     std::set<std::string, std::less<>> watchSent_;
 
-    /// 让某个内容按当前值生成一次 (io 线程; 投递到插件执行线程, 界面不等)
-    ///
-    /// 走内容运行时的显式刷新（`requestUpdate`）: 串行、只保留最新一份待发、
-    /// `min_interval_ms` 都在运行时里生效；没有生成函数的内容（只推不算）不重生成。
-    /// - `explicitRequest` 为假 = 自动路径（注册 / 输入变化）: 还没挂上的面板不请求
-    ///   （挂上时激活会按当前值请求一遍）
-    void requestUiContent(std::string_view fullId, bool explicitRequest = false);
-
-    /// 一次生成结束 (io 线程): 写注册表 + 推快照 + 通知适配器
-    ///
-    /// `complete` 是共享库 `ContentHost` 给的收尾回调（写结果、交给运行时、定定时器）。
-    void finishUiGeneration(
-        std::string                           fullId,
-        std::string                           json,
-        std::string                           error,
-        pluginxx::ui::ContentHost::CompleteFn complete
-    );
-
-    /// 把一次生成投递给插件执行线程（结果经 [finishUiGeneration] 回到 io 线程）
-    ///
-    /// 返回 false = 没投递（内容没了 / 插件已停用），调用方要自己结束这次请求。
-    bool dispatchUiGeneration(
-        std::string_view                      fullId,
-        pluginxx::ui::ContentHost::CompleteFn complete
-    );
-
-    /// 内容主程序衔接层（懒创建；io 线程）
-    ///
-    /// 共享库的 `ContentHost`：注册表写入 → 内容运行时、求值结果缓存与版本、
-    /// 激活句柄与作用域、按需定时。
-    pluginxx::ui::ContentHost& uiHost();
-
-    /// 一份内容渲染时用的作用域（io 线程）
-    ///
-    /// 内容自己的信息（surface / plugin / id / slot / title / order）与插件给的常量数据，
-    /// 加上这个挂载点句柄的作用域：`activate` / `update_scope` 给的 args 与 values。
-    /// 生成函数的上下文看得到它们，文档里写 `scope:agentxx.slot.args` 或自定义的
-    /// `scope:agentxx.<名字>` 也要读得到。每个挂载点按自己的句柄各算一份文档
-    ///（同一位置多个挂载点时互不影响）。
-    ///
-    /// `handle` 为 0 表示不带句柄的读取（快照 / 内容查询）：用这个位置最后激活的那份
-    /// 作用域，没有激活时只用内容自己的那一段。
-    ///
-    /// 返回值不挂父级指针：嵌套链上的 values 已经摊平进这一份（见 [mergeParentScopeValues]）。
-    std::optional<pluginxx::ui::UiScope> renderScopeOfContent(
-        const pluginxx::host::UiContent&        content,
-        pluginxx::ui::ContentHost::Handle       handle
-    );
-
-    /// 内容自带信息与常量数据的基础作用域（按内容缓存；这些没变就复用同一份）
-    const pluginxx::ui::UiScope& contentBaseScope(const pluginxx::host::UiContent& content);
-
-    /// 让运行时激活一个位置（第一次注册内容时激活一次；面板要挂上之后才激活）
-    void ensureUiRuntimeSlot(std::string_view slot);
-
-    /// 挂上 / 撤下一个位置（io 线程；引用计数, 第一次挂上 / 最后一次撤下时真正
-    /// 激活 / 取消激活）
-    void attachUiSlotOnIo(std::string_view slot);
-    void detachUiSlotOnIo(std::string_view slot);
-
-    /// 插槽激活面在 io 线程的执行体 (入口见上面同名公开方法)
-    void activateUiSlotOnIo(
-        std::string                            slot,
-        std::vector<std::string>               ids,
-        utilxx_base::Json                      args,
-        utilxx_base::Json                      values,
-        std::uint64_t                          parent,
-        std::function<void(utilxx_base::Json)> done
-    );
-    void deactivateUiSlotOnIo(
-        std::uint64_t                          handle,
-        std::function<void(utilxx_base::Json)> done
-    );
-    void updateUiSlotScopeOnIo(
-        std::uint64_t                          handle,
-        bool                                   hasArgs,
-        utilxx_base::Json                      args,
-        bool                                   hasValues,
-        utilxx_base::Json                      values,
-        std::function<void(utilxx_base::Json)> done
-    );
-    void setUiSlotSelectedOnIo(
-        std::string                            slot,
-        std::string                            itemId,
-        std::function<void(utilxx_base::Json)> done
-    );
-    void setUiSlotRouteOnIo(
-        std::string                            slot,
-        std::string                            route,
-        std::function<void(utilxx_base::Json)> done
-    );
-    void listUiSlotRegistrationsOnIo(
-        std::string                            slot,
-        std::function<void(utilxx_base::Json)> done
-    );
-
-    /// 一条内容的条目对象 (激活结果与增量事件共用的形状; 按这个挂载点句柄求值; io 线程)
-    utilxx_base::Json uiSlotItemJson(
-        const pluginxx::ui::ContentEntry&     entry,
-        pluginxx::ui::ContentHost::Handle     handle
-    );
-
-    /// 一个插槽有条目变化: 合并到下一次事件循环再算增量 (io 线程)
-    void markUiSlotStreamDirty(std::string_view slot);
-
-    /// 把攒下的插槽变化算成增量交给适配器 (io 线程)
-    void flushUiSlotStreams();
-
-    /// 按运行时给出的“还差多久”排一次 pump 定时器
-    void scheduleUiPump();
-
-    /// 按共享库 `ContentHost` 给的毫秒数排一次 pump 定时器
-    ///
-    /// 共享库 `ContentHost::Options::schedulePump` 的实现：到点调 `ContentHost::pump`。
-    void armUiPumpTimer(std::int64_t dueMs);
-
-    /// 停用 / 卸载: 声明项、内容、自建插槽一起撤销 (io 线程)
-    void detachUiContent(std::string_view instanceName);
-
-    /// 工具行内容 → 按调用渲染的适配数据
-    ///
-    /// 插件向 `agentxx.client.tool` 注册一份内容后, 主程序把它接成一条“按工具名”的
-    /// 渲染器 (`ClientToolRenderReg`): 每次工具调用各生成一份, 结果仍进按 (调用,
-    /// 折叠/展开) 分键的缓存。内容撤销后**不释放**它 (已投递的生成回调还会读),
-    /// 只把 `active` 置假; 同一个全名再注册时复用同一份。
-    /// - `inst` 为空 = 主程序内置工具行 (归属 `agentxx.core`, 无实例与租约)
-
-    /// 内容注册 / 变更后同步工具行渲染器 (io 线程; 非 `agentxx.client.tool` 插槽直接返回)
-    void syncToolContentRenderer(ClientPluginInstance* inst, std::string_view fullId);
-
-    /// 内容撤销时摘下工具行渲染器 (保留适配数据; io 线程)
-    void removeToolContentRenderer(std::string_view fullId);
-
     /// 插件内容的生成入口 (投到插件执行线程后调用; 结果经 [toolContentDone] 交回)
     static int32_t toolContentRender(
         void*                         user_data,
@@ -1684,22 +1500,9 @@ private:
     /// 空对象 = 该客户端不发布 (插件按描述层全支持处理)
     utilxx_base::Json uiCapabilitiesJson_ = utilxx_base::Json::object();
 
-    /// 工具消息装饰的版本号序列 (io 线程递增)
-    ///
-    /// 每次更新计入 `ClientToolDecor::rev`, 供 TUI 块缓存 key 知道装饰更新了。
-    /// 这是结果版本, 与插件实例代次 (ClientToolRenderEntry::generation) 不是一回事。
-    uint64_t toolDecorVersionSeq_ = 1;
-
     /// UI 注册表 (COW: io 线程写, 任意线程快照读)
     mutable std::mutex                      uiMutex_;
     std::shared_ptr<const ClientUiRegistry> uiRegistry_;
-
-    /// 工具语义渲染缓存 (client io 线程写, UI 线程读; 见
-    /// [ClientToolRenderCache])。自定义渲染器的插件回调只在 client io
-    /// 线程执行, UI 线程只处理这里已经拷成主程序对象的语义结果。
-    /// 条目按部分分条 (`#c` 折叠内容 / `#e` 展开内容), 各自版本号与输入特征独立。
-    std::shared_ptr<ClientToolRenderCache> toolRenderCache_
-        = std::make_shared<ClientToolRenderCache>();
 
     /// 会话上下文 (io 线程)
     std::string sessionId_ = "session";
@@ -1740,146 +1543,16 @@ private:
     /// 因接口要求未满足被跳过的插件 (io 线程; 见 skippedPlugins())
     std::map<std::string, std::string> skippedPlugins_{};
 
-    /// 展示区域尺寸快照 (UI 线程写, 任意线程读; 见 reportRegionSize)
-    mutable std::mutex                                   regionMutex_;
-    std::map<std::string, ClientRegionSize, std::less<>> regionSizes_;
+    /// 声明式界面内容控制器 (声明见 `client_ui_content_controller.h`; 构造时创建)
+    std::unique_ptr<ClientUiContentController> content_;
 
-    /// 声明式界面注册表 (client io 线程写; 共享库提供存储 / 快照 / 版本号 / 移除)
-    pluginxx::host::UiRegistry     uiContent_;
-    pluginxx::host::UiSlotCatalog  uiSlotCatalog_;
-
-    /// 内容运行时的取值与订阅（共享库实现：广播表当前值 + 作用域，记下订阅的 id）
-    ///
-    /// 全局值走广播登记表 (`plugin.*` / `agentxx.client.*`), `scope:` 走运行时给的作用域。
-    /// 订阅只用来把需求并进远端广播名单: 本端值变化由 `onBroadcastChanged` 直接叫醒。
-    std::unique_ptr<pluginxx::ui::BroadcastContentVariables> uiContentVariables_;
-
-    /// 内容主程序衔接层 (共享库): 注册 / 注销 / 推送 / 生成结束 → 运行时,
-    /// 求值结果（文档、文本、文档版本、动画标记）与激活句柄。
-    ///
-    /// 常驻位置（状态栏 / Info 段落 / 插件自建）在第一次注册可生成内容时激活,
-    /// 之后一直保持激活；面板按挂载驱动（`attachUiSlot` / `detachUiSlot`）；
-    /// 工具行内容不走这里。
-    std::unique_ptr<pluginxx::ui::ContentHost> uiHost_;
-
-    /// 已激活的位置 (全名 → 句柄)
-    std::map<std::string, pluginxx::ui::ContentHost::Handle, std::less<>> uiRuntimeSlots_;
-
-    /// 已激活位置挂的运行时监听 (全名 → 监听 id; 取消激活时摘掉)
-    std::map<std::string, std::uint64_t, std::less<>> uiSlotListeners_;
-
-    /// 正在把值变化交给运行时的那段时间里，收到运行时通知的位置 (全名)
-    ///
-    /// 只在 `uiValueNotifying_` 为真时记下: 其他路径（注册 / 结果 / 卸载…）的
-    /// 位置通知由各自的显式发布与适配器通知处理。
-    std::set<std::string, std::less<>> uiPendingSlots_;
-
-    /// 正在调 `notifyVariableChanged`（插槽监听的通知算不算“要重画”）
-    bool uiValueNotifying_ = false;
-
-    /// 已挂载的位置 (全名 → 挂载点数; io 线程)
-    ///
-    /// 只有面板用得上（打开才生成）: 注册 / 值变化这些自动路径看它在不在里面；
-    /// 常驻位置不进这张表也不受影响。
-    std::map<std::string, int, std::less<>> uiSlotAttachCounts_;
-
-    /// 一个经 FFI 激活的挂载点的条目推送状态 (io 线程; 一次激活一条, 句柄号作键)
-    ///
-    /// 同一插槽可以有多个挂载点、作用域各不相同：每份挂载点的条目文档按它自己的句柄
-    /// 求值，版本号也是这个句柄自己的（激活快照为 1，之后每推一次增量 +1）。
-    /// 句柄取消激活就把这一条删掉（句柄号不复用）。
-    struct UiHandleStream {
-        std::string   slot;        ///< 插槽全名
-        std::uint64_t version = 0; ///< 这个句柄的条目版本 (激活快照与每次增量 +1)
-        /// 内容全名 → 上次推出的条目 JSON 文本 (比对哪些变了 / 哪些删了)
-        std::map<std::string, std::string, std::less<>> items;
-    };
-    std::map<std::uint64_t, UiHandleStream> uiHandleStreams_;
-    /// 插槽全名 → 经 FFI 激活、还在推增量的句柄
-    std::map<std::string, std::vector<std::uint64_t>, std::less<>> uiSlotHandles_;
-    /// 插槽全名 → 运行时监听 id (第一份经 FFI 的激活挂上, 最后一份撤下时摘掉)
-    std::map<std::string, std::uint64_t, std::less<>> uiHandleStreamListeners_;
-    /// FFI 句柄 → 插槽全名 (取消激活时找得到这个插槽; 无效句柄也记)
-    std::map<std::uint64_t, std::string> uiSlotHandleSlots_;
-    /// 有条目变化、还没算增量的插槽
-    std::set<std::string, std::less<>> uiDirtySlotStreams_;
-    /// 已经投了一次 flush 到 io 线程
-    bool uiSlotFlushPosted_ = false;
-
-    /// 到点把运行时的待发请求发出去的定时器
-    std::shared_ptr<asio::steady_timer> uiPumpTimer_;
-
-    /// 界面线程读的快照 (io 线程重建, 短锁拷贝 shared_ptr)
-    mutable std::mutex                      uiContentMutex_;
-    std::shared_ptr<const ClientUiSnapshot> uiContentSnapshot_;
-
-    /// 内容视图的版本戳：结果版本、文档版本与失败状态
-    ///
-    /// 覆盖注册会改内容的信息但不改 `rev` / `seq`，`registerUiContent` 在那里直接把
-    /// 缓存作废；其余变化（生成结果、推送结果、文档求值、失败记录）都落在这几个版本号上。
-    struct ContentViewStamp {
-        std::int32_t  rev             = 0; ///< UiContent::rev
-        std::uint64_t documentVersion = 0; ///< RenderedContent::documentVersion
-        bool          hasError        = false;
-        std::string   error;
-
-        bool operator==(const ContentViewStamp&) const = default;
-    };
-
-    /// 快照里一份内容上次发布的条目（版本戳没变就复用同一个对象，不重建也不拷字符串）
-    ///
-    /// 文档对象与文档版本由 `ContentHost::rendered` 记忆化，这里不再另存一份。
-    struct CachedContentView {
-        ContentViewStamp                            stamp;
-        std::shared_ptr<const ClientUiContentView> view;
-    };
-    std::map<std::string, CachedContentView, std::less<>> uiContentViewCache_;
-
-    /// 一份内容基础作用域的缓存（注册信息与常量数据没变就复用，不重解析 data）
-    ///
-    /// 注册信息变了由 `registerUiContent` / `registerBuiltinToolContent` 作废这一项；
-    /// 这里只再看 `lastData`。
-    struct ContentScopeCache {
-        std::string           lastData;
-        pluginxx::ui::UiScope scope;
-    };
-    std::map<std::string, ContentScopeCache, std::less<>> uiContentScopes_;
-
-    /// 上一次发布的声明项 / 插槽条目（没变的复用同一个对象）
-    ///
-    /// 声明项按注册序号与重绘计数（`UiEntry::seq` / `UiEntry::rev`）判断变没变；
-    /// 插槽按 `uiSlotStamps_` 里的版本号判断（`defineUiSlot` 新建或改类型时加一）。
-    struct CachedEntryView {
-        std::uint64_t                            seq = 0;
-        std::int32_t                             rev = 0;
-        std::shared_ptr<const ClientUiEntryView> view;
-    };
-    struct CachedSlotView {
-        std::uint64_t                           stamp = 0;
-        std::shared_ptr<const ClientUiSlotView> view;
-    };
-    std::map<std::string, CachedEntryView, std::less<>> uiContentEntryCache_;
-    std::map<std::string, CachedSlotView, std::less<>>  uiContentSlotCache_;
-    /// 插槽的版本号（全名 → 版本；`defineUiSlot` 新建或改类型时取新号）
-    std::map<std::string, std::uint64_t, std::less<>> uiSlotStamps_;
-    std::uint64_t uiSlotStampSeq_ = 0;
-
-    /// 工具行内容的适配数据 (全 id → 绑定)
-    ///
-    /// 内容撤销 / 插件卸载时移除并置 `active=false`；已经投递的生成任务自己持有
-    /// `shared_ptr`（并以此判活），最后一份引用释放后对象回收；同一全名再注册时重建。
-    std::map<std::string, std::shared_ptr<ClientToolContentBinding>, std::less<>>
-        toolContentBindings_;
-
-    /// 主程序内置工具行的同步内容 (全 id → 内容; 进程生命周期, 不随插件卸载变化)
-    std::map<std::string, ClientToolRowContent, std::less<>> builtinToolRows_;
-
-    /// 展示区域可见性快照 (UI 线程写, 任意线程读; 见 reportRegionVisible)
-    /// - 供 `pause_when_hidden` 定时器门控与 `agentxx.client.timer` 的 is_visible 使用
-    std::map<std::string, bool, std::less<>> regionVisibility_;
-
-    /// 动画等级门控 (加载方经 setAnimationEnabled 更新; 默认允许定时器)
-    std::atomic<bool> animationEnabled_{true};
+    /// 按职责拆出的服务 (声明见 `client_plugin_services.h`; 构造时创建)
+    std::unique_ptr<ClientNetService>         net_;
+    std::unique_ptr<ClientCommandService>     commands_;
+    std::unique_ptr<ClientTimerService>       timers_;
+    std::unique_ptr<ClientKeybindService>     keybinds_;
+    std::unique_ptr<ClientOverlayService>     overlay_;
+    std::unique_ptr<ClientToolRenderService>  toolRender_;
 
     /// 定时器与快捷键的句柄编号（单调递增，不复用）
     ///
@@ -1967,12 +1640,6 @@ public:
 
     /// 单个 client 插件 JSON 对象 (`get_plugin` / `get_own_info`)
     std::string pluginJson(std::string_view name) override;
-
-private:
-
-    /// 网络服务 (懒创建; 与 [netMutex_] 一起使用)
-    std::shared_ptr<PluginNetService> netService_;
-    std::mutex                        netMutex_;
 };
 
 /// UI 适配器抽象接口 (UI 无关语义层 → 具体 UI 实现)

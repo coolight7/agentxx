@@ -1,6 +1,8 @@
 #include "agentxx/plugin/client/client_plugin_manager.h"
 
+#include "client_plugin_services.h"
 #include "client_plugin_ui_binding.h"
+#include "client_ui_content_controller.h"
 
 #include "agentxx/plugin/api/agentxx_ui_blocks.g.h"
 #include "agentxx/plugin/api/client_plugin_api.h"
@@ -195,6 +197,10 @@ bool uiSlotNeedsMount(std::string_view slot) {
 
 } // namespace
 
+ClientUiContentController::ClientUiContentController(ClientPluginManager& mgr) :
+    mgr_(&mgr),
+    uiSlotCatalog_(buildClientUiSlotCatalog()) {}
+
 // =====================================================================
 // 插槽目录与快照 (界面线程只读)
 // =====================================================================
@@ -301,7 +307,7 @@ const ClientUiEntryView* ClientUiSnapshot::entryOf(
 // 注册表写入 (client io 线程)
 // =====================================================================
 
-std::shared_ptr<const ClientUiSnapshot> ClientPluginManager::uiContentSnapshot() const {
+std::shared_ptr<const ClientUiSnapshot> ClientUiContentController::uiContentSnapshot() const {
     std::lock_guard<std::mutex> lock(uiContentMutex_);
     return uiContentSnapshot_;
 }
@@ -326,37 +332,12 @@ bool ClientPluginManager::topicsContain(
     return std::find(topics.begin(), topics.end(), id) != topics.end();
 }
 
-/// 运行时的取值与订阅由共享库的 `BroadcastContentVariables` 提供（见 `uiHost()`）。
-
-void ClientPluginManager::rebuildWatchDemand() {
-    // 四种界面读到的广播并成一张表: overlay / 内容（含生成输入） / 装饰 / 工具行
-    std::vector<std::string> topics;
-    if (uiOverlay_) {
-        appendTopics(topics, uiOverlay_->topics.all);
-    }
+void ClientUiContentController::appendWatchTopics(std::vector<std::string>& topics) const {
     for (const auto& [fullId, contentTopics] : contentTopics_) {
         (void)fullId;
         appendTopics(topics, contentTopics.all);
     }
-    {
-        std::lock_guard<std::mutex> lock(uiMutex_);
-        for (const auto& decor : uiRegistry_->toolDecors) {
-            appendTopics(topics, decor.topics.all);
-        }
-    }
-    if (toolRenderCache_) {
-        toolRenderCache_->appendTopics(topics);
-    }
     // 内容运行时订阅的值（生成输入 + 只重画的值）
-    appendRuntimeWatchDemand(topics);
-    watchDesired_.clear();
-    for (auto& id : topics) {
-        watchDesired_.insert(std::move(id));
-    }
-    syncBroadcastWatch();
-}
-
-void ClientPluginManager::appendRuntimeWatchDemand(std::vector<std::string>& topics) const {
     if (!uiContentVariables_) {
         return;
     }
@@ -367,50 +348,45 @@ void ClientPluginManager::appendRuntimeWatchDemand(std::vector<std::string>& top
     }
 }
 
-void ClientPluginManager::syncBroadcastWatch() {
-    if (!uiAdapter_) {
+void ClientUiContentController::notifyBroadcastChanged(std::string_view id) {
+    if (!uiHost_ || uiContent_.contents().empty()) {
         return;
     }
-    auto                     registry = broadcasts();
-    std::vector<std::string> watch;
-    std::vector<std::string> unwatch;
-    for (const auto& id : watchDesired_) {
-        if (watchSent_.contains(id)) {
-            continue;
-        }
-        // 本端自己发的（client 族）不向远端要
-        if (id.rfind("agentxx.client.", 0) == 0) {
-            continue;
-        }
-        // 本端已有值（插件自己发的 / 刚收到的）不重复订阅
-        std::string value;
-        if (registry && registry->declares(id) && registry->read(id, &value)) {
-            continue;
-        }
-        watch.push_back(id);
+    // 内容: 交给运行时通知值变化 —— 它自己记着哪些内容引用到这个值，
+    // 引用到的（含生成要读的输入）由它标脏、通知挂载点并按需再请求插件生成
+    auto before       = uiContentSnapshot();
+    uiPendingSlots_.clear();
+    uiValueNotifying_ = true;
+    uiHost_->notifyVariableChanged(id);
+    uiValueNotifying_ = false;
+    if (uiPendingSlots_.empty()) {
+        return;
     }
-    for (auto it = watchSent_.begin(); it != watchSent_.end();) {
-        if (!watchDesired_.contains(*it)) {
-            unwatch.push_back(*it);
-            it = watchSent_.erase(it);
-        } else {
-            ++it;
+    // 先按当前值重算全部内容, 只通知“内容真的变了”的那几张
+    // （比较对象是快照本身: 值变了但求值结果相同也算没变）
+    const std::set<std::string, std::less<>> pending = std::move(uiPendingSlots_);
+    uiPendingSlots_.clear();
+    publishUiContentSnapshot();
+    auto after = uiContentSnapshot();
+    if (!mgr_->uiAdapter_ || !after) {
+        return;
+    }
+    for (const auto& slot : pending) {
+        for (const ClientUiContentView* view : after->contentsOn(slot)) {
+            // 按全名配对（短名在不同插件间可能重名）
+            const ClientUiContentView* previous
+                = before ? before->contentByFullIdOf(view->fullId) : nullptr;
+            if (previous != nullptr && previous->json == view->json) {
+                continue;
+            }
+            mgr_->uiAdapter_->onContentUpdated(slot, view->id);
         }
-    }
-    for (const auto& id : watch) {
-        watchSent_.insert(id);
-    }
-    if (!watch.empty() || !unwatch.empty()) {
-        uiAdapter_->watchBroadcasts(watch, unwatch);
     }
 }
 
-void ClientPluginManager::resendBroadcastWatch() {
-    watchSent_.clear();
-    syncBroadcastWatch();
-}
+/// 运行时的取值与订阅由共享库的 `BroadcastContentVariables` 提供（见 `uiHost()`）。
 
-void ClientPluginManager::refreshContentTopics(pluginxx::host::UiContent& content) {
+void ClientUiContentController::refreshContentTopics(pluginxx::host::UiContent& content) {
     ContentTopics topics;
     // 生成输入: 注册时声明要读的广播 id (框架的 `deps_json`, kit 由 `inputs` 给)
     appendTopics(topics.input, content.inputs());
@@ -428,20 +404,20 @@ void ClientPluginManager::refreshContentTopics(pluginxx::host::UiContent& conten
     }
     appendTopics(topics.all, topics.input);
     contentTopics_[content.fullId] = std::move(topics);
-    rebuildWatchDemand();
+    mgr_->rebuildWatchDemand();
 }
 
-void ClientPluginManager::forgetContentTopics(std::string_view fullId) {
+void ClientUiContentController::forgetContentTopics(std::string_view fullId) {
     if (contentTopics_.erase(std::string{fullId}) == 0) {
         return;
     }
-    rebuildWatchDemand();
+    mgr_->rebuildWatchDemand();
 }
 
-std::string ClientPluginManager::clientUiContextJson(const pluginxx::host::UiContent& content) {
+std::string ClientUiContentController::clientUiContextJson(const pluginxx::host::UiContent& content) {
     Json ctx = Json::object();
     for (const auto& dep : content.inputs()) {
-        const auto value = uiVariables().read(dep);
+        const auto value = mgr_->uiVariables().read(dep);
         ctx[dep]         = value ? *value : Json{};
     }
     const UiScope uiScope = UiScope::content(
@@ -506,7 +482,7 @@ utilxx_base::Json ClientPluginManager::toolLocalJson(
     return tool;
 }
 
-void ClientPluginManager::publishUiContentSnapshot() {
+void ClientUiContentController::publishUiContentSnapshot() {
     auto snapshot = std::make_shared<ClientUiSnapshot>();
     buildUiSnapshotEntries(*snapshot);
     buildUiSnapshotContents(*snapshot);
@@ -519,7 +495,7 @@ void ClientPluginManager::publishUiContentSnapshot() {
     }
 }
 
-void ClientPluginManager::buildUiSnapshotEntries(ClientUiSnapshot& snapshot) {
+void ClientUiContentController::buildUiSnapshotEntries(ClientUiSnapshot& snapshot) {
     snapshot.entries.reserve(uiContent_.entries().size());
     for (const auto& [id, entry] : uiContent_.entries()) {
         (void)id;
@@ -564,7 +540,7 @@ void ClientPluginManager::buildUiSnapshotEntries(ClientUiSnapshot& snapshot) {
     );
 }
 
-void ClientPluginManager::buildUiSnapshotContents(ClientUiSnapshot& snapshot) {
+void ClientUiContentController::buildUiSnapshotContents(ClientUiSnapshot& snapshot) {
     snapshot.contents.reserve(uiContent_.contents().size());
     for (const auto& [fullId, content] : uiContent_.contents()) {
         (void)fullId;
@@ -636,7 +612,7 @@ void ClientPluginManager::buildUiSnapshotContents(ClientUiSnapshot& snapshot) {
     );
 }
 
-void ClientPluginManager::buildUiSnapshotSlots(ClientUiSnapshot& snapshot) {
+void ClientUiContentController::buildUiSnapshotSlots(ClientUiSnapshot& snapshot) {
     snapshot.slots.reserve(uiContent_.pluginSlots().size());
     for (const auto& [id, slot] : uiContent_.pluginSlots()) {
         (void)id;
@@ -682,7 +658,7 @@ void ClientPluginManager::buildUiSnapshotSlots(ClientUiSnapshot& snapshot) {
 // 声明项
 // =====================================================================
 
-int32_t ClientPluginManager::registerUiEntry(
+int32_t ClientUiContentController::registerUiEntry(
     ClientPluginInstance*      inst,
     const PluginxxUiEntrySpec* spec
 ) {
@@ -730,7 +706,7 @@ int32_t ClientPluginManager::registerUiEntry(
     return PLUGINXX_RESULT_OK;
 }
 
-int32_t ClientPluginManager::unregisterUiEntry(
+int32_t ClientUiContentController::unregisterUiEntry(
     ClientPluginInstance* inst,
     std::string_view      itemId
 ) {
@@ -748,7 +724,7 @@ int32_t ClientPluginManager::unregisterUiEntry(
     return PLUGINXX_RESULT_OK;
 }
 
-std::string ClientPluginManager::listUiEntries(ClientPluginInstance* inst) const {
+std::string ClientUiContentController::listUiEntries(ClientPluginInstance* inst) const {
     return uiContent_.entriesJson(inst ? uiInstancePluginId(inst->name) : std::string_view{});
 }
 
@@ -756,7 +732,7 @@ std::string ClientPluginManager::listUiEntries(ClientPluginInstance* inst) const
 // 内容
 // =====================================================================
 
-int32_t ClientPluginManager::registerUiContent(
+int32_t ClientUiContentController::registerUiContent(
     ClientPluginInstance*        inst,
     const PluginxxUiContentSpec* spec
 ) {    if (!inst || !spec || !spec->generate) {
@@ -793,7 +769,7 @@ int32_t ClientPluginManager::registerUiContent(
     // 对端 / 本端插件可能稍后才声明这条广播，因此"登记表里还没有"只记一条警告，
     // 不拒绝注册；真读不到值时生成上下文里是 `null`。
     for (const std::string& name : content.inputs()) {
-        if (broadcasts() && !broadcasts()->declares(name)) {
+        if (mgr_->broadcasts() && !mgr_->broadcasts()->declares(name)) {
             XX_LOGW(
                 "[client_plugin] `{}` register_content: broadcast `{}` not declared yet",
                 inst->name,
@@ -823,15 +799,15 @@ int32_t ClientPluginManager::registerUiContent(
     publishUiContentSnapshot();
     // 工具行内容: 接成按工具名的渲染器 (结果进按调用分键的缓存)
     syncToolContentRenderer(inst, fullId);
-    if (uiAdapter_) {
+    if (mgr_->uiAdapter_) {
         if (const auto* registered = uiContent_.findContent(fullId)) {
-            uiAdapter_->onContentRegistered(registered->slot, registered->id, registered->title);
+            mgr_->uiAdapter_->onContentRegistered(registered->slot, registered->id, registered->title);
         }
     }
     return PLUGINXX_RESULT_OK;
 }
 
-int32_t ClientPluginManager::unregisterUiContent(
+int32_t ClientUiContentController::unregisterUiContent(
     ClientPluginInstance* inst,
     std::string_view      id
 ) {
@@ -853,13 +829,13 @@ int32_t ClientPluginManager::unregisterUiContent(
     forgetContentTopics(fullId);
     removeToolContentRenderer(fullId);
     publishUiContentSnapshot();
-    if (uiAdapter_ && !slot.empty()) {
-        uiAdapter_->onContentRemoved(slot, shortId);
+    if (mgr_->uiAdapter_ && !slot.empty()) {
+        mgr_->uiAdapter_->onContentRemoved(slot, shortId);
     }
     return PLUGINXX_RESULT_OK;
 }
 
-int32_t ClientPluginManager::pushUiContent(
+int32_t ClientUiContentController::pushUiContent(
     ClientPluginInstance* inst,
     std::string_view      id,
     std::string_view      contentJson
@@ -889,19 +865,19 @@ int32_t ClientPluginManager::pushUiContent(
         refreshContentTopics(*content);
     }
     publishUiContentSnapshot();
-    if (uiAdapter_) {
+    if (mgr_->uiAdapter_) {
         if (const auto* content = uiContent_.findContent(fullId)) {
-            uiAdapter_->onContentUpdated(content->slot, content->id);
+            mgr_->uiAdapter_->onContentUpdated(content->slot, content->id);
         }
     }
     return PLUGINXX_RESULT_OK;
 }
 
-std::string ClientPluginManager::listUiContents(ClientPluginInstance* inst) const {
+std::string ClientUiContentController::listUiContents(ClientPluginInstance* inst) const {
     return uiContent_.contentsJson(inst ? uiInstancePluginId(inst->name) : std::string_view{});
 }
 
-int32_t ClientPluginManager::updateUiSlot(
+int32_t ClientUiContentController::updateUiSlot(
     ClientPluginInstance* inst,
     std::string_view      slotRaw,
     std::string_view      idsJson
@@ -952,7 +928,7 @@ int32_t ClientPluginManager::updateUiSlot(
 // 插件自建插槽
 // =====================================================================
 
-int32_t ClientPluginManager::defineUiSlot(
+int32_t ClientUiContentController::defineUiSlot(
     ClientPluginInstance*     inst,
     const PluginxxUiSlotSpec* spec
 ) {
@@ -993,7 +969,7 @@ int32_t ClientPluginManager::defineUiSlot(
     return PLUGINXX_RESULT_OK;
 }
 
-int32_t ClientPluginManager::undefineUiSlot(
+int32_t ClientUiContentController::undefineUiSlot(
     ClientPluginInstance* inst,
     std::string_view      slot
 ) {
@@ -1029,19 +1005,19 @@ int32_t ClientPluginManager::undefineUiSlot(
         uiHost().unregisterContent(fullId);
     }
     publishUiContentSnapshot();
-    if (uiAdapter_) {
+    if (mgr_->uiAdapter_) {
         for (const auto& [slotId, shortId] : removed) {
-            uiAdapter_->onContentRemoved(slotId, shortId);
+            mgr_->uiAdapter_->onContentRemoved(slotId, shortId);
         }
     }
     return PLUGINXX_RESULT_OK;
 }
 
-std::string ClientPluginManager::listUiSlots(ClientPluginInstance* inst) const {
+std::string ClientUiContentController::listUiSlots(ClientPluginInstance* inst) const {
     return uiContent_.slotsJson(uiSlotCatalog_, inst ? uiInstancePluginId(inst->name) : std::string_view{});
 }
 
-bool ClientPluginManager::requestUiContentRefresh(std::string_view fullId) {
+bool ClientUiContentController::requestUiContentRefresh(std::string_view fullId) {
     if (fullId.empty()) {
         return false;
     }
@@ -1058,11 +1034,11 @@ bool ClientPluginManager::requestUiContentRefresh(std::string_view fullId) {
     if (!exists) {
         return false;
     }
-    auto              self = shared_from_this();
+    auto              self = mgr_->shared_from_this();
     const std::string id{fullId};
-    asio::post(ioExecutor(), [self, id]() {
+    asio::post(mgr_->ioExecutor(), [self, id]() {
         // 调用方明确要一份: 面板没挂上也照样生成
-        self->requestUiContent(id, true);
+        self->content_->requestUiContent(id, true);
     });
     return true;
 }
@@ -1071,7 +1047,7 @@ bool ClientPluginManager::requestUiContentRefresh(std::string_view fullId) {
 // 生成 (投递到插件执行线程; 界面永远不等)
 // =====================================================================
 
-void ClientPluginManager::requestUiContent(std::string_view fullId, bool explicitRequest) {
+void ClientUiContentController::requestUiContent(std::string_view fullId, bool explicitRequest) {
     auto* content = uiContent_.findContent(fullId);
     if (content == nullptr || !usesUiRuntime(*content)) {
         return;
@@ -1091,7 +1067,7 @@ void ClientPluginManager::requestUiContent(std::string_view fullId, bool explici
 // 内容运行时 (共享库): 注册 / 激活 / 订阅 / 串行请求 / 最短间隔
 // =====================================================================
 
-const pluginxx::ui::UiScope& ClientPluginManager::contentBaseScope(
+const pluginxx::ui::UiScope& ClientUiContentController::contentBaseScope(
     const pluginxx::host::UiContent& content
 ) {
     const auto it = uiContentScopes_.find(content.fullId);
@@ -1115,7 +1091,7 @@ const pluginxx::ui::UiScope& ClientPluginManager::contentBaseScope(
     return inserted.first->second.scope;
 }
 
-std::optional<pluginxx::ui::UiScope> ClientPluginManager::renderScopeOfContent(
+std::optional<pluginxx::ui::UiScope> ClientUiContentController::renderScopeOfContent(
     const pluginxx::host::UiContent&  content,
     const pluginxx::ui::ContentHost::Handle handle
 ) {
@@ -1148,7 +1124,7 @@ std::optional<pluginxx::ui::UiScope> ClientPluginManager::renderScopeOfContent(
     return scope;
 }
 
-pluginxx::ui::ContentHost& ClientPluginManager::uiHost() {
+pluginxx::ui::ContentHost& ClientUiContentController::uiHost() {
     if (uiHost_) {
         return *uiHost_;
     }
@@ -1156,8 +1132,8 @@ pluginxx::ui::ContentHost& ClientPluginManager::uiHost() {
         // 取值与订阅走共享库的实现: 全局值读广播表、`scope:` 走运行时给的作用域；
         // 订阅集合变了就重建远端广播需求
         uiContentVariables_
-            = std::make_unique<pluginxx::ui::BroadcastContentVariables>(broadcasts());
-        uiContentVariables_->onWatchedChanged = [this]() { rebuildWatchDemand(); };
+            = std::make_unique<pluginxx::ui::BroadcastContentVariables>(mgr_->broadcasts());
+        uiContentVariables_->onWatchedChanged = [this]() { mgr_->rebuildWatchDemand(); };
     }
     pluginxx::ui::ContentHost::Options options;
     options.registry = &uiContent_;
@@ -1192,8 +1168,8 @@ pluginxx::ui::ContentHost& ClientPluginManager::uiHost() {
         }
         // 没有可用的生成函数（插件已停用 / 内容刚被撤销）: 回一个失败把这次请求结束掉，
         // 否则运行时一直以为它在进行中，之后再也不请求
-        auto self = shared_from_this();
-        asio::post(ioExecutor(), [self, complete = std::move(complete)]() {
+        auto self = mgr_->shared_from_this();
+        asio::post(mgr_->ioExecutor(), [self, complete = std::move(complete)]() {
             complete({}, std::string{kUiGeneratorUnavailable});
         });
     };
@@ -1202,7 +1178,7 @@ pluginxx::ui::ContentHost& ClientPluginManager::uiHost() {
     return *uiHost_;
 }
 
-void ClientPluginManager::ensureUiRuntimeSlot(std::string_view slot) {
+void ClientUiContentController::ensureUiRuntimeSlot(std::string_view slot) {
     if (slot.empty() || uiRuntimeSlots_.find(slot) != uiRuntimeSlots_.end()) {
         return;
     }
@@ -1225,25 +1201,25 @@ void ClientPluginManager::ensureUiRuntimeSlot(std::string_view slot) {
 // 挂载 (界面打开 / 关闭)
 // =====================================================================
 
-void ClientPluginManager::attachUiSlot(std::string_view slot) {
+void ClientUiContentController::attachUiSlot(std::string_view slot) {
     if (slot.empty()) {
         return;
     }
-    auto              self = shared_from_this();
+    auto              self = mgr_->shared_from_this();
     const std::string key{slot};
-    asio::post(ioExecutor(), [self, key]() { self->attachUiSlotOnIo(key); });
+    asio::post(mgr_->ioExecutor(), [self, key]() { self->content_->attachUiSlotOnIo(key); });
 }
 
-void ClientPluginManager::detachUiSlot(std::string_view slot) {
+void ClientUiContentController::detachUiSlot(std::string_view slot) {
     if (slot.empty()) {
         return;
     }
-    auto              self = shared_from_this();
+    auto              self = mgr_->shared_from_this();
     const std::string key{slot};
-    asio::post(ioExecutor(), [self, key]() { self->detachUiSlotOnIo(key); });
+    asio::post(mgr_->ioExecutor(), [self, key]() { self->content_->detachUiSlotOnIo(key); });
 }
 
-void ClientPluginManager::attachUiSlotOnIo(std::string_view slot) {
+void ClientUiContentController::attachUiSlotOnIo(std::string_view slot) {
     const std::string key{slot};
     int&              count = uiSlotAttachCounts_[key];
     ++count;
@@ -1254,7 +1230,7 @@ void ClientPluginManager::attachUiSlotOnIo(std::string_view slot) {
     ensureUiRuntimeSlot(key);
 }
 
-void ClientPluginManager::detachUiSlotOnIo(std::string_view slot) {
+void ClientUiContentController::detachUiSlotOnIo(std::string_view slot) {
     const std::string key{slot};
     const auto        it = uiSlotAttachCounts_.find(key);
     if (it == uiSlotAttachCounts_.end()) {
@@ -1288,7 +1264,7 @@ void ClientPluginManager::detachUiSlotOnIo(std::string_view slot) {
 // 插槽激活与条目推送 (FFI 界面用)
 // =====================================================================
 
-Json ClientPluginManager::uiSlotItemJson(
+Json ClientUiContentController::uiSlotItemJson(
     const pluginxx::ui::ContentEntry& entry,
     const pluginxx::ui::ContentHost::Handle handle
 ) {
@@ -1331,7 +1307,7 @@ Json ClientPluginManager::uiSlotItemJson(
     return item;
 }
 
-void ClientPluginManager::activateUiSlot(
+void ClientUiContentController::activateUiSlot(
     std::string                            slot,
     std::vector<std::string>               ids,
     utilxx_base::Json                      args,
@@ -1339,9 +1315,9 @@ void ClientPluginManager::activateUiSlot(
     std::uint64_t                          parent,
     std::function<void(utilxx_base::Json)> done
 ) {
-    auto self = shared_from_this();
+    auto self = mgr_->shared_from_this();
     asio::post(
-        ioExecutor(),
+        mgr_->ioExecutor(),
         [self,
          slot = std::move(slot),
          ids = std::move(ids),
@@ -1349,7 +1325,7 @@ void ClientPluginManager::activateUiSlot(
          values = std::move(values),
          parent,
          done = std::move(done)]() mutable {
-            self->activateUiSlotOnIo(
+            self->content_->activateUiSlotOnIo(
                 std::move(slot),
                 std::move(ids),
                 std::move(args),
@@ -1361,20 +1337,20 @@ void ClientPluginManager::activateUiSlot(
     );
 }
 
-void ClientPluginManager::deactivateUiSlot(
+void ClientUiContentController::deactivateUiSlot(
     std::uint64_t                          handle,
     std::function<void(utilxx_base::Json)> done
 ) {
-    auto self = shared_from_this();
+    auto self = mgr_->shared_from_this();
     asio::post(
-        ioExecutor(),
+        mgr_->ioExecutor(),
         [self, handle, done = std::move(done)]() mutable {
-            self->deactivateUiSlotOnIo(handle, std::move(done));
+            self->content_->deactivateUiSlotOnIo(handle, std::move(done));
         }
     );
 }
 
-void ClientPluginManager::updateUiSlotScope(
+void ClientUiContentController::updateUiSlotScope(
     std::uint64_t                          handle,
     bool                                   hasArgs,
     utilxx_base::Json                      args,
@@ -1382,9 +1358,9 @@ void ClientPluginManager::updateUiSlotScope(
     utilxx_base::Json                      values,
     std::function<void(utilxx_base::Json)> done
 ) {
-    auto self = shared_from_this();
+    auto self = mgr_->shared_from_this();
     asio::post(
-        ioExecutor(),
+        mgr_->ioExecutor(),
         [self,
          handle,
          hasArgs,
@@ -1392,7 +1368,7 @@ void ClientPluginManager::updateUiSlotScope(
          hasValues,
          values = std::move(values),
          done = std::move(done)]() mutable {
-            self->updateUiSlotScopeOnIo(
+            self->content_->updateUiSlotScopeOnIo(
                 handle,
                 hasArgs,
                 std::move(args),
@@ -1404,19 +1380,19 @@ void ClientPluginManager::updateUiSlotScope(
     );
 }
 
-void ClientPluginManager::setUiSlotSelected(
+void ClientUiContentController::setUiSlotSelected(
     std::string                            slot,
     std::string                            itemId,
     std::function<void(utilxx_base::Json)> done
 ) {
-    auto self = shared_from_this();
+    auto self = mgr_->shared_from_this();
     asio::post(
-        ioExecutor(),
+        mgr_->ioExecutor(),
         [self,
          slot = std::move(slot),
          itemId = std::move(itemId),
          done = std::move(done)]() mutable {
-            self->setUiSlotSelectedOnIo(
+            self->content_->setUiSlotSelectedOnIo(
                 std::move(slot),
                 std::move(itemId),
                 std::move(done)
@@ -1425,19 +1401,19 @@ void ClientPluginManager::setUiSlotSelected(
     );
 }
 
-void ClientPluginManager::setUiSlotRoute(
+void ClientUiContentController::setUiSlotRoute(
     std::string                            slot,
     std::string                            route,
     std::function<void(utilxx_base::Json)> done
 ) {
-    auto self = shared_from_this();
+    auto self = mgr_->shared_from_this();
     asio::post(
-        ioExecutor(),
+        mgr_->ioExecutor(),
         [self,
          slot = std::move(slot),
          route = std::move(route),
          done = std::move(done)]() mutable {
-            self->setUiSlotRouteOnIo(
+            self->content_->setUiSlotRouteOnIo(
                 std::move(slot),
                 std::move(route),
                 std::move(done)
@@ -1446,20 +1422,20 @@ void ClientPluginManager::setUiSlotRoute(
     );
 }
 
-void ClientPluginManager::listUiSlotRegistrations(
+void ClientUiContentController::listUiSlotRegistrations(
     std::string                            slot,
     std::function<void(utilxx_base::Json)> done
 ) {
-    auto self = shared_from_this();
+    auto self = mgr_->shared_from_this();
     asio::post(
-        ioExecutor(),
+        mgr_->ioExecutor(),
         [self, slot = std::move(slot), done = std::move(done)]() mutable {
-            self->listUiSlotRegistrationsOnIo(std::move(slot), std::move(done));
+            self->content_->listUiSlotRegistrationsOnIo(std::move(slot), std::move(done));
         }
     );
 }
 
-void ClientPluginManager::activateUiSlotOnIo(
+void ClientUiContentController::activateUiSlotOnIo(
     std::string                            slot,
     std::vector<std::string>               ids,
     utilxx_base::Json                      args,
@@ -1519,7 +1495,7 @@ void ClientPluginManager::activateUiSlotOnIo(
     }
 }
 
-void ClientPluginManager::deactivateUiSlotOnIo(
+void ClientUiContentController::deactivateUiSlotOnIo(
     std::uint64_t                          handle,
     std::function<void(utilxx_base::Json)> done
 ) {
@@ -1562,7 +1538,7 @@ void ClientPluginManager::deactivateUiSlotOnIo(
     }
 }
 
-void ClientPluginManager::updateUiSlotScopeOnIo(
+void ClientUiContentController::updateUiSlotScopeOnIo(
     std::uint64_t                          handle,
     bool                                   hasArgs,
     utilxx_base::Json                      args,
@@ -1588,7 +1564,7 @@ void ClientPluginManager::updateUiSlotScopeOnIo(
     }
 }
 
-void ClientPluginManager::setUiSlotSelectedOnIo(
+void ClientUiContentController::setUiSlotSelectedOnIo(
     std::string                            slot,
     std::string                            itemId,
     std::function<void(utilxx_base::Json)> done
@@ -1616,7 +1592,7 @@ void ClientPluginManager::setUiSlotSelectedOnIo(
     }
 }
 
-void ClientPluginManager::setUiSlotRouteOnIo(
+void ClientUiContentController::setUiSlotRouteOnIo(
     std::string                            slot,
     std::string                            route,
     std::function<void(utilxx_base::Json)> done
@@ -1631,7 +1607,7 @@ void ClientPluginManager::setUiSlotRouteOnIo(
     }
 }
 
-void ClientPluginManager::listUiSlotRegistrationsOnIo(
+void ClientUiContentController::listUiSlotRegistrationsOnIo(
     std::string                            slot,
     std::function<void(utilxx_base::Json)> done
 ) {
@@ -1680,7 +1656,7 @@ void ClientPluginManager::listUiSlotRegistrationsOnIo(
     }
 }
 
-void ClientPluginManager::markUiSlotStreamDirty(std::string_view slot) {
+void ClientUiContentController::markUiSlotStreamDirty(std::string_view slot) {
     const auto it = uiSlotHandles_.find(slot);
     if (it == uiSlotHandles_.end() || it->second.empty()) {
         return; // 没有经 FFI 激活的挂载点: 不推增量
@@ -1690,12 +1666,12 @@ void ClientPluginManager::markUiSlotStreamDirty(std::string_view slot) {
         return;
     }
     uiSlotFlushPosted_ = true;
-    auto self          = shared_from_this();
+    auto self          = mgr_->shared_from_this();
     // 同一条处理里的多次通知合并到下一次事件循环再推
-    asio::post(ioExecutor(), [self]() { self->flushUiSlotStreams(); });
+    asio::post(mgr_->ioExecutor(), [self]() { self->content_->flushUiSlotStreams(); });
 }
 
-void ClientPluginManager::flushUiSlotStreams() {
+void ClientUiContentController::flushUiSlotStreams() {
     uiSlotFlushPosted_ = false;
     if (!uiHost_ || uiDirtySlotStreams_.empty()) {
         uiDirtySlotStreams_.clear();
@@ -1739,7 +1715,7 @@ void ClientPluginManager::flushUiSlotStreams() {
             }
             ++stream.version;
             stream.items = std::move(next);
-            if (!uiAdapter_) {
+            if (!mgr_->uiAdapter_) {
                 continue;
             }
             Json delta           = Json::object();
@@ -1748,39 +1724,39 @@ void ClientPluginManager::flushUiSlotStreams() {
             delta["slotVersion"] = static_cast<std::int64_t>(stream.version);
             delta["items"]       = std::move(items);
             delta["removed"]     = std::move(removed);
-            uiAdapter_->onSlotChanged(delta);
+            mgr_->uiAdapter_->onSlotChanged(delta);
         }
     }
 }
 
-void ClientPluginManager::scheduleUiPump() {
+void ClientUiContentController::scheduleUiPump() {
     if (!uiHost_) {
         return;
     }
     uiHost_->schedulePump();
 }
 
-void ClientPluginManager::armUiPumpTimer(std::int64_t dueMs) {
+void ClientUiContentController::armUiPumpTimer(std::int64_t dueMs) {
     if (!uiPumpTimer_) {
-        uiPumpTimer_ = std::make_shared<asio::steady_timer>(ioExecutor());
+        uiPumpTimer_ = std::make_shared<asio::steady_timer>(mgr_->ioExecutor());
     }
     uiPumpTimer_->expires_after(std::chrono::milliseconds(dueMs));
     // 弱引用: 定时器还没到点时管理器可以正常销毁
-    std::weak_ptr<ClientPluginManager> weak = weak_from_this();
+    std::weak_ptr<ClientPluginManager> weak = mgr_->weak_from_this();
     uiPumpTimer_->async_wait([weak](const std::error_code& ec) {
         if (ec) {
             return;
         }
         auto self = weak.lock();
-        if (!self || !self->uiHost_) {
+        if (!self || !self->content_->uiHost_) {
             return;
         }
         // pump 之后 ContentHost 会自己再按“还差多久”排一次定时器
-        self->uiHost_->pump();
+        self->content_->uiHost_->pump();
     });
 }
 
-bool ClientPluginManager::dispatchUiGeneration(
+bool ClientUiContentController::dispatchUiGeneration(
     std::string_view                      fullId,
     pluginxx::ui::ContentHost::CompleteFn complete
 ) {
@@ -1788,14 +1764,14 @@ bool ClientPluginManager::dispatchUiGeneration(
     if (content == nullptr || !usesUiRuntime(*content)) {
         return false;
     }
-    auto inst = find(content->plugin);
+    auto inst = mgr_->find(content->plugin);
     if (!inst || !inst->enabled) {
         return false;
     }
     const std::string contextJson = clientUiContextJson(*content);
     auto generate  = content->spec.generate;
     void* userData = content->spec.user_data;
-    auto  self     = shared_from_this();
+    auto  self     = mgr_->shared_from_this();
     const std::string key{fullId};
     // 一次生成的共享状态: 同步的 notify、晚到的 notify、异常与非空 error_out 都经它收尾,
     // 只有第一次生效 (见共享库 ui_generate.h)
@@ -1818,7 +1794,7 @@ bool ClientPluginManager::dispatchUiGeneration(
              text = std::move(text),
              error = std::move(error),
              complete = std::move(complete)]() mutable {
-                self->finishUiGeneration(
+                self->content_->finishUiGeneration(
                     key,
                     std::move(text),
                     std::move(error),
@@ -1845,7 +1821,7 @@ bool ClientPluginManager::dispatchUiGeneration(
     );
 }
 
-void ClientPluginManager::finishUiGeneration(
+void ClientUiContentController::finishUiGeneration(
     std::string                           fullId,
     std::string                           jsonText,
     std::string                           error,
@@ -1889,13 +1865,13 @@ void ClientPluginManager::finishUiGeneration(
     // 文档变了: 绑定集合与远端需求跟着变
     refreshContentTopics(*content);
     publishUiContentSnapshot();
-    if (uiAdapter_) {
-        uiAdapter_->onContentUpdated(slot, shortId);
+    if (mgr_->uiAdapter_) {
+        mgr_->uiAdapter_->onContentUpdated(slot, shortId);
     }
 }
 
 /// 停用 / 卸载: 声明项、内容与自建插槽一起撤销
-void ClientPluginManager::detachUiContent(std::string_view instanceName) {
+void ClientUiContentController::detachUiContent(std::string_view instanceName) {
     std::vector<std::pair<std::string, std::string>> removed; // (插槽, 短名)
     for (auto it = uiContent_.contents().begin(); it != uiContent_.contents().end();) {
         if (it->second.plugin == instanceName) {
@@ -1913,9 +1889,9 @@ void ClientPluginManager::detachUiContent(std::string_view instanceName) {
     }
     uiContent_.detachOwner(instanceName);
     publishUiContentSnapshot();
-    if (uiAdapter_) {
+    if (mgr_->uiAdapter_) {
         for (const auto& [slot, shortId] : removed) {
-            uiAdapter_->onContentRemoved(slot, shortId);
+            mgr_->uiAdapter_->onContentRemoved(slot, shortId);
         }
     }
 }
@@ -1924,7 +1900,7 @@ void ClientPluginManager::detachUiContent(std::string_view instanceName) {
 // 工具行内容: 注册一份内容 → 按 (调用, 折叠/展开) 各生成一份
 // =====================================================================
 
-int ClientPluginManager::registerBuiltinToolContent(
+int ClientUiContentController::registerBuiltinToolContent(
     std::string_view     toolName,
     std::string_view     displayName,
     ClientToolRowContent content
@@ -1992,15 +1968,15 @@ int ClientPluginManager::registerBuiltinToolContent(
     publishUiContentSnapshot();
     // 接成按工具名的渲染器 (内容同步算, 不投递到插件线程)
     syncToolContentRenderer(nullptr, fullId);
-    if (uiAdapter_) {
+    if (mgr_->uiAdapter_) {
         if (const auto* registered = uiContent_.findContent(fullId)) {
-            uiAdapter_->onContentRegistered(registered->slot, registered->id, registered->title);
+            mgr_->uiAdapter_->onContentRegistered(registered->slot, registered->id, registered->title);
         }
     }
     return PLUGINXX_RESULT_OK;
 }
 
-void ClientPluginManager::syncToolContentRenderer(
+void ClientUiContentController::syncToolContentRenderer(
     ClientPluginInstance* inst,
     std::string_view      fullId
 ) {
@@ -2047,7 +2023,7 @@ void ClientPluginManager::syncToolContentRenderer(
     if (bound->lease) {
         bound->lease->alive.store(false, std::memory_order_release);
     }
-    bound->manager         = this;
+    bound->manager         = mgr_;
     bound->plugin          = builtin ? std::string{kBuiltinRendererOwner} : inst->name;
     bound->toolName        = toolName;
     bound->displayName     = displayName.empty() ? toolName : displayName;
@@ -2068,8 +2044,8 @@ void ClientPluginManager::syncToolContentRenderer(
     reg.displayName = bound->displayName;
     reg.binding     = bound;
     {
-        std::lock_guard<std::mutex> lock(uiMutex_);
-        auto                        cur      = std::make_shared<ClientUiRegistry>(*uiRegistry_);
+        std::lock_guard<std::mutex> lock(mgr_->uiMutex_);
+        auto                        cur      = std::make_shared<ClientUiRegistry>(*mgr_->uiRegistry_);
         bool                        replaced = false;
         for (auto& r : cur->toolRenderers) {
             if (r.plugin == reg.plugin && r.toolName == toolName) {
@@ -2085,11 +2061,11 @@ void ClientPluginManager::syncToolContentRenderer(
         if (!replaced) {
             cur->toolRenderers.push_back(reg);
         }
-        uiRegistry_ = std::move(cur);
+        mgr_->uiRegistry_ = std::move(cur);
     }
 }
 
-void ClientPluginManager::removeToolContentRenderer(std::string_view fullId) {
+void ClientUiContentController::removeToolContentRenderer(std::string_view fullId) {
     const auto it = toolContentBindings_.find(std::string{fullId});
     if (it == toolContentBindings_.end() || !it->second) {
         return;
@@ -2105,8 +2081,8 @@ void ClientPluginManager::removeToolContentRenderer(std::string_view fullId) {
         binding->lease->alive.store(false, std::memory_order_release);
     }
     void* const                 raw = binding.get();
-    std::lock_guard<std::mutex> lock(uiMutex_);
-    auto                        cur = std::make_shared<ClientUiRegistry>(*uiRegistry_);
+    std::lock_guard<std::mutex> lock(mgr_->uiMutex_);
+    auto                        cur = std::make_shared<ClientUiRegistry>(*mgr_->uiRegistry_);
     cur->toolRenderers.erase(
         std::remove_if(
             cur->toolRenderers.begin(),
@@ -2115,7 +2091,7 @@ void ClientPluginManager::removeToolContentRenderer(std::string_view fullId) {
         ),
         cur->toolRenderers.end()
     );
-    uiRegistry_ = std::move(cur);
+    mgr_->uiRegistry_ = std::move(cur);
 }
 
 int32_t ClientPluginManager::toolContentRender(
@@ -2203,6 +2179,167 @@ void PLUGINXX_CALL ClientPluginManager::toolContentDone(
     if (state->outer.done != nullptr) {
         state->outer.done(state->outer.host_ud, status, &view);
     }
+}
+
+// =====================================================================
+// 管理器对外入口 (转发给内容控制器)
+// =====================================================================
+
+std::shared_ptr<const ClientUiSnapshot> ClientPluginManager::uiContentSnapshot() const {
+    return content_->uiContentSnapshot();
+}
+
+int32_t ClientPluginManager::registerUiEntry(
+    ClientPluginInstance*      inst,
+    const PluginxxUiEntrySpec* spec
+) {
+    return content_->registerUiEntry(inst, spec);
+}
+
+int32_t ClientPluginManager::unregisterUiEntry(
+    ClientPluginInstance* inst,
+    std::string_view      itemId
+) {
+    return content_->unregisterUiEntry(inst, itemId);
+}
+
+std::string ClientPluginManager::listUiEntries(ClientPluginInstance* inst) const {
+    return content_->listUiEntries(inst);
+}
+
+int32_t ClientPluginManager::registerUiContent(
+    ClientPluginInstance*        inst,
+    const PluginxxUiContentSpec* spec
+) {
+    return content_->registerUiContent(inst, spec);
+}
+
+int32_t ClientPluginManager::unregisterUiContent(
+    ClientPluginInstance* inst,
+    std::string_view      id
+) {
+    return content_->unregisterUiContent(inst, id);
+}
+
+int32_t ClientPluginManager::pushUiContent(
+    ClientPluginInstance* inst,
+    std::string_view      id,
+    std::string_view      contentJson
+) {
+    return content_->pushUiContent(inst, id, contentJson);
+}
+
+std::string ClientPluginManager::listUiContents(ClientPluginInstance* inst) const {
+    return content_->listUiContents(inst);
+}
+
+int32_t ClientPluginManager::updateUiSlot(
+    ClientPluginInstance* inst,
+    std::string_view      slot,
+    std::string_view      idsJson
+) {
+    return content_->updateUiSlot(inst, slot, idsJson);
+}
+
+int32_t ClientPluginManager::defineUiSlot(
+    ClientPluginInstance*     inst,
+    const PluginxxUiSlotSpec* spec
+) {
+    return content_->defineUiSlot(inst, spec);
+}
+
+int32_t ClientPluginManager::undefineUiSlot(ClientPluginInstance* inst, std::string_view slot) {
+    return content_->undefineUiSlot(inst, slot);
+}
+
+std::string ClientPluginManager::listUiSlots(ClientPluginInstance* inst) const {
+    return content_->listUiSlots(inst);
+}
+
+bool ClientPluginManager::requestUiContentRefresh(std::string_view fullId) {
+    return content_->requestUiContentRefresh(fullId);
+}
+
+void ClientPluginManager::attachUiSlot(std::string_view slot) {
+    content_->attachUiSlot(slot);
+}
+
+void ClientPluginManager::detachUiSlot(std::string_view slot) {
+    content_->detachUiSlot(slot);
+}
+
+void ClientPluginManager::activateUiSlot(
+    std::string                            slot,
+    std::vector<std::string>               ids,
+    utilxx_base::Json                      args,
+    utilxx_base::Json                      values,
+    std::uint64_t                          parent,
+    std::function<void(utilxx_base::Json)> done
+) {
+    content_->activateUiSlot(
+        std::move(slot),
+        std::move(ids),
+        std::move(args),
+        std::move(values),
+        parent,
+        std::move(done)
+    );
+}
+
+void ClientPluginManager::deactivateUiSlot(
+    std::uint64_t                          handle,
+    std::function<void(utilxx_base::Json)> done
+) {
+    content_->deactivateUiSlot(handle, std::move(done));
+}
+
+void ClientPluginManager::updateUiSlotScope(
+    std::uint64_t                          handle,
+    bool                                   hasArgs,
+    utilxx_base::Json                      args,
+    bool                                   hasValues,
+    utilxx_base::Json                      values,
+    std::function<void(utilxx_base::Json)> done
+) {
+    content_->updateUiSlotScope(
+        handle,
+        hasArgs,
+        std::move(args),
+        hasValues,
+        std::move(values),
+        std::move(done)
+    );
+}
+
+void ClientPluginManager::setUiSlotSelected(
+    std::string                            slot,
+    std::string                            itemId,
+    std::function<void(utilxx_base::Json)> done
+) {
+    content_->setUiSlotSelected(std::move(slot), std::move(itemId), std::move(done));
+}
+
+void ClientPluginManager::setUiSlotRoute(
+    std::string                            slot,
+    std::string                            route,
+    std::function<void(utilxx_base::Json)> done
+) {
+    content_->setUiSlotRoute(std::move(slot), std::move(route), std::move(done));
+}
+
+void ClientPluginManager::listUiSlotRegistrations(
+    std::string                            slot,
+    std::function<void(utilxx_base::Json)> done
+) {
+    content_->listUiSlotRegistrations(std::move(slot), std::move(done));
+}
+
+int ClientPluginManager::registerBuiltinToolContent(
+    std::string_view     toolName,
+    std::string_view     displayName,
+    ClientToolRowContent content
+) {
+    return content_->registerBuiltinToolContent(toolName, displayName, std::move(content));
 }
 
 } // namespace plugin

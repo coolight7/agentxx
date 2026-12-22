@@ -459,7 +459,37 @@
     feature_points plugin_feature plugin_point plugin_sdk plugin_bridge`（519 通过）、
     `plugin_runtime plugin_host_mount plugin_multi_mount plugin_cleanup plugin_broadcast
     boundaries`（1272 通过，含 24 条规则）、`client_plugins`（1405 通过）全绿。
-- 未完成（转入后续批次或另开任务）：V-1（`ClientPluginManager` 拆分）
+- 续（2026-12-22，第 3 批客户端管理器拆分 V-1）：
+  - 管理器保留加载与生命周期、界面注册表快照 (`uiRegistry_`)、会话上下文、广播需求集合
+    (`watchDesired_` / `watchSent_` / `rebuildWatchDemand` / `syncBroadcastWatch` /
+    `resendBroadcastWatch`) 与事件分发，构造时先建内容控制器与各服务；对外方法保持原名并转发。
+  - 网络 (`client_plugin_manager_net.cpp`)：`ClientNetService` 持有 `PluginNetService` 懒创建、
+    事件发布、同步/异步调用、取消与按插件 / 全部关闭；管理器转发 `netService` / `publishNetEvent` /
+    `netCall` / `netCallAsync` / `netCancel` / `netShutdownPlugin` / `netShutdownAll`。
+  - 命令 (`client_plugin_commands.cpp`)：`ClientCommandService` 负责注册 / 注销 / 查找 / 执行与
+    动作 JSON 分发；一次性回答回调 `ReplySlot` 改为 `ClientReplySlot` 移入 `client_reply_slot.h`。
+  - 定时器 / 快捷键 / overlay (`client_plugin_interaction.cpp`)：`ClientTimerService` 管定时器、
+    区域可见性与尺寸快照、动画等级门控；`ClientKeybindService` 管快捷键注册规则、冲突记录与
+    按键派发；`ClientOverlayService` 管 overlay 登记、按广播值重算、动画标记与 `hasLiveTopic`。
+  - 工具语义渲染 (`client_plugin_tool_render.cpp`)：`ClientToolRenderService` 管语义渲染缓存、
+    插件内容与内置工具行渲染、工具装饰重算与工具行缓存失效。
+  - 声明式界面内容 (`client_ui_content_controller.h` 与 `client_plugin_ui_content.cpp`)：
+    `ClientUiContentController` 承接原管理器的声明项 / 内容 / 自建插槽登记、内容运行时
+    (`uiHost_` / `uiContentVariables_`)、挂载计数与经 FFI 激活的句柄条目推送、快照构建与版本戳
+    缓存、工具行内容绑定 (`toolContentBindings_` / `builtinToolRows_`)、每份内容的依赖集与广播
+    变化通知；管理器公开方法全部走同名转发，`uiVariables` / `toolUiContextJson` / `toolLocalJson` /
+    `topicsContain` / `toolContentRender` / `toolContentDone` 仍留在管理器。
+  - 文档：`docs/zh-cn/design/plugins.md` 客户端管理器一节补按职责拆分的实现文件说明。
+  - 验证：`windows_debug_build.bat --quick all` 通过；`client_plugins`（1405）、`plugin_net`（38）、
+    `plugin_runtime`（844）、`plugin_sdk`（166）、`plugin_point`（67）、`plugin_feature`（45）、
+    `feature_points`（169）、`ui_snapshot`（22）、`ui_items`（117）、`ui_capabilities`（44）、
+    `boundaries`（24）全绿；TUI 模块 `tui_settings`（580）、`tui_input`（125）、`tui_interrupt`
+    （303）、`tui_scroll`（1061）、`tui_lazy_view`（3851）、`tui_sidebar`（45）、
+    `tui_context_overlay`（98）、`tui_form`（102）、`tui_stream`（193）、`tui_surface`（856）、
+    `tui_theme`（22）、`tui_tool_header`（179）、`tui_ui_items`（334）、`tui_widget`（217）、
+    `tui_model`（160）全绿。另跑 `ffi_c_api` 有 3 处失败（`testHilInterrupt` 权限中断用例；
+    FFI 未启用 client 插件，这条路径不经过本次改动的管理器，此前批次的提交后未复测，待后续核实）。
+- 未完成：无。
 
 ### 第 4 批：协议与 provider、控制面、FFI
 

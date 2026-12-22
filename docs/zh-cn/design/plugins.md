@@ -175,6 +175,13 @@ auto b64 = utilxx_base::base64Encode(data);
   > 接口协商限制、agent/client 双入口探测), 见 `ClientPluginManager::loadNativeAsync`;
   > 但卸载/启停/级联/关闭等待与 agent 侧共用同一实现。
   >
+  > client 侧管理器按职责拆成几份内部实现 (`agent/lib/src/plugin/client/`): 声明式界面内容
+  > 控制器 (`client_ui_content_controller.h` / `client_plugin_ui_content.cpp`)、工具语义渲染
+  > (`client_plugin_tool_render.cpp`)、定时器 / 快捷键 / overlay
+  > (`client_plugin_interaction.cpp`)、命令 (`client_plugin_commands.cpp`) 与网络
+  > (`client_plugin_manager_net.cpp`)。`ClientPluginManager` 自己保留加载与生命周期、界面注册表
+  > 快照 (`uiRegistry_`)、会话上下文、广播需求集合与事件分发, 对外方法同名转发。
+  >
   > 实例的 `destroyPlugin()` (destroy 入口查找 + 调用 + 主程序控制块退休) 已上移到
   > `pluginxx::PluginInstanceBase`, agent/client 两侧实例只需给出本端符号名
   > (`pluginDestroySymbol()`)。
