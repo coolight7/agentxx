@@ -3,7 +3,9 @@
 #include "agentxx/protocol/a2a_client.h"
 #include "agentxx/protocol/a2a_server.h"
 #include "agentxx/agent/code_agent.h"
+#include "agentxx/util/exception.h"
 #include "agentxx-test/core/test_agent.h"
+#include "utilxx/http_client.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/executor_work_guard.hpp"
@@ -906,6 +908,56 @@ static asio::awaitable<void> test_a2a_task_run_and_cancel() {
             std::string{"TASK_STATE_COMPLETED"}
         );
         XX_TEST_EXPECT_EQ(A2aClient::extractArtifactText(task), std::string{"a2a reply"});
+    }
+
+    // --- SendStreamingMessage: 同一路径回 SSE 流 (任务快照 → 产物更新 → 最终状态) ---
+    {
+        daSimSetDelayMs(0);
+        daSimSetResponseContent("stream reply");
+
+        const std::string baseUrl = "http://127.0.0.1:" + std::to_string(port);
+        json              req;
+        req["jsonrpc"] = "2.0";
+        req["id"]      = json(9001);
+        req["method"]  = "SendStreamingMessage";
+        req["params"]  = json{
+            {"message",
+             json{{"role", "ROLE_USER"},
+                  {"parts", json::array({A2aServer::makeTextPart("stream me")})}}}
+        };
+
+        std::string                       body;
+        utilxx::HttpClient::RequestConfig httpCfg;
+        httpCfg.readChunkTimeout = std::chrono::seconds{5};
+        bool ok                  = co_await agentxx::util::catchErrorAsync<bool>(
+            [&]() -> asio::awaitable<bool> {
+                co_await utilxx::HttpClient::requestSseAsync(
+                    "POST",
+                    baseUrl + "/a2a",
+                    req.dump(),
+                    "application/json",
+                    {},
+                    httpCfg,
+                    [&](std::string_view chunk) -> bool {
+                        body.append(chunk);
+                        // 收到 final 状态更新后即可结束读取
+                        return body.find("\"final\":true") != std::string::npos;
+                    }
+                );
+                co_return true;
+            },
+            [](std::string errmsg) -> asio::awaitable<bool> {
+                TEST_FAIL << "SendStreamingMessage SSE failed: " << errmsg << std::endl;
+                co_return false;
+            }
+        );
+        XX_TEST_EXPECT_TRUE(ok);
+        XX_TEST_EXPECT_TRUE(body.find("event: message") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(body.find("\"task\"") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(body.find("artifactUpdate") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(body.find("stream reply") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(body.find("TASK_STATE_COMPLETED") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(body.find("\"id\":9001") != std::string::npos);
     }
 
     // --- 取消运行中的轮次: 任务保持 Canceled, 且不等待慢响应自然结束 ---

@@ -587,13 +587,25 @@
   - 回归测试：`test_acp.cpp` 的 SSE 端点用例改为流式读取首条 endpoint 事件；
     `test_acp_prompt_and_cancel` 增加长连接 SSE 断言（收到 session_update、正文
     “acp reply” 与异步响应 end_turn）。
+- A2A `SendStreamingMessage` 改为 SSE 响应流（G-11 其余）：
+  - JSON-RPC 端点注册为 POST 流式 SSE 路由（`addSsePostRoute`）：非流式方法经
+    `SseWriter::writeResponse` 回普通 JSON 响应；`SendStreamingMessage` 在
+    `supportStreaming` 开启时以 SSE 事件依次返回任务快照、产物更新（`artifactUpdate`）
+    与最终状态更新（`statusUpdate` 带 `final: true`），最终状态发出后关闭流；关闭流式
+    能力或走非流式路由时返回不支持操作的错误。
+  - `TaskRecord` 增加流式订阅队列：任务进入终态（完成 / 失败 / 取消 / 超时 / 无可用
+    agent）时写入终态事件；终态早于订阅登记时在登记处补发；`stop()` 关闭这些队列唤醒
+    等待中的 SSE 协程。
+  - `handleSendMessage` 与流式处理共用 `startSendTask`（校验参数、定位/创建任务、推进到
+    Working、取任务快照、登记订阅、启动执行）。
+  - 回归测试：`test_a2a.cpp` 的 `test_a2a_task_run_and_cancel` 增加流式请求断言（收到
+    `event: message`、任务快照、产物更新 `stream reply`、最终状态 COMPLETED 与请求 id）。
 - 验证：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn` 的
-  `a2a`（200 通过）、`acp`（79 通过）、`cancel`（46）、`agent`（217）、`agent_host`
+  `a2a`（207 通过）、`acp`（79 通过）、`cancel`（46）、`agent`（217）、`agent_host`
   （271）、`subagent_tool`（143）、`mcp`（412；G-12 其余改后复跑同样 412）、`http`（406）、
   `openai_provider`（573）、`anthropic_provider`（294）全绿。
 - 未完成（转入后续批次或另开任务）：G-5 / G-7（JSON-RPC 封装与两个 provider 的 HTTP /
-  流式收尾合并）、G-11 其余
-  （`SendStreamingMessage` 同走同步路径）、
+  流式收尾合并）、
   H-1 / H-2 / H-3 / H-4 / H-6 / H-7 / H-8 / H-9 / H-10 / H-11 / H-12 / H-13 / H-14 与
   H-5 其余（解析与 HTTP 小工具合并）、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 /
   I-12 / I-13。

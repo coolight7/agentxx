@@ -13,6 +13,7 @@
 
 #include "utilxx_base/json.h"
 #include <asio/awaitable.hpp>
+#include <asio/experimental/concurrent_channel.hpp>
 
 #include "agentxx/agent/base_agent.h"
 #include "neograph/graph/cancel.h"
@@ -186,6 +187,10 @@ public:
 
 private:
 
+    /// 流式响应 (SendStreamingMessage) 事件队列: 每条事件是一个 result 对象
+    using TaskEventQueue = asio::experimental::concurrent_channel<
+        void(utilxx_base::AsioErrorCode, json)>;
+
     struct TaskRecord {
         /// 任务字段在 agent io 线程的任务协程与 HTTP 处理线程间共享:
         /// 读写字段前先持本锁
@@ -203,6 +208,9 @@ private:
         json                                          statusMessage = nullptr;
         /// 本轮运行的取消令牌: CancelTask / 超时 / 停止时调用 cancel(), 轮次随之结束
         std::shared_ptr<neograph::graph::CancelToken> cancelToken;
+
+        /// 流式响应 (SendStreamingMessage) 订阅队列: 状态变化时收到 result 对象
+        std::vector<std::shared_ptr<TaskEventQueue>> streamWatchers;
     };
 
     struct SseState;
@@ -221,8 +229,11 @@ private:
     asio::awaitable<void>
         handleAgentCard(utilxx::HttpServer::Request& req, utilxx::HttpServer::Response& resp);
 
-    asio::awaitable<void>
-        handleA2aRequest(utilxx::HttpServer::Request& req, utilxx::HttpServer::Response& resp);
+    asio::awaitable<void> handleA2aPost(
+        utilxx::HttpServer::Request&                   req,
+        utilxx::HttpServer::Response*                  resp,
+        std::shared_ptr<utilxx::HttpServer::SseWriter> writer
+    );
 
     asio::awaitable<void> handleSseRequest(
         utilxx::HttpServer::Request&                   req,
@@ -236,6 +247,24 @@ private:
     json processJsonRpc(const json& request);
 
     json handleSendMessage(const json& id, const json& params);
+
+    /// SendStreamingMessage: 建任务后以 SSE 流依次发任务快照与终态事件
+    asio::awaitable<void> handleSendStreamingMessage(
+        const json&                                    id,
+        const json&                                    params,
+        std::shared_ptr<utilxx::HttpServer::SseWriter> writer
+    );
+
+    /// SendMessage / SendStreamingMessage 共同的准备步骤: 校验参数、定位或创建任务、
+    /// 推进到 Working 并启动执行; streamQueue 非空时作为流式订阅者在启动前登记。
+    /// 校验失败返回错误响应信封; 成功返回空并填充 outTask 与首条响应结果
+    std::optional<json> startSendTask(
+        const json&                            id,
+        const json&                            params,
+        const std::shared_ptr<TaskEventQueue>& streamQueue,
+        std::shared_ptr<TaskRecord>&           outTask,
+        json&                                  outResult
+    );
     json handleGetTask(const json& id, const json& params);
     json handleListTasks(const json& id, const json& params);
     json handleCancelTask(const json& id, const json& params);
@@ -268,6 +297,12 @@ private:
         const std::shared_ptr<SseState>& sseState,
         std::string                      data
     );
+
+    /// 向任务的流式订阅者投递一条 result 对象 (调用方须持有 task->mutex)
+    static void pushTaskStreamEvent(TaskRecord& task, const json& result);
+    /// 任务进入终态时给流式订阅者的事件: 完成时先发产物更新再发最终状态更新,
+    /// 失败/取消只发最终状态更新 (调用方须持有 task->mutex)
+    static void pushTaskTerminalEvents(TaskRecord& task);
 
     // -----------------------------------------------------------------------
     // 任务存储辅助

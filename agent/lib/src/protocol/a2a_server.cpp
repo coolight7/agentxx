@@ -1,6 +1,7 @@
 #include "agentxx/protocol/a2a_server.h"
 
 #include "agentxx/util/exception.h"
+#include "asio/as_tuple.hpp"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/redirect_error.hpp"
@@ -10,6 +11,7 @@
 #include "utilxx_base/container_util.h"
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"
+#include <algorithm>
 #include <condition_variable>
 #include <fmt/chrono.h>
 #include <fmt/format.h>
@@ -80,6 +82,12 @@ asio::awaitable<void> A2aServer::stop() {
             std::lock_guard<std::mutex> taskLock(task->mutex);
             if (!isTerminalState(task->state) && task->cancelToken) {
                 task->cancelToken->cancel();
+            }
+            // 关闭流式响应队列: 正在等事件的 SSE 协程立即苏醒并收尾
+            for (auto& queue : task->streamWatchers) {
+                if (queue) {
+                    queue->close();
+                }
             }
         }
     }
@@ -182,10 +190,22 @@ void A2aServer::setupRoutes() {
             utilxx::HttpServer::Response& resp,
             std::string_view
         ) -> asio::awaitable<void> {
-            co_await handleA2aRequest(req, resp);
+            co_await handleA2aPost(req, &resp, nullptr);
         }
     ));
     httpServer_->router().add(config_.a2aEndpoint, 2, a2aHandler);
+
+    // POST 优先走流式路由: SendStreamingMessage 在同一路径上回 SSE 流,
+    // 其余方法由处理器调 writer->writeResponse 回普通 JSON 响应
+    httpServer_->addSsePostRoute(
+        config_.a2aEndpoint,
+        [this](
+            utilxx::HttpServer::Request&                   req,
+            std::shared_ptr<utilxx::HttpServer::SseWriter> writer
+        ) -> asio::awaitable<void> {
+            co_await handleA2aPost(req, nullptr, std::move(writer));
+        }
+    );
 
     httpServer_->addSseRoute(
         config_.sseEndpoint,
@@ -210,17 +230,29 @@ asio::awaitable<void> A2aServer::handleAgentCard(
     co_return;
 }
 
-asio::awaitable<void> A2aServer::handleA2aRequest(
-    utilxx::HttpServer::Request&  req,
-    utilxx::HttpServer::Response& resp
+asio::awaitable<void> A2aServer::handleA2aPost(
+    utilxx::HttpServer::Request&                   req,
+    utilxx::HttpServer::Response*                  resp,
+    std::shared_ptr<utilxx::HttpServer::SseWriter> writer
 ) {
+    namespace http = boost::beast::http;
+
+    // 流式路由场景用 writer 写响应, 普通路由场景写 resp
+    auto respond = [&](http::status status, const json& body) -> asio::awaitable<void> {
+        if (writer) {
+            co_await writer->writeResponse(status, "application/json", body.dump());
+        } else if (resp) {
+            writeJsonResponse(*resp, status, body);
+        }
+        co_return;
+    };
+
     auto versionIt = req.find("A2A-Version");
     if (versionIt != req.end()) {
         auto ver = versionIt->value();
         if (ver != kA2aVersion && ver != "0.3") {
-            writeJsonResponse(
-                resp,
-                boost::beast::http::status::bad_request,
+            co_await respond(
+                http::status::bad_request,
                 makeVersionNotSupported(json(1), std::string(ver))
             );
             co_return;
@@ -234,20 +266,90 @@ asio::awaitable<void> A2aServer::handleA2aRequest(
             return true;
         },
         [&](std::string) -> bool {
-            writeJsonResponse(
-                resp,
-                boost::beast::http::status::ok,
-                jsonRpcError(json(nullptr), -32700, "Parse error")
-            );
             return false;
         }
     );
     if (!parsed) {
+        co_await respond(http::status::ok, jsonRpcError(json(nullptr), -32700, "Parse error"));
+        co_return;
+    }
+
+    if (request.is_object() && request.value("method", std::string{}) == "SendStreamingMessage") {
+        const json id     = request.contains("id") ? request["id"] : json(nullptr);
+        const json params = request.value("params", json::object());
+        if (!writer) {
+            co_await respond(
+                http::status::ok,
+                makeUnsupportedOperation(id, "SendStreamingMessage requires SSE transport")
+            );
+            co_return;
+        }
+        if (!config_.supportStreaming) {
+            co_await writer->writeResponse(
+                http::status::ok,
+                "application/json",
+                makeUnsupportedOperation(id, "Streaming is not supported").dump()
+            );
+            co_return;
+        }
+        co_await handleSendStreamingMessage(id, params, std::move(writer));
         co_return;
     }
 
     auto result = processJsonRpc(request);
-    writeJsonResponse(resp, boost::beast::http::status::ok, result);
+    co_await respond(http::status::ok, result);
+    co_return;
+}
+
+asio::awaitable<void> A2aServer::handleSendStreamingMessage(
+    const json&                                    id,
+    const json&                                    params,
+    std::shared_ptr<utilxx::HttpServer::SseWriter> writer
+) {
+    namespace http = boost::beast::http;
+
+    auto executor = co_await asio::this_coro::executor;
+    auto queue    = std::make_shared<TaskEventQueue>(executor, 64);
+
+    std::shared_ptr<TaskRecord> task;
+    json                        initialResult;
+    if (auto err = startSendTask(id, params, queue, task, initialResult)) {
+        // 参数校验失败等: 未开始流式响应, 回普通 JSON 错误
+        co_await writer->writeResponse(http::status::ok, "application/json", err->dump());
+        co_return;
+    }
+
+    auto writeResult = [&](const json& result) -> asio::awaitable<bool> {
+        json env;
+        env["jsonrpc"] = "2.0";
+        env["id"]      = id;
+        env["result"]  = result;
+        co_return co_await writer->writeEvent("message", env.dump());
+    };
+
+    auto unregisterWatcher = [&task, &queue]() {
+        std::lock_guard<std::mutex> taskLock(task->mutex);
+        task->streamWatchers.erase(
+            std::remove(task->streamWatchers.begin(), task->streamWatchers.end(), queue),
+            task->streamWatchers.end()
+        );
+    };
+
+    // 首条事件: 任务快照
+    bool alive = co_await writeResult(initialResult);
+    while (alive && !stopped_.load(std::memory_order_acquire)) {
+        auto [ec, result] = co_await queue->async_receive(asio::as_tuple(asio::use_awaitable));
+        if (ec) {
+            break; // 队列关闭 (服务停止)
+        }
+        alive = co_await writeResult(result);
+        // 最终状态更新: 流正常结束
+        if (result.contains("statusUpdate") && result["statusUpdate"].value("final", false)) {
+            break;
+        }
+    }
+    unregisterWatcher();
+    co_await writer->close();
     co_return;
 }
 
@@ -315,7 +417,8 @@ json A2aServer::processJsonRpc(const json& request) {
         return handleSendMessage(id, params);
     }
     if (method == "SendStreamingMessage") {
-        return handleSendMessage(id, params);
+        // 流式响应要经 SSE 通道返回, 普通 JSON 响应路径无法表示
+        return makeUnsupportedOperation(id, "SendStreamingMessage requires SSE transport");
     }
     if (method == "GetTask") {
         return handleGetTask(id, params);
@@ -334,7 +437,13 @@ json A2aServer::processJsonRpc(const json& request) {
 // 方法处理函数
 // ---------------------------------------------------------------------------
 
-json A2aServer::handleSendMessage(const json& id, const json& params) {
+std::optional<json> A2aServer::startSendTask(
+    const json&                            id,
+    const json&                            params,
+    const std::shared_ptr<TaskEventQueue>& streamQueue,
+    std::shared_ptr<TaskRecord>&           outTask,
+    json&                                  outResult
+) {
     if (!params.is_object() || !params.contains("message")) {
         return jsonRpcError(id, -32602, "Invalid params: message is required");
     }
@@ -406,19 +515,32 @@ json A2aServer::handleSendMessage(const json& id, const json& params) {
 
     updateTaskState(taskId, A2aTaskState::Working);
 
-    // 先取响应快照再启动执行: 否则任务协程可能抢先进入终态, 响应里的状态随调度变化
-    auto result = json::object();
+    // 先取响应快照并登记流式订阅再启动执行: 否则任务协程可能抢先进入终态,
+    // 响应里的状态随调度变化, 流式订阅者也会错过终态事件
     {
-        std::lock_guard<std::mutex> lock(tasksMutex_);
-        auto                        it = tasks_.find(taskId);
-        if (it != tasks_.end()) {
-            std::lock_guard<std::mutex> taskLock(it->second->mutex);
-            result["task"] = makeTask(it->second->id, it->second->contextId, it->second->state);
+        std::lock_guard<std::mutex> taskLock(task->mutex);
+        if (streamQueue) {
+            task->streamWatchers.push_back(streamQueue);
+            if (isTerminalState(task->state)) {
+                // 登记前已进入终态 (如并发的 CancelTask): 直接补发终态事件
+                pushTaskTerminalEvents(*task);
+            }
         }
+        outResult         = json::object();
+        outResult["task"] = makeTask(task->id, task->contextId, task->state);
     }
+    outTask = task;
 
     executeTask(taskId, text);
+    return std::nullopt;
+}
 
+json A2aServer::handleSendMessage(const json& id, const json& params) {
+    std::shared_ptr<TaskRecord> task;
+    json                        result;
+    if (auto err = startSendTask(id, params, nullptr, task, result)) {
+        return *err;
+    }
     return jsonRpcResult(id, std::move(result));
 }
 
@@ -556,6 +678,7 @@ json A2aServer::handleCancelTask(const json& id, const json& params) {
             }
             task->state     = A2aTaskState::Canceled;
             task->updatedAt = currentTimestamp();
+            pushTaskTerminalEvents(*task);
         }
     }
     if (terminal) {
@@ -585,6 +708,7 @@ void A2aServer::executeTask(std::string_view taskId, std::string_view userInput)
             task->state         = A2aTaskState::Failed;
             task->updatedAt     = currentTimestamp();
             task->statusMessage = makeMessage("ROLE_AGENT", "Error: no agent configured");
+            pushTaskTerminalEvents(*task);
         }
         return;
     }
@@ -668,6 +792,7 @@ asio::awaitable<void> A2aServer::runTaskAsync(
                             "ROLE_AGENT",
                             "Error: task timed out"
                         );
+                        A2aServer::pushTaskTerminalEvents(*task);
                         markFailed = true;
                     }
                 }
@@ -705,6 +830,7 @@ asio::awaitable<void> A2aServer::runTaskAsync(
                     "ROLE_AGENT",
                     std::string("Error: ") + errmsg
                 );
+                A2aServer::pushTaskTerminalEvents(*task);
             }
             co_return false;
         },
@@ -742,6 +868,7 @@ asio::awaitable<void> A2aServer::runTaskAsync(
 
             task->state     = A2aTaskState::Completed;
             task->updatedAt = currentTimestamp();
+            pushTaskTerminalEvents(*task);
             completed       = true;
         }
     }
@@ -768,6 +895,47 @@ asio::awaitable<void> A2aServer::runTaskAsync(
 // ---------------------------------------------------------------------------
 // SSE
 // ---------------------------------------------------------------------------
+
+void A2aServer::pushTaskStreamEvent(TaskRecord& task, const json& result) {
+    if (task.streamWatchers.empty()) {
+        return;
+    }
+    for (auto& queue : task.streamWatchers) {
+        if (queue) {
+            // 队列满说明流式客户端跟不上: 丢弃本条, 不阻塞任务协程
+            (void)queue->try_send(utilxx_base::AsioErrorCode{}, result);
+        }
+    }
+}
+
+void A2aServer::pushTaskTerminalEvents(TaskRecord& task) {
+    if (task.streamWatchers.empty()) {
+        return;
+    }
+    json status;
+    status["state"]     = taskStateToString(task.state);
+    status["timestamp"] = task.updatedAt;
+    if (!task.statusMessage.is_null()) {
+        status["message"] = task.statusMessage;
+    }
+
+    // 完成: 先发最后一份产物 (流式客户端据此拿到完整结果)
+    if (task.state == A2aTaskState::Completed && !task.artifacts.empty()) {
+        json artifactUpdate;
+        artifactUpdate["taskId"]    = task.id;
+        artifactUpdate["contextId"] = task.contextId;
+        artifactUpdate["artifact"]  = task.artifacts.back();
+        artifactUpdate["lastChunk"] = true;
+        pushTaskStreamEvent(task, json{{"artifactUpdate", std::move(artifactUpdate)}});
+    }
+
+    json statusUpdate;
+    statusUpdate["taskId"]    = task.id;
+    statusUpdate["contextId"] = task.contextId;
+    statusUpdate["status"]    = std::move(status);
+    statusUpdate["final"]     = true;
+    pushTaskStreamEvent(task, json{{"statusUpdate", std::move(statusUpdate)}});
+}
 
 asio::awaitable<void> A2aServer::broadcastSSE(std::string data) {
     co_await broadcastSSETo(sseState_, std::move(data));
