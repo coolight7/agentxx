@@ -690,6 +690,7 @@ void TUIClientAgentIO::openFilePickerOverlay() {
     }
 
     auto overlay = std::make_shared<FilePickerOverlay>(ctx_, cap);
+    overlay->startInitialScan();
     overlay->onClose([this] {
         modal_->popModal();
     });

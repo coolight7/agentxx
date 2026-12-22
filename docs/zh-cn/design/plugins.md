@@ -1850,12 +1850,11 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
   由 client 侧写全（client 插件自己那一族），服务端原样发布到 agent 总线，所以 agent 侧订阅的
   就是同一个全名；另订阅主程序约定主题 `agentxx.agent.host.client_attached`，有客户端接上
   就补一份；
-- **必须在主程序 IO 线程上发布**（实现时遇到的问题）：插件接口表的 `publish` / `subscribe` /
-  `post_to_io` 都是"投到主程序 IO 线程并等它执行完"的同步调用，而工具执行期间主程序 IO 线程
-  正在等插件 io 线程的 `runOnIoBlocking` 结果 —— 在插件 io 线程里直接 `publish` 就会互等
-  （实测双向死锁，随后访问了已释放的栈）。现在插件 io 线程只把快照 JSON 放进 `PanelOutbox`，
-  再调 `coroutineRuntime->request_driver`（任意线程可调、不阻塞），主程序在它自己的 IO 线程上
-  回调 `onPanelDrive()`，那里 `publish` 是就地执行；`stop` 时 `cancel_driver` 取消进行中的票；
+- **发布方式**：广播表的 `publish_broadcast` 是异步操作约定（提交即返回）：插件 io 线程生成
+  快照 JSON 后直接调 `publishPluginBroadcastNoWait`，发布操作由主程序在它自己的 IO 线程
+  执行，调用方不等待。早期这里经 `PanelOutbox` + `request_driver` 转一手，是为了避开旧版
+  同步接口在插件 io 线程上互等的问题；现在表操作本身异步，直接用广播表提交即可，
+  不再持有跨线程的 driver 裸指针；`stop` 后 `started` 已置假，新状态变化不再发布；
 - 面板是 `panel` 插槽上的一份内容: 没有侧边栏的精简主程序上注册失败即为降级, 清单里不声明
   任何 client 侧能力名 (旧的三个人造能力名 `agentxx.client.panel` 一类随旧成员一起删除)。
 

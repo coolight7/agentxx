@@ -291,7 +291,7 @@ struct AsyncWorkEntry : AsyncWorkView {
 ///
 /// 线程模型: 提交/取消/查询可在任意线程 (内部加锁); 队列推进与任务运行在容器
 /// io 线程上。
-class AsyncWorkManager {
+class AsyncWorkManager : public std::enable_shared_from_this<AsyncWorkManager> {
 public:
 
     explicit AsyncWorkManager(std::weak_ptr<AgentHost> host);
@@ -391,6 +391,15 @@ private:
 
     /// 当前有排队条目的队列键快照
     std::vector<std::string> queueKeysSnapshot() const;
+
+    /// 等待协程本体: 第一个参数是管理器自身的强引用, 挂起期间由协程帧持有
+    /// - 入口 [waitTerminal] 先拿到 `shared_from_this()` 再创建协程, 不依赖调用方维持寿命
+    asio::awaitable<WaitOutcome> waitTerminalImpl(
+        std::shared_ptr<AsyncWorkManager>             self,
+        std::string_view                               asyncId,
+        int64_t                                        timeoutMs,
+        std::shared_ptr<neograph::graph::CancelToken>  token
+    );
 
     /// 摘掉一次等待登记 (等待结束/超时/取消时调; 已终态被取走时不必摘)
     void removeWaiter(std::string_view asyncId, const std::shared_ptr<AsyncResultTicket>& ticket);

@@ -497,6 +497,24 @@ asio::awaitable<void> runBody(
     // 内置 root 上看不到这些工具 (`exposeToolsOnHost` 默认关)
     XX_TEST_EXPECT_FALSE(primaryCtx->toolRegistry->contains("chatbot_send_message"));
 
+    // 面板快照: 插件 io 线程直接提交异步广播发布, 主程序 IO 线程执行后
+    // 可在广播的当前值 (cache: latest) 里读到一份快照
+    {
+        std::string panelJson;
+        const bool  hasPanel = co_await waitUntil(ex, 10s, [&]() {
+            std::string text;
+            if (mgr->readBroadcastText("plugin.agentxx_chatbot.panel", &text)
+                != PLUGINXX_RESULT_OK) {
+                return false;
+            }
+            panelJson = std::move(text);
+            return !panelJson.empty();
+        });
+        XX_TEST_EXPECT_TRUE(hasPanel);
+        XX_TEST_EXPECT_TRUE(panelJson.find("\"v\":1") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(panelJson.find("assistant") != std::string::npos);
+    }
+
     // 会话目录名: 根 id 形如 `ext:<来源>:<n>`, 冒号在 Windows 上是非法文件名字符,
     // 直接当目录名会让会话库打不开、根 init 失败 (人设根起不来, 整条流程不通)。
     // 本用例给主配置配了 dataDir 且人设开了会话持久化, 因此这里必须是安全目录名。

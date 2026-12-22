@@ -176,9 +176,28 @@
 - 验证：`windows_debug_build.bat --quick` 通过；`agentxx_test --log-level warn -f plugin_runtime
   plugin_sdk client_plugins feature_points a2a websearch`（2698 通过）与
   `tui_input`（125 通过）全绿。`boundaries` 与全量测试在后续统一跑。
-- 未完成（转入后续批次）：A-43（`AsyncWorkManager` 等待守卫改弱引用/自有生命周期，需管理器改
-  共享所有权）、A-46（`spawnBatch` 写出向量的形式化同步核验）、P-6（chatbot 面板 driver 拉取式
-  发布）、M-6 的初始构造目录扫描仍是同步（首次打开文件选择器时目录扫描仍在 UI 线程）。
+- 后续补齐（2026-12-22）：
+  - A-43：`AsyncWorkManager` 改 `enable_shared_from_this`，`AsyncWorkService` 改持
+    `shared_ptr<AsyncWorkManager>`；`waitTerminal` 拆成非协程入口先取 `shared_from_this()`，再进入
+    `waitTerminalImpl(self, …)`，协程帧持管理器强引用，`WaiterGuard` 只存
+    `weak_ptr<AsyncWorkManager>`；`AsyncWorkService::waitTerminal` 直接返回管理器的等待对象，
+    不再多包一层带裸 `this` 的协程帧。
+  - A-46：`spawnBatch` 的同步任务子协程不再写共享 `results` 向量，改为经 channel 把
+    `(index, item)` 发回 `spawnBatch` 所在协程统一写入；离开守卫保证任一出口都恰好发一次
+    完成消息；子协程改捕 `shared_from_this()`，不捕裸 `this`。
+  - P-6：chatbot 面板快照删掉 `PanelOutbox` / `request_driver` / `cancel_driver` 这套跨线程
+    driver 裸指针；插件 io 线程生成快照后直接 `publishPluginBroadcastNoWait`（广播表是提交即
+    返回的异步操作，工作体在主程序 IO 线程执行），`stop` 后的状态变化由 `started` 拦住。
+    同步更新 `docs/zh-cn/design/plugins.md` 的面板发布说明。
+  - M-6：`FilePickerOverlay` 构造函数不再调 `navigateToLocal`（此时 `weak_from_this()` 仍为空，
+    会退化成同步扫描）；有后台执行器时改由调用方在 `make_shared` 后调 `startInitialScan()`，
+    无后台执行器的测试直连环境保留构造内同步扫描；`openFilePickerOverlay` 在 `make_shared`
+    后调用 `startInitialScan()`。
+  - 回归：`test_plugin_example_chatbot` 增加面板广播当前值断言（快照 JSON 含 `"v":1` 与人设名）。
+  - 验证：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn -f
+    async_work agent_host event_subagent async_tools`（611 通过）、`event_subagent` 重跑
+    （67 通过；首次合并跑在负载下耗时断言偶发超 250ms）、`plugin_example_chatbot`
+    （271 通过）、`tui_input tui_surface ui_snapshot`（1003 通过）。
 
 ### 第 2 批：运行核心与 IO 层正确性整理
 

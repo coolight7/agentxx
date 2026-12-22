@@ -225,33 +225,11 @@ struct ChatbotCtx : public PluginBase {
 
     /* ---------- 侧边栏「机器人」栏的快照发布 ---------- */
 
-    /// 待发布的快照
-    ///
-    /// 为什么要绕一道: 插件接口表的 `publish` 是"投到主程序 IO 线程并等它执行"的同步
-    /// 调用。工具工作体期间主程序 IO 线程正等着插件 io 线程交结果 —— 直接在那条线程上
-    /// 发布就是两边互等 (实测死锁 25 秒后工具超时, 随后用已释放的栈崩溃)。
-    /// 因此: 快照 JSON 由插件 io 线程生成放这里, 再向主程序要一张驱动请求
-    /// (`request_driver`, 任意线程可调且**不阻塞**), 由主程序在它自己的 IO 线程上回调
-    /// 时直接发布 (IO 线程上 publish 是就地执行, 不等任何线程)。
-    struct PanelOutbox {
-        std::mutex  mutex;
-        std::string json;
-        bool        hasData = false;
-        /// 已有一张驱动请求在路上 (不重复申请驱动)
-        std::atomic<bool> driverPending{false};
-        /// 进行中的请求 (stop 时取消, 保证回调不会再落到已销毁的实例上)
-        std::atomic<PluginxxDriver*> driver{nullptr};
-    };
-
-    PanelOutbox panelOutbox;
-
-    /// 发布一份当前状态的快照 (插件 io 线程生成 + 申请驱动)
+    /// 发布一份当前状态的快照 (插件 io 线程生成)
+    /// - 广播表的发布是提交即返回的异步操作: 工作体在主程序 IO 线程执行,
+    ///   插件 io 线程只提交不等待, 因此不会与正在等插件结果的工具调用互等
     void publishPanel();
-    /// 向主程序要一张驱动请求 (非阻塞; 已有请求时不重复要)
-    void requestPanelDrive();
-    /// 驱动请求回调 (主程序 IO 线程): 发布待发快照
-    void onPanelDrive();
-    /// 状态变了: 需要推一份快照 (短时间内的多次变化合并成一次)
+    /// 状态变了: 推一份快照
     void panelChanged();
 
     ~ChatbotCtx() override {
@@ -429,87 +407,23 @@ struct ChatbotCtx : public PluginBase {
 
 /* ==================== 侧边栏「机器人」栏的快照发布 ==================== */
 
-/// 面板「后台任务」段的数据 (定义在下面; 这里先声明, 快照发布要用)
+/// 面板「后台任务」段的数据 (定义在下面; 快照发布要用)
 std::vector<ac::PanelTaskView> panelTaskViewsOf(const ac::ChatbotTaskManager& tasks);
 
-/// 驱动请求回调 (主程序 IO 线程; 不抛异常出边界)
-void PLUGINXX_CALL onPanelDriveTicket(void* ud) {
-    auto* ctx = static_cast<ChatbotCtx*>(ud);
-    if (ctx == nullptr) {
-        return;
-    }
-    try {
-        ctx->onPanelDrive();
-    } catch (...) {
-        // 面板刷新失败不影响会话收发
-    }
-}
-
-void ChatbotCtx::requestPanelDrive() {
-    if (!host || !iface.scheduler || !iface.scheduler->request_driver) {
-        return;
-    }
-    if (panelOutbox.driverPending.exchange(true, std::memory_order_acq_rel)) {
-        return; // 已经有一张票: 它跑到时会取走最新一份
-    }
-    PluginxxString err{nullptr, 0};
-    auto* driver = iface.scheduler->request_driver(host, &onPanelDriveTicket, this, &err);
-    if (err.data != nullptr) {
-        // 主程序给了失败原因: 记一次就够 (面板会停在上一份快照上)
-        log.warn(
-            std::string{"panel publish ticket rejected: "}
-            + std::string{err.data, static_cast<size_t>(err.size)}
-        );
-        PluginString::free(host, &err);
-    }
-    if (driver == nullptr) {
-        panelOutbox.driverPending.store(false, std::memory_order_release);
-        return;
-    }
-    panelOutbox.driver.store(driver, std::memory_order_release);
-}
-
-void ChatbotCtx::onPanelDrive() {
-    // 主程序 IO 线程: 取走一份待发快照
-    std::string json;
-    {
-        std::lock_guard lock(panelOutbox.mutex);
-        json.swap(panelOutbox.json);
-        panelOutbox.hasData = false;
-    }
-    panelOutbox.driver.store(nullptr, std::memory_order_release);
-    panelOutbox.driverPending.store(false, std::memory_order_release);
-
-    // 在 IO 线程上 publish 是就地执行 (不再等线程), 不会与工具互等
-    if (!json.empty() && iface.broadcasts && host) {
-        auto topicSv = PluginStringView::fromCstr(kPanelTopic);
-        auto jsonSv  = PluginStringView::from(json.data(), json.size());
-        agentxx::plugin::publishPluginBroadcastNoWait(host, iface.broadcasts, topicSv, jsonSv);
-    }
-
-    // 发布期间插件 io 线程可能又攒了一份: 再要一个请求
-    bool again = false;
-    {
-        std::lock_guard lock(panelOutbox.mutex);
-        again = panelOutbox.hasData;
-    }
-    if (again && started.load(std::memory_order_acquire)) {
-        requestPanelDrive();
-    }
-}
-
 void ChatbotCtx::publishPanel() {
-    if (!started.load(std::memory_order_acquire)) {
+    if (!started.load(std::memory_order_acquire) || !host || !iface.broadcasts) {
         return;
     }
     ac::PanelSnapshot snapshot = engine.panelSnapshot();
     snapshot.tasks             = panelTaskViewsOf(tasks);
-    {
-        std::lock_guard lock(panelOutbox.mutex);
-        panelOutbox.json    = ac::panelSnapshotJson(snapshot);
-        panelOutbox.hasData = true;
+    const std::string json     = ac::panelSnapshotJson(snapshot);
+    if (json.empty()) {
+        return;
     }
-    requestPanelDrive();
+    // 发布是异步表操作: 受理后由主程序在它自己的 IO 线程执行, 这里立即返回
+    auto topicSv = PluginStringView::fromCstr(kPanelTopic);
+    auto jsonSv  = PluginStringView::from(json.data(), json.size());
+    agentxx::plugin::publishPluginBroadcastNoWait(host, iface.broadcasts, topicSv, jsonSv);
 }
 
 void ChatbotCtx::panelChanged() {
@@ -1861,13 +1775,6 @@ asio::awaitable<void> chatbotStopBody(
     }
     // 幂等: 上面已停过 (未启动时也走到这里, io 为空则直接返回)
     c.stopIo();
-    // 面板驱动请求收尾: 取消还没执行的请求 (之后回调不会再落到本实例上)
-    if (auto* driver = c.panelOutbox.driver.exchange(nullptr); driver != nullptr) {
-        if (c.iface.scheduler && c.iface.scheduler->cancel_driver) {
-            c.iface.scheduler->cancel_driver(driver);
-        }
-    }
-    c.panelOutbox.driverPending.store(false, std::memory_order_release);
     later.ok();
     co_return;
 }

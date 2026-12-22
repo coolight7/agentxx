@@ -1658,17 +1658,30 @@ asio::awaitable<AsyncWorkManager::WaitOutcome> AsyncWorkManager::waitTerminal(
     int64_t                                       timeoutMs,
     std::shared_ptr<neograph::graph::CancelToken> token
 ) {
-    auto host = host_.lock();
+    // 这里不是协程: 在调用栈上先取得管理器强引用, 再交给等待协程帧持有
+    return waitTerminalImpl(shared_from_this(), asyncId, timeoutMs, std::move(token));
+}
+
+asio::awaitable<AsyncWorkManager::WaitOutcome> AsyncWorkManager::waitTerminalImpl(
+    std::shared_ptr<AsyncWorkManager>             self,
+    std::string_view                              asyncId,
+    int64_t                                       timeoutMs,
+    std::shared_ptr<neograph::graph::CancelToken> token
+) {
+    auto manager = std::move(self);
+    auto host    = manager->host_.lock();
     if (!host || asyncId.empty()) {
         co_return WaitOutcome::AlreadyTerminal;
     }
 
     // 等待登记只在内存里, 任务收尾时被取走; 不参与正文 (正文只有任务表一份)
     auto ticket = std::make_shared<AsyncResultTicket>(host->ioCtx()->get_executor());
+    // 挂起期间协程帧持管理器强引用 (manager): 管理器随容器释放时仍能安全走到结束
+    // (等待登记本身只存 weak_ptr, 不会让管理器反过来依赖本协程)
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto                        it = entries_.find(asyncId);
-        if (it == entries_.end() || isTerminalState(it->second.state)) {
+        std::lock_guard<std::mutex> lock(manager->mutex_);
+        auto                        it = manager->entries_.find(asyncId);
+        if (it == manager->entries_.end() || isTerminalState(it->second.state)) {
             // 已经结束: 调用方直接去读任务表
             co_return WaitOutcome::AlreadyTerminal;
         }
@@ -1676,16 +1689,17 @@ asio::awaitable<AsyncWorkManager::WaitOutcome> AsyncWorkManager::waitTerminal(
     }
 
     /// 离开时摘掉等待登记 (已终态时已被管理器取走, 摘不到也没关系)
+    /// - 守卫只存弱引用: 即便管理器已释放也不会解引用失效对象
     struct WaiterGuard {
-        AsyncWorkManager*                        self = nullptr;
-        std::string                              asyncId;
-        std::shared_ptr<AsyncResultTicket>        ticket;
+        std::weak_ptr<AsyncWorkManager>    self;
+        std::string                        asyncId;
+        std::shared_ptr<AsyncResultTicket> ticket;
         ~WaiterGuard() {
-            if (self != nullptr) {
-                self->removeWaiter(asyncId, ticket);
+            if (auto mgr = self.lock()) {
+                mgr->removeWaiter(asyncId, ticket);
             }
         }
-    } guard{this, std::string{asyncId}, ticket};
+    } guard{manager, std::string{asyncId}, ticket};
 
     const auto deadline = timeoutMs > 0 ? steadyNowMs() + timeoutMs : int64_t{0};
     while (true) {

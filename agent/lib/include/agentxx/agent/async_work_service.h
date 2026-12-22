@@ -96,7 +96,8 @@ private:
     /// 调度回调直接读管理器
     friend class AsyncWorkManager;
 
-    std::unique_ptr<AsyncWorkManager> manager_;
+    /// 共享持有: 等待协程在挂起期间自己持一份强引用 (见 WaitGuard)
+    std::shared_ptr<AsyncWorkManager> manager_;
 };
 
 } // namespace agent

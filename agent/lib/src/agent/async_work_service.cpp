@@ -6,7 +6,7 @@ namespace agentxx {
 namespace agent {
 
 AsyncWorkService::AsyncWorkService(std::shared_ptr<AgentHost> host) :
-    manager_(std::make_unique<AsyncWorkManager>(std::weak_ptr<AgentHost>{host})) {}
+    manager_(std::make_shared<AsyncWorkManager>(std::weak_ptr<AgentHost>{host})) {}
 
 AsyncWorkService::~AsyncWorkService() = default;
 
@@ -36,7 +36,8 @@ asio::awaitable<AsyncWorkManager::WaitOutcome> AsyncWorkService::waitTerminal(
     int64_t                                       timeoutMs,
     std::shared_ptr<neograph::graph::CancelToken> token
 ) {
-    co_return co_await manager_->waitTerminal(asyncId, timeoutMs, std::move(token));
+    // 直接转交管理器返回的等待对象 (不再包一层协程帧存服务的裸 this)
+    return manager_->waitTerminal(asyncId, timeoutMs, std::move(token));
 }
 
 std::shared_ptr<neograph::graph::CancelToken>

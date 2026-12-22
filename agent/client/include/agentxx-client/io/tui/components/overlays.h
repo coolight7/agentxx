@@ -1020,6 +1020,11 @@ public:
         std::string                         initialDir = ""
     );
 
+    /// 启动初始目录扫描 (在对象由 shared_ptr 持有后调用)
+    /// - 构造函数里 weak_from_this() 还是空, 后台任务无法判断对象存活,
+    ///   所以初始扫描改由调用方在 make_shared 之后触发
+    void startInitialScan();
+
     void onClose(std::function<void()> fn) {
         onClose_ = std::move(fn);
     }

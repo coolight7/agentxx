@@ -1644,46 +1644,70 @@ asio::awaitable<events::RespSubagentBatch> AgentHost::spawnBatch(
         co_return batchResp;
     }
 
-    // 每个子代理 co_spawn 为独立协程, 完成后向 channel 发送 index (wait_for_all)
-    auto doneChannel
-        = std::make_shared<asio::experimental::channel<void(utilxx_base::AsioErrorCode, size_t)>>(
-            ex,
-            static_cast<unsigned>(waitIndexes.size())
-        );
+    /// 一个同步任务的完成消息: 由任务协程发给 spawnBatch 所在的协程
+    struct BatchItem {
+        size_t                        index = 0;
+        events::RespSubagentBatchItem result;
+    };
+    using BatchChannel
+        = asio::experimental::channel<void(utilxx_base::AsioErrorCode, BatchItem)>;
 
+    // 每个子代理 co_spawn 为独立协程, 完成后把结果发给 channel (wait_for_all)
+    // - 结果向量只在 spawnBatch 所在协程里写: 子协程不并发写同一容器的元素
+    auto doneChannel
+        = std::make_shared<BatchChannel>(ex, static_cast<unsigned>(waitIndexes.size()));
+
+    // 子协程不捕裸 this: 容器在整批任务结束前保持存活
+    auto self = shared_from_this();
     for (const size_t i : waitIndexes) {
         const auto& task = req.tasks[i];
         asio::co_spawn(
             ex,
-            [this,
+            [self,
              task,
              parentAgentCtx,
-             results,
              i,
              doneChannel,
              parentSessionId = req.parentSessionId,
              cancelToken     = req.cancelToken]() -> asio::awaitable<void> {
-                // RAII 守卫: 无论 spawnOneTask 如何退出都保证发送完成信号
+                // RAII 守卫: 无论 spawnOneTask 如何退出都保证把这一项的结果发出去
+                // (结果未算出来时发默认项, 不让等待方少收一次)
                 struct BatchDoneGuard {
-                    std::shared_ptr<
-                        asio::experimental::channel<void(utilxx_base::AsioErrorCode, size_t)>>
-                           ch;
-                    size_t idx;
+                    std::shared_ptr<BatchChannel>  ch;
+                    size_t                         idx = 0;
+                    events::RespSubagentBatchItem result;
+                    bool                           sent = false;
+
+                    void complete(events::RespSubagentBatchItem item) {
+                        result = std::move(item);
+                        send();
+                    }
+
+                    void send() {
+                        if (!ch || sent) {
+                            return;
+                        }
+                        sent = true;
+                        ch->async_send(
+                            utilxx_base::AsioErrorCode{},
+                            BatchItem{idx, std::move(result)},
+                            [](utilxx_base::AsioErrorCode) {}
+                        );
+                    }
 
                     ~BatchDoneGuard() {
-                        if (ch) {
-                            ch->async_send(
-                                utilxx_base::AsioErrorCode{},
-                                idx,
-                                [](utilxx_base::AsioErrorCode) {}
-                            );
+                        if (!sent) {
+                            try {
+                                send();
+                            } catch (...) {
+                            }
                         }
                     }
                 } guard{doneChannel, i};
 
                 auto r = co_await agentxx::util::catchErrorAsync<events::RespSubagentBatchItem>(
                     [&]() -> asio::awaitable<events::RespSubagentBatchItem> {
-                        co_return co_await spawnOneTask(
+                        co_return co_await self->spawnOneTask(
                             task,
                             parentSessionId,
                             cancelToken,
@@ -1709,15 +1733,19 @@ asio::awaitable<events::RespSubagentBatch> AgentHost::spawnBatch(
                     },
                     cancelToken
                 );
-                (*results)[i] = std::move(r);
+                guard.complete(std::move(r));
             },
             asio::detached
         );
     }
 
-    // 等全部同步任务完成 (接收 waitIndexes.size() 次)
+    // 等全部同步任务完成 (接收 waitIndexes.size() 次), 再由本协程统一写结果表
     for (size_t i = 0; i < waitIndexes.size(); ++i) {
-        co_await doneChannel->async_receive(asio::as_tuple(asio::use_awaitable));
+        auto [ec, item]
+            = co_await doneChannel->async_receive(asio::as_tuple(asio::use_awaitable));
+        if (!ec) {
+            (*results)[item.index] = std::move(item.result);
+        }
     }
 
     batchResp.results = std::move(*results);

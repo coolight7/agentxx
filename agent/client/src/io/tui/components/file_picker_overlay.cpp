@@ -44,7 +44,12 @@ FilePickerOverlay::FilePickerOverlay(
     }
 
     localTab_.currentDir = initialDir;
-    navigateToLocal(localTab_.currentDir);
+    // 有后台执行器时初始扫描由调用方在 shared_ptr 建好后调 startInitialScan
+    // (构造函数里 weak_from_this() 还是空, 不能用来判断对象存活);
+    // 没有后台执行器 (测试等直连环境) 时保留同步扫描
+    if (!ctx_.postBackgroundTask) {
+        navigateToLocal(localTab_.currentDir);
+    }
 
     // 若当前为跨设备, 初始化服务端目录 (初始为服务端工作目录)
     if (ctx_.isServerDifferentDevice()) {
@@ -159,6 +164,13 @@ FilePickerOverlay::LocalScanResult
     }
     result.ok = true;
     return result;
+}
+
+void FilePickerOverlay::startInitialScan() {
+    if (navigationGeneration_ != 0) {
+        return;
+    }
+    navigateToLocal(localTab_.currentDir);
 }
 
 void FilePickerOverlay::applyLocalScan(LocalScanResult result) {
