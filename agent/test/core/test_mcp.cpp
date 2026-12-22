@@ -124,30 +124,62 @@ void test_mcp_version_negotiation_unit() {
 }
 
 void test_mcp_server_unit() {
-    // 测试 JSON-RPC 辅助函数
+    // 测试 JSON-RPC 公共工具
     {
-        auto err = jsonRpcError(-32601, "Method not found");
+        auto err = JsonRpcSession::errorBody(-32601, "Method not found");
         XX_TEST_EXPECT_EQ(err["code"].get<int>(), -32601);
         XX_TEST_EXPECT_EQ(err["message"].get<std::string>(), "Method not found");
     }
 
     {
-        auto resp = jsonRpcResponse(
-            1,
-            {
-                {"ok", true}
-        }
-        );
+        auto resp = JsonRpcSession::success(1, json{{"ok", true}});
         XX_TEST_EXPECT_EQ(resp["jsonrpc"].get<std::string>(), "2.0");
         XX_TEST_EXPECT_EQ(resp["id"].get<int>(), 1);
         XX_TEST_EXPECT_TRUE(resp["result"]["ok"].get<bool>());
     }
 
     {
-        auto resp = jsonRpcErrorResponse(1, jsonRpcError(-32700, "Parse error"));
+        auto resp = JsonRpcSession::errorResponse(
+            1,
+            JsonRpcSession::errorBody(-32700, "Parse error")
+        );
         XX_TEST_EXPECT_EQ(resp["jsonrpc"].get<std::string>(), "2.0");
         XX_TEST_EXPECT_EQ(resp["id"].get<int>(), 1);
         XX_TEST_EXPECT_EQ(resp["error"]["code"].get<int>(), -32700);
+    }
+
+    // 请求解析: 严格版本策略与 MCP 的兼容策略
+    {
+        json error;
+        json req = {{"jsonrpc", "2.0"}, {"id", 7}, {"method", "ping"}, {"params", {{"a", 1}}}};
+        auto parsed
+            = JsonRpcSession::parseRequest(req, JsonRpcSession::VersionPolicy::Required, error);
+        XX_TEST_EXPECT_TRUE(parsed.has_value());
+        if (parsed) {
+            XX_TEST_EXPECT_EQ(parsed->method, std::string{"ping"});
+            XX_TEST_EXPECT_TRUE(parsed->hasId);
+            XX_TEST_EXPECT_EQ(parsed->id.get<int>(), 7);
+            XX_TEST_EXPECT_EQ(parsed->params["a"].get<int>(), 1);
+        }
+
+        json missing = {{"id", 8}, {"method", "ping"}};
+        auto strict  = JsonRpcSession::parseRequest(
+            missing,
+            JsonRpcSession::VersionPolicy::Required,
+            error
+        );
+        XX_TEST_EXPECT_FALSE(strict.has_value());
+        XX_TEST_EXPECT_EQ(error["error"]["code"].get<int>(), -32600);
+
+        auto loose = JsonRpcSession::parseRequest(
+            missing,
+            JsonRpcSession::VersionPolicy::Optional,
+            error
+        );
+        XX_TEST_EXPECT_TRUE(loose.has_value());
+        if (loose) {
+            XX_TEST_EXPECT_EQ(loose->id.get<int>(), 8);
+        }
     }
 
     // 测试工具登记

@@ -2340,7 +2340,7 @@ void McpClient::closeInternal() {
         json errorResp;
         errorResp["jsonrpc"] = "2.0";
         errorResp["id"]      = id;
-        errorResp["error"]   = jsonRpcError(-32000, "Client closed before response");
+        errorResp["error"]   = JsonRpcSession::errorBody(-32000, "Client closed before response");
         // promise 可能已被接收方处理 (重复响应), set_value 抛 future_error 时忽略
         agentxx::util::catchError<bool>(
             [&]() -> bool {

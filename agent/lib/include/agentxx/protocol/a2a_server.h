@@ -162,7 +162,7 @@ public:
     json agentCard() const;
 
     // -----------------------------------------------------------------------
-    // JSON-RPC 工具函数 (公开供测试)
+    // JSON-RPC 工具函数 (供测试; 实现转发 JsonRpcSession)
     // -----------------------------------------------------------------------
 
     static json jsonRpcResult(const json& id, json result);
@@ -315,16 +315,6 @@ private:
                                const json&      statusMsg = json()
                            );
     void pruneOldTasks();
-
-    // -----------------------------------------------------------------------
-    // 响应输出辅助
-    // -----------------------------------------------------------------------
-
-    void writeJsonResponse(
-        utilxx::HttpServer::Response& resp,
-        boost::beast::http::status    status,
-        const json&                   body
-    );
 
     // -----------------------------------------------------------------------
     // 成员

@@ -10,6 +10,8 @@
 namespace agentxx {
 namespace protocol {
 
+using Rpc = JsonRpcSession;
+
 namespace {
 
 /// Base64 sentinel 模式 (=?base64?...?=) 判定
@@ -118,9 +120,9 @@ void McpServer::runStdio() {
                 return true;
             },
             [&](std::string errmsg) -> bool {
-                json errorResp = jsonRpcErrorResponse(
+                json errorResp = Rpc::errorResponse(
                     json(nullptr),
-                    jsonRpcError(kJsonRpcParseError, std::string("Parse error: ") + errmsg)
+                    Rpc::errorBody(kJsonRpcParseError, std::string("Parse error: ") + errmsg)
                 );
                 writeStdioMessage(errorResp);
                 return false;
@@ -336,7 +338,7 @@ json McpServer::unsupportedVersionError(std::string_view requested) {
     }
     data["supported"] = std::move(supported);
     data["requested"] = std::string{requested};
-    return jsonRpcError(
+    return Rpc::errorBody(
         kMcpUnsupportedProtocolVersion,
         "Unsupported protocol version",
         std::move(data)
@@ -376,30 +378,21 @@ json McpServer::decorateModernResult(json result, std::string_view method, const
 }
 
 json McpServer::processJsonRpc(const json& requestJson, const RequestContext& ctx) {
-    if (!requestJson.is_object()) {
-        return jsonRpcErrorResponse(
-            json(nullptr),
-            jsonRpcError(kJsonRpcInvalidRequest, "Request must be a JSON object")
-        );
+    json errorResponse;
+    auto reqOpt = JsonRpcSession::parseRequest(
+        requestJson,
+        JsonRpcSession::VersionPolicy::Optional,
+        errorResponse
+    );
+    if (!reqOpt) {
+        return errorResponse;
     }
-    auto jrpc         = requestJson.value("jsonrpc", json{});
-    bool validJsonRpc = false;
-    if (jrpc.is_string() && jrpc.get<std::string>() == "2.0") {
-        validJsonRpc = true;
-    } else if (jrpc.is_number() && jrpc.get<double>() == 2.0) {
-        validJsonRpc = true;
-    }
-    if (requestJson.contains("jsonrpc") && !validJsonRpc) {
-        return jsonRpcErrorResponse(
-            json(nullptr),
-            jsonRpcError(kJsonRpcInvalidRequest, "Unsupported JSON-RPC version")
-        );
-    }
+    const auto& request = *reqOpt;
 
-    std::string method = requestJson.value("method", "");
-    bool        hasId  = requestJson.contains("id") && !requestJson["id"].is_null();
-    json        id     = hasId ? requestJson["id"] : json{};
-    json        params = requestJson.contains("params") ? requestJson["params"] : json::object();
+    const std::string& method = request.method;
+    bool               hasId  = request.hasId && !request.id.is_null();
+    json               id     = hasId ? request.id : json{};
+    json               params = request.params;
 
     json meta;
     if (params.contains("_meta") && params["_meta"].is_object()) {
@@ -409,26 +402,26 @@ json McpServer::processJsonRpc(const json& requestJson, const RequestContext& ct
     // ---- 2026-07-28 版本门控: 每个请求独立声明版本, 不支持则拒绝 ----
     std::string declaredVersion = extractProtocolVersion(params, ctx);
     if (!declaredVersion.empty() && !isSupportedProtocolVersion(declaredVersion)) {
-        return jsonRpcErrorResponse(id, unsupportedVersionError(declaredVersion));
+        return Rpc::errorResponse(id, unsupportedVersionError(declaredVersion));
     }
     bool isModern = (declaredVersion == kMcpProtocol2026_07_28);
 
     // ---- 通知处理 ----
     if (method == "notifications/initialized") {
         handleInitialized(params);
-        return hasId ? jsonRpcResponse(id, json::object()) : json{};
+        return hasId ? Rpc::success(id, json::object()) : json{};
     }
     if (method == "notifications/Canceled") {
         // stdio 取消通知 (现代/legacy); HTTP 无此通知 (关闭流即取消)
-        return hasId ? jsonRpcResponse(id, json::object()) : json{};
+        return hasId ? Rpc::success(id, json::object()) : json{};
     }
     if (method == "notifications/message") {
         return json{};
     }
     if (method.empty()) {
-        return jsonRpcErrorResponse(
+        return Rpc::errorResponse(
             json(nullptr),
-            jsonRpcError(kJsonRpcInvalidRequest, "Missing method")
+            Rpc::errorBody(kJsonRpcInvalidRequest, "Missing method")
         );
     }
 
@@ -436,9 +429,9 @@ json McpServer::processJsonRpc(const json& requestJson, const RequestContext& ct
     if (isModern
         && (!meta.is_object() || !meta.contains(std::string{kMetaProtocolVersion})
             || !meta.contains(std::string{kMetaClientCapabilities}))) {
-        return jsonRpcErrorResponse(
+        return Rpc::errorResponse(
             id,
-            jsonRpcError(
+            Rpc::errorBody(
                 kJsonRpcInvalidParams,
                 "Missing required _meta fields: io.modelcontextprotocol/protocolVersion, "
                 "io.modelcontextprotocol/clientCapabilities"
@@ -454,16 +447,16 @@ json McpServer::processJsonRpc(const json& requestJson, const RequestContext& ct
                 // 2026-07-28 已移除 initialize 握手; 现代请求显式报 method not found
                 response
                     = isModern
-                          ? jsonRpcErrorResponse(
+                          ? Rpc::errorResponse(
                                 id,
-                                jsonRpcError(kJsonRpcMethodNotFound, "Method not found: initialize")
+                                Rpc::errorBody(kJsonRpcMethodNotFound, "Method not found: initialize")
                             )
                           : handleInitialize(id, params);
             } else if (method == "server/discover") {
                 response = isModern ? handleDiscover(id, params)
-                                    : jsonRpcErrorResponse(
+                                    : Rpc::errorResponse(
                                           id,
-                                          jsonRpcError(
+                                          Rpc::errorBody(
                                               kJsonRpcMethodNotFound,
                                               std::string("Method not found: ") + method
                                           )
@@ -472,9 +465,9 @@ json McpServer::processJsonRpc(const json& requestJson, const RequestContext& ct
                 if (isModern) {
                     if (ctx.isHttp) {
                         // HTTP 经 POST SSE 路由处理, 不应到达此处; 防御性报错
-                        response = jsonRpcErrorResponse(
+                        response = Rpc::errorResponse(
                             id,
-                            jsonRpcError(
+                            Rpc::errorBody(
                                 kJsonRpcMethodNotFound,
                                 "subscriptions/listen requires a streaming transport"
                             )
@@ -489,9 +482,9 @@ json McpServer::processJsonRpc(const json& requestJson, const RequestContext& ct
                         }
                     }
                 } else {
-                    response = jsonRpcErrorResponse(
+                    response = Rpc::errorResponse(
                         id,
-                        jsonRpcError(
+                        Rpc::errorBody(
                             kJsonRpcMethodNotFound,
                             std::string("Method not found: ") + method
                         )
@@ -519,9 +512,9 @@ json McpServer::processJsonRpc(const json& requestJson, const RequestContext& ct
                 }
             } else if (method == "resources/subscribe" || method == "resources/unsubscribe") {
                 // 2026-07-28 由 subscriptions/listen 取代
-                response = isModern ? jsonRpcErrorResponse(
+                response = isModern ? Rpc::errorResponse(
                                           id,
-                                          jsonRpcError(
+                                          Rpc::errorBody(
                                               kJsonRpcMethodNotFound,
                                               std::string("Method not found: ") + method
                                           )
@@ -537,9 +530,9 @@ json McpServer::processJsonRpc(const json& requestJson, const RequestContext& ct
                 response = handlePromptsGet(id, params);
             } else if (method == "logging/setLevel") {
                 // 2026-07-28 已移除; legacy 保留
-                response = isModern ? jsonRpcErrorResponse(
+                response = isModern ? Rpc::errorResponse(
                                           id,
-                                          jsonRpcError(
+                                          Rpc::errorBody(
                                               kJsonRpcMethodNotFound,
                                               std::string("Method not found: ") + method
                                           )
@@ -548,9 +541,9 @@ json McpServer::processJsonRpc(const json& requestJson, const RequestContext& ct
             } else if (method == "completion/complete") {
                 response = handleComplete(id, params);
             } else {
-                response = jsonRpcErrorResponse(
+                response = Rpc::errorResponse(
                     id,
-                    jsonRpcError(kJsonRpcMethodNotFound, std::string("Method not found: ") + method)
+                    Rpc::errorBody(kJsonRpcMethodNotFound, std::string("Method not found: ") + method)
                 );
             }
             if (!response.is_null() && response.contains("result")) {
@@ -568,9 +561,9 @@ json McpServer::processJsonRpc(const json& requestJson, const RequestContext& ct
         },
         [&](std::string errmsg) -> bool {
             XX_LOGE("[mcp] Handler error [{}]: {}", method, errmsg);
-            response = jsonRpcErrorResponse(
+            response = Rpc::errorResponse(
                 id,
-                jsonRpcError(kJsonRpcInternalError, std::string("Internal error: ") + errmsg)
+                Rpc::errorBody(kJsonRpcInternalError, std::string("Internal error: ") + errmsg)
             );
             return false;
         }
@@ -608,7 +601,7 @@ asio::awaitable<void> McpServer::handleMcpPost(
         if (writer) {
             co_await writer->writeResponse(status, "application/json", body.dump());
         } else if (resp) {
-            writeJsonResponse(*resp, status, body);
+            Rpc::writeHttp(*resp, status, body);
         }
         co_return;
     };
@@ -626,9 +619,9 @@ asio::awaitable<void> McpServer::handleMcpPost(
     auto hostHeader = req[http::field::host];
     auto originIt   = req.find("Origin");
     if (originIt != req.end() && !isOriginAllowed(originIt->value(), hostHeader)) {
-        json errorResp = jsonRpcErrorResponse(
+        json errorResp = Rpc::errorResponse(
             json(nullptr),
-            jsonRpcError(-32000, "Forbidden: invalid Origin")
+            Rpc::errorBody(-32000, "Forbidden: invalid Origin")
         );
         co_await respond(http::status::forbidden, errorResp);
         co_return;
@@ -636,9 +629,9 @@ asio::awaitable<void> McpServer::handleMcpPost(
 
     auto accept = req[http::field::accept];
     if (!isAcceptValid(accept)) {
-        json errorResp = jsonRpcErrorResponse(
+        json errorResp = Rpc::errorResponse(
             json(nullptr),
-            jsonRpcError(
+            Rpc::errorBody(
                 -32000,
                 "Not Acceptable: Client must accept both application/json "
                 "and text/event-stream"
@@ -661,9 +654,9 @@ asio::awaitable<void> McpServer::handleMcpPost(
         }
     );
     if (!parsed) {
-        auto errorResp = jsonRpcErrorResponse(
+        auto errorResp = Rpc::errorResponse(
             json(nullptr),
-            jsonRpcError(kJsonRpcParseError, fmt::format("Parse error: {}", parseErrMsg))
+            Rpc::errorBody(kJsonRpcParseError, fmt::format("Parse error: {}", parseErrMsg))
         );
         co_await respond(http::status::bad_request, errorResp);
         co_return;
@@ -687,7 +680,7 @@ asio::awaitable<void> McpServer::handleMcpPost(
     if (!ctx.protocolVersion.empty() && !isSupportedProtocolVersion(ctx.protocolVersion)) {
         co_await respond(
             http::status::bad_request,
-            jsonRpcErrorResponse(requestId, unsupportedVersionError(ctx.protocolVersion))
+            Rpc::errorResponse(requestId, unsupportedVersionError(ctx.protocolVersion))
         );
         co_return;
     }
@@ -696,9 +689,9 @@ asio::awaitable<void> McpServer::handleMcpPost(
     if (ctx.isModern) {
         std::optional<std::string> hdrErr = validateModernHeaders(req, requestJson, ctx);
         if (hdrErr.has_value()) {
-            json errResp = jsonRpcErrorResponse(
+            json errResp = Rpc::errorResponse(
                 requestId,
-                jsonRpcError(kMcpHeaderMismatch, std::move(*hdrErr))
+                Rpc::errorBody(kMcpHeaderMismatch, std::move(*hdrErr))
             );
             co_await respond(http::status::bad_request, errResp);
             co_return;
@@ -707,9 +700,9 @@ asio::awaitable<void> McpServer::handleMcpPost(
         json meta = params.contains("_meta") ? params["_meta"] : json();
         if (!meta.is_object() || !meta.contains(std::string{kMetaProtocolVersion})
             || !meta.contains(std::string{kMetaClientCapabilities})) {
-            json errResp = jsonRpcErrorResponse(
+            json errResp = Rpc::errorResponse(
                 requestId,
-                jsonRpcError(
+                Rpc::errorBody(
                     kJsonRpcInvalidParams,
                     "Missing required _meta fields: io.modelcontextprotocol/protocolVersion, "
                     "io.modelcontextprotocol/clientCapabilities"
@@ -729,9 +722,9 @@ asio::awaitable<void> McpServer::handleMcpPost(
         // 无 writer (普通 handler 被 SSE 路由遮蔽, 实际不可达)
         co_await respond(
             http::status::bad_request,
-            jsonRpcErrorResponse(
+            Rpc::errorResponse(
                 requestId,
-                jsonRpcError(
+                Rpc::errorBody(
                     kJsonRpcMethodNotFound,
                     "subscriptions/listen requires a streaming transport"
                 )
@@ -976,7 +969,7 @@ json McpServer::handleDiscover(const json& id, const json& /*params*/) {
     result["instructions"]      = "MCP server powered by agentxx";
     result["ttlMs"]             = config_.cacheTtlMs;
     result["cacheScope"]        = config_.cacheScope;
-    return jsonRpcResponse(id, std::move(result));
+    return Rpc::success(id, std::move(result));
 }
 
 json McpServer::handleInitialize(const json& id, const json& params) {
@@ -1016,11 +1009,11 @@ json McpServer::handleInitialize(const json& id, const json& params) {
     result["serverInfo"]      = std::move(serverInfo);
     result["instructions"]    = "MCP server powered by agentxx";
 
-    return jsonRpcResponse(id, std::move(result));
+    return Rpc::success(id, std::move(result));
 }
 
 json McpServer::handlePing(const json& id) {
-    return jsonRpcResponse(id, json::object());
+    return Rpc::success(id, json::object());
 }
 
 json McpServer::handleToolsList(const json& id, const json&) {
@@ -1047,7 +1040,7 @@ json McpServer::handleToolsList(const json& id, const json&) {
         toolsJson.push_back(std::move(tj));
     }
     result["tools"] = std::move(toolsJson);
-    return jsonRpcResponse(id, std::move(result));
+    return Rpc::success(id, std::move(result));
 }
 
 json McpServer::handleToolsCall(const json& id, const json& params) {
@@ -1055,7 +1048,7 @@ json McpServer::handleToolsCall(const json& id, const json& params) {
     json        arguments = params.contains("arguments") ? params["arguments"] : json::object();
 
     if (name.empty()) {
-        return jsonRpcErrorResponse(id, jsonRpcError(kJsonRpcInvalidParams, "Missing tool name"));
+        return Rpc::errorResponse(id, Rpc::errorBody(kJsonRpcInvalidParams, "Missing tool name"));
     }
 
     ToolHandler handler;
@@ -1063,9 +1056,9 @@ json McpServer::handleToolsCall(const json& id, const json& params) {
         std::shared_lock lock(toolsMutex_);
         auto             it = toolsByName_.find(name);
         if (it == toolsByName_.end()) {
-            return jsonRpcErrorResponse(
+            return Rpc::errorResponse(
                 id,
-                jsonRpcError(kMcpToolNotFound, std::string("Tool not found: ") + name)
+                Rpc::errorBody(kMcpToolNotFound, std::string("Tool not found: ") + name)
             );
         }
         handler = it->second.handler;
@@ -1093,7 +1086,7 @@ json McpServer::handleToolsCall(const json& id, const json& params) {
         }
     );
 
-    return jsonRpcResponse(id, std::move(result));
+    return Rpc::success(id, std::move(result));
 }
 
 json McpServer::handleResourcesList(const json& id, const json&) {
@@ -1109,15 +1102,15 @@ json McpServer::handleResourcesList(const json& id, const json&) {
         resourcesJson.push_back(std::move(rj));
     }
     result["resources"] = std::move(resourcesJson);
-    return jsonRpcResponse(id, std::move(result));
+    return Rpc::success(id, std::move(result));
 }
 
 json McpServer::handleResourcesRead(const json& id, const json& params) {
     std::string uri = params.value("uri", "");
     if (uri.empty()) {
-        return jsonRpcErrorResponse(
+        return Rpc::errorResponse(
             id,
-            jsonRpcError(kJsonRpcInvalidParams, "Missing resource URI")
+            Rpc::errorBody(kJsonRpcInvalidParams, "Missing resource URI")
         );
     }
 
@@ -1127,9 +1120,9 @@ json McpServer::handleResourcesRead(const json& id, const json& params) {
         auto             it = resourcesByUri_.find(uri);
         if (it == resourcesByUri_.end()) {
             // 2026-07-28: 资源不存在 → -32602 (Invalid Params), 与 JSON-RPC 一致
-            return jsonRpcErrorResponse(
+            return Rpc::errorResponse(
                 id,
-                jsonRpcError(kJsonRpcInvalidParams, std::string("Resource not found: ") + uri)
+                Rpc::errorBody(kJsonRpcInvalidParams, std::string("Resource not found: ") + uri)
             );
         }
         reader = it->second.reader;
@@ -1137,9 +1130,9 @@ json McpServer::handleResourcesRead(const json& id, const json& params) {
 
     auto content = reader(uri);
     if (!content.has_value()) {
-        return jsonRpcErrorResponse(
+        return Rpc::errorResponse(
             id,
-            jsonRpcError(kJsonRpcInvalidParams, std::string("Resource not found: ") + uri)
+            Rpc::errorBody(kJsonRpcInvalidParams, std::string("Resource not found: ") + uri)
         );
     }
 
@@ -1151,22 +1144,22 @@ json McpServer::handleResourcesRead(const json& id, const json& params) {
     cj["text"]     = content->text;
     contents.push_back(std::move(cj));
     result["contents"] = std::move(contents);
-    return jsonRpcResponse(id, std::move(result));
+    return Rpc::success(id, std::move(result));
 }
 
 json McpServer::handleResourcesSubscribe(const json& id, const json& params) {
     std::string uri = params.value("uri", "");
     if (uri.empty()) {
-        return jsonRpcErrorResponse(
+        return Rpc::errorResponse(
             id,
-            jsonRpcError(kJsonRpcInvalidParams, "Missing resource URI")
+            Rpc::errorBody(kJsonRpcInvalidParams, "Missing resource URI")
         );
     }
     {
         std::unique_lock lock(subscribedResourcesMutex_);
         subscribedResources_.insert(uri);
     }
-    return jsonRpcResponse(id, json::object());
+    return Rpc::success(id, json::object());
 }
 
 json McpServer::handleResourcesUnsubscribe(const json& id, const json& params) {
@@ -1175,7 +1168,7 @@ json McpServer::handleResourcesUnsubscribe(const json& id, const json& params) {
         std::unique_lock lock(subscribedResourcesMutex_);
         subscribedResources_.erase(uri);
     }
-    return jsonRpcResponse(id, json::object());
+    return Rpc::success(id, json::object());
 }
 
 json McpServer::handlePromptsList(const json& id, const json&) {
@@ -1198,7 +1191,7 @@ json McpServer::handlePromptsList(const json& id, const json&) {
         promptsJson.push_back(std::move(pj));
     }
     result["prompts"] = std::move(promptsJson);
-    return jsonRpcResponse(id, std::move(result));
+    return Rpc::success(id, std::move(result));
 }
 
 json McpServer::handlePromptsGet(const json& id, const json& params) {
@@ -1206,7 +1199,7 @@ json McpServer::handlePromptsGet(const json& id, const json& params) {
     json        arguments = params.contains("arguments") ? params["arguments"] : json::object();
 
     if (name.empty()) {
-        return jsonRpcErrorResponse(id, jsonRpcError(kJsonRpcInvalidParams, "Missing prompt name"));
+        return Rpc::errorResponse(id, Rpc::errorBody(kJsonRpcInvalidParams, "Missing prompt name"));
     }
 
     PromptHandler handler;
@@ -1214,9 +1207,9 @@ json McpServer::handlePromptsGet(const json& id, const json& params) {
         std::shared_lock lock(promptsMutex_);
         auto             it = promptsByName_.find(name);
         if (it == promptsByName_.end()) {
-            return jsonRpcErrorResponse(
+            return Rpc::errorResponse(
                 id,
-                jsonRpcError(kMcpPromptNotFound, std::string("Prompt not found: ") + name)
+                Rpc::errorBody(kMcpPromptNotFound, std::string("Prompt not found: ") + name)
             );
         }
         handler = it->second.handler;
@@ -1224,9 +1217,9 @@ json McpServer::handlePromptsGet(const json& id, const json& params) {
 
     auto result = handler(name, arguments);
     if (!result.has_value()) {
-        return jsonRpcErrorResponse(
+        return Rpc::errorResponse(
             id,
-            jsonRpcError(kMcpPromptNotFound, std::string("Failed to get prompt: ") + name)
+            Rpc::errorBody(kMcpPromptNotFound, std::string("Failed to get prompt: ") + name)
         );
     }
 
@@ -1240,17 +1233,17 @@ json McpServer::handlePromptsGet(const json& id, const json& params) {
         messages.push_back(std::move(mj));
     }
     rj["messages"] = std::move(messages);
-    return jsonRpcResponse(id, std::move(rj));
+    return Rpc::success(id, std::move(rj));
 }
 
 json McpServer::handleLoggingSetLevel(const json& id, const json& /*params*/) {
-    return jsonRpcResponse(id, json::object());
+    return Rpc::success(id, json::object());
 }
 
 json McpServer::handleResourceTemplatesList(const json& id, const json&) {
     json result;
     result["resourceTemplates"] = json::array();
-    return jsonRpcResponse(id, std::move(result));
+    return Rpc::success(id, std::move(result));
 }
 
 json McpServer::handleComplete(const json& id, const json&) {
@@ -1259,7 +1252,7 @@ json McpServer::handleComplete(const json& id, const json&) {
     result["completion"]["values"]  = json::array();
     result["completion"]["hasMore"] = false;
     result["completion"]["total"]   = 0;
-    return jsonRpcResponse(id, std::move(result));
+    return Rpc::success(id, std::move(result));
 }
 
 void McpServer::handleInitialized(const json&) {
@@ -1339,9 +1332,9 @@ json makeSubscriptionNotification(
 
 std::optional<json> McpServer::handleSubscriptionsListenStdio(const json& id, const json& params) {
     if (id.is_null()) {
-        return jsonRpcErrorResponse(
+        return Rpc::errorResponse(
             json(nullptr),
-            jsonRpcError(kJsonRpcInvalidRequest, "subscriptions/listen requires an id")
+            Rpc::errorBody(kJsonRpcInvalidRequest, "subscriptions/listen requires an id")
         );
     }
     auto entry    = std::make_shared<SubscriptionEntry>();
@@ -1373,9 +1366,9 @@ asio::awaitable<void> McpServer::handleSubscriptionsListenSse(
     std::shared_ptr<utilxx::HttpServer::SseWriter> writer
 ) {
     if (id.is_null()) {
-        json err = jsonRpcErrorResponse(
+        json err = Rpc::errorResponse(
             json(nullptr),
-            jsonRpcError(kJsonRpcInvalidRequest, "subscriptions/listen requires an id")
+            Rpc::errorBody(kJsonRpcInvalidRequest, "subscriptions/listen requires an id")
         );
         co_await writer->writeResponse(
             boost::beast::http::status::bad_request,
@@ -1690,17 +1683,6 @@ void McpServer::stopSSE() {
         client->closed = true;
     }
     sseClients_.clear();
-}
-
-void McpServer::writeJsonResponse(
-    utilxx::HttpServer::Response& resp,
-    boost::beast::http::status    status,
-    const json&                   body
-) {
-    resp.result(status);
-    resp.set(boost::beast::http::field::content_type, "application/json");
-    resp.body() = body.dump();
-    resp.prepare_payload();
 }
 
 } // namespace protocol

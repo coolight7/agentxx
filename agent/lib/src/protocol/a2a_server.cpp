@@ -1,5 +1,6 @@
 #include "agentxx/protocol/a2a_server.h"
 
+#include "agentxx/protocol/protocol_base.h"
 #include "agentxx/util/exception.h"
 #include "asio/as_tuple.hpp"
 #include "asio/co_spawn.hpp"
@@ -226,7 +227,7 @@ asio::awaitable<void> A2aServer::handleAgentCard(
     utilxx::HttpServer::Request& /*req*/,
     utilxx::HttpServer::Response& resp
 ) {
-    writeJsonResponse(resp, boost::beast::http::status::ok, agentCard());
+    JsonRpcSession::writeHttp(resp, boost::beast::http::status::ok, agentCard());
     co_return;
 }
 
@@ -242,7 +243,7 @@ asio::awaitable<void> A2aServer::handleA2aPost(
         if (writer) {
             co_await writer->writeResponse(status, "application/json", body.dump());
         } else if (resp) {
-            writeJsonResponse(*resp, status, body);
+            JsonRpcSession::writeHttp(*resp, status, body);
         }
         co_return;
     };
@@ -270,7 +271,7 @@ asio::awaitable<void> A2aServer::handleA2aPost(
         }
     );
     if (!parsed) {
-        co_await respond(http::status::ok, jsonRpcError(json(nullptr), -32700, "Parse error"));
+        co_await respond(http::status::ok, JsonRpcSession::parseError());
         co_return;
     }
 
@@ -396,22 +397,19 @@ asio::awaitable<void> A2aServer::handleSseRequest(
 // ---------------------------------------------------------------------------
 
 json A2aServer::processJsonRpc(const json& request) {
-    if (!request.is_object()) {
-        return jsonRpcError(json(nullptr), -32600, "Invalid Request");
+    json error;
+    auto reqOpt = JsonRpcSession::parseRequest(
+        request,
+        JsonRpcSession::VersionPolicy::Required,
+        error
+    );
+    if (!reqOpt) {
+        return error;
     }
 
-    auto jsonrpc = request.value("jsonrpc", std::string{});
-    if (jsonrpc != "2.0") {
-        return jsonRpcError(
-            request.contains("id") ? request["id"] : json(nullptr),
-            -32600,
-            "Invalid Request: jsonrpc must be \"2.0\""
-        );
-    }
-
-    auto method = request.value("method", std::string{});
-    auto id     = request.contains("id") ? request["id"] : json(nullptr);
-    auto params = request.value("params", json::object());
+    const auto method = reqOpt->method;
+    const json id     = reqOpt->id;
+    const json params = reqOpt->params;
 
     if (method == "SendMessage") {
         return handleSendMessage(id, params);
@@ -1030,41 +1028,15 @@ void A2aServer::pruneOldTasks() {
 }
 
 // ---------------------------------------------------------------------------
-// 应答辅助
-// ---------------------------------------------------------------------------
-
-void A2aServer::writeJsonResponse(
-    utilxx::HttpServer::Response& resp,
-    boost::beast::http::status    status,
-    const json&                   body
-) {
-    resp.result(status);
-    resp.set(boost::beast::http::field::content_type, "application/json");
-    resp.body() = body.dump();
-    resp.prepare_payload();
-}
-
-// ---------------------------------------------------------------------------
 // 静态辅助函数
 // ---------------------------------------------------------------------------
 
 json A2aServer::jsonRpcResult(const json& id, json result) {
-    json resp;
-    resp["jsonrpc"] = "2.0";
-    resp["id"]      = id;
-    resp["result"]  = std::move(result);
-    return resp;
+    return JsonRpcSession::success(id, std::move(result));
 }
 
 json A2aServer::jsonRpcError(const json& id, int code, std::string_view msg) {
-    json resp;
-    resp["jsonrpc"] = "2.0";
-    resp["id"]      = id;
-    resp["error"]   = json{
-          {"code",    code},
-          {"message", msg }
-    };
-    return resp;
+    return JsonRpcSession::error(id, code, msg);
 }
 
 json A2aServer::makeTaskNotFound(const json& id, std::string_view taskId) {

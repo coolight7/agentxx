@@ -1,4 +1,6 @@
 #include "agentxx/protocol/acp_server.h"
+
+#include "agentxx/protocol/protocol_base.h"
 #include "agentxx/version.h"
 
 #include "agentxx/util/exception.h"
@@ -128,7 +130,7 @@ json AcpProtocolHandler::handleMessage(const json& env) {
         [&](std::string errmsg) -> json {
             XX_LOGE("[acp] error handling '{}': {}", method, errmsg);
             if (!isNotification) {
-                return jsonRpcError(id, -32602, fmt::format("Invalid params: {}", errmsg));
+                return JsonRpcSession::error(id, -32602, fmt::format("Invalid params: {}", errmsg));
             }
             return {};
         }
@@ -137,7 +139,7 @@ json AcpProtocolHandler::handleMessage(const json& env) {
         if (isNotification) {
             return {};
         }
-        return jsonRpcError(id, -32601, fmt::format("Method not found: {}", method));
+        return JsonRpcSession::error(id, -32601, fmt::format("Method not found: {}", method));
     }
     return result;
 }
@@ -211,33 +213,6 @@ void AcpProtocolHandler::drainWorkers() {
     });
 }
 
-json AcpProtocolHandler::jsonRpcResult(const json& id, json result) {
-    json j;
-    j["jsonrpc"] = "2.0";
-    j["id"]      = id;
-    j["result"]  = std::move(result);
-    return j;
-}
-
-json AcpProtocolHandler::jsonRpcError(const json& id, int code, std::string_view msg) {
-    json j;
-    j["jsonrpc"] = "2.0";
-    j["id"]      = id;
-    j["error"]   = {
-        {"code",    code},
-        {"message", msg }
-    };
-    return j;
-}
-
-json AcpProtocolHandler::makeParseError(std::string_view detail) {
-    return jsonRpcError(json{}, -32700, fmt::format("Parse error: {}", detail));
-}
-
-json AcpProtocolHandler::makeInvalidRequest() {
-    return jsonRpcError(json{}, -32600, "Invalid Request");
-}
-
 std::string AcpProtocolHandler::extractUserText(const json& prompt) {
     if (!prompt.is_array()) {
         return {};
@@ -280,7 +255,7 @@ json AcpProtocolHandler::handleInitialize(const json& params, const json& id) {
         {"authMethods", json::array()},
         {"agentInfo", agentInfo_},
     };
-    return jsonRpcResult(id, std::move(result));
+    return JsonRpcSession::success(id, std::move(result));
 }
 
 json AcpProtocolHandler::handleSessionNew(const json& params, const json& id) {
@@ -322,7 +297,7 @@ json AcpProtocolHandler::handleSessionNew(const json& params, const json& id) {
         {"configOptions", json::object()},
         {"modes",         json::object()}
     };
-    return jsonRpcResult(id, std::move(result));
+    return JsonRpcSession::success(id, std::move(result));
 }
 
 void AcpProtocolHandler::handleSessionPrompt(
@@ -333,7 +308,7 @@ void AcpProtocolHandler::handleSessionPrompt(
     std::string sessionId = params.value("sessionId", std::string{});
 
     if (inflightCount_.load(std::memory_order_acquire) >= config_.maxInflightPrompts) {
-        auto err = jsonRpcError(
+        auto err = JsonRpcSession::error(
             id,
             -32000,
             fmt::format(
@@ -353,7 +328,7 @@ void AcpProtocolHandler::handleSessionPrompt(
     {
         std::lock_guard lk(inflightMu_);
         if (!utilxx_base::insertHeterogeneous(inflightSessions_, sessionId).second) {
-            auto err = jsonRpcError(
+            auto err = JsonRpcSession::error(
                 id,
                 -32000,
                 fmt::format(
@@ -378,7 +353,7 @@ void AcpProtocolHandler::handleSessionPrompt(
 
     if (!agent_ || !agent_->ioCtx) {
         // 没有可用的 agent: 直接经通知回错误应答并清掉进行中标记
-        emit(jsonRpcResult(
+        emit(JsonRpcSession::success(
             id,
             {
                 {"stopReason", "end_turn"}
@@ -432,7 +407,7 @@ asio::awaitable<void> AcpProtocolHandler::workerRunPromptAsync(
                 chunk["update"]["raw"] = chunk["update"];
                 emitNotification("session/update", chunk);
             }
-            emit(jsonRpcResult(
+            emit(JsonRpcSession::success(
                 id,
                 {
                     {"stopReason", "end_turn"}
@@ -447,7 +422,7 @@ asio::awaitable<void> AcpProtocolHandler::workerRunPromptAsync(
             }
             XX_LOGE("[acp] worker error: {}", errmsg);
             emitAgentMessageChunk(sessionId, fmt::format("(graph error: {})", errmsg));
-            emit(jsonRpcResult(
+            emit(JsonRpcSession::success(
                 id,
                 {
                     {"stopReason", "end_turn"}
@@ -463,7 +438,7 @@ asio::awaitable<void> AcpProtocolHandler::workerRunPromptAsync(
     );
 
     if (canceled) {
-        emit(jsonRpcResult(
+        emit(JsonRpcSession::success(
             id,
             {
                 {"stopReason", "Canceled"}
@@ -655,10 +630,10 @@ asio::awaitable<void> HttpAcpServer::handleAcpRequest(
             return utilxx_base::Json::parse(req.body());
         },
         [&](std::string errmsg) -> utilxx_base::Json {
-            writeJsonResponse(
+            JsonRpcSession::writeHttp(
                 resp,
                 http::status::bad_request,
-                AcpProtocolHandler::makeParseError(std::move(errmsg))
+                JsonRpcSession::parseError(std::move(errmsg))
             );
             isError = true;
             return utilxx_base::Json{};
@@ -668,19 +643,18 @@ asio::awaitable<void> HttpAcpServer::handleAcpRequest(
         co_return;
     }
 
-    if (!requestJson.is_object() || requestJson.value("jsonrpc", "") != "2.0") {
-        writeJsonResponse(
-            resp,
-            http::status::bad_request,
-            AcpProtocolHandler::makeInvalidRequest()
-        );
-        isError = true;
-    }
-    if (isError) {
+    utilxx_base::Json parseError;
+    auto              reqOpt = JsonRpcSession::parseRequest(
+        requestJson,
+        JsonRpcSession::VersionPolicy::Required,
+        parseError
+    );
+    if (!reqOpt) {
+        JsonRpcSession::writeHttp(resp, http::status::bad_request, parseError);
         co_return;
     }
 
-    utilxx_base::Json id = requestJson.contains("id") ? requestJson["id"] : utilxx_base::Json{};
+    utilxx_base::Json id = reqOpt->id;
 
     // 异步方法的响应可能在本函数登记挂起项之前就经通知 sink 发出 (任务协程很快结束),
     // 所以在调用 handleMessage 之前先登记挂起项; 键是 id 的 JSON 文本, 整数与字符串
@@ -693,10 +667,10 @@ asio::awaitable<void> HttpAcpServer::handleAcpRequest(
         std::unique_lock lock(pendingMutex_);
         auto [it, inserted] = pendingResponses_.try_emplace(idKey, pendingQueue);
         if (!inserted) {
-            writeJsonResponse(
+            JsonRpcSession::writeHttp(
                 resp,
                 http::status::internal_server_error,
-                jsonRpcError(id, -32603, "Duplicate request ID")
+                JsonRpcSession::error(id, -32603, "Duplicate request ID")
             );
             co_return;
         }
@@ -717,10 +691,10 @@ asio::awaitable<void> HttpAcpServer::handleAcpRequest(
         [&](std::string errmsg) -> utilxx_base::Json {
             XX_LOGE("[acp] handleMessage error: {}", errmsg);
             dropPending();
-            writeJsonResponse(
+            JsonRpcSession::writeHttp(
                 resp,
                 http::status::internal_server_error,
-                jsonRpcError(id, -32603, fmt::format("Internal error: {}", errmsg))
+                JsonRpcSession::error(id, -32603, fmt::format("Internal error: {}", errmsg))
             );
             msgError = true;
             return utilxx_base::Json{};
@@ -732,12 +706,12 @@ asio::awaitable<void> HttpAcpServer::handleAcpRequest(
 
     if (!response.is_null()) {
         dropPending();
-        writeJsonResponse(resp, http::status::ok, response);
+        JsonRpcSession::writeHttp(resp, http::status::ok, response);
         co_return;
     }
 
     if (!pendingQueue) {
-        writeJsonResponse(
+        JsonRpcSession::writeHttp(
             resp,
             http::status::accepted,
             utilxx_base::Json{
@@ -756,16 +730,16 @@ asio::awaitable<void> HttpAcpServer::handleAcpRequest(
     );
     if (ec) {
         dropPending();
-        writeJsonResponse(
+        JsonRpcSession::writeHttp(
             resp,
             http::status::gateway_timeout,
-            jsonRpcError(id, -32000, "Async request timed out")
+            JsonRpcSession::error(id, -32000, "Async request timed out")
         );
         co_return;
     }
     dropPending();
 
-    writeJsonResponse(resp, http::status::ok, asyncResponse);
+    JsonRpcSession::writeHttp(resp, http::status::ok, asyncResponse);
 }
 
 asio::awaitable<void> HttpAcpServer::serveSse(
@@ -874,30 +848,6 @@ void HttpAcpServer::stopSSE() {
     }
 }
 
-void HttpAcpServer::writeJsonResponse(
-    utilxx::HttpServer::Response& resp,
-    boost::beast::http::status    status,
-    const utilxx_base::Json&      body
-) {
-    resp.result(status);
-    resp.set(boost::beast::http::field::content_type, "application/json");
-    resp.body() = body.dump();
-    resp.prepare_payload();
-}
-
-utilxx_base::Json
-    HttpAcpServer::jsonRpcError(const utilxx_base::Json& id, int code, std::string_view message)
-        const {
-    utilxx_base::Json err;
-    err["jsonrpc"] = "2.0";
-    err["id"]      = id;
-    err["error"]   = {
-        {"code",    code   },
-        {"message", message}
-    };
-    return err;
-}
-
 // ---------------------------------------------------------------------------
 // StdioAcpServer
 // ---------------------------------------------------------------------------
@@ -963,7 +913,7 @@ void StdioAcpServer::run(std::istream& in, std::ostream& out) {
             },
             [&](std::string) -> bool {
                 std::lock_guard lk(*outMu);
-                (*outPtr) << AcpProtocolHandler::makeParseError("invalid JSON").dump() << '\n';
+                (*outPtr) << JsonRpcSession::parseError("invalid JSON").dump() << '\n';
                 outPtr->flush();
                 return false;
             }

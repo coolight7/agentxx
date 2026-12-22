@@ -25,9 +25,9 @@ namespace protocol {
 
 using json = utilxx_base::Json;
 
-// JSON-RPC 工具函数 (jsonRpcError / jsonRpcResponse / jsonRpcErrorResponse) 与标准
-// 错误码 (kJsonRpc*) 由 protocol_base.h 提供, 本头不再重复定义 —— 否则同一个编译单元
-// 同时包含 protocol_base.h (含经 mcp_client.h 间接带出) 时会出现重定义
+// JSON-RPC 公共工具与标准错误码 (kJsonRpc*) 由 protocol_base.h 的 JsonRpcSession
+// 提供, 本头不再重复定义 —— 否则同一个编译单元同时包含 protocol_base.h
+// (含经 mcp_client.h 间接带出) 时会出现重定义
 
 // MCP 自定义错误码
 // -32000..-32019: 实现自定义 (legacy, 兼容既有 SDK 用法)
@@ -394,16 +394,6 @@ private:
     void endAllSubscriptions();
     /// 等待指定 HTTP 订阅 SSE 协程完成优雅结束 (最多 1s, 防止 stop 阻塞过久)
     void waitSubscriptionsDrained(const std::vector<std::shared_ptr<SubscriptionEntry>>& subs);
-
-    // -----------------------------------------------------------------------
-    // 响应输出辅助
-    // -----------------------------------------------------------------------
-
-    void writeJsonResponse(
-        utilxx::HttpServer::Response& resp,
-        boost::beast::http::status    status,
-        const json&                   body
-    );
 
     // -----------------------------------------------------------------------
     // 成员

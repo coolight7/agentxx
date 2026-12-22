@@ -600,12 +600,20 @@
     Working、取任务快照、登记订阅、启动执行）。
   - 回归测试：`test_a2a.cpp` 的 `test_a2a_task_run_and_cancel` 增加流式请求断言（收到
     `event: message`、任务快照、产物更新 `stream reply`、最终状态 COMPLETED 与请求 id）。
+- JSON-RPC 公共封装（G-5）：
+  - `protocol_base.h` 新增 `JsonRpcSession`：按策略校验并解析请求字段，提供标准错误码的
+    成功 / 错误响应构造、常见错误工厂（解析错误、无效请求、方法不存在、参数无效、内部错误）
+    与 `writeHttp`；原命名空间级的辅助函数删除。
+  - A2A、ACP、MCP 三个服务端的 `writeJsonResponse` 成员实现删除，统一走
+    `JsonRpcSession::writeHttp`；A2A、ACP 的响应工厂改为转发公共实现，MCP 的请求解析改为
+    `JsonRpcSession::parseRequest`（保留其 `jsonrpc` 字段可省略、数字 2 也接受的兼容策略）。
+  - 回归测试：`test_mcp.cpp` 的 JSON-RPC 工具用例改测 `JsonRpcSession`，并新增严格 /
+    兼容两种版本策略的请求解析断言。
 - 验证：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn` 的
   `a2a`（207 通过）、`acp`（79 通过）、`cancel`（46）、`agent`（217）、`agent_host`
-  （271）、`subagent_tool`（143）、`mcp`（412；G-12 其余改后复跑同样 412）、`http`（406）、
+  （271）、`subagent_tool`（143）、`mcp`（421）、`http`（406）、
   `openai_provider`（573）、`anthropic_provider`（294）全绿。
-- 未完成（转入后续批次或另开任务）：G-5 / G-7（JSON-RPC 封装与两个 provider 的 HTTP /
-  流式收尾合并）、
+- 未完成（转入后续批次或另开任务）：G-7（两个 provider 的 HTTP / 流式收尾合并）、
   H-1 / H-2 / H-3 / H-4 / H-6 / H-7 / H-8 / H-9 / H-10 / H-11 / H-12 / H-13 / H-14 与
   H-5 其余（解析与 HTTP 小工具合并）、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 /
   I-12 / I-13。

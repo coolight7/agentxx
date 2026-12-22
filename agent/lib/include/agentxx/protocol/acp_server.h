@@ -97,13 +97,9 @@ public:
     void drainWorkers();
 
     // -----------------------------------------------------------------------
-    // JSON-RPC 工具
+    // ACP 公共工具
     // -----------------------------------------------------------------------
 
-    static json        jsonRpcResult(const json& id, json result);
-    static json        jsonRpcError(const json& id, int code, std::string_view msg);
-    static json        makeParseError(std::string_view detail);
-    static json        makeInvalidRequest();
     static std::string extractUserText(const json& prompt);
     static std::string generateSessionId();
 
@@ -253,19 +249,6 @@ private:
     /// 向所有 SSE 客户端广播一条事件 (队满或已关闭的客户端丢弃本条, 不阻塞调用方)
     void broadcastSSE(std::string_view event, std::string_view data);
     void stopSSE();
-
-    // -----------------------------------------------------------------------
-    // HTTP 响应工具
-    // -----------------------------------------------------------------------
-
-    void writeJsonResponse(
-        utilxx::HttpServer::Response& resp,
-        boost::beast::http::status    status,
-        const utilxx_base::Json&      body
-    );
-
-    utilxx_base::Json
-        jsonRpcError(const utilxx_base::Json& id, int code, std::string_view message) const;
 
     // -----------------------------------------------------------------------
     // 成员
