@@ -965,8 +965,15 @@
   `skillCount_` / `memoryCount_` / `pluginCount_`），多实例或测试互不影响；启动信息应答改为按
   `requestAppendComponentInfo` 覆盖时记下的 reqId 识别（`appendInfoReqId_`），不再看 `reply.data`
   里有没有 `notifications` 字段来猜；删除没有调用方的 `StdinReader::available()`。
+- 运行模式关闭等待与握手代码去重（L-8）：`mode_runners.cpp` 新增 `waitFor`（无上限轮询等待，
+  定时器出错即退出）与 `kStopPollInterval`（20ms）/ `kTuiStopPollInterval`（200ms），4 处
+  `while (x->running()) { steady_timer ... }` 改调 `waitFor`；远程 stdio / TUI 的握手改用
+  `makeClientHello(token, withUi)`（capability 列表一份，带界面的模式再追加 UI 三项），关注会话改
+  用 `makeSessionFocus(...)`；两处 `io_context + co_spawn + run()` 收进
+  `runOneShotCoro(coro, tag)`；`kTuiInitialSyncTailCount` 改取 `TUIClientAgentIO::historyPageSize()`
+  （新增公开访问器，与私有 `kHistoryPageSize` 同一个值）。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
-  L-3（未用配置加载入口与默认值集中）、L-7（CLI 参数解析与每请求 io_context）、L-8（模式启动与握手构造去重）、
+  L-3（未用配置加载入口与默认值集中）、L-7（CLI 参数解析与每请求 io_context）、
   L-13 其余（打开链接的 detach 线程与剪贴板判断终端）、
   L-14（训练模式）、M-1 / M-2 / M-3 / M-5 / M-6 / M-7 / M-8 / M-9 / M-10 / M-11 与 M-4
   剩余（confirm 后的表单状态仍由 releaseInterruptChannel 回收）、M-12 其余（测试辅助入口

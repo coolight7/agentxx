@@ -227,6 +227,12 @@ public:
     static constexpr std::string_view kAgentxxVersion   = agentxx::kVersion;
     static constexpr std::string_view kAgentxxBuildDate = agentxx::kBuildDate;
 
+    /// 历史分页每页条数 (= 首屏尾窗条数, 与 kHistoryPageSize 同一个值)
+    /// - 供客户端运行壳引用 (两个值只能有一个来源)
+    static constexpr uint32_t historyPageSize() noexcept {
+        return kHistoryPageSize;
+    }
+
     /// 复制鼠标选中的文本到系统剪贴板 (鼠标左键拖选后松开时调用, UI 线程):
     /// - 从 FTXUI Screen 的当前 selection 提取文本 (GetSelection, 取上一绘制帧
     ///   累积的选中文本, 与屏幕显示一致, 已含本次拖动终点)

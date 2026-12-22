@@ -174,8 +174,8 @@ static asio::awaitable<void> shutdownAgentPlugins(std::shared_ptr<agent::CodeAge
 // ---------------------------------------------------------------------------
 
 /// TUI 历史分页尾窗大小: 首次接入/切换会话时服务端仅同步末尾 N 条消息
-/// (与会话分页页大小 TUIClientAgentIO::kHistoryPageSize 保持一致量级)
-static constexpr size_t kTuiInitialSyncTailCount = 100;
+/// (与向上滚动分页的页大小是同一个值: TUIClientAgentIO::kHistoryPageSize)
+static constexpr uint32_t kTuiInitialSyncTailCount = TUIClientAgentIO::historyPageSize();
 
 /// 把客户端端点与 agent 接起来并启动会话 (两端经 Channel 直连, 无中间包装层)
 /// - 创建顺序 (建传输对 / 建服务端点 / init / 挂根 / 就绪 / 驱动循环 / hello) 全部
@@ -248,6 +248,71 @@ static asio::awaitable<bool>
         co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
     }
     co_return cond();
+}
+
+/// 关闭流程的轮询等待: 等到条件成立为止 (不设上限), 每 poll 查一次
+/// - 定时器出错 (已取消) 也立即返回, 不会卡在循环里
+template<typename Cond>
+static asio::awaitable<void>
+    waitFor(asio::any_io_executor ex, Cond cond, std::chrono::milliseconds poll) {
+    while (!cond()) {
+        asio::steady_timer timer(ex);
+        timer.expires_after(poll);
+        utilxx_base::AsioErrorCode ec;
+        co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+        if (ec) {
+            co_return;
+        }
+    }
+}
+
+/// 关闭等待的轮询间隔: 驱动循环退出用 20 毫秒, TUI 退出用 200 毫秒
+static constexpr std::chrono::milliseconds kStopPollInterval{20};
+static constexpr std::chrono::milliseconds kTuiStopPollInterval{200};
+
+/// 客户端握手消息 (远程 stdio / TUI 共用一份 capability 列表; 带界面的模式多声明 UI 能力)
+static agent::WireHello makeClientHello(std::string_view token, bool withUi) {
+    agent::WireHello hello;
+    hello.token           = std::string{token};
+    hello.protocolVersion = agent::WireProtocol::kVersion;
+    hello.capabilities    = {
+        std::string{agent::WireProtocol::kCapInputDelivery},
+        std::string{agent::WireProtocol::kCapQueueSnapshot},
+        std::string{agent::WireProtocol::kCapViewAfterSeq},
+    };
+    if (withUi) {
+        hello.capabilities.push_back(std::string{agent::WireProtocol::kCapUiItems});
+        hello.capabilities.push_back(std::string{agent::WireProtocol::kCapUiForm});
+        hello.capabilities.push_back(std::string{agent::WireProtocol::kCapUiPanels});
+    }
+    return hello;
+}
+
+/// 关注会话消息 (远程 stdio / TUI 共用: 序号与已看位置都从 0 起, 尾窗与语言由调用方给)
+static agent::WireSessionFocus makeSessionFocus(
+    agent::AgentIOBase& io,
+    std::string         sessionId,
+    int32_t             historyTail,
+    std::string         language
+) {
+    return agent::WireSessionFocus{
+        .agentId      = io.agentId(),
+        .sessionId    = std::move(sessionId),
+        .reqId        = io.nextReqId(),
+        .lastSeq      = 0,
+        .afterViewSeq = 0,
+        .historyTail  = historyTail,
+        .language     = std::move(language),
+    };
+}
+
+/// 一次性运行壳: 在独立 io_context 上跑一个顶层协程并等它结束
+/// - 异常由 guardedTopLevel 记日志, 不会静默丢弃
+template<typename Coro>
+static void runOneShotCoro(Coro coro, const char* tag) {
+    asio::io_context ctx;
+    asio::co_spawn(ctx, guardedTopLevel(std::move(coro), tag), asio::detached);
+    ctx.run();
 }
 
 template<typename Coro>
@@ -331,11 +396,11 @@ static asio::awaitable<void>
             }
         }
         runtime->stop();
-        while (runtime->running()) {
-            asio::steady_timer timer(clientEx);
-            timer.expires_after(std::chrono::milliseconds(20));
-            co_await timer.async_wait(asio::use_awaitable);
-        }
+        co_await waitFor(
+            clientEx,
+            [runtime]() { return !runtime->running(); },
+            kStopPollInterval
+        );
     }
     co_await shutdownAgentPlugins(agent);
     co_await pluginMgr->shutdownAsync();
@@ -387,11 +452,7 @@ static asio::awaitable<void>
 
     // TUI 模式下输入由 FTXUI 事件循环驱动 (sendUserInputLocked 经 transport 发送)
     // 此处等待 TUI 停止
-    while (tui->running()) {
-        asio::steady_timer timer(clientEx);
-        timer.expires_after(std::chrono::milliseconds(200));
-        co_await timer.async_wait(asio::use_awaitable);
-    }
+    co_await waitFor(clientEx, [tui]() { return !tui->running(); }, kTuiStopPollInterval);
     tui->stop();
 
     // 停止会话并等待其驱动循环退出, 使协程释放对服务端点的持有,
@@ -399,11 +460,11 @@ static asio::awaitable<void>
     // 而触发 channel 的 use-after-free
     if (runtime) {
         runtime->stop();
-        while (runtime->running()) {
-            asio::steady_timer timer(clientEx);
-            timer.expires_after(std::chrono::milliseconds(20));
-            co_await timer.async_wait(asio::use_awaitable);
-        }
+        co_await waitFor(
+            clientEx,
+            [runtime]() { return !runtime->running(); },
+            kStopPollInterval
+        );
     }
     co_await shutdownAgentPlugins(agent);
     co_await pluginMgr->shutdownAsync();
@@ -460,14 +521,7 @@ static asio::awaitable<void> runRemoteStdioAsync(
     XX_LOGI("======= Agentxx Remote Client (stdio, auto-reconnect) =======");
 
     // 连接并握手 (v6: 连接属于 host, 会话在握手后用 session_focus 声明)
-    agent::WireHello hello{
-        .token           = token,
-        .protocolVersion = agent::WireProtocol::kVersion,
-        .capabilities
-        = {std::string{agent::WireProtocol::kCapInputDelivery},
-           std::string{agent::WireProtocol::kCapQueueSnapshot},
-           std::string{agent::WireProtocol::kCapViewAfterSeq}},
-    };
+    agent::WireHello hello = makeClientHello(token, false);
     bool ok = co_await transport->connect(hello);
     if (!ok) {
         XX_LOGE("[remote_cli] connection failed");
@@ -488,15 +542,12 @@ static asio::awaitable<void> runRemoteStdioAsync(
     );
 
     // 关注会话: 远程 CLI 没有滚动翻页界面, historyTail = 0 即完整同步
-    io->sendToPeer(agent::WireSessionFocus{
-        .agentId     = io->agentId(),
-        .sessionId   = sessionId,
-        .reqId       = io->nextReqId(),
-        .lastSeq     = 0,
-        .afterViewSeq = 0,
-        .historyTail = 0,
-        .language    = language.empty() ? std::string{"en"} : std::move(language),
-    });
+    io->sendToPeer(makeSessionFocus(
+        *io,
+        sessionId,
+        0,
+        language.empty() ? std::string{"en"} : std::move(language)
+    ));
 
     // 客户端启动后拉取一次启动信息 (MCP/Skill/Memory)
     io->requestAppendComponentInfo(sessionId);
@@ -547,24 +598,18 @@ void runRemoteStdio(
     std::string         dataDir,
     std::string         language
 ) {
-    asio::io_context ctx;
-    asio::co_spawn(
-        ctx,
-        guardedTopLevel(
-            runRemoteStdioAsync(
-                std::string{url},
-                std::string{token},
-                std::string{model},
-                std::move(plugins),
-                workerThreads,
-                std::move(dataDir),
-                std::move(language)
-            ),
-            "remote stdio"
+    runOneShotCoro(
+        runRemoteStdioAsync(
+            std::string{url},
+            std::string{token},
+            std::string{model},
+            std::move(plugins),
+            workerThreads,
+            std::move(dataDir),
+            std::move(language)
         ),
-        asio::detached
+        "remote stdio"
     );
-    ctx.run();
 }
 
 static asio::awaitable<void> runRemoteTuiAsync(
@@ -607,17 +652,7 @@ static asio::awaitable<void> runRemoteTuiAsync(
     //   返回 false → banner 显示"连接失败 + [重试]"等待用户点击
     // - 用户点击重试 → requestRetry() 置 Connecting 并唤醒 waitRetry 重新循环
     // - TUI 退出 (running_=false) 时流程尽快终止
-    agent::WireHello hello{
-        .token           = token,
-        .protocolVersion = agent::WireProtocol::kVersion,
-        .capabilities
-        = {std::string{agent::WireProtocol::kCapInputDelivery},
-           std::string{agent::WireProtocol::kCapQueueSnapshot},
-           std::string{agent::WireProtocol::kCapViewAfterSeq},
-           std::string{agent::WireProtocol::kCapUiItems},
-           std::string{agent::WireProtocol::kCapUiForm},
-           std::string{agent::WireProtocol::kCapUiPanels}},
-    };
+    agent::WireHello hello = makeClientHello(token, true);
     bool                                       connected = false;
     std::shared_ptr<agent::WsAgentIOTransport> transport;
     while (!connected) {
@@ -674,15 +709,12 @@ static asio::awaitable<void> runRemoteTuiAsync(
     }
 
     // 关注会话: 远程 TUI 与本地 TUI 一致, 首屏只要末尾 N 条, 其余向上滚动时按页拉
-    io->sendToPeer(agent::WireSessionFocus{
-        .agentId      = io->agentId(),
-        .sessionId    = sessionId,
-        .reqId        = io->nextReqId(),
-        .lastSeq      = 0,
-        .afterViewSeq = 0,
-        .historyTail  = static_cast<int32_t>(kTuiInitialSyncTailCount),
-        .language     = TUISettings::instance().languageCode(),
-    });
+    io->sendToPeer(makeSessionFocus(
+        *io,
+        sessionId,
+        static_cast<int32_t>(kTuiInitialSyncTailCount),
+        TUISettings::instance().languageCode()
+    ));
 
     // 客户端启动后拉取一次启动信息 (MCP/Skill/Memory)
     io->requestAppendComponentInfo(sessionId);
@@ -695,11 +727,7 @@ static asio::awaitable<void> runRemoteTuiAsync(
     );
 
     // 等待 TUI 退出
-    while (io->running()) {
-        asio::steady_timer timer(ex);
-        timer.expires_after(std::chrono::milliseconds(200));
-        co_await timer.async_wait(asio::use_awaitable);
-    }
+    co_await waitFor(ex, [io]() { return !io->running(); }, kTuiStopPollInterval);
     io->transport()->close();
     io->stop();
     co_await pluginMgr->shutdownAsync();
@@ -713,23 +741,17 @@ void runRemoteTui(
     size_t              workerThreads,
     std::string         dataDir
 ) {
-    asio::io_context ctx;
-    asio::co_spawn(
-        ctx,
-        guardedTopLevel(
-            runRemoteTuiAsync(
-                std::string{url},
-                std::string{token},
-                std::string{model},
-                std::move(plugins),
-                workerThreads,
-                std::move(dataDir)
-            ),
-            "remote tui"
+    runOneShotCoro(
+        runRemoteTuiAsync(
+            std::string{url},
+            std::string{token},
+            std::string{model},
+            std::move(plugins),
+            workerThreads,
+            std::move(dataDir)
         ),
-        asio::detached
+        "remote tui"
     );
-    ctx.run();
 }
 
 } // namespace client
