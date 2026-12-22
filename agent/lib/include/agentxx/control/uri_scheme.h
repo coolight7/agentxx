@@ -38,15 +38,21 @@ std::string currentExecutablePath();
 /// 查询注册状态 (`exePath` 为空时取当前可执行文件)
 SchemeStatus schemeStatus(std::string_view exePath = {});
 
+/// Linux desktop 文件内容 (路径加引号并转义; 纯字符串生成, 便于测试)
+std::string schemeDesktopFileContent(std::string_view exePath);
+
+/// 从 desktop 文件内容里取 `Exec=` 行的值 (没有时为空)
+std::string schemeDesktopExecValue(std::string_view content);
+
 /// 注册链接处理器 (幂等)
 /// - 已经指向同一个可执行文件时直接返回 true, 不重写注册项
 bool installScheme(std::string& error, std::string_view exePath = {});
 
-/// 取消注册 (本来就未注册时返回 true)
+/// 取消注册 (本来就未注册时返回 true); Linux 同时清掉 mimeapps.list 里的默认关联
 bool uninstallScheme(std::string& error);
 
-/// 启动时调用: 未注册或指向别的可执行文件时写一遍
-/// - 失败只记日志: 控制面其余入口照常可用, 不影响启动
+/// 启动时调用: 只检测并记日志, 未注册时提示用 `agentxx cli scheme install` 注册
+/// - 启动不自动写系统关联; 失败或未注册都不影响控制面其余入口
 void ensureSchemeRegistered();
 
 } // namespace control

@@ -2,13 +2,21 @@
 #include "utilxx_base/log.h"
 #include "fmt/format.h"
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
 #include <system_error>
+#include <vector>
 
 #if XX_IS_WIN_D
 #include <windows.h>
 #elif XX_IS_LINUX_D
+#include <cerrno>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
+#include <sys/wait.h>
 #include <unistd.h>
 #else
 #include <cstdio>
@@ -166,20 +174,117 @@ std::string desktopFilePath() {
     return {};
 }
 
-std::string desktopFileContent(std::string_view exePath) {
-    return fmt::format(
-        "[Desktop Entry]\n"
-        "Type=Application\n"
-        "Name=agentxx\n"
-        "Comment=agentxx 深链接处理\n"
-        "Exec={} cli open %u\n"
-        "MimeType=x-scheme-handler/agentxx;\n"
-        "NoDisplay=true\n"
-        "Terminal=false\n",
-        exePath
-    );
+/// `mimeapps.list` 路径 (`XDG_CONFIG_HOME` 缺省时用 `~/.config`)
+std::string mimeAppsListPath() {
+    if (const char* configHome = std::getenv("XDG_CONFIG_HOME"); configHome != nullptr && *configHome) {
+        return fmt::format("{}/mimeapps.list", configHome);
+    }
+    if (const char* home = std::getenv("HOME"); home != nullptr && *home) {
+        return fmt::format("{}/.config/mimeapps.list", home);
+    }
+    return {};
+}
+
+/// 把 `mimeapps.list` 里 x-scheme-handler/agentxx 的关联行删掉
+void removeSchemeMimeAssociation() {
+    const auto path = mimeAppsListPath();
+    if (path.empty()) {
+        return;
+    }
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) {
+        return;
+    }
+    const std::string content{std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>()};
+    ifs.close();
+    std::string out;
+    bool        changed = false;
+    size_t      pos     = 0;
+    while (pos < content.size()) {
+        size_t end = content.find('\n', pos);
+        std::string_view line{content.data() + pos, end == std::string::npos ? content.size() - pos : end - pos};
+        auto             lineText = line;
+        while (!lineText.empty() && (lineText.front() == ' ' || lineText.front() == '\t')) {
+            lineText.remove_prefix(1);
+        }
+        if (lineText.starts_with("x-scheme-handler/agentxx=")) {
+            changed = true;
+        } else {
+            out.append(line);
+            if (end != std::string::npos) {
+                out.push_back('\n');
+            }
+        }
+        if (end == std::string::npos) {
+            break;
+        }
+        pos = end + 1;
+    }
+    if (!changed) {
+        return;
+    }
+    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    if (ofs) {
+        ofs.write(out.data(), static_cast<std::streamsize>(out.size()));
+    }
+}
+
+/// 跑一条外部命令并最多等 timeoutMs; 返回退出码, -1 = 启动失败, -2 = 超时被杀
+int runCommandBounded(const std::vector<std::string>& args, int timeoutMs) {
+    if (args.empty()) {
+        return -1;
+    }
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        return -1;
+    }
+    if (pid == 0) {
+        std::FILE* devnull = std::fopen("/dev/null", "w");
+        if (devnull != nullptr) {
+            ::dup2(fileno(devnull), STDOUT_FILENO);
+            ::dup2(fileno(devnull), STDERR_FILENO);
+            std::fclose(devnull);
+        }
+        std::vector<char*> argv;
+        argv.reserve(args.size() + 1);
+        for (const auto& arg : args) {
+            argv.push_back(const_cast<char*>(arg.c_str()));
+        }
+        argv.push_back(nullptr);
+        ::execvp(argv[0], argv.data());
+        ::_exit(127);
+    }
+    int  status = 0;
+    const int slices = timeoutMs > 0 ? timeoutMs / 10 : 0;
+    for (int i = 0; i < slices; ++i) {
+        const pid_t done = ::waitpid(pid, &status, WNOHANG);
+        if (done == pid) {
+            return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+        }
+        if (done < 0) {
+            return -1;
+        }
+        const struct timespec slice{0, 10 * 1000 * 1000};
+        ::nanosleep(&slice, nullptr);
+    }
+    ::kill(pid, SIGKILL);
+    ::waitpid(pid, &status, 0);
+    return -2;
 }
 #endif
+
+/// desktop 文件 Exec 字段里给可执行文件路径加引号与转义
+std::string quoteDesktopExecPath(std::string_view exePath) {
+    std::string out = "\"";
+    for (const char ch : exePath) {
+        if (ch == '"' || ch == '`' || ch == '$' || ch == '\\') {
+            out.push_back('\\');
+        }
+        out.push_back(ch);
+    }
+    out.push_back('"');
+    return out;
+}
 
 /// 本进程认为应该注册的命令行 (空 = 本平台不注册)
 std::string expectedCommandFor(std::string_view exePath) {
@@ -189,13 +294,56 @@ std::string expectedCommandFor(std::string_view exePath) {
 #if XX_IS_WIN_D
     return fmt::format("\"{}\" cli open \"%1\"", exePath);
 #elif XX_IS_LINUX_D
-    return fmt::format("{} cli open %u", exePath);
+    return fmt::format("{} cli open %u", quoteDesktopExecPath(exePath));
 #else
     return {};
 #endif
 }
 
 } // namespace
+
+std::string schemeDesktopFileContent(std::string_view exePath) {
+    return fmt::format(
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=agentxx\n"
+        "Comment=agentxx 深链接处理\n"
+        "Exec={} cli open %u\n"
+        "MimeType=x-scheme-handler/agentxx;\n"
+        "NoDisplay=true\n"
+        "Terminal=false\n",
+        quoteDesktopExecPath(exePath)
+    );
+}
+
+std::string schemeDesktopExecValue(std::string_view content) {
+    size_t pos = 0;
+    while (pos <= content.size()) {
+        const size_t end = content.find('\n', pos);
+        auto         line = content.substr(
+            pos,
+            end == std::string_view::npos ? content.size() - pos : end - pos
+        );
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+        if (line.starts_with("Exec=")) {
+            auto value = line.substr(5);
+            while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
+                value.remove_prefix(1);
+            }
+            while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) {
+                value.remove_suffix(1);
+            }
+            return std::string{value};
+        }
+        if (end == std::string_view::npos) {
+            break;
+        }
+        pos = end + 1;
+    }
+    return {};
+}
 
 std::string currentExecutablePath() {
 #if XX_IS_WIN_D
@@ -253,13 +401,26 @@ SchemeStatus schemeStatus(std::string_view exePath) {
         return status;
     }
     std::error_code ec;
-    status.installed = fs::is_regular_file(path, ec);
-    if (status.installed) {
-        status.registeredCommand = status.expectedCommand;
-        status.detail            = fmt::format("desktop 文件已写入: {}", path);
-    } else {
+    if (!fs::is_regular_file(path, ec)) {
         status.detail = fmt::format("未注册 (缺少 {})", path);
+        return status;
     }
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) {
+        status.detail = fmt::format("desktop 文件读不了: {}", path);
+        return status;
+    }
+    const std::string content{std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>()};
+    status.registeredCommand = schemeDesktopExecValue(content);
+    if (status.registeredCommand.empty()) {
+        status.detail = fmt::format("desktop 文件没有 Exec 行: {}", path);
+        return status;
+    }
+    status.installed
+        = !status.expectedCommand.empty() && status.registeredCommand == status.expectedCommand;
+    status.detail = status.installed
+                        ? fmt::format("desktop 文件已指向本可执行文件: {}", path)
+                        : fmt::format("desktop 文件指向别的可执行文件: {}", path);
 #else
     status.supported = false;
     status.detail
@@ -314,29 +475,50 @@ bool installScheme(std::string& error, std::string_view exePath) {
         error = "取不到 XDG_DATA_HOME / HOME";
         return false;
     }
-    std::error_code ec;
-    fs::create_directories(fs::path(path).parent_path(), ec);
-    std::FILE* file = std::fopen(path.c_str(), "wb");
-    if (file == nullptr) {
-        error = fmt::format("写入失败: {}", path);
+    const auto exe = exePath.empty() ? currentExecutablePath() : std::string{exePath};
+    if (exe.empty()) {
+        error = "取不到本可执行文件路径";
         return false;
     }
-    const auto content = desktopFileContent(
-        exePath.empty() ? currentExecutablePath() : std::string{exePath}
-    );
+    std::error_code ec;
+    fs::create_directories(fs::path(path).parent_path(), ec);
+    if (ec) {
+        error = fmt::format("创建目录失败: {} ({})", fs::path(path).parent_path().string(), ec.message());
+        return false;
+    }
+    // 先写临时文件再改名, 写到一半出错不会留下半份 desktop 文件
+    const auto  tmpPath = path + ".tmp";
+    std::FILE*  file    = std::fopen(tmpPath.c_str(), "wb");
+    if (file == nullptr) {
+        error = fmt::format("写入失败: {}", tmpPath);
+        return false;
+    }
+    const auto content = schemeDesktopFileContent(exe);
     const auto written = std::fwrite(content.data(), 1, content.size(), file);
     std::fclose(file);
     if (written != content.size()) {
-        error = fmt::format("写入不完整: {}", path);
+        fs::remove(tmpPath, ec);
+        error = fmt::format("写入不完整: {}", tmpPath);
         return false;
     }
-    // 让 xdg-mime 记住默认程序; 命令不在时只警告, desktop 文件本身仍然有效
-    const int rc = std::system(
-        "xdg-mime default agentxx-handler.desktop x-scheme-handler/agentxx "
-        ">/dev/null 2>&1"
+    fs::rename(tmpPath, path, ec);
+    if (ec) {
+        std::error_code cleanup;
+        fs::remove(tmpPath, cleanup);
+        error = fmt::format("写入失败: {} ({})", path, ec.message());
+        return false;
+    }
+    // 让 xdg-mime 记住默认程序; 命令不在或超时只警告, desktop 文件本身仍然有效
+    const int rc = runCommandBounded(
+        {"xdg-mime", "default", "agentxx-handler.desktop", "x-scheme-handler/agentxx"},
+        3000
     );
     if (rc != 0) {
-        XX_LOGW("[control] xdg-mime did not succeed (rc={}), the default program has to be picked manually in the desktop environment", rc);
+        XX_LOGW(
+            "[control] xdg-mime did not succeed (rc={}), the default program has to be "
+            "picked manually in the desktop environment",
+            rc
+        );
     }
     return true;
 #else
@@ -375,6 +557,7 @@ bool uninstallScheme(std::string& error) {
         error = fmt::format("删除失败: {}", ec.message());
         return false;
     }
+    removeSchemeMimeAssociation();
     return true;
 #else
     error = "本平台不注册链接处理器";
@@ -392,12 +575,12 @@ void ensureSchemeRegistered() {
         XX_LOGD("[control] agentxx:// link handler is registered: {}", status.registeredCommand);
         return;
     }
-    std::string error;
-    if (!installScheme(error)) {
-        XX_LOGW("[control] failed to register the agentxx:// link handler: {}", error);
-        return;
-    }
-    XX_LOGI("[control] registered the agentxx:// link handler: {}", status.expectedCommand);
+    // 启动只检测, 不改系统关联: 注册与卸载由 `agentxx cli scheme install/uninstall` 显式执行
+    XX_LOGI(
+        "[control] agentxx:// link handler is not registered ({}); run `agentxx cli scheme "
+        "install` to register it",
+        status.detail
+    );
 }
 
 } // namespace control

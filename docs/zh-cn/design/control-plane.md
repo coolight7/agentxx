@@ -320,11 +320,13 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 安全约束：链接只放行 `remote_safe` 命令，`local` 一律 `permission_denied`
 （网页也能触发自定义链接，不能让一条链接改本机配置）。链接默认不等执行结果，`--wait` 才等。
 
-系统注册：`tui` / `stdio` / `server` 启动时自动注册（幂等，已指向同一个可执行文件就跳过），
-`agentxx cli scheme status|install|uninstall` 用来查看、修复、移除。Windows 写
-`HKCU\Software\Classes\agentxx`（只占当前用户）；Linux 写
-`~/.local/share/applications/agentxx-handler.desktop` 并让 `xdg-mime` 记住；macOS 的终端
-程序没有 `.app` 包，系统不会把链接投给它，所以只报告不支持。
+系统注册：启动时只检测并把状态写日志（未注册时提示用 `agentxx cli scheme install` 注册），
+不在启动时改系统关联；`agentxx cli scheme status|install|uninstall` 用来查看、注册、移除。
+Windows 写 `HKCU\Software\Classes\agentxx`（只占当前用户）；Linux 写
+`~/.local/share/applications/agentxx-handler.desktop`（`Exec=` 里的可执行文件路径加引号并转义），
+注册状态按文件里的 `Exec=` 行与本可执行文件比对，注册用有等待上限的子进程跑 `xdg-mime`，卸载同时
+清掉 `mimeapps.list` 里的 `x-scheme-handler/agentxx` 关联；macOS 的终端程序没有 `.app` 包，
+系统不会把链接投给它，所以只报告不支持。
 
 ## 7. 命令怎么落到会话
 

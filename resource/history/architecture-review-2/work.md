@@ -692,6 +692,18 @@
     `input.send` 无会话时新建并记为默认），`testSessionStoreCommands` 加断言：
     `session.rename` 忽略 `args["id"]`、没给调用会话时回 `session_not_found`；
     `control_commands`（326 通过）与其余控制面测试全绿。更新中文 `control-plane.md` 的寻址说明。
+- 链接注册器 Linux 分支修正（H-11）：
+  - `uri_scheme.h` / `uri_scheme.cpp` 新增 `schemeDesktopFileContent` 与 `schemeDesktopExecValue`
+    （平台无关的纯函数）；desktop 文件 `Exec=` 里的可执行文件路径加引号并转义 `"` / `` ` `` /
+    `$` / `\`；Linux `schemeStatus` 读 desktop 文件内容取 `Exec=` 行并与期望命令行比对，
+    不再只看文件是否存在；`installScheme` 检查 `create_directories` 错误码，先写临时文件再改名，
+    `xdg-mime` 改用有等待上限的子进程（超时 kill）不再 `std::system`；`uninstallScheme` 额外
+    删掉 `mimeapps.list` 里 `x-scheme-handler/agentxx` 的关联行。
+  - `ensureSchemeRegistered` 改为只检测并记日志（未注册时提示运行 `agentxx cli scheme install`），
+    启动不再自动改系统关联。
+  - 回归：`test_control_uri` 新增 desktop 内容生成、`Exec=` 解析（空格路径、转义字符、无 Exec、
+    CRLF）断言；`control_uri`（87）、`control_commands`（363）、`control_info`（116）、
+    `boundaries`（24 条规则）全绿。更新中文 `control-plane.md` §6.2。
 - 公开路由、外部协议字段与限流响应头（H-12）：
   - `info.h` / `info.cpp` 新增 `buildPublicInfoJson`（与 `buildInfoJson` 同一份字段，去掉
     `process` 段）与 `buildActiveJson`（外部发现协议的固定字段与身份字段集中在一处生成）；
@@ -739,7 +751,7 @@
   - 验证：`windows_debug_build.bat --quick all` 通过；`control_commands`（326）、`control_mcp`、
     `control_info`、`control_identity`、`control_uri`、`mcp`（421）全绿。
 - 未完成（转入后续批次或另开任务）：
-  H-3 / H-9 / H-10 / H-11、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
+  H-3 / H-9 / H-10、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
 
 ### 第 5 批：客户端与 TUI
 

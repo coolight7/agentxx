@@ -8,6 +8,7 @@
 #include "agentxx-test/core/test_control_uri.h"
 
 #include "agentxx/control/deeplink.h"
+#include "agentxx/control/uri_scheme.h"
 #include "fmt/format.h"
 #include <string>
 #include <vector>
@@ -301,6 +302,30 @@ TestResult testControlUri() {
         XX_TEST_EXPECT_FALSE(choice.runtime.has_value());
         XX_TEST_EXPECT_TRUE(choice.error.find("D:/work/a") != std::string::npos);
         XX_TEST_EXPECT_TRUE(choice.error.find("D:/work/b") != std::string::npos);
+    }
+
+    // ---- Linux desktop 文件内容与 Exec 行解析 ----
+    {
+        const auto content = control::schemeDesktopFileContent("/opt/agent apps/agentxx");
+        XX_TEST_EXPECT_TRUE(content.find("[Desktop Entry]") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(content.find("Exec=\"/opt/agent apps/agentxx\" cli open %u") != std::string::npos);
+        XX_TEST_EXPECT_EQ(
+            control::schemeDesktopExecValue(content),
+            std::string{"\"/opt/agent apps/agentxx\" cli open %u"}
+        );
+        // 路径里的引号 / 反斜杠 / 美元符转义
+        const auto escaped = control::schemeDesktopFileContent("/tmp/a\"b\\c$d");
+        XX_TEST_EXPECT_EQ(
+            control::schemeDesktopExecValue(escaped),
+            std::string{"\"/tmp/a\\\"b\\\\c\\$d\" cli open %u"}
+        );
+        // 没有 Exec 行 / 空内容时返回空; CRLF 也认
+        XX_TEST_EXPECT_EQ(control::schemeDesktopExecValue("[Desktop Entry]\nName=x\n"), std::string{});
+        XX_TEST_EXPECT_EQ(control::schemeDesktopExecValue(""), std::string{});
+        XX_TEST_EXPECT_EQ(
+            control::schemeDesktopExecValue("[Desktop Entry]\r\nExec= /usr/bin/x cli open %u \r\n"),
+            std::string{"/usr/bin/x cli open %u"}
+        );
     }
 
     return TestResult{g_cu_passed, g_cu_failed};

@@ -195,8 +195,8 @@ static std::shared_ptr<agentxx::control::RuntimeRegistry> startRuntimeIdentity(
         identity.workDir
     );
     registry->start(std::move(identity));
-    // 链接处理器跟有监听入口的形态一起注册 (幂等): 调试构建与正式构建互相覆盖,
-    // 与仓库里其它 GUI 程序的做法一致。失败只记日志, 不影响启动。
+    // 启动只检测链接处理器状态并记日志; 注册 / 卸载由 `agentxx cli scheme install|uninstall`
+    // 显式执行, 不在启动时改系统关联。失败只记日志, 不影响启动。
     ensureSchemeRegistered();
     return registry;
 }
