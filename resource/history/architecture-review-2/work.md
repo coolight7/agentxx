@@ -555,13 +555,20 @@
     `sendStdioRequest` 的写入改走 `writeStdioLine`。
   - 回归测试：`test_mcp.cpp` 新增 `test_mcp_client_stdio_destructor`（不调用 `close()`
     直接释放最后一个引用，`weak_ptr` 应过期）。
+- `McpClient` 的 HTTP 路径（G-12 其余）：
+  - `sendModernHttpRequest` 与 `sendHttpRequest` 重复的 SSE 响应解析抽成匿名命名空间的
+    `matchSseResponse(body, id)`：取 `message` 或空事件解析 JSON（坏数据记 warn 后跳过），
+    匹配整数 id 与数字字符串 id。
+  - `discoverSseEndpoint` 的 `try/catch (...)` 改为 `catchErrorAsync`，探测失败记 warn
+    （含 URL 与错误信息）后仍退回直接 POST `serverUrl`。
+  - `sendRawNotification` 不再丢弃结果：HTTP 投递失败或非 2xx 记 warn，stdio 写入失败记
+    warn。
 - 验证：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn` 的
   `a2a`（200 通过）、`acp`（74 通过）、`cancel`（46）、`agent`（217）、`agent_host`
-  （271）、`subagent_tool`（143）、`mcp`（412）全绿。
+  （271）、`subagent_tool`（143）、`mcp`（412；G-12 其余改后复跑同样 412）全绿。
 - 未完成（转入后续批次或另开任务）：G-5 / G-7（JSON-RPC 封装与两个 provider 的 HTTP /
   流式收尾合并）、G-10 其余（ACP HTTP SSE 通知通道）、G-11 其余
-  （`SendStreamingMessage` 同走同步路径）、G-12 其余（两份 HTTP 请求流程合并、SSE 端点
-  发现的 `catch (...)`、`sendRawNotification` 丢弃响应）、G-13（非流式请求取消）、
+  （`SendStreamingMessage` 同走同步路径）、G-13（非流式请求取消）、
   H-1 / H-2 / H-3 / H-4 / H-6 / H-7 / H-8 / H-9 / H-10 / H-11 / H-12 / H-13 / H-14 与
   H-5 其余（解析与 HTTP 小工具合并）、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 /
   I-12 / I-13。

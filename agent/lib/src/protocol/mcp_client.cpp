@@ -217,6 +217,45 @@ std::string quoteWindowsArgument(std::string_view arg) {
     return out;
 }
 #endif
+
+/// 从 SSE 文本中取匹配请求 id 的 JSON-RPC 响应 (message 事件)
+std::expected<json, std::string> matchSseResponse(std::string_view body, int64_t id) {
+    const auto events = McpClient::parseSseEvents(body);
+    for (const auto& ev : events) {
+        if (ev.event != "message" && !ev.event.empty()) {
+            continue;
+        }
+        json j;
+        const bool parsed = agentxx::util::catchError<bool>(
+            [&]() -> bool {
+                j = json::parse(ev.data);
+                return true;
+            },
+            [&](std::string) -> bool {
+                XX_LOGW(
+                    "[McpClient] ignoring malformed SSE data: {}",
+                    ev.data.substr(0, 128)
+                );
+                return false;
+            }
+        );
+        if (!parsed || !j.contains("id") || j["id"].is_null()) {
+            continue;
+        }
+        const auto& respId  = j["id"];
+        bool        idMatch = false;
+        if (respId.is_number_integer()) {
+            idMatch = respId.get<int64_t>() == id;
+        } else if (respId.is_string()) {
+            idMatch = respId.get<std::string>() == std::to_string(id);
+        }
+        if (idMatch) {
+            return j;
+        }
+    }
+    return std::unexpected{fmt::format("no matching response in SSE stream for id {}", id)};
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -1505,25 +1544,41 @@ asio::awaitable<void> McpClient::discoverSseEndpoint() {
     headers.set("Accept", "text/event-stream");
 
     std::string sseBody;
-    try {
-        co_await utilxx::HttpClient::requestSseAsync(
-            "GET",
-            sseUrl,
-            "",
-            "",
-            headers,
-            utilxx::HttpClient::RequestConfig{
-                .readChunkTimeout = std::min(config_.initTimeout, std::chrono::milliseconds(800))
-            },
-            [&](std::string_view chunk) -> bool {
-                sseBody.append(chunk);
-                if (sseBody.find("\n\n") != std::string::npos) {
-                    return true; // 收到初始 endpoint 事件后立即关闭连接
+    const bool  requestOk = co_await agentxx::util::catchErrorAsync<bool>(
+        [&]() -> asio::awaitable<bool> {
+            co_await utilxx::HttpClient::requestSseAsync(
+                "GET",
+                sseUrl,
+                "",
+                "",
+                headers,
+                utilxx::HttpClient::RequestConfig{
+                    .readChunkTimeout = std::min(
+                        config_.initTimeout,
+                        std::chrono::milliseconds(800)
+                    )
+                },
+                [&](std::string_view chunk) -> bool {
+                    sseBody.append(chunk);
+                    if (sseBody.find("\n\n") != std::string::npos) {
+                        return true; // 收到初始 endpoint 事件后立即关闭连接
+                    }
+                    return false;
                 }
-                return false;
-            }
-        );
-    } catch (...) {
+            );
+            co_return true;
+        },
+        [&](std::string errmsg) -> asio::awaitable<bool> {
+            XX_LOGW(
+                "[McpClient] SSE endpoint discovery failed ({}), using serverUrl directly: {}",
+                sseUrl,
+                errmsg
+            );
+            co_return false;
+        }
+    );
+    if (!requestOk) {
+        // 旧版 HTTP+SSE 传输探测失败: 退回直接 POST serverUrl
         httpMessageUrl_ = config_.serverUrl;
         sseDiscovered_.store(true);
         co_return;
@@ -1803,44 +1858,7 @@ asio::awaitable<std::expected<json, std::string>>
 
     auto ct = httpResp.contentType();
     if (httpResp.isTextContentType(ct) && ct.find("event-stream") != std::string::npos) {
-        // SSE 流响应: 找匹配 id 的 message 事件
-        auto events = parseSseEvents(httpResp.body);
-        for (const auto& ev : events) {
-            if (ev.event == "message" || ev.event.empty()) {
-                bool matched = false;
-                json resultJson;
-                co_await agentxx::util::catchErrorAsync<bool>(
-                    [&]() -> asio::awaitable<bool> {
-                        json j = json::parse(ev.data);
-                        if (j.contains("id") && !j["id"].is_null()) {
-                            auto respId  = j["id"];
-                            bool idMatch = false;
-                            if (respId.is_number_integer()) {
-                                idMatch = respId.get<int64_t>() == id;
-                            } else if (respId.is_string()) {
-                                idMatch = respId.get<std::string>() == std::to_string(id);
-                            }
-                            if (idMatch) {
-                                matched    = true;
-                                resultJson = std::move(j);
-                            }
-                        }
-                        co_return true;
-                    },
-                    [&](std::string) -> asio::awaitable<bool> {
-                        XX_LOGW(
-                            "[McpClient] ignoring malformed SSE data: {}",
-                            ev.data.substr(0, 128)
-                        );
-                        co_return false;
-                    }
-                );
-                if (matched) {
-                    co_return resultJson;
-                }
-            }
-        }
-        co_return std::unexpected{fmt::format("no matching response in SSE stream for id {}", id)};
+        co_return matchSseResponse(httpResp.body, id);
     }
 
     auto bodyJson = httpResp.bodyJson();
@@ -1924,44 +1942,7 @@ asio::awaitable<std::expected<json, std::string>>
 
     auto ct = httpResp.contentType();
     if (httpResp.isTextContentType(ct) && ct.find("event-stream") != std::string::npos) {
-        auto events = parseSseEvents(httpResp.body);
-        for (const auto& ev : events) {
-            if (ev.event == "message" || ev.event.empty()) {
-                bool matched = false;
-                json resultJson;
-                // 非法 SSE data 记录日志并跳过, 不中断整个流的处理
-                co_await agentxx::util::catchErrorAsync<bool>(
-                    [&]() -> asio::awaitable<bool> {
-                        json j = json::parse(ev.data);
-                        if (j.contains("id") && !j["id"].is_null()) {
-                            auto respId  = j["id"];
-                            bool idMatch = false;
-                            if (respId.is_number_integer()) {
-                                idMatch = respId.get<int64_t>() == id;
-                            } else if (respId.is_string()) {
-                                idMatch = respId.get<std::string>() == std::to_string(id);
-                            }
-                            if (idMatch) {
-                                matched    = true;
-                                resultJson = std::move(j);
-                            }
-                        }
-                        co_return true;
-                    },
-                    [&](std::string) -> asio::awaitable<bool> {
-                        XX_LOGW(
-                            "[McpClient] ignoring malformed SSE data: {}",
-                            ev.data.substr(0, 128)
-                        );
-                        co_return false;
-                    }
-                );
-                if (matched) {
-                    co_return resultJson;
-                }
-            }
-        }
-        co_return std::unexpected{fmt::format("no matching response in SSE stream for id {}", id)};
+        co_return matchSseResponse(httpResp.body, id);
     }
 
     auto bodyJson = httpResp.bodyJson();
@@ -2277,16 +2258,32 @@ asio::awaitable<void> McpClient::sendRawNotification(std::string_view method, co
     }
 
     if (config_.isHttp()) {
-        auto                  url  = httpMessageUrl_.empty() ? config_.serverUrl : httpMessageUrl_;
-        [[maybe_unused]] auto resp = co_await utilxx::HttpClient::postAsync(
+        auto url  = httpMessageUrl_.empty() ? config_.serverUrl : httpMessageUrl_;
+        auto resp = co_await utilxx::HttpClient::postAsync(
             url,
             req,
             buildHttpHeaders(),
             utilxx::HttpClient::RequestConfig{.readChunkTimeout = config_.requestTimeout}
         );
+        if (!resp.has_value()) {
+            XX_LOGW(
+                "[McpClient] HTTP notification `{}` failed: {}",
+                method,
+                resp.error()
+            );
+        } else if (resp.value().status / 100 != 2) {
+            XX_LOGW(
+                "[McpClient] HTTP notification `{}` got HTTP {}: {}",
+                method,
+                resp.value().status,
+                resp.value().body.substr(0, 256)
+            );
+        }
     } else if (config_.isStdio()) {
         auto reqStr = fmt::format("{}\n", req.dump());
-        co_await writeStdioLine(reqStr);
+        if (!co_await writeStdioLine(reqStr)) {
+            XX_LOGW("[McpClient] stdio notification `{}` write failed", method);
+        }
     }
     co_return;
 }
