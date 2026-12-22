@@ -401,30 +401,21 @@ ftxui::Element ContextOverlay::buildMessageBody(const utilxx_base::Json& m) {
 }
 
 Element ContextOverlay::OnRender() {
-    const auto& theme    = *ctx_.theme;
-    const auto& msgsPtr  = ctx_.frameState->contextMessages;
-    const auto  termSize = ctx_.terminalSize();
-
-    const int margin = 2;
-    const int termW  = termSize.dimx;
-    const int termH  = termSize.dimy;
-    const int wantW  = std::max(60, termW * 4 / 5);
-    const int wantH  = std::max(14, termH * 4 / 5);
-    const int availW = std::max(1, termW - margin * 2);
-    const int availH = std::max(1, termH - margin * 2);
-    const int popupW = std::min(wantW, availW);
-    const int popupH = std::min(wantH, availH);
+    const auto& theme   = *ctx_.theme;
+    const auto& msgsPtr = ctx_.frameState->contextMessages;
 
     auto title = trf("ctx.title", (msgsPtr && msgsPtr->is_array()) ? msgsPtr->size() : 0);
 
     // 先渲染滚动区, 再返回整体布局; 折叠头命中区域由事件处理时
     // 从 scrollable_->visibleBoxes() 实时反推 (见 headerBoxes/handleHeaderClick)
-    Element body = scrollable_->Render() | flex;
-
-    const auto style = TuiSurfaceStyle::fromTheme(theme);
-    return tuiSurfacePopup(style, title, std::move(body), tr("ctx.hint"))
-           | size(WIDTH, GREATER_THAN, popupW) | size(WIDTH, LESS_THAN, popupW)
-           | size(HEIGHT, GREATER_THAN, popupH) | size(HEIGHT, LESS_THAN, popupH);
+    return overlayPopupFrame(
+        ctx_,
+        theme,
+        title,
+        tr("ctx.hint"),
+        *scrollable_,
+        OverlayPopupRule{.widthFrac = 0.8, .heightFrac = 0.8, .minWidth = 60, .minHeight = 14}
+    );
 }
 
 bool ContextOverlay::OnEvent(Event event) {
@@ -446,34 +437,7 @@ bool ContextOverlay::OnEvent(Event event) {
         return true;
     }
     // 键盘滚动 / 折叠切换 (与 MermaidDiagramOverlay 等弹窗交互一致)
-    if (event == Event::ArrowUp) {
-        scrollable_->setScrollOffset(scrollable_->scrollOffset() - 1);
-        scrollable_->setStickToBottom(false);
-        ctx_.postRedraw();
-        return true;
-    }
-    if (event == Event::ArrowDown) {
-        scrollable_->setScrollOffset(scrollable_->scrollOffset() + 1);
-        if (scrollable_->totalHeight() - scrollable_->viewportHeight()
-            <= scrollable_->scrollOffset()) {
-            scrollable_->setStickToBottom(true);
-        }
-        ctx_.postRedraw();
-        return true;
-    }
-    if (event == Event::PageUp) {
-        scrollable_->setScrollOffset(scrollable_->scrollOffset() - scrollable_->viewportHeight());
-        scrollable_->setStickToBottom(false);
-        ctx_.postRedraw();
-        return true;
-    }
-    if (event == Event::PageDown) {
-        scrollable_->setScrollOffset(scrollable_->scrollOffset() + scrollable_->viewportHeight());
-        if (scrollable_->totalHeight() - scrollable_->viewportHeight()
-            <= scrollable_->scrollOffset()) {
-            scrollable_->setStickToBottom(true);
-        }
-        ctx_.postRedraw();
+    if (overlayScrollByKey(ctx_, scrollable_, event)) {
         return true;
     }
     // Enter / Space: 切换视口内首个可见消息的折叠状态

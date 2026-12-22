@@ -190,6 +190,10 @@
 弹窗统一用 [surface.h](/agent/client/include/agentxx-client/io/tui/surface.h) 的面性风格外框
 (圆角 + 标题栏/内容区/底栏分区, 不画边框与分割线); 文案统一走
 [tui_i18n.h](/agent/client/include/agentxx-client/io/tui/framework/tui_i18n.h) 的 `tr()/trf()`。
+可滚动弹窗 (文本/补丁/自定义/上下文/快捷键/关于/失败组件/模型配置/mermaid) 的宽高与外框由
+[overlays_internal.h](/agent/client/src/io/tui/components/overlays_internal.h) 的
+`overlayPopupFrame()` 按 `OverlayPopupRule` 算, 滚动键统一走 `overlayScrollByKey()`
+(Up/Down 一行、PageUp/PageDown 一页、Home/End 首尾, 滚到底恢复吸附)。
 
 ### 2.3 命中检测: 命中登记表
 

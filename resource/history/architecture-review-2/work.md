@@ -1233,10 +1233,23 @@
 - 验证（O-4）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
   -f tui_ui_items tui_widget tui_sidebar tui_surface tui_settings tui_stream client_plugins
   ui_items` 全绿（5149 通过）；`boundaries` 25 条规则通过。
+- 弹窗几何与滚动键统一（M-2）：`overlays_internal.h` 新增 `OverlayPopupRule`、
+  `overlayPopupBox()`（按屏占比、上下限与边距算宽高）与 `overlayPopupFrame()`（面性外框 +
+  标题 + 可滚动内容 + 提示）; `overlayScrollByKey()` 扩展为 Up/Down、PageUp/PageDown、
+  Home/End（向上滚取消吸附、End 恢复吸附、向下滚到底恢复吸附）。Mermaid、Context、
+  KeybindList、About、FailedComponents 里手写的宽高计算与上/下滚动块改为调这两个函数
+  （后四个补上 PageUp/PageDown，About/FailedComponents 再补 Home/End）; Text/Diff/Custom
+  的 `overlayFrame` 改为由 `OverlayOptions` 得出规则后调 `overlayPopupFrame`，删掉局部
+  `overlayPopupSize`; ModelConfigOverlay 改为 `overlayPopupFrame`; FailedComponentsOverlay
+  保留自定义标题配色，只共用宽高计算。测试：`--quick all` 后跑 `boundaries tui_settings
+  tui_surface tui_input tui_sidebar tui_context_overlay tui_interrupt tui_scroll
+  tui_lazy_view tui_form tui_widget tui_model tui_theme ui_snapshot tui_ui_items
+  tui_tool_header ui_capabilities` 全绿（9461 通过）；`docs/zh-cn/design/tui.md` §2.2 补说明。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
-  L-3（未用配置加载入口与默认值集中）、M-1 / M-2 /
+  L-3（未用配置加载入口与默认值集中）、M-1 /
   M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1。
-  （M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完；O-2、O-8、O-4 本次完成。）
+  （M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完；O-2、O-8、O-4、M-2
+  本次完成。）
 
 ### 第 6 批：插件群与 benchmark
 

@@ -560,28 +560,19 @@ void ModelConfigOverlay::buildItems() {
 
 Element ModelConfigOverlay::OnRender() {
     const auto& theme = *ctx_.theme;
-    double      wFrac = 0.7, hFrac = 0.85;
-    int         popupW = 0, popupH = 0;
-    const auto  termSize = ctx_.terminalSize();
-    popupW               = std::clamp(
-        static_cast<int>(static_cast<double>(termSize.dimx) * wFrac),
-        40,
-        std::max(40, termSize.dimx - 4)
+    return overlayPopupFrame(
+        ctx_,
+        theme,
+        tr("model.form.title"),
+        tr("model.form.hint"),
+        *scrollable_,
+        OverlayPopupRule{
+            .widthFrac  = 0.7,
+            .heightFrac = 0.85,
+            .minWidth   = 40,
+            .minHeight  = 10,
+        }
     );
-    popupH = std::clamp(
-        static_cast<int>(static_cast<double>(termSize.dimy) * hFrac),
-        10,
-        std::max(10, termSize.dimy - 4)
-    );
-    const auto style = TuiSurfaceStyle::fromTheme(theme);
-    return tuiSurfacePopup(
-               style,
-               tr("model.form.title"),
-               scrollable_->Render() | flex,
-               tr("model.form.hint")
-           )
-           | size(WIDTH, GREATER_THAN, popupW) | size(WIDTH, LESS_THAN, popupW)
-           | size(HEIGHT, GREATER_THAN, popupH) | size(HEIGHT, LESS_THAN, popupH);
 }
 
 bool ModelConfigOverlay::OnEvent(Event event) {

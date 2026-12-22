@@ -108,27 +108,14 @@ ftxui::Element MermaidDiagramOverlay::OnRender() {
     const auto& theme = *ctx_.theme;
     // 标题: 插件自定义优先, 空则回退通用翻译
     const std::string titleText = title_.empty() ? std::string(tr("graph.title")) : title_;
-    const int         margin    = 2;
-    const auto        termSize  = ctx_.terminalSize();
-    const int         termW     = termSize.dimx;
-    const int         termH     = termSize.dimy;
-    const int         wantW     = std::max(40, termW * 4 / 5);
-    const int         wantH     = std::max(14, termH * 4 / 5);
-    const int         availW    = std::max(1, termW - margin * 2);
-    const int         availH    = std::max(1, termH - margin * 2);
-    const int         popupW    = std::min(wantW, availW);
-    const int         popupH    = std::min(wantH, availH);
-    const auto        style     = TuiSurfaceStyle::fromTheme(theme);
-    return tuiSurfacePopup(
-               style,
-               titleText,
-               scrollable_->Render() | ftxui::flex,
-               tr("overlay.scrollHint")
-           )
-           | ftxui::size(ftxui::WIDTH, ftxui::GREATER_THAN, popupW)
-           | ftxui::size(ftxui::WIDTH, ftxui::LESS_THAN, popupW)
-           | ftxui::size(ftxui::HEIGHT, ftxui::GREATER_THAN, popupH)
-           | ftxui::size(ftxui::HEIGHT, ftxui::LESS_THAN, popupH);
+    return overlayPopupFrame(
+        ctx_,
+        theme,
+        titleText,
+        tr("overlay.scrollHint"),
+        *scrollable_,
+        OverlayPopupRule{.widthFrac = 0.8, .heightFrac = 0.8, .minWidth = 40, .minHeight = 14}
+    );
 }
 
 bool MermaidDiagramOverlay::OnEvent(ftxui::Event event) {
@@ -144,19 +131,7 @@ bool MermaidDiagramOverlay::OnEvent(ftxui::Event event) {
         }
         return true;
     }
-    if (event == ftxui::Event::ArrowUp) {
-        scrollable_->setScrollOffset(scrollable_->scrollOffset() - 1);
-        scrollable_->setStickToBottom(false);
-        ctx_.postRedraw();
-        return true;
-    }
-    if (event == ftxui::Event::ArrowDown) {
-        scrollable_->setScrollOffset(scrollable_->scrollOffset() + 1);
-        if (scrollable_->totalHeight() - scrollable_->viewportHeight()
-            <= scrollable_->scrollOffset()) {
-            scrollable_->setStickToBottom(true);
-        }
-        ctx_.postRedraw();
+    if (overlayScrollByKey(ctx_, scrollable_, event)) {
         return true;
     }
     return true;
@@ -169,25 +144,16 @@ bool MermaidDiagramOverlay::OnEvent(ftxui::Event event) {
 
 namespace {
 
-/// 通用 overlay 弹窗尺寸: 宽/高按屏占比, 不超过可用空间, 双约束防塌缩
-/// (抄 Mermaid/Failed: 惰性 viewport 自然高度会塌缩成单行, 必须同时给
-/// GREATER_THAN 下限)
-void overlayPopupSize(
-    const TUICtx& ctx,
-    double        widthFrac,
-    double        heightFrac,
-    int&          popupW,
-    int&          popupH
-) {
-    const auto termSize = ctx.terminalSize();
-    const int  termW    = termSize.dimx;
-    const int  termH    = termSize.dimy;
-    const int  wantW    = std::max(40, static_cast<int>(static_cast<double>(termW) * widthFrac));
-    const int  wantH    = std::max(10, static_cast<int>(static_cast<double>(termH) * heightFrac));
-    const int  availW   = std::max(1, termW - 4);
-    const int  availH   = std::max(1, termH - 4);
-    popupW              = std::min(wantW, availW);
-    popupH              = std::min(wantH, availH);
+/// 弹窗选项 → 几何规则 (通用 overlay 的宽高比例由选项决定)
+OverlayPopupRule overlayRuleOf(const OverlayOptions& options) {
+    double wFrac = 0.6, hFrac = 0.8;
+    options.resolveFractions(wFrac, hFrac);
+    return OverlayPopupRule{
+        .widthFrac  = wFrac,
+        .heightFrac = hFrac,
+        .minWidth   = 40,
+        .minHeight  = 10,
+    };
 }
 
 Element overlayFrame(
@@ -197,17 +163,10 @@ Element overlayFrame(
     Scrollable&           scrollable,
     const OverlayOptions& options = {}
 ) {
-    double wFrac = 0.6, hFrac = 0.8;
-    options.resolveFractions(wFrac, hFrac);
-    int popupW = 0, popupH = 0;
-    overlayPopupSize(ctx, wFrac, hFrac, popupW, popupH);
-    const auto style = TuiSurfaceStyle::fromTheme(theme);
     // 底栏: 选项关闭时不显示提示 (面性风格下底栏是独立分区, 无提示则不渲染)
     const std::string footer
         = options.footer ? std::string{tr("overlay.scrollHint")} : std::string{};
-    return tuiSurfacePopup(style, title, scrollable.Render() | flex, footer)
-           | size(WIDTH, GREATER_THAN, popupW) | size(WIDTH, LESS_THAN, popupW)
-           | size(HEIGHT, GREATER_THAN, popupH) | size(HEIGHT, LESS_THAN, popupH);
+    return overlayPopupFrame(ctx, theme, title, footer, scrollable, overlayRuleOf(options));
 }
 
 } // namespace
@@ -497,11 +456,10 @@ std::vector<ScrollItem> DiffOverlay::buildItems() {
     if (measured > 0) {
         rc.width = measured;
     } else {
-        double wFrac = 0.6, hFrac = 0.8;
-        int    popupW = 0, popupH = 0;
-        options_.resolveFractions(wFrac, hFrac);
-        overlayPopupSize(ctx_, wFrac, hFrac, popupW, popupH);
-        rc.width = std::max(20, popupW - 4); // 外框左右各 2 格内边距
+        // 首帧还没测过: 按弹窗尺寸估算 (外框左右各 2 格内边距)
+        const auto [popupW, popupH] = overlayPopupBox(ctx_, overlayRuleOf(options_));
+        (void)popupH;
+        rc.width = std::max(20, popupW - 4);
     }
     // 弹窗内容按整行铺开, 缩进由外框提供
     rc.indent         = 0;

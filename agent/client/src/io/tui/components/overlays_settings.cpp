@@ -611,24 +611,22 @@ std::vector<ScrollItem> KeybindListOverlay::buildItems() {
 }
 
 Element KeybindListOverlay::OnRender() {
-    const auto& theme    = *ctx_.theme;
-    const auto  termSize = ctx_.terminalSize();
-    const int   margin   = 2;
-    const int   termW    = std::max(1, termSize.dimx);
-    const int   termH    = std::max(1, termSize.dimy);
-    const int   wantW    = std::max(44, std::min(78, termW * 4 / 5));
-    const int   wantH    = std::max(10, std::min(24, termH * 4 / 5));
-    const int   popupW   = std::min(wantW, std::max(1, termW - margin * 2));
-    const int   popupH   = std::min(wantH, std::max(1, termH - margin * 2));
-    const auto  style    = TuiSurfaceStyle::fromTheme(theme);
-    return tuiSurfacePopup(
-               style,
-               tr("keybind.title"),
-               scrollable_->Render() | flex,
-               tr("keybind.hint")
-           )
-           | size(WIDTH, GREATER_THAN, popupW) | size(WIDTH, LESS_THAN, popupW)
-           | size(HEIGHT, GREATER_THAN, popupH) | size(HEIGHT, LESS_THAN, popupH);
+    const auto& theme = *ctx_.theme;
+    return overlayPopupFrame(
+        ctx_,
+        theme,
+        tr("keybind.title"),
+        tr("keybind.hint"),
+        *scrollable_,
+        OverlayPopupRule{
+            .widthFrac  = 0.8,
+            .heightFrac = 0.8,
+            .minWidth   = 44,
+            .minHeight  = 10,
+            .maxWidth   = 78,
+            .maxHeight  = 24,
+        }
+    );
 }
 
 bool KeybindListOverlay::OnEvent(Event event) {
@@ -644,47 +642,7 @@ bool KeybindListOverlay::OnEvent(Event event) {
         }
         return true;
     }
-    if (event == Event::ArrowUp) {
-        scrollable_->setScrollOffset(scrollable_->scrollOffset() - 1);
-        scrollable_->setStickToBottom(false);
-        ctx_.postRedraw();
-        return true;
-    }
-    if (event == Event::ArrowDown) {
-        scrollable_->setScrollOffset(scrollable_->scrollOffset() + 1);
-        if (scrollable_->totalHeight() - scrollable_->viewportHeight()
-            <= scrollable_->scrollOffset()) {
-            scrollable_->setStickToBottom(true);
-        }
-        ctx_.postRedraw();
-        return true;
-    }
-    if (event == Event::PageUp) {
-        scrollable_->setScrollOffset(scrollable_->scrollOffset() - scrollable_->viewportHeight());
-        scrollable_->setStickToBottom(false);
-        ctx_.postRedraw();
-        return true;
-    }
-    if (event == Event::PageDown) {
-        scrollable_->setScrollOffset(scrollable_->scrollOffset() + scrollable_->viewportHeight());
-        if (scrollable_->totalHeight() - scrollable_->viewportHeight()
-            <= scrollable_->scrollOffset()) {
-            scrollable_->setStickToBottom(true);
-        }
-        ctx_.postRedraw();
-        return true;
-    }
-    if (event == Event::Home) {
-        scrollable_->setScrollOffset(0);
-        scrollable_->setStickToBottom(false);
-        ctx_.postRedraw();
-        return true;
-    }
-    if (event == Event::End) {
-        // 偏移越界由滚动容器在下次布局时校正到"内容底部"
-        scrollable_->setScrollOffset(scrollable_->totalHeight());
-        scrollable_->setStickToBottom(true);
-        ctx_.postRedraw();
+    if (overlayScrollByKey(ctx_, scrollable_, event)) {
         return true;
     }
     // 只读弹窗: 其余按键忽略 (模态, 不得落到被遮挡的主界面)
@@ -896,21 +854,22 @@ std::vector<ScrollItem> AboutOverlay::buildItems() {
 }
 
 Element AboutOverlay::OnRender() {
-    const auto& theme    = *ctx_.theme;
-    const auto  termSize = ctx_.terminalSize();
-    const int   margin   = 2;
-    const int   termW    = termSize.dimx;
-    const int   termH    = termSize.dimy;
-    const int   wantW    = std::max(50, std::min(76, termW * 4 / 5));
-    const int   wantH    = std::max(12, std::min(24, termH * 4 / 5));
-    const int   availW   = std::max(1, termW - margin * 2);
-    const int   availH   = std::max(1, termH - margin * 2);
-    const int   popupW   = std::min(wantW, availW);
-    const int   popupH   = std::min(wantH, availH);
-    const auto  style    = TuiSurfaceStyle::fromTheme(theme);
-    return tuiSurfacePopup(style, tr("about.title"), scrollable_->Render() | flex, tr("about.hint"))
-           | size(WIDTH, GREATER_THAN, popupW) | size(WIDTH, LESS_THAN, popupW)
-           | size(HEIGHT, GREATER_THAN, popupH) | size(HEIGHT, LESS_THAN, popupH);
+    const auto& theme = *ctx_.theme;
+    return overlayPopupFrame(
+        ctx_,
+        theme,
+        tr("about.title"),
+        tr("about.hint"),
+        *scrollable_,
+        OverlayPopupRule{
+            .widthFrac  = 0.8,
+            .heightFrac = 0.8,
+            .minWidth   = 50,
+            .minHeight  = 12,
+            .maxWidth   = 76,
+            .maxHeight  = 24,
+        }
+    );
 }
 
 bool AboutOverlay::OnEvent(Event event) {
@@ -926,19 +885,7 @@ bool AboutOverlay::OnEvent(Event event) {
         }
         return true;
     }
-    if (event == Event::ArrowUp) {
-        scrollable_->setScrollOffset(scrollable_->scrollOffset() - 1);
-        scrollable_->setStickToBottom(false);
-        ctx_.postRedraw();
-        return true;
-    }
-    if (event == Event::ArrowDown) {
-        scrollable_->setScrollOffset(scrollable_->scrollOffset() + 1);
-        if (scrollable_->totalHeight() - scrollable_->viewportHeight()
-            <= scrollable_->scrollOffset()) {
-            scrollable_->setStickToBottom(true);
-        }
-        ctx_.postRedraw();
+    if (overlayScrollByKey(ctx_, scrollable_, event)) {
         return true;
     }
     return true;
@@ -1018,20 +965,11 @@ std::vector<ScrollItem> FailedComponentsOverlay::buildItems() {
 
 Element FailedComponentsOverlay::OnRender() {
     const auto& theme = *ctx_.theme;
-
-    // 弹窗大小: 宽 3/5 屏、高 2/5 屏, 不超过窗口可用空间 (减去边距);
-    // 高度同时给 GREATER_THAN 下限, 避免惰性 viewport 自然高度塌缩成单行
-    // (原因详见下方弹窗 OnRender 注释)
-    const auto termSize = ctx_.terminalSize();
-    const int  margin   = 2;
-    const int  termW    = termSize.dimx;
-    const int  termH    = termSize.dimy;
-    const int  wantW    = std::max(40, termW * 3 / 5);
-    const int  wantH    = std::max(10, termH * 2 / 5);
-    const int  availW   = std::max(1, termW - margin * 2);
-    const int  availH   = std::max(1, termH - margin * 2);
-    const int  popupW   = std::min(wantW, availW);
-    const int  popupH   = std::min(wantH, availH);
+    // 弹窗大小: 宽 3/5 屏、高 2/5 屏 (不超过窗口可用空间)
+    const auto [popupW, popupH] = overlayPopupBox(
+        ctx_,
+        OverlayPopupRule{.widthFrac = 0.6, .heightFrac = 0.4, .minWidth = 40, .minHeight = 10}
+    );
     // 错误类弹窗: 标题栏用偏红背景 + 错误色标题文字 (替代原错误色边框)
     auto style   = TuiSurfaceStyle::fromTheme(theme);
     style.header = theme.surfaceErrorHeaderColor;
@@ -1061,20 +999,7 @@ bool FailedComponentsOverlay::OnEvent(Event event) {
         return true;
     }
     // 键盘滚动 (与 ContextOverlay 等弹窗交互一致)
-    if (event == Event::ArrowUp) {
-        scrollable_->setScrollOffset(scrollable_->scrollOffset() - 1);
-        scrollable_->setStickToBottom(false);
-        ctx_.postRedraw();
-        return true;
-    }
-    if (event == Event::ArrowDown) {
-        scrollable_->setScrollOffset(scrollable_->scrollOffset() + 1);
-        // 滚到底部恢复吸附
-        if (scrollable_->totalHeight() - scrollable_->viewportHeight()
-            <= scrollable_->scrollOffset()) {
-            scrollable_->setStickToBottom(true);
-        }
-        ctx_.postRedraw();
+    if (overlayScrollByKey(ctx_, scrollable_, event)) {
         return true;
     }
     return true;
