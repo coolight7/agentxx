@@ -568,10 +568,12 @@ inline std::vector<std::pair<std::string, double>> resourceMetrics(const Resourc
 
 class BenchReporter {
 public:
+    BenchReporter() = default;
 
-    static BenchReporter& instance() {
-        static BenchReporter reporter;
-        return reporter;
+    /// 清掉已收集的结果，保留输出目录、主机信息与基线设置
+    void reset() {
+        results_.clear();
+        resourceResults_.clear();
     }
 
     void setOutputDir(const std::string& dir) {
@@ -959,8 +961,6 @@ public:
     }
 
 private:
-
-    BenchReporter() = default;
 
     std::string buildJson(const std::string& timestamp) const {
         std::ostringstream ofs;
@@ -1409,7 +1409,12 @@ private:
 };
 
 template<typename Fn>
-BenchResult runBench(const std::string& name, size_t iterations, Fn&& fn) {
+BenchResult runBench(
+    BenchReporter&     reporter,
+    const std::string& name,
+    size_t             iterations,
+    Fn&&               fn
+) {
     if (iterations == 0) {
         // 0 迭代没有样本: 不访问 durations[0], 也不写进报告
         return BenchResult{name, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
@@ -1458,13 +1463,18 @@ BenchResult runBench(const std::string& name, size_t iterations, Fn&& fn) {
     r.max_ns     = max_ns;
     r.stddev_ns  = stddev_ns;
     r.median_ns  = median_ns;
-    BenchReporter::instance().addResult(r);
+    reporter.addResult(r);
     return r;
 }
 
 template<typename SetupFn, typename Fn>
-BenchResult
-    runBenchWithSetup(const std::string& name, size_t iterations, SetupFn&& setup, Fn&& fn) {
+BenchResult runBenchWithSetup(
+    BenchReporter&     reporter,
+    const std::string& name,
+    size_t             iterations,
+    SetupFn&&          setup,
+    Fn&&               fn
+) {
     if (iterations == 0) {
         return BenchResult{name, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     }
@@ -1513,7 +1523,7 @@ BenchResult
     r.max_ns     = max_ns;
     r.stddev_ns  = stddev_ns;
     r.median_ns  = median_ns;
-    BenchReporter::instance().addResult(r);
+    reporter.addResult(r);
     return r;
 }
 

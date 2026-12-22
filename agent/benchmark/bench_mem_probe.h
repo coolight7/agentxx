@@ -759,7 +759,7 @@ inline void classifyMappedPath(
 inline HeapStat queryHeapStat() {
     HeapStat out;
     using HeapSummaryFn = BOOL(WINAPI*)(HANDLE, DWORD, PVOID);
-    static const HeapSummaryFn summaryFn = []() -> HeapSummaryFn {
+    const HeapSummaryFn summaryFn = []() -> HeapSummaryFn {
         HMODULE k32 = ::GetModuleHandleW(L"kernel32.dll");
         if (k32 == nullptr) {
             return nullptr;

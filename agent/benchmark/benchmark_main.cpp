@@ -32,7 +32,7 @@ namespace {
 struct BenchModule {
     std::string           name;
     std::string           description;
-    std::function<void()> run;
+    std::function<void(agentxx::bench::BenchReporter&)> run;
     bool isSubResource = false; ///< 是否为 resource 的子模块 (resource 汇总运行时由它代替)
 };
 
@@ -164,7 +164,7 @@ int main(int argn, char** argv) {
         return false;
     };
 
-    auto&       reporter  = agentxx::bench::BenchReporter::instance();
+    agentxx::bench::BenchReporter reporter;
     std::string outputDir = AGENTXX_BENCH_OUTPUT_DIR;
     if (auto envDir = utilxx_base::ApplicationEnv::instance().get("AGENTXX_BENCH_OUTPUT_DIR")) {
         outputDir = *envDir;
@@ -196,7 +196,7 @@ int main(int argn, char** argv) {
         std::cout << "\n>>> Running module: " << mod.name << " (" << mod.description << ")"
                   << std::endl;
         try {
-            mod.run();
+            mod.run(reporter);
         } catch (const std::exception& e) {
             std::cerr << "[Error] Module " << mod.name << " threw exception: " << e.what()
                       << std::endl;

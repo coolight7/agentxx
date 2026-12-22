@@ -32,11 +32,6 @@ namespace bench_render_detail {
 
 using namespace agentxx::client;
 
-inline markdown::Theme const& renderTheme() {
-    static const TUITheme theme = TUITheme::darkTheme();
-    return theme.markdownTheme;
-}
-
 /// 典型的助手回复 (标题/段落/行内样式/列表/代码块/链接)
 inline std::string assistantText(size_t repeats) {
     std::string out = "# Result\n\n"
@@ -134,9 +129,11 @@ inline void wheelOnce(const std::shared_ptr<LazyScrollable>& list, ftxui::Mouse:
 
 } // namespace bench_render_detail
 
-inline void benchRender() {
+inline void benchRender(BenchReporter& reporter) {
     using namespace bench_render_detail;
     std::cout << "\n=== TUI Render Benchmarks ===" << std::endl;
+
+    const TUITheme theme = TUITheme::darkTheme();
 
     const std::string assistantMd = assistantText(6);
     const std::string userPlain   = userText(20);
@@ -149,27 +146,27 @@ inline void benchRender() {
 
     // ---- 1. 单条消息: 解析 + 建树 ----
     {
-        auto r = runBench("render: markdown parse+build [assistant sample]", 200, [&] {
+        auto r = runBench(reporter, "render: markdown parse+build [assistant sample]", 200, [&] {
             auto [el, builder]
-                = renderMarkdown(assistantMd, ftxui::Color::White, renderTheme(), kScreenW);
+                = renderMarkdown(assistantMd, ftxui::Color::White, theme.markdownTheme, kScreenW);
             (void)el;
             (void)builder;
         });
         printResult(r);
     }
     {
-        auto r = runBench("render: plain text node build [user sample]", 200, [&] {
+        auto r = runBench(reporter, "render: plain text node build [user sample]", 200, [&] {
             auto el = renderPlainText(userPlain, ftxui::Color::White);
             (void)el;
         });
         printResult(r);
     }
     {
-        auto r = runBench("render: markdown parse+build [tool result 4KB]", 200, [&] {
+        auto r = runBench(reporter, "render: markdown parse+build [tool result 4KB]", 200, [&] {
             auto [el, builder] = renderMarkdown(
                 "```\n" + toolResult + "```\n",
                 ftxui::Color::White,
-                renderTheme(),
+                theme.markdownTheme,
                 kScreenW
             );
             (void)el;
@@ -181,10 +178,10 @@ inline void benchRender() {
     // ---- 2. 布局方式 ----
     {
         auto [el, builder]
-            = renderMarkdown(assistantMd, ftxui::Color::White, renderTheme(), kScreenW);
+            = renderMarkdown(assistantMd, ftxui::Color::White, theme.markdownTheme, kScreenW);
         auto element = el;
 
-        auto r = runBench("render: layout first measure [assistant sample]", 200, [&] {
+        auto r = runBench(reporter, "render: layout first measure [assistant sample]", 200, [&] {
             auto fresh = std::make_shared<markdown::FlowText>([] {
                 std::vector<markdown::Span> spans(1);
                 spans[0].text = bench_render_detail::assistantText(0);
@@ -195,14 +192,14 @@ inline void benchRender() {
         printResult(r);
 
         // 同宽度重复布局: 折行结果按宽度缓存 -> 只做盒更新
-        auto r2 = runBench("render: layout same width (wrap cached)", 2000, [&] {
+        auto r2 = runBench(reporter, "render: layout same width (wrap cached)", 2000, [&] {
             element->SetBox(ftxui::Box{0, kScreenW - 1, 0, kTallHeight});
         });
         printResult(r2);
 
         // 流式: 盒位置每帧上移 (宽度不变)
         int  y  = 0;
-        auto r3 = runBench("render: layout box moves each frame (streaming)", 2000, [&] {
+        auto r3 = runBench(reporter, "render: layout box moves each frame (streaming)", 2000, [&] {
             element->SetBox(ftxui::Box{0, kScreenW - 1, y, y + kTallHeight});
             y = (y + 1) % 64;
         });
@@ -215,7 +212,7 @@ inline void benchRender() {
         std::vector<std::unique_ptr<markdown::DomBuilder>> keep;
         for (size_t i = 0; i < count; ++i) {
             auto [el, builder]
-                = renderMarkdown(assistantMd, ftxui::Color::White, renderTheme(), kScreenW);
+                = renderMarkdown(assistantMd, ftxui::Color::White, theme.markdownTheme, kScreenW);
             if (builder) {
                 keep.push_back(std::move(builder));
             }
@@ -228,7 +225,7 @@ inline void benchRender() {
 
         // 整屏布局后绘制 (盒位置每帧上移, 与流式滚动一致)
         int  y = 0;
-        auto r = runBench(
+        auto r = runBench(reporter,
             "render: full screen " + std::to_string(count) + " messages (draw)",
             100,
             [&] {
@@ -240,7 +237,7 @@ inline void benchRender() {
         printResult(r);
 
         auto r2
-            = runBench("render: Screen::ToString " + std::to_string(count) + " messages", 100, [&] {
+            = runBench(reporter, "render: Screen::ToString " + std::to_string(count) + " messages", 100, [&] {
                   (void)screen.ToString();
               });
         printResult(r2);
@@ -250,7 +247,7 @@ inline void benchRender() {
     for (size_t count : {100u, 1000u, 5000u}) {
         auto list = makeList(count, 2);
         (void)renderFrame(list); // 预热 (构建窗口内条目)
-        auto r = runBench(
+        auto r = runBench(reporter,
             "render: lazy list frame [" + std::to_string(count) + " items, no scroll]",
             200,
             [&] {
@@ -261,7 +258,7 @@ inline void benchRender() {
 
         // 滚动一屏: 解除吸附后逐行上滚 (每行都触发窗口推进)
         list->setStickToBottom(false);
-        auto r2 = runBench(
+        auto r2 = runBench(reporter,
             "render: lazy list scroll one screen [" + std::to_string(count) + " items]",
             20,
             [&] {
@@ -280,7 +277,7 @@ inline void benchRender() {
             wheelOnce(list, ftxui::Mouse::WheelUp);
             (void)renderFrame(list);
         }
-        auto r3 = runBench(
+        auto r3 = runBench(reporter,
             "render: lazy list frame [" + std::to_string(count) + " items, viewport in middle]",
             200,
             [&] {

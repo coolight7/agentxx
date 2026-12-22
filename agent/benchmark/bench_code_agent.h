@@ -24,7 +24,7 @@ namespace bench {
 /// 冷启动: 每轮新建 io_context + CodeAgent, 只测量 `init()` 本身的耗时
 /// - init() 不发起 HTTP 请求; 未配置 `AGENTXX_BENCH_LLM_BASE_URL` 时用一个占位地址,
 ///   需要真实模型配置时通过环境变量提供 (仅作为配置值, 不会被访问)
-inline void benchCodeAgentInit() {
+inline void benchCodeAgentInit(BenchReporter& reporter) {
     std::cout << "\n=== CodeAgent::init Benchmarks ===" << std::endl;
 
     std::string baseUrl
@@ -108,7 +108,7 @@ inline void benchCodeAgentInit() {
     r.max_ns     = max_ns;
     r.stddev_ns  = stddev_ns;
     r.median_ns  = median_ns;
-    BenchReporter::instance().addResult(r);
+    reporter.addResult(r);
     printResult(r);
 }
 

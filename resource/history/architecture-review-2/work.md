@@ -411,9 +411,35 @@
     `plugin_bridge`（72）、`ui_snapshot`（22）、
     `ui_items`（117）、`ui_capabilities`（44）、`tui_ui_items`（334）、`view_replica`（114）
     全绿。
+- 续（2026-12-22，第 3 批插件静态状态）：
+  - ggml 日志回调实例态（Q-7）：`runtime/engine.h` 增加 `UpstreamLogState`（互斥量 +
+    日志出口 + 连续行标记）；`installGgmlLogSink(UpstreamLogState&, LogFn)` /
+    `clearGgmlLogSink(UpstreamLogState&)` 通过回调的 user_data 取状态；`LlamaEngine`、
+    `SdEngine`、`GgmlEnv`（新增析构清回调）、`AudioEngine` 各自持有状态，`AudioEngine`
+    的设备表与当前后端块也放进实例的 `AudioLogState`（`devices()` 加锁读取）。
+  - mediaxx 与 paddle_ocr（R-12）：附件转换序号从 `mediaxx_attachment.cpp` 的文件级
+    `std::atomic` 移到 `MediaxxInstance::convertSeq`，`prepareAttachmentValue` 与
+    `makeOutputPath` 增加序号参数；paddle_ocr 的 ONNX Runtime API 表与共享环境从
+    `onnx_runtime.cpp` 的函数级静态改由 `OrtRuntime` 持有（`api()` / `env()`），
+    `OrtModel` 可经 `useRuntime()` 共用环境，`OcrPipeline` 建一份并分给五个引擎
+    （`PpOcrEngine` 同时分给内部方向分类引擎），环境对象按上游约定留到进程退出。
+  - 选区监听（T-1）：`cdpSeq` 序号移入插件上下文 `TextSelectionPluginCtx`；系统事件
+    与鼠标回调用的实例指针从函数级静态改为 worker 线程的 `thread_local`
+    `Impl::hookImpl`，worker 循环开始设置、各退出路径清空。
+  - 基准程序（U-5）：`BenchReporter::instance()` 单例删除，改由 `main` 建局部对象并沿
+    `BenchModule::run` 与各基准入口函数显式传入（`runBench` / `runBenchWithSetup`
+    增加 reporter 参数，`BenchReporter` 增加 `reset()`，构造函数改为公开）；
+    `getBench5PluginNames()` 按值返回，`getCalibratedCounts()` 改为
+    `computeCalibratedCounts()` 按值返回并在各场景重新计算；`generateBenchSessionId()`
+    用进程号加随机数替代静态计数器；`createBenchTempDir()` 用“进程号+时间戳+尝试序号”
+    循环建新目录替代静态计数器；`renderTheme()` 静态主题改为 `benchRender()` 局部
+    `TUITheme`；`queryHeapStat()` 每次直接取 `HeapSummary` 符号，不再静态缓存。
+  - 验证：`build_plugins.ps1 agentxx_ggml agentxx_mediaxx agentxx_paddle_ocr
+    agentxx_text_selection_monitor` 4/4 编译通过；benchmark 嵌套构建目标
+    `agentxx_benchmark` 编译通过（`agentxx_benchmark --list` 正常）；`boundaries` 24 条
+    规则通过。
 - 未完成（转入后续批次或另开任务）：J-1 真实插件归属（需 `cxx_pluginxx` 暴露产出方）、
-  V-1（`ClientPluginManager` 拆分）、Q-7、R-12、T-1、U-5
-  （插件内函数级静态状态与多实例规则）。
+  V-1（`ClientPluginManager` 拆分）
 
 ### 第 4 批：协议与 provider、控制面、FFI
 

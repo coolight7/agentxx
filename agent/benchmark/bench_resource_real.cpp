@@ -454,7 +454,7 @@ inline void trackerDumpAndAttach(
 // 场景 1: 真实运行的 TUI (FTXUI 界面线程) + 同进程 server
 // ===========================================================================
 
-void benchResourceRealTui() {
+void benchResourceRealTui(BenchReporter& reporter) {
 #ifndef AGENTXX_BUILD_CLIENT
     std::cout << "  [resource][real_tui] skipped: AGENTXX_BUILD_CLIENT not enabled" << std::endl;
     return;
@@ -464,8 +464,7 @@ void benchResourceRealTui() {
 
     auto        sim      = startResourceLlmSimServer();
     auto        tmpDir   = createBenchTempDir("bench_real_tui");
-    auto&       reporter = BenchReporter::instance();
-    const auto& counts   = getCalibratedCounts();
+    const CalibratedCounts counts = computeCalibratedCounts();
 
     MemPhaseTracker phaseTracker(0, "self");
     phaseTracker.mark("process_base", "仅 mock LLM 服务; agent/TUI 未构建");
@@ -968,7 +967,7 @@ void benchResourceRealTui() {
 // 场景 2: 真实 server 子进程单独运行 (无客户端常驻)
 // ===========================================================================
 
-void benchResourceServerOnly() {
+void benchResourceServerOnly(BenchReporter& reporter) {
     std::cout << "\n=== Resource Benchmark: 真实 server 子进程单独运行 ===" << std::endl;
 
     std::string cliBin = findAgentxxExePath();
@@ -979,8 +978,7 @@ void benchResourceServerOnly() {
 
     auto        sim      = startResourceLlmSimServer();
     auto        tmpDir   = createBenchTempDir("bench_server_only");
-    auto&       reporter = BenchReporter::instance();
-    const auto& counts   = getCalibratedCounts();
+    const CalibratedCounts counts = computeCalibratedCounts();
     (void)counts; // 仅在编译了 client 支持时用于驱动轮次
 
     uint16_t    serverPort = findFreeTcpPort();
@@ -1217,7 +1215,7 @@ void benchResourceServerOnly() {
 // 场景 3: 真实 TUI 子进程 (伪终端驱动) + 真实 server 子进程
 // ===========================================================================
 
-void benchResourceRealTuiChild() {
+void benchResourceRealTuiChild(BenchReporter& reporter) {
 #if XX_IS_WIN_D
     std::cout << "  [resource][real_tui_child] skipped: 当前平台无伪终端支持 (Windows)"
               << std::endl;
@@ -1235,8 +1233,7 @@ void benchResourceRealTuiChild() {
 
     auto        sim      = startResourceLlmSimServer();
     auto        tmpDir   = createBenchTempDir("bench_real_tui_child");
-    auto&       reporter = BenchReporter::instance();
-    const auto& counts   = getCalibratedCounts();
+    const CalibratedCounts counts = computeCalibratedCounts();
 
     uint16_t    serverPort = findFreeTcpPort();
     std::string token      = "bench_tui_child_token";
@@ -1520,11 +1517,10 @@ void benchResourceRealTuiChild() {
 // 场景 4: 逐插件加载的内存边际成本与卸载回收
 // ===========================================================================
 
-void benchResourcePluginAttrib() {
+void benchResourcePluginAttrib(BenchReporter& reporter) {
     std::cout << "\n=== Resource Benchmark: 逐插件内存边际成本 (plugin_attrib) ===" << std::endl;
 
     auto  tmpDir   = createBenchTempDir("bench_plugin_attrib");
-    auto& reporter = BenchReporter::instance();
 
     MemPhaseTracker tracker(0, "self");
     tracker.mark("process_base", "基准进程基线 (未构建 agent)");
@@ -2185,7 +2181,7 @@ inline void collectLogicalForLongCtx(
 ///     - `..._MAX_ROUNDS` (20000) 驱动批次上限 (一批 = 一轮)
 ///     - `..._MAX_POINT_ROUNDS` (2000) token 档单个采样点的轮数上限
 ///     - `..._ROUND_TIMEOUT_MS` (180000) 单批等待上限
-static void runLongCtxScenario(bool withTui) {
+static void runLongCtxScenario(bool withTui, BenchReporter& reporter) {
 #ifndef AGENTXX_BUILD_CLIENT
     std::cout << fmt::format(
         "  [resource][{}] skipped: AGENTXX_BUILD_CLIENT not enabled\n",
@@ -2265,7 +2261,6 @@ static void runLongCtxScenario(bool withTui) {
 
     auto  sim      = startStreamingLlmSim(replyBytes, chunks, chunkMs);
     auto  tmpDir   = createBenchTempDir("bench_" + scenario);
-    auto& reporter = BenchReporter::instance();
 
     MemPhaseTracker phaseTracker(0, "self");
     // 阶段常驻分解: 看清每个阶段新增的 RSS 是代码页 (exe/系统 DLL/插件) 还是堆
@@ -3251,19 +3246,19 @@ static void runLongCtxScenario(bool withTui) {
 #endif
 }
 
-void benchResourceTuiLongCtx() {
-    runLongCtxScenario(true);
+void benchResourceTuiLongCtx(BenchReporter& reporter) {
+    runLongCtxScenario(true, reporter);
 }
 
-void benchResourceServerLongCtx() {
-    runLongCtxScenario(false);
+void benchResourceServerLongCtx(BenchReporter& reporter) {
+    runLongCtxScenario(false, reporter);
 }
 
-void benchResourceRealAll() {
-    benchResourceRealTui();
-    benchResourceServerOnly();
-    benchResourceRealTuiChild();
-    benchResourcePluginAttrib();
+void benchResourceRealAll(BenchReporter& reporter) {
+    benchResourceRealTui(reporter);
+    benchResourceServerOnly(reporter);
+    benchResourceRealTuiChild(reporter);
+    benchResourcePluginAttrib(reporter);
 }
 
 } // namespace bench

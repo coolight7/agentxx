@@ -8,7 +8,7 @@
 namespace agentxx {
 namespace bench {
 
-inline void benchAhoCorasick() {
+inline void benchAhoCorasick(BenchReporter& reporter) {
     std::cout << "\n=== AhoCorasick Benchmarks ===" << std::endl;
 
     {
@@ -18,7 +18,7 @@ inline void benchAhoCorasick() {
             text += "hello world foo bar baz this is a test string for benchmarking ";
         }
 
-        auto r = runBench("AhoCorasick::search [5 patterns, 500KB text]", 100, [&]() {
+        auto r = runBench(reporter, "AhoCorasick::search [5 patterns, 500KB text]", 100, [&]() {
             utilxx::AhoCorasick<char> ac(patterns);
             auto                      result = ac.search(text);
             (void)result;
@@ -34,7 +34,7 @@ inline void benchAhoCorasick() {
             text += "hello world foo bar baz this is a test string for benchmarking ";
         }
 
-        auto r = runBench("AhoCorasick::search [pre-built, 5 patterns, 500KB text]", 200, [&]() {
+        auto r = runBench(reporter, "AhoCorasick::search [pre-built, 5 patterns, 500KB text]", 200, [&]() {
             auto result = ac.search(text);
             (void)result;
         });
@@ -51,7 +51,7 @@ inline void benchAhoCorasick() {
             text += "pattern_42 pattern_0 some text pattern_99 more text ";
         }
 
-        auto r = runBench("AhoCorasick::search [100 patterns, 250KB text]", 50, [&]() {
+        auto r = runBench(reporter, "AhoCorasick::search [100 patterns, 250KB text]", 50, [&]() {
             utilxx::AhoCorasick<char> ac(patterns);
             auto                      result = ac.search(text);
             (void)result;
@@ -67,7 +67,7 @@ inline void benchAhoCorasick() {
             text += "hello world this is a test ";
         }
 
-        auto r = runBench("AhoCorasick::removeAll [2 patterns, 250KB text]", 100, [&]() {
+        auto r = runBench(reporter, "AhoCorasick::removeAll [2 patterns, 250KB text]", 100, [&]() {
             auto result = ac.removeAll(text);
             (void)result;
         });
@@ -82,7 +82,7 @@ inline void benchAhoCorasick() {
             text += "<script>alert('xss')</script><style>body{}</style>normal text ";
         }
 
-        auto r = runBench("AhoCorasick::removeAll [HTML tag patterns, 250KB text]", 100, [&]() {
+        auto r = runBench(reporter, "AhoCorasick::removeAll [HTML tag patterns, 250KB text]", 100, [&]() {
             auto result = ac.removeAll(text);
             (void)result;
         });
@@ -97,7 +97,7 @@ inline void benchAhoCorasick() {
             text += "no match here just regular text ";
         }
 
-        auto r = runBench("AhoCorasick::search [no match, 3MB text]", 20, [&]() {
+        auto r = runBench(reporter, "AhoCorasick::search [no match, 3MB text]", 20, [&]() {
             auto result = ac.search(text);
             (void)result;
         });
@@ -110,7 +110,7 @@ inline void benchAhoCorasick() {
             patterns.push_back("pat" + std::to_string(i));
         }
 
-        auto r = runBench("AhoCorasick::build [1000 patterns]", 10, [&]() {
+        auto r = runBench(reporter, "AhoCorasick::build [1000 patterns]", 10, [&]() {
             utilxx::AhoCorasick<char> ac(patterns);
             (void)ac;
         });

@@ -32,6 +32,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -631,15 +632,14 @@ inline uint16_t findFreeTcpPort() {
 // 3. 插件路径探测与 5 常用插件列表
 // ---------------------------------------------------------------------------
 
-inline const std::vector<std::string>& getBench5PluginNames() {
-    static const std::vector<std::string> kNames = {
+inline std::vector<std::string> getBench5PluginNames() {
+    return {
         "agentxx_filesystem",
         "agentxx_execute_command",
         "agentxx_system",
         "agentxx_websearch",
         "agentxx_planning",
     };
-    return kNames;
 }
 
 /// 可执行文件所在目录 (取不到时返回当前目录)
@@ -810,7 +810,7 @@ inline std::string
     ofs << "  use:\n";
     ofs << "    default: " << opt.modelName << "\n";
     ofs << "plugin:\n  list:\n";
-    const auto& names = opt.pluginDirs.empty() ? getBench5PluginNames() : opt.pluginDirs;
+    const auto names = opt.pluginDirs.empty() ? getBench5PluginNames() : opt.pluginDirs;
     for (const auto& name : names) {
         ofs << "    - path: " << resolvePluginPathForYaml(name, pluginsRootDir)
             << "\n      enabled: true\n";
@@ -839,7 +839,7 @@ inline std::string
         ofs << "    default: " << opt.modelName << "\n";
     }
     ofs << "plugin:\n  list:\n";
-    const auto& names = opt.pluginDirs.empty() ? getBench5PluginNames() : opt.pluginDirs;
+    const auto names = opt.pluginDirs.empty() ? getBench5PluginNames() : opt.pluginDirs;
     for (const auto& name : names) {
         ofs << "    - path: " << resolvePluginPathForYaml(name, pluginsRootDir)
             << "\n      enabled: true\n";
@@ -950,8 +950,9 @@ struct CalibratedCounts {
     size_t groupTokens     = 0;
 };
 
-inline const CalibratedCounts& getCalibratedCounts() {
-    static CalibratedCounts counts = []() {
+/// 校准 100K/200K 上下文各需要多少组固定消息 (每次调用重新计算)
+inline CalibratedCounts computeCalibratedCounts() {
+    return []() {
         CalibratedCounts                   c;
         auto                               g1       = makeFixedGroup(1);
         std::vector<neograph::ChatMessage> oneGroup = {g1.userMsg, g1.assistMsg, g1.toolMsg};
@@ -1008,7 +1009,6 @@ inline const CalibratedCounts& getCalibratedCounts() {
 
         return c;
     }();
-    return counts;
 }
 
 // ---------------------------------------------------------------------------
@@ -1127,9 +1127,15 @@ inline double benchLoadScale() {
 // ---------------------------------------------------------------------------
 
 inline std::string generateBenchSessionId() {
-    static std::atomic<uint64_t> seq{0};
-    auto                         now = std::chrono::steady_clock::now().time_since_epoch().count();
-    return fmt::format("bench_sess_{}_{}", now, seq.fetch_add(1));
+    const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+#if XX_IS_WIN_D
+    const auto pid = static_cast<unsigned long>(::GetCurrentProcessId());
+#else
+    const auto pid = static_cast<unsigned long>(getpid());
+#endif
+    std::random_device device;
+    const uint64_t     salt = (static_cast<uint64_t>(device()) << 32) ^ device();
+    return fmt::format("bench_sess_{}_{}_{}", now, pid, salt);
 }
 
 inline std::filesystem::path createBenchTempDir(const std::string& prefix) {
@@ -1139,21 +1145,23 @@ inline std::filesystem::path createBenchTempDir(const std::string& prefix) {
     if (ec) {
         base = fs::current_path(ec);
     }
-    static std::atomic<uint32_t> seq{0};
-    auto                         name = fmt::format(
-        "{}_{}_{}",
-        prefix,
-        static_cast<long>(
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const long pid   = static_cast<long>(
 #if XX_IS_WIN_D
-            ::GetCurrentProcessId()
+        ::GetCurrentProcessId()
 #else
-            getpid()
+        getpid()
 #endif
-        ),
-        seq.fetch_add(1)
     );
-    fs::path dir = base / name;
-    fs::create_directories(dir, ec);
+    // 目录名带进程号与时间戳；重名时换下一个序号，不靠进程级计数
+    fs::path dir;
+    for (uint32_t attempt = 0;; ++attempt) {
+        dir = base / fmt::format("{}_{}_{}_{}", prefix, pid, stamp, attempt);
+        std::error_code createEc;
+        if (fs::create_directories(dir, createEc) || createEc) {
+            break;
+        }
+    }
 
     // 在临时目录下写入 README.md, 内容即固定 512B tool 结果载荷,
     // 保证后续 agentxx_filesystem_read 工具真实执行时结果与固定模板一致

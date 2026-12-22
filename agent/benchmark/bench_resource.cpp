@@ -96,7 +96,7 @@ struct PluginsLoadPlan {
 
 PluginsLoadPlan prepare5Plugins() {
     PluginsLoadPlan plan;
-    const auto&     names = getBench5PluginNames();
+    const auto     names = getBench5PluginNames();
     for (const auto& name : names) {
         std::string         dir = resolveBenchPluginDir(name);
         agent::PluginConfig pc;
@@ -116,7 +116,7 @@ PluginsLoadPlan prepare5Plugins() {
 // M1: 同一进程 stdio 客户端资源测试
 // ===========================================================================
 
-void benchResourceStdio() {
+void benchResourceStdio(BenchReporter& reporter) {
 #ifndef AGENTXX_BUILD_CLIENT
     std::cout << "  [resource][stdio] skipped: AGENTXX_BUILD_CLIENT not enabled" << std::endl;
     return;
@@ -138,8 +138,7 @@ void benchResourceStdio() {
     };
     auto        sim      = startResourceLlmSimServer(envSize("AGENTXX_BENCH_STREAM_CHUNKS", 0));
     auto        tmpDir   = createBenchTempDir("bench_m1_stdio");
-    auto&       reporter = BenchReporter::instance();
-    const auto& counts   = getCalibratedCounts();
+    const CalibratedCounts counts = computeCalibratedCounts();
 
     auto agentConfig                = std::make_shared<agent::AgentConfig>();
     agentConfig->dataDir            = (tmpDir / "data").string();
@@ -1116,7 +1115,7 @@ private:
 
 } // namespace
 
-void benchResourceFfi() {
+void benchResourceFfi(BenchReporter& reporter) {
     std::cout << "\n=== Resource Benchmark: FFI libagentxx_shared Control Group ===" << std::endl;
 
     MemPhaseTracker phaseTracker(0, "self");
@@ -1165,8 +1164,7 @@ void benchResourceFfi() {
         ffiEnvSize("AGENTXX_BENCH_FFI_STREAM_CHUNKS", 64)
     );
     auto        tmpDir   = createBenchTempDir("bench_ffi");
-    auto&       reporter = BenchReporter::instance();
-    const auto& counts   = getCalibratedCounts();
+    const CalibratedCounts counts = computeCalibratedCounts();
 
     // 配置 JSON
     neograph::json cfgJson;
@@ -1709,25 +1707,25 @@ const std::vector<std::string>& resourceSceneModules() {
 }
 
 /// 场景模块名 -> 直接调用入口 (供 --no-isolate / 子进程直跑时使用)
-void runResourceSceneInProcess(const std::string& module) {
+void runResourceSceneInProcess(const std::string& module, BenchReporter& reporter) {
     if (module == "resource_stdio") {
-        benchResourceStdio();
+        benchResourceStdio(reporter);
     } else if (module == "resource_ffi") {
-        benchResourceFfi();
+        benchResourceFfi(reporter);
     } else if (module == "resource_real_tui") {
-        benchResourceRealTui();
+        benchResourceRealTui(reporter);
     } else if (module == "resource_server_only") {
-        benchResourceServerOnly();
+        benchResourceServerOnly(reporter);
     } else if (module == "resource_real_tui_child") {
-        benchResourceRealTuiChild();
+        benchResourceRealTuiChild(reporter);
     } else if (module == "resource_plugin_attrib") {
-        benchResourcePluginAttrib();
+        benchResourcePluginAttrib(reporter);
     }
 }
 
 } // namespace
 
-void benchResourceAll() {
+void benchResourceAll(BenchReporter& reporter) {
     // 聚合运行默认把每个场景放到独立子进程执行, 原因:
     // - 内存基准要求各场景从相同的干净进程基线开始; 同进程连续运行时, 前一场景
     //   的堆 arena/页驻留/峰值 RSS 会污染后一场景的 startup 数据 (实测同进程
@@ -1738,7 +1736,7 @@ void benchResourceAll() {
     if (noIsolate) {
         std::cout << "\n[resource] 同进程顺序运行全部场景 (AGENTXX_BENCH_NO_ISOLATE=1)\n";
         for (const auto& scene : resourceSceneModules()) {
-            runResourceSceneInProcess(scene);
+            runResourceSceneInProcess(scene, reporter);
         }
         return;
     }
@@ -1747,13 +1745,12 @@ void benchResourceAll() {
     if (exePath.empty() || !std::filesystem::exists(exePath)) {
         std::cout << "[resource] 无法定位基准可执行文件, 退回同进程顺序运行\n";
         for (const auto& scene : resourceSceneModules()) {
-            runResourceSceneInProcess(scene);
+            runResourceSceneInProcess(scene, reporter);
         }
         return;
     }
 
     auto        tmpDir   = createBenchTempDir("bench_resource_scenes");
-    auto&       reporter = BenchReporter::instance();
     size_t      okScenes = 0;
     std::string failNotes;
 
