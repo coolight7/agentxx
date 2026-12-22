@@ -1031,13 +1031,27 @@
 - 验证（N-8）：`cxx_pluginxx_ui_repo` 目标重编并安装（`adapt.cpp` 重新编译）；
   `windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn ui_kit
   ui_capabilities ui_items ui_snapshot tui_ui_items boundaries` 全绿（724 通过）。
+- 行数只剩一个来源（N-2）：`ui_components.cpp` 的 `Markdown` 分支把 `renderMarkdown` 产出的元素
+  交给 `layoutAndMeasure`（与滚动容器同一套布局实测）得到行数，不再调用
+  `estimateMarkdownLines`；`agentxx.Diff` 分支改由 `renderPluginDiff` 可选参数
+  `outLines` 回报行数（与生成的元素同一个来源），删掉 `diffBlockLines` 及其声明，
+  `ui_components_blocks.cpp` / `ui_components.cpp` 不再包含 `utilxx/diff_util.h`。
+  `estimateMarkdownLines` 仍供消息列表给视口外消息估算高度（进入视口后实测修正）。
+  `test_tui_ui_items.cpp` 补 Markdown（20/80 列）与 Diff 的 `measuredLines` == `layoutLines`。
+- 加载动画帧表复用（N-12 其余）：`ui_components_base.cpp` 的 `tuiSpinnerFrame` 改用
+  `SpinnerComponent::kDefaultFrames`（不再自带一份相同的帧列表）；`resolveText` 本来就只
+  转调 `textOf`，文案解析只有一条路径。
+- 验证（N-2）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+  ui_items ui_kit ui_capabilities ui_snapshot tui_ui_items markdown_block markdown_flow
+  tui_scroll tui_lazy_view tui_stream tui_form tui_interrupt tui_sidebar tui_context_overlay
+  boundaries` 全绿（6649 通过，修正初版 Diff 行数的求值顺序问题后 `tui_ui_items` /
+  `tui_interrupt` 重跑全绿）。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
   L-3（未用配置加载入口与默认值集中）、M-1 / M-2 / M-3 / M-5 / M-6 / M-7 / M-8 / M-9 /
   M-10 / M-11 与 M-4
   剩余（confirm 后的表单状态仍由 releaseInterruptChannel 回收）、M-12 其余（测试辅助入口
-  与扩展名表）、N-1（`renderItemRows` 拆分）、N-2（Markdown / Diff 行数估算）、
-  N-12 其余（加载动画帧表复用）、O-1 / O-2 / O-3 / O-4 / O-5 / O-7 / O-8 / O-9 /
-  O-10 / O-11 / O-12。
+  与扩展名表）、N-1（`renderItemRows` 拆分）、O-1 / O-2 / O-3 / O-4 / O-5 / O-7 / O-8 /
+  O-9 / O-10 / O-11 / O-12。
 
 ### 第 6 批：插件群与 benchmark
 

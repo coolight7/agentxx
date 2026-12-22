@@ -98,11 +98,13 @@ Element renderPluginDiff(
     std::string_view oldStr,
     std::string_view newStr,
     const TUITheme&  theme,
-    int              screenW
+    int              screenW,
+    size_t*          outLines
 ) {
     using utilxx::DiffLineType;
     const int sw   = (screenW > 0) ? screenW : Terminal::Size().dimx;
     auto      diff = utilxx::computeLineDiff(oldStr, newStr);
+    const size_t pathLines = path.empty() ? 0 : 1;
     if (diff.empty()) {
         Elements els;
         if (!path.empty()) {
@@ -112,6 +114,9 @@ Element renderPluginDiff(
             }));
         }
         els.push_back(text("  (no changes)") | color(theme.hintColor));
+        if (outLines != nullptr) {
+            *outLines = pathLines + 1;
+        }
         return vbox(std::move(els));
     }
 
@@ -153,6 +158,9 @@ Element renderPluginDiff(
             }));
         }
         els.push_back(vbox(std::move(lines)));
+        if (outLines != nullptr) {
+            *outLines = pathLines + diff.size();
+        }
         return vbox(std::move(els));
     }
 
@@ -174,11 +182,13 @@ Element renderPluginDiff(
         });
     };
 
-    size_t i = 0;
+    size_t   i        = 0;
+    size_t   rowCount = 0;
     while (i < diff.size()) {
         if (diff[i].type == DiffLineType::Context) {
             leftLines.push_back(makeCell(" ", diff[i].oldLineNo, diff[i].text, theme.toolColor));
             rightLines.push_back(makeCell(" ", diff[i].newLineNo, diff[i].text, theme.toolColor));
+            ++rowCount;
             ++i;
             continue;
         }
@@ -194,6 +204,7 @@ Element renderPluginDiff(
         }
         const size_t maxk = std::max(dels.size(), adds.size());
         for (size_t k = 0; k < maxk; ++k) {
+            ++rowCount;
             leftLines.push_back(
                 (k < dels.size())
                     ? makeCell("-", dels[k]->oldLineNo, dels[k]->text, theme.errorColor)
@@ -212,6 +223,9 @@ Element renderPluginDiff(
         separator(),
         vbox(std::move(rightLines)) | flex,
     }));
+    if (outLines != nullptr) {
+        *outLines = pathLines + rowCount;
+    }
     return vbox(std::move(els));
 }
 

@@ -3,6 +3,7 @@
 
 #include "agentxx-client/io/tui/framework/owned_reflect.h"
 #include "agentxx-client/io/tui/framework/tui_i18n.h"
+#include "agentxx-client/io/tui/components/spinner.h"
 #include "agentxx-client/io/tui/markdown_block.h"
 #include "agentxx-client/io/tui/text_layout.h"
 #include "agentxx-client/io/tui/ui_value_runtime.h"
@@ -120,14 +121,13 @@ int gapCols(const SizeValue& size) {
 }
 
 std::string_view tuiSpinnerFrame(int64_t frameMs) {
-    static constexpr std::string_view kFrames[] = {
-        "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏",
-    };
-    const int64_t kFrameMs = (frameMs > 0) ? frameMs : 90;
-    const auto        now      = std::chrono::steady_clock::now().time_since_epoch();
-    const auto        index    = static_cast<std::size_t>(
+    // 帧序列与消息列表的加载动画共用一份 (见 components/spinner.h 的 kDefaultFrames)
+    constexpr const auto& kFrames = SpinnerComponent::kDefaultFrames;
+    const int64_t         kFrameMs = (frameMs > 0) ? frameMs : 90;
+    const auto            now      = std::chrono::steady_clock::now().time_since_epoch();
+    const auto            index    = static_cast<std::size_t>(
         (std::chrono::duration_cast<std::chrono::milliseconds>(now).count() / kFrameMs)
-        % static_cast<int64_t>(sizeof(kFrames) / sizeof(kFrames[0]))
+        % static_cast<int64_t>(kFrames.size())
     );
     return kFrames[index];
 }

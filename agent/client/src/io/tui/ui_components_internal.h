@@ -64,9 +64,9 @@ int gapCols(const SizeValue& size);
 
 /// 加载动画的当前帧
 ///
-/// 字符与消息列表的加载动画（`components/spinner.h` 的 `kDefaultFrames`）一致；
-/// 渲染层不能依赖那个组件（两边分层），所以这里自己留一份。按墙上时间取帧，
-/// 同一帧里多次渲染得到同一个字，避免界面因重绘而乱跳。
+/// 帧序列直接取消息列表加载动画的共用帧表（`components/spinner.h` 的
+/// `kDefaultFrames`），两边不再各存一份。按墙上时间取帧，同一帧里多次渲染得到
+/// 同一个字，避免界面因重绘而乱跳。
 ///
 /// - `frameMs`：每帧时长（描述里的 `Spinner.intervalMs`，`<= 0` 用缺省的 90 毫秒）
 std::string_view tuiSpinnerFrame(int64_t frameMs = 90);
@@ -109,12 +109,6 @@ Row stackRows(const Rows& rows, int dx = 0, int dy = 0);
 // ---------------------------------------------------------------------------
 /// 文本项折行结果 (与渲染结果一致: 空内容 = 空列表)
 std::vector<std::string> textLines(const Item& item, const UiRenderCtx& ctx);
-
-/// diff 块渲染行数 (与 renderPluginDiff 的 side-by-side/统一两种形态一致)
-/// - 统一形态: 每条差异行占一行
-/// - 并排形态: 上下文行一行; 连续的"删除 + 新增"按较多的一侧占行 (与渲染时的
-///   左右配对方式一致) —— 多段替换时各段的估算都与实际渲染一致, 不会多留空行
-size_t diffBlockLines(const Item& item, const UiRenderCtx& ctx);
 
 /// mermaid 状态图解析 + 渲染 (解析失败返回空元素与 0 行)
 std::pair<Element, size_t> buildDiagram(const Item& item, const UiRenderCtx& ctx);

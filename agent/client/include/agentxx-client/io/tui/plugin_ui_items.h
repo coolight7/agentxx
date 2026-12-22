@@ -19,6 +19,7 @@
 #include "ftxui/dom/elements.hpp"
 #include "utilxx/diff_util.h"
 #include "utilxx_base/json.h"
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -58,12 +59,14 @@ ftxui::Color uiRoleColor(std::string_view color, const TUITheme& theme);
 /// diff 内容渲染 (message decor 与 DiffOverlay 共用)
 /// - path 非空时首行展示 "[file] {path}"
 /// - screenW<=0 时取当前终端宽度; side-by-side 门槛 100 列 (与历史实现一致)
+/// - `outLines` 非空时写入这份渲染结果的行数 (与元素同一个来源, 调用方不必再数一遍)
 ftxui::Element renderPluginDiff(
     std::string_view path,
     std::string_view oldStr,
     std::string_view newStr,
     const TUITheme&  theme,
-    int              screenW = 0
+    int              screenW = 0,
+    size_t*          outLines = nullptr
 );
 
 /// diff 的一段替换 (`oldStr` → `newStr`; 一次编辑可以有多段)

@@ -228,6 +228,22 @@ TestResult testTuiUiItems() {
         XX_TEST_EXPECT_EQ(measuredLines(res), size_t{3}); // 20 列 / 8 列 = 3 行
         XX_TEST_EXPECT_EQ(layoutLines(res, 8), 3);
     }
+    {
+        // Markdown / Diff 的行数按渲染出来的元素实测 (不再用另一套估算函数)
+        const char* mdJson = R"([{"kind":"Markdown","text":"# 标题\n\n- 列表项 **加粗** 与 `code`\n\n```cpp\nint main() { return a_long_identifier_name + another_long_identifier_name; }\n```\n"}])";
+        auto        mdRes  = renderJson(mdJson, ctxFor(20));
+        XX_TEST_EXPECT_EQ(measuredLines(mdRes), static_cast<size_t>(layoutLines(mdRes, 20)));
+        auto mdWide = renderJson(mdJson, ctxFor(80));
+        XX_TEST_EXPECT_EQ(measuredLines(mdWide), static_cast<size_t>(layoutLines(mdWide, 80)));
+
+        const char* diffJson
+            = R"([{"kind":"agentxx.Diff","path":"a.txt","oldStr":"a\nb\nc","newStr":"a\nB\nc\nd"}])";
+        auto diffRes = renderJson(diffJson, ctxFor(30));
+        XX_TEST_EXPECT_EQ(
+            measuredLines(diffRes),
+            static_cast<size_t>(layoutLines(diffRes, 30))
+        );
+    }
 
     // ---------------- 未知 kind 的降级 ----------------
     {

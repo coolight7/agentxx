@@ -9,7 +9,6 @@
 #include "fmt/format.h"
 #include "ftxui/screen/terminal.hpp"
 #include "markdown/state_diagram.hpp"
-#include "utilxx/diff_util.h"
 #include "utilxx_base/log.h"
 #include <algorithm>
 #include <cctype>
@@ -27,42 +26,6 @@ using namespace ftxui;
 namespace agentxx {
 namespace client {
 namespace ui_detail {
-
-size_t diffBlockLines(const Item& item, const UiRenderCtx& ctx) {
-    const auto   diff =
-        utilxx::computeLineDiff(std::string(item.clientString("oldStr")),
-                                std::string(item.clientString("newStr")));
-    const int    sw         = (ctx.width > 0) ? ctx.width : Terminal::Size().dimx;
-    const bool   sideBySide = sw >= 100;
-    const size_t pathLines  = item.clientString("path").empty() ? 0 : 1;
-    if (diff.empty()) {
-        return pathLines + 1; // "(no changes)"
-    }
-    if (!sideBySide) {
-        return pathLines + diff.size();
-    }
-    size_t rows = 0;
-    size_t i    = 0;
-    while (i < diff.size()) {
-        if (diff[i].type == utilxx::DiffLineType::Context) {
-            ++rows;
-            ++i;
-            continue;
-        }
-        size_t dels = 0;
-        size_t adds = 0;
-        while (i < diff.size() && diff[i].type == utilxx::DiffLineType::Delete) {
-            ++dels;
-            ++i;
-        }
-        while (i < diff.size() && diff[i].type == utilxx::DiffLineType::Add) {
-            ++adds;
-            ++i;
-        }
-        rows += (dels > adds) ? dels : adds;
-    }
-    return pathLines + rows;
-}
 
 std::pair<Element, size_t> buildDiagram(const Item& item, const UiRenderCtx& ctx) {
     const std::string_view mermaid = item.clientString("mermaid");

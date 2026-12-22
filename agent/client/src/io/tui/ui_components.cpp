@@ -4,12 +4,12 @@
 #include "agentxx-client/io/tui/framework/owned_reflect.h"
 #include "agentxx-client/io/tui/framework/tui_i18n.h"
 #include "agentxx-client/io/tui/markdown_block.h"
+#include "agentxx-client/io/tui/scroll_common.h"
 #include "agentxx-client/io/tui/text_layout.h"
 #include "agentxx-client/io/tui/ui_value_runtime.h"
 #include "fmt/format.h"
 #include "ftxui/screen/terminal.hpp"
 #include "markdown/state_diagram.hpp"
-#include "utilxx/diff_util.h"
 #include "utilxx_base/log.h"
 #include <algorithm>
 #include <cctype>
@@ -769,32 +769,39 @@ Rows renderItemRows(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
         if (item.markdown.empty()) {
             return rows;
         }
+        const int width = contentWidth(ctx);
         auto [el, builder] = renderMarkdown(
             item.markdown,
             itemColor(item.color, theme),
             theme.markdownTheme,
-            contentWidth(ctx)
+            width
         );
         if (builder) {
             out.builders.push_back(std::move(builder));
         }
-        pushPlain(
-            std::move(el) | xflex_shrink,
-            estimateMarkdownLines(item.markdown, contentWidth(ctx))
+        el = std::move(el) | xflex_shrink;
+        // 行数按同一个元素实测: Markdown 的折行行数要等节点拿到宽度后才算得出来
+        // - 不限宽 (width <= 0) 时给一个足够大的宽度, 不触发折行
+        const int layoutWidth = width > 0 ? width : kTallHeight;
+        const auto markdownLines = static_cast<size_t>(
+            layoutAndMeasure(el, ftxui::Box{0, layoutWidth - 1, 0, kTallHeight})
         );
+        pushPlain(std::move(el), markdownLines);
         return rows;
     }
 
     // ---------------- Diff（客户端专属块：agentxx.Diff） ----------------
     if (item.kind == "agentxx.Diff") {
-        pushPlain(
-            renderPluginDiff(std::string(item.clientString("path")),
-                             std::string(item.clientString("oldStr")),
-                             std::string(item.clientString("newStr")),
-                             theme,
-                             ctx.width),
-            diffBlockLines(item, ctx)
+        size_t lines = 0;
+        auto   el    = renderPluginDiff(
+            std::string(item.clientString("path")),
+            std::string(item.clientString("oldStr")),
+            std::string(item.clientString("newStr")),
+            theme,
+            ctx.width,
+            &lines
         );
+        pushPlain(std::move(el), std::max<size_t>(1, lines));
         return rows;
     }
 
