@@ -2012,7 +2012,8 @@ LLM 请求路径上没有总时长上限, 只有三个期限 (都在 `utilxx::Re
 (实测会上报 `SSE read-body timeout after 60000 ms`, 见
 [llm-stream-timeout-grace](../../../resource/history/llm-stream-timeout-grace/index.md))。
 
-处理策略 (两个 provider 共用 `agentxx/protocol/provider_common.h` 的纯函数):
+处理策略 (公共配置与诊断函数在 `agentxx/protocol/provider_common.h`,
+流式请求与错误收尾在 `agentxx/protocol/provider_http.h` 的 `SseStreamRunner`):
 
 - **发送期限**: `max(60s, ceil(body/16KiB) 秒)`, 即要求上行至少 16 KiB/s
   (`llmSendTimeout`)。工具库默认的 `HttpClient::calcTimeoutBySize` 按 64 KiB/s 推算,
@@ -2415,7 +2416,8 @@ agent/
 │   │   │   ├── acp_server.h      # ACP Server (stdio 模式)
 │   │   │   ├── provider_common.h # 各 LLM Provider 与模型调用节点共用 helper
 │   │   │   │                     #   (唯一 tool_call id 生成 / 空响应判定)
-│   │   │   └── protocol_base.h   # 协议基类
+│   │   │   ├── provider_http.h   # LLM Provider 共用的 HTTP 请求与 SSE 流读取
+│   │   │   └── protocol_base.h   # JSON-RPC 公共工具 (JsonRpcSession)
 │   │   ├── ui_desc/              # 公共界面描述 (中断表单, 只依赖 pluginxx::ui)
 │   │   │   ├── interrupt_ui.h    # 中断描述块 / 控件 / 提交结果约定
 │   │   │   └── interrupt_presets.h # 预置模板 (permissionCard / inputForm / confirmCard)

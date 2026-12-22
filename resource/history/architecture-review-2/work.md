@@ -609,11 +609,21 @@
     `JsonRpcSession::parseRequest`（保留其 `jsonrpc` 字段可省略、数字 2 也接受的兼容策略）。
   - 回归测试：`test_mcp.cpp` 的 JSON-RPC 工具用例改测 `JsonRpcSession`，并新增严格 /
     兼容两种版本策略的请求解析断言。
+- Provider 的 HTTP 请求与流式读取合并（G-7）：
+  - 新增 `agentxx/protocol/provider_http.h`：`LlmHttpCall::postJsonAsync` 统一发送
+    非流式 JSON POST，处理传输失败、429（`Retry-After`）、非成功状态码与错误体格式化；
+    `parseJsonResponse` 统一 JSON 解析失败的可读错误。
+  - `SseStreamRunner::run` 统一 SSE 请求配置、行缓冲、块间超时、收尾宽限、无有效输出
+    看门狗、结束标记判定与连接错误处理；provider 只提供解析缓冲与诊断后缀两个回调。
+  - OpenAI Chat / Responses 与 Anthropic 的 `completeAsync` / `doStream` 改用上述两个
+    辅助，删除各自重复的请求发送、429 与流式错误处理代码。
+  - 验证：`windows_debug_build.bat --quick all` 通过；`openai_provider`（573）、
+    `anthropic_provider`（294）全绿。
 - 验证：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn` 的
   `a2a`（207 通过）、`acp`（79 通过）、`cancel`（46）、`agent`（217）、`agent_host`
   （271）、`subagent_tool`（143）、`mcp`（421）、`http`（406）、
   `openai_provider`（573）、`anthropic_provider`（294）全绿。
-- 未完成（转入后续批次或另开任务）：G-7（两个 provider 的 HTTP / 流式收尾合并）、
+- 未完成（转入后续批次或另开任务）：
   H-1 / H-2 / H-3 / H-4 / H-6 / H-7 / H-8 / H-9 / H-10 / H-11 / H-12 / H-13 / H-14 与
   H-5 其余（解析与 HTTP 小工具合并）、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 /
   I-12 / I-13。

@@ -1,5 +1,6 @@
 #include "agentxx/protocol/openai_provider.h"
 #include "agentxx/protocol/provider_common.h"
+#include "agentxx/protocol/provider_http.h"
 #include "agentxx/util/cancel_adapter.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/neograph_json_bridge.h"
@@ -1035,62 +1036,26 @@ asio::awaitable<neograph::ChatCompletion>
     HeaderMap headers;
     applyHeaders(headers, params);
 
-    auto resp = co_await HttpClient::postAsync(
+    const auto sendTimeout = agentxx::protocol::llmSendTimeout(bodyStr.size());
+    auto       r           = co_await LlmHttpCall::postJsonAsync(
         apiUrl(),
-        bodyStr,
-        "application/json",
-        headers,
+        std::move(bodyStr),
+        std::move(headers),
         HttpClient::RequestConfig{
             .connectTimeout           = std::chrono::seconds{config_.connectTimeoutSeconds},
-            .sendTimeout              = agentxx::protocol::llmSendTimeout(bodyStr.size()),
+            .sendTimeout              = sendTimeout,
             .readChunkTimeout         = std::chrono::seconds{config_.readChunkTimeoutSeconds},
             .sslVerify                = config_.sslVerify,
             .keepAlive                = true,
             .maxConcurrentConnections = config_.maxConcurrentConnections,
             .cancelToken              = agentxx::util::adaptCancelToken(params.cancel_token),
-        }
+        },
+        /*acceptAny2xx=*/true,
+        [](const std::string& body) { return OpenAIProvider::extractApiError(body); }
     );
-
-    if (!resp.has_value()) {
-        throw std::runtime_error(fmt::format("HTTP request failed: {}", resp.error()));
-    }
-
-    auto& r = resp.value();
-
-    if (r.status == 429) {
-        auto raw        = r.findHeader("retry-after");
-        int  retryAfter = -1;
-        if (!raw.empty()) {
-            int seconds    = 0;
-            auto [ptr, ec] = utilxx_base::parseNumberFromString(raw, seconds);
-            if (ec == std::errc{} && seconds >= 0) {
-                retryAfter = seconds;
-            }
-        }
-        throw neograph::RateLimitError(fmt::format("API error (HTTP 429): {}", r.body), retryAfter);
-    }
-
-    // 部分网关返回 201/202 等其它 2xx 状态码也视为成功
-    if (r.status / 100 != 2) {
-        throw std::runtime_error(
-            fmt::format("API error (HTTP {}): {}", r.status, extractApiError(r.body))
-        );
-    }
 
     // 网关可能在 200 响应中返回 HTML 错误页/截断的 JSON, 解析失败需给出可读错误
-    auto respJson = agentxx::util::catchError<utilxx_base::Json>(
-        [&r]() -> utilxx_base::Json {
-            return utilxx_base::Json::parse(r.body);
-        },
-        [&r](std::string errInfo) -> utilxx_base::Json {
-            throw std::runtime_error(fmt::format(
-                "API error (HTTP {}): invalid JSON response ({}): {}",
-                r.status,
-                errInfo,
-                std::string_view{r.body}.substr(0, 512)
-            ));
-        }
-    );
+    auto respJson = LlmHttpCall::parseJsonResponse(r);
 
     // 校验响应形状: 缺失 choices 时给出可读错误, 而不是让 .at() 抛出晦涩的 json 异常
     if (!respJson.is_object() || !respJson.contains("choices") || !respJson["choices"].is_array()
@@ -1167,61 +1132,25 @@ asio::awaitable<neograph::ChatCompletion>
     HeaderMap headers;
     applyHeaders(headers, params);
 
-    auto resp = co_await HttpClient::postAsync(
+    const auto sendTimeout = agentxx::protocol::llmSendTimeout(bodyStr.size());
+    auto       r           = co_await LlmHttpCall::postJsonAsync(
         apiUrl(),
-        bodyStr,
-        "application/json",
-        headers,
+        std::move(bodyStr),
+        std::move(headers),
         HttpClient::RequestConfig{
             .connectTimeout           = std::chrono::seconds{config_.connectTimeoutSeconds},
-            .sendTimeout              = agentxx::protocol::llmSendTimeout(bodyStr.size()),
+            .sendTimeout              = sendTimeout,
             .readChunkTimeout         = std::chrono::seconds{config_.readChunkTimeoutSeconds},
             .sslVerify                = config_.sslVerify,
             .keepAlive                = true,
             .maxConcurrentConnections = config_.maxConcurrentConnections,
             .cancelToken              = agentxx::util::adaptCancelToken(params.cancel_token),
-        }
-    );
-
-    if (!resp.has_value()) {
-        throw std::runtime_error(fmt::format("HTTP request failed: {}", resp.error()));
-    }
-
-    auto& r = resp.value();
-
-    if (r.status == 429) {
-        auto raw        = r.findHeader("retry-after");
-        int  retryAfter = -1;
-        if (!raw.empty()) {
-            int seconds    = 0;
-            auto [ptr, ec] = utilxx_base::parseNumberFromString(raw, seconds);
-            if (ec == std::errc{} && seconds >= 0) {
-                retryAfter = seconds;
-            }
-        }
-        throw neograph::RateLimitError(fmt::format("API error (HTTP 429): {}", r.body), retryAfter);
-    }
-
-    // 部分网关返回 201/202 等其它 2xx 状态码也视为成功
-    if (r.status / 100 != 2) {
-        throw std::runtime_error(
-            fmt::format("API error (HTTP {}): {}", r.status, extractApiError(r.body))
-        );
-    }
-
-    auto respJson = agentxx::util::catchError<utilxx_base::Json>(
-        [&r]() -> utilxx_base::Json {
-            return utilxx_base::Json::parse(r.body);
         },
-        [&r](std::string errInfo) -> utilxx_base::Json {
-            throw std::runtime_error(fmt::format(
-                "API error (HTTP {}): invalid JSON response ({}): {}",
-                r.status,
-                errInfo,
-                r.body.substr(0, 512)
-            ));
-        }
+        /*acceptAny2xx=*/true,
+        [](const std::string& body) { return OpenAIProvider::extractApiError(body); }
     );
+
+    auto respJson = LlmHttpCall::parseJsonResponse(r);
 
     // Responses API 错误可能以 200 + status="failed"/顶层 error 对象的形式返回
     std::string respStatus;
@@ -1358,184 +1287,62 @@ asio::awaitable<neograph::ChatCompletion> OpenAIProvider::doStream(
     std::string                       fullContent;
     std::string                       fullThinking;
     std::map<int, neograph::ToolCall> tcMap;
-    std::string                       lineBuffer;
-    // 收包进度 (诊断用): 字节数 / 事件数 / 静默时长 / 是否已见结束原因
-    agentxx::protocol::StreamProgress progress;
-    // 是否收到 OpenAI SSE 结束标记 "data: [DONE]", 用于检测流截断
-    bool doneReceived = false;
-    // 连接层出错但已可按完整收尾 (避免与下面的收尾日志重复)
-    bool salvagedOnError = false;
-    // 读 body 的块间上限 (逐次取样): 已见结束原因后改用收尾宽限, 不再按完整间隔等
-    const auto readChunkTimeout = std::chrono::seconds{config_.readChunkTimeoutSeconds};
-    const auto finishGraceTimeout =
-        agentxx::protocol::streamFinishGraceTimeout(readChunkTimeout);
-    // "无有效输出"看门狗: 块间超时按"收到任意字节"重置, 上游只发保活心跳时永远不到期
-    // (见 protocol/provider_common.h 的 StreamOutputWatchdog)
-    agentxx::protocol::StreamOutputWatchdog outputWatchdog{
-        .limit = std::chrono::seconds{config_.outputIdleTimeoutSeconds},
-        .model = params.model.empty() ? config_.modelName : params.model,
-    };
-    // 发送期限按 body 大小推导 (移动进 HTTP 层之前取, 移动后 size 为 0)
-    const auto sendTimeout = agentxx::protocol::llmSendTimeout(bodyStr.size());
 
-    co_await agentxx::util::catchErrorAsync<bool>(
-        [&]() -> asio::awaitable<bool> {
-            co_await HttpClient::requestSseAsync(
-                "POST",
-                apiUrl(),
-                std::move(bodyStr),
-                "application/json",
-                headers,
-                HttpClient::RequestConfig{
-                    .connectTimeout   = std::chrono::seconds{config_.connectTimeoutSeconds},
-                    .sendTimeout      = sendTimeout,
-                    .readChunkTimeout = readChunkTimeout,
-                    .sslVerify        = config_.sslVerify,
-                    .keepAlive        = true,
-                    .maxConcurrentConnections = config_.maxConcurrentConnections,
-                    .readChunkTimeoutPerRead
-                    = [&progress, &outputWatchdog, readChunkTimeout, finishGraceTimeout]()
-                        -> std::optional<std::chrono::milliseconds> {
-                        return outputWatchdog.nextReadTimeout(
-                            progress,
-                            progress.finishSeen ? finishGraceTimeout : readChunkTimeout
-                        );
-                    },
-                },
-                // 返回 true 通知 http 层流已结束 (收到 [DONE]): 立即断开连接停止读取,
-                // 避免对端 keep-alive 不关闭时白等 readChunkTimeout
-                [&](std::string_view chunk) -> bool {
-                    progress.noteChunk(chunk.size());
-                    lineBuffer += chunk;
-                    if (processSseBuffer(
-                            lineBuffer,
-                            completion,
-                            fullContent,
-                            fullThinking,
-                            tcMap,
-                            on_chunk,
-                            /*finalFlush=*/false,
-                            &progress
-                        )) {
-                        doneReceived = true;
-                        return true;
-                    }
-                    return false;
-                }
-            );
+    const std::string model = params.model.empty() ? config_.modelName : params.model;
+    const auto        readChunkTimeout = std::chrono::seconds{config_.readChunkTimeoutSeconds};
+    LlmSseStreamRequest streamRequest;
+    streamRequest.url                      = apiUrl();
+    streamRequest.body                     = std::move(bodyStr);
+    streamRequest.headers                  = std::move(headers);
+    streamRequest.connectTimeout           = std::chrono::seconds{config_.connectTimeoutSeconds};
+    streamRequest.readChunkTimeout         = readChunkTimeout;
+    streamRequest.outputIdleTimeout        = std::chrono::seconds{config_.outputIdleTimeoutSeconds};
+    streamRequest.finishGraceTimeout       = agentxx::protocol::streamFinishGraceTimeout(readChunkTimeout);
+    streamRequest.sslVerify                = config_.sslVerify;
+    streamRequest.maxConcurrentConnections = config_.maxConcurrentConnections;
+    streamRequest.cancelToken              = params.cancel_token;
+    streamRequest.model                    = model;
+    streamRequest.logTag                   = "OpenAIProvider::doStream";
 
-            XX_LOGT("OpenAIProvider::doStream [HttpClient::requestSseAsync] DONE");
-            co_return true;
-        },
-        [&](std::string errinfo) -> asio::awaitable<bool> {
-            XX_LOGT(
-                "OpenAIProvider::doStream [HttpClient::requestSseAsync] Exception: {}",
-                errinfo
-            );
-            // 用户取消优先于收尾: 取消后不得再把本次生成当作完整结果继续执行
-            if (params.cancel_token) {
-                params.cancel_token->throw_if_cancelled("llm stream");
-            }
-            // 已收到结束标记或结束原因, 说明业务数据已生成完, 连接层在收尾阶段的错误
-            // (如 ssl stream_truncated: 对端未发 close_notify 就关闭连接, 或对端不发
-            // 结束标记但保持连接) 不应使请求失败, 也不应丢掉已完整的 tool_calls
-            if (doneReceived) {
-                XX_LOGW("LLM stream transport error after [DONE], ignored");
-                co_return false;
-            }
-            if (progress.finishSeen) {
-                salvagedOnError = true;
-                if (outputWatchdog.tripped(progress)) {
-                    // 只剩心跳的收尾阶段到点: 正文与工具参数都已完整, 直接按完成收尾
-                    XX_LOGW(
-                        "LLM stream produced no output for {} ms after finish_reason={}; "
-                        "accepted | model={} recv={}B events={}",
-                        progress.idleSinceOutput().count(),
-                        progress.finishReason,
-                        outputWatchdog.model,
-                        progress.bytes,
-                        progress.events
-                    );
-                    co_return false;
-                }
-                XX_LOGW(
-                    "LLM stream ended without [DONE] after finish_reason={}; accepted | model={} "
-                    "err={}{}",
-                    progress.finishReason,
-                    params.model.empty() ? config_.modelName : params.model,
-                    errinfo,
-                    agentxx::protocol::streamFailureSuffix(progress, tcMap)
-                );
-                co_return false;
-            }
-            // 上游业务错误 (HTTP 状态码 + error body) 不加诊断后缀, 保留原文
-            const bool apiError = errinfo.find("API error (HTTP ") != std::string::npos;
-            // 无有效输出上限: 上游一直在发保活/空事件, 本次生成没有可用结果。
-            // 明确写出来 (而不是让日志里只出现一条 1 ms 的读超时), 便于事后定位
-            if (!apiError && outputWatchdog.tripped(progress)) {
-                const auto idle  = progress.idleSinceOutput();
-                const auto limit = outputWatchdog.limit;
-                XX_LOGW(
-                    "LLM stream idle timeout: no output for {} ms (limit {} ms) | model={} "
-                    "recv={}B events={}",
-                    idle.count(),
-                    limit.count(),
-                    outputWatchdog.model,
-                    progress.bytes,
-                    progress.events
-                );
-                throw std::runtime_error(fmt::format(
-                    "LLM stream idle timeout: no output for {} ms (limit {} ms) | model={}{}",
-                    idle.count(),
-                    limit.count(),
-                    outputWatchdog.model,
-                    agentxx::protocol::streamFailureSuffix(progress, tcMap)
-                ));
-            }
-            throw std::runtime_error(
-                apiError ? errinfo
-                         : errinfo + agentxx::protocol::streamFailureSuffix(progress, tcMap)
-            );
-        },
-        /*onRethrow=*/nullptr,
-        /*cancelToken=*/params.cancel_token
-    );
-
-    if (!lineBuffer.empty()) {
-        if (processSseBuffer(
-                lineBuffer,
+    auto outcome = co_await SseStreamRunner::run(
+        std::move(streamRequest),
+        [&](std::string& buffer, bool finalFlush, StreamProgress& progress) -> bool {
+            return processSseBuffer(
+                buffer,
                 completion,
                 fullContent,
                 fullThinking,
                 tcMap,
                 on_chunk,
-                /*finalFlush=*/true,
+                finalFlush,
                 &progress
-            )) {
-            doneReceived = true;
+            );
+        },
+        [&](const StreamProgress& progress) -> std::string {
+            return agentxx::protocol::streamFailureSuffix(progress, tcMap);
         }
-    }
+    );
 
     // 未收到 [DONE] 即视为流被截断: 长连接被中间代理/网关中断、或对端提前关闭
     // connection-close 定长的响应时, HTTP 层可能仍判定"完整", 必须在 SSE 协议层检测,
     // 否则会把截断的响应静默当作正常结果返回。
     // 例外: 已收到 finish_reason 说明模型已生成完 (只剩结束标记), 按完整收尾
-    if (!doneReceived && progress.finishSeen && !salvagedOnError) {
+    if (!outcome.doneReceived && outcome.progress.finishSeen && !outcome.salvagedOnError) {
         XX_LOGW(
             "LLM stream missing [DONE] after finish_reason={}; accepted | model={} content_chars={}{}",
-            progress.finishReason,
-            params.model.empty() ? config_.modelName : params.model,
+            outcome.progress.finishReason,
+            model,
             fullContent.size(),
-            agentxx::protocol::streamFailureSuffix(progress, tcMap)
+            agentxx::protocol::streamFailureSuffix(outcome.progress, tcMap)
         );
     }
-    if (!doneReceived && !progress.finishSeen) {
+    if (!outcome.doneReceived && !outcome.progress.finishSeen) {
         XX_LOGT("OpenAIProvider::doStream throw exception: !doneReceived");
         throw std::runtime_error(fmt::format(
             "SSE stream truncated: missing [DONE] marker | model={} content_chars={}{}",
-            params.model.empty() ? config_.modelName : params.model,
+            model,
             fullContent.size(),
-            agentxx::protocol::streamFailureSuffix(progress, tcMap)
+            agentxx::protocol::streamFailureSuffix(outcome.progress, tcMap)
         ));
     }
 
@@ -1593,143 +1400,54 @@ asio::awaitable<neograph::ChatCompletion> OpenAIProvider::doStreamResponses(
     std::string                       fullContent;
     std::string                       fullThinking;
     std::map<int, neograph::ToolCall> tcMap;
-    std::string                       lineBuffer;
     std::string                       apiError;
-    // 收包进度 (诊断用): 字节数 / 事件数 / 静默时长
-    agentxx::protocol::StreamProgress progress;
-    // 是否收到 Responses API 结束事件 "response.completed", 用于检测流截断
-    bool doneReceived = false;
-    // 读 body 的块间上限与"无有效输出"看门狗 (同 doStream, 见 provider_common.h)
-    const auto readChunkTimeout = std::chrono::seconds{config_.readChunkTimeoutSeconds};
-    agentxx::protocol::StreamOutputWatchdog outputWatchdog{
-        .limit = std::chrono::seconds{config_.outputIdleTimeoutSeconds},
-        .model = params.model.empty() ? config_.modelName : params.model,
-    };
-    // 发送期限按 body 大小推导 (移动进 HTTP 层之前取, 移动后 size 为 0)
-    const auto sendTimeout = agentxx::protocol::llmSendTimeout(bodyStr.size());
 
-    co_await agentxx::util::catchErrorAsync<bool>(
-        [&]() -> asio::awaitable<bool> {
-            co_await HttpClient::requestSseAsync(
-                "POST",
-                apiUrl(),
-                std::move(bodyStr),
-                "application/json",
-                headers,
-                HttpClient::RequestConfig{
-                    .connectTimeout   = std::chrono::seconds{config_.connectTimeoutSeconds},
-                    .sendTimeout      = sendTimeout,
-                    .readChunkTimeout = readChunkTimeout,
-                    .sslVerify        = config_.sslVerify,
-                    .keepAlive        = true,
-                    .maxConcurrentConnections = config_.maxConcurrentConnections,
-                    .readChunkTimeoutPerRead
-                    = [&progress, &outputWatchdog, readChunkTimeout]()
-                        -> std::optional<std::chrono::milliseconds> {
-                        // Responses 事件里没有"只差结束标记"的收尾阶段, 只用块间超时做上界
-                        return outputWatchdog.nextReadTimeout(progress, readChunkTimeout);
-                    },
-                },
-                // 返回 true 通知 http 层流已结束 (收到 response.completed): 立即断开
-                [&](std::string_view chunk) -> bool {
-                    progress.noteChunk(chunk.size());
-                    lineBuffer += chunk;
-                    if (processResponsesSseBuffer(
-                            lineBuffer,
-                            completion,
-                            fullContent,
-                            fullThinking,
-                            tcMap,
-                            on_chunk,
-                            /*finalFlush=*/false,
-                            &apiError,
-                            &progress
-                        )) {
-                        doneReceived = true;
-                        return true;
-                    }
-                    return false;
-                }
-            );
+    const std::string model = params.model.empty() ? config_.modelName : params.model;
+    const auto        readChunkTimeout = std::chrono::seconds{config_.readChunkTimeoutSeconds};
+    LlmSseStreamRequest streamRequest;
+    streamRequest.url                      = apiUrl();
+    streamRequest.body                     = std::move(bodyStr);
+    streamRequest.headers                  = std::move(headers);
+    streamRequest.connectTimeout           = std::chrono::seconds{config_.connectTimeoutSeconds};
+    streamRequest.readChunkTimeout         = readChunkTimeout;
+    streamRequest.outputIdleTimeout        = std::chrono::seconds{config_.outputIdleTimeoutSeconds};
+    streamRequest.sslVerify                = config_.sslVerify;
+    streamRequest.maxConcurrentConnections = config_.maxConcurrentConnections;
+    streamRequest.cancelToken              = params.cancel_token;
+    streamRequest.model                    = model;
+    streamRequest.logTag                   = "OpenAIProvider::doStreamResponses";
 
-            XX_LOGT("OpenAIProvider::doStreamResponses [HttpClient::requestSseAsync] DONE");
-            co_return true;
-        },
-        [&](std::string errinfo) -> asio::awaitable<bool> {
-            XX_LOGT(
-                "OpenAIProvider::doStreamResponses [HttpClient::requestSseAsync] Exception: {}",
-                errinfo
-            );
-            // 用户取消优先于收尾
-            if (params.cancel_token) {
-                params.cancel_token->throw_if_cancelled("llm stream");
-            }
-            // 已收到 response.completed 说明业务数据已全部送达, 连接层在收尾阶段的错误
-            // (如 ssl stream_truncated) 不应使请求失败
-            if (doneReceived) {
-                XX_LOGW("LLM stream transport error after response.completed, ignored");
-                co_return false;
-            }
-            // 上游业务错误 (HTTP 状态码 + error body) 不加诊断后缀, 保留原文
-            const bool apiErrorLogged = errinfo.find("API error (HTTP ") != std::string::npos;
-            // 无有效输出上限 (同 doStream): 只剩保活/空事件, 本次生成没有可用结果
-            if (!apiErrorLogged && outputWatchdog.tripped(progress)) {
-                const auto idle  = progress.idleSinceOutput();
-                const auto limit = outputWatchdog.limit;
-                XX_LOGW(
-                    "LLM stream idle timeout: no output for {} ms (limit {} ms) | model={} "
-                    "recv={}B events={}",
-                    idle.count(),
-                    limit.count(),
-                    outputWatchdog.model,
-                    progress.bytes,
-                    progress.events
-                );
-                throw std::runtime_error(fmt::format(
-                    "LLM stream idle timeout: no output for {} ms (limit {} ms) | model={}{}",
-                    idle.count(),
-                    limit.count(),
-                    outputWatchdog.model,
-                    agentxx::protocol::streamFailureSuffix(progress, tcMap)
-                ));
-            }
-            throw std::runtime_error(
-                apiErrorLogged
-                    ? errinfo
-                    : errinfo + agentxx::protocol::streamFailureSuffix(progress, tcMap)
-            );
-        },
-        /*onRethrow=*/nullptr,
-        /*cancelToken=*/params.cancel_token
-    );
-
-    if (!lineBuffer.empty()) {
-        if (processResponsesSseBuffer(
-                lineBuffer,
+    auto outcome = co_await SseStreamRunner::run(
+        std::move(streamRequest),
+        [&](std::string& buffer, bool finalFlush, StreamProgress& progress) -> bool {
+            return processResponsesSseBuffer(
+                buffer,
                 completion,
                 fullContent,
                 fullThinking,
                 tcMap,
                 on_chunk,
-                /*finalFlush=*/true,
+                finalFlush,
                 &apiError,
                 &progress
-            )) {
-            doneReceived = true;
+            );
+        },
+        [&](const StreamProgress& progress) -> std::string {
+            return agentxx::protocol::streamFailureSuffix(progress, tcMap);
         }
-    }
+    );
 
     // 服务端通过 response.failed / error 事件上报错误
     if (!apiError.empty()) {
         throw std::runtime_error(fmt::format("Responses API stream error: {}", apiError));
     }
 
-    if (!doneReceived) {
+    if (!outcome.doneReceived) {
         throw std::runtime_error(fmt::format(
             "SSE stream truncated: missing response.completed | model={} content_chars={}{}",
-            params.model.empty() ? config_.modelName : params.model,
+            model,
             fullContent.size(),
-            agentxx::protocol::streamFailureSuffix(progress, tcMap)
+            agentxx::protocol::streamFailureSuffix(outcome.progress, tcMap)
         ));
     }
 

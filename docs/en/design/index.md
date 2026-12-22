@@ -1641,7 +1641,8 @@ agent/
 │   │   │   ├── acp_server.h      # ACP Server (stdio mode)
 │   │   │   ├── provider_common.h # Shared helpers for LLM providers / model-call node
 │   │   │   │                     #   (unique tool_call id, empty-response check)
-│   │   │   └── protocol_base.h   # Protocol base class
+│   │   │   ├── provider_http.h   # Shared HTTP request and SSE stream runner for LLM providers
+│   │   │   └── protocol_base.h   # Shared JSON-RPC helpers (JsonRpcSession)
 │   │   ├── ui_desc/              # Shared UI description (interrupt forms; only depends on pluginxx::ui)
 │   │   │   ├── interrupt_ui.h    # Interrupt descriptor blocks / controls / result contract
 │   │   │   └── interrupt_presets.h # Preset templates (permissionCard / inputForm / confirmCard)

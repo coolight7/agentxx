@@ -1,4 +1,5 @@
 #include "agentxx/protocol/anthropic_provider.h"
+#include "agentxx/protocol/provider_http.h"
 #include "agentxx/protocol/openai_provider.h"
 #include "agentxx/protocol/provider_common.h"
 #include "agentxx/util/cancel_adapter.h"
@@ -519,46 +520,24 @@ asio::awaitable<neograph::ChatCompletion>
     HeaderMap headers;
     applyHeaders(headers, params);
 
-    auto resp = co_await HttpClient::postAsync(
+    const auto sendTimeout = agentxx::protocol::llmSendTimeout(bodyStr.size());
+    auto       r           = co_await LlmHttpCall::postJsonAsync(
         fmt::format("{}/v1/messages", config_.baseUrl),
-        bodyStr,
-        "application/json",
-        headers,
+        std::move(bodyStr),
+        std::move(headers),
         HttpClient::RequestConfig{
             .connectTimeout           = std::chrono::seconds{config_.connectTimeoutSeconds},
-            .sendTimeout              = agentxx::protocol::llmSendTimeout(bodyStr.size()),
+            .sendTimeout              = sendTimeout,
             .readChunkTimeout         = std::chrono::seconds{config_.readChunkTimeoutSeconds},
             .sslVerify                = config_.sslVerify,
             .keepAlive                = true,
             .maxConcurrentConnections = config_.maxConcurrentConnections,
             .cancelToken              = agentxx::util::adaptCancelToken(params.cancel_token),
-        }
+        },
+        /*acceptAny2xx=*/false
     );
 
-    if (!resp.has_value()) {
-        throw std::runtime_error(fmt::format("HTTP request failed: {}", resp.error()));
-    }
-
-    auto& r = resp.value();
-
-    if (r.status == 429) {
-        auto raw        = r.findHeader("retry-after");
-        int  retryAfter = -1;
-        if (!raw.empty()) {
-            int seconds    = 0;
-            auto [ptr, ec] = utilxx_base::parseNumberFromString(raw, seconds);
-            if (ec == std::errc{} && seconds >= 0) {
-                retryAfter = seconds;
-            }
-        }
-        throw neograph::RateLimitError(fmt::format("API error (HTTP 429): {}", r.body), retryAfter);
-    }
-
-    if (r.status != 200) {
-        throw std::runtime_error(fmt::format("API error (HTTP {}): {}", r.status, r.body));
-    }
-
-    auto respJson   = utilxx_base::Json::parse(r.body);
+    auto respJson   = LlmHttpCall::parseJsonResponse(r);
     auto completion = parseResponse(respJson);
 
     // 空响应视为生成失败, 抛异常交由 modelcall 重试流程处理 (与流式路径行为一致)
@@ -597,150 +576,28 @@ asio::awaitable<neograph::ChatCompletion> AnthropicProvider::doStream(
     std::map<int, std::string>        blockTypes;
     std::map<int, std::string>        thinkingTexts;
     std::map<int, std::string>        blockSignatures;
-    std::string                       lineBuffer;
-    // 收包进度 (诊断用): 字节数 / 事件数 / 静默时长 / 是否已见 stop_reason
-    agentxx::protocol::StreamProgress progress;
-    // 是否收到 Anthropic SSE 结束事件 "message_stop", 用于检测流截断
-    bool messageStopReceived = false;
-    // 连接层出错但已可按完整收尾 (避免与下面的收尾日志重复)
-    bool salvagedOnError = false;
-    // 读 body 的块间上限 (逐次取样): 已见 stop_reason 后改用收尾宽限
-    const auto readChunkTimeout = std::chrono::seconds{config_.readChunkTimeoutSeconds};
-    const auto finishGraceTimeout =
-        agentxx::protocol::streamFinishGraceTimeout(readChunkTimeout);
-    // "无有效输出"看门狗: Anthropic 在思考/排队期间会持续发 `event: ping` 保活,
-    // 块间超时因此永远不到期 (见 protocol/provider_common.h 的 StreamOutputWatchdog)
-    agentxx::protocol::StreamOutputWatchdog outputWatchdog{
-        .limit = std::chrono::seconds{config_.outputIdleTimeoutSeconds},
-        .model = params.model.empty() ? config_.modelName : params.model,
-    };
-    // 发送期限按 body 大小推导
-    const auto sendTimeout = agentxx::protocol::llmSendTimeout(bodyStr.size());
 
-    // catchErrorAsync: 已收到 message_stop (或至少 stop_reason) 说明消息已生成完,
-    // 连接层在收尾阶段的错误 (如 ssl stream_truncated: 对端未发 close_notify 就
-    // 关闭连接) 不应使请求失败; 两者都未收到则原样抛出 (取消类异常同理保持抛出)
-    co_await agentxx::util::catchErrorAsync<bool>(
-        [&]() -> asio::awaitable<bool> {
-            co_await HttpClient::requestSseAsync(
-                "POST",
-                fmt::format("{}/v1/messages", config_.baseUrl),
-                bodyStr,
-                "application/json",
-                headers,
-                HttpClient::RequestConfig{
-                    .connectTimeout   = std::chrono::seconds{config_.connectTimeoutSeconds},
-                    .sendTimeout      = sendTimeout,
-                    .readChunkTimeout = readChunkTimeout,
-                    .sslVerify        = config_.sslVerify,
-                    .keepAlive        = true,
-                    .maxConcurrentConnections = config_.maxConcurrentConnections,
-                    .readChunkTimeoutPerRead
-                    = [&progress, &outputWatchdog, readChunkTimeout, finishGraceTimeout]()
-                        -> std::optional<std::chrono::milliseconds> {
-                        return outputWatchdog.nextReadTimeout(
-                            progress,
-                            progress.finishSeen ? finishGraceTimeout : readChunkTimeout
-                        );
-                    },
-                },
-                // 返回 true 通知 http 层流已结束 (收到 message_stop): 立即断开连接停止读取,
-                // 避免对端 keep-alive 不关闭时白等 readChunkTimeout
-                [&](std::string_view chunk) -> bool {
-                    progress.noteChunk(chunk.size());
-                    lineBuffer += chunk;
-                    if (processSseBuffer(
-                            lineBuffer,
-                            completion,
-                            fullContent,
-                            fullThinking,
-                            tcMap,
-                            blockTypes,
-                            thinkingTexts,
-                            blockSignatures,
-                            on_chunk,
-                            /*finalFlush=*/false,
-                            &progress
-                        )) {
-                        messageStopReceived = true;
-                        return true;
-                    }
-                    return false;
-                }
-            );
-            co_return true;
-        },
-        [&](std::string errmsg) -> asio::awaitable<bool> {
-            // 用户取消优先于收尾: 取消后不得再把本次生成当作完整结果继续执行
-            if (params.cancel_token) {
-                params.cancel_token->throw_if_cancelled("llm stream");
-            }
-            if (messageStopReceived) {
-                XX_LOGW(
-                    "LLM stream transport error after message_stop, ignored | model={} err={}",
-                    params.model.empty() ? config_.modelName : params.model,
-                    errmsg
-                );
-                co_return false;
-            }
-            if (progress.finishSeen) {
-                salvagedOnError = true;
-                if (outputWatchdog.tripped(progress)) {
-                    // 只剩 `ping` 的收尾阶段到点: 正文与工具参数都已完整, 直接按完成收尾
-                    XX_LOGW(
-                        "LLM stream produced no output for {} ms after stop_reason={}; "
-                        "accepted | model={} recv={}B events={}",
-                        progress.idleSinceOutput().count(),
-                        progress.finishReason,
-                        outputWatchdog.model,
-                        progress.bytes,
-                        progress.events
-                    );
-                    co_return false;
-                }
-                XX_LOGW(
-                    "LLM stream ended without message_stop after stop_reason={}; accepted | "
-                    "model={} err={}{}",
-                    progress.finishReason,
-                    params.model.empty() ? config_.modelName : params.model,
-                    errmsg,
-                    agentxx::protocol::streamFailureSuffix(progress, tcMap)
-                );
-                co_return false;
-            }
-            // 上游业务错误 (HTTP 状态码 + error body) 不加诊断后缀, 保留原文
-            const bool apiError = errmsg.find("API error (HTTP ") != std::string::npos;
-            // 无有效输出上限: 上游只剩 `ping` 保活, 本次生成没有可用结果
-            if (!apiError && outputWatchdog.tripped(progress)) {
-                const auto idle  = progress.idleSinceOutput();
-                const auto limit = outputWatchdog.limit;
-                XX_LOGW(
-                    "LLM stream idle timeout: no output for {} ms (limit {} ms) | model={} "
-                    "recv={}B events={}",
-                    idle.count(),
-                    limit.count(),
-                    outputWatchdog.model,
-                    progress.bytes,
-                    progress.events
-                );
-                throw std::runtime_error(fmt::format(
-                    "LLM stream idle timeout: no output for {} ms (limit {} ms) | model={}{}",
-                    idle.count(),
-                    limit.count(),
-                    outputWatchdog.model,
-                    agentxx::protocol::streamFailureSuffix(progress, tcMap)
-                ));
-            }
-            throw std::runtime_error(
-                apiError ? errmsg
-                         : errmsg + agentxx::protocol::streamFailureSuffix(progress, tcMap)
-            );
-        }
-    );
+    const std::string model = params.model.empty() ? config_.modelName : params.model;
+    const auto        readChunkTimeout = std::chrono::seconds{config_.readChunkTimeoutSeconds};
+    LlmSseStreamRequest streamRequest;
+    streamRequest.url            = fmt::format("{}/v1/messages", config_.baseUrl);
+    streamRequest.body           = std::move(bodyStr);
+    streamRequest.headers        = std::move(headers);
+    streamRequest.connectTimeout = std::chrono::seconds{config_.connectTimeoutSeconds};
+    streamRequest.readChunkTimeout         = readChunkTimeout;
+    streamRequest.outputIdleTimeout        = std::chrono::seconds{config_.outputIdleTimeoutSeconds};
+    streamRequest.finishGraceTimeout       = agentxx::protocol::streamFinishGraceTimeout(readChunkTimeout);
+    streamRequest.sslVerify                = config_.sslVerify;
+    streamRequest.maxConcurrentConnections = config_.maxConcurrentConnections;
+    streamRequest.cancelToken              = params.cancel_token;
+    streamRequest.model                    = model;
+    streamRequest.logTag                   = "AnthropicProvider::doStream";
 
-    if (!lineBuffer.empty()) {
-        if (processSseBuffer(
-                lineBuffer,
+    auto outcome = co_await SseStreamRunner::run(
+        std::move(streamRequest),
+        [&](std::string& buffer, bool finalFlush, StreamProgress& progress) -> bool {
+            return processSseBuffer(
+                buffer,
                 completion,
                 fullContent,
                 fullThinking,
@@ -749,33 +606,35 @@ asio::awaitable<neograph::ChatCompletion> AnthropicProvider::doStream(
                 thinkingTexts,
                 blockSignatures,
                 on_chunk,
-                /*finalFlush=*/true,
+                finalFlush,
                 &progress
-            )) {
-            messageStopReceived = true;
+            );
+        },
+        [&](const StreamProgress& progress) -> std::string {
+            return agentxx::protocol::streamFailureSuffix(progress, tcMap);
         }
-    }
+    );
 
     // 未收到 message_stop 即视为流被截断: 长连接被中间代理/网关中断、或对端提前关闭
     // connection-close 定长的响应时, HTTP 层可能仍判定"完整", 必须在 SSE 协议层检测,
     // 否则会把截断的响应静默当作正常结果返回。
     // 例外: 已收到 stop_reason 说明本次生成已完 (只剩结束事件), 按完整收尾
-    if (!messageStopReceived && progress.finishSeen && !salvagedOnError) {
+    if (!outcome.doneReceived && outcome.progress.finishSeen && !outcome.salvagedOnError) {
         XX_LOGW(
             "LLM stream missing message_stop after stop_reason={}; accepted | model={} "
             "content_chars={}{}",
-            progress.finishReason,
-            params.model.empty() ? config_.modelName : params.model,
+            outcome.progress.finishReason,
+            model,
             fullContent.size(),
-            agentxx::protocol::streamFailureSuffix(progress, tcMap)
+            agentxx::protocol::streamFailureSuffix(outcome.progress, tcMap)
         );
     }
-    if (!messageStopReceived && !progress.finishSeen) {
+    if (!outcome.doneReceived && !outcome.progress.finishSeen) {
         throw std::runtime_error(fmt::format(
             "SSE stream truncated: missing message_stop event | model={} content_chars={}{}",
-            params.model.empty() ? config_.modelName : params.model,
+            model,
             fullContent.size(),
-            agentxx::protocol::streamFailureSuffix(progress, tcMap)
+            agentxx::protocol::streamFailureSuffix(outcome.progress, tcMap)
         ));
     }
 
