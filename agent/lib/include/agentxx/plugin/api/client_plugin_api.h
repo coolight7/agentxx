@@ -544,7 +544,7 @@ typedef struct AgentxxClientTimerIface {
     int32_t  version; ///< 主程序填 AGENTXX_IFACE_CLIENT_TIMER_VERSION
     uint32_t struct_size;
 
-    /// 注册定时器 (插件执行线程; 句柄经完成回调 payload 交回 = 进程内地址的十进制文本)
+    /// 注册定时器 (插件执行线程; 句柄经完成回调 payload 交回 = 句柄编号的十进制文本)
     /// - 失败原因: spec 非法 (版本/回调为空) / 主程序动画等级为 Disabled /
     ///   单实例定时器数量超上限 (当前 8)
     /// - 句柄由主程序持有, 实例禁用/卸载时自动取消 (插件无需在 stop 里逐个取消,
@@ -615,7 +615,7 @@ typedef struct AgentxxClientKeybindIface {
     int32_t  version; ///< 主程序填 AGENTXX_IFACE_CLIENT_KEYBIND_VERSION
     uint32_t struct_size;
 
-    /// 注册全局快捷键 (插件执行线程; 句柄经完成回调 payload 交回 = 进程内地址的十进制文本)
+    /// 注册全局快捷键 (插件执行线程; 句柄经完成回调 payload 交回 = 句柄编号的十进制文本)
     /// - 失败原因: 键位无法解析 / 无修饰键的可打印字符 / 已被其它实例占用
     ///   (先注册者优先) / 单实例数量超上限 (当前 16)
     /// - 快捷键在表单控件有焦点时同样生效 (全局优先级最高); 输入框内输入字符

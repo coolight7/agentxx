@@ -57,18 +57,25 @@
 /// 可执行目录 helper
 using agentxx::plugin::getExecutableDirPath;
 
-/// 全局快捷键主程序句柄实现
-struct AgentxxKeybind {
-    agentxx::plugin::ClientPluginInstance* inst = nullptr;
-    std::string                            keys; ///< 规范化后的键位描述
-};
-
 namespace agentxx {
 namespace plugin {
 
 using agentxx::agent::PluginConfig;
 
 namespace {
+
+/// 定时器 / 快捷键句柄的值 = 主程序发的整数编号（不指向任何对象）
+///
+/// 插件只把句柄原样回传；主程序按编号在实例表里查，查不到就忽略。编号单调递增、
+/// 不复用，所以已结束 / 已注销的旧句柄不会命中心注册的对象。
+template<typename Handle>
+Handle* handleFromClientId(std::uint64_t id) {
+    return reinterpret_cast<Handle*>(static_cast<std::uintptr_t>(id));
+}
+
+std::uint64_t clientIdOfHandle(const void* handle) {
+    return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(handle));
+}
 
 // ==================== 快捷键描述解析 ====================
 
@@ -373,6 +380,17 @@ ClientPluginManager::ClientPluginManager(asio::any_io_executor ex, size_t worker
     // 声明式界面: 插槽目录与初始快照 (界面线程随时可以读)
     uiSlotCatalog_ = buildClientUiSlotCatalog();
     publishUiContentSnapshot();
+    // 广播频道的订阅数: 订阅变化回调维护一份计数 (订阅 / 退订 / 删频道都会回调),
+    // 增量与插件数据到达这些高频路径直接查它, 不必每条都解析登记表 JSON
+    broadcastSubscribers_ = std::make_shared<BroadcastSubscriberCounts>();
+    if (auto registry = broadcasts()) {
+        auto counts = broadcastSubscribers_;
+        registry->setSubscriberChangeCallback(
+            [counts](std::string_view id, std::size_t subscribers) {
+                counts->set(id, subscribers);
+            }
+        );
+    }
     // 客户端频道: 插件在 start 里就会订阅, 因此管理器构造时就声明好 (幂等)
     declareClientChannels();
     // 官方能力 (`agentxx.*`): 插件只能登记实现行, 声明由主程序持有
@@ -652,8 +670,34 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
         co_return nullptr;
     }
 
-    // 元信息 (可选符号; 框架给结构体, 插件填写 —— 见 pluginxx/api/abi.h)
+    // 失败出口的收尾统一放这里: 关掉动态库 + 释放预占的插件名。
+    // 成功路径在最后交出 (handle 交给实例, 名字 release), 中途任何一条
+    // co_return 都不用再各写一遍收尾。
+    struct LoadCleanupGuard {
+        std::function<void()> fn;
+        ~LoadCleanupGuard() {
+            if (fn) {
+                fn();
+            }
+        }
+        void release() {
+            fn = {};
+        }
+    };
     std::string name;
+    bool        nameReserved = false;
+    LoadCleanupGuard cleanup{[&handle, &name, &nameReserved, this]() {
+        if (handle != nullptr) {
+            NativeLoader::close(handle);
+            handle = nullptr;
+        }
+        if (nameReserved) {
+            releasePluginName(name);
+            nameReserved = false;
+        }
+    }};
+
+    // 元信息 (可选符号; 框架给结构体, 插件填写 —— 见 pluginxx/api/abi.h)
     std::string version;
     std::string desc;
     std::string err;
@@ -680,7 +724,6 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
         }
         if (!infoError.empty()) {
             XX_LOGE("[client_plugin] `{}` metadata rejected: {}", path, infoError);
-            NativeLoader::close(handle);
             co_return nullptr;
         }
         if (infoReady) {
@@ -692,7 +735,6 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
                     info.min_api_version,
                     AGENTXX_CLIENT_PLUGIN_API_VERSION
                 );
-                NativeLoader::close(handle);
                 co_return nullptr;
             }
             name    = std::string(info.name.data, static_cast<size_t>(info.name.size));
@@ -713,9 +755,9 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
     // 预占名称覆盖 entry 在线程池运行期间的并发重复加载。
     if (!reservePluginName(name)) {
         XX_LOGE("[client_plugin] duplicate or currently loading plugin name `{}`", name);
-        NativeLoader::close(handle);
         co_return nullptr;
     }
+    nameReserved = true;
 
     // ---- 接口协商限制 (三层协商第 2 层; 见
     //      [plugin_interfaces.h](/agent/lib/include/agentxx/plugin/plugin_interfaces.h) 接口协商节)
@@ -737,8 +779,6 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
                 name,
                 "missing required interfaces: " + missing
             );
-            releasePluginName(name);
-            NativeLoader::close(handle);
             co_return nullptr;
         }
         for (const auto& m : check.missingOptional) {
@@ -775,8 +815,6 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
             AGENTXX_CLIENT_PLUGIN_SYMBOL_DESTROY,
             lifecycleDestroy ? "ok" : destroyErr
         );
-        releasePluginName(name);
-        NativeLoader::close(handle);
         co_return nullptr;
     }
     if (!entryFn) {
@@ -807,8 +845,6 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
                 entryErr
             );
         }
-        releasePluginName(name);
-        NativeLoader::close(handle);
         co_return nullptr;
     }
 
@@ -830,8 +866,6 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
     for (const auto& d : depends) {
         if (plugins_.count(d) == 0) {
             XX_LOGE("[client_plugin] `{}` depends on missing plugin `{}`", name, d);
-            releasePluginName(name);
-            NativeLoader::close(handle);
             co_return nullptr;
         }
     }
@@ -874,11 +908,8 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
         inst->pluginCreated = (inst->pluginCtx != nullptr);
         detachAll(inst.get());
         co_await destroyInstanceAsync(inst);
-        releasePluginName(name);
-        if (inst->dlHandle) {
-            NativeLoader::close(inst->dlHandle);
-            inst->dlHandle = nullptr;
-        }
+        // 收尾 (关库 + 释放名字) 由 cleanup 做; 实例不再持有句柄
+        inst->dlHandle = nullptr;
         co_return nullptr;
     }
     inst->pluginCreated    = (inst->pluginCtx != nullptr);
@@ -889,6 +920,9 @@ asio::awaitable<std::shared_ptr<ClientPluginInstance>> ClientPluginManager::load
     // 实例代次登记 (UI 点击携带代次, 派发时复查; 见 onInstanceLoaded)
     onInstanceLoaded(*inst);
     releasePluginName(name);
+    nameReserved = false;
+    handle       = nullptr; // 句柄已交给实例
+    cleanup.release();
     XX_LOGI("[client_plugin] loaded: {} ({})", name, version);
     co_return inst;
 }
@@ -1964,6 +1998,10 @@ void ClientPluginManager::onUserInput(std::string_view sessionId, std::string_vi
 }
 
 void ClientPluginManager::onDelta(const agentxx::agent::WireDelta& delta) {
+    // 增量来得很快: 没有订阅方就不转 JSON（本端只有插件订阅这条频道）
+    if (!broadcastSubscribers_ || !broadcastSubscribers_->any(broadcasts::ClientDelta)) {
+        return;
+    }
     publishClientChannel(broadcasts::ClientDelta, agentxx::agent::io::deltaToJson(delta).dump());
 }
 
@@ -2035,23 +2073,9 @@ void ClientPluginManager::onPluginData(const agentxx::agent::WirePluginData& dat
     // `agentxx.client.*` 自己的频道), 因此不按"插件缺失"提示。
     const auto pluginName = agentxx::events::naming::pluginNameOfTopic(data.topic);
     if (!pluginName.empty()) {
-        bool hasSubscriber = false;
-        if (broadcasts_) {
-            try {
-                const auto listed = utilxx_base::Json::parse(broadcasts_->listJson(data.topic));
-                if (listed.contains("broadcasts") && listed["broadcasts"].is_array()) {
-                    for (const auto& item : listed["broadcasts"]) {
-                        if (item.value("subscribers", 0) > 0) {
-                            hasSubscriber = true;
-                            break;
-                        }
-                    }
-                }
-            } catch (...) {
-                // 自省输出异常: 当作有订阅方, 只是不提示
-                hasSubscriber = true;
-            }
-        }
+        // 订阅数由登记表的订阅变化回调记着（见构造函数）, 不再每条数据都解析登记表 JSON
+        const bool hasSubscriber
+            = broadcastSubscribers_ && broadcastSubscribers_->any(data.topic);
         // 去重键 = 插件名 (同一插件的多条事件只提示一次)
         if (!hasSubscriber
             && pluginDataNoSubWarned_.insert(std::string{pluginName}).second) {
@@ -2095,7 +2119,8 @@ void ClientPluginManager::detachDomainRegistrations(ClientPluginInstance* inst) 
     // 网络资源跟着实例: 服务、连接与未完成请求一起收掉 (未完成按"已取消"结算)
     netShutdownPlugin(inst->name);
     // 定时器全部取消 (运行时资源; enable 后由插件 start 事务重新注册)
-    for (auto& timer : inst->timers) {
+    for (auto& [id, timer] : inst->timers) {
+        (void)id;
         if (timer) {
             timer->alive = false;
             timer->timer.cancel();
@@ -2129,10 +2154,9 @@ void ClientPluginManager::detachDomainRegistrations(ClientPluginInstance* inst) 
     // `removeChannelsOwnedBy` 与订阅句柄一并清掉, 这里不再逐个断链。
     inst->commandRegs.clear();
     inst->keybindRegs.clear();
+    inst->keybindHandles.clear();
     inst->toolDecorRegs.clear();
     inst->actionRegs.clear();
-    // 快捷键句柄与 panel/status 句柄同规则: 不在此释放 (插件的 stop 回调可能仍在
-    // 注销它们), 由 ~ClientPluginInstance 统一回收
 }
 
 // =====================================================================
@@ -3888,8 +3912,9 @@ void fireTimerTick(
         }
     }
     if (!timer->alive) {
-        // 已结束的定时器保留在实例表内 (不释放): 句柄地址稳定, 插件重复 cancel
-        // 或持有旧句柄都不会命中"被复用地址的新定时器"; 实例禁用/卸载时统一清理
+        // 结束（一次性触发完 / 周期次数用完）就从实例表里移出：句柄是编号，旧句柄
+        // 按编号查不到任何定时器，不需要留着对象占住地址
+        inst->timers.erase(timer->handleId);
         return;
     }
     armTimer(mgr, timer);
@@ -3941,19 +3966,12 @@ AgentxxTimer*
         );
         return nullptr;
     }
-    // 上限只统计"仍存活"的定时器 (已结束/已取消的保留在表内但不计数)
-    const size_t liveTimers = std::count_if(
-        inst->timers.begin(),
-        inst->timers.end(),
-        [](const std::shared_ptr<ClientTimerImpl>& h) {
-            return h && h->alive;
-        }
-    );
-    if (liveTimers >= kTimerMaxPerInstance) {
+    // 表内只有还活着的定时器（结束 / 取消即移出），个数就是当前占用
+    if (inst->timers.size() >= kTimerMaxPerInstance) {
         XX_LOGW(
             "[client_plugin] `{}` set_timer rejected: too many timers ({})",
             inst->name,
-            liveTimers
+            inst->timers.size()
         );
         return nullptr;
     }
@@ -3970,27 +3988,27 @@ AgentxxTimer*
     impl->pauseHidden = spec->pause_when_hidden != 0;
     impl->cb          = spec->on_timer;
     impl->ud          = spec->user_data;
-    inst->timers.push_back(impl);
+    impl->handleId    = ++nextClientHandleId_;
+    inst->timers.emplace(impl->handleId, impl);
     armTimer(weak_from_this(), impl);
-    return reinterpret_cast<AgentxxTimer*>(impl.get());
+    return handleFromClientId<AgentxxTimer>(impl->handleId);
 }
 
 void ClientPluginManager::cancelTimer(ClientPluginInstance* inst, AgentxxTimer* timer) {
     if (!inst || !timer) {
         return;
     }
-    auto* impl = reinterpret_cast<ClientTimerImpl*>(timer);
-    // 只接受仍在本实例表内的句柄 (重复取消/跨实例句柄忽略);
-    // 已结束的定时器仍留在表内, 因此旧句柄可安全命中并直接标记
-    auto it = std::find_if(inst->timers.begin(), inst->timers.end(), [&](const auto& h) {
-        return h.get() == impl;
-    });
+    // 句柄值就是编号：只接受仍在本实例表内的编号（重复取消 / 跨实例 / 已结束的忽略）
+    const auto it = inst->timers.find(clientIdOfHandle(timer));
     if (it == inst->timers.end()) {
         return;
     }
-    impl->alive = false;
-    impl->timer.cancel();
-    // 不在此释放: 句柄地址需保持稳定 (见 fireTimerTick 说明)
+    const auto impl = std::move(it->second);
+    inst->timers.erase(it);
+    if (impl) {
+        impl->alive = false;
+        impl->timer.cancel();
+    }
 }
 
 bool acceptUiJsonSize(std::string_view json, std::string_view what, std::string_view plugin) {
@@ -4110,24 +4128,22 @@ AgentxxKeybind* ClientPluginManager::registerKeybind(
     }
     inst->keybindRegs.push_back(std::move(reg));
 
-    auto handle  = std::make_shared<AgentxxKeybind>();
-    handle->inst = inst;
-    handle->keys = keys;
-    inst->keybindHandles.push_back(handle);
-    return handle.get();
+    const std::uint64_t handle = ++nextClientHandleId_;
+    inst->keybindHandles.emplace(handle, keys);
+    return handleFromClientId<AgentxxKeybind>(handle);
 }
 
 void ClientPluginManager::unregisterKeybind(ClientPluginInstance* inst, AgentxxKeybind* bind) {
     if (!inst || !bind) {
         return;
     }
-    auto* handle = static_cast<AgentxxKeybind*>(bind);
-    if (handle->inst != inst) {
-        // 跨实例句柄或已注销的句柄 (unregisterPanel 同规则: 句柄保活到实例析构,
-        // 注销只把 inst 置空; 句柄释放时机由 ~ClientPluginInstance 决定)
+    // 句柄值就是编号：只接受仍在本实例表内的编号（跨实例 / 已注销 / 已被移除的忽略）
+    const auto hit = inst->keybindHandles.find(clientIdOfHandle(bind));
+    if (hit == inst->keybindHandles.end()) {
         return;
     }
-    const std::string keys = handle->keys;
+    const std::string keys = hit->second;
+    inst->keybindHandles.erase(hit);
     {
         std::lock_guard<std::mutex> lock(uiMutex_);
         auto                        cur = std::make_shared<ClientUiRegistry>(*uiRegistry_);
@@ -4144,7 +4160,6 @@ void ClientPluginManager::unregisterKeybind(ClientPluginInstance* inst, AgentxxK
     std::erase_if(inst->keybindRegs, [&](const ClientKeybind& k) {
         return k.plugin == inst->name && k.keys == keys;
     });
-    handle->inst = nullptr; // 标记失效 (句柄本身保活到实例析构, 重复注销安全)
 }
 
 bool ClientPluginManager::hasKeybind(std::string_view keys) const {
@@ -4604,6 +4619,11 @@ const UiVariableReader& ClientPluginManager::uiVariables() {
 
 void ClientPluginManager::onBroadcastChanged(std::string_view id) {
     if (id.empty()) {
+        return;
+    }
+    // 先看需求集合: overlay / 内容 / 装饰 / 工具行都没引用到的广播直接跳过,
+    // 不扫注册表也不叫醒内容运行时（集合由 rebuildWatchDemand 维护）
+    if (!watchDesired_.contains(id)) {
         return;
     }
     if (uiOverlay_) {

@@ -531,6 +531,8 @@ std::string_view toolDisplayNameFor(
 /// - `armedAt` 用于**同帧合并**: io 线程繁忙/事件积压导致多个周期同时到期时,
 ///   只回调一次并丢弃已错过的周期 (不追赶式连续回调)
 struct ClientTimerImpl {
+    /// 定时器句柄编号（见 [ClientPluginManager] 的句柄编号说明；0 = 还没登记）
+    std::uint64_t      handleId = 0;
     asio::steady_timer timer;
     /// 归属实例 (弱引用: 回调前升级, 实例已卸载则丢弃本次触发)
     std::weak_ptr<ClientPluginInstance> inst{};
@@ -599,12 +601,14 @@ public:
     /// 通用动作绑定 (disable 保留, enable 恢复; 以 plugin+targetId 键控)
     std::vector<ClientActionBinding> actionRegs;
     /// 定时器 (client 自有 `agentxx.client.timer` 表): 实例级运行时资源
+    /// - 键 = 句柄编号（见 [ClientPluginManager]）；触发完 / 取消后从表内移出
+    ///   （旧句柄按编号查不到任何定时器，直接忽略）
     /// - 与注册信息不同, 定时器**不跨 disable 保留**: 禁用/卸载时全部取消
     ///   (见 [ClientPluginManager::detachDomainRegistrations]), enable 后由插件
     ///   start 事务重新注册
-    std::vector<std::shared_ptr<ClientTimerImpl>> timers;
-    /// 全局快捷键句柄 (disable 期随注册表移除, 句柄保活到实例析构)
-    std::vector<std::shared_ptr<AgentxxKeybind>> keybindHandles;
+    std::map<std::uint64_t, std::shared_ptr<ClientTimerImpl>> timers;
+    /// 全局快捷键句柄 (键 = 句柄编号, 值 = 规范化键位; 注销 / 禁用 / 卸载时移出)
+    std::map<std::uint64_t, std::string> keybindHandles;
 
     /// 管理器弱引用 (host vtable 回调取用)
     std::weak_ptr<ClientPluginManager> manager{};
@@ -1173,8 +1177,9 @@ public:
     // Disabled 时拒绝注册; 关联区域不可见的定时器可声明 pause_when_hidden 跳过回调。
 
     /// 注册定时器 (io 线程); 返回主程序句柄 (nullptr = 校验失败/动画关闭/超上限)
+    /// - 句柄的值是实例表里的编号，不是对象地址
     AgentxxTimer* setTimer(ClientPluginInstance* inst, const AgentxxTimerSpec* spec);
-    /// 取消定时器 (io 线程; 空句柄/已取消忽略)
+    /// 取消定时器 (io 线程; 空句柄/已取消/不是本实例的句柄忽略)
     void cancelTimer(ClientPluginInstance* inst, AgentxxTimer* timer);
     /// 关联区域当前是否可见 (io 线程; 未知区域返回 0)
     bool isRegionVisible(std::string_view ownerId) const;
@@ -1201,8 +1206,9 @@ public:
     // ==================== 全局快捷键 (`agentxx.client.keybind`) ====================
 
     /// 注册快捷键 (io 线程); 返回主程序句柄 (nullptr = 键位非法/已被占用/超上限)
+    /// - 句柄的值是实例表里的编号，不是对象地址
     AgentxxKeybind* registerKeybind(ClientPluginInstance* inst, const AgentxxKeybindSpec* spec);
-    /// 注销快捷键 (io 线程; 空句柄/已注销忽略)
+    /// 注销快捷键 (io 线程; 空句柄/已注销/不是本实例的句柄忽略)
     void unregisterKeybind(ClientPluginInstance* inst, AgentxxKeybind* bind);
     /// 快捷键是否已注册 (UI 线程判断是否拦截按键; 短锁)
     bool hasKeybind(std::string_view keys) const;
@@ -1398,8 +1404,12 @@ private:
     /// 重建声明式界面快照 (io 线程; 注册表改动后调一次)
     void publishUiContentSnapshot();
 
-    /// 解析一份内容 JSON 并按当前广播值求值属性绑定（已由 `client_plugin_ui_binding` 取代）
-    utilxx_base::Json resolveUiContentJson(std::string_view json) const;
+    /// 重建快照的三部分：声明项 / 内容 / 插件声明的插槽（由 [publishUiContentSnapshot] 依次调）
+    ///
+    /// 每部分只重建版本戳变了的条目，没变的复用上次发布的对象。
+    void buildUiSnapshotEntries(ClientUiSnapshot& snapshot);
+    void buildUiSnapshotContents(ClientUiSnapshot& snapshot);
+    void buildUiSnapshotSlots(ClientUiSnapshot& snapshot);
 
     /// 按变量 id 取当前值的读取器（懒创建；广播登记表唯一来源）
     const UiVariableReader& uiVariables();
@@ -1480,6 +1490,32 @@ private:
 
     /// 重连后把当前集合重发一次 (否则新连接上拿不到初值)
     void resendBroadcastWatch();
+
+    /// 广播频道的订阅数（id → 订阅方数量）
+    ///
+    /// `BroadcastRegistry` 的订阅变化回调维护它（订阅 / 退订 / 删频道都会回调，回调可能
+    /// 来自任意线程）；高频路径（`onDelta`、`onPluginData`）直接查这份计数，不再每次调
+    /// `listJson` 再解析 JSON。
+    struct BroadcastSubscriberCounts {
+        mutable std::mutex                              mutex;
+        std::map<std::string, std::size_t, std::less<>> counts;
+
+        void set(std::string_view id, std::size_t count) {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (count == 0) {
+                counts.erase(std::string{id});
+            } else {
+                counts[std::string{id}] = count;
+            }
+        }
+
+        bool any(std::string_view id) const {
+            std::lock_guard<std::mutex> lock(mutex);
+            const auto                  it = counts.find(id);
+            return it != counts.end() && it->second > 0;
+        }
+    };
+    std::shared_ptr<BroadcastSubscriberCounts> broadcastSubscribers_;
 
     /// 本端界面用到的远端广播名字（`rebuildWatchDemand` 写入）
     std::set<std::string, std::less<>> watchDesired_;
@@ -1777,37 +1813,61 @@ private:
     mutable std::mutex                      uiContentMutex_;
     std::shared_ptr<const ClientUiSnapshot> uiContentSnapshot_;
 
-    /// 快照里一份内容的求值缓存
+    /// 内容视图的版本戳：结果版本、文档版本与失败状态
     ///
-    /// 文档对象与不可变条目都按值记忆化：文档没变（同版本、同引用值、同作用域）就复用
-    /// 上次发布的条目（不重建、不拷字符串），不为没变的内容再求值一次。
+    /// 覆盖注册会改内容的信息但不改 `rev` / `seq`，`registerUiContent` 在那里直接把
+    /// 缓存作废；其余变化（生成结果、推送结果、文档求值、失败记录）都落在这几个版本号上。
+    struct ContentViewStamp {
+        std::int32_t  rev             = 0; ///< UiContent::rev
+        std::uint64_t documentVersion = 0; ///< RenderedContent::documentVersion
+        bool          hasError        = false;
+        std::string   error;
+
+        bool operator==(const ContentViewStamp&) const = default;
+    };
+
+    /// 快照里一份内容上次发布的条目（版本戳没变就复用同一个对象，不重建也不拷字符串）
+    ///
+    /// 文档对象与文档版本由 `ContentHost::rendered` 记忆化，这里不再另存一份。
     struct CachedContentView {
-        std::shared_ptr<const pluginxx::ui::Document> document;
-        std::shared_ptr<const ClientUiContentView>    view; ///< 上一次发布的条目
-        bool                                          valid = false;
+        ContentViewStamp                            stamp;
+        std::shared_ptr<const ClientUiContentView> view;
     };
     std::map<std::string, CachedContentView, std::less<>> uiContentViewCache_;
 
-    /// 一份内容基础作用域的缓存（内容信息与常量数据没变就复用，不重解析 data）
+    /// 一份内容基础作用域的缓存（注册信息与常量数据没变就复用，不重解析 data）
+    ///
+    /// 注册信息变了由 `registerUiContent` / `registerBuiltinToolContent` 作废这一项；
+    /// 这里只再看 `lastData`。
     struct ContentScopeCache {
-        std::string           slot;
-        std::string           id;
-        std::string           plugin;
-        std::string           title;
         std::string           lastData;
-        std::int32_t          order = 0;
         pluginxx::ui::UiScope scope;
     };
     std::map<std::string, ContentScopeCache, std::less<>> uiContentScopes_;
 
     /// 上一次发布的声明项 / 插槽条目（没变的复用同一个对象）
-    std::map<std::string, std::shared_ptr<const ClientUiEntryView>, std::less<>>
-        uiContentEntryCache_;
-    std::map<std::string, std::shared_ptr<const ClientUiSlotView>, std::less<>>
-        uiContentSlotCache_;
+    ///
+    /// 声明项按注册序号与重绘计数（`UiEntry::seq` / `UiEntry::rev`）判断变没变；
+    /// 插槽按 `uiSlotStamps_` 里的版本号判断（`defineUiSlot` 新建或改类型时加一）。
+    struct CachedEntryView {
+        std::uint64_t                            seq = 0;
+        std::int32_t                             rev = 0;
+        std::shared_ptr<const ClientUiEntryView> view;
+    };
+    struct CachedSlotView {
+        std::uint64_t                           stamp = 0;
+        std::shared_ptr<const ClientUiSlotView> view;
+    };
+    std::map<std::string, CachedEntryView, std::less<>> uiContentEntryCache_;
+    std::map<std::string, CachedSlotView, std::less<>>  uiContentSlotCache_;
+    /// 插槽的版本号（全名 → 版本；`defineUiSlot` 新建或改类型时取新号）
+    std::map<std::string, std::uint64_t, std::less<>> uiSlotStamps_;
+    std::uint64_t uiSlotStampSeq_ = 0;
 
-    /// 工具行内容的适配数据 (全 id → 绑定; 内容撤销后保留并置 `active=false`,
-    /// 因为已投递的生成回调还会读它; 同一全名再注册时复用)
+    /// 工具行内容的适配数据 (全 id → 绑定)
+    ///
+    /// 内容撤销 / 插件卸载时移除并置 `active=false`；已经投递的生成任务自己持有
+    /// `shared_ptr`（并以此判活），最后一份引用释放后对象回收；同一全名再注册时重建。
     std::map<std::string, std::shared_ptr<ClientToolContentBinding>, std::less<>>
         toolContentBindings_;
 
@@ -1820,6 +1880,12 @@ private:
 
     /// 动画等级门控 (加载方经 setAnimationEnabled 更新; 默认允许定时器)
     std::atomic<bool> animationEnabled_{true};
+
+    /// 定时器与快捷键的句柄编号（单调递增，不复用）
+    ///
+    /// 句柄值就是编号本身（插件只回传、不解引用）：取消 / 注销按编号在实例表里查，
+    /// 查不到就忽略；结束的定时器与注销的快捷键直接从表里移出，不占着内存。
+    std::uint64_t nextClientHandleId_ = 0;
 
     std::string language_ = "en";
 

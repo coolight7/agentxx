@@ -382,9 +382,38 @@
     `plugin_sdk`（166 通过）、`plugin_feature`（37）、`plugin_point`（67）、`plugin_runtime`
     （844）、`plugin_bridge`（72）、`plugin_net`（38）、`plugin_broadcast`（113）、
     `boundaries`（24 条规则）全绿。
+- 续（2026-12-22，第 3 批管理器）：
+  - 加载失败清理（V-6）：`ClientPluginManager::loadNativeAsync` 用局部 `LoadCleanupGuard`
+    统一收尾（失败时关动态库句柄、释放预占的插件名）；各失败分支不再手写
+    `NativeLoader::close(handle)` / `releasePluginName(name)`，成功路径经
+    `onInstanceLoaded` 后 `release()` 交还所有权。
+  - 界面快照（V-7）：`publishUiContentSnapshot` 拆成 `buildUiSnapshotEntries` /
+    `buildUiSnapshotContents` / `buildUiSnapshotSlots` 三段；声明项按 `UiEntry::seq` +
+    `rev` 复用、插槽按 `uiSlotStamps_` 版本号复用（`defineUiSlot` 新建或改类型时换号）、
+    内容按 `ContentViewStamp`（`rev` / 文档版本 / 失败状态）复用，覆盖注册时直接作废
+    内容与作用域缓存；去掉与 `ContentHost::rendered` 重复的文档缓存字段，
+    `ContentScopeCache` 只留 `lastData` 与作用域（注册信息变了由注册处作废）。
+    顺带清掉死三元（`entry.id` 两分支相同）与无定义的 `resolveUiContentJson` 声明（V-10）。
+  - 高频广播路径（V-8）：构造时用 `BroadcastRegistry::setSubscriberChangeCallback`
+    维护一份 `BroadcastSubscriberCounts`（id → 订阅数）；`onPluginData` 查计数代替
+    每条 `listJson` + 解析；`onDelta` 没有 `agentxx.client.delta` 订阅方时不转 JSON；
+    `onBroadcastChanged` 先查 `watchDesired_`（四种界面用到的广播集合），没命中直接返回。
+  - 句柄与工具行绑定回收（V-9）：定时器与快捷键句柄改成“句柄值 = 主程序发的整数编号”
+    （`nextClientHandleId_` 单调递增、不复用；句柄类型与接口表签名不变，插件只回传）；
+    定时器表 `ClientPluginInstance::timers` 改 `编号 → 定时器`，触发完 / 取消后直接移出，
+    上限只算表内个数；快捷键句柄表 `keybindHandles` 改 `编号 → 键位`，注销 / 禁用 / 卸载
+    时移除，旧句柄查不到即忽略；工具行适配数据在 `removeToolContentRenderer` 时从
+    `toolContentBindings_` 移出（在途生成任务自己持有 `shared_ptr`，最后一份引用释放后
+    回收，同一全名再注册时重建）。`client_plugin_api.h` 与 `client_handle.h` 的句柄说明
+    同步改成“句柄编号的十进制文本”。
+  - 验证：`windows_debug_build.bat --quick all` 通过；`client_plugins`（1405）、
+    `plugin_runtime`（844）、`plugin_sdk`（166）、`plugin_broadcast`（113）、
+    `plugin_bridge`（72）、`ui_snapshot`（22）、
+    `ui_items`（117）、`ui_capabilities`（44）、`tui_ui_items`（334）、`view_replica`（114）
+    全绿。
 - 未完成（转入后续批次或另开任务）：J-1 真实插件归属（需 `cxx_pluginxx` 暴露产出方）、
-  V-1 / V-6 / V-7 / V-8 / V-9（`ClientPluginManager` 拆分、界面缓存比较、每消息解析登记表 JSON、
-  句柄只增不减）、Q-7、R-12、T-1、U-5（插件内函数级静态状态与多实例规则）。
+  V-1（`ClientPluginManager` 拆分）、Q-7、R-12、T-1、U-5
+  （插件内函数级静态状态与多实例规则）。
 
 ### 第 4 批：协议与 provider、控制面、FFI
 
