@@ -837,8 +837,20 @@
   - 用新脚本重新生成 `agent/ffi/dart/lib/agentxx_ffi_bindings.dart`（只是跟进上次提交后
     `ffi_api.h` 的注释变化）；更新 `agent/ffi/dart/README.md` 与 `docs/zh-cn/design/ffi.md`。
   - 回归：`boundaries`（25 条通过）；`dart run ffigen` 生成成功。
+- Dart 线协议客户端与消息模型（I-7 / I-12）：
+  - `wire_client.dart`：`connect()` 的 `onDone` / `onError` 只在还是当前连接
+    （`identical(_ws, ws)`）时清状态，旧连接的回调不再把新连接标成未连接；握手超时或异常会先关掉
+    这条连接；收到 `hello_ack.ok == false` 时关掉连接并抛 `StateError`（带服务端原因），不再
+    当作已连上；`disconnect()` 先把 `_ws` 置空再关旧连接；`respondInterrupt` 改用新的
+    `WireInterruptResponse` 消息类（带 `sessionId`，可带 `agentId` / `requestId`），不再手拼 map。
+  - `messages.dart`：新增 `WirePluginInfo`（`hello_ack.plugins` 改成 `List<WirePluginInfo>`）与
+    `WireInterruptResponse`（并加到 `parseWireMessage`）；`WireSync.messages` 收窄成
+    `List<Map<String, dynamic>>`；`WireAddModel.extraConfig` 与 `WireHostToolInfo.inputSchema`
+    改成 `Map<String, Object?>` 并注明是任意 JSON 对象；`WireDelta.fromJson` 的两套键名兼容
+    集中到 `_dualKey` 一处并注明原因。
+  - 验证：`dart pub get --offline` 后 `dart analyze`（dart_wire）无问题。
 - 未完成（转入后续批次或另开任务）：
-  I-1 / I-7 / I-8 / I-12。
+  I-1 / I-8。
 
 ### 第 5 批：客户端与 TUI
 

@@ -30,6 +30,9 @@ class AgentxxWireClient {
   }) : uri = Uri.parse(url);
 
   /// 建立连接并完成握手
+  ///
+  /// 服务端 `hello_ack.ok == false` (令牌 / 协议版本 / 会话被拒) 时关掉连接并抛
+  /// [StateError], 消息里带服务端给的原因; 超时或连接失败也会把这条连接收掉
   Future<WireHelloAck> connect({Duration timeout = const Duration(seconds: 10)}) async {
     await disconnect();
 
@@ -58,11 +61,16 @@ class AgentxxWireClient {
         }
       },
       onDone: () {
-        _handleDisconnect();
+        // 旧连接的回调不能动新连接的状态: 只有它还是当前连接才清状态
+        if (identical(_ws, ws)) {
+          _handleDisconnect();
+        }
       },
       onError: (Object err, StackTrace? st) {
         _eventController.addError(err, st);
-        _handleDisconnect();
+        if (identical(_ws, ws)) {
+          _handleDisconnect();
+        }
       },
       cancelOnError: false,
     );
@@ -77,10 +85,30 @@ class AgentxxWireClient {
     );
     send(hello);
 
-    final ack = await ackCompleter.future.timeout(
-      timeout,
-      onTimeout: () => throw TimeoutException('Waiting for hello_ack timed out'),
-    );
+    final WireHelloAck ack;
+    try {
+      ack = await ackCompleter.future.timeout(
+        timeout,
+        onTimeout: () => throw TimeoutException('Waiting for hello_ack timed out'),
+      );
+    } on Object {
+      if (identical(_ws, ws)) {
+        await disconnect();
+      }
+      rethrow;
+    }
+
+    if (!ack.ok) {
+      // 握手被拒: 关掉连接并抛服务端给的原因, 不进入可用状态
+      if (identical(_ws, ws)) {
+        await disconnect();
+      }
+      throw StateError(
+        ack.error.isEmpty
+            ? 'AgentxxWireClient handshake rejected by server'
+            : 'AgentxxWireClient handshake rejected: ${ack.error}',
+      );
+    }
 
     _startHeartbeat();
     return ack;
@@ -91,9 +119,10 @@ class AgentxxWireClient {
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
     _isConnected = false;
-    if (_ws != null) {
-      await _ws!.close();
-      _ws = null;
+    final ws = _ws;
+    _ws = null;
+    if (ws != null) {
+      await ws.close();
     }
   }
 
@@ -155,13 +184,20 @@ class AgentxxWireClient {
     send(WireSelectModel(sessionId: sessionId, model: model));
   }
 
-  /// 应答中断
-  void respondInterrupt(int interruptId, dynamic values) {
-    sendRaw({
-      'type': 'interrupt_response',
-      'id': interruptId,
-      'result': values,
-    });
+  /// 应答中断 (`interrupt_request` 的 `id`; [values] 是表单值的 JSON)
+  void respondInterrupt(
+    int interruptId,
+    Object? values, {
+    int requestId = 0,
+    String agentId = '',
+  }) {
+    send(WireInterruptResponse(
+      agentId: agentId,
+      sessionId: sessionId,
+      id: interruptId,
+      result: values,
+      requestId: requestId,
+    ));
   }
 
   /// 应答嵌入方工具 (Host Tool)

@@ -7,6 +7,35 @@ abstract class WireMessage {
   Map<String, dynamic> toJson();
 }
 
+/// 同一个 wire 字段有两套键名时取第一个非空的: 服务端 (C++) 用 camelCase,
+/// 早期版本与部分客户端还写 snake_case; 兼容逻辑只放在这里, 解析处不要再各写一遍
+Object? _dualKey(Map<String, dynamic> j, String camel, String snake) {
+  final camelValue = j[camel];
+  if (camelValue != null) return camelValue;
+  return j[snake];
+}
+
+/// hello_ack 的 plugins 条目 (`{name, version, interfaces[]}`)
+class WirePluginInfo {
+  final String name;
+  final String version;
+  final List<String> interfaces;
+
+  WirePluginInfo({this.name = '', this.version = '', this.interfaces = const []});
+
+  factory WirePluginInfo.fromJson(Map<String, dynamic> j) => WirePluginInfo(
+    name: j['name'] as String? ?? '',
+    version: j['version'] as String? ?? '',
+    interfaces: (j['interfaces'] as List?)?.map((e) => e.toString()).toList() ?? const [],
+  );
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'version': version,
+    if (interfaces.isNotEmpty) 'interfaces': interfaces,
+  };
+}
+
 class WireHello implements WireMessage {
   @override
   String get type => 'hello';
@@ -66,7 +95,7 @@ class WireHelloAck implements WireMessage {
   final String sessionId;
   final String tailHash;
   final List<String> models;
-  final List<Map<String, dynamic>> plugins;
+  final List<WirePluginInfo> plugins;
   final String deviceId;
   final String workDir;
   final String error;
@@ -92,7 +121,11 @@ class WireHelloAck implements WireMessage {
       sessionId: j['sessionId'] as String? ?? '',
       tailHash: j['tailHash'] as String? ?? '',
       models: (j['models'] as List?)?.map((e) => e.toString()).toList() ?? const [],
-      plugins: (j['plugins'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? const [],
+      plugins: (j['plugins'] as List?)
+              ?.whereType<Map<String, dynamic>>()
+              .map(WirePluginInfo.fromJson)
+              .toList() ??
+          const [],
       deviceId: j['deviceId'] as String? ?? '',
       workDir: j['workDir'] as String? ?? '',
       error: j['error'] as String? ?? '',
@@ -108,7 +141,7 @@ class WireHelloAck implements WireMessage {
     'sessionId': sessionId,
     'tailHash': tailHash,
     'models': models,
-    'plugins': plugins,
+    'plugins': plugins.map((e) => e.toJson()).toList(),
     'deviceId': deviceId,
     'workDir': workDir,
     'error': error,
@@ -308,11 +341,11 @@ class WireDelta implements WireMessage {
   });
 
   factory WireDelta.fromJson(Map<String, dynamic> j) => WireDelta(
-    deltaType: j['deltaType'] as String? ?? j['type'] as String? ?? 'text_token',
+    deltaType: _dualKey(j, 'deltaType', 'type') as String? ?? 'text_token',
     seq: j['seq'] as int? ?? 0,
     text: j['text'] as String? ?? '',
-    toolName: j['tool_name'] as String? ?? j['toolName'] as String? ?? '',
-    toolCallId: j['tool_call_id'] as String? ?? j['toolCallId'] as String? ?? '',
+    toolName: _dualKey(j, 'toolName', 'tool_name') as String? ?? '',
+    toolCallId: _dualKey(j, 'toolCallId', 'tool_call_id') as String? ?? '',
     arguments: j['arguments'] as String? ?? '',
     result: j['result'] as String? ?? '',
     hasError: j['hasError'] as bool? ?? false,
@@ -337,7 +370,9 @@ class WireSync implements WireMessage {
   String get type => 'sync';
 
   final String sessionId;
-  final List<dynamic> messages;
+
+  /// 展示历史消息 (每条是 ViewMessage 的 JSON 对象; 字段由渲染端按角色解析)
+  final List<Map<String, dynamic>> messages;
   final int deltaSeq;
   final String tailHash;
 
@@ -350,7 +385,8 @@ class WireSync implements WireMessage {
 
   factory WireSync.fromJson(Map<String, dynamic> j) => WireSync(
     sessionId: j['sessionId'] as String? ?? '',
-    messages: j['messages'] as List? ?? const [],
+    messages:
+        (j['messages'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? const [],
     deltaSeq: j['deltaSeq'] as int? ?? 0,
     tailHash: j['tailHash'] as String? ?? '',
   );
@@ -500,7 +536,9 @@ class WireAddModel implements WireMessage {
   final String baseUrl;
   final String apiKey;
   final String modelName;
-  final Map<String, dynamic> extraConfig;
+
+  /// 模型自己的额外配置 (任意 JSON 对象, 键由模型/网关决定)
+  final Map<String, Object?> extraConfig;
 
   WireAddModel({
     this.sessionId = '',
@@ -519,7 +557,7 @@ class WireAddModel implements WireMessage {
     baseUrl: j['baseUrl'] as String? ?? '',
     apiKey: j['apiKey'] as String? ?? '',
     modelName: j['modelName'] as String? ?? '',
-    extraConfig: j['extraConfig'] as Map<String, dynamic>? ?? const {},
+    extraConfig: j['extraConfig'] as Map<String, Object?>? ?? const {},
   );
 
   @override
@@ -610,7 +648,9 @@ class WireRemoveModelResult implements WireMessage {
 class WireHostToolInfo {
   final String name;
   final String description;
-  final Map<String, dynamic> inputSchema;
+
+  /// 入参 JSON Schema (任意 JSON 对象, 与模型 API 的 parameters 同形)
+  final Map<String, Object?> inputSchema;
   final int timeoutSec;
   final int maxConcurrent;
 
@@ -625,7 +665,7 @@ class WireHostToolInfo {
   factory WireHostToolInfo.fromJson(Map<String, dynamic> j) => WireHostToolInfo(
     name: j['name'] as String? ?? '',
     description: j['description'] as String? ?? '',
-    inputSchema: j['inputSchema'] as Map<String, dynamic>? ?? const {},
+    inputSchema: j['inputSchema'] as Map<String, Object?>? ?? const {},
     timeoutSec: j['timeoutSec'] as int? ?? 0,
     maxConcurrent: j['maxConcurrent'] as int? ?? 0,
   );
@@ -756,6 +796,47 @@ class WireHostToolResult implements WireMessage {
   };
 }
 
+/// 应答一次中断请求 (interrupt_request): 把用户的选择回给服务端
+///
+/// `result` 是控件值的 JSON (没给就不发 `result`); 地址字段按 C++ `putAddr` 约定
+/// 为空时省略; `requestId` 非 0 时写 `reqId` (等 `reply` 用)
+class WireInterruptResponse implements WireMessage {
+  @override
+  String get type => 'interrupt_response';
+
+  final String agentId;
+  final String sessionId;
+  final int id;
+  final Object? result;
+  final int requestId;
+
+  WireInterruptResponse({
+    this.agentId = '',
+    this.sessionId = '',
+    this.id = 0,
+    this.result,
+    this.requestId = 0,
+  });
+
+  factory WireInterruptResponse.fromJson(Map<String, dynamic> j) => WireInterruptResponse(
+    agentId: j['agentId'] as String? ?? '',
+    sessionId: j['sessionId'] as String? ?? '',
+    id: j['id'] as int? ?? 0,
+    result: j['result'],
+    requestId: j['reqId'] as int? ?? 0,
+  );
+
+  @override
+  Map<String, dynamic> toJson() => {
+    'type': type,
+    if (agentId.isNotEmpty) 'agentId': agentId,
+    if (sessionId.isNotEmpty) 'sessionId': sessionId,
+    'id': id,
+    if (result != null) 'result': result,
+    if (requestId != 0) 'reqId': requestId,
+  };
+}
+
 class WireGenericMessage implements WireMessage {
   @override
   final String type;
@@ -812,6 +893,8 @@ WireMessage? parseWireMessage(Map<String, dynamic> j) {
       return WireHostToolCall.fromJson(j);
     case 'host_tool_result':
       return WireHostToolResult.fromJson(j);
+    case 'interrupt_response':
+      return WireInterruptResponse.fromJson(j);
     default:
       return WireGenericMessage(type: type, data: j);
   }
