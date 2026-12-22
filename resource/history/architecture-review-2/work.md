@@ -692,6 +692,16 @@
     `input.send` 无会话时新建并记为默认），`testSessionStoreCommands` 加断言：
     `session.rename` 忽略 `args["id"]`、没给调用会话时回 `session_not_found`；
     `control_commands`（326 通过）与其余控制面测试全绿。更新中文 `control-plane.md` 的寻址说明。
+- 删除不可用的 `remote_confirm` 确认档（H-7）：
+  - `CommandSafety` 去掉 `RemoteConfirm`（只剩 `Local` / `RemoteSafe`）；`ControlPlane` 删除
+    恒返 false 的 `askLocalUser` 及其调用，`allowsBySource` 去掉确认档的令牌范围分支；
+    `ControlAuth::scopeAllows` 的 `chat` / `full` 合并为同一规则（`local` 命令仍与范围无关）；
+    `mcp_bridge`、`help_text` 与相关注释同步。原先挂在这一档的 `interrupt.respond`、`lan.send`
+    改为 `Local`（非本机来源仍回 `permission_denied`，与之前实际行为一致）。
+  - 回归：`test_control_commands` 的 `testSessionTargeting` 断言两条命令的 `safety` 为 `Local`；
+    `test_control_mcp` 改用 `Local` 命令测 MCP 拒绝；`control_commands`（350）、`control_mcp`、
+    `control_info`、`control_identity`、`control_uri`、`boundaries`（24 条规则）全绿。更新中文
+    `control-plane.md` §3.1、§3.2、§5、§6.2、§12。
 - JSON 与 HTTP 小工具合并（H-5 其余）：
   - `json_util.h` 新增 `parseJsonLoose`（空文本 / 解析失败 / null 用 fallback，失败记 warn）
     与 `jsonOrString`（合法 JSON 用解析结果，否则当普通字符串）；`plugin_control_port.cpp`
@@ -714,7 +724,7 @@
   - 验证：`windows_debug_build.bat --quick all` 通过；`control_commands`（326）、`control_mcp`、
     `control_info`、`control_identity`、`control_uri`、`mcp`（421）全绿。
 - 未完成（转入后续批次或另开任务）：
-  H-3 / H-7 / H-9 / H-10 / H-11 / H-12、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 /
+  H-3 / H-9 / H-10 / H-11 / H-12、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 /
   I-12 / I-13。
 
 ### 第 5 批：客户端与 TUI

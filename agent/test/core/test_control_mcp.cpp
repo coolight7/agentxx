@@ -4,7 +4,7 @@
 /// - 命令名 → 工具名: 点变下划线, 统一前缀
 /// - 工具名 → 命令名: 按命令表反查 (命令名自身带下划线时不误配)
 /// - `tools/list` 只列出声明了 `mcp` 出口、且能经 MCP 调用的命令, 并带上参数结构
-/// - 通用入口 `agentxx_command` 的目标检查: 未知命令、无 mcp 出口、要本机确认都拒绝
+/// - 通用入口 `agentxx_command` 的目标检查: 未知命令、无 mcp 出口、只接受本机来源都拒绝
 #include "agentxx-test/core/test_control_mcp.h"
 
 #include "agentxx/control/command.h"
@@ -78,10 +78,10 @@ TestResult testControlMcp() {
             "打断当前轮次并立即执行队首",
             control::CommandFace::BuiltinDefault
         )));
-        // 要本机确认的命令: 有 mcp 出口也不出工具 (MCP 里没有确认交互)
-        auto confirmSpec = makeSpec("interrupt.respond", "回答询问", control::CommandFace::BuiltinDefault);
-        confirmSpec.safety = control::CommandSafety::RemoteConfirm;
-        XX_TEST_EXPECT_TRUE(registry.add(std::move(confirmSpec)));
+        // 只允许本机来源的命令: 有 mcp 出口也不出工具 (MCP 里不能调 local 命令)
+        auto respondSpec = makeSpec("interrupt.respond", "回答询问", control::CommandFace::BuiltinDefault);
+        respondSpec.safety = control::CommandSafety::Local;
+        XX_TEST_EXPECT_TRUE(registry.add(std::move(respondSpec)));
         // 只允许本机来源的命令: 同样不暴露
         auto localSpec = makeSpec("app.log", "日志尾部", control::CommandFace::BuiltinDefault);
         localSpec.safety = control::CommandSafety::Local;

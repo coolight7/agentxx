@@ -145,7 +145,7 @@ public:
     /// 远程令牌的范围是否够本次命令
     /// - `read`: 只读命令
     /// - `chat`: 加上输入类命令
-    /// - `full`: 再加上 `remote_confirm` 类命令
+    /// - `full`: 全部命令 (远程仍不能调 `local` 命令)
     static bool scopeAllows(std::string_view scope, CommandSafety safety);
 
     /// 清理过期的频率计数 (每分钟调一次即可; 由控制面的定时任务调用)

@@ -1453,6 +1453,18 @@ asio::awaitable<void> testSessionTargeting() {
     XX_TEST_EXPECT_FALSE(specHasParam("session.stats", "id"));
     XX_TEST_EXPECT_FALSE(specHasParam("async.list", "id"));
 
+    // 没有确认档: 原先挂在这一档的命令改为 local
+    auto respondSpec = fx->plane->commands().find("interrupt.respond");
+    XX_TEST_EXPECT_TRUE(respondSpec != nullptr);
+    if (respondSpec != nullptr) {
+        XX_TEST_EXPECT_TRUE(respondSpec->safety == agentxx::control::CommandSafety::Local);
+    }
+    auto lanSendSpec = fx->plane->commands().find("lan.send");
+    XX_TEST_EXPECT_TRUE(lanSendSpec != nullptr);
+    if (lanSendSpec != nullptr) {
+        XX_TEST_EXPECT_TRUE(lanSendSpec->safety == agentxx::control::CommandSafety::Local);
+    }
+
     // 根级命令在没选会话时也能用 (有就用)
     fx->plane->setDefaultSessionId("");
     auto perm = co_await runControlCommand(fx, "permission.get_state");

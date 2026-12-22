@@ -99,7 +99,7 @@ bool McpBridge::mcpExposed(const CommandSpec& spec) {
     if (!spec.hasFace(CommandFace::Mcp)) {
         return false;
     }
-    // MCP 里没有确认交互: `local` 与 `remote_confirm` 一律不暴露
+    // MCP 里没有确认交互: 只暴露 remote_safe 的命令
     if (spec.safety != CommandSafety::RemoteSafe) {
         return false;
     }
@@ -117,9 +117,6 @@ std::string
     }
     if (spec->safety == CommandSafety::Local) {
         return fmt::format("命令 {} 只接受本机来源, 不能经 MCP 调用", std::string{command});
-    }
-    if (spec->safety == CommandSafety::RemoteConfirm) {
-        return fmt::format("命令 {} 需要本机逐次确认, 不能经 MCP 调用", std::string{command});
     }
     return {};
 }

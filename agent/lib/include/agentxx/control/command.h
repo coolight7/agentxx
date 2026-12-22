@@ -21,13 +21,11 @@ namespace control {
 /// 命令的安全级别
 ///
 /// 它只约束**来源**, 与出口无关:
-/// - `Local`: 只接受本机来源, 远程一律拒绝
+/// - `Local`: 只接受本机来源 (插件不算本机用户, 只有 `allowPluginLocal` 打开时才接受), 远程一律拒绝
 /// - `RemoteSafe`: 本机令牌或范围够的远程令牌即可
-/// - `RemoteConfirm`: 非本机来源每次都要本机确认
 enum class CommandSafety : int {
     Local         = 0,
     RemoteSafe    = 1,
-    RemoteConfirm = 2,
 };
 
 std::string_view commandSafetyName(CommandSafety safety);

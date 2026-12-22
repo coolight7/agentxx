@@ -233,16 +233,11 @@ bool ControlAuth::scopeAllows(std::string_view scope, CommandSafety safety) {
         // `local` 命令只接受本机来源, 与令牌范围无关
         return false;
     }
-    if (scope == "full") {
+    if (scope == "full" || scope == "chat") {
         return true;
     }
-    if (scope == "chat") {
-        // 远程确认类命令需要 full (仍要本机逐次确认)
-        return safety == CommandSafety::RemoteSafe;
-    }
     if (scope == "read") {
-        // read 只覆盖不在本函数判断的只读命令: 调用方对只读命令单独要求 read,
-        // 这里按最严格处理 (只读命令由命令表按名字判断, 见 ControlPlane)
+        // read 只管只读命令: 非只读命令由调用方按命令名另外拒绝
         return safety == CommandSafety::RemoteSafe;
     }
     return false;

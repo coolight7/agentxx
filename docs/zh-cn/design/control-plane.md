@@ -68,7 +68,7 @@
 |---|---|
 | `name` | `域名.动作`，只允许小写字母、数字、下划线、点，首字符必须是字母 |
 | `summary` | 一句话说明（命令行 `commands` 与 MCP 的 `tools/list` 都显示它） |
-| `safety` | `local` / `remote_safe` / `remote_confirm` |
+| `safety` | `local` / `remote_safe` |
 | `faces` | 允许哪些出口：`http` / `mcp` / `ffi` / `plugin` |
 | `params` | 参数声明；缺必填项、类型不符、取值不在 `enum` 或数值超出 `minimum` / `maximum` 时统一回 `invalid_args` 并指出字段名；`default` / `enum` / `minimum` / `maximum` 同时写进 `/cli/list` 与 MCP 的 `inputSchema`（插件 `params_json` 里的这四项也读进来） |
 | `defaultTimeoutMs` | 默认超时；插件命令还用作等待插件执行体回答的上限 |
@@ -78,20 +78,21 @@
 
 ### 3.2 安全级别
 
-- `local`：只接受本机来源（本机用户）。例：`app.stop`、`app.log`、`permission.set_full_auth`、`lan.token.issue`；
+- `local`：只接受本机来源（本机用户）。例：`app.stop`、`app.log`、`permission.set_full_auth`、
+  `lan.token.issue`、`interrupt.respond`、`lan.send`；
   插件来源不算本机用户，默认同样拒绝；确实需要开放给插件的命令在声明里显式打开
   `allowPluginLocal`；
 - `remote_safe`：本机令牌或范围够的远程令牌可以执行。例：`input.send`、`session.*`、`model.select`；
-- `remote_confirm`：非本机来源每次都要本机确认；本轮没有做确认卡片，因此非本机来源一律拒绝
-  （回 `permission_denied`）。例：`interrupt.respond`、`lan.send`。
+- 没有 `remote_confirm` 档：界面上的确认卡片还没做，原先挂在这一档的 `interrupt.respond`、
+  `lan.send` 改成了 `local`。
 
 令牌范围（`read` / `chat` / `full`）在安全级别之外再收一层：
 
 | 范围 | 能做什么 |
 |---|---|
 | `read` | 只读命令（`session.list`、`app.info`、`event.read` 等） |
-| `chat` | 加上输入与模型切换（`input.send`、`model.select`） |
-| `full` | 加上 `remote_confirm` 级别的命令 |
+| `chat` | 加上输入与模型切换等 `remote_safe` 命令（`input.send`、`model.select`） |
+| `full` | 与 `chat` 相同（目前没有单独的确认档） |
 
 ### 3.3 应答信封
 
@@ -243,7 +244,7 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 | 条件 | 说明 |
 |---|---|
 | `faces` 带 `mcp` | 不带的不出工具，也不能经通用入口调 |
-| 安全级别是 `remote_safe` | `local` 与 `remote_confirm` 都不暴露：MCP 里没地方点确认 |
+| 安全级别是 `remote_safe` | `local` 不暴露：只接受本机来源，不能经 MCP 调用 |
 | 插件命令要有 `mcp_tool` | 没声明的插件命令只经 `agentxx_command` 调用 |
 
 `tools/call` 的 `arguments` 直接当命令参数（通用入口取 `arguments.args`）；结果放在
@@ -310,7 +311,7 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 3. 本机只有一个 runtime → 用它（可能是没有界面的 server）；
 4. 其余情况列出候选并退出码 2，不猜两次。
 
-安全约束：链接只放行 `remote_safe` 命令，`local` 与 `remote_confirm` 一律 `permission_denied`
+安全约束：链接只放行 `remote_safe` 命令，`local` 一律 `permission_denied`
 （网页也能触发自定义链接，不能让一条链接改本机配置）。链接默认不等执行结果，`--wait` 才等。
 
 系统注册：`tui` / `stdio` / `server` 启动时自动注册（幂等，已指向同一个可执行文件就跳过），
@@ -423,7 +424,6 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 
 ## 12. 当前限制
 
-- `remote_confirm` 从非本机来源调用一律拒绝：界面上的确认卡片还没做；
 - MCP 只有 POST `/mcp`，没有 SSE 通知通道；
 - 深链接只认 `remote_safe` 命令，且要求本机已有 runtime（不会为了链接自己启动一个）；
 - 跨设备命令行只支持“本机已有 runtime 帮查设备”的方式；agentxx 不实现 musicxx / lumenxx 的

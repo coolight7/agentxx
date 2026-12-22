@@ -311,7 +311,7 @@ std::string helpTopic(const HelpInputs& inputs, std::string_view topic) {
         out += "  agentxx://target/<runtimeId>/send/?text=...   指定目标\n\n";
         out += "规则\n";
         out += "  参数值做百分号解码, + 不视为空格; 链接总长度上限 8 KB\n";
-        out += "  仅接受 remote_safe 命令, local 与 remote_confirm 一律拒绝\n";
+        out += "  仅接受 remote_safe 命令, local 一律拒绝\n";
         out += "  目标选择: 链接中的 target, 最近活跃的带界面 runtime, 唯一 runtime, 报错\n";
         out += "  接收进程只解析与转发, 不加载配置、不执行命令\n";
         return out;

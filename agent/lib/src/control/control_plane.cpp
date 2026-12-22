@@ -384,18 +384,8 @@ bool ControlPlane::allowsBySource(const CommandSpec& spec, const CommandCall& ca
         if (call.tokenScope == "read" && !isReadOnlyCommandName(spec.name)) {
             return false;
         }
-        if (call.tokenScope == "chat" && spec.safety == CommandSafety::RemoteConfirm) {
-            return false;
-        }
     }
     return true;
-}
-
-asio::awaitable<bool> ControlPlane::askLocalUser(std::string_view what) {
-    // 本机同意这一步要有界面才能问。这一轮只做到"没有界面就拒绝", 界面上的询问
-    // 卡片另列任务 (见 resource/history/agent-control-plane/work.md)。
-    XX_LOGW("[control] remote_confirm command needs local confirmation: {}", what);
-    co_return false;
 }
 
 void ControlPlane::auditCommand(
@@ -473,15 +463,6 @@ asio::awaitable<CommandOutcome>
             co_return CommandOutcome::failure(code, std::move(message), std::move(field));
         }
     }
-    if (spec->safety == CommandSafety::RemoteConfirm && !call.fromLocal) {
-        if (!co_await askLocalUser(spec->name)) {
-            co_return CommandOutcome::failure(
-                CommandError::PermissionDenied,
-                "这条命令需要本机确认, 当前没人确认"
-            );
-        }
-    }
-
     const auto     startMs = std::chrono::steady_clock::now();
     CommandOutcome outcome = co_await agentxx::util::catchErrorAsync<CommandOutcome>(
         [&]() -> asio::awaitable<CommandOutcome> {

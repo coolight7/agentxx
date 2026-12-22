@@ -356,7 +356,7 @@ void registerPermissionCommands(BuiltinRegistrar& reg) {
     reg.add(
         "interrupt.respond",
         "回答一条等待中的询问",
-        CommandSafety::RemoteConfirm,
+        CommandSafety::Local,
         params({
             {"id",     "integer", true,  "询问 id"   },
             {"result", "object",  false, "回答内容"}
@@ -452,7 +452,7 @@ void registerLanCommands(BuiltinRegistrar& reg) {
     reg.add(
         "lan.send",
         "向别的设备发一条命令",
-        CommandSafety::RemoteConfirm,
+        CommandSafety::Local,
         params({
             {"target",   "string", true,  "设备 id 或 ip:port"},
             {"cmd",      "string", true,  "命令名"            },

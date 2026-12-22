@@ -7,8 +7,6 @@ std::string_view commandSafetyName(CommandSafety safety) {
     switch (safety) {
         case CommandSafety::Local:
             return "local";
-        case CommandSafety::RemoteConfirm:
-            return "remote_confirm";
         case CommandSafety::RemoteSafe:
             break;
     }

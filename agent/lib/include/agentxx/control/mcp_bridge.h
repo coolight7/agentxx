@@ -47,7 +47,7 @@ public:
 
     /// 这条命令能不能经 MCP 调用 (出工具与通用入口共用同一个判断)
     /// - 必须有 `mcp` 出口
-    /// - 只接受 `remote_safe`: `local` 与 `remote_confirm` 在 MCP 里没有办法确认来源
+    /// - 只接受 `remote_safe`: `local` 命令只接受本机来源, 不能经 MCP 调用
     /// - 插件命令还要插件用 `mcp_tool` 打开单独出工具的开关 (通用入口不受这个限制)
     static bool mcpExposed(const CommandSpec& spec);
 

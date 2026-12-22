@@ -194,9 +194,6 @@ private:
     /// 命令的安全级别与来源是否匹配 (令牌范围单独判断)
     bool allowsBySource(const CommandSpec& spec, const CommandCall& call) const;
 
-    /// 需要本机确认时的询问 (没有界面直接拒绝)
-    asio::awaitable<bool> askLocalUser(std::string_view what);
-
     /// 记录一条审计日志 (非本机来源与深链接)
     void auditCommand(
         const CommandSpec&    spec,
