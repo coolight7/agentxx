@@ -163,10 +163,16 @@ void TUIClientAgentIO::notifyUserInputSent(const std::string& sessionId, const s
 
 
 void TUIClientAgentIO::setConnState(ConnState state) {
+    ConnState previous = ConnState::Connecting;
     {
         std::lock_guard<std::mutex> lock(sharedState_.mutex());
         auto&                       st = sharedState_.mutableState();
+        previous                       = st.connState;
         st.connState                   = state;
+    }
+    // 连接离开 Connected: 等待应答的请求不会再收到回复, 整张请求表按失败清掉
+    if (previous == ConnState::Connected && state != ConnState::Connected) {
+        clearPendingRequests(std::string{tr("toast.connectionClosed")});
     }
     postRedraw();
     // 通知事件接收器 (client 插件系统订阅连接状态事件)
@@ -1400,8 +1406,132 @@ void TUIClientAgentIO::notePendingReply(uint64_t reqId, PendingReply pending) {
     if (reqId == 0) {
         return;
     }
-    std::lock_guard<std::mutex> lock(pendingReplyMutex_);
-    pendingReplies_[reqId] = std::move(pending);
+    {
+        std::lock_guard<std::mutex> lock(pendingReplyMutex_);
+        pendingReplies_[reqId] = std::move(pending);
+    }
+    // 超时定时器在客户端执行器上创建 (定时器操作只在该线程进行)
+    auto weak = weak_from_this();
+    asio::post(ex_, [weak, reqId]() {
+        auto self = weak.lock();
+        if (!self) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(self->pendingReplyMutex_);
+            if (self->pendingReplies_.find(reqId) == self->pendingReplies_.end()) {
+                return; // 已被应答或清理
+            }
+        }
+        auto timer = std::make_shared<asio::steady_timer>(self->ex_);
+        timer->expires_after(kPendingReplyTimeout);
+        timer->async_wait([weak, reqId, timer](utilxx_base::AsioErrorCode ec) {
+            if (ec) {
+                return; // 已取消
+            }
+            if (auto owner = weak.lock()) {
+                owner->onPendingReplyTimeout(reqId);
+            }
+        });
+    });
+}
+
+void TUIClientAgentIO::onPendingReplyTimeout(uint64_t reqId) {
+    PendingReply pending;
+    {
+        std::lock_guard<std::mutex> lock(pendingReplyMutex_);
+        auto                        it = pendingReplies_.find(reqId);
+        if (it == pendingReplies_.end()) {
+            return; // 已被应答或清理
+        }
+        pending = std::move(it->second);
+        pendingReplies_.erase(it);
+    }
+    const std::string error{tr("toast.requestTimeout")};
+    XX_LOGW("[tui] request {} timed out: {}", reqId, error);
+    failPendingReply(reqId, pending, error);
+}
+
+void TUIClientAgentIO::failPendingReply(
+    uint64_t            reqId,
+    const PendingReply& pending,
+    const std::string&  error
+) {
+    switch (pending.kind) {
+        case PendingReplyKind::AppendComponents:
+            XX_LOGW("[tui] get_append_component_info failed: {}", error);
+            break;
+        case PendingReplyKind::ViewMessagesPage:
+            XX_LOGW("[tui] get_view_messages failed: {}", error);
+            resumeHistoryScroll();
+            break;
+        case PendingReplyKind::SessionList:
+            onSessionListPage(agentxx::agent::WireDataSessionList{}, error);
+            break;
+        case PendingReplyKind::RenameSession:
+            onSessionRenameResult(pending.sessionId, pending.title, false, error);
+            break;
+        case PendingReplyKind::UserInput: {
+            auto data   = agentxx::agent::io::replyDataUserInputFromJson(utilxx_base::Json::object());
+            data.status = std::string{agentxx::agent::InputStatus::Rejected};
+            data.detail = error;
+            onInputReply(data);
+        } break;
+        case PendingReplyKind::AddModel: {
+            enqueueUiAction([this, error] {
+                pendingNewModel_.clear();
+                showToast(trf("toast.modelAddFailed", error));
+            });
+            postRedraw();
+        } break;
+        case PendingReplyKind::ListDir: {
+            ServerListDirResult res;
+            res.ok    = false;
+            res.error = error;
+            std::function<void(const ServerListDirResult&)> cb;
+            {
+                std::lock_guard<std::mutex> lock(listDirMutex_);
+                auto                        it = pendingListDirCallbacks_.find(reqId);
+                if (it != pendingListDirCallbacks_.end()) {
+                    cb = std::move(it->second);
+                    pendingListDirCallbacks_.erase(it);
+                }
+            }
+            if (cb) {
+                enqueueUiAction([cb = std::move(cb), res = std::move(res)]() { cb(res); });
+            }
+        } break;
+        case PendingReplyKind::Other:
+        default:
+            XX_LOGW("[tui] request {} failed: {}", reqId, error);
+            break;
+    }
+}
+
+void TUIClientAgentIO::clearPendingRequests(const std::string& reason) {
+    std::unordered_map<uint64_t, PendingReply> pending;
+    {
+        std::lock_guard<std::mutex> lock(pendingReplyMutex_);
+        pending.swap(pendingReplies_);
+    }
+    for (auto& [reqId, entry] : pending) {
+        failPendingReply(reqId, entry, reason);
+    }
+    // 回调表里剩下的 (请求表中已没有对应项) 同样按失败回调, 不留在表里
+    std::unordered_map<uint64_t, std::function<void(const ServerListDirResult&)>> callbacks;
+    {
+        std::lock_guard<std::mutex> lock(listDirMutex_);
+        callbacks.swap(pendingListDirCallbacks_);
+    }
+    for (auto& [reqId, cb] : callbacks) {
+        (void)reqId;
+        ServerListDirResult res;
+        res.ok    = false;
+        res.error = reason;
+        if (cb) {
+            enqueueUiAction([cb = std::move(cb), res = std::move(res)]() { cb(res); });
+        }
+    }
 }
 
 std::optional<TUIClientAgentIO::PendingReply>

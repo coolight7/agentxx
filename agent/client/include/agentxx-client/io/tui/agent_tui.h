@@ -665,6 +665,8 @@ private:
         std::function<void(const ServerListDirResult&)> callback
     );
 
+protected:
+
     /// 等应答的请求种类 (应答按 reqId 配对, 见 onReply)
     enum class PendingReplyKind : uint8_t {
         /// 不需要处理应答 (取消 / 选模型 / 清队列 等)
@@ -698,7 +700,16 @@ private:
     };
 
     /// 记下一条请求的应答种类 (reqId 由 AgentIOBase 的请求方法返回)
+    /// - 同时挂一个客户端执行器上的超时定时器: 到点没有应答就按失败处理并移除
     void notePendingReply(uint64_t reqId, PendingReply pending);
+    /// 待应答请求的超时时间 (从登记起算; 到点按失败通知界面)
+    static constexpr std::chrono::milliseconds kPendingReplyTimeout{15000};
+    /// 等该请求的应答超时 (client 线程; 请求已被应答或已清理时什么都不做)
+    void onPendingReplyTimeout(uint64_t reqId);
+    /// 一条未收到应答的请求按失败处理 (client 线程; 按请求种类通知界面)
+    void failPendingReply(uint64_t reqId, const PendingReply& pending, const std::string& error);
+    /// 丢弃全部等待应答的请求并按失败通知 (client 线程; 连接离开 Connected 时调用)
+    void clearPendingRequests(const std::string& reason);
     /// 发一条会话级请求: 自动填 agentId + 当前焦点会话 + reqId
     /// - 不关心应答的请求 (取消 / 清队列 / 取上下文 / 压缩 等) 用它,
     ///   应答按未登记处理 (失败只记日志)
@@ -713,6 +724,8 @@ private:
     std::optional<PendingReply> takePendingReply(uint64_t reqId);
     /// 应答处理 (client 线程; 按 reqId 找到请求种类后分发)
     void onReply(const agentxx::agent::WireReply& reply);
+
+private:
 
     /// 会话列表页响应处理 (client 线程): 首页/完整响应替换本地列表, 后续页追加,
     /// 更新 totalCount/hasMore 分页元数据 (旧版服务端完整响应按替换处理)

@@ -944,6 +944,18 @@ public:
     void pushSync(const agentxx::agent::WireSyncPayload& payload) {
         onSync(payload);
     }
+
+    /// 登记一条会话列表请求 (模拟请求已发出、应答未到)
+    void injectSessionListPending(uint64_t reqId, const std::string& sessionId) {
+        PendingReply pending;
+        pending.kind      = PendingReplyKind::SessionList;
+        pending.sessionId = sessionId;
+        notePendingReply(reqId, std::move(pending));
+    }
+    /// 模拟请求超时 (应答表里的超时处理)
+    void expirePending(uint64_t reqId) {
+        onPendingReplyTimeout(reqId);
+    }
 };
 
 /// 回归: 切换会话后输入栏的 [+ 📎 附件] 按钮不消失
@@ -2457,6 +2469,52 @@ void test_model_config_form_row_band() {
     }
 }
 
+/// 请求应答表: 超时与断线都按失败处理并清掉表项
+void test_tui_pending_request_timeout_and_disconnect() {
+    asio::io_context ioc;
+    auto             ex  = ioc.get_executor();
+    auto             tui = std::make_shared<TestableTuiClientIO>(ex, "session-1", TUITheme::darkTheme());
+    tui->setConnState(ConnState::Connected);
+
+    // 1. 超时: 会话列表请求按失败落状态 (加载标志复位 + 错误原因非空)
+    tui->sharedState().mutate([](TUIRenderState& st) {
+        st.sessionListLoadingMore = true;
+        st.sessionListError.clear();
+    });
+    tui->injectSessionListPending(101, "session-1");
+    tui->expirePending(101);
+    {
+        auto snap = tui->sharedState().readSnapshot();
+        XX_TEST_EXPECT_FALSE(snap->sessionListLoadingMore);
+        XX_TEST_EXPECT_TRUE(!snap->sessionListError.empty());
+    }
+    // 表项已移除: 再报一次超时不会覆盖状态
+    tui->sharedState().mutate([](TUIRenderState& st) {
+        st.sessionListError = "kept";
+    });
+    tui->expirePending(101);
+    XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->sessionListError, std::string("kept"));
+
+    // 2. 连接离开 Connected: 表里剩余的请求按失败处理并清空
+    tui->sharedState().mutate([](TUIRenderState& st) {
+        st.sessionListLoadingMore = true;
+        st.sessionListError.clear();
+    });
+    tui->injectSessionListPending(102, "session-1");
+    tui->setConnState(ConnState::Connecting);
+    {
+        auto snap = tui->sharedState().readSnapshot();
+        XX_TEST_EXPECT_FALSE(snap->sessionListLoadingMore);
+        XX_TEST_EXPECT_TRUE(!snap->sessionListError.empty());
+    }
+    // 清空后再超时: 该项已不在表里, 什么都不做
+    tui->sharedState().mutate([](TUIRenderState& st) {
+        st.sessionListError = "keep2";
+    });
+    tui->expirePending(102);
+    XX_TEST_EXPECT_EQ(tui->sharedState().readSnapshot()->sessionListError, std::string("keep2"));
+}
+
 TestResult testTuiSettings() {
     g_tui_settings_passed = 0;
     g_tui_settings_failed = 0;
@@ -2508,6 +2566,7 @@ TestResult testTuiSettings() {
     test_model_config_values_mapping();
     test_model_config_form_row_band();
     test_tui_add_model_result_switches_model();
+    test_tui_pending_request_timeout_and_disconnect();
 
     return TestResult{g_tui_settings_passed, g_tui_settings_failed};
 }

@@ -60,6 +60,8 @@ constexpr TuiI18nEntry kTable[] = {
     {"toast.modelAdded",                "Model {} added and switched to it",                                             "已添加模型 {} 并切换使用"                                                                       },
     {"toast.modelAddFailed",            "Add model failed: {}",                                                          "添加模型失败: {}"                                                                                   },
     {"toast.inputRejected",             "Input not accepted: {}",                                                        "输入未被受理: {}"                                                                                   },
+    {"toast.requestTimeout",            "request timed out",                                                         "请求超时"                                                                                            },
+    {"toast.connectionClosed",          "connection closed",                                                         "连接已断开"                                                                                          },
 
  // ---- 待发送消息队列 (顶栏 + 弹窗) ----
     {"queue.barTitle",                  "  • Message Queue: {}",                                                       "  • 待发送消息队列: {}"                                                                          },

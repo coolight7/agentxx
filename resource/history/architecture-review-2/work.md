@@ -1116,10 +1116,24 @@
   boundaries tui_scroll tui_interrupt tui_surface tui_context_overlay tui_settings
   tui_tool_header tui_ui_items ui_snapshot tui_form tui_widget tui_model tui_input` 全绿
   （5408 通过）。
+- 请求应答表加超时与断线清理（O-5）：`notePendingReply` 登记后往客户端执行器投递一次性
+  `steady_timer`（`kPendingReplyTimeout` = 15 秒），到点 `onPendingReplyTimeout` 取出表项
+  并按请求种类走 `failPendingReply`（历史分页恢复滚轮、会话列表写错误原因并复位加载标志、
+  改名 / 输入 / 新增模型 / 列目录按各自的失败路径通知界面）；`setConnState` 从 Connected
+  转出时 `clearPendingRequests` 把两张表（等应答请求、列目录回调）整体按失败清掉。词表补
+  `toast.requestTimeout` / `toast.connectionClosed`。请求应答的类型与登记 / 超时处理移到
+  protected 供测试子类注入。`test_tui_settings.cpp` 补
+  `test_tui_pending_request_timeout_and_disconnect`（超时按失败落状态、表项移除后再超时不
+  覆盖状态、断线清空表项）。
+- 验证（O-5）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+  boundaries tui_settings tui_surface tui_interrupt tui_context_overlay tui_tool_header
+  tui_ui_items ui_snapshot tui_form tui_widget tui_model tui_input` 全绿（4363 通过）；
+  `tui_scroll` 单独重跑全绿（1061 通过；与其它模块同跑时滚轮忽略窗口那条用例受负载影响偶发
+  偏移 1 行）。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
   L-3（未用配置加载入口与默认值集中）、M-1 / M-2 / M-5 / M-8 / M-10 /
   M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1 / O-2 /
-  O-4 / O-5 / O-8 / O-9。（M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完。）
+  O-4 / O-8 / O-9。（M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完。）
 
 ### 第 6 批：插件群与 benchmark
 
