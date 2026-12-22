@@ -70,7 +70,7 @@
 | `summary` | 一句话说明（命令行 `commands` 与 MCP 的 `tools/list` 都显示它） |
 | `safety` | `local` / `remote_safe` / `remote_confirm` |
 | `faces` | 允许哪些出口：`http` / `mcp` / `ffi` / `plugin` |
-| `params` | 参数声明；缺必填项或类型不符时统一回 `invalid_args` 并指出字段名 |
+| `params` | 参数声明；缺必填项、类型不符、取值不在 `enum` 或数值超出 `minimum` / `maximum` 时统一回 `invalid_args` 并指出字段名；`default` / `enum` / `minimum` / `maximum` 同时写进 `/cli/list` 与 MCP 的 `inputSchema`（插件 `params_json` 里的这四项也读进来） |
 | `defaultTimeoutMs` | 默认超时；插件命令还用作等待插件执行体回答的上限 |
 | `source` | `builtin` 或 `plugin.<插件 id>` |
 | `allowPluginLocal` | 安全级别为 `local` 时是否也接受插件调用（默认否） |
@@ -106,7 +106,8 @@ HTTP、FFI、插件接口三处返回同一个结构，便于调用方共用解�
 
 错误码（`CommandError`）：`unknown_cmd`、`invalid_args`、`not_ready`、`session_not_found`、
 `turn_busy`、`permission_denied`、`timeout`、`canceled`、`rate_limited`、`internal`、`unsupported`。
-调用方按码判断，不要解析说明文字。
+调用方按码判断，不要解析说明文字。对外清单只维护一份（`kCommandErrorCodes`），`/cli/list`
+的 `errorCodes`、命令行描述与 `/help?topic=http` 的错误码段都按它生成。
 
 FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，结果也是这个信封；
 它只在本进程执行，不进 wire。同一能力另有具名导出函数 `agentxx_ffi_cli_exec`

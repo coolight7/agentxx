@@ -102,6 +102,20 @@ std::vector<CommandParam> parseCommandParams(std::string_view paramsJson) {
             param.required = required.contains(param.name);
             param.summary  = prop->is_object() ? prop->value("description", std::string{})
                                                : std::string{};
+            if (prop->is_object()) {
+                if (auto def = prop->find("default"); def != prop->end()) {
+                    param.defaultValue = *def;
+                }
+                if (auto en = prop->find("enum"); en != prop->end() && en->is_array()) {
+                    param.enumValues = *en;
+                }
+                if (auto lo = prop->find("minimum"); lo != prop->end() && lo->is_number()) {
+                    param.minimum = lo->get<double>();
+                }
+                if (auto hi = prop->find("maximum"); hi != prop->end() && hi->is_number()) {
+                    param.maximum = hi->get<double>();
+                }
+            }
             out.push_back(std::move(param));
         }
     }

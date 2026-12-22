@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -56,6 +57,21 @@ inline constexpr std::string_view Internal         = "internal";
 inline constexpr std::string_view Unsupported      = "unsupported";
 } // namespace CommandError
 
+/// 全部对外错误码 (自描述与帮助文本共用同一份顺序)
+inline constexpr std::string_view kCommandErrorCodes[] = {
+    CommandError::UnknownCmd,
+    CommandError::InvalidArgs,
+    CommandError::NotReady,
+    CommandError::SessionNotFound,
+    CommandError::TurnBusy,
+    CommandError::PermissionDenied,
+    CommandError::Timeout,
+    CommandError::Canceled,
+    CommandError::RateLimited,
+    CommandError::Internal,
+    CommandError::Unsupported,
+};
+
 /// 一条命令的参数声明
 ///
 /// 参数检查在命令表入口统一做, 不通过时回 `invalid_args` 并指出字段名; 处理函数里
@@ -66,6 +82,13 @@ struct CommandParam {
     std::string type = "string";
     bool        required = false;
     std::string summary;
+    /// 默认值 (`null` = 没有默认值; 只用于自描述, 参数表不自动补值)
+    utilxx_base::Json defaultValue;
+    /// 允许的取值 (`array` 非空时只接受其中一项)
+    utilxx_base::Json enumValues = utilxx_base::Json::array();
+    /// 数值下限 / 上限 (`integer` 类型; 没给时不检查)
+    std::optional<double> minimum;
+    std::optional<double> maximum;
 
     /// JSON Schema 片段 (只含本参数这一项)
     utilxx_base::Json toSchema() const;

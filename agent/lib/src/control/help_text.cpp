@@ -85,8 +85,30 @@ void appendCliHttp(std::string& out) {
     out += "   \"error\":{\"code\":\"...\",\"message\":\"...\",\"field\":\"...\"}}\n";
     out += "  field 仅在参数检查失败时出现\n\n";
     out += "错误码\n";
-    out += "  unknown_cmd, invalid_args, not_ready, session_not_found, turn_busy,\n";
-    out += "  permission_denied, timeout, canceled, rate_limited, internal, unsupported\n\n";
+    {
+        std::string line;
+        size_t      count   = 0;
+        const size_t perLine = 5;
+        for (const auto code : kCommandErrorCodes) {
+            if (count % perLine == 0) {
+                line += "  ";
+            } else {
+                line += ", ";
+            }
+            line += std::string{code};
+            ++count;
+            if (count % perLine == 0) {
+                line += "\n";
+                out += line;
+                line.clear();
+            }
+        }
+        if (!line.empty()) {
+            line += "\n";
+            out += line;
+        }
+        out += "\n";
+    }
     out += "自描述结构 (GET /cli)\n";
     out += "  {\"ok\":true,\"app\":\"agentxx\",\"appVersion\":\"...\",\"runtimeId\":\"ax-...\",\n";
     out += "   \"controlProtocol\":1,\"ready\":true,\"port\":7811,\"commandCount\":45,\n";

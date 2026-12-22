@@ -3,25 +3,6 @@
 namespace agentxx {
 namespace control {
 
-namespace {
-
-/// 命令能回的失败原因, 与 `/help?topic=cli` 列出的同一份
-inline constexpr std::string_view kErrorCodes[] = {
-    CommandError::UnknownCmd,
-    CommandError::InvalidArgs,
-    CommandError::NotReady,
-    CommandError::SessionNotFound,
-    CommandError::TurnBusy,
-    CommandError::PermissionDenied,
-    CommandError::Timeout,
-    CommandError::Canceled,
-    CommandError::RateLimited,
-    CommandError::Internal,
-    CommandError::Unsupported,
-};
-
-} // namespace
-
 utilxx_base::Json buildCliDescription(
     const CliDescriptionInputs& inputs,
     const CommandRegistry&      commands
@@ -58,7 +39,7 @@ utilxx_base::Json buildCliDescription(
     out["requests"] = std::move(requests);
 
     utilxx_base::Json codes = utilxx_base::Json::array();
-    for (const auto code : kErrorCodes) {
+    for (const auto code : kCommandErrorCodes) {
         codes.push_back(std::string{code});
     }
     out["errorCodes"] = std::move(codes);

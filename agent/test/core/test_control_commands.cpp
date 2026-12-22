@@ -1039,12 +1039,14 @@ asio::awaitable<void> testPluginCommandPort() {
 
     auto registerFake = [&](std::string_view name, int64_t timeoutMs,
                             AgentxxPluginCommandExecute execute,
-                            void*                         ud) -> std::string {
+                            void*                         ud,
+                            std::string_view              paramsJson
+                            = R"({"type":"object","properties":{}})") -> std::string {
         AgentxxPluginCommandSpec raw{};
         raw.struct_size = sizeof(AgentxxPluginCommandSpec);
         raw.name        = svOfText(name);
         raw.summary     = svOfText("测试插件命令");
-        raw.params_json = svOfText(R"({"type":"object","properties":{}})");
+        raw.params_json = svOfText(paramsJson);
         raw.safety      = AGENTXX_PLUGIN_COMMAND_SAFETY_REMOTE_SAFE;
         raw.faces       = AGENTXX_PLUGIN_COMMAND_FACE_ALL;
         raw.execute     = execute;
@@ -1118,10 +1120,88 @@ asio::awaitable<void> testPluginCommandPort() {
     // 让内外两层的超时收尾跑完 (两边超时时间相同, 外层返回时内层可能还在收尾)
     co_await fx->endpoint->sleepFor(std::chrono::milliseconds{120});
 
+    // 4b) 插件声明的参数表读出 default / enum / minimum / maximum, 调用入口按它校验
+    constexpr std::string_view kChoicesSchema = R"({
+        "type":"object",
+        "properties":{
+            "mode":{"type":"string","description":"运行模式","enum":["fast","slow"],"default":"fast"},
+            "count":{"type":"integer","minimum":1,"maximum":5,"default":2},
+            "flag":{"type":"boolean"}
+        },
+        "required":["mode"]
+    })";
+    FakePluginCommandState choicesState;
+    XX_TEST_EXPECT_EQ(
+        registerFake("choices", 5000, &fakePluginCommandExecute, &choicesState, kChoicesSchema),
+        std::string{}
+    );
+    auto choicesSpec = fx->plane->commands().find("plugin.demo_ctrl_plugin.choices");
+    XX_TEST_EXPECT_TRUE(choicesSpec != nullptr);
+    if (choicesSpec != nullptr) {
+        XX_TEST_EXPECT_EQ(choicesSpec->params.size(), size_t{3});
+        const auto& modeParam = choicesSpec->params[0];
+        XX_TEST_EXPECT_EQ(modeParam.name, std::string{"mode"});
+        XX_TEST_EXPECT_TRUE(modeParam.required);
+        XX_TEST_EXPECT_EQ(modeParam.defaultValue.dump(), std::string{"\"fast\""});
+        XX_TEST_EXPECT_TRUE(modeParam.enumValues.is_array());
+        XX_TEST_EXPECT_EQ(modeParam.enumValues.size(), size_t{2});
+        const auto& countParam = choicesSpec->params[1];
+        XX_TEST_EXPECT_EQ(countParam.name, std::string{"count"});
+        XX_TEST_EXPECT_FALSE(countParam.required);
+        XX_TEST_EXPECT_TRUE(countParam.minimum.has_value() && *countParam.minimum == 1.0);
+        XX_TEST_EXPECT_TRUE(countParam.maximum.has_value() && *countParam.maximum == 5.0);
+        XX_TEST_EXPECT_EQ(countParam.defaultValue.dump(), std::string{"2"});
+        const auto schema = choicesSpec->paramsSchema();
+        XX_TEST_EXPECT_TRUE(schema["properties"]["mode"].contains("enum"));
+        XX_TEST_EXPECT_TRUE(schema["properties"]["mode"].contains("default"));
+        XX_TEST_EXPECT_TRUE(schema["properties"]["count"].contains("minimum"));
+        XX_TEST_EXPECT_TRUE(schema["properties"]["count"].contains("maximum"));
+        XX_TEST_EXPECT_FALSE(schema["properties"]["flag"].contains("default"));
+    }
+    auto callChoices = [&](std::string_view argsJson) -> asio::awaitable<utilxx_base::Json> {
+        agentxx::plugin::PluginCommandRequest req;
+        req.cmd      = "plugin.demo_ctrl_plugin.choices";
+        req.argsJson = std::string{argsJson};
+        auto text    = co_await runPluginPortCall(fx, port, mount, inst, mgr, req);
+        co_return agentxx::control::parseJsonSafe(text);
+    };
+    auto choicesEnv = co_await callChoices(R"({"mode":"medium"})");
+    XX_TEST_EXPECT_FALSE(choicesEnv.value("ok", true));
+    {
+        const auto error = choicesEnv.value("error", utilxx_base::Json::object());
+        XX_TEST_EXPECT_EQ(
+            error.value("code", std::string{}),
+            std::string{agentxx::control::CommandError::InvalidArgs}
+        );
+        XX_TEST_EXPECT_EQ(error.value("field", std::string{}), std::string{"mode"});
+    }
+    choicesEnv = co_await callChoices(R"({"mode":"fast","count":9})");
+    XX_TEST_EXPECT_FALSE(choicesEnv.value("ok", true));
+    XX_TEST_EXPECT_EQ(
+        choicesEnv.value("error", utilxx_base::Json::object()).value("field", std::string{}),
+        std::string{"count"}
+    );
+    choicesEnv = co_await callChoices(R"({"mode":"fast","count":2.5})");
+    XX_TEST_EXPECT_FALSE(choicesEnv.value("ok", true));
+    XX_TEST_EXPECT_EQ(
+        choicesEnv.value("error", utilxx_base::Json::object()).value("field", std::string{}),
+        std::string{"count"}
+    );
+    choicesEnv = co_await callChoices("{}");
+    XX_TEST_EXPECT_FALSE(choicesEnv.value("ok", true));
+    XX_TEST_EXPECT_EQ(
+        choicesEnv.value("error", utilxx_base::Json::object()).value("field", std::string{}),
+        std::string{"mode"}
+    );
+    choicesEnv = co_await callChoices(R"({"mode":"slow","count":3,"flag":true})");
+    XX_TEST_EXPECT_TRUE(choicesEnv.value("ok", false));
+    XX_TEST_EXPECT_TRUE(choicesState.argsText.find("slow") != std::string::npos);
+
     // 5) 拆挂载批量注销该插件的全部命令
     port->unregisterInstanceCommands(*mount, *inst);
     XX_TEST_EXPECT_TRUE(fx->plane->commands().find("plugin.demo_ctrl_plugin.echo") == nullptr);
     XX_TEST_EXPECT_TRUE(fx->plane->commands().find("plugin.demo_ctrl_plugin.wait") == nullptr);
+    XX_TEST_EXPECT_TRUE(fx->plane->commands().find("plugin.demo_ctrl_plugin.choices") == nullptr);
     XX_TEST_EXPECT_TRUE(
         fx->plane->commands().find("plugin.demo_ctrl_plugin.local_open") == nullptr
     );
@@ -1214,6 +1294,106 @@ asio::awaitable<void> testCommandRegistryConcurrentAccess() {
     co_return;
 }
 
+/// 错误码清单只有一份; 参数声明检查 default / enum / minimum / maximum
+void testCommandParamValidation() {
+    constexpr size_t kExpectedErrorCodeCount = 11;
+    XX_TEST_EXPECT_EQ(std::size(agentxx::control::kCommandErrorCodes), kExpectedErrorCodeCount);
+    std::set<std::string> seenCodes;
+    for (std::string_view code : agentxx::control::kCommandErrorCodes) {
+        XX_TEST_EXPECT_FALSE(code.empty());
+        seenCodes.insert(std::string{code});
+    }
+    XX_TEST_EXPECT_EQ(seenCodes.size(), kExpectedErrorCodeCount);
+
+    // 参数声明转 JSON Schema: 默认值、枚举、上下限都写进自描述
+    agentxx::control::CommandParam level;
+    level.name         = "level";
+    level.type         = "string";
+    level.summary      = "等级";
+    level.required     = true;
+    level.defaultValue = "info";
+    level.enumValues   = utilxx_base::Json::array({"info", "warn"});
+    const auto levelSchema = level.toSchema();
+    XX_TEST_EXPECT_EQ(levelSchema.value("type", std::string{}), std::string{"string"});
+    XX_TEST_EXPECT_EQ(levelSchema.value("description", std::string{}), std::string{"等级"});
+    XX_TEST_EXPECT_EQ(levelSchema.value("default", std::string{}), std::string{"info"});
+    XX_TEST_EXPECT_TRUE(levelSchema.contains("enum") && levelSchema["enum"].size() == 2);
+
+    agentxx::control::CommandParam retries;
+    retries.name    = "retries";
+    retries.type    = "integer";
+    retries.minimum = 0.0;
+    retries.maximum = 3.0;
+    const auto retriesSchema = retries.toSchema();
+    XX_TEST_EXPECT_EQ(retriesSchema.value("minimum", -1.0), 0.0);
+    XX_TEST_EXPECT_EQ(retriesSchema.value("maximum", -1.0), 3.0);
+    XX_TEST_EXPECT_FALSE(retriesSchema.contains("default"));
+    XX_TEST_EXPECT_FALSE(retriesSchema.contains("enum"));
+
+    agentxx::control::CommandParam dryRun;
+    dryRun.name = "dryRun";
+    dryRun.type = "boolean";
+
+    agentxx::control::CommandSpec spec;
+    spec.name   = "test.param";
+    spec.safety = agentxx::control::CommandSafety::RemoteSafe;
+    spec.source = "test";
+    spec.params = {level, retries, dryRun};
+
+    const auto fullSchema = spec.paramsSchema();
+    XX_TEST_EXPECT_EQ(fullSchema.value("type", std::string{}), std::string{"object"});
+    XX_TEST_EXPECT_TRUE(fullSchema.contains("required") && fullSchema["required"].size() == 1);
+    XX_TEST_EXPECT_EQ(fullSchema["required"][0].get<std::string>(), std::string{"level"});
+    XX_TEST_EXPECT_TRUE(fullSchema["properties"].contains("retries"));
+    XX_TEST_EXPECT_FALSE(fullSchema["properties"]["dryRun"].contains("default"));
+
+    auto checkBad = [&spec](const utilxx_base::Json& args, std::string_view expectField) {
+        std::string code;
+        std::string message;
+        std::string field;
+        const bool  valid = agentxx::control::validateCommandArgs(spec, args, code, message, field);
+        XX_TEST_EXPECT_FALSE(valid);
+        XX_TEST_EXPECT_EQ(code, std::string{agentxx::control::CommandError::InvalidArgs});
+        XX_TEST_EXPECT_EQ(field, std::string{expectField});
+        XX_TEST_EXPECT_FALSE(message.empty());
+    };
+    auto checkOk = [&spec](const utilxx_base::Json& args) {
+        std::string code;
+        std::string message;
+        std::string field;
+        XX_TEST_EXPECT_TRUE(agentxx::control::validateCommandArgs(spec, args, code, message, field));
+        XX_TEST_EXPECT_TRUE(code.empty());
+        XX_TEST_EXPECT_TRUE(field.empty());
+    };
+
+    checkOk(utilxx_base::Json{{"level", "warn"}});
+    checkOk(utilxx_base::Json{{"level", "info"}, {"retries", 0}, {"dryRun", true}});
+    checkOk(utilxx_base::Json{{"level", "info"}, {"retries", 3}});
+    // 显式 null 按没给处理, 非必填参数通过
+    checkOk(utilxx_base::Json{{"level", "info"}, {"retries", nullptr}});
+    checkBad(utilxx_base::Json::object(), "level");
+    checkBad(utilxx_base::Json{{"level", "error"}}, "level");
+    checkBad(utilxx_base::Json{{"level", 5}}, "level");
+    checkBad(utilxx_base::Json{{"level", "info"}, {"retries", 4}}, "retries");
+    checkBad(utilxx_base::Json{{"level", "info"}, {"retries", -1}}, "retries");
+    checkBad(utilxx_base::Json{{"level", "info"}, {"retries", 1.5}}, "retries");
+    checkBad(utilxx_base::Json{{"level", "info"}, {"dryRun", "yes"}}, "dryRun");
+    {
+        std::string code;
+        std::string message;
+        std::string field;
+        XX_TEST_EXPECT_FALSE(agentxx::control::validateCommandArgs(
+            spec,
+            utilxx_base::Json::array(),
+            code,
+            message,
+            field
+        ));
+        XX_TEST_EXPECT_EQ(code, std::string{agentxx::control::CommandError::InvalidArgs});
+        XX_TEST_EXPECT_TRUE(field.empty());
+    }
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -1227,6 +1407,7 @@ asio::awaitable<TestResult> run_control_command_tests() {
     co_await testModelCommands();
     co_await testSessionStoreCommands();
     co_await testEventStreamObserver();
+    testCommandParamValidation();
     co_await testPluginCommandPort();
     co_await testCommandRegistryConcurrentAccess();
     co_return TestResult{g_cc_passed, g_cc_failed};

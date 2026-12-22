@@ -21,6 +21,18 @@ utilxx_base::Json CommandParam::toSchema() const {
     if (!summary.empty()) {
         schema["description"] = summary;
     }
+    if (!defaultValue.is_null()) {
+        schema["default"] = defaultValue;
+    }
+    if (enumValues.is_array() && !enumValues.empty()) {
+        schema["enum"] = enumValues;
+    }
+    if (minimum.has_value()) {
+        schema["minimum"] = *minimum;
+    }
+    if (maximum.has_value()) {
+        schema["maximum"] = *maximum;
+    }
     return schema;
 }
 
@@ -115,7 +127,7 @@ bool validateCommandArgs(
         if (param.type == "string") {
             typeOk = it->is_string();
         } else if (param.type == "integer") {
-            typeOk = it->is_number();
+            typeOk = it->is_number_integer();
         } else if (param.type == "boolean") {
             typeOk = it->is_boolean();
         } else if (param.type == "object") {
@@ -130,6 +142,32 @@ bool validateCommandArgs(
             message = "参数类型不符, 期望 " + param.type;
             field   = param.name;
             return false;
+        }
+        if (param.enumValues.is_array() && !param.enumValues.empty()) {
+            const std::string actual = it->dump();
+            bool              matched = false;
+            for (const auto& allowed : param.enumValues) {
+                if (allowed.dump() == actual) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                code    = std::string{CommandError::InvalidArgs};
+                message = "参数取值不在允许的枚举范围内";
+                field   = param.name;
+                return false;
+            }
+        }
+        if (it->is_number() && (param.minimum.has_value() || param.maximum.has_value())) {
+            const double value = it->get<double>();
+            if ((param.minimum.has_value() && value < *param.minimum)
+                || (param.maximum.has_value() && value > *param.maximum)) {
+                code    = std::string{CommandError::InvalidArgs};
+                message = "参数数值超出允许范围";
+                field   = param.name;
+                return false;
+            }
         }
     }
     return true;

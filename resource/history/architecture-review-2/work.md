@@ -658,8 +658,25 @@
   `a2a`（207 通过）、`acp`（79 通过）、`cancel`（46）、`agent`（217）、`agent_host`
   （271）、`subagent_tool`（143）、`mcp`（421）、`http`（406）、
   `openai_provider`（573）、`anthropic_provider`（294）全绿。
+- 错误码与参数检查表驱动（H-4）：
+  - `command.h` 新增 `kCommandErrorCodes`（全部对外错误码的唯一清单）；`cli_description.cpp`
+    与 `help_text.cpp` 的 HTTP 帮助段都按它生成，不再各写一份。
+  - `CommandParam` 增加 `defaultValue` / `enumValues` / `minimum` / `maximum`；`toSchema()`
+    输出 `default` / `enum` / `minimum` / `maximum`；`validateCommandArgs` 的 `integer` 改判
+    `is_number_integer()`（拒绝 1.5 等浮点），并检查枚举与数值上下限，失败都回 `invalid_args`
+    并带字段名；`command_util.h` 的 `argInt` 同样改判整数。
+  - `plugin_control_port.cpp` 的 `parseCommandParams` 从插件 `params_json` 的每个属性读入
+    `default` / `enum` / `minimum` / `maximum`。
+  - 回归：`test_control_commands` 新增 `testCommandParamValidation`（错误码清单无重复、
+    `toSchema()` 与 `paramsSchema()` 输出、必填/类型/枚举/上下限/浮点当整数/非对象参数），
+    并在 `testPluginCommandPort` 加一段带参数声明的插件命令用例（校验解析结果与经端口调用
+    回 `invalid_args` + 字段名，合法参数放行）。
+  - 验证：`windows_debug_build.bat --quick all` 通过；`control_commands`（283）、`control_mcp`、
+    `control_info`、`control_identity`、`control_uri`、`plugin_runtime`、`plugin_sdk`、
+    `feature_points`、`boundaries`、`plugin_cleanup`、`plugin_feature` 全绿。更新中文
+    `control-plane.md` §3.1、§3.3。
 - 未完成（转入后续批次或另开任务）：
-  H-3 / H-4 / H-7 / H-8 / H-9 / H-10 / H-11 / H-12 / H-14 与 H-5 其余（解析与 HTTP
+  H-3 / H-7 / H-8 / H-9 / H-10 / H-11 / H-12 / H-14 与 H-5 其余（解析与 HTTP
   小工具合并）、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
 
 ### 第 5 批：客户端与 TUI

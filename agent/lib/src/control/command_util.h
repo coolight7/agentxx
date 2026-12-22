@@ -21,10 +21,10 @@ inline std::string argString(const utilxx_base::Json& args, std::string_view key
     return it->get<std::string>();
 }
 
-/// 命令里的可选整数参数
+/// 命令里的可选整数参数 (整数类型, 不接受浮点数)
 inline int64_t argInt(const utilxx_base::Json& args, std::string_view key, int64_t fallback = 0) {
     auto it = args.is_object() ? args.find(std::string{key}) : args.end();
-    if (it == args.end() || !it->is_number()) {
+    if (it == args.end() || !it->is_number_integer()) {
         return fallback;
     }
     return it->get<int64_t>();
