@@ -386,18 +386,12 @@ Row renderListBlock(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
             body.push_back(std::move(row));
         }
     };
-    // 子块适配: 库的 adapt 只下探 `children`, 列表的 header/footer/toolbar 在这里补一次
-    // (重复适配是幂等的; 保证渲染层只处理本端声明支持的组件)
-    auto adaptedBlocks = [](const std::vector<Item>& blocks) {
-        return blocks.empty() ? std::vector<Item>{} : adaptItems(blocks);
-    };
-
-    // 头部块 (任意组件; 逐行渲染)
-    append(renderChildren(adaptedBlocks(item.headerBlocks), childView, out));
+    // 头部块 (任意组件; 逐行渲染): 与子块一样在描述层适配时已降级, 这里不再补适配
+    append(renderChildren(item.headerBlocks, childView, out));
 
     // 工具条: 自定义块逐行显示, 菜单排成一排按钮 (终端没有"更多"弹出层)
     if (isListView) {
-        append(renderChildren(adaptedBlocks(item.toolbar), childView, out));
+        append(renderChildren(item.toolbar, childView, out));
         std::vector<ListButton> menuButtons;
         for (const auto& entry : item.menu) {
             const std::string label = textOf(entry.title, ctx);
@@ -638,7 +632,7 @@ Row renderListBlock(const Item& item, const UiRenderCtx& ctx, UiRenderResult& ou
     }
 
     // 尾部块
-    append(renderChildren(adaptedBlocks(item.footerBlocks), childView, out));
+    append(renderChildren(item.footerBlocks, childView, out));
 
     // 组合: 内边距 + 卡片边框 (与 Block 同一形态)
     Row     inner = stackRows(body);

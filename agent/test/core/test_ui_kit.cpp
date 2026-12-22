@@ -518,6 +518,44 @@ TestResult testUiKit() {
         );
     }
 
+    // ---------------- 列表块的头 / 尾 / 工具条上的块也走适配 ----------------
+    {
+        const Json listDesc = Json::parse(R"([
+            {"kind":"ListView","items":[{"title":"a"}],
+             "header":[{"kind":"Image","src":"a.png","alt":"头"}],
+             "footer":[{"kind":"Image","src":"b.png","alt":"尾"}],
+             "toolbar":[{"kind":"Image","src":"c.png","alt":"工具"}]}
+        ])");
+        const auto origin = pluginxx::ui::parseBlocks(listDesc);
+        XX_TEST_EXPECT_EQ(origin.size(), size_t{1});
+        if (origin.size() == 1) {
+            XX_TEST_EXPECT_EQ(origin.front().headerBlocks.size(), size_t{1});
+            XX_TEST_EXPECT_EQ(origin.front().footerBlocks.size(), size_t{1});
+            XX_TEST_EXPECT_EQ(origin.front().toolbar.size(), size_t{1});
+        }
+        const Capabilities tui = tuiCaps();
+        const auto         out = pluginxx::ui::adaptBlocks(origin, tui);
+        XX_TEST_EXPECT_EQ(out.size(), size_t{1});
+        if (out.size() == 1) {
+            const auto& node = out.front();
+            XX_TEST_EXPECT_EQ(node.headerBlocks.size(), size_t{1});
+            XX_TEST_EXPECT_EQ(node.footerBlocks.size(), size_t{1});
+            XX_TEST_EXPECT_EQ(node.toolbar.size(), size_t{1});
+            if (node.headerBlocks.size() == 1 && node.footerBlocks.size() == 1
+                && node.toolbar.size() == 1) {
+                XX_TEST_EXPECT_EQ(node.headerBlocks.front().kind, std::string{"Text"});
+                XX_TEST_EXPECT_EQ(node.headerBlocks.front().text.resolve(), std::string{"头"});
+                XX_TEST_EXPECT_EQ(node.footerBlocks.front().kind, std::string{"Text"});
+                XX_TEST_EXPECT_EQ(node.footerBlocks.front().text.resolve(), std::string{"尾"});
+                XX_TEST_EXPECT_EQ(node.toolbar.front().kind, std::string{"Text"});
+                XX_TEST_EXPECT_EQ(node.toolbar.front().text.resolve(), std::string{"工具"});
+            }
+            XX_TEST_EXPECT_TRUE(allSupported(node.headerBlocks, tui));
+            XX_TEST_EXPECT_TRUE(allSupported(node.footerBlocks, tui));
+            XX_TEST_EXPECT_TRUE(allSupported(node.toolbar, tui));
+        }
+    }
+
     // ---------------- kit 产出 → dump → parse 往返 ----------------
     {
         const Item row  = agentxx::ui::kit::toolCallRow({

@@ -1021,12 +1021,22 @@
 - 验证（L-14）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
   boundaries training training_mode` 全绿（131 通过）；`exec\agentxx.exe --help` 列出新选项，
   `--train-top-k 0` / `--train-convergence 1.5` 退出码 1。
+- 列表块头尾与工具条的适配（N-8）：描述层库 `cxx_pluginxx_ui` 的 `adapt.cpp` 新增
+  `forEachNestedBlockVector()` 统一枚举 `children` 之外的块容器（客户端块字段、
+  列表项的 `custom`、列表块的 `headerBlocks` / `footerBlocks` / `toolbar`），
+  `adaptNestedBlocks` 改调它；客户端 `ui_components.cpp` 的 `renderListBlock` 删掉
+  `adaptedBlocks` 补适配，直接用 `item.headerBlocks` / `toolbar` / `footerBlocks`。
+  客户端库子模块升到新提交。`test_ui_kit.cpp` 补用例：ListView 头 / 尾 / 工具条里的
+  `Image` 在终端能力下退成 `Text`（alt 文本），在最小能力下列表整体退成 `Text`。
+- 验证（N-8）：`cxx_pluginxx_ui_repo` 目标重编并安装（`adapt.cpp` 重新编译）；
+  `windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn ui_kit
+  ui_capabilities ui_items ui_snapshot tui_ui_items boundaries` 全绿（724 通过）。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
   L-3（未用配置加载入口与默认值集中）、M-1 / M-2 / M-3 / M-5 / M-6 / M-7 / M-8 / M-9 /
   M-10 / M-11 与 M-4
   剩余（confirm 后的表单状态仍由 releaseInterruptChannel 回收）、M-12 其余（测试辅助入口
-  与扩展名表）、N-1（`renderItemRows` 拆分）、N-2（Markdown / Diff 行数估算）、N-8（渲染层
-  补适配）、N-12 其余（加载动画帧表复用）、O-1 / O-2 / O-3 / O-4 / O-5 / O-7 / O-8 / O-9 /
+  与扩展名表）、N-1（`renderItemRows` 拆分）、N-2（Markdown / Diff 行数估算）、
+  N-12 其余（加载动画帧表复用）、O-1 / O-2 / O-3 / O-4 / O-5 / O-7 / O-8 / O-9 /
   O-10 / O-11 / O-12。
 
 ### 第 6 批：插件群与 benchmark
