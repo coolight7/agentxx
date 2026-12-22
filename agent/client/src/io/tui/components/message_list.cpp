@@ -25,7 +25,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <thread>
 
 namespace agentxx::client {
 
@@ -2647,22 +2646,22 @@ std::string resolveAttachmentLocalPath(const agentxx::agent::MediaAttachment& at
     return att.pathOrUrl;
 }
 
-/// 在文件管理器中定位显示文件 (选中对应文件; detached 线程, 不阻塞 UI )
+/// 在文件管理器中定位显示文件 (选中对应文件; 不阻塞界面: 有后台执行器时投递过去)
 /// - Windows: explorer /select,<path> (选中文件)
 ///
 /// - macOS: open -R <path> (在 Finder 中显示)
 ///
 /// - Linux: 优先 xdg-open 所在目录 (文件管理器中显示目录),
 ///   回退 xdg-open 直接打开 (按桌面默认程序)
-void revealPathInFileManager(std::string path) {
+void revealPathInFileManager(const TUICtx& ctx, std::string path) {
     if (path.empty()) {
         return;
     }
-    std::thread([p = std::move(path)] {
-    // 命令参数中的路径加双引号包裹, 防空格/特殊字符截断
-    // (路径本身含双引号属极端情况, 此处不做转义处理)
-    // 路径字符串为 UTF-8: Windows 下必须改用宽字符命令 (_wsystem) —— 窄字符
-    // 命令按本地代码页解释, 中文/非 ASCII 路径会定位失败
+    auto launch = [p = std::move(path)] {
+        // 命令参数中的路径加双引号包裹, 防空格/特殊字符截断
+        // (路径本身含双引号属极端情况, 此处不做转义处理)
+        // 路径字符串为 UTF-8: Windows 下必须改用宽字符命令 (_wsystem) —— 窄字符
+        // 命令按本地代码页解释, 中文/非 ASCII 路径会定位失败
 #if XX_IS_WIN_D
         auto         wpath = utilxx_base::utf8ToPath(p).wstring();
         std::wstring cmd   = L"explorer /select,\"" + wpath + L"\"";
@@ -2682,7 +2681,13 @@ void revealPathInFileManager(std::string path) {
         std::string       cmd      = "xdg-open \"" + showPath + "\" >/dev/null 2>&1 &";
         (void)std::system(cmd.c_str());
 #endif
-    }).detach();
+    };
+    if (ctx.postBackgroundTask) {
+        ctx.postBackgroundTask(std::move(launch));
+        return;
+    }
+    // 没有后台执行器 (测试直连) 时就地执行
+    launch();
 }
 
 std::string attachmentSizeText(uint64_t bytes) {
@@ -2723,7 +2728,7 @@ bool MessageListComponent::handleAttachmentClick(const Mouse& mouse) {
         if (h.attIndex >= atts.size()) {
             continue;
         }
-        revealPathInFileManager(resolveAttachmentLocalPath(atts[h.attIndex]));
+        revealPathInFileManager(ctx_, resolveAttachmentLocalPath(atts[h.attIndex]));
         return true;
     }
     return false;
