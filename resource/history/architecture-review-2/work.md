@@ -797,8 +797,35 @@
     `plugin_sdk`、`feature_points`、`mcp`（421）、`agent_host`（271）、`local_host_runtime`（66）、
     `boundaries`（24）全绿；`ffi_c_api` 619 通过 3 失败（仍是 `testHilInterrupt` 的 3 条，第 3 批
     时已记下的同一处未决问题）。更新中文 `control-plane.md` §7。
+- FFI 客户端插件门面：接口集、状态、缓存与派发结果（I-11 / I-4 / I-3 / I-5 / I-9）：
+  - 完整客户端界面接口集收进 `plugin_interfaces.h`（`kClientUiFullInterfaces` +
+    `clientUiFullInterfaceSet()`，12 项：声明式界面表 + `agentxx.client.ui` 表整体 + 全部细粒度
+    能力）；`TuiPluginAdapter` 与 FFI 的 `FfiPluginUiAdapter` 都改用这一份（FFI 之前漏了
+    `ClientDeclarativeUi`）；`test_client_plugins` 的接口集用例改成与这份清单逐项比对。
+  - `FfiClientPluginService` 增加状态（`disabled` / `loading` / `load_failed` / `loaded`）与失败
+    原因：`State`、`state()`、`loadError()`、`stateName()`；管理器构造失败与 `loadAsync` 抛异常都
+    记 `LoadFailed` + 原因（`start()` 只起一次加载协程）；`snapshotJson` 输出 `state` / `error`
+    （`loaded` 等价于 `state=="loaded"`）；`plugins_loaded` 事件带 `state` 与 `error`，失败时另发
+    一条 `load_failed` 事件；C 面没有服务时的快照也给 `state:"disabled"`。
+  - 客户端插件收尾：`stop()` 改为把卸载协程的 `std::future<bool>` 交回
+    `FfiAgentRuntime::stopInternal`，由收尾线程在停 client io 之前统一等待与记日志；管理器在
+    `stop()` 时就交给卸载协程持有，删掉 `asio::post(ex_, [mgr](){})` 的空函数移交（协程结束时在
+    client io 线程释放管理器）。
+  - 快照缓存：`snapshotJson` 的五个列表（entries / contents / slots / commands / keybinds）按
+    管理器的两份 COW 快照指针缓存（`SnapshotListsCache`，持有快照 `shared_ptr` 做身份比较），快照
+    没换时直接复用；快捷键改从同一份注册表快照取；`contentJson` 只取一次快照并用
+    `contentByFullIdOf` 查内容，`fullIdOf` 增加按快照的重载（建了查找表时按 `contentByShortName`
+    查，测试手动构造的快照仍退回逐项扫描）。
+  - 动作 / 命令 / 快捷键派发结果统一为 `DispatchResult{accepted, plugin, pending, reason}`：C 面
+    出参 JSON 在保留 `handled` 的同时给出 `accepted` / `pending` / `plugin` / `reason`
+    （`route_or_none` / `disabled` / `no_plugin` / `unknown_command` / `unknown_keybind`）；命令与
+    快捷键命中时给出注册它们的插件名。
+  - 回归：`windows_debug_build.bat --quick all` 通过；`ffi_c_api`（624 通过 3 失败，仍是
+    `testHilInterrupt` 的 3 条已记未决问题）、`client_plugins`（1420）、`boundaries`（25）全绿。
+    更新 `ffi_api.h` 的 `client_ui_*` 注释与 `docs/zh-cn/design/ffi.md`（4.13 出参表、`load_failed`
+    事件、派发结果约定）。
 - 未完成（转入后续批次或另开任务）：
-  I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
+  I-1 / I-7 / I-8 / I-12 / I-13。
 
 ### 第 5 批：客户端与 TUI
 

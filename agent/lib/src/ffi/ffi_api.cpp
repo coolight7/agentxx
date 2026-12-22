@@ -210,6 +210,21 @@ const char* uiActionArgError(int32_t code) {
     return "args_json 必须是 JSON 对象";
 }
 
+/// 派发类操作 (动作 / 命令 / 快捷键) 的结果 JSON
+/// - `handled` 与 `accepted` 同义 (旧字段保留, 都是"已交给插件执行线程")
+/// - `pending`: 投递后还没执行完 (accepted 为 true 时恒为 true)
+/// - `plugin`: 命中的插件名 (没命中为空); `reason`: 没受理的原因 (已受理为空)
+std::string dispatchResultJson(const agentxx::ffi::FfiClientPluginService::DispatchResult& result) {
+    utilxx_base::Json j = {
+        {"handled",  result.accepted},
+        {"accepted", result.accepted},
+        {"pending",  result.pending},
+        {"plugin",   result.plugin},
+        {"reason",   result.reason},
+    };
+    return j.dump();
+}
+
 /// JSON 文本 → 对象 (空文本给空对象)
 /// - `return` 0 成功; AGENTXX_FFI_ERR_JSON 语法错; AGENTXX_FFI_ERR_INVALID 不是对象
 int32_t parseObjectText(
@@ -758,7 +773,9 @@ int32_t AGENTXX_FFI_CALL
         auto service = clientUiService(a);
         fillString(
             out,
-            service ? service->snapshotJson() : std::string{"{\"enabled\":false,\"loaded\":false}"}
+            service ? service->snapshotJson()
+                    : std::string{"{\"enabled\":false,\"state\":\"disabled\",\"loaded\":false,"}
+                          + std::string{"\"error\":\"\"}"}
         );
         return ffiOk(log);
     } catch (...) {
@@ -867,19 +884,16 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_action(
     }
     try {
         auto        service = clientUiService(a);
-        std::string plugin;
-        bool        handled = false;
+        agentxx::ffi::FfiClientPluginService::DispatchResult result;
         if (service) {
-            const int32_t rc = service->dispatchAction(*action, handled, plugin);
+            const int32_t rc = service->dispatchAction(*action, result);
             if (rc != AGENTXX_FFI_OK) {
                 return ffiFail(rc, uiActionArgError(rc), log);
             }
+        } else {
+            result.reason = "disabled"; // 运行时还没起来或没启用客户端插件
         }
-        utilxx_base::Json j = {{"handled", handled}};
-        if (!plugin.empty()) {
-            j["plugin"] = plugin;
-        }
-        fillString(out, j.dump());
+        fillString(out, dispatchResultJson(result));
         return ffiOk(log);
     } catch (...) {
         return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
@@ -908,18 +922,17 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_command(
         return ffiFail(AGENTXX_FFI_ERR_INVALID, "name 不能为空", log);
     }
     try {
-        auto       service = clientUiService(a);
-        bool        handled = false;
+        auto                                           service = clientUiService(a);
+        agentxx::ffi::FfiClientPluginService::DispatchResult result;
         if (service) {
-            const int32_t rc = service->invokeCommand(toSv(name), toSv(args_json), handled);
+            const int32_t rc = service->invokeCommand(toSv(name), toSv(args_json), result);
             if (rc != AGENTXX_FFI_OK) {
                 return ffiFail(rc, uiActionArgError(rc), log);
             }
+        } else {
+            result.reason = "disabled";
         }
-        fillString(
-            out,
-            handled ? std::string{"{\"handled\":true}"} : std::string{"{\"handled\":false}"}
-        );
+        fillString(out, dispatchResultJson(result));
         return ffiOk(log);
     } catch (...) {
         return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);
@@ -947,12 +960,14 @@ int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_keybind(
         return ffiFail(AGENTXX_FFI_ERR_INVALID, "keys 不能为空", log);
     }
     try {
-        auto       service = clientUiService(a);
-        const bool handled = service && service->dispatchKeybind(toSv(keys));
-        fillString(
-            out,
-            handled ? std::string{"{\"handled\":true}"} : std::string{"{\"handled\":false}"}
-        );
+        auto                                           service = clientUiService(a);
+        agentxx::ffi::FfiClientPluginService::DispatchResult result;
+        if (service) {
+            service->dispatchKeybind(toSv(keys), result);
+        } else {
+            result.reason = "disabled";
+        }
+        fillString(out, dispatchResultJson(result));
         return ffiOk(log);
     } catch (...) {
         return ffiFail(AGENTXX_FFI_ERR_INTERNAL, cxxErrText(), log);

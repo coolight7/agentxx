@@ -623,12 +623,12 @@ TUI 在进程内直接调 `ClientPluginManager`, 不走这一组; 需要画界�
 
 | 函数 | 入参 | 出参 | 说明 |
 |------|------|------|------|
-| `agentxx_ffi_client_ui_snapshot` | – | `{enabled,loaded,kind,animationLevel,capabilities,plugins[],skipped[],entries[],contents[],slots[],commands[],keybinds[]}` | 全量注册表; 内容本体不在这里 (`contents[]` 每条带 `seq` / `hasContent` / `documentVersion` / `hasAnimation` / `error`) |
+| `agentxx_ffi_client_ui_snapshot` | – | `{enabled,state,loaded,error,kind,animationLevel,capabilities,plugins[],skipped[],entries[],contents[],slots[],commands[],keybinds[]}` | 全量注册表; `state` 为 `disabled` / `loading` / `load_failed` / `loaded`, `error` 是加载失败的原因; 内容本体不在这里 (`contents[]` 每条带 `seq` / `hasContent` / `documentVersion` / `hasAnimation` / `error`) |
 | `agentxx_ffi_client_ui_content` | `id` | `{found,id,shortId,slot,title,rev,hasResult,hasContent,documentVersion,hasAnimation,error,json,data}` | 一份内容的最新结果 (`id` 可给全名或唯一短名); `json` 是求值后的文本 |
 | `agentxx_ffi_client_ui_request` | `id` / `force` | `{accepted}` | 催一次生成; 库内按内容去重, 结果走事件 (`force` 预留) |
-| `agentxx_ffi_client_ui_action` | `AgentxxClientUiAction*` | `{handled,plugin}` | 按钮 / 控件 / 提交行; `ROUTE`/`NONE` 由嵌入方程序自己处理 |
-| `agentxx_ffi_client_ui_command` | `name` / `args_json` | `{handled}` | `/` 命令, 命中就不发给模型 |
-| `agentxx_ffi_client_ui_keybind` | `keys` | `{handled}` | 快捷键 (规范化描述, 与 `keybinds[].keys` 同格式) |
+| `agentxx_ffi_client_ui_action` | `AgentxxClientUiAction*` | `{handled,accepted,pending,plugin,reason}` | 按钮 / 控件 / 提交行; `handled` 与 `accepted` 同义, `reason` 给出没受理的原因 (`route_or_none` / `disabled` / `no_plugin`); `ROUTE`/`NONE` 由嵌入方程序自己处理 |
+| `agentxx_ffi_client_ui_command` | `name` / `args_json` | `{handled,accepted,pending,plugin,reason}` | `/` 命令, 命中就不发给模型; 没命中时 `reason` 为 `unknown_command` / `disabled` |
+| `agentxx_ffi_client_ui_keybind` | `keys` | `{handled,accepted,pending,plugin,reason}` | 快捷键 (规范化描述, 与 `keybinds[].keys` 同格式); 没命中时 `reason` 为 `unknown_keybind` / `disabled` |
 | `agentxx_ffi_client_ui_tool_row` | `AgentxxClientUiToolRowRequest*` | `{matched,pending,isDecor,text}` 或 `{...,items[]}` | 工具行折叠头 / 展开体; 结果按 (调用, 部分) 由库缓存 |
 | `agentxx_ffi_client_ui_region` | `id` / `width` / `height` / `visible` | – | 上报展示区域, 喂 `agentxx.client.regions` 与定时器可见性门控 |
 | `agentxx_ffi_client_ui_client_state` | `conn_state` / `startup_progress` | – | 上报嵌入方程序连接状态, 喂 `agentxx.client.state` (`conn_state` 只认 `connecting` / `ready` / `reconnecting` / `stopped`, 空 = `connecting`) |
@@ -731,7 +731,8 @@ typedef struct AgentxxClientUiScopeUpdate {
 
 | kind | payload | 嵌入方程序做什么 |
 |------|---------|----------|
-| `plugins_loaded` | `{count, plugins[], skipped[]}` | 重取 `snapshot` (插件在 start 事务里注册的内容此时才齐全) |
+| `plugins_loaded` | `{count, plugins[], skipped[], state, error?}` | 重取 `snapshot` (插件在 start 事务里注册的内容此时才齐全); 加载失败时带 `error` |
+| `load_failed` | `{error, state}` | 客户端插件加载抛异常: 显示失败原因 (`snapshot` 的 `state` 为 `load_failed`, `error` 同一句话) |
 | `content_registered` | `{slot,id,title}` | 建面板 tab / 记候选名 |
 | `content_updated` | `{slot,id,fullId,rev,documentVersion,hasResult,hasContent,hasAnimation,error}` | 调 `_content` 重取这一份内容并重绘 |
 | `content_removed` | `{slot,id}` | 摘 tab / 清缓存 |
@@ -749,7 +750,12 @@ typedef struct AgentxxClientUiScopeUpdate {
 
 - **异步**: `_request` 只表示受理, 结果一定走事件; 嵌入方程序不要每帧催 (库内按内容去重)
 - **未启用**: `clientPlugins: false` 或管理器还没建出来时, 函数返回 `AGENTXX_FFI_OK`
-  并给空结果 (`enabled:false` / `found:false` / `matched:false`), 不必先探测能力
+  并给空结果 (`enabled:false` / `found:false` / `matched:false`), 不必先探测能力;
+  `snapshot` 的 `state` 区分 `disabled` / `loading` / `load_failed` / `loaded`,
+  `load_failed` 时 `error` 给出原因
+- **派发结果**: `action` / `command` / `keybind` 的 `handled` 与 `accepted` 同义 (已交给插件
+  执行线程), `pending` 表示还没执行完, 没命中时 `reason` 说明原因 (`route_or_none` /
+  `disabled` / `no_plugin` / `unknown_command` / `unknown_keybind`)
 - **入参校验** (启用插件后): 必填的 `id` / `name` / `keys` / `tool_call_id` 为空、枚举
   越界、尺寸为负回 `AGENTXX_FFI_ERR_INVALID` (`action.name` 只在 CALL / ROUTE 时必填);
   `args_json` / `value_json` 语法错回 `AGENTXX_FFI_ERR_JSON`, `args_json` 不是 JSON 对象回
@@ -763,7 +769,7 @@ typedef struct AgentxxClientUiScopeUpdate {
 
 | 目录 | 说明 |
 |------|------|
-| [`agent/ffi/dart/`](/agent/ffi/dart/) | Dart FFI 绑定包: `ffigen.yaml` 由 `ffi_api.h` 自动生成符号定义 (`dart run ffigen --config ffigen.yaml`, 输出 `lib/agentxx_ffi_bindings.dart`) |
+| [`agent/ffi/dart/`](/agent/ffi/dart/) | Dart FFI 绑定包: `ffigen.yaml` 由 `ffi_api.h` 自动生成符号定义 (`agent/script/gen_ffi_dart_bindings.ps1`, 输出 `lib/agentxx_ffi_bindings.dart`; 配置里不写本机 LLVM 路径, `boundaries` 规则 19 比对导出符号与 `AGENTXX_FFI_API_VERSION`) |
 | [`agent/ffi/dart_wire/`](/agent/ffi/dart_wire/) | 纯 Dart wire 客户端包: 全消息模型与 JSON 编解码 + WebSocket 连接管理 (握手/心跳/事件流/嵌入方工具应答), 不依赖 FFI 与原生库 |
 | [`agent/example/ffi/dart/`](/agent/example/ffi/dart/) | Dart CLI 示例 (`agentxx_dart_cli`): 提交 + `Future` 应答封装 / 取消令牌 / 事件流渲染 / HIL 权限交互 / `/model` `/sessions` `/compact` `/batch` 等命令; 含 mock LLM 基本功能检查 (`example/smoke_check.dart`); 详见其 README |
 

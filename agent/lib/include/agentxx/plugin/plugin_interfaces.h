@@ -142,10 +142,38 @@ inline constexpr std::string_view ClientForm = "agentxx.client.form";
 /// 区域尺寸通知: 主程序在布局后把可用宽高告知插件 (`agentxx.client.ui_layout`
 /// 频道 + `get_client_state().regions` 快照); 未声明时插件按固定宽度排版
 inline constexpr std::string_view ClientLayout = "agentxx.client.layout";
+
+/// 客户端界面完整支持集: 声明式界面表 + `agentxx.client.ui` 表整体 + 全部细粒度能力
+/// - 能渲染插件声明的界面并支持命令 / 快捷键 / 定时器等交互的主程序 (TUI、FFI 门面)
+///   直接用这一份, 不再各自抄一遍名字
+/// - 只有部分能力的主程序 (cli 只有 toast / command) 自己挑要声明的项
+inline constexpr std::string_view kClientUiFullInterfaces[] = {
+    ClientUi,
+    ClientDeclarativeUi,
+    ClientToast,
+    ClientCommand,
+    ClientMsgDecor,
+    ClientAction,
+    ClientOverlay,
+    ClientComponents,
+    ClientForm,
+    ClientLayout,
+    ClientTimer,
+    ClientKeybind,
+};
 } // namespace plugin_interfaces
 
 /// 主程序支持的接口集合 (稳定名字符串; io 线程构建后只读)
 using InterfaceSet = std::set<std::string, std::less<>>;
+
+/// 上面 [plugin_interfaces::kClientUiFullInterfaces] 组成的接口集合 (完整客户端界面)
+inline InterfaceSet clientUiFullInterfaceSet() {
+    InterfaceSet out;
+    for (const auto name : plugin_interfaces::kClientUiFullInterfaces) {
+        out.emplace(name);
+    }
+    return out;
+}
 bool sideCaresAboutInterface(std::string_view name, bool agentSide);
 
 /// 单侧接口要求检查结果

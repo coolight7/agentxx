@@ -16,6 +16,7 @@
 ///   (FFI 调用线程) 不需要额外的线程切换。
 #include "agentxx/agent/config.h"
 #include "agentxx/ffi_api.h"
+#include "agentxx/plugin/client/client_plugin_manager.h"
 
 #include "asio/any_io_executor.hpp"
 #include "asio/awaitable.hpp"
@@ -24,6 +25,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -82,11 +84,31 @@ public:
     FfiClientPluginService(const FfiClientPluginService&)            = delete;
     FfiClientPluginService& operator=(const FfiClientPluginService&) = delete;
 
+    /// 客户端插件服务的状态 ("没启用"与"启用了但没起来"分得开)
+    enum class State {
+        Disabled,   ///< 配置里没启用 (`clientPlugins` 为 false)
+        Loading,    ///< 已建好管理器, 加载还没结束
+        LoadFailed, ///< 管理器创建失败或加载过程抛异常
+        Loaded,     ///< 加载完成
+    };
+
+    /// 状态名字 (`disabled` / `loading` / `load_failed` / `loaded`)
+    static const char* stateName(State state) noexcept;
+
+    /// 当前状态 (任意线程)
+    State state() const;
+
+    /// 加载失败的原因 (空串 = 没有失败; 任意线程)
+    std::string loadError() const;
+
     /// 在 client io 线程加载客户端插件 (投递协程, 受理即返回)
     void start();
 
-    /// 同步收尾: 等插件卸载完成 (收尾线程调用; 必须在 client io 停止之前)
-    void stop();
+    /// 收尾: 让卸载在 client io 线程上跑起来, 把结果 future 交回调用方
+    /// - 须在停 client io 之前调用; 管理器在这里就交出去 (之后的入口不再接新活)
+    /// - 返回的 future 未就绪 = 卸载超时; 无效 = 没有要卸的管理器
+    /// - future 就绪且为 false = 有实例没能在时限内关掉 (保留为 CloseFailed)
+    std::future<bool> stop();
 
     /// 会话切换 (投递到 client io 线程)
     void setSessionId(std::string sessionId);
@@ -105,21 +127,32 @@ public:
     /// 催一次生成; 内容不存在返回 false
     bool requestContent(std::string_view id);
 
-    /// 派发动作; 返回 0 = 已受理 (是否命中插件看 [handledOut], 命中的插件名写 [pluginOut])
-    /// - `AGENTXX_FFI_ERR_JSON`: args_json / value_json 不是合法 JSON
-    /// - `AGENTXX_FFI_ERR_INVALID`: args_json 不是 JSON 对象
-    int32_t dispatchAction(
-        const AgentxxClientUiAction& action,
-        bool&                        handledOut,
-        std::string&                 pluginOut
-    );
+    /// 派发类操作 (动作 / 命令 / 快捷键) 的结果
+    /// - 投递到插件执行线程后立即返回: 插件是否处理完、处理成败由插件侧的事件体现
+    struct DispatchResult {
+        /// 已交给插件执行线程 (false = 没命中任何插件)
+        bool        accepted = false;
+        /// 命中的插件名 (没命中时为空)
+        std::string plugin;
+        /// 已交给插件但还没执行完 (accepted 为 true 时恒为 true)
+        bool        pending = false;
+        /// 没受理的原因: `route_or_none` / `disabled` / `no_plugin` / `unknown_command`
+        /// / `unknown_keybind`; 空串 = 已受理
+        std::string reason;
+    };
 
-    /// `/` 命令 (命中命令表才执行); 返回 0 = 已受理, 是否命中看 [handledOut]
-    /// - 入参错误码含义同 [dispatchAction]
-    int32_t invokeCommand(std::string_view name, std::string_view argsJson, bool& handledOut);
+    /// 派发一次动作 (按钮 / 控件 / 提交行)
+    /// - 返回 0 表示入参已受理 (是否命中插件看 [DispatchResult::accepted]);
+    ///   `AGENTXX_FFI_ERR_JSON`: args_json / value_json 不是合法 JSON;
+    ///   `AGENTXX_FFI_ERR_INVALID`: args_json 不是 JSON 对象
+    int32_t dispatchAction(const AgentxxClientUiAction& action, DispatchResult& result);
+
+    /// `/` 命令 (命中命令表才执行); 入参错误码含义同 [dispatchAction]
+    int32_t
+        invokeCommand(std::string_view name, std::string_view argsJson, DispatchResult& result);
 
     /// 快捷键 (命中注册表才派发)
-    bool dispatchKeybind(std::string_view keys);
+    void dispatchKeybind(std::string_view keys, DispatchResult& result);
 
     /// 工具行内容 JSON (见 agentxx_ffi_client_ui_tool_row)
     std::string toolRowJson(const AgentxxClientUiToolRowRequest& request);
@@ -197,8 +230,22 @@ private:
     /// 替换管理器 (与 [manager] 使用同一把锁)
     void setManager(std::shared_ptr<plugin::ClientPluginManager> mgr);
 
+    /// 改状态与失败原因 (与 [manager] 使用同一把锁)
+    void setState(State state, std::string error = {});
+
     /// 内容全名: 先按全名精确匹配, 否则按短名唯一命中 (找不到 / 有歧义返回空)
+    /// - 按调用方手里的那份内容快照查, 不另取一份
+    static std::string fullIdOf(std::string_view id, const plugin::ClientUiSnapshot& snapshot);
+
+    /// 自己取一次快照再解析全名 (给没有快照的入口用)
     std::string fullIdOf(std::string_view id) const;
+
+    /// 快照里的五个列表 (声明项 / 内容 / 插槽 / 命令 / 快捷键) 拼成一个对象
+    /// - 只依赖传入的两个快照, 与插件清单无关
+    utilxx_base::Json buildSnapshotLists(
+        const plugin::ClientUiSnapshot* content,
+        const plugin::ClientUiRegistry* registry
+    ) const;
 
     /// 发一条客户端插件事件 (仅 client io 线程)
     void emitEvent(std::string_view kind, std::string payloadJson);
@@ -207,11 +254,24 @@ private:
     std::weak_ptr<FfiClientAgentIO> io_;
     FfiClientPluginOptions          options_;
 
-    /// 管理器 (options.enabled 为 false 时不创建); 跨线程读写由 managerMutex_ 保护
+    /// 管理器 (没启用或创建失败时为空)、状态与失败原因; 跨线程读写由 managerMutex_ 保护
     mutable std::mutex                           managerMutex_;
     std::shared_ptr<plugin::ClientPluginManager> manager_;
-    /// 加载协程是否已经跑完 (诊断; 只在 client io 线程写)
-    std::atomic<bool> loaded_{false};
+    State                                        state_ = State::Disabled;
+    std::string                                  loadError_;
+    /// 加载协程是否已经开始 (只起一次)
+    std::atomic<bool>                            started_{false};
+
+    /// 快照缓存: 两个 COW 快照都没换时复用上次拼出的五个列表
+    /// - 持有快照的 shared_ptr, 缓存有效期间对象不会被释放, 比较指针就是比较内容版本
+    struct SnapshotListsCache {
+        std::shared_ptr<const plugin::ClientUiSnapshot> content;
+        std::shared_ptr<const plugin::ClientUiRegistry> registry;
+        utilxx_base::Json                               lists;
+        bool                                            valid = false;
+    };
+    mutable std::mutex  snapshotCacheMutex_;
+    mutable SnapshotListsCache snapshotCache_;
 };
 
 } // namespace ffi

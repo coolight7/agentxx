@@ -79,23 +79,11 @@ public:
 
     // ---- 声明层: 支持哪些接口 + 能画什么 ----
 
-    /// 支持的客户端接口表与子能力 (与 TUI 同一套; 定时器/快捷键由本库实现,
-    /// 区域尺寸由嵌入方程序经 agentxx_ffi_client_ui_region 上报)
+    /// 支持的客户端接口表与子能力: 与 TUI 同一份完整客户端界面集
+    /// (清单在 plugin_interfaces 里; 定时器/快捷键由本库实现, 区域尺寸由嵌入方程序
+    /// 经 agentxx_ffi_client_ui_region 上报)
     plugin::InterfaceSet supportedInterfaces() const override {
-        namespace pi = agentxx::plugin::plugin_interfaces;
-        return {
-            std::string{pi::ClientUi},
-            std::string{pi::ClientToast},
-            std::string{pi::ClientCommand},
-            std::string{pi::ClientMsgDecor},
-            std::string{pi::ClientAction},
-            std::string{pi::ClientOverlay},
-            std::string{pi::ClientComponents},
-            std::string{pi::ClientForm},
-            std::string{pi::ClientLayout},
-            std::string{pi::ClientTimer},
-            std::string{pi::ClientKeybind},
-        };
+        return plugin::clientUiFullInterfaceSet();
     }
 
     /// 能力段: 由嵌入方程序在 config_json 的 `clientUi.capabilities` 里如实给出
@@ -233,13 +221,17 @@ FfiClientPluginService::FfiClientPluginService(
     io_(std::move(io)),
     options_(std::move(options)) {
     if (!options_.enabled) {
-        return; // 回退开关: 不建管理器, 全部入口给"空结果"
+        return; // 回退开关: 不建管理器, 状态 = disabled, 全部入口给"空结果"
     }
     try {
         setManager(std::make_shared<plugin::ClientPluginManager>(ex_, options_.workerThreads));
+        setState(State::Loading);
     } catch (const std::exception& e) {
         XX_LOGE("[ffi] client plugin manager create failed: {}", e.what());
-        setManager(nullptr);
+        setState(State::LoadFailed, e.what());
+    } catch (...) {
+        XX_LOGE("[ffi] client plugin manager create failed: unknown exception");
+        setState(State::LoadFailed, "unknown exception");
     }
 }
 
@@ -247,6 +239,30 @@ FfiClientPluginService::~FfiClientPluginService() {
     // 正常路径下 stop() 已经卸载完并把管理器交回 client io 线程释放;
     // 走到这里还有引用说明没启动成功, 直接释放即可 (没有任何插件回调在跑)
     setManager(nullptr);
+}
+
+const char* FfiClientPluginService::stateName(State state) noexcept {
+    switch (state) {
+        case State::Disabled:
+            return "disabled";
+        case State::Loading:
+            return "loading";
+        case State::LoadFailed:
+            return "load_failed";
+        case State::Loaded:
+            return "loaded";
+    }
+    return "unknown";
+}
+
+FfiClientPluginService::State FfiClientPluginService::state() const {
+    std::lock_guard<std::mutex> lock(managerMutex_);
+    return state_;
+}
+
+std::string FfiClientPluginService::loadError() const {
+    std::lock_guard<std::mutex> lock(managerMutex_);
+    return loadError_;
 }
 
 std::shared_ptr<plugin::ClientPluginManager> FfiClientPluginService::manager() const {
@@ -257,6 +273,12 @@ std::shared_ptr<plugin::ClientPluginManager> FfiClientPluginService::manager() c
 void FfiClientPluginService::setManager(std::shared_ptr<plugin::ClientPluginManager> mgr) {
     std::lock_guard<std::mutex> lock(managerMutex_);
     manager_ = std::move(mgr);
+}
+
+void FfiClientPluginService::setState(State state, std::string error) {
+    std::lock_guard<std::mutex> lock(managerMutex_);
+    state_     = state;
+    loadError_ = std::move(error);
 }
 
 std::shared_ptr<FfiClientPluginService> FfiClientPluginService::create(
@@ -275,6 +297,9 @@ std::shared_ptr<FfiClientPluginService> FfiClientPluginService::create(
 
 void FfiClientPluginService::start() {
     if (!manager()) {
+        return; // 没启用或管理器创建失败: 状态与原因已经在 snapshot 里
+    }
+    if (started_.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
     auto self = shared_from_this();
@@ -292,6 +317,7 @@ asio::awaitable<void> FfiClientPluginService::loadAsync() {
     if (!mgr) {
         co_return;
     }
+    std::string failure;
     try {
         // 适配器要在加载之前注入: 加载时会读能力段, 插件注册的回调也经它转发
         mgr->setUiAdapter(
@@ -316,14 +342,17 @@ asio::awaitable<void> FfiClientPluginService::loadAsync() {
             co_await mgr->loadConfiguredClientPlugins(options_.plugins);
         }
     } catch (const std::exception& e) {
-        XX_LOGE("[ffi] client plugin load failed: {}", e.what());
+        failure = e.what();
+        XX_LOGE("[ffi] client plugin load failed: {}", failure);
     } catch (...) {
+        failure = "unknown exception";
         XX_LOGE("[ffi] client plugin load failed: unknown exception");
     }
 
-    loaded_.store(true, std::memory_order_release);
+    setState(failure.empty() ? State::Loaded : State::LoadFailed, failure);
 
-    // 加载完成: 让嵌入方程序重取一次快照 (插件在 start 事务里注册的声明项/内容此时才齐全)
+    // 加载结束 (含失败): 让嵌入方程序重取一次快照
+    // (插件在 start 事务里注册的声明项/内容此时才齐全)
     Json names   = Json::array();
     Json skipped = Json::array();
     for (const auto& item : mgr->list()) {
@@ -336,35 +365,34 @@ asio::awaitable<void> FfiClientPluginService::loadAsync() {
     payload["count"]   = names.size();
     payload["plugins"] = std::move(names);
     payload["skipped"] = std::move(skipped);
+    payload["state"]   = stateName(state());
+    if (!failure.empty()) {
+        payload["error"] = failure;
+    }
     emitEvent("plugins_loaded", payload.dump());
+    if (!failure.empty()) {
+        // 失败原因单独发一条, 只等 `load_failed` 的嵌入方程序也能看到
+        emitEvent("load_failed", Json{{"error", failure}, {"state", stateName(state())}}.dump());
+    }
 }
 
-void FfiClientPluginService::stop() {
+std::future<bool> FfiClientPluginService::stop() {
     auto mgr = manager();
     if (!mgr) {
-        return;
+        return {};
     }
-    try {
-        // 卸载要跑在 client io 线程上 (插件的 stop/destroy 回调在那条线执行);
-        // 收尾线程在这里等它完成, 与 agent 侧插件的收尾同一做法
-        auto fut = asio::co_spawn(
-            ex_,
-            [mgr]() -> asio::awaitable<bool> {
-                co_return co_await mgr->shutdownAsync(std::chrono::seconds{20});
-            },
-            asio::use_future
-        );
-        if (fut.wait_for(std::chrono::seconds{25}) != std::future_status::ready) {
-            XX_LOGW("[ffi] client plugin shutdown did not finish within 25s");
-        } else if (!fut.get()) {
-            XX_LOGW("[ffi] client plugin shutdown incomplete; instances kept as CloseFailed");
-        }
-    } catch (const std::exception& e) {
-        XX_LOGW("[ffi] client plugin shutdown threw: {}", e.what());
-    }
-    // 管理器交回 client io 线程释放 (实例表与插件线程都在那条线上拆)
-    asio::post(ex_, [mgr]() {});
+    // 管理器从这里起由卸载协程持有: 卸载在 client io 线程上跑, 协程结束时
+    // 在那条线程上释放它, 不再靠投递空函数决定析构发生在哪条线程
     setManager(nullptr);
+    // 卸载要跑在 client io 线程上 (插件的 stop/destroy 回调在那条线执行);
+    // 调用方在停 client io 之前等这个 future
+    return asio::co_spawn(
+        ex_,
+        [mgr]() -> asio::awaitable<bool> {
+            co_return co_await mgr->shutdownAsync(std::chrono::seconds{20});
+        },
+        asio::use_future
+    );
 }
 
 void FfiClientPluginService::setSessionId(std::string sessionId) {
@@ -397,26 +425,38 @@ void FfiClientPluginService::emitEvent(std::string_view kind, std::string payloa
 // 查询与交互 (任意线程)
 // ---------------------------------------------------------------------------
 
-std::string FfiClientPluginService::fullIdOf(std::string_view id) const {
-    auto mgr = manager();
-    if (!mgr || id.empty()) {
+std::string FfiClientPluginService::fullIdOf(
+    std::string_view                id,
+    const plugin::ClientUiSnapshot& snapshot
+) {
+    if (id.empty()) {
         return {};
     }
-    auto snapshot = mgr->uiContentSnapshot();
-    if (!snapshot) {
-        return {};
-    }
-    for (const auto& content : snapshot->contents) {
-        if (content->fullId == id) {
-            return content->fullId;
-        }
+    if (const auto* content = snapshot.contentByFullIdOf(id)) {
+        return content->fullId;
     }
     if (id.find('.') != std::string_view::npos) {
         return {}; // 带点的按全名处理, 不再当短名猜
     }
     // 短名: 只有唯一命中才算 (多个插件用同一个短名时不猜)
     std::string hit;
-    for (const auto& content : snapshot->contents) {
+    if (!snapshot.contentByShortName.empty()) {
+        // 快照已建好查找表: 每个插槽按短名查一次, 跨插槽仍按全名判重
+        for (const auto& [slot, byShort] : snapshot.contentByShortName) {
+            (void)slot;
+            const auto it = byShort.find(id);
+            if (it == byShort.end()) {
+                continue;
+            }
+            if (!hit.empty() && hit != it->second->fullId) {
+                return {};
+            }
+            hit = it->second->fullId;
+        }
+        return hit;
+    }
+    // 手动构造的快照 (测试) 没有建查找表: 逐项扫描
+    for (const auto& content : snapshot.contents) {
         if (content->id != id) {
             continue;
         }
@@ -428,22 +468,113 @@ std::string FfiClientPluginService::fullIdOf(std::string_view id) const {
     return hit;
 }
 
-std::string FfiClientPluginService::snapshotJson() const {
-    Json out = Json::object();
-    out["enabled"]        = options_.enabled;
-    out["loaded"]         = loaded_.load(std::memory_order_acquire);
-    out["kind"]           = options_.kind;
-    out["animationLevel"] = options_.animationLevel;
-    out["capabilities"]   = parseOrText(options_.capabilitiesJson);
+std::string FfiClientPluginService::fullIdOf(std::string_view id) const {
+    auto mgr = manager();
+    if (!mgr || id.empty()) {
+        return {};
+    }
+    auto snapshot = mgr->uiContentSnapshot();
+    if (!snapshot) {
+        return {};
+    }
+    return fullIdOf(id, *snapshot);
+}
 
-    Json plugins  = Json::array();
-    Json skipped  = Json::array();
+utilxx_base::Json FfiClientPluginService::buildSnapshotLists(
+    const plugin::ClientUiSnapshot* snapshot,
+    const plugin::ClientUiRegistry* registry
+) const {
     Json entries  = Json::array();
     Json contents = Json::array();
     Json slots    = Json::array();
     Json commands = Json::array();
     Json keybinds = Json::array();
+    if (snapshot != nullptr) {
+        for (const auto& entry : snapshot->entries) {
+            entries.push_back(
+                Json{
+                    {"plugin",  entry->plugin                          },
+                    {"id",      entry->id                              },
+                    {"shortId", entry->shortId                         },
+                    {"slot",    entry->type                            },
+                    {"data",    parseOrText(entry->dataJson)           },
+                    {"order",   entry->order                           },
+            }
+            );
+        }
+        for (const auto& content : snapshot->contents) {
+            contents.push_back(
+                Json{
+                    {"plugin",          content->plugin                        },
+                    {"fullId",          content->fullId                        },
+                    {"id",              content->id                            },
+                    {"slot",            content->slot                          },
+                    {"title",           content->title                         },
+                    {"depict",          content->depict                        },
+                    {"deps",            parseOrText(content->depsJson)          },
+                    {"order",           content->order                         },
+                    {"seq",             content->seq                           },
+                    {"rev",             content->rev                           },
+                    {"hasResult",       content->hasResult                     },
+                    {"hasContent",      !content->json.empty()               },
+                    {"documentVersion", content->documentVersion             },
+                    {"hasAnimation",    content->hasAnimation                  },
+                    {"error",           content->error                         },
+            }
+            );
+        }
+        for (const auto& slot : snapshot->slots) {
+            slots.push_back(
+                Json{{"plugin", slot->plugin}, {"id", slot->id}, {"kind", slot->kind}}
+            );
+        }
+    }
+    if (registry != nullptr) {
+        for (const auto& command : registry->commands) {
+            commands.push_back(
+                Json{
+                    {"plugin",      command.plugin     },
+                    {"name",        command.name       },
+                    {"description", command.description}
+            }
+            );
+        }
+        // 快捷键取自同一份注册表快照 (与 commands 一致), 不再单独查一次管理器
+        for (const auto& keybind : registry->keybinds) {
+            keybinds.push_back(
+                Json{
+                    {"plugin",      keybind.plugin     },
+                    {"keys",        keybind.keys       },
+                    {"description", keybind.description}
+            }
+            );
+        }
+    }
+    Json out       = Json::object();
+    out["entries"]  = std::move(entries);
+    out["contents"] = std::move(contents);
+    out["slots"]    = std::move(slots);
+    out["commands"] = std::move(commands);
+    out["keybinds"] = std::move(keybinds);
+    return out;
+}
 
+std::string FfiClientPluginService::snapshotJson() const {
+    Json out = Json::object();
+    out["enabled"]        = options_.enabled;
+    // 状态与失败原因: "没启用"与"启用了但创建/加载失败"分得开 (加载中也有明确标记)
+    out["state"]          = stateName(state());
+    out["loaded"]         = state() == State::Loaded;
+    out["error"]          = loadError();
+    out["kind"]           = options_.kind;
+    out["animationLevel"] = options_.animationLevel;
+    out["capabilities"]   = parseOrText(options_.capabilitiesJson);
+
+    Json plugins = Json::array();
+    Json skipped = Json::array();
+    // 五个列表 (声明项 / 内容 / 插槽 / 命令 / 快捷键) 依赖管理器的两份 COW 快照:
+    // 快照没换时复用上次拼好的结果, 不再遍历一遍管理器状态
+    Json lists;
     if (auto mgr = manager()) {
         for (const auto& item : mgr->list()) {
             plugins.push_back(
@@ -465,76 +596,33 @@ std::string FfiClientPluginService::snapshotJson() const {
         for (const auto& [name, reason] : mgr->skippedPlugins()) {
             skipped.push_back(Json{{"name", name}, {"reason", reason}});
         }
-        if (auto snapshot = mgr->uiContentSnapshot()) {
-            for (const auto& entry : snapshot->entries) {
-                entries.push_back(
-                    Json{
-                        {"plugin",  entry->plugin                          },
-                        {"id",      entry->id                              },
-                        {"shortId", entry->shortId                         },
-                        {"slot",    entry->type                            },
-                        {"data",    parseOrText(entry->dataJson)           },
-                        {"order",   entry->order                           },
-                }
-                );
-            }
-            for (const auto& content : snapshot->contents) {
-                contents.push_back(
-                    Json{
-                        {"plugin",          content->plugin                        },
-                        {"fullId",          content->fullId                        },
-                        {"id",              content->id                            },
-                        {"slot",            content->slot                          },
-                        {"title",           content->title                         },
-                        {"depict",          content->depict                        },
-                        {"deps",            parseOrText(content->depsJson)          },
-                        {"order",           content->order                         },
-                        {"seq",             content->seq                           },
-                        {"rev",             content->rev                           },
-                        {"hasResult",       content->hasResult                     },
-                        {"hasContent",      !content->json.empty()               },
-                        {"documentVersion", content->documentVersion             },
-                        {"hasAnimation",    content->hasAnimation                  },
-                        {"error",           content->error                         },
-                }
-                );
-            }
-            for (const auto& slot : snapshot->slots) {
-                slots.push_back(
-                    Json{{"plugin", slot->plugin}, {"id", slot->id}, {"kind", slot->kind}}
-                );
-            }
-        }
+
+        auto content  = mgr->uiContentSnapshot();
         auto registry = mgr->uiRegistrySnapshot();
-        if (registry) {
-            for (const auto& command : registry->commands) {
-                commands.push_back(
-                    Json{
-                        {"plugin",      command.plugin     },
-                        {"name",        command.name       },
-                        {"description", command.description}
-                }
-                );
+        {
+            std::lock_guard<std::mutex> lock(snapshotCacheMutex_);
+            if (snapshotCache_.valid && snapshotCache_.content == content
+                && snapshotCache_.registry == registry) {
+                lists = snapshotCache_.lists;
             }
         }
-        for (const auto& keybind : mgr->keybinds()) {
-            keybinds.push_back(
-                Json{
-                    {"plugin",      keybind.plugin     },
-                    {"keys",        keybind.keys       },
-                    {"description", keybind.description}
-            }
-            );
+        if (!lists.is_object()) {
+            lists = buildSnapshotLists(content.get(), registry.get());
+            std::lock_guard<std::mutex> lock(snapshotCacheMutex_);
+            snapshotCache_.content  = std::move(content);
+            snapshotCache_.registry = std::move(registry);
+            snapshotCache_.lists    = lists;
+            snapshotCache_.valid    = true;
         }
     }
 
     out["plugins"]  = std::move(plugins);
     out["skipped"]  = std::move(skipped);
-    out["entries"]  = std::move(entries);
-    out["contents"] = std::move(contents);
-    out["slots"]    = std::move(slots);
-    out["commands"] = std::move(commands);
-    out["keybinds"] = std::move(keybinds);
+    out["entries"]  = lists.is_object() ? std::move(lists["entries"]) : Json::array();
+    out["contents"] = lists.is_object() ? std::move(lists["contents"]) : Json::array();
+    out["slots"]    = lists.is_object() ? std::move(lists["slots"]) : Json::array();
+    out["commands"] = lists.is_object() ? std::move(lists["commands"]) : Json::array();
+    out["keybinds"] = lists.is_object() ? std::move(lists["keybinds"]) : Json::array();
     return out.dump();
 }
 
@@ -545,34 +633,33 @@ std::string FfiClientPluginService::contentJson(std::string_view id) const {
     if (!mgr) {
         return out.dump();
     }
-    const std::string fullId = fullIdOf(id);
-    if (fullId.empty()) {
-        return out.dump();
-    }
+    // 一份快照里把"解析全名"和"取内容"都做完 (查找表 O(1), 不再逐项扫描)
     auto snapshot = mgr->uiContentSnapshot();
     if (!snapshot) {
         return out.dump();
     }
-    for (const auto& content : snapshot->contents) {
-        if (content->fullId != fullId) {
-            continue;
-        }
-        out["found"]           = true;
-        out["id"]              = content->fullId;
-        out["shortId"]         = content->id;
-        out["slot"]            = content->slot;
-        out["title"]           = content->title;
-        out["rev"]             = content->rev;
-        out["hasResult"]       = content->hasResult;
-        out["hasContent"]      = !content->json.empty();
-        out["documentVersion"] = content->documentVersion;
-        out["hasAnimation"]    = content->hasAnimation;
-        out["error"]           = content->error;
-        // 内容本体保持原文: 嵌入方程序用描述层自己解析, 库不重复解析一遍
-        out["json"] = content->json;
-        out["data"] = content->data;
+    const std::string fullId = fullIdOf(id, *snapshot);
+    if (fullId.empty()) {
         return out.dump();
     }
+    const auto* content = snapshot->contentByFullIdOf(fullId);
+    if (content == nullptr) {
+        return out.dump();
+    }
+    out["found"]           = true;
+    out["id"]              = content->fullId;
+    out["shortId"]         = content->id;
+    out["slot"]            = content->slot;
+    out["title"]           = content->title;
+    out["rev"]             = content->rev;
+    out["hasResult"]       = content->hasResult;
+    out["hasContent"]      = !content->json.empty();
+    out["documentVersion"] = content->documentVersion;
+    out["hasAnimation"]    = content->hasAnimation;
+    out["error"]           = content->error;
+    // 内容本体保持原文: 嵌入方程序用描述层自己解析, 库不重复解析一遍
+    out["json"] = content->json;
+    out["data"] = content->data;
     return out.dump();
 }
 
@@ -591,17 +678,18 @@ bool FfiClientPluginService::requestContent(std::string_view id) {
 
 int32_t FfiClientPluginService::dispatchAction(
     const AgentxxClientUiAction& action,
-    bool&                        handledOut,
-    std::string&                 pluginOut
+    DispatchResult&              result
 ) {
-    handledOut = false;
-    pluginOut  = {};
+    result = {};
     if (action.kind != AGENTXX_CLIENT_UI_ACTION_CALL) {
-        return AGENTXX_FFI_OK; // ROUTE / NONE 由嵌入方程序自己处理
+        // ROUTE / NONE 由嵌入方程序自己处理, 不算没命中插件
+        result.reason = "route_or_none";
+        return AGENTXX_FFI_OK;
     }
     // 未启用客户端插件: 回空结果 (与 ffi_api.h 的约定一致, 不做参数校验)
     auto mgr = manager();
     if (!mgr) {
+        result.reason = "disabled";
         return AGENTXX_FFI_OK;
     }
 
@@ -660,9 +748,9 @@ int32_t FfiClientPluginService::dispatchAction(
         }
     }
     if (plugin.empty()) {
-        // 推导不出插件是嵌入方程序自己的问题, 但旧行为是“没人处理”:
-        // 保留 handled:false, 让过期的点击自然落空
+        // 推导不出插件: 过期的点击自然落空, 原因告诉调用方
         XX_LOGD("[ffi] client ui action: cannot resolve plugin (owner `{}`)", ownerId);
+        result.reason = "no_plugin";
         return AGENTXX_FFI_OK;
     }
 
@@ -675,19 +763,25 @@ int32_t FfiClientPluginService::dispatchAction(
         generation = registry->generationOf(plugin);
     }
     mgr->dispatchAction(plugin, owner, actionId, args.dump(), generation);
-    pluginOut  = plugin;
-    handledOut = true;
+    result.accepted = true;
+    result.plugin   = std::move(plugin);
+    result.pending  = true;
     return AGENTXX_FFI_OK;
 }
 
-int32_t
-    FfiClientPluginService::invokeCommand(std::string_view name, std::string_view argsJson, bool& handledOut) {
-    handledOut = false;
-    auto mgr   = manager();
-    if (!mgr || name.empty()) {
+int32_t FfiClientPluginService::invokeCommand(
+    std::string_view name,
+    std::string_view argsJson,
+    DispatchResult&  result
+) {
+    result = {};
+    auto mgr = manager();
+    if (!mgr) {
+        result.reason = "disabled";
         return AGENTXX_FFI_OK;
     }
-    if (!mgr->hasCommand(name)) {
+    if (name.empty() || !mgr->hasCommand(name)) {
+        result.reason = "unknown_command";
         return AGENTXX_FFI_OK;
     }
     std::string args = "{}";
@@ -704,21 +798,43 @@ int32_t
             return AGENTXX_FFI_ERR_JSON;
         }
     }
+    // 命中的命令归谁: 从注册表快照查 (与 hasCommand 同一份命令名)
+    if (auto registry = mgr->uiRegistrySnapshot()) {
+        for (const auto& command : registry->commands) {
+            if (command.name == name) {
+                result.plugin = command.plugin;
+                break;
+            }
+        }
+    }
     mgr->postCommandInvocation(std::string{name}, std::move(args));
-    handledOut = true;
+    result.accepted = true;
+    result.pending  = true;
     return AGENTXX_FFI_OK;
 }
 
-bool FfiClientPluginService::dispatchKeybind(std::string_view keys) {
+void FfiClientPluginService::dispatchKeybind(std::string_view keys, DispatchResult& result) {
+    result = {};
     auto mgr = manager();
-    if (!mgr || keys.empty()) {
-        return false;
+    if (!mgr) {
+        result.reason = "disabled";
+        return;
     }
-    if (!mgr->hasKeybind(keys)) {
-        return false;
+    if (keys.empty() || !mgr->hasKeybind(keys)) {
+        result.reason = "unknown_keybind";
+        return;
+    }
+    if (auto registry = mgr->uiRegistrySnapshot()) {
+        for (const auto& keybind : registry->keybinds) {
+            if (keybind.keys == keys) {
+                result.plugin = keybind.plugin;
+                break;
+            }
+        }
     }
     mgr->postKeybindInvocation(std::string{keys});
-    return true;
+    result.accepted = true;
+    result.pending  = true;
 }
 
 std::string FfiClientPluginService::toolRowJson(const AgentxxClientUiToolRowRequest& request) {

@@ -643,8 +643,25 @@ void FfiAgentRuntime::stopInternal() {
     }
 
     // 2.5) 客户端插件收尾: 卸载回调要跑在 client io 线程上, 因此必须在停 io 之前
+    //      拿到卸载的 future 并在这里等它
     if (clientPlugins_) {
-        clientPlugins_->stop();
+        auto shutdown = clientPlugins_->stop();
+        if (shutdown.valid()) {
+            if (shutdown.wait_for(std::chrono::seconds{25}) != std::future_status::ready) {
+                XX_LOGW("[ffi] stop: client plugin shutdown did not finish within 25s");
+            } else {
+                try {
+                    if (!shutdown.get()) {
+                        XX_LOGW(
+                            "[ffi] stop: client plugin shutdown incomplete; instances kept as "
+                            "CloseFailed"
+                        );
+                    }
+                } catch (const std::exception& e) {
+                    XX_LOGW("[ffi] stop: client plugin shutdown threw: {}", e.what());
+                }
+            }
+        }
     }
 
     // 3) 等待会话运行壳退出 (最长 20s)

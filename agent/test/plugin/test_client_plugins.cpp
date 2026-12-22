@@ -5088,6 +5088,17 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         for (auto ifaceName : tuiUiInterfaces) {
             XX_TEST_EXPECT_TRUE(tuiIfaces.contains(std::string{ifaceName}));
         }
+        // 完整客户端界面集 (plugin_interfaces 里的一份清单, FFI 门面也用它):
+        // 表整体、声明式界面表与全部细粒度能力都在内
+        {
+            const auto fullSet = agentxx::plugin::clientUiFullInterfaceSet();
+            XX_TEST_EXPECT_EQ(tuiIfaces.size(), fullSet.size());
+            for (const auto& name : fullSet) {
+                XX_TEST_EXPECT_TRUE(tuiIfaces.contains(name));
+            }
+            XX_TEST_EXPECT_TRUE(fullSet.contains(std::string{pi::ClientDeclarativeUi}));
+            XX_TEST_EXPECT_TRUE(fullSet.contains(std::string{pi::ClientLayout}));
+        }
 
         // 29.2 构建产物中的内置插件清单: client 侧声明 (require + optional) 必须全部
         // 被 TUI 支持集满足 (未满足即启动告警/插件被跳过, 属于本次修复要消除的情况)

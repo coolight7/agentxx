@@ -2395,6 +2395,16 @@ void testClientUiValidation() {
     XX_TEST_EXPECT_TRUE(
         out.data != nullptr && std::strstr(out.data, "\"handled\":false") != nullptr
     );
+    // 派发结果: handled / accepted 同义, 另给 pending 与没受理的原因
+    XX_TEST_EXPECT_TRUE(
+        out.data != nullptr && std::strstr(out.data, "\"accepted\":false") != nullptr
+    );
+    XX_TEST_EXPECT_TRUE(
+        out.data != nullptr && std::strstr(out.data, "\"pending\":false") != nullptr
+    );
+    XX_TEST_EXPECT_TRUE(
+        out.data != nullptr && std::strstr(out.data, "\"reason\":\"disabled\"") != nullptr
+    );
     agentxx_ffi_string_free(&out);
     agentxx_ffi_string_free(&log);
 
@@ -2413,6 +2423,9 @@ void testClientUiValidation() {
     XX_TEST_EXPECT_TRUE(
         out.data != nullptr && std::strstr(out.data, "\"handled\":false") != nullptr
     );
+    XX_TEST_EXPECT_TRUE(
+        out.data != nullptr && std::strstr(out.data, "\"reason\":\"disabled\"") != nullptr
+    );
     agentxx_ffi_string_free(&out);
     agentxx_ffi_string_free(&log);
     XX_TEST_EXPECT_EQ(
@@ -2425,6 +2438,9 @@ void testClientUiValidation() {
     XX_TEST_EXPECT_EQ(agentxx_ffi_client_ui_keybind(client.a, &keys, &out, &log), AGENTXX_FFI_OK);
     XX_TEST_EXPECT_TRUE(
         out.data != nullptr && std::strstr(out.data, "\"handled\":false") != nullptr
+    );
+    XX_TEST_EXPECT_TRUE(
+        out.data != nullptr && std::strstr(out.data, "\"reason\":\"disabled\"") != nullptr
     );
     agentxx_ffi_string_free(&out);
     agentxx_ffi_string_free(&log);

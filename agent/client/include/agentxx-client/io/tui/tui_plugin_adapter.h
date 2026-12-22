@@ -29,36 +29,9 @@ public:
         tui_(std::move(tui)) {}
 
     agentxx::plugin::InterfaceSet supportedInterfaces() const override {
-        namespace pi = agentxx::plugin::plugin_interfaces;
-        return {
-            // ui 表整体 (表 IID): 本适配器覆盖 "agentxx.client.ui" 表的全部子能力
-            // (下方逐个声明), 因此同时声明表整体 —— 清单里按表名声明依赖的插件
-            // 视为已满足; 子能力不全的主程序 (cli) 不声明本项
-            std::string{pi::ClientUi},
-            // 声明式界面表 (`agentxx.ui`): 声明项 / 内容 / 插件自建插槽
-            std::string{pi::ClientDeclarativeUi},
-            std::string{pi::ClientToast},
-            std::string{pi::ClientCommand},
-            // 工具消息装饰与工具行内容 (ui 表 update_tool_decor 与
-            // `agentxx.client.tool` 上的声明项 + 内容): 消息列表按装饰 items 通用渲染
-            // 插件推送的工具体内容, 并按工具行内容生成折叠头/展开体
-            std::string{pi::ClientMsgDecor},
-            // 通用交互 (ui 表 v3 bind/unbind + button 拾取派发)
-            std::string{pi::ClientAction},
-            // 通用 overlay (ui 表 v3 open/close)
-            std::string{pi::ClientOverlay},
-            // 组件描述能力: 能渲染 agentxx.ui.item 全部组件 (布局/结构化/图表/控件)
-            std::string{pi::ClientComponents},
-            // 插件表单: 控件状态由主程序维护, 提交结果经动作通道回传
-            std::string{pi::ClientForm},
-            // 区域尺寸通知: 布局后把可用宽高告知插件 (事件 + 快照)
-            std::string{pi::ClientLayout},
-            // 定时器: 主程序驱动 (asio steady_timer, 回调在 client io 线程);
-            // 面板/Info 不可见时可暂停, 动画等级 Disabled 时拒绝注册
-            std::string{pi::ClientTimer},
-            // 全局快捷键: 注册/注销/列表; 按键派发到插件的执行线程 (默认 = client io 线程)
-            std::string{pi::ClientKeybind},
-        };
+        // 完整客户端界面: ui 表整体 + 声明式界面表 + 全部细粒度能力
+        // (清单在 plugin_interfaces 里, 与 FFI 门面共用一份)
+        return agentxx::plugin::clientUiFullInterfaceSet();
     }
 
     /// 客户端界面能力段 (`get_client_state()` 的 `ui` 段): 终端如实上报自己能画的

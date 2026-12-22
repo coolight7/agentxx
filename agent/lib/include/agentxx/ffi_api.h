@@ -499,12 +499,14 @@ typedef struct AgentxxClientUiToolRowRequest {
 
 /// 全量注册表快照: 插件 / 声明项 / 内容 / 插件自建插槽 / 命令 / 快捷键
 ///
-/// 出参 JSON: `{"enabled","loaded","kind","animationLevel","capabilities",
+/// 出参 JSON: `{"enabled","state","loaded","error","kind","animationLevel","capabilities",
 /// "plugins":[{name,version,description,enabled,path,commands[],interfaces{require,optional}}],
 /// "skipped":[{name,reason}],"entries":[{plugin,id,shortId,slot,data,order}],
 /// "contents":[{plugin,fullId,id,slot,title,depict,deps,order,rev,hasResult}],
 /// "slots":[{plugin,id,kind}],"commands":[{plugin,name,description}],
 /// "keybinds":[{plugin,keys,description}]}`
+/// - `state` 是 `disabled` / `loading` / `load_failed` / `loaded`: 没启用与启用后创建或加载
+///   失败分得开; `error` 是失败原因 (空串 = 没有失败); `loaded` 等价于 `state=="loaded"`
 /// - 内容本体不在这里 (可能接近 1 MiB), 用 agentxx_ffi_client_ui_content 单取
 /// - 首屏、重连、换会话、收到 `*_changed` / `plugins_loaded` 事件后各取一次
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_snapshot(
@@ -546,10 +548,12 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_request(
 
 /// 派发一次动作 (按钮 / 控件 / 提交行)
 ///
-/// 出参 JSON: `{"handled":true,"plugin":"<插件名>"}`
-/// - `handled` 表示"已交给插件" (投递到插件的执行线程), 不是"插件已经处理完";
-///   插件处理完的动作 (发消息 / toast / 重新生成内容) 照常走事件
-/// - `kind` 为 ROUTE / NONE 时本函数返回 `handled:false` (那两类由嵌入方程序自己处理)
+/// 出参 JSON: `{"handled":true,"accepted":true,"pending":true,"plugin":"<插件名>","reason":""}`
+/// - `handled` 与 `accepted` 同义: 已交给插件 (投递到插件的执行线程), 不是"插件已经处理完";
+///   `pending` 在受理后为 true, 插件处理完的动作 (发消息 / toast / 重新生成内容) 照常走事件
+/// - `plugin` 是命中的插件名; 没受理时 `handled` / `accepted` / `pending` 都是 false,
+///   `reason` 给出原因: `route_or_none` / `disabled` / `no_plugin`
+/// - `kind` 为 ROUTE / NONE 时 `reason` 是 `route_or_none` (那两类由嵌入方程序自己处理)
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_action(
     AgentxxFFIAgent*              a,
     const AgentxxClientUiAction*  action,
@@ -559,7 +563,9 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_action(
 
 /// 执行一个 `/` 命令 (命中插件注册的命令就交给它, 不发给模型)
 ///
-/// 出参 JSON: `{"handled":true}`
+/// 出参 JSON: `{"handled":true,"accepted":true,"pending":true,"plugin":"<插件名>","reason":""}`
+/// - `plugin` 是注册这条命令的插件; 没命中时 `handled:false`, `reason` 为
+///   `unknown_command` / `disabled`
 /// - [args_json] 命令参数 (JSON 对象文本; 空 = `{}`); 命令行习惯传 `{"text":"..."}`
 AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_command(
     AgentxxFFIAgent*         a,
@@ -571,7 +577,9 @@ AGENTXX_FFI_EXPORT int32_t AGENTXX_FFI_CALL agentxx_ffi_client_ui_command(
 
 /// 派发一个快捷键 (交给插件注册的处理函数)
 ///
-/// 出参 JSON: `{"handled":true}`
+/// 出参 JSON: `{"handled":true,"accepted":true,"pending":true,"plugin":"<插件名>","reason":""}`
+/// - `plugin` 是注册这个快捷键的插件; 没命中时 `handled:false`, `reason` 为
+///   `unknown_keybind` / `disabled`
 /// - [keys] 必须是规范化后的组合键描述 (小写、修饰键顺序 ctrl/alt/shift/super,
 ///   `control`→`ctrl`、`cmd`/`win`/`meta`→`super`、`return`→`enter`), 例如 `ctrl+shift+p`;
 ///   与注册表快照里的 `keybinds[].keys` 同一格式
