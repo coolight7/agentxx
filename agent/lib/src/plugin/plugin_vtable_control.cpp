@@ -171,7 +171,7 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_control_call_command(
         // 完成回调: 命令协程结束时由 `onDoneCore` 经这条处理器交回插件线程
         auto mgr  = call.manager();
         auto inst = call.instance();
-        core->setCompletionHandler([cb, ud](int32_t status, std::string_view payload) {
+        core->setCompletionHandler([cb, ud](int32_t status, std::string_view payload, std::string_view) {
             if (cb == nullptr) {
                 return;
             }

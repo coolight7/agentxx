@@ -115,6 +115,11 @@ public:
     /// `return`: 撤销的条数
     size_t removeImplsByOwner(std::string_view owner);
 
+    /// 清掉某产出方的值缓存与它留下的置空标记 (插件禁用/卸载时按 `plugin:<实例名>` 调用)
+    ///
+    /// `return`: 清除的值缓存条目数
+    size_t invalidateCachesOf(std::string_view owner);
+
     /// 撤销某归属声明的点 (连带撤掉这些点上的全部实现)
     ///
     /// `return`: 撤销的点数

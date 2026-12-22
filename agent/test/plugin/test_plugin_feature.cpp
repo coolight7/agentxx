@@ -116,14 +116,17 @@ asio::awaitable<Fixture> makeFixture() {
     // 插件层入口: 与 BaseAgent 的 `feature_registry` 步骤同一接线
     std::weak_ptr<agentxx::agent::AgentContext> weakCtx = f.ctx;
     f.ctx->features->setPluginEmitter(
-        [weakCtx](std::string_view pointId,
-                  std::string_view payloadJson) -> asio::awaitable<std::optional<std::string>> {
+        [weakCtx](std::string_view pointId, std::string_view payloadJson)
+            -> asio::awaitable<agentxx::feature::PluginEmitAnswer> {
             auto ctx = weakCtx.lock();
             if (nullptr == ctx || nullptr == ctx->pluginManager) {
-                co_return std::nullopt;
+                co_return agentxx::feature::PluginEmitAnswer{};
             }
             const std::string agentId = ctx->agentId.empty() ? std::string{"root"} : ctx->agentId;
-            co_return co_await ctx->pluginManager->emitPoint(agentId, pointId, payloadJson);
+            std::string       by;
+            auto              value
+                = co_await ctx->pluginManager->emitPoint(agentId, pointId, payloadJson, &by);
+            co_return agentxx::feature::PluginEmitAnswer{std::move(value), std::move(by)};
         }
     );
 
@@ -244,26 +247,43 @@ asio::awaitable<void> test_impl_row_lifecycle() {
     // `{"value": {"tokens": 424242}}` 被解开成业务值
     auto withPlugin = co_await askTokens(f, "probe text with plugin loaded");
     XX_TEST_EXPECT_TRUE(withPlugin.ok);
-    XX_TEST_EXPECT_EQ(withPlugin.by, std::string{"plugin"});
+    XX_TEST_EXPECT_EQ(withPlugin.by, std::string{"plugin:example_feature"});
     XX_TEST_EXPECT_EQ(withPlugin.tokens, int64_t{424242});
     XX_TEST_EXPECT_FALSE(withPlugin.fromCache);
+
+    // 同一文本再问一次: 命中值缓存, 产出方仍是插件实例
+    auto withPluginCached = co_await askTokens(f, "probe text with plugin loaded");
+    XX_TEST_EXPECT_TRUE(withPluginCached.ok);
+    XX_TEST_EXPECT_TRUE(withPluginCached.fromCache);
+    XX_TEST_EXPECT_EQ(withPluginCached.by, std::string{"plugin:example_feature"});
+    XX_TEST_EXPECT_EQ(withPluginCached.tokens, int64_t{424242});
 
     // 插件登记的 3 行实现 (自己的两个点 + 主程序点) 都已生效: 上面已经看到插件给值
     // (注册本数看 `list_capabilities`, 不在统一注册清单里计)
 
-    // 禁用: 实现行被移除 → 回落核心实现
+    // 禁用: 实现行被移除 + 按真实归属清缓存 → 回落核心实现
     co_await f.mgr->disable("example_feature");
     auto afterDisable = co_await askTokens(f, "probe text after disable");
     XX_TEST_EXPECT_TRUE(afterDisable.ok);
     XX_TEST_EXPECT_EQ(afterDisable.by, std::string{agentxx::feature::points::kOwnerCountTokens});
     XX_TEST_EXPECT_TRUE(afterDisable.tokens > 0);
 
+    // 禁用前同一文本的插件值已从缓存清掉: 再问同一文本拿到核心值
+    auto afterDisableSameText = co_await askTokens(f, "probe text with plugin loaded");
+    XX_TEST_EXPECT_TRUE(afterDisableSameText.ok);
+    XX_TEST_EXPECT_EQ(
+        afterDisableSameText.by,
+        std::string{agentxx::feature::points::kOwnerCountTokens}
+    );
+    XX_TEST_EXPECT_FALSE(afterDisableSameText.fromCache);
+    XX_TEST_EXPECT_TRUE(afterDisableSameText.tokens > 0);
+
     // 启用: 生命周期重新驱动一次注册事务 (投递到 io 线程) → 又由插件给值
     co_await f.mgr->enable("example_feature");
     XX_TEST_EXPECT_TRUE(co_await waitRowActive(f));
     auto afterEnable = co_await askTokens(f, "probe text after enable");
     XX_TEST_EXPECT_TRUE(afterEnable.ok);
-    XX_TEST_EXPECT_EQ(afterEnable.by, std::string{"plugin"});
+    XX_TEST_EXPECT_EQ(afterEnable.by, std::string{"plugin:example_feature"});
     XX_TEST_EXPECT_EQ(afterEnable.tokens, int64_t{424242});
 
     // 卸载: 回到核心实现

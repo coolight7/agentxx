@@ -557,24 +557,27 @@ asio::awaitable<ChainOutcome> PointBase::runPluginLayer(const ChainEnv& env) {
         );
     }
     const std::string payloadJson = payload.dump();
-    std::optional<std::string> answer;
+    PluginEmitAnswer answer;
     try {
         answer = co_await pluginEmit_(emitId, payloadJson);
     } catch (const std::exception& e) {
         XX_LOGW("feature point `{}`: plugin layer call failed, continuing with no opinion: {}", id_, e.what());
         co_return out;
     }
-    if (!answer.has_value()) {
+    if (!answer.value.has_value()) {
         co_return out;
     }
+    // 归谁给出或置空: 优先用插件管理器报来的真实实例名
+    const std::string owner = answer.by.empty() ? std::string{"plugin"} : answer.by;
 
     // 回答形状:
     // - `{"disable": true}`: 显式置空;
     // - `{"value": ...}`: 取 `value` (早期包装形式);
     // - 其它合法 JSON: 整份就是值 (实现行直接回 `{"tokens":42}`)
+    const std::string& answerText = *answer.value;
     auto parsed = utilxx_base::catchError<std::optional<utilxx_base::Json>>(
-        [&answer]() -> std::optional<utilxx_base::Json> {
-            return utilxx_base::Json::parse(*answer);
+        [&answerText]() -> std::optional<utilxx_base::Json> {
+            return utilxx_base::Json::parse(answerText);
         },
         [this](std::string err) -> std::optional<utilxx_base::Json> {
             XX_LOGW("feature point `{}`: plugin layer returned invalid JSON, treated as no opinion: {}", id_, err);
@@ -592,8 +595,8 @@ asio::awaitable<ChainOutcome> PointBase::runPluginLayer(const ChainEnv& env) {
         if (auto it = json.find("disable"); it != json.end() && it->is_boolean() && it->get<bool>()) {
             out.disabled = true;
             out.error    = CallError::Disabled;
-            // 写清楚是插件层给的置空 (不写的话调用方记下的置空标记是空的)
-            out.by      = "plugin";
+            // 写清楚是哪个插件实例置空的 (调用方据此记置空标记)
+            out.by      = owner;
             out.message = fmt::format("功能埋点 `{}` 被插件实现置空", id_);
             co_return out;
         }
@@ -603,7 +606,7 @@ asio::awaitable<ChainOutcome> PointBase::runPluginLayer(const ChainEnv& env) {
             }
             out.hasValue  = true;
             out.valueJson = it->dump();
-            out.by        = "plugin";
+            out.by        = owner;
             out.error     = CallError::None;
             co_return out;
         }
@@ -613,7 +616,7 @@ asio::awaitable<ChainOutcome> PointBase::runPluginLayer(const ChainEnv& env) {
     }
     out.hasValue  = true;
     out.valueJson = json.dump();
-    out.by        = "plugin";
+    out.by        = owner;
     out.error     = CallError::None;
     co_return out;
 }

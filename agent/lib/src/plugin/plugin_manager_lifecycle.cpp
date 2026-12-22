@@ -644,10 +644,16 @@ void PluginManager::detachDomainRegistrations(PluginInstance* inst) {
     if (auto registry = broadcasts()) {
         registry->removeChannelsOwnedBy(inst->name);
     }
+    const std::string owner = "plugin:" + inst->name;
     for (const auto& mount : mounts_) {
-        if (mount) {
-            mount->detachInstance(inst);
+        if (!mount) {
+            continue;
         }
+        // 功能埋点: 按真实归属清掉本实例产出的值缓存与它留下的置空标记
+        if (auto ctx = mount->agentContext(); ctx && ctx->features) {
+            ctx->features->invalidateCachesOf(owner);
+        }
+        mount->detachInstance(inst);
     }
 }
 

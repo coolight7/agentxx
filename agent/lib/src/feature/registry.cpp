@@ -115,6 +115,24 @@ size_t Registry::removeImplsByOwner(std::string_view owner) {
     return removed;
 }
 
+size_t Registry::invalidateCachesOf(std::string_view owner) {
+    if (owner.empty()) {
+        return 0;
+    }
+    size_t cleared = 0;
+    for (auto& [id, point] : byId_) {
+        (void)id;
+        if (point == nullptr) {
+            continue;
+        }
+        cleared += point->invalidateCacheOf(owner);
+        if (point->disabledBy() == owner) {
+            point->clearDisabled();
+        }
+    }
+    return cleared;
+}
+
 size_t Registry::removePointsOwnedBy(std::string_view owner) {
     if (owner.empty()) {
         return 0;

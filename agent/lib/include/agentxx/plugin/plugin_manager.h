@@ -562,9 +562,14 @@ public:
     ///
     /// - 实现行 = 框架能力表里的行 (`register_capability`, 按 `scope` 过滤, 按优先级排);
     /// - 返回 `std::nullopt` = 没人给出结果 (没实现行 / 全部回了空 / 失败);
-    /// - 返回值是第一个给出非空结果的行那价 JSON (框架已经做好排序与合并)。
-    asio::awaitable<std::optional<std::string>>
-        emitPoint(std::string_view agentId, std::string_view pointId, std::string_view payloadJson);
+    /// - 返回值是第一个给出非空结果的行那价 JSON (框架已经做好排序与合并);
+    /// - `by` 非空时写回给出结果或置空的插件归属 (`plugin:<实例名>`; 没人给出时不改)。
+    asio::awaitable<std::optional<std::string>> emitPoint(
+        std::string_view agentId,
+        std::string_view pointId,
+        std::string_view payloadJson,
+        std::string*     by = nullptr
+    );
 
     // =====================================================================
     // 网络能力 (`<应用名>.net` 表; 实现在通用网络服务 utilxx::NetHub)
@@ -783,6 +788,15 @@ private:
 
     /// 把实例从**全部挂载**上拆下来 (禁用 / 卸载共用)
     asio::awaitable<void> detachInstanceFromMountsAsync(const std::shared_ptr<PluginInstance>& inst
+    );
+
+    /// 发一次功能埋点并把产出结果的插件实例名一起交回 (IO 线程; 恰好一次)
+    PluginxxOperatorHandle* emitPointWithHandlerAsync(
+        std::string_view                                          pointId,
+        std::string_view                                          agentId,
+        std::string_view                                          payloadJson,
+        pluginxx::PluginHostCore<PluginInstance>::PointResultHandler handler,
+        PluginxxString*                                           error
     );
 
     // 运行时入口由 vtable 层调用 (plugin_vtable_runtime.cpp 里的 xx_runtime_*):

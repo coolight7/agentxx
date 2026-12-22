@@ -145,7 +145,7 @@ PluginxxOperatorHandle* PluginMount::callToolAsync(
         // 完成包里的两段帧在这里拆分再交给调用方: 调用方拿到的是它自己的两段
         // (正文原样字节 + 元数据 JSON), 不需要知道帧格式。
         // 处理器由 OpCore 拥有: 终结时被调一次, 之后清空; 迟到/重复 done 由框架丢弃。
-        core->setCompletionHandler([cb, ud](int32_t status, std::string_view frame) {
+        core->setCompletionHandler([cb, ud](int32_t status, std::string_view frame, std::string_view) {
             if (!cb) {
                 return;
             }

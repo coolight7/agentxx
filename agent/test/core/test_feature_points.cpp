@@ -114,6 +114,7 @@ using agentxx::feature::CallOptions;
 using agentxx::feature::CallResult;
 using agentxx::feature::ImplLayer;
 using agentxx::feature::ImplSpec;
+using agentxx::feature::PluginEmitAnswer;
 using agentxx::feature::PointOptions;
 using agentxx::feature::ProvidePoint;
 using agentxx::feature::Registry;
@@ -1236,14 +1237,17 @@ asio::awaitable<void> test_count_tokens_identity_fields() {
     co_return;
 }
 
-/// 插件层回答置空: 置空标记不能是空的 (记下是插件层置空的)
+/// 插件层回答置空: 置空标记不能是空的 (记下是哪个插件实例置空的)
 asio::awaitable<void> test_plugin_layer_disable_owner() {
     Registry     registry;
     PointOptions opts;
     opts.title = "插件层置空";
     registry.setPluginEmitter(
-        [](std::string_view, std::string_view) -> asio::awaitable<std::optional<std::string>> {
-            co_return std::string{R"({"disable":true})"};
+        [](std::string_view, std::string_view) -> asio::awaitable<PluginEmitAnswer> {
+            PluginEmitAnswer answer;
+            answer.value = std::string{R"({"disable":true})"};
+            answer.by    = "plugin:test";
+            co_return answer;
         }
     );
     registry.setPluginImplProbe([](std::string_view) {
@@ -1253,7 +1257,59 @@ asio::awaitable<void> test_plugin_layer_disable_owner() {
         = registry.provideJson("agentxx.agent.test.plugin_disable", std::move(opts), "host:test");
     auto r = co_await point.ask("{}");
     XX_TEST_EXPECT_EQ(static_cast<int>(r.error), static_cast<int>(CallError::Disabled));
-    XX_TEST_EXPECT_EQ(point.disabledBy(), std::string{"plugin"});
+    XX_TEST_EXPECT_EQ(r.by, std::string{"plugin:test"});
+    XX_TEST_EXPECT_EQ(point.disabledBy(), std::string{"plugin:test"});
+
+    // 按真实归属清除: 别人的归属清不到它, 自己的归属同时清掉置空标记
+    XX_TEST_EXPECT_EQ(registry.invalidateCachesOf("plugin:other"), size_t{0});
+    XX_TEST_EXPECT_EQ(point.disabledBy(), std::string{"plugin:test"});
+    registry.invalidateCachesOf("plugin:test");
+    XX_TEST_EXPECT_TRUE(point.disabledBy().empty());
+    co_return;
+}
+
+/// 插件层给出的值带上真实产出方, 按产出方清缓存后旧值不再命中
+asio::awaitable<void> test_plugin_layer_value_owner() {
+    Registry registry;
+    auto&    point = makePingPoint(
+        registry,
+        "test.plugin_owner",
+        pingOptions("插件层归属", agentxx::feature::CacheMode::ByIdentity)
+    );
+    auto calls = std::make_shared<int>(0);
+    registry.setPluginEmitter(
+        [calls](std::string_view, std::string_view) -> asio::awaitable<PluginEmitAnswer> {
+            ++(*calls);
+            PluginEmitAnswer answer;
+            answer.value = std::string{R"({"value":9})"};
+            answer.by    = "plugin:one";
+            co_return answer;
+        }
+    );
+    registry.setPluginImplProbe([](std::string_view) {
+        return true;
+    });
+
+    auto r1 = co_await point.ask(PingRequest{"same"});
+    XX_TEST_EXPECT_TRUE(r1.ok());
+    XX_TEST_EXPECT_EQ((r1.ok() ? r1.value->value : -1), 9);
+    XX_TEST_EXPECT_EQ(r1.by, std::string{"plugin:one"});
+    XX_TEST_EXPECT_FALSE(r1.fromCache);
+    XX_TEST_EXPECT_EQ(*calls, 1);
+
+    auto r2 = co_await point.ask(PingRequest{"same"});
+    XX_TEST_EXPECT_TRUE(r2.fromCache);
+    XX_TEST_EXPECT_EQ(r2.by, std::string{"plugin:one"});
+    XX_TEST_EXPECT_EQ(*calls, 1);
+
+    // 按真实产出方清缓存: 别的归属清不到, 自己的归属清掉后重新计算
+    XX_TEST_EXPECT_EQ(registry.invalidateCachesOf("plugin:other"), size_t{0});
+    XX_TEST_EXPECT_EQ(point.cacheSize(), size_t{1});
+    XX_TEST_EXPECT_EQ(registry.invalidateCachesOf("plugin:one"), size_t{1});
+    XX_TEST_EXPECT_EQ(point.cacheSize(), size_t{0});
+    auto r3 = co_await point.ask(PingRequest{"same"});
+    XX_TEST_EXPECT_FALSE(r3.fromCache);
+    XX_TEST_EXPECT_EQ(*calls, 2);
     co_return;
 }
 
@@ -1278,6 +1334,7 @@ asio::awaitable<TestResult> run_feature_points_tests() {
         co_await test_inflight_reset_wakes_waiters();
         co_await test_count_tokens_identity_fields();
         co_await test_plugin_layer_disable_owner();
+        co_await test_plugin_layer_value_owner();
     } catch (const std::exception& e) {
         TEST_FAIL << "feature_points suite exception: " << e.what() << std::endl;
         g_fp_failed++;

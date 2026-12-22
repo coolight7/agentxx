@@ -449,14 +449,20 @@ asio::awaitable<void> BaseAgent::init() {
             std::weak_ptr<agentxx::agent::AgentContext> weakCtx = agentContext;
             agentContext->features->setPluginEmitter(
                 [weakCtx](std::string_view pointId, std::string_view payloadJson)
-                    -> asio::awaitable<std::optional<std::string>> {
+                    -> asio::awaitable<agentxx::feature::PluginEmitAnswer> {
                     auto ctx = weakCtx.lock();
                     if (nullptr == ctx || nullptr == ctx->pluginManager) {
-                        co_return std::nullopt;
+                        co_return agentxx::feature::PluginEmitAnswer{};
                     }
                     const std::string agentId
                         = ctx->agentId.empty() ? std::string{"root"} : ctx->agentId;
-                    co_return co_await ctx->pluginManager->emitPoint(agentId, pointId, payloadJson);
+                    std::string by;
+                    auto        value
+                        = co_await ctx->pluginManager->emitPoint(agentId, pointId, payloadJson, &by);
+                    co_return agentxx::feature::PluginEmitAnswer{
+                        std::move(value),
+                        std::move(by)
+                    };
                 }
             );
             // 插件层是否已有实现行: 没有实现行时不必把请求序列化后发过去

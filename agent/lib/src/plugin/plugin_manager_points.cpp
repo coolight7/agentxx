@@ -26,19 +26,27 @@ namespace plugin {
 
 namespace {
 
-/// 一次 `emitPoint` 的完成状态: 持有 `use_awaitable` 的完成回调
+/// 一次 `emitPoint` 的完成状态: 持有 `use_awaitable` 的完成回调与归属输出位置
 ///
-/// 平台保证完成回调**恰好一次**, 所以这块内存由回调自行释放 (回调进来即接管所有权)。
-/// 只有"受理失败、回调不会再来"的那条路径由发起方释放。
+/// 平台保证完成回调**恰好一次**; 这里再用 `completed` 兜一层, 避免重复收尾。
 template <typename Handler>
 struct PointEmitState {
-    Handler handler;
+    Handler      handler;
+    std::string* by        = nullptr;
+    bool         completed = false;
 
-    explicit PointEmitState(Handler h)
-        : handler(std::move(h)) {}
+    PointEmitState(Handler h, std::string* byOut)
+        : handler(std::move(h))
+        , by(byOut) {}
 
     /// 把结果投递回等待方 (不在这里直接 resume, 交给 asio 的完成语义)
     void complete(std::optional<std::string> value) {
+        if (completed) {
+            return;
+        }
+        completed = true;
+        // 等待方拿到结果后随时可能离开, 归属位置不再写
+        by = nullptr;
         auto exec = asio::get_associated_executor(handler);
         asio::post(
             exec,
@@ -48,22 +56,19 @@ struct PointEmitState {
         );
     }
 
-    /// 完成回调: 只有 `OK` 且确实带了结果才算"有人给了值"
-    static void PLUGINXX_CALL onDone(void* ud, int32_t status, const PluginxxStringView* payload) {
-        std::unique_ptr<PointEmitState> self{static_cast<PointEmitState*>(ud)};
-        if (!self) {
+    /// 完成回调: 记下产出方的真实归属; 只有 `OK` 且确实带了结果才算"有人给了值"
+    void onResult(int32_t status, std::string_view payload, std::string_view provider) {
+        if (completed) {
             return;
         }
-        std::optional<std::string> value;
-        if (status == PLUGINXX_OPERATOR_OK && payload != nullptr && payload->data != nullptr
-            && payload->size > 0) {
-            std::string text{payload->data, static_cast<size_t>(payload->size)};
-            // 合并结果里的 `null` 等于"没人给值"
-            if (!text.empty() && text != "null") {
-                value = std::move(text);
-            }
+        if (!provider.empty() && by != nullptr) {
+            *by = "plugin:" + std::string{provider};
         }
-        self->complete(std::move(value));
+        std::optional<std::string> value;
+        if (status == PLUGINXX_OPERATOR_OK && !payload.empty() && payload != "null") {
+            value = std::string{payload};
+        }
+        complete(std::move(value));
     }
 };
 
@@ -147,6 +152,37 @@ PluginxxOperatorHandle* PluginManager::emitPointAsync(
     return handle;
 }
 
+PluginxxOperatorHandle* PluginManager::emitPointWithHandlerAsync(
+    std::string_view                                            pointId,
+    std::string_view                                            agentId,
+    std::string_view                                            payloadJson,
+    pluginxx::PluginHostCore<PluginInstance>::PointResultHandler handler,
+    PluginxxString*                                             error
+) {
+    // 作用域 = 挂载时的 agent_id: 实现行按它过滤 (空 = 不按作用域过滤, 只发通知面)
+    PluginxxScopeRef scope{};
+    scope.struct_size = sizeof(PluginxxScopeRef);
+    scope.flags       = 0;
+    scope.id          = PluginStringView::from(agentId.data(), agentId.size());
+    scope.seq         = 0; ///< 0 = 不校验序号; 作用域隔离只按 id
+    auto* handle      = pluginxx::PluginHostCore<PluginInstance>::emitPointWithHandlerAsync(
+        agentId.empty() ? nullptr : &scope,
+        pointId,
+        payloadJson,
+        /*timeoutMs=*/0,
+        std::move(handler),
+        error
+    );
+    if (handle == nullptr && error != nullptr && error->data != nullptr) {
+        XX_LOGW(
+            "point `{}` could not be emitted: {}",
+            pointId,
+            std::string{error->data, static_cast<size_t>(error->size)}
+        );
+    }
+    return handle;
+}
+
 void PluginManager::publishPoint(std::string_view pointId, std::string_view payloadJson) {
     // 通知点只有频道: 直接发到频道, 不走能力链 (没有实现面)
     // - 载荷由调用点自己组好 (含 agentId / sessionId), 这里不再加工
@@ -164,7 +200,8 @@ void PluginManager::publishPoint(std::string_view pointId, std::string_view payl
 asio::awaitable<std::optional<std::string>> PluginManager::emitPoint(
     std::string_view agentId,
     std::string_view pointId,
-    std::string_view payloadJson
+    std::string_view payloadJson,
+    std::string*     by
 ) {
     // 三份入参都要活到回调, 拷贝进发起函数的捕获里
     std::string agent{agentId};
@@ -175,25 +212,26 @@ asio::awaitable<std::optional<std::string>> PluginManager::emitPoint(
     co_return co_await asio::async_initiate<
         asio::use_awaitable_t<>,
         void(std::optional<std::string>)>(
-        [this, agent = std::move(agent), point = std::move(point), payload = std::move(payload)](
+        [this, agent = std::move(agent), point = std::move(point), payload = std::move(payload), by](
             auto handler
         ) {
             using Handler = decltype(handler);
             using State   = PointEmitState<Handler>;
-            auto* state   = new State(std::move(handler));
-            // 错误串不要了: 失败就是"没人给值", 原因已经在 emitPointAsync 内部记过日志
-            auto* handle = this->emitPointAsync(
+            auto state    = std::make_shared<State>(std::move(handler), by);
+            // 完成处理器由 `emitPointWithHandlerAsync` 接管; 失败就是"没人给值",
+            // 原因已经在里面记过日志
+            auto* handle = this->emitPointWithHandlerAsync(
                 point,
                 agent,
                 payload,
-                &State::onDone,
-                state,
+                [state](int32_t status, std::string_view text, std::string_view provider) {
+                    state->onResult(status, text, provider);
+                },
                 nullptr
             );
             if (handle == nullptr) {
-                // 受理失败: 回调不会再来, 这里自己收尾并释放
+                // 受理失败: 回调不会再来, 这里自己收尾
                 state->complete(std::nullopt);
-                delete state;
             }
         },
         token

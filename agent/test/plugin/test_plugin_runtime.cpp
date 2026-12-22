@@ -796,7 +796,7 @@ TestResult testPluginRuntime() {
             },
             nullptr
         );
-        op->setCompletionHandler([&](int32_t, std::string_view) {
+        op->setCompletionHandler([&](int32_t, std::string_view, std::string_view) {
             ++cleanup;
         });
         op->cancel();
@@ -2360,7 +2360,7 @@ TestResult testPluginRuntime() {
             cancelSignal.set_value();
         });
         op->setCallback(ShutdownOrderProbe::record, &probe);
-        op->setCompletionHandler([&](int32_t, std::string_view) {
+        op->setCompletionHandler([&](int32_t, std::string_view, std::string_view) {
             order.push("completion");
         });
         XX_TEST_EXPECT_EQ(f.provider->lifetime->leaseCount(), size_t{1});

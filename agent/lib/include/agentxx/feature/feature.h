@@ -321,6 +321,14 @@ ImplAnswer parseImplAnswer(std::string_view text);
 
 // ==================== 点基类 (类型擦除部分) ====================
 
+/// 插件层一次回答: 结果正文 + 给出结果的插件归属
+struct PluginEmitAnswer {
+    /// 结果正文 (JSON 文本; 空 = 没人给出结果)
+    std::optional<std::string> value;
+    /// 给出结果或置空的插件归属 (`plugin:<实例名>`; 空 = 未知)
+    std::string by;
+};
+
 /// 功能埋点基类: id / 选项 / 插件层实现链 / 值缓存 / 置空标记 / 统计 / 清单
 ///
 /// 类型化的取值逻辑在派生类 ([ProvidePoint] / [JsonProvidePoint]); 这里只保留
@@ -376,8 +384,9 @@ public:
     /// 插件层入口: 发一次同名功能埋点并等实现行的结果 (由注册表在主程序侧设置)
     ///
     /// - 实现行 = 框架能力表里的 `impl` 行 (按 `scope` 过滤、按优先级排、超时由调用方给);
-    /// - 返回 `std::nullopt` = 没人给出结果 (没实现行 / 全部回空 / 失败)。
-    using PluginEmitFn = std::function<asio::awaitable<std::optional<std::string>>(
+    /// - `value` 为空 = 没人给出结果 (没实现行 / 全部回空 / 失败);
+    /// - `by` 是给出结果或置空的插件归属 (`plugin:<实例名>`)。
+    using PluginEmitFn = std::function<asio::awaitable<PluginEmitAnswer>(
         std::string_view pointId,
         std::string_view payloadJson
     )>;

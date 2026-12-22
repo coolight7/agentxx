@@ -438,8 +438,28 @@
     agentxx_text_selection_monitor` 4/4 编译通过；benchmark 嵌套构建目标
     `agentxx_benchmark` 编译通过（`agentxx_benchmark --list` 正常）；`boundaries` 24 条
     规则通过。
-- 未完成（转入后续批次或另开任务）：J-1 真实插件归属（需 `cxx_pluginxx` 暴露产出方）、
-  V-1（`ClientPluginManager` 拆分）
+- 续（2026-12-22，第 3 批功能埋点归属 J-1）：
+  - cxx_pluginxx 能力链回报产出方：`OpCore::CompletionPacket` 增加 `provider`，
+    `setResultProvider()` 记下给出结果或置空的实例名，完成处理器改为三个参数（状态 / 正文 /
+    产出方）；`CapabilityChain` 在 impl 行给出最终值、置空（功能埋点模式下 `{"disable":true}`
+    原样交回）时记下该行实例名；`emitPointWithHandlerAsync` 提供带产出方的完成回调入口，
+    `emitPointAsync` 改为包装它；`setCompletionHandler` 的四个调用点随签名调整。
+  - 功能埋点层：`PluginEmitAnswer{value, by}` 作为插件层入口返回值；`runPluginLayer` 在
+    取到值、包装值、置空三条分支都写 `out.by = plugin:<实例名>`（没报来归属时退回 `plugin`）；
+    `PluginManager::emitPoint` 增加输出参数 `by`，`PointEmitState` 在完成回调里把实例名写回，
+    并保证只完成一次与不写已离开调用的归属位置；`Registry::invalidateCachesOf(owner)` 清掉
+    该归属产出的值缓存与它留下的置空标记；`PluginManager::detachDomainRegistrations` 在
+    禁用/卸载时按 `plugin:<实例名>` 对每个挂载的上下文清缓存与置空标记。
+  - 测试：`test_feature_points` 的插件层置空用例断言 `by` / `disabledBy` 为真实归属并覆盖
+    `invalidateCachesOf` 清除；新增插件层取值归属与按归属清缓存用例；`test_plugin_feature`
+    固定夹具与断言改为 `plugin:example_feature`，新增同一文本命中缓存、禁用后缓存失效回落
+    核心实现的断言；`test_plugin_runtime` 的完成处理器调用随签名更新。
+  - 文档：`docs/zh-cn/design/plugins.md` §21.4 补结果归属与禁用/卸载清缓存的说明。
+  - 验证：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+    feature_points plugin_feature plugin_point plugin_sdk plugin_bridge`（519 通过）、
+    `plugin_runtime plugin_host_mount plugin_multi_mount plugin_cleanup plugin_broadcast
+    boundaries`（1272 通过，含 24 条规则）、`client_plugins`（1405 通过）全绿。
+- 未完成（转入后续批次或另开任务）：V-1（`ClientPluginManager` 拆分）
 
 ### 第 4 批：协议与 provider、控制面、FFI
 
