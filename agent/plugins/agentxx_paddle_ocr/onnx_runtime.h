@@ -14,6 +14,9 @@
 #include <string>
 #include <vector>
 
+struct OrtApi;
+struct OrtEnv;
+
 namespace agentxx_paddle_ocr {
 
 /// 模型输入/输出的元素类型 (插件用到的只有这两种)
@@ -32,6 +35,32 @@ struct OrtTensor {
     }
 };
 
+/// ONNX Runtime 的运行环境: API 表与共享的 OrtEnv
+///
+/// 上游要求一个进程只建一个环境, 会话创建都用它; 一份运行环境可以给多个
+/// 模型共用, 自己持有就不依赖函数内的静态变量。
+class OrtRuntime {
+public:
+    OrtRuntime();
+    /// 析构时不释放环境对象: 上游的 CreateEnv 全进程只建一个实例, 多个运行环境
+    /// 对象可能拿到同一份环境, 释放会误伤仍在用的会话; 环境留到进程退出。
+    ~OrtRuntime();
+
+    OrtRuntime(const OrtRuntime&)            = delete;
+    OrtRuntime& operator=(const OrtRuntime&) = delete;
+
+    /// 运行库提供的 API 表; 头文件与运行库版本不同时向下找一个双方都支持的版本
+    /// - 拿不到时返回空指针, [error] 不为空时写原因
+    const OrtApi* api(std::string* error = nullptr) const;
+
+    /// 进程内共享的环境对象; 失败时返回空指针, [error] 写原因
+    OrtEnv* env(std::string& error) const;
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+
 /// 单个模型会话
 ///
 /// - `load` 可重复调用: 模型路径相同时直接返回, 路径变化时重新加载;
@@ -43,6 +72,11 @@ public:
 
     OrtModel(const OrtModel&)            = delete;
     OrtModel& operator=(const OrtModel&) = delete;
+
+    /// 换用共享的运行环境 (多个模型共用一份环境)
+    /// - 已有会话加载时不替换, 已经建好的会话仍用原来的环境
+    /// - [runtime] 为空时什么也不做
+    void useRuntime(const std::shared_ptr<OrtRuntime>& runtime);
 
     /// 加载模型; 失败时填 [error]
     bool load(const std::string& modelPath, std::string& error);

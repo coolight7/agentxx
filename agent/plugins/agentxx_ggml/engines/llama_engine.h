@@ -22,6 +22,7 @@ public:
 private:
     int32_t threads_ = 0;
     LogFn   log_;
+    UpstreamLogState logState_; ///< llama 日志回调要用的状态
     bool    logInstalled_ = false;
 };
 

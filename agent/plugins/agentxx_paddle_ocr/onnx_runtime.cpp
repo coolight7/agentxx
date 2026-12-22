@@ -20,48 +20,17 @@ namespace agentxx_paddle_ocr {
 namespace {
 
 /// 运行库提供的 API 表: 头文件与运行库版本不同时向下找一个双方都支持的版本
-const OrtApi* ortApi() {
-    static const OrtApi* api = [] {
-        const OrtApiBase* base = OrtGetApiBase();
-        if (base == nullptr) {
-            return static_cast<const OrtApi*>(nullptr);
-        }
-        for (int version = ORT_API_VERSION; version >= 16; --version) {
-            if (const OrtApi* found = base->GetApi(static_cast<uint32_t>(version));
-                found != nullptr) {
-                return found;
-            }
-        }
+const OrtApi* resolveOrtApi() {
+    const OrtApiBase* base = OrtGetApiBase();
+    if (base == nullptr) {
         return static_cast<const OrtApi*>(nullptr);
-    }();
-    return api;
-}
-
-/// 进程内共享的环境对象; 会话销毁后才允许释放, 这里直接留到进程退出
-OrtEnv* sharedEnv(std::string& error) {
-    static OrtEnv*       env = nullptr;
-    static std::string   initError;
-    static std::once_flag once;
-    std::call_once(once, [] {
-        const OrtApi* api = ortApi();
-        if (api == nullptr) {
-            initError = "ONNX Runtime API is unavailable (header and runtime mismatch?)";
-            return;
-        }
-        OrtStatus* status
-            = api->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "agentxx_paddle_ocr", &env);
-        if (status != nullptr) {
-            initError = std::string{"CreateEnv failed: "} + api->GetErrorMessage(status);
-            api->ReleaseStatus(status);
-            env = nullptr;
-        }
-    });
-    if (env == nullptr) {
-        error = initError.empty() ? std::string{"ONNX Runtime environment is unavailable"}
-                                  : initError;
-        return nullptr;
     }
-    return env;
+    for (int version = ORT_API_VERSION; version >= 16; --version) {
+        if (const OrtApi* found = base->GetApi(static_cast<uint32_t>(version)); found != nullptr) {
+            return found;
+        }
+    }
+    return static_cast<const OrtApi*>(nullptr);
 }
 
 std::string statusMessage(const OrtApi* api, OrtStatus* status, const std::string& what) {
@@ -151,7 +120,67 @@ std::wstring utf8ToWide(const std::string& text) {
 #endif
 }
 
+struct OrtRuntime::State {
+    std::mutex    mutex;
+    const OrtApi* api      = nullptr;
+    bool          apiTried = false;
+    OrtEnv*       env      = nullptr;
+    bool          envTried = false;
+    std::string   envError;
+};
+
+OrtRuntime::OrtRuntime()
+    : state_(std::make_unique<State>()) {}
+
+OrtRuntime::~OrtRuntime() = default;
+
+const OrtApi* OrtRuntime::api(std::string* error) const {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    if (!state_->apiTried) {
+        state_->api      = resolveOrtApi();
+        state_->apiTried = true;
+    }
+    if (state_->api == nullptr && error != nullptr) {
+        *error = "ONNX Runtime API is unavailable (header and runtime mismatch?)";
+    }
+    return state_->api;
+}
+
+OrtEnv* OrtRuntime::env(std::string& error) const {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    if (!state_->envTried) {
+        state_->envTried = true;
+        if (!state_->apiTried) {
+            state_->api      = resolveOrtApi();
+            state_->apiTried = true;
+        }
+        if (state_->api == nullptr) {
+            state_->envError = "ONNX Runtime API is unavailable (header and runtime mismatch?)";
+        } else {
+            OrtStatus* status = state_->api->CreateEnv(
+                ORT_LOGGING_LEVEL_WARNING,
+                "agentxx_paddle_ocr",
+                &state_->env
+            );
+            if (status != nullptr) {
+                state_->envError
+                    = std::string{"CreateEnv failed: "} + state_->api->GetErrorMessage(status);
+                state_->api->ReleaseStatus(status);
+                state_->env = nullptr;
+            }
+        }
+    }
+    if (state_->env == nullptr) {
+        error = state_->envError.empty()
+                    ? std::string{"ONNX Runtime environment is unavailable"}
+                    : state_->envError;
+        return nullptr;
+    }
+    return state_->env;
+}
+
 struct OrtModel::Impl {
+    std::shared_ptr<OrtRuntime> runtime = std::make_shared<OrtRuntime>();
     OrtSession*              session = nullptr;
     OrtMemoryInfo*           memory  = nullptr;
     std::vector<std::string> inputs;
@@ -161,7 +190,7 @@ struct OrtModel::Impl {
 
     /// 释放会话与内存 (调用方已持有 mutex)
     void unloadLocked() {
-        const OrtApi* api = ortApi();
+        const OrtApi* api = runtime->api();
         if (api != nullptr) {
             if (session != nullptr) {
                 api->ReleaseSession(session);
@@ -185,6 +214,17 @@ OrtModel::~OrtModel() {
     unload();
 }
 
+void OrtModel::useRuntime(const std::shared_ptr<OrtRuntime>& runtime) {
+    if (runtime == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->session != nullptr) {
+        return; // 已经加载的会话建在旧环境上，不替换
+    }
+    impl_->runtime = runtime;
+}
+
 bool OrtModel::loaded() const noexcept {
     return impl_->session != nullptr;
 }
@@ -203,7 +243,7 @@ const std::vector<std::string>& OrtModel::outputNames() const noexcept {
 
 std::vector<int64_t> OrtModel::inputShape(size_t index) const {
     std::vector<int64_t> shape;
-    const OrtApi* api = ortApi();
+    const OrtApi* api = impl_->runtime->api();
     if (api == nullptr || impl_->session == nullptr || index >= impl_->inputs.size()) {
         return shape;
     }
@@ -228,7 +268,7 @@ std::vector<int64_t> OrtModel::inputShape(size_t index) const {
 }
 
 TensorDtype OrtModel::inputType(size_t index) const {
-    const OrtApi* api = ortApi();
+    const OrtApi* api = impl_->runtime->api();
     if (api == nullptr || impl_->session == nullptr || index >= impl_->inputs.size()) {
         return TensorDtype::Other;
     }
@@ -266,13 +306,13 @@ bool OrtModel::load(const std::string& modelPath, std::string& error) {
     if (impl_->session != nullptr && impl_->modelPath == modelPath) {
         return true;
     }
-    const OrtApi* api = ortApi();
+    const OrtApi* api = impl_->runtime->api();
     if (api == nullptr) {
         error = "ONNX Runtime API is unavailable";
         return false;
     }
     std::string envError;
-    OrtEnv*     env = sharedEnv(envError);
+    OrtEnv*     env = impl_->runtime->env(envError);
     if (env == nullptr) {
         error = envError;
         return false;
@@ -352,7 +392,7 @@ bool OrtModel::run(
     std::string&                  error
 ) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    const OrtApi* api = ortApi();
+    const OrtApi* api = impl_->runtime->api();
     if (api == nullptr || impl_->session == nullptr) {
         error = "model is not loaded";
         return false;

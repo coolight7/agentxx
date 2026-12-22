@@ -22,34 +22,23 @@ namespace agentxx_ggml {
 
 namespace {
 
-/// audiocpp 的日志回调同样是进程级的（ggml 与引擎共用一份），处理方式和 llama 一样：
-/// 只影响日志去向，不参与模型状态，用一个互斥量保护这个回调即可。
-std::mutex g_logMutex;
-LogFn      g_logSink;
-/// 上一条转发的日志是否是警告以上；用于决定连续行（CONT）是否跟着转发
-bool g_logSinkOpen = false;
-/// 日志里认出的设备（后端初始化时打印的那些行）
-std::vector<AudioDevice> g_devices;
-/// 正在读哪个后端的设备块（空 = 不在设备块里）
-std::string g_deviceBlock;
-
 bool startsWith(std::string_view text, std::string_view prefix) {
     return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
 }
 
-void removeDevicesOf(std::string_view backend) {
-    g_devices.erase(
+void removeDevicesOf(AudioLogState& state, std::string_view backend) {
+    state.devices.erase(
         std::remove_if(
-            g_devices.begin(),
-            g_devices.end(),
+            state.devices.begin(),
+            state.devices.end(),
             [backend](const AudioDevice& device) { return device.backend == backend; }
         ),
-        g_devices.end()
+        state.devices.end()
     );
 }
 
-void addDevice(std::string backend, int32_t index, std::string name) {
-    for (auto& device : g_devices) {
+void addDevice(AudioLogState& state, std::string backend, int32_t index, std::string name) {
+    for (auto& device : state.devices) {
         if (device.backend == backend && device.device == index) {
             device.name = std::move(name);
             return;
@@ -59,7 +48,7 @@ void addDevice(std::string backend, int32_t index, std::string name) {
     device.backend = std::move(backend);
     device.device  = index;
     device.name    = std::move(name);
-    g_devices.push_back(std::move(device));
+    state.devices.push_back(std::move(device));
 }
 
 /// 从一段文本里取开头的十进制数；不是数字时返回 -1
@@ -101,18 +90,18 @@ std::string trimDeviceName(std::string_view text) {
 ///   ggml_vulkan: Found 2 Vulkan devices:
 ///   ggml_vulkan: 0 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | ...
 /// 这里把名字与序号记下来，面板的可选设备就能列出显卡。
-void rememberDeviceLine(std::string_view line) {
+void rememberDeviceLine(AudioLogState& state, std::string_view line) {
     if (line.find("Vulkan devices") != std::string_view::npos) {
-        g_deviceBlock = "vulkan";
-        removeDevicesOf("vulkan");
+        state.deviceBlock = "vulkan";
+        removeDevicesOf(state, "vulkan");
         return;
     }
     if (line.find("Metal devices") != std::string_view::npos) {
-        g_deviceBlock = "metal";
-        removeDevicesOf("metal");
+        state.deviceBlock = "metal";
+        removeDevicesOf(state, "metal");
         return;
     }
-    if (g_deviceBlock.empty()) {
+    if (state.deviceBlock.empty()) {
         return;
     }
     // Metal：`ggml_metal: device 0: Apple M1`，名字在冒号后面
@@ -123,7 +112,7 @@ void rememberDeviceLine(std::string_view line) {
         if (index >= 0) {
             const size_t colon = line.find(':', start + 7 + used);
             if (colon != std::string_view::npos) {
-                addDevice(g_deviceBlock, index, trimDeviceName(line.substr(colon + 1)));
+                addDevice(state, state.deviceBlock, index, trimDeviceName(line.substr(colon + 1)));
             }
         }
         return;
@@ -134,30 +123,31 @@ void rememberDeviceLine(std::string_view line) {
         size_t        used  = 0;
         const int32_t index = leadingNumber(line.substr(equals + 3), used);
         if (index >= 0) {
-            addDevice(g_deviceBlock, index, trimDeviceName(line.substr(equals + 3)));
+            addDevice(state, state.deviceBlock, index, trimDeviceName(line.substr(equals + 3)));
         }
     }
 }
 
-void audioLogTrampoline(audiocpp_log_level level, const char* text, void*) {
-    if (text == nullptr) {
+void audioLogTrampoline(audiocpp_log_level level, const char* text, void* userData) {
+    if (text == nullptr || userData == nullptr) {
         return;
     }
+    auto& state = *static_cast<AudioLogState*>(userData);
     // 识别与合成时上游会打不少 INFO；只把警告与错误送到插件日志
     const bool isWarn = level == AUDIOCPP_LOG_LEVEL_WARN || level == AUDIOCPP_LOG_LEVEL_ERROR;
     const bool isCont = level == AUDIOCPP_LOG_LEVEL_CONT;
     LogFn      sink;
     bool       forward = false;
     {
-        std::lock_guard<std::mutex> lock(g_logMutex);
+        std::lock_guard<std::mutex> lock(state.log.mutex);
         // 设备名藏在 INFO 日志里：先认下来，再决定要不要转发给插件日志
         if (!isCont) {
-            rememberDeviceLine(text);
+            rememberDeviceLine(state, text);
         }
-        sink    = g_logSink;
-        forward = isWarn || (isCont && g_logSinkOpen);
+        sink    = state.log.sink;
+        forward = isWarn || (isCont && state.log.sinkOpen);
         if (!isCont) {
-            g_logSinkOpen = isWarn;
+            state.log.sinkOpen = isWarn;
         }
     }
     if (!sink || !forward) {
@@ -170,12 +160,6 @@ void audioLogTrampoline(audiocpp_log_level level, const char* text, void*) {
     if (!line.empty()) {
         sink(line);
     }
-}
-
-void setProcessLogSink(LogFn sink) {
-    std::lock_guard<std::mutex> lock(g_logMutex);
-    g_logSink     = std::move(sink);
-    g_logSinkOpen = false;
 }
 
 struct WavData {
@@ -643,8 +627,12 @@ AudioEngine::AudioEngine(std::string backend, int32_t device, int32_t threads, L
     if (log_) {
         // audiocpp 默认把 ggml 与引擎日志写到 stderr，TUI 里会打乱画面；
         // 换回调要在建注册表（第一次碰 ggml）之前
-        setProcessLogSink(log_);
-        audiocpp_log_set(audioLogTrampoline, nullptr);
+        {
+            std::lock_guard<std::mutex> lock(logState_.log.mutex);
+            logState_.log.sink     = log_;
+            logState_.log.sinkOpen = false;
+        }
+        audiocpp_log_set(audioLogTrampoline, &logState_);
         logInstalled_ = true;
     }
 }
@@ -655,7 +643,11 @@ AudioEngine::~AudioEngine() {
         registry_ = nullptr;
     }
     if (logInstalled_) {
-        setProcessLogSink({});
+        {
+            std::lock_guard<std::mutex> lock(logState_.log.mutex);
+            logState_.log.sink     = {};
+            logState_.log.sinkOpen = false;
+        }
         audiocpp_log_set(nullptr, nullptr);
     }
 }
@@ -729,8 +721,8 @@ void AudioEngine::setDefaultDevice(std::string backend, int32_t device) {
 }
 
 std::vector<AudioDevice> AudioEngine::devices() const {
-    std::lock_guard<std::mutex> lock(g_logMutex);
-    return g_devices;
+    std::lock_guard<std::mutex> lock(logState_.log.mutex);
+    return logState_.devices;
 }
 
 } // namespace agentxx_ggml

@@ -19,10 +19,11 @@ public:
     static std::string version();
 
 private:
-    int32_t     threads_ = 0;
-    std::string backend_;
-    LogFn       log_;
-    bool        logInstalled_ = false;
+    int32_t         threads_ = 0;
+    std::string     backend_;
+    LogFn           log_;
+    UpstreamLogState logState_; ///< sd 日志回调要用的状态
+    bool            logInstalled_ = false;
 };
 
 } // namespace agentxx_ggml

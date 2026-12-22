@@ -113,6 +113,10 @@ bool OrientEngine::ensureModel(const std::string& path, OrientKind kind, std::st
     return true;
 }
 
+void OrientEngine::useRuntime(const std::shared_ptr<OrtRuntime>& runtime) {
+    model_.useRuntime(runtime);
+}
+
 void OrientEngine::unload() {
     model_.unload();
     path_.clear();

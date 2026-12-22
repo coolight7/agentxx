@@ -29,6 +29,8 @@
 #include "mediaxx_paths.h"
 #include "mediaxx_worker.h"
 
+#include <atomic>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -147,6 +149,8 @@ struct MediaxxInstance {
     std::string                                      pluginPath;
     std::string                                      dataDir;
     agentxx_mediaxx::MediaxxLocation                 location;
+    /// 附件转换结果文件名的序号（同一实例内递增，与时间戳一起保证名字不重复）
+    std::atomic<std::uint64_t>                       convertSeq{0};
     std::unique_ptr<agentxx_mediaxx::MediaxxLibrary> library;
     std::unique_ptr<agentxx_mediaxx::MediaxxWorker>  worker;
 };
@@ -923,7 +927,9 @@ static asio::awaitable<void> mountSetupAsync(
                 if (!c.library) {
                     return std::string{"{}"};
                 }
-                return mx::prepareAttachmentValue(*c.library, c.dataDir, tempDir, copy);
+                return mx::prepareAttachmentValue(
+                    *c.library, c.dataDir, tempDir, copy, c.convertSeq
+                );
             });
         },
         PointImplOptions{.timeoutMs = 30000, .ownerTag = "attachment"}

@@ -24,6 +24,8 @@ struct GgmlDevice {
 
 class GgmlEnv {
 public:
+    ~GgmlEnv();
+
     /// 初始化 ggml 与 llama 后端；重复调用没有副作用
     /// - 给了 [log] 时先安装日志转出：后端注册的日志会在这里打出来，先接住才不会
     ///   直接写 stderr 打乱 TUI 画面
@@ -46,7 +48,9 @@ public:
     std::string summary() const;
 
 private:
-    bool initialized_ = false;
+    bool            initialized_  = false;
+    bool            logInstalled_ = false; ///< 是否装了自己的日志回调
+    UpstreamLogState logState_;            ///< llama 日志回调要用的状态
 };
 
 } // namespace agentxx_ggml

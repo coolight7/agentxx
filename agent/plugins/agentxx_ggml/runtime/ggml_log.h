@@ -13,12 +13,13 @@
 
 namespace agentxx_ggml {
 
-/// 安装转出回调（重复调用只替换日志回调）
+/// 安装转出回调，回调要读的状态记在调用者持有的 [state] 里
 /// - [sink] 为空时日志被丢掉，不会写回 stderr
 /// - 必须在第一次调用 ggml / llama 之前安装，后端注册的那几行才接得住
-void installGgmlLogSink(LogFn sink);
+/// - 上游只保存一份回调：后安装的会覆盖先安装的，最近一次安装者负责清掉回调
+void installGgmlLogSink(UpstreamLogState& state, LogFn sink);
 
-/// 恢复 ggml 的默认回调（日志重新写 stderr）
-void clearGgmlLogSink();
+/// 清掉 [state] 里的日志出口并恢复 ggml 的默认回调（日志重新写 stderr）
+void clearGgmlLogSink(UpstreamLogState& state);
 
 } // namespace agentxx_ggml

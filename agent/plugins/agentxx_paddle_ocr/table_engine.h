@@ -9,6 +9,7 @@
 #include "onnx_runtime.h"
 #include "table_codec.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,9 @@ namespace agentxx_paddle_ocr {
 
 class TableEngine {
 public:
+    /// 换用共享的 ONNX Runtime 环境; 已有模型时不替换
+    void useRuntime(const std::shared_ptr<OrtRuntime>& runtime);
+
     /// 加载模型与同目录 inference.yml 里的结构字典
     bool ensureModel(const std::string& path, std::string& error);
 

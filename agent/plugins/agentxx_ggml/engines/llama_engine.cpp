@@ -377,7 +377,7 @@ private:
 LlamaEngine::LlamaEngine(int32_t threads, LogFn log)
     : threads_(threads), log_(std::move(log)) {
     if (log_) {
-        installGgmlLogSink(log_);
+        installGgmlLogSink(logState_, log_);
         logInstalled_ = true;
     }
 }
@@ -389,7 +389,7 @@ LlamaEngine::~LlamaEngine() {
     // 插件实例很快销毁时不该再有日志回调指向已释放的日志对象。
     // 多个实例共用同一个上游回调时，这里清掉的是最近一次安装的回调，
     // 只影响日志输出，不影响模型状态。
-    clearGgmlLogSink();
+    clearGgmlLogSink(logState_);
 }
 
 std::unique_ptr<LlmModel> LlamaEngine::load(const ModelSpec& spec, std::string& error) {

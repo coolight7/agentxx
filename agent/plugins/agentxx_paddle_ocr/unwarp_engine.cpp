@@ -34,6 +34,10 @@ bool UnwarpEngine::ensureModel(const std::string& path, std::string& error) {
     return true;
 }
 
+void UnwarpEngine::useRuntime(const std::shared_ptr<OrtRuntime>& runtime) {
+    model_.useRuntime(runtime);
+}
+
 void UnwarpEngine::unload() {
     model_.unload();
     path_.clear();

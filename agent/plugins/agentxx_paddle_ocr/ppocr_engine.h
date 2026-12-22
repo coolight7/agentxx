@@ -8,6 +8,7 @@
 #include "orient_engine.h"
 
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -24,6 +25,9 @@ using CancelCheck = std::function<bool()>;
 class PpOcrEngine {
 public:
     PpOcrEngine() = default;
+
+    /// 换用共享的 ONNX Runtime 环境; 已有模型时不替换
+    void useRuntime(const std::shared_ptr<OrtRuntime>& runtime);
 
     /// 识别一张图片
     /// - [modelDir] 已经解析好的模型根目录

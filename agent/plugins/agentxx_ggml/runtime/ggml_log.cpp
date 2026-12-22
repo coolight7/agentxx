@@ -2,8 +2,6 @@
 
 #include "llama.h"
 
-#include <mutex>
-#include <string>
 #include <string_view>
 #include <utility>
 
@@ -11,28 +9,22 @@ namespace agentxx_ggml {
 
 namespace {
 
-/// ggml / llama 的日志回调都是进程级的；这里用一个全局回调把日志转给插件日志。
-/// 多个插件实例只会影响"日志写到哪"，不参与模型状态，因此用互斥量保护即可。
-std::mutex g_logMutex;
-LogFn      g_logSink;
-/// 上一条转发的日志是否是警告以上；用于决定连续行（CONT）是否跟着转发
-bool g_logSinkOpen = false;
-
-void ggmlLogTrampoline(ggml_log_level level, const char* text, void*) {
-    if (text == nullptr) {
+void ggmlLogTrampoline(ggml_log_level level, const char* text, void* userData) {
+    if (text == nullptr || userData == nullptr) {
         return;
     }
+    auto& state = *static_cast<UpstreamLogState*>(userData);
     // 模型加载时会打上千行 INFO；只把警告与错误送到插件日志，否则 TUI 里会被日志冲满。
     const bool isWarn = level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR;
     const bool isCont = level == GGML_LOG_LEVEL_CONT;
     LogFn      sink;
     bool       forward = false;
     {
-        std::lock_guard<std::mutex> lock(g_logMutex);
-        sink    = g_logSink;
-        forward = isWarn || (isCont && g_logSinkOpen);
+        std::lock_guard<std::mutex> lock(state.mutex);
+        sink    = state.sink;
+        forward = isWarn || (isCont && state.sinkOpen);
         if (!isCont) {
-            g_logSinkOpen = isWarn;
+            state.sinkOpen = isWarn;
         }
     }
     if (!sink || !forward) {
@@ -50,21 +42,21 @@ void ggmlLogTrampoline(ggml_log_level level, const char* text, void*) {
 
 } // namespace
 
-void installGgmlLogSink(LogFn sink) {
+void installGgmlLogSink(UpstreamLogState& state, LogFn sink) {
     {
-        std::lock_guard<std::mutex> lock(g_logMutex);
-        g_logSink     = std::move(sink);
-        g_logSinkOpen = false;
+        std::lock_guard<std::mutex> lock(state.mutex);
+        state.sink     = std::move(sink);
+        state.sinkOpen = false;
     }
     // llama_log_set 内部同时设置 ggml 的回调，一处入口覆盖两边
-    llama_log_set(ggmlLogTrampoline, nullptr);
+    llama_log_set(ggmlLogTrampoline, &state);
 }
 
-void clearGgmlLogSink() {
+void clearGgmlLogSink(UpstreamLogState& state) {
     {
-        std::lock_guard<std::mutex> lock(g_logMutex);
-        g_logSink     = {};
-        g_logSinkOpen = false;
+        std::lock_guard<std::mutex> lock(state.mutex);
+        state.sink     = {};
+        state.sinkOpen = false;
     }
     llama_log_set(nullptr, nullptr);
 }

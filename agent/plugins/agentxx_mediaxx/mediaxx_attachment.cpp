@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
@@ -15,9 +16,6 @@
 namespace agentxx_mediaxx {
 
 namespace {
-
-/// 转换结果的序号 (同一进程内递增, 与时间戳一起保证名字不重复)
-std::atomic<uint64_t> g_convertSeq{0};
 
 /// 该类型的默认接受格式 (请求里没给 `accept` 时用)
 std::vector<std::string_view> defaultTargets(std::string_view type) {
@@ -150,7 +148,8 @@ std::string readString(const utilxx_base::Json& json, std::string_view key) {
 std::string makeOutputPath(
     std::string_view sessionTempDir,
     std::string_view dataDir,
-    std::string_view format
+    std::string_view format,
+    std::atomic<std::uint64_t>& convertSeq
 ) {
     std::error_code       ec;
     std::filesystem::path dir;
@@ -166,7 +165,7 @@ std::string makeOutputPath(
     if (ec) {
         return {};
     }
-    const auto        seq   = g_convertSeq.fetch_add(1, std::memory_order_relaxed);
+    const auto        seq   = convertSeq.fetch_add(1, std::memory_order_relaxed);
     const auto        now   = std::chrono::system_clock::now().time_since_epoch();
     const auto        stamp = std::chrono::duration_cast<std::chrono::microseconds>(now).count();
     const std::string name  = std::to_string(stamp) + "-" + std::to_string(seq)
@@ -250,7 +249,8 @@ std::string prepareAttachmentValue(
     MediaxxLibrary&  library,
     std::string_view dataDir,
     std::string_view sessionTempDir,
-    std::string_view payloadJson
+    std::string_view payloadJson,
+    std::atomic<std::uint64_t>& convertSeq
 ) {
     utilxx_base::Json payload;
     try {
@@ -305,7 +305,7 @@ std::string prepareAttachmentValue(
     }
 
     // 输出文件: 优先写会话临时目录 (随会话清理), 没拿到时退回插件数据目录
-    const std::string output = makeOutputPath(sessionTempDir, dataDir, format);
+    const std::string output = makeOutputPath(sessionTempDir, dataDir, format, convertSeq);
     if (output.empty()) {
         return "{}";
     }

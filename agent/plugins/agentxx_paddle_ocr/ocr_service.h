@@ -10,6 +10,7 @@
 #include "table_engine.h"
 #include "unwarp_engine.h"
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -43,6 +44,9 @@ struct OcrOutcome {
 /// 识别引擎集合: 每次任务由工作线程调用, 模型在多次调用之间复用
 class OcrPipeline {
 public:
+    /// 建一份各引擎共用的 ONNX Runtime 环境
+    OcrPipeline();
+
     /// 按配置加载需要的模型 (已加载且路径未变的直接复用)
     bool prepare(const OcrConfig& config, const std::string& modelDir, std::string& error);
 
@@ -62,6 +66,8 @@ public:
     bool loaded() const;
 
 private:
+    /// 各引擎共用的 ONNX Runtime 环境; 声明在引擎前, 最后析构
+    std::shared_ptr<OrtRuntime> runtime_;
     PpOcrEngine   ppocr_;
     LayoutEngine  layout_;
     OrientEngine  docOri_;

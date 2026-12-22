@@ -10,6 +10,7 @@
 #include "ocr_types.h"
 #include "onnx_runtime.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,9 @@ enum class OrientKind {
 
 class OrientEngine {
 public:
+    /// 换用共享的 ONNX Runtime 环境; 已有模型时不替换
+    void useRuntime(const std::shared_ptr<OrtRuntime>& runtime);
+
     /// 加载模型; 路径不变时直接复用
     bool ensureModel(const std::string& path, OrientKind kind, std::string& error);
 

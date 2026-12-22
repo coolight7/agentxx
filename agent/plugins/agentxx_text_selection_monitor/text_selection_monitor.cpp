@@ -40,6 +40,11 @@ public:
 
     static constexpr UINT WM_SELECTION_COMPLETE = WM_APP + 1;
 
+    /// 系统事件处理回调与低层鼠标回调没有上下文参数，只在本实例 worker 线程的
+    /// 消息循环里被调用：worker 线程把自己的实例记在线程本地变量里，回调从那里取。
+    /// 每个实例有自己的 worker 线程，互不影响。
+    inline static thread_local Impl* hookImpl = nullptr;
+
     Impl() :
         running_(false),
         debounceMs_(300),
@@ -121,7 +126,6 @@ public:
             return false;
         }
 
-        instancePtr() = this;
         running_.store(true);
 
         IUIAutomationElement* desktop = nullptr;
@@ -174,7 +178,6 @@ public:
             automation_ = nullptr;
         }
 
-        instancePtr() = nullptr;
         if (com_initialized_) {
             CoUninitialize();
             com_initialized_ = false;
@@ -201,7 +204,8 @@ private:
     }
 
     void workerLoop() {
-        hook_ = SetWinEventHook(
+        hookImpl = this;
+        hook_     = SetWinEventHook(
             EVENT_OBJECT_TEXTSELECTIONCHANGED,
             EVENT_OBJECT_TEXTSELECTIONCHANGED,
             nullptr,
@@ -213,6 +217,7 @@ private:
 
         if (!hook_) {
             XX_LOGE("TextSelectionMonitor: SetWinEventHook failed");
+            hookImpl = nullptr;
             running_.store(false);
             return;
         }
@@ -221,7 +226,8 @@ private:
         if (!mouseHook_) {
             XX_LOGE("TextSelectionMonitor: SetWindowsHookEx(WH_MOUSE_LL) failed");
             UnhookWinEvent(hook_);
-            hook_ = nullptr;
+            hook_    = nullptr;
+            hookImpl = nullptr;
             running_.store(false);
             return;
         }
@@ -230,6 +236,7 @@ private:
         while (running_.load()) {
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
                 if (msg.message == WM_QUIT) {
+                    hookImpl = nullptr;
                     return;
                 }
                 if (msg.message == WM_SELECTION_COMPLETE) {
@@ -247,11 +254,12 @@ private:
                 continue;
             }
         }
+        hookImpl = nullptr;
     }
 
     static LRESULT CALLBACK MouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
         if (nCode >= 0) {
-            Impl* self = instancePtr();
+            Impl* self = hookImpl;
             if (!self) {
                 return CallNextHookEx(nullptr, nCode, wParam, lParam);
             }
@@ -323,7 +331,7 @@ private:
             return;
         }
 
-        Impl* self = instancePtr();
+        Impl* self = hookImpl;
         if (!self || !self->running_.load()) {
             return;
         }
@@ -1244,11 +1252,6 @@ private:
                 listener(event);
             }
         }
-    }
-
-    static Impl*& instancePtr() {
-        static Impl* ptr = nullptr;
-        return ptr;
     }
 
     void delayMs(int ms) {

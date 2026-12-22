@@ -2,6 +2,7 @@
 #include "fmt/format.h"
 #include "text_selection_monitor.h"
 #include "text_selection_monitor_plugin.h"
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -228,6 +229,8 @@ struct TextSelectionHolder {
 
 struct TextSelectionPluginCtx : public PluginBase {
     TextSelectionHolder holder;
+    /// CDP WebSocket 连接 id 的序号（同一个插件实例内递增，连接名不重复）
+    std::atomic<uint64_t> cdpSeq{0};
 
     ~TextSelectionPluginCtx() override {
         holder.stop();
@@ -268,11 +271,11 @@ std::string cdpWsRoundTrip(
     if (!ctx.host || !ctx.iface.net || !ctx.iface.broadcasts) {
         return {};
     }
-    static std::atomic<uint64_t> seq{0};
-    const int                    waitMs = timeoutMs > 0 ? timeoutMs : 5000;
+    const int waitMs = timeoutMs > 0 ? timeoutMs : 5000;
 
     WsRoundTripState state;
-    state.connId = fmt::format("{}-{}", kPluginId, seq.fetch_add(1) + 1);
+    state.connId
+        = fmt::format("{}-{}", kPluginId, ctx.cdpSeq.fetch_add(1, std::memory_order_relaxed) + 1);
 
     const std::string topic = agentxx::plugin::netEventTopic(kPluginId);
     agentxx::plugin::declarePluginBroadcastNoWait(ctx.host,

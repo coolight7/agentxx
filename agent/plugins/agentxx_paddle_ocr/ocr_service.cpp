@@ -135,6 +135,15 @@ bool loadLocalImage(
     return true;
 }
 
+OcrPipeline::OcrPipeline()
+    : runtime_(std::make_shared<OrtRuntime>()) {
+    ppocr_.useRuntime(runtime_);
+    layout_.useRuntime(runtime_);
+    docOri_.useRuntime(runtime_);
+    unwarp_.useRuntime(runtime_);
+    table_.useRuntime(runtime_);
+}
+
 bool OcrPipeline::prepare(
     const OcrConfig&   config,
     const std::string& modelDir,

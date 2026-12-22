@@ -12,6 +12,8 @@
 
 #include "mediaxx_library.h"
 
+#include <atomic>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -29,7 +31,8 @@ std::string prepareAttachmentValue(
     MediaxxLibrary&  library,
     std::string_view dataDir,
     std::string_view sessionTempDir,
-    std::string_view payloadJson
+    std::string_view payloadJson,
+    std::atomic<std::uint64_t>& convertSeq
 );
 
 /// 载荷里的会话 id (`request.sessionId`; 空 = 没带)

@@ -239,6 +239,12 @@ bool PpOcrEngine::loadDictionary(
     return true;
 }
 
+void PpOcrEngine::useRuntime(const std::shared_ptr<OrtRuntime>& runtime) {
+    det_.useRuntime(runtime);
+    rec_.useRuntime(runtime);
+    cls_.useRuntime(runtime);
+}
+
 bool PpOcrEngine::loaded() const {
     return det_.loaded() && rec_.loaded() && !keys_.empty();
 }

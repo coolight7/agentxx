@@ -9,6 +9,7 @@
 #include "ocr_types.h"
 #include "onnx_runtime.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,9 @@ namespace agentxx_paddle_ocr {
 
 class LayoutEngine {
 public:
+    /// 换用共享的 ONNX Runtime 环境; 已有模型时不替换
+    void useRuntime(const std::shared_ptr<OrtRuntime>& runtime);
+
     /// 按需加载模型 (路径不变时复用)
     bool ensureModel(const OcrConfig& config, const std::string& modelDir, std::string& error);
 

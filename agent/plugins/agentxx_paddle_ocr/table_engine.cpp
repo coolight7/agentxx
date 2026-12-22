@@ -91,6 +91,10 @@ bool TableEngine::ensureModel(const std::string& path, std::string& error) {
     return true;
 }
 
+void TableEngine::useRuntime(const std::shared_ptr<OrtRuntime>& runtime) {
+    model_.useRuntime(runtime);
+}
+
 void TableEngine::unload() {
     model_.unload();
     path_.clear();

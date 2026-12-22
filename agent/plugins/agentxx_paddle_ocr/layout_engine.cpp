@@ -157,6 +157,10 @@ RegionKind layoutKindFromLabel(std::string_view label) {
     return RegionKind::Text;
 }
 
+void LayoutEngine::useRuntime(const std::shared_ptr<OrtRuntime>& runtime) {
+    model_.useRuntime(runtime);
+}
+
 bool LayoutEngine::loaded() const {
     return model_.loaded();
 }

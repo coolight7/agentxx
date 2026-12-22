@@ -22,6 +22,15 @@ struct AudioDevice {
     std::string name;    ///< 设备名（取不到为空）
 };
 
+/// audiocpp 日志回调要用的状态；回调在别的线程触发，经互斥量访问
+struct AudioLogState {
+    UpstreamLogState log;
+    /// 日志里认出的设备（后端初始化时打印的那些行）
+    std::vector<AudioDevice> devices;
+    /// 正在读哪个后端的设备块（空 = 不在设备块里）
+    std::string deviceBlock;
+};
+
 class AudioEngine {
 public:
     AudioEngine(std::string backend, int32_t device, int32_t threads, LogFn log);
@@ -53,6 +62,7 @@ private:
     int32_t           threads_ = 0;
     LogFn             log_;
     bool              logInstalled_ = false; ///< 是否装了自己的日志回调
+    mutable AudioLogState logState_; ///< 日志回调要用的状态与设备表
     audiocpp_registry* registry_ = nullptr;
 };
 

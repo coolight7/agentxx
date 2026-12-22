@@ -18,22 +18,19 @@ namespace agentxx_ggml {
 
 namespace {
 
-/// sd.cpp 的日志回调也是进程级的，处理和 llama 一样：只影响日志去向。
-std::mutex g_logMutex;
-LogFn      g_logSink;
-
-void sdLogTrampoline(sd_log_level_t level, const char* text, void*) {
-    if (text == nullptr) {
+void sdLogTrampoline(sd_log_level_t level, const char* text, void* userData) {
+    if (text == nullptr || userData == nullptr) {
         return;
     }
     // 只转发警告与错误：加载模型时上游会输出大量进度行。
     if (level != SD_LOG_WARN && level != SD_LOG_ERROR) {
         return;
     }
+    auto& state = *static_cast<UpstreamLogState*>(userData);
     LogFn sink;
     {
-        std::lock_guard<std::mutex> lock(g_logMutex);
-        sink = g_logSink;
+        std::lock_guard<std::mutex> lock(state.mutex);
+        sink = state.sink;
     }
     if (!sink) {
         return;
@@ -45,11 +42,6 @@ void sdLogTrampoline(sd_log_level_t level, const char* text, void*) {
     if (!line.empty()) {
         sink(line);
     }
-}
-
-void setProcessLogSink(LogFn sink) {
-    std::lock_guard<std::mutex> lock(g_logMutex);
-    g_logSink = std::move(sink);
 }
 
 /// 把稳定的选项类型写进 sd 的字符串键选项表
@@ -529,17 +521,24 @@ private:
 SdEngine::SdEngine(int32_t threads, std::string backend, LogFn log)
     : threads_(threads), backend_(std::move(backend)), log_(std::move(log)) {
     if (log_) {
-        setProcessLogSink(log_);
-        sd_set_log_callback(sdLogTrampoline, nullptr);
+        {
+            std::lock_guard<std::mutex> lock(logState_.mutex);
+            logState_.sink = log_;
+        }
+        sd_set_log_callback(sdLogTrampoline, &logState_);
         logInstalled_ = true;
     }
 }
 
 SdEngine::~SdEngine() {
-    if (logInstalled_) {
-        setProcessLogSink({});
-        sd_set_log_callback(nullptr, nullptr);
+    if (!logInstalled_) {
+        return;
     }
+    {
+        std::lock_guard<std::mutex> lock(logState_.mutex);
+        logState_.sink = {};
+    }
+    sd_set_log_callback(nullptr, nullptr);
 }
 
 std::unique_ptr<ImageModel> SdEngine::load(const ModelSpec& spec, std::string& error) {

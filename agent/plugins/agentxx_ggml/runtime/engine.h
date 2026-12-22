@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -18,6 +19,16 @@ using CancelCheck = std::function<bool()>;
 
 /// 日志出口（由插件层接到 ctx.log）；runtime/ 不依赖插件 SDK
 using LogFn = std::function<void(std::string_view)>;
+
+/// 上游库（llama.cpp / stable-diffusion.cpp / audiocpp）的日志回调状态。
+///
+/// 上游的日志回调都是进程级的全局函数，这里把回调要用的状态放进持有它的
+/// 对象，调用回调时通过 user_data 交回，这样不依赖函数内的静态变量。
+struct UpstreamLogState {
+    std::mutex mutex; ///< 回调可能在别的线程触发，保护下面两个字段
+    LogFn      sink;  ///< 日志出口；空表示丢弃
+    bool       sinkOpen = false; ///< 上一条转发的日志是警告以上；连续行据此决定是否转发
+};
 
 /// 文本生成请求
 struct LlmRequest {
