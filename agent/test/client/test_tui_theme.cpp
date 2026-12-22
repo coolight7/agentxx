@@ -153,6 +153,32 @@ void testDimUsesCellBackground() {
     XX_TEST_EXPECT_EQ(outerFgScreen.CellAt(0, 0).foreground_color, Color::RGB(180, 180, 180));
 }
 
+/// 主题配色表: 两套主题的字段取值 (同一张配色表生成) 与名称 / 背景标记
+void testThemePalette() {
+    const TUITheme dark  = TUITheme::darkTheme();
+    const TUITheme light = TUITheme::lightTheme();
+    XX_TEST_EXPECT_EQ(dark.name, std::string("Dark"));
+    XX_TEST_EXPECT_EQ(light.name, std::string("Light"));
+    XX_TEST_EXPECT_FALSE(dark.lightBackground);
+    XX_TEST_EXPECT_TRUE(light.lightBackground);
+
+    XX_TEST_EXPECT_EQ(dark.backgroundColor, Color::RGB(0, 0, 0));
+    XX_TEST_EXPECT_EQ(light.backgroundColor, Color::RGB(255, 255, 255));
+    XX_TEST_EXPECT_EQ(dark.thinkingColor, Color::RGB(245, 245, 52));
+    XX_TEST_EXPECT_EQ(light.thinkingColor, Color::Yellow4);
+    XX_TEST_EXPECT_EQ(dark.buttonBgColor, Color::RGBA(102, 204, 255, 100));
+    XX_TEST_EXPECT_EQ(light.buttonBgColor, Color::RGBA(102, 204, 255, 128));
+    XX_TEST_EXPECT_EQ(dark.buttonActiveTextColor, Color::RGB(0, 0, 0));
+    XX_TEST_EXPECT_EQ(light.buttonActiveTextColor, Color::White);
+    XX_TEST_EXPECT_EQ(dark.surfaceColor, Color::RGB(27, 30, 36));
+    XX_TEST_EXPECT_EQ(light.surfaceHeaderColor, Color::RGB(223, 233, 245));
+    XX_TEST_EXPECT_EQ(dark.surfaceScrimColor, Color::RGB(0, 0, 0));
+    XX_TEST_EXPECT_EQ(light.surfaceErrorHeaderColor, Color::RGB(252, 233, 233));
+
+    XX_TEST_EXPECT_TRUE(dark.markdownTheme.name == "Dark");
+    XX_TEST_EXPECT_TRUE(light.markdownTheme.name == "Light");
+}
+
 /// 终端不报告颜色支持 (如 NO_COLOR): 主题各色被降级为终端默认色, 无法混合,
 /// 退回终端 `dim` 属性
 void testDimWithoutColorSupport() {
@@ -179,6 +205,7 @@ TestResult testTuiTheme() {
     testDimLightTheme();
     testDimUsesCellBackground();
     testDimWithoutColorSupport();
+    testThemePalette();
 
     return TestResult{g_tui_theme_passed, g_tui_theme_failed};
 }

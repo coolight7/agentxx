@@ -1088,10 +1088,21 @@
   tui_surface ui_items ui_kit tui_widget tui_model tui_form` 全绿（5480 通过）；
   `client_plugins` 全绿（1420 通过）。`test_tui_context_overlay` 两处首帧预览断言随列宽
   截断（最小预算 8 列 → `You a...`）更新，重跑全绿（98 通过）。
+- 主题两套配色按一张表生成（O-12）：`tui_theme.cpp` 新增 `ThemeColorValue`（只存 RGB/RGBA
+  分量或调色板下标，建主题时按当前终端颜色能力构造 `ftxui::Color`，避免静态初始化时就被
+  降级成默认色）与 `ThemeColorRow{字段, 深色值, 浅色值}` 配色表；`buildTheme(bool)` 统一赋色
+  并选 markdown 主题（`lightMarkdownTheme` / `darkMarkdownTheme`），`lightTheme()` /
+  `darkTheme()` 只调它；注释里写错的颜色说明同步改对（两套 `buttonTextColor` 都是 #000，
+  深色 `blockColor` 是 #191e23）。`test_tui_theme.cpp` 补 `testThemePalette` 核对两套
+  字段取值与 markdown 主题名。
+- 验证（O-12）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+  boundaries tui_theme tui_settings tui_tool_header tui_scroll ui_snapshot tui_ui_items
+  tui_interrupt tui_surface ui_items ui_kit tui_widget tui_model tui_form tui_input
+  tui_context_overlay tui_sidebar tui_stream tui_lazy_view` 全绿（9832 通过）。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
   L-3（未用配置加载入口与默认值集中）、M-1 / M-2 / M-3 / M-5 / M-6 / M-7 / M-8 / M-10 /
   M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1 / O-2 / O-3 /
-  O-4 / O-5 / O-7 / O-8 / O-9 / O-12。
+  O-4 / O-5 / O-7 / O-8 / O-9。
 
 ### 第 6 批：插件群与 benchmark
 
