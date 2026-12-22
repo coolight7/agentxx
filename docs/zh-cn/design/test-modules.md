@@ -11,7 +11,7 @@ path/to/agentxx_test --fail-fast        # 遇到失败立即终止
 path/to/agentxx_test string_util regex  # 只跑指定模块
 ```
 
-模块总数: 152 (同步 76 / 异步 76)
+模块总数: 154 (同步 78 / 异步 76)
 
 | 模块 | 调度 | 构建 |
 |---|---|---|
@@ -23,6 +23,7 @@ path/to/agentxx_test string_util regex  # 只跑指定模块
 | `control_uri` | 同步 | 通用 |
 | `control_mcp` | 同步 | 通用 |
 | `config_keys` | 同步 | 通用 |
+| `config_map` | 同步 | 通用 |
 | `log_modules` | 同步 | 通用 |
 | `task_scope` | 同步 | 通用 |
 | `string_util` | 同步 | 通用 |
@@ -85,6 +86,7 @@ path/to/agentxx_test string_util regex  # 只跑指定模块
 | `ui_snapshot` | 同步 | 仅 client |
 | `tui_model` | 同步 | 仅 client |
 | `jsonl_runner` | 同步 | 仅 client |
+| `training_mode` | 同步 | 仅 client |
 | `ui_capabilities` | 同步 | 仅 client |
 | `sessionId` | 同步 | 仅 client |
 | `mermaid_state` | 同步 | 仅 client |
