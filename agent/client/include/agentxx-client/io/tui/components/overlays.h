@@ -315,7 +315,7 @@ private:
 ///
 /// 条目按分组显示 (分组标题行不可选中/点击, 见 [UiActionItem::group]):
 /// - 界面: 主题切换 (Dark/Light) / 动画等级 (Disabled/Low/Medium/High/Ultra) /
-///   界面语言 (简体中文 zh-cn / English en-us; 见 TuiI18n 翻译表)
+///   界面语言 (简体中文 zh-cn / English en-us; 见 tui_i18n.h 翻译表)
 /// - 显示: 日志等级 (Trace/Debug/Info/Warn/Error/Out) / 末尾思考展示模式
 ///   (Auto Expand / Single Line); 均见 TUISettings
 /// - 更新: 启动时检查更新开关 + "检查更新"条目 (发起一次即时检查, 有新版本时

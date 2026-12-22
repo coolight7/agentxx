@@ -1992,7 +1992,7 @@ TestResult testTuiScroll() {
     XX_TEST_EXPECT_TRUE(true);
 
     // 消息列表头部角色标签 ([Think]/[Tool]/[System]/[Tip]) 随界面语言切换
-    // (见 TuiI18n): 本模块断言英文标签, 固定界面语言为英文, 避免跟随系统语言
+    // (见翻译表): 本模块断言英文标签, 固定界面语言为英文, 避免跟随系统语言
     auto&      tuiSettings = TUISettings::instance();
     const auto savedLang   = tuiSettings.language();
     tuiSettings.setLanguage(TuiLanguage::EnUs);

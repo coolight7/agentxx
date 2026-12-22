@@ -184,7 +184,7 @@ void ModelSelectorOverlay::close() {
 
 namespace {
 
-/// 带语言键的文本 (缺键回退 fallback, 见 TuiI18n)
+/// 带语言键的文本 (缺键回退 fallback, 见 tui_i18n.h)
 pluginxx::ui::TextValue trText(std::string_view key, std::string_view fallback) {
     pluginxx::ui::TextValue v;
     v.key.assign(key);

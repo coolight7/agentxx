@@ -814,7 +814,7 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
     完成后显示按键提示 (banner itemKey 计入
     connState+startupProgress 使 LazyScrollable 缓存失效重建)
     远程模式由 mode_runners 连接协程驱动 (ConnState 存于 TUIRenderState::connState)
-  - 多语言与国际化 (TuiI18n): 界面显示语言已完全与 YAML 解耦，统一由 TUI 设置窗口直接切换并持久化到 `{dataDir}/sqlite/global.db` 的 `tui.lang` (支持 Auto 自动识别系统语言 / ZhCn 简体中文 / EnUs 英文)，运行时无锁查表且支持格式化占位符。会话与模型提示词语言则由 Agent 端独立支持 `getLanguage/setLanguage`
+  - 多语言与国际化 (tui_i18n.h 翻译表): 界面显示语言已完全与 YAML 解耦，统一由 TUI 设置窗口直接切换并持久化到 `{dataDir}/sqlite/global.db` 的 `tui.lang` (支持 Auto 自动识别系统语言 / ZhCn 简体中文 / EnUs 英文)，运行时无锁查表且支持格式化占位符。会话与模型提示词语言则由 Agent 端独立支持 `getLanguage/setLanguage`
     消息列表的角色标签与 Tip 级别文本同样随语言切换 (折叠态形如
     `+ [Think] ...` / `+ [Tip] Warn · ...`，中文为 `+ [思考] ...` /
     `+ [提示] 警告 · ...`；展开态只显示 `- [Tip] Warn` 前缀, 正文在下一行;

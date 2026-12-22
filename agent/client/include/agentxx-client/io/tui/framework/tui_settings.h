@@ -39,7 +39,7 @@ enum class TailThinkingMode : int {
 
 /// 界面语言 (自动 / 简体中文 / English)
 ///
-/// 语言取值供界面翻译表 [TuiI18n](/agent/client/include/agentxx-client/io/tui/framework/tui_i18n.h)
+/// 语言取值供界面翻译表 [tui_i18n.h](/agent/client/include/agentxx-client/io/tui/framework/tui_i18n.h)
 /// 查询使用: 界面代码只写翻译 key, 展示文本由实际生效语言决定。
 /// - Auto: 自动检测当前系统语言环境, 在已支持语言列表中选择语言使用 (默认)
 /// - ZhCn: 简体中文 (zh-cn)

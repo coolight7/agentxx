@@ -522,7 +522,7 @@ std::vector<InterruptView::ResolvedSegment> InterruptView::segmentsOrDefault(
 ) const {
     auto segs = resolveSegments(segments);
     if (segments.empty()) {
-        // 描述未声明分段: 用客户端默认前缀 (语言随 TuiI18n)
+        // 描述未声明分段: 用客户端默认前缀 (语言随翻译表)
         segs.push_back(ResolvedSegment{std::string{tr("interrupt.header")}, "accent", true, false});
     }
     return segs;

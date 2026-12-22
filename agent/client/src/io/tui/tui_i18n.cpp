@@ -9,25 +9,19 @@ namespace agentxx::client {
 // 翻译表
 //
 // 条目 = { key, en, zh }: en 列等于原英文界面文本 (默认回退), zh 列是简体中文。
-// 界面代码只引用 key, 展示文本完全由当前语言决定 (见 TuiI18n::t)。
+// 界面代码只引用 key, 展示文本完全由当前语言决定 (见 tr)。
 //
 // 约定 (与 tui_i18n.h 一致):
 // - 日志前缀与协议字段标签 (role/args:/result:/
 //   tool_calls: 等) 属技术字段, 不翻译
 // - 插件提供的内容 (工具名/面板/Info 段) 由插件方决定, 不经本表
-// - 含格式占位符的条目用 {} (fmt 语义), 调用侧经 TuiI18n::t(key, args...)
+// - 含格式占位符的条目用 {} (fmt 语义), 调用侧经 trf(key, args...)
 //   填充
 // ---------------------------------------------------------------------------
 
 namespace {
 
-struct Entry {
-    const char* key;
-    const char* en;
-    const char* zh;
-};
-
-constexpr Entry kTable[] = {
+constexpr TuiI18nEntry kTable[] = {
   // ---- banner (消息列表空状态) ----
     {"banner.connecting",               "server-io is starting...",                                                      "server-io 正在启动中..."                                                                             },
     {"banner.failed",                   "  server-io connection failed  ",                                               "  server-io 连接失败  "                                                                               },
@@ -404,7 +398,7 @@ struct LangTables {
     LangTables() {
         map.reserve(std::size(kTable));
         for (const auto& e : kTable) {
-            map.emplace(e.key, std::make_pair(std::string_view{e.en}, std::string_view{e.zh}));
+            map.emplace(e.key, std::make_pair(e.en, e.zh));
         }
     }
 };
@@ -416,12 +410,11 @@ const LangTables& tables() {
 
 } // namespace
 
-TuiI18n& TuiI18n::instance() {
-    static TuiI18n inst;
-    return inst;
+std::span<const TuiI18nEntry> tuiI18nEntries() noexcept {
+    return kTable;
 }
 
-std::string_view TuiI18n::t(std::string_view key) const noexcept {
+std::string_view tr(std::string_view key) noexcept {
     const auto& tbl = tables().map;
     const auto  it  = tbl.find(key);
     if (it == tbl.end()) {

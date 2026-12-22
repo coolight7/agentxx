@@ -1623,7 +1623,7 @@ void testTuiToolHeaderFailed() {
         false // 展开
     );
     XX_TEST_EXPECT_TRUE(
-        fExpanded.plainRender().find(TuiI18n::instance().t("tool.result")) != std::string::npos
+        fExpanded.plainRender().find(tr("tool.result")) != std::string::npos
     );
     XX_TEST_EXPECT_TRUE(fExpanded.plainRender().find("[Error] exit code 1") != std::string::npos);
     XX_TEST_EXPECT_TRUE(fExpanded.render().find("255;85;85") != std::string::npos);
@@ -2116,7 +2116,7 @@ void testTuiToolHeaderEditDiffStat() {
 }
 
 TestResult testTuiToolHeader() {
-    // 消息列表头部角色标签 ([Tool]/[Think] 等) 随界面语言切换 (见 TuiI18n):
+    // 消息列表头部角色标签 ([Tool]/[Think] 等) 随界面语言切换 (见翻译表):
     // 本模块断言英文标签, 固定界面语言为英文, 避免跟随系统语言
     auto&      tuiSettings = TUISettings::instance();
     const auto savedLang   = tuiSettings.language();

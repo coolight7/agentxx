@@ -1067,10 +1067,19 @@
   --log-level warn boundaries tui_settings tui_interrupt tui_context_overlay tui_surface
   tui_model tui_form tui_input tui_widget ui_items ui_kit ui_snapshot tui_ui_items tui_theme
   tui_tool_header` 全绿（3334 通过）。
+- 翻译表去掉单例并加自检（O-11）：`TuiI18n` 类与 `instance()` 删除，查词改为普通函数
+  `tr(key)` / `trf(key, args...)`（`tr` 声明在 `tui_i18n.h`，实现在 `tui_i18n.cpp`），
+  各调用点（`input_bar`、`file_picker_overlay`、`message_list`、测试）改调 `tr` / `trf`；
+  新增 `tuiI18nEntries()` 返回整张翻译表（`TuiI18nEntry{key, en, zh}`），测试
+  `test_i18n_table_integrity` 核对 key 唯一、两列译文非空、占位符一一对应
+  （跳过转义的 `{{` / `}}`）。文档与注释里的 `TuiI18n` 引用同步改为翻译表。
+- 验证（O-11）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+  boundaries tui_settings tui_tool_header tui_interrupt tui_surface tui_scroll tui_ui_items
+  ui_snapshot tui_model tui_form tui_input tui_widget` 全绿（5297 通过）。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
   L-3（未用配置加载入口与默认值集中）、M-1 / M-2 / M-3 / M-5 / M-6 / M-7 / M-8 / M-10 /
   M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1 / O-2 / O-3 /
-  O-4 / O-5 / O-7 / O-8 / O-9 / O-10 / O-11 / O-12。
+  O-4 / O-5 / O-7 / O-8 / O-9 / O-10 / O-12。
 
 ### 第 6 批：插件群与 benchmark
 

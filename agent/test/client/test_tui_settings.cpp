@@ -20,6 +20,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -250,7 +251,6 @@ void test_match_supported_language() {
 void test_auto_language_detection() {
     auto& settings = TUISettings::instance();
     auto& env      = utilxx_base::ApplicationEnv::instance();
-    auto& i18n     = TuiI18n::instance();
 
     // 模拟系统语言: 产品按 POSIX 优先级读取 LC_ALL -> LC_MESSAGES -> LANG -> LANGUAGE,
     // 只改 LANG 时会被运行环境里已有的 LC_ALL 覆盖 (同一份测试在不同 shell 下结果不同)。
@@ -289,33 +289,33 @@ void test_auto_language_detection() {
     settings.refreshAutoLanguage();
     XX_TEST_EXPECT_TRUE(settings.effectiveLanguage() == TuiLanguage::EnUs);
     XX_TEST_EXPECT_EQ(settings.languageCode(), std::string("en"));
-    XX_TEST_EXPECT_EQ(i18n.t("settings.title"), std::string_view("Settings"));
+    XX_TEST_EXPECT_EQ(tr("settings.title"), std::string_view("Settings"));
 
     // 模拟中文系统环境
     simLocale("zh_CN.UTF-8");
     settings.refreshAutoLanguage();
     XX_TEST_EXPECT_TRUE(settings.effectiveLanguage() == TuiLanguage::ZhCn);
     XX_TEST_EXPECT_EQ(settings.languageCode(), std::string("zh-cn"));
-    XX_TEST_EXPECT_EQ(i18n.t("settings.title"), std::string_view("设置"));
+    XX_TEST_EXPECT_EQ(tr("settings.title"), std::string_view("设置"));
 
     // 模拟其它语言系统环境 (回退 EnUs)
     simLocale("ja_JP.UTF-8");
     settings.refreshAutoLanguage();
     XX_TEST_EXPECT_TRUE(settings.effectiveLanguage() == TuiLanguage::EnUs);
     XX_TEST_EXPECT_EQ(settings.languageCode(), std::string("en"));
-    XX_TEST_EXPECT_EQ(i18n.t("settings.title"), std::string_view("Settings"));
+    XX_TEST_EXPECT_EQ(tr("settings.title"), std::string_view("Settings"));
 
     // 当用户显式指定语言时, effectiveLanguage 忽略系统环境
     settings.setLanguage(TuiLanguage::ZhCn);
     XX_TEST_EXPECT_TRUE(settings.effectiveLanguage() == TuiLanguage::ZhCn);
     XX_TEST_EXPECT_EQ(settings.languageCode(), std::string("zh-cn"));
-    XX_TEST_EXPECT_EQ(i18n.t("settings.title"), std::string_view("设置"));
+    XX_TEST_EXPECT_EQ(tr("settings.title"), std::string_view("设置"));
 
     settings.setLanguage(TuiLanguage::EnUs);
     simLocale("zh_CN.UTF-8");
     XX_TEST_EXPECT_TRUE(settings.effectiveLanguage() == TuiLanguage::EnUs);
     XX_TEST_EXPECT_EQ(settings.languageCode(), std::string("en"));
-    XX_TEST_EXPECT_EQ(i18n.t("settings.title"), std::string_view("Settings"));
+    XX_TEST_EXPECT_EQ(tr("settings.title"), std::string_view("Settings"));
 
     // 按语言代码切换: 传入 auto 时设置为 Auto, 但 languageCode 始终返回具体语言代码
     settings.setLanguageByCode("auto");
@@ -355,40 +355,83 @@ void test_language_set_get() {
 
 void test_i18n_lookup_switches_with_language() {
     auto& settings = TUISettings::instance();
-    auto& i18n     = TuiI18n::instance();
 
     // 默认简体中文
     settings.setLanguage(TuiLanguage::ZhCn);
-    XX_TEST_EXPECT_EQ(i18n.t("settings.title"), std::string_view("设置"));
-    XX_TEST_EXPECT_EQ(i18n.t("session.new"), std::string_view("[ + 新会话 ]"));
+    XX_TEST_EXPECT_EQ(tr("settings.title"), std::string_view("设置"));
+    XX_TEST_EXPECT_EQ(tr("session.new"), std::string_view("[ + 新会话 ]"));
     // 带格式参数的查询
-    XX_TEST_EXPECT_EQ(i18n.t("settings.themeValue", "Dark"), std::string("主题: Dark"));
+    XX_TEST_EXPECT_EQ(trf("settings.themeValue", "Dark"), std::string("主题: Dark"));
     // 消息列表角色标签 (值自带首尾空格, 拼在 1 列折叠标记后) 与 Tip 前缀/级别文本
-    XX_TEST_EXPECT_EQ(i18n.t("msg.roleThink"), std::string_view(" [思考] "));
-    XX_TEST_EXPECT_EQ(i18n.t("msg.roleTool"), std::string_view(" [工具] "));
-    XX_TEST_EXPECT_EQ(i18n.t("msg.roleSystem"), std::string_view(" [系统] "));
+    XX_TEST_EXPECT_EQ(tr("msg.roleThink"), std::string_view(" [思考] "));
+    XX_TEST_EXPECT_EQ(tr("msg.roleTool"), std::string_view(" [工具] "));
+    XX_TEST_EXPECT_EQ(tr("msg.roleSystem"), std::string_view(" [系统] "));
     // 事件消息头前缀 (事件名单独渲染, 前缀用高亮色、折叠时名字与内容弱化)
-    XX_TEST_EXPECT_EQ(i18n.t("msg.eventPrefix"), std::string_view(" [事件] "));
-    XX_TEST_EXPECT_EQ(i18n.t("msg.tipLevelInfo"), std::string_view("信息"));
-    XX_TEST_EXPECT_EQ(i18n.t("msg.tipLevelWarn"), std::string_view("警告"));
-    XX_TEST_EXPECT_EQ(i18n.t("msg.tipLevelError"), std::string_view("错误"));
-    XX_TEST_EXPECT_EQ(i18n.t("msg.tipPrefix", "警告"), std::string(" [提示] 警告"));
+    XX_TEST_EXPECT_EQ(tr("msg.eventPrefix"), std::string_view(" [事件] "));
+    XX_TEST_EXPECT_EQ(tr("msg.tipLevelInfo"), std::string_view("信息"));
+    XX_TEST_EXPECT_EQ(tr("msg.tipLevelWarn"), std::string_view("警告"));
+    XX_TEST_EXPECT_EQ(tr("msg.tipLevelError"), std::string_view("错误"));
+    XX_TEST_EXPECT_EQ(trf("msg.tipPrefix", "警告"), std::string(" [提示] 警告"));
     // 未配置 key: 原样返回 key 本身
-    XX_TEST_EXPECT_EQ(i18n.t("no.such.key"), std::string_view("no.such.key"));
+    XX_TEST_EXPECT_EQ(tr("no.such.key"), std::string_view("no.such.key"));
 
     // 切换到 English
     settings.setLanguage(TuiLanguage::EnUs);
-    XX_TEST_EXPECT_EQ(i18n.t("settings.title"), std::string_view("Settings"));
-    XX_TEST_EXPECT_EQ(i18n.t("session.new"), std::string_view("[ + New Session ]"));
-    XX_TEST_EXPECT_EQ(i18n.t("settings.themeValue", "Dark"), std::string("Theme: Dark"));
-    XX_TEST_EXPECT_EQ(i18n.t("msg.roleThink"), std::string_view(" [Think] "));
-    XX_TEST_EXPECT_EQ(i18n.t("msg.roleTool"), std::string_view(" [Tool] "));
-    XX_TEST_EXPECT_EQ(i18n.t("msg.roleSystem"), std::string_view(" [System] "));
-    XX_TEST_EXPECT_EQ(i18n.t("msg.eventPrefix"), std::string_view(" [Event] "));
-    XX_TEST_EXPECT_EQ(i18n.t("msg.tipPrefix", "Warn"), std::string(" [Tip] Warn"));
+    XX_TEST_EXPECT_EQ(tr("settings.title"), std::string_view("Settings"));
+    XX_TEST_EXPECT_EQ(tr("session.new"), std::string_view("[ + New Session ]"));
+    XX_TEST_EXPECT_EQ(trf("settings.themeValue", "Dark"), std::string("Theme: Dark"));
+    XX_TEST_EXPECT_EQ(tr("msg.roleThink"), std::string_view(" [Think] "));
+    XX_TEST_EXPECT_EQ(tr("msg.roleTool"), std::string_view(" [Tool] "));
+    XX_TEST_EXPECT_EQ(tr("msg.roleSystem"), std::string_view(" [System] "));
+    XX_TEST_EXPECT_EQ(tr("msg.eventPrefix"), std::string_view(" [Event] "));
+    XX_TEST_EXPECT_EQ(trf("msg.tipPrefix", "Warn"), std::string(" [Tip] Warn"));
 
     // 恢复默认 (简体中文)
     settings.setLanguage(TUISettings::kDefaultLanguage);
+}
+
+/// 翻译表自检: key 唯一、两列译文非空、占位符一一对应
+void test_i18n_table_integrity() {
+    const auto entries = tuiI18nEntries();
+    XX_TEST_EXPECT_TRUE(!entries.empty());
+
+    /// 取格式占位符 (跳过转义的 {{ 与 }})
+    auto placeholders = [](std::string_view text) {
+        std::vector<std::string_view> out;
+        for (size_t i = 0; i < text.size();) {
+            if (text[i] == '{') {
+                if (i + 1 < text.size() && text[i + 1] == '{') {
+                    i += 2;
+                    continue;
+                }
+                const size_t close = text.find('}', i + 1);
+                if (close == std::string_view::npos) {
+                    break;
+                }
+                out.push_back(text.substr(i, close - i + 1));
+                i = close + 1;
+                continue;
+            }
+            if (text[i] == '}' && i + 1 < text.size() && text[i + 1] == '}') {
+                i += 2;
+                continue;
+            }
+            ++i;
+        }
+        return out;
+    };
+    auto hasText = [](std::string_view text) {
+        return text.find_first_not_of(" \t") != std::string_view::npos;
+    };
+
+    std::unordered_set<std::string_view> keys;
+    for (const auto& e : entries) {
+        XX_TEST_EXPECT_TRUE(keys.insert(e.key).second); // key 唯一
+        XX_TEST_EXPECT_TRUE(hasText(e.key));
+        XX_TEST_EXPECT_TRUE(hasText(e.en));
+        XX_TEST_EXPECT_TRUE(hasText(e.zh));
+        XX_TEST_EXPECT_TRUE(placeholders(e.en) == placeholders(e.zh));
+    }
 }
 
 void test_tail_thinking_mode_set_get() {
@@ -1142,10 +1185,10 @@ void test_tui_info_footer_auth_button() {
     tui->refreshRenderContext();
     auto zhAsk = renderFooterText(tui);
     XX_TEST_EXPECT_TRUE(
-        zhAsk.find(std::string(TuiI18n::instance().t("info.authAsk"))) != std::string::npos
+        zhAsk.find(std::string(tr("info.authAsk"))) != std::string::npos
     );
     XX_TEST_EXPECT_TRUE(
-        zhAsk.find(std::string(TuiI18n::instance().t("info.authFull"))) == std::string::npos
+        zhAsk.find(std::string(tr("info.authFull"))) == std::string::npos
     );
 
     tui->onPeerMessage(agentxx::agent::WireMessage{
@@ -1154,10 +1197,10 @@ void test_tui_info_footer_auth_button() {
     tui->refreshRenderContext();
     auto zhFull = renderFooterText(tui);
     XX_TEST_EXPECT_TRUE(
-        zhFull.find(std::string(TuiI18n::instance().t("info.authFull"))) != std::string::npos
+        zhFull.find(std::string(tr("info.authFull"))) != std::string::npos
     );
     XX_TEST_EXPECT_TRUE(
-        zhFull.find(std::string(TuiI18n::instance().t("info.authAsk"))) == std::string::npos
+        zhFull.find(std::string(tr("info.authAsk"))) == std::string::npos
     );
 
     // 英文: 同一状态使用英文文案 (翻译表生效)
@@ -1320,7 +1363,7 @@ void test_tui_manual_update_check_toast() {
     noUpdate.hasUpdate = false;
     noUpdate.latestTag = "v0.0.1";
     tui->showUpdateCheckResult(noUpdate);
-    XX_TEST_EXPECT_EQ(tui->toastText(), std::string(TuiI18n::instance().t("toast.updateLatest")));
+    XX_TEST_EXPECT_EQ(tui->toastText(), std::string(tr("toast.updateLatest")));
 
     // 2. 检查失败: 提示带失败原因
     agentxx::client::UpdateCheckResult failed;
@@ -1342,7 +1385,7 @@ void test_tui_manual_update_check_toast() {
     // 4. 英文文案
     TUISettings::instance().setLanguage(TuiLanguage::EnUs);
     tui->showUpdateCheckResult(noUpdate);
-    XX_TEST_EXPECT_EQ(tui->toastText(), std::string(TuiI18n::instance().t("toast.updateLatest")));
+    XX_TEST_EXPECT_EQ(tui->toastText(), std::string(tr("toast.updateLatest")));
 
     TUISettings::instance().setLanguage(originalLang);
 }
@@ -2039,7 +2082,7 @@ void test_keybind_list_overlay_scroll() {
 void test_model_selector_add_entry() {
     ScopedLanguage lang(TuiLanguage::ZhCn);
 
-    // 文案键存在 (缺键时 TuiI18n 会回退为 key 本身)
+    // 文案键存在 (缺键时翻译表回退为 key 本身)
     XX_TEST_EXPECT_TRUE(tr("model.add") != std::string_view{"model.add"});
     XX_TEST_EXPECT_TRUE(tr("model.form.title") != std::string_view{"model.form.title"});
 
@@ -2408,6 +2451,7 @@ TestResult testTuiSettings() {
     test_auto_language_detection();
     test_language_set_get();
     test_i18n_lookup_switches_with_language();
+    test_i18n_table_integrity();
     test_tail_thinking_mode_set_get();
     test_tail_thinking_names_table();
     test_tail_line_preview();

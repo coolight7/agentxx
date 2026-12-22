@@ -65,7 +65,7 @@ public:
 
     /// 刷新界面语言文本 (输入框占位符; 语言切换后由外部调用, 立即生效)
     void refreshLanguage() {
-        placeholderText_ = std::string(TuiI18n::instance().t("input.placeholder"));
+        placeholderText_ = std::string(tr("input.placeholder"));
         ctx_.postRedraw();
     }
 

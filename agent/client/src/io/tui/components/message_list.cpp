@@ -1903,7 +1903,7 @@ void MessageListComponent::appendAttachmentList(
         Elements   row;
         row.push_back(text("|- ") | color(theme.accentColor));
         row.push_back(
-            text(fmt::format("{}: {}", TuiI18n::instance().t(iconKey), att.displayName))
+            text(fmt::format("{}: {}", tr(iconKey), att.displayName))
             | color(theme.accentColor)
         );
         if (const std::string sizeText = attachmentSizeText(att.sizeBytes); !sizeText.empty()) {

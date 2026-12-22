@@ -196,7 +196,7 @@ void FilePickerOverlay::navigateToLocal(std::string dirPath) {
     localTab_.entries.clear();
     localTab_.error.clear();
 
-    const std::string parentName(TuiI18n::instance().t("picker.parent"));
+    const std::string parentName(tr("picker.parent"));
     const uint64_t    generation = ++navigationGeneration_;
     auto              weak       = weak_from_this();
     if (ctx_.postBackgroundTask && !weak.expired()) {
@@ -264,7 +264,7 @@ void FilePickerOverlay::navigateToServer(std::string dirPath) {
             // 若有上级目录, 添加上级目录条目
             if (!res.parentDir.empty()) {
                 DirEntry parentEntry;
-                parentEntry.name = std::string(TuiI18n::instance().t("picker.parent"));
+                parentEntry.name = std::string(tr("picker.parent"));
                 parentEntry.fullPath = res.parentDir;
                 parentEntry.isDir    = true;
                 serverTab.entries.push_back(std::move(parentEntry));
@@ -362,7 +362,7 @@ void FilePickerOverlay::applyLocalSelection(LocalFileResult result) {
             return;
         case LocalFileResult::Error::BadType:
             if (ctx_.showToast) {
-                ctx_.showToast(std::string(TuiI18n::instance().t("toast.attachBadType")));
+                ctx_.showToast(std::string(tr("toast.attachBadType")));
             }
             return;
         case LocalFileResult::Error::TooLarge:
@@ -376,7 +376,7 @@ void FilePickerOverlay::applyLocalSelection(LocalFileResult result) {
             return;
         case LocalFileResult::Error::OpenFailed:
             if (ctx_.showToast) {
-                ctx_.showToast(std::string(TuiI18n::instance().t("toast.attachOpenFail")));
+                ctx_.showToast(std::string(tr("toast.attachOpenFail")));
             }
             return;
     }
@@ -526,9 +526,9 @@ Element FilePickerOverlay::OnRender() {
         "picker.title",
         fmt::format(
             "{}{}{}",
-            capability_.imageInput ? std::string(TuiI18n::instance().t("picker.image")) : "",
-            capability_.audioInput ? std::string(TuiI18n::instance().t("picker.audio")) : "",
-            capability_.videoInput ? std::string(TuiI18n::instance().t("picker.video")) : ""
+            capability_.imageInput ? std::string(tr("picker.image")) : "",
+            capability_.audioInput ? std::string(tr("picker.audio")) : "",
+            capability_.videoInput ? std::string(tr("picker.video")) : ""
         )
     );
 
@@ -536,7 +536,7 @@ Element FilePickerOverlay::OnRender() {
 
     // 若跨设备, 顶部渲染 Tab 切换按钮
     if (isCrossDevice) {
-        auto localBtn = text(std::string(TuiI18n::instance().t("picker.tab_local")));
+        auto localBtn = text(std::string(tr("picker.tab_local")));
         if (activeTab_ == PickerTab::Local) {
             localBtn = localBtn | bold | bgcolor(theme.buttonActiveBgColor)
                        | color(theme.buttonActiveTextColor);
@@ -545,7 +545,7 @@ Element FilePickerOverlay::OnRender() {
         }
         localBtn = hits_.add(std::move(localBtn), std::string{kLocalTabHitId});
 
-        auto serverBtn = text(std::string(TuiI18n::instance().t("picker.tab_server")));
+        auto serverBtn = text(std::string(tr("picker.tab_server")));
         if (activeTab_ == PickerTab::Server) {
             serverBtn = serverBtn | bold | bgcolor(theme.buttonActiveBgColor)
                         | color(theme.buttonActiveTextColor);
@@ -565,7 +565,7 @@ Element FilePickerOverlay::OnRender() {
 
     // 路径行
     auto pathLine = hbox({
-        text(std::string(TuiI18n::instance().t("picker.path"))) | color(theme.hintColor),
+        text(std::string(tr("picker.path"))) | color(theme.hintColor),
         paragraph(curTab.currentDir) | color(theme.normalColor) | xflex_shrink,
     });
     content.push_back(pathLine);
@@ -580,12 +580,12 @@ Element FilePickerOverlay::OnRender() {
 
     if (activeTab_ == PickerTab::Server && curTab.loading) {
         items.push_back(
-            text(std::string(TuiI18n::instance().t("picker.server_loading"))) | theme.dim()
+            text(std::string(tr("picker.server_loading"))) | theme.dim()
         );
     } else if (activeTab_ == PickerTab::Server && !curTab.error.empty()) {
         items.push_back(text(trf("picker.server_error", curTab.error)) | color(theme.errorColor));
     } else {
-        const std::string parentNameStr = std::string(TuiI18n::instance().t("picker.parent"));
+        const std::string parentNameStr = std::string(tr("picker.parent"));
         for (int i = scrollStart; i < scrollEnd; ++i) {
             const auto& entry    = curTab.entries[i];
             const bool  selected = (i == curTab.selectedIndex);
@@ -624,7 +624,7 @@ Element FilePickerOverlay::OnRender() {
                 rowItems.push_back(text(displayName) | theme.dim());
                 rowItems.push_back(filler());
                 rowItems.push_back(
-                    text(trf("picker.unsupported", std::string(TuiI18n::instance().t(labelKey))))
+                    text(trf("picker.unsupported", std::string(tr(labelKey))))
                     | theme.dim()
                 );
             }
@@ -643,7 +643,7 @@ Element FilePickerOverlay::OnRender() {
         }
 
         if (curTab.entries.empty()) {
-            items.push_back(text(std::string(TuiI18n::instance().t("picker.empty"))) | theme.dim());
+            items.push_back(text(std::string(tr("picker.empty"))) | theme.dim());
         }
     }
 
@@ -656,8 +656,8 @@ Element FilePickerOverlay::OnRender() {
     content.push_back(vbox(std::move(items)) | flex | size(HEIGHT, LESS_THAN, overlayH - 10));
 
     const std::string hintText = isCrossDevice
-                                     ? std::string(TuiI18n::instance().t("picker.hint_tabs"))
-                                     : std::string(TuiI18n::instance().t("picker.hint"));
+                                     ? std::string(tr("picker.hint_tabs"))
+                                     : std::string(tr("picker.hint"));
 
     return tuiSurfacePopup(style, titleText, vbox(std::move(content)) | flex, hintText)
            | size(WIDTH, EQUAL, overlayW) | size(HEIGHT, LESS_THAN, overlayH) | center;
@@ -737,7 +737,7 @@ bool FilePickerOverlay::OnEvent(Event event) {
 
     if (event == Event::Backspace) {
         // 退格键: 寻找上级目录条目并进入
-        const std::string parentNameStr = std::string(TuiI18n::instance().t("picker.parent"));
+        const std::string parentNameStr = std::string(tr("picker.parent"));
         for (const auto& e : curTab.entries) {
             if (e.isDir && e.name == parentNameStr) {
                 if (activeTab_ == PickerTab::Local) {
