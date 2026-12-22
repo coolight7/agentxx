@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace agentxx::client {
@@ -22,9 +23,8 @@ class CustomOverlay;
 struct TuiPluginUiState {
     /// 折叠分组展开状态表 (键 = 归属 id + ":" + 组件 id)
     ///
-    /// 这里是**唯一**的展开状态来源: 翻转后必须调用
-    /// `TUIClientAgentIO::touchUiContentVersion`, 否则插件内容的渲染缓存不会失效,
-    /// 界面看起来"点了没反应"。
+    /// 这里是**唯一**的展开状态来源 (只存用户点过后的结果, 没点过的分组按描述缺省值直接画, 不写表);
+    /// 翻转后递增该归属的局部版本 (`bumpOwnerVersion`), 只让这一份内容的渲染缓存失效。
     std::map<std::string, bool, std::less<>> collapseStates;
 
     /// 侧边栏内容 (插件面板 / Info 段落) 的渲染缓存
@@ -45,8 +45,38 @@ struct TuiPluginUiState {
     uint64_t frameSerial = 0;
 
     /// 界面版本 (见 `TUIClientAgentIO::touchUiContentVersion`):
-    /// 主题 / 语言 / 折叠展开状态变化时 +1
+    /// 主题 / 语言变化时 +1
     uint64_t contentVersion = 0;
+
+    /// 归属 id → 局部内容版本 (折叠展开状态等只影响这一份内容的输入变化时 +1)
+    std::map<std::string, uint64_t, std::less<>> ownerVersions;
+
+    /// 某份内容的缓存键: 插槽 + "|" + 内容 id (同一短名可能同时出现在两个插槽上)
+    static std::string contentKeyOf(std::string_view slot, std::string_view id) {
+        std::string key;
+        key.reserve(slot.size() + 1 + id.size());
+        key.append(slot);
+        key.push_back('|');
+        key.append(id);
+        return key;
+    }
+
+    /// 该归属的局部内容版本 (没记录过为 0)
+    uint64_t ownerVersionOf(std::string_view ownerId) const {
+        auto it = ownerVersions.find(ownerId);
+        return it == ownerVersions.end() ? 0 : it->second;
+    }
+
+    /// 只影响这一个归属的输入变了 (折叠展开状态): 局部版本 +1, 其余内容继续复用
+    void bumpOwnerVersion(const std::string& ownerId) {
+        ++ownerVersions[ownerId];
+    }
+
+    /// 内容消失: 丢掉它的渲染缓存与每帧值标记
+    void dropContent(std::string_view key) {
+        contentCache.erase(key);
+        frameValues.erase(std::string{key});
+    }
 
     /// 插件表单 (面板 / Info 段落 / overlay 的控件): 归属 id → 状态 + 最近一次描述
     ///

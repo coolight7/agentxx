@@ -1169,11 +1169,14 @@ gpt-oss / harmony 形态的模型以及部分网关转发的 `reasoning_content`
   | 内容版本 `ClientUiContentView::rev` | 插件推送新内容 / 内容生成结果到达 |
   | 可用宽度 | 侧边栏宽度拖拽、终端 resize |
   | 表单状态版本 `UiFormState::version` | 控件值、勾选态、选中项、焦点移动、校验提示 |
-  | 界面版本 `TUIClientAgentIO::uiContentVersion_` | 主题切换、界面语言切换、折叠展开状态 |
-  | 注册表快照指针 | 插件注册/卸载/重载 (按钮动作绑定按写时复制替换快照) |
+  | 界面版本 `TuiPluginUiState::contentVersion` | 主题切换、界面语言切换 |
+  | 归属局部版本 `TuiPluginUiState::ownerVersionOf(内容 id)` | 该内容的折叠展开状态切换 (只让这一份重建) |
+  | 注册表版本号 `ClientUiRegistry::version` | 插件注册/卸载/重载 (快照每次替换 +1; 不记快照指针) |
 
   键不变时每帧只把子项列表拷一份 (元素指针相同), `Scrollable` 的高度缓存因此保持
   有效 —— 每帧成本从"整份内容"降到"视口内子项"。内容变化 (新版本) 才重建一次。
+  重建后由调用方统一做两件事: 记下这份内容有没有每帧值 (`UiContentRender::hasPerFrameValues`)
+  与上报区域尺寸 (`UiContentRender::lines`)。
   缓存项同时持有该批元素与 markdown 渲染器 (`UiContentRender::builders`): 元素内部的
   容器/链接 Box 指向渲染器, 两者必须同寿命; 面板 tab 关闭时 (`removePluginPanelTab`)
   一并释放。

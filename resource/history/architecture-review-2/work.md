@@ -1219,10 +1219,24 @@
 - 验证（O-8）：`windows_debug_build.bat --quick test` 通过；`agentxx_test --log-level warn
   -f tui_settings tui_surface tui_input tui_sidebar tui_context_overlay tui_stream`
   全绿（3295 通过）。
+- 插件内容缓存键与状态读写（O-4）：`ClientUiRegistry` 新增版本号 `version`，
+  `ClientPluginManager` 的 4 处快照替换集中到 `commitRegistry()`（替换时 `version` +1），
+  `UiContentKey` 的 `registry` 裸指针改为 `registryVersion`；新增 `ownerVersion` 键，折叠
+  展开状态只推进该归属的局部版本（`TuiPluginUiState::bumpOwnerVersion`），不再整体
+  `++contentVersion`；缓存键字符串生成收成 `TuiPluginUiState::contentKeyOf()`，清理收成
+  `dropContent()`。`collapseExpanded()` 改成只读（渲染不写 `collapseStates`），未点击过的
+  分组用描述缺省值（点击时从该归属的表单描述里找缺省值）。`pluginContentRender` 不再在
+  重建回调里写 `state_.frameValues`、也不再调 `reportRegionSize`：`UiContentCache::get`
+  增加 `rebuilt` 出参，`UiContentRender` 记录 `lines` 与 `hasPerFrameValues`，重建后由
+  调用方写入与上报。测试：`test_tui_ui_items` 的缓存场景改为新键字段并补 `rebuilt`
+  出参与 `ownerVersion` 键的断言；`docs/zh-cn/design/tui.md` 的缓存键表同步。
+- 验证（O-4）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+  -f tui_ui_items tui_widget tui_sidebar tui_surface tui_settings tui_stream client_plugins
+  ui_items` 全绿（5149 通过）；`boundaries` 25 条规则通过。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
   L-3（未用配置加载入口与默认值集中）、M-1 / M-2 /
-  M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1 / O-4。
-  （M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完；O-2、O-8 本次完成。）
+  M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1。
+  （M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完；O-2、O-8、O-4 本次完成。）
 
 ### 第 6 批：插件群与 benchmark
 

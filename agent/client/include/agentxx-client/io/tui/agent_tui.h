@@ -335,10 +335,11 @@ public:
     /// 渲染插件侧边栏面板内容 (UI 线程; 内容与输入没变时复用上一次的元素)
     std::vector<ScrollItem> renderPluginPanel(const std::string& panelId);
 
-    /// 界面版本 +1: 主题 / 界面语言 / 折叠展开状态变化时调用
+    /// 界面版本 +1: 主题 / 界面语言变化时调用
     ///
-    /// 这三类输入会让插件内容的渲染结果变化, 但内容版本 (插件推送) 与表单版本
-    /// 都不会变, 因此要单独记一个版本让内容缓存失效。
+    /// 这两类输入会让全部插件内容的渲染结果变化, 但内容版本 (插件推送) 与表单版本
+    /// 都不会变, 因此要单独记一个版本让内容缓存失效。折叠展开只影响那一份内容,
+    /// 用 `TuiPluginUiState::bumpOwnerVersion`。
     void touchUiContentVersion() {
         ++pluginUi_.contentVersion;
     }

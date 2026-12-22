@@ -1538,9 +1538,9 @@ TestResult testTuiUiItems() {
         };
 
         agentxx::client::UiContentKey key;
-        key.rev      = 1;
-        key.width    = 20;
-        key.registry = &cache;
+        key.rev             = 1;
+        key.width           = 20;
+        key.registryVersion = 1;
 
         // 首次 + 相同输入: 只重建一次, 元素指针不变 (滚动容器的高度缓存因此有效)
         const auto& first = cache.get("panel", key, build);
@@ -1552,7 +1552,8 @@ TestResult testTuiUiItems() {
         XX_TEST_EXPECT_TRUE(!again.items.empty() && again.items[0].element.get() == firstElement);
         XX_TEST_EXPECT_EQ(cache.buildCount("panel"), uint64_t{1});
 
-        // 任一输入变化: 重建一次 (内容版本 / 宽度 / 表单版本 / 界面版本 / 注册表)
+        // 任一输入变化: 重建一次 (内容版本 / 宽度 / 表单版本 / 界面版本 / 注册表版本 /
+        // 归属局部版本 / 文档版本)
         auto changed = key;
         changed.rev  = 2;
         cache.get("panel", changed, build);
@@ -1569,14 +1570,18 @@ TestResult testTuiUiItems() {
         changed.uiVersion   = 1;
         cache.get("panel", changed, build);
         XX_TEST_EXPECT_EQ(builds, 5);
-        changed           = key;
-        changed.registry  = nullptr;
+        changed                 = key;
+        changed.registryVersion = 2;
         cache.get("panel", changed, build);
         XX_TEST_EXPECT_EQ(builds, 6);
+        changed              = key;
+        changed.ownerVersion = 1;
+        cache.get("panel", changed, build);
+        XX_TEST_EXPECT_EQ(builds, 7);
         changed                 = key;
         changed.documentVersion = 1;
         cache.get("panel", changed, build);
-        XX_TEST_EXPECT_EQ(builds, 7);
+        XX_TEST_EXPECT_EQ(builds, 8);
 
         // 另一份内容各自缓存 (互不影响)
         int otherBuilds = 0;
@@ -1585,16 +1590,26 @@ TestResult testTuiUiItems() {
         });
         XX_TEST_EXPECT_EQ(otherBuilds, 1);
         XX_TEST_EXPECT_EQ(cache.get("panel", key, build).items.size(), size_t{1});
-        XX_TEST_EXPECT_EQ(builds, 8); // 回到初始键 -> 重建一次
+        XX_TEST_EXPECT_EQ(builds, 9); // 回到初始键 -> 重建一次
         XX_TEST_EXPECT_EQ(otherBuilds, 1);
         XX_TEST_EXPECT_EQ(cache.buildCount("info"), uint64_t{1});
+
+        // rebuilt 标志: 命中为 false, 重建为 true
+        bool rebuilt = true;
+        cache.get("panel", key, build, &rebuilt);
+        XX_TEST_EXPECT_FALSE(rebuilt);
+        cache.get("panel", changed, build, &rebuilt);
+        XX_TEST_EXPECT_TRUE(rebuilt);
+        XX_TEST_EXPECT_EQ(builds, 10);
+        const auto& afterChange = cache.find("panel");
+        XX_TEST_EXPECT_TRUE(afterChange != nullptr);
 
         // 内容消失: 丢弃缓存
         cache.erase("panel");
         XX_TEST_EXPECT_TRUE(cache.find("panel") == nullptr);
         XX_TEST_EXPECT_EQ(cache.buildCount("panel"), uint64_t{0});
         cache.get("panel", key, build);
-        XX_TEST_EXPECT_EQ(builds, 9);
+        XX_TEST_EXPECT_EQ(builds, 11);
     }
 
     // ---------------- 每帧值: 绘制前求值 ----------------

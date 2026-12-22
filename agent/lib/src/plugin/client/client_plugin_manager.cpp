@@ -1057,6 +1057,11 @@ std::shared_ptr<const ClientUiRegistry> ClientPluginManager::uiRegistrySnapshot(
     return uiRegistry_;
 }
 
+void ClientPluginManager::commitRegistry(std::shared_ptr<ClientUiRegistry> reg) {
+    reg->version = (uiRegistry_ ? uiRegistry_->version : 0) + 1;
+    uiRegistry_  = std::move(reg);
+}
+
 // ==================== 工具语义渲染缓存 ====================
 
 namespace {
@@ -1272,7 +1277,7 @@ void ClientPluginManager::setRegistryGeneration(
     } else {
         reg->instanceGenerations.erase(std::string{plugin});
     }
-    uiRegistry_ = std::move(reg);
+    commitRegistry(std::move(reg));
 }
 
 // ==================== 会话上下文 ====================
@@ -1532,7 +1537,7 @@ void ClientPluginManager::detachDomainRegistrations(ClientPluginInstance* inst) 
         std::erase_if(reg->keybindConflicts, [inst](const ClientKeybindConflict& c) {
             return c.plugin == inst->name || c.owner == inst->name;
         });
-        uiRegistry_ = std::move(reg);
+        commitRegistry(std::move(reg));
     }
 
     // 订阅句柄 (广播订阅) 由插件框架的注册表按归属回收: 禁用/卸载时
@@ -3131,7 +3136,7 @@ int ClientPluginManager::bindActionHandler(
         if (!replaced) {
             cur->actionBindings.push_back(reg);
         }
-        uiRegistry_ = std::move(cur);
+        commitRegistry(std::move(cur));
     }
     bool replacedInst = false;
     for (auto& b : inst->actionRegs) {
@@ -3168,7 +3173,7 @@ int ClientPluginManager::unbindActionHandler(
             ),
             cur->actionBindings.end()
         );
-        uiRegistry_ = std::move(cur);
+        commitRegistry(std::move(cur));
     }
     inst->actionRegs.erase(
         std::remove_if(

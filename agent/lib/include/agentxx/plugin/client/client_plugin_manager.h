@@ -264,6 +264,9 @@ std::string normalizeKeybindSpec(std::string_view keys);
 
 /// UI 注册表快照 (UI 线程渲染读取; COW shared_ptr 语义)
 struct ClientUiRegistry {
+    /// 快照版本号: 每次替换快照 (写时复制) 时 +1, 界面缓存键按它判注册表变没变
+    /// (不存快照指针: 旧快照释放后地址会被重用)
+    uint64_t                           version = 0;
     std::vector<ClientCommand>     commands;
     std::vector<ClientKeybind>     keybinds;
     /// 快捷键冲突记录 (注册受阻于已占用的键位; 见 [ClientKeybindConflict])
@@ -1395,6 +1398,9 @@ private:
     /// 登记/清除插件实例代次 (io 线程; 供 UI 点击携带与复查; 见
     /// [ClientUiRegistry::instanceGenerations])
     void setRegistryGeneration(std::string_view plugin, uint64_t generation, bool present);
+
+    /// 发布一份改过的 UI 注册表: 版本号 +1 后替换快照 (调用方持 uiMutex_)
+    void commitRegistry(std::shared_ptr<ClientUiRegistry> reg);
 
     /// 按变量 id 取当前值的读取器（懒创建；广播登记表唯一来源）
     const UiVariableReader& uiVariables();

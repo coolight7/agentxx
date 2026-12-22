@@ -6,7 +6,8 @@ namespace client {
 UiContentRender& UiContentCache::get(
     std::string_view                             contentKey,
     const UiContentKey&                          inputs,
-    const std::function<void(UiContentRender&)>& build
+    const std::function<void(UiContentRender&)>& build,
+    bool*                                        rebuilt
 ) {
     // std::map 的节点地址稳定: 其它内容的插入/删除不会让已返回的引用失效
     auto it = entries_.find(contentKey);
@@ -15,7 +16,13 @@ UiContentRender& UiContentCache::get(
     }
     Entry& entry = it->second;
     if (entry.valid && entry.inputs == inputs) {
+        if (rebuilt != nullptr) {
+            *rebuilt = false;
+        }
         return entry.render;
+    }
+    if (rebuilt != nullptr) {
+        *rebuilt = true;
     }
     entry.valid  = true;
     entry.inputs = inputs;

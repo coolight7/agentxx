@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,26 @@ namespace agentxx::client {
 
 using namespace ftxui;
 using namespace agentxx::client::tui_detail;
+
+namespace {
+
+/// 描述里某个折叠分组的缺省展开状态 (找不到返回空)
+std::optional<bool> findCollapseDefault(
+    const std::vector<pluginxx::ui::Item>& items,
+    const std::string&                    id
+) {
+    for (const auto& item : items) {
+        if (item.kind == "Collapse" && item.id == id) {
+            return item.expanded;
+        }
+        if (auto found = findCollapseDefault(item.children, id); found.has_value()) {
+            return found;
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace
 
 TuiPluginUiAdapter::TuiPluginUiAdapter(TuiPluginUiHost host, TuiPluginUiState& state) :
     host_(std::move(host)),
@@ -99,8 +120,9 @@ void TuiPluginUiAdapter::removePluginPanelTab(const std::string& id) {
     }
     host_.sidebar()->removeTab(id);
     // 内容已不存在: 连同它的渲染缓存一起释放 (元素与 markdown 渲染器)
-    state_.contentCache.erase(std::string{agentxx::plugin::kClientUiSlotPanel} + "|" + id);
-    state_.frameValues.erase(std::string{agentxx::plugin::kClientUiSlotPanel} + "|" + id);
+    state_.dropContent(
+        TuiPluginUiState::contentKeyOf(agentxx::plugin::kClientUiSlotPanel, id)
+    );
     host_.postRedraw();
 }
 
@@ -110,16 +132,19 @@ const UiContentRender& TuiPluginUiAdapter::pluginContentRender(
     const agentxx::plugin::ClientUiRegistry*    registry
 ) {
     // 缓存键: 插槽 + 内容 id (同一短名可能同时出现在面板与 Info 两个插槽上)
-    const std::string contentKey = content.slot + "|" + content.id;
+    const std::string contentKey = TuiPluginUiState::contentKeyOf(content.slot, content.id);
 
     UiContentKey inputs;
     inputs.rev         = content.rev;
     // 文档变了（同版本但引用到的值变了）也要重建：快照按值记忆化，
     // 同一份输入是同一个文档版本（不用指针，地址会被新文档重用）
     inputs.documentVersion = content.documentVersion;
-    inputs.width       = width;
-    inputs.uiVersion   = state_.contentVersion;
-    inputs.registry    = registry;
+    inputs.width           = width;
+    inputs.uiVersion       = state_.contentVersion;
+    // 折叠展开状态等只影响本归属的输入变化: 只让这一份重建
+    inputs.ownerVersion    = state_.ownerVersionOf(content.id);
+    // 注册表快照按版本号比 (快照每次替换 +1), 不存快照指针
+    inputs.registryVersion = registry ? registry->version : 0;
     // 表单状态版本要在判定缓存前读: 用户改了控件值/勾选/选中项或焦点移动,
     // 下一帧就要按新状态重建 (控件值由主程序维护, 内容版本不会因此变化)
     const auto formIt  = state_.forms.find(content.id);
@@ -130,46 +155,58 @@ const UiContentRender& TuiPluginUiAdapter::pluginContentRender(
         inputs.frame = ++state_.frameSerial;
     }
 
-    return state_.contentCache.get(contentKey, inputs, [&](UiContentRender& out) {
-        // 表单状态: 按最新描述初始化并保留用户已编辑的值 (含控件状态清理)
-        static const std::vector<pluginxx::ui::Item> kNoBlocks;
-        const std::vector<pluginxx::ui::Item>& blocks
-            = content.document ? content.document->blocks : kNoBlocks;
-        auto& form = formFor(content.id, content.plugin, blocks);
+    bool  rebuilt = false;
+    auto& render  = state_.contentCache.get(
+        contentKey,
+        inputs,
+        [&](UiContentRender& out) {
+            // 表单状态: 按最新描述初始化并保留用户已编辑的值 (含控件状态清理)
+            static const std::vector<pluginxx::ui::Item> kNoBlocks;
+            const std::vector<pluginxx::ui::Item>&       blocks
+                = content.document ? content.document->blocks : kNoBlocks;
+            auto& form = formFor(content.id, content.plugin, blocks);
+
+            agentxx::client::UiRenderCtx rc;
+            rc.theme    = &host_.theme();
+            rc.width    = width;
+            rc.indent   = 0;
+            rc.plugin   = content.plugin;
+            rc.ownerId  = content.id;
+            rc.registry = registry;
+            rc.form     = &form.state;
+            rc.collapseExpanded
+                = [this, ownerId = content.id](const std::string& id, bool defaultValue) {
+                      return collapseExpanded(ownerId, id, defaultValue);
+                  };
+
+            agentxx::client::UiRenderResult res;
+            renderItems(form.items, rc, res);
+
+            size_t lines = 0;
+            out.builders = std::move(res.builders);
+            out.items.reserve(res.rows.size());
+            for (auto& row : res.rows) {
+                lines += std::max<size_t>(1, row.lines);
+                ScrollItem item;
+                item.element = std::move(row.element);
+                item.hits    = std::move(row.regions);
+                out.items.push_back(std::move(item));
+            }
+            out.lines             = static_cast<int>(lines);
+            out.hasPerFrameValues = pluginxx::ui::hasPerFrameValues(form.items);
+        },
+        &rebuilt
+    );
+    if (rebuilt) {
         // 记下这份内容要不要每帧重建 (下一次求缓存键时用)
-        state_.frameValues[contentKey] = pluginxx::ui::hasPerFrameValues(form.items);
-
-        agentxx::client::UiRenderCtx rc;
-        rc.theme            = &host_.theme();
-        rc.width            = width;
-        rc.indent           = 0;
-        rc.plugin           = content.plugin;
-        rc.ownerId          = content.id;
-        rc.registry         = registry;
-        rc.form             = &form.state;
-        rc.collapseExpanded = [this, ownerId = content.id](const std::string& id, bool defaultValue) {
-            return collapseExpanded(ownerId, id, defaultValue);
-        };
-
-        agentxx::client::UiRenderResult res;
-        renderItems(form.items, rc, res);
-
-        size_t lines = 0;
-        out.builders = std::move(res.builders);
-        out.items.reserve(res.rows.size());
-        for (auto& row : res.rows) {
-            lines += std::max<size_t>(1, row.lines);
-            ScrollItem item;
-            item.element = std::move(row.element);
-            item.hits    = std::move(row.regions);
-            out.items.push_back(std::move(item));
-        }
+        state_.frameValues[contentKey] = render.hasPerFrameValues;
         // 上报可用尺寸: 值变化时主程序向插件投递 UI_LAYOUT 事件 (插件按宽度重排)。
-        // 只在重建时上报 —— 尺寸由内容与宽度决定, 两者都在缓存键里。
+        // 尺寸由内容与宽度决定, 两者都在缓存键里, 所以只在重建后上报。
         if (auto mgr = host_.pluginManager()) {
-            mgr->reportRegionSize(content.id, width, static_cast<int>(lines));
+            mgr->reportRegionSize(content.id, width, render.lines);
         }
-    });
+    }
+    return render;
 }
 
 std::vector<ScrollItem> TuiPluginUiAdapter::renderPluginPanel(const std::string& panelId) {
@@ -210,14 +247,9 @@ bool TuiPluginUiAdapter::collapseExpanded(
     const std::string& id,
     bool               defaultValue
 ) {
-    const std::string key = ownerId + ":" + id;
-    auto              it  = state_.collapseStates.find(key);
-    if (it != state_.collapseStates.end()) {
-        return it->second;
-    }
-    // 首次渲染时按描述缺省值登记 (点击切换后以登记值为准)
-    state_.collapseStates.emplace(key, defaultValue);
-    return defaultValue;
+    // 渲染只读: 未点击过的分组直接用描述缺省值, 不往状态表里写 (点击才写)
+    auto it = state_.collapseStates.find(ownerId + ":" + id);
+    return it == state_.collapseStates.end() ? defaultValue : it->second;
 }
 
 TuiPluginUiState::FormData& TuiPluginUiAdapter::formFor(
@@ -338,10 +370,17 @@ bool TuiPluginUiAdapter::handleSidebarRegionClick(const ftxui::Mouse& mouse) {
         // 折叠标题: 翻转主程序维护的展开状态, 下一帧按新状态渲染
         const std::string key = region->ownerId + ":" + region->id;
         auto              it  = state_.collapseStates.find(key);
-        const bool        cur = (it == state_.collapseStates.end()) ? true : it->second;
-        state_.collapseStates[key]  = !cur;
-        // 展开状态是插件内容渲染的一项输入 (内容版本与表单版本都不会变)
-        ++state_.contentVersion;
+        bool              cur = true;
+        if (it != state_.collapseStates.end()) {
+            cur = it->second;
+        } else if (auto formIt = state_.forms.find(region->ownerId);
+                   formIt != state_.forms.end()) {
+            // 没点击过时以描述里的缺省值为当前值
+            cur = findCollapseDefault(formIt->second.items, region->id).value_or(true);
+        }
+        state_.collapseStates[key] = !cur;
+        // 展开状态是这一个归属内容的一项渲染输入: 只让它重建
+        state_.bumpOwnerVersion(region->ownerId);
         host_.postRedraw();
         return true;
     }

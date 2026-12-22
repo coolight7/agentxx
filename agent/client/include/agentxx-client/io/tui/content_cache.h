@@ -42,10 +42,14 @@ struct UiContentKey {
     int width = -1;
     /// 表单状态版本 (控件值 / 勾选态 / 选中项 / 焦点)
     uint64_t formVersion = 0;
-    /// 界面版本 (主题 / 界面语言 / 折叠展开状态; 由调用方在变化时推进)
+    /// 界面版本 (主题 / 界面语言; 由调用方在变化时推进)
     uint64_t uiVersion = 0;
-    /// 客户端插件注册表快照 (决定按钮是否可点、动作归属; 快照按写时复制替换)
-    const void* registry = nullptr;
+    /// 归属局部版本 (折叠展开状态等只影响这一份内容的输入变化时推进;
+    /// 见 TuiPluginUiState::bumpOwnerVersion)
+    uint64_t ownerVersion = 0;
+    /// 客户端插件注册表快照的版本号 (决定按钮是否可点、动作归属; 快照按写时复制
+    /// 替换, 每次替换版本号 +1; 不存快照指针, 旧快照释放后地址会被重用)
+    uint64_t registryVersion = 0;
     /// 每帧值的帧序号 (内容里有每帧节点时由调用方每帧推进, 否则保持 0)
     uint64_t frame = 0;
 
@@ -58,6 +62,10 @@ struct UiContentRender {
     std::vector<ScrollItem> items;
     /// markdown 渲染器的生命周期 (元素内部的容器/链接 Box 指向它)
     std::vector<std::unique_ptr<markdown::DomBuilder>> builders;
+    /// 渲染出的总行数 (重建时算出, 调用方上报区域尺寸用)
+    int lines = 0;
+    /// 内容里有没有每帧值 (重建时判定; 决定下一次求缓存键时要不要带帧序号)
+    bool hasPerFrameValues = false;
 };
 
 /// 按内容标识缓存的渲染产物
@@ -74,12 +82,14 @@ public:
     ///
     /// - 键命中: 直接返回上次的结果, **不调用** `build`
     /// - 否则清空该内容的结果并调用 `build` 重建 (重建次数 +1)
+    /// - `rebuilt`: 非空时写入本次是否真的重建了
     /// - 返回的引用在下一次同一内容重建前保持有效 (std::map 的节点不会被插入/删除
     ///   其他内容而移动)
     UiContentRender& get(
-        std::string_view                            contentKey,
-        const UiContentKey&                         inputs,
-        const std::function<void(UiContentRender&)>& build
+        std::string_view                             contentKey,
+        const UiContentKey&                          inputs,
+        const std::function<void(UiContentRender&)>& build,
+        bool*                                        rebuilt = nullptr
     );
 
     /// 查找已缓存的结果 (没有返回 nullptr; 不重建)
