@@ -824,9 +824,7 @@ int commandSessions(const Invocation& inv) {
         }
         utilxx_base::Json args = utilxx_base::Json::object();
         args["title"]          = inv.positionals[1];
-        if (auto session = inv.option("session"); !session.empty()) {
-            args["id"] = session;
-        }
+        // 要重命名的会话经请求体的 sessionId 指定 (`--session`), 不再放进命令参数
         return runSimple(inv, "session.rename", std::move(args));
     }
     if (action == "compact") {

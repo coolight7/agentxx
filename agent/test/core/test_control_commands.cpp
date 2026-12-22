@@ -705,6 +705,41 @@ asio::awaitable<void> testSessionStoreCommands() {
     }
     XX_TEST_EXPECT_TRUE(titleUpdated);
 
+    // 要改名的会话只看调用上的 sessionId: 参数里的 id 不再生效
+    auto renamedByCall = co_await runControlCommand(
+        fx,
+        "session.rename",
+        {{"title", "只改调用会话"}, {"id", "ctrl-other-session"}},
+        sessionId
+    );
+    XX_TEST_EXPECT_TRUE(renamedByCall.ok);
+    auto listAfterIgnoredId = co_await runControlCommand(fx, "session.list", {{"limit", 20}});
+    XX_TEST_EXPECT_TRUE(listAfterIgnoredId.ok);
+    bool titleChangedOnCallSession = false;
+    if (listAfterIgnoredId.data.contains("sessions")
+        && listAfterIgnoredId.data["sessions"].is_array()) {
+        for (const auto& item : listAfterIgnoredId.data["sessions"]) {
+            if (item.is_object() && item.value("id", std::string{}) == sessionId
+                && item.value("title", std::string{}) == "只改调用会话") {
+                titleChangedOnCallSession = true;
+            }
+        }
+    }
+    XX_TEST_EXPECT_TRUE(titleChangedOnCallSession);
+
+    // 没给调用会话时, 参数里的 id 也不能选中会话
+    fx->plane->setDefaultSessionId("");
+    auto renamedNoSession = co_await runControlCommand(
+        fx,
+        "session.rename",
+        {{"title", "没有会话"}, {"id", sessionId}}
+    );
+    XX_TEST_EXPECT_FALSE(renamedNoSession.ok);
+    XX_TEST_EXPECT_EQ(
+        renamedNoSession.code,
+        std::string{agentxx::control::CommandError::SessionNotFound}
+    );
+
     dropFixture(fx);
     co_return;
 }
@@ -1294,6 +1329,64 @@ asio::awaitable<void> testCommandRegistryConcurrentAccess() {
     co_return;
 }
 
+/// 会话只由 CommandCall::sessionId 指定; 根级命令不要求先有会话
+asio::awaitable<void> testSessionTargeting() {
+    auto fx           = co_await makeFixture(false);
+    auto specHasParam = [&](std::string_view cmd, std::string_view param) {
+        auto spec = fx->plane->commands().find(cmd);
+        XX_TEST_EXPECT_TRUE(spec != nullptr);
+        if (!spec) {
+            return false;
+        }
+        for (const auto& p : spec->params) {
+            if (p.name == param) {
+                return true;
+            }
+        }
+        return false;
+    };
+    XX_TEST_EXPECT_FALSE(specHasParam("input.send", "sessionId"));
+    XX_TEST_EXPECT_FALSE(specHasParam("input.cancel", "sessionId"));
+    XX_TEST_EXPECT_FALSE(specHasParam("input.queue.list", "sessionId"));
+    XX_TEST_EXPECT_FALSE(specHasParam("input.queue.clear", "sessionId"));
+    XX_TEST_EXPECT_FALSE(specHasParam("input.queue.remove", "sessionId"));
+    XX_TEST_EXPECT_FALSE(specHasParam("input.queue.run_next", "sessionId"));
+    XX_TEST_EXPECT_FALSE(specHasParam("model.list", "id"));
+    XX_TEST_EXPECT_FALSE(specHasParam("model.select", "sessionId"));
+    XX_TEST_EXPECT_FALSE(specHasParam("model.add", "sessionId"));
+    XX_TEST_EXPECT_FALSE(specHasParam("session.rename", "id"));
+    XX_TEST_EXPECT_FALSE(specHasParam("session.compact", "id"));
+    XX_TEST_EXPECT_FALSE(specHasParam("session.context", "id"));
+    XX_TEST_EXPECT_FALSE(specHasParam("session.stats", "id"));
+    XX_TEST_EXPECT_FALSE(specHasParam("async.list", "id"));
+
+    // 根级命令在没选会话时也能用 (有就用)
+    fx->plane->setDefaultSessionId("");
+    auto perm = co_await runControlCommand(fx, "permission.get_state");
+    XX_TEST_EXPECT_TRUE(perm.ok);
+    XX_TEST_EXPECT_TRUE(perm.data.value("available", false));
+    auto models = co_await runControlCommand(fx, "model.list");
+    XX_TEST_EXPECT_TRUE(models.ok);
+    XX_TEST_EXPECT_EQ(models.data.value("current", std::string{}), std::string{kModelName});
+    XX_TEST_EXPECT_TRUE(models.data.contains("models") && models.data["models"].is_array());
+
+    // 需要会话的命令仍然要求已有会话
+    auto stats = co_await runControlCommand(fx, "session.stats");
+    XX_TEST_EXPECT_FALSE(stats.ok);
+    XX_TEST_EXPECT_EQ(stats.code, std::string{agentxx::control::CommandError::SessionNotFound});
+
+    // 没有选中会话时 input.send 新建一个并记为默认会话
+    fx->provider->pushText("auto session reply");
+    auto sent = co_await runControlCommand(fx, "input.send", {{"text", "hi"}});
+    XX_TEST_EXPECT_TRUE(sent.ok);
+    const auto createdSession = sent.data.value("session", std::string{});
+    XX_TEST_EXPECT_TRUE(createdSession.starts_with("sess-"));
+    XX_TEST_EXPECT_EQ(fx->plane->defaultSessionId(), createdSession);
+
+    dropFixture(fx);
+    co_return;
+}
+
 /// 错误码清单只有一份; 参数声明检查 default / enum / minimum / maximum
 void testCommandParamValidation() {
     constexpr size_t kExpectedErrorCodeCount = 11;
@@ -1406,6 +1499,7 @@ asio::awaitable<TestResult> run_control_command_tests() {
     co_await testPermissionInterruptAsync();
     co_await testModelCommands();
     co_await testSessionStoreCommands();
+    co_await testSessionTargeting();
     co_await testEventStreamObserver();
     testCommandParamValidation();
     co_await testPluginCommandPort();

@@ -103,7 +103,6 @@ asio::awaitable<CommandOutcome> ControlCommands::cmdSessionSelect(CommandCall& c
 }
 
 asio::awaitable<CommandOutcome> ControlCommands::cmdSessionRename(CommandCall& call) {
-    const auto id    = argString(call.args, "id");
     const auto title = argString(call.args, "title");
     if (title.empty()) {
         co_return CommandOutcome::failure(CommandError::InvalidArgs, "缺少标题", "title");
@@ -112,8 +111,7 @@ asio::awaitable<CommandOutcome> ControlCommands::cmdSessionRename(CommandCall& c
     if (!target) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }
-    const std::string sessionId = id.empty() ? target->sessionId : id;
-    auto              result    = target->agentEndpoint->renameSession(sessionId, title);
+    auto result = target->agentEndpoint->renameSession(target->sessionId, title);
     if (!result.ok) {
         co_return failureOf(result, "重命名失败");
     }
@@ -208,7 +206,7 @@ asio::awaitable<CommandOutcome> ControlCommands::cmdInputSend(CommandCall& call)
         co_return CommandOutcome::failure(CommandError::InvalidArgs, "缺少要发送的内容", "text");
     }
     // 还没有选会话时 (刚启动的 `server`) 建一个: 命令行里 `cli send` 不该先要求 session.new
-    auto target = resolveSession(call, true);
+    auto target = resolveOrCreateSession(call);
     if (!target) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }
@@ -345,7 +343,7 @@ asio::awaitable<CommandOutcome> ControlCommands::cmdInputQueueRunNext(CommandCal
 // ---------------------------------------------------------------------------
 
 asio::awaitable<CommandOutcome> ControlCommands::cmdPermissionGetState(CommandCall& call) {
-    auto target = resolveSession(call);
+    auto target = resolveSessionIfAny(call);
     if (!target) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }
@@ -359,7 +357,7 @@ asio::awaitable<CommandOutcome> ControlCommands::cmdPermissionGetState(CommandCa
 }
 
 asio::awaitable<CommandOutcome> ControlCommands::cmdPermissionSetFullAuth(CommandCall& call) {
-    auto target = resolveSession(call);
+    auto target = resolveSessionIfAny(call);
     if (!target) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }

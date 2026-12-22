@@ -675,8 +675,25 @@
     `control_info`、`control_identity`、`control_uri`、`plugin_runtime`、`plugin_sdk`、
     `feature_points`、`boundaries`、`plugin_cleanup`、`plugin_feature` 全绿。更新中文
     `control-plane.md` §3.1、§3.3。
+- 会话 id 只由调用给出（H-8）：
+  - `builtin_commands.cpp` 的参数表删掉用于选会话的重复项：`input.send` / `input.cancel` /
+    `input.queue.*` / `model.select` / `model.add` 上的 `sessionId`，`model.list` /
+    `session.rename` / `session.compact` / `session.context` / `session.stats` / `async.list`
+    上的 `id`；会话一律由 `CommandCall::sessionId`（空时取控制面默认会话）指定。
+  - `cmdSessionRename` 改为直接重命名调用指向的会话，不再读 `args["id"]`；命令行
+    `sessions rename --session` 不再把会话塞进 `args["id"]`（由请求体的 `sessionId` 带上）。
+  - `ControlCommands` 拆分入口：`resolveSession` 必须已有会话（`session.*`、`input.cancel` /
+    `input.queue.*`、`async.list`、`interrupt.*`、`model.select`），`resolveSessionIfAny`
+    “有就用”（`model.list` / `model.add` / `model.remove` / `permission.*`，根端点必须有、会话可选），
+    `resolveOrCreateSession` 只在 `input.send` 没有会话时新建 `sess-<hex>` 并记为默认会话；
+    并新增 `resolveAgentEndpoint` 供前两者共用。
+  - 回归：`test_control_commands` 新增 `testSessionTargeting`（参数表无会话选择项、无会话时
+    `permission.get_state` / `model.list` 可用、`session.stats` 仍回 `session_not_found`、
+    `input.send` 无会话时新建并记为默认），`testSessionStoreCommands` 加断言：
+    `session.rename` 忽略 `args["id"]`、没给调用会话时回 `session_not_found`；
+    `control_commands`（326 通过）与其余控制面测试全绿。更新中文 `control-plane.md` 的寻址说明。
 - 未完成（转入后续批次或另开任务）：
-  H-3 / H-7 / H-8 / H-9 / H-10 / H-11 / H-12 / H-14 与 H-5 其余（解析与 HTTP
+  H-3 / H-7 / H-9 / H-10 / H-11 / H-12 / H-14 与 H-5 其余（解析与 HTTP
   小工具合并）、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
 
 ### 第 5 批：客户端与 TUI

@@ -189,7 +189,7 @@ asio::awaitable<CommandOutcome> ControlCommands::cmdAppPlugins(CommandCall& call
 // ---------------------------------------------------------------------------
 
 asio::awaitable<CommandOutcome> ControlCommands::cmdModelList(CommandCall& call) {
-    auto target = resolveSession(call);
+    auto target = resolveSessionIfAny(call);
     if (!target) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }
@@ -233,7 +233,7 @@ asio::awaitable<CommandOutcome> ControlCommands::cmdModelAdd(CommandCall& call) 
     if (name.empty()) {
         co_return CommandOutcome::failure(CommandError::InvalidArgs, "缺少模型名", "name");
     }
-    auto target = resolveSession(call);
+    auto target = resolveSessionIfAny(call);
     if (!target) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }
@@ -306,7 +306,7 @@ asio::awaitable<CommandOutcome> ControlCommands::cmdModelRemove(CommandCall& cal
     if (name.empty()) {
         co_return CommandOutcome::failure(CommandError::InvalidArgs, "缺少模型名", "name");
     }
-    auto target = resolveSession(call);
+    auto target = resolveSessionIfAny(call);
     if (!target) {
         co_return CommandOutcome::failure(CommandError::SessionNotFound, "会话不存在");
     }

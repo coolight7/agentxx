@@ -38,32 +38,51 @@ std::string ControlCommands::effectiveSessionId(const CommandCall& call) const {
     return plane_.defaultSessionId();
 }
 
-std::optional<ControlCommands::SessionTarget>
-    ControlCommands::resolveSession(const CommandCall& call, bool createIfEmpty) {
-    auto sessionId = effectiveSessionId(call);
-    if (sessionId.empty()) {
-        if (!createIfEmpty) {
-            return std::nullopt;
-        }
-        // 还没有选中的会话 (刚启动的 `server` 就是这样): 第一次发输入时建一个,
-        // 与 `session.new` 同一套规则 —— 只生成 id, 第一次输入才写会话库
-        sessionId = "sess-" + generateHexToken(8);
-        plane_.setDefaultSessionId(sessionId);
-        XX_LOGI("[control] no session selected yet; using new session {}", sessionId);
-    }
+std::shared_ptr<agent::AgentEndpoint>
+    ControlCommands::resolveAgentEndpoint(const CommandCall& call) const {
     auto endpoint = hostEndpoint();
     if (!endpoint) {
-        return std::nullopt;
+        return nullptr;
     }
-    auto ep = endpoint->findAgentEndpoint(effectiveAgentId(call));
+    return endpoint->findAgentEndpoint(effectiveAgentId(call));
+}
+
+std::optional<ControlCommands::SessionTarget>
+    ControlCommands::resolveSessionIfAny(const CommandCall& call) const {
+    auto ep = resolveAgentEndpoint(call);
     if (!ep) {
         return std::nullopt;
+    }
+    const auto sessionId = effectiveSessionId(call);
+    if (sessionId.empty()) {
+        return SessionTarget{effectiveAgentId(call), {}, std::move(ep), nullptr};
     }
     auto session = ep->getOrCreateSession(sessionId);
     if (!session) {
         return std::nullopt;
     }
     return SessionTarget{effectiveAgentId(call), sessionId, std::move(ep), std::move(session)};
+}
+
+std::optional<ControlCommands::SessionTarget>
+    ControlCommands::resolveSession(const CommandCall& call) const {
+    auto target = resolveSessionIfAny(call);
+    if (!target || target->session == nullptr) {
+        return std::nullopt;
+    }
+    return target;
+}
+
+std::optional<ControlCommands::SessionTarget>
+    ControlCommands::resolveOrCreateSession(const CommandCall& call) const {
+    if (effectiveSessionId(call).empty()) {
+        // 还没有选中的会话 (刚启动的 `server` 就是这样): 第一次发输入时建一个,
+        // 与 `session.new` 同一套规则 —— 只生成 id, 第一次输入才写会话库
+        const auto sessionId = "sess-" + generateHexToken(8);
+        plane_.setDefaultSessionId(sessionId);
+        XX_LOGI("[control] no session selected yet; using new session {}", sessionId);
+    }
+    return resolveSession(call);
 }
 
 } // namespace control

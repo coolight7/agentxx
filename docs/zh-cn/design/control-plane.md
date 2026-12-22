@@ -350,6 +350,12 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 - 命令按 `(agentId, sessionId)` 寻址：缺省 `agentId` 取 host 端点里 `primary=true` 的根
   （内置根 `root`），缺省 `sessionId` 取控制面的默认会话；会话运行时由 host 端点按需创建
   （`session.new` 之后的第一次输入或第一次查询走这条路）；
+- 会话只由 `CommandCall::sessionId` 给出（HTTP / FFI / 插件请求体里的 `sessionId`，深链接的
+  `session` 参数，空时取控制面默认会话）；命令参数表里没有 `sessionId` 或用来选会话的 `id`。
+  `ControlCommands` 取目标会话分三个入口：`resolveSession` 必须已有会话（`session.*` /
+  `input.cancel` / `input.queue.*` / `async.list` / `interrupt.*`），`resolveSessionIfAny`
+  有就用、没选会话也能执行（`model.list` / `model.add` / `model.remove` / `permission.*`），
+  `resolveOrCreateSession` 只在 `input.send` 还没有会话时新建 `sess-<hex>` 并记为默认会话；
 - 会话事件（增量、轮次结果、中断询问与过期、上下文统计）由 host 端点在每次会话推送时调用观察者
   回调，控制面据此转给 `/cli/stream` 的订阅者，不经任何连接；
 - 控制面不建连接，因此不参与"还有没有存活的界面连接"的判断（打开

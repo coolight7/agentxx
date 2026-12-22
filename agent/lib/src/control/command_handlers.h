@@ -102,9 +102,17 @@ private:
     /// 生效的会话 id: 命令里指定的, 否则控制面的默认会话
     std::string effectiveSessionId(const CommandCall& call) const;
 
-    /// 找 (或建出) 命令指向的会话运行时; 容器或根没就绪、会话建不出来时为空
-    std::optional<SessionTarget>
-        resolveSession(const CommandCall& call, bool createIfEmpty = false);
+    /// 命令指向的根端点 (容器未就绪或根没挂载时为空)
+    std::shared_ptr<agent::AgentEndpoint> resolveAgentEndpoint(const CommandCall& call) const;
+
+    /// 必须已有会话: 没有生效的会话 id, 或根端点 / 会话运行时建不出来时为空
+    std::optional<SessionTarget> resolveSession(const CommandCall& call) const;
+
+    /// 有就用: 根端点必须存在; 选中了会话就带出会话运行时, 没选会话时会话字段为空
+    std::optional<SessionTarget> resolveSessionIfAny(const CommandCall& call) const;
+
+    /// 取会话; 还没有选中会话时新建 id 并记为默认会话 (`input.send` 首次输入用)
+    std::optional<SessionTarget> resolveOrCreateSession(const CommandCall& call) const;
 
     ControlPlane& plane_;
 };

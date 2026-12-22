@@ -122,24 +122,20 @@ void ControlPlane::registerBuiltinCommands() {
         "重命名会话",
         CommandSafety::RemoteSafe,
         params({
-            {"id",    "string", false, "会话 id (空 = 当前会话)"},
-            {"title", "string", true,  "新标题"                     }
+            {"title", "string", true, "新标题"}
     }),
         &ControlCommands::cmdSessionRename,
         kAll);
     add("session.compact",
         "压缩会话上下文",
         CommandSafety::RemoteSafe,
-        params({
-            {"id", "string", false, "会话 id"}
-    }),
+        {},
         &ControlCommands::cmdSessionCompact,
         kAll);
     add("session.context",
         "会话的 LLM 上下文消息",
         CommandSafety::RemoteSafe,
         params({
-            {"id",    "string",  false, "会话 id"               },
             {"limit", "integer", false, "只回最近这么多条"}
     }),
         &ControlCommands::cmdSessionContext,
@@ -147,9 +143,7 @@ void ControlPlane::registerBuiltinCommands() {
     add("session.stats",
         "上下文统计 (token / 用量 / 后台任务)",
         CommandSafety::RemoteSafe,
-        params({
-            {"id", "string", false, "会话 id"}
-    }),
+        {},
         &ControlCommands::cmdSessionStats,
         kAll);
 
@@ -159,7 +153,6 @@ void ControlPlane::registerBuiltinCommands() {
         CommandSafety::RemoteSafe,
         params({
             {"text",        "string",  true,  "要发送的内容"                                     },
-            {"sessionId",   "string",  false, "会话 id"                                              },
             {"model",       "string",  false, "本轮使用的模型"                                  },
             {"delivery",    "string",  false, "投递模式: next-turn / next-step / inject / collect" },
             {"attachments", "array",   false, "附件 (路径字符串, 或 {path, mime, name} 对象)"},
@@ -170,42 +163,33 @@ void ControlPlane::registerBuiltinCommands() {
     add("input.cancel",
         "取消当前轮次",
         CommandSafety::RemoteSafe,
-        params({
-            {"sessionId", "string", false, "会话 id"}
-    }),
+        {},
         &ControlCommands::cmdInputCancel,
         kAll);
     add("input.queue.list",
         "排队中的输入",
         CommandSafety::RemoteSafe,
-        params({
-            {"sessionId", "string", false, "会话 id"}
-    }),
+        {},
         &ControlCommands::cmdInputQueueList,
         kAll);
     add("input.queue.clear",
         "清空排队输入",
         CommandSafety::RemoteSafe,
-        params({
-            {"sessionId", "string", false, "会话 id"}
-    }),
+        {},
         &ControlCommands::cmdInputQueueClear,
         kAll);
     add("input.queue.remove",
         "删除一条排队输入",
         CommandSafety::RemoteSafe,
         params({
-            {"sessionId", "string", false, "会话 id"      },
-            {"itemId",    "string", true,  "排队条目 id"}
+            {"itemId", "string", true, "排队条目 id"}
     }),
         &ControlCommands::cmdInputQueueRemove,
         kAll);
     add("input.queue.run_next",
         "打断当前轮次并立即执行队首",
         CommandSafety::RemoteSafe,
-        params({
-            {"sessionId", "string", false, "会话 id"}
-    }),
+        {},
         &ControlCommands::cmdInputQueueRunNext,
         kAll);
 
@@ -213,17 +197,14 @@ void ControlPlane::registerBuiltinCommands() {
     add("model.list",
         "模型清单",
         CommandSafety::RemoteSafe,
-        params({
-            {"id", "string", false, "会话 id"}
-    }),
+        {},
         &ControlCommands::cmdModelList,
         kAll);
     add("model.select",
         "切换会话模型",
         CommandSafety::RemoteSafe,
         params({
-            {"name",      "string", true,  "模型名"},
-            {"sessionId", "string", false, "会话 id"}
+            {"name", "string", true, "模型名"}
     }),
         &ControlCommands::cmdModelSelect,
         kAll);
@@ -232,7 +213,6 @@ void ControlPlane::registerBuiltinCommands() {
         CommandSafety::Local,
         params({
             {"name",                     "string",  true,  "模型名"                            },
-            {"sessionId",                "string",  false, "会话 id"                            },
             {"modelType",                "string",  false, "openai / openai-responses / anthropic"},
             {"baseUrl",                  "string",  false, "API 地址"                           },
             {"apiPath",                  "string",  false, "自定义 API 路径"                 },
@@ -312,9 +292,7 @@ void ControlPlane::registerBuiltinCommands() {
     add("async.list",
         "后台任务列表",
         CommandSafety::RemoteSafe,
-        params({
-            {"id", "string", false, "会话 id"}
-    }),
+        {},
         &ControlCommands::cmdAsyncList,
         kAll);
     add("async.cancel",
