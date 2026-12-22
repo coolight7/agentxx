@@ -2,8 +2,6 @@
 
 #include "agentxx-client/config_loader.h"
 #include "agentxx-client/io/tui/components/sidebar.h"
-#include "agentxx-client/io/tui/content_cache.h"
-#include "agentxx-client/io/tui/tui_plugin_ui_adapter.h"
 #include "agentxx-client/io/tui/tui_plugin_ui_state.h"
 #include "agentxx-client/io/tui/framework/modal_container.h"
 #include "agentxx-client/io/tui/framework/tui_context.h"
@@ -50,6 +48,10 @@ namespace agentxx::client {
 
 /// 通用自定义 overlay（定义在 components/overlays.h；那头引本头，故这里只前置声明）
 class CustomOverlay;
+
+/// 插件界面适配器 (定义在 tui_plugin_ui_adapter.h; 转发的成员函数实现在
+/// agent_tui_ui_actions.cpp, 本头只存指针)
+class TuiPluginUiAdapter;
 
 // ---------------------------------------------------------------------------
 // TUI 共享工具函数
@@ -325,19 +327,13 @@ public:
 
     /// 插件面板挂载: 添加侧边栏 tab (UI 线程调用; 已存在同名 tab 时跳过)
     /// - 插件界面适配见 [TuiPluginUiAdapter]; 这里转给适配器 (协议适配器经 postToUi 调)
-    void addPluginPanelTab(const std::string& id, const std::string& title) {
-        pluginUiAdapter_->addPluginPanelTab(id, title);
-    }
+    void addPluginPanelTab(const std::string& id, const std::string& title);
 
     /// 插件面板移除: 移除侧边栏 tab (UI 线程调用; 不存在时忽略)
-    void removePluginPanelTab(const std::string& id) {
-        pluginUiAdapter_->removePluginPanelTab(id);
-    }
+    void removePluginPanelTab(const std::string& id);
 
     /// 渲染插件侧边栏面板内容 (UI 线程; 内容与输入没变时复用上一次的元素)
-    std::vector<ScrollItem> renderPluginPanel(const std::string& panelId) {
-        return pluginUiAdapter_->renderPluginPanel(panelId);
-    }
+    std::vector<ScrollItem> renderPluginPanel(const std::string& panelId);
 
     /// 界面版本 +1: 主题 / 界面语言 / 折叠展开状态变化时调用
     ///

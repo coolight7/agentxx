@@ -1,54 +1,5 @@
 #include "agentxx-client/io/tui/agent_tui.h"
-#include "agentxx-client/io/tui/components/input_bar.h"
-#include "agentxx-client/io/tui/components/message_list.h"
-#include "agentxx-client/io/tui/components/overlays.h"
-#include "agentxx-client/io/tui/components/sidebar.h"
-#include "agentxx-client/io/tui/components/status_bar.h"
-#include "agentxx-client/io/tui/framework/tui_i18n.h"
-#include "agentxx-client/io/tui/framework/tui_settings.h"
-#include "agentxx-client/io/tui/plugin_ui_items.h"
-#include "agentxx-client/io/tui/surface.h"
-#include "agentxx-client/io/tui/tui_keybind.h"
-#include "agentxx-client/mode_runners.h"
-#include "agentxx-client/update_check.h"
-#include "agentxx-client/util/clipboard.h"
-#include "agentxx-client/util/console_state.h"
-#include "agentxx-client/util/open_url.h"
-#include "agentxx/agent/config_static.h"
-#include "agentxx/agent/config_writer.h"
-#include "agentxx/agent/io/model_wire.h"
-#include "agentxx/agent/io/wire_protocol.h"
-#include "agentxx/agent/model_registry.h"
-#include "agentxx/util/exception.h"
-#include "pluginxx/ui/value.h"
-#include "asio/as_tuple.hpp"
-#include "asio/co_spawn.hpp"
-#include "asio/detached.hpp"
-#include "asio/io_context.hpp"
-#include "asio/steady_timer.hpp"
-#include "asio/use_awaitable.hpp"
-#include "fmt/format.h"
-#include "ftxui/component/event.hpp"
-#include "ftxui/component/loop.hpp"
-#include "ftxui/dom/elements.hpp"
-#include "ftxui/screen/terminal.hpp"
-#include "neograph/graph/cancel.h"
-#include "utilxx/crypto.h"
-#include "utilxx_base/log.h"
-#include "utilxx_base/string_util.h"
-#include <algorithm>
-#include <atomic>
-#include <charconv>
-#include <cstdint>
-#include <filesystem>
-#include <format>
-#include <fstream>
-#include <iostream>
-#include <memory>
-#include <set>
-#include <tuple>
-
-#include "agent_tui_internal.h"
+#include "agent_tui_impl.h"
 
 namespace agentxx::client {
 

@@ -3,6 +3,7 @@
 #include "agentxx-client/io/tui/components/sidebar.h"
 #include "agentxx-client/io/tui/framework/tui_i18n.h"
 #include "agentxx-client/io/tui/plugin_ui_items.h"
+#include "agentxx-client/io/tui/tui_plugin_ui_adapter.h"
 #include "agentxx-client/io/tui/ui_components.h"
 #include "agentxx/util/exception.h"
 #include "ftxui/dom/elements.hpp"

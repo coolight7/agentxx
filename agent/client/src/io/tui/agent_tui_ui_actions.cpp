@@ -1,55 +1,5 @@
 #include "agentxx-client/io/tui/agent_tui.h"
-#include "agentxx-client/io/tui/components/input_bar.h"
-#include "agentxx-client/io/tui/components/message_list.h"
-#include "agentxx-client/io/tui/components/overlays.h"
-#include "agentxx-client/io/tui/components/sidebar.h"
-#include "agentxx-client/io/tui/components/status_bar.h"
-#include "agentxx-client/io/tui/framework/tui_i18n.h"
-#include "agentxx-client/io/tui/framework/tui_settings.h"
-#include "agentxx-client/io/tui/plugin_ui_items.h"
-#include "agentxx-client/io/tui/surface.h"
-#include "agentxx-client/io/tui/tui_keybind.h"
-#include "agentxx-client/mode_runners.h"
-#include "agentxx-client/update_check.h"
-#include "agentxx-client/util/clipboard.h"
-#include "agentxx-client/util/console_state.h"
-#include "agentxx-client/util/open_url.h"
-#include "agentxx/agent/config_static.h"
-#include "agentxx/agent/config_writer.h"
-#include "agentxx/agent/io/model_wire.h"
-#include "agentxx/agent/io/wire_protocol.h"
-#include "agentxx/agent/model_registry.h"
-#include "agentxx/util/exception.h"
-#include "pluginxx/ui/value.h"
-#include "asio/as_tuple.hpp"
-#include "asio/co_spawn.hpp"
-#include "asio/detached.hpp"
-#include "asio/io_context.hpp"
-#include "asio/post.hpp"
-#include "asio/steady_timer.hpp"
-#include "asio/use_awaitable.hpp"
-#include "fmt/format.h"
-#include "ftxui/component/event.hpp"
-#include "ftxui/component/loop.hpp"
-#include "ftxui/dom/elements.hpp"
-#include "ftxui/screen/terminal.hpp"
-#include "neograph/graph/cancel.h"
-#include "utilxx/crypto.h"
-#include "utilxx_base/log.h"
-#include "utilxx_base/string_util.h"
-#include <algorithm>
-#include <atomic>
-#include <charconv>
-#include <cstdint>
-#include <filesystem>
-#include <format>
-#include <fstream>
-#include <iostream>
-#include <memory>
-#include <set>
-#include <tuple>
-
-#include "agent_tui_internal.h"
+#include "agent_tui_impl.h"
 
 namespace agentxx::client {
 
@@ -59,6 +9,19 @@ using namespace agentxx::client::tui_detail;
 // 界面状态与动作分发 (UI 线程): 弹窗/菜单的开关、侧边栏 tab、语言切换、
 // toast 与重绘投递; 协议与请求应答在 agent_tui_endpoint.cpp, 插件界面适配在
 // tui_plugin_ui_adapter.cpp, 线程与组件树生命周期在 agent_tui.cpp
+
+// 插件界面适配器转发 (声明在 agent_tui.h, 本文件能看到适配器的完整定义)
+void TUIClientAgentIO::addPluginPanelTab(const std::string& id, const std::string& title) {
+    pluginUiAdapter_->addPluginPanelTab(id, title);
+}
+
+void TUIClientAgentIO::removePluginPanelTab(const std::string& id) {
+    pluginUiAdapter_->removePluginPanelTab(id);
+}
+
+std::vector<ScrollItem> TUIClientAgentIO::renderPluginPanel(const std::string& panelId) {
+    return pluginUiAdapter_->renderPluginPanel(panelId);
+}
 
 Element TUIClientAgentIO::applyToastOverlay(Element content) {
     // 无提示: 原样返回 (不产生任何额外元素, 不影响布局)

@@ -1163,10 +1163,21 @@
   tui_interrupt tui_scroll tui_lazy_view tui_form tui_widget tui_model tui_theme ui_snapshot
   tui_ui_items tui_tool_header` 全绿（9391 通过）；`tui_stream client_plugins` 全绿
   （1613 通过）。
+- 头文件互引与重复 include（O-9）：`agent_tui.h` 不再包含 `tui_plugin_ui_adapter.h`
+  与 `content_cache.h`，只前置声明 `TuiPluginUiAdapter`；`addPluginPanelTab` /
+  `removePluginPanelTab` / `renderPluginPanel` 三个转发函数改为声明，定义移到
+  `agent_tui_ui_actions.cpp`（`TuiPluginUiHost` 不再经 `agent_tui.h` 暴露给包含方）。
+  `agent_tui.cpp` / `agent_tui_endpoint.cpp` / `agent_tui_ui_actions.cpp` /
+  `agent_tui_update.cpp` 各自复制的 50 行 include 块收进私有头 `agent_tui_impl.h`
+  （四个文件只留对应头与该文件）；`tui_sidebar_content.cpp` 补上实际用到的
+  `tui_plugin_ui_adapter.h`。
+- 验证（O-9）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+  -f boundaries tui_settings tui_surface tui_sidebar tui_input tui_context_overlay` 全绿
+  （3106 通过）。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
   L-3（未用配置加载入口与默认值集中）、M-1 / M-2 / M-5 /
   M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1 / O-2 /
-  O-4 / O-8 / O-9。（M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完。）
+  O-4 / O-8。（M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完。）
 
 ### 第 6 批：插件群与 benchmark
 
