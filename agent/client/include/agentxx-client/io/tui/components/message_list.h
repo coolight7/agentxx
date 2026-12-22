@@ -222,15 +222,20 @@ public:
     }
 
     /// 测试辅助: 上一帧可折叠消息 (Think/Tool/System) 的命中区域
-    /// (与 collapsibleIndices_ 对应; 供测试模拟点击折叠/展开)
-    const std::vector<ftxui::Box>& collapsibleBoxes() const {
-        return collapsibleBoxes_;
+    /// (按 collapsibleHits_ 顺序; 供测试模拟点击折叠/展开)
+    std::vector<ftxui::Box> collapsibleBoxes() const {
+        std::vector<ftxui::Box> boxes;
+        boxes.reserve(collapsibleHits_.size());
+        for (const auto& hit : collapsibleHits_) {
+            boxes.push_back(hit.box);
+        }
+        return boxes;
     }
 
-    /// 测试辅助: 指定 collapsibleBoxes 下标是否为流式末尾 Think 命中区
+    /// 测试辅助: 指定命中区是否为流式末尾 Think 命中区
     /// (流式子项不属于 st.messages, 点击切换流式折叠覆盖态而非消息 collapsed)
     bool collapsibleIsStream(size_t k) const {
-        return k < collapsibleIsStream_.size() && collapsibleIsStream_[k] != 0;
+        return k < collapsibleHits_.size() && collapsibleHits_[k].isStream;
     }
 
     /// 加载 [重试] 按钮点击回调 (连接失败 banner; 点击重新发起连接)
@@ -452,7 +457,7 @@ private:
     /// - button 走通用 action_id 派发: owner=tool_call_id (decor 按钮以 toolCallId
     ///   作 owner_id, 插件 bind 一次永久生效, 见方案 A fallback)
     /// - decor 按钮命中挂载到 decorHits_ (与 InterruptView 的控件命中区域/
-    ///   collapsibleBoxes_ 同生命期:
+    ///   collapsibleHits_ 同生命期:
     ///   OnRender 清空 + 构建期填充, OnEvent/命中检测读取); 全局 CatchEvent 侧经
     ///   pluginDecorHits() 读取 (MessageListComponent 有独立事件流, 不能只靠全局)
     /// - text/button 解析与配色走 plugin_ui_items 共享 helper; diff 走 renderPluginDiff
@@ -541,14 +546,19 @@ private:
     std::set<std::string> decorVisibleOwners_;
 
     // ---- 折叠消息命中检测 (由上一帧 visibleBoxes 反推) ----
-    std::vector<ftxui::Box> collapsibleBoxes_;
-    std::vector<size_t>     collapsibleIndices_;
-    /// 与 collapsibleBoxes_/collapsibleIndices_ 一一对应: 该命中区是否属于
-    /// 流式末尾 Think 子项 (流式区子项索引 >= st.messages.size(), 点击切换
-    /// TUIRenderState::streamThinkOverride; 普通消息点击切换 msg.collapsed)。
-    /// 用 char 而非 bool (避免 vector<bool> 代理引用语义)
-    std::vector<char> collapsibleIsStream_;
-    ftxui::Box        areaBox_;
+
+    /// 可折叠消息的点击命中区
+    struct CollapsibleHit {
+        ftxui::Box box;
+        /// 子项下标: 消息下标, 或流式区子项下标 (>= st.messages.size())
+        size_t index = 0;
+        /// true = 流式末尾 Think 子项 (点击切换 TUIRenderState::streamThinkOverride;
+        /// false = 普通消息, 点击切换 msg.collapsed)
+        bool isStream = false;
+    };
+
+    std::vector<CollapsibleHit> collapsibleHits_;
+    ftxui::Box                  areaBox_;
 };
 
 } // namespace agentxx::client

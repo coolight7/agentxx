@@ -1,6 +1,7 @@
 #include "agentxx-client/io/tui/components/message_list.h"
 #include "agentxx-client/io/tui/agent_tui.h" // formatDurationMilliseconds / oneLinePreview
 #include "agentxx-client/io/tui/components/interrupt_view.h"
+#include "agentxx-client/io/tui/framework/trim_index.h"
 #include "agentxx-client/io/tui/framework/tui_i18n.h"
 #include "agentxx-client/io/tui/framework/tui_settings.h"
 #include "agentxx-client/io/tui/markdown_block.h"
@@ -491,9 +492,7 @@ Element MessageListComponent::OnRender() {
     // 必须在 scrollable_->Render() 之前计算: 此时 visibleBoxes() 为上一帧数据,
     // 与用户当前看到的屏幕内容一致。
     // (注意: 本组件采用懒构建, OnRender 阶段不构建任何子项, 仅产出布局节点)
-    collapsibleBoxes_.clear();
-    collapsibleIndices_.clear();
-    collapsibleIsStream_.clear();
+    collapsibleHits_.clear();
     if (ctx_.frameState) {
         const auto& vboxes = scrollable_->visibleBoxes();
         const auto& msgs   = ctx_.frameState->messages();
@@ -505,9 +504,7 @@ Element MessageListComponent::OnRender() {
             if (!collapsible || vboxes[i].IsEmpty()) {
                 continue;
             }
-            collapsibleBoxes_.push_back(vboxes[i]);
-            collapsibleIndices_.push_back(i);
-            collapsibleIsStream_.push_back(0);
+            collapsibleHits_.push_back(CollapsibleHit{vboxes[i], i, false});
         }
         // 末尾正在输出的流式 Think 子项同样支持点击折叠/展开:
         // 流式区子项索引 >= msgs.size(), 登记其上一帧可见区域并以 isStream
@@ -519,9 +516,7 @@ Element MessageListComponent::OnRender() {
                 if (vboxes[i].IsEmpty()) {
                     continue;
                 }
-                collapsibleBoxes_.push_back(vboxes[i]);
-                collapsibleIndices_.push_back(i);
-                collapsibleIsStream_.push_back(1);
+                collapsibleHits_.push_back(CollapsibleHit{vboxes[i], i, true});
             }
         }
     }
@@ -660,18 +655,16 @@ bool MessageListComponent::handleCollapsibleClick(const Mouse& mouse) {
     if (mouse.x < areaBox_.x_min || mouse.x > areaBox_.x_max) {
         return false;
     }
-    for (size_t k = 0; k < collapsibleBoxes_.size() && k < collapsibleIndices_.size()
-                       && k < collapsibleIsStream_.size();
-         ++k) {
-        if (mouse.y < collapsibleBoxes_[k].y_min || mouse.y > collapsibleBoxes_[k].y_max) {
+    for (const auto& hit : collapsibleHits_) {
+        if (mouse.y < hit.box.y_min || mouse.y > hit.box.y_max) {
             continue;
         }
         // 流式末尾 Think 子项: 切换流式折叠覆盖态。
         // 命中区域为上一帧数据, 若期间流已提交为正式消息 (索引落入当前
         // messages 范围), 回落按普通消息处理 (切换 msg.collapsed), 避免
         // 提交瞬间的点击被忽略
-        if (collapsibleIsStream_[k] != 0) {
-            const size_t si = collapsibleIndices_[k];
+        if (hit.isStream) {
+            const size_t si = hit.index;
             const bool   committedToMessage
                 = ctx_.frameState && si < ctx_.frameState->messages().size();
             if (!committedToMessage) {
@@ -679,7 +672,7 @@ bool MessageListComponent::handleCollapsibleClick(const Mouse& mouse) {
                 return true;
             }
         }
-        const size_t mi      = collapsibleIndices_[k];
+        const size_t mi      = hit.index;
         bool         handled = false;
         ctx_.state->mutate([&](TUIRenderState& st) {
             if (mi < st.messages().size()) {
@@ -1362,42 +1355,20 @@ void MessageListComponent::onHistoryTrimmed(size_t count) {
     scrollable_->notifyTrimmedHead(count);
     // 中断视图: 激活消息与上一帧命中区下标同步前移
     interruptView_.onMessagesTrimmedHead(count);
-    // 附件行命中区: 指向被删消息的丢弃, 其余下标前移。这些命中区在下一帧
-    // 渲染重建之前仍参与点击判定, 不跟着前移会点到"下一条"消息
-    for (auto& hit : attachmentHits_) {
-        hit.msgIndex = (hit.msgIndex < count) ? static_cast<size_t>(-1) : (hit.msgIndex - count);
-    }
-    attachmentHits_.erase(
-        std::remove_if(
-            attachmentHits_.begin(),
-            attachmentHits_.end(),
-            [](const AttachmentHitBox& h) {
-                return h.msgIndex == static_cast<size_t>(-1);
-            }
-        ),
-        attachmentHits_.end()
+    // 附件行命中区与折叠行命中区: 指向被删消息的丢弃, 其余下标前移。这些
+    // 命中区在下一帧渲染重建之前仍参与点击判定, 不跟着前移会点到"下一条"消息
+    trimHeadHits(
+        attachmentHits_,
+        count,
+        [](const AttachmentHitBox& hit) { return hit.msgIndex; },
+        [](AttachmentHitBox& hit, size_t index) { hit.msgIndex = index; }
     );
-    // 折叠行命中区 (三个并行数组): 同批前移, 指向被删消息的丢弃
-    {
-        std::vector<ftxui::Box> boxes;
-        std::vector<size_t>     indices;
-        std::vector<char>       isStream;
-        boxes.reserve(collapsibleIndices_.size());
-        indices.reserve(collapsibleIndices_.size());
-        isStream.reserve(collapsibleIndices_.size());
-        for (size_t k = 0; k < collapsibleIndices_.size(); ++k) {
-            const size_t index = collapsibleIndices_[k];
-            if (index < count) {
-                continue;
-            }
-            boxes.push_back(k < collapsibleBoxes_.size() ? collapsibleBoxes_[k] : kNoBox);
-            indices.push_back(index - count);
-            isStream.push_back(k < collapsibleIsStream_.size() ? collapsibleIsStream_[k] : 0);
-        }
-        collapsibleBoxes_.swap(boxes);
-        collapsibleIndices_.swap(indices);
-        collapsibleIsStream_.swap(isStream);
-    }
+    trimHeadHits(
+        collapsibleHits_,
+        count,
+        [](const CollapsibleHit& hit) { return hit.index; },
+        [](CollapsibleHit& hit, size_t index) { hit.index = index; }
+    );
 }
 
 size_t MessageListComponent::trimSafeHeadCount(size_t messageCount) const {

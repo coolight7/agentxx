@@ -1130,8 +1130,22 @@
   tui_ui_items ui_snapshot tui_form tui_widget tui_model tui_input` 全绿（4363 通过）；
   `tui_scroll` 单独重跑全绿（1061 通过；与其它模块同跑时滚轮忽略窗口那条用例受负载影响偶发
   偏移 1 行）。
+- 上下文弹窗展开状态按消息内容记（M-10）：`ContextOverlay` 的展开集合由消息下标集合
+  `expandedSet_` 改为内容哈希集合 `expandedKeys_`，`buildItems` 与 `toggleExpanded` 都按
+  消息 JSON 的内容哈希查改：上下文被裁剪或整份替换后，展开状态仍跟着同一条消息
+  （内容相同的两条消息共用同一个状态）。哈希函数从 `interrupt_view.cpp` 提到
+  `framework/json_hash.h`（`hashJsonValue` / `jsonHashMix` / `jsonHashString`）两处复用。
+  命中表的头部平移统一走 `framework/trim_index.h`（`indexAfterHeadTrim`、
+  `trimHeadHits`）：中断视图命中区、附件行命中区、可折叠行命中区不再各写前移与删除循环；
+  可折叠行原来的三个并行数组合并成 `CollapsibleHit{box, index, isStream}` 列表，测试辅助
+  `collapsibleBoxes()` 改成按列表生成返回。`test_tui_context_overlay.cpp` 补场景 12
+  （头删 / 换位 / 同内容后展开状态仍跟着同一条消息）与场景 13（平移辅助的边界值）。
+- 验证（M-10）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+  boundaries tui_context_overlay tui_interrupt tui_scroll tui_settings tui_surface tui_theme
+  tui_lazy_view tui_ui_items ui_snapshot tui_form tui_widget tui_model tui_input
+  tui_tool_header` 全绿（9334 通过）。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
-  L-3（未用配置加载入口与默认值集中）、M-1 / M-2 / M-5 / M-8 / M-10 /
+  L-3（未用配置加载入口与默认值集中）、M-1 / M-2 / M-5 / M-8 /
   M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1 / O-2 /
   O-4 / O-8 / O-9。（M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完。）
 

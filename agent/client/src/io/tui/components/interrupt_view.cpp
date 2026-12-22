@@ -1,6 +1,8 @@
 #include "agentxx-client/io/tui/components/interrupt_view.h"
 
+#include "agentxx-client/io/tui/framework/json_hash.h"
 #include "agentxx-client/io/tui/framework/owned_reflect.h"
+#include "agentxx-client/io/tui/framework/trim_index.h"
 #include "agentxx-client/io/tui/framework/tui_i18n.h"
 #include "agentxx-client/io/tui/framework/tui_settings.h"
 #include "agentxx-client/io/tui/framework/ui_hit.h"
@@ -8,7 +10,6 @@
 #include "fmt/format.h"
 #include "utilxx_base/log.h"
 #include <algorithm>
-#include <cstring>
 #include <utility>
 
 using namespace ftxui;
@@ -56,62 +57,6 @@ bool startsWithSpace(std::string_view s) {
 
 /// 描述解析缓存的条目上限 (超出时丢弃最早的中断请求 id)
 constexpr size_t kMaxDescriptorCache = 64;
-
-/// 哈希混合: 把 value 按位混进 seed
-uint64_t hashMix(uint64_t seed, uint64_t value) {
-    seed ^= value + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2);
-    return seed;
-}
-
-/// 字符串字节哈希 (长度 + 逐字节)
-uint64_t hashString(uint64_t seed, std::string_view s) {
-    seed = hashMix(seed, s.size());
-    for (const unsigned char c : s) {
-        seed = hashMix(seed, c);
-    }
-    return seed;
-}
-
-/// JSON 内容哈希 (类型 + 值; 对象的键与值按存储顺序参与)
-/// - 只用于判断描述是否变化, 不做持久化, 不要求跨平台稳定
-uint64_t hashJson(const Json& j) {
-    if (j.is_null()) {
-        return hashMix(0, 0);
-    }
-    if (j.is_boolean()) {
-        return hashMix(1, j.get<bool>() ? 1 : 0);
-    }
-    if (j.is_number_unsigned()) {
-        return hashMix(2, j.get<uint64_t>());
-    }
-    if (j.is_number_integer()) {
-        return hashMix(3, static_cast<uint64_t>(j.get<int64_t>()));
-    }
-    if (j.is_number_float()) {
-        const double d    = j.get<double>();
-        uint64_t     bits = 0;
-        std::memcpy(&bits, &d, sizeof bits);
-        return hashMix(4, bits);
-    }
-    if (j.is_string()) {
-        return hashString(hashMix(5, 0), j.get<std::string_view>());
-    }
-    if (j.is_array()) {
-        uint64_t seed = hashMix(6, j.size());
-        for (const auto& item : j) {
-            seed = hashMix(seed, hashJson(item));
-        }
-        return seed;
-    }
-    if (j.is_object()) {
-        uint64_t seed = hashMix(7, j.size());
-        for (const auto& [key, value] : j.items()) {
-            seed = hashMix(hashString(seed, key), hashJson(value));
-        }
-        return seed;
-    }
-    return 0;
-}
 
 /// 单行截断: 只取首个换行前的内容, 按终端显示列宽截断 (宽字符按 2 列, 不切码点)
 /// - 超出 [maxCols] 时以 "..." 收尾, 结果总宽不超过 [maxCols]
@@ -224,20 +169,17 @@ void InterruptView::onMessagesTrimmedHead(size_t count) {
     }
     // 激活消息 (键盘作用对象) 下标前移; 落在被删区时清除激活
     if (activeMsg_ != static_cast<size_t>(-1)) {
-        activeMsg_ = (activeMsg_ >= count) ? (activeMsg_ - count) : static_cast<size_t>(-1);
+        const size_t shifted = indexAfterHeadTrim(activeMsg_, count);
+        activeMsg_            = (shifted == kTrimmedAway) ? static_cast<size_t>(-1) : shifted;
     }
     // 上一帧登记的命中区下标同批前移: 命中框由下一次渲染重建, 在这之前收到的
     // 点击仍应按新下标作用到同一条消息; 指向被删消息的命中区直接丢弃
-    std::vector<HitBox> kept;
-    kept.reserve(hits_.size());
-    for (auto& hit : hits_) {
-        if (hit.msgIndex < count) {
-            continue;
-        }
-        hit.msgIndex -= count;
-        kept.push_back(std::move(hit));
-    }
-    hits_.swap(kept);
+    trimHeadHits(
+        hits_,
+        count,
+        [](const HitBox& hit) { return hit.msgIndex; },
+        [](HitBox& hit, size_t index) { hit.msgIndex = index; }
+    );
 }
 
 bool InterruptView::requestIdOf(const TUIMessage& msg, int64_t& out) {
@@ -374,7 +316,7 @@ const InterruptView::Descriptor& InterruptView::descriptorOf(const TUIMessage& m
         return kEmpty;
     }
     const auto& uiJson = msg.interrupt->ui;
-    const auto  hash   = hashJson(uiJson);
+    const auto  hash   = hashJsonValue(uiJson);
     const auto  lang   = static_cast<int>(TUISettings::instance().effectiveLanguage());
     auto        it     = descriptors_.find(msg.interrupt->interruptId);
     if (it == descriptors_.end()) {

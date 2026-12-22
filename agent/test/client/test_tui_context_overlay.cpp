@@ -7,9 +7,12 @@
 // - [键盘 Enter/Space] 切换最近可见消息的折叠状态
 // - [tool_calls] 折叠头预览显示工具名列表
 // - [完整原始内容] 展开后显示 dump(2) 的完整 JSON (含 tool_calls/工具结果等)
+// - [折叠状态跟内容] 上下文头删/换位后展开状态仍落在同一条消息上 (按内容哈希记键)
 #include "agentxx-test/client/test_tui_context_overlay.h"
 
 #include "agentxx-client/io/tui/components/overlays.h"
+#include "agentxx-client/io/tui/framework/json_hash.h"
+#include "agentxx-client/io/tui/framework/trim_index.h"
 #include "agentxx-client/io/tui/framework/tui_context.h"
 #include "agentxx-client/io/tui/framework/tui_settings.h"
 #include "agentxx-client/io/tui/framework/tui_state.h"
@@ -517,6 +520,92 @@ TestResult testTuiContextOverlay() {
         }
         auto screen3 = fx.render();
         XX_TEST_EXPECT_TRUE(screen3.find("- [system]") != std::string::npos);
+    }
+
+    // ---- 场景 12: 展开状态按消息内容记, 上下文头删/换位后仍跟着同一条消息 ----
+    // 回归: 展开集合曾以 contextMessages 数组下标作键, 消息压缩或整份替换后
+    // 下标变化, 展开状态会落到别的消息上
+    {
+        ContextOverlayFixture fx;
+        fx.height = 40;
+
+        auto makeMsg = [](const char* role, const char* content) {
+            return utilxx_base::Json{{"role", role}, {"content", content}};
+        };
+        fx.setMessages(utilxx_base::Json::array({
+            makeMsg("system", "system prompt"),
+            makeMsg("user", "alpha question"),
+            makeMsg("user", "beta question"),
+        }));
+        auto screen = fx.render();
+
+        // 展开下标 1 的 "alpha question"
+        int x = -1, y = -1;
+        XX_TEST_EXPECT_TRUE(ContextOverlayFixture::findText(screen, "+ [user] alpha", x, y));
+        XX_TEST_EXPECT_TRUE(fx.clickAt(x, y));
+        screen = fx.render();
+        XX_TEST_EXPECT_TRUE(screen.find("- [user] alpha") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(screen.find("\"content\": \"alpha question\"") != std::string::npos);
+
+        // 头部裁掉 system 一条: alpha 下标 1 -> 0, 展开状态跟着同一条消息走
+        fx.setMessages(utilxx_base::Json::array({
+            makeMsg("user", "alpha question"),
+            makeMsg("user", "beta question"),
+        }));
+        screen = fx.render();
+        XX_TEST_EXPECT_TRUE(screen.find("- [user] alpha") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(screen.find("\"content\": \"alpha question\"") != std::string::npos);
+        // 补到原下标 1 的 beta 没有被误展开
+        XX_TEST_EXPECT_TRUE(screen.find("+ [user] beta") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(screen.find("- [user] beta") == std::string::npos);
+
+        // 整份替换 (同一条消息换个位置) 也保持展开
+        fx.setMessages(utilxx_base::Json::array({
+            makeMsg("user", "beta question"),
+            makeMsg("user", "alpha question"),
+        }));
+        screen = fx.render();
+        XX_TEST_EXPECT_TRUE(screen.find("- [user] alpha") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(screen.find("+ [user] beta") != std::string::npos);
+
+        // 内容哈希相同的两条消息共用同一个展开状态 (按内容作键的约定)
+        fx.setMessages(utilxx_base::Json::array({
+            makeMsg("user", "alpha question"),
+            makeMsg("user", "alpha question"),
+        }));
+        screen = fx.render();
+        XX_TEST_EXPECT_TRUE(screen.find("- [user] alpha") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(screen.find("+ [user] alpha") == std::string::npos);
+    }
+
+    // ---- 场景 13: 命中表头部平移只走一个入口 ----
+    {
+        XX_TEST_EXPECT_EQ(indexAfterHeadTrim(5, 2), size_t{3});
+        XX_TEST_EXPECT_EQ(indexAfterHeadTrim(2, 2), size_t{0});
+        XX_TEST_EXPECT_EQ(indexAfterHeadTrim(1, 2), kTrimmedAway);
+
+        struct Hit {
+            size_t msgIndex = 0;
+        };
+        std::vector<Hit> hits{{0}, {2}, {4}, {7}};
+        trimHeadHits(
+            hits,
+            3,
+            [](const Hit& h) { return h.msgIndex; },
+            [](Hit& h, size_t index) { h.msgIndex = index; }
+        );
+        // 0 与 2 落在被删区, 前面的丢弃; 4 -> 1, 7 -> 4
+        XX_TEST_EXPECT_EQ(hits.size(), size_t{2});
+        XX_TEST_EXPECT_EQ(hits[0].msgIndex, size_t{1});
+        XX_TEST_EXPECT_EQ(hits[1].msgIndex, size_t{4});
+        // count == 0: 原样保留
+        trimHeadHits(
+            hits,
+            0,
+            [](const Hit& h) { return h.msgIndex; },
+            [](Hit& h, size_t index) { h.msgIndex = index; }
+        );
+        XX_TEST_EXPECT_EQ(hits.size(), size_t{2});
     }
 
     // ---- 场景 8: 关于弹窗 (AboutOverlay) 独立版本段与构建日期 ----

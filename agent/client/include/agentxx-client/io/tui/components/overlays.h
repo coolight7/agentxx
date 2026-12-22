@@ -13,6 +13,7 @@
 #include "ftxui/dom/elements.hpp"
 #include "ftxui/screen/box.hpp"
 #include "utilxx_base/json.h"
+#include <cstdint>
 #include <expected>
 #include <functional>
 #include <map>
@@ -681,8 +682,10 @@ private:
     std::shared_ptr<Scrollable> scrollable_;
     std::function<void()>       onClose_;
 
-    /// 已展开的消息索引集合 (UI 线程独占; 默认全部折叠)
-    std::set<size_t> expandedSet_;
+    /// 已展开的消息集合 (键 = 消息内容哈希; UI 线程独占; 默认全部折叠)
+    /// 不用数组下标作键: 上下文被压缩/整份替换后下标会变, 同一条消息会串上
+    /// 别条的展开状态 (内容相同的两条消息共用同一个展开状态)
+    std::set<uint64_t> expandedKeys_;
 
     /// 本帧子项下标 -> 消息下标 映射 (由 buildItems 重建, 与 Scrollable
     /// 上一帧的 visibleBoxes 一一对应)

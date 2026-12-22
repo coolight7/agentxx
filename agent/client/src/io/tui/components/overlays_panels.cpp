@@ -1,5 +1,6 @@
 #include "agentxx-client/io/tui/components/overlays.h"
 #include "agentxx-client/io/tui/agent_tui.h"
+#include "agentxx-client/io/tui/framework/json_hash.h"
 #include "agentxx-client/io/tui/framework/tui_i18n.h"
 #include "agentxx-client/io/tui/framework/tui_settings.h"
 #include "agentxx-client/io/tui/plugin_ui_items.h"
@@ -256,7 +257,7 @@ std::vector<ScrollItem> ContextOverlay::buildItems() {
         const auto& m         = msgs[i];
         const auto  role      = ctxMsgRole(m);
         const Color roleColor = ctxRoleColor(theme, role);
-        const bool  expanded  = expandedSet_.contains(i);
+        const bool  expanded  = expandedKeys_.contains(hashJsonValue(m));
 
         itemMessages_.push_back(i);
         items.push_back(ScrollItem{buildMessageHeader(m, expanded, roleColor), false});
@@ -511,10 +512,18 @@ bool ContextOverlay::handleHeaderClick(const Mouse& mouse) {
 }
 
 void ContextOverlay::toggleExpanded(size_t index) {
-    if (expandedSet_.contains(index)) {
-        expandedSet_.erase(index);
+    // 展开状态按消息内容哈希记, 不按数组下标: 上下文被压缩或整份替换后
+    // 同一条消息换了位置仍保持原来的展开状态
+    const auto& msgsPtr = ctx_.frameState->contextMessages;
+    if (!msgsPtr || !msgsPtr->is_array() || index >= msgsPtr->size()) {
+        return;
+    }
+    const uint64_t key    = hashJsonValue((*msgsPtr)[index]);
+    const bool     opened = expandedKeys_.contains(key);
+    if (opened) {
+        expandedKeys_.erase(key);
     } else {
-        expandedSet_.insert(index);
+        expandedKeys_.insert(key);
     }
 }
 
