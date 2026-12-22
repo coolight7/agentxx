@@ -495,6 +495,27 @@ void test_tail_line_preview() {
     XX_TEST_EXPECT_EQ(tailLinePreview(mixed, 6), "...def");
 }
 
+void test_one_line_preview() {
+    // 空串 / 零宽度 / 全前导空白
+    XX_TEST_EXPECT_EQ(oneLinePreview("", 60), "");
+    XX_TEST_EXPECT_EQ(oneLinePreview("  \n\t rest", 0), "");
+    XX_TEST_EXPECT_EQ(oneLinePreview("  \nline", 60), "line");
+
+    // 未超显示列宽: 只取首个换行前的内容, 原样返回
+    XX_TEST_EXPECT_EQ(oneLinePreview("hello world", 60), "hello world");
+    XX_TEST_EXPECT_EQ(oneLinePreview("第一行\n第二行", 60), "第一行");
+
+    // max 是含 "..." 的显示列数: 超出时保留 max-3 列再加 "..."
+    XX_TEST_EXPECT_EQ(oneLinePreview("abcdefghijk", 10), "abcdefg...");
+
+    // 宽字符按 2 列计: 6 个汉字 12 列 > 10 列, 只能留 3 个 (6 列) + "..."
+    XX_TEST_EXPECT_EQ(oneLinePreview("一二三四五六", 10), "一二三...");
+    // 恰好不超: 6 个汉字 12 列 <= 12 列, 不截断
+    XX_TEST_EXPECT_EQ(oneLinePreview("一二三四五六", 12), "一二三四五六");
+    // 宽窄混排: 8 列预算扣省略号后 5 列 = 一(2)+a(1)+二(2), 不在码点中间截断
+    XX_TEST_EXPECT_EQ(oneLinePreview("一a二b三c", 8), "一a二...");
+}
+
 // TUILogSink 按 TUISettings.logLevel 过滤 (Out 恒显示)
 void test_log_sink_level_filter() {
     auto& settings = TUISettings::instance();
@@ -2455,6 +2476,7 @@ TestResult testTuiSettings() {
     test_tail_thinking_mode_set_get();
     test_tail_thinking_names_table();
     test_tail_line_preview();
+    test_one_line_preview();
     test_log_sink_level_filter();
     test_log_sink_ring_limits();
     test_concurrent_access();

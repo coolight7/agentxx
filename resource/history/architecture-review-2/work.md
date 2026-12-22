@@ -1076,10 +1076,22 @@
 - 验证（O-11）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
   boundaries tui_settings tui_tool_header tui_interrupt tui_surface tui_scroll tui_ui_items
   ui_snapshot tui_model tui_form tui_input tui_widget` 全绿（5297 通过）。
+- 文本预览与 diff 按显示列宽截断（O-10）：`oneLinePreview` 改用 `pluginxx::ui::truncateToWidth`
+  （宽字符按 2 列计，"..." 的 3 列计入 `max`），不再用按字符数截断的
+  `findIndexByUtf8Length`；`renderPluginDiff` 的 `trunc` 同样改用 `pluginxx::ui::truncateToWidth`
+  并把 `maxChars` 改为 `maxCols`（统一/并排两侧的可用列数含义不变，省掉手工拼省略号）。
+  `PluginButtonDesc` 删掉没人用的 `clickable` 字段，`renderPluginButton` 注释改成实际的
+  `[ label ]` 写法。`test_tui_settings.cpp` 补 `test_one_line_preview`（宽字符、恰好不超、
+  宽窄混排不在码点中间截断）。
+- 验证（O-10）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+  boundaries tui_settings tui_tool_header tui_scroll ui_snapshot tui_ui_items tui_interrupt
+  tui_surface ui_items ui_kit tui_widget tui_model tui_form` 全绿（5480 通过）；
+  `client_plugins` 全绿（1420 通过）。`test_tui_context_overlay` 两处首帧预览断言随列宽
+  截断（最小预算 8 列 → `You a...`）更新，重跑全绿（98 通过）。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
   L-3（未用配置加载入口与默认值集中）、M-1 / M-2 / M-3 / M-5 / M-6 / M-7 / M-8 / M-10 /
   M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1 / O-2 / O-3 /
-  O-4 / O-5 / O-7 / O-8 / O-9 / O-10 / O-12。
+  O-4 / O-5 / O-7 / O-8 / O-9 / O-12。
 
 ### 第 6 批：插件群与 benchmark
 

@@ -206,8 +206,8 @@ TestResult testTuiContextOverlay() {
         XX_TEST_EXPECT_TRUE(screen.find("\"role\"") == std::string::npos);
         // tool_calls 消息预览显示工具名
         XX_TEST_EXPECT_TRUE(screen.find("agentxx_web_fetch") != std::string::npos);
-        // 普通消息预览为 content 首行 (自适应宽度截断, 含省略号)
-        XX_TEST_EXPECT_TRUE(screen.find("You are") != std::string::npos);
+        // 普通消息预览为 content 首行 (首帧按最小预览列宽 8 列截断: 5 列内容 + "...")
+        XX_TEST_EXPECT_TRUE(screen.find("You a...") != std::string::npos);
         XX_TEST_EXPECT_TRUE(
             screen.find("helpful assistant") == std::string::npos
             || screen.find("...") != std::string::npos
@@ -350,10 +350,10 @@ TestResult testTuiContextOverlay() {
         fx.setMessages(std::move(msgs));
         auto screen = fx.render();
 
-        // 验证折叠头跳过前导换行, 正确显示首行有效文本预览
+        // 验证折叠头跳过前导换行, 正确显示首行有效文本预览 (首帧预算 8 列: "You a...")
         int x = -1, y = -1;
         XX_TEST_EXPECT_TRUE(ContextOverlayFixture::findText(screen, "+ [system]", x, y));
-        XX_TEST_EXPECT_TRUE(screen.find("You are") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(screen.find("You a") != std::string::npos);
 
         // 点击展开 systemPrompt
         XX_TEST_EXPECT_TRUE(fx.clickAt(x, y));

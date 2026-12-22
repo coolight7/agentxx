@@ -40,15 +40,13 @@ enum class PluginButtonRole : uint8_t {
 
 /// 按钮渲染参数 (由组件项 `Button` 的 action/variant/color 字段换算而来)
 struct PluginButtonDesc {
-    std::string      label;    ///< 按钮文字 (已 strip; 渲染时自动左右补空格)
+    std::string      label;    ///< 按钮文字 (已 strip; 渲染为 `[ label ]`)
     std::string      actionId; ///< 可点动作 id (空 = 纯静态)
     std::string      argsJson; ///< 点击原样转发的参数 dump (无参 = "{}")
     PluginButtonRole role = PluginButtonRole::Normal;
-    /// 是否可点: actionId 非空 && 快照有该 plugin 绑定 (精确匹配优先, 否则用 "")
-    bool clickable = false;
 };
 
-/// 按 role 配色渲染按钮 (label 自动左右各补一空格)
+/// 按 role 配色渲染按钮 (非空 label 渲染为 `[ label ]`)
 ftxui::Element renderPluginButton(const PluginButtonDesc& desc, const TUITheme& theme);
 
 /// UI 项文本颜色 (color → 主题色; 插件 items 与中断 items 共用同一映射)
@@ -59,6 +57,7 @@ ftxui::Color uiRoleColor(std::string_view color, const TUITheme& theme);
 /// diff 内容渲染 (message decor 与 DiffOverlay 共用)
 /// - path 非空时首行展示 "[file] {path}"
 /// - screenW<=0 时取当前终端宽度; side-by-side 门槛 100 列 (与历史实现一致)
+/// - 超宽行按显示列宽截断并追加 "..." (省略号宽度计入该列数)
 /// - `outLines` 非空时写入这份渲染结果的行数 (与元素同一个来源, 调用方不必再数一遍)
 ftxui::Element renderPluginDiff(
     std::string_view path,

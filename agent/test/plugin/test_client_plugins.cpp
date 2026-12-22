@@ -3729,12 +3729,11 @@ asio::awaitable<TestResult> run_client_plugin_tests() {
         // render 不崩溃 (headless 仅构造 Element, 不布局)
         {
             PluginButtonDesc desc;
-            desc.label     = "Graph";
-            desc.actionId  = "planning.open_graph";
-            desc.argsJson  = "{}";
-            desc.role      = PluginButtonRole::Accent;
-            desc.clickable = true;
-            auto el1       = renderPluginButton(desc, theme);
+            desc.label    = "Graph";
+            desc.actionId = "planning.open_graph";
+            desc.argsJson = "{}";
+            desc.role     = PluginButtonRole::Accent;
+            auto el1      = renderPluginButton(desc, theme);
             XX_TEST_EXPECT_TRUE(static_cast<bool>(el1));
             auto el3 = renderPluginDiff("p", "a\n", "b\n", theme, 120);
             XX_TEST_EXPECT_TRUE(static_cast<bool>(el3));

@@ -1,6 +1,7 @@
 #include "agentxx-client/io/tui/plugin_ui_items.h"
 #include "ftxui/dom/elements.hpp"
 #include "ftxui/screen/terminal.hpp"
+#include "pluginxx/ui/display_width.h"
 #include "utilxx_base/string_util.h"
 #include <exception>
 #include <optional>
@@ -122,12 +123,9 @@ Element renderPluginDiff(
 
     const bool sideBySide = sw >= 100;
 
-    auto trunc = [](std::string_view s, size_t maxChars) -> std::string {
-        const auto idx = utilxx_base::findIndexByUtf8Length(s, maxChars);
-        if (idx > 0 && idx < s.size()) {
-            return fmt::format("{}...", s.substr(0, idx));
-        }
-        return std::string{s};
+    // 按显示列宽截断 (宽字符按 2 列计), 省略号 "...": 3 列计入上限
+    auto trunc = [](std::string_view s, int maxCols) -> std::string {
+        return pluginxx::ui::truncateToWidth(s, maxCols, "...");
     };
 
     Elements els;
@@ -139,8 +137,8 @@ Element renderPluginDiff(
     }
 
     if (!sideBySide) {
-        const size_t maxChars = static_cast<size_t>(std::max(20, sw - 6));
-        Elements     lines;
+        const int maxCols = std::max(20, sw - 6);
+        Elements  lines;
         for (const auto& l : diff) {
             Color       c      = theme.toolColor;
             std::string prefix = " ";
@@ -154,7 +152,7 @@ Element renderPluginDiff(
             lines.push_back(hbox({
                 text(prefix) | color(c),
                 text(" ") | color(theme.hintColor),
-                text(trunc(l.text, maxChars)) | color(c),
+                text(trunc(l.text, maxCols)) | color(c),
             }));
         }
         els.push_back(vbox(std::move(lines)));
@@ -178,7 +176,7 @@ Element renderPluginDiff(
             text(sign) | color(c),
             text(noStr) | color(theme.hintColor) | size(WIDTH, EQUAL, 4),
             text(" "),
-            text(trunc(txt, static_cast<size_t>(textW))) | color(c) | xflex_shrink,
+            text(trunc(txt, textW)) | color(c) | xflex_shrink,
         });
     };
 

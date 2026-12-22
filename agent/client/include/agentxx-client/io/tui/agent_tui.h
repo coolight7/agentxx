@@ -29,6 +29,7 @@
 #include "ftxui/component/screen_interactive.hpp"
 #include "markdown/text_utils.hpp"
 #include "neograph/api.h"
+#include "pluginxx/ui/display_width.h"
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"
 #include <atomic>
@@ -74,13 +75,9 @@ inline std::string oneLinePreview(std::string_view s, size_t max = 60) {
     if (max == 0 || line.empty()) {
         return {};
     }
-    // 内容预算: 预留省略号 3 列, 保证截断后总宽度不超过 max
-    const auto idx = utilxx_base::findIndexByUtf8Length(line, max);
-    if (idx > 0 && idx < line.size()) {
-        line.resize(idx);
-        line += "...";
-    }
-    return line;
+    // 按显示列宽截断并预留省略号 3 列 (宽字符按 2 列计), 截断后总宽度不超过 max
+    const int maxCols = static_cast<int>(std::min<size_t>(max, 1000000));
+    return pluginxx::ui::truncateToWidth(line, maxCols, "...");
 }
 
 inline std::string tailLinePreview(std::string_view s, size_t max = 60) {
