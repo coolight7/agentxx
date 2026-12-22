@@ -69,12 +69,14 @@ public:
 
 private:
 
-    void load() const;
-    void save() const;
+    /// 首次访问时读盘; 读文件或解析失败时返回 false (此时不写盘, 避免覆盖原文件)
+    bool load() const;
+    bool save() const;
 
     std::string                        path_;
     mutable std::mutex                 mutex_;
     mutable bool                       loaded_ = false;
+    mutable bool                       loadFailed_ = false;
     mutable std::vector<ManualPeer>    manual_;
     mutable std::vector<PeerCredential> credentials_;
 };

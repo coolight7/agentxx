@@ -692,6 +692,19 @@
     `input.send` 无会话时新建并记为默认），`testSessionStoreCommands` 加断言：
     `session.rename` 忽略 `args["id"]`、没给调用会话时回 `session_not_found`；
     `control_commands`（326 通过）与其余控制面测试全绿。更新中文 `control-plane.md` 的寻址说明。
+- 两个控制面存储类的写盘与读失败处理（H-10）：
+  - 新增内部头 `agent/lib/src/control/store_util.h`：`readTextFile`（区分不存在 / 读失败 /
+    成功）与 `writeTextFileAtomically`（先写 `.tmp`、POSIX 收紧为仅所有者读写、再改名，
+    失败清掉临时文件并回报原因）。
+  - `PeerStore` 改用上述两个辅助，`load()` / `save()` 改为返回成功与否；读失败或 JSON 损坏
+    时记住 `loadFailed_`，读接口回空，增删改接口拒绝并不覆盖原文件；保存失败时回滚内存里的
+    改动。
+  - `RemoteTokenStore` 的 `ensureLoaded()` / `persist()` 改为返回成功与否；库里内容不是 JSON
+    数组时记 `loadFailed_`，`list` / `findByToken` 回空，`issue` / `revoke` 失败并不改库；
+    `cmdLanTokenIssue` 遇到签发失败（空 id / token）回 `internal` 错误。
+  - 回归：`test_control_commands` 新增 `testControlStores`（PeerStore 原子写盘、重新加载、
+    按 cid 更新与删除、损坏文件不覆盖；RemoteTokenStore 签发/重载/撤销、损坏内容不覆盖）；
+    `control_commands`（412）、`control_mcp`、`control_info`、`control_uri`、`control_identity` 全绿。
 - 链接注册器 Linux 分支修正（H-11）：
   - `uri_scheme.h` / `uri_scheme.cpp` 新增 `schemeDesktopFileContent` 与 `schemeDesktopExecValue`
     （平台无关的纯函数）；desktop 文件 `Exec=` 里的可执行文件路径加引号并转义 `"` / `` ` `` /
@@ -751,7 +764,7 @@
   - 验证：`windows_debug_build.bat --quick all` 通过；`control_commands`（326）、`control_mcp`、
     `control_info`、`control_identity`、`control_uri`、`mcp`（421）全绿。
 - 未完成（转入后续批次或另开任务）：
-  H-3 / H-9 / H-10、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
+  H-3 / H-9、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
 
 ### 第 5 批：客户端与 TUI
 

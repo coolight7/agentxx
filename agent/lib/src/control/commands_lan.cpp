@@ -351,6 +351,9 @@ asio::awaitable<CommandOutcome> ControlCommands::cmdLanTokenIssue(CommandCall& c
         co_return CommandOutcome::failure(CommandError::Unsupported, "没有令牌存储");
     }
     const auto        token = tokenStore->issue(name, scope.empty() ? std::string{"chat"} : scope);
+    if (token.id.empty() || token.token.empty()) {
+        co_return CommandOutcome::failure(CommandError::Internal, "令牌存储不可用或写入失败");
+    }
     utilxx_base::Json data  = utilxx_base::Json::object();
     data["id"]              = token.id;
     data["name"]            = token.name;

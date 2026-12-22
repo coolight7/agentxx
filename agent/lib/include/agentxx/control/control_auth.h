@@ -92,6 +92,7 @@ public:
     std::optional<RemoteToken> findByToken(std::string_view token) const;
 
     /// 签发一枚新令牌
+    /// - 存储读取失败或保存失败时返回 `id` 为空的令牌, 调用方据此报错
     RemoteToken issue(std::string_view name, std::string_view scope);
 
     /// 撤销 (按 id)
@@ -99,11 +100,13 @@ public:
 
 private:
 
-    void ensureLoaded() const;
-    void persist() const;
+    /// 首次访问时读库; 读到的内容不是 JSON 数组时记 `loadFailed_` 并返回 false
+    bool ensureLoaded() const;
+    bool persist() const;
 
     mutable std::mutex        mutex_;
     mutable bool              loaded_ = false;
+    mutable bool              loadFailed_ = false;
     mutable std::vector<RemoteToken> tokens_;
     std::shared_ptr<util::SettingsDb> db_;
 };

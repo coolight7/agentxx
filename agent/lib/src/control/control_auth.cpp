@@ -46,28 +46,32 @@ std::string_view authKindName(AuthKind kind) {
 
 void RemoteTokenStore::attach(std::shared_ptr<util::SettingsDb> db) {
     std::lock_guard<std::mutex> lock(mutex_);
-    db_     = std::move(db);
-    loaded_ = false;
+    db_         = std::move(db);
+    loaded_     = false;
+    loadFailed_ = false;
     tokens_.clear();
 }
 
-void RemoteTokenStore::ensureLoaded() const {
+bool RemoteTokenStore::ensureLoaded() const {
     if (loaded_) {
-        return;
+        return !loadFailed_;
     }
-    loaded_ = true;
+    loaded_     = true;
+    loadFailed_ = false;
     tokens_.clear();
     if (!db_) {
-        return;
+        return true;
     }
     const auto text = db_->get(kTokenStoreKey);
     if (!text.has_value() || text->empty()) {
-        return;
+        return true;
     }
     auto parsed = parseJsonSafe(*text);
     if (!parsed.is_array()) {
+        // 库里的内容坏了: 不当成空表覆盖写回, 读写都按失败处理
+        loadFailed_ = true;
         XX_LOGW("[control] remote token table is not a JSON array, ignored");
-        return;
+        return false;
     }
     for (const auto& item : parsed) {
         if (!item.is_object()) {
@@ -83,11 +87,12 @@ void RemoteTokenStore::ensureLoaded() const {
             tokens_.push_back(std::move(token));
         }
     }
+    return true;
 }
 
-void RemoteTokenStore::persist() const {
+bool RemoteTokenStore::persist() const {
     if (!db_) {
-        return;
+        return true;
     }
     utilxx_base::Json array = utilxx_base::Json::array();
     for (const auto& token : tokens_) {
@@ -101,12 +106,16 @@ void RemoteTokenStore::persist() const {
     }
     if (!db_->set(kTokenStoreKey, array.dump())) {
         XX_LOGW("[control] failed to persist remote token table");
+        return false;
     }
+    return true;
 }
 
 std::vector<RemoteToken> RemoteTokenStore::list() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    ensureLoaded();
+    if (!ensureLoaded()) {
+        return {};
+    }
     return tokens_;
 }
 
@@ -115,7 +124,9 @@ std::optional<RemoteToken> RemoteTokenStore::findByToken(std::string_view token)
         return std::nullopt;
     }
     std::lock_guard<std::mutex> lock(mutex_);
-    ensureLoaded();
+    if (!ensureLoaded()) {
+        return std::nullopt;
+    }
     for (const auto& item : tokens_) {
         if (item.token == token) {
             return item;
@@ -126,7 +137,9 @@ std::optional<RemoteToken> RemoteTokenStore::findByToken(std::string_view token)
 
 RemoteToken RemoteTokenStore::issue(std::string_view name, std::string_view scope) {
     std::lock_guard<std::mutex> lock(mutex_);
-    ensureLoaded();
+    if (!ensureLoaded()) {
+        return {};
+    }
     RemoteToken token;
     token.id         = "tk-" + generateHexToken(4);
     token.name       = std::string{name};
@@ -137,21 +150,30 @@ RemoteToken RemoteTokenStore::issue(std::string_view name, std::string_view scop
     token.token      = generateHexToken(kLocalTokenBytes);
     token.issuedAtMs = nowUnixMs();
     tokens_.push_back(token);
-    persist();
+    if (!persist()) {
+        tokens_.pop_back();
+        return {};
+    }
     return token;
 }
 
 bool RemoteTokenStore::revoke(std::string_view id) {
     std::lock_guard<std::mutex> lock(mutex_);
-    ensureLoaded();
+    if (!ensureLoaded()) {
+        return false;
+    }
     auto it = std::remove_if(tokens_.begin(), tokens_.end(), [&](const RemoteToken& token) {
         return token.id == id;
     });
     if (it == tokens_.end()) {
         return false;
     }
+    const auto removed = *it;
     tokens_.erase(it, tokens_.end());
-    persist();
+    if (!persist()) {
+        tokens_.push_back(removed);
+        return false;
+    }
     return true;
 }
 

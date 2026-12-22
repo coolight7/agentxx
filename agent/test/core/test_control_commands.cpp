@@ -20,12 +20,15 @@
 #include "agentxx/agent/model_registry.h"
 #include "agentxx/control/command.h"
 #include "agentxx/control/constants.h"
+#include "agentxx/control/control_auth.h"
 #include "agentxx/control/control_plane.h"
 #include "agentxx/control/control_stream.h"
 #include "agentxx/control/json_util.h"
+#include "agentxx/control/peer_store.h"
 #include "agentxx/plugin/plugin_command_port.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/plugin/plugin_mount.h"
+#include "agentxx/util/settings_db.h"
 #include "asio/awaitable.hpp"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -1492,6 +1495,131 @@ asio::awaitable<void> testSessionTargeting() {
     co_return;
 }
 
+/// 控制面两个存储: 安全写盘, 读失败不当成空表覆盖原内容
+void testControlStores() {
+    const auto dir = makeTempDir();
+
+    // ---- PeerStore: 原子写盘与重新加载 ----
+    {
+        agentxx::control::PeerStore store(dir);
+        XX_TEST_EXPECT_TRUE(store.addManualPeer("192.168.1.20:7007", "台式机"));
+        XX_TEST_EXPECT_TRUE(store.addManualPeer("192.168.1.20:7007", "重复地址"));
+        agentxx::control::PeerCredential cred;
+        cred.cid      = "cid-1";
+        cred.token    = "tok-1";
+        cred.address  = "192.168.1.21:7007";
+        cred.app      = "agentxx";
+        cred.lastPort = 7007;
+        XX_TEST_EXPECT_TRUE(store.saveCredential(cred));
+        XX_TEST_EXPECT_FALSE(store.removeCredential("cid-missing"));
+        XX_TEST_EXPECT_EQ(store.manualPeers().size(), size_t{1});
+        XX_TEST_EXPECT_EQ(store.credentials().size(), size_t{1});
+        const auto path = fs::path{store.path()};
+        XX_TEST_EXPECT_TRUE(fs::exists(path));
+        XX_TEST_EXPECT_FALSE(fs::exists(path.string() + ".tmp"));
+        const auto text = readWholeFile(path);
+        XX_TEST_EXPECT_TRUE(text.find("192.168.1.20:7007") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(text.find("tok-1") != std::string::npos);
+
+        // 新实例从文件读回, 并按 cid 更新 / 删除
+        agentxx::control::PeerStore again(dir);
+        XX_TEST_EXPECT_EQ(again.manualPeers().size(), size_t{1});
+        XX_TEST_EXPECT_EQ(again.manualPeers()[0].name, std::string{"台式机"});
+        auto found = again.credential("cid-1");
+        XX_TEST_EXPECT_TRUE(found.has_value());
+        if (found.has_value()) {
+            XX_TEST_EXPECT_EQ(found->token, std::string{"tok-1"});
+            XX_TEST_EXPECT_EQ(found->lastPort, uint16_t{7007});
+        }
+        cred.token = "tok-2";
+        XX_TEST_EXPECT_TRUE(again.saveCredential(cred));
+        XX_TEST_EXPECT_EQ(again.credentials().size(), size_t{1});
+        auto updated = again.credential("cid-1");
+        XX_TEST_EXPECT_TRUE(updated.has_value());
+        if (updated.has_value()) {
+            XX_TEST_EXPECT_EQ(updated->token, std::string{"tok-2"});
+        }
+        XX_TEST_EXPECT_TRUE(again.removeManualPeer("192.168.1.20:7007"));
+        XX_TEST_EXPECT_FALSE(again.removeManualPeer("192.168.1.20:7007"));
+        XX_TEST_EXPECT_EQ(again.manualPeers().size(), size_t{0});
+    }
+    // 损坏的 peers.json: 读为空, 写操作拒绝且不覆盖原文件
+    {
+        const auto path = (fs::path{dir} / "control" / "peers.json").string();
+        {
+            std::ofstream out{path, std::ios::binary | std::ios::trunc};
+            out << "{not json";
+        }
+        agentxx::control::PeerStore store(dir);
+        XX_TEST_EXPECT_EQ(store.manualPeers().size(), size_t{0});
+        XX_TEST_EXPECT_FALSE(store.addManualPeer("192.168.1.30:7007"));
+        XX_TEST_EXPECT_FALSE(store.saveCredential(agentxx::control::PeerCredential{
+            "cid-x", "tok-x", {}, {}, 0, 0
+        }));
+        XX_TEST_EXPECT_EQ(readWholeFile(path), std::string{"{not json"});
+    }
+
+    // ---- RemoteTokenStore: 保存 / 重新加载 / 损坏时不覆盖 ----
+    {
+        const auto dbPath = (fs::path{dir} / "global.db").string();
+        auto       db     = std::make_shared<agentxx::util::SettingsDb>(dbPath);
+        agentxx::control::RemoteTokenStore store;
+        store.attach(db);
+        const auto token = store.issue("测试设备", "full");
+        XX_TEST_EXPECT_FALSE(token.id.empty());
+        XX_TEST_EXPECT_FALSE(token.token.empty());
+        XX_TEST_EXPECT_EQ(store.list().size(), size_t{1});
+        auto found = store.findByToken(token.token);
+        XX_TEST_EXPECT_TRUE(found.has_value());
+        if (found.has_value()) {
+            XX_TEST_EXPECT_EQ(found->id, token.id);
+            XX_TEST_EXPECT_EQ(found->scope, std::string{"full"});
+            XX_TEST_EXPECT_EQ(found->name, std::string{"测试设备"});
+        }
+        XX_TEST_EXPECT_FALSE(store.revoke("no-such"));
+        XX_TEST_EXPECT_TRUE(store.revoke(token.id));
+        XX_TEST_EXPECT_EQ(store.list().size(), size_t{0});
+
+        // 持久化在库里: 新实例读到同一枚令牌
+        auto reloadedDb = std::make_shared<agentxx::util::SettingsDb>(dbPath);
+        agentxx::control::RemoteTokenStore reloaded;
+        reloaded.attach(reloadedDb);
+        XX_TEST_EXPECT_EQ(reloaded.list().size(), size_t{0});
+        const auto issued = reloaded.issue("再次", "chat");
+        XX_TEST_EXPECT_FALSE(issued.id.empty());
+        auto reloadedAgain = std::make_shared<agentxx::util::SettingsDb>(dbPath);
+        agentxx::control::RemoteTokenStore reopened;
+        reopened.attach(reloadedAgain);
+        XX_TEST_EXPECT_EQ(reopened.list().size(), size_t{1});
+        auto reopenedFound = reopened.findByToken(issued.token);
+        XX_TEST_EXPECT_TRUE(reopenedFound.has_value());
+        if (reopenedFound.has_value()) {
+            XX_TEST_EXPECT_EQ(reopenedFound->id, issued.id);
+            XX_TEST_EXPECT_EQ(reopenedFound->scope, std::string{"chat"});
+        }
+
+        // 损坏内容: 读为空, 签发 / 撤销失败且不改库里的内容
+        auto corruptDb = std::make_shared<agentxx::util::SettingsDb>(dbPath);
+        XX_TEST_EXPECT_TRUE(corruptDb->set("control.peer.tokens", "{broken"));
+        agentxx::control::RemoteTokenStore corrupt;
+        corrupt.attach(corruptDb);
+        XX_TEST_EXPECT_EQ(corrupt.list().size(), size_t{0});
+        XX_TEST_EXPECT_FALSE(corrupt.findByToken(issued.token).has_value());
+        const auto bad = corrupt.issue("坏表", "chat");
+        XX_TEST_EXPECT_TRUE(bad.id.empty());
+        XX_TEST_EXPECT_TRUE(bad.token.empty());
+        XX_TEST_EXPECT_FALSE(corrupt.revoke(issued.id));
+        auto verifyDb = std::make_shared<agentxx::util::SettingsDb>(dbPath);
+        XX_TEST_EXPECT_EQ(
+            verifyDb->get("control.peer.tokens").value_or(std::string{}),
+            std::string{"{broken"}
+        );
+    }
+
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 /// 错误码清单只有一份; 参数声明检查 default / enum / minimum / maximum
 void testCommandParamValidation() {
     constexpr size_t kExpectedErrorCodeCount = 11;
@@ -1638,6 +1766,7 @@ asio::awaitable<TestResult> run_control_command_tests() {
     co_await testSessionTargeting();
     co_await testEventStreamObserver();
     co_await testEventStreamServeAuth();
+    testControlStores();
     testCommandParamValidation();
     co_await testPluginCommandPort();
     co_await testCommandRegistryConcurrentAccess();
