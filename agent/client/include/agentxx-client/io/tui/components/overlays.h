@@ -26,9 +26,14 @@
 #include <string_view>
 #include <vector>
 
+namespace agentxx::plugin {
+/// 插件界面注册表快照 (定义在 agentxx/plugin/client/client_plugin_manager.h)
+struct ClientUiRegistry;
+} // namespace agentxx::plugin
+
 namespace agentxx::client {
 
-/// 模型选择器弹窗组件 (每帧按服务端模型列表重建条目)
+/// 模型选择器弹窗组件 (条目表在模型名列表或界面语言变化时重建)
 ///
 /// 交互 (上下键移动/Enter 确认/鼠标点击命中/Esc 关闭) 与选中高亮由 [UiActionList]
 /// 统一实现; 本组件只负责把模型列表映射为条目表, 以及确认后的模型切换。
@@ -72,6 +77,8 @@ public:
 
 private:
 
+    /// 模型名列表或界面语言变化时才重建条目表 (其余帧复用已有条目)
+    void ensureItems();
     /// 重建条目表 (顶部固定条目 + 模型条目; 首次打开时把选中项对齐到当前使用的模型)
     void buildItems();
     /// 确认选中模型 (写入当前模型 + 通知外部; 请求关闭弹窗)
@@ -87,6 +94,10 @@ private:
 
     /// 重新打开列表时优先选中的模型名 (见 [selectModelAfterLoad]; 命中一次后清空)
     std::string selectAfterLoad_;
+
+    /// 上次构建条目时的模型名列表与界面语言 (都没变时不重建条目)
+    std::vector<std::string> builtModelNames_;
+    int                      builtLanguage_ = -1;
 
     std::function<void(std::string)> onConfirm_;
     std::function<void()>            onAddModel_;
@@ -247,6 +258,8 @@ public:
 
 private:
 
+    /// 会话列表或界面语言 / 当前会话变化时才重建条目表 (其余帧复用已有条目)
+    void ensureItems();
     /// 重建条目表 (0 = 新会话入口, 其后为持久化会话)
     void buildItems();
     /// 条目激活动作: 记录目标会话并请求关闭 (实际切换在关闭执行后由 closeFinished 完成)
@@ -278,6 +291,10 @@ private:
 
     /// 是否已经为当前会话自动移动过选中项 (只做一次: 之后用户的选择不再被打断)
     bool currentSessionAutoSelected_ = false;
+
+    /// 上次构建条目时的输入特征 (界面语言 + 当前会话 + 会话列表内容; 见 ensureItems)
+    uint64_t builtSignature_ = 0;
+    bool     built_          = false;
 
     /// 条目 id: "新会话" 入口固定为 [kNewSessionId], 会话项为 kSessionIdPrefix + sessionId
     static constexpr const char* kNewSessionId    = "new-session";
@@ -355,6 +372,8 @@ public:
 
 private:
 
+    /// 设置值 / 语言 / 主题或插件注册表变化时才重建条目表
+    void ensureItems();
     /// 重建条目表 (每帧刷新各设置项的当前值文本)
     ///
     /// 条目顺序即弹窗显示顺序; `group` 字段相同的连续条目属同一分组,
@@ -385,6 +404,12 @@ private:
     UiHitMap hits_;
     /// 条目配色 (每帧按当前主题刷新: 分组标题色与切换主题都取自这里)
     UiActionStyle style_;
+
+    /// 上次构建条目时的输入特征 (语言 / 主题名 / 各设置值; 见 ensureItems)
+    std::string builtSignature_;
+    bool        built_ = false;
+    /// 上次构建条目时读到的插件注册表快照 (指针不同 = 注册表变了)
+    std::shared_ptr<const agentxx::plugin::ClientUiRegistry> builtRegistry_;
 
     std::function<void()> onThemeChange_;
     std::function<void()> onLogLevelChange_;
@@ -464,19 +489,26 @@ public:
     bool           OnEvent(ftxui::Event event) override;
     ftxui::Element OnRender() override;
 
-    /// 测试辅助: 最近一次渲染的键位条目数 (不含冲突段; 0 表示当前无注册)
-    size_t keybindCount() const {
-        return keybindCount_;
-    }
+    /// 测试辅助: 当前已注册的键位条目数 (不含冲突段; 0 表示无注册)
+    size_t keybindCount() const;
 
 private:
 
+    /// 构建条目 (注册表快照 / 主题 / 语言)
     std::vector<ScrollItem> buildItems();
+    /// 注册表快照 / 主题 / 语言变化时才重建条目 (见 builtRegistry_ 等)
+    void ensureItems();
 
     TUICtx&                     ctx_;
     std::shared_ptr<Scrollable> scrollable_;
-    /// 最近一次渲染的键位条目数 (诊断/测试)
-    size_t keybindCount_ = 0;
+
+    /// 上次构建条目时的输入 (注册表快照指针 / 主题名 / 界面语言)
+    std::shared_ptr<const agentxx::plugin::ClientUiRegistry> builtRegistry_;
+    std::string                                              builtThemeName_;
+    int                                                      builtLanguage_ = -1;
+    /// 已构建的条目 (输入不变时直接复用; 元素与命中信息都是共享指针)
+    std::vector<ScrollItem> builtItems_;
+    bool                    built_ = false;
 };
 
 /// 关于弹窗组件 (About)
@@ -499,10 +531,18 @@ public:
 
 private:
 
+    /// 构建条目 (输入特征变化时才真正重建; 见 ensureItems)
     std::vector<ScrollItem> buildItems();
+    /// 界面语言 / 主题 / 路径 / 插件清单变化时才重建条目
+    void ensureItems();
 
     TUICtx&                     ctx_;
     std::shared_ptr<Scrollable> scrollable_;
+
+    /// 上次构建条目时的输入特征与已构建的条目 (输入不变时直接复用)
+    std::string             builtSignature_;
+    std::vector<ScrollItem> builtItems_;
+    bool                    built_ = false;
 };
 
 /// 待发送消息队列弹窗组件 (内容区条目 + 每条一个删除按钮 + 标题栏清空按钮)
@@ -875,16 +915,26 @@ public:
 
 private:
 
+    /// 当前插件实例代次 (点击派发时复查: overlay 打开后插件被重载, 旧按钮不得转交新实例)
+    uint64_t ownerGeneration() const;
+
+    /// 按描述取折叠分组当前是否展开 (已点击过用点击结果, 否则用描述缺省值)
+    bool collapseExpandedState(const std::string& id) const;
+
     TUICtx&           ctx_;
     std::string       title_;
     utilxx_base::Json items_;
     std::string       ownerPlugin_;
-    /// ownerPlugin_ 在最近一次渲染快照中的实例代次 (点击复查; 见 dispatchAction)
-    uint64_t                    ownerGeneration_ = 0;
     std::shared_ptr<Scrollable> scrollable_;
 
     /// 折叠分组的展开状态 (键 = 组件 id; 主程序维护, 点击标题切换)
     std::map<std::string, bool, std::less<>> collapseStates_;
+
+    /// 描述里的折叠分组缺省展开状态 (解析文档时收集; 渲染只读查表)
+    std::map<std::string, bool, std::less<>> collapseDefaults_;
+
+    /// 文档是否变化 (构造与 setDocument 时置位; 下次渲染才重新解析与初始化表单)
+    bool documentDirty_ = true;
 
     /// 尺寸与外观选项 (open_overlay 的 options_json; 见 [OverlayOptions])
     OverlayOptions options_;

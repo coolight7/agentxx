@@ -802,6 +802,9 @@ public:
 
     std::vector<PluginListView> list() const;
 
+    /// 已启用的客户端插件名 (不复制插件详情; 界面列插件清单用)
+    std::vector<std::string> enabledPluginNames() const;
+
     /// 因接口要求未满足而被跳过的插件 (name → 缺失接口描述; io 线程;
     /// 加载阶段写入, 供展示层/排查 "为什么没加载" —— 跳过的插件不会出现在
     /// list() 中, 原因单独记录)

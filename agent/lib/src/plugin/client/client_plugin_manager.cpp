@@ -1038,6 +1038,18 @@ std::vector<ClientPluginManager::PluginListView> ClientPluginManager::list() con
     return out;
 }
 
+std::vector<std::string> ClientPluginManager::enabledPluginNames() const {
+    std::vector<std::string> out;
+    out.reserve(plugins_.size());
+    for (const auto& [name, inst] : plugins_) {
+        (void)name;
+        if (inst && inst->enabled) {
+            out.push_back(inst->name);
+        }
+    }
+    return out;
+}
+
 // ==================== UI 注册表 ====================
 
 std::shared_ptr<const ClientUiRegistry> ClientPluginManager::uiRegistrySnapshot() const {

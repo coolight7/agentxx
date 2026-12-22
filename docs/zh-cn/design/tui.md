@@ -144,6 +144,9 @@
   4. `Loop::RunOnceBlocking()` (事件 + 渲染),
   5. 释放快照 (让 client 线程回到无拷贝的原地写路径)。
 - 组件渲染只读 `ctx_.frameState`; 组件状态 (折叠集合、输入文本、弹窗选中项) 由组件自身持有。
+- 渲染回调不写状态: 弹窗的条目表按输入特征缓存 (`ensureItems`; 模型名列表、会话列表、设置值、
+  注册表快照、文档内容没变时复用已构建的 `ScrollItem`), `CustomOverlay` 的描述解析与表单状态
+  初始化只在文档换过之后的下一帧做 (折叠分组的描述缺省值也在那时收集, 渲染与点击只读)。
 
 ### 2.2 组件清单
 
@@ -1284,6 +1287,7 @@ UTF-8 字节按旧代码页解码 —— 中文整屏乱码, 且一个中文字�
 | 状态栏/输入栏/消息列表的按钮点击散落在全局事件处理里 | `agent_tui.cpp` | 各组件自行处理自身区域内点击 (回调在加载时注入) |
 | 插件注册的侧边栏 tab 点击只展开、再点不关闭 (与内置 Info/Logs 行为不一致) | `SidebarComponent::handleListMouse` 的动态 tab 分支缺少"已激活则取消" | 动态 tab 与常驻标签统一: 已激活再点一次取消激活 (内容区隐藏, 按钮保留); 回归测试见 `agentxx_test tui_sidebar` 场景 5b |
 | 打开插件面板后界面明显卡顿: 每帧按整份内容重建 (解析描述 + 建元素 + 重新测量全部子项高度) | `renderPluginPanel` / `renderInfoSidebar` + `Scrollable` 的高度缓存 (元素指针每帧都变) | 插件内容按 `UiContentKey` 缓存渲染结果, 键不变时复用同一批元素 (见 §3.3.3); 加载动画改为绘制阶段取帧; 回归测试见 `agentxx_test tui_widget` 的 `test_panel_content_render_cache` / `tui_ui_items` 的缓存与动画场景 |
+| 弹窗每帧重建条目表, 渲染回调里还顺带写状态 (主题代次写进成员、折叠缺省值 emplace 进状态表、每帧重解析描述并初始化表单) | `ModelSelectorOverlay` / `SessionSelectorOverlay` / `SettingsOverlay` / `KeybindListOverlay` / `AboutOverlay` / `CustomOverlay` | 条目表按输入特征缓存 (`ensureItems`, 输入不变时复用同一批条目); 描述解析与表单初始化只在 `setDocument` 换过内容后进行 (`documentDirty_`); 折叠缺省值在解析时收集 (`collapseDefaults_`), 插件实例代次与 `keybindCount()` 现取 |
 | 上下文弹窗点击消息, 展开/折叠的是"别的消息" (消息多、滚动后尤其明显) | `ContextOverlay` 折叠头命中框 (子项元素内的 `reflect`: 视口外子项残留测量大框) | 改为按 `Scrollable::visibleBoxes()` + 子项->消息下标映射命中 (回归测试见 `agentxx_test tui_context_overlay`) |
 | 设置条目变多或终端过矮时, 末尾条目被裁掉 (看不到也点不到); 之前靠压缩条目间距回避 | `SettingsOverlay` | 条目改为分组显示 (标题只占一行), 内容区限高 + `vscroll_indicator \| yframe` 滚动 (选中项带 `focus` 自动滚入视口, 滚轮 = 上/下移动选中项); 回归测试见 `agentxx_test tui_settings` |
 | 工具消息刚出现时会闪一下非特化内容 (占位提示显示 `[工具] Read · 正在调用工具...`, 工具消息却先显示 `agentxx_filesystem_read · {"path":...}`, 下一帧才"变回来"); 结果到达 (输入特征变化) 时再闪一次原始结果首行 | 折叠头/占位行的工具内容查询 (`queryToolCollapsed` / `queryToolExpanded` + `renderClientToolCollapsed` / `renderClientToolExpanded`) | 两部分内容只在 client io 线程生成, 结果写入语义缓存前是 `pending` 帧。该帧不画 ` · ` (折叠只画名字)、展开体留空, **不拿默认内容顶替**; 同一调用同一部分的上一份内容在输入特征变化的那一帧继续用 —— 因此不会出现"比上一帧信息更少"或"内容消失一帧再回来"; 见 plugins.md §工具特化渲染架构第 6 条; 回归测试见 `agentxx_test tui_tool_header` 的 `testTuiToolHeaderPendingContent` |

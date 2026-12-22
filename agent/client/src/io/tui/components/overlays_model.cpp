@@ -1,5 +1,6 @@
 #include "agentxx-client/io/tui/components/overlays.h"
 #include "agentxx-client/io/tui/agent_tui.h"
+#include "agentxx-client/io/tui/framework/json_hash.h"
 #include "agentxx-client/io/tui/framework/tui_i18n.h"
 #include "agentxx-client/io/tui/framework/tui_settings.h"
 #include "agentxx-client/io/tui/plugin_ui_items.h"
@@ -53,6 +54,17 @@ using namespace agentxx::client::overlay_detail;
 ModelSelectorOverlay::ModelSelectorOverlay(TUICtx& ctx) :
     ctx_(ctx),
     style_(UiActionStyle::fromTheme(*ctx.theme)) {}
+
+void ModelSelectorOverlay::ensureItems() {
+    const auto& st   = *ctx_.frameState;
+    const int   lang = static_cast<int>(TUISettings::instance().effectiveLanguage());
+    if (builtLanguage_ == lang && builtModelNames_ == st.modelNames) {
+        return;
+    }
+    builtLanguage_   = lang;
+    builtModelNames_ = st.modelNames;
+    buildItems();
+}
 
 void ModelSelectorOverlay::buildItems() {
     const auto& st = *ctx_.frameState;
@@ -117,7 +129,7 @@ Element ModelSelectorOverlay::OnRender() {
     // 主题可能被设置弹窗切换: 每帧按当前主题刷新条目配色
     style_ = UiActionStyle::fromTheme(theme);
     hits_.beginFrame();
-    buildItems();
+    ensureItems();
 
     Element list;
     if (list_.empty()) {
@@ -838,6 +850,25 @@ SessionSelectorOverlay::SessionSelectorOverlay(TUICtx& ctx) :
     });
 }
 
+void SessionSelectorOverlay::ensureItems() {
+    const auto& st   = *ctx_.frameState;
+    uint64_t    sign = jsonHashMix(0, static_cast<uint64_t>(TUISettings::instance().effectiveLanguage()));
+    sign             = jsonHashString(sign, ctx_.sessionId);
+    sign             = jsonHashMix(sign, st.sessionList.size());
+    for (const auto& s : st.sessionList) {
+        sign = jsonHashString(sign, s.sessionId);
+        sign = jsonHashString(sign, s.title);
+        sign = jsonHashMix(sign, static_cast<uint64_t>(s.lastActiveMs));
+        sign = jsonHashMix(sign, static_cast<uint64_t>(s.storeBytes));
+    }
+    if (built_ && sign == builtSignature_) {
+        return;
+    }
+    builtSignature_ = sign;
+    built_          = true;
+    buildItems();
+}
+
 void SessionSelectorOverlay::buildItems() {
     const auto& st = *ctx_.frameState;
 
@@ -921,7 +952,7 @@ Element SessionSelectorOverlay::OnRender() {
 
     style_ = UiActionStyle::fromTheme(theme);
     hits_.beginFrame();
-    buildItems();
+    ensureItems();
 
     // 条目版式: 两行 (名称 / 最近活动时间); 当前会话的名称行用强调色加粗
     // (选中项的配色由下面的 bgcolor/color 统一覆盖, 因此仅在未选中时叠加)

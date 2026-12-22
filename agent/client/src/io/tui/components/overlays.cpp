@@ -547,6 +547,23 @@ bool DiffOverlay::OnEvent(Event event) {
     return true;
 }
 
+namespace {
+
+/// 收集描述里各折叠分组的缺省展开状态 (键 = 组件 id)
+void collectCollapseDefaults(
+    const std::vector<pluginxx::ui::Item>&    items,
+    std::map<std::string, bool, std::less<>>& out
+) {
+    for (const auto& item : items) {
+        if (item.kind == "Collapse" && !item.id.empty()) {
+            out[item.id] = item.expanded;
+        }
+        collectCollapseDefaults(item.children, out);
+    }
+}
+
+} // namespace
+
 CustomOverlay::CustomOverlay(
     TUICtx&           ctx,
     std::string       title,
@@ -564,9 +581,21 @@ CustomOverlay::CustomOverlay(
         const auto& theme = *ctx_.theme;
         auto        reg   = ctx_.pluginManager ? ctx_.pluginManager->uiRegistrySnapshot() : nullptr;
         const auto* regPtr = reg.get();
-        // 点击派发时复查实例代次: overlay 打开后插件被重载, 旧按钮不得转交新实例
-        if (regPtr) {
-            ownerGeneration_ = regPtr->generationOf(ownerPlugin_);
+
+        // 描述只在内容变化时解析一次 (每帧重解析并初始化表单状态是渲染副作用)
+        if (documentDirty_) {
+            formItems_ = pluginxx::ui::parseBlocks(items_);
+            agentxx::client::initFormState(form_, formItems_);
+            // 控件可能少了一批: 不在新内容里的焦点清掉, 键盘输入不再落到不存在的控件上
+            if (!form_.focusedId.empty()) {
+                const auto ids = agentxx::client::collectControlIds(formItems_);
+                if (std::find(ids.begin(), ids.end(), form_.focusedId) == ids.end()) {
+                    form_.focusedId.clear();
+                }
+            }
+            collapseDefaults_.clear();
+            collectCollapseDefaults(formItems_, collapseDefaults_);
+            documentDirty_ = false;
         }
 
         agentxx::client::UiRenderCtx rc;
@@ -585,16 +614,14 @@ CustomOverlay::CustomOverlay(
         rc.registry         = regPtr;
         rc.separatorStyle   = agentxx::client::UiSeparatorStyle::Block;
         rc.collapseExpanded = [this](const std::string& id, bool defaultValue) {
-            auto it = collapseStates_.find(id);
-            if (it != collapseStates_.end()) {
+            if (auto it = collapseStates_.find(id); it != collapseStates_.end()) {
                 return it->second;
             }
-            collapseStates_.emplace(id, defaultValue);
+            if (auto it = collapseDefaults_.find(id); it != collapseDefaults_.end()) {
+                return it->second;
+            }
             return defaultValue;
         };
-        // 表单状态: 按最新描述初始化 (保留用户已编辑的值), 控件交互由本组件处理
-        formItems_ = pluginxx::ui::parseBlocks(items_);
-        agentxx::client::initFormState(form_, formItems_);
         rc.form = &form_;
 
         UiRenderResult res;
@@ -626,14 +653,23 @@ void CustomOverlay::setDocument(utilxx_base::Json items) {
     if (items.dump() == items_.dump()) {
         return; // 内容没变：滚动位置、折叠状态、表单值都不动
     }
-    items_ = std::move(items);
-    // 控件可能少了一批：不在新内容里的焦点清掉，键盘输入不再落到不存在的控件上
-    if (!form_.focusedId.empty()) {
-        const auto ids = agentxx::client::collectControlIds(pluginxx::ui::parseBlocks(items_));
-        if (std::find(ids.begin(), ids.end(), form_.focusedId) == ids.end()) {
-            form_.focusedId.clear();
-        }
+    items_          = std::move(items);
+    documentDirty_ = true;
+}
+
+uint64_t CustomOverlay::ownerGeneration() const {
+    auto reg = ctx_.pluginManager ? ctx_.pluginManager->uiRegistrySnapshot() : nullptr;
+    return reg ? reg->generationOf(ownerPlugin_) : 0;
+}
+
+bool CustomOverlay::collapseExpandedState(const std::string& id) const {
+    if (auto it = collapseStates_.find(id); it != collapseStates_.end()) {
+        return it->second;
     }
+    if (auto it = collapseDefaults_.find(id); it != collapseDefaults_.end()) {
+        return it->second;
+    }
+    return true;
 }
 
 Element CustomOverlay::OnRender() {
@@ -671,11 +707,7 @@ bool CustomOverlay::OnEvent(Event event) {
                 const bool  clicked
                     = (mouse.button == Mouse::Left && mouse.motion == Mouse::Released);
                 if (region != nullptr && region->kind == UiHitRegionKind::Collapse && clicked) {
-                    bool current = true;
-                    if (auto it = collapseStates_.find(region->id); it != collapseStates_.end()) {
-                        current = it->second;
-                    }
-                    collapseStates_[region->id] = !current;
+                    collapseStates_[region->id] = !collapseExpandedState(region->id);
                     ctx_.postRedraw();
                     return true;
                 }
@@ -705,7 +737,7 @@ bool CustomOverlay::OnEvent(Event event) {
                                 AGENTXX_CLIENT_OVERLAY_OWNER,
                                 std::string{agentxx::client::kFormCancelActionId},
                                 "{}",
-                                ownerGeneration_
+                                ownerGeneration()
                             );
                         }
                     }
@@ -719,7 +751,7 @@ bool CustomOverlay::OnEvent(Event event) {
                             AGENTXX_CLIENT_OVERLAY_OWNER,
                             region->id,
                             region->arg,
-                            ownerGeneration_
+                            ownerGeneration()
                         );
                     }
                     ctx_.postRedraw();
@@ -762,7 +794,7 @@ void CustomOverlay::submitForm() {
             AGENTXX_CLIENT_OVERLAY_OWNER,
             std::string{agentxx::client::kFormSubmitActionId},
             values,
-            ownerGeneration_
+            ownerGeneration()
         );
     }
 }

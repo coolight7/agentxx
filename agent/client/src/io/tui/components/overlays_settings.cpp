@@ -67,6 +67,28 @@ SettingsOverlay::SettingsOverlay(TUICtx& ctx) :
     list_.setRowGap(1);
 }
 
+void SettingsOverlay::ensureItems() {
+    const auto& settings = TUISettings::instance();
+    const std::string signature = fmt::format(
+        "{}|{}|{}|{}|{}|{}|{}",
+        static_cast<int>(settings.effectiveLanguage()),
+        ctx_.theme->name,
+        settings.animationLevelName(),
+        settings.logLevelName(),
+        settings.tailThinkingModeName(),
+        settings.checkUpdateOnStartup() ? 1 : 0,
+        settings.languageName()
+    );
+    auto registry = ctx_.pluginManager ? ctx_.pluginManager->uiRegistrySnapshot() : nullptr;
+    if (built_ && signature == builtSignature_ && registry == builtRegistry_) {
+        return;
+    }
+    builtSignature_ = signature;
+    builtRegistry_  = std::move(registry);
+    built_          = true;
+    buildItems();
+}
+
 void SettingsOverlay::buildItems() {
     // 分组标题 (同一分组的条目填同一个标题; 见 [UiActionItem::group])
     const std::string groupInterface = std::string{tr("settings.groupInterface")};
@@ -171,7 +193,7 @@ Element SettingsOverlay::OnRender() {
     const auto& theme = *ctx_.theme;
 
     hits_.beginFrame();
-    buildItems();
+    ensureItems();
     // 主题可能被本弹窗切换: 每帧按当前主题刷新配色 (分组标题色也来自这里)
     style_ = UiActionStyle::fromTheme(theme);
 
@@ -479,10 +501,34 @@ int keybindKeyColumnWidth(const std::vector<agentxx::plugin::ClientKeybind>& bin
 KeybindListOverlay::KeybindListOverlay(TUICtx& ctx) :
     ctx_(ctx) {
     scrollable_ = std::make_shared<Scrollable>([this]() -> std::vector<ScrollItem> {
-        return buildItems();
+        ensureItems();
+        return builtItems_;
     });
     scrollable_->setStickToBottom(false);
     Add(scrollable_);
+}
+
+size_t KeybindListOverlay::keybindCount() const {
+    if (!ctx_.pluginManager) {
+        return 0;
+    }
+    auto snapshot = ctx_.pluginManager->uiRegistrySnapshot();
+    return snapshot ? snapshot->keybinds.size() : 0;
+}
+
+void KeybindListOverlay::ensureItems() {
+    const auto& theme = *ctx_.theme;
+    auto        snapshot = ctx_.pluginManager ? ctx_.pluginManager->uiRegistrySnapshot() : nullptr;
+    const int   lang     = static_cast<int>(TUISettings::instance().effectiveLanguage());
+    if (built_ && lang == builtLanguage_ && theme.name == builtThemeName_
+        && snapshot == builtRegistry_) {
+        return;
+    }
+    builtLanguage_  = lang;
+    builtThemeName_ = theme.name;
+    builtRegistry_  = std::move(snapshot);
+    built_          = true;
+    builtItems_     = buildItems();
 }
 
 std::vector<ScrollItem> KeybindListOverlay::buildItems() {
@@ -508,7 +554,6 @@ std::vector<ScrollItem> KeybindListOverlay::buildItems() {
         }
         return a.plugin < b.plugin;
     });
-    keybindCount_ = binds.size();
 
     std::vector<ScrollItem> items;
     if (binds.empty()) {
@@ -695,10 +740,43 @@ std::string getExecutablePath() noexcept {
 AboutOverlay::AboutOverlay(TUICtx& ctx) :
     ctx_(ctx) {
     scrollable_ = std::make_shared<Scrollable>([this]() -> std::vector<ScrollItem> {
-        return buildItems();
+        ensureItems();
+        return builtItems_;
     });
     scrollable_->setStickToBottom(false);
     Add(scrollable_);
+}
+
+void AboutOverlay::ensureItems() {
+    const auto& settings = TUISettings::instance();
+    std::string sign     = fmt::format(
+        "{}|{}|{}|{}|{}",
+        static_cast<int>(settings.effectiveLanguage()),
+        ctx_.theme->name,
+        ctx_.remoteUrl,
+        ctx_.dataDir,
+        ctx_.workDir
+    );
+    const auto& st = *ctx_.frameState;
+    for (const auto& notif : st.appendComponents) {
+        if (notif.type == agentxx::agent::AppendComponentNotification::Type::Plugin) {
+            sign += notif.success ? "|p+" : "|p-";
+            sign += notif.name;
+        }
+    }
+    // 客户端插件清单只取名字 (不复制整份插件详情)
+    if (ctx_.pluginManager) {
+        for (const auto& name : ctx_.pluginManager->enabledPluginNames()) {
+            sign += "|c";
+            sign += name;
+        }
+    }
+    if (built_ && sign == builtSignature_) {
+        return;
+    }
+    builtSignature_ = std::move(sign);
+    built_          = true;
+    builtItems_     = buildItems();
 }
 
 std::vector<ScrollItem> AboutOverlay::buildItems() {
@@ -734,11 +812,8 @@ std::vector<ScrollItem> AboutOverlay::buildItems() {
         }
     }
     if (auto mgr = ctx_.pluginManager) {
-        auto list = mgr->list();
-        for (const auto& p : list) {
-            if (p.enabled) {
-                loadedPlugins.push_back(p.name);
-            }
+        for (const auto& name : mgr->enabledPluginNames()) {
+            loadedPlugins.push_back(name);
         }
     }
     std::sort(loadedPlugins.begin(), loadedPlugins.end());

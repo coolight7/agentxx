@@ -1174,8 +1174,26 @@
 - 验证（O-9）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
   -f boundaries tui_settings tui_surface tui_sidebar tui_input tui_context_overlay` 全绿
   （3106 通过）。
+- 弹窗条目表缓存与渲染只读（M-5）：六个弹窗的渲染回调不再每帧重建条目或写状态。
+  `ModelSelectorOverlay` / `SessionSelectorOverlay` / `SettingsOverlay` / `KeybindListOverlay` /
+  `AboutOverlay` 各自新增 `ensureItems()`，按输入特征（模型名列表与界面语言；当前会话、
+  会话列表内容与界面语言的哈希；设置值文本与注册表快照指针；注册表快照指针、主题名与
+  界面语言；界面语言、主题名、路径与插件清单）比较，没变化时复用上次构建的 `ScrollItem`。
+  `KeybindListOverlay` 不再存 `keybindCount_`，`keybindCount()` 改为现读注册表快照的键位数。
+  `AboutOverlay` 的客户端插件清单改调新增的 `ClientPluginManager::enabledPluginNames()`
+  （只取名字，不复制插件详情）。`CustomOverlay` 去掉渲染期写入的 `ownerGeneration_` 成员，
+  派发时按需调用 `ownerGeneration()`；描述解析、表单状态初始化与焦点清理只在文档变动后的
+  下一帧做（构造与 `setDocument` 置 `documentDirty_`）；描述里的折叠缺省值在解析时收集进
+  `collapseDefaults_`，渲染回调的 `collapseExpanded` 与点击切换都只读查表
+  （`collapseExpandedState()`），不再往 `collapseStates_` 塞缺省项。
+  `docs/zh-cn/design/tui.md` §2.1 补渲染回调不写状态一条，§4 表加一行。
+- 验证（M-5）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+  -f boundaries tui_settings tui_surface tui_input tui_sidebar tui_context_overlay
+  tui_interrupt tui_scroll tui_lazy_view tui_form tui_widget tui_model tui_theme ui_snapshot
+  tui_ui_items tui_tool_header` 全绿（9391 通过）；`tui_stream client_plugins` 全绿
+  （1613 通过）。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
-  L-3（未用配置加载入口与默认值集中）、M-1 / M-2 / M-5 /
+  L-3（未用配置加载入口与默认值集中）、M-1 / M-2 /
   M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1 / O-2 /
   O-4 / O-8。（M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完。）
 
