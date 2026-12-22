@@ -663,16 +663,7 @@ void ModelConfigOverlay::submitForm() {
         return;
     }
     const auto values = agentxx::client::formValues(formItems_, form_);
-    // 名称必填: 除底部错误行外, 同时在控件下方给出提示 (长表单里错误行可能在视野外)
-    {
-        const auto& v      = values.contains("values") ? values["values"] : values;
-        auto        it     = v.find(kNameId);
-        const auto  nameJs = (it == v.end()) ? utilxx_base::Json{} : it.value();
-        if (!nameJs.is_string() || trimField(nameJs.get<std::string>()).empty()) {
-            setControlTip(kNameId, std::string{tr("model.form.errName")});
-        }
-    }
-    auto mc = configOfValues(values);
+    auto       mc     = configOfValues(values);
     if (!mc.has_value()) {
         errorText_ = mc.error();
         // 错误行排在内容末尾 (提交行下方): 滚动到底部让用户看到原因
@@ -687,11 +678,6 @@ void ModelConfigOverlay::submitForm() {
     }
     errorText_.clear();
     requestClose();
-}
-
-void ModelConfigOverlay::setControlTip(std::string_view id, std::string tip) {
-    form_.ensure(id).tip = std::move(tip);
-    ++form_.version;
 }
 
 void ModelConfigOverlay::requestClose() {

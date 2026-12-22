@@ -394,13 +394,8 @@ ftxui::Element ContextOverlay::buildMessageBody(const utilxx_base::Json& m) {
         }
     }
 
-    // 完整、原始的 JSON 展示 (美化 2 空格缩进; dump 失败时降级为原始文本)
-    std::string jsonText;
-    try {
-        jsonText = m.dump(2);
-    } catch (...) {
-        jsonText = m.value("content", std::string{});
-    }
+    // 完整、原始的 JSON 展示 (美化 2 空格缩进; dump 对任意合法 Json 都不会失败)
+    const std::string jsonText = m.dump(2);
 
     return vbox({
         text(summary) | color(theme.hintColor),

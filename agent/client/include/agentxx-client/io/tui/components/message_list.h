@@ -280,7 +280,7 @@ public:
     void clearInterruptUiState();
 
     /// 测试辅助: 指定消息的中断表单状态副本 (必要时按描述惰性初始化;
-    /// 非 Interrupt 消息返回默认值)
+    /// 非 Interrupt 消息或已处理的消息返回默认值)
     InterruptUIState interruptUiState(size_t msgIndex) {
         return interruptView_.formState(msgIndex);
     }

@@ -198,8 +198,6 @@ private:
     void buildItems();
     /// 处理表单提交 (字段检查 → 取值 → onSubmit_)
     void submitForm();
-    /// 设置某控件的就地提示 (校验失败时显示在控件下方)
-    void setControlTip(std::string_view id, std::string tip);
     void requestClose();
     void flushClose();
 

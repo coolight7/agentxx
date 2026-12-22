@@ -1046,12 +1046,31 @@
   tui_scroll tui_lazy_view tui_stream tui_form tui_interrupt tui_sidebar tui_context_overlay
   boundaries` 全绿（6649 通过，修正初版 Diff 行数的求值顺序问题后 `tui_ui_items` /
   `tui_interrupt` 重跑全绿）。
+- 中断确认回收表单状态（M-4 剩余）：`InterruptView::confirm` 在提交成功（消息转 Confirmed +
+  折叠）之后立即 `states_.erase(wireId)`，不再等 `releaseInterruptChannel`；`uiStateFor` 对非
+  等待态的消息返回 nullptr（不再新建表单状态），已处理消息的 `formState` 读回默认值。
+  `test_tui_interrupt.cpp` 的 `test_state_version_bumps_on_change` 改为连点两次 `remember`
+  验版本递增，再点 `decision` 验消息转 Confirmed 且状态已回收（version 归零）。
+- 中断提交与弹窗校验（M-9）：`sendSubmit` 改为返回 bool，缺通道时记 warn 并返回 false，
+  `async_send` 完成回调在通道已关时记 warn；`confirm` 写状态前先查 `channels_` 里有没有对应
+  通道，没有就保持等待态返回（不再先把界面标成已确认），提交后回传失败另记 warn；新增测试
+  `test_confirm_without_channel_keeps_waiting`。`ModelConfigOverlay::submitForm` 删掉手写的
+  空名称 `setControlTip`，名称必填只由 `configOfValues` 返回 `errorText_` 一条路径，顺带删掉
+  只为此存在的 `setControlTip` 成员。
+- 弹窗 JSON 只解析一次（M-11）：`overlays_internal.h` 新增 `overlay_detail::tryParseJson`
+  （解析失败记 warn 返回 nullopt），`OverlayOptions::fromJson`、`overlayBlocksOf`、
+  `createUniversalOverlay`（`extraJson` 与 CUSTOM payload）都改用它；`extraJson` 解析一次后
+  TEXT 的 `markdown` 直接从结果读，CUSTOM 不再重复 parse；`buildMessageBody` 的 `dump(2)`
+  去掉包在外面的 `try/catch`（dump 不抛类型错误）。`ctxMsgToolNames` 的 `value()` 自带类型
+  保护，未改。
+- 验证（M-4 / M-9 / M-11）：`windows_debug_build.bat --quick all` 通过；`agentxx_test
+  --log-level warn boundaries tui_settings tui_interrupt tui_context_overlay tui_surface
+  tui_model tui_form tui_input tui_widget ui_items ui_kit ui_snapshot tui_ui_items tui_theme
+  tui_tool_header` 全绿（3334 通过）。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
-  L-3（未用配置加载入口与默认值集中）、M-1 / M-2 / M-3 / M-5 / M-6 / M-7 / M-8 / M-9 /
-  M-10 / M-11 与 M-4
-  剩余（confirm 后的表单状态仍由 releaseInterruptChannel 回收）、M-12 其余（测试辅助入口
-  与扩展名表）、N-1（`renderItemRows` 拆分）、O-1 / O-2 / O-3 / O-4 / O-5 / O-7 / O-8 /
-  O-9 / O-10 / O-11 / O-12。
+  L-3（未用配置加载入口与默认值集中）、M-1 / M-2 / M-3 / M-5 / M-6 / M-7 / M-8 / M-10 /
+  M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1 / O-2 / O-3 /
+  O-4 / O-5 / O-7 / O-8 / O-9 / O-10 / O-11 / O-12。
 
 ### 第 6 批：插件群与 benchmark
 

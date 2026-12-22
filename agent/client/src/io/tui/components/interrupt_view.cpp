@@ -242,6 +242,10 @@ std::string InterruptView::firstControlId(const std::vector<pluginxx::ui::Item>&
 }
 
 InterruptView::FormState* InterruptView::uiStateFor(const TUIMessage& msg) {
+    // 表单状态只在等待处理期间存在: 已确认/已取消的消息不再新建
+    if (!isWaiting(msg)) {
+        return nullptr;
+    }
     int64_t wireId = 0;
     if (!requestIdOf(msg, wireId)) {
         return nullptr;
@@ -845,14 +849,27 @@ size_t InterruptView::estimate(const TUIMessage& msg, int width) const {
 // 交互
 // ---------------------------------------------------------------------------
 
-void InterruptView::sendSubmit(int64_t wireId, const InterruptFormSubmit& submit) {
+bool InterruptView::sendSubmit(int64_t wireId, const InterruptFormSubmit& submit) {
     auto it = channels_.find(wireId);
     if (it == channels_.end() || !it->second) {
-        XX_LOGD("[tui] interrupt submit dropped (no channel): id={}", wireId);
-        return;
+        XX_LOGW("[tui] interrupt submit dropped (no channel): id={}", wireId);
+        return false;
     }
     // 结果经通道回传到 client 线程 (线程安全): 一次提交/取消整份表单
-    it->second->async_send(utilxx_base::AsioErrorCode{}, submit, [](utilxx_base::AsioErrorCode) {});
+    it->second->async_send(
+        utilxx_base::AsioErrorCode{},
+        submit,
+        [wireId](utilxx_base::AsioErrorCode ec) {
+            if (ec) {
+                XX_LOGW(
+                    "[tui] interrupt submit failed (channel closed): id={}, {}",
+                    wireId,
+                    ec.message()
+                );
+            }
+        }
+    );
+    return true;
 }
 
 bool InterruptView::handleClick(const Mouse& mouse, const Box& areaBox) {
@@ -1098,6 +1115,12 @@ void InterruptView::confirm(size_t msgIndex) {
         if (!isWaiting(src)) {
             return;
         }
+        requestIdOf(src, wireId);
+        // 没有回传通道 (请求已结束/未挂通道): 不能把界面标成已确认却发不出去,
+        // 保持等待态, 下次再试
+        if (!channels_.contains(wireId)) {
+            return;
+        }
         const auto ui    = resolveUi(src);
         const auto items = plainItems(formItems(ui));
         auto*      state = mutateUiState(src); // 校验提示/提交结果影响渲染 → 递增版本
@@ -1137,7 +1160,7 @@ void InterruptView::confirm(size_t msgIndex) {
 
         requestIdOf(src, wireId);
         submit.values                 = std::move(values);
-        submit.Canceled              = false;
+        submit.Canceled               = false;
         confirmed                     = true;
         auto& mm                      = ctx_.state->mutableMessage(st, msgIndex);
         mm.interrupt->interruptStatus = TUIMessage::InterruptStatus::Confirmed;
@@ -1147,7 +1170,11 @@ void InterruptView::confirm(size_t msgIndex) {
     });
 
     if (confirmed) {
-        sendSubmit(wireId, submit);
+        // 状态已固定, 表单编辑数据不再需要 (与 cancel 一样在这里回收)
+        states_.erase(wireId);
+        if (!sendSubmit(wireId, submit)) {
+            XX_LOGW("[tui] interrupt confirmed but submit not delivered: id={}", wireId);
+        }
         ctx_.postRedraw();
     } else if (needRedraw) {
         ctx_.postRedraw();

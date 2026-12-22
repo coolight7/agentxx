@@ -177,7 +177,7 @@ public:
     }
 
     /// 测试辅助/外部查询: 指定消息的表单状态副本 (必要时按描述惰性初始化;
-    /// 非中断消息返回默认值)
+    /// 非中断消息或已处理的消息返回默认值)
     FormState formState(size_t msgIndex);
 
 private:
@@ -302,9 +302,11 @@ private:
     /// 首个控件 id (无控件返回空串)
     static std::string firstControlId(const std::vector<pluginxx::ui::Item>& items);
 
-    /// 表单状态 (惰性创建并按描述初始化; 首个控件为键盘焦点; 非中断消息返回 nullptr)
+    /// 表单状态 (惰性创建并按描述初始化; 首个控件为键盘焦点;
+    /// 非中断消息或已处理的消息返回 nullptr)
     FormState* uiStateFor(const TUIMessage& msg);
-    /// 修改表单状态 (version 递增, 使消息列表缓存失效; 非中断消息返回 nullptr)
+    /// 修改表单状态 (version 递增, 使消息列表缓存失效;
+    /// 非中断消息或已处理的消息返回 nullptr)
     FormState* mutateUiState(const TUIMessage& msg);
 
     /// 取消息的表单状态 (不创建; 不存在返回 nullptr) —— 估算路径使用
@@ -353,8 +355,8 @@ private:
             const UiHitRegion&                 region,
             HitBox::Kind                       kind = HitBox::Kind::Form) const;
 
-    /// 经结果通道回传 (通道缺失时静默丢弃并记日志)
-    void sendSubmit(int64_t wireId, const InterruptFormSubmit& submit);
+    /// 经结果通道回传; 返回是否交给等待方 (通道缺失时记日志并返回 false)
+    bool sendSubmit(int64_t wireId, const InterruptFormSubmit& submit);
 
     /// 提交整份表单: 校验全部控件 (失败写各自 tip 不提交); 成功经通道回传
     /// `{"values": {控件 id: 值}}`

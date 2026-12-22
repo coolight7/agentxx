@@ -1342,9 +1342,42 @@ void test_state_version_bumps_on_change() {
     f.click(mi, "remember", 0);
     const uint64_t v1 = f.comp->interruptUiState(mi).version;
     XX_TEST_EXPECT_TRUE(v1 > v0);
-    f.click(mi, "decision", 0);
+    f.click(mi, "remember", 0);
     const uint64_t v2 = f.comp->interruptUiState(mi).version;
     XX_TEST_EXPECT_TRUE(v2 > v1);
+
+    // 确认后消息固定为已处理: 表单状态随即回收 (不再等通道释放), 读回默认值
+    XX_TEST_EXPECT_TRUE(f.click(mi, "decision", 0));
+    const auto msg = f.snapshotMsg(mi);
+    XX_TEST_EXPECT_TRUE(msg.interrupt.has_value());
+    if (msg.interrupt) {
+        XX_TEST_EXPECT_EQ(
+            static_cast<int>(msg.interrupt->interruptStatus),
+            static_cast<int>(TUIMessage::InterruptStatus::Confirmed)
+        );
+    }
+    XX_TEST_EXPECT_EQ(f.comp->interruptUiState(mi).version, uint64_t{0});
+}
+
+/// 没有回传通道时不把界面标成已确认 (提交发不出去, 保持等待态)
+void test_confirm_without_channel_keeps_waiting() {
+    InterruptFixture f;
+    auto             ch = f.makeChannel();
+    auto             mi = f.addInterrupt(ch, InterruptFixture::permissionUi());
+    f.comp->releaseInterruptChannel(1); // 请求已结束 / 通道未挂上
+
+    XX_TEST_EXPECT_TRUE(f.click(mi, "decision", 0));
+    const auto msg = f.snapshotMsg(mi);
+    XX_TEST_EXPECT_TRUE(msg.interrupt.has_value());
+    if (msg.interrupt) {
+        XX_TEST_EXPECT_EQ(
+            static_cast<int>(msg.interrupt->interruptStatus),
+            static_cast<int>(TUIMessage::InterruptStatus::Waiting)
+        );
+    }
+    XX_TEST_EXPECT_FALSE(msg.collapsed);
+    InterruptFixture::Submit s;
+    XX_TEST_EXPECT_FALSE(f.recvForm(ch, s));
 }
 
 // ---------------------------------------------------------------------------
@@ -1652,6 +1685,7 @@ TestResult testTuiInterrupt() {
     // 估算与实测一致 / 状态版本
     test_estimate_matches_rendered_rows();
     test_state_version_bumps_on_change();
+    test_confirm_without_channel_keeps_waiting();
 
     TUISettings::instance().setLanguage(savedLang);
 

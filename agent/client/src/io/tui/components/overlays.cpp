@@ -15,6 +15,7 @@
 #include "utilxx_base/log.h"
 #include "fmt/format.h"
 #include <algorithm>
+#include <exception>
 #include <filesystem>
 #include <markdown/dom_builder.hpp>
 #include <markdown/parser.hpp>
@@ -43,6 +44,19 @@ using namespace ftxui;
 // ---------------------------------------------------------------------------
 
 using namespace agentxx::client::overlay_detail;
+
+namespace overlay_detail {
+
+std::optional<utilxx_base::Json> tryParseJson(std::string_view text, std::string_view what) {
+    try {
+        return utilxx_base::Json::parse(text);
+    } catch (const std::exception& e) {
+        XX_LOGW("[tui] {} 不是合法 JSON: {}", what, e.what());
+        return std::nullopt;
+    }
+}
+
+} // namespace overlay_detail
 
 // 通用 overlay (Text / Diff / Custom, 由插件 open_overlay 驱动) 与 MermaidDiagramOverlay
 
@@ -200,29 +214,20 @@ Element overlayFrame(
 
 } // namespace
 
+namespace {
+/// 从已经解析的 JSON 对象组装弹窗选项
+OverlayOptions overlayOptionsOf(const utilxx_base::Json& j);
+} // namespace
+
 OverlayOptions OverlayOptions::fromJson(std::string_view extraJson) {
-    OverlayOptions out;
     if (extraJson.empty() || extraJson == "{}") {
-        return out;
+        return {};
     }
-    try {
-        auto j = utilxx_base::Json::parse(extraJson);
-        if (!j.is_object()) {
-            return out;
-        }
-        out.size       = j.value("size", out.size);
-        out.widthFrac  = j.value("width_frac", out.widthFrac);
-        out.heightFrac = j.value("height_frac", out.heightFrac);
-        out.footer     = j.value("footer", out.footer);
-        out.stack      = j.value("stack", out.stack);
-        // scroll=false 视为"内容不需要滚动": 隐藏滚动提示 (与 footer=false 等效)
-        if (j.contains("scroll") && j["scroll"].is_boolean() && !j["scroll"].get<bool>()) {
-            out.footer = false;
-        }
-    } catch (...) {
-        return OverlayOptions{};
+    const auto parsed = overlay_detail::tryParseJson(extraJson, "overlay options");
+    if (!parsed.has_value() || !parsed->is_object()) {
+        return {};
     }
-    return out;
+    return overlayOptionsOf(*parsed);
 }
 
 void OverlayOptions::resolveFractions(double& wFrac, double& hFrac) const {
@@ -309,22 +314,47 @@ bool TextOverlay::OnEvent(Event event) {
     return true;
 }
 
-utilxx_base::Json overlayBlocksOf(std::string_view payload) {
+namespace {
+
+/// 从已经解析的 JSON 对象组装弹窗选项 (parse 只做一次)
+OverlayOptions overlayOptionsOf(const utilxx_base::Json& j) {
+    OverlayOptions out;
+    if (!j.is_object()) {
+        return out;
+    }
+    out.size       = j.value("size", out.size);
+    out.widthFrac  = j.value("width_frac", out.widthFrac);
+    out.heightFrac = j.value("height_frac", out.heightFrac);
+    out.footer     = j.value("footer", out.footer);
+    out.stack      = j.value("stack", out.stack);
+    if (j.contains("scroll") && j["scroll"].is_boolean() && !j["scroll"].get<bool>()) {
+        out.footer = false;
+    }
+    return out;
+}
+
+/// 已解析的 JSON → 弹窗内容块 (文档对象取 blocks; 数组直接用; 单个块对象包成一项)
+utilxx_base::Json overlayBlocksOfJson(const utilxx_base::Json& j) {
     utilxx_base::Json items = utilxx_base::Json::array();
-    try {
-        auto j = utilxx_base::Json::parse(payload.empty() ? "{}" : payload);
-        if (j.is_object() && j.contains("blocks") && j["blocks"].is_array()) {
-            items = j["blocks"];
-        } else if (j.is_array()) {
-            items = std::move(j);
-        } else if (j.is_object() && j.contains("kind")) {
-            // 单个块对象等价于一块的数组
-            items.push_back(j);
-        }
-    } catch (...) {
-        return utilxx_base::Json::array();
+    if (j.is_object() && j.contains("blocks") && j["blocks"].is_array()) {
+        items = j["blocks"];
+    } else if (j.is_array()) {
+        items = j;
+    } else if (j.is_object() && j.contains("kind")) {
+        // 单个块对象等价于一块的数组
+        items.push_back(j);
     }
     return items;
+}
+
+} // namespace
+
+utilxx_base::Json overlayBlocksOf(std::string_view payload) {
+    const auto parsed = overlay_detail::tryParseJson(
+        payload.empty() ? std::string_view{"{}"} : payload,
+        "overlay payload"
+    );
+    return parsed.has_value() ? overlayBlocksOfJson(*parsed) : utilxx_base::Json::array();
 }
 
 std::shared_ptr<ftxui::ComponentBase> createUniversalOverlay(
@@ -336,7 +366,12 @@ std::shared_ptr<ftxui::ComponentBase> createUniversalOverlay(
     std::string_view      ownerPlugin,
     std::function<void()> onClose
 ) {
-    const OverlayOptions options = OverlayOptions::fromJson(extraJson);
+    // options 与 TEXT 分支的 `markdown` 共用一次解析结果, 不重复 parse
+    const auto extra   = (extraJson.empty() || extraJson == "{}")
+                             ? utilxx_base::Json{utilxx_base::Json::object()}
+                             : overlay_detail::tryParseJson(extraJson, "overlay options")
+                                   .value_or(utilxx_base::Json::object());
+    const OverlayOptions options = overlayOptionsOf(extra);
     switch (type) {
         case AGENTXX_OVERLAY_MERMAID: {
             if (payload.empty()) {
@@ -352,15 +387,9 @@ std::shared_ptr<ftxui::ComponentBase> createUniversalOverlay(
         }
         case AGENTXX_OVERLAY_TEXT: {
             bool markdown = true;
-            try {
-                if (!extraJson.empty() && extraJson != "{}") {
-                    auto extra = utilxx_base::Json::parse(extraJson);
-                    if (extra.is_object() && extra.contains("markdown")
-                        && extra["markdown"].is_boolean()) {
-                        markdown = extra["markdown"].get<bool>();
-                    }
-                }
-            } catch (...) {
+            if (extra.is_object() && extra.contains("markdown")
+                && extra["markdown"].is_boolean()) {
+                markdown = extra["markdown"].get<bool>();
             }
             auto m = std::make_shared<TextOverlay>(
                 ctx,
@@ -388,18 +417,16 @@ std::shared_ptr<ftxui::ComponentBase> createUniversalOverlay(
             return m;
         }
         case AGENTXX_OVERLAY_CUSTOM: {
-            utilxx_base::Json items = overlayBlocksOf(payload);
-            if (items.empty() && !payload.empty()) {
-                // 看起来既不像是文档也不是数组：当坏输入处理
-                try {
-                    const auto j = utilxx_base::Json::parse(payload);
-                    if (!j.is_object() && !j.is_array()) {
-                        return nullptr;
-                    }
-                } catch (...) {
+            // payload 只解析一次: 失败的或既不是对象也不是数组的当坏输入处理
+            utilxx_base::Json parsed = utilxx_base::Json::object();
+            if (!payload.empty()) {
+                const auto value = overlay_detail::tryParseJson(payload, "overlay payload");
+                if (!value.has_value() || (!value->is_object() && !value->is_array())) {
                     return nullptr;
                 }
+                parsed = *value;
             }
+            utilxx_base::Json items = overlayBlocksOfJson(parsed);
             auto m = std::make_shared<CustomOverlay>(
                 ctx,
                 std::string(title),
