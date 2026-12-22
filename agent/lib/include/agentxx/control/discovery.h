@@ -15,15 +15,14 @@
 /// [devices] / [advertising] 可以从别的线程调用。
 #pragma once
 
+#include "agentxx/control/device_table.h"
 #include "agentxx/control/peer_store.h"
 #include "utilxx_base/asio_error.h"
 #include "asio/any_io_executor.hpp"
 #include "utilxx_base/json.h"
 #include <atomic>
 #include <cstdint>
-#include <map>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,30 +50,8 @@ public:
         bool advertise = true;
     };
 
-    /// 发现到的一台设备
-    struct Device {
-        std::string              cid;
-        std::string              name;
-        /// TXT 里的 `app` 字段 (音乐系不写这个字段, 所以常为空)
-        std::string              app;
-        std::string              platform;
-        std::string              mode;
-        std::string              address;
-        std::vector<std::string> capabilities;
-        int                      appType = 0;
-        int                      version = 1;
-        uint16_t                 port    = 0;
-        int64_t                  lastSeenMs = 0;
-        bool                     offline    = false;
-        bool                     manual     = false;
-        bool                     self       = false;
-
-        utilxx_base::Json toJson() const;
-
-        /// 按 `appType` 给出应用名 (`musicxx` / `lumenxx` / `agentxx`; 0 = `unknown`)
-        /// - 音乐系不在 TXT 里写 `app`, 列表与目标选择靠这个值分辨对方是谁
-        static const char* appTypeName(int appType) noexcept;
-    };
+    /// 发现到的一台设备 (定义在设备表里)
+    using Device = DeviceTable::Device;
 
     static std::shared_ptr<Discovery>
         create(asio::any_io_executor ex, Config config);
@@ -128,17 +105,15 @@ private:
     void cleanupDevices();
     void handleDatagram(std::string_view data, std::string_view fromAddress);
 
+    /// 设备表与手工设备 (写时置脏, 读时缓存排序结果)
+    DeviceTable                 table_;
+
     asio::any_io_executor        ex_;
     Config                       config_;
     std::unique_ptr<utilxx::UdpSocket> socket_;
     std::atomic<bool>            running_{false};
     std::atomic<bool>            advertising_{false};
     std::atomic<bool>            browseAvailable_{false};
-
-    mutable std::mutex                          mutex_;
-    std::map<std::string, Device, std::less<>>  devices_;
-    /// 手工设备 (address -> name)
-    std::vector<ManualPeer>                     manual_;
 };
 
 } // namespace control

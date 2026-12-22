@@ -27,43 +27,6 @@ constexpr size_t kTxtEntryLimit = 255;
 
 } // namespace
 
-const char* Discovery::Device::appTypeName(int appType) noexcept {
-    switch (appType) {
-        case 1:
-            return "musicxx";
-        case 2:
-            return "lumenxx";
-        case 3:
-            return "agentxx";
-        default:
-            return "unknown";
-    }
-}
-
-utilxx_base::Json Discovery::Device::toJson() const {
-    utilxx_base::Json out = utilxx_base::Json::object();
-    out["cid"]             = cid;
-    out["name"]            = name;
-    out["app"]             = app;
-    out["appType"]         = appType;
-    // 音乐系不在 TXT 里写 app, 列表靠 appType 分辨对方是谁
-    out["appName"]         = appTypeName(appType);
-    out["platform"]        = platform;
-    out["mode"]            = mode;
-    out["address"]         = address;
-    out["port"]            = static_cast<int>(port);
-    out["version"]         = version;
-    out["lastSeenMs"]      = lastSeenMs;
-    out["offline"]         = offline;
-    out["manual"]          = manual;
-    out["self"]            = self;
-    out["capabilities"]    = utilxx_base::Json::array();
-    for (const auto& cap : capabilities) {
-        out["capabilities"].push_back(cap);
-    }
-    return out;
-}
-
 Discovery::Discovery(asio::any_io_executor ex, Config config) :
     ex_(std::move(ex)),
     config_(std::move(config)) {}
@@ -91,51 +54,15 @@ bool Discovery::browseAvailable() const {
 }
 
 void Discovery::setManualPeers(std::vector<ManualPeer> peers) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    manual_ = std::move(peers);
+    table_.setManualPeers(std::move(peers));
 }
 
 std::vector<Discovery::Device> Discovery::devices() const {
-    std::vector<Device> out;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        out.reserve(devices_.size());
-        for (const auto& [key, device] : devices_) {
-            (void)key;
-            out.push_back(device);
-        }
-        // 手工添加的设备也进列表 (address 作为 cid 键)
-        for (const auto& peer : manual_) {
-            const bool known = std::any_of(out.begin(), out.end(), [&](const Device& device) {
-                return device.address == peer.address;
-            });
-            if (known) {
-                continue;
-            }
-            Device device;
-            device.cid      = "manual:" + peer.address;
-            device.name     = peer.name.empty() ? peer.address : peer.name;
-            device.address  = peer.address;
-            device.manual   = true;
-            device.lastSeenMs = peer.addedAtMs;
-            out.push_back(std::move(device));
-        }
-    }
-    std::sort(out.begin(), out.end(), [](const Device& a, const Device& b) {
-        return a.lastSeenMs > b.lastSeenMs;
-    });
-    return out;
+    return table_.devices();
 }
 
 void Discovery::touchDevice(std::string_view cid) {
-    const auto now = nowUnixMs();
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto it = devices_.find(std::string{cid});
-    if (it == devices_.end()) {
-        return;
-    }
-    it->second.lastSeenMs = now;
-    it->second.offline    = false;
+    (void)table_.touch(cid, nowUnixMs());
 }
 
 void Discovery::start() {
@@ -575,7 +502,6 @@ void Discovery::handleDatagram(std::string_view data, std::string_view fromAddre
 
     const auto serviceName = mdns::serviceTypeName(kMdnsServiceType);
     const auto now         = nowUnixMs();
-    std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& record : parsed->answers) {
         if (record.rtype != mdns::type::PTR) {
             continue;
@@ -603,24 +529,25 @@ void Discovery::handleDatagram(std::string_view data, std::string_view fromAddre
             continue; // 自己的广播
         }
 
-        auto& device       = devices_[fullName];
-        device.cid         = cid;
-        device.lastSeenMs  = now;
-        device.offline     = false;
-        if (srv != nullptr) {
-            device.port = srv->srvPort;
-        } else if (device.port == 0) {
-            device.port = kServerDefaultPort;
-        }
-        if (device.address.empty()) {
-            device.address = std::string{fromAddress};
-        }
-        if (txt != nullptr) {
-            applyTxt(device, *txt);
-        }
-        if (device.address.empty()) {
-            device.address = std::string{fromAddress};
-        }
+        table_.upsert(fullName, [&](Device& device) {
+            device.cid        = cid;
+            device.lastSeenMs = now;
+            device.offline    = false;
+            if (srv != nullptr) {
+                device.port = srv->srvPort;
+            } else if (device.port == 0) {
+                device.port = kServerDefaultPort;
+            }
+            if (device.address.empty()) {
+                device.address = std::string{fromAddress};
+            }
+            if (txt != nullptr) {
+                applyTxt(device, *txt);
+            }
+            if (device.address.empty()) {
+                device.address = std::string{fromAddress};
+            }
+        });
     }
 
     // 应答被拆成多个报文: 后续报文只有 SRV/TXT/A, 没有 PTR
@@ -630,24 +557,21 @@ void Discovery::handleDatagram(std::string_view data, std::string_view fromAddre
             && record.rtype != mdns::type::A) {
             return;
         }
-        auto it = devices_.find(record.name);
-        if (it == devices_.end()) {
-            return;
-        }
-        auto& device      = it->second;
-        device.lastSeenMs = now;
-        device.offline    = false;
-        if (record.rtype == mdns::type::SRV) {
-            if (record.srvPort != 0) {
-                device.port = record.srvPort;
+        table_.updateExisting(record.name, [&](Device& device) {
+            device.lastSeenMs = now;
+            device.offline    = false;
+            if (record.rtype == mdns::type::SRV) {
+                if (record.srvPort != 0) {
+                    device.port = record.srvPort;
+                }
+            } else if (record.rtype == mdns::type::TXT) {
+                applyTxt(device, record);
             }
-        } else if (record.rtype == mdns::type::TXT) {
-            applyTxt(device, record);
-        }
-        if (device.address.empty()) {
-            device.address = record.rtype == mdns::type::A ? record.address
-                                                           : std::string{fromAddress};
-        }
+            if (device.address.empty()) {
+                device.address = record.rtype == mdns::type::A ? record.address
+                                                               : std::string{fromAddress};
+            }
+        });
     };
     for (const auto& record : parsed->answers) {
         applyLateRecord(record);
@@ -658,33 +582,15 @@ void Discovery::handleDatagram(std::string_view data, std::string_view fromAddre
 }
 
 void Discovery::probeDevices() {
-    std::vector<std::pair<std::string, std::string>> targets; // (key, 地址)
-    const auto                                        probeStartedMs = nowUnixMs();
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (const auto& [key, device] : devices_) {
-            // 已判离线的设备不再探测: 对端多半已经退出, 每 30 秒连一次只是白费流量
-            // (重新广播会把它改回在线, 不需要靠探测恢复)
-            if (device.offline || device.port == 0 || device.address.empty()) {
-                continue;
-            }
-            // 刚收到过广播的设备不必再探: 广播本身就是存活证据
-            if (probeStartedMs - device.lastSeenMs < kDeviceProbeIntervalMs) {
-                continue;
-            }
-            targets.emplace_back(key, fmt::format("{}:{}", device.address, device.port));
-        }
-    }
+    // 一轮最多探 kDeviceProbeMaxPerRound 个, 避免设备表异常大时同时开太多连接
+    constexpr size_t kDeviceProbeMaxPerRound = 16;
+    const auto       targets
+        = table_.probeTargets(nowUnixMs(), kDeviceProbeIntervalMs, kDeviceProbeMaxPerRound);
     if (targets.empty()) {
         return;
     }
     // 并发探测: 每个设备一条协程, 一个不回应的设备不会拖住其它设备
     // - 串行时每个设备最多占 kDeviceProbeTimeoutMs, 设备一多就变成十几秒
-    // - 一轮最多探 kDeviceProbeMaxPerRound 个, 避免设备表异常大时同时开太多连接
-    constexpr size_t kDeviceProbeMaxPerRound = 16;
-    if (targets.size() > kDeviceProbeMaxPerRound) {
-        targets.resize(kDeviceProbeMaxPerRound);
-    }
     auto self = shared_from_this();
     for (const auto& [key, address] : targets) {
         asio::co_spawn(
@@ -723,13 +629,7 @@ void Discovery::probeDevices() {
                     );
                     co_return;
                 }
-                const auto          now = nowUnixMs();
-                std::lock_guard<std::mutex> lock(self->mutex_);
-                auto                        it = self->devices_.find(key);
-                if (it != self->devices_.end()) {
-                    it->second.lastSeenMs = now;
-                    it->second.offline    = false;
-                }
+                (void)self->table_.touch(key, nowUnixMs());
                 co_return;
             },
             asio::detached
@@ -738,27 +638,7 @@ void Discovery::probeDevices() {
 }
 
 void Discovery::cleanupDevices() {
-    const auto now = nowUnixMs();
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (auto it = devices_.begin(); it != devices_.end();) {
-        const auto idleMs = now - it->second.lastSeenMs;
-        if (idleMs > kDeviceForgetMs) {
-            // 长期没有联系: 记录删掉, 只留最近出现过的设备
-            XX_LOGD(
-                "[control] forget device {} ({}:{}) after {} ms without contact",
-                it->second.cid,
-                it->second.address,
-                it->second.port,
-                idleMs
-            );
-            it = devices_.erase(it);
-            continue;
-        }
-        if (idleMs > kDeviceOfflineMs) {
-            it->second.offline = true;
-        }
-        ++it;
-    }
+    table_.cleanup(nowUnixMs(), kDeviceOfflineMs, kDeviceForgetMs);
 }
 
 } // namespace control

@@ -23,6 +23,7 @@
 #include "agentxx/control/control_auth.h"
 #include "agentxx/control/control_plane.h"
 #include "agentxx/control/control_stream.h"
+#include "agentxx/control/device_table.h"
 #include "agentxx/control/json_util.h"
 #include "agentxx/control/peer_store.h"
 #include "agentxx/plugin/plugin_command_port.h"
@@ -1495,6 +1496,114 @@ asio::awaitable<void> testSessionTargeting() {
     co_return;
 }
 
+/// 发现的设备表: 写时置脏、读时缓存去重排序, 探测与清理只看表内容
+void testDeviceTable() {
+    using Table  = agentxx::control::DeviceTable;
+    using Device = Table::Device;
+    Table table;
+    XX_TEST_EXPECT_TRUE(table.devices().empty());
+
+    table.upsert("inst-a", [](Device& d) {
+        d.cid        = "cid-a";
+        d.name       = "A";
+        d.address    = "10.0.0.2";
+        d.port       = 7007;
+        d.lastSeenMs = 200;
+    });
+    table.upsert("inst-b", [](Device& d) {
+        d.cid        = "cid-b";
+        d.name       = "B";
+        d.address    = "10.0.0.3";
+        d.port       = 7008;
+        d.lastSeenMs = 300;
+    });
+    auto list = table.devices();
+    XX_TEST_EXPECT_EQ(list.size(), size_t{2});
+    XX_TEST_EXPECT_EQ(list[0].cid, std::string{"cid-b"});
+    XX_TEST_EXPECT_EQ(list[1].cid, std::string{"cid-a"});
+
+    // 手工设备: 与已知地址重复的不重复加入, 新项按时间插入排序
+    agentxx::control::ManualPeer dup;
+    dup.address   = "10.0.0.2";
+    dup.name      = "dup";
+    dup.addedAtMs = 100;
+    agentxx::control::ManualPeer manual;
+    manual.address   = "10.0.0.9:7007";
+    manual.name      = "M";
+    manual.addedAtMs = 250;
+    table.setManualPeers({dup, manual});
+    list = table.devices();
+    XX_TEST_EXPECT_EQ(list.size(), size_t{3});
+    XX_TEST_EXPECT_EQ(list[0].cid, std::string{"cid-b"});
+    XX_TEST_EXPECT_EQ(list[1].cid, std::string{"manual:10.0.0.9:7007"});
+    XX_TEST_EXPECT_TRUE(list[1].manual);
+    XX_TEST_EXPECT_EQ(list[2].cid, std::string{"cid-a"});
+
+    // touch 刷新可见时间后重排; updateExisting 只更新已有项
+    XX_TEST_EXPECT_TRUE(table.touch("inst-a", 400));
+    XX_TEST_EXPECT_FALSE(table.touch("no-such", 400));
+    list = table.devices();
+    XX_TEST_EXPECT_EQ(list[0].cid, std::string{"cid-a"});
+    XX_TEST_EXPECT_EQ(list[0].lastSeenMs, int64_t{400});
+    table.updateExisting("inst-b", [](Device& d) {
+        d.port = 7010;
+    });
+    table.updateExisting("missing", [](Device&) {});
+    XX_TEST_EXPECT_EQ(table.devices().size(), size_t{3});
+
+    // probeTargets: 跳过已离线 / 刚见过 / 没端口的, 并按上限截断
+    auto targets = table.probeTargets(1000, 500, 10);
+    XX_TEST_EXPECT_EQ(targets.size(), size_t{2});
+    XX_TEST_EXPECT_EQ(targets[0].second, std::string{"10.0.0.2:7007"});
+    XX_TEST_EXPECT_EQ(targets[1].second, std::string{"10.0.0.3:7010"});
+    XX_TEST_EXPECT_EQ(table.probeTargets(1000, 800, 10).size(), size_t{0});
+    table.upsert("inst-c", [](Device& d) {
+        d.cid        = "cid-c";
+        d.address    = "10.0.0.4";
+        d.port       = 7009;
+        d.lastSeenMs = 399;
+    });
+    XX_TEST_EXPECT_EQ(table.probeTargets(1000, 500, 1).size(), size_t{1});
+
+    // cleanup: 超过离线时长标 offline, 超过忘记时长从表里删掉
+    table.cleanup(1000, 300, 900);
+    list = table.devices();
+    XX_TEST_EXPECT_EQ(list.size(), size_t{4});
+    for (const auto& device : list) {
+        if (!device.manual) {
+            XX_TEST_EXPECT_TRUE(device.offline);
+        }
+    }
+    XX_TEST_EXPECT_EQ(table.probeTargets(1000, 0, 10).size(), size_t{0});
+    table.cleanup(2000, 300, 1200);
+    list = table.devices();
+    // 手工项不会被清理; 被发现项删掉后, 之前因地址重复隐藏的手工项重新出现
+    XX_TEST_EXPECT_EQ(list.size(), size_t{2});
+    XX_TEST_EXPECT_EQ(list[0].cid, std::string{"manual:10.0.0.9:7007"});
+    XX_TEST_EXPECT_EQ(list[1].cid, std::string{"manual:10.0.0.2"});
+    XX_TEST_EXPECT_TRUE(list[0].manual);
+    XX_TEST_EXPECT_TRUE(list[1].manual);
+
+    // 设备转 JSON 与 appType 名称
+    XX_TEST_EXPECT_EQ(
+        std::string{Device::appTypeName(1)},
+        std::string{"musicxx"}
+    );
+    XX_TEST_EXPECT_EQ(std::string{Device::appTypeName(9)}, std::string{"unknown"});
+    Device sample;
+    sample.cid      = "cid-x";
+    sample.appType  = 3;
+    sample.port     = 7007;
+    sample.capabilities = {"agent"};
+    const auto json = sample.toJson();
+    XX_TEST_EXPECT_EQ(json.value("appName", std::string{}), std::string{"agentxx"});
+    XX_TEST_EXPECT_EQ(json.value("port", 0), 7007);
+    XX_TEST_EXPECT_EQ(
+        json.value("capabilities", utilxx_base::Json::array()).size(),
+        size_t{1}
+    );
+}
+
 /// 控制面两个存储: 安全写盘, 读失败不当成空表覆盖原内容
 void testControlStores() {
     const auto dir = makeTempDir();
@@ -1767,6 +1876,7 @@ asio::awaitable<TestResult> run_control_command_tests() {
     co_await testEventStreamObserver();
     co_await testEventStreamServeAuth();
     testControlStores();
+    testDeviceTable();
     testCommandParamValidation();
     co_await testPluginCommandPort();
     co_await testCommandRegistryConcurrentAccess();

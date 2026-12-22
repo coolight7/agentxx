@@ -348,6 +348,9 @@ Windows 写 `HKCU\Software\Classes\agentxx`（只占当前用户）；Linux 写
 - `ControlPlane` 保留命令表、参数检查、安全级别、令牌范围、审计与 `runCommand` /
   `runCommandEnvelope`；HTTP 路由与事件流在 `control_routes.*` / `control_stream.*`；鉴权、发现、
   设备存储、深链接、链接注册与 MCP 桥各有自己的文件；
+- 局域网发现的设备在 `DeviceTable`（`device_table.*`）：更新设备、刷新可见时间、改手工设备与
+  清理都只把表置脏，读 `devices()` 时才合并手工设备、按最近可见时间降序排序并缓存结果；
+  `discovery.*` 只管广播、探测与定时调度，mDNS 报文的编解码在 `mdns.*`（不依赖网络）；
 - `SessionRuntime` 提供直接服务方法：`submitUserInput` / `waitTurnResult` / `compactContext` /
   `contextMessages` / `contextStatsSnapshot` / `queueUpdateSnapshot` / `cancelTurn` /
   `interruptAndRunNext` / `clearMessageQueue` / `removeQueueItem` / `lastAssistantText` /

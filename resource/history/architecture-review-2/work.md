@@ -705,6 +705,20 @@
   - 回归：`test_control_commands` 新增 `testControlStores`（PeerStore 原子写盘、重新加载、
     按 cid 更新与删除、损坏文件不覆盖；RemoteTokenStore 签发/重载/撤销、损坏内容不覆盖）；
     `control_commands`（412）、`control_mcp`、`control_info`、`control_uri`、`control_identity` 全绿。
+- 发现设备表拆出（H-9）：
+  - 新增 `agentxx/control/device_table.h` 与 `src/control/device_table.cpp`：`DeviceTable` 持有
+    设备表与手工设备，`upsert` / `updateExisting` / `touch` / `setManualPeers` / `cleanup` 只把表
+    置脏，`devices()` 只在表变过时合并手工设备（地址重复的不重复加入）并按最近可见时间降序
+    排序，结果缓存在 `cache_`；`probeTargets` 挑出该探测的设备（跳过已离线、没地址或端口、
+    刚有广播的，按上限截断）；`cleanup` 超过忘记时长删项（记 debug 日志）、超过离线时长标
+    离线；`Device::toJson` 与 `Device::appTypeName` 一并搬过来。
+  - `discovery.h` / `discovery.cpp` 只留广播、探测与定时调度：`Device` 改为 `DeviceTable::Device`
+    别名，删掉自己的 `mutex_` / `devices_` / `manual_`，报文处理、探测与清理转调 `DeviceTable`；
+    `mdns.*` 原本就独立。
+  - 回归：`test_control_commands` 新增 `testDeviceTable`（缓存与排序、手工去重、touch 重排、
+    updateExisting 只改已有项、probeTargets 过滤与上限、cleanup 离线与忘记、toJson 与 appType
+    名称）；`control_commands`（446）及 `control_mcp` / `control_info` / `control_identity` /
+    `control_uri` / `boundaries`（24 条规则）全绿。更新中文 `control-plane.md` §7。
 - 链接注册器 Linux 分支修正（H-11）：
   - `uri_scheme.h` / `uri_scheme.cpp` 新增 `schemeDesktopFileContent` 与 `schemeDesktopExecValue`
     （平台无关的纯函数）；desktop 文件 `Exec=` 里的可执行文件路径加引号并转义 `"` / `` ` `` /
@@ -764,7 +778,7 @@
   - 验证：`windows_debug_build.bat --quick all` 通过；`control_commands`（326）、`control_mcp`、
     `control_info`、`control_identity`、`control_uri`、`mcp`（421）全绿。
 - 未完成（转入后续批次或另开任务）：
-  H-3 / H-9、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
+  H-3、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
 
 ### 第 5 批：客户端与 TUI
 
