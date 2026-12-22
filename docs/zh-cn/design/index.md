@@ -1334,6 +1334,13 @@ agentxx [mode] [options]
 | `--host <host>` | 服务监听地址 (默认: 127.0.0.1) |
 | `--port <port>` | 服务监听端口 (默认: 7007) |
 | `--session-id <id>` | `jsonl` 模式使用的会话 id (默认自动生成, 见 `hello_ack`) |
+| `--train-root <dir>` | 训练模式的项目根目录 (默认从可执行文件位置向上找含 `agent/` 与 `resource/` 的目录) |
+| `--train-testcases <file>` | 训练模式的额外用例文件 (默认 `./training_testcases.json`, 存在就追加到目录用例后面) |
+| `--train-top-k <N>` | 训练保留的 top N 个 prompt 变体 (默认 100) |
+| `--train-mutate-count <N>` | 每轮选取多少个做变异 (默认 5) |
+| `--train-children <N>` | 每个选中变体生成几个子代 (默认 2) |
+| `--train-convergence <0~1>` | 收敛阈值 (默认 0.7) |
+| `--train-quiet` | 训练时不打印详细日志 |
 
 **典型用法:**
 

@@ -140,6 +140,7 @@
 #include "agentxx-test/client/test_markdown_flow.h"
 #include "agentxx-test/client/test_mermaid_state.h"
 #include "agentxx-test/client/test_thread_id.h"
+#include "agentxx-test/client/test_training_mode.h"
 #include "agentxx-test/client/test_tui_context_overlay.h"
 #include "agentxx-test/client/test_tui_form.h"
 #include "agentxx-test/client/test_tui_input.h"
@@ -436,6 +437,7 @@ int main(int argn, char** argv) {
         runSync("ui_snapshot", agentxx::test::testUiSnapshots);
         runSync("tui_model", agentxx::test::testTuiModels);
         runSync("jsonl_runner", agentxx::test::testJsonlRunner);
+        runSync("training_mode", agentxx::test::testTrainingMode);
         runSync("ui_capabilities", agentxx::test::testUiCapabilities);
         runSync("sessionId", agentxx::test::testSessionId);
         runSync("mermaid_state", agentxx::test::testMermaidState);

@@ -1003,9 +1003,27 @@
   OSC 52 写入前先 `isatty(STDOUT_FILENO)`，输出被重定向时返回 false。
 - 验证（L-13）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
   boundaries update_check` 全绿（25 + 76 通过）。
+- 训练模式（L-14）：`findProjectRoot(overrideRoot)` 改为先看显式给的目录，否则从
+  `control::currentExecutablePath()` 所在目录逐级向上找同时含 `agent/` 与 `resource/` 的
+  目录（最多 8 层），找不到再从当前工作目录向上找，都没有时返回当前工作目录；
+  `replacePlaceholders` 对 `input` / `expectedOutput` 里的每一处占位符循环替换（替完跳过
+  插入文本，避免根目录含占位符文本时死循环）；`training_testcases.json` 改成追加到目录里
+  加载的用例后面（重名补 `#N` 后缀，同样替占位符），不再整份替换；默认文件不存在仍静默跳过，
+  显式 `--train-testcases` 文件不存在报错退出；收尾在 `io_context` 返回前依次
+  `shutdownAsync()` 三个 agent。`TrainingModeOptions`（根目录、用例文件、topK、mutateCount、
+  childrenPerParent、convergenceThreshold、verbose）替代写死的超参，`main` 新增选项
+  `--train-root` / `--train-testcases` / `--train-top-k` / `--train-mutate-count` /
+  `--train-children` / `--train-convergence` / `--train-quiet`（整数、小数完整解析并校验下限/
+  区间）。
+- 回归测试：新模块 `training_mode`（`test_training_mode.cpp`）：占位符全量替换、根目录含
+  占位符文本不循环、`findProjectRoot` 显式覆盖与推导结果存在；`docs/zh-cn/design/index.md`
+  选项表补训练模式选项。
+- 验证（L-14）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+  boundaries training training_mode` 全绿（131 通过）；`exec\agentxx.exe --help` 列出新选项，
+  `--train-top-k 0` / `--train-convergence 1.5` 退出码 1。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
-  L-3（未用配置加载入口与默认值集中）、
-  L-14（训练模式）、M-1 / M-2 / M-3 / M-5 / M-6 / M-7 / M-8 / M-9 / M-10 / M-11 与 M-4
+  L-3（未用配置加载入口与默认值集中）、M-1 / M-2 / M-3 / M-5 / M-6 / M-7 / M-8 / M-9 /
+  M-10 / M-11 与 M-4
   剩余（confirm 后的表单状态仍由 releaseInterruptChannel 回收）、M-12 其余（测试辅助入口
   与扩展名表）、N-1（`renderItemRows` 拆分）、N-2（Markdown / Diff 行数估算）、N-8（渲染层
   补适配）、N-12 其余（加载动画帧表复用）、O-1 / O-2 / O-3 / O-4 / O-5 / O-7 / O-8 / O-9 /

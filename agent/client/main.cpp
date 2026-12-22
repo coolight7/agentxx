@@ -31,6 +31,7 @@
 #include "utilxx/http_client.h"
 #include "utilxx_base/env.h"
 #include "utilxx_base/string_util.h"
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -813,6 +814,30 @@ int main(int argn, char** argv) {
     bool        legacyTokenArg = false; ///< 是否用了旧参数名 `--token`
     std::string remoteModel;
     std::string jsonlSessionId; ///< jsonl 模式使用的会话 id (空 = 自动生成)
+    /// 训练模式的超参与文件位置 (只有 train 模式用, 由 `--train-*` 选项填)
+    agentxx::client::TrainingModeOptions trainOptions;
+    /// 解析命令行里的整数: 整段必须是数字且不低于 `minValue`
+    const auto parseIntArg = [](std::string_view text, int minValue, int& out) {
+        int        value  = 0;
+        const auto result = utilxx_base::parseNumberFromString(text, value);
+        if (result.ec != std::errc{} || result.ptr != text.data() + text.size()
+            || value < minValue) {
+            return false;
+        }
+        out = value;
+        return true;
+    };
+    /// 解析命令行里的小数: 整段必须是数字且落在 (low, high] 内
+    const auto parseDoubleArg = [](std::string_view text, double low, double high, double& out) {
+        double     value  = 0;
+        const auto result = utilxx_base::parseNumberFromString(text, value);
+        if (result.ec != std::errc{} || result.ptr != text.data() + text.size()
+            || !std::isfinite(value) || value <= low || value > high) {
+            return false;
+        }
+        out = value;
+        return true;
+    };
     std::string srvHost;        ///< 空 = 用配置 `server.host` (默认 0.0.0.0)
     bool        srvHostExplicit = false;
     uint16_t    srvPort  = 0;   ///< 0 = 未指定: 按形态取默认值 (server 7007, 其余随机)
@@ -851,6 +876,15 @@ Options:
     --session-id <id>    jsonl 模式使用的会话 id (默认自动生成, 见 hello_ack)
     --dump-config        打印生效加载快照 (配置 + 模型/中间件/工具/插件/图/持久化) 后退出
     --dump-diagnostics   打印诊断包 (环境/关键指标/加载/会话摘要/日志尾部, 已脱敏) 后退出
+
+训练模式选项:
+    --train-root <dir>           项目根目录 (默认从可执行文件位置向上找)
+    --train-testcases <file>     额外用例文件 (默认 ./training_testcases.json, 存在才读)
+    --train-top-k <N>            保留的 top N 个 prompt 变体 (默认 100)
+    --train-mutate-count <N>     每轮选取多少个做变异 (默认 5)
+    --train-children <N>         每个选中变体生成几个子代 (默认 2)
+    --train-convergence <0~1>    收敛阈值 (默认 0.7)
+    --train-quiet                不打印详细日志
 
 注: 原来的 `agentxx cli` (stdio 交互) 已改名为 `agentxx stdio`; `agentxx cli` 现在是控制命令行。
 )_");
@@ -895,6 +929,32 @@ Options:
                 return 1;
             }
             srvPortExplicit = true;
+        } else if (arg == "--train-root" && i + 1 < argn) {
+            trainOptions.projectRoot = argv[++i];
+        } else if (arg == "--train-testcases" && i + 1 < argn) {
+            trainOptions.testCasesFile = argv[++i];
+        } else if (arg == "--train-top-k" && i + 1 < argn) {
+            if (!parseIntArg(argv[++i], 1, trainOptions.topK)) {
+                XX_LOGE("Invalid --train-top-k value: `{}`", argv[i]);
+                return 1;
+            }
+        } else if (arg == "--train-mutate-count" && i + 1 < argn) {
+            if (!parseIntArg(argv[++i], 1, trainOptions.mutateCount)) {
+                XX_LOGE("Invalid --train-mutate-count value: `{}`", argv[i]);
+                return 1;
+            }
+        } else if (arg == "--train-children" && i + 1 < argn) {
+            if (!parseIntArg(argv[++i], 1, trainOptions.childrenPerParent)) {
+                XX_LOGE("Invalid --train-children value: `{}`", argv[i]);
+                return 1;
+            }
+        } else if (arg == "--train-convergence" && i + 1 < argn) {
+            if (!parseDoubleArg(argv[++i], 0.0, 1.0, trainOptions.convergenceThreshold)) {
+                XX_LOGE("Invalid --train-convergence value: `{}` (0~1)", argv[i]);
+                return 1;
+            }
+        } else if (arg == "--train-quiet") {
+            trainOptions.verbose = false;
         } else if (
             arg == "tui" || arg == "stdio" || arg == "cli" || arg == "server" || arg == "acp"
             || arg == "train" || arg == "jsonl"
@@ -1150,7 +1210,7 @@ Options:
         optimizerConfig->logPrintSummarizationResultTokenCount  = false;
         applyModelToConfig(optimizerConfig, yamlCfg.models, yamlCfg.useModelTrainOptimizer);
 
-        runTrainingMode(config, scorerConfig, optimizerConfig);
+        runTrainingMode(config, scorerConfig, optimizerConfig, trainOptions);
         return 0;
     }
 

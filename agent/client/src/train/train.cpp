@@ -2,6 +2,7 @@
 
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/code_agent.h"
+#include "agentxx/control/uri_scheme.h"
 #include "agentxx/util/exception.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -16,46 +17,102 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace agentxx::client {
 
-std::string findProjectRoot() {
-    auto exeDir    = std::filesystem::current_path();
-    auto candidate = exeDir;
-    for (int i = 0; i < 6; ++i) {
-        if (std::filesystem::exists(candidate / "agent")
-            && std::filesystem::exists(candidate / "resource")) {
-            return candidate.string();
-        }
-        candidate = candidate.parent_path();
+std::string findProjectRoot(std::string_view overrideRoot) {
+    namespace fs = std::filesystem;
+    if (!overrideRoot.empty()) {
+        return fs::path(overrideRoot).lexically_normal().generic_string();
     }
-    return exeDir.string();
+    // 项目根的标志: 同时有 `agent/` 与 `resource/` 两个目录
+    const auto looksLikeRoot = [](const fs::path& dir) {
+        std::error_code ec;
+        return fs::is_directory(dir / "agent", ec) && fs::is_directory(dir / "resource", ec);
+    };
+    const auto searchUp = [&looksLikeRoot](fs::path start) -> std::string {
+        for (int i = 0; i < 8 && !start.empty(); ++i) {
+            if (looksLikeRoot(start)) {
+                return start.lexically_normal().generic_string();
+            }
+            const auto parent = start.parent_path();
+            if (parent == start) {
+                break;
+            }
+            start = parent;
+        }
+        return {};
+    };
+    // 先按可执行文件位置找: 开发构建里 exe 在 `agent/build/...` 下, 向上就能找到仓库
+    if (const auto exe = control::currentExecutablePath(); !exe.empty()) {
+        if (auto found = searchUp(fs::path(exe).parent_path()); !found.empty()) {
+            return found;
+        }
+    }
+    // 再按当前工作目录找 (旧行为); 都找不到就返回当前工作目录
+    std::error_code ec;
+    const auto      cwd = fs::current_path(ec);
+    if (ec) {
+        return {};
+    }
+    if (auto found = searchUp(cwd); !found.empty()) {
+        return found;
+    }
+    return cwd.lexically_normal().generic_string();
 }
 
 void replacePlaceholders(
     std::vector<agentxx::agent::TrainingTestCase>& cases,
     std::string_view                               projectRoot
 ) {
-    const std::string placeholder = "{agentxx_root}";
+    constexpr std::string_view placeholder = "{agentxx_root}";
     for (auto& tc : cases) {
-        auto pos = tc.input.find(placeholder);
-        if (pos != std::string::npos) {
-            tc.input.replace(pos, placeholder.size(), projectRoot);
-        }
-        pos = tc.expectedOutput.find(placeholder);
-        if (pos != std::string::npos) {
-            tc.expectedOutput.replace(pos, placeholder.size(), projectRoot);
+        for (auto* field : {&tc.input, &tc.expectedOutput}) {
+            // 每处都要替: 插入的 projectRoot 本身可能含占位符文本, 替换后跳过它
+            size_t pos = 0;
+            while ((pos = field->find(placeholder, pos)) != std::string::npos) {
+                field->replace(pos, placeholder.size(), projectRoot);
+                pos += projectRoot.size();
+            }
         }
     }
 }
 
+namespace {
+
+/// 把新加载的用例追加到现有列表, 重名时补 `#N` 后缀
+/// - 评测按用例名记分, 两批用例重名会互相覆盖
+void appendUniqueCases(
+    std::vector<agentxx::agent::TrainingTestCase>& dest,
+    std::vector<agentxx::agent::TrainingTestCase>  more
+) {
+    std::set<std::string> used;
+    for (const auto& tc : dest) {
+        used.insert(tc.name);
+    }
+    for (auto& tc : more) {
+        int         suffix     = 1;
+        std::string uniqueName = tc.name;
+        while (!used.insert(uniqueName).second) {
+            uniqueName = fmt::format("{}#{}", tc.name, ++suffix);
+        }
+        tc.name = std::move(uniqueName);
+        dest.push_back(std::move(tc));
+    }
+}
+
+} // namespace
+
 void runTrainingMode(
     std::shared_ptr<agentxx::agent::AgentConfig> baseConfig,
     std::shared_ptr<agentxx::agent::AgentConfig> scorerConfig,
-    std::shared_ptr<agentxx::agent::AgentConfig> optimizerConfig
+    std::shared_ptr<agentxx::agent::AgentConfig> optimizerConfig,
+    const TrainingModeOptions&                   options
 ) {
     XX_OUT("======= Agentxx Training Mode =======");
 
@@ -68,17 +125,17 @@ void runTrainingMode(
     auto scorerAgent    = std::make_shared<agentxx::agent::BaseAgent>(scorerConfig);
     auto optimizerAgent = std::make_shared<agentxx::agent::BaseAgent>(optimizerConfig);
 
-    std::string projectRoot = findProjectRoot();
-    std::string dataDir     = fmt::format("{}/resource/train/data", projectRoot);
-    std::string resultsDir  = fmt::format("{}/resource/train/results", projectRoot);
+    const std::string projectRoot = findProjectRoot(options.projectRoot);
+    const std::string dataDir     = fmt::format("{}/resource/train/data", projectRoot);
+    const std::string resultsDir  = fmt::format("{}/resource/train/results", projectRoot);
 
     agentxx::agent::EvolutionTrainingConfig trainCfg;
 
-    trainCfg.topK                 = 100;
-    trainCfg.mutateCount          = 5;
-    trainCfg.childrenPerParent    = 2;
-    trainCfg.convergenceThreshold = 0.7;
-    trainCfg.verbose              = true;
+    trainCfg.topK                 = options.topK;
+    trainCfg.mutateCount          = options.mutateCount;
+    trainCfg.childrenPerParent    = options.childrenPerParent;
+    trainCfg.convergenceThreshold = options.convergenceThreshold;
+    trainCfg.verbose              = options.verbose;
     {
         auto now = std::chrono::system_clock::now();
 #if XX_IS_WIN_D || defined(_LIBCPP_VERSION)
@@ -120,7 +177,12 @@ void runTrainingMode(
     }
 
     {
-        std::ifstream tcFile("./training_testcases.json");
+        // 额外用例文件: 默认看当前目录的 ./training_testcases.json, 存在就追加
+        // (不是替掉目录里加载的用例); 显式指定的文件不存在算错误
+        const bool  explicitFile = !options.testCasesFile.empty();
+        const auto  tcFileName   = explicitFile ? std::string{options.testCasesFile}
+                                                : std::string{"./training_testcases.json"};
+        std::ifstream tcFile(tcFileName);
         if (tcFile.is_open()) {
             agentxx::util::catchError<bool>(
                 [&]() -> bool {
@@ -131,19 +193,25 @@ void runTrainingMode(
                     auto j = utilxx_base::Json::parse(content);
                     if (j.is_array()) {
                         // 复用库内解析: 字段语义与文件加载完全一致, 含重名唯一化
-                        trainCfg.testCases = agentxx::agent::testCasesFromJson(j);
+                        auto more = agentxx::agent::testCasesFromJson(j);
+                        replacePlaceholders(more, projectRoot);
+                        appendUniqueCases(trainCfg.testCases, std::move(more));
                         XX_OUT(
-                            "[Training] Loaded {} test cases from training_testcases.json",
-                            trainCfg.testCases.size()
+                            "[Training] Loaded {} test cases from {}",
+                            trainCfg.testCases.size(),
+                            tcFileName
                         );
                     }
                     return true;
                 },
-                [](std::string errmsg) -> bool {
-                    XX_LOGE("[Training] Failed to parse training_testcases.json: {}", errmsg);
+                [&tcFileName](std::string errmsg) -> bool {
+                    XX_LOGE("[Training] Failed to parse {}: {}", tcFileName, errmsg);
                     return false;
                 }
             );
+        } else if (explicitFile) {
+            XX_LOGE("[Training] Test case file not found: {}", tcFileName);
+            return;
         }
     }
 
@@ -210,6 +278,10 @@ void runTrainingMode(
                 }
             );
             XX_OUT("[Training] Finished.");
+            // 收尾: 三个 agent 都走一遍安全关闭 (卸载插件、写完会话)
+            co_await trainAgent->shutdownAsync();
+            co_await scorerAgent->shutdownAsync();
+            co_await optimizerAgent->shutdownAsync();
             // 结束信号监听, 让 io_context::run() 可以返回
             signals.cancel();
             co_return;
