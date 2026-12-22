@@ -960,9 +960,14 @@
   按应答里的 `InputStatus` 统计待收尾轮次（`started` / `queued` 各计一次，`steered` 并入当前
   轮次不另计，被拒的不计），收到 `TurnEnd` 减一，新增 `hasPendingTurns()`；等待期间连接已断
   则不再等。`mode_runners.cpp` 增加 `waitUntil` 轮询助手。
+- stdio 客户端去掉进程级全局状态（L-9）：`agent_stdio.cpp` 的 `g_firstSessionDone` / `g_mcpCount`
+  等五个文件级静态变量收进 `StdIOClientAgentIO` 成员（`firstSessionDone_` / `mcpCount_` /
+  `skillCount_` / `memoryCount_` / `pluginCount_`），多实例或测试互不影响；启动信息应答改为按
+  `requestAppendComponentInfo` 覆盖时记下的 reqId 识别（`appendInfoReqId_`），不再看 `reply.data`
+  里有没有 `notifications` 字段来猜；删除没有调用方的 `StdinReader::available()`。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
   L-3（未用配置加载入口与默认值集中）、L-7（CLI 参数解析与每请求 io_context）、L-8（模式启动与握手构造去重）、
-  L-9（stdio 全局状态收进实例）、L-13 其余（打开链接的 detach 线程与剪贴板判断终端）、
+  L-13 其余（打开链接的 detach 线程与剪贴板判断终端）、
   L-14（训练模式）、M-1 / M-2 / M-3 / M-5 / M-6 / M-7 / M-8 / M-9 / M-10 / M-11 与 M-4
   剩余（confirm 后的表单状态仍由 releaseInterruptChannel 回收）、M-12 其余（测试辅助入口
   与扩展名表）、N-1（`renderItemRows` 拆分）、N-2（Markdown / Diff 行数估算）、N-8（渲染层

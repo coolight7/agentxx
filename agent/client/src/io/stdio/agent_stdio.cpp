@@ -22,13 +22,6 @@
 
 namespace agentxx::client {
 
-// 首次会话启动通知的计数器 (仅用于控制台输出, 单会话场景下无需严格同步)
-static bool g_firstSessionDone = false;
-static int  g_mcpCount         = 0;
-static int  g_skillCount       = 0;
-static int  g_memoryCount      = 0;
-static int  g_pluginCount      = 0;
-
 StdIOClientAgentIO::StdIOClientAgentIO() :
     logSink_(std::make_shared<StderrLogSink>()) {
     utilxx_base::LogDispatcher::instance().addSink(logSink_);
@@ -216,9 +209,9 @@ void StdIOClientAgentIO::onDelta(const agentxx::agent::WireDelta& delta) {
             streamPrintedLen_ = 0;
 
             // 首次会话结束时输出汇总信息
-            if (!g_firstSessionDone) {
-                if (g_mcpCount > 0 || g_skillCount > 0 || g_memoryCount > 0 || g_pluginCount > 0) {
-                    g_firstSessionDone = true;
+            if (!firstSessionDone_) {
+                if (mcpCount_ > 0 || skillCount_ > 0 || memoryCount_ > 0 || pluginCount_ > 0) {
+                    firstSessionDone_ = true;
                     std::cout << fmt::format(
                         R"_(
 ┏━━━━━━ Session Startup ━━━━━━┓
@@ -228,10 +221,10 @@ void StdIOClientAgentIO::onDelta(const agentxx::agent::WireDelta& delta) {
 ┣━ Plugins: {}
 ┗━━━━━━ Session Startup ━━━━━━┛
 )_",
-                        g_mcpCount,
-                        g_skillCount,
-                        g_memoryCount,
-                        g_pluginCount
+                        mcpCount_,
+                        skillCount_,
+                        memoryCount_,
+                        pluginCount_
                     ) << std::endl;
                 }
             }
@@ -291,11 +284,14 @@ void StdIOClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
             helloAckSeen_ = true;
         }
     }
-    // 拦截启动信息响应: 整批统计 MCP/Skill/Memory, 其余消息委托基类分发
+    // 拦截启动信息响应 (按请求时记下的 reqId 识别), 整批统计 MCP/Skill/Memory/Plugins
     if (auto* reply = std::get_if<agentxx::agent::WireReply>(&msg)) {
-        if (!reply->ok || !reply->data.is_object()
-            || !reply->data.contains("notifications")) {
+        if (appendInfoReqId_ == 0 || reply->reqId != appendInfoReqId_) {
             agentxx::agent::AgentIOBase::onPeerMessage(std::move(msg));
+            return;
+        }
+        appendInfoReqId_ = 0;
+        if (!reply->ok || !reply->data.is_object()) {
             return;
         }
         const auto info = agentxx::agent::io::replyDataAppendComponentsFromJson(reply->data);
@@ -303,25 +299,25 @@ void StdIOClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
         for (const auto& notif : info.notifications) {
             switch (notif.type) {
                 case Type::Mcp:
-                    ++g_mcpCount;
+                    ++mcpCount_;
                     break;
                 case Type::Skill:
-                    ++g_skillCount;
+                    ++skillCount_;
                     break;
                 case Type::Memory:
-                    ++g_memoryCount;
+                    ++memoryCount_;
                     break;
                 case Type::Plugin:
-                    ++g_pluginCount;
+                    ++pluginCount_;
                     break;
             }
         }
         XX_LOGI(
             "AppendComponentInfo: MCP={}, Skill={}, Memory={}, Plugins={}",
-            g_mcpCount,
-            g_skillCount,
-            g_memoryCount,
-            g_pluginCount
+            mcpCount_,
+            skillCount_,
+            memoryCount_,
+            pluginCount_
         );
         return;
     }
@@ -337,6 +333,15 @@ uint64_t StdIOClientAgentIO::sendUserInput(std::string sessionId, std::string te
     const uint64_t reqId = AgentIOBase::sendUserInput(std::move(sessionId), std::move(text));
     if (reqId != 0) {
         inputReqIds_.insert(reqId);
+    }
+    return reqId;
+}
+
+uint64_t StdIOClientAgentIO::requestAppendComponentInfo(std::string sessionId) {
+    const uint64_t reqId
+        = AgentIOBase::requestAppendComponentInfo(std::move(sessionId));
+    if (reqId != 0) {
+        appendInfoReqId_ = reqId;
     }
     return reqId;
 }

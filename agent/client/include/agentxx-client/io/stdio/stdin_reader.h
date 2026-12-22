@@ -38,8 +38,6 @@ public:
     /// 异步读取一行; EOF 时返回 nullopt
     asio::awaitable<std::optional<std::string>> readLine();
 
-    bool available() const;
-
     ~StdinReader();
 };
 

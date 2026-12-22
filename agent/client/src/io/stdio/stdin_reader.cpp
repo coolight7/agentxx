@@ -58,10 +58,6 @@ asio::awaitable<std::optional<std::string>> StdinReader::readLine() {
     co_return std::optional<std::string>(std::move(std::get<1>(received)));
 }
 
-bool StdinReader::available() const {
-    return std::cin.good();
-}
-
 StdinReader::~StdinReader() {
     running_ = false;
     // std::cin 的 getline 在 EOF 后会返回 false, 线程自然退出
