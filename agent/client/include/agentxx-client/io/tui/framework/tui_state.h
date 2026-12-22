@@ -313,6 +313,20 @@ struct TUIRenderState : TUISyncKeptState {
         }
         return agentxx::agent::ModelCapabilityInfo{.name = active};
     }
+
+    /// 切到另一个会话: 清掉属于上一个会话的内容, 当前模型记为待应用选择
+    /// (随新会话的下一条消息携带, 不随会话切换重置)
+    void resetForNewSession(const std::string& sessionId) {
+        history.resetForSession(sessionId);
+        queue.clear();
+        pendingInputs.clear();
+        contextMessages.reset();
+        // 新会话标题随 session_focus 的应答到达; 先清空避免显示旧标题
+        sessionTitle.clear();
+        if (!cachedModelName.empty()) {
+            pendingModel = cachedModelName;
+        }
+    }
 };
 
 /// COW 共享状态容器 (封装 mutex + shared_ptr + COW 辅助)

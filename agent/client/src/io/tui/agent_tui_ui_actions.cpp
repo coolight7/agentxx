@@ -688,9 +688,8 @@ void TUIClientAgentIO::switchToSession(std::string newThreadId) {
     }
     const std::string oldThreadId = currentSessionId();
     XX_LOGI("[tui] switching session: {} -> {}", oldThreadId, newThreadId);
-    setCurrentSessionId(newThreadId);
-    // 更新组件共享上下文: 状态栏/会话弹窗据此标记 current 会话
-    ctx_.sessionId = newThreadId;
+    // 端点绑定与组件共享上下文 (状态栏/会话弹窗据此标记 current 会话) 一起改
+    bindSession(newThreadId);
     // 注意: TUI 不持有 Session (属于 host 端点线程), 切换后服务端回推
     // 新会话的尾窗同步 + 模型 + 上下文统计 (session_focus 处理路径),
     // 客户端界面 (消息历史/模型名/上下文统计) 随之整体更新
@@ -710,16 +709,8 @@ void TUIClientAgentIO::switchToSession(std::string newThreadId) {
     std::string currentModel;
     sharedState_.mutate([&](TUIRenderState& st) {
         // 历史窗口与队列镜像随会话切换作废 (旧会话的迟到响应/快照据此被丢弃)
-        st.history.resetForSession(newThreadId);
-        st.queue.clear();
-        st.pendingInputs.clear();
-        st.contextMessages.reset();
-        // 新会话标题随 session_focus 的 reply.data 到达; 先清空避免显示旧标题
-        st.sessionTitle.clear();
+        st.resetForNewSession(newThreadId);
         currentModel = st.cachedModelName;
-        if (!currentModel.empty()) {
-            st.pendingModel = currentModel;
-        }
     });
     // 会话切换 = 取消关注旧会话 + 关注新会话 (一条连接看多个会话, 不重连);
     // 新会话的尾窗条数与本地 TUI 首次关注时一致

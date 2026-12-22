@@ -567,6 +567,13 @@ public:
         sessionId_ = std::move(newSessionId);
     }
 
+    /// 改绑当前会话 (UI 线程): 端点绑定与组件共享上下文一起改, 只此一个入口
+    /// - sessionId_ 由 client 线程发送请求时读; ctx_.sessionId 供状态栏/会话弹窗读
+    void bindSession(std::string newSessionId) {
+        setCurrentSessionId(newSessionId);
+        ctx_.sessionId = std::move(newSessionId);
+    }
+
     void onPeerMessage(agentxx::agent::WireMessage msg) override;
 
 protected:

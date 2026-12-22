@@ -1209,10 +1209,20 @@
   -f tui_settings tui_surface tui_input tui_sidebar tui_scroll tui_stream jsonl_runner`
   全绿（4257 通过）；`boundaries client_plugins tui_interrupt tui_lazy_view tui_model
   tui_widget` 全绿（5989 通过）。
+- 会话绑定的单一入口（O-8）：`TUIClientAgentIO` 新增 `bindSession()`：改端点绑定的同时
+  改组件共享上下文 `ctx_.sessionId`（`start()` 与 `switchToSession()` 都调它，不再一处写
+  两个字段）。`TUIRenderState` 新增 `resetForNewSession(sessionId)`：切会话时清掉上一会话的
+  历史窗口/队列镜像/待发送项/上下文消息/标题，并把当前模型记为新会话的 `pendingModel`；
+  `switchToSession()` 的 mutate 块改为调它。`pendingNewModel_`（刚提交新增模型的模型名，
+  打开选择弹窗时优先选中）与 `pendingModel`（随下一条消息携带的选择）表达的不是同一件事，
+  保持分开。
+- 验证（O-8）：`windows_debug_build.bat --quick test` 通过；`agentxx_test --log-level warn
+  -f tui_settings tui_surface tui_input tui_sidebar tui_context_overlay tui_stream`
+  全绿（3295 通过）。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
   L-3（未用配置加载入口与默认值集中）、M-1 / M-2 /
-  M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1 / O-4 /
-  O-8。（M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完；O-2 本次完成。）
+  M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1 / O-4。
+  （M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完；O-2、O-8 本次完成。）
 
 ### 第 6 批：插件群与 benchmark
 

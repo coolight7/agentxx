@@ -194,7 +194,7 @@ void TUIClientAgentIO::start() {
             enqueueUiAction(std::move(fn));
         };
         ctx_.theme          = &theme_;
-        ctx_.sessionId      = currentSessionId();
+        bindSession(currentSessionId());
         ctx_.remoteUrl      = remoteUrl_;
         ctx_.dataDir        = dataDir_;
         ctx_.workDir        = workDir_;
