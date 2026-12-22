@@ -2,17 +2,24 @@
 #include "agentxx/version.h"
 
 #include "agentxx/util/exception.h"
+#include "asio/as_tuple.hpp"
+#include "asio/cancel_after.hpp"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
+#include "asio/steady_timer.hpp"
 #include "asio/this_coro.hpp"
+#include "asio/use_awaitable.hpp"
 #include "utilxx_base/container_util.h"
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"
+#include <algorithm>
 #include <fmt/format.h>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace agentxx {
 namespace protocol {
@@ -574,39 +581,38 @@ AcpProtocolHandler& HttpAcpServer::handler() {
 
 void HttpAcpServer::setupHandlerSink() {
     handler_.setNotificationSink([this](const utilxx_base::Json& envelope) {
-        if (!envelope.contains("method") && envelope.contains("id") && !envelope["id"].is_null()) {
-            // 与请求侧同键: id 的 JSON 文本 (整数与字符串 id 走同一张表)
-            const auto idKey = envelope["id"].dump();
-
-            std::unique_lock lock(pendingMutex_);
-            auto             it = pendingResponses_.find(idKey);
-            if (it != pendingResponses_.end()) {
-                it->second->set_value(envelope);
-                pendingResponses_.erase(it);
-            }
-        }
-
-        std::string sseData;
-        bool        isResponse
+        const bool isResponse
             = !envelope.contains("method") && envelope.contains("id") && !envelope["id"].is_null();
+
         if (isResponse) {
-            sseData = fmt::format("data: {}\n\n", envelope.dump());
-        } else {
-            std::string method    = envelope.value("method", "");
-            std::string eventType = method;
-            if (!eventType.empty()) {
-                for (auto& c : eventType) {
-                    if (c == '/') {
-                        c = '_';
-                    }
+            // 与请求侧同键: id 的 JSON 文本 (整数与字符串 id 走同一张表)
+            const auto                     idKey = envelope["id"].dump();
+            std::shared_ptr<ResponseQueue> queue;
+            {
+                std::lock_guard lk(pendingMutex_);
+                auto            it = pendingResponses_.find(idKey);
+                if (it != pendingResponses_.end()) {
+                    queue = it->second;
+                    pendingResponses_.erase(it);
                 }
-                sseData = fmt::format("event: {}\ndata: {}\n\n", eventType, envelope.dump());
-            } else {
-                sseData = fmt::format("data: {}\n\n", envelope.dump());
             }
+            if (queue) {
+                // 容量 1 且每条请求只有一个响应; 接收方已超时退出时 try_send 返回失败, 忽略
+                (void)queue->try_send(utilxx_base::AsioErrorCode{}, envelope);
+            }
+            // 响应没有方法名: 只写 data 行
+            broadcastSSE({}, envelope.dump());
+            return;
         }
 
-        broadcastSSE(sseData);
+        // 通知按方法名作为事件名发出 (斜杠换成下划线, 如 session_update)
+        std::string method = envelope.value("method", "");
+        for (auto& c : method) {
+            if (c == '/') {
+                c = '_';
+            }
+        }
+        broadcastSSE(method, envelope.dump());
     });
 }
 
@@ -624,16 +630,17 @@ void HttpAcpServer::setupRoutes() {
     ));
     httpServer_->router().add(config_.acpEndpoint, 2, acpHandler);
 
-    auto sseHandler = std::make_shared<Handler>(Handler(
-        [this](
-            utilxx::HttpServer::Request&  req,
-            utilxx::HttpServer::Response& resp,
-            std::string_view
-        ) -> asio::awaitable<void> {
-            co_await handleSseRequest(req, resp);
-        }
-    ));
-    httpServer_->router().add(config_.sseEndpoint, 0, sseHandler);
+    std::function<asio::awaitable<void>(
+        utilxx::HttpServer::Request&,
+        std::shared_ptr<utilxx::HttpServer::SseWriter>
+    )>
+        sseHandler = [this](
+                        utilxx::HttpServer::Request&                   req,
+                        std::shared_ptr<utilxx::HttpServer::SseWriter> writer
+                    ) -> asio::awaitable<void> {
+        co_await serveSse(req, std::move(writer));
+    };
+    httpServer_->addSseRoute(config_.sseEndpoint, std::move(sseHandler));
 }
 
 asio::awaitable<void> HttpAcpServer::handleAcpRequest(
@@ -678,13 +685,13 @@ asio::awaitable<void> HttpAcpServer::handleAcpRequest(
     // 异步方法的响应可能在本函数登记挂起项之前就经通知 sink 发出 (任务协程很快结束),
     // 所以在调用 handleMessage 之前先登记挂起项; 键是 id 的 JSON 文本, 整数与字符串
     // id 同一张表, 与通知 sink 的查找键一致
-    std::shared_ptr<std::promise<utilxx_base::Json>> pendingPromise;
-    std::string                                      idKey;
+    std::shared_ptr<ResponseQueue> pendingQueue;
+    std::string                    idKey;
     if (!id.is_null()) {
-        idKey           = id.dump();
-        pendingPromise = std::make_shared<std::promise<utilxx_base::Json>>();
+        idKey        = id.dump();
+        pendingQueue = std::make_shared<ResponseQueue>(co_await asio::this_coro::executor, 1);
         std::unique_lock lock(pendingMutex_);
-        auto [it, inserted] = pendingResponses_.try_emplace(idKey, pendingPromise);
+        auto [it, inserted] = pendingResponses_.try_emplace(idKey, pendingQueue);
         if (!inserted) {
             writeJsonResponse(
                 resp,
@@ -696,7 +703,7 @@ asio::awaitable<void> HttpAcpServer::handleAcpRequest(
     }
 
     auto dropPending = [&]() {
-        if (pendingPromise) {
+        if (pendingQueue) {
             std::unique_lock lock(pendingMutex_);
             pendingResponses_.erase(idKey);
         }
@@ -729,7 +736,7 @@ asio::awaitable<void> HttpAcpServer::handleAcpRequest(
         co_return;
     }
 
-    if (!pendingPromise) {
+    if (!pendingQueue) {
         writeJsonResponse(
             resp,
             http::status::accepted,
@@ -742,19 +749,12 @@ asio::awaitable<void> HttpAcpServer::handleAcpRequest(
         co_return;
     }
 
-    auto future = pendingPromise->get_future().share();
-
-    // 协程安全的异步等待: 周期性挂起(让出线程)检查 future, 直到就绪或超时。
-    // 直接 future.wait_for 会阻塞整个 executor 线程, 卡死同线程上的其他协程/请求。
-    const auto         deadline = std::chrono::steady_clock::now() + config_.asyncTimeout;
-    std::future_status status   = future.wait_for(std::chrono::milliseconds(0));
-    while (std::future_status::timeout == status && std::chrono::steady_clock::now() < deadline) {
-        asio::steady_timer timer(co_await asio::this_coro::executor);
-        timer.expires_after(std::chrono::milliseconds(20));
-        co_await timer.async_wait(asio::use_awaitable);
-        status = future.wait_for(std::chrono::milliseconds(0));
-    }
-    if (status == std::future_status::timeout) {
+    // 异步等待: 通知 sink 收到匹配 id 的响应后写入队列并唤醒本协程;
+    // 超时由 cancel_after 触发, 不再轮询
+    auto [ec, asyncResponse] = co_await pendingQueue->async_receive(
+        asio::cancel_after(config_.asyncTimeout, asio::as_tuple(asio::use_awaitable))
+    );
+    if (ec) {
         dropPending();
         writeJsonResponse(
             resp,
@@ -763,36 +763,116 @@ asio::awaitable<void> HttpAcpServer::handleAcpRequest(
         );
         co_return;
     }
-
-    utilxx_base::Json asyncResponse = future.get();
     dropPending();
 
     writeJsonResponse(resp, http::status::ok, asyncResponse);
 }
 
-asio::awaitable<void> HttpAcpServer::handleSseRequest(
-    utilxx::HttpServer::Request&  req,
-    utilxx::HttpServer::Response& resp
+asio::awaitable<void> HttpAcpServer::serveSse(
+    utilxx::HttpServer::Request&                   req,
+    std::shared_ptr<utilxx::HttpServer::SseWriter> writer
 ) {
-    resp.version(req.version());
-    resp.result(boost::beast::http::status::ok);
-    resp.set(boost::beast::http::field::content_type, "text/event-stream");
-    resp.set(boost::beast::http::field::cache_control, "no-cache");
-    resp.set(boost::beast::http::field::connection, "keep-alive");
-    resp.set("X-Accel-Buffering", "no");
+    (void)req;
+    if (!writer) {
+        co_return;
+    }
+    auto executor = co_await asio::this_coro::executor;
 
-    resp.body() = fmt::format("event: endpoint\ndata: {}\n\n", config_.acpEndpoint);
-    resp.prepare_payload();
+    auto client = std::make_shared<SseClient>();
+    // 容量 256: 客户端跟不上时丢弃新事件, 不让发布方 (可能是 agent io 线程) 等待
+    client->queue = std::make_shared<SseQueue>(executor, 256);
+    {
+        std::lock_guard lk(sseMutex_);
+        sseClients_.push_back(client);
+    }
+    auto removeClient = [this, client]() {
+        std::lock_guard lk(sseMutex_);
+        sseClients_.erase(
+            std::remove(sseClients_.begin(), sseClients_.end(), client),
+            sseClients_.end()
+        );
+    };
+
+    // 首条事件告知 ACP 端点地址 (原有握手约定)
+    if (!co_await writer->writeEvent("endpoint", config_.acpEndpoint)) {
+        removeClient();
+        co_await writer->close();
+        co_return;
+    }
+
+    // 长连接: 从队列取事件写给客户端; 15 秒没有事件就发一条注释心跳, 顺便发现已断开的客户端
+    bool alive = true;
+    while (alive && !client->closed.load(std::memory_order_relaxed)
+           && !httpServer_->isStopped()) {
+        asio::steady_timer heartbeatTimer(executor);
+        heartbeatTimer.expires_after(std::chrono::seconds{15});
+        heartbeatTimer.async_wait([queue = client->queue](const utilxx_base::AsioErrorCode& ec) {
+            if (ec) {
+                return;
+            }
+            // 空事件名 + 空数据 = 心跳 (真实事件的 data 是 JSON, 不会为空)
+            (void)queue->try_send(
+                utilxx_base::AsioErrorCode{},
+                std::pair<std::string, std::string>{}
+            );
+        });
+
+        auto [ec, item]
+            = co_await client->queue->async_receive(asio::as_tuple(asio::use_awaitable));
+        heartbeatTimer.cancel();
+        if (ec) {
+            break; // 队列已关闭 (服务停止)
+        }
+        if (item.first.empty() && item.second.empty()) {
+            alive = co_await writer->writeChunk(": keepalive\n\n");
+            continue;
+        }
+        alive = co_await writer->writeEvent(item.first, item.second);
+    }
+
+    client->closed.store(true, std::memory_order_relaxed);
+    removeClient();
+    co_await writer->close();
     co_return;
 }
 
-void HttpAcpServer::broadcastSSE(std::string_view /*data*/) {
-    if (config_.httpConfig.accessLogEnabled) {
-        XX_LOGI("[acp] SSE notification");
+void HttpAcpServer::broadcastSSE(std::string_view event, std::string_view data) {
+    std::vector<std::shared_ptr<SseClient>> targets;
+    {
+        std::lock_guard lk(sseMutex_);
+        if (sseClients_.empty()) {
+            return;
+        }
+        targets = sseClients_;
+    }
+    // 队列满或已关闭时 try_send 返回 false: 丢弃本条, 不阻塞发布方
+    for (const auto& client : targets) {
+        if (!client || !client->queue || client->closed.load(std::memory_order_relaxed)) {
+            continue;
+        }
+        (void)client->queue->try_send(
+            utilxx_base::AsioErrorCode{},
+            std::pair<std::string, std::string>{std::string{event}, std::string{data}}
+        );
     }
 }
 
-void HttpAcpServer::stopSSE() {}
+void HttpAcpServer::stopSSE() {
+    std::vector<std::shared_ptr<SseClient>> targets;
+    {
+        std::lock_guard lk(sseMutex_);
+        targets.swap(sseClients_);
+    }
+    for (auto& client : targets) {
+        if (!client) {
+            continue;
+        }
+        client->closed.store(true, std::memory_order_relaxed);
+        if (client->queue) {
+            client->queue->close();
+        }
+    }
+}
 
 void HttpAcpServer::writeJsonResponse(
     utilxx::HttpServer::Response& resp,

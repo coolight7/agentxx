@@ -7,6 +7,7 @@
 #include "asio/this_coro.hpp"
 #include "agentxx/protocol/acp_server.h"
 #include "agentxx/tools/tool.h"
+#include "agentxx/util/exception.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "utilxx/http_client.h"
 #include <asio/awaitable.hpp>
@@ -211,16 +212,31 @@ asio::awaitable<void> test_acp_server_integration() {
         }
     }
 
-    // 测试 SSE 端点
+    // 测试 SSE 端点: 长连接首条事件给出 ACP 端点地址, 读到后断开
     {
-        auto resp = co_await HttpClient::getAsync(baseUrl + "/acp/sse");
-        XX_TEST_EXPECT_HAS_VALUE(resp);
-        if (resp.has_value()) {
-            XX_TEST_EXPECT_EQ(resp.value().status, 200);
-            auto ct = resp.value().findHeader("content-type");
-            XX_TEST_EXPECT_TRUE(ct.find("text/event-stream") != std::string_view::npos);
-            XX_TEST_EXPECT_TRUE(resp.value().body.find("endpoint") != std::string::npos);
-        }
+        std::string sseBody;
+        XX_TEST_EXPECT_TRUE(co_await agentxx::util::catchErrorAsync<bool>(
+            [&]() -> asio::awaitable<bool> {
+                co_await HttpClient::requestSseAsync(
+                    "GET",
+                    baseUrl + "/acp/sse",
+                    "",
+                    "",
+                    {},
+                    HttpClient::RequestConfig{.readChunkTimeout = std::chrono::seconds{5}},
+                    [&sseBody](std::string_view chunk) -> bool {
+                        sseBody.append(chunk);
+                        return sseBody.find("\n\n") != std::string::npos;
+                    }
+                );
+                co_return true;
+            },
+            [](std::string) -> asio::awaitable<bool> {
+                co_return false;
+            }
+        ));
+        XX_TEST_EXPECT_TRUE(sseBody.find("event: endpoint") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(sseBody.find("data: /acp") != std::string::npos);
     }
 
     // 测试 session/cancel (通知, 不需要应答)
@@ -789,6 +805,62 @@ asio::awaitable<void> test_acp_prompt_and_cancel() {
     }
     XX_TEST_EXPECT_FALSE(sessionId.empty());
 
+    // --- SSE 通知通道: 先建好长连接, 随后 prompt 的流式更新与异步响应都经它下发 ---
+    struct SseCapture {
+        std::mutex  mutex;
+        std::string body;
+        bool        done  = false;
+        bool        error = false;
+    };
+    auto sse    = std::make_shared<SseCapture>();
+    auto testEx = co_await asio::this_coro::executor;
+    asio::co_spawn(
+        testEx,
+        keepAliveRun([sse, baseUrl]() -> asio::awaitable<void> {
+            const bool ok = co_await agentxx::util::catchErrorAsync<bool>(
+                [&]() -> asio::awaitable<bool> {
+                    co_await HttpClient::requestSseAsync(
+                        "GET",
+                        baseUrl + "/acp/sse",
+                        "",
+                        "",
+                        {},
+                        HttpClient::RequestConfig{.readChunkTimeout = std::chrono::seconds{10}},
+                        [sse](std::string_view chunk) -> bool {
+                            std::lock_guard lk(sse->mutex);
+                            sse->body.append(chunk);
+                            // 收到 prompt 的异步响应 (id=3) 即结束读取
+                            return sse->body.find("\"id\":3") != std::string::npos;
+                        }
+                    );
+                    co_return true;
+                },
+                [](std::string) -> asio::awaitable<bool> {
+                    co_return false;
+                }
+            );
+            std::lock_guard lk(sse->mutex);
+            sse->done  = true;
+            sse->error = !ok;
+        }),
+        asio::detached
+    );
+    // 等服务端把本连接登记进 SSE 客户端表 (收到首条 endpoint 事件)
+    for (int i = 0; i < 300; ++i) {
+        {
+            std::lock_guard lk(sse->mutex);
+            if (sse->body.find("endpoint") != std::string::npos) {
+                break;
+            }
+        }
+        co_await asio::steady_timer(testEx, std::chrono::milliseconds(10))
+            .async_wait(asio::use_awaitable);
+    }
+    {
+        std::lock_guard lk(sse->mutex);
+        XX_TEST_EXPECT_TRUE(sse->body.find("event: endpoint") != std::string::npos);
+    }
+
     // --- 正常 prompt: 结果经异步响应回传 ---
     {
         json req;
@@ -817,6 +889,28 @@ asio::awaitable<void> test_acp_prompt_and_cancel() {
                 );
             }
         }
+    }
+
+    // SSE 通道收到流式更新与异步响应
+    for (int i = 0; i < 300; ++i) {
+        {
+            std::lock_guard lk(sse->mutex);
+            if (sse->done) {
+                break;
+            }
+        }
+        co_await asio::steady_timer(testEx, std::chrono::milliseconds(10))
+            .async_wait(asio::use_awaitable);
+    }
+    {
+        std::lock_guard lk(sse->mutex);
+        XX_TEST_EXPECT_TRUE(sse->done);
+        XX_TEST_EXPECT_FALSE(sse->error);
+        XX_TEST_EXPECT_TRUE(sse->body.find("event: session_update") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(sse->body.find("acp reply") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(
+            sse->body.find("\"stopReason\":\"end_turn\"") != std::string::npos
+        );
     }
 
     // --- 取消: 运行中收到 session/cancel, prompt 立即以 Canceled 收尾 ---

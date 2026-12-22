@@ -10,6 +10,8 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "utilxx_base/json.h"
 
@@ -18,6 +20,7 @@
 #include "neograph/graph/cancel.h"
 #include "utilxx/http_server.h"
 #include "asio/awaitable.hpp"
+#include "asio/experimental/concurrent_channel.hpp"
 
 namespace agentxx {
 namespace protocol {
@@ -228,13 +231,27 @@ private:
         handleAcpRequest(utilxx::HttpServer::Request& req, utilxx::HttpServer::Response& resp);
 
     // -----------------------------------------------------------------------
-    // SSE 端点
+    // SSE 通知端点 (GET)
     // -----------------------------------------------------------------------
 
-    asio::awaitable<void>
-        handleSseRequest(utilxx::HttpServer::Request& req, utilxx::HttpServer::Response& resp);
+    /// 一条待发送的 SSE 事件: (事件名, 数据); 事件名为空时只写 data 行
+    using SseQueue = asio::experimental::concurrent_channel<
+        void(utilxx_base::AsioErrorCode, std::pair<std::string, std::string>)>;
 
-    void broadcastSSE(std::string_view /*data*/);
+    /// 一条已连接的 SSE 客户端: 通知从任意线程投递到它的队列,
+    /// 由该连接的 SSE 协程串行写出 (SseWriter 不能并发写)
+    struct SseClient {
+        std::shared_ptr<SseQueue> queue;
+        std::atomic<bool>         closed{false};
+    };
+
+    asio::awaitable<void> serveSse(
+        utilxx::HttpServer::Request&                   req,
+        std::shared_ptr<utilxx::HttpServer::SseWriter> writer
+    );
+
+    /// 向所有 SSE 客户端广播一条事件 (队满或已关闭的客户端丢弃本条, 不阻塞调用方)
+    void broadcastSSE(std::string_view event, std::string_view data);
     void stopSSE();
 
     // -----------------------------------------------------------------------
@@ -259,9 +276,14 @@ private:
     AcpProtocolHandler                         handler_;
     std::unique_ptr<utilxx::HttpServer>        httpServer_;
 
-    // 挂起的异步响应追踪 (HTTP 传输用); 键为请求 id 的 JSON 文本 (整数与字符串 id 同表)
-    std::mutex                                                          pendingMutex_;
-    std::map<std::string, std::shared_ptr<std::promise<utilxx_base::Json>>> pendingResponses_;
+    // 挂起的异步响应: 键为请求 id 的 JSON 文本 (整数与字符串 id 同表);
+    // 响应经 sink 写入队列并唤醒等待的请求协程 (不用轮询 future)
+    using ResponseQueue = asio::experimental::concurrent_channel<
+        void(utilxx_base::AsioErrorCode, utilxx_base::Json)>;
+    std::mutex                                                   pendingMutex_;
+    std::map<std::string, std::shared_ptr<ResponseQueue>>       pendingResponses_;
+    std::mutex                                                   sseMutex_;
+    std::vector<std::shared_ptr<SseClient>>                      sseClients_;
 };
 
 // ===========================================================================

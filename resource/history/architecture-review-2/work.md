@@ -575,12 +575,24 @@
     立即抛取消异常；已取消令牌直接抛）；`test_openai_provider.cpp` 新增
     `test_non_streaming_cancel`（Chat 与 Responses 非流式各一例）；
     `test_anthropic_provider.cpp` 新增 `test_anthropic_non_streaming_cancel`。
+- ACP HTTP 的 SSE 通知通道与异步响应等待（G-10 其余）：
+  - `HttpAcpServer` 的 `/acp/sse` 改为流式 SSE 路由（`addSseRoute`）：每条连接一个
+    事件队列，`serveSse` 先发 `event: endpoint`（数据为 ACP 端点路径），随后从队列
+    取事件写给客户端，15 秒无事件写一条注释心跳并借写失败发现断开；队列满或已关闭
+    的客户端由 `broadcastSSE` 丢弃本条，不阻塞通知方（可能是 agent io 线程）。
+  - 通知 sink 收到通知时以方法名作事件名（斜杠换下划线）广播；收到异步响应时写入
+    等待队列唤醒对应的 POST 请求，并同时以 data 行广播；`stop()` 先关闭全部连接队列。
+  - `handleAcpRequest` 的异步响应等待由 20 ms 轮询 `future` 改为并发通道队列：响应
+    到达即唤醒，超时由 `cancel_after` 触发。
+  - 回归测试：`test_acp.cpp` 的 SSE 端点用例改为流式读取首条 endpoint 事件；
+    `test_acp_prompt_and_cancel` 增加长连接 SSE 断言（收到 session_update、正文
+    “acp reply” 与异步响应 end_turn）。
 - 验证：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn` 的
-  `a2a`（200 通过）、`acp`（74 通过）、`cancel`（46）、`agent`（217）、`agent_host`
+  `a2a`（200 通过）、`acp`（79 通过）、`cancel`（46）、`agent`（217）、`agent_host`
   （271）、`subagent_tool`（143）、`mcp`（412；G-12 其余改后复跑同样 412）、`http`（406）、
   `openai_provider`（573）、`anthropic_provider`（294）全绿。
 - 未完成（转入后续批次或另开任务）：G-5 / G-7（JSON-RPC 封装与两个 provider 的 HTTP /
-  流式收尾合并）、G-10 其余（ACP HTTP SSE 通知通道）、G-11 其余
+  流式收尾合并）、G-11 其余
   （`SendStreamingMessage` 同走同步路径）、
   H-1 / H-2 / H-3 / H-4 / H-6 / H-7 / H-8 / H-9 / H-10 / H-11 / H-12 / H-13 / H-14 与
   H-5 其余（解析与 HTTP 小工具合并）、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 /
