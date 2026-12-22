@@ -461,6 +461,8 @@ typedef struct AgentxxPluginCommandSpec {
 
     AgentxxPluginCommandExecute execute;
     void*                       execute_ud;
+    /// 命令默认超时毫秒 (0 = 用主程序默认等待上限; <0 = 不限)
+    int64_t timeout_ms;
 } AgentxxPluginCommandSpec;
 
 /// 一次命令调用 (与 HTTP `/cli` 的三种请求体一致)

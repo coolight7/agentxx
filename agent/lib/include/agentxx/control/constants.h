@@ -109,6 +109,9 @@ inline constexpr size_t kDeeplinkMaxLength = 8 * 1024;
 /// 插件命令嵌套调用深度上限
 inline constexpr int kCommandNestingLimit = 8;
 
+/// 插件命令处理函数的等待上限 (毫秒): 插件受理后迟迟不回调时按 `timeout` 失败
+inline constexpr int64_t kPluginCommandWaitTimeoutMs = 60 * 1000;
+
 /// 命令名长度上限 (含插件前缀)
 inline constexpr size_t kCommandNameMaxLength = 128;
 

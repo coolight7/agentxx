@@ -370,8 +370,15 @@ void ControlPlane::forwardSessionEvent(const agent::WireMessage& msg) {
 // ---------------------------------------------------------------------------
 
 bool ControlPlane::allowsBySource(const CommandSpec& spec, const CommandCall& call) const {
-    if (spec.safety == CommandSafety::Local && !call.fromLocal) {
-        return false;
+    if (spec.safety == CommandSafety::Local) {
+        // 插件来源不是本机用户: 只有命令显式允许插件调用时才放行
+        if (!call.pluginName.empty()) {
+            if (!spec.allowPluginLocal) {
+                return false;
+            }
+        } else if (!call.fromLocal) {
+            return false;
+        }
     }
     if (!call.tokenScope.empty()) {
         if (call.tokenScope == "read" && !isReadOnlyCommandName(spec.name)) {

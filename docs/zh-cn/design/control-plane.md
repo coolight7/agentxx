@@ -71,13 +71,16 @@
 | `safety` | `local` / `remote_safe` / `remote_confirm` |
 | `faces` | 允许哪些出口：`http` / `mcp` / `ffi` / `plugin` |
 | `params` | 参数声明；缺必填项或类型不符时统一回 `invalid_args` 并指出字段名 |
-| `defaultTimeoutMs` | 默认超时 |
+| `defaultTimeoutMs` | 默认超时；插件命令还用作等待插件执行体回答的上限 |
 | `source` | `builtin` 或 `plugin.<插件 id>` |
+| `allowPluginLocal` | 安全级别为 `local` 时是否也接受插件调用（默认否） |
 | `handler` | 处理函数（协程） |
 
 ### 3.2 安全级别
 
-- `local`：只接受本机来源。例：`app.stop`、`app.log`、`permission.set_full_auth`、`lan.token.issue`；
+- `local`：只接受本机来源（本机用户）。例：`app.stop`、`app.log`、`permission.set_full_auth`、`lan.token.issue`；
+  插件来源不算本机用户，默认同样拒绝；确实需要开放给插件的命令在声明里显式打开
+  `allowPluginLocal`；
 - `remote_safe`：本机令牌或范围够的远程令牌可以执行。例：`input.send`、`session.*`、`model.select`；
 - `remote_confirm`：非本机来源每次都要本机确认；本轮没有做确认卡片，因此非本机来源一律拒绝
   （回 `permission_denied`）。例：`interrupt.respond`、`lan.send`。
@@ -124,6 +127,13 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 | 深链接 | `agentxx://` → `POST /cli {"uri":…}` | `normalizeCommandRequest`，置 `deeplink` 标记，只放行 `remote_safe` |
 
 - 参数检查、安全级别、令牌范围、嵌套深度、审计都在 `ControlPlane::runCommand` 一处；
+- 插件来源（`call.pluginName` 非空）的 `fromLocal` 为 false，因此同样进入审计日志；
+  嵌套深度按该插件当前正在处理的命令层数加一，插件命令再调命令不会回到 1；
+- 插件调用的 `timeout_ms` 为 0 时用目标命令的 `defaultTimeoutMs`（负值不限）；等待插件执行体
+  回答、等待能力取值也按命令的 `defaultTimeoutMs` 超时，声明为 0 的插件命令用主程序默认上限；
+  超时、外部取消与异常分别回 `timeout` / `canceled` / `internal`；
+- 插件停用、卸载或拆挂载时，`PluginMount::revokeEntry` 会注销该插件在该 agent 上注册的全部命令；
+  命令处理函数只弱引用插件实例，实例已销毁时回 `internal`；
 - 信封 `{ok, cmd, runtimeId, elapsedMs, data|error}` 由 `runCommandEnvelope` 一处生成；
 - 请求体的三种写法（`cmd` / `argv` / `uri`）由 `agentxx/control/request.h` 一处解析：
   HTTP 与插件 `call_command` 共用，不各自实现 `--cmd` / `--args` 的解析规则；

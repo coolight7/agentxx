@@ -619,14 +619,41 @@
     辅助，删除各自重复的请求发送、429 与流式错误处理代码。
   - 验证：`windows_debug_build.bat --quick all` 通过；`openai_provider`（573）、
     `anthropic_provider`（294）全绿。
+- 控制面插件命令来源、嵌套深度与等待超时（H-1、H-13、H-6）：
+  - `CommandCall` 增加 `pluginName`；插件命令调用 `fromLocal=false`、`source=plugin.<实例名>`；
+    `CommandSpec` 增加 `allowPluginLocal`（默认否），`allowsBySource` 对 `Local` 命令区分本机
+    用户与插件，插件调用会进入审计日志；`describe()` 输出 `allowPluginLocal`。
+  - `CommandNestingTracker` 按插件记录处理中的命令深度，插件再调命令时 `nested = 当前处理
+    深度 + 1`（插件→插件→插件为 1、2、3），离开处理函数（含异常/取消）时扣回。
+  - `AgentxxPluginCommandSpec` 末尾追加 `timeout_ms`：`0` 用主程序默认等待上限
+    （`kPluginCommandWaitTimeoutMs` 60 秒），正值用该毫秒，负值不限；写入
+    `CommandSpec::defaultTimeoutMs`，同时作为插件命令处理函数的等待上限。
+  - `PluginCommandRequest` 增加 `timeoutMs`（vtable 从 `request->timeout_ms` 填入）；`call_command`
+    的请求超时为 0 时取目标命令的 `defaultTimeoutMs`，超时后回 `timeout` 信封。
+  - 插件回调等待点改为 `CommandReplyTicket`，只弱引用等待状态（`CommandReplyWait`）；超时、
+    外部取消、通道错误分别映射 `Timeout` / `Canceled` / `Internal`（`operation_aborted` 与
+    `channel_cancelled` 按协程取消状态区分）；能力分支的 `emitPoint` 改用带超时的通道等待。
+  - `buildPluginCommandSpec` 改捕 `weak_ptr<PluginInstance>` 与插件名字符串，处理函数和插件线程
+    投递段都校验实例仍在且启用；广播发布用捕获的插件名；`PluginControlPort` 增加
+    `unregisterInstanceCommands`，由 `PluginMount::revokeEntry` 在停用/卸载/拆挂载时按来源批量
+    注销该插件的命令；`xx_control_call_command` 的 io 投递闭包改捕 `PluginHostCall`（实例/管理器
+    强引用与 admission lease 覆盖排队阶段）。
+  - 回归：`test_control_commands` 新增 `testPluginCommandPort`（本机命令默认拒绝插件、显式
+    `allowPluginLocal` 接受并记录来源审计、嵌套深度 2、默认超时 60 秒、显式 40ms 回 `timeout`、
+    批量注销后回 `unknown_cmd`、实例销毁后回 `internal`）；`plugin_control_port.cpp` 的
+    `jsonOrString` 修正纯文本结果被构造为单元素数组的问题（改 `Json(std::string)`）。
+  - 验证：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn` 跑
+    `control_commands`（182）、`control_mcp`、`control_info`、`control_identity`、`control_uri`、
+    `plugin_feature`、`plugins`、`plugin_runtime`、`plugin_sdk`、`plugin_bridge`、`plugin_cleanup`、
+    `feature_points`、`boundaries`（24 条规则）全绿（2637 通过）；同步更新中英文
+    `plugins.md` 与中文 `control-plane.md`。
 - 验证：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn` 的
   `a2a`（207 通过）、`acp`（79 通过）、`cancel`（46）、`agent`（217）、`agent_host`
   （271）、`subagent_tool`（143）、`mcp`（421）、`http`（406）、
   `openai_provider`（573）、`anthropic_provider`（294）全绿。
 - 未完成（转入后续批次或另开任务）：
-  H-1 / H-2 / H-3 / H-4 / H-6 / H-7 / H-8 / H-9 / H-10 / H-11 / H-12 / H-13 / H-14 与
-  H-5 其余（解析与 HTTP 小工具合并）、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 /
-  I-12 / I-13。
+  H-2 / H-3 / H-4 / H-7 / H-8 / H-9 / H-10 / H-11 / H-12 / H-14 与 H-5 其余（解析与 HTTP
+  小工具合并）、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
 
 ### 第 5 批：客户端与 TUI
 

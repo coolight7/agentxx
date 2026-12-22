@@ -155,6 +155,7 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_control_call_command(
         req.uri       = svToStr(request->uri);
         req.argvJson  = svToStr(request->argv_json);
         req.sessionId = svToStr(request->session_id);
+        req.timeoutMs = request->timeout_ms;
         if (req.cmd.empty() && req.uri.empty() && req.argvJson.empty()) {
             setTableOpError(error_out, "call_command: cmd / uri / argv_json 需要一个");
             return static_cast<PluginxxOperatorHandle*>(nullptr);
@@ -169,8 +170,9 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_control_call_command(
             return static_cast<PluginxxOperatorHandle*>(nullptr);
         }
         // 完成回调: 命令协程结束时由 `onDoneCore` 经这条处理器交回插件线程
-        auto mgr  = call.manager();
-        auto inst = call.instance();
+        // - 捕获上下文对象: 其中的实例/管理器强引用与 admission lease 覆盖排队到
+        //   IO 线程执行前的这段, 卸载会等这条调用结束
+        auto keep = call;
         core->setCompletionHandler([cb, ud](int32_t status, std::string_view payload, std::string_view) {
             if (cb == nullptr) {
                 return;
@@ -180,14 +182,21 @@ static PluginxxOperatorHandle* PLUGINXX_CALL xx_control_call_command(
         });
 
         auto handle = core->handle();
-        auto ex     = mgr->ioExecutor();
+        auto mgr    = keep.mgr;
+        auto ex     = mgr ? mgr->ioExecutor() : asio::any_io_executor{};
         if (!ex) {
             setTableOpError(error_out, "call_command: plugin runtime has no IO executor");
             return static_cast<PluginxxOperatorHandle*>(nullptr);
         }
         asio::post(
             ex,
-            [core, mgr, inst, scope, ex, req = std::move(req)]() mutable {
+            [core, keep, scope, ex, req = std::move(req)]() mutable {
+                auto mgr  = keep.mgr.get();
+                auto inst = keep.inst.get();
+                if (!mgr || !inst) {
+                    core->pluginFailure("call_command: plugin runtime is unavailable");
+                    return;
+                }
                 auto ref = scope.ref();
                 if (!scopeOk(mgr, &ref)) {
                     core->pluginFailure("call_command: agent reference is invalid");

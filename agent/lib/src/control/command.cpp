@@ -63,6 +63,7 @@ utilxx_base::Json CommandSpec::describe() const {
     }
     out["faces"]           = std::move(facesJson);
     out["defaultTimeoutMs"] = defaultTimeoutMs;
+    out["allowPluginLocal"] = allowPluginLocal;
     out["params"]          = paramsSchema();
     return out;
 }

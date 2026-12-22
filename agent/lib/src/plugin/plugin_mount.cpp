@@ -15,6 +15,7 @@
 #include "agentxx/event/hub.h"
 #include "agentxx/middlewares/permission.h"
 #include "agentxx/plugin/plugin_graph_node.h"
+#include "agentxx/plugin/plugin_command_port.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/util/exception.h"
 #include "asio/this_coro.hpp"
@@ -434,6 +435,12 @@ void PluginMount::revokeEntry(Entry& entry) {
     auto inst = entry.inst;
     if (!inst) {
         return;
+    }
+    // 命令: 先从本挂载所在 agent 的命令表移除 (停用 / 卸载 / 拆挂载都不留下调用入口)
+    if (auto host = host_.lock()) {
+        if (auto port = host->commandPort()) {
+            port->unregisterInstanceCommands(*this, *inst);
+        }
     }
     auto ctx = agent_.lock();
 

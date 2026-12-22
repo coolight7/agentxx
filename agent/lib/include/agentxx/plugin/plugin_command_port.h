@@ -26,6 +26,8 @@ struct PluginCommandRequest {
     std::string uri;
     std::string argvJson;
     std::string sessionId;
+    /// 超时毫秒 (0 = 用命令自己的默认; <0 = 不限)
+    int64_t timeoutMs = 0;
 };
 
 /// 一次命令调用的预处理结果
@@ -63,6 +65,12 @@ public:
         PluginMount&    mount,
         PluginInstance& inst,
         std::string_view name
+    ) = 0;
+
+    /// 注销该实例在本挂载所属控制面注册的全部命令 (停用 / 卸载 / 拆挂载时)
+    virtual void unregisterInstanceCommands(
+        PluginMount&    mount,
+        PluginInstance& inst
     ) = 0;
 
     /// 调用一条命令: 完成预处理并按结果决定是否开始执行

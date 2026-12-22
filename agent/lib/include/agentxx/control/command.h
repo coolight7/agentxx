@@ -83,6 +83,9 @@ struct CommandCall {
     std::string peer;
     /// 来源标记: `local` / `remote` / `deeplink` / `ffi` / `mcp` / `plugin.<插件 id>`
     std::string source = "local";
+    /// 发起调用的插件实例名 (空 = 不是插件调用)
+    /// - 插件来源与“本机用户”分开判断: 插件调用的 `fromLocal` 为 false
+    std::string pluginName;
     /// 本次命令使用的根 id (空 = 控制面的默认根, 即内置根)
     std::string agentId;
     /// 本次命令使用的会话 id (空 = 控制面的默认会话)
@@ -147,6 +150,8 @@ struct CommandSpec {
     int64_t defaultTimeoutMs = 0;
     /// 来源标记: `builtin` 或 `plugin.<插件 id>`
     std::string source = "builtin";
+    /// 安全级别为 `Local` 时是否也接受插件调用 (默认否: 插件不是本机用户)
+    bool allowPluginLocal = false;
     /// 在 MCP 里单独成一个工具
     /// - 内置命令默认是 (再用安全级别筛: 只有 `remote_safe` 才真的出工具)
     /// - 插件命令默认不是, 由插件注册时用 `mcp_tool` 打开, 否则只能经通用入口调用

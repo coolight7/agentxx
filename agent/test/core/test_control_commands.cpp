@@ -19,9 +19,13 @@
 #include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/model_registry.h"
 #include "agentxx/control/command.h"
+#include "agentxx/control/constants.h"
 #include "agentxx/control/control_plane.h"
 #include "agentxx/control/control_stream.h"
 #include "agentxx/control/json_util.h"
+#include "agentxx/plugin/plugin_command_port.h"
+#include "agentxx/plugin/plugin_manager.h"
+#include "agentxx/plugin/plugin_mount.h"
 #include "asio/awaitable.hpp"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
@@ -772,6 +776,396 @@ asio::awaitable<void> testEventStreamObserver() {
     co_return;
 }
 
+// ---------------------------------------------------------------------------
+// 插件命令端口: 来源与嵌套深度、等待超时、拆挂载批量注销、弱引用校验
+// ---------------------------------------------------------------------------
+
+struct FakePluginCommandState {
+    std::string argsText;
+    bool        answer = true;
+    std::string reply  = "echo-reply";
+    int32_t     status = PLUGINXX_OPERATOR_OK;
+};
+
+PluginxxOperatorHandle* PLUGINXX_CALL fakePluginCommandExecute(
+    void*                        user_data,
+    const PluginxxStringView*    args_json,
+    const PluginxxStringView*    /*context_json*/,
+    AgentxxPluginCommandCallback cb,
+    void*                        cb_ud
+) {
+    auto* state = static_cast<FakePluginCommandState*>(user_data);
+    if (state == nullptr) {
+        return nullptr;
+    }
+    if (args_json != nullptr && args_json->data != nullptr) {
+        state->argsText.assign(args_json->data, static_cast<size_t>(args_json->size));
+    }
+    if (state->answer) {
+        const PluginxxStringView view{state->reply.data(),
+                                      static_cast<uint64_t>(state->reply.size())};
+        cb(cb_ud, state->status, &view);
+    }
+    return AGENTXX_PLUGIN_COMMAND_SYNC_HANDLE;
+}
+
+struct NestedPluginCallState {
+    agentxx::plugin::PluginCommandPort* port      = nullptr;
+    agentxx::plugin::PluginMount*       mount     = nullptr;
+    agentxx::plugin::PluginInstance*    inst      = nullptr;
+    agentxx::plugin::PluginManager*     mgr       = nullptr;
+    asio::any_io_executor               ex;
+    std::string                         nestedCmd;
+};
+
+struct NestedReplyKeep {
+    AgentxxPluginCommandCallback cb = nullptr;
+    void*                        ud = nullptr;
+};
+
+PluginxxOperatorHandle* PLUGINXX_CALL fakeNestedPluginExecute(
+    void*                        user_data,
+    const PluginxxStringView*    /*args_json*/,
+    const PluginxxStringView*    /*context_json*/,
+    AgentxxPluginCommandCallback cb,
+    void*                        cb_ud
+) {
+    auto* state = static_cast<NestedPluginCallState*>(user_data);
+    if (state == nullptr || state->port == nullptr || state->mount == nullptr
+        || state->inst == nullptr || state->mgr == nullptr) {
+        return nullptr;
+    }
+    agentxx::plugin::PluginCommandRequest req;
+    req.cmd      = state->nestedCmd;
+    req.argsJson = "{}";
+    auto started = state->port->callCommand(*state->mount, *state->inst, *state->mgr, req);
+    if (started.kind != agentxx::plugin::PluginCommandCallStart::Kind::Started) {
+        const std::string        text
+            = started.text.empty() ? std::string{"嵌套调用失败"} : started.text;
+        const PluginxxStringView view{text.data(), static_cast<uint64_t>(text.size())};
+        cb(cb_ud, PLUGINXX_OPERATOR_FAILED, &view);
+        return AGENTXX_PLUGIN_COMMAND_SYNC_HANDLE;
+    }
+    auto* keep = new NestedReplyKeep{cb, cb_ud};
+    auto  run  = std::move(started.run);
+    asio::co_spawn(
+        state->ex,
+        [run = std::move(run), keep]() mutable -> asio::awaitable<void> {
+            std::string text = co_await run();
+            const PluginxxStringView view{text.data(), static_cast<uint64_t>(text.size())};
+            keep->cb(keep->ud, PLUGINXX_OPERATOR_OK, &view);
+            delete keep;
+        },
+        asio::detached
+    );
+    return AGENTXX_PLUGIN_COMMAND_SYNC_HANDLE;
+}
+
+PluginxxStringView svOfText(std::string_view text) {
+    return PluginxxStringView{text.data(), static_cast<uint64_t>(text.size())};
+}
+
+/// 在 agent io 线程上跑一次插件命令端口调用, 取回信封文本
+asio::awaitable<std::string> runPluginPortCall(
+    const std::shared_ptr<ControlFixture>&                     fx,
+    const std::shared_ptr<agentxx::plugin::PluginCommandPort>& port,
+    const std::shared_ptr<agentxx::plugin::PluginMount>&       mount,
+    const std::shared_ptr<agentxx::plugin::PluginInstance>&    inst,
+    const std::shared_ptr<agentxx::plugin::PluginManager>&     mgr,
+    agentxx::plugin::PluginCommandRequest                      req
+) {
+    struct State {
+        std::atomic<bool> done{false};
+        std::string       text;
+    };
+    auto state = std::make_shared<State>();
+    asio::co_spawn(
+        fx->agent->ioCtx->get_executor(),
+        [port, mount, inst, mgr, req = std::move(req), state]() mutable -> asio::awaitable<void> {
+            auto started = port->callCommand(*mount, *inst, *mgr, req);
+            if (started.kind == agentxx::plugin::PluginCommandCallStart::Kind::Started) {
+                state->text = co_await started.run();
+            } else {
+                state->text = started.text;
+            }
+            state->done.store(true, std::memory_order_release);
+        },
+        asio::detached
+    );
+    const bool ok = co_await fx->endpoint->waitUntil(
+        [state]() {
+            return state->done.load(std::memory_order_acquire);
+        },
+        10000
+    );
+    if (!ok) {
+        co_return std::string{};
+    }
+    co_return state->text;
+}
+
+asio::awaitable<void> testPluginCommandPort() {
+    auto fx = co_await makeFixture(false);
+    auto host = fx->endpoint->host();
+    auto mgr  = host->pluginHost();
+    XX_TEST_EXPECT_TRUE(mgr != nullptr);
+    auto port = mgr ? mgr->commandPort() : nullptr;
+    XX_TEST_EXPECT_TRUE(port != nullptr);
+    if (!mgr || !port) {
+        dropFixture(fx);
+        co_return;
+    }
+    auto inst = std::make_shared<agentxx::plugin::PluginInstance>("demo_ctrl_plugin");
+    inst->self            = inst;
+    inst->pluginDestroyed = true; // 测试实例从未加载, 析构不再报未销毁
+    auto mount            = std::make_shared<agentxx::plugin::PluginMount>(
+        mgr,
+        fx->agent->agentContext,
+        "root",
+        "test-agent",
+        1
+    );
+
+    // 1) 插件来源不是本机用户: 本机命令默认拒绝
+    agentxx::plugin::PluginCommandRequest deniedReq;
+    deniedReq.cmd      = "app.plugins";
+    deniedReq.argsJson = "{}";
+    auto deniedText = co_await runPluginPortCall(fx, port, mount, inst, mgr, deniedReq);
+    auto deniedEnv  = agentxx::control::parseJsonSafe(deniedText);
+    XX_TEST_EXPECT_TRUE(deniedEnv.is_object());
+    XX_TEST_EXPECT_FALSE(deniedEnv.value("ok", true));
+    XX_TEST_EXPECT_EQ(
+        deniedEnv.value("error", utilxx_base::Json::object()).value("code", std::string{}),
+        std::string{agentxx::control::CommandError::PermissionDenied}
+    );
+
+    // 2) 命令显式打开 allowPluginLocal 后接受插件调用; 调用来源与审计都记在插件名下
+    struct RecordedCall {
+        int         calls     = 0;
+        int         nested    = -1;
+        bool        fromLocal = true;
+        std::string pluginName;
+        std::string source;
+    };
+    RecordedCall opened;
+    agentxx::control::CommandSpec openSpec;
+    openSpec.name             = "plugin.demo_ctrl_plugin.local_open";
+    openSpec.summary          = "显式允许插件调用的本机命令";
+    openSpec.safety           = agentxx::control::CommandSafety::Local;
+    openSpec.faces            = agentxx::control::CommandFace::Http
+                                | agentxx::control::CommandFace::Mcp
+                                | agentxx::control::CommandFace::Plugin;
+    openSpec.source           = "plugin.demo_ctrl_plugin";
+    openSpec.allowPluginLocal = true;
+    openSpec.handler          = [&opened](agentxx::control::CommandCall& call)
+        -> asio::awaitable<agentxx::control::CommandOutcome> {
+        ++opened.calls;
+        opened.nested     = call.nested;
+        opened.fromLocal  = call.fromLocal;
+        opened.pluginName = call.pluginName;
+        opened.source     = call.source;
+        co_return agentxx::control::CommandOutcome::success(utilxx_base::Json{{"done", true}});
+    };
+    XX_TEST_EXPECT_TRUE(fx->plane->registerPluginCommand(std::move(openSpec)).empty());
+
+    auto auditQueue = std::make_shared<agentxx::control::ControlEventStream::Queue>(
+        fx->agent->ioCtx->get_executor(),
+        32
+    );
+    const auto auditSub = fx->plane->eventStream().subscribe(
+        std::string{},
+        std::set<std::string>{"event"},
+        auditQueue
+    );
+    agentxx::plugin::PluginCommandRequest openReq;
+    openReq.cmd       = "plugin.demo_ctrl_plugin.local_open";
+    openReq.argsJson  = R"({"arg":"x"})";
+    openReq.sessionId = "ctrl-plugin-session";
+    auto openText     = co_await runPluginPortCall(fx, port, mount, inst, mgr, openReq);
+    auto openEnv      = agentxx::control::parseJsonSafe(openText);
+    XX_TEST_EXPECT_TRUE(openEnv.value("ok", false));
+    XX_TEST_EXPECT_EQ(opened.calls, 1);
+    XX_TEST_EXPECT_EQ(opened.nested, 1);
+    XX_TEST_EXPECT_FALSE(opened.fromLocal);
+    XX_TEST_EXPECT_EQ(opened.pluginName, std::string{"demo_ctrl_plugin"});
+    XX_TEST_EXPECT_EQ(opened.source, std::string{"plugin.demo_ctrl_plugin"});
+
+    std::string auditPayload;
+    const bool  gotAudit = co_await fx->endpoint->waitUntil(
+        [&auditPayload, auditQueue]() {
+            if (!auditPayload.empty()) {
+                return true;
+            }
+            auditQueue->try_receive(
+                [&](const utilxx_base::AsioErrorCode& ec,
+                    std::pair<std::string, std::string> value) {
+                    if (!ec) {
+                        auditPayload = std::move(value.second);
+                    }
+                }
+            );
+            return !auditPayload.empty();
+        },
+        5000
+    );
+    XX_TEST_EXPECT_TRUE(gotAudit);
+    const auto auditJson = agentxx::control::parseJsonSafe(auditPayload);
+    XX_TEST_EXPECT_EQ(auditJson.value("source", std::string{}), std::string{"plugin.demo_ctrl_plugin"});
+    XX_TEST_EXPECT_EQ(
+        auditJson.value("cmd", std::string{}),
+        std::string{"plugin.demo_ctrl_plugin.local_open"}
+    );
+    XX_TEST_EXPECT_TRUE(auditJson.value("ok", false));
+    fx->plane->eventStream().unsubscribe(auditSub);
+    auditQueue.reset();
+
+    // 3) 插件互调: 第二层命令的嵌套深度是 1 + 1 = 2; 来源仍是插件
+    RecordedCall inner;
+    agentxx::control::CommandSpec innerSpec;
+    innerSpec.name    = "plugin.demo_ctrl_plugin.inner";
+    innerSpec.summary = "嵌套深度探针";
+    innerSpec.faces   = agentxx::control::CommandFace::Http | agentxx::control::CommandFace::Plugin;
+    innerSpec.source  = "plugin.demo_ctrl_plugin";
+    innerSpec.handler = [&inner](agentxx::control::CommandCall& call)
+        -> asio::awaitable<agentxx::control::CommandOutcome> {
+        ++inner.calls;
+        inner.nested     = call.nested;
+        inner.fromLocal  = call.fromLocal;
+        inner.pluginName = call.pluginName;
+        inner.source     = call.source;
+        co_return agentxx::control::CommandOutcome::success(utilxx_base::Json{{"inner", true}});
+    };
+    XX_TEST_EXPECT_TRUE(fx->plane->registerPluginCommand(std::move(innerSpec)).empty());
+
+    auto registerFake = [&](std::string_view name, int64_t timeoutMs,
+                            AgentxxPluginCommandExecute execute,
+                            void*                         ud) -> std::string {
+        AgentxxPluginCommandSpec raw{};
+        raw.struct_size = sizeof(AgentxxPluginCommandSpec);
+        raw.name        = svOfText(name);
+        raw.summary     = svOfText("测试插件命令");
+        raw.params_json = svOfText(R"({"type":"object","properties":{}})");
+        raw.safety      = AGENTXX_PLUGIN_COMMAND_SAFETY_REMOTE_SAFE;
+        raw.faces       = AGENTXX_PLUGIN_COMMAND_FACE_ALL;
+        raw.execute     = execute;
+        raw.execute_ud  = ud;
+        raw.timeout_ms  = timeoutMs;
+        return port->registerCommand(*mount, *inst, raw);
+    };
+
+    NestedPluginCallState trigger;
+    trigger.port      = port.get();
+    trigger.mount     = mount.get();
+    trigger.inst      = inst.get();
+    trigger.mgr       = mgr.get();
+    trigger.ex        = fx->agent->ioCtx->get_executor();
+    trigger.nestedCmd = "plugin.demo_ctrl_plugin.inner";
+    XX_TEST_EXPECT_EQ(registerFake("outer", 5000, &fakeNestedPluginExecute, &trigger), std::string{});
+    agentxx::plugin::PluginCommandRequest outerReq;
+    outerReq.cmd      = "plugin.demo_ctrl_plugin.outer";
+    outerReq.argsJson = "{}";
+    auto outerText    = co_await runPluginPortCall(fx, port, mount, inst, mgr, outerReq);
+    auto outerEnv     = agentxx::control::parseJsonSafe(outerText);
+    XX_TEST_EXPECT_TRUE(outerEnv.value("ok", false));
+    XX_TEST_EXPECT_EQ(inner.calls, 1);
+    XX_TEST_EXPECT_EQ(inner.nested, 2);
+    XX_TEST_EXPECT_FALSE(inner.fromLocal);
+    XX_TEST_EXPECT_EQ(inner.pluginName, std::string{"demo_ctrl_plugin"});
+    XX_TEST_EXPECT_EQ(inner.source, std::string{"plugin.demo_ctrl_plugin"});
+
+    // 4) 插件执行体受理后按默认超时失败; 参数文本传到插件执行体
+    FakePluginCommandState echoState;
+    XX_TEST_EXPECT_EQ(registerFake("echo", 0, &fakePluginCommandExecute, &echoState), std::string{});
+    auto* echoSpec = fx->plane->commands().find("plugin.demo_ctrl_plugin.echo");
+    XX_TEST_EXPECT_TRUE(echoSpec != nullptr);
+    if (echoSpec != nullptr) {
+        XX_TEST_EXPECT_EQ(
+            echoSpec->defaultTimeoutMs,
+            agentxx::control::kPluginCommandWaitTimeoutMs
+        );
+    }
+    agentxx::plugin::PluginCommandRequest echoReq;
+    echoReq.cmd      = "plugin.demo_ctrl_plugin.echo";
+    echoReq.argsJson = R"({"text":"hi"})";
+    auto echoText    = co_await runPluginPortCall(fx, port, mount, inst, mgr, echoReq);
+    auto echoEnv     = agentxx::control::parseJsonSafe(echoText);
+    XX_TEST_EXPECT_TRUE(echoEnv.value("ok", false));
+    XX_TEST_EXPECT_EQ(
+        echoEnv.value("data", utilxx_base::Json::object()).value("result", std::string{}),
+        std::string{"echo-reply"}
+    );
+    XX_TEST_EXPECT_TRUE(echoState.argsText.find("hi") != std::string::npos);
+
+    FakePluginCommandState waitState;
+    waitState.answer = false;
+    XX_TEST_EXPECT_EQ(registerFake("wait", 40, &fakePluginCommandExecute, &waitState), std::string{});
+    const auto waitBegin = std::chrono::steady_clock::now();
+    agentxx::plugin::PluginCommandRequest waitReq;
+    waitReq.cmd      = "plugin.demo_ctrl_plugin.wait";
+    waitReq.argsJson = "{}";
+    auto waitText    = co_await runPluginPortCall(fx, port, mount, inst, mgr, waitReq);
+    const auto waitMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - waitBegin
+    )
+                            .count();
+    auto waitEnv = agentxx::control::parseJsonSafe(waitText);
+    XX_TEST_EXPECT_FALSE(waitEnv.value("ok", true));
+    XX_TEST_EXPECT_EQ(
+        waitEnv.value("error", utilxx_base::Json::object()).value("code", std::string{}),
+        std::string{agentxx::control::CommandError::Timeout}
+    );
+    XX_TEST_EXPECT_TRUE(waitMs < 5000);
+    // 让内外两层的超时收尾跑完 (两边超时时间相同, 外层返回时内层可能还在收尾)
+    co_await fx->endpoint->sleepFor(std::chrono::milliseconds{120});
+
+    // 5) 拆挂载批量注销该插件的全部命令
+    port->unregisterInstanceCommands(*mount, *inst);
+    XX_TEST_EXPECT_TRUE(fx->plane->commands().find("plugin.demo_ctrl_plugin.echo") == nullptr);
+    XX_TEST_EXPECT_TRUE(fx->plane->commands().find("plugin.demo_ctrl_plugin.wait") == nullptr);
+    XX_TEST_EXPECT_TRUE(
+        fx->plane->commands().find("plugin.demo_ctrl_plugin.local_open") == nullptr
+    );
+    auto goneText = co_await runPluginPortCall(fx, port, mount, inst, mgr, echoReq);
+    auto goneEnv  = agentxx::control::parseJsonSafe(goneText);
+    XX_TEST_EXPECT_FALSE(goneEnv.value("ok", true));
+    XX_TEST_EXPECT_EQ(
+        goneEnv.value("error", utilxx_base::Json::object()).value("code", std::string{}),
+        std::string{agentxx::control::CommandError::UnknownCmd}
+    );
+
+    // 6) 插件实例销毁后命令处理函数只拿到失效弱引用, 回 internal 而不是访问旧指针
+    auto ephemeral = std::make_shared<agentxx::plugin::PluginInstance>("demo_ctrl_ephemeral");
+    ephemeral->self            = ephemeral;
+    ephemeral->pluginDestroyed = true;
+    FakePluginCommandState ephemeralState;
+    AgentxxPluginCommandSpec ephemeralSpec{};
+    ephemeralSpec.struct_size = sizeof(AgentxxPluginCommandSpec);
+    ephemeralSpec.name        = svOfText("gone");
+    ephemeralSpec.summary     = svOfText("gone");
+    ephemeralSpec.params_json = svOfText("{}");
+    ephemeralSpec.safety      = AGENTXX_PLUGIN_COMMAND_SAFETY_REMOTE_SAFE;
+    ephemeralSpec.faces       = AGENTXX_PLUGIN_COMMAND_FACE_ALL;
+    ephemeralSpec.execute     = &fakePluginCommandExecute;
+    ephemeralSpec.execute_ud  = &ephemeralState;
+    XX_TEST_EXPECT_EQ(
+        port->registerCommand(*mount, *ephemeral, ephemeralSpec),
+        std::string{}
+    );
+    ephemeral.reset();
+    const auto stale = co_await runControlCommandOn(
+        fx,
+        "plugin.demo_ctrl_ephemeral.gone",
+        utilxx_base::Json::object(),
+        std::string{}
+    );
+    XX_TEST_EXPECT_FALSE(stale.ok);
+    XX_TEST_EXPECT_EQ(stale.code, std::string{agentxx::control::CommandError::Internal});
+    fx->plane->unregisterPluginCommand("plugin.demo_ctrl_ephemeral.gone");
+
+    dropFixture(fx);
+    co_return;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -785,6 +1179,7 @@ asio::awaitable<TestResult> run_control_command_tests() {
     co_await testModelCommands();
     co_await testSessionStoreCommands();
     co_await testEventStreamObserver();
+    co_await testPluginCommandPort();
     co_return TestResult{g_cc_passed, g_cc_failed};
 }
 
