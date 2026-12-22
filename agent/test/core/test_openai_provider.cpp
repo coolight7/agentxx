@@ -4,6 +4,7 @@
 #include "agentxx/protocol/openai_provider.h"
 #include "agentxx/protocol/provider_common.h"
 #include "agentxx/util/neograph_json_bridge.h"
+#include "neograph/graph/cancel.h"
 #include "utilxx/http_client.h"
 #include "utilxx/http_server.h"
 #include <asio/awaitable.hpp>
@@ -293,6 +294,9 @@ public:
     // 可选覆盖: 非空时用于下一次非流式响应
     std::optional<utilxx_base::Json> customResponse;
 
+    // 响应前等待时长 (0 = 不等待), 用于取消/超时类测试
+    std::chrono::milliseconds responseDelay{0};
+
     // MockMode::Raw 使用的原始状态码与 body
     int         rawStatus = 200;
     std::string rawBody;
@@ -516,6 +520,12 @@ std::unique_ptr<MockOpenAIServer> startMockServer(uint16_t& outPort) {
                 mock->lastCustomHeader          = std::string(req["x-custom-test"]);
                 mock->lastSessionIdHeader       = std::string(req["x-session-id"]);
                 mock->lastOpencodeSessionHeader = std::string(req["x-opencode-session"]);
+
+                if (mock->responseDelay.count() > 0) {
+                    auto               ex = co_await asio::this_coro::executor;
+                    asio::steady_timer delayTimer(ex, mock->responseDelay);
+                    co_await delayTimer.async_wait(asio::use_awaitable);
+                }
 
                 switch (mock->mode) {
                     case MockMode::RateLimit:
@@ -5683,6 +5693,67 @@ asio::awaitable<void> test_streaming_stall_timeout_diagnostics() {
     srv.stop();
 }
 
+/// 非流式请求取消 (G-13): 取消令牌发出后请求立即结束, 不等慢响应或超时
+asio::awaitable<void> test_non_streaming_cancel(MockOpenAIServer& mock, uint16_t port) {
+    const std::string baseUrl = fmt::format("http://127.0.0.1:{}", port);
+    auto              executor = co_await asio::this_coro::executor;
+
+    // 运行中取消: 非流式请求阻塞在响应读取时取消, 应立即抛取消异常返回
+    auto runCancelCase = [&](std::unique_ptr<server::OpenAIProvider> provider,
+                             MockMode                                  mode) -> asio::awaitable<void> {
+        mock.mode          = mode;
+        mock.responseDelay = std::chrono::milliseconds(2000);
+
+        auto                       token = std::make_shared<neograph::graph::CancelToken>();
+        neograph::CompletionParams params;
+        params.model        = "gpt-4o-mini";
+        params.messages     = {neograph::ChatMessage{.role = "user", .content = "slow"}};
+        params.cancel_token = token;
+
+        asio::steady_timer cancelTimer(executor, std::chrono::milliseconds(100));
+        auto               cancelLater = [&cancelTimer, token]() -> asio::awaitable<void> {
+            co_await cancelTimer.async_wait(asio::use_awaitable);
+            token->cancel();
+        };
+        asio::co_spawn(executor, cancelLater(), asio::detached);
+
+        const auto start    = std::chrono::steady_clock::now();
+        bool       canceled = false;
+        try {
+            co_await provider->invoke(params, nullptr);
+        } catch (const neograph::graph::CancelledException&) {
+            canceled = true;
+        } catch (const utilxx::CanceledException&) {
+            canceled = true;
+        } catch (const std::exception& e) {
+            ++XX_TEST_FAILED;
+            TEST_FAIL << "unexpected exception type: " << e.what() << std::endl;
+        }
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - start
+        )
+                                   .count();
+        XX_TEST_EXPECT_TRUE(canceled);
+        XX_TEST_EXPECT_TRUE(elapsedMs < 1500); // 2 秒慢响应: 取消后应立即返回
+        mock.responseDelay = std::chrono::milliseconds(0);
+        co_return;
+    };
+
+    // 1) Chat Completions 非流式
+    co_await runCancelCase(
+        server::OpenAIProvider::create(makeOaiCfg("sk-test", baseUrl)),
+        MockMode::Normal
+    );
+
+    // 2) Responses API 非流式
+    co_await runCancelCase(
+        server::OpenAIProvider::create(makeCodexCfg(baseUrl)),
+        MockMode::ResponsesNormal
+    );
+
+    co_return;
+}
+
 asio::awaitable<TestResult> run_openai_provider_tests() {
     g_openai_passed = 0;
     g_openai_failed = 0;
@@ -5769,6 +5840,7 @@ asio::awaitable<TestResult> run_openai_provider_tests() {
     std::cout << "Mock OpenAI server on port " << port << std::endl;
 
     co_await test_non_streaming_completion(*mock, port);
+    co_await test_non_streaming_cancel(*mock, port);
     co_await test_non_streaming_tool_call(*mock, port);
     co_await test_non_streaming_tool_call_missing_id(*mock, port);
     co_await test_streaming_tool_call_missing_id(*mock, port);

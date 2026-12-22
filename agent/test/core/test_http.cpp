@@ -1,5 +1,6 @@
 #include "agentxx-test/core/test_http.h"
 #include "agentxx-test/test_coro_util.h"
+#include "utilxx/cancel.h"
 #include "utilxx/http_client.h"
 #include "utilxx/http_server.h"
 #if AGENTXX_BUILD_CLIENT
@@ -2668,6 +2669,104 @@ asio::awaitable<void> test_update_check_with_local_server() {
 }
 #endif // AGENTXX_BUILD_CLIENT
 
+/// 非流式请求取消: 取消令牌发出后 postAsync 立即以取消异常结束, 不等慢响应/超时
+asio::awaitable<void> test_http_client_cancel() {
+    using Server = HttpServer;
+    auto executor = co_await asio::this_coro::executor;
+
+    // 慢响应: 收到请求后等 2 秒才回 (取消后应立即返回, 不等它)
+    auto slowHandler = std::make_shared<Server::Handler>(
+        [](Server::Request&, Server::Response& resp, std::string_view) -> asio::awaitable<void> {
+            auto               ex = co_await asio::this_coro::executor;
+            asio::steady_timer timer(ex, std::chrono::milliseconds(2000));
+            co_await timer.async_wait(asio::use_awaitable);
+            resp.result(boost::beast::http::status::ok);
+            resp.set(boost::beast::http::field::content_type, "text/plain");
+            resp.body() = "late";
+            resp.prepare_payload();
+        }
+    );
+
+    Server server({.address = "127.0.0.1", .port = 0, .ioThreads = 1});
+    server.router().add("/slow", 0, slowHandler);
+    std::thread serverThread([&server]() {
+        server.start();
+    });
+    uint16_t    port = 0;
+    for (int i = 0; i < 100; ++i) {
+        port = server.port();
+        if (port != 0) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if (port == 0) {
+        TEST_FAIL << "Server failed to start" << std::endl;
+        ++XX_TEST_FAILED;
+        server.stop();
+        serverThread.join();
+        co_return;
+    }
+    std::string baseUrl = "http://127.0.0.1:" + std::to_string(port);
+
+    // 1) 运行中取消: 取消信号发出后请求立即抛 CanceledException, 耗时远小于 2 秒
+    {
+        auto            token = std::make_shared<SignalCancelToken>();
+        RequestConfig   cfg;
+        cfg.cancelToken = token;
+
+        asio::steady_timer cancelTimer(executor, std::chrono::milliseconds(100));
+        auto               cancelLater = [&cancelTimer, token]() -> asio::awaitable<void> {
+            co_await cancelTimer.async_wait(asio::use_awaitable);
+            token->cancel();
+        };
+        asio::co_spawn(executor, cancelLater(), asio::detached);
+
+        auto start    = std::chrono::steady_clock::now();
+        bool canceled = false;
+        try {
+            auto resp = co_await HttpClient::postAsync(
+                baseUrl + "/slow",
+                "x",
+                "text/plain",
+                {},
+                cfg
+            );
+            XX_TEST_EXPECT_TRUE(!resp.has_value()); // 不应正常拿到响应
+        } catch (const CanceledException&) {
+            canceled = true;
+        } catch (const std::exception& e) {
+            TEST_FAIL << "unexpected exception type: " << e.what() << std::endl;
+            ++XX_TEST_FAILED;
+        }
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - start
+        )
+                                   .count();
+        XX_TEST_EXPECT_TRUE(canceled);
+        XX_TEST_EXPECT_TRUE(elapsedMs < 1500);
+    }
+
+    // 2) 已取消的令牌: 直接抛取消异常, 不发请求
+    {
+        auto            token = std::make_shared<SignalCancelToken>();
+        token->cancel();
+        RequestConfig cfg;
+        cfg.cancelToken = token;
+        bool canceled   = false;
+        try {
+            co_await HttpClient::postAsync(baseUrl + "/slow", "x", "text/plain", {}, cfg);
+        } catch (const CanceledException&) {
+            canceled = true;
+        }
+        XX_TEST_EXPECT_TRUE(canceled);
+    }
+
+    server.stop();
+    serverThread.join();
+    co_return;
+}
+
 asio::awaitable<TestResult> run_http_client_tests() {
     test_http_client_unit();
     test_http_server_unit();
@@ -2679,6 +2778,7 @@ asio::awaitable<TestResult> run_http_client_tests() {
     co_await test_http_client_sse_interruption();
     co_await test_http_client_sse_per_read_timeout();
     co_await test_http_client_connection_pool();
+    co_await test_http_client_cancel();
     co_await test_http_client_sse_deferred_tail();
     co_await test_http_client_sse_tail_timer_after_release();
     co_await test_http_client_dns_cache();

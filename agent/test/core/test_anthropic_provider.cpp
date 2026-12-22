@@ -2,6 +2,7 @@
 #include "agentxx-test/test_coro_util.h"
 #include "agentxx/protocol/anthropic_provider.h"
 #include "agentxx/util/neograph_json_bridge.h"
+#include "neograph/graph/cancel.h"
 #include "utilxx/http_client.h"
 #include "utilxx/http_server.h"
 #include <asio/awaitable.hpp>
@@ -414,6 +415,9 @@ public:
     std::vector<std::string>         sseChunks;
     std::optional<utilxx_base::Json> customResponse;
 
+    // 响应前等待时长 (0 = 不等待), 用于取消/超时类测试
+    std::chrono::milliseconds responseDelay{0};
+
     static std::string sseEvent(std::string_view event, std::string_view data) {
         return "event: " + std::string(event) + "\ndata: " + std::string(data) + "\n\n";
     }
@@ -511,6 +515,12 @@ std::unique_ptr<MockAnthropicServer> startAnthropicMockServer(uint16_t& outPort)
         mock->lastRequestHeaders        = headers;
         mock->lastSessionIdHeader       = std::string(req["x-session-id"]);
         mock->lastOpencodeSessionHeader = std::string(req["x-opencode-session"]);
+
+        if (mock->responseDelay.count() > 0) {
+            auto               ex = co_await asio::this_coro::executor;
+            asio::steady_timer delayTimer(ex, mock->responseDelay);
+            co_await delayTimer.async_wait(asio::use_awaitable);
+        }
 
         switch (mock->mode) {
             case AnthropicMockMode::RateLimit:
@@ -2613,6 +2623,50 @@ asio::awaitable<void>
     }
 }
 
+/// 非流式请求取消 (G-13): 取消令牌发出后请求立即结束, 不等慢响应或超时
+asio::awaitable<void> test_anthropic_non_streaming_cancel(MockAnthropicServer& mock, uint16_t port) {
+    const std::string baseUrl = fmt::format("http://127.0.0.1:{}", port);
+    auto              executor = co_await asio::this_coro::executor;
+
+    mock.mode          = AnthropicMockMode::Normal;
+    mock.responseDelay = std::chrono::milliseconds(2000);
+    auto provider      = server::AnthropicProvider::create(makeAntCfg("sk-ant-test", baseUrl));
+
+    auto                       token = std::make_shared<neograph::graph::CancelToken>();
+    neograph::CompletionParams params;
+    params.model        = "claude-sonnet-4-20250514";
+    params.messages     = {neograph::ChatMessage{.role = "user", .content = "slow"}};
+    params.cancel_token = token;
+
+    asio::steady_timer cancelTimer(executor, std::chrono::milliseconds(100));
+    auto               cancelLater = [&cancelTimer, token]() -> asio::awaitable<void> {
+        co_await cancelTimer.async_wait(asio::use_awaitable);
+        token->cancel();
+    };
+    asio::co_spawn(executor, cancelLater(), asio::detached);
+
+    const auto start    = std::chrono::steady_clock::now();
+    bool       canceled = false;
+    try {
+        co_await provider->invoke(params, nullptr);
+    } catch (const neograph::graph::CancelledException&) {
+        canceled = true;
+    } catch (const utilxx::CanceledException&) {
+        canceled = true;
+    } catch (const std::exception& e) {
+        ++XX_TEST_FAILED;
+        TEST_FAIL << "unexpected exception type: " << e.what() << std::endl;
+    }
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - start
+    )
+                               .count();
+    XX_TEST_EXPECT_TRUE(canceled);
+    XX_TEST_EXPECT_TRUE(elapsedMs < 1500); // 2 秒慢响应: 取消后应立即返回
+    mock.responseDelay = std::chrono::milliseconds(0);
+    co_return;
+}
+
 asio::awaitable<TestResult> run_anthropic_provider_tests() {
     g_anthropic_passed = 0;
     g_anthropic_failed = 0;
@@ -2662,6 +2716,7 @@ asio::awaitable<TestResult> run_anthropic_provider_tests() {
     std::cout << "Mock Anthropic server on port " << port << std::endl;
 
     co_await test_non_streaming_completion(*mock, port);
+    co_await test_anthropic_non_streaming_cancel(*mock, port);
     co_await test_non_streaming_tool_call(*mock, port);
     co_await test_non_streaming_thinking(*mock, port);
     co_await test_cache_control_breakpoints(*mock, port);

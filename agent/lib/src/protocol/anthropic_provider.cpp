@@ -1,6 +1,7 @@
 #include "agentxx/protocol/anthropic_provider.h"
 #include "agentxx/protocol/openai_provider.h"
 #include "agentxx/protocol/provider_common.h"
+#include "agentxx/util/cancel_adapter.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "fmt/format.h"
@@ -530,6 +531,7 @@ asio::awaitable<neograph::ChatCompletion>
             .sslVerify                = config_.sslVerify,
             .keepAlive                = true,
             .maxConcurrentConnections = config_.maxConcurrentConnections,
+            .cancelToken              = agentxx::util::adaptCancelToken(params.cancel_token),
         }
     );
 

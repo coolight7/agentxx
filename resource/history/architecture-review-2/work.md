@@ -563,12 +563,25 @@
     （含 URL 与错误信息）后仍退回直接 POST `serverUrl`。
   - `sendRawNotification` 不再丢弃结果：HTTP 投递失败或非 2xx 记 warn，stdio 写入失败记
     warn。
+- 非流式 LLM 请求取消（G-13）：
+  - `HttpClient::RequestConfig` 新增 `cancelToken`（`utilxx::CancelTokenPtr`，默认空）：
+    `requestAsync` 先检查是否已取消，再 fork 子令牌、绑定本次协程执行器，把整个请求
+    （重定向循环、连接池、建连、读写）放进绑定子令牌取消槽的协程执行；取消时进行中的
+    操作立即中断并抛 `utilxx::CanceledException`。原实现改名私有 `requestAsyncImpl`，
+    不传令牌时行为不变。
+  - OpenAI 的 `completeAsync` / `completeAsyncResponses` 与 Anthropic 的
+    `completeAsync` 构造 `RequestConfig` 时传 `adaptCancelToken(params.cancel_token)`。
+  - 回归测试：`test_http.cpp` 新增 `test_http_client_cancel`（2 秒慢响应运行中取消
+    立即抛取消异常；已取消令牌直接抛）；`test_openai_provider.cpp` 新增
+    `test_non_streaming_cancel`（Chat 与 Responses 非流式各一例）；
+    `test_anthropic_provider.cpp` 新增 `test_anthropic_non_streaming_cancel`。
 - 验证：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn` 的
   `a2a`（200 通过）、`acp`（74 通过）、`cancel`（46）、`agent`（217）、`agent_host`
-  （271）、`subagent_tool`（143）、`mcp`（412；G-12 其余改后复跑同样 412）全绿。
+  （271）、`subagent_tool`（143）、`mcp`（412；G-12 其余改后复跑同样 412）、`http`（406）、
+  `openai_provider`（573）、`anthropic_provider`（294）全绿。
 - 未完成（转入后续批次或另开任务）：G-5 / G-7（JSON-RPC 封装与两个 provider 的 HTTP /
   流式收尾合并）、G-10 其余（ACP HTTP SSE 通知通道）、G-11 其余
-  （`SendStreamingMessage` 同走同步路径）、G-13（非流式请求取消）、
+  （`SendStreamingMessage` 同走同步路径）、
   H-1 / H-2 / H-3 / H-4 / H-6 / H-7 / H-8 / H-9 / H-10 / H-11 / H-12 / H-13 / H-14 与
   H-5 其余（解析与 HTTP 小工具合并）、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 /
   I-12 / I-13。
