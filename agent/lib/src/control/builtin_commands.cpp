@@ -552,7 +552,8 @@ void registerAgentCommands(BuiltinRegistrar& reg) {
 } // namespace
 
 void ControlPlane::registerBuiltinCommands() {
-    BuiltinRegistrar reg(commands_, weak_from_this(), *commandHandlers_);
+    auto& commands = router_.commands();
+    BuiltinRegistrar reg(commands, weak_from_this(), *commandHandlers_);
     registerAppCommands(reg);
     registerSessionCommands(reg);
     registerInputCommands(reg);
@@ -561,7 +562,7 @@ void ControlPlane::registerBuiltinCommands() {
     registerToolCommands(reg);
     registerLanCommands(reg);
     registerAgentCommands(reg);
-    XX_LOGI("[control] {} builtin command(s) registered", commands_.size());
+    XX_LOGI("[control] {} builtin command(s) registered", commands.size());
 }
 
 } // namespace control

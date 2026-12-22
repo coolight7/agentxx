@@ -6,57 +6,18 @@
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/diagnostics.h"
 #include "agentxx/agent/io/host_endpoint.h"
-#include "agentxx/control/control_routes.h"
 #include "agentxx/control/discovery.h"
 #include "agentxx/control/mcp_bridge.h"
-#include "agentxx/control/mdns.h"
 #include "agentxx/control/net_peer.h"
 #include "agentxx/control/peer_store.h"
 #include "agentxx/plugin/plugin_manager.h"
-#include "agentxx/util/exception.h"
 #include "agentxx/util/settings_db.h"
-#include "agentxx/version.h"
-#include "asio/co_spawn.hpp"
-#include "asio/detached.hpp"
-#include "asio/this_coro.hpp"
-#include "asio/use_awaitable.hpp"
-#include "fmt/format.h"
-#include "utilxx/http_server.h"
 #include "utilxx_base/log.h"
 #include "command_handlers.h"
 #include "plugin_control_port.h"
-#include <algorithm>
-#include <chrono>
-#include <set>
-#include <thread>
 
 namespace agentxx {
 namespace control {
-
-namespace {
-
-/// 只读命令 (范围 `read` 的令牌可以调用这些)
-bool isReadOnlyCommandName(std::string_view name) {
-    static const std::set<std::string, std::less<>> kReadOnly = {
-        "app.ping",
-        "app.info",
-        "app.commands",
-        "session.list",
-        "session.current",
-        "session.context",
-        "session.stats",
-        "model.list",
-        "tool.list",
-        "async.list",
-        "lan.devices",
-        "lan.status",
-        "permission.get_state",
-        "interrupt.list",
-    };
-    return kReadOnly.contains(std::string{name});
-}
-
-} // namespace
 
 // ---------------------------------------------------------------------------
 // 构造 / 生命周期
@@ -64,7 +25,15 @@ bool isReadOnlyCommandName(std::string_view name) {
 
 ControlPlane::ControlPlane(std::shared_ptr<agent::AgentHost> host, Config config) :
     host_(std::move(host)),
-    config_(std::move(config)) {
+    config_(std::move(config)),
+    http_(*this),
+    router_(
+        http_.eventStream(),
+        CommandRouter::Hooks{
+            [this]() { return defaultSessionId_; },
+            [this]() { return runtimeId(); },
+        }
+    ) {
     auth_.setPassword(config_.password);
     peerStore_    = std::make_shared<PeerStore>(config_.dataDir);
     tokenStore_   = std::make_shared<RemoteTokenStore>();
@@ -81,12 +50,8 @@ ControlPlane::ControlPlane(std::shared_ptr<agent::AgentHost> host, Config config
 }
 
 ControlPlane::~ControlPlane() {
-    // 未显式 stop 就销毁时也要把插件命令端口摘掉 (stop 里已经摘过则是空操作)
-    if (host_) {
-        if (auto pluginHost = host_->pluginHost()) {
-            pluginHost->setCommandPort(nullptr);
-        }
-    }
+    // 未显式 stop 就销毁时也要断开登记 (stop 里已经断开则是空操作)
+    detach();
 }
 
 std::shared_ptr<ControlPlane>
@@ -97,20 +62,40 @@ std::shared_ptr<ControlPlane>
     // 内置命令的处理器持本对象的弱引用: 必须在 shared_ptr 建好之后再注册,
     // 在构造函数里注册会拿到空的 weak_ptr, 每条命令都会回"控制面已关闭"
     plane->registerBuiltinCommands();
+    // 控制面登记到 host、上下文与插件命令端口
+    plane->attach();
+    return plane;
+}
+
+void ControlPlane::attach() {
     // 控制面挂在 host 上 (启动方与插件接口都从 host 取)
-    if (plane->host_) {
-        plane->host_->setControlPlane(plane);
+    auto self = shared_from_this();
+    if (host_) {
+        host_->setControlPlane(self);
     }
-    if (auto ctx = plane->agentContext(); ctx) {
-        ctx->controlPlane = plane;
+    if (auto ctx = agentContext(); ctx) {
+        ctx->controlPlane = self;
     }
     // 插件命令接口表经这个端口接到命令表 (插件模块不直接 include 控制面头)
-    if (plane->host_) {
-        if (auto pluginHost = plane->host_->pluginHost()) {
+    if (host_) {
+        if (auto pluginHost = host_->pluginHost()) {
             pluginHost->setCommandPort(createPluginControlPort());
         }
     }
-    return plane;
+}
+
+void ControlPlane::detach() {
+    if (auto ctx = agentContext(); ctx && ctx->controlPlane.get() == this) {
+        ctx->controlPlane.reset();
+    }
+    if (host_) {
+        if (host_->controlPlane().get() == this) {
+            host_->setControlPlane(nullptr);
+        }
+        if (auto pluginHost = host_->pluginHost()) {
+            pluginHost->setCommandPort(nullptr);
+        }
+    }
 }
 
 asio::any_io_executor ControlPlane::executor() const {
@@ -153,22 +138,18 @@ void ControlPlane::setDefaultSessionId(std::string id) {
 }
 
 CommandRegistry& ControlPlane::commands() {
-    return commands_;
+    return router_.commands();
 }
 
 const CommandRegistry& ControlPlane::commands() const {
-    return commands_;
+    return router_.commands();
 }
 
 uint16_t ControlPlane::port() const {
-    if (http_) {
-        return http_->port();
+    if (const auto actual = http_.port(); actual != 0) {
+        return actual;
     }
-    // 挂在外部服务上 (`server` 形态) 时没有自己的 HttpServer, 端口要向它要;
-    // 配置里的 port 只是“请听这个端口”, 不一定是真正生效的那个 (传 0 时随机)
-    if (externalHttp_ != nullptr) {
-        return externalHttp_->port();
-    }
+    // 没开 HTTP 或还没启动时用配置里的端口
     return config_.port;
 }
 
@@ -178,10 +159,7 @@ void ControlPlane::attachHttpServer(utilxx::HttpServer& server, std::string addr
     }
     config_.host = std::move(address);
     config_.port = port;
-    // 由外部服务提供: 只注册路由, 不接管生命周期
-    http_ = nullptr;
-    externalHttp_ = &server;
-    installControlRoutes(*this, server);
+    http_.attach(server);
 }
 
 void ControlPlane::start() {
@@ -195,21 +173,10 @@ void ControlPlane::start() {
         auth_.setLocalToken(identity.token);
     }
     if (config_.enableHttp) {
-        if (externalHttp_ != nullptr) {
-            // 路由已经挂在外部服务上 (server 形态)
-        } else {
-            utilxx::HttpServer::Config httpConfig;
-            httpConfig.address          = config_.host;
-            httpConfig.port             = config_.port;
-            httpConfig.ioThreads        = 1;
-            httpConfig.accessLogEnabled = false;
-            http_                       = std::make_unique<utilxx::HttpServer>(httpConfig);
-            installControlRoutes(*this, *http_);
-            http_->startAsync(executor());
-        }
+        http_.start(config_.host, config_.port, executor());
     }
 
-    const uint16_t actualPort = externalHttp_ != nullptr ? externalHttp_->port() : port();
+    const uint16_t actualPort = port();
     if (auto ctx = agentContext(); ctx && ctx->runtimeRegistry) {
         ctx->runtimeRegistry->setHttpEndpoint(config_.host, actualPort);
     }
@@ -218,7 +185,7 @@ void ControlPlane::start() {
         config_.host,
         actualPort,
         config_.mode,
-        commands_.size()
+        commands().size()
     );
 
     // 局域网发现: 绑定回环地址时不广播 (广播出去也没人连得上)
@@ -252,7 +219,7 @@ void ControlPlane::start() {
                     const agent::WireMessage& msg
                 ) {
                     if (auto plane = weak.lock()) {
-                        plane->forwardSessionEvent(msg);
+                        plane->http_.publishSessionEvent(msg);
                     }
                 }
             );
@@ -279,205 +246,20 @@ void ControlPlane::stop() {
         }
         sessionObserverId_ = 0;
     }
-    if (auto ctx = agentContext(); ctx && ctx->controlPlane.get() == this) {
-        ctx->controlPlane.reset();
-    }
-    if (host_) {
-        host_->setControlPlane(nullptr);
-        if (auto pluginHost = host_->pluginHost()) {
-            pluginHost->setCommandPort(nullptr);
-        }
-    }
+    detach();
     if (discovery_) {
         discovery_->stop();
     }
-    if (http_) {
-        http_->stop();
-    }
+    http_.stop();
     XX_LOGI("[control] control plane stopped");
 }
 
 // ---------------------------------------------------------------------------
-// 会话事件 (事件流用)
+// 命令执行 (转发给 CommandRouter)
 // ---------------------------------------------------------------------------
 
-void ControlPlane::forwardSessionEvent(const agent::WireMessage& msg) {
-    if (!eventStream_.hasSubscriber()) {
-        return;
-    }
-    std::string session;
-    std::string event;
-    std::string data;
-    std::visit(
-        [&](const auto& m) {
-            using T = std::decay_t<decltype(m)>;
-            if constexpr (std::is_same_v<T, agent::WireDelta>) {
-                event = "delta";
-                data  = agent::io::toJson(m).dump();
-            } else if constexpr (std::is_same_v<T, agent::WireTurnResult>) {
-                event               = "turn_result";
-                session             = m.sessionId;
-                utilxx_base::Json j = utilxx_base::Json::object();
-                j["agentId"]        = m.agentId;
-                j["session"]        = m.sessionId;
-                j["hasError"]       = m.hasError;
-                j["interrupted"]    = m.interrupted;
-                j["startTimeMs"]    = m.startTimeMs;
-                j["durationMs"]     = m.durationMs;
-                j["errorMessage"]   = m.errorMessage;
-                data                = j.dump();
-            } else if constexpr (std::is_same_v<T, agent::WireInterruptRequest>) {
-                event               = "interrupt";
-                session             = m.sessionId;
-                utilxx_base::Json j = utilxx_base::Json::object();
-                j["agentId"]        = m.agentId;
-                j["session"]        = m.sessionId;
-                j["id"]             = m.id;
-                j["node"]           = m.node;
-                j["value"]          = m.value;
-                j["argJson"]        = m.argJson;
-                data                = j.dump();
-            } else if constexpr (std::is_same_v<T, agent::WireInterruptExpired>) {
-                event               = "interrupt_expired";
-                session             = m.sessionId;
-                utilxx_base::Json j = utilxx_base::Json::object();
-                j["agentId"]        = m.agentId;
-                j["session"]        = m.sessionId;
-                j["id"]             = m.id;
-                data                = j.dump();
-            } else if constexpr (std::is_same_v<T, agent::WireContextStats>) {
-                event                 = "context_stats";
-                session               = m.sessionId;
-                utilxx_base::Json j   = utilxx_base::Json::object();
-                j["agentId"]          = m.agentId;
-                j["session"]          = m.sessionId;
-                j["contextTokens"]    = m.contextTokens;
-                j["maxContextTokens"] = m.maxContextTokens;
-                data                  = j.dump();
-            } else {
-                return;
-            }
-        },
-        msg
-    );
-    if (!event.empty()) {
-        eventStream_.publish(event, std::move(data), session);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 命令执行
-// ---------------------------------------------------------------------------
-
-bool ControlPlane::allowsBySource(const CommandSpec& spec, const CommandCall& call) const {
-    if (spec.safety == CommandSafety::Local) {
-        // 插件来源不是本机用户: 只有命令显式允许插件调用时才放行
-        if (!call.pluginName.empty()) {
-            if (!spec.allowPluginLocal) {
-                return false;
-            }
-        } else if (!call.fromLocal) {
-            return false;
-        }
-    }
-    if (!call.tokenScope.empty()) {
-        if (call.tokenScope == "read" && !isReadOnlyCommandName(spec.name)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-void ControlPlane::auditCommand(
-    const CommandSpec&    spec,
-    const CommandCall&    call,
-    const CommandOutcome& outcome,
-    int64_t               elapsedMs
-) {
-    if (call.fromLocal && !call.deeplink) {
-        return;
-    }
-    XX_LOGI(
-        "[control] audit peer={} source={} token={} cmd={} result={} elapsed={}ms",
-        call.peer.empty() ? std::string{"local"} : call.peer,
-        call.source,
-        call.tokenId.empty() ? std::string{"-"} : call.tokenId,
-        spec.name,
-        outcome.ok ? "ok" : outcome.code,
-        elapsedMs
-    );
-    utilxx_base::Json value = utilxx_base::Json::object();
-    value["peer"]            = call.peer;
-    value["source"]          = call.source;
-    value["tokenId"]         = call.tokenId;
-    value["cmd"]             = spec.name;
-    value["ok"]              = outcome.ok;
-    value["code"]            = outcome.code;
-    value["elapsedMs"]       = elapsedMs;
-    eventStream_.publish("event", value.dump(), call.sessionId);
-}
-
-asio::awaitable<CommandOutcome>
-    ControlPlane::runCommand(std::string name, CommandCall call) {
-    // 嵌套深度在这里统一判: 任何出口进来的调用都经过这一处
-    if (call.nested > kCommandNestingLimit) {
-        co_return CommandOutcome::failure(
-            CommandError::PermissionDenied,
-            "命令嵌套调用超过上限"
-        );
-    }
-    if (call.sessionId.empty()) {
-        call.sessionId = defaultSessionId_;
-    }
-    const auto spec = commands_.find(name);
-    if (!spec) {
-        co_return CommandOutcome::failure(
-            CommandError::UnknownCmd,
-            "命令不存在: " + name
-        );
-    }
-    if (!spec->hasFace(call.face)) {
-        co_return CommandOutcome::failure(
-            CommandError::Unsupported,
-            "该出口不支持这条命令: " + name
-        );
-    }
-    // 深链接只允许 remote_safe 命令 (网页也能触发自定义链接)
-    if (call.deeplink && spec->safety != CommandSafety::RemoteSafe) {
-        co_return CommandOutcome::failure(
-            CommandError::PermissionDenied,
-            "深链接只能执行 remote_safe 命令"
-        );
-    }
-    if (!allowsBySource(*spec, call)) {
-        co_return CommandOutcome::failure(
-            CommandError::PermissionDenied,
-            "来源或令牌范围不允许执行这条命令"
-        );
-    }
-    {
-        std::string code;
-        std::string message;
-        std::string field;
-        if (!validateCommandArgs(*spec, call.args, code, message, field)) {
-            co_return CommandOutcome::failure(code, std::move(message), std::move(field));
-        }
-    }
-    const auto     startMs = std::chrono::steady_clock::now();
-    CommandOutcome outcome = co_await agentxx::util::catchErrorAsync<CommandOutcome>(
-        [&]() -> asio::awaitable<CommandOutcome> {
-            co_return co_await spec->handler(call);
-        },
-        [&](std::string errmsg) -> asio::awaitable<CommandOutcome> {
-            co_return CommandOutcome::failure(CommandError::Internal, std::move(errmsg));
-        }
-    );
-    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                               std::chrono::steady_clock::now() - startMs
-    )
-                               .count();
-    auditCommand(*spec, call, outcome, elapsedMs);
-    co_return outcome;
+asio::awaitable<CommandOutcome> ControlPlane::runCommand(std::string name, CommandCall call) {
+    return router_.runCommand(std::move(name), std::move(call));
 }
 
 asio::awaitable<utilxx_base::Json> ControlPlane::runCommandEnvelope(
@@ -485,41 +267,15 @@ asio::awaitable<utilxx_base::Json> ControlPlane::runCommandEnvelope(
     CommandCall call,
     uint64_t*   outHttpStatus
 ) {
-    const std::string cmdName  = name;
-    const auto        startMs  = std::chrono::steady_clock::now();
-    auto              outcome  = co_await runCommand(std::move(name), std::move(call));
-    const auto        elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                               std::chrono::steady_clock::now() - startMs
-    )
-                               .count();
-    if (outHttpStatus != nullptr) {
-        // 命令本身的失败一律 200 (调用方只看 ok); 只有"未就绪"这类才有别的状态码
-        *outHttpStatus = 200;
-        if (!outcome.ok && outcome.code == CommandError::NotReady) {
-            *outHttpStatus = 503;
-        }
-    }
-    co_return makeCliEnvelope(cmdName, runtimeId(), elapsedMs, outcome);
+    return router_.runCommandEnvelope(std::move(name), std::move(call), outHttpStatus);
 }
 
-// ---------------------------------------------------------------------------
-// 插件命令注册
-// ---------------------------------------------------------------------------
-
 std::string ControlPlane::registerPluginCommand(CommandSpec spec) {
-    std::string error;
-    if (!commands_.add(std::move(spec), &error)) {
-        return error;
-    }
-    return {};
+    return router_.registerPluginCommand(std::move(spec));
 }
 
 bool ControlPlane::unregisterPluginCommand(std::string_view name) {
-    const auto spec = commands_.find(name);
-    if (!spec || spec->source == "builtin") {
-        return false;
-    }
-    return commands_.remove(name);
+    return router_.unregisterPluginCommand(name);
 }
 
 } // namespace control

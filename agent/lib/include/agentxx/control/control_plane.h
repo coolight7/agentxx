@@ -3,10 +3,13 @@
 /// 由这些部分组成 (各自在独立文件里):
 /// - 命令实现 (`ControlCommands`): 五个出口共用一份业务实现, 直接调用 host 端点与
 ///   会话运行时的服务方法
-/// - 命令表与执行 (本类): 参数检查、安全级别、令牌范围、审计
-/// - HTTP 路由 (control_routes.*)、事件流 (control_stream.*)
+/// - 命令表与执行 (`CommandRouter`, command_router.*): 参数检查、安全级别、令牌范围、审计
+/// - HTTP 出口 (`ControlHttp`, control_http.*): 服务器、路由 (control_routes.*)、事件流
+///   (control_stream.*)
 /// - 鉴权与令牌 (control_auth.*)、发现 (discovery.*)、设备存储 (peer_store.*)、
 ///   深链接 (deeplink.*)、链接注册 (uri_scheme.*)、MCP 桥 (mcp_bridge.*)
+///
+/// 本类只留配置、生命周期与这些成员对象; 上表的组件经这里的转发方法使用。
 ///
 /// 线程: 控制面在 agent 的 io 线程上运行 (HTTP 处理器、命令执行、事件分发都在那里),
 /// 因此可以直接读写会话状态, 不加锁。代价是处理器里不能有阻塞调用: 文件、DNS、外部
@@ -16,16 +19,14 @@
 /// 客户端仍走 Wire 协议 (`/agent`)。会话事件经 host 端点上的观察回调转给事件流订阅者。
 #pragma once
 
-#include "agentxx/agent/io/wire_messages.h"
 #include "agentxx/control/command.h"
-#include "agentxx/control/command_registry.h"
+#include "agentxx/control/command_router.h"
 #include "agentxx/control/constants.h"
 #include "agentxx/control/control_auth.h"
-#include "agentxx/control/control_stream.h"
+#include "agentxx/control/control_http.h"
 #include "agentxx/control/identity.h"
 #include "asio/any_io_executor.hpp"
 #include "asio/awaitable.hpp"
-#include "utilxx/http_server.h"
 #include "utilxx_base/json.h"
 #include <atomic>
 #include <cstdint>
@@ -135,11 +136,11 @@ public:
 
     /// 事件流订阅表与 SSE 出口 (`/cli/stream`)
     ControlEventStream& eventStream() {
-        return eventStream_;
+        return http_.eventStream();
     }
 
     const ControlEventStream& eventStream() const {
-        return eventStream_;
+        return http_.eventStream();
     }
 
     /// 事件中心 (为空表示这个 agent 没有事件中心)
@@ -188,37 +189,26 @@ private:
     /// 注册内置命令 (create 建好 shared_ptr 之后调用一次)
     void registerBuiltinCommands();
 
-    /// 把一轮会话事件转给事件流订阅者 (经 host 端点的会话事件观察回调进来)
-    void forwardSessionEvent(const agent::WireMessage& msg);
-
-    /// 命令的安全级别与来源是否匹配 (令牌范围单独判断)
-    bool allowsBySource(const CommandSpec& spec, const CommandCall& call) const;
-
-    /// 记录一条审计日志 (非本机来源与深链接)
-    void auditCommand(
-        const CommandSpec&    spec,
-        const CommandCall&    call,
-        const CommandOutcome& outcome,
-        int64_t               elapsedMs
-    );
+    /// 把自己登记到 host / 上下文 / 插件命令端口 (create 之后调用一次)
+    void attach();
+    /// 撤销 attach 的登记 (stop 与析构都调, 可重复)
+    void detach();
 
     /// 所在的容器: 容器与上下文持有控制面, 控制面持有容器; stop 时互相断开
     std::shared_ptr<agent::AgentHost> host_;
     Config                            config_;
 
-    std::unique_ptr<utilxx::HttpServer> http_;
-    /// 外部提供的 HTTP 服务 (server 形态与 `/agent` 共用一个端口)
-    utilxx::HttpServer*                externalHttp_ = nullptr;
-    CommandRegistry                    commands_;
     /// 内置命令的实现 (生命周期跟本对象一致)
     std::unique_ptr<ControlCommands>   commandHandlers_;
+    /// HTTP 出口与事件流
+    ControlHttp                        http_;
+    /// 命令表与执行
+    CommandRouter                      router_;
     ControlAuth                        auth_;
     std::shared_ptr<RemoteTokenStore>  tokenStore_;
     std::shared_ptr<PeerStore>         peerStore_;
     std::shared_ptr<Discovery>         discovery_;
     std::shared_ptr<McpBridge>         mcp_;
-    /// 事件流订阅表与 SSE 出口
-    ControlEventStream                 eventStream_;
     /// host 端点上的会话事件观察者编号 (0 = 没订)
     size_t                             sessionObserverId_ = 0;
 

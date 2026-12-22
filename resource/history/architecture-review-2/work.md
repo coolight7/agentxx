@@ -777,8 +777,28 @@
     `registerLanCommands` / `registerAgentCommands`），命令清单与参数表内容不变。
   - 验证：`windows_debug_build.bat --quick all` 通过；`control_commands`（326）、`control_mcp`、
     `control_info`、`control_identity`、`control_uri`、`mcp`（421）全绿。
+- `ControlPlane` 拆出 `CommandRouter` 与 `ControlHttp`（H-3）：
+  - 新增 `agentxx/control/command_router.h` 与 `src/control/command_router.cpp`：`CommandRouter`
+    自己持有命令表，`runCommand` / `runCommandEnvelope` / `registerPluginCommand` /
+    `unregisterPluginCommand`、来源与令牌范围判断（`allowsBySource`）、只读命令清单与审计
+    （`auditCommand`）都搬过来；默认会话与运行时 id 由构造时传入的两个取值回调提供，审计事件
+    发到传进来的那条事件流。
+  - 新增 `agentxx/control/control_http.h` 与 `src/control/control_http.cpp`：`ControlHttp`
+    持有自建或外部挂上的 `HttpServer`、事件流订阅表与 `/cli/stream` 出口；`attach` 挂路由、
+    `start` 按配置建服务、`stop` 停服、`publishSessionEvent` 把会话事件转给订阅者（原
+    `ControlPlane::forwardSessionEvent`）。
+  - `control_plane.h` / `control_plane.cpp` 只留配置、生命周期与成员对象：`commands()` /
+    `runCommand` / `runCommandEnvelope` / `registerPluginCommand` / `eventStream()` 等对外入口
+    转发给 `router_` / `http_`；`create()` 回写 host、上下文、插件命令端口的三处合并为私有
+    `attach()`，`stop()` 与析构共用私有 `detach()`（可重复，摘除前先确认还是本对象）；
+    `builtin_commands.cpp` 的注册改用 `router_.commands()`。
+  - 回归：`windows_debug_build.bat --quick all` 通过；`control_commands`（446）、`control_mcp`、
+    `control_info`、`control_identity`、`control_uri`、`plugin_runtime`（844）、`plugin_bridge`、
+    `plugin_sdk`、`feature_points`、`mcp`（421）、`agent_host`（271）、`local_host_runtime`（66）、
+    `boundaries`（24）全绿；`ffi_c_api` 619 通过 3 失败（仍是 `testHilInterrupt` 的 3 条，第 3 批
+    时已记下的同一处未决问题）。更新中文 `control-plane.md` §7。
 - 未完成（转入后续批次或另开任务）：
-  H-3、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
+  I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
 
 ### 第 5 批：客户端与 TUI
 
