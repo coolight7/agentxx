@@ -12,6 +12,8 @@ help-dummy.o
 .VSCodeCounter
 .dart_tool
 .env
+# ffigen 本机临时配置 (agent/script/gen_ffi_dart_bindings.ps1 生成, 跑完删除)
+agent/ffi/dart/ffigen.local.yaml
 crash-*.log
 crash-*.dmp
 agentxx_asan.*

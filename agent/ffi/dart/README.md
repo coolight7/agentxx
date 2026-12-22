@@ -28,12 +28,20 @@ void main() {
 
 ## Regenerating Bindings
 
-To regenerate bindings after updating `ffi_api.h` (在本目录):
+To regenerate bindings after updating `ffi_api.h` (在仓库根执行):
 
-```bash
-dart pub get
-dart run ffigen --config ffigen.yaml
+```powershell
+pwsh -NoProfile -File agent/script/gen_ffi_dart_bindings.ps1
+# LLVM 不在系统默认目录或 PATH 里时显式给目录:
+pwsh -NoProfile -File agent/script/gen_ffi_dart_bindings.ps1 -LlmPath D:/LLVM
 ```
 
-注: ffigen 19 从 `--config` 指定的文件读配置 (旧版从 `pubspec.yaml` 的 `ffigen:`
-段读, 不再使用)。
+说明:
+
+- `ffigen.yaml` 不写死本机的 LLVM 路径 (`boundaries` 规则 19 会检查)；脚本按
+  `-LlmPath` → 环境变量 `LLVM_PATH` → PATH 里的 `clang` 找到 LLVM 目录，写一份临时配置
+  `ffigen.local.yaml`（原配置 + `llvm-path`）再调 `dart run ffigen`，跑完删掉临时配置；
+- 也可以自己复制 `ffigen.yaml` 加 `llvm-path` 后 `dart run ffigen --config ffigen.local.yaml`
+  （本目录先 `dart pub get`）；
+- ffigen 19 从 `--config` 指定的文件读配置 (旧版从 `pubspec.yaml` 的 `ffigen:` 段读, 不再使用)；
+- 生成物要随 `ffi_api.h` 的改动一起提交，规则 19 会比对导出符号与 `AGENTXX_FFI_API_VERSION`。

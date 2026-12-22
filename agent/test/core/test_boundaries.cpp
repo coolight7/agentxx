@@ -13,6 +13,7 @@
 #include <map>
 #include <optional>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -1894,6 +1895,147 @@ void checkPlatformMacros(const fs::path& root, Violations& v, size_t& scanned) {
     }
 }
 
+/// 规则 19: FFI 导出与绑定一致
+/// - ffi_api.h 的导出符号、ffi_symbols.map、ffigen.yaml 的 functions 清单与
+///   Dart 绑定里查找的符号名字必须是同一组 33 个
+/// - ffi_api.h 的 AGENTXX_FFI_API_VERSION 与 Dart 绑定里的常量相同
+/// - ffigen.yaml 不写死本机路径 (绝对路径的列表项一律拒绝)
+void checkFfiBindings(const fs::path& root, Violations& v) {
+    const auto headerPath = root / "lib" / "include" / "agentxx" / "ffi_api.h";
+    const auto mapPath    = root / "lib" / "ffi_symbols.map";
+    const auto yamlPath   = root / "ffi" / "dart" / "ffigen.yaml";
+    const auto dartPath   = root / "ffi" / "dart" / "lib" / "agentxx_ffi_bindings.dart";
+
+    const auto header = readTextFile(headerPath);
+    const auto mapText = readTextFile(mapPath);
+    const auto yaml    = readTextFile(yamlPath);
+    const auto dart    = readTextFile(dartPath);
+    for (const auto& [path, text] : {
+             std::pair{headerPath, &header},
+             std::pair{mapPath, &mapText},
+             std::pair{yamlPath, &yaml},
+             std::pair{dartPath, &dart},
+         }) {
+        if (text->empty()) {
+            v.push_back("缺少 FFI 文件或读不到: " + toGeneric(path));
+        }
+    }
+    if (header.empty() || mapText.empty() || yaml.empty() || dart.empty()) {
+        return;
+    }
+
+    // 头文件声明的导出符号: `AGENTXX_FFI_EXPORT ... agentxx_ffi_xxx(` (声明会跨行)
+    std::set<std::string, std::less<>> headerSymbols;
+    {
+        static const std::regex kExport{
+            R"(AGENTXX_FFI_EXPORT[\s\S]{0,200}?(agentxx_ffi_[A-Za-z0-9_]+)\s*\()"
+        };
+        for (auto it = std::sregex_iterator(header.begin(), header.end(), kExport);
+             it != std::sregex_iterator{};
+             ++it) {
+            headerSymbols.insert((*it)[1].str());
+        }
+        if (headerSymbols.empty()) {
+            v.push_back("ffi_api.h 里没解析到 AGENTXX_FFI_EXPORT 导出符号");
+        }
+    }
+
+    // 同样一组名字在导出表、ffigen 清单与 Dart 绑定里的集合
+    struct SymbolSource {
+        const char*              what;
+        std::set<std::string, std::less<>> symbols;
+    };
+    SymbolSource sources[3] = {{"ffi_symbols.map", {}}, {"ffigen.yaml", {}}, {"Dart 绑定", {}}};
+    {
+        static const std::regex kMap{R"((agentxx_ffi_[A-Za-z0-9_]+)\s*;)"};
+        for (auto it = std::sregex_iterator(mapText.begin(), mapText.end(), kMap);
+             it != std::sregex_iterator{};
+             ++it) {
+            sources[0].symbols.insert((*it)[1].str());
+        }
+    }
+    {
+        static const std::regex kYamlLine{R"(^\s*-\s*'(agentxx_ffi_[A-Za-z0-9_]+)'\s*$)"};
+        std::istringstream   iss(yaml);
+        std::string          line;
+        while (std::getline(iss, line)) {
+            std::smatch m;
+            if (std::regex_match(line, m, kYamlLine)) {
+                sources[1].symbols.insert(m[1].str());
+            }
+        }
+    }
+    {
+        static const std::regex kDart{R"('(agentxx_ffi_[A-Za-z0-9_]+)')"};
+        for (auto it = std::sregex_iterator(dart.begin(), dart.end(), kDart);
+             it != std::sregex_iterator{};
+             ++it) {
+            sources[2].symbols.insert((*it)[1].str());
+        }
+    }
+    for (const auto& source : sources) {
+        for (const auto& name : headerSymbols) {
+            if (!source.symbols.contains(name)) {
+                v.push_back(std::string{source.what} + " 缺少导出符号: " + name);
+            }
+        }
+        for (const auto& name : source.symbols) {
+            if (!headerSymbols.contains(name)) {
+                v.push_back(
+                    std::string{source.what} + " 多出 ffi_api.h 没有的导出符号: " + name
+                );
+            }
+        }
+    }
+
+    // API 版本: 头文件与 Dart 常量必须是同一个数
+    auto parseVersion = [&](const std::string& text, const std::regex& re, const char* what) {
+        std::smatch m;
+        if (!std::regex_search(text, m, re)) {
+            v.push_back(std::string{what} + " 里找不到 AGENTXX_FFI_API_VERSION");
+            return std::optional<int>{};
+        }
+        return std::optional<int>{std::stoi(m[1].str())};
+    };
+    const auto headerVersion = parseVersion(
+        header,
+        std::regex{R"(#define\s+AGENTXX_FFI_API_VERSION\s+(\d+))"},
+        "ffi_api.h"
+    );
+    const auto dartVersion = parseVersion(
+        dart,
+        std::regex{R"(const\s+int\s+AGENTXX_FFI_API_VERSION\s*=\s*(\d+)\s*;)"},
+        "agentxx_ffi_bindings.dart"
+    );
+    if (headerVersion && dartVersion && *headerVersion != *dartVersion) {
+        v.push_back(
+            "AGENTXX_FFI_API_VERSION 不一致: ffi_api.h = " + std::to_string(*headerVersion)
+            + ", 绑定 = " + std::to_string(*dartVersion) + " (重新生成 Dart 绑定)"
+        );
+    }
+
+    // ffigen 配置不写死本机路径: 列表项写成绝对路径 (盘符或 / 开头) 一律拒绝
+    {
+        static const std::regex kAbsolute{R"(^\s*-\s*['"]?([A-Za-z]:[/\\]|/))"};
+        std::istringstream   iss(yaml);
+        std::string          line;
+        int                  lineNo = 0;
+        while (std::getline(iss, line)) {
+            ++lineNo;
+            const auto first = line.find_first_not_of(" \t");
+            if (first == std::string::npos || line[first] == '#') {
+                continue;
+            }
+            if (std::regex_search(line, kAbsolute)) {
+                v.push_back(
+                    "ffigen.yaml:" + std::to_string(lineNo)
+                    + ": 写死了本机绝对路径 (用 gen_ffi_dart_bindings.ps1 传入本机 LLVM 目录)"
+                );
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 规则清单
 // ---------------------------------------------------------------------------
@@ -1927,6 +2069,7 @@ constexpr BoundaryRule kRuleTable[] = {
     {"插件表调用形态"      }, // 16
     {"平台宏"            }, // 17
     {"lib 子模块依赖方向"  }, // 18
+    {"FFI 导出与绑定一致"  }, // 19
 };
 
 /// 规则的报告标签 (形如 `规则 9: 接口表四件套`)
@@ -2008,6 +2151,9 @@ TestResult testBoundaries() {
     size_t     scannedLibModule = 0;
     checkLibModuleDirections(root, libModuleViolations, scannedLibModule);
 
+    Violations ffiBindingViolations;
+    checkFfiBindings(root, ffiBindingViolations);
+
     // 扫描量下限: 防止目录改名/收集逻辑失效导致"零文件全通过"的假通过
     // (数值留出余量, 目录增删几十个文件不应触发失败)
     XX_TEST_EXPECT_GE(scannedClient, size_t{40});
@@ -2015,7 +2161,7 @@ TestResult testBoundaries() {
     XX_TEST_EXPECT_GE(scannedLib, size_t{100});
 
     // 规则表与调用顺序必须一一对应: 数量不符或编号重复时本模块失败
-    XX_TEST_EXPECT_EQ(std::size(kRuleTable), size_t{18});
+    XX_TEST_EXPECT_EQ(std::size(kRuleTable), size_t{19});
     // 规则 17 的扫描量下限同上: 收集目录都打不开时会变成"零文件全通过"
     XX_TEST_EXPECT_GE(scannedPlatform, size_t{300});
     // 规则 18 的扫描量下限: lib 子模块下的源文件数
@@ -2040,6 +2186,7 @@ TestResult testBoundaries() {
     reportViolations(ruleLabel(16), shapeViolations);
     reportViolations(ruleLabel(17), platformViolations);
     reportViolations(ruleLabel(18), libModuleViolations);
+    reportViolations(ruleLabel(19), ffiBindingViolations);
 
     TEST_INFO << "boundaries: scanned client=" << scannedClient << " plugin=" << scannedPlugin
               << " lib=" << scannedLib << " files" << std::endl;

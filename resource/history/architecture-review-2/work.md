@@ -824,8 +824,21 @@
     `testHilInterrupt` 的 3 条已记未决问题）、`client_plugins`（1420）、`boundaries`（25）全绿。
     更新 `ffi_api.h` 的 `client_ui_*` 注释与 `docs/zh-cn/design/ffi.md`（4.13 出参表、`load_failed`
     事件、派发结果约定）。
+- FFI 绑定的 ffigen 配置与一致性检查（I-13）：
+  - `agent/ffi/dart/ffigen.yaml` 删掉写死的 `llvm-path`（本机 LLVM 目录不进仓库配置），
+    注释说明本机目录的两种做法；新增 `agent/script/gen_ffi_dart_bindings.ps1`：按 `-LlmPath` →
+    环境变量 `LLVM_PATH` → PATH 里的 `clang` 找到 LLVM 目录，写一份临时配置
+    `ffigen.local.yaml`（原配置 + `llvm-path`）再调 `dart run ffigen`，跑完删掉临时文件；
+    `.gitignore` 忽略 `agent/ffi/dart/ffigen.local.yaml`。
+  - `boundaries` 新增规则 19「FFI 导出与绑定一致」：比对 `ffi_api.h` 的导出符号与
+    `ffi_symbols.map` / `ffigen.yaml` 的 functions 清单 / Dart 绑定里 `_lookup` 的符号名（四者同
+    一组 33 个），比对 `ffi_api.h` 与绑定里的 `AGENTXX_FFI_API_VERSION`，并拒绍 `ffigen.yaml`
+    非注释行里以盘符或 `/` 开头的列表项（写死本机绝对路径）。
+  - 用新脚本重新生成 `agent/ffi/dart/lib/agentxx_ffi_bindings.dart`（只是跟进上次提交后
+    `ffi_api.h` 的注释变化）；更新 `agent/ffi/dart/README.md` 与 `docs/zh-cn/design/ffi.md`。
+  - 回归：`boundaries`（25 条通过）；`dart run ffigen` 生成成功。
 - 未完成（转入后续批次或另开任务）：
-  I-1 / I-7 / I-8 / I-12 / I-13。
+  I-1 / I-7 / I-8 / I-12。
 
 ### 第 5 批：客户端与 TUI
 

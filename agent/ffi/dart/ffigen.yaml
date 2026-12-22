@@ -18,9 +18,11 @@ headers:
     - '**/ffi_api.h'
 compiler-opts:
   - '-I../../lib/include'
-# LLVM 工具链位置 (clang); 未设置时 ffigen 依次探测环境变量 LLVM/bin 等
-llvm-path:
-  - 'D:/0Acoolight/App/LLVM'
+# LLVM 工具链位置不在仓库配置里写死: ffigen 默认到系统常见目录找 libclang
+# (Windows: C:\Program Files\LLVM\bin; Linux: /usr/lib/llvm-*/lib)。
+# 装在别处时用 `agent/script/gen_ffi_dart_bindings.ps1` (它把本机 LLVM 目录写进临时
+# 配置 ffigen.local.yaml 再调 ffigen), 或自己复制本文件加 `llvm-path` 后
+# `dart run ffigen --config ffigen.local.yaml`。本文件不写绝对路径 (boundaries 规则 19)。
 functions:
   include: # 精确放行 ffi_api.h 的 33 个导出符号 (v7 导出面)
     # ---- 内存 / 版本 / 错误信息 ----
