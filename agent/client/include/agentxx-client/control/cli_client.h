@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace agentxx {
@@ -73,6 +74,11 @@ struct CliReply {
         return error;
     }
 };
+
+/// 注册目录里仍然活着的 runtime (文件路径 + 身份, 顺序同 `control::listRuntimeFiles`)
+/// - 过期的注册文件在这里删掉, 不返回给调用方
+std::vector<std::pair<std::string, control::RuntimeIdentity>>
+enumerateRuntimeFiles(std::string_view registryDir);
 
 /// 解析目标
 /// - `explicitTarget` 为空时按工作目录/唯一性猜; 猜不出来时 `error` 是给人看的候选清单

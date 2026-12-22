@@ -972,8 +972,30 @@
   用 `makeSessionFocus(...)`；两处 `io_context + co_spawn + run()` 收进
   `runOneShotCoro(coro, tag)`；`kTuiInitialSyncTailCount` 改取 `TUIClientAgentIO::historyPageSize()`
   （新增公开访问器，与私有 `kHistoryPageSize` 同一个值）。
+- 控制面命令行（L-7）：`cli_runner.cpp` 的参数解析只产出一种表示——取值选项只存
+  `options`，布尔开关只存 `flags`（名称带 `--`），`Invocation` 的目标 / 凭据 / 注册目录 /
+  超时 / json / quiet 改为由它们读出的成员函数，不再另存专用字段；`--token` 归到 `password`。
+  `--flag=值` 按布尔词（true/false、1/0、yes/no、on/off，不分大小写）解析后收进 `flags`，
+  非布尔取值报参数错误；未知选项报参数错误（退出码 1）而不是默默当开关；`--` 之后的参数
+  全部按位置参数收；`--timeout` 用 `parseNumberFromString` 完整解析并要求非负。
+  `CliExitCode::Protocol`(5) 有了来源：`ping` 的 `controlProtocol`、`commands`（`/cli/list`）
+  的 `controlProtocol`、`info` 对 `app=agentxx` 的 `protocol` 与本进程
+  `kControlProtocolVersion` 不同即回 5（别的应用的 `protocol` 含义不同，不据此判断），
+  `exitCodeForReply` 另把 HTTP 426 也归为协议不匹配。
+  客户端 HTTP：`cli_client.cpp` 新增进程内共用的 `cliIoContext()`，`doRequest` 与
+  `streamEvents` 不再每次新建 `io_context`，每次 `run()` 前 `restart()`；事件流读超时改为
+  心跳间隔 `kStreamHeartbeatMs` 的 4 倍（不再写死 120 秒）；`resolveCliTarget` 与
+  `queryLanDevices` 两份重复的“列注册文件 + 删过期文件”抽成 `enumerateRuntimeFiles()`
+  （`cli_client.h`），`cli_runner.cpp` 的 `loadRuntimes` 删除。
+- 验证（L-7）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+  boundaries control_identity control_info control_uri control_mcp` 全绿（338 通过）；
+  用 `exec\agentxx.exe cli` 手测参数错误退出码 1、`--json=false` / `--json=maybe` /
+  `--bogus` / `--timeout abc` / `--timeout=-3` / `help -- --target`；用本地假 HTTP 对端
+  （Python）验证 `ping` / `info` / `commands` 在 `controlProtocol` 不一致时退出码 5、
+  一致时 0（含 `--json`），同一进程内连续两次请求（`status`）与 `watch --for 1` 事件流
+  共用 `io_context` 正常。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
-  L-3（未用配置加载入口与默认值集中）、L-7（CLI 参数解析与每请求 io_context）、
+  L-3（未用配置加载入口与默认值集中）、
   L-13 其余（打开链接的 detach 线程与剪贴板判断终端）、
   L-14（训练模式）、M-1 / M-2 / M-3 / M-5 / M-6 / M-7 / M-8 / M-9 / M-10 / M-11 与 M-4
   剩余（confirm 后的表单状态仍由 releaseInterruptChannel 回收）、M-12 其余（测试辅助入口

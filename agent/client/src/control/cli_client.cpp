@@ -58,6 +58,14 @@ utilxx::HeaderMap buildHeaders(std::string_view credential, std::string_view cli
     return headers;
 }
 
+/// 命令行进程内共用的 io_context
+/// - 命令行一次只跑一个请求 (`doRequest` / `streamEvents` 都同步跑完才返回), 共用一个即可
+/// - 上一次 `run()` 返回后 context 已停住, 下次用前要 `restart()`
+asio::io_context& cliIoContext() {
+    static asio::io_context ctx;
+    return ctx;
+}
+
 CliReply doRequest(
     std::string_view method,
     std::string_view url,
@@ -65,9 +73,11 @@ CliReply doRequest(
     utilxx::HeaderMap headers,
     int              timeoutSeconds
 ) {
-    asio::io_context ioCtx;
-    CliReply         reply;
-    bool             done = false;
+    auto& ioCtx = cliIoContext();
+    ioCtx.restart();
+
+    CliReply reply;
+    bool     done = false;
     asio::co_spawn(
         ioCtx,
         [&]() -> asio::awaitable<void> {
@@ -164,17 +174,10 @@ CliTarget makeRemoteTarget(std::string_view address, std::string_view credential
     return target;
 }
 
-std::optional<CliTarget> resolveCliTarget(
-    std::string_view                       registryDir,
-    std::string_view                       explicitTarget,
-    std::string_view                       credential,
-    std::string&                           error,
-    std::vector<control::RuntimeIdentity>& candidates
-) {
-    candidates.clear();
-    auto entries = control::listRuntimeFiles(registryDir);
-    const int64_t now = control::nowUnixMs();
-
+std::vector<std::pair<std::string, control::RuntimeIdentity>>
+enumerateRuntimeFiles(std::string_view registryDir) {
+    auto          entries = control::listRuntimeFiles(registryDir);
+    const int64_t now     = control::nowUnixMs();
     std::vector<std::pair<std::string, control::RuntimeIdentity>> alive;
     for (auto& [path, identity] : entries) {
         if (control::isRuntimeFileStale(identity, now)) {
@@ -184,6 +187,18 @@ std::optional<CliTarget> resolveCliTarget(
         }
         alive.emplace_back(std::move(path), std::move(identity));
     }
+    return alive;
+}
+
+std::optional<CliTarget> resolveCliTarget(
+    std::string_view                       registryDir,
+    std::string_view                       explicitTarget,
+    std::string_view                       credential,
+    std::string&                           error,
+    std::vector<control::RuntimeIdentity>& candidates
+) {
+    candidates.clear();
+    auto alive = enumerateRuntimeFiles(registryDir);
     for (const auto& [path, identity] : alive) {
         (void)path;
         candidates.push_back(identity);
@@ -257,16 +272,10 @@ std::optional<CliTarget> resolveCliTarget(
 std::optional<utilxx_base::Json>
     queryLanDevices(std::string_view registryDir, std::string& error) {
     // 发现表在 agent 端, 所以先找一个本机 runtime 帮我们查一次
-    auto                                    entries = control::listRuntimeFiles(registryDir);
-    const int64_t                           now     = control::nowUnixMs();
-    const auto                              cwd     = currentWorkDir();
+    const auto                              cwd = currentWorkDir();
     std::optional<control::RuntimeIdentity> pick;
-    for (auto& [path, identity] : entries) {
-        if (control::isRuntimeFileStale(identity, now)) {
-            std::error_code ec;
-            fs::remove(path, ec);
-            continue;
-        }
+    for (const auto& [path, identity] : enumerateRuntimeFiles(registryDir)) {
+        (void)path;
         if (identity.httpPort == 0) {
             continue;
         }
@@ -470,17 +479,21 @@ bool streamEvents(
         url += "?" + query;
     }
 
-    asio::io_context ioCtx;
-    bool             finished = false;
+    auto& ioCtx = cliIoContext();
+    ioCtx.restart();
+
+    bool finished = false;
     asio::co_spawn(
         ioCtx,
         [&]() -> asio::awaitable<void> {
             utilxx::RequestConfig config;
-            config.keepAlive        = false;
-            config.connectTimeout   = std::chrono::seconds{10};
-            config.readChunkTimeout = std::chrono::seconds{
-                maxSeconds > 0 ? maxSeconds : 120
-            };
+            config.keepAlive      = false;
+            config.connectTimeout = std::chrono::seconds{10};
+            // 服务端每 kStreamHeartbeatMs 发一条心跳; 读数据间隔给心跳的几倍,
+            // 连续几次没收到新数据才判断开
+            config.readChunkTimeout = maxSeconds > 0
+                                          ? std::chrono::milliseconds{std::chrono::seconds{maxSeconds}}
+                                          : std::chrono::milliseconds{control::kStreamHeartbeatMs * 4};
             auto headers = buildHeaders(target.credential, {});
             // 半个帧要留到下一段再拼: buffer 存未处理的字节, 两个字段存跨段累积的值
             std::string buffer;

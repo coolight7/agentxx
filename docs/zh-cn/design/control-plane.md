@@ -285,11 +285,15 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 3. 本机只有一个 runtime 时直接用它；
 4. 还有多个就报错并列出候选（不做"随便挑一个"）。
 
-选项：`--json`（原样打印应答）、`--quiet`、`--timeout <秒>`、`--password <凭据>`、
-`--registry <目录>`。stdout 只放结果，诊断信息走 stderr。
+选项：`--json`（原样打印应答）、`--quiet`、`--timeout <秒>`、`--password <凭据>`
+（`--token` 为旧别名）、`--registry <目录>`。`--选项=值` 与 `--选项 值` 两种写法等价，
+开关也可以写 `--json=true` / `--json=false`；不认识的选项报参数错误（退出码 1）；`--`
+之后的参数都按位置参数收（用来传以 `-` 开头的文本）。stdout 只放结果，诊断信息走 stderr。
 
 退出码：0 成功、1 参数错误、2 找不到唯一目标、3 等待超时、4 命令执行失败、
-5 协议版本不匹配、6 鉴权失败、7 目标不支持该命令。
+5 协议版本不匹配、6 鉴权失败、7 目标不支持该命令。退出码 5 的来源：`ping` 与 `commands`
+（`/cli/list`）应答里的 `controlProtocol`、`info` 在 `app=agentxx` 时的 `protocol` 与本进程的
+`kControlProtocolVersion` 不同，或 HTTP 426；别的应用的 `protocol` 字段含义不同，不据此判断。
 
 ### 6.2 深链接 (`agentxx://`)
 
