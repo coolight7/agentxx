@@ -1518,6 +1518,22 @@ void testCommandParamValidation() {
     XX_TEST_EXPECT_EQ(agentxx::control::parseJsonLoose("null", fallback).value("f", 0), 1);
     XX_TEST_EXPECT_EQ(agentxx::control::parseJsonLoose("[1,2]")[1].get<int>(), 2);
 
+    // Retry-After 按实际等待时间向上取整, 至少 1 秒
+    XX_TEST_EXPECT_EQ(agentxx::control::retryAfterSeconds(0), int64_t{1});
+    XX_TEST_EXPECT_EQ(agentxx::control::retryAfterSeconds(1), int64_t{1});
+    XX_TEST_EXPECT_EQ(agentxx::control::retryAfterSeconds(1000), int64_t{1});
+    XX_TEST_EXPECT_EQ(agentxx::control::retryAfterSeconds(1001), int64_t{2});
+    XX_TEST_EXPECT_EQ(agentxx::control::retryAfterSeconds(59999), int64_t{60});
+    {
+        agentxx::control::ControlAuth auth;
+        int64_t                         waitMs = 0;
+        XX_TEST_EXPECT_TRUE(auth.allowRateLimited("retry-after-probe", 1, &waitMs));
+        XX_TEST_EXPECT_FALSE(auth.allowRateLimited("retry-after-probe", 1, &waitMs));
+        XX_TEST_EXPECT_TRUE(waitMs > 0 && waitMs <= 60000);
+        const auto seconds = agentxx::control::retryAfterSeconds(waitMs);
+        XX_TEST_EXPECT_TRUE(seconds >= 1 && seconds <= 60);
+    }
+
     // 参数声明转 JSON Schema: 默认值、枚举、上下限都写进自描述
     agentxx::control::CommandParam level;
     level.name         = "level";

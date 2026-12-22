@@ -152,11 +152,11 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 | 方法 | 路径 | 用途 | 鉴权 |
 |---|---|---|---|
 | GET | `/active` | 身份与存活（局域网发现协议格式） | 不要 |
-| GET | `/info` | 本进程身份（扁平 JSON：可执行文件、版本、路由） | 不要 |
+| GET | `/info` | 本进程身份（扁平 JSON；公开部分不含 `process`，本机来源或带有效凭据时含可执行文件与 pid） | 公开部分不要，`process` 要本机或凭据 |
 | GET | `/help` | 使用说明；`?topic=<名字>` 看详情 | 不要 |
-| GET | `/cli` | 命令表自描述（与 `/cli/list` 同一份 JSON） | 本机免密，远程要凭据 |
-| GET | `/cli/list` | 同上（旧名） | 同上 |
-| GET | `/cli/ping` | 存活与就绪 | 同上 |
+| GET | `/cli` | 命令表自描述（与 `/cli/list` 同一份 JSON；不带 `uri`/`argv` 时） | 不要 |
+| GET | `/cli/list` | 同上（旧名） | 不要 |
+| GET | `/cli/ping` | 存活与就绪 | 本机免密，远程要凭据 |
 | POST | `/cli` | 执行一条命令 | 同上 |
 | GET | `/cli?uri=…` / `?argv=…` | 浏览器/脚本直接触发 | 同上 |
 | POST | `/mcp` | MCP JSON-RPC（`initialize` / `ping` / `tools/list` / `tools/call`） | 同上 |
@@ -188,14 +188,17 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 以及查询串 `?password=` / `?token=`（浏览器直接点链接时用）。
 
 频率限制按来源地址计数，`/cli` 每分钟 60 次，`/mcp` 每分钟 240 次（工具调用更密）。
+超限时回 `429` 与 `{"error":"rate_limited"}`，`Retry-After` 头给还需等待的秒数（按当前窗口
+剩余时间向上取整，至少 1 秒）。
 
 ### 4.4 身份与说明 (`/info`、`/help`)
 
-`/info` 与 `/help` 都不鉴权、只看 GET，回答“这个进程是谁、怎么调它”：
+`/info` 与 `/help` 都不鉴权、只看 GET，回答“这个进程是谁、怎么调它”；`/cli/list` 与不带
+参数的 `GET /cli` 也一样公开（与 `/help` 同一层信息）。
 
 | 接口 | 内容 |
 |---|---|
-| `GET /info` | 扁平 JSON：`app` / `appType` / `version` / `commit` / `repo` / `protocol` / `process{name,path,pid}` / `device{id,name,displayName,platform}` / `runtime{id,mode,startedAtMs}` / `port` / `endpoints` / `help` / `docs` |
+| `GET /info` | 扁平 JSON：`app` / `appType` / `version` / `commit` / `repo` / `protocol` / `process{name,path,pid}` / `device{id,name,displayName,platform}` / `runtime{id,mode,startedAtMs}` / `port` / `endpoints` / `help` / `docs`；公开请求得到同一份 JSON 但去掉 `process`（可执行文件路径与进程号要本机来源或有效凭据） |
 | `GET /help` | 一页目录（应用、进程、主题） |
 | `GET /help?topic=<名字>` | 一节详情：`http` / `info` / `cli` / `mcp` / `deeplink` / `commands`；`all` 给全部 |
 
@@ -210,7 +213,10 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 | `deeplink` | `agentxx://` 的链接形式与选目标规则 |
 | `commands` | 命令表逐条（名字、安全级别、说明） |
 
-- 字段名固定，缺项照样输出（空串/0），对方不用判断“有没有这个键”；
+- 字段名固定，缺项照样输出（空串/0），对方不用判断“有没有这个键”；`process` 段只在凭据有效或
+  本机来源时出现；
+- `/active` 的外部发现协议字段（`code:2000`、`uid:-1`、`lanServerType:2`、`acceptRemoteCtrl:2` 等）
+  集中在 `info.cpp` 的 `buildActiveJson` 生成，路由只调用它；
 - `process.path` 取运行中可执行文件的绝对路径，`process.name` 是它最后一段；版本与 commit 在构建时
   写入（没有 git 时 `commit` 为空串）；
 - `/help` 首几行是 `key: value`，程序可以先读这几行再决定读哪一节；

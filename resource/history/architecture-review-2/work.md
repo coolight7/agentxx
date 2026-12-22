@@ -692,6 +692,21 @@
     `input.send` 无会话时新建并记为默认），`testSessionStoreCommands` 加断言：
     `session.rename` 忽略 `args["id"]`、没给调用会话时回 `session_not_found`；
     `control_commands`（326 通过）与其余控制面测试全绿。更新中文 `control-plane.md` 的寻址说明。
+- 公开路由、外部协议字段与限流响应头（H-12）：
+  - `info.h` / `info.cpp` 新增 `buildPublicInfoJson`（与 `buildInfoJson` 同一份字段，去掉
+    `process` 段）与 `buildActiveJson`（外部发现协议的固定字段与身份字段集中在一处生成）；
+    `InfoInputs` 增加 `capabilities`，`makeInfoInputs` 从身份拷入 `capabilities` / `appType` /
+    `protocol`。`/active` 改为调用 `buildActiveJson`；`/info` 先按同一套 `parsePeerAuth` +
+    `authorize` 判定，凭据有效或是本机来源给完整版，否则给公开版。
+  - `GET /cli/list` 与不带 `uri`/`argv` 的 `GET /cli` 移到鉴权前，与 `/help` 一样公开；
+    带 `uri`/`argv` 的 GET 与 POST `/cli` 仍需凭据（或本机来源）。
+  - `control_auth.h` 新增 `retryAfterSeconds`（毫秒向上取整、至少 1 秒）；路由的限流分支拿
+    `allowRateLimited` 给出的 `retryAfterMs` 算 `Retry-After`，不再写死 1 秒。
+  - 回归：`test_control_commands` 的 `testCommandParamValidation` 加 `retryAfterSeconds` 与限流
+    等待时间断言；`test_control_info` 加公开信息（无 `process`）、`buildActiveJson` 与
+    `makeInfoInputs` 能力拷贝断言；`control_commands`（363）、`control_info`（116）及
+    `control_mcp` / `control_uri` / `control_identity` 全绿。更新中文 `control-plane.md` §4.1、
+    §4.3、§4.4 与 `help_text.cpp` 的 `http` / `info` 主题与目录页。
 - 删除不可用的 `remote_confirm` 确认档（H-7）：
   - `CommandSafety` 去掉 `RemoteConfirm`（只剩 `Local` / `RemoteSafe`）；`ControlPlane` 删除
     恒返 false 的 `askLocalUser` 及其调用，`allowsBySource` 去掉确认档的令牌范围分支；
@@ -724,8 +739,7 @@
   - 验证：`windows_debug_build.bat --quick all` 通过；`control_commands`（326）、`control_mcp`、
     `control_info`、`control_identity`、`control_uri`、`mcp`（421）全绿。
 - 未完成（转入后续批次或另开任务）：
-  H-3 / H-9 / H-10 / H-11 / H-12、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 /
-  I-12 / I-13。
+  H-3 / H-9 / H-10 / H-11、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
 
 ### 第 5 批：客户端与 TUI
 

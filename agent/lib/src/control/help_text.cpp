@@ -160,8 +160,8 @@ std::string helpOverview(const HelpInputs& inputs) {
     out += fmt::format("docs     {}\n", info.docs);
     out += "\n";
     out += "机器可读入口\n";
-    out += "  GET /info   进程身份, 扁平 JSON\n";
-    out += "  GET /cli    命令表与请求格式; 需要凭据, 本机回环免凭据\n";
+    out += "  GET /info   进程身份 (公开部分不含 process); 凭据有效或本机来源时含 process\n";
+    out += "  GET /cli    命令表与请求格式自描述 (公开, 与 /cli/list 同一份)\n";
     out += "\n";
     out += "主题 (GET /help?topic=<名字>)\n";
     out += "  http        路由、凭据、限流、状态码、/cli 接口\n";
@@ -176,7 +176,8 @@ std::string helpOverview(const HelpInputs& inputs) {
     out += "  all         全部主题\n";
     out += "\n";
     out += "HTTP /cli 接口的细节见 topic=http; topic=cli 指命令行程序。\n";
-    out += "/active 使用局域网发现协议的格式; /info 与 /help 不需要凭据。\n";
+    out += "/active 使用局域网发现协议的格式; /help 与命令表自描述 (/cli、/cli/list) 不需要凭据;\n";
+    out += "/info 的公开部分同样不需要凭据, process 段需本机来源或有效凭据。\n";
     return out;
 }
 
@@ -199,14 +200,15 @@ std::string helpTopic(const HelpInputs& inputs, std::string_view topic) {
         out += "HTTP 接口\n\n";
         out += "公开\n";
         out += "  GET /active   设备信息与存活, 发现协议格式\n";
-        out += "  GET /info     进程身份, 字段见 topic=info\n";
-        out += "  GET /help     本说明, ?topic=<名字> 取单节\n\n";
+        out += "  GET /info     进程身份 (公开部分不含 process), 字段见 topic=info\n";
+        out += "  GET /help     本说明, ?topic=<名字> 取单节\n";
+        out += "  GET /cli      命令表与请求格式自描述 (无 uri/argv 时)\n";
+        out += "  GET /cli/list 与 GET /cli 相同\n\n";
         out += "需要凭据 (本机回环免凭据)\n";
-        out += "  GET  /cli           命令表与请求格式自描述\n";
-        out += "  GET  /cli/list      与 GET /cli 相同\n";
         out += "  GET  /cli/ping      存活与就绪\n";
         out += "  POST /cli           执行命令\n";
         out += "  GET  /cli?uri=...   按链接执行\n";
+        out += "  GET  /cli?argv=...  按启动参数执行\n";
         out += "  GET  /cli/stream    SSE 事件流, 必须带凭据\n";
         out += "  GET  /auth/token    签发远程令牌, 仅回环来源\n";
         out += "  POST /mcp           MCP JSON-RPC, 见 topic=mcp\n\n";
@@ -216,7 +218,8 @@ std::string helpTopic(const HelpInputs& inputs, std::string_view topic) {
         out += "  ?password=<凭据>\n";
         out += "  兼容旧名: X-Agentxx-Token, Token, ?token=\n\n";
         out += "限流\n";
-        out += "  按来源地址计数: /cli 每分钟 60 次, /mcp 每分钟 240 次\n\n";
+        out += "  按来源地址计数: /cli 每分钟 60 次, /mcp 每分钟 240 次\n";
+        out += "  超限回 429, Retry-After 为还需等待的秒数\n\n";
         out += "状态码\n";
         out += "  200  请求已受理; 命令失败同样返回 200, 看响应体 ok\n";
         out += "  400  请求体不合法或缺少 cmd\n";
@@ -250,6 +253,7 @@ std::string helpTopic(const HelpInputs& inputs, std::string_view topic) {
         out += "  runtime{id, mode, startedAtMs}\n";
         out += "  port, endpoints, help, docs\n\n";
         out += "  appType: 0 未知, 1 musicxx, 2 lumenxx, 3 agentxx\n";
+        out += "  process 只在凭据有效或本机来源时返回; 公开请求得到同一份 JSON 但去掉 process\n";
         out += "  process.path 为运行中可执行文件的绝对路径, process.name 为其末段\n";
         out += "  commit 在构建时写入, 无 git 时为空字符串\n";
         out += "  endpoints 列出本进程实际提供的路径\n";

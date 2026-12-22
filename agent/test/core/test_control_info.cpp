@@ -121,6 +121,39 @@ TestResult testControlInfo() {
         XX_TEST_EXPECT_EQ(infoNoGit.value("commit", std::string{"x"}), std::string{});
     }
 
+    // ---- 公开部分与 /active 外部协议字段 ----
+    {
+        auto sample         = sampleInputs();
+        sample.capabilities = {"agent", "sessions"};
+        const auto pub      = control::buildPublicInfoJson(sample);
+        XX_TEST_EXPECT_FALSE(pub.contains("process"));
+        XX_TEST_EXPECT_EQ(pub.value("version", std::string{}), std::string{"2026.1011.0"});
+        XX_TEST_EXPECT_EQ(pub.value("port", 0), 7811);
+        XX_TEST_EXPECT_EQ(
+            pub.value("runtime", utilxx_base::Json::object()).value("id", std::string{}),
+            std::string{"ax-1234abcd"}
+        );
+
+        const auto active = control::buildActiveJson(sample);
+        XX_TEST_EXPECT_EQ(active.value("code", 0), 2000);
+        XX_TEST_EXPECT_EQ(active.value("tip", std::string{"?"}), std::string{});
+        const auto data = active.value("data", utilxx_base::Json::object());
+        XX_TEST_EXPECT_EQ(data.value("clientId", std::string{}), std::string{"ax-1234abcd"});
+        XX_TEST_EXPECT_EQ(data.value("appType", 0), 3);
+        XX_TEST_EXPECT_EQ(data.value("uid", 0), -1);
+        XX_TEST_EXPECT_EQ(data.value("lanServerType", 0), 2);
+        XX_TEST_EXPECT_EQ(data.value("acceptRemoteCtrl", 0), 2);
+        XX_TEST_EXPECT_EQ(data.value("app", std::string{}), std::string{"agentxx"});
+        XX_TEST_EXPECT_EQ(data.value("appVersion", std::string{}), std::string{"2026.1011.0"});
+        XX_TEST_EXPECT_EQ(data.value("name", std::string{}), std::string{"HOST"});
+        XX_TEST_EXPECT_EQ(data.value("deviceId", std::string{}), std::string{"dev-1"});
+        XX_TEST_EXPECT_EQ(data.value("mode", std::string{}), std::string{"server"});
+        XX_TEST_EXPECT_EQ(
+            data.value("capabilities", utilxx_base::Json::array()).size(),
+            size_t{2}
+        );
+    }
+
     // ---- 从身份组装: 形态决定 /agent ----
     {
         control::RuntimeIdentity identity;
@@ -132,11 +165,13 @@ TestResult testControlInfo() {
         identity.displayName     = "HOST";
         identity.platform        = "windows";
         identity.startedAtMs     = 10;
+        identity.capabilities    = {"agent", "events"};
 
         const auto server = control::makeInfoInputs(identity, 8000, "/x/agentxx", "server");
         XX_TEST_EXPECT_EQ(server.version, std::string{"1.2.3"});
         XX_TEST_EXPECT_EQ(server.port, 8000);
         XX_TEST_EXPECT_EQ(server.exePath, std::string{"/x/agentxx"});
+        XX_TEST_EXPECT_EQ(server.capabilities.size(), size_t{2});
         bool hasAgent = false;
         for (const auto& path : server.endpoints) {
             hasAgent = hasAgent || path == "/agent";

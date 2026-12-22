@@ -108,6 +108,14 @@ private:
     std::shared_ptr<util::SettingsDb> db_;
 };
 
+/// 限流等待毫秒数 → `Retry-After` 头的秒数 (向上取整, 至少 1 秒)
+inline int64_t retryAfterSeconds(int64_t retryAfterMs) {
+    if (retryAfterMs <= 0) {
+        return 1;
+    }
+    return (retryAfterMs + 999) / 1000;
+}
+
 /// 控制面的鉴权与频率限制
 class ControlAuth {
 public:

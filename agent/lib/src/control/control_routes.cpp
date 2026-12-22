@@ -162,51 +162,61 @@ asio::awaitable<void> handleFallback(
     const bool isGet  = req.method() == http::verb::get;
     const bool isPost = req.method() == http::verb::post;
 
+    auto sendDescription = [&]() {
+        writeJsonResponse(
+            resp,
+            200,
+            buildCliDescription(
+                makeCliDescriptionInputs(
+                    plane.identity(),
+                    static_cast<int>(plane.port()),
+                    plane.started()
+                ),
+                plane.commands()
+            )
+        );
+    };
+
     // `/active` 与 `/help` 不检查令牌: 前者只是身份与存活, 后者只是怎么调用的说明
     if (path == kRouteActive) {
         if (!isGet) {
             writeJsonResponse(resp, 405, utilxx_base::Json{{"error", "method_not_allowed"}});
             co_return;
         }
-        const auto identity = plane.identity();
-        utilxx_base::Json data = utilxx_base::Json::object();
-        data["clientId"]      = identity.runtimeId;
-        data["appType"]       = identity.appTypeId;
-        data["version"]       = identity.controlProtocol;
-        data["httpPort"]      = static_cast<int>(plane.port());
-        data["uid"]           = -1;
-        data["name"]          = identity.displayName;
-        data["viewName"]      = identity.displayName;
-        data["platform"]      = identity.platform;
-        data["lanServerType"] = 2;
-        data["acceptRemoteCtrl"] = 2;
-        data["runtimeId"]        = identity.runtimeId;
-        data["deviceId"]         = identity.deviceId;
-        data["mode"]             = plane.config().mode;
-        data["app"]              = std::string{kAppName};
-        data["appVersion"]       = identity.appVersion;
-        data["startedAtMs"]      = identity.startedAtMs;
-        data["capabilities"]     = utilxx_base::Json::array();
-        for (const auto& cap : identity.capabilities) {
-            data["capabilities"].push_back(cap);
-        }
-        utilxx_base::Json body = utilxx_base::Json::object();
-        body["code"]           = 2000;
-        body["tip"]            = "";
-        body["data"]           = std::move(data);
-        writeJsonResponse(resp, 200, body);
+        const auto inputs = makeInfoInputs(
+            plane.identity(),
+            static_cast<int>(plane.port()),
+            {},
+            plane.config().mode
+        );
+        writeJsonResponse(resp, 200, buildActiveJson(inputs));
         co_return;
     }
 
-    // ---- /info (免鉴权: 只回答“我是谁、跑的是哪个可执行文件”) ----
+    // ---- /info (公开部分免鉴权; 凭据有效或是本机来源时多给 process) ----
     if (path == kRouteInfo) {
         if (!isGet) {
             writeJsonResponse(resp, 405, utilxx_base::Json{{"error", "method_not_allowed"}});
             co_return;
         }
-        const auto inputs
-            = makeInfoInputs(plane.identity(), static_cast<int>(plane.port()), currentExecutablePath(), plane.config().mode);
-        writeJsonResponse(resp, 200, buildInfoJson(inputs));
+        const auto inputs = makeInfoInputs(
+            plane.identity(),
+            static_cast<int>(plane.port()),
+            currentExecutablePath(),
+            plane.config().mode
+        );
+        const auto peerAuth = parsePeerAuth(req, peer);
+        AuthRequest authRequest;
+        authRequest.peer       = peerAuth.peer;
+        authRequest.local      = peerAuth.local;
+        authRequest.credential = peerAuth.credential;
+        authRequest.allowAsk   = false;
+        authRequest.safety     = CommandSafety::RemoteSafe;
+        if (plane.auth().authorize(authRequest).ok) {
+            writeJsonResponse(resp, 200, buildInfoJson(inputs));
+        } else {
+            writeJsonResponse(resp, 200, buildPublicInfoJson(inputs));
+        }
         co_return;
     }
 
@@ -261,13 +271,28 @@ asio::awaitable<void> handleFallback(
         co_return;
     }
 
-    if (path != kRouteCli && path != kRouteCliPing && path != kRouteCliList
+    // ---- 自描述与 /help 一样公开: GET /cli/list 与不带 uri/argv 的 GET /cli ----
+    if (path == kRouteCliList) {
+        if (!isGet) {
+            writeJsonResponse(resp, 405, utilxx_base::Json{{"error", "method_not_allowed"}});
+            co_return;
+        }
+        sendDescription();
+        co_return;
+    }
+    if (path == kRouteCli && isGet && queryParam(req.target(), "uri").empty()
+        && queryParam(req.target(), "argv").empty()) {
+        sendDescription();
+        co_return;
+    }
+
+    if (path != kRouteCli && path != kRouteCliPing
         && path != kRouteAuthToken && path != kRouteMcp) {
         writeJsonResponse(resp, 404, utilxx_base::Json{{"error", "not_found"}});
         co_return;
     }
 
-    // 鉴权 (远程确认类命令在 runCommand 里另判)
+    // 鉴权
     const auto peerAuth = parsePeerAuth(req, peer);
     AuthRequest authRequest;
     authRequest.peer       = peerAuth.peer;
@@ -296,8 +321,9 @@ asio::awaitable<void> handleFallback(
     const std::string rateKey = peerAuth.local ? "local" : peerAuth.peer;
     const int         rateLimit
         = path == kRouteMcp ? kCliRateLimitPerMinute * 4 : kCliRateLimitPerMinute;
-    if (!plane.auth().allowRateLimited(rateKey, rateLimit)) {
-        resp.set("Retry-After", "1");
+    int64_t retryAfterMs = 0;
+    if (!plane.auth().allowRateLimited(rateKey, rateLimit, &retryAfterMs)) {
+        resp.set("Retry-After", std::to_string(retryAfterSeconds(retryAfterMs)));
         writeJsonResponse(resp, 429, utilxx_base::Json{{"error", "rate_limited"}});
         co_return;
     }
@@ -328,27 +354,6 @@ asio::awaitable<void> handleFallback(
             body["error"]["message"] = outcome.message;
         }
         writeJsonResponse(resp, 200, body);
-        co_return;
-    }
-
-    // ---- /cli/list (与 GET /cli 同一份自描述) ----
-    if (path == kRouteCliList) {
-        if (!isGet) {
-            writeJsonResponse(resp, 405, utilxx_base::Json{{"error", "method_not_allowed"}});
-            co_return;
-        }
-        writeJsonResponse(
-            resp,
-            200,
-            buildCliDescription(
-                makeCliDescriptionInputs(
-                    plane.identity(),
-                    static_cast<int>(plane.port()),
-                    plane.started()
-                ),
-                plane.commands()
-            )
-        );
         co_return;
     }
 
@@ -436,19 +441,8 @@ asio::awaitable<void> handleFallback(
             } else if (auto argv = queryParam(req.target(), "argv"); !argv.empty()) {
                 wrapper["argv"] = parseJsonSafe(argv);
             } else {
-                // 什么都不带就是问“怎么调我”: 与 /cli/list 同一份内容
-                writeJsonResponse(
-                    resp,
-                    200,
-                    buildCliDescription(
-                        makeCliDescriptionInputs(
-                            plane.identity(),
-                            static_cast<int>(plane.port()),
-                            plane.started()
-                        ),
-                        plane.commands()
-                    )
-                );
+                // 不带参数的自描述已在鉴权前直接返回
+                writeJsonResponse(resp, 400, utilxx_base::Json{{"error", "missing_cmd"}});
                 co_return;
             }
             bodyText = wrapper.dump();

@@ -48,6 +48,9 @@ struct InfoInputs {
 
     /// 本进程对外提供的 HTTP 路径
     std::vector<std::string> endpoints;
+
+    /// 能力声明 (`agent` / `sessions` / `models` / `mcp` / `events`)
+    std::vector<std::string> capabilities;
 };
 
 /// 可执行文件名 (路径最后一段; 同时认 `/` 与 `\`)
@@ -63,9 +66,15 @@ InfoInputs makeInfoInputs(
     std::string            mode
 );
 
-/// 组装 `/info` 的 JSON
+/// 组装 `/info` 的 JSON (完整内容, 含 `process`: 可执行文件路径与进程号)
 /// - 空字符串字段照样输出 (调用方不用判断缺失), 只有可空的结构体按"没有就不出现"
 utilxx_base::Json buildInfoJson(const InfoInputs& inputs);
+
+/// 组装公开部分的 `/info` JSON: 不含 `process` (可执行文件路径与进程号要有凭据或本机来源才给)
+utilxx_base::Json buildPublicInfoJson(const InfoInputs& inputs);
+
+/// 组装 `/active` 的 JSON (外部发现协议固定字段 + 本进程身份)
+utilxx_base::Json buildActiveJson(const InfoInputs& inputs);
 
 } // namespace control
 } // namespace agentxx
