@@ -332,7 +332,8 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 - 命令实现集中在 `ControlCommands`（声明在 `control/command_handlers.h`；`commands_common.cpp`
   定位默认根与会话，`commands_session.cpp` 是会话 / 输入 / 权限 / 中断，`commands_app.cpp` 是
   `app.*` / `model.*` / `tool.*` / `async.*` / `event.*`，`commands_lan.cpp` 是局域网相关），
-  只做参数转换与结果整理，业务判断仍在端点与会话运行时里；内置命令表在 `builtin_commands.cpp`；
+  只做参数转换与结果整理，业务判断仍在端点与会话运行时里；内置命令表在 `builtin_commands.cpp`，
+  按 `app` / `session` / `input` / `model` / `permission` / `tool` / `lan` / `agent` 八个域注册；
 - `ControlPlane` 保留命令表、参数检查、安全级别、令牌范围、审计与 `runCommand` /
   `runCommandEnvelope`；HTTP 路由与事件流在 `control_routes.*` / `control_stream.*`；鉴权、发现、
   设备存储、深链接、链接注册与 MCP 桥各有自己的文件；

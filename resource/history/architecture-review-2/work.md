@@ -692,8 +692,16 @@
     `input.send` 无会话时新建并记为默认），`testSessionStoreCommands` 加断言：
     `session.rename` 忽略 `args["id"]`、没给调用会话时回 `session_not_found`；
     `control_commands`（326 通过）与其余控制面测试全绿。更新中文 `control-plane.md` 的寻址说明。
+- `registerBuiltinCommands` 按业务域拆分（H-14）：
+  - `builtin_commands.cpp` 新增 `BuiltinRegistrar`：统一把处理函数包成弱引用回调并入表，
+    命令定义只写名字、说明、安全级别、参数表与处理函数；`registerBuiltinCommands()` 只调用
+    八个域函数（`registerAppCommands` / `registerSessionCommands` / `registerInputCommands` /
+    `registerModelCommands` / `registerPermissionCommands` / `registerToolCommands` /
+    `registerLanCommands` / `registerAgentCommands`），命令清单与参数表内容不变。
+  - 验证：`windows_debug_build.bat --quick all` 通过；`control_commands`（326）、`control_mcp`、
+    `control_info`、`control_identity`、`control_uri`、`mcp`（421）全绿。
 - 未完成（转入后续批次或另开任务）：
-  H-3 / H-7 / H-9 / H-10 / H-11 / H-12 / H-14 与 H-5 其余（解析与 HTTP
+  H-3 / H-7 / H-9 / H-10 / H-11 / H-12 与 H-5 其余（解析与 HTTP
   小工具合并）、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
 
 ### 第 5 批：客户端与 TUI
