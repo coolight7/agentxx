@@ -824,7 +824,8 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
     (agent_tui 的 onLanguageChange → MessageListComponent::invalidateCache)
   - 屏幕上方 toast 提示
   - 鼠标拖选复制: 左键拖选后松开复制到系统剪贴板 (Windows 走 Win32 API,
-    其他平台走 OSC 52 转义序列, 依赖终端支持; 复制结果经 toast 提示)
+    其他平台走 OSC 52 转义序列, 依赖终端支持: stdout 不是终端时不写并报失败;
+    复制结果经 toast 提示)
   - 自动滚动吸附底部 (Scrollable 组件)
   - 系统资源占用 (CPU/内存) 与 CodeGraph 索引状态: 渲染已迁移到对应插件的
     client 侧 (agentxx_system_monitor 侧边栏 Info 栏段落 + 命令 /sysinfo /

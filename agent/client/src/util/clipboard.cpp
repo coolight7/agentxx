@@ -11,8 +11,16 @@ bool copyTextToSystemClipboard(std::string_view text) {
     if (text.empty()) {
         return false;
     }
-    // OpenClipboard(nullptr): 不关联具体窗口, 供无 GUI 窗口句柄的线程使用
-    if (!OpenClipboard(nullptr)) {
+    // 别的进程可能正开着剪贴板: OpenClipboard 会暂时失败, 等一小会儿再试几次
+    bool opened = false;
+    for (int attempt = 0; attempt < 5 && !opened; ++attempt) {
+        if (OpenClipboard(nullptr)) {
+            opened = true;
+            break;
+        }
+        Sleep(10);
+    }
+    if (!opened) {
         return false;
     }
     EmptyClipboard();
@@ -52,10 +60,17 @@ bool copyTextToSystemClipboard(std::string_view text) {
 
 #else
 
+#include <unistd.h>
+
 namespace agentxx::client {
 
 bool copyTextToSystemClipboard(std::string_view text) {
     if (text.empty()) {
+        return false;
+    }
+    // OSC 52 只有终端会解释; stdout 不是终端时写出去只是一串看不见的转义字符,
+    // 不算复制成功
+    if (::isatty(STDOUT_FILENO) != 1) {
         return false;
     }
     // ESC ] 52 ; c ; <base64> BEL — 无可见输出, 与 FTXUI 屏幕刷新流交错安全

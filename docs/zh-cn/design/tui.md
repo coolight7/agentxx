@@ -570,10 +570,11 @@ Info tab 底部三行: 工作目录行、`Agentxx <版本> · 连接方式` 行,
   点击按钮或 Enter 触发主程序的 `onDownload`: 经
   [open_url.h](/agent/client/include/agentxx-client/util/open_url.h) 的
   `openUrlInBrowser` 交给系统默认程序打开浏览器 (Windows `ShellExecuteW` /
-  macOS `open` / Android `termux-open-url` 回退 `xdg-open` / 其它 `xdg-open`,
-  后台线程执行不阻塞 UI); 打开成功则弹窗关闭
+  macOS `open` / Android `termux-open-url` 回退 `xdg-open` / 其它 `xdg-open`;
+  其它平台只把启动器进程启动起来就返回, 不等它退出, 不卡住界面线程);
+  启动成功则弹窗关闭
   (关闭经 UI 动作队列延后到事件处理返回后, 避免在弹窗自己的事件处理里析构弹窗),
-  链接未通过校验 (非 http/https 或含可注入 shell 的字符) 时保留弹窗并 toast。
+  链接未通过校验或启动器没启动起来时保留弹窗并 toast。
   与"关于"弹窗一样是**替换**当前模态 (打开时设置弹窗关闭, 关闭后回到主界面)。
 - 测试: 版本解析/比较、失败路径与链接校验 `agentxx_test update_check`; 本地 HTTP
   服务端全流程 (302 / JSON / 404 / 旧版本) 在 `agentxx_test http`; 设置条目、更新提示

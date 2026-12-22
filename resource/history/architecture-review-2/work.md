@@ -994,9 +994,17 @@
   （Python）验证 `ping` / `info` / `commands` 在 `controlProtocol` 不一致时退出码 5、
   一致时 0（含 `--json`），同一进程内连续两次请求（`status`）与 `watch --for 1` 事件流
   共用 `io_context` 正常。
+- 打开链接与剪贴板（L-13 其余）：`open_url.cpp` 去掉 detached 线程，改成就地启动并返回
+  启动结果——Windows 直接看 `ShellExecuteW` 的返回值，其它平台由 `launchDetached()`
+  两次 fork：中间子进程由这里 `waitpid` 收回，最终子进程 exec 后交给系统回收
+  （`FD_CLOEXEC` 管道写端向父进程报 exec 成败，输出重定向到 `/dev/null`），
+  Android 先试 `termux-open-url` 再回退 `xdg-open`；`isOpenableUrl` 注释不再提 shell 单引号。
+  `clipboard.cpp`：Windows 的 `OpenClipboard` 失败时休眠 10ms 重试至多 5 次；非 Windows 的
+  OSC 52 写入前先 `isatty(STDOUT_FILENO)`，输出被重定向时返回 false。
+- 验证（L-13）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+  boundaries update_check` 全绿（25 + 76 通过）。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
   L-3（未用配置加载入口与默认值集中）、
-  L-13 其余（打开链接的 detach 线程与剪贴板判断终端）、
   L-14（训练模式）、M-1 / M-2 / M-3 / M-5 / M-6 / M-7 / M-8 / M-9 / M-10 / M-11 与 M-4
   剩余（confirm 后的表单状态仍由 releaseInterruptChannel 回收）、M-12 其余（测试辅助入口
   与扩展名表）、N-1（`renderItemRows` 拆分）、N-2（Markdown / Diff 行数估算）、N-8（渲染层
