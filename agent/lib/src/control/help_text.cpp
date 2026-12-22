@@ -18,8 +18,8 @@ void appendCommands(std::string& out, const HelpInputs& inputs) {
     const auto names = inputs.commands->names();
     out += fmt::format("命令表 {} 条, 与 /cli/list 同源\n\n", names.size());
     for (const auto& name : names) {
-        const auto* spec = inputs.commands->find(name);
-        if (spec == nullptr) {
+        const auto spec = inputs.commands->find(name);
+        if (!spec) {
             continue;
         }
         out += fmt::format(
@@ -53,8 +53,8 @@ void appendMcp(std::string& out, const HelpInputs& inputs) {
     }
     std::vector<std::string> tools;
     for (const auto& name : inputs.commands->names()) {
-        const auto* spec = inputs.commands->find(name);
-        if (spec != nullptr && McpBridge::mcpExposed(*spec)) {
+        const auto spec = inputs.commands->find(name);
+        if (spec && McpBridge::mcpExposed(*spec)) {
             tools.push_back(McpBridge::toolNameOf(name));
         }
     }

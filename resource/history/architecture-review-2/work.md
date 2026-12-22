@@ -647,12 +647,19 @@
     `plugin_feature`、`plugins`、`plugin_runtime`、`plugin_sdk`、`plugin_bridge`、`plugin_cleanup`、
     `feature_points`、`boundaries`（24 条规则）全绿（2637 通过）；同步更新中英文
     `plugins.md` 与中文 `control-plane.md`。
+- 命令表线程安全（H-2）：`CommandRegistry` 内部改 `mutable std::shared_mutex` 读写锁，表项存
+  `std::shared_ptr<CommandSpec>`；`find()` 返回 `std::shared_ptr<const CommandSpec>`（共享的不可变
+  定义），`add` / `remove` / `removeBySource` 取写锁，`find` / `describeAll` / `names` / `size`
+  取读锁；调用点（`control_plane.cpp`、`commands_app.cpp`、`mcp_bridge.cpp`、`help_text.cpp`、
+  `plugin_control_port.cpp`）改持共享定义。回归：`test_control_commands` 新增
+  `testCommandRegistryConcurrentAccess`（4 线程并发 add/find/remove/describeAll/names/size，清理后
+  按来源批量移除归零）；`control_commands`（184 通过）。更新中文 `control-plane.md` §3.4 的线程说明。
 - 验证：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn` 的
   `a2a`（207 通过）、`acp`（79 通过）、`cancel`（46）、`agent`（217）、`agent_host`
   （271）、`subagent_tool`（143）、`mcp`（421）、`http`（406）、
   `openai_provider`（573）、`anthropic_provider`（294）全绿。
 - 未完成（转入后续批次或另开任务）：
-  H-2 / H-3 / H-4 / H-7 / H-8 / H-9 / H-10 / H-11 / H-12 / H-14 与 H-5 其余（解析与 HTTP
+  H-3 / H-4 / H-7 / H-8 / H-9 / H-10 / H-11 / H-12 / H-14 与 H-5 其余（解析与 HTTP
   小工具合并）、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
 
 ### 第 5 批：客户端与 TUI

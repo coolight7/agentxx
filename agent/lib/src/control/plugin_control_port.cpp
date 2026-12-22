@@ -632,8 +632,7 @@ public:
         if (request.timeoutMs > 0) {
             effectiveTimeoutMs = request.timeoutMs;
         } else if (request.timeoutMs == 0) {
-            if (const auto* targetSpec = plane->commands().find(normalized.cmd);
-                targetSpec != nullptr) {
+            if (const auto targetSpec = plane->commands().find(normalized.cmd); targetSpec) {
                 effectiveTimeoutMs = targetSpec->defaultTimeoutMs;
             }
         }

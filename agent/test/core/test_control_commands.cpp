@@ -1076,7 +1076,7 @@ asio::awaitable<void> testPluginCommandPort() {
     // 4) 插件执行体受理后按默认超时失败; 参数文本传到插件执行体
     FakePluginCommandState echoState;
     XX_TEST_EXPECT_EQ(registerFake("echo", 0, &fakePluginCommandExecute, &echoState), std::string{});
-    auto* echoSpec = fx->plane->commands().find("plugin.demo_ctrl_plugin.echo");
+    auto echoSpec = fx->plane->commands().find("plugin.demo_ctrl_plugin.echo");
     XX_TEST_EXPECT_TRUE(echoSpec != nullptr);
     if (echoSpec != nullptr) {
         XX_TEST_EXPECT_EQ(
@@ -1166,6 +1166,54 @@ asio::awaitable<void> testPluginCommandPort() {
     co_return;
 }
 
+asio::awaitable<void> testCommandRegistryConcurrentAccess() {
+    agentxx::control::CommandRegistry registry;
+    std::atomic<int>                   missing{0};
+
+    auto worker = [&registry, &missing](int index) {
+        for (int i = 0; i < 200; ++i) {
+            const std::string name
+                = fmt::format("plugin.t{}.cmd{}", index, i % 5);
+            agentxx::control::CommandSpec spec;
+            spec.name    = name;
+            spec.source  = fmt::format("plugin.t{}", index);
+            spec.faces   = agentxx::control::CommandFace::Http
+                           | agentxx::control::CommandFace::Plugin;
+            spec.handler = [](agentxx::control::CommandCall&)
+                -> asio::awaitable<agentxx::control::CommandOutcome> {
+                co_return agentxx::control::CommandOutcome::success();
+            };
+            std::string error;
+            registry.add(std::move(spec), &error);
+            if (!registry.find(name) || registry.find(name)->handler == nullptr) {
+                missing.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (i % 2 == 0) {
+                registry.remove(name);
+            }
+            if (i % 7 == 0) {
+                (void)registry.describeAll();
+            }
+            (void)registry.names();
+            (void)registry.size();
+        }
+    };
+
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back(worker, t);
+    }
+    for (auto& th : threads) {
+        th.join();
+    }
+    XX_TEST_EXPECT_EQ(missing.load(), 0);
+    for (int t = 0; t < 4; ++t) {
+        registry.removeBySource(fmt::format("plugin.t{}", t));
+    }
+    XX_TEST_EXPECT_EQ(registry.size(), size_t{0});
+    co_return;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -1180,6 +1228,7 @@ asio::awaitable<TestResult> run_control_command_tests() {
     co_await testSessionStoreCommands();
     co_await testEventStreamObserver();
     co_await testPluginCommandPort();
+    co_await testCommandRegistryConcurrentAccess();
     co_return TestResult{g_cc_passed, g_cc_failed};
 }
 

@@ -3,6 +3,7 @@
 #include "agentxx/control/constants.h"
 #include <algorithm>
 #include <cctype>
+#include <mutex>
 
 namespace agentxx {
 namespace control {
@@ -56,11 +57,12 @@ bool CommandRegistry::add(CommandSpec spec, std::string* error) {
     if (!spec.handler) {
         return fail("命令缺少处理函数");
     }
+    std::unique_lock lock{mutex_};
     if (commands_.contains(spec.name)) {
         return fail("命令已存在: " + spec.name);
     }
     const std::string name = spec.name;
-    commands_.emplace(name, std::move(spec));
+    commands_.emplace(name, std::make_shared<CommandSpec>(std::move(spec)));
     if (error != nullptr) {
         error->clear();
     }
@@ -68,13 +70,15 @@ bool CommandRegistry::add(CommandSpec spec, std::string* error) {
 }
 
 bool CommandRegistry::remove(std::string_view name) {
+    std::unique_lock lock{mutex_};
     return commands_.erase(std::string{name}) > 0;
 }
 
 size_t CommandRegistry::removeBySource(std::string_view source) {
-    size_t removed = 0;
+    std::unique_lock lock{mutex_};
+    size_t           removed = 0;
     for (auto it = commands_.begin(); it != commands_.end();) {
-        if (it->second.source == source) {
+        if (it->second->source == source) {
             it = commands_.erase(it);
             ++removed;
         } else {
@@ -84,21 +88,24 @@ size_t CommandRegistry::removeBySource(std::string_view source) {
     return removed;
 }
 
-const CommandSpec* CommandRegistry::find(std::string_view name) const {
-    auto it = commands_.find(std::string{name});
-    return it == commands_.end() ? nullptr : &it->second;
+std::shared_ptr<const CommandSpec> CommandRegistry::find(std::string_view name) const {
+    std::shared_lock lock{mutex_};
+    auto             it = commands_.find(std::string{name});
+    return it == commands_.end() ? nullptr : it->second;
 }
 
 utilxx_base::Json CommandRegistry::describeAll() const {
+    std::shared_lock lock{mutex_};
     utilxx_base::Json out = utilxx_base::Json::array();
     for (const auto& [name, spec] : commands_) {
         (void)name;
-        out.push_back(spec.describe());
+        out.push_back(spec->describe());
     }
     return out;
 }
 
 std::vector<std::string> CommandRegistry::names() const {
+    std::shared_lock lock{mutex_};
     std::vector<std::string> out;
     out.reserve(commands_.size());
     for (const auto& [name, spec] : commands_) {
@@ -106,6 +113,11 @@ std::vector<std::string> CommandRegistry::names() const {
         out.push_back(name);
     }
     return out;
+}
+
+size_t CommandRegistry::size() const {
+    std::shared_lock lock{mutex_};
+    return commands_.size();
 }
 
 } // namespace control

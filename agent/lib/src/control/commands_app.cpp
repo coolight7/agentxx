@@ -160,8 +160,8 @@ asio::awaitable<CommandOutcome> ControlCommands::cmdAppPlugins(CommandCall& call
     if (data["plugins"].is_array()) {
         std::map<std::string, std::vector<std::string>, std::less<>> bySource;
         for (const auto& name : plane_.commands().names()) {
-            const auto* spec = plane_.commands().find(name);
-            if (spec == nullptr || !spec->source.starts_with("plugin.")) {
+            const auto spec = plane_.commands().find(name);
+            if (!spec || !spec->source.starts_with("plugin.")) {
                 continue;
             }
             bySource[spec->source].push_back(name);

@@ -439,8 +439,8 @@ asio::awaitable<CommandOutcome>
     if (call.sessionId.empty()) {
         call.sessionId = defaultSessionId_;
     }
-    const auto* spec = commands_.find(name);
-    if (spec == nullptr) {
+    const auto spec = commands_.find(name);
+    if (!spec) {
         co_return CommandOutcome::failure(
             CommandError::UnknownCmd,
             "命令不存在: " + name
@@ -534,8 +534,8 @@ std::string ControlPlane::registerPluginCommand(CommandSpec spec) {
 }
 
 bool ControlPlane::unregisterPluginCommand(std::string_view name) {
-    const auto* spec = commands_.find(name);
-    if (spec == nullptr || spec->source == "builtin") {
+    const auto spec = commands_.find(name);
+    if (!spec || spec->source == "builtin") {
         return false;
     }
     return commands_.remove(name);

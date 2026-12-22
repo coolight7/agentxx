@@ -79,8 +79,8 @@ utilxx_base::Json McpBridge::listTools(const CommandRegistry& registry) {
     tools.push_back(std::move(generic));
 
     for (const auto& name : registry.names()) {
-        const auto* spec = registry.find(name);
-        if (spec == nullptr || !mcpExposed(*spec)) {
+        const auto spec = registry.find(name);
+        if (!spec || !mcpExposed(*spec)) {
             continue;
         }
         utilxx_base::Json item = utilxx_base::Json::object();
@@ -108,8 +108,8 @@ bool McpBridge::mcpExposed(const CommandSpec& spec) {
 
 std::string
     McpBridge::checkGenericTarget(const CommandRegistry& registry, std::string_view command) {
-    const auto* spec = registry.find(command);
-    if (spec == nullptr) {
+    const auto spec = registry.find(command);
+    if (!spec) {
         return fmt::format("未知命令: {} (先调 app.commands 看命令表)", std::string{command});
     }
     if (!spec->hasFace(CommandFace::Mcp)) {
@@ -234,8 +234,8 @@ asio::awaitable<utilxx_base::Json> McpBridge::handle(
                     fmt::format("未知工具: {} (先调 tools/list)", toolName)
                 );
             }
-            const auto* spec = plane.commands().find(command);
-            if (spec == nullptr || !mcpExposed(*spec)) {
+            const auto spec = plane.commands().find(command);
+            if (!spec || !mcpExposed(*spec)) {
                 co_return errorResponse(
                     id,
                     kInvalidParams,

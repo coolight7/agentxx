@@ -140,6 +140,8 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 - 只读视图不经过命令表：`GET /cli`、`/cli/list` 用 `CommandRegistry::describeAll()`，
   `GET /cli/ping` 就是 `app.ping` 命令，`GET /info`、`GET /help`、`GET /active` 是身份与
   发现接口；`/agent` 是另一套 wire 协议（见 §9）。
+- 命令表内部用读写锁保护，HTTP 工作线程与 agent io 线程可以并发读写；`find()` 返回共享的
+  不可变定义，命令被注销后正在执行的调用仍能安全跑完。
 
 ## 4. HTTP 命令面
 
