@@ -272,10 +272,13 @@ inline bool declarePluginBroadcastNoWait(
     if (!host || !broadcasts || !broadcasts->declare_broadcast || id.empty()) {
         return false;
     }
-    const std::string decl = "{\"id\":\"" + id + "\",\"cache\":\""
-                             + (cacheLatest ? "latest" : "none") + "\",\"publish\":\""
-                             + (anyonePublish ? "anyone" : "owner") + "\"}";
-    auto              declSv = PluginStringView::from(decl.data(), decl.size());
+    // 用 JSON 对象拼声明: id 里有引号等字符也能正确转义
+    utilxx_base::Json decl = utilxx_base::Json::object();
+    decl["id"]             = id;
+    decl["cache"]          = cacheLatest ? "latest" : "none";
+    decl["publish"]        = anyonePublish ? "anyone" : "owner";
+    const std::string declText = decl.dump();
+    auto              declSv   = PluginStringView::from(declText.data(), declText.size());
     PluginxxString    err{nullptr, 0};
     auto*             handle = broadcasts->declare_broadcast(host, &declSv, nullptr, nullptr, &err);
     if (err.data != nullptr) {
@@ -377,21 +380,21 @@ inline asio::awaitable<pluginxx::TableOpResult> subscribePluginBroadcastExAsync(
     co_return co_await pluginxx::asyncTableOp(
         ctx,
         co_await asio::this_coro::executor,
-        [&ctx, scope, channel = std::move(channel), handler, onEnd, ud, options = std::move(options)](
+        [ctxPtr = &ctx, scope, channel = std::move(channel), handler, onEnd, ud, options = std::move(options)](
             PluginxxOperatorCallback cb,
             void*                    opUd,
             PluginxxString*          err
         ) -> PluginxxOperatorHandle* {
-            if (channel.empty() || !handler || !ctx.host || !ctx.iface.broadcasts
-                || !ctx.iface.broadcasts->subscribe_broadcast_ex) {
+            if (channel.empty() || !handler || !ctxPtr->host || !ctxPtr->iface.broadcasts
+                || !ctxPtr->iface.broadcasts->subscribe_broadcast_ex) {
                 return nullptr;
             }
             auto idSv  = PluginStringView::from(channel.data(), channel.size());
             auto optSv = options.empty()
                              ? PluginxxStringView{nullptr, 0}
                              : PluginStringView::from(options.data(), options.size());
-            return ctx.iface.broadcasts->subscribe_broadcast_ex(
-                ctx.host,
+            return ctxPtr->iface.broadcasts->subscribe_broadcast_ex(
+                ctxPtr->host,
                 scope,
                 &idSv,
                 handler,
@@ -467,7 +470,128 @@ struct NetResult {
 
     /// 失败原因: 表入口失败给结果码名字, 业务失败给 `error: message`
     std::string error() const;
+
+private:
+
+    /// 解析后的结果对象 (同一份 `json` 只解析一次)
+    /// - `json` 被重新赋值 / 拷贝后 (缓冲地址或长度变了) 重新解析
+    /// - 空串或解析失败返回 nullptr
+    const utilxx_base::Json* parsedDoc() const;
+
+    mutable std::optional<utilxx_base::Json> parsedCache_;
+    mutable const char*                      cachedData_ = nullptr;
+    mutable std::size_t                      cachedSize_ = 0;
 };
+
+inline const utilxx_base::Json* NetResult::parsedDoc() const {
+    if (json.empty()) {
+        return nullptr;
+    }
+    if (cachedData_ != nullptr && cachedData_ == json.data() && cachedSize_ == json.size()) {
+        return parsedCache_ ? &*parsedCache_ : nullptr;
+    }
+    try {
+        parsedCache_ = utilxx_base::Json::parse(json);
+    } catch (...) {
+        parsedCache_.reset();
+    }
+    cachedData_ = json.data();
+    cachedSize_ = json.size();
+    return parsedCache_ ? &*parsedCache_ : nullptr;
+}
+
+inline bool NetResult::ok() const {
+    if (!accepted()) {
+        return false;
+    }
+    const auto* doc = parsedDoc();
+    return doc != nullptr && doc->is_object() && doc->value("ok", false);
+}
+
+inline std::string NetResult::str(std::string_view key) const {
+    const auto* doc = parsedDoc();
+    if (doc == nullptr || !doc->is_object()) {
+        return {};
+    }
+    return doc->value(key, "");
+}
+
+inline int64_t NetResult::status() const {
+    const auto* doc = parsedDoc();
+    if (doc == nullptr || !doc->is_object()) {
+        return 0;
+    }
+    return doc->value("status", int64_t{0});
+}
+
+inline std::string NetResult::error() const {
+    if (!accepted()) {
+        // 表入口码的名字取自 `pluginxx/api/result.h` 的通用段; 不在表里的只剩主程序自定义码
+        const char* name = pluginxx::result::nameOf(code);
+        return name != nullptr ? std::string{name} : std::string{"unknown"};
+    }
+    const auto* doc = parsedDoc();
+    if (doc == nullptr || !doc->is_object()) {
+        return json.empty() ? std::string{"net call failed"} : json;
+    }
+    const std::string reason  = doc->value("error", "");
+    const std::string message = doc->value("message", "");
+    if (reason.empty()) {
+        return message.empty() ? std::string{"net call failed"} : message;
+    }
+    return message.empty() ? reason : reason + ": " + message;
+}
+
+namespace detail {
+
+/// 解析结果 JSON (非法 JSON 返回空; 结果 JSON 由本层自己产出, 解析失败只可能是被截断)
+inline std::optional<utilxx_base::Json> parseNetJson(const std::string& text) {
+    if (text.empty()) {
+        return std::nullopt;
+    }
+    try {
+        return utilxx_base::Json::parse(text);
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+/// 表入口结果码的名字 (写日志 / 拼错误串用)
+///
+/// 网络表的入口码取自 `pluginxx/api/result.h` 的**通用段**, 名字也用那份表
+/// (`pluginxx::result::nameOf`), 本项目不再自己造一套。
+inline std::string_view netCodeName(int32_t code) {
+    if (const char* name = pluginxx::result::nameOf(code)) {
+        return name;
+    }
+    // 不走结果码表的只剩主程序自定义码, 名字只有它自己知道
+    return "unknown";
+}
+
+/// 广播频道声明记录 (**每个插件实例一份**)
+///
+/// `publishPluginBroadcastAsync` 用它做到每条频道只在第一次发布前声明一次:
+/// 重复声明会重置频道 (清掉缓存值、重开已结束的流)。
+class BroadcastDeclarationCache {
+public:
+    /// 是否已经为这条频道提交过声明 (成功或失败都算: 失败重复提交结果也一样)
+    bool attempted(std::string_view id) const {
+        std::lock_guard<std::mutex> lock{mutex_};
+        return ids_.contains(std::string{id});
+    }
+
+    /// 记下这条频道已提交过声明
+    void markAttempted(std::string_view id) {
+        std::lock_guard<std::mutex> lock{mutex_};
+        ids_.emplace(id);
+    }
+
+private:
+    mutable std::mutex              mutex_;
+    std::unordered_set<std::string> ids_;
+};
+
+} // namespace detail
 
 /* ==================== 插件框架 detail 名的引入 (pluginxx/kit/kit.h) ====================
  *

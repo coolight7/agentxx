@@ -226,8 +226,8 @@ inline asio::awaitable<bool> clientSubmitContentAsync(
     entry.order       = order;
     auto entryResult  = co_await clientTableAwaitAsync(
         ctx,
-        [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-            return ui->register_entry(ctx.host, &entry, cb, ud, err);
+        [ctxPtr = &ctx, ui, entry](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+            return ui->register_entry(ctxPtr->host, &entry, cb, ud, err);
         }
     );
     if (!entryResult.ok()) {
@@ -248,8 +248,8 @@ inline asio::awaitable<bool> clientSubmitContentAsync(
     content.user_data   = userData;
     auto contentResult  = co_await clientTableAwaitAsync(
         ctx,
-        [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
-            return ui->register_content(ctx.host, &content, cb, ud, err);
+        [ctxPtr = &ctx, ui, content](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+            return ui->register_content(ctxPtr->host, &content, cb, ud, err);
         }
     );
     if (!contentResult.ok()) {
@@ -262,6 +262,41 @@ inline asio::awaitable<bool> clientSubmitContentAsync(
         co_return false;
     }
     co_return true;
+}
+
+/// 注销一份内容: 先撤内容、再撤声明项 (两者用同一个 id)
+/// - 失败 (例如主程序不支持 / 已经注销) 返回 false, 不抛异常
+template<typename Ctx>
+inline asio::awaitable<bool> clientUnregisterContentByIdAsync(Ctx& ctx, std::string_view id) {
+    const auto* ui = ctx.iface.ui;
+    if (!ctx.host || !ui || id.empty()) {
+        co_return false;
+    }
+    auto idSv = PluginStringView::from(id);
+    bool ok   = true;
+    if (ui->unregister_content) {
+        auto r = co_await clientTableAwaitAsync(
+            ctx,
+            [ctxPtr = &ctx, ui, idSv](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+                return ui->unregister_content(ctxPtr->host, &idSv, cb, ud, err);
+            }
+        );
+        ok = ok && r.ok();
+    } else {
+        ok = false;
+    }
+    if (ui->unregister_entry) {
+        auto r = co_await clientTableAwaitAsync(
+            ctx,
+            [ctxPtr = &ctx, ui, idSv](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+                return ui->unregister_entry(ctxPtr->host, &idSv, cb, ud, err);
+            }
+        );
+        ok = ok && r.ok();
+    } else {
+        ok = false;
+    }
+    co_return ok;
 }
 
 } // namespace detail
@@ -391,13 +426,13 @@ inline asio::awaitable<bool> clientRegisterCommandAsync(
     auto descSv = PluginStringView::from(description);
     auto r      = co_await detail::clientTableAwaitAsync(
         ctx,
-        [&ctx, ui, &nameSv, &descSv, execute, commandData](
+        [ctxPtr = &ctx, ui, nameSv, descSv, execute, commandData](
                                                     PluginxxOperatorCallback cb,
                                                     void*                    ud,
                                                     PluginxxString*          err
                                                 ) {
             return ui->register_command(
-                ctx.host,
+                ctxPtr->host,
                 &nameSv,
                 &descSv,
                 execute,
@@ -555,25 +590,25 @@ public:
                     ctx = std::move(parsed);
                 }
             }
-            auto stringOf = [&ctx](const char* key) -> std::string {
-                const auto it = ctx.find(key);
-                return (it != ctx.end() && it->is_string()) ? it->get<std::string>()
+            auto stringOf = [ctxPtr = &ctx](const char* key) -> std::string {
+                const auto it = ctxPtr->find(key);
+                return (it != ctxPtr->end() && it->is_string()) ? it->get<std::string>()
                                                             : std::string{};
             };
             // 这次调用的数据在 `args.tool` 里; 折叠头还是展开体看
             // `values["scope:agentxx.part"]`
             static const utilxx_base::Json kEmpty = utilxx_base::Json::object();
-            const auto& args = [&ctx]() -> const utilxx_base::Json& {
-                const auto it = ctx.find("args");
-                return it != ctx.end() && it->is_object() ? *it : kEmpty;
+            const auto& args = [ctxPtr = &ctx]() -> const utilxx_base::Json& {
+                const auto it = ctxPtr->find("args");
+                return it != ctxPtr->end() && it->is_object() ? *it : kEmpty;
             }();
             const auto& tool = [&args]() -> const utilxx_base::Json& {
                 const auto it = args.find("tool");
                 return it != args.end() && it->is_object() ? *it : kEmpty;
             }();
-            const auto& values = [&ctx]() -> const utilxx_base::Json& {
-                const auto it = ctx.find("values");
-                return it != ctx.end() && it->is_object() ? *it : kEmpty;
+            const auto& values = [ctxPtr = &ctx]() -> const utilxx_base::Json& {
+                const auto it = ctxPtr->find("values");
+                return it != ctxPtr->end() && it->is_object() ? *it : kEmpty;
             }();
             auto toolStringOf = [&tool](const char* key) -> std::string {
                 const auto it = tool.find(key);
@@ -629,6 +664,8 @@ private:
 /// 注册一个工具行 (声明项 + 内容); 返回的句柄要由插件实例持有
 ///
 /// - 主程序不支持声明式界面时返回 `nullptr` (界面保持默认渲染)
+/// - 主程序保存的生成函数 `user_data` 指向这个对象: 释放句柄之前先用
+///   [clientUnregisterToolRowAsync] 注销 (或让句柄活到插件卸载)
 /// - 两条表调用都要等, 所以只能写在协程里:
 ///
 /// ```cpp
@@ -662,6 +699,18 @@ inline asio::awaitable<std::shared_ptr<ToolRow>> clientRegisterToolRowAsync(
         row.get()
     );
     co_return ok ? row : nullptr;
+}
+
+/// 注销一个工具行 (声明项 + 内容; 主程序随后的生成调用不再落到这个对象)
+///
+/// - 释放 [ToolRow] 的 `shared_ptr` 之前调用
+/// - 没有注册成功 / 已经注销时返回 false
+template<typename Ctx>
+inline asio::awaitable<bool> clientUnregisterToolRowAsync(Ctx& ctx, std::string_view toolName) {
+    if (toolName.empty()) {
+        co_return false;
+    }
+    co_return co_await detail::clientUnregisterContentByIdAsync(ctx, toolName);
 }
 
 /* ==================== 界面内容: 声明项 + 内容 ==================== */
@@ -734,7 +783,8 @@ struct ContentSpec {
 
 /// 一份界面内容: 声明项 (位置) + 内容 (生成函数 / 推送)
 ///
-/// 插件实例持它到卸载: 生成函数的状态在它身上, 提前释放会让主程序调到已销毁的对象。
+/// 插件实例持它到卸载: 生成函数的状态在它身上, 提前释放会让主程序调到已销毁的对象;
+/// 确实要提前释放时先用 [clientUnregisterContentAsync] 注销。
 class Content {
 public:
     Content(const PluginxxHost* host, const PluginxxUiIface* ui, ContentSpec spec) :
@@ -890,6 +940,18 @@ inline asio::awaitable<std::shared_ptr<Content>> clientRegisterContentAsync(
         clientRefreshContent(ctx.host, ctx.iface.ui, content->slot(), {content->id()});
     }
     co_return content;
+}
+
+/// 注销一份内容 (声明项 + 内容; 用注册时的 `id`)
+///
+/// - 释放 [Content] 的 `shared_ptr` 之前调用
+/// - 没有注册成功 / 已经注销时返回 false
+template<typename Ctx>
+inline asio::awaitable<bool> clientUnregisterContentAsync(Ctx& ctx, std::string_view id) {
+    if (id.empty()) {
+        co_return false;
+    }
+    co_return co_await detail::clientUnregisterContentByIdAsync(ctx, id);
 }
 
 
@@ -1143,7 +1205,7 @@ public:
         auto sv = PluginStringView::from(lang);
         auto r  = co_await detail::clientTableAwaitAsync(
             *this,
-            [this, &sv](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+            [this, sv](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
                 return iface.self->set_language(host, &sv, cb, ud, err);
             }
         );
@@ -1168,7 +1230,7 @@ public:
         auto txtSv = PluginStringView::from(text);
         auto r     = co_await detail::clientTableAwaitAsync(
             *this,
-            [this, &sidSv, &txtSv](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+            [this, sidSv, txtSv](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
                 return iface.session->send_user_input(host, &sidSv, &txtSv, cb, ud, err);
             }
         );
@@ -1566,7 +1628,7 @@ public:
         spec.user_data = holder.get();
         auto* timer    = clientHandleOf<AgentxxTimer>(co_await detail::clientTableAwaitAsync(
             *this,
-            [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+            [this, spec](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
                 return iface.timer->set_timer(host, &spec, cb, ud, err);
             }
         ));
@@ -1589,7 +1651,7 @@ public:
         auto id = PluginStringView::from(regionId);
         auto r  = co_await detail::clientTableAwaitAsync(
             *this,
-            [this, &id](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+            [this, id](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
                 return iface.timer->is_visible(host, &id, cb, ud, err);
             }
         );
@@ -1670,7 +1732,7 @@ public:
         spec.user_data = holder.get();
         auto* bind     = clientHandleOf<AgentxxKeybind>(co_await detail::clientTableAwaitAsync(
             *this,
-            [&](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+            [this, spec](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
                 return iface.keybind->register_keybind(host, &spec, cb, ud, err);
             }
         ));

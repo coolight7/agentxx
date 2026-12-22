@@ -1546,7 +1546,8 @@ Agentxx 客户端采用统一的分层工具特化渲染机制，TUI 核心层�
     省得多，而且内容不会闪。
   - 面板与 Info 段落交回的是块树（`{title, blocks}` / `{"blocks":[…]}` / 单块）；状态栏项是 `{"blocks":[…]}`
     （一行文本 / 一行横排片段）。旧实现的 `{"items":[…]}` 文档包装已删除（只认 `blocks` 与裸数组）。
-  - 句柄要活到实例卸载（生成函数的 `user_data` 指着它）：放进实例上下文即可。
+  - 句柄要活到实例卸载（生成函数的 `user_data` 指着它）：放进实例上下文即可；确实要提前释放时先用
+    `clientUnregisterContentAsync(ctx, id)` / `clientUnregisterToolRowAsync(ctx, 工具名)` 注销（先撤内容、再撤声明项）。
 - **三处只有这一条路径**（v5 起）：状态栏项 / 面板 / Info 段落的九个旧成员
   （`register_status_item` 一类）与三个句柄类型已删除，界面**只有一条绘制路径**（只读内容），
   也不存在“内容还没到就画旧块”的回落。仓库自带插件
@@ -3231,9 +3232,12 @@ v4 起这 7 个成员都是**异步操作约定**（见 §8.0）：返回 `Plugi
 | 订阅事件 | `declarePluginBroadcast` + `subscribePluginBroadcast`, 频道 `netEventTopic(插件 id)` |
 
 `NetResult{code, json}` 把两层状态分开: `accepted()` = 表入口成功, `ok()` = 业务成功,
-`status()` / `str(key)` 取结果字段, `error()` 拼可读原因。`NetHttpOptions` 覆盖
+`status()` / `str(key)` 取结果字段, `error()` 拼可读原因（解析后的结果对象按这份 `json` 缓存，
+`json` 被改写后重新解析）。`NetHttpOptions` 覆盖
 method / body / bodyBase64 / json / headers / contentType / format / responseType /
-timeoutMs / maxBytes / followRedirects / maxRedirects / tlsVerify。
+timeoutMs / maxBytes / followRedirects / maxRedirects / tlsVerify；
+`headers` 必须是 JSON 对象文本，非法文本按参数错误抛 `std::invalid_argument`（`netWsConnect` /
+`netHttpRespond` 直接返回 `PLUGINXX_RESULT_ERR_ARG`），不再静默丢掉请求头。
 
 ### 22.3 已迁移的插件
 

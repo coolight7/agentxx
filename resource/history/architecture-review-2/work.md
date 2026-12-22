@@ -350,12 +350,41 @@
   plugin_runtime plugin_sdk plugin_feature plugin_point plugin_broadcast plugin_net plugin_resources
   plugin_host_mount plugin_multi_mount plugin_cleanup plugin_dispatch plugin_bridge client_plugins
   boundaries`（3425 通过，含 24 条规则）全绿。
+- 后续补齐（2026-12-22，第 3 批接口头）：
+  - 异步入口按值捕（E-2）：`agent_plugin_kit.h` / `client_plugin_kit.h` / `plugin_kit.h` 里所有
+    协程入口 lambda 不再引用捕获外层帧的局部量（`ctx` 用 `ctxPtr = &ctx` 按值捕、字符串/视图/
+    spec 结构体按值拷，`clientRegisterCommandAsync`、`clientSubmitContentAsync`、计时器/快捷键
+    注册、`ClientPluginBase` 的 `setLanguageAsync` / `sendUserInputAsync` / `isRegionVisibleAsync`
+    等）；`onWorkerAsync` 把阻塞体交给 `offloadAsync` 前先把参数拷成自有字符串（协程取消后
+    工作池线程仍可能跑工作体）；`detail::tableOpAwaitAsync` 的注释写明 `start` 在提交时同步调用。
+  - 接口头去重与缓存（E-6）：删掉 `runtimeTableOpAwaitAsync` 副本（保留一份
+    `detail::tableOpAwaitAsync`，调用点统一）；`ToolSchemaBuilder` 抽 `typeProp` / `addProp`；
+    `NetResult` 的访问器只解析一次（`parsedDoc` 按 `json` 的地址与长度判断缓存是否失效），
+    方法定义从 agent 侧头移到 `plugin_kit.h`（client 侧也能用）。
+  - 请求头与广播（E-5 其余）：`detail::parseHeadersObject` 解析失败抛 `std::invalid_argument`
+    （`NetHttpOptions::toArgsJson` 不再静默丢请求头；`netWsConnect` / `netHttpRespond` 返回
+    `PLUGINXX_RESULT_ERR_ARG` + `{"ok":false,"error":…}`）；`declarePluginBroadcastNoWait` 改用
+    `Json` 对象拼声明；`PluginBase` 增加每实例一份的 `detail::BroadcastDeclarationCache`，
+    `publishPluginBroadcastAsync` 每条频道只在第一次发布前声明一次（声明失败不拦发布，
+    应用频道不允许插件再声明），`declarePluginBroadcastAsync` 成功时记入。
+  - 内容注销（E-7）：新增 `clientUnregisterContentAsync(ctx, id)` /
+    `clientUnregisterToolRowAsync(ctx, toolName)`（先 `unregister_content` 再 `unregister_entry`，
+    用注册时的 id），并改 `ToolRow` / `Content` 注释说明提前释放句柄前先注销。
+  - 导出宏类型检查（E-10）：`AGENTXX_AGENT_PLUGIN_MOUNT_EXPORT` 改用
+    `detail::agentEntryCast<…>`（`static_assert` 检查入口签名，空指针仍可传），mount / unmount
+    的 lambda 按值捕；`plugin_ctx` 为空时 mount 经 `notify` 上报失败（`reportLifecycleNoContext`），
+    不再把空 host 传给 `callLifecycleEntry` 而丢失原因。
+  - 回归测试（`test_plugin_sdk.cpp`）：`NetResult` 缓存与改写 `json` 后重解析、非受理码的
+    `error()`、`toArgsJson` 非法/非对象请求头抛错、`netWsConnect` / `netHttpRespond` 的
+    `ERR_ARG` 结果、`ToolSchemaBuilder` 必填/属性/default、client 注销入口的编译期实例化。
+  - 文档：中英文 `plugins.md` 同步内容注销入口与请求头/`NetResult` 说明。
+  - 验证：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn` 跑
+    `plugin_sdk`（166 通过）、`plugin_feature`（37）、`plugin_point`（67）、`plugin_runtime`
+    （844）、`plugin_bridge`（72）、`plugin_net`（38）、`plugin_broadcast`（113）、
+    `boundaries`（24 条规则）全绿。
 - 未完成（转入后续批次或另开任务）：J-1 真实插件归属（需 `cxx_pluginxx` 暴露产出方）、
-  E-2（异步入口 lambda 引用捕获协程帧局部变量）、E-5 的其余部分（发布前每次声明、网络请求头
-  解析失败静默丢弃）、E-6（接口头公共包装提取）、E-7（`ToolRow` / `Content` 缺少注销入口）、
-  E-10（导出宏类型检查）、V-1 / V-6 / V-7 / V-8 / V-9（`ClientPluginManager` 拆分、界面缓存比较、
-  每消息解析登记表 JSON、句柄只增不减）、Q-7、R-12、T-1、U-5（插件内函数级静态状态与多实例
-  规则）。
+  V-1 / V-6 / V-7 / V-8 / V-9（`ClientPluginManager` 拆分、界面缓存比较、每消息解析登记表 JSON、
+  句柄只增不减）、Q-7、R-12、T-1、U-5（插件内函数级静态状态与多实例规则）。
 
 ### 第 4 批：协议与 provider、控制面、FFI
 

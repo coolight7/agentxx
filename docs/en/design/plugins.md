@@ -502,7 +502,9 @@ The C++ kit registers them in one coroutine call:
   broadcast id) is the **generation input**: a change asks the plugin to regenerate. The `broadcasts`
   table inside the document is the **binding name table**: a change only re-evaluates and redraws;
 - panel, Info and status documents are `{"blocks":[…]}` (a status item is a single line);
-- keep the returned handle alive until the instance unloads (the generate function's `user_data` points at it).
+- keep the returned handle alive until the instance unloads (the generate function's `user_data` points at it);
+  to release one earlier, unregister it first with `clientUnregisterContentAsync(ctx, id)` /
+  `clientUnregisterToolRowAsync(ctx, toolName)` (removes the content, then the declaration item).
 
 There is exactly one path: v5 removed the nine legacy members (`register_status_item` /
 `register_panel` / `register_info_section` and their `update_*` / `unregister_*`) together with the

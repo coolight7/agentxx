@@ -101,74 +101,6 @@ struct AgentIfaces {
     }
 };
 
-namespace detail {
-
-/// 解析结果 JSON (非法 JSON 返回空; 结果 JSON 由本层自己产出, 解析失败只可能是被截断)
-inline std::optional<utilxx_base::Json> parseNetJson(const std::string& text) {
-    if (text.empty()) {
-        return std::nullopt;
-    }
-    try {
-        return utilxx_base::Json::parse(text);
-    } catch (...) {
-        return std::nullopt;
-    }
-}
-
-/// 表入口结果码的名字 (写日志 / 拼错误串用)
-///
-/// 网络表的入口码取自 `pluginxx/api/result.h` 的**通用段**, 名字也用那份表
-/// (`pluginxx::result::nameOf`), 本项目不再自己造一套。
-inline std::string_view netCodeName(int32_t code) {
-    if (const char* name = pluginxx::result::nameOf(code)) {
-        return name;
-    }
-    // 不走结果码表的只剩主程序自定义码, 名字只有它自己知道
-    return "unknown";
-}
-
-} // namespace detail
-
-inline bool NetResult::ok() const {
-    if (!accepted()) {
-        return false;
-    }
-    const auto doc = detail::parseNetJson(json);
-    return doc.has_value() && doc->is_object() && doc->value("ok", false);
-}
-
-inline std::string NetResult::str(std::string_view key) const {
-    const auto doc = detail::parseNetJson(json);
-    if (!doc.has_value() || !doc->is_object()) {
-        return {};
-    }
-    return doc->value(key, "");
-}
-
-inline int64_t NetResult::status() const {
-    const auto doc = detail::parseNetJson(json);
-    if (!doc.has_value() || !doc->is_object()) {
-        return 0;
-    }
-    return doc->value("status", int64_t{0});
-}
-
-inline std::string NetResult::error() const {
-    if (!accepted()) {
-        return std::string{detail::netCodeName(code)};
-    }
-    const auto doc = detail::parseNetJson(json);
-    if (!doc.has_value() || !doc->is_object()) {
-        return json.empty() ? std::string{"net call failed"} : json;
-    }
-    const std::string reason  = doc->value("error", "");
-    const std::string message = doc->value("message", "");
-    if (reason.empty()) {
-        return message.empty() ? std::string{"net call failed"} : message;
-    }
-    return message.empty() ? reason : reason + ": " + message;
-}
-
 /// 只提交、不等结果的网络操作 (**动作照常执行, 结果丢弃**)
 ///
 /// - 适用: 关连接 / 心跳 / 应答这类"发出去就行"的动作, 以及析构、回调里调用;
@@ -212,6 +144,30 @@ inline NetResult netSubmit(
     return netSubmit(ctx.host, ctx.iface.net, op, argsJson);
 }
 
+
+namespace detail {
+
+/// 解析请求头 JSON 对象文本 (请求头字段拼进参数字符串前先过这里)
+/// - 空串: 视为 `{}` (没给请求头)
+/// - 非法 JSON 或不是对象: 抛 `std::invalid_argument` —— 不静默丢掉请求头,
+///   否则认证头一类字段会在发送时凭空消失
+inline utilxx_base::Json parseHeadersObject(std::string_view text, const char* what) {
+    if (text.empty()) {
+        return utilxx_base::Json::object();
+    }
+    utilxx_base::Json parsed;
+    try {
+        parsed = utilxx_base::Json::parse(text);
+    } catch (const std::exception& e) {
+        throw std::invalid_argument(fmt::format("{} must be a JSON object: {}", what, e.what()));
+    }
+    if (!parsed.is_object()) {
+        throw std::invalid_argument(fmt::format("{} must be a JSON object", what));
+    }
+    return parsed;
+}
+
+} // namespace detail
 
 /// HTTP 请求参数 (`http.fetch` / `http.download` 的入参; 只有 url 必填)
 ///
@@ -274,21 +230,13 @@ inline std::string NetHttpOptions::toArgsJson(std::string_view url) const {
             args["body"] = json; // 不是合法 JSON: 按原文发, 至少不会丢请求体
         }
     }
-    // 请求头: 传的是 JSON 对象文本; [contentType] 只在没有同名头时补上
-    utilxx_base::Json headerObj = utilxx_base::Json::object();
-    if (!headers.empty()) {
-        try {
-            auto parsed = utilxx_base::Json::parse(headers);
-            if (parsed.is_object()) {
-                headerObj = std::move(parsed);
-            }
-        } catch (...) {
-        }
-    }
-    if (!contentType.empty() && headerObj.is_object() && !headerObj.contains("Content-Type")) {
+    // 请求头: 传的是 JSON 对象文本 (非法文本抛 invalid_argument, 不静默丢头);
+    // [contentType] 只在没有同名头时补上
+    utilxx_base::Json headerObj = detail::parseHeadersObject(headers, "headers");
+    if (!contentType.empty() && !headerObj.contains("Content-Type")) {
         headerObj["Content-Type"] = contentType;
     }
-    if (headerObj.is_object() && !headerObj.empty()) {
+    if (!headerObj.empty()) {
         args["headers"] = std::move(headerObj);
     }
     if (!format.empty()) {
@@ -481,11 +429,12 @@ inline NetResult netWsConnect(
     }
     if (!headersJson.empty()) {
         try {
-            auto parsed = utilxx_base::Json::parse(headersJson);
-            if (parsed.is_object()) {
-                args["headers"] = std::move(parsed);
-            }
-        } catch (...) {
+            args["headers"] = detail::parseHeadersObject(headersJson, "headers");
+        } catch (const std::exception& e) {
+            NetResult bad;
+            bad.code = PLUGINXX_RESULT_ERR_ARG;
+            bad.json = utilxx_base::Json{{"ok", false}, {"error", e.what()}}.dump();
+            return bad;
         }
     }
     if (!subprotocols.empty()) {
@@ -571,11 +520,12 @@ inline NetResult netHttpRespond(
     args["contentType"]    = std::string{contentType};
     if (!extraHeaders.empty()) {
         try {
-            auto parsed = utilxx_base::Json::parse(extraHeaders);
-            if (parsed.is_object()) {
-                args["headers"] = std::move(parsed);
-            }
-        } catch (...) {
+            args["headers"] = detail::parseHeadersObject(extraHeaders, "extraHeaders");
+        } catch (const std::exception& e) {
+            NetResult bad;
+            bad.code = PLUGINXX_RESULT_ERR_ARG;
+            bad.json = utilxx_base::Json{{"ok", false}, {"error", e.what()}}.dump();
+            return bad;
         }
     }
     const std::string json = args.dump();
@@ -645,16 +595,11 @@ public:
         bool                       required = false,
         std::optional<std::string> defVal   = std::nullopt
     ) {
-        utilxx_base::Json prop;
-        prop["type"]        = "string";
-        prop["description"] = toolPromptArgDesc(prompt_, name, desc);
+        utilxx_base::Json prop = typeProp("string", name, desc);
         if (defVal.has_value()) {
             prop["default"] = *defVal;
         }
-        properties_[std::string(name)] = std::move(prop);
-        if (required) {
-            required_.push_back(std::string(name));
-        }
+        addProp(name, std::move(prop), required);
         return *this;
     }
 
@@ -664,16 +609,11 @@ public:
         bool                   required = false,
         std::optional<int64_t> defVal   = std::nullopt
     ) {
-        utilxx_base::Json prop;
-        prop["type"]        = "integer";
-        prop["description"] = toolPromptArgDesc(prompt_, name, desc);
+        utilxx_base::Json prop = typeProp("integer", name, desc);
         if (defVal.has_value()) {
             prop["default"] = *defVal;
         }
-        properties_[std::string(name)] = std::move(prop);
-        if (required) {
-            required_.push_back(std::string(name));
-        }
+        addProp(name, std::move(prop), required);
         return *this;
     }
 
@@ -683,16 +623,11 @@ public:
         bool                  required = false,
         std::optional<double> defVal   = std::nullopt
     ) {
-        utilxx_base::Json prop;
-        prop["type"]        = "number";
-        prop["description"] = toolPromptArgDesc(prompt_, name, desc);
+        utilxx_base::Json prop = typeProp("number", name, desc);
         if (defVal.has_value()) {
             prop["default"] = *defVal;
         }
-        properties_[std::string(name)] = std::move(prop);
-        if (required) {
-            required_.push_back(std::string(name));
-        }
+        addProp(name, std::move(prop), required);
         return *this;
     }
 
@@ -702,16 +637,11 @@ public:
         bool                required = false,
         std::optional<bool> defVal   = std::nullopt
     ) {
-        utilxx_base::Json prop;
-        prop["type"]        = "boolean";
-        prop["description"] = toolPromptArgDesc(prompt_, name, desc);
+        utilxx_base::Json prop = typeProp("boolean", name, desc);
         if (defVal.has_value()) {
             prop["default"] = *defVal;
         }
-        properties_[std::string(name)] = std::move(prop);
-        if (required) {
-            required_.push_back(std::string(name));
-        }
+        addProp(name, std::move(prop), required);
         return *this;
     }
 
@@ -723,18 +653,13 @@ public:
         bool             required  = false,
         std::string_view valueType = "string"
     ) {
-        utilxx_base::Json prop;
-        prop["type"]        = "object";
-        prop["description"] = toolPromptArgDesc(prompt_, name, desc);
+        utilxx_base::Json prop = typeProp("object", name, desc);
         if (!valueType.empty()) {
             prop["additionalProperties"] = utilxx_base::Json{
                 {"type", std::string(valueType)}
             };
         }
-        properties_[std::string(name)] = std::move(prop);
-        if (required) {
-            required_.push_back(std::string(name));
-        }
+        addProp(name, std::move(prop), required);
         return *this;
     }
 
@@ -754,14 +679,9 @@ public:
         const utilxx_base::Json& itemSchema,
         bool                     required = false
     ) {
-        utilxx_base::Json prop;
-        prop["type"]                   = "array";
-        prop["description"]            = toolPromptArgDesc(prompt_, name, desc);
-        prop["items"]                  = itemSchema;
-        properties_[std::string(name)] = std::move(prop);
-        if (required) {
-            required_.push_back(std::string(name));
-        }
+        utilxx_base::Json prop = typeProp("array", name, desc);
+        prop["items"]          = itemSchema;
+        addProp(name, std::move(prop), required);
         return *this;
     }
 
@@ -771,16 +691,9 @@ public:
         std::string_view itemType = "string",
         bool             required = false
     ) {
-        utilxx_base::Json prop;
-        prop["type"]        = "array";
-        prop["description"] = toolPromptArgDesc(prompt_, name, desc);
-        prop["items"]       = utilxx_base::Json{
-                  {"type", std::string(itemType)}
-        };
-        properties_[std::string(name)] = std::move(prop);
-        if (required) {
-            required_.push_back(std::string(name));
-        }
+        utilxx_base::Json prop = typeProp("array", name, desc);
+        prop["items"]          = utilxx_base::Json{{"type", std::string(itemType)}};
+        addProp(name, std::move(prop), required);
         return *this;
     }
 
@@ -791,17 +704,12 @@ public:
         bool                       required = false,
         std::optional<std::string> defVal   = std::nullopt
     ) {
-        utilxx_base::Json prop;
-        prop["type"]        = "string";
-        prop["description"] = toolPromptArgDesc(prompt_, name, desc);
-        prop["enum"]        = options;
+        utilxx_base::Json prop = typeProp("string", name, desc);
+        prop["enum"]           = options;
         if (defVal.has_value()) {
             prop["default"] = *defVal;
         }
-        properties_[std::string(name)] = std::move(prop);
-        if (required) {
-            required_.push_back(std::string(name));
-        }
+        addProp(name, std::move(prop), required);
         return *this;
     }
 
@@ -818,6 +726,23 @@ public:
     }
 
 private:
+
+    /// 带 `type` 与说明文本的参数属性 (各参数方法先从这里起步, 再补自己的字段)
+    utilxx_base::Json
+        typeProp(std::string_view type, std::string_view name, std::string_view desc) const {
+        utilxx_base::Json prop;
+        prop["type"]        = type;
+        prop["description"] = toolPromptArgDesc(prompt_, name, desc);
+        return prop;
+    }
+
+    /// 记下一个参数: 写进 `properties` 并维护必填名单
+    void addProp(std::string_view name, utilxx_base::Json prop, bool required) {
+        properties_[std::string(name)] = std::move(prop);
+        if (required) {
+            required_.push_back(std::string(name));
+        }
+    }
 
     ToolPromptText           prompt_;
     utilxx_base::Json        properties_ = utilxx_base::Json::object();
@@ -1344,6 +1269,10 @@ public:
     /// 会话运行时的通道回调转接对象 (键 = 通道 id; `openChannel` 写入, `closeChannel` 擦除)
     /// - 只在主程序 io 线程访问 (开/关通道本身就只在那里执行), 无需加锁
     std::map<int64_t, std::unique_ptr<detail::RuntimeChannelShim>> runtimeChannelShims;
+
+    /// 本实例的广播频道声明记录 (`publishPluginBroadcastAsync` 用它做到每条频道
+    /// 只在第一次发布前声明一次; 重复声明会重置频道)
+    detail::BroadcastDeclarationCache broadcastDeclarations;
 };
 
 /* ==================== per-agent 引用与状态表 ==================== */
@@ -1540,6 +1469,19 @@ inline void PLUGINXX_CALL
 
 } // namespace detail
 
+namespace detail {
+
+/// 取当前协程的执行器后提交一次表调用 (asio 形态的公共部分)
+///
+/// `start` 在 `co_await` 就位时同步调用 (提交发生在调用方协程挂起之前), 所以
+/// 入口 lambda 按值捕下要用的字符串与结构体即可, 不要引用外层协程帧里的局部量。
+template<typename Ctx, typename StartFn>
+inline asio::awaitable<pluginxx::TableOpResult> tableOpAwaitAsync(Ctx& ctx, StartFn start) {
+    co_return co_await pluginxx::detail::tableOpAwaitAsyncSlot(ctx, std::move(start));
+}
+
+} // namespace detail
+
 /// 挂载一个根 (**asio 形态**: `co_await` 后 `.ok()` 判成败, `.text()` = 根 id)
 ///
 /// 与 [mountRoot] 同语义, 只是提交与等待都走 asio 协程。
@@ -1558,7 +1500,7 @@ inline asio::awaitable<pluginxx::TableOpResult>
     co_return co_await pluginxx::asyncTableOp(
         ctx,
         co_await asio::this_coro::executor,
-        [&ctx,
+        [ctxPtr = &ctx,
          name       = std::move(name),
          mountList  = std::move(mountList),
          configJson = std::move(configJson),
@@ -1570,7 +1512,7 @@ inline asio::awaitable<pluginxx::TableOpResult>
             spec.config_json     = PluginStringView::from(configJson);
             spec.mount_plugins   = PluginStringView::from(mountList);
             spec.include_creator = include ? 1 : 0;
-            return ctx.iface.runtime->mount_root(ctx.host, &spec, cb, ud, err);
+            return ctxPtr->iface.runtime->mount_root(ctxPtr->host, &spec, cb, ud, err);
         }
     );
 }
@@ -1582,16 +1524,6 @@ inline pluginxx::TableOpResult runtimeTableOpUnsupported() {
     pluginxx::TableOpResult r;
     r.startError = "plugin runtime iface unavailable";
     return r;
-}
-
-/// asio 形态的运行时表调用 (取当前协程执行器后提交)
-///
-/// 与文件后面 `detail::tableOpAwaitAsync` 同一套做法; 这里的副本是因为本段的
-/// 位置更靠前 (模板体里的限定名在定义点就要能看到)。
-template<typename Ctx, typename StartFn>
-inline asio::awaitable<pluginxx::TableOpResult>
-    runtimeTableOpAwaitAsync(Ctx& ctx, StartFn start) {
-    co_return co_await pluginxx::detail::tableOpAwaitAsyncSlot(ctx, std::move(start));
 }
 
 } // namespace detail
@@ -1611,12 +1543,12 @@ inline asio::awaitable<pluginxx::TableOpResult>
         co_return detail::runtimeTableOpUnsupported();
     }
     auto id = std::string{rootId};
-    co_return co_await detail::runtimeTableOpAwaitAsync(
+    co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, id = std::move(id)](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, id = std::move(id)](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
             auto idSv = PluginStringView::from(id);
-            return ctx.iface.runtime->unmount_root(ctx.host, &idSv, cb, ud, err);
+            return ctxPtr->iface.runtime->unmount_root(ctxPtr->host, &idSv, cb, ud, err);
         }
     );
 }
@@ -1645,15 +1577,15 @@ inline asio::awaitable<pluginxx::TableOpResult>
         co_return detail::runtimeTableOpUnsupported();
     }
     auto name = std::string{model};
-    co_return co_await detail::runtimeTableOpAwaitAsync(
+    co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, channelId, name = std::move(name)](
+        [ctxPtr = &ctx, channelId, name = std::move(name)](
             PluginxxOperatorCallback cb,
             void*                    ud,
             PluginxxString*          err
         ) -> PluginxxOperatorHandle* {
             auto nameSv = PluginStringView::from(name);
-            return ctx.iface.runtime->select_model(ctx.host, channelId, &nameSv, cb, ud, err);
+            return ctxPtr->iface.runtime->select_model(ctxPtr->host, channelId, &nameSv, cb, ud, err);
         }
     );
 }
@@ -1665,11 +1597,11 @@ inline asio::awaitable<pluginxx::TableOpResult>
     if (!hasRuntime(ctx) || !ctx.iface.runtime->get_context_messages || channelId <= 0) {
         co_return detail::runtimeTableOpUnsupported();
     }
-    co_return co_await detail::runtimeTableOpAwaitAsync(
+    co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, channelId](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, channelId](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            return ctx.iface.runtime->get_context_messages(ctx.host, channelId, cb, ud, err);
+            return ctxPtr->iface.runtime->get_context_messages(ctxPtr->host, channelId, cb, ud, err);
         }
     );
 }
@@ -1684,9 +1616,9 @@ inline asio::awaitable<pluginxx::TableOpResult>
     }
     auto topic    = std::string{opt.topic};
     auto delivery = std::string{opt.delivery};
-    co_return co_await detail::runtimeTableOpAwaitAsync(
+    co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx,
+        [ctxPtr = &ctx,
          topic    = std::move(topic),
          delivery = std::move(delivery),
          policy   = opt.policy,
@@ -1702,7 +1634,7 @@ inline asio::awaitable<pluginxx::TableOpResult>
             spec.topic       = PluginStringView::from(topic);
             spec.channel_id  = channel;
             spec.delivery    = PluginStringView::from(delivery);
-            return ctx.iface.runtime->register_trigger(ctx.host, &spec, cb, ud, err);
+            return ctxPtr->iface.runtime->register_trigger(ctxPtr->host, &spec, cb, ud, err);
         }
     );
 }
@@ -1714,11 +1646,11 @@ inline asio::awaitable<pluginxx::TableOpResult>
     if (!hasRuntime(ctx) || !ctx.iface.runtime->unregister_trigger || triggerId <= 0) {
         co_return detail::runtimeTableOpUnsupported();
     }
-    co_return co_await detail::runtimeTableOpAwaitAsync(
+    co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, triggerId](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, triggerId](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            return ctx.iface.runtime->unregister_trigger(ctx.host, triggerId, cb, ud, err);
+            return ctxPtr->iface.runtime->unregister_trigger(ctxPtr->host, triggerId, cb, ud, err);
         }
     );
 }
@@ -1735,16 +1667,16 @@ inline asio::awaitable<pluginxx::TableOpResult> emitEventAsync(
     }
     auto topicText   = std::string{topic};
     auto payloadText = std::string{payloadJson};
-    co_return co_await detail::runtimeTableOpAwaitAsync(
+    co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, topicText = std::move(topicText), payloadText = std::move(payloadText)](
+        [ctxPtr = &ctx, topicText = std::move(topicText), payloadText = std::move(payloadText)](
             PluginxxOperatorCallback cb,
             void*                    ud,
             PluginxxString*          err
         ) -> PluginxxOperatorHandle* {
             auto topicSv = PluginStringView::from(topicText);
             auto paySv   = PluginStringView::from(payloadText);
-            return ctx.iface.runtime->emit_event(ctx.host, &topicSv, &paySv, cb, ud, err);
+            return ctxPtr->iface.runtime->emit_event(ctxPtr->host, &topicSv, &paySv, cb, ud, err);
         }
     );
 }
@@ -1758,9 +1690,9 @@ inline asio::awaitable<pluginxx::TableOpResult>
         co_return detail::runtimeTableOpUnsupported();
     }
     auto input = std::string{opt.inputJson};
-    co_return co_await detail::runtimeTableOpAwaitAsync(
+    co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx,
+        [ctxPtr = &ctx,
          input    = std::move(input),
          policy   = opt.policy,
          channel  = opt.channelId,
@@ -1774,7 +1706,7 @@ inline asio::awaitable<pluginxx::TableOpResult>
             spec.first_delay_ms = first;
             spec.interval_ms    = interval;
             spec.input_json     = PluginStringView::from(input);
-            return ctx.iface.runtime->register_timer(ctx.host, &spec, cb, ud, err);
+            return ctxPtr->iface.runtime->register_timer(ctxPtr->host, &spec, cb, ud, err);
         }
     );
 }
@@ -1786,11 +1718,11 @@ inline asio::awaitable<pluginxx::TableOpResult>
     if (!hasRuntime(ctx) || !ctx.iface.runtime->unregister_timer || timerId <= 0) {
         co_return detail::runtimeTableOpUnsupported();
     }
-    co_return co_await detail::runtimeTableOpAwaitAsync(
+    co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, timerId](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, timerId](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            return ctx.iface.runtime->unregister_timer(ctx.host, timerId, cb, ud, err);
+            return ctxPtr->iface.runtime->unregister_timer(ctxPtr->host, timerId, cb, ud, err);
         }
     );
 }
@@ -2025,7 +1957,7 @@ inline asio::awaitable<int64_t> addShareStoreAsync(
     auto r = co_await pluginxx::asyncTableOp(
         ctx,
         ex,
-        [&ctx,
+        [ctxPtr = &ctx,
          agent,
          tid     = std::move(tid),
          content = std::move(content),
@@ -2035,8 +1967,8 @@ inline asio::awaitable<int64_t> addShareStoreAsync(
             auto key    = PluginStringView::from(tid);
             auto text   = PluginStringView::from(content);
             auto nsView = PluginStringView::from(ns);
-            return ctx.iface.session->add_share_store(
-                ctx.host,
+            return ctxPtr->iface.session->add_share_store(
+                ctxPtr->host,
                 &ref,
                 &key,
                 &nsView,
@@ -2081,9 +2013,9 @@ inline asio::awaitable<int64_t> openChannelAsync(Ctx& ctx, ChannelOptions opt, F
     auto r = co_await pluginxx::asyncTableOp(
         ctx,
         ex,
-        [&ctx, &spec](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, &spec](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            return ctx.iface.runtime->open_channel(ctx.host, &spec, cb, ud, err);
+            return ctxPtr->iface.runtime->open_channel(ctxPtr->host, &spec, cb, ud, err);
         }
     );
     const int64_t channelId = r.ok() ? r.integer(0) : 0;
@@ -2106,9 +2038,9 @@ inline asio::awaitable<pluginxx::TableOpResult> closeChannelAsync(Ctx& ctx, int6
     auto r = co_await pluginxx::asyncTableOp(
         ctx,
         ex,
-        [&ctx, channelId](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, channelId](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            return ctx.iface.runtime->close_channel(ctx.host, channelId, cb, ud, err);
+            return ctxPtr->iface.runtime->close_channel(ctxPtr->host, channelId, cb, ud, err);
         }
     );
     if (r.ok()) {
@@ -2128,13 +2060,13 @@ inline asio::awaitable<pluginxx::TableOpResult>
     co_return co_await pluginxx::asyncTableOp(
         ctx,
         ex,
-        [&ctx, channelId, input = std::move(inputJson)](
+        [ctxPtr = &ctx, channelId, input = std::move(inputJson)](
             PluginxxOperatorCallback cb,
             void*                    ud,
             PluginxxString*          err
         ) -> PluginxxOperatorHandle* {
             auto jsonSv = PluginStringView::from(input);
-            return ctx.iface.runtime->send_input(ctx.host, channelId, &jsonSv, cb, ud, err);
+            return ctxPtr->iface.runtime->send_input(ctxPtr->host, channelId, &jsonSv, cb, ud, err);
         }
     );
 }
@@ -2149,9 +2081,9 @@ inline asio::awaitable<pluginxx::TableOpResult> cancelChannelAsync(Ctx& ctx, int
     co_return co_await pluginxx::asyncTableOp(
         ctx,
         ex,
-        [&ctx, channelId](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, channelId](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            return ctx.iface.runtime->cancel(ctx.host, channelId, cb, ud, err);
+            return ctxPtr->iface.runtime->cancel(ctxPtr->host, channelId, cb, ud, err);
         }
     );
 }
@@ -2171,14 +2103,14 @@ inline asio::awaitable<pluginxx::TableOpResult> respondInterruptAsync(
     co_return co_await pluginxx::asyncTableOp(
         ctx,
         ex,
-        [&ctx, channelId, interruptId, values = std::move(valuesJson)](
+        [ctxPtr = &ctx, channelId, interruptId, values = std::move(valuesJson)](
             PluginxxOperatorCallback cb,
             void*                    ud,
             PluginxxString*          err
         ) -> PluginxxOperatorHandle* {
             auto valuesSv = PluginStringView::from(values);
-            return ctx.iface.runtime->respond_interrupt(
-                ctx.host,
+            return ctxPtr->iface.runtime->respond_interrupt(
+                ctxPtr->host,
                 channelId,
                 interruptId,
                 &valuesSv,
@@ -2201,9 +2133,9 @@ inline asio::awaitable<pluginxx::TableOpResult>
     co_return co_await pluginxx::asyncTableOp(
         ctx,
         ex,
-        [&ctx, channelId](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, channelId](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            return ctx.iface.runtime->get_channel_state(ctx.host, channelId, cb, ud, err);
+            return ctxPtr->iface.runtime->get_channel_state(ctxPtr->host, channelId, cb, ud, err);
         }
     );
 }
@@ -2218,9 +2150,9 @@ inline asio::awaitable<pluginxx::TableOpResult> listRuntimeJsonAsync(Ctx& ctx) {
     co_return co_await pluginxx::asyncTableOp(
         ctx,
         ex,
-        [&ctx](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            return ctx.iface.runtime->list_runtime(ctx.host, cb, ud, err);
+            return ctxPtr->iface.runtime->list_runtime(ctxPtr->host, cb, ud, err);
         }
     );
 }
@@ -2237,11 +2169,11 @@ inline asio::awaitable<pluginxx::TableOpResult>
     co_return co_await pluginxx::asyncTableOp(
         ctx,
         ex,
-        [&ctx, keep = std::move(keep)](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, keep = std::move(keep)](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
             AgentxxPluginAsyncWorkSpec spec{};
             detail::fillAsyncWorkSpec(keep, spec);
-            return ctx.iface.runtime->submit_async_work(ctx.host, &spec, cb, ud, err);
+            return ctxPtr->iface.runtime->submit_async_work(ctxPtr->host, &spec, cb, ud, err);
         }
     );
 }
@@ -2257,10 +2189,10 @@ inline asio::awaitable<pluginxx::TableOpResult>
     co_return co_await pluginxx::asyncTableOp(
         ctx,
         ex,
-        [&ctx, id = std::move(asyncId)](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, id = std::move(asyncId)](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
             auto idSv = PluginStringView::from(id);
-            return ctx.iface.runtime->cancel_async_work(ctx.host, &idSv, cb, ud, err);
+            return ctxPtr->iface.runtime->cancel_async_work(ctxPtr->host, &idSv, cb, ud, err);
         }
     );
 }
@@ -2276,10 +2208,10 @@ inline asio::awaitable<pluginxx::TableOpResult>
     co_return co_await pluginxx::asyncTableOp(
         ctx,
         ex,
-        [&ctx, id = std::move(asyncId)](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, id = std::move(asyncId)](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
             auto idSv = PluginStringView::from(id);
-            return ctx.iface.runtime->get_async_work(ctx.host, &idSv, cb, ud, err);
+            return ctxPtr->iface.runtime->get_async_work(ctxPtr->host, &idSv, cb, ud, err);
         }
     );
 }
@@ -2404,7 +2336,7 @@ inline asio::awaitable<ToolResult> callToolResultAsync(
     auto r = co_await pluginxx::asyncTableOp(
         ctx,
         co_await asio::this_coro::executor,
-        [&ctx, ref, nm, args, tid, meta](
+        [ctxPtr = &ctx, ref, nm, args, tid, meta](
             PluginxxOperatorCallback cb,
             void*                    ud,
             PluginxxString*          err
@@ -2414,8 +2346,8 @@ inline asio::awaitable<ToolResult> callToolResultAsync(
             auto  argsSv  = PluginStringView::from(args.data(), args.size());
             auto  tidSv   = PluginStringView::from(tid.data(), tid.size());
             auto  r       = ref.raw();
-            auto* op      = ctx.iface.tools->call_tool(
-                ctx.host,
+            auto* op      = ctxPtr->iface.tools->call_tool(
+                ctxPtr->host,
                 &r,
                 &nameSv,
                 &argsSv,
@@ -2469,28 +2401,18 @@ inline asio::awaitable<std::string> callToolAsync(
  * 插件自有 io 线程) 用。结果仍是 `pluginxx::TableOpResult` (业务失败不抛异常)。
  */
 
-namespace detail {
-
-/// 取当前协程的执行器后提交一次表调用 (asio 形态的公共部分)
-template<typename Ctx, typename StartFn>
-inline asio::awaitable<pluginxx::TableOpResult> tableOpAwaitAsync(Ctx& ctx, StartFn start) {
-    co_return co_await pluginxx::detail::tableOpAwaitAsyncSlot(ctx, std::move(start));
-}
-
-} // namespace detail
-
 /// 读当前完整提示词 JSON (asio 形态)
 template<typename Ctx>
 inline asio::awaitable<pluginxx::TableOpResult>
     promptJsonAsync(Ctx& ctx, const PluginxxScopeRef* agent) {
     co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, agent](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, agent](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            if (!ctx.host || !ctx.iface.prompt || !ctx.iface.prompt->get_prompt) {
+            if (!ctxPtr->host || !ctxPtr->iface.prompt || !ctxPtr->iface.prompt->get_prompt) {
                 return nullptr;
             }
-            return ctx.iface.prompt->get_prompt(ctx.host, agent, cb, ud, err);
+            return ctxPtr->iface.prompt->get_prompt(ctxPtr->host, agent, cb, ud, err);
         }
     );
 }
@@ -2505,16 +2427,16 @@ inline asio::awaitable<pluginxx::TableOpResult> setPromptJsonAsync(
     auto text = std::string{json};
     co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, agent, text = std::move(text)](
+        [ctxPtr = &ctx, agent, text = std::move(text)](
             PluginxxOperatorCallback cb,
             void*                    ud,
             PluginxxString*          err
         ) -> PluginxxOperatorHandle* {
-            if (!ctx.host || !ctx.iface.prompt || !ctx.iface.prompt->set_prompt) {
+            if (!ctxPtr->host || !ctxPtr->iface.prompt || !ctxPtr->iface.prompt->set_prompt) {
                 return nullptr;
             }
             auto sv = PluginStringView::from(text.data(), text.size());
-            return ctx.iface.prompt->set_prompt(ctx.host, agent, &sv, cb, ud, err);
+            return ctxPtr->iface.prompt->set_prompt(ctxPtr->host, agent, &sv, cb, ud, err);
         }
     );
 }
@@ -2525,12 +2447,12 @@ inline asio::awaitable<pluginxx::TableOpResult>
     modelConfigJsonAsync(Ctx& ctx, const PluginxxScopeRef* agent) {
     co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, agent](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, agent](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            if (!ctx.host || !ctx.iface.model || !ctx.iface.model->get_config) {
+            if (!ctxPtr->host || !ctxPtr->iface.model || !ctxPtr->iface.model->get_config) {
                 return nullptr;
             }
-            return ctx.iface.model->get_config(ctx.host, agent, cb, ud, err);
+            return ctxPtr->iface.model->get_config(ctxPtr->host, agent, cb, ud, err);
         }
     );
 }
@@ -2541,12 +2463,12 @@ inline asio::awaitable<pluginxx::TableOpResult>
     graphJsonAsync(Ctx& ctx, const PluginxxScopeRef* agent) {
     co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, agent](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, agent](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            if (!ctx.host || !ctx.iface.graph || !ctx.iface.graph->get_graph_json) {
+            if (!ctxPtr->host || !ctxPtr->iface.graph || !ctxPtr->iface.graph->get_graph_json) {
                 return nullptr;
             }
-            return ctx.iface.graph->get_graph_json(ctx.host, agent, cb, ud, err);
+            return ctxPtr->iface.graph->get_graph_json(ctxPtr->host, agent, cb, ud, err);
         }
     );
 }
@@ -2557,12 +2479,12 @@ inline asio::awaitable<pluginxx::TableOpResult>
     graphNameAsync(Ctx& ctx, const PluginxxScopeRef* agent) {
     co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, agent](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, agent](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            if (!ctx.host || !ctx.iface.graph || !ctx.iface.graph->get_graph_name) {
+            if (!ctxPtr->host || !ctxPtr->iface.graph || !ctxPtr->iface.graph->get_graph_name) {
                 return nullptr;
             }
-            return ctx.iface.graph->get_graph_name(ctx.host, agent, cb, ud, err);
+            return ctxPtr->iface.graph->get_graph_name(ctxPtr->host, agent, cb, ud, err);
         }
     );
 }
@@ -2577,16 +2499,16 @@ inline asio::awaitable<pluginxx::TableOpResult> setGraphJsonAsync(
     auto text = std::string{json};
     co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, agent, text = std::move(text)](
+        [ctxPtr = &ctx, agent, text = std::move(text)](
             PluginxxOperatorCallback cb,
             void*                    ud,
             PluginxxString*          err
         ) -> PluginxxOperatorHandle* {
-            if (!ctx.host || !ctx.iface.graph || !ctx.iface.graph->set_graph_json) {
+            if (!ctxPtr->host || !ctxPtr->iface.graph || !ctxPtr->iface.graph->set_graph_json) {
                 return nullptr;
             }
             auto sv = PluginStringView::from(text.data(), text.size());
-            return ctx.iface.graph->set_graph_json(ctx.host, agent, &sv, cb, ud, err);
+            return ctxPtr->iface.graph->set_graph_json(ctxPtr->host, agent, &sv, cb, ud, err);
         }
     );
 }
@@ -2597,12 +2519,12 @@ inline asio::awaitable<pluginxx::TableOpResult>
     ownResourcesJsonAsync(Ctx& ctx, const PluginxxScopeRef* agent) {
     co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, agent](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, agent](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            if (!ctx.host || !ctx.iface.resources || !ctx.iface.resources->get_own_resources) {
+            if (!ctxPtr->host || !ctxPtr->iface.resources || !ctxPtr->iface.resources->get_own_resources) {
                 return nullptr;
             }
-            return ctx.iface.resources->get_own_resources(ctx.host, agent, cb, ud, err);
+            return ctxPtr->iface.resources->get_own_resources(ctxPtr->host, agent, cb, ud, err);
         }
     );
 }
@@ -2614,7 +2536,7 @@ inline asio::awaitable<pluginxx::TableOpResult>
     auto text = std::string{arg};
     co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, text = std::move(text), start = std::move(start)](
+        [ctxPtr = &ctx, text = std::move(text), start = std::move(start)](
             PluginxxOperatorCallback cb,
             void*                    ud,
             PluginxxString*          err
@@ -2635,12 +2557,12 @@ inline asio::awaitable<pluginxx::TableOpResult> registerSkillDirAsync(
     co_return co_await resourceOpAwaitAsync(
         ctx,
         path,
-        [&ctx, agent](PluginxxStringView view, PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, agent](PluginxxStringView view, PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            if (!ctx.host || !ctx.iface.resources || !ctx.iface.resources->register_skill_dir) {
+            if (!ctxPtr->host || !ctxPtr->iface.resources || !ctxPtr->iface.resources->register_skill_dir) {
                 return nullptr;
             }
-            return ctx.iface.resources->register_skill_dir(ctx.host, agent, &view, cb, ud, err);
+            return ctxPtr->iface.resources->register_skill_dir(ctxPtr->host, agent, &view, cb, ud, err);
         }
     );
 }
@@ -2655,12 +2577,12 @@ inline asio::awaitable<pluginxx::TableOpResult> unregisterSkillDirAsync(
     co_return co_await resourceOpAwaitAsync(
         ctx,
         path,
-        [&ctx, agent](PluginxxStringView view, PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, agent](PluginxxStringView view, PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            if (!ctx.host || !ctx.iface.resources || !ctx.iface.resources->unregister_skill_dir) {
+            if (!ctxPtr->host || !ctxPtr->iface.resources || !ctxPtr->iface.resources->unregister_skill_dir) {
                 return nullptr;
             }
-            return ctx.iface.resources->unregister_skill_dir(ctx.host, agent, &view, cb, ud, err);
+            return ctxPtr->iface.resources->unregister_skill_dir(ctxPtr->host, agent, &view, cb, ud, err);
         }
     );
 }
@@ -2675,12 +2597,12 @@ inline asio::awaitable<pluginxx::TableOpResult> registerMemoryFileAsync(
     co_return co_await resourceOpAwaitAsync(
         ctx,
         path,
-        [&ctx, agent](PluginxxStringView view, PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, agent](PluginxxStringView view, PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            if (!ctx.host || !ctx.iface.resources || !ctx.iface.resources->register_memory_file) {
+            if (!ctxPtr->host || !ctxPtr->iface.resources || !ctxPtr->iface.resources->register_memory_file) {
                 return nullptr;
             }
-            return ctx.iface.resources->register_memory_file(ctx.host, agent, &view, cb, ud, err);
+            return ctxPtr->iface.resources->register_memory_file(ctxPtr->host, agent, &view, cb, ud, err);
         }
     );
 }
@@ -2695,12 +2617,12 @@ inline asio::awaitable<pluginxx::TableOpResult> unregisterMemoryFileAsync(
     co_return co_await resourceOpAwaitAsync(
         ctx,
         path,
-        [&ctx, agent](PluginxxStringView view, PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, agent](PluginxxStringView view, PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            if (!ctx.host || !ctx.iface.resources || !ctx.iface.resources->unregister_memory_file) {
+            if (!ctxPtr->host || !ctxPtr->iface.resources || !ctxPtr->iface.resources->unregister_memory_file) {
                 return nullptr;
             }
-            return ctx.iface.resources->unregister_memory_file(ctx.host, agent, &view, cb, ud, err);
+            return ctxPtr->iface.resources->unregister_memory_file(ctxPtr->host, agent, &view, cb, ud, err);
         }
     );
 }
@@ -2715,12 +2637,12 @@ inline asio::awaitable<pluginxx::TableOpResult> registerMcpServerAsync(
     co_return co_await resourceOpAwaitAsync(
         ctx,
         specJson,
-        [&ctx, agent](PluginxxStringView view, PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, agent](PluginxxStringView view, PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            if (!ctx.host || !ctx.iface.resources || !ctx.iface.resources->register_mcp_server) {
+            if (!ctxPtr->host || !ctxPtr->iface.resources || !ctxPtr->iface.resources->register_mcp_server) {
                 return nullptr;
             }
-            return ctx.iface.resources->register_mcp_server(ctx.host, agent, &view, cb, ud, err);
+            return ctxPtr->iface.resources->register_mcp_server(ctxPtr->host, agent, &view, cb, ud, err);
         }
     );
 }
@@ -2735,12 +2657,12 @@ inline asio::awaitable<pluginxx::TableOpResult> unregisterMcpServerAsync(
     co_return co_await resourceOpAwaitAsync(
         ctx,
         nameSpace,
-        [&ctx, agent](PluginxxStringView view, PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, agent](PluginxxStringView view, PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            if (!ctx.host || !ctx.iface.resources || !ctx.iface.resources->unregister_mcp_server) {
+            if (!ctxPtr->host || !ctxPtr->iface.resources || !ctxPtr->iface.resources->unregister_mcp_server) {
                 return nullptr;
             }
-            return ctx.iface.resources->unregister_mcp_server(ctx.host, agent, &view, cb, ud, err);
+            return ctxPtr->iface.resources->unregister_mcp_server(ctxPtr->host, agent, &view, cb, ud, err);
         }
     );
 }
@@ -2750,12 +2672,12 @@ template<typename Ctx>
 inline asio::awaitable<pluginxx::TableOpResult> listMountsAsync(Ctx& ctx) {
     co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            if (!ctx.host || !ctx.iface.mount || !ctx.iface.mount->list) {
+            if (!ctxPtr->host || !ctxPtr->iface.mount || !ctxPtr->iface.mount->list) {
                 return nullptr;
             }
-            return ctx.iface.mount->list(ctx.host, cb, ud, err);
+            return ctxPtr->iface.mount->list(ctxPtr->host, cb, ud, err);
         }
     );
 }
@@ -2767,16 +2689,16 @@ inline asio::awaitable<pluginxx::TableOpResult>
     auto idText = std::string{agentId};
     co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, idText = std::move(idText)](
+        [ctxPtr = &ctx, idText = std::move(idText)](
             PluginxxOperatorCallback cb,
             void*                    ud,
             PluginxxString*          err
         ) -> PluginxxOperatorHandle* {
-            if (!ctx.host || !ctx.iface.mount || !ctx.iface.mount->get) {
+            if (!ctxPtr->host || !ctxPtr->iface.mount || !ctxPtr->iface.mount->get) {
                 return nullptr;
             }
             auto idSv = PluginStringView::from(idText.data(), idText.size());
-            return ctx.iface.mount->get(ctx.host, &idSv, cb, ud, err);
+            return ctxPtr->iface.mount->get(ctxPtr->host, &idSv, cb, ud, err);
         }
     );
 }
@@ -2787,16 +2709,16 @@ inline asio::awaitable<ToolPromptText> toolPromptOfAsync(Ctx& ctx, std::string_v
     auto name = std::string{tool};
     auto r    = co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, name = std::move(name)](
+        [ctxPtr = &ctx, name = std::move(name)](
             PluginxxOperatorCallback cb,
             void*                    ud,
             PluginxxString*          err
         ) -> PluginxxOperatorHandle* {
-            if (!ctx.host || !ctx.iface.prompt || !ctx.iface.prompt->get_tool_prompt) {
+            if (!ctxPtr->host || !ctxPtr->iface.prompt || !ctxPtr->iface.prompt->get_tool_prompt) {
                 return nullptr;
             }
             auto v = PluginStringView::from(name.data(), name.size());
-            return ctx.iface.prompt->get_tool_prompt(ctx.host, &v, cb, ud, err);
+            return ctxPtr->iface.prompt->get_tool_prompt(ctxPtr->host, &v, cb, ud, err);
         }
     );
     co_return parseToolPromptJson(r.ok() ? r.text() : std::string_view{});
@@ -2821,15 +2743,15 @@ inline asio::awaitable<pluginxx::TableOpResult> declarePluginBroadcastAsync(
     auto text = std::string{id};
     const bool anyone = anyonePublish;
     const bool cache  = cacheLatest;
-    co_return co_await detail::tableOpAwaitAsync(
+    auto r = co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, text = std::move(text), anyone, cache](
+        [ctxPtr = &ctx, text = std::move(text), anyone, cache](
             PluginxxOperatorCallback cb,
             void*                    ud,
             PluginxxString*          err
         ) -> PluginxxOperatorHandle* {
-            if (text.empty() || !ctx.host || !ctx.iface.broadcasts
-                || !ctx.iface.broadcasts->declare_broadcast) {
+            if (text.empty() || !ctxPtr->host || !ctxPtr->iface.broadcasts
+                || !ctxPtr->iface.broadcasts->declare_broadcast) {
                 return nullptr;
             }
             // 用 JSON 对象拼声明: id 里有引号等字符也能正确转义
@@ -2839,9 +2761,17 @@ inline asio::awaitable<pluginxx::TableOpResult> declarePluginBroadcastAsync(
             decl["publish"]        = anyone ? "anyone" : "owner";
             const std::string declText = decl.dump();
             auto              declSv   = PluginStringView::from(declText.data(), declText.size());
-            return ctx.iface.broadcasts->declare_broadcast(ctx.host, &declSv, cb, ud, err);
+            return ctxPtr->iface.broadcasts->declare_broadcast(ctxPtr->host, &declSv, cb, ud, err);
         }
     );
+    if constexpr (requires(Ctx& c) {
+                      c.broadcastDeclarations.markAttempted(std::string_view{});
+                  }) {
+        if (r.ok() && !text.empty()) {
+            ctx.broadcastDeclarations.markAttempted(text);
+        }
+    }
+    co_return r;
 }
 
 /// 发布一条广播 (asio 形态; 发布前先补声明)
@@ -2854,22 +2784,40 @@ inline asio::awaitable<pluginxx::TableOpResult> publishPluginBroadcastAsync(
 ) {
     auto idText      = std::string{id};
     auto payloadText = std::string{payload};
-    co_await declarePluginBroadcastAsync(ctx, idText, anyonePublish);
+    // 每条频道只在第一次发布前声明一次: 重复声明会重置频道 (清掉缓存值、重开已结束的流)
+    bool needDeclare = true;
+    if constexpr (requires(Ctx& c) {
+                      c.broadcastDeclarations.attempted(std::string_view{});
+                      c.broadcastDeclarations.markAttempted(std::string_view{});
+                  }) {
+        needDeclare = !ctx.broadcastDeclarations.attempted(idText);
+    }
+    if (needDeclare) {
+        // 声明失败不拦发布: 频道可能由主程序或其它插件声明 (应用频道不允许插件再声明)
+        co_await declarePluginBroadcastAsync(ctx, idText, anyonePublish);
+        if constexpr (requires(Ctx& c) {
+                          c.broadcastDeclarations.markAttempted(std::string_view{});
+                      }) {
+            if (!idText.empty()) {
+                ctx.broadcastDeclarations.markAttempted(idText);
+            }
+        }
+    }
     co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, idText = std::move(idText), payloadText = std::move(payloadText)](
+        [ctxPtr = &ctx, idText = std::move(idText), payloadText = std::move(payloadText)](
             PluginxxOperatorCallback cb,
             void*                    ud,
             PluginxxString*          err
         ) -> PluginxxOperatorHandle* {
-            if (idText.empty() || !ctx.host || !ctx.iface.broadcasts
-                || !ctx.iface.broadcasts->publish_broadcast) {
+            if (idText.empty() || !ctxPtr->host || !ctxPtr->iface.broadcasts
+                || !ctxPtr->iface.broadcasts->publish_broadcast) {
                 return nullptr;
             }
             auto idSv      = PluginStringView::from(idText.data(), idText.size());
             auto payloadSv = PluginStringView::from(payloadText.data(), payloadText.size());
-            return ctx.iface.broadcasts->publish_broadcast(
-                ctx.host,
+            return ctxPtr->iface.broadcasts->publish_broadcast(
+                ctxPtr->host,
                 &idSv,
                 &payloadSv,
                 cb,
@@ -2892,18 +2840,18 @@ inline asio::awaitable<pluginxx::TableOpResult> subscribePluginBroadcastAsync(
     auto text = std::string{id};
     co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, scope, text = std::move(text), handler, ud](
+        [ctxPtr = &ctx, scope, text = std::move(text), handler, ud](
             PluginxxOperatorCallback cb,
             void*                    opUd,
             PluginxxString*          err
         ) -> PluginxxOperatorHandle* {
-            if (text.empty() || !handler || !ctx.host || !ctx.iface.broadcasts
-                || !ctx.iface.broadcasts->subscribe_broadcast) {
+            if (text.empty() || !handler || !ctxPtr->host || !ctxPtr->iface.broadcasts
+                || !ctxPtr->iface.broadcasts->subscribe_broadcast) {
                 return nullptr;
             }
             auto idSv = PluginStringView::from(text.data(), text.size());
-            return ctx.iface.broadcasts->subscribe_broadcast(
-                ctx.host,
+            return ctxPtr->iface.broadcasts->subscribe_broadcast(
+                ctxPtr->host,
                 scope,
                 &idSv,
                 handler,
@@ -2923,13 +2871,13 @@ inline asio::awaitable<pluginxx::TableOpResult>
     unsubscribePluginBroadcastAsync(Ctx& ctx, PluginxxSubscription* sub) {
     co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, sub](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, sub](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            if (sub == nullptr || !ctx.host || !ctx.iface.broadcasts
-                || !ctx.iface.broadcasts->unsubscribe_broadcast) {
+            if (sub == nullptr || !ctxPtr->host || !ctxPtr->iface.broadcasts
+                || !ctxPtr->iface.broadcasts->unsubscribe_broadcast) {
                 return nullptr;
             }
-            return ctx.iface.broadcasts->unsubscribe_broadcast(ctx.host, sub, cb, ud, err);
+            return ctxPtr->iface.broadcasts->unsubscribe_broadcast(ctxPtr->host, sub, cb, ud, err);
         }
     );
 }
@@ -3173,13 +3121,13 @@ inline asio::awaitable<pluginxx::TableOpResult> registerToolAwaitable(
 ) {
     co_return co_await tableOpAwaitAsync(
         ctx,
-        [&ctx, ref = agent, spec](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, ref = agent, spec](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            if (!ctx.iface.tools || !ctx.iface.tools->register_tool) {
+            if (!ctxPtr->iface.tools || !ctxPtr->iface.tools->register_tool) {
                 return nullptr;
             }
             auto r = ref.raw();
-            return ctx.iface.tools->register_tool(ctx.host, &r, &spec, cb, ud, err);
+            return ctxPtr->iface.tools->register_tool(ctxPtr->host, &r, &spec, cb, ud, err);
         }
     );
 }
@@ -3617,11 +3565,23 @@ auto onWorkerAsync(BlockFn&& fn) {
             std::declval<OpCtl&>(),
             token
         ))>;
-        co_return co_await offloadAsync(c, [&](const PluginxxCancelToken* t) -> Result {
-            // 阻塞形状的体不拿 OpCtl (那是协程体的取消入口), 这里给一个空对象占位
-            OpCtl ctl{};
-            return detail::invokeToolBody(fn, c, args, tid, workDir, ctl, token ? token : t);
-        });
+        // 工作体在工作池线程上跑, 可能在协程被取消后仍在执行: 参数按值带走
+        auto argsCopy    = std::string{args};
+        auto tidCopy     = std::string{tid};
+        auto workDirCopy = std::string{workDir};
+        co_return co_await offloadAsync(
+            c,
+            [&c,
+             fn,
+             args    = std::move(argsCopy),
+             tid     = std::move(tidCopy),
+             workDir = std::move(workDirCopy),
+             token](const PluginxxCancelToken* t) -> Result {
+                // 阻塞形状的体不拿 OpCtl (那是协程体的取消入口), 这里给一个空对象占位
+                OpCtl ctl{};
+                return detail::invokeToolBody(fn, c, args, tid, workDir, ctl, token ? token : t);
+            }
+        );
     };
 }
 
@@ -3863,10 +3823,10 @@ inline asio::awaitable<pluginxx::TableOpResult> graphNodeAsync(
     co_return co_await pluginxx::asyncTableOp(
         ctx,
         co_await asio::this_coro::executor,
-        [&ctx, ref, spec](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, ref, spec](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
             auto r = ref.raw();
-            return ctx.iface.graph->register_node_type(ctx.host, &r, &spec, cb, ud, err);
+            return ctxPtr->iface.graph->register_node_type(ctxPtr->host, &r, &spec, cb, ud, err);
         }
     );
 }
@@ -3931,15 +3891,15 @@ inline asio::awaitable<pluginxx::TableOpResult> registerToolPermissionAsync(
     abiSpec.category    = PluginStringView::from(spec.category);
     co_return co_await detail::tableOpAwaitAsync(
         ctx,
-        [&ctx, agent, abiSpec](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+        [ctxPtr = &ctx, agent, abiSpec](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
             -> PluginxxOperatorHandle* {
-            if (!ctx.host || !ctx.iface.permission
-                || !ctx.iface.permission->register_tool_permission) {
+            if (!ctxPtr->host || !ctxPtr->iface.permission
+                || !ctxPtr->iface.permission->register_tool_permission) {
                 return nullptr;
             }
             auto ref = agent.raw();
-            return ctx.iface.permission->register_tool_permission(
-                ctx.host,
+            return ctxPtr->iface.permission->register_tool_permission(
+                ctxPtr->host,
                 &ref,
                 &abiSpec,
                 cb,
@@ -4043,7 +4003,7 @@ inline asio::awaitable<std::vector<PathDecision>> checkPathDecisionsAsync(
     const size_t expected = paths.size();
     auto         r        = co_await tableOpAsync(
         ctx,
-        [&ctx,
+        [ctxPtr = &ctx,
          agent     = std::move(agent),
          scope,
          sessionId = std::move(sessionId),
@@ -4061,7 +4021,7 @@ inline asio::awaitable<std::vector<PathDecision>> checkPathDecisionsAsync(
             query.path_count  = static_cast<int32_t>(views.size());
             query.session_id  = PluginStringView::from(sessionId);
             query.paths       = views.data();
-            return ctx.iface.permission->check_paths(ctx.host, &ref, &query, cb, ud, err);
+            return ctxPtr->iface.permission->check_paths(ctxPtr->host, &ref, &query, cb, ud, err);
         }
     );
     std::vector<PathDecision> out;
@@ -4171,11 +4131,64 @@ inline asio::awaitable<std::vector<uint8_t>> filterPathPermissionsAsync(
 ///    PluginxxString*)` / `void(CtxType&, void* mount_ud, const PluginxxOperatorNotify*,
 ///    PluginxxString*)`;
 ///   **没有 per-agent 状态的插件传 `nullptr, nullptr`**
+/// - 入口签名不符在编译期报错 (见 `detail::agentEntryCast`)
 #define AGENTXX_AGENT_PLUGIN_EXPORT(                                                \
     CtxType, Name, Ver, Desc, CreateFn, StopFn, MountFn, UnmountFn                  \
 )                                                                                  \
     PLUGINXX_EXPORT_PLUGIN(agentxx_agent_plugin_, CtxType, Name, Ver, Desc, CreateFn, StopFn) \
     AGENTXX_AGENT_PLUGIN_MOUNT_EXPORT(CtxType, MountFn, UnmountFn)
+
+namespace detail {
+
+/// mount 入口的函数指针类型 (导出宏用)
+template<typename CtxType>
+using AgentMountEntryFn = void* (*)(
+    CtxType&,
+    const AgentxxPluginAgentMountSpec*,
+    const PluginxxOperatorNotify*,
+    PluginxxString*
+);
+
+/// unmount 入口的函数指针类型 (导出宏用)
+template<typename CtxType>
+using AgentUnmountEntryFn = void (*)(
+    CtxType&,
+    void*,
+    const PluginxxOperatorNotify*,
+    PluginxxString*
+);
+
+/// 把导出宏收到的入口参数转成给定函数指针类型
+///
+/// - 空 (`nullptr` / `NULL`) 原样给空指针;
+/// - 签名不符时 `static_assert` 在编译期报错, 不再静默强转
+template<typename FnPtr, typename Fn>
+inline constexpr FnPtr agentEntryCast(Fn fn) noexcept {
+    static_assert(
+        std::is_same_v<std::decay_t<Fn>, std::nullptr_t>
+            || std::is_convertible_v<Fn, FnPtr>,
+        "plugin entry has the wrong signature (see AGENTXX_AGENT_PLUGIN_*_EXPORT)"
+    );
+    return static_cast<FnPtr>(fn);
+}
+
+/// 生命周期入口拿不到上下文 (`plugin_ctx` 为空) 时的失败上报
+///
+/// 没有上下文就拿不到 `host`, 也就写不了 `err` 字符串 (内存由主程序分配);
+/// 结果只能经完成通知交回, 原因文本仍写进通知正文。
+inline void reportLifecycleNoContext(
+    const PluginxxOperatorNotify* notify,
+    const char*                   label
+) noexcept {
+    if (!notify || !notify->done) {
+        return;
+    }
+    const std::string text = fmt::format("{}: null plugin context", label);
+    auto              sv   = PluginStringView::from(text.data(), text.size());
+    notify->done(notify->host_ud, PLUGINXX_OPERATOR_FAILED, &sv);
+}
+
+} // namespace detail
 
 /// 只生成挂载/卸载两个入口 (与 [AGENTXX_AGENT_PLUGIN_LIFECYCLE_EXPORT] 配套)
 ///
@@ -4188,13 +4201,8 @@ inline asio::awaitable<std::vector<uint8_t>> filterPathPermissionsAsync(
         const PluginxxOperatorNotify*      notify,                                           \
         PluginxxString*                    err                                               \
     ) {                                                                                      \
-        auto mountFn = static_cast<                                                          \
-            void* (*)(                                                                       \
-                CtxType&,                                                                    \
-                const AgentxxPluginAgentMountSpec*,                                          \
-                const PluginxxOperatorNotify*,                                               \
-                PluginxxString*                                                              \
-            )>(MountFn);                                                                      \
+        const auto mountFn = agentxx::plugin::detail::agentEntryCast<                        \
+            agentxx::plugin::detail::AgentMountEntryFn<CtxType>>(MountFn);                   \
         if (!mountFn) {                                                                       \
             /* 无挂载入口 = 本插件无 agent 侧能力, 仍要给出完成信号 */                           \
             if (notify && notify->done) {                                                     \
@@ -4202,14 +4210,20 @@ inline asio::awaitable<std::vector<uint8_t>> filterPathPermissionsAsync(
             }                                                                                 \
             return nullptr;                                                                   \
         }                                                                                     \
+        if (plugin_ctx == nullptr) {                                                          \
+            agentxx::plugin::detail::reportLifecycleNoContext(notify, "plugin mount");        \
+            return nullptr;                                                                   \
+        }                                                                                     \
         auto* ctx = static_cast<CtxType*>(plugin_ctx);                                        \
         return agentxx::plugin::detail::callLifecycleEntry(                                   \
-            ctx ? ctx->host : nullptr,                                                        \
+            ctx->host,                                                                        \
             plugin_ctx,                                                                       \
             notify,                                                                           \
             err,                                                                              \
             "plugin mount",                                                                   \
-            [&]() -> void* { return mountFn(*ctx, spec, notify, err); }                        \
+            [ctx, spec, notify, err, mountFn]() -> void* {                                    \
+                return mountFn(*ctx, spec, notify, err);                                      \
+            }                                                                                 \
         );                                                                                    \
     }                                                                                         \
     extern "C" PLUGINXX_EXPORT void PLUGINXX_CALL agentxx_agent_plugin_unmount(               \
@@ -4218,18 +4232,16 @@ inline asio::awaitable<std::vector<uint8_t>> filterPathPermissionsAsync(
         const PluginxxOperatorNotify* notify,                                                 \
         PluginxxString*               err                                                     \
     ) {                                                                                       \
-        auto unmountFn = static_cast<                                                         \
-            void (*)(CtxType&, void*, const PluginxxOperatorNotify*, PluginxxString*)>(       \
-            UnmountFn                                                                         \
-        );                                                                                    \
+        const auto unmountFn = agentxx::plugin::detail::agentEntryCast<                       \
+            agentxx::plugin::detail::AgentUnmountEntryFn<CtxType>>(UnmountFn);                \
         auto* ctx = static_cast<CtxType*>(plugin_ctx);                                        \
         pluginxx::detail::callLifecycleEntryVoid(                                             \
-            ctx ? ctx->host : nullptr,                                                        \
+            ctx == nullptr ? nullptr : ctx->host,                                             \
             plugin_ctx,                                                                       \
             notify,                                                                           \
             err,                                                                              \
             "plugin unmount",                                                                 \
-            [&]() {                                                                           \
+            [ctx, mount_ud, notify, err, unmountFn]() {                                       \
                 if (unmountFn) {                                                              \
                     unmountFn(*ctx, mount_ud, notify, err);                                   \
                 } else {                                                                      \

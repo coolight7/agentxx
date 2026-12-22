@@ -614,6 +614,15 @@ asio::awaitable<void> compileCheckAsyncTableHelpers(SdkCtx& ctx) {
     co_return;
 }
 
+struct ClientSdkCtx : ClientPluginBase {};
+
+/// 编译期检查: client 侧内容注销入口能实例化
+asio::awaitable<void> compileCheckClientUnregister(ClientSdkCtx& ctx) {
+    (void)co_await clientUnregisterContentAsync(ctx, "some_content");
+    (void)co_await clientUnregisterToolRowAsync(ctx, "some_tool");
+    co_return;
+}
+
 /// 伪 runtime 表: 只实现 `send_input` (异步完成, 用来验证 asio 形态的恢复路径)
 ///
 /// 完成回调故意在**另一条线程**上、延迟一小会儿再调 —— 与真实主程序一致
@@ -770,8 +779,92 @@ TestResult testPluginSdk() {
     const PluginxxHost host{&g_fakeVtable, nullptr};
     // asio 形态入口的实例化检查 (只取地址, 不执行)
     (void)&compileCheckAsyncTableHelpers;
+    (void)&compileCheckClientUnregister;
     // asio 形态表调用: 自有 io 线程上的协程 + 跨线程完成
     runAsyncTableOpCase(result);
+
+    // NetResult 访问器: 同一份 json 只解析一次, json 被改写后重新解析
+    {
+        NetResult r;
+        r.code = PLUGINXX_RESULT_OK;
+        r.json = R"({"ok":true,"status":204,"body":"alpha"})";
+        XX_TEST_EXPECT_TRUE(r.ok());
+        XX_TEST_EXPECT_EQ(r.status(), int64_t{204});
+        XX_TEST_EXPECT_EQ(r.str("body"), std::string{"alpha"});
+        // 没有 error / message 字段时按原有约定给通用失败文案
+        XX_TEST_EXPECT_EQ(r.error(), std::string{"net call failed"});
+
+        r.json = R"({"ok":false,"error":"boom","message":"why"})";
+        XX_TEST_EXPECT_FALSE(r.ok());
+        XX_TEST_EXPECT_EQ(r.status(), int64_t{0});
+        XX_TEST_EXPECT_EQ(r.str("body"), std::string{});
+        XX_TEST_EXPECT_EQ(r.error(), std::string{"boom: why"});
+
+        NetResult bad;
+        bad.code = PLUGINXX_RESULT_ERR_ARG;
+        XX_TEST_EXPECT_FALSE(bad.accepted());
+        XX_TEST_EXPECT_EQ(bad.error(), std::string{"invalid_argument"});
+
+        NetResult broken;
+        broken.code = PLUGINXX_RESULT_OK;
+        broken.json = "not json";
+        XX_TEST_EXPECT_FALSE(broken.ok());
+        XX_TEST_EXPECT_EQ(broken.error(), std::string{"not json"});
+    }
+
+    // 请求头 JSON 解析失败不静默丢头: 生成参数时抛 invalid_argument, 直白入口给参数错
+    {
+        NetHttpOptions opt;
+        opt.headers = R"({"X-Token":"secret"})";
+        auto parsed = utilxx_base::Json::parse(opt.toArgsJson("https://example.invalid/a"));
+        XX_TEST_EXPECT_EQ(parsed["headers"].value("X-Token", std::string{}), std::string{"secret"});
+
+        opt.headers = "{bad";
+        bool threw   = false;
+        try {
+            (void)opt.toArgsJson("https://example.invalid/a");
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        XX_TEST_EXPECT_TRUE(threw);
+
+        opt.headers = R"(["not-an-object"])";
+        threw        = false;
+        try {
+            (void)opt.toArgsJson("https://example.invalid/a");
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        XX_TEST_EXPECT_TRUE(threw);
+
+        auto badWs = netWsConnect(nullptr, nullptr, "ws://127.0.0.1:1", {}, "{bad");
+        XX_TEST_EXPECT_EQ(badWs.code, PLUGINXX_RESULT_ERR_ARG);
+        auto badRespond = netHttpRespond(nullptr, nullptr, 1, "body", 200, "text/plain", "[1]");
+        XX_TEST_EXPECT_EQ(badRespond.code, PLUGINXX_RESULT_ERR_ARG);
+    }
+
+    // ToolSchemaBuilder: 属性与必填名单经公共 addProp 维护
+    {
+        ToolSchemaBuilder builder;
+        auto              schema = utilxx_base::Json::parse(
+            builder.string("a", "desc-a", true)
+                .integer("n", "desc-n", false, 3)
+                .object("o", "desc-o", true)
+                .build()
+        );
+        XX_TEST_EXPECT_TRUE(schema["required"].is_array());
+        XX_TEST_EXPECT_EQ(schema["required"].size(), size_t{2});
+        XX_TEST_EXPECT_EQ(
+            schema["properties"]["a"].value("description", std::string{}),
+            std::string{"desc-a"}
+        );
+        XX_TEST_EXPECT_EQ(schema["properties"]["n"].value("type", std::string{}), std::string{"integer"});
+        XX_TEST_EXPECT_EQ(schema["properties"]["n"].value("default", 0), 3);
+        XX_TEST_EXPECT_EQ(
+            schema["properties"]["o"]["additionalProperties"].value("type", std::string{}),
+            std::string{"string"}
+        );
+    }
 
     /// tool 根操作的输入由 Request 拥有 —— 主程序借用缓冲区失效后，协程挂起
     /// 恢复继续读取 args 仍必须得到原值。
