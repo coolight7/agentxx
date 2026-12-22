@@ -10,8 +10,9 @@
 /// 2. **源码扫描**: 从 `config_loader.cpp` / `config_loader_sections.cpp` /
 ///    `config_loader_yaml.h` 里扫出 `["键名"]` / `mapChild(..., "键")` /
 ///    `useValue("键")` / 段常量 (`list` / `overwrite` / `mode` / `remove` / `use`) 的键名
-///    集合, 要求每个名字都能在目录里找到 (新增键必须登记), 并检查扫描量下限 (规则失效
-///    时不能"零命中全通过");
+///    集合, 以及共用键名表 `lib/include/agentxx/agent/config_map.h` 里
+///    `ConfigKeyName kX{"yaml_name", ...}` 的 yaml 键名, 要求每个名字都能在目录里找到
+///    (新增键必须登记), 并检查扫描量下限 (规则失效时不能"零命中全通过");
 /// 3. **生成物**: `agent/schema/config-keys.json` (机器可读) 与
 ///    `docs/zh-cn/design/config-keys.md` (人工阅读), 逐字节比对做检查,
 ///    `AGENTXX_UPDATE_CONFIG_KEYS=1` 一条命令更新 (更新后人工 review diff)。
@@ -28,6 +29,7 @@
 #include <fmt/format.h>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <regex>
 #include <set>
@@ -1307,6 +1309,29 @@ std::set<std::string> scanLoaderKeys(const std::string& loaderPath) {
     return out;
 }
 
+/// 从共用键名表 (config_map.h) 扫出 `ConfigKeyName kX{"yaml_name", ...}` 的 yaml 键名
+/// - 键名表的条目可能跨行 (长名字换行写), 所以按整个文件文本匹配
+std::set<std::string> scanConfigMapKeys(const std::string& headerPath) {
+    std::set<std::string> out;
+    std::ifstream         in(utilxx_base::utf8ToPath(headerPath), std::ios::binary);
+    if (!in) {
+        return out;
+    }
+    const std::string content(
+        (std::istreambuf_iterator<char>(in)),
+        std::istreambuf_iterator<char>()
+    );
+    // `ConfigKeyName 名字 { "yaml键名", "json键名" }`: 只取第一个字符串 (yaml 名)
+    // - yaml 名为空 (只有 FFI 才有的键) 或不是小写/下划线的写法不匹配, 不会进来
+    const std::regex kKeyName{R"rx(ConfigKeyName\s+\w+\s*\{\s*"([a-z_]+)")rx"};
+    for (auto it = std::sregex_iterator(content.begin(), content.end(), kKeyName);
+         it != std::sregex_iterator();
+         ++it) {
+        out.insert((*it)[1].str());
+    }
+    return out;
+}
+
 /// 目录里出现的全部键名 (键路径的所有段 + 列表项字段名)
 std::set<std::string> catalogKeyNames(const std::vector<ConfigKeyEntry>& entries) {
     std::set<std::string> out;
@@ -1457,6 +1482,18 @@ TestResult testConfigKeys() {
         }
         auto keys = scanLoaderKeys(utilxx_base::pathToUtf8Generic(loaderPath));
         scanned.insert(keys.begin(), keys.end());
+    }
+    // yaml 与 FFI 共用的键名表 (lib 侧): 现在那里才是模型/插件/mcp 条目键的权威位置
+    {
+        const auto mapHeader = sourceFilePath("lib/include/agentxx/agent/config_map.h");
+        if (mapHeader.empty() || !fs::exists(mapHeader)) {
+            TEST_FAIL << "config_keys: 读不到共用键名表 lib/include/agentxx/agent/config_map.h "
+                      << "(源码根目录=" << utilxx_base::pathToUtf8Generic(sourceRootDir())
+                      << "); 检查构建是否传入 AGENTXX_TEST_SOURCE_ROOT" << std::endl;
+        } else {
+            auto keys = scanConfigMapKeys(utilxx_base::pathToUtf8Generic(mapHeader));
+            scanned.insert(keys.begin(), keys.end());
+        }
     }
     const auto catalog = catalogKeyNames(entries);
     XX_TEST_EXPECT_GE(scanned.size(), size_t{30}); // 规则失效 (扫不到内容) 也要失败

@@ -5,7 +5,7 @@
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/config.h"
-#include "agentxx/agent/agent_host.h"
+#include "agentxx/agent/config_map.h"
 #include "agentxx/agent/io/host_endpoint.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "agentxx/agent/local_host_runtime.h"
@@ -38,23 +38,6 @@ namespace ffi {
 
 using agentxx::agent::AgentConfig;
 using agentxx::agent::ModelConfig;
-
-namespace {
-
-agentxx::agent::PermissionMode permissionModeFromString(const std::string& s) {
-    if (s == "all_ask") {
-        return agentxx::agent::PermissionMode::AllAsk;
-    }
-    if (s == "pass") {
-        return agentxx::agent::PermissionMode::Pass;
-    }
-    if (s == "deny") {
-        return agentxx::agent::PermissionMode::Deny;
-    }
-    return agentxx::agent::PermissionMode::Ask;
-}
-
-} // namespace
 
 // ---------------------------------------------------------------------------
 // 日志
@@ -173,11 +156,14 @@ bool FfiAgentRuntime::buildConfigs(
             err = fmt::format("config_json 非法 JSON: {}", e.what());
             return false;
         }
-        config->dataDir = cfgJ.value("dataDir", "");
+        // 与 yaml 配置共用的顶层键 (data_dir / work_dir / language / dev_mode):
+        // 键名表与取值规则在 config_map.h, 这里只做 JSON 格式自己的处理
+        const auto basics = agent::readAgentBasicKeys(cfgJ, agent::ConfigKeyStyle::Json);
+        config->dataDir   = basics.dataDir.value_or("");
         // 会话工作目录: 相对路径/`~` 在此按进程 cwd 展开为绝对路径
         // (嵌入多实例场景下各句柄可绑定独立项目目录, 见 AgentConfig::workDir)
-        {
-            auto workDir = utilxx_base::expandUserHomePath(cfgJ.value("workDir", ""));
+        if (basics.workDir.has_value()) {
+            auto workDir = utilxx_base::expandUserHomePath(*basics.workDir);
             if (!workDir.empty()) {
                 std::filesystem::path wp{workDir};
                 config->workDir = wp.is_absolute() ? wp.lexically_normal().generic_string()
@@ -190,94 +176,45 @@ bool FfiAgentRuntime::buildConfigs(
         config->sessionStoreDirectory = cfgJ.value("sessionStoreDirectory", "");
         config->agentName             = cfgJ.value("agentName", config->agentName);
         config->llmMaxRetry           = cfgJ.value("llmMaxRetry", config->llmMaxRetry);
-        config->language              = agent::normalizeLanguage(cfgJ.value("language", "en"));
-        // 配置 JSON 显式给出 language 时标记为显式: 连接客户端不再用界面语言覆盖
-        config->languageExplicit = cfgJ.contains("language");
+        if (basics.language.has_value()) {
+            config->language         = agent::normalizeLanguage(*basics.language);
+            config->languageExplicit = true; // 配置里显式给出: 连接客户端不再用界面语言覆盖
+        } else {
+            config->language         = agent::normalizeLanguage("en");
+            config->languageExplicit = false;
+        }
         // 开发者模式 (配置 JSON `devMode`): 只控制"记录数据"的收集
-        config->devMode = cfgJ.value("devMode", false);
+        if (basics.devMode.has_value()) {
+            config->devMode = *basics.devMode;
+        }
         {
             std::lock_guard<std::mutex> lock(langMutex_);
             language_ = config->language;
         }
-        config->permissionMode = permissionModeFromString(cfgJ.value("permissionMode", "ask"));
-        config->permissionAllowPaths
-            = utilxx_base::jsonGetStringArray(cfgJ, "permissionAllowPaths");
-        config->permissionDenyPaths = utilxx_base::jsonGetStringArray(cfgJ, "permissionDenyPaths");
-        config->skillDirPaths       = utilxx_base::jsonGetStringArray(cfgJ, "skills");
-        config->memoryFilePaths     = utilxx_base::jsonGetStringArray(cfgJ, "memoryFiles");
+        // 权限与路径列表 (与 yaml 的 permission / skill.list / memory.list 同一张键名表)
+        const auto perm = agent::readAgentPermissionKeys(cfgJ, agent::ConfigKeyStyle::Json);
+        if (perm.mode.has_value()) {
+            config->permissionMode = *perm.mode;
+        }
+        config->permissionAllowPaths = perm.allowPaths;
+        config->permissionDenyPaths  = perm.denyPaths;
+        const auto pathKeys          = agent::readAgentPathKeys(cfgJ, agent::ConfigKeyStyle::Json);
+        config->skillDirPaths        = pathKeys.skillDirs;
+        config->memoryFilePaths      = pathKeys.memoryFiles;
 
         // 首屏只同步尾窗 (默认 200 条): 更早历史由 `context.view_page` 按页拉
         // - 0 = 完整同步 (旧行为; 嵌入方自己按页拉时不需要)
         initialSyncTailCount_
             = static_cast<size_t>(std::max<int64_t>(0, cfgJ.value("syncTailCount", int64_t{200})));
 
-        // MCP 服务器: {"ns": {"url": "...", "timeoutSec": 120}}
-        if (cfgJ.contains("mcpServers") && cfgJ["mcpServers"].is_object()) {
-            for (const auto& [ns, v] : cfgJ["mcpServers"].items()) {
-                const std::string nsStr{ns};
-                if (!v.is_object()) {
-                    continue;
-                }
-                agentxx::agent::McpServerConfig mc;
-                mc.url                       = v.value("url", "");
-                const int timeoutSec         = v.value("timeoutSec", 120);
-                mc.toolTimeout               = std::chrono::milliseconds(timeoutSec * 1000);
-                config->mcpServerUrls[nsStr] = std::move(mc);
-            }
-        }
+        // MCP 服务器: {"ns": {"url": "...", "timeoutSec": 120}} (与 yaml mcp.list 同一次读取)
+        config->mcpServerUrls = agent::readAgentMcpServers(cfgJ, agent::ConfigKeyStyle::Json);
 
-        // 插件: [{"path","enabled","sides","args"}]
+        // 插件: [{"path","enabled","sides","args","config"}]
         // - `sides`: 列表 (取值 agent / client); 不写 = 未声明, 两端都允许
         // - 生效端 = 当前主程序支持的端 ∩ 插件清单声明的端 ∩ 本配置声明的端
-        if (cfgJ.contains("plugins") && cfgJ["plugins"].is_array()) {
-            for (const auto& item : cfgJ["plugins"]) {
-                if (!item.is_object()) {
-                    continue;
-                }
-                agentxx::agent::PluginConfig pc;
-                pc.path    = item.value("path", "");
-                pc.enabled = item.value("enabled", true);
-                if (item.contains("sides")) {
-                    const auto& sidesNode = item["sides"];
-                    if (!sidesNode.is_array()) {
-                        XX_LOGW(
-                            "[ffi] config_json `plugins[].sides` of `{}` must be an array of "
-                            "`agent` / `client` (e.g. [\"agent\"]), ignored; mount all sides",
-                            pc.path
-                        );
-                    } else {
-                        std::vector<std::string> names;
-                        for (const auto& v : sidesNode) {
-                            if (v.is_string()) {
-                                names.push_back(v.get<std::string>());
-                            } else {
-                                XX_LOGW(
-                                    "[ffi] config_json `plugins[].sides` item of `{}` must be "
-                                    "`agent` or `client`, ignored",
-                                    pc.path
-                                );
-                            }
-                        }
-                        std::vector<std::string> unknown;
-                        pc.sides = agent::parsePluginSides(names, &unknown);
-                        for (const auto& bad : unknown) {
-                            XX_LOGW(
-                                "[ffi] config_json `plugins[].sides` of `{}` has unknown value "
-                                "`{}` (expected agent / client), ignored",
-                                pc.path,
-                                bad
-                            );
-                        }
-                    }
-                }
-                if (item.contains("args")) {
-                    pc.args = item["args"];
-                }
-                if (!pc.path.empty()) {
-                    config->plugins.push_back(std::move(pc));
-                }
-            }
-        }
+        // (条目键名与取值规则与 yaml plugin.list 共用 config_map.h)
+        config->plugins = agent::readAgentPlugins(cfgJ, agent::ConfigKeyStyle::Json);
 
         // 客户端插件 (由本库加载并驱动界面; 缺省关闭 = 与旧版本行为一致)
         // - `clientPlugins`: 是否启用
@@ -322,37 +259,12 @@ bool FfiAgentRuntime::buildConfigs(
         return false;
     }
     ModelConfig mc;
-    mc.name                     = mj.value("name", "");
-    mc.type                     = mj.value("type", "openai");
-    mc.baseUrl                  = mj.value("baseUrl", "");
-    mc.apiKey                   = mj.value("apiKey", "EMPTY");
-    mc.modelName                = mj.value("modelName", "");
-    mc.apiPath                  = mj.value("apiPath", "");
-    mc.connectTimeoutSeconds    = mj.value("connectTimeoutSeconds", 16);
-    mc.readChunkTimeoutSeconds  = mj.value("readChunkTimeoutSeconds", 100);
-    mc.maxConcurrentConnections = mj.value("maxConcurrentConnections", size_t{5});
-    mc.anthropicVersion         = mj.value("anthropicVersion", "2023-06-01");
-    mc.modelContextMaxToken     = mj.value("modelContextMaxToken", size_t{0});
-    mc.sendThinking             = mj.value("sendThinking", false);
-    // 多模态输入能力 (与 yaml 的 image_input/audio_input/video_input 同义):
-    // 决定嵌入方程序能否上传图片/音频/视频, 经 WireModelInfo.capabilities 下发;
-    // 字段名兼容驼峰与下划线
-    mc.imageInput = mj.value("imageInput", mj.value("image_input", false));
-    mc.audioInput = mj.value("audioInput", mj.value("audio_input", false));
-    mc.videoInput = mj.value("videoInput", mj.value("video_input", false));
-    if (mj.contains("sslVerify") && !mj["sslVerify"].is_null() && mj["sslVerify"].is_boolean()) {
-        mc.sslVerify = mj["sslVerify"].get<bool>();
-    }
-    if (mj.contains("extraHeaders") && mj["extraHeaders"].is_object()) {
-        for (const auto& [k, v] : mj["extraHeaders"].items()) {
-            if (v.is_string()) {
-                mc.extraHeaders[std::string{k}] = v.get<std::string>();
-            }
-        }
-    }
-    if (mj.contains("extraConfig") && mj["extraConfig"].is_object()) {
-        mc.extraConfig = mj["extraConfig"];
-    }
+    // FFI 的历史默认值 (与 yaml 的 30 / 60 秒不同, 见 ffi.md 4.6);
+    // 其余字段的默认值就是 ModelConfig 自己的默认值
+    mc.connectTimeoutSeconds   = 16;
+    mc.readChunkTimeoutSeconds = 100;
+    mc.modelName.clear();
+    agent::readModelEntry(mc, mj, agent::ConfigKeyStyle::Json);
     if (mc.modelName.empty()) {
         mc.modelName = mc.name.empty() ? "Agentxx" : mc.name;
     }

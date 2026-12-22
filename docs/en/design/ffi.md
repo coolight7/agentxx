@@ -381,7 +381,8 @@ heap block, released with `agentxx_ffi_free(payload)` after reading the body
   "skills": ["..."],                  // skill directories
   "memoryFiles": ["..."],             // context files
   "mcpServers": {"ns": {"url": "...", "timeoutSec": 120}},
-  "plugins": [{"path":"...", "enabled":true, "sides":["agent","client"], "args":{}}],
+  "plugins": [{"path":"...", "enabled":true, "sides":["agent","client"], "args":{},
+               "config":""}],
   "clientPlugins": false,            // let this library load client plugins and drive the UI
   "clientUi": {                       // client UI capabilities (immutable after load)
     "kind": "gui",                   // tui / gui
@@ -400,6 +401,8 @@ heap block, released with `agentxx_ffi_free(payload)` after reading the body
   "apiPath": "", "connectTimeoutSeconds": 16, "readChunkTimeoutSeconds": 100,
   "sslVerify": true|null, "maxConcurrentConnections": 5,
   "anthropicVersion": "2023-06-01", "modelContextMaxToken": 0,
+  "outputIdleTimeoutSeconds": 600, "requestReasoningSummary": true,
+  "cacheControl": false,
   "imageInput": false, "audioInput": false, "videoInput": false,
   // ↑ multimodal input capability (mirrors yaml image_input/audio_input/video_input;
   //   the underscore spelling is accepted too): exposed through the `capabilities`
@@ -407,6 +410,16 @@ heap block, released with `agentxx_ffi_free(payload)` after reading the body
   //   image/audio/video entry points
   "extraHeaders": {"k":"v"}, "extraConfig": {} }
 ```
+
+Config key names are shared with the yaml configuration (`agentxx/agent/config_map.h`): a key is
+written as `base_url` / `connect_timeout` / `plugin.list[]` in yaml and as `baseUrl` /
+`connectTimeoutSeconds` / `plugins[]` in the FFI JSON, with one implementation of the key names,
+value rules and invalid-value handling. When the camelCase alias is missing the JSON side also
+accepts the yaml snake_case key (`image_input` and other old spellings keep working). Keys left
+out of an entry keep the defaults of `ModelConfig` / `PluginConfig` / `McpServerConfig`; the FFI
+side keeps two historic defaults of its own (`connectTimeoutSeconds` 16 s and
+`readChunkTimeoutSeconds` 100 s). An `mcpServers` entry also accepts `command` / `args` /
+`headers` besides `url` / `timeoutSec` (same as a yaml `mcp.list` entry).
 
 ### 4.7 Interrupt UI Descriptor Rendering Guide (zero-semantics host rendering)
 

@@ -871,8 +871,41 @@
     `docs/zh-cn/design/ffi.md` §7 与 `docs/en/design/ffi.md` §7 的源文件划分说明。
   - 回归：`windows_debug_build.bat --quick all` 通过；`ffi_c_api`（624 通过 3 失败，仍是
     `testHilInterrupt` 的 3 条已记未决问题）、`boundaries`（25）全绿。
-- 未完成（转入后续批次或另开任务）：
-  I-1。
+- FFI 与 yaml 共用配置键映射（I-1）：
+  - 新增 `agent/lib/include/agentxx/agent/config_map.h` + `agent/lib/src/agent/config_map.cpp`：
+    一份格式无关的配置读取层。键名表 `config_keys::*`（`ConfigKeyName{yaml, json}`）记每个键在
+    yaml（下划线名 + 段结构，点分路径）与 FFI JSON（驼峰别名 + 扁平键）里的名字；`findConfigValue`
+    按 `ConfigKeyStyle` 取键，JSON 侧找不到驼峰别名时退回 yaml 键名（`image_input` 等旧写法仍有效）；
+    `configString` / `configBool`（严格 / 宽松两档）/ `configInt`（整数原样，文本完整解析，小数与
+    非法值记警告当没写，带 minValue 下限）/ `configStringList` / `configStringMap` 定取值规则；
+    `readModelEntry` / `readPluginEntry` / `readAgentPlugins` / `readMcpEntry` / `readAgentMcpServers`
+    填同一批结构体（`ModelConfig` / `PluginConfig` / `McpServerConfig`）；`readAgentBasicKeys` /
+    `readAgentPermissionKeys` / `readAgentPathKeys` 读顶层标量、权限段与 skill / memory 列表；
+    `permissionModeFromText` 统一权限模式文本解析（忽略大小写）。
+  - FFI 侧（`ffi_runtime.cpp` 的 `buildConfigs`）：dataDir / workDir / language / devMode / 权限 /
+    skills / memoryFiles / mcpServers / plugins / model_json 字段改走共用映射（JSON 值直接传入）；
+    删掉手写逐键读取与 `permissionModeFromString`；保留 FFI 自己的格式处理：workDir 的 `~` 与相对
+    路径展开、language 的 `languageExplicit`、两个历史默认值（模型 connectTimeoutSeconds 16、
+    readChunkTimeoutSeconds 100 与 modelName 回退）以及仅 FFI 有的键（enableSessionStore /
+    sessionStoreDirectory / agentName / llmMaxRetry / syncTailCount / clientPlugins / clientUi /
+    interruptTimeoutSec）。共用映射同时带来几个键的支持：model_json 的 `requestReasoningSummary` /
+    `cacheControl` / `outputIdleTimeoutSeconds`、plugins 条目的 `config` 与 `name` 简写、
+    mcpServers 条目的 `command` / `args` / `headers`（`timeout` 与 `timeoutSec` 互认）。
+  - yaml 侧（`config_loader_sections.cpp`）：`parseModelSection` 的模型条目、`parseMcpSection`、
+    `parsePathListSections`、`parseBasicOptions` 的 data_dir / work_dir / language、
+    `parseDevModeOption`、`parsePermissionSection`、`parsePluginSections` 的插件条目改走同一份映射
+    （先把 yaml 子树经 `yamlToJsonResolveEnv` 转成 JSON 值，保留 `${VAR}` 展开）；yaml 侧模型条目
+    预置 `apiKey=""` / `modelName=""` 保持原先"没写就是空串"的取值；`model.use`、`plugin.mount`、
+    `thread_pool_workers`、server / event / session / async_work 等 FFI 没有的键仍留在原解析函数里。
+  - `config_keys` 测试的源码扫描加上 `config_map.h`（按 `ConfigKeyName kX{"yaml_name", ...}` 取 yaml
+    键名，支持跨行写法），共用表里的键也必须登记在目录里；新增测试模块 `config_map`（两种格式读出
+    同一结果、别名、非法值、列表/映射取值）。
+  - 回归：`windows_debug_build.bat --quick all` 通过；`config_map`（105）、`config_loader`（456）、
+    `config_keys`（208）、`config_validation`（54）、`assembly_snapshot`（38）、`boundaries`（25）
+    全绿；`ffi_c_api` 624 通过 3 失败（仍是 `testHilInterrupt` 的 3 条已记未决问题）。更新
+    `docs/zh-cn/design/ffi.md` §4.6、`docs/en/design/ffi.md` §4.6 与
+    `docs/zh-cn/design/configuration.md` §5.4（及英文对应节）。
+- 未完成（转入后续批次或另开任务）：无。
 
 ### 第 5 批：客户端与 TUI
 

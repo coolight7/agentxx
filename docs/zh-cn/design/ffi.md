@@ -352,7 +352,8 @@ payload 均为 `AgentxxString*` JSON, **归回调所有**: 结构体与正文是
   "skills": ["..."],                  // 技能目录列表
   "memoryFiles": ["..."],             // 上下文文件列表
   "mcpServers": {"ns": {"url": "...", "timeoutSec": 120}},
-  "plugins": [{"path":"...", "enabled":true, "sides":["agent","client"], "args":{}}],
+  "plugins": [{"path":"...", "enabled":true, "sides":["agent","client"], "args":{},
+               "config":""}],
   "clientPlugins": false,            // 是否让本库加载客户端插件并驱动界面 (缺省 false)
   "clientUi": {                       // 客户端界面能力 (加载后不可变)
     "kind": "gui",                   // tui / gui
@@ -371,12 +372,22 @@ payload 均为 `AgentxxString*` JSON, **归回调所有**: 结构体与正文是
   "apiPath": "", "connectTimeoutSeconds": 16, "readChunkTimeoutSeconds": 100,
   "sslVerify": true|null, "maxConcurrentConnections": 5,
   "anthropicVersion": "2023-06-01", "modelContextMaxToken": 0,
+  "outputIdleTimeoutSeconds": 600, "requestReasoningSummary": true,
+  "cacheControl": false,
   "imageInput": false, "audioInput": false, "videoInput": false,
   // ↑ 多模态输入能力 (与 yaml 的 image_input/audio_input/video_input 一致,
   //   字段名兼容下划线写法): 经 model.list / EVT_MODEL_INFO 的 capabilities
   //   下发给嵌入方程序, 供其决定是否展示图片/音频/视频输入入口
   "extraHeaders": {"k":"v"}, "extraConfig": {} }
 ```
+
+配置键名与 yaml 配置共用一份映射 (`agentxx/agent/config_map.h`): 同一个键在 yaml 里写
+`base_url` / `connect_timeout` / `plugin.list[]` 这样, 在 FFI 的 JSON 里写 `baseUrl` /
+`connectTimeoutSeconds` / `plugins[]`; 键名、取值规则与非法值处理只有一份代码。JSON 侧找不到
+驼峰别名时也接受 yaml 的下划线键名 (`image_input` 等旧写法仍然有效)。条目里没写的键保持
+`ModelConfig` / `PluginConfig` / `McpServerConfig` 自己的默认值; FFI 侧另有自己的两个历史
+默认值 (`connectTimeoutSeconds` 16 秒、`readChunkTimeoutSeconds` 100 秒)。`mcpServers` 条目除
+`url` / `timeoutSec` 外还认 `command` / `args` / `headers` (与 yaml `mcp.list` 条目相同)。
 
 ### 4.7 中断 UI 描述渲染指引 (嵌入方程序 GUI 零语义渲染)
 

@@ -139,3 +139,16 @@ agentxx 有两处持久化配置，职责必须分开，避免同一件事两处
 - 不创建模型 / MCP / 技能 / 记忆 / 权限 / 子代理 / worktree，也不设置 `work_dir`；
 - 不调 `validateStartupConfig` —— 没有服务端配置可校验，因此远程客户端不需要本地模型配置；
 - `--dump-config` / `--dump-diagnostics` 也只导出本进程真正读的那部分，并说明"其余在服务端看"。
+
+### 5.4 FFI 的配置键共用同一份映射
+
+内嵌方程序经 `agentxx_ffi_create` 传的 `config_json` / `model_json` 读的是同一批 agent 侧配置
+（数据目录、工作目录、语言、权限、技能、记忆、MCP、插件、模型条目），键名与取值规则写在
+`agent/lib/include/agentxx/agent/config_map.h` 一份表里：
+
+- yaml 侧：下划线键名 + 段结构（`permission.mode`、`skill.list`、`model.list[].base_url`）；
+- FFI 侧：驼峰别名 + 扁平结构（`permissionMode`、`skills`、`model_json.baseUrl`）。
+
+新增或改名一个两端都认的键时先改这张表，再在 `client/src/config_loader_sections.cpp`（yaml）
+和 `ffi_runtime.cpp`（FFI）按各自格式接入；只属于 FFI 的键（`clientPlugins`、`syncTailCount`、
+`interruptTimeoutSec` 等）留在 `ffi_runtime.cpp`。

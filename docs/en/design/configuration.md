@@ -167,3 +167,18 @@ Implementation constraints for the remote client (`clientOnlyMode` in `agent/cli
   client needs no local model configuration;
 - `--dump-config` / `--dump-diagnostics` export only what this process really reads and state that the
   rest is on the server.
+
+### 5.4 FFI Configuration Keys Share One Mapping
+
+The `config_json` / `model_json` passed to `agentxx_ffi_create` by an embedding application read the
+same agent-side settings (data directory, working directory, language, permissions, skills, memory,
+MCP, plugins, model entries). Their key names and value rules live in one table in
+`agent/lib/include/agentxx/agent/config_map.h`:
+
+- yaml: snake_case keys plus sections (`permission.mode`, `skill.list`, `model.list[].base_url`);
+- FFI: camelCase aliases and a flat shape (`permissionMode`, `skills`, `model_json.baseUrl`).
+
+To add or rename a key both sides accept, change that table first, then wire it into
+`client/src/config_loader_sections.cpp` (yaml) and `ffi_runtime.cpp` (FFI) in each format. Keys that
+belong to FFI only (`clientPlugins`, `syncTailCount`, `interruptTimeoutSec`, ...) stay in
+`ffi_runtime.cpp`.
