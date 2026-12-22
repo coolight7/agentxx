@@ -953,9 +953,15 @@
   登记在 `config_keys`（json 列为空的 yaml 专有键）。布尔统一为两档：严格（只认 true/false，模型
   条目用）与宽松（另认 1/0、yes/no、on/off，顶层开关用）；整数统一走 `parseNumberFromString`
   完整解析 + 下限检查，小数与非数字记警告保留原值。
+- stdio 输入结束后等轮次收尾（L-5）：本地与远端 stdio 的输入循环在 EOF（Ctrl+D）后不再
+  立即停会话 / 关传输，改为轮询等到没有进行中的轮次再收尾，最长等 5 分钟（与 jsonl 模式同值，
+  `kInputEndDrainTimeout`），超时记警告后照旧收尾。本地 stdio 读运行壳端点
+  `HostEndpoint::hasActiveWork()`；远端 stdio 由 `StdIOClientAgentIO` 记录发出去的输入 reqId，
+  按应答里的 `InputStatus` 统计待收尾轮次（`started` / `queued` 各计一次，`steered` 并入当前
+  轮次不另计，被拒的不计），收到 `TurnEnd` 减一，新增 `hasPendingTurns()`；等待期间连接已断
+  则不再等。`mode_runners.cpp` 增加 `waitUntil` 轮询助手。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
-  L-3（未用配置加载入口与默认值集中）、L-5（stdio EOF 后等
-  进行中的轮次）、L-7（CLI 参数解析与每请求 io_context）、L-8（模式启动与握手构造去重）、
+  L-3（未用配置加载入口与默认值集中）、L-7（CLI 参数解析与每请求 io_context）、L-8（模式启动与握手构造去重）、
   L-9（stdio 全局状态收进实例）、L-13 其余（打开链接的 detach 线程与剪贴板判断终端）、
   L-14（训练模式）、M-1 / M-2 / M-3 / M-5 / M-6 / M-7 / M-8 / M-9 / M-10 / M-11 与 M-4
   剩余（confirm 后的表单状态仍由 releaseInterruptChannel 回收）、M-12 其余（测试辅助入口

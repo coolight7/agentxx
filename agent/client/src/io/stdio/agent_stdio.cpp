@@ -207,6 +207,9 @@ void StdIOClientAgentIO::onDelta(const agentxx::agent::WireDelta& delta) {
             streamPrintedLen_ = 0;
             break;
         case Type::TurnEnd: {
+            if (pendingTurns_ > 0) {
+                --pendingTurns_;
+            }
             std::cout << "\n>>> " << std::flush;
             isThinking_       = false;
             streamId_.clear();
@@ -254,6 +257,20 @@ void StdIOClientAgentIO::onSync(const agentxx::agent::WireSyncPayload& payload) 
 void StdIOClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
     // 同上: 控制台代码页可能被工具子进程改掉 (消息/提示均为 UTF-8 文本)
     (void)consoleStateGuard_.check();
+    // 输入受理应答: 统计待完成的轮次 (已开始 / 已排队各对应一次 TurnEnd;
+    // 注入当前轮次的 steered 不另计), 被拒绝的不产生轮次
+    if (auto* reply = std::get_if<agentxx::agent::WireReply>(&msg)) {
+        if (reply->reqId != 0 && inputReqIds_.erase(reply->reqId) > 0) {
+            if (reply->ok && reply->data.is_object() && reply->data.contains("status")) {
+                const auto data = agentxx::agent::io::replyDataUserInputFromJson(reply->data);
+                if (std::string_view{data.status} == agentxx::agent::InputStatus::Started
+                    || std::string_view{data.status} == agentxx::agent::InputStatus::Queued) {
+                    ++pendingTurns_;
+                }
+            }
+            return;
+        }
+    }
     // 传输层内部重连后会再收到 hello_ack: 新连接在服务端眼里是新的, 旧连接的
     // 关注集合已随断开清掉, 这里重新关注会话 (带上次的序号续传)。
     // 首次 hello_ack 不重发: 本地模式由运行壳发了 focus, 远程模式由连接协程发。
@@ -314,6 +331,14 @@ void StdIOClientAgentIO::onPeerMessage(agentxx::agent::WireMessage msg) {
 asio::awaitable<std::optional<std::string>> StdIOClientAgentIO::getInput() {
     auto& stdinReader = StdinReader::instance(co_await asio::this_coro::executor);
     co_return co_await stdinReader.readLine();
+}
+
+uint64_t StdIOClientAgentIO::sendUserInput(std::string sessionId, std::string text) {
+    const uint64_t reqId = AgentIOBase::sendUserInput(std::move(sessionId), std::move(text));
+    if (reqId != 0) {
+        inputReqIds_.insert(reqId);
+    }
+    return reqId;
 }
 
 // ---------------------------------------------------------------------------

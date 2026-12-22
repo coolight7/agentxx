@@ -4,8 +4,10 @@
 #include "agentxx-client/util/console_state.h"
 #include "asio/awaitable.hpp"
 #include "utilxx_base/json.h"
+#include <cstdint>
 #include <iostream>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -42,10 +44,22 @@ private:
     size_t streamPrintedLen_ = 0;
     /// 控制台代码页/模式的周期自检器 (Windows 下子进程会改掉共享控制台状态)
     ConsoleStateGuard consoleStateGuard_;
+    /// 已发出、还没收到受理应答的用户输入 reqId
+    std::set<uint64_t> inputReqIds_;
+    /// 服务端已受理、还没收到 TurnEnd 的轮次数 (输入结束后等它们跑完)
+    size_t pendingTurns_ = 0;
 
 public:
 
     asio::awaitable<std::optional<std::string>> getInput() override;
+
+    /// 覆盖基类: 记下发出输入请求的 reqId, 等受理应答统计待完成的轮次
+    uint64_t sendUserInput(std::string sessionId, std::string text) override;
+
+    /// 还有已受理但没收到 TurnEnd 的轮次 (输入结束 / Ctrl+D 后等它们跑完)
+    bool hasPendingTurns() const noexcept {
+        return pendingTurns_ > 0;
+    }
 
     asio::awaitable<utilxx_base::Json> handleInterrupt(
         std::string_view sessionId,

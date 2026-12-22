@@ -19,10 +19,12 @@
 #include "asio/detached.hpp"
 #include "asio/executor_work_guard.hpp"
 #include "asio/io_context.hpp"
+#include "asio/redirect_error.hpp"
 #include "asio/steady_timer.hpp"
 #include "asio/use_awaitable.hpp"
 #include "fmt/format.h"
 #include "utilxx/ws_client.h"
+#include "utilxx_base/asio_error.h"
 #include "utilxx_base/json.h"
 #include "utilxx_base/log.h"
 #include <atomic>
@@ -227,6 +229,27 @@ static asio::awaitable<void> guardedTopLevel(Coro coro, const char* tag) {
     );
 }
 
+/// 输入结束后等进行中轮次跑完的上限 (与 jsonl 模式同值) 与轮询间隔
+static constexpr std::chrono::milliseconds kInputEndDrainTimeout{300 * 1000};
+static constexpr std::chrono::milliseconds kDrainPollInterval{50};
+
+/// 轮询等待条件成立; 超时返回 false (调用方据此决定是否强制收尾)
+template<typename Cond>
+static asio::awaitable<bool>
+    waitUntil(asio::any_io_executor ex, Cond cond, std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (cond()) {
+            co_return true;
+        }
+        asio::steady_timer timer(ex);
+        timer.expires_after(kDrainPollInterval);
+        utilxx_base::AsioErrorCode ec;
+        co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+    }
+    co_return cond();
+}
+
 template<typename Coro>
 static void runLocalUnifiedMain(std::shared_ptr<agent::CodeAgent> agent, Coro coro) {
     auto        work = asio::make_work_guard(*agent->ioCtx);
@@ -289,8 +312,24 @@ static asio::awaitable<void>
         }
         io->sendUserInput(sessionId, *input);
     }
-    // 停止会话并等待驱动循环退出 (避免 io_context 析构时销毁其协程导致 use-after-free)
+    // 输入结束 (EOF / Ctrl+D): 先等进行中的轮次与排队输入跑完 (上限 5 分钟),
+    // 再停会话; 不等的话正在输出的回答会被截断且没有提示
     if (runtime) {
+        if (auto endpoint = runtime->endpoint()) {
+            const bool drained = co_await waitUntil(
+                clientEx,
+                [endpoint]() { return !endpoint->hasActiveWork(); },
+                kInputEndDrainTimeout
+            );
+            if (drained) {
+                XX_LOGI("[stdio] input ended and no pending turn, exiting");
+            } else {
+                XX_LOGW(
+                    "[stdio] drain timeout ({} ms) with work still pending, stopping anyway",
+                    kInputEndDrainTimeout.count()
+                );
+            }
+        }
         runtime->stop();
         while (runtime->running()) {
             asio::steady_timer timer(clientEx);
@@ -477,6 +516,23 @@ static asio::awaitable<void> runRemoteStdioAsync(
             continue;
         }
         io->sendUserInput(sessionId, *input);
+    }
+    // 输入结束 (EOF / Ctrl+D): 等已受理的轮次收尾 (TurnEnd) 再关传输,
+    // 上限 5 分钟; 连接已断时不再等 (旧连接的轮次可能没有 TurnEnd 了)
+    if (io->hasPendingTurns()) {
+        const bool drained = co_await waitUntil(
+            ex,
+            [io, transport]() { return !io->hasPendingTurns() || !transport->alive(); },
+            kInputEndDrainTimeout
+        );
+        if (drained) {
+            XX_LOGI("[remote_cli] input ended and pending turns finished");
+        } else {
+            XX_LOGW(
+                "[remote_cli] drain timeout ({} ms) with turns still pending, closing anyway",
+                kInputEndDrainTimeout.count()
+            );
+        }
     }
     transport->close();
     co_await pluginMgr->shutdownAsync();
