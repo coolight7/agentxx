@@ -2,11 +2,13 @@
 
 #include "agentxx-client/io/tui/framework/owned_reflect.h"
 #include "agentxx-client/io/tui/framework/tui_i18n.h"
+#include "agentxx-client/io/tui/framework/tui_settings.h"
 #include "agentxx-client/io/tui/framework/ui_hit.h"
 #include "agentxx-client/io/tui/markdown_block.h"
 #include "fmt/format.h"
 #include "utilxx_base/log.h"
 #include <algorithm>
+#include <cstring>
 #include <utility>
 
 using namespace ftxui;
@@ -50,6 +52,65 @@ bool endsWithSpace(std::string_view s) {
 
 bool startsWithSpace(std::string_view s) {
     return !s.empty() && (s.front() == ' ' || s.front() == '\t');
+}
+
+/// 描述解析缓存的条目上限 (超出时丢弃最早的中断请求 id)
+constexpr size_t kMaxDescriptorCache = 64;
+
+/// 哈希混合: 把 value 按位混进 seed
+uint64_t hashMix(uint64_t seed, uint64_t value) {
+    seed ^= value + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2);
+    return seed;
+}
+
+/// 字符串字节哈希 (长度 + 逐字节)
+uint64_t hashString(uint64_t seed, std::string_view s) {
+    seed = hashMix(seed, s.size());
+    for (const unsigned char c : s) {
+        seed = hashMix(seed, c);
+    }
+    return seed;
+}
+
+/// JSON 内容哈希 (类型 + 值; 对象的键与值按存储顺序参与)
+/// - 只用于判断描述是否变化, 不做持久化, 不要求跨平台稳定
+uint64_t hashJson(const Json& j) {
+    if (j.is_null()) {
+        return hashMix(0, 0);
+    }
+    if (j.is_boolean()) {
+        return hashMix(1, j.get<bool>() ? 1 : 0);
+    }
+    if (j.is_number_unsigned()) {
+        return hashMix(2, j.get<uint64_t>());
+    }
+    if (j.is_number_integer()) {
+        return hashMix(3, static_cast<uint64_t>(j.get<int64_t>()));
+    }
+    if (j.is_number_float()) {
+        const double d    = j.get<double>();
+        uint64_t     bits = 0;
+        std::memcpy(&bits, &d, sizeof bits);
+        return hashMix(4, bits);
+    }
+    if (j.is_string()) {
+        return hashString(hashMix(5, 0), j.get<std::string_view>());
+    }
+    if (j.is_array()) {
+        uint64_t seed = hashMix(6, j.size());
+        for (const auto& item : j) {
+            seed = hashMix(seed, hashJson(item));
+        }
+        return seed;
+    }
+    if (j.is_object()) {
+        uint64_t seed = hashMix(7, j.size());
+        for (const auto& [key, value] : j.items()) {
+            seed = hashMix(hashString(seed, key), hashJson(value));
+        }
+        return seed;
+    }
+    return 0;
 }
 
 /// 单行截断: 只取首个换行前的内容, 按终端显示列宽截断 (宽字符按 2 列, 不切码点)
@@ -127,6 +188,7 @@ void InterruptView::releaseChannel(int64_t wireId) {
 
 void InterruptView::clear() {
     states_.clear();
+    descriptors_.clear();
     channels_.clear();
     hits_.clear();
     activeMsg_ = static_cast<size_t>(-1);
@@ -255,10 +317,10 @@ InterruptView::FormState* InterruptView::uiStateFor(const TUIMessage& msg) {
         return &it->second;
     }
     // 惰性初始化: 按描述填充各控件状态 (key = 控件 id), 首个控件为键盘焦点
-    auto&      state = it->second;
-    const auto items = plainItems(formItems(resolveUi(msg)));
-    initFormState(state, items);
-    state.focusedId = firstControlId(items);
+    auto&       state = it->second;
+    const auto& desc  = descriptorOf(msg);
+    initFormState(state, desc.plain);
+    state.focusedId = firstControlId(desc.plain);
     return &state;
 }
 
@@ -303,14 +365,35 @@ InterruptView::FormState InterruptView::formState(size_t msgIndex) {
 // 描述解析与标签
 // ---------------------------------------------------------------------------
 
-middleware::InterruptUi InterruptView::resolveUi(const TUIMessage& msg) const {
+const InterruptView::Descriptor& InterruptView::descriptorOf(const TUIMessage& msg) const {
     // 描述必填 (服务端构造 HIL 中断时总是下发, 见 InterruptHandleArg::ui);
     // 缺失属于约定错误 (生产者未填描述), 由 build/estimate 输出诊断行,
     // 不做任何默认回退 (避免用户在"看起来正常但语义已变"的控件上误操作)
-    if (!msg.interrupt || !msg.interrupt->ui.is_object()) {
-        return {};
+    static const Descriptor kEmpty;
+    if (msg.role != TUIMessage::Role::Interrupt || !msg.interrupt) {
+        return kEmpty;
     }
-    return middleware::InterruptUi::fromJson(msg.interrupt->ui);
+    const auto& uiJson = msg.interrupt->ui;
+    const auto  hash   = hashJson(uiJson);
+    const auto  lang   = static_cast<int>(TUISettings::instance().effectiveLanguage());
+    auto        it     = descriptors_.find(msg.interrupt->interruptId);
+    if (it == descriptors_.end()) {
+        if (descriptors_.size() >= kMaxDescriptorCache) {
+            descriptors_.erase(descriptors_.begin());
+        }
+        it = descriptors_.emplace(msg.interrupt->interruptId, Descriptor{}).first;
+    }
+    Descriptor& entry = it->second;
+    if (entry.uiHash != hash || entry.language != lang) {
+        entry.uiHash   = hash;
+        entry.language = lang;
+        // 解析与词表解析 (标签/说明的 i18n 键) 只在这一步做一次
+        entry.ui    = uiJson.is_object() ? middleware::InterruptUi::fromJson(uiJson)
+                                         : middleware::InterruptUi{};
+        entry.items = formItems(entry.ui);
+        entry.plain = plainItems(entry.items);
+    }
+    return entry;
 }
 
 std::string InterruptView::resolveLabel(std::string_view labelKey, std::string_view text) const {
@@ -367,14 +450,16 @@ void InterruptView::layoutForm(
     UiRenderResult&   out,
     bool              contentOnly
 ) const {
-    const auto ui = resolveUi(msg);
+    const auto& desc = descriptorOf(msg);
+    const auto& ui   = desc.ui;
     if (ui.empty()) {
         return;
     }
 
-    // 控件块与提交行 → 共享组件项 (标签/说明的 i18n 键在此解析)
+    // 控件块与提交行 → 共享组件项 (解析与词表解析按请求 id 缓存)
     // - 已处理展开态只看内容块: 控件值已体现在结果文本里, 不再画可点控件
-    const auto items = contentOnly ? std::vector<FormItem>{} : formItems(ui);
+    static const std::vector<FormItem> kNoItems;
+    const auto&                        items = contentOnly ? kNoItems : desc.items;
 
     UiRenderCtx rc;
     rc.theme  = ctx_.theme;
@@ -765,7 +850,8 @@ Element InterruptView::build(
         return text("");
     }
 
-    const auto ui = resolveUi(msg);
+    const auto& desc = descriptorOf(msg);
+    const auto& ui   = desc.ui;
     if (ui.empty()) {
         // 描述缺失/非法 (约定错误): 仅输出诊断行, 不渲染任何控件 (无命中区域),
         // 也不给它折叠能力 (诊断行不是可处理的询问)
@@ -818,7 +904,8 @@ size_t InterruptView::estimate(const TUIMessage& msg, int width) const {
     if (!msg.interrupt) {
         return 1;
     }
-    const auto ui = resolveUi(msg);
+    const auto& desc = descriptorOf(msg);
+    const auto& ui   = desc.ui;
     if (ui.empty()) {
         return 1; // 描述缺失: 诊断行
     }
@@ -954,7 +1041,8 @@ bool InterruptView::handleClick(const Mouse& mouse, const Box& areaBox) {
             if (!isWaiting(msg)) {
                 return;
             }
-            const auto ui = resolveUi(msg);
+            const auto& desc = descriptorOf(msg);
+            const auto& ui   = desc.ui;
             if (blockIx >= ui.blocks.size()) {
                 return;
             }
@@ -974,7 +1062,7 @@ bool InterruptView::handleClick(const Mouse& mouse, const Box& areaBox) {
             if (state == nullptr) {
                 return;
             }
-            const auto items = plainItems(formItems(ui));
+            const auto& items = desc.plain;
             // "点击候选项即提交整份表单"属中断层的域内约定 (描述层只表达"值变化即派发"):
             // 共享表单层按上下文回调询问该控件是否点击即提交
             UiRenderCtx pickCtx;
@@ -1052,7 +1140,7 @@ bool InterruptView::handleKey(Event event) {
             return;
         }
 
-        const auto items = plainItems(formItems(resolveUi(msg)));
+        const auto& items = descriptorOf(msg).plain;
         if (items.empty()) {
             return; // 无控件: 键盘不参与 (回车/Esc 已在上方处理)
         }
@@ -1121,9 +1209,10 @@ void InterruptView::confirm(size_t msgIndex) {
         if (!channels_.contains(wireId)) {
             return;
         }
-        const auto ui    = resolveUi(src);
-        const auto items = plainItems(formItems(ui));
-        auto*      state = mutateUiState(src); // 校验提示/提交结果影响渲染 → 递增版本
+        const auto& desc  = descriptorOf(src);
+        const auto& ui    = desc.ui;
+        const auto& items = desc.plain;
+        auto*       state = mutateUiState(src); // 校验提示/提交结果影响渲染 → 递增版本
         if (state == nullptr) {
             return;
         }

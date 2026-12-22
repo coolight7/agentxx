@@ -1380,6 +1380,29 @@ void test_confirm_without_channel_keeps_waiting() {
     XX_TEST_EXPECT_FALSE(f.recvForm(ch, s));
 }
 
+/// 同一请求 id 的描述变化后缓存失效: 按新描述渲染与交互
+void test_descriptor_cache_follows_ui_change() {
+    InterruptFixture f;
+    auto             ch = f.makeChannel();
+    using namespace agentxx::middleware;
+    InterruptUi ui;
+    ui.blocks.push_back(preset::textControl("path", "Path", {}, "old"));
+    ui.blocks.push_back(preset::submitBlock());
+    auto mi = f.addInterrupt(ch, ui);
+    XX_TEST_EXPECT_TRUE(f.render().find("Path") != std::string::npos);
+
+    InterruptUi next;
+    next.blocks.push_back(preset::textControl("brand", "Brand", {}, "new"));
+    next.blocks.push_back(preset::submitBlock());
+    f.sharedState.mutate([&](TUIRenderState& st) {
+        st.messages()[mi]->interrupt->ui = next.toJson();
+    });
+    const std::string text = f.render();
+    XX_TEST_EXPECT_TRUE(text.find("Brand") != std::string::npos);
+    XX_TEST_EXPECT_TRUE(text.find("Path") == std::string::npos);
+    XX_TEST_EXPECT_TRUE(f.click(mi, "brand", 0)); // 新描述的控件可点击命中
+}
+
 // ---------------------------------------------------------------------------
 // 本地条数上限清理 (头部删除消息): 中断表单的命中区/激活消息下标随清理前移
 //
@@ -1686,6 +1709,7 @@ TestResult testTuiInterrupt() {
     test_estimate_matches_rendered_rows();
     test_state_version_bumps_on_change();
     test_confirm_without_channel_keeps_waiting();
+    test_descriptor_cache_follows_ui_change();
 
     TUISettings::instance().setLanguage(savedLang);
 

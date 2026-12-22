@@ -1099,8 +1099,18 @@
   boundaries tui_theme tui_settings tui_tool_header tui_scroll ui_snapshot tui_ui_items
   tui_interrupt tui_surface ui_items ui_kit tui_widget tui_model tui_form tui_input
   tui_context_overlay tui_sidebar tui_stream tui_lazy_view` 全绿（9832 通过）。
+- 中断描述解析按请求缓存（M-3）：`InterruptView` 新增 `Descriptor` 缓存（key = 中断请求
+  id，存描述 JSON 的哈希、界面语言、解析后的 `InterruptUi`、组件项与纯 item 列表），
+  `descriptorOf(msg)` 在描述内容或界面语言变化时重建，删除 `resolveUi`；`layoutForm`、
+  `build`、`estimate`、`handleClick`、`handleKey`、`confirm`、`uiStateFor` 改用它，每帧
+  估算与渲染不再重复 `InterruptUi::fromJson` / `formItems`；`clear()` 清空缓存，条目数超过
+  64 时丢弃最早的中断请求 id。`test_tui_interrupt.cpp` 补
+  `test_descriptor_cache_follows_ui_change`（同一请求 id 换描述后按新描述渲染与点击）。
+- 验证（M-3）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+  boundaries tui_interrupt tui_context_overlay tui_surface tui_settings tui_tool_header
+  tui_scroll tui_ui_items ui_snapshot tui_form tui_widget tui_model` 全绿（5283 通过）。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
-  L-3（未用配置加载入口与默认值集中）、M-1 / M-2 / M-3 / M-5 / M-6 / M-7 / M-8 / M-10 /
+  L-3（未用配置加载入口与默认值集中）、M-1 / M-2 / M-5 / M-6 / M-7 / M-8 / M-10 /
   M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1 / O-2 / O-3 /
   O-4 / O-5 / O-7 / O-8 / O-9。
 

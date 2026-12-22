@@ -284,8 +284,18 @@ private:
         pluginxx::ui::Item item;
     };
 
-    /// 取消息对应的 UI 描述 (描述必填; 缺失/非法返回空描述, 由 build 输出诊断行)
-    middleware::InterruptUi resolveUi(const TUIMessage& msg) const;
+    /// 描述解析结果 (按中断请求 id 缓存; 描述内容或界面语言变化时重建)
+    struct Descriptor {
+        uint64_t                        uiHash   = 0;
+        int                             language = 0;
+        middleware::InterruptUi         ui;
+        std::vector<FormItem>           items;
+        std::vector<pluginxx::ui::Item> plain;
+    };
+
+    /// 取消息对应的描述解析结果 (解析与词表解析只做一次, 按请求 id 缓存;
+    /// 非中断消息或描述缺失/非法时为空描述, 由 build 输出诊断行)
+    const Descriptor& descriptorOf(const TUIMessage& msg) const;
 
     /// 消息 → 中断请求 id (非中断消息返回 false)
     static bool requestIdOf(const TUIMessage& msg, int64_t& out);
@@ -382,6 +392,10 @@ private:
 
     /// 中断请求 → 表单状态 (key = 中断请求 id, 一份表单一条状态)
     std::map<int64_t, FormState> states_;
+
+    /// 中断请求 → 描述解析缓存 (key = 中断请求 id; UI 线程独占;
+    /// 布局函数为 const, 故此处 mutable)
+    mutable std::map<int64_t, Descriptor> descriptors_;
 };
 
 } // namespace client
