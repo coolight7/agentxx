@@ -6,6 +6,8 @@
 #pragma once
 
 #include "utilxx_base/json.h"
+#include "utilxx_base/log.h"
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -22,6 +24,35 @@ inline utilxx_base::Json
         return utilxx_base::Json::parse(text);
     } catch (...) {
         return fallback;
+    }
+}
+
+/// 解析 JSON; 空文本、解析失败或结果是 null 时返回 `fallback`, 解析失败记一条 warn
+inline utilxx_base::Json
+    parseJsonLoose(std::string_view text, utilxx_base::Json fallback = utilxx_base::Json{}) {
+    if (text.empty()) {
+        return fallback;
+    }
+    try {
+        auto parsed = utilxx_base::Json::parse(text);
+        if (!parsed.is_null()) {
+            return parsed;
+        }
+    } catch (const std::exception& e) {
+        XX_LOGW("[control] JSON parse failed: {}", e.what());
+    }
+    return fallback;
+}
+
+/// 结果文本 → JSON: 合法 JSON 用解析结果, 空文本给 null, 其它文本当普通字符串
+inline utilxx_base::Json jsonOrString(std::string_view text) {
+    if (text.empty()) {
+        return utilxx_base::Json{};
+    }
+    try {
+        return utilxx_base::Json::parse(text);
+    } catch (const std::exception&) {
+        return utilxx_base::Json(std::string{text});
     }
 }
 

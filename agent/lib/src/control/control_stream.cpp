@@ -2,11 +2,11 @@
 
 #include "agentxx/control/constants.h"
 #include "agentxx/util/exception.h"
+#include "control_http_util.h"
 #include "asio/steady_timer.hpp"
 #include "asio/this_coro.hpp"
 #include "asio/use_awaitable.hpp"
 #include "fmt/format.h"
-#include "utilxx/http_client.h"
 #include <chrono>
 #include <optional>
 #include <vector>
@@ -17,40 +17,6 @@ namespace control {
 namespace {
 
 namespace http = boost::beast::http;
-
-/// 从请求目标 (路径 + 查询串) 里取一个参数 (百分号解码; `+` **不**当空格)
-std::string queryParamOf(std::string_view target, std::string_view name) {
-    const auto q = target.find('?');
-    if (q == std::string_view::npos) {
-        return {};
-    }
-    auto   query = target.substr(q + 1);
-    size_t pos   = 0;
-    while (pos <= query.size()) {
-        auto amp = query.find('&', pos);
-        auto kv  = query.substr(
-            pos,
-            amp == std::string_view::npos ? std::string_view::npos : amp - pos
-        );
-        auto eq = kv.find('=');
-        if (eq != std::string_view::npos && kv.substr(0, eq) == name) {
-            return utilxx::HttpClient::urlDecode(kv.substr(eq + 1));
-        }
-        if (amp == std::string_view::npos) {
-            break;
-        }
-        pos = amp + 1;
-    }
-    return {};
-}
-
-std::string_view headerOf(const http::request<http::string_body>& req, std::string_view name) {
-    auto it = req.find(name);
-    if (it == req.end()) {
-        return {};
-    }
-    return {it->value().data(), it->value().size()};
-}
 
 } // namespace
 
@@ -125,30 +91,11 @@ asio::awaitable<void> ControlEventStream::serve(
         co_return;
     }
     // SSE 路由拿不到对端地址, 因此这里必须凭据有效 (本机命令行从注册文件带令牌)
+    const auto  peerAuth = parsePeerAuth(req, {});
     AuthRequest authRequest;
-    authRequest.local      = false;
-    authRequest.credential = queryParamOf(req.target(), "password");
-    if (authRequest.credential.empty()) {
-        authRequest.credential = queryParamOf(req.target(), "token");
-    }
-    if (authRequest.credential.empty()) {
-        const auto authorization = headerOf(req, "Authorization");
-        constexpr std::string_view kBearer = "Bearer ";
-        if (authorization.size() > kBearer.size() && authorization.starts_with(kBearer)) {
-            authRequest.credential = std::string{authorization.substr(kBearer.size())};
-        }
-    }
-    if (authRequest.credential.empty()) {
-        authRequest.credential = std::string{headerOf(req, "X-Agentxx-Password")};
-    }
-    // 与路由层同一套凭据位置: X-Agentxx-Token / Token 也要认
-    if (authRequest.credential.empty()) {
-        authRequest.credential = std::string{headerOf(req, "X-Agentxx-Token")};
-    }
-    if (authRequest.credential.empty()) {
-        authRequest.credential = std::string{headerOf(req, "Token")};
-    }
-    authRequest.allowAsk = false;
+    authRequest.local      = peerAuth.local;
+    authRequest.credential = peerAuth.credential;
+    authRequest.allowAsk   = false;
     const auto authResult = auth.authorize(authRequest);
     if (!authResult.ok) {
         utilxx_base::Json body = utilxx_base::Json::object();
@@ -165,7 +112,7 @@ asio::awaitable<void> ControlEventStream::serve(
     }
 
     std::set<std::string> types;
-    if (auto typesText = queryParamOf(req.target(), "types"); !typesText.empty()) {
+    if (auto typesText = queryParam(req.target(), "types"); !typesText.empty()) {
         size_t pos = 0;
         while (pos <= typesText.size()) {
             auto comma = typesText.find(',', pos);
@@ -182,10 +129,10 @@ asio::awaitable<void> ControlEventStream::serve(
             pos = comma + 1;
         }
     }
-    const auto sessionFilter = queryParamOf(req.target(), "session");
-    const auto until         = queryParamOf(req.target(), "until");
+    const auto sessionFilter = queryParam(req.target(), "session");
+    const auto until         = queryParam(req.target(), "until");
     int64_t    maxMs         = 0;
-    if (auto timeoutText = queryParamOf(req.target(), "timeoutMs"); !timeoutText.empty()) {
+    if (auto timeoutText = queryParam(req.target(), "timeoutMs"); !timeoutText.empty()) {
         try {
             maxMs = std::stoll(timeoutText);
         } catch (...) {

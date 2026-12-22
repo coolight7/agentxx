@@ -31,6 +31,7 @@
 #include "asio/detached.hpp"
 #include "asio/this_coro.hpp"
 #include "fmt/format.h"
+#include "utilxx/http_server.h"
 #include "utilxx_base/json.h"
 #include <atomic>
 #include <chrono>
@@ -43,6 +44,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace {
 // 本模块测试计数器 (仅本编译单元可见; 不经头文件 extern 导出)
@@ -1329,6 +1331,97 @@ asio::awaitable<void> testCommandRegistryConcurrentAccess() {
     co_return;
 }
 
+/// 假的 SSE 写出器: 记下响应与事件, 写事件时返回预设结果
+class FakeSseWriter : public utilxx::HttpServer::SseWriter {
+public:
+    int                                          status = 0;
+    std::string                                  body;
+    std::vector<std::pair<std::string, std::string>> events;
+    bool                                         acceptEvents = true;
+
+    asio::awaitable<bool> writeEvent(std::string_view event, std::string_view data) override {
+        events.emplace_back(std::string{event}, std::string{data});
+        co_return acceptEvents;
+    }
+
+    asio::awaitable<bool> writeChunk(std::string_view /*chunk*/) override {
+        co_return false;
+    }
+
+    asio::awaitable<bool> writeResponse(
+        boost::beast::http::status status,
+        std::string_view           /*contentType*/,
+        std::string_view           body
+    ) override {
+        this->status = static_cast<int>(status);
+        this->body   = std::string{body};
+        co_return true;
+    }
+
+    asio::awaitable<void> close() override {
+        co_return;
+    }
+};
+
+/// 事件流 SSE 出口与路由层共用同一份凭据读取与鉴权
+asio::awaitable<void> testEventStreamServeAuth() {
+    auto       fx  = co_await makeFixture(false);
+    auto       plane = fx->plane;
+    const auto token = std::string{"sse-test-token"};
+    plane->auth().setLocalToken(token);
+    XX_TEST_EXPECT_EQ(plane->auth().localToken(), token);
+
+    auto serveOnce = [&](std::string target, std::string_view headerName, std::string_view headerValue,
+                         bool acceptEvents) -> asio::awaitable<std::shared_ptr<FakeSseWriter>> {
+        utilxx::HttpServer::Request req;
+        req.target(target);
+        if (!headerName.empty()) {
+            req.set(std::string{headerName}, std::string{headerValue});
+        }
+        auto writer = std::make_shared<FakeSseWriter>();
+        writer->acceptEvents = acceptEvents;
+        co_await plane->eventStream().serve(req, writer, plane->auth(), plane->runtimeId());
+        co_return writer;
+    };
+
+    // 没有凭据: 401 + need_token
+    {
+        auto writer = co_await serveOnce("/cli/stream", {}, {}, true);
+        XX_TEST_EXPECT_EQ(writer->status, 401);
+        XX_TEST_EXPECT_TRUE(writer->body.find("need_token") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(writer->events.empty());
+    }
+    // 错误凭据: 同样 401
+    {
+        auto writer = co_await serveOnce("/cli/stream", "X-Agentxx-Token", "wrong-token", true);
+        XX_TEST_EXPECT_EQ(writer->status, 401);
+    }
+    // X-Agentxx-Token 头 / Token 头 / 查询串 token 都能通过 (写 ready 后结束)
+    for (int caseIndex = 0; caseIndex < 3; ++caseIndex) {
+        std::string      target = "/cli/stream";
+        std::string_view headerName;
+        std::string_view headerValue;
+        if (caseIndex == 0) {
+            headerName  = "X-Agentxx-Token";
+            headerValue = token;
+        } else if (caseIndex == 1) {
+            headerName  = "Token";
+            headerValue = token;
+        } else {
+            target = "/cli/stream?token=" + token;
+        }
+        auto writer = co_await serveOnce(target, headerName, headerValue, false);
+        XX_TEST_EXPECT_EQ(writer->status, 0);
+        XX_TEST_EXPECT_EQ(writer->events.size(), size_t{1});
+        if (!writer->events.empty()) {
+            XX_TEST_EXPECT_EQ(writer->events[0].first, std::string{"ready"});
+        }
+    }
+
+    dropFixture(fx);
+    co_return;
+}
+
 /// 会话只由 CommandCall::sessionId 指定; 根级命令不要求先有会话
 asio::awaitable<void> testSessionTargeting() {
     auto fx           = co_await makeFixture(false);
@@ -1397,6 +1490,21 @@ void testCommandParamValidation() {
         seenCodes.insert(std::string{code});
     }
     XX_TEST_EXPECT_EQ(seenCodes.size(), kExpectedErrorCodeCount);
+
+    // JSON 小工具: 结果文本转 JSON 与宽松解析的兑底
+    XX_TEST_EXPECT_EQ(agentxx::control::jsonOrString("{\"a\":1}").value("a", 0), 1);
+    XX_TEST_EXPECT_EQ(agentxx::control::jsonOrString("123").get<int>(), 123);
+    XX_TEST_EXPECT_TRUE(agentxx::control::jsonOrString("").is_null());
+    const auto plain = agentxx::control::jsonOrString("plain text");
+    XX_TEST_EXPECT_TRUE(plain.is_string());
+    XX_TEST_EXPECT_EQ(plain.get<std::string>(), std::string{"plain text"});
+    utilxx_base::Json fallback = utilxx_base::Json::object();
+    fallback["f"]             = 1;
+    XX_TEST_EXPECT_EQ(agentxx::control::parseJsonLoose("{\"x\":true}").value("x", false), true);
+    XX_TEST_EXPECT_EQ(agentxx::control::parseJsonLoose("{bad", fallback).value("f", 0), 1);
+    XX_TEST_EXPECT_EQ(agentxx::control::parseJsonLoose("", fallback).value("f", 0), 1);
+    XX_TEST_EXPECT_EQ(agentxx::control::parseJsonLoose("null", fallback).value("f", 0), 1);
+    XX_TEST_EXPECT_EQ(agentxx::control::parseJsonLoose("[1,2]")[1].get<int>(), 2);
 
     // 参数声明转 JSON Schema: 默认值、枚举、上下限都写进自描述
     agentxx::control::CommandParam level;
@@ -1501,6 +1609,7 @@ asio::awaitable<TestResult> run_control_command_tests() {
     co_await testSessionStoreCommands();
     co_await testSessionTargeting();
     co_await testEventStreamObserver();
+    co_await testEventStreamServeAuth();
     testCommandParamValidation();
     co_await testPluginCommandPort();
     co_await testCommandRegistryConcurrentAccess();

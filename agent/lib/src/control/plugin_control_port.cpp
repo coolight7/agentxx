@@ -10,6 +10,7 @@
 #include "agentxx/control/command.h"
 #include "agentxx/control/constants.h"
 #include "agentxx/control/control_plane.h"
+#include "agentxx/control/json_util.h"
 #include "agentxx/control/request.h"
 #include "agentxx/plugin/plugin_framework.h"
 #include "agentxx/plugin/plugin_manager.h"
@@ -49,33 +50,6 @@ namespace {
 ///
 /// 插件写的是标准 Schema (`properties` + `required`), 命令表要的是平坦参数列表;
 /// 不认识的类型按 `string` 处理 (参数检查只做"存在且类型可接受"的粗略判断)。
-utilxx_base::Json parseJsonLoose(std::string_view text, utilxx_base::Json fallback) {
-    if (text.empty()) {
-        return fallback;
-    }
-    try {
-        auto parsed = utilxx_base::Json::parse(text);
-        if (!parsed.is_null()) {
-            return parsed;
-        }
-    } catch (const std::exception& e) {
-        XX_LOGW("plugin control: JSON parse failed: {}", e.what());
-    }
-    return fallback;
-}
-
-/// 结果文本 → JSON (合法 JSON 用解析结果, 否则当普通字符串)
-utilxx_base::Json jsonOrString(std::string_view text) {
-    if (text.empty()) {
-        return utilxx_base::Json{};
-    }
-    try {
-        return utilxx_base::Json::parse(text);
-    } catch (const std::exception&) {
-        return utilxx_base::Json(std::string{text});
-    }
-}
-
 std::vector<CommandParam> parseCommandParams(std::string_view paramsJson) {
     std::vector<CommandParam> out;
     if (paramsJson.empty()) {

@@ -225,7 +225,9 @@ FFI 侧用 op `cli.exec`（`{cmd, args, sessionId}`）执行同一条命令，�
 
 - 参数：`session=`（只看某个会话）、`types=delta,turn_result`（只看这几类）、`until=turn_end`
   （本轮结束即关闭）、`timeoutMs=`（总时长上限）；
-- 必须带凭据：SSE 路由拿不到对端地址，无法做"本机免密"；本机命令行会从注册文件里带本机令牌。
+- 必须带凭据：凭据位置与 `/cli` 相同（`Authorization: Bearer` / `X-Agentxx-Password` /
+  `X-Agentxx-Token` / `Token` 头，或查询串里的 `password` / `token`，见 `control_http_util.h`）；
+  SSE 路由拿不到对端地址，无法做"本机免密"；本机命令行会从注册文件里带本机令牌。
 
 ## 5. MCP 桥
 
