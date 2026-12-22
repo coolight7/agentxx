@@ -67,6 +67,28 @@ inline constexpr ConfigKeyName kMemoryFiles{"memory.list", "memoryFiles"};
 inline constexpr ConfigKeyName kPluginList{"plugin.list", "plugins"};
 inline constexpr ConfigKeyName kMcpList{"mcp.list", "mcpServers"};
 
+// ---- yaml 专有键 (FFI 的 config_json 没有对应项; json 列留空) ----
+inline constexpr ConfigKeyName kSubagentEnable{"subagent.enable", ""};
+inline constexpr ConfigKeyName kWorktreeEnable{"worktree.enable", ""};
+inline constexpr ConfigKeyName kServerHost{"server.host", ""};
+inline constexpr ConfigKeyName kServerAgentPublic{"server.agentServer.public", ""};
+inline constexpr ConfigKeyName kServerAgentPassword{"server.agentServer.password", ""};
+inline constexpr ConfigKeyName kEventWaitTimeoutMs{"event.wait_timeout_ms", ""};
+inline constexpr ConfigKeyName kEventAllowHeadlessTurn{"event.allow_headless_turn", ""};
+inline constexpr ConfigKeyName kEventDelivery{"event.delivery", ""};
+inline constexpr ConfigKeyName kSessionViewWindowMessages{"session.view_window_messages", ""};
+inline constexpr ConfigKeyName kAsyncWorkEnable{"async_work.enable", ""};
+inline constexpr ConfigKeyName kAsyncWorkMaxConcurrent{"async_work.max_concurrent", ""};
+inline constexpr ConfigKeyName kAsyncWorkInterruptPolicy{"async_work.interrupt_policy", ""};
+inline constexpr ConfigKeyName kAsyncWorkSessionStore{"async_work.session_store", ""};
+inline constexpr ConfigKeyName kPluginThreadPoolWorkers{"plugin.thread_pool_workers", ""};
+inline constexpr ConfigKeyName kModelUseDefault{"model.use.default", ""};
+inline constexpr ConfigKeyName kModelUseSubagent{"model.use.subagent", ""};
+inline constexpr ConfigKeyName kModelUseAcp{"model.use.acp", ""};
+inline constexpr ConfigKeyName kModelUseTrain{"model.use.train", ""};
+inline constexpr ConfigKeyName kModelUseTrainScorer{"model.use.train_scorer", ""};
+inline constexpr ConfigKeyName kModelUseTrainOptimizer{"model.use.train_optimizer", ""};
+
 // ---- 插件条目 ----
 inline constexpr ConfigKeyName kPluginPath{"path", "path"};
 inline constexpr ConfigKeyName kPluginName{"name", "name"};

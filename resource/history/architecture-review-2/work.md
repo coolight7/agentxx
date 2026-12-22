@@ -944,8 +944,17 @@
   ui_capabilities sessionId mermaid_state markdown_block ftxui_text markdown_flow boundaries`
   全绿（24675 通过）；收尾后再跑 `update_check tui_form tui_interrupt tui_ui_items ui_snapshot
   console_state tui_settings boundaries local_host_runtime remote_agent` 全绿（1905 通过）。
+- YAML 布尔与数字解析统一（L-2）：余下的 yaml 段全部改成先 `yamlToJsonResolveEnv(root)`
+  转成 JSON 值，再用 `config_map.h` 的 `configBool` / `configInt` / `configString` 读
+  （`parseBasicOptions` 的 subagent / worktree、`parseServerSection`、`parseEventSection`、
+  `parseSessionSection`、`parseAsyncWorkSection`、`parsePluginSections` 的 thread_pool_workers、
+  `parseModelSection` 的 `model.use.*`）；各段自己手写的 `readBool` / `readNumber` /
+  `toLower + 5 种取值` 判断与 `parseFullNumber` 调用删掉，告警文案带字段名；这些键的 yaml 键名也
+  登记在 `config_keys`（json 列为空的 yaml 专有键）。布尔统一为两档：严格（只认 true/false，模型
+  条目用）与宽松（另认 1/0、yes/no、on/off，顶层开关用）；整数统一走 `parseNumberFromString`
+  完整解析 + 下限检查，小数与非数字记警告保留原值。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
-  L-2（YAML 布尔与数字解析统一）、L-3（未用配置加载入口与默认值集中）、L-5（stdio EOF 后等
+  L-3（未用配置加载入口与默认值集中）、L-5（stdio EOF 后等
   进行中的轮次）、L-7（CLI 参数解析与每请求 io_context）、L-8（模式启动与握手构造去重）、
   L-9（stdio 全局状态收进实例）、L-13 其余（打开链接的 detach 线程与剪贴板判断终端）、
   L-14（训练模式）、M-1 / M-2 / M-3 / M-5 / M-6 / M-7 / M-8 / M-9 / M-10 / M-11 与 M-4
