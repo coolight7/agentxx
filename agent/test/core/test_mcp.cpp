@@ -11,6 +11,7 @@
 #include <asio/io_context.hpp>
 #include <asio/redirect_error.hpp>
 #include <asio/steady_timer.hpp>
+#include <asio/this_coro.hpp>
 #include <asio/use_awaitable.hpp>
 #include <asio/use_future.hpp>
 #include <atomic>
@@ -4060,6 +4061,40 @@ asio::awaitable<void> test_mcp_client_stdio_bad_command() {
     co_await client->close();
 }
 
+/// 不显式 close 直接释放最后一个引用: 读取协程/线程不得持有客户端的强引用
+/// (否则客户端析构不了, 子进程与管道一直挂着)
+asio::awaitable<void> test_mcp_client_stdio_destructor() {
+    if (agentxx::test::g_testExecutablePath.empty()) {
+        TEST_INFO << "[mcp] stdio destructor skipped: test executable path unknown"
+                  << std::endl;
+        co_return;
+    }
+
+    McpClient::Config cfg;
+    cfg.serverCommand   = {agentxx::test::g_testExecutablePath, "--mcp-stdio-server"};
+    cfg.protocolVersion = std::string{McpClient::kProtocol2026_07_28};
+    cfg.requestTimeout  = std::chrono::seconds(10);
+    cfg.initTimeout     = std::chrono::seconds(10);
+
+    std::weak_ptr<McpClient> weak;
+    {
+        auto client = std::make_shared<McpClient>(std::move(cfg));
+        weak        = client;
+        auto init   = co_await client->initialize();
+        XX_TEST_EXPECT_TRUE(init.has_value());
+        auto tools = co_await client->listTools();
+        XX_TEST_EXPECT_TRUE(tools.has_value());
+        // 不调用 close(): 块结束时释放最后一个强引用
+    }
+    XX_TEST_EXPECT_TRUE(weak.expired());
+    // 让读取协程处理管道关闭并释放其对共享状态的引用
+    co_await asio::steady_timer(
+        co_await asio::this_coro::executor,
+        std::chrono::milliseconds(50)
+    )
+        .async_wait(asio::use_awaitable);
+}
+
 /// SSE 解析: 冒号后有没有空格都要认 (规范允许 `data:{...}`)
 void test_mcp_client_sse_parse_unit() {
     const std::string body = "event: endpoint\n"
@@ -4149,6 +4184,8 @@ asio::awaitable<TestResult> run_mcp_tests() {
     co_await test_mcp_client_stdio_subprocess();
     std::cout << "  [mcp] client_stdio_bad_command..." << std::endl;
     co_await test_mcp_client_stdio_bad_command();
+    std::cout << "  [mcp] client_stdio_destructor..." << std::endl;
+    co_await test_mcp_client_stdio_destructor();
     co_return TestResult{g_mcp_passed, g_mcp_failed};
 }
 

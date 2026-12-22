@@ -542,16 +542,29 @@
     `test_acp.cpp` 新增 `test_acp_prompt_and_cancel`（正常 prompt 与运行中
     `session/cancel` 立即以 Canceled 收尾）；`test_agent_host.cpp` 的远程 A2A 用例改为
     起线程驱动远程 agent 的 `ioCtx`（A2A 任务现在投递到 agent io 线程）。
+- `McpClient` 的 stdio 传输（G-4）：
+  - 读取不再持有 `shared_ptr<McpClient>`：Boost.process 构建的读取协程只捕共享状态
+    （`StdioTransport::State`，含管道与进程对象）与客户端弱引用；手动管道构建的读取线程
+    用裸指针（`~McpClient` 先关传输并 join 线程）。不显式 `close()` 也能析构，子进程被
+    终止、管道关闭，读取协程随后自行退出。
+  - Boost.process 构建的 `close()` 不再在调用线程里轮询等待读取协程结束（close 可能就在
+    该协程所在的 io 线程上），共享状态与管道由读取协程退出时释放；`writeStdioLine`
+    交给传输层 `writeLine` 完成。
+  - 手动管道构建的 stdin 写入改由独立写线程串行执行（`::write` / `WriteFile` 阻塞不再
+    占住 io 线程）：行先入队，写线程把结果经 `concurrent_channel` 投回等待的协程；
+    `sendStdioRequest` 的写入改走 `writeStdioLine`。
+  - 回归测试：`test_mcp.cpp` 新增 `test_mcp_client_stdio_destructor`（不调用 `close()`
+    直接释放最后一个引用，`weak_ptr` 应过期）。
 - 验证：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn` 的
   `a2a`（200 通过）、`acp`（74 通过）、`cancel`（46）、`agent`（217）、`agent_host`
-  （271）、`subagent_tool`（143）全绿。
-- 未完成（转入后续批次或另开任务）：G-4（`McpClient` 循环引用与 stdio 写线程）、
-  G-5 / G-7（JSON-RPC 封装与两个 provider 的 HTTP / 流式收尾合并）、G-10 其余（ACP
-  HTTP SSE 通知通道）、G-11 其余（`SendStreamingMessage` 同走同步路径）、G-12 其余
-  （两份 HTTP 请求流程合并、SSE 端点发现的 `catch (...)`、`sendRawNotification` 丢弃
-  响应）、G-13（非流式请求取消）、H-1 / H-2 / H-3 / H-4 / H-6 / H-7 / H-8 / H-9 / H-10 /
-  H-11 / H-12 / H-13 / H-14 与 H-5 其余（解析与 HTTP 小工具合并）、I-1 / I-3 / I-4 / I-5 /
-  I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
+  （271）、`subagent_tool`（143）、`mcp`（412）全绿。
+- 未完成（转入后续批次或另开任务）：G-5 / G-7（JSON-RPC 封装与两个 provider 的 HTTP /
+  流式收尾合并）、G-10 其余（ACP HTTP SSE 通知通道）、G-11 其余
+  （`SendStreamingMessage` 同走同步路径）、G-12 其余（两份 HTTP 请求流程合并、SSE 端点
+  发现的 `catch (...)`、`sendRawNotification` 丢弃响应）、G-13（非流式请求取消）、
+  H-1 / H-2 / H-3 / H-4 / H-6 / H-7 / H-8 / H-9 / H-10 / H-11 / H-12 / H-13 / H-14 与
+  H-5 其余（解析与 HTTP 小工具合并）、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 /
+  I-12 / I-13。
 
 ### 第 5 批：客户端与 TUI
 

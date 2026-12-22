@@ -23,9 +23,12 @@
 #endif
 #endif
 
+#include "asio/as_tuple.hpp"
 #include "asio/cancel_after.hpp"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
+#include "asio/experimental/concurrent_channel.hpp"
+#include "asio/post.hpp"
 #include "asio/read_until.hpp"
 #include "asio/redirect_error.hpp"
 #include "asio/steady_timer.hpp"
@@ -36,7 +39,10 @@
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"
 #include <cctype>
+#include <condition_variable>
+#include <deque>
 #include <iostream>
+#include <mutex>
 #include <sstream>
 
 namespace agentxx {
@@ -219,40 +225,49 @@ std::string quoteWindowsArgument(std::string_view arg) {
 
 struct McpClient::StdioTransport {
 #if defined(BOOST_PROCESS_V2_PROCESS_HPP)
-    std::optional<boost::process::process> process;
-    std::optional<asio::writable_pipe>     stdinPipe;
-    std::optional<asio::readable_pipe>     stdoutPipe;
-    std::atomic<bool>                      running{false};
-    /// readerLoop 协程是否已结束 (close 时等待其结束再销毁 pipe, 避免 UAF)
-    std::atomic<bool> readerDone{true};
+    /// 与读取协程共享的状态: 协程只持有这里的对象, 不持有 McpClient / StdioTransport
+    /// 本体, 所以客户端先释放时协程可自行退出, 不再形成循环引用
+    struct State {
+        std::optional<boost::process::process> process;
+        std::shared_ptr<asio::writable_pipe>   stdinPipe;
+        std::shared_ptr<asio::readable_pipe>   stdoutPipe;
+        std::atomic<bool>                      running{false};
+    };
+
+    std::shared_ptr<State> state;
 
     bool start(
         asio::any_io_executor           executor,
         const std::vector<std::string>& cmd,
-        std::shared_ptr<McpClient>      client
+        McpClient*                      client
     ) {
-        stdinPipe.emplace(executor);
-        stdoutPipe.emplace(executor);
+        auto st      = std::make_shared<State>();
+        st->stdinPipe  = std::make_shared<asio::writable_pipe>(executor);
+        st->stdoutPipe = std::make_shared<asio::readable_pipe>(executor);
 
         auto                     exe = boost::process::environment::find_executable(cmd[0]);
         std::vector<std::string> args(cmd.begin() + 1, cmd.end());
 
-        process.emplace(
+        st->process.emplace(
             executor,
             exe,
             args,
             boost::process::process_stdio{
-                .in  = *stdinPipe,
-                .out = *stdoutPipe,
+                .in  = *st->stdinPipe,
+                .out = *st->stdoutPipe,
             }
         );
 
-        running.store(true);
+        st->running.store(true);
+        state = st;
 
+        // 读取协程只捕状态与客户端弱引用: 客户端销毁后协程在下次唤醒时自行退出
+        std::weak_ptr<McpClient> weakClient
+            = client ? client->weak_from_this() : std::weak_ptr<McpClient>{};
         asio::co_spawn(
             executor,
-            [this, client]() -> asio::awaitable<void> {
-                co_await readerLoop(client);
+            [st, weakClient]() -> asio::awaitable<void> {
+                co_await readerLoop(st, weakClient);
             },
             asio::detached
         );
@@ -260,23 +275,15 @@ struct McpClient::StdioTransport {
         return true;
     }
 
-    asio::awaitable<void> readerLoop(std::shared_ptr<McpClient> client) {
-        // 协程退出时标记 readerDone, 供 close() 等待后再销毁 pipe
-        struct DoneGuard {
-            std::atomic<bool>* d;
-
-            ~DoneGuard() {
-                d->store(true, std::memory_order_release);
-            }
-        } doneGuard{&readerDone};
-
-        readerDone.store(false, std::memory_order_release);
-
+    static asio::awaitable<void> readerLoop(
+        std::shared_ptr<State>   st,
+        std::weak_ptr<McpClient> weakClient
+    ) {
         std::string buffer;
-        while (running.load()) {
+        while (st->running.load()) {
             utilxx_base::AsioErrorCode ec;
             std::size_t                n = co_await asio::async_read_until(
-                *stdoutPipe,
+                *st->stdoutPipe,
                 asio::dynamic_buffer(buffer, 4096),
                 '\n',
                 asio::redirect_error(asio::use_awaitable, ec)
@@ -292,6 +299,10 @@ struct McpClient::StdioTransport {
             if (line.empty()) {
                 continue;
             }
+            auto client = weakClient.lock();
+            if (!client) {
+                co_return;
+            }
             // 非法 JSON 行直接忽略 (日志警告), 不中断读取循环
             agentxx::util::catchError<bool>(
                 [&]() -> bool {
@@ -306,44 +317,59 @@ struct McpClient::StdioTransport {
             );
         }
         if (!buffer.empty()) {
-            // 尾部残余数据非法 JSON 时静默忽略
-            agentxx::util::catchError<bool>(
-                [&]() -> bool {
-                    auto response = json::parse(buffer);
-                    client->deliverResponse(response);
-                    return true;
-                },
-                [](std::string) -> bool {
-                    return false;
-                }
-            );
+            if (auto client = weakClient.lock(); client) {
+                // 尾部残余数据非法 JSON 时静默忽略
+                agentxx::util::catchError<bool>(
+                    [&]() -> bool {
+                        auto response = json::parse(buffer);
+                        client->deliverResponse(response);
+                        return true;
+                    },
+                    [](std::string) -> bool {
+                        return false;
+                    }
+                );
+            }
         }
-        running.store(false);
+        st->running.store(false);
+    }
+
+    /// 写一行到子进程 stdin (异步写, 不阻塞调用线程)
+    asio::awaitable<bool> writeLine(std::string_view line) {
+        auto st = state;
+        if (!st || !st->running.load() || !st->stdinPipe) {
+            co_return false;
+        }
+        utilxx_base::AsioErrorCode ec;
+        co_await asio::async_write(
+            *st->stdinPipe,
+            asio::buffer(line),
+            asio::redirect_error(asio::use_awaitable, ec)
+        );
+        co_return !ec;
     }
 
     void close() {
-        if (!process.has_value()) {
+        auto st = state;
+        state.reset();
+        if (!st || !st->process.has_value()) {
             return;
         }
-        running.store(false);
+        st->running.store(false);
         utilxx_base::AsioErrorCode ec;
-        if (stdinPipe.has_value()) {
-            stdinPipe->close(ec);
+        if (st->stdinPipe) {
+            st->stdinPipe->close(ec);
         }
-        if (stdoutPipe.has_value()) {
+        if (st->stdoutPipe) {
             // 关闭 stdoutPipe 使 readerLoop 挂起的 async_read_until 以错误返回并退出
-            stdoutPipe->close(ec);
+            st->stdoutPipe->close(ec);
         }
-        process->terminate(ec);
-        process->wait(ec);
-        // 等待 readerLoop 协程结束: 否则其仍挂在 async_read_until 上时销毁 pipe → UAF。
-        // (关闭 pipe 后 readerLoop 会很快退出; 此处有界等待, 超时亦继续以免死等)
-        for (int i = 0; i < 200 && !readerDone.load(std::memory_order_acquire); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-        stdinPipe.reset();
-        stdoutPipe.reset();
-        process.reset();
+        st->process->terminate(ec);
+        st->process->wait(ec);
+        st->process.reset();
+        // 不在这里等待读取协程或手动销毁 pipe: 协程持有 st 的 shared_ptr 与 pipe
+        // 本身, 因 pipe 关闭退出时自行释放; close() 也可能正运行在该协程所在的
+        // io 线程上, 阻塞等待会卡住协程自己
     }
 
     ~StdioTransport() {
@@ -351,7 +377,13 @@ struct McpClient::StdioTransport {
     }
 
 #else
-    std::atomic<bool> running{false};
+    // 手动管道 + 独立读写线程 (无 Boost.process 的构建)
+
+    using WriteChannel
+        = asio::experimental::concurrent_channel<void(utilxx_base::AsioErrorCode, bool)>;
+
+    asio::any_io_executor executor_;
+    std::atomic<bool>    running{false};
 #if XX_IS_LINUX_D || XX_IS_MACOS_D
     int stdinFd  = -1;
     int stdoutFd = -1;
@@ -362,12 +394,25 @@ struct McpClient::StdioTransport {
     HANDLE childProcess = nullptr;
 #endif
     std::thread readerThread;
+    /// 写线程: ::write / WriteFile 在管道写满时会阻塞, 放到独立线程执行
+    std::thread writerThread;
+
+    struct WriteJob {
+        std::string                   line;
+        std::shared_ptr<WriteChannel> done;
+    };
+
+    std::mutex              writeMutex;
+    std::condition_variable writeCv;
+    std::deque<WriteJob>    writeQueue;
+    bool                    writeClosed = false;
 
     bool start(
-        asio::any_io_executor /*executor*/,
+        asio::any_io_executor           executor,
         const std::vector<std::string>& cmd,
-        std::shared_ptr<McpClient>      client
+        McpClient*                      client
     ) {
+        executor_ = std::move(executor);
 #if XX_IS_LINUX_D || XX_IS_MACOS_D
         int stdinPipe[2]  = {-1, -1};
         int stdoutPipe[2] = {-1, -1};
@@ -429,6 +474,9 @@ struct McpClient::StdioTransport {
         readerThread = std::thread([this, client]() {
             readerLoop(client);
         });
+        writerThread = std::thread([this]() {
+            writeLoop();
+        });
         return true;
 
 #elif XX_IS_WIN_D
@@ -440,8 +488,12 @@ struct McpClient::StdioTransport {
         HANDLE parentStdinRd = nullptr, childStdinWr = nullptr;
         HANDLE childStdoutRd = nullptr, parentStdoutWr = nullptr;
 
-        if (!CreatePipe(&parentStdinRd, &childStdinWr, &sa, 0)
-            || !CreatePipe(&childStdoutRd, &parentStdoutWr, &sa, 0)) {
+        if (!CreatePipe(&parentStdinRd, &childStdinWr, &sa, 0)) {
+            return false;
+        }
+        if (!CreatePipe(&childStdoutRd, &parentStdoutWr, &sa, 0)) {
+            CloseHandle(parentStdinRd);
+            CloseHandle(childStdinWr);
             return false;
         }
 
@@ -505,13 +557,18 @@ struct McpClient::StdioTransport {
         readerThread = std::thread([this, client]() {
             readerLoop(client);
         });
+        writerThread = std::thread([this]() {
+            writeLoop();
+        });
         return true;
 #else
         return false;
 #endif
     }
 
-    void readerLoop(std::shared_ptr<McpClient> client) {
+    /// 读取线程: 生命周期由 close() 的 join 保证; client 为裸指针 (析构先关传输再
+    /// 销毁成员, 线程运行期间对象仍有效, 不需要共享所有权)
+    void readerLoop(McpClient* client) {
 #if XX_IS_LINUX_D || XX_IS_MACOS_D
         std::string      buffer;
         constexpr size_t kBufSize = 4096;
@@ -606,16 +663,120 @@ struct McpClient::StdioTransport {
         running.store(false);
     }
 
+    /// 写线程: 依次取出队列里的行同步写入 stdin, 完成后把结果投回调用方协程
+    void writeLoop() {
+        for (;;) {
+            WriteJob job;
+            {
+                std::unique_lock<std::mutex> lock(writeMutex);
+                writeCv.wait(lock, [this]() {
+                    return writeClosed || !writeQueue.empty();
+                });
+                if (writeQueue.empty()) {
+                    break; // 已关闭且队列为空
+                }
+                job = std::move(writeQueue.front());
+                writeQueue.pop_front();
+            }
+            completeWrite(job.done, writeRaw(job.line));
+        }
+    }
+
+    void completeWrite(const std::shared_ptr<WriteChannel>& done, bool ok) {
+        if (!done) {
+            return;
+        }
+        asio::post(executor_, [done, ok]() {
+            done->try_send(utilxx_base::AsioErrorCode{}, ok);
+        });
+    }
+
+    bool writeRaw(const std::string& line) {
+#if XX_IS_LINUX_D || XX_IS_MACOS_D
+        if (stdinFd < 0) {
+            return false;
+        }
+        const char* buf       = line.data();
+        size_t      remaining = line.size();
+        while (remaining > 0) {
+            ssize_t n = ::write(stdinFd, buf, remaining);
+            if (n <= 0) {
+                return false;
+            }
+            buf       += n;
+            remaining -= static_cast<size_t>(n);
+        }
+        return true;
+#elif XX_IS_WIN_D
+        if (stdinHandle == nullptr) {
+            return false;
+        }
+        DWORD written = 0;
+        BOOL  ok      = WriteFile(
+            stdinHandle,
+            line.data(),
+            static_cast<DWORD>(line.size()),
+            &written,
+            nullptr
+        );
+        return ok == TRUE && written == static_cast<DWORD>(line.size());
+#else
+        return false;
+#endif
+    }
+
+    /// 写一行到子进程 stdin: 入队后异步等写线程回结果 (不阻塞 io 线程)
+    asio::awaitable<bool> writeLine(std::string_view line) {
+        if (!running.load()) {
+            co_return false;
+        }
+        auto done = std::make_shared<WriteChannel>(executor_, 1);
+        {
+            std::lock_guard<std::mutex> lock(writeMutex);
+            if (writeClosed) {
+                co_return false;
+            }
+            writeQueue.push_back(WriteJob{std::string{line}, done});
+        }
+        writeCv.notify_one();
+        auto [ec, ok] = co_await done->async_receive(asio::as_tuple(asio::use_awaitable));
+        co_return !ec && ok;
+    }
+
     void close() {
+        running.store(false);
+        {
+            std::lock_guard<std::mutex> lock(writeMutex);
+            writeClosed = true;
+        }
+        writeCv.notify_all();
 #if XX_IS_LINUX_D || XX_IS_MACOS_D
         if (childPid <= 0) {
             return;
         }
-        running.store(false);
         ::kill(static_cast<pid_t>(childPid), SIGTERM);
+#elif XX_IS_WIN_D
+        if (childProcess == nullptr) {
+            return;
+        }
+        TerminateProcess(childProcess, 0);
+#endif
         if (readerThread.joinable()) {
             readerThread.join();
         }
+        if (writerThread.joinable()) {
+            writerThread.join();
+        }
+        // 没来得及处理的写请求一律回失败
+        std::deque<WriteJob> pending;
+        {
+            std::lock_guard<std::mutex> lock(writeMutex);
+            pending.swap(writeQueue);
+        }
+        for (auto& job : pending) {
+            completeWrite(job.done, false);
+        }
+#if XX_IS_LINUX_D || XX_IS_MACOS_D
         int status = 0;
         ::waitpid(static_cast<pid_t>(childPid), &status, WNOHANG);
         if (stdinFd >= 0) {
@@ -628,14 +789,6 @@ struct McpClient::StdioTransport {
         stdoutFd = -1;
         childPid = -1;
 #elif XX_IS_WIN_D
-        if (childProcess == nullptr) {
-            return;
-        }
-        running.store(false);
-        TerminateProcess(childProcess, 0);
-        if (readerThread.joinable()) {
-            readerThread.join();
-        }
         CloseHandle(childProcess);
         CloseHandle(stdinHandle);
         CloseHandle(stdoutHandle);
@@ -1897,49 +2050,13 @@ asio::awaitable<std::expected<json, std::string>>
         pending_[id] = std::move(promise);
     }
 
-#if defined(BOOST_PROCESS_V2_PROCESS_HPP)
-    {
-        auto                       wguard = co_await stdioWriteMutex_->lock();
-        utilxx_base::AsioErrorCode wec;
-        co_await asio::async_write(
-            *stdio_->stdinPipe,
-            asio::buffer(reqStr),
-            asio::redirect_error(asio::use_awaitable, wec)
-        );
-        if (wec) {
-            std::lock_guard lock2(pendingMutex_);
-            pending_.erase(id);
-            co_return std::unexpected{
-                fmt::format("write to subprocess stdin failed: {}", wec.message())
-            };
-        }
+    if (!co_await writeStdioLine(reqStr)) {
+        std::lock_guard lock2(pendingMutex_);
+        pending_.erase(id);
+        co_return std::unexpected{
+            std::string{"write to subprocess stdin failed"}
+        };
     }
-#else
-    {
-        auto wguard = co_await stdioWriteMutex_->lock();
-#if XX_IS_LINUX_D || XX_IS_MACOS_D
-        const char* buf       = reqStr.data();
-        size_t      remaining = reqStr.size();
-        while (remaining > 0) {
-            ssize_t n = ::write(stdio_->stdinFd, buf, remaining);
-            if (n <= 0) {
-                break;
-            }
-            buf       += n;
-            remaining -= static_cast<size_t>(n);
-        }
-#elif XX_IS_WIN_D
-        DWORD written = 0;
-        WriteFile(
-            stdio_->stdinHandle,
-            reqStr.data(),
-            static_cast<DWORD>(reqStr.size()),
-            &written,
-            nullptr
-        );
-#endif
-    }
-#endif
 
     auto executor = co_await asio::this_coro::executor;
     json response;
@@ -2142,42 +2259,13 @@ asio::awaitable<std::expected<void, std::string>> McpClient::listen(
 }
 
 asio::awaitable<bool> McpClient::writeStdioLine(const std::string& line) {
-    auto wguard = co_await stdioWriteMutex_->lock();
-#if defined(BOOST_PROCESS_V2_PROCESS_HPP)
-    utilxx_base::AsioErrorCode wec;
-    co_await asio::async_write(
-        *stdio_->stdinPipe,
-        asio::buffer(line),
-        asio::redirect_error(asio::use_awaitable, wec)
-    );
-    co_return !wec;
-#else
-#if XX_IS_LINUX_D || XX_IS_MACOS_D
-    const char* buf       = line.data();
-    size_t      remaining = line.size();
-    while (remaining > 0) {
-        ssize_t n = ::write(stdio_->stdinFd, buf, remaining);
-        if (n <= 0) {
-            co_return false;
-        }
-        buf       += n;
-        remaining -= static_cast<size_t>(n);
+    if (closed_.load() || !stdio_ || !stdioWriteMutex_) {
+        co_return false;
     }
-    co_return true;
-#elif XX_IS_WIN_D
-    DWORD written = 0;
-    BOOL  ok      = WriteFile(
-        stdio_->stdinHandle,
-        line.data(),
-        static_cast<DWORD>(line.size()),
-        &written,
-        nullptr
-    );
-    co_return ok == TRUE&& written == static_cast<DWORD>(line.size());
-#else
-    co_return false;
-#endif
-#endif
+    // 写整行需要串行: 并发写同一管道会让两行内容交错; 具体写由传输层完成
+    // (Boost.process 构建异步写, 手动管道构建交给写线程)
+    auto wguard = co_await stdioWriteMutex_->lock();
+    co_return co_await stdio_->writeLine(line);
 }
 
 asio::awaitable<void> McpClient::sendRawNotification(std::string_view method, const json& params) {
@@ -2213,7 +2301,7 @@ bool McpClient::startStdioSubprocess(asio::any_io_executor executor) {
     bool ok = agentxx::util::catchError<bool>(
         [&]() -> bool {
             stdio_ = std::make_unique<StdioTransport>();
-            if (!stdio_->start(executor, config_.serverCommand, shared_from_this())) {
+            if (!stdio_->start(executor, config_.serverCommand, this)) {
                 stdio_.reset();
                 return false;
             }
