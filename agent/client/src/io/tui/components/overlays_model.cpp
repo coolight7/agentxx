@@ -60,7 +60,7 @@ void ModelSelectorOverlay::buildItems() {
     std::vector<UiActionItem> items;
     items.reserve(st.modelNames.size() + 1);
     // 顶部固定条目: 打开模型配置表单 (新增模型; 与会话弹窗顶部"新会话"入口同理)
-    // 注意: 只触发外部回调, 不置 closeRequested_ —— 表单弹窗由外部替换本弹窗,
+    // 注意: 只触发外部回调, 不调用 requestClose() —— 表单弹窗由外部替换本弹窗,
     // 取消表单时再重新打开本弹窗 (取消后回到列表并保留当前模型选中)
     items.push_back(UiActionItem{
         .id    = std::string{kAddModelId},
@@ -138,7 +138,7 @@ Element ModelSelectorOverlay::OnRender() {
 bool ModelSelectorOverlay::OnEvent(Event event) {
     if (event == Event::Escape) {
         ctx_.postRedraw();
-        close();
+        requestClose();
         return true;
     }
     // 上下键/Enter/鼠标点击命中统一由条目列表处理 (命中 = 选中 + 激活 = 切换模型)
@@ -146,7 +146,6 @@ bool ModelSelectorOverlay::OnEvent(Event event) {
         = event.is_mouse() ? list_.onMouseEvent(event.mouse(), hits_) : list_.onKeyEvent(event);
     if (handled) {
         ctx_.postRedraw();
-        flushActivation();
         return true;
     }
     return true;
@@ -162,20 +161,7 @@ void ModelSelectorOverlay::confirmItem(std::string_view model) {
     if (onConfirm_) {
         onConfirm_(std::string{model});
     }
-    closeRequested_ = true;
-}
-
-void ModelSelectorOverlay::flushActivation() {
-    if (closeRequested_) {
-        close();
-    }
-}
-
-void ModelSelectorOverlay::close() {
-    closeRequested_ = false;
-    if (onClose_) {
-        onClose_();
-    }
+    requestClose();
 }
 
 // ---------------------------------------------------------------------------
@@ -590,7 +576,6 @@ bool ModelConfigOverlay::OnEvent(Event event) {
     if (event == Event::Escape) {
         ctx_.postRedraw();
         requestClose();
-        flushClose();
         return true;
     }
     if (event.is_mouse()) {
@@ -627,7 +612,6 @@ bool ModelConfigOverlay::OnEvent(Event event) {
                         requestClose();
                     }
                     ctx_.postRedraw();
-                    flushClose();
                     return true;
                 }
             }
@@ -642,7 +626,6 @@ bool ModelConfigOverlay::OnEvent(Event event) {
     if (event == Event::Return) {
         submitForm();
         ctx_.postRedraw();
-        flushClose();
         return true;
     }
     if (agentxx::client::handleFormKeyInput(formItems_, form_, event)) {
@@ -680,20 +663,6 @@ void ModelConfigOverlay::submitForm() {
     requestClose();
 }
 
-void ModelConfigOverlay::requestClose() {
-    closeRequested_ = true;
-}
-
-void ModelConfigOverlay::flushClose() {
-    if (!closeRequested_) {
-        return;
-    }
-    closeRequested_ = false;
-    if (onClose_) {
-        onClose_();
-    }
-}
-
 void ModelConfigOverlay::setControlText(std::string_view id, std::string textValue) {
     auto& state       = form_.ensure(id);
     state.initialized = true;
@@ -703,10 +672,8 @@ void ModelConfigOverlay::setControlText(std::string_view id, std::string textVal
 }
 
 bool ModelConfigOverlay::submitByTest() {
-    const bool closedBefore = closeRequested_;
-    (void)closedBefore;
     submitForm();
-    const bool accepted = closeRequested_;
+    const bool accepted = closeRequested();
     flushClose();
     return accepted;
 }
@@ -883,7 +850,7 @@ void SessionSelectorOverlay::buildItems() {
         .label = std::string{tr("session.new")},
         .onActivate =
             [this] {
-                requestClose({});
+                requestActivate({});
             },
     });
 
@@ -902,7 +869,7 @@ void SessionSelectorOverlay::buildItems() {
             .hint  = std::move(hint),
             .onActivate =
                 [this, id = s.sessionId] {
-                    requestClose(id);
+                    requestActivate(id);
                 },
         });
     }
@@ -1052,9 +1019,7 @@ bool SessionSelectorOverlay::OnEvent(Event event) {
 
     if (event == Event::Escape) {
         ctx_.postRedraw();
-        if (onClose_) {
-            onClose_();
-        }
+        requestClose();
         return true;
     }
     // Ctrl+R: 重命名选中会话
@@ -1068,29 +1033,21 @@ bool SessionSelectorOverlay::OnEvent(Event event) {
         = event.is_mouse() ? list_.onMouseEvent(event.mouse(), hits_) : list_.onKeyEvent(event);
     if (handled) {
         ctx_.postRedraw();
-        flushActivation();
         return true;
     }
     return true;
 }
 
-void SessionSelectorOverlay::requestClose(std::string sessionId) {
-    // 只记录目标: 真正的关闭/切换在条目列表事件处理返回后执行 —— 在条目激活动作内
-    // 关闭弹窗会析构正在被遍历的条目表 (闭包正在执行中)
-    closeRequested_   = true;
+void SessionSelectorOverlay::requestActivate(std::string sessionId) {
+    // 只记下目标并请求关闭: 真正的关闭与切换由事件循环在本次事件处理返回后执行
+    // (flushClose -> closeFinished), 不在条目表的事件回调里移除模态
+    requestClose();
     pendingSessionId_ = std::move(sessionId);
 }
 
-void SessionSelectorOverlay::flushActivation() {
-    if (!closeRequested_) {
-        return;
-    }
-    closeRequested_    = false;
+void SessionSelectorOverlay::closeFinished() {
     std::string target = std::move(pendingSessionId_);
     pendingSessionId_.clear();
-    if (onClose_) {
-        onClose_();
-    }
     if (target.empty()) {
         // "新会话" 入口: 新建会话 (无历史)
         if (onNewSession_) {

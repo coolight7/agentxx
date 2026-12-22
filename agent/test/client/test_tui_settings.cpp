@@ -814,6 +814,7 @@ void test_model_selector_overlay_esc_and_confirm() {
 
     // 模拟按 ESC: 仅触发关闭，不应触发确认，cachedModelName 保持为 "model-b"
     overlay->OnEvent(ftxui::Event::Escape);
+    overlay->flushClose(); // 关闭请求在事件处理返回后执行
     XX_TEST_EXPECT_TRUE(closed);
     XX_TEST_EXPECT_FALSE(confirmed);
     XX_TEST_EXPECT_EQ(sharedState.readSnapshot()->cachedModelName, std::string("model-b"));
@@ -822,6 +823,7 @@ void test_model_selector_overlay_esc_and_confirm() {
     closed    = false;
     confirmed = false;
     overlay->OnEvent(ftxui::Event::Return);
+    overlay->flushClose(); // 确认后请求关闭, 在事件处理返回后执行
     XX_TEST_EXPECT_TRUE(closed);
     XX_TEST_EXPECT_TRUE(confirmed);
     XX_TEST_EXPECT_EQ(confirmedModel, std::string("model-c"));
@@ -1812,6 +1814,7 @@ void test_update_notice_overlay_render_and_download() {
 
     // Esc 关闭
     XX_TEST_EXPECT_TRUE(comp->OnEvent(ftxui::Event::Escape));
+    comp->flushClose();
     XX_TEST_EXPECT_TRUE(closed);
 
     // 英文文案
@@ -2031,6 +2034,7 @@ void test_keybind_list_overlay_empty() {
     XX_TEST_EXPECT_EQ(comp->keybindCount(), size_t{0});
 
     XX_TEST_EXPECT_TRUE(comp->OnEvent(ftxui::Event::Escape));
+    comp->flushClose();
     XX_TEST_EXPECT_TRUE(closed);
 }
 

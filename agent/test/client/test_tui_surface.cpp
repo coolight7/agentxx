@@ -541,6 +541,7 @@ TestResult testTuiSurface() {
 
         // Esc 关闭弹窗 (搜索词已移除, 不再需要"先清空关键词再关闭")
         comp->OnEvent(ftxui::Event::Escape);
+        comp->flushClose();
         XX_TEST_EXPECT_TRUE(closed);
     }
 
@@ -1242,6 +1243,57 @@ TestResult testTuiSurface() {
         XX_TEST_EXPECT_TRUE(bad.footer);
         bad.resolveFractions(w, h);
         XX_TEST_EXPECT_EQ(w, 0.6);
+    }
+
+    // ---- 弹窗关闭约定: 组件只请求关闭, 真正的关闭在事件处理返回后 (flushClose) ----
+    {
+        SurfaceFixture fx;
+        auto           comp   = std::make_shared<ContextOverlay>(fx.ctx);
+        bool           closed = false;
+        comp->onClose([&] {
+            closed = true;
+        });
+        XX_TEST_EXPECT_TRUE(comp->OnEvent(ftxui::Event::Escape));
+        XX_TEST_EXPECT_TRUE(comp->closeRequested());
+        XX_TEST_EXPECT_FALSE(closed); // 事件处理中不关闭
+        comp->flushClose();
+        XX_TEST_EXPECT_TRUE(closed);
+        XX_TEST_EXPECT_FALSE(comp->closeRequested());
+        // 没有新的关闭请求时再调用不会再执行 onClose
+        closed = false;
+        comp->flushClose();
+        XX_TEST_EXPECT_FALSE(closed);
+    }
+
+    // ---- 会话选择: 确认条目后先关闭弹窗, 再回调切换到的会话 ----
+    {
+        SurfaceFixture fx;
+        fx.sharedState.mutate([](TUIRenderState& st) {
+            st.sessionListLoaded = true;
+            st.sessionList       = {
+                {"s1", "会话一", 1700000000000},
+                {"s2", "会话二", 1700000001000},
+            };
+        });
+        auto comp = std::make_shared<SessionSelectorOverlay>(fx.ctx);
+        (void)fx.probe(comp);
+        std::vector<std::string> calls;
+        comp->onClose([&] {
+            calls.push_back("close");
+        });
+        comp->onSelect([&](std::string id) {
+            calls.push_back("select:" + id);
+        });
+        XX_TEST_EXPECT_EQ(comp->selectedIndex(), 1); // 当前会话 s1 自动选中
+        comp->OnEvent(ftxui::Event::Return);
+        XX_TEST_EXPECT_TRUE(comp->closeRequested());
+        XX_TEST_EXPECT_TRUE(calls.empty()); // 事件处理中不关闭也不切换
+        comp->flushClose();
+        XX_TEST_EXPECT_EQ(calls.size(), size_t{2});
+        if (calls.size() == 2) {
+            XX_TEST_EXPECT_EQ(calls[0], std::string{"close"});
+            XX_TEST_EXPECT_EQ(calls[1], std::string{"select:s1"});
+        }
     }
 
     return {g_tui_surface_passed, g_tui_surface_failed};

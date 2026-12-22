@@ -124,9 +124,7 @@ Element PendingInputsOverlay::OnRender() {
 bool PendingInputsOverlay::OnEvent(Event event) {
     if (event == Event::Escape) {
         ctx_.postRedraw();
-        if (onClose_) {
-            onClose_();
-        }
+        requestClose();
         return true;
     }
     if (event.is_mouse() && handleClick(event.mouse())) {
@@ -150,9 +148,7 @@ bool PendingInputsOverlay::handleClick(const Mouse& mouse) {
         ctx_.state->mutate([](TUIRenderState& st) {
             st.pendingInputs.clear();
         });
-        if (onClose_) {
-            onClose_();
-        }
+        requestClose();
         return true;
     }
 
@@ -433,13 +429,8 @@ Element ContextOverlay::OnRender() {
 
 bool ContextOverlay::OnEvent(Event event) {
     if (event == Event::Escape) {
-        ctx_.state->mutate([](TUIRenderState& st) {
-            st.showContextOverlay = false;
-        });
         ctx_.postRedraw();
-        if (onClose_) {
-            onClose_();
-        }
+        requestClose();
         return true;
     }
     if (event.is_mouse()) {

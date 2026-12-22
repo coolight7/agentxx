@@ -1144,8 +1144,27 @@
   boundaries tui_context_overlay tui_interrupt tui_scroll tui_settings tui_surface tui_theme
   tui_lazy_view tui_ui_items ui_snapshot tui_form tui_widget tui_model tui_input
   tui_tool_header` 全绿（9334 通过）。
+- 弹窗关闭时机统一（M-8）：新增 `OverlayComponent` 基类（`framework/overlay_component.h`），
+  16 个弹窗组件都改为继承它，收掉各自的 `onClose_` / `onClose()` / 私有的
+  `requestClose` / `flushClose` / `closeRequested_`。组件在事件处理里只调 `requestClose()`
+  （加 `postRedraw`），不直接调 `onClose_`；`TUIClientAgentIO` 每次事件处理返回后与每批
+  UI 动作执行完后调用 `flushClosedModal()`，对当前模态调 `flushClose()`（先执行 onClose
+  移除模态，再调 `closeFinished` 做后续动作）。`SessionSelectorOverlay` 的条目激活改为只
+  记 `pendingSessionId_`，切换动作挪到 `closeFinished()`；`ModelSelectorOverlay` /
+  `ModelConfigOverlay` 的本地 `flushActivation` / `flushClose` 调用去掉；
+  `FilePickerOverlay` Escape 补 `postRedraw`。`ContextOverlay` Escape 不再写只写不读的
+  `TUIRenderState::showContextOverlay`（字段与 `switchToSession` 里的写入一并删除）。
+  测试：`test_tui_surface.cpp` 补两条（ContextOverlay 请求关闭后 flush 才回调、会话选择
+  先 close 再回调目标），`test_tui_settings` / `test_tui_input` / `test_tui_sidebar` 里
+  直接调 OnEvent 验关闭的用例改为再调 `flushClose()`；`docs/zh-cn/design/tui.md` §2.5
+  同步写关闭约定。
+- 验证（M-8）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+  -f boundaries tui_input tui_settings tui_surface tui_sidebar tui_context_overlay
+  tui_interrupt tui_scroll tui_lazy_view tui_form tui_widget tui_model tui_theme ui_snapshot
+  tui_ui_items tui_tool_header` 全绿（9391 通过）；`tui_stream client_plugins` 全绿
+  （1613 通过）。
 - 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
-  L-3（未用配置加载入口与默认值集中）、M-1 / M-2 / M-5 / M-8 /
+  L-3（未用配置加载入口与默认值集中）、M-1 / M-2 / M-5 /
   M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1 / O-2 /
   O-4 / O-8 / O-9。（M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完。）
 

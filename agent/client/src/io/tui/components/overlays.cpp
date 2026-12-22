@@ -134,9 +134,7 @@ ftxui::Element MermaidDiagramOverlay::OnRender() {
 bool MermaidDiagramOverlay::OnEvent(ftxui::Event event) {
     if (event == ftxui::Event::Escape) {
         ctx_.postRedraw();
-        if (onClose_) {
-            onClose_();
-        }
+        requestClose();
         return true;
     }
     if (event.is_mouse()) {
@@ -296,9 +294,7 @@ Element TextOverlay::OnRender() {
 bool TextOverlay::OnEvent(Event event) {
     if (event == Event::Escape) {
         ctx_.postRedraw();
-        if (onClose_) {
-            onClose_();
-        }
+        requestClose();
         return true;
     }
     if (event.is_mouse()) {
@@ -535,9 +531,7 @@ Element DiffOverlay::OnRender() {
 bool DiffOverlay::OnEvent(Event event) {
     if (event == Event::Escape) {
         ctx_.postRedraw();
-        if (onClose_) {
-            onClose_();
-        }
+        requestClose();
         return true;
     }
     if (event.is_mouse()) {
@@ -659,9 +653,7 @@ Element CustomOverlay::OnRender() {
 bool CustomOverlay::OnEvent(Event event) {
     if (event == Event::Escape) {
         ctx_.postRedraw();
-        if (onClose_) {
-            onClose_();
-        }
+        requestClose();
         return true;
     }
     if (event.is_mouse()) {

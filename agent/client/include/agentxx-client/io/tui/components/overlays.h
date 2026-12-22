@@ -1,5 +1,6 @@
 #pragma once
 
+#include "agentxx-client/io/tui/framework/overlay_component.h"
 #include "agentxx-client/io/tui/framework/tui_context.h"
 #include "agentxx-client/io/tui/framework/ui_action_list.h"
 #include "agentxx-client/io/tui/framework/ui_hit.h"
@@ -34,14 +35,10 @@ namespace agentxx::client {
 ///
 /// 条目表 = 顶部固定条目「添加模型配置」(见 [onAddModel]) + 服务端返回的模型列表
 /// (模型条目确认后切换当前会话的模型)。
-class ModelSelectorOverlay : public ftxui::ComponentBase {
+class ModelSelectorOverlay : public OverlayComponent {
 public:
 
     explicit ModelSelectorOverlay(TUICtx& ctx);
-
-    void onClose(std::function<void()> fn) {
-        onClose_ = std::move(fn);
-    }
 
     /// 确认回调 (参数: 选中的模型名)
     void onConfirm(std::function<void(std::string)> fn) {
@@ -77,11 +74,8 @@ private:
 
     /// 重建条目表 (顶部固定条目 + 模型条目; 首次打开时把选中项对齐到当前使用的模型)
     void buildItems();
-    /// 确认选中模型 (写入当前模型 + 通知外部; 关闭弹窗)
+    /// 确认选中模型 (写入当前模型 + 通知外部; 请求关闭弹窗)
     void confirmItem(std::string_view model);
-    /// 执行条目激活后请求的关闭 (见 [closeRequested_] 说明)
-    void flushActivation();
-    void close();
 
     TUICtx&       ctx_;
     UiActionList  list_;
@@ -94,12 +88,6 @@ private:
     /// 重新打开列表时优先选中的模型名 (见 [selectModelAfterLoad]; 命中一次后清空)
     std::string selectAfterLoad_;
 
-    /// 条目激活动作里只记录"该关闭弹窗", 实际关闭 (onClose_ -> 移除模态) 在条目
-    /// 列表事件处理返回后执行 —— 直接在闭包内关闭会在列表迭代/回调执行过程中
-    /// 析构本对象 (闭包自身就在被销毁的容器里)
-    bool closeRequested_ = false;
-
-    std::function<void()>            onClose_;
     std::function<void(std::string)> onConfirm_;
     std::function<void()>            onAddModel_;
 };
@@ -122,14 +110,10 @@ private:
 /// 提交: 先做本组件内的字段检查 (数值范围/JSON 语法/必填), 再把表单取值转成
 /// [agentxx::agent::ModelConfig] 交 [onSubmit] —— 外部据此做重名等完整校验并把
 /// 配置发给 agent 侧; [onSubmit] 返回错误文本时弹窗保持打开并就地显示该文本。
-class ModelConfigOverlay : public ftxui::ComponentBase {
+class ModelConfigOverlay : public OverlayComponent {
 public:
 
     explicit ModelConfigOverlay(TUICtx& ctx);
-
-    void onClose(std::function<void()> fn) {
-        onClose_ = std::move(fn);
-    }
 
     /// 提交回调 (参数: 表单填写的模型配置)
     /// - 返回空串: 已受理 (外部关闭本弹窗)
@@ -199,20 +183,16 @@ private:
     void buildItems();
     /// 处理表单提交 (字段检查 → 取值 → onSubmit_)
     void submitForm();
-    void requestClose();
-    void flushClose();
 
     TUICtx&                         ctx_;
     std::shared_ptr<Scrollable>     scrollable_;
     agentxx::client::UiFormState    form_;
     std::vector<pluginxx::ui::Item> formItems_;
     std::string                     errorText_;
-    bool                            closeRequested_ = false;
 
     /// markdown 渲染器生命周期 (Element 内部容器/链接 Box 指向它; 随内容重建)
     std::vector<std::unique_ptr<markdown::DomBuilder>> mdBuilders_;
 
-    std::function<void()>                                          onClose_;
     std::function<std::string(const agentxx::agent::ModelConfig&)> onSubmit_;
 };
 
@@ -227,14 +207,10 @@ private:
 /// - 列表分页加载: 打开弹窗先加载最新一页; 选择项下移接近已加载列表末尾时
 ///   经 ctx_.requestMoreSessions 自动预取下一页, 尾部显示加载进度提示行
 /// - 首页未到达时显示 loading (sessionListLoaded == false)
-class SessionSelectorOverlay : public ftxui::ComponentBase {
+class SessionSelectorOverlay : public OverlayComponent {
 public:
 
     explicit SessionSelectorOverlay(TUICtx& ctx);
-
-    void onClose(std::function<void()> fn) {
-        onClose_ = std::move(fn);
-    }
 
     /// 切换会话回调 (参数: 目标 sessionId)
     void onSelect(std::function<void(std::string)> fn) {
@@ -273,10 +249,10 @@ private:
 
     /// 重建条目表 (0 = 新会话入口, 其后为持久化会话)
     void buildItems();
-    /// 条目激活动作: 记录目标会话并请求关闭 (实际切换在列表事件处理返回后执行)
-    void requestClose(std::string sessionId);
-    /// 执行 [requestClose] 请求的关闭与切换 (空 sessionId = 新建会话)
-    void flushActivation();
+    /// 条目激活动作: 记录目标会话并请求关闭 (实际切换在关闭执行后由 closeFinished 完成)
+    void requestActivate(std::string sessionId);
+    /// 关闭后的切换动作 (空目标 = 新建会话; 见 [requestActivate])
+    void closeFinished() override;
 
     /// 进入改名编辑态 (取当前选中会话; 选中 "新会话" 入口时不进入)
     void beginRename();
@@ -293,11 +269,9 @@ private:
     std::string renameSessionId_;
     std::string renameText_;
 
-    /// 请求关闭并切换到的会话 id (空 = "新会话" 入口; 见 [requestClose])
-    bool        closeRequested_ = false;
+    /// 关闭后要切换到的会话 id (空 = "新会话" 入口; 见 [requestActivate])
     std::string pendingSessionId_;
 
-    std::function<void()>                         onClose_;
     std::function<void(std::string)>              onSelect_;
     std::function<void()>                         onNewSession_;
     std::function<void(std::string, std::string)> onRename_;
@@ -329,14 +303,10 @@ private:
 /// 所有条目切换后均保持弹窗打开, 便于连续调整; 由 [Esc] 关闭。
 /// 条目 (分组/标签/当前值/切换动作) 由 [buildItems] 一处声明, 交互与高亮由
 /// [UiActionList] 统一实现 (新增设置项只需往条目表加一行)。
-class SettingsOverlay : public ftxui::ComponentBase {
+class SettingsOverlay : public OverlayComponent {
 public:
 
     explicit SettingsOverlay(TUICtx& ctx);
-
-    void onClose(std::function<void()> fn) {
-        onClose_ = std::move(fn);
-    }
 
     /// 主题变化回调 (供外部清理渲染缓存; 弹窗保持打开, 主题立即生效)
     void onThemeChange(std::function<void()> fn) {
@@ -416,7 +386,6 @@ private:
     /// 条目配色 (每帧按当前主题刷新: 分组标题色与切换主题都取自这里)
     UiActionStyle style_;
 
-    std::function<void()> onClose_;
     std::function<void()> onThemeChange_;
     std::function<void()> onLogLevelChange_;
     std::function<void()> onAnimationLevelChange_;
@@ -439,7 +408,7 @@ private:
 ///
 /// 交互: 点击 [ 前往下载 ] / Enter 触发 [onDownload] (由外部用系统默认程序
 /// 打开浏览器, 并决定是否关闭弹窗); Esc 关闭; 其余鼠标事件被忽略 (模态)。
-class UpdateNoticeOverlay : public ftxui::ComponentBase {
+class UpdateNoticeOverlay : public OverlayComponent {
 public:
 
     UpdateNoticeOverlay(
@@ -448,10 +417,6 @@ public:
         std::string latestTag,
         std::string url
     );
-
-    void onClose(std::function<void()> fn) {
-        onClose_ = std::move(fn);
-    }
 
     /// [ 前往下载 ] 触发回调 (打开浏览器由外部实现, 便于测试替换)
     void onDownload(std::function<void()> fn) {
@@ -474,7 +439,6 @@ private:
     std::string           latestTag_;
     std::string           url_;
     UiHitMap              hits_;
-    std::function<void()> onClose_;
     std::function<void()> onDownload_;
     /// 按钮命中 id (单按钮弹窗; 命中后统一走 [activateDownload])
     static constexpr std::string_view kDownloadHitId = "download";
@@ -492,14 +456,10 @@ private:
 ///
 /// 内容区可滚动 (条目数不受弹窗高度限制);
 /// 交互: Up/Down/PageUp/PageDown/Home/End/滚轮 滚动, Esc 关闭 (只读, 没有编辑操作)。
-class KeybindListOverlay : public ftxui::ComponentBase {
+class KeybindListOverlay : public OverlayComponent {
 public:
 
     explicit KeybindListOverlay(TUICtx& ctx);
-
-    void onClose(std::function<void()> fn) {
-        onClose_ = std::move(fn);
-    }
 
     bool           OnEvent(ftxui::Event event) override;
     ftxui::Element OnRender() override;
@@ -515,7 +475,6 @@ private:
 
     TUICtx&                     ctx_;
     std::shared_ptr<Scrollable> scrollable_;
-    std::function<void()>       onClose_;
     /// 最近一次渲染的键位条目数 (诊断/测试)
     size_t keybindCount_ = 0;
 };
@@ -530,14 +489,10 @@ private:
 /// - 当前加载的插件列表 (agent 侧 + client 侧)
 /// - 数据文件夹绝对路径 (yaml data_dir)
 /// - 当前会话工作目录绝对路径
-class AboutOverlay : public ftxui::ComponentBase {
+class AboutOverlay : public OverlayComponent {
 public:
 
     explicit AboutOverlay(TUICtx& ctx);
-
-    void onClose(std::function<void()> fn) {
-        onClose_ = std::move(fn);
-    }
 
     bool           OnEvent(ftxui::Event event) override;
     ftxui::Element OnRender() override;
@@ -548,7 +503,6 @@ private:
 
     TUICtx&                     ctx_;
     std::shared_ptr<Scrollable> scrollable_;
-    std::function<void()>       onClose_;
 };
 
 /// 待发送消息队列弹窗组件 (内容区条目 + 每条一个删除按钮 + 标题栏清空按钮)
@@ -559,15 +513,11 @@ private:
 /// - 条目本体以条目 id 登记 (点击展开/折叠)
 /// - "清空" 按钮以 [kClearHitId] 登记
 /// - 弹窗关闭/条目消失时不登记 => 点击不会命中 (不再依赖"是否已清空成员 Box")
-class PendingInputsOverlay : public ftxui::ComponentBase {
+class PendingInputsOverlay : public OverlayComponent {
 public:
 
     explicit PendingInputsOverlay(TUICtx& ctx) :
         ctx_(ctx) {}
-
-    void onClose(std::function<void()> fn) {
-        onClose_ = std::move(fn);
-    }
 
     void onClear(std::function<void()> fn) {
         onClear_ = std::move(fn);
@@ -606,7 +556,6 @@ private:
     ftxui::Box boxOf(HitInfo::Kind kind, std::string_view itemId = {}) const;
 
     TUICtx&                          ctx_;
-    std::function<void()>            onClose_;
     std::function<void()>            onClear_;
     std::function<void(std::string)> onDeleteItem_;
 
@@ -621,7 +570,7 @@ private:
 ///   (dump(2) 美化多行, 含 tool_calls/工具结果等全部字段, 便于调试查看)
 /// - 展开内容可变高度, 经 Scrollable 惰性布局/绘制, 不裁剪截断
 /// - 交互: 点击消息头行 / Enter / Space 切换折叠; 滚轮 / Up/Down / PgUp/PgDn 滚动
-class ContextOverlay : public ftxui::ComponentBase {
+class ContextOverlay : public OverlayComponent {
 public:
 
     explicit ContextOverlay(TUICtx& ctx) :
@@ -632,10 +581,6 @@ public:
         // 上下文为静态快照: 打开时从顶部开始显示, 而非吸附到底部
         scrollable_->setStickToBottom(false);
         Add(scrollable_);
-    }
-
-    void onClose(std::function<void()> fn) {
-        onClose_ = std::move(fn);
     }
 
     bool           OnEvent(ftxui::Event event) override;
@@ -680,7 +625,6 @@ private:
 
     TUICtx&                     ctx_;
     std::shared_ptr<Scrollable> scrollable_;
-    std::function<void()>       onClose_;
 
     /// 已展开的消息集合 (键 = 消息内容哈希; UI 线程独占; 默认全部折叠)
     /// 不用数组下标作键: 上下文被压缩/整份替换后下标会变, 同一条消息会串上
@@ -703,14 +647,10 @@ private:
 /// - 节点按 id 状态后缀着色 (_in_progress/_completed/_failed/_pending)
 /// - 支持动态 mermaid 字符串 (构造时传入), 弹窗打开期间不变
 /// 交互: 滚轮 / Up/Down 滚动, Esc 关闭
-class MermaidDiagramOverlay : public ftxui::ComponentBase {
+class MermaidDiagramOverlay : public OverlayComponent {
 public:
 
     explicit MermaidDiagramOverlay(TUICtx& ctx, std::string mermaid, std::string title = {});
-
-    void onClose(std::function<void()> fn) {
-        onClose_ = std::move(fn);
-    }
 
     bool           OnEvent(ftxui::Event event) override;
     ftxui::Element OnRender() override;
@@ -723,7 +663,6 @@ private:
     std::string                 mermaid_;
     std::string                 title_;
     std::shared_ptr<Scrollable> scrollable_;
-    std::function<void()>       onClose_;
 
     /// 状态图渲染缓存: 仅当 mermaid/终端宽度/主题任一变化时重新解析重建 Element
     std::string                   cachedMermaid_;
@@ -738,14 +677,10 @@ private:
 /// 列出启动阶段加载失败的组件 (appendComponents 中 success=false 项):
 /// - 每项两行: "[类型] 名称" / 错误信息 (自动换行, 减淡色)
 /// - 交互: 滚轮 / Up/Down 滚动, Esc 关闭
-class FailedComponentsOverlay : public ftxui::ComponentBase {
+class FailedComponentsOverlay : public OverlayComponent {
 public:
 
     explicit FailedComponentsOverlay(TUICtx& ctx);
-
-    void onClose(std::function<void()> fn) {
-        onClose_ = std::move(fn);
-    }
 
     bool           OnEvent(ftxui::Event event) override;
     ftxui::Element OnRender() override;
@@ -756,21 +691,16 @@ private:
 
     TUICtx&                     ctx_;
     std::shared_ptr<Scrollable> scrollable_;
-    std::function<void()>       onClose_;
 };
 
 /// Logs 侧边栏 Menu 菜单弹窗组件
 /// - 提供 LLM Context, Summy Context, Clear Logs 三个操作按钮
 /// - 支持键盘 Up/Down 选择, Enter 确认, Esc 关闭, 以及鼠标点击
 /// - 条目表与交互由 [UiActionList] 统一实现
-class LogMenuOverlay : public ftxui::ComponentBase {
+class LogMenuOverlay : public OverlayComponent {
 public:
 
     explicit LogMenuOverlay(TUICtx& ctx);
-
-    void onClose(std::function<void()> fn) {
-        onClose_ = std::move(fn);
-    }
 
     void onLlmContext(std::function<void()> fn) {
         onLlmContext_ = std::move(fn);
@@ -802,7 +732,6 @@ private:
     UiHitMap      hits_;
     UiActionStyle style_;
 
-    std::function<void()> onClose_;
     std::function<void()> onLlmContext_;
     std::function<void()> onSummyContext_;
     std::function<void()> onClearLogs_;
@@ -836,14 +765,10 @@ struct OverlayOptions {
 /// - markdown=true (缺省): 按 markdown 主题渲染 (mermaid 围栏渲染为状态图)
 /// - markdown=false: 纯段落渲染
 /// - Scrollable + Esc 关 + overlay.scrollHint 底栏; 宽 3/5、高 4/5 双约束防塌缩
-class TextOverlay : public ftxui::ComponentBase {
+class TextOverlay : public OverlayComponent {
 public:
 
     explicit TextOverlay(TUICtx& ctx, std::string title, std::string content, bool markdown = true);
-
-    void onClose(std::function<void()> fn) {
-        onClose_ = std::move(fn);
-    }
 
     /// 设置尺寸与外观选项 (open_overlay 的 options_json; 见 [OverlayOptions])
     void setOptions(const OverlayOptions& options) {
@@ -856,8 +781,6 @@ public:
 private:
 
     std::vector<ScrollItem> buildItems();
-    // 成员按对齐/尺寸从大到小排列, 减少结构体内填充字节
-    std::function<void()> onClose_;
     /// 尺寸与外观选项 (open_overlay 的 options_json; 见 [OverlayOptions])
     OverlayOptions options_;
     std::string    title_;
@@ -884,7 +807,7 @@ private:
 /// - 渲染走共享组件层 (Diff 项 + Divider 项, 与工具展开体同一套实现;
 ///   逐行 diff 见 plugin_ui_items renderPluginDiff)
 /// - Scrollable + Esc 关 + overlay.scrollHint 底栏; 宽 4/5、高 4/5 双约束
-class DiffOverlay : public ftxui::ComponentBase {
+class DiffOverlay : public OverlayComponent {
 public:
 
     explicit DiffOverlay(
@@ -893,10 +816,6 @@ public:
         std::string                    path,
         std::vector<PluginDiffSegment> segments
     );
-
-    void onClose(std::function<void()> fn) {
-        onClose_ = std::move(fn);
-    }
 
     /// 设置尺寸与外观选项 (open_overlay 的 options_json; 见 [OverlayOptions])
     void setOptions(const OverlayOptions& options) {
@@ -919,7 +838,6 @@ private:
     std::string                     title_;
     std::vector<pluginxx::ui::Item> items_;
     std::shared_ptr<Scrollable>     scrollable_;
-    std::function<void()>           onClose_;
 
     /// 尺寸与外观选项 (open_overlay 的 options_json; 见 [OverlayOptions])
     OverlayOptions options_;
@@ -931,7 +849,7 @@ private:
 /// - overlay 内命中: 滚动容器把点击映射到子项 + 局部坐标, 再按子项登记的
 ///   可命中区域处理 (动作派发 / 折叠标题切换); 视口外内容不占点击区域
 /// - Scrollable + Esc 关 + overlay.scrollHint 底栏; 宽 3/5、高 4/5 双约束
-class CustomOverlay : public ftxui::ComponentBase {
+class CustomOverlay : public OverlayComponent {
 public:
 
     explicit CustomOverlay(
@@ -940,10 +858,6 @@ public:
         utilxx_base::Json items,
         std::string       ownerPlugin
     );
-
-    void onClose(std::function<void()> fn) {
-        onClose_ = std::move(fn);
-    }
 
     /// 换掉弹窗内容（按当前广播值重算后的块数组）
     ///
@@ -968,7 +882,6 @@ private:
     /// ownerPlugin_ 在最近一次渲染快照中的实例代次 (点击复查; 见 dispatchAction)
     uint64_t                    ownerGeneration_ = 0;
     std::shared_ptr<Scrollable> scrollable_;
-    std::function<void()>       onClose_;
 
     /// 折叠分组的展开状态 (键 = 组件 id; 主程序维护, 点击标题切换)
     std::map<std::string, bool, std::less<>> collapseStates_;
@@ -1011,7 +924,7 @@ utilxx_base::Json overlayBlocksOf(std::string_view payload);
 /// - 确认选中文件后调用 onSelectFile 回调, 外部完成预检、Base64 编码并挂载到托盘
 /// - 命中区域经 UiHitMap 登记: 仅当前 tab 真正渲染出来的按钮/条目才会命中
 ///   (跨设备标签页按钮仅跨设备时渲染, 因此同设备下不会被误点)
-class FilePickerOverlay : public ftxui::ComponentBase,
+class FilePickerOverlay : public OverlayComponent,
                            public std::enable_shared_from_this<FilePickerOverlay> {
 public:
 
@@ -1025,10 +938,6 @@ public:
     /// - 构造函数里 weak_from_this() 还是空, 后台任务无法判断对象存活,
     ///   所以初始扫描改由调用方在 make_shared 之后触发
     void startInitialScan();
-
-    void onClose(std::function<void()> fn) {
-        onClose_ = std::move(fn);
-    }
 
     /// 文件选中回调 (参数: 文件绝对路径)
     void onSelectFile(std::function<void(std::string)> fn) {
@@ -1135,7 +1044,6 @@ private:
     PickerTab                                            activeTab_ = PickerTab::Local;
     TabState                                             localTab_;
     TabState                                             serverTab_;
-    std::function<void()>                                onClose_;
     std::function<void(std::string)>                     onSelectFile_;
     std::function<void(agentxx::agent::MediaAttachment)> onSelectAttachment_;
 

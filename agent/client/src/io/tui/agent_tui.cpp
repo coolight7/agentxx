@@ -57,6 +57,33 @@ using namespace ftxui;
 
 using namespace agentxx::client::tui_detail;
 
+namespace {
+
+/// 模态弹窗的关闭请求在事件处理返回后才执行 (见 OverlayComponent 的关闭约定)
+///
+/// FTXUI 把事件逐层交给组件处理; 本组件包在根组件外层: 子组件 (含当前模态
+/// 弹窗) 的 OnEvent 返回后, 再执行它记下的"请求关闭"
+class OverlayCloseFlusher : public ftxui::ComponentBase {
+public:
+
+    OverlayCloseFlusher(ftxui::Component child, std::function<void()> flush) :
+        flush_(std::move(flush)) {
+        Add(std::move(child));
+    }
+
+    bool OnEvent(ftxui::Event event) override {
+        const bool handled = ComponentBase::OnEvent(event);
+        flush_();
+        return handled;
+    }
+
+private:
+
+    std::function<void()> flush_;
+};
+
+} // namespace
+
 // ---------------------------------------------------------------------------
 // 构造 / 析构
 // ---------------------------------------------------------------------------
@@ -588,7 +615,11 @@ void TUIClientAgentIO::start() {
 
         // 自定义 Loop: 每帧 pump 日志
         {
-            Loop loop(screen.get(), handler);
+            // 弹窗关闭请求在每次事件处理返回后统一执行 (见 OverlayComponent)
+            auto rootWithClose = std::make_shared<OverlayCloseFlusher>(handler, [this] {
+                flushClosedModal();
+            });
+            Loop loop(screen.get(), rootWithClose);
             // 启用括号粘贴 (bracketed paste, \x1B[?2004h): 终端将粘贴内容包裹于
             // \x1B[200~ ... \x1B[201~ 之间, InputComponent 据此拦截多行粘贴,
             // 粘贴的换行不会触发发送。与 FTXUI 的 Install() 一致, 控制序列
@@ -614,6 +645,8 @@ void TUIClientAgentIO::start() {
                     for (auto& fn : actions) {
                         fn();
                     }
+                    // 弹窗也可能在 UI 动作 (如后台读取完成) 里请求关闭: 动作执行完同样执行
+                    flushClosedModal();
                 }
                 // 日志 sink 排空 (丢弃防护: 不处理则生产者可能丢弃新日志):
                 // 仅当 Logs tab 存在且为当前激活 tab 时才触发重绘 —— agent 运行时

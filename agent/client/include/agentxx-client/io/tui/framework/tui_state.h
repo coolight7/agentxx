@@ -286,7 +286,6 @@ struct TUIRenderState {
     /// - true:  已收到响应 (若列表仍为空则说明确实无可用模型)
     bool modelInfoLoaded = false;
 
-    bool showContextOverlay = false;
     bool sessionListLoaded  = false;
     /// 会话列表取数失败的原因 (WireSessionList.error; 空 = 列表可用)
     /// - 弹窗在列表为空时优先显示这句, 而不是"没有会话"

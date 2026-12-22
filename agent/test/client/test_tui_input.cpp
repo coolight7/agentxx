@@ -757,6 +757,7 @@ void test_file_picker_navigation_without_filter() {
     comp->OnEvent(ftxui::Event::ArrowDown); // -> a.png
     comp->OnEvent(ftxui::Event::ArrowDown); // -> b.png
     comp->OnEvent(ftxui::Event::Return);
+    comp->flushClose(); // 关闭请求在事件处理返回后执行
     XX_TEST_EXPECT_TRUE(closed);
     XX_TEST_EXPECT_EQ(fs::path(selectedPath).filename().string(), std::string("b.png"));
 
@@ -785,6 +786,7 @@ void test_file_picker_navigation_without_filter() {
             closed3 = true;
         });
         comp3->OnEvent(ftxui::Event::Escape);
+        comp3->flushClose();
         XX_TEST_EXPECT_TRUE(closed3);
     }
 

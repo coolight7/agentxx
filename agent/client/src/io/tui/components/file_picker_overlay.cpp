@@ -385,9 +385,7 @@ void FilePickerOverlay::applyLocalSelection(LocalFileResult result) {
     } else if (onSelectFile_) {
         onSelectFile_(std::move(result.selectedPath));
     }
-    if (onClose_) {
-        onClose_();
-    }
+    requestClose();
 }
 
 void FilePickerOverlay::confirmSelection() {
@@ -462,9 +460,7 @@ void FilePickerOverlay::confirmSelection() {
         }
     }
 
-    if (onClose_) {
-        onClose_();
-    }
+    requestClose();
 }
 
 std::string FilePickerOverlay::itemHitId(PickerTab tab, size_t index) {
@@ -708,9 +704,8 @@ bool FilePickerOverlay::OnEvent(Event event) {
     }
 
     if (event == Event::Escape) {
-        if (onClose_) {
-            onClose_();
-        }
+        ctx_.postRedraw();
+        requestClose();
         return true;
     }
 

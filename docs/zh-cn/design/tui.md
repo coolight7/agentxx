@@ -283,11 +283,15 @@ struct UiActionItem {
   - 事件只给弹窗: **未处理的事件也不再下发**给被遮挡的主界面
     (否则字符会落进被遮挡的输入框、滚轮会滚动被遮挡的消息列表);
   - 全局快捷键由外层 `CatchEvent` 在弹窗之前处理 (Ctrl+C 退出等), 不受影响。
-- 弹窗内的按钮同样走命中登记表; 弹窗 `onClose` 由组件回调触发 (关闭会销毁弹窗对象,
-  因此**不要在条目激活动作内直接关闭** —— 记录"待关闭"标志, 待条目列表事件处理返回后再关闭,
-  见 `ModelSelectorOverlay::flushActivation` / `SessionSelectorOverlay::flushActivation`;
-  需要"动作成功后才关闭"时用 `enqueueUiAction` 延后到下一帧, 见
-  `TUIClientAgentIO::openUpdateNotice` 的"前往下载")。
+- 弹窗内的按钮同样走命中登记表。关闭统一走"请求关闭"约定
+  ([OverlayComponent](/agent/client/include/agentxx-client/io/tui/framework/overlay_component.h)):
+  弹窗组件都继承它, 在自己的事件处理里只调用 `requestClose()` (可同时 `ctx_.postRedraw()`),
+  不在 OnEvent 或动作回调里直接执行 `onClose`; 真正的关闭由
+  `TUIClientAgentIO::flushClosedModal()` 在本次事件处理返回后 (`OverlayCloseFlusher` 包在
+  根组件外层) 或 UI 动作执行完后调用 `flushClose()` 执行 (先执行 `onClose` 移除模态并
+  清状态, 再执行 `closeFinished` 做后续动作, 如 `SessionSelectorOverlay::closeFinished`
+  切换会话)。需要"动作成功后才关闭"时同样置标志, 由事件循环统一执行 (如
+  `TUIClientAgentIO::openUpdateNotice` 的"前往下载"由外部 `enqueueUiAction` 延后)。
 - **toast 提示叠在模态层之上**: 提示由根的 `Renderer(modal_, ...)` 经
   `TUIClientAgentIO::applyToastOverlay` 叠加, 不在主界面树里 —— 弹窗打开时主界面整棵树
   不参与渲染, 提示画在主界面里会被弹窗盖住 (例如在设置弹窗里点"检查更新"的进行中提示
@@ -636,7 +640,7 @@ Info tab 底部三行: 工作目录行、`Agentxx <版本> · 连接方式` 行,
 
 - 入口: **选择模型弹窗 (F2 / 状态栏模型名) 顶部固定条目「+ 添加模型配置」**
   (`ModelSelectorOverlay::kAddModelId`)。条目表 = 该固定条目 + 服务端模型列表
-  (§2.4 的 `UiActionList`); 激活它只调用 `onAddModel` 回调, 不置 `closeRequested_`
+  (§2.4 的 `UiActionList`); 激活它只调用 `onAddModel` 回调, 不调用 `requestClose()`
   (弹窗保持选中当前位置, 便于取消后回到列表)。
 - 表单弹窗
   [ModelConfigOverlay](/agent/client/include/agentxx-client/io/tui/components/overlays.h)

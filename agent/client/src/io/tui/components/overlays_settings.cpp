@@ -215,9 +215,7 @@ Element SettingsOverlay::OnRender() {
 bool SettingsOverlay::OnEvent(Event event) {
     if (event == Event::Escape) {
         ctx_.postRedraw();
-        if (onClose_) {
-            onClose_();
-        }
+        requestClose();
         return true;
     }
     if (event.is_mouse()) {
@@ -295,9 +293,7 @@ Element LogMenuOverlay::OnRender() {
 bool LogMenuOverlay::OnEvent(Event event) {
     if (event == Event::Escape) {
         ctx_.postRedraw();
-        if (onClose_) {
-            onClose_();
-        }
+        requestClose();
         return true;
     }
     // 上下键选择, Enter/鼠标点击命中激活 (LLM Context / 压缩上下文 / 清空日志)
@@ -423,9 +419,7 @@ Element UpdateNoticeOverlay::OnRender() {
 bool UpdateNoticeOverlay::OnEvent(Event event) {
     if (event == Event::Escape) {
         ctx_.postRedraw();
-        if (onClose_) {
-            onClose_();
-        }
+        requestClose();
         return true;
     }
     // Enter 等价点击 [ 前往下载 ]
@@ -595,9 +589,7 @@ Element KeybindListOverlay::OnRender() {
 bool KeybindListOverlay::OnEvent(Event event) {
     if (event == Event::Escape || event == Event::Return) {
         ctx_.postRedraw();
-        if (onClose_) {
-            onClose_();
-        }
+        requestClose();
         return true;
     }
     if (event.is_mouse()) {
@@ -849,9 +841,7 @@ Element AboutOverlay::OnRender() {
 bool AboutOverlay::OnEvent(Event event) {
     if (event == Event::Escape || event == Event::Return) {
         ctx_.postRedraw();
-        if (onClose_) {
-            onClose_();
-        }
+        requestClose();
         return true;
     }
     if (event.is_mouse()) {
@@ -984,9 +974,7 @@ Element FailedComponentsOverlay::OnRender() {
 bool FailedComponentsOverlay::OnEvent(Event event) {
     if (event == Event::Escape) {
         ctx_.postRedraw();
-        if (onClose_) {
-            onClose_();
-        }
+        requestClose();
         return true;
     }
     if (event.is_mouse()) {

@@ -610,6 +610,21 @@ void TUIClientAgentIO::closeOverlay() {
     postRedraw();
 }
 
+void TUIClientAgentIO::flushClosedModal() {
+    if (!modal_) {
+        return;
+    }
+    // 局部持有: onClose 会把模态从容器里移除
+    auto active = modal_->activeModal();
+    if (!active) {
+        return;
+    }
+    auto* overlay = dynamic_cast<OverlayComponent*>(active.get());
+    if (overlay != nullptr && overlay->closeRequested()) {
+        overlay->flushClose();
+    }
+}
+
 void TUIClientAgentIO::openSessionSelector() {
     if (!modal_ || modal_->hasModal()) {
         return;
@@ -736,7 +751,6 @@ void TUIClientAgentIO::switchToSession(std::string newThreadId) {
         st.queue.clear();
         st.pendingInputs.clear();
         st.contextMessages.reset();
-        st.showContextOverlay = false;
         // 新会话标题随 session_focus 的 reply.data 到达; 先清空避免显示旧标题
         st.sessionTitle.clear();
         currentModel = st.cachedModelName;

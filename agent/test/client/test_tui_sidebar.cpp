@@ -452,6 +452,7 @@ TestResult testTuiSidebar() {
 
         // 键盘 Escape: 关闭
         overlay->OnEvent(ftxui::Event::Escape);
+        overlay->flushClose();
         XX_TEST_EXPECT_TRUE(closed);
     }
 

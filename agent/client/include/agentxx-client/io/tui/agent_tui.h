@@ -452,6 +452,10 @@ public:
     /// 通用 overlay 关闭 (UI 线程; 由 TuiPluginAdapter 经 postToUi 投递)
     void closeOverlay();
 
+    /// 执行模态弹窗已请求的关闭 (见 OverlayComponent 的关闭约定)
+    /// - 事件循环在每次事件处理返回后、UI 动作执行完后调用
+    void flushClosedModal();
+
     /// 插件界面适配的状态 (UI 线程独占): 折叠态 / 内容渲染缓存 / 表单 / 面板与 overlay
     /// - 字段含义见 [TuiPluginUiState]; 读写这些状态的函数在 tui_plugin_ui_adapter.cpp
     ///   ([TuiPluginUiAdapter], 经 pluginUiAdapter_ 访问)
