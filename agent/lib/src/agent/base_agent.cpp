@@ -2371,22 +2371,30 @@ std::string BaseAgent::buildSystemPrompt(std::string_view sessionId) const {
 }
 
 asio::awaitable<BaseAgent::SimpleRunResult> BaseAgent::runInternalAsync(
-    std::string_view                     sessionId,
-    std::vector<neograph::ChatMessage>   messages,
-    neograph::graph::GraphStreamCallback callback,
-    std::string_view                     modelName,
-    bool                                 cleanupAfter
+    std::string_view                              sessionId,
+    std::vector<neograph::ChatMessage>            messages,
+    neograph::graph::GraphStreamCallback          callback,
+    std::string_view                              modelName,
+    bool                                          cleanupAfter,
+    std::shared_ptr<neograph::graph::CancelToken> cancelToken
 ) {
     selectModel(sessionId, modelName);
+    auto session = agentContext->getSession(sessionId);
     // 上下文播种: 直接写入会话 (唯一权威), 图状态不再保存 messages 通道
-    {
-        auto session = agentContext->getSession(sessionId);
-        session->replaceMessages(std::move(messages), false);
-    }
+    session->replaceMessages(std::move(messages), false);
     neograph::graph::RunConfig cfg{
         .thread_id        = std::string{sessionId},
         .resume_if_exists = false,
     };
+    if (cancelToken) {
+        // 外部可触发取消 (A2A / ACP 等服务端): 会话记录当前轮次的令牌, 供按会话查询取消
+        // 状态的入口 (如插件快照) 读取; 同时交给图引擎, 取消时中断进行中的模型请求与工具
+        session->setCancelToken(cancelToken);
+        if (agentContext->sessionCancelSnapshot) {
+            agentContext->sessionCancelSnapshot->bind(sessionId, cancelToken);
+        }
+        cfg.cancel_token = std::move(cancelToken);
+    }
     std::string oss;
     // 统一的 LLM_TOKEN 收集 + 原样转发 callback
     auto wrappedCb = [callback, &oss](const neograph::graph::GraphEvent& ev) {
@@ -2433,7 +2441,8 @@ asio::awaitable<std::string> BaseAgent::runOverMsgsTurnAsync(
     std::string_view                                        sessionId,
     const std::vector<neograph::ChatMessage>&               messages,
     std::function<void(const neograph::graph::GraphEvent&)> callback,
-    std::string_view                                        modelName
+    std::string_view                                        modelName,
+    std::shared_ptr<neograph::graph::CancelToken>           cancelToken
 ) {
     neograph::graph::GraphStreamCallback cb;
     if (callback) {
@@ -2446,7 +2455,8 @@ asio::awaitable<std::string> BaseAgent::runOverMsgsTurnAsync(
         std::vector<neograph::ChatMessage>(messages),
         cb,
         modelName,
-        false
+        false,
+        std::move(cancelToken)
     );
     co_return r.content;
 }

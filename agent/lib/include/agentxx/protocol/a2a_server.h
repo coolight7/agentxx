@@ -15,6 +15,7 @@
 #include <asio/awaitable.hpp>
 
 #include "agentxx/agent/base_agent.h"
+#include "neograph/graph/cancel.h"
 #include "utilxx/http_server.h"
 
 namespace agentxx {
@@ -186,7 +187,8 @@ public:
 private:
 
     struct TaskRecord {
-        /// 任务字段在工作线程与 HTTP 处理线程间共享: 读写字段前先持本锁
+        /// 任务字段在 agent io 线程的任务协程与 HTTP 处理线程间共享:
+        /// 读写字段前先持本锁
         /// (锁序: tasksMutex_ → TaskRecord::mutex)
         mutable std::mutex                 mutex;
         std::string                        id;
@@ -198,9 +200,13 @@ private:
         std::string                        createdAt;
         std::string                        updatedAt;
         /// 失败等终态的可读原因 (无原因时为 null)
-        json                               statusMessage = nullptr;
-        std::shared_ptr<std::atomic<bool>> cancelFlag;
+        json                                          statusMessage = nullptr;
+        /// 本轮运行的取消令牌: CancelTask / 超时 / 停止时调用 cancel(), 轮次随之结束
+        std::shared_ptr<neograph::graph::CancelToken> cancelToken;
     };
+
+    struct SseState;
+    struct TaskCounter;
 
     // -----------------------------------------------------------------------
     // 路由设置
@@ -235,10 +241,21 @@ private:
     json handleCancelTask(const json& id, const json& params);
 
     // -----------------------------------------------------------------------
-    // 任务执行 (异步 worker)
+    // 任务执行 (在 agent 的 io 线程上以协程运行)
     // -----------------------------------------------------------------------
 
+    /// 把任务投递到 agent 的 io 线程执行 (立即返回)
     void executeTask(std::string_view taskId, std::string_view userInput);
+
+    /// 任务执行协程体 (在 agent io 线程运行; 只持有共享状态, 不捕获 A2aServer 本体)
+    static asio::awaitable<void> runTaskAsync(
+        std::shared_ptr<agentxx::agent::BaseAgent> agent,
+        std::shared_ptr<TaskRecord>                task,
+        std::string                                userInput,
+        std::shared_ptr<SseState>                  sseState,
+        std::shared_ptr<TaskCounter>               counter,
+        std::chrono::seconds                       taskTimeout
+    );
 
     // -----------------------------------------------------------------------
     // SSE 广播
@@ -246,6 +263,11 @@ private:
 
     asio::awaitable<void> broadcastSSE(std::string data);
     asio::awaitable<void> stopSSE();
+
+    static asio::awaitable<void> broadcastSSETo(
+        const std::shared_ptr<SseState>& sseState,
+        std::string                      data
+    );
 
     // -----------------------------------------------------------------------
     // 任务存储辅助
@@ -285,21 +307,11 @@ private:
         std::atomic<bool>                              closed{false};
     };
 
-    std::mutex                              sseClientsMutex_;
-    std::vector<std::shared_ptr<SSEClient>> sseClients_;
+    /// SSE 客户端表; 与任务协程共享所有权 (服务端销毁后协程仍可安全读取)
+    std::shared_ptr<SseState> sseState_;
 
-    /// worker 线程句柄: done 标志用于在运行期回收已结束的线程, 避免 workers_ 无限增长
-    struct WorkerHandle {
-        std::thread                        thread;
-        std::shared_ptr<std::atomic<bool>> done = std::make_shared<std::atomic<bool>>(false);
-    };
-
-    std::mutex                workersMutex_;
-    std::vector<WorkerHandle> workers_;
-
-    /// 串行化对共享 BaseAgent 的访问: BaseAgent 设计为单线程/多协程交错执行,
-    /// 多个 worker 线程并发驱动同一 engine 会产生数据竞争, 故以互斥锁序列化任务执行
-    std::mutex agentRunMutex_;
+    /// 进行中任务协程的计数; stop() 等它们退出后再停 HTTP 服务器
+    std::shared_ptr<TaskCounter> taskCounter_;
 
     std::atomic<bool> stopped_{false};
 };

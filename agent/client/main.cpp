@@ -25,6 +25,7 @@
 #include "agentxx/version.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
+#include "asio/post.hpp"
 #include "asio/signal_set.hpp"
 #include "utilxx/crypto.h"
 #include "utilxx/http_client.h"
@@ -36,6 +37,7 @@
 #include <iostream>
 #include <stdlib.h>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if defined(AGENTXX_ENABLE_MIMALLOC_D)
@@ -1182,17 +1184,55 @@ Options:
             return 1;
         }
         auto agent = std::make_shared<agentxx::agent::CodeAgent>(config);
+        // agent 的 io 线程跑 ioCtx (prompt 在 io 线程上执行); stdio 读取会在 EOF 前
+        // 一直阻塞, 因此放到单独线程, 不占住 io 线程
+        auto workGuard
+            = std::make_shared<asio::executor_work_guard<asio::io_context::executor_type>>(
+                asio::make_work_guard(*agent->ioCtx)
+            );
+        std::thread stdioThread;
         asio::co_spawn(
             *agent->ioCtx,
-            [agent]() -> asio::awaitable<void> {
-                co_await agent->init();
-                agentxx::protocol::StdioAcpServer server(agent, utilxx_base::Json::object());
-                server.run();
+            [agent, &stdioThread, workGuard]() -> asio::awaitable<void> {
+                std::string initError;
+                co_await agentxx::util::catchErrorAsync<bool>(
+                    [&]() -> asio::awaitable<bool> {
+                        co_await agent->init();
+                        co_return true;
+                    },
+                    [&](std::string errmsg) -> asio::awaitable<bool> {
+                        initError = std::move(errmsg);
+                        co_return false;
+                    },
+                    [&](std::string& errmsg) -> std::optional<bool> {
+                        initError = std::move(errmsg);
+                        return std::optional<bool>{false};
+                    }
+                );
+                if (initError.empty()) {
+                    stdioThread = std::thread([agent, workGuard]() {
+                        agentxx::protocol::StdioAcpServer server(
+                            agent,
+                            utilxx_base::Json::object()
+                        );
+                        server.run();
+                        // 输入结束后放开 ioCtx 的保持引用, 让主线程的 run() 退出
+                        asio::post(*agent->ioCtx, [workGuard]() {
+                            workGuard->reset();
+                        });
+                    });
+                } else {
+                    XX_LOGE("[acp] init failed: {}", initError);
+                    workGuard->reset();
+                }
                 co_return;
             },
             asio::detached
         );
         agent->ioCtx->run();
+        if (stdioThread.joinable()) {
+            stdioThread.join();
+        }
         return 0;
     }
 

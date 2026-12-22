@@ -15,7 +15,9 @@
 
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/version.h"
+#include "neograph/graph/cancel.h"
 #include "utilxx/http_server.h"
+#include "asio/awaitable.hpp"
 
 namespace agentxx {
 namespace protocol {
@@ -88,7 +90,7 @@ public:
     bool        isInFlight(std::string_view sessionId) const;
     int         inflightCount() const;
 
-    /// 等待进行中的 worker 排空 (传输层关闭前使用)
+    /// 等待进行中的 prompt 排空 (传输层关闭前使用)
     void drainWorkers();
 
     // -----------------------------------------------------------------------
@@ -109,11 +111,11 @@ public:
     json handleInitialize(const json& params, const json& id);
     json handleSessionNew(const json& params, const json& id);
     void handleSessionPrompt(const json& env, const json& params, const json& id);
-    void workerRunPrompt(
-        std::string_view                   sessionId,
-        const json&                        promptBlocks,
-        const json&                        id,
-        std::shared_ptr<std::atomic<bool>> cancelFlag
+    asio::awaitable<void> workerRunPromptAsync(
+        std::string                                   sessionId,
+        json                                          promptBlocks,
+        json                                          id,
+        std::shared_ptr<neograph::graph::CancelToken> cancelToken
     );
     void workerCleanup(std::string_view sessionId);
     void handleSessionCancel(const json& params);
@@ -151,7 +153,7 @@ private:
     json                                            agentInfo_;
     std::shared_ptr<agentxx::agent::BaseAgent>      agent_;
     std::map<std::string, std::string, std::less<>> sessions_; // sessionId → 工作目录
-    std::map<std::string, std::shared_ptr<std::atomic<bool>>, std::less<>> cancelFlags_;
+    std::map<std::string, std::shared_ptr<neograph::graph::CancelToken>, std::less<>> cancelTokens_;
     std::set<std::string, std::less<>>                                     inflightSessions_;
     std::map<int64_t, std::shared_ptr<std::promise<utilxx_base::Json>>>    pending_;
     std::atomic<int64_t>                                                   nextOutboundId_{1};
@@ -257,9 +259,9 @@ private:
     AcpProtocolHandler                         handler_;
     std::unique_ptr<utilxx::HttpServer>        httpServer_;
 
-    // 挂起的异步响应追踪 (HTTP 传输用)
+    // 挂起的异步响应追踪 (HTTP 传输用); 键为请求 id 的 JSON 文本 (整数与字符串 id 同表)
     std::mutex                                                          pendingMutex_;
-    std::map<int64_t, std::shared_ptr<std::promise<utilxx_base::Json>>> pendingResponses_;
+    std::map<std::string, std::shared_ptr<std::promise<utilxx_base::Json>>> pendingResponses_;
 };
 
 // ===========================================================================

@@ -2,9 +2,14 @@
 
 #include "agentxx/protocol/a2a_client.h"
 #include "agentxx/protocol/a2a_server.h"
+#include "agentxx/agent/code_agent.h"
+#include "agentxx-test/core/test_agent.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
+#include "asio/executor_work_guard.hpp"
 #include "asio/io_context.hpp"
+#include "asio/steady_timer.hpp"
+#include "asio/this_coro.hpp"
 #include "asio/use_awaitable.hpp"
 #include "utilxx_base/log.h"
 #include <chrono>
@@ -831,6 +836,145 @@ static asio::awaitable<void> test_a2a_get_task_history() {
 }
 
 // ---------------------------------------------------------------------------
+// 测试: 真实 agent 执行任务 (完成) 与 CancelTask 中断运行中的轮次
+// ---------------------------------------------------------------------------
+
+static asio::awaitable<void> test_a2a_task_run_and_cancel() {
+    auto sim = startDaSimServer();
+
+    auto cfg                 = std::make_shared<agentxx::agent::AgentConfig>();
+    cfg->model.baseUrl       = "http://127.0.0.1:" + std::to_string(sim.port);
+    cfg->model.apiKey        = "EMPTY";
+    cfg->model.modelName     = "test-sim";
+    cfg->prompt.systemPrompt = "You are a helpful assistant.";
+    daSimSetResponseContent("a2a reply");
+    daSimSetDelayMs(0);
+
+    auto agent      = std::make_shared<agentxx::agent::CodeAgent>(cfg);
+    auto agentGuard
+        = std::make_shared<asio::executor_work_guard<asio::io_context::executor_type>>(
+            asio::make_work_guard(*agent->ioCtx)
+        );
+    std::thread agentThread([agent]() {
+        agent->ioCtx->run();
+    });
+    co_await asio::co_spawn(*agent->ioCtx, agent->init(), asio::use_awaitable);
+
+    A2aServer::Config serverCfg;
+    serverCfg.httpConfig.address = "127.0.0.1";
+    serverCfg.httpConfig.port    = 0;
+    A2aServer   server(agent, std::move(serverCfg));
+    std::thread serverThread;
+    auto        port = startServerThread(server, serverThread);
+    XX_TEST_EXPECT_TRUE(port > 0);
+
+    A2aClient::Config clientCfg;
+    clientCfg.baseUrl = "http://127.0.0.1:" + std::to_string(port);
+    A2aClient client(std::move(clientCfg));
+
+    // --- 正常完成: 轮次在 agent io 线程上跑完, 产物写入任务记录 ---
+    {
+        auto sendResult = co_await client.sendMessage("hello a2a");
+        XX_TEST_EXPECT_TRUE(sendResult.has_value());
+        std::string taskId;
+        if (sendResult.has_value()) {
+            taskId = A2aClient::extractTaskId(sendResult.value());
+            // 响应是对已受理任务的快照 (执行前取): 任务处于运行中
+            XX_TEST_EXPECT_EQ(
+                A2aClient::extractTaskState(sendResult.value()["task"]),
+                std::string{"TASK_STATE_WORKING"}
+            );
+        }
+
+        json task;
+        for (int i = 0; i < 500 && !taskId.empty(); ++i) {
+            auto r = co_await client.getTask(taskId);
+            if (r.has_value()) {
+                task = r.value();
+                if (A2aClient::extractTaskState(task) == "TASK_STATE_COMPLETED") {
+                    break;
+                }
+            }
+            co_await asio::steady_timer(
+                co_await asio::this_coro::executor,
+                std::chrono::milliseconds(10)
+            )
+                .async_wait(asio::use_awaitable);
+        }
+        XX_TEST_EXPECT_EQ(
+            A2aClient::extractTaskState(task),
+            std::string{"TASK_STATE_COMPLETED"}
+        );
+        XX_TEST_EXPECT_EQ(A2aClient::extractArtifactText(task), std::string{"a2a reply"});
+    }
+
+    // --- 取消运行中的轮次: 任务保持 Canceled, 且不等待慢响应自然结束 ---
+    {
+        daSimSetDelayMs(5000);
+        daSimSetResponseContent("Should never arrive");
+        const int before = g_da_sim_request_count.load();
+
+        auto sendResult = co_await client.sendMessage("slow a2a");
+        XX_TEST_EXPECT_TRUE(sendResult.has_value());
+        std::string taskId;
+        if (sendResult.has_value()) {
+            taskId = A2aClient::extractTaskId(sendResult.value());
+        }
+
+        // 等模拟器收到 LLM 请求, 确认轮次确实在运行
+        for (int i = 0; i < 500 && g_da_sim_request_count.load() == before; ++i) {
+            co_await asio::steady_timer(
+                co_await asio::this_coro::executor,
+                std::chrono::milliseconds(10)
+            )
+                .async_wait(asio::use_awaitable);
+        }
+        XX_TEST_EXPECT_TRUE(g_da_sim_request_count.load() > before);
+
+        auto cancelResult = co_await client.cancelTask(taskId);
+        XX_TEST_EXPECT_TRUE(cancelResult.has_value());
+        if (cancelResult.has_value()) {
+            XX_TEST_EXPECT_EQ(
+                A2aClient::extractTaskState(cancelResult.value()),
+                std::string{"TASK_STATE_CANCELED"}
+            );
+        }
+
+        // 被取消的轮次结束后不得再把任务写成 Completed
+        co_await asio::steady_timer(
+            co_await asio::this_coro::executor,
+            std::chrono::milliseconds(300)
+        )
+            .async_wait(asio::use_awaitable);
+        auto after = co_await client.getTask(taskId);
+        XX_TEST_EXPECT_TRUE(after.has_value());
+        if (after.has_value()) {
+            XX_TEST_EXPECT_EQ(
+                A2aClient::extractTaskState(after.value()),
+                std::string{"TASK_STATE_CANCELED"}
+            );
+        }
+
+        // 停止应很快返回: 运行中的模型请求已随取消中止 (否则要等慢响应 5s)
+        const auto stopStart = std::chrono::steady_clock::now();
+        co_await server.stop();
+        const auto stopMs
+            = std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - stopStart
+            )
+                  .count();
+        XX_TEST_EXPECT_TRUE(stopMs < 2000);
+    }
+    serverThread.join();
+
+    agentGuard->reset();
+    agent->ioCtx->stop();
+    agentThread.join();
+    sim.stop();
+    co_return;
+}
+
+// ---------------------------------------------------------------------------
 // 程序入口
 // ---------------------------------------------------------------------------
 
@@ -860,6 +1004,7 @@ asio::awaitable<TestResult> run_a2a_tests() {
     co_await test_a2a_list_tasks_pagination();
     co_await test_a2a_send_to_terminal_task();
     co_await test_a2a_get_task_history();
+    co_await test_a2a_task_run_and_cancel();
 
     co_return TestResult{g_a2a_passed, g_a2a_failed};
 }

@@ -517,16 +517,41 @@
   缺 `finish_reason`）；`test_mcp.cpp` 新增 `test_mcp_client_sse_parse_unit`（两种空格写法与
   多行 data）；`test_a2a.cpp` 新增 `test_a2a_list_tasks_pagination`（3 条任务按 2 条分页续页），
   `test_a2a_send_message_creates_task` 在任务失败时检查 `status.message`。
-- 验证：`windows_debug_build.bat --quick` 通过；`agentxx_test --log-level warn -f ffi_c_api mcp
-  a2a openai_provider boundaries control_identity control_info control_uri control_mcp
-  control_commands` 全绿（2243 通过，含 boundaries 24 条规则）。
-- 未完成（转入后续批次或另开任务）：G-1 / G-2 / G-4（A2A 与 ACP 的线程约定与轮次中取消、
-  `McpClient` 循环引用与 stdio 写线程）、G-5 / G-7（JSON-RPC 封装与两个 provider 的 HTTP /
-  流式收尾合并）、G-10（ACP 通知与字符串 id 响应）、G-11 其余（`SendStreamingMessage`
-  同走同步路径、`Config::taskTimeout` 未接）、G-12 其余（两份 HTTP 请求流程合并、SSE 端点
-  发现的 `catch (...)`、`sendRawNotification` 丢弃响应）、G-13（非流式请求取消）、
-  H-1 / H-2 / H-3 / H-4 / H-6 / H-7 / H-8 / H-9 / H-10 / H-11 / H-12 / H-13 / H-14 与 H-5
-  其余（解析与 HTTP 小工具合并）、I-1 / I-3 / I-4 / I-5 / I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
+- 协议服务端线程约定与轮次中取消（G-1、G-2）：
+  - `BaseAgent::runInternalAsync` / `runOverMsgsTurnAsync` 增加可选的取消令牌参数；
+    传入时登记到会话与取消状态快照并写进 `RunConfig::cancel_token`，取消会中断进行中的
+    模型请求与工具调用（未传时行为不变；调用方须在 agent 的 io 线程上调用）。
+  - `A2aServer`：去掉每任务一个 `std::thread`、私有 `io_context` 与 `agentRunMutex_`，
+    `executeTask` 改为 `co_spawn(*agent->ioCtx, runTaskAsync(...))`；`TaskRecord` 用
+    `CancelToken` 取代布尔标志。`CancelTask`、`stop()`、任务超时都调 `cancel()` 中断
+    运行中的轮次，任务协程收尾时只在任务尚未进入终态时写结果，不再把已取消的任务覆盖成
+    Completed。`Config::taskTimeout` 接到执行路径（到点标 Failed 并取消，`runTaskAsync`
+    只持有任务/SSE/计数共享状态，不捕获 `A2aServer` 本体）；`SendMessage` 的响应快照改在
+    启动执行前取；SSE 客户端表改成 `SseState`，`stop()` 取消后等任务协程退出（限 5 秒）
+    再停 HTTP 服务器。
+  - `AcpProtocolHandler`：`workerRunPrompt`（detached 线程里 `engine->run`）改为
+    `workerRunPromptAsync` 协程，投递到 `agent->ioCtx` 并通过 `runOverMsgsTurnAsync`
+    执行；`session/cancel` 与 `stop()` 通过每会话的 `CancelToken` 取消运行中的轮次，
+    取消时回 `stopReason=Canceled`。`main.cpp` 的 acp 模式把 `StdioAcpServer` 的阻塞
+    stdio 读写放到独立线程，agent 的 io 线程只跑 `ioCtx`。
+  - `HttpAcpServer`：挂起响应的键改为请求 id 的 JSON 文本（字符串 id 不再等
+    `asyncTimeout`），并在调用 `handleMessage` 之前登记挂起项（异步响应早于登记产出的
+    丢失窗口消除），响应按原始 id 回给请求方。
+  - 回归测试：`test_a2a.cpp` 新增 `test_a2a_task_run_and_cancel`（真实 agent 跑完任务并
+    写入产物；慢响应运行中 `CancelTask` 后任务保持 Canceled、停止不等满慢响应）；
+    `test_acp.cpp` 新增 `test_acp_prompt_and_cancel`（正常 prompt 与运行中
+    `session/cancel` 立即以 Canceled 收尾）；`test_agent_host.cpp` 的远程 A2A 用例改为
+    起线程驱动远程 agent 的 `ioCtx`（A2A 任务现在投递到 agent io 线程）。
+- 验证：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn` 的
+  `a2a`（200 通过）、`acp`（74 通过）、`cancel`（46）、`agent`（217）、`agent_host`
+  （271）、`subagent_tool`（143）全绿。
+- 未完成（转入后续批次或另开任务）：G-4（`McpClient` 循环引用与 stdio 写线程）、
+  G-5 / G-7（JSON-RPC 封装与两个 provider 的 HTTP / 流式收尾合并）、G-10 其余（ACP
+  HTTP SSE 通知通道）、G-11 其余（`SendStreamingMessage` 同走同步路径）、G-12 其余
+  （两份 HTTP 请求流程合并、SSE 端点发现的 `catch (...)`、`sendRawNotification` 丢弃
+  响应）、G-13（非流式请求取消）、H-1 / H-2 / H-3 / H-4 / H-6 / H-7 / H-8 / H-9 / H-10 /
+  H-11 / H-12 / H-13 / H-14 与 H-5 其余（解析与 HTTP 小工具合并）、I-1 / I-3 / I-4 / I-5 /
+  I-7 / I-8 / I-9 / I-11 / I-12 / I-13。
 
 ### 第 5 批：客户端与 TUI
 

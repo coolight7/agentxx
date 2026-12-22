@@ -15,6 +15,7 @@
 #include "agentxx/tools/share_store.h"
 #include "agentxx/tools/tool.h"
 #include "asio/io_context.hpp"
+#include "neograph/graph/cancel.h"
 #include "neograph/graph/engine.h"
 #include "neograph/graph/registry.h"
 #include "neograph/graph/types.h"
@@ -125,11 +126,14 @@ public:
     /// 收集完整输出为字符串
     /// - [messages] 直接作为本轮输入消息 (含 system 角色即自定义系统提示)
     /// - [callback] 可选: 每次图事件回调 (用于流式展示)
+    /// - [cancelToken] 可选: 外部可触发的取消令牌。传入后会登记到会话并交给图引擎,
+    ///   取消时中断进行中的模型请求与工具调用; 调用方须在 agent 的 io 线程上调用
     asio::awaitable<std::string> runOverMsgsTurnAsync(
         std::string_view                                        sessionId,
         const std::vector<neograph::ChatMessage>&               messages,
-        std::function<void(const neograph::graph::GraphEvent&)> callback  = nullptr,
-        std::string_view                                        modelName = ""
+        std::function<void(const neograph::graph::GraphEvent&)> callback    = nullptr,
+        std::string_view                                        modelName   = "",
+        std::shared_ptr<neograph::graph::CancelToken>           cancelToken = nullptr
     );
 
     /// 以单条用户输入运行一轮 agent, 可附加自定义 system prompt
@@ -153,11 +157,12 @@ public:
 
     /// 合并的 run helper: 构造 RunConfig + 执行并收集 content
     asio::awaitable<SimpleRunResult> runInternalAsync(
-        std::string_view                     sessionId,
-        std::vector<neograph::ChatMessage>   messages,
-        neograph::graph::GraphStreamCallback callback     = nullptr,
-        std::string_view                     modelName    = "",
-        bool                                 cleanupAfter = false
+        std::string_view                              sessionId,
+        std::vector<neograph::ChatMessage>            messages,
+        neograph::graph::GraphStreamCallback          callback     = nullptr,
+        std::string_view                              modelName    = "",
+        bool                                          cleanupAfter = false,
+        std::shared_ptr<neograph::graph::CancelToken> cancelToken  = nullptr
     );
 
 protected:

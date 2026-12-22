@@ -1,9 +1,16 @@
 #include "agentxx/protocol/a2a_server.h"
 
 #include "agentxx/util/exception.h"
+#include "asio/co_spawn.hpp"
+#include "asio/detached.hpp"
+#include "asio/redirect_error.hpp"
+#include "asio/steady_timer.hpp"
+#include "asio/this_coro.hpp"
+#include "asio/use_awaitable.hpp"
 #include "utilxx_base/container_util.h"
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"
+#include <condition_variable>
 #include <fmt/chrono.h>
 #include <fmt/format.h>
 #include <random>
@@ -14,6 +21,22 @@ namespace agentxx {
 namespace protocol {
 
 // ---------------------------------------------------------------------------
+// 与任务协程共享的状态 (协程不捕获 A2aServer 本体, 服务端先销毁也安全)
+// ---------------------------------------------------------------------------
+
+struct A2aServer::SseState {
+    std::mutex                              mutex;
+    std::vector<std::shared_ptr<SSEClient>> clients;
+    std::atomic<bool>                       closed{false};
+};
+
+struct A2aServer::TaskCounter {
+    std::mutex              mutex;
+    std::condition_variable cv;
+    int                     active = 0;
+};
+
+// ---------------------------------------------------------------------------
 // Construction / Destruction
 // ---------------------------------------------------------------------------
 
@@ -21,6 +44,8 @@ A2aServer::A2aServer(std::shared_ptr<agentxx::agent::BaseAgent> agent, Config co
     config_(std::move(config)),
     agent_(std::move(agent)),
     httpServer_(std::make_unique<utilxx::HttpServer>(config_.httpConfig)) {
+    sseState_    = std::make_shared<SseState>();
+    taskCounter_ = std::make_shared<TaskCounter>();
     setupRoutes();
 }
 
@@ -52,21 +77,28 @@ asio::awaitable<void> A2aServer::stop() {
     {
         std::lock_guard<std::mutex> lock(tasksMutex_);
         for (auto& [id, task] : tasks_) {
-            if (task->cancelFlag) {
-                task->cancelFlag->store(true, std::memory_order_release);
+            std::lock_guard<std::mutex> taskLock(task->mutex);
+            if (!isTerminalState(task->state) && task->cancelToken) {
+                task->cancelToken->cancel();
             }
+        }
+    }
+    // 等进行中的任务协程退出后再停 HTTP 服务器: 任务完成时会在 agent io 线程上
+    // 经 SSE 写响应, 而 writer 指向的连接归 HTTP 服务器所有
+    if (taskCounter_) {
+        std::unique_lock<std::mutex> lock(taskCounter_->mutex);
+        const bool                   drained = taskCounter_->cv.wait_for(
+            lock,
+            std::chrono::seconds{5},
+            [this]() {
+                return taskCounter_->active == 0;
+            }
+        );
+        if (!drained) {
+            XX_LOGW("[a2a] stop: {} task(s) still running after 5s", taskCounter_->active);
         }
     }
     httpServer_->stop();
-    {
-        std::lock_guard<std::mutex> lock(workersMutex_);
-        for (auto& w : workers_) {
-            if (w.thread.joinable()) {
-                w.thread.join();
-            }
-        }
-        workers_.clear();
-    }
 }
 
 uint16_t A2aServer::port() const {
@@ -225,14 +257,16 @@ asio::awaitable<void> A2aServer::handleSseRequest(
 ) {
     auto client    = std::make_shared<SSEClient>();
     client->writer = writer;
+    auto sseState  = sseState_;
     {
-        std::lock_guard<std::mutex> lock(sseClientsMutex_);
-        sseClients_.push_back(client);
+        std::lock_guard<std::mutex> lock(sseState->mutex);
+        sseState->clients.push_back(client);
     }
 
     while (!client->closed.load(std::memory_order_acquire)
-           && !stopped_.load(std::memory_order_acquire)) {
-        // 须用具名 timer: 临时 steady_timer 在 co_await 挂起时即被销毁,
+           && !stopped_.load(std::memory_order_acquire)
+           && !sseState->closed.load(std::memory_order_acquire)) {
+        // 须具名 timer: 临时 steady_timer 在 co_await 挂起时即被销毁,
         // 而异步等待操作仍需引用它 → UAF
         asio::steady_timer timer(co_await asio::this_coro::executor);
         timer.expires_after(std::chrono::milliseconds(100));
@@ -240,16 +274,16 @@ asio::awaitable<void> A2aServer::handleSseRequest(
     }
 
     {
-        std::lock_guard<std::mutex> lock(sseClientsMutex_);
-        sseClients_.erase(
+        std::lock_guard<std::mutex> lock(sseState->mutex);
+        sseState->clients.erase(
             std::remove_if(
-                sseClients_.begin(),
-                sseClients_.end(),
+                sseState->clients.begin(),
+                sseState->clients.end(),
                 [&](const auto& c) {
                     return c.get() == client.get();
                 }
             ),
-            sseClients_.end()
+            sseState->clients.end()
         );
     }
     co_return;
@@ -355,7 +389,7 @@ json A2aServer::handleSendMessage(const json& id, const json& params) {
             task->state      = A2aTaskState::Submitted;
             task->createdAt  = currentTimestamp();
             task->updatedAt  = task->createdAt;
-            task->cancelFlag = std::make_shared<std::atomic<bool>>(false);
+            task->cancelToken = std::make_shared<neograph::graph::CancelToken>();
             utilxx_base::insertOrAssignHeterogeneous(tasks_, taskId, task);
             pruneOldTasks();
         }
@@ -372,8 +406,7 @@ json A2aServer::handleSendMessage(const json& id, const json& params) {
 
     updateTaskState(taskId, A2aTaskState::Working);
 
-    executeTask(taskId, text);
-
+    // 先取响应快照再启动执行: 否则任务协程可能抢先进入终态, 响应里的状态随调度变化
     auto result = json::object();
     {
         std::lock_guard<std::mutex> lock(tasksMutex_);
@@ -383,6 +416,9 @@ json A2aServer::handleSendMessage(const json& id, const json& params) {
             result["task"] = makeTask(it->second->id, it->second->contextId, it->second->state);
         }
     }
+
+    executeTask(taskId, text);
+
     return jsonRpcResult(id, std::move(result));
 }
 
@@ -401,7 +437,7 @@ json A2aServer::handleGetTask(const json& id, const json& params) {
 
     json result;
     {
-        // 工作线程可能在同时改 state / history / artifacts: 取一致快照
+        // 任务协程可能在同时改 state / history / artifacts: 取一致快照
         std::lock_guard<std::mutex> taskLock(task->mutex);
         json status = {
             {"state", taskStateToString(task->state)},
@@ -515,8 +551,8 @@ json A2aServer::handleCancelTask(const json& id, const json& params) {
         terminal     = isTerminalState(task->state);
         taskContextId = task->contextId;
         if (!terminal) {
-            if (task->cancelFlag) {
-                task->cancelFlag->store(true, std::memory_order_release);
+            if (task->cancelToken) {
+                task->cancelToken->cancel();
             }
             task->state     = A2aTaskState::Canceled;
             task->updatedAt = currentTimestamp();
@@ -538,178 +574,195 @@ json A2aServer::handleCancelTask(const json& id, const json& params) {
 // ---------------------------------------------------------------------------
 
 void A2aServer::executeTask(std::string_view taskId, std::string_view userInput) {
-    auto        done = std::make_shared<std::atomic<bool>>(false);
-    std::thread worker([this,
-                        done,
-                        taskId    = std::string(taskId),
-                        userInput = std::string(userInput)]() {
-        // RAII: 无论从何路径退出都标记完成, 供运行期回收线程 (避免 workers_ 无限增长)
-        struct DoneGuard {
-            std::shared_ptr<std::atomic<bool>> d;
-            ~DoneGuard() {
-                d->store(true, std::memory_order_release);
+    auto task = findTask(taskId);
+    if (!task) {
+        return;
+    }
+    if (!agent_ || !agent_->ioCtx) {
+        // 没有可用的 agent: 直接记失败, 不投递任务
+        std::lock_guard<std::mutex> lock(task->mutex);
+        if (!isTerminalState(task->state)) {
+            task->state         = A2aTaskState::Failed;
+            task->updatedAt     = currentTimestamp();
+            task->statusMessage = makeMessage("ROLE_AGENT", "Error: no agent configured");
+        }
+        return;
+    }
+    {
+        // 与 stop() 互斥: 已请求停止时不再接收新任务
+        std::lock_guard<std::mutex> lock(taskCounter_->mutex);
+        if (stopped_.load(std::memory_order_acquire)) {
+            return;
+        }
+        ++taskCounter_->active;
+    }
+    asio::co_spawn(
+        *agent_->ioCtx,
+        runTaskAsync(
+            agent_,
+            task,
+            std::string{userInput},
+            sseState_,
+            taskCounter_,
+            config_.taskTimeout
+        ),
+        asio::detached
+    );
+}
+
+asio::awaitable<void> A2aServer::runTaskAsync(
+    std::shared_ptr<agentxx::agent::BaseAgent> agent,
+    std::shared_ptr<TaskRecord>                task,
+    std::string                                userInput,
+    std::shared_ptr<SseState>                  sseState,
+    std::shared_ptr<TaskCounter>               counter,
+    std::chrono::seconds                       taskTimeout
+) {
+    // 退出时递减进行中计数 (stop() 据此等待任务收尾)
+    struct ActiveGuard {
+        std::shared_ptr<TaskCounter> c;
+
+        ~ActiveGuard() {
+            {
+                std::lock_guard<std::mutex> lock(c->mutex);
+                --c->active;
             }
-        } doneGuard{done};
-
-        auto task = findTask(taskId);
-        if (!task) {
-            return;
+            c->cv.notify_all();
         }
+    } activeGuard{counter};
 
-        auto cancelFlag = task->cancelFlag;
-
-        if (!agent_) {
-            updateTaskState(
-                taskId,
-                A2aTaskState::Failed,
-                makeMessage("ROLE_AGENT", "Error: no agent configured")
-            );
-            return;
+    auto cancelToken = task->cancelToken;
+    if (!cancelToken) {
+        std::lock_guard<std::mutex> lock(task->mutex);
+        if (!task->cancelToken) {
+            task->cancelToken = std::make_shared<neograph::graph::CancelToken>();
         }
-
-        std::string sessionId = fmt::format("a2a_{}", taskId);
-        std::string collected;
-
-        // 串行化对共享 BaseAgent 的访问: BaseAgent 设计为单线程/多协程交错执行,
-        // 多 worker 并发驱动同一 engine 会数据竞争, 故持锁执行 agent 轮次
-        std::unique_lock<std::mutex> agentLock(agentRunMutex_);
-        auto                         ioCtx = std::make_shared<asio::io_context>();
-        // catchError: 取消类异常在 onRethrow 中转为 Canceled 任务状态 (不逃逸 worker
-        // 线程); 其余异常转为 Failed 任务状态
-        bool ok = agentxx::util::catchError<bool>(
-            [&]() -> bool {
-                asio::co_spawn(
-                    *ioCtx,
-                    [this, &sessionId, &userInput, &collected, &cancelFlag](
-                    ) -> asio::awaitable<void> {
-                        std::vector<neograph::ChatMessage> msgs{
-                            neograph::ChatMessage{"user", std::string{userInput}}
-                        };
-                        auto result = co_await agent_->runOverMsgsTurnAsync(
-                            sessionId,
-                            msgs,
-                            [&collected, &cancelFlag](const neograph::graph::GraphEvent& event) {
-                                if (event.type == neograph::graph::GraphEvent::Type::LLM_TOKEN) {
-                                    if (event.data.is_string()) {
-                                        collected += event.data.get<std::string>();
-                                    } else if (event.data.is_object()) {
-                                        neograph::ChatStreamChunk chunk;
-                                        neograph::from_json(event.data, chunk);
-                                        if (chunk.type
-                                            != neograph::ChatStreamChunk::TYPE_THINKING) {
-                                            collected += chunk.data;
-                                        }
-                                    }
-                                }
-                            },
-                            ""
-                        );
-                        collected = result;
-                        co_return;
-                    },
-                    asio::detached
-                );
-                ioCtx->run();
-                return true;
-            },
-            [&](std::string errmsg) -> bool {
-                if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
-                    updateTaskState(taskId, A2aTaskState::Canceled);
-                } else {
-                    updateTaskState(
-                        taskId,
-                        A2aTaskState::Failed,
-                        makeMessage("ROLE_AGENT", std::string("Error: ") + errmsg)
-                    );
-                }
-                return false;
-            },
-            [&](std::string& errmsg) -> std::optional<bool> {
-                if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
-                    updateTaskState(taskId, A2aTaskState::Canceled);
-                } else {
-                    updateTaskState(
-                        taskId,
-                        A2aTaskState::Failed,
-                        makeMessage("ROLE_AGENT", std::string("Error: ") + errmsg)
-                    );
-                }
-                return false;
-            }
-        );
-        if (!ok) {
-            return;
+        cancelToken = task->cancelToken;
+    }
+    {
+        std::lock_guard<std::mutex> lock(task->mutex);
+        if (isTerminalState(task->state) || cancelToken->is_cancelled()) {
+            co_return;
         }
+    }
 
-        if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
-            updateTaskState(taskId, A2aTaskState::Canceled);
-            return;
-        }
-        // agent 轮次完成, 释放锁后再做任务状态更新与 SSE 广播 (无需占用 agent)
-        agentLock.unlock();
-
-        {
-            std::lock_guard<std::mutex> lock(tasksMutex_);
-            auto                        it = tasks_.find(taskId);
-            if (it != tasks_.end()) {
-                std::lock_guard<std::mutex> taskLock(it->second->mutex);
-                json agentMsg;
-                agentMsg["messageId"] = generateId();
-                agentMsg["role"]      = "ROLE_AGENT";
-                agentMsg["parts"]     = json::array({makeTextPart(collected)});
-                it->second->history.push_back(std::move(agentMsg));
-
-                json artifact;
-                artifact["artifactId"] = generateId();
-                artifact["name"]       = "response";
-                artifact["parts"]      = json::array({makeTextPart(collected)});
-                it->second->artifacts.push_back(std::move(artifact));
-            }
-        }
-
-        updateTaskState(taskId, A2aTaskState::Completed);
-
-        json event;
-        event["taskId"]    = taskId;
-        event["contextId"] = task->contextId;
-        event["status"]    = json{
-               {"state",     taskStateToString(A2aTaskState::Completed)},
-               {"timestamp", currentTimestamp()                        }
-        };
-        json sseMsg;
-        sseMsg["jsonrpc"] = "2.0";
-        sseMsg["id"]      = json(nullptr);
-        sseMsg["result"]  = json{
-             {"statusUpdate", std::move(event)}
-        };
+    // 任务超时: 到点仍无终态就标记失败并取消令牌 (运行中的轮次一起退出)
+    auto timeoutTimer = std::make_shared<asio::steady_timer>(co_await asio::this_coro::executor);
+    if (taskTimeout.count() > 0) {
+        timeoutTimer->expires_after(taskTimeout);
         asio::co_spawn(
-            *ioCtx,
-            [this, msg = sseMsg.dump()]() -> asio::awaitable<void> {
-                co_await broadcastSSE(msg);
+            timeoutTimer->get_executor(),
+            [task, cancelToken, timer = timeoutTimer]() -> asio::awaitable<void> {
+                utilxx_base::AsioErrorCode ec;
+                co_await timer->async_wait(asio::redirect_error(asio::use_awaitable, ec));
+                if (ec) {
+                    co_return; // 任务先结束, 定时器被取消
+                }
+                bool markFailed = false;
+                {
+                    std::lock_guard<std::mutex> lock(task->mutex);
+                    if (!isTerminalState(task->state)) {
+                        task->state     = A2aTaskState::Failed;
+                        task->updatedAt = A2aServer::currentTimestamp();
+                        task->statusMessage = A2aServer::makeMessage(
+                            "ROLE_AGENT",
+                            "Error: task timed out"
+                        );
+                        markFailed = true;
+                    }
+                }
+                if (markFailed) {
+                    cancelToken->cancel();
+                }
+                co_return;
             },
             asio::detached
         );
-        ioCtx->run();
-    });
-    {
-        std::lock_guard<std::mutex> lock(workersMutex_);
-        // 回收已完成的 worker: join 已结束的线程并移除, 避免 workers_ 随任务数无限增长
-        workers_.erase(
-            std::remove_if(
-                workers_.begin(),
-                workers_.end(),
-                [](WorkerHandle& w) {
-                    if (w.done->load(std::memory_order_acquire) && w.thread.joinable()) {
-                        w.thread.join();
-                        return true;
-                    }
-                    return false;
-                }
-            ),
-            workers_.end()
-        );
-        workers_.push_back(WorkerHandle{std::move(worker), done});
     }
+
+    const auto  sessionId = fmt::format("a2a_{}", task->id);
+    std::string collected;
+    bool        runOk = co_await agentxx::util::catchErrorAsync<bool>(
+        [&]() -> asio::awaitable<bool> {
+            std::vector<neograph::ChatMessage> msgs{
+                neograph::ChatMessage{"user", userInput}
+            };
+            collected = co_await agent->runOverMsgsTurnAsync(
+                sessionId,
+                msgs,
+                nullptr,
+                "",
+                cancelToken
+            );
+            co_return true;
+        },
+        [&](std::string errmsg) -> asio::awaitable<bool> {
+            std::lock_guard<std::mutex> lock(task->mutex);
+            if (!isTerminalState(task->state) && !cancelToken->is_cancelled()) {
+                task->state         = A2aTaskState::Failed;
+                task->updatedAt     = A2aServer::currentTimestamp();
+                task->statusMessage = A2aServer::makeMessage(
+                    "ROLE_AGENT",
+                    std::string("Error: ") + errmsg
+                );
+            }
+            co_return false;
+        },
+        [&](std::string&) -> std::optional<bool> {
+            // 取消或超时的终态已由 CancelTask / 超时分支记录, 这里不覆盖
+            return std::optional<bool>{false};
+        },
+        cancelToken
+    );
+
+    timeoutTimer->cancel();
+    if (!runOk || cancelToken->is_cancelled()) {
+        co_return;
+    }
+
+    // 只有任务尚未进入终态 (没有被取消 / 判超时) 时才写入结果并广播
+    std::string contextId;
+    bool        completed = false;
+    {
+        std::lock_guard<std::mutex> lock(task->mutex);
+        if (!isTerminalState(task->state)) {
+            contextId = task->contextId;
+
+            json agentMsg;
+            agentMsg["messageId"] = generateId();
+            agentMsg["role"]      = "ROLE_AGENT";
+            agentMsg["parts"]     = json::array({makeTextPart(collected)});
+            task->history.push_back(std::move(agentMsg));
+
+            json artifact;
+            artifact["artifactId"] = generateId();
+            artifact["name"]       = "response";
+            artifact["parts"]      = json::array({makeTextPart(collected)});
+            task->artifacts.push_back(std::move(artifact));
+
+            task->state     = A2aTaskState::Completed;
+            task->updatedAt = currentTimestamp();
+            completed       = true;
+        }
+    }
+    if (!completed) {
+        co_return;
+    }
+
+    json event;
+    event["taskId"]    = task->id;
+    event["contextId"] = contextId;
+    event["status"]    = json{
+        {"state",     taskStateToString(A2aTaskState::Completed)},
+        {"timestamp", currentTimestamp()                        }
+    };
+    json sseMsg;
+    sseMsg["jsonrpc"] = "2.0";
+    sseMsg["id"]      = json(nullptr);
+    sseMsg["result"]  = json{
+        {"statusUpdate", std::move(event)}
+    };
+    co_await broadcastSSETo(sseState, sseMsg.dump());
 }
 
 // ---------------------------------------------------------------------------
@@ -717,12 +770,22 @@ void A2aServer::executeTask(std::string_view taskId, std::string_view userInput)
 // ---------------------------------------------------------------------------
 
 asio::awaitable<void> A2aServer::broadcastSSE(std::string data) {
+    co_await broadcastSSETo(sseState_, std::move(data));
+}
+
+asio::awaitable<void> A2aServer::broadcastSSETo(
+    const std::shared_ptr<SseState>& sseState,
+    std::string                      data
+) {
+    if (!sseState || sseState->closed.load(std::memory_order_acquire)) {
+        co_return;
+    }
     // 仅在锁内拷贝客户端快照, 释放锁后再逐个 co_await 写入,
     // 避免持有 std::mutex 跨越 co_await 挂起点导致死锁
     std::vector<std::shared_ptr<SSEClient>> snapshot;
     {
-        std::lock_guard<std::mutex> lock(sseClientsMutex_);
-        snapshot = sseClients_;
+        std::lock_guard<std::mutex> lock(sseState->mutex);
+        snapshot = sseState->clients;
     }
     for (auto& client : snapshot) {
         if (!client->closed.load(std::memory_order_acquire) && client->writer) {
@@ -733,10 +796,12 @@ asio::awaitable<void> A2aServer::broadcastSSE(std::string data) {
 
 asio::awaitable<void> A2aServer::stopSSE() {
     // 锁内取走全部客户端, 锁外关闭, 避免持锁跨越 co_await
+    auto sseState = sseState_;
+    sseState->closed.store(true, std::memory_order_release);
     std::vector<std::shared_ptr<SSEClient>> snapshot;
     {
-        std::lock_guard<std::mutex> lock(sseClientsMutex_);
-        snapshot.swap(sseClients_);
+        std::lock_guard<std::mutex> lock(sseState->mutex);
+        snapshot.swap(sseState->clients);
     }
     for (auto& client : snapshot) {
         client->closed.store(true, std::memory_order_release);
@@ -744,6 +809,7 @@ asio::awaitable<void> A2aServer::stopSSE() {
             co_await client->writer->close();
         }
     }
+    co_return;
 }
 
 // ---------------------------------------------------------------------------

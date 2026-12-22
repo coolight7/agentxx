@@ -1,5 +1,10 @@
 #include "agentxx-test/core/test_acp.h"
+#include "agentxx-test/core/test_agent.h"
+#include "agentxx-test/test_coro_util.h"
 #include "agentxx/agent/code_agent.h"
+#include "asio/executor_work_guard.hpp"
+#include "asio/steady_timer.hpp"
+#include "asio/this_coro.hpp"
 #include "agentxx/protocol/acp_server.h"
 #include "agentxx/tools/tool.h"
 #include "agentxx/util/neograph_json_bridge.h"
@@ -677,6 +682,243 @@ void test_acp_server_version_negotiation() {
     }
 }
 
+// -----------------------------------------------------------------------
+// 测试: session/prompt 在 agent io 线程执行; session/cancel 中断运行中的轮次
+// -----------------------------------------------------------------------
+
+asio::awaitable<void> test_acp_prompt_and_cancel() {
+    auto sim = startDaSimServer();
+
+    auto cfg                 = std::make_shared<agentxx::agent::AgentConfig>();
+    cfg->model.baseUrl       = "http://127.0.0.1:" + std::to_string(sim.port);
+    cfg->model.apiKey        = "EMPTY";
+    cfg->model.modelName     = "acp-test-sim";
+    cfg->prompt.systemPrompt = "You are a helpful assistant.";
+    daSimSetResponseContent("acp reply");
+    daSimSetDelayMs(0);
+
+    auto agent      = std::make_shared<agentxx::agent::CodeAgent>(cfg);
+    auto agentGuard
+        = std::make_shared<asio::executor_work_guard<asio::io_context::executor_type>>(
+            asio::make_work_guard(*agent->ioCtx)
+        );
+    std::thread agentThread([agent]() {
+        agent->ioCtx->run();
+    });
+    co_await asio::co_spawn(*agent->ioCtx, agent->init(), asio::use_awaitable);
+
+    json info{
+        {"name",    "test-acp-prompt"},
+        {"version", "0.1.0"          },
+    };
+
+    HttpAcpServer::Config acpCfg;
+    acpCfg.httpConfig.address          = "127.0.0.1";
+    acpCfg.httpConfig.port             = 0;
+    acpCfg.httpConfig.ioThreads        = 1;
+    acpCfg.httpConfig.accessLogEnabled = false;
+    HttpAcpServer server(agent, info, acpCfg);
+
+    std::thread serverThread([&server]() {
+        server.start();
+    });
+    uint16_t port = 0;
+    for (int i = 0; i < 200; ++i) {
+        port = server.port();
+        if (port != 0) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    XX_TEST_EXPECT_TRUE(port > 0);
+    if (port == 0) {
+        server.stop();
+        serverThread.join();
+        agentGuard->reset();
+        agent->ioCtx->stop();
+        agentThread.join();
+        sim.stop();
+        co_return;
+    }
+    auto baseUrl = "http://127.0.0.1:" + std::to_string(port);
+
+    for (int i = 0; i < 100; ++i) {
+        try {
+            asio::io_context      tmpCtx;
+            asio::ip::tcp::socket sock(tmpCtx);
+            sock.connect(asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"), port));
+            sock.close();
+            break;
+        } catch (...) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+
+    // initialize + session/new
+    {
+        json req;
+        req["jsonrpc"] = "2.0";
+        req["id"]      = 1;
+        req["method"]  = "initialize";
+        req["params"]  = {
+            {"protocolVersion", 1                                     },
+            {"clientInfo",      {{"name", "test"}, {"version", "1.0"}}}
+        };
+        auto resp = co_await HttpClient::postAsync(baseUrl + "/acp", req);
+        XX_TEST_EXPECT_TRUE(resp.has_value());
+    }
+    std::string sessionId;
+    {
+        json req;
+        req["jsonrpc"] = "2.0";
+        req["id"]      = 2;
+        req["method"]  = "session/new";
+        req["params"]  = {
+            {"cwd",        "/tmp"       },
+            {"mcpServers", json::array()}
+        };
+        auto resp = co_await HttpClient::postAsync(baseUrl + "/acp", req);
+        XX_TEST_EXPECT_TRUE(resp.has_value());
+        if (resp.has_value()) {
+            auto j = resp.value().bodyJson();
+            XX_TEST_EXPECT_TRUE(j.has_value());
+            if (j.has_value() && (*j).contains("result")) {
+                sessionId = (*j)["result"].value("sessionId", std::string{});
+            }
+        }
+    }
+    XX_TEST_EXPECT_FALSE(sessionId.empty());
+
+    // --- 正常 prompt: 结果经异步响应回传 ---
+    {
+        json req;
+        req["jsonrpc"] = "2.0";
+        req["id"]      = 3;
+        req["method"]  = "session/prompt";
+        req["params"]  = {
+            {"sessionId", sessionId                                                    },
+            {"prompt",    json::array({json{{"type", "text"}, {"text", "hello acp"}}})}
+        };
+        auto resp = co_await HttpClient::postAsync(
+            baseUrl + "/acp",
+            req,
+            utilxx::HeaderMap{},
+            HttpClient::RequestConfig{.readChunkTimeout = std::chrono::seconds{10}}
+        );
+        XX_TEST_EXPECT_TRUE(resp.has_value());
+        if (resp.has_value()) {
+            XX_TEST_EXPECT_EQ(resp.value().status, 200);
+            auto j = resp.value().bodyJson();
+            XX_TEST_EXPECT_TRUE(j.has_value());
+            if (j.has_value() && (*j).contains("result")) {
+                XX_TEST_EXPECT_EQ(
+                    (*j)["result"].value("stopReason", std::string{}),
+                    std::string{"end_turn"}
+                );
+            }
+        }
+    }
+
+    // --- 取消: 运行中收到 session/cancel, prompt 立即以 Canceled 收尾 ---
+    {
+        daSimSetDelayMs(5000);
+        daSimSetResponseContent("Should never arrive");
+        const int before = g_da_sim_request_count.load();
+
+        struct PromptOutcome {
+            bool                                        done = false;
+            std::optional<utilxx::HttpResponse>         resp;
+            std::string                                 error;
+        };
+        auto outcome = std::make_shared<PromptOutcome>();
+
+        json promptReq;
+        promptReq["jsonrpc"] = "2.0";
+        promptReq["id"]      = 4;
+        promptReq["method"]  = "session/prompt";
+        promptReq["params"]  = {
+            {"sessionId", sessionId                                                       },
+            {"prompt",    json::array({json{{"type", "text"}, {"text", "slow prompt"}}})}
+        };
+
+        auto ex = co_await asio::this_coro::executor;
+        asio::co_spawn(
+            ex,
+            keepAliveRun([outcome, baseUrl, promptReq]() -> asio::awaitable<void> {
+                auto r = co_await HttpClient::postAsync(
+                    baseUrl + "/acp",
+                    promptReq,
+                    utilxx::HeaderMap{},
+                    HttpClient::RequestConfig{.readChunkTimeout = std::chrono::seconds{15}}
+                );
+                if (r.has_value()) {
+                    outcome->resp = std::move(r.value());
+                } else {
+                    outcome->error = std::move(r.error());
+                }
+                outcome->done = true;
+            }),
+            asio::detached
+        );
+
+        // 等模拟器收到 LLM 请求, 确认轮次正在运行
+        for (int i = 0; i < 500 && g_da_sim_request_count.load() == before; ++i) {
+            co_await asio::steady_timer(ex, std::chrono::milliseconds(10))
+                .async_wait(asio::use_awaitable);
+        }
+        XX_TEST_EXPECT_TRUE(g_da_sim_request_count.load() > before);
+
+        json cancelReq;
+        cancelReq["jsonrpc"] = "2.0";
+        cancelReq["method"]  = "session/cancel";
+        cancelReq["params"]  = {
+            {"sessionId", sessionId}
+        };
+        auto cancelResp = co_await HttpClient::postAsync(baseUrl + "/acp", cancelReq);
+        XX_TEST_EXPECT_TRUE(cancelResp.has_value());
+        if (cancelResp.has_value()) {
+            XX_TEST_EXPECT_EQ(cancelResp.value().status, 202);
+        }
+
+        const auto waitStart = std::chrono::steady_clock::now();
+        for (int i = 0; i < 500 && !outcome->done; ++i) {
+            co_await asio::steady_timer(ex, std::chrono::milliseconds(10))
+                .async_wait(asio::use_awaitable);
+        }
+        const auto waitMs
+            = std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - waitStart
+            )
+                  .count();
+        XX_TEST_EXPECT_TRUE(outcome->done);
+        XX_TEST_EXPECT_TRUE(waitMs < 3000);
+        if (outcome->done) {
+            XX_TEST_EXPECT_TRUE(outcome->resp.has_value());
+            if (outcome->resp.has_value()) {
+                XX_TEST_EXPECT_EQ(outcome->resp->status, 200);
+                auto j = outcome->resp->bodyJson();
+                XX_TEST_EXPECT_TRUE(j.has_value());
+                if (j.has_value() && (*j).contains("result")) {
+                    XX_TEST_EXPECT_EQ(
+                        (*j)["result"].value("stopReason", std::string{}),
+                        std::string{"Canceled"}
+                    );
+                }
+            }
+        }
+    }
+
+    daSimSetDelayMs(0);
+    server.stop();
+    serverThread.join();
+
+    agentGuard->reset();
+    agent->ioCtx->stop();
+    agentThread.join();
+    sim.stop();
+    co_return;
+}
+
 asio::awaitable<TestResult> run_acp_tests() {
     // HTTP 相关测试已停用: 协程 / io_context 线程与测试框架的全局 ioCtx
     // 存在交互问题。
@@ -687,6 +929,7 @@ asio::awaitable<TestResult> run_acp_tests() {
     test_acp_server_stdio_errors();
     test_acp_server_stdio_more();
     test_acp_server_version_negotiation();
+    co_await test_acp_prompt_and_cancel();
     co_return TestResult{g_acp_passed, g_acp_failed};
 }
 

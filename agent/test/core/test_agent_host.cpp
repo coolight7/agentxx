@@ -17,6 +17,7 @@
 #include "agentxx/protocol/a2a_client.h"
 #include "agentxx/protocol/a2a_server.h"
 #include "asio/co_spawn.hpp"
+#include "asio/executor_work_guard.hpp"
 #include "asio/detached.hpp"
 #include "asio/io_context.hpp"
 #include "asio/steady_timer.hpp"
@@ -854,13 +855,29 @@ asio::awaitable<void> test_host_remote_a2a() {
     std::atomic<bool>                                            finished{false};
     std::thread                                                  serverThread;
     std::shared_ptr<agentxx::protocol::A2aServer>                a2aServer;
+    std::shared_ptr<agentxx::agent::BaseAgent>                   remoteAgent;
+    std::shared_ptr<asio::executor_work_guard<asio::io_context::executor_type>>
+                                         remoteAgentGuard;
+    std::thread                          remoteAgentThread;
 
     asio::co_spawn(
         *io,
         keepAliveRun([&]() -> asio::awaitable<void> {
             // 远程 agent: 独立 CodeAgent + 进程内 A2A 服务
-            auto remoteAgent = std::make_shared<agentxx::agent::CodeAgent>(cfg);
-            co_await remoteAgent->init();
+            // A2A 服务把任务投递到 agent 的 io 线程执行, 这里起线程驱动 agent->ioCtx
+            remoteAgent = std::make_shared<agentxx::agent::CodeAgent>(cfg);
+            remoteAgentGuard
+                = std::make_shared<asio::executor_work_guard<asio::io_context::executor_type>>(
+                    asio::make_work_guard(*remoteAgent->ioCtx)
+                );
+            remoteAgentThread = std::thread([agent = remoteAgent]() {
+                agent->ioCtx->run();
+            });
+            co_await asio::co_spawn(
+                *remoteAgent->ioCtx,
+                remoteAgent->init(),
+                asio::use_awaitable
+            );
 
             agentxx::protocol::A2aServer::Config scfg;
             scfg.httpConfig.address = "127.0.0.1";
@@ -922,6 +939,16 @@ asio::awaitable<void> test_host_remote_a2a() {
     }
     if (serverThread.joinable()) {
         serverThread.detach();
+    }
+    // 停止远程 agent 的 io 线程 (任务已结束, 关闭其 ioCtx)
+    if (remoteAgentGuard) {
+        remoteAgentGuard->reset();
+    }
+    if (remoteAgent && remoteAgent->ioCtx) {
+        remoteAgent->ioCtx->stop();
+    }
+    if (remoteAgentThread.joinable()) {
+        remoteAgentThread.join();
     }
 
     XX_TEST_EXPECT_TRUE(resp.has_value());

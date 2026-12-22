@@ -2,6 +2,9 @@
 #include "agentxx/version.h"
 
 #include "agentxx/util/exception.h"
+#include "asio/co_spawn.hpp"
+#include "asio/detached.hpp"
+#include "asio/this_coro.hpp"
 #include "utilxx_base/container_util.h"
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"
@@ -51,16 +54,16 @@ void AcpProtocolHandler::stop() {
     stopFlag_.store(true, std::memory_order_release);
     {
         std::lock_guard lk(sessionsMu_);
-        for (auto& [sid, flag] : cancelFlags_) {
-            if (flag) {
-                flag->store(true, std::memory_order_release);
+        for (auto& [sid, token] : cancelTokens_) {
+            if (token) {
+                token->cancel();
             }
         }
     }
     workersCv_.notify_all();
-    // 等待所有执行中 worker 结束: worker 为 detached 线程, 若不等待, 本对象析构后
-    // 仍在运行的 worker 会访问已销毁成员 (agent_/sessions/sink) → UAF。
-    // worker 检测到 cancel/stop 标志后退出 (callClient 亦自带超时, 不会永久阻塞)。
+    // 等待所有进行中的 prompt 结束: 协程在 agent io 线程上捕获本对象,
+    // 不等待就析构会访问已销毁成员 (agent_/sessions/sink) → UAF。
+    // 取消令牌已触发, 运行中的轮次会尽快退出。
     drainWorkers();
 }
 
@@ -280,11 +283,6 @@ json AcpProtocolHandler::handleSessionNew(const json& params, const json& id) {
     {
         std::lock_guard lk(sessionsMu_);
         utilxx_base::insertOrAssignHeterogeneous(sessions_, sessionId, cwd);
-        utilxx_base::insertOrAssignHeterogeneous(
-            cancelFlags_,
-            sessionId,
-            std::make_shared<std::atomic<bool>>(false)
-        );
     }
 
     // 会话工作目录独立: 把客户端提供的 cwd 注入本会话 (AgentContext::
@@ -340,15 +338,9 @@ void AcpProtocolHandler::handleSessionPrompt(
         return;
     }
 
-    std::shared_ptr<std::atomic<bool>> cancelFlag;
     {
         std::lock_guard lk(sessionsMu_);
         utilxx_base::getOrCreateHeterogeneous(sessions_, sessionId);
-        auto it = cancelFlags_.find(sessionId);
-        if (it == cancelFlags_.end()) {
-            it = cancelFlags_.emplace(sessionId, std::make_shared<std::atomic<bool>>(false)).first;
-        }
-        cancelFlag = it->second;
     }
 
     {
@@ -371,75 +363,57 @@ void AcpProtocolHandler::handleSessionPrompt(
     inflightCount_.fetch_add(1, std::memory_order_acq_rel);
 
     auto promptBlocks = params.contains("prompt") ? params["prompt"] : json::array();
+    auto cancelToken  = std::make_shared<neograph::graph::CancelToken>();
+    {
+        std::lock_guard lk(sessionsMu_);
+        utilxx_base::insertOrAssignHeterogeneous(cancelTokens_, sessionId, cancelToken);
+    }
 
-    std::thread worker([this, sessionId, promptBlocks, id, cancelFlag]() {
-        workerRunPrompt(sessionId, promptBlocks, id, cancelFlag);
-    });
-    worker.detach();
+    if (!agent_ || !agent_->ioCtx) {
+        // 没有可用的 agent: 直接经通知回错误应答并清掉进行中标记
+        emit(jsonRpcResult(
+            id,
+            {
+                {"stopReason", "end_turn"}
+            }
+        ));
+        workerCleanup(sessionId);
+        return;
+    }
+
+    // 投递到 agent 的 io 线程执行: BaseAgent 只在所属 io 线程上运行 (单线程多协程交错)
+    asio::co_spawn(
+        *agent_->ioCtx,
+        workerRunPromptAsync(sessionId, promptBlocks, id, cancelToken),
+        asio::detached
+    );
 }
 
-void AcpProtocolHandler::workerRunPrompt(
-    std::string_view                   sessionId,
-    const json&                        promptBlocks,
-    const json&                        id,
-    std::shared_ptr<std::atomic<bool>> cancelFlag
+asio::awaitable<void> AcpProtocolHandler::workerRunPromptAsync(
+    std::string                                   sessionId,
+    json                                          promptBlocks,
+    json                                          id,
+    std::shared_ptr<neograph::graph::CancelToken> cancelToken
 ) {
-    // catchError: 本函数运行于 detached worker 线程, 取消类异常也须就地转为
-    // 错误消息 (onRethrow), 避免异常逃逸线程 → std::terminate
-    agentxx::util::catchError<bool>(
-        [&]() -> bool {
+    // 取消的终态由取消分支统一回 stopReason=Canceled; 其余错误/正常结束各回一次
+    bool canceled = false;
+    co_await agentxx::util::catchErrorAsync<bool>(
+        [&]() -> asio::awaitable<bool> {
             auto userText = extractUserText(promptBlocks);
-
-            auto& engine = agent_->engine;
-            if (!engine) {
-                emitAgentMessageChunk(sessionId, "(graph error: engine is null)");
-                emit(jsonRpcResult(
-                    id,
-                    {
-                        {"stopReason", "end_turn"}
-                }
-                ));
-                return true;
+            std::vector<neograph::ChatMessage> msgs{
+                neograph::ChatMessage{"user", userText}
+            };
+            auto agentText = co_await agent_->runOverMsgsTurnAsync(
+                sessionId,
+                msgs,
+                nullptr,
+                "",
+                cancelToken
+            );
+            if (cancelToken->is_cancelled()) {
+                canceled = true;
+                co_return true;
             }
-
-            neograph::json state;
-            state["prompt"]          = userText;
-            state["_acp_session_id"] = sessionId;
-
-            neograph::graph::RunConfig cfg;
-            cfg.thread_id    = sessionId;
-            cfg.input        = std::move(state);
-            cfg.stream_mode  = neograph::graph::StreamMode::ALL;
-            cfg.cancel_token = std::make_shared<neograph::graph::CancelToken>();
-
-            auto result = engine->run(cfg);
-
-            if (cancelFlag->exchange(false, std::memory_order_acq_rel)) {
-                emit(jsonRpcResult(
-                    id,
-                    {
-                        {"stopReason", "Canceled"}
-                }
-                ));
-                return true;
-            }
-
-            std::string agentText;
-
-            auto channels = result.channel_raw("messages");
-            if (channels.is_array() && !channels.empty()) {
-                auto last = channels[channels.size() - 1];
-                if (last.contains("content")) {
-                    agentText = last["content"].get<std::string>();
-                }
-            }
-            if (agentText.empty()) {
-                auto resp = result.channel_raw("response");
-                if (resp.is_string()) {
-                    agentText = resp.get<std::string>();
-                }
-            }
-
             if (!agentText.empty()) {
                 json chunk                        = json::object();
                 chunk["sessionId"]                = sessionId;
@@ -451,40 +425,46 @@ void AcpProtocolHandler::workerRunPrompt(
                 chunk["update"]["raw"] = chunk["update"];
                 emitNotification("session/update", chunk);
             }
-
             emit(jsonRpcResult(
                 id,
                 {
                     {"stopReason", "end_turn"}
-            }
+                }
             ));
-            return true;
+            co_return true;
         },
-        [&](std::string errmsg) -> bool {
+        [&](std::string errmsg) -> asio::awaitable<bool> {
+            if (cancelToken->is_cancelled()) {
+                canceled = true;
+                co_return true;
+            }
             XX_LOGE("[acp] worker error: {}", errmsg);
             emitAgentMessageChunk(sessionId, fmt::format("(graph error: {})", errmsg));
             emit(jsonRpcResult(
                 id,
                 {
                     {"stopReason", "end_turn"}
-            }
+                }
             ));
-            return false;
+            co_return false;
         },
-        [&](std::string& errmsg) -> std::optional<bool> {
-            XX_LOGE("[acp] worker error: {}", errmsg);
-            emitAgentMessageChunk(sessionId, fmt::format("(graph error: {})", errmsg));
-            emit(jsonRpcResult(
-                id,
-                {
-                    {"stopReason", "end_turn"}
-            }
-            ));
-            return false;
-        }
+        [&](std::string& /*errmsg*/) -> std::optional<bool> {
+            canceled = true;
+            return std::optional<bool>{true};
+        },
+        cancelToken
     );
 
+    if (canceled) {
+        emit(jsonRpcResult(
+            id,
+            {
+                {"stopReason", "Canceled"}
+            }
+        ));
+    }
     workerCleanup(sessionId);
+    co_return;
 }
 
 void AcpProtocolHandler::workerCleanup(std::string_view sessionId) {
@@ -505,17 +485,17 @@ void AcpProtocolHandler::handleSessionCancel(const json& params) {
         return;
     }
 
-    std::lock_guard lk(sessionsMu_);
-    auto            it = cancelFlags_.find(sessionId);
-    if (it != cancelFlags_.end() && it->second) {
-        it->second->store(true, std::memory_order_release);
+    std::shared_ptr<neograph::graph::CancelToken> token;
+    {
+        std::lock_guard lk(sessionsMu_);
+        auto            it = cancelTokens_.find(sessionId);
+        if (it != cancelTokens_.end()) {
+            token = it->second;
+        }
+    }
+    if (token) {
+        token->cancel();
         XX_LOGI("[acp] session/cancel: {}", sessionId);
-    } else {
-        utilxx_base::insertOrAssignHeterogeneous(
-            cancelFlags_,
-            sessionId,
-            std::make_shared<std::atomic<bool>>(true)
-        );
     }
 }
 
@@ -595,11 +575,11 @@ AcpProtocolHandler& HttpAcpServer::handler() {
 void HttpAcpServer::setupHandlerSink() {
     handler_.setNotificationSink([this](const utilxx_base::Json& envelope) {
         if (!envelope.contains("method") && envelope.contains("id") && !envelope["id"].is_null()) {
-            utilxx_base::Json id    = envelope["id"];
-            int64_t           idVal = id.is_number_integer() ? id.get<int64_t>() : -1;
+            // 与请求侧同键: id 的 JSON 文本 (整数与字符串 id 走同一张表)
+            const auto idKey = envelope["id"].dump();
 
             std::unique_lock lock(pendingMutex_);
-            auto             it = pendingResponses_.find(idVal);
+            auto             it = pendingResponses_.find(idKey);
             if (it != pendingResponses_.end()) {
                 it->second->set_value(envelope);
                 pendingResponses_.erase(it);
@@ -695,31 +675,61 @@ asio::awaitable<void> HttpAcpServer::handleAcpRequest(
 
     utilxx_base::Json id = requestJson.contains("id") ? requestJson["id"] : utilxx_base::Json{};
 
+    // 异步方法的响应可能在本函数登记挂起项之前就经通知 sink 发出 (任务协程很快结束),
+    // 所以在调用 handleMessage 之前先登记挂起项; 键是 id 的 JSON 文本, 整数与字符串
+    // id 同一张表, 与通知 sink 的查找键一致
+    std::shared_ptr<std::promise<utilxx_base::Json>> pendingPromise;
+    std::string                                      idKey;
+    if (!id.is_null()) {
+        idKey           = id.dump();
+        pendingPromise = std::make_shared<std::promise<utilxx_base::Json>>();
+        std::unique_lock lock(pendingMutex_);
+        auto [it, inserted] = pendingResponses_.try_emplace(idKey, pendingPromise);
+        if (!inserted) {
+            writeJsonResponse(
+                resp,
+                http::status::internal_server_error,
+                jsonRpcError(id, -32603, "Duplicate request ID")
+            );
+            co_return;
+        }
+    }
+
+    auto dropPending = [&]() {
+        if (pendingPromise) {
+            std::unique_lock lock(pendingMutex_);
+            pendingResponses_.erase(idKey);
+        }
+    };
+
+    bool              msgError = false;
     utilxx_base::Json response = agentxx::util::catchError<utilxx_base::Json>(
         [&]() -> utilxx_base::Json {
             return handler_.handleMessage(requestJson);
         },
         [&](std::string errmsg) -> utilxx_base::Json {
             XX_LOGE("[acp] handleMessage error: {}", errmsg);
+            dropPending();
             writeJsonResponse(
                 resp,
                 http::status::internal_server_error,
                 jsonRpcError(id, -32603, fmt::format("Internal error: {}", errmsg))
             );
-            isError = true;
+            msgError = true;
             return utilxx_base::Json{};
         }
     );
-    if (isError) {
+    if (msgError) {
         co_return;
     }
 
     if (!response.is_null()) {
+        dropPending();
         writeJsonResponse(resp, http::status::ok, response);
         co_return;
     }
 
-    if (id.is_null()) {
+    if (!pendingPromise) {
         writeJsonResponse(
             resp,
             http::status::accepted,
@@ -732,27 +742,7 @@ asio::awaitable<void> HttpAcpServer::handleAcpRequest(
         co_return;
     }
 
-    int64_t idVal = id.is_number_integer() ? id.get<int64_t>() : -1;
-    if (idVal < 0 && id.is_string()) {
-        std::string idStr = id.get<std::string>();
-        idVal             = static_cast<int64_t>(std::hash<std::string>{}(idStr));
-    }
-
-    auto promise = std::make_shared<std::promise<utilxx_base::Json>>();
-    auto future  = promise->get_future().share();
-
-    {
-        std::unique_lock lock(pendingMutex_);
-        auto [it, inserted] = pendingResponses_.try_emplace(idVal, promise);
-        if (!inserted) {
-            writeJsonResponse(
-                resp,
-                http::status::internal_server_error,
-                jsonRpcError(id, -32603, "Duplicate request ID")
-            );
-            co_return;
-        }
-    }
+    auto future = pendingPromise->get_future().share();
 
     // 协程安全的异步等待: 周期性挂起(让出线程)检查 future, 直到就绪或超时。
     // 直接 future.wait_for 会阻塞整个 executor 线程, 卡死同线程上的其他协程/请求。
@@ -765,8 +755,7 @@ asio::awaitable<void> HttpAcpServer::handleAcpRequest(
         status = future.wait_for(std::chrono::milliseconds(0));
     }
     if (status == std::future_status::timeout) {
-        std::unique_lock lock(pendingMutex_);
-        pendingResponses_.erase(idVal);
+        dropPending();
         writeJsonResponse(
             resp,
             http::status::gateway_timeout,
@@ -776,10 +765,7 @@ asio::awaitable<void> HttpAcpServer::handleAcpRequest(
     }
 
     utilxx_base::Json asyncResponse = future.get();
-    {
-        std::unique_lock lock(pendingMutex_);
-        pendingResponses_.erase(idVal);
-    }
+    dropPending();
 
     writeJsonResponse(resp, http::status::ok, asyncResponse);
 }
