@@ -306,15 +306,7 @@ AgentEndpoint::AgentEndpoint(std::shared_ptr<HostEndpoint> endpoint, std::string
     endpoint_(std::move(endpoint)),
     agentId_(std::move(agentId)) {}
 
-AgentEndpoint::~AgentEndpoint() {
-    // 先请求停止本根的会话运行时: 驱动协程持有运行时的强引用, 端点先销毁也不会让它失效
-    for (auto& [sid, rt] : sessions_) {
-        (void)sid;
-        if (rt) {
-            rt->stop();
-        }
-    }
-}
+AgentEndpoint::~AgentEndpoint() = default;
 
 void AgentEndpoint::setAgent(std::shared_ptr<BaseAgent> agent) {
     agent_ = agent;
@@ -339,75 +331,53 @@ std::shared_ptr<BaseAgent> AgentEndpoint::agent() const {
 }
 
 std::shared_ptr<SessionRuntime> AgentEndpoint::getOrCreateSession(const std::string& sessionId) {
-    if (auto it = sessions_.find(sessionId); it != sessions_.end()) {
-        if (it->second && !it->second->stopped()) {
-            return it->second;
+    return sessions_.getOrCreate(sessionId, [this, &sessionId]() -> std::shared_ptr<SessionRuntime> {
+        auto hostEndpoint = endpoint_.lock();
+        if (!hostEndpoint) {
+            return nullptr;
         }
-        // 已停止的运行时不能再用: 移出登记表 (驱动循环可能还没退出, 先留在退役列表)
-        if (it->second) {
-            retiredSessions_.push_back(std::move(it->second));
-        }
-        sessions_.erase(it);
-    }
-    auto hostEndpoint = endpoint_.lock();
-    if (!hostEndpoint) {
-        return nullptr;
-    }
-    const auto& cfg = hostEndpoint->config();
-    SessionRuntime::Config sc = cfg;
-    auto runtime = std::make_shared<SessionRuntime>(
-        hostEndpoint->executor(),
-        weak_from_this(),
-        agentId_,
-        sessionId,
-        sc
-    );
-    sessions_.emplace(sessionId, runtime);
-    // 会话运行时: 预热会话历史并开始驱动循环 (没有连接关注也照常运行)
-    // - 驱动协程持有运行时的强引用: 端点先释放时协程仍在收尾, 运行时对象不会提前析构
-    auto ex = hostEndpoint->executor();
-    asio::co_spawn(
-        ex,
-        [runtime]() -> asio::awaitable<void> {
-            co_await runtime->run();
-        },
-        [weak = std::weak_ptr<SessionRuntime>{runtime}, sessionId](std::exception_ptr ep) {
-            if (ep) {
-                agentxx::util::catchError(
-                    [&]() {
-                        std::rethrow_exception(ep);
-                    },
-                    [&](std::string errmsg) {
-                        XX_LOGE(
-                            "[agent_endpoint] session '{}' runtime error: {}",
-                            sessionId,
-                            errmsg
-                        );
-                    }
-                );
+        auto runtime = std::make_shared<SessionRuntime>(
+            hostEndpoint->executor(),
+            weak_from_this(),
+            agentId_,
+            sessionId,
+            hostEndpoint->config()
+        );
+        // 会话运行时: 预热会话历史并开始驱动循环 (没有连接关注也照常运行)
+        // - 驱动协程持有运行时的强引用: 端点先释放时协程仍在收尾, 运行时对象不会提前析构
+        auto ex = hostEndpoint->executor();
+        asio::co_spawn(
+            ex,
+            [runtime]() -> asio::awaitable<void> {
+                co_await runtime->run();
+            },
+            [weak = std::weak_ptr<SessionRuntime>{runtime}, sessionId](std::exception_ptr ep) {
+                if (ep) {
+                    agentxx::util::catchError(
+                        [&]() {
+                            std::rethrow_exception(ep);
+                        },
+                        [&](std::string errmsg) {
+                            XX_LOGE(
+                                "[agent_endpoint] session '{}' runtime error: {}",
+                                sessionId,
+                                errmsg
+                            );
+                        }
+                    );
+                }
             }
-        }
-    );
-    return runtime;
+        );
+        return runtime;
+    });
 }
-
 std::shared_ptr<SessionRuntime> AgentEndpoint::findSession(const std::string& sessionId) const {
-    auto it = sessions_.find(sessionId);
-    return it == sessions_.end() ? nullptr : it->second;
+    return sessions_.find(sessionId);
 }
-
 void AgentEndpoint::shutdown() {
-    auto runtimes = std::move(sessions_);
-    sessions_.clear();
-    for (auto& [sid, rt] : runtimes) {
-        (void)sid;
-        if (rt) {
-            rt->stop();
-            retiredSessions_.push_back(std::move(rt));
-        }
-    }
+    sessions_.stopAll();
     // 退订总线
-    auto a = agent_.lock();
+    auto a   = agent_.lock();
     auto bus = (a && a->agentContext) ? a->agentContext->bus : nullptr;
     if (bus) {
         if (pluginSubId_ != 0) {
@@ -416,94 +386,26 @@ void AgentEndpoint::shutdown() {
         if (hostSubId_ != 0) {
             bus->unlistenPrefix(hostSubId_);
         }
-        if (fullAuthSubId_ != 0) {
-            bus->get<events::EventPermissionFullAuthChanged>(events::Topic::PermissionFullAuth)
-                .unsubscribe(fullAuthSubId_);
-        }
     }
+    modelPermissions_.unsubscribePermissionEvents(bus);
     pluginSubId_   = 0;
     hostSubId_     = 0;
-    fullAuthSubId_ = 0;
     busSubscribed_ = false;
     // 还没应答的 host tool 调用一并失败掉
-    for (auto& [id, pending] : pendingHostToolCalls_) {
-        if (pending.ch) {
-            WireReply failed;
-            failed.reqId  = static_cast<uint64_t>(id);
-            failed.ok     = false;
-            failed.reason = std::string{WireReplyReason::InvalidState};
-            failed.error  = "agent endpoint is shutting down";
-            pending.ch->try_send(utilxx_base::AsioErrorCode{}, std::move(failed));
-        }
-    }
-    pendingHostToolCalls_.clear();
+    hostTools_.failAll("agent endpoint is shutting down");
 }
-
 void AgentEndpoint::publishAgent(WireMessage msg) {
     if (auto ep = endpoint_.lock()) {
         ep->publishAgent(agentId_, std::move(msg));
     }
 }
 
-agentxx::middleware::PermissionMiddlewareHandle* AgentEndpoint::permissionMiddleware() const {
-    auto a = agent();
-    if (!a || !a->agentContext || !a->agentContext->middlewareHandleContext) {
-        return nullptr;
-    }
-    for (auto& handle : a->agentContext->middlewareHandleContext->handles) {
-        if (auto* permission
-            = dynamic_cast<agentxx::middleware::PermissionMiddlewareHandle*>(handle.get())) {
-            return permission;
-        }
-    }
-    return nullptr;
-}
-
 bool AgentEndpoint::hasPermissionMiddleware() const {
-    return permissionMiddleware() != nullptr;
+    return modelPermissions_.hasPermissionMiddleware();
 }
 
 WirePermissionState AgentEndpoint::permissionStateSnapshot() const {
-    WirePermissionState state;
-    state.agentId  = agentId_;
-    auto* permission = permissionMiddleware();
-    state.fullAuth = permission != nullptr && permission->isFullAuthorized();
-    return state;
-}
-
-void AgentEndpoint::subscribePermissionEvents(
-    const std::shared_ptr<agentxx::events::EventBus>& bus
-) {
-    if (!bus) {
-        return;
-    }
-    auto self = shared_from_this();
-    fullAuthSubId_
-        = bus->get<events::EventPermissionFullAuthChanged>(events::Topic::PermissionFullAuth)
-              .subscribe(
-                  [weakSelf = std::weak_ptr<AgentEndpoint>{self}](
-                      const events::EventPermissionFullAuthChanged& evt
-                  ) -> asio::awaitable<void> {
-                      auto sp = weakSelf.lock();
-                      if (!sp) {
-                          co_return;
-                      }
-                      auto hostEndpoint = sp->endpoint_.lock();
-                      if (!hostEndpoint) {
-                          co_return;
-                      }
-                      asio::post(
-                          hostEndpoint->executor(),
-                          [sp, fullAuth = evt.fullAuth] {
-                              sp->publishAgent(WirePermissionState{
-                                  .agentId  = sp->agentId_,
-                                  .fullAuth = fullAuth,
-                              });
-                          }
-                      );
-                      co_return;
-                  }
-              );
+    return modelPermissions_.permissionStateSnapshot();
 }
 
 void AgentEndpoint::subscribeAgentEvents() {
@@ -552,7 +454,7 @@ void AgentEndpoint::subscribeAgentEvents() {
     hostSubId_   = bus->listenPrefix("agentxx.agent.host.", std::move(forward));
     busSubscribed_ = true;
 
-    subscribePermissionEvents(bus);
+    modelPermissions_.subscribePermissionEvents(self, bus);
 
     // 发布主程序约定事件 client_attached: 双端插件据此重发当前状态快照
     publishHostEvent(
@@ -563,49 +465,17 @@ void AgentEndpoint::subscribeAgentEvents() {
 }
 
 void AgentEndpoint::sendAgentState(const std::shared_ptr<AgentIOTransportBase>& transport) {
-    sendModelList(transport);
-    if (hasPermissionMiddleware()) {
-        auto state = permissionStateSnapshot();
-        if (auto ep = endpoint_.lock(); ep && transport) {
-            ep->sendToConnection(transport, WireMessage{state});
-        }
-    }
+    modelPermissions_.sendAgentState(transport);
 }
-
 WireModelList AgentEndpoint::modelListSnapshot() const {
-    WireModelList list;
-    list.agentId = agentId_;
-    auto a       = agent();
-    if (a && a->agentContext && a->agentContext->agentConfig) {
-        for (const auto& [name, mc] : a->agentContext->agentConfig->availableModels) {
-            list.models.push_back(name);
-            list.capabilities.push_back(ModelCapabilityInfo{
-                .name       = name,
-                .imageInput = mc.imageInput,
-                .audioInput = mc.audioInput,
-                .videoInput = mc.videoInput,
-            });
-        }
-    }
-    return list;
+    return modelPermissions_.modelListSnapshot();
 }
-
 std::string AgentEndpoint::currentModelOf(const std::string& sessionId) const {
-    auto a = agent();
-    return a ? a->getCurrentModelName(sessionId) : std::string{};
+    return modelPermissions_.currentModelOf(sessionId);
 }
-
 void AgentEndpoint::sendModelList(const std::shared_ptr<AgentIOTransportBase>& transport) {
-    auto list = modelListSnapshot();
-    if (transport) {
-        if (auto ep = endpoint_.lock()) {
-            ep->sendToConnection(transport, WireMessage{std::move(list)});
-        }
-        return;
-    }
-    publishAgent(WireMessage{std::move(list)});
+    modelPermissions_.sendModelList(transport);
 }
-
 // ---------------------------------------------------------------------------
 // AgentEndpoint: agent 级请求
 // ---------------------------------------------------------------------------
@@ -754,39 +624,8 @@ void AgentEndpoint::handleRenameSession(
 }
 
 ServiceResult AgentEndpoint::addModel(const ModelConfig& mc, const std::string& sessionId) {
-    auto a = agent();
-    if (!a || !a->agentContext || !a->agentContext->agentConfig) {
-        return ServiceResult::failure(WireReplyReason::InvalidState, "agent is not ready");
-    }
-    auto                               cfg = a->agentContext->agentConfig;
-    std::set<std::string, std::less<>> existing;
-    for (const auto& entry : cfg->availableModels) {
-        existing.insert(entry.first);
-    }
-    if (auto check = validateNewModelConfig(mc, existing); !check.has_value()) {
-        return ServiceResult::failure(WireReplyReason::InvalidArgs, check.error());
-    }
-    // 先写入磁盘再注册: 写盘失败时不注册, 避免"本次可用、重启后消失"的半生效状态
-    const std::string configPath = modelConfigYamlPath(cfg->dataDir);
-    if (auto written = appendModelConfigToYamlFile(configPath, mc); !written.has_value()) {
-        XX_LOGE("[model] add model '{}' failed: {}", mc.name, written.error());
-        return ServiceResult::failure(WireReplyReason::IoError, written.error());
-    }
-    cfg->availableModels[mc.name] = mc;
-    if (a->agentContext->modelRegistry) {
-        a->agentContext->modelRegistry->registerModel(mc.name, mc);
-    }
-    if (!sessionId.empty()) {
-        a->selectModel(sessionId, mc.name);
-        if (auto rt = findSession(sessionId)) {
-            rt->handleModelChanged();
-        }
-    }
-    sendModelList();
-    XX_LOGI("[model] added model '{}' (config: {})", mc.name, configPath);
-    return ServiceResult::success(io::replyDataNameToJson(WireDataName{.name = mc.name}));
+    return modelPermissions_.addModel(mc, sessionId);
 }
-
 void AgentEndpoint::handleModelAdd(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireModelAdd&                          req,
@@ -805,54 +644,8 @@ void AgentEndpoint::handleModelAdd(
 }
 
 ServiceResult AgentEndpoint::removeModel(const std::string& name, const std::string& sessionId) {
-    auto a = agent();
-    if (!a || !a->agentContext || !a->agentContext->agentConfig) {
-        return ServiceResult::failure(WireReplyReason::InvalidState, "agent is not ready");
-    }
-    auto cfg = a->agentContext->agentConfig;
-    if (!cfg->availableModels.contains(name)) {
-        return ServiceResult::failure(
-            WireReplyReason::ModelNotFound,
-            fmt::format("模型不存在: {}", name)
-        );
-    }
-    // 不能删除当前正在使用的模型 (含会话级选择与配置默认模型两种情况)
-    const std::string curModel
-        = sessionId.empty() ? std::string{} : a->getCurrentModelName(sessionId);
-    if (curModel == name || cfg->currentModelName == name
-        || (!cfg->model.name.empty() && cfg->model.name == name)) {
-        return ServiceResult::failure(
-            WireReplyReason::ModelInUse,
-            fmt::format("无法删除当前正在使用的模型: {}", name)
-        );
-    }
-    const std::string configPath = modelConfigYamlPath(cfg->dataDir);
-    auto              removed    = removeModelConfigFromYamlFile(configPath, name);
-    if (!removed.has_value()) {
-        XX_LOGE("[model] remove model '{}' failed: {}", name, removed.error());
-        return ServiceResult::failure(WireReplyReason::IoError, removed.error());
-    }
-    if (!removed.value()) {
-        XX_LOGD(
-            "[model] model '{}' not in yaml config ({}), removing runtime registration only",
-            name,
-            configPath
-        );
-    }
-    cfg->availableModels.erase(name);
-    if (a->agentContext->modelRegistry) {
-        a->agentContext->modelRegistry->removeModel(name);
-    }
-    sendModelList();
-    XX_LOGI(
-        "[model] removed model '{}' (yaml: {}, config: {})",
-        name,
-        removed.value() ? "updated" : "unchanged",
-        configPath
-    );
-    return ServiceResult::success(io::replyDataNameToJson(WireDataName{.name = name}));
+    return modelPermissions_.removeModel(name, sessionId);
 }
-
 void AgentEndpoint::handleModelRemove(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireModelRemove&                       req,
@@ -866,21 +659,8 @@ void AgentEndpoint::handleModelRemove(
 }
 
 ServiceResult AgentEndpoint::setFullAuthorized(bool fullAuth) {
-    auto* permission = permissionMiddleware();
-    if (permission == nullptr) {
-        XX_LOGW("[agent_endpoint] permission_set ignored: permission middleware not assembled");
-        return ServiceResult::failure(
-            WireReplyReason::NoPermissionMiddleware,
-            "permission middleware is not assembled"
-        );
-    }
-    permission->setFullAuthorized(fullAuth);
-    XX_LOGI("[agent_endpoint] full authorization set to {}", fullAuth ? "true" : "false");
-    return ServiceResult::success(
-        io::replyDataPermissionToJson(WireDataPermission{.fullAuth = fullAuth})
-    );
+    return modelPermissions_.setFullAuthorized(fullAuth);
 }
-
 void AgentEndpoint::handlePermissionSet(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WirePermissionSet&                     req,
@@ -899,98 +679,15 @@ void AgentEndpoint::handleHostToolRegister(
     const WireHostToolRegister&                  req,
     uint64_t                                     reqId
 ) {
-    auto ep = endpoint_.lock();
-    if (!ep) {
-        return;
-    }
-    WireDataHostToolRegister data;
-    auto                     a = agent();
-    if (!a || !a->agentContext || !a->agentContext->toolRegistry) {
-        XX_LOGW("[host_tool] agent toolRegistry not ready for host tool register");
-        ep->replyFail(
-            sender,
-            reqId,
-            WireReplyReason::InvalidState,
-            "agent tool registry is not ready"
-        );
-        return;
-    }
-    auto  toolRegistry = a->agentContext->toolRegistry;
-    auto& registeredNames
-        = ep->connections_[sender].hostTools[agentId_];
-    for (const auto& toolInfo : req.tools) {
-        if (toolInfo.name.empty()) {
-            continue;
-        }
-        if (std::find(registeredNames.begin(), registeredNames.end(), toolInfo.name)
-            != registeredNames.end()) {
-            // 同名重复注册: 覆盖即可 (工具表按名替换)
-        }
-        auto tool = std::make_shared<agentxx::tools::HostTool>(
-            toolInfo,
-            a->agentContext,
-            [weakSelf = weak_from_this()](
-                std::string_view         name,
-                const utilxx_base::Json& args,
-                uint32_t                 timeoutSec
-            ) -> asio::awaitable<std::string> {
-                auto sp = weakSelf.lock();
-                if (!sp) {
-                    throw std::runtime_error("agent endpoint is gone");
-                }
-                co_return co_await sp->callHostToolAsync(name, args, timeoutSec);
-            }
-        );
-        if (!toolRegistry->registerTool(toolInfo.name, std::move(tool))) {
-            data.failed.push_back({toolInfo.name, "tool registration failed"});
-            continue;
-        }
-        if (std::find(registeredNames.begin(), registeredNames.end(), toolInfo.name)
-            == registeredNames.end()) {
-            registeredNames.push_back(toolInfo.name);
-        }
-        data.registered.push_back(toolInfo.name);
-    }
-    ep->replyOk(sender, reqId, io::replyDataHostToolRegisterToJson(data));
+    hostTools_.handleRegister(sender, req, reqId);
 }
-
 void AgentEndpoint::handleHostToolUnregister(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireHostToolUnregister&                req,
     uint64_t                                     reqId
 ) {
-    auto ep = endpoint_.lock();
-    if (!ep) {
-        return;
-    }
-    WireDataHostToolUnregister data;
-    auto                       a = agent();
-    if (!a || !a->agentContext || !a->agentContext->toolRegistry) {
-        ep->replyFail(
-            sender,
-            reqId,
-            WireReplyReason::InvalidState,
-            "agent tool registry is not ready"
-        );
-        return;
-    }
-    auto  toolRegistry = a->agentContext->toolRegistry;
-    auto  connIt       = ep->connections_.find(sender);
-    if (connIt != ep->connections_.end()) {
-        auto& names = connIt->second.hostTools[agentId_];
-        for (const auto& name : req.names) {
-            auto pos = std::find(names.begin(), names.end(), name);
-            if (pos == names.end()) {
-                continue;
-            }
-            names.erase(pos);
-            toolRegistry->unregisterTool(name);
-            data.removed.push_back(name);
-        }
-    }
-    ep->replyOk(sender, reqId, io::replyDataHostToolUnregisterToJson(data));
+    hostTools_.handleUnregister(sender, req, reqId);
 }
-
 void AgentEndpoint::handleGetAppendComponentInfo(
     const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireGetAppendComponentInfo&            /*req*/,
@@ -1188,129 +885,29 @@ void AgentEndpoint::routeSessionMessage(
 // ---------------------------------------------------------------------------
 
 void AgentEndpoint::addHostTools(
-    const std::shared_ptr<AgentIOTransportBase>& /*transport*/,
-    const std::vector<std::string>&              /*names*/
+    const std::shared_ptr<AgentIOTransportBase>& transport,
+    const std::vector<std::string>&              names
 ) {
-    // 工具名表由 HostEndpoint 的每连接状态维护
+    hostTools_.addTools(transport, names);
 }
-
-void AgentEndpoint::removeHostTools(const std::shared_ptr<AgentIOTransportBase>& /*transport*/) {
-    // 连接断开: HostEndpoint 负责把该连接注册的工具从工具表注销
+void AgentEndpoint::removeHostTools(const std::shared_ptr<AgentIOTransportBase>& transport) {
+    hostTools_.removeTools(transport);
 }
-
 void AgentEndpoint::handleHostToolReply(
-    const std::shared_ptr<AgentIOTransportBase>& /*sender*/,
+    const std::shared_ptr<AgentIOTransportBase>& sender,
     const WireReply&                             reply
 ) {
-    auto it = pendingHostToolCalls_.find(static_cast<int64_t>(reply.reqId));
-    if (it == pendingHostToolCalls_.end()) {
-        return;
-    }
-    if (it->second.ch) {
-        it->second.ch->try_send(utilxx_base::AsioErrorCode{}, reply);
-    }
+    hostTools_.handleReply(sender, reply);
 }
-
 asio::awaitable<std::string> AgentEndpoint::callHostToolAsync(
     std::string_view         name,
     const utilxx_base::Json& args,
     uint32_t                 timeoutSec
 ) {
-    // 调用期间保住本端点: 对端连接可能先断开, 协程收尾还要清挂起项
-    auto self = shared_from_this();
-    auto ep   = endpoint_.lock();
-    if (!ep) {
-        throw std::runtime_error("host endpoint is not available");
-    }
-    // 选一个注册了该工具的连接
-    std::shared_ptr<AgentIOTransportBase> target;
-    for (const auto& [transport, state] : ep->connections_) {
-        if (!transport || !transport->alive()) {
-            continue;
-        }
-        auto it = state.hostTools.find(agentId_);
-        if (it == state.hostTools.end()) {
-            continue;
-        }
-        if (std::find(it->second.begin(), it->second.end(), name) != it->second.end()) {
-            target = transport;
-            break;
-        }
-    }
-    if (!target) {
-        throw std::runtime_error(
-            fmt::format("no client registered host tool: {}", std::string{name})
-        );
-    }
-
-    const int64_t callId          = ep->nextHostToolCallId_++;
-    auto          ch              = std::make_shared<HostToolRespChannel>(ep->executor(), 1);
-    pendingHostToolCalls_[callId] = PendingHostToolCall{ch, std::string{name}};
-    // 调用号在端点范围内唯一: 回话按它定位到发起根, 不会再转给所有根
-    ep->pendingHostToolAgent_[callId] = agentId_;
-
-    WireHostToolCall call;
-    call.reqId      = static_cast<uint64_t>(callId);
-    call.agentId    = agentId_;
-    call.name       = std::string{name};
-    call.argsJson   = args.is_string() ? args.get<std::string>() : args.dump();
-    call.timeoutSec = timeoutSec;
-    ep->sendToConnection(target, WireMessage{std::move(call)});
-
-    std::shared_ptr<asio::steady_timer> timer;
-    if (timeoutSec > 0) {
-        timer = std::make_shared<asio::steady_timer>(ep->executor(), std::chrono::seconds(timeoutSec));
-        timer->async_wait([ch, callId](const utilxx_base::AsioErrorCode& ec) {
-            if (!ec) {
-                WireReply timeoutRes;
-                timeoutRes.reqId  = static_cast<uint64_t>(callId);
-                timeoutRes.ok     = false;
-                timeoutRes.reason = std::string{WireReplyReason::ToolFailed};
-                timeoutRes.error  = "host tool execution timed out";
-                ch->try_send(utilxx_base::AsioErrorCode{}, std::move(timeoutRes));
-            }
-        });
-    }
-
-    // 收尾时清掉本根挂起项与端点侧的路由登记 (正常返回、超时、取消都会执行)
-    struct ScopeGuard {
-        std::function<void()> fn;
-        ~ScopeGuard() {
-            if (fn) {
-                fn();
-            }
-        }
-    } guard{[self, callId, timer, weakHost = std::weak_ptr<HostEndpoint>{ep}]() {
-        self->pendingHostToolCalls_.erase(callId);
-        if (auto hostEndpoint = weakHost.lock()) {
-            hostEndpoint->pendingHostToolAgent_.erase(callId);
-        }
-        if (timer) {
-            timer->cancel();
-        }
-    }};
-
-    utilxx_base::AsioErrorCode ec;
-    WireReply                  res;
-    std::tie(ec, res) = co_await ch->async_receive(asio::as_tuple(asio::use_awaitable));
-    if (ec) {
-        throw std::runtime_error("host tool response channel closed");
-    }
-    if (!res.ok) {
-        throw std::runtime_error(
-            res.error.empty() ? "host tool returned error" : res.error
-        );
-    }
-    // 结果原样回给工具调用方 (任意 JSON 文本)
-    co_return res.data.is_null() ? std::string{} : res.data.dump();
+    co_return co_await hostTools_.callAsync(name, args, timeoutSec);
 }
-
 void AgentEndpoint::notifyNoUiConnections() {
-    for (auto& [sid, rt] : sessions_) {
-        if (rt) {
-            rt->onUiConnectionsLost();
-        }
-    }
+    sessions_.forEachRuntime([](SessionRuntime& rt) { rt.onUiConnectionsLost(); });
 }
 // ---------------------------------------------------------------------------
 // HostEndpoint
@@ -1334,7 +931,7 @@ std::shared_ptr<HostEndpoint>
                     }
                     std::string name{id};
                     asio::post(sp->ex_, [sp, name = std::move(name)]() {
-                        sp->handleBroadcastDeclared(name);
+                        sp->broadcastWatch_.handleDeclared(name);
                     });
                 });
             }
@@ -1354,56 +951,22 @@ HostEndpoint::~HostEndpoint() {
 }
 
 bool HostEndpoint::hasAliveUiConnection() const noexcept {
-    for (const auto& [transport, state] : connections_) {
-        if (state.role == ClientRole::Control) {
-            continue;
-        }
-        if (transport && transport->alive()) {
-            return true;
-        }
-    }
-    return false;
+    return connections_.hasAliveUiConnection();
 }
-
 std::chrono::milliseconds
     HostEndpoint::interruptTimeoutOf(const std::shared_ptr<AgentIOTransportBase>& transport) const {
-    if (transport) {
-        if (auto it = connections_.find(transport); it != connections_.end()
-            && it->second.interruptTimeout.count() >= 0) {
-            return it->second.interruptTimeout;
-        }
-    }
-    return config_.interruptTimeout;
+    return connections_.interruptTimeoutOf(transport, config_.interruptTimeout);
 }
-
 size_t HostEndpoint::deltaBufferCapOf(const std::shared_ptr<AgentIOTransportBase>& transport) const {
-    if (transport) {
-        if (auto it = connections_.find(transport); it != connections_.end()
-            && it->second.deltaBufferCap > 0) {
-            return it->second.deltaBufferCap;
-        }
-    }
-    return config_.deltaBufferCap;
+    return connections_.deltaBufferCapOf(transport, config_.deltaBufferCap);
 }
-
 bool HostEndpoint::isControlConnection(const std::shared_ptr<AgentIOTransportBase>& transport) const {
-    if (!transport) {
-        return false;
-    }
-    auto it = connections_.find(transport);
-    return it != connections_.end() && it->second.role == ClientRole::Control;
+    return connections_.isControl(transport);
 }
-
 std::vector<std::string>
     HostEndpoint::capabilitiesOf(const std::shared_ptr<AgentIOTransportBase>& transport) const {
-    if (transport) {
-        if (auto it = connections_.find(transport); it != connections_.end()) {
-            return it->second.capabilities;
-        }
-    }
-    return {};
+    return connections_.capabilitiesOf(transport);
 }
-
 std::shared_ptr<AgentEndpoint> HostEndpoint::findAgentEndpoint(const std::string& agentId) const {
     auto it = agents_.find(agentId);
     return it == agents_.end() ? nullptr : it->second;
@@ -1456,16 +1019,8 @@ void HostEndpoint::onRootUnmounted(const std::string& agentId) {
         }
     }
     // 清掉所有连接对该根的关注项与 host tool 注册
-    for (auto& [transport, state] : connections_) {
-        for (auto it = state.focus.begin(); it != state.focus.end();) {
-            if (it->first.agentId == agentId) {
-                it = state.focus.erase(it);
-            } else {
-                ++it;
-            }
-        }
-        state.hostTools.erase(agentId);
-    }
+    focuses_.eraseAgent(agentId);
+    connections_.eraseHostTools(agentId);
     broadcastAgentList();
 }
 
@@ -1490,24 +1045,11 @@ size_t HostEndpoint::sessionCount() const {
 }
 
 size_t HostEndpoint::addSessionEventObserver(SessionEventObserver observer) {
-    if (!observer) {
-        return 0;
-    }
-    const size_t id = nextSessionObserverId_++;
-    if (nextSessionObserverId_ == 0) {
-        nextSessionObserverId_ = 1;
-    }
-    sessionObservers_.emplace(id, std::move(observer));
-    return id;
+    return fanout_.addObserver(std::move(observer));
 }
-
 void HostEndpoint::removeSessionEventObserver(size_t id) {
-    if (id == 0) {
-        return;
-    }
-    sessionObservers_.erase(id);
+    fanout_.removeObserver(id);
 }
-
 void HostEndpoint::broadcastAgentList() {
     WireAgentList list;
     list.agents = agentInfos();
@@ -1529,12 +1071,12 @@ asio::awaitable<void>
     if (!transport) {
         co_return;
     }
-    ConnectionState state;
-    state.transport        = transport;
-    state.role             = options.role;
-    state.interruptTimeout = options.interruptTimeout;
-    state.deltaBufferCap   = options.deltaBufferCap;
-    connections_.emplace(transport, std::move(state));
+    connections_.add(
+        transport,
+        options.role,
+        options.interruptTimeout,
+        options.deltaBufferCap
+    );
 
     if (options.firstMessage.has_value()) {
         dispatchMessage(transport, std::move(options.firstMessage.value()));
@@ -1561,19 +1103,18 @@ asio::awaitable<void>
     onDisconnect(transport);
     co_return;
 }
-
 void HostEndpoint::onDisconnect(const std::shared_ptr<AgentIOTransportBase>& transport) {
     if (!transport) {
         return;
     }
-    dropBroadcastWatch(transport);
-    auto it = connections_.find(transport);
-    if (it == connections_.end()) {
+    broadcastWatch_.dropConnection(transport);
+    auto* state = connections_.find(transport);
+    if (state == nullptr) {
         return;
     }
     // 该连接注册的 host tool 随连接一起消失
     auto host = host_.lock();
-    for (const auto& [agentId, names] : it->second.hostTools) {
+    for (const auto& [agentId, names] : state->hostTools) {
         if (auto a = host ? host->findRoot(agentId) : nullptr) {
             if (a && a->agentContext && a->agentContext->toolRegistry) {
                 for (const auto& name : names) {
@@ -1582,7 +1123,8 @@ void HostEndpoint::onDisconnect(const std::shared_ptr<AgentIOTransportBase>& tra
             }
         }
     }
-    connections_.erase(it);
+    connections_.remove(transport);
+    focuses_.eraseConnection(transport);
 
     // 全部界面连接都断了: 打开的会话运行时按配置进入宽限期
     if (!hasAliveUiConnection()) {
@@ -1594,35 +1136,19 @@ void HostEndpoint::onDisconnect(const std::shared_ptr<AgentIOTransportBase>& tra
         }
     }
 }
-
 bool HostEndpoint::sendToConnection(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     WireMessage                                  msg
 ) {
-    if (!transport) {
-        return false;
-    }
-    if (!transport->alive()) {
-        XX_LOGD("[host_endpoint] drop message to disconnected connection");
-        return false;
-    }
-    return transport->send(std::move(msg)) == TransportSendStatus::Sent;
+    return fanout_.sendToConnection(transport, std::move(msg));
 }
-
 void HostEndpoint::replyOk(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     uint64_t                                     reqId,
     utilxx_base::Json                            data
 ) {
-    WireReply reply;
-    reply.reqId = reqId;
-    reply.ok    = true;
-    if (!data.is_null()) {
-        reply.data = std::move(data);
-    }
-    sendToConnection(transport, WireMessage{std::move(reply)});
+    fanout_.replyOk(transport, reqId, std::move(data));
 }
-
 void HostEndpoint::replyFail(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     uint64_t                                     reqId,
@@ -1630,66 +1156,26 @@ void HostEndpoint::replyFail(
     std::string                                  error,
     utilxx_base::Json                            data
 ) {
-    WireReply reply;
-    reply.reqId  = reqId;
-    reply.ok     = false;
-    reply.reason = std::string{reason};
-    reply.error  = std::move(error);
-    if (!data.is_null()) {
-        reply.data = std::move(data);
-    }
-    sendToConnection(transport, WireMessage{std::move(reply)});
+    fanout_.replyFail(transport, reqId, reason, std::move(error), std::move(data));
 }
-
 bool HostEndpoint::publishSession(
     const std::string& agentId,
     const std::string& sessionId,
     WireMessage        msg
 ) {
-    // 会话事件观察者 (控制面事件流): 不经连接, 每条会话推送都能看到
-    for (const auto& [id, observer] : sessionObservers_) {
-        (void)id;
-        if (observer) {
-            observer(agentId, sessionId, msg);
-        }
-    }
-    bool allAccepted = true;
-    for (auto& [transport, state] : connections_) {
-        // 未握手的连接不收会话推送: 握手前协议只收发 hello
-        if (!transport || !transport->alive() || !state.handshaken) {
-            continue;
-        }
-        const SessionKey key{agentId, sessionId};
-        if (state.focus.find(key) == state.focus.end()) {
-            continue;
-        }
-        if (transport->send(msg) != TransportSendStatus::Sent) {
-            allAccepted = false;
-        }
-    }
-    return allAccepted;
+    return fanout_.publishSession(agentId, sessionId, std::move(msg));
 }
-
 bool HostEndpoint::publishAgent(const std::string& agentId, WireMessage msg) {
     (void)agentId;
-    return publishHost(std::move(msg));
+    return fanout_.publishAll(std::move(msg));
 }
-
 bool HostEndpoint::publishHost(WireMessage msg) {
-    bool allAccepted = true;
-    for (auto& [transport, state] : connections_) {
-        // 未握手的连接不收广播: 握手前协议只收发 hello
-        if (!transport || !transport->alive() || !state.handshaken) {
-            continue;
-        }
-        if (transport->send(msg) != TransportSendStatus::Sent) {
-            allAccepted = false;
-        }
-    }
-    return allAccepted;
+    return fanout_.publishAll(std::move(msg));
 }
-
-void HostEndpoint::publishSessionSyncAll(const std::string& agentId, const std::string& sessionId) {
+void HostEndpoint::publishSessionSyncAll(
+    const std::string& agentId,
+    const std::string& sessionId
+) {
     auto ep = findAgentEndpoint(agentId);
     if (!ep) {
         return;
@@ -1698,19 +1184,17 @@ void HostEndpoint::publishSessionSyncAll(const std::string& agentId, const std::
     if (!runtime) {
         return;
     }
-    for (auto& [transport, state] : connections_) {
-        if (!transport || !transport->alive() || !state.handshaken) {
-            continue;
+    focuses_.forEachFocused(
+        agentId,
+        sessionId,
+        [&](const std::shared_ptr<AgentIOTransportBase>& transport, const FocusState& focus) {
+            if (!transport || !transport->alive() || !connections_.isHandshaken(transport)) {
+                return;
+            }
+            runtime->sendSyncTo(transport, focus.historyTail);
         }
-        const SessionKey key{agentId, sessionId};
-        auto             it = state.focus.find(key);
-        if (it == state.focus.end()) {
-            continue;
-        }
-        runtime->sendSyncTo(transport, it->second.historyTail);
-    }
+    );
 }
-
 // ---------------------------------------------------------------------------
 // 关注集合
 // ---------------------------------------------------------------------------
@@ -1721,65 +1205,31 @@ void HostEndpoint::focusSession(
     const std::string&                           sessionId,
     int32_t                                      historyTail
 ) {
-    if (!transport) {
+    if (!transport || !connections_.contains(transport)) {
         return;
     }
-    auto it = connections_.find(transport);
-    if (it == connections_.end()) {
-        return;
-    }
-    it->second.focus[SessionKey{agentId, sessionId}] = FocusState{historyTail};
+    focuses_.set(transport, agentId, sessionId, historyTail);
 }
-
 void HostEndpoint::unfocusSession(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     const std::string&                           agentId,
     const std::string&                           sessionId
 ) {
-    if (!transport) {
-        return;
-    }
-    auto it = connections_.find(transport);
-    if (it == connections_.end()) {
-        return;
-    }
-    it->second.focus.erase(SessionKey{agentId, sessionId});
+    focuses_.erase(transport, agentId, sessionId);
 }
-
 bool HostEndpoint::isFocused(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     const std::string&                           agentId,
     const std::string&                           sessionId
 ) const {
-    if (!transport) {
-        return false;
-    }
-    auto it = connections_.find(transport);
-    if (it == connections_.end()) {
-        return false;
-    }
-    return it->second.focus.find(SessionKey{agentId, sessionId}) != it->second.focus.end();
+    return focuses_.isFocused(transport, agentId, sessionId);
 }
-
 bool HostEndpoint::focusesAnySessionOf(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     const std::string&                           agentId
 ) const {
-    if (!transport) {
-        return false;
-    }
-    auto it = connections_.find(transport);
-    if (it == connections_.end()) {
-        return false;
-    }
-    for (const auto& [key, focus] : it->second.focus) {
-        if (key.agentId == agentId) {
-            return true;
-        }
-    }
-    return false;
+    return focuses_.focusesAnyOf(transport, agentId);
 }
-
 // ---------------------------------------------------------------------------
 // 消息路由
 // ---------------------------------------------------------------------------
@@ -1796,11 +1246,11 @@ void HostEndpoint::dispatchMessage(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     WireMessage                                  msg
 ) {
-    auto connIt = connections_.find(transport);
-    if (connIt == connections_.end()) {
+    auto* state = connections_.find(transport);
+    if (state == nullptr) {
         return;
     }
-    const bool handshaken = connIt->second.handshaken;
+    const bool handshaken = state->handshaken;
 
     // 握手完成前只接受 hello
     if (!handshaken && !std::holds_alternative<WireHello>(msg)) {
@@ -1831,7 +1281,7 @@ void HostEndpoint::dispatchMessage(
                 if constexpr (std::is_same_v<T, WireHello>) {
                     handleHello(transport, m);
                 } else if constexpr (std::is_same_v<T, WireBroadcastWatch>) {
-                    handleBroadcastWatch(transport, m);
+                    broadcastWatch_.handleWatch(transport, m);
                 } else if constexpr (std::is_same_v<T, WireSessionFocus>) {
                     handleSessionFocus(transport, m);
                 } else if constexpr (std::is_same_v<T, WireSessionUnfocus>) {
@@ -1887,11 +1337,10 @@ void HostEndpoint::handleHello(
     const std::shared_ptr<AgentIOTransportBase>& transport,
     const WireHello&                             hello
 ) {
-    auto it = connections_.find(transport);
-    if (it == connections_.end()) {
+    auto* state = connections_.find(transport);
+    if (state == nullptr) {
         return;
     }
-    auto& state = it->second;
 
     // 协议版本协商: 两侧都可能过时, 都要明确拒绝, 不静默降级
     const auto versionCheck = WireProtocol::checkVersion(hello.protocolVersion);
@@ -1920,8 +1369,8 @@ void HostEndpoint::handleHello(
         return;
     }
 
-    state.capabilities = hello.capabilities;
-    state.handshaken   = true;
+    state->capabilities = hello.capabilities;
+    state->handshaken   = true;
     transport->setStage(WireConnectionStage::Ready, "hello accepted");
 
     WireHelloAck ack;
@@ -1931,7 +1380,7 @@ void HostEndpoint::handleHello(
     ack.deviceId        = utilxx::getDeviceId();
     ack.plugins         = loadedPluginInfos();
     ack.agents          = agentInfos();
-    if (state.hasCapability(WireProtocol::kCapHostTools)) {
+    if (state->hasCapability(WireProtocol::kCapHostTools)) {
         ack.capabilities.push_back(std::string{WireProtocol::kCapHostTools});
     }
     sendToConnection(transport, WireMessage{std::move(ack)});
@@ -2040,165 +1489,6 @@ void HostEndpoint::handleHostToolReply(
 // 进程级广播订阅
 // ---------------------------------------------------------------------------
 
-void HostEndpoint::sendBroadcastValue(
-    const std::shared_ptr<AgentIOTransportBase>& transport,
-    const std::string&                           id,
-    std::string_view                             payload
-) {
-    if (!transport) {
-        return;
-    }
-    WireBroadcastValue value;
-    value.topic = id;
-    value.data  = std::string{payload};
-    sendToConnection(transport, WireMessage{std::move(value)});
-}
-
-void HostEndpoint::handleBroadcastWatch(
-    const std::shared_ptr<AgentIOTransportBase>& transport,
-    const WireBroadcastWatch&                    req
-) {
-    auto host       = host_.lock();
-    auto pluginHost = host ? host->pluginHost() : nullptr;
-    if (!pluginHost) {
-        XX_LOGD("[host_endpoint] broadcast_watch ignored: no plugin manager");
-        replyOk(transport, req.reqId);
-        return;
-    }
-    auto registry = pluginHost->broadcasts();
-    if (!registry) {
-        replyOk(transport, req.reqId);
-        return;
-    }
-    auto connIt = connections_.find(transport);
-    if (connIt == connections_.end()) {
-        return;
-    }
-    auto& state = connIt->second.broadcastWatch;
-
-    for (const auto& id : req.unwatch) {
-        state.pending.erase(id);
-        const auto tok = state.tokens.find(id);
-        if (tok != state.tokens.end()) {
-            registry->unsubscribe(id, tok->second);
-            state.tokens.erase(tok);
-        }
-    }
-
-    std::weak_ptr<HostEndpoint> weakSelf = shared_from_this();
-    for (const auto& id : req.watch) {
-        if (id.empty() || state.tokens.contains(id) || state.pending.contains(id)) {
-            continue;
-        }
-        if (state.tokens.size() + state.pending.size() >= kMaxWatchPerConnection) {
-            XX_LOGW(
-                "[host_endpoint] broadcast_watch limit reached ({}), ignoring `{}`",
-                kMaxWatchPerConnection,
-                id
-            );
-            break;
-        }
-        if (const auto* decl = registry->declOf(id)) {
-            if (decl->scope == pluginxx::BroadcastScope_e::System) {
-                XX_LOGD("[host_endpoint] broadcast_watch skipped system broadcast `{}`", id);
-                continue;
-            }
-        } else {
-            state.pending.insert(id);
-            continue;
-        }
-        const uint64_t token = registry->subscribe(
-            id,
-            "client",
-            [weakSelf, transport, id](std::string_view payload) {
-                auto sp = weakSelf.lock();
-                if (!sp) {
-                    return;
-                }
-                const std::string value{payload};
-                asio::post(sp->ex_, [sp, transport, id, value]() {
-                    sp->sendBroadcastValue(transport, id, value);
-                });
-            }
-        );
-        if (token == 0) {
-            XX_LOGD("[host_endpoint] broadcast_watch could not subscribe `{}`", id);
-            continue;
-        }
-        state.tokens.emplace(id, token);
-        std::string value;
-        if (registry->read(id, &value)) {
-            sendBroadcastValue(transport, id, value);
-        }
-    }
-    replyOk(transport, req.reqId);
-}
-
-void HostEndpoint::handleBroadcastDeclared(std::string_view id) {
-    auto host       = host_.lock();
-    auto pluginHost = host ? host->pluginHost() : nullptr;
-    if (!pluginHost) {
-        return;
-    }
-    auto registry = pluginHost->broadcasts();
-    if (!registry) {
-        return;
-    }
-    std::weak_ptr<HostEndpoint> weakSelf = shared_from_this();
-    for (auto& [transport, conn] : connections_) {
-        auto& state = conn.broadcastWatch;
-        const auto pending = state.pending.find(id);
-        if (pending == state.pending.end()) {
-            continue;
-        }
-        state.pending.erase(pending);
-        if (state.tokens.contains(id)) {
-            continue;
-        }
-        const std::string name{id};
-        const uint64_t    token = registry->subscribe(
-            name,
-            "client",
-            [weakSelf, transport, name](std::string_view payload) {
-                auto sp = weakSelf.lock();
-                if (!sp) {
-                    return;
-                }
-                const std::string value{payload};
-                asio::post(sp->ex_, [sp, transport, name, value]() {
-                    sp->sendBroadcastValue(transport, name, value);
-                });
-            }
-        );
-        if (token == 0) {
-            continue;
-        }
-        state.tokens.emplace(name, token);
-        std::string value;
-        if (registry->read(name, &value)) {
-            sendBroadcastValue(transport, name, value);
-        }
-    }
-}
-
-void HostEndpoint::dropBroadcastWatch(const std::shared_ptr<AgentIOTransportBase>& transport) {
-    auto connIt = connections_.find(transport);
-    if (connIt == connections_.end()) {
-        return;
-    }
-    auto& state = connIt->second.broadcastWatch;
-    auto host = host_.lock();
-    if (auto pluginHost = host ? host->pluginHost() : nullptr) {
-        if (auto registry = pluginHost->broadcasts()) {
-            for (const auto& [id, token] : state.tokens) {
-                registry->unsubscribe(id, token);
-            }
-        }
-    }
-    state.tokens.clear();
-    state.pending.clear();
-}
-
 
 void HostEndpoint::submitLocalMessage(WireMessage msg, uint64_t reqId) {
     std::string agentId = "root";
@@ -2270,59 +1560,17 @@ void HostEndpoint::shutdownSession(const std::string& agentId, const std::string
 }
 
 void AgentEndpoint::stopSession(const std::string& sessionId) {
-    auto it = sessions_.find(sessionId);
-    if (it == sessions_.end()) {
-        return;
-    }
-    auto runtime = std::move(it->second);
-    sessions_.erase(it);
-    if (runtime) {
-        runtime->stop();
-        retiredSessions_.push_back(std::move(runtime));
-    }
+    sessions_.stopSession(sessionId);
 }
-
 void AgentEndpoint::stopSessions() {
-    auto runtimes = std::move(sessions_);
-    sessions_.clear();
-    for (auto& [sid, rt] : runtimes) {
-        (void)sid;
-        if (rt) {
-            rt->stop();
-            retiredSessions_.push_back(std::move(rt));
-        }
-    }
+    sessions_.stopAll();
 }
-
 bool AgentEndpoint::hasActiveWork() const {
-    for (const auto& [sid, rt] : sessions_) {
-        (void)sid;
-        if (rt && rt->turnActive()) {
-            return true;
-        }
-    }
-    return false;
+    return sessions_.hasActiveWork();
 }
-
 bool AgentEndpoint::hasRunningSessions() const {
-    // 退役列表在驱动循环退出后收缩
-    std::erase_if(retiredSessions_, [](const std::shared_ptr<SessionRuntime>& rt) {
-        return !rt || !rt->running();
-    });
-    for (const auto& [sid, rt] : sessions_) {
-        (void)sid;
-        if (rt && rt->running()) {
-            return true;
-        }
-    }
-    for (const auto& rt : retiredSessions_) {
-        if (rt && rt->running()) {
-            return true;
-        }
-    }
-    return false;
+    return sessions_.hasRunningSessions();
 }
-
 bool HostEndpoint::hasActiveWork() const {
     for (const auto& [agentId, ep] : agents_) {
         (void)agentId;
@@ -2341,6 +1589,37 @@ bool HostEndpoint::hasRunningSessions() const {
         }
     }
     return false;
+}
+
+int64_t HostEndpoint::allocateHostToolCallId() {
+    return nextHostToolCallId_++;
+}
+
+void HostEndpoint::registerHostToolPending(int64_t callId, const std::string& agentId) {
+    pendingHostToolAgent_[callId] = agentId;
+}
+
+void HostEndpoint::unregisterHostToolPending(int64_t callId) {
+    pendingHostToolAgent_.erase(callId);
+}
+
+std::shared_ptr<AgentIOTransportBase>
+    HostEndpoint::findHostToolTransport(const std::string& agentId, std::string_view name) const {
+    return connections_.findHostToolTransport(agentId, name);
+}
+
+std::vector<std::string>& HostEndpoint::hostToolsOf(
+    const std::shared_ptr<AgentIOTransportBase>& transport,
+    const std::string&                           agentId
+) {
+    return connections_.hostToolsOf(transport, agentId);
+}
+
+std::vector<std::string>* HostEndpoint::findHostTools(
+    const std::shared_ptr<AgentIOTransportBase>& transport,
+    const std::string&                           agentId
+) {
+    return connections_.findHostTools(transport, agentId);
 }
 
 std::shared_ptr<SessionRuntime>

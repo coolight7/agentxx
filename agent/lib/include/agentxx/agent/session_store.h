@@ -70,6 +70,10 @@ public:
     /// - [enableWriterLease] 是否对写连接启用跨进程写租约 (默认开启);
     ///   仅嵌入方在明确不需要互斥的场景才关闭
     explicit SessionStore(std::string rootDir = "", bool enableWriterLease = true);
+    ~SessionStore();
+
+    SessionStore(const SessionStore&)            = delete;
+    SessionStore& operator=(const SessionStore&) = delete;
 
     // ---- 会话消息状态 (session.db) ----
 
@@ -358,14 +362,10 @@ public:
     size_t shareStoreLastId(std::string_view sessionId, std::string_view ns) override;
 
     /// 当前根目录 (测试可校验路径)
-    const std::string& rootDir() const noexcept {
-        return rootDir_;
-    }
+    const std::string& rootDir() const noexcept;
 
     /// 是否对写连接启用跨进程写租约 (诊断/加载快照展示用)
-    bool writerLeaseEnabled() const noexcept {
-        return enableWriterLease_;
-    }
+    bool writerLeaseEnabled() const noexcept;
 
     /// 本程序支持的会话库 schema 版本 (写入时按相邻迁移链升到这个版本)
     static constexpr int schemaVersion() noexcept {
@@ -388,83 +388,10 @@ public:
 
 private:
 
-    struct SessionDbs {
-        agentxx::util::SqliteDb sessionDb;
-        /// 会话目录写租约 (跨进程互斥; 随连接一同释放, 见 [dbs])
-        std::shared_ptr<SessionWriterLease> writerLease;
-    };
-
-    /// 连接缓存条目 (含最近使用序号, 供 LRU 淘汰)
-    struct DbsEntry {
-        std::shared_ptr<SessionDbs> dbs{};
-        uint64_t                    lastUseSeq = 0;
-    };
-
-    /// 同时保持打开的会话数据库连接数上限
-    /// - 每个连接占用 fd + WAL + page cache, 进程内长期运行(会话很多)时会持续
-    ///   占用文件描述符 (Linux 默认 ulimit -n 常为 1024) 与内存
-    /// - 超出上限时按 LRU 关闭最久未使用的连接 (关闭后下次写入自动重开, 不丢数据)
-    static constexpr size_t kMaxOpenSessionDbs = 32;
-
-    /// 获取 (或懒创建) 指定 session 的数据库连接; 失败抛异常
-    /// - 仅写入路径调用: 读取路径在目录不存在时直接返回空数据, 避免
-    ///   为只读访问 (如 subagent/未开始会话) 创建目录与空 DB 文件
-    /// - 调用方必须持有 [mutex_]
-    SessionDbs& dbs(std::string_view sessionId);
-
-    /// LRU 淘汰: 连接数超出 [kMaxOpenSessionDbs] 时关闭最久未使用的连接
-    /// - 调用方必须持有 [mutex_]
-    void evictLruDbs();
-
-    /// 建表 + schema 迁移 (幂等)
-    /// - 版本低于 [kSchemaVersion] 时按相邻步骤迁移 (每步独立事务, 迁移前备份)
-    /// - 库版本高于本程序支持的版本时抛异常拒绝打开
-    /// - [dbFilePath] 会话库文件路径 (迁移备份用)
-    static void ensureSchema(agentxx::util::SqliteDb& sessionDb, const std::string& dbFilePath);
-
-    /// 读取 meta.schema_version (无该表/无该键时返回 0)
-    static int readSchemaVersion(agentxx::util::SqliteDb& sessionDb);
-
-    /// 写入 meta.schema_version (UPSERT)
-    static void writeSchemaVersion(agentxx::util::SqliteDb& sessionDb, int version);
-
-    /// 执行单个迁移步骤 (幂等; 由 [ensureSchema] 按顺序调用)
-    static void applyMigrationStep(agentxx::util::SqliteDb& sessionDb, int step);
-
-    /// 迁移前备份库文件 (仅库内已有表时执行; 失败只记日志, 不阻断迁移)
-    static void backupDbFile(
-        agentxx::util::SqliteDb& sessionDb,
-        const std::string&       dbFilePath,
-        int                      fromVersion
-    );
-
-    /// 迁移 view_message 的 msg_id 列与索引 (幂等; 老库 ALTER + 写回)
-    static void ensureViewMessageMsgIdColumn(agentxx::util::SqliteDb& sessionDb);
-
-    /// 迁移 usage 的 cache_write_prompt_tokens 列 (幂等; 老库 ALTER 补列)
-    static void ensureUsageCacheWriteColumn(agentxx::util::SqliteDb& sessionDb);
-
-    /// 迁移 share store 表的命名空间列 (幂等; 老表整份搬进 `tool` 命名空间)
-    static void ensureShareStoreNamespace(agentxx::util::SqliteDb& sessionDb);
-
-    /// 读取会话 meta 中单个键 (只读临时连接, 不取写租约; 无数据返回空串)
-    std::string readMetaValue(std::string_view sessionId, std::string_view key) const;
-
-    /// 记录某会话最近一次写失败原因 (调用方已持有 mutex_)
-    void noteWriteError(std::string_view sessionId, std::string error);
-
-    std::string rootDir_;
-    /// 是否启用跨进程写租约 (见构造函数说明)
-    bool enableWriterLease_ = true;
-    /// 最近一次写路径失败原因 (空 = 无失败; 见 [lastWriteError])
-    std::string        lastWriteError_;
-    /// 每个会话最近一次写失败原因 (写成功或重新打开时清掉该会话的记录)
-    std::map<std::string, std::string, std::less<>> sessionWriteErrors_;
-    mutable std::mutex mutex_;
-    /// key: 原始 sessionId (未清洗, 清洗仅用于目录名)
-    std::map<std::string, DbsEntry, std::less<>> dbs_;
-    /// 连接使用序号 (每次取用连接时自增, 值越大越新; 仅 [mutex_] 内访问)
-    uint64_t dbsUseSeq_ = 0;
+    /// 会话库连接、各表读写与目录检索的实现 (见 session_db.h / session_tables.h /
+    /// session_catalog.h; 本类只做对外入口与跨表读取的组合)
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 } // namespace agent

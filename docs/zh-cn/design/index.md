@@ -343,12 +343,20 @@ event / async_* 及延迟加载加载 (`ToolSkillSearchSubAgentTask` 模板类, 
 - 容错: 所有写入数据库失败仅记录错误日志, 不影响内存状态与对话主流程 (尽力而为持久化);
   读取路径在目录不存在时直接返回空, 不创建目录/空文件 (避免 subagent 等
   只读访问产生垃圾目录)
-- 连接缓存 (LRU): 写路径按 sessionId 缓存已打开的 `session.db` 连接
-  (`SessionStore::dbs_`), 同时保持打开的连接数上限 `kMaxOpenSessionDbs` (32),
-  超出时关闭最久未使用的连接 —— 每个连接占用 fd + WAL + page cache, 长期运行
-  (会话很多) 时不淘汰会持续占用文件描述符 (Linux 默认 `ulimit -n` 常为 1024)
-  直至无法打开新库; 淘汰只关连接不丢数据 (WAL 自动 checkpoint, 下次写入重开)
-- 线程安全: `SessionStore` 内部互斥锁保护; 常规使用下调用发生在 agent io
+- 组成: `SessionStore` 是对外入口; 内部由 `SessionDb` (`session_db.h/.cpp`: 连接缓存、写租约、
+  schema 迁移、事务与读写操作的公共流程)、各表读写对象 (`session_tables.h/.cpp`:
+  `ViewMessageTable` / `LlmContextTable` / `SessionInputTable` / `UsageTable` /
+  `ShareStoreTable`) 与会话目录检索 (`session_catalog.h/.cpp`: `SessionCatalog`, 列举/检索/标题)
+  组成
+- 连接缓存 (LRU): 写路径按 sessionId 缓存已打开的 `session.db` 连接 (由 `SessionDb` 管理),
+  同时保持打开的连接数上限 `kMaxOpenSessionDbs` (32), 超出时关闭最久未使用的连接 ——
+  每个连接占用 fd + WAL + page cache, 长期运行 (会话很多) 时不淘汰会持续占用文件描述符
+  (Linux 默认 `ulimit -n` 常为 1024) 直至无法打开新库; 淘汰只关连接不丢数据 (WAL 自动
+  checkpoint, 下次写入重开)
+- 只读路径: 每次打开临时只读连接 (不取写租约、不建目录/空库); 列举、分页与检索先取一份
+  目录快照, 再逐个目录读 meta, 扫描期间不加锁
+- 写失败记录: `SessionDb` 记录最近一次写失败原因与每个会话最近一次写失败原因
+- 线程安全: 写路径由 `SessionDb` 的内部互斥锁保护; 常规使用下调用发生在 agent io
   线程 (Session 绑定线程/工具执行), 锁仅在多线程并发访问时生效
 
 #### 共享存储 (share store) 与句柄
@@ -496,7 +504,11 @@ TUI [F3] 打开会话选择弹窗 → list_sessions 请求 (服务端把阻塞 I
   单线程无锁），连接不绑定会话；每个根在端点里有一个 `AgentEndpoint`（根挂载/卸载时创建/移除），
   每个会话一个按需创建的 `SessionRuntime`（轮次驱动、发布与关注状态；队列在 `SessionInbox`、
   delta 重放在 `DeltaReplayBuffer`、同步载荷在 `sync_builder`、中断与压缩应答在
-  `InterruptBroker`、断线宽限在 `GraceTimer`、输入记录在 `InputLedger`，见 `agent/io/` 下的同名头）。数据归属不变：权限中间件、会话表、会话总线、
+  `InterruptBroker`、断线宽限在 `GraceTimer`、输入记录在 `InputLedger`，见 `agent/io/` 下的同名头）。
+  端点内部按职责拆成成员对象: `HostEndpoint` 持连接表 (`ConnectionTable`)、关注集合
+  (`FocusTable`)、广播订阅 (`BroadcastWatchTable`) 与出站分发/会话观察者 (`SessionEventFanout`);
+  `AgentEndpoint` 持会话目录 (`AgentSessionDirectory`)、模型与权限状态 (`AgentModelPermissions`)
+  与 host tool 桥 (`AgentHostToolBridge`)。数据归属不变：权限中间件、会话表、会话总线、
   事件中心仍留在 `AgentContext`
 - **寻址**: 会话地址是 `(agentId, sessionId)`，agent 级消息带 `agentId`，连接级消息不带地址。
   `agentId` 取自 `AgentHost::roots()` 的 `MountedRoot::agentId`（内置根固定 `root`，插件根用
@@ -1728,18 +1740,24 @@ SessionRuntime + SessionIOAdapter (会话运行时与交给 BaseAgent 的轮次�
            会话不匹配回空页, count=0 用默认页大小 100)
 
 HostEndpoint / AgentEndpoint (服务端连接与路由; 每个 AgentHost 一个端点)
-    ├── connections_ → 每连接状态: role (Ui / Control), capabilities, 关注集合
-    │                    SessionKey{agentId, sessionId} → FocusState{historyTail},
-    │                    广播订阅, host tool 注册
-    ├── agents_ → agentId → AgentEndpoint (sessions_ / agent 级处理 / 订阅)
+    ├── connections_ (ConnectionTable) → 每连接状态: role (Ui / Control), capabilities,
+    │                    handshaken, 超时/缓冲覆盖参数, host tool 名表
+    ├── focuses_ (FocusTable) → 每连接关注集合 SessionKey{agentId, sessionId} → FocusState{historyTail}
+    ├── broadcastWatch_ (BroadcastWatchTable) → 每连接的进程级广播订阅 (tokens / pending)
+    ├── fanout_ (SessionEventFanout) → 出站分发 (publishSession / publishAll / replyOk / replyFail)
+    │                    与会话事件观察者
+    ├── agents_ → agentId → AgentEndpoint
+    │      ├── sessions_ (AgentSessionDirectory) → sessionId → SessionRuntime (+ 退役列表)
+    │      ├── modelPermissions_ (AgentModelPermissions) → 模型清单/增删、权限状态与权限事件订阅
+    │      ├── hostTools_ (AgentHostToolBridge) → host tool 调用/应答/注册表同步
+    │      └── routeSessionMessage() → 按 sessionId 找到/建出 SessionRuntime 再转发;
+    │             handleListSessions / RenameSession / ModelAdd / ModelRemove / PermissionSet /
+    │             HostToolRegister / HostToolUnregister / GetAppendComponentInfo / PluginDataUp
     ├── dispatchMessage(): hello / broadcast_watch / reply 在 host 级处理;
     │      agent 级按 agentId 找 AgentEndpoint; 会话级按 (agentId, sessionId) 转 SessionRuntime
     ├── 出站: publishSession (只发关注该会话的连接) / publishAgent / publishHost
     ├── replyOk / replyFail → 统一 WireReply (按请求 reqId 只回发起连接)
-    ├── 根挂载/卸载 → 更新 agents_, 广播 agent_list, 清掉该根的全部关注项
-    └── AgentEndpoint::routeSessionMessage() → 按 sessionId 找到/建出 SessionRuntime 再转发;
-           handleListSessions / RenameSession / ModelAdd / ModelRemove / PermissionSet /
-           HostToolRegister / HostToolUnregister / GetAppendComponentInfo / PluginDataUp
+    └── 根挂载/卸载 → 更新 agents_, 广播 agent_list, 清掉该根的全部关注项与 host tool 登记
 
 AgentIOTransportBase (传输层抽象)
     ├── connect(hello)     → 建立连接并发送握手
@@ -2269,9 +2287,13 @@ agent/
 │   │   │   │                     #   SyncPayload / ViewMessage (UI 展示消息, role 拆分子结构) /
 │   │   │   │                     #   AppendComponentNotification
 │   │   │   ├── model_registry.h  # ModelProviderRegistry (运行时模型切换)
-│   │   │   ├── session_store.h   # 会话 SQLite 持久化: 单库 session.db
-│   │   │   │                     #   (view_message/llm_context/meta/store 四表, 含 share store KV),
+│   │   │   ├── session_store.h   # 会话 SQLite 持久化对外入口 (SessionStore; 内部由下层三组组成)
+│   │   │   │                     #   (view_message/llm_context/meta/store/usage/session_input 表),
 │   │   │   │                     #   按 sessionId 分目录, 读取路径不创建目录
+│   │   │   ├── session_db.h      # SessionDb (连接缓存 / 写租约 / schema 迁移 / 事务与读写公共流程)
+│   │   │   ├── session_tables.h  # 各表读写对象 (ViewMessageTable / LlmContextTable /
+│   │   │   │                     #   SessionInputTable / UsageTable / ShareStoreTable)
+│   │   │   ├── session_catalog.h # SessionCatalog (会话目录列举 / 分页 / 检索 / 标题与 meta)
 │   │   │   ├── prompt.h          # AgentPrompt / ToolPrompt 声明 (提示词文本在 src/agent/prompt.cpp,
 │   │   │   │                     #   含会话级占位符 ${work_dir}/${temp_dir}/${session_id})
 │   │   │   ├── training.h        # EvolutionTrainingAgent 进化训练 (变异/评估/优化/收敛检测)
@@ -2290,6 +2312,13 @@ agent/
 │   │   │       ├── host_endpoint.h   # HostEndpoint (连接表/关注集合/路由) + AgentEndpoint (每根) +
 │   │   │       │                     #   SessionRuntime (每会话: 轮次驱动/发布/关注状态, 部件见下) +
 │   │   │       │                     #   SessionIOAdapter (交给 BaseAgent 的轮次 io 口)
+│   │   │       ├── connection_table.h    # ConnectionTable (连接 / 角色 / 能力 / 握手 / 参数 / host tool 名表)
+│   │   │       ├── focus_table.h         # FocusTable (每连接关注集合与历史尾窗)
+│   │   │       ├── broadcast_watch_table.h # BroadcastWatchTable (进程级广播订阅状态与处理)
+│   │   │       ├── session_event_fanout.h  # SessionEventFanout (出站分发与会话事件观察者)
+│   │   │       ├── agent_session_directory.h # AgentSessionDirectory (根的会话运行时目录与退役列表)
+│   │   │       ├── agent_model_permissions.h # AgentModelPermissions (根的模型配置与权限状态)
+│   │   │       ├── agent_host_tool_bridge.h  # AgentHostToolBridge (根的 host tool 调用与应答)
 │   │   │       ├── session_inbox.h   # SessionInbox (消息队列/队列状态/collect 合并)
 │   │   │       ├── delta_replay_buffer.h # DeltaReplayBuffer (按 seq 追加的增量重放缓冲)
 │   │   │       ├── sync_builder.h    # sync_builder (完整 / 尾窗 / 增量补拉的同步载荷构建)
@@ -2732,14 +2761,19 @@ CodeAgent (继承 BaseAgent)
       (planning/worktree 为插件+工具形态, 非中间件)
 
 HostEndpoint (每个 AgentHost 一个; host io 线程单线程无锁)
-  ├── connections_ (transport → 角色 / 能力 / 关注集合 / 广播订阅 / host tool)
-  ├── agents_ → AgentEndpoint (每根: sessions_ / agent 级处理 / 订阅)
-  │     └── SessionRuntime (每会话, 按需创建; BaseAgent.runTurnAsync 经 SessionIOAdapter)
-  │           ├── inbox_ (SessionInbox: 消息队列 / 队列状态 / collect 合并窗口)
-  │           ├── deltaBuffer_ (DeltaReplayBuffer: 断线缓冲, 按条数上限)
-  │           ├── interruptBroker_ (中断询问 pending/超时 + 压缩应答)
-  │           ├── graceTimer_ (断线宽限定时器) / ledger_ (InputLedger: 输入记录持久化)
-  │           └── 发布 / 展示历史同步 / 后台任务快照
+  ├── connections_ (ConnectionTable: transport / 角色 / 能力 / 握手 / 参数 / host tool 名表)
+  ├── focuses_ (FocusTable: 关注集合) / broadcastWatch_ (BroadcastWatchTable: 广播订阅)
+  ├── fanout_ (SessionEventFanout: 出站分发与会话事件观察者)
+  ├── agents_ → AgentEndpoint
+  │     ├── sessions_ (AgentSessionDirectory) → SessionRuntime (每会话, 按需创建)
+  │     │     └── SessionRuntime (BaseAgent.runTurnAsync 经 SessionIOAdapter)
+  │     │           ├── inbox_ (SessionInbox: 消息队列 / 队列状态 / collect 合并窗口)
+  │     │           ├── deltaBuffer_ (DeltaReplayBuffer: 断线缓冲, 按条数上限)
+  │     │           ├── interruptBroker_ (中断询问 pending/超时 + 压缩应答)
+  │     │           ├── graceTimer_ (断线宽限定时器) / ledger_ (InputLedger: 输入记录持久化)
+  │     │           └── 发布 / 展示历史同步 / 后台任务快照
+  │     ├── modelPermissions_ (AgentModelPermissions: 模型清单/增删、权限状态)
+  │     └── hostTools_ (AgentHostToolBridge: host tool 调用与应答)
   ├── AgentServer → serveTransport (WS 连接或进程内 channel)
   └── ControlPlane (命令实现直连 AgentEndpoint / SessionRuntime; 会话事件经观察者回调)
 

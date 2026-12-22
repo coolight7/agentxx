@@ -286,9 +286,39 @@
     `summarization session_sync agent`、`event_bridge tui_stream view_replica session_sync
     input_delivery`、`plugin_agent_runtime plugin_example_runtime config_loader config_keys …`
     均全绿；`boundaries` 24 条规则全绿。
-- 未完成（转入后续批次或另开任务）：A-1 / A-22（`SessionStore` 按职责拆分与样板合并）、
-  B-3 / B-4（`AgentEndpoint` / `HostEndpoint` 按连接表 / 关注集合 / 广播订阅 / 出站分发拆成员
-  对象）。
+- 后续补齐（2026-12-22，第 2 批收尾）：
+  - `SessionStore` 拆分与样板合并（A-1 / A-22）：`SessionStore` 改为对外入口（pimpl），内部由
+    `SessionDb`（`session_db.h/.cpp`：写连接缓存与 LRU、跨进程写租约、schema 迁移、
+    `openRead`/`readOp`/`writeOp`/`accessOp`/`existingOp` 公共流程、`runTransaction`、
+    写失败记录）、各表读写对象（`session_tables.h/.cpp`：`ViewMessageTable`、`LlmContextTable`、
+    `SessionInputTable`、`UsageTable`、`ShareStoreTable`）与会话目录检索
+    （`session_catalog.h/.cpp`：`SessionCatalog` 负责列举/分页/检索/标题与 meta 读取）组成；
+    `ShareStoreBackend` 只保留转发。只读方法改走临时只读连接（不取写租约、不建目录），
+    `loadSession` 仍用同一只读连接分段恢复；`listSessions` / `listSessionsPage` / `searchSessions`
+    先取目录快照，再逐个目录读 meta，扫描期间不再持锁。
+  - 端点成员拆分（B-3 / B-4）：新增 `connection_table.h/.cpp`（`ConnectionTable`：连接、
+    角色、能力、握手、覆盖参数、host tool 名表；`ClientRole` / `ConnectionState` 移入）、
+    `focus_table.h/.cpp`（`FocusTable`：关注集合与 `SessionKey` / `FocusState`）、
+    `broadcast_watch_table.h/.cpp`（`BroadcastWatchTable`：每连接广播订阅状态及
+    watch/declared/drop 处理）、`session_event_fanout.h/.cpp`（`SessionEventFanout`：
+    会话事件观察者、定向发送、按关注集合与全员推送、统一应答）；`HostEndpoint` 只保留
+    生命周期与路由，host tool 调用号与回话路由仍由端点统一分配，用窄接口供调用桥使用。
+    `AgentEndpoint` 拆出 `agent_session_directory.h/.cpp`（`AgentSessionDirectory`：
+    运行时取/建、停止、退役列表、活动与运行状态）、`agent_model_permissions.h/.cpp`
+    （`AgentModelPermissions`：模型清单/增删、权限状态与权限事件订阅）、
+    `agent_host_tool_bridge.h/.cpp`（`AgentHostToolBridge`：host tool 调用、应答、
+    挂起项与注册表同步）；`AgentEndpoint` 保留 agent 级协议处理、路由与插件事件转发。
+  - 文档：中英文 `design/index.md` 同步会话存储组成、端点成员对象、结构图与目录树。
+  - 验证：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn` 跑
+    `session_schema session_persistence storage_consistency persist_semantics session_admin
+    input_delivery share_store`（1394 通过）、`remote_agent shutdown_stages input_delivery
+    cancel agent_host session_sync event_bridge`（1165 通过）、`boundaries control_commands
+    session_admin session_persistence session_schema storage_consistency persist_semantics
+    share_store websocket jsonl_mode client_plugins tui_settings view_replica event_subagent
+    async_work`（4050 通过，`boundaries` 24 条规则全绿）、`boundaries plugin_runtime
+    plugin_agent_runtime plugin_feature plugin_host_mount plugin_multi_mount feature_points
+    tui_stream agent summarization session_sync`（2403 通过）。
+- 未完成：无。
 
 ### 第 3 批：插件框架与插件管理器
 

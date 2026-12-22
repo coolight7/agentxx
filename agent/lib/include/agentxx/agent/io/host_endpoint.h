@@ -9,6 +9,13 @@
 #include "agentxx/agent/io/service_result.h"
 #include "agentxx/agent/io/sync_builder.h"
 #include "agentxx/agent/io/wire_protocol.h"
+#include "agentxx/agent/io/connection_table.h"
+#include "agentxx/agent/io/focus_table.h"
+#include "agentxx/agent/io/broadcast_watch_table.h"
+#include "agentxx/agent/io/session_event_fanout.h"
+#include "agentxx/agent/io/agent_session_directory.h"
+#include "agentxx/agent/io/agent_model_permissions.h"
+#include "agentxx/agent/io/agent_host_tool_bridge.h"
 #include "agentxx/agent/session_input_sink.h"
 #include "asio/any_io_executor.hpp"
 #include "asio/awaitable.hpp"
@@ -52,30 +59,6 @@ class AgentHost;
 class HostEndpoint;
 class AgentEndpoint;
 class SessionRuntime;
-
-/// 会话地址: 根 id + 该根下的会话 id
-struct SessionKey {
-    std::string agentId;
-    std::string sessionId;
-
-    bool operator<(const SessionKey& other) const noexcept {
-        if (agentId != other.agentId) {
-            return agentId < other.agentId;
-        }
-        return sessionId < other.sessionId;
-    }
-    bool operator==(const SessionKey& other) const noexcept {
-        return agentId == other.agentId && sessionId == other.sessionId;
-    }
-};
-
-/// 连接角色
-enum class ClientRole : uint8_t {
-    /// 界面/交互端点 (终端界面、远程客户端): 参与"还有没有存活的界面连接"判断
-    Ui = 0,
-    /// 控制面/命令面角色 (不参与上述判断)
-    Control = 1,
-};
 
 /// host 端点的配置 (连接级与每会话运行时共用的默认值)
 struct EndpointConfig {
@@ -703,9 +686,9 @@ public:
 
 private:
 
+    friend class AgentModelPermissions;
+
     void subscribeAgentEvents();
-    void subscribePermissionEvents(const std::shared_ptr<agentxx::events::EventBus>& bus);
-    agentxx::middleware::PermissionMiddlewareHandle* permissionMiddleware() const;
     void publishAgent(WireMessage msg);
 
     /// 只弱引用端点: HostEndpoint::agents_ 持有本对象, 强引用会形成环
@@ -713,25 +696,19 @@ private:
     std::weak_ptr<HostEndpoint> endpoint_;
     std::string                 agentId_;
     std::weak_ptr<BaseAgent>    agent_;
-    std::map<std::string, std::shared_ptr<SessionRuntime>, std::less<>> sessions_;
-    /// 已停止但驱动循环可能还没退出的运行时 (收尾等待与计数用; 退出后自动清掉)
-    mutable std::vector<std::shared_ptr<SessionRuntime>> retiredSessions_;
 
-    bool   busSubscribed_     = false;
-    size_t pluginSubId_       = 0;
-    size_t hostSubId_         = 0;
-    size_t fullAuthSubId_     = 0;
+    /// 模型配置与权限状态
+    AgentModelPermissions modelPermissions_{*this};
+    /// host tool 调用桥 (调用号、挂起应答与注册表同步)
+    AgentHostToolBridge hostTools_{*this};
+    /// 会话运行时目录 (取/建、停止与退役列表; 最后声明, 析构时先停止运行时)
+    AgentSessionDirectory sessions_;
+
+    bool   busSubscribed_ = false;
+    size_t pluginSubId_   = 0;
+    size_t hostSubId_     = 0;
     /// 上行 plugin_data_up 对端缺失警告冷却 (按插件名)
     std::map<std::string, std::chrono::steady_clock::time_point, std::less<>> uplinkWarnAt_;
-
-    /// 等 host tool 结果的通道 (按服务端分配的 reqId)
-    using HostToolRespChannel
-        = asio::experimental::concurrent_channel<void(utilxx_base::AsioErrorCode, WireReply)>;
-    struct PendingHostToolCall {
-        std::shared_ptr<HostToolRespChannel> ch;
-        std::string                          name;
-    };
-    std::map<int64_t, PendingHostToolCall> pendingHostToolCalls_;
 };
 
 // ---------------------------------------------------------------------------
@@ -744,6 +721,8 @@ private:
 
 class HostEndpoint : public std::enable_shared_from_this<HostEndpoint> {
     friend class AgentEndpoint;
+    friend class AgentHostToolBridge;
+    friend class BroadcastWatchTable;
 
 public:
 
@@ -756,39 +735,14 @@ public:
         std::optional<WireMessage> firstMessage;
     };
 
-    /// 一条连接上某个关注会话的状态
-    struct FocusState {
-        int32_t historyTail = -1; ///< -1 = 用服务端默认值
-    };
+    /// 一条连接上某个关注会话的状态 (实现见 focus_table.h)
+    using FocusState = agentxx::agent::FocusState;
 
-    /// 进程级广播订阅状态
-    struct BroadcastWatchState {
-        std::map<std::string, uint64_t, std::less<>> tokens;
-        std::set<std::string, std::less<>>           pending;
-    };
+    /// 进程级广播订阅状态 (实现见 broadcast_watch_table.h)
+    using BroadcastWatchState = agentxx::agent::BroadcastWatchState;
 
-    /// 一条连接的状态 (只在本端点的 io 线程访问)
-    struct ConnectionState {
-        std::shared_ptr<AgentIOTransportBase> transport;
-        ClientRole                            role = ClientRole::Ui;
-        std::vector<std::string>              capabilities;
-        bool                                  handshaken = false;
-        std::chrono::milliseconds             interruptTimeout = std::chrono::milliseconds{-1};
-        size_t                                deltaBufferCap = 0;
-        std::map<SessionKey, FocusState>      focus;
-        BroadcastWatchState                   broadcastWatch;
-        /// 该连接注册的 host tool (agentId -> 工具名)
-        std::map<std::string, std::vector<std::string>, std::less<>> hostTools;
-
-        bool hasCapability(std::string_view cap) const {
-            for (const auto& c : capabilities) {
-                if (c == cap) {
-                    return true;
-                }
-            }
-            return false;
-        }
-    };
+    /// 一条连接的状态 (实现见 connection_table.h)
+    using ConnectionState = agentxx::agent::ConnectionState;
 
     static std::shared_ptr<HostEndpoint>
         create(std::shared_ptr<AgentHost> host, EndpointConfig config);
@@ -859,11 +813,7 @@ public:
 
     /// 会话事件的观察者: 每条会话级推送都会调用一次 (控制面事件流用)
     /// - 在端点 io 线程上调用; 参数为会话地址与被推送的消息
-    using SessionEventObserver = std::function<void(
-        const std::string& agentId,
-        const std::string& sessionId,
-        const WireMessage& msg
-    )>;
+    using SessionEventObserver = SessionEventFanout::SessionEventObserver;
 
     /// 注册会话事件观察者, 返回编号 (0 = 失败)
     size_t addSessionEventObserver(SessionEventObserver observer);
@@ -941,6 +891,33 @@ public:
     /// 连接断开: 清掉它的关注项、广播订阅与 host tool 注册
     void onDisconnect(const std::shared_ptr<AgentIOTransportBase>& transport);
 
+    // ----- host tool 调用 (供 AgentHostToolBridge 使用) -----
+
+    /// 分配一个端点范围内唯一的调用号 (全部根共用)
+    int64_t allocateHostToolCallId();
+
+    /// 登记调用号所属的根 (供应答路由)
+    void registerHostToolPending(int64_t callId, const std::string& agentId);
+
+    /// 清掉调用号的路由登记
+    void unregisterHostToolPending(int64_t callId);
+
+    /// 找一条注册了该 host tool 且存活的连接
+    std::shared_ptr<AgentIOTransportBase>
+        findHostToolTransport(const std::string& agentId, std::string_view name) const;
+
+    /// 该连接在某个根下登记的 host tool 名表 (没有时创建空表)
+    std::vector<std::string>& hostToolsOf(
+        const std::shared_ptr<AgentIOTransportBase>& transport,
+        const std::string&                           agentId
+    );
+
+    /// 该连接在某个根下登记的 host tool 名表 (未登记返回空指针)
+    std::vector<std::string>* findHostTools(
+        const std::shared_ptr<AgentIOTransportBase>& transport,
+        const std::string&                           agentId
+    );
+
     /// 本地投递一条消息 (没有连接: 应答丢弃; 无客户端端点的本地运行壳用)
     void submitLocalMessage(WireMessage msg, uint64_t reqId = 0);
 
@@ -990,10 +967,6 @@ private:
         const std::shared_ptr<AgentIOTransportBase>& transport,
         const WireHello&                             hello
     );
-    void handleBroadcastWatch(
-        const std::shared_ptr<AgentIOTransportBase>& transport,
-        const WireBroadcastWatch&                    req
-    );
     void handleSessionFocus(
         const std::shared_ptr<AgentIOTransportBase>& transport,
         const WireSessionFocus&                      req
@@ -1005,13 +978,6 @@ private:
     void handleHostToolReply(
         const std::shared_ptr<AgentIOTransportBase>& transport,
         const WireReply&                             reply
-    );
-    void handleBroadcastDeclared(std::string_view id);
-    void dropBroadcastWatch(const std::shared_ptr<AgentIOTransportBase>& transport);
-    void sendBroadcastValue(
-        const std::shared_ptr<AgentIOTransportBase>& transport,
-        const std::string&                           id,
-        std::string_view                             payload
     );
     void sendAgentListTo(const std::shared_ptr<AgentIOTransportBase>& transport);
     std::vector<WirePluginInfo> loadedPluginInfos() const;
@@ -1030,9 +996,14 @@ private:
     EndpointConfig           config_;
     asio::any_io_executor    ex_;
 
-    /// 连接表
-    std::map<std::shared_ptr<AgentIOTransportBase>, ConnectionState, std::owner_less<>>
-        connections_;
+    /// 连接表 (transport / 角色 / 能力 / 握手 / host tool 名表)
+    ConnectionTable connections_;
+    /// 关注集合 (每条连接关注的会话与历史窗口)
+    FocusTable focuses_;
+    /// 进程级广播订阅状态与处理
+    BroadcastWatchTable broadcastWatch_{*this};
+    /// 出站分发与会话事件观察者
+    SessionEventFanout fanout_{connections_, focuses_};
     /// 根分组 (agentId -> AgentEndpoint)
     std::map<std::string, std::shared_ptr<AgentEndpoint>, std::less<>> agents_;
     /// 根清单快照 (挂载时填, 卸载时删)
@@ -1041,9 +1012,6 @@ private:
     std::map<int64_t, std::string, std::less<>> pendingHostToolAgent_;
     /// host_tool_call 调用号 (全部根共用, 回话按调用号定位到发起根)
     int64_t                                    nextHostToolCallId_ = 1;
-    /// 会话事件观察者 (编号 -> 回调; 控制面事件流用)
-    std::map<size_t, SessionEventObserver> sessionObservers_;
-    size_t                                 nextSessionObserverId_ = 1;
 };
 
 } // namespace agent

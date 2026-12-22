@@ -185,7 +185,10 @@ Stacked middleware architecture intercepting execution before and after Graph no
   - `BaseAgent::runTurnAsync`: Persists authoritative final `llmMessages` at turn end and flushes unwritten `viewMessages`.
   - `AgentContext::store` (`ValueStore`): the single read/write entry for the shared store, see "Shared Store and Handles" below.
 - Fault Tolerance: Database write failures log errors without interrupting conversational flow (best-effort persistence). Reads against non-existent directories return empty results without creating empty directories or files.
-- Thread Safety: Internal mutexes protect `SessionStore`; under standard usage, invocations occur on the agent IO thread.
+- Composition: `SessionStore` is the public entry; it is built from `SessionDb` (`session_db.h/.cpp`: connection cache, write lease, schema migration, transactions and the shared read/write flow), table read/write objects (`session_tables.h/.cpp`: `ViewMessageTable` / `LlmContextTable` / `SessionInputTable` / `UsageTable` / `ShareStoreTable`) and session catalogue queries (`session_catalog.h/.cpp`: `SessionCatalog` for listing / search / title).
+- Read paths open a temporary read-only connection each time (no write lease, no empty directory or database). Listing, paging and search take a directory snapshot first and then read each directory's meta without holding a lock during the scan.
+- Write failure marks: `SessionDb` keeps the latest write failure and the latest failure per session.
+- Thread Safety: write paths are protected by `SessionDb`'s internal mutex; under standard usage, invocations occur on the agent IO thread.
 
 #### Shared Store and Handles
 
@@ -299,7 +302,7 @@ Parent Agent LLM calls agentxx_subagent (single task = tasks array with 1 item, 
 ### Remote Communication
 
 - **WebSocket Service**: `AgentServer` provides WebSocket services with token authentication; after the token is accepted the connection is handed to `host->endpoint()->serveTransport(transport)` (in-process connections take the same path).
-- **Connections belong to the process (`HostEndpoint`)**: every `AgentHost` has one `HostEndpoint` (host io thread, single-threaded, lock-free); a connection is not bound to a session. Each root has an `AgentEndpoint` (created/removed when the root is mounted/unmounted); each session gets a `SessionRuntime` created on demand (turn driver, publishing and focus state; its parts live in `SessionInbox` for the message queue and collect window, `DeltaReplayBuffer` for delta replay, `sync_builder` for sync payloads, `InterruptBroker` for interrupts and compact acks, `GraceTimer` for the disconnect grace period and `InputLedger` for input records). Data ownership is unchanged: permission middleware, session tables, session bus and event hub stay in `AgentContext`.
+- **Connections belong to the process (`HostEndpoint`)**: every `AgentHost` has one `HostEndpoint` (host io thread, single-threaded, lock-free); a connection is not bound to a session. Each root has an `AgentEndpoint` (created/removed when the root is mounted/unmounted); each session gets a `SessionRuntime` created on demand (turn driver, publishing and focus state; its parts live in `SessionInbox` for the message queue and collect window, `DeltaReplayBuffer` for delta replay, `sync_builder` for sync payloads, `InterruptBroker` for interrupts and compact acks, `GraceTimer` for the disconnect grace period and `InputLedger` for input records). The endpoint keeps its state in member objects: `HostEndpoint` owns the connection table (`ConnectionTable`), focus set (`FocusTable`), broadcast subscriptions (`BroadcastWatchTable`) and outbound dispatch / session observers (`SessionEventFanout`); `AgentEndpoint` owns the session directory (`AgentSessionDirectory`), model and permission state (`AgentModelPermissions`) and host tool bridge (`AgentHostToolBridge`). Data ownership is unchanged: permission middleware, session tables, session bus and event hub stay in `AgentContext`.
 - **Addressing**: a session address is `(agentId, sessionId)`; agent-level messages carry `agentId`, connection-level messages carry no address. `agentId` comes from `MountedRoot::agentId` in `AgentHost::roots()` (the built-in root is `root`, plugin roots use the `rootId` given by the plugin); only roots are addressable, subagents are internal. The client takes the root with `primary=true` from `hello_ack.agents` as its default root; mounting, unmounting or renaming a root broadcasts `agent_list` to every connection.
 - **Focus set (`session_focus` / `session_unfocus`)**: one connection can focus several sessions at once (across roots). `session_focus{agentId, sessionId, lastSeq, afterViewSeq, historyTail, language}` adds the session to the focus set (or refreshes its parameters): it replies `reply` (`data: {workDir, title}`) first, then pushes this session's state to that connection only — `sync` (full / tail window / incremental backfill / delta replay), `model_info`, `context_stats`, `async_works`, `queue_update` (when the capability is declared) and unresolved `interrupt_request`s; when this is the first session of the root that this connection focuses, `model_list` and `permission_state` are sent as well. Focus only decides which session messages are received; requests are routed by address regardless of focus (the reply goes to the requesting connection). `session_unfocus` removes the session from the focus set; its pushes stop.
 - **Wire Protocol (v6)**: bidirectional JSON message protocol. **The full message catalogue and field table live in [wire-protocol-fields.md](../../zh-cn/design/wire-protocol-fields.md)** (generated; the `wire_schema` test compares it byte for byte). Conventions: `{"type": "<type>", "reqId"?, "agentId"?, "sessionId"?, ...payload}`; every request carries a `reqId` and always gets exactly one `reply{reqId, ok, reason?, error?, data?}` (failure reasons come from `WireReplyReason`, e.g. `agent_not_found` / `invalid_args` / `invalid_state` / `io_error`; connection-level errors use `error{code, message}`); pushes carry no `reqId`. Message groups:
@@ -1136,19 +1139,25 @@ SessionRuntime + SessionIOAdapter (session runtime and the turn output port hand
            page, count=0 uses the default page size 100)
 
 HostEndpoint / AgentEndpoint (server connections and routing; one endpoint per AgentHost)
-    ├── connections_ → per-connection state: role (Ui / Control), capabilities, focus set
-    │                    SessionKey{agentId, sessionId} → FocusState{historyTail},
-    │                    broadcast subscriptions, host tool registrations
-    ├── agents_ → agentId → AgentEndpoint (sessions_ / agent-level handling / subscriptions)
+    ├── connections_ (ConnectionTable) → per-connection state: role (Ui / Control), capabilities,
+    │                    handshaken, timeout/buffer overrides, host tool names
+    ├── focuses_ (FocusTable) → per-connection focus set SessionKey{agentId, sessionId} → FocusState{historyTail}
+    ├── broadcastWatch_ (BroadcastWatchTable) → per-connection process broadcast subscriptions
+    ├── fanout_ (SessionEventFanout) → outbound dispatch (publishSession / publishAll / replyOk / replyFail)
+    │                    and session event observers
+    ├── agents_ → agentId → AgentEndpoint
+    │      ├── sessions_ (AgentSessionDirectory) → sessionId → SessionRuntime (+ retired list)
+    │      ├── modelPermissions_ (AgentModelPermissions) → model list/add/remove, permission state and events
+    │      ├── hostTools_ (AgentHostToolBridge) → host tool calls / replies / registry sync
+    │      └── routeSessionMessage() → finds/creates SessionRuntime by sessionId and forwards;
+    │             handleListSessions / RenameSession / ModelAdd / ModelRemove / PermissionSet /
+    │             HostToolRegister / HostToolUnregister / GetAppendComponentInfo / PluginDataUp
     ├── dispatchMessage(): hello / broadcast_watch / reply are handled at host level;
     │      agent-level messages look up AgentEndpoint by agentId; session-level messages go
     │      to SessionRuntime by (agentId, sessionId)
     ├── outbound: publishSession (only connections focusing the session) / publishAgent / publishHost
     ├── replyOk / replyFail → uniform WireReply (matched by reqId, only to the requesting connection)
-    ├── root mount/unmount → updates agents_, broadcasts agent_list, clears all focus entries of the root
-    └── AgentEndpoint::routeSessionMessage() → finds/creates SessionRuntime by sessionId and forwards;
-           handleListSessions / RenameSession / ModelAdd / ModelRemove / PermissionSet /
-           HostToolRegister / HostToolUnregister / GetAppendComponentInfo / PluginDataUp
+    └── root mount/unmount → updates agents_, broadcasts agent_list, clears all focus entries and host tools of the root
 
 AgentIOTransportBase (Transport Layer Abstraction)
     ├── connect(hello)     → Establishes transport connection and sends initial handshake
@@ -1525,9 +1534,13 @@ agent/
 │   │   │   │                     #   ViewMessage (UI presentation message with role-specific substructures) /
 │   │   │   │                     #   ChainHash / AppendComponentNotification
 │   │   │   ├── model_registry.h  # ModelProviderRegistry (runtime model switching)
-│   │   │   ├── session_store.h   # Session SQLite persistence: single database session.db
-│   │   │   │                     #   (view_message/llm_context/meta/store four tables, including share store KV),
+│   │   │   ├── session_store.h   # Session SQLite persistence public entry (SessionStore; built from three layers)
+│   │   │   │                     #   (view_message/llm_context/meta/store/usage/session_input tables),
 │   │   │   │                     #   partitioned by sessionId directory, read paths never create empty directories
+│   │   │   ├── session_db.h      # SessionDb (connection cache / write lease / schema migration / transactions and op flow)
+│   │   │   ├── session_tables.h  # table read/write objects (ViewMessageTable / LlmContextTable /
+│   │   │   │                     #   SessionInputTable / UsageTable / ShareStoreTable)
+│   │   │   ├── session_catalog.h # SessionCatalog (session directory listing / paging / search / title and meta)
 │   │   │   ├── prompt.h          # AgentPrompt / ToolPrompt declarations (prompt text lives in
 │   │   │   │                     #   src/agent/prompt.cpp, with session placeholders
 │   │   │   │                     #   ${work_dir}/${temp_dir}/${session_id})
@@ -1546,6 +1559,13 @@ agent/
 │   │   │       ├── host_endpoint.h   # HostEndpoint (host-level connection endpoint: connections / focus set / routing) +
 │   │   │       │                    #   AgentEndpoint (per root) + SessionRuntime (per session: turn driver, publishing,
 │   │   │       │                    #   focus state; its parts are listed below) + SessionIOAdapter (turn io port for BaseAgent)
+│   │   │       ├── connection_table.h    # ConnectionTable (connection / role / capabilities / handshake / overrides / host tools)
+│   │   │       ├── focus_table.h         # FocusTable (per-connection focus set and history tail)
+│   │   │       ├── broadcast_watch_table.h # BroadcastWatchTable (process broadcast subscription state and handling)
+│   │   │       ├── session_event_fanout.h  # SessionEventFanout (outbound dispatch and session event observers)
+│   │   │       ├── agent_session_directory.h # AgentSessionDirectory (per-root session runtimes and retired list)
+│   │   │       ├── agent_model_permissions.h # AgentModelPermissions (per-root model configuration and permission state)
+│   │   │       ├── agent_host_tool_bridge.h  # AgentHostToolBridge (per-root host tool calls and replies)
 │   │   │       ├── session_inbox.h   # SessionInbox (message queue / queue state / collect merge)
 │   │   │       ├── delta_replay_buffer.h # DeltaReplayBuffer (monotonic delta replay buffer)
 │   │   │       ├── sync_builder.h    # sync_builder (full / tail / incremental sync payloads)
@@ -1926,7 +1946,10 @@ CodeAgent (Inherits BaseAgent)
       (planning/worktree exist as plugins + tools rather than middlewares)
 
 HostEndpoint / AgentEndpoint / SessionRuntime (Remote session endpoint; one endpoint per AgentHost)
-  ├── HostEndpoint: connection table / focus set / routing; AgentEndpoint: per root
+  ├── HostEndpoint: connection table (ConnectionTable) / focus set (FocusTable) / broadcast subscriptions
+  │     (BroadcastWatchTable) / outbound dispatch and session observers (SessionEventFanout)
+  ├── AgentEndpoint: session directory (AgentSessionDirectory) / model and permission state
+  │     (AgentModelPermissions) / host tool bridge (AgentHostToolBridge)
   ├── SessionRuntime: per session (turn driver, publishing, focus state)
   │     ├── inbox_ (SessionInbox: message queue / queue state / collect merge window)
   │     ├── deltaBuffer_ (DeltaReplayBuffer: replay ring, capped by message count)
