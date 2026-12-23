@@ -398,6 +398,13 @@ asio::awaitable<TestResult>
             bool sawDocOrData = false;
             XX_TEST_EXPECT_TRUE(codeFilesComeFirst(out, sawDocOrData));
             XX_TEST_EXPECT_TRUE(sawDocOrData);
+            // 尾注只提真实存在的刷新方式, 不引导模型调用不存在的工具
+            XX_TEST_EXPECT_TRUE(out.find("agentxx_codegraph_index") == std::string::npos);
+            const auto missOut = (co_await tool->execute_async(utilxx_base::Json{
+                {"query", "zzz_no_such_symbol_9f3"}
+            })).text;
+            XX_TEST_EXPECT_TRUE(missOut.find("no match") != std::string::npos);
+            XX_TEST_EXPECT_TRUE(missOut.find("agentxx_codegraph_index") == std::string::npos);
             // Swift 夹具入库: 校验 .swift 走通提取路径。lang-swift 的 scanner 曾用
             // calloc(0, ...) 分配状态块 (长度为 0) 又读写其中的 4 字节计数, 解析 .swift
             // 即越界 —— Debug 的 ASan 会直接中止进程 (见 codegraph-cpp/CMakeLists.txt

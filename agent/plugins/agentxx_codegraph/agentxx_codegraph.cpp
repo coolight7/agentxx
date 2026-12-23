@@ -11,15 +11,24 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace agentxx_codegraph_plugin {
 
 using CodeGraphManager = agentxx_codegraph_plugin::CodeGraphManager;
+
+/// 注册的查询工具名 (提示词补全与启动日志共用, 数量由这张表推导)
+static const char* const kToolNames[] = {
+    "agentxx_codegraph_search",
+    "agentxx_codegraph_context",
+    "agentxx_codegraph_callers",
+    "agentxx_codegraph_callees",
+    "agentxx_codegraph_path",
+};
 
 struct HostConfig {
     /// 本插件数据目录 (`{data_dir}/plugins/data/agentxx_codegraph/`; 空 = 不写入磁盘)
@@ -199,14 +208,7 @@ static asio::awaitable<void>
     }
     std::string s{readResult.text()};
     agentxx::plugin::ArgReader promptArgs(s);
-    static const char*         kToolNames[] = {
-        "agentxx_codegraph_search",
-        "agentxx_codegraph_context",
-        "agentxx_codegraph_callers",
-        "agentxx_codegraph_callees",
-        "agentxx_codegraph_path",
-    };
-    codegraph::Json patch = codegraph::Json::object();
+    codegraph::Json            patch = codegraph::Json::object();
     codegraph::Json tools = codegraph::Json::object();
     bool            dirty = false;
     // 已有提示词经 ArgReader 原始 Json 判断是否存在
@@ -372,7 +374,8 @@ static std::string indexFooter(CodeGraphManager* m, bool empty) {
         return info.indexing
                    ? std::string{"\nwarning: CodeGraph is still indexing, results may be "
                                  "incomplete"}
-                   : std::string{"\n[index] no index yet: run `agentxx_codegraph_index` first"};
+                   : std::string{"\n[index] no index yet: the index builds in the "
+                                 "background after startup"};
     }
 
     const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -388,8 +391,7 @@ static std::string indexFooter(CodeGraphManager* m, bool empty) {
     }
     if (empty) {
         out += "\nno match. If you expected one, the index may be stale (see the build time "
-               "above): rebuild it with `agentxx_codegraph_index`, or check the spelling of the "
-               "name.";
+               "above): it refreshes on the next start, or check the spelling of the name.";
     }
     if (info.indexing) {
         out += "\nwarning: CodeGraph is still indexing, results may be incomplete";
@@ -1006,7 +1008,12 @@ static int codegraphAgentStartSetup(PluginCtx& ctx) {
         auto payloadSv   = agentxx::plugin::PluginStringView::from(payload.data(), payload.size());
         agentxx::plugin::publishPluginBroadcastNoWait(ctx.host, ctx.iface.broadcasts, statusTopic, payloadSv);
     }
-    pluginLog(ctx.host, ctx.iface.log, 2, "agentxx_codegraph started (6 tools)");
+    pluginLog(
+        ctx.host,
+        ctx.iface.log,
+        2,
+        fmt::format("agentxx_codegraph started ({} tools)", std::size(kToolNames))
+    );
     return 0;
 }
 

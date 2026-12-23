@@ -51,7 +51,6 @@
 #include <regex>
 #include <shared_mutex>
 #include <sstream>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -62,7 +61,6 @@
 #include "codegraph/extraction/extractor.h"
 #include "codegraph/graph/traverser.h"
 #include "codegraph/search/fts_search.h"
-#include "codegraph/sync/file_watcher.h"
 
 namespace agentxx_codegraph_plugin {
 
@@ -588,27 +586,14 @@ static std::string normalizePathStr(std::string_view p) {
 }
 
 static bool should_skip(std::string_view file_path) {
-    // agentxx 数据目录 (默认 ~/.agentxx): 索引时跳过
-    static const std::string kSkipAgentxx = "/.agentxx/";
-
+    // 以 `/.` 开头的路径段整体跳过: 覆盖 `.git`、`.agentxx` 等点开头目录
     fs::path    p(file_path);
     std::string path_str = p.generic_string();
     return path_str.find("/.") != std::string::npos
            || path_str.find("/node_modules/") != std::string::npos
            || path_str.find("/build/") != std::string::npos
            || path_str.find("/build-") != std::string::npos
-           || path_str.find("/__pycache__/") != std::string::npos
-           || path_str.find("/.git/") != std::string::npos
-           || path_str.find(kSkipAgentxx) != std::string::npos;
-}
-
-/// 是否为 git 规则文件 (.gitignore / .gitmodules)
-/// - 供文件监听识别: 规则文件变更时需失效 gitignore 规则缓存并重新解析
-static bool isGitRuleFile(std::string_view path) {
-    auto tail = [&](std::string_view name) {
-        return path.size() >= name.size() && path.substr(path.size() - name.size()) == name;
-    };
-    return tail("/.gitignore") || tail("/.gitmodules");
+           || path_str.find("/__pycache__/") != std::string::npos;
 }
 
 /// 广度优先遍历根目录, 边遍历边回调每个待索引的源文件 (应用全部过滤规则)
@@ -1037,7 +1022,6 @@ private:
     }
 
 public:
-public:
 
     /// - [sqliteDir] sqlite 数据目录 (为空使用默认 {dataDir}/sqlite/)
     /// - [config] 索引过滤配置 (加载路径/忽略路径/gitignore 开关)
@@ -1076,18 +1060,15 @@ public:
     }
 
     void shutdown() {
-        if (running_.load()) {
-            running_.store(false);
-            cv_.notify_all();
-            if (worker_thread_.joinable()) {
-                worker_thread_.join();
-            }
-            file_watcher_.reset();
-        }
+        // 持独占锁释放查询对象: 查询都在 shared_lock 内使用 db_ / traverser_ 等,
+        // 等它们退出后再释放, 不会留下悬空引用
+        std::unique_lock<std::shared_mutex> lock(mutex_);
+        running_.store(false);
         db_.reset();
         traverser_.reset();
         context_builder_.reset();
         fts_search_.reset();
+        index_path_.clear();
         // 清空 gitignore 匹配缓存: 重新 initialize (可能换项目根) 时
         // 避免旧项目的 .gitignore 规则残留污染新项目
         gitignore_cache_.clear();
@@ -1609,6 +1590,7 @@ public:
             }
         });
         if (ok && (resolved.size() + refs_to_delete.size() > 0)) {
+            invalidateCaches();
             const auto costMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                     std::chrono::steady_clock::now() - resolveStartAt
             )
@@ -1934,11 +1916,11 @@ public:
             }
             ok = catchError<bool>(
                 [&]() -> bool {
-                    result.total_files = static_cast<int64_t>(db_->get_all_files().size());
+                    result.total_files = db_->count_files();
                     return true;
                 },
                 [&](std::string errmsg) -> bool {
-                    result.error = fmt::format("get_all_files: {}", errmsg);
+                    result.error = fmt::format("count_files: {}", errmsg);
                     return false;
                 }
             );
@@ -2002,7 +1984,7 @@ public:
                 }
                 (void)catchError<bool>(
                     [&]() -> bool {
-                        info.files   = static_cast<int64_t>(db_->get_all_files().size());
+                        info.files   = db_->count_files();
                         info.symbols = db_->count_nodes();
                         return true;
                     },
@@ -2020,88 +2002,6 @@ public:
             info_fetched_at_ = std::chrono::steady_clock::now();
         }
         return info;
-    }
-
-    bool startFileWatcher(bool auto_reindex) {
-        std::unique_lock<std::shared_mutex> lock(mutex_);
-        if (!db_ || file_watcher_running_) {
-            return false;
-        }
-
-        // 监听根: 配置了加载路径时按列表监听; 否则按 autoLoadProjectRoot
-        // 决定是否监听项目根目录 (false 且无加载路径: 无监听范围)
-        std::vector<std::string> watch_roots;
-        if (!index_config_.loadPaths.empty()) {
-            watch_roots = index_config_.loadPaths;
-        } else if (index_config_.autoLoadProjectRoot) {
-            watch_roots.push_back(project_root_);
-        }
-        if (watch_roots.empty()) {
-            XX_LOGW("CodeGraphManager: no watch roots (loadPaths empty and load_cwd disabled), "
-                    "skip file watcher");
-            return false;
-        }
-
-        // 启动文件监听失败记录日志并返回 false
-        return catchError<bool>(
-            [&]() -> bool {
-                file_watcher_ = codegraph::FileWatcher::create(project_root_, &running_);
-                for (const auto& root : watch_roots) {
-                    file_watcher_->add_watch_recursive(root);
-                }
-
-                file_watcher_->set_callback([this,
-                                             auto_reindex](std::string_view path, uint32_t mask) {
-                    if (auto_reindex
-                        && (mask & (codegraph::FILE_EVENT_MODIFIED | codegraph::FILE_EVENT_CREATED)
-                        )) {
-                        // .gitignore/.gitmodules 变更: 失效规则缓存, 后续过滤
-                        // 按最新规则重新解析 (不直接索引规则文件本身)
-                        if (isGitRuleFile(path)) {
-                            gitignore_cache_.clear();
-                            return;
-                        }
-                        std::string lang = codegraph::detect_language(std::string{path});
-                        // 与完整/增量索引一致的过滤: 内置过滤 + ignorePaths + gitignore
-                        if (!lang.empty() && !this->isFileIgnored(std::string{path})) {
-                            this->indexFile(path, lang);
-                        }
-                    }
-                });
-
-                file_watcher_running_ = true;
-                running_.store(true);
-                worker_thread_ = std::thread([this]() {
-                    while (running_.load() && file_watcher_running_) {
-                        // poll 异常仅记录日志, 线程继续轮询
-                        catchError<bool>(
-                            [&]() -> bool {
-                                file_watcher_->poll(1000);
-                                return true;
-                            },
-                            [this](std::string errmsg) -> bool {
-                                XX_LOGE("CodeGraphManager: file watcher poll error: {}", errmsg);
-                                return false;
-                            }
-                        );
-                    }
-                    file_watcher_->stop();
-                });
-                return true;
-            },
-            [this](std::string errmsg) -> bool {
-                XX_LOGE("CodeGraphManager: startFileWatcher error: {}", errmsg);
-                return false;
-            }
-        );
-    }
-
-    void stopFileWatcher() {
-        std::unique_lock<std::shared_mutex> lock(mutex_);
-        file_watcher_running_ = false;
-        if (file_watcher_) {
-            file_watcher_->stop();
-        }
     }
 
     void setProgressCallback(IndexProgressCallback callback) {
@@ -2170,9 +2070,8 @@ public:
     }
 
     /// 单文件是否应被过滤 (内置过滤 + ignorePaths 正则 + gitignore 缓存)
-    /// - 供文件监听增量索引与收尾清理使用; 完整/增量索引走
-    ///   traverse_source_files 的遍历过滤 (gitignore 按层级加载),
-    ///   两者过滤规则保持一致
+    /// - 供收尾清理使用; 完整/增量索引走 traverse_source_files 的遍历过滤
+    ///   (gitignore 按层级加载), 两者过滤规则保持一致
     bool isFileIgnored(std::string_view file_path) {
         std::string s{file_path};
         if (should_skip(s)) {
@@ -2274,37 +2173,6 @@ public:
         });
     }
 
-    void indexFile(std::string_view file_path, std::string_view lang) {
-        if (!db_) {
-            return;
-        }
-
-        auto extractor = codegraph::create_extractor(std::string{lang});
-        if (!extractor) {
-            return;
-        }
-
-        std::ifstream ifs(std::string{file_path});
-        if (!ifs.is_open()) {
-            return;
-        }
-        std::string source((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-
-        // 锁策略同 indexDirectory: 文件解析锁外 (可与查询并发),
-        // 仅实际写库时短暂持独占锁
-        auto result = extractor->extract(std::string{file_path}, source);
-        {
-            std::unique_lock<std::shared_mutex> lock(mutex_);
-            if (!db_) {
-                return;
-            }
-            writeExtractionResult(file_path, lang, result);
-        }
-
-        // 单文件增量索引完成: 使查询缓存失效 (该文件相关查询需按新数据重算)
-        invalidateCaches();
-    }
-
     /// 公开 resolveReferences API 入口: resolveReferences 内部自行管理锁
     /// (shared_lock 只读计算 + unique_lock 事务写), 此处不再额外取锁
     bool resolveReferencesLocked() {
@@ -2312,7 +2180,7 @@ public:
     }
 
     /// 索引/文件/引用数据变更后使全部查询缓存失效 (LruCache generation+1)
-    /// - 仅由写路径 (indexDirectory / indexFile / resolveReferences) 调用,
+    /// - 由写路径 (indexDirectory / resolveReferences) 调用,
     ///   调用方须已持有独占锁; LruCache 内部自带互斥, 无锁嵌套问题
     void invalidateCaches() {
         search_cache_.invalidate();
@@ -2374,14 +2242,10 @@ private:
     std::unique_ptr<codegraph::GraphTraverser> traverser_;
     std::unique_ptr<codegraph::ContextBuilder> context_builder_;
     std::unique_ptr<codegraph::FtsSearch>      fts_search_;
-    std::unique_ptr<codegraph::FileWatcher>    file_watcher_;
 
-    std::thread             worker_thread_;
-    std::condition_variable cv_;
-    std::atomic<bool>       running_;
+    std::atomic<bool> running_;
     /// 索引是否进行中 (indexDirectory 生命周期内为 true; 查询侧提示用)
     std::atomic<bool> indexing_{false};
-    std::atomic<bool> file_watcher_running_{false};
     bool              needs_initialize_;
     /// sqlite 数据目录 ({dataDir}/sqlite; 主程序提供, 为空时 initialize 失败)
     std::string sqlite_dir_;
@@ -2391,7 +2255,7 @@ private:
     CodeGraphIndexConfig index_config_;
     /// ignorePaths 编译后的正则列表 (含通配符: glob 语义; 无通配符: 目录前缀)
     std::vector<std::regex> ignore_path_regexes_;
-    /// gitignore 匹配缓存 (供文件监听单文件增量索引; 与索引线程并发安全)
+    /// gitignore 匹配缓存 (收尾清理判断文件是否命中忽略规则; 自带互斥)
     GitIgnoreCache gitignore_cache_;
 
     IndexProgressCallback progress_callback_;
@@ -2403,9 +2267,6 @@ private:
 /// - [config] 索引过滤配置 (加载路径/忽略路径/gitignore 开关)
 CodeGraphManager::CodeGraphManager(std::string sqliteDir, CodeGraphIndexConfig config) :
     impl_(std::make_unique<Impl>(std::move(sqliteDir), std::move(config))) {
-    if (logSink_) {
-        impl_->setLogSink(logSink_);
-    }
 }
 
 void agentxx_codegraph_plugin::CodeGraphManager::setLogSink(LogSink sink) {
@@ -2479,14 +2340,6 @@ CodeGraphStatusResult CodeGraphManager::getStatus() {
 
 CodeGraphIndexInfo CodeGraphManager::getIndexInfo() {
     return impl_ ? impl_->getIndexInfo() : CodeGraphIndexInfo{};
-}
-
-bool CodeGraphManager::startFileWatcher(bool auto_reindex) {
-    return impl_->startFileWatcher(auto_reindex);
-}
-
-void CodeGraphManager::stopFileWatcher() {
-    impl_->stopFileWatcher();
 }
 
 void CodeGraphManager::setProgressCallback(IndexProgressCallback callback) {

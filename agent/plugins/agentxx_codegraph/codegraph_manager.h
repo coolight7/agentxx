@@ -57,7 +57,7 @@ struct CodeGraphIndexInfo {
 /// CodeGraph 索引过滤配置 (构造时传入, 默认值即全默认行为)
 struct CodeGraphIndexConfig {
     /// 加载(索引)路径列表 (绝对路径; 调用方负责按工作目录解析相对路径)
-    /// - 非空时 updateIndex/启动预热/文件监听按此列表执行 (可多个目录);
+    /// - 非空时 updateIndex/启动预热按此列表执行 (可多个目录);
     ///   为空时按 autoLoadProjectRoot 决定是否回退项目根目录
     std::vector<std::string> loadPaths;
     /// 忽略路径列表 (绝对路径, 支持 * 通配符; 命中即跳过)
@@ -68,8 +68,7 @@ struct CodeGraphIndexConfig {
     /// - 内置忽略 `.git` 元数据目录 (任意层级)
     bool useGitignore = true;
     /// loadPaths 为空时是否自动回退项目根目录 (yaml `codegraph.load_cwd`, 默认 true)
-    /// - false 且 loadPaths 为空: 无自动索引范围 (updateIndex 空操作,
-    ///   文件监听不启动), 仅 agentxx_codegraph_index 手动索引可用
+    /// - false 且 loadPaths 为空: 无自动索引范围 (updateIndex 空操作)
     bool autoLoadProjectRoot = true;
 };
 
@@ -124,9 +123,6 @@ public:
     ///   "本来就没有"与"索引旧了没扫到"
     /// - 统计值 5 秒内重复查询走缓存 (避免每次工具调用都去数一遍)
     CodeGraphIndexInfo getIndexInfo();
-
-    bool startFileWatcher(bool auto_reindex = true);
-    void stopFileWatcher();
 
     /// 索引进度回调 (由索引线程触发, 调用方须自行跨线程转发)
     /// - 流式遍历阶段: 每 kProgressNotifyBatch 个文件回调一次,
