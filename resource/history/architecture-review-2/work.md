@@ -1508,7 +1508,9 @@
   - 验证（Q-10）：`build_plugins.ps1 agentxx_javascript_engine` 通过；`agentxx_test --log-level warn -f plugins client_plugins` 全绿（2172 通过）。
   - Q-14 完成：`agentxx_javascript_engine.cpp` 补上接口表判空（`subscribeChannel` 需 `iface.broadcasts`、`unregisterTool` / `callTool` 需 `iface.tools` 对应成员、`getShareStore` 需 `iface.session`、`listPlugins` / `getPlugin` 需 `iface.plugins`、`add/removeSkillDir`、`add/removeMemoryFile`、`add/removeMcpServer` 需 `iface.resources` 对应成员、`getConfig` / `getPluginArgs` / `getLanguage` / `setLanguage` 需 `iface.config` 对应成员、`log` 在 `iface.log` 缺失时忽略，工具撤销动作检查 `toolsIface` / `unregister_tool`，`bridgeCall` 删掉未使用的 `host->vtable` 解引用）；`clientCbs_` 改为按注销完成回收：`retireClientCallbackByKeyOnJsThread` 标记失效并取出登记，注销类表调用（`unregisterCommand` / `unbindAction` / `cancelClientTimer` / `unregisterKeybind` 及四处回滚动作）在主程序确认受理后经 `releaseClientCallback` 摘除并释放，注册失败与绑定覆盖在完成时立即释放，未受理的登记留到引擎析构；`submitTableOpNoWait` 增加带完成通知的重载。
   - 验证（Q-14）：`build_plugins.ps1 agentxx_javascript_engine` 通过；`agentxx_test --log-level warn -f plugins client_plugins` 全绿（2172 通过）。
-  - 未完成：Q-1（JS 引擎单文件拆分）、Q-8 的音频阻塞调用中途取消（上游 C ABI 无取消入口，只在边界查取消）。
+  - Q-8 完成（音频部分）：`engines/audio_engine.cpp` 的 `AudioModelImpl::transcribe` / `speak` 在每个边界检查取消：`speak` 读入声音参考 WAV 后、`audiocpp_session_run` 返回后丢弃结果并返回 `canceled`、`speak` 取得音频数据后写 WAV 文件前再查一次；上游阻塞调用仍无中途中止入口，运行期间到达的取消在返回后生效。
+  - 验证（Q-8）：`build_plugins.ps1 agentxx_ggml` 通过；`agentxx_test --log-level warn -f ggml_runtime` 全绿（93 通过）。
+  - 未完成：Q-1（JS 引擎单文件拆分）。
 - codegraph 工具与索引清理（S-11、S-12）：`agentxx_codegraph.cpp` 的 `kToolNames` 提到文件作用域供提示词补全与启动日志共用，日志工具数由表推导（原写 6 个）；索引尾注与 `plugin.yaml` 描述去掉不存在的 `agentxx_codegraph_index` / impact / status，改为说明索引在启动后后台构建、下次启动刷新；`codegraph_manager.cpp` 删掉未接通的 `startFileWatcher` / `stopFileWatcher` / `indexFile` 与对应成员、头文件声明，`shutdown` 改为持独占锁释放查询对象，`should_skip` 去掉被 `/.` 覆盖的死条件，`getStatus` / `getIndexInfo` 文件数改 `count_files()`，`resolveReferences` 写完引用后失效查询缓存；`test_codegraph_tools.cpp` 补尾注不含不存在工具的断言。
 - 验证（S-11、S-12）：`build_plugins.ps1 agentxx_codegraph` 通过；`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn -f codegraph boundaries` 全绿（56 通过）。
 - execute_command 探测与提示词（S-14）：`runProbeCommand` 的 Windows 实现改 `CreateProcessA` + 匿名管道 + Job Object，每 20ms 检查退出与截止时间，超时经 `TerminateJobObject` 终止整棵进程树并回收句柄；环境探测从 `execStart` 移出，改为首次挂载时经 `offloadAsync` 在工作池执行（`ExecPluginCtx` 不再存 `env`，start 只记环境变量策略）；原生工具输出说明段改用 `kEnvOemCodePage` / `kEnvAnsiCodePage` 常量生成，不再在原始字符串里重写变量名。提示词文本仍写在 `execute_command_env.h` 的 C++ 字符串里（插件没有运行时提示词资源目录约定）。
@@ -1636,14 +1638,13 @@
   通过；`agentxx_test --log-level warn -f boundaries` 25 项全绿。
 - planning 插件拆分（T-5 剩余）：`agentxx_planning.cpp` 拆为 `planning_common.h` / `planning_common.cpp`（工具名常量与规划持久化、频道发布）、`planning_agent.cpp`（提示词、工具注册、`client_attached` 订阅与 agent 侧入口）、`planning_client.cpp`（工具行渲染、消息装饰、Info 段落与 client 侧入口），删掉原单文件；`CMakeLists.txt` 改用共用源文件清单。
 - 验证（T-5）：`build_plugins.ps1 agentxx_planning` 通过；`agentxx_test --log-level warn -f plugins client_plugins` 全绿（2172 通过）。
-- 未完成（转入后续批次或另开任务）：chatbot（P-10 引擎拆分、P-11 其余公共工具抽取）、JS 引擎与 ggml
-  （Q-1、Q-8 中途取消）、
+- 未完成（转入后续批次或另开任务）：chatbot（P-10 引擎拆分、P-11 其余公共工具抽取）、JS 引擎（Q-1）、
   文件系统与 command / codegraph 其余（S-8 同步与协程执行体合并、S-14 提示词改资源文件（插件无资源目录约定））。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
   R-14 的 websearch 与 paddle_ocr 部分、R-15、R-3、R-11、R-1、R-4、
   R-7、R-6、R-13、P-3、P-4、P-7、P-8、P-12、P-13、P-14、P-5 的回收修复与索引、P-9、
-  P-11 的标点判定、Q-3、Q-4、Q-5、Q-6、Q-9、Q-10、Q-13、Q-14 及 Q-2/Q-8/Q-11/Q-12 已做
-  部分、S-1…S-7、S-9…S-15、T-2（netCallWait 合并与订阅等待超时）、T-3、T-4（三元短路、
+  P-11 的标点判定、Q-3、Q-4、Q-5、Q-6、Q-8、Q-9、Q-10、Q-13、Q-14 及
+  Q-2/Q-11/Q-12 已做部分、S-1…S-7、S-9…S-15、T-2（netCallWait 合并与订阅等待超时）、T-3、T-4（三元短路、
   词法与函数表）、T-5、T-6、T-7、T-8、T-9、T-10、T-11、T-12、U-1、U-3、U-4、U-6、U-7、
   U-8、U-9、U-10、U-11、U-12 本次完成。）
 

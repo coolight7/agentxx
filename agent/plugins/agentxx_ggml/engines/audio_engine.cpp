@@ -494,6 +494,14 @@ public:
         }
         audiocpp_request_free(req);
         audiocpp_session_free(session);
+        if (cancel && cancel()) {
+            // 运行期间到达的取消: 上游阻塞调用没有中止入口, 结束后的结果不再交付
+            if (audioResult != nullptr) {
+                audiocpp_result_free(audioResult);
+            }
+            error = "canceled";
+            return false;
+        }
         if (status != AUDIOCPP_OK || audioResult == nullptr) {
             error = takeAudioError(status);
             if (audioResult != nullptr) {
@@ -582,6 +590,12 @@ public:
                 voice.sampleRate,
                 voice.channels
             );
+            if (status == AUDIOCPP_OK && cancel && cancel()) {
+                audiocpp_request_free(req);
+                audiocpp_session_free(session);
+                error = "canceled";
+                return false;
+            }
         }
         applyRequestOptions(req, requestOptions_, status);
         audiocpp_result* audioResult = nullptr;
@@ -597,6 +611,14 @@ public:
         }
         audiocpp_request_free(req);
         audiocpp_session_free(session);
+        if (cancel && cancel()) {
+            // 运行期间到达的取消: 上游阻塞调用没有中止入口, 结束后的结果不再交付
+            if (audioResult != nullptr) {
+                audiocpp_result_free(audioResult);
+            }
+            error = "canceled";
+            return false;
+        }
         if (status != AUDIOCPP_OK || audioResult == nullptr) {
             error = takeAudioError(status);
             if (audioResult != nullptr) {
@@ -612,6 +634,11 @@ public:
         if (status != AUDIOCPP_OK || samples == nullptr || frames == 0) {
             error = takeAudioError(status);
             audiocpp_result_free(audioResult);
+            return false;
+        }
+        if (cancel && cancel()) {
+            audiocpp_result_free(audioResult);
+            error = "canceled";
             return false;
         }
         if (!writeWav(request.outputPath, samples, frames, channels, sampleRate, error)) {
