@@ -495,7 +495,7 @@ public:
         audiocpp_request_free(req);
         audiocpp_session_free(session);
         if (cancel && cancel()) {
-            // 运行期间到达的取消: 上游阻塞调用没有中止入口, 结束后的结果不再交付
+            // 运行期间到达的取消: 上游阻塞调用没有中止入口, 结束后的结果不再交给调用方
             if (audioResult != nullptr) {
                 audiocpp_result_free(audioResult);
             }
@@ -612,7 +612,7 @@ public:
         audiocpp_request_free(req);
         audiocpp_session_free(session);
         if (cancel && cancel()) {
-            // 运行期间到达的取消: 上游阻塞调用没有中止入口, 结束后的结果不再交付
+            // 运行期间到达的取消: 上游阻塞调用没有中止入口, 结束后的结果不再交给调用方
             if (audioResult != nullptr) {
                 audiocpp_result_free(audioResult);
             }

@@ -673,6 +673,44 @@ inline std::vector<std::filesystem::path>
     return kept;
 }
 
+/// 列表输出里的单个条目行 (仿 ls -l): 类型 + 大小 + 修改时间 + 路径
+/// - 目录路径带 `/` 后缀, 符号链接附加指向目标; 读元数据失败时抛出
+inline std::string formatListEntryLine(const std::filesystem::directory_entry& entity) {
+    auto file_time = entity.last_write_time();
+
+    auto sys_time = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+        file_time - std::filesystem::file_time_type::clock::now()
+        + std::chrono::system_clock::now()
+    );
+
+    // 类型标识列 (仿 ls -l): 首字符为真实类型 (d/-/l/?), 权限位无数据用通用占位
+    std::string typeStr = "??????????";
+    std::string sizeStr = "-";
+    if (entity.is_directory()) {
+        typeStr = "drwxr-xr-x";
+    } else if (entity.is_regular_file()) {
+        typeStr = "-rw-r--r--";
+        sizeStr = std::to_string(entity.file_size());
+    } else if (entity.is_symlink()) {
+        typeStr = "lrwxrwxrwx";
+    }
+
+    // 路径列: 目录加 `/` 后缀, 符号链接附加指向目标 (同 ls -l)
+    auto pathStr = toUtf8(entity.path());
+    if (entity.is_directory()) {
+        pathStr += "/";
+    } else if (entity.is_symlink()) {
+        std::error_code ec;
+        auto            target = std::filesystem::read_symlink(entity.path(), ec);
+        if (!ec) {
+            pathStr += fmt::format(" -> {}", toUtf8(target));
+        }
+    }
+
+    auto timeStr = std::format("{:%Y-%m-%d %H:%M}", sys_time);
+    return fmt::format("{} {} {} {}", typeStr, sizeStr, timeStr, pathStr);
+}
+
 } // namespace detail
 
 // =====================================================================
@@ -703,39 +741,7 @@ inline ToolResult fileListExecuteImpl(
         // 单个条目处理失败仅记录错误行, 不中断整个列表
         agentxx::util::catchError<bool>(
             [&]() -> bool {
-                auto file_time = entity.last_write_time();
-
-                auto sys_time = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-                    file_time - std::filesystem::file_time_type::clock::now()
-                    + std::chrono::system_clock::now()
-                );
-
-                // 类型标识列 (仿 ls -l): 首字符为真实类型 (d/-/l/?), 权限位无数据用通用占位
-                std::string typeStr = "??????????";
-                std::string sizeStr = "-";
-                if (entity.is_directory()) {
-                    typeStr = "drwxr-xr-x";
-                } else if (entity.is_regular_file()) {
-                    typeStr = "-rw-r--r--";
-                    sizeStr = std::to_string(entity.file_size());
-                } else if (entity.is_symlink()) {
-                    typeStr = "lrwxrwxrwx";
-                }
-
-                // 路径列: 目录加 `/` 后缀, 符号链接附加指向目标 (同 ls -l)
-                auto pathStr = detail::toUtf8(entity.path());
-                if (entity.is_directory()) {
-                    pathStr += "/";
-                } else if (entity.is_symlink()) {
-                    std::error_code ec;
-                    auto            target = std::filesystem::read_symlink(entity.path(), ec);
-                    if (!ec) {
-                        pathStr += fmt::format(" -> {}", detail::toUtf8(target));
-                    }
-                }
-
-                auto timeStr = std::format("{:%Y-%m-%d %H:%M}", sys_time);
-                lines.push_back(fmt::format("{} {} {} {}", typeStr, sizeStr, timeStr, pathStr));
+                lines.push_back(detail::formatListEntryLine(entity));
                 return true;
             },
             [&](std::string errmsg) -> bool {
@@ -1075,6 +1081,110 @@ inline void checkWholeFileSizeBeforeEdit(const std::filesystem::path& fsPath) {
     )};
 }
 
+/// 目标必须存在且不是目录 (read / edit 共用前置检查)
+inline void requireExistingFile(const std::filesystem::path& fsPath) {
+    std::error_code fsEc;
+    const bool      exists = std::filesystem::exists(fsPath, fsEc);
+    if (fsEc) {
+        throw std::runtime_error{fmt::format(R"_(Can not access file: {})_", fsEc.message())};
+    }
+    if (!exists) {
+        throw std::runtime_error{"File not exist"};
+    }
+    if (std::filesystem::is_directory(fsPath, fsEc)) {
+        throw std::runtime_error{"Path is a directory"};
+    }
+}
+
+/// 分页读取的行区间 (offset/limit → 起始行与结束行, 结束行不含)
+/// - `limit <= 0` 或未给表示不限行数
+struct LineRange {
+    size_t offset  = 0;
+    size_t endLine = std::numeric_limits<size_t>::max();
+    /// 是否启用分页读取 (给了 offset>=0 或 limit>0)
+    bool   partial = false;
+};
+
+inline LineRange lineRangeOf(const utilxx_base::Json& arguments) {
+    const auto textLineOffset = arguments.value<int64_t>("offset", -1);
+    const auto textLineLimit  = arguments.value<int64_t>("limit", -1);
+    LineRange  range;
+    range.partial = textLineOffset >= 0 || textLineLimit > 0;
+    if (!range.partial) {
+        return range;
+    }
+    range.offset = (textLineOffset >= 0) ? static_cast<size_t>(textLineOffset) : 0;
+    const auto limit = (textLineLimit > 0) ? static_cast<size_t>(textLineLimit)
+                                           : std::numeric_limits<size_t>::max();
+    // 防止相加溢出回绕
+    range.endLine = (range.offset < std::numeric_limits<size_t>::max() - limit)
+                        ? range.offset + limit
+                        : std::numeric_limits<size_t>::max();
+    return range;
+}
+
+/// 分页读取的结果收集 (同步与协程两条读取路径共用)
+///
+/// - `addLine` 接收一行原始字节 (包括它自己的换行符, 最后一行可能没有),
+///   offset 之前的行只计数不写入
+/// - 累计超过单次调用上限时立即报错, 不先把大区间读进内存
+class ReadRangeCollector {
+public:
+
+    explicit ReadRangeCollector(const LineRange& range) : range_(range) {}
+
+    /// 还要继续读下一行吗 (读到区间末尾可以停)
+    bool more() const noexcept {
+        return lines_ < range_.endLine;
+    }
+
+    /// 记入一行 (rawLine 是写入结果的原始字节; 未到区间的行传空串也可)
+    void addLine(std::string_view rawLine) {
+        const size_t lineNo = lines_++;
+        if (lineNo < range_.offset) {
+            return;
+        }
+        text_.append(rawLine);
+        // 边读边看体量: 请求的区间过大时立即报错, 不先把整段读进内存
+        const auto readLines = lineNo - range_.offset + 1;
+        if (readLines > kReadMaxLines || text_.size() > kReadMaxBytes) {
+            throwReadTooLarge(text_.size(), readLines);
+        }
+    }
+
+    /// 收尾: 空文件与 offset 越界的约定, 结果转 UTF-8 并检查上限
+    ToolResult finish() {
+        if (lines_ == 0 && range_.offset == 0) {
+            // 空文件: 第 0 行视为空行, 返回空串而非报错
+            return okText("");
+        }
+        if (lines_ <= range_.offset) {
+            // offset 超出文件行数
+            throw std::runtime_error{fmt::format(
+                R"_(Arg `offset`({} lines) is out of range of file lines({} lines).)_",
+                range_.offset,
+                lines_
+            )};
+        }
+        utilxx_base::autoConvertToUtf8(text_);
+        checkReadResultLimit(text_);
+        return okText(std::move(text_));
+    }
+
+private:
+
+    LineRange   range_;
+    size_t      lines_ = 0;
+    std::string text_;
+};
+
+/// 整文件读取的公共收尾: 保留原始换行符不转换, 再检查结果上限
+inline ToolResult finishReadContent(std::string content) {
+    utilxx_base::autoConvertToUtf8(content);
+    checkReadResultLimit(content);
+    return okText(std::move(content));
+}
+
 /// 有限长度的逐行读取: 单行超过 maxBytes 立即报错, 不把整行读进内存
 /// - std::getline 会先把直到换行符的全部内容存进内存, 无换行符的超大文件请求
 ///   `limit=10` 也会先把整行读完才报 too large
@@ -1083,7 +1193,7 @@ public:
 
     explicit BoundedLineReader(std::istream& stream) : stream_(stream) {}
 
-    /// 读下一行 (不含换行符); 返回 false 表示已到文件末尾
+    /// 读下一行 (包括该行自己的 `\n`, 最后一行可能没有); 返回 false 表示已到文件末尾
     bool nextLine(std::string& line, size_t maxBytes) {
         line.clear();
         bool hasData = false;
@@ -1099,6 +1209,10 @@ public:
                     throwReadTooLarge(line.size() + take, 1);
                 }
                 line.append(start, take);
+                if (nlPtr) {
+                    // 带换行符的行: 原样把 `\n` 留在行尾 (调用方保留原始字节)
+                    line.push_back('\n');
+                }
                 pos_ += take;
                 if (take > 0) {
                     hasData = true;
@@ -1144,20 +1258,9 @@ inline ToolResult fileReadExecuteImpl(
     if (filepath.empty()) {
         throw std::invalid_argument{"Arg `path` is empty"};
     }
-    auto            fsPath = utilxx_base::utf8ToPath(filepath);
-    std::error_code fsEc;
-    bool            exists = std::filesystem::exists(fsPath, fsEc);
-    if (fsEc) {
-        throw std::runtime_error{fmt::format(R"_(Can not access file: {})_", fsEc.message())};
-    }
-    if (!exists) {
-        throw std::runtime_error{"File not exist"};
-    }
-    if (std::filesystem::is_directory(fsPath, fsEc)) {
-        throw std::runtime_error{"Path is a directory"};
-    }
-    auto text_line_offset = arguments.value<int64_t>("offset", -1);
-    auto text_line_limit  = arguments.value<int64_t>("limit", -1);
+    auto fsPath = utilxx_base::utf8ToPath(filepath);
+    detail::requireExistingFile(fsPath);
+    const auto range = detail::lineRangeOf(arguments);
 
     /// 同步阻塞读取文件
     std::ifstream stream;
@@ -1167,57 +1270,16 @@ inline ToolResult fileReadExecuteImpl(
         throw std::runtime_error(fmt::format(R"_(Can not open file. Error: {})_", ec.message()));
     }
 
-    if (text_line_offset >= 0 || text_line_limit > 0) {
-        // 读取部分文件
-        const auto offset = (text_line_offset >= 0) ? static_cast<size_t>(text_line_offset) : 0;
-        const auto limit  = (text_line_limit > 0) ? static_cast<size_t>(text_line_limit)
-                                                  : std::numeric_limits<size_t>::max();
-        std::stringstream result{};
-        size_t            lineNum = 0;
-        size_t            endLine = offset;
-
-        if (offset < std::numeric_limits<size_t>::max() - limit) {
-            // 防止相加溢出回绕
-            endLine = offset + limit;
-        } else {
-            endLine = std::numeric_limits<size_t>::max();
+    if (range.partial) {
+        // 读取部分文件: 逐行跳过偏移行后收集至结果
+        detail::ReadRangeCollector collector(range);
+        detail::BoundedLineReader  reader(stream);
+        std::string                line;
+        while (collector.more() && reader.nextLine(line, detail::kReadMaxBytes)) {
+            collector.addLine(line);
         }
-
-        detail::BoundedLineReader reader(stream);
-        std::string             line;
-        for (; lineNum < endLine && reader.nextLine(line, detail::kReadMaxBytes); lineNum++) {
-            // 跳过偏移行
-            if (lineNum < offset) {
-                continue;
-            }
-            result << line << "\n";
-            // 边读边看体量: 请求的区间过大时立即报错, 不先把整段读进内存
-            const auto readLines = lineNum - offset + 1;
-            const auto readBytes = static_cast<size_t>(result.tellp());
-            if (readLines > detail::kReadMaxLines || readBytes > detail::kReadMaxBytes) {
-                detail::throwReadTooLarge(readBytes, readLines);
-            }
-        }
-
         stream.close();
-        if (lineNum == 0 && offset == 0) {
-            // 空文件: 第 0 行视为空行, 返回空串而非报错
-            return detail::okText("");
-        }
-        if (lineNum <= offset) {
-            // offset 超出文件行数
-            throw std::runtime_error{fmt::format(
-                R"_(Arg `offset`({} lines) is out of range of file lines({} lines).)_",
-                offset,
-                lineNum
-            )};
-        }
-
-        auto rawStr = result.str();
-        // 保留原始的 crlf 或 \n 换行符不转换
-        utilxx_base::autoConvertToUtf8(rawStr);
-        detail::checkReadResultLimit(rawStr);
-        return detail::okText(std::move(rawStr));
+        return collector.finish();
     }
 
     // 读取完整文件 (先看体量: 超大文件直接报错, 不读进内存)
@@ -1225,10 +1287,7 @@ inline ToolResult fileReadExecuteImpl(
     auto result
         = std::string{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
     stream.close();
-    // 保留原始的 crlf 或 \n 换行符不转换
-    utilxx_base::autoConvertToUtf8(result);
-    detail::checkReadResultLimit(result);
-    return detail::okText(std::move(result));
+    return detail::finishReadContent(std::move(result));
 }
 
 // =====================================================================
@@ -1303,39 +1362,61 @@ inline ToolResult fileReadMediaExecuteImpl(
 // =====================================================================
 // agentxx_filesystem_write 执行体 (原 FilesystemWriteFileTool::execute_async)
 // =====================================================================
+namespace detail {
+
+/// write 工具的参数 (path 已拼成绝对路径)
+struct WriteRequest {
+    std::string           filepath;
+    std::filesystem::path fsPath;
+    std::string           content;
+    bool                  overwrite = false;
+};
+
+inline WriteRequest writeRequestOf(const utilxx_base::Json& arguments, const std::string& workDir) {
+    WriteRequest request;
+    request.filepath = wsAbs(workDir, arguments.value("path", std::string{}));
+    if (request.filepath.empty()) {
+        throw std::invalid_argument{"Arg `path` is empty"};
+    }
+    request.fsPath    = utilxx_base::utf8ToPath(request.filepath);
+    request.content   = arguments.value<std::string>("content", std::string{});
+    request.overwrite = arguments.value<bool>("overwrite", false);
+    return request;
+}
+
+/// 写入前的目标检查: 不允许覆盖时目标必须不存在; 自动创建缺失的父目录
+inline void prepareWriteTarget(const WriteRequest& request) {
+    if (false == request.overwrite && std::filesystem::exists(request.fsPath)) {
+        throw std::runtime_error{"File already exist. Set `overwrite` = true if want to overwrite."
+        };
+    }
+    const auto parent = request.fsPath.parent_path();
+    if (!parent.empty() && false == std::filesystem::exists(parent)
+        && false == std::filesystem::create_directories(parent)) {
+        throw std::runtime_error{fmt::format(
+            R"_(Can not create `path`({})'s parent dirs.)_",
+            toUtf8(parent)
+        )};
+    }
+}
+
+} // namespace detail
+
 inline ToolResult fileWriteExecuteImpl(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
     const IsCanceledFn&      isCanceled = nullptr
 ) {
-    auto filepath = detail::wsAbs(workDir, arguments.value("path", std::string{}));
-    if (filepath.empty()) {
-        throw std::invalid_argument{"Arg `path` is empty"};
-    }
-    auto content   = arguments.value<std::string>("content", std::string{});
-    auto overwrite = arguments.value<bool>("overwrite", false);
-
-    std::ofstream stream;
-    auto          path = utilxx_base::utf8ToPath(filepath);
+    const auto request = detail::writeRequestOf(arguments, workDir);
     // 按规范化路径排队: 检查是否存在与写入必须相对其它写者原子
-    auto pathLease = detail::lockPathBlocking(filepath, isCanceled);
+    auto pathLease = detail::lockPathBlocking(request.filepath, isCanceled);
     if (!pathLease) {
         return ToolResult::canceled("Canceled while waiting for the file lock.");
     }
-    if (false == overwrite && std::filesystem::exists(path)) {
-        throw std::runtime_error{"File already exist. Set `overwrite` = true if want to overwrite."
-        };
-    }
-    if (!path.parent_path().empty() && false == std::filesystem::exists(path.parent_path())
-        && false == std::filesystem::create_directories(path.parent_path())) {
-        // 创建父目录
-        throw std::runtime_error{fmt::format(
-            R"_(Can not create `path`({})'s parent dirs.)_",
-            detail::toUtf8(path.parent_path())
-        )};
-    }
+    detail::prepareWriteTarget(request);
 
-    stream.open(path, std::ios_base::out | std::ios_base::trunc | std::ios_base::binary);
+    std::ofstream stream;
+    stream.open(request.fsPath, std::ios_base::out | std::ios_base::trunc | std::ios_base::binary);
     if (!stream) {
         auto ec = std::error_code{errno, std::system_category()};
         throw std::runtime_error{
@@ -1343,9 +1424,9 @@ inline ToolResult fileWriteExecuteImpl(
         };
     }
 
-    if (false == content.empty()) {
+    if (false == request.content.empty()) {
         // 写入文本内容
-        stream << content;
+        stream << request.content;
         if (!stream) {
             auto ec = std::error_code{errno, std::system_category()};
             throw std::runtime_error{
@@ -1562,6 +1643,60 @@ inline void applyEditSegments(std::string& content, const std::vector<EditSegmen
     }
 }
 
+/// edit 工具的参数 (path 已拼成绝对路径; 已做换行符规范化与未改动段标记)
+struct EditRequest {
+    std::string              filepath;
+    std::vector<EditSegment> segments;
+    std::vector<size_t>      unchangedSegments;
+    size_t                   appliedCount = 0;
+};
+
+inline EditRequest editRequestOf(const utilxx_base::Json& arguments, const std::string& workDir) {
+    EditRequest request;
+    request.filepath = wsAbs(workDir, arguments.value("path", std::string{}));
+    if (request.filepath.empty()) {
+        throw std::invalid_argument{"Arg `path` is empty"};
+    }
+    request.segments = parseEditSegments(arguments);
+
+    // 统一到 \n 换行符
+    // - 与 filesystem_read 的逻辑不同，read 应当保留原始的内容，edit 应当尽可能保证修改成功，
+    //   如果 llm 需要写回 crlf，可使用 shell
+    for (auto& seg : request.segments) {
+        normalizeCrlfToLf(seg.oldStr);
+        normalizeCrlfToLf(seg.newStr);
+    }
+
+    // 未改动段 (`old_str` 与 `new_str` 相同) 只给警告并跳过
+    request.appliedCount = markUnchangedSegments(request.segments, request.unchangedSegments);
+    return request;
+}
+
+/// 把替换段应用到读到的文件内容上 (先转 UTF-8 使 GBK 等编码文件可正常匹配, 再统一换行符)
+/// - 任一段匹配不到即抛出, 调用方不会写入磁盘
+inline void applyEditToContent(std::string& content, const std::vector<EditSegment>& segments) {
+    utilxx_base::autoConvertToUtf8(content);
+    normalizeCrlfToLf(content);
+    applyEditSegments(content, segments);
+}
+
+/// 用已写好的同目录临时文件替换原文件
+/// - rename 前把原文件权限位复制到临时文件 (保留可执行位/只读属性)
+/// - 失败时删除临时文件并抛出
+inline void
+    replaceFileWithEdit(const std::filesystem::path& fsPath, const std::filesystem::path& fsTmpPath) {
+    copyFilePermissions(fsPath, fsTmpPath);
+    std::error_code renameEc;
+    std::filesystem::rename(fsTmpPath, fsPath, renameEc);
+    if (renameEc) {
+        std::error_code rmEc;
+        std::filesystem::remove(fsTmpPath, rmEc);
+        throw std::runtime_error{
+            fmt::format(R"_(Failed to replace original file: {})_", renameEc.message())
+        };
+    }
+}
+
 } // namespace detail
 
 inline ToolResult fileEditExecuteImpl(
@@ -1569,58 +1704,28 @@ inline ToolResult fileEditExecuteImpl(
     const std::string&       workDir,
     const IsCanceledFn&      isCanceled = nullptr
 ) {
-    auto filepath = detail::wsAbs(workDir, arguments.value("path", std::string{}));
-    if (filepath.empty()) {
-        throw std::invalid_argument{"Arg `path` is empty"};
-    }
-    auto segments = detail::parseEditSegments(arguments);
-
-    // 统一到 \n 换行符
-    // - 与 filesystem_read 的逻辑不同，read 应当保留原始的内容，edit 应当尽可能保证修改成功，
-    //   如果 llm 需要写回 crlf，可使用 shell
-    for (auto& seg : segments) {
-        detail::normalizeCrlfToLf(seg.oldStr);
-        detail::normalizeCrlfToLf(seg.newStr);
+    const auto request = detail::editRequestOf(arguments, workDir);
+    // 全部段都未改动时不读盘/不写盘, 直接返回带警告的成功结果
+    if (request.appliedCount == 0) {
+        return detail::okText(detail::editResultText(0, request.unchangedSegments));
     }
 
-    // 未改动段 (`old_str` 与 `new_str` 相同) 只给警告并跳过; 全部段都未改动时
-    // 不读盘/不写盘, 直接返回带警告的成功结果
-    std::vector<size_t> unchangedSegments;
-    const auto          appliedCount = detail::markUnchangedSegments(segments, unchangedSegments);
-    if (appliedCount == 0) {
-        return detail::okText(detail::editResultText(0, unchangedSegments));
-    }
-
-    auto path = utilxx_base::utf8ToPath(filepath);
+    auto path = utilxx_base::utf8ToPath(request.filepath);
     // 按规范化路径排队: 读-改-写整段相对其它写者原子
-    auto            pathLease = detail::lockPathBlocking(filepath, isCanceled);
+    auto pathLease = detail::lockPathBlocking(request.filepath, isCanceled);
     if (!pathLease) {
         return ToolResult::canceled("Canceled while waiting for the file lock.");
     }
-    std::error_code fsEc;
-    bool            exists = std::filesystem::exists(path, fsEc);
-    if (fsEc) {
-        throw std::runtime_error{fmt::format(R"_(Can not access file: {})_", fsEc.message())};
-    }
-    if (!exists) {
-        throw std::runtime_error{"File not exist"};
-    }
-    if (std::filesystem::is_directory(path, fsEc)) {
-        throw std::runtime_error{"Path is a directory"};
-    }
+    detail::requireExistingFile(path);
     detail::checkWholeFileSizeBeforeEdit(path);
 
-    // 读取完整文件并预处理 (先转 UTF-8 使 GBK 等编码文件可正常匹配, 再统一换行符)
-    std::string content = detail::readFileContent(filepath);
-    utilxx_base::autoConvertToUtf8(content);
-    detail::normalizeCrlfToLf(content);
-
-    // 任一段匹配不到即整体放弃 (读到内容后才会写盘, 失败时文件保持原样)
-    detail::applyEditSegments(content, segments);
+    // 读取完整文件并替换各段
+    std::string content = detail::readFileContent(request.filepath);
+    detail::applyEditToContent(content, request.segments);
 
     // 原子写: 先写同目录临时文件, 成功后 rename 覆盖原文件,
     // 避免直接 truncate 原文件后写入中途失败导致原内容永久丢失
-    const auto tmpPathStr = detail::makeSiblingTempPath(filepath, "edit_tmp");
+    const auto tmpPathStr = detail::makeSiblingTempPath(request.filepath, "edit_tmp");
     const auto fsTmpPath  = utilxx_base::utf8ToPath(tmpPathStr);
 
     {
@@ -1644,19 +1749,8 @@ inline ToolResult fileEditExecuteImpl(
         }
     }
 
-    // rename 前把原文件权限位复制到临时文件 (保留可执行位/只读属性)
-    detail::copyFilePermissions(path, fsTmpPath);
-    std::error_code renameEc;
-    std::filesystem::rename(fsTmpPath, path, renameEc);
-    if (renameEc) {
-        std::error_code rmEc;
-        std::filesystem::remove(fsTmpPath, rmEc);
-        throw std::runtime_error{
-            fmt::format(R"_(Failed to replace original file: {})_", renameEc.message())
-        };
-    }
-
-    return detail::okText(detail::editResultText(appliedCount, unchangedSegments));
+    detail::replaceFileWithEdit(path, fsTmpPath);
+    return detail::okText(detail::editResultText(request.appliedCount, request.unchangedSegments));
 }
 
 // =====================================================================
@@ -1843,6 +1937,161 @@ inline ToolResult fileGlobExecuteImpl(
 // =====================================================================
 // agentxx_filesystem_grep 执行体 (原 FilesystemGrepTool::execute_async)
 // =====================================================================
+namespace detail {
+
+/// grep 输出文本的总字节上限: 防止 content 模式命中极多行时把整个结果堆在内存里
+constexpr size_t kGrepMaxOutputBytes = 1024 * 1024;
+
+/// 构建行起始偏移索引 (0-based): lineStarts[i] 为第 i 行的起始字节偏移
+inline std::vector<size_t> lineStartsOf(std::string_view text) {
+    std::vector<size_t> lineStarts;
+    lineStarts.reserve(text.size() / 40 + 1);
+    lineStarts.push_back(0);
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\n') {
+            lineStarts.push_back(i + 1);
+        }
+    }
+    return lineStarts;
+}
+
+/// 计算 pos 所在的行号 (0-based)
+inline size_t lineNumberOf(const std::vector<size_t>& lineStarts, size_t pos) {
+    auto it = std::upper_bound(lineStarts.begin(), lineStarts.end(), pos);
+    return static_cast<size_t>(it - lineStarts.begin()) - 1;
+}
+
+/// 提取 text 中第 lineIdx 行 (0-based) 的内容 (不含末尾换行符)
+inline std::string_view
+    lineTextOf(std::string_view text, const std::vector<size_t>& lineStarts, size_t lineIdx) {
+    if (lineIdx >= lineStarts.size()) {
+        return {};
+    }
+    const size_t start = lineStarts[lineIdx];
+    // lineStarts[i+1] 为下一行行首 (本行 `\n` 后一字节), 减 1 排除换行符
+    const size_t end
+        = (lineIdx + 1 < lineStarts.size()) ? lineStarts[lineIdx + 1] - 1 : text.size();
+    return text.substr(start, end - start);
+}
+
+/// 计算文本总行数 (至少 1 行; 末尾的换行符不算新的一行)
+inline size_t countTextLines(std::string_view text) {
+    size_t count = 1;
+    for (char c : text) {
+        if (c == '\n') {
+            ++count;
+        }
+    }
+    // 如果文件以 \n 结尾, 最后不算额外一行
+    if (!text.empty() && text.back() == '\n') {
+        --count;
+    }
+    return count;
+}
+
+/// grep 单文件文本加载: 跳过过大文件 (计入 skippedTooLarge)、二进制文件
+/// (含 NUL 字节) 与无法转成 UTF-8 的文件
+/// - 内存副本统一 CRLF -> LF (不修改原文件); 读取失败返回 nullopt
+inline std::optional<std::string>
+    loadGrepText(const std::string& filepath, double maxFileSizeMb, size_t& skippedTooLarge) {
+    try {
+        if (maxFileSizeMb > 0) {
+            std::error_code sizeEc;
+            auto            fileSize
+                = std::filesystem::file_size(utilxx_base::utf8ToPath(filepath), sizeEc);
+            if (false == static_cast<bool>(sizeEc)
+                && fileSize
+                       > static_cast<uintmax_t>(static_cast<double>(1024 * 1024) * maxFileSizeMb)) {
+                ++skippedTooLarge;
+                return std::nullopt;
+            }
+        }
+        auto filetext = readFileContent(filepath);
+        // 仅搜索文本文件: 含 NUL 字节视为二进制, 跳过
+        if (filetext.find('\0') != std::string::npos) {
+            return std::nullopt;
+        }
+        // 非 UTF-8 编码文本转 UTF-8; 转换失败视为非文本, 跳过
+        if (false == utilxx_base::autoConvertToUtf8(filetext)) {
+            return std::nullopt;
+        }
+        normalizeCrlfToLf(filetext);
+        return filetext;
+    } catch (...) {
+        // 单个文件读取失败跳过 (与原实现异常跳过行为一致)
+        return std::nullopt;
+    }
+}
+
+/// content 模式输出: 将单个文件的匹配结果以"按文件分组"格式写入输出流
+/// - 格式: `{filepath}:` 组头 (每文件仅一次), 匹配行 `{line}:{content}`,
+///   上下文行 `{line}-{content}`, 同一文件内不连续的上下文块之间 `--`
+/// - 输出超过 kGrepMaxOutputBytes 时停止写入并把 truncated 置为 true
+inline void appendGroupedGrepContent(
+    std::ostringstream&        out,
+    const std::string&         filepath,
+    std::string_view           filetext,
+    const std::vector<size_t>& matchStarts,
+    int64_t                    contextLines,
+    bool&                      truncated
+) {
+    auto lineStarts = lineStartsOf(filetext);
+    auto fileLines  = countTextLines(filetext);
+
+    // 收集需要输出的行号 (含上下文), 去重后按行号排序输出
+    std::set<size_t> matchLineSet{};   // 匹配行
+    std::set<size_t> contextLineSet{}; // 上下文行
+    for (size_t mi = 0; mi < matchStarts.size(); ++mi) {
+        size_t lineIdx = lineNumberOf(lineStarts, matchStarts[mi]);
+        matchLineSet.insert(lineIdx);
+        if (contextLines > 0) {
+            size_t ctxStart = (lineIdx > static_cast<size_t>(contextLines))
+                                  ? lineIdx - static_cast<size_t>(contextLines)
+                                  : 0;
+            size_t ctxEnd   = std::min(
+                lineIdx + static_cast<size_t>(contextLines),
+                fileLines > 0 ? fileLines - 1 : 0
+            );
+            for (size_t l = ctxStart; l <= ctxEnd; ++l) {
+                contextLineSet.insert(l);
+            }
+        }
+    }
+
+    // 合并所有需要输出的行, 按行号排序
+    std::set<size_t> allLines = contextLineSet;
+    allLines.insert(matchLineSet.begin(), matchLineSet.end());
+
+    // 文件路径作为组头仅输出一次, 行前缀不再重复完整路径
+    if (static_cast<size_t>(out.tellp()) >= kGrepMaxOutputBytes) {
+        truncated = true;
+        return;
+    }
+    out << filepath << ":\n";
+    size_t prevLine = 0;
+    bool   first    = true;
+    for (size_t lineIdx : allLines) {
+        auto lineContent = lineTextOf(filetext, lineStarts, lineIdx);
+        // 含行号与分隔符的整行长度会超过上限时停在这里 (保留已完成部分)
+        if (static_cast<size_t>(out.tellp()) + lineContent.size() + 32 > kGrepMaxOutputBytes) {
+            truncated = true;
+            return;
+        }
+        // 同 grep -C: 不连续的上下文块之间用 -- 分隔
+        if (!first && contextLines > 0 && lineIdx > prevLine + 1) {
+            out << "--\n";
+        }
+        first = false;
+
+        // 匹配行用 `:` 分隔, 上下文行用 `-` 分隔 (同 grep -n -C)
+        char sep = matchLineSet.count(lineIdx) ? ':' : '-';
+        out << (lineIdx + 1) << sep << lineContent << "\n";
+        prevLine = lineIdx;
+    }
+}
+
+} // namespace detail
+
 inline ToolResult fileGrepExecuteImpl(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
@@ -2016,165 +2265,13 @@ inline ToolResult fileGrepExecuteImpl(
     const bool isContentMode = ("content" == output_mode);
     const bool isCountMode   = ("count" == output_mode);
     auto       resultStr     = std::ostringstream{};
-    // 输出文本上限: 防止 content 模式命中极多行时把整个结果堆在内存里
-    // (主程序还会对工具结果做摘要并写入 share_store, 这里只限制单次内存占用)
-    constexpr size_t kGrepMaxOutputBytes = 1024 * 1024;
-    bool             outputTruncated     = false;
+    bool       outputTruncated = false;
     // count 模式的累计量 (只有该模式写入)
     size_t countMatchedFiles = 0;
     size_t countMatchesTotal = 0;
 
-    // ---- 行索引辅助: 每文件只扫描一次构建"行起始偏移索引", 行号查询二分 O(log n)
-
-    /// 构建行起始偏移索引 (0-based): lineStarts[i] 为第 i 行的起始字节偏移
-    auto buildLineStarts = [](std::string_view text) -> std::vector<size_t> {
-        std::vector<size_t> lineStarts;
-        lineStarts.reserve(text.size() / 40 + 1);
-        lineStarts.push_back(0);
-        for (size_t i = 0; i < text.size(); ++i) {
-            if (text[i] == '\n') {
-                lineStarts.push_back(i + 1);
-            }
-        }
-        return lineStarts;
-    };
-
-    /// 计算 pos 所在的行号 (0-based)
-    auto lineNumberOf = [](const std::vector<size_t>& lineStarts, size_t pos) -> size_t {
-        auto it = std::upper_bound(lineStarts.begin(), lineStarts.end(), pos);
-        return static_cast<size_t>(it - lineStarts.begin()) - 1;
-    };
-
-    /// 提取 text 中第 lineIdx 行 (0-based) 的内容 (不含末尾换行符)
-    auto extractLine
-        = [](std::string_view text, const std::vector<size_t>& lineStarts, size_t lineIdx
-          ) -> std::string_view {
-        if (lineIdx >= lineStarts.size()) {
-            return {};
-        }
-        const size_t start = lineStarts[lineIdx];
-        // lineStarts[i+1] 为下一行行首 (本行 `\n` 后一字节), 减 1 排除换行符
-        const size_t end
-            = (lineIdx + 1 < lineStarts.size()) ? lineStarts[lineIdx + 1] - 1 : text.size();
-        return text.substr(start, end - start);
-    };
-
-    /// 计算文件总行数
-    auto totalLines = [](std::string_view text) -> size_t {
-        size_t count = 1; // 至少 1 行 (即使空文件)
-        for (char c : text) {
-            if (c == '\n') {
-                ++count;
-            }
-        }
-        // 如果文件以 \n 结尾, 最后不算额外一行
-        if (!text.empty() && text.back() == '\n') {
-            --count;
-        }
-        return count;
-    };
-
-    /// 加载并预处理文本文件: 跳过二进制文件 (含 NUL 字节), 非 UTF-8 编码
-    /// (GBK 等) 转换为 UTF-8, 转换失败视为非文本跳过。额外统一 CRLF -> LF
-    /// (规范化仅作用于本次搜索的内存副本, 不修改原文件)
-    /// 超过 `max_file_size_mb` 的文件在读入前跳过并计数 (见 [skippedTooLarge])
-    size_t skippedTooLarge    = 0;
-    auto   loadSearchableText = [&](const std::string& filepath) -> std::optional<std::string> {
-        try {
-            if (maxFileSizeMb > 0) {
-                std::error_code sizeEc;
-                auto            fileSize
-                    = std::filesystem::file_size(utilxx_base::utf8ToPath(filepath), sizeEc);
-                if (false == static_cast<bool>(sizeEc)
-                    && fileSize > static_cast<uintmax_t>(
-                           static_cast<double>(1024 * 1024) * maxFileSizeMb
-                       )) {
-                    ++skippedTooLarge;
-                    return std::nullopt;
-                }
-            }
-            auto filetext = detail::readFileContent(filepath);
-            // 仅搜索文本文件: 含 NUL 字节视为二进制, 跳过
-            if (filetext.find('\0') != std::string::npos) {
-                return std::nullopt;
-            }
-            // 非 UTF-8 编码文本转 UTF-8; 转换失败视为非文本, 跳过
-            if (false == utilxx_base::autoConvertToUtf8(filetext)) {
-                return std::nullopt;
-            }
-            detail::normalizeCrlfToLf(filetext);
-            return filetext;
-        } catch (...) {
-            // 单个文件读取失败跳过 (与原实现异常跳过行为一致)
-            return std::nullopt;
-        }
-    };
-
-    /// content 模式输出辅助: 将单个文件的匹配结果以"按文件分组"格式写入输出流。
-    /// 格式设计 (减少每行的文件路径重复):
-    ///   {filepath}:          <- 组头, 每个文件仅输出一次
-    ///   {line}:{content}     <- 匹配行 (同 grep -n)
-    ///   {line}-{content}     <- 上下文行 (同 grep -n -C)
-    ///   --                   <- 同一文件内不连续的上下文块之间 (同 grep -C)
-    auto appendGroupedContent = [&](std::ostringstream&        out,
-                                    const std::string&         filepath,
-                                    std::string_view           filetext,
-                                    const std::vector<size_t>& matchStarts) {
-        auto lineStarts = buildLineStarts(filetext);
-        auto fileLines  = totalLines(filetext);
-
-        // 收集需要输出的行号 (含上下文), 去重后按行号排序输出
-        std::set<size_t> matchLineSet{};   // 匹配行
-        std::set<size_t> contextLineSet{}; // 上下文行
-        for (size_t mi = 0; mi < matchStarts.size(); ++mi) {
-            size_t lineIdx = lineNumberOf(lineStarts, matchStarts[mi]);
-            matchLineSet.insert(lineIdx);
-            if (contextLines > 0) {
-                size_t ctxStart = (lineIdx > static_cast<size_t>(contextLines))
-                                      ? lineIdx - static_cast<size_t>(contextLines)
-                                      : 0;
-                size_t ctxEnd   = std::min(
-                    lineIdx + static_cast<size_t>(contextLines),
-                    fileLines > 0 ? fileLines - 1 : 0
-                );
-                for (size_t l = ctxStart; l <= ctxEnd; ++l) {
-                    contextLineSet.insert(l);
-                }
-            }
-        }
-
-        // 合并所有需要输出的行, 按行号排序
-        std::set<size_t> allLines = contextLineSet;
-        allLines.insert(matchLineSet.begin(), matchLineSet.end());
-
-        // 文件路径作为组头仅输出一次, 行前缀不再重复完整路径
-        if (static_cast<size_t>(out.tellp()) >= kGrepMaxOutputBytes) {
-            outputTruncated = true;
-            return;
-        }
-        out << filepath << ":\n";
-        size_t prevLine = 0;
-        bool   first    = true;
-        for (size_t lineIdx : allLines) {
-            auto lineContent = extractLine(filetext, lineStarts, lineIdx);
-            // 含行号与分隔符的整行长度会超过上限时停在这里 (保留已完成部分)
-            if (static_cast<size_t>(out.tellp()) + lineContent.size() + 32
-                > kGrepMaxOutputBytes) {
-                outputTruncated = true;
-                return;
-            }
-            // 同 grep -C: 不连续的上下文块之间用 -- 分隔
-            if (!first && contextLines > 0 && lineIdx > prevLine + 1) {
-                out << "--\n";
-            }
-            first = false;
-
-            // 匹配行用 `:` 分隔, 上下文行用 `-` 分隔 (同 grep -n -C)
-            char sep = matchLineSet.count(lineIdx) ? ':' : '-';
-            out << (lineIdx + 1) << sep << lineContent << "\n";
-            prevLine = lineIdx;
-        }
-    };
+    // 超过 `max_file_size_mb` 而未读入的文件数 (结果末尾说明用)
+    size_t skippedTooLarge = 0;
 
     // 应用 max_count_per_file 限制 (同 grep -m) 并按 output_mode 输出。
     // MatchT 需提供 start 成员 (MatchRange / XXRegexMatchResult /
@@ -2196,14 +2293,14 @@ inline ToolResult fileGrepExecuteImpl(
             countMatchesTotal += effectiveCount;
             ++countMatchedFiles;
         } else if (!isContentMode) {
-            if (static_cast<size_t>(resultStr.tellp()) >= kGrepMaxOutputBytes) {
+            if (static_cast<size_t>(resultStr.tellp()) >= detail::kGrepMaxOutputBytes) {
                 outputTruncated = true;
                 return;
             }
             // files_with_matches 模式: 输出 file:match_count
             resultStr << filepath << ":" << effectiveCount << "\n";
         } else {
-            if (static_cast<size_t>(resultStr.tellp()) >= kGrepMaxOutputBytes) {
+            if (static_cast<size_t>(resultStr.tellp()) >= detail::kGrepMaxOutputBytes) {
                 outputTruncated = true;
                 return;
             }
@@ -2214,7 +2311,14 @@ inline ToolResult fileGrepExecuteImpl(
             for (size_t mi = 0; mi < effectiveCount; ++mi) {
                 matchStarts.push_back(matchRanges[mi].start);
             }
-            appendGroupedContent(resultStr, filepath, filetext, matchStarts);
+            detail::appendGroupedGrepContent(
+                resultStr,
+                filepath,
+                filetext,
+                matchStarts,
+                contextLines,
+                outputTruncated
+            );
         }
     };
 
@@ -2256,7 +2360,7 @@ inline ToolResult fileGrepExecuteImpl(
         }
         auto filepath = detail::toUtf8(item);
         // 读取并预处理: 跳过二进制/非文本文件 (glob 阶段已过滤目录)
-        auto filetextOpt = loadSearchableText(filepath);
+        auto filetextOpt = detail::loadGrepText(filepath, maxFileSizeMb, skippedTooLarge);
         if (false == filetextOpt.has_value()) {
             continue;
         }
@@ -2334,7 +2438,7 @@ inline ToolResult fileGrepExecuteImpl(
         if (outputTruncated) {
             resultStr << fmt::format(
                 "\n[Note] output truncated after about {} bytes: narrow `file_patterns` or the patterns, lower `max_count_per_file`, or use `output_mode` = `count` to see totals.\n",
-                kGrepMaxOutputBytes
+                detail::kGrepMaxOutputBytes
             );
         }
         if (skippedTooLarge > 0) {
@@ -2411,6 +2515,41 @@ inline ToolResult asErrorText(Fn&& fn) {
         XX_LOGD("filesystem tool error -> text: {}", ex.what());
         return ToolResult::fail(ex.what());
     }
+}
+
+/// 同步执行体的外层: 把带取消标志的执行体 (read / read_media / write / edit) 包成结果
+/// - 可预期异常经 [asErrorText] 转成失败结果
+/// - 取消标志只传给执行体 (内部以返回值/取消态表达), 本层不轮询
+template<auto Impl>
+inline ToolResult runFileExec(
+    const utilxx_base::Json& arguments,
+    const std::string&       workDir,
+    const IsCanceledFn&      isCanceled
+) {
+    return asErrorText([&] {
+        return Impl(arguments, workDir, isCanceled);
+    });
+}
+
+/// 同步执行体的外层: 元数据/目录操作 (move / copy / remove) 不轮询取消
+template<auto Impl>
+inline ToolResult runFileMetaExec(const utilxx_base::Json& arguments, const std::string& workDir) {
+    return asErrorText([&] {
+        return Impl(arguments, workDir);
+    });
+}
+
+/// 同步执行体的外层: 带路径权限复核的执行体 (list / glob / grep)
+template<auto Impl>
+inline ToolResult runFileScanExec(
+    const utilxx_base::Json& arguments,
+    const std::string&       workDir,
+    const IsCanceledFn&      isCanceled,
+    const PathFilterFn&      pathFilter
+) {
+    return asErrorText([&] {
+        return Impl(arguments, workDir, isCanceled, pathFilter);
+    });
 }
 
 } // namespace detail
@@ -2723,9 +2862,7 @@ inline ToolResult fileMoveExecute(
     const IsCanceledFn&      isCanceled = nullptr
 ) {
     (void)isCanceled;
-    return detail::asErrorText([&] {
-        return fileMoveExecuteImpl(arguments, workDir);
-    });
+    return detail::runFileMetaExec<fileMoveExecuteImpl>(arguments, workDir);
 }
 
 inline ToolResult fileCopyExecute(
@@ -2734,9 +2871,7 @@ inline ToolResult fileCopyExecute(
     const IsCanceledFn&      isCanceled = nullptr
 ) {
     (void)isCanceled;
-    return detail::asErrorText([&] {
-        return fileCopyExecuteImpl(arguments, workDir);
-    });
+    return detail::runFileMetaExec<fileCopyExecuteImpl>(arguments, workDir);
 }
 
 inline ToolResult fileRemoveExecute(
@@ -2745,9 +2880,7 @@ inline ToolResult fileRemoveExecute(
     const IsCanceledFn&      isCanceled = nullptr
 ) {
     (void)isCanceled;
-    return detail::asErrorText([&] {
-        return fileRemoveExecuteImpl(arguments, workDir);
-    });
+    return detail::runFileMetaExec<fileRemoveExecuteImpl>(arguments, workDir);
 }
 
 inline ToolResult fileListExecute(
@@ -2756,9 +2889,7 @@ inline ToolResult fileListExecute(
     const IsCanceledFn&      isCanceled = nullptr,
     const PathFilterFn&      pathFilter = nullptr
 ) {
-    return detail::asErrorText([&] {
-        return fileListExecuteImpl(arguments, workDir, isCanceled, pathFilter);
-    });
+    return detail::runFileScanExec<fileListExecuteImpl>(arguments, workDir, isCanceled, pathFilter);
 }
 
 inline ToolResult fileReadExecute(
@@ -2766,9 +2897,7 @@ inline ToolResult fileReadExecute(
     const std::string&       workDir,
     const IsCanceledFn&      isCanceled = nullptr
 ) {
-    return detail::asErrorText([&] {
-        return fileReadExecuteImpl(arguments, workDir, isCanceled);
-    });
+    return detail::runFileExec<fileReadExecuteImpl>(arguments, workDir, isCanceled);
 }
 
 inline ToolResult fileReadMediaExecute(
@@ -2776,9 +2905,7 @@ inline ToolResult fileReadMediaExecute(
     const std::string&       workDir,
     const IsCanceledFn&      isCanceled = nullptr
 ) {
-    return detail::asErrorText([&] {
-        return fileReadMediaExecuteImpl(arguments, workDir, isCanceled);
-    });
+    return detail::runFileExec<fileReadMediaExecuteImpl>(arguments, workDir, isCanceled);
 }
 
 inline ToolResult fileWriteExecute(
@@ -2786,9 +2913,7 @@ inline ToolResult fileWriteExecute(
     const std::string&       workDir,
     const IsCanceledFn&      isCanceled = nullptr
 ) {
-    return detail::asErrorText([&] {
-        return fileWriteExecuteImpl(arguments, workDir, isCanceled);
-    });
+    return detail::runFileExec<fileWriteExecuteImpl>(arguments, workDir, isCanceled);
 }
 
 inline ToolResult fileEditExecute(
@@ -2796,9 +2921,7 @@ inline ToolResult fileEditExecute(
     const std::string&       workDir,
     const IsCanceledFn&      isCanceled = nullptr
 ) {
-    return detail::asErrorText([&] {
-        return fileEditExecuteImpl(arguments, workDir, isCanceled);
-    });
+    return detail::runFileExec<fileEditExecuteImpl>(arguments, workDir, isCanceled);
 }
 
 inline ToolResult fileGlobExecute(
@@ -2807,9 +2930,7 @@ inline ToolResult fileGlobExecute(
     const IsCanceledFn&      isCanceled = nullptr,
     const PathFilterFn&      pathFilter = nullptr
 ) {
-    return detail::asErrorText([&] {
-        return fileGlobExecuteImpl(arguments, workDir, isCanceled, pathFilter);
-    });
+    return detail::runFileScanExec<fileGlobExecuteImpl>(arguments, workDir, isCanceled, pathFilter);
 }
 
 inline ToolResult fileGrepExecute(
@@ -2818,9 +2939,7 @@ inline ToolResult fileGrepExecute(
     const IsCanceledFn&      isCanceled = nullptr,
     const PathFilterFn&      pathFilter = nullptr
 ) {
-    return detail::asErrorText([&] {
-        return fileGrepExecuteImpl(arguments, workDir, isCanceled, pathFilter);
-    });
+    return detail::runFileScanExec<fileGrepExecuteImpl>(arguments, workDir, isCanceled, pathFilter);
 }
 
 // =====================================================================
@@ -2888,23 +3007,12 @@ inline asio::awaitable<ToolResult>
         throw std::invalid_argument{"Arg `path` is empty"};
     }
     auto            fsPath = utilxx_base::utf8ToPath(filepath);
-    std::error_code fsEc;
-    bool            exists = std::filesystem::exists(fsPath, fsEc);
-    if (fsEc) {
-        throw std::runtime_error{fmt::format(R"_(Can not access file: {})_", fsEc.message())};
-    }
-    if (!exists) {
-        throw std::runtime_error{"File not exist"};
-    }
-    if (std::filesystem::is_directory(fsPath, fsEc)) {
-        throw std::runtime_error{"Path is a directory"};
-    }
-    auto text_line_offset = arguments.value<int64_t>("offset", -1);
-    auto text_line_limit  = arguments.value<int64_t>("limit", -1);
+    detail::requireExistingFile(fsPath);
+    const auto range = detail::lineRangeOf(arguments);
 
     auto executor = co_await asio::this_coro::executor;
 
-    if (text_line_offset >= 0 || text_line_limit > 0) {
+    if (range.partial) {
         // 读取部分文件: 逐行 async_read_until, 跳过偏移行后收集至结果
         asio::stream_file          stream{executor};
         utilxx_base::AsioErrorCode errCode;
@@ -2913,24 +3021,12 @@ inline asio::awaitable<ToolResult>
             throw std::runtime_error{fmt::format(R"_(Can not open file: {})_", errCode.message())};
         }
 
-        const auto offset = (text_line_offset >= 0) ? static_cast<size_t>(text_line_offset) : 0;
-        const auto limit  = (text_line_limit > 0) ? static_cast<size_t>(text_line_limit)
-                                                  : std::numeric_limits<size_t>::max();
-        std::stringstream result{};
-        size_t            lineNum = 0;
-        size_t            endLine = offset;
-        if (offset < std::numeric_limits<size_t>::max() - limit) {
-            // 防止相加溢出回绕
-            endLine = offset + limit;
-        } else {
-            endLine = std::numeric_limits<size_t>::max();
-        }
-
-        for (std::string buf; lineNum < endLine; lineNum++) {
+        detail::ReadRangeCollector collector(range);
+        // 单行上限与 read 的总上限一致: 缓冲区满仍未见换行符时
+        // read_until 返回 not_found, 不会先把整行读进内存
+        for (std::string buf; collector.more();) {
             auto readlen = co_await asio::async_read_until(
                 stream,
-                // 单行上限与 read 的总上限一致: 缓冲区满仍未见换行符时
-                // read_until 返回 not_found, 不会先把整行读进内存
                 asio::dynamic_buffer(buf, detail::kReadMaxBytes),
                 '\n',
                 asio::redirect_error(asio::use_awaitable, errCode)
@@ -2941,56 +3037,26 @@ inline asio::awaitable<ToolResult>
             }
             if (errCode == asio::error::eof) {
                 // 文件结束 (末行可能无换行符): readlen 为 EOF 前已读入的字节数
-                if (lineNum >= offset) {
-                    auto line = std::string_view{buf}.substr(0, readlen);
-                    result << line;
+                if (readlen > 0) {
+                    collector.addLine(std::string_view{buf}.substr(0, readlen));
                 }
                 break;
             } else if (errCode) {
                 throw std::system_error{errCode};
             }
 
-            if (lineNum >= offset) {
-                auto line = std::string_view{buf}.substr(0, readlen);
-                result << line;
-                // 边读边看体量: 请求的区间过大时立即报错, 不先把整段读进内存
-                const auto readLines = lineNum - offset + 1;
-                const auto readBytes = static_cast<size_t>(result.tellp());
-                if (readLines > detail::kReadMaxLines || readBytes > detail::kReadMaxBytes) {
-                    detail::throwReadTooLarge(readBytes, readLines);
-                }
-            }
+            collector.addLine(std::string_view{buf}.substr(0, readlen));
             buf.erase(0, readlen);
         }
 
         stream.close();
-        if (lineNum == 0 && offset == 0) {
-            // 空文件: 第 0 行视为空行, 返回空串而非报错
-            co_return detail::okText("");
-        }
-        if (lineNum <= offset) {
-            // offset 超出文件行数
-            throw std::runtime_error{fmt::format(
-                R"_(Arg `offset`({} lines) is out of range of file lines({} lines).)_",
-                offset,
-                lineNum
-            )};
-        }
-
-        auto rawStr = result.str();
-        // 保留原始的 crlf 或 \n 换行符不转换
-        utilxx_base::autoConvertToUtf8(rawStr);
-        detail::checkReadResultLimit(rawStr);
-        co_return detail::okText(std::move(rawStr));
+        co_return collector.finish();
     }
 
     // 读取完整文件 (先看体量: 超大文件直接报错, 不读进内存)
     detail::checkWholeFileSizeBeforeRead(fsPath);
     auto data = co_await detail::asyncReadWholeFile(executor, filepath);
-    // 保留原始的 crlf 或 \n 换行符不转换
-    utilxx_base::autoConvertToUtf8(data);
-    detail::checkReadResultLimit(data);
-    co_return detail::okText(std::move(data));
+    co_return detail::finishReadContent(std::move(data));
 }
 
 /// agentxx_filesystem_write 执行体协程版 (原 FilesystemWriteFileTool::execute_async)
@@ -3002,38 +3068,21 @@ inline asio::awaitable<ToolResult>
         const std::string&       workDir,
         const IsCanceledFn&      isCanceled = nullptr
     ) {
-    auto filepath = detail::wsAbs(workDir, arguments.value("path", std::string{}));
-    if (filepath.empty()) {
-        throw std::invalid_argument{"Arg `path` is empty"};
-    }
-    auto content   = arguments.value<std::string>("content", std::string{});
-    auto overwrite = arguments.value<bool>("overwrite", false);
+    const auto request = detail::writeRequestOf(arguments, workDir);
 
-    // 检查是否存在与创建父目录: 快速元数据操作, 与原实现一致内联执行
-    auto path = utilxx_base::utf8ToPath(filepath);
     // 按规范化路径排队: 检查是否存在与写入必须相对其它写者原子
-    auto pathLease = co_await detail::lockPathAsync(filepath, isCanceled);
+    auto pathLease = co_await detail::lockPathAsync(request.filepath, isCanceled);
     if (!pathLease) {
         co_return ToolResult::canceled("Canceled while waiting for the file lock.");
     }
-    if (false == overwrite && std::filesystem::exists(path)) {
-        throw std::runtime_error{"File already exist. Set `overwrite` = true if want to overwrite."
-        };
-    }
-    if (!path.parent_path().empty() && false == std::filesystem::exists(path.parent_path())
-        && false == std::filesystem::create_directories(path.parent_path())) {
-        throw std::runtime_error{fmt::format(
-            R"_(Can not create `path`({})'s parent dirs.)_",
-            detail::toUtf8(path.parent_path())
-        )};
-    }
+    detail::prepareWriteTarget(request);
 
     auto executor = co_await asio::this_coro::executor;
 
     asio::stream_file          stream{executor};
     utilxx_base::AsioErrorCode errCode;
     stream.open(
-        filepath,
+        request.filepath,
         asio::stream_file::write_only | asio::stream_file::create | asio::stream_file::truncate,
         errCode
     );
@@ -3041,11 +3090,11 @@ inline asio::awaitable<ToolResult>
         throw std::runtime_error{fmt::format(R"_(Can not open file: {})_", errCode.message())};
     }
 
-    if (false == content.empty()) {
+    if (false == request.content.empty()) {
         // 写入文本内容
         co_await asio::async_write(
             stream,
-            asio::buffer(content),
+            asio::buffer(request.content),
             asio::redirect_error(asio::use_awaitable, errCode)
         );
         if (errCode) {
@@ -3066,59 +3115,29 @@ inline asio::awaitable<ToolResult>
         const std::string&       workDir,
         const IsCanceledFn&      isCanceled = nullptr
     ) {
-    auto filepath = detail::wsAbs(workDir, arguments.value("path", std::string{}));
-    if (filepath.empty()) {
-        throw std::invalid_argument{"Arg `path` is empty"};
-    }
-    auto segments = detail::parseEditSegments(arguments);
-
-    // 统一到 \n 换行符
-    // - 与 filesystem_read 的逻辑不同，read 应当保留原始的内容，edit 应当尽可能保证修改成功，
-    //   如果 llm 需要写回 crlf，可使用 shell
-    for (auto& seg : segments) {
-        detail::normalizeCrlfToLf(seg.oldStr);
-        detail::normalizeCrlfToLf(seg.newStr);
+    const auto request = detail::editRequestOf(arguments, workDir);
+    // 全部段都未改动时不读盘/不写盘, 直接返回带警告的成功结果
+    if (request.appliedCount == 0) {
+        co_return detail::okText(detail::editResultText(0, request.unchangedSegments));
     }
 
-    // 未改动段 (`old_str` 与 `new_str` 相同) 只给警告并跳过; 全部段都未改动时
-    // 不读盘/不写盘, 直接返回带警告的成功结果 (与同步版行为一致)
-    std::vector<size_t> unchangedSegments;
-    const auto          appliedCount = detail::markUnchangedSegments(segments, unchangedSegments);
-    if (appliedCount == 0) {
-        co_return detail::okText(detail::editResultText(0, unchangedSegments));
-    }
-
-    auto path = utilxx_base::utf8ToPath(filepath);
+    auto path = utilxx_base::utf8ToPath(request.filepath);
     // 按规范化路径排队: 读-改-写整段相对其它写者原子
-    auto            pathLease = co_await detail::lockPathAsync(filepath, isCanceled);
+    auto pathLease = co_await detail::lockPathAsync(request.filepath, isCanceled);
     if (!pathLease) {
         co_return ToolResult::canceled("Canceled while waiting for the file lock.");
     }
-    std::error_code fsEc;
-    bool            exists = std::filesystem::exists(path, fsEc);
-    if (fsEc) {
-        throw std::runtime_error{fmt::format(R"_(Can not access file: {})_", fsEc.message())};
-    }
-    if (!exists) {
-        throw std::runtime_error{"File not exist"};
-    }
-    if (std::filesystem::is_directory(path, fsEc)) {
-        throw std::runtime_error{"Path is a directory"};
-    }
+    detail::requireExistingFile(path);
     detail::checkWholeFileSizeBeforeEdit(path);
 
-    // 异步读取完整文件并预处理 (先转 UTF-8 使 GBK 等编码文件可正常匹配, 再统一换行符)
+    // 异步读取完整文件并替换各段
     auto        executor = co_await asio::this_coro::executor;
-    std::string content  = co_await detail::asyncReadWholeFile(executor, filepath);
-    utilxx_base::autoConvertToUtf8(content);
-    detail::normalizeCrlfToLf(content);
-
-    // 任一段匹配不到即整体放弃 (读到内容后才会写盘, 失败时文件保持原样)
-    detail::applyEditSegments(content, segments);
+    std::string content  = co_await detail::asyncReadWholeFile(executor, request.filepath);
+    detail::applyEditToContent(content, request.segments);
 
     // 原子写: 先写同目录临时文件, 成功后 rename 覆盖原文件,
     // 避免直接 truncate 原文件后写入中途失败导致原内容永久丢失
-    const auto tmpPathStr = detail::makeSiblingTempPath(filepath, "edit_tmp");
+    const auto tmpPathStr = detail::makeSiblingTempPath(request.filepath, "edit_tmp");
     const auto fsTmpPath  = utilxx_base::utf8ToPath(tmpPathStr);
 
     {
@@ -3147,19 +3166,8 @@ inline asio::awaitable<ToolResult>
         }
     }
 
-    // rename 前把原文件权限位复制到临时文件 (保留可执行位/只读属性)
-    detail::copyFilePermissions(path, fsTmpPath);
-    std::error_code renameEc;
-    std::filesystem::rename(fsTmpPath, path, renameEc);
-    if (renameEc) {
-        std::error_code rmEc;
-        std::filesystem::remove(fsTmpPath, rmEc);
-        throw std::runtime_error{
-            fmt::format(R"_(Failed to replace original file: {})_", renameEc.message())
-        };
-    }
-
-    co_return detail::okText(detail::editResultText(appliedCount, unchangedSegments));
+    detail::replaceFileWithEdit(path, fsTmpPath);
+    co_return detail::okText(detail::editResultText(request.appliedCount, request.unchangedSegments));
 }
 
 #else // !ASIO_HAS_FILE && !BOOST_ASIO_HAS_FILE

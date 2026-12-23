@@ -3912,7 +3912,7 @@ private:
     ///
     /// 主程序把 `JsClientCallback*` 当 `user_data` 持有, 因此不能在脚本注销时立刻释放:
     /// 等主程序注销类表调用完成 (插件执行线程上的完成通知) 后由
-    /// [releaseClientCallback] 摘除, 其余留到引擎析构。
+    /// [releaseClientCallback] 移除, 其余留到引擎析构。
     std::mutex                                        clientCbMtx_;
     std::vector<std::unique_ptr<JsClientCallback>>    clientCbs_;
 
