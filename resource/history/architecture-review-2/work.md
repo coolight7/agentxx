@@ -1627,15 +1627,18 @@
   64 B、4 段 SSE、真实轮次 128 B、3 轮、会话库开）`resource_tui_longctx` 通过（采样 1 点，
   帧统计、客户端逻辑内存与捕获恢复正常，退出码 0）；`windows_debug_build.bat --quick all`
   通过；`agentxx_test --log-level warn -f boundaries` 25 项全绿。
+- planning 插件拆分（T-5 剩余）：`agentxx_planning.cpp` 拆为 `planning_common.h` / `planning_common.cpp`（工具名常量与规划持久化、频道发布）、`planning_agent.cpp`（提示词、工具注册、`client_attached` 订阅与 agent 侧入口）、`planning_client.cpp`（工具行渲染、消息装饰、Info 段落与 client 侧入口），删掉原单文件；`CMakeLists.txt` 改用共用源文件清单。
+- 验证（T-5）：`build_plugins.ps1 agentxx_planning` 通过；`agentxx_test --log-level warn -f plugins client_plugins` 全绿（2172 通过）。
 - 未完成（转入后续批次或另开任务）：chatbot（P-10 引擎拆分、P-11 其余公共工具抽取）、JS 引擎与 ggml
   （Q-1、Q-2 其余、Q-8 中途取消、Q-10 其余、Q-11 解析表驱动、Q-12 面板字段、Q-14 其余）、
-  文件系统与 command / codegraph 其余（S-8 同步与协程执行体合并、S-14 提示词改资源文件（插件无资源目录约定））、其他插件（T-2 的订阅等待超时、T-4 的 Lexer / evaluateFunction 表驱动、T-5 的 planning 单文件拆分）。
+  文件系统与 command / codegraph 其余（S-8 同步与协程执行体合并、S-14 提示词改资源文件（插件无资源目录约定））。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
   R-14 的 websearch 与 paddle_ocr 部分、R-15、R-3、R-11、R-1、R-4、
   R-7、R-6、R-13、P-3、P-4、P-7、P-8、P-12、P-13、P-14、P-5 的回收修复与索引、P-9、
   P-11 的标点判定、Q-3、Q-4、Q-5、Q-6、Q-9、Q-13 及 Q-2/Q-8/Q-10/Q-11/Q-12/Q-14 已做
-  部分、S-1…S-7、S-9…S-15、T-2 的 netCallWait 合并、T-3、T-4 的三元短路、T-6、T-7、T-8、
-  T-9、T-10、T-11、T-12、U-1、U-3、U-4、U-6、U-7、U-8、U-9、U-10、U-11、U-12 本次完成。）
+  部分、S-1…S-7、S-9…S-15、T-2（netCallWait 合并与订阅等待超时）、T-3、T-4（三元短路、
+  词法与函数表）、T-5、T-6、T-7、T-8、T-9、T-10、T-11、T-12、U-1、U-3、U-4、U-6、U-7、
+  U-8、U-9、U-10、U-11、U-12 本次完成。）
 
 ### 第 7 批：构建 / schema / 脚本
 

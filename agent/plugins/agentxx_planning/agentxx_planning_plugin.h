@@ -8,7 +8,7 @@
 
 namespace agentxx_planning_plugin {
 
-/// 插件实例上下文 (agent 侧工具与 client 侧事件共用)
+/// 插件实例上下文 (agent 侧工具与事件共用; client 侧另有各自的实例上下文)
 struct PluginCtx : public agentxx::plugin::PluginBase {
     /// 本插件的数据目录 (`{data_dir}/plugins/data/agentxx_planning/`)
     /// - 挂载事务里经 `dataDirAsync()` 读一次缓存; 之后工具/事件回调直接用它派生目录

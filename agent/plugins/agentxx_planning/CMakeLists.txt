@@ -4,6 +4,13 @@
 #   源文件编译为 OBJECT 库合并进 libagentxx
 set(PLUGIN_NAME agentxx_planning)
 
+# 源文件清单 (两分支共用): 双端公共 / agent 侧入口 / client 侧入口
+set(_PLANNING_SOURCES
+  ${CMAKE_CURRENT_SOURCE_DIR}/planning_common.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/planning_agent.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/planning_client.cpp
+)
+
 # ===== 平台支持判定 =====
 # 纯内存状态写入, 全平台可用
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/plugin_platform_support.cmake")
@@ -15,9 +22,7 @@ endif ()
 if (_AGENTXX_ADD_AS_BUILTIN)
   # ===== 内置合并编译分支 =====
   set(_target abp_${PLUGIN_NAME})
-  add_library(${_target} OBJECT
-    ${CMAKE_CURRENT_SOURCE_DIR}/agentxx_planning.cpp
-  )
+  add_library(${_target} OBJECT ${_PLANNING_SOURCES})
   # 入口符号改名 (agentxx_agent_plugin_create → agentxx_plugin_agent_builtin_create_<插件名>;
   # 含 client 入口, 避免多插件合并编译时符号冲突; 与 plugins/CMakeLists.txt
   # 生成的 builtin_plugins.cpp 清单引用一致)
@@ -60,9 +65,7 @@ if (_AGENTXX_ADD_AS_BUILTIN)
 endif()
 
 # ===== 独立动态库编译 (默认) =====
-add_library(${PLUGIN_NAME} SHARED
-  agentxx_planning.cpp
-)
+add_library(${PLUGIN_NAME} SHARED ${_PLANNING_SOURCES})
 
 # ===== 依赖查找与链接 (顺序: 先依赖库的依赖, 再依赖库本体) =====
 # 工具库条件依赖 (io_uring / hyperscan) 由 plugins/CMakeLists.txt 统一查找;
