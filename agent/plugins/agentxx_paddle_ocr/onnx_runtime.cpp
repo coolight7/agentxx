@@ -225,7 +225,8 @@ void OrtModel::useRuntime(const std::shared_ptr<OrtRuntime>& runtime) {
     impl_->runtime = runtime;
 }
 
-bool OrtModel::loaded() const noexcept {
+bool OrtModel::loaded() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->session != nullptr;
 }
 
@@ -233,11 +234,13 @@ const std::string& OrtModel::modelPath() const noexcept {
     return impl_->modelPath;
 }
 
-const std::vector<std::string>& OrtModel::inputNames() const noexcept {
+std::vector<std::string> OrtModel::inputNames() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->inputs;
 }
 
-const std::vector<std::string>& OrtModel::outputNames() const noexcept {
+std::vector<std::string> OrtModel::outputNames() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->outputs;
 }
 
@@ -392,6 +395,9 @@ bool OrtModel::run(
     std::string&                  error
 ) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    // 调用方常复用同一个 error 字符串: 本次的结果只由本次调用决定
+    error.clear();
+    outputs.clear();
     const OrtApi* api = impl_->runtime->api();
     if (api == nullptr || impl_->session == nullptr) {
         error = "model is not loaded";

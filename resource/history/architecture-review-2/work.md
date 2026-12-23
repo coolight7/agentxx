@@ -1419,12 +1419,39 @@
 - 验证（R-6、R-13）：`build_plugins.ps1 agentxx_paddle_ocr` 通过；
   `windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn -f paddle_ocr
   boundaries plugins client_plugins` 全绿（2298 通过）。
+- 媒体与输入杂项（R-15）：screen_capture 的 `AcquireNextFrame` 等待时间按用途区分（单次截图
+  100ms，流式截屏 0ms 不占帧间隔），桌面纹理宽高小于监视器矩形时释放帧并回退 GDI，流式线程
+  启动异常回滚 `running_` 与监听、停止用 `exchange` 并在流线程自停时 detach；截图工具存 PNG
+  全失败按失败返回，部分失败回 `ok=false` 与 `error`；`start_streaming` 与 audio_stream 的
+  start 返回真实运行状态。audio_stream 做同样的线程启动/停止修复（该插件当前不参与构建），
+  广播与工具结果改用 `utilxx_base::Json` 生成（屏幕名等字段正确转义），base64 改用
+  utilxx_base 实现（paddle_ocr 的 image_io 也改用它，解码前去掉空白保持兼容）。mediaxx
+  附件 `max_bytes` 按 double 容错读取、日志回填 stderr 时也按 `max_output_chars` 截断、
+  删除 `MediaxxJob::done()`，`mediaxx_config` 与 `ocr_config` 合并为单次解析并逐个字段
+  类型检查（不合法记警告后忽略该字段）。
+- paddle_ocr 其余（R-15）：`OrtModel::run` 入口清空 `error` / `outputs`（调用方复用 error
+  串时不再把成功判成失败），`loaded()` 加锁，`inputNames()` / `outputNames()` 改为按值返回；
+  检测/识别输出补维度与数据长度校验，识别类别数比字典多 2 时用 `extraSpaceClass_` 记下而
+  不往共享字典补空格，换识别模型后重新核对类别数；`layout_engine` 的调试打印改用日志，
+  两种导出布局共用 `pushRegion`，`figure_title` 归为 `FigureTitle`；`table_engine` 先校验
+  inference.yml 再加载模型，`model_yaml` 新增一次解析同时取字典与布尔字段
+  （`readCharacterDictAndFlag`）；`OcrPipeline::run` 在各阶段之间与表格循环里检查取消；
+  `ocr_layout` 的 `joinLines` 与 `kBullets` 各留一份；`image_ops` 的 `toNchw` 两段拷贝合一。
+  待核实项：unwarp 坐标相对缩小后的图已在 README 写明属于约定；websearch 的 unmount 与
+  客户端两条工具行按框架约定保留（mount 通知在注册协程结束后才完成，客户端不知道该 agent
+  启用了哪些搜索配置）。
+- 验证（R-15）：`build_plugins.ps1 agentxx_screen_capture agentxx_mediaxx agentxx_paddle_ocr`
+  通过（audio_stream 平台 gate 跳过构建）；`windows_debug_build.bat --quick all` 通过；
+  `agentxx_test --log-level warn screen_capture plugins client_plugins paddle_ocr web_search
+  boundaries` 全绿（2402 通过）；`agentxx_mediaxx_selftest` 20 项全过；
+  `agentxx_paddle_ocr_selftest` ALL PASSED。`test_paddle_ocr.cpp` 的 `testConfig` 新增类型
+  不符与小数整数字段断言。
 - 未完成（转入后续批次或另开任务）：chatbot（P-3…P-5、P-7…P-14）、JS 引擎与 ggml
-  （Q-1…Q-6、Q-8…Q-15）、媒体与输入（R-15 其余）、
+  （Q-1…Q-6、Q-8…Q-15）、
   文件系统与 command / codegraph 其余（S-1…S-7、S-9…S-12、S-14、S-15 与 S-13 的启动
   前置公共抽取）、其他插件（T-2…T-12 与 T-5 其余）、benchmark（U-1…U-4、U-6…U-12）。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
-  R-14 的 websearch 与 paddle_ocr 部分、R-15 的 websearch 部分、R-3、R-11、R-1、R-4、
+  R-14 的 websearch 与 paddle_ocr 部分、R-15、R-3、R-11、R-1、R-4、
   R-7、R-6、R-13 本次完成。）
 
 ### 第 7 批：构建 / schema / 脚本

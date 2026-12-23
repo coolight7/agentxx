@@ -172,6 +172,18 @@ void testConfig() {
     applyConfigJson(R"({"task_timeout_ms":999999999})", bigTimeout);
     XX_TEST_EXPECT_EQ(bigTimeout.taskTimeoutMs, 24 * 60 * 60 * 1000);
 
+    // 单个字段类型不对只忽略该字段; 整数写成小数也能读
+    OcrConfig mixed;
+    applyConfigJson(
+        R"({"idle_release_ms":"x","det":{"limit_side_len":640.0,"thresh":"y"},
+            "ppocr":{"size":7}})",
+        mixed
+    );
+    XX_TEST_EXPECT_EQ(mixed.idleReleaseMs, 300000);
+    XX_TEST_EXPECT_EQ(mixed.det.limitSideLen, 640);
+    XX_TEST_EXPECT_TRUE(mixed.det.thresh > 0.19f && mixed.det.thresh < 0.21f);
+    XX_TEST_EXPECT_EQ(mixed.ppocr.size, std::string{"medium"});
+
     // 默认不预设模型目录: 放哪由使用方在配置里选, 各平台一致
     OcrConfig blank;
     XX_TEST_EXPECT_TRUE(blank.ppocr.dir.empty());

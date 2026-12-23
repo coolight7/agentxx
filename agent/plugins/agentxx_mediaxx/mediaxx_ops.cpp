@@ -150,8 +150,8 @@ MediaxxOutcome runFftools(MediaxxLibrary& library, bool ffmpeg, const FftoolsReq
     stdoutText = truncateMiddle(stdoutText, limit, stdoutTruncated);
     stderrText = truncateMiddle(stderrText, limit, stderrTruncated);
     if (!logText.empty() && stderrText.empty()) {
-        // 库偶尔只在 outLog 里给原因 (例如日志回调被占) —— 别把它丢了
-        stderrText = logText;
+        // 库偶尔只在 outLog 里给原因 (例如日志回调被占) —— 别把它丢了; 同样按上限截断
+        stderrText = truncateMiddle(logText, limit, stderrTruncated);
     }
 
     utilxx_base::Json json = utilxx_base::Json::object();

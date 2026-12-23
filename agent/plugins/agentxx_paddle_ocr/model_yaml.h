@@ -32,6 +32,17 @@ bool loadCharacterDictFromYamlFile(
 /// - 字段不存在或类型不对时返回 false, [value] 不变
 bool readPostProcessBool(std::string_view text, std::string_view key, bool& value);
 
+/// 一次解析同时取 `PostProcess.character_dict` 与一个布尔字段 (只解析一遍 yml)
+/// - 字典取不到时填写 [error] 并返回 false
+/// - 布尔字段缺失或类型不对时 [value] 保持调用前的值, 不影响返回
+bool readCharacterDictAndFlag(
+    std::string_view          text,
+    std::vector<std::string>& chars,
+    std::string_view          key,
+    bool&                     value,
+    std::string&              error
+);
+
 } // namespace agentxx_paddle_ocr
 
 #endif /* AGENTXX_PADDLE_OCR_MODEL_YAML_H */

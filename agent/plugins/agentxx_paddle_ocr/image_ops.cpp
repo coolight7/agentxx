@@ -150,38 +150,29 @@ void toNchw(
     const int c2 = bgr ? 0 : 2;
     out.assign(static_cast<size_t>(3) * width * height, 0.0f);
     const size_t plane = static_cast<size_t>(width) * height;
-    if (image.width == width && image.height == height) {
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                uint8_t r = 0;
-                uint8_t g = 0;
-                uint8_t b = 0;
-                image.pixelAt(x, y, r, g, b);
-                const uint8_t values[3] = {r, g, b};
-                const size_t  index
-                    = static_cast<size_t>(y) * width + static_cast<size_t>(x);
-                out[index]              = static_cast<float>(values[c0]) * scale;
-                out[plane + index]      = static_cast<float>(values[c1]) * scale;
-                out[plane * 2 + index]  = static_cast<float>(values[c2]) * scale;
-            }
+
+    // 尺寸不一致时先缩放, 写平面时两处共用同一份拷贝逻辑
+    const Image* source  = &image;
+    Image        resized;
+    if (image.width != width || image.height != height) {
+        resized = resizeBilinear(image, width, height);
+        if (resized.empty()) {
+            return;
         }
-        return;
-    }
-    const Image resized = resizeBilinear(image, width, height);
-    if (resized.empty()) {
-        return;
+        source = &resized;
     }
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             uint8_t r = 0;
             uint8_t g = 0;
             uint8_t b = 0;
-            resized.pixelAt(x, y, r, g, b);
+            source->pixelAt(x, y, r, g, b);
             const uint8_t values[3] = {r, g, b};
-            const size_t  index     = static_cast<size_t>(y) * width + static_cast<size_t>(x);
-            out[index]              = static_cast<float>(values[c0]) * scale;
-            out[plane + index]      = static_cast<float>(values[c1]) * scale;
-            out[plane * 2 + index]  = static_cast<float>(values[c2]) * scale;
+            const size_t  index
+                = static_cast<size_t>(y) * width + static_cast<size_t>(x);
+            out[index]             = static_cast<float>(values[c0]) * scale;
+            out[plane + index]     = static_cast<float>(values[c1]) * scale;
+            out[plane * 2 + index] = static_cast<float>(values[c2]) * scale;
         }
     }
 }

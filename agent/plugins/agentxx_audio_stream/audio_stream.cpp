@@ -24,6 +24,7 @@ using Microsoft::WRL::ComPtr;
 #include "audio_stream.h"
 #include <atomic>
 #include <chrono>
+#include <exception>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -78,8 +79,20 @@ public:
             return false;
         }
 
+        // 上一次的线程若还留着 (异常退出等), 先 join 掉再复用成员
+        if (captureThread_.joinable()) {
+            captureThread_.join();
+        }
         running_.store(true);
-        captureThread_ = std::thread(&Impl::captureLoop, this);
+        try {
+            captureThread_ = std::thread(&Impl::captureLoop, this);
+        } catch (const std::exception& e) {
+            // 线程起不来: 回滚运行标记并释放本次申请的设备资源
+            running_.store(false);
+            cleanupResources();
+            XX_LOGE("AudioStream: cannot start capture thread: {}", e.what());
+            return false;
+        }
 
         const char* sourceName = "Unknown";
         switch (source_) {
@@ -98,13 +111,18 @@ public:
     }
 
     void stop() {
-        if (!running_.load()) {
+        const bool wasRunning = running_.exchange(false);
+        const bool joinable   = captureThread_.joinable();
+        if (!wasRunning && !joinable) {
             return;
         }
 
-        running_.store(false);
-
-        if (captureThread_.joinable()) {
+        if (joinable) {
+            if (captureThread_.get_id() == std::this_thread::get_id()) {
+                // 在采集线程里 (监听回调) 调 stop: 不能 join 自己
+                captureThread_.detach();
+                return;
+            }
             captureThread_.join();
         }
 

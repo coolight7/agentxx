@@ -80,7 +80,7 @@ private:
         std::string&       error
     );
 
-    std::mutex  mutex_;
+    mutable std::mutex mutex_;
     OrtModel    det_;
     OrtModel    rec_;
     std::string loadedDetPath_;
@@ -93,7 +93,10 @@ private:
     /// 实际用到的字典来源 (keys.txt 或 inference.yml)
     std::string loadedDictSource_;
 
-    bool                     dictChecked_ = false;
+    /// 识别模型类别数已与字典核对过
+    bool dictChecked_ = false;
+    /// 模型比字典多一个类别: 最后一个类别按空格解码 (不改字典本身)
+    bool extraSpaceClass_ = false;
     std::vector<std::string> keys_;
 };
 } // namespace agentxx_paddle_ocr

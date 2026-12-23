@@ -234,8 +234,9 @@ bool PpOcrEngine::loadDictionary(
         }
         source = yamlPath;
     }
-    keys_        = std::move(chars);
-    dictChecked_ = false;
+    keys_             = std::move(chars);
+    dictChecked_      = false;
+    extraSpaceClass_  = false;
     return true;
 }
 
@@ -246,6 +247,7 @@ void PpOcrEngine::useRuntime(const std::shared_ptr<OrtRuntime>& runtime) {
 }
 
 bool PpOcrEngine::loaded() const {
+    std::lock_guard<std::mutex> lock(mutex_);
     return det_.loaded() && rec_.loaded() && !keys_.empty();
 }
 bool PpOcrEngine::ensureModels(
@@ -284,6 +286,8 @@ bool PpOcrEngine::ensureModels(
             return false;
         }
         loadedRecPath_ = recPath;
+        // 换了识别模型: 类别数要重新跟字典核对
+        dictChecked_ = false;
     }
     if (!dictReady) {
         std::string source;
@@ -343,6 +347,11 @@ bool PpOcrEngine::detect(
         return false;
     }
     const auto& map = outputs.front();
+    if (map.shape[0] != 1 || map.shape[1] < 1 || map.shape[2] < 1
+        || map.shape[3] < 1) {
+        error = "detection model output shape is not [1, c, h, w]";
+        return false;
+    }
     const int   mapHeight = static_cast<int>(map.shape[2]);
     const int   mapWidth  = static_cast<int>(map.shape[3]);
     const size_t pixels   = static_cast<size_t>(mapHeight) * mapWidth;
@@ -523,15 +532,26 @@ bool PpOcrEngine::recognizeBoxes(
             return false;
         }
         const auto& logits  = outputs.front();
-        const int   steps   = static_cast<int>(logits.shape[1]);
-        const int   classes = static_cast<int>(logits.shape[2]);
+        if (logits.shape[0] != count || logits.shape[1] < 1 || logits.shape[2] < 1) {
+            error = "recognition model output shape is not [batch, steps, classes]";
+            return false;
+        }
+        const int steps   = static_cast<int>(logits.shape[1]);
+        const int classes = static_cast<int>(logits.shape[2]);
+        if (logits.floats.size()
+            < static_cast<size_t>(count) * static_cast<size_t>(steps)
+                  * static_cast<size_t>(classes)) {
+            error = "recognition model output is smaller than its shape";
+            return false;
+        }
         if (!dictChecked_) {
             // 字典通常比模型类别少 1 (blank); 少 2 说明模型多一个空格类别
+            extraSpaceClass_ = false;
             if (classes == static_cast<int>(keys_.size()) + 1) {
                 dictChecked_ = true;
             } else if (classes == static_cast<int>(keys_.size()) + 2) {
-                keys_.push_back(" ");
-                dictChecked_ = true;
+                extraSpaceClass_ = true;
+                dictChecked_     = true;
             } else {
                 error = "recognition dictionary size (" + std::to_string(keys_.size())
                         + ") does not match model classes (" + std::to_string(classes) + ")";
@@ -560,6 +580,11 @@ bool PpOcrEngine::recognizeBoxes(
                     const size_t keyIndex = static_cast<size_t>(best - 1);
                     if (keyIndex < keys_.size()) {
                         text += keys_[keyIndex];
+                        scoreSum += bestValue;
+                        ++kept;
+                    } else if (extraSpaceClass_
+                               && best == static_cast<int>(keys_.size()) + 1) {
+                        text += ' ';
                         scoreSum += bestValue;
                         ++kept;
                     }
@@ -619,7 +644,8 @@ void PpOcrEngine::unload() {
     loadedDetPath_.clear();
     loadedRecPath_.clear();
     loadedDictSource_.clear();
-    dictChecked_ = false;
+    dictChecked_     = false;
+    extraSpaceClass_ = false;
 }
 
 } // namespace agentxx_paddle_ocr

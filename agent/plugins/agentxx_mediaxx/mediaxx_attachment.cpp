@@ -339,8 +339,14 @@ std::string prepareAttachmentValue(
     }();
     const auto maxBytesIt = limits.find("max_bytes");
     if (maxBytesIt != limits.end() && maxBytesIt->is_number()) {
-        const auto maxBytes = maxBytesIt->get<uint64_t>();
-        if (maxBytes > 0 && size > maxBytes) {
+        // max_bytes 可能是负数或小数: 统一按 double 读, 非正数当没给上限
+        double maxBytes = 0.0;
+        try {
+            maxBytes = maxBytesIt->get<double>();
+        } catch (...) {
+            maxBytes = 0.0;
+        }
+        if (maxBytes > 0.0 && static_cast<double>(size) > maxBytes) {
             std::error_code removeEc;
             std::filesystem::remove(utilxx_base::utf8ToPath(output), removeEc);
             return "{}";

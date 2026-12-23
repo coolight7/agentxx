@@ -20,10 +20,11 @@ bool decodeImage(const uint8_t* data, size_t size, Image& out, std::string& erro
 /// 从文件读取并解码图片
 bool loadImageFile(const std::string& path, Image& out, std::string& error);
 
-/// 标准 base64 编码 (带 `=` 补位, 不换行)
+/// 标准 base64 编码 (带 `=` 补位, 不换行); 直接复用 utilxx_base 的实现
 std::string base64Encode(const uint8_t* data, size_t size);
 
 /// 标准 base64 解码; 忽略空白字符, 非法字符或长度不对时返回 false
+/// - 去掉空白后交给 utilxx_base 解码 (它不接受夹在中间的空白)
 bool base64Decode(std::string_view text, std::vector<uint8_t>& out);
 
 /// 去掉路径首尾空白 (配置里的路径常带空格)

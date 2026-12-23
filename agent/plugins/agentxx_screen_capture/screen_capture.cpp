@@ -44,13 +44,22 @@ public:
         cleanupDxgi();
     }
 
+    /// 单次截屏 (工具调用) 等 DXGI 新帧的最长时间 (毫秒)
+    static constexpr int kSnapshotDxgiTimeoutMs = 100;
+    /// 流式截屏不等新帧: 没有新帧就立刻回退 GDI, 不占帧间隔
+    static constexpr int kStreamDxgiTimeoutMs = 0;
+
     std::vector<ScreenFrame> captureAllScreens() {
+        return captureAllScreensWithDxgiTimeout(kSnapshotDxgiTimeoutMs);
+    }
+
+    std::vector<ScreenFrame> captureAllScreensWithDxgiTimeout(int dxgiTimeoutMs) {
         std::lock_guard<std::recursive_mutex> lock(captureMutex_);
         std::vector<ScreenFrame>              frames;
         int                                   screenCount = getScreenCount();
 
         for (int i = 0; i < screenCount; ++i) {
-            auto frame = captureScreen(i);
+            auto frame = captureScreenWithDxgiTimeout(i, dxgiTimeoutMs);
             if (frame.width > 0 && frame.height > 0) {
                 frames.push_back(std::move(frame));
             }
@@ -91,11 +100,16 @@ public:
             monitorInfo.rcMonitor.right - monitorInfo.rcMonitor.left,
             monitorInfo.rcMonitor.bottom - monitorInfo.rcMonitor.top,
             screenIndex,
-            hMonitor
+            hMonitor,
+            kSnapshotDxgiTimeoutMs
         );
     }
 
     ScreenFrame captureScreen(int screenIndex) {
+        return captureScreenWithDxgiTimeout(screenIndex, kSnapshotDxgiTimeoutMs);
+    }
+
+    ScreenFrame captureScreenWithDxgiTimeout(int screenIndex, int dxgiTimeoutMs) {
         std::lock_guard<std::recursive_mutex> lock(captureMutex_);
         int                                   screenCount = getScreenCount();
         if (screenIndex < 0 || screenIndex >= screenCount) {
@@ -122,7 +136,8 @@ public:
             monitorInfo.rcMonitor.right - monitorInfo.rcMonitor.left,
             monitorInfo.rcMonitor.bottom - monitorInfo.rcMonitor.top,
             screenIndex,
-            hMonitor
+            hMonitor,
+            dxgiTimeoutMs
         );
     }
 
@@ -155,20 +170,37 @@ public:
 
         frame_rate_ = frameRate;
         listener_   = std::move(listener);
+        // 上一次的线程若还留着 (异常退出等), 先 join 掉再复用成员
+        if (stream_thread_.joinable()) {
+            stream_thread_.join();
+        }
         running_.store(true);
-
-        stream_thread_ = std::thread(&Impl::streamLoop, this);
+        try {
+            stream_thread_ = std::thread(&Impl::streamLoop, this);
+        } catch (const std::exception& e) {
+            // 线程起不来: 把运行标记与监听都回滚, 不留下半启动状态
+            running_.store(false);
+            listener_ = nullptr;
+            XX_LOGE("ScreenCapture: cannot start streaming thread: {}", e.what());
+            return false;
+        }
         XX_LOGI("ScreenCapture: streaming started at {} fps (DXGI: {})", frameRate, dxgiAvailable_);
         return true;
     }
 
     void stopStreaming() {
-        if (!running_.load()) {
+        const bool wasRunning = running_.exchange(false);
+        const bool joinable   = stream_thread_.joinable();
+        if (!wasRunning && !joinable) {
             return;
         }
-
-        running_.store(false);
-        if (stream_thread_.joinable()) {
+        if (joinable) {
+            if (stream_thread_.get_id() == std::this_thread::get_id()) {
+                // 在流线程里 (listener 回调) 调 stop: 不能 join 自己, 也不动正在执行的 listener_
+                stream_thread_.detach();
+                XX_LOGI("ScreenCapture: streaming stop requested from the stream thread");
+                return;
+            }
             stream_thread_.join();
         }
         listener_ = nullptr;
@@ -326,12 +358,20 @@ public:
 
 private:
 
-    ScreenFrame
-        doCaptureScreen(int x, int y, int width, int height, int screenIndex, HMONITOR hMonitor) {
+    ScreenFrame doCaptureScreen(
+        int      x,
+        int      y,
+        int      width,
+        int      height,
+        int      screenIndex,
+        HMONITOR hMonitor,
+        int      dxgiTimeoutMs
+    ) {
         if (dxgiAvailable_ && screenIndex >= 0
             && screenIndex < static_cast<int>(dxgiMonitors_.size())
             && dxgiMonitors_[screenIndex].duplication) {
-            auto frame = captureScreenDxgi(screenIndex, hMonitor, x, y, width, height);
+            auto frame
+                = captureScreenDxgi(screenIndex, hMonitor, x, y, width, height, dxgiTimeoutMs);
             // DXGI AcquireNextFrame 超时（桌面无变化）时会返回带宽高但无像素数据的帧，
             // 此时也应回退 GDI，确保始终能拿到完整像素
             if (frame.width > 0 && frame.height > 0 && !frame.pixelData.empty()) {
@@ -476,8 +516,15 @@ private:
         d3dDevice_.Reset();
     }
 
-    ScreenFrame
-        captureScreenDxgi(int screenIndex, HMONITOR hMonitor, int x, int y, int width, int height) {
+    ScreenFrame captureScreenDxgi(
+        int      screenIndex,
+        HMONITOR hMonitor,
+        int      x,
+        int      y,
+        int      width,
+        int      height,
+        int      dxgiTimeoutMs
+    ) {
         ScreenFrame frame;
         frame.width       = width;
         frame.height      = height;
@@ -501,8 +548,9 @@ private:
 
         ComPtr<IDXGIResource>   desktopResource;
         DXGI_OUTDUPL_FRAME_INFO frameInfo = {};
+        const UINT              timeout   = dxgiTimeoutMs < 0 ? 0u : static_cast<UINT>(dxgiTimeoutMs);
         HRESULT                 hr        = dxgiState.duplication
-                         ->AcquireNextFrame(100, &frameInfo, desktopResource.GetAddressOf());
+                         ->AcquireNextFrame(timeout, &frameInfo, desktopResource.GetAddressOf());
 
         if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
             return frame;
@@ -531,6 +579,14 @@ private:
 
         D3D11_TEXTURE2D_DESC texDesc;
         desktopTexture->GetDesc(&texDesc);
+        // 旋转屏时桌面纹理的宽高与监视器矩形可能不一致: 纹理盖不住整块矩形就回退 GDI。
+        // 不能照原样拷: 按监视器宽高逐行读 texDesc 尺寸的纹理会越界
+        if (static_cast<int>(texDesc.Width) < width
+            || static_cast<int>(texDesc.Height) < height) {
+            dxgiState.duplication->ReleaseFrame();
+            frame.width = 0;
+            return frame;
+        }
 
         if (!dxgiState.stagingTexture || dxgiState.lastWidth != static_cast<int>(texDesc.Width)
             || dxgiState.lastHeight != static_cast<int>(texDesc.Height)) {
@@ -696,7 +752,8 @@ private:
         while (running_.load()) {
             auto start = std::chrono::steady_clock::now();
 
-            auto frames = captureAllScreens();
+            // 流式截屏不等 DXGI 新帧 (等 100ms 会把 30 帧请求压到个位数)
+            auto frames = captureAllScreensWithDxgiTimeout(kStreamDxgiTimeoutMs);
             if (listener_) {
                 listener_(frames);
             }

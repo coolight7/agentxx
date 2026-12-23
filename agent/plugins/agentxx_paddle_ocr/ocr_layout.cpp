@@ -69,21 +69,23 @@ bool startsWithMultibyte(std::string_view text) {
     return !text.empty() && (static_cast<unsigned char>(text.front()) & 0x80) != 0;
 }
 
+/// 常见项目符号 (按 UTF-8 字节比较, 列表标记的第一步判断与规整共用这一份)
+constexpr std::string_view kListBullets[] = {
+    "\xE2\x80\xA2", // •
+    "\xC2\xB7",     // ·
+    "\xE2\x96\xAA", // ▪
+    "\xE2\x97\x8F", // ●
+    "\xE2\x97\xA6", // ○
+    "\xE2\x97\x86", // ◆
+    "\xE2\x96\xA0", // ■
+};
+
 /// 一行是否以列表标记开头; 是的话把标记换成 markdown 形式
 bool startsWithListMarker(std::string_view text) {
     if (text.empty()) {
         return false;
     }
-    static constexpr std::string_view kBullets[] = {
-        "\xE2\x80\xA2", // •
-        "\xC2\xB7",     // ·
-        "\xE2\x96\xAA", // ▪
-        "\xE2\x97\x8F", // ●
-        "\xE2\x97\xA6", // ○
-        "\xE2\x97\x86", // ◆
-        "\xE2\x96\xA0", // ■
-    };
-    for (const auto bullet : kBullets) {
+    for (const auto bullet : kListBullets) {
         if (text.rfind(bullet, 0) == 0) {
             return true;
         }
@@ -113,16 +115,7 @@ bool normalizeListMarker(std::string& text) {
         return false;
     }
     // 常见项目符号: 换成 "- "
-    static constexpr std::string_view kBullets[] = {
-        "\xE2\x80\xA2", // •
-        "\xC2\xB7",     // ·
-        "\xE2\x96\xAA", // ▪
-        "\xE2\x97\x8F", // ●
-        "\xE2\x97\xA6", // ○
-        "\xE2\x97\x86", // ◆
-        "\xE2\x96\xA0", // ■
-    };
-    for (const auto bullet : kBullets) {
+    for (const auto bullet : kListBullets) {
         if (text.rfind(bullet, 0) == 0) {
             size_t tail = bullet.size();
             while (tail < text.size() && (text[tail] == ' ' || text[tail] == '\t')) {
@@ -362,26 +355,6 @@ std::string renderText(std::vector<TextLine> lines, const TextBuildOptions& opti
     return buildText(groupParagraphs(std::move(lines)), options);
 }
 
-namespace {
-
-/// 一个区域内的行拼成一段文字
-std::string joinLines(const std::vector<TextLine>& lines) {
-    std::string text;
-    for (const auto& line : lines) {
-        if (line.text.empty()) {
-            continue;
-        }
-        if (text.empty()) {
-            text = line.text;
-        } else {
-            text = joinLineText(text, line.text);
-        }
-    }
-    return text;
-}
-
-} // namespace
-
 void orderRegions(std::vector<OcrRegion>& regions) {
     if (regions.empty()) {
         return;
@@ -429,14 +402,14 @@ std::string renderRegions(
         std::string text;
         switch (region.kind) {
             case RegionKind::DocTitle:
-                text = joinLines(region.lines);
+                text = joinParagraphLines(region.lines);
                 if (options.markdown && !text.empty()) {
                     text = "# " + text;
                 }
                 break;
             case RegionKind::ParagraphTitle:
             case RegionKind::FigureTitle:
-                text = joinLines(region.lines);
+                text = joinParagraphLines(region.lines);
                 if (options.markdown && !text.empty()) {
                     text = "## " + text;
                 }
@@ -445,7 +418,7 @@ std::string renderRegions(
                 text = renderTableBlock(region.markdown, region.lines, options);
                 break;
             case RegionKind::Formula:
-                text = joinLines(region.lines);
+                text = joinParagraphLines(region.lines);
                 if (options.markdown && !text.empty()) {
                     text = "$$" + text + "$$";
                 }

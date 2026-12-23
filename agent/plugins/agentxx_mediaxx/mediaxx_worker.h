@@ -83,11 +83,6 @@ public:
         return phase_ == Phase::Running;
     }
 
-    bool done() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return phase_ == Phase::Done;
-    }
-
     /// 只有 ffmpeg / ffprobe 调用能被库取消
     bool cancelable() const noexcept {
         return kind_ == MediaxxJobKind::Ffmpeg || kind_ == MediaxxJobKind::Ffprobe;

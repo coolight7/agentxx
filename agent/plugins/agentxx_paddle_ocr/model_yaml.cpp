@@ -25,21 +25,13 @@ std::string nodeToString(const YAML::Node& node) {
     }
 }
 
-} // namespace
-
-bool readCharacterDictFromYaml(
-    std::string_view          text,
+/// 从已解析的 yml 根节点取 character_dict
+bool extractCharacterDict(
+    const YAML::Node&         root,
     std::vector<std::string>& chars,
     std::string&              error
 ) {
     chars.clear();
-    YAML::Node root;
-    try {
-        root = YAML::Load(std::string{ text });
-    } catch (const std::exception& e) {
-        error = std::string{ "cannot parse inference.yml: " } + e.what();
-        return false;
-    }
     const YAML::Node postProcess = root["PostProcess"];
     if (!postProcess || !postProcess.IsMap()) {
         error = "PostProcess section not found in inference.yml";
@@ -58,6 +50,65 @@ bool readCharacterDictFromYaml(
         error = "character_dict is empty";
         return false;
     }
+    return true;
+}
+
+/// 从已解析的 yml 根节点取 PostProcess 下的布尔字段
+bool extractPostProcessBool(const YAML::Node& root, std::string_view key, bool& value) {
+    const YAML::Node postProcess = root["PostProcess"];
+    if (!postProcess || !postProcess.IsMap()) {
+        return false;
+    }
+    const YAML::Node node = postProcess[std::string{ key }];
+    if (!node || !node.IsScalar()) {
+        return false;
+    }
+    try {
+        value = node.as<bool>();
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+} // namespace
+
+bool readCharacterDictFromYaml(
+    std::string_view          text,
+    std::vector<std::string>& chars,
+    std::string&              error
+) {
+    chars.clear();
+    YAML::Node root;
+    try {
+        root = YAML::Load(std::string{ text });
+    } catch (const std::exception& e) {
+        error = std::string{ "cannot parse inference.yml: " } + e.what();
+        return false;
+    }
+    return extractCharacterDict(root, chars, error);
+}
+
+bool readCharacterDictAndFlag(
+    std::string_view          text,
+    std::vector<std::string>& chars,
+    std::string_view          key,
+    bool&                     value,
+    std::string&              error
+) {
+    chars.clear();
+    YAML::Node root;
+    try {
+        root = YAML::Load(std::string{ text });
+    } catch (const std::exception& e) {
+        error = std::string{ "cannot parse inference.yml: " } + e.what();
+        return false;
+    }
+    if (!extractCharacterDict(root, chars, error)) {
+        return false;
+    }
+    // 字段缺失或类型不对时保持调用方给的值
+    extractPostProcessBool(root, key, value);
     return true;
 }
 
@@ -92,20 +143,7 @@ bool readPostProcessBool(std::string_view text, std::string_view key, bool& valu
     } catch (const std::exception&) {
         return false;
     }
-    const YAML::Node postProcess = root["PostProcess"];
-    if (!postProcess || !postProcess.IsMap()) {
-        return false;
-    }
-    const YAML::Node node = postProcess[std::string{ key }];
-    if (!node || !node.IsScalar()) {
-        return false;
-    }
-    try {
-        value = node.as<bool>();
-        return true;
-    } catch (const std::exception&) {
-        return false;
-    }
+    return extractPostProcessBool(root, key, value);
 }
 
 } // namespace agentxx_paddle_ocr

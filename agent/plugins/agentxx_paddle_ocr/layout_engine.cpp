@@ -5,9 +5,12 @@
 #include "ocr_config.h"
 #include "ocr_layout.h"
 
+#include "utilxx_base/log.h"
+
+#include "fmt/format.h"
+
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 
 namespace agentxx_paddle_ocr {
@@ -130,14 +133,47 @@ void scaleFactors(float maxCoord, const Image& image, float& scaleX, float& scal
     }
 }
 
+/// 按原始坐标加一个候选区域: 分数不够、标签不认识或框太小时跳过
+void pushRegion(
+    std::vector<OcrRegion>& regions,
+    int                     label,
+    float                   score,
+    float                   x1,
+    float                   y1,
+    float                   x2,
+    float                   y2,
+    float                   scaleX,
+    float                   scaleY,
+    const Image&            image,
+    float                   threshold
+) {
+    if (score < threshold || label < 0 || label >= kLabelCount) {
+        return;
+    }
+    OcrRegion region;
+    region.box.x1 = std::clamp(x1 * scaleX, 0.0f, static_cast<float>(image.width));
+    region.box.y1 = std::clamp(y1 * scaleY, 0.0f, static_cast<float>(image.height));
+    region.box.x2 = std::clamp(x2 * scaleX, 0.0f, static_cast<float>(image.width));
+    region.box.y2 = std::clamp(y2 * scaleY, 0.0f, static_cast<float>(image.height));
+    if (region.box.width() < 8.0f || region.box.height() < 8.0f) {
+        return;
+    }
+    region.score = score;
+    region.kind  = layoutKindFromLabel(kLabels[label]);
+    regions.push_back(std::move(region));
+}
+
 } // namespace
 
 RegionKind layoutKindFromLabel(std::string_view label) {
     if (label == "doc_title") {
         return RegionKind::DocTitle;
     }
-    if (label == "paragraph_title" || label == "figure_title") {
+    if (label == "paragraph_title") {
         return RegionKind::ParagraphTitle;
+    }
+    if (label == "figure_title") {
+        return RegionKind::FigureTitle;
     }
     if (label == "table") {
         return RegionKind::Table;
@@ -270,30 +306,32 @@ bool LayoutEngine::detect(
             labelIndex_        = findIntOutput(outputs, boxes);
         }
         if (debugEnabled()) {
-            std::printf("[layout] outputs:\n");
+            const std::vector<std::string> outputNames = model_.outputNames();
+            std::string                    text        = "[layout] outputs:";
             for (size_t i = 0; i < outputs.size(); ++i) {
-                std::printf(
-                    "  [%zu] %s elems=%zu shape=(",
-                    i,
-                    model_.outputNames()[i].c_str(),
-                    outputs[i].elementCount()
-                );
+                std::string shape;
                 for (size_t d = 0; d < outputs[i].shape.size(); ++d) {
-                    std::printf(
-                        "%s%lld",
-                        d == 0 ? "" : ",",
-                        static_cast<long long>(outputs[i].shape[d])
-                    );
+                    if (d > 0) {
+                        shape += ',';
+                    }
+                    shape += std::to_string(outputs[i].shape[d]);
                 }
-                std::printf(")\n");
+                text += fmt::format(
+                    "\n  [{}] {} elems={} shape=({})",
+                    i,
+                    i < outputNames.size() ? outputNames[i] : std::string{},
+                    outputs[i].elementCount(),
+                    shape
+                );
             }
-            std::printf(
-                "[layout] box=%d packed=%d score=%d label=%d\n",
+            text += fmt::format(
+                "\n[layout] box={} packed={} score={} label={}",
                 boxIndex_,
                 packedIndex_,
                 scoreIndex_,
                 labelIndex_
             );
+            XX_LOGI("{}", text);
         }
     }
     if (packedIndex_ < 0 && boxIndex_ < 0) {
@@ -317,30 +355,20 @@ bool LayoutEngine::detect(
         float scaleY = 1.0f;
         scaleFactors(maxCoord, image, scaleX, scaleY);
         for (size_t i = 0; i < rows; ++i) {
-            const float* row   = packed.floats.data() + i * 6;
-            const float  score = row[1];
-            if (score < threshold) {
-                continue;
-            }
-            const int label = static_cast<int>(std::lround(row[0]));
-            if (label < 0 || label >= kLabelCount) {
-                continue;
-            }
-            OcrRegion region;
-            region.box.x1
-                = std::clamp(row[2] * scaleX, 0.0f, static_cast<float>(image.width));
-            region.box.y1
-                = std::clamp(row[3] * scaleY, 0.0f, static_cast<float>(image.height));
-            region.box.x2
-                = std::clamp(row[4] * scaleX, 0.0f, static_cast<float>(image.width));
-            region.box.y2
-                = std::clamp(row[5] * scaleY, 0.0f, static_cast<float>(image.height));
-            if (region.box.width() < 8.0f || region.box.height() < 8.0f) {
-                continue;
-            }
-            region.score = score;
-            region.kind  = layoutKindFromLabel(kLabels[label]);
-            regions.push_back(std::move(region));
+            const float* row = packed.floats.data() + i * 6;
+            pushRegion(
+                regions,
+                static_cast<int>(std::lround(row[0])),
+                row[1],
+                row[2],
+                row[3],
+                row[4],
+                row[5],
+                scaleX,
+                scaleY,
+                image,
+                threshold
+            );
         }
     } else {
         // 常见 DETR 导出: 框 (中心点 + 宽高) + 分数 + 类别分开给
@@ -362,42 +390,49 @@ bool LayoutEngine::detect(
                 if (tensor.shape.size() == 3 && tensor.shape[2] > 1) {
                     const size_t classes = static_cast<size_t>(tensor.shape[2]);
                     const size_t base    = i * classes;
-                    float        best    = -1.0f;
-                    for (size_t c = 0; c < classes; ++c) {
-                        const float value = tensor.floats[base + c];
-                        if (value > best) {
-                            best  = value;
-                            label = static_cast<int>(c);
+                    if (base + classes <= tensor.floats.size()) {
+                        float best = -1.0f;
+                        for (size_t c = 0; c < classes; ++c) {
+                            const float value = tensor.floats[base + c];
+                            if (value > best) {
+                                best  = value;
+                                label = static_cast<int>(c);
+                            }
                         }
+                        score = best;
+                    } else {
+                        score = 0.0f;
                     }
-                    score = best;
-                } else {
+                } else if (i < tensor.floats.size()) {
                     score = tensor.floats[i];
+                } else {
+                    score = 0.0f;
                 }
             }
             if (label < 0 && labelIndex_ >= 0) {
                 const OrtTensor& tensor = outputs[static_cast<size_t>(labelIndex_)];
-                label = static_cast<int>(tensor.ints[i]);
+                if (i < tensor.ints.size()) {
+                    label = static_cast<int>(tensor.ints[i]);
+                }
             }
-            if (score < threshold || label < 0 || label >= kLabelCount) {
-                continue;
-            }
-            const float* box = boxTensor.floats.data() + i * 4;
-            const float  cx  = box[0] * scaleX;
-            const float  cy  = box[1] * scaleY;
-            const float  bw  = box[2] * scaleX;
-            const float  bh  = box[3] * scaleY;
-            OcrRegion    region;
-            region.box.x1 = std::clamp(cx - bw * 0.5f, 0.0f, static_cast<float>(image.width));
-            region.box.y1 = std::clamp(cy - bh * 0.5f, 0.0f, static_cast<float>(image.height));
-            region.box.x2 = std::clamp(cx + bw * 0.5f, 0.0f, static_cast<float>(image.width));
-            region.box.y2 = std::clamp(cy + bh * 0.5f, 0.0f, static_cast<float>(image.height));
-            if (region.box.width() < 8.0f || region.box.height() < 8.0f) {
-                continue;
-            }
-            region.score = score;
-            region.kind  = layoutKindFromLabel(kLabels[label]);
-            regions.push_back(std::move(region));
+            const float* box        = boxTensor.floats.data() + i * 4;
+            const float  cx         = box[0];
+            const float  cy         = box[1];
+            const float  halfWidth  = box[2] * 0.5f;
+            const float  halfHeight = box[3] * 0.5f;
+            pushRegion(
+                regions,
+                label,
+                score,
+                cx - halfWidth,
+                cy - halfHeight,
+                cx + halfWidth,
+                cy + halfHeight,
+                scaleX,
+                scaleY,
+                image,
+                threshold
+            );
         }
     }
 

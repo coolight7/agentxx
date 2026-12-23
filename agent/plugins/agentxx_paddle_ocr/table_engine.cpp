@@ -71,22 +71,29 @@ bool TableEngine::ensureModel(const std::string& path, std::string& error) {
     if (model_.loaded() && path_ == path && !dict_.empty()) {
         return true;
     }
-    if (!model_.load(path, error)) {
-        error = "cannot load table model: " + error;
-        return false;
-    }
+    // 先把 inference.yml 校验完再加载模型: 字典缺失时不留下半个已加载状态
     const std::string yml = readSiblingYaml(path);
     if (yml.empty()) {
         error = "table model needs inference.yml next to " + path;
         return false;
     }
     std::vector<std::string> chars;
-    if (!readCharacterDictFromYaml(yml, chars, error)) {
+    bool                     mergeNoSpan = true;
+    if (!readCharacterDictAndFlag(
+            yml,
+            chars,
+            "merge_no_span_structure",
+            mergeNoSpan,
+            error
+        )) {
         return false;
     }
-    bool mergeNoSpan = true;
-    readPostProcessBool(yml, "merge_no_span_structure", mergeNoSpan);
-    dict_ = buildTableDict(std::move(chars), mergeNoSpan);
+    std::vector<std::string> dict = buildTableDict(std::move(chars), mergeNoSpan);
+    if (!model_.load(path, error)) {
+        error = "cannot load table model: " + error;
+        return false;
+    }
+    dict_ = std::move(dict);
     path_ = path;
     return true;
 }

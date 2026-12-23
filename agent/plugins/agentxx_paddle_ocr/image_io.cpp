@@ -1,6 +1,8 @@
 /// 图片解码与小工具的实现
 #include "image_io.h"
 
+#include "utilxx_base/string_util.h"
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -80,37 +82,10 @@ bool loadImageFile(const std::string& path, Image& out, std::string& error) {
 }
 
 std::string base64Encode(const uint8_t* data, size_t size) {
-    static constexpr char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                                     "abcdefghijklmnopqrstuvwxyz"
-                                     "0123456789+/";
-    std::string out;
-    out.reserve((size + 2) / 3 * 4);
-    size_t i = 0;
-    for (; i + 2 < size; i += 3) {
-        const uint32_t v = (static_cast<uint32_t>(data[i]) << 16)
-                           | (static_cast<uint32_t>(data[i + 1]) << 8)
-                           | static_cast<uint32_t>(data[i + 2]);
-        out.push_back(kTable[(v >> 18) & 0x3F]);
-        out.push_back(kTable[(v >> 12) & 0x3F]);
-        out.push_back(kTable[(v >> 6) & 0x3F]);
-        out.push_back(kTable[v & 0x3F]);
+    if (data == nullptr || size == 0) {
+        return {};
     }
-    const size_t left = size - i;
-    if (left == 1) {
-        const uint32_t v = static_cast<uint32_t>(data[i]) << 16;
-        out.push_back(kTable[(v >> 18) & 0x3F]);
-        out.push_back(kTable[(v >> 12) & 0x3F]);
-        out.push_back('=');
-        out.push_back('=');
-    } else if (left == 2) {
-        const uint32_t v = (static_cast<uint32_t>(data[i]) << 16)
-                           | (static_cast<uint32_t>(data[i + 1]) << 8);
-        out.push_back(kTable[(v >> 18) & 0x3F]);
-        out.push_back(kTable[(v >> 12) & 0x3F]);
-        out.push_back(kTable[(v >> 6) & 0x3F]);
-        out.push_back('=');
-    }
-    return out;
+    return utilxx_base::base64Encode(data, size);
 }
 
 
@@ -135,37 +110,20 @@ bool isHttpUrl(std::string_view text) {
 
 bool base64Decode(std::string_view text, std::vector<uint8_t>& out) {
     out.clear();
-    int          table[256];
-    std::fill(std::begin(table), std::end(table), -1);
-    const char* alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for (int i = 0; i < 64; ++i) {
-        table[static_cast<unsigned char>(alphabet[i])] = i;
-    }
-    uint32_t buffer  = 0;
-    int      bits    = 0;
-    int      padding = 0;
+    // 去掉空白后交给 utilxx_base (它不接受夹在中间的空白字符)
+    std::string compact;
+    compact.reserve(text.size());
     for (const char ch : text) {
         if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
             continue;
         }
-        if (ch == '=') {
-            ++padding;
-            continue;
-        }
-        const int value = table[static_cast<unsigned char>(ch)];
-        if (value < 0) {
-            return false;
-        }
-        buffer = (buffer << 6) | static_cast<uint32_t>(value);
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            out.push_back(static_cast<uint8_t>((buffer >> bits) & 0xFF));
-        }
+        compact.push_back(ch);
     }
-    if (bits >= 6 || padding > 2) {
+    const auto decoded = utilxx_base::base64Decode(compact);
+    if (!decoded.has_value()) {
         return false;
     }
+    out.assign(decoded->begin(), decoded->end());
     return true;
 }
 

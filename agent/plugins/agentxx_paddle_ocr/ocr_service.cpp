@@ -202,8 +202,15 @@ OcrOutcome OcrPipeline::run(
     };
 
     std::string error;
-    if (canceled && canceled()) {
+    auto        canceledNow = [&canceled]() { return canceled && canceled(); };
+    auto        stopIfCanceled = [&]() {
+        if (!canceledNow()) {
+            return false;
+        }
         out.error = "canceled";
+        return true;
+    };
+    if (stopIfCanceled()) {
         return finish();
     }
 
@@ -223,6 +230,9 @@ OcrOutcome OcrPipeline::run(
                 out.docAngle = times * 90;
             }
         }
+        if (stopIfCanceled()) {
+            return finish();
+        }
     }
 
     // 文档去扭曲: 把拍歪的页面展平, 后面的检测、版面与识别都用展平后的图
@@ -235,6 +245,9 @@ OcrOutcome OcrPipeline::run(
         if (!unwarped.empty()) {
             upright = std::move(unwarped);
         }
+        if (stopIfCanceled()) {
+            return finish();
+        }
     }
 
     // 版面检测: 先分区, 再把识别出的行按位置归到区域里
@@ -242,6 +255,9 @@ OcrOutcome OcrPipeline::run(
     if (!config.layout.model.empty()) {
         if (!layout_.detect(upright, config, regions, error)) {
             out.error = error;
+            return finish();
+        }
+        if (stopIfCanceled()) {
             return finish();
         }
     }
@@ -257,6 +273,9 @@ OcrOutcome OcrPipeline::run(
 
     // 没有版面结果时, 配了表格模型就把整张图当成一块表格
     if (regions.empty() && !config.table.model.empty() && !out.lines.empty()) {
+        if (stopIfCanceled()) {
+            return finish();
+        }
         TableStructure structure;
         std::string    tableError;
         if (table_.run(upright, structure, tableError)) {
@@ -315,6 +334,9 @@ OcrOutcome OcrPipeline::run(
             if (region.kind != RegionKind::Table) {
                 continue;
             }
+            if (stopIfCanceled()) {
+                return finish();
+            }
             const int x = std::max(0, static_cast<int>(std::floor(region.box.x1)));
             const int y = std::max(0, static_cast<int>(std::floor(region.box.y1)));
             const int w = std::max(1, static_cast<int>(std::ceil(region.box.width())));
@@ -338,8 +360,11 @@ OcrOutcome OcrPipeline::run(
         }
     }
 
+    if (stopIfCanceled()) {
+        return finish();
+    }
     out.text = renderRegions(out.regions, options);
-    out.ok      = true;
+    out.ok   = true;
     return finish();
 }
 

@@ -52,17 +52,17 @@ inline bool ScreenCaptureHolder::startStreaming(int frameRate) {
                     return;
                 }
                 for (const auto& frame : frames) {
-                    std::string payload = fmt::format(
-                        R"_({{"width":{},"height":{},"offset_x":{},"offset_y":{},"screen_index":{},"screen_name":"{}","is_primary":{},"pixel_bytes":{}}})_",
-                        frame.width,
-                        frame.height,
-                        frame.offsetX,
-                        frame.offsetY,
-                        frame.screenIndex,
-                        frame.screenName,
-                        frame.isPrimary ? "true" : "false",
-                        frame.pixelData.size()
-                    );
+                    // 用 Json 生成广播正文: 屏幕名带引号/反斜杠时也能正确转义
+                    utilxx_base::Json item = utilxx_base::Json::object();
+                    item["width"]          = frame.width;
+                    item["height"]         = frame.height;
+                    item["offset_x"]       = frame.offsetX;
+                    item["offset_y"]       = frame.offsetY;
+                    item["screen_index"]   = frame.screenIndex;
+                    item["screen_name"]    = frame.screenName;
+                    item["is_primary"]     = frame.isPrimary;
+                    item["pixel_bytes"]    = static_cast<int64_t>(frame.pixelData.size());
+                    std::string payload    = item.dump();
                     auto topicSv
                         = agentxx::plugin::PluginStringView::fromCstr("plugin.agentxx_screen_capture.frame"
                         );
@@ -140,13 +140,35 @@ static agentxx::plugin::ToolResult framesResult(
     if (frames.empty()) {
         return agentxx::plugin::ToolResult::fail("capture failed: no frames returned");
     }
-    utilxx_base::Json arr = utilxx_base::Json::array();
+    utilxx_base::Json arr          = utilxx_base::Json::array();
+    int               saveAttempts = 0;
+    int               saveFailures = 0;
     for (const auto& f : frames) {
-        arr.push_back(frameToJson(ctx, f, saveImages));
+        utilxx_base::Json item = frameToJson(ctx, f, saveImages);
+        if (item.contains("image_error")) {
+            ++saveAttempts;
+            ++saveFailures;
+        } else if (item.contains("image_path")) {
+            ++saveAttempts;
+        }
+        arr.push_back(std::move(item));
+    }
+    if (saveAttempts > 0 && saveFailures == saveAttempts) {
+        // 要存图却一张也没写成: 按失败返回, 不再报 ok
+        return agentxx::plugin::ToolResult::fail(
+            fmt::format("capture failed: could not save png for {} frame(s)", saveFailures)
+        );
     }
     utilxx_base::Json j = utilxx_base::Json::object();
-    j["ok"]             = true;
-    j["frames"]         = arr;
+    j["ok"]             = saveFailures == 0;
+    if (saveFailures > 0) {
+        j["error"] = fmt::format(
+            "failed to save png for {}/{} frame(s)",
+            saveFailures,
+            saveAttempts
+        );
+    }
+    j["frames"] = arr;
     return agentxx::plugin::ToolResult::ok(j.dump());
 }
 
@@ -246,25 +268,29 @@ static asio::awaitable<void>
             }
 
             if (command == "get_screen_count") {
-                return agentxx::plugin::ToolResult::ok(fmt::format(
-                    R"_({{"ok":true,"count":{}}})_",
-                    capture.capture_.getScreenCount()
-                ));
+                utilxx_base::Json j = utilxx_base::Json::object();
+                j["ok"]             = true;
+                j["count"]          = capture.capture_.getScreenCount();
+                return agentxx::plugin::ToolResult::ok(j.dump());
             }
 
             if (command == "start_streaming") {
-                int  rate = std::clamp(static_cast<int>(fr), 1, 30);
-                bool ok   = capture.startStreaming(rate);
-                return agentxx::plugin::ToolResult::ok(fmt::format(
-                    R"_({{"ok":{},"streaming":true,"frame_rate":{}}})_",
-                    ok ? "true" : "false",
-                    rate
-                ));
+                int               rate      = std::clamp(static_cast<int>(fr), 1, 30);
+                bool              ok        = capture.startStreaming(rate);
+                bool              streaming = capture.capture_.isStreaming();
+                utilxx_base::Json j         = utilxx_base::Json::object();
+                j["ok"]                     = ok;
+                j["streaming"]              = streaming;
+                j["frame_rate"]             = rate;
+                return agentxx::plugin::ToolResult::ok(j.dump());
             }
 
             if (command == "stop_streaming") {
                 capture.stopStreaming();
-                return agentxx::plugin::ToolResult::ok(R"_({"ok":true,"streaming":false})_");
+                utilxx_base::Json j = utilxx_base::Json::object();
+                j["ok"]             = true;
+                j["streaming"]      = false;
+                return agentxx::plugin::ToolResult::ok(j.dump());
             }
 
             return agentxx::plugin::ToolResult::fail(

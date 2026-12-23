@@ -84,11 +84,11 @@ public:
     /// 释放会话与内存
     void unload();
 
-    bool loaded() const noexcept;
+    bool loaded() const;
     const std::string& modelPath() const noexcept;
 
-    const std::vector<std::string>& inputNames() const noexcept;
-    const std::vector<std::string>& outputNames() const noexcept;
+    std::vector<std::string> inputNames() const;
+    std::vector<std::string> outputNames() const;
 
     /// 某个输入的形状 (-1 表示动态维)
     std::vector<int64_t> inputShape(size_t index) const;

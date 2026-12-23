@@ -4,7 +4,9 @@
 #include "image_io.h"
 
 #include "utilxx_base/json.h"
+#include "utilxx_base/log.h"
 
+#include <cmath>
 #include <cstdlib>
 
 namespace agentxx_paddle_ocr {
@@ -32,46 +34,45 @@ void readString(const utilxx_base::Json& json, std::string_view key, std::string
     if (!json.is_object() || !json.contains(std::string{key})) {
         return;
     }
-    try {
-        const auto value = json[std::string{key}].get<std::string>();
-        out              = value;
-    } catch (...) {
-        // 类型不对按未配置处理
-    }
-}
-
-void readBool(const utilxx_base::Json& json, std::string_view key, bool& out) {
-    if (!json.is_object() || !json.contains(std::string{key})) {
+    const auto& value = json[std::string{key}];
+    if (!value.is_string()) {
+        XX_LOGW("paddle_ocr: plugin arg '{}' should be a string, ignored", key);
         return;
     }
-    try {
-        out = json[std::string{key}].get<bool>();
-    } catch (...) {
-    }
+    out = value.get<std::string>();
 }
 
+/// 取整数字段; 写成分数也会纳入 (截断取整), 其它类型记警告后保留原值
 void readInt(const utilxx_base::Json& json, std::string_view key, int& out) {
     if (!json.is_object() || !json.contains(std::string{key})) {
         return;
     }
-    try {
-        out = static_cast<int>(json[std::string{key}].get<int64_t>());
-    } catch (...) {
+    const auto& value = json[std::string{key}];
+    if (value.is_number_integer()) {
+        out = static_cast<int>(value.get<int64_t>());
+        return;
     }
+    if (value.is_number_float()) {
+        const double number = value.get<double>();
+        if (std::isfinite(number)) {
+            out = static_cast<int>(number);
+            return;
+        }
+    }
+    XX_LOGW("paddle_ocr: plugin arg '{}' should be an integer, ignored", key);
 }
 
+/// 取浮点字段; 整数也接受
 void readFloat(const utilxx_base::Json& json, std::string_view key, float& out) {
     if (!json.is_object() || !json.contains(std::string{key})) {
         return;
     }
-    try {
-        out = static_cast<float>(json[std::string{key}].get<double>());
-    } catch (...) {
-        try {
-            out = static_cast<float>(json[std::string{key}].get<int64_t>());
-        } catch (...) {
-        }
+    const auto& value = json[std::string{key}];
+    if (value.is_number()) {
+        out = static_cast<float>(value.get<double>());
+        return;
     }
+    XX_LOGW("paddle_ocr: plugin arg '{}' should be a number, ignored", key);
 }
 
 /// 取子对象; 没配置或类型不对时返回空指针
@@ -143,45 +144,10 @@ std::string resolvePath(std::string_view baseDir, std::string_view path) {
     return out;
 }
 
-OcrConfig parseConfig(std::string_view json, std::string& error) {
-    OcrConfig config;
-    // 环境变量优先于默认值, 便于测试与不同机器共用同一份配置
-    if (std::string env = readEnvVar("AGENTXX_PADDLE_OCR_MODEL_DIR"); !env.empty()) {
-        config.ppocr.dir = env;
-    }
-    if (json.empty()) {
-        fillDefaultModelPaths(config);
-        return config;
-    }
-    utilxx_base::Json parsed;
-    try {
-        parsed = utilxx_base::Json::parse(std::string{json});
-    } catch (const std::exception& e) {
-        error = std::string{"invalid plugin args JSON: "} + e.what();
-        return config;
-    }
-    if (!parsed.is_object()) {
-        error = "plugin args must be a JSON object";
-        return config;
-    }
-    applyConfigJson(json, config);
-    fillDefaultModelPaths(config);
-    return config;
-}
+namespace {
 
-void applyConfigJson(std::string_view json, OcrConfig& config) {
-    if (json.empty()) {
-        return;
-    }
-    utilxx_base::Json parsed;
-    try {
-        parsed = utilxx_base::Json::parse(std::string{json});
-    } catch (...) {
-        return;
-    }
-    if (!parsed.is_object()) {
-        return;
-    }
+/// 把已解析的 JSON 对象里出现的字段覆盖到 [config] 上
+void applyConfigObject(const utilxx_base::Json& parsed, OcrConfig& config) {
     // 每个阶段一个子对象: 组的名字就是阶段名, 组里只用短键 (model / threshold ...)
     readInt(parsed, "idle_release_ms", config.idleReleaseMs);
     readInt(parsed, "task_timeout_ms", config.taskTimeoutMs);
@@ -228,6 +194,50 @@ void applyConfigJson(std::string_view json, OcrConfig& config) {
     if (config.taskTimeoutMs > 24 * 60 * 60 * 1000) {
         config.taskTimeoutMs = 24 * 60 * 60 * 1000;
     }
+}
+
+} // namespace
+
+OcrConfig parseConfig(std::string_view json, std::string& error) {
+    OcrConfig config;
+    // 环境变量优先于默认值, 便于测试与不同机器共用同一份配置
+    if (std::string env = readEnvVar("AGENTXX_PADDLE_OCR_MODEL_DIR"); !env.empty()) {
+        config.ppocr.dir = env;
+    }
+    if (json.empty()) {
+        fillDefaultModelPaths(config);
+        return config;
+    }
+    utilxx_base::Json parsed;
+    try {
+        parsed = utilxx_base::Json::parse(std::string{json});
+    } catch (const std::exception& e) {
+        error = std::string{"invalid plugin args JSON: "} + e.what();
+        return config;
+    }
+    if (!parsed.is_object()) {
+        error = "plugin args must be a JSON object";
+        return config;
+    }
+    applyConfigObject(parsed, config);
+    fillDefaultModelPaths(config);
+    return config;
+}
+
+void applyConfigJson(std::string_view json, OcrConfig& config) {
+    if (json.empty()) {
+        return;
+    }
+    utilxx_base::Json parsed;
+    try {
+        parsed = utilxx_base::Json::parse(std::string{json});
+    } catch (...) {
+        return;
+    }
+    if (!parsed.is_object()) {
+        return;
+    }
+    applyConfigObject(parsed, config);
 }
 
 std::string legacyFlatArgs(std::string_view json) {

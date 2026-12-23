@@ -2,6 +2,8 @@
 #include "audio_stream.h"
 #include "audio_stream_plugin.h"
 #include "fmt/format.h"
+#include "utilxx_base/json.h"
+#include "utilxx_base/string_util.h"
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -35,32 +37,7 @@ agentxx_audio_stream_plugin::AudioDataSource parseSource(const std::string& s) {
 }
 
 std::string toBase64(const std::vector<uint8_t>& data) {
-    static const char* kBase64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string        b64;
-    b64.reserve(((data.size() + 2) / 3) * 4);
-    size_t i = 0;
-    for (; i + 2 < data.size(); i += 3) {
-        uint32_t n
-            = (uint32_t{data[i]} << 16) | (uint32_t{data[i + 1]} << 8) | uint32_t{data[i + 2]};
-        b64.push_back(kBase64[(n >> 18) & 63]);
-        b64.push_back(kBase64[(n >> 12) & 63]);
-        b64.push_back(kBase64[(n >> 6) & 63]);
-        b64.push_back(kBase64[n & 63]);
-    }
-    if (i + 1 == data.size()) {
-        uint32_t n = uint32_t{data[i]} << 16;
-        b64.push_back(kBase64[(n >> 18) & 63]);
-        b64.push_back(kBase64[(n >> 12) & 63]);
-        b64.push_back('=');
-        b64.push_back('=');
-    } else if (i + 2 == data.size()) {
-        uint32_t n = (uint32_t{data[i]} << 16) | (uint32_t{data[i + 1]} << 8);
-        b64.push_back(kBase64[(n >> 18) & 63]);
-        b64.push_back(kBase64[(n >> 12) & 63]);
-        b64.push_back(kBase64[(n >> 6) & 63]);
-        b64.push_back('=');
-    }
-    return b64;
+    return utilxx_base::base64Encode(data.data(), data.size());
 }
 
 struct AudioStreamPluginCtx;
@@ -102,17 +79,16 @@ bool AudioStreamHolder::start(
                             data.timestamp.time_since_epoch()
             )
                             .count();
-            std::string payload = fmt::format(
-                R"_({{"sample_rate":{},"channels":{},"bits_per_sample":{},"source":{},"process_id":{},"process_name":{},"timestamp_ms":{},"data_base64":{}}})_",
-                data.sampleRate,
-                data.channels,
-                data.bitsPerSample,
-                ctx->jsonEscape(sourceName(data.source)),
-                data.processId,
-                ctx->jsonEscape(data.processName),
-                tsMs,
-                ctx->jsonEscape(toBase64(data.data))
-            );
+            utilxx_base::Json item = utilxx_base::Json::object();
+            item["sample_rate"]    = data.sampleRate;
+            item["channels"]       = data.channels;
+            item["bits_per_sample"] = data.bitsPerSample;
+            item["source"]          = sourceName(data.source);
+            item["process_id"]      = data.processId;
+            item["process_name"]    = data.processName;
+            item["timestamp_ms"]    = static_cast<int64_t>(tsMs);
+            item["data_base64"]     = toBase64(data.data);
+            std::string payload     = item.dump();
             auto topicSv
                 = agentxx::plugin::PluginStringView::fromCstr("plugin.agentxx_audio_stream.audio");
             auto payloadSv
@@ -200,9 +176,11 @@ static asio::awaitable<void>
                 int64_t     pid    = args.value("target_process_id", int64_t{0});
                 auto        source = parseSource(srcStr);
                 bool        ok     = holder.start(source, static_cast<uint32_t>(pid));
+                bool        running = holder.stream_.isRunning();
                 return agentxx::plugin::ToolResult::ok(fmt::format(
-                    R"_({{"ok":{},"running":true,"source":"{}","process_id":{}}})_",
+                    R"_({{"ok":{},"running":{},"source":"{}","process_id":{}}})_",
                     ok ? "true" : "false",
+                    running ? "true" : "false",
                     sourceName(source),
                     pid
                 ));
