@@ -474,39 +474,32 @@ struct JsGraphNodeType {
     std::atomic<bool>    dead{false};
 };
 
-/// 一次 `invokeCapability` 的跨线程完成桥 (与 [JsNetBridge] 同构)
-/// - 主程序完成回调在 io 线程, 只复制结果并向 JS 线程投递 settle 任务
+/// Promise 跨线程完成桥的公共部分
+///
+/// - 主程序完成回调在 io 线程: 只复制结果, 再经 [JsEngine::postBridgeSettle]
+///   把结算任务交给 JS 线程
+/// - `resolve` / `reject` 是 JS 线程所属的引用, 只在 JS 线程释放
+/// - `settled` 保证完成通知恰好被一条路径处理 (正常完成 / 取消 / 引擎停止)
+struct JsPromiseBridge {
+    JsEngine*         engine  = nullptr;
+    JSContext*        ctx     = nullptr;
+    JSValue           resolve = JS_UNDEFINED;
+    JSValue           reject  = JS_UNDEFINED;
+    std::atomic<bool> settled{false};
+};
+
+/// 一次 `invokeCapability` 的跨线程完成桥
 /// - Promise 总是 resolve 成结果对象 `{ok, status, value|error}`, 不 reject
-struct JsCapInvokeBridge {
-    JsEngine*         engine  = nullptr;
-    JSContext*        ctx     = nullptr;
-    JSValue           resolve = JS_UNDEFINED;
-    JSValue           reject  = JS_UNDEFINED;
-    std::atomic<bool> settled{false};
-};
+struct JsCapInvokeBridge : JsPromiseBridge {};
 
-/// JS 内 callTool 的跨线程完成桥:
-/// - 主程序工具完成回调运行在主程序 io 线程, 只复制结果并向 JS 线程投递 settle 任务
-/// - resolve/reject 均为 JS 线程所属的 JSValue, 只在 JS 线程 Free
-/// - settled 原子标志保证 exactly-once (主程序协议已保证, 这里补充处理)
-struct JsCallBridge {
-    JsEngine*         engine  = nullptr;
-    JSContext*        ctx     = nullptr;
-    JSValue           resolve = JS_UNDEFINED;
-    JSValue           reject  = JS_UNDEFINED;
-    std::atomic<bool> settled{false};
-};
+/// JS 内 callTool 的跨线程完成桥
+/// - 完成回调运行在主程序 io 线程: 结果在 JS 线程 settle 成 resolve / reject
+struct JsCallBridge : JsPromiseBridge {};
 
-/// JS 内网络 Promise 的跨线程完成桥 (与 [JsCallBridge] 同构)
-/// - 完成回调在主程序 io 线程, 只复制结果并向 JS 线程投递 settle 任务
+/// JS 内网络 Promise 的跨线程完成桥
 /// - 网络失败不是异常: Promise 总是 resolve 成结果对象, 业务结论看 `ok`
 ///   (与 C++ 侧 `NetResult` 的用法一致)
-struct JsNetBridge {
-    JsEngine*            engine  = nullptr;
-    JSContext*           ctx     = nullptr;
-    JSValue              resolve = JS_UNDEFINED;
-    JSValue              reject  = JS_UNDEFINED;
-    std::atomic<bool>    settled{false};
+struct JsNetBridge : JsPromiseBridge {
     std::atomic<int64_t> requestId{0}; ///< 受理时给出的请求号 (之后用于 netCancel)
 };
 
@@ -548,14 +541,8 @@ struct JsBridgeToken {
 /// 存活: 桥由引擎的在飞表 (`JsEngine::tableBridges_`) 持强引用; 结算后从表里取下,
 /// 回调自带的本地引用把它带到任务执行完。引擎停止时剩余桥由 JS 线程按失败结算
 /// (transform 里保管的 JS 引用必须在那里放开, 否则 JSContext 释放后留下 gc 对象)。
-struct JsTableBridge {
-    JsEngine*         engine  = nullptr;
-    JSContext*        ctx     = nullptr;
-    uint64_t          id      = 0; ///< 在飞表里的键
-    JSValue           resolve = JS_UNDEFINED;
-    JSValue           reject  = JS_UNDEFINED;
-    /// 已结算 (回调与引擎收尾只允许一方生效)
-    std::atomic<bool> settled{false};
+struct JsTableBridge : JsPromiseBridge {
+    uint64_t          id = 0; ///< 在飞表里的键
     std::function<JSValue(JSContext*, const JsTableResult&)> transform;
     /// 所属实例 (强引用): 结算前 JSContext 不得释放
     std::shared_ptr<JsPluginCtx> owner;
@@ -1254,6 +1241,47 @@ public:
         return out;
     }
 
+    /// 复制主程序给的字符串视图 (视图只在回调期间有效; 分配失败给空串)
+    static std::string copyPluginString(const PluginxxStringView* view) noexcept {
+        std::string out;
+        try {
+            if (view && view->data) {
+                out.assign(view->data, static_cast<size_t>(view->size));
+            }
+        } catch (...) {
+        }
+        return out;
+    }
+
+    /// 抢占一次结算权: 只有把 `settled` 从 false 置 true 的一方得到 true
+    static bool claimOnce(std::atomic<bool>& settled) noexcept {
+        bool expected = false;
+        return settled.compare_exchange_strong(expected, true, std::memory_order_acq_rel);
+    }
+
+    /// 跨线程完成桥的投递结果 (见 [postBridgeSettle])
+    enum class BridgePostResult {
+        Posted,         ///< 已入队, 桥由 JS 线程的结算函数释放
+        AlreadySettled, ///< 别的路径已结算, 本次不投递
+        Stopped,        ///< 引擎已停止, 未入队, 桥由调用方按自己的所有权释放
+    };
+
+    /// 跨线程完成桥的投递 (任意线程)
+    ///
+    /// 主程序完成回调在 io 线程, 只复制结果; 桥的 `settled` 保证只有一条路径投递结算。
+    /// `makeTask` 只在抢到结算权后调用, 返回交给 JS 线程的结算任务。
+    template<typename Bridge, typename MakeTask>
+    static BridgePostResult postBridgeSettle(Bridge* bridge, MakeTask&& makeTask) {
+        if (bridge == nullptr || bridge->engine == nullptr
+            || !claimOnce(bridge->settled)) {
+            return BridgePostResult::AlreadySettled;
+        }
+        if (!bridge->engine->post(std::forward<MakeTask>(makeTask)())) {
+            return BridgePostResult::Stopped;
+        }
+        return BridgePostResult::Posted;
+    }
+
     /// 主程序工具完成 (任意线程): 复制结果并投递回 JS 线程 settle Promise。
     /// - 完成回调由主程序在调用方 IO 线程派发, 调用期间 caller/provider lease
     ///   均被持有, 因此 engine 与其 JS 线程必然存活。
@@ -1265,27 +1293,17 @@ public:
         const PluginxxStringView* metadata
     ) noexcept {
         auto* bridge = static_cast<JsCallBridge*>(ud);
-        if (!bridge || !bridge->engine) {
+        if (bridge == nullptr) {
             return;
         }
-        bool expected = false;
-        if (!bridge->settled.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-            return;
-        }
-        std::string text;
-        std::string meta;
-        try {
-            if (result && result->data) {
-                text.assign(result->data, static_cast<size_t>(result->size));
-            }
-            if (metadata && metadata->data) {
-                meta.assign(metadata->data, static_cast<size_t>(metadata->size));
-            }
-        } catch (...) {
-        }
-        if (!bridge->engine->post([bridge, status, text = std::move(text), meta = std::move(meta)]() mutable {
+        std::string text = copyPluginString(result);
+        std::string meta = copyPluginString(metadata);
+        const auto  posted = postBridgeSettle(bridge, [&] {
+            return [bridge, status, text = std::move(text), meta = std::move(meta)]() mutable {
                 bridge->engine->settleCall(bridge, status, std::move(text), std::move(meta));
-            })) {
+            };
+        });
+        if (posted == BridgePostResult::Stopped) {
             delete bridge;
         }
     }
@@ -1382,13 +1400,7 @@ public:
         }
         JsTableResult r;
         r.status = status;
-        try {
-            if (payload && payload->data) {
-                r.payload.assign(payload->data, static_cast<size_t>(payload->size));
-            }
-        } catch (...) {
-            return;
-        }
+        r.payload = copyPluginString(payload);
         engine->deliverTableOpResult(id, std::move(r));
     }
 
@@ -1402,7 +1414,7 @@ public:
         }
         auto keep = it->second;
         tableBridges_.erase(it);
-        if (keep->settled.exchange(true)) {
+        if (!claimOnce(keep->settled)) {
             return;
         }
         queue_.push_back([this, keep, r = std::move(r)]() mutable {
@@ -1609,23 +1621,16 @@ public:
     static void PLUGINXX_CALL
         onNetCallDone(void* ud, int32_t status, const PluginxxStringView* payload) noexcept {
         auto* bridge = static_cast<JsNetBridge*>(ud);
-        if (!bridge || !bridge->engine) {
+        if (bridge == nullptr) {
             return;
         }
-        bool expected = false;
-        if (!bridge->settled.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-            return;
-        }
-        std::string text;
-        try {
-            if (payload && payload->data) {
-                text.assign(payload->data, static_cast<size_t>(payload->size));
-            }
-        } catch (...) {
-        }
-        if (!bridge->engine->post([bridge, status, text = std::move(text)]() mutable {
+        std::string text   = copyPluginString(payload);
+        const auto  posted = postBridgeSettle(bridge, [&] {
+            return [bridge, status, text = std::move(text)]() mutable {
                 bridge->engine->settleNetCall(bridge, status, std::move(text));
-            })) {
+            };
+        });
+        if (posted == BridgePostResult::Stopped) {
             delete bridge;
         }
     }
@@ -3743,8 +3748,15 @@ private:
     /// 投递式调用一个脚本回调 (动作 / 定时器 / 快捷键; fire-and-forget)
     void postCallback(JsClientCallback* cb, const std::string& argsJson);
 
-    /// 在 JS 线程执行命令回调 (查实例 → 取脚本函数 → 调用 → 交回动作)
-    void runCommandReplyOnJsThread(JsClientCallback* cb, std::string argsJson, JsReply* reply
+    /// 在 JS 线程执行一次 client 回调 (命令 / 动作 / 定时器 / 快捷键)
+    /// - `reply` 非空: 返回值经 [finishJsReply] 交回主程序; 调不到 / 抛异常时
+    ///   按 "`failLabel` + 原因" 交回失败
+    /// - `reply` 为空: 只是触发 (动作 / 定时器 / 快捷键), 返回值直接释放
+    void runClientCallbackOnJsThread(
+        JsClientCallback*  cb,
+        const std::string& argsJson,
+        JsReply*           reply,
+        std::string_view   failLabel
     ) noexcept;
 
     /// client 回调调用的结果: 调用了脚本 (Ok / Threw) 或没调用 (Retired / Gone)
@@ -3755,16 +3767,42 @@ private:
         Gone,    ///< 插件实例或回调函数已不在
     };
 
-    /// 在 JS 线程查实例并调用一个 client 回调 (`argsJson` 作为唯一参数)
+    /// 在 JS 线程查实例并调用一个脚本回调 (`argsJson` 作为唯一参数)
+    /// - `instanceKey` / `token`: 回调所属实例与脚本函数 token
+    /// - `retired`: 登记项已失效 (注销 / 引擎停止), 不再调用
+    /// - `label`: 异常日志里的回调标识; `argsTag`: 参数解析失败时的诊断名
+    ClientCallbackOutcome invokeClientCallbackOnJsThread(
+        const std::string& instanceKey,
+        int64_t            token,
+        bool               retired,
+        const std::string& label,
+        const std::string& argsJson,
+        const char*        argsTag,
+        JSContext**        outCtx,
+        JSValue*           outRet
+    ) noexcept;
+
+    /// 在 JS 线程调一个 client 回调 (从 `JsClientCallback` 取实例与 token)
     ClientCallbackOutcome invokeClientCallbackOnJsThread(
         JsClientCallback*  cb,
         const std::string& argsJson,
         JSContext**        outCtx,
         JSValue*           outRet
-    ) noexcept;
-
-    /// 在 JS 线程执行投递式回调
-    void runCallbackOnJsThread(JsClientCallback* cb, const std::string& argsJson) noexcept;
+    ) noexcept {
+        if (cb == nullptr) {
+            return ClientCallbackOutcome::Retired;
+        }
+        return invokeClientCallbackOnJsThread(
+            cb->instanceKey,
+            cb->fnToken.load(std::memory_order_acquire),
+            cb->dead.load(std::memory_order_acquire),
+            cb->label,
+            argsJson,
+            "<callback_args>",
+            outCtx,
+            outRet
+        );
+    }
 
     /// 注销一个脚本回调 (JS 线程): 标记失效并释放脚本函数
     void dropClientCallbackOnJsThread(JsPluginCtx* pctx, JsClientCallback* cb);
@@ -4884,16 +4922,15 @@ void PLUGINXX_CALL JsEngine::capInvokeDone(
     const PluginxxStringView* payload
 ) {
     auto* bridge = static_cast<JsCapInvokeBridge*>(ud);
-    if (bridge == nullptr || bridge->engine == nullptr) {
+    if (bridge == nullptr) {
         return;
     }
-    std::string text{
-        payload && payload->data ? payload->data : "",
-        payload ? static_cast<size_t>(payload->size) : 0
-    };
-    auto* engine = bridge->engine;
-    engine->post([engine, bridge, status, text]() {
-        engine->settleCapInvoke(bridge, status, text);
+    std::string text   = copyPluginString(payload);
+    auto*       engine = bridge->engine;
+    (void)postBridgeSettle(bridge, [&] {
+        return [engine, bridge, status, text = std::move(text)]() mutable {
+            engine->settleCapInvoke(bridge, status, std::move(text));
+        };
     });
 }
 
@@ -4920,7 +4957,7 @@ void JsEngine::settleCapInvoke(JsCapInvokeBridge* bridge, int32_t status, std::s
         keep->resolve = JS_UNDEFINED;
         keep->reject  = JS_UNDEFINED;
     };
-    if (keep->settled.exchange(true) || !keep->ctx) {
+    if (!keep->ctx) {
         releaseRefs();
         return;
     }
@@ -5229,7 +5266,9 @@ JSValue JsEngine::capabilityInvokeValue(
             message.assign(err.data, static_cast<size_t>(err.size));
             agentxx::plugin::PluginString::free(host, &err);
         }
-        engine->settleCapInvoke(rawBridge, PLUGINXX_OPERATOR_FAILED, message);
+        // 未受理: 没有完成回调, 当场按失败结算 (仍在 JS 线程)
+        bridge->settled.store(true, std::memory_order_release);
+        engine->settleCapInvoke(rawBridge, PLUGINXX_OPERATOR_FAILED, std::move(message));
     }
     return promise;
 }
@@ -6048,7 +6087,11 @@ JSValue JsEngine::bridgeCall(
             JS_FreeValue(ctx, entry);
 
             // 2) 主程序插件工具: 异步互调, 完成回调经 JS 线程 settle
-            auto* bridge = new JsCallBridge{engine, ctx, resolving[0], resolving[1]};
+            auto* bridge    = new JsCallBridge{};
+            bridge->engine  = engine;
+            bridge->ctx     = ctx;
+            bridge->resolve = resolving[0];
+            bridge->reject  = resolving[1];
             auto  nameSv = agentxx::plugin::PluginStringView::from(name.data(), name.size());
             auto argsSv = agentxx::plugin::PluginStringView::from(argsJson.data(), argsJson.size());
             auto sidSv
@@ -8187,7 +8230,9 @@ JSValue JsEngine::netBridgeCall(
         if (JS_IsException(promise)) {
             return promise;
         }
-        auto* bridge = new JsNetBridge{engine, ctx};
+        auto* bridge    = new JsNetBridge{};
+        bridge->engine  = engine;
+        bridge->ctx     = ctx;
         bridge->resolve = resolving[0];
         bridge->reject  = resolving[1];
         std::string   error;
@@ -9969,48 +10014,26 @@ void JsEngine::runContentCallOnJsThread(
         return;
     }
     try {
-        if (reg->dead.load(std::memory_order_acquire) || stopping()) {
-            failReply(reply, "content retired");
+        JSContext* ctx     = nullptr;
+        JSValue    ret     = JS_UNDEFINED;
+        const auto outcome = invokeClientCallbackOnJsThread(
+            reg->instanceKey,
+            reg->fnToken.load(std::memory_order_acquire),
+            reg->dead.load(std::memory_order_acquire),
+            "ui content generate",
+            mapContentCtxJson(reg->broadcastsJson, call->ctxJson),
+            "<ui_content_ctx>",
+            &ctx,
+            &ret
+        );
+        if (outcome == ClientCallbackOutcome::Ok) {
+            finishJsReply(ctx, reply, ret);
             return;
         }
-        auto pctx = findPlugin(reg->instanceKey);
-        if (!pctx || pctx->deleted || !pctx->ctx) {
-            failReply(reply, "plugin instance gone");
-            return;
-        }
-        const int64_t token = reg->fnToken.load(std::memory_order_acquire);
-        if (token == 0) {
-            failReply(reply, "content not registered");
-            return;
-        }
-        auto fit = pctx->clientCallbacks.find(token);
-        if (fit == pctx->clientCallbacks.end()) {
-            failReply(reply, "content callback gone");
-            return;
-        }
-        JSContext* ctx = pctx->ctx;
-        JsInflightGuard guard(pctx.get());
-
-        JSValue ctxValue = jsonTextToValue(ctx, mapContentCtxJson(reg->broadcastsJson, call->ctxJson), "<ui_content_ctx>");
-        JSValue argv[1]  = {ctxValue};
-        JSValue ret      = JS_Call(ctx, fit->second, JS_UNDEFINED, 1, argv);
-        JS_FreeValue(ctx, ctxValue);
-        if (JS_IsException(ret)) {
-            JSValue exc = JS_GetException(ctx);
-            logAt(
-                3,
-                fmt::format(
-                    "interpreter.js: ui content generate threw: {}",
-                    valueToJsonString(ctx, exc)
-                )
-                    .c_str()
-            );
-            JS_FreeValue(ctx, exc);
-            JS_FreeValue(ctx, ret);
-            failReply(reply, "ui content generate threw");
-            return;
-        }
-        finishJsReply(ctx, reply, ret);
+        const char* reason = outcome == ClientCallbackOutcome::Threw
+                                 ? "threw"
+                                 : (outcome == ClientCallbackOutcome::Retired ? "retired" : "gone");
+        failReply(reply, fmt::format("ui content generate {}", reason));
     } catch (...) {
         failReply(reply, "ui content generate failed");
     }
@@ -10317,7 +10340,7 @@ bool JsEngine::postCommandReply(
         return false;
     }
     return post([this, cb, argsJson = std::move(argsJson), reply]() mutable {
-        runCommandReplyOnJsThread(cb, std::move(argsJson), reply);
+        runClientCallbackOnJsThread(cb, std::move(argsJson), reply, "command callback");
     });
 }
 
@@ -10326,26 +10349,29 @@ void JsEngine::postCallback(JsClientCallback* cb, const std::string& argsJson) {
         return;
     }
     post([this, cb, argsJson]() {
-        runCallbackOnJsThread(cb, argsJson);
+        runClientCallbackOnJsThread(cb, argsJson, nullptr, "client callback");
     });
 }
 
 JsEngine::ClientCallbackOutcome JsEngine::invokeClientCallbackOnJsThread(
-    JsClientCallback*  cb,
+    const std::string& instanceKey,
+    int64_t            token,
+    bool               retired,
+    const std::string& label,
     const std::string& argsJson,
+    const char*        argsTag,
     JSContext**        outCtx,
     JSValue*           outRet
 ) noexcept {
-    if (!cb || !outCtx || !outRet) {
+    if (!outCtx || !outRet) {
         return ClientCallbackOutcome::Retired;
     }
     *outCtx = nullptr;
     *outRet = JS_UNDEFINED;
-    const int64_t token = cb->fnToken.load(std::memory_order_acquire);
-    if (cb->dead.load(std::memory_order_acquire) || token == 0 || stopping()) {
+    if (retired || token == 0 || stopping()) {
         return ClientCallbackOutcome::Retired;
     }
-    auto pctx = findPlugin(cb->instanceKey);
+    auto pctx = findPlugin(instanceKey);
     if (!pctx || pctx->deleted || !pctx->ctx) {
         return ClientCallbackOutcome::Gone;
     }
@@ -10356,7 +10382,7 @@ JsEngine::ClientCallbackOutcome JsEngine::invokeClientCallbackOnJsThread(
     JSContext*      ctx = pctx->ctx;
     JsInflightGuard guard(pctx.get());
 
-    JSValue arg = jsonTextToValue(ctx, argsJson, "<callback_args>");
+    JSValue arg = jsonTextToValue(ctx, argsJson, argsTag);
     JSValue ret = JS_Call(ctx, fit->second, JS_UNDEFINED, 1, &arg);
     JS_FreeValue(ctx, arg);
     *outCtx = ctx;
@@ -10366,7 +10392,7 @@ JsEngine::ClientCallbackOutcome JsEngine::invokeClientCallbackOnJsThread(
             3,
             fmt::format(
                 "interpreter.js: client callback `{}` threw: {}",
-                cb->label,
+                label,
                 valueToJsonString(ctx, exc)
             )
                 .c_str()
@@ -10379,40 +10405,35 @@ JsEngine::ClientCallbackOutcome JsEngine::invokeClientCallbackOnJsThread(
     return ClientCallbackOutcome::Ok;
 }
 
-void JsEngine::runCommandReplyOnJsThread(
-    JsClientCallback* cb,
-    std::string       argsJson,
-    JsReply*          reply
+void JsEngine::runClientCallbackOnJsThread(
+    JsClientCallback*  cb,
+    const std::string& argsJson,
+    JsReply*           reply,
+    std::string_view   failLabel
 ) noexcept {
     try {
         JSContext* ctx     = nullptr;
         JSValue    ret     = JS_UNDEFINED;
         const auto outcome = invokeClientCallbackOnJsThread(cb, argsJson, &ctx, &ret);
         if (outcome == ClientCallbackOutcome::Ok) {
-            finishJsReply(ctx, reply, ret);
+            if (reply != nullptr) {
+                finishJsReply(ctx, reply, ret);
+            } else {
+                JS_FreeValue(ctx, ret);
+            }
             return;
         }
-        failReply(
-            reply,
-            outcome == ClientCallbackOutcome::Threw
-                ? "command callback threw"
-                : (outcome == ClientCallbackOutcome::Retired ? "command callback retired"
-                                                             : "command callback gone")
-        );
-    } catch (...) {
-        failReply(reply, "command callback failed");
-    }
-}
-
-void JsEngine::runCallbackOnJsThread(JsClientCallback* cb, const std::string& argsJson) noexcept {
-    try {
-        JSContext* ctx     = nullptr;
-        JSValue    ret     = JS_UNDEFINED;
-        const auto outcome = invokeClientCallbackOnJsThread(cb, argsJson, &ctx, &ret);
-        if (outcome == ClientCallbackOutcome::Ok) {
-            JS_FreeValue(ctx, ret);
+        if (reply == nullptr) {
+            return;
         }
+        const char* reason = outcome == ClientCallbackOutcome::Threw
+                                 ? "threw"
+                                 : (outcome == ClientCallbackOutcome::Retired ? "retired" : "gone");
+        failReply(reply, fmt::format("{} {}", failLabel, reason));
     } catch (...) {
+        if (reply != nullptr) {
+            failReply(reply, fmt::format("{} failed", failLabel));
+        }
     }
 }
 
