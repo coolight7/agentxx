@@ -494,7 +494,10 @@ arguments (toolchain, dependency paths, generator). Shared switch defaults live 
 `windows-debug`, `windows-release`. Explicit `-D` arguments (or values already in the build cache)
 take precedence over the profile; `agent/script/deps/build_common.sh` holds the shell scripts'
 shared version lookup, ccache setup, environment checks, CMake argument generation and macOS
-strip/resign steps.
+strip/resign steps. Dependency versions, download URLs, sha256 values and pinned commits are
+centralized in `agent/script/deps/deps.list`, read by `libbuild.sh`, `build_common.sh`,
+`prepare_windows_deps.ps1` and `cross_windows_release_build.sh`; downloads are checked against
+the manifest and fail on missing or mismatched checksums.
 
 ### Running Tests
 
@@ -1928,7 +1931,9 @@ agent/
 │
 └── script/                       # Build and test scripts
     ├── deps/
-    │   └── build_common.sh       # Shared shell build steps (version / ccache / env checks / CMake args / strip)
+    │   ├── build_common.sh       # Shared shell build steps (version / ccache / env checks / CMake args / strip)
+    │   ├── deps.list             # Dependency versions, URLs, sha256 values and pinned commits
+    │   └── libbuild.sh           # Boost / OpenSSL / ragel download and self-build
     ├── linux_debug_build.sh
     ├── linux_release_build.sh
     ├── macos_debug_build.sh

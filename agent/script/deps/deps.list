@@ -1,0 +1,13 @@
+# agentxx 依赖清单: 名字|版本|下载地址|sha256|提交号(可空)
+# libbuild.sh / build_common.sh (bash) 与 prepare_windows_deps.ps1 (PowerShell) 共用.
+# 提交号只对 git 来源的条目使用; 压缩包条目的 sha256 在下载后核对.
+boost|1.92.0|https://archives.boost.io/release/1.92.0/source/boost_1_92_0.tar.gz|c4a3b310ddd2472416e091067166b0713be97c63f38c212c484ada022fd296ce|afdfa32505af73e3d208144b3f623f0096cb62b6
+openssl|4.0.1|https://github.com/openssl/openssl/archive/refs/tags/openssl-4.0.1.tar.gz|2db3f3a0d6ea4b59e1f094ace2c8cd536dffb87cdc39084c5afa1e6f7f37dd09|
+ragel|7.0.4|https://www.colm.net/files/ragel/ragel-7.0.4.tar.gz|84b1493efe967e85070c69e78b04dc55edc5c5718f9d6b77929762cb2abed278|
+ragel-github|7.0.4|https://github.com/adrian-thurston/ragel/archive/refs/tags/7.0.4.tar.gz|0f7c3866f82ba2552f1ae1f03b94170121a0ff8bac92c8e22c531d732fd20581|0559d8f0b3e4450b72e8ced99766c32dfc8c9291
+ragel-windows|6.10|https://github.com/PolarGoose/Ragel-for-Windows/releases/download/ragel-6.10/Ragel.zip|35a3690badcef862a209096140437cb81e0a9df257078e3c42d9203042f3902c|
+boost-android|1.92.0|https://github.com/coolight7/Boost-for-Android||2ae337c65d66177497959ee36ac3270f3597133a
+llvm-mingw|20241030|https://github.com/mstorsjo/llvm-mingw/releases/download/20241030/llvm-mingw-20241030-ucrt-ubuntu-20.04-x86_64.tar.xz|05c55108e9b400bda1d4cef8e22c0e5f9495f1316c072e92b9f7965114a30b66|
+llvm-mingw-msvcrt|20241030|https://github.com/mstorsjo/llvm-mingw/releases/download/20241030/llvm-mingw-20241030-msvcrt-ubuntu-20.04-x86_64.tar.xz|909e451ee507f82e9ced75388c3388a60358914ab5b082519e97cb4604a201b8|
+openssl-windows|4.1.1|https://slproweb.com/download/Win64OpenSSL-4_1_1.exe|e3a54837735bdab319ab46de7a3473dca6ad1d8efcec12065b48034557ee6f79|
+openssl-windows-manifest|latest|https://slproweb.com/download/win32_openssl_hashes.json||

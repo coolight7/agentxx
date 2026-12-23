@@ -19,6 +19,41 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     exit 2
 fi
 
+# ===== 依赖清单 (agent/script/deps/deps.list) =====
+# 每行: 名字|版本|下载地址|sha256|提交号 (提交号只对 git 来源使用, 其它可留空;
+# # 开头为注释). 读取结果写入 agxx_build_dep_version / _url / _sha256 / _commit.
+# 可用 AGENTXX_DEPS_MANIFEST 指定另一份清单 (排查/测试用).
+agxx_build_manifest_path() {
+    if [[ -n "${AGENTXX_DEPS_MANIFEST:-}" ]]; then
+        echo "$AGENTXX_DEPS_MANIFEST"
+    else
+        echo "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/deps.list"
+    fi
+}
+
+agxx_build_manifest_get() {
+    local want="$1" file line name ver url sha commit
+    file="$(agxx_build_manifest_path)"
+    if [[ ! -f "$file" ]]; then
+        echo "[deps][ERROR] 依赖清单不存在: $file" >&2
+        return 1
+    fi
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        IFS='|' read -r name ver url sha commit <<< "$line"
+        if [[ "$name" == "$want" ]]; then
+            agxx_build_dep_version="$ver"
+            agxx_build_dep_url="$url"
+            agxx_build_dep_sha256="$sha"
+            agxx_build_dep_commit="$commit"
+            return 0
+        fi
+    done < "$file"
+    echo "[deps][ERROR] 依赖清单缺少条目: $want ($file)" >&2
+    return 1
+}
+
 # 读取统一版本号 (agent/VERSION 或仓库根 VERSION); 已设置 AGENTXX_VERSION 时沿用
 agxx_build_read_version() {
     local src_dir="$1"

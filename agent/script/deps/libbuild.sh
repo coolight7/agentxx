@@ -25,6 +25,8 @@ set -euo pipefail
 #       AGENTXX_BUILD_PARALLEL 并行任务数
 #       AGENTXX_DEPS_FORCE    =1 时强制重建 (忽略所有复用分支)
 #       AGENTXX_ANDROID_API   Android 目标 API 级别 (默认 21, 与 ANDROID_PLATFORM 统一)
+#
+# 依赖版本、下载地址、sha256 与固定提交号统一存放在同目录 deps.list.
 # =============================================================================
 
 # 仅允许被 source
@@ -69,11 +71,28 @@ agxxdeps_done() {
 }
 
 # ===== 下载工具 (curl 优先, wget 回退; 带超时/重试) =====
+# 输出文件的 sha256 (小写); 同时支持 Linux 的 sha256sum 与 macOS 的 shasum.
+agxxdeps_sha256_file() {
+    local file="$1" out=""
+    if command -v sha256sum >/dev/null 2>&1; then
+        out=$(sha256sum "$file" | awk '{print $1}')
+    elif command -v shasum >/dev/null 2>&1; then
+        out=$(shasum -a 256 "$file" | awk '{print $1}')
+    else
+        agxxdeps_error "需要 sha256sum 或 shasum 校验下载文件"
+        return 1
+    fi
+    printf '%s' "$out" | tr 'A-F' 'a-f'
+}
+
 # 用法: agxxdeps_download <url> <dest_file> [sha256]
 agxxdeps_download() {
     local url="$1" dest="$2" sha="${3:-}"
+    local actual="" expect=""
     if [[ -f "$dest" && -n "$sha" ]]; then
-        if echo "$sha  $dest" | sha256sum -c - >/dev/null 2>&1; then
+        expect=$(printf '%s' "$sha" | tr 'A-F' 'a-f')
+        actual=$(agxxdeps_sha256_file "$dest" 2>/dev/null || true)
+        if [[ -n "$actual" && "$actual" == "$expect" ]]; then
             agxxdeps_info "已缓存: $(basename "$dest")"
             return 0
         fi
@@ -82,15 +101,18 @@ agxxdeps_download() {
     mkdir -p "$(dirname "$dest")"
     agxxdeps_info "下载 $url"
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --retry 3 --connect-timeout 20 -o "$dest" "$url" || return 1
+        curl -fsSL --retry 3 --connect-timeout 20 -o "$dest" "$url" || { rm -f "$dest"; return 1; }
     elif command -v wget >/dev/null 2>&1; then
-        wget -q -O "$dest" "$url" || return 1
+        wget -q -O "$dest" "$url" || { rm -f "$dest"; return 1; }
     else
         agxxdeps_error "需要 curl 或 wget 下载依赖"
         return 1
     fi
     if [[ -n "$sha" ]]; then
-        if ! echo "$sha  $dest" | sha256sum -c - >/dev/null 2>&1; then
+        expect=$(printf '%s' "$sha" | tr 'A-F' 'a-f')
+        actual=$(agxxdeps_sha256_file "$dest" 2>/dev/null || true)
+        if [[ -z "$actual" || "$actual" != "$expect" ]]; then
+            rm -f "$dest"
             agxxdeps_error "下载文件校验失败: $dest"
             return 1
         fi
@@ -131,19 +153,30 @@ agxxdeps_ensure_boost() {
         return 0
     fi
     if [[ ! -f "$boost_src/bootstrap.sh" ]]; then
-        agxxdeps_warn "Boost 源码不存在: $boost_src, 尝试自动下载 boost-1.92.0 ..."
-        local tmp_arc="$agxxdeps_src_dir/tools/_boost_1_92_0.tar.gz"
+        agxxdeps_warn "Boost 源码不存在: $boost_src, 尝试自动下载 ..."
+        agxx_build_manifest_get boost || return 1
+        if [[ -z "$agxx_build_dep_sha256" ]]; then
+            agxxdeps_error "依赖清单缺少 boost 的 sha256"
+            return 1
+        fi
+        local boost_tag="${agxx_build_dep_version//./_}"
+        local tmp_arc="$agxxdeps_src_dir/tools/boost_${boost_tag}.tar.gz"
+        local extract_dir="$agxxdeps_src_dir/tools/_boost_extract"
         rm -rf "$boost_src"
         mkdir -p "$agxxdeps_src_dir/tools"
-        agxxdeps_download "https://archives.boost.io/release/1.92.0/source/boost_1_92_0.tar.gz" "$tmp_arc" || {
+        agxxdeps_download "$agxx_build_dep_url" "$tmp_arc" "$agxx_build_dep_sha256" || {
             agxxdeps_error "Boost 源码下载失败, 请手动下载解压到: $boost_src"
             return 1; }
-        rm -rf "$agxxdeps_src_dir/tools/_boost_extract"
-        mkdir -p "$agxxdeps_src_dir/tools/_boost_extract"
-        agxxdeps_extract "$tmp_arc" "$agxxdeps_src_dir/tools/_boost_extract" || return 1
-        mv "$agxxdeps_src_dir/tools/_boost_extract/boost_1_92_0" "$boost_src" || {
-            agxxdeps_error "Boost 解压目录名异常"; return 1; }
-        rm -rf "$agxxdeps_src_dir/tools/_boost_extract" "$tmp_arc"
+        rm -rf "$extract_dir"
+        mkdir -p "$extract_dir"
+        agxxdeps_extract "$tmp_arc" "$extract_dir" || return 1
+        if [[ ! -d "$extract_dir/boost_${boost_tag}" ]]; then
+            agxxdeps_error "Boost 解压目录名异常 (期望 boost_${boost_tag})"
+            return 1
+        fi
+        mv "$extract_dir/boost_${boost_tag}" "$boost_src" || {
+            agxxdeps_error "Boost 解压目录移动失败"; return 1; }
+        rm -rf "$extract_dir" "$tmp_arc"
     fi
     agxxdeps_info "=============================================="
     agxxdeps_info "开始自编译 Boost ($variant)"
@@ -194,28 +227,38 @@ agxxdeps_ensure_boost() {
 }
 
 # ===== OpenSSL 源码定位 / 下载 (构建机与 Android 共用) =====
-# 找到已有源码目录 (优先已配置过的, 其次只需有 Configure) 或下载 openssl-4.0.1。
+# 找到已有源码目录 (优先已配置过的, 其次只需有 Configure) 或按依赖清单下载。
 # 结果写入全局 agxxdeps_openssl_src, 调用方不要自行再拼下载/解压。
 agxxdeps_resolve_openssl_source() {
+    agxx_build_manifest_get openssl || return 1
+    local ossl_version="$agxx_build_dep_version"
+    local ossl_dir_name="openssl-${ossl_version}"
+    local ossl_dir="$agxxdeps_src_dir/$ossl_dir_name"
+    local ossl_url="$agxx_build_dep_url"
+    local ossl_sha="$agxx_build_dep_sha256"
     local cand found=""
-    for cand in "$agxxdeps_src_dir/openssl-4.0.1" "$agxxdeps_src_dir"/openssl* "$agxxdeps_src_dir"/OpenSSL*; do
+    for cand in "$ossl_dir" "$agxxdeps_src_dir"/openssl* "$agxxdeps_src_dir"/OpenSSL*; do
         if [[ -f "$cand/Configure" && -f "$cand/Makefile" ]]; then
             found="$cand"; break
         fi
     done
     if [[ -z "$found" ]]; then
-        for cand in "$agxxdeps_src_dir/openssl-4.0.1" "$agxxdeps_src_dir"/openssl* "$agxxdeps_src_dir"/OpenSSL*; do
+        for cand in "$ossl_dir" "$agxxdeps_src_dir"/openssl* "$agxxdeps_src_dir"/OpenSSL*; do
             if [[ -f "$cand/Configure" ]]; then
                 found="$cand"; break
             fi
         done
     fi
     if [[ -z "$found" ]]; then
-        agxxdeps_warn "OpenSSL 源码不存在: $agxxdeps_src_dir/openssl-4.0.1, 尝试自动下载 ..."
-        local tmp_arc="$agxxdeps_src_dir/tools/_openssl-4.0.1.tar.gz"
+        if [[ -z "$ossl_sha" ]]; then
+            agxxdeps_error "依赖清单缺少 openssl 的 sha256"
+            return 1
+        fi
+        agxxdeps_warn "OpenSSL 源码不存在: $ossl_dir, 尝试自动下载 $ossl_version ..."
+        local tmp_arc="$agxxdeps_src_dir/tools/${ossl_dir_name}.tar.gz"
         mkdir -p "$agxxdeps_src_dir/tools"
-        agxxdeps_download "https://github.com/openssl/openssl/archive/refs/tags/openssl-4.0.1.tar.gz" "$tmp_arc" || {
-            agxxdeps_error "OpenSSL 源码下载失败, 请手动下载解压到: $agxxdeps_src_dir/openssl-4.0.1"
+        agxxdeps_download "$ossl_url" "$tmp_arc" "$ossl_sha" || {
+            agxxdeps_error "OpenSSL 源码下载失败, 请手动下载解压到: $ossl_dir"
             return 1; }
         rm -rf "$agxxdeps_src_dir/tools/_ossl_extract"
         mkdir -p "$agxxdeps_src_dir/tools/_ossl_extract"
@@ -227,13 +270,13 @@ agxxdeps_resolve_openssl_source() {
             agxxdeps_error "OpenSSL 解压目录名异常"
             return 1
         fi
-        rm -rf "$agxxdeps_src_dir/openssl-4.0.1"
-        mv "$extracted" "$agxxdeps_src_dir/openssl-4.0.1"
+        rm -rf "$ossl_dir"
+        mv "$extracted" "$ossl_dir"
         rm -rf "$agxxdeps_src_dir/tools/_ossl_extract" "$tmp_arc"
-        found="$agxxdeps_src_dir/openssl-4.0.1"
+        found="$ossl_dir"
     fi
     if [[ -z "$found" || ! -f "$found/Configure" ]]; then
-        agxxdeps_error "OpenSSL 源码目录异常: $agxxdeps_src_dir/openssl-4.0.1"
+        agxxdeps_error "OpenSSL 源码目录异常: $ossl_dir"
         return 1
     fi
     agxxdeps_openssl_src="$found"
@@ -301,7 +344,11 @@ agxxdeps_ensure_openssl() {
 #   日志只走 stdout, 不再靠最后一行的输出回传结果
 agxxdeps_ensure_ragel() {
     agxxdeps_ragel_bin=""
-    local ver="${AGENTXX_RAGEL_VERSION:-7.0.4}"
+    agxx_build_manifest_get ragel || return 1
+    local manifest_ver="$agxx_build_dep_version"
+    local primary_url="$agxx_build_dep_url"
+    local primary_sha="$agxx_build_dep_sha256"
+    local ver="${AGENTXX_RAGEL_VERSION:-$manifest_ver}"
     local install_dir="$agxxdeps_src_dir/tools/ragel-$ver"
     local install_bin="$install_dir/bin/ragel"
     # 1) 本地自建产物优先 (FORCE 时跳过, 进入重建)
@@ -316,6 +363,14 @@ agxxdeps_ensure_ragel() {
         return 0
     fi
     # 3) 都没有时尝试下载自建 (需要 make/g++ 工具链)
+    if [[ "$ver" != "$manifest_ver" ]]; then
+        agxxdeps_error "依赖清单没有 ragel $ver 的校验值 (清单版本 $manifest_ver); 请使用系统 ragel 或清单中的版本"
+        return 1
+    fi
+    if [[ -z "$primary_sha" ]]; then
+        agxxdeps_error "依赖清单缺少 ragel 的 sha256"
+        return 1
+    fi
     agxxdeps_info "=============================================="
     agxxdeps_info "开始自编译 ragel $ver (hyperscan 解析器)"
     agxxdeps_info "=============================================="
@@ -324,14 +379,17 @@ agxxdeps_ensure_ragel() {
     rm -rf "$work"; mkdir -p "$work"
     local arc="$work/ragel-$ver.tar.gz"
     local dl_ok=0
-    # colm.net 官方源优先, github 镜像兜底
-    if agxxdeps_download "https://www.colm.net/files/ragel/ragel-$ver.tar.gz" "$arc"; then
+    # colm.net 官方源优先, github 镜像兜底 (各自的 sha256 来自依赖清单)
+    if agxxdeps_download "$primary_url" "$arc" "$primary_sha"; then
         dl_ok=1
-    elif agxxdeps_download \
-        "https://github.com/colm.net/ragel/archive/refs/tags/$ver.tar.gz" "$arc"; then
+    elif agxx_build_manifest_get ragel-github \
+            && [[ "$agxx_build_dep_version" == "$ver" ]] \
+            && [[ -n "$agxx_build_dep_sha256" ]] \
+            && agxxdeps_download "$agxx_build_dep_url" "$arc" "$agxx_build_dep_sha256"; then
         dl_ok=1
     fi
     if [[ "$dl_ok" != "1" ]]; then
+        rm -rf "$work"
         agxxdeps_error "ragel 下载失败 (需要 make/g++ 工具链); 可先安装系统 ragel 后重试"
         return 1
     fi
@@ -421,13 +479,52 @@ agxxdeps_ensure_boost_android() {
         agxxdeps_info "Boost-Android($variant/$abi) 已构建, 跳过"
         return 0
     fi
+    if [[ ! -d "$bfa/.git" ]]; then
+        if [[ -e "$bfa" ]]; then
+            agxxdeps_warn "boost-android 不是 git 仓库, 按依赖清单重新克隆: $bfa"
+            rm -rf "$bfa"
+        fi
+        agxx_build_manifest_get boost-android || return 1
+        if [[ -z "$agxx_build_dep_url" || -z "$agxx_build_dep_commit" ]]; then
+            agxxdeps_error "依赖清单缺少 boost-android 的下载地址或提交号"
+            return 1
+        fi
+        agxxdeps_info "clone Boost-for-Android (固定提交 $agxx_build_dep_commit) ..."
+        (cd "$agxxdeps_src_dir" && git clone "$agxx_build_dep_url" boost-android) || {
+            agxxdeps_error "boost-android clone 失败; 可手动: cd $agxxdeps_src_dir && git clone $agxx_build_dep_url boost-android"
+            return 1
+        }
+    fi
+    agxx_build_manifest_get boost-android || return 1
+    local bfa_version="$agxx_build_dep_version"
+    local bfa_commit="$agxx_build_dep_commit"
+    if [[ -z "$bfa_commit" ]]; then
+        agxxdeps_error "依赖清单缺少 boost-android 的提交号"
+        return 1
+    fi
+    local bfa_head
+    bfa_head=$(git -C "$bfa" rev-parse HEAD 2>/dev/null || true)
+    if [[ "$bfa_head" != "$bfa_commit" ]]; then
+        agxxdeps_info "Boost-for-Android 切换到固定提交: $bfa_commit"
+        if ! git -C "$bfa" cat-file -e "${bfa_commit}^{commit}" 2>/dev/null; then
+            git -C "$bfa" fetch --depth 1 origin "$bfa_commit" >/dev/null 2>&1 \
+                || git -C "$bfa" fetch origin || {
+                    agxxdeps_error "boost-android 获取提交失败: $bfa_commit"
+                    return 1
+                }
+        fi
+        git -C "$bfa" checkout --detach "$bfa_commit" || {
+            agxxdeps_error "boost-android 切换到提交失败: $bfa_commit (请检查本地改动)"
+            return 1
+        }
+    fi
+    if [[ "$(git -C "$bfa" rev-parse HEAD 2>/dev/null || true)" != "$bfa_commit" ]]; then
+        agxxdeps_error "boost-android 当前提交不是依赖清单指定的 $bfa_commit"
+        return 1
+    fi
     if [[ ! -x "$bfa/build-android.sh" ]]; then
-        agxxdeps_warn "boost-android 工具不存在: $bfa, 尝试自动 clone ..."
-        rm -rf "$bfa"
-        (cd "$agxxdeps_src_dir" && git clone --depth 1 \
-            https://github.com/coolight7/Boost-for-Android boost-android) || {
-                agxxdeps_error "boost-android clone 失败; 可手动: cd $agxxdeps_src_dir && git clone https://github.com/coolight7/Boost-for-Android boost-android"
-                return 1; }
+        agxxdeps_error "boost-android 工具缺少 build-android.sh: $bfa"
+        return 1
     fi
     agxxdeps_info "=============================================="
     agxxdeps_info "开始自编译 Boost for Android ($variant/$abi)"
@@ -438,10 +535,10 @@ agxxdeps_ensure_boost_android() {
     export CXXFLAGS="-fPIC"
     export CFLAGS="-fPIC"
     # --clean: 清掉脚本缓存, 保证每次全新 (boost 源码目录由脚本管理)
-    # 注意: 脚本内部会下载/解压 boost_1_92_0 并 patch (首次较慢)
+    # 注意: 脚本内部会下载/解压 boost 源码并 patch (首次较慢)
     local android_api="${AGENTXX_ANDROID_API:-21}"
     (cd "$bfa" && ./build-android.sh "$ndk" \
-        --boost=1.92.0 \
+        --boost="$bfa_version" \
         --toolchain=llvm \
         --layout=system \
         --arch="$abi" \

@@ -23,11 +23,11 @@ set -euo pipefail
 #   - 不依赖 apt 的 mingw 包; 系统若残留 mingw 不会被使用 (本脚本 PATH 优先本地工具链)
 #
 # 首次运行会自动:
-#   1) 下载 llvm-mingw (约 88MB, 缓存于 /tmp, 解压至 cross-windows/toolchain)
+#   1) 下载 llvm-mingw (约 88MB, 下载到 cross-windows/.downloads/ 并校验 sha256, 解压至 cross-windows/toolchain)
 #   2) 若 cross-windows/boost-mingw-build-release 不存在, 则用本地工具链
 #      从 agent/third_party/boost/ 源码交叉编译 Boost (约 5-15 分钟)
 #   3) 若 cross-windows/openssl-mingw-build 不存在, 则从
-#      agent/third_party/openssl-4.0.1/ 源码交叉编译 OpenSSL (约 2-5 分钟)
+#      agent/third_party/openssl-<依赖清单版本>/ 源码交叉编译 OpenSSL (约 2-5 分钟)
 #   4) CMake 配置 + 编译 + 安装 + strip
 # 后续运行直接复用已下载/编译的产物, 秒级进入 CMake 阶段。
 #
@@ -36,7 +36,7 @@ set -euo pipefail
 #   OPENSSL_ROOT_DIR=/path/to/openssl-mingw \
 #   ./cross_windows_release_build.sh          # 跳过自动构建, 使用指定路径
 #   AGENTXX_MINGW_SKIP_AUTO_DEPS=1 ./cross_windows_release_build.sh  # 缺失时直接报错而非自动编译
-#   AGENTXX_LLVM_MINGW_VERSION=20241030 ./cross_windows_release_build.sh  # 覆盖工具链版本
+#   llvm-mingw 版本、下载地址与 sha256 由 agent/script/deps/deps.list 固定
 #   FORCE_SYSTEM_MINGW=1 ./cross_windows_release_build.sh # 强制回退到系统 mingw (不推荐)
 #
 # 产物目录:
@@ -64,13 +64,25 @@ source "$script_dir/deps/build_common.sh"
 agxx_build_setup_ccache "$src_dir"
 AGENTXX_BUILD_PARALLEL="${AGENTXX_BUILD_PARALLEL:-$(nproc)}"
 
-# ===== 本地工具链配置 =====
-LLVM_MINGW_VERSION="${AGENTXX_LLVM_MINGW_VERSION:-20241030}"
-LLVM_MINGW_TARBALL="llvm-mingw-${LLVM_MINGW_VERSION}-ucrt-ubuntu-20.04-x86_64.tar.xz"
-LLVM_MINGW_URL="https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VERSION}/${LLVM_MINGW_TARBALL}"
-# 备用: msvcrt 变体 (若 ucrt 下载失败)
-LLVM_MINGW_TARBALL_MSVC="llvm-mingw-${LLVM_MINGW_VERSION}-msvcrt-ubuntu-20.04-x86_64.tar.xz"
-LLVM_MINGW_URL_MSVC="https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VERSION}/${LLVM_MINGW_TARBALL_MSVC}"
+# ===== 本地工具链配置 (版本/下载地址/sha256 见 agent/script/deps/deps.list) =====
+agxx_build_manifest_get llvm-mingw || exit 1
+LLVM_MINGW_VERSION="$agxx_build_dep_version"
+LLVM_MINGW_URL="$agxx_build_dep_url"
+LLVM_MINGW_SHA256="$agxx_build_dep_sha256"
+LLVM_MINGW_TARBALL="$(basename "$LLVM_MINGW_URL")"
+if [[ -n "${AGENTXX_LLVM_MINGW_VERSION:-}" && "$AGENTXX_LLVM_MINGW_VERSION" != "$LLVM_MINGW_VERSION" ]]; then
+    echo "ERROR: AGENTXX_LLVM_MINGW_VERSION=${AGENTXX_LLVM_MINGW_VERSION} 与依赖清单版本 ${LLVM_MINGW_VERSION} 不一致; 请更新 agent/script/deps/deps.list" >&2
+    exit 1
+fi
+# 备用: msvcrt 变体 (若 ucrt 下载失败或校验不通过)
+agxx_build_manifest_get llvm-mingw-msvcrt || exit 1
+LLVM_MINGW_TARBALL_MSVC="$(basename "$agxx_build_dep_url")"
+LLVM_MINGW_URL_MSVC="$agxx_build_dep_url"
+LLVM_MINGW_SHA256_MSVC="$agxx_build_dep_sha256"
+if [[ -z "$LLVM_MINGW_SHA256" || -z "$LLVM_MINGW_SHA256_MSVC" ]]; then
+    echo "ERROR: 依赖清单缺少 llvm-mingw 的 sha256" >&2
+    exit 1
+fi
 
 mkdir -p "$cross_root"
 
@@ -79,6 +91,51 @@ if [[ "${FORCE_SYSTEM_MINGW:-0}" == "1" ]]; then
     echo "[toolchain] FORCE_SYSTEM_MINGW=1, 将使用系统 mingw (不推荐, 需自行保证版本 >=13)"
     toolchain_dir=""
 fi
+
+verify_file_sha256() {
+    local file="$1" expect="$2" actual=""
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum "$file" | awk '{print $1}')
+    elif command -v shasum >/dev/null 2>&1; then
+        actual=$(shasum -a 256 "$file" | awk '{print $1}')
+    else
+        echo "ERROR: 未找到 sha256sum/shasum, 无法校验下载文件"
+        return 1
+    fi
+    actual=$(printf '%s' "$actual" | tr 'A-F' 'a-f')
+    expect=$(printf '%s' "$expect" | tr 'A-F' 'a-f')
+    if [[ "$actual" != "$expect" ]]; then
+        echo "ERROR: 校验和不匹配: $file (期望 $expect, 实际 $actual)"
+        return 1
+    fi
+    return 0
+}
+
+download_toolchain_tarball() {
+    local url="$1" tarball="$2" sha="$3"
+    local dst="$cross_root/.downloads/$tarball"
+    mkdir -p "$cross_root/.downloads"
+    if [[ -f "$dst" ]] && verify_file_sha256 "$dst" "$sha"; then
+        echo "[download] 缓存命中 (校验通过): $dst"
+        return 0
+    fi
+    rm -f "$dst"
+    echo "[download] $url -> $dst"
+    if command -v curl >/dev/null 2>&1; then
+        curl -L --progress-bar -o "$dst" "$url" || { rm -f "$dst"; return 1; }
+    elif command -v wget >/dev/null 2>&1; then
+        wget -O "$dst" "$url" || { rm -f "$dst"; return 1; }
+    else
+        echo "ERROR: 未找到 curl/wget, 无法下载工具链"
+        return 1
+    fi
+    if ! verify_file_sha256 "$dst" "$sha"; then
+        rm -f "$dst"
+        return 1
+    fi
+    echo "[download] 校验通过: $tarball"
+    return 0
+}
 
 ensure_toolchain() {
     # Hermetic 校验: 必须为 llvm-mingw 且版本匹配，否则视为无效需重下
@@ -109,52 +166,19 @@ ensure_toolchain() {
     echo "  目标: $toolchain_dir"
     echo "============================================"
     mkdir -p "$cross_root"
-    local tmp_tarball="/tmp/${LLVM_MINGW_TARBALL}"
-    local url="$LLVM_MINGW_URL"
     local tarball="$LLVM_MINGW_TARBALL"
-
-    # 下载 (curl 优先, wget 回退, 均传递 http_proxy)
-    local dl_ok=0
-    if command -v curl >/dev/null 2>&1; then
-        echo "[download] curl -L $url -> $tmp_tarball"
-        if curl -L --progress-bar -o "$tmp_tarball" "$url"; then
-            dl_ok=1
-        else
-            echo "[download] curl 失败, 尝试 msvcrt 变体: $LLVM_MINGW_URL_MSVC"
-            url="$LLVM_MINGW_URL_MSVC"
-            tarball="$LLVM_MINGW_TARBALL_MSVC"
-            tmp_tarball="/tmp/${tarball}"
-            if curl -L --progress-bar -o "$tmp_tarball" "$url"; then
-                dl_ok=1
-            fi
+    if ! download_toolchain_tarball "$LLVM_MINGW_URL" "$tarball" "$LLVM_MINGW_SHA256"; then
+        echo "[download] ucrt 变体失败, 尝试 msvcrt 变体: $LLVM_MINGW_URL_MSVC"
+        tarball="$LLVM_MINGW_TARBALL_MSVC"
+        if ! download_toolchain_tarball "$LLVM_MINGW_URL_MSVC" "$tarball" "$LLVM_MINGW_SHA256_MSVC"; then
+            echo "ERROR: 工具链下载失败或校验不通过"
+            echo "  请检查网络/代理 (http_proxy=${http_proxy:-}), 或手动下载并放到: $cross_root/.downloads/"
+            echo "    $LLVM_MINGW_URL"
+            echo "    $LLVM_MINGW_URL_MSVC"
+            return 1
         fi
-    elif command -v wget >/dev/null 2>&1; then
-        echo "[download] wget $url -> $tmp_tarball"
-        if wget -O "$tmp_tarball" "$url"; then
-            dl_ok=1
-        else
-            echo "[download] wget 失败, 尝试 msvcrt 变体"
-            url="$LLVM_MINGW_URL_MSVC"
-            tarball="$LLVM_MINGW_TARBALL_MSVC"
-            tmp_tarball="/tmp/${tarball}"
-            if wget -O "$tmp_tarball" "$url"; then
-                dl_ok=1
-            fi
-        fi
-    else
-        echo "ERROR: 未找到 curl/wget, 无法下载工具链"
-        echo "  请手动下载: $url"
-        echo "  并解压至: $toolchain_dir"
-        return 1
     fi
-
-    if [[ "$dl_ok" != "1" || ! -f "$tmp_tarball" ]]; then
-        echo "ERROR: 工具链下载失败"
-        echo "  请检查网络/代理 (http_proxy=${http_proxy:-}) 或手动下载:"
-        echo "    $LLVM_MINGW_URL"
-        echo "    $LLVM_MINGW_URL_MSVC"
-        return 1
-    fi
+    local tmp_tarball="$cross_root/.downloads/$tarball"
 
     local sz
     sz=$(stat -c%s "$tmp_tarball" 2>/dev/null || stat -f%z "$tmp_tarball" 2>/dev/null || echo "?")
@@ -544,7 +568,9 @@ EOFJAM3
 }
 
 ensure_openssl() {
-    local openssl_src="$src_dir/third_party/openssl-4.0.1"
+    agxx_build_manifest_get openssl || return 1
+    local openssl_expected="$src_dir/third_party/openssl-$agxx_build_dep_version"
+    local openssl_src="$openssl_expected"
     # 兼容多种源码目录名
     if [[ ! -d "$openssl_src" ]]; then
         for cand in "$src_dir/third_party/openssl"* "$src_dir/third_party/OpenSSL"*; do
@@ -563,7 +589,7 @@ ensure_openssl() {
     fi
     if [[ ! -f "$openssl_src/Configure" ]]; then
         echo "ERROR: OpenSSL 源码不存在: $openssl_src"
-        echo "  请下载 https://github.com/openssl/openssl/releases/ (如 openssl-4.0.1) 并解压至 $src_dir/third_party/openssl-4.0.1"
+        echo "  请下载 $agxx_build_dep_url 并解压源码到 $openssl_expected"
         return 1
     fi
     echo "============================================"

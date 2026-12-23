@@ -1821,8 +1821,31 @@
   `agxx_build_prepare_cmake_args` 生成参数数组；`win_env.ps1 env` 输出含
   `AGENTXX_BUILD_PARALLEL` 与 `AGENTXX_VERSION`；中英文 `design/index.md` 补 profile 与
   `build_common.sh` 说明。
-- 未完成（转入后续批次或另开任务）：W-3（依赖清单、校验和与固定提交，llvm-mingw 与
-  Boost-for-Android 等）、W-7 的各平台实际
+- 依赖清单与固定提交（W-3）：新增 `agent/script/deps/deps.list`，以
+  `名字|版本|下载地址|sha256|提交号` 集中保存 Boost 1.92.0、OpenSSL 4.0.1 源码包、ragel 7.0.4
+  官方包与 GitHub 备用包、Windows ragel 6.10、Boost-for-Android 1.92.0（固定提交
+  `2ae337c65d66177497959ee36ac3270f3597133a`）、llvm-mingw 20241030 的 ucrt/msvcrt 两个包、
+  Windows OpenSSL 4.1.1 与 slproweb 清单地址；`build_common.sh` 新增
+  `agxx_build_manifest_get`，`libbuild.sh`、`cross_windows_release_build.sh` 与
+  `prepare_windows_deps.ps1` 都从该文件读取。`libbuild.sh` 的下载在缓存命中与下载后都做 sha256
+  校验（支持 `sha256sum` 与 `shasum`，不符时删除文件并报错），ragel 备用地址改为
+  `adrian-thurston/ragel` 7.0.4 包，Boost-for-Android 克隆后检出清单提交并在构建前校验当前提交；
+  Windows 脚本的 Boost、ragel 与 OpenSSL 默认值改读清单（OpenSSL 默认由“清单最新 4.x /
+  4.0.2 回退”改为固定 4.1.1，指定其他版本仍从 slproweb 哈希清单取地址与哈希）。
+  `cross_windows_release_build.sh` 的 llvm-mingw 下载改到 `cross-windows/.downloads/` 并按清单
+  校验（ucrt 失败或校验不符时改下 msvcrt 并校验各自 sha256），OpenSSL 源码目录按清单版本
+  推导，`AGENTXX_LLVM_MINGW_VERSION` 只接受与清单一致的值。
+- 验证（W-3）：WSL 下 `bash -n` 检查 `build_common.sh`、`libbuild.sh`、
+  `cross_windows_release_build.sh` 与全部 shell 构建脚本通过；脚本读取 10 个清单条目，字段
+  与预期一致，缺条目报 `依赖清单缺少条目`，`AGENTXX_DEPS_MANIFEST` 覆盖生效；stub 下载验证
+  Boost 下载参数为清单 URL 与 sha256；`AGENTXX_RAGEL_VERSION=9.9.9` 触发清单版本提示；临时
+  本地 git 仓库验证 Boost-for-Android 克隆与切换到清单提交 A/B 均成功；PowerShell 语法解析
+  0 错误，`prepare_windows_deps.ps1 -SkipBoost -SkipOpenSSL` 在临时 `SrcDir` 复用本地 ragel
+  退出 0，缺 `ragel-windows` 条目时抛错；清单内 Boost、OpenSSL、ragel、Windows ragel 的
+  sha256 与官方校验信息核对一致，llvm-mingw 的 ucrt 与 msvcrt 包实际下载计算 sha256，
+  slproweb 清单核对 OpenSSL 4.1.1 的地址与 sha256；中英文 `design/index.md` 与
+  `build/windows.md` 同步说明。
+- 未完成（转入后续批次或另开任务）：W-7 的各平台实际
   跑 `gate --build`（Windows 顶层目标带 BUILD_ALWAYS 外部工程，整跑耗时长，本次只跑了
   不带 `--build` 的检查流程）、
   W-11 中 `gate.sh` / `check_sdk_negative_compile.sh` 维持

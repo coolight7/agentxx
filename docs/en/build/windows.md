@@ -49,7 +49,7 @@ pkg-config --version
 | Variable | Description |
 | --- | --- |
 | `AGENTXX_SKIP_AUTO_DEPS=1` | Skips automatic dependency preparation (fails immediately if dependency directories are missing) |
-| `AGENTXX_OPENSSL_VERSION=x.y.z` | Pins precompiled OpenSSL version (defaults to latest 4.x from manifest) |
+| `AGENTXX_OPENSSL_VERSION=x.y.z` | Pins precompiled OpenSSL version (defaults to the `openssl-windows` entry in `agent/script/deps/deps.list`) |
 | `BOOST_ROOT` / `OPENSSL_ROOT_DIR` | Manually specifies paths to existing installed libraries, taking precedence over auto-prep |
 | `AGENTXX_BUILD_PARALLEL=N` | Number of parallel compilation jobs (default: 4) |
 | `AGENTXX_ENABLE_HYPERSCAN=OFF` | Passed to CMake to disable Hyperscan; ragel is no longer required |

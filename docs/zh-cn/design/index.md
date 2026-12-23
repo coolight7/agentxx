@@ -942,6 +942,9 @@ bash agent/script/cross_android_release_build.sh
 `android-release`、`cross-windows-release`、`windows-debug`、`windows-release`。命令行显式传入的
 `-D` 变量 (或已有构建缓存中的值) 优先于预设; `agent/script/deps/build_common.sh` 保存 shell
 构建脚本共用的版本读取、ccache、环境检查、CMake 参数生成与 macOS strip/resign 步骤。
+依赖版本、下载地址、sha256 与固定提交号集中在 `agent/script/deps/deps.list`，
+`libbuild.sh`、`build_common.sh`、`prepare_windows_deps.ps1` 与 `cross_windows_release_build.sh`
+共用这份清单；下载内容按清单校验，缺失或校验不符直接报错。
 
 ### 运行测试
 
@@ -2744,7 +2747,9 @@ agent/
 │
 └── script/                       # 编译/测试脚本
     ├── deps/
-    │   └── build_common.sh       # shell 构建脚本共用步骤 (版本/ccache/环境检查/参数生成/strip)
+    │   ├── build_common.sh       # shell 构建脚本共用步骤 (版本/ccache/环境检查/参数生成/strip)
+    │   ├── deps.list             # 依赖版本、下载地址、sha256 与固定提交
+    │   └── libbuild.sh           # Boost/OpenSSL/ragel 下载与自构建
     ├── gen_ui_kit.ps1            # 重新生成界面扩展 kit (改 schema/ 后跑)
     ├── linux_debug_build.sh
     ├── linux_release_build.sh

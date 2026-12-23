@@ -13,11 +13,13 @@
 #   tools/ragel-<ver>/bin/ragel.exe      -> locally staged ragel (hyperscan parser)
 #
 # OpenSSL version selection:
-#   - default: the newest 4.x from slproweb hash manifest
-#     (https://slproweb.com/download/win32_openssl_hashes.json), with a pinned
-#     4.0.2 last-chance fallback when the manifest is unreachable
-#   - override: set env AGENTXX_OPENSSL_VERSION, e.g. 4.0.1 / 4.0.2
+#   - default: pinned Win64 prebuilt entry `openssl-windows` in deps.list
+#   - override: set env AGENTXX_OPENSSL_VERSION, e.g. 4.0.4; URL and sha256
+#     then come from the slproweb hash manifest URL `openssl-windows-manifest`
 # Existing artifacts in OpenSSL-windows-build are reused as-is.
+#
+# Dependency versions, download URLs, sha256 values and pinned commits come
+# from deps.list in this directory (shared with the shell build scripts).
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File deps\prepare_windows_deps.ps1 `
@@ -38,6 +40,28 @@ $ProgressPreference = "SilentlyContinue"   # speed up Invoke-WebRequest
 function Write-Info  { Write-Host "[deps] $args" -ForegroundColor Cyan }
 function Write-Warn  { Write-Host "[deps][WARN] $args" -ForegroundColor Yellow }
 function Write-Err   { Write-Host "[deps][ERROR] $args" -ForegroundColor Red }
+
+# Dependency manifest: deps.list next to this script, one entry per line
+# `name|version|url|sha256|commit` ('#' starts a comment).
+function Get-DepInfo {
+    param([string]$Name)
+    $path = Join-Path $PSScriptRoot "deps.list"
+    if ($env:AGENTXX_DEPS_MANIFEST) { $path = $env:AGENTXX_DEPS_MANIFEST }
+    if (-not (Test-Path -LiteralPath $path)) { throw "dependency manifest not found: $path" }
+    foreach ($line in Get-Content -LiteralPath $path) {
+        $text = $line.Trim()
+        if (-not $text -or $text.StartsWith("#")) { continue }
+        $parts = $text -split "\|"
+        if ($parts[0] -eq $Name) {
+            while ($parts.Count -lt 5) { $parts += "" }
+            return @{
+                name = $parts[0]; version = $parts[1]; url = $parts[2];
+                sha256 = $parts[3]; commit = $parts[4]
+            }
+        }
+    }
+    throw "dependency manifest missing entry: $Name ($path)"
+}
 
 # Download helper with optional sha256 check.
 # Uses WebClient with TLS1.2+ and retries: Invoke-WebRequest often dies with
@@ -69,7 +93,11 @@ function Download-File {
     }
     if ($Sha) {
         $h = (Get-FileHash -Algorithm SHA256 $Dest).Hash.ToLower()
-        if ($h -ne $Sha.ToLower()) { Write-Err "sha256 mismatch: $Dest"; throw "sha256 mismatch" }
+        if ($h -ne $Sha.ToLower()) {
+            Remove-Item -LiteralPath $Dest -ErrorAction SilentlyContinue
+            Write-Err "sha256 mismatch: $Dest"
+            throw "sha256 mismatch"
+        }
     }
 }
 
@@ -102,17 +130,20 @@ function Ensure-Boost {
         return
     }
     if (-not (Test-Path "$boostSrc\bootstrap.bat")) {
-        Write-Info "Boost source not found: $boostSrc, downloading boost-1.92.0 ..."
+        $boost = Get-DepInfo "boost"
+        if (-not $boost.sha256) { throw "dependency manifest entry boost has no sha256" }
+        $tag = $boost.version -replace '\.', '_'
+        Write-Info "Boost source not found: $boostSrc, downloading boost-$($boost.version) ..."
         New-Item -ItemType Directory -Force -Path (Join-Path $SrcDir "tools") | Out-Null
-        $arc = Join-Path $SrcDir "tools\boost_1_92_0.tar.gz"
-        Download-File "https://archives.boost.io/release/1.92.0/source/boost_1_92_0.tar.gz" $arc
+        $arc = Join-Path $SrcDir "tools\boost_$tag.tar.gz"
+        Download-File $boost.url $arc $boost.sha256
         $tmpDir = Join-Path $SrcDir "tools\_boost_extract"
         if (Test-Path $tmpDir) { Remove-Item -Recurse -Force $tmpDir }
         New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
         tar -xzf $arc -C $tmpDir
-        if (-not (Test-Path "$tmpDir\boost_1_92_0")) { throw "boost archive layout unexpected" }
+        if (-not (Test-Path "$tmpDir\boost_$tag")) { throw "boost archive layout unexpected" }
         if (Test-Path $boostSrc) { Remove-Item -Recurse -Force $boostSrc }
-        Move-Item "$tmpDir\boost_1_92_0" $boostSrc
+        Move-Item "$tmpDir\boost_$tag" $boostSrc
         Remove-Item -Recurse -Force $tmpDir
         Remove-Item $arc -ErrorAction SilentlyContinue
     }
@@ -187,7 +218,10 @@ function Ensure-OpenSSL {
         Write-Info "OpenSSL artifacts exist, reuse: $install"
         return
     }
-    $jsonUrl = "https://slproweb.com/download/win32_openssl_hashes.json"
+    $pinned = Get-DepInfo "openssl-windows"
+    if (-not $pinned.url -or -not $pinned.sha256) {
+        throw "dependency manifest entry openssl-windows is incomplete"
+    }
     $toolsDir = Join-Path $SrcDir "tools"
     New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
 
@@ -195,37 +229,21 @@ function Ensure-OpenSSL {
     $version = $env:AGENTXX_OPENSSL_VERSION
     $meta = $null
     if ($version) {
-        # exact version requested (e.g. AGENTXX_OPENSSL_VERSION=4.0.2):
-        # use the x64 (INTEL/64-bit) non-light EXE from the hash manifest
-        $key = "Win64OpenSSL-$($version -replace '\.', '_').exe"
-        Write-Info "AGENTXX_OPENSSL_VERSION set: OpenSSL $version"
-        $meta = Get-OpenSSL-Meta $version $jsonUrl $key
+        if ($version -eq $pinned.version) {
+            Write-Info "AGENTXX_OPENSSL_VERSION set: OpenSSL $version (pinned in manifest)"
+            $meta = @{ version = $pinned.version; url = $pinned.url; sha256 = $pinned.sha256; installer = "exe" }
+        } else {
+            # exact version requested (e.g. AGENTXX_OPENSSL_VERSION=4.0.4):
+            # use the x64 (INTEL/64-bit) non-light EXE from the hash manifest
+            $jsonUrl = (Get-DepInfo "openssl-windows-manifest").url
+            $key = "Win64OpenSSL-$($version -replace '\.', '_').exe"
+            Write-Info "AGENTXX_OPENSSL_VERSION set: OpenSSL $version"
+            $meta = Get-OpenSSL-Meta $version $jsonUrl $key
+        }
     } else {
-        # default: newest OpenSSL 4.x from the manifest
-        Write-Info "resolving newest OpenSSL 4.x from $jsonUrl ..."
-        try {
-            $json = Invoke-RestMethod -Uri $jsonUrl -UseBasicParsing
-            $pick = $json.files.PSObject.Properties |
-                Where-Object { $_.Name -match '^Win64OpenSSL-(4_\d+_\d+).exe$' } |
-                Sort-Object { [version]($_.Name -replace '^Win64OpenSSL-|\.exe$', '' -replace '_', '.') } -Descending |
-                Select-Object -First 1
-            if (-not $pick) { throw "no Win64OpenSSL 4.x in manifest" }
-            $meta = @{ version = $pick.Name -replace '^Win64OpenSSL-|\.exe$', '' -replace '_', '.'
-                       url = $pick.Value.url; sha256 = $pick.Value.sha256; installer = $pick.Value.installer }
-        } catch {
-            Write-Warn "failed to resolve newest 4.x from manifest: $($_.Exception.Message)"
-        }
-        if (-not $meta) {
-            # Last-chance fallback when the manifest is unreachable:
-            # pin the newest known Win64 dev EXE (update when slproweb bumps).
-            Write-Warn "fallback to pinned Win64OpenSSL-4.0.2"
-            $meta = @{
-                version   = "4.0.2"
-                url       = "https://slproweb.com/download/Win64OpenSSL-4_0_2.exe"
-                sha256    = "39e840f7b94e2bf63e8edf4c57b383a8d11b883227d610a426b1a40626c8d9fc"
-                installer = "exe"
-            }
-        }
+        # default: the Win64 prebuilt pinned in deps.list
+        Write-Info "OpenSSL prebuilt pinned in manifest: $($pinned.version)"
+        $meta = @{ version = $pinned.version; url = $pinned.url; sha256 = $pinned.sha256; installer = "exe" }
     }
     Write-Info "OpenSSL prebuilt: $($meta.version) ($($meta.installer)), sha256 pinned"
 
@@ -273,7 +291,11 @@ function Ensure-OpenSSL {
 # PolarGoose.Ragel 6.10; sha256 pinned by winget upstream):
 #   https://github.com/PolarGoose/Ragel-for-Windows/releases/download/ragel-6.10/Ragel.zip
 function Ensure-Ragel {
-    $ver = if ($env:AGENTXX_RAGEL_VERSION) { $env:AGENTXX_RAGEL_VERSION } else { "6.10" }
+    $pinned = Get-DepInfo "ragel-windows"
+    if (-not $pinned.url -or -not $pinned.sha256) {
+        throw "dependency manifest entry ragel-windows is incomplete"
+    }
+    $ver = if ($env:AGENTXX_RAGEL_VERSION) { $env:AGENTXX_RAGEL_VERSION } else { $pinned.version }
     $toolsDir = Join-Path $SrcDir "tools"
     $ragelDir  = Join-Path $toolsDir "ragel-$ver"
     $ragelExe  = Join-Path $ragelDir "bin\ragel.exe"
@@ -281,21 +303,21 @@ function Ensure-Ragel {
         Write-Info "ragel artifacts exist, reuse: $ragelExe"
         return
     }
-    if ($ver -ne "6.10") {
-        throw "Windows 只有 ragel 6.10 的预编译包; 请将 AGENTXX_RAGEL_VERSION 设为 6.10, 或手动准备 $ragelExe"
+    if ($ver -ne $pinned.version) {
+        throw "依赖清单只有 ragel $($pinned.version) 的预编译包; 请将 AGENTXX_RAGEL_VERSION 设为 $($pinned.version), 或手动准备 $ragelExe"
     }
     $sysRagel = Get-Command ragel -ErrorAction SilentlyContinue
     if ($sysRagel -and $env:AGENTXX_DEPS_FORCE -ne "1") {
         Write-Warn "system ragel found: $($sysRagel.Source), use it (not self-built)"
         return
     }
-    # self-stage ragel.exe from the winget-pinned prebuilt zip
-    $zipUrl = "https://github.com/PolarGoose/Ragel-for-Windows/releases/download/ragel-$ver/Ragel.zip"
-    $zipSha = "35A3690BADCEF862A209096140437CB81E0A9DF257078E3C42D9203042F3902C"
+    # self-stage ragel.exe from the prebuilt zip pinned in deps.list
+    $zipUrl = $pinned.url
+    $zipSha = $pinned.sha256
     $tmpZip = Join-Path $toolsDir "_ragel.zip"
     try {
         New-Item -ItemType Directory -Force -Path (Join-Path $ragelDir "bin") | Out-Null
-        Write-Info "download ragel 6.10 prebuilt zip"
+        Write-Info "download ragel $ver prebuilt zip"
         Download-File $zipUrl $tmpZip $zipSha
         # zip contains Ragel.exe at top level
         Add-Type -AssemblyName System.IO.Compression.FileSystem

@@ -55,7 +55,7 @@ pkg-config --version
 | 变量 | 说明 |
 | --- | --- |
 | `AGENTXX_SKIP_AUTO_DEPS=1` | 跳过自动准备 (依赖目录缺失时 cmake 直接报错) |
-| `AGENTXX_OPENSSL_VERSION=x.y.z` | 固定 OpenSSL 预编译版本 (默认 manifest 最新 4.x) |
+| `AGENTXX_OPENSSL_VERSION=x.y.z` | 固定 OpenSSL 预编译版本 (默认取 `agent/script/deps/deps.list` 中的 `openssl-windows` 条目) |
 | `BOOST_ROOT` / `OPENSSL_ROOT_DIR` | 手动指定已安装路径, 优先于自动准备 |
 | `AGENTXX_BUILD_PARALLEL=N` | 并行任务数 (默认 4) |
 | `AGENTXX_ENABLE_HYPERSCAN=OFF` | 传给 cmake 关闭 hyperscan, 则不需要 ragel |
