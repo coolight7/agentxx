@@ -11,7 +11,7 @@ path/to/agentxx_test --fail-fast        # 遇到失败立即终止
 path/to/agentxx_test string_util regex  # 只跑指定模块
 ```
 
-模块总数: 154 (同步 78 / 异步 76)
+模块总数: 155 (同步 78 / 异步 77)
 
 | 模块 | 调度 | 构建 |
 |---|---|---|
@@ -151,6 +151,7 @@ path/to/agentxx_test string_util regex  # 只跑指定模块
 | `paddle_ocr` | 异步 | 通用 |
 | `plugin_point` | 异步 | 通用 |
 | `plugin_net` | 异步 | 通用 |
+| `ggml_runtime` | 异步 | 通用 |
 | `plugin_broadcast` | 异步 | 通用 |
 | `plugin_dispatch` | 异步 | 通用 |
 | `plugin_executor` | 异步 | 通用 |
