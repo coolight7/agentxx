@@ -87,9 +87,38 @@ bool isFenceDelimiter(std::string_view line) noexcept {
 }
 
 /// 句子切分的英文句末标点 (不含 `.`, 以免把数字与域名分开; 全角标点由
-/// [splitSentences] 里的多字节分支单独识别)
+/// [isFullWidthPunctAt] 单独识别)
 bool isSentenceEnd(char c) noexcept {
     return c == '!' || c == '?' || c == ';';
+}
+
+/// 从 [index] 起的三字节 UTF-8 序列是不是全角/中文标点
+///
+/// - `sentenceEndOnly = true` 只认句末标点: 。(E3 80 82)、！(?)、？、；(EF BC 81/9F/9B)
+/// - `false` 认全部常见全角标点 (还含 、＂，：＜), 静默标记比对时跳过它们
+bool isFullWidthPunctAt(std::string_view text, size_t index, bool sentenceEndOnly) {
+    if (index + 2 >= text.size()) {
+        return false;
+    }
+    const auto b0 = static_cast<unsigned char>(text[index]);
+    const auto b1 = static_cast<unsigned char>(text[index + 1]);
+    const auto b2 = static_cast<unsigned char>(text[index + 2]);
+    if (b0 == 0xE3 && b1 == 0x80) {
+        if (b2 == 0x82) {
+            return true; // 。
+        }
+        return b2 == 0x81 && !sentenceEndOnly; // 、
+    }
+    if (b0 != 0xEF || b1 != 0xBC) {
+        return false;
+    }
+    if (b2 == 0x81 || b2 == 0x9B || b2 == 0x9F) {
+        return true; // ！ ； ？
+    }
+    if (sentenceEndOnly) {
+        return false;
+    }
+    return b2 == 0x82 || b2 == 0x8C || b2 == 0x9A || b2 == 0x9C; // ＂ ， ： ＜
 }
 
 /// 一个待打包的文本原子 (一行, 或一行里的一句)
@@ -114,15 +143,12 @@ std::vector<std::string> splitSentences(std::string_view line) {
     };
     while (i < line.size()) {
         const auto uc = static_cast<unsigned char>(line[i]);
-        // 全角标点 (。！？；) 的 UTF-8 编码都以 0xEF 开头
-        if (uc == 0xEF && i + 2 < line.size()) {
-            const auto b1 = static_cast<unsigned char>(line[i + 1]);
-            const auto b2 = static_cast<unsigned char>(line[i + 2]);
-            const bool isFullWidthPunct = b1 == 0xBC
-                                          && (b2 == 0x81 || b2 == 0x82 || b2 == 0x9F || b2 == 0x9B);
+        // 全角句末标点 (。！？；) 单独识别; 其它三字节全角字符也按整字符拷走
+        if ((uc == 0xEF || uc == 0xE3) && i + 2 < line.size()) {
+            const bool sentenceEnd = isFullWidthPunctAt(line, i, /*sentenceEndOnly=*/true);
             cur.append(line.substr(i, 3));
             i += 3;
-            if (isFullWidthPunct) {
+            if (sentenceEnd) {
                 flushCur();
             }
             continue;
@@ -427,21 +453,10 @@ std::string compactForMarker(std::string_view text) {
             || c == ':' || c == '_' || c == '-' || c == '*') {
             continue;
         }
-        // 全角标点都在 U+FF00 段 (EF BC xx): ！＂，＜：；？
-        if (static_cast<unsigned char>(c) == 0xEF && i + 2 < text.size()
-            && static_cast<unsigned char>(text[i + 1]) == 0xBC) {
-            const auto tail = static_cast<unsigned char>(text[i + 2]);
-            if (tail == 0x81 || tail == 0x82 || tail == 0x9F || tail == 0x9B || tail == 0x9A
-                || tail == 0x9C || tail == 0x8C) {
-                i += 2;
-                continue;
-            }
-        }
-        // 、。在 U+3000 段 (E3 80 81 / E3 80 82)
-        if (static_cast<unsigned char>(c) == 0xE3 && i + 2 < text.size()
-            && static_cast<unsigned char>(text[i + 1]) == 0x80
-            && (static_cast<unsigned char>(text[i + 2]) == 0x81
-                || static_cast<unsigned char>(text[i + 2]) == 0x82)) {
+        // 全角标点 (。、！＂，：；？＜) 与其它全角标点跳过
+        if ((static_cast<unsigned char>(c) == 0xEF
+             || static_cast<unsigned char>(c) == 0xE3)
+            && isFullWidthPunctAt(text, i, /*sentenceEndOnly=*/false)) {
             i += 2;
             continue;
         }

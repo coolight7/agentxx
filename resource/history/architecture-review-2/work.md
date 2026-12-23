@@ -1446,13 +1446,51 @@
   boundaries` 全绿（2402 通过）；`agentxx_mediaxx_selftest` 20 项全过；
   `agentxx_paddle_ocr_selftest` ALL PASSED。`test_paddle_ocr.cpp` 的 `testConfig` 新增类型
   不符与小数整数字段断言。
-- 未完成（转入后续批次或另开任务）：chatbot（P-3…P-5、P-7…P-14）、JS 引擎与 ggml
+- 插件通道事件断流修复：`LocalHostRuntime::start` 改用 `clientIO_->requestSessionFocus(...)` 发
+  会话关注请求后，消息里的 `agentId` 取的是客户端端点自己的 `agentId_`（默认 `root`）；插件
+  通道的根 id 是 `ext:...`，关注请求因根不存在被宿主拒绝，插件收不到增量与轮次事件
+  （`plugin_agent_runtime`、`plugin_example_chatbot` 多项等待超时）。`LocalHostRuntime` 构造时
+  在配置给了 `agentId` 的情况下调用 `clientIO_->setAgentId` 同步，客户端端点地址与运行壳一致。
+- chatbot 等待、出站、会话与平台标签（P-3、P-4、P-5 的回收修复、P-7、P-8、P-11 的标点部分、
+  P-12、P-13、P-14）：
+  - `chatbot_net.cpp`：`netCallWait` 增加 `timeoutMs` 与截止时间，超时调用 `net->cancel` 返回
+    `{"ok":false,"error":"timeout"}`；等待状态与锁放共享对象；`download` 传
+    `requestTimeoutMs + 5000`。
+  - `chatbot_tools.cpp`：`resolveChat` 在显式 `chat` 与调用方 `threadId` 反查到的会话不属于
+    同一个人设时拒绝。
+  - `chatbot_router.cpp`：`evictLru` 只统计与回收本 `personaName` 的通道（`activeCount == 0`
+    报错）；有多条通道时优先不打断正在跑一轮的会话，全都在忙再挑最久未活动的一条。
+  - `chatbot_outbound.*`：`kMaxRecentMessageIds` 提到公共头供撤回窗口共用；`dropOldest`、被动
+    次数用尽走的 truncate / fail 分支都先对 `job.wait` 调 `resolveFailure`；
+    `recentMessageIds(limit=0)` 返回全部。
+  - `chatbot_engine.*`：`stateOf` 在会话状态达到 512 条时回收最久未活动且空闲的一条；
+    `shutdown()` 清空 `sessions_`；`assembleInput` / `commandVars` 的平台名取
+    `runtime_.platformLabel`（缺省回退 `QQ`）；删掉 `assembleInput` 里无用的 `chatName` 赋值。
+  - `chatbot_core.cpp`：`isFullWidthPunctAt` 统一全角标点判定，`splitSentences` 按 。！？；
+    切句并修掉把 ＂ 当句末、漏 。 的问题，`compactForMarker` 共用它；`test_chatbot_core` 补
+    全角标点切句用例。
+  - `chatbot_task.*`：任务阶段码放到公共头并与 SDK 宏做 `static_assert`；`platform.h` 增加
+    `IPlatform::displayName()`（默认类型名），QQ 平台返回 `QQ`，删掉重复的 `SendResultFn` 别名；
+    更新 `chatbot_client.cpp` / `chatbot_panel.h` / `fake_platform.h` 过期注释。
+  - `fake_platform.cpp`：`delay <= 0` 的发送回调改为 `asio::post` 到执行器，避免同步回调在
+    队列长时递归进 `pump`。
+- 回归测试：`test_plugin_example_chatbot` 每次执行前清空固定临时数据目录；该目录里的会话库随
+  重复运行不断累积（实测已到 300+ 份同一轮历史），请求体积过大后用例失败。
+- 验证：`windows_debug_build.bat --quick all` 通过；`build_plugins.ps1 agentxx_chatbot` 通过；
+  `agentxx_test --log-level warn -f plugin_agent_runtime`（218 通过）、`plugin_example_chatbot
+  chatbot_core chatbot_task chatbot_qq chatbot_media chatbot_media_io plugin_sdk boundaries
+  plugins client_plugins` 全绿（3640+271 通过）；`plugin_runtime plugin_example_runtime
+  plugin_agent_runtime plugin_feature plugin_host_mount plugin_multi_mount feature_points
+  remote_agent session_sync tui_stream` 全绿（2137 通过）。
+- 未完成（转入后续批次或另开任务）：chatbot（P-5 按人设建索引、P-9 配置表驱动、P-10 引擎
+  拆分、P-11 其余公共工具抽取）、JS 引擎与 ggml
   （Q-1…Q-6、Q-8…Q-15）、
   文件系统与 command / codegraph 其余（S-1…S-7、S-9…S-12、S-14、S-15 与 S-13 的启动
   前置公共抽取）、其他插件（T-2…T-12 与 T-5 其余）、benchmark（U-1…U-4、U-6…U-12）。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
   R-14 的 websearch 与 paddle_ocr 部分、R-15、R-3、R-11、R-1、R-4、
-  R-7、R-6、R-13 本次完成。）
+  R-7、R-6、R-13、P-3、P-4、P-7、P-8、P-12、P-13、P-14、P-5 的回收修复、P-11 的
+  标点判定 本次完成。）
 
 ### 第 7 批：构建 / schema / 脚本
 

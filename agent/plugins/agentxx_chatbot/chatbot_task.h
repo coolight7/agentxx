@@ -30,6 +30,14 @@ namespace chatbot {
 
 namespace asio = ::boost::asio;
 
+/// 主程序任务事件里的阶段码 (与 `plugin_api.h` 的 `AGENTXX_PLUGIN_ASYNC_WORK_EVT_*` 一致)
+///
+/// 测试目标不链接插件 SDK, 常量放这里共用; 插件入口用 static_assert 对照 SDK 宏。
+inline constexpr int32_t kTaskEventQueued   = 0;
+inline constexpr int32_t kTaskEventStarted  = 1;
+inline constexpr int32_t kTaskEventFinished = 2;
+inline constexpr int32_t kTaskEventCanceled = 3;
+
 /// 任务状态 (`queued` → `running` → 终态)
 enum class TaskState : uint8_t {
     Queued = 0,

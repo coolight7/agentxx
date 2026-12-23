@@ -294,6 +294,18 @@ void testSplit() {
         XX_TEST_EXPECT_TRUE(parts.back().truncated);
         XX_TEST_EXPECT_TRUE(contains(parts.back().text, "已省略"));
     }
+    // 全角句末标点 (。！？；) 也切句: 三句各 5 码点, 上限 10 → 分成三段
+    {
+        SplitOptions opt;
+        opt.limit  = 10;
+        opt.marker = false;
+        const std::string text = "第一句话。第二句话！第三句话？";
+        auto              parts = splitTextToParts(text, opt);
+        XX_TEST_EXPECT_EQ(parts.size(), size_t{3});
+        XX_TEST_EXPECT_EQ(parts[0], std::string{"第一句话。"});
+        XX_TEST_EXPECT_EQ(parts[1], std::string{"第二句话！"});
+        XX_TEST_EXPECT_EQ(parts[2], std::string{"第三句话？"});
+    }
     // 围栏代码: 切开时补围栏 (每段都以 ``` 开头结尾成对)
     {
         SplitOptions opt;

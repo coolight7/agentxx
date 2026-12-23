@@ -50,6 +50,16 @@
 #include <vector>
 
 namespace ac = agentxx::chatbot;
+
+// 任务事件阶段码与 SDK 宏一致 (测试目标不包含 SDK 头, 常量在 chatbot_task.h 共用)
+static_assert(
+    ac::kTaskEventQueued == AGENTXX_PLUGIN_ASYNC_WORK_EVT_QUEUED
+        && ac::kTaskEventStarted == AGENTXX_PLUGIN_ASYNC_WORK_EVT_STARTED
+        && ac::kTaskEventFinished == AGENTXX_PLUGIN_ASYNC_WORK_EVT_FINISHED
+        && ac::kTaskEventCanceled == AGENTXX_PLUGIN_ASYNC_WORK_EVT_CANCELED,
+    "chatbot_task event codes must match plugin_api.h"
+);
+
 using agentxx::plugin::AgentRef;using agentxx::plugin::ChannelEvent;
 using agentxx::plugin::PluginBase;
 using agentxx::plugin::PluginString;
@@ -1644,6 +1654,12 @@ asio::awaitable<bool> chatbotStartBody(
             if (auto* platform = ctx.platformOf(accountId); platform != nullptr) {
                 platform->downloadAttachment(accountId, ref);
             }
+        };
+        runtime.platformLabel = [&ctx](const std::string& accountId) -> std::string {
+            if (auto* platform = ctx.platformOf(accountId); platform != nullptr) {
+                return platform->displayName();
+            }
+            return {};
         };
         runtime.taskCommand = [&ctx](std::string chatKey, std::string args)
             -> asio::awaitable<std::string> {

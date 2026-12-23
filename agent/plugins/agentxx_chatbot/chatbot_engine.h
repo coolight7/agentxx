@@ -151,6 +151,8 @@ public:
         /// 下载一个入站附件 (平台层实现; 写入磁盘后写回 `localPath`)
         std::function<void(const std::string& accountId, MediaRef& attachment)>
             downloadAttachment;
+        /// 账号给人看的平台名 (平台实现给出, 如 `QQ`; 空 = 用兜底)
+        std::function<std::string(const std::string& accountId)> platformLabel;
         /// `/agentxx-cmd task ...` 的后台任务操作 (插件入口实现: 提交/查询/取消/列表)
         ///
         /// - `args` 是命令名后面那段文字 (`submit 帮我查一下…` / `list` / `cancel all`)
@@ -318,6 +320,9 @@ private:
     asio::awaitable<void> sendTaskResultToChannel(int64_t channelId, std::string inputJson);
 
     SessionState& stateOf(const std::string& chatKey);
+
+    /// 账号对应的平台显示名 (平台实现没提供时退回 `QQ`)
+    std::string platformLabelOf(std::string_view accountId) const;
 
     /// 投递缓冲 (通道空闲时拼接并 send_input)
     ///

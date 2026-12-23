@@ -31,6 +31,11 @@ namespace asio = ::boost::asio;
 namespace agentxx {
 namespace chatbot {
 
+/// 最近发出的平台消息 id 保留条数 (撤回只看这些)
+///
+/// 出站层只记最近这么多条消息 id; `chatbot_tools.cpp` 的 `kRecallLookback` 用同一份值。
+inline constexpr size_t kMaxRecentMessageIds = 8;
+
 /// 一次提交的参数 (由工具/命令/兜底构造)
 struct OutboundRequest {
     std::string text;

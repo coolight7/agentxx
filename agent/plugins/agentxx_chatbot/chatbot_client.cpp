@@ -1,10 +1,9 @@
 /// agentxx_chatbot 的 client 侧入口: 侧边栏「机器人」栏
 ///
 /// 这一端只做展示, 数据只有一条来源:
-/// - **agent 侧**插件把运行态整理成快照, 发布到事件总线主题 `agentxx_chatbot.panel`;
-///   主程序把它原样转发成 `WirePluginData{plugin,event,data}` 下发;
-/// - **本端**订阅频道 `plugin.agentxx_chatbot.panel` (主程序把对端发的数据原样发布到
-///   同名频道), 解析成 `PanelSnapshot` 后重画面板。
+/// - **agent 侧**插件把运行态整理成快照, 发布到广播主题 `plugin.agentxx_chatbot.panel`;
+///   主程序把对端发的数据原样下发给客户端插件;
+/// - **本端**订阅广播 `plugin.agentxx_chatbot.panel`, 解析成 `PanelSnapshot` 后重画面板。
 ///
 /// 面板内容 (详见 chatbot_panel_ui.cpp):
 /// - 段标题统一 `标题: 数量`, 列表项统一 `|- 内容` 前缀, 段与段之间是一行空白

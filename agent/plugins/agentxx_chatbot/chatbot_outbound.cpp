@@ -19,8 +19,7 @@ constexpr int32_t kMaxPassivePerMessage = 5;
 /// 被动回复用量表最多记几个 `msg_id` (超出丢最久没动的)
 constexpr size_t kMaxPassiveEntries = 64;
 
-/// 最近平台消息 id 保留条数
-constexpr size_t kMaxRecentIds = 8;
+/// 最近平台消息 id 保留条数 (与 `chatbot_tools.cpp` 的撤回窗口共用 [kMaxRecentMessageIds])
 
 /// 失败原因看起来是「被动回复窗口过期 / `msg_id` 无效」吗
 ///
@@ -193,7 +192,16 @@ size_t ChatbotOutbound::dropOldest(const std::string& chatKey, size_t count) {
     }
     size_t dropped = 0;
     while (dropped < count && !it->second.queue.empty()) {
+        Job oldest = std::move(it->second.queue.front());
         it->second.queue.pop_front();
+        // 丢了也要告诉等待方, 不然工具只能等到超时
+        if (oldest.wait) {
+            oldest.wait->resolveFailure(
+                "出站队列已满 (outboundQueueMax="
+                + std::to_string(behavior_ != nullptr ? behavior_->outboundQueueMax : 0)
+                + "), 这条消息被丢弃"
+            );
+        }
         ++dropped;
     }
     it->second.counters.dropped += dropped;
@@ -234,7 +242,9 @@ std::vector<std::string>
         return out;
     }
     const auto& ids = it->second.recentIds;
-    const size_t begin = ids.size() > limit ? ids.size() - limit : 0;
+    // limit == 0 表示全部 (与头注释一致)
+    const size_t take  = limit == 0 || limit >= ids.size() ? ids.size() : limit;
+    const size_t begin = ids.size() - take;
     for (size_t i = begin; i < ids.size(); ++i) {
         out.push_back(ids[i]);
     }
@@ -497,6 +507,11 @@ void ChatbotOutbound::pump(const std::string& chatKey) {
                     kLogTag,
                     chatKey
                 );
+                if (job.wait) {
+                    job.wait->resolveFailure(
+                        "被动回复次数已用完 (msg_id 的 msg_seq 到达上限), 按 overflowPolicy=truncate 放弃发送"
+                    );
+                }
                 state.inFlight = false;
                 pump(chatKey);
                 return;
@@ -509,6 +524,11 @@ void ChatbotOutbound::pump(const std::string& chatKey) {
                     kLogTag,
                     chatKey
                 );
+                if (job.wait) {
+                    job.wait->resolveFailure(
+                        "被动回复次数已用完 (msg_id 的 msg_seq 到达上限), 按 overflowPolicy=fail 放弃发送"
+                    );
+                }
                 state.inFlight = false;
                 pump(chatKey);
                 return;
@@ -570,7 +590,7 @@ void ChatbotOutbound::pump(const std::string& chatKey) {
                 ++counters_.sentParts;
                 if (!result.platformMessageId.empty()) {
                     state2.recentIds.push_back(result.platformMessageId);
-                    while (state2.recentIds.size() > kMaxRecentIds) {
+                    while (state2.recentIds.size() > kMaxRecentMessageIds) {
                         state2.recentIds.pop_front();
                     }
                 }

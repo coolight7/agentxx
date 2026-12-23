@@ -3,8 +3,10 @@
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"
 
+#include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <system_error>
 
@@ -21,13 +23,16 @@ constexpr const char* kLogTag = "chatbot";
 ///
 /// - 主程序把完成回调派发在主程序 io 线程上, 所以在这里等不会自锁;
 /// - 在主程序 io 线程上等会把整个主程序卡住, 这种情况直接按错误返回;
+/// - 等待有总超时 ([timeoutMs] <= 0 时按 60 秒): 超时通知网络服务取消,
+///   回调晚到时由堆上的持有者自行释放 — 状态对象不能在栈上;
 /// - 插件自己的协程里不要这么写, 那里用 `co_await netFetch(...)`。
 agentxx::plugin::NetResult netCallWait(
     const PluginxxHost*           host,
     const PluginxxNetIface*       net,
     const PluginxxSchedulerIface* scheduler,
     std::string_view              op,
-    std::string_view              argsJson
+    std::string_view              argsJson,
+    int64_t                       timeoutMs
 ) {
     agentxx::plugin::NetResult result;
     if (!host || !net || !net->call || op.empty()) {
@@ -45,28 +50,39 @@ agentxx::plugin::NetResult netCallWait(
         bool                    done   = false;
         int32_t                 status = PLUGINXX_OPERATOR_FAILED;
         std::string             payload;
-    } state;
+    };
+    /// 回调可能晚于等待返回 (超时后取消), 状态对象由堆上的持有者保活
+    struct WaitHolder {
+        std::shared_ptr<WaitState> state;
+    };
+    auto state  = std::make_shared<WaitState>();
+    auto* holder = new WaitHolder{state};
 
     PluginxxOperatorCallback cb
         = [](void* ud, int32_t status, const PluginxxStringView* payload) {
-        auto* s = static_cast<WaitState*>(ud);
+        std::unique_ptr<WaitHolder> keep{static_cast<WaitHolder*>(ud)};
+        if (!keep || !keep->state) {
+            return;
+        }
+        auto& s = *keep->state;
         {
-            std::lock_guard<std::mutex> lock(s->mutex);
-            s->done   = true;
-            s->status = status;
+            std::lock_guard<std::mutex> lock(s.mutex);
+            s.done   = true;
+            s.status = status;
             if (payload && payload->data && payload->size > 0) {
-                s->payload.assign(payload->data, static_cast<size_t>(payload->size));
+                s.payload.assign(payload->data, static_cast<size_t>(payload->size));
             }
         }
-        s->cv.notify_one();
+        s.cv.notify_one();
     };
 
     const auto     opSv   = agentxx::plugin::PluginStringView::from(op.data(), op.size());
     const auto     argsSv = agentxx::plugin::PluginStringView::from(argsJson.data(), argsJson.size());
     PluginxxString err{nullptr, 0};
     int64_t        requestId = 0;
-    auto*          handle = net->call(host, &opSv, &argsSv, &requestId, cb, &state, &err);
+    auto*          handle = net->call(host, &opSv, &argsSv, &requestId, cb, holder, &err);
     if (handle == nullptr) {
+        delete holder;
         result.code = PLUGINXX_RESULT_ERR_STATE;
         if (err.data) {
             result.json.assign(err.data, static_cast<size_t>(err.size));
@@ -74,20 +90,37 @@ agentxx::plugin::NetResult netCallWait(
         }
         return result;
     }
+    const int64_t waitMs = timeoutMs > 0 ? timeoutMs : 60000;
+    const auto    deadline
+        = std::chrono::steady_clock::now() + std::chrono::milliseconds{waitMs};
+    bool finished = false;
     {
-        std::unique_lock<std::mutex> lock(state.mutex);
-        state.cv.wait(lock, [&state]() {
-            return state.done;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        finished = state->cv.wait_until(lock, deadline, [&state]() {
+            return state->done;
         });
     }
+    if (!finished) {
+        // 超时: 通知网络服务取消这次请求, 回调到达时自行释放持有者
+        if (net->cancel && requestId > 0) {
+            PluginxxString out{nullptr, 0};
+            (void)net->cancel(host, requestId, &out);
+            if (out.data) {
+                agentxx::plugin::PluginString::free(host, &out);
+            }
+        }
+        result.code = PLUGINXX_RESULT_OK;
+        result.json = R"({"ok":false,"error":"timeout"})";
+        return result;
+    }
     result.code = PLUGINXX_RESULT_OK;
-    if (state.status == PLUGINXX_OPERATOR_OK) {
-        result.json = std::move(state.payload);
-    } else if (state.status == PLUGINXX_OPERATOR_CANCELED) {
+    if (state->status == PLUGINXX_OPERATOR_OK) {
+        result.json = std::move(state->payload);
+    } else if (state->status == PLUGINXX_OPERATOR_CANCELED) {
         result.json = R"({"ok":false,"error":"canceled"})";
     } else {
-        result.json = state.payload.empty() ? std::string{R"({"ok":false,"error":"failed"})"}
-                                            : std::move(state.payload);
+        result.json = state->payload.empty() ? std::string{R"({"ok":false,"error":"failed"})"}
+                                            : std::move(state->payload);
     }
     return result;
 }
@@ -180,7 +213,10 @@ std::string ChatbotNet::download(
 
     utilxx_base::Json args = utilxx_base::Json::object();
     args["url"]            = std::string{url};
-    args["timeoutMs"]      = static_cast<int64_t>(timeoutMs > 0 ? timeoutMs : 300000);
+    // 请求自身的超时由网络服务执行; 这里等结果再多给一点余量, 超了也会取消请求
+    const int64_t requestTimeoutMs = timeoutMs > 0 ? static_cast<int64_t>(timeoutMs)
+                                                   : int64_t{300000};
+    args["timeoutMs"] = requestTimeoutMs;
     if (!fileName.empty()) {
         args["fileName"] = fileName;
     }
@@ -193,7 +229,8 @@ std::string ChatbotNet::download(
         net,
         scheduler,
         pluginxx::net_op::httpDownload,
-        args.dump()
+        args.dump(),
+        requestTimeoutMs + 5000
     );
     if (!result.accepted()) {
         // 表入口拒绝时结果 JSON 里带可读原因 (例如 write_failed / 只支持 GET)

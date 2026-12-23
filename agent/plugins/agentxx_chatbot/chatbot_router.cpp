@@ -239,35 +239,27 @@ size_t ChatbotRouter::activeCount(std::string_view personaName) const {
 }
 
 bool ChatbotRouter::evictLru(std::string_view personaName, std::string& err) {
-    int64_t    victimChannel = 0;
-    uint64_t   victimSeq     = 0;
-    std::string victimKey;
-    bool       haveVictim    = false;
-    for (const auto& [key, item] : entries_) {
-        if (item.channelId <= 0) {
-            continue;
-        }
-        const ChatKey chatKey = parseChatKey(key);
-        auto          route   = this->route(chatKey);
-        if (!route.found || route.personaName != personaName) {
-            continue;
-        }
-        if (item.busy && entries_.size() > 1) {
-            // 正在跑一轮的会话尽量不动: 关了会打断模型输出
-            // (全部都在忙时只能挑最久未活动的那条)
-            continue;
-        }
-        if (!haveVictim || item.lastActiveSeq < victimSeq) {
-            haveVictim    = true;
-            victimChannel = item.channelId;
-            victimSeq     = item.lastActiveSeq;
-            victimKey     = key;
-        }
+    const size_t active = activeCount(personaName);
+    if (active == 0) {
+        err = "该人设没有活跃会话通道";
+        return false;
     }
-    if (!haveVictim) {
-        // 全都在忙: 退一步挑最久未活动的, 但不动还没到上限的那个
+    int64_t     victimChannel = 0;
+    uint64_t    victimSeq     = 0;
+    std::string victimKey;
+    bool        haveVictim = false;
+    // 只在本 personName 的通道里挑; 多于一条时优先不动正在跑一轮的会话 (关了会打断
+    // 模型输出), 全都在忙才退一步挑最久未活动的那条
+    auto pick = [&](bool includeBusy) {
         for (const auto& [key, item] : entries_) {
             if (item.channelId <= 0) {
+                continue;
+            }
+            if (!includeBusy && item.busy) {
+                continue;
+            }
+            const auto route = this->route(parseChatKey(key));
+            if (!route.found || route.personaName != personaName) {
                 continue;
             }
             if (!haveVictim || item.lastActiveSeq < victimSeq) {
@@ -277,6 +269,11 @@ bool ChatbotRouter::evictLru(std::string_view personaName, std::string& err) {
                 victimKey     = key;
             }
         }
+    };
+    const bool canSkipBusy = active > 1;
+    pick(!canSkipBusy);
+    if (!haveVictim && canSkipBusy) {
+        pick(true);
     }
     if (!haveVictim || victimChannel <= 0) {
         err = "没有可回收的会话通道";

@@ -30,6 +30,10 @@ public:
         return "qq";
     }
 
+    std::string displayName() const override {
+        return "QQ";
+    }
+
     PlatformCaps caps() const override;
 
     bool start(const AccountConfig& cfg, PlatformEventSink& sink) override;

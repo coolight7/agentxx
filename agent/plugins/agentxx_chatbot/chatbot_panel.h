@@ -4,9 +4,8 @@
 ///
 /// 分工:
 /// - **agent 侧** (chatbot_engine 的 `panelSnapshot()` + 入口的发布逻辑) 把运行态
-///   整理成 [PanelSnapshot], 经事件总线 topic `agentxx_chatbot.panel` 发布;
-///   主程序把该主题转发成 `WirePluginData{plugin,event,data}`, 客户端插件在
-///   `AGENTXX_CLIENT_EVT_PLUGIN_DATA` 里收到同一份 JSON;
+///   整理成 [PanelSnapshot], 经广播主题 `plugin.agentxx_chatbot.panel` 发布;
+///   主程序把它下发给客户端插件, 客户端插件在频道回调里收到同一份 JSON;
 /// - **client 侧** (chatbot_client.cpp) 收下快照, 用 chatbot_panel_ui 画成面板。
 ///
 /// 本头只依赖标准库与 `utilxx_base::Json`, 不引用主程序头 (插件边界), 也不碰网络,

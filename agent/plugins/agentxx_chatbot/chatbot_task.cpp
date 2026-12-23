@@ -12,16 +12,6 @@ namespace {
 
 using utilxx_base::Json;
 
-/// 主程序的任务事件阶段 (与 `plugin_api.h` 的 `AGENTXX_PLUGIN_ASYNC_WORK_EVT_*` 一致)
-///
-/// 这里写一份常量而不是包含 `plugin_api.h`: 本文件要能编进测试目标, 而测试不链接
-/// 插件 SDK 头的那套宏 (值必须与 SDK 一致, `boundaries` 之外没有强校验, 改 SDK 时
-/// 修改时要同步这里)。
-constexpr int32_t kEventQueued   = 0;
-constexpr int32_t kEventStarted  = 1;
-constexpr int32_t kEventFinished = 2;
-constexpr int32_t kEventCanceled = 3;
-
 std::string textOf(const Json& object, std::string_view key) {
     if (!object.is_object() || !object.contains(key)) {
         return {};
@@ -316,18 +306,18 @@ bool ChatbotTaskManager::onEvent(
 
     const int64_t now = nowMs();
     switch (phase) {
-        case kEventQueued:
+        case kTaskEventQueued:
             record->state      = TaskState::Queued;
             record->queueAhead = static_cast<int32_t>(int64Of(payload, "queueAhead"));
             return true;
-        case kEventStarted:
+        case kTaskEventStarted:
             record->state        = TaskState::Running;
             record->queueAhead   = 0;
             record->startedAtMs  = now;
             return true;
-        case kEventFinished:
-        case kEventCanceled: {
-            const bool canceled = phase == kEventCanceled || boolOf(payload, "canceled");
+        case kTaskEventFinished:
+        case kTaskEventCanceled: {
+            const bool canceled = phase == kTaskEventCanceled || boolOf(payload, "canceled");
             record->hasError    = boolOf(payload, "hasError");
             record->state
                 = canceled ? TaskState::Canceled

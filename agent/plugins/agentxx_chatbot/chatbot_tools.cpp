@@ -15,9 +15,9 @@ namespace {
 constexpr const char* kLogTag = "chatbot";
 
 /// 可撤回的最近消息条数上限
-/// - 必须与 [ChatbotOutbound] 内部保留的 `kMaxRecentIds` 一致: 那边只记最近 8 条
-///   发出去的消息 id (撤回只能作用于本进程发出的、且仍在平台时限内的消息)
-constexpr size_t kRecallLookback = 8;
+/// - 与 [ChatbotOutbound] 保留的最近消息 id 条数共用 [kMaxRecentMessageIds]:
+///   出站层只记最近 8 条发出去的消息 id (撤回只能作用于本进程发出的、且仍在平台时限内的消息)
+constexpr size_t kRecallLookback = kMaxRecentMessageIds;
 
 using utilxx_base::Json;
 
@@ -184,6 +184,19 @@ std::string resolveChat(
     if (!route.found) {
         err = "会话 '" + chatKey + "' 不属于任何已配置的人设";
         return {};
+    }
+    // 显式指定别的会话时: 调用方所在会话必须与目标会话属于同一个人设
+    if (!explicitChat.empty() && !threadId.empty()) {
+        const std::string callerKey = deps.engine->resolveChatKey(threadId);
+        if (!callerKey.empty() && callerKey != chatKey) {
+            const auto callerRoute = deps.router->route(parseChatKey(callerKey));
+            if (callerRoute.found && callerRoute.personaName != route.personaName) {
+                err = "chat '" + std::string{explicitChat} + "' 属于人设 '"
+                      + route.personaName + "', 与当前会话所属的人设 '"
+                      + callerRoute.personaName + "' 不一致";
+                return {};
+            }
+        }
     }
     if (!threadId.empty() && deps.router->rootIdOf(route.personaName).empty()) {
         // 人设 root 尚未挂好 (极少见): 明确提示而不是静默失败

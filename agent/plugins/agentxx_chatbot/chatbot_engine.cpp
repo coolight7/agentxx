@@ -222,8 +222,40 @@ void ChatbotEngine::buildRoutes() {
     router_->build(config_, config_.behavior.maxChatsPerPersona, std::move(hooks));
 }
 
+constexpr size_t kMaxSessionStates = 512;
+
 ChatbotEngine::SessionState& ChatbotEngine::stateOf(const std::string& chatKey) {
+    if (sessions_.size() >= kMaxSessionStates && sessions_.find(chatKey) == sessions_.end()) {
+        // 会话状态按会话键只增不减会随群聊/私聊越积越多: 到上限时回收最久没活动且
+        // 当前空闲的一条 (正在跑一轮的、通道还开着的不动)
+        auto victim = sessions_.end();
+        for (auto it = sessions_.begin(); it != sessions_.end(); ++it) {
+            if (it->second.turn.active) {
+                continue;
+            }
+            if (router_ != nullptr && router_->find(it->first) > 0) {
+                continue;
+            }
+            if (victim == sessions_.end()
+                || it->second.lastActiveMs < victim->second.lastActiveMs) {
+                victim = it;
+            }
+        }
+        if (victim != sessions_.end()) {
+            sessions_.erase(victim);
+        }
+    }
     return sessions_[chatKey];
+}
+
+std::string ChatbotEngine::platformLabelOf(std::string_view accountId) const {
+    if (runtime_.platformLabel) {
+        const std::string label = runtime_.platformLabel(std::string{accountId});
+        if (!label.empty()) {
+            return label;
+        }
+    }
+    return "QQ";
 }
 
 void ChatbotEngine::shutdown() {
@@ -239,6 +271,8 @@ void ChatbotEngine::shutdown() {
         state.items.clear();
         state.chars = 0;
     }
+    // 停掉后不再展示活跃会话: 一次释放全部会话状态 (重启后重新积累)
+    sessions_.clear();
     // 自检定时器同样不能留到插件 io 线程停止之后
     for (auto& [accountId, timer] : fullModeHintTimers_) {
         (void)accountId;
@@ -622,7 +656,6 @@ std::string ChatbotEngine::assembleInput(
 
     InputBlockOptions blockOpt;
     blockOpt.type     = key.type;
-    blockOpt.chatName = state.items.empty() ? std::string{} : std::string{};
     for (const auto& item : ordered) {
         if (!item.chatName.empty()) {
             blockOpt.chatName = item.chatName;
@@ -631,7 +664,7 @@ std::string ChatbotEngine::assembleInput(
     }
     blockOpt.chatId             = key.chatId;
     blockOpt.includeContextHint = config_.behavior.injectContextHint;
-    blockOpt.platformLabel      = "QQ";
+    blockOpt.platformLabel      = platformLabelOf(key.accountId);
     // 当前时间 + 时区一起告诉模型: 消息前的 `[MM-DD HH:MM]` 与它是什么关系,
     // 否则模型会拿自己假设的时区去对时间 (总觉得与所在地区对不上)
     {
@@ -981,7 +1014,7 @@ std::map<std::string, std::string, std::less<>> ChatbotEngine::commandVars(
     const ChatCounters counters
         = stateIt == sessions_.end() ? ChatCounters{} : stateIt->second.counters;
 
-    vars["platform"]   = "QQ";
+    vars["platform"]   = platformLabelOf(key.accountId);
     vars["account"]    = key.accountId;
     vars["chat"]       = key.chatId;
     vars["chatType"]   = chatTypeName(key.type);

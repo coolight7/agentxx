@@ -3,6 +3,8 @@
 #include "utilxx_base/json.h"
 #include "utilxx_base/log.h"
 
+#include "asio/post.hpp"
+
 #include <chrono>
 
 namespace agentxx {
@@ -162,7 +164,8 @@ void FakePlatform::send(OutboundMessage msg, SendResultFn done) {
     };
 
     if (delay <= 0) {
-        deliver();
+        // 一律排进执行器: 同步回调会在 pump 的回调里再进 pump, 队列长时递归加深
+        asio::post(ex_, std::move(deliver));
         return;
     }
     auto timer = std::make_shared<asio::steady_timer>(ex_);

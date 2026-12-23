@@ -33,9 +33,6 @@ struct PlatformEventSink {
     std::function<void(PlatformState, std::string)> onStateChanged;
 };
 
-/// 一次出站的结果回调
-using SendResultFn = std::function<void(const SendResult&)>;
-
 /// 一个平台账号的连接
 class IPlatform {
 public:
@@ -44,6 +41,12 @@ public:
 
     /// 平台类型 (`qq` / `fake` / 将来的 `wechat`)
     virtual std::string type() const = 0;
+
+    /// 给人看的平台名 (拼进给模型的会话元信息与命令变量, 如 `QQ`)
+    /// - 默认用类型名; 具体平台可覆写成自己的显示名
+    virtual std::string displayName() const {
+        return type();
+    }
 
     virtual PlatformCaps caps() const = 0;
 
