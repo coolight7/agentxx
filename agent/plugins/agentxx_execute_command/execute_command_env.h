@@ -1,20 +1,21 @@
 /// agentxx_execute_command 插件 —— 运行环境探测与工具提示词生成
 ///
 /// 原 libagentxx 的 `AgentPrompt` 承担的环境探测 (PowerShell 探测 + 提示词刷新)
-/// 随工具实现一起迁移到本插件, 由插件在 start 事务内完成:
+/// 随工具实现一起迁移到本插件, 由插件在首次挂载的协程里完成:
 /// 1. [detectExecEnv]: 探测 python / node 是否可用及版本 (Windows 侧另探测
 ///    PowerShell 可执行文件名与版本);
 /// 2. [bashToolPrompt] / [windowsToolPrompt]: 用探测结果生成工具提示词
 ///    (depict + 参数描述), 由插件经 prompt 接口表作为本实例贡献注入主程序,
 ///    卸载/禁用时由主程序自动撤销。
 ///
-/// 为什么在 start 事务内探测:
+/// 为什么在首次挂载时探测并把探测放到工作池:
 /// - 工具定义 (description / parameters) 在注册时固化 (见 PluginHost 的
 ///   `register_tool`), 描述文本必须在注册前就绪 —— 注册后无法再刷新;
 /// - 探测结果同时决定 Windows 侧执行器 (PowerShell / cmd.exe) 的提示词分支;
-/// - 探测为阻塞式子进程调用 (`--version`), 每次 start 只执行一次, 结果存
-///   实例上下文 (ExecPluginCtx::env)。插件内不使用进程级可变静态量, 满足
-///   同一动态库多实例并存的约束 (多实例三条硬性规则)。
+/// - 探测为阻塞式子进程调用 (`--version`), start 事务不做子进程调用,
+///   首次挂载时经 `offloadAsync` 在工作池完成, 不占插件本地 reactor。
+///   插件内不使用进程级可变静态量, 满足同一动态库多实例并存的约束
+///   (多实例三条硬性规则)。
 ///
 /// 提示词文本与工具 schema 由同一份 [ExecPromptText] 提供 (插件入口传给
 /// `co_await schemaOf(ctx, ...)`), 保证注入主程序的提示词与实际注册的 schema 一致。
@@ -61,7 +62,7 @@ struct InterpreterInfo {
     std::string version;
 };
 
-/// 命令执行插件的运行环境探测结果 (start 事务内探测一次, 存实例上下文)
+/// 命令执行插件的运行环境探测结果 (每次挂载开始前探测一次, 供提示词生成)
 struct ExecEnvInfo {
     /// 系统名 (如 "Ubuntu 22.04.5 LTS" / "Windows 10.0 (build 19045)")
     std::string systemName;
@@ -85,8 +86,7 @@ struct ExecPromptText {
 /// 各解释器候选探测的超时 (毫秒): `--version` 正常在百毫秒级返回,
 /// 目标可执行文件异常挂起时由此看门狗强制回收
 /// - 单个候选超时后继续探测下一个候选, 最坏情况为"候选数 × 超时"
-/// - 相关: Windows 侧的 [_popen] 无看门狗 (版本查询立即结束, 与 PowerShell
-///   探测一致), 超时值仅 POSIX 路径生效
+/// - 两侧实现相同: POSIX 用 fork + poll, Windows 用匿名管道 + 等待循环
 inline constexpr int kInterpreterProbeTimeoutMs = 3000;
 
 // ---------------------------------------------------------------------------
@@ -150,21 +150,123 @@ inline std::string parseVersionText(std::string_view output) {
 
 /// 运行候选可执行文件并读取其合并输出 (stdout + stderr)
 /// - `exeName` 只来自本文件的固定候选列表 (无外部输入), 经 cmd.exe 执行
-/// - 探测命令立即结束 (版本查询), 不做超时看门狗; 未找到该可执行文件时
-///   cmd.exe 返回 9009, 输出为空或无关提示文本, 由调用方校验版本号
+/// - 子进程写入匿名管道, 父进程每 20ms 检查退出与截止时间; 超时后终止
+///   整棵进程树 (Job Object KILL_ON_JOB_CLOSE), 与 POSIX 侧的超时行为一致
 inline std::string runProbeCommand(const char* exeName, int timeoutMs) {
-    (void)timeoutMs;
-    std::string cmd = std::string{exeName} + " --version 2>&1";
-    FILE*       fp  = _popen(cmd.c_str(), "r");
-    if (nullptr == fp) {
+    const std::string cmd = std::string{"cmd.exe /c "} + exeName + " --version 2>&1";
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength        = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE readPipe   = nullptr;
+    HANDLE writePipe  = nullptr;
+    if (!::CreatePipe(&readPipe, &writePipe, &sa, 0)) {
         return {};
     }
-    std::string out;
-    char        buf[512];
-    while (fgets(buf, sizeof(buf), fp) != nullptr) {
-        out.append(buf);
+    ::SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+
+    // stdin 接 NUL: 探测命令不读输入, 避免继承控制台阻塞
+    HANDLE nul = ::CreateFileW(
+        L"NUL",
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        &sa,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr
+    );
+
+    STARTUPINFOA si{};
+    si.cb          = sizeof(si);
+    si.dwFlags     = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput  = writePipe;
+    si.hStdError   = writePipe;
+    si.hStdInput   = (nul != INVALID_HANDLE_VALUE) ? nul : ::GetStdHandle(STD_INPUT_HANDLE);
+
+    PROCESS_INFORMATION pi{};
+    std::vector<char>   cmdLine(cmd.begin(), cmd.end());
+    cmdLine.push_back('\0');
+    const BOOL created = ::CreateProcessA(
+        nullptr,
+        cmdLine.data(),
+        nullptr,
+        nullptr,
+        TRUE,
+        CREATE_NO_WINDOW,
+        nullptr,
+        nullptr,
+        &si,
+        &pi
+    );
+    ::CloseHandle(writePipe);
+    if (nul != INVALID_HANDLE_VALUE) {
+        ::CloseHandle(nul);
     }
-    _pclose(fp);
+    if (!created) {
+        ::CloseHandle(readPipe);
+        return {};
+    }
+
+    // 探测进程挂入独立 Job Object: 超时终止或正常结束后关句柄都会清掉残留子孙
+    HANDLE job = ::CreateJobObjectW(nullptr, nullptr);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!::SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info, sizeof(info))
+            || !::AssignProcessToJobObject(job, pi.hProcess)) {
+            ::CloseHandle(job);
+            job = nullptr;
+        }
+    }
+
+    std::string out;
+    auto        drain = [&] {
+        char  buf[512];
+        DWORD avail = 0;
+        while (::PeekNamedPipe(readPipe, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+            DWORD       n    = 0;
+            const DWORD want = std::min<DWORD>(avail, sizeof(buf));
+            if (!::ReadFile(readPipe, buf, want, &n, nullptr) || n == 0) {
+                break;
+            }
+            out.append(buf, n);
+        }
+    };
+
+    const auto deadline = std::chrono::steady_clock::now()
+                          + std::chrono::milliseconds(
+                              timeoutMs > 0 ? timeoutMs : kInterpreterProbeTimeoutMs
+                          );
+    for (;;) {
+        drain();
+        // 退出后再读一轮管道 (见环外), 这里只判退出与截止时间
+        if (::WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) {
+            break;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            XX_LOGW(
+                "execute_command probe {} timeout, killed pid={}",
+                exeName,
+                static_cast<unsigned long>(pi.dwProcessId)
+            );
+            if (job) {
+                ::TerminateJobObject(job, 1);
+            } else {
+                ::TerminateProcess(pi.hProcess, 1);
+            }
+            ::WaitForSingleObject(pi.hProcess, 1000);
+            break;
+        }
+        ::Sleep(20);
+    }
+    drain();
+    ::CloseHandle(readPipe);
+    ::CloseHandle(pi.hProcess);
+    ::CloseHandle(pi.hThread);
+    if (job) {
+        ::CloseHandle(job);
+    }
     return out;
 }
 
@@ -284,6 +386,7 @@ inline InterpreterInfo
 
 /// 探测运行环境 (python / node, Windows 侧含 PowerShell 与系统名)
 /// - 阻塞式: 每个候选 spawn 一次子进程 (`--version`), 由 [runProbeCommand] 超时看门狗保护
+/// - 调用方须在工作线程上运行 (插件入口经 offloadAsync 放到工作池), 不在 io 线程直接调
 /// - PowerShell 探测结果与执行期选择执行器共用 (utilxx_base::detectPowerShell 按进程缓存同一结果);
 ///   Linux/macOS 不需要 PowerShell, 直接跳过探测, 避免 WSL 下无谓的 interop 调用
 inline ExecEnvInfo detectExecEnv() {
@@ -427,15 +530,17 @@ inline std::string consoleEncodingSection(const ExecEnvInfo& env) {
     }
     return fmt::format(
         R"_(## Native tool output encoding
-Native Windows tools (net, tasklist, ipconfig ...) print text in the system code page (this machine: OEM {} / ANSI {}), not UTF-8, and this tool does not convert mixed output for you (guessing would corrupt normal text).
+Native Windows tools (net, tasklist, ipconfig ...) print text in the system code page (this machine: OEM {0} / ANSI {1}), not UTF-8, and this tool does not convert mixed output for you (guessing would corrupt normal text).
 - Garbled output? Switch the console decoding at the very start of the command:
-  `[Console]::OutputEncoding=[Text.Encoding]::GetEncoding([int]$env:AGENTXX_EXEC_OEM_CODEPAGE); net share`
+  `[Console]::OutputEncoding=[Text.Encoding]::GetEncoding([int]$env:{2}); net share`
 - Or keep PowerShell decoding out of the way: let the tool write into a file at cmd level, then read that file back with an explicit encoding:
-  `cmd /c \"net share > %TEMP%\\ns.txt 2>&1\"; [IO.File]::ReadAllText(\"$env:TEMP\\ns.txt\", [Text.Encoding]::GetEncoding([int]$env:AGENTXX_EXEC_OEM_CODEPAGE))`
-- `$env:AGENTXX_EXEC_ANSI_CODEPAGE` holds the ANSI code page (try it if the OEM one still looks wrong); `chcp` alone does not change how PowerShell decodes child output.
+  `cmd /c \"net share > %TEMP%\\ns.txt 2>&1\"; [IO.File]::ReadAllText(\"$env:TEMP\\ns.txt\", [Text.Encoding]::GetEncoding([int]$env:{2}))`
+- `$env:{3}` holds the ANSI code page (try it if the OEM one still looks wrong); `chcp` alone does not change how PowerShell decodes child output.
 )_",
         pages.oem,
-        pages.ansi
+        pages.ansi,
+        std::string{kEnvOemCodePage},
+        std::string{kEnvAnsiCodePage}
     );
 }
 

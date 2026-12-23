@@ -1504,15 +1504,17 @@
   - 未完成：Q-1（JS 引擎单文件拆分）、Q-2 其余调用点的字符串视图改按值持有、Q-8 的音频阻塞调用中途取消（上游 C ABI 无取消入口，只在边界查取消）、Q-10 其余同形模板（跨线程完成桥）、Q-11 三个引擎参数解析改表驱动（本次只合并了模型列表合并逻辑）、Q-12 的面板两端字段定义共用、Q-14 其余接口表判空与 `clientCbs_` 回收（回调指针作为 user_data 交给主程序，保留到引擎析构避免悬空）。
 - codegraph 工具与索引清理（S-11、S-12）：`agentxx_codegraph.cpp` 的 `kToolNames` 提到文件作用域供提示词补全与启动日志共用，日志工具数由表推导（原写 6 个）；索引尾注与 `plugin.yaml` 描述去掉不存在的 `agentxx_codegraph_index` / impact / status，改为说明索引在启动后后台构建、下次启动刷新；`codegraph_manager.cpp` 删掉未接通的 `startFileWatcher` / `stopFileWatcher` / `indexFile` 与对应成员、头文件声明，`shutdown` 改为持独占锁释放查询对象，`should_skip` 去掉被 `/.` 覆盖的死条件，`getStatus` / `getIndexInfo` 文件数改 `count_files()`，`resolveReferences` 写完引用后失效查询缓存；`test_codegraph_tools.cpp` 补尾注不含不存在工具的断言。
 - 验证（S-11、S-12）：`build_plugins.ps1 agentxx_codegraph` 通过；`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn -f codegraph boundaries` 全绿（56 通过）。
+- execute_command 探测与提示词（S-14）：`runProbeCommand` 的 Windows 实现改 `CreateProcessA` + 匿名管道 + Job Object，每 20ms 检查退出与截止时间，超时经 `TerminateJobObject` 终止整棵进程树并回收句柄；环境探测从 `execStart` 移出，改为首次挂载时经 `offloadAsync` 在工作池执行（`ExecPluginCtx` 不再存 `env`，start 只记环境变量策略）；原生工具输出说明段改用 `kEnvOemCodePage` / `kEnvAnsiCodePage` 常量生成，不再在原始字符串里重写变量名。提示词文本仍写在 `execute_command_env.h` 的 C++ 字符串里（插件没有运行时提示词资源目录约定）。
+- 验证（S-14）：`build_plugins.ps1 agentxx_execute_command` 通过；`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn -f command plugins boundaries` 全绿（857 通过）。
 - 未完成（转入后续批次或另开任务）：chatbot（P-10 引擎拆分、P-11 其余公共工具抽取）、JS 引擎与 ggml
   （Q-1、Q-2 其余、Q-8 中途取消、Q-10 其余、Q-11 解析表驱动、Q-12 面板字段、Q-14 其余）、
-  文件系统与 command / codegraph 其余（S-1…S-7、S-9、S-10、S-14、S-15 与 S-13 的启动
+  文件系统与 command / codegraph 其余（S-1…S-7、S-9、S-10、S-15 与 S-13 的启动
   前置公共抽取）、其他插件（T-2…T-12 与 T-5 其余）、benchmark（U-1…U-4、U-6…U-12）。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
   R-14 的 websearch 与 paddle_ocr 部分、R-15、R-3、R-11、R-1、R-4、
   R-7、R-6、R-13、P-3、P-4、P-7、P-8、P-12、P-13、P-14、P-5 的回收修复与索引、P-9、
   P-11 的标点判定、Q-3、Q-4、Q-5、Q-6、Q-9、Q-13 及 Q-2/Q-8/Q-10/Q-11/Q-12/Q-14 已做
-  部分、S-11、S-12 本次完成。）
+  部分、S-11、S-12、S-14 本次完成。）
 
 ### 第 7 批：构建 / schema / 脚本
 

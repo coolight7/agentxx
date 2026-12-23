@@ -9,8 +9,8 @@
 /// 继续走同步体 (`tool`, offload 工作线程)。
 ///
 /// 工具提示词由本插件负责 (原 libagentxx 的 AgentPrompt 环境探测已迁移至此):
-/// start 事务内先探测运行环境 (python/node 与 Windows 侧 PowerShell), 再把
-/// 生成的提示词作为本实例贡献注入主程序 (见 [publishToolPrompt])。
+/// 首次挂载的事务里先在工作池探测运行环境 (python/node 与 Windows 侧
+/// PowerShell), 再把生成的提示词作为本实例贡献注入主程序 (见 [publishToolPrompt])。
 #include "agentxx_execmd_plugin.h"
 #include "asio/awaitable.hpp"
 #include "execute_command_env.h"
@@ -40,10 +40,7 @@ std::string_view
 
 } // namespace
 
-struct ExecPluginCtx : public PluginBase {
-    /// 运行环境探测结果 (start 事务内探测一次, 工具提示词与 schema 由此生成)
-    ExecEnvInfo env;
-};
+struct ExecPluginCtx : public PluginBase {};
 
 /// 把工具提示词 (depict + 参数描述) 作为本实例的贡献注入主程序提示词表
 /// - 主程序按所有者记录贡献 (见 PluginManager::setPromptJson), 插件卸载/禁用时
@@ -89,9 +86,10 @@ static asio::awaitable<void>
 
 static asio::awaitable<void> setupExecPluginAsync(ExecPluginCtx& ctx, ScopeRef ref) {
     // 环境/提示词/工具注册全部是 agent 级工作 (提示词按 agent 贡献, 工具进该 agent
-    // 的工具表)。环境探测本身与 agent 无关, 但只在首次挂载时做一次即可, 这里仍按
-    // 挂载做, 保证多 agent 不会共享一份过期结果。
-    // 环境探测结果已由 start 写入 ctx.env; 这里只做与它相关的提示词与工具注册
+    // 的工具表)。环境探测是阻塞式子进程调用, 放到首次挂载时经工作池完成:
+    // 既不阻塞 start 事务的加载线程, 也不占用插件本地 reactor
+    const ExecEnvInfo env
+        = co_await agentxx::plugin::offloadAsync(ctx, [] { return detectExecEnv(); });
 
 #if XX_IS_WIN_D
     // Windows 侧命令的语法指引随实际执行路径变化: boost.process v2 直传 argv
@@ -103,7 +101,7 @@ static asio::awaitable<void> setupExecPluginAsync(ExecPluginCtx& ctx, ScopeRef r
 #else
         false;
 #endif
-    const auto winPrompt = windowsToolPrompt(ctx.env, viaProcessSpawn);
+    const auto winPrompt = windowsToolPrompt(env, viaProcessSpawn);
     // 先注入提示词再注册: 描述文本取自主程序提示词表 (协程里 co_await, 插件执行线程
     // 上不等主程序), 注册时用同一份字面量, 注册后无法再改
     co_await publishToolPrompt(ctx, ref, kNameWindows, winPrompt);
@@ -207,7 +205,7 @@ static asio::awaitable<void> setupExecPluginAsync(ExecPluginCtx& ctx, ScopeRef r
 #endif
 
 #else // Linux / POSIX
-    const auto bashPrompt = bashToolPrompt(ctx.env);
+    const auto bashPrompt = bashToolPrompt(env);
     // 先注入提示词再注册: 描述文本取自主程序提示词表 (协程里 co_await, 插件执行线程
     // 上不等主程序), 注册时用同一份字面量, 注册后无法再改
     co_await publishToolPrompt(ctx, ref, kNameBash, bashPrompt);
@@ -314,9 +312,8 @@ static asio::awaitable<void> setupExecPluginAsync(ExecPluginCtx& ctx, ScopeRef r
 }
 
 static void execStart(
-    ExecPluginCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString*) {
-    // 进程级只做环境探测 (与 agent 无关); 提示词与工具注册在 mount 里
-    ctx.env = detectExecEnv();
+    ExecPluginCtx&, const PluginxxOperatorNotify* notify, PluginxxString*) {
+    // start 只记环境变量策略; 子进程探测推迟到首次挂载 (setupExecPluginAsync)
     XX_LOGI(
         "agentxx_execute_command: child env policy: {}",
         agentxx_execmd_plugin::detail::resolveExecEnvPolicy().describe
