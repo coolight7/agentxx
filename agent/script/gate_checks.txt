@@ -1,0 +1,9 @@
+# gate 检查清单 (gate.sh 与 gate.ps1 共用)
+# 每行 `id|显示名`; 摘要按这里的顺序输出, 两个脚本都要为每一项给出结果
+# (缺少结果的项在摘要里记 FAIL; 平台不支持的项记 skip 并写明原因)
+build|build
+ids|id headers
+tests|unit tests
+plugin_exports|plugin exports
+sdk_negative_compile|sdk negative compile
+benchmark|benchmark

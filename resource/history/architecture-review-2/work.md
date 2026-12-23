@@ -1731,6 +1731,17 @@
   agentxx_math` 退出 3 并打印持有者与锁路径；把 pid 改成不存在的进程后再跑会清理遗留锁、
   编译 `agentxx_math` 通过并删掉锁目录；`bash -n build_plugins.sh` 通过；清单读取循环用含
   CRLF / 空行 / 末行无换行的样本验证取到 3 个名字。
+- gate 检查清单共用（W-7 剩余）：新增 `agent/script/gate_checks.txt`（每行 `id|显示名`：
+  build / ids / tests / plugin_exports / sdk_negative_compile / benchmark），`gate.sh` 与
+  `gate.ps1` 都按它收集结果、按同一顺序输出摘要，状态统一为 `PASS  ` / `SKIP  ` / `FAIL  `；
+  漏记的项在摘要里报 `FAIL ... (missing result)` 并计入失败，记了清单外的 id 报内部错误并计入
+  失败；两侧记录改用清单 id（`id headers` → `ids`、`unit tests` → `tests` 等）。
+- 验证（W-7 剩余）：`gate.ps1 -Modules boundaries,test_modules` 摘要按清单顺序输出 6 项（build
+  SKIP / id headers PASS / unit tests PASS / plugin exports SKIP / sdk negative compile SKIP /
+  benchmark SKIP）并退出 0；临时在清单末加 `dummy|dummy check` 后 `gate.ps1 -Modules
+  test_modules` 输出 `FAIL  dummy check  (missing result)` 并退出 1，恢复后通过；WSL 下
+  `gate.sh --build-dir <不存在目录>` 摘要同样按清单列出 6 项（id headers 与 unit tests FAIL，
+  其余 SKIP）并退出 1；`bash -n gate.sh` 通过；PowerShell 语法解析 `gate.ps1` 0 错。
 - 配置键目录（W-7 的旧键删除）：`config_loader` 不再识别 `models` / `plugins` / `use_model`，
   顶层未知键统一记警告并忽略（旧键现在按未知顶层键处理）；`plugin` 段合并保留
   `mount` 与 `thread_pool_workers`；`config_keys` 删除三个旧键条目，补登记
@@ -1744,8 +1755,9 @@
   `libbuild.sh` 用临时目录验证复用判定、FORCE 拒绝复用与 NDK 主机目录推导；
   `bump_version.sh` 无参数与非法版本行为通过；`git diff --check` 与改动文件 `w/lf` 通过。
 - 未完成（转入后续批次或另开任务）：W-1（公共构建参数/预设，11 个脚本统一参数生成）、
-  W-3（依赖清单、校验和与固定提交，llvm-mingw 与 Boost-for-Android 等）、W-7 的完整共用检查
-  清单与各平台实际跑 `gate --build`、
+  W-3（依赖清单、校验和与固定提交，llvm-mingw 与 Boost-for-Android 等）、W-7 的各平台实际
+  跑 `gate --build`（Windows 顶层目标带 BUILD_ALWAYS 外部工程，整跑耗时长，本次只跑了
+  不带 `--build` 的检查流程）、
   W-11 中 `gate.sh` / `check_sdk_negative_compile.sh` 维持
   逐项记录不加 `-e`，以及在干净构建目录跑一次完整构建、W-13（JS kit 版本常量与展开器在
   子模块生成器侧）。

@@ -24,6 +24,25 @@ set -uo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "${script_dir}/../.." && pwd)"
 
+# 检查清单: 每行 `id|显示名`, 与 gate.ps1 共用 (摘要按清单顺序输出)
+checks_file="${script_dir}/gate_checks.txt"
+if [ ! -f "${checks_file}" ]; then
+    echo "[gate] missing check list: ${checks_file}" >&2
+    exit 2
+fi
+check_ids=()
+check_names=()
+while IFS='|' read -r id name || [[ -n "${id}" ]]; do
+    id="${id%$'\r'}"
+    name="${name%$'\r'}"
+    if [[ -z "${id}" || "${id}" == \#* ]]; then
+        continue
+    fi
+    check_ids+=("${id}")
+    check_names+=("${name}")
+done < "${checks_file}"
+num_checks=${#check_ids[@]}
+
 do_build=0
 do_bench=0
 build_dir=""
@@ -54,18 +73,50 @@ plugins_dir="${build_dir}/exec/plugins"
 test_build_dir="${build_dir}/agentxx_test_repo-prefix/src/agentxx_test_repo-build"
 
 failures=0
-declare -a summary
+res_status=()
+res_detail=()
+for ((i = 0; i < num_checks; i++)); do
+    res_status[$i]=""
+    res_detail[$i]=""
+done
 
-record() { # record <name> <status> <detail>
-    local name="$1" status="$2" detail="${3:-}"
-    if [ "$status" = "ok" ]; then
-        summary+=("PASS  ${name}${detail:+  (${detail})}")
-    elif [ "$status" = "skip" ]; then
-        summary+=("SKIP  ${name}${detail:+  (${detail})}")
-    else
-        summary+=("FAIL  ${name}${detail:+  (${detail})}")
-        failures=$((failures + 1))
-    fi
+record() { # record <id> <status> <detail>
+    local id="$1" status="$2" detail="${3:-}"
+    local i
+    for ((i = 0; i < num_checks; i++)); do
+        if [[ "${check_ids[$i]}" == "${id}" ]]; then
+            res_status[$i]="${status}"
+            res_detail[$i]="${detail}"
+            if [[ "${status}" == "fail" ]]; then
+                failures=$((failures + 1))
+            fi
+            return 0
+        fi
+    done
+    echo "[gate] internal: unknown check id '${id}'" >&2
+    failures=$((failures + 1))
+}
+
+print_summary() {
+    printf '\n===== gate summary =====\n'
+    local i tag
+    for ((i = 0; i < num_checks; i++)); do
+        if [[ -z "${res_status[$i]}" ]]; then
+            printf 'FAIL  %s  (missing result)\n' "${check_names[$i]}"
+            failures=$((failures + 1))
+            continue
+        fi
+        case "${res_status[$i]}" in
+            ok)   tag="PASS" ;;
+            skip) tag="SKIP" ;;
+            *)    tag="FAIL" ;;
+        esac
+        if [[ -n "${res_detail[$i]}" ]]; then
+            printf '%s  %s  (%s)\n' "${tag}" "${check_names[$i]}" "${res_detail[$i]}"
+        else
+            printf '%s  %s\n' "${tag}" "${check_names[$i]}"
+        fi
+    done
 }
 
 echo "[gate] repo      : ${repo_root}"
@@ -77,21 +128,18 @@ if [ "${do_build}" = "1" ]; then
     build_parallel="${AGENTXX_BUILD_PARALLEL:-$(nproc 2>/dev/null || echo 4)}"
     if ! cmake --build "${build_dir}" --config Debug --target agentxx_test_repo --parallel "${build_parallel}"; then
         record "build" "fail" "cmake --build agentxx_test_repo"
-        printf '\n===== gate summary =====\n'
-        printf '%s\n' "${summary[@]}"
+        print_summary
         exit 1
     fi
     if ! cmake --install "${build_dir}" --config Debug; then
         record "build" "fail" "cmake --install"
-        printf '\n===== gate summary =====\n'
-        printf '%s\n' "${summary[@]}"
+        print_summary
         exit 1
     fi
     echo "[gate] building plugin targets ..."
     if ! "${script_dir}/build_plugins.sh" --build-dir "${build_dir}" --config Debug; then
         record "build" "fail" "build_plugins.sh"
-        printf '\n===== gate summary =====\n'
-        printf '%s\n' "${summary[@]}"
+        print_summary
         exit 1
     fi
     record "build" "ok"
@@ -103,9 +151,9 @@ fi
 if command -v dart >/dev/null 2>&1; then
     echo "[gate] checking generated id headers ..."
     if (cd "${repo_root}" && dart run agent/tool/gen_ids.dart --check); then
-        record "id headers" "ok" "agent/schema/ids.def.json"
+        record "ids" "ok" "agent/schema/ids.def.json"
     else
-        record "id headers" "fail" "run agent/script/gen_ids.ps1 and commit"
+        record "ids" "fail" "run agent/script/gen_ids.ps1 and commit"
     fi
 else
     record "id headers" "fail" "dart not available"
@@ -116,7 +164,7 @@ fi
 # 可用 AGENTXX_TEST_SKIP_ALLOW 替换; 名单外模块报告跳过时测试程序返回非零
 skip_allow="${AGENTXX_TEST_SKIP_ALLOW:-screen_capture,text_selection}"
 if [ ! -x "${test_exe}" ]; then
-    record "unit tests" "fail" "missing ${test_exe}"
+    record "tests" "fail" "missing ${test_exe}"
 else
     echo "[gate] running unit tests (fail-fast, skip-allow=${skip_allow}) ..."
     if [ -n "${modules}" ]; then
@@ -127,9 +175,9 @@ else
         "${test_exe}" -f --skip-allow "${skip_allow}"
     fi
     if [ $? -eq 0 ]; then
-        record "unit tests" "ok" "fail-fast, all modules"
+        record "tests" "ok" "fail-fast, all modules"
     else
-        record "unit tests" "fail" "see output above (or disallowed skip)"
+        record "tests" "fail" "see output above (or disallowed skip)"
     fi
 fi
 
@@ -137,29 +185,29 @@ fi
 if [ -d "${plugins_dir}" ]; then
     echo "[gate] checking plugin export whitelist ..."
     if "${script_dir}/check_plugin_exports.sh" "${plugins_dir}"; then
-        record "plugin exports" "ok"
+        record "plugin_exports" "ok"
     else
         rc=$?
         if [ "${rc}" = "2" ]; then
-            record "plugin exports" "skip" "nm unavailable or no plugin library"
+            record "plugin_exports" "skip" "nm unavailable or no plugin library"
         else
-            record "plugin exports" "fail"
+            record "plugin_exports" "fail"
         fi
     fi
 else
-    record "plugin exports" "skip" "no plugin dir at ${plugins_dir}"
+    record "plugin_exports" "skip" "no plugin dir at ${plugins_dir}"
 fi
 
 # ---------------- 6. SDK 反例编译 ----------------
 if [ -f "${test_build_dir}/compile_commands.json" ] && command -v python3 >/dev/null 2>&1; then
     echo "[gate] checking SDK negative compile samples ..."
     if "${script_dir}/check_sdk_negative_compile.sh" "${test_build_dir}"; then
-        record "sdk negative compile" "ok"
+        record "sdk_negative_compile" "ok"
     else
-        record "sdk negative compile" "fail"
+        record "sdk_negative_compile" "fail"
     fi
 else
-    record "sdk negative compile" "skip" "no compile_commands.json (set CMAKE_EXPORT_COMPILE_COMMANDS) or python3"
+    record "sdk_negative_compile" "skip" "no compile_commands.json (set CMAKE_EXPORT_COMPILE_COMMANDS) or python3"
 fi
 
 # ---------------- 7. 基准 (可选) ----------------
@@ -179,8 +227,7 @@ else
     record "benchmark" "skip" "use --bench"
 fi
 
-printf '\n===== gate summary =====\n'
-printf '%s\n' "${summary[@]}"
+print_summary
 if [ "${failures}" -ne 0 ]; then
     echo "[gate] FAILED: ${failures} check(s) failed"
     exit 1
