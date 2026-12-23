@@ -1578,15 +1578,23 @@
 - 验证（U-8）：benchmark 嵌套工程重编并安装通过；`AGENTXX_SRV_CTX_HEAP_BLOCKS=1` 的
   `resource_server_longctx` 小负载运行通过（输出“堆 4 个; 忙撙 1170 块 / 0.19 MB; 空闲 460 块”
   与 `heapapi` 汇总值，退出码 0）。
+- 采样点重复统计（U-9）：`runLongCtxScenario` 每个采样点只调用一次 `collectStoreLogicalMem`，
+  同一份 `storeRows` 既取 `__store.session_db` 字节数（`extra.storeBytes`）又交给
+  `collectLogicalForLongCtx` 写进逻辑内存行（不再各扫一次目录）；TUI 快照也只取一次
+  （`tuiSnap` 同时供 `extra.clientMsgs` / `clientBytes` 与 `collectTuiLogicalMem` 使用）。
+  `collectLogicalForLongCtx` 改收快照与已采好的行，不再自己去读快照/目录；
+  `fillSessionDetail` 注释改为文本形态说明（LLM 上下文取缓存的文本字节数）。
+- 验证（U-9）：benchmark 嵌套工程重编并安装通过；带会话库的 `resource_server_longctx`
+  小负载运行通过（日志含“会话库磁盘 36.0KB”与 `__store.session_db 36896 条=4`，退出码 0）。
 - 未完成（转入后续批次或另开任务）：chatbot（P-10 引擎拆分、P-11 其余公共工具抽取）、JS 引擎与 ggml
   （Q-1、Q-2 其余、Q-8 中途取消、Q-10 其余、Q-11 解析表驱动、Q-12 面板字段、Q-14 其余）、
-  文件系统与 command / codegraph 其余（S-8 同步与协程执行体合并、S-14 提示词改资源文件（插件无资源目录约定））、其他插件（T-2 的订阅等待超时、T-4 的 Lexer / evaluateFunction 表驱动、T-5 的 planning 单文件拆分）、benchmark（U-1、U-7、U-9、U-10）。
+  文件系统与 command / codegraph 其余（S-8 同步与协程执行体合并、S-14 提示词改资源文件（插件无资源目录约定））、其他插件（T-2 的订阅等待超时、T-4 的 Lexer / evaluateFunction 表驱动、T-5 的 planning 单文件拆分）、benchmark（U-1、U-7、U-10）。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
   R-14 的 websearch 与 paddle_ocr 部分、R-15、R-3、R-11、R-1、R-4、
   R-7、R-6、R-13、P-3、P-4、P-7、P-8、P-12、P-13、P-14、P-5 的回收修复与索引、P-9、
   P-11 的标点判定、Q-3、Q-4、Q-5、Q-6、Q-9、Q-13 及 Q-2/Q-8/Q-10/Q-11/Q-12/Q-14 已做
   部分、S-1…S-7、S-9…S-15、T-2 的 netCallWait 合并、T-3、T-4 的三元短路、T-6、T-7、T-8、
-  T-9、T-10、T-11、T-12、U-3、U-4、U-6、U-8、U-11、U-12 本次完成。）
+  T-9、T-10、T-11、T-12、U-3、U-4、U-6、U-8、U-9、U-11、U-12 本次完成。）
 
 ### 第 7 批：构建 / schema / 脚本
 

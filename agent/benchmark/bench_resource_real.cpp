@@ -1844,15 +1844,14 @@ inline std::vector<CtxPoint> parseCtxPoints(std::string_view text) {
 }
 
 /// 采集逻辑内存 (agent 会话 + TUI 侧 + 会话库磁盘), 与 real_tui 场景同一套统计方式
-/// - `tui` 为空时只采 agent 与磁盘: 仅 server 形态没有界面状态
-/// - `dataDir` 非空时额外给出会话库的磁盘字节 (`__store.*` 行不计入逻辑内存合计):
-///   GB 级累计内容的场景里, 它就是"被转存到磁盘"的那一份
+/// - `tuiSnap` 为空时只采 agent 与磁盘: 仅 server 形态没有界面状态
+/// - `storeRows` 由调用方已采好 (与 `storeBytes` 用同一份, 不重复扫目录)
 inline void collectLogicalForLongCtx(
-    ResourceResult&                                          res,
-    const std::shared_ptr<agent::CodeAgent>&                 agent,
-    const std::shared_ptr<agentxx::client::TUIClientAgentIO>& tui,
-    const std::string&                                       sessionId,
-    const std::string&                                       dataDir
+    ResourceResult&                                         res,
+    const std::shared_ptr<agent::CodeAgent>&                agent,
+    const std::shared_ptr<agentxx::client::TUIRenderState>& tuiSnap,
+    const std::string&                                      sessionId,
+    const std::vector<LogicalMemRow>&                       storeRows
 ) {
     std::promise<void> p;
     asio::post(*agent->ioCtx, [&]() {
@@ -1863,16 +1862,11 @@ inline void collectLogicalForLongCtx(
         p.set_value();
     });
     p.get_future().wait();
-    if (tui) {
-        if (auto snap = tui->sharedState().readSnapshot()) {
-            auto rows = collectTuiLogicalMem(*snap);
-            res.logical.insert(res.logical.end(), rows.begin(), rows.end());
-        }
+    if (tuiSnap) {
+        auto rows = collectTuiLogicalMem(*tuiSnap);
+        res.logical.insert(res.logical.end(), rows.begin(), rows.end());
     }
-    if (!dataDir.empty()) {
-        auto storeRows = collectStoreLogicalMem(dataDir, sessionId);
-        res.logical.insert(res.logical.end(), storeRows.begin(), storeRows.end());
-    }
+    res.logical.insert(res.logical.end(), storeRows.begin(), storeRows.end());
 }
 
 } // namespace
@@ -2530,16 +2524,6 @@ static void runLongCtxScenario(bool withTui, BenchReporter& reporter) {
         return value;
     };
 
-    /// 会话库磁盘字节 (该会话单独一个库目录; 这就是"转存到磁盘"的那一份)
-    auto readStoreBytes = [&]() -> size_t {
-        for (const auto& row : collectStoreLogicalMem(agentConfig->dataDir, sessionId)) {
-            if (row.name == "__store.session_db") {
-                return row.bytes;
-            }
-        }
-        return 0;
-    };
-
     /// 每个采样点额外记录的"内存 vs 磁盘"对比项
     struct SampleExtra {
         size_t storeBytes      = 0; ///< 会话库磁盘字节
@@ -2696,8 +2680,8 @@ static void runLongCtxScenario(bool withTui, BenchReporter& reporter) {
 
         {
             auto snap = readSession();
-            // 可选诊断: 采样动作本身 (fillSessionDetail 会生成上下文 DOM 镜像)
-            // 带来多少堆增长, 用来看"测出来的堆活对象"里有多少是采样自己造的
+            // 可选诊断: 采样动作本身 (fillSessionDetail 读取快照与上下文文本) 带来多少
+            // 堆增长, 用来看"测出来的堆活对象"里有多少是采样自己造的
             double heapBeforeDetail = -1.0;
             if (dumpHeapBlocks) {
                 const auto hs = sampleModuleBreakdown(0, 0).heap;
@@ -2707,8 +2691,18 @@ static void runLongCtxScenario(bool withTui, BenchReporter& reporter) {
             }
             fillSessionDetail(snap);
 
+            // 会话库磁盘字节: 只扫一次目录, 同一份行同时用于 extra.storeBytes 与逻辑内存
+            const auto storeRows = collectStoreLogicalMem(agentConfig->dataDir, sessionId);
+            size_t     storeBytes = 0;
+            for (const auto& row : storeRows) {
+                if (row.name == "__store.session_db") {
+                    storeBytes = row.bytes;
+                    break;
+                }
+            }
+
             SampleExtra extra;
-            extra.storeBytes  = readStoreBytes();
+            extra.storeBytes  = storeBytes;
             extra.liveContext = snap.liveContextTokens;
             extra.bursts      = round;
             extra.msgsSent    = msgsSent;
@@ -2719,7 +2713,9 @@ static void runLongCtxScenario(bool withTui, BenchReporter& reporter) {
             if (agent->agentContext->metrics) {
                 extra.compactions = agent->agentContext->metrics->compactions();
             }
-            if (auto tuiSnap = tui->sharedState().readSnapshot()) {
+            // 客户端快照只取一次: clientMsgs / clientBytes 与 TUI 逻辑内存共用
+            auto tuiSnap = tui->sharedState().readSnapshot();
+            if (tuiSnap) {
                 extra.clientMsgs = tuiSnap->messages().size();
                 for (const auto& m : tuiSnap->messages()) {
                     if (m) {
@@ -2826,9 +2822,9 @@ static void runLongCtxScenario(bool withTui, BenchReporter& reporter) {
             collectLogicalForLongCtx(
                 res,
                 agent,
-                withTui ? tui : nullptr,
+                withTui ? tuiSnap : nullptr,
                 sessionId,
-                agentConfig->dataDir
+                storeRows
             );
             // 不在采样点做 malloc_trim/_heapmin: 它会提前把空闲页归还系统,
             // 后面的采样点就量不到真实稳态 (端点之间的回收行为也会被抹平)
