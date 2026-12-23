@@ -82,19 +82,28 @@ if (-not (Test-Path -LiteralPath (Join-Path $libBuild 'CMakeCache.txt'))) {
     exit 1
 }
 
-# 可编译的插件目标: 插件目标由 plugins/ 的 add_subdirectory 生成, 每个目标在
-# 构建树里是 agentxx_plugins_builtin\<名字>\<名字>.vcxproj
+# 可编译的插件目标: CMake 配置时把独立动态库模式的插件目标写到
+# agentxx_plugins_builtin\agentxx_plugin_targets.txt (每行一个, 由 plugins/CMakeLists.txt 登记);
+# 目标探测只由这份清单给出, 脚本不再自己扫目录
 $pluginRoot = Join-Path $libBuild 'agentxx_plugins_builtin'
+$manifestPath = Join-Path $pluginRoot 'agentxx_plugin_targets.txt'
 $available  = @()
-if (Test-Path -LiteralPath $pluginRoot) {
-    $available = Get-ChildItem -LiteralPath $pluginRoot -Directory |
-        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName ($_.Name + '.vcxproj')) } |
-        ForEach-Object { $_.Name } |
-        Sort-Object
+if (Test-Path -LiteralPath $manifestPath) {
+    $available = @(Get-Content -LiteralPath $manifestPath |
+        ForEach-Object { $_.Trim() } |
+        Where-Object { $_ -ne '' })
+} else {
+    # 旧构建目录 (配置时还没写清单): 退回看同目录的 vcxproj, 重跑一次配置 (或完整构建) 后走清单
+    if (Test-Path -LiteralPath $pluginRoot) {
+        $available = @(Get-ChildItem -LiteralPath $pluginRoot -Directory |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName ($_.Name + '.vcxproj')) } |
+            ForEach-Object { $_.Name } |
+            Sort-Object)
+    }
 }
 if ($available.Count -eq 0) {
     Write-Error @"
-在 $pluginRoot 下没找到任何插件目标 (缺少 <名字>\<名字>.vcxproj)。
+在 $pluginRoot 下没找到任何插件目标 (缺少 $manifestPath 或目标清单为空)。
 可能原因: 这份构建配置里插件被关掉了 (AGENTXX_PLUGIN_BUILTIN_LIST)，
 或者构建目录还没配置完成。
 "@
@@ -124,42 +133,41 @@ Write-Output "[build_plugins] config    : $Config"
 Write-Output "[build_plugins] targets   : $($selected -join ', ')"
 Write-Output "[build_plugins] jobs      : $(if ($Jobs -gt 0) { $Jobs } else { 'default' })"
 
-# 同一构建目录只允许一个插件构建在跑: 两个 MSBuild 同时在一个工程文件上干活会互等,
-# 看起来就是"卡住" (上一轮被中断的构建还在后台跑时最容易遇到)。
-$lockPath = Join-Path $libBuild '.build_plugins.lock'
+# 同一构建目录只允许一个插件构建在跑: 用目录做原子加锁 (与 build_plugins.sh 相同协议:
+# .build_plugins.lock.d 目录 + 里面的 pid / started 两个文本文件)。
+# 两个构建同时在一个构建树上干活会互等, 看起来就是"卡住" (上一轮被中断的构建还在后台跑时最容易遇到)。
+$lockDir = Join-Path $libBuild '.build_plugins.lock.d'
 $lockHeld = $false
-if (Test-Path -LiteralPath $lockPath) {
+if (Test-Path -LiteralPath $lockDir) {
     $holder = 0
     $holderStarted = ''
-    try {
-        $info = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
-        $holder        = [int] $info.pid
-        $holderStarted = [string] $info.started
-    } catch {
-        # 锁文件坏了: 当作遗留处理
+    $pidPath = Join-Path $lockDir 'pid'
+    $startedPath = Join-Path $lockDir 'started'
+    if (Test-Path -LiteralPath $pidPath) {
+        try { $holder = [int]((Get-Content -LiteralPath $pidPath -Raw).Trim()) } catch { $holder = 0 }
+    }
+    if (Test-Path -LiteralPath $startedPath) {
+        try { $holderStarted = (Get-Content -LiteralPath $startedPath -Raw).Trim() } catch { $holderStarted = '' }
     }
     if ($holder -gt 0 -and (Get-Process -Id $holder -ErrorAction SilentlyContinue)) {
         # 这里不用 Write-Error: $ErrorActionPreference='Stop' 会把它变成终止错误,
         # 调方就拿不到下面约定的退出码 3 了
-        Write-Output "[build_plugins] 已有构建在跑: pid=$holder 开始于 $holderStarted (同一个构建目录)"
-        Write-Output '[build_plugins] 同时跑两个会在同一批 .vcxproj 上互等, 看起来像卡死 —— 等它结束再跑。'
-        Write-Output '[build_plugins] 如果确认那是上次被中断留下的进程: 结束它, 或删掉锁文件后再跑:'
-        Write-Output "[build_plugins]   $lockPath"
+        Write-Output "[build_plugins] 已有构建在跑: pid=$holder (同一个构建目录)"
+        Write-Output "[build_plugins] 开始于: $holderStarted"
+        Write-Output '[build_plugins] 同时跑两个会在同一批工程上互等, 看起来像卡死 —— 等它结束再跑。'
+        Write-Output "[build_plugins] 若确认是上次被中断留下的进程: 结束它, 或删掉 $lockDir 后再跑。"
         exit 3
     }
     Write-Output '[build_plugins] 清理上一轮遗留的锁 (pid 已不在)'
-    Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $lockDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 try {
-    $lockJson = (@{
-            pid     = $PID
-            started = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
-            targets = ($selected -join ',')
-        } | ConvertTo-Json -Compress)
-    [IO.File]::WriteAllText($lockPath, $lockJson, (New-Object Text.UTF8Encoding $false))
+    New-Item -ItemType Directory -Path $lockDir -ErrorAction Stop | Out-Null
+    [IO.File]::WriteAllText((Join-Path $lockDir 'pid'), "$PID`n", (New-Object Text.UTF8Encoding $false))
+    [IO.File]::WriteAllText((Join-Path $lockDir 'started'), (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + "`n", (New-Object Text.UTF8Encoding $false))
     $lockHeld = $true
 } catch {
-    # 锁写不下去 (只读目录等) 不阻塞编译, 只是少了并发保护
+    # 锁建不出来 (只读目录等) 不阻塞编译, 只是少了并发保护
 }
 
 $failed    = @()
@@ -230,7 +238,7 @@ try {
 } finally {
     $swTotal.Stop()
     if ($lockHeld) {
-        Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $lockDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 

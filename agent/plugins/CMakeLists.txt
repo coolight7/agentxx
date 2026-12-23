@@ -260,6 +260,11 @@ macro(agentxx_load_plugin _dir_name _enable_var)
       set(_AGENTXX_ADD_AS_BUILTIN ON)
     endif()
     add_subdirectory(${_dir_name})
+    # 独立动态库模式的插件目标: 记入清单 (供 build_plugins.sh/.ps1 读, 目标发现只留这一份来源);
+    # 子目录没有建出目标 (平台开关/依赖条件跳过) 的不登记
+    if (NOT _AGENTXX_ADD_AS_BUILTIN AND TARGET ${_dir_name})
+      list(APPEND _AGENTXX_PLUGIN_DLL_TARGETS "${_dir_name}")
+    endif()
     # macOS/iOS 独立动态库: 生成逐插件 Mach-O 导出白名单 (内置合并模式无独立库)
     if ((XX_IS_MACOS_D OR XX_IS_IOS_D) AND NOT _AGENTXX_ADD_AS_BUILTIN)
       agentxx_macos_gen_plugin_exports(${_dir_name} "${CMAKE_CURRENT_SOURCE_DIR}/${_dir_name}")
@@ -276,6 +281,7 @@ if (MSVC)
 endif()
 
 set(AGENTXX_BUILTIN_PLUGIN_OBJECT_TARGETS "")
+set(_AGENTXX_PLUGIN_DLL_TARGETS "")
 set(AGENTXX_BUILTIN_PLUGIN_LINK_LIBS "")
 set(AGENTXX_BUILTIN_PLUGIN_NAMES "")
 set(AGENTXX_BUILTIN_PLUGIN_MANIFEST_DECLS "")
@@ -357,6 +363,16 @@ agentxx_load_plugin(agentxx_paddle_ocr AGENTXX_ENABLE_PLUGIN_PADDLE_OCR)
 agentxx_load_plugin(agentxx_mediaxx AGENTXX_ENABLE_PLUGIN_MEDIAXX)
 # 本地文本 / 音频 / 图像推理 (llama.cpp + audio.cpp + stable-diffusion.cpp)
 agentxx_load_plugin(agentxx_ggml AGENTXX_ENABLE_PLUGIN_GGML)
+
+# ===== 独立动态库插件目标清单 =====
+# 供 agent/script/build_plugins.sh 与 build_plugins.ps1 读 (每行一个目标名, 按名排序):
+# 目标探测只在这里做一份, 两个脚本不再各自扫目录 / 解析构建系统目标名
+list(SORT _AGENTXX_PLUGIN_DLL_TARGETS)
+set(_agentxx_plugin_targets_text "")
+foreach(_pt IN LISTS _AGENTXX_PLUGIN_DLL_TARGETS)
+  string(APPEND _agentxx_plugin_targets_text "${_pt}\n")
+endforeach()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/agentxx_plugin_targets.txt" "${_agentxx_plugin_targets_text}")
 
 # ===== 内置清单生成 =====
 # 说明: 各插件子目录只登记"插件名 + 需要改名的入口符号"(避免合并编译时符号冲突),

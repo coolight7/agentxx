@@ -96,26 +96,33 @@ if [[ ! -f "${lib_build}/CMakeCache.txt" ]]; then
     exit 1
 fi
 
-# 可编译的插件目标: 插件目录里有 CMakeLists.txt 且构建树里存在同名目标
-# (Ninja/Makefiles 都能用 `cmake --build --target help` 列出目标)
-help_out="$(cmake --build "${lib_build}" --target help 2>/dev/null || true)"
-if [[ -z "${help_out}" ]]; then
-    echo "[build_plugins] 无法列出目标 (cmake --build --target help 无输出): ${lib_build}" >&2
-    exit 1
+# 可编译的插件目标: CMake 配置时把独立动态库模式的插件目标写到
+# agentxx_plugins_builtin/agentxx_plugin_targets.txt (每行一个, 由 plugins/CMakeLists.txt 登记);
+# 目标探测只由这份清单给出, 脚本不再解析构建系统的目标名
+manifest="${lib_build}/agentxx_plugins_builtin/agentxx_plugin_targets.txt"
+available=()
+if [[ -f "${manifest}" ]]; then
+    while IFS= read -r name || [[ -n "${name}" ]]; do
+        name="${name%$'\r'}"
+        if [[ -n "${name}" ]]; then
+            available+=("${name}")
+        fi
+    done < "${manifest}"
+else
+    # 旧构建目录 (配置时还没写清单): 退回列构建目标, 重跑一次配置 (或完整构建) 后走清单
+    help_out="$(cmake --build "${lib_build}" --target help 2>/dev/null || true)"
+    for dir in "${src_dir}"/plugins/*/; do
+        name="$(basename "${dir}")"
+        [[ -f "${dir}CMakeLists.txt" ]] || continue
+        if grep -qE "^\.\.\. +${name}$" <<< "${help_out}"; then
+            available+=("${name}")
+        fi
+    done
 fi
 
-available=()
-for dir in "${src_dir}"/plugins/*/; do
-    name="$(basename "${dir}")"
-    [[ -f "${dir}CMakeLists.txt" ]] || continue
-    if grep -qE "^\.\.\. +${name}$" <<< "${help_out}"; then
-        available+=("${name}")
-    fi
-done
-
 if ((${#available[@]} == 0)); then
-    echo "[build_plugins] 在 ${lib_build} 里没找到任何插件目标" >&2
-    echo "[build_plugins] 可能这份构建配置里插件被关掉了 (AGENTXX_PLUGIN_BUILTIN_LIST)" >&2
+    echo "[build_plugins] 在 ${lib_build} 里没找到任何插件目标 (缺少 ${manifest} 或清单为空)" >&2
+    echo "[build_plugins] 可能这份构建配置里插件被关掉了 (AGENTXX_PLUGIN_BUILTIN_LIST), 或构建目录还没配置完成" >&2
     exit 1
 fi
 
