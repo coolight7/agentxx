@@ -9,12 +9,12 @@
 > detailed roadmap items may lag behind.
 
 ```text
- █████╗  ██████╗ ███████╗███╗   ██╗████████╗      ╔══╗     ╔══╗
-██╔══██╗██╔════╝ ██╔════╝████╗  ██║╚══██╔══╝   ╔══╬══╬═════╬══╬══╗
-███████║██║  ███╗█████╗  ██╔██╗ ██║   ██║    ╔═╬  ║++║     ║++║  ╬═╗
-██╔══██║██║   ██║██╔══╝  ██║╚██╗██║   ██║    ╚═╬       \_/       ╬═╝
-██║  ██║╚██████╔╝███████╗██║ ╚████║   ██║      ╚═══════   ═══════╝
-╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═╝  ╚═══╝   ╚═╝         ╚══╝     ╚══╝   
+ █████╗  ██████╗ ███████╗███╗   ██╗████████╗    ██╗       ██╗   
+██╔══██╗██╔════╝ ██╔════╝████╗  ██║╚══██╔══╝    ██║       ██║   
+███████║██║  ███╗█████╗  ██╔██╗ ██║   ██║    ████████╗ ████████╗
+██╔══██║██║   ██║██╔══╝  ██║╚██╗██║   ██║    ╚══██╔══╝ ╚══██╔══╝
+██║  ██║╚██████╔╝███████╗██║ ╚████║   ██║       ██║       ██║   
+╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═╝  ╚═══╝   ╚═╝       ╚═╝       ╚═╝   
 ```
 - An AI Agent implemented asynchronously with C++ coroutines; it compiles to a `single executable` or a `dynamic library` and runs directly. The memory footprint and binary size are small, it does not need heavy dynamic libraries, Python or JavaScript, and it runs well on ordinary phones and computers.
 - Designed to be embedded into applications to provide high-performance agent capabilities, alongside an out-of-the-box CLI / TUI Code Agent. GUI clients are planned to be supported by [Lumenxx](https://github.com/coolight7/lumenxx-docx), together with audio/video processing, automation control and other specialized agents.
