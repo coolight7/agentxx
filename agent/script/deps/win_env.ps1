@@ -136,6 +136,21 @@ function Get-AgentxxEnvLines {
     $lines += 'set "AGENTXX_BUILD_PARALLEL=' + (Get-AgentxxBuildParallel) + '"'
     $crt = Get-AgentxxCrtRedistDir
     if ($crt) { $lines += 'set "AGENTXX_CRT_SRC=' + $crt + '"' }
+    # Version: reuse AGENTXX_VERSION from the caller, else read agent/VERSION
+    # (fallback: repository root VERSION), same lookup as the shell scripts.
+    $version = $env:AGENTXX_VERSION
+    if (-not $version) {
+        $agentDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+        foreach ($candidate in @((Join-Path $agentDir "VERSION"), (Join-Path (Split-Path -Parent $agentDir) "VERSION"))) {
+            if (Test-Path -LiteralPath $candidate) {
+                $line = Get-Content -LiteralPath $candidate -TotalCount 1
+                if ($line) { $version = ("$line").Trim() }
+                if ($version) { break }
+            }
+        }
+    }
+    if (-not $version) { $version = "0.1.0" }
+    $lines += 'set "AGENTXX_VERSION=' + $version + '"'
     return $lines
 }
 

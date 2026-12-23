@@ -14,6 +14,7 @@ build_dir="$script_dir/../build/linux-release"
 #     third_party/boost-linux-build-release|OpenSSL-linux-build
 # 跳过自动构建 (缺失时直接报错): AGENTXX_SKIP_AUTO_DEPS=1 ./linux_release_build.sh
 source "$script_dir/deps/libbuild.sh"
+source "$script_dir/deps/build_common.sh"
 agxxdeps_src_dir="$src_dir/third_party"
 
 if [[ "${AGENTXX_SKIP_AUTO_DEPS:-0}" != "1" ]]; then
@@ -42,13 +43,8 @@ if [[ "${AGENTXX_ENABLE_HYPERSCAN:-ON}" != "OFF" && "${AGENTXX_SKIP_AUTO_DEPS:-0
     fi
 fi
 
-# ===== 编译加速配置 (与 linux_debug_build.sh 一致) =====
-if command -v ccache >/dev/null 2>&1; then
-    export CCACHE_DIR="${CCACHE_DIR:-$HOME/.cache/ccache-agentxx}"
-    export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-3G}"
-    export CCACHE_COMPRESS="${CCACHE_COMPRESS:-1}"
-    export CCACHE_BASEDIR="${CCACHE_BASEDIR:-$(cd "$src_dir" && pwd)}"
-fi
+# ===== 编译加速配置 (ccache; 缓存目录/大小可用环境变量覆盖) =====
+agxx_build_setup_ccache "$src_dir"
 # 内存不足/频繁编译器崩溃(ICE) 时调小: AGENTXX_BUILD_PARALLEL=4 ./linux_release_build.sh
 AGENTXX_BUILD_PARALLEL="${AGENTXX_BUILD_PARALLEL:-$(nproc)}"
 # libbuild.sh 使用同一并行数 (必须在 env check 之后定义, 依赖检查需快进)
@@ -62,76 +58,18 @@ if [[ -z "${OPENSSL_ROOT_DIR:-}" && -d "$src_dir/third_party/OpenSSL-linux-build
 fi
 
 # ===== 编译环境前置检查 (工具链/内存, 失败即清晰报错) =====
-# 检查: cmake/ninja/make、c++26 编译器 (gcc>=14 / clang>=18)。
-# 注: ragel 需求已在上方按 AGENTXX_ENABLE_HYPERSCAN 处理; 内存仅提示 (ICE 场景)。
-_need_tools=""
-for _t in cmake make; do
-    command -v "$_t" >/dev/null 2>&1 || _need_tools="$_need_tools$_t "
-done
-command -v ninja >/dev/null 2>&1 || command -v ninja-build >/dev/null 2>&1 || _need_tools="${_need_tools}ninja "
-if [[ -n "$_need_tools" ]]; then
-    echo "[env] 缺少构建工具: $_need_tools"
-    echo "  请安装: sudo apt-get install -y cmake ninja-build make"
-    exit 1
-fi
-# c++ 编译器版本检查 (本项目要求 c++26; gcc 14+/clang 18+ 才稳定支持,
-# 低版本易触发编译器内部错误 ICE)
-_cxx_ok=0
-if command -v g++ >/dev/null 2>&1; then
-    _gcc_ver=$(g++ -dumpversion 2>/dev/null | cut -d. -f1)
-    if [[ "${_gcc_ver:-0}" -ge 14 ]]; then
-        _cxx_ok=1
-    else
-        echo "[env] g++ 版本过低 (${_gcc_ver:-未知}), 推荐 g++ >= 14 (c++26); 否则易触发编译器内部错误"
-        echo "  安装: sudo apt-get install -y g++-14 && sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-14 100"
-    fi
-fi
-if [[ "$_cxx_ok" == "0" ]] && command -v clang++ >/dev/null 2>&1; then
-    _clang_ver=$(clang++ --version 2>/dev/null | head -1 | grep -o -E '[0-9]+' | head -1)
-    if [[ "${_clang_ver:-0}" -ge 18 ]]; then
-        _cxx_ok=1
-    else
-        echo "[env] clang++ 版本过低 (${_clang_ver:-未知}), 推荐 clang++ >= 18"
-    fi
-fi
-if [[ "$_cxx_ok" == "0" ]]; then
-    echo "[env] 未找到可用的 c++26 编译器 (g++>=14 或 clang++>=18), 请先安装"
-    exit 1
-fi
-# 提示并行内存风险 (每个 c++26 TU 编译约需 1~2GB)
-_mem_gb=$(free -g 2>/dev/null | awk '/^Mem:/{print $2}')
-if [[ -n "$_mem_gb" && "$_mem_gb" -gt 0 && "${AGENTXX_BUILD_PARALLEL}" -gt "$_mem_gb" ]]; then
-    echo "[env] 提示: 并行数 ${AGENTXX_BUILD_PARALLEL} > 可用内存 ${_mem_gb}GB, 若频繁 ICE 请降低:"
-    echo "  AGENTXX_BUILD_PARALLEL=4 ./linux_release_build.sh"
-fi
-unset _need_tools _t _cxx_ok _gcc_ver _clang_ver _mem_gb
+# 先于依赖下载/构建执行; 检查内容见 deps/build_common.sh 的 agxx_build_env_check
+agxx_build_env_check linux "linux_release_build.sh"
 
 # ===== 读取统一版本号 (agent/VERSION) =====
-_ver_file="$src_dir/VERSION"
-if [[ ! -f "$_ver_file" ]]; then
-    _ver_file="$src_dir/../VERSION"
-fi
-if [[ -f "$_ver_file" ]]; then
-    AGENTXX_VERSION="${AGENTXX_VERSION:-$(head -n 1 "$_ver_file" | tr -d '[:space:]')}"
-fi
-echo "[version] Agentxx version: ${AGENTXX_VERSION:-0.1.0}"
+agxx_build_read_version "$src_dir"
 
 # 内存分配器: mimalloc 默认关闭 (实测长上下文负载下常驻内存明显更高, 见
 # docs/zh-cn/design/benchmark.md 第 10 节); 需要时 AGENTXX_ENABLE_MIMALLOC=ON
-cmake -B "$build_dir" -S "$src_dir" \
-    -DAGENTXX_VERSION="${AGENTXX_VERSION}" \
-    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+agxx_build_prepare_cmake_args "linux-release" \
     -DBOOST_ROOT="${BOOST_ROOT}" \
-    -DOPENSSL_ROOT_DIR="${OPENSSL_ROOT_DIR}" \
-    -DAGENTXX_BUILD_CLIENT=ON \
-    -DAGENTXX_BUILD_TEST=ON \
-    -DAGENTXX_BUILD_BENCHMARK=ON \
-    -DAGENTXX_ENABLE_HYPERSCAN=ON \
-    -DAGENTXX_ENABLE_BOOST_PROCESS=ON \
-    -DXX_IS_RELEASE_D=1 \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DAGENTXX_ENABLE_MIMALLOC="${AGENTXX_ENABLE_MIMALLOC:-OFF}" \
-    -DAGENTXX_MIMALLOC_LINK="${AGENTXX_MIMALLOC_LINK:-STATIC}"
+    -DOPENSSL_ROOT_DIR="${OPENSSL_ROOT_DIR}"
+cmake -B "$build_dir" -S "$src_dir" "${agxx_build_cmake_args[@]}"
 
 if [[ $? -ne 0 ]]; then
     echo "cmake config failed!"

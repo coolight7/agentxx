@@ -936,6 +936,13 @@ bash agent/script/cross_android_release_build.sh
 
 编译产物位于 `agent/build/{platform}-{mode}/exec/` 目录。
 
+构建配置预设: 平台脚本只传 `-DAGENTXX_BUILD_PROFILE=<名字>` 与平台特有参数 (工具链、依赖目录、
+生成器等), 通用开关默认值集中在 `agent/cmake/agentxx_build_profile.cmake`: `linux-debug`、
+`linux-release`、`macos-debug`、`macos-release`、`macos-x64-release`、`ios-release`、
+`android-release`、`cross-windows-release`、`windows-debug`、`windows-release`。命令行显式传入的
+`-D` 变量 (或已有构建缓存中的值) 优先于预设; `agent/script/deps/build_common.sh` 保存 shell
+构建脚本共用的版本读取、ccache、环境检查、CMake 参数生成与 macOS strip/resign 步骤。
+
 ### 运行测试
 
 ```bash
@@ -2736,9 +2743,15 @@ agent/
 │   └── README.md                 # 用法与现状 (JS 侧界面入口与 kit 用法)
 │
 └── script/                       # 编译/测试脚本
+    ├── deps/
+    │   └── build_common.sh       # shell 构建脚本共用步骤 (版本/ccache/环境检查/参数生成/strip)
     ├── gen_ui_kit.ps1            # 重新生成界面扩展 kit (改 schema/ 后跑)
     ├── linux_debug_build.sh
     ├── linux_release_build.sh
+    ├── macos_debug_build.sh
+    ├── macos_release_build.sh
+    ├── macos_x64_release_build.sh
+    ├── ios_release_build.sh
     ├── windows_debug_build.bat
     ├── windows_release_build.bat
     ├── cross_windows_release_build.sh

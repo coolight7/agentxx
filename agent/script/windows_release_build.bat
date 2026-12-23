@@ -87,38 +87,27 @@ if not defined OPENSSL_ROOT_DIR (
     )
 )
 
-rem ===== Read unified version (agent/VERSION) =====
-if not defined AGENTXX_VERSION (
-    if exist "%src_dir%\VERSION" (
-        set /p AGENTXX_VERSION=<"%src_dir%\VERSION"
-    ) else if exist "%src_dir%\..\VERSION" (
-        set /p AGENTXX_VERSION=<"%src_dir%\..\VERSION"
-    )
-)
-if not defined AGENTXX_VERSION set "AGENTXX_VERSION=0.1.0"
+rem Version comes from the env file written by deps\win_env.ps1
+rem (AGENTXX_VERSION from the caller or agent/VERSION).
+
+rem Common switches come from the CMake build profile
+rem (agent/cmake/agentxx_build_profile.cmake: AGENTXX_BUILD_PROFILE=windows-release).
+rem Optional env overrides:
+rem   AGENTXX_ENABLE_MIMALLOC=ON        enable mimalloc (long-context runs cost
+rem   clearly more resident memory, see docs/zh-cn/design/benchmark.md section 10)
+rem   AGENTXX_MIMALLOC_LINK=STATIC     link the static mimalloc library
+set "AGENTXX_EXTRA_CMAKE_ARGS="
+if defined AGENTXX_ENABLE_HYPERSCAN set "AGENTXX_EXTRA_CMAKE_ARGS=%AGENTXX_EXTRA_CMAKE_ARGS% -DAGENTXX_ENABLE_HYPERSCAN=%AGENTXX_ENABLE_HYPERSCAN%"
+if defined AGENTXX_ENABLE_MIMALLOC set "AGENTXX_EXTRA_CMAKE_ARGS=%AGENTXX_EXTRA_CMAKE_ARGS% -DAGENTXX_ENABLE_MIMALLOC=%AGENTXX_ENABLE_MIMALLOC%"
+if defined AGENTXX_MIMALLOC_LINK set "AGENTXX_EXTRA_CMAKE_ARGS=%AGENTXX_EXTRA_CMAKE_ARGS% -DAGENTXX_MIMALLOC_LINK=%AGENTXX_MIMALLOC_LINK%"
 echo [version] Agentxx version: %AGENTXX_VERSION%
 
-rem mimalloc (OFF by default; set AGENTXX_ENABLE_MIMALLOC=ON to enable):
-rem - AGENTXX_ENABLE_MIMALLOC=ON      enable mimalloc (long-context runs cost
-rem   clearly more resident memory, see docs/zh-cn/design/benchmark.md section 10)
-rem - AGENTXX_MIMALLOC_LINK=SHARED    link mimalloc.dll instead of the static lib
-if not defined AGENTXX_ENABLE_MIMALLOC set "AGENTXX_ENABLE_MIMALLOC=OFF"
-if not defined AGENTXX_MIMALLOC_LINK set "AGENTXX_MIMALLOC_LINK=SHARED"
-
-cmake -DAGENTXX_VERSION="%AGENTXX_VERSION%" ^
-    -DAGENTXX_BUILD_CLIENT=ON ^
-    -DAGENTXX_BUILD_TEST=ON ^
-    -DAGENTXX_BUILD_BENCHMARK=ON ^
-    -DAGENTXX_ENABLE_HYPERSCAN=ON ^
-    -DAGENTXX_ENABLE_BOOST_PROCESS=ON ^
-    -DAGENTXX_ENABLE_MIMALLOC="%AGENTXX_ENABLE_MIMALLOC%" ^
-    -DAGENTXX_MIMALLOC_LINK="%AGENTXX_MIMALLOC_LINK%" ^
+cmake -DAGENTXX_BUILD_PROFILE=windows-release ^
+    -DAGENTXX_VERSION="%AGENTXX_VERSION%" ^
+    %AGENTXX_EXTRA_CMAKE_ARGS% ^
     -DBOOST_ROOT="%BOOST_ROOT%" ^
     -DOPENSSL_ROOT_DIR="%OPENSSL_ROOT_DIR%" ^
-    -DXX_IS_RELEASE_D=1 ^
-    -DCMAKE_BUILD_TYPE=Release ^
     -DCMAKE_CONFIGURATION_TYPES=Release ^
-    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON ^
     -DCMAKE_SYSTEM_PROCESSOR=AMD64 ^
     -A x64 -B %build_dir% -S %src_dir%
 

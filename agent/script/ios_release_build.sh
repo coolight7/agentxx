@@ -19,6 +19,7 @@ src_dir="$script_dir/../"
 build_dir="$script_dir/../build/ios-release"
 toolchain_file="$build_dir/ios.toolchain.cmake"
 third_party_dir="$src_dir/third_party"
+source "$script_dir/deps/build_common.sh"
 
 # ===== 最低系统版本 =====
 # 16.4: std::to_chars 的浮点重载从 iOS 16.3 起可用 (neograph 的 canonical JSON 用到);
@@ -95,15 +96,8 @@ if [[ ! -f "$BOOST_ROOT/include/boost/version.hpp" ]]; then
     exit 1
 fi
 
-# ===== 版本号 =====
-_ver_file="$src_dir/VERSION"
-if [[ ! -f "$_ver_file" ]]; then
-    _ver_file="$src_dir/../VERSION"
-fi
-if [[ -f "$_ver_file" ]]; then
-    AGENTXX_VERSION="${AGENTXX_VERSION:-$(head -n 1 "$_ver_file" | tr -d '[:space:]')}"
-fi
-echo "[version] Agentxx version: ${AGENTXX_VERSION:-0.1.0}"
+# ===== 读取统一版本号 (agent/VERSION) =====
+agxx_build_read_version "$src_dir"
 
 # ===== 工具链文件 =====
 # 顶层 superbuild 会把 CMAKE_TOOLCHAIN_FILE 传给嵌套 ExternalProject (fmt/zstd/curl/
@@ -121,22 +115,13 @@ EOF
 # - codegraph 关闭: 它的文件监视用 macOS 专有的 FSEvents, iOS 上没有
 # - Boost.Process 关闭: iOS 上不能 fork/exec, execute_command 插件本身也不支持 iOS
 # - hyperscan / mimalloc: 平台不支持 (arm64 无 hyperscan, iOS 无分配器覆盖机制)
-cmake -B "$build_dir" -S "$src_dir" \
+agxx_build_prepare_cmake_args "ios-release" \
     -DCMAKE_TOOLCHAIN_FILE="$toolchain_file" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$IOS_DEPLOYMENT_TARGET" \
-    -DAGENTXX_VERSION="${AGENTXX_VERSION}" \
-    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
     -DBOOST_ROOT="$BOOST_ROOT" \
-    -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
-    -DAGENTXX_BUILD_CLIENT=OFF \
-    -DAGENTXX_BUILD_TEST=OFF \
-    -DAGENTXX_BUILD_BENCHMARK=OFF \
-    -DAGENTXX_ENABLE_PLUGIN_CODEGRAPH=OFF \
-    -DAGENTXX_ENABLE_HYPERSCAN=OFF \
-    -DAGENTXX_ENABLE_BOOST_PROCESS=OFF \
-    -DXX_IS_RELEASE_D=1 \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DAGENTXX_ENABLE_MIMALLOC=OFF
+    -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR"
+cmake -B "$build_dir" -S "$src_dir" "${agxx_build_cmake_args[@]}"
+
 if [[ $? -ne 0 ]]; then
     echo "cmake config failed!"
     exit 1

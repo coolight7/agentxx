@@ -14,6 +14,7 @@ build_dir="$script_dir/../build/macos-release"
 #     third_party/boost-macos-build-release|OpenSSL-macos-build
 # 跳过自动构建 (缺失时直接报错): AGENTXX_SKIP_AUTO_DEPS=1 ./macos_release_build.sh
 source "$script_dir/deps/libbuild.sh"
+source "$script_dir/deps/build_common.sh"
 agxxdeps_src_dir="$src_dir/third_party"
 
 # ===== hyperscan (x86_64 专用) =====
@@ -59,13 +60,8 @@ if [[ "${AGENTXX_ENABLE_HYPERSCAN}" != "OFF" && "${AGENTXX_SKIP_AUTO_DEPS:-0}" !
     fi
 fi
 
-# ===== 编译加速配置 (与 macos_debug_build.sh 一致) =====
-if command -v ccache >/dev/null 2>&1; then
-    export CCACHE_DIR="${CCACHE_DIR:-$HOME/.cache/ccache-agentxx}"
-    export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-3G}"
-    export CCACHE_COMPRESS="${CCACHE_COMPRESS:-1}"
-    export CCACHE_BASEDIR="${CCACHE_BASEDIR:-$(cd "$src_dir" && pwd)}"
-fi
+# ===== 编译加速配置 (ccache; 缓存目录/大小可用环境变量覆盖) =====
+agxx_build_setup_ccache "$src_dir"
 
 if [[ -z "${BOOST_ROOT:-}" && -d "$src_dir/third_party/boost-macos-build-release/" ]]; then
     BOOST_ROOT=$(cd "$src_dir/third_party/boost-macos-build-release/" && pwd)
@@ -81,77 +77,21 @@ if command -v ninja >/dev/null 2>&1; then
 fi
 
 # ===== 编译环境前置检查 (工具链/内存, 失败即清晰报错) =====
-# 检查: cmake/make、c++26 编译器 (Apple clang>=16 / gcc>=14)。
-# 注: ragel 需求已在上方按 AGENTXX_ENABLE_HYPERSCAN 处理; 内存仅提示 (ICE 场景)。
-_need_tools=""
-for _t in cmake make; do
-    command -v "$_t" >/dev/null 2>&1 || _need_tools="$_need_tools$_t "
-done
-if [[ -n "$_need_tools" ]]; then
-    echo "[env] 缺少构建工具: $_need_tools"
-    echo "  请安装: brew install cmake (或从 https://cmake.org/download/ 安装)"
-    exit 1
-fi
-# c++ 编译器版本检查 (本项目要求 c++26; Apple clang 16+/gcc 14+ 才稳定支持,
-# 低版本易触发编译器内部错误 ICE)
-_cxx_ok=0
-if command -v clang++ >/dev/null 2>&1; then
-    _clang_ver=$(clang++ --version 2>/dev/null | head -1 | grep -o -E '[0-9]+' | head -1)
-    if [[ "${_clang_ver:-0}" -ge 16 ]]; then
-        _cxx_ok=1
-    else
-        echo "[env] clang++ 版本过低 (${_clang_ver:-未知}), 推荐 Apple clang >= 16 (c++26)"
-        echo "  请更新 Xcode 命令行工具: xcode-select --install"
-    fi
-fi
-if [[ "$_cxx_ok" == "0" ]] && command -v g++ >/dev/null 2>&1; then
-    _gcc_ver=$(g++ -dumpversion 2>/dev/null | cut -d. -f1)
-    if [[ "${_gcc_ver:-0}" -ge 14 ]]; then
-        _cxx_ok=1
-    else
-        echo "[env] g++ 版本过低 (${_gcc_ver:-未知}), 推荐 g++ >= 14 (c++26)"
-    fi
-fi
-if [[ "$_cxx_ok" == "0" ]]; then
-    echo "[env] 未找到可用的 c++26 编译器 (Apple clang >= 16 或 g++ >= 14), 请先安装"
-    exit 1
-fi
-# 提示并行内存风险 (每个 c++26 TU 编译约需 1~2GB)
-_mem_gb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1024 / 1024 / 1024 ))
-if [[ "$_mem_gb" -gt 0 && "${AGENTXX_BUILD_PARALLEL}" -gt "$_mem_gb" ]]; then
-    echo "[env] 提示: 并行数 ${AGENTXX_BUILD_PARALLEL} > 可用内存 ${_mem_gb}GB, 若频繁 ICE 请降低:"
-    echo "  AGENTXX_BUILD_PARALLEL=4 ./macos_release_build.sh"
-fi
-unset _need_tools _t _cxx_ok _gcc_ver _clang_ver _mem_gb
+# 先于依赖下载/构建执行; 检查内容见 deps/build_common.sh 的 agxx_build_env_check
+agxx_build_env_check macos "macos_release_build.sh"
 
 # ===== 读取统一版本号 (agent/VERSION) =====
-_ver_file="$src_dir/VERSION"
-if [[ ! -f "$_ver_file" ]]; then
-    _ver_file="$src_dir/../VERSION"
-fi
-if [[ -f "$_ver_file" ]]; then
-    AGENTXX_VERSION="${AGENTXX_VERSION:-$(head -n 1 "$_ver_file" | tr -d '[:space:]')}"
-fi
-echo "[version] Agentxx version: ${AGENTXX_VERSION:-0.1.0}"
+agxx_build_read_version "$src_dir"
 
 # macOS/iOS: mimalloc 的静态覆盖无法对 libc++/系统框架生效 (Mach-O 两层次
 # 命名空间, 见顶层 CMakeLists 说明), 顶层会自动关闭; 这里默认 OFF, 避免
 # 产生误导性告警。确需实验可显式 AGENTXX_ENABLE_MIMALLOC=ON (可能启动崩溃)
+agxx_build_prepare_cmake_args "macos-release" \
+    -DBOOST_ROOT="${BOOST_ROOT}" \
+    -DOPENSSL_ROOT_DIR="${OPENSSL_ROOT_DIR}"
 cmake -B "$build_dir" -S "$src_dir" \
     "${_generator_args[@]}" \
-    -DAGENTXX_VERSION="${AGENTXX_VERSION}" \
-    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-    -DBOOST_ROOT="${BOOST_ROOT}" \
-    -DOPENSSL_ROOT_DIR="${OPENSSL_ROOT_DIR}" \
-    -DAGENTXX_BUILD_CLIENT=ON \
-    -DAGENTXX_BUILD_TEST=ON \
-    -DAGENTXX_BUILD_BENCHMARK=ON \
-    -DAGENTXX_ENABLE_HYPERSCAN="${AGENTXX_ENABLE_HYPERSCAN}" \
-    -DAGENTXX_ENABLE_BOOST_PROCESS=ON \
-    -DXX_IS_RELEASE_D=1 \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DAGENTXX_ENABLE_MIMALLOC="${AGENTXX_ENABLE_MIMALLOC:-OFF}" \
-    -DAGENTXX_MIMALLOC_LINK="${AGENTXX_MIMALLOC_LINK:-STATIC}"
+    "${agxx_build_cmake_args[@]}"
 
 if [[ $? -ne 0 ]]; then
     echo "cmake config failed!"
@@ -183,32 +123,8 @@ fi
 # - 跳过: AGENTXX_SKIP_STRIP=1 ./macos_release_build.sh
 # - strip -S 只去调试信息 (符号表还在); 再加 -x 去掉本地符号, 体积约为 -S 的 2/3
 #   (arm64 agentxx 39.2MB → 24.9MB), 本地符号对排查栈回溯没用, 发布产物按发布裁剪
-_strip_resign() {
-    local _f="$1"
-    [[ -f "$_f" ]] || return 0
-    strip -S -x "$_f" || {
-        echo "ERROR: strip 失败: $_f"
-        return 1
-    }
-    if command -v codesign >/dev/null 2>&1; then
-        codesign --force --sign - "$_f" || {
-            echo "ERROR: codesign 失败: $_f"
-            return 1
-        }
-    fi
-}
-if [[ "${AGENTXX_SKIP_STRIP:-0}" != "1" ]]; then
-    echo "[strip] strip + ad-hoc resign release artifacts"
-    _strip_resign "$build_dir/exec/agentxx"
-    _strip_resign "$build_dir/exec/agentxx_test"
-    _strip_resign "$build_dir/exec/agentxx_benchmark"
-    _strip_resign "$build_dir/exec/libagentxx.dylib"
-    while IFS= read -r _f; do
-        _strip_resign "$_f"
-    done < <(find "$build_dir/exec/" -type f \( -name "*.dylib" -o -name "*.so" \) 2>/dev/null)
-    unset _f
-fi
-unset -f _strip_resign
+# ===== 裁剪符号并重新签名 (见 deps/build_common.sh) =====
+agxx_build_strip_resign "$build_dir/exec"
 
 # ===== 归档发布包 (AGENTXX_PACKAGE_RELEASE=1 时自动执行) =====
 if [[ "${AGENTXX_PACKAGE_RELEASE:-0}" == "1" && -n "$AGENTXX_VERSION" ]]; then

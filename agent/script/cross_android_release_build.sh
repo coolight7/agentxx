@@ -20,25 +20,15 @@ if [[ -n "${ANDROID_ABI:-}" ]]; then
 fi
 
 source "$script_dir/deps/libbuild.sh"
+source "$script_dir/deps/build_common.sh"
 agxxdeps_src_dir="$src_dir/third_party"
 
 # AGENTXX_BUILD_PARALLEL 默认取 4 (与 linux_debug 一致; 若内存充足可自行调大)
 AGENTXX_BUILD_PARALLEL="${AGENTXX_BUILD_PARALLEL:-4}"
 agxxdeps_parallel="$AGENTXX_BUILD_PARALLEL"
 
-# ===== 编译加速配置 =====
-# ccache: 缓存编译结果, 重复/增量编译大幅提速 (多个 ABI 之间也可复用部分结果)
-# - 未安装时自动跳过 (apt-get install ccache)
-# - 缓存目录默认 ~/.cache/ccache-agentxx, 可用 CCACHE_DIR 覆盖
-#   (与 linux/macos 构建脚本一致: 不与系统上其他构建共用 ccache 默认缓存)
-# - CCACHE_MAXSIZE 默认 20G (交叉编译产物较大, 容量太小会频繁触发清理)
-# - CCACHE_BASEDIR 规范化绝对路径, 项目目录移动后缓存仍可命中
-if command -v ccache >/dev/null 2>&1; then
-    export CCACHE_DIR="${CCACHE_DIR:-$HOME/.cache/ccache-agentxx}"
-    export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-20G}"
-    export CCACHE_COMPRESS="${CCACHE_COMPRESS:-1}"
-    export CCACHE_BASEDIR="${CCACHE_BASEDIR:-$(cd "$src_dir" && pwd)}"
-fi
+# ===== 编译加速配置 (ccache; 缓存目录/大小可用环境变量覆盖) =====
+agxx_build_setup_ccache "$src_dir" "20G"
 
 # Android NDK 路径，可通过环境变量 ANDROID_NDK_ROOT 设置
 NDK_ROOT=""
@@ -132,35 +122,22 @@ for abi in "${abi_list[@]}"; do
     echo "============================================"
 
     # ===== 读取统一版本号 (agent/VERSION) =====
-    _ver_file="$src_dir/VERSION"
-    if [[ ! -f "$_ver_file" ]]; then
-        _ver_file="$src_dir/../VERSION"
-    fi
-    if [[ -f "$_ver_file" ]]; then
-        AGENTXX_VERSION="${AGENTXX_VERSION:-$(head -n 1 "$_ver_file" | tr -d '[:space:]')}"
-    fi
-    echo "[version] Agentxx version: ${AGENTXX_VERSION:-0.1.0}"
+    agxx_build_read_version "$src_dir"
 
     # 启用插件编译: 插件动态库输出到 {build}/exec/plugins/
     # - AGENTXX_ENABLE_HYPERSCAN 在安卓未配置交叉编译依赖, 保持关闭 (插件会自动跳过对应条件链接)
     # - AGENTXX_ENABLE_PLUGIN_CODEGRAPH 开启 codegraph 插件 (顶层自动构建其依赖 codegraph-cpp/sqlite3)
     # 注意: 下方 cmake 参数使用续行符, 注释不能插入续行中间
-    if ! cmake -B "$abi_build_dir" -S "$src_dir" \
-        -DAGENTXX_VERSION="${AGENTXX_VERSION}" \
+    agxx_build_prepare_cmake_args "android-release" \
         -DCMAKE_SYSTEM_NAME="Android" \
         -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
         -DANDROID_ABI="$ANDROID_ABI" \
         -DANDROID_PLATFORM="$ANDROID_PLATFORM" \
         -DANDROID_STL=c++_shared \
-        -DCMAKE_BUILD_TYPE=Release \
         -DBOOST_ROOT="${target_boost_root}" \
         -DOPENSSL_ROOT_DIR="${target_openssl_root_dir}" \
-        -DXX_IS_RELEASE_D=1 \
-        -DAGENTXX_BUILD_CLIENT=ON \
-        -DAGENTXX_BUILD_TEST=OFF \
-        -DAGENTXX_ENABLE_HYPERSCAN=OFF \
-        -DAGENTXX_ENABLE_BOOST_PROCESS=ON \
-        -G Ninja; then
+        -G Ninja
+    if ! cmake -B "$abi_build_dir" -S "$src_dir" "${agxx_build_cmake_args[@]}"; then
         echo "cmake config failed!"
         exit 1
     fi

@@ -76,6 +76,10 @@ project(agentxx_project
   LANGUAGES C CXX
 )
 
+# 平台预设: -DAGENTXX_BUILD_PROFILE=<名字> 统一给出一套开关默认值
+# (见 agent/cmake/agentxx_build_profile.cmake 与 agent/script 下的构建脚本)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/agentxx_build_profile.cmake")
+
 # ccache
 find_program(CCACHE_PROGRAM ccache)
 if (CCACHE_PROGRAM)

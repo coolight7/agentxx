@@ -58,14 +58,10 @@ src_dir="$script_dir/../"
 build_dir="$script_dir/../build/cross-windows-release-build"
 cross_root="$src_dir/third_party/cross-windows"
 toolchain_dir="$cross_root/toolchain"
+source "$script_dir/deps/build_common.sh"
 
-# ===== 编译加速配置 (与 linux_release_build.sh 一致) =====
-if command -v ccache >/dev/null 2>&1; then
-    export CCACHE_DIR="${CCACHE_DIR:-$HOME/.cache/ccache-agentxx}"
-    export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-3G}"
-    export CCACHE_COMPRESS="${CCACHE_COMPRESS:-1}"
-    export CCACHE_BASEDIR="${CCACHE_BASEDIR:-$(cd "$src_dir" && pwd)}"
-fi
+# ===== 编译加速配置 (ccache; 缓存目录/大小可用环境变量覆盖) =====
+agxx_build_setup_ccache "$src_dir"
 AGENTXX_BUILD_PARALLEL="${AGENTXX_BUILD_PARALLEL:-$(nproc)}"
 
 # ===== 本地工具链配置 =====
@@ -763,31 +759,15 @@ echo "[toolchain] $TOOLCHAIN_FILE"
 cat "$TOOLCHAIN_FILE"
 
 # ===== 读取统一版本号 (agent/VERSION) =====
-_ver_file="$src_dir/VERSION"
-if [[ ! -f "$_ver_file" ]]; then
-    _ver_file="$src_dir/../VERSION"
-fi
-if [[ -f "$_ver_file" ]]; then
-    AGENTXX_VERSION="${AGENTXX_VERSION:-$(head -n 1 "$_ver_file" | tr -d '[:space:]')}"
-fi
-echo "[version] Agentxx version: ${AGENTXX_VERSION:-0.1.0}"
+agxx_build_read_version "$src_dir"
 
 # ===== CMake 配置 =====
-cmake -B "$build_dir" -S "$src_dir" \
-    -DAGENTXX_VERSION="${AGENTXX_VERSION}" \
+agxx_build_prepare_cmake_args "cross-windows-release" \
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
     -DBOOST_ROOT="${BOOST_ROOT}" \
     -DOPENSSL_ROOT_DIR="${OPENSSL_ROOT_DIR}" \
-    -DAGENTXX_BUILD_CLIENT=ON \
-    -DAGENTXX_BUILD_TEST=ON \
-    -DAGENTXX_BUILD_BENCHMARK=ON \
-    -DAGENTXX_ENABLE_HYPERSCAN=OFF \
-    -DAGENTXX_ENABLE_BOOST_PROCESS=ON \
-    -DAGENTXX_LINKER=bfd \
-    -DXX_IS_RELEASE_D=1 \
     "${CMAKE_GENERATOR_ARGS[@]}"
+cmake -B "$build_dir" -S "$src_dir" "${agxx_build_cmake_args[@]}"
 
 if [[ $? -ne 0 ]]; then
     echo "cmake config failed!"

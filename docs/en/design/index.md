@@ -487,6 +487,15 @@ bash agent/script/cross_android_release_build.sh
 
 Compilation artifacts output to the `agent/build/{platform}-{mode}/exec/` directory.
 
+Build profiles: platform build scripts pass only `-DAGENTXX_BUILD_PROFILE=<name>` plus platform-specific
+arguments (toolchain, dependency paths, generator). Shared switch defaults live in
+`agent/cmake/agentxx_build_profile.cmake`: `linux-debug`, `linux-release`, `macos-debug`,
+`macos-release`, `macos-x64-release`, `ios-release`, `android-release`, `cross-windows-release`,
+`windows-debug`, `windows-release`. Explicit `-D` arguments (or values already in the build cache)
+take precedence over the profile; `agent/script/deps/build_common.sh` holds the shell scripts'
+shared version lookup, ccache setup, environment checks, CMake argument generation and macOS
+strip/resign steps.
+
 ### Running Tests
 
 ```bash
@@ -1918,8 +1927,14 @@ agent/
 │   └── agentxx_text_selection_monitor/ # Text selection event listener plugin (Windows UI Automation only)
 │
 └── script/                       # Build and test scripts
+    ├── deps/
+    │   └── build_common.sh       # Shared shell build steps (version / ccache / env checks / CMake args / strip)
     ├── linux_debug_build.sh
     ├── linux_release_build.sh
+    ├── macos_debug_build.sh
+    ├── macos_release_build.sh
+    ├── macos_x64_release_build.sh
+    ├── ios_release_build.sh
     ├── windows_debug_build.bat
     ├── windows_release_build.bat
     ├── cross_windows_release_build.sh

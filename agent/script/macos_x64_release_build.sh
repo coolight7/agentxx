@@ -21,6 +21,7 @@ src_dir="$script_dir/../"
 build_dir="$script_dir/../build/macos-release-x86_64"
 toolchain_file="$build_dir/macos-x86_64.toolchain.cmake"
 third_party_dir="$src_dir/third_party"
+source "$script_dir/deps/build_common.sh"
 
 # 本机已是 Intel: x86_64 就是本机架构, 走常规脚本
 if [[ "$(uname -m)" != "arm64" && "$(uname -m)" != "aarch64" ]]; then
@@ -116,15 +117,8 @@ if [[ ! -f "$OPENSSL_ROOT_DIR/include/openssl/opensslv.h" ]]; then
     exit 1
 fi
 
-# ===== 版本号 =====
-_ver_file="$src_dir/VERSION"
-if [[ ! -f "$_ver_file" ]]; then
-    _ver_file="$src_dir/../VERSION"
-fi
-if [[ -f "$_ver_file" ]]; then
-    AGENTXX_VERSION="${AGENTXX_VERSION:-$(head -n 1 "$_ver_file" | tr -d '[:space:]')}"
-fi
-echo "[version] Agentxx version: ${AGENTXX_VERSION:-0.1.0}"
+# ===== 读取统一版本号 (agent/VERSION) =====
+agxx_build_read_version "$src_dir"
 
 # ===== 工具链文件 =====
 mkdir -p "$build_dir"
@@ -135,21 +129,18 @@ EOF
 
 # ===== 配置 + 编译 + 安装 =====
 # hyperscan 关闭: 上游只有 x86 后端, 交叉构建还要 ragel; 需要时在 Intel 上原生编译
-cmake -B "$build_dir" -S "$src_dir" \
+agxx_build_prepare_cmake_args "macos-x64-release" \
     -DCMAKE_TOOLCHAIN_FILE="$toolchain_file" \
-    -DAGENTXX_VERSION="${AGENTXX_VERSION}" \
-    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
     -DBOOST_ROOT="$BOOST_ROOT" \
-    -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
-    -DAGENTXX_BUILD_CLIENT=ON \
-    -DAGENTXX_BUILD_TEST="${AGENTXX_BUILD_TEST:-OFF}" \
-    -DAGENTXX_BUILD_BENCHMARK="${AGENTXX_BUILD_BENCHMARK:-ON}" \
-    -DAGENTXX_ENABLE_HYPERSCAN=OFF \
-    -DAGENTXX_ENABLE_BOOST_PROCESS=ON \
-    -DXX_IS_RELEASE_D=1 \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DAGENTXX_ENABLE_MIMALLOC=OFF \
-    -DAGENTXX_MIMALLOC_LINK=STATIC
+    -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR"
+if [[ -n "${AGENTXX_BUILD_TEST:-}" ]]; then
+    agxx_build_cmake_args+=(-DAGENTXX_BUILD_TEST="${AGENTXX_BUILD_TEST}")
+fi
+if [[ -n "${AGENTXX_BUILD_BENCHMARK:-}" ]]; then
+    agxx_build_cmake_args+=(-DAGENTXX_BUILD_BENCHMARK="${AGENTXX_BUILD_BENCHMARK}")
+fi
+cmake -B "$build_dir" -S "$src_dir" "${agxx_build_cmake_args[@]}"
+
 if [[ $? -ne 0 ]]; then
     echo "cmake config failed!"
     exit 1
@@ -169,31 +160,7 @@ if [[ $? -ne 0 ]]; then
 fi
 
 # ===== 裁剪符号 (x86_64 产物同样需要 ad-hoc 签名才能在本机 Rosetta 下运行) =====
-_strip_resign() {
-    local _f="$1"
-    [[ -f "$_f" ]] || return 0
-    strip -S -x "$_f" || {
-        echo "ERROR: strip 失败: $_f"
-        return 1
-    }
-    if command -v codesign >/dev/null 2>&1; then
-        codesign --force --sign - "$_f" || {
-            echo "ERROR: codesign 失败: $_f"
-            return 1
-        }
-    fi
-}
-if [[ "${AGENTXX_SKIP_STRIP:-0}" != "1" ]]; then
-    echo "[strip] strip + ad-hoc resign release artifacts"
-    _strip_resign "$build_dir/exec/agentxx"
-    _strip_resign "$build_dir/exec/agentxx_test"
-    _strip_resign "$build_dir/exec/agentxx_benchmark"
-    _strip_resign "$build_dir/exec/libagentxx.dylib"
-    while IFS= read -r _f; do
-        _strip_resign "$_f"
-    done < <(find "$build_dir/exec/" -type f \( -name "*.dylib" -o -name "*.so" \) 2>/dev/null)
-    unset _f
-fi
-unset -f _strip_resign
+# ===== 裁剪符号并重新签名 (见 deps/build_common.sh) =====
+agxx_build_strip_resign "$build_dir/exec"
 
 echo "[done] x86_64 release 产物: $build_dir/exec"

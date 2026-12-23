@@ -1798,8 +1798,31 @@
   `checkGeneratedKitConsistency` 改为解析多行 TEMPLATES 并检查每个组件一行，新增 3 组展开器
   用例（嵌套映射换名、逐项遍历外层项、`$` 非变量名文本保留）；`git ls-files --eol` 改动文件
   均为 `w/lf`。
-- 未完成（转入后续批次或另开任务）：W-1（公共构建参数/预设，11 个脚本统一参数生成）、
-  W-3（依赖清单、校验和与固定提交，llvm-mingw 与 Boost-for-Android 等）、W-7 的各平台实际
+- 公共构建参数与平台预设（W-1）：新增 `agent/cmake/agentxx_build_profile.cmake`，10 个配置
+  （`linux-debug` / `linux-release` / `macos-debug` / `macos-release` / `macos-x64-release` /
+  `ios-release` / `android-release` / `cross-windows-release` / `windows-debug` /
+  `windows-release`）集中给出 `BUILD_CLIENT` / `BUILD_TEST` / `BUILD_BENCHMARK` / `HYPERSCAN` /
+  `BOOST_PROCESS` / `PCH` / `XX_IS_RELEASE_D` / `CMAKE_BUILD_TYPE` / `MIMALLOC` /
+  `MIMALLOC_LINK` / `PLUGIN_CODEGRAPH` / `LINKER` 的默认值，只在缓存未定义时写入（显式
+  `-D` 与已有缓存优先），未知配置报错并列出可用名；`agent/CMakeLists.txt` 在 `project` 后引入。
+  新增 `agent/script/deps/build_common.sh`：`agxx_build_read_version`、
+  `agxx_build_setup_ccache`、`agxx_build_env_check`、`agxx_build_prepare_cmake_args`（有
+  `AGENTXX_ENABLE_MIMALLOC` / `AGENTXX_MIMALLOC_LINK` / `AGENTXX_ENABLE_HYPERSCAN` 时追加显式
+  `-D`）与 `agxx_build_strip_resign`。8 个 shell 构建脚本（linux debug/release、macos
+  debug/release/x64、ios、cross android、cross windows）改为 source 公共函数并只保留平台步骤；
+  `win_env.ps1` 的环境文件补 `AGENTXX_VERSION`（调用方设置或读 `agent/VERSION`，缺省
+  `0.1.0`）；两个 Windows bat 删除重复的公共开关与版本读取，改传
+  `-DAGENTXX_BUILD_PROFILE=windows-debug|windows-release`、`-DAGENTXX_VERSION` 与
+  `AGENTXX_EXTRA_CMAKE_ARGS`（可按环境变量覆盖 hyper / mimalloc 开关）。
+- 验证（W-1）：CMake 配置按 `windows-debug`、`ios-release` 套用后开关与类型符合预期，未知配置
+  报错并列出 10 个名字；`windows_debug_build.bat --quick test` 通过，构建目录 `CMakeCache.txt`
+  出现 `AGENTXX_BUILD_PROFILE=windows-debug` 与对应开关；`bash -n` 检查 8 个 shell 构建脚本、
+  `build_common.sh` 与 `libbuild.sh` 通过；WSL 下实测 `agxx_build_read_version` 与
+  `agxx_build_prepare_cmake_args` 生成参数数组；`win_env.ps1 env` 输出含
+  `AGENTXX_BUILD_PARALLEL` 与 `AGENTXX_VERSION`；中英文 `design/index.md` 补 profile 与
+  `build_common.sh` 说明。
+- 未完成（转入后续批次或另开任务）：W-3（依赖清单、校验和与固定提交，llvm-mingw 与
+  Boost-for-Android 等）、W-7 的各平台实际
   跑 `gate --build`（Windows 顶层目标带 BUILD_ALWAYS 外部工程，整跑耗时长，本次只跑了
   不带 `--build` 的检查流程）、
   W-11 中 `gate.sh` / `check_sdk_negative_compile.sh` 维持
