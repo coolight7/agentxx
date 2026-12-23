@@ -113,6 +113,16 @@ inline std::string toLower(std::string_view sv) {
     return result;
 }
 
+/// 三角函数输入换算: 角度制按弧度计算
+inline double angleToRadians(double value, AngleUnit unit) {
+    return unit == AngleUnit::Degrees ? value * std::numbers::pi_v<double> / 180.0 : value;
+}
+
+/// 反三角函数输出换算: 弧度结果按当前角度单位输出
+inline double angleFromRadians(double value, AngleUnit unit) {
+    return unit == AngleUnit::Degrees ? value * 180.0 / std::numbers::pi_v<double> : value;
+}
+
 /// 阶乘计算
 inline double calculateFactorial(double n, size_t pos) {
     if (n < 0.0) {
@@ -196,6 +206,51 @@ inline int64_t lcm(int64_t a, int64_t b) {
     return (std::abs(a) / gcd(a, b)) * std::abs(b);
 }
 
+/// 运算符写法表
+///
+/// 两字符写法排在单字符写法前面, 扫描时按表顺序先到先得; `second` 为 0 表示单字符。
+/// `=` 的写法在表里只认 `==` 与单字符两种, 和原有实现保持同样结果。
+struct OperatorRule {
+    char        first;
+    char        second;
+    TokenType   type;
+    const char* text;
+};
+
+constexpr OperatorRule kOperatorRules[] = {
+    {'*', '*', TokenType::StarStar, "**"},
+    {'/', '/', TokenType::DoubleSlash, "//"},
+    {'!', '=', TokenType::Ne, "!="},
+    {'&', '&', TokenType::DoubleAmpersand, "&&"},
+    {'|', '|', TokenType::DoublePipe, "||"},
+    {'<', '<', TokenType::Shl, "<<"},
+    {'<', '=', TokenType::Le, "<="},
+    {'<', '>', TokenType::Ne, "<>"},
+    {'>', '>', TokenType::Shr, ">>"},
+    {'>', '=', TokenType::Ge, ">="},
+    {'=', '=', TokenType::Eq, "=="},
+    {'+', 0, TokenType::Plus, "+"},
+    {'-', 0, TokenType::Minus, "-"},
+    {'*', 0, TokenType::Star, "*"},
+    {'/', 0, TokenType::Slash, "/"},
+    {'%', 0, TokenType::Percent, "%"},
+    {'^', 0, TokenType::Caret, "^"},
+    {'!', 0, TokenType::Exclamation, "!"},
+    {'~', 0, TokenType::Tilde, "~"},
+    {'&', 0, TokenType::Ampersand, "&"},
+    {'|', 0, TokenType::Pipe, "|"},
+    {'<', 0, TokenType::Lt, "<"},
+    {'>', 0, TokenType::Gt, ">"},
+    {'=', 0, TokenType::Eq, "=="},
+    {'?', 0, TokenType::Question, "?"},
+    {':', 0, TokenType::Colon, ":"},
+    {'(', 0, TokenType::LParen, "("},
+    {')', 0, TokenType::RParen, ")"},
+    {'[', 0, TokenType::LBracket, "["},
+    {']', 0, TokenType::RBracket, "]"},
+    {',', 0, TokenType::Comma, ","},
+};
+
 /// 词法分析器 (Lexer)
 class Lexer {
 public:
@@ -230,118 +285,27 @@ public:
                 continue;
             }
 
-            // 处理双字符或单字符运算符
+            // 处理双字符或单字符运算符 (两字符写法排在表的前面)
             size_t cur_pos = pos_;
-            if (c == '+') {
-                raw_tokens.push_back(Token{TokenType::Plus, 0.0, "+", cur_pos});
-                ++pos_;
-            } else if (c == '-') {
-                raw_tokens.push_back(Token{TokenType::Minus, 0.0, "-", cur_pos});
-                ++pos_;
-            } else if (c == '*') {
-                if (pos_ + 1 < input_.size() && input_[pos_ + 1] == '*') {
-                    raw_tokens.push_back(Token{TokenType::StarStar, 0.0, "**", cur_pos});
+            bool   matched = false;
+            for (const auto& rule : kOperatorRules) {
+                if (c != rule.first) {
+                    continue;
+                }
+                if (rule.second != 0) {
+                    if (pos_ + 1 >= input_.size() || input_[pos_ + 1] != rule.second) {
+                        continue;
+                    }
+                    raw_tokens.push_back(Token{rule.type, 0.0, rule.text, cur_pos});
                     pos_ += 2;
                 } else {
-                    raw_tokens.push_back(Token{TokenType::Star, 0.0, "*", cur_pos});
+                    raw_tokens.push_back(Token{rule.type, 0.0, rule.text, cur_pos});
                     ++pos_;
                 }
-            } else if (c == '/') {
-                if (pos_ + 1 < input_.size() && input_[pos_ + 1] == '/') {
-                    raw_tokens.push_back(Token{TokenType::DoubleSlash, 0.0, "//", cur_pos});
-                    pos_ += 2;
-                } else {
-                    raw_tokens.push_back(Token{TokenType::Slash, 0.0, "/", cur_pos});
-                    ++pos_;
-                }
-            } else if (c == '%') {
-                raw_tokens.push_back(Token{TokenType::Percent, 0.0, "%", cur_pos});
-                ++pos_;
-            } else if (c == '^') {
-                raw_tokens.push_back(Token{TokenType::Caret, 0.0, "^", cur_pos});
-                ++pos_;
-            } else if (c == '!') {
-                if (pos_ + 1 < input_.size() && input_[pos_ + 1] == '=') {
-                    raw_tokens.push_back(Token{TokenType::Ne, 0.0, "!=", cur_pos});
-                    pos_ += 2;
-                } else {
-                    raw_tokens.push_back(Token{TokenType::Exclamation, 0.0, "!", cur_pos});
-                    ++pos_;
-                }
-            } else if (c == '~') {
-                raw_tokens.push_back(Token{TokenType::Tilde, 0.0, "~", cur_pos});
-                ++pos_;
-            } else if (c == '&') {
-                if (pos_ + 1 < input_.size() && input_[pos_ + 1] == '&') {
-                    raw_tokens.push_back(Token{TokenType::DoubleAmpersand, 0.0, "&&", cur_pos});
-                    pos_ += 2;
-                } else {
-                    raw_tokens.push_back(Token{TokenType::Ampersand, 0.0, "&", cur_pos});
-                    ++pos_;
-                }
-            } else if (c == '|') {
-                if (pos_ + 1 < input_.size() && input_[pos_ + 1] == '|') {
-                    raw_tokens.push_back(Token{TokenType::DoublePipe, 0.0, "||", cur_pos});
-                    pos_ += 2;
-                } else {
-                    raw_tokens.push_back(Token{TokenType::Pipe, 0.0, "|", cur_pos});
-                    ++pos_;
-                }
-            } else if (c == '<') {
-                if (pos_ + 1 < input_.size() && input_[pos_ + 1] == '<') {
-                    raw_tokens.push_back(Token{TokenType::Shl, 0.0, "<<", cur_pos});
-                    pos_ += 2;
-                } else if (pos_ + 1 < input_.size() && input_[pos_ + 1] == '=') {
-                    raw_tokens.push_back(Token{TokenType::Le, 0.0, "<=", cur_pos});
-                    pos_ += 2;
-                } else if (pos_ + 1 < input_.size() && input_[pos_ + 1] == '>') {
-                    raw_tokens.push_back(Token{TokenType::Ne, 0.0, "<>", cur_pos});
-                    pos_ += 2;
-                } else {
-                    raw_tokens.push_back(Token{TokenType::Lt, 0.0, "<", cur_pos});
-                    ++pos_;
-                }
-            } else if (c == '>') {
-                if (pos_ + 1 < input_.size() && input_[pos_ + 1] == '>') {
-                    raw_tokens.push_back(Token{TokenType::Shr, 0.0, ">>", cur_pos});
-                    pos_ += 2;
-                } else if (pos_ + 1 < input_.size() && input_[pos_ + 1] == '=') {
-                    raw_tokens.push_back(Token{TokenType::Ge, 0.0, ">=", cur_pos});
-                    pos_ += 2;
-                } else {
-                    raw_tokens.push_back(Token{TokenType::Gt, 0.0, ">", cur_pos});
-                    ++pos_;
-                }
-            } else if (c == '=') {
-                if (pos_ + 1 < input_.size() && input_[pos_ + 1] == '=') {
-                    raw_tokens.push_back(Token{TokenType::Eq, 0.0, "==", cur_pos});
-                    pos_ += 2;
-                } else {
-                    raw_tokens.push_back(Token{TokenType::Eq, 0.0, "==", cur_pos});
-                    ++pos_;
-                }
-            } else if (c == '?') {
-                raw_tokens.push_back(Token{TokenType::Question, 0.0, "?", cur_pos});
-                ++pos_;
-            } else if (c == ':') {
-                raw_tokens.push_back(Token{TokenType::Colon, 0.0, ":", cur_pos});
-                ++pos_;
-            } else if (c == '(') {
-                raw_tokens.push_back(Token{TokenType::LParen, 0.0, "(", cur_pos});
-                ++pos_;
-            } else if (c == ')') {
-                raw_tokens.push_back(Token{TokenType::RParen, 0.0, ")", cur_pos});
-                ++pos_;
-            } else if (c == '[') {
-                raw_tokens.push_back(Token{TokenType::LBracket, 0.0, "[", cur_pos});
-                ++pos_;
-            } else if (c == ']') {
-                raw_tokens.push_back(Token{TokenType::RBracket, 0.0, "]", cur_pos});
-                ++pos_;
-            } else if (c == ',') {
-                raw_tokens.push_back(Token{TokenType::Comma, 0.0, ",", cur_pos});
-                ++pos_;
-            } else {
+                matched = true;
+                break;
+            }
+            if (!matched) {
                 throw MathEvalException(fmt::format("Unexpected character '{}'", c), pos_ + 1);
             }
         }
@@ -972,7 +936,7 @@ private:
         throw MathEvalException(fmt::format("Unexpected token '{}'", tok.text), tok.pos + 1);
     }
 
-    int64_t toInt64(double val, std::string_view desc, size_t pos = 0) {
+    static int64_t toInt64(double val, std::string_view desc, size_t pos = 0) {
         if (std::isnan(val) || std::isinf(val)) {
             throw MathEvalException(
                 fmt::format("Invalid value for {}: non-finite number", desc),
@@ -1011,496 +975,653 @@ private:
         throw MathEvalException(fmt::format("Unknown constant or identifier '{}'", name), pos + 1);
     }
 
-    double evaluateFunction(std::string_view name, const std::vector<double>& args, size_t pos) {
-        std::string lower = toLower(name);
+    /// 数学函数的统一实现签名: 收参数数组、参数个数、当前角度单位与函数名位置
+    using MathFunction = double (*)(const double* args, size_t count, AngleUnit unit, size_t pos);
 
-        auto checkArgs = [&](size_t expected) {
-            if (args.size() != expected) {
+    double evaluateFunction(std::string_view name, const std::vector<double>& args, size_t pos) {
+        struct FunctionEntry {
+            std::string_view name;
+            std::string_view alias; // 空表示没有别名
+            uint8_t          minArgs;
+            uint8_t          maxArgs;
+            MathFunction     fn;
+        };
+        constexpr uint8_t kAnyArgs = 255;
+
+        // 函数表: 参数个数范围统一在查表后检查, 实现只处理取值本身
+        static const FunctionEntry kFunctions[] = {
+            // 基础数学函数
+            {"abs",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) { return std::abs(a[0]); }},
+            {"floor",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) { return std::floor(a[0]); }},
+            {"ceil",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) { return std::ceil(a[0]); }},
+            {"round",
+             "",
+             1,
+             2,
+             [](const double* a, size_t n, AngleUnit, size_t pos) {
+                 if (n == 1) {
+                     return std::round(a[0]);
+                 }
+                 int64_t decimals = toInt64(a[1], "round decimal places", pos);
+                 double  factor   = std::pow(10.0, static_cast<double>(decimals));
+                 return std::round(a[0] * factor) / factor;
+             }},
+            {"trunc",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) { return std::trunc(a[0]); }},
+            {"sign",
+             "sgn",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) {
+                 if (a[0] > 0.0) {
+                     return 1.0;
+                 }
+                 if (a[0] < 0.0) {
+                     return -1.0;
+                 }
+                 return 0.0;
+             }},
+
+            // 幂与根号
+            {"sqrt",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 if (a[0] < 0.0) {
+                     throw MathEvalException(
+                         fmt::format("Domain error: sqrt of negative value ({})", a[0]),
+                         pos + 1
+                     );
+                 }
+                 return std::sqrt(a[0]);
+             }},
+            {"cbrt",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) { return std::cbrt(a[0]); }},
+            {"root",
+             "",
+             2,
+             2,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 double x = a[0];
+                 double n = a[1];
+                 if (n == 0.0) {
+                     throw MathEvalException("0th root is undefined", pos + 1);
+                 }
+                 if (x < 0.0 && std::fmod(n, 2.0) == 0.0) {
+                     throw MathEvalException(
+                         fmt::format("Domain error: even root of negative value ({})", x),
+                         pos + 1
+                     );
+                 }
+                 if (x < 0.0) {
+                     return -std::pow(-x, 1.0 / n);
+                 }
+                 return std::pow(x, 1.0 / n);
+             }},
+            {"pow",
+             "",
+             2,
+             2,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 if (a[0] < 0.0 && std::abs(a[1] - std::round(a[1])) > 1e-9) {
+                     throw MathEvalException(
+                         "Domain error: pow with negative base and fractional exponent",
+                         pos + 1
+                     );
+                 }
+                 return std::pow(a[0], a[1]);
+             }},
+            {"exp",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) { return std::exp(a[0]); }},
+            {"exp2",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) { return std::exp2(a[0]); }},
+            {"expm1",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) { return std::expm1(a[0]); }},
+
+            // 对数
+            {"ln",
+             "log",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 if (a[0] <= 0.0) {
+                     throw MathEvalException(
+                         fmt::format("Domain error: ln of non-positive value ({})", a[0]),
+                         pos + 1
+                     );
+                 }
+                 return std::log(a[0]);
+             }},
+            {"log10",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 if (a[0] <= 0.0) {
+                     throw MathEvalException(
+                         fmt::format("Domain error: log10 of non-positive value ({})", a[0]),
+                         pos + 1
+                     );
+                 }
+                 return std::log10(a[0]);
+             }},
+            {"log2",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 if (a[0] <= 0.0) {
+                     throw MathEvalException(
+                         fmt::format("Domain error: log2 of non-positive value ({})", a[0]),
+                         pos + 1
+                     );
+                 }
+                 return std::log2(a[0]);
+             }},
+            {"logb",
+             "logn",
+             2,
+             2,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 double x    = a[0];
+                 double base = a[1];
+                 if (x <= 0.0 || base <= 0.0 || std::abs(base - 1.0) < 1e-12) {
+                     throw MathEvalException(
+                         "Domain error: invalid base or argument for log",
+                         pos + 1
+                     );
+                 }
+                 return std::log(x) / std::log(base);
+             }},
+            {"log1p",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 if (a[0] <= -1.0) {
+                     throw MathEvalException("Domain error: log1p argument must be > -1", pos + 1);
+                 }
+                 return std::log1p(a[0]);
+             }},
+
+            // 角度转换
+            {"rad",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) {
+                 return a[0] * std::numbers::pi_v<double> / 180.0;
+             }},
+            {"deg",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) {
+                 return a[0] * 180.0 / std::numbers::pi_v<double>;
+             }},
+
+            // 三角函数 (受当前角度单位控制)
+            {"sin",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit unit, size_t) {
+                 return std::sin(angleToRadians(a[0], unit));
+             }},
+            {"cos",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit unit, size_t) {
+                 return std::cos(angleToRadians(a[0], unit));
+             }},
+            {"tan",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit unit, size_t) {
+                 return std::tan(angleToRadians(a[0], unit));
+             }},
+            {"asin",
+             "arcsin",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit unit, size_t pos) {
+                 if (a[0] < -1.0 || a[0] > 1.0) {
+                     throw MathEvalException(
+                         fmt::format("Domain error: asin argument {} out of range [-1, 1]", a[0]),
+                         pos + 1
+                     );
+                 }
+                 return angleFromRadians(std::asin(a[0]), unit);
+             }},
+            {"acos",
+             "arccos",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit unit, size_t pos) {
+                 if (a[0] < -1.0 || a[0] > 1.0) {
+                     throw MathEvalException(
+                         fmt::format("Domain error: acos argument {} out of range [-1, 1]", a[0]),
+                         pos + 1
+                     );
+                 }
+                 return angleFromRadians(std::acos(a[0]), unit);
+             }},
+            {"atan",
+             "arctan",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit unit, size_t) {
+                 return angleFromRadians(std::atan(a[0]), unit);
+             }},
+            {"atan2",
+             "",
+             2,
+             2,
+             [](const double* a, size_t, AngleUnit unit, size_t) {
+                 return angleFromRadians(std::atan2(a[0], a[1]), unit);
+             }},
+
+            // 显式角度制三角函数 (sind, cosd, tand, asind, acosd, atand)
+            {"sind",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) {
+                 return std::sin(a[0] * std::numbers::pi_v<double> / 180.0);
+             }},
+            {"cosd",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) {
+                 return std::cos(a[0] * std::numbers::pi_v<double> / 180.0);
+             }},
+            {"tand",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) {
+                 return std::tan(a[0] * std::numbers::pi_v<double> / 180.0);
+             }},
+            {"asind",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 if (a[0] < -1.0 || a[0] > 1.0) {
+                     throw MathEvalException(
+                         fmt::format("Domain error: asind argument {} out of range [-1, 1]", a[0]),
+                         pos + 1
+                     );
+                 }
+                 return std::asin(a[0]) * 180.0 / std::numbers::pi_v<double>;
+             }},
+            {"acosd",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 if (a[0] < -1.0 || a[0] > 1.0) {
+                     throw MathEvalException(
+                         fmt::format("Domain error: acosd argument {} out of range [-1, 1]", a[0]),
+                         pos + 1
+                     );
+                 }
+                 return std::acos(a[0]) * 180.0 / std::numbers::pi_v<double>;
+             }},
+            {"atand",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) {
+                 return std::atan(a[0]) * 180.0 / std::numbers::pi_v<double>;
+             }},
+
+            // 双曲函数
+            {"sinh",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) { return std::sinh(a[0]); }},
+            {"cosh",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) { return std::cosh(a[0]); }},
+            {"tanh",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) { return std::tanh(a[0]); }},
+            {"asinh",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) { return std::asinh(a[0]); }},
+            {"acosh",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 if (a[0] < 1.0) {
+                     throw MathEvalException(
+                         fmt::format("Domain error: acosh argument {} < 1", a[0]),
+                         pos + 1
+                     );
+                 }
+                 return std::acosh(a[0]);
+             }},
+            {"atanh",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 if (a[0] <= -1.0 || a[0] >= 1.0) {
+                     throw MathEvalException(
+                         fmt::format(
+                             "Domain error: atanh argument {} out of range (-1, 1)",
+                             a[0]
+                         ),
+                         pos + 1
+                     );
+                 }
+                 return std::atanh(a[0]);
+             }},
+
+            // 组合与阶乘
+            {"fact",
+             "factorial",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 return calculateFactorial(a[0], pos + 1);
+             }},
+            {"comb",
+             "ncr",
+             2,
+             2,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 int64_t n = toInt64(a[0], "comb n", pos);
+                 int64_t r = toInt64(a[1], "comb r", pos);
+                 return calculateComb(n, r, pos + 1);
+             }},
+            {"perm",
+             "npr",
+             2,
+             2,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 int64_t n = toInt64(a[0], "perm n", pos);
+                 int64_t r = toInt64(a[1], "perm r", pos);
+                 return calculatePerm(n, r, pos + 1);
+             }},
+            {"gcd",
+             "",
+             2,
+             kAnyArgs,
+             [](const double* a, size_t n, AngleUnit, size_t pos) {
+                 int64_t g = toInt64(a[0], "gcd arg", pos);
+                 for (size_t i = 1; i < n; ++i) {
+                     g = gcd(g, toInt64(a[i], "gcd arg", pos));
+                 }
+                 return static_cast<double>(g);
+             }},
+            {"lcm",
+             "",
+             2,
+             kAnyArgs,
+             [](const double* a, size_t n, AngleUnit, size_t pos) {
+                 int64_t l = toInt64(a[0], "lcm arg", pos);
+                 for (size_t i = 1; i < n; ++i) {
+                     l = lcm(l, toInt64(a[i], "lcm arg", pos));
+                 }
+                 return static_cast<double>(l);
+             }},
+            {"mod",
+             "fmod",
+             2,
+             2,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 if (a[1] == 0.0) {
+                     throw MathEvalException("Modulo by zero", pos + 1);
+                 }
+                 return std::fmod(a[0], a[1]);
+             }},
+            {"rem",
+             "remainder",
+             2,
+             2,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 if (a[1] == 0.0) {
+                     throw MathEvalException("Remainder by zero", pos + 1);
+                 }
+                 return std::remainder(a[0], a[1]);
+             }},
+
+            // 统计 / 多参数函数
+            {"min",
+             "",
+             1,
+             kAnyArgs,
+             [](const double* a, size_t n, AngleUnit, size_t) {
+                 return *std::min_element(a, a + n);
+             }},
+            {"max",
+             "",
+             1,
+             kAnyArgs,
+             [](const double* a, size_t n, AngleUnit, size_t) {
+                 return *std::max_element(a, a + n);
+             }},
+            {"sum",
+             "",
+             0,
+             kAnyArgs,
+             [](const double* a, size_t n, AngleUnit, size_t) {
+                 if (n == 0) {
+                     return 0.0;
+                 }
+                 return std::accumulate(a, a + n, 0.0);
+             }},
+            {"avg",
+             "mean",
+             1,
+             kAnyArgs,
+             [](const double* a, size_t n, AngleUnit, size_t) {
+                 return std::accumulate(a, a + n, 0.0) / static_cast<double>(n);
+             }},
+            {"hypot",
+             "",
+             0,
+             kAnyArgs,
+             [](const double* a, size_t n, AngleUnit, size_t) {
+                 double sum_sq = 0.0;
+                 for (size_t i = 0; i < n; ++i) {
+                     sum_sq += a[i] * a[i];
+                 }
+                 return std::sqrt(sum_sq);
+             }},
+            {"clamp",
+             "",
+             3,
+             3,
+             [](const double* a, size_t, AngleUnit, size_t) {
+                 double val     = a[0];
+                 double min_val = a[1];
+                 double max_val = a[2];
+                 if (min_val > max_val) {
+                     std::swap(min_val, max_val);
+                 }
+                 return std::clamp(val, min_val, max_val);
+             }},
+
+            // 误差与特殊函数
+            {"erf",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) { return std::erf(a[0]); }},
+            {"erfc",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) { return std::erfc(a[0]); }},
+            {"gamma",
+             "tgamma",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) { return std::tgamma(a[0]); }},
+            {"lgamma",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t) { return std::lgamma(a[0]); }},
+
+            // 位运算函数
+            {"band",
+             "",
+             2,
+             kAnyArgs,
+             [](const double* a, size_t n, AngleUnit, size_t pos) {
+                 int64_t res = toInt64(a[0], "band arg", pos);
+                 for (size_t i = 1; i < n; ++i) {
+                     res &= toInt64(a[i], "band arg", pos);
+                 }
+                 return static_cast<double>(res);
+             }},
+            {"bor",
+             "",
+             2,
+             kAnyArgs,
+             [](const double* a, size_t n, AngleUnit, size_t pos) {
+                 int64_t res = toInt64(a[0], "bor arg", pos);
+                 for (size_t i = 1; i < n; ++i) {
+                     res |= toInt64(a[i], "bor arg", pos);
+                 }
+                 return static_cast<double>(res);
+             }},
+            {"bxor",
+             "xor",
+             2,
+             kAnyArgs,
+             [](const double* a, size_t n, AngleUnit, size_t pos) {
+                 int64_t res = toInt64(a[0], "bxor arg", pos);
+                 for (size_t i = 1; i < n; ++i) {
+                     res ^= toInt64(a[i], "bxor arg", pos);
+                 }
+                 return static_cast<double>(res);
+             }},
+            {"bnot",
+             "",
+             1,
+             1,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 return static_cast<double>(~toInt64(a[0], "bnot arg", pos));
+             }},
+            {"shl",
+             "",
+             2,
+             2,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 int64_t value  = toInt64(a[0], "shl value", pos);
+                 int64_t amount = toInt64(a[1], "shl amount", pos);
+                 if (amount < 0 || amount > 63) {
+                     throw MathEvalException("Shift amount out of range [0, 63]", pos + 1);
+                 }
+                 return static_cast<double>(static_cast<uint64_t>(value) << amount);
+             }},
+            {"shr",
+             "",
+             2,
+             2,
+             [](const double* a, size_t, AngleUnit, size_t pos) {
+                 int64_t value  = toInt64(a[0], "shr value", pos);
+                 int64_t amount = toInt64(a[1], "shr amount", pos);
+                 if (amount < 0 || amount > 63) {
+                     throw MathEvalException("Shift amount out of range [0, 63]", pos + 1);
+                 }
+                 return static_cast<double>(value >> amount);
+             }},
+        };
+
+        const std::string     lower = toLower(name);
+        const FunctionEntry*  entry = nullptr;
+        for (const auto& candidate : kFunctions) {
+            if (lower == candidate.name
+                || (!candidate.alias.empty() && lower == candidate.alias)) {
+                entry = &candidate;
+                break;
+            }
+        }
+        if (entry == nullptr) {
+            throw MathEvalException(fmt::format("Unknown function '{}'", name), pos + 1);
+        }
+
+        const size_t count = args.size();
+        if (count < entry->minArgs || (entry->maxArgs != kAnyArgs && count > entry->maxArgs)) {
+            if (entry->maxArgs == kAnyArgs) {
+                throw MathEvalException(
+                    fmt::format(
+                        "Function '{}' expects at least {} argument{}",
+                        entry->name,
+                        entry->minArgs,
+                        entry->minArgs == 1 ? "" : "s"
+                    ),
+                    pos + 1
+                );
+            }
+            if (entry->minArgs == entry->maxArgs) {
                 throw MathEvalException(
                     fmt::format(
                         "Function '{}' expects {} arguments, but got {}",
                         name,
-                        expected,
-                        args.size()
+                        entry->minArgs,
+                        count
                     ),
                     pos + 1
                 );
             }
-        };
-
-        auto checkArgsRange = [&](size_t min_count, size_t max_count) {
-            if (args.size() < min_count || args.size() > max_count) {
-                throw MathEvalException(
-                    fmt::format(
-                        "Function '{}' expects between {} and {} arguments, but got {}",
-                        name,
-                        min_count,
-                        max_count,
-                        args.size()
-                    ),
-                    pos + 1
-                );
-            }
-        };
-
-        // 基础数学函数
-        if (lower == "abs") {
-            checkArgs(1);
-            return std::abs(args[0]);
+            throw MathEvalException(
+                fmt::format(
+                    "Function '{}' expects between {} and {} arguments, but got {}",
+                    name,
+                    entry->minArgs,
+                    entry->maxArgs,
+                    count
+                ),
+                pos + 1
+            );
         }
-        if (lower == "floor") {
-            checkArgs(1);
-            return std::floor(args[0]);
-        }
-        if (lower == "ceil") {
-            checkArgs(1);
-            return std::ceil(args[0]);
-        }
-        if (lower == "round") {
-            checkArgsRange(1, 2);
-            if (args.size() == 1) {
-                return std::round(args[0]);
-            }
-            int64_t decimals = toInt64(args[1], "round decimal places", pos);
-            double  factor   = std::pow(10.0, static_cast<double>(decimals));
-            return std::round(args[0] * factor) / factor;
-        }
-        if (lower == "trunc") {
-            checkArgs(1);
-            return std::trunc(args[0]);
-        }
-        if (lower == "sign" || lower == "sgn") {
-            checkArgs(1);
-            if (args[0] > 0.0) {
-                return 1.0;
-            }
-            if (args[0] < 0.0) {
-                return -1.0;
-            }
-            return 0.0;
-        }
-
-        // 幂与根号
-        if (lower == "sqrt") {
-            checkArgs(1);
-            if (args[0] < 0.0) {
-                throw MathEvalException(
-                    fmt::format("Domain error: sqrt of negative value ({})", args[0]),
-                    pos + 1
-                );
-            }
-            return std::sqrt(args[0]);
-        }
-        if (lower == "cbrt") {
-            checkArgs(1);
-            return std::cbrt(args[0]);
-        }
-        if (lower == "root") {
-            checkArgs(2);
-            double x = args[0];
-            double n = args[1];
-            if (n == 0.0) {
-                throw MathEvalException("0th root is undefined", pos + 1);
-            }
-            if (x < 0.0 && std::fmod(n, 2.0) == 0.0) {
-                throw MathEvalException(
-                    fmt::format("Domain error: even root of negative value ({})", x),
-                    pos + 1
-                );
-            }
-            if (x < 0.0) {
-                return -std::pow(-x, 1.0 / n);
-            }
-            return std::pow(x, 1.0 / n);
-        }
-        if (lower == "pow") {
-            checkArgs(2);
-            if (args[0] < 0.0 && std::abs(args[1] - std::round(args[1])) > 1e-9) {
-                throw MathEvalException(
-                    "Domain error: pow with negative base and fractional exponent",
-                    pos + 1
-                );
-            }
-            return std::pow(args[0], args[1]);
-        }
-        if (lower == "exp") {
-            checkArgs(1);
-            return std::exp(args[0]);
-        }
-        if (lower == "exp2") {
-            checkArgs(1);
-            return std::exp2(args[0]);
-        }
-        if (lower == "expm1") {
-            checkArgs(1);
-            return std::expm1(args[0]);
-        }
-
-        // 对数
-        if (lower == "ln" || lower == "log") {
-            checkArgs(1);
-            if (args[0] <= 0.0) {
-                throw MathEvalException(
-                    fmt::format("Domain error: ln of non-positive value ({})", args[0]),
-                    pos + 1
-                );
-            }
-            return std::log(args[0]);
-        }
-        if (lower == "log10") {
-            checkArgs(1);
-            if (args[0] <= 0.0) {
-                throw MathEvalException(
-                    fmt::format("Domain error: log10 of non-positive value ({})", args[0]),
-                    pos + 1
-                );
-            }
-            return std::log10(args[0]);
-        }
-        if (lower == "log2") {
-            checkArgs(1);
-            if (args[0] <= 0.0) {
-                throw MathEvalException(
-                    fmt::format("Domain error: log2 of non-positive value ({})", args[0]),
-                    pos + 1
-                );
-            }
-            return std::log2(args[0]);
-        }
-        if (lower == "logb" || lower == "logn") {
-            checkArgs(2);
-            double x    = args[0];
-            double base = args[1];
-            if (x <= 0.0 || base <= 0.0 || std::abs(base - 1.0) < 1e-12) {
-                throw MathEvalException("Domain error: invalid base or argument for log", pos + 1);
-            }
-            return std::log(x) / std::log(base);
-        }
-        if (lower == "log1p") {
-            checkArgs(1);
-            if (args[0] <= -1.0) {
-                throw MathEvalException("Domain error: log1p argument must be > -1", pos + 1);
-            }
-            return std::log1p(args[0]);
-        }
-
-        // 角度转换
-        if (lower == "rad") {
-            checkArgs(1);
-            return args[0] * std::numbers::pi_v<double> / 180.0;
-        }
-        if (lower == "deg") {
-            checkArgs(1);
-            return args[0] * 180.0 / std::numbers::pi_v<double>;
-        }
-
-        // 三角函数 (受 angle_unit_ 控制)
-        if (lower == "sin") {
-            checkArgs(1);
-            double x = (angle_unit_ == AngleUnit::Degrees)
-                           ? (args[0] * std::numbers::pi_v<double> / 180.0)
-                           : args[0];
-            return std::sin(x);
-        }
-        if (lower == "cos") {
-            checkArgs(1);
-            double x = (angle_unit_ == AngleUnit::Degrees)
-                           ? (args[0] * std::numbers::pi_v<double> / 180.0)
-                           : args[0];
-            return std::cos(x);
-        }
-        if (lower == "tan") {
-            checkArgs(1);
-            double x = (angle_unit_ == AngleUnit::Degrees)
-                           ? (args[0] * std::numbers::pi_v<double> / 180.0)
-                           : args[0];
-            return std::tan(x);
-        }
-        if (lower == "asin" || lower == "arcsin") {
-            checkArgs(1);
-            if (args[0] < -1.0 || args[0] > 1.0) {
-                throw MathEvalException(
-                    fmt::format("Domain error: asin argument {} out of range [-1, 1]", args[0]),
-                    pos + 1
-                );
-            }
-            double res = std::asin(args[0]);
-            return (angle_unit_ == AngleUnit::Degrees) ? (res * 180.0 / std::numbers::pi_v<double>)
-                                                       : res;
-        }
-        if (lower == "acos" || lower == "arccos") {
-            checkArgs(1);
-            if (args[0] < -1.0 || args[0] > 1.0) {
-                throw MathEvalException(
-                    fmt::format("Domain error: acos argument {} out of range [-1, 1]", args[0]),
-                    pos + 1
-                );
-            }
-            double res = std::acos(args[0]);
-            return (angle_unit_ == AngleUnit::Degrees) ? (res * 180.0 / std::numbers::pi_v<double>)
-                                                       : res;
-        }
-        if (lower == "atan" || lower == "arctan") {
-            checkArgs(1);
-            double res = std::atan(args[0]);
-            return (angle_unit_ == AngleUnit::Degrees) ? (res * 180.0 / std::numbers::pi_v<double>)
-                                                       : res;
-        }
-        if (lower == "atan2") {
-            checkArgs(2);
-            double res = std::atan2(args[0], args[1]);
-            return (angle_unit_ == AngleUnit::Degrees) ? (res * 180.0 / std::numbers::pi_v<double>)
-                                                       : res;
-        }
-
-        // 显式角度三角函数 (sind, cosd, tand, asind, acosd, atand)
-        if (lower == "sind") {
-            checkArgs(1);
-            return std::sin(args[0] * std::numbers::pi_v<double> / 180.0);
-        }
-        if (lower == "cosd") {
-            checkArgs(1);
-            return std::cos(args[0] * std::numbers::pi_v<double> / 180.0);
-        }
-        if (lower == "tand") {
-            checkArgs(1);
-            return std::tan(args[0] * std::numbers::pi_v<double> / 180.0);
-        }
-        if (lower == "asind") {
-            checkArgs(1);
-            if (args[0] < -1.0 || args[0] > 1.0) {
-                throw MathEvalException(
-                    fmt::format("Domain error: asind argument {} out of range [-1, 1]", args[0]),
-                    pos + 1
-                );
-            }
-            return std::asin(args[0]) * 180.0 / std::numbers::pi_v<double>;
-        }
-        if (lower == "acosd") {
-            checkArgs(1);
-            if (args[0] < -1.0 || args[0] > 1.0) {
-                throw MathEvalException(
-                    fmt::format("Domain error: acosd argument {} out of range [-1, 1]", args[0]),
-                    pos + 1
-                );
-            }
-            return std::acos(args[0]) * 180.0 / std::numbers::pi_v<double>;
-        }
-        if (lower == "atand") {
-            checkArgs(1);
-            return std::atan(args[0]) * 180.0 / std::numbers::pi_v<double>;
-        }
-
-        // 双曲函数
-        if (lower == "sinh") {
-            checkArgs(1);
-            return std::sinh(args[0]);
-        }
-        if (lower == "cosh") {
-            checkArgs(1);
-            return std::cosh(args[0]);
-        }
-        if (lower == "tanh") {
-            checkArgs(1);
-            return std::tanh(args[0]);
-        }
-        if (lower == "asinh") {
-            checkArgs(1);
-            return std::asinh(args[0]);
-        }
-        if (lower == "acosh") {
-            checkArgs(1);
-            if (args[0] < 1.0) {
-                throw MathEvalException(
-                    fmt::format("Domain error: acosh argument {} < 1", args[0]),
-                    pos + 1
-                );
-            }
-            return std::acosh(args[0]);
-        }
-        if (lower == "atanh") {
-            checkArgs(1);
-            if (args[0] <= -1.0 || args[0] >= 1.0) {
-                throw MathEvalException(
-                    fmt::format("Domain error: atanh argument {} out of range (-1, 1)", args[0]),
-                    pos + 1
-                );
-            }
-            return std::atanh(args[0]);
-        }
-
-        // 组合与阶乘
-        if (lower == "fact" || lower == "factorial") {
-            checkArgs(1);
-            return calculateFactorial(args[0], pos + 1);
-        }
-        if (lower == "comb" || lower == "ncr") {
-            checkArgs(2);
-            int64_t n = toInt64(args[0], "comb n", pos);
-            int64_t r = toInt64(args[1], "comb r", pos);
-            return calculateComb(n, r, pos + 1);
-        }
-        if (lower == "perm" || lower == "npr") {
-            checkArgs(2);
-            int64_t n = toInt64(args[0], "perm n", pos);
-            int64_t r = toInt64(args[1], "perm r", pos);
-            return calculatePerm(n, r, pos + 1);
-        }
-        if (lower == "gcd") {
-            if (args.size() < 2) {
-                throw MathEvalException("Function 'gcd' expects at least 2 arguments", pos + 1);
-            }
-            int64_t g = toInt64(args[0], "gcd arg", pos);
-            for (size_t i = 1; i < args.size(); ++i) {
-                g = gcd(g, toInt64(args[i], "gcd arg", pos));
-            }
-            return static_cast<double>(g);
-        }
-        if (lower == "lcm") {
-            if (args.size() < 2) {
-                throw MathEvalException("Function 'lcm' expects at least 2 arguments", pos + 1);
-            }
-            int64_t l = toInt64(args[0], "lcm arg", pos);
-            for (size_t i = 1; i < args.size(); ++i) {
-                l = lcm(l, toInt64(args[i], "lcm arg", pos));
-            }
-            return static_cast<double>(l);
-        }
-        if (lower == "mod" || lower == "fmod") {
-            checkArgs(2);
-            if (args[1] == 0.0) {
-                throw MathEvalException("Modulo by zero", pos + 1);
-            }
-            return std::fmod(args[0], args[1]);
-        }
-        if (lower == "rem" || lower == "remainder") {
-            checkArgs(2);
-            if (args[1] == 0.0) {
-                throw MathEvalException("Remainder by zero", pos + 1);
-            }
-            return std::remainder(args[0], args[1]);
-        }
-
-        // 统计 / 多参数函数
-        if (lower == "min") {
-            if (args.empty()) {
-                throw MathEvalException("Function 'min' expects at least 1 argument", pos + 1);
-            }
-            return *std::min_element(args.begin(), args.end());
-        }
-        if (lower == "max") {
-            if (args.empty()) {
-                throw MathEvalException("Function 'max' expects at least 1 argument", pos + 1);
-            }
-            return *std::max_element(args.begin(), args.end());
-        }
-        if (lower == "sum") {
-            if (args.empty()) {
-                return 0.0;
-            }
-            return std::accumulate(args.begin(), args.end(), 0.0);
-        }
-        if (lower == "avg" || lower == "mean") {
-            if (args.empty()) {
-                throw MathEvalException("Function 'avg' expects at least 1 argument", pos + 1);
-            }
-            return std::accumulate(args.begin(), args.end(), 0.0)
-                   / static_cast<double>(args.size());
-        }
-        if (lower == "hypot") {
-            if (args.empty()) {
-                return 0.0;
-            }
-            double sum_sq = 0.0;
-            for (double v : args) {
-                sum_sq += v * v;
-            }
-            return std::sqrt(sum_sq);
-        }
-        if (lower == "clamp") {
-            checkArgs(3);
-            double val     = args[0];
-            double min_val = args[1];
-            double max_val = args[2];
-            if (min_val > max_val) {
-                std::swap(min_val, max_val);
-            }
-            return std::clamp(val, min_val, max_val);
-        }
-
-        // 误差与特殊函数
-        if (lower == "erf") {
-            checkArgs(1);
-            return std::erf(args[0]);
-        }
-        if (lower == "erfc") {
-            checkArgs(1);
-            return std::erfc(args[0]);
-        }
-        if (lower == "gamma" || lower == "tgamma") {
-            checkArgs(1);
-            return std::tgamma(args[0]);
-        }
-        if (lower == "lgamma") {
-            checkArgs(1);
-            return std::lgamma(args[0]);
-        }
-
-        // 位运算函数
-        if (lower == "band") {
-            if (args.size() < 2) {
-                throw MathEvalException("Function 'band' expects at least 2 arguments", pos + 1);
-            }
-            int64_t res = toInt64(args[0], "band arg", pos);
-            for (size_t i = 1; i < args.size(); ++i) {
-                res &= toInt64(args[i], "band arg", pos);
-            }
-            return static_cast<double>(res);
-        }
-        if (lower == "bor") {
-            if (args.size() < 2) {
-                throw MathEvalException("Function 'bor' expects at least 2 arguments", pos + 1);
-            }
-            int64_t res = toInt64(args[0], "bor arg", pos);
-            for (size_t i = 1; i < args.size(); ++i) {
-                res |= toInt64(args[i], "bor arg", pos);
-            }
-            return static_cast<double>(res);
-        }
-        if (lower == "bxor" || lower == "xor") {
-            if (args.size() < 2) {
-                throw MathEvalException("Function 'bxor' expects at least 2 arguments", pos + 1);
-            }
-            int64_t res = toInt64(args[0], "bxor arg", pos);
-            for (size_t i = 1; i < args.size(); ++i) {
-                res ^= toInt64(args[i], "bxor arg", pos);
-            }
-            return static_cast<double>(res);
-        }
-        if (lower == "bnot") {
-            checkArgs(1);
-            return static_cast<double>(~toInt64(args[0], "bnot arg", pos));
-        }
-        if (lower == "shl") {
-            checkArgs(2);
-            int64_t a = toInt64(args[0], "shl value", pos);
-            int64_t b = toInt64(args[1], "shl amount", pos);
-            if (b < 0 || b > 63) {
-                throw MathEvalException("Shift amount out of range [0, 63]", pos + 1);
-            }
-            return static_cast<double>(static_cast<uint64_t>(a) << b);
-        }
-        if (lower == "shr") {
-            checkArgs(2);
-            int64_t a = toInt64(args[0], "shr value", pos);
-            int64_t b = toInt64(args[1], "shr amount", pos);
-            if (b < 0 || b > 63) {
-                throw MathEvalException("Shift amount out of range [0, 63]", pos + 1);
-            }
-            return static_cast<double>(a >> b);
-        }
-
-        throw MathEvalException(fmt::format("Unknown function '{}'", name), pos + 1);
+        return entry->fn(args.data(), count, angle_unit_, pos);
     }
 
     std::vector<Token> tokens_;
