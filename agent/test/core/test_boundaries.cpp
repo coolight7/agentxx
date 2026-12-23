@@ -1898,6 +1898,7 @@ void checkPlatformMacros(const fs::path& root, Violations& v, size_t& scanned) {
 /// 规则 19: FFI 导出与绑定一致
 /// - ffi_api.h 的导出符号、ffi_symbols.map、ffigen.yaml 的 functions 清单与
 ///   Dart 绑定里查找的符号名字必须是同一组 33 个
+/// - 基准程序 `FfiBenchLib` 解析的符号也要与白名单同一组
 /// - ffi_api.h 的 AGENTXX_FFI_API_VERSION 与 Dart 绑定里的常量相同
 /// - ffigen.yaml 不写死本机路径 (绝对路径的列表项一律拒绝)
 void checkFfiBindings(const fs::path& root, Violations& v) {
@@ -1905,22 +1906,25 @@ void checkFfiBindings(const fs::path& root, Violations& v) {
     const auto mapPath    = root / "lib" / "ffi_symbols.map";
     const auto yamlPath   = root / "ffi" / "dart" / "ffigen.yaml";
     const auto dartPath   = root / "ffi" / "dart" / "lib" / "agentxx_ffi_bindings.dart";
+    const auto benchPath  = root / "benchmark" / "bench_resource.cpp";
 
     const auto header = readTextFile(headerPath);
     const auto mapText = readTextFile(mapPath);
     const auto yaml    = readTextFile(yamlPath);
     const auto dart    = readTextFile(dartPath);
+    const auto bench   = readTextFile(benchPath);
     for (const auto& [path, text] : {
              std::pair{headerPath, &header},
              std::pair{mapPath, &mapText},
              std::pair{yamlPath, &yaml},
              std::pair{dartPath, &dart},
+             std::pair{benchPath, &bench},
          }) {
         if (text->empty()) {
             v.push_back("缺少 FFI 文件或读不到: " + toGeneric(path));
         }
     }
-    if (header.empty() || mapText.empty() || yaml.empty() || dart.empty()) {
+    if (header.empty() || mapText.empty() || yaml.empty() || dart.empty() || bench.empty()) {
         return;
     }
 
@@ -1983,6 +1987,31 @@ void checkFfiBindings(const fs::path& root, Violations& v) {
             if (!headerSymbols.contains(name)) {
                 v.push_back(
                     std::string{source.what} + " 多出 ffi_api.h 没有的导出符号: " + name
+                );
+            }
+        }
+    }
+
+    // 基准程序 FfiBenchLib 解析的符号: 必须与白名单同一组 (不多不少)
+    {
+        static const std::regex kBench{
+            R"re(FFI_BENCH_RESOLVE\(\s*\w+\s*,\s*"(agentxx_ffi_[A-Za-z0-9_]+)"\s*\))re"
+        };
+        std::set<std::string, std::less<>> benchSymbols;
+        for (auto it = std::sregex_iterator(bench.begin(), bench.end(), kBench);
+             it != std::sregex_iterator{};
+             ++it) {
+            benchSymbols.insert((*it)[1].str());
+        }
+        for (const auto& name : headerSymbols) {
+            if (!benchSymbols.contains(name)) {
+                v.push_back("benchmark/bench_resource.cpp 缺少解析导出符号: " + name);
+            }
+        }
+        for (const auto& name : benchSymbols) {
+            if (!headerSymbols.contains(name)) {
+                v.push_back(
+                    "benchmark/bench_resource.cpp 多出 ffi_api.h 没有的导出符号: " + name
                 );
             }
         }

@@ -1562,15 +1562,23 @@
   `resource_real_tui` 4 点、`resource_server_only` 5 点、`resource_plugin_attrib` 7 点，
   `resource_real_tui_child` 在 Windows 上记为跳过，退出码 0）；`windows_debug_build.bat --quick
   all` 通过；`agentxx_test --log-level warn -f boundaries` 25 项全绿。
+- FFI 基准符号表与白名单对齐（U-3）：`FfiBenchLib` 补齐 `ffi_symbols.map` 其余 16 个
+  `agentxx_ffi_client_ui_*` 导出符号的解析与缺失检查（共 33 个），类型仍用
+  `decltype(&::...)`；`load()` 缺任一符号即返回失败（场景抛错）。`boundaries` 规则 19 增加
+  一项检查：从 `benchmark/bench_resource.cpp` 的 `FFI_BENCH_RESOLVE` 行取符号名，与
+  `ffi_api.h` / `ffi_symbols.map` 的 33 个符号比对，缺或多都记违规。
+- 验证（U-3）：benchmark 嵌套工程重编并安装通过；`windows_debug_build.bat --quick` 通过；
+  `agentxx_test --log-level warn -f boundaries` 25 项全绿；用 ctypes 逐个查
+  `libagentxxd.dll` 导出，33 个符号均在。
 - 未完成（转入后续批次或另开任务）：chatbot（P-10 引擎拆分、P-11 其余公共工具抽取）、JS 引擎与 ggml
   （Q-1、Q-2 其余、Q-8 中途取消、Q-10 其余、Q-11 解析表驱动、Q-12 面板字段、Q-14 其余）、
-  文件系统与 command / codegraph 其余（S-8 同步与协程执行体合并、S-14 提示词改资源文件（插件无资源目录约定））、其他插件（T-2 的订阅等待超时、T-4 的 Lexer / evaluateFunction 表驱动、T-5 的 planning 单文件拆分）、benchmark（U-1、U-3、U-7、U-8、U-9、U-10）。
+  文件系统与 command / codegraph 其余（S-8 同步与协程执行体合并、S-14 提示词改资源文件（插件无资源目录约定））、其他插件（T-2 的订阅等待超时、T-4 的 Lexer / evaluateFunction 表驱动、T-5 的 planning 单文件拆分）、benchmark（U-1、U-7、U-8、U-9、U-10）。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
   R-14 的 websearch 与 paddle_ocr 部分、R-15、R-3、R-11、R-1、R-4、
   R-7、R-6、R-13、P-3、P-4、P-7、P-8、P-12、P-13、P-14、P-5 的回收修复与索引、P-9、
   P-11 的标点判定、Q-3、Q-4、Q-5、Q-6、Q-9、Q-13 及 Q-2/Q-8/Q-10/Q-11/Q-12/Q-14 已做
   部分、S-1…S-7、S-9…S-15、T-2 的 netCallWait 合并、T-3、T-4 的三元短路、T-6、T-7、T-8、
-  T-9、T-10、T-11、T-12、U-4、U-6、U-11、U-12 本次完成。）
+  T-9、T-10、T-11、T-12、U-3、U-4、U-6、U-11、U-12 本次完成。）
 
 ### 第 7 批：构建 / schema / 脚本
 

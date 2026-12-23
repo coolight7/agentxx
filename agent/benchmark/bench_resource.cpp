@@ -594,13 +594,14 @@ void benchResourceStdio(BenchReporter& reporter) {
 
 namespace {
 
-/// dlsym / GetProcAddress 解析到的 FFI 导出函数 (与 ffi_symbols.map 的白名单一一对应)
+/// dlsym / GetProcAddress 解析到的 FFI 导出函数 (与 ffi_symbols.map 的白名单一一对应, 共 33 个)
 ///
 /// - 类型全部取自 `agentxx/ffi_api.h` 的声明 (`decltype(&::...)`), 不手写签名 ——
 ///   手写容易与头文件不一致 (曾把 stop/destroy 的 log 出参漏掉: 声明成一参后调用
 ///   依然编译通过, 但被调函数仍会写这个出参, 于是写到寄存器里的野指针上,
 ///   Windows 上表现为访问违例)
-/// - 少一个符号就说明导出面被改过: `load()` 会打印缺哪些并让场景跳过
+/// - 白名单里的符号全部解析 (不论基准是否调用): 少一个就说明导出面被改过,
+///   `load()` 会打印缺哪些并返回失败 (场景随之抛错)
 struct FfiBenchLib {
 #if XX_IS_WIN_D
     HMODULE handle = nullptr;
@@ -627,6 +628,22 @@ struct FfiBenchLib {
     decltype(&::agentxx_ffi_cli_exec)         fnCliExec      = nullptr;
     decltype(&::agentxx_ffi_input_send)       fnInputSend    = nullptr;
     decltype(&::agentxx_ffi_host_tool_respond) fnHostToolRespond = nullptr;
+    // 客户端插件界面: 基准暂不调用, 仍按导出面白名单逐个解析
+    decltype(&::agentxx_ffi_client_ui_snapshot)     fnUiSnapshot     = nullptr;
+    decltype(&::agentxx_ffi_client_ui_content)      fnUiContent      = nullptr;
+    decltype(&::agentxx_ffi_client_ui_request)      fnUiRequest      = nullptr;
+    decltype(&::agentxx_ffi_client_ui_action)       fnUiAction       = nullptr;
+    decltype(&::agentxx_ffi_client_ui_command)      fnUiCommand      = nullptr;
+    decltype(&::agentxx_ffi_client_ui_keybind)      fnUiKeybind      = nullptr;
+    decltype(&::agentxx_ffi_client_ui_tool_row)     fnUiToolRow      = nullptr;
+    decltype(&::agentxx_ffi_client_ui_region)       fnUiRegion       = nullptr;
+    decltype(&::agentxx_ffi_client_ui_client_state) fnUiClientState  = nullptr;
+    decltype(&::agentxx_ffi_client_ui_activate)     fnUiActivate     = nullptr;
+    decltype(&::agentxx_ffi_client_ui_deactivate)   fnUiDeactivate   = nullptr;
+    decltype(&::agentxx_ffi_client_ui_update_scope) fnUiUpdateScope  = nullptr;
+    decltype(&::agentxx_ffi_client_ui_set_selected) fnUiSetSelected  = nullptr;
+    decltype(&::agentxx_ffi_client_ui_set_route)    fnUiSetRoute     = nullptr;
+    decltype(&::agentxx_ffi_client_ui_registrations) fnUiRegistrations = nullptr;
 
     FfiBenchLib() = default;
 
@@ -686,6 +703,21 @@ bool FfiBenchLib::load(const std::string& path) {
     FFI_BENCH_RESOLVE(fnCliExec, "agentxx_ffi_cli_exec");
     FFI_BENCH_RESOLVE(fnInputSend, "agentxx_ffi_input_send");
     FFI_BENCH_RESOLVE(fnHostToolRespond, "agentxx_ffi_host_tool_respond");
+    FFI_BENCH_RESOLVE(fnUiSnapshot, "agentxx_ffi_client_ui_snapshot");
+    FFI_BENCH_RESOLVE(fnUiContent, "agentxx_ffi_client_ui_content");
+    FFI_BENCH_RESOLVE(fnUiRequest, "agentxx_ffi_client_ui_request");
+    FFI_BENCH_RESOLVE(fnUiAction, "agentxx_ffi_client_ui_action");
+    FFI_BENCH_RESOLVE(fnUiCommand, "agentxx_ffi_client_ui_command");
+    FFI_BENCH_RESOLVE(fnUiKeybind, "agentxx_ffi_client_ui_keybind");
+    FFI_BENCH_RESOLVE(fnUiToolRow, "agentxx_ffi_client_ui_tool_row");
+    FFI_BENCH_RESOLVE(fnUiRegion, "agentxx_ffi_client_ui_region");
+    FFI_BENCH_RESOLVE(fnUiClientState, "agentxx_ffi_client_ui_client_state");
+    FFI_BENCH_RESOLVE(fnUiActivate, "agentxx_ffi_client_ui_activate");
+    FFI_BENCH_RESOLVE(fnUiDeactivate, "agentxx_ffi_client_ui_deactivate");
+    FFI_BENCH_RESOLVE(fnUiUpdateScope, "agentxx_ffi_client_ui_update_scope");
+    FFI_BENCH_RESOLVE(fnUiSetSelected, "agentxx_ffi_client_ui_set_selected");
+    FFI_BENCH_RESOLVE(fnUiSetRoute, "agentxx_ffi_client_ui_set_route");
+    FFI_BENCH_RESOLVE(fnUiRegistrations, "agentxx_ffi_client_ui_registrations");
 #undef FFI_BENCH_RESOLVE
 
     std::vector<std::string> missing;
@@ -712,6 +744,21 @@ bool FfiBenchLib::load(const std::string& path) {
     need(reinterpret_cast<const void*>(fnCliExec), "agentxx_ffi_cli_exec");
     need(reinterpret_cast<const void*>(fnInputSend), "agentxx_ffi_input_send");
     need(reinterpret_cast<const void*>(fnHostToolRespond), "agentxx_ffi_host_tool_respond");
+    need(reinterpret_cast<const void*>(fnUiSnapshot), "agentxx_ffi_client_ui_snapshot");
+    need(reinterpret_cast<const void*>(fnUiContent), "agentxx_ffi_client_ui_content");
+    need(reinterpret_cast<const void*>(fnUiRequest), "agentxx_ffi_client_ui_request");
+    need(reinterpret_cast<const void*>(fnUiAction), "agentxx_ffi_client_ui_action");
+    need(reinterpret_cast<const void*>(fnUiCommand), "agentxx_ffi_client_ui_command");
+    need(reinterpret_cast<const void*>(fnUiKeybind), "agentxx_ffi_client_ui_keybind");
+    need(reinterpret_cast<const void*>(fnUiToolRow), "agentxx_ffi_client_ui_tool_row");
+    need(reinterpret_cast<const void*>(fnUiRegion), "agentxx_ffi_client_ui_region");
+    need(reinterpret_cast<const void*>(fnUiClientState), "agentxx_ffi_client_ui_client_state");
+    need(reinterpret_cast<const void*>(fnUiActivate), "agentxx_ffi_client_ui_activate");
+    need(reinterpret_cast<const void*>(fnUiDeactivate), "agentxx_ffi_client_ui_deactivate");
+    need(reinterpret_cast<const void*>(fnUiUpdateScope), "agentxx_ffi_client_ui_update_scope");
+    need(reinterpret_cast<const void*>(fnUiSetSelected), "agentxx_ffi_client_ui_set_selected");
+    need(reinterpret_cast<const void*>(fnUiSetRoute), "agentxx_ffi_client_ui_set_route");
+    need(reinterpret_cast<const void*>(fnUiRegistrations), "agentxx_ffi_client_ui_registrations");
     if (!missing.empty()) {
         std::cout << "  [resource][ffi] missing exported symbol(s):";
         for (const auto& name : missing) {
