@@ -293,7 +293,11 @@ static asio::awaitable<std::string> destinationProblem(
         std::move(sessionId),
         std::vector<std::string>{std::move(dstAbs)}
     );
-    if (decisions.size() != 1 || decisions.front() == agentxx::plugin::PathDecision::Allow) {
+    if (decisions.empty()) {
+        // 权限查询不可用 (主程序未加载权限中间件或调用失败): 跳过复核, 保持原行为
+        co_return std::string{};
+    }
+    if (decisions.size() == 1 && decisions.front() == agentxx::plugin::PathDecision::Allow) {
         co_return std::string{};
     }
     co_return fmt::format(
@@ -313,22 +317,25 @@ static asio::awaitable<ToolResult>
     runWithPathPermissions(Ctx& ctx, ScopeRef ref, std::string sessionId, RunFn run) {
     PathRecorder recorder;
     bool         tooManyPaths = false;
+    ToolResult   firstResult  = ToolResult::ok(std::string{});
     try {
-        (void)co_await agentxx::plugin::offloadAsync(ctx, [&] {
+        firstResult = co_await agentxx::plugin::offloadAsync(ctx, [&] {
             return run(recorder.filter());
         });
     } catch (const CollectEnoughPaths&) {
         tooManyPaths = true;
     }
-    if (tooManyPaths || recorder.paths.empty()) {
-        // 候选太多 (放弃逐项复核) 或枚举阶段就结束了 (参数错误 / 没有候选):
-        // 不过滤再跑一遍拿到同样的结果
-        if (tooManyPaths) {
-            XX_LOGW("filesystem: too many candidate paths, per-path permission filtering skipped");
-        }
+    if (tooManyPaths) {
+        // 候选太多: 放弃逐项复核, 不过滤再跑一遍拿到未过滤结果
+        XX_LOGW("filesystem: too many candidate paths, per-path permission filtering skipped");
         co_return co_await agentxx::plugin::offloadAsync(ctx, [&] {
             return run(PathFilterFn{});
         });
+    }
+    if (recorder.paths.empty()) {
+        // 第一遍没有候选路径 (参数错误已抛出; 无匹配/空目录等): 第一遍结果就是
+        // 最终结果, 不再跑第二遍
+        co_return firstResult;
     }
     auto allowed = co_await agentxx::plugin::filterPathPermissionsAsync(
         ctx,
@@ -553,19 +560,24 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
             kNameWrite,
             kDepictWrite,
             writeSchema,
-            [](FsPluginCtx&,
+            [ref](FsPluginCtx& c,
                std::string_view args_json,
-               std::string_view,
+               std::string_view tid,
                std::string_view workDir,
-               const PluginxxCancelToken*) -> asio::awaitable<ToolResult> {
+               const PluginxxCancelToken* cancel) -> asio::awaitable<ToolResult> {
                 ArgReader args(args_json);
                 auto      path    = args.require<std::string>("path");
                 auto      content = args.require<std::string>("content");
                 if (!args.ok()) {
                     co_return ToolResult::fail(args.errorMessage());
                 }
+                std::string tidStr(tid);
                 std::string workDirStr(workDir);
-                co_return co_await fileWriteExecuteAsync(args.raw(), workDirStr);
+                IsCanceledFn isCanceled = [&c, ref, tidStr, cancel]() {
+                    return pluginxx_cancel_is_requested(cancel) != 0
+                           || c.sessionCanceled(ref.ptr(), tidStr);
+                };
+                co_return co_await fileWriteExecuteAsync(args.raw(), workDirStr, isCanceled);
             },
             0,
             kWriteFlags
@@ -633,18 +645,23 @@ The whole result of one call must stay within 2000 lines / 256 KiB; a larger res
             kNameEdit,
             kDepictEdit,
             editSchema,
-            [](FsPluginCtx&,
+            [ref](FsPluginCtx& c,
                std::string_view args_json,
-               std::string_view,
+               std::string_view tid,
                std::string_view workDir,
-               const PluginxxCancelToken*) -> asio::awaitable<ToolResult> {
+               const PluginxxCancelToken* cancel) -> asio::awaitable<ToolResult> {
                 ArgReader args(args_json);
                 auto      path = args.require<std::string>("path");
                 if (!args.ok()) {
                     co_return ToolResult::fail(args.errorMessage());
                 }
+                std::string tidStr(tid);
                 std::string workDirStr(workDir);
-                co_return co_await fileEditExecuteAsync(args.raw(), workDirStr);
+                IsCanceledFn isCanceled = [&c, ref, tidStr, cancel]() {
+                    return pluginxx_cancel_is_requested(cancel) != 0
+                           || c.sessionCanceled(ref.ptr(), tidStr);
+                };
+                co_return co_await fileEditExecuteAsync(args.raw(), workDirStr, isCanceled);
             }
         );
     } else {

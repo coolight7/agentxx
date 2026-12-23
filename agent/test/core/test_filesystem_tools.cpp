@@ -3972,6 +3972,15 @@ asio::awaitable<void> test_path_queue_serializes_read_modify_write(
         XX_TEST_EXPECT_TRUE(lease->ownsLock());
         XX_TEST_EXPECT_GE(agentxx_fs_plugin::detail::pathLockTable().entryCount(), size_t{1});
 
+        // 等待期间收到取消请求: 返回空凭证 (调用方据此返回 canceled)
+        auto canceledLease = co_await agentxx_fs_plugin::detail::lockPathAsync(
+            filePath,
+            [] {
+                return true;
+            }
+        );
+        XX_TEST_EXPECT_TRUE(!canceledLease);
+
         bool secondAcquired = false;
         auto ex             = co_await asio::this_coro::executor;
         auto done           = std::make_shared<bool>(false);
@@ -4539,6 +4548,212 @@ asio::awaitable<void>
     co_return;
 }
 
+/// 分页读遇到无换行符的超长单行: 读入时即报错 (不先把整行读进内存)
+/// - 同步实现与协程实现都受限 (协程动态缓冲设上限, 满后 read_until 返回 not_found)
+asio::awaitable<void>
+    test_read_partial_long_line_rejected(std::weak_ptr<agentxx::agent::AgentContext> agentContext
+    ) {
+    const auto filePath = testDir + "/read_partial_longline.txt";
+    {
+        std::ofstream f(filePath, std::ios::binary | std::ios::trunc);
+        f << std::string(300 * 1024, 'y'); // 无换行符
+    }
+    auto syncRes = agentxx_fs_plugin::fileReadExecute(
+        utilxx_base::Json{
+            {"path",  filePath},
+            {"limit", 1       },
+        },
+        testDir
+    );
+    auto       tool    = agentxx::tools::FilesystemReadTextFileTool{agentContext};
+    auto       asyncRes = co_await tool.execute_async(utilxx_base::Json{
+               {"path",  filePath},
+               {"limit", 1       },
+    });
+    const bool ok      = syncRes.status == agentxx::util::ToolStatus::Failed
+                    && syncRes.text.find("too large") != std::string::npos
+                    && asyncRes.find("too large") != std::string::npos;
+    if (ok) {
+        g_fs_passed++;
+        TEST_PASS << "read with limit rejects an oversized single line while reading" << std::endl;
+    } else {
+        g_fs_failed++;
+        TEST_FAIL << "read partial long line failed, sync: " << syncRes.text.substr(0, 160)
+                  << " async: " << asyncRes.substr(0, 160) << std::endl;
+    }
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::path{filePath}, ec);
+    co_return;
+}
+
+/// timeout 参数解析: 正小数向上取整到 1 秒 (不截成 0 变成不限时), 0 = 不限时,
+/// 缺失 / 非数字按默认 60 秒
+asio::awaitable<void> test_deadline_timeout_arg_parse(std::weak_ptr<agentxx::agent::AgentContext>) {
+    using agentxx_fs_plugin::Deadline;
+    const auto half   = Deadline::fromArgs(utilxx_base::Json{{"timeout", 0.5}});
+    const auto zero   = Deadline::fromArgs(utilxx_base::Json{{"timeout", 0}});
+    const auto absent = Deadline::fromArgs(utilxx_base::Json::object());
+    const auto text   = Deadline::fromArgs(utilxx_base::Json{{"timeout", "5"}});
+    const bool ok     = half.enabled() && half.seconds == 1 && !zero.enabled()
+                    && absent.seconds == 60 && text.seconds == 60;
+    if (ok) {
+        g_fs_passed++;
+        TEST_PASS << "timeout argument rounds fractional seconds up and defaults to 60"
+                  << std::endl;
+    } else {
+        g_fs_failed++;
+        TEST_FAIL << "timeout parse failed, half=" << half.seconds << " zero=" << zero.seconds
+                  << " absent=" << absent.seconds << " text=" << text.seconds << std::endl;
+    }
+    co_return;
+}
+
+/// 取消语义统一: glob / grep 取消时给出 canceled 终态 (正文说明取消), 与 list 一致
+asio::awaitable<void>
+    test_glob_grep_canceled_status(std::weak_ptr<agentxx::agent::AgentContext>) {
+    const auto dir = testDir + "/scan_cancel";
+    removeQuiet(dir);
+    writeTextFileQuiet(dir + "/a.txt", "hit\n");
+    auto canceled = [] {
+        return true;
+    };
+    auto globRes = agentxx_fs_plugin::fileGlobExecute(
+        utilxx_base::Json{{"file_patterns", utilxx_base::Json::array({dir + "/*.txt"})}},
+        testDir,
+        canceled
+    );
+    auto grepRes = agentxx_fs_plugin::fileGrepExecute(
+        utilxx_base::Json{
+            {"file_patterns", utilxx_base::Json::array({dir + "/*.txt"})},
+            {"text_patterns", utilxx_base::Json::array({"hit"})           },
+        },
+        testDir,
+        canceled
+    );
+    const bool ok = globRes.status == agentxx::util::ToolStatus::Canceled
+                    && globRes.text.find("Canceled while") != std::string::npos
+                    && grepRes.status == agentxx::util::ToolStatus::Canceled
+                    && grepRes.text.find("Canceled while") != std::string::npos;
+    if (ok) {
+        g_fs_passed++;
+        TEST_PASS << "glob and grep report canceled status" << std::endl;
+    } else {
+        g_fs_failed++;
+        TEST_FAIL << "glob/grep canceled status wrong, glob: " << globRes.text.substr(0, 120)
+                  << " grep: " << grepRes.text.substr(0, 120) << std::endl;
+    }
+    removeQuiet(dir);
+    co_return;
+}
+
+/// edit 读整文件前的体量预检: 与 read 同一上限 (超过 256 KiB 直接报错)
+asio::awaitable<void>
+    test_edit_rejects_oversized_file(std::weak_ptr<agentxx::agent::AgentContext>) {
+    const auto filePath = testDir + "/edit_too_large.txt";
+    {
+        std::ofstream f(filePath, std::ios::binary | std::ios::trunc);
+        f << std::string(300 * 1024, 'a');
+    }
+    auto res = agentxx_fs_plugin::fileEditExecute(
+        utilxx_base::Json{
+            {"path",    filePath},
+            {"old_str", "a"     },
+            {"new_str", "b"     },
+        },
+        testDir
+    );
+    const bool ok = res.status == agentxx::util::ToolStatus::Failed
+                    && res.text.find("too large to edit") != std::string::npos;
+    if (ok) {
+        g_fs_passed++;
+        TEST_PASS << "edit rejects a file over the read size limit" << std::endl;
+    } else {
+        g_fs_failed++;
+        TEST_FAIL << "edit oversized file handling failed, result: " << res.text.substr(0, 160)
+                  << std::endl;
+    }
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::path{filePath}, ec);
+    co_return;
+}
+
+#if !XX_IS_WIN_D
+/// edit 用临时文件替换原文件时保留原权限位 (可执行位不丢失)
+asio::awaitable<void>
+    test_edit_preserves_file_permissions(std::weak_ptr<agentxx::agent::AgentContext> agentContext
+    ) {
+    const auto filePath = testDir + "/edit_perm.sh";
+    removeQuiet(testDir + "/edit_perm.sh");
+    writeTextFileQuiet(filePath, "#!/bin/sh\necho old\n");
+    auto fsPath = utilxx_base::utf8ToPath(filePath);
+    std::error_code ec;
+    std::filesystem::permissions(
+        fsPath,
+        std::filesystem::perms::owner_exec,
+        std::filesystem::perm_options::add,
+        ec
+    );
+    auto       tool   = agentxx::tools::FilesystemEditTextFileTool{agentContext};
+    auto       result = co_await tool.execute_async(utilxx_base::Json{
+              {"path",    filePath},
+              {"old_str", "old"   },
+              {"new_str", "new"   },
+    });
+    const auto perms = std::filesystem::status(fsPath, ec).permissions();
+    const bool ok    = !ec && result.find("success") != std::string::npos
+                    && (perms & std::filesystem::perms::owner_exec)
+                           != std::filesystem::perms::none
+                    && readAllBytes(filePath) == "#!/bin/sh\necho new\n";
+    if (ok) {
+        g_fs_passed++;
+        TEST_PASS << "edit keeps the executable permission bit after replacing" << std::endl;
+    } else {
+        g_fs_failed++;
+        TEST_FAIL << "edit permission preservation failed, result: " << result << std::endl;
+    }
+    std::error_code rmEc;
+    std::filesystem::remove(fsPath, rmEc);
+    co_return;
+}
+#endif
+
+/// grep content 模式输出达到字节上限: 保留已生成部分并注明截断 (不无限堆内存)
+asio::awaitable<void>
+    test_grep_truncates_large_output(std::weak_ptr<agentxx::agent::AgentContext>) {
+    const auto dir = testDir + "/grep_trunc";
+    removeQuiet(dir);
+    std::filesystem::create_directories(utilxx_base::utf8ToPath(dir));
+    {
+        std::ofstream f(dir + "/big.txt", std::ios::binary | std::ios::trunc);
+        const std::string line = "needle " + std::string(100, 'x') + "\n";
+        for (int i = 0; i < 12000; ++i) {
+            f << line;
+        }
+    }
+    auto res = agentxx_fs_plugin::fileGrepExecute(
+        utilxx_base::Json{
+            {"file_patterns", utilxx_base::Json::array({dir + "/*.txt"})},
+            {"text_patterns", utilxx_base::Json::array({"needle"})       },
+            {"output_mode",   "content"                                  },
+        },
+        testDir
+    );
+    const bool ok = res.status == agentxx::util::ToolStatus::Ok
+                    && res.text.find("[Note] output truncated") != std::string::npos
+                    && res.text.size() < 1200000;
+    if (ok) {
+        g_fs_passed++;
+        TEST_PASS << "grep truncates output beyond its byte limit with a note" << std::endl;
+    } else {
+        g_fs_failed++;
+        TEST_FAIL << "grep output truncation failed, size: " << res.text.size()
+                  << " tail: " << res.text.substr(res.text.size() > 160 ? res.text.size() - 160 : 0)
+                  << std::endl;
+    }
+    removeQuiet(dir);
+    co_return;
+}
+
 /// grep `output_mode` = `count`: 只给汇总 (命中文件数 + 命中数), 不含路径
 asio::awaitable<void> test_grep_count_mode(std::weak_ptr<agentxx::agent::AgentContext> agentContext
 ) {
@@ -4990,6 +5205,14 @@ asio::awaitable<TestResult>
     // read 输出上限 / grep count模式 / glob type 数组 / write overwrite 容错
     co_await run(test_read_output_limit_lines);
     co_await run(test_read_output_limit_single_long_line);
+    co_await run(test_read_partial_long_line_rejected);
+    co_await run(test_deadline_timeout_arg_parse);
+    co_await run(test_glob_grep_canceled_status);
+    co_await run(test_edit_rejects_oversized_file);
+#if !XX_IS_WIN_D
+    co_await run(test_edit_preserves_file_permissions);
+#endif
+    co_await run(test_grep_truncates_large_output);
     co_await run(test_grep_count_mode);
     co_await run(test_glob_type_array);
     co_await run(test_write_overwrite_omitted);

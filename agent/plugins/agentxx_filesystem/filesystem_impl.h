@@ -28,6 +28,8 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -35,6 +37,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -80,6 +83,21 @@ struct Deadline {
 
     bool expired() const {
         return seconds > 0 && std::chrono::steady_clock::now() >= point;
+    }
+
+    /// 从工具参数 `timeout` (秒) 构造: 缺失用 defaultSeconds; 非正数 = 不限时
+    /// - 正小数向上取整到整秒: 0.5 若截断成 0 会变成"不限时", 与调用方预期相反
+    static Deadline fromArgs(const utilxx_base::Json& arguments, int64_t defaultSeconds = 60) {
+        const double raw = arguments.value<double>(
+            "timeout",
+            static_cast<double>(defaultSeconds)
+        );
+        int64_t seconds = 0;
+        if (raw > 0.0) {
+            const double rounded = std::ceil(raw);
+            seconds = (rounded >= 9.0e15) ? defaultSeconds : static_cast<int64_t>(rounded);
+        }
+        return after(seconds);
     }
 };
 
@@ -133,9 +151,10 @@ class PathLockTable {
 public:
 
     struct Entry {
-        std::mutex mutex;
-        bool       locked = false;
-        size_t     refs   = 0;
+        std::mutex              mutex;
+        std::condition_variable cv;
+        bool                    locked = false;
+        size_t                  refs   = 0;
     };
 
     /// 单个路径的持有凭证 (RAII): 析构即解锁并归还表项
@@ -153,6 +172,7 @@ public:
             {
                 std::lock_guard<std::mutex> lock(entry_->mutex);
                 entry_->locked = false;
+                entry_->cv.notify_all();
             }
             PathLockTable::instance().release(key_, entry_);
         }
@@ -227,28 +247,77 @@ private:
     std::map<std::string, std::shared_ptr<Entry>, std::less<>> table_;
 };
 
-/// 同步获取路径锁 (阻塞直到拿到)
-inline std::shared_ptr<PathLockTable::Lease> lockPathBlocking(const std::string& absolutePath) {
-    const auto                            key   = pathLockKey(absolutePath);
+/// 按规范化键同步获取路径锁 (供内部与多路径加锁复用)
+inline std::shared_ptr<PathLockTable::Lease> lockPathKeyBlocking(
+    const std::string&  key,
+    const IsCanceledFn& isCanceled = nullptr,
+    const Deadline*     deadline   = nullptr
+) {
     std::shared_ptr<PathLockTable::Entry> entry = PathLockTable::instance().acquireEntry(key);
-    for (;;) {
-        {
-            std::lock_guard<std::mutex> lock(entry->mutex);
-            if (!entry->locked) {
-                entry->locked = true;
-                return std::make_shared<PathLockTable::Lease>(entry, key);
+    std::unique_lock<std::mutex>          lock(entry->mutex);
+    if (!isCanceled && !deadline) {
+        entry->cv.wait(lock, [&] {
+            return !entry->locked;
+        });
+    } else {
+        // 带取消/超时: 定期醒来检查; 释放锁时也会被 notify 唤醒
+        while (entry->locked) {
+            if ((isCanceled && isCanceled()) || (deadline && deadline->expired())) {
+                lock.unlock();
+                PathLockTable::instance().release(key, entry);
+                return nullptr;
             }
+            entry->cv.wait_for(lock, std::chrono::milliseconds{50});
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
+    entry->locked = true;
+    return std::make_shared<PathLockTable::Lease>(entry, key);
 }
 
-/// 协程获取路径锁 (等待时按 1ms 间隔重试)
-inline asio::awaitable<std::shared_ptr<PathLockTable::Lease>> lockPathAsync(std::string absolutePath
+/// 同步获取路径锁 (阻塞直到拿到; 取消/到期返回空)
+inline std::shared_ptr<PathLockTable::Lease> lockPathBlocking(
+    const std::string&  absolutePath,
+    const IsCanceledFn& isCanceled = nullptr,
+    const Deadline*     deadline   = nullptr
+) {
+    return lockPathKeyBlocking(pathLockKey(absolutePath), isCanceled, deadline);
+}
+
+/// 同时获取多个路径的锁: 按规范化键排序后逐个获取, 固定顺序避免互等
+/// - 同一路径只加一次; 取消/到期时已拿到的锁在返回时释放, 并返回空表
+inline std::vector<std::shared_ptr<PathLockTable::Lease>> lockPathsBlocking(
+    const std::vector<std::string>& absolutePaths,
+    const IsCanceledFn&             isCanceled = nullptr
+) {
+    std::vector<std::string> keys;
+    keys.reserve(absolutePaths.size());
+    for (const auto& p : absolutePaths) {
+        keys.push_back(pathLockKey(p));
+    }
+    std::sort(keys.begin(), keys.end());
+    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+    std::vector<std::shared_ptr<PathLockTable::Lease>> leases;
+    leases.reserve(keys.size());
+    for (const auto& key : keys) {
+        auto lease = lockPathKeyBlocking(key, isCanceled);
+        if (!lease) {
+            return {};
+        }
+        leases.push_back(std::move(lease));
+    }
+    return leases;
+}
+
+/// 协程获取路径锁 (等待时按指数退避重试, 拿不到且取消/到期时返回空)
+inline asio::awaitable<std::shared_ptr<PathLockTable::Lease>> lockPathAsync(
+    std::string         absolutePath,
+    const IsCanceledFn& isCanceled = nullptr,
+    const Deadline*     deadline   = nullptr
 ) {
     const auto                            key      = pathLockKey(absolutePath);
     std::shared_ptr<PathLockTable::Entry> entry    = PathLockTable::instance().acquireEntry(key);
     const auto                            executor = co_await asio::this_coro::executor;
+    auto                                  backoff  = std::chrono::milliseconds{1};
     for (;;) {
         {
             std::lock_guard<std::mutex> lock(entry->mutex);
@@ -257,10 +326,17 @@ inline asio::awaitable<std::shared_ptr<PathLockTable::Lease>> lockPathAsync(std:
                 co_return std::make_shared<PathLockTable::Lease>(entry, key);
             }
         }
+        if ((isCanceled && isCanceled()) || (deadline && deadline->expired())) {
+            PathLockTable::instance().release(key, entry);
+            co_return std::shared_ptr<PathLockTable::Lease>{};
+        }
         asio::steady_timer timer{executor};
-        timer.expires_after(std::chrono::milliseconds{1});
+        timer.expires_after(backoff);
         utilxx_base::AsioErrorCode ec;
         co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+        if (backoff < std::chrono::milliseconds{16}) {
+            backoff *= 2;
+        }
     }
 }
 
@@ -353,6 +429,30 @@ inline bool isExcluded(const std::string& pathStr, const std::vector<std::regex>
     return false;
 }
 
+/// 条目 (可能是目录) 是否命中排除规则
+/// - 目录同时试带尾部 `/` 的写法, 与遍历层的判定保持一致
+inline bool isExcludedEntry(
+    const std::filesystem::path&   p,
+    bool                           isDir,
+    const std::vector<std::regex>& excludeRegexes
+) {
+    if (excludeRegexes.empty()) {
+        return false;
+    }
+    const auto pathStr = toUtf8(p);
+    if (isExcluded(pathStr, excludeRegexes)) {
+        return true;
+    }
+    return isDir && isExcluded(pathStr + "/", excludeRegexes);
+}
+
+/// 排他规则 (exclude_patterns) 的编译结果与遍历策略
+/// - 编译一次: 遍历中的剪枝与后续结果复核共用同一份正则 (不重复编译)
+struct ExcludePlan {
+    glob::WalkPolicy        policy;
+    std::vector<std::regex> regexes;
+};
+
 /// 构造遍历策略 ([glob::WalkPolicy]): 排除过滤 + 匹配结果数量上限, 二者都在
 /// **遍历过程中**生效 (而不是遍历完再过滤/再判断) —— 这才能省掉被排除大目录的
 /// 遍历开销, 也才能在超限时立刻停止而不是先把几十万条路径读进内存。
@@ -368,11 +468,11 @@ inline bool isExcluded(const std::string& pathStr, const std::vector<std::regex>
 ///   结果** (设置 [glob::WalkPolicy::stopOnLimit], 不抛
 ///   [glob::walk_limit_exceeded]) —— 调用方据 [glob::WalkPolicy::limitReached]
 ///   在输出首行追加提示, 并把已匹配结果照常返回给调用方, 而不是丢掉全部结果
-inline glob::WalkPolicy
-    makeWalkPolicy(const std::vector<std::string>& excludePatterns, int64_t maxFiles) {
-    glob::WalkPolicy policy;
-    policy.maxResults  = (maxFiles > 0) ? static_cast<size_t>(maxFiles) : 0;
-    policy.stopOnLimit = true;
+inline ExcludePlan
+    makeExcludePlan(const std::vector<std::string>& excludePatterns, int64_t maxFiles) {
+    ExcludePlan plan;
+    plan.policy.maxResults  = (maxFiles > 0) ? static_cast<size_t>(maxFiles) : 0;
+    plan.policy.stopOnLimit = true;
     if (false == excludePatterns.empty()) {
         std::vector<std::string> prunePatterns; // 覆盖整棵子树的排除模式 (可剪枝)
         for (const auto& pattern : excludePatterns) {
@@ -382,17 +482,17 @@ inline glob::WalkPolicy
         }
         auto allRegexes   = compileExcludeRegexes(excludePatterns);
         auto pruneRegexes = compileExcludeRegexes(prunePatterns);
+        plan.regexes      = allRegexes;
         if (false == allRegexes.empty()) {
-            policy.keepPath = [allRegexes   = std::move(allRegexes),
-                               pruneRegexes = std::move(pruneRegexes
-                               )](const std::filesystem::path& p, bool isDir) -> bool {
+            plan.policy.keepPath = [allRegexes   = std::move(allRegexes),
+                                    pruneRegexes = std::move(pruneRegexes
+                                    )](const std::filesystem::path& p, bool isDir) -> bool {
                 const auto pathStr = toUtf8(p);
                 if (false == isDir) {
                     return false == isExcluded(pathStr, allRegexes);
                 }
                 // 目录: 未被任何模式命中 -> 保留 + 继续遍历
-                if (false == isExcluded(pathStr, allRegexes)
-                    && false == isExcluded(pathStr + "/", allRegexes)) {
+                if (false == isExcludedEntry(p, true, allRegexes)) {
                     return true;
                 }
                 // 目录被排除: 模式覆盖整棵子树时剪枝; 否则保留以便继续遍历
@@ -402,7 +502,7 @@ inline glob::WalkPolicy
             };
         }
     }
-    return policy;
+    return plan;
 }
 
 /// 读取完整文件文本 (同步); 打开失败抛出异常
@@ -444,6 +544,63 @@ inline std::string joinLines(const std::vector<std::string>& lines) {
     return output;
 }
 
+/// 同目录临时路径序号 (仅需进程内唯一; 多实例共享无害, 不属于实例状态)
+inline uint64_t nextTempSeq() {
+    static std::atomic<uint64_t> seq{0};
+    return seq.fetch_add(1);
+}
+
+/// 生成目标旁边的临时路径 (同目录才能 rename 原子替换原文件/目录)
+inline std::string makeSiblingTempPath(const std::string& target, std::string_view tag) {
+    return fmt::format("{}.agentxx_{}_{}", target, tag, nextTempSeq());
+}
+
+/// 把原文件的权限位复制到临时文件 (rename 替换前调用)
+/// - POSIX: 保留可执行位与属性位 (属主与 ACL 需特权, 不复制)
+/// - Windows: 保留只读属性
+inline void copyFilePermissions(
+    const std::filesystem::path& from,
+    const std::filesystem::path& to
+) {
+    std::error_code ec;
+    const auto      perms = std::filesystem::status(from, ec).permissions();
+    if (ec) {
+        return;
+    }
+    std::filesystem::permissions(to, perms, std::filesystem::perm_options::replace, ec);
+    if (ec) {
+        XX_LOGD("filesystem: copy file permissions failed: {}", ec.message());
+    }
+}
+
+/// 提前终止原因 (取消 / 超时): 取消回 canceled 终态, 超时回失败
+enum class StopReason {
+    None,
+    Canceled,
+    TimedOut,
+};
+
+/// 根据取消回调与截止时间判断是否应停止 (不限时且未取消时返回 None)
+inline StopReason checkStopReason(const IsCanceledFn& isCanceled, const Deadline& deadline) {
+    if (isCanceled && isCanceled()) {
+        return StopReason::Canceled;
+    }
+    if (deadline.expired()) {
+        return StopReason::TimedOut;
+    }
+    return StopReason::None;
+}
+
+/// 检查到提前终止时的结果: 取消回 canceled 终态, 超时回失败
+inline ToolResult stopResult(StopReason reason, int64_t timeoutSeconds, std::string_view activity) {
+    if (reason == StopReason::Canceled) {
+        return ToolResult::canceled(fmt::format("Canceled while {}.", activity));
+    }
+    return ToolResult::fail(
+        fmt::format("timed out after {} seconds while {}.", timeoutSeconds, activity)
+    );
+}
+
 /// 成功结果: 工具执行完成, 正文就是给模型读的内容
 /// - 与 [failText] 一样只是简写, 状态由主程序统一处理 (见 agentxx/util/tool_result.h)
 inline ToolResult okText(std::string text) {
@@ -454,6 +611,32 @@ inline ToolResult okText(std::string text) {
 /// - 前缀由执行层统一加 (见 toolcall.cpp 的 formatToolResultText), 插件不重复写
 inline ToolResult failText(std::string errorText) {
     return ToolResult::fail(std::move(errorText));
+}
+
+/// 批量路径权限查询的公共实现
+/// - 返回 `nullopt` 表示查询不可用 (调用方跳过过滤, 保持原行为)
+/// - 空列表或无过滤器时返回空数组 (无需查询)
+inline std::optional<std::vector<uint8_t>> queryPathPermissions(
+    const std::vector<std::filesystem::path>& paths,
+    const PathFilterFn&                       pathFilter
+) {
+    if (paths.empty()) {
+        return std::vector<uint8_t>{};
+    }
+    if (!pathFilter) {
+        return std::nullopt;
+    }
+    std::vector<std::string> candidates;
+    candidates.reserve(paths.size());
+    for (const auto& p : paths) {
+        candidates.push_back(toUtf8(p));
+    }
+    // 批量查询 (过滤器内部按批调用主程序并对相同路径去重)
+    auto allowed = pathFilter(candidates);
+    if (allowed.size() != candidates.size()) {
+        return std::nullopt;
+    }
+    return allowed;
 }
 
 /// 按权限规则逐项过滤路径列表 (模式类工具用: 模式展开后复核实际路径)
@@ -468,14 +651,8 @@ inline std::vector<std::filesystem::path>
     if (!pathFilter || paths.empty()) {
         return paths;
     }
-    std::vector<std::string> candidates;
-    candidates.reserve(paths.size());
-    for (const auto& p : paths) {
-        candidates.push_back(toUtf8(p));
-    }
-    // 批量查询 (过滤器内部按批调用主程序并对相同路径去重)
-    const auto allowed = pathFilter(candidates);
-    if (allowed.size() != candidates.size()) {
+    const auto allowed = queryPathPermissions(paths, pathFilter);
+    if (!allowed) {
         // 主程序不支持路径查询或调用失败: 跳过过滤 (日志留痕便于排查)
         XX_LOGW("filesystem: path permission query unavailable, path filtering skipped");
         return paths;
@@ -484,7 +661,7 @@ inline std::vector<std::filesystem::path>
     kept.reserve(paths.size());
     size_t dropped = 0;
     for (size_t i = 0; i < paths.size(); ++i) {
-        if (allowed[i] != 0) {
+        if ((*allowed)[i] != 0) {
             kept.push_back(std::move(paths[i]));
         } else {
             ++dropped;
@@ -517,8 +694,8 @@ inline ToolResult fileListExecuteImpl(
     // 通配展开的条目上限 (防止 `agent/**/*` 这类模式一次展开出几十万条路径):
     // 超过则只取前 N 条 (排序后) 并在输出首行说明; 0 表示不限
     auto maxFiles = arguments.value<int64_t>("max_files", 1000);
-    auto timeout  = static_cast<int64_t>(arguments.value<double>("timeout", 60.0));
-    auto deadline = Deadline::after(timeout);
+    auto deadline = Deadline::fromArgs(arguments);
+    auto timeout  = deadline.seconds;
 
     std::vector<std::string> lines;
 
@@ -571,29 +748,17 @@ inline ToolResult fileListExecuteImpl(
     };
 
     /// 提前终止原因 (取消 / 超时), 影响整次调用的终态
-    enum class StopReason {
-        None,
-        Canceled,
-        TimedOut,
-    };
+    using StopReason      = detail::StopReason;
     StopReason stopReason = StopReason::None;
 
     /// 检查是否应提前终止 (返回 true 表示停止遍历)
     /// - 只记录终止原因, **不往结果里写 `[Error: ...]` 行**: 整次调用的终态由
     ///   返回值的状态位表达 (取消 -> canceled, 超时 -> failed), 正文只写事实说明
     auto checkStop = [&]() -> bool {
-        if (stopReason != StopReason::None) {
-            return true;
+        if (stopReason == StopReason::None) {
+            stopReason = detail::checkStopReason(isCanceled, deadline);
         }
-        if (isCanceled && isCanceled()) {
-            stopReason = StopReason::Canceled;
-            return true;
-        }
-        if (deadline.expired()) {
-            stopReason = StopReason::TimedOut;
-            return true;
-        }
-        return false;
+        return stopReason != StopReason::None;
     };
 
     /// 是否已达到输出条目上限 (limit <= 0 表示不限)
@@ -653,15 +818,15 @@ inline ToolResult fileListExecuteImpl(
             return;
         }
         if (pathFilter) {
-            std::vector<std::string> paths;
+            std::vector<std::filesystem::path> paths;
             paths.reserve(pending.size());
             for (const auto& entity : pending) {
-                paths.push_back(detail::toUtf8(entity.path()));
+                paths.push_back(entity.path());
             }
-            const auto allowed = pathFilter(paths);
-            if (allowed.size() == paths.size()) {
+            const auto allowed = detail::queryPathPermissions(paths, pathFilter);
+            if (allowed) {
                 for (size_t i = 0; i < pending.size(); ++i) {
-                    if (allowed[i] == 0) {
+                    if ((*allowed)[i] == 0) {
                         ++excludedTotal;
                         continue;
                     }
@@ -895,6 +1060,78 @@ inline void checkWholeFileSizeBeforeRead(const std::filesystem::path& fsPath) {
     throwReadTooLarge(static_cast<size_t>(size));
 }
 
+/// edit 读取整文件前的体量预检: 与 read 共用同一上限
+/// - edit 需要整份读-改-写, 超过上限时引导改用命令行工具分块修改
+inline void checkWholeFileSizeBeforeEdit(const std::filesystem::path& fsPath) {
+    std::error_code ec;
+    const auto      size = std::filesystem::file_size(fsPath, ec);
+    if (ec || size <= static_cast<uintmax_t>(kReadMaxBytes)) {
+        return;
+    }
+    throw std::runtime_error{fmt::format(
+        "File is too large to edit in one call: {} bytes (limit {} bytes). Use `agentxx_execute_command` (e.g. `sed` / PowerShell) or a script to modify it.",
+        size,
+        kReadMaxBytes
+    )};
+}
+
+/// 有限长度的逐行读取: 单行超过 maxBytes 立即报错, 不把整行读进内存
+/// - std::getline 会先把直到换行符的全部内容存进内存, 无换行符的超大文件请求
+///   `limit=10` 也会先把整行读完才报 too large
+class BoundedLineReader {
+public:
+
+    explicit BoundedLineReader(std::istream& stream) : stream_(stream) {}
+
+    /// 读下一行 (不含换行符); 返回 false 表示已到文件末尾
+    bool nextLine(std::string& line, size_t maxBytes) {
+        line.clear();
+        bool hasData = false;
+        for (;;) {
+            if (pos_ < buf_.size()) {
+                const auto   remain = buf_.size() - pos_;
+                const char*  start  = buf_.data() + pos_;
+                const void*  nlPtr  = std::memchr(start, '\n', remain);
+                const size_t take
+                    = nlPtr ? static_cast<size_t>(static_cast<const char*>(nlPtr) - start)
+                            : remain;
+                if (line.size() + take > maxBytes) {
+                    throwReadTooLarge(line.size() + take, 1);
+                }
+                line.append(start, take);
+                pos_ += take;
+                if (take > 0) {
+                    hasData = true;
+                }
+                if (nlPtr) {
+                    ++pos_;
+                    return true;
+                }
+                continue;
+            }
+            if (eof_) {
+                return hasData;
+            }
+            stream_.read(chunk_, sizeof(chunk_));
+            const auto got = static_cast<size_t>(stream_.gcount());
+            if (got == 0) {
+                eof_ = true;
+                return hasData;
+            }
+            buf_.assign(chunk_, chunk_ + got);
+            pos_ = 0;
+        }
+    }
+
+private:
+
+    std::istream&     stream_;
+    char              chunk_[8192];
+    std::vector<char> buf_;
+    size_t            pos_  = 0;
+    bool              eof_  = false;
+};
+
 } // namespace detail
 
 inline ToolResult fileReadExecuteImpl(
@@ -946,7 +1183,9 @@ inline ToolResult fileReadExecuteImpl(
             endLine = std::numeric_limits<size_t>::max();
         }
 
-        for (std::string line; std::getline(stream, line) && lineNum < endLine; lineNum++) {
+        detail::BoundedLineReader reader(stream);
+        std::string             line;
+        for (; lineNum < endLine && reader.nextLine(line, detail::kReadMaxBytes); lineNum++) {
             // 跳过偏移行
             if (lineNum < offset) {
                 continue;
@@ -1067,7 +1306,7 @@ inline ToolResult fileReadMediaExecuteImpl(
 inline ToolResult fileWriteExecuteImpl(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn& /*isCanceled*/ = nullptr // 单文件短操作不轮询; 形参保持与其他执行体一致
+    const IsCanceledFn&      isCanceled = nullptr
 ) {
     auto filepath = detail::wsAbs(workDir, arguments.value("path", std::string{}));
     if (filepath.empty()) {
@@ -1079,7 +1318,10 @@ inline ToolResult fileWriteExecuteImpl(
     std::ofstream stream;
     auto          path = utilxx_base::utf8ToPath(filepath);
     // 按规范化路径排队: 检查是否存在与写入必须相对其它写者原子
-    auto pathLease = detail::lockPathBlocking(filepath);
+    auto pathLease = detail::lockPathBlocking(filepath, isCanceled);
+    if (!pathLease) {
+        return ToolResult::canceled("Canceled while waiting for the file lock.");
+    }
     if (false == overwrite && std::filesystem::exists(path)) {
         throw std::runtime_error{"File already exist. Set `overwrite` = true if want to overwrite."
         };
@@ -1325,7 +1567,7 @@ inline void applyEditSegments(std::string& content, const std::vector<EditSegmen
 inline ToolResult fileEditExecuteImpl(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
-    const IsCanceledFn& /*isCanceled*/ = nullptr // 单文件短操作不轮询; 形参保持与其他执行体一致
+    const IsCanceledFn&      isCanceled = nullptr
 ) {
     auto filepath = detail::wsAbs(workDir, arguments.value("path", std::string{}));
     if (filepath.empty()) {
@@ -1351,7 +1593,10 @@ inline ToolResult fileEditExecuteImpl(
 
     auto path = utilxx_base::utf8ToPath(filepath);
     // 按规范化路径排队: 读-改-写整段相对其它写者原子
-    auto            pathLease = detail::lockPathBlocking(filepath);
+    auto            pathLease = detail::lockPathBlocking(filepath, isCanceled);
+    if (!pathLease) {
+        return ToolResult::canceled("Canceled while waiting for the file lock.");
+    }
     std::error_code fsEc;
     bool            exists = std::filesystem::exists(path, fsEc);
     if (fsEc) {
@@ -1363,6 +1608,7 @@ inline ToolResult fileEditExecuteImpl(
     if (std::filesystem::is_directory(path, fsEc)) {
         throw std::runtime_error{"Path is a directory"};
     }
+    detail::checkWholeFileSizeBeforeEdit(path);
 
     // 读取完整文件并预处理 (先转 UTF-8 使 GBK 等编码文件可正常匹配, 再统一换行符)
     std::string content = detail::readFileContent(filepath);
@@ -1374,10 +1620,8 @@ inline ToolResult fileEditExecuteImpl(
 
     // 原子写: 先写同目录临时文件, 成功后 rename 覆盖原文件,
     // 避免直接 truncate 原文件后写入中途失败导致原内容永久丢失
-    static std::atomic<uint64_t> s_editTmpSeq{0};
-    const auto                   tmpPathStr
-        = fmt::format("{}.agentxx_edit_tmp_{}", filepath, s_editTmpSeq.fetch_add(1));
-    const auto fsTmpPath = utilxx_base::utf8ToPath(tmpPathStr);
+    const auto tmpPathStr = detail::makeSiblingTempPath(filepath, "edit_tmp");
+    const auto fsTmpPath  = utilxx_base::utf8ToPath(tmpPathStr);
 
     {
         std::ofstream stream(
@@ -1400,6 +1644,8 @@ inline ToolResult fileEditExecuteImpl(
         }
     }
 
+    // rename 前把原文件权限位复制到临时文件 (保留可执行位/只读属性)
+    detail::copyFilePermissions(path, fsTmpPath);
     std::error_code renameEc;
     std::filesystem::rename(fsTmpPath, path, renameEc);
     if (renameEc) {
@@ -1426,8 +1672,8 @@ inline ToolResult fileGlobExecuteImpl(
     if (file_patterns.empty()) {
         throw std::invalid_argument{"Arg `file_patterns` is empty"};
     }
-    auto timeout  = static_cast<int64_t>(arguments.value<double>("timeout", 60.0));
-    auto deadline = Deadline::after(timeout);
+    auto deadline = Deadline::fromArgs(arguments);
+    auto timeout  = deadline.seconds;
 
     for (auto& item : file_patterns) {
         item = detail::wsAbs(workDir, item);
@@ -1448,8 +1694,8 @@ inline ToolResult fileGlobExecuteImpl(
     // 0 表示不限
     auto maxFiles = arguments.value<int64_t>("max_files", 1000);
 
-    auto checkCancel = [&]() -> bool {
-        return isCanceled && isCanceled();
+    auto stopReasonNow = [&]() -> detail::StopReason {
+        return detail::checkStopReason(isCanceled, deadline);
     };
 
     // glob 取消标志: 本实现以 deadline/cancel 轮询控制整体流程,
@@ -1459,38 +1705,34 @@ inline ToolResult fileGlobExecuteImpl(
     // 遍历策略 (排除过滤 + 结果数量上限) 在多 pattern 之间共享: 排除项在遍历中
     // 直接剪枝, 数量上限对"全部 pattern 的总匹配数"生效, 且到限即停止遍历
     // (已匹配结果保留, 由下方 [glob::WalkPolicy::limitReached] 生成首行提示)
-    glob::WalkPolicy walkPolicy = detail::makeWalkPolicy(excludePatterns, maxFiles);
+    auto  excludePlan = detail::makeExcludePlan(excludePatterns, maxFiles);
+    auto& walkPolicy  = excludePlan.policy;
 
     // 智能选择 glob/rglob: 含 `**` 的模式使用 rglob (递归), 否则使用 glob (仅当前目录)
     // 同 shell globstar 行为: `*.txt` 只匹配当前目录, `**/*.txt` 才递归
     std::vector<std::filesystem::path> resultList;
     for (const auto& pattern : file_patterns) {
-        if (checkCancel() || deadline.expired()) {
-            return detail::failText("canceled or timed out");
+        if (auto reason = stopReasonNow(); reason != detail::StopReason::None) {
+            return detail::stopResult(reason, timeout, "expanding `file_patterns`");
         }
         // 到限即停: 遍历已在策略内停止, 后续 pattern 不再展开 (总量不超上限)
         if (walkPolicy.limitReached) {
             break;
         }
-        try {
-            if (glob::has_recursive_segment(pattern)) {
-                auto matched = glob::rglob(pattern, true, globNeverCancel, walkPolicy);
-                resultList.insert(
-                    resultList.end(),
-                    std::make_move_iterator(matched.begin()),
-                    std::make_move_iterator(matched.end())
-                );
-            } else {
-                auto matched = glob::glob(pattern, true, globNeverCancel, walkPolicy);
-                resultList.insert(
-                    resultList.end(),
-                    std::make_move_iterator(matched.begin()),
-                    std::make_move_iterator(matched.end())
-                );
-            }
-        } catch (const glob::walk_limit_exceeded&) {
-            // stopOnLimit 模式下不会走到这里 (保留分支以兼容其他调用方语义)
-            break;
+        if (glob::has_recursive_segment(pattern)) {
+            auto matched = glob::rglob(pattern, true, globNeverCancel, walkPolicy);
+            resultList.insert(
+                resultList.end(),
+                std::make_move_iterator(matched.begin()),
+                std::make_move_iterator(matched.end())
+            );
+        } else {
+            auto matched = glob::glob(pattern, true, globNeverCancel, walkPolicy);
+            resultList.insert(
+                resultList.end(),
+                std::make_move_iterator(matched.begin()),
+                std::make_move_iterator(matched.end())
+            );
         }
     }
 
@@ -1507,8 +1749,8 @@ inline ToolResult fileGlobExecuteImpl(
         std::vector<std::filesystem::path> filtered;
         filtered.reserve(resultList.size());
         for (const auto& p : resultList) {
-            if (checkCancel() || deadline.expired()) {
-                return detail::failText("canceled or timed out");
+            if (auto reason = stopReasonNow(); reason != detail::StopReason::None) {
+                return detail::stopResult(reason, timeout, "filtering `file_patterns` results");
             }
             if (typeFilter.count(detail::fileTypeOf(p))) {
                 filtered.push_back(p);
@@ -1517,19 +1759,18 @@ inline ToolResult fileGlobExecuteImpl(
         resultList = std::move(filtered);
     }
 
-    // exclude_patterns 过滤: 将 glob 模式转为正则, 匹配到的路径被排除
-    if (!excludePatterns.empty()) {
-        auto excludeRegexes = detail::compileExcludeRegexes(excludePatterns);
-        if (!excludeRegexes.empty()) {
-            std::vector<std::filesystem::path> filtered;
-            filtered.reserve(resultList.size());
-            for (const auto& p : resultList) {
-                if (false == detail::isExcluded(detail::toUtf8(p), excludeRegexes)) {
-                    filtered.push_back(p);
-                }
+    // exclude_patterns 过滤: 复用遍历时编译好的正则 (不再重复编译), 命中判定与遍历层一致
+    if (!excludePlan.regexes.empty()) {
+        std::vector<std::filesystem::path> filtered;
+        filtered.reserve(resultList.size());
+        for (const auto& p : resultList) {
+            std::error_code ec;
+            const bool      isDir = std::filesystem::is_directory(p, ec);
+            if (false == detail::isExcludedEntry(p, isDir && !ec, excludePlan.regexes)) {
+                filtered.push_back(p);
             }
-            resultList = std::move(filtered);
         }
+        resultList = std::move(filtered);
     }
 
     // max_depth 过滤 (同 find -maxdepth):
@@ -1591,8 +1832,8 @@ inline ToolResult fileGlobExecuteImpl(
         );
     }
     for (const auto& item : resultList) {
-        if (checkCancel() || deadline.expired()) {
-            return detail::failText("canceled or timed out");
+        if (auto reason = stopReasonNow(); reason != detail::StopReason::None) {
+            return detail::stopResult(reason, timeout, "collecting `file_patterns` results");
         }
         oss << detail::toUtf8(item) << '\n';
     }
@@ -1638,8 +1879,8 @@ inline ToolResult fileGrepExecuteImpl(
             output_mode
         )};
     }
-    auto timeout  = static_cast<int64_t>(arguments.value<double>("timeout", 60.0));
-    auto deadline = Deadline::after(timeout);
+    auto deadline = Deadline::fromArgs(arguments);
+    auto timeout  = deadline.seconds;
 
     // 规模上限 (防止一次调用把整个大目录树 —— 如全仓库含 build/third_party 的
     // 几十万文件/几十 GB —— 全部读入内存并扫描
@@ -1658,8 +1899,8 @@ inline ToolResult fileGrepExecuteImpl(
     auto maxCountPerFile = arguments.value<int64_t>("max_count_per_file", 0); // 0 = 不限
     auto contextLines    = arguments.value<int64_t>("context_lines", 0);
 
-    auto checkStop = [&]() -> bool {
-        return (isCanceled && isCanceled()) || deadline.expired();
+    auto stopReasonNow = [&]() -> detail::StopReason {
+        return detail::checkStopReason(isCanceled, deadline);
     };
 
     // ---- glob 收集候选文件 ----
@@ -1669,10 +1910,11 @@ inline ToolResult fileGrepExecuteImpl(
     // 路径读进内存); 计数在多 pattern 之间共享, 限制的是候选文件总数。
     // 到限时**保留已收集的候选文件**并继续搜索其内容 (未搜索的文件在输出首行
     // `[Note]` 中说明), 而不是整条调用报错
-    glob::WalkPolicy walkPolicy = detail::makeWalkPolicy(excludePatterns, maxFiles);
+    auto  excludePlan = detail::makeExcludePlan(excludePatterns, maxFiles);
+    auto& walkPolicy  = excludePlan.policy;
     for (const auto& pattern : file_patterns) {
-        if (checkStop()) {
-            return detail::failText("canceled or timed out");
+        if (auto reason = stopReasonNow(); reason != detail::StopReason::None) {
+            return detail::stopResult(reason, timeout, "expanding `file_patterns`");
         }
         // 到限即停: 遍历已在策略内停止, 后续 pattern 不再展开 (候选总数不超上限)
         if (walkPolicy.limitReached) {
@@ -1728,19 +1970,18 @@ inline ToolResult fileGrepExecuteImpl(
     refilelist = detail::filterByPermission(std::move(refilelist), pathFilter);
 
     // exclude_patterns 复核 (遍历层已按同一判定剪枝, 此处保证结果集语义不受
-    // "目录剪枝"与"逐条匹配"的差异影响)
-    if (false == excludePatterns.empty()) {
-        auto excludeRegexes = detail::compileExcludeRegexes(excludePatterns);
-        if (false == excludeRegexes.empty()) {
-            std::vector<std::filesystem::path> filtered;
-            filtered.reserve(refilelist.size());
-            for (const auto& p : refilelist) {
-                if (false == detail::isExcluded(detail::toUtf8(p), excludeRegexes)) {
-                    filtered.push_back(p);
-                }
+    // "目录剪枝"与"逐条匹配"的差异影响); 复用遍历时编译好的正则
+    if (!excludePlan.regexes.empty()) {
+        std::vector<std::filesystem::path> filtered;
+        filtered.reserve(refilelist.size());
+        for (const auto& p : refilelist) {
+            std::error_code ec;
+            const bool      isDir = std::filesystem::is_directory(p, ec);
+            if (false == detail::isExcludedEntry(p, isDir && !ec, excludePlan.regexes)) {
+                filtered.push_back(p);
             }
-            refilelist = std::move(filtered);
         }
+        refilelist = std::move(filtered);
     }
 
     if (refilelist.empty()) {
@@ -1775,6 +2016,10 @@ inline ToolResult fileGrepExecuteImpl(
     const bool isContentMode = ("content" == output_mode);
     const bool isCountMode   = ("count" == output_mode);
     auto       resultStr     = std::ostringstream{};
+    // 输出文本上限: 防止 content 模式命中极多行时把整个结果堆在内存里
+    // (主程序还会对工具结果做摘要并写入 share_store, 这里只限制单次内存占用)
+    constexpr size_t kGrepMaxOutputBytes = 1024 * 1024;
+    bool             outputTruncated     = false;
     // count 模式的累计量 (只有该模式写入)
     size_t countMatchedFiles = 0;
     size_t countMatchesTotal = 0;
@@ -1903,17 +2148,27 @@ inline ToolResult fileGrepExecuteImpl(
         allLines.insert(matchLineSet.begin(), matchLineSet.end());
 
         // 文件路径作为组头仅输出一次, 行前缀不再重复完整路径
+        if (static_cast<size_t>(out.tellp()) >= kGrepMaxOutputBytes) {
+            outputTruncated = true;
+            return;
+        }
         out << filepath << ":\n";
         size_t prevLine = 0;
         bool   first    = true;
         for (size_t lineIdx : allLines) {
+            auto lineContent = extractLine(filetext, lineStarts, lineIdx);
+            // 含行号与分隔符的整行长度会超过上限时停在这里 (保留已完成部分)
+            if (static_cast<size_t>(out.tellp()) + lineContent.size() + 32
+                > kGrepMaxOutputBytes) {
+                outputTruncated = true;
+                return;
+            }
             // 同 grep -C: 不连续的上下文块之间用 -- 分隔
             if (!first && contextLines > 0 && lineIdx > prevLine + 1) {
                 out << "--\n";
             }
             first = false;
 
-            auto lineContent = extractLine(filetext, lineStarts, lineIdx);
             // 匹配行用 `:` 分隔, 上下文行用 `-` 分隔 (同 grep -n -C)
             char sep = matchLineSet.count(lineIdx) ? ':' : '-';
             out << (lineIdx + 1) << sep << lineContent << "\n";
@@ -1941,9 +2196,17 @@ inline ToolResult fileGrepExecuteImpl(
             countMatchesTotal += effectiveCount;
             ++countMatchedFiles;
         } else if (!isContentMode) {
+            if (static_cast<size_t>(resultStr.tellp()) >= kGrepMaxOutputBytes) {
+                outputTruncated = true;
+                return;
+            }
             // files_with_matches 模式: 输出 file:match_count
             resultStr << filepath << ":" << effectiveCount << "\n";
         } else {
+            if (static_cast<size_t>(resultStr.tellp()) >= kGrepMaxOutputBytes) {
+                outputTruncated = true;
+                return;
+            }
             // content 模式: 输出匹配整行, 按文件分组格式 (同 grep -n);
             // 行索引构建 + 行号查询 O(log n)
             std::vector<size_t> matchStarts;
@@ -1988,8 +2251,8 @@ inline ToolResult fileGrepExecuteImpl(
 
     bool anyHit = false;
     for (const auto& item : refilelist) {
-        if (checkStop()) {
-            return detail::failText("canceled or timed out");
+        if (auto reason = stopReasonNow(); reason != detail::StopReason::None) {
+            return detail::stopResult(reason, timeout, "searching files");
         }
         auto filepath = detail::toUtf8(item);
         // 读取并预处理: 跳过二进制/非文本文件 (glob 阶段已过滤目录)
@@ -2040,6 +2303,9 @@ inline ToolResult fileGrepExecuteImpl(
 
         emitMatches(filepath, filetext, merged);
         anyHit = true;
+        if (outputTruncated) {
+            break;
+        }
     }
 
     if (anyHit) {
@@ -2064,6 +2330,12 @@ inline ToolResult fileGrepExecuteImpl(
                 );
             }
             return detail::okText(summary);
+        }
+        if (outputTruncated) {
+            resultStr << fmt::format(
+                "\n[Note] output truncated after about {} bytes: narrow `file_patterns` or the patterns, lower `max_count_per_file`, or use `output_mode` = `count` to see totals.\n",
+                kGrepMaxOutputBytes
+            );
         }
         if (skippedTooLarge > 0) {
             // 跳过说明写在结果末尾 (不做静默丢弃): 调用方据此判断是否需要提高上限
@@ -2167,12 +2439,13 @@ inline bool pathExists(const std::filesystem::path& path) {
     return std::filesystem::exists(path, ec) || std::filesystem::is_symlink(path, ec);
 }
 
-/// 目标已存在时的统一处理: `overwrite` 未开启则报错, 开启时先删掉旧目标
-/// - 旧目标可能是目录, 用 remove_all 整体替换
-inline void prepareDestination(const std::string& dst, bool overwrite) {
-    auto dstPath = utilxx_base::utf8ToPath(dst);
+/// 目标已存在时的检查: `overwrite` 未开启则报错, 开启时返回目标是否存在
+/// - 不在这里删除旧目标: 由调用方先准备好临时内容, 再经 [installStagedPath] 替换,
+///   旧目标在替换成功前一直保留
+inline bool checkDestinationForReplace(const std::string& dst, bool overwrite) {
+    const auto dstPath = utilxx_base::utf8ToPath(dst);
     if (false == pathExists(dstPath)) {
-        return;
+        return false;
     }
     if (false == overwrite) {
         throw std::runtime_error{fmt::format(
@@ -2180,12 +2453,79 @@ inline void prepareDestination(const std::string& dst, bool overwrite) {
             dst
         )};
     }
+    return true;
+}
+
+/// 删除路径 (尽力而为; 清理临时文件/旧目标备份用)
+inline void removePathQuiet(const std::filesystem::path& p) {
     std::error_code ec;
-    std::filesystem::remove_all(dstPath, ec);
+    std::filesystem::remove_all(p, ec);
+}
+
+/// 用已准备好的临时路径替换目标 (临时路径与目标同目录)
+/// - 目标不存在: 直接 rename
+/// - 目标存在: 先把旧目标改名为备份, 换入新内容成功后再删备份; 换入失败恢复备份
+///   (旧目标不丢)
+inline void installStagedPath(
+    const std::filesystem::path& stagedPath,
+    const std::filesystem::path& dstPath,
+    const std::string&           dst,
+    bool                         dstExists
+) {
+    std::error_code ec;
+    if (false == dstExists) {
+        std::filesystem::rename(stagedPath, dstPath, ec);
+        if (ec) {
+            removePathQuiet(stagedPath);
+            throw std::runtime_error{fmt::format(
+                R"_(Can not move the prepared copy to {}: {})_",
+                dst,
+                ec.message()
+            )};
+        }
+        return;
+    }
+    const auto backup = utilxx_base::utf8ToPath(makeSiblingTempPath(dst, "replace_bak"));
+    std::filesystem::rename(dstPath, backup, ec);
     if (ec) {
-        throw std::runtime_error{
-            fmt::format(R"_(Can not replace the existing destination {}: {})_", dst, ec.message())
-        };
+        removePathQuiet(stagedPath);
+        throw std::runtime_error{fmt::format(
+            R"_(Can not replace the existing destination {}: {})_",
+            dst,
+            ec.message()
+        )};
+    }
+    std::filesystem::rename(stagedPath, dstPath, ec);
+    if (ec) {
+        std::error_code restoreEc;
+        std::filesystem::rename(backup, dstPath, restoreEc);
+        removePathQuiet(stagedPath);
+        throw std::runtime_error{fmt::format(
+            R"_(Can not replace the existing destination {}: {})_",
+            dst,
+            ec.message()
+        )};
+    }
+    removePathQuiet(backup);
+}
+
+/// 把源文件/目录递归复制到临时路径 (符号链接按链接复制, 不跟随)
+inline void copyTreeToStaging(
+    const std::filesystem::path& srcPath,
+    const std::filesystem::path& stagedPath,
+    const std::string&           src,
+    const std::string&           dst
+) {
+    std::error_code ec;
+    std::filesystem::copy(
+        srcPath,
+        stagedPath,
+        std::filesystem::copy_options::recursive | std::filesystem::copy_options::copy_symlinks,
+        ec
+    );
+    if (ec) {
+        removePathQuiet(stagedPath);
+        throw std::runtime_error{fmt::format("Can not copy {} -> {}: {}", src, dst, ec.message())};
     }
 }
 
@@ -2220,7 +2560,8 @@ inline void ensureParentDir(const std::filesystem::path& dstPath) {
     }
 }
 
-/// move/copy 的公共参数检查: 取绝对路径、非空、不同一路径、不相互嵌套、源存在
+/// move/copy 的公共参数检查: 取绝对路径、非空、不同一路径、不相互嵌套
+/// - 源是否存在由调用方在拿到路径锁后检查
 inline void resolveTransferArgs(
     const utilxx_base::Json& arguments,
     const std::string&       workDir,
@@ -2235,37 +2576,12 @@ inline void resolveTransferArgs(
         };
     }
     rejectNestedDestination(srcOut, dstOut);
-    if (false == pathExists(utilxx_base::utf8ToPath(srcOut))) {
-        throw std::runtime_error{fmt::format("Source path does not exist: {}", srcOut)};
-    }
 }
 
-/// 跨设备/跨盘复制 (rename 不可用时的回退): 递归复制后删除源
-inline void copyThenRemoveSource(
-    const std::filesystem::path& srcPath,
-    const std::filesystem::path& dstPath,
-    const std::string&           src,
-    const std::string&           dst
-) {
-    std::error_code ec;
-    std::filesystem::copy(
-        srcPath,
-        dstPath,
-        std::filesystem::copy_options::recursive | std::filesystem::copy_options::copy_symlinks,
-        ec
-    );
-    if (ec) {
-        throw std::runtime_error{fmt::format("Can not copy {} -> {}: {}", src, dst, ec.message())};
-    }
-    std::error_code rmEc;
-    std::filesystem::remove_all(srcPath, rmEc);
-    if (rmEc) {
-        throw std::runtime_error{fmt::format(
-            R"_(Copied to {}, but can not remove the source {}: {})_",
-            dst,
-            src,
-            rmEc.message()
-        )};
+/// 检查源路径存在 (转移类操作参数检查的最后一步, 在路径锁内调用)
+inline void requireTransferSource(const std::string& src) {
+    if (false == pathExists(utilxx_base::utf8ToPath(src))) {
+        throw std::runtime_error{fmt::format("Source path does not exist: {}", src)};
     }
 }
 
@@ -2277,21 +2593,67 @@ inline std::string
     std::string src;
     std::string dst;
     detail::resolveTransferArgs(arguments, workDir, src, dst);
+    // 源/目标同时排序加锁: 与 write/edit/move/copy/remove 互斥
+    auto leases = detail::lockPathsBlocking({src, dst});
+    detail::requireTransferSource(src);
     auto srcPath = utilxx_base::utf8ToPath(src);
     auto dstPath = utilxx_base::utf8ToPath(dst);
+    const bool overwrite = arguments.value<bool>("overwrite", false);
+    const bool dstExists = detail::checkDestinationForReplace(dst, overwrite);
     detail::ensureParentDir(dstPath);
-    detail::prepareDestination(dst, arguments.value<bool>("overwrite", false));
 
     std::error_code ec;
+    // 同一文件系统内先直接 rename (POSIX 在目标存在时可原子替换)
     std::filesystem::rename(srcPath, dstPath, ec);
-    if (ec) {
-        if (ec == std::errc::cross_device_link) {
-            detail::copyThenRemoveSource(srcPath, dstPath, src, dst);
+    if (!ec) {
+        return fmt::format("Moved: {} -> {}", src, dst);
+    }
+    if (ec != std::errc::cross_device_link) {
+        if (dstExists && overwrite) {
+            // 目标存在且 rename 拒绝 (如 Windows): 先备份旧目标, 换入源失败时恢复
+            const auto backup
+                = utilxx_base::utf8ToPath(detail::makeSiblingTempPath(dst, "move_bak"));
+            std::error_code backupEc;
+            std::filesystem::rename(dstPath, backup, backupEc);
+            if (backupEc) {
+                throw std::runtime_error{fmt::format(
+                    R"_(Can not replace the existing destination {}: {})_",
+                    dst,
+                    backupEc.message()
+                )};
+            }
+            std::filesystem::rename(srcPath, dstPath, ec);
+            if (!ec) {
+                detail::removePathQuiet(backup);
+                return fmt::format("Moved: {} -> {}", src, dst);
+            }
+            std::error_code restoreEc;
+            std::filesystem::rename(backup, dstPath, restoreEc);
+            if (ec != std::errc::cross_device_link) {
+                throw std::runtime_error{
+                    fmt::format("Can not move {} -> {}: {}", src, dst, ec.message())
+                };
+            }
+            // 跨设备: 旧目标已恢复, 继续走下面的复制回退
         } else {
             throw std::runtime_error{
                 fmt::format("Can not move {} -> {}: {}", src, dst, ec.message())
             };
         }
+    }
+    // 跨设备: 先复制到目标旁边的临时路径, 换入后再删源 (旧目标在换入前不变)
+    const auto staged = utilxx_base::utf8ToPath(detail::makeSiblingTempPath(dst, "move_tmp"));
+    detail::copyTreeToStaging(srcPath, staged, src, dst);
+    detail::installStagedPath(staged, dstPath, dst, dstExists);
+    std::error_code rmEc;
+    std::filesystem::remove_all(srcPath, rmEc);
+    if (rmEc) {
+        throw std::runtime_error{fmt::format(
+            R"_(Copied to {}, but can not remove the source {}: {})_",
+            dst,
+            src,
+            rmEc.message()
+        )};
     }
     return fmt::format("Moved: {} -> {}", src, dst);
 }
@@ -2302,29 +2664,28 @@ inline std::string
     std::string src;
     std::string dst;
     detail::resolveTransferArgs(arguments, workDir, src, dst);
+    auto leases = detail::lockPathsBlocking({src, dst});
+    detail::requireTransferSource(src);
     auto srcPath = utilxx_base::utf8ToPath(src);
     auto dstPath = utilxx_base::utf8ToPath(dst);
+    const bool overwrite = arguments.value<bool>("overwrite", false);
+    const bool dstExists = detail::checkDestinationForReplace(dst, overwrite);
     detail::ensureParentDir(dstPath);
-    detail::prepareDestination(dst, arguments.value<bool>("overwrite", false));
 
-    std::error_code ec;
-    std::filesystem::copy(
-        srcPath,
-        dstPath,
-        std::filesystem::copy_options::recursive | std::filesystem::copy_options::copy_symlinks,
-        ec
-    );
-    if (ec) {
-        throw std::runtime_error{fmt::format("Can not copy {} -> {}: {}", src, dst, ec.message())};
-    }
+    // 先复制到目标同目录的临时路径, 完成后再替换目标:
+    // 复制中途失败时旧目标保持不变, 不会留下半份结果
+    const auto staged = utilxx_base::utf8ToPath(detail::makeSiblingTempPath(dst, "copy_tmp"));
+    detail::copyTreeToStaging(srcPath, staged, src, dst);
+    detail::installStagedPath(staged, dstPath, dst, dstExists);
     return fmt::format("Copied: {} -> {}", src, dst);
 }
 
 /// 删除文件或目录 (目录默认拒绝, 需显式 `recursive` = true; 符号链接只删链接本身)
 inline std::string
     fileRemoveExecuteImpl(const utilxx_base::Json& arguments, const std::string& workDir) {
-    auto            path   = detail::requirePathArg(arguments, "path", workDir);
-    auto            fsPath = utilxx_base::utf8ToPath(path);
+    auto path = detail::requirePathArg(arguments, "path", workDir);
+    auto leases = detail::lockPathsBlocking({path});
+    auto fsPath = utilxx_base::utf8ToPath(path);
     std::error_code ec;
     if (false == detail::pathExists(fsPath)) {
         throw std::runtime_error{fmt::format("Path does not exist: {}", path)};
@@ -2568,11 +2929,16 @@ inline asio::awaitable<ToolResult>
         for (std::string buf; lineNum < endLine; lineNum++) {
             auto readlen = co_await asio::async_read_until(
                 stream,
-                asio::dynamic_buffer(buf),
+                // 单行上限与 read 的总上限一致: 缓冲区满仍未见换行符时
+                // read_until 返回 not_found, 不会先把整行读进内存
+                asio::dynamic_buffer(buf, detail::kReadMaxBytes),
                 '\n',
                 asio::redirect_error(asio::use_awaitable, errCode)
             );
 
+            if (errCode == asio::error::not_found) {
+                detail::throwReadTooLarge(buf.size(), 1);
+            }
             if (errCode == asio::error::eof) {
                 // 文件结束 (末行可能无换行符): readlen 为 EOF 前已读入的字节数
                 if (lineNum >= offset) {
@@ -2631,7 +2997,11 @@ inline asio::awaitable<ToolResult>
 /// - overwrite=false 且目标存在时报错; 自动创建缺失的父目录;
 ///   stream_file create|truncate 打开后 async_write 全部写入
 inline asio::awaitable<ToolResult>
-    fileWriteExecuteAsyncImpl(const utilxx_base::Json& arguments, const std::string& workDir) {
+    fileWriteExecuteAsyncImpl(
+        const utilxx_base::Json& arguments,
+        const std::string&       workDir,
+        const IsCanceledFn&      isCanceled = nullptr
+    ) {
     auto filepath = detail::wsAbs(workDir, arguments.value("path", std::string{}));
     if (filepath.empty()) {
         throw std::invalid_argument{"Arg `path` is empty"};
@@ -2642,7 +3012,10 @@ inline asio::awaitable<ToolResult>
     // 检查是否存在与创建父目录: 快速元数据操作, 与原实现一致内联执行
     auto path = utilxx_base::utf8ToPath(filepath);
     // 按规范化路径排队: 检查是否存在与写入必须相对其它写者原子
-    auto pathLease = co_await detail::lockPathAsync(filepath);
+    auto pathLease = co_await detail::lockPathAsync(filepath, isCanceled);
+    if (!pathLease) {
+        co_return ToolResult::canceled("Canceled while waiting for the file lock.");
+    }
     if (false == overwrite && std::filesystem::exists(path)) {
         throw std::runtime_error{"File already exist. Set `overwrite` = true if want to overwrite."
         };
@@ -2688,7 +3061,11 @@ inline asio::awaitable<ToolResult>
 /// - 异步读完整文件 → UTF-8/LF 规范化 → 按段顺序替换 → 原子写 (同目录临时文件 +
 ///   rename 覆盖), 与同步版行为一致
 inline asio::awaitable<ToolResult>
-    fileEditExecuteAsyncImpl(const utilxx_base::Json& arguments, const std::string& workDir) {
+    fileEditExecuteAsyncImpl(
+        const utilxx_base::Json& arguments,
+        const std::string&       workDir,
+        const IsCanceledFn&      isCanceled = nullptr
+    ) {
     auto filepath = detail::wsAbs(workDir, arguments.value("path", std::string{}));
     if (filepath.empty()) {
         throw std::invalid_argument{"Arg `path` is empty"};
@@ -2713,7 +3090,10 @@ inline asio::awaitable<ToolResult>
 
     auto path = utilxx_base::utf8ToPath(filepath);
     // 按规范化路径排队: 读-改-写整段相对其它写者原子
-    auto            pathLease = co_await detail::lockPathAsync(filepath);
+    auto            pathLease = co_await detail::lockPathAsync(filepath, isCanceled);
+    if (!pathLease) {
+        co_return ToolResult::canceled("Canceled while waiting for the file lock.");
+    }
     std::error_code fsEc;
     bool            exists = std::filesystem::exists(path, fsEc);
     if (fsEc) {
@@ -2725,6 +3105,7 @@ inline asio::awaitable<ToolResult>
     if (std::filesystem::is_directory(path, fsEc)) {
         throw std::runtime_error{"Path is a directory"};
     }
+    detail::checkWholeFileSizeBeforeEdit(path);
 
     // 异步读取完整文件并预处理 (先转 UTF-8 使 GBK 等编码文件可正常匹配, 再统一换行符)
     auto        executor = co_await asio::this_coro::executor;
@@ -2737,11 +3118,8 @@ inline asio::awaitable<ToolResult>
 
     // 原子写: 先写同目录临时文件, 成功后 rename 覆盖原文件,
     // 避免直接 truncate 原文件后写入中途失败导致原内容永久丢失
-    // (注: 计数器仅保证进程内唯一性, 多实例共享无害, 不属于实例状态)
-    static std::atomic<uint64_t> s_editTmpSeq{0};
-    const auto                   tmpPathStr
-        = fmt::format("{}.agentxx_edit_tmp_{}", filepath, s_editTmpSeq.fetch_add(1));
-    const auto fsTmpPath = utilxx_base::utf8ToPath(tmpPathStr);
+    const auto tmpPathStr = detail::makeSiblingTempPath(filepath, "edit_tmp");
+    const auto fsTmpPath  = utilxx_base::utf8ToPath(tmpPathStr);
 
     {
         asio::stream_file          stream{executor};
@@ -2769,6 +3147,8 @@ inline asio::awaitable<ToolResult>
         }
     }
 
+    // rename 前把原文件权限位复制到临时文件 (保留可执行位/只读属性)
+    detail::copyFilePermissions(path, fsTmpPath);
     std::error_code renameEc;
     std::filesystem::rename(fsTmpPath, path, renameEc);
     if (renameEc) {
@@ -2793,20 +3173,29 @@ inline asio::awaitable<ToolResult>
 }
 
 inline asio::awaitable<ToolResult>
-    fileWriteExecuteAsyncImpl(const utilxx_base::Json& arguments, const std::string& workDir) {
-    co_return fileWriteExecuteImpl(arguments, workDir);
+    fileWriteExecuteAsyncImpl(
+        const utilxx_base::Json& arguments,
+        const std::string&       workDir,
+        const IsCanceledFn&      isCanceled = nullptr
+    ) {
+    co_return fileWriteExecuteImpl(arguments, workDir, isCanceled);
 }
 
 inline asio::awaitable<ToolResult>
-    fileEditExecuteAsyncImpl(const utilxx_base::Json& arguments, const std::string& workDir) {
-    co_return fileEditExecuteImpl(arguments, workDir);
+    fileEditExecuteAsyncImpl(
+        const utilxx_base::Json& arguments,
+        const std::string&       workDir,
+        const IsCanceledFn&      isCanceled = nullptr
+    ) {
+    co_return fileEditExecuteImpl(arguments, workDir, isCanceled);
 }
 
 #endif // ASIO_HAS_FILE || BOOST_ASIO_HAS_FILE
 
 /// 对外协程执行体: 与同步版 *Execute 外层语义一致 —— 可预期异常统一转成失败结果,
 /// 保证受控轮询路径与测试直测行为一致
-/// (单文件读写为短操作不轮询取消, 故不设 isCanceled 形参)
+/// - read / read_media 等短操作不轮询取消; write / edit 把 isCanceled 交给路径锁
+///   等待 (取消时返回 canceled 终态)
 /// - 文件异步 I/O 可用时走真异步实现 (受控轮询), 否则走同步实现
 /// - 注意: 本包装自身必须是协程 (而非返回惰性协程的普通函数) —— 参数引用在
 ///   协程帧内存续, 若经普通函数中转临时 lambda 会因栈帧提前返回而悬垂
@@ -2825,12 +3214,16 @@ inline asio::awaitable<ToolResult>
 }
 
 inline asio::awaitable<ToolResult>
-    fileWriteExecuteAsync(const utilxx_base::Json& arguments, const std::string& workDir) {
+    fileWriteExecuteAsync(
+        const utilxx_base::Json& arguments,
+        const std::string&       workDir,
+        const IsCanceledFn&      isCanceled = nullptr
+    ) {
     try {
         if (utilxx_base::isAsyncFileIoSupported()) {
-            co_return co_await fileWriteExecuteAsyncImpl(arguments, workDir);
+            co_return co_await fileWriteExecuteAsyncImpl(arguments, workDir, isCanceled);
         }
-        co_return fileWriteExecuteImpl(arguments, workDir);
+        co_return fileWriteExecuteImpl(arguments, workDir, isCanceled);
     } catch (const std::exception& ex) {
         XX_LOGD("filesystem tool error -> text: {}", ex.what());
         co_return detail::failText(ex.what());
@@ -2838,12 +3231,16 @@ inline asio::awaitable<ToolResult>
 }
 
 inline asio::awaitable<ToolResult>
-    fileEditExecuteAsync(const utilxx_base::Json& arguments, const std::string& workDir) {
+    fileEditExecuteAsync(
+        const utilxx_base::Json& arguments,
+        const std::string&       workDir,
+        const IsCanceledFn&      isCanceled = nullptr
+    ) {
     try {
         if (utilxx_base::isAsyncFileIoSupported()) {
-            co_return co_await fileEditExecuteAsyncImpl(arguments, workDir);
+            co_return co_await fileEditExecuteAsyncImpl(arguments, workDir, isCanceled);
         }
-        co_return fileEditExecuteImpl(arguments, workDir);
+        co_return fileEditExecuteImpl(arguments, workDir, isCanceled);
     } catch (const std::exception& ex) {
         XX_LOGD("filesystem tool error -> text: {}", ex.what());
         co_return detail::failText(ex.what());

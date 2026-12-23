@@ -1506,15 +1506,21 @@
 - 验证（S-11、S-12）：`build_plugins.ps1 agentxx_codegraph` 通过；`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn -f codegraph boundaries` 全绿（56 通过）。
 - execute_command 探测与提示词（S-14）：`runProbeCommand` 的 Windows 实现改 `CreateProcessA` + 匿名管道 + Job Object，每 20ms 检查退出与截止时间，超时经 `TerminateJobObject` 终止整棵进程树并回收句柄；环境探测从 `execStart` 移出，改为首次挂载时经 `offloadAsync` 在工作池执行（`ExecPluginCtx` 不再存 `env`，start 只记环境变量策略）；原生工具输出说明段改用 `kEnvOemCodePage` / `kEnvAnsiCodePage` 常量生成，不再在原始字符串里重写变量名。提示词文本仍写在 `execute_command_env.h` 的 C++ 字符串里（插件没有运行时提示词资源目录约定）。
 - 验证（S-14）：`build_plugins.ps1 agentxx_execute_command` 通过；`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn -f command plugins boundaries` 全绿（857 通过）。
+- 文件系统路径锁、转移操作与替换流程（S-1、S-2、S-5）：`filesystem_impl.h` 的 `PathLockTable` 入口加条件变量，`Lease` 释放时先清状态再唤醒等待者；新增 `lockPathKeyBlocking` / `lockPathBlocking` / `lockPathsBlocking`（按规范化键排序去重后逐个加锁，任一失败释放已拿到的锁）与 `lockPathAsync`（退避 1→16ms，等待期间检查取消与截止时间）；write / edit 的同步与协程版在等锁被取消时返回 `ToolResult::canceled`；move / copy / remove 也持有涉及路径的锁（move / copy 同时锁源与目标）。move 先直接改名，目标已存在时改名到备份再换入，失败恢复备份；跨设备时先复制到同目录临时路径再用 `installStagedPath` 换入；copy 一律先复制到临时路径再换入，替换前由 `checkDestinationForReplace` 判断目标是否允许覆盖；`resolveTransferArgs` 只管参数检查，源存在检查拆成 `requireTransferSource`；临时名统一由 `makeSiblingTempPath` + `nextTempSeq` 生成，删掉函数内的 static 序号。
+- 文件系统取消与超时判断（S-4、S-9）：新增 `detail::StopReason`、`checkStopReason`、`stopResult`，glob / grep 的检查点改为返回 `ToolResult::canceled`（取消）或带 `timed out after N seconds` 的失败（超时），list 用同一判断；`Deadline::fromArgs` 统一读取 `timeout`（缺失或非数字取 60 秒，正小数向上取整到整秒，超过 9e15 回退默认，非正数为不限时），list / glob / grep 共用。
+- 文件系统体量上限与权限保留（S-3、S-6、S-7）：`BoundedLineReader` 按 8 KiB 块读取，单行超过 `kReadMaxBytes` 直接报过大，同步与协程 read 都受这一上限约束（协程版用 `asio::dynamic_buffer` 限制并识别 not_found 错误）；edit 改动前检查整个文件大小；grep 加 1 MiB 输出上限，`appendGroupedContent` / `emitMatches` 写入前检查已写字节数，超限后停止并补一行截断说明；edit / move / copy 换入前由 `copyFilePermissions` 复制权限位。
+- 文件系统排除规则与权限复核（S-10、S-15）：`makeExcludePlan` 一次编译 exclude 正则并保留 policy 与正则列表，glob / grep 的后置复核共用这一份，删掉 glob 中不会触发的 `walk_limit_exceeded` 捕获分支，`isExcludedEntry` 让目录同时匹配带与不带 `/` 的路径；`destinationProblem` 在查询结果为空、长度不是 1 或不是 Allow 时都拒绝，`runWithPathPermissions` 在第一遍有结果且无需过滤时直接返回、复核路径数对不上时记警告并无过滤重跑；异步 write / edit 工具传入 `isCanceled`，同时看取消令牌与会话取消记录。
+- execute_command 公共前置（S-13 启动检查）：新增 `detail::commandPreflight`，`bashExecuteAsync` / `windowsExecuteAsync` / `bashExecute` 共用：先校验 `command` 非空，再取会话键并判断会话取消与 `isCanceled`，已取消直接返回 `Command canceled before execution.`。
+- 测试：`test_filesystem_tools.cpp` 新增 `test_read_partial_long_line_rejected`、`test_deadline_timeout_arg_parse`、`test_glob_grep_canceled_status`、`test_edit_rejects_oversized_file`、`test_edit_preserves_file_permissions`（非 Windows）、`test_grep_truncates_large_output`，并在 `test_path_queue_serializes_read_modify_write` 补取消回调拿不到锁的断言。
+- 验证：`windows_debug_build.bat --quick all` 通过；`build_plugins.ps1 agentxx_filesystem agentxx_execute_command` 通过；`agentxx_test --log-level warn -f filesystem command plugins boundaries plugin_executor` 全绿（1825 通过：filesystem 291、command 80、plugins 752、boundaries 25、plugin_executor 677）。
 - 未完成（转入后续批次或另开任务）：chatbot（P-10 引擎拆分、P-11 其余公共工具抽取）、JS 引擎与 ggml
   （Q-1、Q-2 其余、Q-8 中途取消、Q-10 其余、Q-11 解析表驱动、Q-12 面板字段、Q-14 其余）、
-  文件系统与 command / codegraph 其余（S-1…S-7、S-9、S-10、S-15 与 S-13 的启动
-  前置公共抽取）、其他插件（T-2…T-12 与 T-5 其余）、benchmark（U-1…U-4、U-6…U-12）。
+  文件系统与 command / codegraph 其余（S-8 同步与协程执行体合并、S-14 提示词改资源文件（插件无资源目录约定））、其他插件（T-2…T-12 与 T-5 其余）、benchmark（U-1…U-4、U-6…U-12）。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
   R-14 的 websearch 与 paddle_ocr 部分、R-15、R-3、R-11、R-1、R-4、
   R-7、R-6、R-13、P-3、P-4、P-7、P-8、P-12、P-13、P-14、P-5 的回收修复与索引、P-9、
   P-11 的标点判定、Q-3、Q-4、Q-5、Q-6、Q-9、Q-13 及 Q-2/Q-8/Q-10/Q-11/Q-12/Q-14 已做
-  部分、S-11、S-12、S-14 本次完成。）
+  部分、S-1…S-7、S-9…S-15 本次完成。）
 
 ### 第 7 批：构建 / schema / 脚本
 
