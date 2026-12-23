@@ -205,6 +205,7 @@ void ChatbotRouter::release(int64_t channelId, std::string_view reason) {
     }
     channelToKey_.erase(channelId);
     if (auto* item = entry(key); item != nullptr) {
+        removeActiveChannel(item->personaName, key);
         item->channelId = 0;
         item->ready     = false;
         item->busy      = false;
@@ -224,18 +225,30 @@ size_t ChatbotRouter::releaseAll(std::string_view reason) {
     return channels.size();
 }
 
-size_t ChatbotRouter::activeCount(std::string_view personaName) const {
-    size_t count = 0;
-    for (const auto& [key, item] : entries_) {
-        if (item.channelId <= 0) {
-            continue;
-        }
-        auto routeResult = route(parseChatKey(key));
-        if (routeResult.found && routeResult.personaName == personaName) {
-            ++count;
-        }
+void ChatbotRouter::addActiveChannel(std::string_view personaName, const std::string& chatKey) {
+    auto& keys = personaActive_[std::string{personaName}];
+    if (std::find(keys.begin(), keys.end(), chatKey) == keys.end()) {
+        keys.push_back(chatKey);
     }
-    return count;
+}
+
+void ChatbotRouter::removeActiveChannel(
+    std::string_view   personaName,
+    const std::string& chatKey
+) {
+    auto it = personaActive_.find(std::string{personaName});
+    if (it == personaActive_.end()) {
+        return;
+    }
+    std::erase(it->second, chatKey);
+    if (it->second.empty()) {
+        personaActive_.erase(it);
+    }
+}
+
+size_t ChatbotRouter::activeCount(std::string_view personaName) const {
+    auto it = personaActive_.find(std::string{personaName});
+    return it == personaActive_.end() ? 0 : it->second.size();
 }
 
 bool ChatbotRouter::evictLru(std::string_view personaName, std::string& err) {
@@ -248,18 +261,23 @@ bool ChatbotRouter::evictLru(std::string_view personaName, std::string& err) {
     uint64_t    victimSeq     = 0;
     std::string victimKey;
     bool        haveVictim = false;
-    // 只在本 personName 的通道里挑; 多于一条时优先不动正在跑一轮的会话 (关了会打断
+    // 只在本 personaName 的通道里挑; 多于一条时优先不动正在跑一轮的会话 (关了会打断
     // 模型输出), 全都在忙才退一步挑最久未活动的那条
     auto pick = [&](bool includeBusy) {
-        for (const auto& [key, item] : entries_) {
+        auto it = personaActive_.find(std::string{personaName});
+        if (it == personaActive_.end()) {
+            return;
+        }
+        for (const auto& key : it->second) {
+            auto entryIt = entries_.find(key);
+            if (entryIt == entries_.end()) {
+                continue;
+            }
+            const auto& item = entryIt->second;
             if (item.channelId <= 0) {
                 continue;
             }
             if (!includeBusy && item.busy) {
-                continue;
-            }
-            const auto route = this->route(parseChatKey(key));
-            if (!route.found || route.personaName != personaName) {
                 continue;
             }
             if (!haveVictim || item.lastActiveSeq < victimSeq) {
@@ -335,9 +353,11 @@ asio::awaitable<int64_t> ChatbotRouter::acquire(
     item.channelId     = channelId;
     item.lastActiveSeq = seq;
     item.mode          = routeResult.mode;
+    item.personaName   = routeResult.personaName;
     item.sessionId     = sessionId;
     entries_[chatKeyText] = std::move(item);
     channelToKey_[channelId] = chatKeyText;
+    addActiveChannel(routeResult.personaName, chatKeyText);
     XX_LOGI(
         "[{}] channel created for chat '{}': {} (session '{}', persona '{}')",
         kLogTag,

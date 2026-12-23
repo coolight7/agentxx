@@ -36,6 +36,7 @@ struct ChannelEntry {
     bool        ready = false;
     /// 是否正在跑一轮
     bool        busy = false;
+    std::string personaName;
     std::string sessionId;
 };
 
@@ -153,11 +154,16 @@ private:
     /// 回收该人设最久未活动的一条通道; 成功返回 true
     bool evictLru(std::string_view personaName, std::string& err);
 
+    /// 维护人设 → 活跃通道会话键的索引 (只放 channelId > 0 的项)
+    void addActiveChannel(std::string_view personaName, const std::string& chatKey);
+    void removeActiveChannel(std::string_view personaName, const std::string& chatKey);
+
     ChatbotConfig                                          config_;
     RouterTable                                            table_;
     int32_t                                                maxChatsPerPersona_ = 64;
     Hooks                                                  hooks_;
     std::map<std::string, ChannelEntry, std::less<>>        entries_; ///< 键 = ChatKey::key()
+    std::map<std::string, std::vector<std::string>, std::less<>> personaActive_;
     std::map<int64_t, std::string>                          channelToKey_;
     std::map<std::string, std::string, std::less<>>         rootIds_;
     std::map<std::string, std::string, std::less<>>         chatNames_;
