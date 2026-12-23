@@ -28,6 +28,13 @@ and build condition) is in [test-modules.md](../zh-cn/design/test-modules.md) (g
 For automated runs add `--log-level warn`: `[PASS]` / `[INFO]` / `[SKIP]` are info, so only warnings
 and errors are printed; `[FAIL]` is independent of the log level.
 
+At the end the run prints `Total: passed=… failed=… skipped=…`, and modules that called `TEST_SKIP`
+(skipped because the environment is incomplete) are listed under `Skipped modules`.
+`--skip-allow name1,name2` lists modules allowed to skip (empty means none): when a module outside
+the list reports skips, the test program exits non-zero; `gate.sh` / `gate.ps1` use it to require
+zero skips or an allow-list (the environment variable `AGENTXX_TEST_SKIP_ALLOW` replaces the
+default list).
+
 Test conventions that are easy to get wrong:
 
 - A few modules read source files to check themselves (`config_keys` scans

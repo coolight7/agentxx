@@ -107,16 +107,18 @@ if (-not (Test-Path $testExe)) {
     Record-Result "unit tests" "fail" "missing $testExe"
 } else {
     Write-Output "[gate] running unit tests (fail-fast) ..."
-    if ([string]::IsNullOrEmpty($Modules)) {
-        & $testExe -f
-    } else {
-        $moduleArgs = $Modules.Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }
-        & $testExe -f @moduleArgs
+    # 允许跳过的模块 (逗号分隔): 默认不允许 (空); 名单外模块报告跳过时测试程序返回非零
+    $skipAllow = ""
+    if ($null -ne $env:AGENTXX_TEST_SKIP_ALLOW) { $skipAllow = $env:AGENTXX_TEST_SKIP_ALLOW }
+    $testArgs = @("-f", "--skip-allow=$skipAllow")
+    if (-not [string]::IsNullOrEmpty($Modules)) {
+        $testArgs += ($Modules.Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
     }
+    & $testExe @testArgs
     if ($LASTEXITCODE -eq 0) {
         Record-Result "unit tests" "ok" "fail-fast, all modules"
     } else {
-        Record-Result "unit tests" "fail" "see output above"
+        Record-Result "unit tests" "fail" "see output above (or disallowed skip)"
     }
 }
 

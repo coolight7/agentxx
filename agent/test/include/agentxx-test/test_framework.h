@@ -189,18 +189,22 @@ inline std::string redactSecret(std::string_view value) {
 }
 
 struct TestResult {
-    int passed = 0;
-    int failed = 0;
+    int passed  = 0;
+    int failed  = 0;
+    /// 因环境不满足而跳过的检查数 (见 TEST_SKIP 与 g_skipCount)
+    int skipped = 0;
 
     TestResult() = default;
 
-    TestResult(int p, int f) :
+    TestResult(int p, int f, int s = 0) :
         passed(p),
-        failed(f) {}
+        failed(f),
+        skipped(s) {}
 
     TestResult& operator+=(const TestResult& other) {
-        passed += other.passed;
-        failed += other.failed;
+        passed  += other.passed;
+        failed  += other.failed;
+        skipped += other.skipped;
         return *this;
     }
 
@@ -265,7 +269,12 @@ inline std::ostream& infoStream() {
 }
 
 /// `[SKIP]` 跳过提示: 按 `Info` 级别过滤
+/// - 每调用一次计数一次 (即使输出被级别过滤), 供测试入口统计该模块的跳过数
+///   (模块按顺序执行, 只在测试主线程与测试协程里累加, 不需要原子)
+inline int g_skipCount = 0;
+
 inline std::ostream& skipStream() {
+    ++g_skipCount;
     if (false == logEnabled(utilxx_base::LogLevel::Info)) {
         return g_nullStream;
     }

@@ -24,6 +24,11 @@ path/to/agentxx_test test_modules` 重新生成）。client 侧模块需要 `AGE
 自动运行时建议加 `--log-level warn`：`[PASS]` / `[INFO]` / `[SKIP]` 属于 info，只要警告与错误
 时输出量小很多；`[FAIL]` 不受日志级别影响。
 
+结束时汇总 `Total: passed=… failed=… skipped=…`，调用过 `TEST_SKIP`（环境不满足而跳过）的模块
+会在 `Skipped modules` 里列出。`--skip-allow name1,name2` 给出允许跳过的模块名单（空表示都不
+允许）：名单外模块报告跳过时测试程序以非零退出；`gate.sh` / `gate.ps1` 用它要求跳过为 0 或
+白名单（环境变量 `AGENTXX_TEST_SKIP_ALLOW` 可替换默认名单）。
+
 几个容易出问题的测试约定：
 
 - 少数模块读源码自检（`config_keys` 扫 `client/src/config_loader*.cpp`、`boundaries` 查分层规则）：

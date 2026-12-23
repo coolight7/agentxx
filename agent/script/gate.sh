@@ -112,21 +112,24 @@ else
 fi
 
 # ---------------- 3/4. 单元测试 + 边界 (fail-fast) ----------------
+# 允许跳过的模块 (逗号分隔): 默认只有仅 Windows 可跑的 screen_capture / text_selection;
+# 可用 AGENTXX_TEST_SKIP_ALLOW 替换; 名单外模块报告跳过时测试程序返回非零
+skip_allow="${AGENTXX_TEST_SKIP_ALLOW:-screen_capture,text_selection}"
 if [ ! -x "${test_exe}" ]; then
     record "unit tests" "fail" "missing ${test_exe}"
 else
-    echo "[gate] running unit tests (fail-fast) ..."
+    echo "[gate] running unit tests (fail-fast, skip-allow=${skip_allow}) ..."
     if [ -n "${modules}" ]; then
         # 逗号分隔的模块名 → 空格分隔的参数
         IFS=',' read -r -a module_args <<<"${modules}"
-        "${test_exe}" -f "${module_args[@]}"
+        "${test_exe}" -f --skip-allow "${skip_allow}" "${module_args[@]}"
     else
-        "${test_exe}" -f
+        "${test_exe}" -f --skip-allow "${skip_allow}"
     fi
     if [ $? -eq 0 ]; then
         record "unit tests" "ok" "fail-fast, all modules"
     else
-        record "unit tests" "fail" "see output above"
+        record "unit tests" "fail" "see output above (or disallowed skip)"
     fi
 fi
 

@@ -1721,9 +1721,10 @@
   `boundaries` 24 条规则通过。
 - 停用词表与扫描配置移入 schema（X-8）：新增 `agent/schema/boundaries.json`，保存各规则扫描文件数下限（`scanMinFiles`）与规则 15 的全部配置（扫描目录、附加文件、后缀、豁免文件、词表示例文件、`minScannedPercent`、62 条词表 `words`、2 条后缀规则 `suffixRules`、2 条行内规则 `lineRules`，含各自的 `exceptInLine` / `osPrefix` / `allowedInLine`）；`test_boundaries.cpp` 的 `checkTerminology` 删除硬编码词表与豁免数组，改为经 `loadBoundariesConfig` / `readStringArray` / `readRuleText` 读取配置（文件缺失、解析失败或字段类型不对时记违规并提前返回），扫描量下限改为按候选文件数计算百分比（默认 90%，原来写死 500）；`testBoundaries` 的 `scanned*` 下限改读 `scanMinFiles`；中英文 `writing-style.md` §6 同步说明配置位置。
 - 验证（X-8）：`windows_debug_build.bat --quick test` 通过；`agentxx_test --log-level warn -f boundaries` 全绿（25 通过）；临时在 `agent/lib/include/agentxx/agent/config_map.h` 加含停用词的行后 boundaries 报规则 15 违规、恢复后通过；临时移走 `boundaries.json` 时报“无法读取 agent/schema/boundaries.json”。
+- 跳过统计与白名单（X-9）：`TestResult` 增加 `skipped`，`test_framework.h` 新增 `g_skipCount` 并在 `skipStream()`（`TEST_SKIP` 的流）里计数；测试入口在每个模块前后取差累加到该模块结果，结束时打印 `Skipped modules` 清单与 `Total: passed=… failed=… skipped=…`；新增 `--skip-allow <a,b>`（空表示都不允许，名单外模块报告跳过时打印 `[FAIL] ... not in --skip-allow` 并以非零退出）。`gate.sh` / `gate.ps1` 调测试程序时带 `--skip-allow`（Windows 默认空；Linux/macOS 默认 `screen_capture,text_selection`，`AGENTXX_TEST_SKIP_ALLOW` 可替换）；中英文 `develop.md` 补充说明。
+- 验证（X-9）：`windows_debug_build.bat --quick test` 通过；`agentxx_test --log-level warn --skip-allow= worktree` 在 PATH 去掉 git 时报 `Skipped modules` 且退出码 1，改 `--skip-allow=worktree` 退出码 0；`boundaries` 25 通过（`skipped=0`）；`test_modules` 5 通过；`gate.ps1` 与 `prepare_windows_deps.ps1` 语法解析 0 错误；`bash -n agent/script/gate.sh` 通过。
 - 未完成（转入后续批次或另开任务）：X-1（约 15.4 万行测试用例源码的通读报告）、X-2（模块
   注册表单数据化并生成注册代码与 `test-modules.md`）、X-3（测试目标减少直接编译 client/
   插件源码，改为链接产物）、X-4（夹具移到 `fixtures/`、`test_agent.h` 拆出模拟器）、
   X-5（夹具按作用域创建销毁，去掉全局登记表与共享 `ioCtx`）、X-6 其余（全部规则表驱动）、
-  X-9（`TestResult` 增加 skipped、输出跳过清单与 gate 白名单）、X-10（`HttpFixture` 装置
-  格式版本迁移）。
+  X-10（`HttpFixture` 装置格式版本迁移）。

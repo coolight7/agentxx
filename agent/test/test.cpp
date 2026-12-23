@@ -170,6 +170,8 @@
 #include <iostream>
 #include <map>
 #include <string>
+#include <utility>
+#include <vector>
 
 #if XX_IS_WIN_D && defined(_DEBUG)
 #include <crtdbg.h>
@@ -284,11 +286,43 @@ int main(int argn, char** argv) {
     // - `--log-level <level>`: 输出过滤级别 (debug/info/warn/error, 默认 info);
     //   `[PASS]` 与 `[INFO]` / `[SKIP]` 视为 info, `[Warn]` / `[Error]` 是警告与错误,
     //   `[FAIL]` 不受级别影响 (测试失败必须可见)
+    // - `--skip-allow <a,b>`: 允许跳过的模块名 (逗号分隔, 空表示都不允许);
+    //   给出该选项后, 名单外模块报告的跳过算失败 (gate 用它要求跳过为 0 或白名单)
     std::vector<std::string> selectedModules;
+    bool                     skipAllowGiven = false;
+    std::vector<std::string> skipAllowedModules;
     for (int i = 1; i < argn; ++i) {
         const std::string_view arg{argv[i]};
         if (strcmp(argv[i], "--fail-fast") == 0 || strcmp(argv[i], "-f") == 0) {
             agentxx::test::g_failFast = true;
+        } else if (arg == "--skip-allow" || arg.starts_with("--skip-allow=")) {
+            std::string_view value;
+            if (arg.starts_with("--skip-allow=")) {
+                value = arg.substr(std::string_view{"--skip-allow="}.size());
+            } else if (i + 1 < argn) {
+                value = argv[++i];
+            }
+            skipAllowGiven = true;
+            // 逗号分隔的模块名, 忽略空项与首尾空白
+            size_t pos = 0;
+            while (pos <= value.size()) {
+                const auto comma = value.find(',', pos);
+                const auto end   = (comma == std::string_view::npos) ? value.size() : comma;
+                auto       item  = value.substr(pos, end - pos);
+                while (!item.empty() && (item.front() == ' ' || item.front() == '\t')) {
+                    item.remove_prefix(1);
+                }
+                while (!item.empty() && (item.back() == ' ' || item.back() == '\t')) {
+                    item.remove_suffix(1);
+                }
+                if (!item.empty()) {
+                    skipAllowedModules.emplace_back(item);
+                }
+                if (comma == std::string_view::npos) {
+                    break;
+                }
+                pos = comma + 1;
+            }
         } else if (arg == "--log-level" || arg.starts_with("--log-level=")) {
             std::string_view value;
             if (arg.starts_with("--log-level=")) {
@@ -330,6 +364,8 @@ int main(int argn, char** argv) {
 
     agentxx::test::TestResult total;
     bool                      failFastTriggered = false;
+    // 各模块报告的跳过数 (TEST_SKIP 调用次数): 结束时列出清单
+    std::vector<std::pair<std::string, int>> skippedModules;
 
     struct FailFastException : public std::runtime_error {
         using std::runtime_error::runtime_error;
@@ -347,11 +383,16 @@ int main(int argn, char** argv) {
             return;
         }
         std::cout << "--- " << name << " ---" << std::endl;
-        const auto _t0  = std::chrono::steady_clock::now();
-        auto       r    = fn();
-        total          += r;
+        const auto _t0             = std::chrono::steady_clock::now();
+        const int  skipCountBefore = agentxx::test::g_skipCount;
+        auto       r               = fn();
+        r.skipped += agentxx::test::g_skipCount - skipCountBefore;
+        if (r.skipped > 0) {
+            skippedModules.emplace_back(name, r.skipped);
+        }
+        total += r;
         std::cout << "--- " << name << " done: passed=" << r.passed << " failed=" << r.failed
-                  << " ("
+                  << " skipped=" << r.skipped << " ("
                   << std::chrono::duration_cast<std::chrono::milliseconds>(
                          std::chrono::steady_clock::now() - _t0
                      )
@@ -469,11 +510,16 @@ int main(int argn, char** argv) {
                     }
                     std::cout << "--- " << name << " ---" << std::endl;
                     try {
-                        const auto _t0  = std::chrono::steady_clock::now();
-                        auto       r    = co_await testFn();
-                        total          += r;
+                        const auto _t0             = std::chrono::steady_clock::now();
+                        const int  skipCountBefore = agentxx::test::g_skipCount;
+                        auto       r               = co_await testFn();
+                        r.skipped += agentxx::test::g_skipCount - skipCountBefore;
+                        if (r.skipped > 0) {
+                            skippedModules.emplace_back(name, r.skipped);
+                        }
+                        total += r;
                         std::cout << "--- " << name << " done: passed=" << r.passed
-                                  << " failed=" << r.failed << " ("
+                                  << " failed=" << r.failed << " skipped=" << r.skipped << " ("
                                   << std::chrono::duration_cast<std::chrono::milliseconds>(
                                          std::chrono::steady_clock::now() - _t0
                                      )
@@ -510,11 +556,16 @@ int main(int argn, char** argv) {
                     }
                     std::cout << "--- " << name << " ---" << std::endl;
                     try {
-                        const auto _t0  = std::chrono::steady_clock::now();
-                        auto       r    = co_await testFn(ctx);
-                        total          += r;
+                        const auto _t0             = std::chrono::steady_clock::now();
+                        const int  skipCountBefore = agentxx::test::g_skipCount;
+                        auto       r               = co_await testFn(ctx);
+                        r.skipped += agentxx::test::g_skipCount - skipCountBefore;
+                        if (r.skipped > 0) {
+                            skippedModules.emplace_back(name, r.skipped);
+                        }
+                        total += r;
                         std::cout << "--- " << name << " done: passed=" << r.passed
-                                  << " failed=" << r.failed << " ("
+                                  << " failed=" << r.failed << " skipped=" << r.skipped << " ("
                                   << std::chrono::duration_cast<std::chrono::milliseconds>(
                                          std::chrono::steady_clock::now() - _t0
                                      )
@@ -675,9 +726,34 @@ int main(int argn, char** argv) {
     } else {
         std::cout << "======= Test Done =======" << std::endl;
     }
-    std::cout << "Total: passed=" << total.passed << " failed=" << total.failed << std::endl;
+    if (!skippedModules.empty()) {
+        std::cout << "======= Skipped modules =======" << std::endl;
+        for (const auto& item : skippedModules) {
+            std::cout << "  " << item.first << ": " << item.second << " skipped" << std::endl;
+        }
+    }
+    // 跳过的白名单: 给出 --skip-allow 时, 名单外模块报告跳过算失败
+    int unallowedSkips = 0;
+    if (skipAllowGiven) {
+        for (const auto& item : skippedModules) {
+            bool allowed = false;
+            for (const auto& allow : skipAllowedModules) {
+                if (allow == item.first) {
+                    allowed = true;
+                    break;
+                }
+            }
+            if (!allowed) {
+                unallowedSkips += item.second;
+                std::cout << "[FAIL] " << item.first << ": " << item.second
+                          << " skipped test(s) not in --skip-allow" << std::endl;
+            }
+        }
+    }
+    std::cout << "Total: passed=" << total.passed << " failed=" << total.failed
+              << " skipped=" << total.skipped << std::endl;
     std::cout.flush();
 
     // 正常退出: 从 main 返回以刷新 stdout 并运行析构 (避免 _Exit 丢失末尾输出/掩盖资源泄漏)
-    return total.failed > 0 ? 1 : 0;
+    return (total.failed > 0 || unallowedSkips > 0) ? 1 : 0;
 }
