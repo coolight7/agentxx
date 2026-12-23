@@ -240,8 +240,8 @@ agent/script/build_plugins.sh --list
 ./agent/build/linux-debug/exec/agentxx_test --log-level warn string_util
 ```
 
-- 模块名见 `agent/test/test.cpp` 的注册表；新增模块的头文件放
-  `agent/test/include/agentxx-test/{core,plugin,client}/`，源码写完整 include 路径。
+- 模块名见 `agent/test/include/agentxx-test/test_module_list.h` 的模块清单（`test.cpp` 按它注册）；
+  新增模块的头文件放 `agent/test/include/agentxx-test/{core,plugin,client}/`，源码写完整 include 路径。
 - 自动跑时建议 `--log-level warn`：`[PASS]` / `[INFO]` / `[SKIP]` 属 info，`[FAIL]` 不受级别影响。
 - 测试辅助注意（源码根宏、ASan 堆计数、断言不弹框）见
   [implementation-notes.md](docs/zh-cn/design/implementation-notes.md) §10。

@@ -500,7 +500,9 @@ path/to/agentxx_test --fail-fast
 path/to/agentxx_test string_util regex agent
 ```
 
-Available test modules (matching the registry list in `agent/test/test.cpp`):
+Available test modules (matching the module list in
+`agent/test/include/agentxx-test/test_module_list.h`, from which `test.cpp` expands the
+registration):
 - Synchronous modules: `string_util`, `regex`, `json`, `json_view`, `json_reflection`, `diff_util`, `events`, `concurrency`, `misc_fixes`, `aho_corasick`, `util_misc`, `training`, `settings_db`, `toolcall_args`, `interrupt_ui`, `ui_items`, `ui_kit`, `ffi_c_api`, `plugin_runtime`, `plugin_sdk`, `plugin_bridge`.
 - Synchronous modules (client side, only with `AGENTXX_BUILD_CLIENT`): `config_loader`, `tui_settings`, `update_check`, `tui_input`, `tui_interrupt`, `tui_scroll`, `tui_sidebar`, `tui_context_overlay`, `tui_form`, `tui_stream`, `tui_surface`, `tui_theme`, `tui_tool_header`, `tui_ui_items`, `tui_widget`, `sessionId`, `mermaid_state`.
 - Asynchronous modules: `event_stream`, `event_bridge`, `interrupt_bus`, `subagent_bus`, `subagent_tool`, `agent_host`, `string_tools`, `math_tools`, `share_store`, `session_persistence`, `rag_search`, `datetime`, `filesystem`, `command`, `worktree`, `web_search`, `codegraph`, `screen_capture`, `cpu_gpu`, `text_selection`, `http`, `network_timeout`, `websocket`, `remote_agent`, `mcp`, `acp`, `a2a`, `openai_provider`, `anthropic_provider`, `plugins`, `plugin_resources`, `plugin_multi_instance`, `client_plugins`, `cancel`, `message_supplement`, `summarization`, `checkpoint_store`, `agent`, `memgrowth`.
@@ -1763,6 +1765,7 @@ agent/
 │   ├── client/                   # Client-side test implementations (*.cpp; compiled only with AGENTXX_BUILD_CLIENT)
 │   └── include/agentxx-test/     # Single test-header root (sources include them as "agentxx-test/<group>/<module>.h"; kept apart from sources to avoid name clashes)
 │       ├── test_framework.h                   # Test framework (assertion macros / TestResult)
+│       ├── test_module_list.h                 # Module list (single source: name / kind / build / function)
 │       ├── test_toolcall_args.h               # Tool argument automatic type coercion tests
 │       ├── test_ffi_c_api.h                   # FFI C API tests (lifecycle / interaction / HITL / event queue)
 │       ├── core/                              # Core library test headers (module names match core/*.cpp)

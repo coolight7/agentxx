@@ -958,6 +958,9 @@ path/to/agentxx_test string_util regex agent
 测试源目录划分: 根目录 (入口 `test.cpp`) / `core/` (lib 核心) / `plugin/` (插件系统与具体插件集成) / `client/` (TUI/CLI, 仅 `AGENTXX_BUILD_CLIENT` 编译);
 测试头文件统一放在 `include/agentxx-test/` 下与源码同名的子目录 (`core/` `plugin/` `client/`), 源码一律以
 `#include "agentxx-test/<子目录>/test_xxx.h"` 引用 —— 不以源码目录作为 include 根, 避免与其它库的同名头文件产生歧义。
+- 测试模块注册: 模块清单只在 `agent/test/include/agentxx-test/test_module_list.h` 写一份
+  (`AGENTXX_TEST_MODULE_LIST`, 名字 / 调度类 / 构建类 / 函数名), `test.cpp` 按它展开注册，
+  `test_modules` 按它生成清单文档。
 新增测试模块约定: 头文件仅保留函数声明; 断言计数器定义在模块 cpp 的匿名命名空间内,
 并在 cpp 内 `#define XX_TEST_PASSED g_xxx_passed` / `#define XX_TEST_FAILED g_xxx_failed`
 映射 test_framework.h 断言宏, 测试函数末尾 `return TestResult{g_xxx_passed, g_xxx_failed};`
@@ -2559,6 +2562,7 @@ agent/
 │   ├── client/                   # client 侧测试实现 (*.cpp; 仅 AGENTXX_BUILD_CLIENT 编译)
 │   └── include/agentxx-test/     # 测试头文件统一入口 (源码一律以 "agentxx-test/<组>/<模块>.h" 前缀引用, 与源码目录分离避免重名歧义)
 │       ├── test_framework.h                   # 测试框架 (断言宏 / TestResult)
+│       ├── test_module_list.h                 # 模块清单 (唯一来源: 名字 / 调度类 / 构建类 / 函数名)
 │       ├── test_toolcall_args.h               # 工具参数类型自动修正测试
 │       ├── test_ffi_c_api.h                   # FFI C API 测试 (生命周期/提交+应答/取消/超时/并发/HIL/headless)
 │       ├── core/                              # lib (agentxx 核心) 测试头 (与 core/*.cpp 同名模块)

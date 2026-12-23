@@ -1742,7 +1742,22 @@
 - 验证（X-9）：`windows_debug_build.bat --quick test` 通过；`agentxx_test --log-level warn --skip-allow= worktree` 在 PATH 去掉 git 时报 `Skipped modules` 且退出码 1，改 `--skip-allow=worktree` 退出码 0；`boundaries` 25 通过（`skipped=0`）；`test_modules` 5 通过；`gate.ps1` 与 `prepare_windows_deps.ps1` 语法解析 0 错误；`bash -n agent/script/gate.sh` 通过。
 - HTTP 固定装置版本与字段名（X-10）：`http_recorder.h` 新增 `kHttpFixtureVersion`（2）与 `http_fixture_fields` 字段名常量（读写共用一份），`HttpFixture::toJson` / `fromJson` 改用这些常量；`fromJson` 先检查顶层是对象，按 `version` 调 `migrateHttpFixtureJson`（1 → 2 升级版本号；小于 1 或大于当前版本抛错，不再按默认值硬读），`HttpRecorder::fixture()` 写出当前版本；`schema_artifact.h` 的 `artifactDiffLines` 改用 `utilxx::makeUnifiedDiff` 输出统一 diff（超过 60 行截断）；`test_http_recorder.cpp` 新增版本迁移与未知版本抛错的断言。
 - 验证（X-10）：`windows_debug_build.bat --quick test` 通过；`agentxx_test --log-level warn http_recorder config_keys wire_schema test_modules` 全绿（1427 通过）。
-- 未完成（转入后续批次或另开任务）：X-1（约 15.4 万行测试用例源码的通读报告）、X-2（模块
-  注册表单数据化并生成注册代码与 `test-modules.md`）、X-3（测试目标减少直接编译 client/
-  插件源码，改为链接产物）、X-4（夹具移到 `fixtures/`、`test_agent.h` 拆出模拟器）、
-  X-5（夹具按作用域创建销毁，去掉全局登记表与共享 `ioCtx`）、X-6 其余（全部规则表驱动）。
+- 模块注册表单一数据清单（X-2）：新增 `agent/test/include/agentxx-test/test_module_list.h` 的
+  `AGENTXX_TEST_MODULE_LIST(X)`：一行一个模块（名字、调度类 `Sync`/`Async`/`Ctx`、构建类
+  `Common`/`Client`、函数名），顺序与清单文档一致；`test.cpp` 用一组展开宏按它注册，同步段只
+  展开 `Sync`（`runSync`），异步协程里 `Async` 展开成 `run(...)`、`Ctx` 展开成 `runCtx(...)`，
+  `Client` 项只在 `AGENTXX_BUILD_CLIENT` 构建里注册，删掉三段手写注册列表；
+  `test_test_modules.cpp` 删掉对 `test.cpp` 的文本解析（`parseModules` / `firstQuoted`），改成把
+  同一份清单展开成文档表格行后生成文档；同时修掉多行 `co_await run(\n "name", …)` 写法导致
+  `plugin_agent_runtime` / `plugin_example_runtime` / `plugin_example_chatbot` /
+  `plugin_multi_instance` 四个模块一直没进清单文档的问题（模块数 155 → 159，异步 77 → 81）。
+  同步更新 `agent/test/AGENTS.md`、`AGENTS.md`、中英文 `develop.md`、中英文 `design/index.md`
+  （清单来源与文件树）与 `test_test_modules.h` 注释，重新生成
+  `docs/zh-cn/design/test-modules.md`。
+- 验证（X-2）：`windows_debug_build.bat --quick test` 通过；`AGENTXX_UPDATE_TEST_MODULES=1
+  agentxx_test test_modules` 重新生成文档后 `test_modules` 3 项通过；`boundaries` 25 通过；
+  `ui_kit`（249）、`sessionId`（10015，仅 client）、`event_hub`（310，异步）、`math_tools`
+  （81，Ctx）经新注册表运行通过。
+- 未完成（转入后续批次或另开任务）：X-1（约 15.4 万行测试用例源码的通读报告）、X-3（测试目标
+  减少直接编译 client/插件源码，改为链接产物）、X-4（夹具移到 `fixtures/`、`test_agent.h` 拆出
+  模拟器）、X-5（夹具按作用域创建销毁，去掉全局登记表与共享 `ioCtx`）、X-6 其余（全部规则表驱动）。

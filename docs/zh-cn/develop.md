@@ -17,7 +17,8 @@
 ./agent/build/linux-debug/exec/agentxx_test string_util regex agent plugins
 ```
 
-测试模块名以 `agent/test/test.cpp` 的注册表为准，完整清单（按同步/异步、构建条件分类）见
+测试模块名以 `agent/test/include/agentxx-test/test_module_list.h` 的模块清单为准（`test.cpp`
+按它展开注册），完整清单（按同步/异步、构建条件分类）见
 [design/test-modules.md](design/test-modules.md)（生成物，由 `AGENTXX_UPDATE_TEST_MODULES=1
 path/to/agentxx_test test_modules` 重新生成）。client 侧模块需要 `AGENTXX_BUILD_CLIENT`。
 

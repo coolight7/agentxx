@@ -20,8 +20,10 @@
 ./agent/build/linux-debug/exec/agentxx_test string_util regex agent plugins
 ```
 
-Module names come from the registry in `agent/test/test.cpp`. The full list (grouped by sync/async
-and build condition) is in [test-modules.md](../zh-cn/design/test-modules.md) (generated with
+Module names come from the module list in
+`agent/test/include/agentxx-test/test_module_list.h` (`test.cpp` expands the registration from
+it). The full list (grouped by sync/async and build condition) is in
+[test-modules.md](../zh-cn/design/test-modules.md) (generated with
 `AGENTXX_UPDATE_TEST_MODULES=1 path/to/agentxx_test test_modules`). Client-side modules require
 `AGENTXX_BUILD_CLIENT`.
 

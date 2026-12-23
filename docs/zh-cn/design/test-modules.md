@@ -1,6 +1,6 @@
 # 测试模块清单 (生成物)
 
-> 由 `agent/test/test.cpp` 的注册调用生成, 请勿手工编辑。
+> 由 `agent/test/include/agentxx-test/test_module_list.h` 的模块清单生成, 请勿手工编辑。
 > 重新生成: `AGENTXX_UPDATE_TEST_MODULES=1 path/to/agentxx_test test_modules`
 
 运行方式:
@@ -11,7 +11,7 @@ path/to/agentxx_test --fail-fast        # 遇到失败立即终止
 path/to/agentxx_test string_util regex  # 只跑指定模块
 ```
 
-模块总数: 155 (同步 78 / 异步 77)
+模块总数: 159 (同步 78 / 异步 81)
 
 | 模块 | 调度 | 构建 |
 |---|---|---|
@@ -157,7 +157,11 @@ path/to/agentxx_test string_util regex  # 只跑指定模块
 | `plugin_executor` | 异步 | 通用 |
 | `plugin_resources` | 异步 | 通用 |
 | `plugin_host_mount` | 异步 | 通用 |
+| `plugin_agent_runtime` | 异步 | 通用 |
+| `plugin_example_runtime` | 异步 | 通用 |
+| `plugin_example_chatbot` | 异步 | 通用 |
 | `plugin_multi_mount` | 异步 | 通用 |
+| `plugin_multi_instance` | 异步 | 通用 |
 | `client_plugins` | 异步 | 通用 |
 | `cancel` | 异步 | 通用 |
 | `race_guards` | 异步 | 通用 |

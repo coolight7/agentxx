@@ -12,8 +12,10 @@
 
 ## 模块注册
 
-- 同步模块在 `test.cpp` 的 `runSync("name", ...)` 列表注册，异步模块在
-  `ioCtx` 协程里的 `run(...)` / `runCtx(...)` 列表注册；未注册的测试等于不存在。
+- 模块清单只在 `include/agentxx-test/test_module_list.h` 的 `AGENTXX_TEST_MODULE_LIST` 里写一份
+  （模块名、调度类 `Sync` / `Async` / `Ctx`、构建类 `Common` / `Client`、函数名）；
+  `test.cpp` 按它展开 `runSync(...)` / `run(...)` / `runCtx(...)` 注册，`test_modules` 按它
+  生成清单文档。未注册的测试等于不存在。
 - 模块名用小写下划线（如 `session_persistence`），与运行参数
   `agentxx_test <module>` 一致。
 

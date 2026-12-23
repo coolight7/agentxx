@@ -82,6 +82,7 @@
 #include "agentxx-test/core/test_subagent_tool.h"
 #include "agentxx-test/core/test_summarization.h"
 #include "agentxx-test/core/test_test_modules.h"
+#include "agentxx-test/test_module_list.h"
 #include "agentxx-test/core/test_toolcall_parallel.h"
 #include "agentxx-test/core/test_training.h"
 #include "agentxx-test/core/test_ui_items.h"
@@ -176,6 +177,29 @@
 #if XX_IS_WIN_D && defined(_DEBUG)
 #include <crtdbg.h>
 #endif
+// 模块注册：清单在 test_module_list.h，这里把条目展开成对 runSync / run / runCtx 的调用
+// - 同步段只展开 Sync 项，异步协程里只展开 Async / Ctx 项
+// - Client 项只在带 client 的构建里注册
+#define AGENTXX_TEST_SYNC_ENTRY(name, kind, build, fn) AGENTXX_TEST_SYNC_K_##kind(name, build, fn)
+#define AGENTXX_TEST_SYNC_K_Sync(name, build, fn) AGENTXX_TEST_SYNC_B_##build(name, fn)
+#define AGENTXX_TEST_SYNC_K_Async(name, build, fn)
+#define AGENTXX_TEST_SYNC_K_Ctx(name, build, fn)
+#define AGENTXX_TEST_SYNC_B_Common(name, fn) runSync(name, agentxx::test::fn);
+#ifdef AGENTXX_BUILD_CLIENT
+#define AGENTXX_TEST_SYNC_B_Client(name, fn) runSync(name, agentxx::test::fn);
+#else
+#define AGENTXX_TEST_SYNC_B_Client(name, fn)
+#endif
+#define AGENTXX_TEST_RUN_ENTRY(name, kind, build, fn) AGENTXX_TEST_RUN_B_##build(name, kind, fn)
+#define AGENTXX_TEST_RUN_B_Common(name, kind, fn) AGENTXX_TEST_RUN_K_##kind(name, fn)
+#ifdef AGENTXX_BUILD_CLIENT
+#define AGENTXX_TEST_RUN_B_Client(name, kind, fn) AGENTXX_TEST_RUN_K_##kind(name, fn)
+#else
+#define AGENTXX_TEST_RUN_B_Client(name, kind, fn)
+#endif
+#define AGENTXX_TEST_RUN_K_Sync(name, fn)
+#define AGENTXX_TEST_RUN_K_Async(name, fn) co_await run(name, agentxx::test::fn);
+#define AGENTXX_TEST_RUN_K_Ctx(name, fn) co_await runCtx(name, agentxx::test::fn, agentContext);
 
 namespace {
 
@@ -407,86 +431,8 @@ int main(int argn, char** argv) {
 
     try {
         // 架构边界检查放在最前: 分层约定被破坏时立即失败, 不再跑后续用例
-        runSync("boundaries", agentxx::test::testBoundaries);
-        runSync("assembly_snapshot", agentxx::test::testAssemblySnapshotConfig);
-        runSync("config_validation", agentxx::test::testConfigValidation);
-        runSync("control_identity", agentxx::test::testControlIdentity);
-        runSync("control_info", agentxx::test::testControlInfo);
-        runSync("control_uri", agentxx::test::testControlUri);
-        runSync("control_mcp", agentxx::test::testControlMcp);
-        runSync("config_keys", agentxx::test::testConfigKeys);
-        runSync("config_map", agentxx::test::testConfigMap);
-        runSync("log_modules", agentxx::test::testLogModuleLevels);
-        runSync("task_scope", agentxx::test::testTaskScopeSemantics);
-        runSync("string_util", agentxx::test::testStringUtil);
-        runSync("invisible_text", agentxx::test::testInvisibleText);
-        runSync("chatbot_core", agentxx::test::testChatbotCore);
-        runSync("chatbot_task", agentxx::test::testChatbotTask);
-        runSync("chatbot_qq", agentxx::test::testChatbotQq);
-        runSync("chatbot_media", agentxx::test::testChatbotMedia);
-        runSync("regex", agentxx::test::testRegex);
-        runSync("json", agentxx::test::testJson);
-        runSync("persist_semantics", agentxx::test::testPersistSemantics);
-        runSync("prompt_stability", agentxx::test::testPromptSectionOrder);
-        runSync("json_view", agentxx::test::testJsonView);
-        runSync("json_reflection", agentxx::test::testJsonReflection);
-        runSync("llm_error", agentxx::test::testLlmError);
-        runSync("provider_call_scope", agentxx::test::testProviderCallScope);
-        runSync("diff_util", agentxx::test::testDiffUtil);
-        runSync("events", agentxx::test::test_events);
-        runSync("concurrency", agentxx::test::testConcurrency);
-        runSync("misc_fixes", agentxx::test::testMiscFixes);
-        runSync("graph_data", agentxx::test::testGraphData);
-        runSync("aho_corasick", agentxx::test::testAhoCorasick);
-        runSync("observability", agentxx::test::testObservability);
-        runSync("util_misc", agentxx::test::testUtilMisc);
-        runSync("training", agentxx::test::testTraining);
-        runSync("settings_db", agentxx::test::testSettingsDb);
-        runSync("session_schema", agentxx::test::testSessionSchema);
-        runSync("storage_consistency", agentxx::test::testStorageConsistency);
-        runSync("writer_lease", agentxx::test::testWriterLease);
-        runSync("toolcall_args", agentxx::test::testToolcallArgs);
-        runSync("view_replica", agentxx::test::testViewReplica);
-        runSync("wire_roundtrip", agentxx::test::testWireRoundtrip);
-        runSync("wire_schema", agentxx::test::testWireSchema);
-        runSync("test_modules", agentxx::test::testTestModules);
-        runSync("interrupt_ui", agentxx::test::testInterruptUi);
-        runSync("ui_items", agentxx::test::testUiItems);
-        runSync("ui_kit", agentxx::test::testUiKit);
-        runSync("ffi_c_api", agentxx::test::testFfiCApi);
-        runSync("plugin_runtime", agentxx::test::testPluginRuntime);
-        runSync("plugin_sdk", agentxx::test::testPluginSdk);
-        runSync("plugin_bridge", agentxx::test::testPluginBridge);
-#ifdef AGENTXX_BUILD_CLIENT
-        runSync("config_loader", agentxx::test::testConfigLoader);
-        runSync("banner_art", agentxx::test::testBannerArt);
-        runSync("tui_settings", agentxx::test::testTuiSettings);
-        runSync("update_check", agentxx::test::testUpdateCheck);
-        runSync("tui_input", agentxx::test::testTuiInput);
-        runSync("tui_interrupt", agentxx::test::testTuiInterrupt);
-        runSync("tui_scroll", agentxx::test::testTuiScroll);
-        runSync("tui_lazy_view", agentxx::test::testTuiLazyView);
-        runSync("tui_sidebar", agentxx::test::testTuiSidebar);
-        runSync("tui_context_overlay", agentxx::test::testTuiContextOverlay);
-        runSync("tui_form", agentxx::test::testTuiForm);
-        runSync("tui_stream", agentxx::test::testTuiStream);
-        runSync("tui_surface", agentxx::test::testTuiSurface);
-        runSync("console_state", agentxx::test::testConsoleState);
-        runSync("tui_theme", agentxx::test::testTuiTheme);
-        runSync("tui_tool_header", agentxx::test::testTuiToolHeader);
-        runSync("tui_ui_items", agentxx::test::testTuiUiItems);
-        runSync("tui_widget", agentxx::test::testTuiWidget);
-        runSync("ui_snapshot", agentxx::test::testUiSnapshots);
-        runSync("tui_model", agentxx::test::testTuiModels);
-        runSync("jsonl_runner", agentxx::test::testJsonlRunner);
-        runSync("training_mode", agentxx::test::testTrainingMode);
-        runSync("ui_capabilities", agentxx::test::testUiCapabilities);
-        runSync("sessionId", agentxx::test::testSessionId);
-        runSync("mermaid_state", agentxx::test::testMermaidState);
-        runSync("markdown_block", agentxx::test::testMarkdownBlock);
-        runSync("ftxui_text", agentxx::test::testFtxuiText);
-        runSync("markdown_flow", agentxx::test::testMarkdownFlow);
-#endif
+        // 同步项在这里注册（仅 client 模块由宏按构建过滤）
+        AGENTXX_TEST_MODULE_LIST(AGENTXX_TEST_SYNC_ENTRY)
     } catch (const FailFastException&) {
         // fail-fast: 同步模块失败, 已标记 failFastTriggered 并跳过后续测试
     }
@@ -591,128 +537,8 @@ int main(int argn, char** argv) {
                     }
                 };
 
-                co_await run("event_stream", agentxx::test::run_event_stream_tests);
-                co_await run("event_hub", agentxx::test::run_event_hub_tests);
-                co_await run("event_tools", agentxx::test::run_event_tools_tests);
-                co_await run("event_delivery", agentxx::test::run_event_delivery_tests);
-                co_await run("event_subagent", agentxx::test::run_event_subagent_tests);
-                co_await run("async_work", agentxx::test::run_async_work_tests);
-                co_await run("async_tools", agentxx::test::run_async_tools_tests);
-                co_await run("feature_points", agentxx::test::run_feature_points_tests);
-                co_await run("media_prepare", agentxx::test::run_media_prepare_tests);
-                co_await run("event_bridge", agentxx::test::run_event_bridge_tests);
-                co_await run("interrupt_bus", agentxx::test::run_interrupt_bus_tests);
-                co_await run("subagent_bus", agentxx::test::run_subagent_bus_tests);
-                co_await run("subagent_tool", agentxx::test::run_subagent_tool_tests);
-                co_await run("agent_host", agentxx::test::run_agent_host_tests);
-                co_await runCtx(
-                    "string_tools",
-                    agentxx::test::run_string_tools_tests,
-                    agentContext
-                );
-                co_await runCtx("math_tools", agentxx::test::run_math_tools_tests, agentContext);
-                co_await run("share_store", agentxx::test::run_share_store_tests);
-                co_await run("session_persistence", agentxx::test::run_session_persistence_tests);
-                co_await run("local_host_runtime", agentxx::test::run_local_host_runtime_tests);
-                co_await runCtx(
-                    "rag_search",
-                    agentxx::test::run_rag_search_tools_tests,
-                    agentContext
-                );
-                co_await runCtx("datetime", agentxx::test::run_datetime_tool_tests, agentContext);
-                co_await runCtx(
-                    "filesystem",
-                    agentxx::test::run_filesystem_tools_tests,
-                    agentContext
-                );
-                co_await runCtx("command", agentxx::test::run_command_tools_tests, agentContext);
-                co_await run("worktree", agentxx::test::run_worktree_tests);
-                co_await runCtx(
-                    "web_search",
-                    agentxx::test::run_web_search_tools_tests,
-                    agentContext
-                );
-                co_await runCtx(
-                    "codegraph",
-                    agentxx::test::run_codegraph_tools_tests,
-                    agentContext
-                );
-                co_await runCtx(
-                    "screen_capture",
-                    agentxx::test::run_screen_capture_tests,
-                    agentContext
-                );
-                co_await runCtx("cpu_gpu", agentxx::test::run_cpu_gpu_use_tests, agentContext);
-                co_await runCtx(
-                    "text_selection",
-                    agentxx::test::run_text_selection_monitor_tests,
-                    agentContext
-                );
-                co_await run("http", agentxx::test::run_http_client_tests);
-                co_await run("chatbot_media_io", agentxx::test::testChatbotMediaIo);
-                co_await run("network_timeout", agentxx::test::run_network_timeout_tests);
-                co_await run("websocket", agentxx::test::run_websocket_tests);
-                co_await run("control_commands", agentxx::test::run_control_command_tests);
-                co_await run("remote_agent", agentxx::test::run_remote_agent_tests);
-                co_await run("mcp", agentxx::test::run_mcp_tests);
-                co_await run("acp", agentxx::test::run_acp_tests);
-                co_await run("a2a", agentxx::test::run_a2a_tests);
-                co_await run("openai_provider", agentxx::test::run_openai_provider_tests);
-                co_await run("permission", agentxx::test::run_permission_tests);
-                co_await run("input_delivery", agentxx::test::run_input_delivery_tests);
-                co_await run("fake_provider", agentxx::test::run_fake_provider_tests);
-                co_await run("session_admin", agentxx::test::run_session_admin_tests);
-                co_await run("session_sync", agentxx::test::run_session_sync_tests);
-                co_await run("prompt_stability_io", agentxx::test::run_prompt_stability_tests);
-                co_await run("prompt_sources", agentxx::test::run_prompt_source_tests);
-                co_await run("prompt_cache_prefix", agentxx::test::run_prompt_cache_prefix_tests);
-                co_await run("assembly_snapshot_io", agentxx::test::run_assembly_snapshot_tests);
-                co_await run("startup_check", agentxx::test::run_startup_check_tests);
-                co_await run("shutdown_stages", agentxx::test::run_shutdown_stage_tests);
-
-                co_await run("anthropic_provider", agentxx::test::run_anthropic_provider_tests);
-                co_await run("plugins", agentxx::test::run_plugin_tests);
-                co_await run("plugin_llm_uncensored", agentxx::test::run_llm_uncensored_tests);
-                co_await run("plugin_cleanup", agentxx::test::run_plugin_cleanup_tests);
-                co_await run("plugin_feature", agentxx::test::run_plugin_feature_tests);
-                co_await run("paddle_ocr", agentxx::test::run_paddle_ocr_tests);
-        co_await run("plugin_point", agentxx::test::run_plugin_point_tests);
-        co_await run("plugin_net", agentxx::test::run_plugin_net_tests);
-        co_await run("ggml_runtime", agentxx::test::run_ggml_runtime_tests);
-                co_await run("plugin_broadcast", agentxx::test::run_plugin_broadcast_tests);
-                co_await run("plugin_dispatch", agentxx::test::run_plugin_dispatch_tests);
-                co_await run("plugin_executor", agentxx::test::run_plugin_executor_tests);
-                co_await run("plugin_resources", agentxx::test::run_plugin_resource_tests);
-                co_await run("plugin_host_mount", agentxx::test::run_plugin_host_mount_tests);
-                co_await run(
-                    "plugin_agent_runtime",
-                    agentxx::test::run_plugin_agent_runtime_tests
-                );
-                co_await run(
-                    "plugin_example_runtime",
-                    agentxx::test::run_plugin_example_runtime_tests
-                );
-                co_await run(
-                    "plugin_example_chatbot",
-                    agentxx::test::run_plugin_example_chatbot_tests
-                );
-                co_await run("plugin_multi_mount", agentxx::test::run_plugin_multi_mount_tests);
-                co_await run(
-                    "plugin_multi_instance",
-                    agentxx::test::run_plugin_multi_instance_tests
-                );
-                co_await run("client_plugins", agentxx::test::run_client_plugin_tests);
-                co_await run("cancel", agentxx::test::run_cancel_tests);
-                co_await run("race_guards", agentxx::test::run_race_guard_tests);
-                co_await run("message_supplement", agentxx::test::run_message_supplement_tests);
-                co_await run("summarization", agentxx::test::run_summarization_tests);
-                co_await run("checkpoint_store", agentxx::test::run_checkpoint_store_tests);
-                co_await run("agent", agentxx::test::run_agent_tests);
-                co_await run("usage_ledger", agentxx::test::test_usage_ledger);
-                co_await run("toolcall_parallel", agentxx::test::run_toolcall_parallel_tests);
-                co_await run("http_recorder", agentxx::test::run_http_recorder_tests);
-                co_await run("jsonl_mode", agentxx::test::run_jsonl_mode_tests);
-                co_await run("memgrowth", agentxx::test::run_memgrowth_tests);
+                // 异步项在这里注册（Async / Ctx 分别展开成 run / runCtx）
+                AGENTXX_TEST_MODULE_LIST(AGENTXX_TEST_RUN_ENTRY)
 
                 ioCtx.stop();
             }),
@@ -720,6 +546,19 @@ int main(int argn, char** argv) {
         );
         ioCtx.run();
     }
+
+#undef AGENTXX_TEST_SYNC_ENTRY
+#undef AGENTXX_TEST_SYNC_K_Sync
+#undef AGENTXX_TEST_SYNC_K_Async
+#undef AGENTXX_TEST_SYNC_K_Ctx
+#undef AGENTXX_TEST_SYNC_B_Common
+#undef AGENTXX_TEST_SYNC_B_Client
+#undef AGENTXX_TEST_RUN_ENTRY
+#undef AGENTXX_TEST_RUN_B_Common
+#undef AGENTXX_TEST_RUN_B_Client
+#undef AGENTXX_TEST_RUN_K_Sync
+#undef AGENTXX_TEST_RUN_K_Async
+#undef AGENTXX_TEST_RUN_K_Ctx
 
     if (failFastTriggered) {
         std::cout << "======= FAIL-FAST: Tests aborted =======" << std::endl;

@@ -1,0 +1,176 @@
+#pragma once
+
+/// 测试模块清单（唯一来源）
+///
+/// 每行一个模块，由它展开出两份内容：
+/// - `agent/test/test.cpp` 里的注册调用（同步 `runSync` / 异步协程 `run` 与 `runCtx`）
+/// - `test_modules` 生成的 `docs/zh-cn/design/test-modules.md`
+///
+/// 条目参数：X(模块名, 调度类, 构建类, 函数名)
+/// - 模块名：字符串字面量，也是命令行选择模块时用的名字
+/// - 调度类：Sync（`TestResult()` 同步函数）/ Async（`asio::awaitable<TestResult>()`）
+///   / Ctx（带 `std::weak_ptr<AgentContext>` 参数的协程）
+/// - 构建类：Common（所有构建都有）/ Client（仅 `AGENTXX_BUILD_CLIENT` 构建）
+/// - 函数名：`agentxx::test` 命名空间下的测试函数
+///
+/// 条目顺序：先同步模块（通用在前、仅 client 在后），再异步模块；清单文档按这一顺序列出。
+#define AGENTXX_TEST_MODULE_LIST(X) \
+    X("boundaries", Sync, Common, testBoundaries) \
+    X("assembly_snapshot", Sync, Common, testAssemblySnapshotConfig) \
+    X("config_validation", Sync, Common, testConfigValidation) \
+    X("control_identity", Sync, Common, testControlIdentity) \
+    X("control_info", Sync, Common, testControlInfo) \
+    X("control_uri", Sync, Common, testControlUri) \
+    X("control_mcp", Sync, Common, testControlMcp) \
+    X("config_keys", Sync, Common, testConfigKeys) \
+    X("config_map", Sync, Common, testConfigMap) \
+    X("log_modules", Sync, Common, testLogModuleLevels) \
+    X("task_scope", Sync, Common, testTaskScopeSemantics) \
+    X("string_util", Sync, Common, testStringUtil) \
+    X("invisible_text", Sync, Common, testInvisibleText) \
+    X("chatbot_core", Sync, Common, testChatbotCore) \
+    X("chatbot_task", Sync, Common, testChatbotTask) \
+    X("chatbot_qq", Sync, Common, testChatbotQq) \
+    X("chatbot_media", Sync, Common, testChatbotMedia) \
+    X("regex", Sync, Common, testRegex) \
+    X("json", Sync, Common, testJson) \
+    X("persist_semantics", Sync, Common, testPersistSemantics) \
+    X("prompt_stability", Sync, Common, testPromptSectionOrder) \
+    X("json_view", Sync, Common, testJsonView) \
+    X("json_reflection", Sync, Common, testJsonReflection) \
+    X("llm_error", Sync, Common, testLlmError) \
+    X("provider_call_scope", Sync, Common, testProviderCallScope) \
+    X("diff_util", Sync, Common, testDiffUtil) \
+    X("events", Sync, Common, test_events) \
+    X("concurrency", Sync, Common, testConcurrency) \
+    X("misc_fixes", Sync, Common, testMiscFixes) \
+    X("graph_data", Sync, Common, testGraphData) \
+    X("aho_corasick", Sync, Common, testAhoCorasick) \
+    X("observability", Sync, Common, testObservability) \
+    X("util_misc", Sync, Common, testUtilMisc) \
+    X("training", Sync, Common, testTraining) \
+    X("settings_db", Sync, Common, testSettingsDb) \
+    X("session_schema", Sync, Common, testSessionSchema) \
+    X("storage_consistency", Sync, Common, testStorageConsistency) \
+    X("writer_lease", Sync, Common, testWriterLease) \
+    X("toolcall_args", Sync, Common, testToolcallArgs) \
+    X("view_replica", Sync, Common, testViewReplica) \
+    X("wire_roundtrip", Sync, Common, testWireRoundtrip) \
+    X("wire_schema", Sync, Common, testWireSchema) \
+    X("test_modules", Sync, Common, testTestModules) \
+    X("interrupt_ui", Sync, Common, testInterruptUi) \
+    X("ui_items", Sync, Common, testUiItems) \
+    X("ui_kit", Sync, Common, testUiKit) \
+    X("ffi_c_api", Sync, Common, testFfiCApi) \
+    X("plugin_runtime", Sync, Common, testPluginRuntime) \
+    X("plugin_sdk", Sync, Common, testPluginSdk) \
+    X("plugin_bridge", Sync, Common, testPluginBridge) \
+    X("config_loader", Sync, Client, testConfigLoader) \
+    X("banner_art", Sync, Client, testBannerArt) \
+    X("tui_settings", Sync, Client, testTuiSettings) \
+    X("update_check", Sync, Client, testUpdateCheck) \
+    X("tui_input", Sync, Client, testTuiInput) \
+    X("tui_interrupt", Sync, Client, testTuiInterrupt) \
+    X("tui_scroll", Sync, Client, testTuiScroll) \
+    X("tui_lazy_view", Sync, Client, testTuiLazyView) \
+    X("tui_sidebar", Sync, Client, testTuiSidebar) \
+    X("tui_context_overlay", Sync, Client, testTuiContextOverlay) \
+    X("tui_form", Sync, Client, testTuiForm) \
+    X("tui_stream", Sync, Client, testTuiStream) \
+    X("tui_surface", Sync, Client, testTuiSurface) \
+    X("console_state", Sync, Client, testConsoleState) \
+    X("tui_theme", Sync, Client, testTuiTheme) \
+    X("tui_tool_header", Sync, Client, testTuiToolHeader) \
+    X("tui_ui_items", Sync, Client, testTuiUiItems) \
+    X("tui_widget", Sync, Client, testTuiWidget) \
+    X("ui_snapshot", Sync, Client, testUiSnapshots) \
+    X("tui_model", Sync, Client, testTuiModels) \
+    X("jsonl_runner", Sync, Client, testJsonlRunner) \
+    X("training_mode", Sync, Client, testTrainingMode) \
+    X("ui_capabilities", Sync, Client, testUiCapabilities) \
+    X("sessionId", Sync, Client, testSessionId) \
+    X("mermaid_state", Sync, Client, testMermaidState) \
+    X("markdown_block", Sync, Client, testMarkdownBlock) \
+    X("ftxui_text", Sync, Client, testFtxuiText) \
+    X("markdown_flow", Sync, Client, testMarkdownFlow) \
+    X("event_stream", Async, Common, run_event_stream_tests) \
+    X("event_hub", Async, Common, run_event_hub_tests) \
+    X("event_tools", Async, Common, run_event_tools_tests) \
+    X("event_delivery", Async, Common, run_event_delivery_tests) \
+    X("event_subagent", Async, Common, run_event_subagent_tests) \
+    X("async_work", Async, Common, run_async_work_tests) \
+    X("async_tools", Async, Common, run_async_tools_tests) \
+    X("feature_points", Async, Common, run_feature_points_tests) \
+    X("media_prepare", Async, Common, run_media_prepare_tests) \
+    X("event_bridge", Async, Common, run_event_bridge_tests) \
+    X("interrupt_bus", Async, Common, run_interrupt_bus_tests) \
+    X("subagent_bus", Async, Common, run_subagent_bus_tests) \
+    X("subagent_tool", Async, Common, run_subagent_tool_tests) \
+    X("agent_host", Async, Common, run_agent_host_tests) \
+    X("string_tools", Ctx, Common, run_string_tools_tests) \
+    X("math_tools", Ctx, Common, run_math_tools_tests) \
+    X("share_store", Async, Common, run_share_store_tests) \
+    X("session_persistence", Async, Common, run_session_persistence_tests) \
+    X("local_host_runtime", Async, Common, run_local_host_runtime_tests) \
+    X("rag_search", Ctx, Common, run_rag_search_tools_tests) \
+    X("datetime", Ctx, Common, run_datetime_tool_tests) \
+    X("filesystem", Ctx, Common, run_filesystem_tools_tests) \
+    X("command", Ctx, Common, run_command_tools_tests) \
+    X("worktree", Async, Common, run_worktree_tests) \
+    X("web_search", Ctx, Common, run_web_search_tools_tests) \
+    X("codegraph", Ctx, Common, run_codegraph_tools_tests) \
+    X("screen_capture", Ctx, Common, run_screen_capture_tests) \
+    X("cpu_gpu", Ctx, Common, run_cpu_gpu_use_tests) \
+    X("text_selection", Ctx, Common, run_text_selection_monitor_tests) \
+    X("http", Async, Common, run_http_client_tests) \
+    X("chatbot_media_io", Async, Common, testChatbotMediaIo) \
+    X("network_timeout", Async, Common, run_network_timeout_tests) \
+    X("websocket", Async, Common, run_websocket_tests) \
+    X("control_commands", Async, Common, run_control_command_tests) \
+    X("remote_agent", Async, Common, run_remote_agent_tests) \
+    X("mcp", Async, Common, run_mcp_tests) \
+    X("acp", Async, Common, run_acp_tests) \
+    X("a2a", Async, Common, run_a2a_tests) \
+    X("openai_provider", Async, Common, run_openai_provider_tests) \
+    X("permission", Async, Common, run_permission_tests) \
+    X("input_delivery", Async, Common, run_input_delivery_tests) \
+    X("fake_provider", Async, Common, run_fake_provider_tests) \
+    X("session_admin", Async, Common, run_session_admin_tests) \
+    X("session_sync", Async, Common, run_session_sync_tests) \
+    X("prompt_stability_io", Async, Common, run_prompt_stability_tests) \
+    X("prompt_sources", Async, Common, run_prompt_source_tests) \
+    X("prompt_cache_prefix", Async, Common, run_prompt_cache_prefix_tests) \
+    X("assembly_snapshot_io", Async, Common, run_assembly_snapshot_tests) \
+    X("startup_check", Async, Common, run_startup_check_tests) \
+    X("shutdown_stages", Async, Common, run_shutdown_stage_tests) \
+    X("anthropic_provider", Async, Common, run_anthropic_provider_tests) \
+    X("plugins", Async, Common, run_plugin_tests) \
+    X("plugin_llm_uncensored", Async, Common, run_llm_uncensored_tests) \
+    X("plugin_cleanup", Async, Common, run_plugin_cleanup_tests) \
+    X("plugin_feature", Async, Common, run_plugin_feature_tests) \
+    X("paddle_ocr", Async, Common, run_paddle_ocr_tests) \
+    X("plugin_point", Async, Common, run_plugin_point_tests) \
+    X("plugin_net", Async, Common, run_plugin_net_tests) \
+    X("ggml_runtime", Async, Common, run_ggml_runtime_tests) \
+    X("plugin_broadcast", Async, Common, run_plugin_broadcast_tests) \
+    X("plugin_dispatch", Async, Common, run_plugin_dispatch_tests) \
+    X("plugin_executor", Async, Common, run_plugin_executor_tests) \
+    X("plugin_resources", Async, Common, run_plugin_resource_tests) \
+    X("plugin_host_mount", Async, Common, run_plugin_host_mount_tests) \
+    X("plugin_agent_runtime", Async, Common, run_plugin_agent_runtime_tests) \
+    X("plugin_example_runtime", Async, Common, run_plugin_example_runtime_tests) \
+    X("plugin_example_chatbot", Async, Common, run_plugin_example_chatbot_tests) \
+    X("plugin_multi_mount", Async, Common, run_plugin_multi_mount_tests) \
+    X("plugin_multi_instance", Async, Common, run_plugin_multi_instance_tests) \
+    X("client_plugins", Async, Common, run_client_plugin_tests) \
+    X("cancel", Async, Common, run_cancel_tests) \
+    X("race_guards", Async, Common, run_race_guard_tests) \
+    X("message_supplement", Async, Common, run_message_supplement_tests) \
+    X("summarization", Async, Common, run_summarization_tests) \
+    X("checkpoint_store", Async, Common, run_checkpoint_store_tests) \
+    X("agent", Async, Common, run_agent_tests) \
+    X("usage_ledger", Async, Common, test_usage_ledger) \
+    X("toolcall_parallel", Async, Common, run_toolcall_parallel_tests) \
+    X("http_recorder", Async, Common, run_http_recorder_tests) \
+    X("jsonl_mode", Async, Common, run_jsonl_mode_tests) \
+    X("memgrowth", Async, Common, run_memgrowth_tests)
