@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <tuple>
 #include <utility>
 
 namespace agentxx_ggml {
@@ -15,147 +16,282 @@ namespace {
 
 using utilxx_base::Json;
 
-std::string textOf(const Json& object, std::string_view key) {
-    if (!object.is_object() || !object.contains(key)) {
-        return std::string{};
-    }
-    const auto& value = object[key];
-    return value.is_string() ? value.get<std::string>() : std::string{};
-}
-
-double numberOf(const Json& object, std::string_view key) {
-    if (!object.is_object() || !object.contains(key)) {
-        return 0.0;
-    }
-    const auto& value = object[key];
-    if (value.is_number()) {
-        return value.get<double>();
-    }
-    // 快照里的 MB 值写成保留一位小数的字符串（少一串浮点尾数）
-    if (value.is_string()) {
-        try {
-            return std::stod(value.get<std::string>());
-        } catch (const std::exception&) {
-            return 0.0;
-        }
-    }
-    return 0.0;
-}
-
-int64_t intOf(const Json& object, std::string_view key) {
-    if (!object.is_object() || !object.contains(key)) {
-        return 0;
-    }
-    const auto& value = object[key];
-    return value.is_number() ? value.get<int64_t>() : 0;
-}
-
-bool boolOf(const Json& object, std::string_view key) {
-    if (!object.is_object() || !object.contains(key)) {
-        return false;
-    }
-    const auto& value = object[key];
-    return value.is_boolean() ? value.get<bool>() : false;
-}
-
 /// MB 数值保留一位小数：快照里不需要一串浮点尾数
 double roundMb(double value) {
     return std::round(value * 10.0) / 10.0;
 }
 
-Json detailToJson(const PanelDetail& detail) {
-    Json item  = Json::object();
-    item["k"] = detail.label;
-    item["v"] = detail.value;
-    return item;
+/// 快照 JSON 里各段对象的键名
+constexpr std::string_view kKeyVersion  = "v";
+constexpr std::string_view kKeyMemory   = "memory";
+constexpr std::string_view kKeyQueue    = "queue";
+constexpr std::string_view kKeyErrors   = "errors";
+constexpr std::string_view kKeyHardware = "hardware";
+constexpr std::string_view kKeyOptions  = "options";
+constexpr std::string_view kKeyModels   = "models";
+
+/// 字段定义：键名与成员指针只写一份，写（结构体 → JSON）与读（JSON → 结构体）共用
+template<typename Owner, typename Member>
+struct PanelField {
+    std::string_view key;
+    Member Owner::*  member;
+};
+
+template<typename Owner, typename Member>
+constexpr PanelField<Owner, Member> panelField(std::string_view key, Member Owner::* member) {
+    return PanelField<Owner, Member>{key, member};
 }
 
-PanelDetail detailFromJson(const Json& item) {
-    PanelDetail detail;
-    detail.label = textOf(item, "k");
-    detail.value = textOf(item, "v");
-    return detail;
+template<typename Owner, typename... Fields>
+void writeObject(Json& out, const Owner& owner, const std::tuple<Fields...>& fields);
+
+template<typename Owner, typename... Fields>
+void readObject(const Json& in, Owner& owner, const std::tuple<Fields...>& fields);
+
+/// 字段值写进 JSON 节点：整数类型统一写成 JSON 整数，MB 数值保留一位小数
+void writeValue(Json& slot, const std::string& value) {
+    slot = value;
 }
 
-Json hardwareToJson(const PanelHardware& hardware, bool withOptions) {
-    Json out        = Json::object();
-    out["backend"]  = hardware.backend;
-    out["device"]   = static_cast<int64_t>(hardware.device);
-    out["name"]     = hardware.name;
-    if (!withOptions) {
-        return out;
+void writeValue(Json& slot, bool value) {
+    slot = value;
+}
+
+void writeValue(Json& slot, int32_t value) {
+    slot = static_cast<int64_t>(value);
+}
+
+void writeValue(Json& slot, int64_t value) {
+    slot = value;
+}
+
+void writeValue(Json& slot, uint32_t value) {
+    slot = static_cast<int64_t>(value);
+}
+
+void writeValue(Json& slot, double value) {
+    slot = roundMb(value);
+}
+
+constexpr auto kDeviceOptionFields = std::tuple{
+    panelField("backend", &PanelDeviceOption::backend),
+    panelField("device", &PanelDeviceOption::device),
+    panelField("name", &PanelDeviceOption::name),
+};
+
+constexpr auto kDetailFields = std::tuple{
+    panelField("k", &PanelDetail::label),
+    panelField("v", &PanelDetail::value),
+};
+
+constexpr auto kHardwareFields = std::tuple{
+    panelField("backend", &PanelHardware::backend),
+    panelField("device", &PanelHardware::device),
+    panelField("name", &PanelHardware::name),
+};
+
+constexpr auto kModelFields = std::tuple{
+    panelField("name", &PanelModelView::name),
+    panelField("engine", &PanelModelView::engine),
+    panelField("kind", &PanelModelView::kind),
+    panelField("state", &PanelModelView::state),
+    panelField("running", &PanelModelView::running),
+    panelField("path", &PanelModelView::path),
+    panelField("error", &PanelModelView::error),
+    panelField("estimatedMb", &PanelModelView::estimatedMb),
+    panelField("hardware", &PanelModelView::hardware),
+    panelField("details", &PanelModelView::details),
+};
+
+/// 快照根对象的标量字段（memory / queue 各用一张子表写到对应子对象里）
+constexpr auto kSnapshotFields = std::tuple{
+    panelField("tick", &PanelSnapshot::tick),
+};
+
+constexpr auto kMemoryFields = std::tuple{
+    panelField("budgetMb", &PanelSnapshot::budgetMb),
+    panelField("residentMb", &PanelSnapshot::residentMb),
+    panelField("hostAvailableMb", &PanelSnapshot::hostAvailableMb),
+    panelField("processRssMb", &PanelSnapshot::processRssMb),
+    panelField("policy", &PanelSnapshot::policy),
+};
+
+constexpr auto kQueueFields = std::tuple{
+    panelField("running", &PanelSnapshot::queueRunning),
+    panelField("pending", &PanelSnapshot::queuePending),
+    panelField("maxPending", &PanelSnapshot::queueMaxPending),
+    panelField("current", &PanelSnapshot::queueCurrent),
+    panelField("completed", &PanelSnapshot::completed),
+    panelField("failed", &PanelSnapshot::failed),
+    panelField("lastError", &PanelSnapshot::lastError),
+};
+
+void writeValue(Json& slot, const PanelDeviceOption& value) {
+    slot = Json::object();
+    writeObject(slot, value, kDeviceOptionFields);
+}
+
+void writeValue(Json& slot, const PanelDetail& value) {
+    slot = Json::object();
+    writeObject(slot, value, kDetailFields);
+}
+
+void writeValue(Json& slot, const PanelHardware& value) {
+    slot = Json::object();
+    writeObject(slot, value, kHardwareFields);
+}
+
+void writeValue(Json& slot, const PanelModelView& value) {
+    slot = Json::object();
+    writeObject(slot, value, kModelFields);
+}
+
+template<typename T>
+void writeValue(Json& slot, const std::vector<T>& values) {
+    slot = Json::array();
+    for (const auto& value : values) {
+        Json item;
+        writeValue(item, value);
+        slot.push_back(std::move(item));
     }
-    Json options = Json::array();
-    for (const auto& option : hardware.options) {
-        Json item       = Json::object();
-        item["backend"] = option.backend;
-        item["device"]  = static_cast<int64_t>(option.device);
-        item["name"]    = option.name;
-        options.push_back(std::move(item));
-    }
-    out["options"] = std::move(options);
-    return out;
 }
 
-void readHardware(const Json& object, PanelHardware& hardware, bool withOptions) {
-    hardware.backend = textOf(object, "backend");
-    hardware.device  = static_cast<int32_t>(intOf(object, "device"));
-    hardware.name    = textOf(object, "name");
-    if (!withOptions || !object.contains("options") || !object["options"].is_array()) {
+template<typename Owner, typename Member>
+void putField(Json& out, const Owner& owner, const PanelField<Owner, Member>& spec) {
+    Json& slot = out[std::string{spec.key}];
+    writeValue(slot, owner.*(spec.member));
+}
+
+template<typename Owner, typename... Fields>
+void writeObject(Json& out, const Owner& owner, const std::tuple<Fields...>& fields) {
+    std::apply(
+        [&](const Fields&... spec) { (putField(out, owner, spec), ...); },
+        fields
+    );
+}
+
+/// 从 JSON 节点读字段值；类型不符时返回 false 并保持原值
+bool readValue(const Json& in, std::string& out) {
+    if (!in.is_string()) {
+        return false;
+    }
+    out = in.get<std::string>();
+    return true;
+}
+
+bool readValue(const Json& in, bool& out) {
+    if (!in.is_boolean()) {
+        return false;
+    }
+    out = in.get<bool>();
+    return true;
+}
+
+bool readValue(const Json& in, int32_t& out) {
+    if (!in.is_number()) {
+        return false;
+    }
+    out = static_cast<int32_t>(in.get<int64_t>());
+    return true;
+}
+
+bool readValue(const Json& in, int64_t& out) {
+    if (!in.is_number()) {
+        return false;
+    }
+    out = in.get<int64_t>();
+    return true;
+}
+
+bool readValue(const Json& in, uint32_t& out) {
+    if (!in.is_number()) {
+        return false;
+    }
+    out = static_cast<uint32_t>(in.get<int64_t>());
+    return true;
+}
+
+/// 数值字段：MB 值可能写成数字或数字字符串（与旧快照一致）
+bool readValue(const Json& in, double& out) {
+    if (in.is_number()) {
+        out = in.get<double>();
+        return true;
+    }
+    if (in.is_string()) {
+        try {
+            out = std::stod(in.get<std::string>());
+            return true;
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+    return false;
+}
+
+bool readValue(const Json& in, PanelDeviceOption& out) {
+    if (!in.is_object()) {
+        return false;
+    }
+    readObject(in, out, kDeviceOptionFields);
+    return true;
+}
+
+bool readValue(const Json& in, PanelDetail& out) {
+    if (!in.is_object()) {
+        return false;
+    }
+    readObject(in, out, kDetailFields);
+    return true;
+}
+
+bool readValue(const Json& in, PanelHardware& out) {
+    if (!in.is_object()) {
+        return false;
+    }
+    readObject(in, out, kHardwareFields);
+    return true;
+}
+
+bool readValue(const Json& in, PanelModelView& out) {
+    if (!in.is_object()) {
+        return false;
+    }
+    readObject(in, out, kModelFields);
+    return true;
+}
+
+/// 数组字段：类型不符的项直接跳过
+template<typename T>
+bool readValue(const Json& in, std::vector<T>& out) {
+    if (!in.is_array()) {
+        return false;
+    }
+    for (const auto& entry : in) {
+        T value{};
+        if (readValue(entry, value)) {
+            out.push_back(std::move(value));
+        }
+    }
+    return true;
+}
+
+template<typename Owner, typename Member>
+void getField(const Json& in, Owner& owner, const PanelField<Owner, Member>& spec) {
+    if (!in.is_object() || !in.contains(spec.key)) {
         return;
     }
-    for (const auto& entry : object["options"]) {
-        if (!entry.is_object()) {
-            continue;
-        }
-        PanelDeviceOption option;
-        option.backend = textOf(entry, "backend");
-        option.device  = static_cast<int32_t>(intOf(entry, "device"));
-        option.name    = textOf(entry, "name");
-        hardware.options.push_back(std::move(option));
-    }
+    readValue(in[spec.key], owner.*(spec.member));
 }
 
-Json modelToJson(const PanelModelView& model) {
-    Json item        = Json::object();
-    item["name"]     = model.name;
-    item["engine"]   = model.engine;
-    item["kind"]     = model.kind;
-    item["state"]    = model.state;
-    item["running"]  = model.running;
-    item["path"]     = model.path;
-    item["error"]    = model.error;
-    item["estimatedMb"] = roundMb(model.estimatedMb);
-    item["hardware"]    = hardwareToJson(model.hardware, false);
-    Json details     = Json::array();
-    for (const auto& detail : model.details) {
-        details.push_back(detailToJson(detail));
+template<typename Owner, typename... Fields>
+void readObject(const Json& in, Owner& owner, const std::tuple<Fields...>& fields) {
+    if (!in.is_object()) {
+        return;
     }
-    item["details"] = std::move(details);
-    return item;
-}
-
-PanelModelView modelFromJson(const Json& item) {
-    PanelModelView model;
-    model.name        = textOf(item, "name");
-    model.engine      = textOf(item, "engine");
-    model.kind        = textOf(item, "kind");
-    model.state       = textOf(item, "state");
-    model.running     = boolOf(item, "running");
-    model.path        = textOf(item, "path");
-    model.error       = textOf(item, "error");
-    model.estimatedMb = numberOf(item, "estimatedMb");
-    if (item.contains("hardware") && item["hardware"].is_object()) {
-        readHardware(item["hardware"], model.hardware, false);
-    }
-    if (item.contains("details") && item["details"].is_array()) {
-        for (const auto& detail : item["details"]) {
-            if (detail.is_object()) {
-                model.details.push_back(detailFromJson(detail));
-            }
-        }
-    }
-    return model;
+    std::apply(
+        [&](const Fields&... spec) { (getField(in, owner, spec), ...); },
+        fields
+    );
 }
 
 /// 占用显示：小于 1GB 用 MB，否则 GB（保留一位小数）
@@ -236,42 +372,36 @@ std::string panelDeviceText(
 }
 
 std::string panelSnapshotJson(const PanelSnapshot& snapshot) {
-    Json out   = Json::object();
-    out["v"]    = kPanelSnapshotVersion;
-    out["tick"] = static_cast<int64_t>(snapshot.tick);
+    Json out                       = Json::object();
+    out[std::string{kKeyVersion}]  = kPanelSnapshotVersion;
+    writeObject(out, snapshot, kSnapshotFields);
 
-    Json memory           = Json::object();
-    memory["budgetMb"]        = roundMb(snapshot.budgetMb);
-    memory["residentMb"]      = roundMb(snapshot.residentMb);
-    memory["hostAvailableMb"] = roundMb(snapshot.hostAvailableMb);
-    memory["processRssMb"]    = roundMb(snapshot.processRssMb);
-    memory["policy"]          = snapshot.policy;
-    out["memory"]             = std::move(memory);
+    Json memory                          = Json::object();
+    writeObject(memory, snapshot, kMemoryFields);
+    out[std::string{kKeyMemory}]         = std::move(memory);
 
-    Json queue             = Json::object();
-    queue["running"]       = snapshot.queueRunning;
-    queue["pending"]       = static_cast<int64_t>(snapshot.queuePending);
-    queue["maxPending"]    = static_cast<int64_t>(snapshot.queueMaxPending);
-    queue["current"]       = snapshot.queueCurrent;
-    queue["completed"]     = snapshot.completed;
-    queue["failed"]        = snapshot.failed;
-    queue["lastError"]     = snapshot.lastError;
-    out["queue"]           = std::move(queue);
+    Json queue                    = Json::object();
+    writeObject(queue, snapshot, kQueueFields);
+    out[std::string{kKeyQueue}]   = std::move(queue);
 
-    Json errors = Json::array();
-    for (const auto& message : snapshot.configErrors) {
-        errors.push_back(message);
+    Json errors;
+    writeValue(errors, snapshot.configErrors);
+    out[std::string{kKeyErrors}]  = std::move(errors);
+
+    Json hardware                      = Json::object();
+    writeObject(hardware, snapshot.hardware, kHardwareFields);
+    Json options                       = Json::array();
+    for (const auto& option : snapshot.hardware.options) {
+        Json item;
+        writeValue(item, option);
+        options.push_back(std::move(item));
     }
-    out["errors"] = std::move(errors);
+    hardware[std::string{kKeyOptions}] = std::move(options);
+    out[std::string{kKeyHardware}]     = std::move(hardware);
 
-    Json hardware              = hardwareToJson(snapshot.hardware, true);
-    out["hardware"]            = std::move(hardware);
-
-    Json models = Json::array();
-    for (const auto& model : snapshot.models) {
-        models.push_back(modelToJson(model));
-    }
-    out["models"] = std::move(models);
+    Json models;
+    writeValue(models, snapshot.models);
+    out[std::string{kKeyModels}]  = std::move(models);
     return out.dump();
 }
 
@@ -289,47 +419,33 @@ bool parsePanelSnapshot(std::string_view json, PanelSnapshot& out) {
         return false;
     }
     // 更高版本的结构不猜字段含义：当作没有数据，面板停在上一份
-    if (intOf(root, "v") > kPanelSnapshotVersion) {
+    int32_t version = 0;
+    if (root.contains(kKeyVersion)) {
+        readValue(root[std::string{kKeyVersion}], version);
+    }
+    if (version > kPanelSnapshotVersion) {
         return false;
     }
 
     PanelSnapshot snapshot;
-    snapshot.tick = static_cast<uint32_t>(intOf(root, "tick"));
-
-    if (root.contains("memory") && root["memory"].is_object()) {
-        const auto& memory      = root["memory"];
-        snapshot.budgetMb        = numberOf(memory, "budgetMb");
-        snapshot.residentMb      = numberOf(memory, "residentMb");
-        snapshot.hostAvailableMb = numberOf(memory, "hostAvailableMb");
-        snapshot.processRssMb    = numberOf(memory, "processRssMb");
-        snapshot.policy          = textOf(memory, "policy");
+    readObject(root, snapshot, kSnapshotFields);
+    if (root.contains(kKeyMemory)) {
+        readObject(root[std::string{kKeyMemory}], snapshot, kMemoryFields);
     }
-    if (root.contains("queue") && root["queue"].is_object()) {
-        const auto& queue       = root["queue"];
-        snapshot.queueRunning   = boolOf(queue, "running");
-        snapshot.queuePending   = static_cast<int32_t>(intOf(queue, "pending"));
-        snapshot.queueMaxPending = static_cast<int32_t>(intOf(queue, "maxPending"));
-        snapshot.queueCurrent   = textOf(queue, "current");
-        snapshot.completed      = intOf(queue, "completed");
-        snapshot.failed         = intOf(queue, "failed");
-        snapshot.lastError      = textOf(queue, "lastError");
+    if (root.contains(kKeyQueue)) {
+        readObject(root[std::string{kKeyQueue}], snapshot, kQueueFields);
     }
-    if (root.contains("errors") && root["errors"].is_array()) {
-        for (const auto& entry : root["errors"]) {
-            if (entry.is_string()) {
-                snapshot.configErrors.push_back(entry.get<std::string>());
-            }
+    if (root.contains(kKeyErrors)) {
+        readValue(root[std::string{kKeyErrors}], snapshot.configErrors);
+    }
+    if (root.contains(kKeyHardware)) {
+        const Json& hardware = root[std::string{kKeyHardware}];
+        if (readValue(hardware, snapshot.hardware) && hardware.contains(kKeyOptions)) {
+            readValue(hardware[std::string{kKeyOptions}], snapshot.hardware.options);
         }
     }
-    if (root.contains("hardware") && root["hardware"].is_object()) {
-        readHardware(root["hardware"], snapshot.hardware, true);
-    }
-    if (root.contains("models") && root["models"].is_array()) {
-        for (const auto& entry : root["models"]) {
-            if (entry.is_object()) {
-                snapshot.models.push_back(modelFromJson(entry));
-            }
-        }
+    if (root.contains(kKeyModels)) {
+        readValue(root[std::string{kKeyModels}], snapshot.models);
     }
     out = std::move(snapshot);
     return true;
