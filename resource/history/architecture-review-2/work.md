@@ -1368,12 +1368,25 @@
   --log-level warn -f web_search plugins boundaries` 全绿（797 通过）；
   `test_web_search_tools.cpp` 新增 `test_web_search_timeout_arg_parse` 与
   `test_web_search_model_timeout_and_response_validation`。
+- mediaxx 参数解析合一与输出目录写权限复核（R-3、R-11）：工具路径与能力路径共用
+  `parseVisualizationRequest` / `parseChorusRequest` / `parsePictureColorRequest`
+  （`baseDir`：工具传会话工作目录，能力传空走进程当前目录；`output_dir` 的取值顺序与
+  默认目录只写一处）；三个阻塞体改为 `runVisualizationJob` / `runChorusJob` /
+  `runPictureColorJob`（只排队并取结果），工具壳与能力壳各自解析后调用，能力分支的
+  失败 JSON 统一走 `capabilityError`。能力接口没有取消参数，能力调用仍传 `nullptr`
+  取消令牌（正在跑的库调用可经 `fftools_cancel` 能力或进程停止时取消）。
+  `mediaxx_audio_visualization` 改为协程工具体：参数里给了 `output_dir` 时先用
+  `checkPathDecisionsAsync` 按写作用域复核展开后的绝对目录（Ask / Deny 都拒绝并提示
+  换目录或省略该参数），配置 `output.dir` 与插件数据目录不复核；权限声明仍保留输入
+  文件的读声明（一个工具只能登记一条声明）。
+- 验证（R-3、R-11）：`build_plugins.ps1 agentxx_mediaxx` 通过；`agentxx_test --log-level
+  warn -f plugins client_plugins boundaries` 全绿（2197 通过）。
 - 未完成（转入后续批次或另开任务）：chatbot（P-3…P-5、P-7…P-14）、JS 引擎与 ggml
-  （Q-1…Q-6、Q-8…Q-15）、媒体与输入（R-1、R-3、R-4、R-6、R-7、R-11、R-13 与 R-15 其余）、
+  （Q-1…Q-6、Q-8…Q-15）、媒体与输入（R-1、R-4、R-6、R-7、R-13 与 R-15 其余）、
   文件系统与 command / codegraph 其余（S-1…S-7、S-9…S-12、S-14、S-15 与 S-13 的启动
   前置公共抽取）、其他插件（T-2…T-12 与 T-5 其余）、benchmark（U-1…U-4、U-6…U-12）。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
-  R-14 的 websearch 与 paddle_ocr 部分、R-15 的 websearch 部分本次完成。）
+  R-14 的 websearch 与 paddle_ocr 部分、R-15 的 websearch 部分、R-3、R-11 本次完成。）
 
 ### 第 7 批：构建 / schema / 脚本
 

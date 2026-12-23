@@ -35,6 +35,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <vector>
 
 using namespace agentxx::plugin;
 
@@ -273,6 +274,14 @@ std::string toCapabilityResult(const mx::MediaxxOutcome& outcome) {
     return json.dump();
 }
 
+/// 能力失败结果 (能力只返回文本: 失败走 `{"ok":false,"error":...}`)
+std::string capabilityError(std::string error) {
+    utilxx_base::Json json = utilxx_base::Json::object();
+    json["ok"]             = false;
+    json["error"]          = std::move(error);
+    return json.dump();
+}
+
 /// 把任务交给排队线程并等结果 (在调用方线程上阻塞)
 template<typename Ctx>
 mx::MediaxxOutcome runQueued(
@@ -331,6 +340,118 @@ mx::FftoolsRequest parseFftoolsRequest(
     return request;
 }
 
+/// 频谱 / 波形参数 (工具与能力共用)
+///
+/// - `baseDir` 是相对路径的展开目录: 工具给会话工作目录, 能力没有会话目录时传空
+///   (按进程当前目录展开);
+/// - 输出目录依次取参数 `output_dir`、配置 `output.dir`, 都没有时用插件数据目录;
+/// - `outputDirFromArgs` (可空) 告知输出目录是否来自调用参数 (写权限复核用)。
+/// 返回 true 表示参数可用, 否则 `error` 是失败原因。
+bool parseVisualizationRequest(
+    std::string_view          argsJson,
+    const mx::MediaxxConfig&  config,
+    std::string_view          baseDir,
+    std::string_view          dataDir,
+    mx::VisualizationRequest& request,
+    std::string&              error,
+    bool*                     outputDirFromArgs = nullptr
+) {
+    ArgReader reader(argsJson);
+    auto      file = reader.get<std::string>("file");
+    if (!file.has_value() || file->empty()) {
+        error = "file is required";
+        return false;
+    }
+    request                    = mx::VisualizationRequest{};
+    request.file               = resolveAgainst(*file, baseDir);
+    request.maxDurationSeconds = reader.value<int>("max_duration_seconds", 0);
+    const auto outputDir       = reader.value<std::string>("output_dir", "");
+    if (!outputDir.empty()) {
+        request.outputDir = resolveAgainst(outputDir, baseDir);
+    } else if (!config.outputDir.empty()) {
+        request.outputDir = resolveAgainst(config.outputDir, baseDir);
+    } else {
+        request.outputDir = mx::defaultVisualizationDir(dataDir);
+    }
+    if (outputDirFromArgs != nullptr) {
+        *outputDirFromArgs = !outputDir.empty();
+    }
+    if (request.outputDir.empty()) {
+        error = "no output directory for the spectrum files: pass output_dir or configure "
+                "output.dir (the plugin data directory is not available in this process)";
+        return false;
+    }
+    return true;
+}
+
+/// 副歌分析参数 (工具与能力共用; `baseDir` 同 [parseVisualizationRequest])
+bool parseChorusRequest(
+    std::string_view   argsJson,
+    std::string_view   baseDir,
+    mx::ChorusRequest& request,
+    std::string&       error
+) {
+    ArgReader reader(argsJson);
+    request              = mx::ChorusRequest{};
+    request.audioFile    = resolveAgainst(reader.value<std::string>("audio", ""), baseDir);
+    request.spectrumFile = resolveAgainst(reader.value<std::string>("spectrums_file", ""), baseDir);
+    request.waveformFile = resolveAgainst(reader.value<std::string>("waveform_file", ""), baseDir);
+    request.durationMs   = reader.value<long long>("duration_ms", 0);
+    request.maxDurationSeconds = reader.value<int>("max_duration_seconds", 0);
+    if (auto chorusConfig = reader.get<utilxx_base::Json>("config"); chorusConfig.has_value()) {
+        request.configJson = chorusConfig->dump();
+    }
+    if (request.audioFile.empty() && request.spectrumFile.empty()) {
+        error = "audio or spectrums_file is required";
+        return false;
+    }
+    return true;
+}
+
+/// 图片主色参数 (工具与能力共用; `baseDir` 同 [parseVisualizationRequest])
+bool parsePictureColorRequest(
+    std::string_view argsJson,
+    std::string_view baseDir,
+    std::string&     path,
+    std::string&     error
+) {
+    ArgReader reader(argsJson);
+    auto      file = reader.get<std::string>("file");
+    if (!file.has_value() || file->empty()) {
+        error = "file is required";
+        return false;
+    }
+    path = resolveAgainst(*file, baseDir);
+    return true;
+}
+
+/// 输出目录的写权限复核 (**协程形态**): 允许时返回空串, 否则返回拒绝原因
+///
+/// - 只复核调用参数 `output_dir` 给出的目录: 配置 `output.dir` 与插件数据目录由
+///   管理员或插件自己给出, 不在此复核;
+/// - Ask (规则要求先询问) 与 Deny 一样拒绝: 本查询不发起询问, 未获批准就是不访问;
+/// - 主程序未加载权限中间件时查询不可用 (返回空数组), 跳过复核保持原行为。
+asio::awaitable<std::string> outputDirProblem(
+    MediaxxPluginCtx& ctx,
+    ScopeRef          ref,
+    std::string       sessionId,
+    std::string       outputDir
+) {
+    auto decisions = co_await checkPathDecisionsAsync(
+        ctx,
+        std::move(ref),
+        PermissionScope::Write,
+        std::move(sessionId),
+        std::vector<std::string>{outputDir}
+    );
+    if (decisions.size() != 1 || decisions.front() == PathDecision::Allow) {
+        co_return std::string{};
+    }
+    co_return "output_dir is not permitted by the current permission rules: " + outputDir
+              + ". Choose a directory the rules allow (for example inside the working "
+                "directory), or leave output_dir empty to use the configured default.";
+}
+
 /// 执行 ffmpeg / ffprobe (阻塞体, 在主程序工作池线程上跑)
 ToolResult runFftoolsTool(
     MediaxxPluginCtx&          ctx,
@@ -361,44 +482,16 @@ ToolResult runFftoolsTool(
     return toToolResult(outcome);
 }
 
-/// 频谱 / 波形 (阻塞体)
-ToolResult runVisualizationTool(
-    MediaxxPluginCtx&          ctx,
+/// 频谱 / 波形 (阻塞体: 参数已解析, 调用方已确认库可用)
+template<typename Ctx>
+mx::MediaxxOutcome runVisualizationJob(
+    Ctx&                       ctx,
     const mx::MediaxxConfig&   config,
-    std::string_view           argsJson,
-    std::string_view           workDir,
+    mx::VisualizationRequest   request,
     const PluginxxCancelToken* token
 ) {
-    const std::string libraryError = libraryErrorText(ctx);
-    if (!libraryError.empty()) {
-        return ToolResult::fail(libraryError);
-    }
-    ArgReader reader(argsJson);
-    auto      file = reader.get<std::string>("file");
-    if (!file.has_value() || file->empty()) {
-        return ToolResult::fail("file is required");
-    }
-    mx::VisualizationRequest request;
-    request.file               = resolveAgainst(*file, workDir);
-    request.maxDurationSeconds = reader.value<int>("max_duration_seconds", 0);
-
-    auto outputDir = reader.value<std::string>("output_dir", "");
-    if (!outputDir.empty()) {
-        request.outputDir = resolveAgainst(outputDir, workDir);
-    } else if (!config.outputDir.empty()) {
-        request.outputDir = resolveAgainst(config.outputDir, workDir);
-    } else {
-        request.outputDir = mx::defaultVisualizationDir(ctx.dataDir);
-    }
-    if (request.outputDir.empty()) {
-        return ToolResult::fail(
-            "no output directory for the spectrum files: pass output_dir or configure "
-            "output.dir (the plugin data directory is not available in this process)"
-        );
-    }
-
     mx::MediaxxLibrary* library = ctx.library.get();
-    const auto          outcome = runQueued(
+    return runQueued(
         ctx,
         mx::MediaxxJobKind::Other,
         [library, request]() {
@@ -407,10 +500,49 @@ ToolResult runVisualizationTool(
         token,
         config.cancelPollMs
     );
-    return toToolResult(outcome);
 }
 
-/// 副歌分析 (阻塞体)
+/// 副歌分析 (阻塞体: 参数已解析, 调用方已确认库可用)
+template<typename Ctx>
+mx::MediaxxOutcome runChorusJob(
+    Ctx&                       ctx,
+    const mx::MediaxxConfig&   config,
+    mx::ChorusRequest          request,
+    const PluginxxCancelToken* token
+) {
+    mx::MediaxxLibrary* library = ctx.library.get();
+    return runQueued(
+        ctx,
+        mx::MediaxxJobKind::Other,
+        [library, request]() {
+            return mx::runAudioChorus(*library, request);
+        },
+        token,
+        config.cancelPollMs
+    );
+}
+
+/// 图片主色 (阻塞体: 参数已解析, 调用方已确认库可用)
+template<typename Ctx>
+mx::MediaxxOutcome runPictureColorJob(
+    Ctx&                       ctx,
+    const mx::MediaxxConfig&   config,
+    std::string                path,
+    const PluginxxCancelToken* token
+) {
+    mx::MediaxxLibrary* library = ctx.library.get();
+    return runQueued(
+        ctx,
+        mx::MediaxxJobKind::Other,
+        [library, path = std::move(path)]() {
+            return mx::runPictureColor(*library, path);
+        },
+        token,
+        config.cancelPollMs
+    );
+}
+
+/// 副歌分析 (阻塞工具体: 解析参数后交给 [runChorusJob])
 ToolResult runChorusTool(
     MediaxxPluginCtx&          ctx,
     const mx::MediaxxConfig&   config,
@@ -422,34 +554,15 @@ ToolResult runChorusTool(
     if (!libraryError.empty()) {
         return ToolResult::fail(libraryError);
     }
-    ArgReader         reader(argsJson);
     mx::ChorusRequest request;
-    request.audioFile    = resolveAgainst(reader.value<std::string>("audio", ""), workDir);
-    request.spectrumFile = resolveAgainst(reader.value<std::string>("spectrums_file", ""), workDir);
-    request.waveformFile = resolveAgainst(reader.value<std::string>("waveform_file", ""), workDir);
-    request.durationMs   = reader.value<long long>("duration_ms", 0);
-    request.maxDurationSeconds = reader.value<int>("max_duration_seconds", 0);
-    if (auto chorusConfig = reader.get<utilxx_base::Json>("config"); chorusConfig.has_value()) {
-        request.configJson = chorusConfig->dump();
+    std::string       error;
+    if (!parseChorusRequest(argsJson, workDir, request, error)) {
+        return ToolResult::fail(std::move(error));
     }
-    if (request.audioFile.empty() && request.spectrumFile.empty()) {
-        return ToolResult::fail("audio or spectrums_file is required");
-    }
-
-    mx::MediaxxLibrary* library = ctx.library.get();
-    const auto          outcome = runQueued(
-        ctx,
-        mx::MediaxxJobKind::Other,
-        [library, request]() {
-            return mx::runAudioChorus(*library, request);
-        },
-        token,
-        config.cancelPollMs
-    );
-    return toToolResult(outcome);
+    return toToolResult(runChorusJob(ctx, config, std::move(request), token));
 }
 
-/// 图片主色 (阻塞体)
+/// 图片主色 (阻塞工具体: 解析参数后交给 [runPictureColorJob])
 ToolResult runPictureColorTool(
     MediaxxPluginCtx&          ctx,
     const mx::MediaxxConfig&   config,
@@ -461,23 +574,12 @@ ToolResult runPictureColorTool(
     if (!libraryError.empty()) {
         return ToolResult::fail(libraryError);
     }
-    ArgReader reader(argsJson);
-    auto      file = reader.get<std::string>("file");
-    if (!file.has_value() || file->empty()) {
-        return ToolResult::fail("file is required");
+    std::string path;
+    std::string error;
+    if (!parsePictureColorRequest(argsJson, workDir, path, error)) {
+        return ToolResult::fail(std::move(error));
     }
-    const std::string   path    = resolveAgainst(*file, workDir);
-    mx::MediaxxLibrary* library = ctx.library.get();
-    const auto          outcome = runQueued(
-        ctx,
-        mx::MediaxxJobKind::Other,
-        [library, path]() {
-            return mx::runPictureColor(*library, path);
-        },
-        token,
-        config.cancelPollMs
-    );
-    return toToolResult(outcome);
+    return toToolResult(runPictureColorJob(ctx, config, std::move(path), token));
 }
 
 /// 取消正在跑的调用
@@ -537,7 +639,6 @@ asio::awaitable<std::string>
         co_return json.dump();
     }
 
-    ArgReader           reader(payload);
     mx::MediaxxLibrary* library = ctx.library.get();
     if (name == kCapExecuteFfmpeg || name == kCapExecuteFfprobe) {
         std::string        error;
@@ -563,88 +664,35 @@ asio::awaitable<std::string>
         co_return toCapabilityResult(outcome);
     }
     if (name == kCapVisualization) {
-        auto file = reader.get<std::string>("file");
-        if (!file.has_value() || file->empty()) {
-            utilxx_base::Json json = utilxx_base::Json::object();
-            json["ok"]             = false;
-            json["error"]          = "file is required";
-            co_return json.dump();
-        }
         mx::VisualizationRequest request;
-        request.file               = resolveAgainst(*file, {});
-        request.maxDurationSeconds = reader.value<int>("max_duration_seconds", 0);
-        auto outputDir             = reader.value<std::string>("output_dir", "");
-        request.outputDir = resolveAgainst(outputDir.empty() ? config.outputDir : outputDir, {});
-        if (request.outputDir.empty()) {
-            request.outputDir = mx::defaultVisualizationDir(ctx.dataDir);
+        std::string              error;
+        if (!parseVisualizationRequest(payload, config, {}, ctx.dataDir, request, error)) {
+            co_return capabilityError(std::move(error));
         }
-        if (request.outputDir.empty()) {
-            utilxx_base::Json json = utilxx_base::Json::object();
-            json["ok"]             = false;
-            json["error"]          = "no output directory: plugin data directory is not available";
-            co_return json.dump();
-        }
-        const auto outcome = co_await offloadAsync(ctx, [&ctx, library, request]() {
-            return runQueued(
-                ctx,
-                mx::MediaxxJobKind::Other,
-                [library, request]() {
-                    return mx::runAudioVisualization(*library, request);
-                },
-                nullptr,
-                snapshotConfig(ctx).cancelPollMs
-            );
+        const auto outcome = co_await offloadAsync(ctx, [&ctx, config, request]() {
+            return runVisualizationJob(ctx, config, request, nullptr);
         });
         co_return toCapabilityResult(outcome);
     }
     if (name == kCapChorus) {
         mx::ChorusRequest request;
-        request.audioFile    = resolveAgainst(reader.value<std::string>("audio", ""), {});
-        request.spectrumFile = resolveAgainst(reader.value<std::string>("spectrums_file", ""), {});
-        request.waveformFile = resolveAgainst(reader.value<std::string>("waveform_file", ""), {});
-        request.durationMs   = reader.value<long long>("duration_ms", 0);
-        request.maxDurationSeconds = reader.value<int>("max_duration_seconds", 0);
-        if (auto chorusConfig = reader.get<utilxx_base::Json>("config"); chorusConfig.has_value()) {
-            request.configJson = chorusConfig->dump();
+        std::string       error;
+        if (!parseChorusRequest(payload, {}, request, error)) {
+            co_return capabilityError(std::move(error));
         }
-        if (request.audioFile.empty() && request.spectrumFile.empty()) {
-            utilxx_base::Json json = utilxx_base::Json::object();
-            json["ok"]             = false;
-            json["error"]          = "audio or spectrums_file is required";
-            co_return json.dump();
-        }
-        const auto outcome = co_await offloadAsync(ctx, [&ctx, library, request]() {
-            return runQueued(
-                ctx,
-                mx::MediaxxJobKind::Other,
-                [library, request]() {
-                    return mx::runAudioChorus(*library, request);
-                },
-                nullptr,
-                snapshotConfig(ctx).cancelPollMs
-            );
+        const auto outcome = co_await offloadAsync(ctx, [&ctx, config, request]() {
+            return runChorusJob(ctx, config, request, nullptr);
         });
         co_return toCapabilityResult(outcome);
     }
     if (name == kCapPictureColor) {
-        auto file = reader.get<std::string>("file");
-        if (!file.has_value() || file->empty()) {
-            utilxx_base::Json json = utilxx_base::Json::object();
-            json["ok"]             = false;
-            json["error"]          = "file is required";
-            co_return json.dump();
+        std::string path;
+        std::string error;
+        if (!parsePictureColorRequest(payload, {}, path, error)) {
+            co_return capabilityError(std::move(error));
         }
-        const std::string path    = resolveAgainst(*file, {});
-        const auto        outcome = co_await offloadAsync(ctx, [&ctx, library, path]() {
-            return runQueued(
-                ctx,
-                mx::MediaxxJobKind::Other,
-                [library, path]() {
-                    return mx::runPictureColor(*library, path);
-                },
-                nullptr,
-                snapshotConfig(ctx).cancelPollMs
-            );
+        const auto outcome = co_await offloadAsync(ctx, [&ctx, config, path]() {
+            return runPictureColorJob(ctx, config, path, nullptr);
         });
         co_return toCapabilityResult(outcome);
     }
@@ -820,17 +868,50 @@ static asio::awaitable<void> mountSetupAsync(
         kToolVisualization,
         kVisualizationDepict,
         visualizationSchema,
-        onWorkerAsync(
-            [config](
-                MediaxxPluginCtx& c,
-                std::string_view  argsJson,
-                std::string_view,
-                std::string_view           workDir,
-                const PluginxxCancelToken* token
-            ) -> ToolResult {
-                return runVisualizationTool(c, *config, argsJson, workDir, token);
+        [config, ref](
+            MediaxxPluginCtx&          c,
+            std::string_view           argsJson,
+            std::string_view           tid,
+            std::string_view           workDir,
+            const PluginxxCancelToken* token
+        ) -> asio::awaitable<ToolResult> {
+            const std::string libraryError = libraryErrorText(c);
+            if (!libraryError.empty()) {
+                co_return ToolResult::fail(libraryError);
             }
-        )
+            mx::VisualizationRequest request;
+            std::string              error;
+            bool                     outputDirFromArgs = false;
+            if (!parseVisualizationRequest(
+                    argsJson,
+                    *config,
+                    workDir,
+                    c.dataDir,
+                    request,
+                    error,
+                    &outputDirFromArgs
+                )) {
+                co_return ToolResult::fail(std::move(error));
+            }
+            if (outputDirFromArgs) {
+                // output_dir 由模型给出: 写之前按写作用域复核一次
+                std::string problem = co_await outputDirProblem(
+                    c,
+                    ref,
+                    std::string{tid},
+                    request.outputDir
+                );
+                if (!problem.empty()) {
+                    co_return ToolResult::fail(std::move(problem));
+                }
+            }
+            co_return toToolResult(co_await offloadAsync(
+                c,
+                [&c, config, request, token]() {
+                    return runVisualizationJob(c, *config, request, token);
+                }
+            ));
+        }
     );
 
     const std::string chorusSchema
@@ -883,8 +964,9 @@ static asio::awaitable<void> mountSetupAsync(
     );
 
     // ---- 路径权限声明: 读输入文件 ----
-    // 写作用域没有一起声明: 一个工具只能登记一条声明 (主程序按工具名覆盖),
-    // 频谱文件的输出目录由调用方用 output_dir 指定到会话目录内。
+    // 一个工具只能登记一条声明 (主程序按工具名覆盖), 所以声明留给输入文件;
+    // 可视化工具的输出目录 (参数 output_dir) 在执行前按写作用域复核一次,
+    // 见 outputDirProblem: 规则不允许 (Deny / 未获批准) 时拒绝写入。
     struct PermissionDecl {
         std::string_view tool;
         std::string_view arg;
