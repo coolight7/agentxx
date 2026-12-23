@@ -186,16 +186,16 @@ function Ensure-Boost {
 # perl / nasm are never needed.
 function Get-OpenSSL-Meta {
     param([string]$Version, [string]$JsonUrl, [string]$FileKey)
-    # returns @{ version; url; sha256; installer }
+    # returns @{ version; url; sha256; installer }; throws when the manifest cannot be fetched
+    # or has no matching entry (caller decides whether a pinned fallback exists)
     try {
         $json = Invoke-RestMethod -Uri $JsonUrl -UseBasicParsing
-        $f = $json.files.$FileKey
-        if (-not $f) { throw "file entry not found: $FileKey" }
-        return @{ version = $Version; url = $f.url; sha256 = $f.sha256; installer = $f.installer }
     } catch {
-        Write-Warn "failed to resolve OpenSSL $Version metadata: $($_.Exception.Message)"
-        return $null
+        throw "failed to fetch OpenSSL hash manifest ${JsonUrl}: $($_.Exception.Message)"
     }
+    $f = $json.files.$FileKey
+    if (-not $f) { throw "OpenSSL ${Version}: file entry not found in hash manifest: $FileKey" }
+    return @{ version = $Version; url = $f.url; sha256 = $f.sha256; installer = $f.installer }
 }
 
 function Test-IsAdmin {
@@ -231,7 +231,6 @@ function Ensure-OpenSSL {
         $key = "Win64OpenSSL-$($version -replace '\.', '_').exe"
         Write-Info "AGENTXX_OPENSSL_VERSION set: OpenSSL $version"
         $meta = Get-OpenSSL-Meta $version $jsonUrl $key
-        if (-not $meta) { throw "AGENTXX_OPENSSL_VERSION $version not found in slproweb hash manifest" }
     } else {
         # default: newest OpenSSL 4.x from the manifest
         Write-Info "resolving newest OpenSSL 4.x from $jsonUrl ..."

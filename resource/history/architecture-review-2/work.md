@@ -1681,6 +1681,8 @@
   `set -euo pipefail`；`linux_release_build.sh` 与 `cross_windows_release_build.sh` 的运行时复制、
   `ios_release_build.sh` / `cross_windows_release_build.sh` / `macos*_release_build.sh` 的 strip
   与重新签名失败改为报错退出。
+- OpenSSL 元数据读取（W-5 剩余）：`Get-OpenSSL-Meta` 不再吞掉异常返回 `$null`，拉取清单失败与清单里没有对应条目分别抛出带网址/文件名/版本的错误；`Ensure-OpenSSL` 的指定版本分支直接用它的错误，不再统一报 "not found in slproweb hash manifest"。
+- 验证（W-5）：PowerShell 语法解析 0 错误；提取函数后在本地会话里验证：连接失败的地址抛 `failed to fetch OpenSSL hash manifest ...`，模拟清单缺条目抛 `OpenSSL 4.0.2: file entry not found in hash manifest: missing.exe`，命中条目返回 version/url/sha256/installer。
 - 配置键目录（W-7 的旧键删除）：`config_loader` 不再识别 `models` / `plugins` / `use_model`，
   顶层未知键统一记警告并忽略（旧键现在按未知顶层键处理）；`plugin` 段合并保留
   `mount` 与 `thread_pool_workers`；`config_keys` 删除三个旧键条目，补登记
@@ -1694,8 +1696,8 @@
   `libbuild.sh` 用临时目录验证复用判定、FORCE 拒绝复用与 NDK 主机目录推导；
   `bump_version.sh` 无参数与非法版本行为通过；`git diff --check` 与改动文件 `w/lf` 通过。
 - 未完成（转入后续批次或另开任务）：W-1（公共构建参数/预设，11 个脚本统一参数生成）、
-  W-3（依赖清单、校验和与固定提交，llvm-mingw 与 Boost-for-Android 等）、W-5 的
-  `Get-OpenSSL-Meta` 异常吞掉、W-7 的完整共用检查清单与各平台实际跑 `gate --build`、
+  W-3（依赖清单、校验和与固定提交，llvm-mingw 与 Boost-for-Android 等）、W-7 的完整共用检查
+  清单与各平台实际跑 `gate --build`、
   W-8（Windows 环境判断与 VS 发现模块化）、W-9 的目标发现与锁单一实现、W-10 的 ragel
   stdout 结果协议与其余重复块、W-11 中 `gate.sh` / `check_sdk_negative_compile.sh` 维持
   逐项记录不加 `-e`，以及在干净构建目录跑一次完整构建、W-12 的生成入口合并与界面 kit
