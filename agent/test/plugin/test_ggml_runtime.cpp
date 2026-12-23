@@ -78,6 +78,7 @@ using agentxx_ggml::JobTicket;
 using agentxx_ggml::LlmModel;
 using agentxx_ggml::MemoryPolicy;
 using agentxx_ggml::ModelKind;
+using agentxx_ggml::ModelLoadMode;
 using agentxx_ggml::ModelPool;
 using agentxx_ggml::ModelSpec;
 using agentxx_ggml::ModelState;
@@ -228,6 +229,120 @@ void testConfigParse() {
     XX_TEST_EXPECT_TRUE(writer != nullptr);
     if (writer != nullptr) {
         XX_TEST_EXPECT_EQ(writer->path, std::string{"new.gguf"});
+    }
+}
+
+void testArgTables() {
+    // llama-cpp: 表驱动解析写入字段，不合法值给出告警并保留默认值
+    {
+        const TavConfigParse parsed = parseTavConfig(R"({
+            "models": [
+                {"name": "llm", "engine": "llama-cpp", "path": "a.gguf",
+                 "args": {"ctx-size": 4096, "temp": 0.25, "load-mode": "mmap-mlock",
+                          "flash-attn": "on", "seed": 7}}
+            ]
+        })");
+        XX_TEST_EXPECT_TRUE(parsed.errors.empty());
+        XX_TEST_EXPECT_EQ(parsed.config.models.size(), size_t{1});
+        if (!parsed.config.models.empty()) {
+            const ModelSpec& m = parsed.config.models[0];
+            XX_TEST_EXPECT_EQ(m.context, 4096);
+            XX_TEST_EXPECT_TRUE(m.temperature > 0.24f && m.temperature < 0.26f);
+            XX_TEST_EXPECT_TRUE(m.loadMode == ModelLoadMode::MmapMlock);
+            XX_TEST_EXPECT_EQ(m.flashAttn, 1);
+            XX_TEST_EXPECT_EQ(m.seed, 7u);
+        }
+    }
+    {
+        const TavConfigParse parsed = parseTavConfig(R"({
+            "models": [
+                {"name": "llm", "engine": "llama-cpp", "path": "a.gguf",
+                 "args": {"ctx-size": "big", "seed": -1}}
+            ]
+        })");
+        XX_TEST_EXPECT_EQ(parsed.config.models.size(), size_t{1});
+        if (!parsed.config.models.empty()) {
+            XX_TEST_EXPECT_EQ(parsed.config.models[0].context, 32768);
+            XX_TEST_EXPECT_EQ(parsed.config.models[0].seed, 0u);
+        }
+        bool sawType = false;
+        bool sawSeed = false;
+        for (const auto& warning : parsed.errors) {
+            if (warning.find("ctx-size should be an integer") != std::string::npos) {
+                sawType = true;
+            }
+            if (warning.find("seed should be a non-negative integer") != std::string::npos) {
+                sawSeed = true;
+            }
+        }
+        XX_TEST_EXPECT_TRUE(sawType);
+        XX_TEST_EXPECT_TRUE(sawSeed);
+    }
+    // stable-diffusion-cpp: 映射表、引用键、选项表键与未知连字符键
+    {
+        const TavConfigParse parsed = parseTavConfig(R"({
+            "models": [
+                {"name": "sd", "engine": "stable-diffusion-cpp", "path": "m.safetensors",
+                 "args": {"steps": 20, "vae": "vae.safetensors", "llm-model": "enc",
+                          "sample.scheduler": "euler", "params_backend": "cuda",
+                          "offload-to-cpu": true, "bogus-flag": 1}}
+            ]
+        })");
+        XX_TEST_EXPECT_EQ(parsed.config.models.size(), size_t{1});
+        if (!parsed.config.models.empty()) {
+            const ModelSpec& m = parsed.config.models[0];
+            XX_TEST_EXPECT_EQ(m.llmModel, std::string{"enc"});
+            XX_TEST_EXPECT_TRUE(m.offloadToCpu);
+            const utilxx_base::Json& opts = m.options;
+            XX_TEST_EXPECT_EQ(opts.value("sample.steps", 0), 20);
+            XX_TEST_EXPECT_EQ(
+                opts.value("vae_path", std::string{}),
+                std::string{"vae.safetensors"}
+            );
+            XX_TEST_EXPECT_EQ(
+                opts.value("sample.scheduler", std::string{}),
+                std::string{"euler"}
+            );
+            XX_TEST_EXPECT_EQ(
+                opts.value("params_backend", std::string{}),
+                std::string{"*=cpu,cuda"}
+            );
+            XX_TEST_EXPECT_FALSE(opts.contains("bogus-flag"));
+        }
+        bool sawUnknown = false;
+        for (const auto& warning : parsed.errors) {
+            if (warning.find("bogus-flag") != std::string::npos
+                && warning.find("not a stable-diffusion-cpp parameter") != std::string::npos) {
+                sawUnknown = true;
+            }
+        }
+        XX_TEST_EXPECT_TRUE(sawUnknown);
+    }
+    // audio-cpp: 字符串、整数与选项合并，未知键告警
+    {
+        const TavConfigParse parsed = parseTavConfig(R"({
+            "models": [
+                {"name": "voice", "engine": "audio-cpp", "path": "voice-dir",
+                 "args": {"family": "cosyvoice3", "voice-id": "v1", "device": 1,
+                          "session-option": {"a": 1}, "bad-key": true}}
+            ]
+        })");
+        XX_TEST_EXPECT_EQ(parsed.config.models.size(), size_t{1});
+        if (!parsed.config.models.empty()) {
+            const ModelSpec& m = parsed.config.models[0];
+            XX_TEST_EXPECT_EQ(m.family, std::string{"cosyvoice3"});
+            XX_TEST_EXPECT_EQ(m.voiceId, std::string{"v1"});
+            XX_TEST_EXPECT_EQ(m.device, 1);
+            XX_TEST_EXPECT_EQ(m.options.value("a", 0), 1);
+        }
+        bool sawUnknown = false;
+        for (const auto& warning : parsed.errors) {
+            if (warning.find("bad-key") != std::string::npos
+                && warning.find("not an audio.cpp parameter") != std::string::npos) {
+                sawUnknown = true;
+            }
+        }
+        XX_TEST_EXPECT_TRUE(sawUnknown);
     }
 }
 
@@ -495,6 +610,7 @@ asio::awaitable<TestResult> run_ggml_runtime_tests() {
     g_ggml_failed = 0;
 
     testConfigParse();
+    testArgTables();
     testEstimateModelBytes();
     testModelPoolAcquireAndReplace();
     testModelPoolConcurrentAcquire();

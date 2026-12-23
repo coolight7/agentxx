@@ -325,364 +325,259 @@ void warnArg(std::vector<std::string>& warnings, std::string_view model, std::st
     );
 }
 
+/// 数值/字符串字段的取值转换: 成功时写入 `out`
+bool setIntValue(const Json& value, int32_t& out) {
+    int64_t parsed = 0;
+    if (!readInt(value, parsed)) {
+        return false;
+    }
+    out = static_cast<int32_t>(parsed);
+    return true;
+}
+
+bool setFloatValue(const Json& value, float& out) {
+    double parsed = 0.0;
+    if (!readDouble(value, parsed)) {
+        return false;
+    }
+    out = static_cast<float>(parsed);
+    return true;
+}
+
+bool setStringValue(const Json& value, std::string& out) {
+    std::string parsed;
+    if (!readString(value, parsed)) {
+        return false;
+    }
+    out = std::move(parsed);
+    return true;
+}
+
+/// 把 `{键: 值}` 对象并进上游选项表
+bool mergeJsonObject(const Json& value, Json& target) {
+    if (!value.is_object()) {
+        return false;
+    }
+    if (!target.is_object()) {
+        target = Json::object();
+    }
+    for (auto [optionKey, optionValue] : value.items()) {
+        target[std::string{optionKey}] = optionValue;
+    }
+    return true;
+}
+
+/// 一条参数规则: 键名、取值不合法时的告警文字、写入模型字段的实现
+struct ArgRule {
+    std::string_view key;
+    const char*      invalidReason;
+    bool (*apply)(ModelSpec& model, const Json& value);
+};
+
 /// llama.cpp 的命令行参数；键名原样比较，不转换大小写与下划线
 bool applyLlamaArg(
-    ModelSpec&                  model,
-    std::string_view            key,
-    const Json&                 value,
-    std::vector<std::string>&   warnings
+    ModelSpec&                model,
+    std::string_view          key,
+    const Json&               value,
+    std::vector<std::string>& warnings
 ) {
-    int64_t     intValue    = 0;
-    double      doubleValue = 0.0;
-    bool        boolValue   = false;
-    std::string text;
-
-    if (key == "ctx-size") {
-        if (!readInt(value, intValue)) {
-            warnArg(warnings, model.name, key, "should be an integer");
-            return true;
+    static const ArgRule kRules[] = {
+        {"ctx-size",
+         "should be an integer",
+         [](ModelSpec& m, const Json& v) { return setIntValue(v, m.context); }},
+        {"n-gpu-layers",
+         "should be an integer",
+         [](ModelSpec& m, const Json& v) { return setIntValue(v, m.gpuLayers); }},
+        {"threads",
+         "should be an integer",
+         [](ModelSpec& m, const Json& v) { return setIntValue(v, m.threads); }},
+        {"threads-batch",
+         "should be an integer",
+         [](ModelSpec& m, const Json& v) { return setIntValue(v, m.threadsBatch); }},
+        {"batch-size",
+         "should be an integer",
+         [](ModelSpec& m, const Json& v) { return setIntValue(v, m.batchSize); }},
+        {"ubatch-size",
+         "should be an integer",
+         [](ModelSpec& m, const Json& v) { return setIntValue(v, m.ubatchSize); }},
+        {"n-predict",
+         "should be an integer",
+         [](ModelSpec& m, const Json& v) { return setIntValue(v, m.maxTokens); }},
+        {"temp",
+         "should be a number",
+         [](ModelSpec& m, const Json& v) { return setFloatValue(v, m.temperature); }},
+        {"top-k",
+         "should be an integer",
+         [](ModelSpec& m, const Json& v) { return setIntValue(v, m.topK); }},
+        {"top-p",
+         "should be a number",
+         [](ModelSpec& m, const Json& v) { return setFloatValue(v, m.topP); }},
+        {"seed",
+         "should be a non-negative integer",
+         [](ModelSpec& m, const Json& v) {
+             int64_t parsed = 0;
+             if (!readInt(v, parsed) || parsed < 0) {
+                 return false;
+             }
+             m.seed = static_cast<uint32_t>(parsed);
+             return true;
+         }},
+        {"chat-template",
+         "should be a string",
+         [](ModelSpec& m, const Json& v) { return setStringValue(v, m.chatTemplate); }},
+        {"load-mode",
+         "should be auto|mmap|mlock|mmap-mlock|direct-io|none",
+         [](ModelSpec& m, const Json& v) {
+             return v.is_string() && parseLoadMode(v.get_string_view(), m.loadMode);
+         }},
+        {"mmap",
+         "should be a boolean",
+         [](ModelSpec& m, const Json& v) {
+             bool enabled = false;
+             if (!readBool(v, enabled)) {
+                 return false;
+             }
+             m.loadMode = enabled ? ModelLoadMode::Mmap : ModelLoadMode::None;
+             return true;
+         }},
+        {"mlock",
+         "should be a boolean",
+         [](ModelSpec& m, const Json& v) {
+             bool enabled = false;
+             if (!readBool(v, enabled)) {
+                 return false;
+             }
+             if (!enabled) {
+                 if (m.loadMode == ModelLoadMode::Mlock) {
+                     m.loadMode = ModelLoadMode::Auto;
+                 } else if (m.loadMode == ModelLoadMode::MmapMlock) {
+                     m.loadMode = ModelLoadMode::Mmap;
+                 }
+                 return true;
+             }
+             m.loadMode = m.loadMode == ModelLoadMode::Mmap
+                                  || m.loadMode == ModelLoadMode::MmapMlock
+                              ? ModelLoadMode::MmapMlock
+                              : ModelLoadMode::Mlock;
+             return true;
+         }},
+        {"flash-attn",
+         "should be auto|on|off",
+         [](ModelSpec& m, const Json& v) { return parseFlashAttn(v, m.flashAttn); }},
+    };
+    for (const auto& rule : kRules) {
+        if (rule.key != key) {
+            continue;
         }
-        model.context = static_cast<int32_t>(intValue);
-        return true;
-    }
-    if (key == "n-gpu-layers") {
-        if (!readInt(value, intValue)) {
-            warnArg(warnings, model.name, key, "should be an integer");
-            return true;
-        }
-        model.gpuLayers = static_cast<int32_t>(intValue);
-        return true;
-    }
-    if (key == "threads") {
-        if (!readInt(value, intValue)) {
-            warnArg(warnings, model.name, key, "should be an integer");
-            return true;
-        }
-        model.threads = static_cast<int32_t>(intValue);
-        return true;
-    }
-    if (key == "threads-batch") {
-        if (!readInt(value, intValue)) {
-            warnArg(warnings, model.name, key, "should be an integer");
-            return true;
-        }
-        model.threadsBatch = static_cast<int32_t>(intValue);
-        return true;
-    }
-    if (key == "batch-size") {
-        if (!readInt(value, intValue)) {
-            warnArg(warnings, model.name, key, "should be an integer");
-            return true;
-        }
-        model.batchSize = static_cast<int32_t>(intValue);
-        return true;
-    }
-    if (key == "ubatch-size") {
-        if (!readInt(value, intValue)) {
-            warnArg(warnings, model.name, key, "should be an integer");
-            return true;
-        }
-        model.ubatchSize = static_cast<int32_t>(intValue);
-        return true;
-    }
-    if (key == "n-predict") {
-        if (!readInt(value, intValue)) {
-            warnArg(warnings, model.name, key, "should be an integer");
-            return true;
-        }
-        model.maxTokens = static_cast<int32_t>(intValue);
-        return true;
-    }
-    if (key == "temp") {
-        if (!readDouble(value, doubleValue)) {
-            warnArg(warnings, model.name, key, "should be a number");
-            return true;
-        }
-        model.temperature = static_cast<float>(doubleValue);
-        return true;
-    }
-    if (key == "top-k") {
-        if (!readInt(value, intValue)) {
-            warnArg(warnings, model.name, key, "should be an integer");
-            return true;
-        }
-        model.topK = static_cast<int32_t>(intValue);
-        return true;
-    }
-    if (key == "top-p") {
-        if (!readDouble(value, doubleValue)) {
-            warnArg(warnings, model.name, key, "should be a number");
-            return true;
-        }
-        model.topP = static_cast<float>(doubleValue);
-        return true;
-    }
-    if (key == "seed") {
-        if (!readInt(value, intValue) || intValue < 0) {
-            warnArg(warnings, model.name, key, "should be a non-negative integer");
-            return true;
-        }
-        model.seed = static_cast<uint32_t>(intValue);
-        return true;
-    }
-    if (key == "chat-template") {
-        if (!readString(value, text)) {
-            warnArg(warnings, model.name, key, "should be a string");
-            return true;
-        }
-        model.chatTemplate = std::move(text);
-        return true;
-    }
-    if (key == "load-mode") {
-        if (!value.is_string() || !parseLoadMode(value.get_string_view(), model.loadMode)) {
-            warnArg(warnings, model.name, key, "should be auto|mmap|mlock|mmap-mlock|direct-io|none");
-            return true;
-        }
-        return true;
-    }
-    if (key == "mmap") {
-        if (!readBool(value, boolValue)) {
-            warnArg(warnings, model.name, key, "should be a boolean");
-            return true;
-        }
-        model.loadMode = boolValue ? ModelLoadMode::Mmap : ModelLoadMode::None;
-        return true;
-    }
-    if (key == "mlock") {
-        if (!readBool(value, boolValue)) {
-            warnArg(warnings, model.name, key, "should be a boolean");
-            return true;
-        }
-        if (!boolValue) {
-            if (model.loadMode == ModelLoadMode::Mlock) {
-                model.loadMode = ModelLoadMode::Auto;
-            } else if (model.loadMode == ModelLoadMode::MmapMlock) {
-                model.loadMode = ModelLoadMode::Mmap;
-            }
-        } else {
-            model.loadMode = model.loadMode == ModelLoadMode::Mmap || model.loadMode == ModelLoadMode::MmapMlock
-                                 ? ModelLoadMode::MmapMlock
-                                 : ModelLoadMode::Mlock;
-        }
-        return true;
-    }
-    if (key == "flash-attn") {
-        if (!parseFlashAttn(value, model.flashAttn)) {
-            warnArg(warnings, model.name, key, "should be auto|on|off");
-            return true;
+        if (!rule.apply(model, value)) {
+            warnArg(warnings, model.name, key, rule.invalidReason);
         }
         return true;
     }
     return false;
 }
 
-/// stable-diffusion.cpp 的命令行参数到选项表键的映射；返回 false 表示不认识
-bool mapStableDiffusionArg(std::string_view key, std::string& optionKey) {
-    if (key == "threads") {
-        optionKey = "n_threads";
-        return true;
-    }
-    if (key == "width" || key == "height" || key == "seed") {
-        optionKey = std::string{key};
-        return true;
-    }
-    if (key == "steps") {
-        optionKey = "sample.steps";
-        return true;
-    }
-    if (key == "fps") {
-        optionKey = "fps";
-        return true;
-    }
-    if (key == "video-frames") {
-        optionKey = "video_frames";
-        return true;
-    }
-    if (key == "max-vram") {
-        optionKey = "max_vram";
-        return true;
-    }
-    if (key == "llm") {
-        optionKey = "llm_path";
-        return true;
-    }
-    if (key == "llm-vision") {
-        optionKey = "llm_vision_path";
-        return true;
-    }
-    if (key == "embeddings-connectors") {
-        optionKey = "embeddings_connectors_path";
-        return true;
-    }
-    if (key == "cfg-scale") {
-        optionKey = "sample.guidance.txt_cfg";
-        return true;
-    }
-    if (key == "batch-count") {
-        optionKey = "batch_count";
-        return true;
-    }
-    if (key == "sampling-method") {
-        optionKey = "sample.method";
-        return true;
-    }
-    if (key == "scheduler") {
-        optionKey = "sample.scheduler";
-        return true;
-    }
-    if (key == "vae") {
-        optionKey = "vae_path";
-        return true;
-    }
-    if (key == "clip-l") {
-        optionKey = "clip_l_path";
-        return true;
-    }
-    if (key == "t5xxl") {
-        optionKey = "t5xxl_path";
-        return true;
-    }
-    if (key == "clip-g") {
-        optionKey = "clip_g_path";
-        return true;
-    }
-    if (key == "control-net") {
-        optionKey = "control_net_path";
-        return true;
-    }
-    if (key == "diffusion-model") {
-        optionKey = "diffusion_model_path";
-        return true;
-    }
-    if (key == "high-noise-diffusion-model") {
-        optionKey = "high_noise_diffusion_model_path";
-        return true;
-    }
-    if (key == "audio-vae") {
-        optionKey = "audio_vae_path";
-        return true;
-    }
-    return false;
-}
+/// stable-diffusion.cpp 参数的处理方式
+enum class SdArgAction {
+    Option,         // 写进选项表 (optionKey 为空时用输入键原样写入)
+    LlmModel,       // 文本编码器模型名 -> llmModel
+    LlmVisionModel, // 视觉编码器模型名 -> llmVisionModel
+    OffloadToCpu,   // 权重留内存 -> offloadToCpu
+};
+
+/// stable-diffusion.cpp 的参数表: 命令行风格键到选项表键的映射与三个引用键
+struct SdArgRule {
+    std::string_view key;
+    SdArgAction      action;
+    std::string_view optionKey;
+};
+
+constexpr SdArgRule kSdArgRules[] = {
+    {"threads", SdArgAction::Option, "n_threads"},
+    {"width", SdArgAction::Option, "width"},
+    {"height", SdArgAction::Option, "height"},
+    {"seed", SdArgAction::Option, "seed"},
+    {"steps", SdArgAction::Option, "sample.steps"},
+    {"fps", SdArgAction::Option, "fps"},
+    {"video-frames", SdArgAction::Option, "video_frames"},
+    {"max-vram", SdArgAction::Option, "max_vram"},
+    {"llm", SdArgAction::Option, "llm_path"},
+    {"llm-vision", SdArgAction::Option, "llm_vision_path"},
+    {"embeddings-connectors", SdArgAction::Option, "embeddings_connectors_path"},
+    {"cfg-scale", SdArgAction::Option, "sample.guidance.txt_cfg"},
+    {"batch-count", SdArgAction::Option, "batch_count"},
+    {"sampling-method", SdArgAction::Option, "sample.method"},
+    {"scheduler", SdArgAction::Option, "sample.scheduler"},
+    {"vae", SdArgAction::Option, "vae_path"},
+    {"clip-l", SdArgAction::Option, "clip_l_path"},
+    {"t5xxl", SdArgAction::Option, "t5xxl_path"},
+    {"clip-g", SdArgAction::Option, "clip_g_path"},
+    {"control-net", SdArgAction::Option, "control_net_path"},
+    {"diffusion-model", SdArgAction::Option, "diffusion_model_path"},
+    {"high-noise-diffusion-model", SdArgAction::Option, "high_noise_diffusion_model_path"},
+    {"audio-vae", SdArgAction::Option, "audio_vae_path"},
+    {"llm-model", SdArgAction::LlmModel, {}},
+    {"llm_model", SdArgAction::LlmModel, {}},
+    {"llm-vision-model", SdArgAction::LlmVisionModel, {}},
+    {"llm_vision_model", SdArgAction::LlmVisionModel, {}},
+    {"offload-to-cpu", SdArgAction::OffloadToCpu, {}},
+    {"offload_to_cpu", SdArgAction::OffloadToCpu, {}},
+};
 
 /// audio.cpp 的命令行参数；键名已规范化
-bool applyAudioArg(ModelSpec& model, std::string_view key, const Json& value, std::vector<std::string>& warnings) {
-    int64_t     intValue = 0;
-    bool        boolValue = false;
-    std::string text;
-
-    if (key == "family") {
-        if (!readString(value, text)) {
-            warnArg(warnings, model.name, key, "should be a string");
-            return true;
+bool applyAudioArg(
+    ModelSpec&                model,
+    std::string_view          key,
+    const Json&               value,
+    std::vector<std::string>& warnings
+) {
+    static const ArgRule kRules[] = {
+        {"family",
+         "should be a string",
+         [](ModelSpec& m, const Json& v) { return setStringValue(v, m.family); }},
+        {"task",
+         "should be a string",
+         [](ModelSpec& m, const Json& v) { return setStringValue(v, m.task); }},
+        {"mode",
+         "should be a string",
+         [](ModelSpec& m, const Json& v) { return setStringValue(v, m.mode); }},
+        {"backend",
+         "should be a string",
+         [](ModelSpec& m, const Json& v) { return setStringValue(v, m.backend); }},
+        {"device",
+         "should be an integer",
+         [](ModelSpec& m, const Json& v) { return setIntValue(v, m.device); }},
+        {"threads",
+         "should be an integer",
+         [](ModelSpec& m, const Json& v) { return setIntValue(v, m.threads); }},
+        {"language",
+         "should be a string",
+         [](ModelSpec& m, const Json& v) { return setStringValue(v, m.language); }},
+        {"voice-id",
+         "should be a string",
+         [](ModelSpec& m, const Json& v) { return setStringValue(v, m.voiceId); }},
+        {"voice-ref",
+         "should be a string",
+         [](ModelSpec& m, const Json& v) { return setStringValue(v, m.voiceRef); }},
+        {"session-option",
+         "should be an object of key: value",
+         [](ModelSpec& m, const Json& v) { return mergeJsonObject(v, m.options); }},
+        {"request-option",
+         "should be an object of key: value",
+         [](ModelSpec& m, const Json& v) { return mergeJsonObject(v, m.requestOptions); }},
+        {"load-option",
+         "should be an object of key: value",
+         [](ModelSpec& m, const Json& v) { return mergeJsonObject(v, m.loadOptions); }},
+    };
+    for (const auto& rule : kRules) {
+        if (rule.key != key) {
+            continue;
         }
-        model.family = std::move(text);
-        return true;
-    }
-    if (key == "task") {
-        if (!readString(value, text)) {
-            warnArg(warnings, model.name, key, "should be a string");
-            return true;
-        }
-        model.task = std::move(text);
-        return true;
-    }
-    if (key == "mode") {
-        if (!readString(value, text)) {
-            warnArg(warnings, model.name, key, "should be a string");
-            return true;
-        }
-        model.mode = std::move(text);
-        return true;
-    }
-    if (key == "backend") {
-        if (!readString(value, text)) {
-            warnArg(warnings, model.name, key, "should be a string");
-            return true;
-        }
-        model.backend = std::move(text);
-        return true;
-    }
-    if (key == "device") {
-        if (!readInt(value, intValue)) {
-            warnArg(warnings, model.name, key, "should be an integer");
-            return true;
-        }
-        model.device = static_cast<int32_t>(intValue);
-        return true;
-    }
-    if (key == "threads") {
-        if (!readInt(value, intValue)) {
-            warnArg(warnings, model.name, key, "should be an integer");
-            return true;
-        }
-        model.threads = static_cast<int32_t>(intValue);
-        return true;
-    }
-    if (key == "language") {
-        if (!readString(value, text)) {
-            warnArg(warnings, model.name, key, "should be a string");
-            return true;
-        }
-        model.language = std::move(text);
-        return true;
-    }
-    if (key == "voice-id") {
-        if (!readString(value, text)) {
-            warnArg(warnings, model.name, key, "should be a string");
-            return true;
-        }
-        model.voiceId = std::move(text);
-        return true;
-    }
-    if (key == "voice-ref") {
-        if (!readString(value, text)) {
-            warnArg(warnings, model.name, key, "should be a string");
-            return true;
-        }
-        model.voiceRef = std::move(text);
-        return true;
-    }
-    if (key == "session-option") {
-        if (!value.is_object()) {
-            warnArg(warnings, model.name, key, "should be an object of key: value");
-            return true;
-        }
-        for (auto [optionKey, optionValue] : value.items()) {
-            if (!model.options.is_object()) {
-                model.options = Json::object();
-            }
-            model.options[std::string{optionKey}] = optionValue;
+        if (!rule.apply(model, value)) {
+            warnArg(warnings, model.name, key, rule.invalidReason);
         }
         return true;
     }
-    if (key == "request-option") {
-        if (!value.is_object()) {
-            warnArg(warnings, model.name, key, "should be an object of key: value");
-            return true;
-        }
-        for (auto [optionKey, optionValue] : value.items()) {
-            if (!model.requestOptions.is_object()) {
-                model.requestOptions = Json::object();
-            }
-            model.requestOptions[std::string{optionKey}] = optionValue;
-        }
-        return true;
-    }
-    if (key == "load-option") {
-        if (!value.is_object()) {
-            warnArg(warnings, model.name, key, "should be an object of key: value");
-            return true;
-        }
-        for (auto [optionKey, optionValue] : value.items()) {
-            if (!model.loadOptions.is_object()) {
-                model.loadOptions = Json::object();
-            }
-            model.loadOptions[std::string{optionKey}] = optionValue;
-        }
-        return true;
-    }
-    (void) boolValue;
     return false;
 }
 
@@ -713,37 +608,54 @@ void parseModelArgs(const Json& args, ModelSpec& model, std::vector<std::string>
                 warnArg(warnings, model.name, key, "is not a llama.cpp parameter");
                 break;
             case EngineKind::StableDiffusionCpp: {
-                std::string optionKey;
                 if (dotted) {
                     putOption(model, key, value);
-                } else if (key == "llm-model" || key == "llm_model") {
-                    // 引用同一份配置里另一个模型条目的名字（通常是 llama-cpp 的文本模型）
-                    std::string text;
-                    if (!readString(value, text)) {
-                        warnArg(warnings, model.name, key, "should be a model name");
-                    } else {
-                        model.llmModel = std::move(text);
-                    }
-                } else if (key == "llm-vision-model" || key == "llm_vision_model") {
-                    std::string text;
-                    if (!readString(value, text)) {
-                        warnArg(warnings, model.name, key, "should be a model name");
-                    } else {
-                        model.llmVisionModel = std::move(text);
-                    }
-                } else if (key == "offload-to-cpu" || key == "offload_to_cpu") {
-                    bool enabled = false;
-                    if (!readBool(value, enabled)) {
-                        warnArg(warnings, model.name, key, "should be a boolean");
-                    } else {
-                        model.offloadToCpu = enabled;
-                    }
-                } else if (mapStableDiffusionArg(key, optionKey)) {
-                    putOption(model, optionKey, value);
-                } else {
-                    // 其余按 stable-diffusion.cpp 选项表的键原样交给上游
-                    putOption(model, key, value);
+                    break;
                 }
+                const SdArgRule* rule = nullptr;
+                for (const auto& candidate : kSdArgRules) {
+                    if (candidate.key == key) {
+                        rule = &candidate;
+                        break;
+                    }
+                }
+                if (rule != nullptr) {
+                    switch (rule->action) {
+                        case SdArgAction::Option:
+                            putOption(model, rule->optionKey, value);
+                            break;
+                        case SdArgAction::LlmModel:
+                        case SdArgAction::LlmVisionModel: {
+                            // 引用同一份配置里另一个模型条目的名字（通常是 llama-cpp 的文本模型）
+                            std::string text;
+                            if (!readString(value, text)) {
+                                warnArg(warnings, model.name, key, "should be a model name");
+                            } else if (rule->action == SdArgAction::LlmModel) {
+                                model.llmModel = std::move(text);
+                            } else {
+                                model.llmVisionModel = std::move(text);
+                            }
+                            break;
+                        }
+                        case SdArgAction::OffloadToCpu: {
+                            bool enabled = false;
+                            if (!readBool(value, enabled)) {
+                                warnArg(warnings, model.name, key, "should be a boolean");
+                            } else {
+                                model.offloadToCpu = enabled;
+                            }
+                            break;
+                        }
+                    }
+                    break;
+                }
+                if (key.find('-') != std::string::npos) {
+                    // 连字符键是命令行风格: 不在表里就是写错了, 不能当作选项表键
+                    warnArg(warnings, model.name, key, "is not a stable-diffusion-cpp parameter");
+                    break;
+                }
+                // `sample.steps` / `params_backend` 这类选项表键原样交给上游
+                putOption(model, key, value);
                 break;
             }
             case EngineKind::AudioCpp:

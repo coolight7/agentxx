@@ -169,9 +169,9 @@ plugin:
   算作会话选项。只在请求上生效的键必须写进 `request-option`：有的模型族（如 cosyvoice3
   的 `template_name`、`reference_text`）从不读会话选项，写错位置时它只会按默认值跑。
 
-参数优先级：工具参数 > 模型 `args` > `devices` 里的默认值；写错键名时，llama-cpp 与
-audio-cpp 会给出配置警告（状态工具的 `config_warnings`），stable-diffusion-cpp 的其余
-键按选项表交给上游。
+参数优先级：工具参数 > 模型 `args` > `devices` 里的默认值；写错键名时三个引擎都会给出配置警告
+（状态工具的 `config_warnings`）。stable-diffusion-cpp 不含连字符的其余键按选项表原样交给
+上游（如 `sample.scheduler`、`params_backend`），不在参数表里的连字符键按写错处理。
 
 `devices.backend` / `devices.device` 是所有 audio-cpp 模型的默认后端与设备序号；单个
 模型在 `args` 里写了 `backend` / `device` 时以它为准。侧边栏「本地推理」里每个模型的
