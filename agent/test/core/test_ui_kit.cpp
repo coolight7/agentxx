@@ -174,9 +174,8 @@ int intAfter(std::string_view text, std::string_view key) {
 
 /// 生成物一致性: 同一份界面 kit 定义生成出来的 C++ 头与 JS 文件要对得上
 /// - C++ `kitTemplate(name)` 的模板 JSON 与 JS `TEMPLATES[name]` 逐个一致 (名字集合也一致)
-/// - C++ `kKitVersion` 与 JS `kit.kitVersion` 一致
-/// - JS `kit.apiVersion` 与 `wire-schema.json` 的 `protocolVersion` 一致
-///   (两处分别由生成器写成常量, 协议版本抬高时漏改一处在这里失败)
+/// - JS `kit.kitVersion` 与 C++ `kKitVersion` 一致
+/// - JS `kit.apiVersion` 与 C++ `kUiApiVersion` 一致 (两处分别由生成器写成常量)
 void checkGeneratedKitConsistency() {
     const auto root = agentxx::test::sourceRootDir();
     if (root.empty()) {
@@ -186,30 +185,21 @@ void checkGeneratedKitConsistency() {
     const auto headerPath
         = root / "lib" / "include" / "agentxx" / "plugin" / "api" / "agentxx_ui_kit.g.h";
     const auto jsPath     = root / "js" / "agentxx_ui_kit.js";
-    const auto schemaPath = root / "schema" / "wire-schema.json";
     const auto headerText = readGeneratedFile(headerPath);
     const auto jsText     = readGeneratedFile(jsPath);
-    const auto schemaText = readGeneratedFile(schemaPath);
     XX_TEST_EXPECT_TRUE(!headerText.empty());
     XX_TEST_EXPECT_TRUE(!jsText.empty());
-    XX_TEST_EXPECT_TRUE(!schemaText.empty());
-    if (headerText.empty() || jsText.empty() || schemaText.empty()) {
+    if (headerText.empty() || jsText.empty()) {
         return;
     }
 
-    // 版本: kit 版本两边一致; JS 的 apiVersion 跟随 wire 协议的 protocolVersion
+    // 版本: C++ 头与 JS 的 kit 版本一致; JS 的 apiVersion 跟随 C++ 的 UI 词汇版本
     XX_TEST_EXPECT_EQ(
         intAfter(headerText, "kKitVersion = "),
         intAfter(jsText, "kit.kitVersion = ")
     );
-    int protocolVersion = -1;
-    try {
-        const auto schema = Json::parse(schemaText);
-        protocolVersion   = static_cast<int>(schema.value("protocolVersion", int64_t{0}));
-    } catch (const std::exception&) {
-        XX_TEST_EXPECT_TRUE(false);
-    }
-    XX_TEST_EXPECT_EQ(intAfter(jsText, "kit.apiVersion = "), protocolVersion);
+    XX_TEST_EXPECT_EQ(intAfter(jsText, "kit.kitVersion = "), agentxx::ui::kit::kKitVersion);
+    XX_TEST_EXPECT_EQ(intAfter(jsText, "kit.apiVersion = "), pluginxx::ui::gen::kUiApiVersion);
 
     // 组件模板: C++ 头的 kTable 每项形如 `{"名字", R"KIT(<JSON>)KIT"}`
     std::map<std::string, std::string> cppTemplates;

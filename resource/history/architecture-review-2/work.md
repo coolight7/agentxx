@@ -1691,9 +1691,9 @@
   位置推导仓库根（不再有 `-Root` 参数）、调用前检查 kit 定义、`dart` 与子模块生成脚本存在，
   生成器在仓库根目录下运行并检查退出码；`gen_ids.ps1` / `gen_ui_kit.ps1` / `gen_all.ps1` 的
   `Write-Error` 加 `-ErrorAction Continue`，退出码按写的 2 返回。`test_ui_kit.cpp` 新增
-  `checkGeneratedKitConsistency`：读源码根下的 `agentxx_ui_kit.g.h`、`agentxx_ui_kit.js` 与
-  `schema/wire-schema.json`，比对 C++ 与 JS 的 kit 版本、JS 的 `apiVersion` 与 schema 的
-  `protocolVersion`、两侧组件模板（名字集合与每项 JSON 文本）。
+  `checkGeneratedKitConsistency`：读源码根下的 `agentxx_ui_kit.g.h` 与 `agentxx_ui_kit.js`，
+  比对 C++ 与 JS 的 kit 版本、JS 的 `apiVersion` 与 C++ 的 `kUiApiVersion`、两侧组件模板
+  （名字集合与每项 JSON 文本）。
   `docs/README.md`、中英文 `ui-layer.md`、`agent/js/README.md` 补入口说明。
 - 验证（W-12）：`windows_debug_build.bat --quick test` 通过；`agentxx_test --log-level warn -f
   boundaries test_modules ui_kit` 全绿（279 通过，`ui_kit` 249）；临时把 JS 的 `kit.kitVersion`
