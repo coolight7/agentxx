@@ -1,6 +1,7 @@
 # agent/js —— JS 插件用的界面 kit
 
-这个目录放**给 JS 插件用**的脚本（生成物，改定义后跑 `agent/script/gen_ui_kit.ps1` 重新生成）。
+这个目录放**给 JS 插件用**的脚本（生成物，改定义后跑 `agent/script/gen_ui_kit.ps1` 或
+统一入口 `agent/script/gen_all.ps1 ui_kit` 重新生成）。
 
 | 文件 | 说明 |
 |---|---|

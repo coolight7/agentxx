@@ -25,7 +25,8 @@
 - 生成物不要手改：`zh-cn/design/config-keys.md` 与 `zh-cn/design/wire-protocol-fields.md`
   分别由配置键扫描与 `AGENTXX_UPDATE_WIRE_SCHEMA=1` 生成，`agentxx_ui_kit.g.h` /
   `agentxx_ui_blocks.g.h` 与对应的 `zh-cn/design/agentxx-ui-*.md` 由 `agent/schema/` 生成
-  （`agent/script/gen_ui_kit.ps1`）。
+  （`agent/script/gen_ui_kit.ps1`）。脚本生成物统一入口是 `agent/script/gen_all.ps1`
+  （`ids` / `ui_kit` / `ffi` 三个目标，`-List` 列出对应生成脚本）。
 
 ## 3. 任务记录（`resource/history/`）
 

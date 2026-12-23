@@ -12,6 +12,10 @@
 #include "agentxx/plugin/api/agentxx_ui_kit.g.h"
 #include "pluginxx/ui.h"
 #include "utilxx_base/json.h"
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -137,6 +141,139 @@ Capabilities capsWithout(std::string_view drop) {
 }
 
 } // namespace
+
+/// 读整个文件 (失败返回空串)
+std::string readGeneratedFile(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return {};
+    }
+    return std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+/// 取文本里 `key` 之后的十进制整数 (跳过空白), 找不到返回 -1
+int intAfter(std::string_view text, std::string_view key) {
+    const auto pos = text.find(key);
+    if (pos == std::string_view::npos) {
+        return -1;
+    }
+    const auto rest = text.substr(pos + key.size());
+    size_t     i    = 0;
+    while (i < rest.size() && (rest[i] == ' ' || rest[i] == '\t')) {
+        ++i;
+    }
+    int  value = 0;
+    bool any   = false;
+    while (i < rest.size() && rest[i] >= '0' && rest[i] <= '9') {
+        value = value * 10 + (rest[i] - '0');
+        any   = true;
+        ++i;
+    }
+    return any ? value : -1;
+}
+
+/// 生成物一致性: 同一份界面 kit 定义生成出来的 C++ 头与 JS 文件要对得上
+/// - C++ `kitTemplate(name)` 的模板 JSON 与 JS `TEMPLATES[name]` 逐个一致 (名字集合也一致)
+/// - C++ `kKitVersion` 与 JS `kit.kitVersion` 一致
+/// - JS `kit.apiVersion` 与 `wire-schema.json` 的 `protocolVersion` 一致
+///   (两处分别由生成器写成常量, 协议版本抬高时漏改一处在这里失败)
+void checkGeneratedKitConsistency() {
+    const auto root = agentxx::test::sourceRootDir();
+    if (root.empty()) {
+        TEST_SKIP << "agent 源码根目录未找到, 跳过界面 kit 生成物一致性检查" << std::endl;
+        return;
+    }
+    const auto headerPath
+        = root / "lib" / "include" / "agentxx" / "plugin" / "api" / "agentxx_ui_kit.g.h";
+    const auto jsPath     = root / "js" / "agentxx_ui_kit.js";
+    const auto schemaPath = root / "schema" / "wire-schema.json";
+    const auto headerText = readGeneratedFile(headerPath);
+    const auto jsText     = readGeneratedFile(jsPath);
+    const auto schemaText = readGeneratedFile(schemaPath);
+    XX_TEST_EXPECT_TRUE(!headerText.empty());
+    XX_TEST_EXPECT_TRUE(!jsText.empty());
+    XX_TEST_EXPECT_TRUE(!schemaText.empty());
+    if (headerText.empty() || jsText.empty() || schemaText.empty()) {
+        return;
+    }
+
+    // 版本: kit 版本两边一致; JS 的 apiVersion 跟随 wire 协议的 protocolVersion
+    XX_TEST_EXPECT_EQ(
+        intAfter(headerText, "kKitVersion = "),
+        intAfter(jsText, "kit.kitVersion = ")
+    );
+    int protocolVersion = -1;
+    try {
+        const auto schema = Json::parse(schemaText);
+        protocolVersion   = static_cast<int>(schema.value("protocolVersion", int64_t{0}));
+    } catch (const std::exception&) {
+        XX_TEST_EXPECT_TRUE(false);
+    }
+    XX_TEST_EXPECT_EQ(intAfter(jsText, "kit.apiVersion = "), protocolVersion);
+
+    // 组件模板: C++ 头的 kTable 每项形如 `{"名字", R"KIT(<JSON>)KIT"}`
+    std::map<std::string, std::string> cppTemplates;
+    const std::string_view             rawTag = "R\"KIT(";
+    const std::string_view             endTag = ")KIT\"";
+    size_t                             pos    = 0;
+    while ((pos = headerText.find(rawTag, pos)) != std::string::npos) {
+        const auto jsonBegin = pos + rawTag.size();
+        const auto jsonEnd   = headerText.find(endTag, jsonBegin);
+        if (jsonEnd == std::string::npos) {
+            break;
+        }
+        // 键名在 R"KIT( 之前, 形如 {"名字", 换行
+        const auto brace = headerText.rfind("{\"", pos);
+        if (brace == std::string::npos) {
+            break;
+        }
+        const auto keyEnd = headerText.find('"', brace + 2);
+        if (keyEnd == std::string::npos || keyEnd > pos) {
+            break;
+        }
+        cppTemplates.emplace(
+            headerText.substr(brace + 2, keyEnd - brace - 2),
+            headerText.substr(jsonBegin, jsonEnd - jsonBegin)
+        );
+        pos = jsonEnd + endTag.size();
+    }
+    XX_TEST_EXPECT_TRUE(!cppTemplates.empty());
+
+    // JS 的 TEMPLATES 是单行 JSON 对象: 取 `var TEMPLATES = ` 到该行 `;`
+    Json                  jsTemplates;
+    const std::string_view jsMarker = "var TEMPLATES = ";
+    const auto             jsPos    = jsText.find(jsMarker);
+    XX_TEST_EXPECT_TRUE(jsPos != std::string::npos);
+    if (jsPos != std::string::npos) {
+        const auto lineEnd = jsText.find(';', jsPos);
+        if (lineEnd != std::string::npos) {
+            try {
+                jsTemplates = Json::parse(std::string_view{jsText}.substr(
+                    jsPos + jsMarker.size(),
+                    lineEnd - jsPos - jsMarker.size()
+                ));
+            } catch (const std::exception&) {
+                XX_TEST_EXPECT_TRUE(false);
+            }
+        }
+    }
+    XX_TEST_EXPECT_TRUE(jsTemplates.is_object());
+    XX_TEST_EXPECT_EQ(cppTemplates.size(), jsTemplates.size());
+    for (const auto& [name, templateJson] : cppTemplates) {
+        XX_TEST_EXPECT_TRUE(jsTemplates.contains(name));
+        if (!jsTemplates.contains(name)) {
+            continue;
+        }
+        Json cppJson;
+        try {
+            cppJson = Json::parse(templateJson);
+        } catch (const std::exception&) {
+            TEST_FAIL << "C++ kit 模板不是合法 JSON: " << name << std::endl;
+            continue;
+        }
+        XX_TEST_EXPECT_EQ(jsTemplates[name].dump(), cppJson.dump());
+    }
+}
 
 TestResult testUiKit() {
     // ---------------- 基础 kit 的 agentxx 覆盖 ----------------
@@ -593,6 +730,8 @@ TestResult testUiKit() {
             XX_TEST_EXPECT_TRUE(parsed.known);
         }
     }
+
+    checkGeneratedKitConsistency();
 
     return TestResult{g_ui_kit_passed, g_ui_kit_failed};
 }

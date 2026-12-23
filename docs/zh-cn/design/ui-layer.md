@@ -111,7 +111,8 @@
     差异对比与状态图是客户端的界面形态，不会出现在别的客户端的能力段里；
   - 给 `color` 追加 `tool` / `thinking` / `user` / `assistant` / `system`；
 - 生成物 `agent/lib/include/agentxx/plugin/api/agentxx_ui_blocks.g.h`（由
-  `agent/script/gen_ui_kit.ps1` 产出，改定义后重跑那个脚本）；
+  `agent/script/gen_ui_kit.ps1` 产出，改定义后重跑那个脚本，也可经统一入口
+  `agent/script/gen_all.ps1 ui_kit`）；
 - 进程启动时装一次：`agentxx::plugin::installAgentxxUiDefinition()`（声明在
   `agentxx/plugin/client/client_ui_content.h`），`agent/client/main.cpp` 与用例入口都调它。
   **没装时这五个取值会被当成未知色退回 `normal`**，渲染层的 `uiRoleColor()` 就取不到角色色；
@@ -232,7 +233,8 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
   `pathDiffRow` 退化成等宽文本）；不传就是中立描述，由客户端 `adapt` 统一处理；
 - 组件说明见生成的 `docs/zh-cn/design/agentxx-ui-kit.md`；
 - 改 kit：改 `agent/schema/agentxx-ui-kit.def.json` → 跑 `pwsh -NoProfile -File agent/script/gen_ui_kit.ps1`
-  → 生成物一起提交（`agentxx_ui_kit.g.h` / `agentxx_ui_kit.js` / 生成的文档）；
+  （或 `agent/script/gen_all.ps1 ui_kit`）→ 生成物一起提交（`agentxx_ui_kit.g.h` /
+  `agentxx_ui_kit.js` / 生成的文档）；
 - JS 插件：`agent/js/agentxx_ui_kit.js`（全局 `pluginxx.ui.kit`）。JS 桥的界面入口是
   `registerUiItem` / `registerUiContent` / `pushUiContent` / `updateUiSlot`（用法见 `agent/js/README.md`），
   与 C++ 侧一样只有“声明项 + 内容”一条路。

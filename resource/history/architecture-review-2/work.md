@@ -1685,6 +1685,21 @@
   与重新签名失败改为报错退出。
 - OpenSSL 元数据读取（W-5 剩余）：`Get-OpenSSL-Meta` 不再吞掉异常返回 `$null`，拉取清单失败与清单里没有对应条目分别抛出带网址/文件名/版本的错误；`Ensure-OpenSSL` 的指定版本分支直接用它的错误，不再统一报 "not found in slproweb hash manifest"。
 - 验证（W-5）：PowerShell 语法解析 0 错误；提取函数后在本地会话里验证：连接失败的地址抛 `failed to fetch OpenSSL hash manifest ...`，模拟清单缺条目抛 `OpenSSL 4.0.2: file entry not found in hash manifest: missing.exe`，命中条目返回 version/url/sha256/installer。
+- 生成入口与界面 kit 生成物一致性（W-12）：新增 `agent/script/gen_all.ps1` 作为脚本生成物的
+  入口，按目标（`ids` / `ui_kit` / `ffi`，默认 `ids` 加 `ui_kit`，`-List` 列出对应脚本）以子进程
+  依次调用各自的生成脚本（被调脚本里的 `exit` 不再结束整次调用）；`gen_ui_kit.ps1` 固定按脚本
+  位置推导仓库根（不再有 `-Root` 参数）、调用前检查 kit 定义、`dart` 与子模块生成脚本存在，
+  生成器在仓库根目录下运行并检查退出码；`gen_ids.ps1` / `gen_ui_kit.ps1` / `gen_all.ps1` 的
+  `Write-Error` 加 `-ErrorAction Continue`，退出码按写的 2 返回。`test_ui_kit.cpp` 新增
+  `checkGeneratedKitConsistency`：读源码根下的 `agentxx_ui_kit.g.h`、`agentxx_ui_kit.js` 与
+  `schema/wire-schema.json`，比对 C++ 与 JS 的 kit 版本、JS 的 `apiVersion` 与 schema 的
+  `protocolVersion`、两侧组件模板（名字集合与每项 JSON 文本）。
+  `docs/README.md`、中英文 `ui-layer.md`、`agent/js/README.md` 补入口说明。
+- 验证（W-12）：`windows_debug_build.bat --quick test` 通过；`agentxx_test --log-level warn -f
+  boundaries test_modules ui_kit` 全绿（279 通过，`ui_kit` 249）；临时把 JS 的 `kit.kitVersion`
+  与 `title` 模板改掉后 `ui_kit` 失败 2 项（版本与模板各一处），恢复后通过；三个脚本
+  PowerShell 语法解析 0 错；`gen_all.ps1 -List` 列出三个目标，未知目标退出码 2；
+  `gen_all.ps1 ui_kit` 与 `gen_all.ps1 ids` 跑完生成物无变化。
 - 配置键目录（W-7 的旧键删除）：`config_loader` 不再识别 `models` / `plugins` / `use_model`，
   顶层未知键统一记警告并忽略（旧键现在按未知顶层键处理）；`plugin` 段合并保留
   `mount` 与 `thread_pool_workers`；`config_keys` 删除三个旧键条目，补登记
@@ -1702,8 +1717,8 @@
   清单与各平台实际跑 `gate --build`、
   W-8（Windows 环境判断与 VS 发现模块化）、W-9 的目标发现与锁单一实现、
   W-11 中 `gate.sh` / `check_sdk_negative_compile.sh` 维持
-  逐项记录不加 `-e`，以及在干净构建目录跑一次完整构建、W-12 的生成入口合并与界面 kit
-  一致性测试、W-13（JS kit 版本常量与展开器在子模块生成器侧）。
+  逐项记录不加 `-e`，以及在干净构建目录跑一次完整构建、W-13（JS kit 版本常量与展开器在
+  子模块生成器侧）。
 
 ### 第 8 批：测试基础设施
 

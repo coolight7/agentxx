@@ -142,7 +142,8 @@ its client definition:
     another client's capability list;
   - appends `tool` / `thinking` / `user` / `assistant` / `system` to `color`;
 - generated header `agent/lib/include/agentxx/plugin/api/agentxx_ui_blocks.g.h` (produced by
-  `agent/script/gen_ui_kit.ps1`; rerun that script after changing the definition);
+  `agent/script/gen_ui_kit.ps1`, also available as `agent/script/gen_all.ps1 ui_kit`; rerun it
+  after changing the definition);
 - installed once at process start: `agentxx::plugin::installAgentxxUiDefinition()` (declared in
   `agentxx/plugin/client/client_ui_content.h`), called from `agent/client/main.cpp` and the test entry.
   **Without it those five values are unknown and fall back to `normal`**, so `uiRoleColor()`
@@ -281,8 +282,8 @@ std::vector<pluginxx::ui::Item> adaptItems(const std::vector<pluginxx::ui::Item>
   neutral and `adapt` handles it.
 - Component descriptions are in the generated `docs/zh-cn/design/agentxx-ui-kit.md`.
 - Changing the kit: edit `agent/schema/agentxx-ui-kit.def.json` → run
-  `pwsh -NoProfile -File agent/script/gen_ui_kit.ps1` → commit the generated files
-  (`agentxx_ui_kit.g.h` / `agentxx_ui_kit.js` / the generated document).
+  `pwsh -NoProfile -File agent/script/gen_ui_kit.ps1` (or `agent/script/gen_all.ps1 ui_kit`) →
+  commit the generated files (`agentxx_ui_kit.g.h` / `agentxx_ui_kit.js` / the generated document).
 - JS plugins use `agent/js/agentxx_ui_kit.js` (global `pluginxx.ui.kit`). The JS bridge exposes
   `registerUiItem` / `registerUiContent` / `pushUiContent` / `updateUiSlot` (see `agent/js/README.md`);
   like C++, the only path is "declaration item + content".
