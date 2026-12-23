@@ -284,6 +284,37 @@ inline std::string resolveCwdArg(const utilxx_base::Json& arguments, std::string
     return utilxx_base::pathToUtf8Generic(target);
 }
 
+/// 命令执行公共前置: 取命令参数 (空报参数错误)、解析会话键、启动前取消检查
+/// - 三条执行路径 (bash 协程 / windows 协程 / popen 回退) 共用同一份前置顺序:
+///   先校验参数, 再看会话取消 (取消时不再启动子进程)
+struct ExecPreflight {
+    std::string command;
+    std::string effectiveSessionKey;
+    bool        canceled = false;
+};
+
+inline ExecPreflight commandPreflight(
+    const utilxx_base::Json& arguments,
+    CancelRegistry*          cancelRegistry,
+    const IsCanceledFn&      isCanceled,
+    std::string_view         sessionKey
+) {
+    ExecPreflight pre;
+    pre.command = arguments.value("command", std::string{});
+    if (pre.command.empty()) {
+        throw std::invalid_argument{"Arg `command` is empty"};
+    }
+    pre.effectiveSessionKey = std::string{sessionKey};
+    if (pre.effectiveSessionKey.empty() && arguments.contains("sessionId")
+        && arguments["sessionId"].is_string()) {
+        pre.effectiveSessionKey = arguments["sessionId"].get<std::string>();
+    }
+    pre.canceled = (cancelRegistry && !pre.effectiveSessionKey.empty()
+                    && cancelRegistry->isCanceled(pre.effectiveSessionKey))
+                   || (isCanceled && isCanceled());
+    return pre;
+}
+
 /// 命令运行目录: workDir (会话工作目录, 或 `cwd` 参数指定的目录) 优先;
 /// 为空时回退主程序进程当前目录
 /// - 两条执行路径共用同一判定: boost.process 路径作为子进程初始目录
@@ -1058,26 +1089,16 @@ inline asio::awaitable<ToolResult> bashExecuteAsync(
     CancelRegistry*          cancelRegistry = nullptr,
     std::string_view         sessionKey     = {}
 ) {
-    auto command = arguments.value("command", std::string{});
-    if (command.empty()) {
-        throw std::invalid_argument{"Arg `command` is empty"};
-    }
-    // [full_output] 为false时，仅执行失败才返回 stdout和stderr
-    auto full_output = arguments.value("full_output", true);
-    auto timeout     = arguments.value("timeout", 60);
-
-    std::string effectiveSessionKey{sessionKey};
-    if (effectiveSessionKey.empty() && arguments.contains("sessionId")
-        && arguments["sessionId"].is_string()) {
-        effectiveSessionKey = arguments["sessionId"].get<std::string>();
-    }
-
-    if ((cancelRegistry && !effectiveSessionKey.empty()
-         && cancelRegistry->isCanceled(effectiveSessionKey))
-        || (isCanceled && isCanceled())) {
+    auto pre = detail::commandPreflight(arguments, cancelRegistry, isCanceled, sessionKey);
+    if (pre.canceled) {
         // 已取消: 不启动子进程, 直接给取消终态 (内容只写原因, 占位文本由执行层处理)
         co_return ToolResult::canceled("Command canceled before execution.");
     }
+    auto command = std::move(pre.command);
+    // [full_output] 为false时，仅执行失败才返回 stdout和stderr
+    auto full_output = arguments.value("full_output", true);
+    auto timeout     = arguments.value("timeout", 60);
+    const auto& effectiveSessionKey = pre.effectiveSessionKey;
 
     // 受控轮询: 管道/进程绑定到当前协程的 executor (插件实例本地 reactor),
     // 由主程序 IO 线程经 driver 请求 poll_one 有界步进 (不再自建 io_context + run())
@@ -1150,25 +1171,15 @@ inline asio::awaitable<ToolResult> windowsExecuteAsync(
     CancelRegistry*          cancelRegistry = nullptr,
     std::string_view         sessionKey     = {}
 ) {
-    auto command = arguments.value("command", std::string{});
-    if (command.empty()) {
-        throw std::invalid_argument{"Arg `command` is empty"};
+    auto pre = detail::commandPreflight(arguments, cancelRegistry, isCanceled, sessionKey);
+    if (pre.canceled) {
+        co_return ToolResult::canceled("Command canceled before execution.");
     }
+    auto command = std::move(pre.command);
     // [full_output] 为false时，仅执行失败才返回 stdout和stderr
     auto full_output = arguments.value("full_output", true);
     auto timeout     = arguments.value("timeout", 60);
-
-    std::string effectiveSessionKey{sessionKey};
-    if (effectiveSessionKey.empty() && arguments.contains("sessionId")
-        && arguments["sessionId"].is_string()) {
-        effectiveSessionKey = arguments["sessionId"].get<std::string>();
-    }
-
-    if ((cancelRegistry && !effectiveSessionKey.empty()
-         && cancelRegistry->isCanceled(effectiveSessionKey))
-        || (isCanceled && isCanceled())) {
-        co_return ToolResult::canceled("Command canceled before execution.");
-    }
+    const auto& effectiveSessionKey = pre.effectiveSessionKey;
 
     auto                ex = co_await asio::this_coro::executor;
     asio::readable_pipe outpip{ex}, errpip{ex};
@@ -1279,20 +1290,11 @@ inline ToolResult bashExecute(
     CancelRegistry*          cancelRegistry = nullptr,
     std::string_view         sessionKey     = {}
 ) {
-    std::string effectiveSessionKey{sessionKey};
-    if (effectiveSessionKey.empty() && arguments.contains("sessionId")
-        && arguments["sessionId"].is_string()) {
-        effectiveSessionKey = arguments["sessionId"].get<std::string>();
-    }
-    if ((cancelRegistry && !effectiveSessionKey.empty()
-         && cancelRegistry->isCanceled(effectiveSessionKey))
-        || (isCanceled && isCanceled())) {
+    auto pre = detail::commandPreflight(arguments, cancelRegistry, isCanceled, sessionKey);
+    if (pre.canceled) {
         return ToolResult::canceled("Command canceled before execution.");
     }
-    auto command = arguments.value("command", std::string{});
-    if (command.empty()) {
-        throw std::invalid_argument{"Arg `command` is empty"};
-    }
+    auto command = std::move(pre.command);
     // popen 无法单独指定子进程环境: 把预设项作为命令前缀 (POSIX `export ...;`
     // / Windows `set ...&&`), 与 boost.process 路径同一份策略 (见 resolveExecEnvPolicy)。
     // 该路径也改不了子进程目录: 未给 `cwd` 时命令在主程序当前目录下运行 (PWD 取
