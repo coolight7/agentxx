@@ -37,44 +37,44 @@ void parseModelSection(
                 agent::ConfigKeyStyle::Yaml
             );
             if (!mc.name.empty()) {
-                cfg.models[mc.name] = std::move(mc);
+                cfg.model.list[mc.name] = std::move(mc);
             }
         }
     }
 
     // 用途 → 模型名 (统一结构: `model.use`; 原顶层 `use_model` 段), 键名在 config_map.h
     const auto doc = yamlToJsonResolveEnv(root, dotEnvVars, overrideEnvVars);
-    cfg.useModelDefault = agent::configString(
+    cfg.model.useDefault = agent::configString(
                               doc,
                               agent::config_keys::kModelUseDefault,
                               agent::ConfigKeyStyle::Yaml
                           )
                               .value_or("");
-    cfg.useModelSubagent = agent::configString(
+    cfg.model.useSubagent = agent::configString(
                                doc,
                                agent::config_keys::kModelUseSubagent,
                                agent::ConfigKeyStyle::Yaml
                            )
                                .value_or("");
-    cfg.useModelAcp = agent::configString(
+    cfg.model.useAcp = agent::configString(
                           doc,
                           agent::config_keys::kModelUseAcp,
                           agent::ConfigKeyStyle::Yaml
                       )
                           .value_or("");
-    cfg.useModelTrain = agent::configString(
+    cfg.model.useTrain = agent::configString(
                             doc,
                             agent::config_keys::kModelUseTrain,
                             agent::ConfigKeyStyle::Yaml
                         )
                             .value_or("");
-    cfg.useModelTrainScorer = agent::configString(
+    cfg.model.useTrainScorer = agent::configString(
                                   doc,
                                   agent::config_keys::kModelUseTrainScorer,
                                   agent::ConfigKeyStyle::Yaml
                               )
                                   .value_or("");
-    cfg.useModelTrainOptimizer = agent::configString(
+    cfg.model.useTrainOptimizer = agent::configString(
                                      doc,
                                      agent::config_keys::kModelUseTrainOptimizer,
                                      agent::ConfigKeyStyle::Yaml
@@ -91,7 +91,7 @@ void parseMcpSection(
     const EnvVarMap&  overrideEnvVars
 ) {
     // mcp 列表 (统一结构: `mcp.list`): 条目字段由共用的映射层读取 (见 config_map.h)
-    cfg.mcpServers = agent::readAgentMcpServers(
+    cfg.mcp.list = agent::readAgentMcpServers(
         yamlToJsonResolveEnv(root, dotEnvVars, overrideEnvVars),
         agent::ConfigKeyStyle::Yaml
     );
@@ -110,8 +110,8 @@ void parsePathListSections(
         yamlToJsonResolveEnv(root, dotEnvVars, overrideEnvVars),
         agent::ConfigKeyStyle::Yaml
     );
-    cfg.skillDirPaths   = paths.skillDirs;
-    cfg.memoryFilePaths = paths.memoryFiles;
+    cfg.paths.skillDirs   = paths.skillDirs;
+    cfg.paths.memoryFiles = paths.memoryFiles;
 }
 
 /// 解析顶层选项: data_dir / work_dir / language / subagent / worktree
@@ -128,19 +128,19 @@ void parseBasicOptions(
     // 统一数据根目录 (全局设置/会话/codegraph 索引等数据存放根)
     // - 为空使用默认 ~/.agentxx/; 支持 ${VAR} 展开, `~` 展开由调用方完成
     if (basic.dataDir.has_value()) {
-        cfg.dataDir = *basic.dataDir;
+        cfg.basic.dataDir = *basic.dataDir;
     }
     // 会话工作目录 (AgentConfig::workDir; 为空 = 使用进程当前工作目录)
     // - 相对路径的解析 (按程序工作目录) 与 `~` 展开由调用方完成, 与 data_dir 一致
     if (basic.workDir.has_value()) {
-        cfg.workDir = *basic.workDir;
+        cfg.basic.workDir = *basic.workDir;
     }
     // 会话 (模型提示词) 语言 (yaml `language`, 默认 "en", 不支持 auto)
     // - 属于可分发/团队共享配置, 显式配置后不再被客户端界面语言覆盖
     //   (客户端界面语言见 settings_db 的 `tui.lang`, 两者互不影响)
     // - 空值视为未配置 (保持 AgentConfig 默认 "en")
     if (basic.language.has_value() && !basic.language->empty()) {
-        cfg.language = agent::normalizeLanguage(*basic.language);
+        cfg.basic.language = agent::normalizeLanguage(*basic.language);
     }
 
     // subagent 开关 (yaml `subagent.enable`, 默认 true) 与 worktree 开关
@@ -153,7 +153,7 @@ void parseBasicOptions(
             "subagent.enable"
         );
         v.has_value()) {
-        cfg.enableSubagent = *v;
+        cfg.basic.enableSubagent = *v;
     }
     if (const auto v = agent::configBool(
             rootJson,
@@ -163,7 +163,7 @@ void parseBasicOptions(
             "worktree.enable"
         );
         v.has_value()) {
-        cfg.worktreeEnable = *v;
+        cfg.basic.worktreeEnable = *v;
     }
 }
 
@@ -187,7 +187,7 @@ void parseServerSection(
             agent::ConfigKeyStyle::Yaml
         );
         host.has_value() && !host->empty()) {
-        cfg.serverHost = *host;
+        cfg.server.host = *host;
     }
     if (const auto pub = agent::configBool(
             doc,
@@ -197,7 +197,7 @@ void parseServerSection(
             "server.agentServer.public"
         );
         pub.has_value()) {
-        cfg.serverAgentPublic = *pub;
+        cfg.server.agentPublic = *pub;
     }
     if (const auto password = agent::configString(
             doc,
@@ -205,7 +205,7 @@ void parseServerSection(
             agent::ConfigKeyStyle::Yaml
         );
         password.has_value()) {
-        cfg.serverAgentPassword = *password;
+        cfg.server.agentPassword = *password;
     }
 }
 
@@ -231,7 +231,7 @@ void parseEventSection(
             0
         );
         v.has_value()) {
-        cfg.eventWaitTimeoutMs = *v;
+        cfg.event.waitTimeoutMs = *v;
     }
     if (const auto v = agent::configBool(
             doc,
@@ -241,7 +241,7 @@ void parseEventSection(
             "event.allow_headless_turn"
         );
         v.has_value()) {
-        cfg.eventAllowHeadlessTurn = *v;
+        cfg.event.allowHeadlessTurn = *v;
     }
     if (const auto delivery = agent::configString(
             doc,
@@ -251,13 +251,13 @@ void parseEventSection(
         delivery.has_value()) {
         const auto val = utilxx_base::toLower(*delivery);
         if (agentxx::agent::InputDelivery::known(val) && val != "collect") {
-            cfg.eventDelivery = val;
+            cfg.event.delivery = val;
         } else {
             XX_LOGW(
                 "[Config] Warning: unknown event.delivery '{}' (next-step|inject|next-turn|none), "
                 "keeping default {}",
                 val,
-                cfg.eventDelivery
+                cfg.event.delivery
             );
         }
     }
@@ -283,7 +283,7 @@ void parseSessionSection(
             0
         );
         v.has_value()) {
-        cfg.sessionViewWindowMessages = *v;
+        cfg.session.viewWindowMessages = *v;
     }
 }
 
@@ -310,7 +310,7 @@ void parseAsyncWorkSection(
             "async_work.enable"
         );
         v.has_value()) {
-        cfg.enableAsyncWork = *v;
+        cfg.asyncWork.enable = *v;
     }
     if (const auto v = agent::configBool(
             doc,
@@ -320,7 +320,7 @@ void parseAsyncWorkSection(
             "async_work.session_store"
         );
         v.has_value()) {
-        cfg.asyncWorkSessionStore = *v;
+        cfg.asyncWork.sessionStore = *v;
     }
     if (const auto v = agent::configInt(
             doc,
@@ -330,7 +330,7 @@ void parseAsyncWorkSection(
             1
         );
         v.has_value()) {
-        cfg.asyncWorkMaxConcurrent = static_cast<size_t>(*v);
+        cfg.asyncWork.maxConcurrent = static_cast<size_t>(*v);
     }
     if (const auto policyText = agent::configString(
             doc,
@@ -340,13 +340,13 @@ void parseAsyncWorkSection(
         policyText.has_value()) {
         const auto val = utilxx_base::toLower(*policyText);
         if (val == "bubble" || val == "deny" || val == "allow") {
-            cfg.asyncWorkInterruptPolicy = val;
+            cfg.asyncWork.interruptPolicy = val;
         } else {
             XX_LOGW(
                 "[Config] Warning: unknown async_work.interrupt_policy '{}' "
                 "(bubble|deny|allow), keeping default {}",
                 val,
-                cfg.asyncWorkInterruptPolicy
+                cfg.asyncWork.interruptPolicy
             );
         }
     }
@@ -368,7 +368,7 @@ void parseDevModeOption(
         agent::ConfigKeyStyle::Yaml
     );
     if (basic.devMode.has_value()) {
-        cfg.devMode = *basic.devMode;
+        cfg.basic.devMode = *basic.devMode;
     }
 }
 
@@ -387,10 +387,10 @@ void parsePermissionSection(
         agent::ConfigKeyStyle::Yaml
     );
     if (perm.mode.has_value()) {
-        cfg.permissionMode = *perm.mode;
+        cfg.permission.mode = *perm.mode;
     }
-    cfg.permissionAllowPaths = perm.allowPaths;
-    cfg.permissionDenyPaths  = perm.denyPaths;
+    cfg.permission.whitelist = perm.allowPaths;
+    cfg.permission.blacklist  = perm.denyPaths;
 }
 
 /// 解析 plugin 段: plugin.list 条目、thread_pool_workers 与 plugin.mount
@@ -408,7 +408,7 @@ void parsePluginSections(
     // - thread_pool_workers: 一个端只有一个池, 插件阻塞工作 / dlopen / 工具 offload /
     //   会话加载共用; 两端同值 (>= 1)
     const auto doc = yamlToJsonResolveEnv(root, dotEnvVars, overrideEnvVars);
-    cfg.plugins    = agent::readAgentPlugins(doc, agent::ConfigKeyStyle::Yaml);
+    cfg.plugin.list    = agent::readAgentPlugins(doc, agent::ConfigKeyStyle::Yaml);
     if (const auto workers = agent::configInt(
             doc,
             agent::config_keys::kPluginThreadPoolWorkers,
@@ -417,7 +417,7 @@ void parsePluginSections(
             1
         );
         workers.has_value()) {
-        cfg.pluginThreadPoolWorkers = static_cast<size_t>(*workers);
+        cfg.plugin.threadPoolWorkers = static_cast<size_t>(*workers);
     }
 
     // 挂载策略 (yaml `plugin.mount`): 本 agent 挂哪些插件、各自的挂载级参数
@@ -434,17 +434,17 @@ void parsePluginSections(
             if (name.empty()) {
                 return;
             }
-            if (std::find(cfg.pluginMountList.begin(), cfg.pluginMountList.end(), name)
-                == cfg.pluginMountList.end()) {
-                cfg.pluginMountList.push_back(name);
+            if (std::find(cfg.plugin.mountList.begin(), cfg.plugin.mountList.end(), name)
+                == cfg.plugin.mountList.end()) {
+                cfg.plugin.mountList.push_back(name);
             }
             if (node["args"] && node["args"].IsMap()) {
-                cfg.pluginMountArgs[name]
+                cfg.plugin.mountArgs[name]
                     = yamlToJsonResolveEnv(node["args"], dotEnvVars, overrideEnvVars);
             }
         };
         if (mountNode.IsSequence()) {
-            cfg.pluginMountPolicy = agent::PluginMountPolicy::Listed;
+            cfg.plugin.mountPolicy = agent::PluginMountPolicy::Listed;
             for (const auto& node : mountNode) {
                 readMountEntry(node);
             }
@@ -456,7 +456,7 @@ void parsePluginSections(
                     overrideEnvVars
                 );
                 if (const auto policy = agent::pluginMountPolicyFromText(val); policy.has_value()) {
-                    cfg.pluginMountPolicy = *policy;
+                    cfg.plugin.mountPolicy = *policy;
                 } else {
                     XX_LOGW(
                         R"_([Config] Warning: plugin.mount invalid policy `{}`, fallback to all)_",
@@ -474,12 +474,12 @@ void parsePluginSections(
                     );
                     if (!name.empty()
                         && std::find(
-                               cfg.pluginMountList.begin(),
-                               cfg.pluginMountList.end(),
+                               cfg.plugin.mountList.begin(),
+                               cfg.plugin.mountList.end(),
                                name
                            )
-                               == cfg.pluginMountList.end()) {
-                        cfg.pluginMountList.push_back(name);
+                               == cfg.plugin.mountList.end()) {
+                        cfg.plugin.mountList.push_back(name);
                     }
                 }
             }

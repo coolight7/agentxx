@@ -210,8 +210,8 @@ static std::string resolveServerPassword(
     if (!cliPassword.empty()) {
         return cliPassword;
     }
-    if (!yamlCfg.serverAgentPassword.empty()) {
-        return yamlCfg.serverAgentPassword;
+    if (!yamlCfg.server.agentPassword.empty()) {
+        return yamlCfg.server.agentPassword;
     }
     auto password = agentxx::control::generateHexToken(agentxx::control::kLocalTokenBytes);
     XX_LOGI(
@@ -356,7 +356,7 @@ static void applyPluginListConfig(
         }
         return resolvePath(p);
     };
-    for (const auto& pc : yamlCfg.plugins) {
+    for (const auto& pc : yamlCfg.plugin.list) {
         agentxx::agent::PluginConfig pluginCfg;
         pluginCfg.path    = resolvePluginPath(pc.path);
         pluginCfg.enabled = pc.enabled;
@@ -391,58 +391,58 @@ static void applyServerRuntimeConfig(
     const std::function<std::string(std::string_view path)>& resolvePath
 ) {
     // MCP 服务器 (来自 config.yaml 的 mcp, key 为命名空间)
-    config->mcpServerUrls = yamlCfg.mcpServers;
+    config->mcpServerUrls = yamlCfg.mcp.list;
 
-    for (const auto& p : yamlCfg.skillDirPaths) {
+    for (const auto& p : yamlCfg.paths.skillDirs) {
         config->skillDirPaths.push_back(resolvePath(p));
     }
-    for (const auto& p : yamlCfg.memoryFilePaths) {
+    for (const auto& p : yamlCfg.paths.memoryFiles) {
         config->memoryFilePaths.push_back(resolvePath(p));
     }
     // CodeGraph 参数经 plugins 配置传递 (主程序不解析 args 字段语义;
     // 所有插件统一经 path 外置指定加载)
 
     // 权限配置 (模式 + 白/黑名单; CodeAgent 启动时按此注册文件系统读写规则)
-    config->permissionMode       = yamlCfg.permissionMode;
-    config->permissionAllowPaths = yamlCfg.permissionAllowPaths;
-    config->permissionDenyPaths  = yamlCfg.permissionDenyPaths;
+    config->permissionMode       = yamlCfg.permission.mode;
+    config->permissionAllowPaths = yamlCfg.permission.whitelist;
+    config->permissionDenyPaths  = yamlCfg.permission.blacklist;
 
     // 子代理开关 (yaml `subagent.enable`, 默认 true)
-    config->enableSubagent = yamlCfg.enableSubagent;
+    config->enableSubagent = yamlCfg.basic.enableSubagent;
     // 事件中心 (yaml `event.*`): 事件中心常驻, 这里只给默认超时 /
     // 无客户端是否照跑 / 默认投递模式
-    config->eventWaitTimeoutMs      = yamlCfg.eventWaitTimeoutMs;
-    config->eventAllowHeadlessTurn  = yamlCfg.eventAllowHeadlessTurn;
-    config->eventDelivery           = yamlCfg.eventDelivery;
+    config->eventWaitTimeoutMs      = yamlCfg.event.waitTimeoutMs;
+    config->eventAllowHeadlessTurn  = yamlCfg.event.allowHeadlessTurn;
+    config->eventDelivery           = yamlCfg.event.delivery;
     // 异步任务 (yaml `async_work.*`): 开关 / 并发额度 / 中断策略 / 会话写入磁盘
-    config->enableAsyncWork = yamlCfg.enableAsyncWork;
-    config->asyncWorkMaxConcurrent
-        = static_cast<size_t>(std::max<int64_t>(1, yamlCfg.asyncWorkMaxConcurrent));
-    config->asyncWorkInterruptPolicy = yamlCfg.asyncWorkInterruptPolicy;
-    config->asyncWorkSessionStore    = yamlCfg.asyncWorkSessionStore;
+    config->enableAsyncWork = yamlCfg.asyncWork.enable;
+    // 取值下限已在解析层校验 (见 parseAsyncWorkSection), 这里直接转成 size_t
+    config->asyncWorkMaxConcurrent = static_cast<size_t>(yamlCfg.asyncWork.maxConcurrent);
+    config->asyncWorkInterruptPolicy = yamlCfg.asyncWork.interruptPolicy;
+    config->asyncWorkSessionStore    = yamlCfg.asyncWork.sessionStore;
     // 任务条目与结果正文不再按时间丢弃: 结果正文写在共享存储里, 条目只带引用与预览
     // 展示历史常驻窗口 (yaml `session.view_window_messages`, 0 = 不淘汰)
     config->sessionViewWindowMessages
-        = static_cast<size_t>(std::max<int64_t>(0, yamlCfg.sessionViewWindowMessages));
+        = static_cast<size_t>(yamlCfg.session.viewWindowMessages);
     // git worktree 模式 (yaml `worktree.enable`, 默认 false)
-    config->enableWorktree = yamlCfg.worktreeEnable;
+    config->enableWorktree = yamlCfg.basic.worktreeEnable;
     // 开发者模式 (yaml `dev_mode`, 默认 false): 只控制"记录数据"的收集
     // (功能埋点调用统计 / 通知派发记录 / 成功调用日志), 启动时冻结
-    config->devMode = yamlCfg.devMode;
+    config->devMode = yamlCfg.basic.devMode;
     // 会话语言 (yaml `language`): 显式配置后客户端界面语言不再覆盖 (见
     // docs/zh-cn/design/configuration.md "语言" 一节)
-    if (!yamlCfg.language.empty()) {
-        config->language         = agentxx::agent::normalizeLanguage(yamlCfg.language);
+    if (!yamlCfg.basic.language.empty()) {
+        config->language         = agentxx::agent::normalizeLanguage(yamlCfg.basic.language);
         config->languageExplicit = true;
     }
     // 插件配置在 [applyPluginListConfig] 里填 (两侧共用, 按 sides 过滤)
 
     // 插件挂载策略 (yaml `plugin.mount`): 本会话挂哪些插件、各自的挂载级参数
-    config->pluginMountPolicy = yamlCfg.pluginMountPolicy;
-    config->pluginMountList   = yamlCfg.pluginMountList;
-    config->pluginMountArgs   = yamlCfg.pluginMountArgs;
+    config->pluginMountPolicy = yamlCfg.plugin.mountPolicy;
+    config->pluginMountList   = yamlCfg.plugin.mountList;
+    config->pluginMountArgs   = yamlCfg.plugin.mountArgs;
     // 插件工作池线程数 (yaml `plugin.thread_pool_workers`): 两端共用的同一个键
-    config->pluginThreadPoolWorkers = yamlCfg.pluginThreadPoolWorkers;
+    config->pluginThreadPoolWorkers = yamlCfg.plugin.threadPoolWorkers;
     if (config->pluginMountPolicy != agentxx::agent::PluginMountPolicy::All) {
         XX_LOGI(
             "[Config] plugin.mount: policy={} list={}",
@@ -479,7 +479,7 @@ struct StartupInputs {
     /// 配置里是否配了该角色可用的模型 (没有则打成引导日志并返回 false)
     bool requireModel(std::string_view useModelKey, std::string_view roleDesc) const {
         return ensureModelConfigured(
-            yaml().models,
+            yaml().model.list,
             useModelKey,
             roleDesc,
             configPath,
@@ -522,9 +522,9 @@ static void applyDefaultServerSideConfig(
     const std::function<std::string(std::string_view path)>& resolvePath
 ) {
     config->workDir = resolvedWorkDir;
-    applyModelToConfig(config, yamlCfg.models, yamlCfg.useModelDefault);
-    applySubagentModelToConfig(config, yamlCfg.models, yamlCfg.useModelSubagent);
-    applyAvailableModelsToConfig(config, yamlCfg.models, yamlCfg.useModelDefault);
+    applyModelToConfig(config, yamlCfg.model.list, yamlCfg.model.useDefault);
+    applySubagentModelToConfig(config, yamlCfg.model.list, yamlCfg.model.useSubagent);
+    applyAvailableModelsToConfig(config, yamlCfg.model.list, yamlCfg.model.useDefault);
     applyServerRuntimeConfig(config, yamlCfg, resolvePath);
 }
 
@@ -546,7 +546,7 @@ static std::shared_ptr<agentxx::agent::AgentConfig> buildTrainConfig(
     config->dataDir = in.resolvedDataDir;
     config->workDir = in.resolvedWorkDir;
     applyQuietLogPrintConfig(*config);
-    applyModelToConfig(config, in.yaml().models, useModelKey);
+    applyModelToConfig(config, in.yaml().model.list, useModelKey);
     return config;
 }
 
@@ -590,7 +590,7 @@ static LocalRuntimeShell setupLocalRuntimeShell(
         shell.host,
         shell.agent,
         mode,
-        srvHostExplicit ? std::string_view{srvHost} : std::string_view{yamlCfg.serverHost},
+        srvHostExplicit ? std::string_view{srvHost} : std::string_view{yamlCfg.server.host},
         srvPortExplicit ? srvPort : 0,
         resolveServerPassword(agentPassword, yamlCfg)
     );
@@ -641,29 +641,29 @@ static bool validateStartupConfig(
 static int runTrainMode(const StartupInputs& in, const agentxx::client::TrainingModeOptions& opts) {
     // 训练模式需要 训练/评分/优化 三个模型, 任一缺失即引导退出
     // (避免无效模型进入 BaseAgent 构造断言 abort 崩溃)
-    if (!in.requireModel(in.yaml().useModelTrain, "train model")
-        || !in.requireModel(in.yaml().useModelTrainScorer, "train scorer model")
-        || !in.requireModel(in.yaml().useModelTrainOptimizer, "train ooptimizer model")) {
+    if (!in.requireModel(in.yaml().model.useTrain, "train model")
+        || !in.requireModel(in.yaml().model.useTrainScorer, "train scorer model")
+        || !in.requireModel(in.yaml().model.useTrainOptimizer, "train ooptimizer model")) {
         return 1;
     }
-    auto config         = buildTrainConfig(in, in.yaml().useModelTrain);
-    auto scorerConfig   = buildTrainConfig(in, in.yaml().useModelTrainScorer);
-    auto optimizerConfig = buildTrainConfig(in, in.yaml().useModelTrainOptimizer);
+    auto config         = buildTrainConfig(in, in.yaml().model.useTrain);
+    auto scorerConfig   = buildTrainConfig(in, in.yaml().model.useTrainScorer);
+    auto optimizerConfig = buildTrainConfig(in, in.yaml().model.useTrainOptimizer);
     runTrainingMode(config, scorerConfig, optimizerConfig, opts);
     return 0;
 }
 
 /// ACP stdio 服务模式: 完整加载服务端运行时 (含插件列表), 再起 ACP 服务线程
 static int runAcpMode(const StartupInputs& in) {
-    if (!in.requireModel(in.yaml().useModelAcp, "ACP model")) {
+    if (!in.requireModel(in.yaml().model.useAcp, "ACP model")) {
         return 1;
     }
 
     auto config = buildRuntimeConfigBase(in.resolvedDataDir, in.yaml(), resolveStartupPath);
     config->workDir = in.resolvedWorkDir;
     applyQuietLogPrintConfig(*config);
-    applyModelToConfig(config, in.yaml().models, in.yaml().useModelAcp);
-    applySubagentModelToConfig(config, in.yaml().models, in.yaml().useModelSubagent);
+    applyModelToConfig(config, in.yaml().model.list, in.yaml().model.useAcp);
+    applySubagentModelToConfig(config, in.yaml().model.list, in.yaml().model.useSubagent);
     // 服务端运行时加载 (MCP/Skill/Memory/权限/子代理) + 插件列表: ACP 模式下
     // agent 运行在独立进程 (分离进程启动), 与 server/tui 模式一致需要完整加载;
     // 曾缺失导致 acp 启动的 agent 不加载任何插件
@@ -869,7 +869,7 @@ static int dumpConfigAndExit(const StartupInputs& in, bool clientOnly) {
         XX_OUT("  {}\n", line);
     }
 
-    if (!resolveModelConfig(yamlCfg.models, yamlCfg.useModelDefault).isValid()) {
+    if (!resolveModelConfig(yamlCfg.model.list, yamlCfg.model.useDefault).isValid()) {
         XX_OUT("\n[assembly snapshot skipped] no usable default model configured "
                "(see `model.list` / `model.use` above)\n");
         // 配置有致命问题时以非零码退出, 便于在脚本/CI 中当作配置校验使用
@@ -986,9 +986,9 @@ static std::optional<int> loadStartupConfig(
     // - 数据子路径: {dataDir}/sqlite/global.db (全局设置),
     //   {dataDir}/sqlite/sessions/{sessionId}/ (会话数据),
     //   {dataDir}/sqlite/codegraph/... (CodeGraph 索引)
-    out.resolvedDataDir = resolveDataDirValue(yamlCfg.dataDir);
-    if (!yamlCfg.dataDir.empty()) {
-        if (yamlCfg.dataDir == agentxx::agent::AgentConfigStatic::kDefaultDataDirKey) {
+    out.resolvedDataDir = resolveDataDirValue(yamlCfg.basic.dataDir);
+    if (!yamlCfg.basic.dataDir.empty()) {
+        if (yamlCfg.basic.dataDir == agentxx::agent::AgentConfigStatic::kDefaultDataDirKey) {
             XX_LOGI("[Config] data_dir: default -> {}", out.resolvedDataDir);
         } else {
             XX_LOGI("[Config] data_dir: {}", out.resolvedDataDir);
@@ -1000,8 +1000,8 @@ static std::optional<int> loadStartupConfig(
     // - 非空: 展开 `~`; 相对路径按程序工作目录解析为绝对路径
     // - 生效范围: permission Ask 默认放行规则 / filesystem 工具与权限校验的
     //   相对路径解析基准 / 命令执行子进程初始目录 / 插件 projectRoot
-    if (!yamlCfg.workDir.empty()) {
-        auto                  workDirExpanded = utilxx_base::expandUserHomePath(yamlCfg.workDir);
+    if (!yamlCfg.basic.workDir.empty()) {
+        auto                  workDirExpanded = utilxx_base::expandUserHomePath(yamlCfg.basic.workDir);
         std::filesystem::path wp{workDirExpanded};
         out.resolvedWorkDir
             = wp.is_absolute()
@@ -1014,19 +1014,19 @@ static std::optional<int> loadStartupConfig(
     // ask = 工作目录内允许/其他询问; all_ask = 全部询问; pass = 全部放行; deny = 全部拒绝
     XX_LOGI(
         "[Config] permission.mode: {} ({})",
-        agentxx::client::permissionModeName(yamlCfg.permissionMode),
-        agentxx::client::permissionModeDepict(yamlCfg.permissionMode)
+        agentxx::client::permissionModeName(yamlCfg.permission.mode),
+        agentxx::client::permissionModeDepict(yamlCfg.permission.mode)
     );
-    if (!yamlCfg.permissionAllowPaths.empty()) {
+    if (!yamlCfg.permission.whitelist.empty()) {
         XX_LOGI(
             "[Config] permission.whitelist (always allowed): {}",
-            yamlCfg.permissionAllowPaths.size()
+            yamlCfg.permission.whitelist.size()
         );
     }
-    if (!yamlCfg.permissionDenyPaths.empty()) {
+    if (!yamlCfg.permission.blacklist.empty()) {
         XX_LOGI(
             "[Config] permission.blacklist (always denied): {}",
-            yamlCfg.permissionDenyPaths.size()
+            yamlCfg.permission.blacklist.size()
         );
     }
     return std::nullopt;
@@ -1039,7 +1039,7 @@ static int runJsonlMode(
     const StartupInputs&                                  in,
     const std::shared_ptr<agentxx::agent::AgentConfig>&   config
 ) {
-    if (!in.requireModel(in.yaml().useModelDefault, "default model")) {
+    if (!in.requireModel(in.yaml().model.useDefault, "default model")) {
         return 1;
     }
     // 与 cli 模式一致: 关闭工具调用/消息正文的日志打印, 让 stderr 只剩诊断信息
@@ -1054,7 +1054,7 @@ static int runServerMode(
     const StartupInputs&                                in,
     const std::shared_ptr<agentxx::agent::AgentConfig>& config
 ) {
-    if (!in.requireModel(in.yaml().useModelDefault, "default model")) {
+    if (!in.requireModel(in.yaml().model.useDefault, "default model")) {
         return 1;
     }
     applyQuietLogPrintConfig(*config);
@@ -1062,7 +1062,7 @@ static int runServerMode(
     auto agent = std::make_shared<agentxx::agent::CodeAgent>(config);
     // 监听地址: 命令行 `--host` 优先, 否则用配置 `server.host` (默认 0.0.0.0)
     const std::string listenHost
-        = in.srvHostExplicit ? in.srvHost : in.yaml().serverHost;
+        = in.srvHostExplicit ? in.srvHost : in.yaml().server.host;
     // server 形态的默认端口是固定的 (其余形态随机)
     const uint16_t listenPort
         = in.srvPortExplicit ? in.srvPort : agentxx::control::kServerDefaultPort;
@@ -1072,7 +1072,7 @@ static int runServerMode(
     srvCfg.http.port    = listenPort;
     // 空密码时由 AgentServer 自己生成一枚并写日志 (与旧行为一致)
     srvCfg.password         = in.agentPassword;
-    srvCfg.agentServerPublic = in.yaml().serverAgentPublic;
+    srvCfg.agentServerPublic = in.yaml().server.agentPublic;
     // 主程序 (agent 节点容器): WS 服务与控制面都挂在它上面
     auto host   = createAgentHost(agent);
     auto server = std::make_shared<agentxx::agent::io::AgentServer>(host, srvCfg);
@@ -1598,7 +1598,7 @@ Options:
     // ======================== 同一进程内 client + agent 模式 ========================
     // client 和 agent 在同一个进程中，使用线程间数据交互
     // (remote 模式已在上面 return, 此处为本地 tui/cli, 均需本地模型)
-    if (!in.requireModel(in.yaml().useModelDefault, "default model")) {
+    if (!in.requireModel(in.yaml().model.useDefault, "default model")) {
         return 1;
     }
     utilxx_base::LogDispatcher::instance().removeSink(defaultLogSink);

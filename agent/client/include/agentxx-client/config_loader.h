@@ -6,6 +6,7 @@
 #include "utilxx_base/log.h"
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -41,14 +42,52 @@ inline constexpr std::string_view permissionModeDepict(agent::PermissionMode mod
     return "ask";
 }
 
-struct YamlAppConfig {
-    // 成员按对齐/尺寸从大到小排列, 减少结构体内填充字节
-    std::string useModelDefault;
-    std::string useModelSubagent;
-    std::string useModelAcp;
-    std::string useModelTrain;
-    std::string useModelTrainScorer;
-    std::string useModelTrainOptimizer;
+/// 模型段 (`model.*`): 可用模型列表与各用途模型名
+struct YamlModelConfig {
+    /// 可用模型表 (yaml `model.list`; key = 模型名)
+    std::map<std::string, agent::ModelConfig> list;
+    std::string                               useDefault;
+    std::string                               useSubagent;
+    std::string                               useAcp;
+    std::string                               useTrain;
+    std::string                               useTrainScorer;
+    std::string                               useTrainOptimizer;
+};
+
+/// 插件段 (`plugin.*`): 插件列表、挂载策略与工作池线程数
+struct YamlPluginConfig {
+    /// 插件配置 (yaml `plugin.list` 列表项: path / enabled / sides / args / config)
+    /// - path: 插件动态库路径 或 插件目录 (含 plugin.yaml 时按清单分派)
+    ///   特殊前缀 `builtin://<name>` 表示内置编译插件 (无需外部文件)
+    /// - enabled: 默认 true; sides: 运行端列表 (agent / client; 不写 = 两端都挂载);
+    ///   args: 自定义参数 (预留, 存留供查询);
+    ///   config: 插件配置文件所在目录或文件路径 (可指向文件/目录)
+    std::vector<agent::PluginConfig> list;
+    /// 本会话的插件挂载策略 (yaml `plugin.mount`; 默认 all = 挂载全部已加载插件)
+    agent::PluginMountPolicy mountPolicy = agent::PluginMountPolicy::All;
+    std::vector<std::string> mountList;
+    utilxx_base::Json        mountArgs;
+    /// 插件工作池线程数 (yaml `plugin.thread_pool_workers`; 默认 3)
+    /// - **两端共用**: 客户端建自己的插件管理器时读同一个值
+    size_t                   threadPoolWorkers = 3;
+};
+
+/// MCP 段 (`mcp.*`): MCP 服务器配置 (key 为命名空间)
+struct YamlMcpConfig {
+    /// MCP 服务器配置 (yaml `mcp.list` 列表项, key 为命名空间)
+    /// - timeout 字段按秒配置, 0 = 不限制, 未配置默认 120 秒
+    std::map<std::string, agent::McpServerConfig> list;
+};
+
+/// 路径列表段 (`skill.list` / `memory.list`): 技能目录与上下文文件
+struct YamlPathConfig {
+    std::vector<std::string> skillDirs;
+    std::vector<std::string> memoryFiles;
+};
+
+/// 顶层基础选项 (`data_dir` / `work_dir` / `language` / `subagent.enable` /
+/// `worktree.enable` / `dev_mode`)
+struct YamlBasicConfig {
     /// 统一数据根目录 (yaml `data_dir`, 支持 `~`/环境变量展开)
     /// - 为空表示不持久化: 设置/会话/codegraph 数据仅存内存 (BaseAgent 输出警告)
     /// - 特殊关键字 `default` (仅 tui/cli 模式): 使用当前系统数据目录
@@ -69,63 +108,10 @@ struct YamlAppConfig {
     /// - 为空 = 未配置: 由客户端连接时携带的界面语言决定会话语言
     /// - 非空 = 显式配置: 置 AgentConfig::languageExplicit, 客户端界面语言不再覆盖
     ///   (界面语言见设置库键 `tui.lang`)
-    std::string              language;
-    std::vector<std::string> skillDirPaths;
-    std::vector<std::string> memoryFilePaths;
-    /// 权限白名单: 始终放行的路径列表 (yaml `permission.whitelist`)
-    /// - 最长前缀匹配, 支持 * 通配符; 相对路径按程序工作目录解析
-    /// - 优先级高于模式默认规则 (如 deny 模式下白名单路径仍可访问)
-    std::vector<std::string> permissionAllowPaths;
-    /// 权限黑名单: 始终拒绝的路径列表 (yaml `permission.blacklist`)
-    /// - 与白名单同路径时黑名单优先 (后注册覆盖)
-    std::vector<std::string> permissionDenyPaths;
-    /// 插件配置 (yaml `plugins` 列表项: path / enabled / sides / args / config)
-    /// - path: 插件动态库路径 或 插件目录 (含 plugin.yaml 时按清单分派)
-    ///   特殊前缀 `builtin://<name>` 表示内置编译插件 (无需外部文件)
-    /// - enabled: 默认 true; sides: 运行端列表 (agent / client; 不写 = 两端都挂载);
-    ///   args: 自定义参数 (预留, 存留供查询);
-    ///   config: 插件配置文件所在目录或文件路径 (可指向文件/目录)
-    std::vector<agent::PluginConfig>          plugins;
-    /// 本会话的插件挂载策略 (yaml `plugin.mount`; 默认 all = 挂载全部已加载插件)
-    agent::PluginMountPolicy        pluginMountPolicy = agent::PluginMountPolicy::All;
-    std::vector<std::string>        pluginMountList;
-    utilxx_base::Json               pluginMountArgs;
-    /// 插件工作池线程数 (yaml `plugin.thread_pool_workers`; 默认 3)
-    /// - **两端共用**: 客户端建自己的插件管理器时读同一个值
-    size_t                          pluginThreadPoolWorkers = 3;
-    std::map<std::string, agent::ModelConfig> models;
-    /// MCP 服务器配置 (yaml `mcp` 列表项, key 为命名空间)
-    /// - timeout 字段按秒配置, 0 = 不限制, 未配置默认 120 秒
-    std::map<std::string, agent::McpServerConfig> mcpServers;
+    std::string language;
 
-    /// 权限询问处理模式 (yaml `permission.mode`: ask/all_ask/pass/deny, 默认 ask)
-    /// - ask:     当前工作目录内允许读写, 其他路径询问用户
-    /// - all_ask: 所有路径读写均询问用户
-    /// - pass:    全部放行, 不询问
-    /// - deny:    全部拒绝, 不询问
-    /// 服务端 CodeAgent 按模式注册文件系统读写规则; 客户端仅对仍到达的
-    /// 权限 INTERRUPT 作回退 (pass 放行 / deny 拒绝 / ask、all_ask 询问)
-    agent::PermissionMode permissionMode = agent::PermissionMode::Ask;
     /// subagent 总开关 (yaml `subagent.enable`, 默认 true)
     bool enableSubagent = true;
-    /// `watch` 的默认超时 (毫秒; yaml `event.wait_timeout_ms`, 0 = 不限)
-    int64_t eventWaitTimeoutMs = 0;
-    /// 无驱动端时是否允许事件自驱一轮 (yaml `event.allow_headless_turn`, 默认 false)
-    bool eventAllowHeadlessTurn = false;
-    /// `watch` 的默认投递模式 (yaml `event.delivery`, 默认 next-step)
-    std::string eventDelivery = "next-step";
-    /// 异步任务开关 (yaml `async_work.enable`, 默认 true)
-    /// - 关 = 模型委派同步执行, 插件提交被拒
-    bool enableAsyncWork = true;
-    /// 展示历史常驻条数上限 (yaml `session.view_window_messages`, 默认 400)
-    /// - 0 = 不淘汰; 仅在启用会话持久化时生效
-    int64_t sessionViewWindowMessages = 400;
-    /// 每个队列的并发额度 (yaml `async_work.max_concurrent`, 默认 3)
-    int64_t asyncWorkMaxConcurrent = 3;
-    /// 后台任务的权限询问/中断策略 (yaml `async_work.interrupt_policy`, 默认 bubble)
-    std::string asyncWorkInterruptPolicy = "bubble";
-    /// 后台任务会话是否写入磁盘 (yaml `async_work.session_store`, 默认 true)
-    bool asyncWorkSessionStore = true;
     /// git worktree 模式开关 (yaml `worktree.enable`, 默认 false)
     /// - 开启后注册 agentxx_git_worktree 工具 + 注入行为提示词, 模型在代码
     ///   修改任务开始时创建独立 worktree 并绑定会话 (详见
@@ -136,22 +122,89 @@ struct YamlAppConfig {
     /// - 启动时读取后冻结 (镜像到 AgentConfigStatic::devMode), 只控制记录收集,
     ///   不改变任何行为
     bool devMode = false;
+};
 
+/// 权限段 (`permission.*`): 询问处理模式与白名单/黑名单
+struct YamlPermissionConfig {
+    /// 权限白名单: 始终放行的路径列表 (yaml `permission.whitelist`)
+    /// - 最长前缀匹配, 支持 * 通配符; 相对路径按程序工作目录解析
+    /// - 优先级高于模式默认规则 (如 deny 模式下白名单路径仍可访问)
+    std::vector<std::string> whitelist;
+    /// 权限黑名单: 始终拒绝的路径列表 (yaml `permission.blacklist`)
+    /// - 与白名单同路径时黑名单优先 (后注册覆盖)
+    std::vector<std::string> blacklist;
+    /// 权限询问处理模式 (yaml `permission.mode`: ask/all_ask/pass/deny, 默认 ask)
+    /// - ask:     当前工作目录内允许读写, 其他路径询问用户
+    /// - all_ask: 所有路径读写均询问用户
+    /// - pass:    全部放行, 不询问
+    /// - deny:    全部拒绝, 不询问
+    /// 服务端 CodeAgent 按模式注册文件系统读写规则; 客户端仅对仍到达的
+    /// 权限 INTERRUPT 作回退 (pass 放行 / deny 拒绝 / ask、all_ask 询问)
+    agent::PermissionMode mode = agent::PermissionMode::Ask;
+};
+
+/// 事件中心段 (`event.*`): watch 的默认超时、自驱开关与投递模式
+struct YamlEventConfig {
+    /// `watch` 的默认超时 (毫秒; yaml `event.wait_timeout_ms`, 0 = 不限)
+    int64_t waitTimeoutMs = 0;
+    /// 无驱动端时是否允许事件自驱一轮 (yaml `event.allow_headless_turn`, 默认 false)
+    bool allowHeadlessTurn = false;
+    /// `watch` 的默认投递模式 (yaml `event.delivery`, 默认 next-step)
+    std::string delivery = "next-step";
+};
+
+/// 会话段 (`session.*`): 展示历史常驻条数上限
+struct YamlSessionConfig {
+    /// 展示历史常驻条数上限 (yaml `session.view_window_messages`, 默认 400)
+    /// - 0 = 不淘汰; 仅在启用会话持久化时生效
+    int64_t viewWindowMessages = 400;
+};
+
+/// 后台任务段 (`async_work.*`): 开关、并发额度、中断策略与写入磁盘
+struct YamlAsyncWorkConfig {
+    /// 每个队列的并发额度 (yaml `async_work.max_concurrent`, 默认 3)
+    int64_t maxConcurrent = 3;
+    /// 后台任务的权限询问/中断策略 (yaml `async_work.interrupt_policy`, 默认 bubble)
+    std::string interruptPolicy = "bubble";
+    /// 异步任务开关 (yaml `async_work.enable`, 默认 true)
+    /// - 关 = 模型委派同步执行, 插件提交被拒
+    bool enable = true;
+    /// 后台任务会话是否写入磁盘 (yaml `async_work.session_store`, 默认 true)
+    bool sessionStore = true;
+};
+
+/// 服务段 (`server.*`): 监听地址与 `/agent` 服务凭据
+struct YamlServerConfig {
     /// 服务监听地址 (yaml `server.host`, 默认 `0.0.0.0`)
     /// - 整个服务共用一个地址: HTTP 控制面 (`/cli`、`/mcp`、`/active`) 与 `/agent`
     /// - 命令行 `--host` 优先
-    std::string serverHost = "0.0.0.0";
+    std::string host = "0.0.0.0";
 
     /// `/agent` 的长期凭据 (yaml `server.agentServer.password`)
     /// - 也是控制面的长期凭据 (本机来源不需要)
     /// - 空 = 启动时随机生成一枚并只在日志里出现一次
     /// - 命令行 `--password` 优先
-    std::string serverAgentPassword;
+    std::string agentPassword;
 
     /// `/agent` 是否允许非本机连接 (yaml `server.agentServer.public`, 默认 false)
     /// - `false`: 非本机连接直接拒绝 (与密码对不对无关)
     /// - 控制面 (`/cli`、`/mcp`、`/active`) 不受它影响
-    bool serverAgentPublic = false;
+    bool agentPublic = false;
+};
+
+/// 应用配置 (yaml `agentxx-config.yaml` 解析结果): 按 yaml 段分组
+/// - 各段成员的默认值写在各自结构体里 (未配置时的取值只有这一份)
+struct YamlAppConfig {
+    YamlModelConfig      model;
+    YamlPluginConfig     plugin;
+    YamlMcpConfig        mcp;
+    YamlPathConfig       paths;
+    YamlBasicConfig      basic;
+    YamlPermissionConfig permission;
+    YamlEventConfig      event;
+    YamlSessionConfig    session;
+    YamlAsyncWorkConfig  asyncWork;
+    YamlServerConfig     server;
 };
 
 /// 程序内置环境变量: 程序启动后的工作目录
@@ -190,15 +243,6 @@ std::string resolveEnvVars(
     const std::map<std::string, std::string>& overrideEnvVars
 );
 
-/// 加载单个配置文件为应用配置 (单层; 分层合并见 loadYamlConfigLayered)
-/// - 同样按新段结构规范化 (`model.list` / `plugin.list` / `*/list` + `overwrite`),
-///   解析层只读规范化后的形状
-YamlAppConfig loadYamlConfig(
-    std::string_view                          path,
-    const std::map<std::string, std::string>& dotEnvVars,
-    const std::map<std::string, std::string>& overrideEnvVars
-);
-
 /// 解析 yaml `data_dir` 配置值为绝对路径 (含 `~` 展开与相对路径按程序工作目录绝对化)
 /// - 空值返回空串 (表示不持久化数据)
 /// - `default` 关键字返回系统数据目录 (Linux/macOS: ~/.agentxx/,
@@ -214,7 +258,7 @@ std::string readYamlDataDirValue(
     const std::map<std::string, std::string>& overrideEnvVars
 );
 
-/// 合并加载 base + overlay 两个配置文件 (base 为底, overlay 覆盖, 路径为空表示该层不存在)
+/// yaml 层合并规则 (base 为底, overlay 覆盖)
 ///
 /// 配置结构 (列表型配置段统一为 `list:` + 可选 `overwrite:` 两键):
 /// ```yaml
@@ -260,13 +304,7 @@ std::string readYamlDataDirValue(
 /// - 列表段: 见上方 `list` / `overwrite` 结构 (`mode: merge` 时按键归并或追加去重)
 /// - 显式空值 (`key:` 无内容 = null) 视为该层未配置, 不参与覆盖
 /// - 列表归并保持 base 项在前, 结果顺序稳定 (便于日志与测试比对)
-YamlAppConfig loadYamlConfigLayered(
-    std::string_view                          basePath,
-    std::string_view                          overlayPath,
-    const std::map<std::string, std::string>& dotEnvVars,
-    const std::map<std::string, std::string>& overrideEnvVars
-);
-
+///
 /// 分层配置加载参数 (base 为底, overlay 覆盖)
 struct LayeredConfigOptions {
     /// 上层 (overlay) 配置路径; 默认 `agentxx-config.yaml`, 可经 `--config` 指定
@@ -276,6 +314,12 @@ struct LayeredConfigOptions {
     std::vector<std::string> overlayEnvPaths;
     /// `--env` 指定的覆盖式环境变量文件 (最高优先级; 空表示未指定)
     std::string overrideEnvPath;
+    /// 直接指定的 base 层配置文件路径 (测试/嵌入场景)
+    /// - 不设置时按 overlay 的 `data_dir` 规则查找 base 层
+    /// - 设置为空串表示没有 base 配置层
+    std::optional<std::string> baseConfigPathOverride;
+    /// 直接指定的 base 层 .env 文件路径 (只在 `baseConfigPathOverride` 有值时生效)
+    std::optional<std::string> baseEnvPathOverride;
 };
 
 /// 分层配置加载结果
@@ -309,6 +353,8 @@ struct LayeredConfigLoad {
 ///   overlay 未配置 `data_dir` (或 overlay 配置不存在) 时使用系统数据目录,
 ///   即程序工作目录无配置时直接加载数据目录下的配置
 /// - 只加载一层 base: base 配置内的 `data_dir` 不再向下查找
+/// - 设置了 `baseConfigPathOverride` 时不再按 `data_dir` 查找 base 层,
+///   直接读该路径 (空串 = 没有 base 配置层)
 /// - base 与 overlay 指向同一文件 (如 `--config <data_dir>/agentxx-config.yaml`) 时
 ///   只加载一次, 不重复合并
 /// - .env 变量: 内置变量 > `--env` > overlay .env > base .env (同名舍弃 base 值)

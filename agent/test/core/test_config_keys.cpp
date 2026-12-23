@@ -140,8 +140,8 @@ std::string joinList(const std::vector<std::string>& items, std::string_view sep
 /// 取指定名字的模型条目字段 (缺失返回 `<missing>`)
 template<typename F>
 std::string modelField(const YamlAppConfig& cfg, std::string_view name, F&& get) {
-    const auto it = cfg.models.find(std::string{name});
-    if (it == cfg.models.end()) {
+    const auto it = cfg.model.list.find(std::string{name});
+    if (it == cfg.model.list.end()) {
         return "<missing>";
     }
     return get(it->second);
@@ -159,7 +159,7 @@ KeyProbe modelProbe(F&& get) {
 template<typename F>
 KeyProbe pluginProbe(std::string_view path, F&& get) {
     return [path, get](const YamlAppConfig& cfg) -> std::string {
-        for (const auto& p : cfg.plugins) {
+        for (const auto& p : cfg.plugin.list) {
             if (p.path == path) {
                 return get(p);
             }
@@ -187,8 +187,8 @@ std::string pluginSidesText(const agentxx::agent::PluginSides& sides) {
 template<typename F>
 KeyProbe mcpProbe(std::string_view ns, F&& get) {
     return [ns, get](const YamlAppConfig& cfg) -> std::string {
-        const auto it = cfg.mcpServers.find(std::string{ns});
-        if (it == cfg.mcpServers.end()) {
+        const auto it = cfg.mcp.list.find(std::string{ns});
+        if (it == cfg.mcp.list.end()) {
             return "<missing>";
         }
         return get(it->second);
@@ -231,7 +231,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "",
          "cfg-keys-data",
          [](const YamlAppConfig& cfg) {
-             return cfg.dataDir;
+             return cfg.basic.dataDir;
          }}
     );
     out.push_back(
@@ -244,7 +244,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "",
          "cfg-keys-work",
          [](const YamlAppConfig& cfg) {
-             return cfg.workDir;
+             return cfg.basic.workDir;
          }}
     );
     out.push_back(
@@ -257,7 +257,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "",
          "zh-cn",
          [](const YamlAppConfig& cfg) {
-             return cfg.language;
+             return cfg.basic.language;
          }}
     );
     out.push_back(
@@ -270,7 +270,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "true",
          "false",
          [](const YamlAppConfig& cfg) {
-             return boolText(cfg.enableSubagent);
+             return boolText(cfg.basic.enableSubagent);
          }}
     );
     out.push_back(
@@ -283,7 +283,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "false",
          "true",
          [](const YamlAppConfig& cfg) {
-             return boolText(cfg.worktreeEnable);
+             return boolText(cfg.basic.worktreeEnable);
          }}
     );
     // ---- 事件中心 (yaml `event` 块) ----
@@ -297,7 +297,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "0",
          "5000",
          [](const YamlAppConfig& cfg) {
-             return std::to_string(cfg.eventWaitTimeoutMs);
+             return std::to_string(cfg.event.waitTimeoutMs);
          }}
     );
     out.push_back(
@@ -310,7 +310,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "false",
          "true",
          [](const YamlAppConfig& cfg) {
-             return boolText(cfg.eventAllowHeadlessTurn);
+             return boolText(cfg.event.allowHeadlessTurn);
          }}
     );
     out.push_back(
@@ -323,7 +323,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "next-step",
          "inject",
          [](const YamlAppConfig& cfg) {
-             return cfg.eventDelivery;
+             return cfg.event.delivery;
          }}
     );
     // ---- 异步任务 (yaml `async_work` 块) ----
@@ -337,7 +337,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "true",
          "false",
          [](const YamlAppConfig& cfg) {
-             return boolText(cfg.enableAsyncWork);
+             return boolText(cfg.asyncWork.enable);
          }}
     );
     out.push_back(
@@ -350,7 +350,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "3",
          "2",
          [](const YamlAppConfig& cfg) {
-             return std::to_string(cfg.asyncWorkMaxConcurrent);
+             return std::to_string(cfg.asyncWork.maxConcurrent);
          }}
     );
     out.push_back(
@@ -363,7 +363,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "bubble",
          "allow",
          [](const YamlAppConfig& cfg) {
-             return cfg.asyncWorkInterruptPolicy;
+             return cfg.asyncWork.interruptPolicy;
          }}
     );
     out.push_back(
@@ -376,7 +376,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "true",
          "false",
          [](const YamlAppConfig& cfg) {
-             return boolText(cfg.asyncWorkSessionStore);
+             return boolText(cfg.asyncWork.sessionStore);
          }}
     );
     out.push_back(
@@ -389,7 +389,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "400",
          "200",
          [](const YamlAppConfig& cfg) {
-             return std::to_string(cfg.sessionViewWindowMessages);
+             return std::to_string(cfg.session.viewWindowMessages);
          }}
     );
     out.push_back(
@@ -402,7 +402,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "false",
          "true",
          [](const YamlAppConfig& cfg) {
-             return boolText(cfg.devMode);
+             return boolText(cfg.basic.devMode);
          }}
     );
     // ---- 服务段 (yaml `server` 块) ----
@@ -417,7 +417,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "0.0.0.0",
          "127.0.0.1",
          [](const YamlAppConfig& cfg) {
-             return cfg.serverHost;
+             return cfg.server.host;
          }}
     );
     out.push_back(
@@ -430,7 +430,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "false",
          "true",
          [](const YamlAppConfig& cfg) {
-             return boolText(cfg.serverAgentPublic);
+             return boolText(cfg.server.agentPublic);
          }}
     );
     out.push_back(
@@ -443,7 +443,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "",
          "s3cret",
          [](const YamlAppConfig& cfg) {
-             return cfg.serverAgentPassword;
+             return cfg.server.agentPassword;
          }}
     );
     out.push_back(
@@ -456,7 +456,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "ask",
          "deny",
          [](const YamlAppConfig& cfg) {
-             return std::string{client::permissionModeName(cfg.permissionMode)};
+             return std::string{client::permissionModeName(cfg.permission.mode)};
          }}
     );
     out.push_back(
@@ -469,7 +469,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "",
          "/data/a|./b",
          [](const YamlAppConfig& cfg) {
-             return joinList(cfg.permissionAllowPaths);
+             return joinList(cfg.permission.whitelist);
          }}
     );
     out.push_back(
@@ -482,7 +482,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "",
          "./secret",
          [](const YamlAppConfig& cfg) {
-             return joinList(cfg.permissionDenyPaths);
+             return joinList(cfg.permission.blacklist);
          }}
     );
     out.push_back(
@@ -495,7 +495,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "",
          "./skills|./more",
          [](const YamlAppConfig& cfg) {
-             return joinList(cfg.skillDirPaths);
+             return joinList(cfg.paths.skillDirs);
          }}
     );
     out.push_back(
@@ -508,7 +508,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "",
          "./AGENTS.md",
          [](const YamlAppConfig& cfg) {
-             return joinList(cfg.memoryFilePaths);
+             return joinList(cfg.paths.memoryFiles);
          }}
     );
 
@@ -523,7 +523,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "",
          "m1",
          [](const YamlAppConfig& cfg) {
-             return cfg.useModelDefault;
+             return cfg.model.useDefault;
          }}
     );
     out.push_back(
@@ -536,7 +536,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "",
          "m1",
          [](const YamlAppConfig& cfg) {
-             return cfg.useModelSubagent;
+             return cfg.model.useSubagent;
          }}
     );
     out.push_back(
@@ -549,7 +549,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "",
          "m1",
          [](const YamlAppConfig& cfg) {
-             return cfg.useModelAcp;
+             return cfg.model.useAcp;
          }}
     );
     out.push_back(
@@ -562,7 +562,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "",
          "m1",
          [](const YamlAppConfig& cfg) {
-             return cfg.useModelTrain;
+             return cfg.model.useTrain;
          }}
     );
     out.push_back(
@@ -575,7 +575,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "",
          "m1",
          [](const YamlAppConfig& cfg) {
-             return cfg.useModelTrainScorer;
+             return cfg.model.useTrainScorer;
          }}
     );
     out.push_back(
@@ -588,7 +588,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "",
          "m1",
          [](const YamlAppConfig& cfg) {
-             return cfg.useModelTrainOptimizer;
+             return cfg.model.useTrainOptimizer;
          }}
     );
 
@@ -604,7 +604,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "m9",
          [](const YamlAppConfig& cfg) {
              std::vector<std::string> names;
-             for (const auto& [name, mc] : cfg.models) {
+             for (const auto& [name, mc] : cfg.model.list) {
                  names.push_back(name);
              }
              std::sort(names.begin(), names.end());
@@ -882,7 +882,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "m3",
          [](const YamlAppConfig& cfg) {
              std::vector<std::string> names;
-             for (const auto& [name, mc] : cfg.models) {
+             for (const auto& [name, mc] : cfg.model.list) {
                  names.push_back(name);
              }
              std::sort(names.begin(), names.end());
@@ -900,7 +900,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "m2",
          [](const YamlAppConfig& cfg) {
              std::vector<std::string> names;
-             for (const auto& [name, mc] : cfg.models) {
+             for (const auto& [name, mc] : cfg.model.list) {
                  names.push_back(name);
              }
              std::sort(names.begin(), names.end());
@@ -919,7 +919,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "builtin://agentxx_filesystem",
          "builtin://agentxx_filesystem",
          [](const YamlAppConfig& cfg) {
-             return cfg.plugins.empty() ? std::string{"<empty>"} : cfg.plugins.front().path;
+             return cfg.plugin.list.empty() ? std::string{"<empty>"} : cfg.plugin.list.front().path;
          }}
     );
     out.push_back(
@@ -932,7 +932,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "<empty>",
          "builtin://agentxx_filesystem",
          [](const YamlAppConfig& cfg) {
-             return cfg.plugins.empty() ? std::string{"<empty>"} : cfg.plugins.front().path;
+             return cfg.plugin.list.empty() ? std::string{"<empty>"} : cfg.plugin.list.front().path;
          }}
     );
     out.push_back(
@@ -1012,7 +1012,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "0",
          "2",
          [](const YamlAppConfig& cfg) {
-             return std::to_string(static_cast<int>(cfg.pluginMountPolicy));
+             return std::to_string(static_cast<int>(cfg.plugin.mountPolicy));
          }}
     );
     out.push_back(
@@ -1025,11 +1025,11 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "<empty>",
          "example_plugin",
          [](const YamlAppConfig& cfg) {
-             if (cfg.pluginMountList.empty()) {
+             if (cfg.plugin.mountList.empty()) {
                  return std::string{"<empty>"};
              }
              std::string joined;
-             for (const auto& name : cfg.pluginMountList) {
+             for (const auto& name : cfg.plugin.mountList) {
                  if (!joined.empty()) {
                      joined += ',';
                  }
@@ -1049,17 +1049,17 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "<empty>",
          "example_plugin={\"k\":\"v\"}",
          [](const YamlAppConfig& cfg) {
-             if (cfg.pluginMountList.empty()) {
+             if (cfg.plugin.mountList.empty()) {
                  return std::string{"<empty>"};
              }
              std::string joined;
-             for (const auto& name : cfg.pluginMountList) {
+             for (const auto& name : cfg.plugin.mountList) {
                  if (!joined.empty()) {
                      joined += ',';
                  }
                  joined += name;
-                 if (cfg.pluginMountArgs.is_object() && cfg.pluginMountArgs.contains(name)) {
-                     const auto& args = cfg.pluginMountArgs[name];
+                 if (cfg.plugin.mountArgs.is_object() && cfg.plugin.mountArgs.contains(name)) {
+                     const auto& args = cfg.plugin.mountArgs[name];
                      if (!args.is_null()) {
                          joined += "=" + args.dump();
                      }
@@ -1078,7 +1078,7 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "3",
          "2",
          [](const YamlAppConfig& cfg) {
-             return std::to_string(cfg.pluginThreadPoolWorkers);
+             return std::to_string(cfg.plugin.threadPoolWorkers);
          }}
     );
 
@@ -1093,8 +1093,8 @@ std::vector<ConfigKeyEntry> configKeyEntries() {
          "http://127.0.0.1:9/sse",
          "http://127.0.0.1:9/sse",
          [](const YamlAppConfig& cfg) {
-             const auto it = cfg.mcpServers.find("tools");
-             return it == cfg.mcpServers.end() ? std::string{"<missing>"} : it->second.url;
+             const auto it = cfg.mcp.list.find("tools");
+             return it == cfg.mcp.list.end() ? std::string{"<missing>"} : it->second.url;
          }}
     );
     out.push_back(
@@ -1219,16 +1219,17 @@ void writeYaml(const fs::path& path, std::string_view text) {
 }
 
 YamlAppConfig loadSingle(const fs::path& yamlPath) {
-    return agentxx::client::loadYamlConfig(utilxx_base::pathToUtf8Generic(yamlPath), {}, {});
+    agentxx::client::LayeredConfigOptions opts;
+    opts.overlayConfigPath      = utilxx_base::pathToUtf8Generic(yamlPath);
+    opts.baseConfigPathOverride = std::string{};
+    return agentxx::client::loadLayeredConfig(opts).cfg;
 }
 
 YamlAppConfig loadLayered(const fs::path& basePath, const fs::path& overlayPath) {
-    return agentxx::client::loadYamlConfigLayered(
-        utilxx_base::pathToUtf8Generic(basePath),
-        utilxx_base::pathToUtf8Generic(overlayPath),
-        {},
-        {}
-    );
+    agentxx::client::LayeredConfigOptions opts;
+    opts.overlayConfigPath      = utilxx_base::pathToUtf8Generic(overlayPath);
+    opts.baseConfigPathOverride = utilxx_base::pathToUtf8Generic(basePath);
+    return agentxx::client::loadLayeredConfig(opts).cfg;
 }
 
 /// 单条键校验: 默认值与样例值各比对一次

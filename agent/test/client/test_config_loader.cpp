@@ -32,6 +32,83 @@ using namespace agentxx::client;
 
 namespace fs = std::filesystem;
 
+namespace {
+/// 测试辅助: 把变量表写成临时 .env 文件 (空表返回空串)
+/// - 旧的显式两层加载入口已删除, 测试统一经 loadLayeredConfig 加载;
+///   表里的变量先落成 .env 文件, 与生产走同一条读取路径
+std::string writeTestEnvFile(
+    const std::map<std::string, std::string>& vars,
+    std::string_view                          tag
+) {
+    if (vars.empty()) {
+        return {};
+    }
+    static int        seq  = 0;
+    auto              path = fs::temp_directory_path()
+                / fmt::format(
+                    "agentxx_config_loader_{}_{}_{}.env",
+                    tag,
+                    std::chrono::steady_clock::now().time_since_epoch().count(),
+                    seq++
+                );
+    std::ofstream ofs(path);
+    for (const auto& [key, value] : vars) {
+        ofs << key << "=" << value << "\n";
+    }
+    return path.generic_string();
+}
+
+/// 测试辅助: 清理临时 .env 文件
+void removeTestEnvFile(const std::string& path) {
+    if (path.empty()) {
+        return;
+    }
+    std::error_code ec;
+    fs::remove(path, ec);
+}
+} // namespace
+
+/// 测试辅助: 只加载单个 yaml 文件 (没有 base 层)
+static agentxx::client::YamlAppConfig loadYamlConfig(
+    std::string_view                          path,
+    const std::map<std::string, std::string>& dotEnvVars,
+    const std::map<std::string, std::string>& overrideEnvVars
+) {
+    LayeredConfigOptions opts;
+    opts.overlayConfigPath      = std::string{path};
+    opts.baseConfigPathOverride = std::string{};
+    const auto dotEnvPath       = writeTestEnvFile(dotEnvVars, "dot");
+    if (!dotEnvPath.empty()) {
+        opts.overlayEnvPaths.push_back(dotEnvPath);
+    }
+    opts.overrideEnvPath = writeTestEnvFile(overrideEnvVars, "ovr");
+    auto            loaded = agentxx::client::loadLayeredConfig(opts);
+    removeTestEnvFile(dotEnvPath);
+    removeTestEnvFile(opts.overrideEnvPath);
+    return loaded.cfg;
+}
+
+/// 测试辅助: 显式给出 base 与 overlay 两个文件的分层加载
+static agentxx::client::YamlAppConfig loadYamlConfigLayered(
+    std::string_view                          basePath,
+    std::string_view                          overlayPath,
+    const std::map<std::string, std::string>& dotEnvVars,
+    const std::map<std::string, std::string>& overrideEnvVars
+) {
+    LayeredConfigOptions opts;
+    opts.overlayConfigPath      = std::string{overlayPath};
+    opts.baseConfigPathOverride = std::string{basePath};
+    const auto dotEnvPath       = writeTestEnvFile(dotEnvVars, "dot");
+    if (!dotEnvPath.empty()) {
+        opts.overlayEnvPaths.push_back(dotEnvPath);
+    }
+    opts.overrideEnvPath = writeTestEnvFile(overrideEnvVars, "ovr");
+    auto            loaded = agentxx::client::loadLayeredConfig(opts);
+    removeTestEnvFile(dotEnvPath);
+    removeTestEnvFile(opts.overrideEnvPath);
+    return loaded.cfg;
+}
+
 // ---------------------------------------------------------------------------
 // 辅助: 写入临时 yaml 并加载
 // ---------------------------------------------------------------------------
@@ -46,7 +123,7 @@ static agentxx::client::YamlAppConfig loadYaml(std::string_view content) {
         std::ofstream ofs(path);
         ofs << content;
     }
-    auto            cfg = agentxx::client::loadYamlConfig(path.string(), {}, {});
+    auto            cfg = loadYamlConfig(path.string(), {}, {});
     std::error_code ec;
     fs::remove(path, ec);
     return cfg;
@@ -66,7 +143,7 @@ static agentxx::client::YamlAppConfig loadYamlWithDotEnv(
         std::ofstream ofs(path);
         ofs << content;
     }
-    auto            cfg = agentxx::client::loadYamlConfig(path.string(), dotEnvVars, {});
+    auto            cfg = loadYamlConfig(path.string(), dotEnvVars, {});
     std::error_code ec;
     fs::remove(path, ec);
     return cfg;
@@ -126,45 +203,45 @@ private:
 void test_permission_mode_default_ask() {
     // 未配置 permission 块: 默认 Ask (工作目录内允许, 其他询问)
     auto cfg = loadYaml("data_dir: default\n");
-    XX_TEST_EXPECT_TRUE(cfg.permissionMode == agent::PermissionMode::Ask);
+    XX_TEST_EXPECT_TRUE(cfg.permission.mode == agent::PermissionMode::Ask);
 }
 
 void test_permission_mode_ask() {
     auto cfg = loadYaml("permission:\n  mode: ask\n");
-    XX_TEST_EXPECT_TRUE(cfg.permissionMode == agent::PermissionMode::Ask);
+    XX_TEST_EXPECT_TRUE(cfg.permission.mode == agent::PermissionMode::Ask);
 }
 
 void test_permission_mode_all_ask() {
     auto cfg = loadYaml("permission:\n  mode: all_ask\n");
-    XX_TEST_EXPECT_TRUE(cfg.permissionMode == agent::PermissionMode::AllAsk);
+    XX_TEST_EXPECT_TRUE(cfg.permission.mode == agent::PermissionMode::AllAsk);
 }
 
 void test_permission_mode_pass() {
     auto cfg = loadYaml("permission:\n  mode: pass\n");
-    XX_TEST_EXPECT_TRUE(cfg.permissionMode == agent::PermissionMode::Pass);
+    XX_TEST_EXPECT_TRUE(cfg.permission.mode == agent::PermissionMode::Pass);
 }
 
 void test_permission_mode_deny() {
     auto cfg = loadYaml("permission:\n  mode: deny\n");
-    XX_TEST_EXPECT_TRUE(cfg.permissionMode == agent::PermissionMode::Deny);
+    XX_TEST_EXPECT_TRUE(cfg.permission.mode == agent::PermissionMode::Deny);
 }
 
 void test_permission_mode_case_insensitive() {
     // 忽略大小写: PASS / Ask / ALL_ASK / Deny 均合法
     auto cfg = loadYaml("permission:\n  mode: PASS\n");
-    XX_TEST_EXPECT_TRUE(cfg.permissionMode == agent::PermissionMode::Pass);
+    XX_TEST_EXPECT_TRUE(cfg.permission.mode == agent::PermissionMode::Pass);
     cfg = loadYaml("permission:\n  mode: Ask\n");
-    XX_TEST_EXPECT_TRUE(cfg.permissionMode == agent::PermissionMode::Ask);
+    XX_TEST_EXPECT_TRUE(cfg.permission.mode == agent::PermissionMode::Ask);
     cfg = loadYaml("permission:\n  mode: ALL_ASK\n");
-    XX_TEST_EXPECT_TRUE(cfg.permissionMode == agent::PermissionMode::AllAsk);
+    XX_TEST_EXPECT_TRUE(cfg.permission.mode == agent::PermissionMode::AllAsk);
     cfg = loadYaml("permission:\n  mode: Deny\n");
-    XX_TEST_EXPECT_TRUE(cfg.permissionMode == agent::PermissionMode::Deny);
+    XX_TEST_EXPECT_TRUE(cfg.permission.mode == agent::PermissionMode::Deny);
 }
 
 void test_permission_mode_invalid_fallback() {
     // 非法值: 警告并回退默认 ask, 不崩溃
     auto cfg = loadYaml("permission:\n  mode: always\n");
-    XX_TEST_EXPECT_TRUE(cfg.permissionMode == agent::PermissionMode::Ask);
+    XX_TEST_EXPECT_TRUE(cfg.permission.mode == agent::PermissionMode::Ask);
 }
 
 void test_permission_mode_env_expand() {
@@ -178,14 +255,14 @@ void test_permission_mode_env_expand() {
         std::ofstream ofs(path);
         ofs << "permission:\n  mode: ${AGENTXX_TEST_PERM_MODE}\n";
     }
-    auto cfg = agentxx::client::loadYamlConfig(
+    auto cfg = loadYamlConfig(
         path.string(),
         {
             {"AGENTXX_TEST_PERM_MODE", "pass"}
     },
         {}
     );
-    XX_TEST_EXPECT_TRUE(cfg.permissionMode == agent::PermissionMode::Pass);
+    XX_TEST_EXPECT_TRUE(cfg.permission.mode == agent::PermissionMode::Pass);
     std::error_code ec;
     fs::remove(path, ec);
 }
@@ -206,24 +283,24 @@ void test_permission_lists_parse() {
       - "/home/user/.ssh"
 )");
     // 白名单
-    XX_TEST_EXPECT_EQ(cfg.permissionAllowPaths.size(), size_t{2});
-    if (cfg.permissionAllowPaths.size() == 2) {
-        XX_TEST_EXPECT_EQ(cfg.permissionAllowPaths[0], std::string("C:/work/trusted"));
-        XX_TEST_EXPECT_EQ(cfg.permissionAllowPaths[1], std::string("/home/user/shared/**"));
+    XX_TEST_EXPECT_EQ(cfg.permission.whitelist.size(), size_t{2});
+    if (cfg.permission.whitelist.size() == 2) {
+        XX_TEST_EXPECT_EQ(cfg.permission.whitelist[0], std::string("C:/work/trusted"));
+        XX_TEST_EXPECT_EQ(cfg.permission.whitelist[1], std::string("/home/user/shared/**"));
     }
     // 黑名单
-    XX_TEST_EXPECT_EQ(cfg.permissionDenyPaths.size(), size_t{2});
-    if (cfg.permissionDenyPaths.size() == 2) {
-        XX_TEST_EXPECT_EQ(cfg.permissionDenyPaths[0], std::string("C:/secret"));
-        XX_TEST_EXPECT_EQ(cfg.permissionDenyPaths[1], std::string("/home/user/.ssh"));
+    XX_TEST_EXPECT_EQ(cfg.permission.blacklist.size(), size_t{2});
+    if (cfg.permission.blacklist.size() == 2) {
+        XX_TEST_EXPECT_EQ(cfg.permission.blacklist[0], std::string("C:/secret"));
+        XX_TEST_EXPECT_EQ(cfg.permission.blacklist[1], std::string("/home/user/.ssh"));
     }
 }
 
 void test_permission_lists_absent() {
     // permission 块仅有 mode: 名单为空
     auto cfg = loadYaml("permission:\n  mode: deny\n");
-    XX_TEST_EXPECT_TRUE(cfg.permissionAllowPaths.empty());
-    XX_TEST_EXPECT_TRUE(cfg.permissionDenyPaths.empty());
+    XX_TEST_EXPECT_TRUE(cfg.permission.whitelist.empty());
+    XX_TEST_EXPECT_TRUE(cfg.permission.blacklist.empty());
 }
 
 void test_permission_lists_env_expand() {
@@ -236,10 +313,10 @@ void test_permission_lists_env_expand() {
     list:
       - "${AGENTXX_TEST_DENY_DIR}/secret"
 )");
-    XX_TEST_EXPECT_EQ(cfg.permissionAllowPaths.size(), size_t{1});
-    if (cfg.permissionAllowPaths.size() == 1) {
+    XX_TEST_EXPECT_EQ(cfg.permission.whitelist.size(), size_t{1});
+    if (cfg.permission.whitelist.size() == 1) {
         XX_TEST_EXPECT_TRUE(
-            cfg.permissionAllowPaths[0].find("${AGENTXX_TEST_ALLOW_DIR}") != std::string::npos
+            cfg.permission.whitelist[0].find("${AGENTXX_TEST_ALLOW_DIR}") != std::string::npos
         );
     }
 }
@@ -251,8 +328,8 @@ void test_permission_legacy_flat_keys_ignored() {
 permission_whitelist:
   - "/tmp/legacy"
 )");
-    XX_TEST_EXPECT_TRUE(cfg.permissionMode == agent::PermissionMode::Ask);
-    XX_TEST_EXPECT_TRUE(cfg.permissionAllowPaths.empty());
+    XX_TEST_EXPECT_TRUE(cfg.permission.mode == agent::PermissionMode::Ask);
+    XX_TEST_EXPECT_TRUE(cfg.permission.whitelist.empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -269,17 +346,17 @@ void test_mcp_parse_basic() {
       url: "http://127.0.0.1:8001/mcp"
       timeout: 30
 )");
-    XX_TEST_EXPECT_EQ(cfg.mcpServers.size(), size_t{2});
-    auto it = cfg.mcpServers.find("fs");
-    XX_TEST_EXPECT_TRUE(it != cfg.mcpServers.end());
-    if (it != cfg.mcpServers.end()) {
+    XX_TEST_EXPECT_EQ(cfg.mcp.list.size(), size_t{2});
+    auto it = cfg.mcp.list.find("fs");
+    XX_TEST_EXPECT_TRUE(it != cfg.mcp.list.end());
+    if (it != cfg.mcp.list.end()) {
         XX_TEST_EXPECT_EQ(it->second.url, std::string("http://127.0.0.1:8000/mcp"));
         // 未配置 timeout: 默认 120 秒
         XX_TEST_EXPECT_EQ(it->second.toolTimeout.count(), 120 * 1000);
     }
-    it = cfg.mcpServers.find("git");
-    XX_TEST_EXPECT_TRUE(it != cfg.mcpServers.end());
-    if (it != cfg.mcpServers.end()) {
+    it = cfg.mcp.list.find("git");
+    XX_TEST_EXPECT_TRUE(it != cfg.mcp.list.end());
+    if (it != cfg.mcp.list.end()) {
         XX_TEST_EXPECT_EQ(it->second.url, std::string("http://127.0.0.1:8001/mcp"));
         XX_TEST_EXPECT_EQ(it->second.toolTimeout.count(), 30 * 1000);
     }
@@ -293,9 +370,9 @@ void test_mcp_timeout_zero_unlimited() {
       url: "http://127.0.0.1:8000/mcp"
       timeout: 0
 )");
-    auto it  = cfg.mcpServers.find("fs");
-    XX_TEST_EXPECT_TRUE(it != cfg.mcpServers.end());
-    if (it != cfg.mcpServers.end()) {
+    auto it  = cfg.mcp.list.find("fs");
+    XX_TEST_EXPECT_TRUE(it != cfg.mcp.list.end());
+    if (it != cfg.mcp.list.end()) {
         XX_TEST_EXPECT_EQ(it->second.toolTimeout.count(), 0);
     }
 }
@@ -308,9 +385,9 @@ void test_mcp_timeout_invalid_fallback() {
       url: "http://127.0.0.1:8000/mcp"
       timeout: abc
 )");
-    auto it  = cfg.mcpServers.find("fs");
-    XX_TEST_EXPECT_TRUE(it != cfg.mcpServers.end());
-    if (it != cfg.mcpServers.end()) {
+    auto it  = cfg.mcp.list.find("fs");
+    XX_TEST_EXPECT_TRUE(it != cfg.mcp.list.end());
+    if (it != cfg.mcp.list.end()) {
         XX_TEST_EXPECT_EQ(it->second.toolTimeout.count(), 120 * 1000);
     }
 }
@@ -324,8 +401,8 @@ void test_mcp_missing_fields_skipped() {
     - url: "http://127.0.0.1:8001/mcp"
     - namespace: no-url
 )");
-    XX_TEST_EXPECT_EQ(cfg.mcpServers.size(), size_t{1});
-    XX_TEST_EXPECT_TRUE(cfg.mcpServers.contains("ok"));
+    XX_TEST_EXPECT_EQ(cfg.mcp.list.size(), size_t{1});
+    XX_TEST_EXPECT_TRUE(cfg.mcp.list.contains("ok"));
 }
 
 void test_mcp_env_expand() {
@@ -344,7 +421,7 @@ void test_mcp_env_expand() {
       timeout: ${AGENTXX_TEST_MCP_TIMEOUT}
 )";
     }
-    auto cfg = agentxx::client::loadYamlConfig(
+    auto cfg = loadYamlConfig(
         path.string(),
         {
             {"AGENTXX_TEST_MCP_NS",      "fs"                       },
@@ -356,9 +433,9 @@ void test_mcp_env_expand() {
     std::error_code ec;
     fs::remove(path, ec);
 
-    auto it = cfg.mcpServers.find("fs");
-    XX_TEST_EXPECT_TRUE(it != cfg.mcpServers.end());
-    if (it != cfg.mcpServers.end()) {
+    auto it = cfg.mcp.list.find("fs");
+    XX_TEST_EXPECT_TRUE(it != cfg.mcp.list.end());
+    if (it != cfg.mcp.list.end()) {
         XX_TEST_EXPECT_EQ(it->second.url, std::string("http://127.0.0.1:9000/mcp"));
         XX_TEST_EXPECT_EQ(it->second.toolTimeout.count(), 45 * 1000);
     }
@@ -370,10 +447,10 @@ void test_skill_parse() {
     - "C:/skills/skill_a"
     - "C:/skills/skill_b"
 )");
-    XX_TEST_EXPECT_EQ(cfg.skillDirPaths.size(), size_t{2});
-    if (cfg.skillDirPaths.size() == 2) {
-        XX_TEST_EXPECT_EQ(cfg.skillDirPaths[0], std::string("C:/skills/skill_a"));
-        XX_TEST_EXPECT_EQ(cfg.skillDirPaths[1], std::string("C:/skills/skill_b"));
+    XX_TEST_EXPECT_EQ(cfg.paths.skillDirs.size(), size_t{2});
+    if (cfg.paths.skillDirs.size() == 2) {
+        XX_TEST_EXPECT_EQ(cfg.paths.skillDirs[0], std::string("C:/skills/skill_a"));
+        XX_TEST_EXPECT_EQ(cfg.paths.skillDirs[1], std::string("C:/skills/skill_b"));
     }
 }
 
@@ -383,10 +460,10 @@ void test_memory_parse() {
     - "C:/memory/memory_a.md"
     - "C:/memory/memory_b.md"
 )");
-    XX_TEST_EXPECT_EQ(cfg.memoryFilePaths.size(), size_t{2});
-    if (cfg.memoryFilePaths.size() == 2) {
-        XX_TEST_EXPECT_EQ(cfg.memoryFilePaths[0], std::string("C:/memory/memory_a.md"));
-        XX_TEST_EXPECT_EQ(cfg.memoryFilePaths[1], std::string("C:/memory/memory_b.md"));
+    XX_TEST_EXPECT_EQ(cfg.paths.memoryFiles.size(), size_t{2});
+    if (cfg.paths.memoryFiles.size() == 2) {
+        XX_TEST_EXPECT_EQ(cfg.paths.memoryFiles[0], std::string("C:/memory/memory_a.md"));
+        XX_TEST_EXPECT_EQ(cfg.paths.memoryFiles[1], std::string("C:/memory/memory_b.md"));
     }
 }
 
@@ -405,16 +482,16 @@ void test_plugins_parse_basic() {
         foo: bar
         n: 42
 )");
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{2});
-    if (cfg.plugins.size() == 2) {
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{2});
+    if (cfg.plugin.list.size() == 2) {
         // 默认 enabled = true
-        XX_TEST_EXPECT_TRUE(cfg.plugins[0].enabled);
-        XX_TEST_EXPECT_EQ(cfg.plugins[0].path, std::string("/opt/plugins/my_plugin.so"));
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[0].enabled);
+        XX_TEST_EXPECT_EQ(cfg.plugin.list[0].path, std::string("/opt/plugins/my_plugin.so"));
         // enabled: false 生效
-        XX_TEST_EXPECT_FALSE(cfg.plugins[1].enabled);
-        XX_TEST_EXPECT_EQ(cfg.plugins[1].path, std::string("/opt/plugins/example_js"));
+        XX_TEST_EXPECT_FALSE(cfg.plugin.list[1].enabled);
+        XX_TEST_EXPECT_EQ(cfg.plugin.list[1].path, std::string("/opt/plugins/example_js"));
         // args 解析为 JSON 对象
-        auto& args = cfg.plugins[1].args;
+        auto& args = cfg.plugin.list[1].args;
         XX_TEST_EXPECT_TRUE(args.is_object());
         if (args.is_object()) {
             XX_TEST_EXPECT_EQ(args["foo"].get<std::string>(), std::string("bar"));
@@ -431,25 +508,25 @@ void test_plugins_missing_path_skipped() {
     - 123
     - path: "/opt/plugins/ok.so"
 )");
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{1});
-    if (cfg.plugins.size() == 1) {
-        XX_TEST_EXPECT_EQ(cfg.plugins[0].path, std::string("/opt/plugins/ok.so"));
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{1});
+    if (cfg.plugin.list.size() == 1) {
+        XX_TEST_EXPECT_EQ(cfg.plugin.list[0].path, std::string("/opt/plugins/ok.so"));
     }
     // 全注释的 plugins 段 (null): 解析为空列表
     cfg = loadYaml("plugin:\n  list:\n    # - path: \"/opt/plugins/x.so\"\n");
-    XX_TEST_EXPECT_TRUE(cfg.plugins.empty());
+    XX_TEST_EXPECT_TRUE(cfg.plugin.list.empty());
     // 未配置 plugins 段
     cfg = loadYaml("data_dir: default\n");
-    XX_TEST_EXPECT_TRUE(cfg.plugins.empty());
+    XX_TEST_EXPECT_TRUE(cfg.plugin.list.empty());
 }
 
 void test_plugins_env_expand() {
     // path 支持 ${VAR} 环境变量展开
     auto cfg = loadYaml("plugin:\n  list:\n    - path: \"${PLUGIN_DIR}/my_plugin.so\"\n");
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{1});
-    if (cfg.plugins.size() == 1) {
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{1});
+    if (cfg.plugin.list.size() == 1) {
         XX_TEST_EXPECT_EQ(
-            cfg.plugins[0].path,
+            cfg.plugin.list[0].path,
             std::string("${PLUGIN_DIR}/my_plugin.so") // 无对应环境变量: 保留原样
         );
     }
@@ -474,32 +551,32 @@ void test_plugins_sides_list() {
     - path: "/opt/p/scalar.so"
       sides: agent
 )");
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{7});
-    if (cfg.plugins.size() == 7) {
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{7});
+    if (cfg.plugin.list.size() == 7) {
         // 不写 sides: 两端都允许
-        XX_TEST_EXPECT_TRUE(cfg.plugins[0].sides.all());
-        XX_TEST_EXPECT_TRUE(cfg.plugins[0].sides.agent);
-        XX_TEST_EXPECT_TRUE(cfg.plugins[0].sides.client);
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[0].sides.all());
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[0].sides.agent);
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[0].sides.client);
 
         // [agent]: 只 agent 端
-        XX_TEST_EXPECT_TRUE(cfg.plugins[1].sides.agentOnly());
-        XX_TEST_EXPECT_FALSE(cfg.plugins[1].sides.client);
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[1].sides.agentOnly());
+        XX_TEST_EXPECT_FALSE(cfg.plugin.list[1].sides.client);
 
         // [client]: 只 client 端
-        XX_TEST_EXPECT_TRUE(cfg.plugins[2].sides.clientOnly());
-        XX_TEST_EXPECT_FALSE(cfg.plugins[2].sides.agent);
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[2].sides.clientOnly());
+        XX_TEST_EXPECT_FALSE(cfg.plugin.list[2].sides.agent);
 
         // 取值不区分大小写
-        XX_TEST_EXPECT_TRUE(cfg.plugins[3].sides.all());
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[3].sides.all());
 
         // 认不出的值忽略, 认出的照样生效
-        XX_TEST_EXPECT_TRUE(cfg.plugins[4].sides.agentOnly());
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[4].sides.agentOnly());
 
         // 一项都没认出 (没有 auto / both 这种写法): 按未声明处理
-        XX_TEST_EXPECT_TRUE(cfg.plugins[5].sides.all());
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[5].sides.all());
 
         // 写成标量被忽略: 按未声明处理
-        XX_TEST_EXPECT_TRUE(cfg.plugins[6].sides.all());
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[6].sides.all());
     }
 }
 
@@ -515,9 +592,9 @@ void test_model_max_concurrent_connections() {
       type: "openai"
       base_url: "http://127.0.0.1:8000/v1"
 )");
-    auto it  = cfg.models.find("m1");
-    XX_TEST_EXPECT_TRUE(it != cfg.models.end());
-    if (it != cfg.models.end()) {
+    auto it  = cfg.model.list.find("m1");
+    XX_TEST_EXPECT_TRUE(it != cfg.model.list.end());
+    if (it != cfg.model.list.end()) {
         XX_TEST_EXPECT_EQ(it->second.maxConcurrentConnections, size_t{5});
     }
 
@@ -529,9 +606,9 @@ void test_model_max_concurrent_connections() {
       base_url: "http://127.0.0.1:8000/v1"
       max_concurrent_connections: 3
 )");
-    it  = cfg.models.find("m2");
-    XX_TEST_EXPECT_TRUE(it != cfg.models.end());
-    if (it != cfg.models.end()) {
+    it  = cfg.model.list.find("m2");
+    XX_TEST_EXPECT_TRUE(it != cfg.model.list.end());
+    if (it != cfg.model.list.end()) {
         XX_TEST_EXPECT_EQ(it->second.maxConcurrentConnections, size_t{3});
     }
 
@@ -542,9 +619,9 @@ void test_model_max_concurrent_connections() {
       type: "openai"
       max_concurrent_connections: 0
 )");
-    it  = cfg.models.find("m3");
-    XX_TEST_EXPECT_TRUE(it != cfg.models.end());
-    if (it != cfg.models.end()) {
+    it  = cfg.model.list.find("m3");
+    XX_TEST_EXPECT_TRUE(it != cfg.model.list.end());
+    if (it != cfg.model.list.end()) {
         XX_TEST_EXPECT_EQ(it->second.maxConcurrentConnections, size_t{0});
     }
 
@@ -555,9 +632,9 @@ void test_model_max_concurrent_connections() {
       type: "openai"
       max_concurrent_connections: abc
 )");
-    it  = cfg.models.find("m4");
-    XX_TEST_EXPECT_TRUE(it != cfg.models.end());
-    if (it != cfg.models.end()) {
+    it  = cfg.model.list.find("m4");
+    XX_TEST_EXPECT_TRUE(it != cfg.model.list.end());
+    if (it != cfg.model.list.end()) {
         XX_TEST_EXPECT_EQ(it->second.maxConcurrentConnections, size_t{5});
     }
 }
@@ -571,9 +648,9 @@ void test_model_max_concurrent_connections() {
 void test_model_request_reasoning_summary() {
     // 未配置: 默认 true (sendThinking 开启时请求思考摘要)
     auto cfg = loadYaml("model:\n  list:\n    - name: m1\n      type: \"openai\"\n");
-    auto it  = cfg.models.find("m1");
-    XX_TEST_EXPECT_TRUE(it != cfg.models.end());
-    if (it != cfg.models.end()) {
+    auto it  = cfg.model.list.find("m1");
+    XX_TEST_EXPECT_TRUE(it != cfg.model.list.end());
+    if (it != cfg.model.list.end()) {
         XX_TEST_EXPECT_TRUE(it->second.requestReasoningSummary);
     }
 
@@ -585,9 +662,9 @@ void test_model_request_reasoning_summary() {
       send_thinking: true
       request_reasoning_summary: false
 )");
-    it  = cfg.models.find("m2");
-    XX_TEST_EXPECT_TRUE(it != cfg.models.end());
-    if (it != cfg.models.end()) {
+    it  = cfg.model.list.find("m2");
+    XX_TEST_EXPECT_TRUE(it != cfg.model.list.end());
+    if (it != cfg.model.list.end()) {
         XX_TEST_EXPECT_TRUE(it->second.sendThinking);
         XX_TEST_EXPECT_FALSE(it->second.requestReasoningSummary);
     }
@@ -600,9 +677,9 @@ void test_model_request_reasoning_summary() {
       send_thinking: true
       request_reasoning_summary: true
 )");
-    it  = cfg.models.find("m3");
-    XX_TEST_EXPECT_TRUE(it != cfg.models.end());
-    if (it != cfg.models.end()) {
+    it  = cfg.model.list.find("m3");
+    XX_TEST_EXPECT_TRUE(it != cfg.model.list.end());
+    if (it != cfg.model.list.end()) {
         XX_TEST_EXPECT_TRUE(it->second.requestReasoningSummary);
     }
 }
@@ -614,9 +691,9 @@ void test_model_request_reasoning_summary() {
 void test_model_multimodal_input() {
     // 未配置: 默认全 false, hasMultimodalInput() == false (向后兼容纯文本)
     auto cfg = loadYaml("model:\n  list:\n    - name: m1\n      type: \"openai\"\n");
-    auto it  = cfg.models.find("m1");
-    XX_TEST_EXPECT_TRUE(it != cfg.models.end());
-    if (it != cfg.models.end()) {
+    auto it  = cfg.model.list.find("m1");
+    XX_TEST_EXPECT_TRUE(it != cfg.model.list.end());
+    if (it != cfg.model.list.end()) {
         XX_TEST_EXPECT_FALSE(it->second.imageInput);
         XX_TEST_EXPECT_FALSE(it->second.audioInput);
         XX_TEST_EXPECT_FALSE(it->second.videoInput);
@@ -632,9 +709,9 @@ void test_model_multimodal_input() {
       audio_input: true
       video_input: false
 )");
-    it  = cfg.models.find("m2");
-    XX_TEST_EXPECT_TRUE(it != cfg.models.end());
-    if (it != cfg.models.end()) {
+    it  = cfg.model.list.find("m2");
+    XX_TEST_EXPECT_TRUE(it != cfg.model.list.end());
+    if (it != cfg.model.list.end()) {
         XX_TEST_EXPECT_TRUE(it->second.imageInput);
         XX_TEST_EXPECT_TRUE(it->second.audioInput);
         XX_TEST_EXPECT_FALSE(it->second.videoInput);
@@ -648,9 +725,9 @@ void test_model_multimodal_input() {
       type: "openai"
       video_input: true
 )");
-    it  = cfg.models.find("m3");
-    XX_TEST_EXPECT_TRUE(it != cfg.models.end());
-    if (it != cfg.models.end()) {
+    it  = cfg.model.list.find("m3");
+    XX_TEST_EXPECT_TRUE(it != cfg.model.list.end());
+    if (it != cfg.model.list.end()) {
         XX_TEST_EXPECT_FALSE(it->second.imageInput);
         XX_TEST_EXPECT_FALSE(it->second.audioInput);
         XX_TEST_EXPECT_TRUE(it->second.videoInput);
@@ -665,9 +742,9 @@ void test_model_multimodal_input() {
 void test_model_cache_control() {
     // 未配置: 默认关闭 (不认识的网关不会被 cache_control 字段打回)
     auto cfg = loadYaml("model:\n  list:\n    - name: m1\n      type: \"anthropic\"\n");
-    auto it  = cfg.models.find("m1");
-    XX_TEST_EXPECT_TRUE(it != cfg.models.end());
-    if (it != cfg.models.end()) {
+    auto it  = cfg.model.list.find("m1");
+    XX_TEST_EXPECT_TRUE(it != cfg.model.list.end());
+    if (it != cfg.model.list.end()) {
         XX_TEST_EXPECT_FALSE(it->second.cacheControl);
     }
 
@@ -678,9 +755,9 @@ void test_model_cache_control() {
       type: "anthropic"
       cache_control: true
 )");
-    it  = cfg.models.find("m2");
-    XX_TEST_EXPECT_TRUE(it != cfg.models.end());
-    if (it != cfg.models.end()) {
+    it  = cfg.model.list.find("m2");
+    XX_TEST_EXPECT_TRUE(it != cfg.model.list.end());
+    if (it != cfg.model.list.end()) {
         XX_TEST_EXPECT_TRUE(it->second.cacheControl);
     }
 
@@ -694,12 +771,12 @@ void test_model_cache_control() {
       type: "anthropic"
       cache_control: false
 )");
-    if (auto m3 = cfg.models.find("m3"); m3 != cfg.models.end()) {
+    if (auto m3 = cfg.model.list.find("m3"); m3 != cfg.model.list.end()) {
         XX_TEST_EXPECT_TRUE(m3->second.cacheControl);
     } else {
         XX_TEST_EXPECT_TRUE(false);
     }
-    if (auto m4 = cfg.models.find("m4"); m4 != cfg.models.end()) {
+    if (auto m4 = cfg.model.list.find("m4"); m4 != cfg.model.list.end()) {
         XX_TEST_EXPECT_FALSE(m4->second.cacheControl);
     } else {
         XX_TEST_EXPECT_TRUE(false);
@@ -724,9 +801,9 @@ void test_model_numeric_and_extra_config() {
         stream: true
         note: "hello"
 )");
-    auto it  = cfg.models.find("m1");
-    XX_TEST_EXPECT_TRUE(it != cfg.models.end());
-    if (it != cfg.models.end()) {
+    auto it  = cfg.model.list.find("m1");
+    XX_TEST_EXPECT_TRUE(it != cfg.model.list.end());
+    if (it != cfg.model.list.end()) {
         const auto& extra = it->second.extraConfig;
         XX_TEST_EXPECT_TRUE(extra.is_object());
         XX_TEST_EXPECT_TRUE(extra.contains("temperature"));
@@ -749,11 +826,11 @@ void test_model_numeric_and_extra_config() {
         depth: 0.5
         index_root: "/repo"
 )");
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{1});
-    if (!cfg.plugins.empty()) {
-        XX_TEST_EXPECT_TRUE(cfg.plugins[0].args.contains("depth"));
-        XX_TEST_EXPECT_TRUE(cfg.plugins[0].args["depth"].is_number_float());
-        XX_TEST_EXPECT_TRUE(cfg.plugins[0].args["depth"].get<double>() > 0.49);
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{1});
+    if (!cfg.plugin.list.empty()) {
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[0].args.contains("depth"));
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[0].args["depth"].is_number_float());
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[0].args["depth"].get<double>() > 0.49);
     }
 
     // 非法数值: 保留默认值 (不因 std::stoi 抛异常崩溃, 也不把 "16abc" 当 16)
@@ -766,9 +843,9 @@ void test_model_numeric_and_extra_config() {
       max_concurrent_connections: "3x"
       model_context_max_token: "1e5"
 )");
-    it  = cfg.models.find("m2");
-    XX_TEST_EXPECT_TRUE(it != cfg.models.end());
-    if (it != cfg.models.end()) {
+    it  = cfg.model.list.find("m2");
+    XX_TEST_EXPECT_TRUE(it != cfg.model.list.end());
+    if (it != cfg.model.list.end()) {
         XX_TEST_EXPECT_EQ(it->second.connectTimeoutSeconds, 30);
         XX_TEST_EXPECT_EQ(it->second.readChunkTimeoutSeconds, 60);
         XX_TEST_EXPECT_EQ(it->second.maxConcurrentConnections, size_t{5});
@@ -785,9 +862,9 @@ void test_model_numeric_and_extra_config() {
       max_concurrent_connections: 2
       model_context_max_token: 128000
 )");
-    it  = cfg.models.find("m3");
-    XX_TEST_EXPECT_TRUE(it != cfg.models.end());
-    if (it != cfg.models.end()) {
+    it  = cfg.model.list.find("m3");
+    XX_TEST_EXPECT_TRUE(it != cfg.model.list.end());
+    if (it != cfg.model.list.end()) {
         XX_TEST_EXPECT_EQ(it->second.connectTimeoutSeconds, 3);
         XX_TEST_EXPECT_EQ(it->second.readChunkTimeoutSeconds, 7);
         XX_TEST_EXPECT_EQ(it->second.maxConcurrentConnections, size_t{2});
@@ -803,7 +880,7 @@ void test_model_numeric_and_extra_config() {
 void test_plugins_empty_by_default() {
     // 未配置 plugins 段: 列表为空
     auto cfg = loadYaml("data_dir: default\n");
-    XX_TEST_EXPECT_TRUE(cfg.plugins.empty());
+    XX_TEST_EXPECT_TRUE(cfg.plugin.list.empty());
 }
 
 void test_plugin_name_form_removed() {
@@ -817,11 +894,11 @@ void test_plugin_name_form_removed() {
         load_cwd: true
         use_gitignore: false
 )");
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{1});
-    if (cfg.plugins.size() == 1) {
-        XX_TEST_EXPECT_EQ(cfg.plugins[0].path, std::string("builtin://agentxx_codegraph"));
-        XX_TEST_EXPECT_TRUE(cfg.plugins[0].enabled);
-        XX_TEST_EXPECT_TRUE(cfg.plugins[0].args.is_object());
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{1});
+    if (cfg.plugin.list.size() == 1) {
+        XX_TEST_EXPECT_EQ(cfg.plugin.list[0].path, std::string("builtin://agentxx_codegraph"));
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[0].enabled);
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[0].args.is_object());
     }
     // 同时提供 name + path: 正常加载 (name 字段被忽略, 仅 path 生效)
     cfg = loadYaml(R"(plugin:
@@ -830,10 +907,10 @@ void test_plugin_name_form_removed() {
       path: "/opt/plugins/agentxx_codegraph"
       enabled: true
 )");
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{1});
-    if (cfg.plugins.size() == 1) {
-        XX_TEST_EXPECT_EQ(cfg.plugins[0].path, std::string("/opt/plugins/agentxx_codegraph"));
-        XX_TEST_EXPECT_TRUE(cfg.plugins[0].enabled);
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{1});
+    if (cfg.plugin.list.size() == 1) {
+        XX_TEST_EXPECT_EQ(cfg.plugin.list[0].path, std::string("/opt/plugins/agentxx_codegraph"));
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[0].enabled);
     }
     // builtin:// 显式前缀等价于 name 简写
     cfg = loadYaml(R"(plugin:
@@ -841,9 +918,9 @@ void test_plugin_name_form_removed() {
     - path: builtin://agentxx_codegraph
       enabled: true
 )");
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{1});
-    if (cfg.plugins.size() == 1) {
-        XX_TEST_EXPECT_EQ(cfg.plugins[0].path, std::string("builtin://agentxx_codegraph"));
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{1});
+    if (cfg.plugin.list.size() == 1) {
+        XX_TEST_EXPECT_EQ(cfg.plugin.list[0].path, std::string("builtin://agentxx_codegraph"));
     }
 }
 
@@ -861,11 +938,11 @@ void test_plugin_args_paths_parse() {
           - "/path/to/project_a/third_party"
           - "**/generated/**"
 )");
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{1});
-    if (cfg.plugins.size() != 1) {
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{1});
+    if (cfg.plugin.list.size() != 1) {
         return;
     }
-    const auto& pc = cfg.plugins[0];
+    const auto& pc = cfg.plugin.list[0];
     XX_TEST_EXPECT_EQ(pc.path, std::string("/opt/plugins/agentxx_codegraph"));
     XX_TEST_EXPECT_TRUE(pc.args.is_object());
     if (pc.args.is_object() && pc.args.contains("paths")) {
@@ -902,11 +979,11 @@ void test_yaml_to_json_big_integer() {
       args:
         big_num: 10000000000
 )");
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{1});
-    if (cfg.plugins.size() == 1) {
-        XX_TEST_EXPECT_TRUE(cfg.plugins[0].args.contains("big_num"));
-        XX_TEST_EXPECT_TRUE(cfg.plugins[0].args["big_num"].is_number_integer());
-        XX_TEST_EXPECT_EQ(cfg.plugins[0].args["big_num"].get<long long>(), 10000000000LL);
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{1});
+    if (cfg.plugin.list.size() == 1) {
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[0].args.contains("big_num"));
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[0].args["big_num"].is_number_integer());
+        XX_TEST_EXPECT_EQ(cfg.plugin.list[0].args["big_num"].get<long long>(), 10000000000LL);
     }
 }
 
@@ -919,7 +996,7 @@ void test_url_decode() {
 void test_plugin_missing_path_skipped() {
     // path 缺失 (唯一必填字段): 跳过 (记警告)
     auto cfg = loadYaml("plugin:\n  list:\n    - enabled: true\n");
-    XX_TEST_EXPECT_TRUE(cfg.plugins.empty());
+    XX_TEST_EXPECT_TRUE(cfg.plugin.list.empty());
 }
 
 void test_plugin_args_env_expand() {
@@ -942,7 +1019,7 @@ void test_plugin_args_env_expand() {
           - "${AGENTXX_TEST_CG_IGNORE}"
 )";
     }
-    auto cfg = agentxx::client::loadYamlConfig(
+    auto cfg = loadYamlConfig(
         path.string(),
         {
             {"AGENTXX_TEST_CG_ENABLE", "true"                     },
@@ -954,11 +1031,11 @@ void test_plugin_args_env_expand() {
     std::error_code ec;
     fs::remove(path, ec);
 
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{1});
-    if (cfg.plugins.size() != 1) {
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{1});
+    if (cfg.plugin.list.size() != 1) {
         return;
     }
-    const auto& pc = cfg.plugins[0];
+    const auto& pc = cfg.plugin.list[0];
     XX_TEST_EXPECT_EQ(pc.path, std::string("/data/cg/proj/agentxx_codegraph"));
     XX_TEST_EXPECT_TRUE(pc.enabled);
     if (pc.args.is_object() && pc.args.contains("paths")) {
@@ -991,11 +1068,11 @@ void test_plugins_config_path_parse() {
       config: "./relative/config_dir"
     - path: "/opt/plugins/no_config.so"
 )");
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{3});
-    if (cfg.plugins.size() == 3) {
-        XX_TEST_EXPECT_EQ(cfg.plugins[0].configPath, std::string("/etc/my_plugin/config.yaml"));
-        XX_TEST_EXPECT_EQ(cfg.plugins[1].configPath, std::string("./relative/config_dir"));
-        XX_TEST_EXPECT_TRUE(cfg.plugins[2].configPath.empty());
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{3});
+    if (cfg.plugin.list.size() == 3) {
+        XX_TEST_EXPECT_EQ(cfg.plugin.list[0].configPath, std::string("/etc/my_plugin/config.yaml"));
+        XX_TEST_EXPECT_EQ(cfg.plugin.list[1].configPath, std::string("./relative/config_dir"));
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[2].configPath.empty());
     }
     // config 支持 ${VAR} 展开
     auto path = fs::temp_directory_path()
@@ -1011,7 +1088,7 @@ void test_plugins_config_path_parse() {
       config: "${AGENTXX_TEST_PLUGIN_CONFIG}/conf"
 )";
     }
-    auto cfg2 = agentxx::client::loadYamlConfig(
+    auto cfg2 = loadYamlConfig(
         path.string(),
         {
             {"AGENTXX_TEST_PLUGIN_CONFIG", "/data/plugin_cfg"}
@@ -1020,9 +1097,9 @@ void test_plugins_config_path_parse() {
     );
     std::error_code ec;
     fs::remove(path, ec);
-    XX_TEST_EXPECT_EQ(cfg2.plugins.size(), size_t{1});
-    if (cfg2.plugins.size() == 1) {
-        XX_TEST_EXPECT_EQ(cfg2.plugins[0].configPath, std::string("/data/plugin_cfg/conf"));
+    XX_TEST_EXPECT_EQ(cfg2.plugin.list.size(), size_t{1});
+    if (cfg2.plugin.list.size() == 1) {
+        XX_TEST_EXPECT_EQ(cfg2.plugin.list[0].configPath, std::string("/data/plugin_cfg/conf"));
     }
     // name 简写 + config 组合
     cfg = loadYaml(R"(plugin:
@@ -1030,10 +1107,10 @@ void test_plugins_config_path_parse() {
     - name: agentxx_planning
       config: "/tmp/planning_config"
 )");
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{1});
-    if (cfg.plugins.size() == 1) {
-        XX_TEST_EXPECT_EQ(cfg.plugins[0].path, std::string("builtin://agentxx_planning"));
-        XX_TEST_EXPECT_EQ(cfg.plugins[0].configPath, std::string("/tmp/planning_config"));
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{1});
+    if (cfg.plugin.list.size() == 1) {
+        XX_TEST_EXPECT_EQ(cfg.plugin.list[0].path, std::string("builtin://agentxx_planning"));
+        XX_TEST_EXPECT_EQ(cfg.plugin.list[0].configPath, std::string("/tmp/planning_config"));
     }
 }
 
@@ -1046,14 +1123,14 @@ void test_builtin_work_dir_default() {
     agentxx::client::setBuiltinEnvVar(agentxx::client::kBuiltinWorkDirEnv, "");
     auto cfg      = loadYaml("data_dir: ${AGENTXX_WORK_DIR}/agentxx-data\n");
     auto expected = (std::filesystem::current_path() / "agentxx-data").generic_string();
-    XX_TEST_EXPECT_EQ(cfg.dataDir, expected);
+    XX_TEST_EXPECT_EQ(cfg.basic.dataDir, expected);
 }
 
 void test_builtin_work_dir_inject() {
     // main 启动时注入的值生效
     agentxx::client::setBuiltinEnvVar(agentxx::client::kBuiltinWorkDirEnv, "C:/custom/work");
     auto cfg = loadYaml("data_dir: ${AGENTXX_WORK_DIR}/agentxx-data\n");
-    XX_TEST_EXPECT_EQ(cfg.dataDir, std::string("C:/custom/work/agentxx-data"));
+    XX_TEST_EXPECT_EQ(cfg.basic.dataDir, std::string("C:/custom/work/agentxx-data"));
 }
 
 void test_builtin_work_dir_priority() {
@@ -1068,25 +1145,25 @@ void test_builtin_work_dir_priority() {
         std::ofstream ofs(path);
         ofs << "data_dir: ${AGENTXX_WORK_DIR}/data\n";
     }
-    auto cfg = agentxx::client::loadYamlConfig(
+    auto cfg = loadYamlConfig(
         path.string(),
         {
             {"AGENTXX_WORK_DIR", "C:/from/dotenv"}
     },
         {}
     );
-    XX_TEST_EXPECT_EQ(cfg.dataDir, std::string("C:/builtin/work/data"));
+    XX_TEST_EXPECT_EQ(cfg.basic.dataDir, std::string("C:/builtin/work/data"));
 
     // 清除注入 (空值) 后回退惰性解析: 内置变量仍优先于 .env (值 = 当前工作目录)
     agentxx::client::setBuiltinEnvVar(agentxx::client::kBuiltinWorkDirEnv, "");
-    cfg = agentxx::client::loadYamlConfig(
+    cfg = loadYamlConfig(
         path.string(),
         {
             {"AGENTXX_WORK_DIR", "C:/from/dotenv"}
     },
         {}
     );
-    XX_TEST_EXPECT_EQ(cfg.dataDir, (std::filesystem::current_path() / "data").generic_string());
+    XX_TEST_EXPECT_EQ(cfg.basic.dataDir, (std::filesystem::current_path() / "data").generic_string());
 
     std::error_code ec;
     fs::remove(path, ec);
@@ -1096,7 +1173,7 @@ void test_builtin_exec_dir_inject() {
     // main 注入的可执行目录生效 (与 AGENTXX_WORK_DIR 独立)
     agentxx::client::setBuiltinEnvVar(agentxx::client::kBuiltinExecDirEnv, "C:/tools/agentxx/bin");
     auto cfg = loadYaml("data_dir: ${AGENTXX_EXEC_DIR}/data\n");
-    XX_TEST_EXPECT_EQ(cfg.dataDir, std::string("C:/tools/agentxx/bin/data"));
+    XX_TEST_EXPECT_EQ(cfg.basic.dataDir, std::string("C:/tools/agentxx/bin/data"));
     // 清理注入, 避免影响后续测试
     agentxx::client::setBuiltinEnvVar(agentxx::client::kBuiltinExecDirEnv, "");
 }
@@ -1110,13 +1187,13 @@ void test_builtin_exec_dir_uninjected_kept() {
     const char* cur    = curOpt ? curOpt->c_str() : nullptr;
     if (cur == nullptr) {
         // 变量被真正删除: 保留 ${VAR} 原样
-        XX_TEST_EXPECT_TRUE(cfg.dataDir.find("${AGENTXX_EXEC_DIR}") != std::string::npos);
+        XX_TEST_EXPECT_TRUE(cfg.basic.dataDir.find("${AGENTXX_EXEC_DIR}") != std::string::npos);
     } else if (*cur == '\0') {
         // 平台将变量置为空串: 展开结果为空串 (空串视为未定义)
-        XX_TEST_EXPECT_EQ(cfg.dataDir, std::string("/data"));
+        XX_TEST_EXPECT_EQ(cfg.basic.dataDir, std::string("/data"));
     } else {
         // 变量意外存在 (测试环境脏): 展开行为与真实环境一致
-        XX_TEST_EXPECT_EQ(cfg.dataDir, std::string(cur) + "/data");
+        XX_TEST_EXPECT_EQ(cfg.basic.dataDir, std::string(cur) + "/data");
     }
 }
 
@@ -1133,14 +1210,14 @@ void test_env_order_dotenv_over_system() {
             {"AGENTXX_TEST_ENV_ORDER", "from-dotenv"}
     }
     );
-    XX_TEST_EXPECT_EQ(cfg.dataDir, std::string("from-dotenv/data"));
+    XX_TEST_EXPECT_EQ(cfg.basic.dataDir, std::string("from-dotenv/data"));
 }
 
 void test_env_order_system_fallback() {
     // .env 未定义、系统环境变量有值: 取系统值
     SystemEnvGuard guard{"AGENTXX_TEST_ENV_ORDER", "from-system"};
     auto           cfg = loadYaml("data_dir: ${AGENTXX_TEST_ENV_ORDER}/data\n");
-    XX_TEST_EXPECT_EQ(cfg.dataDir, std::string("from-system/data"));
+    XX_TEST_EXPECT_EQ(cfg.basic.dataDir, std::string("from-system/data"));
 }
 
 void test_env_order_override_highest() {
@@ -1155,7 +1232,7 @@ void test_env_order_override_highest() {
         std::ofstream ofs(path);
         ofs << "data_dir: ${AGENTXX_TEST_ENV_ORDER}/data\n";
     }
-    auto cfg = agentxx::client::loadYamlConfig(
+    auto cfg = loadYamlConfig(
         path.string(),
         {
             {"AGENTXX_TEST_ENV_ORDER", "from-dotenv"}
@@ -1164,7 +1241,7 @@ void test_env_order_override_highest() {
     );
     std::error_code ec;
     fs::remove(path, ec);
-    XX_TEST_EXPECT_EQ(cfg.dataDir, std::string("from-override/data"));
+    XX_TEST_EXPECT_EQ(cfg.basic.dataDir, std::string("from-override/data"));
 }
 
 void test_env_order_unresolved_kept() {
@@ -1179,14 +1256,14 @@ void test_env_order_unresolved_kept() {
     if (cur == nullptr) {
         // 变量被真正删除: 保留 ${VAR} 原样
         XX_TEST_EXPECT_TRUE(
-            cfg.dataDir.find("${AGENTXX_TEST_ENV_MISSING_9F3K2Q}") != std::string::npos
+            cfg.basic.dataDir.find("${AGENTXX_TEST_ENV_MISSING_9F3K2Q}") != std::string::npos
         );
     } else if (*cur == '\0') {
         // 平台将变量置为空串: 展开结果为空串 (空串视为未定义)
-        XX_TEST_EXPECT_EQ(cfg.dataDir, std::string("/data"));
+        XX_TEST_EXPECT_EQ(cfg.basic.dataDir, std::string("/data"));
     } else {
         // 变量意外存在 (测试环境脏): 展开行为与真实环境一致
-        XX_TEST_EXPECT_EQ(cfg.dataDir, std::string(cur) + "/data");
+        XX_TEST_EXPECT_EQ(cfg.basic.dataDir, std::string(cur) + "/data");
     }
 }
 
@@ -1224,7 +1301,7 @@ void test_plugins_config_path_parse();
 
 void test_subagent_enable_default_true() {
     auto cfg = loadYaml("data_dir: default\n");
-    XX_TEST_EXPECT_TRUE(cfg.enableSubagent);
+    XX_TEST_EXPECT_TRUE(cfg.basic.enableSubagent);
 }
 
 // ---------------------------------------------------------------------------
@@ -1234,56 +1311,56 @@ void test_subagent_enable_default_true() {
 void test_language_absent_keeps_empty() {
     // 未配置: 保持空 (由客户端界面语言决定会话语言)
     auto cfg = loadYaml("data_dir: default\n");
-    XX_TEST_EXPECT_TRUE(cfg.language.empty());
+    XX_TEST_EXPECT_TRUE(cfg.basic.language.empty());
 }
 
 void test_language_parse_and_normalize() {
     auto cfg = loadYaml("language: zh-cn\n");
-    XX_TEST_EXPECT_EQ(cfg.language, std::string{"zh-cn"});
+    XX_TEST_EXPECT_EQ(cfg.basic.language, std::string{"zh-cn"});
 
     // 大小写不敏感
     cfg = loadYaml("language: ZH-CN\n");
-    XX_TEST_EXPECT_EQ(cfg.language, std::string{"zh-cn"});
+    XX_TEST_EXPECT_EQ(cfg.basic.language, std::string{"zh-cn"});
 
     cfg = loadYaml("language: En\n");
-    XX_TEST_EXPECT_EQ(cfg.language, std::string{"en"});
+    XX_TEST_EXPECT_EQ(cfg.basic.language, std::string{"en"});
 
     // auto / 空串按未配置处理 (不支持 auto)
     cfg = loadYaml("language: auto\n");
-    XX_TEST_EXPECT_EQ(cfg.language, std::string{"en"});
+    XX_TEST_EXPECT_EQ(cfg.basic.language, std::string{"en"});
     cfg = loadYaml("language: \"\"\n");
-    XX_TEST_EXPECT_TRUE(cfg.language.empty());
+    XX_TEST_EXPECT_TRUE(cfg.basic.language.empty());
 }
 
 void test_language_env_expand() {
     SystemEnvGuard guard{"AGENTXX_TEST_LANGUAGE", "zh-cn"};
     auto           cfg = loadYaml("language: ${AGENTXX_TEST_LANGUAGE}\n");
-    XX_TEST_EXPECT_EQ(cfg.language, std::string{"zh-cn"});
+    XX_TEST_EXPECT_EQ(cfg.basic.language, std::string{"zh-cn"});
 }
 
 void test_subagent_enable_false() {
     auto cfg = loadYaml("subagent:\n  enable: false\n");
-    XX_TEST_EXPECT_FALSE(cfg.enableSubagent);
+    XX_TEST_EXPECT_FALSE(cfg.basic.enableSubagent);
     cfg = loadYaml("subagent:\n  enable: '0'\n");
-    XX_TEST_EXPECT_FALSE(cfg.enableSubagent);
+    XX_TEST_EXPECT_FALSE(cfg.basic.enableSubagent);
     cfg = loadYaml("subagent:\n  enable: 'off'\n");
-    XX_TEST_EXPECT_FALSE(cfg.enableSubagent);
+    XX_TEST_EXPECT_FALSE(cfg.basic.enableSubagent);
 }
 
 void test_subagent_enable_true_variants() {
     auto cfg = loadYaml("subagent:\n  enable: true\n");
-    XX_TEST_EXPECT_TRUE(cfg.enableSubagent);
+    XX_TEST_EXPECT_TRUE(cfg.basic.enableSubagent);
     cfg = loadYaml("subagent:\n  enable: '1'\n");
-    XX_TEST_EXPECT_TRUE(cfg.enableSubagent);
+    XX_TEST_EXPECT_TRUE(cfg.basic.enableSubagent);
     cfg = loadYaml("subagent:\n  enable: 'yes'\n");
-    XX_TEST_EXPECT_TRUE(cfg.enableSubagent);
+    XX_TEST_EXPECT_TRUE(cfg.basic.enableSubagent);
     cfg = loadYaml("subagent:\n  enable: 'on'\n");
-    XX_TEST_EXPECT_TRUE(cfg.enableSubagent);
+    XX_TEST_EXPECT_TRUE(cfg.basic.enableSubagent);
 }
 
 void test_subagent_enable_invalid_fallback() {
     auto cfg = loadYaml("subagent:\n  enable: 'maybe'\n");
-    XX_TEST_EXPECT_TRUE(cfg.enableSubagent);
+    XX_TEST_EXPECT_TRUE(cfg.basic.enableSubagent);
 }
 
 void test_subagent_enable_env_expand() {
@@ -1296,14 +1373,14 @@ void test_subagent_enable_env_expand() {
         std::ofstream ofs(path);
         ofs << "subagent:\n  enable: ${AGENTXX_TEST_SUBAGENT_ENABLE}\n";
     }
-    auto cfg = agentxx::client::loadYamlConfig(
+    auto cfg = loadYamlConfig(
         path.string(),
         {
             {"AGENTXX_TEST_SUBAGENT_ENABLE", "false"}
     },
         {}
     );
-    XX_TEST_EXPECT_FALSE(cfg.enableSubagent);
+    XX_TEST_EXPECT_FALSE(cfg.basic.enableSubagent);
     std::error_code ec;
     fs::remove(path, ec);
 }
@@ -1386,27 +1463,27 @@ model:
   use:
     subagent: m2
 )");
-    auto          cfg     = agentxx::client::loadYamlConfigLayered(base, overlay, {}, {});
+    auto          cfg     = loadYamlConfigLayered(base, overlay, {}, {});
 
     // overlay 未配置的标量: 保留 base 值
-    XX_TEST_EXPECT_EQ(cfg.dataDir, std::string("/data/base"));
-    XX_TEST_EXPECT_EQ(cfg.workDir, std::string("/work/base"));
-    XX_TEST_EXPECT_FALSE(cfg.enableSubagent);
-    XX_TEST_EXPECT_TRUE(cfg.worktreeEnable);
+    XX_TEST_EXPECT_EQ(cfg.basic.dataDir, std::string("/data/base"));
+    XX_TEST_EXPECT_EQ(cfg.basic.workDir, std::string("/work/base"));
+    XX_TEST_EXPECT_FALSE(cfg.basic.enableSubagent);
+    XX_TEST_EXPECT_TRUE(cfg.basic.worktreeEnable);
     // overlay 覆盖标量, 但映射内其他键保留 base 值 (model.use 逐键合并)
-    XX_TEST_EXPECT_TRUE(cfg.permissionMode == agent::PermissionMode::Pass);
-    XX_TEST_EXPECT_EQ(cfg.useModelDefault, std::string("m1"));
-    XX_TEST_EXPECT_EQ(cfg.useModelSubagent, std::string("m2"));
+    XX_TEST_EXPECT_TRUE(cfg.permission.mode == agent::PermissionMode::Pass);
+    XX_TEST_EXPECT_EQ(cfg.model.useDefault, std::string("m1"));
+    XX_TEST_EXPECT_EQ(cfg.model.useSubagent, std::string("m2"));
 
     // 反向: base 未配置的键由 overlay 提供
     auto overlayOnly = dir.write("overlay_only.yaml", R"(model:
   use:
     default: m9
 )");
-    auto cfg2        = agentxx::client::loadYamlConfigLayered(base, overlayOnly, {}, {});
-    XX_TEST_EXPECT_EQ(cfg2.useModelDefault, std::string("m9"));
-    XX_TEST_EXPECT_EQ(cfg2.useModelSubagent, std::string("m1"));
-    XX_TEST_EXPECT_TRUE(cfg2.permissionMode == agent::PermissionMode::Deny);
+    auto cfg2        = loadYamlConfigLayered(base, overlayOnly, {}, {});
+    XX_TEST_EXPECT_EQ(cfg2.model.useDefault, std::string("m9"));
+    XX_TEST_EXPECT_EQ(cfg2.model.useSubagent, std::string("m1"));
+    XX_TEST_EXPECT_TRUE(cfg2.permission.mode == agent::PermissionMode::Deny);
 }
 
 void test_layered_models_merge() {
@@ -1432,12 +1509,12 @@ void test_layered_models_merge() {
     - name: overlay-only
       type: anthropic
 )");
-    auto          cfg     = agentxx::client::loadYamlConfigLayered(base, overlay, {}, {});
+    auto          cfg     = loadYamlConfigLayered(base, overlay, {}, {});
 
-    XX_TEST_EXPECT_EQ(cfg.models.size(), size_t{3});
-    auto shared = cfg.models.find("shared");
-    XX_TEST_EXPECT_TRUE(shared != cfg.models.end());
-    if (shared != cfg.models.end()) {
+    XX_TEST_EXPECT_EQ(cfg.model.list.size(), size_t{3});
+    auto shared = cfg.model.list.find("shared");
+    XX_TEST_EXPECT_TRUE(shared != cfg.model.list.end());
+    if (shared != cfg.model.list.end()) {
         // 同名字段级合并: overlay 未配置的字段保留 base 值
         XX_TEST_EXPECT_EQ(shared->second.baseUrl, std::string("https://base.example.com"));
         XX_TEST_EXPECT_EQ(shared->second.apiKey, std::string("base-key"));
@@ -1448,8 +1525,8 @@ void test_layered_models_merge() {
         XX_TEST_EXPECT_EQ(shared->second.extraHeaders["x-base"], std::string("1"));
         XX_TEST_EXPECT_EQ(shared->second.extraHeaders["x-overlay"], std::string("2"));
     }
-    XX_TEST_EXPECT_TRUE(cfg.models.contains("base-only"));
-    XX_TEST_EXPECT_TRUE(cfg.models.contains("overlay-only"));
+    XX_TEST_EXPECT_TRUE(cfg.model.list.contains("base-only"));
+    XX_TEST_EXPECT_TRUE(cfg.model.list.contains("overlay-only"));
 }
 
 void test_layered_mcp_and_plugins_merge() {
@@ -1485,35 +1562,35 @@ plugin:
         b: 3
         c: 4
 )");
-    auto          cfg     = agentxx::client::loadYamlConfigLayered(base, overlay, {}, {});
+    auto          cfg     = loadYamlConfigLayered(base, overlay, {}, {});
 
     // mcp 按 namespace 归并: url 覆盖, 未配置的 timeout 保留 base 值
-    XX_TEST_EXPECT_EQ(cfg.mcpServers.size(), size_t{2});
-    auto ns1 = cfg.mcpServers.find("ns1");
-    XX_TEST_EXPECT_TRUE(ns1 != cfg.mcpServers.end());
-    if (ns1 != cfg.mcpServers.end()) {
+    XX_TEST_EXPECT_EQ(cfg.mcp.list.size(), size_t{2});
+    auto ns1 = cfg.mcp.list.find("ns1");
+    XX_TEST_EXPECT_TRUE(ns1 != cfg.mcp.list.end());
+    if (ns1 != cfg.mcp.list.end()) {
         XX_TEST_EXPECT_EQ(ns1->second.url, std::string("http://overlay/mcp"));
         XX_TEST_EXPECT_EQ(ns1->second.toolTimeout.count(), 30 * 1000);
     }
-    auto ns2 = cfg.mcpServers.find("ns2");
-    XX_TEST_EXPECT_TRUE(ns2 != cfg.mcpServers.end());
-    if (ns2 != cfg.mcpServers.end()) {
+    auto ns2 = cfg.mcp.list.find("ns2");
+    XX_TEST_EXPECT_TRUE(ns2 != cfg.mcp.list.end());
+    if (ns2 != cfg.mcp.list.end()) {
         XX_TEST_EXPECT_EQ(ns2->second.url, std::string("http://base2/mcp"));
     }
 
     // plugins 按 path 归并: enabled 覆盖 (可用于禁用 base 插件), args 逐键合并
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{2});
-    if (cfg.plugins.size() == 2) {
-        XX_TEST_EXPECT_EQ(cfg.plugins[0].path, std::string("/plugins/p1")); // base 顺序保持
-        XX_TEST_EXPECT_FALSE(cfg.plugins[0].enabled);
-        XX_TEST_EXPECT_TRUE(cfg.plugins[0].args.is_object());
-        if (cfg.plugins[0].args.is_object()) {
-            XX_TEST_EXPECT_EQ(cfg.plugins[0].args["a"].get<int>(), 1);
-            XX_TEST_EXPECT_EQ(cfg.plugins[0].args["b"].get<int>(), 3);
-            XX_TEST_EXPECT_EQ(cfg.plugins[0].args["c"].get<int>(), 4);
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{2});
+    if (cfg.plugin.list.size() == 2) {
+        XX_TEST_EXPECT_EQ(cfg.plugin.list[0].path, std::string("/plugins/p1")); // base 顺序保持
+        XX_TEST_EXPECT_FALSE(cfg.plugin.list[0].enabled);
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[0].args.is_object());
+        if (cfg.plugin.list[0].args.is_object()) {
+            XX_TEST_EXPECT_EQ(cfg.plugin.list[0].args["a"].get<int>(), 1);
+            XX_TEST_EXPECT_EQ(cfg.plugin.list[0].args["b"].get<int>(), 3);
+            XX_TEST_EXPECT_EQ(cfg.plugin.list[0].args["c"].get<int>(), 4);
         }
-        XX_TEST_EXPECT_EQ(cfg.plugins[1].path, std::string("builtin://p2"));
-        XX_TEST_EXPECT_TRUE(cfg.plugins[1].enabled);
+        XX_TEST_EXPECT_EQ(cfg.plugin.list[1].path, std::string("builtin://p2"));
+        XX_TEST_EXPECT_TRUE(cfg.plugin.list[1].enabled);
     }
 }
 
@@ -1544,23 +1621,23 @@ permission:
     list:
       - /allow/b
 )");
-    auto          cfg     = agentxx::client::loadYamlConfigLayered(base, overlay, {}, {});
+    auto          cfg     = loadYamlConfigLayered(base, overlay, {}, {});
 
     // 路径列表追加合并 (base 在前, overlay 去重后追加)
-    XX_TEST_EXPECT_EQ(cfg.skillDirPaths.size(), size_t{3});
-    if (cfg.skillDirPaths.size() == 3) {
-        XX_TEST_EXPECT_EQ(cfg.skillDirPaths[0], std::string("/skills/s1"));
-        XX_TEST_EXPECT_EQ(cfg.skillDirPaths[1], std::string("/skills/s2"));
-        XX_TEST_EXPECT_EQ(cfg.skillDirPaths[2], std::string("/skills/s3"));
+    XX_TEST_EXPECT_EQ(cfg.paths.skillDirs.size(), size_t{3});
+    if (cfg.paths.skillDirs.size() == 3) {
+        XX_TEST_EXPECT_EQ(cfg.paths.skillDirs[0], std::string("/skills/s1"));
+        XX_TEST_EXPECT_EQ(cfg.paths.skillDirs[1], std::string("/skills/s2"));
+        XX_TEST_EXPECT_EQ(cfg.paths.skillDirs[2], std::string("/skills/s3"));
     }
-    XX_TEST_EXPECT_EQ(cfg.memoryFilePaths.size(), size_t{1});
-    XX_TEST_EXPECT_EQ(cfg.permissionAllowPaths.size(), size_t{2});
-    if (cfg.permissionAllowPaths.size() == 2) {
-        XX_TEST_EXPECT_EQ(cfg.permissionAllowPaths[0], std::string("/allow/a"));
-        XX_TEST_EXPECT_EQ(cfg.permissionAllowPaths[1], std::string("/allow/b"));
+    XX_TEST_EXPECT_EQ(cfg.paths.memoryFiles.size(), size_t{1});
+    XX_TEST_EXPECT_EQ(cfg.permission.whitelist.size(), size_t{2});
+    if (cfg.permission.whitelist.size() == 2) {
+        XX_TEST_EXPECT_EQ(cfg.permission.whitelist[0], std::string("/allow/a"));
+        XX_TEST_EXPECT_EQ(cfg.permission.whitelist[1], std::string("/allow/b"));
     }
     // 未在 overlay 出现的黑名单保留 base 值
-    XX_TEST_EXPECT_EQ(cfg.permissionDenyPaths.size(), size_t{1});
+    XX_TEST_EXPECT_EQ(cfg.permission.blacklist.size(), size_t{1});
 }
 
 void test_layered_plugin_args_list_replaced() {
@@ -1580,11 +1657,11 @@ void test_layered_plugin_args_list_replaced() {
         paths:
           - /proj/overlay_b
 )");
-    auto          cfg     = agentxx::client::loadYamlConfigLayered(base, overlay, {}, {});
+    auto          cfg     = loadYamlConfigLayered(base, overlay, {}, {});
 
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{1});
-    if (cfg.plugins.size() == 1) {
-        auto& args = cfg.plugins[0].args;
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{1});
+    if (cfg.plugin.list.size() == 1) {
+        auto& args = cfg.plugin.list[0].args;
         XX_TEST_EXPECT_TRUE(args.is_object());
         // 映射内的列表整体覆盖 (不追加)
         XX_TEST_EXPECT_TRUE(args.contains("paths"));
@@ -1617,35 +1694,35 @@ skill:
 skill:
   list:
 )");
-    auto          cfg     = agentxx::client::loadYamlConfigLayered(base, overlay, {}, {});
-    XX_TEST_EXPECT_EQ(cfg.dataDir, std::string("/data/base"));
-    XX_TEST_EXPECT_EQ(cfg.skillDirPaths.size(), size_t{1});
+    auto          cfg     = loadYamlConfigLayered(base, overlay, {}, {});
+    XX_TEST_EXPECT_EQ(cfg.basic.dataDir, std::string("/data/base"));
+    XX_TEST_EXPECT_EQ(cfg.paths.skillDirs.size(), size_t{1});
 
     // 旧写法 (段值直接给列表 / 给空字符串) 已不再支持: 记警告并忽略该段, base 项保留
     auto overlayLegacy = dir.write("overlay_legacy.yaml", R"(skill:
   - /skills/s9
 )");
-    auto cfgLegacy     = agentxx::client::loadYamlConfigLayered(base, overlayLegacy, {}, {});
-    XX_TEST_EXPECT_EQ(cfgLegacy.skillDirPaths.size(), size_t{1});
-    if (cfgLegacy.skillDirPaths.size() == 1) {
-        XX_TEST_EXPECT_EQ(cfgLegacy.skillDirPaths[0], std::string("/skills/s1"));
+    auto cfgLegacy     = loadYamlConfigLayered(base, overlayLegacy, {}, {});
+    XX_TEST_EXPECT_EQ(cfgLegacy.paths.skillDirs.size(), size_t{1});
+    if (cfgLegacy.paths.skillDirs.size() == 1) {
+        XX_TEST_EXPECT_EQ(cfgLegacy.paths.skillDirs[0], std::string("/skills/s1"));
     }
     auto overlayScalar = dir.write("overlay_scalar.yaml", "skill: \"\"\n");
-    auto cfgScalar     = agentxx::client::loadYamlConfigLayered(base, overlayScalar, {}, {});
-    XX_TEST_EXPECT_EQ(cfgScalar.skillDirPaths.size(), size_t{1});
+    auto cfgScalar     = loadYamlConfigLayered(base, overlayScalar, {}, {});
+    XX_TEST_EXPECT_EQ(cfgScalar.paths.skillDirs.size(), size_t{1});
 
     // 标量仍按覆盖处理: `data_dir: ""` 清空 base 值
     auto overlayDataDir = dir.write("overlay_datadir.yaml", "data_dir: \"\"\n");
-    auto cfgDataDir     = agentxx::client::loadYamlConfigLayered(base, overlayDataDir, {}, {});
-    XX_TEST_EXPECT_TRUE(cfgDataDir.dataDir.empty());
+    auto cfgDataDir     = loadYamlConfigLayered(base, overlayDataDir, {}, {});
+    XX_TEST_EXPECT_TRUE(cfgDataDir.basic.dataDir.empty());
 
     // 清空列表段: `overwrite.mode: replace` + 无 list (= 空列表)
     auto overlayClear = dir.write("overlay_clear.yaml", R"(skill:
   overwrite:
     mode: replace
 )");
-    auto cfgClear     = agentxx::client::loadYamlConfigLayered(base, overlayClear, {}, {});
-    XX_TEST_EXPECT_TRUE(cfgClear.skillDirPaths.empty());
+    auto cfgClear     = loadYamlConfigLayered(base, overlayClear, {}, {});
+    XX_TEST_EXPECT_TRUE(cfgClear.paths.skillDirs.empty());
 }
 
 /// 构造分层目录: {tmp}/data (base 层: agentxx-config.yaml + .env),
@@ -1715,26 +1792,26 @@ model:
     XX_TEST_EXPECT_TRUE(loaded.dotEnvVars.contains("OVERLAY_ONLY"));
 
     // 合并后的环境变量同时用于展开两层 yaml 的 ${VAR}
-    XX_TEST_EXPECT_EQ(loaded.cfg.models.size(), size_t{2});
-    auto baseModel = loaded.cfg.models.find("base-model");
-    XX_TEST_EXPECT_TRUE(baseModel != loaded.cfg.models.end());
-    if (baseModel != loaded.cfg.models.end()) {
+    XX_TEST_EXPECT_EQ(loaded.cfg.model.list.size(), size_t{2});
+    auto baseModel = loaded.cfg.model.list.find("base-model");
+    XX_TEST_EXPECT_TRUE(baseModel != loaded.cfg.model.list.end());
+    if (baseModel != loaded.cfg.model.list.end()) {
         // base 配置引用 overlay .env 变量: 取 overlay 值
         XX_TEST_EXPECT_EQ(baseModel->second.apiKey, std::string("overlay-value"));
         XX_TEST_EXPECT_EQ(baseModel->second.baseUrl, std::string("https://base.example.com"));
     }
-    auto overlayModel = loaded.cfg.models.find("overlay-model");
-    XX_TEST_EXPECT_TRUE(overlayModel != loaded.cfg.models.end());
-    if (overlayModel != loaded.cfg.models.end()) {
+    auto overlayModel = loaded.cfg.model.list.find("overlay-model");
+    XX_TEST_EXPECT_TRUE(overlayModel != loaded.cfg.model.list.end());
+    if (overlayModel != loaded.cfg.model.list.end()) {
         // overlay 配置引用 base .env 变量: 取 base 值 (overlay 未定义该变量)
         XX_TEST_EXPECT_EQ(overlayModel->second.baseUrl, std::string("from-base"));
         XX_TEST_EXPECT_EQ(overlayModel->second.apiKey, std::string("overlay-value"));
     }
     // 路径列表追加合并: base 项在前, overlay 新增项在后
-    XX_TEST_EXPECT_EQ(loaded.cfg.skillDirPaths.size(), size_t{2});
-    if (loaded.cfg.skillDirPaths.size() == 2) {
-        XX_TEST_EXPECT_EQ(loaded.cfg.skillDirPaths[0], std::string("/skills/from-base"));
-        XX_TEST_EXPECT_EQ(loaded.cfg.skillDirPaths[1], std::string("/skills/from-overlay"));
+    XX_TEST_EXPECT_EQ(loaded.cfg.paths.skillDirs.size(), size_t{2});
+    if (loaded.cfg.paths.skillDirs.size() == 2) {
+        XX_TEST_EXPECT_EQ(loaded.cfg.paths.skillDirs[0], std::string("/skills/from-base"));
+        XX_TEST_EXPECT_EQ(loaded.cfg.paths.skillDirs[1], std::string("/skills/from-overlay"));
     }
 }
 
@@ -1760,7 +1837,7 @@ void test_layered_base_missing() {
     XX_TEST_EXPECT_EQ(loaded.baseEnvTotal, size_t{1});
     XX_TEST_EXPECT_EQ(loaded.baseEnvDropped, size_t{0});
     XX_TEST_EXPECT_TRUE(loaded.dotEnvVars.contains("BASE_ONLY"));
-    XX_TEST_EXPECT_EQ(loaded.cfg.skillDirPaths.size(), size_t{1});
+    XX_TEST_EXPECT_EQ(loaded.cfg.paths.skillDirs.size(), size_t{1});
 }
 
 void test_layered_overlay_equals_base() {
@@ -1781,8 +1858,8 @@ void test_layered_overlay_equals_base() {
     XX_TEST_EXPECT_TRUE(loaded.overlayLoaded);
     XX_TEST_EXPECT_FALSE(loaded.baseLoaded); // base 与 overlay 同一文件: 跳过 base 层
     // 列表项不因"同文件当两层"而重复
-    XX_TEST_EXPECT_EQ(loaded.cfg.skillDirPaths.size(), size_t{1});
-    XX_TEST_EXPECT_EQ(loaded.cfg.dataDir, dirPath);
+    XX_TEST_EXPECT_EQ(loaded.cfg.paths.skillDirs.size(), size_t{1});
+    XX_TEST_EXPECT_EQ(loaded.cfg.basic.dataDir, dirPath);
     // base .env 与 overlay .env 为同一文件: 只加载一次, 不产生被舍弃计数
     XX_TEST_EXPECT_EQ(loaded.baseEnvTotal, size_t{0});
     XX_TEST_EXPECT_EQ(loaded.baseEnvDropped, size_t{0});
@@ -1808,7 +1885,7 @@ void test_layered_base_dir_defaults_to_system_dir() {
     // overlay 自身的配置始终生效: base 层取自真实数据目录, 其内容不确定
     // (可能自带 skill 项), 故只断言 overlay 的条目出现在合并结果中
     bool hasOverlayEntry = false;
-    for (const auto& p : loaded.cfg.skillDirPaths) {
+    for (const auto& p : loaded.cfg.paths.skillDirs) {
         if (p == "/skills/s1") {
             hasOverlayEntry = true;
             break;
@@ -1925,14 +2002,14 @@ plugin:
   list:
     - path: builtin://only-mine
 )");
-    auto          cfg     = agentxx::client::loadYamlConfigLayered(base, overlay, {}, {});
-    XX_TEST_EXPECT_EQ(cfg.skillDirPaths.size(), size_t{1});
-    if (cfg.skillDirPaths.size() == 1) {
-        XX_TEST_EXPECT_EQ(cfg.skillDirPaths[0], std::string("/s/mine"));
+    auto          cfg     = loadYamlConfigLayered(base, overlay, {}, {});
+    XX_TEST_EXPECT_EQ(cfg.paths.skillDirs.size(), size_t{1});
+    if (cfg.paths.skillDirs.size() == 1) {
+        XX_TEST_EXPECT_EQ(cfg.paths.skillDirs[0], std::string("/s/mine"));
     }
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{1});
-    if (cfg.plugins.size() == 1) {
-        XX_TEST_EXPECT_EQ(cfg.plugins[0].path, std::string("builtin://only-mine"));
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{1});
+    if (cfg.plugin.list.size() == 1) {
+        XX_TEST_EXPECT_EQ(cfg.plugin.list[0].path, std::string("builtin://only-mine"));
     }
 }
 
@@ -1951,10 +2028,10 @@ void test_section_overwrite_remove_keyed() {
       - "/p1"
       - p3
 )");
-    auto          cfg     = agentxx::client::loadYamlConfigLayered(base, overlay, {}, {});
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{1});
-    if (cfg.plugins.size() == 1) {
-        XX_TEST_EXPECT_EQ(cfg.plugins[0].path, std::string("builtin://p2"));
+    auto          cfg     = loadYamlConfigLayered(base, overlay, {}, {});
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{1});
+    if (cfg.plugin.list.size() == 1) {
+        XX_TEST_EXPECT_EQ(cfg.plugin.list[0].path, std::string("builtin://p2"));
     }
 
     // remove 未匹配到任何条目: 结果不变 (仅记警告)
@@ -1963,8 +2040,8 @@ void test_section_overwrite_remove_keyed() {
     remove:
       - does-not-exist
 )");
-    auto cfgNoMatch     = agentxx::client::loadYamlConfigLayered(base, overlayNoMatch, {}, {});
-    XX_TEST_EXPECT_EQ(cfgNoMatch.plugins.size(), size_t{3});
+    auto cfgNoMatch     = loadYamlConfigLayered(base, overlayNoMatch, {}, {});
+    XX_TEST_EXPECT_EQ(cfgNoMatch.plugin.list.size(), size_t{3});
 }
 
 void test_section_overwrite_remove_path_list() {
@@ -1990,15 +2067,15 @@ memory:
     remove:
       - /m/drop
 )");
-    auto          cfg     = agentxx::client::loadYamlConfigLayered(base, overlay, {}, {});
-    XX_TEST_EXPECT_EQ(cfg.skillDirPaths.size(), size_t{2});
-    if (cfg.skillDirPaths.size() == 2) {
-        XX_TEST_EXPECT_EQ(cfg.skillDirPaths[0], std::string("/s/base2"));
-        XX_TEST_EXPECT_EQ(cfg.skillDirPaths[1], std::string("/s/mine"));
+    auto          cfg     = loadYamlConfigLayered(base, overlay, {}, {});
+    XX_TEST_EXPECT_EQ(cfg.paths.skillDirs.size(), size_t{2});
+    if (cfg.paths.skillDirs.size() == 2) {
+        XX_TEST_EXPECT_EQ(cfg.paths.skillDirs[0], std::string("/s/base2"));
+        XX_TEST_EXPECT_EQ(cfg.paths.skillDirs[1], std::string("/s/mine"));
     }
-    XX_TEST_EXPECT_EQ(cfg.memoryFilePaths.size(), size_t{1});
-    if (cfg.memoryFilePaths.size() == 1) {
-        XX_TEST_EXPECT_EQ(cfg.memoryFilePaths[0], std::string("/m/keep"));
+    XX_TEST_EXPECT_EQ(cfg.paths.memoryFiles.size(), size_t{1});
+    if (cfg.paths.memoryFiles.size() == 1) {
+        XX_TEST_EXPECT_EQ(cfg.paths.memoryFiles[0], std::string("/m/keep"));
     }
 }
 
@@ -2018,10 +2095,10 @@ void test_section_overwrite_remove_with_replace_mode() {
     - /s/mine1
     - /s/mine2
 )");
-    auto          cfg     = agentxx::client::loadYamlConfigLayered(base, overlay, {}, {});
-    XX_TEST_EXPECT_EQ(cfg.skillDirPaths.size(), size_t{1});
-    if (cfg.skillDirPaths.size() == 1) {
-        XX_TEST_EXPECT_EQ(cfg.skillDirPaths[0], std::string("/s/mine1"));
+    auto          cfg     = loadYamlConfigLayered(base, overlay, {}, {});
+    XX_TEST_EXPECT_EQ(cfg.paths.skillDirs.size(), size_t{1});
+    if (cfg.paths.skillDirs.size() == 1) {
+        XX_TEST_EXPECT_EQ(cfg.paths.skillDirs[0], std::string("/s/mine1"));
     }
 }
 
@@ -2044,11 +2121,11 @@ plugin:
     - path: "/p1"
       enabled: false
 )");
-    auto          cfg     = agentxx::client::loadYamlConfigLayered(base, overlay, {}, {});
-    XX_TEST_EXPECT_EQ(cfg.skillDirPaths.size(), size_t{2});
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{1});
-    if (cfg.plugins.size() == 1) {
-        XX_TEST_EXPECT_TRUE(!cfg.plugins[0].enabled); // overlay 覆盖同键字段
+    auto          cfg     = loadYamlConfigLayered(base, overlay, {}, {});
+    XX_TEST_EXPECT_EQ(cfg.paths.skillDirs.size(), size_t{2});
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{1});
+    if (cfg.plugin.list.size() == 1) {
+        XX_TEST_EXPECT_TRUE(!cfg.plugin.list[0].enabled); // overlay 覆盖同键字段
     }
 }
 
@@ -2065,8 +2142,8 @@ void test_section_invalid_overwrite_values() {
   list:
     - /s/mine
 )");
-    auto cfgScalar     = agentxx::client::loadYamlConfigLayered(base, overlayScalar, {}, {});
-    XX_TEST_EXPECT_EQ(cfgScalar.skillDirPaths.size(), size_t{2}); // 回退 merge: 追加
+    auto cfgScalar     = loadYamlConfigLayered(base, overlayScalar, {}, {});
+    XX_TEST_EXPECT_EQ(cfgScalar.paths.skillDirs.size(), size_t{2}); // 回退 merge: 追加
 
     auto overlayBadMode = dir.write("overlay_badmode.yaml", R"(skill:
   overwrite:
@@ -2075,8 +2152,8 @@ void test_section_invalid_overwrite_values() {
   list:
     - /s/mine2
 )");
-    auto cfgBadMode     = agentxx::client::loadYamlConfigLayered(base, overlayBadMode, {}, {});
-    XX_TEST_EXPECT_EQ(cfgBadMode.skillDirPaths.size(), size_t{2}); // mode 回退 merge, remove 忽略
+    auto cfgBadMode     = loadYamlConfigLayered(base, overlayBadMode, {}, {});
+    XX_TEST_EXPECT_EQ(cfgBadMode.paths.skillDirs.size(), size_t{2}); // mode 回退 merge, remove 忽略
 }
 
 void test_section_unknown_key_ignored() {
@@ -2091,8 +2168,8 @@ void test_section_unknown_key_ignored() {
   list:
     - /s/mine
 )");
-    auto          cfg     = agentxx::client::loadYamlConfigLayered(base, overlay, {}, {});
-    XX_TEST_EXPECT_EQ(cfg.skillDirPaths.size(), size_t{2});
+    auto          cfg     = loadYamlConfigLayered(base, overlay, {}, {});
+    XX_TEST_EXPECT_EQ(cfg.paths.skillDirs.size(), size_t{2});
 }
 
 void test_section_container_single_layer() {
@@ -2107,8 +2184,8 @@ plugin:
   list:
     - path: builtin://p1
 )");
-    XX_TEST_EXPECT_EQ(cfg.skillDirPaths.size(), size_t{2});
-    XX_TEST_EXPECT_EQ(cfg.plugins.size(), size_t{1});
+    XX_TEST_EXPECT_EQ(cfg.paths.skillDirs.size(), size_t{2});
+    XX_TEST_EXPECT_EQ(cfg.plugin.list.size(), size_t{1});
 }
 
 void test_section_model_list_and_use() {
@@ -2131,18 +2208,18 @@ void test_section_model_list_and_use() {
   use:
     subagent: m3
 )");
-    auto          cfg     = agentxx::client::loadYamlConfigLayered(base, overlay, {}, {});
+    auto          cfg     = loadYamlConfigLayered(base, overlay, {}, {});
     // m2 被 remove 剔除 (remove 对 overlay 自身条目同样生效)
-    XX_TEST_EXPECT_EQ(cfg.models.size(), size_t{2});
-    XX_TEST_EXPECT_TRUE(cfg.models.contains("m1"));
-    XX_TEST_EXPECT_TRUE(cfg.models.contains("m3"));
-    XX_TEST_EXPECT_FALSE(cfg.models.contains("m2"));
-    auto m1 = cfg.models.find("m1");
-    if (m1 != cfg.models.end()) {
+    XX_TEST_EXPECT_EQ(cfg.model.list.size(), size_t{2});
+    XX_TEST_EXPECT_TRUE(cfg.model.list.contains("m1"));
+    XX_TEST_EXPECT_TRUE(cfg.model.list.contains("m3"));
+    XX_TEST_EXPECT_FALSE(cfg.model.list.contains("m2"));
+    auto m1 = cfg.model.list.find("m1");
+    if (m1 != cfg.model.list.end()) {
         XX_TEST_EXPECT_EQ(m1->second.baseUrl, std::string("https://a.example.com"));
     }
-    XX_TEST_EXPECT_EQ(cfg.useModelDefault, std::string("m1"));
-    XX_TEST_EXPECT_EQ(cfg.useModelSubagent, std::string("m3"));
+    XX_TEST_EXPECT_EQ(cfg.model.useDefault, std::string("m1"));
+    XX_TEST_EXPECT_EQ(cfg.model.useSubagent, std::string("m3"));
 }
 
 void test_section_permission_overwrite() {
@@ -2172,12 +2249,12 @@ void test_section_permission_overwrite() {
       remove:
         - /deny/x
 )");
-    auto          cfg     = agentxx::client::loadYamlConfigLayered(base, overlay, {}, {});
-    XX_TEST_EXPECT_TRUE(cfg.permissionMode == agent::PermissionMode::Pass);
+    auto          cfg     = loadYamlConfigLayered(base, overlay, {}, {});
+    XX_TEST_EXPECT_TRUE(cfg.permission.mode == agent::PermissionMode::Pass);
     // whitelist 整段替换 (/allow/c 又被 remove 剔除)
-    XX_TEST_EXPECT_TRUE(cfg.permissionAllowPaths.empty());
+    XX_TEST_EXPECT_TRUE(cfg.permission.whitelist.empty());
     // blacklist 合并 + 剔除 base 项
-    XX_TEST_EXPECT_TRUE(cfg.permissionDenyPaths.empty());
+    XX_TEST_EXPECT_TRUE(cfg.permission.blacklist.empty());
 }
 
 void test_permission_whitelist_without_blacklist() {
@@ -2188,8 +2265,8 @@ void test_permission_whitelist_without_blacklist() {
     list:
       - "/tmp/"
 )");
-    XX_TEST_EXPECT_EQ(cfg.permissionAllowPaths.size(), size_t{1});
-    XX_TEST_EXPECT_TRUE(cfg.permissionDenyPaths.empty());
+    XX_TEST_EXPECT_EQ(cfg.permission.whitelist.size(), size_t{1});
+    XX_TEST_EXPECT_TRUE(cfg.permission.blacklist.empty());
 }
 
 void test_removed_legacy_keys_ignored() {
@@ -2202,9 +2279,9 @@ use_model:
 plugins:
   - path: "/p1"
 )");
-    XX_TEST_EXPECT_TRUE(cfg.models.empty());
-    XX_TEST_EXPECT_TRUE(cfg.useModelDefault.empty());
-    XX_TEST_EXPECT_TRUE(cfg.plugins.empty());
+    XX_TEST_EXPECT_TRUE(cfg.model.list.empty());
+    XX_TEST_EXPECT_TRUE(cfg.model.useDefault.empty());
+    XX_TEST_EXPECT_TRUE(cfg.plugin.list.empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -2265,11 +2342,11 @@ void test_config_writer_creates_file() {
     XX_TEST_EXPECT_TRUE(written.has_value());
 
     // 文件存在且能被配置加载器解析出同一模型 (字段逐项核对)
-    auto cfg = agentxx::client::loadYamlConfig(path, {}, {});
-    XX_TEST_EXPECT_EQ(cfg.models.size(), size_t{1});
-    auto it = cfg.models.find("added-model");
-    XX_TEST_EXPECT_TRUE(it != cfg.models.end());
-    if (it != cfg.models.end()) {
+    auto cfg = loadYamlConfig(path, {}, {});
+    XX_TEST_EXPECT_EQ(cfg.model.list.size(), size_t{1});
+    auto it = cfg.model.list.find("added-model");
+    XX_TEST_EXPECT_TRUE(it != cfg.model.list.end());
+    if (it != cfg.model.list.end()) {
         XX_TEST_EXPECT_EQ(it->second.type, std::string("openai"));
         XX_TEST_EXPECT_EQ(it->second.baseUrl, std::string("https://api.example.com/v1"));
         XX_TEST_EXPECT_EQ(it->second.apiKey, std::string("sk-test"));
@@ -2325,13 +2402,13 @@ void test_config_writer_appends_inside_existing_list() {
     XX_TEST_EXPECT_TRUE(text.find("    - name: \"second\"") != std::string::npos);
 
     // 加载后两个模型都在 (原条目字段未受影响); 用途段与其它根段不变
-    auto cfg = agentxx::client::loadYamlConfig(path, {}, {});
-    XX_TEST_EXPECT_EQ(cfg.models.size(), size_t{2});
-    XX_TEST_EXPECT_EQ(cfg.useModelDefault, std::string("first"));
-    XX_TEST_EXPECT_EQ(cfg.dataDir, std::string("default"));
-    auto first = cfg.models.find("first");
-    XX_TEST_EXPECT_TRUE(first != cfg.models.end());
-    if (first != cfg.models.end()) {
+    auto cfg = loadYamlConfig(path, {}, {});
+    XX_TEST_EXPECT_EQ(cfg.model.list.size(), size_t{2});
+    XX_TEST_EXPECT_EQ(cfg.model.useDefault, std::string("first"));
+    XX_TEST_EXPECT_EQ(cfg.basic.dataDir, std::string("default"));
+    auto first = cfg.model.list.find("first");
+    XX_TEST_EXPECT_TRUE(first != cfg.model.list.end());
+    if (first != cfg.model.list.end()) {
         XX_TEST_EXPECT_EQ(first->second.type, std::string("openai"));
         XX_TEST_EXPECT_EQ(first->second.baseUrl, std::string("https://a.example.com"));
         XX_TEST_EXPECT_EQ(first->second.apiKey, std::string("k1"));
@@ -2351,9 +2428,9 @@ void test_config_writer_appends_section_when_missing() {
         writeTextFile(path, "data_dir: \"~/.agentxx\"\n");
         auto written = agentxx::agent::appendModelConfigToYamlFile(path, sampleWriterModel("m1"));
         XX_TEST_EXPECT_TRUE(written.has_value());
-        auto cfg = agentxx::client::loadYamlConfig(path, {}, {});
-        XX_TEST_EXPECT_EQ(cfg.models.size(), size_t{1});
-        XX_TEST_EXPECT_EQ(cfg.dataDir, std::string("~/.agentxx"));
+        auto cfg = loadYamlConfig(path, {}, {});
+        XX_TEST_EXPECT_EQ(cfg.model.list.size(), size_t{1});
+        XX_TEST_EXPECT_EQ(cfg.basic.dataDir, std::string("~/.agentxx"));
         std::error_code ec;
         fs::remove(path, ec);
     }
@@ -2363,9 +2440,9 @@ void test_config_writer_appends_section_when_missing() {
         writeTextFile(path, "model:\n  use:\n    default: old\n  overwrite:\n    mode: merge\n");
         auto written = agentxx::agent::appendModelConfigToYamlFile(path, sampleWriterModel("m2"));
         XX_TEST_EXPECT_TRUE(written.has_value());
-        auto cfg = agentxx::client::loadYamlConfig(path, {}, {});
-        XX_TEST_EXPECT_EQ(cfg.models.size(), size_t{1});
-        XX_TEST_EXPECT_EQ(cfg.useModelDefault, std::string("old"));
+        auto cfg = loadYamlConfig(path, {}, {});
+        XX_TEST_EXPECT_EQ(cfg.model.list.size(), size_t{1});
+        XX_TEST_EXPECT_EQ(cfg.model.useDefault, std::string("old"));
         const std::string text = readTextFile(path);
         XX_TEST_EXPECT_TRUE(text.find("  list:\n") != std::string::npos);
         XX_TEST_EXPECT_TRUE(text.find("    - name: \"m2\"") != std::string::npos);
@@ -2378,9 +2455,9 @@ void test_config_writer_appends_section_when_missing() {
         writeTextFile(path, "model:\n  list: []  # 空\n");
         auto written = agentxx::agent::appendModelConfigToYamlFile(path, sampleWriterModel("m3"));
         XX_TEST_EXPECT_TRUE(written.has_value());
-        auto cfg = agentxx::client::loadYamlConfig(path, {}, {});
-        XX_TEST_EXPECT_EQ(cfg.models.size(), size_t{1});
-        XX_TEST_EXPECT_TRUE(cfg.models.contains("m3"));
+        auto cfg = loadYamlConfig(path, {}, {});
+        XX_TEST_EXPECT_EQ(cfg.model.list.size(), size_t{1});
+        XX_TEST_EXPECT_TRUE(cfg.model.list.contains("m3"));
         // 原本的行尾注释保留
         XX_TEST_EXPECT_TRUE(readTextFile(path).find("# 空") != std::string::npos);
         std::error_code ec;
@@ -2433,8 +2510,8 @@ void test_config_writer_keeps_crlf() {
     // 插入的行也用 CRLF (不混行尾)
     XX_TEST_EXPECT_TRUE(text.find("- name: \"b\"\r\n") != std::string::npos);
     XX_TEST_EXPECT_TRUE(text.find("model:\n") == std::string::npos);
-    auto cfg = agentxx::client::loadYamlConfig(path, {}, {});
-    XX_TEST_EXPECT_EQ(cfg.models.size(), size_t{2});
+    auto cfg = loadYamlConfig(path, {}, {});
+    XX_TEST_EXPECT_EQ(cfg.model.list.size(), size_t{2});
     std::error_code ec;
     fs::remove(path, ec);
 }
@@ -2482,19 +2559,19 @@ void test_config_writer_removes_model() {
     XX_TEST_EXPECT_TRUE(text.find("plugin:") != std::string::npos);
 
     // 加载后只剩另外两个模型, 字段未被改动
-    auto cfg = agentxx::client::loadYamlConfig(path, {}, {});
-    XX_TEST_EXPECT_EQ(cfg.models.size(), size_t{2});
-    XX_TEST_EXPECT_TRUE(cfg.models.contains("first"));
-    XX_TEST_EXPECT_TRUE(cfg.models.contains("third"));
-    XX_TEST_EXPECT_FALSE(cfg.models.contains("second"));
-    XX_TEST_EXPECT_EQ(cfg.useModelDefault, std::string("first"));
-    XX_TEST_EXPECT_EQ(cfg.dataDir, std::string("default"));
+    auto cfg = loadYamlConfig(path, {}, {});
+    XX_TEST_EXPECT_EQ(cfg.model.list.size(), size_t{2});
+    XX_TEST_EXPECT_TRUE(cfg.model.list.contains("first"));
+    XX_TEST_EXPECT_TRUE(cfg.model.list.contains("third"));
+    XX_TEST_EXPECT_FALSE(cfg.model.list.contains("second"));
+    XX_TEST_EXPECT_EQ(cfg.model.useDefault, std::string("first"));
+    XX_TEST_EXPECT_EQ(cfg.basic.dataDir, std::string("default"));
 
     // 再删一次: 文件里已没有该条目 -> false (不算错误)
     auto again = agentxx::agent::removeModelConfigFromYamlFile(path, "second");
     XX_TEST_EXPECT_TRUE(again.has_value());
     XX_TEST_EXPECT_FALSE(again.value());
-    XX_TEST_EXPECT_EQ(agentxx::client::loadYamlConfig(path, {}, {}).models.size(), size_t{2});
+    XX_TEST_EXPECT_EQ(loadYamlConfig(path, {}, {}).model.list.size(), size_t{2});
 
     // 删不存在于文件的模型: false, 文件不变
     const std::string before  = readTextFile(path);
@@ -2524,14 +2601,14 @@ void test_config_writer_removes_last_model() {
     XX_TEST_EXPECT_TRUE(removed.has_value());
     XX_TEST_EXPECT_TRUE(removed.value());
     XX_TEST_EXPECT_TRUE(readTextFile(path).find("only") == std::string::npos);
-    XX_TEST_EXPECT_TRUE(agentxx::client::loadYamlConfig(path, {}, {}).models.empty());
+    XX_TEST_EXPECT_TRUE(loadYamlConfig(path, {}, {}).model.list.empty());
 
     // 空列表状态下仍能追加回条目 (两条路径对同一结构的一致假设)
     auto written = agentxx::agent::appendModelConfigToYamlFile(path, sampleWriterModel("back"));
     XX_TEST_EXPECT_TRUE(written.has_value());
-    auto cfg = agentxx::client::loadYamlConfig(path, {}, {});
-    XX_TEST_EXPECT_EQ(cfg.models.size(), size_t{1});
-    XX_TEST_EXPECT_TRUE(cfg.models.contains("back"));
+    auto cfg = loadYamlConfig(path, {}, {});
+    XX_TEST_EXPECT_EQ(cfg.model.list.size(), size_t{1});
+    XX_TEST_EXPECT_TRUE(cfg.model.list.contains("back"));
 
     std::error_code ec;
     fs::remove(path, ec);

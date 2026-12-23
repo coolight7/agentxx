@@ -157,7 +157,7 @@ std::string resolveEnvVars(
 // YAML 配置加载
 // ---------------------------------------------------------------------------
 
-/// 解析 yaml 根节点为应用配置 (单层; 分层合并见 loadYamlConfigLayered)
+/// 解析合并后的 yaml 根节点为应用配置 (合并规则见 mergeConfigRoots)
 /// - 各配置段由 config_loader_sections.cpp 的 parse* 函数负责, 这里只按固定顺序调用
 static YamlAppConfig parseYamlConfigNode(
     const YAML::Node&                         root,
@@ -713,40 +713,6 @@ static YAML::Node mergeConfigRoots(const YAML::Node& base, const YAML::Node& ove
     return out;
 }
 
-YamlAppConfig loadYamlConfig(
-    std::string_view                          path,
-    const std::map<std::string, std::string>& dotEnvVars,
-    const std::map<std::string, std::string>& overrideEnvVars
-) {
-    // 单层加载: 与分层加载共用同一条规范化/合并路径 (base 层为空)
-    return parseYamlConfigNode(
-        mergeConfigRoots(YAML::Node{}, loadYamlFile(path)),
-        dotEnvVars,
-        overrideEnvVars
-    );
-}
-
-YamlAppConfig loadYamlConfigLayered(
-    std::string_view                          basePath,
-    std::string_view                          overlayPath,
-    const std::map<std::string, std::string>& dotEnvVars,
-    const std::map<std::string, std::string>& overrideEnvVars
-) {
-    YAML::Node baseNode;
-    YAML::Node overlayNode;
-    if (!basePath.empty()) {
-        baseNode = loadYamlFile(basePath);
-    }
-    if (!overlayPath.empty()) {
-        overlayNode = loadYamlFile(overlayPath);
-    }
-    return parseYamlConfigNode(
-        mergeConfigRoots(baseNode, overlayNode),
-        dotEnvVars,
-        overrideEnvVars
-    );
-}
-
 // ---------------------------------------------------------------------------
 // 分层配置加载 (base: data_dir 下的配置 + overlay: 工作目录/--config 指定的配置)
 // ---------------------------------------------------------------------------
@@ -852,27 +818,32 @@ LayeredConfigLoad loadLayeredConfig(const LayeredConfigOptions& opts) {
     // 2. overlay 的 .env (程序工作目录/配置所在目录; 后者覆盖前者)
     out.dotEnvVars = loadDotEnv(opts.overlayEnvPaths);
 
-    // 3. 由 overlay 的 data_dir 定位 base 目录
+    // 3. 定位 base 层: 直接给定时用给定路径, 否则由 overlay 的 data_dir 推出 base 目录
     // - 此处只能用 overlay 自身的环境变量展开 (base .env 尚未加载);
     //   合并环境变量后的最终值在下面重新解析时生效
     // - 未配置 data_dir 或 overlay 配置不存在时使用系统数据目录:
     //   即"程序工作目录没有配置时, 加载数据目录下的配置"
-    const bool  overlayExists = pathIsFile(opts.overlayConfigPath);
-    std::string overlayDataDir;
-    if (overlayExists) {
-        overlayDataDir
-            = readYamlDataDirValue(opts.overlayConfigPath, out.dotEnvVars, out.overrideEnvVars);
+    const bool overlayExists = pathIsFile(opts.overlayConfigPath);
+    if (opts.baseConfigPathOverride.has_value()) {
+        out.baseConfigPath = *opts.baseConfigPathOverride;
+        out.baseEnvPath    = opts.baseEnvPathOverride.value_or(std::string{});
+    } else {
+        std::string overlayDataDir;
+        if (overlayExists) {
+            overlayDataDir
+                = readYamlDataDirValue(opts.overlayConfigPath, out.dotEnvVars, out.overrideEnvVars);
+        }
+        out.baseDir = overlayDataDir.empty() ? agent::AgentConfigStatic::systemDataDir()
+                                             : resolveDataDirValue(overlayDataDir);
+        // 路径拼接统一经 utf8ToPath/pathToUtf8Generic (Windows 下非 ASCII 路径安全),
+        // 输出正斜杠格式
+        out.baseConfigPath = utilxx_base::pathToUtf8Generic(
+            utilxx_base::utf8ToPath(out.baseDir) / utilxx_base::utf8ToPath(kDefaultConfigFileName)
+        );
+        out.baseEnvPath = utilxx_base::pathToUtf8Generic(
+            utilxx_base::utf8ToPath(out.baseDir) / utilxx_base::utf8ToPath(kDefaultEnvFileName)
+        );
     }
-    out.baseDir = overlayDataDir.empty() ? agent::AgentConfigStatic::systemDataDir()
-                                         : resolveDataDirValue(overlayDataDir);
-    // 路径拼接统一经 utf8ToPath/pathToUtf8Generic (Windows 下非 ASCII 路径安全),
-    // 输出正斜杠格式
-    out.baseConfigPath = utilxx_base::pathToUtf8Generic(
-        utilxx_base::utf8ToPath(out.baseDir) / utilxx_base::utf8ToPath(kDefaultConfigFileName)
-    );
-    out.baseEnvPath = utilxx_base::pathToUtf8Generic(
-        utilxx_base::utf8ToPath(out.baseDir) / utilxx_base::utf8ToPath(kDefaultEnvFileName)
-    );
 
     // 4. base 与 overlay 指向同一文件时只加载一次 (如 --config <data_dir>/agentxx-config.yaml,
     //    或 data_dir 恰好指向 overlay 配置所在目录), 避免同一配置被当成两层重复合并

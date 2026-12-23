@@ -1263,7 +1263,19 @@
   tui_input tui_stream` 全绿（5260 通过）；手动跑 `agentxx --version` / `--help` /
   显式不存在的 `--config ... --dump-config`（报错退出 1）/ 无模型配置的 `--dump-config`
   （打印快照后退出 1）与改动前一致。
-- 未完成（转入后续批次或另开任务）：L-3（未用配置加载入口与默认值集中）、M-1 /
+- 配置段结构与加载入口（L-3）：`YamlAppConfig` 按 yaml 段拆成小结构体
+  （`YamlModelConfig` / `YamlPluginConfig` / `YamlMcpConfig` / `YamlPathConfig` /
+  `YamlBasicConfig` / `YamlPermissionConfig` / `YamlEventConfig` / `YamlSessionConfig` /
+  `YamlAsyncWorkConfig` / `YamlServerConfig`），未配置时的默认值只在各段结构体成员里写一份；
+  删掉无生产调用的 `loadYamlConfig` 与 `loadYamlConfigLayered`，`LayeredConfigOptions` 新增
+  `baseConfigPathOverride` / `baseEnvPathOverride`（直接指定 base 层，不再按 overlay 的
+  data_dir 查找）；`main.cpp` 的 `applyServerRuntimeConfig` 去掉解析层已校验过的 `std::max`
+  取值夹取。测试侧：`test_config_loader.cpp` 与 `test_config_keys.cpp` 改为经
+  `loadLayeredConfig` 加载（单层 / 显式两层；测试注入的变量表先写成临时 .env 文件）。
+- 验证（L-3）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+  -f boundaries config_loader config_keys jsonl_runner tui_settings client_plugins` 全绿
+  （4074 通过）。
+- 未完成（转入后续批次或另开任务）：M-1 /
   M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1。
   （M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完；O-2、O-8、O-4、M-2、L-1
   本次完成。）
