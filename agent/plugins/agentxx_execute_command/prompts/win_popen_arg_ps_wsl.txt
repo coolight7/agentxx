@@ -1,0 +1,14 @@
+{{prefix}}
+
+Windows commands are executed via PowerShell ({{exe}} {{version}}) through the Linux/WSL shell.
+Format: {{exe}} -NoProfile -Command '<powershell code>'
+- The outer command runs in the Linux/WSL shell: wrap the whole PowerShell code in single quotes to protect `$`, quotes and spaces.
+- If the PowerShell code itself contains a single quote, escape it as `'\''` (close quote, escaped quote, reopen).
+- Inside the PowerShell code use double quotes for strings.
+- The outer Linux shell allows heredoc, but the PowerShell code passed to `-Command` does not: use a Here-String (`@'` ... `'@`) inside it.
+
+## Examples:
+- `{{exe}} -NoProfile -Command 'Get-Process'`: List processes
+- `{{exe}} -NoProfile -Command 'Get-ChildItem C:\Users'`: List a directory
+- `explorer.exe C:\Users`: Open File Explorer at path
+- `Taskmgr.exe`: Open Task Manager

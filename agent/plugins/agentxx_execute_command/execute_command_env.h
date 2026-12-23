@@ -19,17 +19,22 @@
 ///
 /// 提示词文本与工具 schema 由同一份 [ExecPromptText] 提供 (插件入口传给
 /// `co_await schemaOf(ctx, ...)`), 保证注入主程序的提示词与实际注册的 schema 一致。
+/// 提示词模板放在同目录的 prompts/*.txt, 配置阶段生成 execute_command_prompts.g.h,
+/// 模板里的 {{name}} 占位由 [fillPrompt] 填入探测结果。
 #pragma once
 
 #include "fmt/format.h"
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"
 #include "utilxx_base/system.h"
+#include "execute_command_prompts.g.h"
 #include <algorithm>
 #include <chrono>
+#include <initializer_list>
 #include <map>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #if XX_IS_WIN_D
@@ -431,59 +436,101 @@ inline ExecEnvInfo detectExecEnv() {
 // ---------------------------------------------------------------------------
 // 提示词文本
 // ---------------------------------------------------------------------------
+// 文本模板放在插件目录的 prompts/*.txt, 配置阶段由 agent/cmake/agentxx_embed_text_header.cmake
+// 生成为 execute_command_prompts.g.h (命名空间 agentxx_execmd_plugin::prompts);
+// 模板里的 {{name}} 占位在运行时由 fillPrompt 换成探测结果。
+
+/// 按名字填充提示词模板里的 {{name}} 占位; 未给出的名字保持原样
+inline std::string fillPrompt(
+    std::string_view tmpl,
+    std::initializer_list<std::pair<std::string_view, std::string_view>> values
+) {
+    std::string out;
+    out.reserve(tmpl.size());
+    size_t pos = 0;
+    while (pos < tmpl.size()) {
+        const size_t open = tmpl.find("{{", pos);
+        if (open == std::string_view::npos) {
+            out.append(tmpl.substr(pos));
+            break;
+        }
+        const size_t close = tmpl.find("}}", open + 2);
+        if (close == std::string_view::npos) {
+            out.append(tmpl.substr(pos));
+            break;
+        }
+        const std::string_view key = tmpl.substr(open + 2, close - open - 2);
+        const auto           it    = std::find_if(
+            values.begin(),
+            values.end(),
+            [key](const std::pair<std::string_view, std::string_view>& kv) {
+                return kv.first == key;
+            }
+        );
+        if (it == values.end()) {
+            out.append(tmpl.substr(pos, close + 2 - pos));
+        } else {
+            out.append(tmpl.substr(pos, open - pos));
+            out.append(it->second);
+        }
+        pos = close + 2;
+    }
+    return out;
+}
 
 /// `full_output` 参数描述 (bash / windows 工具共用)
-inline constexpr std::string_view kFullOutputArgDesc =
-    R"_(Default `true`.
-`true`: Always return stdout and stderr output.
-`false`: Only return output when the command fails.)_";
+inline constexpr std::string_view kFullOutputArgDesc = prompts::kFullOutputArg;
 
 /// `timeout` 参数描述 (bash / windows 工具共用)
-inline constexpr std::string_view kTimeoutArgDesc
-    = "Default `60` seconds. Execution timeout in seconds. Set `0` for no limit.";
+inline constexpr std::string_view kTimeoutArgDesc = prompts::kTimeoutArg;
 
 /// `cwd` 参数描述 (bash / windows 工具共用)
 /// - 相对路径基于会话工作目录展开; 必须已存在 (否则按参数错误失败)
-inline constexpr std::string_view kCwdArgDesc =
-    R"_(Default: the session work dir.
-Directory to run the command in. Relative paths are resolved against the session work dir, and the directory must already exist.)_";
+inline constexpr std::string_view kCwdArgDesc = prompts::kCwdArg;
 
 /// bash 工具 depict (POSIX 侧工具描述)
-inline constexpr std::string_view kBashToolDepict
-    = "Execute a shell/bash command and return its output.";
+inline constexpr std::string_view kBashToolDepict = prompts::kBashDepict;
 
 /// Windows 命令工具 `command` 参数的回退描述 (提示词/探测结果不可用时使用;
 /// 正常路径由 [windowsToolPrompt] 生成的描述覆盖)
 inline constexpr std::string_view kWindowsCommandArgDescFallback
-    = "The Windows command to execute.";
+    = prompts::kWindowsCommandFallback;
 
 /// Windows 命令参数描述的公共前缀 (区分 WSL / 原生 Windows)
 inline std::string winCommandPrefix(const ExecEnvInfo& env) {
     if (false == env.isWSL) {
-        return "The Windows command to execute.";
+        return std::string{prompts::kWinPrefixNative};
     }
-    return R"_(Command to execute in the Windows terminal (via WSL interop).
-Current system is WSL. This tool runs the command on the Windows side.
-If the user provides a Windows path (e.g. `C:\...` or `D:\...`), convert it to a WSL path (`/mnt/c/...` or `/mnt/d/...`) for file operations, but use the original Windows path when passing to Windows executables.)_";
+    return std::string{prompts::kWinPrefixWsl};
 }
 
 /// 解释器可用性说明段: 追加到 `command` 参数描述
 /// - 目的: 让模型直接知道本机有哪些解释器可用及其版本, 不必反复试探命令是否存在;
 ///   未探测到时明确写"未找到", 引导模型改用其他方式 (如 bash 内建命令)
 inline std::string interpreterEnvSection(const ExecEnvInfo& env) {
-    std::string out = "\n\n## Interpreters detected at startup\n";
+    std::string pythonLine;
     if (env.python.available) {
-        out += fmt::format("- python: `{}` (Python {})\n", env.python.exeName, env.python.version);
+        pythonLine = fillPrompt(
+            prompts::kInterpreterPythonFound,
+            {{"exe", env.python.exeName}, {"version", env.python.version}}
+        );
     } else {
-        out += "- python: NOT found in PATH — do not run `python` / `pip` commands\n";
+        pythonLine = std::string{prompts::kInterpreterPythonMissing};
     }
+    std::string nodeLine;
     if (env.node.available) {
-        out += fmt::format("- node: `{}` (Node.js {})\n", env.node.exeName, env.node.version);
+        nodeLine = fillPrompt(
+            prompts::kInterpreterNodeFound,
+            {{"exe", env.node.exeName}, {"version", env.node.version}}
+        );
     } else {
-        out += "- node: NOT found in PATH — do not run `node` / `npm` / `npx` commands\n";
+        nodeLine = std::string{prompts::kInterpreterNodeMissing};
     }
-    out += "Use the executable names above when a command needs an interpreter.";
-    return out;
+    return "\n\n"
+           + fillPrompt(
+               prompts::kInterpreterEnvSection,
+               {{"python", pythonLine}, {"node", nodeLine}}
+           );
 }
 
 /// 系统代码页 (Windows 取值; 其他平台恒为 0)
@@ -508,6 +555,7 @@ inline SystemCodePages systemCodePages() {
 }
 
 /// 系统代码页的下发变量名 (子进程可读; 命令内切换控制台编码时不必硬编码数字)
+/// - 提示词模板里经 fillPrompt 的 {{oem_env}} / {{ansi_env}} 带入
 inline constexpr std::string_view kEnvAnsiCodePage = "AGENTXX_EXEC_ANSI_CODEPAGE";
 inline constexpr std::string_view kEnvOemCodePage  = "AGENTXX_EXEC_OEM_CODEPAGE";
 
@@ -528,32 +576,26 @@ inline std::string consoleEncodingSection(const ExecEnvInfo& env) {
     if (pages.oem == 65001 && pages.ansi == 65001) {
         return {};
     }
-    return fmt::format(
-        R"_(## Native tool output encoding
-Native Windows tools (net, tasklist, ipconfig ...) print text in the system code page (this machine: OEM {0} / ANSI {1}), not UTF-8, and this tool does not convert mixed output for you (guessing would corrupt normal text).
-- Garbled output? Switch the console decoding at the very start of the command:
-  `[Console]::OutputEncoding=[Text.Encoding]::GetEncoding([int]$env:{2}); net share`
-- Or keep PowerShell decoding out of the way: let the tool write into a file at cmd level, then read that file back with an explicit encoding:
-  `cmd /c \"net share > %TEMP%\\ns.txt 2>&1\"; [IO.File]::ReadAllText(\"$env:TEMP\\ns.txt\", [Text.Encoding]::GetEncoding([int]$env:{2}))`
-- `$env:{3}` holds the ANSI code page (try it if the OEM one still looks wrong); `chcp` alone does not change how PowerShell decodes child output.
-)_",
-        pages.oem,
-        pages.ansi,
-        std::string{kEnvOemCodePage},
-        std::string{kEnvAnsiCodePage}
+    return fillPrompt(
+        prompts::kConsoleEncodingSection,
+        {
+            {"oem", std::to_string(pages.oem)},
+            {"ansi", std::to_string(pages.ansi)},
+            {"oem_env", kEnvOemCodePage},
+            {"ansi_env", kEnvAnsiCodePage},
+        }
     );
 }
 
 /// Windows 命令工具 depict: 标明实际执行器 (PowerShell 及版本号, 或回退 cmd.exe)
 inline std::string winCommandToolDepict(const ExecEnvInfo& env) {
     if (env.powershell.available) {
-        return fmt::format(
-            "Execute a Windows command via {} (PowerShell {}) and return its output.",
-            env.powershell.exeName,
-            env.powershell.version
+        return fillPrompt(
+            prompts::kWinDepictPowershell,
+            {{"exe", env.powershell.exeName}, {"version", env.powershell.version}}
         );
     }
-    return "Execute a Windows command via cmd.exe and return its output.";
+    return std::string{prompts::kWinDepictCmd};
 }
 
 /// `command` 参数描述: boost.process v2 直传 argv 路径 (命令作为单个 `-Command` 参数)
@@ -562,55 +604,22 @@ inline std::string winCommandToolDepict(const ExecEnvInfo& env) {
 inline std::string winCommandProcessArgDesc(const ExecEnvInfo& env) {
     if (env.powershell.available) {
         const auto& ps  = env.powershell;
-        std::string out = fmt::format(
-            R"_({}
-
-The command is executed by {} (PowerShell {}) as ONE `-Command` argument — do NOT prepend `{}`, `-Command`, `powershell.exe`, or `cmd.exe /c` yourself.
-Write plain PowerShell code. Syntax essentials (follow them to avoid quoting/`$` errors):
-- `$name` is a variable reference: `$x = 1; Write-Output $x`.
-- Double-quoted strings expand `$variables`; single-quoted strings are fully literal: `Write-Output 'a$b'` prints `a$b`.
-- To embed a double quote inside a double-quoted string use backtick: "say `"hi`"", or prefer single quotes: 'say "hi"'.
-- Quote paths that contain spaces or backslashes: `'C:\Program Files\app.exe'`.
-- Separate statements with `;` or newlines (`&&` only works on PowerShell 7+).
-- Multi-line text blocks use a PowerShell Here-String: `@'` ... `'@` (the closing `'@` must be at column 0). POSIX heredoc (`<<EOF`) does NOT work here.
-
-## Examples:
-- `Get-Process`: List processes
-- `Get-ChildItem 'C:\Users'`: List a directory
-- `$v = $PSVersionTable.PSVersion.ToString(); Write-Output $v`: Print PowerShell version
-- `explorer.exe C:\Users`: Open File Explorer at path
-- `Taskmgr.exe`: Open Task Manager
-- `notepad.exe C:\file.txt`: Open file in Notepad)_",
-            winCommandPrefix(env),
-            ps.exeName,
-            ps.version,
-            ps.exeName
+        std::string out = fillPrompt(
+            prompts::kWinProcessArgPs,
+            {
+                {"prefix", winCommandPrefix(env)},
+                {"exe", ps.exeName},
+                {"version", ps.version},
+            }
         );
         out += interpreterEnvSection(env);
         out += consoleEncodingSection(env);
         return out;
     }
 
-    std::string out = fmt::format(
-        R"_({}
-
-The command is passed directly to `cmd.exe` — do NOT prepend `cmd.exe /c` yourself.
-cmd.exe syntax essentials:
-- `$` has no special meaning in cmd; environment variables use `%VAR%` (e.g. `echo %PATH%`).
-- Special characters `& | < > ^` are cmd operators: quote them or escape with `^` when literal.
-- Chain commands with `&` (always), `&&` (on success), `||` (on failure).
-- There is no heredoc and no Here-String here (no `<<EOF`, no `@'` ... `'@`): to hand over multi-line content, write it into a file first (`> file`) and run that.
-
-## Examples:
-- `dir C:\Users`: List a directory
-- `echo %USERPROFILE%`: Print user profile path
-- `explorer.exe C:\Users`: Open File Explorer at path
-- `Taskmgr.exe`: Open Task Manager
-- `Control.exe`: Open Control Panel
-- `regedit.exe`: Open Registry Editor
-- `calc.exe`: Open Calculator
-- `notepad.exe C:\file.txt`: Open file in Notepad)_",
-        winCommandPrefix(env)
+    std::string out = fillPrompt(
+        prompts::kWinProcessArgCmd,
+        {{"prefix", winCommandPrefix(env)}}
     );
     out += interpreterEnvSection(env);
     out += consoleEncodingSection(env);
@@ -622,52 +631,25 @@ cmd.exe syntax essentials:
 /// - 原生 Windows: 外层为 cmd.exe, PowerShell 代码需双引号包裹
 inline std::string winCommandPopenArgDesc(const ExecEnvInfo& env) {
     if (env.powershell.available) {
-        const auto& ps = env.powershell;
+        const auto& ps  = env.powershell;
         std::string out;
         if (env.isWSL) {
-            out = fmt::format(
-                R"_({}
-
-Windows commands are executed via PowerShell ({} {}) through the Linux/WSL shell.
-Format: {} -NoProfile -Command '<powershell code>'
-- The outer command runs in the Linux/WSL shell: wrap the whole PowerShell code in single quotes to protect `$`, quotes and spaces.
-- If the PowerShell code itself contains a single quote, escape it as `'\''` (close quote, escaped quote, reopen).
-- Inside the PowerShell code use double quotes for strings.
-- The outer Linux shell allows heredoc, but the PowerShell code passed to `-Command` does not: use a Here-String (`@'` ... `'@`) inside it.
-
-## Examples:
-- `{} -NoProfile -Command 'Get-Process'`: List processes
-- `{} -NoProfile -Command 'Get-ChildItem C:\Users'`: List a directory
-- `explorer.exe C:\Users`: Open File Explorer at path
-- `Taskmgr.exe`: Open Task Manager)_",
-                winCommandPrefix(env),
-                ps.exeName,
-                ps.version,
-                ps.exeName,
-                ps.exeName,
-                ps.exeName
+            out = fillPrompt(
+                prompts::kWinPopenArgPsWsl,
+                {
+                    {"prefix", winCommandPrefix(env)},
+                    {"exe", ps.exeName},
+                    {"version", ps.version},
+                }
             );
         } else {
-            out = fmt::format(
-                R"_({}
-
-Windows commands are executed via PowerShell ({} {}) through cmd.exe.
-Format: {} -NoProfile -Command "<powershell code>"
-- The command line is parsed by cmd.exe: wrap the PowerShell code in double quotes.
-- Prefer single quotes for strings inside the PowerShell code to avoid cmd double-quote conflicts.
-- cmd.exe has no heredoc / Here-String: write multi-line content into a file first (`> file`) or keep the code on one line.
-
-## Examples:
-- `{} -NoProfile -Command "Get-Process"`: List processes
-- `{} -NoProfile -Command "Get-ChildItem 'C:\Users'"`: List a directory
-- `explorer.exe C:\Users`: Open File Explorer at path
-- `Taskmgr.exe`: Open Task Manager)_",
-                winCommandPrefix(env),
-                ps.exeName,
-                ps.version,
-                ps.exeName,
-                ps.exeName,
-                ps.exeName
+            out = fillPrompt(
+                prompts::kWinPopenArgPsNative,
+                {
+                    {"prefix", winCommandPrefix(env)},
+                    {"exe", ps.exeName},
+                    {"version", ps.version},
+                }
             );
         }
         out += interpreterEnvSection(env);
@@ -677,34 +659,9 @@ Format: {} -NoProfile -Command "<powershell code>"
 
     std::string out;
     if (env.isWSL) {
-        out = R"_(Command to execute in the Windows terminal (via WSL interop).
-Current system is WSL. This tool runs the command on the Windows side via cmd.exe.
-Windows commands must be invoked through `cmd.exe`. Format: `cmd.exe /c "win_command"`
-- The outer command runs in the Linux/WSL shell, but `win_command` executes inside the Windows terminal.
-- Wrap `win_command` in double quotes; inside it use single quotes or `^` for cmd special characters.
-If the user provides a Windows path (e.g. `C:\...` or `D:\...`), convert it to a WSL path (`/mnt/c/...` or `/mnt/d/...`) for file operations, but use the original Windows path when passing to Windows executables.
-
-## Examples:
-- `cmd.exe /c "echo hello"`: Run a command in Windows CMD
-- `cmd.exe /c "dir C:\Users"`: List a directory via CMD
-- `explorer.exe C:\Users`: Open File Explorer at path
-- `Taskmgr.exe`: Open Task Manager
-- `Control.exe`: Open Control Panel
-- `regedit.exe`: Open Registry Editor
-- `calc.exe`: Open Calculator
-- `notepad.exe C:\file.txt`: Open file in Notepad)_";
+        out = std::string{prompts::kWinPopenArgCmdWsl};
     } else {
-        out = R"_(The Windows command to execute (executed via cmd.exe).
-
-## Examples:
-- `echo hello`: Print text
-- `dir C:\Users`: List a directory
-- `explorer.exe C:\Users`: Open File Explorer at path
-- `Taskmgr.exe`: Open Task Manager
-- `Control.exe`: Open Control Panel
-- `regedit.exe`: Open Registry Editor
-- `calc.exe`: Open Calculator
-- `notepad.exe C:\file.txt`: Open file in Notepad)_";
+        out = std::string{prompts::kWinPopenArgCmdNative};
     }
     out += interpreterEnvSection(env);
     out += consoleEncodingSection(env);
@@ -716,16 +673,13 @@ If the user provides a Windows path (e.g. `C:\...` or `D:\...`), convert it to a
 inline ExecPromptText bashToolPrompt(const ExecEnvInfo& env) {
     ExecPromptText prompt;
     prompt.depict          = std::string{kBashToolDepict};
-    prompt.args["command"] = fmt::format(
-        R"_(The shell command to execute.
-Current system: {}{}. Use standard shell/bash syntax.
-The command string is passed as-is to `bash -c` (no extra escaping layer):
-- `$` starts variable expansion — wrap literal `$` in single quotes (`echo 'a$b'`) or escape it (`echo \$HOME`).
-- Prefer single quotes for text with spaces/special characters; use double quotes when `$` expansion is intended.
-- Chain commands with `&&` / `||` / `;`; redirect with `>` / `2>&1`.{})_",
-        env.systemName,
-        env.isWSL ? " (WSL)" : "",
-        interpreterEnvSection(env)
+    prompt.args["command"] = fillPrompt(
+        prompts::kBashCommandArg,
+        {
+            {"system", env.systemName},
+            {"wsl", env.isWSL ? " (WSL)" : ""},
+            {"interpreter", interpreterEnvSection(env)},
+        }
     );
     prompt.args["full_output"] = std::string{kFullOutputArgDesc};
     prompt.args["timeout"]     = std::string{kTimeoutArgDesc};

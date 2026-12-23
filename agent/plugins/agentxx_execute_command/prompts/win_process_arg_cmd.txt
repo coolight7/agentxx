@@ -1,0 +1,18 @@
+{{prefix}}
+
+The command is passed directly to `cmd.exe` — do NOT prepend `cmd.exe /c` yourself.
+cmd.exe syntax essentials:
+- `$` has no special meaning in cmd; environment variables use `%VAR%` (e.g. `echo %PATH%`).
+- Special characters `& | < > ^` are cmd operators: quote them or escape with `^` when literal.
+- Chain commands with `&` (always), `&&` (on success), `||` (on failure).
+- There is no heredoc and no Here-String here (no `<<EOF`, no `@'` ... `'@`): to hand over multi-line content, write it into a file first (`> file`) and run that.
+
+## Examples:
+- `dir C:\Users`: List a directory
+- `echo %USERPROFILE%`: Print user profile path
+- `explorer.exe C:\Users`: Open File Explorer at path
+- `Taskmgr.exe`: Open Task Manager
+- `Control.exe`: Open Control Panel
+- `regedit.exe`: Open Registry Editor
+- `calc.exe`: Open Calculator
+- `notepad.exe C:\file.txt`: Open file in Notepad

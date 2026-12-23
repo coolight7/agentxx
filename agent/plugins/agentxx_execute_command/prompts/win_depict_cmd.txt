@@ -1,0 +1,1 @@
+Execute a Windows command via cmd.exe and return its output.

@@ -1,0 +1,1 @@
+Execute a shell/bash command and return its output.

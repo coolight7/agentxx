@@ -1,0 +1,1 @@
+- node: NOT found in PATH — do not run `node` / `npm` / `npx` commands

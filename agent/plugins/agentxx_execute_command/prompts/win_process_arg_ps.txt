@@ -1,0 +1,18 @@
+{{prefix}}
+
+The command is executed by {{exe}} (PowerShell {{version}}) as ONE `-Command` argument — do NOT prepend `{{exe}}`, `-Command`, `powershell.exe`, or `cmd.exe /c` yourself.
+Write plain PowerShell code. Syntax essentials (follow them to avoid quoting/`$` errors):
+- `$name` is a variable reference: `$x = 1; Write-Output $x`.
+- Double-quoted strings expand `$variables`; single-quoted strings are fully literal: `Write-Output 'a$b'` prints `a$b`.
+- To embed a double quote inside a double-quoted string use backtick: "say `"hi`"", or prefer single quotes: 'say "hi"'.
+- Quote paths that contain spaces or backslashes: `'C:\Program Files\app.exe'`.
+- Separate statements with `;` or newlines (`&&` only works on PowerShell 7+).
+- Multi-line text blocks use a PowerShell Here-String: `@'` ... `'@` (the closing `'@` must be at column 0). POSIX heredoc (`<<EOF`) does NOT work here.
+
+## Examples:
+- `Get-Process`: List processes
+- `Get-ChildItem 'C:\Users'`: List a directory
+- `$v = $PSVersionTable.PSVersion.ToString(); Write-Output $v`: Print PowerShell version
+- `explorer.exe C:\Users`: Open File Explorer at path
+- `Taskmgr.exe`: Open Task Manager
+- `notepad.exe C:\file.txt`: Open file in Notepad

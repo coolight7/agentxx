@@ -1,0 +1,3 @@
+Default `true`.
+`true`: Always return stdout and stderr output.
+`false`: Only return output when the command fails.

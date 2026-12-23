@@ -1158,6 +1158,8 @@ asio::awaitable<void> test_exec_env_prompt(std::weak_ptr<agentxx::agent::AgentCo
         } else {
             XX_TEST_EXPECT_TRUE(desc.find("node: NOT found") != std::string::npos);
         }
+        // 模板占位全部替换, 不残留 {{name}}
+        XX_TEST_EXPECT_TRUE(desc.find("{{") == std::string::npos);
     }
     XX_TEST_EXPECT_TRUE(bashPrompt.args.find("full_output") != bashPrompt.args.end());
     XX_TEST_EXPECT_TRUE(bashPrompt.args.find("timeout") != bashPrompt.args.end());
@@ -1177,6 +1179,7 @@ asio::awaitable<void> test_exec_env_prompt(std::weak_ptr<agentxx::agent::AgentCo
     auto winCmdIt = winPrompt.args.find("command");
     XX_TEST_EXPECT_TRUE(winCmdIt != winPrompt.args.end());
     if (winCmdIt != winPrompt.args.end()) {
+        XX_TEST_EXPECT_TRUE(winCmdIt->second.find("{{") == std::string::npos);
         XX_TEST_EXPECT_TRUE(
             winCmdIt->second.find("## Interpreters detected at startup") != std::string::npos
         );
@@ -1212,7 +1215,28 @@ asio::awaitable<void> test_exec_env_prompt(std::weak_ptr<agentxx::agent::AgentCo
         XX_TEST_EXPECT_TRUE(
             popenCmdIt->second.find("## Interpreters detected at startup") != std::string::npos
         );
+        XX_TEST_EXPECT_TRUE(popenCmdIt->second.find("{{") == std::string::npos);
     }
+    co_return;
+}
+
+/// 提示词模板占位替换: 已给出的名字替换成给定文本, 没给出的保持原样,
+/// 替换值自身带 {{name}} 时不被再次展开
+asio::awaitable<void> test_exec_prompt_template(std::weak_ptr<agentxx::agent::AgentContext>) {
+    using agentxx_execmd_plugin::fillPrompt;
+    XX_TEST_EXPECT_EQ(
+        fillPrompt("a {{x}} b", {{"x", "1"}}),
+        std::string("a 1 b")
+    );
+    XX_TEST_EXPECT_EQ(
+        fillPrompt("{{x}}-{{y}}", {{"x", "{{y}}"}, {"y", "2"}}),
+        std::string("{{y}}-2")
+    );
+    XX_TEST_EXPECT_EQ(
+        fillPrompt("{{unknown}}", {{"x", "1"}}),
+        std::string("{{unknown}}")
+    );
+    XX_TEST_EXPECT_EQ(fillPrompt("no placeholder", {}), std::string("no placeholder"));
     co_return;
 }
 
@@ -1810,6 +1834,7 @@ asio::awaitable<TestResult>
     co_await run(test_command_pwd_env);
     co_await run(test_detect_powershell);
     co_await run(test_exec_env_detection);
+    co_await run(test_exec_prompt_template);
     co_await run(test_exec_env_utf8_preset);
     co_await run(test_exec_output_encoding_recipe);
     co_await run(test_exec_parse_error_encoding);

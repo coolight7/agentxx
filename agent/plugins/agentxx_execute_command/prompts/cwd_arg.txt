@@ -1,0 +1,2 @@
+Default: the session work dir.
+Directory to run the command in. Relative paths are resolved against the session work dir, and the directory must already exist.

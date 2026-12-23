@@ -2713,7 +2713,7 @@ agent/
 │   ├── agentxx_javascript_engine/ # QuickJS JS 运行时插件 (能力 interpreter.js; 专用 JS 线程+沙箱; agent/client 双入口)
 │   ├── agentxx_codegraph/        # CodeGraph 代码分析插件 (search/context/callers/callees/path 共 5 工具 + client Info 栏段落)
 │   ├── agentxx_filesystem/       # 文件系统 9 工具 (list/read/write/edit/glob/grep/move/copy/remove)
-│   ├── agentxx_execute_command/  # 命令执行 2 工具 (bash/windows)
+│   ├── agentxx_execute_command/  # 命令执行 2 工具 (bash/windows; 提示词模板在 prompts/*.txt)
 │   ├── agentxx_math/             # 数学计算工具 (agentxx_math_calculate)
 │   ├── agentxx_websearch/        # 网络搜索 2 工具 (web_search / web_fetch, format=markdown|raw)
 │   ├── agentxx_rag_search/       # 向量语义搜索

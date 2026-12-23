@@ -1,0 +1,6 @@
+The shell command to execute.
+Current system: {{system}}{{wsl}}. Use standard shell/bash syntax.
+The command string is passed as-is to `bash -c` (no extra escaping layer):
+- `$` starts variable expansion — wrap literal `$` in single quotes (`echo 'a$b'`) or escape it (`echo \$HOME`).
+- Prefer single quotes for text with spaces/special characters; use double quotes when `$` expansion is intended.
+- Chain commands with `&&` / `||` / `;`; redirect with `>` / `2>&1`.{{interpreter}}

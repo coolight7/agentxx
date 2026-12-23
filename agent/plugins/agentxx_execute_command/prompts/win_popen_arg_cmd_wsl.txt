@@ -1,0 +1,16 @@
+Command to execute in the Windows terminal (via WSL interop).
+Current system is WSL. This tool runs the command on the Windows side via cmd.exe.
+Windows commands must be invoked through `cmd.exe`. Format: `cmd.exe /c "win_command"`
+- The outer command runs in the Linux/WSL shell, but `win_command` executes inside the Windows terminal.
+- Wrap `win_command` in double quotes; inside it use single quotes or `^` for cmd special characters.
+If the user provides a Windows path (e.g. `C:\...` or `D:\...`), convert it to a WSL path (`/mnt/c/...` or `/mnt/d/...`) for file operations, but use the original Windows path when passing to Windows executables.
+
+## Examples:
+- `cmd.exe /c "echo hello"`: Run a command in Windows CMD
+- `cmd.exe /c "dir C:\Users"`: List a directory via CMD
+- `explorer.exe C:\Users`: Open File Explorer at path
+- `Taskmgr.exe`: Open Task Manager
+- `Control.exe`: Open Control Panel
+- `regedit.exe`: Open Registry Editor
+- `calc.exe`: Open Calculator
+- `notepad.exe C:\file.txt`: Open file in Notepad

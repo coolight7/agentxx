@@ -13,6 +13,16 @@ if (NOT _AGENTXX_PLATFORM_OK)
   return()
 endif ()
 
+# 提示词文本资源: prompts/*.txt 在配置阶段生成头文件 (两个分支共用)
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/agentxx_embed_text_header.cmake")
+set(_EXEC_COMMAND_PROMPT_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated_prompts")
+agentxx_embed_text_header(
+  "${CMAKE_CURRENT_SOURCE_DIR}/prompts"
+  "execute_command_prompts.g.h"
+  "${_EXEC_COMMAND_PROMPT_INCLUDE_DIR}"
+  "agentxx_execmd_plugin::prompts"
+)
+
 if (_AGENTXX_ADD_AS_BUILTIN)
   # ===== 内置合并编译分支 =====
   set(_target abp_${PLUGIN_NAME})
@@ -37,6 +47,7 @@ if (_AGENTXX_ADD_AS_BUILTIN)
     "${CMAKE_CURRENT_SOURCE_DIR}"          # agentxx_execmd_plugin.h / execute_command_impl.h
     "${AGENTXX_LIB_INCLUDE_DIR}"           # agentxx/plugin/plugin_api.h
     "${AGENTXX_INSTALL_DIR}/include"       # cxx_utilxx_base_static (Json/JsonView)
+    "${_EXEC_COMMAND_PROMPT_INCLUDE_DIR}"  # 生成的提示词资源头 (prompts/*.txt)
   )
   target_include_directories(${_target} SYSTEM PRIVATE
     "${Boost_INCLUDE_DIRS}"
@@ -90,6 +101,7 @@ target_include_directories(${PLUGIN_NAME} PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"          # agentxx_execmd_plugin.h / execute_command_impl.h
   "${AGENTXX_LIB_INCLUDE_DIR}"           # agentxx/plugin/plugin_api.h
   "${AGENTXX_INSTALL_DIR}/include/"      # cxx_utilxx_base_static (Json/JsonView)
+  "${_EXEC_COMMAND_PROMPT_INCLUDE_DIR}"  # 生成的提示词资源头 (prompts/*.txt)
 )
 
 find_package(Boost CONFIG REQUIRED COMPONENTS process)

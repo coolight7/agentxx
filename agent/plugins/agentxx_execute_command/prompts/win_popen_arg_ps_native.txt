@@ -1,0 +1,13 @@
+{{prefix}}
+
+Windows commands are executed via PowerShell ({{exe}} {{version}}) through cmd.exe.
+Format: {{exe}} -NoProfile -Command "<powershell code>"
+- The command line is parsed by cmd.exe: wrap the PowerShell code in double quotes.
+- Prefer single quotes for strings inside the PowerShell code to avoid cmd double-quote conflicts.
+- cmd.exe has no heredoc / Here-String: write multi-line content into a file first (`> file`) or keep the code on one line.
+
+## Examples:
+- `{{exe}} -NoProfile -Command "Get-Process"`: List processes
+- `{{exe}} -NoProfile -Command "Get-ChildItem 'C:\Users'"`: List a directory
+- `explorer.exe C:\Users`: Open File Explorer at path
+- `Taskmgr.exe`: Open Task Manager

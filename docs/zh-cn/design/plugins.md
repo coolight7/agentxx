@@ -1714,7 +1714,7 @@ Agentxx 仅维护单一 C++ 插件基础设施；JS 插件经内置 `agentxx_jav
 | `example_multi_mount` | 多挂载示例 (每 agent 一份状态: 计数 + 挂载级 `config_json`; 见 §18) |
 | `example_event` | 广播示例 (声明频道、发布值、订阅自己的与主程序的频道、读当前值; 见 §20) |
 | `agentxx_filesystem` | 文件系统 9 工具 (list/read/write/edit/glob/grep/move/copy/remove, 含 `*_impl.h` 直测实现) |
-| `agentxx_execute_command` | 命令执行 2 工具 (bash/windows, 含超时); 在 start 事务内探测 python/node (Windows 侧含 PowerShell) 并把结果写入自身工具提示词 |
+| `agentxx_execute_command` | 命令执行 2 工具 (bash/windows, 含超时); 首次挂载时探测 python/node (Windows 侧含 PowerShell) 并把结果写入自身工具提示词; 提示词模板在 `prompts/*.txt`, 构建时生成头文件, 运行时由 `fillPrompt` 填入探测结果 |
 | `agentxx_websearch` | 网络搜索 2 工具 (web_search / web_fetch, `format` = markdown\|raw) |
 | `agentxx_rag_search` | 向量语义搜索 |
 | `agentxx_string` | 字符串 2 工具 (html_to_markdown/regexp) |

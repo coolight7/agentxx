@@ -1,0 +1,1 @@
+- python: NOT found in PATH — do not run `python` / `pip` commands

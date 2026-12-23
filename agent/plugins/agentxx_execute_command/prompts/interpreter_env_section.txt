@@ -1,0 +1,4 @@
+## Interpreters detected at startup
+{{python}}
+{{node}}
+Use the executable names above when a command needs an interpreter.

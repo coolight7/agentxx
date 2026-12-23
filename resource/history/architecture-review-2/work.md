@@ -1528,6 +1528,8 @@
 - 验证（S-11、S-12）：`build_plugins.ps1 agentxx_codegraph` 通过；`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn -f codegraph boundaries` 全绿（56 通过）。
 - execute_command 探测与提示词（S-14）：`runProbeCommand` 的 Windows 实现改 `CreateProcessA` + 匿名管道 + Job Object，每 20ms 检查退出与截止时间，超时经 `TerminateJobObject` 终止整棵进程树并回收句柄；环境探测从 `execStart` 移出，改为首次挂载时经 `offloadAsync` 在工作池执行（`ExecPluginCtx` 不再存 `env`，start 只记环境变量策略）；原生工具输出说明段改用 `kEnvOemCodePage` / `kEnvAnsiCodePage` 常量生成，不再在原始字符串里重写变量名。提示词文本仍写在 `execute_command_env.h` 的 C++ 字符串里（插件没有运行时提示词资源目录约定）。
 - 验证（S-14）：`build_plugins.ps1 agentxx_execute_command` 通过；`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn -f command plugins boundaries` 全绿（857 通过）。
+- execute_command 提示词文本资源化（S-14 剩余）：`agent/plugins/agentxx_execute_command/prompts/` 下 22 个 `.txt` 文件保存全部提示词与参数描述文本，模板占位写成 `{{name}}`；新增 `agent/cmake/agentxx_embed_text_header.cmake` 与 `agentxx_embed_text_header_impl.cmake`，在配置阶段把文本资源生成为 `execute_command_prompts.g.h`（每个文件一个 `inline constexpr std::string_view`，文本文件末尾的一个换行不进入正文，文本文件登记到 `CMAKE_CONFIGURE_DEPENDS`，修改后重新构建会刷新头文件）；`execute_command_env.h` 删掉手写原始字符串，改为 `fillPrompt` 单遍替换占位（未给出的名字原样保留，替换值不二次展开）并引用生成常量，代码页变量名经 `{{oem_env}}` / `{{ansi_env}}` 带入；插件内置与动态库两个分支和测试的 CMakeLists 各自生成头文件并加入包含目录；`test_command_tools.cpp` 新增 `test_exec_prompt_template`（替换、未给出占位保留、替换值内的占位不重复展开），提示词用例补充渲染结果不含残留 `{{` 的断言。同步中英文 `design/plugins.md` 与 `design/index.md`。
+- 验证（S-14 剩余）：`build_plugins.ps1 agentxx_execute_command` 通过；`windows_debug_build.bat --quick test` 通过；`agentxx_test --log-level warn -f command boundaries` 全绿（`command` 87 通过、`boundaries` 25 条规则通过）。
 - 文件系统同步与协程执行体合并、巨型函数拆分与同形包装（S-8）：`filesystem_impl.h` 的 read / write / edit 同步与协程版共用参数解析与结果处理 —— 新增 `detail::requireExistingFile`（存在与目录检查）、`LineRange` / `lineRangeOf`（offset/limit 解析）、`ReadRangeCollector`（按行收集、offset 越界与体量上限、空文件约定）、`finishReadContent`（整文件读取后转 UTF-8 并检查上限），`BoundedLineReader` 改为输出带本行换行符的原始字节使两条路径的文本一致；`WriteRequest` / `writeRequestOf` / `prepareWriteTarget`（覆盖检查与父目录创建）供同步与协程 write 共用；`EditRequest` / `editRequestOf` / `applyEditToContent` / `replaceFileWithEdit`（换行规范化、未改动段标记、UTF-8 转换与按段替换、权限复制与 rename）供同步与协程 edit 共用；协程 read 在 EOF 且 `readlen > 0` 时才记录末行（修掉无结尾换行文件 offset=0 返回空串的问题）；`fileListExecuteImpl` 的单条目格式化抽为 `detail::formatListEntryLine`；grep 的行起始索引、行号查询、行文本提取、总行数、单文件加载（`loadGrepText`）与 content 模式分组输出（`appendGroupedGrepContent`）移入 detail 命名空间，输出上限常量改为 `detail::kGrepMaxOutputBytes`；10 个 `*Execute` 包装改用 `detail::runFileExec` / `runFileMetaExec` / `runFileScanExec` 三个模板，各自只留签名与转发；同时改掉三处注释里的停用词（`filesystem_impl.h` / `audio_engine.cpp` / `agentxx_javascript_engine.cpp`）。
 - 验证（S-8）：`windows_debug_build.bat --quick all` 通过；`build_plugins.ps1 agentxx_filesystem agentxx_ggml agentxx_javascript_engine` 通过；`agentxx_test --log-level warn -f filesystem boundaries` 全绿（268 通过：filesystem 243、boundaries 25）。
 - 文件系统路径锁、转移操作与替换流程（S-1、S-2、S-5）：`filesystem_impl.h` 的 `PathLockTable` 入口加条件变量，`Lease` 释放时先清状态再唤醒等待者；新增 `lockPathKeyBlocking` / `lockPathBlocking` / `lockPathsBlocking`（按规范化键排序去重后逐个加锁，任一失败释放已拿到的锁）与 `lockPathAsync`（退避 1→16ms，等待期间检查取消与截止时间）；write / edit 的同步与协程版在等锁被取消时返回 `ToolResult::canceled`；move / copy / remove 也持有涉及路径的锁（move / copy 同时锁源与目标）。move 先直接改名，目标已存在时改名到备份再换入，失败恢复备份；跨设备时先复制到同目录临时路径再用 `installStagedPath` 换入；copy 一律先复制到临时路径再换入，替换前由 `checkDestinationForReplace` 判断目标是否允许覆盖；`resolveTransferArgs` 只管参数检查，源存在检查拆成 `requireTransferSource`；临时名统一由 `makeSiblingTempPath` + `nextTempSeq` 生成，删掉函数内的 static 序号。
@@ -1665,13 +1667,12 @@
 - 验证（P-10）：`build_plugins.ps1 agentxx_chatbot` 通过；`agentxx_test --log-level warn -f
   chatbot_core chatbot_task chatbot_qq chatbot_media chatbot_media_io plugin_example_chatbot`
   全绿（1561 通过；`plugin_example_chatbot` 在 `exec` 目录下跑，271 通过）；`boundaries` 25 通过。
-- 未完成（转入后续批次或另开任务）：JS 引擎（Q-1）、
-  文件系统与 command / codegraph 其余（S-14 提示词改资源文件（插件无资源目录约定））。
+- 未完成（转入后续批次或另开任务）：JS 引擎（Q-1）。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
   R-14 的 websearch 与 paddle_ocr 部分、R-15、R-3、R-11、R-1、R-4、
   R-7、R-6、R-13、P-3、P-4、P-7、P-8、P-10、P-12、P-13、P-14、P-5 的回收修复与索引、P-9、
   P-11、Q-3、Q-4、Q-5、Q-6、Q-8、Q-9、Q-10、Q-13、Q-14 及
-  Q-2/Q-11/Q-12 已做部分、S-1…S-7、S-9…S-15、T-2（netCallWait 合并与订阅等待超时）、T-3、T-4（三元短路、
+  Q-2/Q-11/Q-12 已做部分、S-1…S-7、S-9…S-14（含 S-14 剩余提示词资源化）、T-2（netCallWait 合并与订阅等待超时）、T-3、T-4（三元短路、
   词法与函数表）、T-5、T-6、T-7、T-8、T-9、T-10、T-11、T-12、U-1、U-3、U-4、U-6、U-7、
   U-8、U-9、U-10、U-11、U-12 本次完成。）
 

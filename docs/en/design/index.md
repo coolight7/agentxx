@@ -1904,7 +1904,7 @@ agent/
 │   ├── agentxx_javascript_engine/ # QuickJS engine plugin (exports capability interpreter.js; dedicated JS thread + sandbox)
 │   ├── agentxx_codegraph/        # CodeGraph code analysis plugin (search/context/callers/callees/path, 5 tools + client Info section)
 │   ├── agentxx_filesystem/       # Filesystem tools plugin (6 tools: list/read/write/edit/glob/grep)
-│   ├── agentxx_execute_command/  # Command execution plugin (2 tools: bash/windows)
+│   ├── agentxx_execute_command/  # Command execution plugin (2 tools: bash/windows; prompt templates in prompts/*.txt)
 │   ├── agentxx_math/             # Math computation plugin (agentxx_math_calculate)
 │   ├── agentxx_websearch/        # Web search plugin (2 tools: web_search / web_fetch)
 │   ├── agentxx_rag_search/       # Vector semantic search plugin

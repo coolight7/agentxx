@@ -1,0 +1,11 @@
+The Windows command to execute (executed via cmd.exe).
+
+## Examples:
+- `echo hello`: Print text
+- `dir C:\Users`: List a directory
+- `explorer.exe C:\Users`: Open File Explorer at path
+- `Taskmgr.exe`: Open Task Manager
+- `Control.exe`: Open Control Panel
+- `regedit.exe`: Open Registry Editor
+- `calc.exe`: Open Calculator
+- `notepad.exe C:\file.txt`: Open file in Notepad

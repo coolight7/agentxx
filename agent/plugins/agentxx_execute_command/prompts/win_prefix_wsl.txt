@@ -1,0 +1,3 @@
+Command to execute in the Windows terminal (via WSL interop).
+Current system is WSL. This tool runs the command on the Windows side.
+If the user provides a Windows path (e.g. `C:\...` or `D:\...`), convert it to a WSL path (`/mnt/c/...` or `/mnt/d/...`) for file operations, but use the original Windows path when passing to Windows executables.

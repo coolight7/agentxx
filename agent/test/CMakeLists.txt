@@ -110,6 +110,18 @@ list(APPEND agentxx_test_SOURCES
 	${test_plugin_C_SOURCES}
 	${test_fixtures_SOURCES}
 )
+
+# execute_command 插件的提示词资源: 测试直接包含 execute_command_env.h, 同样需要
+# 由 prompts/*.txt 生成的提示词头文件
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/agentxx_embed_text_header.cmake")
+set(AGENTXX_EXECUTE_COMMAND_PROMPT_INCLUDE_DIR
+	"${CMAKE_CURRENT_BINARY_DIR}/generated_execute_command_prompts")
+agentxx_embed_text_header(
+	"${CMAKE_CURRENT_SOURCE_DIR}/../plugins/agentxx_execute_command/prompts"
+	"execute_command_prompts.g.h"
+	"${AGENTXX_EXECUTE_COMMAND_PROMPT_INCLUDE_DIR}"
+	"agentxx_execmd_plugin::prompts"
+)
 if(test_plugin_C_SOURCES)
 	if(XX_IS_MSVC_D)
 		# MSVC 没有 -pedantic-errors; /W4 下同样禁止隐式声明等违规写法
@@ -135,6 +147,7 @@ if (DEFINED neograph_SOURCE_DIR)
 endif()
 target_include_directories(agentxx_test PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  "${AGENTXX_EXECUTE_COMMAND_PROMPT_INCLUDE_DIR}"
   # 迁移至插件的内置工具实现 (filesystem/string/system/websearch/rag_search/
   # execute_command 的 *_impl.h): 测试直测插件同一实现, 保证行为一致;
   # 以 plugins/ 为单一 include 根, 源码用 "agentxx_xxx/xxx_impl.h" 完整路径,
