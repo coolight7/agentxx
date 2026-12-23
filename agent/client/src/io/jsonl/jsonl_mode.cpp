@@ -95,8 +95,10 @@ asio::awaitable<void> runJsonlStdioAsync(
     // 插件管理器 (进程一份, 与进程内 TUI/CLI 模式一致): 先加载插件再 init,
     // init 的 plugin_mount 步骤由 agent 自己挂载
     std::shared_ptr<agent::AgentHost> host = agent::AgentHost::create(
-        {.ioCtx      = agent->ioCtx,
-         .pluginList = agent->getContext()->agentConfig->plugins,
+        {.ioCtx = agent->ioCtx,
+         .pluginWorkerThreads
+         = agent->getContext()->agentConfig->pluginThreadPoolWorkers,
+         .pluginList    = agent->getContext()->agentConfig->plugins,
          .primaryAgent = agent->getContext()}
     );
     co_await host->loadPluginsAsync();

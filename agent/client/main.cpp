@@ -452,6 +452,303 @@ static void applyServerRuntimeConfig(
     }
 }
 
+/// 命令行与配置加载结果中, 各模式启动函数共用的只读视图
+struct StartupInputs {
+    std::string          mode;
+    std::string          configPath;
+    std::string          baseConfigPath;
+    bool                 configLoaded = false;
+    std::string          resolvedDataDir;
+    std::string          resolvedWorkDir;
+    const YamlAppConfig* yamlCfg = nullptr;
+
+    // 命令行选项 (各模式启动函数直接读取)
+    std::string          agentUrl;
+    std::string          agentPassword;
+    std::string          remoteModel;
+    std::string          jsonlSessionId;
+    std::string          srvHost;
+    bool                 srvHostExplicit = false;
+    uint16_t             srvPort         = 0;
+    bool                 srvPortExplicit = false;
+
+    const YamlAppConfig& yaml() const {
+        return *yamlCfg;
+    }
+
+    /// 配置里是否配了该角色可用的模型 (没有则打成引导日志并返回 false)
+    bool requireModel(std::string_view useModelKey, std::string_view roleDesc) const {
+        return ensureModelConfigured(
+            yaml().models,
+            useModelKey,
+            roleDesc,
+            configPath,
+            baseConfigPath,
+            configLoaded
+        );
+    }
+};
+
+/// 交互/服务形态的日志开关: 提示词与工具调用正文不进日志 (避免刷屏与泄露内容)
+/// - `keepSummarizationCount`: 是否保留压缩结果计数日志 (tui 保留, 其余关闭)
+static void applyQuietLogPrintConfig(
+    agentxx::agent::AgentConfig& config,
+    bool                         keepSummarizationCount = false
+) {
+    config.logPrintToolcall                       = false;
+    config.logPrintMessagesBeforeLLM              = false;
+    config.logPrintMessagesBeforeLLMWithSystemMsg = false;
+    config.logPrintSummarizationResultTokenCount  = keepSummarizationCount;
+}
+
+/// 运行时配置的公共起点: 默认配置 + 数据目录 + 插件列表 (两侧共用, 按 sides 过滤)
+static std::shared_ptr<agentxx::agent::AgentConfig> buildRuntimeConfigBase(
+    const std::string&                                       resolvedDataDir,
+    const YamlAppConfig&                                     yamlCfg,
+    const std::function<std::string(std::string_view path)>& resolvePath
+) {
+    auto config     = buildDefaultConfig();
+    config->dataDir = resolvedDataDir;
+    applyPluginListConfig(config, yamlCfg, resolvePath);
+    return config;
+}
+
+/// 运行侧配置 (默认模型 + 子代理模型 + 可选模型清单 + MCP/Skill/Memory/权限等)
+/// - 只在跑 agent 的那个进程里调 (远程 `--agent` 界面进程不调)
+static void applyDefaultServerSideConfig(
+    std::shared_ptr<agentxx::agent::AgentConfig>&            config,
+    const std::string&                                       resolvedWorkDir,
+    const YamlAppConfig&                                     yamlCfg,
+    const std::function<std::string(std::string_view path)>& resolvePath
+) {
+    config->workDir = resolvedWorkDir;
+    applyModelToConfig(config, yamlCfg.models, yamlCfg.useModelDefault);
+    applySubagentModelToConfig(config, yamlCfg.models, yamlCfg.useModelSubagent);
+    applyAvailableModelsToConfig(config, yamlCfg.models, yamlCfg.useModelDefault);
+    applyServerRuntimeConfig(config, yamlCfg, resolvePath);
+}
+
+/// 把相对路径按程序工作目录解析为绝对路径 (skill/memory/插件等共用)
+static std::string resolveStartupPath(std::string_view p) {
+    std::filesystem::path fp{p};
+    if (fp.is_absolute()) {
+        return fp.lexically_normal().string();
+    }
+    return (std::filesystem::current_path() / fp).lexically_normal().string();
+}
+
+/// 训练模式的单个模型配置 (主模型 / 评分 / 优化各一份; 关闭日志打印)
+static std::shared_ptr<agentxx::agent::AgentConfig> buildTrainConfig(
+    const StartupInputs& in,
+    std::string_view     useModelKey
+) {
+    auto config     = buildDefaultConfig();
+    config->dataDir = in.resolvedDataDir;
+    config->workDir = in.resolvedWorkDir;
+    applyQuietLogPrintConfig(*config);
+    applyModelToConfig(config, in.yaml().models, useModelKey);
+    return config;
+}
+
+/// 进程内的 agent 节点容器 (控制面与连接端点都挂在它上面)
+static std::shared_ptr<agentxx::agent::AgentHost> createAgentHost(
+    const std::shared_ptr<agentxx::agent::CodeAgent>& agent
+) {
+    return agentxx::agent::AgentHost::create(
+        {.ioCtx              = agent->ioCtx,
+         .pluginWorkerThreads = agent->getContext()->agentConfig->pluginThreadPoolWorkers,
+         .pluginList         = agent->getContext()->agentConfig->plugins,
+         .primaryAgent       = agent->getContext()}
+    );
+}
+
+/// 本地同进程形态 (tui / stdio) 的公共组装:
+/// CodeAgent + runtime 身份注册 + AgentHost (agent 节点容器) + 控制面
+struct LocalRuntimeShell {
+    std::shared_ptr<agentxx::agent::CodeAgent>             agent;
+    std::shared_ptr<agentxx::agent::AgentHost>             host;
+    std::shared_ptr<agentxx::control::RuntimeRegistry>     registry;
+};
+
+static LocalRuntimeShell setupLocalRuntimeShell(
+    const std::shared_ptr<agentxx::agent::AgentConfig>& config,
+    std::string_view                                     mode,
+    const YamlAppConfig&                                 yamlCfg,
+    bool                                                 srvHostExplicit,
+    const std::string&                                   srvHost,
+    bool                                                 srvPortExplicit,
+    uint16_t                                             srvPort,
+    const std::string&                                   agentPassword
+) {
+    LocalRuntimeShell shell;
+    shell.agent                                = std::make_shared<agentxx::agent::CodeAgent>(config);
+    shell.registry                             = startRuntimeIdentity(config, mode);
+    shell.agent->getContext()->runtimeRegistry = shell.registry;
+    // agent 节点容器: 控制面与连接端点都挂在它上面 (运行壳会复用它)
+    shell.host = createAgentHost(shell.agent);
+    setupControlPlane(
+        shell.host,
+        shell.agent,
+        mode,
+        srvHostExplicit ? std::string_view{srvHost} : std::string_view{yamlCfg.serverHost},
+        srvPortExplicit ? srvPort : 0,
+        resolveServerPassword(agentPassword, yamlCfg)
+    );
+    return shell;
+}
+
+/// 启动期配置校验
+///
+/// 打印结构化问题 (键路径 + 严重级别 + 来源), 致命问题返回 false 由调用方终止启动。
+/// 校验规则只有一份实现 (agentxx::agent::validateAgentConfigWithPaths), 与
+/// `AgentConfig::validate()` 同源。
+static bool validateStartupConfig(
+    const std::shared_ptr<agentxx::agent::AgentConfig>& config,
+    std::string_view                                    sourceLabel
+) {
+    auto report = agentxx::agent::validateAgentConfigWithPaths(*config);
+    report.setSource(sourceLabel);
+    for (const auto& issue : report.issues) {
+        const auto line = fmt::format(
+            "[{}] {}: {}{}{}",
+            issue.level == agentxx::agent::ConfigIssueLevel::Fatal ? "fatal" : "warning",
+            issue.keyPath.empty() ? "<config>" : issue.keyPath,
+            issue.message,
+            issue.source.empty() ? "" : " (",
+            issue.source.empty() ? "" : issue.source + ")"
+        );
+        if (issue.level == agentxx::agent::ConfigIssueLevel::Fatal) {
+            XX_LOGE("[Config] {}", line);
+        } else {
+            XX_LOGW("[Config] {}", line);
+        }
+    }
+    if (report.hasFatal()) {
+        XX_LOGE(
+            "[Config] {} fatal config problem(s) found, startup aborted",
+            report.count(agentxx::agent::ConfigIssueLevel::Fatal)
+        );
+        return false;
+    }
+    const auto warnings = report.count(agentxx::agent::ConfigIssueLevel::Warning);
+    if (warnings > 0) {
+        XX_LOGI("[Config] {} config warning(s) reported above, startup continues", warnings);
+    }
+    return true;
+}
+
+/// 训练模式: check 三个模型后在独立目录里跑训练
+static int runTrainMode(const StartupInputs& in, const agentxx::client::TrainingModeOptions& opts) {
+    // 训练模式需要 训练/评分/优化 三个模型, 任一缺失即引导退出
+    // (避免无效模型进入 BaseAgent 构造断言 abort 崩溃)
+    if (!in.requireModel(in.yaml().useModelTrain, "train model")
+        || !in.requireModel(in.yaml().useModelTrainScorer, "train scorer model")
+        || !in.requireModel(in.yaml().useModelTrainOptimizer, "train ooptimizer model")) {
+        return 1;
+    }
+    auto config         = buildTrainConfig(in, in.yaml().useModelTrain);
+    auto scorerConfig   = buildTrainConfig(in, in.yaml().useModelTrainScorer);
+    auto optimizerConfig = buildTrainConfig(in, in.yaml().useModelTrainOptimizer);
+    runTrainingMode(config, scorerConfig, optimizerConfig, opts);
+    return 0;
+}
+
+/// ACP stdio 服务模式: 完整加载服务端运行时 (含插件列表), 再起 ACP 服务线程
+static int runAcpMode(const StartupInputs& in) {
+    if (!in.requireModel(in.yaml().useModelAcp, "ACP model")) {
+        return 1;
+    }
+
+    auto config = buildRuntimeConfigBase(in.resolvedDataDir, in.yaml(), resolveStartupPath);
+    config->workDir = in.resolvedWorkDir;
+    applyQuietLogPrintConfig(*config);
+    applyModelToConfig(config, in.yaml().models, in.yaml().useModelAcp);
+    applySubagentModelToConfig(config, in.yaml().models, in.yaml().useModelSubagent);
+    // 服务端运行时加载 (MCP/Skill/Memory/权限/子代理) + 插件列表: ACP 模式下
+    // agent 运行在独立进程 (分离进程启动), 与 server/tui 模式一致需要完整加载;
+    // 曾缺失导致 acp 启动的 agent 不加载任何插件
+    applyServerRuntimeConfig(config, in.yaml(), resolveStartupPath);
+    if (!validateStartupConfig(config, in.configPath)) {
+        return 1;
+    }
+    auto agent = std::make_shared<agentxx::agent::CodeAgent>(config);
+    // agent 的 io 线程跑 ioCtx (prompt 在 io 线程上执行); stdio 读取会在 EOF 前
+    // 一直阻塞, 因此放到单独线程, 不占住 io 线程
+    auto workGuard
+        = std::make_shared<asio::executor_work_guard<asio::io_context::executor_type>>(
+            asio::make_work_guard(*agent->ioCtx)
+        );
+    std::thread stdioThread;
+    asio::co_spawn(
+        *agent->ioCtx,
+        [agent, &stdioThread, workGuard]() -> asio::awaitable<void> {
+            std::string initError;
+            co_await agentxx::util::catchErrorAsync<bool>(
+                [&]() -> asio::awaitable<bool> {
+                    co_await agent->init();
+                    co_return true;
+                },
+                [&](std::string errmsg) -> asio::awaitable<bool> {
+                    initError = std::move(errmsg);
+                    co_return false;
+                },
+                [&](std::string& errmsg) -> std::optional<bool> {
+                    initError = std::move(errmsg);
+                    return std::optional<bool>{false};
+                }
+            );
+            if (initError.empty()) {
+                stdioThread = std::thread([agent, workGuard]() {
+                    agentxx::protocol::StdioAcpServer server(agent, utilxx_base::Json::object());
+                    server.run();
+                    // 输入结束后放开 ioCtx 的保持引用, 让主线程的 run() 退出
+                    asio::post(*agent->ioCtx, [workGuard]() { workGuard->reset(); });
+                });
+            } else {
+                XX_LOGE("[acp] init failed: {}", initError);
+                workGuard->reset();
+            }
+            co_return;
+        },
+        asio::detached
+    );
+    agent->ioCtx->run();
+    if (stdioThread.joinable()) {
+        stdioThread.join();
+    }
+    return 0;
+}
+
+/// 一次性 init (dump 类命令): 在独立 io_context 上跑完 CodeAgent::init 后返回
+/// - 返回空字符串表示成功; 否则是 init 失败的原因
+static std::string initAgentOnce(const std::shared_ptr<agentxx::agent::CodeAgent>& agent) {
+    std::string initError;
+    asio::co_spawn(
+        *agent->ioCtx,
+        [agent, &initError]() -> asio::awaitable<void> {
+            co_await agentxx::util::catchErrorAsync<bool>(
+                [&]() -> asio::awaitable<bool> {
+                    co_await agent->init();
+                    co_return true;
+                },
+                [&](std::string errmsg) -> asio::awaitable<bool> {
+                    initError = std::move(errmsg);
+                    co_return false;
+                },
+                [&](std::string& errmsg) -> std::optional<bool> {
+                    // 控制流异常 (取消/中断) 在 init 阶段不应出现; 记录后同样停止
+                    initError = std::move(errmsg);
+                    return std::optional<bool>{false};
+                }
+            );
+            co_return;
+        },
+        asio::detached
+    );
+    agent->ioCtx->run();
+    return initError;
+}
+
 /// 打印生效加载快照
 ///
 /// `--dump-diagnostics` 的实现: 加载一次 agent 后导出诊断包文本
@@ -462,32 +759,18 @@ static void applyServerRuntimeConfig(
 /// - 加载失败时仍会打印已生成的部分并附上失败原因, 依然有排查价值
 /// - `clientOnly` (远程 `--agent`): 本进程只有界面职责, 不创建/不校验服务端那部分
 ///   配置, 也不构造 agent (没有模型); 只导出配置侧快照并说明分工
-static int dumpDiagnosticsAndExit(
-    const std::string&                                       mode,
-    const YamlAppConfig&                                     yamlCfg,
-    const std::string&                                       resolvedDataDir,
-    const std::string&                                       resolvedWorkDir,
-    const std::function<std::string(std::string_view path)>& resolvePath,
-    std::string_view                                         configPath,
-    const std::string&                                       baseConfigPath,
-    bool                                                     clientOnly
-) {
-    auto config     = buildDefaultConfig();
-    config->dataDir = resolvedDataDir;
-    // 插件列表两侧共用 (按条目 sides 过滤)
-    applyPluginListConfig(config, yamlCfg, resolvePath);
+static int dumpDiagnosticsAndExit(const StartupInputs& in, bool clientOnly) {
+    const auto& yamlCfg = in.yaml();
+    auto        config
+        = buildRuntimeConfigBase(in.resolvedDataDir, yamlCfg, resolveStartupPath);
     if (!clientOnly) {
-        config->workDir = resolvedWorkDir;
-        applyModelToConfig(config, yamlCfg.models, yamlCfg.useModelDefault);
-        applySubagentModelToConfig(config, yamlCfg.models, yamlCfg.useModelSubagent);
-        applyAvailableModelsToConfig(config, yamlCfg.models, yamlCfg.useModelDefault);
-        applyServerRuntimeConfig(config, yamlCfg, resolvePath);
+        applyDefaultServerSideConfig(config, in.resolvedWorkDir, yamlCfg, resolveStartupPath);
     }
 
-    XX_OUT("=== agentxx dump-diagnostics (mode={}) ===\n", mode);
-    XX_OUT("config file : {}\n", configPath);
-    if (!baseConfigPath.empty()) {
-        XX_OUT("base config : {}\n", baseConfigPath);
+    XX_OUT("=== agentxx dump-diagnostics (mode={}) ===\n", in.mode);
+    XX_OUT("config file : {}\n", in.configPath);
+    if (!in.baseConfigPath.empty()) {
+        XX_OUT("base config : {}\n", in.baseConfigPath);
     }
     XX_OUT("\n");
 
@@ -513,30 +796,8 @@ static int dumpDiagnosticsAndExit(
     // (行数上限用默认值, 与 TUI / FFI 的日志环一致, 都是 512 行)
     agentxx::util::enableLogCapture();
 
-    auto agent     = std::make_shared<agentxx::agent::CodeAgent>(config);
-    auto initError = std::make_shared<std::string>();
-    asio::co_spawn(
-        *agent->ioCtx,
-        [agent, initError]() -> asio::awaitable<void> {
-            co_await agentxx::util::catchErrorAsync<bool>(
-                [&]() -> asio::awaitable<bool> {
-                    co_await agent->init();
-                    co_return true;
-                },
-                [&](std::string errmsg) -> asio::awaitable<bool> {
-                    *initError = std::move(errmsg);
-                    co_return false;
-                },
-                [&](std::string& errmsg) -> std::optional<bool> {
-                    *initError = std::move(errmsg);
-                    return std::optional<bool>{false};
-                }
-            );
-            co_return;
-        },
-        asio::detached
-    );
-    agent->ioCtx->run();
+    auto       agent     = std::make_shared<agentxx::agent::CodeAgent>(config);
+    const auto initError = initAgentOnce(agent);
 
     // 不带会话: CLI 的一次性导出没有"当前会话"; 带会话的导出由库调用方按需传入
     XX_OUT(
@@ -547,8 +808,8 @@ static int dumpDiagnosticsAndExit(
             agentxx::util::DiagnosticsOptions{}
         )
     );
-    if (!initError->empty()) {
-        XX_OUT("\n[init failed] {}\n", *initError);
+    if (!initError.empty()) {
+        XX_OUT("\n[init failed] {}\n", initError);
         return 1;
     }
     if (agentxx::agent::validateAgentConfigWithPaths(*config).hasFatal()) {
@@ -564,33 +825,18 @@ static int dumpDiagnosticsAndExit(
 /// - 打印的是"实际加载结果", 与启动日志中的加载快照同源
 /// - `clientOnly` (远程 `--agent`): 只打印本进程真正读的那部分 (data_dir +
 ///   plugin.list), 不冒充"缺模型配置"也不做服务端配置校验
-static int dumpConfigAndExit(
-    const std::string&                                       mode,
-    const YamlAppConfig&                                     yamlCfg,
-    const std::string&                                       resolvedDataDir,
-    const std::string&                                       resolvedWorkDir,
-    const std::function<std::string(std::string_view path)>& resolvePath,
-    std::string_view                                         configPath,
-    const std::string&                                       baseConfigPath,
-    bool                                                     clientOnly
-) {
+static int dumpConfigAndExit(const StartupInputs& in, bool clientOnly) {
+    const auto& yamlCfg = in.yaml();
     // 与正常启动一致地构建配置 (模式相关的日志开关不生效, 快照需要完整信息)
-    auto config     = buildDefaultConfig();
-    config->dataDir = resolvedDataDir;
-    // 插件列表两侧共用 (按条目 sides 过滤)
-    applyPluginListConfig(config, yamlCfg, resolvePath);
+    auto config = buildRuntimeConfigBase(in.resolvedDataDir, yamlCfg, resolveStartupPath);
     if (!clientOnly) {
-        config->workDir = resolvedWorkDir;
-        applyModelToConfig(config, yamlCfg.models, yamlCfg.useModelDefault);
-        applySubagentModelToConfig(config, yamlCfg.models, yamlCfg.useModelSubagent);
-        applyAvailableModelsToConfig(config, yamlCfg.models, yamlCfg.useModelDefault);
-        applyServerRuntimeConfig(config, yamlCfg, resolvePath);
+        applyDefaultServerSideConfig(config, in.resolvedWorkDir, yamlCfg, resolveStartupPath);
     }
 
-    XX_OUT("=== agentxx dump-config (mode={}) ===\n", mode);
-    XX_OUT("config file : {}", configPath);
-    if (!baseConfigPath.empty()) {
-        XX_OUT("base config : {}", baseConfigPath);
+    XX_OUT("=== agentxx dump-config (mode={}) ===\n", in.mode);
+    XX_OUT("config file : {}", in.configPath);
+    if (!in.baseConfigPath.empty()) {
+        XX_OUT("base config : {}", in.baseConfigPath);
     }
     XX_OUT("\n");
 
@@ -617,7 +863,7 @@ static int dumpConfigAndExit(
 
     // 配置校验结果: 键路径 + 严重级别, 配置排查时先看这一段
     auto report = agentxx::agent::validateAgentConfigWithPaths(*config);
-    report.setSource(std::string{configPath});
+    report.setSource(in.configPath);
     XX_OUT("\nconfig issues[{}]:\n", report.issues.size());
     for (const auto& line : report.render()) {
         XX_OUT("  {}\n", line);
@@ -631,37 +877,13 @@ static int dumpConfigAndExit(
     }
 
     XX_OUT("\n=== effective assembly (init once, then exit) ===\n");
-    auto              agent = std::make_shared<agentxx::agent::CodeAgent>(config);
-    utilxx_base::Json runtimeSnapshot;
-    std::string       initError;
-    asio::co_spawn(
-        *agent->ioCtx,
-        [agent, &runtimeSnapshot, &initError]() -> asio::awaitable<void> {
-            co_await agentxx::util::catchErrorAsync<bool>(
-                [&]() -> asio::awaitable<bool> {
-                    co_await agent->init();
-                    runtimeSnapshot = agentxx::agent::buildRuntimeSnapshot(*agent->agentContext);
-                    co_return true;
-                },
-                [&](std::string errmsg) -> asio::awaitable<bool> {
-                    initError = std::move(errmsg);
-                    co_return false;
-                },
-                [&](std::string& errmsg) -> std::optional<bool> {
-                    // 控制流异常 (取消/中断) 在 init 阶段不应出现; 记录后同样停止
-                    initError = std::move(errmsg);
-                    return std::optional<bool>{false};
-                }
-            );
-            co_return;
-        },
-        asio::detached
-    );
-    agent->ioCtx->run();
+    auto       agent     = std::make_shared<agentxx::agent::CodeAgent>(config);
+    const auto initError = initAgentOnce(agent);
     if (!initError.empty()) {
         XX_OUT("[init failed] {}\n", initError);
         return 1;
     }
+    const auto runtimeSnapshot = agentxx::agent::buildRuntimeSnapshot(*agent->agentContext);
     for (const auto& line : agentxx::agent::renderAssemblySnapshot(runtimeSnapshot)) {
         XX_OUT("{}\n", line);
     }
@@ -670,36 +892,304 @@ static int dumpConfigAndExit(
     return report.hasFatal() ? 1 : 0;
 }
 
-/// 启动期配置校验
-///
-/// 打印结构化问题 (键路径 + 严重级别 + 来源), 致命问题返回 false 由调用方终止启动。
-/// 校验规则只有一份实现 (agentxx::agent::validateAgentConfigWithPaths), 与
-/// `AgentConfig::validate()` 同源。
-static bool validateStartupConfig(
-    const std::shared_ptr<agentxx::agent::AgentConfig>& config,
-    std::string_view                                    sourceLabel
+/// 分层配置加载 + data_dir / work_dir 解析 + 启动日志
+/// - 返回 std::nullopt 表示加载完成 (out 已填好); 有值表示启动应以该退出码结束
+static std::optional<int> loadStartupConfig(
+    const std::string& configPath,
+    bool               configExplicit,
+    const std::string& overrideEnvPath,
+    StartupInputs&     out,
+    LayeredConfigLoad& loadedCfg
 ) {
-    auto report = agentxx::agent::validateAgentConfigWithPaths(*config);
-    report.setSource(sourceLabel);
-    for (const auto& line : report.render()) {
-        if (line.starts_with("[fatal]")) {
-            XX_LOGE("[Config] {}", line);
-        } else {
-            XX_LOGW("[Config] {}", line);
+    // - overlay 层: `--config` 指定的配置文件 (默认 `工作目录/agentxx-config.yaml`)
+    //   与其所在目录的 .env
+    // - base 层: overlay 的 `data_dir` 目录下的 `agentxx-config.yaml` / `.env`
+    //   (overlay 未配置 data_dir 时取系统数据目录, 即工作目录无配置时
+    //   直接加载数据目录下的配置); base 不存在时仅用 overlay
+    // - 合并: base 为底, overlay 覆盖 (同名标量/映射键覆盖; models/mcp/plugins
+    //   按键归并; skill/memory/permission 白黑名单追加合并; .env 同名舍弃 base 值)
+    // - 只加载一层 base (base 内的 data_dir 不再向下查找)
+    if (configExplicit && !std::filesystem::exists(configPath)) {
+        // 显式 --config 指定的文件不存在: 通常是路径拼写错误, 直接报错
+        XX_LOGE("[Config] Config file not found: {}", configPath);
+        return 1;
+    }
+
+    LayeredConfigOptions loadOpts;
+    loadOpts.overlayConfigPath = configPath;
+    loadOpts.overrideEnvPath   = overrideEnvPath;
+    // .env 查找: 工作目录/.env, 其次 overlay 配置所在目录/.env (后者覆盖前者)
+    loadOpts.overlayEnvPaths.push_back(".env");
+    {
+        auto configDir = std::filesystem::path(configPath).parent_path();
+        if (!configDir.empty()) {
+            loadOpts.overlayEnvPaths.push_back(
+                (configDir / agentxx::client::kDefaultEnvFileName).string()
+            );
         }
     }
-    if (report.hasFatal()) {
-        XX_LOGE(
-            "[Config] {} fatal config problem(s) found, startup aborted",
-            report.count(agentxx::agent::ConfigIssueLevel::Fatal)
+
+    auto loadCode = agentxx::util::catchError<int>(
+        [&]() -> int {
+            loadedCfg = loadLayeredConfig(loadOpts);
+            return 0;
+        },
+        [&](std::string errmsg) -> int {
+            XX_LOGE("[Config] Failed to load config: {}, {}", configPath, errmsg);
+            return 1;
+        }
+    );
+    if (0 != loadCode) {
+        return loadCode;
+    }
+
+    const YamlAppConfig& yamlCfg = loadedCfg.cfg;
+    out.configPath               = configPath;
+    out.baseConfigPath           = loadedCfg.baseConfigPath;
+    out.configLoaded             = loadedCfg.overlayLoaded || loadedCfg.baseLoaded;
+    out.yamlCfg                  = &yamlCfg;
+    if (loadedCfg.overlayLoaded && loadedCfg.baseLoaded) {
+        XX_LOGI(
+            "[Config] Loaded layered config: base={} + overlay={} (overlay overrides base)",
+            loadedCfg.baseConfigPath,
+            configPath
         );
-        return false;
+    } else if (loadedCfg.baseLoaded) {
+        XX_LOGI(
+            "[Config] Loaded config from base (data_dir): {} (no overlay config: {})",
+            loadedCfg.baseConfigPath,
+            configPath
+        );
+    } else if (loadedCfg.overlayLoaded) {
+        XX_LOGI("[Config] Loaded config from: {}", configPath);
     }
-    const auto warnings = report.count(agentxx::agent::ConfigIssueLevel::Warning);
-    if (warnings > 0) {
-        XX_LOGI("[Config] {} config warning(s) reported above, startup continues", warnings);
+    if (!loadedCfg.dotEnvVars.empty()) {
+        XX_LOGI(
+            "[Config] Loaded {} variables from .env (base .env: {}, dropped by overlay: {})",
+            loadedCfg.dotEnvVars.size(),
+            loadedCfg.baseEnvTotal,
+            loadedCfg.baseEnvDropped
+        );
     }
-    return true;
+    if (!loadedCfg.overrideEnvVars.empty()) {
+        XX_LOGI(
+            "[Config] Loaded {} override variables from: {}",
+            loadedCfg.overrideEnvVars.size(),
+            overrideEnvPath
+        );
+    }
+
+    // 统一数据根目录: 可在 yaml 配置 data_dir 指定
+    // - tui/cli 模式支持关键字 `default`: 使用当前系统数据目录 (平台惯例,
+    //   Linux/macOS: ~/.agentxx/, Windows: %APPDATA%/agentxx/)
+    // - 其他值: 展开 `~` 为用户主目录; 相对路径按程序工作目录解析为绝对路径
+    // - 数据子路径: {dataDir}/sqlite/global.db (全局设置),
+    //   {dataDir}/sqlite/sessions/{sessionId}/ (会话数据),
+    //   {dataDir}/sqlite/codegraph/... (CodeGraph 索引)
+    out.resolvedDataDir = resolveDataDirValue(yamlCfg.dataDir);
+    if (!yamlCfg.dataDir.empty()) {
+        if (yamlCfg.dataDir == agentxx::agent::AgentConfigStatic::kDefaultDataDirKey) {
+            XX_LOGI("[Config] data_dir: default -> {}", out.resolvedDataDir);
+        } else {
+            XX_LOGI("[Config] data_dir: {}", out.resolvedDataDir);
+        }
+    }
+
+    // 会话工作目录: 可在 yaml 配置 work_dir 指定 (AgentConfig::workDir)
+    // - 为空 (默认): agent 使用进程当前工作目录 (旧行为)
+    // - 非空: 展开 `~`; 相对路径按程序工作目录解析为绝对路径
+    // - 生效范围: permission Ask 默认放行规则 / filesystem 工具与权限校验的
+    //   相对路径解析基准 / 命令执行子进程初始目录 / 插件 projectRoot
+    if (!yamlCfg.workDir.empty()) {
+        auto                  workDirExpanded = utilxx_base::expandUserHomePath(yamlCfg.workDir);
+        std::filesystem::path wp{workDirExpanded};
+        out.resolvedWorkDir
+            = wp.is_absolute()
+                  ? wp.lexically_normal().generic_string()
+                  : (std::filesystem::current_path() / wp).lexically_normal().generic_string();
+        XX_LOGI("[Config] work_dir: {}", out.resolvedWorkDir);
+    }
+
+    // 权限询问处理模式启动提示 (yaml `permission.mode`, 默认 ask):
+    // ask = 工作目录内允许/其他询问; all_ask = 全部询问; pass = 全部放行; deny = 全部拒绝
+    XX_LOGI(
+        "[Config] permission.mode: {} ({})",
+        agentxx::client::permissionModeName(yamlCfg.permissionMode),
+        agentxx::client::permissionModeDepict(yamlCfg.permissionMode)
+    );
+    if (!yamlCfg.permissionAllowPaths.empty()) {
+        XX_LOGI(
+            "[Config] permission.whitelist (always allowed): {}",
+            yamlCfg.permissionAllowPaths.size()
+        );
+    }
+    if (!yamlCfg.permissionDenyPaths.empty()) {
+        XX_LOGI(
+            "[Config] permission.blacklist (always denied): {}",
+            yamlCfg.permissionDenyPaths.size()
+        );
+    }
+    return std::nullopt;
+}
+
+/// JSONL stdio 一次性运行模式
+/// - 与 server 模式同一套 Wire 协议与同一份会话驱动实现, 传输换成 stdin/stdout 逐行 JSON
+/// - stdout 只写协议行 (可被外部脚本逐行解析), 日志与诊断走 stderr
+static int runJsonlMode(
+    const StartupInputs&                                  in,
+    const std::shared_ptr<agentxx::agent::AgentConfig>&   config
+) {
+    if (!in.requireModel(in.yaml().useModelDefault, "default model")) {
+        return 1;
+    }
+    // 与 cli 模式一致: 关闭工具调用/消息正文的日志打印, 让 stderr 只剩诊断信息
+    applyQuietLogPrintConfig(*config);
+    auto agent = std::make_shared<agentxx::agent::CodeAgent>(config);
+    agentxx::client::runJsonlStdio(agent, in.jsonlSessionId);
+    return 0;
+}
+
+/// CodeAgent WebSocket Server 服务模式 (内置 HTTP 控制面)
+static int runServerMode(
+    const StartupInputs&                                in,
+    const std::shared_ptr<agentxx::agent::AgentConfig>& config
+) {
+    if (!in.requireModel(in.yaml().useModelDefault, "default model")) {
+        return 1;
+    }
+    applyQuietLogPrintConfig(*config);
+
+    auto agent = std::make_shared<agentxx::agent::CodeAgent>(config);
+    // 监听地址: 命令行 `--host` 优先, 否则用配置 `server.host` (默认 0.0.0.0)
+    const std::string listenHost
+        = in.srvHostExplicit ? in.srvHost : in.yaml().serverHost;
+    // server 形态的默认端口是固定的 (其余形态随机)
+    const uint16_t listenPort
+        = in.srvPortExplicit ? in.srvPort : agentxx::control::kServerDefaultPort;
+
+    agentxx::agent::io::AgentServer::Config srvCfg;
+    srvCfg.http.address = listenHost;
+    srvCfg.http.port    = listenPort;
+    // 空密码时由 AgentServer 自己生成一枚并写日志 (与旧行为一致)
+    srvCfg.password         = in.agentPassword;
+    srvCfg.agentServerPublic = in.yaml().serverAgentPublic;
+    // 主程序 (agent 节点容器): WS 服务与控制面都挂在它上面
+    auto host   = createAgentHost(agent);
+    auto server = std::make_shared<agentxx::agent::io::AgentServer>(host, srvCfg);
+
+    // 本进程 identity: 端口在 `server->start()` 后才确定, 那里再回写
+    auto registry                        = startRuntimeIdentity(config, "server");
+    agent->getContext()->runtimeRegistry = registry;
+    auto controlPlane                    = setupControlPlane(
+        host,
+        agent,
+        "server",
+        listenHost,
+        listenPort,
+        resolveServerPassword(in.agentPassword, in.yaml())
+    );
+
+    asio::co_spawn(
+        *agent->ioCtx,
+        [agent, server, host, controlPlane, listenHost]() -> asio::awaitable<void> {
+            // 插件管理器 (进程一份): 先加载插件再 init (init 内各 agent 自己挂载)
+            co_await host->loadPluginsAsync();
+            if (auto pluginHost = host->pluginHost()) {
+                agent->getContext()->pluginManager      = pluginHost;
+                agent->getContext()->pluginManagerOwned = false; // 进程共享管理器
+            }
+            co_await agent->init();
+            host->attachRoot(agent);
+            server->start(co_await asio::this_coro::executor);
+            // 控制面与 `/agent` 共用一个 HTTP 服务 (不额外监听)
+            if (controlPlane && server->httpServer() != nullptr) {
+                controlPlane->attachHttpServer(*server->httpServer(), listenHost, server->port());
+                controlPlane->start();
+            }
+            co_return;
+        },
+        asio::detached
+    );
+    asio::co_spawn(
+        *agent->ioCtx,
+        [agent, server, host]() -> asio::awaitable<void> {
+            asio::signal_set           signals(*agent->ioCtx, SIGINT, SIGTERM);
+            utilxx_base::AsioErrorCode ec;
+            co_await signals.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+            XX_LOGI("[agent_server] signal received, shutting down ({})...", ec.message());
+            server->stop();
+            // 插件实例的 stop 事务派发在插件执行线程上: 等完再放容器,
+            // 否则实例按 CloseFailed 收尾并保留动态库/上下文
+            if (auto pluginHost = host->pluginHost()) {
+                co_await pluginHost->shutdownAsync();
+            }
+            agent->ioCtx->stop();
+            co_return;
+        },
+        asio::detached
+    );
+    agent->ioCtx->run();
+    // 退出时注销注册文件: 下次启动的 `agentxx cli list` 不用再按 pid 判断过期
+    registry->stop();
+    return 0;
+}
+
+/// 远程 client 模式 (`--agent`): 界面进程只加载 client 侧插件 (yaml plugins 按 sides 过滤)
+static int runRemoteClientMode(
+    const StartupInputs&                                in,
+    const std::shared_ptr<agentxx::agent::AgentConfig>& config
+) {
+    const bool isTui = (in.mode == "tui");
+    applyQuietLogPrintConfig(*config, isTui);
+    if (isTui) {
+        runRemoteTui(
+            in.agentUrl,
+            in.agentPassword,
+            in.remoteModel,
+            config->plugins,
+            config->pluginThreadPoolWorkers,
+            config->dataDir
+        );
+    } else {
+        runRemoteStdio(
+            in.agentUrl,
+            in.agentPassword,
+            in.remoteModel,
+            config->plugins,
+            config->pluginThreadPoolWorkers,
+            config->dataDir,
+            config->language
+        );
+    }
+    return 0;
+}
+
+/// 本地同进程 client + agent 模式 (tui / stdio): 两侧共用一份配置与插件列表
+static int runLocalInteractiveMode(
+    const StartupInputs&                                in,
+    const std::shared_ptr<agentxx::agent::AgentConfig>& config
+) {
+    const bool isTui = (in.mode == "tui");
+    applyQuietLogPrintConfig(*config, isTui);
+    auto shell = setupLocalRuntimeShell(
+        config,
+        in.mode,
+        in.yaml(),
+        in.srvHostExplicit,
+        in.srvHost,
+        in.srvPortExplicit,
+        in.srvPort,
+        in.agentPassword
+    );
+    // 双端插件: agent 侧经 BaseAgent::init 加载 (同 config->plugins),
+    // client 侧经 runLocal*Unified 加载 (sides 过滤)
+    if (isTui) {
+        runLocalTuiUnified(shell.agent, shell.host, config->plugins);
+    } else {
+        runLocalStdioUnified(shell.agent, shell.host, config->plugins);
+    }
+    shell.registry->stop();
+    return 0;
 }
 
 int main(int argn, char** argv) {
@@ -986,6 +1476,17 @@ Options:
         agentPassword = extractTokenFromUrl(agentUrl);
     }
 
+    StartupInputs in;
+    in.mode            = mode;
+    in.agentUrl        = agentUrl;
+    in.agentPassword   = agentPassword;
+    in.remoteModel     = remoteModel;
+    in.jsonlSessionId  = jsonlSessionId;
+    in.srvHost         = srvHost;
+    in.srvHostExplicit = srvHostExplicit;
+    in.srvPort         = srvPort;
+    in.srvPortExplicit = srvPortExplicit;
+
     // ======================== 分层配置加载 ========================
     // - overlay 层: `--config` 指定的配置文件 (默认 `工作目录/agentxx-config.yaml`)
     //   与其所在目录的 .env
@@ -995,333 +1496,52 @@ Options:
     // - 合并: base 为底, overlay 覆盖 (同名标量/映射键覆盖; models/mcp/plugins
     //   按键归并; skill/memory/permission 白黑名单追加合并; .env 同名舍弃 base 值)
     // - 只加载一层 base (base 内的 data_dir 不再向下查找)
-    if (configExplicit && !std::filesystem::exists(configPath)) {
-        // 显式 --config 指定的文件不存在: 通常是路径拼写错误, 直接报错
-        XX_LOGE("[Config] Config file not found: {}", configPath);
-        return 1;
-    }
-
-    LayeredConfigOptions loadOpts;
-    loadOpts.overlayConfigPath = configPath;
-    loadOpts.overrideEnvPath   = overrideEnvPath;
-    // .env 查找: 工作目录/.env, 其次 overlay 配置所在目录/.env (后者覆盖前者)
-    loadOpts.overlayEnvPaths.push_back(".env");
-    {
-        auto configDir = std::filesystem::path(configPath).parent_path();
-        if (!configDir.empty()) {
-            loadOpts.overlayEnvPaths.push_back(
-                (configDir / agentxx::client::kDefaultEnvFileName).string()
-            );
-        }
-    }
-
     LayeredConfigLoad loadedCfg;
-    auto              loadCode = agentxx::util::catchError<int>(
-        [&]() -> int {
-            loadedCfg = loadLayeredConfig(loadOpts);
-            return 0;
-        },
-        [&](std::string errmsg) -> int {
-            XX_LOGE("[Config] Failed to load config: {}, {}", configPath, errmsg);
-            return 1;
-        }
-    );
-    if (0 != loadCode) {
-        return loadCode;
+    if (auto exitCode
+        = loadStartupConfig(configPath, configExplicit, overrideEnvPath, in, loadedCfg)) {
+        return *exitCode;
     }
-
-    const YamlAppConfig& yamlCfg      = loadedCfg.cfg;
-    bool                 configLoaded = loadedCfg.overlayLoaded || loadedCfg.baseLoaded;
-    if (loadedCfg.overlayLoaded && loadedCfg.baseLoaded) {
-        XX_LOGI(
-            "[Config] Loaded layered config: base={} + overlay={} (overlay overrides base)",
-            loadedCfg.baseConfigPath,
-            configPath
-        );
-    } else if (loadedCfg.baseLoaded) {
-        XX_LOGI(
-            "[Config] Loaded config from base (data_dir): {} (no overlay config: {})",
-            loadedCfg.baseConfigPath,
-            configPath
-        );
-    } else if (loadedCfg.overlayLoaded) {
-        XX_LOGI("[Config] Loaded config from: {}", configPath);
-    }
-    if (!loadedCfg.dotEnvVars.empty()) {
-        XX_LOGI(
-            "[Config] Loaded {} variables from .env (base .env: {}, dropped by overlay: {})",
-            loadedCfg.dotEnvVars.size(),
-            loadedCfg.baseEnvTotal,
-            loadedCfg.baseEnvDropped
-        );
-    }
-    if (!loadedCfg.overrideEnvVars.empty()) {
-        XX_LOGI(
-            "[Config] Loaded {} override variables from: {}",
-            loadedCfg.overrideEnvVars.size(),
-            overrideEnvPath
-        );
-    }
-
-    // 统一数据根目录: 可在 yaml 配置 data_dir 指定
-    // - tui/cli 模式支持关键字 `default`: 使用当前系统数据目录 (平台惯例,
-    //   Linux/macOS: ~/.agentxx/, Windows: %APPDATA%/agentxx/)
-    // - 其他值: 展开 `~` 为用户主目录; 相对路径按程序工作目录解析为绝对路径
-    // - 数据子路径: {dataDir}/sqlite/global.db (全局设置),
-    //   {dataDir}/sqlite/sessions/{sessionId}/ (会话数据),
-    //   {dataDir}/sqlite/codegraph/... (CodeGraph 索引)
-    std::string resolvedDataDir = resolveDataDirValue(yamlCfg.dataDir);
-    if (!yamlCfg.dataDir.empty()) {
-        if (yamlCfg.dataDir == agentxx::agent::AgentConfigStatic::kDefaultDataDirKey) {
-            XX_LOGI("[Config] data_dir: default -> {}", resolvedDataDir);
-        } else {
-            XX_LOGI("[Config] data_dir: {}", resolvedDataDir);
-        }
-    }
-
-    // 会话工作目录: 可在 yaml 配置 work_dir 指定 (AgentConfig::workDir)
-    // - 为空 (默认): agent 使用进程当前工作目录 (旧行为)
-    // - 非空: 展开 `~`; 相对路径按程序工作目录解析为绝对路径
-    // - 生效范围: permission Ask 默认放行规则 / filesystem 工具与权限校验的
-    //   相对路径解析基准 / 命令执行子进程初始目录 / 插件 projectRoot
-    std::string resolvedWorkDir;
-    if (!yamlCfg.workDir.empty()) {
-        auto                  workDirExpanded = utilxx_base::expandUserHomePath(yamlCfg.workDir);
-        std::filesystem::path wp{workDirExpanded};
-        resolvedWorkDir
-            = wp.is_absolute()
-                  ? wp.lexically_normal().generic_string()
-                  : (std::filesystem::current_path() / wp).lexically_normal().generic_string();
-        XX_LOGI("[Config] work_dir: {}", resolvedWorkDir);
-    }
-
-    // 权限询问处理模式启动提示 (yaml `permission.mode`, 默认 ask):
-    // ask = 工作目录内允许/其他询问; all_ask = 全部询问; pass = 全部放行; deny = 全部拒绝
-    XX_LOGI(
-        "[Config] permission.mode: {} ({})",
-        agentxx::client::permissionModeName(yamlCfg.permissionMode),
-        agentxx::client::permissionModeDepict(yamlCfg.permissionMode)
-    );
-    if (!yamlCfg.permissionAllowPaths.empty()) {
-        XX_LOGI(
-            "[Config] permission.whitelist (always allowed): {}",
-            yamlCfg.permissionAllowPaths.size()
-        );
-    }
-    if (!yamlCfg.permissionDenyPaths.empty()) {
-        XX_LOGI("[Config] permission.blacklist (always denied): {}", yamlCfg.permissionDenyPaths.size());
-    }
-
-    // 解析路径：相对路径按程序工作目录解析为绝对路径
-    // (用于 skill/memory/codegraph 加载与忽略路径; 放在模式分支前定义, acp 模式也可用)
-    auto resolvePath = [](std::string_view p) -> std::string {
-        std::filesystem::path fp{p};
-        if (fp.is_absolute()) {
-            return fp.lexically_normal().string();
-        }
-        return (std::filesystem::current_path() / fp).lexically_normal().string();
-    };
 
     // `--dump-diagnostics`: 打印诊断包后退出
     // - 与 --dump-config 同一位置与同一加载路径, 导出的是"报障包"
     // - 只读导出: 不发网络请求、不写会话库
     if (dumpDiagnostics) {
-        return dumpDiagnosticsAndExit(
-            mode,
-            yamlCfg,
-            resolvedDataDir,
-            resolvedWorkDir,
-            resolvePath,
-            configPath,
-            loadedCfg.baseConfigPath,
-            !agentUrl.empty()
-        );
+        return dumpDiagnosticsAndExit(in, !in.agentUrl.empty());
     }
 
     // `--dump-config`: 打印生效加载快照后退出
     // - 不进入任何交互模式, 不监听端口; 配置写错 (无可用模型) 时也打印配置侧快照
     if (dumpConfig) {
-        return dumpConfigAndExit(
-            mode,
-            yamlCfg,
-            resolvedDataDir,
-            resolvedWorkDir,
-            resolvePath,
-            configPath,
-            loadedCfg.baseConfigPath,
-            !agentUrl.empty()
-        );
+        return dumpConfigAndExit(in, !in.agentUrl.empty());
     }
 
+    // 训练 / ACP 各自独立启动, 不进入下面的运行侧配置分流
     if (mode == "train") {
-        // 训练模式需要 训练/评分/优化 三个模型, 任一缺失即引导退出
-        // (避免无效模型进入 BaseAgent 构造断言 abort 崩溃)
-        if (!ensureModelConfigured(
-                yamlCfg.models,
-                yamlCfg.useModelTrain,
-                "train model",
-                configPath,
-                loadedCfg.baseConfigPath,
-                configLoaded
-            )
-            || !ensureModelConfigured(
-                yamlCfg.models,
-                yamlCfg.useModelTrainScorer,
-                "train scorer model",
-                configPath,
-                loadedCfg.baseConfigPath,
-                configLoaded
-            )
-            || !ensureModelConfigured(
-                yamlCfg.models,
-                yamlCfg.useModelTrainOptimizer,
-                "train ooptimizer model",
-                configPath,
-                loadedCfg.baseConfigPath,
-                configLoaded
-            )) {
-            return 1;
-        }
-
-        auto config                                    = buildDefaultConfig();
-        config->dataDir                                = resolvedDataDir;
-        config->workDir                                = resolvedWorkDir;
-        config->logPrintToolcall                       = false;
-        config->logPrintMessagesBeforeLLM              = false;
-        config->logPrintMessagesBeforeLLMWithSystemMsg = false;
-        config->logPrintSummarizationResultTokenCount  = false;
-        applyModelToConfig(config, yamlCfg.models, yamlCfg.useModelTrain);
-
-        auto scorerConfig                                    = buildDefaultConfig();
-        scorerConfig->dataDir                                = resolvedDataDir;
-        scorerConfig->workDir                                = resolvedWorkDir;
-        scorerConfig->logPrintToolcall                       = false;
-        scorerConfig->logPrintMessagesBeforeLLM              = false;
-        scorerConfig->logPrintMessagesBeforeLLMWithSystemMsg = false;
-        scorerConfig->logPrintSummarizationResultTokenCount  = false;
-        applyModelToConfig(scorerConfig, yamlCfg.models, yamlCfg.useModelTrainScorer);
-
-        auto optimizerConfig                                    = buildDefaultConfig();
-        optimizerConfig->dataDir                                = resolvedDataDir;
-        optimizerConfig->workDir                                = resolvedWorkDir;
-        optimizerConfig->logPrintToolcall                       = false;
-        optimizerConfig->logPrintMessagesBeforeLLM              = false;
-        optimizerConfig->logPrintMessagesBeforeLLMWithSystemMsg = false;
-        optimizerConfig->logPrintSummarizationResultTokenCount  = false;
-        applyModelToConfig(optimizerConfig, yamlCfg.models, yamlCfg.useModelTrainOptimizer);
-
-        runTrainingMode(config, scorerConfig, optimizerConfig, trainOptions);
-        return 0;
+        return runTrainMode(in, trainOptions);
     }
-
     if (mode == "acp") {
-        if (!ensureModelConfigured(
-                yamlCfg.models,
-                yamlCfg.useModelAcp,
-                "ACP model",
-                configPath,
-                loadedCfg.baseConfigPath,
-                configLoaded
-            )) {
-            return 1;
-        }
-
-        auto config                                   = buildDefaultConfig();
-        config->dataDir                               = resolvedDataDir;
-        config->workDir                               = resolvedWorkDir;
-        config->logPrintToolcall                      = false;
-        config->logPrintMessagesBeforeLLM             = false;
-        config->logPrintSummarizationResultTokenCount = false;
-        applyModelToConfig(config, yamlCfg.models, yamlCfg.useModelAcp);
-        applySubagentModelToConfig(config, yamlCfg.models, yamlCfg.useModelSubagent);
-        // 服务端运行时加载 (MCP/Skill/Memory/权限/子代理) + 插件列表: ACP 模式下
-        // agent 运行在独立进程 (分离进程启动), 与 server/tui 模式一致需要完整加载;
-        // 曾缺失导致 acp 启动的 agent 不加载任何插件
-        applyPluginListConfig(config, yamlCfg, resolvePath);
-        applyServerRuntimeConfig(config, yamlCfg, resolvePath);
-        // CodeGraph 参数经 plugins 配置传递 (主程序不解析 args 字段语义)
-        if (!validateStartupConfig(config, configPath)) {
-            return 1;
-        }
-        auto agent = std::make_shared<agentxx::agent::CodeAgent>(config);
-        // agent 的 io 线程跑 ioCtx (prompt 在 io 线程上执行); stdio 读取会在 EOF 前
-        // 一直阻塞, 因此放到单独线程, 不占住 io 线程
-        auto workGuard
-            = std::make_shared<asio::executor_work_guard<asio::io_context::executor_type>>(
-                asio::make_work_guard(*agent->ioCtx)
-            );
-        std::thread stdioThread;
-        asio::co_spawn(
-            *agent->ioCtx,
-            [agent, &stdioThread, workGuard]() -> asio::awaitable<void> {
-                std::string initError;
-                co_await agentxx::util::catchErrorAsync<bool>(
-                    [&]() -> asio::awaitable<bool> {
-                        co_await agent->init();
-                        co_return true;
-                    },
-                    [&](std::string errmsg) -> asio::awaitable<bool> {
-                        initError = std::move(errmsg);
-                        co_return false;
-                    },
-                    [&](std::string& errmsg) -> std::optional<bool> {
-                        initError = std::move(errmsg);
-                        return std::optional<bool>{false};
-                    }
-                );
-                if (initError.empty()) {
-                    stdioThread = std::thread([agent, workGuard]() {
-                        agentxx::protocol::StdioAcpServer server(
-                            agent,
-                            utilxx_base::Json::object()
-                        );
-                        server.run();
-                        // 输入结束后放开 ioCtx 的保持引用, 让主线程的 run() 退出
-                        asio::post(*agent->ioCtx, [workGuard]() {
-                            workGuard->reset();
-                        });
-                    });
-                } else {
-                    XX_LOGE("[acp] init failed: {}", initError);
-                    workGuard->reset();
-                }
-                co_return;
-            },
-            asio::detached
-        );
-        agent->ioCtx->run();
-        if (stdioThread.joinable()) {
-            stdioThread.join();
-        }
-        return 0;
+        return runAcpMode(in);
     }
 
     // ======================== 配置划分: 按运行侧分流 ========================
     // 两侧读同一份 yaml, 各自只创建自己负责的那部分 (归属清单见
     // docs/zh-cn/design/configuration.md 的"配置归属"一节):
-    // - agent 运行侧 (本地 tui/cli, jsonl, server, acp, train): 创建全部 —— 模型、
+    // - agent 运行侧 (本地 tui/cli, jsonl, server): 创建全部 —— 模型、
     //   MCP、Skill、Memory、权限、子代理、worktree、会话语言、插件挂载策略
     // - 界面运行侧 (远程 `--agent`): 只用 data_dir (界面设置库 global.db) 与
     //   plugin.list 中能落到 client 侧的插件; 模型、工作目录、资源路径、权限都以
     //   服务端为准, 本进程不创建也不校验 —— 否则远程客户端会被要求先配好模型
-    const bool clientOnlyMode = !agentUrl.empty();
+    const bool clientOnlyMode = !in.agentUrl.empty();
 
-    auto config     = buildDefaultConfig();
-    config->dataDir = resolvedDataDir;
-    // 插件列表两侧共用 (按条目 sides 过滤, 见 applyPluginListConfig)
-    applyPluginListConfig(config, yamlCfg, resolvePath);
+    auto config = buildRuntimeConfigBase(in.resolvedDataDir, in.yaml(), resolveStartupPath);
     if (!clientOnlyMode) {
-        config->workDir = resolvedWorkDir;
-        applyModelToConfig(config, yamlCfg.models, yamlCfg.useModelDefault);
-        applySubagentModelToConfig(config, yamlCfg.models, yamlCfg.useModelSubagent);
-        applyAvailableModelsToConfig(config, yamlCfg.models, yamlCfg.useModelDefault);
-        applyServerRuntimeConfig(config, yamlCfg, resolvePath);
+        applyDefaultServerSideConfig(config, in.resolvedWorkDir, in.yaml(), resolveStartupPath);
     } else {
         XX_LOGI(
             "[Config] remote client mode ({}): model/mcp/skill/memory/permission/"
             "subagent/worktree are taken from the server; this process only uses "
             "data_dir and plugin.list (client side entries)",
-            agentUrl
+            in.agentUrl
         );
     }
 
@@ -1329,7 +1549,7 @@ Options:
     // - 致命问题 (无可用模型 / 必需绝对路径写错 / 持久化目录不可用) 在此终止启动
     // - 警告照常启动 (内存降级、会被夹取的取值、白黑名单重复等)
     // - 远程 client 不校验: 本进程没有模型与资源路径可校验 (服务端启动时已校验)
-    if (!clientOnlyMode && !validateStartupConfig(config, configPath)) {
+    if (!clientOnlyMode && !validateStartupConfig(config, in.configPath)) {
         return 1;
     }
 
@@ -1339,37 +1559,20 @@ Options:
     // - 对端从 hello_ack 的 sessionId 读回会话 id; 输入受理应答不等于轮次完成,
     //   轮次结束以 turn_result 为准 (见 agentxx-client/io/jsonl/jsonl_mode.h)
     if (mode == "jsonl") {
-        if (!ensureModelConfigured(
-                yamlCfg.models,
-                yamlCfg.useModelDefault,
-                "default model",
-                configPath,
-                loadedCfg.baseConfigPath,
-                configLoaded
-            )) {
-            return 1;
-        }
-        // 与 cli 模式一致: 关闭工具调用/消息正文的日志打印, 让 stderr 只剩诊断信息
-        config->logPrintToolcall                       = false;
-        config->logPrintMessagesBeforeLLM              = false;
-        config->logPrintMessagesBeforeLLMWithSystemMsg = false;
-        config->logPrintSummarizationResultTokenCount  = false;
-        auto agent = std::make_shared<agentxx::agent::CodeAgent>(config);
-        agentxx::client::runJsonlStdio(agent, jsonlSessionId);
-        return 0;
+        return runJsonlMode(in, config);
     }
 
     // ======================== TUI 全局设置持久化 ========================
     // 全局设置 (主题/动画等级/日志等级/末尾思考/界面语言等) 存于 {dataDir}/sqlite/global.db,
     // 绑定到 TUISettings 单例, 设置变更时同步写入数据库, 重启后恢复
     // - dataDir 未配置 (为空) 时: 回退使用系统默认数据目录 (Platform Default),
-    // 确保设置可靠持久化到数据库
+    //   确保设置可靠持久化到数据库
     // - 注意: 系统资源显示开关已迁移到 agentxx_system_monitor 插件 (命令 /sysinfo)
     if (mode == "tui") {
-        const std::string globalDbDir = resolvedDataDir.empty()
-                                            ? agentxx::agent::AgentConfigStatic::systemDataDir()
-                                            : resolvedDataDir;
-        auto              settingsDb  = std::make_shared<agentxx::util::SettingsDb>(
+        const std::string globalDbDir
+            = in.resolvedDataDir.empty() ? agentxx::agent::AgentConfigStatic::systemDataDir()
+                                         : in.resolvedDataDir;
+        auto settingsDb = std::make_shared<agentxx::util::SettingsDb>(
             agentxx::agent::AgentConfigStatic::getGlobalSettingsDbPath(globalDbDir)
         );
         TUISettings::instance().attachDb(std::move(settingsDb));
@@ -1382,204 +1585,22 @@ Options:
 
     // ======================== CodeAgent Websocket Server 服务模式 ========================
     if (mode == "server") {
-        if (!ensureModelConfigured(
-                yamlCfg.models,
-                yamlCfg.useModelDefault,
-                "default model",
-                configPath,
-                loadedCfg.baseConfigPath,
-                configLoaded
-            )) {
-            return 1;
-        }
-
-        config->logPrintToolcall                       = false;
-        config->logPrintMessagesBeforeLLM              = false;
-        config->logPrintMessagesBeforeLLMWithSystemMsg = false;
-        config->logPrintSummarizationResultTokenCount  = false;
-
-        auto agent = std::make_shared<agentxx::agent::CodeAgent>(config);
-
-        // 监听地址: 命令行 `--host` 优先, 否则用配置 `server.host` (默认 0.0.0.0)
-        const std::string listenHost = srvHostExplicit ? srvHost : yamlCfg.serverHost;
-        // server 形态的默认端口是固定的 (其余形态随机)
-        const uint16_t listenPort
-            = srvPortExplicit ? srvPort : agentxx::control::kServerDefaultPort;
-
-        agentxx::agent::io::AgentServer::Config srvCfg;
-        srvCfg.http.address = listenHost;
-        srvCfg.http.port    = listenPort;
-        // 空密码时由 AgentServer 自己生成一枚并写日志 (与旧行为一致)
-        srvCfg.password         = agentPassword;
-        srvCfg.agentServerPublic = yamlCfg.serverAgentPublic;
-        // 主程序 (agent 节点容器): WS 服务与控制面都挂在它上面
-        auto host = agentxx::agent::AgentHost::create(
-            {.ioCtx = agent->ioCtx,
-             .pluginWorkerThreads
-             = agent->getContext()->agentConfig->pluginThreadPoolWorkers,
-             .pluginList    = agent->getContext()->agentConfig->plugins,
-             .primaryAgent = agent->getContext()}
-        );
-        auto server = std::make_shared<agentxx::agent::io::AgentServer>(host, srvCfg);
-
-        // 本进程 identity: 端口在 `server->start()` 后才确定, 那里再回写
-        auto registry     = startRuntimeIdentity(config, "server");
-        agent->getContext()->runtimeRegistry = registry;
-        auto controlPlane
-            = setupControlPlane(host, agent, "server", listenHost, listenPort, resolveServerPassword(agentPassword, yamlCfg));
-
-        asio::co_spawn(
-            *agent->ioCtx,
-            [agent, server, host, controlPlane, listenHost]() -> asio::awaitable<void> {
-                // 插件管理器 (进程一份): 先加载插件再 init (init 内各 agent 自己挂载)
-                co_await host->loadPluginsAsync();
-                if (auto pluginHost = host->pluginHost()) {
-                    agent->getContext()->pluginManager      = pluginHost;
-                    agent->getContext()->pluginManagerOwned = false; // 进程共享管理器
-                }
-                co_await agent->init();
-                host->attachRoot(agent);
-                server->start(co_await asio::this_coro::executor);
-                // 控制面与 `/agent` 共用一个 HTTP 服务 (不额外监听)
-                if (controlPlane && server->httpServer() != nullptr) {
-                    controlPlane->attachHttpServer(*server->httpServer(), listenHost, server->port());
-                    controlPlane->start();
-                }
-                co_return;
-            },
-            asio::detached
-        );
-        asio::co_spawn(
-            *agent->ioCtx,
-            [agent, server, host]() -> asio::awaitable<void> {
-                asio::signal_set           signals(*agent->ioCtx, SIGINT, SIGTERM);
-                utilxx_base::AsioErrorCode ec;
-                co_await signals.async_wait(asio::redirect_error(asio::use_awaitable, ec));
-                XX_LOGI("[agent_server] signal received, shutting down ({})...", ec.message());
-                server->stop();
-                // 插件实例的 stop 事务派发在插件执行线程上: 等完再放容器,
-                // 否则实例按 CloseFailed 收尾并保留动态库/上下文
-                if (auto pluginHost = host->pluginHost()) {
-                    co_await pluginHost->shutdownAsync();
-                }
-                agent->ioCtx->stop();
-                co_return;
-            },
-            asio::detached
-        );
-        agent->ioCtx->run();
-        // 退出时注销注册文件: 下次启动的 `agentxx cli list` 不用再按 pid 判断过期
-        registry->stop();
-        return 0;
+        return runServerMode(in, config);
     }
 
     // ======================== 远程 client + agent server模式 (--agent) ========================
     // client 和 agent 不在同一个进程中，使用网络交互
-    if (!agentUrl.empty()) {
+    if (!in.agentUrl.empty()) {
         utilxx_base::LogDispatcher::instance().removeSink(defaultLogSink);
-        if (mode == "tui") {
-            config->logPrintToolcall                       = false;
-            config->logPrintMessagesBeforeLLM              = false;
-            config->logPrintMessagesBeforeLLMWithSystemMsg = false;
-            config->logPrintSummarizationResultTokenCount  = true;
-            // 远程 client 进程只加载 client 侧插件 (yaml plugins 段经 sides
-            // 过滤, 见 ClientPluginManager::loadConfiguredClientPlugins)
-            runRemoteTui(
-                agentUrl,
-                agentPassword,
-                remoteModel,
-                config->plugins,
-                config->pluginThreadPoolWorkers,
-                config->dataDir
-            );
-        } else {
-            config->logPrintToolcall                       = false;
-            config->logPrintMessagesBeforeLLM              = false;
-            config->logPrintMessagesBeforeLLMWithSystemMsg = false;
-            config->logPrintSummarizationResultTokenCount  = false;
-            runRemoteStdio(
-                agentUrl,
-                agentPassword,
-                remoteModel,
-                config->plugins,
-                config->pluginThreadPoolWorkers,
-                config->dataDir,
-                config->language
-            );
-        }
-        return 0;
+        return runRemoteClientMode(in, config);
     }
 
     // ======================== 同一进程内 client + agent 模式 ========================
     // client 和 agent 在同一个进程中，使用线程间数据交互
     // (remote 模式已在上面 return, 此处为本地 tui/cli, 均需本地模型)
-    if (!ensureModelConfigured(
-            yamlCfg.models,
-            yamlCfg.useModelDefault,
-            "default model",
-            configPath,
-            loadedCfg.baseConfigPath,
-            configLoaded
-        )) {
+    if (!in.requireModel(in.yaml().useModelDefault, "default model")) {
         return 1;
     }
-
-    if (mode == "tui") {
-        utilxx_base::LogDispatcher::instance().removeSink(defaultLogSink);
-        config->logPrintToolcall                       = false;
-        config->logPrintMessagesBeforeLLM              = false;
-        config->logPrintMessagesBeforeLLMWithSystemMsg = false;
-        config->logPrintSummarizationResultTokenCount  = true;
-        auto agent = std::make_shared<agentxx::agent::CodeAgent>(config);
-        // 本进程 identity: 控制面在会话运行壳里启动时回写监听端口
-        auto registry                        = startRuntimeIdentity(config, "tui");
-        agent->getContext()->runtimeRegistry = registry;
-        // agent 节点容器: 控制面与连接端点都挂在它上面 (运行壳会复用它)
-        auto host = agentxx::agent::AgentHost::create(
-            {.ioCtx = agent->ioCtx,
-             .pluginWorkerThreads
-             = agent->getContext()->agentConfig->pluginThreadPoolWorkers,
-             .pluginList    = agent->getContext()->agentConfig->plugins,
-             .primaryAgent = agent->getContext()}
-        );
-        setupControlPlane(
-            host,
-            agent,
-            "tui",
-            srvHostExplicit ? srvHost : yamlCfg.serverHost,
-            srvPortExplicit ? srvPort : 0,
-            resolveServerPassword(agentPassword, yamlCfg)
-        );
-        // 双端插件: agent 侧经 BaseAgent::init 加载 (同 config->plugins),
-        // client 侧经 runLocalTuiUnified 加载 (sides 过滤)
-        runLocalTuiUnified(agent, host, config->plugins);
-        registry->stop();
-    } else {
-        utilxx_base::LogDispatcher::instance().removeSink(defaultLogSink);
-        config->logPrintToolcall                       = false;
-        config->logPrintMessagesBeforeLLM              = false;
-        config->logPrintMessagesBeforeLLMWithSystemMsg = false;
-        config->logPrintSummarizationResultTokenCount  = false;
-        auto agent = std::make_shared<agentxx::agent::CodeAgent>(config);
-        auto registry                        = startRuntimeIdentity(config, "stdio");
-        agent->getContext()->runtimeRegistry = registry;
-        auto host = agentxx::agent::AgentHost::create(
-            {.ioCtx = agent->ioCtx,
-             .pluginWorkerThreads
-             = agent->getContext()->agentConfig->pluginThreadPoolWorkers,
-             .pluginList    = agent->getContext()->agentConfig->plugins,
-             .primaryAgent = agent->getContext()}
-        );
-        setupControlPlane(
-            host,
-            agent,
-            "stdio",
-            srvHostExplicit ? srvHost : yamlCfg.serverHost,
-            srvPortExplicit ? srvPort : 0,
-            resolveServerPassword(agentPassword, yamlCfg)
-        );
-        runLocalStdioUnified(agent, host, config->plugins);
-        registry->stop();
-    }
-    return 0;
+    utilxx_base::LogDispatcher::instance().removeSink(defaultLogSink);
+    return runLocalInteractiveMode(in, config);
 }

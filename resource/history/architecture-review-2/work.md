@@ -1245,10 +1245,27 @@
   tui_surface tui_input tui_sidebar tui_context_overlay tui_interrupt tui_scroll
   tui_lazy_view tui_form tui_widget tui_model tui_theme ui_snapshot tui_ui_items
   tui_tool_header ui_capabilities` 全绿（9461 通过）；`docs/zh-cn/design/tui.md` §2.2 补说明。
-- 未完成（转入后续批次或另开任务）：L-1 其余（main 按参数 / 配置 / 模式运行壳拆分）、
-  L-3（未用配置加载入口与默认值集中）、M-1 /
+- main 各运行模式启动壳（L-1）：`main.cpp` 拆出公共辅助与各模式启动函数——
+  `StartupInputs` 汇总命令行与配置加载结果（`requireModel()` 统一走 `ensureModelConfigured`）；
+  `applyQuietLogPrintConfig` 收掉六处重复的 `logPrint*` 开关；`buildRuntimeConfigBase` +
+  `applyDefaultServerSideConfig` 把默认配置 / dataDir / 插件列表与服务端运行时加载分开
+  （远程 client 只走前者）；新增 `resolveStartupPath`、`buildTrainConfig`、`createAgentHost`
+  （统一 `AgentHost::create` 的四个参数，含 `pluginWorkerThreads`）、`setupLocalRuntimeShell`
+  （本地 tui/stdio 共用的 agent / 身份注册 / host / 控制面组装）、`initAgentOnce`（两个 dump
+  命令共用的 `CodeAgent::init` 调用）。模式入口拆成 `loadStartupConfig`（分层加载 +
+  dataDir/workDir 解析 + 启动日志）、`runTrainMode`、`runAcpMode`、`runJsonlMode`、
+  `runServerMode`、`runRemoteClientMode`、`runLocalInteractiveMode`，`main()` 只做参数解析
+  与按原顺序调度；`validateStartupConfig` 按 `issue.level` 判断级别（不再截取渲染文本前缀），
+  并挪到首次调用之前；`dumpConfigAndExit` / `dumpDiagnosticsAndExit` 改接 `StartupInputs`。
+  `jsonl_mode.cpp` 的 `AgentHost::create` 补传 `pluginWorkerThreads`（与其它模式一致）。
+- 验证（L-1）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn -f
+  boundaries config_loader config_keys jsonl_runner tui_settings client_plugins tui_surface
+  tui_input tui_stream` 全绿（5260 通过）；手动跑 `agentxx --version` / `--help` /
+  显式不存在的 `--config ... --dump-config`（报错退出 1）/ 无模型配置的 `--dump-config`
+  （打印快照后退出 1）与改动前一致。
+- 未完成（转入后续批次或另开任务）：L-3（未用配置加载入口与默认值集中）、M-1 /
   M-12 其余（测试辅助入口与扩展名表）、N-1（`renderItemRows` 拆分）、O-1。
-  （M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完；O-2、O-8、O-4、M-2
+  （M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完；O-2、O-8、O-4、M-2、L-1
   本次完成。）
 
 ### 第 6 批：插件群与 benchmark
