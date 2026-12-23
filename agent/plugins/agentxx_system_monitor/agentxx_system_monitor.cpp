@@ -16,10 +16,13 @@
 #include "asio/io_context.hpp"
 #include "fmt/format.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <exception>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -198,14 +201,27 @@ static CpuGpuUsage queryUsageSync(CpuGpuMonitor& monitor, std::mutex& mutex) {
     std::lock_guard<std::mutex> lock(mutex);
     asio::io_context            io;
     CpuGpuUsage                 usage;
+    std::exception_ptr          failure;
     asio::co_spawn(
         io,
         [&monitor, &usage]() -> asio::awaitable<void> {
             usage = co_await monitor.query();
         },
-        asio::detached
+        [&failure](std::exception_ptr e) {
+            failure = e;
+        }
     );
     io.run();
+    if (failure) {
+        // 不能让异常从 io.run() 传出: 调用方没有局部 try/catch 兜底
+        try {
+            std::rethrow_exception(failure);
+        } catch (const std::exception& e) {
+            XX_LOGE("CpuGpuMonitor: query failed: {}", e.what());
+        } catch (...) {
+            XX_LOGE("CpuGpuMonitor: query failed: unknown exception");
+        }
+    }
     return usage;
 }
 
@@ -435,13 +451,17 @@ static void* sysMonMount(
 static void sysMonUnmount( 
     SysMonCtx&, void*, const PluginxxOperatorNotify* notify, PluginxxString*
 ) {
-    notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    if (notify && notify->done) {
+        notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    }
     return;
 }
 
 static void sysMonStop( SysMonCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString*) {
     ctx.stopSpawns();
-    notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    if (notify && notify->done) {
+        notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    }
     return;
 }
 
@@ -461,7 +481,8 @@ struct SysMonClientCtx : public ClientPluginBase {
     /// Info 段落内容 (声明项 + 内容; 卸载时由主程序撤销)
     std::shared_ptr<Content> section;
     std::atomic<bool>        usage_enabled{true};
-    std::string              last_usage_json;
+    bool                     has_usage = false;
+    CpuGpuUsage              last_usage;
     /// 系统负担能力 (`agentxx.system_usage`) 的数据源 (与 agent 侧同一套查询)
     CpuGpuMonitor monitor;
     std::mutex    queryMutex;
@@ -481,28 +502,65 @@ struct UsageStat {
     double  gpuPeakPct = 0.0;
 };
 
-static UsageStat parseUsage(const std::string& raw) {
-    UsageStat st;
+/// 解析 agent 侧广播的用量 JSON (与 [usageToJson] 对应)
+static std::optional<CpuGpuUsage> parseUsageJson(const std::string& raw) {
     try {
-        auto j        = utilxx_base::Json::parse(raw);
-        st.cpu        = j.value("cpu", 0.0);
-        st.cpuCores   = j.value<int64_t>("cpu_cores", 0);
-        st.memPct     = j.value("mem_percent", 0.0);
-        st.memUsedMb  = j.value<int64_t>("mem_used_mb", 0);
-        st.memTotalMb = j.value<int64_t>("mem_total_mb", 0);
+        auto j = utilxx_base::Json::parse(raw);
+        if (!j.is_object()) {
+            return std::nullopt;
+        }
+        CpuGpuUsage usage;
+        usage.cpuUsagePercent = j.value("cpu", 0.0);
+        usage.cpuCoreCount
+            = static_cast<uint32_t>(std::max<int64_t>(0, j.value<int64_t>("cpu_cores", 0)));
+        usage.memory.totalPhysicalMB
+            = static_cast<uint64_t>(std::max<int64_t>(0, j.value<int64_t>("mem_total_mb", 0)));
+        usage.memory.usedPhysicalMB
+            = static_cast<uint64_t>(std::max<int64_t>(0, j.value<int64_t>("mem_used_mb", 0)));
+        usage.memory.availablePhysicalMB = static_cast<uint64_t>(
+            std::max<int64_t>(0, j.value<int64_t>("mem_available_mb", 0))
+        );
+        usage.memory.usagePercent = j.value("mem_percent", 0.0);
         if (j.contains("gpus") && j["gpus"].is_array()) {
             for (const auto& elem : j["gpus"]) {
-                ++st.gpuCount;
-                double u = 0.0;
-                if (elem.is_object() && elem.contains("usage_percent")) {
-                    u = elem.value("usage_percent", 0.0);
+                if (!elem.is_object()) {
+                    continue;
                 }
-                if (u > st.gpuPeakPct) {
-                    st.gpuPeakPct = u;
-                }
+                GpuInfo gpu;
+                gpu.name         = elem.value("name", std::string{});
+                gpu.usagePercent = elem.value("usage_percent", 0.0);
+                gpu.dedicatedVramMB
+                    = static_cast<uint64_t>(std::max<int64_t>(0, elem.value<int64_t>("dedicated_vram_mb", 0)));
+                gpu.dedicatedVramUsedMB = static_cast<uint64_t>(
+                    std::max<int64_t>(0, elem.value<int64_t>("dedicated_vram_used_mb", 0))
+                );
+                gpu.sharedVramMB
+                    = static_cast<uint64_t>(std::max<int64_t>(0, elem.value<int64_t>("shared_vram_mb", 0)));
+                gpu.sharedVramUsedMB = static_cast<uint64_t>(
+                    std::max<int64_t>(0, elem.value<int64_t>("shared_vram_used_mb", 0))
+                );
+                usage.gpus.push_back(std::move(gpu));
             }
         }
+        return usage;
     } catch (...) {
+        return std::nullopt;
+    }
+}
+
+/// 从快照直接算展示用统计 (不再经过 JSON 中转)
+static UsageStat usageStatOf(const CpuGpuUsage& usage) {
+    UsageStat st;
+    st.cpu        = usage.cpuUsagePercent;
+    st.cpuCores   = usage.cpuCoreCount;
+    st.memPct     = usage.memory.usagePercent;
+    st.memUsedMb  = static_cast<int64_t>(usage.memory.usedPhysicalMB);
+    st.memTotalMb = static_cast<int64_t>(usage.memory.totalPhysicalMB);
+    st.gpuCount   = usage.gpus.size();
+    for (const auto& gpu : usage.gpus) {
+        if (gpu.usagePercent > st.gpuPeakPct) {
+            st.gpuPeakPct = gpu.usagePercent;
+        }
     }
     return st;
 }
@@ -544,10 +602,10 @@ static std::string buildUsageInfoDocJson(const SysMonClientCtx&, const UsageStat
 }
 
 static void refreshUsageDisplay(SysMonClientCtx& ctx) {
-    if (ctx.last_usage_json.empty()) {
+    if (!ctx.has_usage) {
         return;
     }
-    const UsageStat st = parseUsage(ctx.last_usage_json);
+    const UsageStat st = usageStatOf(ctx.last_usage);
     const bool      on = ctx.usage_enabled.load(std::memory_order_relaxed);
     // 内容注册归 client start 事务 (协程里 co_await 注册); 这里只推内容 (提交即返回)
     // 文档在这一条线程上算 (数据也在这里更新): publish 记住一份, 生成函数
@@ -627,8 +685,15 @@ static asio::awaitable<void> sysMonClientSetupAsync(SysMonClientCtx& ctx) {
                         if (!ctx || PluginStringView::empty(payload_json)) {
                             return;
                         }
-                        // 频道值就是用量 JSON (主程序按原文转发)
-                        ctx->last_usage_json.assign(payload_json->data, payload_json->size);
+                        // 频道值就是用量 JSON (主程序按原文转发): 解析一次存快照
+                        const std::string payload{
+                            payload_json->data,
+                            static_cast<size_t>(payload_json->size)
+                        };
+                        if (auto parsed = parseUsageJson(payload)) {
+                            ctx->last_usage = std::move(*parsed);
+                            ctx->has_usage  = true;
+                        }
                         refreshUsageDisplay(*ctx);
                     },
                     &ctx,
@@ -758,7 +823,9 @@ static void sysMonClientStart(
 static void sysMonClientStop(
     SysMonClientCtx&, const PluginxxOperatorNotify* notify, PluginxxString*) {
     // UI 注册与订阅由主程序在 stop 后统一撤销。
-    notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    if (notify && notify->done) {
+        notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    }
     return;
 }
 

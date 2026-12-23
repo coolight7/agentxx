@@ -20,10 +20,14 @@
 #include "text_selection_monitor.h"
 #include "utilxx_base/json_view.h"
 #include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
 #include <mutex>
 #include <optional>
 #include <thread>
 #include <type_traits>
+#include <vector>
 
 #include "utilxx_base/asio_error.h"
 namespace asio = ::boost::asio;
@@ -32,6 +36,122 @@ namespace agentxx_text_selection_monitor_plugin {
 
 #if XX_IS_WIN_D
 
+namespace {
+
+/// 剪贴板里以句柄给出的格式 (GDI 位图/调色板等), 不能按 HGLOBAL 备份
+bool clipboardFormatIsHandle(UINT format) {
+    if (format == CF_BITMAP || format == CF_METAFILEPICT || format == CF_PALETTE
+        || format == CF_ENHMETAFILE || format == CF_OWNERDISPLAY) {
+        return true;
+    }
+    if (format >= CF_DSPBITMAP && format <= CF_DSPENHMETAFILE) {
+        return true;
+    }
+    if (format >= CF_PRIVATEFIRST && format <= CF_PRIVATELAST) {
+        return true;
+    }
+    if (format >= CF_GDIOBJFIRST && format <= CF_GDIOBJLAST) {
+        return true;
+    }
+    return false;
+}
+
+struct ClipboardSnapshotEntry {
+    UINT              format = 0;
+    std::vector<BYTE> bytes;
+};
+
+/// 打开剪贴板 (其它程序占用时短暂重试)
+bool openClipboardRetry() {
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        if (OpenClipboard(nullptr)) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+}
+
+/// 备份当前剪贴板里所有按 HGLOBAL 存放的格式 (调用时剪贴板已打开)
+std::vector<ClipboardSnapshotEntry> takeClipboardSnapshot() {
+    std::vector<ClipboardSnapshotEntry> entries;
+    UINT                                format = 0;
+    while ((format = EnumClipboardFormats(format)) != 0) {
+        if (clipboardFormatIsHandle(format)) {
+            continue;
+        }
+        HANDLE handle = GetClipboardData(format);
+        if (!handle) {
+            continue;
+        }
+        const SIZE_T size = GlobalSize(handle);
+        if (size == 0) {
+            continue;
+        }
+        const void* data = GlobalLock(handle);
+        if (!data) {
+            continue;
+        }
+        ClipboardSnapshotEntry entry;
+        entry.format = format;
+        entry.bytes.resize(size);
+        std::memcpy(entry.bytes.data(), data, size);
+        GlobalUnlock(handle);
+        entries.push_back(std::move(entry));
+    }
+    return entries;
+}
+
+/// 用备份还原剪贴板 (空备份 = 清空剪贴板, 不留下 Ctrl+C 取走的文本)
+void restoreClipboardSnapshot(const std::vector<ClipboardSnapshotEntry>& entries) {
+    if (!openClipboardRetry()) {
+        return;
+    }
+    EmptyClipboard();
+    for (const auto& entry : entries) {
+        if (entry.bytes.empty()) {
+            continue;
+        }
+        HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, entry.bytes.size());
+        if (!hMem) {
+            continue;
+        }
+        void* dst = GlobalLock(hMem);
+        if (!dst) {
+            GlobalFree(hMem);
+            continue;
+        }
+        std::memcpy(dst, entry.bytes.data(), entry.bytes.size());
+        GlobalUnlock(hMem);
+        if (!SetClipboardData(entry.format, hMem)) {
+            GlobalFree(hMem);
+        }
+    }
+    CloseClipboard();
+}
+
+/// 读剪贴板里的 CF_UNICODETEXT (调用时剪贴板已打开)
+std::string readClipboardUnicodeText() {
+    std::string text;
+    HANDLE      hData = GetClipboardData(CF_UNICODETEXT);
+    if (!hData) {
+        return text;
+    }
+    wchar_t* pwsz = static_cast<wchar_t*>(GlobalLock(hData));
+    if (!pwsz) {
+        return text;
+    }
+    int utf8Len = WideCharToMultiByte(CP_UTF8, 0, pwsz, -1, nullptr, 0, nullptr, nullptr);
+    if (utf8Len > 1) {
+        text.resize(static_cast<size_t>(utf8Len - 1));
+        WideCharToMultiByte(CP_UTF8, 0, pwsz, -1, text.data(), utf8Len, nullptr, nullptr);
+    }
+    GlobalUnlock(hData);
+    return text;
+}
+
+} // namespace
+
 /// 系统级 文本选择事件流
 /// - 当选择 程序窗口、浏览器 中的文本时，收到事件，分析文本内容并发起通知
 /// - 启动独立线程处理接收事件
@@ -39,6 +159,12 @@ class TextSelectionMonitor::Impl : public IUIAutomationEventHandler {
 public:
 
     static constexpr UINT WM_SELECTION_COMPLETE = WM_APP + 1;
+
+    /// 处理线程的任务: uiaText 非空 = Flutter 无障碍取到的文本; 否则按 hwnd 读选区
+    struct SelectionTask {
+        std::string uiaText;
+        HWND        hwnd = nullptr;
+    };
 
     /// 系统事件处理回调与低层鼠标回调没有上下文参数，只在本实例 worker 线程的
     /// 消息循环里被调用：worker 线程把自己的实例记在线程本地变量里，回调从那里取。
@@ -142,16 +268,20 @@ public:
         }
 
         workerThread_ = std::thread(&Impl::workerLoop, this);
+        {
+            std::lock_guard<std::mutex> lock(taskMutex_);
+            taskStop_ = false;
+        }
+        processingThread_ = std::thread(&Impl::processingLoop, this);
         XX_LOGI("TextSelectionMonitor: started");
         return true;
     }
 
     void stop() {
-        if (!running_.load()) {
+        const bool wasRunning = running_.exchange(false);
+        if (!wasRunning && !workerThread_.joinable() && !processingThread_.joinable()) {
             return;
         }
-
-        running_.store(false);
 
         if (hook_) {
             UnhookWinEvent(hook_);
@@ -168,9 +298,7 @@ public:
             workerThread_.join();
         }
 
-        if (processingThread_.joinable()) {
-            processingThread_.join();
-        }
+        stopProcessingThread();
 
         if (automation_) {
             automation_->RemoveAllEventHandlers();
@@ -182,7 +310,9 @@ public:
             CoUninitialize();
             com_initialized_ = false;
         }
-        XX_LOGI("TextSelectionMonitor: stopped");
+        if (wasRunning) {
+            XX_LOGI("TextSelectionMonitor: stopped");
+        }
     }
 
     bool isRunning() const {
@@ -901,7 +1031,7 @@ private:
             delayMs(50);
         }
 
-        if (!OpenClipboard(nullptr)) {
+        if (!openClipboardRetry()) {
             if (needRestoreFocus) {
                 AttachThreadInput(currentThreadId, targetThreadId, FALSE);
                 SetForegroundWindow(foregroundHwnd);
@@ -909,31 +1039,7 @@ private:
             return {};
         }
 
-        std::string savedText;
-        {
-            HANDLE hData = GetClipboardData(CF_UNICODETEXT);
-            if (hData) {
-                wchar_t* pwsz = static_cast<wchar_t*>(GlobalLock(hData));
-                if (pwsz) {
-                    int utf8Len
-                        = WideCharToMultiByte(CP_UTF8, 0, pwsz, -1, nullptr, 0, nullptr, nullptr);
-                    if (utf8Len > 1) {
-                        savedText.resize(utf8Len - 1);
-                        WideCharToMultiByte(
-                            CP_UTF8,
-                            0,
-                            pwsz,
-                            -1,
-                            &savedText[0],
-                            utf8Len,
-                            nullptr,
-                            nullptr
-                        );
-                    }
-                    GlobalUnlock(hData);
-                }
-            }
-        }
+        const auto snapshot = takeClipboardSnapshot();
         EmptyClipboard();
         CloseClipboard();
 
@@ -944,53 +1050,12 @@ private:
         delayMs(30);
 
         std::string result;
-        if (OpenClipboard(nullptr)) {
-            HANDLE hData = GetClipboardData(CF_UNICODETEXT);
-            if (hData) {
-                wchar_t* pwsz = static_cast<wchar_t*>(GlobalLock(hData));
-                if (pwsz) {
-                    int utf8Len
-                        = WideCharToMultiByte(CP_UTF8, 0, pwsz, -1, nullptr, 0, nullptr, nullptr);
-                    if (utf8Len > 1) {
-                        result.resize(utf8Len - 1);
-                        WideCharToMultiByte(
-                            CP_UTF8,
-                            0,
-                            pwsz,
-                            -1,
-                            &result[0],
-                            utf8Len,
-                            nullptr,
-                            nullptr
-                        );
-                    }
-                    GlobalUnlock(hData);
-                }
-            }
-
-            if (!savedText.empty()) {
-                size_t wLen = MultiByteToWideChar(CP_UTF8, 0, savedText.c_str(), -1, nullptr, 0);
-                if (wLen > 0) {
-                    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, wLen * sizeof(wchar_t));
-                    if (hMem) {
-                        wchar_t* pwszDst = static_cast<wchar_t*>(GlobalLock(hMem));
-                        if (pwszDst) {
-                            MultiByteToWideChar(
-                                CP_UTF8,
-                                0,
-                                savedText.c_str(),
-                                -1,
-                                pwszDst,
-                                static_cast<int>(wLen)
-                            );
-                            GlobalUnlock(hMem);
-                        }
-                        SetClipboardData(CF_UNICODETEXT, hMem);
-                    }
-                }
-            }
+        if (openClipboardRetry()) {
+            result = readClipboardUnicodeText();
             CloseClipboard();
         }
+        // 还原原剪贴板 (没有备份时也清空, 不把选中的文本留在里面)
+        restoreClipboardSnapshot(snapshot);
 
         if (needRestoreFocus) {
             AttachThreadInput(currentThreadId, targetThreadId, FALSE);
@@ -1100,7 +1165,7 @@ private:
                             BSTR text = nullptr;
                             hr        = range->GetText(-1, &text);
                             if (SUCCEEDED(hr) && text) {
-                                result = bstrToUtf8(text);
+                                result += bstrToUtf8(text);
                                 SysFreeString(text);
                             }
                             range->Release();
@@ -1187,16 +1252,7 @@ private:
         }
 
         if (!uiaText.empty()) {
-            if (processingThread_.joinable()) {
-                processingThread_.join();
-            }
-            processingThread_ = std::thread([this, text = std::move(uiaText)]() {
-                TextSelectionEvent evt;
-                evt.text      = std::move(text);
-                evt.timestamp = std::chrono::steady_clock::now();
-                evt.source    = TextSource::FlutterAccessibility;
-                notifyListeners(evt);
-            });
+            enqueueTask(SelectionTask{std::move(uiaText), nullptr});
             return;
         }
 
@@ -1204,26 +1260,78 @@ private:
             return;
         }
 
-        if (processingThread_.joinable()) {
-            processingThread_.join();
-        }
-        processingThread_ = std::thread([this, hwnd]() {
-            CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        enqueueTask(SelectionTask{{}, hwnd});
+    }
 
-            auto [selectedText, source] = getSelectedText(hwnd);
-            if (selectedText.empty()) {
-                CoUninitialize();
+    /// 排队一次选区文本读取任务 (由处理线程顺序执行)
+    void enqueueTask(SelectionTask task) {
+        {
+            std::lock_guard<std::mutex> lock(taskMutex_);
+            if (taskStop_) {
                 return;
+            }
+            tasks_.push_back(std::move(task));
+        }
+        taskCv_.notify_one();
+    }
+
+    /// 处理线程主循环: 依次读取选区文本并通知监听者
+    void processingLoop() {
+        const HRESULT hr    = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const bool    comOk = SUCCEEDED(hr);
+        while (true) {
+            SelectionTask task;
+            {
+                std::unique_lock<std::mutex> lock(taskMutex_);
+                taskCv_.wait(lock, [this]() {
+                    return taskStop_ || !tasks_.empty();
+                });
+                if (taskStop_ && tasks_.empty()) {
+                    break;
+                }
+                task = std::move(tasks_.front());
+                tasks_.pop_front();
+            }
+
+            if (!task.uiaText.empty()) {
+                TextSelectionEvent evt;
+                evt.text      = std::move(task.uiaText);
+                evt.timestamp = std::chrono::steady_clock::now();
+                evt.source    = TextSource::FlutterAccessibility;
+                notifyListeners(evt);
+                continue;
+            }
+
+            if (!task.hwnd) {
+                continue;
+            }
+
+            auto [selectedText, source] = getSelectedText(task.hwnd);
+            if (selectedText.empty()) {
+                continue;
             }
 
             TextSelectionEvent evt;
             evt.text      = std::move(selectedText);
             evt.timestamp = std::chrono::steady_clock::now();
             evt.source    = source;
-
             notifyListeners(evt);
+        }
+        if (comOk) {
             CoUninitialize();
-        });
+        }
+    }
+
+    void stopProcessingThread() {
+        {
+            std::lock_guard<std::mutex> lock(taskMutex_);
+            taskStop_ = true;
+            tasks_.clear();
+        }
+        taskCv_.notify_all();
+        if (processingThread_.joinable()) {
+            processingThread_.join();
+        }
     }
 
     void checkDebounce() {
@@ -1265,6 +1373,10 @@ private:
     bool                                  com_initialized_ = false;
     std::thread                           workerThread_;
     std::thread                           processingThread_;
+    std::mutex                            taskMutex_;
+    std::condition_variable               taskCv_;
+    std::deque<SelectionTask>             tasks_;
+    bool                                  taskStop_ = false;
     HWINEVENTHOOK                         hook_       = nullptr;
     HHOOK                                 mouseHook_  = nullptr;
     IUIAutomation*                        automation_ = nullptr;

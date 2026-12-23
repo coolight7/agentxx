@@ -235,9 +235,21 @@ private:
         }
 
         UINT           adapterIndex = 0;
-        IDXGIAdapter1* adapter      = nullptr;
 
-        while (factory->EnumAdapters1(adapterIndex, &adapter) != DXGI_ERROR_NOT_FOUND) {
+        while (true) {
+            IDXGIAdapter1* adapter = nullptr;
+            hr = factory->EnumAdapters1(adapterIndex, &adapter);
+            if (hr == DXGI_ERROR_NOT_FOUND) {
+                break;
+            }
+            if (FAILED(hr) || !adapter) {
+                XX_LOGE(
+                    "CpuGpuMonitor: EnumAdapters1({}) failed, hr=0x{:08X}",
+                    adapterIndex,
+                    static_cast<unsigned>(hr)
+                );
+                break;
+            }
             DXGI_ADAPTER_DESC1 desc = {};
             hr                      = adapter->GetDesc1(&desc);
             if (SUCCEEDED(hr) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {

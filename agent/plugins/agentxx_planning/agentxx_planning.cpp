@@ -40,6 +40,7 @@
 #include <vector>
 
 using namespace agentxx_planning_plugin;
+using namespace agentxx::plugin;
 
 namespace {
 

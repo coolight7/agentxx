@@ -28,7 +28,7 @@ if (_AGENTXX_ADD_AS_BUILTIN)
     "agentxx_agent_plugin_unmount=agentxx_plugin_agent_builtin_unmount_${PLUGIN_NAME}"
   )
   target_include_directories(${_target} PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}"          # agentxx_string_plugin.h / string_impl.h
+    "${CMAKE_CURRENT_SOURCE_DIR}"          # string_impl.h
     "${AGENTXX_LIB_INCLUDE_DIR}"           # agentxx/plugin/plugin_api.h
     "${AGENTXX_INSTALL_DIR}/include"       # cxx_utilxx_static (Json/JsonView) html2md
   )
@@ -78,7 +78,7 @@ endif()
 find_package(html2md REQUIRED)
 
 target_include_directories(${PLUGIN_NAME} PRIVATE
-  "${CMAKE_CURRENT_SOURCE_DIR}"          # agentxx_string_plugin.h / string_impl.h
+  "${CMAKE_CURRENT_SOURCE_DIR}"          # string_impl.h
   "${AGENTXX_LIB_INCLUDE_DIR}"           # agentxx/plugin/plugin_api.h
   "${AGENTXX_INSTALL_DIR}/include/"      # cxx_utilxx_static (Json/JsonView) html2md
 )

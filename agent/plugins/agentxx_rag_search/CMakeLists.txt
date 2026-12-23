@@ -29,7 +29,7 @@ if (_AGENTXX_ADD_AS_BUILTIN)
     "agentxx_agent_plugin_unmount=agentxx_plugin_agent_builtin_unmount_${PLUGIN_NAME}"
   )
   target_include_directories(${_target} PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}"          # rag_plugin.h / rag_search_impl.h
+    "${CMAKE_CURRENT_SOURCE_DIR}"          # rag_search_impl.h
     "${AGENTXX_LIB_INCLUDE_DIR}"           # agentxx/plugin/**（含 plugin_kit.h）
     "${AGENTXX_INSTALL_DIR}/include"       # cxx_utilxx_base_static (Json/JsonView)
   )
@@ -70,7 +70,7 @@ if (NOT TARGET cxx_utilxx_base_static)
   find_package(cxx_utilxx_base REQUIRED)
 endif()
 target_include_directories(${PLUGIN_NAME} PRIVATE
-  "${CMAKE_CURRENT_SOURCE_DIR}"          # rag_plugin.h / rag_search_impl.h
+  "${CMAKE_CURRENT_SOURCE_DIR}"          # rag_search_impl.h
   "${AGENTXX_LIB_INCLUDE_DIR}"           # agentxx/plugin/**（含 plugin_kit.h）
   "${AGENTXX_INSTALL_DIR}/include/"      # cxx_utilxx_base_static (Json/JsonView)
 )

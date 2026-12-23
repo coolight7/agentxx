@@ -464,6 +464,22 @@ static asio::awaitable<void> test_logic_and_ternary(std::weak_ptr<agentxx::agent
     });
     checkResult(r8, "200", "3 > 5 ? 100 : 200");
 
+    // 三元只求值选中的分支: 未选中的 1/0 不参与计算
+    auto r9 = co_await tool.execute_async({
+        {"expression", "0 ? 1/0 : 5"}
+    });
+    checkResult(r9, "5", "0 ? 1/0 : 5");
+
+    auto r10 = co_await tool.execute_async({
+        {"expression", "1 ? 2 : 1/0"}
+    });
+    checkResult(r10, "2", "1 ? 2 : 1/0");
+
+    auto r11 = co_await tool.execute_async({
+        {"expression", "1 ? 0 ? 10 : 20 : 30"}
+    });
+    checkResult(r11, "20", "1 ? 0 ? 10 : 20 : 30");
+
     co_return;
 }
 

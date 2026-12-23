@@ -1,5 +1,5 @@
 /// agentxx_rag_search —— RAG 语义检索工具插件 (agentxx_rag_search)
-#include "rag_plugin.h"
+#include "agentxx/plugin/api/agent_plugin_kit.h"
 #include "rag_search_impl.h"
 #include "utilxx_base/json.h"
 #include <algorithm>
@@ -78,7 +78,7 @@ struct RagAgentState {
 
 /// 挂载事务 (mount 的实际内容): 读取配置、构建索引并注册检索工具 (**协程形态**)
 /// - 表调用 (读模型配置/注册工具) 都是“提交 + `co_await`”
-static asio::awaitable<void> ragSetup(RagPluginCtx& ctx, RagAgentState& st) {
+static asio::awaitable<void> ragSetup(RagPluginCtx& ctx, std::shared_ptr<RagAgentState> st) {
     if (!ctx.iface.model || !ctx.iface.model->get_config) {
         ctx.log.warn(fmt::format(
             "agentxx_rag_search: host model iface unavailable, `{}` not registered",
@@ -86,28 +86,49 @@ static asio::awaitable<void> ragSetup(RagPluginCtx& ctx, RagAgentState& st) {
         ));
         co_return;
     }
-    auto cfgResult = co_await modelConfigJsonAsync(ctx, st.ref.ptr());
+    auto cfgResult = co_await modelConfigJsonAsync(ctx, st->ref.ptr());
     utilxx_base::Json cfg;
-    bool              hasCfg = false;
     if (cfgResult.ok() && !cfgResult.text().empty()) {
         try {
-            cfg    = utilxx_base::Json::parse(std::string{cfgResult.text()});
-            hasCfg = true;
-        } catch (...) {
-            hasCfg = false;
+            cfg = utilxx_base::Json::parse(std::string{cfgResult.text()});
+        } catch (const std::exception& e) {
+            ctx.log.warn(fmt::format(
+                "agentxx_rag_search: model config is not valid JSON: {}",
+                e.what()
+            ));
         }
     }
 
     std::vector<std::string> ragDocsPaths;
     std::string              baseUrl;
     std::string              modelName;
-    if (hasCfg) {
-        baseUrl   = cfg.value("baseUrl", std::string{});
-        modelName = cfg.value("modelName", std::string{});
-        if (cfg.contains("ragDocsPaths") && cfg["ragDocsPaths"].is_array()) {
-            for (const auto& item : cfg["ragDocsPaths"]) {
-                if (item.is_string()) {
-                    ragDocsPaths.push_back(item.get<std::string>());
+    if (cfg.is_object()) {
+        if (cfg.contains("baseUrl")) {
+            if (cfg["baseUrl"].is_string()) {
+                baseUrl = cfg["baseUrl"].get<std::string>();
+            } else {
+                ctx.log.warn("agentxx_rag_search: config `baseUrl` is not a string, ignored");
+            }
+        }
+        if (cfg.contains("modelName")) {
+            if (cfg["modelName"].is_string()) {
+                modelName = cfg["modelName"].get<std::string>();
+            } else {
+                ctx.log.warn("agentxx_rag_search: config `modelName` is not a string, ignored");
+            }
+        }
+        if (cfg.contains("ragDocsPaths")) {
+            if (!cfg["ragDocsPaths"].is_array()) {
+                ctx.log.warn("agentxx_rag_search: config `ragDocsPaths` is not an array, ignored");
+            } else {
+                for (const auto& item : cfg["ragDocsPaths"]) {
+                    if (item.is_string()) {
+                        ragDocsPaths.push_back(item.get<std::string>());
+                    } else {
+                        ctx.log.warn(
+                            "agentxx_rag_search: `ragDocsPaths` item is not a string, ignored"
+                        );
+                    }
                 }
             }
         }
@@ -119,10 +140,10 @@ static asio::awaitable<void> ragSetup(RagPluginCtx& ctx, RagAgentState& st) {
         co_return;
     }
 
-    st.store = std::make_unique<VectorStore>(
+    st->store = std::make_unique<VectorStore>(
         makeHttpEmbedder(ctx.host, ctx.iface.net, ctx.iface.scheduler, baseUrl, modelName)
     );
-    st.docsPaths = std::move(ragDocsPaths);
+    st->docsPaths = std::move(ragDocsPaths);
 
     if (!ctx.iface.tools || !ctx.iface.tools->register_tool) {
         co_return;
@@ -144,11 +165,11 @@ static asio::awaitable<void> ragSetup(RagPluginCtx& ctx, RagAgentState& st) {
 
     co_await toolAsync(
         ctx,
-        st.ref,
+        st->ref,
         kNameSearch,
         kDepictSearch,
         schema,
-        agentxx::plugin::onWorkerAsync([&st](RagPluginCtx& c, std::string_view args_json, const PluginxxCancelToken* cancel_token
+        agentxx::plugin::onWorkerAsync([st](RagPluginCtx& c, std::string_view args_json, const PluginxxCancelToken* cancel_token
         ) -> agentxx::plugin::ToolResult {
             if (pluginxx_cancel_is_requested(cancel_token)) {
                 throw agentxx::plugin::CanceledException("rag_search Canceled");
@@ -160,15 +181,15 @@ static asio::awaitable<void> ragSetup(RagPluginCtx& ctx, RagAgentState& st) {
             }
             int limit = std::clamp(args.value("limit", 3), 1, 50);
 
-            if (!st.store) {
+            if (!st->store) {
                 throw std::runtime_error{"RAG index is not initialized"};
             }
-            if (!st.ensureIndex(c)) {
+            if (!st->ensureIndex(c)) {
                 throw std::runtime_error{
-                    st.failReason.empty() ? "RAG index is not initialized" : st.failReason
+                    st->failReason.empty() ? "RAG index is not initialized" : st->failReason
                 };
             }
-            auto results = st.store->search(query, static_cast<size_t>(limit));
+            auto results = st->store->search(query, static_cast<size_t>(limit));
             if (pluginxx_cancel_is_requested(cancel_token)) {
                 throw agentxx::plugin::CanceledException("rag_search Canceled");
             }
@@ -203,8 +224,10 @@ static asio::awaitable<void> ragSetup(RagPluginCtx& ctx, RagAgentState& st) {
 
 static void ragStart(
     RagPluginCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString*) {
-    notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
     (void)ctx;
+    if (notify && notify->done) {
+        notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    }
     return;
 }
 
@@ -214,6 +237,12 @@ static void* ragMount(
     const PluginxxOperatorNotify*      notify,
     PluginxxString*                    error
 ) {
+    if (!spec) {
+        if (error) {
+            PluginString::set(ctx.host, error, "agentxx_rag_search mount: spec is null");
+        }
+        return nullptr;
+    }
     if (!notify) {
         if (error) {
             PluginString::set(ctx.host, error, "agentxx_rag_search mount: notify required");
@@ -228,31 +257,43 @@ static void* ragMount(
         );
         return nullptr;
     }
-    auto* st   = new RagAgentState{AgentRef(*spec), nullptr};
-    auto  later = finishLater(notify);
+    // 挂载句柄与工具回调共用这份状态: 卸载只放掉句柄那一份, 还在跑的检索回调继续持有
+    auto  st     = std::make_shared<RagAgentState>();
+    st->ref      = AgentRef(*spec);
+    auto* handle = new std::shared_ptr<RagAgentState>(st);
+    auto  later  = finishLater(notify);
     // 配置读取/索引构建/工具注册逐条“提交 + co_await”; 完成通知经 later 异步发出
-    ctx.spawn([later, st](RagPluginCtx& c, OpCtl&) -> asio::awaitable<void> {
+    ctx.spawn([later, handle, st](RagPluginCtx& c, OpCtl&) -> asio::awaitable<void> {
         try {
-            co_await ragSetup(c, *st);
+            co_await ragSetup(c, st);
             later.ok();
         } catch (const std::exception& e) {
-            delete st;
+            // 挂载失败时主程序不会调 unmount: 本函数返回的句柄由这里释放
+            delete handle;
             later.failed(e.what());
         }
         co_return;
     });
-    return st;
+    return handle;
 }
 
 static void ragUnmount(
-    RagPluginCtx&, void* ud, const PluginxxOperatorNotify* notify, PluginxxString*) {
-    delete static_cast<RagAgentState*>(ud);
-    notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    RagPluginCtx&,
+    void*                         ud,
+    const PluginxxOperatorNotify* notify,
+    PluginxxString*
+) {
+    delete static_cast<std::shared_ptr<RagAgentState>*>(ud);
+    if (notify && notify->done) {
+        notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    }
     return;
 }
 
 static void ragStop( RagPluginCtx&, const PluginxxOperatorNotify* notify, PluginxxString*) {
-    notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    if (notify && notify->done) {
+        notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    }
     return;
 }
 

@@ -1,5 +1,5 @@
 /// agentxx_math —— 数学计算工具插件
-#include "agentxx_math_plugin.h"
+#include "agentxx/plugin/api/agent_plugin_kit.h"
 #include "math_impl.h"
 #include <string>
 

@@ -49,81 +49,6 @@ struct TextSelectionPluginCtx;
 /// 本插件 id (网络事件频道 `plugin.<插件 id>.net` 用它拼)
 constexpr std::string_view kPluginId = "agentxx_text_selection_monitor";
 
-/// 在工作线程上等一次网络调用的结果 (回调 + 条件变量)
-///
-/// - 主程序把完成回调派发在主程序 io 线程上, 所以在这里等不会自锁;
-/// - 在主程序 io 线程上等会把整个主程序卡住, 这种情况直接按错误返回;
-/// - 本插件的 CDP 交互本来就是阻塞形态 (在工作线程上等事件), 所以可以这么等。
-static NetResult netCallWait(
-    const PluginxxHost*           host,
-    const PluginxxNetIface*       net,
-    const PluginxxSchedulerIface* scheduler,
-    std::string_view              op,
-    std::string_view              argsJson
-) {
-    NetResult result;
-    if (!host || !net || !net->call || op.empty()) {
-        return result;
-    }
-    if (scheduler && scheduler->is_io_thread && scheduler->is_io_thread(host) != 0) {
-        result.code = PLUGINXX_RESULT_ERR_STATE;
-        result.json = R"({"ok":false,"error":"wrong_thread"})";
-        return result;
-    }
-
-    struct WaitState {
-        std::mutex              mutex;
-        std::condition_variable cv;
-        bool                    done   = false;
-        int32_t                 status = PLUGINXX_OPERATOR_FAILED;
-        std::string             payload;
-    } state;
-
-    PluginxxOperatorCallback cb
-        = [](void* ud, int32_t status, const PluginxxStringView* payload) {
-        auto* s = static_cast<WaitState*>(ud);
-        {
-            std::lock_guard<std::mutex> lock(s->mutex);
-            s->done   = true;
-            s->status = status;
-            if (payload && payload->data && payload->size > 0) {
-                s->payload.assign(payload->data, static_cast<size_t>(payload->size));
-            }
-        }
-        s->cv.notify_one();
-    };
-
-    const auto     opSv   = PluginStringView::from(op.data(), op.size());
-    const auto     argsSv = PluginStringView::from(argsJson.data(), argsJson.size());
-    PluginxxString err{nullptr, 0};
-    int64_t        requestId = 0;
-    auto*          handle = net->call(host, &opSv, &argsSv, &requestId, cb, &state, &err);
-    if (handle == nullptr) {
-        result.code = PLUGINXX_RESULT_ERR_STATE;
-        if (err.data) {
-            result.json.assign(err.data, static_cast<size_t>(err.size));
-            PluginString::free(host, &err);
-        }
-        return result;
-    }
-    {
-        std::unique_lock<std::mutex> lock(state.mutex);
-        state.cv.wait(lock, [&state]() {
-            return state.done;
-        });
-    }
-    result.code = PLUGINXX_RESULT_OK;
-    if (state.status == PLUGINXX_OPERATOR_OK) {
-        result.json = std::move(state.payload);
-    } else if (state.status == PLUGINXX_OPERATOR_CANCELED) {
-        result.json = R"({"ok":false,"error":"canceled"})";
-    } else {
-        result.json = state.payload.empty() ? std::string{R"({"ok":false,"error":"failed"})"}
-                                            : std::move(state.payload);
-    }
-    return result;
-}
-
 /// 一次 WebSocket 往返的交互状态
 ///
 /// 网络事件在插件执行线程到达 (广播回调), 发起往返的工作线程在这上面等条件变量;
@@ -497,9 +422,20 @@ static asio::awaitable<void> textSelectionAgentSetup(
 
             if (command == "start") {
                 int64_t debounceMs = args.value("debounce_ms", int64_t{0});
-                bool    ok         = holder.start(static_cast<int>(debounceMs));
+                const bool ok    = holder.start(static_cast<int>(debounceMs));
+                if (!ok) {
+                    return agentxx::plugin::ToolResult::fail(
+                        fmt::format(
+                            "start failed (running={})",
+                            holder.monitor_.isRunning() ? "true" : "false"
+                        )
+                    );
+                }
                 return agentxx::plugin::ToolResult::ok(
-                    fmt::format(R"_({{"ok":{},"running":true}})_", ok ? "true" : "false")
+                    fmt::format(
+                        R"_({{"ok":true,"running":{}}})_",
+                        holder.monitor_.isRunning() ? "true" : "false"
+                    )
                 );
             }
 
@@ -565,7 +501,9 @@ static void textSelectionAgentUnmount(
     const PluginxxOperatorNotify* notify,
     PluginxxString*
 ) {
-    notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    if (notify && notify->done) {
+        notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    }
     return;
 }
 
@@ -575,7 +513,9 @@ static void    textSelectionAgentStop(TextSelectionPluginCtx& ctx, const Pluginx
         ctx.holder.stop();
     } catch (...) {
     }
-    notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    if (notify && notify->done) {
+        notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    }
     return;
 }
 

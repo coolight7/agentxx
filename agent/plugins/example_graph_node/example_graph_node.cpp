@@ -150,25 +150,37 @@ asio::awaitable<std::string> intentRouterRun(
     // 输入由 RootRequest 拥有, 挂起期间仍然有效; 先拷一份避免依赖这个细节
     const std::string configJson{agentxx::plugin::nodeConfigOf(req)};
     const std::string stateJson{agentxx::plugin::nodeStateOf(req)};
-    auto              state    = utilxx_base::Json::parse(stateJson);
+    auto              state = utilxx_base::Json::object();
+    try {
+        auto parsed = utilxx_base::Json::parse(stateJson);
+        if (parsed.is_object()) {
+            state = std::move(parsed);
+        }
+    } catch (const std::exception&) {
+        // 状态 JSON 坏了按空状态处理, 节点仍能继续跑
+    }
     auto              messages = co_await sessionMessages(ctx, ref, req);
 
     // 解析 config: intents 枚举 + fallback
     std::vector<std::string> intents;
     std::string              fallback = "normal";
     if (!configJson.empty()) {
-        auto cfg = utilxx_base::Json::parse(configJson);
-        if (cfg.is_object()) {
-            if (cfg.contains("intents") && cfg["intents"].is_array()) {
-                for (const auto& i : cfg["intents"]) {
-                    if (i.is_string()) {
-                        intents.push_back(i.get<std::string>());
+        try {
+            auto cfg = utilxx_base::Json::parse(configJson);
+            if (cfg.is_object()) {
+                if (cfg.contains("intents") && cfg["intents"].is_array()) {
+                    for (const auto& i : cfg["intents"]) {
+                        if (i.is_string()) {
+                            intents.push_back(i.get<std::string>());
+                        }
                     }
                 }
+                if (cfg.contains("fallback") && cfg["fallback"].is_string()) {
+                    fallback = cfg["fallback"].get<std::string>();
+                }
             }
-            if (cfg.contains("fallback") && cfg["fallback"].is_string()) {
-                fallback = cfg["fallback"].get<std::string>();
-            }
+        } catch (const std::exception&) {
+            // 配置不是合法 JSON: 用默认 intents / fallback
         }
     }
 

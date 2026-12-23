@@ -16,6 +16,7 @@
 #include "fmt/format.h"
 #include <filesystem>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -26,23 +27,13 @@ namespace {
 constexpr const char* kInterpreterCapability
     = "plugin.agentxx_javascript_engine.interpreter.js";
 
-struct ShellCtx {
-    const PluginxxHost*          host = nullptr;
-    agentxx::plugin::AgentIfaces iface{};
-    std::string                  name;
-    std::string                  dir;
-    std::string                  scriptPath;
-    /// 脚本是否已由引擎加载 (load 成功后置位, stop 撤销; 仅在所属 IO 线程访问)
+/// 插件实例上下文 (继承 [agentxx::plugin::PluginBase]: attachHost / spawn / log 由 SDK 提供)
+struct ShellCtx : public agentxx::plugin::PluginBase {
+    std::string name;
+    std::string dir;
+    std::string scriptPath;
+    /// 脚本是否已由引擎加载 (load 成功后置位, stop 撤销; 仅在实例协程任务里访问)
     bool scriptLoaded = false;
-    /// start/stop 的 op 占位句柄 (主程序只当不透明非空 token; 每实例独立)
-    int opToken = 0;
-
-    /// 构造入口经 [agentxx::plugin::detail::createCtxEntry] 调用:
-    /// 记主程序句柄并一次查齐本插件用到的接口表
-    void init(const PluginxxHost* h) {
-        host  = h;
-        iface = agentxx::plugin::AgentIfaces::query(h);
-    }
 };
 
 void shellLog(const ShellCtx* ctx, int level, const std::string& msg) {
@@ -77,179 +68,57 @@ std::string scriptArgsJson(const ShellCtx& ctx) {
     );
 }
 
-/// 脚本加载完成 (异步 start 的收尾): 主程序 io 线程派发, 期间 caller lease
-/// 保证本实例上下文存活。
-void PLUGINXX_CALL onScriptLoadDone(void* ud, int32_t status, const PluginxxStringView* payload) {
-    auto* state = static_cast<std::pair<ShellCtx*, PluginxxOperatorNotify>*>(ud);
-    if (!state) {
-        return;
-    }
-    ShellCtx*              ctx    = state->first;
-    PluginxxOperatorNotify notify = state->second;
-    delete state;
-
-    std::string text;
-    if (payload && payload->data) {
-        text.assign(payload->data, static_cast<size_t>(payload->size));
-    }
-    if (status == PLUGINXX_OPERATOR_OK) {
-        if (ctx) {
-            ctx->scriptLoaded = true;
-            if (!text.empty()) {
-                shellLog(ctx, 2, fmt::format("example_js_execute_command: loaded tools {}", text));
-            }
-        }
-        notify.done(notify.host_ud, PLUGINXX_OPERATOR_OK, nullptr);
-        return;
-    }
-    if (ctx) {
-        ctx->scriptLoaded = false;
-    }
-    std::string msg = text.empty() ? std::string("script load failed") : text;
-    if (ctx) {
-        shellLog(
-            ctx,
-            4,
-            fmt::format("example_js_execute_command: interpreter load failed: {}", msg)
-        );
-    }
-    auto errSv = agentxx::plugin::PluginStringView::from(msg.data(), msg.size());
-    notify.done(notify.host_ud, PLUGINXX_OPERATOR_FAILED, &errSv);
-}
-
-/// 脚本卸载完成 (stop 事务的收尾, fire-and-forget: 结果只记录)
-void PLUGINXX_CALL onScriptUnloadDone(void* ud, int32_t status, const PluginxxStringView* payload) {
-    // ud 是 {脚本上下文, stop 的完成通知}: 卸载结果只记录, stop 本身一律按成功收尾
-    // (脚本上下文由引擎释放; 主程序侧注册随实例卸载一起撤销)
-    auto* state = static_cast<std::pair<ShellCtx*, PluginxxOperatorNotify>*>(ud);
-    if (!state) {
-        return;
-    }
-    ShellCtx*              ctx    = state->first;
-    PluginxxOperatorNotify notify = state->second;
-    delete state;
-    if (ctx && status != PLUGINXX_OPERATOR_OK) {
-        std::string text;
-        if (payload && payload->data) {
-            text.assign(payload->data, static_cast<size_t>(payload->size));
-        }
-        shellLog(
-            ctx,
-            3,
-            fmt::format(
-                "example_js_execute_command: interpreter unload failed: {}",
-                text.empty() ? "?" : text
-            )
-        );
-    }
-    if (notify.done) {
-        notify.done(notify.host_ud, PLUGINXX_OPERATOR_OK, nullptr);
-    }
-}
-
-/// 通知引擎卸载本脚本 (best-effort: 引擎不可用时主程序已完成撤销)
-bool dispatchScriptUnload(ShellCtx& ctx, const PluginxxOperatorNotify* stopNotify) {
-    if (!ctx.scriptLoaded) {
-        return false;
-    }
-    ctx.scriptLoaded = false;
+/// 提交脚本加载: 把 load 交给 "interpreter.js" 能力 (协程; 失败抛 std::runtime_error)
+static asio::awaitable<void> loadScriptAsync(ShellCtx& ctx) {
     if (!ctx.iface.capabilities || !ctx.iface.capabilities->invoke_capability) {
-        return false;
-    }
-    auto capSv = agentxx::plugin::PluginStringView::fromCstr(kInterpreterCapability);
-    std::string args
-        = fmt::format("{{\"op\":\"unload\",\"name\":{}}}", jsonEscapedString(ctx, ctx.name));
-    auto           argsSv = agentxx::plugin::PluginStringView::from(args.data(), args.size());
-    PluginxxString err{nullptr, 0};
-    auto*          state = new std::pair<ShellCtx*, PluginxxOperatorNotify>(
-        &ctx,
-        stopNotify != nullptr && stopNotify->done ? *stopNotify : PluginxxOperatorNotify{}
-    );
-    auto* h = ctx.iface.capabilities->invoke_capability(
-        ctx.host,
-        nullptr,
-        &capSv,
-        &argsSv,
-        0,
-        -1,
-        &onScriptUnloadDone,
-        state,
-        &err
-    );
-    if (err.data) {
-        shellLog(
-            &ctx,
-            4,
-            fmt::format(
-                "example_js_execute_command: unload dispatch failed: {}",
-                std::string{err.data, static_cast<size_t>(err.size)}
-            )
+        throw std::runtime_error(
+            "example_js_execute_command create: host lacks capabilities interface"
         );
-        agentxx::plugin::PluginString::free(ctx.host, &err);
     }
-    if (!h) {
-        delete state;
-        return false;
-    }
-    return true;
-}
-
-/// 提交脚本加载 (异步): 校验脚本文件后把 load 交给 "interpreter.js" 能力
-/// - 失败直接 `done(FAILED, 原因)`: 主程序靠完成包判定本次 create 成败, 不能只写 error
-void beginScriptLoad(ShellCtx& ctx, const PluginxxOperatorNotify& notify, PluginxxString* error) {
-    auto fail = [&](const std::string& msg) {
-        if (error) {
-            agentxx::plugin::PluginString::set(ctx.host, error, msg);
-        }
-        auto sv = agentxx::plugin::PluginStringView::from(msg.data(), msg.size());
-        notify.done(notify.host_ud, PLUGINXX_OPERATOR_FAILED, &sv);
-    };
-    if (!ctx.iface.capabilities || !ctx.iface.capabilities->invoke_capability) {
-        fail("example_js_execute_command create: host lacks capabilities interface");
-        return;
-    }
-    // 不单查 capability_info: 解释器能力没注册时下面的 invoke_capability 就不受理,
-    // 与“先查再调”等价, 且不必同步等待一次表调用
     if (ctx.scriptPath.empty() || !fileExists(ctx.scriptPath)) {
-        fail(
+        throw std::runtime_error(
             "example_js_execute_command create: plugin.js not found next to the plugin "
             "library"
         );
-        return;
-    }
-    auto           capSv = agentxx::plugin::PluginStringView::fromCstr(kInterpreterCapability);
-    std::string    args   = scriptArgsJson(ctx);
-    auto           argsSv = agentxx::plugin::PluginStringView::from(args.data(), args.size());
-    PluginxxString err{nullptr, 0};
-    auto*          state = new std::pair<ShellCtx*, PluginxxOperatorNotify>(&ctx, notify);
-    auto*          h     = ctx.iface.capabilities->invoke_capability(
-        ctx.host,
-        nullptr,
-        &capSv,
-        &argsSv,
-        0,
-        -1,
-        &onScriptLoadDone,
-        state,
-        &err
-    );
-    if (!h) {
-        delete state;
-        std::string msg = err.data ? std::string(err.data, static_cast<size_t>(err.size))
-                                   : std::string("load script async dispatch failed");
-        if (err.data) {
-            agentxx::plugin::PluginString::free(ctx.host, &err);
-        }
-        fail(msg);
-        return;
-    }
-    if (err.data) {
-        agentxx::plugin::PluginString::free(ctx.host, &err);
     }
     shellLog(&ctx, 2, fmt::format("example_js_execute_command: loading script {}", ctx.scriptPath));
-    // 已受理: 完成通知在加载回调中发出
+    const std::string args = scriptArgsJson(ctx);
+    auto              r    = co_await pluginxx::asyncTableOp(
+        ctx,
+        co_await asio::this_coro::executor,
+        [&ctx, args](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+            -> PluginxxOperatorHandle* {
+            auto capSv  = agentxx::plugin::PluginStringView::fromCstr(kInterpreterCapability);
+            auto argsSv = agentxx::plugin::PluginStringView::from(args.data(), args.size());
+            return ctx.iface.capabilities->invoke_capability(
+                ctx.host,
+                nullptr,
+                &capSv,
+                &argsSv,
+                0,
+                -1,
+                cb,
+                ud,
+                err
+            );
+        }
+    );
+    if (!r.accepted()) {
+        throw std::runtime_error(
+            r.startError.empty() ? std::string("load script async dispatch failed")
+                                 : std::move(r.startError)
+        );
+    }
+    if (!r.ok()) {
+        throw std::runtime_error(
+            r.text().empty() ? std::string("script load failed") : std::string{r.text()}
+        );
+    }
+    ctx.scriptLoaded = true;
+    if (!r.text().empty()) {
+        shellLog(&ctx, 2, fmt::format("example_js_execute_command: loaded tools {}", r.text()));
+    }
 }
-
 /// 从 `get_own_info` 的 JSON 里取插件名与库路径, 定位同目录 plugin.js
 /// - `return` 空串 = 成功; 非空 = 失败原因
 std::string resolveOwnInfo(ShellCtx& ctx, const std::string& infoJson) {
@@ -292,54 +161,44 @@ std::string resolveOwnInfo(ShellCtx& ctx, const std::string& infoJson) {
             }
         }
     }
-    // 开发期回退: 若按 get_own_info 推导的 plugin.js 不存在, 尝试源码目录
-    // (host 传入的 path 在内置模式下可能为虚路径, 此分支仅为本地调试保留)
-    if (!fileExists(ctx.scriptPath)) {
-        std::string fallback = "agent/plugins/example_js_execute_command/plugin.js";
-        if (fileExists(fallback)) {
-            ctx.scriptPath = fallback;
-        }
-    }
+    // 按 get_own_info 推导的 plugin.js 不存在时不再猜其它目录: 插件安装目录必须完整
     return {};
 }
 
-/// 自身清单读取完成 (create 的第一步收尾): 解析名称/路径 → 提交脚本加载
-void PLUGINXX_CALL
-    onOwnInfoDone(void* ud, int32_t status, const PluginxxStringView* payload) {
-    auto* state = static_cast<std::pair<ShellCtx*, PluginxxOperatorNotify>*>(ud);
-    if (!state) {
-        return;
-    }
-    ShellCtx*              ctx    = state->first;
-    PluginxxOperatorNotify notify = state->second;
-    delete state;
-    if (!ctx) {
-        notify.done(notify.host_ud, PLUGINXX_OPERATOR_FAILED, nullptr);
-        return;
-    }
-    std::string text;
-    if (payload && payload->data) {
-        text.assign(payload->data, static_cast<size_t>(payload->size));
-    }
-    std::string reason;
-    if (status != PLUGINXX_OPERATOR_OK) {
-        reason = text.empty() ? std::string("get_own_info rejected") : text;
-    } else if (text.empty()) {
-        reason = "get_own_info returned empty";
-    } else {
-        reason = resolveOwnInfo(*ctx, text);
-    }
-    if (!reason.empty()) {
-        shellLog(
+/// 首次加载的准备: 读自身清单定位脚本, 再让引擎加载 (协程; 失败抛 std::runtime_error)
+static asio::awaitable<void> shellSetupAsync(ShellCtx& ctx) {
+    if (ctx.scriptPath.empty()) {
+        auto r = co_await pluginxx::asyncTableOp(
             ctx,
-            4,
-            fmt::format("example_js_execute_command: own info unavailable: {}", reason)
+            co_await asio::this_coro::executor,
+            [&ctx](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+                -> PluginxxOperatorHandle* {
+                if (!ctx.iface.plugins || !ctx.iface.plugins->get_own_info) {
+                    return nullptr;
+                }
+                return ctx.iface.plugins->get_own_info(ctx.host, cb, ud, err);
+            }
         );
-        auto sv = agentxx::plugin::PluginStringView::from(reason.data(), reason.size());
-        notify.done(notify.host_ud, PLUGINXX_OPERATOR_FAILED, &sv);
-        return;
+        if (!r.accepted()) {
+            throw std::runtime_error(
+                r.startError.empty() ? std::string("get_own_info was not accepted")
+                                     : std::move(r.startError)
+            );
+        }
+        if (!r.ok()) {
+            throw std::runtime_error(
+                r.text().empty() ? std::string("get_own_info rejected") : std::string{r.text()}
+            );
+        }
+        if (r.text().empty()) {
+            throw std::runtime_error("get_own_info returned empty");
+        }
+        const std::string reason = resolveOwnInfo(ctx, std::string{r.text()});
+        if (!reason.empty()) {
+            throw std::runtime_error(fmt::format("own info unavailable: {}", reason));
+        }
     }
-    beginScriptLoad(*ctx, notify, nullptr);
+    co_await loadScriptAsync(ctx);
 }
 
 } // namespace
@@ -386,8 +245,8 @@ extern "C" PLUGINXX_EXPORT void agentxx_agent_plugin_create(
 }
 
 
-/// 注册事务 (create 的实际内容): 取自身清单(首次) → 加载脚本
-/// - 任何失败都 `done(FAILED, 原因)`: 只写 error 不通知会让主程序一直等。
+/// 注册事务 (create 的实际内容): 首次读自身清单定位脚本, 再让引擎加载
+/// - 两步都经协程 (`asyncTableOp`) 调表, 完成通知经 `finishLater` 异步发出
 static void
     jsShellAgentStart(ShellCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString* error) {
     auto fail = [&](const std::string& msg) {
@@ -408,43 +267,91 @@ static void
         notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
         return;
     }
-    if (!ctx.scriptPath.empty()) {
-        beginScriptLoad(ctx, *notify, error);
-        return;
-    }
-
-    // 首次: 自身清单必须异步读 —— create 跑在插件执行线程上, 同步等表调用会被拒
-    auto*          state = new std::pair<ShellCtx*, PluginxxOperatorNotify>(&ctx, *notify);
-    PluginxxString err{nullptr, 0};
-    void*          h = ctx.iface.plugins->get_own_info(ctx.host, &onOwnInfoDone, state, &err);
-    if (!h) {
-        delete state;
-        std::string msg = err.data ? std::string(err.data, static_cast<size_t>(err.size))
-                                   : std::string("get_own_info was not accepted");
-        if (err.data) {
-            agentxx::plugin::PluginString::free(ctx.host, &err);
+    auto       later  = agentxx::plugin::finishLater(notify);
+    const bool queued = ctx.spawn([later](ShellCtx& c, agentxx::plugin::OpCtl&)
+                                      -> asio::awaitable<void> {
+        try {
+            co_await shellSetupAsync(c);
+            later.ok();
+        } catch (const std::exception& e) {
+            shellLog(&c, 4, fmt::format("example_js_execute_command: create failed: {}", e.what()));
+            later.failed(e.what());
+        } catch (...) {
+            later.failed("example_js_execute_command: unknown exception");
         }
-        fail(msg);
-        return;
+        co_return;
+    });
+    if (!queued) {
+        fail("example_js_execute_command create: host cannot queue tasks");
     }
-    if (err.data) {
-        agentxx::plugin::PluginString::free(ctx.host, &err);
-    }
-    // 已受理: 后续直到脚本加载完成才发完成通知
 }
 
-/// stop 事务: 通知引擎卸载脚本 (撤销脚本注册的工具/订阅/定时器)。
-/// - 引擎已停用/卸载时卸载调用失败: 只记录, 脚本上下文由引擎的停止路径释放;
-/// - 卸载 op 自身持有本实例 caller lease, 主程序会等它完成后才 destroy;
-/// - 本函数同步完成 stop 本身 (卸载为 fire-and-forget, 无阻塞等待)。
+/// stop 事务: 通知引擎卸载脚本 (撤销脚本注册的工具/订阅/定时器)
+/// - 引擎已停用/卸载时卸载调用失败: 只记录, stop 仍按成功收尾
+/// - 卸载为提交式调用, 结果经协程流程收回后才交回完成通知
 static void    jsShellAgentStop(ShellCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString*) {
     if (!notify || !notify->done) {
         return;
     }
-    if (dispatchScriptUnload(ctx, notify)) {
-        return; ///< 已受理: 完成通知在卸载回调里发出 (脚本注册先撤净)
+    if (!ctx.scriptLoaded) {
+        notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+        return;
     }
-    notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    ctx.scriptLoaded = false;
+    if (!ctx.iface.capabilities || !ctx.iface.capabilities->invoke_capability) {
+        notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+        return;
+    }
+    auto              later = agentxx::plugin::finishLater(notify);
+    const std::string args  = fmt::format(
+        "{{\"op\":\"unload\",\"name\":{}}}",
+        jsonEscapedString(ctx, ctx.name)
+    );
+    const bool queued
+        = ctx.spawn([later, args](ShellCtx& c, agentxx::plugin::OpCtl&) -> asio::awaitable<void> {
+              auto r = co_await pluginxx::asyncTableOp(
+                  c,
+                  co_await asio::this_coro::executor,
+                  [&c, args](PluginxxOperatorCallback cb, void* ud, PluginxxString* err)
+                      -> PluginxxOperatorHandle* {
+                      auto capSv = agentxx::plugin::PluginStringView::fromCstr(
+                          kInterpreterCapability
+                      );
+                      auto argsSv = agentxx::plugin::PluginStringView::from(
+                          args.data(),
+                          args.size()
+                      );
+                      return c.iface.capabilities->invoke_capability(
+                          c.host,
+                          nullptr,
+                          &capSv,
+                          &argsSv,
+                          0,
+                          -1,
+                          cb,
+                          ud,
+                          err
+                      );
+                  }
+              );
+              if (!r.ok()) {
+                  shellLog(
+                      &c,
+                      3,
+                      fmt::format(
+                          "example_js_execute_command: interpreter unload failed: {}",
+                          !r.text().empty() ? std::string{r.text()}
+                                            : (r.startError.empty() ? std::string("?")
+                                                                    : r.startError)
+                      )
+                  );
+              }
+              later.ok();
+              co_return;
+          });
+    if (!queued) {
+        notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    }
 }
 
 AGENTXX_AGENT_PLUGIN_LIFECYCLE_EXPORT(

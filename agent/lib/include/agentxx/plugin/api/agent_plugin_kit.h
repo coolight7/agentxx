@@ -144,6 +144,138 @@ inline NetResult netSubmit(
     return netSubmit(ctx.host, ctx.iface.net, op, argsJson);
 }
 
+/// 在工作线程上阻塞等一次网络调用的结果 (回调 + 条件变量)
+///
+/// - 只给同步工具实现体 (`tool`, 运行在工作线程) 用: 主程序把完成回调派发在自己的
+///   io 线程上, 在工作线程上等不会占住它; 真在主程序 io 线程上调用会直接返回
+///   `{"ok":false,"error":"wrong_thread"}` (表入口码 ERR_STATE);
+/// - 等待预算取参数 JSON 里的 `timeoutMs` (正数), 没有时用 `defaultTimeoutMs`
+///   (`<= 0` 或缺失取 60 秒); 超时后调 `net->cancel` 撤销这次请求并返回
+///   `{"ok":false,"error":"timeout"}`;
+/// - 协程里不要用它, 用 `co_await netCall(...)`。
+inline NetResult netCallWait(
+    const PluginxxHost*           host,
+    const PluginxxNetIface*       net,
+    const PluginxxSchedulerIface* scheduler,
+    std::string_view              op,
+    std::string_view              argsJson,
+    int64_t                       defaultTimeoutMs = 60000
+) {
+    NetResult result;
+    if (!host || !net || !net->call || op.empty()) {
+        return result;
+    }
+    if (scheduler && scheduler->is_io_thread && scheduler->is_io_thread(host) != 0) {
+        result.code = PLUGINXX_RESULT_ERR_STATE;
+        result.json = R"({"ok":false,"error":"wrong_thread"})";
+        return result;
+    }
+
+    struct WaitState {
+        std::mutex              mutex;
+        std::condition_variable cv;
+        bool                    done   = false;
+        int32_t                 status = PLUGINXX_OPERATOR_FAILED;
+        std::string             payload;
+    };
+    /// 回调可能晚于等待返回 (超时后取消) 才执行: 状态由堆上的持有者保活, 回调取走并释放
+    struct WaitHolder {
+        std::shared_ptr<WaitState> state;
+    };
+    auto state   = std::make_shared<WaitState>();
+    auto* holder = new WaitHolder{state};
+
+    PluginxxOperatorCallback cb
+        = [](void* ud, int32_t status, const PluginxxStringView* payload) {
+              std::unique_ptr<WaitHolder> keep{static_cast<WaitHolder*>(ud)};
+              if (!keep || !keep->state) {
+                  return;
+              }
+              auto& s = *keep->state;
+              {
+                  std::lock_guard<std::mutex> lock(s.mutex);
+                  s.done   = true;
+                  s.status = status;
+                  if (payload && payload->data && payload->size > 0) {
+                      s.payload.assign(payload->data, static_cast<size_t>(payload->size));
+                  }
+              }
+              s.cv.notify_one();
+          };
+
+    int64_t timeoutMs = defaultTimeoutMs > 0 ? defaultTimeoutMs : 60000;
+    if (!argsJson.empty()) {
+        try {
+            utilxx_base::Json args = utilxx_base::Json::parse(argsJson);
+            if (args.is_object()) {
+                const auto value = args.value("timeoutMs", timeoutMs);
+                if (value > 0) {
+                    timeoutMs = value;
+                }
+            }
+        } catch (...) {
+            timeoutMs = defaultTimeoutMs > 0 ? defaultTimeoutMs : 60000;
+        }
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{timeoutMs};
+
+    const auto     opSv   = PluginStringView::from(op.data(), op.size());
+    const auto     argsSv = PluginStringView::from(argsJson.data(), argsJson.size());
+    PluginxxString err{nullptr, 0};
+    int64_t        requestId = 0;
+    auto*          handle = net->call(host, &opSv, &argsSv, &requestId, cb, holder, &err);
+    if (handle == nullptr) {
+        delete holder;
+        result.code = PLUGINXX_RESULT_ERR_STATE;
+        if (err.data) {
+            result.json.assign(err.data, static_cast<size_t>(err.size));
+            PluginString::free(host, &err);
+        }
+        return result;
+    }
+    bool finished = false;
+    {
+        std::unique_lock<std::mutex> lock(state->mutex);
+        finished = state->cv.wait_until(lock, deadline, [&state]() {
+            return state->done;
+        });
+    }
+    if (!finished) {
+        // 超时: 通知网络服务取消这次请求, 回调到达时自行释放持有者
+        if (net->cancel && requestId > 0) {
+            PluginxxString out{nullptr, 0};
+            (void)net->cancel(host, requestId, &out);
+            if (out.data) {
+                PluginString::free(host, &out);
+            }
+        }
+        result.code = PLUGINXX_RESULT_OK;
+        result.json = R"({"ok":false,"error":"timeout"})";
+        return result;
+    }
+    result.code = PLUGINXX_RESULT_OK;
+    if (state->status == PLUGINXX_OPERATOR_OK) {
+        result.json = std::move(state->payload);
+    } else if (state->status == PLUGINXX_OPERATOR_CANCELED) {
+        result.json = R"({"ok":false,"error":"canceled"})";
+    } else {
+        result.json = state->payload.empty() ? std::string{R"({"ok":false,"error":"failed"})"}
+                                             : std::move(state->payload);
+    }
+    return result;
+}
+
+/// 同 [netCallWait], 直接取当前的接口表
+template<typename Ctx>
+inline NetResult netCallWait(
+    const Ctx&       ctx,
+    std::string_view op,
+    std::string_view argsJson,
+    int64_t          defaultTimeoutMs = 60000
+) {
+    return netCallWait(ctx.host, ctx.iface.net, ctx.iface.scheduler, op, argsJson, defaultTimeoutMs);
+}
+
 
 namespace detail {
 
@@ -4215,6 +4347,12 @@ inline void reportLifecycleNoContext(
             return nullptr;                                                                   \
         }                                                                                     \
         auto* ctx = static_cast<CtxType*>(plugin_ctx);                                        \
+        if (spec == nullptr) {                                                                \
+            agentxx::plugin::detail::notifyLifecycleFailure(                                   \
+                ctx->host, notify, err, "plugin mount: null mount spec"                       \
+            );                                                                                \
+            return nullptr;                                                                   \
+        }                                                                                     \
         return agentxx::plugin::detail::callLifecycleEntry(                                   \
             ctx->host,                                                                        \
             plugin_ctx,                                                                       \

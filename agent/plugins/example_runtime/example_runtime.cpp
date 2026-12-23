@@ -319,9 +319,17 @@ static asio::awaitable<void> registerHostTools(RuntimeCtx& ctx, agentxx::plugin:
             out["timerId"]         = c.timerId;
             // 主程序侧的运行时清单: 插件排查"为什么没投递"的第一现场
             const auto listed = co_await agentxx::plugin::listRuntimeJsonAsync(c);
-            out["runtime"]    = utilxx_base::Json::parse(
-                listed.ok() ? std::string{listed.text()} : std::string{"{}"}
-            );
+            out["runtime"]    = utilxx_base::Json::object();
+            if (listed.ok() && !listed.text().empty()) {
+                try {
+                    auto parsed = utilxx_base::Json::parse(std::string{listed.text()});
+                    if (parsed.is_object()) {
+                        out["runtime"] = std::move(parsed);
+                    }
+                } catch (const std::exception&) {
+                    // 清单不是合法 JSON 时仍保留空对象, 不影响其余字段
+                }
+            }
             co_return out.dump();
         }
     );

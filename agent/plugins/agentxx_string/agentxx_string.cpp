@@ -1,5 +1,5 @@
 /// agentxx_string —— 字符串处理工具插件
-#include "agentxx_string_plugin.h"
+#include "agentxx/plugin/api/agent_plugin_kit.h"
 #include "string_impl.h"
 #include <string>
 

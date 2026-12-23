@@ -5,6 +5,7 @@
 /// - 依赖: utilxx_base::Json + fmt + C++ 标准数学库
 #pragma once
 
+#include "agentxx/plugin/api/agent_plugin_kit.h"
 #include "utilxx_base/json.h"
 #include <algorithm>
 #include <cctype>
@@ -577,18 +578,102 @@ private:
     }
 
     // 1. 三元运算符 condition ? expr_true : expr_false
+    //
+    // 只求值被选中的分支: 先扫出两段的 token 范围, 再把选中的一段交给新的 Parser 求值。
+    // 这样 `0 ? 1/0 : 5` 不会对未选中的分支做除法或值域检查。
     double parseTernary() {
-        double val = parseLogicalOr();
-        if (match(TokenType::Question)) {
-            size_t q_pos    = tokens_[index_ - 1].pos;
-            double true_val = parseTernary();
-            if (!match(TokenType::Colon)) {
-                throw MathEvalException("Missing ':' in ternary operator", q_pos + 1);
-            }
-            double false_val = parseTernary();
-            return (val != 0.0 && !std::isnan(val)) ? true_val : false_val;
+        const double val = parseLogicalOr();
+        if (!match(TokenType::Question)) {
+            return val;
         }
-        return val;
+        const size_t q_pos    = tokens_[index_ - 1].pos;
+        const size_t trueFrom = index_;
+        size_t       colonAt  = tokens_.size();
+        {
+            int depth   = 0;
+            int ternary = 0;
+            for (size_t i = trueFrom; i < tokens_.size(); ++i) {
+                const auto& t = tokens_[i];
+                if (t.type == TokenType::LParen || t.type == TokenType::LBracket) {
+                    ++depth;
+                } else if (t.type == TokenType::RParen || t.type == TokenType::RBracket) {
+                    if (depth == 0) {
+                        break;
+                    }
+                    --depth;
+                } else if (depth == 0 && t.type == TokenType::Question) {
+                    ++ternary;
+                } else if (depth == 0 && t.type == TokenType::Colon) {
+                    if (ternary == 0) {
+                        colonAt = i;
+                        break;
+                    }
+                    --ternary;
+                } else if (depth == 0
+                           && (t.type == TokenType::Comma
+                               || t.type == TokenType::EndOfInput)) {
+                    break;
+                }
+            }
+        }
+        if (colonAt == tokens_.size()) {
+            throw MathEvalException("Missing ':' in ternary operator", q_pos + 1);
+        }
+        const size_t falseFrom = colonAt + 1;
+        size_t       falseEnd  = tokens_.size();
+        {
+            int depth   = 0;
+            int ternary = 0;
+            for (size_t i = falseFrom; i < tokens_.size(); ++i) {
+                const auto& t = tokens_[i];
+                if (t.type == TokenType::LParen || t.type == TokenType::LBracket) {
+                    ++depth;
+                    continue;
+                }
+                if (t.type == TokenType::RParen || t.type == TokenType::RBracket) {
+                    if (depth == 0) {
+                        falseEnd = i;
+                        break;
+                    }
+                    --depth;
+                    continue;
+                }
+                if (depth > 0) {
+                    continue;
+                }
+                if (t.type == TokenType::Question) {
+                    ++ternary;
+                    continue;
+                }
+                if (t.type == TokenType::Colon) {
+                    if (ternary == 0) {
+                        falseEnd = i;
+                        break;
+                    }
+                    --ternary;
+                    continue;
+                }
+                if (t.type == TokenType::Comma || t.type == TokenType::EndOfInput) {
+                    falseEnd = i;
+                    break;
+                }
+            }
+        }
+        const bool   takeTrue = (val != 0.0 && !std::isnan(val));
+        const size_t from     = takeTrue ? trueFrom : falseFrom;
+        const size_t to       = takeTrue ? colonAt : falseEnd;
+        if (from >= to) {
+            throw MathEvalException("Empty branch in ternary operator", q_pos + 1);
+        }
+        std::vector<Token> branch(
+            tokens_.begin() + static_cast<std::ptrdiff_t>(from),
+            tokens_.begin() + static_cast<std::ptrdiff_t>(to)
+        );
+        branch.push_back(Token{TokenType::EndOfInput, 0.0, "", tokens_[to].pos});
+        Parser       sub(std::move(branch), angle_unit_);
+        const double result = sub.evaluate();
+        index_            = falseEnd;
+        return result;
     }
 
     // 2. 逻辑或 ||, or

@@ -1513,14 +1513,24 @@
 - execute_command 公共前置（S-13 启动检查）：新增 `detail::commandPreflight`，`bashExecuteAsync` / `windowsExecuteAsync` / `bashExecute` 共用：先校验 `command` 非空，再取会话键并判断会话取消与 `isCanceled`，已取消直接返回 `Command canceled before execution.`。
 - 测试：`test_filesystem_tools.cpp` 新增 `test_read_partial_long_line_rejected`、`test_deadline_timeout_arg_parse`、`test_glob_grep_canceled_status`、`test_edit_rejects_oversized_file`、`test_edit_preserves_file_permissions`（非 Windows）、`test_grep_truncates_large_output`，并在 `test_path_queue_serializes_read_modify_write` 补取消回调拿不到锁的断言。
 - 验证：`windows_debug_build.bat --quick all` 通过；`build_plugins.ps1 agentxx_filesystem agentxx_execute_command` 通过；`agentxx_test --log-level warn -f filesystem command plugins boundaries plugin_executor` 全绿（1825 通过：filesystem 291、command 80、plugins 752、boundaries 25、plugin_executor 677）。
+- 共享插件头与导出入口校验（T-3、T-9）：删掉 `agentxx_math_plugin.h`、`agentxx_string_plugin.h`、`agentxx_system_plugin.h`、`rag_plugin.h` 四份几乎相同的共享头，对应插件直接包含 `agentxx/plugin/api/agent_plugin_kit.h`（`math_impl.h` 改为经 SDK 取 `ToolResult`）；`rag_plugin.h` 里没人用的 `store_opaque` 一并删除；`agentxx_planning_plugin.h` 只保留带 `dataDir` 的 `PluginCtx` 并补 `plugin_guard.h`，`agentxx_planning.cpp` 增加 `using namespace agentxx::plugin`；SDK 的 `AGENTXX_AGENT_PLUGIN_MOUNT_EXPORT` 在调用挂载入口前检查 `spec` 非空，为空时经 `notifyLifecycleFailure` 回失败。
+- 网络同步等待收进 SDK（T-2）：`agent_plugin_kit.h` 新增 `netCallWait`（显式参数版与 `ctx` 便捷版），按参数里的 `timeoutMs` 或默认 60 秒等回调，超时调 `net->cancel`，回调持有者由回调自己释放，在主程序 io 线程调用返回 `wrong_thread`；删除 websearch、rag、text_selection 的三个副本并改调 SDK 版本。未完成：text_selection 的广播订阅完成等待仍是无超时的 `cv.wait`（需要回调迟到时自动退订的机制）。
+- rag 检索插件（T-6）：`scanDocument` 改用带 `error_code` 的递归遍历（读取失败与遍历中断都记日志），分块为空的文档不入库；embedder 去掉 `baseUrl` 尾部斜线再拼 `/embeddings`，响应逐层校验 `data` / `embedding` 数组、数值类型与返回数量；配置解析失败记警告，`baseUrl` / `modelName` / `ragDocsPaths` 类型不对记警告并跳过；`RagAgentState` 改用 `shared_ptr`（挂载返回持有者，工具回调按值捕获副本），卸载只删除持有者，挂载失败与启动协程相应调整；mount 补 `spec` 判空，start/unmount/stop 补 `notify` 判空。
+- system_monitor 插件（T-7）：Windows GPU 枚举检查 `EnumAdapters1` 返回值与 `adapter` 非空后再 `GetDesc1`，失败记日志并结束枚举；`queryUsageSync` 用 `co_spawn` 完成回调记录异常，`io.run()` 后打印错误，不再把异常抛给调用方；客户端保存解析后的 `CpuGpuUsage` 快照，广播载荷经 `parseUsageJson` 解析一次，展示统计直接由快照算出（不再 JSON 往返）；stop/unmount 的 `notify->done` 判空。
+- text_selection_monitor 插件（T-8）：选区读取改由一个处理线程加任务队列顺序执行（`processingLoop` / `enqueueTask` / `stopProcessingThread`），每次选区不再新建并 join 线程；`stop` 改为可重复调用，并在钩子安装失败时也能回收线程；多 range 文本改为 `+=`；剪贴板回退先备份所有 HGLOBAL 格式，按 Ctrl+C 取文本后再还原（原剪贴板为空时也清空）；start 失败时工具返回失败并按实际状态填 `running`；unmount/stop 补 `notify` 判空。
+- 示例插件杂项（T-10、T-12）：`libexample_js_execute_command.cpp` 的 `ShellCtx` 改为继承 `PluginBase`（由 SDK 绑定接口表并可 `spawn`），删除未用的 `opToken` 与源码目录回退；create 改为 `finishLater` + `shellSetupAsync` / `loadScriptAsync` 协程（自身清单与 `interpreter.js` 能力调用经 `asyncTableOp`），stop 同样改协程卸载；删除原来的三步回调与 `std::pair` 堆状态；`example_graph_node.cpp`、`example_runtime.cpp` 的 JSON 解析补 try/catch，`example_plugin.cpp` 的提示词比对改为解析 `toolPrompt` 字段，`example_event.cpp` 的挂载状态改为 `shared_ptr`（失败路径释放句柄持有者），unmount/stop 补 `notify` 判空。
+- math 三元短路（T-4 部分）：`parseTernary` 改为先按括号与 `? :` 配对找出两个分支的 token 范围，只把选中的分支交给新的 `Parser` 求值，未选中的分支不再做除法或值域检查；`test_math_tools.cpp` 增加 `0 ? 1/0 : 5`、`1 ? 2 : 1/0` 与嵌套三元用例。Lexer 与 `evaluateFunction` 的 if-else 表驱动重构未做。
+- system 时间格式（T-11）：`system_impl.h` 抽出 `formatLocalTimeByC` 与 `formatUtcTime`（C 库 localtime / gmtime 格式化），本地时间的降级分支与 UTC 输出共用同一套格式化，不在 Android / llvm-mingw 上依赖 chrono 格式化。
+- 验证（T 组）：`windows_debug_build.bat --quick all` 通过；`build_plugins.ps1` 重编 agentxx_math / agentxx_string / agentxx_system / agentxx_rag_search / agentxx_websearch / agentxx_text_selection_monitor / agentxx_system_monitor / agentxx_planning / example_js_execute_command / example_graph_node / example_runtime / example_plugin / example_event 全部通过；`agentxx_test --log-level warn -f boundaries math_tools rag_search datetime string_tools web_search text_selection cpu_gpu plugin_example_runtime plugins` 全绿（1106 通过），随后 `-f boundaries math_tools plugin_example_runtime plugins plugin_multi_instance plugin_executor` 全绿（1671 通过）。
 - 未完成（转入后续批次或另开任务）：chatbot（P-10 引擎拆分、P-11 其余公共工具抽取）、JS 引擎与 ggml
   （Q-1、Q-2 其余、Q-8 中途取消、Q-10 其余、Q-11 解析表驱动、Q-12 面板字段、Q-14 其余）、
-  文件系统与 command / codegraph 其余（S-8 同步与协程执行体合并、S-14 提示词改资源文件（插件无资源目录约定））、其他插件（T-2…T-12 与 T-5 其余）、benchmark（U-1…U-4、U-6…U-12）。
+  文件系统与 command / codegraph 其余（S-8 同步与协程执行体合并、S-14 提示词改资源文件（插件无资源目录约定））、其他插件（T-2 的订阅等待超时、T-4 的 Lexer / evaluateFunction 表驱动、T-5 的 planning 单文件拆分）、benchmark（U-1…U-4、U-6…U-12）。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
   R-14 的 websearch 与 paddle_ocr 部分、R-15、R-3、R-11、R-1、R-4、
   R-7、R-6、R-13、P-3、P-4、P-7、P-8、P-12、P-13、P-14、P-5 的回收修复与索引、P-9、
   P-11 的标点判定、Q-3、Q-4、Q-5、Q-6、Q-9、Q-13 及 Q-2/Q-8/Q-10/Q-11/Q-12/Q-14 已做
-  部分、S-1…S-7、S-9…S-15 本次完成。）
+  部分、S-1…S-7、S-9…S-15、T-2 的 netCallWait 合并、T-3、T-4 的三元短路、T-6、T-7、T-8、
+  T-9、T-10、T-11、T-12 本次完成。）
 
 ### 第 7 批：构建 / schema / 脚本
 

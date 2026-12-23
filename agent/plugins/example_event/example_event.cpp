@@ -244,8 +244,8 @@ static void* eventAgentMount(
         return nullptr;
     }
 
-    auto* state = new EventMountState();
-    state->ref  = agentxx::plugin::AgentRef(*spec);
+    auto  state  = std::make_shared<EventMountState>();
+    state->ref   = agentxx::plugin::AgentRef(*spec);
     // 挂载配置: {"logRounds": true} —— 每收到一次轮次通知写一条日志
     if (spec->config_json.data != nullptr && spec->config_json.size > 0) {
         try {
@@ -263,7 +263,7 @@ static void* eventAgentMount(
     }
 
     // 注册事务交给协程: 频道声明/发布/订阅逐条"提交 + co_await"
-    // - 返回的挂载句柄仍是 `state` (unmount 收到同一个指针)
+    // - 返回的挂载句柄是共享指针的持有者 (unmount 删除它, 协程里的副本继续保活)
     // - 完成通知经 `later` 发出, 不占住主程序 IO 线程
     if (!ctx.iface.tasks || !ctx.iface.tasks->register_task) {
         if (error) {
@@ -273,22 +273,24 @@ static void* eventAgentMount(
                 "example_event mount: host has no pluginxx.tasks (spawn unavailable)"
             );
         }
-        delete state;
         return nullptr;
     }
-    auto later = agentxx::plugin::finishLater(notify);
-    ctx.spawn([later, state](EventCtx& c, agentxx::plugin::OpCtl&) -> asio::awaitable<void> {
+    auto* handle = new std::shared_ptr<EventMountState>(state);
+    auto  later  = agentxx::plugin::finishLater(notify);
+    ctx.spawn([later, handle, state](EventCtx& c, agentxx::plugin::OpCtl&)
+                  -> asio::awaitable<void> {
         try {
             co_await eventAgentSetup(c, *state);
             c.log.info("example_event mounted");
             later.ok();
         } catch (const std::exception& e) {
-            delete state;
+            // 挂载失败时主程序不会调 unmount: 本函数返回的句柄由这里释放
+            delete handle;
             later.failed(e.what());
         }
         co_return;
     });
-    return state;
+    return handle;
 }
 
 static void eventAgentUnmount(
@@ -298,15 +300,19 @@ static void eventAgentUnmount(
     PluginxxString*
 ) {
     // 频道与订阅由主程序按归属 (plugin:example_event) 整批回收, 这里只释放本地状态
-    delete static_cast<EventMountState*>(mountUd);
+    delete static_cast<std::shared_ptr<EventMountState>*>(mountUd);
     ctx.log.info("example_event unmounted");
-    notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    if (notify && notify->done) {
+        notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    }
     return;
 }
 
 static void    eventAgentStop(EventCtx& ctx, const PluginxxOperatorNotify* notify, PluginxxString*) {
     ctx.log.info("example_event stopped");
-    notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    if (notify && notify->done) {
+        notify->done(notify->host_ud, PLUGINXX_OPERATOR_OK, nullptr);
+    }
     return;
 }
 

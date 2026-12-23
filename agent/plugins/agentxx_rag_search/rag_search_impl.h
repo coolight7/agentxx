@@ -481,10 +481,16 @@ public:
                         };
                         stream.close();
 
+                        auto chunks = splitTextToChunks(content, splitConfig);
+                        if (chunks.empty()) {
+                            // 空文档 (或全部被分块规则丢弃) 不入库, 以免占一个空条目
+                            XX_LOGD("RAG/scanDocument: no text chunks in {}", path);
+                            return false;
+                        }
                         result.push_back(Document{
                             .id      = std::to_string(result.size()),
                             .title   = filepath.filename().generic_string(),
-                            .content = splitTextToChunks(content, splitConfig),
+                            .content = std::move(chunks),
                             .source  = std::string{path},
                         });
                         return true;
@@ -502,20 +508,36 @@ public:
         for (const auto& itemPath : pathlist) {
             content += fmt::format("try: {}\n", itemPath);
             std::error_code ec;
-            if (std::filesystem::is_directory(itemPath, ec)) {
-                for (const auto& entity :
-                     std::filesystem::recursive_directory_iterator(itemPath, ec)) {
-                    if (entity.is_regular_file()) {
-                        if (onAppendItem(entity.path().generic_string())) {
-                            auto& doc  = result.back();
-                            content   += fmt::format(
-                                "┣━ ✅ Load success: `{}`(Block {} | {} )\n",
-                                doc.title,
-                                doc.content.size(),
-                                itemPath
-                            );
-                        }
+            const bool      isDir = std::filesystem::is_directory(itemPath, ec);
+            if (ec) {
+                XX_LOGD("RAG/scanDocument: cannot inspect {}: {}", itemPath, ec.message());
+                continue;
+            }
+            if (isDir) {
+                std::filesystem::recursive_directory_iterator it{itemPath, ec};
+                const std::filesystem::recursive_directory_iterator end;
+                for (; !ec && it != end; it.increment(ec)) {
+                    std::error_code fileEc;
+                    const bool      isRegular = it->is_regular_file(fileEc);
+                    if (fileEc || !isRegular) {
+                        continue;
                     }
+                    if (onAppendItem(it->path().generic_string())) {
+                        auto& doc = result.back();
+                        content   += fmt::format(
+                            "┣━ ✅ Load success: `{}`(Block {} | {} )\n",
+                            doc.title,
+                            doc.content.size(),
+                            itemPath
+                        );
+                    }
+                }
+                if (ec) {
+                    XX_LOGD(
+                        "RAG/scanDocument: directory scan stopped at {}: {}",
+                        itemPath,
+                        ec.message()
+                    );
                 }
             } else if (std::filesystem::is_regular_file(itemPath, ec)) {
                 if (onAppendItem(itemPath)) {
@@ -638,81 +660,6 @@ protected:
 // 真实 embedding 客户端 (原 EmbeddingClient: OpenAI 兼容 /embeddings 接口)
 // =========================================================================
 
-/// 在工作线程上等一次网络调用的结果 (回调 + 条件变量)
-///
-/// - 主程序把完成回调派发在主程序 io 线程上, 所以在这里等不会自锁;
-/// - 若真的在主程序 io 线程上调用 (会卡住整个主程序), 直接按错误返回;
-/// - 协程里不要这么写, 那里用 `co_await netFetch(...)`。
-inline agentxx::plugin::NetResult netCallWait(
-    const PluginxxHost*           host,
-    const PluginxxNetIface*       net,
-    const PluginxxSchedulerIface* scheduler,
-    std::string_view              op,
-    std::string_view              argsJson
-) {
-    agentxx::plugin::NetResult result;
-    if (!host || !net || !net->call || op.empty()) {
-        return result;
-    }
-    if (scheduler && scheduler->is_io_thread && scheduler->is_io_thread(host) != 0) {
-        result.code = PLUGINXX_RESULT_ERR_STATE;
-        result.json = R"({"ok":false,"error":"wrong_thread"})";
-        return result;
-    }
-
-    struct WaitState {
-        std::mutex              mutex;
-        std::condition_variable cv;
-        bool                    done   = false;
-        int32_t                 status = PLUGINXX_OPERATOR_FAILED;
-        std::string             payload;
-    } state;
-
-    PluginxxOperatorCallback cb
-        = [](void* ud, int32_t status, const PluginxxStringView* payload) {
-        auto* s = static_cast<WaitState*>(ud);
-        {
-            std::lock_guard<std::mutex> lock(s->mutex);
-            s->done   = true;
-            s->status = status;
-            if (payload && payload->data && payload->size > 0) {
-                s->payload.assign(payload->data, static_cast<size_t>(payload->size));
-            }
-        }
-        s->cv.notify_one();
-    };
-
-    const auto     opSv   = agentxx::plugin::PluginStringView::from(op.data(), op.size());
-    const auto     argsSv = agentxx::plugin::PluginStringView::from(argsJson.data(), argsJson.size());
-    PluginxxString err{nullptr, 0};
-    int64_t        requestId = 0;
-    auto*          handle = net->call(host, &opSv, &argsSv, &requestId, cb, &state, &err);
-    if (handle == nullptr) {
-        result.code = PLUGINXX_RESULT_ERR_STATE;
-        if (err.data) {
-            result.json.assign(err.data, static_cast<size_t>(err.size));
-            agentxx::plugin::PluginString::free(host, &err);
-        }
-        return result;
-    }
-    {
-        std::unique_lock<std::mutex> lock(state.mutex);
-        state.cv.wait(lock, [&state]() {
-            return state.done;
-        });
-    }
-    result.code = PLUGINXX_RESULT_OK;
-    if (state.status == PLUGINXX_OPERATOR_OK) {
-        result.json = std::move(state.payload);
-    } else if (state.status == PLUGINXX_OPERATOR_CANCELED) {
-        result.json = R"({"ok":false,"error":"canceled"})";
-    } else {
-        result.json = state.payload.empty() ? std::string{R"({"ok":false,"error":"failed"})"}
-                                            : std::move(state.payload);
-    }
-    return result;
-}
-
 /// 构造真实 EmbedFn (OpenAI 兼容 POST {baseUrl}/embeddings)
 ///
 /// - 网络经主程序的 `<应用名>.net` 表发 (插件不自己建连接):
@@ -726,6 +673,10 @@ inline EmbedFn makeHttpEmbedder(
     std::string                   baseUrl,
     std::string                   model
 ) {
+    // 末尾的斜线去掉再拼 `/embeddings`, 避免服务地址带尾斜线时拼出双斜线
+    while (!baseUrl.empty() && baseUrl.back() == '/') {
+        baseUrl.pop_back();
+    }
     return [host,
             net,
             scheduler,
@@ -751,7 +702,7 @@ inline EmbedFn makeHttpEmbedder(
         options.json      = body.dump();
         options.timeoutMs = 15000;
 
-        const agentxx::plugin::NetResult resp = netCallWait(
+        const agentxx::plugin::NetResult resp = agentxx::plugin::netCallWait(
             host,
             net,
             scheduler,
@@ -775,17 +726,48 @@ inline EmbedFn makeHttpEmbedder(
         }
 
         try {
-            auto                             respBody = utilxx_base::Json::parse(resp.str("body"));
-            std::vector<std::vector<double>> embeddings;
+            auto respBody = utilxx_base::Json::parse(resp.str("body"));
+            if (!respBody.is_object()) {
+                return std::unexpected{std::string{"[embedding] response is not a JSON object"}};
+            }
+            const auto dataIt = respBody.find("data");
+            if (dataIt == respBody.end() || !dataIt->is_array()) {
+                return std::unexpected{std::string{"[embedding] response has no `data` array"}};
+            }
 
-            for (const auto& item : respBody["data"]) {
+            std::vector<std::vector<double>> embeddings;
+            embeddings.reserve(dataIt->size());
+            for (const auto& item : *dataIt) {
+                if (!item.is_object()) {
+                    return std::unexpected{
+                        std::string{"[embedding] response item is not a JSON object"}
+                    };
+                }
+                const auto embIt = item.find("embedding");
+                if (embIt == item.end() || !embIt->is_array()) {
+                    return std::unexpected{
+                        std::string{"[embedding] response item has no `embedding` array"}
+                    };
+                }
                 std::vector<double> vec;
-                for (const auto& v : item["embedding"]) {
+                vec.reserve(embIt->size());
+                for (const auto& v : *embIt) {
+                    if (!v.is_number()) {
+                        return std::unexpected{
+                            std::string{"[embedding] embedding value is not a number"}
+                        };
+                    }
                     vec.push_back(v.get<double>());
                 }
                 embeddings.push_back(std::move(vec));
             }
-
+            if (embeddings.size() != texts.size()) {
+                return std::unexpected{fmt::format(
+                    "[embedding] response returned {} embeddings for {} inputs",
+                    embeddings.size(),
+                    texts.size()
+                )};
+            }
             return embeddings;
         } catch (const std::exception& ex) {
             return std::unexpected{fmt::format("[embedding] parse response failed: {}", ex.what())};

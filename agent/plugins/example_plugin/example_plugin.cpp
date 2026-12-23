@@ -449,7 +449,16 @@ static asio::awaitable<void>
     if (ctx.iface.prompt && ctx.iface.prompt->get_prompt && ctx.iface.prompt->set_prompt) {
         auto promptResult = co_await agentxx::plugin::promptJsonAsync(ctx, ref.ptr());
         if (promptResult.ok() && !promptResult.text().empty()) {
-            if (promptResult.text().find("\"example_echo\"") == std::string_view::npos) {
+            bool hasToolPrompt = false;
+            try {
+                auto promptJson = utilxx_base::Json::parse(std::string{promptResult.text()});
+                hasToolPrompt   = promptJson.is_object() && promptJson.contains("toolPrompt")
+                               && promptJson["toolPrompt"].is_object()
+                               && promptJson["toolPrompt"].contains("example_echo");
+            } catch (const std::exception&) {
+                // 现有提示词不是合法 JSON 时按缺少本工具提示词处理
+            }
+            if (!hasToolPrompt) {
                 const char* promptJson
                     = R"_({"toolPrompt":{"example_echo":{"depict":"Echo the input arguments back as JSON (example plugin tool).","args":{}}}})_";
                 co_await agentxx::plugin::setPromptJsonAsync(ctx, ref.ptr(), promptJson);

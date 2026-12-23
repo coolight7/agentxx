@@ -1,5 +1,5 @@
 /// agentxx_system —— 系统信息工具插件
-#include "agentxx_system_plugin.h"
+#include "agentxx/plugin/api/agent_plugin_kit.h"
 #include "system_impl.h"
 #include <string>
 
