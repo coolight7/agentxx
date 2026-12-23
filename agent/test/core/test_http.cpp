@@ -1,5 +1,5 @@
 #include "agentxx-test/core/test_http.h"
-#include "agentxx-test/test_coro_util.h"
+#include "agentxx-test/fixtures/coro_util.h"
 #include "utilxx/cancel.h"
 #include "utilxx/http_client.h"
 #include "utilxx/http_server.h"

@@ -1,5 +1,5 @@
 #include "agentxx-test/core/test_openai_provider.h"
-#include "agentxx-test/test_coro_util.h"
+#include "agentxx-test/fixtures/coro_util.h"
 #include "agentxx/agent/model_registry.h"
 #include "agentxx/protocol/openai_provider.h"
 #include "agentxx/protocol/provider_common.h"

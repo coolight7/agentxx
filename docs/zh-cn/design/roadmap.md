@@ -81,10 +81,10 @@
 |---|---|---|---|
 | LLM-2 | 错误分类与重试策略 | 已实施 | `nodes/llm_error.{h,cpp}`（分类 + 有界指数退避 + `retry-after`；**任何失败都重试**，`llm.max_retry` 是次数上限的唯一来源，分类只影响等待基数（网络 1s / 超时与未知 2s / 服务端 3s / 限流 5s）；网络/传输层故障单列一类并判在所有状态码规则之前，只为拿最短退避（连接/读写、域名解析、TLS 与证书、代理与隧道、HTTP/2 流控、平台 socket 错误码、响应流没走完的 ` &#124; stream: recv=…B` 后缀；状态码只在**独立成词**时才算，否则字节数里的 `403` 会把读超时判成鉴权）；**不允许**再加"这类不重试"的判断，也不允许从错误文本推断上下文超限）+ `nodes/modelcall.cpp`（停止重试只有取消与达到 `llm.max_retry`）；模块 `llm_error`、`agent`、`fake_provider` |
 | LLM-3 | 溢出一次性压缩重试 | 已移除 | 已删除：按错误文本/状态码判定"上下文超限"经常误判（400/413 与 `context length` 一类字样并不等于真超限），误判的代价是白压一次历史；上下文长度只由自动压缩处理（超过上限 75% 触发）。说明与警告见 `nodes/llm_error.h` |
-| LLM-5 | 假 provider | 已实施 | `agent/test/include/agentxx-test/core/fake_provider.h`（脚本化固定流/错误/延迟/工具调用 + 请求记录）+ 模块 `fake_provider`；本地 HTTP 模拟器继续覆盖 provider 内部解析 |
+| LLM-5 | 假 provider | 已实施 | `agent/test/include/agentxx-test/fixtures/fake_provider.h`（脚本化固定流/错误/延迟/工具调用 + 请求记录）+ 模块 `fake_provider`；本地 HTTP 模拟器继续覆盖 provider 内部解析 |
 | LLM-7 | 处理方退出取消 | 已实施 | `agentxx/nodes/provider_call_scope.h`（`ProviderCallScope`：`fork` 出单次调用取消域，RAII 在处理方放弃时只中止本次调用）+ `nodes/modelcall.cpp` 接线；模块 `provider_call_scope` |
 | LLM-8 | 缓存断点与缓存用量 | 已实施 | Anthropic 请求加载（`ModelConfig::cacheControl` + `AnthropicProvider::applyCacheBreakpoints`：系统提示/工具定义/最后一条正文消息加 `cache_control` 断点，跳过末尾动态段）+ 用量换算（`input_tokens + cache_read + cache_creation` → `prompt_tokens`，缓存写入量经 `provider_common.h` 额外字段进用量记录 `usage.cache_write_prompt_tokens`，schema v3）；模块 `anthropic_provider`、`fake_provider`、`session_schema`、`config_loader` |
-| LLM-13 | HTTP 录制回放 | 已实施 | `agent/test/include/agentxx-test/core/http_recorder.h`（`HttpRecorder` 录制器 / `HttpPlayer` 回放器 / `HttpFixture` 固定装置 + 脱敏）；模块 `http_recorder` |
+| LLM-13 | HTTP 录制回放 | 已实施 | `agent/test/include/agentxx-test/fixtures/http_recorder.h`（`HttpRecorder` 录制器 / `HttpPlayer` 回放器 / `HttpFixture` 固定装置 + 脱敏）；模块 `http_recorder` |
 | LLM-4 / LLM-6 | 静默看门狗 / 流式拼接唯一实现 | 已实施 | provider 内拼接 + 看门狗（`index.md` 协议支持一节有说明） |
 | LLM-1 / LLM-9 / LLM-10 / LLM-11 / LLM-12 | 模型能力元数据 / 轮次局部回退 / 凭据分层 / 连接状态 / 结构化输出入口 | 不做（9、12 后续计划） | 不补价格与能力元数据；provider 全走 HTTP |
 
@@ -110,7 +110,7 @@
 | 编号 | 内容 | 状态 | 代码位置 / 验收 |
 |---|---|---|---|
 | UI-1 | 客户端模型层（分页窗口 / 队列镜像 / 重连 seq） | 已实施 | `client/.../io/tui/model/{history_window,queue_mirror}.{h,cpp}`（值类型，随渲染快照复制）+ TUI 接线；模块 `tui_model`、`tui_scroll`、`tui_stream`；边界见 `boundaries` 的模型层规则 |
-| UI-2 | UI 快照夹具（固定尺寸文本 + 命中区基线） | 已实施（含 TST-5） | `agent/test/{client/test_ui_snapshot.cpp,include/agentxx-test/client/ui_snapshot.h}` + 基线 `agent/test/snapshots/ui/`；模块 `ui_snapshot`（一条命令更新 `AGENTXX_UPDATE_UI_SNAPSHOTS=1`） |
+| UI-2 | UI 快照夹具（固定尺寸文本 + 命中区基线） | 已实施（含 TST-5） | `agent/test/{client/test_ui_snapshot.cpp,include/agentxx-test/fixtures/ui_snapshot.h}` + 基线 `agent/test/snapshots/ui/`；模块 `ui_snapshot`（一条命令更新 `AGENTXX_UPDATE_UI_SNAPSHOTS=1`） |
 | UI-3 | 未知组件宽容降级（补两个测试） | 已实施 | `test_tui_ui_items.cpp`（未知字段 / 高版本组件 / 未知枚举值）；模块 `tui_ui_items` |
 | UI-4 | 渲染层边界测试 | 已实施 | 模块 `tui_ui_items`（空注册表渲染）+ `boundaries`（渲染层 include 规则） |
 | UI-5 | 输入栏硬件光标（终端不支持时降级） | 已实施 | `tuiHardwareCursorSupported()`（`ui_components.*`）+ 能力段 `terminal.hardware_cursor`（唯一来源）；模块 `ui_capabilities`、`tui_input` |
@@ -151,7 +151,7 @@
 |---|---|---|---|
 | CFG-1 | 配置补齐与统一校验（键路径 + 来源 + 致命/警告） | 已实施（限定范围） | `agent/lib/{include/agentxx/agent,src/agent}/config_validation.*` + `agent/client/main.cpp` 的 `validateStartupConfig`；模块 `config_validation` |
 | CFG-8 | 设置与配置边界（YAML / settings_db / 安全状态） | 已实施 | `docs/zh-cn/design/configuration.md` + `AgentConfig::languageExplicit` 接线 |
-| CFG-9 | 生成式配置键目录 | 已实施 | `agent/test/core/test_config_keys.cpp`（键目录表 + 真实加载校验 + `config_loader.cpp` 源码扫描）、生成物 `agent/schema/config-keys.json` 与 [config-keys.md](config-keys.md)（`AGENTXX_UPDATE_CONFIG_KEYS=1` 一条命令更新）；共用生成器框架 `agent/test/include/agentxx-test/core/schema_artifact.h`；模块 `config_keys` |
+| CFG-9 | 生成式配置键目录 | 已实施 | `agent/test/core/test_config_keys.cpp`（键目录表 + 真实加载校验 + `config_loader.cpp` 源码扫描）、生成物 `agent/schema/config-keys.json` 与 [config-keys.md](config-keys.md)（`AGENTXX_UPDATE_CONFIG_KEYS=1` 一条命令更新）；共用生成器框架 `agent/test/include/agentxx-test/fixtures/schema_artifact.h`；模块 `config_keys` |
 | CFG-10 | 配置运行侧归属（服务端 / 客户端 / 两侧） | 已实施 | [configuration.md](configuration.md) 第 5 节（运行形态表 / 键归属表 / 客户端显示项来源 / 新增键该放哪）+ `agent/client/main.cpp` 的 `clientOnlyMode`（`applyPluginListConfig` 两侧共用、`applyServerRuntimeConfig` 只给跑 agent 的进程）；[config-keys.md](config-keys.md) 新增「归属」列（`config_keys` 的 `keyOwnerOf`，未归类会让模块失败） |
 | CFG-2 / CFG-3 / CFG-4 / CFG-5 / CFG-6 / CFG-7 | 配置版本迁移 / 来源清单 / 模型元数据 / 世代快照 / 凭据分层 / 项目信任 | 不做（3 并入 ARC-6） | 结构变化用告警 + 内存态适配；不写版本、不改源文件 |
 
@@ -169,7 +169,7 @@
 
 | 编号 | 内容 | 状态 | 代码位置 / 验收 |
 |---|---|---|---|
-| TST-1 | 假 provider（固定流 / 错误 / 延迟 / tool call） | 已实施 | `agent/test/include/agentxx-test/core/fake_provider.h` + 模块 `fake_provider`（经 `ModelProviderRegistry::setProvider` 注入） |
+| TST-1 | 假 provider（固定流 / 错误 / 延迟 / tool call） | 已实施 | `agent/test/include/agentxx-test/fixtures/fake_provider.h` + 模块 `fake_provider`（经 `ModelProviderRegistry::setProvider` 注入） |
 | TST-2 | Wire 往返与 schema 一致性 | 已实施 | 模块 `wire_roundtrip`（往返 + 兼容）+ `wire_schema`（生成物与实现一致性、覆盖度） |
 | TST-3 | 持久化迁移/恢复测试 | 已实施 | 模块 `session_schema`（老库迁移、幂等、高版本拒绝、**迁移中断**：失败不推进版本/数据不丢/修复后续做）；"崩溃未闭合轮次"随 STO-7 不做 |
 | TST-4 | 并发与竞态清单 | 已实施 | 模块 `race_guards`（取消 vs 结算 / 中断应答进行中 / 并行乱序提交 / 执行中注销 / 节流 vs 轮末）+ `toolcall_parallel`；插件卸载与 inflight 由 `plugin_runtime`·`plugin_multi_instance` 覆盖 |
@@ -213,7 +213,7 @@
 - 2026-10-06：UI-9（界面能力段补体验级别字段：表单提交方式 / 布局形态 / 终端能力）
   标记为已实施；新增测试模块 `ui_capabilities`。
 - 2026-10-07：LLM-5 / TST-1（假 provider 扩展点）与 TST-3（迁移中断用例）标记为已实施；
-  新增测试夹具 `agentxx-test/core/fake_provider.h` 与测试模块 `fake_provider`。
+  新增测试夹具 `agentxx-test/fixtures/fake_provider.h` 与测试模块 `fake_provider`。
 - 2026-10-07：PRO-4（Wire 协议字段清单生成物 `agent/schema/wire-schema.json` +
   [wire-protocol-fields.md](wire-protocol-fields.md)，模块 `wire_schema` 做新鲜度校验）、
   PRO-5（连接阶段 `WireConnectionStage` 与 `WireReplyReason` / `WireErrorCode` 错误分类）与
@@ -236,14 +236,14 @@
   `provider_common.h` 的补充用量经额外字段写入用量记录新列 `usage.cache_write_prompt_tokens`
   （schema v3，模块 `session_schema` 覆盖 v2→v3 迁移）。
 - 2026-10-08：PRO-8 之外的批次收尾（阶段 AD~AH）：
-    - LLM-13（HTTP 录制回放夹具）已实施：`test/include/agentxx-test/core/http_recorder.h`
+    - LLM-13（HTTP 录制回放夹具）已实施：`test/include/agentxx-test/fixtures/http_recorder.h`
       的 `HttpRecorder`（转发上游并录制请求摘要+响应）/ `HttpPlayer`（按顺序回放、不符即 400
       并给可读原因）/ `HttpFixture`（JSON 写入磁盘，头白名单 + 凭据只记存在标记 + 正文脱敏）；
       模块 `http_recorder`（81 项）。
     - CFG-9（配置键目录）已实施：`config_keys` 模块（49 个键 × 默认/样例两次真实加载 +
       `config_loader.cpp` 源码扫描检查）+ 生成物 `agent/schema/config-keys.json` 与
       [config-keys.md](config-keys.md)（`AGENTXX_UPDATE_CONFIG_KEYS=1` 一条命令更新），
-      生成器框架与 PRO-4 共用（`test/include/agentxx-test/core/schema_artifact.h`）；
+      生成器框架与 PRO-4 共用（`test/include/agentxx-test/fixtures/schema_artifact.h`）；
       期间修掉 `config_loader` 的小数截断缺陷（`extra_api_config` 的 `0.7` 被写成 `0`）。
     - OBS-5（按模块日志级别）已实施：`LogEntry::module` + `logModuleOf(__FILE__)` +
       `LogDispatcher::setModuleLevel/clearModuleLevels` + `applyLogModuleLevelSpec`

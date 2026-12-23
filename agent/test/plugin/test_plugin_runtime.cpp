@@ -1,5 +1,5 @@
 #include "agentxx-test/plugin/test_plugin_runtime.h"
-#include "agentxx-test/plugin/test_table_op.h"
+#include "agentxx-test/fixtures/table_op.h"
 
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/session_store.h"
@@ -37,7 +37,7 @@
 #define XX_TEST_PASSED result.passed
 #define XX_TEST_FAILED result.failed
 
-#include "agentxx-test/plugin/coroutine_runner.h"
+#include "agentxx-test/fixtures/coroutine_runner.h"
 
 namespace agentxx::plugin {
 /// 主程序 vtable 加载入口（定义在 plugin_manager_vtable.cpp；测试用它给伪实例

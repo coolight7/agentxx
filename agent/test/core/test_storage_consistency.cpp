@@ -21,7 +21,7 @@
 ///     (见 [KvBackend::failureVisibleOnReadBack])。
 #include "agentxx-test/core/test_storage_consistency.h"
 
-#include "agentxx-test/core/test_writer_lease.h" // ForeignWriterLock
+#include "agentxx-test/fixtures/foreign_writer_lock.h" // ForeignWriterLock
 
 #include "agentxx/agent/session_store.h"
 #include "agentxx/store/value_store.h"

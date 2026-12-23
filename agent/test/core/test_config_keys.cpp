@@ -19,7 +19,7 @@
 #include "agentxx-test/core/test_config_keys.h"
 
 #include "agentxx-client/config_loader.h"
-#include "agentxx-test/core/schema_artifact.h"
+#include "agentxx-test/fixtures/schema_artifact.h"
 #include "agentxx/agent/config.h"
 #include "utilxx_base/json.h"
 #include "utilxx_base/string_util.h"

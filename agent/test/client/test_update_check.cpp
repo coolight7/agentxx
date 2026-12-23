@@ -8,7 +8,7 @@
 // - "前往下载"链接校验 (open_url.h): 只放行 http/https 且字符安全
 // - 本地 HTTP 服务端全流程 (302 Location / JSON / 404) 见 `agentxx_test http`
 #include "agentxx-test/client/test_update_check.h"
-#include "agentxx-test/test_coro_util.h"
+#include "agentxx-test/fixtures/coro_util.h"
 
 #include "agentxx-client/io/tui/framework/tui_settings.h"
 #include "agentxx-client/update_check.h"

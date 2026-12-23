@@ -15,7 +15,7 @@
 ///   成功的正文不加任何标记
 #include "agentxx-test/core/test_toolcall_parallel.h"
 
-#include "agentxx-test/core/test_agent.h"
+#include "agentxx-test/fixtures/llm_simulator.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/middlewares/middleware.h"

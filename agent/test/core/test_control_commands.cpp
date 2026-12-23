@@ -9,8 +9,8 @@
 /// - 事件流订阅者收到经 host 端点观察者转来的轮次结果
 #include "agentxx-test/core/test_control_commands.h"
 
-#include "agentxx-test/core/fake_provider.h"
-#include "agentxx-test/core/test_endpoint_fixture.h"
+#include "agentxx-test/fixtures/fake_provider.h"
+#include "agentxx-test/fixtures/endpoint_fixture.h"
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/config.h"

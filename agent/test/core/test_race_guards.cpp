@@ -17,7 +17,7 @@
 /// - 持久化节流 vs 轮末: 窗口内的多次写 + 轮末立即刷盘 = 库内容完整且不重复
 #include "agentxx-test/core/test_race_guards.h"
 
-#include "agentxx-test/core/test_agent.h" // 本地 LLM 模拟器
+#include "agentxx-test/fixtures/llm_simulator.h" // 本地 LLM 模拟器
 
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/context.h"

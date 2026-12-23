@@ -13,7 +13,7 @@
 /// 5. 开发者模式: 派发次数与上次耗时被记录
 /// 6. 多挂载: 清单按挂载分开 (`hooksJson` 变成数组, 每个挂载一份)
 #include "agentxx-test/plugin/test_plugin_dispatch.h"
-#include "agentxx-test/plugin/plugin_thread_fixture.h"
+#include "agentxx-test/fixtures/plugin_thread_fixture.h"
 
 #include "agentxx/agent/config_static.h"
 #include "agentxx/agent/context.h"

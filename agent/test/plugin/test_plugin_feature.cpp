@@ -13,7 +13,7 @@
 /// 5. 没有实现行 / 点未声明: `emitPoint` 按"没人实现 = 没意见"返回空;
 ///    核心实现不进能力调用链 (只由点自己调用)。
 #include "agentxx-test/plugin/test_plugin_feature.h"
-#include "agentxx-test/plugin/plugin_thread_fixture.h"
+#include "agentxx-test/fixtures/plugin_thread_fixture.h"
 
 #include "agentxx/agent/context.h"
 #include "agentxx/event/event_bus.h"

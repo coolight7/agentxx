@@ -11,7 +11,7 @@
 /// 4. 取值型频道保留当前值 (`readBroadcast` 拿得到最后一次载荷)
 /// 5. 应用能力 (非功能埋点): 主程序构造时已声明, 形状同样是 many + first
 #include "agentxx-test/plugin/test_plugin_point.h"
-#include "agentxx-test/plugin/plugin_thread_fixture.h"
+#include "agentxx-test/fixtures/plugin_thread_fixture.h"
 
 #include "agentxx/agent/context.h"
 #include "agentxx/event/event_bus.h"

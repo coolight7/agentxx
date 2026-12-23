@@ -4,9 +4,11 @@
 
 ## 目录与 include
 
-- 源码按业务分目录：`core/`（lib 核心）、`plugin/`（插件）、`client/`（界面）。
-- 头文件统一放 `include/agentxx-test/{,core/,plugin/,client/}`，与源码目录同名
-  对应；`include/` 是测试唯一的 include 根，源码一律写完整路径
+- 源码按业务分目录：`core/`（lib 核心）、`plugin/`（插件）、`client/`（界面）、
+  `fixtures/`（各测试共用的夹具实现）。
+- 头文件统一放 `include/agentxx-test/{,core/,plugin/,client/,fixtures/}`，
+  `core/` `plugin/` `client/` 与源码目录同名对应；共用夹具头放 `fixtures/`，源码和头文件都写
+  `agentxx-test/fixtures/` 前缀。`include/` 是测试唯一的 include 根，源码一律写完整路径
   （`#include "agentxx-test/core/test_xxx.h"`），不要用相对路径或短名引用，
   避免与其它库同名头文件歧义。
 
@@ -34,15 +36,26 @@
 
 ## 测试替身
 
-- 假 provider（`include/agentxx-test/core/fake_provider.h`）：provider **之上**的替身
+- 夹具统一放在 `include/agentxx-test/fixtures/`，实现放 `agent/test/fixtures/`；
+  声明头只放接口，较长的实现放在同名 `.cpp`（`http_recorder.h/.cpp`、
+  `endpoint_fixture.h/.cpp`、`fake_provider.h/.cpp`、`llm_simulator.h/.cpp`、
+  `foreign_writer_lock.h/.cpp`），其余小夹具为头文件内实现。
+- 假 provider（`include/agentxx-test/fixtures/fake_provider.h`）：provider **之上**的替身
   （脚本化响应/错误/延迟/工具调用，经 `ModelProviderRegistry::setProvider` 注入），
   覆盖重试、压缩、取消、工具循环与用量记账。
-- HTTP 录制/回放（`include/agentxx-test/core/http_recorder.h`，模块 `http_recorder`）：
+- HTTP 录制/回放（`include/agentxx-test/fixtures/http_recorder.h`，模块 `http_recorder`）：
   provider **之下**的夹具 —— 录制器把请求转发给上游并保存「请求摘要 + 响应」，
   回放器按顺序回放固定装置；覆盖真实 HTTP/SSE 编解码。
   固定装置写入磁盘前会脱敏（请求头白名单、凭据只记 `*_present`、正文过
   `redactSecrets` + 调用方 `secrets`），因此可以提交进仓库；
   需要真实上游时只在本地录制，不要把线上响应直接入库。
+- 本地 LLM 模拟器（`include/agentxx-test/fixtures/llm_simulator.h`，`startDaSimServer` / `DaSimServer`）：
+  与 OpenAI 兼容的本地 HTTP 服务，各模块共用；`core/test_agent.h` 只保留该模块的函数声明。
+- host 端点夹具（`include/agentxx-test/fixtures/endpoint_fixture.h`）：`EndpointFixture`
+  建 AgentHost + 端点连接，并登记要由用例推进的 io_context。
+- 其余共用夹具：`table_op.h`（插件表调用的同步等待）、`plugin_thread_fixture.h`
+  （插件执行线程 + 工作池）、`coroutine_runner.h`、`coro_util.h`、`schema_artifact.h`
+  （生成物比对）、`ui_snapshot.h`（界面快照）、`foreign_writer_lock.h`（外部目录写锁）。
 
 ## 检查与快照
 

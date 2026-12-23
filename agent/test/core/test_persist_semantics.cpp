@@ -1,5 +1,5 @@
 #include "agentxx-test/core/test_persist_semantics.h"
-#include "agentxx-test/core/test_writer_lease.h" // ForeignWriterLock
+#include "agentxx-test/fixtures/foreign_writer_lock.h" // ForeignWriterLock
 
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/io/agent_io.h"

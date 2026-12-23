@@ -10,8 +10,8 @@
 /// 9 无引用的注册被拒 / 10 重复挂载幂等 / 11 工具名冲突 / 12 第三个 agent /
 /// 13 版本门槛 / 14 引用校验 (空 / 未知 id / 过期序号) / 15 19 张表与挂载表查询
 #include "agentxx-test/plugin/test_plugin_host_mount.h"
-#include "agentxx-test/plugin/plugin_thread_fixture.h"
-#include "agentxx-test/plugin/test_table_op.h"
+#include "agentxx-test/fixtures/plugin_thread_fixture.h"
+#include "agentxx-test/fixtures/table_op.h"
 
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/assembly_snapshot.h"

@@ -4,7 +4,7 @@
 #include "agentxx/protocol/a2a_server.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/util/exception.h"
-#include "agentxx-test/core/test_agent.h"
+#include "agentxx-test/fixtures/llm_simulator.h"
 #include "utilxx/http_client.h"
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"

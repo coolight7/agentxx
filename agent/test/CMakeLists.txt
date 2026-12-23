@@ -53,7 +53,9 @@ set(agentxx_test_SOURCES "")
 #            text_selection_monitor, cpu_gpu_use(system_monitor), codegraph)
 # - client/: client (TUI/CLI) 测试, 仅 AGENTXX_BUILD_CLIENT 时编译其中的
 #            client/src 实现源码 (见下方 AGENTXX_BUILD_CLIENT 分支)
-# 测试头文件与上述划分一一对应, 位于 include/agentxx-test/{,core/,plugin/,client/}
+# - fixtures/: 各测试共用的夹具实现 (假 provider / HTTP 录制回放 / 本地 LLM 模拟器 /
+#             host 端点夹具 / 外部写锁等)
+# 测试头文件与上述划分一一对应, 位于 include/agentxx-test/{,core/,plugin/,client/,fixtures/}
 file(GLOB test_root_SOURCES
 	CONFIGURE_DEPENDS
 	"${CMAKE_CURRENT_SOURCE_DIR}/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/*.cc" "${CMAKE_CURRENT_SOURCE_DIR}/*.cxx"
@@ -65,6 +67,10 @@ file(GLOB test_core_SOURCES
 file(GLOB test_plugin_SOURCES 
 	CONFIGURE_DEPENDS
 	"${CMAKE_CURRENT_SOURCE_DIR}/plugin/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/plugin/*.cc" "${CMAKE_CURRENT_SOURCE_DIR}/plugin/*.cxx"
+)
+file(GLOB test_fixtures_SOURCES
+	CONFIGURE_DEPENDS
+	"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/*.cc" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/*.cxx"
 )
 # C17 ABI 检查翻译单元: 必须用 C 编译器 (而不是 C++) 编译, 且开启 -pedantic-errors,
 # 才能证明 plugin_api.h / client_plugin_api.h 是真正的纯 C 头 (见 plugin.md 11.1)
@@ -102,6 +108,7 @@ list(APPEND agentxx_test_SOURCES
 	${test_core_SOURCES}
 	${test_plugin_SOURCES}
 	${test_plugin_C_SOURCES}
+	${test_fixtures_SOURCES}
 )
 if(test_plugin_C_SOURCES)
 	if(XX_IS_MSVC_D)
@@ -119,7 +126,7 @@ if(test_plugin_C_SOURCES)
 	endif()
 endif()
 # include path: 测试自身头文件统一放在 include/ 下, 并以 `agentxx-test/` 前缀引用
-# (include/agentxx-test/{,core/,plugin/,client/}*.h), 与源码目录分离:
+# (include/agentxx-test/{,core/,plugin/,client/,fixtures/}*.h), 与源码目录分离:
 # 测试源码一律写 #include "agentxx-test/core/test_agent.h" 这类完整路径,
 # 不再把源码目录本身当 include 根, 避免与其它库的同名头文件产生歧义
 # neograph/json.h 内部 #include <yyjson.h> (构建期头, 见 lib/client 说明)

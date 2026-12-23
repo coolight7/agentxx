@@ -1,8 +1,8 @@
 #include "agentxx-test/plugin/test_plugins.h"
-#include "agentxx-test/plugin/plugin_thread_fixture.h"
-#include "agentxx-test/plugin/test_table_op.h"
+#include "agentxx-test/fixtures/plugin_thread_fixture.h"
+#include "agentxx-test/fixtures/table_op.h"
 
-#include "agentxx-test/test_coro_util.h"
+#include "agentxx-test/fixtures/coro_util.h"
 
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/resource_applier.h"
@@ -4222,7 +4222,7 @@ throw new Error("top-level rollback probe");
 
         // 2) round_start 值能经广播频道送达订阅者 (验证发布/订阅流程本身)
         std::atomic<int> hits{0};
-        // 表成员是异步约定: 用例用 test_table_op.h 的同步等待包一眼 (句柄经完成回调交回)
+        // 表成员是异步约定: 用例用 fixtures/table_op.h 的同步等待包一眼 (句柄经完成回调交回)
         auto* sub = agentxx::test::subscribeBroadcastWait(
             probeInst->hostView(),
             bcIface,

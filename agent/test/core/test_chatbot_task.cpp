@@ -48,7 +48,7 @@ using utilxx_base::Json;
 /// 协程体: 参数按值复制进帧, 不会比协程先死
 ///
 /// 直接写 `co_spawn(io, [&]{...}(), detached)` 是错的: lambda 协程帧只存闭包指针,
-/// 临时闭包在语句结束就析构 (规则同 `test_coro_util.h` 的 `keepAliveRun`)。
+/// 临时闭包在语句结束就析构 (规则同 `fixtures/coro_util.h` 的 `keepAliveRun`)。
 template<typename T>
 asio::awaitable<void> runInto(asio::awaitable<T> call, std::optional<T>* out) {
     *out = co_await std::move(call);

@@ -21,8 +21,8 @@
 /// 29. 接口协商: TUI 主程序声明 ui 表整体 + 全部子能力, 构建产物中的内置插件
 ///     client 侧声明必须全部被满足 (避免启动误报"可选接口不支持")
 #include "agentxx-test/plugin/test_client_plugins.h"
-#include "agentxx-test/plugin/test_table_op.h"
-#include "agentxx-test/test_coro_util.h"
+#include "agentxx-test/fixtures/table_op.h"
+#include "agentxx-test/fixtures/coro_util.h"
 
 #include "agentxx-client/io/tui/plugin_ui_items.h"
 #include "agentxx-client/io/tui/tui_plugin_adapter.h"

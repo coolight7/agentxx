@@ -164,7 +164,7 @@
 #endif
 #include "agentxx-test/core/test_web_search_tools.h"
 #include "agentxx-test/core/test_websocket.h"
-#include "agentxx-test/test_coro_util.h"
+#include "agentxx-test/fixtures/coro_util.h"
 #include <chrono>
 #include <cstring>
 #include <filesystem>

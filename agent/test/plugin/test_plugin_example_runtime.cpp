@@ -14,9 +14,9 @@
 /// 5. `ping` 连发三条 → COALESCE 触发器合并成**一轮** (只发起一次模型请求);
 /// 6. 卸载插件 → 通道关闭、根被回收、运行时清单清零。
 #include "agentxx-test/plugin/test_plugin_example_runtime.h"
-#include "agentxx-test/plugin/plugin_thread_fixture.h"
+#include "agentxx-test/fixtures/plugin_thread_fixture.h"
 
-#include "agentxx-test/core/test_agent.h"
+#include "agentxx-test/fixtures/llm_simulator.h"
 
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"

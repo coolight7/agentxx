@@ -55,7 +55,8 @@ Test conventions that are easy to get wrong:
 
 - Header location: `agent/test/include/agentxx-test/<core|plugin|client>/test_xxx.h`, matching
   `agent/test/<core|plugin|client>/test_xxx.cpp`; the shared `test_framework.h` lives directly under
-  `agent/test/include/agentxx-test/`.
+  `agent/test/include/agentxx-test/`. Shared fixtures live under
+  `agent/test/include/agentxx-test/fixtures/` with their implementations in `agent/test/fixtures/`.
 - Includes always carry the `agentxx-test/` prefix (the only include root is `agent/test/include/`):
   `#include "agentxx-test/core/test_xxx.h"` / `#include "agentxx-test/test_framework.h"`. Source
   directories are not include roots, so test headers cannot clash with same-named headers from other
@@ -70,9 +71,10 @@ Test conventions that are easy to get wrong:
 
 ### Mock LLM (DaSimServer)
 
-`DaSimServer` in `test_agent.h` is a shared mock LLM server reused by other modules
-(`agent_host` / `session_persistence` / `remote_agent` / `cancel` / `memgrowth`, ...). It returns
-`content` / `thinking` / `tool_calls` as an SSE stream based on the request body.
+`DaSimServer` in `include/agentxx-test/fixtures/llm_simulator.h` is a shared mock LLM server reused by
+other modules (`agent_host` / `session_persistence` / `remote_agent` / `cancel` / `memgrowth`, ...).
+It returns `content` / `thinking` / `tool_calls` as an SSE stream based on the request body.
+`core/test_agent.h` only declares that module's test functions.
 
 ## 2. Adding Tools and Middlewares
 

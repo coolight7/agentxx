@@ -1,6 +1,6 @@
 #include "agentxx-test/core/test_usage_ledger.h"
 
-#include "agentxx-test/core/test_agent.h"
+#include "agentxx-test/fixtures/llm_simulator.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/session_store.h"
 #include "utilxx_base/json.h"

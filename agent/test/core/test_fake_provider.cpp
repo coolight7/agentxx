@@ -15,7 +15,7 @@
 /// - 用量记账: 假 provider 上报的用量进入会话用量记录
 #include "agentxx-test/core/test_fake_provider.h"
 
-#include "agentxx-test/core/fake_provider.h"
+#include "agentxx-test/fixtures/fake_provider.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/agent/session_store.h"

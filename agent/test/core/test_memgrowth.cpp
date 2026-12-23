@@ -8,8 +8,8 @@
 // 量化各模块内存占用。
 
 #include "agentxx-test/core/test_memgrowth.h"
-#include "agentxx-test/core/test_agent.h"
-#include "agentxx-test/test_coro_util.h"
+#include "agentxx-test/fixtures/llm_simulator.h"
+#include "agentxx-test/fixtures/coro_util.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/store/value_store.h"

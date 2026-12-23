@@ -22,7 +22,7 @@
 #include "agentxx/plugin/api/client_plugin_kit.h"
 #include "agentxx/plugin/plugin_manager.h"
 #include "agentxx/plugin/tool_registry.h"
-#include "agentxx-test/plugin/test_table_op.h"
+#include "agentxx-test/fixtures/table_op.h"
 #include "asio/post.hpp"
 #include "asio/steady_timer.hpp"
 #include "asio/this_coro.hpp"

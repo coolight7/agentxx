@@ -1,4 +1,4 @@
-#include "agentxx-test/core/test_agent.h"
+#include "agentxx-test/fixtures/llm_simulator.h"
 
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/io/host_endpoint.h"
@@ -18,8 +18,8 @@
 #include "utilxx_base/log.h"
 
 #include "agentxx-test/core/test_cancel.h"
-#include "agentxx-test/core/test_endpoint_fixture.h"
-#include "agentxx-test/test_coro_util.h"
+#include "agentxx-test/fixtures/endpoint_fixture.h"
+#include "agentxx-test/fixtures/coro_util.h"
 #include <atomic>
 #include <chrono>
 #include <memory>

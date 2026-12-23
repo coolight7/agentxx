@@ -508,8 +508,9 @@ registration):
 - Asynchronous modules: `event_stream`, `event_bridge`, `interrupt_bus`, `subagent_bus`, `subagent_tool`, `agent_host`, `string_tools`, `math_tools`, `share_store`, `session_persistence`, `rag_search`, `datetime`, `filesystem`, `command`, `worktree`, `web_search`, `codegraph`, `screen_capture`, `cpu_gpu`, `text_selection`, `http`, `network_timeout`, `websocket`, `remote_agent`, `mcp`, `acp`, `a2a`, `openai_provider`, `anthropic_provider`, `plugins`, `plugin_resources`, `plugin_multi_instance`, `client_plugins`, `cancel`, `message_supplement`, `summarization`, `checkpoint_store`, `agent`, `memgrowth`.
 - Platform modules: `screen_capture`, `text_selection`.
 
-Test source directory layout: Root (entry `test.cpp`) / `core/` (lib core) / `plugin/` (plugin system & integrations) / `client/` (TUI/CLI, compiled only under `AGENTXX_BUILD_CLIENT`).
-Test headers live under `include/agentxx-test/` in the sub-directory matching their source group (`core/`, `plugin/`, `client/`) and sources include them as `#include "agentxx-test/<group>/test_xxx.h"`—the source directories are no longer include roots, so headers can never clash with same-named files from other libraries.
+Test source directory layout: Root (entry `test.cpp`) / `core/` (lib core) / `plugin/` (plugin system & integrations) / `client/` (TUI/CLI, compiled only under `AGENTXX_BUILD_CLIENT`) / `fixtures/` (shared fixture implementations).
+Test headers live under `include/agentxx-test/` in the sub-directory matching their source group (`core/`, `plugin/`, `client/`, `fixtures/`) and sources include them as `#include "agentxx-test/<group>/test_xxx.h"`—the source directories are no longer include roots, so headers can never clash with same-named files from other libraries.
+Shared fixture headers live in `fixtures/` (`http_recorder.h` / `endpoint_fixture.h` / `fake_provider.h` / `llm_simulator.h`, etc.; longer implementations live in `agent/test/fixtures/*.cpp`); `core/`, `plugin/` and `client/` hold only module declaration headers.
 Conventions for adding new test modules: Headers contain only function declarations; assertion counters are defined in anonymous namespaces within the module's `.cpp`, with `#define XX_TEST_PASSED g_xxx_passed` / `#define XX_TEST_FAILED g_xxx_failed` mapping assertion macros from `test_framework.h`, returning `TestResult{g_xxx_passed, g_xxx_failed}` at function end—macro overrides or `extern` exports in headers are strictly forbidden to prevent cross-TU macro contamination.
 
 ### Configuration File
@@ -1763,15 +1764,26 @@ agent/
 │   ├── core/                     # Core library test implementations (*.cpp)
 │   ├── plugin/                   # Plugin test implementations (*.cpp; dso_plugins/ and negative_compile/ hold separately built fixtures)
 │   ├── client/                   # Client-side test implementations (*.cpp; compiled only with AGENTXX_BUILD_CLIENT)
+│   ├── fixtures/                 # Shared fixture implementations (*.cpp; matching include/agentxx-test/fixtures/)
 │   └── include/agentxx-test/     # Single test-header root (sources include them as "agentxx-test/<group>/<module>.h"; kept apart from sources to avoid name clashes)
 │       ├── test_framework.h                   # Test framework (assertion macros / TestResult)
 │       ├── test_module_list.h                 # Module list (single source: name / kind / build / function)
 │       ├── test_toolcall_args.h               # Tool argument automatic type coercion tests
 │       ├── test_ffi_c_api.h                   # FFI C API tests (lifecycle / interaction / HITL / event queue)
+│       ├── fixtures/                          # Shared fixture headers (declarations or short inline code; long implementations live in agent/test/fixtures/*.cpp)
+│       │   ├── fake_provider.h                # Fake provider (scripted responses / errors / delays / tool calls + request log)
+│       │   ├── http_recorder.h                # HTTP record/replay fixture (HttpRecorder / HttpPlayer / HttpFixture)
+│       │   ├── llm_simulator.h                # Local LLM simulator (DaSimServer / startDaSimServer, shared by many modules)
+│       │   ├── endpoint_fixture.h             # Host endpoint fixture (EndpointFixture)
+│       │   ├── schema_artifact.h              # Generated-artifact comparison framework (wire_schema / config_keys / test_modules)
+│       │   ├── table_op.h                     # Synchronous wait for plugin table calls (tableOpWait / tableOpSubmit)
+│       │   ├── plugin_thread_fixture.h        # Plugin executor thread + worker pool fixture
+│       │   ├── coroutine_runner.h             # Run a coroutine to completion on the plugin executor
+│       │   ├── coro_util.h                    # Keeps detached coroutine closures alive (keepAliveRun)
+│       │   ├── foreign_writer_lock.h          # Simulates another process holding the session directory write lock
+│       │   └── ui_snapshot.h                  # UI snapshot comparison fixture
 │       ├── core/                              # Core library test headers (module names match core/*.cpp)
-│       │   ├── test_agent.h                   # CodeAgent integration tests (mock LLM Server: tool calls / multi-turn / permissions / retry exhaustion / exception handling)
-│       │   │                                  #   test_agent.h provides shared mock LLM simulator (DaSimServer),
-│       │   │                                  #   reused by agent_host/session_persistence/remote_agent/cancel/memgrowth, etc.
+│       │   ├── test_agent.h                   # CodeAgent integration tests (tool calls / multi-turn / permissions / retry exhaustion / exception handling)
 │       │   ├── test_agent_host.h              # AgentHost host tests (subagent derivation / depth concurrency budget / reclamation)
 │       │   ├── test_training.h                # Evolutionary training tests (mutation / evaluation / optimization / convergence / persistence)
 │       │   ├── test_events.h                  # Event type tests

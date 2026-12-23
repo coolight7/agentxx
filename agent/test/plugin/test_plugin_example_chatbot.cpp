@@ -15,9 +15,9 @@
 /// 7. 被动回复过期 → 自动改发 @ 的主动消息, 工具返回里带警告;
 /// 8. 卸载插件 → 通道关闭、根回收、工具撤销。
 #include "agentxx-test/plugin/test_plugin_example_chatbot.h"
-#include "agentxx-test/plugin/plugin_thread_fixture.h"
+#include "agentxx-test/fixtures/plugin_thread_fixture.h"
 
-#include "agentxx-test/core/test_agent.h"
+#include "agentxx-test/fixtures/llm_simulator.h"
 
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"

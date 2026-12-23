@@ -9,7 +9,7 @@
 /// 5. 重新挂载 A: 计数从 1 开始 (状态随挂载重建), 挂载序号变大;
 /// 6. 旧引用的 `seq` 不再匹配 → 主程序拒绝 (`mountOf` 返回空)。
 #include "agentxx-test/plugin/test_plugin_multi_mount.h"
-#include "agentxx-test/plugin/plugin_thread_fixture.h"
+#include "agentxx-test/fixtures/plugin_thread_fixture.h"
 
 #include "agentxx/agent/context.h"
 #include "agentxx/event/event_bus.h"

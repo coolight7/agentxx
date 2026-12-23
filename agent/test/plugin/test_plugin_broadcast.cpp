@@ -13,8 +13,8 @@
 /// 5. 结束流: 发布与读被拒、`on_end` 恰好一次、重复结束幂等、再次声明开新流
 /// 6. 生命周期: 禁用/卸载后频道与订阅回到基线
 #include "agentxx-test/plugin/test_plugin_broadcast.h"
-#include "agentxx-test/plugin/plugin_thread_fixture.h"
-#include "agentxx-test/plugin/test_table_op.h"
+#include "agentxx-test/fixtures/plugin_thread_fixture.h"
+#include "agentxx-test/fixtures/table_op.h"
 
 #include "agentxx/agent/context.h"
 #include "agentxx/event/event_bus.h"

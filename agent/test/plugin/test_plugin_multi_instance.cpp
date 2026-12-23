@@ -6,7 +6,7 @@
 // - 状态隔离: 卸载 A 后 B 的工具仍可用; B 重新加载亦正常
 // - 反复 load/unload 循环不泄漏 (LeakSanitizer 检测)
 #include "agentxx-test/plugin/test_plugin_multi_instance.h"
-#include "agentxx-test/plugin/plugin_thread_fixture.h"
+#include "agentxx-test/fixtures/plugin_thread_fixture.h"
 
 #include <vector>
 

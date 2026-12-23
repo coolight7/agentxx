@@ -1,4 +1,4 @@
-#include "agentxx-test/core/test_agent.h"
+#include "agentxx-test/fixtures/llm_simulator.h"
 
 #include "agentxx-test/core/test_message_supplement.h"
 

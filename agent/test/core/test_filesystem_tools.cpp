@@ -1,5 +1,5 @@
 #include "agentxx-test/core/test_filesystem_tools.h"
-#include "agentxx-test/test_coro_util.h"
+#include "agentxx-test/fixtures/coro_util.h"
 #include "agentxx/agent/context.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "agentxx/util/tool_args_fix.h"

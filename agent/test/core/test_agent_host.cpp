@@ -1,6 +1,6 @@
 #include "agentxx-test/core/test_agent_host.h"
-#include "agentxx-test/core/test_agent.h"
-#include "agentxx-test/test_coro_util.h"
+#include "agentxx-test/fixtures/llm_simulator.h"
+#include "agentxx-test/fixtures/coro_util.h"
 
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"

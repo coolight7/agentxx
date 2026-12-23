@@ -955,9 +955,11 @@ path/to/agentxx_test string_util regex agent
 (Wire 字段表) `string_util` `regex` `agent` `mcp` `plugins` `tui_stream` `tui_form`。
 - 平台限定: `screen_capture` / `text_selection` 仅 Windows 有真实实现 (其余平台跳过); 测试入口另有 Warn/Error 输出 sink (`TestWarnErrorLogSink`), 插件加载失败等库内错误不再静默丢失
 
-测试源目录划分: 根目录 (入口 `test.cpp`) / `core/` (lib 核心) / `plugin/` (插件系统与具体插件集成) / `client/` (TUI/CLI, 仅 `AGENTXX_BUILD_CLIENT` 编译);
-测试头文件统一放在 `include/agentxx-test/` 下与源码同名的子目录 (`core/` `plugin/` `client/`), 源码一律以
+测试源目录划分: 根目录 (入口 `test.cpp`) / `core/` (lib 核心) / `plugin/` (插件系统与具体插件集成) / `client/` (TUI/CLI, 仅 `AGENTXX_BUILD_CLIENT` 编译) / `fixtures/` (各测试共用的夹具实现);
+测试头文件统一放在 `include/agentxx-test/` 下与源码同名的子目录 (`core/` `plugin/` `client/` `fixtures/`), 源码一律以
 `#include "agentxx-test/<子目录>/test_xxx.h"` 引用 —— 不以源码目录作为 include 根, 避免与其它库的同名头文件产生歧义。
+共用夹具头放 `fixtures/` (`http_recorder.h` / `endpoint_fixture.h` / `fake_provider.h` / `llm_simulator.h` 等,
+较长的实现放 `agent/test/fixtures/*.cpp`), `core/` / `plugin/` / `client/` 只保留模块声明头。
 - 测试模块注册: 模块清单只在 `agent/test/include/agentxx-test/test_module_list.h` 写一份
   (`AGENTXX_TEST_MODULE_LIST`, 名字 / 调度类 / 构建类 / 函数名), `test.cpp` 按它展开注册，
   `test_modules` 按它生成清单文档。
@@ -2560,15 +2562,26 @@ agent/
 │   ├── core/                     # lib (agentxx 核心) 测试实现 (*.cpp)
 │   ├── plugin/                   # 插件测试实现 (*.cpp; dso_plugins/ 与 negative_compile/ 下为独立编译的用例源码)
 │   ├── client/                   # client 侧测试实现 (*.cpp; 仅 AGENTXX_BUILD_CLIENT 编译)
+│   ├── fixtures/                 # 共用夹具实现 (*.cpp; 与 include/agentxx-test/fixtures/ 同名对应)
 │   └── include/agentxx-test/     # 测试头文件统一入口 (源码一律以 "agentxx-test/<组>/<模块>.h" 前缀引用, 与源码目录分离避免重名歧义)
 │       ├── test_framework.h                   # 测试框架 (断言宏 / TestResult)
 │       ├── test_module_list.h                 # 模块清单 (唯一来源: 名字 / 调度类 / 构建类 / 函数名)
 │       ├── test_toolcall_args.h               # 工具参数类型自动修正测试
 │       ├── test_ffi_c_api.h                   # FFI C API 测试 (生命周期/提交+应答/取消/超时/并发/HIL/headless)
+│       ├── fixtures/                          # 各测试共用的夹具头 (声明或短实现; 长实现见 agent/test/fixtures/*.cpp)
+│       │   ├── fake_provider.h                # 假 provider (脚本化响应/错误/延迟/工具调用 + 请求记录)
+│       │   ├── http_recorder.h                # HTTP 录制/回放夹具 (HttpRecorder / HttpPlayer / HttpFixture)
+│       │   ├── llm_simulator.h                # 本地 LLM 模拟器 (DaSimServer / startDaSimServer, 被多个模块复用)
+│       │   ├── endpoint_fixture.h             # host 端点夹具 (EndpointFixture)
+│       │   ├── schema_artifact.h              # 生成物比对框架 (wire_schema / config_keys / test_modules)
+│       │   ├── table_op.h                     # 插件表调用的同步等待 (tableOpWait / tableOpSubmit)
+│       │   ├── plugin_thread_fixture.h        # 插件执行线程 + 工作池夹具
+│       │   ├── coroutine_runner.h             # 在插件执行器上同步运行协程
+│       │   ├── coro_util.h                    # 分离协程的闭包保活 (keepAliveRun)
+│       │   ├── foreign_writer_lock.h          # 模拟外部进程持有会话目录写锁
+│       │   └── ui_snapshot.h                  # UI 快照比较夹具
 │       ├── core/                              # lib (agentxx 核心) 测试头 (与 core/*.cpp 同名模块)
-│       │   ├── test_agent.h                   # CodeAgent 集成测试 (模拟 LLM Server: 工具调用/多轮/权限模式/重试耗尽/异常拦截)
-│       │   │                                  #   test_agent.h 同时提供共享 LLM 模拟器 (DaSimServer),
-│       │   │                                  #   被 agent_host/session_persistence/remote_agent/cancel/memgrowth 等复用
+│       │   ├── test_agent.h                   # CodeAgent 集成测试 (工具调用/多轮/权限模式/重试耗尽/异常拦截)
 │       │   ├── test_agent_host.h              # AgentHost 主程序测试 (子代理派生/深度并发预算/回收)
 │       │   ├── test_training.h                # 进化训练测试 (变异/评估/优化/收敛判定/持久化)
 │       │   ├── test_events.h                  # 事件类型测试

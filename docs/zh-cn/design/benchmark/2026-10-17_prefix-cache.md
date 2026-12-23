@@ -10,7 +10,7 @@
 
 ### 18.1 度量方式
 
-- 测试内的模拟服务 (`agent/test/core/test_agent.cpp` 的 `startDaSimServer`) 保存上一个
+- 测试内的模拟服务 (`agent/test/fixtures/llm_simulator.cpp` 的 `startDaSimServer`) 保存上一个
   请求; 新请求到达时按"工具定义 JSON → system 文本 → messages 逐条公共前缀"顺序比较,
   按 4 字节 ≈ 1 token 折算, 把命中的量写进 `usage.prompt_tokens_details.cached_tokens`。
 - 主程序侧沿用已有的缓存用量解析 (`openai_provider.cpp` 的 `parseCachedUsage`), 命中量

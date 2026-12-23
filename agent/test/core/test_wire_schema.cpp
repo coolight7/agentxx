@@ -13,7 +13,7 @@
 /// 避免字段清单悄悄漏掉新消息。
 #include "agentxx-test/core/test_wire_schema.h"
 
-#include "agentxx-test/core/schema_artifact.h"
+#include "agentxx-test/fixtures/schema_artifact.h"
 #include "agentxx/agent/io/wire_protocol.h"
 #include "utilxx_base/string_util.h"
 #include <algorithm>

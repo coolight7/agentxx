@@ -18,7 +18,7 @@
 /// 4. 加载失败建议: 空路径 / 路径不存在 / 无清单 / 清单非法 / entry 库缺失 /
 ///    库缺入口符号 / 内置名不存在
 #include "agentxx-test/plugin/test_plugin_cleanup.h"
-#include "agentxx-test/plugin/plugin_thread_fixture.h"
+#include "agentxx-test/fixtures/plugin_thread_fixture.h"
 
 #include "agentxx/agent/context.h"
 #include "agentxx/event/event_bus.h"

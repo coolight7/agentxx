@@ -9,8 +9,8 @@
 ///   disable 摘生效留记录 → enable 恢复; 卸载全部清除
 /// - T5 加载失败 → 声明资源不生效 ("失败不生效"语义)
 #include "agentxx-test/plugin/test_plugin_resources.h"
-#include "agentxx-test/plugin/plugin_thread_fixture.h"
-#include "agentxx-test/plugin/test_table_op.h"
+#include "agentxx-test/fixtures/plugin_thread_fixture.h"
+#include "agentxx-test/fixtures/table_op.h"
 
 #include "agentxx/agent/prompt_sources.h"
 #include "agentxx/agent/resource_applier.h"

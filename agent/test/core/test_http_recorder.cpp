@@ -8,8 +8,8 @@
 /// - 脱敏细节: 头白名单 / 凭据存在标记 / 正文 secrets 与通用凭据形态
 #include "agentxx-test/core/test_http_recorder.h"
 
-#include "agentxx-test/core/http_recorder.h"
-#include "agentxx-test/core/test_agent.h" // 本地 LLM 模拟器
+#include "agentxx-test/fixtures/http_recorder.h"
+#include "agentxx-test/fixtures/llm_simulator.h" // 本地 LLM 模拟器
 #include "agentxx/protocol/openai_provider.h"
 #include "utilxx/http_client.h"
 #include <chrono>

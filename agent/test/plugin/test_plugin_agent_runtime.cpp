@@ -19,10 +19,10 @@
 /// 8 清单与状态查询 / 9 两根两通道互不串话 / 10 根数预算 / 11 触发器三策略 /
 /// 12 定时器 / 13 关通道与连带注销 / 14 禁用回收 / 15 卸载根
 #include "agentxx-test/plugin/test_plugin_agent_runtime.h"
-#include "agentxx-test/plugin/plugin_thread_fixture.h"
-#include "agentxx-test/plugin/test_table_op.h"
+#include "agentxx-test/fixtures/plugin_thread_fixture.h"
+#include "agentxx-test/fixtures/table_op.h"
 
-#include "agentxx-test/core/test_agent.h"
+#include "agentxx-test/fixtures/llm_simulator.h"
 
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"

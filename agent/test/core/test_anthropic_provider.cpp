@@ -1,5 +1,5 @@
 #include "agentxx-test/core/test_anthropic_provider.h"
-#include "agentxx-test/test_coro_util.h"
+#include "agentxx-test/fixtures/coro_util.h"
 #include "agentxx/protocol/anthropic_provider.h"
 #include "agentxx/util/neograph_json_bridge.h"
 #include "neograph/graph/cancel.h"

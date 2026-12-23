@@ -10,7 +10,7 @@
 /// 3. 事件: 事件落到广播频道 `plugin.<属主>.net` (带 `kind`)
 /// 4. 属主卸载: `shutdownOwner` 之后该属主的服务消失、未完成请求按 "已取消" 结算
 #include "agentxx-test/plugin/test_plugin_net.h"
-#include "agentxx-test/plugin/plugin_thread_fixture.h"
+#include "agentxx-test/fixtures/plugin_thread_fixture.h"
 
 #include "agentxx/agent/context.h"
 #include "agentxx/event/event_bus.h"

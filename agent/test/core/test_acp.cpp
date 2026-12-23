@@ -1,6 +1,6 @@
 #include "agentxx-test/core/test_acp.h"
-#include "agentxx-test/core/test_agent.h"
-#include "agentxx-test/test_coro_util.h"
+#include "agentxx-test/fixtures/llm_simulator.h"
+#include "agentxx-test/fixtures/coro_util.h"
 #include "agentxx/agent/code_agent.h"
 #include "asio/executor_work_guard.hpp"
 #include "asio/steady_timer.hpp"

@@ -7,7 +7,7 @@
 /// - 更新: `AGENTXX_UPDATE_TEST_MODULES=1` 重建 (更新后人工 review diff)
 #include "agentxx-test/core/test_test_modules.h"
 
-#include "agentxx-test/core/schema_artifact.h"
+#include "agentxx-test/fixtures/schema_artifact.h"
 #include "agentxx-test/test_module_list.h"
 #include <algorithm>
 #include <cstddef>

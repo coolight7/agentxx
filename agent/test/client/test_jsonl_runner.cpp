@@ -7,7 +7,7 @@
 #include "agentxx-test/client/test_jsonl_runner.h"
 
 #include "agentxx-client/io/jsonl/jsonl_mode.h"
-#include "agentxx-test/core/test_agent.h" // 本地 LLM 模拟器
+#include "agentxx-test/fixtures/llm_simulator.h" // 本地 LLM 模拟器
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"

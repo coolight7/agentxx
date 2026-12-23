@@ -1,6 +1,6 @@
 #include "agentxx-test/core/test_session_schema.h"
 
-#include "agentxx-test/core/test_writer_lease.h"
+#include "agentxx-test/fixtures/foreign_writer_lock.h"
 #include "agentxx/agent/session_store.h"
 #include "agentxx/util/exception.h"
 #include "agentxx/util/sqlite.h"

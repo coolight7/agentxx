@@ -8,7 +8,7 @@
 // - 已初始化 (skipInit) 的 agent: 投递一条输入 → 收到增量与轮次结束 → 会话末尾是
 //   模型最终回答 (插件通道就按这条路走)
 #include "agentxx-test/core/test_local_host_runtime.h"
-#include "agentxx-test/core/fake_provider.h"
+#include "agentxx-test/fixtures/fake_provider.h"
 #include "agentxx/agent/agent_host.h"
 #include "agentxx/agent/code_agent.h"
 #include "agentxx/agent/config.h"

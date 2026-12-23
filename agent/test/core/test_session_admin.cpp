@@ -9,8 +9,8 @@
 ///   `SessionInfo.snippet` 回传; 检索结果不参与 keyset 续取
 #include "agentxx-test/core/test_session_admin.h"
 
-#include "agentxx-test/core/test_agent.h" // 本地 LLM 模拟器 startDaSimServer
-#include "agentxx-test/core/test_endpoint_fixture.h"
+#include "agentxx-test/fixtures/llm_simulator.h" // 本地 LLM 模拟器 startDaSimServer
+#include "agentxx-test/fixtures/endpoint_fixture.h"
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/config.h"
 #include "agentxx/agent/context.h"

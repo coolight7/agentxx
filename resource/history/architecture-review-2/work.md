@@ -1837,6 +1837,29 @@
 - 验证（X-6 其余）：`windows_debug_build.bat --quick test` 通过；`boundaries` 25 项通过；
   临时在 `config_map.h` 加含停用词的行后只报一条 `[规则 15: 称呼与用词]`（含文件与行号），
   恢复后通过。
+- 夹具集中到 fixtures（X-4）：夹具头搬到 `agent/test/include/agentxx-test/fixtures/`
+  （`fake_provider.h`、`http_recorder.h`、`endpoint_fixture.h`、`schema_artifact.h`、
+  `table_op.h`、`plugin_thread_fixture.h`、`coroutine_runner.h`、`coro_util.h`、
+  `ui_snapshot.h`、`foreign_writer_lock.h`），实现放 `agent/test/fixtures/`；较长的夹具拆出
+  `.cpp`（`http_recorder.cpp`、`endpoint_fixture.cpp`、`fake_provider.cpp`、
+  `llm_simulator.cpp`、`foreign_writer_lock.cpp`），头文件只留声明与模板。
+  `core/test_agent.h` 只保留该模块的函数声明，本地 LLM 模拟器（`DaSimValue`、`DaSimServer`、
+  `startDaSimServer` 与 `g_da_sim_*`）移到 `fixtures/llm_simulator.h/.cpp`；
+  `ForeignWriterLock` 从 `core/test_writer_lease.h/.cpp` 移到
+  `fixtures/foreign_writer_lock.h/.cpp`。28 个用模拟器的测试文件改引 `llm_simulator.h`，
+  其余测试文件按新路径改 include；`agent/test/CMakeLists.txt` 增加 `fixtures/*.cpp` 的源文件
+  收集；同步更新 `agent/test/AGENTS.md`、中英文 `develop.md`、中英文 `design/index.md`
+  （测试目录树与夹具清单）、`docs/zh-cn/design/roadmap.md` 与
+  `docs/zh-cn/design/benchmark/2026-10-17_prefix-cache.md` 里的夹具路径。
+- 验证（X-4）：`windows_debug_build.bat --quick test` 通过；`agentxx_test --log-level warn -f`
+  跑受影响的 40 个非插件模块（`agent`、`fake_provider`、`http_recorder`、`writer_lease`、
+  `persist_semantics`、`session_schema`、`storage_consistency`、`session_sync`、`remote_agent`、
+  `jsonl_mode`、`jsonl_runner`、`config_keys`、`wire_schema`、`test_modules`、`boundaries` 等）
+  全绿（6466 通过，skipped=0）；`plugin_runtime`、`plugin_sdk`、`plugin_bridge`、`plugins`、
+  `plugin_executor`、`plugin_agent_runtime`、`plugin_multi_instance`、`client_plugins` 等 19 个
+  插件模块全绿（5346 通过，skipped=0）；`ui_snapshot update_check` 全绿（98 通过）；
+  `boundaries` 25 通过、`test_modules` 3 通过；`git diff --cached --check` 通过，改动文件
+  `git ls-files --eol` 均为 `w/lf`。
 - 未完成（转入后续批次或另开任务）：X-1（约 15.4 万行测试用例源码的通读报告）、X-3（测试目标
-  减少直接编译 client/插件源码，改为链接产物）、X-4（夹具移到 `fixtures/`、`test_agent.h` 拆出
-  模拟器）、X-5（夹具按作用域创建销毁，去掉全局登记表与共享 `ioCtx`）。
+  减少直接编译 client/插件源码，改为链接产物）、X-5（夹具按作用域创建销毁，去掉全局登记表与
+  共享 `ioCtx`）。

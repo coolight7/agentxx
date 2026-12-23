@@ -8,9 +8,9 @@
 ///   此时轮次尚未产出结果 (轮次随后自行结束)
 #include "agentxx-test/core/test_shutdown_stages.h"
 
-#include "agentxx-test/core/test_agent.h" // 本地 LLM 模拟器
-#include "agentxx-test/core/test_endpoint_fixture.h"
-#include "agentxx-test/test_coro_util.h"
+#include "agentxx-test/fixtures/llm_simulator.h" // 本地 LLM 模拟器
+#include "agentxx-test/fixtures/endpoint_fixture.h"
+#include "agentxx-test/fixtures/coro_util.h"
 
 #include "agentxx/agent/base_agent.h"
 #include "agentxx/agent/code_agent.h"
