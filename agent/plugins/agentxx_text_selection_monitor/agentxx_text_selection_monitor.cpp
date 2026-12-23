@@ -103,12 +103,18 @@ void PLUGINXX_CALL onCdpNetEvent(const PluginxxStringView* payloadJson, void* ud
     state->cv.notify_all();
 }
 
-/// 订阅结果: 完成回调写回, 发起订阅的工作线程在 [CdpSubWait::cv] 上等
+/// 订阅结果: 完成回调写回, 发起订阅的工作线程在 [CdpSubWait::cv] 上带超时地等
+///
+/// 等待方超时离开时置 `abandoned`; 完成回调迟到后看到该标记就自己把刚拿到的句柄退掉,
+/// 这样订阅不会一直挂着。状态由等待方与回调经 `shared_ptr` 共享, 谁先离开都能安全释放。
 struct CdpSubWait {
-    std::mutex              mtx;
-    std::condition_variable cv;
-    bool                    done = false;
-    PluginxxSubscription*   sub  = nullptr;
+    std::mutex                    mtx;
+    std::condition_variable       cv;
+    bool                          done      = false;
+    bool                          abandoned = false;
+    PluginxxSubscription*         sub       = nullptr;
+    const PluginxxHost*           host      = nullptr;
+    const PluginxxBroadcastsIface* broadcasts = nullptr;
 };
 
 /// 订阅完成回调的上下文 (**回调自己释放**)
@@ -116,14 +122,14 @@ struct CdpSubWait {
 /// 第一个字段是“不是主程序同步等待”的标记: 主程序会按这个指针读 8 字节判断
 /// 要不要就地回调。
 struct CdpSubPending {
-    uint64_t    magic = 0;
-    CdpSubWait* wait  = nullptr;
+    uint64_t                    magic = 0;
+    std::shared_ptr<CdpSubWait> wait;
 };
 
 /// 订阅完成回调 (插件执行线程): 句柄以十进制文本放在 `payload` 里交回
 void PLUGINXX_CALL onCdpSubscribed(void* ud, int32_t status, const PluginxxStringView* payload) {
     std::unique_ptr<CdpSubPending> keep(static_cast<CdpSubPending*>(ud));
-    if (!keep || keep->wait == nullptr) {
+    if (!keep || !keep->wait) {
         return;
     }
     PluginxxSubscription* sub = nullptr;
@@ -133,12 +139,25 @@ void PLUGINXX_CALL onCdpSubscribed(void* ud, int32_t status, const PluginxxStrin
             std::string_view{payload->data, static_cast<size_t>(payload->size)}
         );
     }
+    auto& wait = *keep->wait;
+    bool  late = false;
     {
-        std::lock_guard<std::mutex> lock(keep->wait->mtx);
-        keep->wait->sub  = sub;
-        keep->wait->done = true;
+        std::lock_guard<std::mutex> lock(wait.mtx);
+        if (wait.abandoned) {
+            late = true;
+        } else {
+            wait.sub  = sub;
+            wait.done = true;
+        }
     }
-    keep->wait->cv.notify_all();
+    if (late) {
+        // 等待方已超时离开: 句柄由回调负责撤销 (提交即返回, 不等结果)
+        if (sub != nullptr && wait.host != nullptr && wait.broadcasts != nullptr) {
+            agentxx::plugin::unsubscribePluginBroadcastNoWait(wait.host, wait.broadcasts, sub);
+        }
+        return;
+    }
+    wait.cv.notify_all();
 }
 
 /// 拼接给文本选择器用的 CDP 动作 (定义在插件上下文之后, 因为它要用到 ctx 的接口表)
@@ -213,11 +232,13 @@ std::string cdpWsRoundTrip(
     {
         // 订阅走“提交 + 完成回调”: 句柄只能经 payload 交回。完成回调派发在插件执行线程上,
         // 这里不是那条线程, 所以可以等它; 提交被拒时不会有回调。
-        CdpSubWait    subWait;
-        auto*         pending = new CdpSubPending{0, &subWait};
-        const auto    topicSv = PluginStringView::from(topic.data(), topic.size());
-        PluginxxString err{nullptr, 0};
-        auto*         op = ctx.iface.broadcasts->subscribe_broadcast(
+        auto              subWait  = std::make_shared<CdpSubWait>();
+        subWait->host              = ctx.host;
+        subWait->broadcasts        = ctx.iface.broadcasts;
+        auto*             pending  = new CdpSubPending{0, subWait};
+        const auto        topicSv  = PluginStringView::from(topic.data(), topic.size());
+        PluginxxString    err{nullptr, 0};
+        auto*             op = ctx.iface.broadcasts->subscribe_broadcast(
             ctx.host,
             nullptr,
             &topicSv,
@@ -235,11 +256,15 @@ std::string cdpWsRoundTrip(
             }
             return {};
         }
-        std::unique_lock<std::mutex> lock(subWait.mtx);
-        subWait.cv.wait(lock, [&subWait]() {
-            return subWait.done;
-        });
-        sub = subWait.sub;
+        std::unique_lock<std::mutex> lock(subWait->mtx);
+        if (!subWait->cv.wait_for(lock, std::chrono::milliseconds{waitMs}, [&subWait]() {
+                return subWait->done;
+            })) {
+            // 完成回调迟到时看到 abandoned 会自己退订刚拿到的句柄
+            subWait->abandoned = true;
+            return {};
+        }
+        sub = subWait->sub;
     }
     if (!sub) {
         return {};
