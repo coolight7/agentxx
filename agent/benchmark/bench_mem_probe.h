@@ -45,6 +45,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <heapapi.h>
 // ---
 #include <psapi.h>
 #include <tlhelp32.h>
@@ -545,11 +546,20 @@ inline HeapBlockStat sampleHeapBlocks(size_t keepLargest = 8) {
     }
     heaps.resize(got);
     out.heaps     = got;
-    bool anyBlock = false;
+
+    // 最大的若干块: 先在栈上收集, HeapWalk 循环内不做堆分配
+    constexpr size_t kMaxKeep = 64;
+    const size_t     keep     = std::min(keepLargest, kMaxKeep);
+    size_t           top[kMaxKeep] = {};
+    size_t           topCount      = 0;
+    bool             anyBlock      = false;
     for (HANDLE hh : heaps) {
         if (hh == nullptr) {
             continue;
         }
+        // HeapWalk 正常结束时把 GetLastError 置为 ERROR_NO_MORE_ITEMS; 先清掉旧
+        // 状态, 循环体内也不做堆分配 / 其它可能改写错误码的事
+        ::SetLastError(ERROR_SUCCESS);
         PROCESS_HEAP_ENTRY entry{};
         while (::HeapWalk(hh, &entry) != FALSE) {
             anyBlock = true;
@@ -566,24 +576,23 @@ inline HeapBlockStat sampleHeapBlocks(size_t keepLargest = 8) {
                 bytes[idx]  += n;
                 out.busyBlocks += 1;
                 out.busyBytes  += n;
-                if (keepLargest > 0) {
-                    if (out.largest.size() < keepLargest) {
-                        out.largest.push_back(n);
-                    } else if (n > out.largest.back()) {
-                        out.largest.back() = n;
-                    } else {
-                        continue;
+                if (keep > 0 && (topCount < keep || n > top[keep - 1])) {
+                    size_t at = (topCount < keep) ? topCount : (keep - 1);
+                    while (at > 0 && top[at - 1] < n) {
+                        top[at] = top[at - 1];
+                        --at;
                     }
-                    std::sort(out.largest.begin(), out.largest.end(), [](size_t a, size_t b) {
-                        return a > b;
-                    });
+                    top[at] = n;
+                    if (topCount < keep) {
+                        ++topCount;
+                    }
                 }
             } else {
                 out.freeBlocks += 1;
                 out.freeBytes  += static_cast<size_t>(entry.cbData);
             }
         }
-        // 遍历正常结束时的错误码; 其他值表示这一堆没走完 (被占用/不支持)
+        // 遍历正常结束时的错误码; 其它值表示这一堆没走完 (被占用/不支持)
         const DWORD err = ::GetLastError();
         if (err != ERROR_NO_MORE_ITEMS && out.note.empty()) {
             out.note = fmt::format("HeapWalk 提前结束 (GetLastError={})", err);
@@ -596,6 +605,7 @@ inline HeapBlockStat sampleHeapBlocks(size_t keepLargest = 8) {
         }
         return out;
     }
+    out.largest.assign(top, top + topCount);
     for (size_t i = 0; i <= kEdgeCount; ++i) {
         if (blocks[i] == 0) {
             continue;
@@ -758,7 +768,8 @@ inline void classifyMappedPath(
 /// - 动态取 kernel32 的导出: 老系统上取不到时 heap 明细不可用, 不报错
 inline HeapStat queryHeapStat() {
     HeapStat out;
-    using HeapSummaryFn = BOOL(WINAPI*)(HANDLE, DWORD, PVOID);
+    /// 结构用 heapapi.h 的 HEAP_SUMMARY (动态取 kernel32 的 HeapSummary 函数本身)
+    using HeapSummaryFn = BOOL(WINAPI*)(HANDLE, DWORD, PHEAP_SUMMARY);
     const HeapSummaryFn summaryFn = []() -> HeapSummaryFn {
         HMODULE k32 = ::GetModuleHandleW(L"kernel32.dll");
         if (k32 == nullptr) {
@@ -784,16 +795,9 @@ inline HeapStat queryHeapStat() {
         return out;
     }
 
-    // 与 heapapi.h 的 HEAP_SUMMARY 布局一致 (只用 cb 做版本号, 不引入该头文件要求)
-    struct HeapSummaryRaw {
-        DWORD  cb;
-        SIZE_T cbAllocated;
-        SIZE_T cbCommitted;
-        SIZE_T cbReserved;
-        SIZE_T cbMaxReserve;
-    };
+    // 与 heapapi.h 的 HEAP_SUMMARY 一致; 不引入旧系统没有的 HeapSummary 导入
     for (HANDLE hh : heaps) {
-        HeapSummaryRaw s{};
+        HEAP_SUMMARY s{};
         s.cb = sizeof(s);
         if (hh != nullptr && summaryFn(hh, 0, &s) != FALSE) {
             out.allocatedMB += static_cast<double>(s.cbAllocated) / kMB;
