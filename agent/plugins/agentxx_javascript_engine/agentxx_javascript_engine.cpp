@@ -753,6 +753,27 @@ struct JsPluginCtx {
     void releaseJs();
 };
 
+/// 一次 JS 侧调用期间给实例记进行中计数, 析构时减回
+struct JsInflightGuard {
+    JsPluginCtx* pctx = nullptr;
+
+    explicit JsInflightGuard(JsPluginCtx* p) :
+        pctx(p) {
+        if (pctx) {
+            pctx->inflight++;
+        }
+    }
+
+    ~JsInflightGuard() {
+        if (pctx) {
+            pctx->inflight--;
+        }
+    }
+
+    JsInflightGuard(const JsInflightGuard&)            = delete;
+    JsInflightGuard& operator=(const JsInflightGuard&) = delete;
+};
+
 } // namespace
 
 // =====================================================================
@@ -1214,6 +1235,8 @@ public:
         std::string       out    = "[";
         bool              first  = true;
         const std::string prefix = instanceKeyPrefix(name);
+        const agentxx::plugin::AgentIfaces iface
+            = agentxx::plugin::AgentIfaces::query(engineHost_);
         for (auto& [key, pctx] : plugins_) {
             if (!pctx || !pctx->ctx || key.rfind(prefix, 0) != 0) {
                 continue;
@@ -1222,22 +1245,12 @@ public:
                 if (!first) {
                     out += ",";
                 }
-                first  = false;
-                out   += fmt::format("\"{}\"", k);
+                first = false;
+                // 工具名可能含引号 / 反斜杠 / 控制字符: 走 JSON 转义
+                out += agentxx::plugin::jsonEscape(engineHost_, iface.json, k);
             }
         }
         out += "]";
-        return out;
-    }
-
-    /// 已加载脚本的工具名 JSON 数组 (任意线程; postSync 到 JS 线程)
-    std::string loadedToolsJson(const std::string& name) {
-        std::string out;
-        if (!postSync([&]() {
-                out = loadedToolsJsonOnJsThread(name);
-            })) {
-            return "[]"; // 引擎已停止
-        }
         return out;
     }
 
@@ -1997,34 +2010,6 @@ public:
         return true;
     }
 
-    /// 投递任务到 JS 线程并阻塞等待执行完成; 返回 false = 引擎已停止
-    /// (未执行, 输出参数保持不变, 由调用方置失败状态)
-    bool postSync(std::function<void()> fn) {
-        std::mutex              m;
-        std::condition_variable cv;
-        bool                    done = false;
-        {
-            std::lock_guard<std::mutex> lk(mtx_);
-            if (stop_.load(std::memory_order_acquire)) {
-                return false;
-            }
-            queue_.push_back([&]() {
-                fn();
-                {
-                    std::lock_guard<std::mutex> lk2(m);
-                    done = true;
-                }
-                cv.notify_one();
-            });
-        }
-        cv_.notify_one();
-        std::unique_lock<std::mutex> lk(m);
-        cv.wait(lk, [&]() {
-            return done;
-        });
-        return true;
-    }
-
     // ==================== 跨线程镜像 ====================
 
     /// 查找实例上下文 (跨线程; 参数是实例键; 返回强引用保证存活)
@@ -2069,6 +2054,8 @@ private:
         if (thread_.joinable()) {
             thread_.join(); // 处理完已入队任务 (含进行中的 execute) 后退出
         }
+        // 脚本已跑不了: 挂在 Promise 上等结算的回答凭据按失败交回
+        failAllPendingReplies("interpreter was stopped");
         // 脚本行再也执行不了: 在飞的能力调用按取消收尾, 主程序的操作不会悬挂
         drainCapOps();
         if (rt_) {
@@ -2457,6 +2444,8 @@ private:
         auto pctx     = it->second;
         pctx->deleted = true;
         pctx->host    = nullptr; // 后续任务不得再调用主程序
+        // 本实例回的 Promise 再也等不到结算: 未交回的回答按失败收尾
+        failPendingReplies(pctx->instanceKey, "plugin instance gone");
         // 脚本卸载同样是注册事务的收尾: 注销该实例注册的工具/通知/订阅/资源,
         // 不留悬垂 user_data (主程序 detachAll 只覆盖引擎实例整体卸载的场景)。
         rollbackScriptEffects(pctx, runRollback);
@@ -2513,18 +2502,7 @@ private:
             req.error = "plugin unloaded";
             return;
         }
-        pctx->inflight++;
-
-        struct InflightGuard {
-            JsPluginCtx* p;
-
-            explicit InflightGuard(JsPluginCtx* pctx) :
-                p(pctx) {}
-
-            ~InflightGuard() {
-                p->inflight--;
-            }
-        } guard(pctx.get());
+        JsInflightGuard guard(pctx.get());
 
         JSValue entry = JS_GetPropertyStr(pctx->ctx, pctx->tools, binding->name.c_str());
         if (!JS_IsObject(entry)) {
@@ -2604,18 +2582,7 @@ private:
         if (!pctx || pctx->deleted || !pctx->ctx) {
             return;
         }
-        pctx->inflight++;
-
-        struct InflightGuard {
-            JsPluginCtx* p;
-
-            explicit InflightGuard(JsPluginCtx* pctx) :
-                p(pctx) {}
-
-            ~InflightGuard() {
-                p->inflight--;
-            }
-        } guard(pctx.get());
+        JsInflightGuard guard(pctx.get());
 
         // 遍历订阅表, 触发本频道的 handler (payload 为功能埋点载荷 JSON 字符串)
         JSValue  lenVal = JS_GetPropertyStr(pctx->ctx, pctx->agents, "length");
@@ -2676,18 +2643,7 @@ private:
         if (!pctx || pctx->deleted || !pctx->ctx) {
             return;
         }
-        pctx->inflight++;
-
-        struct InflightGuard {
-            JsPluginCtx* p;
-
-            explicit InflightGuard(JsPluginCtx* pctx) :
-                p(pctx) {}
-
-            ~InflightGuard() {
-                p->inflight--;
-            }
-        } guard(pctx.get());
+        JsInflightGuard guard(pctx.get());
 
         JSValue  lenVal = JS_GetPropertyStr(pctx->ctx, pctx->agents, "length");
         uint32_t len    = 0;
@@ -3791,6 +3747,22 @@ private:
     void runCommandReplyOnJsThread(JsClientCallback* cb, std::string argsJson, JsReply* reply
     ) noexcept;
 
+    /// client 回调调用的结果: 调用了脚本 (Ok / Threw) 或没调用 (Retired / Gone)
+    enum class ClientCallbackOutcome {
+        Ok,      ///< 调用成功; `*outCtx` / `*outRet` 有效, 由调用方 Free
+        Threw,   ///< 脚本抛异常 (已记日志); `*outRet` = undefined
+        Retired, ///< 回调已注销 / 引擎停止
+        Gone,    ///< 插件实例或回调函数已不在
+    };
+
+    /// 在 JS 线程查实例并调用一个 client 回调 (`argsJson` 作为唯一参数)
+    ClientCallbackOutcome invokeClientCallbackOnJsThread(
+        JsClientCallback*  cb,
+        const std::string& argsJson,
+        JSContext**        outCtx,
+        JSValue*           outRet
+    ) noexcept;
+
     /// 在 JS 线程执行投递式回调
     void runCallbackOnJsThread(JsClientCallback* cb, const std::string& argsJson) noexcept;
 
@@ -3823,6 +3795,20 @@ private:
 
     /// 交回失败 (脚本抛异常 / 已卸载) 并释放凭据
     static void failReply(JsReply* reply, std::string_view reason);
+
+    /// 登记等待脚本 Promise 结算的回答凭据 (仅 JS 线程访问)
+    /// - 返回 token; 结算时按 token 取出并删除, 同一凭据只会交回一次
+    /// - `instanceKey` 用于实例销毁时把未结算的凭据按失败收尾
+    int64_t retainReply(JsReply* reply, std::string_view instanceKey);
+
+    /// 取出并删除一个待结算凭据 (token 无效或已结算时返回 nullptr)
+    JsReply* takePendingReply(int64_t token);
+
+    /// 把某个实例名下未结算的凭据按失败交回 (实例销毁时)
+    void failPendingReplies(std::string_view instanceKey, std::string_view reason);
+
+    /// 把剩余未结算的凭据按失败交回 (引擎停止时)
+    void failAllPendingReplies(std::string_view reason);
 
     /// 命令 execute 回调 (client io 线程; 动作 JSON 经完成通知交回)
     static int32_t PLUGINXX_CALL commandExecute(
@@ -3933,6 +3919,15 @@ private:
     /// 收尾时已结算、但还没释的桥
     /// - 桥持有实例的强引用, 要等最后一个 job 泵完才能丢
     std::vector<std::shared_ptr<JsTableBridge>> retiredBridges_;
+
+    /// 等待脚本 Promise 结算的回答凭据 (JS 线程访问): token -> 凭据
+    /// - 用 token 代替把指针塞进 JS 数字: thenable 重复结算时查不到凭据直接忽略
+    struct PendingReply {
+        JsReply*    reply = nullptr;
+        std::string instanceKey;
+    };
+    std::unordered_map<int64_t, PendingReply> pendingReplies_;
+    int64_t                                   nextReplyToken_ = 1;
 
     /// 工具表属性名快照 (JS 线程; tools 为普通对象 name -> entry)
     std::vector<std::string> jsToolsSnapshot(JsPluginCtx* pctx) {
@@ -4268,18 +4263,7 @@ void JsEngine::doCapCall(JsCapCall* call) {
         finishCapCall(call, PLUGINXX_OPERATOR_FAILED, "plugin unloaded");
         return;
     }
-    pctx->inflight++;
-
-    struct InflightGuard {
-        JsPluginCtx* p;
-
-        explicit InflightGuard(JsPluginCtx* pctx) :
-            p(pctx) {}
-
-        ~InflightGuard() {
-            p->inflight--;
-        }
-    } guard(pctx.get());
+    JsInflightGuard guard(pctx.get());
 
     auto fnIt = pctx->capCallbacks.find(keep->fnToken);
     if (fnIt == pctx->capCallbacks.end() || !JS_IsFunction(pctx->ctx, fnIt->second)) {
@@ -4588,7 +4572,7 @@ JSValue JsEngine::registerGraphNodeRow(
         ctx,
         instanceHost,
         engine,
-        [graph, instanceHost, pctx, &spec](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
+        [graph, instanceHost, pctx, spec](PluginxxOperatorCallback cb, void* ud, PluginxxString* err) {
             return graph->register_node_type(instanceHost, pctx->scope(), &spec, cb, ud, err);
         },
         [engine, graph, node, pctx, token, typeName](
@@ -4825,7 +4809,7 @@ JSValue JsEngine::provideCapabilityRow(
         ctx,
         instanceHost,
         engine,
-        [caps, instanceHost, pctx, &spec](
+        [caps, instanceHost, pctx, spec](
             PluginxxOperatorCallback cb,
             void*                     ud,
             PluginxxString*           err
@@ -4936,7 +4920,17 @@ void JsEngine::settleCapInvoke(JsCapInvokeBridge* bridge, int32_t status, std::s
         keep = it->second;
         capInvokes_.erase(it);
     }
+    // 桥上的 resolve / reject 是 JS 线程所属的引用: 每个出口都要释放
+    auto releaseRefs = [&keep]() {
+        if (keep->ctx != nullptr) {
+            JS_FreeValue(keep->ctx, keep->resolve);
+            JS_FreeValue(keep->ctx, keep->reject);
+        }
+        keep->resolve = JS_UNDEFINED;
+        keep->reject  = JS_UNDEFINED;
+    };
     if (keep->settled.exchange(true) || !keep->ctx) {
+        releaseRefs();
         return;
     }
     JSContext* ctx = keep->ctx;
@@ -4962,10 +4956,7 @@ void JsEngine::settleCapInvoke(JsCapInvokeBridge* bridge, int32_t status, std::s
     JSValue rc = JS_Call(ctx, keep->resolve, JS_UNDEFINED, 1, &obj);
     JS_FreeValue(ctx, rc);
     JS_FreeValue(ctx, obj);
-    JS_FreeValue(ctx, keep->resolve);
-    JS_FreeValue(ctx, keep->reject);
-    keep->resolve = JS_UNDEFINED;
-    keep->reject  = JS_UNDEFINED;
+    releaseRefs();
 }
 
 namespace {
@@ -5316,6 +5307,8 @@ JSValue JsEngine::jsonGetStringValue(
 ///     - [engine] 结算任务投递到它的 JS 线程
 ///     - [transform] 在 JS 线程把结果变成 resolve 值
 ///     - [start] 提交调用: 返回主程序给的 op 句柄 (空 = 未受理)
+/// - `start` 在本调用内同步执行：它捕获的字符串视图只需活到接口调用返回
+///   (接口调用当场复制输入字符串)
 template<typename StartFn, typename Transform>
 static JSValue tableOpPromise(
     JSContext*          ctx,
@@ -5431,6 +5424,7 @@ static JSValue tableJsonPromise(
 /// 提交一次表调用并丢掉结果 (撤销 / 回滚类: 结论不影响脚本)
 ///
 /// 完成回调在主程序 io 线程, 这里只释放记录, 不碰任何 JSValue。
+/// `start` 在本调用内同步执行 (同 [tableOpPromise])。
 template<typename StartFn>
 static void submitTableOpNoWait(const PluginxxHost* host, StartFn&& start) {
     struct HostRef {
@@ -5445,6 +5439,115 @@ static void submitTableOpNoWait(const PluginxxHost* host, StartFn&& start) {
     } catch (...) {
     }
 }
+
+namespace {
+
+/// checkPaths / filterPaths 分批查询的共享状态
+/// - 每批的完成回调持本对象的强引用; 本对象不存回调, 因此没有自引用环
+/// - `sessionId` 按值持有: 后续批次在本函数返回之后才提交, 不能存视图
+struct PathQueryState {
+    const PluginxxHost*                 host   = nullptr;
+    JsEngine*                           engine = nullptr;
+    JSContext*                          ctx    = nullptr;
+    const AgentxxPluginPermissionIface* iface  = nullptr;
+    JsPluginCtx*                        pctx   = nullptr;
+    std::string                         sessionId;
+    int32_t                             scope       = 0;
+    std::shared_ptr<std::vector<std::string>> paths;
+    std::shared_ptr<std::vector<int32_t>>     decisions;
+    bool                                      filterMode = false;
+};
+
+/// 提交一批路径权限判定; 前一批完成后才提交下一批, 末批结算成数组
+JSValue runPathQueryStep(const std::shared_ptr<PathQueryState>& st, size_t start) {
+    constexpr size_t kBatch = 512; ///< 单次提交上限 (与 kit 的 filterPathPermissions 一致)
+    const size_t     count  = std::min<size_t>(kBatch, st->paths->size() - start);
+    auto             views  = std::make_shared<std::vector<PluginxxStringView>>();
+    views->reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        const auto& p = (*st->paths)[start + i];
+        views->push_back(agentxx::plugin::PluginStringView::from(p.data(), p.size()));
+    }
+    auto querySp         = std::make_shared<AgentxxPluginPermissionPathQuery>();
+    querySp->struct_size = sizeof(AgentxxPluginPermissionPathQuery);
+    querySp->scope       = st->scope;
+    querySp->path_count  = static_cast<int32_t>(count);
+    querySp->session_id
+        = agentxx::plugin::PluginStringView::from(st->sessionId.data(), st->sessionId.size());
+    querySp->paths = views->data();
+    // start 在本调用内同步执行: 查询对象与路径视图活到接口返回
+    return tableOpPromise(
+        st->ctx,
+        st->host,
+        st->engine,
+        [iface = st->iface, host = st->host, pctx = st->pctx, querySp](
+            PluginxxOperatorCallback cb,
+            void*                     ud,
+            PluginxxString*           err
+        ) {
+            return iface->check_paths(host, pctx->scope(), querySp.get(), cb, ud, err);
+        },
+        [st, start, count](JSContext* c, const JsTableResult& r) -> JSValue {
+            if (!r.ok()) {
+                return JS_NULL; ///< 查询不可用: 调用方按"不过滤"处理
+            }
+            std::vector<int32_t> batch;
+            try {
+                auto arr = utilxx_base::Json::parse(std::string{r.text()});
+                if (!arr.is_array()) {
+                    return JS_NULL;
+                }
+                batch.reserve(arr.size());
+                for (const auto& item : arr) {
+                    batch.push_back(
+                        item.is_number_integer()
+                            ? item.get<int32_t>()
+                            : AGENTXX_PLUGIN_PERMISSION_DECISION_ASK
+                    );
+                }
+            } catch (const utilxx_base::Json::exception&) {
+                return JS_NULL;
+            }
+            if (batch.size() != count) {
+                return JS_NULL;
+            }
+            for (size_t i = 0; i < count; ++i) {
+                (*st->decisions)[start + i] = batch[i];
+            }
+            if (start + count < st->paths->size()) {
+                return runPathQueryStep(st, start + count);
+            }
+            JSValue  out = JS_NewArray(c);
+            uint32_t n   = 0;
+            for (size_t i = 0; i < st->paths->size(); ++i) {
+                const bool allowed
+                    = (*st->decisions)[i] == AGENTXX_PLUGIN_PERMISSION_DECISION_ALLOW;
+                if (st->filterMode) {
+                    if (allowed) {
+                        const auto& p = (*st->paths)[i];
+                        JS_SetPropertyUint32(
+                            c,
+                            out,
+                            n++,
+                            JS_NewStringLen(c, p.data(), p.size())
+                        );
+                    }
+                    continue;
+                }
+                const char* name
+                    = allowed
+                          ? "allow"
+                          : ((*st->decisions)[i] == AGENTXX_PLUGIN_PERMISSION_DECISION_DENY
+                                 ? "deny"
+                                 : "ask");
+                JS_SetPropertyUint32(c, out, static_cast<uint32_t>(i), JS_NewString(c, name));
+            }
+            return out;
+        }
+    );
+}
+
+} // namespace
 
 JSValue JsEngine::bridgeCall(
     JSContext*    ctx,
@@ -5583,7 +5686,7 @@ JSValue JsEngine::bridgeCall(
             optionsJson.data(),
             optionsJson.size()
         );
-        const PluginxxStringView* optPtr = optionsJson.empty() ? nullptr : &optSv;
+        const bool hasOptions = !optionsJson.empty();
         // 绑定对象先入表: 它的地址已交给主程序 (user_data), 必须活到实例销毁
         JsHookBinding* rawBinding = binding.get();
         pctx->hookBindings.push_back(std::move(binding));
@@ -5594,11 +5697,12 @@ JSValue JsEngine::bridgeCall(
             ctx,
             host,
             engine,
-            [host, iface, pctx, topicSv, optPtr, rawBinding, wantEnd](
+            [host, iface, pctx, topicSv, optSv, hasOptions, rawBinding, wantEnd](
                 PluginxxOperatorCallback cb,
                 void*                     opUd,
                 PluginxxString*           err
             ) {
+                const PluginxxStringView* optPtr = hasOptions ? &optSv : nullptr;
                 if (wantEnd && iface.broadcasts->subscribe_broadcast_ex) {
                     return iface.broadcasts->subscribe_broadcast_ex(
                         host,
@@ -5734,12 +5838,15 @@ JSValue JsEngine::bridgeCall(
 
     switch (magic) {
         case B_REGISTER_TOOL: {
+            if (!iface.tools || !iface.tools->register_tool) {
+                return JS_ThrowInternalError(ctx, "registerTool: host lacks tools interface");
+            }
             if (argc < 1 || !JS_IsObject(argv[0])) {
                 return JS_ThrowTypeError(ctx, "registerTool: spec object required");
             }
             auto        specObj = argv[0];
-            std::string name    = jsToCppString(ctx, JS_GetPropertyStr(ctx, specObj, "name"));
-            std::string desc   = jsToCppString(ctx, JS_GetPropertyStr(ctx, specObj, "description"));
+            std::string name   = propString(ctx, specObj, "name");
+            std::string desc   = propString(ctx, specObj, "description");
             JSValue     params = JS_GetPropertyStr(ctx, specObj, "parameters");
             std::string paramsJson = "{}";
             if (JS_IsObject(params)) {
@@ -5800,7 +5907,7 @@ JSValue JsEngine::bridgeCall(
                 ctx,
                 host,
                 engine,
-                [host, iface, pctx, &spec](
+                [host, iface, pctx, spec](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
@@ -5854,7 +5961,6 @@ JSValue JsEngine::bridgeCall(
                             );
                         }
                     );
-                    pctx->toolBindings.push_back(nullptr);
                     return JS_TRUE;
                 }
             );
@@ -6365,11 +6471,11 @@ JSValue JsEngine::bridgeCall(
             }
             auto specObj = argv[0];
             // 命名空间: namespace 字段优先, 兼容 name 简写
-            std::string ns = jsToCppString(ctx, JS_GetPropertyStr(ctx, specObj, "namespace"));
+            std::string ns = propString(ctx, specObj, "namespace");
             if (ns.empty()) {
-                ns = jsToCppString(ctx, JS_GetPropertyStr(ctx, specObj, "name"));
+                ns = propString(ctx, specObj, "name");
             }
-            std::string url = jsToCppString(ctx, JS_GetPropertyStr(ctx, specObj, "url"));
+            std::string url = propString(ctx, specObj, "url");
             if (ns.empty() || url.empty()) {
                 return JS_ThrowTypeError(ctx, "addMcpServer: namespace/name and url required");
             }
@@ -6571,13 +6677,11 @@ JSValue JsEngine::bridgeCall(
                     );
                 }
                 auto specObj  = argv[0];
-                toolName      = jsToCppString(ctx, JS_GetPropertyStr(ctx, specObj, "toolName"));
-                targetArg     = jsToCppString(ctx, JS_GetPropertyStr(ctx, specObj, "targetArg"));
-                category      = jsToCppString(ctx, JS_GetPropertyStr(ctx, specObj, "category"));
-                std::string scopeText
-                    = jsToCppString(ctx, JS_GetPropertyStr(ctx, specObj, "scope"));
-                std::string targetText
-                    = jsToCppString(ctx, JS_GetPropertyStr(ctx, specObj, "target"));
+                toolName      = propString(ctx, specObj, "toolName");
+                targetArg     = propString(ctx, specObj, "targetArg");
+                category      = propString(ctx, specObj, "category");
+                std::string scopeText  = propString(ctx, specObj, "scope");
+                std::string targetText = propString(ctx, specObj, "target");
                 scope = scopeText == "write" ? AGENTXX_PLUGIN_PERMISSION_SCOPE_WRITE
                                              : AGENTXX_PLUGIN_PERMISSION_SCOPE_READ;
                 if (targetText == "none") {
@@ -6617,7 +6721,7 @@ JSValue JsEngine::bridgeCall(
                 ctx,
                 host,
                 engine,
-                [iface, host, pctx, &spec](
+                [iface, host, pctx, spec](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
@@ -6815,7 +6919,7 @@ JSValue JsEngine::bridgeCall(
                 ctx,
                 host,
                 engine,
-                [iface, host, &spec](
+                [iface, host, spec](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
@@ -7319,7 +7423,7 @@ JSValue JsEngine::bridgeCall(
                 ctx,
                 host,
                 engine,
-                [iface, host, &spec](
+                [iface, host, spec](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
@@ -7391,7 +7495,7 @@ JSValue JsEngine::bridgeCall(
                 ctx,
                 host,
                 engine,
-                [iface, host, &spec](
+                [iface, host, spec](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
@@ -7653,7 +7757,7 @@ JSValue JsEngine::bridgeCall(
                 ctx,
                 host,
                 engine,
-                [iface, host, &spec](
+                [iface, host, spec](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
@@ -7728,7 +7832,7 @@ JSValue JsEngine::bridgeCall(
                 ctx,
                 host,
                 engine,
-                [iface, host, &spec](
+                [iface, host, spec](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
@@ -8003,141 +8107,23 @@ JSValue JsEngine::bridgeCall(
             if (paths.empty()) {
                 return JS_NewArray(ctx);
             }
-            const int32_t     scope = permissionScopeOf(ctx, argc >= 2 ? argv[1] : JS_UNDEFINED);
-            const std::string sessionId
+            auto state         = std::make_shared<PathQueryState>();
+            state->host        = host;
+            state->engine      = engine;
+            state->ctx         = ctx;
+            state->iface       = iface.permission;
+            state->pctx        = pctx;
+            state->scope       = permissionScopeOf(ctx, argc >= 2 ? argv[1] : JS_UNDEFINED);
+            state->sessionId
                 = argc >= 3 && JS_IsString(argv[2]) ? jsToCppString(ctx, argv[2])
                                                     : std::string{};
-            auto sidSv = agentxx::plugin::PluginStringView::from(
-                sessionId.data(),
-                sessionId.size()
-            );
-            // 分批查询: 主程序在 io 线程执行, 单次不宜过大 (同 kit 的 512 项);
-            // 批次按顺序一条条提交 (前一批结算后才提交下一批)
-            constexpr size_t kBatch  = 512;
-            auto             pathsSp = std::make_shared<std::vector<std::string>>(paths);
-            auto             decisionsSp = std::make_shared<std::vector<int32_t>>(
+            state->paths     = std::make_shared<std::vector<std::string>>(paths);
+            state->decisions = std::make_shared<std::vector<int32_t>>(
                 paths.size(),
                 AGENTXX_PLUGIN_PERMISSION_DECISION_ASK
             );
-            const bool filterMode = (magic == B_FILTER_PATHS);
-            auto       step       = std::make_shared<std::function<JSValue(size_t)>>();
-            *step                 = [host,
-                                     engine,
-                                     ctx,
-                                     iface,
-                                     pctx,
-                                     sidSv,
-                                     scope,
-                                     pathsSp,
-                                     decisionsSp,
-                                     filterMode,
-                                     step,
-                                     kBatch](size_t start) -> JSValue {
-                const size_t count = std::min<size_t>(kBatch, pathsSp->size() - start);
-                auto         views = std::make_shared<std::vector<PluginxxStringView>>();
-                views->reserve(count);
-                for (size_t i = 0; i < count; ++i) {
-                    const auto& p = (*pathsSp)[start + i];
-                    views->push_back(
-                        agentxx::plugin::PluginStringView::from(p.data(), p.size())
-                    );
-                }
-                auto querySp = std::make_shared<AgentxxPluginPermissionPathQuery>();
-                querySp->struct_size = sizeof(AgentxxPluginPermissionPathQuery);
-                querySp->scope       = scope;
-                querySp->path_count  = static_cast<int32_t>(count);
-                querySp->session_id  = sidSv;
-                querySp->paths       = views->data();
-                return tableOpPromise(
-                    ctx,
-                    host,
-                    engine,
-                    [iface, host, pctx, querySp](
-                        PluginxxOperatorCallback cb,
-                        void*                     ud,
-                        PluginxxString*           err
-                    ) {
-                        return iface.permission->check_paths(
-                            host,
-                            pctx->scope(),
-                            querySp.get(),
-                            cb,
-                            ud,
-                            err
-                        );
-                    },
-                    [host,
-                     ctx,
-                     pathsSp,
-                     decisionsSp,
-                     filterMode,
-                     step,
-                     start,
-                     count](JSContext* c, const JsTableResult& r) -> JSValue {
-                        if (!r.ok()) {
-                            return JS_NULL; ///< 查询不可用: 调用方按"不过滤"处理
-                        }
-                        std::vector<int32_t> batch;
-                        try {
-                            auto arr = utilxx_base::Json::parse(std::string{r.text()});
-                            if (!arr.is_array()) {
-                                return JS_NULL;
-                            }
-                            batch.reserve(arr.size());
-                            for (const auto& item : arr) {
-                                batch.push_back(
-                                    item.is_number_integer()
-                                        ? item.get<int32_t>()
-                                        : AGENTXX_PLUGIN_PERMISSION_DECISION_ASK
-                                );
-                            }
-                        } catch (const utilxx_base::Json::exception&) {
-                            return JS_NULL;
-                        }
-                        if (batch.size() != count) {
-                            return JS_NULL;
-                        }
-                        for (size_t i = 0; i < count; ++i) {
-                            (*decisionsSp)[start + i] = batch[i];
-                        }
-                        if (start + count < pathsSp->size()) {
-                            return (*step)(start + count);
-                        }
-                        JSValue  out = JS_NewArray(c);
-                        uint32_t n   = 0;
-                        for (size_t i = 0; i < pathsSp->size(); ++i) {
-                            const bool allowed
-                                = (*decisionsSp)[i] == AGENTXX_PLUGIN_PERMISSION_DECISION_ALLOW;
-                            if (filterMode) {
-                                if (allowed) {
-                                    const auto& p = (*pathsSp)[i];
-                                    JS_SetPropertyUint32(
-                                        c,
-                                        out,
-                                        n++,
-                                        JS_NewStringLen(c, p.data(), p.size())
-                                    );
-                                }
-                                continue;
-                            }
-                            const char* name = allowed
-                                                   ? "allow"
-                                                   : ((*decisionsSp)[i]
-                                                              == AGENTXX_PLUGIN_PERMISSION_DECISION_DENY
-                                                          ? "deny"
-                                                          : "ask");
-                            JS_SetPropertyUint32(
-                                c,
-                                out,
-                                static_cast<uint32_t>(i),
-                                JS_NewString(c, name)
-                            );
-                        }
-                        return out;
-                    }
-                );
-            };
-            return (*step)(0);
+            state->filterMode = (magic == B_FILTER_PATHS);
+            return runPathQueryStep(state, 0);
         }
 
         // ---- 能力表 (`agentxx.capabilities`): 登记脚本实现行 / 注销 / 自省 / 调用 ----
@@ -8859,7 +8845,7 @@ JSValue JsEngine::clientBridgeCall(
                 ctx,
                 host,
                 engine,
-                [iface, host, &spec](
+                [iface, host, spec](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
@@ -8915,7 +8901,7 @@ JSValue JsEngine::clientBridgeCall(
                 ctx,
                 host,
                 engine,
-                [iface, host, &spec](
+                [iface, host, spec](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
@@ -9006,7 +8992,7 @@ JSValue JsEngine::clientBridgeCall(
                 ctx,
                 host,
                 engine,
-                [iface, host, &spec](
+                [iface, host, spec](
                     PluginxxOperatorCallback cb,
                     void*                     ud,
                     PluginxxString*           err
@@ -9295,8 +9281,10 @@ JSValue JsEngine::clientBridgeCall(
         }
 
         case B_CLIENT_UNBIND_ACTION: {
-            const std::string target = JS_IsString(argv[0]) ? jsToCppString(ctx, argv[0])
-                                                            : std::string{};
+            if (argc < 1 || !JS_IsString(argv[0])) {
+                return JS_ThrowTypeError(ctx, "unbindAction: targetId required");
+            }
+            const std::string target = jsToCppString(ctx, argv[0]);
             engine->dropClientCallbackByKeyOnJsThread(pctx, fmt::format("act:{}", target));
             if (!iface.clientUi || !iface.clientUi->unbind_action_handler) {
                 return JS_FALSE;
@@ -9368,7 +9356,7 @@ JSValue JsEngine::clientBridgeCall(
                 ctx,
                 host,
                 engine,
-                [iface, host, &spec](
+                [iface, host, spec](
                     PluginxxOperatorCallback doneCb,
                     void*                     doneUd,
                     PluginxxString*           err
@@ -9499,7 +9487,7 @@ JSValue JsEngine::clientBridgeCall(
                 ctx,
                 host,
                 engine,
-                [iface, host, &spec](
+                [iface, host, spec](
                     PluginxxOperatorCallback doneCb,
                     void*                     doneUd,
                     PluginxxString*           err
@@ -9786,7 +9774,7 @@ JSValue JsEngine::clientBridgeCall(
                 optionsJson.data(),
                 optionsJson.size()
             );
-            const PluginxxStringView* optPtr = optionsJson.empty() ? nullptr : &optSv;
+            const bool hasOptions = !optionsJson.empty();
             // client 侧没有 agent 作用域: 传 nullptr = 订阅主程序总线
             // 绑定对象先入表: 它的地址已交给主程序 (user_data), 必须活到实例销毁
             JsHookBinding* rawBinding = binding.get();
@@ -9799,11 +9787,12 @@ JSValue JsEngine::clientBridgeCall(
                 ctx,
                 host,
                 engine,
-                [iface, host, topicSv, optPtr, rawBinding, wantEnd](
+                [iface, host, topicSv, optSv, hasOptions, rawBinding, wantEnd](
                     PluginxxOperatorCallback cb,
                     void*                     opUd,
                     PluginxxString*           err
                 ) {
+                    const PluginxxStringView* optPtr = hasOptions ? &optSv : nullptr;
                     if (wantEnd && iface.broadcasts->subscribe_broadcast_ex) {
                         return iface.broadcasts->subscribe_broadcast_ex(
                             host,
@@ -10065,17 +10054,7 @@ void JsEngine::runContentCallOnJsThread(
             return;
         }
         JSContext* ctx = pctx->ctx;
-        pctx->inflight++;
-        struct InflightGuard {
-            JsPluginCtx* p;
-
-            explicit InflightGuard(JsPluginCtx* pctx) :
-                p(pctx) {}
-
-            ~InflightGuard() {
-                p->inflight--;
-            }
-        } guard(pctx.get());
+        JsInflightGuard guard(pctx.get());
 
         JSValue ctxValue = jsonTextToValue(ctx, mapContentCtxJson(reg->broadcastsJson, call->ctxJson), "<ui_content_ctx>");
         JSValue argv[1]  = {ctxValue};
@@ -10157,6 +10136,53 @@ void JsEngine::failReply(JsReply* reply, std::string_view reason) {
     delete reply;
 }
 
+int64_t JsEngine::retainReply(JsReply* reply, std::string_view instanceKey) {
+    if (reply == nullptr) {
+        return 0;
+    }
+    const int64_t token = nextReplyToken_++;
+    pendingReplies_.emplace(token, PendingReply{reply, std::string{instanceKey}});
+    return token;
+}
+
+JsReply* JsEngine::takePendingReply(int64_t token) {
+    auto it = pendingReplies_.find(token);
+    if (it == pendingReplies_.end()) {
+        return nullptr; ///< 已结算 (thenable 重复调用 resolve / reject)
+    }
+    JsReply* reply = it->second.reply;
+    pendingReplies_.erase(it);
+    return reply;
+}
+
+void JsEngine::failPendingReplies(std::string_view instanceKey, std::string_view reason) {
+    std::vector<JsReply*> dropped;
+    for (auto it = pendingReplies_.begin(); it != pendingReplies_.end();) {
+        if (it->second.instanceKey == instanceKey) {
+            dropped.push_back(it->second.reply);
+            it = pendingReplies_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto* reply : dropped) {
+        failReply(reply, reason);
+    }
+}
+
+void JsEngine::failAllPendingReplies(std::string_view reason) {
+    std::vector<JsReply*> dropped;
+    dropped.reserve(pendingReplies_.size());
+    for (auto& [token, pending] : pendingReplies_) {
+        (void)token;
+        dropped.push_back(pending.reply);
+    }
+    pendingReplies_.clear();
+    for (auto* reply : dropped) {
+        failReply(reply, reason);
+    }
+}
+
 void JsEngine::finishJsReply(JSContext* ctx, JsReply* reply, JSValue ret) {
     if (!reply) {
         JS_FreeValue(ctx, ret);
@@ -10166,10 +10192,25 @@ void JsEngine::finishJsReply(JSContext* ctx, JsReply* reply, JSValue ret) {
     if (JS_IsObject(ret) && !JS_IsFunction(ctx, ret)) {
         JSValue thenFn = JS_GetPropertyStr(ctx, ret, "then");
         if (JS_IsFunction(ctx, thenFn)) {
-            JSValue data[1] = {JS_NewInt64(ctx, static_cast<int64_t>(reinterpret_cast<intptr_t>(reply)))};
-            JSValue onOk = JS_NewCFunctionData(ctx, &JsEngine::jsReplySettled, 1, 0, 1, data);
-            JSValue onErr = JS_NewCFunctionData(ctx, &JsEngine::jsReplySettled, 1, 1, 1, data);
+            auto* pctx   = pluginCtxOf(ctx);
+            auto* engine = pctx != nullptr ? pctx->engine : nullptr;
+            if (engine == nullptr) {
+                JS_FreeValue(ctx, thenFn);
+                JS_FreeValue(ctx, ret);
+                failReply(reply, "reply engine gone");
+                return;
+            }
+            // 凭据进引擎的 token 表: onOk / onErr 共用同一个 token, 先到先得;
+            // 不把指针放进 JS 数字, 重复结算时查不到凭据直接忽略
+            const int64_t token = engine->retainReply(reply, pctx->instanceKey);
+            JSValue       data[2] = {
+                JS_NewInt64(ctx, token),
+                JS_NewInt64(ctx, static_cast<int64_t>(reinterpret_cast<intptr_t>(engine)))
+            };
+            JSValue onOk = JS_NewCFunctionData(ctx, &JsEngine::jsReplySettled, 1, 0, 2, data);
+            JSValue onErr = JS_NewCFunctionData(ctx, &JsEngine::jsReplySettled, 1, 1, 2, data);
             JS_FreeValue(ctx, data[0]);
+            JS_FreeValue(ctx, data[1]);
             JSValue argv[2] = {onOk, onErr};
             JSValue called  = JS_Call(ctx, thenFn, ret, 2, argv);
             if (JS_IsException(called)) {
@@ -10179,7 +10220,10 @@ void JsEngine::finishJsReply(JSContext* ctx, JsReply* reply, JSValue ret) {
                     valueToJsonString(ctx, exc)
                 );
                 JS_FreeValue(ctx, exc);
-                failReply(reply, "thenable rejected");
+                // then() 失败: thenable 不会再来结算, 把凭据取回并按失败交回
+                if (JsReply* pending = engine->takePendingReply(token)) {
+                    failReply(pending, "thenable rejected");
+                }
             }
             JS_FreeValue(ctx, called);
             JS_FreeValue(ctx, thenFn);
@@ -10204,13 +10248,19 @@ JSValue JsEngine::jsReplySettled(
     JSValueConst* func_data
 ) {
     (void)this_val;
-    int64_t raw = 0;
-    if (!func_data || JS_ToInt64Ext(ctx, &raw, func_data[0]) != 0) {
+    int64_t token     = 0;
+    int64_t rawEngine = 0;
+    if (!func_data || JS_ToInt64Ext(ctx, &token, func_data[0]) != 0
+        || JS_ToInt64Ext(ctx, &rawEngine, func_data[1]) != 0) {
         return JS_UNDEFINED;
     }
-    auto* reply = reinterpret_cast<JsReply*>(static_cast<intptr_t>(raw));
-    if (!reply) {
+    auto* engine = reinterpret_cast<JsEngine*>(static_cast<intptr_t>(rawEngine));
+    if (engine == nullptr) {
         return JS_UNDEFINED;
+    }
+    JsReply* reply = engine->takePendingReply(token);
+    if (!reply) {
+        return JS_UNDEFINED; ///< 已结算 (thenable 重复调用 resolve / reject)
     }
     if (magic != 0) {
         std::string reason = argc >= 1 ? valueToJsonString(ctx, argv[0]) : std::string{};
@@ -10345,60 +10395,75 @@ void JsEngine::postCallback(JsClientCallback* cb, const std::string& argsJson) {
     });
 }
 
+JsEngine::ClientCallbackOutcome JsEngine::invokeClientCallbackOnJsThread(
+    JsClientCallback*  cb,
+    const std::string& argsJson,
+    JSContext**        outCtx,
+    JSValue*           outRet
+) noexcept {
+    if (!cb || !outCtx || !outRet) {
+        return ClientCallbackOutcome::Retired;
+    }
+    *outCtx = nullptr;
+    *outRet = JS_UNDEFINED;
+    const int64_t token = cb->fnToken.load(std::memory_order_acquire);
+    if (cb->dead.load(std::memory_order_acquire) || token == 0 || stopping()) {
+        return ClientCallbackOutcome::Retired;
+    }
+    auto pctx = findPlugin(cb->instanceKey);
+    if (!pctx || pctx->deleted || !pctx->ctx) {
+        return ClientCallbackOutcome::Gone;
+    }
+    auto fit = pctx->clientCallbacks.find(token);
+    if (fit == pctx->clientCallbacks.end()) {
+        return ClientCallbackOutcome::Gone;
+    }
+    JSContext*      ctx = pctx->ctx;
+    JsInflightGuard guard(pctx.get());
+
+    JSValue arg = jsonTextToValue(ctx, argsJson, "<callback_args>");
+    JSValue ret = JS_Call(ctx, fit->second, JS_UNDEFINED, 1, &arg);
+    JS_FreeValue(ctx, arg);
+    *outCtx = ctx;
+    if (JS_IsException(ret)) {
+        JSValue exc = JS_GetException(ctx);
+        logAt(
+            3,
+            fmt::format(
+                "interpreter.js: client callback `{}` threw: {}",
+                cb->label,
+                valueToJsonString(ctx, exc)
+            )
+                .c_str()
+        );
+        JS_FreeValue(ctx, exc);
+        JS_FreeValue(ctx, ret);
+        return ClientCallbackOutcome::Threw;
+    }
+    *outRet = ret;
+    return ClientCallbackOutcome::Ok;
+}
+
 void JsEngine::runCommandReplyOnJsThread(
     JsClientCallback* cb,
     std::string       argsJson,
     JsReply*          reply
 ) noexcept {
     try {
-        const int64_t token = cb ? cb->fnToken.load(std::memory_order_acquire) : 0;
-        if (!cb || cb->dead.load(std::memory_order_acquire) || token == 0 || stopping()) {
-            failReply(reply, "command callback retired");
+        JSContext* ctx     = nullptr;
+        JSValue    ret     = JS_UNDEFINED;
+        const auto outcome = invokeClientCallbackOnJsThread(cb, argsJson, &ctx, &ret);
+        if (outcome == ClientCallbackOutcome::Ok) {
+            finishJsReply(ctx, reply, ret);
             return;
         }
-        auto pctx = findPlugin(cb->instanceKey);
-        if (!pctx || pctx->deleted || !pctx->ctx) {
-            failReply(reply, "plugin instance gone");
-            return;
-        }
-        auto fit = pctx->clientCallbacks.find(token);
-        if (fit == pctx->clientCallbacks.end()) {
-            failReply(reply, "command callback gone");
-            return;
-        }
-        JSContext* ctx = pctx->ctx;
-        pctx->inflight++;
-        struct InflightGuard {
-            JsPluginCtx* p;
-
-            explicit InflightGuard(JsPluginCtx* pctx) :
-                p(pctx) {}
-
-            ~InflightGuard() {
-                p->inflight--;
-            }
-        } guard(pctx.get());
-
-        JSValue arg = jsonTextToValue(ctx, argsJson, "<callback_args>");
-        JSValue ret = JS_Call(ctx, fit->second, JS_UNDEFINED, 1, &arg);
-        JS_FreeValue(ctx, arg);
-        if (JS_IsException(ret)) {
-            JSValue exc = JS_GetException(ctx);
-            logAt(
-                3,
-                fmt::format(
-                    "interpreter.js: client callback `{}` threw: {}",
-                    cb->label,
-                    valueToJsonString(ctx, exc)
-                )
-                    .c_str()
-            );
-            JS_FreeValue(ctx, exc);
-            JS_FreeValue(ctx, ret);
-            failReply(reply, "command callback threw");
-            return;
-        }
-        finishJsReply(ctx, reply, ret);
+        failReply(
+            reply,
+            outcome == ClientCallbackOutcome::Threw
+                ? "command callback threw"
+                : (outcome == ClientCallbackOutcome::Retired ? "command callback retired"
+                                                             : "command callback gone")
+        );
     } catch (...) {
         failReply(reply, "command callback failed");
     }
@@ -10406,48 +10471,12 @@ void JsEngine::runCommandReplyOnJsThread(
 
 void JsEngine::runCallbackOnJsThread(JsClientCallback* cb, const std::string& argsJson) noexcept {
     try {
-        const int64_t token = cb ? cb->fnToken.load(std::memory_order_acquire) : 0;
-        if (!cb || cb->dead.load(std::memory_order_acquire) || token == 0 || stopping()) {
-            return;
+        JSContext* ctx     = nullptr;
+        JSValue    ret     = JS_UNDEFINED;
+        const auto outcome = invokeClientCallbackOnJsThread(cb, argsJson, &ctx, &ret);
+        if (outcome == ClientCallbackOutcome::Ok) {
+            JS_FreeValue(ctx, ret);
         }
-        auto pctx = findPlugin(cb->instanceKey);
-        if (!pctx || pctx->deleted || !pctx->ctx) {
-            return;
-        }
-        auto fit = pctx->clientCallbacks.find(token);
-        if (fit == pctx->clientCallbacks.end()) {
-            return;
-        }
-        JSContext* ctx = pctx->ctx;
-        pctx->inflight++;
-        struct InflightGuard {
-            JsPluginCtx* p;
-
-            explicit InflightGuard(JsPluginCtx* pctx) :
-                p(pctx) {}
-
-            ~InflightGuard() {
-                p->inflight--;
-            }
-        } guard(pctx.get());
-
-        JSValue arg = jsonTextToValue(ctx, argsJson, "<callback_args>");
-        JSValue ret = JS_Call(ctx, fit->second, JS_UNDEFINED, 1, &arg);
-        JS_FreeValue(ctx, arg);
-        if (JS_IsException(ret)) {
-            JSValue exc = JS_GetException(ctx);
-            logAt(
-                3,
-                fmt::format(
-                    "interpreter.js: client callback `{}` threw: {}",
-                    cb->label,
-                    valueToJsonString(ctx, exc)
-                )
-                    .c_str()
-            );
-            JS_FreeValue(ctx, exc);
-        }
-        JS_FreeValue(ctx, ret);
     } catch (...) {
     }
 }
@@ -10810,10 +10839,17 @@ static void* PLUGINXX_CALL jsKindStart(
         const PluginxxHost* scriptHost = caller_host != nullptr ? caller_host : selfHost;
         const agentxx::plugin::AgentIfaces iface
             = agentxx::plugin::AgentIfaces::query(selfHost);
+        // 错误回答: 消息按 JSON 字符串转义后拼进 {"ok":false,"error":...}
+        auto failJson = [&](const std::string& msg) {
+            return fmt::format(
+                R"_({{ "ok": false, "error": {} }})_",
+                agentxx::plugin::jsonEscape(selfHost, iface.json, msg)
+            );
+        };
         JsKindArgs  args;
         std::string why;
         if (!readJsKindArgs(selfHost, args_json, iface, args, why)) {
-            answerKind(*notify, fmt::format(R"({{"ok":false,"error":"{}"}})", why));
+            answerKind(*notify, failJson(why));
             return engine->capOpToken();
         }
         std::string action = args.action.empty() ? std::string{"load"} : args.action;
@@ -10854,10 +10890,7 @@ static void* PLUGINXX_CALL jsKindStart(
             engine->unloadScriptAsync(args.id, *notify);
             return engine->capOpToken();
         }
-        answerKind(
-            *notify,
-            fmt::format(R"({{"ok":false,"error":"unknown action `{}`"}})", action)
-        );
+        answerKind(*notify, failJson(fmt::format("unknown action `{}`", action)));
         return engine->capOpToken();
     } catch (...) {
         ::agentxx::plugin::reportCurrentException([engine](const char* m) noexcept {
