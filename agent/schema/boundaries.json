@@ -1,0 +1,153 @@
+{
+  "description": "agentxx_test boundaries 的检查配置: 各规则的扫描文件数下限, 以及规则 15 (称呼与用词) 的停用词表与扫描范围",
+  "scanMinFiles": {
+    "client": 40,
+    "plugin": 50,
+    "lib": 100,
+    "platform": 300,
+    "libModule": 100
+  },
+  "terminology": {
+    "minScannedPercent": 90,
+    "scanDirs": [
+      "agent/lib",
+      "agent/client",
+      "agent/plugins",
+      "agent/test",
+      "agent/benchmark",
+      "agent/js",
+      "agent/ffi",
+      "agent/third_party/cxx_pluginxx",
+      "agent/third_party/cxx_pluginxx_ui",
+      "agent/third_party/cxx_utilxx",
+      "agent/third_party/cxx_utilxx_base",
+      "docs"
+    ],
+    "extraFiles": ["AGENTS.md"],
+    "extensions": [".h", ".hpp", ".cpp", ".c", ".md", ".yaml"],
+    "exemptFiles": [
+      "docs/zh-cn/design/writing-style.md",
+      "docs/en/design/writing-style.md"
+    ],
+    "termListFiles": ["agent/lib/src/agent/prompt.cpp"],
+    "words": [
+      {"term": "宿主", "why": "统一称呼为'主程序'(FFI 场景为'嵌入方程序')"},
+      {"term": "应用侧", "why": "统一称呼为'主程序'"},
+      {"term": "基座", "why": "统一称呼为'插件框架'"},
+      {"term": "装载", "why": "统一用'加载'"},
+      {"term": "载入", "why": "统一用'加载'", "exceptInLine": ["载入口"]},
+      {"term": "承载", "why": "按句意写'保存/包含/提供/负责'"},
+      {"term": "载体", "why": "按句意写'内容/数据/块'"},
+      {"term": "编排", "why": "用'调度/组织'"},
+      {"term": "接缝", "why": "用'对接点'"},
+      {"term": "链路", "why": "用'流程/调用路径'"},
+      {"term": "视角", "why": "用'角度'"},
+      {"term": "口径", "why": "用'规则/定义'"},
+      {"term": "落地", "why": "用'实现'"},
+      {"term": "门禁", "why": "用'校验/检查'"},
+      {"term": "颗粒度", "why": "用'划分粗细/粒度'"},
+      {"term": "票据", "why": "用'等待登记' (等结果的登记项)"},
+      {"term": "台账", "why": "用'任务表/记录'", "exceptInLine": ["平台账"]},
+      {"term": "钩子", "why": "用'回调/通知/接入点'"},
+      {"term": "交付", "why": "用'交给/投递/发送'"},
+      {"term": "在途", "why": "用'进行中'"},
+      {"term": "收口", "why": "用'统一处理/收尾'"},
+      {"term": "铁律", "why": "用'硬性规则'"},
+      {"term": "水位", "why": "用'峰值/占用水平'"},
+      {"term": "触达", "why": "用'传递到/送达'"},
+      {"term": "沉淀", "why": "用'保留/积累'"},
+      {"term": "冒烟", "why": "用'快速验证'"},
+      {"term": "透传", "why": "用'原样传递'"},
+      {"term": "底座", "why": "用'基础/入口'"},
+      {"term": "兜住", "why": "按句意写'捕获/拦截/保证'"},
+      {"term": "回填", "why": "用'写回/补齐'"},
+      {"term": "中枢", "why": "用'中心' (事件中心)"},
+      {"term": "串起来", "why": "用'连接起来/推进'"},
+      {"term": "落盘", "why": "用'写入磁盘/保存到磁盘'"},
+      {"term": "落库", "why": "用'写入数据库'"},
+      {"term": "骨架", "why": "按句意写'结构/框架/模板'"},
+      {"term": "拉起", "why": "用'启动' (从队列取出执行写'取出执行')"},
+      {"term": "收束", "why": "用'结束/收尾'"},
+      {"term": "装配", "why": "用'创建/初始化'"},
+      {"term": "拼装", "why": "用'拼接/生成'"},
+      {"term": "闸门", "why": "用'检查/拦截'"},
+      {"term": "重活", "why": "用'耗时操作'"},
+      {"term": "开箱即用", "why": "用'直接可用'"},
+      {"term": "槽位", "why": "界面 slot 写'插槽', 数组下标写'位置'"},
+      {"term": "摘除", "why": "用'移除'"},
+      {"term": "回执", "why": "用'应答'"},
+      {"term": "契约", "why": "用'约定'"},
+      {"term": "东西", "why": "按句意写具体名词'内容/对象/注册项'"},
+      {"term": "免得", "why": "用'以免'"},
+      {"term": "顺手", "why": "用'同时/一并'"},
+      {"term": "弄坏", "why": "用'破坏'"},
+      {"term": "弄错", "why": "用'写错/记错'"},
+      {"term": "弄反", "why": "用'写反'"},
+      {"term": "踩坑", "why": "用'遇到问题'"},
+      {"term": "大概率", "why": "用'通常'"},
+      {"term": "存在性", "why": "写'是否存在'或直接写检查动作"},
+      {"term": "可观测性", "why": "写'监控与诊断'"},
+      {"term": "矩阵", "why": "写'清单/组合/支持情况'"},
+      {"term": "平台化", "why": "写'按平台改写'"},
+      {"term": "拆解", "why": "写'拆分'"},
+      {
+        "term": "归一",
+        "why": "路径与取值写'规范化/统一为'",
+        "exceptInLine": [
+          "归一化距离",
+          "归一化坐标",
+          "坐标归一化",
+          "归一化/像素",
+          "归一化/输入",
+          "归一化检测",
+          "0..1",
+          "均值方差",
+          "波动归一化"
+        ]
+      },
+      {"term": "语义对齐", "why": "写'语义一致'"},
+      {"term": "已对齐", "why": "写'已与…一致'或'已提供'"}
+    ],
+    "suffixRules": [
+      {
+        "term": "收敛",
+        "why": "只用于数值/迭代含义 (表示'集中到一处''数量减少'时按句意写)",
+        "allowedSuffixes": ["判", "检", "阈", "条", "速", "性", "曲", "于"]
+      },
+      {
+        "term": "内核",
+        "osPrefix": "操作系统",
+        "why": "只用于操作系统内核含义 (指插件框架时写'插件框架')",
+        "allowedSuffixes": [
+          "对象",
+          "级",
+          "态",
+          "时间",
+          "接口",
+          "线程",
+          "模块",
+          "栈",
+          "日志",
+          "版本",
+          "就绪",
+          "占用",
+          "参数",
+          "崩溃",
+          "代码"
+        ]
+      }
+    ],
+    "lineRules": [
+      {
+        "term": "领域",
+        "allowedInLine": ["domain", "Domain"],
+        "why": "只在标识符里保留, 正文写'业务'"
+      },
+      {
+        "term": "拓扑",
+        "allowedInLine": ["拓扑排序"],
+        "why": "只在算法名'拓扑排序'里保留, 其余写'结构/顺序'"
+      }
+    ]
+  }
+}

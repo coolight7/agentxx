@@ -174,10 +174,12 @@ int charToLower(int c);
 
 ## 6. 自动检查
 
-- `boundaries` 模块的规则 15 扫描代码注释（`lib` / `client` / `plugins` / `test` / `benchmark` /
-  `js` / `ffi`）、`docs/**`、`AGENTS.md` 与四个自研库（`cxx_*`），命中停用词即失败。
-  规则表在 `agent/test/core/test_boundaries.cpp`，本文件整篇豁免。
+- `boundaries` 模块的规则 15 扫描停用词表所在配置的扫描目录（列表见
+  `agent/schema/boundaries.json` 的 `terminology.scanDirs`，含 `docs/**`、`AGENTS.md`
+  与四个自研库 `cxx_*`），命中停用词即失败。词表、例外与豁免清单都在该文件的
+  `terminology` 段，检查逻辑在 `agent/test/core/test_boundaries.cpp`，本文件整篇豁免。
 - 规则 17 扫平台宏：代码里用 `XX_IS_*_D`，不要用编译器内置宏。
-- 新增停用词时，先清理全仓库命中点，再加规则；否则构建会被自己的规则拦住。
-- 固定搭配与数值术语用 `kLoadEntryExcept` / `kPlatformAccountExcept` / `kNormalizeExcept`
-  这类例外表登记（行内出现任一项即不算违规），不要在正文里去解释例外。
+- 新增停用词时，先清理全仓库命中点，再往 `terminology.words` 加一条；否则构建会被自己的规则拦住。
+- 固定搭配与数值术语在 `terminology.words[].exceptInLine` 里登记（行内出现任一项即不算违规），
+  只在特定后缀前保留的用法写 `terminology.suffixRules`，只在标识符行保留的写 `terminology.lineRules`；
+  不要在正文里去解释例外。

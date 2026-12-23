@@ -188,9 +188,15 @@ turns a one-line change into a whole-file diff, and adds a `\r` to string and ha
 
 ## 6. Automated Checks
 
-- Rule 15 of the `boundaries` module scans code comments, `docs/**`, `AGENTS.md` and the two
-  in-house libraries (`cxx_*`), and fails on any retired term. The rule table lives in
-  `agent/test/core/test_boundaries.cpp`; this document is exempt as a whole.
+- Rule 15 of the `boundaries` module scans code comments and documents under the directories
+  listed in `agent/schema/boundaries.json` (`terminology.scanDirs`, including `docs/**`,
+  `AGENTS.md` and the in-house `cxx_*` libraries) and fails on any retired term. The word list,
+  exceptions and exempt files live in the `terminology` section of that file; the check logic is
+  in `agent/test/core/test_boundaries.cpp`; this document is exempt as a whole.
 - Rule 17 checks platform macros: use `XX_IS_*_D` in code, not compiler built-ins.
-- When adding a retired term, clean every hit first, then add the rule; otherwise the build is
-  blocked by its own rule.
+- When adding a retired term, clean every hit first, then add it to `terminology.words`;
+  otherwise the build is blocked by its own rule.
+- Fixed phrases and numeric terms go into `terminology.words[].exceptInLine` (any hit on the
+  line exempts the word); uses allowed only before certain suffixes go into
+  `terminology.suffixRules`, and identifier-only words go into `terminology.lineRules`.
+- Scan lower bounds are in `scanMinFiles` and `terminology.minScannedPercent` of the same file.

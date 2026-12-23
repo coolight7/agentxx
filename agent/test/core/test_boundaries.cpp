@@ -5,6 +5,7 @@
 #include "agentxx/plugin/api/agentxx_ui_blocks.g.h"
 #include "pluginxx/ui/gen/blocks.g.h"
 #include "utilxx_base/string_util.h"
+#include "utilxx_base/json.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -1079,6 +1080,7 @@ void checkInterfaceTableLayout(const fs::path& root, Violations& v) {
 /// 同一件事在全项目只有一个称呼 (§11.1): 主程序 / 插件框架 / 动态库插件 / JS 插件 /
 /// JS 运行时插件 / 嵌入方程序。含糊称呼与直译词一旦回潮, 读代码的人就要靠上下文猜
 /// "这句在说谁", 因此这里做静态检查:
+/// 停用词词表、例外、扫描目录与豁免清单在 `agent/schema/boundaries.json`。
 ///
 /// - 含糊称呼: `宿主` / `应用侧` / `基座`;
 /// - 直译词 (中文读者要先回译成英文才懂的词): `装载` / `载入` / `承载` / `载体` /
@@ -1086,7 +1088,7 @@ void checkInterfaceTableLayout(const fs::path& root, Violations& v) {
 ///   `票据` / `台账` / `钩子` / `交付`:
 ///   等结果的登记项写'等待登记', 记录表写'任务表', 留出来的调用点写'回调'或直接写
 ///   函数名, 把内容送给某一方写'交给/投递/发送';
-///   注: `平台账号` / `平台账户` 里的"台账"是产品词, 不算违规 (见 `kPlatformAccountExcept`);
+///   注: `平台账号` / `平台账户` 里的"台账"是产品词, 不算违规 (配置里 `台账` 一条的 `exceptInLine`);
 ///   注: `埋点` **不**是禁用词 —— 核心留出的这类位置统一叫**功能埋点**
 ///   (`agentxx.agent.*`: 取值点只声明一条能力, 通知点只声明一个频道);
 /// - 产品用语与生硬比喻: `在途` / `收口` / `铁律` / `水位` / `触达` /
@@ -1120,120 +1122,233 @@ void checkInterfaceTableLayout(const fs::path& root, Violations& v) {
 /// 注: `对齐` 本身不整体停用 —— 它同时是排版与内存布局的常用词 (字节对齐、左对齐、
 /// 对齐到视口顶行); 只停用表示'两边保持一致'的两个说法 (见上一条)。
 ///
-/// 豁免 (只保留两条明确规则, 不再靠"一行里禁用词个数"猜):
-/// - 行内带 `term-table` 标记 (本检查表自身的词表行);
-/// - 词表文件白名单 (`kTermListFiles`): 运行时系统提示词里那句"不要借用这些词"
-///   的示例行 —— 只对同时出现两个以上禁用词的行生效, 该文件其它注释照常检查;
+/// 配置 (`agent/schema/boundaries.json` 的 `terminology` 段) 各项含义:
+/// - `words`: 行内出现 `term` 即违规, 出现 `exceptInLine` 任一项时放行;
+/// - `suffixRules`: `term` 后面紧跟 `allowedSuffixes` 之一时放行; `osPrefix` 非空时
+///   前面紧跟该词的写法也放行 (如"操作系统内核");
+/// - `lineRules`: 行内出现 `allowedInLine` 之一时放行;
+/// - `termListFiles`: 词表示例文件 (运行时系统提示词里那句"不要借用这些词"), 只对其
+///   同时出现两个以上停用词的行放行, 该文件其它注释照常检查;
+/// - `exemptFiles`: 整篇豁免 (`writing-style.md` 要举例说明停用词);
+/// - `scanDirs` / `extraFiles` / `extensions` / `minScannedPercent`: 扫描范围与相对下限;
 /// - `resource/history/**` 是历史记录, 整体不检查;
 /// - 第三方上游库不检查 (只查自研的 cxx_* 与 agentxx 自己的代码/文档)。
-void checkTerminology(const fs::path& root, Violations& v) {
-    struct Rule {
-        const char* term;
-        const char* why;
-        /// 行内出现其中任一子串时本词算正常用法 (固定搭配或技术术语), nullptr 结尾
-        const char* const* exceptInLine = nullptr;
-    };
+/// 用词检查的一条词规则: 行内出现 `term` 即违规, 行内出现 `exceptInLine` 任一项时放行
+struct TermWordRule {
+    std::string              term;
+    std::string              why;
+    std::vector<std::string> exceptInLine;
+};
 
-    /// `载入` 的正常用法: 只出现在"XX 载入口"这类固定搭配里
-    static const char* const kLoadEntryExcept[] = {"载入口", nullptr};
-    /// `台账` 的正常用法: 产品词"平台账号"里含这两个字
-    static const char* const kPlatformAccountExcept[] = {"平台账", nullptr};
-    /// `归一` 的正常用法: 数值与图像的标准化 (`0..1`、均值方差、坐标归一化)
-    static const char* const kNormalizeExcept[] = {
-        "归一化距离", "归一化坐标", "坐标归一化", "归一化/像素", "归一化/输入",
-        "归一化检测", "0..1", "均值方差", "波动归一化", nullptr
-    };
+/// 用词检查的一条"后缀允许"规则: `term` 后面紧跟 `allowedSuffixes` 之一时算正常用法
+/// - `osPrefix` 非空时, 前面紧跟该词的写法直接算正常用法 (如"操作系统内核")
+struct TermSuffixRule {
+    std::string              term;
+    std::string              osPrefix;
+    std::string              why;
+    std::vector<std::string> allowedSuffixes;
+};
 
-    // 本表自身就是"停用词"清单, 逐行带 `term-table` 标记跳过检查
-    static const Rule kRules[] = {
-        {"宿主",    "统一称呼为'主程序'(FFI 场景为'嵌入方程序')"}, // term-table
-        {"应用侧", "统一称呼为'主程序'"                                }, // term-table
-        {"基座",    "统一称呼为'插件框架'"                             }, // term-table
-        {"装载",    "统一用'加载'"                                         }, // term-table
-        {"载入",    "统一用'加载'", kLoadEntryExcept                    }, // term-table
-        {"承载",    "按句意写'保存/包含/提供/负责'"                 }, // term-table
-        {"载体",    "按句意写'内容/数据/块'"                           }, // term-table
-        {"编排",    "用'调度/组织'"                                        }, // term-table
-        {"接缝",    "用'对接点'"                                                }, // term-table
-        {"链路",    "用'流程/调用路径'"                                  }, // term-table
-        {"视角",    "用'角度'"                                               }, // term-table
-        {"口径",    "用'规则/定义'"                                        }, // term-table
-        {"落地",    "用'实现'"                                               }, // term-table
-        {"门禁",    "用'校验/检查'"                                        }, // term-table
-        {"颗粒度", "用'划分粗细/粒度'"                                  }, // term-table
-        {"票据",    "用'等待登记' (等结果的登记项)"                     }, // term-table
-        {"台账",    "用'任务表/记录'", kPlatformAccountExcept           }, // term-table
-        {"钩子",    "用'回调/通知/接入点'"                                }, // term-table
-        {"交付",    "用'交给/投递/发送'"                                  }, // term-table
-        {"在途",    "用'进行中'"                                              }, // term-table
-        {"收口",    "用'统一处理/收尾'"                                    }, // term-table
-        {"铁律",    "用'硬性规则'"                                          }, // term-table
-        {"水位",    "用'峰值/占用水平'"                                    }, // term-table
-        {"触达",    "用'传递到/送达'"                                      }, // term-table
-        {"沉淀",    "用'保留/积累'"                                        }, // term-table
-        {"冒烟",    "用'快速验证'"                                          }, // term-table
-        {"透传",    "用'原样传递'"                                          }, // term-table
-        {"底座",    "用'基础/入口'"                                        }, // term-table
-        {"兜住",    "按句意写'捕获/拦截/保证'"                            }, // term-table
-        {"回填",    "用'写回/补齐'"                                        }, // term-table
-        {"中枢",    "用'中心' (事件中心)"                                  }, // term-table
-        {"串起来", "用'连接起来/推进'"                                    }, // term-table
-        {"落盘",    "用'写入磁盘/保存到磁盘'"                              }, // term-table
-        {"落库",    "用'写入数据库'"                                        }, // term-table
-        {"骨架",    "按句意写'结构/框架/模板'"                              }, // term-table
-        {"拉起",    "用'启动' (从队列取出执行写'取出执行')"        }, // term-table
-        {"收束",    "用'结束/收尾'"                                        }, // term-table
-        {"装配",    "用'创建/初始化'"                                      }, // term-table
-        {"拼装",    "用'拼接/生成'"                                        }, // term-table
-        {"闸门",    "用'检查/拦截'"                                        }, // term-table
-        {"重活",    "用'耗时操作'"                                        }, // term-table
-        {"开箱即用", "用'直接可用'"                                        }, // term-table
-        {"槽位",    "界面 slot 写'插槽', 数组下标写'位置'"      }, // term-table
-        {"摘除",    "用'移除'"                                              }, // term-table
-        {"回执",    "用'应答'"                                              }, // term-table
-        {"契约",    "用'约定'"                                              }, // term-table
-        {"东西",    "按句意写具体名词'内容/对象/注册项'"            }, // term-table
-        {"免得",    "用'以免'"                                              }, // term-table
-        {"顺手",    "用'同时/一并'"                                        }, // term-table
-        {"弄坏",    "用'破坏'"                                              }, // term-table
-        {"弄错",    "用'写错/记错'"                                        }, // term-table
-        {"弄反",    "用'写反'"                                              }, // term-table
-        {"踩坑",    "用'遇到问题'"                                          }, // term-table
-        {"大概率", "用'通常'"                                              }, // term-table
-        {"存在性", "写'是否存在'或直接写检查动作"                          }, // term-table
-        {"可观测性", "写'监控与诊断'"                                      }, // term-table
-        {"矩阵",    "写'清单/组合/支持情况'"                                }, // term-table
-        {"平台化", "写'按平台改写'"                                        }, // term-table
-        {"拆解",    "写'拆分'"                                              }, // term-table
-        {"归一",    "路径与取值写'规范化/统一为'", kNormalizeExcept     }, // term-table
-        {"语义对齐", "写'语义一致'"                                        }, // term-table
-        {"已对齐",  "写'已与…一致'或'已提供'"                              }, // term-table
-    };
+/// 用词检查的一条"行内允许"规则: 行内出现 `allowedInLine` 之一时算正常用法
+struct TermLineRule {
+    std::string              term;
+    std::string              why;
+    std::vector<std::string> allowedInLine;
+};
 
+/// 用词检查配置 (`agent/schema/boundaries.json` 的 `terminology` 段)
+struct TerminologyConfig {
+    int64_t                     minScannedPercent = 90;
+    std::vector<std::string>    scanDirs;
+    std::vector<std::string>    extraFiles;
+    std::vector<std::string>    extensions;
+    std::vector<std::string>    exemptFiles;
+    std::vector<std::string>    termListFiles;
+    std::vector<TermWordRule>   words;
+    std::vector<TermSuffixRule> suffixRules;
+    std::vector<TermLineRule>   lineRules;
+};
+
+/// boundaries 检查配置 (`agent/schema/boundaries.json`)
+struct BoundariesConfig {
+    int64_t           minScannedClient    = 0;
+    int64_t           minScannedPlugin    = 0;
+    int64_t           minScannedLib       = 0;
+    int64_t           minScannedPlatform  = 0;
+    int64_t           minScannedLibModule = 0;
+    TerminologyConfig terminology;
+};
+
+/// 读 JSON 对象的字符串数组字段
+/// - 缺键时 `required` 为真记违规; 字段不是数组或成员不是字符串也记违规
+std::vector<std::string> readStringArray(
+    const utilxx_base::Json& j,
+    std::string_view         key,
+    const std::string&       where,
+    Violations&              v,
+    bool                     required = true
+) {
+    std::vector<std::string> out;
+    if (!j.contains(key)) {
+        if (required) {
+            v.push_back(where + ": 缺少字段 `" + std::string{key} + "`");
+        }
+        return out;
+    }
+    const auto& value = j[key];
+    if (!value.is_array()) {
+        v.push_back(where + ": 字段 `" + std::string{key} + "` 必须是字符串数组");
+        return out;
+    }
+    for (const auto& item : value) {
+        if (!item.is_string()) {
+            v.push_back(where + ": 字段 `" + std::string{key} + "` 的成员必须是字符串");
+            continue;
+        }
+        out.push_back(item.get<std::string>());
+    }
+    return out;
+}
+
+/// 读一条规则的 `term` 与 `why`; 两者都要非空
+bool readRuleText(
+    const utilxx_base::Json& item,
+    const std::string&       where,
+    Violations&              v,
+    std::string&             term,
+    std::string&             why
+) {
+    term = item.value<std::string>("term", std::string{});
+    why  = item.value<std::string>("why", std::string{});
+    if (term.empty() || why.empty()) {
+        v.push_back(where + ": 每条规则都要有非空的 `term` 与 `why`");
+        return false;
+    }
+    return true;
+}
+
+/// 读 `agent/schema/boundaries.json`; 读不到或内容不完整时把原因记入违规列表
+bool loadBoundariesConfig(const fs::path& root, BoundariesConfig& cfg, Violations& v) {
+    const auto path  = root / "schema" / "boundaries.json";
+    const auto where = toGeneric(path.lexically_relative(root.parent_path()));
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        v.push_back("无法读取 " + where);
+        return false;
+    }
+    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    utilxx_base::Json doc;
+    try {
+        doc = utilxx_base::Json::parse(text);
+    } catch (const std::exception& ex) {
+        v.push_back(where + ": 解析失败: " + ex.what());
+        return false;
+    }
+    if (!doc.is_object()) {
+        v.push_back(where + ": 顶层必须是对象");
+        return false;
+    }
+
+    if (!doc.contains("scanMinFiles") || !doc["scanMinFiles"].is_object()) {
+        v.push_back(where + ": 缺少对象字段 `scanMinFiles`");
+    } else {
+        const auto& mins        = doc["scanMinFiles"];
+        cfg.minScannedClient    = mins.value<int64_t>("client", 0);
+        cfg.minScannedPlugin    = mins.value<int64_t>("plugin", 0);
+        cfg.minScannedLib       = mins.value<int64_t>("lib", 0);
+        cfg.minScannedPlatform  = mins.value<int64_t>("platform", 0);
+        cfg.minScannedLibModule = mins.value<int64_t>("libModule", 0);
+    }
+
+    if (!doc.contains("terminology") || !doc["terminology"].is_object()) {
+        v.push_back(where + ": 缺少对象字段 `terminology`");
+        return false;
+    }
+    const auto& term      = doc["terminology"];
+    const auto  termWhere = where + ".terminology";
+
+    cfg.terminology.minScannedPercent
+        = term.value<int64_t>("minScannedPercent", cfg.terminology.minScannedPercent);
+    cfg.terminology.scanDirs      = readStringArray(term, "scanDirs", termWhere, v);
+    cfg.terminology.extraFiles    = readStringArray(term, "extraFiles", termWhere, v);
+    cfg.terminology.extensions    = readStringArray(term, "extensions", termWhere, v);
+    cfg.terminology.exemptFiles   = readStringArray(term, "exemptFiles", termWhere, v);
+    cfg.terminology.termListFiles = readStringArray(term, "termListFiles", termWhere, v);
+
+    if (!term.contains("words") || !term["words"].is_array()) {
+        v.push_back(termWhere + ": 缺少数组字段 `words`");
+    } else {
+        size_t index = 0;
+        for (const auto& item : term["words"]) {
+            ++index;
+            const auto itemWhere = termWhere + ".words[" + std::to_string(index) + "]";
+            if (!item.is_object()) {
+                v.push_back(itemWhere + ": 必须是对象");
+                continue;
+            }
+            TermWordRule rule;
+            if (!readRuleText(item, itemWhere, v, rule.term, rule.why)) {
+                continue;
+            }
+            rule.exceptInLine = readStringArray(item, "exceptInLine", itemWhere, v, false);
+            cfg.terminology.words.push_back(std::move(rule));
+        }
+    }
+
+    if (!term.contains("suffixRules") || !term["suffixRules"].is_array()) {
+        v.push_back(termWhere + ": 缺少数组字段 `suffixRules`");
+    } else {
+        size_t index = 0;
+        for (const auto& item : term["suffixRules"]) {
+            ++index;
+            const auto itemWhere = termWhere + ".suffixRules[" + std::to_string(index) + "]";
+            if (!item.is_object()) {
+                v.push_back(itemWhere + ": 必须是对象");
+                continue;
+            }
+            TermSuffixRule rule;
+            if (!readRuleText(item, itemWhere, v, rule.term, rule.why)) {
+                continue;
+            }
+            rule.osPrefix        = item.value<std::string>("osPrefix", std::string{});
+            rule.allowedSuffixes = readStringArray(item, "allowedSuffixes", itemWhere, v);
+            cfg.terminology.suffixRules.push_back(std::move(rule));
+        }
+    }
+
+    if (!term.contains("lineRules") || !term["lineRules"].is_array()) {
+        v.push_back(termWhere + ": 缺少数组字段 `lineRules`");
+    } else {
+        size_t index = 0;
+        for (const auto& item : term["lineRules"]) {
+            ++index;
+            const auto itemWhere = termWhere + ".lineRules[" + std::to_string(index) + "]";
+            if (!item.is_object()) {
+                v.push_back(itemWhere + ": 必须是对象");
+                continue;
+            }
+            TermLineRule rule;
+            if (!readRuleText(item, itemWhere, v, rule.term, rule.why)) {
+                continue;
+            }
+            rule.allowedInLine = readStringArray(item, "allowedInLine", itemWhere, v);
+            cfg.terminology.lineRules.push_back(std::move(rule));
+        }
+    }
+    return v.empty();
+}
+
+void checkTerminology(const fs::path& root, const TerminologyConfig& cfg, Violations& v) {
     const auto            repoRoot = root.parent_path();
     std::vector<fs::path> files;
-    const fs::path        scanDirs[] = {
-        root / "lib",
-        root / "client",
-        root / "plugins",
-        root / "test",
-        // 基准程序与 JS / FFI 侧的说明也按同一套用词写
-        root / "benchmark",
-        root / "js",
-        root / "ffi",
-        root / "third_party" / "cxx_pluginxx",
-        root / "third_party" / "cxx_pluginxx_ui",
-        root / "third_party" / "cxx_utilxx",
-        root / "third_party" / "cxx_utilxx_base",
-        repoRoot / "docs",
-    };
-    for (const auto& dir : scanDirs) {
+    for (const auto& dir : cfg.scanDirs) {
+        const auto      dirPath = repoRoot / fs::path{dir};
         std::error_code ec;
-        if (!fs::is_directory(dir, ec)) {
+        if (!fs::is_directory(dirPath, ec)) {
             continue;
         }
         for (fs::recursive_directory_iterator
-                 it(dir, fs::directory_options::skip_permission_denied, ec),
+                 it(dirPath, fs::directory_options::skip_permission_denied, ec),
              end;
              it != end;
              it.increment(ec)) {
@@ -1251,57 +1366,58 @@ void checkTerminology(const fs::path& root, Violations& v) {
                 continue;
             }
             const auto ext = p.extension().string();
-            if (ext == ".h" || ext == ".hpp" || ext == ".cpp" || ext == ".c" || ext == ".md"
-                || ext == ".yaml") {
+            if (std::find(cfg.extensions.begin(), cfg.extensions.end(), ext)
+                != cfg.extensions.end()) {
                 files.push_back(p);
             }
         }
     }
-    const auto      agentsMd = repoRoot / "AGENTS.md";
-    std::error_code ec;
-    if (fs::is_regular_file(agentsMd, ec)) {
-        files.push_back(agentsMd);
+    for (const auto& extra : cfg.extraFiles) {
+        std::error_code ec;
+        const auto      filePath = repoRoot / fs::path{extra};
+        if (fs::is_regular_file(filePath, ec)) {
+            files.push_back(filePath);
+        }
     }
 
-    // 词表文件白名单: 只豁免"同时出现两个及以上禁用词"的词表行
-    // (运行时系统提示词里给模型看的"不要借用这些词"示例)
-    static constexpr std::string_view kTermListFiles[] = {
-        "agent/lib/src/agent/prompt.cpp",
-    };
-
-    // 整篇豁免: 写作规范本身要用禁用词举例说明该换成什么
-    static constexpr std::string_view kTermDocFiles[] = {
-        "docs/zh-cn/design/writing-style.md",
-        "docs/en/design/writing-style.md",
-    };
-
-    size_t scanned = 0;
+    size_t eligible = 0;
+    size_t scanned  = 0;
     for (const auto& file : files) {
         // 历史记录与构建产物不检查
         const auto genericPath = toGeneric(file.lexically_relative(repoRoot));
         if (genericPath.find("resource/history/") != std::string::npos) {
             continue;
         }
-        // 本规则自身 (停用词清单与逐条说明) 不参与检查
+        // 本规则自身 (配置读取与逐条说明) 不参与检查
         if (genericPath == "agent/test/core/test_boundaries.cpp") {
             continue;
         }
         // 写作规范整篇豁免 (它要列出术语与替代说法)
-        bool termDocFile = false;
-        for (auto name : kTermDocFiles) {
+        bool exemptFile = false;
+        for (const auto& name : cfg.exemptFiles) {
             if (genericPath == name) {
-                termDocFile = true;
+                exemptFile = true;
                 break;
             }
         }
-        if (termDocFile) {
+        if (exemptFile) {
             continue;
         }
+        ++eligible;
         const auto text = readTextFile(file);
         if (text.empty()) {
             continue;
         }
         ++scanned;
+
+        bool termListFile = false;
+        for (const auto& name : cfg.termListFiles) {
+            if (genericPath == name) {
+                termListFile = true;
+                break;
+            }
+        }
+
         int              lineNo = 0;
         std::string_view rest{text};
         size_t           pos = 0;
@@ -1311,35 +1427,22 @@ void checkTerminology(const fs::path& root, Violations& v) {
             const auto line = std::string{rest.substr(pos, end - pos)};
             ++lineNo;
 
-            // 豁免: 本检查表的词表行 (带 `term-table` 标记), 以及白名单文件里的
-            // 词表示例行 (该文件里同时出现两个以上禁用词的行)
+            // 豁免: 词表文件里的示例行 (该行同时出现两个以上停用词)
             size_t bannedInLine = 0;
-            for (const auto& rule : kRules) {
+            for (const auto& rule : cfg.words) {
                 if (line.find(rule.term) != std::string::npos) {
                     ++bannedInLine;
                 }
             }
-            bool termListFile = false;
-            for (auto name : kTermListFiles) {
-                if (genericPath == name) {
-                    termListFile = true;
-                    break;
-                }
-            }
-            const bool exemptLine
-                = line.find("term-table") != std::string::npos
-                  || (termListFile && bannedInLine >= 2);
+            const bool exemptLine = termListFile && bannedInLine >= 2;
             if (!exemptLine) {
-                for (const auto& rule : kRules) {
+                for (const auto& rule : cfg.words) {
                     // 行内出现约定好的固定搭配/技术术语时, 本行不算违规
                     bool excepted = false;
-                    if (rule.exceptInLine != nullptr) {
-                        for (const char* const* allowed = rule.exceptInLine; *allowed != nullptr;
-                             ++allowed) {
-                            if (line.find(*allowed) != std::string::npos) {
-                                excepted = true;
-                                break;
-                            }
+                    for (const auto& allowed : rule.exceptInLine) {
+                        if (line.find(allowed) != std::string::npos) {
+                            excepted = true;
+                            break;
                         }
                     }
                     if (excepted) {
@@ -1352,92 +1455,60 @@ void checkTerminology(const fs::path& root, Violations& v) {
                         );
                     }
                 }
-                // `收敛` 只允许数值迭代含义: 后面紧跟这些词
-                {
-                    static constexpr std::string_view kConvergeSuffixes[] = {
-                        "判", "检", "阈", "条", "速", "性", "曲", "于",
-                    };
-                    bool badConverge = false;
-                    size_t at = 0;
-                    constexpr std::string_view converge{"收敛"}; // 6 字节 UTF-8
-                    while ((at = line.find(converge.data(), at, converge.size()))
-                           != std::string::npos) {
-                        const auto tail = std::string_view{line}.substr(at + converge.size());
-                        bool ok = false;
-                        for (auto suffix : kConvergeSuffixes) {
-                            if (tail.starts_with(suffix)) {
-                                ok = true;
-                                break;
+                // 后缀允许规则: 只在后面紧跟允许词时保留
+                for (const auto& rule : cfg.suffixRules) {
+                    bool   bad = false;
+                    size_t at  = 0;
+                    while ((at = line.find(rule.term, at)) != std::string::npos) {
+                        const bool osPrefixed
+                            = !rule.osPrefix.empty() && at >= rule.osPrefix.size()
+                              && line.compare(
+                                     at - rule.osPrefix.size(),
+                                     rule.osPrefix.size(),
+                                     rule.osPrefix
+                                 )
+                                     == 0;
+                        bool ok = osPrefixed;
+                        if (!ok) {
+                            const auto tail = std::string_view{line}.substr(at + rule.term.size());
+                            for (const auto& suffix : rule.allowedSuffixes) {
+                                if (tail.starts_with(suffix)) {
+                                    ok = true;
+                                    break;
+                                }
                             }
                         }
                         if (!ok) {
-                            badConverge = true;
+                            bad = true;
                             break;
                         }
-                        at += converge.size();
+                        at += rule.term.size();
                     }
-                    if (badConverge) {
+                    if (bad) {
                         v.push_back(
-                            genericPath + ":" + std::to_string(lineNo)
-                            + ": `收敛` 只用于数值/迭代含义 (表示'集中到一处''数量减少'时按句意写)\n      "
-                            + line
+                            genericPath + ":" + std::to_string(lineNo) + ": `" + rule.term + "` "
+                            + rule.why + "\n      " + line
                         );
                     }
                 }
-                // `内核` 只允许操作系统内核含义: 后面紧跟技术名词
-                {
-                    static constexpr std::string_view kKernelSuffixes[] = {
-                        "对象", "级",   "态",   "时间", "接口", "线程", "模块", "栈",
-                        "日志", "版本", "就绪", "占用", "参数", "崩溃", "代码",
-                    };
-                    bool badKernel = false;
-                    size_t at = 0;
-                    constexpr std::string_view kernel{"内核"};       // 6 字节 UTF-8
-                    constexpr std::string_view osPrefix{"操作系统"}; // 12 字节 UTF-8
-                    while ((at = line.find(kernel.data(), at, kernel.size())) != std::string::npos) {
-                        // "操作系统内核" 是明确用法, 后面的词不受限
-                        if (at >= osPrefix.size()
-                            && line.compare(at - osPrefix.size(), osPrefix.size(), osPrefix) == 0) {
-                            at += kernel.size();
-                            continue;
-                        }
-                        const auto tail = std::string_view{line}.substr(at + kernel.size());
-                        bool ok = false;
-                        for (auto suffix : kKernelSuffixes) {
-                            if (tail.starts_with(suffix)) {
-                                ok = true;
-                                break;
-                            }
-                        }
-                        if (!ok) {
-                            badKernel = true;
+                // 行内允许规则: 行内出现允许子串之一时保留
+                for (const auto& rule : cfg.lineRules) {
+                    if (line.find(rule.term) == std::string::npos) {
+                        continue;
+                    }
+                    bool allowed = false;
+                    for (const auto& allowText : rule.allowedInLine) {
+                        if (line.find(allowText) != std::string::npos) {
+                            allowed = true;
                             break;
                         }
-                        at += kernel.size();
                     }
-                    if (badKernel) {
+                    if (!allowed) {
                         v.push_back(
-                            genericPath + ":" + std::to_string(lineNo)
-                            + ": `内核` 只用于操作系统内核含义 (指插件框架时写'插件框架')\n      "
-                            + line
+                            genericPath + ":" + std::to_string(lineNo) + ": `" + rule.term + "` "
+                            + rule.why + "\n      " + line
                         );
                     }
-                }
-                // `领域` 只允许出现在标识符行
-                if (line.find("领域") != std::string::npos
-                    && line.find("domain") == std::string::npos
-                    && line.find("Domain") == std::string::npos) {
-                    v.push_back(
-                        genericPath + ":" + std::to_string(lineNo)
-                        + ": `领域` 只在标识符里保留, 正文写'业务'\n      " + line
-                    );
-                }
-                if (line.find("拓扑") != std::string::npos
-                    && line.find("拓扑排序") == std::string::npos) {
-                    v.push_back(
-                        genericPath + ":" + std::to_string(lineNo)
-                        + ": `拓扑` 只在算法名'拓扑排序'里保留, 其余写'结构/顺序'\n      " + line
-                    );
                 }
             }
 
@@ -1447,9 +1518,13 @@ void checkTerminology(const fs::path& root, Violations& v) {
             pos = nl + 1;
         }
     }
-    if (scanned < 500) {
+    // 扫描量下限: 相对本次收集到的候选文件数, 防止目录改名/收集逻辑失效造成假通过
+    const auto minScanned
+        = (static_cast<size_t>(std::max<int64_t>(0, cfg.minScannedPercent)) * eligible + 99) / 100;
+    if (scanned < minScanned) {
         v.push_back(
-            "称呼检查只扫到 " + std::to_string(scanned) + " 个文件 (少于预期, 检查已失效?)"
+            "称呼检查只扫到 " + std::to_string(scanned) + " / " + std::to_string(eligible)
+            + " 个候选文件 (少于 " + std::to_string(cfg.minScannedPercent) + "%, 检查已失效?)"
         );
     }
 }
@@ -2124,6 +2199,14 @@ TestResult testBoundaries() {
     }
     TEST_INFO << "boundaries: agent 源码根 = " << toGeneric(root) << std::endl;
 
+    Violations       configViolations;
+    BoundariesConfig cfg;
+    loadBoundariesConfig(root, cfg, configViolations);
+    if (!configViolations.empty()) {
+        reportViolations("boundaries 配置", configViolations);
+        return TestResult{g_bd_passed, g_bd_failed};
+    }
+
     size_t scannedClient = 0;
     size_t scannedPlugin = 0;
     size_t scannedLib    = 0;
@@ -2167,7 +2250,7 @@ TestResult testBoundaries() {
     checkJsonlModeStdoutDiscipline(root, jsonlViolations);
 
     Violations termViolations;
-    checkTerminology(root, termViolations);
+    checkTerminology(root, cfg.terminology, termViolations);
 
     Violations shapeViolations;
     checkPluginTableCallShape(root, shapeViolations);
@@ -2183,18 +2266,18 @@ TestResult testBoundaries() {
     Violations ffiBindingViolations;
     checkFfiBindings(root, ffiBindingViolations);
 
-    // 扫描量下限: 防止目录改名/收集逻辑失效导致"零文件全通过"的假通过
-    // (数值留出余量, 目录增删几十个文件不应触发失败)
-    XX_TEST_EXPECT_GE(scannedClient, size_t{40});
-    XX_TEST_EXPECT_GE(scannedPlugin, size_t{50});
-    XX_TEST_EXPECT_GE(scannedLib, size_t{100});
+    // 扫描量下限 (来自 agent/schema/boundaries.json 的 scanMinFiles): 防止目录改名/
+    // 收集逻辑失效导致"零文件全通过"的假通过
+    XX_TEST_EXPECT_GE(scannedClient, static_cast<size_t>(cfg.minScannedClient));
+    XX_TEST_EXPECT_GE(scannedPlugin, static_cast<size_t>(cfg.minScannedPlugin));
+    XX_TEST_EXPECT_GE(scannedLib, static_cast<size_t>(cfg.minScannedLib));
 
     // 规则表与调用顺序必须一一对应: 数量不符或编号重复时本模块失败
     XX_TEST_EXPECT_EQ(std::size(kRuleTable), size_t{19});
     // 规则 17 的扫描量下限同上: 收集目录都打不开时会变成"零文件全通过"
-    XX_TEST_EXPECT_GE(scannedPlatform, size_t{300});
+    XX_TEST_EXPECT_GE(scannedPlatform, static_cast<size_t>(cfg.minScannedPlatform));
     // 规则 18 的扫描量下限: lib 子模块下的源文件数
-    XX_TEST_EXPECT_GE(scannedLibModule, size_t{100});
+    XX_TEST_EXPECT_GE(scannedLibModule, static_cast<size_t>(cfg.minScannedLibModule));
 
     // 报告标签带规则编号 (编号来自 kRuleTable 顺序, 不再手写)
     reportViolations(ruleLabel(1), clientViolations);
