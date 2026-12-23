@@ -176,6 +176,19 @@ list(APPEND agentxx_test_SOURCES
   "${AGENTXX_PADDLE_OCR_SOURCE_DIR}/table_codec.cpp"
 )
 
+# ggml 插件的纯逻辑部分 (配置解析 / 模型池 / 任务队列 / 面板快照): 引擎加载由
+# 测试里的替身实现 (test_ggml_runtime.cpp 提供 GgmlEnv 的内存数字)
+set(AGENTXX_GGML_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/agentxx_ggml")
+list(APPEND agentxx_test_SOURCES
+  "${AGENTXX_GGML_SOURCE_DIR}/tav_config.cpp"
+  "${AGENTXX_GGML_SOURCE_DIR}/tav_panel.cpp"
+  "${AGENTXX_GGML_SOURCE_DIR}/tav_panel_source.cpp"
+  "${AGENTXX_GGML_SOURCE_DIR}/runtime/model_pool.cpp"
+  "${AGENTXX_GGML_SOURCE_DIR}/runtime/task_queue.cpp"
+)
+# ggml 源码内的头文件按插件根目录相对引用 (runtime/engine.h 等)
+target_include_directories(agentxx_test PRIVATE "${AGENTXX_GGML_SOURCE_DIR}")
+
 # 注意: 不要添加 /FS /MP 编译选项 —— 顶层已统一管理; 命令行出现重复 /FS 时
 # VS18 FileTracker 失效，每次构建都会全部重编 (勿删此注释)
 

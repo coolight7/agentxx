@@ -1,0 +1,508 @@
+#include "agentxx-test/plugin/test_ggml_runtime.h"
+
+#include "agentxx_ggml/runtime/ggml_env.h"
+#include "agentxx_ggml/runtime/model_pool.h"
+#include "agentxx_ggml/runtime/task_queue.h"
+#include "agentxx_ggml/tav_config.h"
+#include "agentxx_ggml/tav_panel.h"
+#include "agentxx_ggml/tav_panel_source.h"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+int g_ggml_passed = 0;
+int g_ggml_failed = 0;
+} // namespace
+
+#define XX_TEST_PASSED g_ggml_passed
+#define XX_TEST_FAILED g_ggml_failed
+
+// 测试替身：模型池与面板只用这几个内存数字，不链接真实 ggml
+namespace agentxx_ggml {
+
+GgmlEnv::~GgmlEnv() = default;
+
+void GgmlEnv::ensureInitialized(const LogFn&) {}
+
+std::vector<GgmlDevice> GgmlEnv::devices() const {
+    return {};
+}
+
+bool GgmlEnv::hasGpu() const {
+    return false;
+}
+
+int64_t GgmlEnv::hostTotalBytes() {
+    return 8LL * 1024 * 1024 * 1024;
+}
+
+int64_t GgmlEnv::hostAvailableBytes() {
+    return 6LL * 1024 * 1024 * 1024;
+}
+
+int64_t GgmlEnv::processResidentBytes() {
+    return 256LL * 1024 * 1024;
+}
+
+std::string GgmlEnv::summary() const {
+    return "stub";
+}
+
+} // namespace agentxx_ggml
+
+namespace agentxx {
+namespace test {
+
+namespace {
+
+using agentxx_ggml::AudioModel;
+using agentxx_ggml::buildPanelSnapshot;
+using agentxx_ggml::DevicePolicy;
+using agentxx_ggml::EngineKind;
+using agentxx_ggml::EngineSet;
+using agentxx_ggml::ImageModel;
+using agentxx_ggml::JobOutcome;
+using agentxx_ggml::JobFn;
+using agentxx_ggml::JobTicket;
+using agentxx_ggml::LlmModel;
+using agentxx_ggml::MemoryPolicy;
+using agentxx_ggml::ModelKind;
+using agentxx_ggml::ModelPool;
+using agentxx_ggml::ModelSpec;
+using agentxx_ggml::ModelState;
+using agentxx_ggml::PanelHardware;
+using agentxx_ggml::PanelSnapshot;
+using agentxx_ggml::parsePanelSnapshot;
+using agentxx_ggml::parseTavConfig;
+using agentxx_ggml::mergeTavConfig;
+using agentxx_ggml::panelItemsOf;
+using agentxx_ggml::panelSnapshotJson;
+using agentxx_ggml::QueuePolicy;
+using agentxx_ggml::TaskQueue;
+using agentxx_ggml::TavConfig;
+using agentxx_ggml::TavConfigParse;
+using agentxx_ggml::VideoModel;
+using agentxx_ggml::estimateModelBytes;
+
+/// 假引擎：记录每次加载拿到的声明，可让第一次加载停在等待条件上等另一个线程
+struct FakeEngines {
+    std::mutex              mutex;
+    std::condition_variable cv;
+    std::vector<int32_t>    llmContexts; ///< 每次 loadLlm 看到的 context 值
+    bool                    gateEnabled = false;
+    bool                    gateEntered = false;
+    bool                    gateRelease = false;
+    std::atomic<int>        activeLoads{0};
+    std::atomic<int>        maxActiveLoads{0};
+
+    struct StubLlm : LlmModel {
+        bool generate(
+            const agentxx_ggml::LlmRequest&,
+            agentxx_ggml::LlmResult&,
+            const agentxx_ggml::CancelCheck&,
+            std::string&
+        ) override {
+            return true;
+        }
+    };
+    struct StubImage : ImageModel {
+        bool generate(
+            const agentxx_ggml::ImageRequest&,
+            agentxx_ggml::ImageResult&,
+            const agentxx_ggml::CancelCheck&,
+            std::string&
+        ) override {
+            return true;
+        }
+    };
+
+    void enterLoad(const ModelSpec& spec) {
+        const int now = activeLoads.fetch_add(1) + 1;
+        int       expected = maxActiveLoads.load();
+        while (now > expected && !maxActiveLoads.compare_exchange_weak(expected, now)) {
+        }
+        std::unique_lock<std::mutex> lock(mutex);
+        llmContexts.push_back(spec.context);
+        if (gateEnabled && !gateEntered) {
+            gateEntered = true;
+            cv.notify_all();
+            cv.wait(lock, [this] { return gateRelease; });
+        }
+    }
+
+    EngineSet make() {
+        EngineSet set;
+        set.loadLlm = [this](const ModelSpec& spec, std::string&) -> std::unique_ptr<LlmModel> {
+            enterLoad(spec);
+            activeLoads.fetch_sub(1);
+            return std::make_unique<StubLlm>();
+        };
+        set.loadImage = [this](const ModelSpec& spec, std::string&) -> std::unique_ptr<ImageModel> {
+            enterLoad(spec);
+            activeLoads.fetch_sub(1);
+            return std::make_unique<StubImage>();
+        };
+        return set;
+    }
+};
+
+ModelSpec makeLlmSpec(const std::string& name, int32_t context = 1024) {
+    ModelSpec spec;
+    spec.name    = name;
+    spec.engine  = EngineKind::LlamaCpp;
+    spec.kind    = ModelKind::Text;
+    spec.path    = "fake.gguf";
+    spec.context = context;
+    return spec;
+}
+
+bool waitUntil(const std::function<bool()>& pred, int timeoutMs = 5000) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (pred()) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return pred();
+}
+
+void testConfigParse() {
+    // audio 模型没写 task: 按 kind 推断 (TTS 用 tts, 其余 asr)
+    const std::string text = R"({
+        "models": [
+            {"name": "speaker", "engine": "audio-cpp", "kind": "tts", "path": "tts-dir"},
+            {"name": "listener", "engine": "audio-cpp", "path": "asr-dir"},
+            {"name": "writer", "engine": "llama-cpp", "path": "llm.gguf",
+             "args": {"ctx-size": 4096, "temp": 0.5, "unknown-arg": 1}},
+            {"name": "dup", "engine": "llama-cpp", "path": "a.gguf"},
+            {"name": "dup", "engine": "llama-cpp", "path": "b.gguf", "estimated_mb": 12}
+        ],
+        "devices": {"threads": 4}
+    })";
+    const TavConfigParse parsed = parseTavConfig(text);
+    XX_TEST_EXPECT_EQ(parsed.config.models.size(), size_t{4});
+    if (parsed.config.models.size() >= 4) {
+        XX_TEST_EXPECT_EQ(parsed.config.models[0].task, std::string{"tts"});
+        XX_TEST_EXPECT_EQ(parsed.config.models[1].task, std::string{"asr"});
+        XX_TEST_EXPECT_EQ(parsed.config.models[2].context, 4096);
+        XX_TEST_EXPECT_TRUE(parsed.config.models[2].temperature > 0.49f);
+        // 同名条目后者胜出
+        XX_TEST_EXPECT_EQ(parsed.config.models[3].path, std::string{"b.gguf"});
+        XX_TEST_EXPECT_TRUE(parsed.config.models[3].estimatedBytes > 0);
+    }
+    bool sawUnknownArg = false;
+    bool sawDuplicate = false;
+    for (const auto& warning : parsed.errors) {
+        if (warning.find("unknown-arg") != std::string::npos) {
+            sawUnknownArg = true;
+        }
+        if (warning.find("declared twice") != std::string::npos) {
+            sawDuplicate = true;
+        }
+    }
+    XX_TEST_EXPECT_TRUE(sawUnknownArg);
+    XX_TEST_EXPECT_TRUE(sawDuplicate);
+    XX_TEST_EXPECT_EQ(parsed.config.devices.threads, 4);
+
+    // 叠加挂载覆盖: 同名覆盖不告警，新模型追加
+    const TavConfigParse merged = mergeTavConfig(
+        parsed.config,
+        R"({"models": [{"name": "writer", "engine": "llama-cpp", "path": "new.gguf"},
+                       {"name": "extra", "engine": "llama-cpp", "path": "x.gguf"}]})"
+    );
+    XX_TEST_EXPECT_EQ(merged.config.models.size(), size_t{5});
+    XX_TEST_EXPECT_EQ(merged.errors.size(), size_t{0});
+    const ModelSpec* writer = merged.config.find("writer");
+    XX_TEST_EXPECT_TRUE(writer != nullptr);
+    if (writer != nullptr) {
+        XX_TEST_EXPECT_EQ(writer->path, std::string{"new.gguf"});
+    }
+}
+
+void testEstimateModelBytes() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "agentxx-ggml-runtime-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path    weightPath = dir / "weights.gguf";
+    const std::string payload(2048, 'x');
+    {
+        std::ofstream out(weightPath, std::ios::binary);
+        out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+    }
+
+    ModelSpec spec = makeLlmSpec("relative");
+    spec.path      = "weights.gguf";
+    // 相对路径按 baseDir 补全后才量得到大小
+    XX_TEST_EXPECT_EQ(estimateModelBytes(spec, dir.string()), int64_t{2048});
+
+    // estimated_mb 优先于文件大小
+    spec.estimatedBytes = 5LL * 1024 * 1024;
+    XX_TEST_EXPECT_EQ(estimateModelBytes(spec, dir.string()), int64_t{5 * 1024 * 1024});
+
+    fs::remove_all(dir, ec);
+}
+
+void testModelPoolAcquireAndReplace() {
+    FakeEngines fake;
+    TavConfig   config;
+    config.memory.ramBudgetBytes = 4LL * 1024 * 1024 * 1024;
+    config.memory.reserveBytes   = 1;
+    config.models.push_back(makeLlmSpec("m", 111));
+    ModelPool  pool(config, fake.make(), "");
+    std::string error;
+
+    auto* first = pool.acquire("m", error);
+    XX_TEST_EXPECT_TRUE(first != nullptr);
+    if (first == nullptr) {
+        return;
+    }
+    pool.release(first);
+    XX_TEST_EXPECT_EQ(fake.llmContexts.size(), size_t{1});
+
+    // 空闲时换声明：立即卸载，下次加载用新声明
+    const bool unloaded = pool.replaceModelSpec(makeLlmSpec("m", 222));
+    XX_TEST_EXPECT_TRUE(unloaded);
+    auto* second = pool.acquire("m", error);
+    XX_TEST_EXPECT_TRUE(second != nullptr);
+    if (second != nullptr) {
+        pool.release(second);
+    }
+    XX_TEST_EXPECT_EQ(fake.llmContexts.size(), size_t{2});
+    if (fake.llmContexts.size() >= 2) {
+        XX_TEST_EXPECT_EQ(fake.llmContexts[1], 222);
+    }
+
+    // 正在被任务使用时：保留旧实例，新声明等释放后生效
+    auto* busy = pool.acquire("m", error);
+    XX_TEST_EXPECT_TRUE(busy != nullptr);
+    const bool unloadedBusy = pool.replaceModelSpec(makeLlmSpec("m", 333));
+    XX_TEST_EXPECT_FALSE(unloadedBusy);
+    const std::vector<ModelState> states = pool.states();
+    XX_TEST_EXPECT_EQ(states.size(), size_t{1});
+    if (!states.empty()) {
+        XX_TEST_EXPECT_TRUE(states[0].resident);
+        XX_TEST_EXPECT_EQ(states[0].refs, 1);
+    }
+    pool.release(busy);
+    XX_TEST_EXPECT_TRUE(pool.unloadIfIdle("m"));
+    auto* third = pool.acquire("m", error);
+    XX_TEST_EXPECT_TRUE(third != nullptr);
+    if (third != nullptr) {
+        pool.release(third);
+    }
+    XX_TEST_EXPECT_EQ(fake.llmContexts.size(), size_t{3});
+    if (fake.llmContexts.size() >= 3) {
+        XX_TEST_EXPECT_EQ(fake.llmContexts[2], 333);
+    }
+    pool.unloadAll();
+}
+
+void testModelPoolConcurrentAcquire() {
+    FakeEngines fake;
+    fake.gateEnabled = true;
+    TavConfig config;
+    config.memory.ramBudgetBytes = 4LL * 1024 * 1024 * 1024;
+    config.memory.reserveBytes   = 1;
+    config.models.push_back(makeLlmSpec("shared", 100));
+    ModelPool  pool(config, fake.make(), "");
+    std::string error1;
+    std::string error2;
+    agentxx_ggml::ResidentModel* first  = nullptr;
+    agentxx_ggml::ResidentModel* second = nullptr;
+
+    std::thread t1([&] { first = pool.acquire("shared", error1); });
+    {
+        std::unique_lock<std::mutex> lock(fake.mutex);
+        fake.cv.wait(lock, [&] { return fake.gateEntered; });
+    }
+    std::thread t2([&] { second = pool.acquire("shared", error2); });
+    // 第二个 acquire 应当等第一次加载完成，而不是自己再加载一份
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    XX_TEST_EXPECT_EQ(fake.llmContexts.size(), size_t{1});
+    {
+        std::lock_guard<std::mutex> lock(fake.mutex);
+        fake.gateRelease = true;
+    }
+    fake.cv.notify_all();
+    t1.join();
+    t2.join();
+    XX_TEST_EXPECT_TRUE(first != nullptr);
+    XX_TEST_EXPECT_TRUE(second != nullptr);
+    if (first != nullptr && second != nullptr) {
+        XX_TEST_EXPECT_TRUE(first == second);
+    }
+    XX_TEST_EXPECT_EQ(fake.llmContexts.size(), size_t{1});
+    XX_TEST_EXPECT_EQ(fake.maxActiveLoads.load(), 1);
+    const std::vector<ModelState> states = pool.states();
+    if (!states.empty()) {
+        XX_TEST_EXPECT_EQ(states[0].refs, 2);
+    }
+    if (first != nullptr) {
+        pool.release(first);
+    }
+    if (second != nullptr) {
+        pool.release(second);
+    }
+    pool.unloadAll();
+}
+
+void testTaskQueueWaitRemovesPending() {
+    FakeEngines fake;
+    TavConfig   config;
+    config.memory.ramBudgetBytes = 4LL * 1024 * 1024 * 1024;
+    config.memory.reserveBytes   = 1;
+    config.models.push_back(makeLlmSpec("m"));
+    ModelPool pool(config, fake.make(), "");
+    QueuePolicy policy;
+    policy.maxPending       = 4;
+    policy.defaultTimeoutMs = 600000;
+    TaskQueue queue(pool, policy, agentxx_ggml::LogFn{});
+    queue.start();
+
+    std::string error;
+    std::atomic<bool> firstStarted{false};
+    std::atomic<bool> firstRelease{false};
+    auto firstFn = [&](agentxx_ggml::ResidentModel&, const agentxx_ggml::CancelCheck&, JobOutcome& out) {
+        firstStarted.store(true);
+        while (!firstRelease.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        out.ok     = true;
+        out.output = "first";
+    };
+    const JobTicket firstTicket = queue.submit("first", "m", firstFn, error);
+    XX_TEST_EXPECT_TRUE(firstTicket.future.valid());
+    XX_TEST_EXPECT_TRUE(waitUntil([&] { return firstStarted.load(); }));
+
+    // 等超时的排队任务：超时后立即从队列摘掉，不再占位置也不执行任务体
+    std::atomic<bool> pendingRan{false};
+    auto pendingFn = [&](agentxx_ggml::ResidentModel&, const agentxx_ggml::CancelCheck&, JobOutcome& out) {
+        pendingRan.store(true);
+        out.ok = true;
+    };
+    const JobTicket pendingTicket = queue.submit("pending", "m", pendingFn, error);
+    XX_TEST_EXPECT_TRUE(pendingTicket.future.valid());
+    XX_TEST_EXPECT_TRUE(waitUntil([&] { return queue.state().pending == 1; }));
+
+    const JobOutcome timedOut = queue.wait(pendingTicket, 30);
+    XX_TEST_EXPECT_TRUE(timedOut.canceled);
+    XX_TEST_EXPECT_TRUE(timedOut.error.find("timed out") != std::string::npos);
+    XX_TEST_EXPECT_EQ(queue.state().pending, 0);
+    XX_TEST_EXPECT_FALSE(pendingRan.load());
+    const JobOutcome promised = pendingTicket.future.get();
+    XX_TEST_EXPECT_TRUE(promised.canceled);
+
+    firstRelease.store(true, std::memory_order_release);
+    const JobOutcome firstDone = firstTicket.future.get();
+    XX_TEST_EXPECT_TRUE(firstDone.ok);
+
+    // 已置位取消的排队任务：轮到它时直接按取消结束，不执行任务体
+    std::atomic<bool> secondStarted{false};
+    std::atomic<bool> secondRelease{false};
+    auto secondFn = [&](agentxx_ggml::ResidentModel&, const agentxx_ggml::CancelCheck&, JobOutcome& out) {
+        secondStarted.store(true);
+        while (!secondRelease.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        out.ok = true;
+    };
+    const JobTicket secondTicket = queue.submit("second", "m", secondFn, error);
+    XX_TEST_EXPECT_TRUE(waitUntil([&] { return secondStarted.load(); }));
+    std::atomic<bool> droppedRan{false};
+    auto droppedFn = [&](agentxx_ggml::ResidentModel&, const agentxx_ggml::CancelCheck&, JobOutcome& out) {
+        droppedRan.store(true);
+        out.ok = true;
+    };
+    const JobTicket droppedTicket = queue.submit("dropped", "m", droppedFn, error);
+    XX_TEST_EXPECT_TRUE(waitUntil([&] { return queue.state().pending == 1; }));
+    droppedTicket.cancel->store(true);
+    secondRelease.store(true, std::memory_order_release);
+    const JobOutcome droppedOutcome = droppedTicket.future.get();
+    XX_TEST_EXPECT_TRUE(droppedOutcome.canceled);
+    XX_TEST_EXPECT_FALSE(droppedRan.load());
+    const JobOutcome secondDone = secondTicket.future.get();
+    XX_TEST_EXPECT_TRUE(secondDone.ok);
+    queue.stop();
+}
+
+void testPanelSnapshotRoundTrip() {
+    FakeEngines fake;
+    TavConfig   config;
+    config.memory.ramBudgetBytes = 2LL * 1024 * 1024 * 1024;
+    config.memory.reserveBytes   = 1;
+    ModelSpec spec               = makeLlmSpec("panel-model", 2048);
+    spec.estimatedBytes          = 12LL * 1024 * 1024;
+    spec.path                    = "panel.gguf";
+    config.models.push_back(spec);
+    ModelPool pool(config, fake.make(), "");
+    QueuePolicy policy;
+    TaskQueue queue(pool, policy, agentxx_ggml::LogFn{});
+    PanelHardware hardware;
+    hardware.backend = "cpu";
+    hardware.device  = 0;
+    hardware.options.push_back(agentxx_ggml::PanelDeviceOption{"cpu", 0, "CPU"});
+    const std::vector<std::string> errors = {"model 'x': ignored"};
+    const PanelSnapshot snapshot = buildPanelSnapshot(
+        config.models,
+        config.memory,
+        config.devices,
+        hardware,
+        pool,
+        queue,
+        errors
+    );
+    XX_TEST_EXPECT_EQ(snapshot.models.size(), size_t{1});
+    if (!snapshot.models.empty()) {
+        XX_TEST_EXPECT_EQ(snapshot.models[0].name, std::string{"panel-model"});
+        XX_TEST_EXPECT_TRUE(snapshot.models[0].estimatedMb > 11.9);
+        XX_TEST_EXPECT_EQ(snapshot.models[0].state, std::string{"unloaded"});
+    }
+    XX_TEST_EXPECT_EQ(snapshot.configErrors.size(), size_t{1});
+
+    const std::string json = panelSnapshotJson(snapshot);
+    PanelSnapshot     parsed;
+    XX_TEST_EXPECT_TRUE(parsePanelSnapshot(json, parsed));
+    XX_TEST_EXPECT_EQ(parsed.models.size(), size_t{1});
+    if (!parsed.models.empty()) {
+        XX_TEST_EXPECT_EQ(parsed.models[0].name, std::string{"panel-model"});
+        XX_TEST_EXPECT_EQ(parsed.models[0].engine, std::string{"llama-cpp"});
+        XX_TEST_EXPECT_TRUE(parsed.models[0].estimatedMb > 11.9);
+    }
+    XX_TEST_EXPECT_EQ(parsed.configErrors.size(), size_t{1});
+    const auto items = panelItemsOf(parsed, true);
+    XX_TEST_EXPECT_TRUE(!items.empty());
+    XX_TEST_EXPECT_TRUE(!panelItemsOf(parsed, false).empty());
+}
+
+} // namespace
+
+asio::awaitable<TestResult> run_ggml_runtime_tests() {
+    g_ggml_passed = 0;
+    g_ggml_failed = 0;
+
+    testConfigParse();
+    testEstimateModelBytes();
+    testModelPoolAcquireAndReplace();
+    testModelPoolConcurrentAcquire();
+    testTaskQueueWaitRemovesPending();
+    testPanelSnapshotRoundTrip();
+
+    co_return TestResult{g_ggml_passed, g_ggml_failed};
+}
+
+} // namespace test
+} // namespace agentxx

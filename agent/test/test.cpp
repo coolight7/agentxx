@@ -105,6 +105,7 @@
 #include "agentxx-test/plugin/test_plugin_broadcast.h"
 #include "agentxx-test/plugin/test_plugin_feature.h"
 #include "agentxx-test/plugin/test_paddle_ocr.h"
+#include "agentxx-test/plugin/test_ggml_runtime.h"
 #include "agentxx-test/plugin/test_plugin_point.h"
 #include "agentxx-test/plugin/test_plugin_net.h"
 #include "agentxx-test/plugin/test_plugin_dispatch.h"
@@ -626,6 +627,7 @@ int main(int argn, char** argv) {
                 co_await run("paddle_ocr", agentxx::test::run_paddle_ocr_tests);
         co_await run("plugin_point", agentxx::test::run_plugin_point_tests);
         co_await run("plugin_net", agentxx::test::run_plugin_net_tests);
+        co_await run("ggml_runtime", agentxx::test::run_ggml_runtime_tests);
                 co_await run("plugin_broadcast", agentxx::test::run_plugin_broadcast_tests);
                 co_await run("plugin_dispatch", agentxx::test::run_plugin_dispatch_tests);
                 co_await run("plugin_executor", agentxx::test::run_plugin_executor_tests);
