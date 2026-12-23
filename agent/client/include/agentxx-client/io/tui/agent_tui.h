@@ -415,11 +415,13 @@ public:
     /// (成功则关闭弹窗, 失败保留弹窗并提示 —— 链接可直接拖选复制)
     void openUpdateNotice(std::string latestTag, std::string url);
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 测试辅助: 当前 toast 提示文本 (空 = 无提示)
     /// - toastText_ 为 UI 线程独占状态, 仅供单线程测试读取
     std::string_view toastText() const {
         return toastText_;
     }
+#endif
 
     /// 刷新组件共享上下文的帧快照 (UI 线程; 帧循环每帧调用一次)
     ///

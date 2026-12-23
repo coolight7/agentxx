@@ -172,19 +172,6 @@ bool PendingInputsOverlay::handleClick(const Mouse& mouse) {
     return true;
 }
 
-ftxui::Box PendingInputsOverlay::boxOf(HitInfo::Kind kind, std::string_view itemId) const {
-    for (const auto& entry : hits_.entries()) {
-        if (entry.payload.kind != kind) {
-            continue;
-        }
-        if (!itemId.empty() && entry.payload.itemId != itemId) {
-            continue;
-        }
-        return *entry.box;
-    }
-    return agentxx::client::kNoBox;
-}
-
 // ---------------------------------------------------------------------------
 // ContextOverlay
 // ---------------------------------------------------------------------------
@@ -265,6 +252,7 @@ std::vector<ScrollItem> ContextOverlay::buildItems() {
     return items;
 }
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
 std::vector<ftxui::Box> ContextOverlay::headerBoxes() const {
     // 由 Scrollable 上一帧的可见子项区域反推各消息折叠头的屏幕区域 (载荷 =
     // 消息下标): 未被布局的子项 (视口外) 区域为空, 点击不会误命中
@@ -282,6 +270,7 @@ std::vector<ftxui::Box> ContextOverlay::headerBoxes() const {
     }
     return boxes;
 }
+#endif
 
 size_t ContextOverlay::headerMessageAt(int x, int y) const {
     // 命中判定用 Scrollable 上一帧的可见子项区域 (与用户当前看到的屏幕内容

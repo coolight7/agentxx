@@ -35,6 +35,7 @@ public:
     bool           OnEvent(ftxui::Event event) override;
     ftxui::Element OnRender() override;
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 测试辅助: 选中项下标 (-1 = 无)
     int selectedIndex() const {
         return list_.selectedIndex();
@@ -42,6 +43,7 @@ public:
 
     /// 测试辅助: 当前条目 id 列表 (首次调用前需先渲染一次)
     std::vector<std::string> itemIds() const;
+#endif
 
     /// 顶部固定条目「添加模型配置」的条目 id
     static constexpr std::string_view kAddModelId = "model/add";

@@ -75,6 +75,7 @@ KeybindListOverlay::KeybindListOverlay(TUICtx& ctx) :
     Add(scrollable_);
 }
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
 size_t KeybindListOverlay::keybindCount() const {
     if (!ctx_.pluginManager) {
         return 0;
@@ -82,6 +83,7 @@ size_t KeybindListOverlay::keybindCount() const {
     auto snapshot = ctx_.pluginManager->uiRegistrySnapshot();
     return snapshot ? snapshot->keybinds.size() : 0;
 }
+#endif
 
 void KeybindListOverlay::ensureItems() {
     const auto& theme = *ctx_.theme;

@@ -24,8 +24,10 @@ public:
     bool           OnEvent(ftxui::Event event) override;
     ftxui::Element OnRender() override;
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 测试辅助: 当前已注册的键位条目数 (不含冲突段; 0 表示无注册)
     size_t keybindCount() const;
+#endif
 
 private:
 

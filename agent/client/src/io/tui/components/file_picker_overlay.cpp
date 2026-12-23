@@ -26,7 +26,9 @@ FilePickerOverlay::FilePickerOverlay(
     std::string                         initialDir
 ) :
     ctx_(ctx),
-    capability_(std::move(capability)) {
+    imageInput_(capability.imageInput),
+    audioInput_(capability.audioInput),
+    videoInput_(capability.videoInput) {
     // 不按模型能力过滤后缀: 格式转换与取舍由 agent 侧的插件决定
     // (`agentxx.agent.media.prepare`), 客户端只按扩展名表判断"是不是媒体文件"
 
@@ -491,6 +493,7 @@ const FilePickerOverlay::TabState& FilePickerOverlay::currentTab() const {
     return (activeTab_ == PickerTab::Local) ? localTab_ : serverTab_;
 }
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
 ftxui::Box FilePickerOverlay::hitBox(std::string_view id) const {
     for (const auto& entry : hits_.entries()) {
         if (entry.payload.id == id) {
@@ -507,6 +510,7 @@ ftxui::Box FilePickerOverlay::itemBox(size_t index) const {
 ftxui::Box FilePickerOverlay::tabButtonBox(bool serverTab) const {
     return hitBox(serverTab ? kServerTabHitId : kLocalTabHitId);
 }
+#endif
 
 Element FilePickerOverlay::OnRender() {
     const auto& theme         = *ctx_.theme;
@@ -522,9 +526,9 @@ Element FilePickerOverlay::OnRender() {
         "picker.title",
         fmt::format(
             "{}{}{}",
-            capability_.imageInput ? std::string(tr("picker.image")) : "",
-            capability_.audioInput ? std::string(tr("picker.audio")) : "",
-            capability_.videoInput ? std::string(tr("picker.video")) : ""
+            imageInput_ ? std::string(tr("picker.image")) : "",
+            audioInput_ ? std::string(tr("picker.audio")) : "",
+            videoInput_ ? std::string(tr("picker.video")) : ""
         )
     );
 

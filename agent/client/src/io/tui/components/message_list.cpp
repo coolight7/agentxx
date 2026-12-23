@@ -876,10 +876,12 @@ size_t MessageListComponent::nextUserMessageIndex() const {
     return kNoMessageIndex;
 }
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
 ftxui::Box MessageListComponent::navButtonBox(NavButton button) const {
     const size_t index = static_cast<size_t>(button);
     return index < kNavButtonCount ? navStrip_->boxes[index] : kNoBox;
 }
+#endif
 
 // ---------------------------------------------------------------------------
 // 流式末尾 Think 折叠/展开
@@ -2513,6 +2515,7 @@ void MessageListComponent::appendDecorItems(
     }
 }
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
 ftxui::Box MessageListComponent::retryButtonBox() const {
     // 测试辅助: banner 命中表仅登记 [重试] 按钮一项
     const auto& entries = bannerHits_.entries();
@@ -2521,6 +2524,7 @@ ftxui::Box MessageListComponent::retryButtonBox() const {
     }
     return *entries.front().box;
 }
+#endif
 
 bool MessageListComponent::handleRetryClick(const Mouse& mouse) {
     if (bannerHits_.findClick(mouse) == nullptr) {
@@ -2726,6 +2730,7 @@ void MessageListComponent::clearInterruptUiState() {
     interruptView_.clear();
 }
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
 size_t MessageListComponent::interruptEstimate(size_t msgIndex, int width) const {
     // 取实时快照 (测试辅助路径: 不依赖上一帧 frameState 的刷新时机)
     auto st = ctx_.state ? ctx_.state->readSnapshot() : ctx_.frameState;
@@ -2736,5 +2741,6 @@ size_t MessageListComponent::interruptEstimate(size_t msgIndex, int width) const
     // 中断块本身 + 末尾的附件列表 (中断消息不可折叠, 带附件时总是列表)
     return interruptView_.estimate(msg, width) + attachmentListLinesOf(msg);
 }
+#endif
 
 } // namespace agentxx::client

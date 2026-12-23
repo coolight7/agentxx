@@ -41,8 +41,10 @@ public:
     ftxui::Element OnRender() override;
     bool           OnEvent(ftxui::Event event) override;
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 测试辅助: 指定命中项的屏幕区域 (未渲染时为空区域)
     ftxui::Box hitBox(std::string_view id) const;
+#endif
 
     /// 命中 id (供测试与事件处理引用)
     static constexpr std::string_view kModelHitId    = "status/model";

@@ -114,6 +114,7 @@ void ModelSelectorOverlay::buildItems() {
     }
 }
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
 std::vector<std::string> ModelSelectorOverlay::itemIds() const {
     std::vector<std::string> out;
     for (const auto& item : list_.items()) {
@@ -121,6 +122,7 @@ std::vector<std::string> ModelSelectorOverlay::itemIds() const {
     }
     return out;
 }
+#endif
 
 Element ModelSelectorOverlay::OnRender() {
     const auto& theme      = *ctx_.theme;
@@ -685,6 +687,7 @@ void ModelConfigOverlay::submitForm() {
     requestClose();
 }
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
 void ModelConfigOverlay::setControlText(std::string_view id, std::string textValue) {
     auto& state       = form_.ensure(id);
     state.initialized = true;
@@ -704,6 +707,7 @@ void ModelConfigOverlay::cancelByTest() {
     requestClose();
     flushClose();
 }
+#endif
 
 namespace {
 

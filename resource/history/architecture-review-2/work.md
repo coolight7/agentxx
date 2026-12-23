@@ -1291,10 +1291,27 @@
 - 验证（M-1）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
   -f boundaries tui_settings tui_input tui_interrupt tui_context_overlay tui_stream
   tui_surface ui_snapshot tui_ui_items ui_items tui_model` 全绿（4039 通过）。
-- 未完成（转入后续批次或另开任务）：M-12 其余（测试辅助入口与扩展名表）、N-1
-  （`renderItemRows` 拆分）、O-1。
+- 测试辅助入口收进编译开关与死代码清理（M-12 其余）：测试目标在
+  `agent/test/CMakeLists.txt` 定义 `AGENTXX_TUI_TEST_ACCESS`，正式构建没有这个宏。TUI 组件头里
+  只供测试使用的声明与对应定义包进 `#ifdef AGENTXX_TUI_TEST_ACCESS`：
+  `AgentTui::toastText`、`BannerArtComponent::frameIndex`、`InputComponent` 的三个命中框与
+  私有 `hitBox`、`InterruptView::formState`、`MessageListComponent` 的约 20 个测试查询方法、
+  `ContextOverlay::headerBoxes`、`FilePickerOverlay` 的 `itemBox` / `tabButtonBox` / `hitBox`、
+  `KeybindListOverlay::keybindCount`、`LogMenuOverlay` / `ModelSelectorOverlay` /
+  `SessionSelectorOverlay` / `SettingsOverlay` 的 `selectedIndex` 等查询方法、
+  `ModelConfigOverlay` 的 `items` / `setControlText` / `errorText` / `focusedControlId` /
+  `submitByTest` / `cancelByTest`、`ModelSelectorOverlay::itemIds`、
+  `UpdateNoticeOverlay::downloadButtonBox`、`StatusBarComponent::hitBox`（及只供它使用的
+  `findEntry`）。删掉无调用的 `InputComponent::attachmentDeleteBox` 与
+  `PendingInputsOverlay::boxOf`。`FilePickerOverlay` 不再保存整个 `ModelCapabilityInfo` 成员，
+  改存 `imageInput_` / `audioInput_` / `videoInput_` 三个布尔（只在弹窗标题文字使用）。
+- 验证（M-12 其余）：`windows_debug_build.bat --quick all` 通过（正式客户端构建与测试目标
+  都编译）；`agentxx_test --log-level warn -f boundaries tui_settings tui_input tui_interrupt
+  tui_context_overlay tui_surface tui_stream tui_model ui_snapshot tui_ui_items ui_items
+  tui_widget tui_scroll client_plugins` 全绿（6930 通过）。
+- 未完成（转入后续批次或另开任务）：N-1（`renderItemRows` 拆分）、O-1。
   （M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完；O-2、O-8、O-4、M-2、L-1、
-  L-3、M-1 本次完成。）
+  L-3、M-1、M-12 本次完成。）
 
 ### 第 6 批：插件群与 benchmark
 

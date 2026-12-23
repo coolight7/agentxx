@@ -35,8 +35,10 @@ public:
     bool           OnEvent(ftxui::Event event) override;
     ftxui::Element OnRender() override;
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 测试辅助: 上一帧 [ 前往下载 ] 按钮的屏幕区域 (未渲染时为空区域)
     ftxui::Box downloadButtonBox() const;
+#endif
 
 private:
 

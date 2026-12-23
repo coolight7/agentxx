@@ -37,6 +37,7 @@ public:
     bool           OnEvent(ftxui::Event event) override;
     ftxui::Element OnRender() override;
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 表单控件项 (测试辅助: 断言字段构成)
     const std::vector<pluginxx::ui::Item>& items() const {
         return formItems_;
@@ -59,6 +60,7 @@ public:
     bool submitByTest();
     /// 测试辅助: 取消按钮命中 (等价点击 [ 取消 ])
     void cancelByTest();
+#endif
 
     /// 控件 id (供外部/测试引用)
     static constexpr std::string_view kNameId             = "name";

@@ -38,6 +38,7 @@ public:
     bool           OnEvent(ftxui::Event event) override;
     ftxui::Element OnRender() override;
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 测试辅助: 选中项下标 (-1 = 无)
     int selectedIndex() const {
         return list_.selectedIndex();
@@ -52,6 +53,7 @@ public:
     const std::string& renameText() const {
         return renameText_;
     }
+#endif
 
 private:
 

@@ -27,9 +27,11 @@ public:
     bool           OnEvent(ftxui::Event event) override;
     ftxui::Element OnRender() override;
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 测试辅助: 最近一次渲染各消息折叠头的可见命中区域
     /// (与 msgs 索引对应; 视口外为空 Box; 供测试模拟点击折叠/展开)
     std::vector<ftxui::Box> headerBoxes() const;
+#endif
 
 private:
 

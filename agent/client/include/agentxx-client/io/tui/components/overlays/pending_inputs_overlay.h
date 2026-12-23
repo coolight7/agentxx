@@ -51,9 +51,6 @@ private:
     /// 处理左键释放命中 (返回是否处理)
     bool handleClick(const ftxui::Mouse& mouse);
 
-    /// 测试辅助: 取指定命中项的屏幕区域 (不存在返回空区域)
-    ftxui::Box boxOf(HitInfo::Kind kind, std::string_view itemId = {}) const;
-
     TUICtx&                          ctx_;
     std::function<void()>            onClear_;
     std::function<void(std::string)> onDeleteItem_;

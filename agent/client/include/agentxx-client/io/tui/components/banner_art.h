@@ -61,10 +61,12 @@ public:
     /// - true 时 banner 元素不可跨帧缓存: 缓存的旧元素是不会推进的静止帧
     bool animating() const;
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 测试辅助: 当前帧序号 (0 = 首帧 "+")
     size_t frameIndex() const {
         return frame_;
     }
+#endif
 
 private:
 

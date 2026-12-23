@@ -40,11 +40,13 @@ public:
     bool           OnEvent(ftxui::Event event) override;
     ftxui::Element OnRender() override;
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 测试辅助: 上一帧第 index 目录条目的命中区域 (未渲染时为空区域)
     ftxui::Box itemBox(size_t index) const;
 
     /// 测试辅助: 上一帧 "本地" / "服务端" 标签页按钮命中区域 (未渲染时为空区域)
     ftxui::Box tabButtonBox(bool serverTab) const;
+#endif
 
 private:
 
@@ -124,11 +126,15 @@ private:
     /// 从条目命中 id 解析条目下标 (不属于该 tab 或格式错误返回 -1)
     static int itemIndexOfHitId(PickerTab tab, std::string_view hitId);
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 取指定命中 id 的屏幕区域 (未渲染时为空区域)
     ftxui::Box hitBox(std::string_view id) const;
+#endif
 
     TUICtx&                                              ctx_;
-    agentxx::agent::ModelCapabilityInfo                  capability_;
+    bool                                                 imageInput_ = false;
+    bool                                                 audioInput_ = false;
+    bool                                                 videoInput_ = false;
     PickerTab                                            activeTab_ = PickerTab::Local;
     TabState                                             localTab_;
     TabState                                             serverTab_;

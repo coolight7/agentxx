@@ -176,9 +176,11 @@ public:
         return hits_;
     }
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 测试辅助/外部查询: 指定消息的表单状态副本 (必要时按描述惰性初始化;
     /// 非中断消息或已处理的消息返回默认值)
     FormState formState(size_t msgIndex);
+#endif
 
 private:
 

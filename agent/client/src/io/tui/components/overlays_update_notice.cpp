@@ -122,6 +122,7 @@ void UpdateNoticeOverlay::activateDownload() {
     }
 }
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
 ftxui::Box UpdateNoticeOverlay::downloadButtonBox() const {
     for (const auto& entry : hits_.entries()) {
         if (std::string_view{entry.payload.id} == kDownloadHitId) {
@@ -130,5 +131,6 @@ ftxui::Box UpdateNoticeOverlay::downloadButtonBox() const {
     }
     return agentxx::client::kNoBox;
 }
+#endif
 
 } // namespace agentxx::client

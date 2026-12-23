@@ -315,7 +315,8 @@ endif()
 if (AGENTXX_BUILD_CLIENT)
   target_link_libraries(agentxx_test PRIVATE ftxui::ftxui markdown::markdown-ui)
   # 供 test.cpp 条件注册依赖 client 的测试模块
-  target_compile_definitions(agentxx_test PRIVATE AGENTXX_BUILD_CLIENT=1)
+  # AGENTXX_TUI_TEST_ACCESS: 打开 TUI 组件头里的测试辅助方法 (正式构建不编入)
+  target_compile_definitions(agentxx_test PRIVATE AGENTXX_BUILD_CLIENT=1 AGENTXX_TUI_TEST_ACCESS=1)
 endif()
 
 # ===== 加载期 start 失败回滚用例: 测试专用插件动态库 =====

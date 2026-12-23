@@ -165,6 +165,7 @@ uint64_t InterruptView::stateVersion(const TUIMessage& msg) const {
     return state ? state->version : 0;
 }
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
 InterruptView::FormState InterruptView::formState(size_t msgIndex) {
     auto st = ctx_.state ? ctx_.state->readSnapshot() : ctx_.frameState;
     if (!st || msgIndex >= st->messages().size()) {
@@ -178,6 +179,7 @@ InterruptView::FormState InterruptView::formState(size_t msgIndex) {
     auto* state = uiStateFor(msg); // 惰性初始化 (描述声明的默认值)
     return state != nullptr ? *state : FormState{};
 }
+#endif
 
 std::string InterruptView::resolveLabel(std::string_view labelKey, std::string_view text) const {
     if (!labelKey.empty()) {

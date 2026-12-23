@@ -99,6 +99,7 @@ public:
         ctx_.postRedraw();
     }
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 测试辅助: 待发送队列计数区域的命中框 (未渲染时为空区域)
     ftxui::Box pendingCounterBox() const {
         return hitBox(kPendingCounterHitId);
@@ -113,9 +114,7 @@ public:
     ftxui::Box attachButtonBox() const {
         return hitBox(kAttachHitId);
     }
-
-    /// 测试辅助: 第 index 个附件删除按钮 [✕] 的命中框 (未渲染时为空区域)
-    ftxui::Box attachmentDeleteBox(size_t index) const;
+#endif
 
     /// 命中 id (供测试与命中处理引用)
     static constexpr std::string_view kAttachHitId         = "input/attach";
@@ -134,8 +133,10 @@ private:
 
     /// 处理左键释放命中 (返回是否处理)
     bool handleClick(const ftxui::Mouse& mouse);
-    /// 取指定命中 id 的屏幕区域 (不存在返回空区域)
+    /// 取指定命中 id 的屏幕区域 (不存在返回空区域; 测试辅助方法用)
+#ifdef AGENTXX_TUI_TEST_ACCESS
     ftxui::Box hitBox(std::string_view id) const;
+#endif
 
     TUICtx&                                      ctx_;
     Config                                       config_;

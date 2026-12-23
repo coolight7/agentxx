@@ -138,6 +138,7 @@ public:
         return scrollable_->scrollSuspended();
     }
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 测试/调参辅助: 恢复滚轮后忽略滚轮事件的时长 (0 = 关闭该行为)
     void setWheelIgnoreAfterResume(std::chrono::milliseconds d) {
         scrollable_->setWheelIgnoreAfterResume(d);
@@ -147,6 +148,7 @@ public:
     bool wheelIgnored() const {
         return scrollable_->wheelIgnored();
     }
+#endif
 
     /// 本地消息条数上限清理: 头部被移除 count 条消息后的状态同步
     /// (client 线程经 UI 动作队列调用, 帧间执行)
@@ -171,6 +173,7 @@ public:
         return scrollable_->contentWidth();
     }
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 测试辅助: 内容总高度 (行; 未测量子项按估算高度) —— 用于断言
     /// 估算算法合理性 (估算严重高估/低估会反映在总高度与滚动定位上)
     int totalHeight() const {
@@ -181,6 +184,7 @@ public:
     int scrollOffset() const {
         return scrollable_->scrollOffset();
     }
+#endif
 
     /// 主题变化后清空缓存 (颜色已过时)
     void invalidateCache();
@@ -203,6 +207,7 @@ public:
     /// (命中区域为上一帧反推的整行), 放在其后会把按钮点击当成"折叠该行消息"。
     bool handleNavButtonClick(const ftxui::Mouse& mouse);
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 测试辅助: 指定跳转按钮最近一次布局的命中区域
     /// (空 Box = 本帧未画出: 空列表 banner, 或消息区高度不足放不下该按钮)
     ftxui::Box navButtonBox(NavButton button) const;
@@ -237,14 +242,17 @@ public:
     bool collapsibleIsStream(size_t k) const {
         return k < collapsibleHits_.size() && collapsibleHits_[k].isStream;
     }
+#endif
 
     /// 加载 [重试] 按钮点击回调 (连接失败 banner; 点击重新发起连接)
     void setOnRetryClick(std::function<void()> fn) {
         onRetryClick_ = std::move(fn);
     }
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 测试辅助: 上一帧 [重试] 按钮的命中区域 (未渲染时为空区域)
     ftxui::Box retryButtonBox() const;
+#endif
 
     /// 处理 decor 按钮点击 (供 MessageListComponent::OnEvent 与外部调用):
     /// 命中 decorHits_ 后经 pluginManager->dispatchAction 投递 io 线程派发
@@ -256,6 +264,7 @@ public:
     /// 处理多模态附件行点击: 在文件管理器中定位显示对应文件
     bool handleAttachmentClick(const ftxui::Mouse& mouse);
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 测试辅助: 最近一次渲染的 decor 按钮命中区域
     const std::vector<DecorHitBox>& decorHitBoxes() const {
         return decorHits_;
@@ -270,6 +279,7 @@ public:
     size_t activeInterruptMsg() const {
         return interruptView_.activeMsg();
     }
+#endif
 
     // ---- 中断 UI 状态 (client 线程注入 / 组件内部维护) ----
 
@@ -284,11 +294,13 @@ public:
     /// 清空全部中断 UI 状态与通道映射 (消息整体替换/重连时调用)
     void clearInterruptUiState();
 
+#ifdef AGENTXX_TUI_TEST_ACCESS
     /// 测试辅助: 指定消息的中断表单状态副本 (必要时按描述惰性初始化;
     /// 非 Interrupt 消息或已处理的消息返回默认值)
     InterruptUIState interruptUiState(size_t msgIndex) {
         return interruptView_.formState(msgIndex);
     }
+#endif
 
 private:
 
