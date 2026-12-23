@@ -1326,9 +1326,22 @@
   -f boundaries ui_items tui_ui_items ui_snapshot ui_capabilities tui_settings tui_surface
   tui_input tui_interrupt tui_context_overlay tui_stream tui_scroll tui_widget tui_lazy_view
   tui_model tui_tool_header tui_sidebar client_plugins` 全绿（11049 通过）。
-- 未完成（转入后续批次或另开任务）：O-1。
+- UI 主类启动拆分（O-1）：`agent_tui.cpp` 的 `start()`（约 540 行）拆成一组私有步骤方法
+  （声明在 `agent_tui.h`）：`runUiThread`（建屏幕 → 填上下文 → 建组件 → 跑事件循环 →
+  清屏幕指针）、`setupUiContext`（`ctx_` 回调与字段）、`buildUiComponents`（消息列表 /
+  状态栏 / 侧边栏 / 输入栏与初始 Info tab）、`renderMainFrame`（主界面一帧，含帧统计与
+  控制台状态自检）、`runUiEventLoop`（主布局 / 模态容器 / toast 叠加 / Loop 与
+  `OverlayCloseFlusher`）、`handleUiEvent` / `handleUiMouse` / `handleUiKey`（全局 Ctrl+C、
+  拖选复制与 shell 命中、插件快捷键、侧边栏表单焦点、F2/F3/F4/F12、Escape 取消生成）、
+  `pumpUiFrame`（刷新快照、执行 UI 动作、排空日志、释放日志缓存）、`finishUiFrame`（释放
+  快照并补帧）；`start()` 只做运行标志、挂日志 sink、起 UI 线程、启动更新检查与动画定时器。
+  事件处理顺序与原有实现一致。
+- 验证（O-1）：`windows_debug_build.bat --quick all` 通过；`agentxx_test --log-level warn
+  -f boundaries tui_form tui_settings tui_scroll tui_stream tui_widget ui_capabilities
+  tui_surface client_plugins` 全绿（5877 通过）。
+- 未完成（转入后续批次或另开任务）：无。
   （M-6、M-7、O-3、O-7 已在第 1 批完成，M-7 余下部分本次补完；O-2、O-8、O-4、M-2、L-1、
-  L-3、M-1、M-12、N-1 本次完成。）
+  L-3、M-1、M-12、N-1、O-1 本次完成。）
 
 ### 第 6 批：插件群与 benchmark
 

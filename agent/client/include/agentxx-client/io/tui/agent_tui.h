@@ -24,6 +24,8 @@
 #include "asio/steady_timer.hpp"
 #include "fmt/format.h"
 #include "ftxui/component/component.hpp"
+#include "ftxui/component/event.hpp"
+#include "ftxui/component/mouse.hpp"
 #include "ftxui/component/screen_interactive.hpp"
 #include "markdown/text_utils.hpp"
 #include "neograph/api.h"
@@ -775,6 +777,29 @@ private:
     void enqueueUiAction(std::function<void()> fn);
 
     void postRedraw();
+
+    // ---- UI 线程启动与帧循环 (agent_tui.cpp; start() 拆出的步骤) ----
+
+    /// UI 线程主体: 建屏幕 → 填共享上下文 → 建组件 → 跑事件循环 → 清屏幕指针
+    void runUiThread();
+    /// 填充组件共享上下文 (回调与状态字段; 组件创建前调用)
+    void setupUiContext();
+    /// 创建主界面组件 (消息列表 / 状态栏 / 侧边栏 / 输入栏) 与初始 Info tab
+    void buildUiComponents();
+    /// 渲染主界面一帧 (不含模态弹层与 toast)
+    ftxui::Element renderMainFrame(bool collectFrameStats);
+    /// 组件树与 FTXUI 事件循环 (模态层 / toast 叠加 / 全局键鼠 / 每帧动作)
+    void runUiEventLoop(ftxui::ScreenInteractive& screen);
+    /// 全局事件入口 (组件未处理的事件): Ctrl+C 与鼠标走这里, 其余按键交 [handleUiKey]
+    bool handleUiEvent(ftxui::Event event, ftxui::ScreenInteractive& screen);
+    /// 全局鼠标: 拖选复制 (任何状态下生效) 与 shell 级按钮点击
+    bool handleUiMouse(const ftxui::Mouse& mouse);
+    /// 全局键盘: 插件快捷键 / 侧边栏表单焦点 / F2 F3 F4 F12 / Escape 取消生成
+    bool handleUiKey(const ftxui::Event& event);
+    /// 每帧开头: 刷新快照、执行 UI 动作、排空日志并释放日志缓存
+    void pumpUiFrame(ftxui::ScreenInteractive& screen);
+    /// 每帧结尾: 释放快照并补一次重绘 (帧期间有新请求时)
+    void finishUiFrame(ftxui::ScreenInteractive& screen, uint64_t frameBaseline);
 
     /// 打开模型选择器模态
     void openModelSelector();

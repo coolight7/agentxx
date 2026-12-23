@@ -1718,7 +1718,7 @@ agent/
 │       ├── io/
 │       │   ├── stdio/agent_stdio.cpp, stdin_reader.cpp
 │       │   └── tui/
-│       │       ├── agent_tui.cpp        # Threads and component tree lifecycle (ctor/dtor, start/stop, frame stats)
+│       │       ├── agent_tui.cpp        # Threads and component tree lifecycle (ctor/dtor, start/stop, UI context and component setup, frame loop, global key/mouse handling, frame stats)
 │       │       ├── agent_tui_endpoint.cpp # Client endpoint and request/reply (protocol, reply pairing, paging/input/retry)
 │       │       ├── agent_tui_ui_actions.cpp # UI state and action dispatch (modals/menus/sidebar tabs/language/toast/redraw)
 │       │       ├── tui_plugin_ui_adapter.cpp # Plugin UI adapter TuiPluginUiAdapter (content render cache, form state and submit, panels/visibility)

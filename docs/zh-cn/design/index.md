@@ -2515,7 +2515,7 @@ agent/
 │       ├── io/
 │       │   ├── stdio/agent_stdio.cpp, stdin_reader.cpp
 │       │   └── tui/
-│       │       ├── agent_tui.cpp        # 线程与组件树生命周期 (构造/析构, start/stop, 帧统计)
+│       │       ├── agent_tui.cpp        # 线程与组件树生命周期 (构造/析构, start/stop, 上下文与组件树构建, 帧循环与全局键鼠, 帧统计)
 │       │       ├── agent_tui_endpoint.cpp # 客户端端点与请求应答 (协议收发, 请求登记与应答配对, 分页/输入/连接重试)
 │       │       ├── agent_tui_ui_actions.cpp # 界面状态与动作分发 (弹窗/菜单/侧边栏 tab/语言/toast/重绘)
 │       │       ├── tui_plugin_ui_adapter.cpp # 插件界面适配 TuiPluginUiAdapter (内容渲染缓存, 表单状态与提交, 面板与可见性)
