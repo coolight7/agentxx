@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 namespace agentxx {
 namespace bench {
 
@@ -47,6 +49,17 @@ void benchResourceServerLongCtx(BenchReporter& reporter);
 
 /// 运行全部真实运行场景
 void benchResourceRealAll(BenchReporter& reporter);
+
+/// 资源场景清单表的一项 (模块名 / 描述 / 入口 / 是否算作聚合场景)
+struct ResourceSceneEntry {
+    const char* name;
+    const char* description;
+    void (*run)(BenchReporter&);
+    bool aggregate = true; ///< true: resource 聚合运行时按子进程逐个执行
+};
+
+/// 全部资源场景的清单 (注册、分发、聚合三处共用这一份)
+const std::vector<ResourceSceneEntry>& resourceScenes();
 
 /// 运行全部资源基准测试
 void benchResourceAll(BenchReporter& reporter);

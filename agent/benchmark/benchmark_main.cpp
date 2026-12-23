@@ -97,31 +97,11 @@ int main(int argn, char** argv) {
          "Benchmark CodeAgent cold initialization", agentxx::bench::benchCodeAgentInit},
         {"resource",
          "Benchmark memory and CPU across all resource scenes (startup/100K/200K)", agentxx::bench::benchResourceAll},
-        {"resource_stdio",
-         "Benchmark memory and CPU for in-process stdio client", agentxx::bench::benchResourceStdio,
-         true},
-        {"resource_ffi",
-         "Benchmark memory and CPU for libagentxx_shared control group", agentxx::bench::benchResourceFfi,
-         true},
-        {"resource_real_tui",
-         "Real running TUI (FTXUI loop) + in-process server, with frame timing and render bytes", agentxx::bench::benchResourceRealTui,
-         true},
-        {"resource_server_only",
-         "Real server process alone: idle drift, driven turns, disconnect reclaim", agentxx::bench::benchResourceServerOnly,
-         true},
-        {"resource_real_tui_child",
-         "Real TUI child process driven via pty + real server child process", agentxx::bench::benchResourceRealTuiChild,
-         true},
-        {"resource_plugin_attrib",
-         "Per-plugin marginal memory cost and unload reclaim", agentxx::bench::benchResourcePluginAttrib,
-         true},
-        {"resource_tui_longctx",
-         "Real TUI long-context turns with streaming replies, 7 sampling points: 100K/200K live context tokens then 20M/100M/200M/1G/2G cumulative content bytes (compaction at 500K tokens)",
-         agentxx::bench::benchResourceTuiLongCtx, true},
-        {"resource_server_longctx",
-         "Server-side only long-context turns (no TUI/client plugins), same 7 sampling points",
-         agentxx::bench::benchResourceServerLongCtx, true},
     };
+    // 资源场景子模块由同一张清单表生成 (与聚合运行、子进程分发共用)
+    for (const auto& scene : agentxx::bench::resourceScenes()) {
+        modules.push_back(BenchModule{scene.name, scene.description, scene.run, true});
+    }
 
     // 处理 --list
     for (int i = 1; i < argn; ++i) {
@@ -189,6 +169,7 @@ int main(int argn, char** argv) {
                   << (selectedModules.empty() ? "(全量)" : selectedModules.front()) << std::endl;
     }
 
+    int failedModules = 0;
     for (const auto& mod : modules) {
         if (!shouldRun(mod)) {
             continue;
@@ -198,6 +179,7 @@ int main(int argn, char** argv) {
         try {
             mod.run(reporter);
         } catch (const std::exception& e) {
+            ++failedModules;
             std::cerr << "[Error] Module " << mod.name << " threw exception: " << e.what()
                       << std::endl;
             if (failFast) {
@@ -206,6 +188,7 @@ int main(int argn, char** argv) {
                 std::_Exit(1);
             }
         } catch (...) {
+            ++failedModules;
             std::cerr << "[Error] Module " << mod.name << " threw unknown exception" << std::endl;
             if (failFast) {
                 std::cerr << "======= FAIL-FAST: aborting after " << mod.name
@@ -226,5 +209,9 @@ int main(int argn, char** argv) {
         std::cout << "========================================" << std::endl;
     }
 
+    if (failedModules > 0) {
+        std::cerr << fmt::format("[Bench] {} module(s) failed\n", failedModules);
+        return 1;
+    }
     return 0;
 }

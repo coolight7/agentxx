@@ -4,6 +4,7 @@
 // - 进程内存/CPU 采样 (见 bench_mem_probe.h) 与各容器字节估算
 // - 子进程启动/管理 (支持伪终端 PTY, 用于真实运行 TUI 子进程)
 // - 固定消息模板与 token 校准 (保证各模式负载一致, 结果可横向对比)
+// - mock LLM 服务 (两种资源基准共用)
 // - 真实进程 (agentxx server/tui) 的 yaml 配置生成 (新列表段结构)
 
 #include "bench_mem_probe.h"
@@ -16,6 +17,9 @@
 #include "asio/detached.hpp"
 #include "asio/io_context.hpp"
 #include "asio/ip/tcp.hpp"
+#include "asio/redirect_error.hpp"
+#include "asio/steady_timer.hpp"
+#include "asio/use_awaitable.hpp"
 #include "fmt/format.h"
 #include "neograph/types.h"
 #include "utilxx/http_server.h"
@@ -34,6 +38,7 @@
 #include <optional>
 #include <random>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -113,6 +118,9 @@ struct ProcessHandle {
     bool        isPty    = false;
     size_t      ptyBytes = 0; ///< 累计从伪终端读走的字节数 (渲染输出量)
     std::string outputFile;
+    /// 等待退出时记录的结果 (exited 为 true 时才有效)
+    bool        exited   = false;
+    int         exitCode = -1;
 };
 
 struct SpawnOptions {
@@ -456,6 +464,11 @@ inline bool waitChildProcess(ProcessHandle& ph, int timeoutMs = 5000) {
     DWORD res    = ::WaitForSingleObject(ph.hProcess, waitMs);
     if (res == WAIT_OBJECT_0) {
         ph.running = false;
+        ph.exited  = true;
+        DWORD code = 0;
+        if (::GetExitCodeProcess(ph.hProcess, &code)) {
+            ph.exitCode = static_cast<int>(code);
+        }
         return true;
     }
     return false;
@@ -465,6 +478,16 @@ inline bool waitChildProcess(ProcessHandle& ph, int timeoutMs = 5000) {
         pid_t res    = ::waitpid(ph.pid, &status, WNOHANG);
         if (res != 0) {
             ph.running = false;
+            ph.exited  = (res == ph.pid);
+            if (ph.exited) {
+                if (WIFEXITED(status)) {
+                    ph.exitCode = WEXITSTATUS(status);
+                } else if (WIFSIGNALED(status)) {
+                    ph.exitCode = 128 + WTERMSIG(status);
+                } else {
+                    ph.exitCode = 1;
+                }
+            }
             return true;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -660,21 +683,40 @@ inline std::filesystem::path executableDir() {
     return fs::current_path(ec);
 }
 
-/// 定位插件目录 (优先可执行同目录的 plugins/<name>, 其次 cwd/plugins/<name>)
+/// 构建时注入的 exec 目录 (CMake 的 AGENTXX_EXEC_INSTALL_PREFIX); 可用环境变量覆盖
+inline std::filesystem::path benchExecDir() {
+    namespace fs = std::filesystem;
+    if (auto v = utilxx_base::ApplicationEnv::instance().get("AGENTXX_BENCH_EXEC_DIR");
+        v && !v->empty()) {
+        return fs::path(*v);
+    }
+#ifdef AGENTXX_BENCH_EXEC_DIR
+    if (std::string_view{AGENTXX_BENCH_EXEC_DIR}.size() > 0) {
+        return fs::path{AGENTXX_BENCH_EXEC_DIR};
+    }
+#endif
+    return {};
+}
+
+/// 定位插件目录 (优先环境变量/可执行同目录, 再试构建时注入的 exec 目录)
+///
+/// 找不到时抛 `std::runtime_error`: 插件缺失时数字不可比, 不再静默换成内置路径
 inline std::string resolveBenchPluginDir(const std::string& pluginName) {
     namespace fs = std::filesystem;
     std::error_code       ec;
     std::vector<fs::path> candidates;
 
+    if (auto envDir = utilxx_base::ApplicationEnv::instance().get("AGENTXX_BENCH_PLUGINS_DIR");
+        envDir && !envDir->empty()) {
+        candidates.push_back(fs::path(*envDir) / pluginName);
+    }
     candidates.push_back(executableDir() / "plugins" / pluginName);
     candidates.push_back(fs::current_path(ec) / "plugins" / pluginName);
     candidates.push_back(fs::current_path(ec) / "exec" / "plugins" / pluginName);
-    candidates.push_back(
-        fs::current_path(ec) / "agent" / "build" / "linux-release" / "exec" / "plugins" / pluginName
-    );
-    candidates.push_back(
-        fs::current_path(ec) / "agent" / "build" / "linux-debug" / "exec" / "plugins" / pluginName
-    );
+    const auto execDir = benchExecDir();
+    if (!execDir.empty()) {
+        candidates.push_back(execDir / "plugins" / pluginName);
+    }
 
     auto hasLibFile = [](const fs::path& dir) {
         std::error_code                     ec2;
@@ -689,12 +731,20 @@ inline std::string resolveBenchPluginDir(const std::string& pluginName) {
         return false;
     };
 
+    std::string searched;
     for (const auto& c : candidates) {
+        if (searched.empty()) {
+            searched = c.string();
+        } else {
+            searched += "; " + c.string();
+        }
         if (fs::is_directory(c, ec) && hasLibFile(c)) {
             return c.string();
         }
     }
-    return "builtin://" + pluginName;
+    throw std::runtime_error(
+        fmt::format("bench plugin `{}` not found; searched: {}", pluginName, searched)
+    );
 }
 
 /// 查找 libagentxx 共享库绝对路径 (供 FFI dlopen 使用)
@@ -704,23 +754,21 @@ inline std::string findSharedLibPath() {
     std::vector<fs::path> candidates;
 
 #if XX_IS_WIN_D
-    const std::vector<std::string> libNames = {"libagentxx.dll", "agentxx.dll"};
+    const std::vector<std::string> libNames
+        = {"libagentxxd.dll", "libagentxx.dll", "agentxxd.dll", "agentxx.dll"};
 #elif XX_IS_MACOS_D || XX_IS_IOS_D
     // Mach-O 共享库后缀为 .dylib; Debug 带 d 后缀
-    const std::vector<std::string> libNames = {"libagentxx.dylib", "libagentxxd.dylib"};
+    const std::vector<std::string> libNames = {"libagentxxd.dylib", "libagentxx.dylib"};
 #else
-    const std::vector<std::string> libNames = {"libagentxx.so", "libagentxxd.so"};
+    const std::vector<std::string> libNames = {"libagentxxd.so", "libagentxx.so"};
 #endif
     auto                  exeDir = executableDir();
     auto                  cwd    = fs::current_path(ec);
-    std::vector<fs::path> dirs
-        = {exeDir,
-           cwd,
-           cwd / "exec",
-           cwd / "agent" / "build" / "linux-release" / "exec",
-           cwd / "agent" / "build" / "linux-debug" / "exec",
-           cwd / "agent" / "build" / "macos-release" / "exec",
-           cwd / "agent" / "build" / "macos-debug" / "exec"};
+    std::vector<fs::path> dirs   = {exeDir, cwd, cwd / "exec"};
+    const auto            execDir = benchExecDir();
+    if (!execDir.empty()) {
+        dirs.push_back(execDir);
+    }
     for (const auto& dir : dirs) {
         for (const auto& name : libNames) {
             candidates.push_back(dir / name);
@@ -732,7 +780,9 @@ inline std::string findSharedLibPath() {
             return c.string();
         }
     }
-    return "";
+    throw std::runtime_error(
+        fmt::format("libagentxx shared library not found in {}..", exeDir.string())
+    );
 }
 
 /// 定位 agentxx 可执行文件 (拆分模式需要真实进程)
@@ -740,26 +790,28 @@ inline std::string findAgentxxExePath() {
     namespace fs = std::filesystem;
     std::error_code ec;
 #if XX_IS_WIN_D
-    const std::string exeName = "agentxx.exe";
+    const std::vector<std::string> exeNames = {"agentxxd.exe", "agentxx.exe"};
 #else
-    const std::string exeName = "agentxx";
+    const std::vector<std::string> exeNames = {"agentxxd", "agentxx"};
 #endif
-    auto                  exeDir     = executableDir();
-    auto                  cwd        = fs::current_path(ec);
-    std::vector<fs::path> candidates = {
-        exeDir / exeName,
-        cwd / exeName,
-        cwd / "exec" / exeName,
-        cwd / "agent" / "build" / "linux-release" / "exec" / exeName,
-        cwd / "agent" / "build" / "linux-debug" / "exec" / exeName,
-    };
-
-    for (const auto& c : candidates) {
-        if (fs::is_regular_file(c, ec)) {
-            return c.string();
+    auto                  exeDir = executableDir();
+    auto                  cwd    = fs::current_path(ec);
+    std::vector<fs::path> dirs   = {exeDir, cwd, cwd / "exec"};
+    const auto            execDir = benchExecDir();
+    if (!execDir.empty()) {
+        dirs.push_back(execDir);
+    }
+    for (const auto& dir : dirs) {
+        for (const auto& name : exeNames) {
+            auto candidate = dir / name;
+            if (fs::is_regular_file(candidate, ec)) {
+                return candidate.string();
+            }
         }
     }
-    return "";
+    throw std::runtime_error(
+        fmt::format("agentxx executable not found in {}..", exeDir.string())
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1174,38 +1226,61 @@ inline std::filesystem::path createBenchTempDir(const std::string& prefix) {
     return dir;
 }
 
-struct ResourceLlmSimServer {
+// ---------------------------------------------------------------------------
+// mock LLM 服务 (资源基准共用)
+// ---------------------------------------------------------------------------
+
+/// mock LLM 的应答方式
+enum class MockLlmMode : uint8_t {
+    /// 文件读取脚本: 预热问候 → 用户轮返回 agentxx_filesystem_read 工具调用 →
+    /// 工具结果回来后的摘要
+    AgentToolScript,
+    /// 长文: 普通轮次返回固定长度的重复文本 → 压缩请求返回短摘要
+    LongReply,
+};
+
+struct MockLlmOptions {
+    MockLlmMode mode         = MockLlmMode::AgentToolScript;
+    size_t      streamChunks = 0; ///< 流式正文切成几帧 (0 / 1 = 单帧)
+    size_t      replyBytes   = 0; ///< LongReply 模式的普通回复正文长度 (字节)
+    int         chunkDelayMs = 0; ///< 流式帧之间的停顿 (毫秒, 0 = 连续写)
+};
+
+struct MockLlmServer {
     std::unique_ptr<utilxx::HttpServer>  svr;
     std::thread                          thr;
-    uint16_t                             port        = 0;
-    std::shared_ptr<std::atomic<size_t>> turnCounter = std::make_shared<std::atomic<size_t>>(0);
+    uint16_t                             port         = 0;
+    std::shared_ptr<std::atomic<size_t>> turnCount    = std::make_shared<std::atomic<size_t>>(0);
+    std::shared_ptr<std::atomic<size_t>> compactCount = std::make_shared<std::atomic<size_t>>(0);
 
-    ResourceLlmSimServer() = default;
+    MockLlmServer() = default;
 
-    ResourceLlmSimServer(ResourceLlmSimServer&& o) noexcept :
+    MockLlmServer(MockLlmServer&& o) noexcept :
         svr(std::move(o.svr)),
         thr(std::move(o.thr)),
         port(o.port),
-        turnCounter(std::move(o.turnCounter)) {
+        turnCount(std::move(o.turnCount)),
+        compactCount(std::move(o.compactCount)) {
         o.port = 0;
     }
 
-    ResourceLlmSimServer& operator=(ResourceLlmSimServer&& o) noexcept {
+    MockLlmServer& operator=(MockLlmServer&& o) noexcept {
         if (this != &o) {
             stop();
-            svr         = std::move(o.svr);
-            thr         = std::move(o.thr);
-            port        = o.port;
-            turnCounter = std::move(o.turnCounter);
-            o.port      = 0;
+            svr          = std::move(o.svr);
+            thr          = std::move(o.thr);
+            port         = o.port;
+            turnCount    = std::move(o.turnCount);
+            compactCount = std::move(o.compactCount);
+            o.port       = 0;
         }
         return *this;
     }
 
-    ResourceLlmSimServer(const ResourceLlmSimServer&)            = delete;
-    ResourceLlmSimServer& operator=(const ResourceLlmSimServer&) = delete;
+    MockLlmServer(const MockLlmServer&)            = delete;
+    MockLlmServer& operator=(const MockLlmServer&) = delete;
 
-    ~ResourceLlmSimServer() {
+    ~MockLlmServer() {
         stop();
     }
 
@@ -1221,8 +1296,47 @@ struct ResourceLlmSimServer {
     }
 };
 
-inline ResourceLlmSimServer startResourceLlmSimServer(size_t streamChunks = 0) {
-    ResourceLlmSimServer sim;
+/// 请求里判定用的字段 (视图指向解析后的 JSON, 调用方负责保活)
+struct MockLlmRequestInfo {
+    bool             stream = false;
+    std::string_view lastRole;
+    std::string_view lastContent;
+};
+
+/// 按 JSON 字段取请求信息: `stream` 与 messages 最后一条的 `role` / `content`
+inline MockLlmRequestInfo readMockLlmRequest(const utilxx_base::Json& doc) {
+    MockLlmRequestInfo info;
+    info.stream = doc.value<bool>("stream", false);
+    const utilxx_base::Json& msgs = doc["messages"];
+    if (!msgs.is_array() || msgs.empty()) {
+        return info;
+    }
+    const utilxx_base::Json& last = msgs.back();
+    if (!last.is_object()) {
+        return info;
+    }
+    const utilxx_base::Json& role = last["role"];
+    if (role.is_string()) {
+        info.lastRole = role.get_string_view();
+    }
+    const utilxx_base::Json& content = last["content"];
+    if (content.is_string()) {
+        info.lastContent = content.get_string_view();
+    }
+    return info;
+}
+
+/// 请求里那一句压缩指令的开头 (summarization 中间件追加在最后一条 user 消息)
+inline constexpr std::string_view kMockCompactMarker
+    = "The conversation above will be compacted to free context space";
+
+/// 起一份 mock LLM 服务
+///
+/// 两种资源基准共用同一套请求解析与 SSE 帧写出; 回复内容由 `MockLlmOptions` 决定.
+/// 请求判定只看解析后的字段 (`stream`、最后一条消息的 `role` / `content`),
+/// 不在整份请求体上做子串查找.
+inline MockLlmServer startMockLlmServer(MockLlmOptions opts = {}) {
+    MockLlmServer sim;
 
     utilxx::HttpServer::Config cfg;
     cfg.address          = "127.0.0.1";
@@ -1230,184 +1344,248 @@ inline ResourceLlmSimServer startResourceLlmSimServer(size_t streamChunks = 0) {
     cfg.ioThreads        = 1;
     cfg.accessLogEnabled = false;
     cfg.maxConnections   = 128;
-    cfg.maxRequestBody   = 10 * 1024 * 1024;
+    // 300K token 上下文的请求体约 1 MiB; 留足余量避免 mock 侧提前拒绝
+    cfg.maxRequestBody  = 32 * 1024 * 1024;
+    cfg.sseWriteTimeout = std::chrono::seconds(120);
 
-    sim.svr           = std::make_unique<utilxx::HttpServer>(cfg);
-    auto* rawSvr      = sim.svr.get();
-    auto  turnCounter = sim.turnCounter;
+    sim.svr      = std::make_unique<utilxx::HttpServer>(cfg);
+    auto* rawSvr = sim.svr.get();
+    auto  turns  = sim.turnCount;
+    auto  comps  = sim.compactCount;
 
-    // GET /health
-    rawSvr->router().add(
-        "/health",
-        1,
-        std::make_shared<utilxx::HttpServer::Handler>(
-            [](utilxx::HttpServer::Request&, utilxx::HttpServer::Response& resp, std::string_view
-            ) -> asio::awaitable<void> {
-                namespace http = boost::beast::http;
-                resp.result(http::status::ok);
-                resp.set(http::field::content_type, "application/json");
-                resp.body() = "{\"status\":\"ok\"}";
-                resp.prepare_payload();
-                co_return;
-            }
-        )
-    );
+    const bool longMode = opts.mode == MockLlmMode::LongReply;
 
-    auto chatHandler = std::make_shared<utilxx::HttpServer::Handler>(
-        [turnCounter, streamChunks](
-            utilxx::HttpServer::Request&  req,
-            utilxx::HttpServer::Response& resp,
-            std::string_view
-        ) -> asio::awaitable<void> {
-            namespace http = boost::beast::http;
+    // 长文模式的固定回复 (按字节截断; 全是 ASCII 所以截断在字符边界上)
+    std::string longReply;
+    if (longMode) {
+        static constexpr std::string_view kUnit
+            = "The assistant keeps the reply text stable so every turn costs the same. ";
+        longReply.reserve(opts.replyBytes + kUnit.size());
+        while (longReply.size() < opts.replyBytes) {
+            longReply += kUnit;
+        }
+        longReply.resize(opts.replyBytes);
+    }
+    // 压缩请求的摘要要短, 模拟真实摘要的体积
+    const std::string compactReply
+        = "[Previous conversation]: 摘要: 早前若干探针轮次已完成, 关键结论与待办都保留在这里, "
+          "可以继续后面的工作。";
+    const std::string greetingReply = "Hello! Ready for benchmarking.";
+    const std::string scriptSummary
+        = "RES-BENCH assist summary | 已成功读取 README.md 前 40 行内容，并完成分析任务。";
 
-            std::string_view body = req.body();
-            bool             stream
-                = (body.find("\"stream\":true") != std::string_view::npos
-                   || body.find("\"stream\": true") != std::string_view::npos);
+    const char*   respId      = longMode ? "chatcmpl-tui-longctx" : "chatcmpl-bench-sim";
+    const char*   respModel   = longMode ? "bench-tui-longctx" : "bench-sim";
+    const int64_t respCreated = longMode ? 1750000000 : 1234567890;
 
-            // 判断是否为预热轮次
-            bool isWarmup = (body.find("RES-BENCH") == std::string_view::npos);
+    auto handler = [=](utilxx::HttpServer::Request&                   req,
+                       std::shared_ptr<utilxx::HttpServer::SseWriter> writer)
+        -> asio::awaitable<void> {
+        namespace http = boost::beast::http;
 
-            bool lastIsTool  = false;
-            auto lastRolePos = body.rfind("\"role\"");
-            if (lastRolePos != std::string_view::npos) {
-                auto roleSub
-                    = body.substr(lastRolePos, std::min<size_t>(body.size() - lastRolePos, 40));
-                if (roleSub.find("\"tool\"") != std::string_view::npos) {
-                    lastIsTool = true;
-                }
-            }
+        // 字段判定; 解析失败按空请求处理 (非流式, 无角色)
+        utilxx_base::Json doc;
+        try {
+            doc = utilxx_base::Json::parse(req.body());
+        } catch (const std::exception&) {
+        }
+        const MockLlmRequestInfo info = readMockLlmRequest(doc);
 
-            neograph::json toolCalls = neograph::json::array();
-            std::string    replyContent;
+        // 本轮回复: 内容 / 工具调用 / 计数
+        std::string       content;
+        utilxx_base::Json toolCalls = utilxx_base::Json::array();
+        if (longMode) {
+            // 压缩指令是追加在最后的一条 user 消息
+            const bool isCompact
+                = info.lastRole == "user" && info.lastContent.find(kMockCompactMarker)
+                                                != std::string_view::npos;
+            content = isCompact ? compactReply : longReply;
+            (isCompact ? comps : turns)->fetch_add(1);
+        } else if (info.lastRole == "tool") {
+            // tool 结果回来, assistant 返回摘要 (本轮正式结束)
+            content = scriptSummary;
+            turns->fetch_add(1);
+        } else if (info.lastRole == "user"
+                   && info.lastContent.find("RES-BENCH") == std::string_view::npos) {
+            // 预热轮次 (hello 等不含标记的输入)
+            content = greetingReply;
+            turns->fetch_add(1);
+        } else {
+            // 正式用户轮: 返回 filesystem_read 工具调用
+            utilxx_base::Json tc;
+            tc["id"]       = "call-000001";
+            tc["type"]     = "function";
+            tc["function"] = {
+                {"name",      "agentxx_filesystem_read"                           },
+                {"arguments", "{\"path\":\"README.md\",\"offset\":0,\"limit\":40}"}
+            };
+            toolCalls.push_back(std::move(tc));
+        }
+        const bool hasToolCalls = !toolCalls.empty();
 
-            if (isWarmup) {
-                replyContent = "Hello! Ready for benchmarking.";
-                turnCounter->fetch_add(1);
-            } else if (lastIsTool) {
-                // tool 结果回来, assistant 返回摘要 (本轮正式结束)
-                replyContent
-                    = "RES-BENCH assist summary | 已成功读取 README.md 前 40 行内容，并完成分析任务。";
-                turnCounter->fetch_add(1);
+        // 请求体字节 / 4 ≈ prompt token, 与基准其它场景同一量级估算
+        const int64_t promptTokens     = static_cast<int64_t>(req.body().size() / 4);
+        const int64_t completionTokens = static_cast<int64_t>(content.size() / 4);
+
+        if (!info.stream) {
+            // 非流式: 一个完整 JSON 回复 (带 usage)
+            utilxx_base::Json msg;
+            msg["role"] = "assistant";
+            if (hasToolCalls) {
+                msg["content"]    = nullptr;
+                msg["tool_calls"] = toolCalls;
             } else {
-                // user 请求, assistant 返回 tool_call: agentxx_filesystem_read
-                neograph::json tc;
-                tc["id"]       = "call-000001";
-                tc["type"]     = "function";
-                tc["function"] = {
-                    {"name",      "agentxx_filesystem_read"                           },
-                    {"arguments", "{\"path\":\"README.md\",\"offset\":0,\"limit\":40}"}
-                };
-                toolCalls.push_back(tc);
+                msg["content"] = content;
             }
+            utilxx_base::Json choice;
+            choice["index"]         = 0;
+            choice["message"]       = std::move(msg);
+            choice["finish_reason"] = hasToolCalls ? "tool_calls" : "stop";
 
-            bool hasToolCalls = !toolCalls.empty();
-
-            if (stream) {
-                std::string sseBody;
-                auto append = [&](const neograph::json& delta, const std::string& finishReason) {
-                    neograph::json ev;
-                    ev["id"]      = "chatcmpl-bench-sim";
-                    ev["object"]  = "chat.completion.chunk";
-                    ev["created"] = 1234567890;
-                    ev["model"]   = "bench-sim";
-
-                    neograph::json choice;
-                    choice["index"] = 0;
-                    choice["delta"] = delta;
-                    if (finishReason.empty()) {
-                        choice["finish_reason"] = nullptr;
-                    } else {
-                        choice["finish_reason"] = finishReason;
-                    }
-                    ev["choices"]  = neograph::json::array({choice});
-                    sseBody       += "data: " + ev.dump() + "\n\n";
+            utilxx_base::Json usage;
+            if (longMode) {
+                usage = {
+                    {"prompt_tokens",     promptTokens                },
+                    {"completion_tokens", completionTokens            },
+                    {"total_tokens",      promptTokens + completionTokens}
                 };
-
-                neograph::json d;
-                d["role"] = "assistant";
-                if (hasToolCalls) {
-                    d["content"] = nullptr;
-                    append(d, "");
-                    neograph::json dTc;
-                    dTc["tool_calls"] = toolCalls;
-                    append(dTc, "");
-                    append(neograph::json::object(), "tool_calls");
-                } else if (streamChunks > 1 && !replyContent.empty()) {
-                    // 把回复切成 streamChunks 个 SSE 事件 (默认 0/1 = 单事件):
-                    // 用于测量逐事件 SSE 解析路径的开销随事件数的变化
-                    neograph::json dRole;
-                    dRole["role"] = "assistant";
-                    append(dRole, "");
-                    const size_t step = replyContent.size() / streamChunks;
-                    size_t       pos  = 0;
-                    for (size_t i = 0; i < streamChunks; ++i) {
-                        const size_t len
-                            = (i + 1 == streamChunks) ? (replyContent.size() - pos) : step;
-                        neograph::json dc;
-                        dc["content"]  = replyContent.substr(pos, len);
-                        pos           += len;
-                        append(dc, "");
-                    }
-                    append(neograph::json::object(), "stop");
-                } else {
-                    d["content"] = replyContent;
-                    append(d, "");
-                    append(neograph::json::object(), "stop");
-                }
-
-                sseBody += "data: [DONE]\n\n";
-                resp.result(http::status::ok);
-                resp.set(http::field::content_type, "text/event-stream");
-                resp.set(http::field::cache_control, "no-cache");
-                resp.body() = std::move(sseBody);
-                resp.prepare_payload();
             } else {
-                neograph::json msg;
-                msg["role"] = "assistant";
-                if (hasToolCalls) {
-                    msg["content"]    = nullptr;
-                    msg["tool_calls"] = toolCalls;
-                } else {
-                    msg["content"] = replyContent;
-                }
-
-                neograph::json choice;
-                choice["index"]         = 0;
-                choice["message"]       = msg;
-                choice["finish_reason"] = hasToolCalls ? "tool_calls" : "stop";
-
-                neograph::json respJson;
-                respJson["id"]      = "chatcmpl-bench-sim";
-                respJson["object"]  = "chat.completion";
-                respJson["created"] = 1234567890;
-                respJson["model"]   = "bench-sim";
-                respJson["choices"] = neograph::json::array({choice});
-                respJson["usage"]   = {
+                usage = {
                     {"prompt_tokens",     100},
                     {"completion_tokens", 50 },
                     {"total_tokens",      150}
                 };
-
-                resp.result(http::status::ok);
-                resp.set(http::field::content_type, "application/json");
-                resp.body() = respJson.dump();
-                resp.prepare_payload();
             }
+
+            utilxx_base::Json respJson;
+            respJson["id"]      = respId;
+            respJson["object"]  = "chat.completion";
+            respJson["created"] = respCreated;
+            respJson["model"]   = respModel;
+            respJson["choices"] = utilxx_base::Json::array({std::move(choice)});
+            respJson["usage"]   = std::move(usage);
+            co_await writer->writeResponse(
+                http::status::ok,
+                "application/json",
+                respJson.dump()
+            );
             co_return;
         }
-    );
+
+        // 流式: 每帧一行 SSE data 事件
+        auto chunkFrame = [&](const utilxx_base::Json& delta, std::string_view finishReason) {
+            utilxx_base::Json ev;
+            ev["id"]      = respId;
+            ev["object"]  = "chat.completion.chunk";
+            ev["created"] = respCreated;
+            ev["model"]   = respModel;
+            utilxx_base::Json choice;
+            choice["index"] = 0;
+            choice["delta"] = delta;
+            if (finishReason.empty()) {
+                choice["finish_reason"] = nullptr;
+            } else {
+                choice["finish_reason"] = std::string{finishReason};
+            }
+            ev["choices"] = utilxx_base::Json::array({std::move(choice)});
+            return fmt::format("data: {}\n\n", ev.dump());
+        };
+
+        // 1) role 帧 (工具调用时带 content=null)
+        {
+            utilxx_base::Json d;
+            d["role"] = "assistant";
+            if (hasToolCalls) {
+                d["content"] = nullptr;
+            }
+            const std::string frame = chunkFrame(d, "");
+            if (!co_await writer->writeChunk(frame)) {
+                co_return;
+            }
+        }
+
+        if (hasToolCalls) {
+            // 2) 工具调用帧 + finish 帧
+            utilxx_base::Json dTc;
+            dTc["tool_calls"]       = toolCalls;
+            const std::string frame = chunkFrame(dTc, "");
+            if (!co_await writer->writeChunk(frame)) {
+                co_return;
+            }
+            const std::string finish = chunkFrame(utilxx_base::Json::object(), "tool_calls");
+            if (!co_await writer->writeChunk(finish)) {
+                co_return;
+            }
+        } else {
+            // 2) 正文按 streamChunks 切片逐帧推送 (帧间可停顿)
+            //    切点必须落在 utf8 字符边界上: 摘要等文本含多字节字符, 按字节随便切
+            //    会产生非法 utf8 分片 (Json::dump 直接报错, 整个请求失败 → 主程序重试)
+            const size_t chunks = opts.streamChunks == 0 ? 1 : opts.streamChunks;
+            const size_t step   = content.size() / chunks;
+            size_t       pos    = 0;
+            for (size_t i = 0; i < chunks; ++i) {
+                size_t len = (i + 1 == chunks) ? (content.size() - pos) : step;
+                if (len == 0) {
+                    continue;
+                }
+                // 切点落在续字节 (0b10xxxxxx) 上时往后挪到下一个字符开头
+                while (pos + len < content.size()
+                       && (static_cast<unsigned char>(content[pos + len]) & 0xC0) == 0x80) {
+                    ++len;
+                }
+                utilxx_base::Json d;
+                d["content"]            = content.substr(pos, len);
+                pos                    += len;
+                const std::string frame = chunkFrame(d, "");
+                if (!co_await writer->writeChunk(frame)) {
+                    co_return;
+                }
+                if (opts.chunkDelayMs > 0) {
+                    auto               ex = co_await asio::this_coro::executor;
+                    asio::steady_timer timer(ex);
+                    timer.expires_after(std::chrono::milliseconds(opts.chunkDelayMs));
+                    utilxx_base::AsioErrorCode ec;
+                    co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+                }
+            }
+            // 3) finish 帧
+            const std::string finish = chunkFrame(utilxx_base::Json::object(), "stop");
+            if (!co_await writer->writeChunk(finish)) {
+                co_return;
+            }
+            // 4) 长文模式最后带一帧 usage (对应 stream_options.include_usage)
+            if (longMode) {
+                utilxx_base::Json ev;
+                ev["id"]      = respId;
+                ev["object"]  = "chat.completion.chunk";
+                ev["created"] = respCreated;
+                ev["model"]   = respModel;
+                ev["choices"] = utilxx_base::Json::array();
+                ev["usage"]   = {
+                    {"prompt_tokens",     promptTokens                },
+                    {"completion_tokens", completionTokens            },
+                    {"total_tokens",      promptTokens + completionTokens}
+                };
+                const std::string frame = fmt::format("data: {}\n\n", ev.dump());
+                if (!co_await writer->writeChunk(frame)) {
+                    co_return;
+                }
+            }
+        }
+        co_await writer->writeChunk(std::string_view{"data: [DONE]\n\n"});
+        co_await writer->close();
+        co_return;
+    };
 
     // 兼顾带 /v1 与不带 /v1 的请求路径
-    rawSvr->router().add("/v1/chat/completions", 2, chatHandler);
-    rawSvr->router().add("/chat/completions", 2, chatHandler);
+    rawSvr->addSsePostRoute("/v1/chat/completions", handler);
+    rawSvr->addSsePostRoute("/chat/completions", handler);
 
     sim.thr = std::thread([rawSvr]() {
         rawSvr->start();
     });
 
-    for (int i = 0; i < 100; ++i) {
+    for (int i = 0; i < 200; ++i) {
         sim.port = rawSvr->port();
         if (sim.port != 0) {
             break;

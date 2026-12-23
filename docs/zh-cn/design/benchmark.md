@@ -93,6 +93,18 @@
 基线由 12MB 变为 41MB, 峰值 RSS 也会继承前者)。`AGENTXX_BENCH_NO_ISOLATE=1`
 可退回同进程顺序运行 (快速验证)。
 
+子进程聚合时每个场景把报告写到固定文件名 `report_<场景名>.json`, 父进程只读这一个文件
+(不再从目录里找最新的 `bench_*.json`)。场景超时 / 非零退出码 / 未产出报告都计入失败数,
+全部场景跑完后 `resource` 模块按失败结束 (进程退出码非 0); 正常退出但报告没有数据视为
+该平台/构建下跳过, 不计失败。单场景超时默认 30 分钟, 可用 `AGENTXX_BENCH_CHILD_TIMEOUT_MS`
+(毫秒) 调整。
+
+插件目录按 `AGENTXX_BENCH_PLUGINS_DIR`、可执行文件同目录 `plugins/`、工作目录 `plugins/`
+与构建时注入的 exec 目录依次查找; libagentxx 共享库与 agentxx 可执行文件按可执行同目录、
+工作目录与同一个注入目录查找 (`AGENTXX_BENCH_EXEC_DIR` 可覆盖注入目录)。找不到时直接
+报错, 不再静默改用写死的构建目录。两种资源场景的 mock LLM 共用一份实现, 按请求 JSON 的
+`stream` 与最后一条消息的 `role` / `content` 判定回复内容。
+
 两个长上下文模块 (`resource_tui_longctx` / `resource_server_longctx`) 单次运行要写
 GB 级会话库, 默认不跑在聚合 `resource` 里, 需要按名字单独指定。两者共用一套变量名,
 只是前缀不同: TUI 形态用 `AGENTXX_TUI_CTX_*`, 仅 server 形态用 `AGENTXX_SRV_CTX_*`;
@@ -122,6 +134,7 @@ GB 级会话库, 默认不跑在聚合 `resource` 里, 需要按名字单独指�
 | `AGENTXX_BENCH_ROUND_BYTES` | 8192 | 每轮用户消息字节数 (轮次内容 `ROUND-<n>-...`) |
 | `AGENTXX_BENCH_STREAM_CHUNKS` | 0 | mock LLM 每个响应的 SSE 事件数 (0/1 = 单事件; 值 >1 时把回复切成 N 个 `delta.content` 事件), 用于测量逐事件 SSE 解析开销 |
 | `AGENTXX_BENCH_FFI_STREAM_CHUNKS` | 64 | `resource_ffi` 的事件吞吐子场景专用: 第二个 mock 把回复切成 N 段 SSE, 用于对比合批开/关的事件数与耗时 |
+| `AGENTXX_BENCH_CHILD_TIMEOUT_MS` | 1800000 | 子进程聚合时单个场景的超时 (毫秒); 超时终止子进程并记为失败 |
 
 `resource_ffi` 的三个子场景 (采样点名字即报告里的 `point`):
 

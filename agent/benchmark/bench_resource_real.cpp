@@ -20,9 +20,6 @@
 #include "asio/co_spawn.hpp"
 #include "asio/detached.hpp"
 #include "asio/io_context.hpp"
-#include "asio/redirect_error.hpp"
-#include "asio/steady_timer.hpp"
-#include "asio/use_awaitable.hpp"
 #include "bench_mem_logical.h"
 #include "bench_resource.h"
 #include "bench_resource_util.h"
@@ -462,7 +459,7 @@ void benchResourceRealTui(BenchReporter& reporter) {
     std::cout << "\n=== Resource Benchmark: 真实 TUI (FTXUI 运行中) + 同进程 server ==="
               << std::endl;
 
-    auto        sim      = startResourceLlmSimServer();
+    auto        sim      = startMockLlmServer();
     auto        tmpDir   = createBenchTempDir("bench_real_tui");
     const CalibratedCounts counts = computeCalibratedCounts();
 
@@ -577,7 +574,7 @@ void benchResourceRealTui(BenchReporter& reporter) {
         std::cout << "  [resource][real_tui] LocalHostRuntime::create failed" << std::endl;
         tui->stop();
         capture.restore();
-        return;
+        throw std::runtime_error("real_tui: LocalHostRuntime::create failed");
     }
     // 传输计数代理: 运行壳建好传输对后, 在客户端一侧再包一层计数
     auto countingClient = std::make_shared<CountingTransport>(tui->transport());
@@ -971,12 +968,8 @@ void benchResourceServerOnly(BenchReporter& reporter) {
     std::cout << "\n=== Resource Benchmark: 真实 server 子进程单独运行 ===" << std::endl;
 
     std::string cliBin = findAgentxxExePath();
-    if (cliBin.empty()) {
-        std::cout << "  [resource][server_only] skipped: agentxx binary not found" << std::endl;
-        return;
-    }
 
-    auto        sim      = startResourceLlmSimServer();
+    auto        sim      = startMockLlmServer();
     auto        tmpDir   = createBenchTempDir("bench_server_only");
     const CalibratedCounts counts = computeCalibratedCounts();
     (void)counts; // 仅在编译了 client 支持时用于驱动轮次
@@ -1010,13 +1003,13 @@ void benchResourceServerOnly(BenchReporter& reporter) {
     auto serverProc            = spawnChildProcess(cliBin, serverArgs, serverSpawn);
     if (!serverProc.running) {
         std::cout << "  [resource][server_only] failed to spawn server process" << std::endl;
-        return;
+        throw std::runtime_error("server_only: failed to spawn server process");
     }
     if (!waitForTcpPort("127.0.0.1", serverPort, 20000)) {
         std::cout << "  [resource][server_only] server 未在 20s 内监听端口, 详见 "
                   << serverSpawn.outputRedirect << std::endl;
         stopChildProcess(serverProc);
-        return;
+        throw std::runtime_error("server_only: server did not listen within 20s");
     }
 
     MemPhaseTracker tracker(serverProc.pid, "server");
@@ -1067,20 +1060,20 @@ void benchResourceServerOnly(BenchReporter& reporter) {
         stopChildProcess(serverProc);
         std::error_code ec;
         std::filesystem::remove_all(tmpDir, ec);
-        return;
+        throw std::runtime_error("server_only: failed to connect WS client");
     }
     tracker.mark("client_attached", "bench WS 客户端接入 (服务端会话已建立)");
 
     // 预热一轮
     {
-        size_t startTurn = sim.turnCounter->load();
+        size_t startTurn = sim.turnCount->load();
         drv->io->sendToPeer(agent::WireUserInput{
             .agentId   = "root",
             .sessionId = drv->sessionId,
             .text      = "hello",
         });
         for (int w = 0; w < 300; ++w) {
-            if (sim.turnCounter->load() > startTurn) {
+            if (sim.turnCount->load() > startTurn) {
                 break;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1092,7 +1085,7 @@ void benchResourceServerOnly(BenchReporter& reporter) {
     size_t       n200  = std::max<size_t>(n100, static_cast<size_t>(counts.n200 * scale));
 
     auto driveTurns = [&](size_t from, size_t to, bool first) -> size_t {
-        size_t startTurn = sim.turnCounter->load();
+        size_t startTurn = sim.turnCount->load();
         size_t done      = 0;
         for (size_t i = from; i < to; ++i) {
             std::string userText = fmt::format(
@@ -1107,7 +1100,7 @@ void benchResourceServerOnly(BenchReporter& reporter) {
             size_t target = startTurn + (i - from) + 1;
             bool   ok     = false;
             for (int w = 0; w < 300; ++w) {
-                if (sim.turnCounter->load() >= target) {
+                if (sim.turnCount->load() >= target) {
                     ok = true;
                     break;
                 }
@@ -1225,13 +1218,8 @@ void benchResourceRealTuiChild(BenchReporter& reporter) {
               << std::endl;
 
     std::string cliBin = findAgentxxExePath();
-    if (cliBin.empty()) {
-        std::cout << "  [resource][real_tui_child] skipped: agentxx binary not found"
-                  << std::endl;
-        return;
-    }
 
-    auto        sim      = startResourceLlmSimServer();
+    auto        sim      = startMockLlmServer();
     auto        tmpDir   = createBenchTempDir("bench_real_tui_child");
     const CalibratedCounts counts = computeCalibratedCounts();
 
@@ -1274,13 +1262,13 @@ void benchResourceRealTuiChild(BenchReporter& reporter) {
     auto serverProc            = spawnChildProcess(cliBin, serverArgs, serverSpawn);
     if (!serverProc.running) {
         std::cout << "  [resource][real_tui_child] failed to spawn server" << std::endl;
-        return;
+        throw std::runtime_error("real_tui_child: failed to spawn server");
     }
     if (!waitForTcpPort("127.0.0.1", serverPort, 20000)) {
         std::cout << "  [resource][real_tui_child] server 未监听端口, 详见 "
                   << serverSpawn.outputRedirect << std::endl;
         stopChildProcess(serverProc);
-        return;
+        throw std::runtime_error("real_tui_child: server did not listen");
     }
 
     // 真实 TUI 客户端: 分配伪终端 (等同用户在一个终端里启动 TUI)
@@ -1300,7 +1288,7 @@ void benchResourceRealTuiChild(BenchReporter& reporter) {
     if (!clientProc.running) {
         std::cout << "  [resource][real_tui_child] failed to spawn tui client" << std::endl;
         stopChildProcess(serverProc);
-        return;
+        throw std::runtime_error("real_tui_child: failed to spawn tui client");
     }
 
     MemPhaseTracker serverTracker(serverProc.pid, "server");
@@ -1331,7 +1319,7 @@ void benchResourceRealTuiChild(BenchReporter& reporter) {
         stopChildProcess(serverProc);
         std::error_code ec;
         std::filesystem::remove_all(tmpDir, ec);
-        return;
+        throw std::runtime_error("real_tui_child: TUI client exited before load stage");
     }
 
     // ---------------- 空载采样 ----------------
@@ -1378,7 +1366,7 @@ void benchResourceRealTuiChild(BenchReporter& reporter) {
 
     // 通过伪终端"打字"驱动轮次: 写入一行文本 + 回车 (等同用户输入)
     auto typeTurns = [&](size_t from, size_t to) -> size_t {
-        size_t startTurn = sim.turnCounter->load();
+        size_t startTurn = sim.turnCount->load();
         size_t done      = 0;
         for (size_t i = from; i < to; ++i) {
             if (!childProcessAlive(clientProc)) {
@@ -1395,7 +1383,7 @@ void benchResourceRealTuiChild(BenchReporter& reporter) {
             bool   ok     = false;
             for (int w = 0; w < 400; ++w) {
                 drainChildPtyOutput(clientProc);
-                if (sim.turnCounter->load() >= target) {
+                if (sim.turnCount->load() >= target) {
                     ok = true;
                     break;
                 }
@@ -1533,6 +1521,17 @@ void benchResourcePluginAttrib(BenchReporter& reporter) {
     agentConfig->enableSessionStore = false;
     agentConfig->enableSubagent     = false;
     agentConfig->enableWorktree     = false;
+
+    // 本场景不发 LLM 请求, 但构造与 init 会检查模型配置, 填入合法值
+    agent::ModelConfig mc;
+    mc.name      = "bench-sim";
+    mc.type      = "openai";
+    mc.baseUrl   = "http://127.0.0.1:1";
+    mc.apiKey    = "EMPTY";
+    mc.modelName = "bench-sim";
+    agentConfig->model                    = mc;
+    agentConfig->availableModels[mc.name] = mc;
+    agentConfig->currentModelName         = mc.name;
 
     auto        agent     = std::make_shared<agent::CodeAgent>(agentConfig);
     auto        agentWork = asio::make_work_guard(*agent->ioCtx);
@@ -1714,253 +1713,6 @@ void benchResourcePluginAttrib(BenchReporter& reporter) {
 // ===========================================================================
 
 namespace {
-
-/// 流式 mock LLM: 每个 SSE 帧单独写成 chunk, 帧之间停顿, 模拟真实供应商的逐字输出
-struct StreamingLlmSim {
-    std::unique_ptr<utilxx::HttpServer>  svr;
-    std::thread                          thr;
-    uint16_t                             port         = 0;
-    std::shared_ptr<std::atomic<size_t>> turnCount    = std::make_shared<std::atomic<size_t>>(0);
-    std::shared_ptr<std::atomic<size_t>> compactCount = std::make_shared<std::atomic<size_t>>(0);
-
-    StreamingLlmSim() = default;
-
-    StreamingLlmSim(StreamingLlmSim&& o) noexcept :
-        svr(std::move(o.svr)),
-        thr(std::move(o.thr)),
-        port(o.port),
-        turnCount(std::move(o.turnCount)),
-        compactCount(std::move(o.compactCount)) {
-        o.port = 0;
-    }
-
-    StreamingLlmSim& operator=(StreamingLlmSim&& o) noexcept {
-        if (this != &o) {
-            stop();
-            svr          = std::move(o.svr);
-            thr          = std::move(o.thr);
-            port         = o.port;
-            turnCount    = std::move(o.turnCount);
-            compactCount = std::move(o.compactCount);
-            o.port       = 0;
-        }
-        return *this;
-    }
-
-    StreamingLlmSim(const StreamingLlmSim&)            = delete;
-    StreamingLlmSim& operator=(const StreamingLlmSim&) = delete;
-
-    ~StreamingLlmSim() {
-        stop();
-    }
-
-    void stop() {
-        if (svr) {
-            svr->stop();
-        }
-        if (thr.joinable()) {
-            thr.join();
-        }
-        svr.reset();
-        port = 0;
-    }
-};
-
-/// 起流式 mock LLM
-/// - `replyBytes`: 普通轮次回复正文长度 (按完整句子截断到该长度)
-/// - `streamChunks`: 回复切成几个 SSE 帧 (每帧一个 data 事件)
-/// - `chunkDelayMs`: 帧间停顿 (毫秒, 0 = 连续写)
-inline StreamingLlmSim
-    startStreamingLlmSim(size_t replyBytes, size_t streamChunks, int chunkDelayMs) {
-    StreamingLlmSim sim;
-
-    utilxx::HttpServer::Config cfg;
-    cfg.address          = "127.0.0.1";
-    cfg.port             = 0;
-    cfg.ioThreads        = 1;
-    cfg.accessLogEnabled = false;
-    cfg.maxConnections   = 32;
-    // 300K token 上下文的请求体约 1 MiB; 留足余量避免 mock 侧提前拒绝
-    cfg.maxRequestBody          = 32 * 1024 * 1024;
-    cfg.sseWriteTimeout         = std::chrono::seconds(120);
-
-    sim.svr      = std::make_unique<utilxx::HttpServer>(cfg);
-    auto* rawSvr = sim.svr.get();
-    auto  turns  = sim.turnCount;
-    auto  comps  = sim.compactCount;
-
-    // 回复正文与压缩摘要 (压缩摘要要短, 模拟真实摘要的体积)
-    std::string longReply;
-    {
-        static constexpr std::string_view kUnit
-            = "The assistant keeps the reply text stable so every turn costs the same. ";
-        longReply.reserve(replyBytes + kUnit.size());
-        while (longReply.size() < replyBytes) {
-            longReply += kUnit;
-        }
-        longReply.resize(replyBytes);
-    }
-    const std::string summaryReply
-        = "[Previous conversation]: 摘要: 早前若干探针轮次已完成, 关键结论与待办都保留在这里, "
-          "可以继续后面的工作。";
-
-    auto handler =
-        [longReply, summaryReply, streamChunks, chunkDelayMs, turns, comps](
-            utilxx::HttpServer::Request&                   req,
-            std::shared_ptr<utilxx::HttpServer::SseWriter> writer
-        ) -> asio::awaitable<void> {
-        namespace http = boost::beast::http;
-
-        const std::string_view body = req.body();
-        // 压缩请求靠压缩指令识别, 回复只要一段摘要
-        // - 只能认模板首句: 内置系统提示词里就写着 `[Please describe previous
-        //   conversation]` ("Context Markers" 说明段), 用它判定会把每个普通请求都当成压缩
-        // - `[Previous conversation]:` 同理: 压缩后的会话每轮都带着这段摘要
-        const bool isCompact
-            = body.find("The conversation above will be compacted to free context space")
-              != std::string_view::npos;
-        const bool isStream
-            = body.find("\"stream\":true") != std::string_view::npos
-              || body.find("\"stream\": true") != std::string_view::npos;
-        // 请求体字节 / 4 ≈ prompt token, 与基准其它场景同一套量级估算
-        const int64_t promptTokens = static_cast<int64_t>(body.size() / 4);
-
-        const std::string& reply = isCompact ? summaryReply : longReply;
-        const int64_t      completionTokens = static_cast<int64_t>(reply.size() / 4);
-
-        if (!isStream) {
-            // 非流式: 直接回完整 JSON (带 usage), 走 SseWriter 的一次性响应
-            utilxx_base::Json msg;
-            msg["role"]    = "assistant";
-            msg["content"] = reply;
-            utilxx_base::Json choice;
-            choice["index"]         = 0;
-            choice["message"]       = msg;
-            choice["finish_reason"] = "stop";
-            utilxx_base::Json doc;
-            doc["id"]      = "chatcmpl-tui-longctx";
-            doc["object"]  = "chat.completion";
-            doc["created"] = 1750000000;
-            doc["model"]   = "bench-tui-longctx";
-            doc["choices"] = utilxx_base::Json::array({choice});
-            doc["usage"]   = {
-                {"prompt_tokens",     promptTokens                },
-                {"completion_tokens", completionTokens            },
-                {"total_tokens",      promptTokens + completionTokens}
-            };
-            (isCompact ? comps : turns)->fetch_add(1);
-            co_await writer->writeResponse(http::status::ok, "application/json", doc.dump());
-            co_return;
-        }
-
-        (isCompact ? comps : turns)->fetch_add(1);
-
-        auto chunkFrame = [](const utilxx_base::Json& delta, std::string_view finishReason) {
-            utilxx_base::Json ev;
-            ev["id"]      = "chatcmpl-tui-longctx";
-            ev["object"]  = "chat.completion.chunk";
-            ev["created"] = 1750000000;
-            ev["model"]   = "bench-tui-longctx";
-            utilxx_base::Json choice;
-            choice["index"] = 0;
-            choice["delta"] = delta;
-            if (finishReason.empty()) {
-                choice["finish_reason"] = nullptr;
-            } else {
-                choice["finish_reason"] = std::string{finishReason};
-            }
-            ev["choices"] = utilxx_base::Json::array({choice});
-            return fmt::format("data: {}\n\n", ev.dump());
-        };
-
-        // 1) role 帧
-        // 注意: writeChunk 在第一个帧里会先写响应头再 await, 临时串会悬空,
-        // 因此每一帧都先落到具名局部变量再交出去。
-        {
-            utilxx_base::Json d;
-            d["role"]                = "assistant";
-            const std::string frame = chunkFrame(d, "");
-            if (!co_await writer->writeChunk(frame)) {
-                co_return;
-            }
-        }
-
-        // 2) 正文按 streamChunks 切片逐帧推送 (帧间停顿, 与真实流式的间隔同量级)
-        //    切点必须落在 utf8 字符边界上: 摘要等文本含多字节字符, 按字节随便切会产生非法
-        //    utf8 分片 (Json::dump 直接报错, 整个请求失败 → 主程序重试)
-        const size_t chunks = streamChunks == 0 ? 1 : streamChunks;
-        const size_t step   = reply.size() / chunks;
-        size_t       pos    = 0;
-        for (size_t i = 0; i < chunks; ++i) {
-            size_t len = (i + 1 == chunks) ? (reply.size() - pos) : step;
-            if (len == 0) {
-                continue;
-            }
-            // 切点落在续字节 (0b10xxxxxx) 上时往后挪到下一个字符开头
-            while (pos + len < reply.size()
-                   && (static_cast<unsigned char>(reply[pos + len]) & 0xC0) == 0x80) {
-                ++len;
-            }
-            utilxx_base::Json d;
-            d["content"]             = reply.substr(pos, len);
-            pos                     += len;
-            const std::string frame = chunkFrame(d, "");
-            if (!co_await writer->writeChunk(frame)) {
-                co_return;
-            }
-            if (chunkDelayMs > 0) {
-                auto                      ex = co_await asio::this_coro::executor;
-                asio::steady_timer        timer(ex);
-                timer.expires_after(std::chrono::milliseconds(chunkDelayMs));
-                utilxx_base::AsioErrorCode ec;
-                co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
-            }
-        }
-
-        // 3) finish 帧 + usage 帧 (OpenAI 在 stream_options.include_usage 时给最后一帧)
-        {
-            const std::string frame = chunkFrame(utilxx_base::Json::object(), "stop");
-            if (!co_await writer->writeChunk(frame)) {
-                co_return;
-            }
-        }
-        {
-            utilxx_base::Json ev;
-            ev["id"]      = "chatcmpl-tui-longctx";
-            ev["object"]  = "chat.completion.chunk";
-            ev["created"] = 1750000000;
-            ev["model"]   = "bench-tui-longctx";
-            ev["choices"] = utilxx_base::Json::array();
-            ev["usage"]   = {
-                {"prompt_tokens",     promptTokens                },
-                {"completion_tokens", completionTokens            },
-                {"total_tokens",      promptTokens + completionTokens}
-            };
-            const std::string frame = fmt::format("data: {}\n\n", ev.dump());
-            if (!co_await writer->writeChunk(frame)) {
-                co_return;
-            }
-        }
-        co_await writer->writeChunk(std::string_view{"data: [DONE]\n\n"});
-        co_await writer->close();
-        co_return;
-    };
-
-    rawSvr->addSsePostRoute("/v1/chat/completions", handler);
-    rawSvr->addSsePostRoute("/chat/completions", handler);
-
-    sim.thr = std::thread([rawSvr]() {
-        rawSvr->start();
-    });
-    for (int i = 0; i < 200; ++i) {
-        sim.port = rawSvr->port();
-        if (sim.port != 0) {
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    return sim;
-}
 
 /// 解析逗号分隔的尺寸列表, 单位是**字节** (空项忽略)
 /// - 支持 `K` / `M` / `G` 后缀 (1024 进制, 大小写不敏感): `20M` = 20 MiB
@@ -2259,7 +2011,12 @@ static void runLongCtxScenario(bool withTui, BenchReporter& reporter) {
         return;
     }
 
-    auto  sim      = startStreamingLlmSim(replyBytes, chunks, chunkMs);
+    auto  sim      = startMockLlmServer({
+        .mode         = MockLlmMode::LongReply,
+        .streamChunks = chunks,
+        .replyBytes   = replyBytes,
+        .chunkDelayMs = chunkMs,
+    });
     auto  tmpDir   = createBenchTempDir("bench_" + scenario);
 
     MemPhaseTracker phaseTracker(0, "self");

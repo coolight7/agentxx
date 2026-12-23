@@ -21,8 +21,10 @@
 #include "utilxx_base/env.h"
 #include "utilxx_base/log.h"
 #include "utilxx_base/string_util.h"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
@@ -37,6 +39,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -67,7 +70,7 @@ namespace {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// 模拟 LLM HTTP 服务 (ResourceLlmSimServer)
+// 模拟 LLM HTTP 服务 (MockLlmServer)
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
@@ -136,7 +139,7 @@ void benchResourceStdio(BenchReporter& reporter) {
         }
         return def;
     };
-    auto        sim      = startResourceLlmSimServer(envSize("AGENTXX_BENCH_STREAM_CHUNKS", 0));
+    auto        sim      = startMockLlmServer({.streamChunks = envSize("AGENTXX_BENCH_STREAM_CHUNKS", 0)});
     auto        tmpDir   = createBenchTempDir("bench_m1_stdio");
     const CalibratedCounts counts = computeCalibratedCounts();
 
@@ -224,7 +227,7 @@ void benchResourceStdio(BenchReporter& reporter) {
     auto runtime = agent::LocalHostRuntime::create(agent, io, std::move(rtCfg));
     if (!runtime) {
         std::cout << "  [resource][stdio] LocalHostRuntime::create failed" << std::endl;
-        return;
+        throw std::runtime_error("stdio: LocalHostRuntime::create failed");
     }
     runtime->start();
 
@@ -497,8 +500,8 @@ void benchResourceStdio(BenchReporter& reporter) {
         double sumMs     = 0.0;
         double maxMs     = 0.0;
         size_t served    = 0;
-        // 每轮结束 (assistant 汇总) 时 mock 的 turnCounter 前进 1
-        const size_t turnsBefore = sim.turnCounter->load();
+        // 每轮结束 (assistant 汇总) 时 mock 的 turnCount 前进 1
+        const size_t turnsBefore = sim.turnCount->load();
         for (size_t r = 0; r < roundCount; ++r) {
             std::string msg = fmt::format("ROUND-{:04d}-", static_cast<unsigned>(r + 1));
             if (roundBytes > msg.size()) {
@@ -509,7 +512,7 @@ void benchResourceStdio(BenchReporter& reporter) {
             const size_t wantTurns = turnsBefore + r + 1;
             for (int i = 0; i < 4000; ++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                if (sim.turnCounter->load() >= wantTurns && sessionIdle()) {
+                if (sim.turnCount->load() >= wantTurns && sessionIdle()) {
                     break;
                 }
             }
@@ -1121,16 +1124,12 @@ void benchResourceFfi(BenchReporter& reporter) {
     MemPhaseTracker phaseTracker(0, "self");
 
     std::string libPath = findSharedLibPath();
-    if (libPath.empty()) {
-        std::cout << "  [resource][ffi] skipped: libagentxx shared library not found" << std::endl;
-        return;
-    }
 
     std::cout << "  [resource][ffi] loading library: " << libPath << std::endl;
 
     FfiBenchLib lib;
     if (!lib.load(libPath)) {
-        return;
+        throw std::runtime_error("ffi: failed to load libagentxx shared library");
     }
 
     // 导出面自检: 白名单里的符号全部解析 + 版本号与头文件一致
@@ -1142,9 +1141,13 @@ void benchResourceFfi(BenchReporter& reporter) {
     }
     std::cout << "  [resource][ffi] apiVersion=" << apiVer << " library=" << libVer << std::endl;
     if (apiVer != AGENTXX_FFI_API_VERSION) {
-        std::cout << "  [resource][ffi] skipped: library api version " << apiVer
-                  << " != header " << AGENTXX_FFI_API_VERSION << std::endl;
-        return;
+        std::cout << "  [resource][ffi] library api version " << apiVer << " != header "
+                  << AGENTXX_FFI_API_VERSION << std::endl;
+        throw std::runtime_error(fmt::format(
+            "ffi: library api version {} != header {}",
+            apiVer,
+            AGENTXX_FFI_API_VERSION
+        ));
     }
     {
         // 能力清单 (ops 全集 / features) 记进日志, 便于对照库版本
@@ -1158,10 +1161,10 @@ void benchResourceFfi(BenchReporter& reporter) {
         lib.freeString(capsLog);
     }
 
-    auto        sim = startResourceLlmSimServer();
+    auto        sim = startMockLlmServer();
     // 事件吞吐子场景用的分块流式服务器: 一个回复切成多段 SSE, 逼近逐 token 流
-    auto        simChunked = startResourceLlmSimServer(
-        ffiEnvSize("AGENTXX_BENCH_FFI_STREAM_CHUNKS", 64)
+    auto        simChunked = startMockLlmServer(
+        {.streamChunks = ffiEnvSize("AGENTXX_BENCH_FFI_STREAM_CHUNKS", 64)}
     );
     auto        tmpDir   = createBenchTempDir("bench_ffi");
     const CalibratedCounts counts = computeCalibratedCounts();
@@ -1201,7 +1204,7 @@ void benchResourceFfi(BenchReporter& reporter) {
         std::cout << "  [resource][ffi] create/start failed: " << ffi.lastError() << std::endl;
         std::error_code ec;
         std::filesystem::remove_all(tmpDir, ec);
-        return;
+        throw std::runtime_error("ffi: create/start failed: " + ffi.lastError());
     }
 
     // 预热一轮
@@ -1689,41 +1692,61 @@ void benchResourceFfi(BenchReporter& reporter) {
     std::filesystem::remove_all(tmpDir, ec);
 }
 
-namespace {
-
-/// 聚合运行包含的全部场景模块名 (与 benchmark_main.cpp 注册表一致)
-/// - 两个长上下文模块 (`resource_tui_longctx` / `resource_server_longctx`) 单次运行要写
-///   GB 级会话库, 不放在聚合列表里, 需要按名字单独指定
-const std::vector<std::string>& resourceSceneModules() {
-    static const std::vector<std::string> kScenes = {
-        "resource_stdio",
-        "resource_ffi",
-        "resource_real_tui",
-        "resource_server_only",
-        "resource_real_tui_child",
-        "resource_plugin_attrib",
+const std::vector<ResourceSceneEntry>& resourceScenes() {
+    static const std::vector<ResourceSceneEntry> kScenes = {
+        {
+            "resource_stdio",
+            "Benchmark memory and CPU for in-process stdio client",
+            benchResourceStdio,
+            true,
+        },
+        {
+            "resource_ffi",
+            "Benchmark memory and CPU for libagentxx_shared control group",
+            benchResourceFfi,
+            true,
+        },
+        {
+            "resource_real_tui",
+            "Real running TUI (FTXUI loop) + in-process server, with frame timing and render bytes",
+            benchResourceRealTui,
+            true,
+        },
+        {
+            "resource_server_only",
+            "Real server process alone: idle drift, driven turns, disconnect reclaim",
+            benchResourceServerOnly,
+            true,
+        },
+        {
+            "resource_real_tui_child",
+            "Real TUI child process driven via pty + real server child process",
+            benchResourceRealTuiChild,
+            true,
+        },
+        {
+            "resource_plugin_attrib",
+            "Per-plugin marginal memory cost and unload reclaim",
+            benchResourcePluginAttrib,
+            true,
+        },
+        {
+            "resource_tui_longctx",
+            "Real TUI long-context turns with streaming replies, 7 sampling points: 100K/200K "
+            "live context tokens then 20M/100M/200M/1G/2G cumulative content bytes (compaction "
+            "at 500K tokens)",
+            benchResourceTuiLongCtx,
+            false,
+        },
+        {
+            "resource_server_longctx",
+            "Server-side only long-context turns (no TUI/client plugins), same 7 sampling points",
+            benchResourceServerLongCtx,
+            false,
+        },
     };
     return kScenes;
 }
-
-/// 场景模块名 -> 直接调用入口 (供 --no-isolate / 子进程直跑时使用)
-void runResourceSceneInProcess(const std::string& module, BenchReporter& reporter) {
-    if (module == "resource_stdio") {
-        benchResourceStdio(reporter);
-    } else if (module == "resource_ffi") {
-        benchResourceFfi(reporter);
-    } else if (module == "resource_real_tui") {
-        benchResourceRealTui(reporter);
-    } else if (module == "resource_server_only") {
-        benchResourceServerOnly(reporter);
-    } else if (module == "resource_real_tui_child") {
-        benchResourceRealTuiChild(reporter);
-    } else if (module == "resource_plugin_attrib") {
-        benchResourcePluginAttrib(reporter);
-    }
-}
-
-} // namespace
 
 void benchResourceAll(BenchReporter& reporter) {
     // 聚合运行默认把每个场景放到独立子进程执行, 原因:
@@ -1733,34 +1756,76 @@ void benchResourceAll(BenchReporter& reporter) {
     // - 单个场景崩溃/超时不影响其余场景, 长跑更稳
     // 环境变量 AGENTXX_BENCH_NO_ISOLATE=1 可退回同进程顺序运行 (快速验证用)
     const bool noIsolate = utilxx_base::ApplicationEnv::instance().has("AGENTXX_BENCH_NO_ISOLATE");
+    auto       runAllInProcess = [&]() {
+        size_t      failedScenes = 0;
+        std::string failNotes;
+        for (const auto& scene : resourceScenes()) {
+            if (!scene.aggregate) {
+                continue;
+            }
+            try {
+                scene.run(reporter);
+            } catch (const std::exception& e) {
+                ++failedScenes;
+                failNotes += fmt::format("{}({}); ", scene.name, e.what());
+            } catch (...) {
+                ++failedScenes;
+                failNotes += fmt::format("{}(unknown exception); ", scene.name);
+            }
+        }
+        if (failedScenes > 0) {
+            throw std::runtime_error(
+                fmt::format("{} resource scene(s) failed: {}", failedScenes, failNotes)
+            );
+        }
+    };
     if (noIsolate) {
         std::cout << "\n[resource] 同进程顺序运行全部场景 (AGENTXX_BENCH_NO_ISOLATE=1)\n";
-        for (const auto& scene : resourceSceneModules()) {
-            runResourceSceneInProcess(scene, reporter);
-        }
+        runAllInProcess();
         return;
     }
 
     std::string exePath = currentExecutablePath();
     if (exePath.empty() || !std::filesystem::exists(exePath)) {
         std::cout << "[resource] 无法定位基准可执行文件, 退回同进程顺序运行\n";
-        for (const auto& scene : resourceSceneModules()) {
-            runResourceSceneInProcess(scene, reporter);
-        }
+        runAllInProcess();
         return;
     }
 
-    auto        tmpDir   = createBenchTempDir("bench_resource_scenes");
-    size_t      okScenes = 0;
+    auto        tmpDir         = createBenchTempDir("bench_resource_scenes");
+    size_t      okScenes       = 0;
+    size_t      skippedScenes  = 0;
+    size_t      failedScenes   = 0;
+    size_t      aggregateCount = 0;
     std::string failNotes;
+    const int64_t childTimeoutMs = []() -> int64_t {
+        if (auto v
+            = utilxx_base::ApplicationEnv::instance().get("AGENTXX_BENCH_CHILD_TIMEOUT_MS");
+            v && !v->empty()) {
+            const int64_t parsed = std::strtoll(v->c_str(), nullptr, 10);
+            if (parsed > 0) {
+                return parsed;
+            }
+        }
+        return 30 * 60 * 1000;
+    }();
 
     std::cout << "\n[resource] 每个场景在独立子进程中执行 (输出目录: " << tmpDir.string() << ")\n";
-    for (const auto& scene : resourceSceneModules()) {
-        auto            sceneDir = tmpDir / scene;
+    for (const auto& scene : resourceScenes()) {
+        if (!scene.aggregate) {
+            continue;
+        }
+        ++aggregateCount;
+        auto            sceneDir = tmpDir / scene.name;
         std::error_code ec;
         std::filesystem::create_directories(sceneDir, ec);
 
-        std::cout << "\n-------- [resource] 子进程场景: " << scene << " --------\n";
+        // 固定报告名: 父进程只读这一个文件, 不再从目录里猜最新的 bench_*.json
+        const std::string reportBase = fmt::format("report_{}", scene.name);
+        const std::string reportPath = (sceneDir / (reportBase + ".json")).string();
+        std::filesystem::remove(reportPath, ec);
+
+        std::cout << "\n-------- [resource] 子进程场景: " << scene.name << " --------\n";
         std::cout.flush();
 
         SpawnOptions opts;
@@ -1769,70 +1834,79 @@ void benchResourceAll(BenchReporter& reporter) {
         opts.env             = {
             {"AGENTXX_BENCH_CHILD",      "1"              },
             {"AGENTXX_BENCH_OUTPUT_DIR", sceneDir.string()},
+            {"AGENTXX_BENCH_CHILD_NAME", reportBase         },
         };
         // 原样转发负载缩放系数 (若有)
         if (auto scale = utilxx_base::ApplicationEnv::instance().get("AGENTXX_BENCH_SCALE")) {
             opts.env.emplace_back("AGENTXX_BENCH_SCALE", *scale);
         }
 
-        auto child = spawnChildProcess(exePath, {scene}, opts);
+        auto child = spawnChildProcess(exePath, {scene.name}, opts);
         if (!child.running) {
-            std::cout << "  [resource] 启动子进程失败, 跳过场景 " << scene << "\n";
-            failNotes += scene + "(spawn失败) ";
+            std::cout << "  [resource] 启动子进程失败, 跳过场景 " << scene.name << "\n";
+            ++failedScenes;
+            failNotes += fmt::format("{}(spawn失败) ", scene.name);
             continue;
         }
-        bool exited = waitChildProcess(child, 30 * 60 * 1000); // 单场景上限 30 分钟
+        bool        exited = waitChildProcess(
+            child,
+            static_cast<int>(std::min<int64_t>(childTimeoutMs, INT_MAX))
+        );
+        std::string failure;
         if (!exited) {
-            std::cout << "  [resource] 场景超时, 终止子进程: " << scene << "\n";
+            std::cout << "  [resource] 场景超时, 终止子进程: " << scene.name << "\n";
             stopChildProcess(child);
-            failNotes += scene + "(超时) ";
+            failure = "(超时)";
         } else {
             stopChildProcess(child); // 回收句柄/描述符
+            if (child.exited && child.exitCode != 0) {
+                failure = fmt::format("(exit {})", child.exitCode);
+            }
+        }
+        if (!failure.empty()) {
+            std::cout << "  [resource] 场景失败: " << scene.name << " " << failure << "\n";
+            ++failedScenes;
+            failNotes += fmt::format("{}{} ", scene.name, failure);
         }
 
-        // 合并该场景写出的报告 (取目录内最新的 bench_*.json)
-        std::string                     latest;
-        std::filesystem::file_time_type latestTime{};
-        for (auto it = std::filesystem::directory_iterator(sceneDir, ec);
-             !ec && it != std::filesystem::directory_iterator();
-             it.increment(ec)) {
-            if (!it->is_regular_file(ec)) {
-                continue;
+        if (!std::filesystem::exists(reportPath)) {
+            std::cout << "  [resource] 场景未产出报告: " << scene.name << "\n";
+            if (failure.empty()) {
+                ++failedScenes;
+                failNotes += fmt::format("{}(无报告) ", scene.name);
             }
-            auto name = it->path().filename().string();
-            if (name.rfind("bench_", 0) != 0 || it->path().extension() != ".json") {
-                continue;
-            }
-            auto t = it->last_write_time(ec);
-            if (latest.empty() || t > latestTime) {
-                latest     = it->path().string();
-                latestTime = t;
-            }
-        }
-        if (latest.empty()) {
-            std::cout << "  [resource] 场景未产出报告: " << scene << "\n";
-            failNotes += scene + "(无报告) ";
             continue;
         }
-        size_t merged = reporter.mergeResourceResultsFromFile(latest);
+        size_t merged = reporter.mergeResourceResultsFromFile(reportPath);
         if (merged == 0) {
-            std::cout << "  [resource] 场景报告无资源数据: " << scene << "\n";
-            failNotes += scene + "(无数据) ";
-        } else {
+            if (failure.empty()) {
+                // 正常退出但没写任何结果: 场景在这个平台/构建上跳过了
+                ++skippedScenes;
+                std::cout << "  [resource] 场景跳过 (无资源数据): " << scene.name << "\n";
+            }
+        } else if (failure.empty()) {
             ++okScenes;
-            std::cout << "  [resource] 已合并场景 " << scene << " 的 " << merged << " 个采样点\n";
+            std::cout << "  [resource] 已合并场景 " << scene.name << " 的 " << merged
+                      << " 个采样点\n";
         }
     }
 
     std::cout << fmt::format(
-        "\n[resource] 聚合完成: {}/{} 个场景有数据{}\n",
+        "\n[resource] 聚合完成: {}/{} 个场景有数据{}{}",
         okScenes,
-        resourceSceneModules().size(),
-        failNotes.empty() ? std::string{} : ("; 异常场景: " + failNotes)
+        aggregateCount,
+        skippedScenes > 0 ? fmt::format(", {} 个跳过", skippedScenes) : std::string{},
+        failNotes.empty() ? std::string{"\n"} : ("; 异常场景: " + failNotes + "\n")
     );
 
     std::error_code ec;
     std::filesystem::remove_all(tmpDir, ec);
+
+    if (failedScenes > 0) {
+        throw std::runtime_error(
+            fmt::format("{} resource scene(s) failed: {}", failedScenes, failNotes)
+        );
+    }
 }
 
 } // namespace bench

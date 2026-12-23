@@ -37,6 +37,7 @@ target_sources(agentxx_benchmark PRIVATE
 set(AGENTXX_BENCH_OUTPUT_DIR "${AGENTXX_EXEC_INSTALL_PREFIX}/bench")
 target_compile_definitions(agentxx_benchmark PRIVATE
   AGENTXX_BENCH_OUTPUT_DIR="${AGENTXX_BENCH_OUTPUT_DIR}"
+  AGENTXX_BENCH_EXEC_DIR="${AGENTXX_EXEC_INSTALL_PREFIX}"
 )
 
 target_include_directories(agentxx_benchmark PRIVATE

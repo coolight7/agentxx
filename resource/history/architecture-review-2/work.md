@@ -1522,15 +1522,55 @@
 - math 三元短路（T-4 部分）：`parseTernary` 改为先按括号与 `? :` 配对找出两个分支的 token 范围，只把选中的分支交给新的 `Parser` 求值，未选中的分支不再做除法或值域检查；`test_math_tools.cpp` 增加 `0 ? 1/0 : 5`、`1 ? 2 : 1/0` 与嵌套三元用例。Lexer 与 `evaluateFunction` 的 if-else 表驱动重构未做。
 - system 时间格式（T-11）：`system_impl.h` 抽出 `formatLocalTimeByC` 与 `formatUtcTime`（C 库 localtime / gmtime 格式化），本地时间的降级分支与 UTC 输出共用同一套格式化，不在 Android / llvm-mingw 上依赖 chrono 格式化。
 - 验证（T 组）：`windows_debug_build.bat --quick all` 通过；`build_plugins.ps1` 重编 agentxx_math / agentxx_string / agentxx_system / agentxx_rag_search / agentxx_websearch / agentxx_text_selection_monitor / agentxx_system_monitor / agentxx_planning / example_js_execute_command / example_graph_node / example_runtime / example_plugin / example_event 全部通过；`agentxx_test --log-level warn -f boundaries math_tools rag_search datetime string_tools web_search text_selection cpu_gpu plugin_example_runtime plugins` 全绿（1106 通过），随后 `-f boundaries math_tools plugin_example_runtime plugins plugin_multi_instance plugin_executor` 全绿（1671 通过）。
+- 基准聚合子进程报告与失败判定（U-11、U-2）：`benchResourceAll` 的每个子进程经
+  `AGENTXX_BENCH_CHILD_NAME=report_<场景名>` 让 `BenchReporter::flushToFile` 写固定报告名，
+  父进程先删旧文件、只读这一个 `report_<场景名>.json`（不再扫目录找最新 `bench_*.json`）；
+  子进程超时改读 `AGENTXX_BENCH_CHILD_TIMEOUT_MS`（默认 30 分钟，调用 `waitChildProcess`
+  前截到 `INT_MAX`）；`ProcessHandle` 记录 `exited` / `exitCode`（Windows 取
+  `GetExitCodeProcess`，POSIX 解码 `waitpid` 状态），超时 / 非零退出 / 未产出报告计入失败数，
+  全部跑完后抛 `runtime_error`，`benchmark_main` 统计失败模块数并以退出码 1 结束；正常退出
+  但报告无资源数据记为跳过（`skippedScenes`），不计失败。各场景的创建 / 启动失败分支（stdio
+  与 real_tui 的 `LocalHostRuntime::create`、ffi 的库加载 / 版本不匹配 / `open`、server_only
+  与 real_tui_child 的子进程启动 / 监听 / 连接、TUI 客户端提前退出）由静默 `return` 改为抛异常。
+  提前返回时的线程清理由第 1 批的 `ThreadExitGuard` 与这里的显式清理覆盖（U-2）。
+- 资源场景清单与路径定位（U-12、U-4）：`bench_resource.h` 新增 `ResourceSceneEntry` 与
+  `resourceScenes()`（名字 / 描述 / 入口 / 是否参与聚合），`benchmark_main.cpp` 的注册与
+  `benchResourceAll` 的聚合分发都从这一张表生成，删掉 `resourceSceneModules()` 与
+  `runResourceSceneInProcess` 的 if 链；`benchmark/CMakeLists.txt` 注入 `AGENTXX_BENCH_EXEC_DIR`；
+  `bench_resource_util.h` 的插件目录、libagentxx 共享库与 agentxx 可执行文件查找删掉写死的
+  `linux-release|linux-debug|macos-*` 路径，改为 `AGENTXX_BENCH_PLUGINS_DIR` / 可执行同目录 /
+  工作目录 / 注入的 exec 目录（`AGENTXX_BENCH_EXEC_DIR` 可覆盖），共享库补 Windows debug 名
+  `libagentxxd.dll`；三处找不到都抛 `runtime_error` 并列出查找过的路径。
+- 两份 mock LLM 合并（U-6）：`bench_resource_util.h` 的 `ResourceLlmSimServer` 与
+  `bench_resource_real.cpp` 的 `StreamingLlmSim` / `startStreamingLlmSim` 合并为
+  `MockLlmServer` / `MockLlmOptions` / `startMockLlmServer`（`MockLlmMode::AgentToolScript`
+  与 `MockLlmMode::LongReply`）；请求判定改为解析 `utilxx_base::Json` 后读 `stream` 与最后一条
+  消息的 `role` / `content`（`readMockLlmRequest`），不再对整份请求体做子串查找；两种模式的
+  SSE 帧与正文分片共用一套写出（含 UTF-8 边界让步、可配帧间停顿、长文模式的 usage 帧），
+  计数统一为 `turnCount` / `compactCount`；benchmark 内调用点同步改名。
+- 插件边际场景补模型配置：`benchResourcePluginAttrib` 的 `AgentConfig` 没有模型，debug 构建
+  在 `BaseAgent` 构造的 `assert(in_config->model.isValid())` 中止（ASan 下显示为输入法 DLL
+  里的访问）；补上与其他场景一致的合法模型配置（本场景不发 LLM 请求）。
+- 文档：`docs/zh-cn/design/benchmark.md` 补固定报告名、失败与跳过判定、
+  `AGENTXX_BENCH_CHILD_TIMEOUT_MS` 与路径覆盖变量说明。
+- 验证（U 组）：benchmark 嵌套工程重编并通过 `cmake --install` 更新到 exec；`agentxx_benchmark
+  --list` 列出 15 个模块；`AGENTXX_BENCH_CHILD_TIMEOUT_MS=1 agentxx_benchmark resource` 时
+  6 个子场景均记超时失败、输出 `[Bench] 1 module(s) failed`、退出码 1；`resource_plugin_attrib`
+  单独运行退出码 0；`AGENTXX_SRV_CTX_*` 缩到极小（采样点 `2K`、单条 64 B、回复 32 B、4 段 SSE、
+  压缩点 200、4 轮）运行 `resource_server_longctx` 通过（普通轮次 5 / 压缩 5 次，退出码 0）；
+  `agentxx_benchmark resource` 聚合通过（`resource_stdio` 4 点、`resource_ffi` 8 点、
+  `resource_real_tui` 4 点、`resource_server_only` 5 点、`resource_plugin_attrib` 7 点，
+  `resource_real_tui_child` 在 Windows 上记为跳过，退出码 0）；`windows_debug_build.bat --quick
+  all` 通过；`agentxx_test --log-level warn -f boundaries` 25 项全绿。
 - 未完成（转入后续批次或另开任务）：chatbot（P-10 引擎拆分、P-11 其余公共工具抽取）、JS 引擎与 ggml
   （Q-1、Q-2 其余、Q-8 中途取消、Q-10 其余、Q-11 解析表驱动、Q-12 面板字段、Q-14 其余）、
-  文件系统与 command / codegraph 其余（S-8 同步与协程执行体合并、S-14 提示词改资源文件（插件无资源目录约定））、其他插件（T-2 的订阅等待超时、T-4 的 Lexer / evaluateFunction 表驱动、T-5 的 planning 单文件拆分）、benchmark（U-1…U-4、U-6…U-12）。
+  文件系统与 command / codegraph 其余（S-8 同步与协程执行体合并、S-14 提示词改资源文件（插件无资源目录约定））、其他插件（T-2 的订阅等待超时、T-4 的 Lexer / evaluateFunction 表驱动、T-5 的 planning 单文件拆分）、benchmark（U-1、U-3、U-7、U-8、U-9、U-10）。
   （P-1、P-2、P-6、Q-7、R-2、R-5、R-8、R-12、T-1、U-5 已在第 1/3 批完成；R-9、R-10、
   R-14 的 websearch 与 paddle_ocr 部分、R-15、R-3、R-11、R-1、R-4、
   R-7、R-6、R-13、P-3、P-4、P-7、P-8、P-12、P-13、P-14、P-5 的回收修复与索引、P-9、
   P-11 的标点判定、Q-3、Q-4、Q-5、Q-6、Q-9、Q-13 及 Q-2/Q-8/Q-10/Q-11/Q-12/Q-14 已做
   部分、S-1…S-7、S-9…S-15、T-2 的 netCallWait 合并、T-3、T-4 的三元短路、T-6、T-7、T-8、
-  T-9、T-10、T-11、T-12 本次完成。）
+  T-9、T-10、T-11、T-12、U-4、U-6、U-11、U-12 本次完成。）
 
 ### 第 7 批：构建 / schema / 脚本
 

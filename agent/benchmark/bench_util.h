@@ -932,8 +932,15 @@ public:
         std::string             timestamp = std::format("{:%Y%m%d_%H%M%S}", local_time);
 #endif
 
-        fs::path jsonPath = dir / fmt::format("bench_{}.json", timestamp);
-        fs::path mdPath   = dir / fmt::format("bench_{}.md", timestamp);
+        // 子进程模式可由父进程指定固定报告名 (聚合运行只认这一个文件名)
+        std::string fileBase = fmt::format("bench_{}", timestamp);
+        if (auto childName
+            = utilxx_base::ApplicationEnv::instance().get("AGENTXX_BENCH_CHILD_NAME");
+            childName && !childName->empty()) {
+            fileBase = *childName;
+        }
+        fs::path jsonPath = dir / (fileBase + ".json");
+        fs::path mdPath   = dir / (fileBase + ".md");
 
         {
             std::ofstream ofs(jsonPath, std::ios::out | std::ios::trunc);
