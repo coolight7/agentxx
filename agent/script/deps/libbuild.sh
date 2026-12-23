@@ -296,15 +296,18 @@ agxxdeps_ensure_openssl() {
 # 安装至 {src_dir}/third_party/tools/ragel-<ver>/。
 # 优先级: 本地自建产物 > 系统已装 > 下载自建 (ragel 只是构建期代码生成器,
 #         不属于运行库, 系统有就直接用; 产物/系统都没有时才尝试下载自建)
-# 用法: agxxdeps_ensure_ragel; 若使用了自建产物目录, 最后一行输出其 bin 目录
+# 用法: agxxdeps_ensure_ragel
+# - 使用自建产物时把 bin 目录写入全局 agxxdeps_ragel_bin (空表示使用系统 ragel);
+#   日志只走 stdout, 不再靠最后一行的输出回传结果
 agxxdeps_ensure_ragel() {
+    agxxdeps_ragel_bin=""
     local ver="${AGENTXX_RAGEL_VERSION:-7.0.4}"
     local install_dir="$agxxdeps_src_dir/tools/ragel-$ver"
     local install_bin="$install_dir/bin/ragel"
     # 1) 本地自建产物优先 (FORCE 时跳过, 进入重建)
     if [[ "${AGENTXX_DEPS_FORCE:-0}" != "1" && -x "$install_bin" ]]; then
         agxxdeps_info "ragel 自建产物已存在, 跳过: $install_bin"
-        echo "$install_dir/bin"
+        agxxdeps_ragel_bin="$install_dir/bin"
         return 0
     fi
     # 2) 系统已装直接使用 (生成器工具, 无需自建)
@@ -358,7 +361,7 @@ agxxdeps_ensure_ragel() {
         return 1
     fi
     agxxdeps_info "ragel $ver 完成: $install_bin"
-    echo "$install_dir/bin"
+    agxxdeps_ragel_bin="$install_dir/bin"
     return 0
 }
 

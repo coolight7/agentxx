@@ -1663,6 +1663,8 @@
   用 `try/finally` 释放 `WebClient`；提权安装只在 `ExitCode` 非空时检查，最终以产物是否存在为准；
   Boost/OpenSSL 支持强制重建；Windows ragel 默认版本与目录改为 6.10（不再把 6.10 放进 7.0.4
   目录），非 6.10 覆盖在没有本地成品时报错。
+- ragel 结果回传（W-10 剩余）：`libbuild.sh` 的 `agxxdeps_ensure_ragel` 不再把自建产物 bin 目录打到 stdout 末行，改为写入全局 `agxxdeps_ragel_bin`（使用系统 ragel 时为空）；四个调用它的构建脚本（`linux_debug_build.sh`、`linux_release_build.sh`、`macos_debug_build.sh`、`macos_release_build.sh`）改为直接调用并读取该变量加入 PATH，去掉 `| tail -n1` 与 `_ragel_bin` 临时变量。
+- 验证（W-10）：`bash -n` 检查 `libbuild.sh` 与四个构建脚本全部通过。
 - 插件导出检查（W-6）：`check_plugin_exports.sh` 默认目录按脚本位置与平台推导；`nm` 两次都失败
   记为该库失败；每个库必须完整导出一套 agent 或 client 的五个生命周期入口，仍检查白名单；
   macOS 的 Mach-O 符号去掉前导下划线后比较；失败库数不再因同一库多条错误重复增加。
@@ -1698,8 +1700,8 @@
 - 未完成（转入后续批次或另开任务）：W-1（公共构建参数/预设，11 个脚本统一参数生成）、
   W-3（依赖清单、校验和与固定提交，llvm-mingw 与 Boost-for-Android 等）、W-7 的完整共用检查
   清单与各平台实际跑 `gate --build`、
-  W-8（Windows 环境判断与 VS 发现模块化）、W-9 的目标发现与锁单一实现、W-10 的 ragel
-  stdout 结果协议与其余重复块、W-11 中 `gate.sh` / `check_sdk_negative_compile.sh` 维持
+  W-8（Windows 环境判断与 VS 发现模块化）、W-9 的目标发现与锁单一实现、
+  W-11 中 `gate.sh` / `check_sdk_negative_compile.sh` 维持
   逐项记录不加 `-e`，以及在干净构建目录跑一次完整构建、W-12 的生成入口合并与界面 kit
   一致性测试、W-13（JS kit 版本常量与展开器在子模块生成器侧）。
 

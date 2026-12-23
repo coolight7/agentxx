@@ -32,13 +32,13 @@ fi
 # 自建产物目录优先加入 PATH (产物 > 系统), 自建失败自动回退系统已装 ragel
 if [[ "${AGENTXX_ENABLE_HYPERSCAN:-ON}" != "OFF" && "${AGENTXX_SKIP_AUTO_DEPS:-0}" != "1" ]]; then
     if ! command -v ragel >/dev/null 2>&1; then
-        # 注意: ensure 的日志走 stdout, 这里只取最后一行 (自建产物 bin 目录,
-        # 成功时输出; 系统回退/失败时输出日志行, 下方 -d 判断会过滤)
-        _ragel_bin=$(agxxdeps_ensure_ragel | tail -n1) || { echo "[deps] ragel 准备失败, 如需继续请设置 AGENTXX_ENABLE_HYPERSCAN=OFF"; exit 1; }
-        if [[ -n "$_ragel_bin" && -d "$_ragel_bin" ]]; then
-            export PATH="$_ragel_bin:$PATH"
+        # agxxdeps_ensure_ragel 把自建产物的 bin 目录写入 agxxdeps_ragel_bin
+        # (使用系统 ragel 时为空); 非空就放到 PATH 最前面
+        agxxdeps_ensure_ragel || { echo "[deps] ragel 准备失败, 如需继续请设置 AGENTXX_ENABLE_HYPERSCAN=OFF"; exit 1; }
+        if [[ -n "${agxxdeps_ragel_bin:-}" && -d "$agxxdeps_ragel_bin" ]]; then
+            export PATH="$agxxdeps_ragel_bin:$PATH"
         fi
-        unset _ragel_bin
+        unset agxxdeps_ragel_bin
     fi
 fi
 
